@@ -24,8 +24,10 @@
  *
  * Operand syntax: x0..x30, w0..w30, sp, wsp, xzr, wzr, lr and the scalar
  * names b, h, s, d, q of the floating-point registers; "#expr" for an
- * immediate; "[base]", "[base, #imm]", "[base, #imm]!", "[base], #imm" and
- * "[base, xm{, lsl #n}]" for memory; ":lo12:sym" and the other names listed
+ * immediate; "[base]", "[base, #imm]", "[base, #imm]!", "[base], #imm",
+ * "[base, xm{, lsl|sxtx #n}]" and "[base, wm, uxtw|sxtw {#n}]" for memory,
+ * a negative or unaligned offset from -256 to 255 making the load or store
+ * the unscaled one (ldr is ldur); ":lo12:sym" and the other names listed
  * in a64_modifier_names in front of a symbol, with or without the "#";
  * "lsl #n", "lsr #n", "asr #n" and "ror #n" after a register, and the
  * extensions "uxtb", "uxth", "uxtw", "uxtx", "sxtb", "sxth", "sxtw" and
@@ -108,6 +110,7 @@ enum a64_form_operand {
 	A64F_W, A64F_X,			/* general register, ZR allowed at 31 */
 	A64F_WSP, A64F_XSP,		/* general register, SP allowed at 31 */
 	A64F_S, A64F_D, A64F_Q,		/* V register as scalar */
+	A64F_B, A64F_H,
 	A64F_IMM,			/* '#' immediate (range by the field kinds) */
 	A64F_SHIFT,			/* optional ", lsl|lsr|asr|ror #n" */
 	A64F_EXTEND,			/* ", uxtb|uxth|uxtw|sxtb|sxth|sxtw {#n}" after a 32-bit index */
@@ -117,7 +120,7 @@ enum a64_form_operand {
 	A64F_MEM_PAIR,			/* [Xn|SP{, #simm7 * scale}] */
 	A64F_MEM_PRE,			/* [Xn|SP, #simm]! */
 	A64F_MEM_POST,			/* [Xn|SP], #simm */
-	A64F_MEM_REG,			/* [Xn|SP, Xm{, lsl #s}] */
+	A64F_MEM_REG,			/* [Xn|SP, Xm{, lsl|sxtx #s}] or [Xn|SP, Wm, uxtw|sxtw {#s}] */
 	A64F_MEM_BASE,			/* [Xn|SP] only (exclusive and acquire/release forms) */
 	A64F_LABEL26, A64F_LABEL19, A64F_LABEL14,	/* PC-relative branch targets */
 	A64F_ADR, A64F_ADRP,		/* PC-relative address targets */
@@ -227,6 +230,15 @@ struct a64_immediate_alias {
 	const char *target;
 	unsigned char position;		/* the operand that holds the constant */
 	unsigned char inverted;		/* 1: the complement in the register width, 0: the negated value of a negative constant */
+};
+
+/*
+ * One load or store with a scaled offset, and the one with an unscaled offset that stands for it when the offset does not fit the scaled field.
+ */
+struct a64_unscaled_alias {
+	const char *mnemonic;
+	const char *target;
+	unsigned char size;		/* bytes of one access, 0 for the width of the register */
 };
 
 /*
@@ -683,6 +695,22 @@ static const struct a64_form a64_forms[] = {
 	{ "str", 2, { A64F_S, A64F_MEM_REG, 0, 0, 0 }, { A64FK_RD, A64FK_RM, 0, 0, 0 }, 2, 0xBC206800U },
 	{ "str", 2, { A64F_D, A64F_MEM_REG, 0, 0, 0 }, { A64FK_RD, A64FK_RM, 0, 0, 0 }, 3, 0xFC206800U },
 	{ "str", 2, { A64F_Q, A64F_MEM_REG, 0, 0, 0 }, { A64FK_RD, A64FK_RM, 0, 0, 0 }, 4, 0x3CA06800U },
+	{ "ldr", 2, { A64F_B, A64F_MEM_UOFF, 0, 0, 0 }, { A64FK_RD, A64FK_IMM12, 0, 0, 0 }, 0, 0x3D400000U },
+	{ "ldr", 2, { A64F_B, A64F_MEM_PRE, 0, 0, 0 }, { A64FK_RD, A64FK_IMM9, 0, 0, 0 }, 0, 0x3C400C00U },
+	{ "ldr", 2, { A64F_B, A64F_MEM_POST, 0, 0, 0 }, { A64FK_RD, A64FK_IMM9, 0, 0, 0 }, 0, 0x3C400400U },
+	{ "ldr", 2, { A64F_B, A64F_MEM_REG, 0, 0, 0 }, { A64FK_RD, A64FK_RM, 0, 0, 0 }, 0, 0x3C606800U },
+	{ "str", 2, { A64F_B, A64F_MEM_UOFF, 0, 0, 0 }, { A64FK_RD, A64FK_IMM12, 0, 0, 0 }, 0, 0x3D000000U },
+	{ "str", 2, { A64F_B, A64F_MEM_PRE, 0, 0, 0 }, { A64FK_RD, A64FK_IMM9, 0, 0, 0 }, 0, 0x3C000C00U },
+	{ "str", 2, { A64F_B, A64F_MEM_POST, 0, 0, 0 }, { A64FK_RD, A64FK_IMM9, 0, 0, 0 }, 0, 0x3C000400U },
+	{ "str", 2, { A64F_B, A64F_MEM_REG, 0, 0, 0 }, { A64FK_RD, A64FK_RM, 0, 0, 0 }, 0, 0x3C206800U },
+	{ "ldr", 2, { A64F_H, A64F_MEM_UOFF, 0, 0, 0 }, { A64FK_RD, A64FK_IMM12, 0, 0, 0 }, 1, 0x7D400000U },
+	{ "ldr", 2, { A64F_H, A64F_MEM_PRE, 0, 0, 0 }, { A64FK_RD, A64FK_IMM9, 0, 0, 0 }, 1, 0x7C400C00U },
+	{ "ldr", 2, { A64F_H, A64F_MEM_POST, 0, 0, 0 }, { A64FK_RD, A64FK_IMM9, 0, 0, 0 }, 1, 0x7C400400U },
+	{ "ldr", 2, { A64F_H, A64F_MEM_REG, 0, 0, 0 }, { A64FK_RD, A64FK_RM, 0, 0, 0 }, 1, 0x7C606800U },
+	{ "str", 2, { A64F_H, A64F_MEM_UOFF, 0, 0, 0 }, { A64FK_RD, A64FK_IMM12, 0, 0, 0 }, 1, 0x7D000000U },
+	{ "str", 2, { A64F_H, A64F_MEM_PRE, 0, 0, 0 }, { A64FK_RD, A64FK_IMM9, 0, 0, 0 }, 1, 0x7C000C00U },
+	{ "str", 2, { A64F_H, A64F_MEM_POST, 0, 0, 0 }, { A64FK_RD, A64FK_IMM9, 0, 0, 0 }, 1, 0x7C000400U },
+	{ "str", 2, { A64F_H, A64F_MEM_REG, 0, 0, 0 }, { A64FK_RD, A64FK_RM, 0, 0, 0 }, 1, 0x7C206800U },
 
 	/*
 	 * LDRB, LDRH, STRB and STRH: unsigned scaled offset, pre-index, post-index and register offset.
@@ -767,6 +795,10 @@ static const struct a64_form a64_forms[] = {
 	{ "ldurh", 2, { A64F_W, A64F_MEM_SOFF9, 0, 0, 0 }, { A64FK_RD, A64FK_IMM9, 0, 0, 0 }, 0, 0x78400000U },
 	{ "sturh", 2, { A64F_W, A64F_MEM_SOFF9, 0, 0, 0 }, { A64FK_RD, A64FK_IMM9, 0, 0, 0 }, 0, 0x78000000U },
 	{ "ldursw", 2, { A64F_X, A64F_MEM_SOFF9, 0, 0, 0 }, { A64FK_RD, A64FK_IMM9, 0, 0, 0 }, 0, 0xB8800000U },
+	{ "ldur", 2, { A64F_B, A64F_MEM_SOFF9, 0, 0, 0 }, { A64FK_RD, A64FK_IMM9, 0, 0, 0 }, 0, 0x3C400000U },
+	{ "stur", 2, { A64F_B, A64F_MEM_SOFF9, 0, 0, 0 }, { A64FK_RD, A64FK_IMM9, 0, 0, 0 }, 0, 0x3C000000U },
+	{ "ldur", 2, { A64F_H, A64F_MEM_SOFF9, 0, 0, 0 }, { A64FK_RD, A64FK_IMM9, 0, 0, 0 }, 0, 0x7C400000U },
+	{ "stur", 2, { A64F_H, A64F_MEM_SOFF9, 0, 0, 0 }, { A64FK_RD, A64FK_IMM9, 0, 0, 0 }, 0, 0x7C000000U },
 
 	/*
 	 * LDURSB, LDURSH and PRFUM: the unscaled signed 9-bit offset.
@@ -1739,9 +1771,11 @@ static int a64_operand_matches(const struct a64_asm_operand *operand, unsigned f
 static int a64_put_field(uint32_t *word, unsigned field_kind, const struct a64_asm_operand *operand, unsigned scale_log2, unsigned size, const char **message);
 static int a64_resolve_alias(struct a64_asm_inst *inst, const char **message);
 static int a64_resolve_immediate_alias(struct a64_asm_inst *inst, const char **message);
+static void a64_resolve_unscaled_alias(struct a64_asm_inst *inst);
 static uint32_t a64_reloc_for(const struct a64_form *form, const struct a64_asm_operand *operand);
 static unsigned a64_hw_number(cg_reg reg);
 static int a64_parse_memory(struct as_ctx *ctx, struct as_lexer *lex, struct a64_asm_operand *operand);
+static int a64_parse_index_extension(struct as_ctx *ctx, struct as_lexer *lex, struct a64_asm_operand *operand, unsigned index_size);
 static int a64_parse_modifier(struct as_ctx *ctx, struct as_lexer *lex, struct as_expr *expr);
 static int a64_parse_immediate(struct as_ctx *ctx, struct as_lexer *lex, struct as_expr *expr);
 static int a64_parse_shift_amount(struct as_ctx *ctx, struct as_lexer *lex, unsigned *amount);
@@ -3081,6 +3115,20 @@ a64_operand_matches(
 			return 0;
 		return 1;
 
+	case A64F_B:
+		if (operand->kind != A64_OPD_REG || !operand->is_fp)
+			return 0;
+		if (operand->size != 1)
+			return 0;
+		return 1;
+
+	case A64F_H:
+		if (operand->kind != A64_OPD_REG || !operand->is_fp)
+			return 0;
+		if (operand->size != 2)
+			return 0;
+		return 1;
+
 	case A64F_IMM:
 		/* A '#' immediate, or an operand written with a modifier and no '#'. */
 		if (operand->kind == A64_OPD_IMM)
@@ -3574,6 +3622,24 @@ static const struct a64_immediate_alias a64_immediate_aliases[] = {
 };
 
 /*
+ * The loads and stores that are written as their unscaled forms for a negative or an unaligned offset.
+ *
+ * Values referenced: the assemblers of the GNU and LLVM projects accept
+ * these aliases (ldr x0, [x1, #-8] is ldur x0, [x1, #-8]).
+ */
+static const struct a64_unscaled_alias a64_unscaled_aliases[] = {
+	{ "ldr", "ldur", 0 },
+	{ "str", "stur", 0 },
+	{ "ldrb", "ldurb", 1 },
+	{ "strb", "sturb", 1 },
+	{ "ldrsb", "ldursb", 1 },
+	{ "ldrh", "ldurh", 2 },
+	{ "strh", "sturh", 2 },
+	{ "ldrsh", "ldursh", 2 },
+	{ "ldrsw", "ldursw", 4 }
+};
+
+/*
  * Rewrites an instruction of a64_immediate_aliases with a constant immediate to the instruction it stands for: 0, or -1 with message set.
  *
  * A negative value is negated only down to -(2^24 - 1), the reach of the
@@ -3640,6 +3706,57 @@ a64_resolve_immediate_alias(
 }
 
 /*
+ * Rewrites a load or store of a64_unscaled_aliases whose constant offset is negative or not a multiple of the access size, and from -256 to 255, to its unscaled form.
+ *
+ * Any other offset is left to the scaled form, which takes it or refuses it.
+ */
+static void
+a64_resolve_unscaled_alias(
+	struct a64_asm_inst *inst)
+{
+	const struct a64_unscaled_alias *alias;
+	const struct a64_asm_operand *operand;
+	int64_t value;
+	int64_t size;
+	unsigned index;
+	int different;
+
+	/* Only a register and a base with a constant offset can need it. */
+	if (inst->operand_count != 2 || inst->op[0].kind != A64_OPD_REG)
+		return;
+	operand = &inst->op[1];
+	if (operand->kind != A64_OPD_MEM || operand->mem_mode != A64_MEM_OFFSET)
+		return;
+	if (operand->expr.modifier != 0 || !a64_is_constant(&operand->expr))
+		return;
+
+	/* Finds the row of the mnemonic. */
+	alias = NULL;
+	for (index = 0;
+	     index < sizeof(a64_unscaled_aliases) / sizeof(a64_unscaled_aliases[0]);
+	     index++) {
+		different = strcmp(inst->mnemonic, a64_unscaled_aliases[index].mnemonic);
+		if (different == 0) {
+			alias = &a64_unscaled_aliases[index];
+			break;
+		}
+	}
+	if (alias == NULL)
+		return;
+
+	/* A positive multiple of the access size is the scaled form's, and nothing beyond 9 signed bits has an unscaled one. */
+	size = alias->size;
+	if (size == 0)
+		size = inst->op[0].size;
+	value = operand->expr.value;
+	if (value >= 0 && value % size == 0)
+		return;
+	if (value < -256 || value > 255)
+		return;
+	inst->mnemonic = alias->target;
+}
+
+/*
  * Rewrites a mov of an immediate to the instruction that stands for it,
  * and the other aliases of an immediate (a64_resolve_immediate_alias), and
  * leaves any other instruction alone.
@@ -3672,6 +3789,9 @@ a64_resolve_alias(
 	status = a64_resolve_immediate_alias(inst, message);
 	if (status != 0)
 		return -1;
+
+	/* The loads and stores with an offset only their unscaled forms hold. */
+	a64_resolve_unscaled_alias(inst);
 
 	/* Only mov with a register and an immediate needs rewriting. */
 	different = strcmp(inst->mnemonic, "mov");
@@ -3942,8 +4062,8 @@ a64_hw_number(
 /*
  * Parses a memory operand in its five forms, after its opening bracket.
  *
- * [base], [base, #imm], [base, #imm]!, [base, :modifier:sym], [base, xm] and
- * [base, xm, lsl #n] are inside the brackets; [base], #imm (post-index) has the
+ * [base], [base, #imm], [base, #imm]!, [base, :modifier:sym], [base, xm],
+ * [base, xm, lsl|sxtx #n] and [base, wm, uxtw|sxtw {#n}] are inside the brackets; [base], #imm (post-index) has the
  * offset after the closing bracket.  A memory operand is always the last
  * operand of an instruction, so a comma after the bracket can only start
  * the post-index offset.
@@ -3957,7 +4077,6 @@ a64_parse_memory(
 	struct as_token token;
 	const struct a64_register_name *entry;
 	char name[32];
-	unsigned amount;
 	int has_offset;
 	int accepted;
 	int status;
@@ -3991,7 +4110,7 @@ a64_parse_memory(
 		if (status != 0)
 			return -1;
 
-		/* An index register, with an optional "lsl #n". */
+		/* An index register, with what may follow it. */
 		entry = NULL;
 		if (token.kind == AS_TOK_NAME && token.length < sizeof(name)) {
 			memcpy(name, token.text, token.length);
@@ -3999,28 +4118,16 @@ a64_parse_memory(
 			entry = a64_register_lookup(name, token.length);
 		}
 		if (entry != NULL) {
-			if (entry->is_fp || entry->size != 8 || entry->reg == A64_SP) {
-				zc_error(as_diag(ctx), as_location(ctx), "the index register must be a 64-bit general register");
+			if (entry->is_fp || (entry->size != 4 && entry->size != 8) || entry->reg == A64_SP) {
+				zc_error(as_diag(ctx), as_location(ctx), "the index register must be a general register other than sp");
 				return -1;
 			}
 			as_lex_next(lex, &token);
 			operand->mem_mode = A64_MEM_REGISTER;
 			operand->index = entry->reg;
-			accepted = as_lex_accept(lex, ',');
-			if (accepted) {
-				status = as_lex_next(lex, &token);
-				if (status != 0)
-					return -1;
-				if (token.kind != AS_TOK_NAME || token.length != 3 || memcmp(token.text, "lsl", 3) != 0) {
-					zc_error(as_diag(ctx), as_location(ctx), "only 'lsl' may scale an index register");
-					return -1;
-				}
-				status = a64_parse_shift_amount(ctx, lex, &amount);
-				if (status != 0)
-					return -1;
-				operand->shift_amount = amount;
-				operand->value = 1;
-			}
+			status = a64_parse_index_extension(ctx, lex, operand, entry->size);
+			if (status != 0)
+				return -1;
 		} else {
 			/* An immediate offset, which may be a symbol with a modifier; the '#' is optional in front of the modifier. */
 			(void)as_lex_accept(lex, '#');
@@ -4064,6 +4171,100 @@ a64_parse_memory(
 	}
 
 	/* Succeeded: the memory operand is parsed. */
+	return 0;
+}
+
+/*
+ * Parses what follows the index of a register offset: nothing, "lsl #n", or an extension with an optional amount.
+ *
+ * index_size is 4 for a W index, which must say how it is extended (uxtw or
+ * sxtw), and 8 for an X index, which takes lsl or sxtx.
+ */
+static int
+a64_parse_index_extension(
+	struct as_ctx *ctx,
+	struct as_lexer *lex,
+	struct a64_asm_operand *operand,
+	unsigned index_size)
+{
+	struct as_token token;
+	char name[8];
+	unsigned option;
+	unsigned amount;
+	unsigned index;
+	int different;
+	int accepted;
+	int status;
+
+	/* A 64-bit index may stand alone; a 32-bit one may not. */
+	accepted = as_lex_accept(lex, ',');
+	if (!accepted) {
+		if (index_size == 4) {
+			zc_error(as_diag(ctx), as_location(ctx), "a 32-bit index register needs uxtw or sxtw");
+			return -1;
+		}
+		return 0;
+	}
+
+	/* Reads the name. */
+	status = as_lex_next(lex, &token);
+	if (status != 0)
+		return -1;
+	name[0] = '\0';
+	if (token.kind == AS_TOK_NAME && token.length < sizeof(name)) {
+		memcpy(name, token.text, token.length);
+		name[token.length] = '\0';
+	}
+
+	/* "lsl #n" scales a 64-bit index, and names no extension. */
+	different = strcmp(name, "lsl");
+	if (different == 0 && index_size == 8) {
+		status = a64_parse_shift_amount(ctx, lex, &amount);
+		if (status != 0)
+			return -1;
+		operand->shift_amount = amount;
+		operand->value = 1;
+		return 0;
+	}
+
+	/* The option of the extension; a name that is none leaves 0 (uxtb), which no index takes. */
+	option = 0;
+	for (index = 0;
+	     a64_extend_names[index] != NULL;
+	     index++) {
+		different = strcmp(name, a64_extend_names[index]);
+		if (different == 0) {
+			option = index;
+			break;
+		}
+	}
+
+	/* A 32-bit index takes uxtw (2) or sxtw (6). */
+	if (index_size == 4 && option != 2 && option != 6) {
+		zc_error(as_diag(ctx), as_location(ctx), "a 32-bit index register needs uxtw or sxtw");
+		return -1;
+	}
+
+	/* A 64-bit index takes sxtx (7) besides lsl. */
+	if (index_size == 8 && option != 7) {
+		zc_error(as_diag(ctx), as_location(ctx), "only lsl or sxtx may follow a 64-bit index register");
+		return -1;
+	}
+	operand->extend = option;
+
+	/* The amount after an extension may be left out. */
+	status = as_lex_peek(lex, &token);
+	if (status != 0)
+		return -1;
+	if (token.kind == AS_TOK_PUNCT && token.punct == ']')
+		return 0;
+	status = a64_parse_shift_amount(ctx, lex, &amount);
+	if (status != 0)
+		return -1;
+	operand->shift_amount = amount;
+	operand->value = 1;
+
+	/* Succeeded: the extension and its amount are read. */
 	return 0;
 }
 
@@ -4268,6 +4469,12 @@ a64_form_size(
 {
 	/* The first operand is a register for every form but the ones with no register (the width is then unused). */
 	switch (form->operands[0]) {
+	case A64F_B:
+		return 1;
+
+	case A64F_H:
+		return 2;
+
 	case A64F_W:
 	case A64F_WSP:
 	case A64F_S:
@@ -4617,11 +4824,12 @@ a64_put_memory_offset(
 	int64_t scale;
 	unsigned amount;
 	unsigned scaled;
+	unsigned option;
 
 	/* The base register is Rn in every form. */
 	*word |= a64_hw_number(operand->reg) << 5;
 
-	/* A register offset: the index register, the option LSL (011), and S for a scaled index. */
+	/* A register offset: the index register, the option (lsl is 011, the extension of the full width), and S for a scaled index. */
 	if (field_kind == A64FK_RM) {
 		amount = operand->shift_amount;
 		if (scale_log2 == 0 && amount != 0) {
@@ -4639,7 +4847,13 @@ a64_put_memory_offset(
 		} else if (amount != 0) {
 			scaled = 1;
 		}
-		*word |= (a64_hw_number(operand->index) << 16) | (3U << 13) | (scaled << 12);
+		option = 3U;
+		if (operand->extend != 0)
+			option = operand->extend;
+
+		/* The form's fixed bits hold the option of lsl, so the field is cleared before it is written. */
+		*word &= ~(uint32_t)0xE000U;
+		*word |= (a64_hw_number(operand->index) << 16) | (option << 13) | (scaled << 12);
 		return 0;
 	}
 

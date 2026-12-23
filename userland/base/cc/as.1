@@ -840,9 +840,28 @@ A memory operand is
 .BR [base] ,
 .BR "[base, #imm]" ,
 .BR "[base, #imm]!" ,
-.B [base], #imm
+.BR "[base], #imm" ,
+.B "[base, xm{, lsl #n}]"
+.RB ( sxtx
+may stand for
+.BR lsl )
 or
-.BR "[base, xm{, lsl #n}]" .
+.BR "[base, wm, uxtw{ #n}]" ,
+where the 32-bit index takes
+.B uxtw
+or
+.BR sxtw ;
+.I n
+is the base-2 logarithm of the size of the access, or 0.
+The bytes and halfwords of the scalar floating-point registers
+.RB ( b
+and
+.BR h )
+are loaded and stored like the other registers.
+A load or store of a negative offset, or of one that is not a multiple of the size of the access, from \-256 to 255, is the unscaled form:
+.B "ldr x0, [x1, #-8]"
+is
+.BR "ldur x0, [x1, #-8]" .
 A register may be followed by
 .BR lsl ,
 .BR lsr ,

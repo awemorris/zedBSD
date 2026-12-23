@@ -1075,7 +1075,49 @@ static const struct a64_vector ldst_vectors[] = {
 	{ "stnp q1, q2, [x3, #32]", 0xAC010861U, "STNP quad: imm7 = 32/16: 0xAC000000 | 2<<15 | 2<<10 | 3<<5 | 1" },
 	{ "ldpsw x1, x2, [x3, #8]", 0x69410861U, "LDPSW signed offset: imm7 = 8/4: 0x69400000 | 2<<15 | 2<<10 | 3<<5 | 1" },
 	{ "ldpsw x1, x2, [x3, #-256]!", 0x69E00861U, "LDPSW pre-index: imm7 = -256/4: 0x69C00000 | 64<<15 | 2<<10 | 3<<5 | 1" },
-	{ "ldpsw x1, x2, [sp], #252", 0x68DF8BE1U, "LDPSW post-index: imm7 = 252/4: 0x68C00000 | 63<<15 | 2<<10 | 31<<5 | 1" }
+	{ "ldpsw x1, x2, [sp], #252", 0x68DF8BE1U, "LDPSW post-index: imm7 = 252/4: 0x68C00000 | 63<<15 | 2<<10 | 31<<5 | 1" },
+	{ "ldr b7, [x3, #5]", 0x3D401467U, "LDR b unsigned offset: 0x3d400000 | 5<<10 | 3<<5 | 7" },
+	{ "ldr b7, [x3, #-1]!", 0x3C5FFC67U, "LDR b pre-index: imm9 = -1: 0x3c400c00 | 511<<12 | 3<<5 | 7" },
+	{ "ldr b7, [x3], #1", 0x3C401467U, "LDR b post-index: 0x3c400400 | 1<<12 | 3<<5 | 7" },
+	{ "ldr b7, [x3, x2]", 0x3C626867U, "LDR b register offset: 0x3c606800 | 2<<16 | 3<<5 | 7" },
+	{ "ldur b7, [x3, #-1]", 0x3C5FF067U, "LDUR b: imm9 = -1: 0x3c400000 | 511<<12 | 3<<5 | 7" },
+	{ "str b7, [x3, #4095]", 0x3D3FFC67U, "STR b unsigned offset: 0x3d000000 | 4095<<10 | 3<<5 | 7" },
+	{ "str b7, [x3, #-256]!", 0x3C100C67U, "STR b pre-index: imm9 = -256: 0x3c000c00 | 256<<12 | 3<<5 | 7" },
+	{ "str b7, [x3], #255", 0x3C0FF467U, "STR b post-index: 0x3c000400 | 255<<12 | 3<<5 | 7" },
+	{ "str b7, [x3, x2]", 0x3C226867U, "STR b register offset: 0x3c206800 | 2<<16 | 3<<5 | 7" },
+	{ "stur b7, [x3, #255]", 0x3C0FF067U, "STUR b: 0x3c000000 | 255<<12 | 3<<5 | 7" },
+	{ "ldr h7, [x3, #6]", 0x7D400C67U, "LDR h unsigned offset: imm12 = 6/2: 0x7d400000 | 3<<10 | 3<<5 | 7" },
+	{ "ldr h7, [x3, #2]!", 0x7C402C67U, "LDR h pre-index: 0x7c400c00 | 2<<12 | 3<<5 | 7" },
+	{ "ldr h7, [x3], #-2", 0x7C5FE467U, "LDR h post-index: imm9 = -2: 0x7c400400 | 510<<12 | 3<<5 | 7" },
+	{ "ldr h7, [x3, x2, lsl #1]", 0x7C627867U, "LDR h register offset scaled: 0x7c606800 | 1<<12 | 2<<16 | 3<<5 | 7" },
+	{ "ldur h7, [x3, #3]", 0x7C403067U, "LDUR h: 0x7c400000 | 3<<12 | 3<<5 | 7" },
+	{ "str h7, [x3, #8190]", 0x7D3FFC67U, "STR h unsigned offset: imm12 = 8190/2: 0x7d000000 | 4095<<10 | 3<<5 | 7" },
+	{ "str h7, [x3, #-2]!", 0x7C1FEC67U, "STR h pre-index: imm9 = -2: 0x7c000c00 | 510<<12 | 3<<5 | 7" },
+	{ "str h7, [x3], #2", 0x7C002467U, "STR h post-index: 0x7c000400 | 2<<12 | 3<<5 | 7" },
+	{ "str h7, [x3, x2]", 0x7C226867U, "STR h register offset: 0x7c206800 | 2<<16 | 3<<5 | 7" },
+	{ "stur h7, [x3, #-3]", 0x7C1FD067U, "STUR h: imm9 = -3: 0x7c000000 | 509<<12 | 3<<5 | 7" },
+
+	/* The register offset with the extensions of the index, and the offsets that become the unscaled forms. */
+	{ "ldr x0, [x1, #-8]", 0xF85F8020U, "LDR x of a negative offset is LDUR: 0xf8400000 | 504<<12 | 1<<5" },
+	{ "ldr x0, [x1, #1]", 0xF8401020U, "LDR x of an unaligned offset is LDUR: 0xf8400000 | 1<<12 | 1<<5" },
+	{ "ldr x0, [x1, #255]", 0xF84FF020U, "LDR x of 255 is LDUR: 0xf8400000 | 255<<12 | 1<<5" },
+	{ "ldrsb w0, [x1, #-1]", 0x38DFF020U, "LDRSB w of -1 is LDURSB: 0x38c00000 | 511<<12 | 1<<5" },
+	{ "ldr q0, [x1, #-16]", 0x3CDF0020U, "LDR q of -16 is LDUR: 0x3cc00000 | 496<<12 | 1<<5" },
+	{ "ldr x0, [x1, w2, uxtw #3]", 0xF8625820U, "LDR x register offset uxtw: 0xf8600800 | 2<<16 | 2<<13 | 1<<12 | 1<<5" },
+	{ "ldr x0, [x1, w2, uxtw]", 0xF8624820U, "LDR x register offset uxtw unscaled: 0xf8600800 | 2<<16 | 2<<13 | 1<<5" },
+	{ "ldr x0, [x1, w2, sxtw #3]", 0xF862D820U, "LDR x register offset sxtw: 0xf8600800 | 2<<16 | 6<<13 | 1<<12 | 1<<5" },
+	{ "ldr x0, [x1, x2, sxtx #3]", 0xF862F820U, "LDR x register offset sxtx: 0xf8600800 | 2<<16 | 7<<13 | 1<<12 | 1<<5" },
+	{ "ldrb w0, [x1, w2, uxtw #0]", 0x38625820U, "LDRB with an amount written sets S: 0x38600800 | 2<<16 | 2<<13 | 1<<12 | 1<<5" },
+	{ "ldrb w0, [x1, w2, uxtw]", 0x38624820U, "LDRB without an amount: 0x38600800 | 2<<16 | 2<<13 | 1<<5" },
+	{ "ldr q0, [x1, w2, sxtw #4]", 0x3CE2D820U, "LDR q register offset sxtw: 0x3ce00800 | 2<<16 | 6<<13 | 1<<12 | 1<<5" },
+	{ "str x0, [x1, #-8]", 0xF81F8020U, "STR x of a negative offset is STUR: 0xf8000000 | 504<<12 | 1<<5" },
+	{ "ldrh w0, [x1, #1]", 0x78401020U, "LDRH of an unaligned offset is LDURH: 0x78400000 | 1<<12 | 1<<5" },
+	{ "strb w0, [x1, #-1]", 0x381FF020U, "STRB of -1 is STURB: 0x38000000 | 511<<12 | 1<<5" },
+	{ "strh w0, [x1, #-2]", 0x781FE020U, "STRH of -2 is STURH: 0x78000000 | 510<<12 | 1<<5" },
+	{ "ldrsh w0, [x1, #1]", 0x78C01020U, "LDRSH w of an unaligned offset is LDURSH: 0x78c00000 | 1<<12 | 1<<5" },
+	{ "ldrsw x0, [x1, #2]", 0xB8802020U, "LDRSW of an unaligned offset is LDURSW: 0xb8800000 | 2<<12 | 1<<5" },
+	{ "ldrb w0, [x1, #-1]", 0x385FF020U, "LDRB of -1 is LDURB: 0x38400000 | 511<<12 | 1<<5" },
+	{ "ldr w0, [x1, #2]", 0xB8402020U, "LDR w of an unaligned offset is LDUR: 0xb8400000 | 2<<12 | 1<<5" }
 };
 
 /*
@@ -1667,14 +1709,18 @@ static const char *const rejected_texts[] = {
 	"tst x0, #0x1234", "movz x0, #65536", "movz x0, #-1", "movk w0, #1, lsl #32", "movn x0, #1, lsl #64", "movz x0, #1, lsl #8", "movz x0, #1, lsl #17",
 	"movz x0, #1, lsr #16", "mov x0, #0x123456", "mov x0, #0x1234567890", "mov w0, #0x100000000", "mov w0, #-0x80000001", "mov x0, #foo", "mov x0, #:lo12:foo",
 	"lsl x0, x1, #64", "lsl w0, w1, #32", "lsr x0, x1, #-1", "asr w0, w1, #32", "lsl x0, x1, #foo", "add x0, x1, x2, lsl #64", "add w0, w1, w2, lsl #32", "add x0, x1, x2, ror #1",
-	"neg x0, x1, ror #1", "svc #65536", "brk #-1", "brk #foo", "ldr x0, [x1, #4]", "ldr x0, [x1, #-8]", "ldr x0, [x1, #32768]", "ldr w0, [x1, #2]", "ldr q0, [x1, #8]",
-	"ldrb w0, [x1, #4096]", "ldrh w0, [x1, #1]", "ldrsw x0, [x1, #2]", "ldur x0, [x1, #256]", "ldur x0, [x1, #-257]", "stur w0, [x1, #300]", "ldr x0, [x1, #256]!",
+	"neg x0, x1, ror #1", "svc #65536", "brk #-1", "brk #foo", "ldr x0, [x1, #32768]",
+	"ldrb w0, [x1, #4096]", "ldur x0, [x1, #256]", "ldur x0, [x1, #-257]", "stur w0, [x1, #300]", "ldr x0, [x1, #256]!",
 	"ldr x0, [x1, #-257]!", "ldr x0, [x1], #256", "ldr x0, [x2], #-257", "ldp x0, x1, [sp, #4]", "ldp x0, x1, [sp, #512]", "ldp x0, x1, [sp, #-520]", "ldp w0, w1, [sp, #256]",
 	"stp q0, q1, [sp, #1024]", "stp q0, q1, [sp, #8]", "stp d0, d1, [sp, #-520]!", "ldp s0, s1, [sp], #256",
 
 	/* Register offsets that are scaled wrongly. */
 	"ldr x0, [x1, x2, lsl #2]", "ldr w0, [x1, x2, lsl #3]", "ldr q0, [x1, x2, lsl #3]", "ldrb w0, [x1, x2, lsl #1]", "ldrh w0, [x1, x2, lsl #2]", "ldrsw x0, [x1, x2, lsl #3]",
-	"ldr x0, [x1, x2, lsr #3]", "ldr x0, [x1, x2, asr #3]", "ldr x0, [x1, x2, lsl]", "ldr x0, [x1, x2, lsl x3]", "ldr x0, [x1, x2, uxtw #3]", "ldr x0, [x1, x2, sxtx]",
+	"ldr x0, [x1, x2, lsr #3]", "ldr x0, [x1, x2, asr #3]", "ldr x0, [x1, x2, lsl]", "ldr x0, [x1, x2, lsl x3]", "ldr x0, [x1, x2, uxtw #3]",
+
+	/* Extensions of the index that the width of the register does not take, and offsets no form holds. */
+	"ldr x0, [x1, w2, lsl #3]", "ldr x0, [x1, x2, uxtw]", "ldr x0, [x1, x2, uxtx #3]", "ldr x0, [x1, w2, uxtb]", "ldr x0, [x1, wsp, uxtw]",
+	"ldr x0, [x1, #257]", "ldr x0, [x1, #-257]", "ldr x0, [x1, w2, uxtw #2]", "ldrb w0, [x1, x2, sxtx #1]", "ldr x0, [x1, w2,]",
 
 	/* Overlaps of registers the architecture leaves unpredictable. */
 	"ldp x0, x0, [sp]", "ldp d1, d1, [sp]", "ldp x1, x2, [x1, #16]!", "ldp x1, x2, [x2], #16", "stp x1, x2, [x2, #16]!", "ldr x1, [x1, #8]!", "str w3, [x3], #4",
@@ -1701,7 +1747,7 @@ static const char *const rejected_texts[] = {
 	"ldr x0, []", "ldr x0, [, #8]", "ldr x0, [x1,]", "ldr x0, [#8]", "ldr x0, [x1] !", "ldr x0, [x1, x2]!", "ldr x0, [x1, x2], #8", "ldr x0, [x1], x2", "ldr x0, [x1, #8]!, #4",
 	"ldr x0, [x1], #8!", "ldp x0, x1, [sp, x2]", "stp x0, x1, [sp], x2", "ret,", "ret x30,", "mov x0, x1,", "bl", "b.eq", "svc #", "svc #0 #1", "add x0, x1, x2 x3",
 	"add x0, x1, #1 + ", "add x0, x1, x2, x3, x4, x5", "add x0, x1, :lo12_lo12_lo12_lo12_lo12_lo12_lo12_lo12:foo", "add x0, x1, :lo12:foo@got", "add x0, x1, #(1", "mov x0, #0x", "mov x0, #1e", "add X0, X1, #1", "ADD x0, x1, #1", "add x0, x1, #1, LSL #12", "mov x0, XZR", "ldr x0, [SP]", "cset w0, EQ",
-	"add fp, sp, #16", "add x0, x31, #1", "add x0, x1, x32", "add w0, w1, w31", "ldr x0, [x31]", "mov v0, v1", "fadd v0, v1, v2", "ldr b0, [x0]", "ldr h0, [x0]", "fmov h0, h1", "fadd h0, h1, h2",
+	"add fp, sp, #16", "add x0, x31, #1", "add x0, x1, x32", "add w0, w1, w31", "ldr x0, [x31]", "mov v0, v1", "fadd v0, v1, v2", "fmov h0, h1", "fadd h0, h1, h2",
 	"mov x0, x1 x2", "nop nop", "wfe wfe", "dmb ish ish", "dmb isb", "dmb ISH", "mrs x0, tpidr_el9", 
 	"fmov d0, #1.0", "fcmp d0, #0.0", "fadd d0, d1, #1", "ldr d0, =1.0", "adr x0, foo, lsl #1", "clrex #3", "clrex x0",
 
@@ -1715,7 +1761,7 @@ static const char *const rejected_texts[] = {
 	"bfxil x0, x1, #1", "ubfx x0, x1, #foo, #1", "extr x0, x1, x2, #64", "extr w0, w1, w2, #32", "extr x0, x1, w2, #1", "ror x0, x1, #64",
 	"ror w0, w1, #32", "ror x0, x1, w2", "ldxr x0, [x1, #8]", "ldxr x0, [x1, x2]", "stxr w0, w0, [x1]", "stxr w1, x2, [x1]", "stxr x0, x1, [x2]",
 	"stxp w1, x1, x2, [x3]", "stxp w2, x1, x2, [x3]", "stxp w3, x1, x2, [x3]", "ldxp x1, w2, [x3]", "stlxp x0, x1, x2, [x3]", "ldaxp x0, x1, [x2, #8]",
-	"ldrsh w0, [x1, #1]", "ldrsh x0, [x1, x2, lsl #2]", "ldrsb w0, [x1, x2, lsl #1]", "ldrsb w1, [x1, #1]!", "prfm #32, [x1]", "prfm pldl4keep, [x1]",
+	"ldrsh x0, [x1, x2, lsl #2]", "ldrsb w0, [x1, x2, lsl #1]", "ldrsb w1, [x1, #1]!", "prfm #32, [x1]", "prfm pldl4keep, [x1]",
 	"prfm pldl1keep, [x1, #4]", "prfm pldl1keep, [x1, #8]!", "prfm pldl1keep, [x1, :got_lo12:foo]", "prfum pldl1keep, [x1, #256]",
 	"ldnp x0, x1, [x2, #8]!", "ldnp x0, x1, [x2, #4]", "ldpsw w0, w1, [x2]", "ldpsw x1, x2, [x1, #8]!", "ldursb x0, [x1, #256]", "fmadd s0, s1, s2, d3",
 	"fmadd s0, s1, s2", "fsqrt s0, d1", "frintx q0, q1", "fmax s0, s1, d2", "fcsel s0, s1, s2", "fccmp s0, s1, #16, eq", "fccmp s0, d1, #0, eq",
@@ -2483,8 +2529,8 @@ static void
 test_a64_enc_load_store(void)
 {
 	static const char *const refused[] = {
-		"ldr x0, [x1, #4]", "ldr x0, [x1, #-8]", "ldr x0, [x1, #32768]", "ldr w0, [x1, #2]", "ldr q0, [x1, #8]", "ldrb w0, [x1, #4096]", "ldrh w0, [x1, #1]",
-		"ldrsw x0, [x1, #2]", "ldur x0, [x1, #256]", "ldur x0, [x1, #-257]", "stur w0, [x1, #300]", "ldr x0, [x1, #256]!", "ldr x0, [x1, #-257]!",
+		"ldr x0, [x1, #32768]", "ldrb w0, [x1, #4096]",
+		"ldur x0, [x1, #256]", "ldur x0, [x1, #-257]", "stur w0, [x1, #300]", "ldr x0, [x1, #256]!", "ldr x0, [x1, #-257]!",
 		"ldr x0, [x1], #256", "ldr x0, [x2], #-257", "ldp x0, x1, [sp, #4]", "ldp x0, x1, [sp, #512]", "ldp x0, x1, [sp, #-520]", "ldp w0, w1, [sp, #256]",
 		"stp q0, q1, [sp, #1024]", "stp q0, q1, [sp, #8]", "stp d0, d1, [sp, #-520]!", "ldp s0, s1, [sp], #256", "ldr x0, [x1, x2, lsl #2]",
 		"ldr w0, [x1, x2, lsl #3]", "ldr q0, [x1, x2, lsl #3]", "ldrb w0, [x1, x2, lsl #1]", "ldrh w0, [x1, x2, lsl #2]", "ldrsw x0, [x1, x2, lsl #3]",
