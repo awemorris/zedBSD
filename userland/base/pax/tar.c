@@ -263,6 +263,11 @@ tar_main(
 	/* The operands are no longer needed. */
 	tar_free_items(command.items, command.item_count);
 
+	/* The names, or the data of -O, must have reached standard output. */
+	check_standard_output();
+	if (exit_status != 0)
+		status = TAR_FATAL;
+
 	/* Reports the outcome: 0, or 2 for any failure. */
 	return status;
 }

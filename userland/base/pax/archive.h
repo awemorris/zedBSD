@@ -79,6 +79,9 @@ int position_for_append(FILE *file);
 /* Reports an operation on a path that failed, from errno, and records the failure. */
 void warn_path(const char *operation, const char *path);
 
+/* Reports names or data written to standard output that did not reach it, and records the failure. */
+void check_standard_output(void);
+
 /* The size of one block of an archive. */
 #define BLOCK_SIZE 512U
 

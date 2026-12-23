@@ -921,6 +921,9 @@ main(
 	if (archive_file != stdin && fclose(archive_file) != 0)
 		exit_status = 1;
 
+	/* A list that was not written whole is a failure. */
+	check_standard_output();
+
 	/* Returns the computed result. */
 	return exit_status;
 }
@@ -1718,6 +1721,33 @@ warn_path(
 {
 	fprintf(stderr, "%s: %s %s: %s\n", program_name, operation, path, strerror(errno));
 	exit_status = 1;
+}
+
+/*
+ * Pushes out what was written to standard output.  When some of it could not
+ * be written, now or earlier, reports it and records the failure in the exit
+ * status.
+ */
+void
+check_standard_output(
+	void)
+{
+	int failed;
+	int error;
+
+	/* Writes what the stream still holds. */
+	error = fflush(stdout);
+	if (error != 0) {
+		warn_path("write", "standard output");
+		return;
+	}
+
+	/* A write that failed earlier left its mark, though no longer its reason. */
+	failed = ferror(stdout);
+	if (failed) {
+		fprintf(stderr, "%s: standard output was not written whole\n", program_name);
+		exit_status = 1;
+	}
 }
 
 /*

@@ -106,6 +106,32 @@ if [ -c /dev/full ]; then
 	report "tar -x -O: a body that cannot be written" "2: tar: write big: No space left on device|" \
 	    "$status: $(grep ' big: ' err | tr '\n' '|')"
 	report "tar -x -O: the archive is not to blame" "0" "$(grep -c damaged err)"
+
+	# Neither are the names, or a small body, lost without a word.
+	mkdir -p full
+	for arguments in "-t -f all.tar" "-t -v -f all.tar" "-x -v -f all.tar -C full" "-x -O -f all.tar a" "-c -v -f new.tar -C src a"; do
+		status=0
+		"$TAR" $arguments >/dev/full 2>err || status=$?
+		report "tar $arguments: standard output is full" "2: tar: write standard output: No space left on device" \
+		    "$status: $(cat err)"
+	done
+	report "tar -x -v: the files are extracted" "z" "$(cat full/z)"
+	status=0
+	"$PAX" -f all.tar >/dev/full 2>err || status=$?
+	report "pax: standard output is full" "1: pax: write standard output: No space left on device" "$status: $(cat err)"
+
+	# A list longer than the buffer of the stream fails before its end.
+	for number in $(seq 1 400); do
+		echo "src/../src/a"
+	done >names
+	"$TAR" -c -f long.tar -T names
+	status=0
+	"$TAR" -t -f long.tar >/dev/full 2>err || status=$?
+	report "tar -t: a long list" "2: 1" "$status: $(wc -l <err | tr -d ' ')"
+	status=0
+	"$TAR" -c -f - -C src a >/dev/full 2>err || status=$?
+	report "tar -c: the archive is reported once" "2: tar: could not finish archive: No space left on device" \
+	    "$status: $(cat err)"
 fi
 
 # An archive that ends inside a body has no next member.
