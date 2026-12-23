@@ -27,6 +27,7 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
+#include <syslog.h>
 #include <unistd.h>
 
 struct rdpd_client_ctx {
@@ -286,8 +287,13 @@ cb_on_connected(
 	rc = rdpd_session_start(&ctx->sess, ctx->uid, ctx->gid, ctx->user,
 				ctx->home, ctx->shell,
 				ctx->width, ctx->height, ctx->hid.event_dev);
-	if (rc == 0)
+	if (rc == 0) {
 		ctx->session_started = 1;
+	} else {
+		/* Without a session there is nothing to show: the client is let go. */
+		(void)rdp_server_disconnect(ctx->srv, 0U);
+		ctx->running = 0;
+	}
 }
 
 /* Propagates client RDPEDISP resize requests to HID and Wayland. */
@@ -915,6 +921,9 @@ main(
 		return cmd_has_user(argv[2]);
 	if (argc >= 3 && strcmp(argv[1], "--add-user") == 0)
 		return cmd_add_user(argv[2]);
+
+	/* The system log, which says why a session could not be started. */
+	openlog("rdpd", LOG_PID, LOG_DAEMON);
 
 	port = RDPD_DEFAULT_PORT;
 	cert_path = RDPD_CERT_PATH;
