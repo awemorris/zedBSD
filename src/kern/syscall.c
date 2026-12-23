@@ -8469,7 +8469,7 @@ sys_thread_join_call(
 		return -EDEADLK;
 
 	/* Rejects a flag word this call does not define. */
-	if ((args[2] & ~KERN_THREAD_JOIN_CANCELABLE) != 0 ||
+	if ((args[2] & ~(uintptr_t)KERN_THREAD_JOIN_CANCELABLE) != 0 ||
 	    args[3] != 0 || args[4] != 0 || args[5] != 0)
 		return -EINVAL;
 
