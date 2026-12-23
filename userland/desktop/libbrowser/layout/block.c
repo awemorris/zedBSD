@@ -639,10 +639,12 @@ layout_box_model(
 		return;
 	}
 
-	/* Every side: percentages of the containing width, borders only where they are drawn. */
+	/* Every side: percentages of the containing width, a padding below zero none, borders only where they are drawn. */
 	for (side = 0; side < 4; side++) {
 		box->margin[side] = block_resolve(&box->style->margin[side], containing_width);
 		box->padding[side] = block_resolve(&box->style->padding[side], containing_width);
+		if (box->padding[side] < 0)
+			box->padding[side] = 0;
 		box->border[side] = 0;
 		if (box->style->border_style[side] != CSS_BORDER_NONE)
 			box->border[side] = layout_from_px(box->style->border_width[side]);

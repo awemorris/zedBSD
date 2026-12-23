@@ -1109,6 +1109,7 @@ static void cascade_svg_target_own(const struct css_style *style, struct css_svg
 static void cascade_svg_target(struct css_style *style, const struct css_style *parent, int property);
 static struct css_length cascade_flex_basis(struct css_engine *engine, const struct css_value *value, float font_size);
 static struct css_length cascade_length(struct css_engine *engine, const struct css_value *value, float font_size);
+static struct css_length cascade_nonnegative(struct css_length length);
 static struct css_length cascade_zero_length(void);
 static const struct css_shape *cascade_shape(struct css_engine *engine, const struct css_declared_shape *declared, float font_size);
 static void cascade_shadows(struct css_engine *engine, struct css_style *style, const struct css_value *value);
@@ -14120,22 +14121,22 @@ cascade_apply(
 		style->visibility = value->keyword;
 		break;
 	case CSS_PROP_WIDTH:
-		style->width = cascade_length(engine, value, style->font_size);
+		style->width = cascade_nonnegative(cascade_length(engine, value, style->font_size));
 		break;
 	case CSS_PROP_HEIGHT:
-		style->height = cascade_length(engine, value, style->font_size);
+		style->height = cascade_nonnegative(cascade_length(engine, value, style->font_size));
 		break;
 	case CSS_PROP_MIN_WIDTH:
-		style->min_width = cascade_length(engine, value, style->font_size);
+		style->min_width = cascade_nonnegative(cascade_length(engine, value, style->font_size));
 		break;
 	case CSS_PROP_MAX_WIDTH:
-		style->max_width = cascade_length(engine, value, style->font_size);
+		style->max_width = cascade_nonnegative(cascade_length(engine, value, style->font_size));
 		break;
 	case CSS_PROP_MIN_HEIGHT:
-		style->min_height = cascade_length(engine, value, style->font_size);
+		style->min_height = cascade_nonnegative(cascade_length(engine, value, style->font_size));
 		break;
 	case CSS_PROP_MAX_HEIGHT:
-		style->max_height = cascade_length(engine, value, style->font_size);
+		style->max_height = cascade_nonnegative(cascade_length(engine, value, style->font_size));
 		break;
 	case CSS_PROP_MARGIN_TOP:
 	case CSS_PROP_MARGIN_RIGHT:
@@ -14147,7 +14148,7 @@ cascade_apply(
 	case CSS_PROP_PADDING_RIGHT:
 	case CSS_PROP_PADDING_BOTTOM:
 	case CSS_PROP_PADDING_LEFT:
-		style->padding[property - CSS_PROP_PADDING_TOP] = cascade_length(engine, value, style->font_size);
+		style->padding[property - CSS_PROP_PADDING_TOP] = cascade_nonnegative(cascade_length(engine, value, style->font_size));
 		break;
 	case CSS_PROP_TOP:
 	case CSS_PROP_RIGHT:
@@ -14167,7 +14168,7 @@ cascade_apply(
 	case CSS_PROP_BORDER_RIGHT_WIDTH:
 	case CSS_PROP_BORDER_BOTTOM_WIDTH:
 	case CSS_PROP_BORDER_LEFT_WIDTH:
-		style->border_width[property - CSS_PROP_BORDER_TOP_WIDTH] = cascade_length(engine, value, style->font_size).value;
+		style->border_width[property - CSS_PROP_BORDER_TOP_WIDTH] = cascade_nonnegative(cascade_length(engine, value, style->font_size)).value;
 		break;
 	case CSS_PROP_BORDER_TOP_STYLE:
 	case CSS_PROP_BORDER_RIGHT_STYLE:
@@ -14298,6 +14299,7 @@ cascade_apply(
 				style->line_height.value = style->font_size * style->line_height.value / 100.0f + style->line_height.offset;
 				style->line_height.offset = 0;
 			}
+			style->line_height = cascade_nonnegative(style->line_height);
 		}
 		engine->work.line_px = cascade_line_pixels(style);
 
@@ -14352,7 +14354,7 @@ cascade_apply(
 		break;
 	case CSS_PROP_BORDER_SPACING_X:
 	case CSS_PROP_BORDER_SPACING_Y:
-		style->border_spacing[property - CSS_PROP_BORDER_SPACING_X] = cascade_length(engine, value, style->font_size).value;
+		style->border_spacing[property - CSS_PROP_BORDER_SPACING_X] = cascade_nonnegative(cascade_length(engine, value, style->font_size)).value;
 		break;
 	case CSS_PROP_TRANSFORM_LIST:
 		cascade_transforms(engine, style, value);
@@ -14624,14 +14626,14 @@ cascade_apply(
 		cascade_align(style, 0x100u, &style->justify_self, value->keyword);
 		break;
 	case CSS_PROP_ROW_GAP:
-		style->row_gap = cascade_length(engine, value, style->font_size);
+		style->row_gap = cascade_nonnegative(cascade_length(engine, value, style->font_size));
 		if (value->kind == CSS_VALUE_LENGTH && value->unit == CSS_DUNIT_PX && value->number < 0.0f) {
 			style->row_gap.unit = CSS_UNIT_NORMAL;
 			style->row_gap.value = 0;
 		}
 		break;
 	case CSS_PROP_COLUMN_GAP:
-		style->column_gap = cascade_length(engine, value, style->font_size);
+		style->column_gap = cascade_nonnegative(cascade_length(engine, value, style->font_size));
 		if (value->kind == CSS_VALUE_LENGTH && value->unit == CSS_DUNIT_PX && value->number < 0.0f) {
 			style->column_gap.unit = CSS_UNIT_NORMAL;
 			style->column_gap.value = 0;
@@ -14659,7 +14661,7 @@ cascade_apply(
 	case CSS_PROP_RADIUS_BOTTOM_LEFT_Y:
 		/* The corner is every second property, horizontal before vertical. */
 		style->radius[(property - CSS_PROP_RADIUS_TOP_LEFT_X) / 2][(property - CSS_PROP_RADIUS_TOP_LEFT_X) % 2] =
-		    cascade_length(engine, value, style->font_size);
+		    cascade_nonnegative(cascade_length(engine, value, style->font_size));
 		break;
 	case CSS_PROP_OPACITY:
 		style->opacity = value->number;
@@ -14755,10 +14757,10 @@ cascade_apply(
 		cascade_text_shadow(engine, style, value);
 		break;
 	case CSS_PROP_OUTLINE_WIDTH:
-		style->outline_width = cascade_length(engine, value, style->font_size).value;
+		style->outline_width = cascade_nonnegative(cascade_length(engine, value, style->font_size)).value;
 		break;
 	case CSS_PROP_TEXT_STROKE_WIDTH:
-		style->text_stroke_width = cascade_length(engine, value, style->font_size).value;
+		style->text_stroke_width = cascade_nonnegative(cascade_length(engine, value, style->font_size)).value;
 		break;
 	case CSS_PROP_TEXT_FILL_COLOR:
 		/* currentcolor stays a keyword (inherited as one): the glyphs then take the color. */
@@ -21194,6 +21196,19 @@ cascade_zero_length(void)
 	return length;
 }
 
+/*
+ * Holds a computed length of a property that cannot be negative (a calculation can make one so) at zero: pixels at
+ * once; a percentage with pixels keeps its sign until the layout measures it.
+ */
+static struct css_length
+cascade_nonnegative(
+	struct css_length length)
+{
+	if (length.unit == CSS_UNIT_PX && length.value < 0.0f)
+		length.value = 0.0f;
+	return length;
+}
+
 /* Converts a declared length to a computed one: pixels, a percentage or a keyword. */
 static struct css_length
 cascade_length(
@@ -21369,8 +21384,8 @@ cascade_font_size(
 	if (value->kind == CSS_VALUE_LENGTH && value->unit == CSS_DUNIT_CALC && value->calc != NULL) {
 		length = cascade_calc(engine, value->calc, parent_size * engine->work.zoom_rel);
 		if (length.unit == CSS_UNIT_PERCENT)
-			return parent_size * engine->work.zoom_rel * length.value / 100.0f + length.offset;
-		return length.value;
+			length.value = parent_size * engine->work.zoom_rel * length.value / 100.0f + length.offset;
+		return length.value < 0.0f ? 0.0f : length.value;
 	}
 
 	/* A keyword is its size at the default size. */
