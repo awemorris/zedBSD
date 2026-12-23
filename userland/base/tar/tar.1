@@ -24,7 +24,7 @@ A gzip archive is written with \fB\-z\fR and read through \fBgzip\fR(1), which r
 On reading, data compressed by \fBgzip\fR or \fBcompress\fR is recognized by its first bytes, so \fB\-z\fR is not needed there.
 .PP
 When creating or adding, each \fIfile\fR operand is archived, with the files under it when it is a directory.
-A leading \fB/\fR is removed from the names stored, and so are the slashes after a name and everything up to its last \fB..\fR component: \fB../lib/a\fR is stored as \fBlib/a\fR.
+A leading \fB/\fR is removed from the names stored, and so are the slashes after a name and everything up to its last \fB..\fR component: \fB../lib/a\fR is stored as \fBlib/a\fR. The first name that loses a \fB..\fR is told of on standard error, since files of different directories can then have one name in the archive.
 When listing or extracting, the \fIpattern\fR operands select the members whose names they match as \fBfnmatch\fR(3) patterns or are the same as, and the members under a directory they select so; a \fB/\fR at the end of a \fIpattern\fR is ignored. With no pattern every member is selected.
 A \fIpattern\fR that selects nothing in the whole archive is reported, and the members the others select are still listed or extracted.
 A member whose name is absolute or has a \fB..\fR component is not extracted, and no member is extracted through a symbolic link.

@@ -188,7 +188,15 @@ report "names: a hard link to a name with .." "src/a" "$("$TAR" -t -v -f names.t
 mkdir -p hard
 report "-x: the hard link" "0: a a" "$(run "$TAR" -x -f names.tar -C hard)$(echo $(cat hard/src/a hard/hard))"
 mkdir -p up
-report "pax -rw ../src/d" "0: x" "$(cd deep/inner && run "$PAX" -rw ../../src/d ../../up)$(cat up/src/d/x)"
+note="names are stored without everything up to their last ..|"
+report "pax -rw ../src/d" "0: pax: ${note}x" \
+    "$(cd deep/inner && run "$PAX" -rw ../../src/d ../../up)$(cat up/src/d/x)"
+report "-c ../src/d d/../a: said once" "0: tar: $note" "$(cd src && run "$TAR" -c -f ../names.tar ../src/d d/../a)"
+report "-r ../src/d" "0: tar: $note" "$(cd src && run "$TAR" -r -f ../names.tar ../src/d)"
+report "pax -w ../src/d" "0: pax: $note" "$(cd src && run "$PAX" -w -f ../names.tar ../src/d)"
+report "-c ./..a a..: nothing to say" "0: " "$(cd src && run "$TAR" -c -f ../names.tar ./..a a..)"
+echo ./../src/a >list
+report "-c -T with .." "0: tar: $note" "$(cd src && run "$TAR" -c -f ../names.tar -T ../list)"
 
 # Two names of one file can come to be the same name; the file is not lost.
 mkdir -p twice/inner

@@ -391,6 +391,12 @@ static int select_first_only;
  */
 static unsigned char *pattern_marks;
 
+/*
+ * Whether the user has been told that names lose what is up to their last ..
+ * part.  Set by the first name that does, so that it is said once in a run.
+ */
+static int parents_dropped;
+
 /* Whether each file or member is shown to the user to be renamed (-i). */
 static int rename_interactively;
 
@@ -1332,25 +1338,35 @@ write_operands(
  *
  * Everything up to the last .. part, the leading slashes and the leading ./
  * parts are dropped, so the archive extracts relative to wherever it is read;
- * a path of only those is ".".
+ * a path of only those is ".".  The first name of a run that loses a .. part
+ * is told of on standard error; the exit status does not change by it.
  */
 const char *
 portable_name(
 	const char *name)
 {
 	const char *part;
+	const char *stored;
 	size_t length;
 
 	/* A name with .. in it would not be extracted; what follows the last one stays inside. */
+	stored = name;
 	part = name;
 	while (*part != '\0') {
 		length = strcspn(part, "/");
 		if (length == 2U && part[0] == '.' && part[1] == '.')
-			name = part + length;
+			stored = part + length;
 		part += length;
 		if (*part == '/')
 			part++;
 	}
+
+	/* Files of different directories can come to have one name by this, so it is said once. */
+	if (stored != name && !parents_dropped) {
+		fprintf(stderr, "%s: names are stored without everything up to their last ..\n", program_name);
+		parents_dropped = 1;
+	}
+	name = stored;
 
 	/* Continue while the operation condition remains true. */
 	while (name[0] == '/' || (name[0] == '.' && name[1] == '/'))
