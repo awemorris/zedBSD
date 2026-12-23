@@ -2299,7 +2299,19 @@ int css_engine_add_sheet(struct css_engine *engine, const uint16_t *units, size_
 int css_engine_orders_content(const struct css_engine *engine);
 int css_engine_add_sheet_origin(struct css_engine *engine, const uint16_t *units, size_t length, int origin);
 int css_engine_add_parsed(struct css_engine *engine, const struct css_sheet *sheet, const struct css_media *const *media, size_t media_count);
-int css_engine_add_owned(struct css_engine *engine, struct css_sheet *sheet, const struct css_media *const *media, size_t media_count);
+int css_engine_add_owned(struct css_engine *engine, struct css_sheet *sheet, const struct css_media *const *media, size_t media_count, size_t number);
+
+/*
+ * The cascade layers of a sheet with @import rules, which are ordered before and among those of the sheets it imports.  Before the
+ * imported sheets are added, css_engine_layers_begin notes the sheet (imported itself by the import-th @import of the sheet
+ * noted as within; 0 for none) and gives its number, 0 when it has no layers to note.  css_engine_layers_import then names
+ * the layers that come before each @import's sheet, and css_engine_add_layered adds the sheet with the rest of its layers.
+ * When one of these fails after the sheet was noted, css_engine_layers_drop forgets it before the sheet is freed.
+ */
+int css_engine_layers_begin(struct css_engine *engine, const struct css_sheet *sheet, const struct css_media *const *media, size_t media_count, size_t within, size_t import, size_t *number);
+int css_engine_layers_import(struct css_engine *engine, size_t number, size_t import);
+int css_engine_add_layered(struct css_engine *engine, const struct css_sheet *sheet, const struct css_media *const *media, size_t media_count, size_t number);
+void css_engine_layers_drop(struct css_engine *engine, size_t number);
 void css_engine_set_owner(struct css_engine *engine, struct dom_element *owner);
 
 /* Tells the engine that a page has shadow trees, so its selectors stay in their own tree. */
