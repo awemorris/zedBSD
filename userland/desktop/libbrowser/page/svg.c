@@ -456,7 +456,7 @@ static float svg_length(const char *text, float font_size, int *valid);
 static int svg_unit_size(const char **cursor, float font_size, float *size);
 static float svg_root_font_size(const struct dom_element *svg, const struct page_svg_paint *paint);
 static int svg_parse_color(const char *text, uint32_t *color, int *none, int *current);
-static void svg_style_apply(struct svg_style *style, const char *name, const char *value);
+static void svg_style_apply(struct svg_style *style, struct dom_document *document, const char *name, const char *value);
 static void svg_style_read(const struct dom_element *element, struct svg_style *style, int *hidden, int root);
 static int svg_root_skips(const char *name);
 static void svg_baseline_parse(const char *value, int alignment, enum svg_baseline *baseline);
@@ -484,9 +484,9 @@ static int svg_fill_source(struct svg_canvas *canvas, const struct svg_shape *sh
 static int svg_matrix_invert(const struct svg_matrix *matrix, struct svg_matrix *inverse);
 static int svg_css_style(struct svg_run *run, struct dom_element *node, struct css_style *scratch, const struct css_style **out);
 static const struct css_style *svg_css_of(struct svg_run *run, const struct dom_element *element, const struct css_style *parent, struct css_style **copy, const struct css_style **kept);
-static void svg_css_apply(struct svg_style *style, const struct css_style *computed, int *hidden);
-static void svg_ref_copy(char *out, const char *text);
-static void svg_ref_from_atom(char *out, const struct vm_string *url);
+static void svg_css_apply(struct svg_style *style, struct dom_document *document, const struct css_style *computed, int *hidden);
+static void svg_ref_copy(char *out, struct dom_document *document, const char *text);
+static void svg_ref_from_atom(char *out, struct dom_document *document, const struct vm_string *url);
 static uint64_t svg_hash_paint(uint64_t hash, const struct css_style *computed);
 static uint64_t svg_hash_bytes(uint64_t hash, const void *data, size_t length);
 static int svg_digest_walk(struct svg_run *run, struct dom_node *first, const struct css_style *parent, struct css_style *scratch, uint64_t *hash, int depth);
@@ -1245,7 +1245,7 @@ svg_walk(
 		svg_style_read(element, &style, &hidden, 0);
 		computed = svg_css_of(canvas->run, element, inherited->css, &copy, &style.css);
 		if (computed != NULL) {
-			svg_css_apply(&style, computed, &hidden);
+			svg_css_apply(&style, element->node.document, computed, &hidden);
 			style.opacity = computed->opacity;
 		}
 		if (hidden)
@@ -2004,7 +2004,7 @@ svg_text_children(
 		svg_style_read(inner, &own, &hidden, 0);
 		computed = svg_css_of(text->canvas->run, inner, style->css, &copy, &own.css);
 		if (computed != NULL)
-			svg_css_apply(&own, computed, &hidden);
+			svg_css_apply(&own, inner->node.document, computed, &hidden);
 		if (hidden)
 			continue;
 		/* A dominant-baseline of auto inside a text is the baseline of the element it is in. */
@@ -3114,23 +3114,31 @@ svg_parse_color(
 
 /*
  * Keeps the id a paint server reference names: the text after the first # up to a
- * parenthesis, a quote or a space.  A reference without an id is kept as a single
- * space, which names no element, so that what it paints is nothing.
+ * parenthesis, a quote or a space.  A reference without an id, or to another
+ * document, is kept as a single space, which names no element, so that what it
+ * paints is nothing.
  */
 static void
 svg_ref_copy(
 	char *out,
+	struct dom_document *document,
 	const char *text)
 {
+	const char *hash;
 	size_t length;
 
-	text = strchr(text, '#');
-	if (text == NULL) {
-		out[0] = ' ';
-		out[1] = '\0';
+	out[0] = ' ';
+	out[1] = '\0';
+	if (strncmp(text, "url(", 4) == 0)
+		text += 4;
+	while (*text == ' ')
+		text++;
+	if (*text == '\'' || *text == '"')
+		text++;
+	hash = strchr(text, '#');
+	if (hash == NULL || memchr(text, ')', (size_t)(hash - text)) != NULL || !page_reference_local(document, text, (size_t)(hash - text)))
 		return;
-	}
-	text++;
+	text = hash + 1;
 	length = 0;
 	while (text[length] != '\0' && text[length] != ')' && text[length] != '\'' && text[length] != '"' &&
 	    text[length] != ' ' && length < SVG_REF_MAX - 1U) {
@@ -3144,17 +3152,21 @@ svg_ref_copy(
 	}
 }
 
-/* Keeps the id a computed style's paint server reference (an atom of the url as written) names: the text after its last #; a reference that has none, or is not ASCII, is kept as a space. */
+/* Keeps the id a computed style's paint server reference (an atom of the url as written) names: the text after its last #; a reference that has none, is not ASCII or is to another document is kept as a space. */
 static void
 svg_ref_from_atom(
 	char *out,
+	struct dom_document *document,
 	const struct vm_string *url)
 {
 	char text[SVG_REF_MAX];
+	struct wb_buffer before;
+	const char *mark;
 	size_t hash;
 	size_t length;
 	size_t index;
 	uint16_t unit;
+	int local;
 
 	out[0] = ' ';
 	out[1] = '\0';
@@ -3174,6 +3186,18 @@ svg_ref_from_atom(
 	}
 	if (length == 0)
 		return;
+
+	/* The text before the fragment names the document itself, or another. */
+	if (hash != 0) {
+		wb_buffer_init(&before);
+		mark = NULL;
+		if (vm_string_to_utf8(url, &before) == 0)
+			mark = strrchr(wb_buffer_string(&before), '#');
+		local = mark != NULL && page_reference_local(document, wb_buffer_string(&before), (size_t)(mark - wb_buffer_string(&before)));
+		wb_buffer_release(&before);
+		if (!local)
+			return;
+	}
 	memcpy(out, text, length);
 	out[length] = '\0';
 }
@@ -3182,6 +3206,7 @@ svg_ref_from_atom(
 static void
 svg_style_apply(
 	struct svg_style *style,
+	struct dom_document *document,
 	const char *name,
 	const char *value)
 {
@@ -3195,7 +3220,7 @@ svg_style_apply(
 		if (strncmp(value, "url(", 4) == 0) {
 			style->fill_none = 0;
 			style->fill_current = 0;
-			svg_ref_copy(style->fill_ref, value);
+			svg_ref_copy(style->fill_ref, document, value);
 			style->fill_fallback = svg_paint_fallback(value, &style->fill, &style->fill_current);
 		} else if (svg_parse_color(value, &color, &none, &current)) {
 			style->fill_ref[0] = '\0';
@@ -3222,7 +3247,7 @@ svg_style_apply(
 		if (strncmp(value, "url(", 4) == 0) {
 			style->stroke_none = 0;
 			style->stroke_current = 0;
-			svg_ref_copy(style->stroke_ref, value);
+			svg_ref_copy(style->stroke_ref, document, value);
 			style->stroke_fallback = svg_paint_fallback(value, &style->stroke, &style->stroke_current);
 		} else if (svg_parse_color(value, &color, &none, &current)) {
 			style->stroke_ref[0] = '\0';
@@ -3397,7 +3422,7 @@ svg_style_read(
 		wb_buffer_init(&buffer);
 		text = svg_attribute(element, names[index], &buffer);
 		if (text != NULL)
-			svg_style_apply(style, names[index], text);
+			svg_style_apply(style, element->node.document, names[index], text);
 		wb_buffer_release(&buffer);
 	}
 
@@ -3460,7 +3485,7 @@ svg_style_read(
 			continue;
 		if (strcmp(name, "display") == 0 && strncmp(value, "none", 4) == 0)
 			*hidden = 1;
-		svg_style_apply(style, name, value);
+		svg_style_apply(style, element->node.document, name, value);
 	}
 }
 
@@ -4590,6 +4615,7 @@ svg_css_of(
 static void
 svg_css_apply(
 	struct svg_style *style,
+	struct dom_document *document,
 	const struct css_style *computed,
 	int *hidden)
 {
@@ -4599,7 +4625,7 @@ svg_css_apply(
 	zoom = computed->zoom_eff > 0.0f ? computed->zoom_eff : 1.0f;
 	style->color = computed->color;
 	if (computed->fill_url != NULL) {
-		svg_ref_from_atom(style->fill_ref, computed->fill_url);
+		svg_ref_from_atom(style->fill_ref, document, computed->fill_url);
 		style->fill_none = 0;
 		style->fill_fallback = computed->fill_kind != CSS_PAINT_NONE;
 		style->fill_current = computed->fill_kind == CSS_PAINT_CURRENT;
@@ -4613,7 +4639,7 @@ svg_css_apply(
 			style->fill = computed->fill_color;
 	}
 	if (computed->stroke_url != NULL) {
-		svg_ref_from_atom(style->stroke_ref, computed->stroke_url);
+		svg_ref_from_atom(style->stroke_ref, document, computed->stroke_url);
 		style->stroke_none = 0;
 		style->stroke_fallback = computed->stroke_kind != CSS_PAINT_NONE;
 		style->stroke_current = computed->stroke_kind == CSS_PAINT_CURRENT;
@@ -5564,8 +5590,16 @@ svg_clip_path_of(
 		wb_buffer_release(&buffer);
 		return NULL;
 	}
+
+	/* An id, of an element of the element's own document. */
+	text += 4;
+	while (*text == ' ')
+		text++;
+	if (*text == '\'' || *text == '"')
+		text++;
 	start = strchr(text, '#');
-	if (start == NULL) {
+	if (start == NULL || memchr(text, ')', (size_t)(start - text)) != NULL ||
+	    !page_reference_local(element->node.document, text, (size_t)(start - text))) {
 		wb_buffer_release(&buffer);
 		return NULL;
 	}
@@ -5685,7 +5719,7 @@ page_svg_clip_shape(
 	memset(out, 0, sizeof(*out));
 
 	/* The clipPath of that id in the element's document. */
-	svg_ref_from_atom(reference, url);
+	svg_ref_from_atom(reference, element->node.document, url);
 	top = &element->node;
 	while (top->parent != NULL)
 		top = top->parent;
@@ -6659,7 +6693,7 @@ svg_draw_use(
 	copy = NULL;
 	computed = svg_css_of(canvas->run, target, style->css, &copy, &own.css);
 	if (computed != NULL) {
-		svg_css_apply(&own, computed, &hidden);
+		svg_css_apply(&own, target->node.document, computed, &hidden);
 		own.opacity = computed->opacity;
 	}
 	error = hidden ? 0 : svg_draw_faded(canvas, target, element, NULL, &placed, &own, style->opacity, depth + 1);

@@ -1122,6 +1122,7 @@ void page_icon_cancel(struct page *page);
 int page_may_open(const char *base, const char *href);
 int page_data_target(const char *base, const char *href);
 int page_resolve_document(const char *base, const char *href, struct wb_buffer *out);
+int page_reference_local(struct dom_document *document, const char *text, size_t length);
 int page_record_visited(struct page *page, const struct wb_buffer *url);
 void page_images_init(struct page *page);
 int page_images_fetch_deferred(struct page *page);
