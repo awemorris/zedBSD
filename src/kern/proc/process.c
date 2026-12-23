@@ -3300,7 +3300,9 @@ process_group_recheck_locked(
 		have_member = 1;
 		if ((member->flags & PROCESS_PGRP_ORPHANED) == 0)
 			was_orphaned = 0;
-		if (member->state == PROCESS_STOPPED)
+
+		/* A stop under a tracer is the tracer's, not one of the job. */
+		if (member->state == PROCESS_STOPPED && !member->traced)
 			stopped = 1;
 
 		/* A tracer is a parent for the wait only: the one a traced process was taken from still counts. */

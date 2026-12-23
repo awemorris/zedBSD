@@ -1835,6 +1835,22 @@ test_job_shell_ends(
 	job_told(0);
 }
 
+/* A tracee stopped for its tracer is no stopped member: when the shell ends the job is not told, and the stop stays. */
+static void
+test_job_trace_stop_only(
+	pid_t session)
+{
+	job_init(session, 100);
+	other_fx.process.state = PROCESS_RUNNING;
+	attach_and_stop();
+	run_exit(&shell_fx);
+	CHECK(process_pgrp_is_orphaned(&tracee_fx.process));
+	job_told(0);
+	CHECK(tracee_fx.process.traced);
+	CHECK(tracee_fx.process.trace_stopped);
+	CHECK(tracee_fx.process.state == PROCESS_STOPPED);
+}
+
 /* The tracer ends between the start of the shell's exit and its end: the job is told once. */
 static void
 test_job_both_end(
@@ -1961,6 +1977,7 @@ main(void)
 	for (index = 0; index < 2; index++) {
 		test_job_traced(job_tracer_sessions[index]);
 		test_job_shell_ends(job_tracer_sessions[index]);
+		test_job_trace_stop_only(job_tracer_sessions[index]);
 		test_job_both_end(job_tracer_sessions[index]);
 		test_job_leader_ends(job_tracer_sessions[index]);
 		test_job_orphaned_before(job_tracer_sessions[index]);
