@@ -3927,7 +3927,8 @@ svg_matrix_parse(
  * transform-origin, measured in the svg's viewport or, with another
  * transform-box, in the element's bounding box; without one it is its
  * transform attribute, and so it is for an element whose bounding box is not
- * known.  Tells whether it has one.
+ * known.  An element whose display is contents has no transform.  Tells
+ * whether it has one.
  */
 static int
 svg_transform_of(
@@ -3943,6 +3944,10 @@ svg_transform_of(
 	float box[4];
 	int boxed;
 	int found;
+
+	/* An element whose display is contents has no box, and so no transform. */
+	if (computed != NULL && computed->display == CSS_DISPLAY_CONTENTS)
+		return 0;
 
 	/* The reference box is the viewport, or the element's bounding box for any other transform-box. */
 	box[0] = 0.0f;
@@ -5200,8 +5205,10 @@ svg_hash_paint(
 	const struct css_style *computed)
 {
 	int none;
+	int contents;
 
 	none = computed->display == CSS_DISPLAY_NONE;
+	contents = computed->display == CSS_DISPLAY_CONTENTS;
 	hash = svg_hash_bytes(hash, &computed->color, sizeof(computed->color));
 	hash = svg_hash_bytes(hash, &computed->fill_color, sizeof(computed->fill_color));
 	hash = svg_hash_bytes(hash, &computed->fill_kind, sizeof(computed->fill_kind));
@@ -5237,6 +5244,7 @@ svg_hash_paint(
 	hash = svg_hash_bytes(hash, computed->scale_own, sizeof(computed->scale_own));
 	hash = svg_hash_bytes(hash, computed->transform_origin, sizeof(computed->transform_origin));
 	hash = svg_hash_bytes(hash, &computed->transform_box, sizeof(computed->transform_box));
+	hash = svg_hash_bytes(hash, &contents, sizeof(contents));
 	return svg_hash_bytes(hash, &none, sizeof(none));
 }
 

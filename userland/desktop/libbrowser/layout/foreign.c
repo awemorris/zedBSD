@@ -190,7 +190,7 @@ foreign_visit(
 /*
  * Adds a style's transform to the ones around it, when it has one (the list of functions is copied: the style goes).
  * A group, a link or a switch whose transform-box is its bounding box, which is not known here, keeps its transform
- * attribute alone.
+ * attribute alone; one whose display is contents has no transform.
  */
 static int
 foreign_step(
@@ -208,6 +208,10 @@ foreign_step(
 	int attribute;
 	int is_foreign;
 	int error;
+
+	/* An element whose display is contents has no box, and so no transform. */
+	if (style->display == CSS_DISPLAY_CONTENTS)
+		return 0;
 
 	/* A foreignObject's bounding box is its rectangle; a group has none here. */
 	is_foreign = element->tag == DOM_TAG_FOREIGNOBJECT;
