@@ -70,9 +70,9 @@ does not raise
 .PP
 The float functions widen the argument to double, call the double
 function and convert the result to float.
-The long double functions convert the argument to double, call the double
-function and convert the result back, so they have the precision of
-double.
+The long double functions work on the long double value itself, so they
+have the precision of long double.
+On i386 and PowerPC, long double has the same format as double.
 .SH SEE ALSO
 .BR rint (3),
 .BR fmod (3),
