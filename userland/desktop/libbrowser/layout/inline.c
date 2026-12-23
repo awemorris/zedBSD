@@ -404,6 +404,9 @@ layout_inline(
 	int vertical;
 	int error;
 
+	/* The lines laid in the box, with its width, are part of its trace. */
+	layout_trace_operation(tree, box, LAYOUT_TRACE_INLINE, box->width, 0);
+
 	/* Bounded text-only vertical blocks map logical lines to physical axes. */
 	rl_non_grid = box->style->width.unit == CSS_UNIT_PX &&
 	    box->style->height.unit == CSS_UNIT_PX &&
