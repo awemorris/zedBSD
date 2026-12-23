@@ -22,9 +22,10 @@
  * missing name, each with and without a slash; that a refused call leaves
  * the names as they were; that a removal followed by an exclusive creation,
  * as install does, keeps the file; that the permission and read-only
- * refusals come before the slash; that names changed just before the
- * namespace transaction are judged as they are then; and that references,
- * path buffers, transactions and open files balance after every call.
+ * refusals come before the slash; that a mounted name with a slash is busy;
+ * that names changed just before the namespace transaction are judged as they
+ * are then; and that references, path buffers, transactions, storage guards
+ * and open files balance after every call.
  *
  * Build and run from the top of the tree:
  *   sh tests/name-slash-host-test.sh
@@ -215,6 +216,13 @@ static struct file *committed;
 static int held;
 static int buffer_count;
 static int path_count;
+static int guard_count;
+
+/*
+ * The name in the work directory that another file system is mounted on, or
+ * NULL when nothing is mounted.  fresh() clears it.
+ */
+static const char *mounted_name;
 
 /*
  * What another process does just before the next transaction begins: it
@@ -605,15 +613,31 @@ mount_cross_path_parent(
 }
 
 /*
- * Allows every name to change.
+ * Refuses to change the name a case mounted on, and allows every other.
  */
 int
 mount_namespace_check_name(
 	struct inode *directory,
 	const struct componentname *name)
 {
-	(void)directory;
-	(void)name;
+	size_t length;
+	int difference;
+
+	/* Without a mount every name may change; a mount is in the work directory. */
+	if (mounted_name == NULL || directory != &work->inode)
+		return 0;
+
+	/* Allows a name of another length. */
+	length = kern_strlen(mounted_name);
+	if (length != name->cn_namelen)
+		return 0;
+
+	/* Refuses the mounted name. */
+	difference = kern_memcmp(mounted_name, name->cn_nameptr, length);
+	if (difference == 0)
+		return EBUSY;
+
+	/* Succeeded: another name may change. */
 	return 0;
 }
 
@@ -684,7 +708,7 @@ mount_vfs_transaction_join(
 }
 
 /*
- * Allows every change to the storage of a file.
+ * Allows every change to the storage of a file, and counts its guard.
  */
 int
 backing_mutation_begin_inode(
@@ -693,17 +717,23 @@ backing_mutation_begin_inode(
 {
 	(void)inode;
 	(void)guard;
+
+	/* The caller holds one more guard, which it has to end. */
+	guard_count++;
 	return 0;
 }
 
 /*
- * Ends a change to the storage of a file.
+ * Ends a change to the storage of a file, and the count of its guard.
  */
 void
 backing_mutation_end(
 	struct backing_mutation_guard *guard)
 {
 	(void)guard;
+
+	/* The caller holds one guard fewer. */
+	guard_count--;
 }
 
 /*
@@ -1397,6 +1427,8 @@ fresh(void)
 	held = 0;
 	buffer_count = 0;
 	path_count = 0;
+	guard_count = 0;
+	mounted_name = NULL;
 	race_armed = 0;
 	race_remove = NULL;
 	race_make = NULL;
@@ -1469,13 +1501,15 @@ check_balance(
 	unsigned references;
 	size_t open_files;
 
-	/* Checks the transaction, the buffers and the path references. */
+	/* Checks the transaction, the buffers, the path references and the storage guards. */
 	if (held != 0)
 		fail(label, "transaction not left");
 	if (buffer_count != 0)
 		fail(label, "path buffer kept");
 	if (path_count != 0)
 		fail(label, "path reference kept");
+	if (guard_count != 0)
+		fail(label, "storage guards differ");
 
 	/* Checks that no file stays open. */
 	open_files = file_count();
@@ -2030,6 +2064,12 @@ test_refusals(void)
 		(void)snprintf(label, sizeof(label), "read-only %s", cases[index].label);
 		check_call(label, cases[index].operation, cases[index].path, EROFS, 0);
 	}
+
+	/* A name another file system is mounted on is EBUSY. */
+	fresh();
+	(void)object_make(work, INODE_DIR, "mnt", NULL);
+	mounted_name = "mnt";
+	check_call("mounted unlink(mnt/)", OP_UNLINK, "mnt/", EBUSY, 0);
 }
 
 /* Changes names just before the transaction of a call. */

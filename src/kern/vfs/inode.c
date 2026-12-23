@@ -2278,6 +2278,8 @@ new_name_check(
 		error = inode_lookup(directory, name, &existing);
 		if (error != 0)
 			return error;
+
+		/* Gives back the object, of which only its being there matters. */
 		inode_release(existing);
 
 		/* Reports the taken name. */
@@ -2542,6 +2544,7 @@ inode_rename_locked(
 		return ENOTDIR;
 	}
 
+	/* Keeps a source that a mount covers, or that holds one, in its place. */
 	error = mount_namespace_check_inode(source);
 	if (error != 0) {
 		inode_release(source);
