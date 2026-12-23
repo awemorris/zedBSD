@@ -514,6 +514,7 @@ open_preprocessor(
 		pp_options->preprocessed = 1;
 	pp_options->pedantic = options->pedantic;
 	pp_options->pedantic_errors = options->pedantic_errors;
+	pp_options->strict_iso = options->strict_ansi;
 	pp_options->warn_newline_eof = options->warn_newline_eof;
 	pp_options->has_source_epoch = options->has_source_epoch;
 	pp_options->source_epoch = options->source_epoch;

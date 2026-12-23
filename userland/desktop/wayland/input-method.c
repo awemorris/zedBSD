@@ -52,6 +52,7 @@
 #include "desktop.h"
 
 #include "userland/desktop/paths.h"
+#include "userland/desktop/typed-log.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -2298,6 +2299,7 @@ ime_send_key(
 {
 	uint32_t words[4];
 	int hidden;
+	int shown;
 
 	/* A serial, the time, the evdev code and the state. */
 	words[0] = kwl_next_serial(server);
@@ -2308,8 +2310,14 @@ ime_send_key(
 
 	/* When the key went to the input method, for the key's latency (the per-frame lines). */
 	hidden = kwl_input_key_hidden(server, key);
-	if (server->log_frames && !hidden)
-		printf("KWL KEY to=ime key=%u state=%u at_us=%llu\n", key, state, (unsigned long long)kwl_log_us());
+	if (server->log_frames && !hidden) {
+		/* Which key only when the typed texts are asked for. */
+		shown = typed_log_shown();
+		if (shown)
+			printf("KWL KEY to=ime key=%u state=%u at_us=%llu\n", key, state, (unsigned long long)kwl_log_us());
+		else
+			printf("KWL KEY to=ime state=%u at_us=%llu\n", state, (unsigned long long)kwl_log_us());
+	}
 }
 
 /*

@@ -70,6 +70,14 @@ struct process_wait_event {
 #define PROCESS_WAIT_EVENT_STOPPED	0x02U
 #define PROCESS_WAIT_EVENT_CONTINUED	0x04U
 
+/*
+ * A bit of the options of process_wait_select() and
+ * process_wait_select_mask() inside the kernel: the sleep may end on a
+ * pending cancellation of the calling thread.  It is never taken from the
+ * options a user passes.
+ */
+#define PROCESS_WAIT_CANCELABLE		0x10000
+
 struct process_vfork_wait;
 
 struct process {
@@ -461,11 +469,6 @@ process_attach_boot_cwd(
 void
 process_free_mem(
 	struct process *process);
-
-int
-process_wait(
-	struct process *process,
-	int *status);
 
 pid_t
 process_waitpid(

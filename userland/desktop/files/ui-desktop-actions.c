@@ -20,6 +20,7 @@
 #include "files.h"
 
 #include "userland/desktop/paths.h"
+#include "userland/desktop/typed-log.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -145,6 +146,8 @@ fm_desktop_rename_end(
 	int old_there;
 	int new_there;
 	int error;
+	char room[TYPED_LOG_ROOM];
+	const char *said;
 
 	/* The names and paths before and after, taken before the change ends. */
 	snprintf(old_path, sizeof(old_path), "%s", app->rename_path);
@@ -175,7 +178,8 @@ fm_desktop_rename_end(
 
 	/* Its place under the new name. */
 	error = fm_desktop_layout_rename(&app->desk, old_name, new_name);
-	fm_log("DESKTOP rename from=%s to=%s error=%d", old_name, new_name, error);
+	said = typed_log_text(room, new_name);
+	fm_log("DESKTOP rename from=%s to=%s error=%d", old_name, said, error);
 
 	/* Succeeded: the saved-place rename has been reported. */
 	return;

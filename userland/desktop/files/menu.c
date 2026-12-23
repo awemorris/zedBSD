@@ -297,7 +297,7 @@ fm_menu_context(
 	}
 
 	/* The log line the tests read. */
-	fm_log("CONTEXT-MENU open rows=%u x=%d y=%d serial=%u", context->count, x, y, menu->window->button_serial);
+	fm_log("CONTEXT-MENU open rows=%u x=%d y=%d", context->count, x, y);
 }
 
 /*
@@ -315,13 +315,13 @@ fm_menu_chosen(
 	/* A context menu's row: its own action. */
 	if (event->code > FM_CONTEXT_ACTION) {
 		action = event->code - FM_CONTEXT_ACTION;
-		fm_log("CONTEXT-MENU item=%d action=%u serial=%u", (int)event->id, action, event->serial);
+		fm_log("CONTEXT-MENU item=%d action=%u", (int)event->id, action);
 		fm_window_action(menu->window, action);
 		return;
 	}
 
 	/* An item of the menus, after the inputs that came before it. */
-	fm_log("MENU item=%d action=%u serial=%u", (int)event->id, event->code, event->serial);
+	fm_log("MENU item=%d action=%u", (int)event->id, event->code);
 	fm_window_action(menu->window, event->code);
 }
 

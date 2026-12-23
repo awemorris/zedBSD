@@ -326,6 +326,8 @@ struct browser_view {
 	char *history_referrer[VIEW_HISTORY_MAX];
 	/* Whether each step's page is what a POST brought, which is never asked for again without its body being sent anew. */
 	char history_posted[VIEW_HISTORY_MAX];
+	/* How many entries of the session history each step's document has (its pushState entries and frames' steps). */
+	uint32_t history_entries[VIEW_HISTORY_MAX];
 	size_t history_count;
 	size_t history_index;
 	layout_unit scroll_y;
@@ -606,6 +608,10 @@ static void view_warn_insecure_post(struct browser_view *view, const char *initi
 static int view_keeps_page(struct browser_view *view, const struct net_response *response, const char *url, const char **reason);
 static int view_follow(struct browser_view *view, const char *target, int from_page, const char *referrer, int policy, const char *initiator, const struct bind_post *post);
 static void view_script_navigation(struct browser_view *view);
+static void view_history_go(struct browser_view *view, int entries);
+static void view_history_give(const struct browser_view *view, struct page *page, int step, size_t history_index);
+static void view_history_truncate(struct browser_view *view);
+static int view_history_take(struct browser_view *view);
 static void view_script_navigation_of(struct browser_view *view, struct page *page, const char *from, int step, size_t history_index);
 static void view_parse_navigation(struct browser_view *view);
 static void view_script_open(struct browser_view *view);
@@ -619,7 +625,7 @@ static void view_keep(struct browser_view *view, struct page *page, size_t index
 static void view_kept_remove(struct browser_view *view, size_t slot, int destroy);
 static int view_restore(struct browser_view *view, size_t index);
 static int view_make_page(struct browser_view *view, int64_t began_us, struct page **page);
-static int view_open_page(struct browser_view *view, const char *path, const char *navigation_type, struct page **page);
+static int view_open_page(struct browser_view *view, const char *path, int step, size_t history_index, struct page **page);
 static const char *view_navigation_type(const struct browser_view *view, int step, size_t history_index);
 static int view_show_page(struct browser_view *view, struct page *page, const char *path, int step, size_t history_index);
 static void view_page_adopt(struct browser_view *view, struct page *page);
@@ -993,6 +999,13 @@ view_before_unload(
 	free(dropped);
 	if (bind_take_open(page->window, &asked))
 		bind_open_request_release(&asked);
+
+	/* Nor is a push or a history.go() then: the step away under way wins. */
+	(void)bind_take_history_pushed(page->window);
+	(void)bind_take_history_go(page->window);
+
+	/* A push then dropped no step, so the document learns the entries around it again. */
+	view_history_give(view, page, VIEW_STEP_KEEP, view->history_index);
 }
 
 /* Ends a view: its objects on the caller's GPU, a load under way, the page, the history and the loader, in that order. */
@@ -1285,6 +1298,12 @@ browser_view_go(
 		return error;
 	}
 
+	/*
+	 * The history as the page's scripts left it (a push drops the steps after it); a reload goes to the URL they gave
+	 * the page last, even in the same turn.
+	 */
+	(void)view_update_location(view);
+
 	/* No step before the first or after the last. */
 	possible = browser_view_can_go(view, steps);
 	if (!possible)
@@ -1296,9 +1315,6 @@ browser_view_go(
 		index -= (size_t)-(int64_t)steps;
 	else
 		index += (size_t)steps;
-
-	/* A reload goes to the URL the page's scripts gave it last, even in the same turn. */
-	(void)view_update_location(view);
 
 	/* A page a POST brought is not loaded again: it stays as it is, and the console says why. */
 	if (steps == 0 && view->history_posted[index]) {
@@ -6680,7 +6696,7 @@ view_navigate(
 
 	/* Any other page is read at once, and shown. */
 	view_stop_load(view, 0);
-	error = view_open_page(view, path, view_navigation_type(view, step, history_index), &page);
+	error = view_open_page(view, path, step, history_index, &page);
 	if (error != 0)
 		return error;
 	error = view_show_page(view, page, path, step, history_index);
@@ -6824,12 +6840,16 @@ view_make_remote_page(
 	return 0;
 }
 
-/* Makes a page and reads a location into it; a failure goes to the load callback. */
+/*
+ * Makes a page and reads into it a location that joins the history at history_index by step; a failure goes to the
+ * load callback.
+ */
 static int
 view_open_page(
 	struct browser_view *view,
 	const char *path,
-	const char *navigation_type,
+	int step,
+	size_t history_index,
 	struct page **page)
 {
 	struct page *loaded;
@@ -6843,8 +6863,11 @@ view_open_page(
 		return error;
 	}
 
+	/* The entries around the document in the history, for its scripts. */
+	view_history_give(view, loaded, step, history_index);
+
 	/* The location. */
-	loaded->navigation_type = navigation_type;
+	loaded->navigation_type = view_navigation_type(view, step, history_index);
 	error = page_load_location(loaded, path);
 	if (error != 0) {
 		view_failed(view, path, error, page_failure_reason(loaded));
@@ -6918,8 +6941,8 @@ view_show_page(
 		return ENOMEM;
 	}
 
-	/* A replacing step with nothing to replace is a new one. */
-	if (step == VIEW_STEP_REPLACE && (view->history_count == 0 || history_index >= view->history_count))
+	/* A step that replaces or shows again one the history no longer has (a push dropped it) is a new one. */
+	if (step != VIEW_STEP_NEW && (view->history_count == 0 || history_index >= view->history_count))
 		step = VIEW_STEP_NEW;
 
 	/* Reserves the new history entry while every old page and forward step is still owned. */
@@ -6969,6 +6992,14 @@ view_show_page(
 		view_fullscreen_left(view);
 	view_clipboard_abandon(&view->clipboard, view, view->page, &view->callbacks);
 
+	/* A new step leaves the document shown at its current entry: the entries after it go, and from the step's count. */
+	if (step == VIEW_STEP_NEW && view->page != NULL && view->history_count != 0) {
+		error = bind_window_history_leave(view->page->window);
+		if (error != 0 && view->callbacks.script_error != NULL)
+			view->callbacks.script_error(view->callbacks.context, view, error);
+		(void)view_history_take(view);
+	}
+
 	/*
 	 * The new page replaces the old one (kept for Back and Forward, unless it
 	 * is the same step loaded again or the step it replaces), from its top,
@@ -7001,22 +7032,14 @@ view_show_page(
 
 	/* A new step drops the steps after the one shown, and the oldest when the history is full. */
 	if (step == VIEW_STEP_NEW) {
-		for (index = view->history_index + 1U; index < view->history_count; index++) {
-			free(view->history[index]);
-			free(view->history_referrer[index]);
-		}
-		if (view->history_count != 0)
-			view->history_count = view->history_index + 1U;
-		for (index = view->kept_count; index > 0; index--) {
-			if (view->kept[index - 1U].index >= view->history_count)
-				view_kept_remove(view, index - 1U, 1);
-		}
+		view_history_truncate(view);
 		if (view->history_count == VIEW_HISTORY_MAX) {
 			free(view->history[0]);
 			free(view->history_referrer[0]);
 			memmove(view->history, view->history + 1, (VIEW_HISTORY_MAX - 1U) * sizeof(view->history[0]));
 			memmove(view->history_referrer, view->history_referrer + 1, (VIEW_HISTORY_MAX - 1U) * sizeof(view->history_referrer[0]));
 			memmove(view->history_posted, view->history_posted + 1, (VIEW_HISTORY_MAX - 1U) * sizeof(view->history_posted[0]));
+			memmove(view->history_entries, view->history_entries + 1, (VIEW_HISTORY_MAX - 1U) * sizeof(view->history_entries[0]));
 			view->history_count--;
 			for (index = view->kept_count; index > 0; index--) {
 				if (view->kept[index - 1U].index == 0)
@@ -7049,6 +7072,10 @@ view_show_page(
 
 	/* Whether the step's page is what a POST brought. */
 	view->history_posted[view->history_index] = (char)(page->posted != 0);
+
+	/* The step counts the document's entries (a push while it loaded drops the steps after it), and the document learns those around it. */
+	(void)view_history_take(view);
+	view_history_give(view, view->page, VIEW_STEP_KEEP, view->history_index);
 
 	/* Its title (it is laid out at the view's size when it is drawn). */
 	wb_buffer_clear(&view->title);
@@ -7786,6 +7813,7 @@ view_commit_document(
 
 		/* The Content-Security-Policies its response's headers carry, read before its first script runs. */
 		error = page_policy_install(page->window, view->arrived_status, view->arrived_headers, view->arrived_headers_length, url);
+		view_history_give(view, page, step, history_index);
 		if (error == 0) {
 			page_navigation_timing(page->window, url, view->arrived_status, mime, mime_length, length, &view->arrived_timing,
 			    view_navigation_type(view, step, history_index));
@@ -7890,6 +7918,10 @@ view_keep(
 		page_destroy(page);
 		return;
 	}
+
+	/* A push or a history.go() of its pagehide is not carried out: the step away under way wins. */
+	(void)bind_take_history_pushed(page->window);
+	(void)bind_take_history_go(page->window);
 
 	/*
 	 * The step of the page shown takes the URL its scripts gave it last (in
@@ -8023,6 +8055,9 @@ view_restore(
 	if (view->callbacks.committed != NULL)
 		view->callbacks.committed(view->callbacks.context, view);
 	view_redraw(view);
+
+	/* Its document learns the entries around it now. */
+	view_history_give(view, view->page, VIEW_STEP_KEEP, index);
 
 	/* The page hears that it is shown again from the pages kept for the history, then what its requests and its writes of the clipboard brought meanwhile. */
 	(void)page_page_transition(view->page, "pageshow", 1);
@@ -8363,7 +8398,8 @@ view_prefetch_page(
 		page->posted = view->arrived_posted;
 		page_sandbox_add(page, view->arrived_sandbox);
 
-		/* The Content-Security-Policies its response's headers carry and its referrer, before its first script runs. */
+		/* The entries around the document in the history, and the Content-Security-Policies its response's headers carry and its referrer, before its first script runs. */
+		view_history_give(view, page, view->pending_step, view->pending_index);
 		error = page_policy_install(page->window, view->arrived_status, view->arrived_headers, view->arrived_headers_length, url);
 		if (error == 0)
 			view_navigation_timing(view, page, url, mime, mime_length, length);
@@ -9504,8 +9540,10 @@ view_update_title(
  * Takes the page's URL again when its scripts changed it within the
  * document (pushState, replaceState, a fragment, a traversal of its own
  * entries): the location shown and the history's step shown take it, so
- * that a reload and the page kept for the step go to it.  Reports whether
- * it changed (an allocation that fails leaves it for the next look).
+ * that a reload and the page kept for the step go to it.  The step shown
+ * takes the number of the document's entries too.  Reports whether the URL
+ * or the steps of the history changed (an allocation that fails leaves the
+ * URL for the next look).
  */
 static int
 view_update_location(
@@ -9516,12 +9554,16 @@ view_update_location(
 	size_t length;
 	size_t old_length;
 	int differs;
+	int dropped;
+
+	/* The entries the document has now, first: a push may leave the URL as it was. */
+	dropped = view_history_take(view);
 
 	/* The same URL is no change. */
 	if (view->page == NULL || view->page->base == NULL || view->path == NULL)
-		return 0;
+		return dropped;
 	if (strcmp(view->page->base, view->path) == 0)
-		return 0;
+		return dropped;
 
 	/* The copies, before either is replaced. */
 	path = strdup(view->page->base);
@@ -9529,7 +9571,7 @@ view_update_location(
 	if (path == NULL || step == NULL) {
 		free(path);
 		free(step);
-		return 0;
+		return dropped;
 	}
 
 	/* A URL that differs in more than its fragment is no longer the POST's: a reload asks for it with GET. */
@@ -10568,8 +10610,167 @@ static void
 view_script_navigation(
 	struct browser_view *view)
 {
+	int entries;
+
+	/* A history.go() past the document's own entries goes through the history (none when a navigation was asked too). */
+	entries = bind_take_history_go(view->page->window);
+	if (entries != 0) {
+		view_history_go(view, entries);
+		return;
+	}
+
 	/* From the page shown's location, a replacing one in place of its step. */
 	view_script_navigation_of(view, view->page, view->path, VIEW_STEP_REPLACE, view->history_index);
+}
+
+/*
+ * Goes the entries history.go() asked for past the shown document's own, across the documents of the history
+ * (negative: back): to the step whose document holds that entry, and there to the entry.
+ */
+static void
+view_history_go(
+	struct browser_view *view,
+	int entries)
+{
+	size_t index;
+	uint32_t left;
+	uint32_t entry;
+	int error;
+
+	/* The step whose document holds the entry, counted from the one shown. */
+	index = view->history_index;
+	if (entries < 0) {
+		left = (uint32_t)-(int64_t)entries;
+		for (;;) {
+			if (index == 0)
+				return;
+			index--;
+			if (left <= view->history_entries[index])
+				break;
+			left -= view->history_entries[index];
+		}
+
+		/* Counted back from that document's last entry. */
+		entry = view->history_entries[index] - left;
+	} else {
+		left = (uint32_t)entries;
+		for (;;) {
+			if (index + 1U >= view->history_count)
+				return;
+			index++;
+			if (left <= view->history_entries[index])
+				break;
+			left -= view->history_entries[index];
+		}
+
+		/* Counted on from that document's first entry. */
+		entry = left - 1U;
+	}
+
+	/* The step, as the program's Back and Forward take it (a failure is reported on the way). */
+	error = browser_view_go(view, (int)index - (int)view->history_index);
+	if (error != 0 || view->history_index != index || view->page == NULL)
+		return;
+
+	/* A page kept for the step may have been left at another of its entries; one loaded again has only one. */
+	error = bind_window_history_land(view->page->window, entry);
+	if (error != 0 && view->callbacks.script_error != NULL)
+		view->callbacks.script_error(view->callbacks.context, view, error);
+}
+
+/* Gives a page's window the number of entries of the history before and after its document, which joins it at history_index by step. */
+static void
+view_history_give(
+	const struct browser_view *view,
+	struct page *page,
+	int step,
+	size_t history_index)
+{
+	uint32_t before;
+	uint32_t after;
+	uint32_t kept;
+	size_t end;
+	size_t start;
+	size_t index;
+	int leaving;
+
+	/* A document at a step keeps the steps on both sides; a new one goes after the one shown and drops those past it. */
+	leaving = 0;
+	if (step == VIEW_STEP_NEW || history_index >= view->history_count) {
+		leaving = 1;
+		end = 0;
+		if (view->history_count != 0)
+			end = view->history_index + 1U;
+		start = view->history_count;
+	} else {
+		end = history_index;
+		start = history_index + 1U;
+	}
+
+	/* The entries of the steps on each side. */
+	before = 0;
+	for (index = 0; index < end; index++)
+		before += view->history_entries[index];
+
+	/* A new step leaves the document shown at its current entry: the entries after it are not counted. */
+	if (leaving && view->page != NULL && view->history_index < view->history_count) {
+		kept = bind_window_history_kept(view->page->window);
+		if (kept != 0) {
+			before -= view->history_entries[view->history_index];
+			before += kept;
+		}
+	}
+
+	after = 0;
+	for (index = start; index < view->history_count; index++)
+		after += view->history_entries[index];
+
+	bind_window_set_history(page->window, before, after);
+}
+
+/* Drops the steps after the one shown, with the pages kept for them. */
+static void
+view_history_truncate(
+	struct browser_view *view)
+{
+	size_t index;
+
+	/* The locations and referrers of those steps. */
+	for (index = view->history_index + 1U; index < view->history_count; index++) {
+		free(view->history[index]);
+		free(view->history_referrer[index]);
+	}
+	if (view->history_count != 0)
+		view->history_count = view->history_index + 1U;
+
+	/* Their kept pages. */
+	for (index = view->kept_count; index > 0; index--) {
+		if (view->kept[index - 1U].index >= view->history_count)
+			view_kept_remove(view, index - 1U, 1);
+	}
+}
+
+/*
+ * Takes into the step shown what its document tells of the history: the number of its entries, and a push, which
+ * drops the steps after it (as a new step does).  Reports whether steps were dropped.
+ */
+static int
+view_history_take(
+	struct browser_view *view)
+{
+	int pushed;
+
+	/* The page shown is the step at history_index. */
+	if (view->page == NULL || view->history_index >= view->history_count)
+		return 0;
+	view->history_entries[view->history_index] = bind_window_history_own(view->page->window);
+
+	/* A push ends the steps after this one. */
+	pushed = bind_take_history_pushed(view->page->window);
+	if (!pushed || view->history_index + 1U >= view->history_count)
+		return 0;
+	view_history_truncate(view);
+	return 1;
 }
 
 /*
@@ -10817,9 +11018,10 @@ view_warn_insecure_post(
 
 /*
  * Tells whether a top-level document's response brings no document to show: 204
- * and 205 say there is none, and an attachment is a file to save, which the view
- * cannot do yet (the console says so).  Returns 0 for a document, else an errno
- * value, and *reason the text that says why.
+ * and 205 say there is none, and an attachment, or a type the view cannot show,
+ * is a file to save, which the view cannot do yet (the console says so).
+ * Returns 0 for a document, else an errno value, and *reason the text that says
+ * why.
  */
 static int
 view_keeps_page(
@@ -10828,8 +11030,13 @@ view_keeps_page(
 	const char *url,
 	const char **reason)
 {
+	char type[PAGE_DOCUMENT_TYPE_MAX];
+	struct wb_buffer origin;
 	struct wb_buffer line;
+	struct net_url parts;
 	int attachment;
+	int nosniff;
+	int shown;
 	int error;
 
 	/* No content. */
@@ -10838,18 +11045,36 @@ view_keeps_page(
 		return ECANCELED;
 	}
 
-	/* A document to show. */
+	/* A document to show: not an attachment, and of a type that is shown. */
 	attachment = page_policy_attachment((const char *)response->headers.data, response->headers.length);
-	if (!attachment)
-		return 0;
+	if (!attachment) {
+		nosniff = page_policy_nosniff((const char *)response->headers.data, response->headers.length);
+		shown = page_response_shown(wb_buffer_string(&response->content_type), response->content_type.length, nosniff, response->body.data, response->body.length, type);
+		if (shown)
+			return 0;
+	}
 
-	/* A download, which is not made. */
+	/* A download, which is not made.  Only the origin of its URL is told, not its path or query, which may be private. */
+	wb_buffer_init(&origin);
 	wb_buffer_init(&line);
-	error = wb_buffer_printf(&line, "Downloads are not supported yet, so no file is saved: %s", url);
+	memset(&parts, 0, sizeof(parts));
+	error = net_url_parse(url, strlen(url), NULL, &parts);
+	if (error == 0)
+		error = net_url_component(&parts, NET_URL_ORIGIN, &origin);
+	if (error == 0 && attachment)
+		error = wb_buffer_printf(&line, "Downloads are not supported yet, so no file is saved: %s", wb_buffer_string(&origin));
+	else if (error == 0)
+		error = wb_buffer_printf(&line, "A document of type %s cannot be shown yet, and downloads are not supported, so no file is saved: %s", type, wb_buffer_string(&origin));
 	if (error == 0)
 		view_console(view, 1, wb_buffer_string(&line), line.length);
+	net_url_release(&parts);
+	wb_buffer_release(&origin);
 	wb_buffer_release(&line);
-	*reason = "Downloads are not supported yet.";
+
+	/* Says why a view with no page to show shows none. */
+	*reason = "Documents of this type cannot be shown yet.";
+	if (attachment)
+		*reason = "Downloads are not supported yet.";
 	return ENOTSUP;
 }
 

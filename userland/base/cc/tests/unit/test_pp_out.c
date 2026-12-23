@@ -97,6 +97,7 @@ static void check_text_file(const char *relative, const char *expected);
 static void check_program_assembler(void);
 static void check_program_errors(void);
 static void check_program_traditional(void);
+static void check_program_named_variadic(void);
 
 /*
  * Fills a case with the defaults: text named main.c, no options, no
@@ -351,6 +352,7 @@ tree_setup(void)
 	tree_write("in_nested.h", "text_of_nested\n#define NEST 4\n");
 	tree_write("in_imacros.c", "MAC NEST end\n");
 	tree_write("in_zed.c", "__ZEDBSD__ __ZCC__ __ZCC_MAJOR__ __ZEDBSD_CC__ __STDC__\n");
+	tree_write("in_prefix.c", "#define JOIN_(a,b) a ## b\n#define JOIN(a,b) JOIN_(a,b)\nJOIN(__USER_LABEL_PREFIX__, name) JOIN(__REGISTER_PREFIX__, rax)\n");
 	tree_write("in_dump.c", "#define E\n#define F(a,b) a ## b\n#define G(x,...) x\n#define U 1\n#undef U\n#define H __FILE__ + 2\nE\n");
 	tree_write("in_dd.c", "#define A 1\n#undef A\n#undef Q\n#define M(a,b) \\\n   a + \\\n   b\nM(1,2)\nx\n");
 	tree_write("in_dih.h", "int h;\n");
@@ -1458,6 +1460,10 @@ check_program_extra_options(void)
 	expect_program("", "-P -undef in_zed.c out_u2.i", 0, "out_u2.i", "__ZEDBSD__ __ZCC__ __ZCC_MAJOR__ __ZEDBSD_CC__ 1\n");
 	expect_program("", "-P -undef -std=c99 in_stdver.c out_u3.i", 0, "out_u3.i", "199901L\n");
 
+	/* The prefixes of symbol and register names are empty on ELF, and -undef leaves them out. */
+	expect_program("", "-P in_prefix.c out_u4.i", 0, "out_u4.i", "name rax\n");
+	expect_program("", "-P -undef in_prefix.c out_u5.i", 0, "out_u5.i", "__USER_LABEL_PREFIX__name __REGISTER_PREFIX__rax\n");
+
 	/* -dM writes the macros defined at the end in place of the text. */
 	expect_program("", "-undef -dM in_empty.c out_dm1.i", 0, "out_dm1.i", "#define __STDC__ 1\n#define __STDC_HOSTED__ 1\n");
 	expect_program("", "-undef -std=c99 -dM in_dump.c out_dm2.i", 0, "out_dm2.i",
@@ -1733,6 +1739,38 @@ check_program_traditional(void)
 }
 
 /*
+ * Checks named variable parameters "a..." and the comma of ", ## a" through the cpp program.
+ */
+static void
+check_program_named_variadic(void)
+{
+	/* A macro whose only parameter is variable keeps the comma of an empty list in ISO C as named, and drops it otherwise; H has a named parameter, so its comma goes away either way. */
+	tree_write("in_va1.c", "#define P(a...) p(0, ## a)\n#define H(x, a...) h(x, ## a)\nP() H(1)\n");
+	expect_program("", "-P -std=c17 in_va1.c out_va1.i", 0, "out_va1.i", "p(0,) h(1)\n");
+	expect_program("", "-P -std=c89 in_va1.c out_va2.i", 0, "out_va2.i", "p(0,) h(1)\n");
+	expect_program("", "-P -std=c23 in_va1.c out_va3.i", 0, "out_va3.i", "p(0,) h(1)\n");
+	expect_program("", "-P -std=gnu17 in_va1.c out_va4.i", 0, "out_va4.i", "p(0) h(1)\n");
+	expect_program("", "-P in_va1.c out_va5.i", 0, "out_va5.i", "p(0) h(1)\n");
+
+	/* -dM and -dD write the named parameter with its dots. */
+	tree_write("in_va2.c", "#define F(a...) f(a)\n#define G(x, a...) g(x , ## a)\n");
+	expect_program("", "-undef -dM in_va2.c out_va6.i", 0, "out_va6.i", "#define __STDC__ 1\n#define __STDC_HOSTED__ 1\n#define F(a...) f(a)\n#define G(x,a...) g(x , ## a)\n");
+	expect_program("", "-P -undef -dD in_va2.c out_va7.i", 0, "out_va7.i", "#define __STDC__ 1\n#define __STDC_HOSTED__ 1\n#define F(a...) f(a)\n#define G(x,a...) g(x , ## a)\n");
+
+	/* -D defines a named variable parameter too. */
+	tree_write("in_va3.c", "F(1,2) F()\n");
+	expect_program("", "-P -D 'F(a...)=f(0,##a)' in_va3.c out_va8.i", 0, "out_va8.i", "f(0,1,2) f(0)\n");
+
+	/* The traditional mode has no variadic macros, named ones neither. */
+	tree_write("in_va4.c", "#define F(a...) f(a)\n");
+	expect_program("", "-P -traditional in_va4.c out_va9.i", 1, NULL, NULL);
+
+	/* -C keeps a comment of the argument that follows the comma. */
+	tree_write("in_va5.c", "#define G(x, a...) g(x, ## a)\nG(1,/*t*/2)\n");
+	expect_program("", "-P -C in_va5.c out_va10.i", 0, "out_va10.i", "g(1,/*t*/2)\n");
+}
+
+/*
  * Checks the cpp program through the host executable, in its files, options and exit statuses.
  */
 static void
@@ -1748,6 +1786,7 @@ test_cpp_program(void)
 	check_program_assembler();
 	check_program_errors();
 	check_program_traditional();
+	check_program_named_variadic();
 }
 
 /*

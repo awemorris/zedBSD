@@ -868,6 +868,8 @@ struct page {
 	 * walk the whole tree each time.
 	 */
 	struct wb_vector frame_elements;
+	/* Nodes (struct dom_node *) whose scroll a frame's layout held, until the page's thread notes them once no lend is out (page_frame_scrolls_note). */
+	struct wb_vector scroll_settled;
 	uint32_t frame_elements_generation;
 	int frame_elements_valid;
 	/* Defer nested child-response checkpoints while the outer snapshot drains. */
@@ -1210,7 +1212,11 @@ int page_frame_policy_check(const char *headers, size_t headers_length, const ch
 unsigned page_policy_sandbox(const char *headers, size_t headers_length);
 /* Tells whether a response's Content-Disposition makes it a file to save rather than a document to show (frame-policy.c). */
 int page_policy_attachment(const char *headers, size_t headers_length);
+/* Tells whether a response's X-Content-Type-Options forbids telling its type from its bytes (frame-policy.c). */
+int page_policy_nosniff(const char *headers, size_t headers_length);
 int page_origin_sandboxed(const struct page *page);
+/* Reads an HTTP date of the preferred form into seconds since 1970; 0 for another form (media.c). */
+int page_http_date(const char *text, size_t length, int64_t *seconds);
 /* Gives a window the Content-Security-Policies a response's headers carry (frame-policy.c). */
 int page_policy_install(struct bind_window *window, int status, const char *headers, size_t headers_length, const char *self);
 /* Puts the page's document in the sandbox its headers set, before its first script runs (page.c). */
@@ -1750,6 +1756,8 @@ int page_scroll_step(struct page *page, struct dom_node *node, int step);
 /* The scroll of the page's own document where no view keeps it (a page a frame of another agent shows): moved as the person does (whether it moves; apply 0 only tells), and kept inside the document as it is laid out now. */
 int page_scroll_own(struct page *page, int apply, double delta_x, double delta_y);
 void page_scroll_keep(struct page *page);
+void page_scroll_settle(struct page *page, const struct layout_tree *tree);
+void page_frame_scrolls_note(struct page *page);
 
 /* Web Storage (storage.c): the window's calls, the release of an instance's or a view's areas, and the view's sessionStorage areas a page uses. */
 const struct bind_storage_calls *page_storage_calls(void);
@@ -2099,5 +2107,9 @@ int page_script_cors_fill(const char *origin, int cors, const char *location, st
 int page_script_fetch_cors_now(struct page *page, struct bind_window *window, const struct dom_element *element, int cors, const char *location, struct wb_buffer *bytes, struct wb_buffer *final_url, struct wb_buffer *mime, int *status);
 /* Declared MIME essence selects a supported native document kind; failures preserve content. */
 int page_document_content(const char *mime, size_t length, enum dom_document_content *content);
+/* The most bytes of a type's name page_response_shown gives back, its NUL included. */
+#define PAGE_DOCUMENT_TYPE_MAX	64
+/* Tells whether a response is shown as a document, and the type it has, from its declared type and first bytes (resource.c). */
+int page_response_shown(const char *mime, size_t mime_length, int nosniff, const unsigned char *bytes, size_t length, char *type);
 
 #endif
