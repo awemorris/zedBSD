@@ -316,7 +316,9 @@ static int script_scan_type_runs(const struct wb_buffer *type);
 static int script_scan_add(const char *base, const struct wb_buffer *src, int kind, int policy, struct wb_vector *locations, struct wb_vector *kinds, struct wb_vector *policies, size_t *known);
 static int script_scan_policy(const unsigned char *bytes, size_t length, size_t start, int meta, struct wb_buffer *scratch);
 static int script_scan_value_is(const struct wb_buffer *value, const char *lower);
-static int script_scan_note(size_t count, size_t known, size_t tag, int deferred, int cors, const struct wb_vector *locations, struct wb_vector *offsets, struct wb_vector *late, struct wb_vector *modes);
+static int script_scan_note(size_t count, size_t known, size_t tag, int deferred, int cors, const struct wb_vector *locations, struct wb_vector *offsets, struct wb_vector *late, struct wb_vector *modes, struct wb_vector *refused);
+static int script_scan_refuse(struct page_scan *scan, const unsigned char *bytes, size_t length, size_t attributes, size_t count, size_t known, int cors, int kind);
+static int script_scan_meta_csp(struct page_scan *scan, const unsigned char *bytes, size_t length, size_t at);
 static struct page_prefetched *script_prefetched_find(const struct page *page, const char *location, int cors);
 static int script_fetch_sync(void *context, const char *href, struct wb_buffer *bytes, struct wb_buffer *final_url);
 static void script_fetch_sync_done(void *context, int error, int status, const char *url, const char *headers, const unsigned char *bytes, size_t length, int type);
@@ -473,6 +475,7 @@ page_scan_init(
 	wb_vector_init(&scan->late, sizeof(int));
 	wb_vector_init(&scan->policies, sizeof(int));
 	wb_vector_init(&scan->modes, sizeof(int));
+	wb_vector_init(&scan->refused, sizeof(int));
 }
 
 /*
@@ -662,7 +665,9 @@ page_scan_feed(
 					error = script_scan_add(use, &src, NET_FETCH_SCRIPT, policy != 0 ? policy : meta, locations, kinds, policies, &known);
 				}
 				if (error == 0)
-					error = script_scan_note(count, known, tag_at, PAGE_SCAN_PRELOAD, cors, locations, offsets, late, modes);
+					error = script_scan_note(count, known, tag_at, PAGE_SCAN_PRELOAD, cors, locations, offsets, late, modes, &scan->refused);
+				if (error == 0)
+					error = script_scan_refuse(scan, bytes, length, attributes, count, known, cors, NET_FETCH_SCRIPT);
 				if (error != 0)
 					break;
 				if (locations->count != count)
@@ -702,7 +707,9 @@ page_scan_feed(
 					policy = script_scan_policy(bytes, length, attributes, 0, &src_unused);
 					error = script_scan_add(use, &src, kind, policy != 0 ? policy : meta, locations, kinds, policies, &known);
 					if (error == 0)
-						error = script_scan_note(count, known, tag_at, PAGE_SCAN_PRELOAD, cors, locations, offsets, late, modes);
+						error = script_scan_note(count, known, tag_at, PAGE_SCAN_PRELOAD, cors, locations, offsets, late, modes, &scan->refused);
+					if (error == 0)
+						error = script_scan_refuse(scan, bytes, length, attributes, count, known, cors, kind);
 					if (error == 0 && locations->count != count)
 						preloads++;
 				}
@@ -734,7 +741,7 @@ page_scan_feed(
 				policy = script_scan_policy(bytes, length, attributes, 0, &src_unused);
 				error = script_scan_add(use, &src, NET_FETCH_STYLE, policy != 0 ? policy : meta, locations, kinds, policies, &known);
 				if (error == 0)
-					error = script_scan_note(count, known, tag_at, 0, cors, locations, offsets, late, modes);
+					error = script_scan_note(count, known, tag_at, 0, cors, locations, offsets, late, modes, &scan->refused);
 			}
 			if (error != 0)
 				break;
@@ -760,6 +767,9 @@ page_scan_feed(
 			policy = script_scan_policy(bytes, length, at, 1, &src_unused);
 			if (policy != 0)
 				meta = policy;
+			error = script_scan_meta_csp(scan, bytes, length, at);
+			if (error != 0)
+				break;
 			continue;
 		}
 
@@ -866,7 +876,9 @@ page_scan_feed(
 			policy = script_scan_policy(bytes, length, attributes, 0, &src_unused);
 			error = script_scan_add(use, &src, NET_FETCH_SCRIPT, policy != 0 ? policy : meta, locations, kinds, policies, &known);
 			if (error == 0)
-				error = script_scan_note(count, known, tag_at, deferred, cors, locations, offsets, late, modes);
+				error = script_scan_note(count, known, tag_at, deferred, cors, locations, offsets, late, modes, &scan->refused);
+			if (error == 0)
+				error = script_scan_refuse(scan, bytes, length, attributes, count, known, cors, NET_FETCH_SCRIPT);
 			if (error != 0)
 				break;
 		}
@@ -921,6 +933,11 @@ page_scan_release(
 	wb_vector_release(&scan->late);
 	wb_vector_release(&scan->policies);
 	wb_vector_release(&scan->modes);
+	wb_vector_release(&scan->refused);
+
+	/* The policy read ahead. */
+	bind_csp_set_free(scan->csp);
+	free(scan->csp_self);
 }
 
 /*
@@ -1026,7 +1043,8 @@ page_scan_scripts(
 /*
  * Notes where the tag of the resource script_scan_add just added starts (when
  * locations grew past count), whether only the end of the parse needs it, and
- * the CORS mode it is fetched in.
+ * the CORS mode it is fetched in; it is not refused until script_scan_refuse
+ * says so.
  */
 static int
 script_scan_note(
@@ -1038,8 +1056,10 @@ script_scan_note(
 	const struct wb_vector *locations,
 	struct wb_vector *offsets,
 	struct wb_vector *late,
-	struct wb_vector *modes)
+	struct wb_vector *modes,
+	struct wb_vector *refused)
 {
+	int refuse;
 	int error;
 
 	/*
@@ -1060,13 +1080,105 @@ script_scan_note(
 		return 0;
 	}
 
-	/* Its place, when it is needed and its mode, at the same index as its location. */
+	/* Its place, when it is needed, its mode and whether it is refused, at the same index as its location. */
+	refuse = 0;
 	error = wb_vector_push(offsets, &tag);
 	if (error == 0)
 		error = wb_vector_push(late, &deferred);
+	if (error == 0)
+		error = wb_vector_push(modes, &cors);
 	if (error != 0)
 		return error;
-	return wb_vector_push(modes, &cors);
+	return wb_vector_push(refused, &refuse);
+}
+
+/*
+ * Marks the script the tag at attributes names when the document's policy surely refuses it, so it is not fetched ahead:
+ * the one just added (locations grew past count), or one an earlier tag was refused for that this one is let load.
+ */
+static int
+script_scan_refuse(
+	struct page_scan *scan,
+	const unsigned char *bytes,
+	size_t length,
+	size_t attributes,
+	size_t count,
+	size_t known,
+	int cors,
+	int kind)
+{
+	struct wb_buffer nonce;
+	struct wb_buffer unused;
+	const char *location;
+	size_t index;
+	size_t at;
+	int has_nonce;
+	int has_unused;
+	int allowed;
+	int error;
+
+	/* Only a script is asked of a policy that is there. */
+	if (scan->csp == NULL || kind != NET_FETCH_SCRIPT)
+		return 0;
+
+	/* The one added, or the refused one named again in the same mode. */
+	index = count;
+	if (scan->locations.count == count) {
+		if (known == (size_t)-1 || *(const int *)wb_vector_at(&scan->refused, known) == 0 || *(const int *)wb_vector_at(&scan->modes, known) != cors)
+			return 0;
+		index = known;
+	}
+
+	/* The tag's nonce, and what the policy says of the script with it. */
+	wb_buffer_init(&nonce);
+	wb_buffer_init(&unused);
+	at = attributes;
+	error = script_scan_tag(bytes, length, &at, "nonce", &nonce, &has_nonce, "nonce", &unused, &has_unused);
+	location = *(const char *const *)wb_vector_at(&scan->locations, index);
+	allowed = 1;
+	if (error == 0)
+		error = bind_csp_set_script(scan->csp, location, wb_buffer_string(&nonce), nonce.length, &allowed);
+	wb_buffer_release(&nonce);
+	wb_buffer_release(&unused);
+	if (error != 0)
+		return error;
+	*(int *)wb_vector_at(&scan->refused, index) = !allowed;
+
+	/* Succeeded: the mark says whether it is fetched ahead. */
+	return 0;
+}
+
+/* Reads the policy a <meta> at at carries in a Content-Security-Policy pragma (one that only reports is not read). */
+static int
+script_scan_meta_csp(
+	struct page_scan *scan,
+	const unsigned char *bytes,
+	size_t length,
+	size_t at)
+{
+	struct wb_buffer equiv;
+	struct wb_buffer content;
+	int has_equiv;
+	int has_content;
+	int matches;
+	int error;
+
+	/* The element's http-equiv and content (a tag that is not closed gives none). */
+	wb_buffer_init(&equiv);
+	wb_buffer_init(&content);
+	error = script_scan_tag(bytes, length, &at, "http-equiv", &equiv, &has_equiv, "content", &content, &has_content);
+	matches = error == 0 && has_equiv && script_scan_value_is(&equiv, "content-security-policy") && has_content;
+	if (error == EINVAL)
+		error = 0;
+	if (error == 0 && matches)
+		error = bind_csp_set_add(&scan->csp, wb_buffer_string(&content), content.length, 1, scan->csp_self);
+	wb_buffer_release(&equiv);
+	wb_buffer_release(&content);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: a pragma's policy governs what comes after it. */
+	return 0;
 }
 
 /*

@@ -156,6 +156,31 @@ struct keiui_outputs {
 };
 
 /*
+ * The data device the selection and the drags come through (clipboard.c):
+ * one for all the windows of an application, and one of its own for a
+ * window without one, so that a connection has a single device (a
+ * compositor may let a source be read from one of them only).  It holds
+ * the device, the selection's offer and whether it has text (and the UTF-8
+ * type), the types heard of the offer being described, the window a drag is
+ * over (NULL for none), and who it belongs to: the application or the
+ * window, the other NULL.  It lives until the application or the window
+ * closes; a zeroed record has no device.
+ */
+struct keiui_data_device {
+	struct wl_data_device *device;
+	struct wl_data_offer *offer;
+	int offer_text;
+	int offer_utf8;
+	int pending_text;
+	int pending_uris;
+	int pending_image;
+	int pending_utf8;
+	struct kl_window *over;
+	struct kl_app *app;
+	struct kl_window *window;
+};
+
+/*
  * One application (app.c, WS131 p015), from kl_app_open to kl_app_close:
  * its connection and the one registry, the globals it announced, the
  * app_id its windows get, its windows, the events queued (a ring), the
@@ -182,6 +207,9 @@ struct kl_app {
 
 	/* The screens, bound once for all its windows. */
 	struct keiui_outputs outputs;
+
+	/* The data device of the selection and the drags, one for all its windows. */
+	struct keiui_data_device data;
 
 	/* The windows, a list through their app_next. */
 	struct kl_window *windows;
@@ -533,43 +561,36 @@ struct kl_window {
 	uint32_t shm_height;
 
 	/*
-	 * The clipboard (clipboard.c): the data device manager and the seat's
-	 * device, the window's source while its text is the selection, the
-	 * selection's offer and whether it has text, whether the offer being
-	 * described has text, and the window's own copied text (which the
-	 * source sends).
+	 * The clipboard (clipboard.c): the data device manager, the record of
+	 * the data device the window uses (the application's, or own_data for
+	 * a window without one; NULL for a window that shares nothing), the
+	 * window's source while its text is the selection, and the window's own
+	 * copied text (which the source sends).
 	 */
 	struct wl_data_device_manager *data_manager;
-	struct wl_data_device *data_device;
+	struct keiui_data_device *data;
+	struct keiui_data_device own_data;
 	struct wl_data_source *data_source;
-	struct wl_data_offer *data_offer;
-	int offer_text;
-	int pending_text;
 	char *clipboard;
 	size_t clipboard_length;
 
 	/*
-	 * The clipboard by type (KL_VERSION 123, clipboard.c): whether the
-	 * selection's offer has the UTF-8 text type, the pastes under way with
-	 * the last number given, and the copies on their way to other programs
-	 * (the primary selection's too).
+	 * The clipboard by type (KL_VERSION 123, clipboard.c): the pastes under
+	 * way with the last number given, and the copies on their way to other
+	 * programs (the primary selection's too).
 	 */
-	int offer_utf8;
 	struct keiui_paste pastes[KEIUI_PASTES];
 	int32_t paste_number;
 	struct keiui_sending sendings[KEIUI_SENDINGS];
 
 	/*
 	 * Drops (clipboard.c, WS131 p018, Terminal's ws035-p088 moved here):
-	 * the types the window takes (KL_DROP_*, 0 refuses every drag),
-	 * whether the offer being described has file names, the drag over the
-	 * window (NULL for none) with its enter's serial and the types it has,
-	 * and whether it was dropped and waits for kl_window_take_drop.
+	 * the types the window takes (KL_DROP_*, 0 refuses every drag), the
+	 * drag over the window (NULL for none) with its enter's serial and the
+	 * types it has, and whether it was dropped and waits for
+	 * kl_window_take_drop.
 	 */
 	unsigned drop_types;
-	int pending_uris;
-	int pending_image;
-	int pending_utf8;
 	struct wl_data_offer *drop_offer;
 	uint32_t drop_serial;
 	unsigned drop_offered;
@@ -649,6 +670,8 @@ struct kl_window {
 	struct zwp_text_input_manager_v3 *text_manager;
 	struct zwp_text_input_v3 *text_input;
 	int text_wanted;
+	/* Whether kl_ui_window_text last asked for text in a secret field. */
+	int text_ui_secret;
 	int text_entered;
 	int text_enabled;
 	int text_focus_valid;
@@ -879,6 +902,7 @@ void keiui_shm_close(struct kl_window *window);
 void keiui_clipboard_bind(struct kl_window *window, struct wl_registry *registry, uint32_t name, uint32_t version);
 void keiui_clipboard_start(struct kl_window *window);
 void keiui_clipboard_close(struct kl_window *window);
+void keiui_clipboard_device_close(struct keiui_data_device *data);
 void keiui_primary_bind(struct kl_window *window, struct wl_registry *registry, uint32_t name);
 void keiui_primary_start(struct kl_window *window);
 void keiui_primary_close(struct kl_window *window);

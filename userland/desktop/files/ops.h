@@ -82,7 +82,8 @@ enum fm_step_kind {
 	FM_STEP_RMDIR,
 	FM_STEP_TRASHINFO,
 	FM_STEP_UNTRASHINFO,
-	FM_STEP_RMDIR_EMPTY
+	FM_STEP_RMDIR_EMPTY,
+	FM_STEP_SYNC
 };
 
 /*
@@ -93,7 +94,10 @@ enum fm_step_kind {
  * Across file systems a move copies and then removes.  Its copying steps are
  * marked moved, and each removal names (copied, one past the index; 0 for a
  * removal the user asked for) the step that copied what it removes: only
- * what was copied whole and has not changed since is removed.
+ * what was copied whole and has not changed since is removed.  Before the
+ * removals, a sync step writes each folder the copies were made in to the
+ * disk (its source is the folder, and copied names the step that made what
+ * is in it).
  */
 struct fm_step {
 	unsigned kind;
@@ -175,6 +179,10 @@ struct fm_task {
 	int copy_out;
 	uint64_t copy_done;
 
+	/* Which file the copy made (a half copy is removed only while its name is still that file). */
+	dev_t made_device;
+	ino_t made_inode;
+
 	/* How far the task is. */
 	uint64_t files_total;
 	uint64_t files_done;
@@ -195,6 +203,12 @@ struct fm_task {
 	unsigned char *collisions;
 	int replacing;
 	unsigned skip_count;
+
+	/* Whether the sources come from more than one folder, so that two of one name can go into one. */
+	int mixed;
+
+	/* How many replaced items stay in the trash because their sources did not arrive. */
+	unsigned stranded;
 
 	/*
 	 * Where the item each source replaced went in the trash (NULL when it
@@ -287,6 +301,7 @@ void fm_task_cancel(struct fm_task *task);
 void fm_task_free(struct fm_task *task);
 const char *fm_task_verb(unsigned kind);
 int fm_task_collides(const struct fm_task *task, size_t index);
+int fm_task_doubled(const struct fm_task *task, size_t index);
 int fm_task_can_merge(const struct fm_task *task, size_t index);
 int fm_task_merge(struct fm_task *task, size_t index, size_t *added);
 int fm_task_done(const struct fm_task *task, size_t index);

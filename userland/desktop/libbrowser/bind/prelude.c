@@ -147,6 +147,7 @@ static int prelude_custom_attributes(struct vm_realm *realm, vm_value this_value
 static int prelude_custom_walk(struct dom_node *root, const struct vm_string *name, struct wb_vector *elements, struct wb_vector *roots);
 static int prelude_custom_tree(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_javascript_url_allowed(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_javascript_url_run(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_frame_proxy_maker(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_frame_global(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_frame_window_made(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -5858,6 +5859,8 @@ prelude_set_fullscreen(
 		element->top_place = order;
 	element->dialog_modal = 0;
 	element->fullscreen = on;
+	if (order != 0)
+		node->document->modal_opened = 1;
 	dom_note_change(&element->node, DOM_CHANGE_STATE, NULL, NULL);
 	if (order != 0)
 		prelude_top_layer_reveal(node);
@@ -7305,6 +7308,8 @@ prelude_set_popover(
 		}
 		element->popover_open = order;
 		element->dialog_modal = open && js_argument(args, count, 2) == VM_VALUE_TRUE;
+		if (element->dialog_modal != 0)
+			node->document->modal_opened = 1;
 		dom_note_change(&element->node, DOM_CHANGE_STATE, NULL, NULL);
 		if (open)
 			prelude_top_layer_reveal(node);
@@ -7478,7 +7483,10 @@ prelude_custom_tree(
 	return status;
 }
 
-/* javascriptURLAllowed(source): whether the document's policies let the script of a javascript: URL run (reporting it when they do not). */
+/*
+ * javascriptURLAllowed(url): whether the document's policies let the script of a javascript: URL (the whole URL,
+ * percent-decoded, which their hashes are of) run, reporting it when they do not.
+ */
 static int
 prelude_javascript_url_allowed(
 	struct vm_realm *realm,
@@ -7520,6 +7528,46 @@ prelude_javascript_url_allowed(
 }
 
 /*
+ * javascriptURLRun(source): runs the script of a javascript: URL the policies let in, as an inline script of the
+ * document (it is no string made into code: eval's permission is not asked for).  Its errors are reported here.
+ */
+static int
+prelude_javascript_url_run(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	struct wb_buffer location;
+	struct wb_units source;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+	window = bind_window_of(realm);
+
+	/* The script's text, and the document's URL, which names it in its errors. */
+	wb_buffer_init(&location);
+	wb_units_init(&source);
+	status = prelude_form_units(realm, js_argument(args, count, 0), &source);
+	if (status == 0)
+		status = bind_document_url(window->document, 0, &location);
+	if (status == 0)
+		status = bind_run_script_source(window, source.data, source.length, wb_buffer_string(&location), 1, 0);
+	wb_units_release(&source);
+	wb_buffer_release(&location);
+
+	/* The script was stopped, or memory ran out. */
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the script ran, or its error was reported. */
+	return 0;
+}
+
+/*
  * focus(element, how): asks the page that keeps the window's focus to focus
  * an element (how: 1 as the page decides the ring, 2 shown, 3 not shown) or
  * to take the focus from it (0).  Returns true when the page keeps the
@@ -7534,6 +7582,7 @@ prelude_focus(
 	vm_value *result)
 {
 	struct bind_window *window;
+	struct bind_window *home;
 	struct dom_node *node;
 	double how;
 	int status;
@@ -7547,16 +7596,19 @@ prelude_focus(
 		return 0;
 	*result = VM_VALUE_TRUE;
 
-	/* Only an element of this window's document is asked of the page. */
+	/* Only an element of a window's document (this one's, or another's this script reaches) is asked of that window's page. */
 	node = bind_node_of(js_argument(args, count, 0));
-	if (node == NULL || node->type != DOM_ELEMENT || node->document != window->document)
+	if (node == NULL || node->type != DOM_ELEMENT)
+		return 0;
+	home = node->document->view;
+	if (home == NULL || home->detached || home->document != node->document || home->host.focus == NULL)
 		return 0;
 	status = vm_to_number(realm, js_argument(args, count, 1), &how);
 	if (status != 0)
 		return status;
 
 	/* The page moves the focus and runs the events. */
-	status = window->host.focus(window->host.context, (struct dom_element *)node, (int)how);
+	status = home->host.focus(home->host.context, (struct dom_element *)node, (int)how);
 	if (status != 0)
 		return status;
 
@@ -9529,6 +9581,10 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "javascriptURLAllowed", 1, prelude_javascript_url_allowed, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "javascriptURLAllowed", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "javascriptURLRun", 1, prelude_javascript_url_run, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "javascriptURLRun", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "importModule", 3, prelude_import_module, NULL, &function);
 	if (status == 0)

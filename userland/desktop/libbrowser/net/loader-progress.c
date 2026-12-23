@@ -37,17 +37,9 @@
 /* The most bytes of a gzip header the loader waits to see whole (its name and comment may be long). */
 #define LOADER_GZIP_HEADER_MAX	65536U
 
-/* The steps of the walk through a chunked body (loader_decode's chunk_state). */
-#define LOADER_CHUNK_SIZE	0	/* the hexadecimal digits of a size line */
-#define LOADER_CHUNK_LINE	1	/* the rest of the size line, up to its LF */
-#define LOADER_CHUNK_DATA	2	/* the chunk's bytes */
-#define LOADER_CHUNK_TAIL	3	/* the CR LF after the chunk's bytes, up to its LF */
-#define LOADER_CHUNK_DONE	4	/* the last chunk's size line has been read */
-
 static void loader_progress_queue(struct net_request *request, struct net_loader_client *client);
 static int loader_progress_begin(struct net_request *request, size_t body_start, struct net_http_head *head, struct wb_buffer *headers, struct wb_buffer *url, int *eligible);
 static int loader_progress_body(struct net_request *request, struct wb_buffer *fresh);
-static int loader_progress_dechunk(struct loader_decode *decode, const unsigned char *raw, size_t length, struct wb_buffer *coded);
 static int loader_progress_inflate(struct loader_decode *decode, const struct wb_buffer *coded, struct wb_buffer *fresh);
 
 /*
@@ -397,8 +389,7 @@ loader_progress_begin(
 	decode->left = SIZE_MAX;
 	if (head->has_length)
 		decode->left = head->length;
-	decode->chunk_state = LOADER_CHUNK_SIZE;
-	decode->chunk_left = 0;
+	net_http_chunks_init(&decode->chunks);
 	wb_buffer_init(&decode->pending);
 	decode->at = body_start;
 	decode->head = 1;
@@ -428,7 +419,7 @@ loader_progress_body(
 	wb_buffer_init(&coded);
 	error = 0;
 	if (decode->chunked) {
-		error = loader_progress_dechunk(decode, request->raw.data, request->raw.length, &coded);
+		error = net_http_chunks_walk(&decode->chunks, request->raw.data, request->raw.length, &decode->at, &coded);
 	} else {
 		take = 0;
 		if (request->raw.length > decode->at)
@@ -463,88 +454,6 @@ loader_progress_body(
 
 	/* What was handed over, counted against the most a response may be. */
 	decode->handed += fresh->length;
-	return 0;
-}
-
-/*
- * Puts together the chunks of a chunked body that have come since the last
- * call, from where the walk stopped, as the whole body's parse does: the size
- * in hexadecimal, an extension up to the line's end, the chunk's bytes, and
- * the CR LF after them; the last chunk (size 0) ends the body.  Returns 0, or
- * ENOMEM.
- */
-static int
-loader_progress_dechunk(
-	struct loader_decode *decode,
-	const unsigned char *raw,
-	size_t length,
-	struct wb_buffer *coded)
-{
-	size_t at;
-	size_t take;
-	int digit;
-	int c;
-	int error;
-
-	/* Each byte after the last one walked, until the last chunk's size line. */
-	at = decode->at;
-	while (at < length && decode->chunk_state != LOADER_CHUNK_DONE) {
-		c = raw[at];
-
-		/* The digits of the size. */
-		if (decode->chunk_state == LOADER_CHUNK_SIZE) {
-			digit = -1;
-			if (c >= '0' && c <= '9')
-				digit = c - '0';
-			if ((c | 0x20) >= 'a' && (c | 0x20) <= 'f')
-				digit = (c | 0x20) - 'a' + 10;
-			if (digit < 0) {
-				decode->chunk_state = LOADER_CHUNK_LINE;
-				continue;
-			}
-			decode->chunk_left = decode->chunk_left * 16U + (size_t)digit;
-			at++;
-			continue;
-		}
-
-		/* The rest of the size line: its LF ends it, and a size of 0 ends the body. */
-		if (decode->chunk_state == LOADER_CHUNK_LINE) {
-			at++;
-			if (c != '\n')
-				continue;
-			decode->chunk_state = LOADER_CHUNK_DATA;
-			if (decode->chunk_left == 0)
-				decode->chunk_state = LOADER_CHUNK_DONE;
-			continue;
-		}
-
-		/* The chunk's bytes, as many as have come. */
-		if (decode->chunk_state == LOADER_CHUNK_DATA) {
-			take = length - at;
-			if (take > decode->chunk_left)
-				take = decode->chunk_left;
-			error = wb_buffer_append(coded, raw + at, take);
-			if (error != 0) {
-				decode->at = at;
-				return error;
-			}
-			at += take;
-			decode->chunk_left -= take;
-			if (decode->chunk_left == 0)
-				decode->chunk_state = LOADER_CHUNK_TAIL;
-			continue;
-		}
-
-		/* What follows the chunk's bytes, up to the LF that ends the line. */
-		at++;
-		if (c == '\n') {
-			decode->chunk_state = LOADER_CHUNK_SIZE;
-			decode->chunk_left = 0;
-		}
-	}
-
-	/* The next call goes on from here. */
-	decode->at = at;
 	return 0;
 }
 

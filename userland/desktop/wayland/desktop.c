@@ -275,7 +275,7 @@ kwl_desktop_request(
 	/* ack_configure: the configure the client drew for. */
 	if (opcode != DESKTOP_SURFACE_ACK || size != 4U)
 		return EPROTO;
-	printf("KWL DESKTOP ack serial=%u\n", desktop_word(bytes, 0U));
+	printf("KWL DESKTOP ack\n");
 
 	/* Succeeded: the acknowledgement is taken. */
 	return 0;

@@ -488,6 +488,8 @@ struct bind_window {
 	int insecure;
 	/* The features its frames' permissions policy gives the document (BIND_PERMISSION_*): fixed when it is made. */
 	unsigned permissions;
+	/* What the document's Permissions-Policy header declares of them (webauthn_policy_parse's text; NULL: nothing), which narrows them. */
+	char *declared_policy;
 	/* The document's active sandboxing flags (BIND_SANDBOX_*): its frame's sandbox and its parent's flags, fixed when it is made. */
 	unsigned sandbox;
 	/*
@@ -780,6 +782,8 @@ struct bind_listener {
  */
 struct bind_listeners {
 	struct vm_cell cell;
+	/* The realm whose EventTarget made the target of its own these are the listeners of (NULL for a node's and a window's). */
+	struct vm_realm *home;
 	struct bind_listener *items;
 	size_t count;
 	size_t capacity;

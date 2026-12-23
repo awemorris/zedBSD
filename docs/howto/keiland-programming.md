@@ -2959,7 +2959,7 @@ if ((field & KL_FIELD_SUBMITTED) != 0U)
 	greeter_greet(greeter);
 ```
 
-`kl_field` returns bits: `KL_FIELD_CHANGED`, `KL_FIELD_SUBMITTED` (Enter) and `KL_FIELD_CANCELLED` (Escape). The field takes the keys and the input method's text while it has the focus. `kl_ui_window_text` ([line 281](keiland-examples/05-widgets.c#L281)) is what asks the compositor for the input method and ties the field's Cut, Copy and Paste to the window's clipboard.
+`kl_field` returns bits: `KL_FIELD_CHANGED`, `KL_FIELD_SUBMITTED` (Enter) and `KL_FIELD_CANCELLED` (Escape). The field takes the keys and the input method's text while it has the focus. `kl_ui_window_text` ([line 281](keiland-examples/05-widgets.c#L281)) is what asks the compositor for the input method and ties the field's Cut, Copy and Paste to the window's clipboard. For a field with `secret` set, it tells the compositor that the field is a password, so that nothing is composed or learned there.
 
 **The switch and the slider ([lines 308-318](keiland-examples/05-widgets.c#L308-L318)).**
 

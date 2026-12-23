@@ -716,6 +716,13 @@ struct terminal_window {
 	int preedit_changed;
 
 	/*
+	 * Whether the active connection reads a secret (run.c tells the text
+	 * input so): nothing composed is shown, and what the text input sends
+	 * is not logged.
+	 */
+	int text_secret;
+
+	/*
 	 * The input method's last committed text, kept so that a deletion
 	 * before the cursor (the on-screen keyboard's voice key replaces the
 	 * kana it sent last) can be typed as that many characters' Backspace.
