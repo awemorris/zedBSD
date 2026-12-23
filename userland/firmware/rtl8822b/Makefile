@@ -52,7 +52,7 @@ override RTL8822B_FIRMWARE_VERSION := 30.20.0
 # as byte-identical metadata.
 override RTL8822B_FIRMWARE_OFFICIAL_WHENCE_SHA256 := 34f954c7d068ec4fd5fcc216471912dd3cf40ff60a7ffa8d06ff6f9b5999551f
 
-RTL8822B_FIRMWARE_FETCH ?= curl --fail --location --silent --show-error --retry 3 --retry-all-errors --retry-delay 5
+RTL8822B_FIRMWARE_FETCH ?= $(ZEDBSD_FIRMWARE_FETCH)
 override RTL8822B_FIRMWARE_SHA256_COMMAND := sha256sum
 RTL8822B_FIRMWARE_CACHE_ROOT ?= $(if $(TOPLEVEL_BUILD),build,$(ZEDBSD_REPO_ROOT)/build)/sources/firmware/rtl8822b
 override RTL8822B_FIRMWARE_CACHE_DIR := $(RTL8822B_FIRMWARE_CACHE_ROOT)/$(RTL8822B_FIRMWARE_MIRROR_REVISION)
@@ -159,13 +159,13 @@ rtl8822b-firmware-cache:
 	repository='$(RTL8822B_FIRMWARE_ZEDBSD_URL)'; \
 	fetch() { \
 		if test -n "$$repository" && \
-			$(ZEDBSD_FIRMWARE_REPOSITORY_FETCH) --output "$$temporary/$$1" "$$repository/$$1"; then \
+			$(ZEDBSD_FIRMWARE_REPOSITORY_FETCH) -o "$$temporary/$$1" "$$repository/$$1"; then \
 			return 0; \
 		fi; \
 		if test -n "$$repository"; then \
 			echo "rtl8822b-firmware: could not fetch $$1 from the zedBSD firmware repository; fetching it from upstream" >&2; \
 		fi; \
-		$(RTL8822B_FIRMWARE_FETCH) --output "$$temporary/$$1" "$$2"; \
+		$(RTL8822B_FIRMWARE_FETCH) -o "$$temporary/$$1" "$$2"; \
 	}; \
 	base='$(RTL8822B_FIRMWARE_MIRROR_BASE_URL)/$(RTL8822B_FIRMWARE_MIRROR_REVISION)'; \
 	fetch rtw8822b_fw.bin "$$base/$(RTL8822B_FIRMWARE_UPSTREAM_PATH)"; \
