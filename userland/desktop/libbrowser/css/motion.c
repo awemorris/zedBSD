@@ -4036,12 +4036,16 @@ css_motions_script_cancel(
 	}
 }
 
-/* Gives the last change the table keeps of a property the script moves of an element (css_motions_script_change); 0 when it keeps none. */
+/*
+ * Gives the last change the table keeps of a property the script moves of an element (css_motions_script_change), with the seconds its
+ * transition has run by the time now (the caller's reading of the clock, which goes on between frames); 0 when it keeps none.
+ */
 int
 css_motions_script_find(
 	const struct css_motions *motions,
 	const struct dom_element *element,
 	int property,
+	double now,
 	uint32_t *serial,
 	double *elapsed,
 	const uint16_t **from,
@@ -4057,7 +4061,7 @@ css_motions_script_find(
 		return 0;
 	script = &record->script[property];
 	*serial = script->serial;
-	*elapsed = script->pending ? 0.0 : motion_now(motions) - script->start;
+	*elapsed = script->pending || now < script->start ? 0.0 : now - script->start;
 	*from = script->from;
 	*length = script->from_length;
 	return 1;

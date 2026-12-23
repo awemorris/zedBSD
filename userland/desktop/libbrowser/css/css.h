@@ -2129,8 +2129,8 @@ int css_motions_animation_elapsed(const struct css_motions *motions, const struc
 #define CSS_MOTION_SCRIPTS 8
 /* Notes a change of the cascade's value of such a property: the value before it (units, copied) and how long its transition lasts from its start (delay and duration, in seconds). */
 int css_motions_script_change(struct css_motions *motions, struct dom_element *element, int property, const uint16_t *from, size_t length, double span);
-/* The last change of such a property of an element: 1 with its number, the seconds since it started (0 until its first frame) and the value before it (kept until the next change); 0 when none is kept. */
-int css_motions_script_find(const struct css_motions *motions, const struct dom_element *element, int property, uint32_t *serial, double *elapsed, const uint16_t **from, size_t *length);
+/* The last change of such a property of an element: 1 with its number, the seconds since it started by the time now (seconds of the table's clock; 0 until its first frame) and the value before it (kept until the next change); 0 when none is kept. */
+int css_motions_script_find(const struct css_motions *motions, const struct dom_element *element, int property, double now, uint32_t *serial, double *elapsed, const uint16_t **from, size_t *length);
 /* Ends the changes kept of the properties of a mask (a bit each) of an element, so that their transitions stop (the properties left its transition list). */
 void css_motions_script_cancel(struct css_motions *motions, const struct dom_element *element, int mask);
 /* What an element's animation gives the style being computed: the channels (a bit each) it gives a value, and whether its values change over time. */

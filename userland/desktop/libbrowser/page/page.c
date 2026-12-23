@@ -4322,7 +4322,8 @@ page_animation_time(
 
 /*
  * The last change of a property the prelude moves (by its CSS name) of an element of the page's document that the page's styles saw
- * (page_script_changes): 1 with its number, the seconds its transition has run (0 until its first frame) and the value before it; 0
+ * (page_script_changes): 1 with its number, the seconds its transition has run by the page's time (a task between frames reads it as
+ * at its own time, as getComputedStyle reads the motions' values; 0 until its first frame) and the value before it; 0
  * when none is kept, and for a property the page's motions move (its styles have the transition's value); -1 when the page does not
  * keep them (another document's element, another property).
  */
@@ -4351,7 +4352,7 @@ page_transition_change(
 		return 0;
 	for (index = 0; index < CSS_MOTION_SCRIPTS; index++) {
 		if (strcmp(page_script_names[index], name) == 0)
-			return css_motions_script_find(page->motions, element, index, serial, elapsed, from, length);
+			return css_motions_script_find(page->motions, element, index, page->now / 1000.0, serial, elapsed, from, length);
 	}
 	return -1;
 }
