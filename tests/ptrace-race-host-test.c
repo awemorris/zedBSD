@@ -717,6 +717,10 @@ release_target(void)
 		CHECK(request(requests[release_way], NULL, 0) == 0);
 	} else {
 		kill_pending = release_way == 5;
+
+		/* The sender of a SIGCONT counts it before it ends the stop. */
+		if (release_way == 4)
+			target.continue_sequence++;
 		(void)process_continue(&target, release_way == 4);
 	}
 

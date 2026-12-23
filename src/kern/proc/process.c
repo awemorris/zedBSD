@@ -151,7 +151,7 @@ static void notify_parent_job_event_tree_locked(struct process *process, int cod
 static void process_exit_notify_locked(struct process *process, struct process *parent);
 static void process_trace_autoreap_locked(struct process *process, struct process *parent);
 static void process_stop_locked(struct process *process, int signo);
-static void process_stop_begin_locked(struct process *process, int signo);
+static void process_stop_begin_locked(struct process *process, int signo, unsigned continue_sequence);
 static void process_stop_notify(void *argument);
 static int process_continue_locked(struct process *process, int report_continued);
 static void process_exit_cleanup(int thread_status) __attribute__((noreturn));
@@ -2393,7 +2393,14 @@ process_stop_for_signal(
 	if (start &&
 	    !process->stop_requested &&
 	    process->state == PROCESS_RUNNING)
-		process_stop_begin_locked(process, signo);
+		process_stop_begin_locked(process, signo, continue_sequence);
+
+	/*
+	 * A stop under way that a SIGCONT is about to end goes on as the stop of
+	 * this signal, which came after that SIGCONT.
+	 */
+	if (start && process->continue_sequence == continue_sequence)
+		process->stop_continue_sequence = continue_sequence;
 
 	spin_unlock_irqrestore(&process->lock, process_irq);
 	spin_unlock_irqrestore(&process_tree_lock, tree_irq);
@@ -2420,12 +2427,14 @@ process_continue_sequence(
 
 /*
  * Starts a stop generation, counts its targets and interrupts the other
- * threads.  The caller holds the process lock, and no stop is under way.
+ * threads.  continue_sequence is the count of SIGCONTs when the signal of the
+ * stop was taken.  The caller holds the process lock, and no stop is under way.
  */
 static void
 process_stop_begin_locked(
 	struct process *process,
-	int signo)
+	int signo,
+	unsigned continue_sequence)
 {
 	struct thread *member;
 
@@ -2434,6 +2443,7 @@ process_stop_begin_locked(
 		process->stop_generation++;
 	process->stop_requested = 1;
 	process->stop_signo = signo;
+	process->stop_continue_sequence = continue_sequence;
 	process->stop_target_count = 0;
 	process->stop_ack_count = 0;
 
@@ -2501,7 +2511,8 @@ process_stop_locked(
 		if (signo == 0 || process->state != PROCESS_RUNNING)
 			return;
 
-		process_stop_begin_locked(process, signo);
+		process_stop_begin_locked(process, signo,
+		    process->continue_sequence);
 	}
 
 	/*
@@ -2668,7 +2679,9 @@ process_continue_locked(
  * Resumes a stopped or stopping process.
  *
  * Reports whether the process was actually stopped; a resumed stop is
- * reported to the parent when asked.
+ * reported to the parent when asked.  Only the sender of a SIGCONT asks, once
+ * it has let go of the lock under which it counted the signal: a stop whose
+ * signal was taken in between came after the SIGCONT, and stays.
  */
 int
 process_continue(
@@ -2679,14 +2692,20 @@ process_continue(
 	unsigned long tree_irq;
 	int continued;
 
+	continued = 0;
+
 	/* Ignores a missing process or the kernel process. */
 	if (process == NULL || process == &process0)
 		return 0;
 
-	/* Cancels the stop and wakes the sleeping threads. */
+	/* Cancels the stop, unless it is newer than every SIGCONT, and wakes the sleeping threads. */
 	tree_irq = spin_lock_irqsave(&process_tree_lock);
 	process_irq = spin_lock_irqsave(&process->lock);
-	continued = process_continue_locked(process, report_continued);
+
+	if (!report_continued ||
+	    process->stop_continue_sequence != process->continue_sequence)
+		continued = process_continue_locked(process, report_continued);
+
 	spin_unlock_irqrestore(&process->lock, process_irq);
 
 	/* Notifies the parent under the tree lock, ordered after the stop. */
