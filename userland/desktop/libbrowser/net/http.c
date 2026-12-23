@@ -149,6 +149,8 @@ static int http_is_web(const char *scheme);
 static int http_header(struct net_cookie_jar *jar, const struct net_url *url, int cookie_context, const char *line, size_t length, struct net_response *response, struct wb_buffer *location, struct http_headers *headers);
 static int http_header_value(const char *line, size_t length, const char *name, const char **value, size_t *value_length);
 static int http_status_line(const char *text, size_t length, int *status, const char **lines);
+static void http_framing_trailers(struct net_http_framing *framing, const unsigned char *raw, size_t length, size_t position);
+static int http_content_length(const char *value, size_t value_length, size_t *length);
 static int http_dechunk(const unsigned char *body, size_t length, struct wb_buffer *out);
 static void http_cache_control(const char *value, size_t length, struct net_response *response);
 static int http_find_header(const unsigned char *raw, size_t end, const char *name, const char **value, size_t *value_length);
@@ -1259,8 +1261,10 @@ net_http_framing_update(
 			framing->position = framing->body_start;
 		} else {
 			found = http_find_header(raw, header_end, "content-length", &value, &value_length);
+			if (found)
+				found = http_content_length(value, value_length, &size);
 			if (found) {
-				framing->body_end = framing->body_start + (size_t)strtoul(value, NULL, 10);
+				framing->body_end = framing->body_start + size;
 			} else {
 				/* The end of the connection ends the body, and the connection with it. */
 				framing->until_close = 1;
@@ -1297,28 +1301,73 @@ net_http_framing_update(
 			size = size * 16U + (size_t)digit;
 		}
 
-		/* The last chunk without trailers: the CR LF right after its line ends the response. */
-		if (size == 0 && line_end + 3U <= length && raw[line_end + 1U] == '\r' && raw[line_end + 2U] == '\n') {
-			framing->body_end = line_end + 3U;
-			framing->done = 1;
-			return;
-		}
-
-		/* The last chunk with trailers: their empty line ends it. */
+		/* The last chunk: the trailers' lines after it, if any, up to the empty one that ends the response. */
 		if (size == 0) {
-			end = (const unsigned char *)wb_memmem(raw + line_end + 1U, length - line_end - 1U, "\r\n\r\n", 4U);
-			if (end == NULL)
-				return;
-			framing->body_end = (size_t)(end - raw) + 4U;
-			framing->done = 1;
+			http_framing_trailers(framing, raw, length, line_end + 1U);
 			return;
 		}
 
-		/* The chunk's bytes and its CR LF, when they have all come. */
-		if (line_end + 1U + size + 2U > length)
+		/* The chunk's bytes and the end of their line (a server may leave out its CR), when they have all come. */
+		value_length = line_end + 1U + size;
+		if (value_length < length && raw[value_length] == '\r')
+			value_length++;
+		if (value_length >= length)
 			return;
-		framing->position = line_end + 1U + size + 2U;
+		framing->position = value_length + 1U;
 	}
+}
+
+/*
+ * Reads the lines after the last chunk's from position: the trailers, and the empty line that ends the response, which
+ * makes the framing done.  A line that has not all come leaves it as it is.
+ */
+static void
+http_framing_trailers(
+	struct net_http_framing *framing,
+	const unsigned char *raw,
+	size_t length,
+	size_t position)
+{
+	const unsigned char *newline;
+	size_t line_length;
+
+	/* Each line, until the empty one. */
+	while (position < length) {
+		newline = (const unsigned char *)memchr(raw + position, '\n', length - position);
+		if (newline == NULL)
+			return;
+		line_length = (size_t)(newline - raw) - position;
+		if (line_length == 1U && raw[position] == '\r')
+			line_length = 0;
+		position = (size_t)(newline - raw) + 1U;
+		if (line_length == 0) {
+			framing->body_end = position;
+			framing->done = 1;
+			return;
+		}
+	}
+}
+
+/* Reads a Content-Length's value; one that is no number says nothing, and *length stays.  Nonzero when it was read. */
+static int
+http_content_length(
+	const char *value,
+	size_t value_length,
+	size_t *length)
+{
+	size_t index;
+
+	/* Digits, and at least one. */
+	if (value_length == 0)
+		return 0;
+	for (index = 0; index < value_length; index++) {
+		if (value[index] < '0' || value[index] > '9')
+			return 0;
+	}
+
+	/* The number (a CR or LF ends it). */
+	*length = (size_t)strtoul(value, NULL, 10);
+	return 1;
 }
 
 /*
@@ -2086,15 +2135,15 @@ http_header(
 
 	/* The length of the body. */
 	found = http_header_value(line, length, "content-length", &value, &value_length);
-	if (found) {
+	if (found)
+		found = http_content_length(value, value_length, &headers->content_length);
+	if (found)
 		headers->has_length = 1;
-		headers->content_length = (size_t)strtoul(value, NULL, 10);
-	}
 
 	/* Chunks (the last coding named is chunked). */
 	found = http_header_value(line, length, "transfer-encoding", &value, &value_length);
 	if (found && value_length >= 7U) {
-		differs = strncmp(value + value_length - 7U, "chunked", 7);
+		differs = http_case_differs(value + value_length - 7U, "chunked", 7U);
 		if (differs == 0)
 			headers->chunked = 1;
 	}
