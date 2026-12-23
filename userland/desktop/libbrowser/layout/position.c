@@ -193,7 +193,6 @@ static int position_splits(const struct layout_box *box);
 static layout_unit position_measured_width(const struct layout_box *box, int narrow, const struct position_floats *before, int depth);
 static layout_unit position_columns_width(const struct layout_box *box, int depth);
 static layout_unit position_block_width(const struct layout_box *child, int narrow, const struct position_floats *before, int depth);
-static int position_height_carried(const struct layout_box *child, layout_unit *width);
 static layout_unit position_limited_width(const struct layout_box *box, layout_unit width);
 static layout_unit position_fixed_frame(const struct layout_box *box);
 static layout_unit position_sum(layout_unit first, layout_unit second);
@@ -217,8 +216,9 @@ static void position_edges_save(const struct layout_box *box, struct position_ed
 static void position_edges_restore(struct layout_box *box, const struct position_edges *edges);
 static int position_row_width(struct layout_tree *tree, struct layout_box *box, layout_unit *width);
 static int position_row_item(struct layout_tree *tree, const struct layout_box *box, struct layout_box *item, layout_unit *width, int *known);
-static layout_unit position_sizing_height(const struct layout_tree *tree, const struct layout_box *box);
-static layout_unit position_content_height(const struct layout_tree *tree, const struct layout_box *box);
+static int position_height_carried(const struct layout_box *child, layout_unit *width);
+static layout_unit position_sizing_height(const struct layout_box *box, layout_unit basis);
+static layout_unit position_content_height(const struct layout_box *box, layout_unit basis);
 static layout_unit position_height(const struct css_length *length, layout_unit basis);
 static void position_min_content_sizes(const struct layout_box *box, struct css_length *sizes);
 static void position_min_content_under(const struct layout_tree *tree, struct layout_box *box);
@@ -611,6 +611,7 @@ layout_shrink_to_fit(
 	layout_unit outside;
 	layout_unit available;
 	int indefinite_percentage;
+	int carried;
 	int error;
 
 	/* A box of the other orientation fits its content along its own inline axis when it is laid out. */
@@ -638,32 +639,30 @@ layout_shrink_to_fit(
 	if (own == NULL)
 		return ENOMEM;
 
-	/* An aspect-ratio and a pixel height give an auto width (the height is the box-sizing box's, as the width would be). */
-	if (width.unit == CSS_UNIT_AUTO && !box->replaced && own->aspect_ratio > 0.0f && own->height.unit == CSS_UNIT_PX) {
-		layout_unit target;
-
-		/* The width the ratio gives, though a box that shows its overflow, and has no minimum of its own, is no narrower than its content's least width. */
-		target = layout_from_px(own->height.value * own->aspect_ratio);
-		if (own->min_width.unit == CSS_UNIT_AUTO && own->overflow_x == CSS_OVERFLOW_VISIBLE && own->overflow_y == CSS_OVERFLOW_VISIBLE) {
-			layout_unit frame;
-
-			frame = 0;
-			if (own->box_sizing == CSS_BOX_SIZING_BORDER) {
-				layout_box_model(box, room);
-				frame = position_frame(box);
-			}
-			error = layout_min_content(tree, box, &minimum);
+	/* An aspect-ratio and a definite height give an auto width, though no narrower than the content's least where that is the box's automatic minimum. */
+	if (width.unit == CSS_UNIT_AUTO && !box->replaced && own->aspect_ratio > 0.0f) {
+		layout_box_model(box, room);
+		outside = position_frame(box);
+		carried = layout_carried_width(tree, box, &content);
+		if (!carried && own->height.unit == CSS_UNIT_PX) {
+			content = position_carry(box, outside, layout_from_px(own->height.value));
+			carried = 1;
+		}
+		if (carried) {
+			error = layout_ratio_floor(tree, box, &content);
 			if (error != 0)
 				return error;
-			if (target - frame < minimum)
-				target = minimum + frame;
+
+			/* The box is laid out at that width, given for this layout only. */
+			if (own->box_sizing == CSS_BOX_SIZING_BORDER)
+				content += outside;
+			own->width.unit = CSS_UNIT_PX;
+			own->width.value = layout_to_px(content);
+			own->width.offset = 0;
+			error = layout_block(tree, box, room);
+			own->width = width;
+			return error;
 		}
-		own->width.unit = CSS_UNIT_PX;
-		own->width.value = layout_to_px(target);
-		own->width.offset = 0;
-		error = layout_block(tree, box, room);
-		own->width = width;
-		return error;
 	}
 
 	/* An indefinite percentage behaves as auto only for this measurement. */
@@ -1154,7 +1153,7 @@ layout_carried_width(
 		return 0;
 
 	/* The height of the box that box-sizing names. */
-	height = position_sizing_height(tree, box);
+	height = position_sizing_height(box, tree->containing_height_definite ? tree->containing_height : -1);
 	if (height < 0)
 		return 0;
 
@@ -1416,7 +1415,7 @@ position_row_width(
 	int error;
 
 	/* The row's own height, when it is definite. */
-	own_height = position_content_height(tree, box);
+	own_height = position_content_height(box, tree->containing_height_definite ? tree->containing_height : -1);
 	saved_height = tree->containing_height;
 	saved_definite = tree->containing_height_definite;
 	tree->containing_height = 0;
@@ -1556,16 +1555,16 @@ position_row_item(
 	return 0;
 }
 
-/* Finds the definite height of a box's content, held within its minimum and maximum, or -1. */
+/* Finds the definite height of a box's content, held within its minimum and maximum, or -1; basis is its containing block's definite height, or -1. */
 static layout_unit
 position_content_height(
-	const struct layout_tree *tree,
-	const struct layout_box *box)
+	const struct layout_box *box,
+	layout_unit basis)
 {
 	layout_unit height;
 
 	/* A border box's height has the frame in it. */
-	height = position_sizing_height(tree, box);
+	height = position_sizing_height(box, basis);
 	if (height < 0)
 		return -1;
 	if (box->style->box_sizing == CSS_BOX_SIZING_BORDER)
@@ -1577,22 +1576,18 @@ position_content_height(
 	return height;
 }
 
-/* Finds the definite height of the box that box-sizing names, held within its minimum and maximum, or -1. */
+/* Finds the definite height of the box that box-sizing names, held within its minimum and maximum, or -1; basis is its containing block's definite height, or -1. */
 static layout_unit
 position_sizing_height(
-	const struct layout_tree *tree,
-	const struct layout_box *box)
+	const struct layout_box *box,
+	layout_unit basis)
 {
-	layout_unit basis;
 	layout_unit height;
 	layout_unit limit;
 
 	/* A height that depends on the content is not definite. */
 	if (box->height_indefinite)
 		return -1;
-	basis = -1;
-	if (tree->containing_height_definite)
-		basis = tree->containing_height;
 	height = position_height(&box->style->height, basis);
 	if (height < 0)
 		return -1;
@@ -2362,12 +2357,14 @@ position_block_width(
 	layout_unit width;
 	int carried;
 
-	/* The content: the width the child was given, or the one its ratio gives, or measured, and limited. */
+	/* The content: the width the child was given, or measured (unless its ratio gave the width from its height) and limited. */
 	width = child->width;
 	if (child->style->width.unit == CSS_UNIT_AUTO || css_length_relative(&child->style->width)) {
 		carried = position_height_carried(child, &width);
-		if (!carried)
+		if (!carried) {
 			width = position_measured_width(child, narrow, before, depth + 1);
+			width = position_carried_limits(child, position_fixed_frame(child), width);
+		}
 		width = position_limited_width(child, width);
 	}
 
@@ -2380,9 +2377,11 @@ position_block_width(
 
 /*
  * Finds the content width that the ratio of a child laid out already gives
- * from its pixel height, for the intrinsic width of the box it is in, and
- * returns 1; or returns 0 when it has none.  It is no less than the
- * content's narrowest width, where that is the automatic minimum.
+ * from its definite height, for the intrinsic width of the box it is in,
+ * and returns 1; or returns 0 when it has no ratio or no such height (a
+ * percentage has one in a box whose own height is given).  It is no less
+ * than the narrowest width of the content, where that was the child's
+ * automatic minimum.
  */
 static int
 position_height_carried(
@@ -2390,26 +2389,26 @@ position_height_carried(
 	layout_unit *width)
 {
 	const struct css_style *style;
+	layout_unit basis;
 	layout_unit height;
-	layout_unit limit;
 
-	/* Only a horizontal box with a ratio and a height in pixels, not a picture. */
+	/* Only a horizontal box with a ratio, not a picture. */
 	style = child->style;
-	if (child->replaced || style->aspect_ratio <= 0.0f || style->height.unit != CSS_UNIT_PX || style->writing_mode != CSS_WRITING_HORIZONTAL_TB)
+	if (child->replaced || style->aspect_ratio <= 0.0f || style->writing_mode != CSS_WRITING_HORIZONTAL_TB)
 		return 0;
 
-	/* The height within its maximum and its minimum, which wins (-1 for one not in pixels). */
-	height = layout_from_px(style->height.value);
-	limit = position_height(&style->max_height, -1);
-	if (limit >= 0 && height > limit)
-		height = limit;
-	limit = position_height(&style->min_height, -1);
-	if (height < limit)
-		height = limit;
+	/* Its height. */
+	basis = -1;
+	if (child->parent != NULL)
+		basis = position_content_height(child->parent, -1);
+	height = position_sizing_height(child, basis);
+	if (height < 0)
+		return 0;
 
-	/* The width it gives, no less than the content's narrowest, known when the child was held to it. */
+	/* The width it gives. */
 	*width = position_carry(child, position_fixed_frame(child), height);
-	if (child->min_content_known && *width < child->min_content && style->min_width.unit == CSS_UNIT_AUTO &&
+	if (child->min_content_known && *width < child->min_content &&
+	    style->min_width.unit == CSS_UNIT_AUTO &&
 	    style->overflow_x == CSS_OVERFLOW_VISIBLE && style->overflow_y == CSS_OVERFLOW_VISIBLE)
 		*width = child->min_content;
 	return 1;
