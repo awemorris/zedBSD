@@ -316,6 +316,10 @@ page_snap_rest(
 	query.from_y = run.from_y;
 	query.axes = 3U;
 
+	/* What a script took back is still a way the person went. */
+	query.x += run.lost_x;
+	query.y += run.lost_y;
+
 	/* The run goes on along an axis it moved far enough; along one it hardly moved it goes to the nearest. */
 	if (fabs(query.x - run.from_x) < SNAP_FLICK)
 		query.from_x = query.x;
@@ -335,6 +339,9 @@ page_snap_rest(
  * Puts the place a script scrolls a scroller to (CSS pixels of the element; axes: 1 across, 2 down) on a snap position
  * (bind_host.snap_place), and ends the person's run of it.  A scroll by a distance (relative) goes on to the next
  * position that way.  Returns whether the place was put on one.
+ *
+ * A run of the wheel goes on when the script puts the scroller back where the run started: a page that writes its
+ * current item's place in answer to the first scroll event does not undo the turn.
  */
 int
 page_snap_place(
@@ -351,10 +358,12 @@ page_snap_place(
 	const struct layout_box *box;
 	double zoom;
 	int found;
+	int own;
 
 	/* The script takes the scroller over. */
 	page = context;
-	if (page->snap.scroller == &scroller->node)
+	own = page->snap.scroller == &scroller->node;
+	if (own)
 		snap_end(page);
 	box = snap_scroller_box(page, &scroller->node);
 	if (box == NULL)
@@ -389,6 +398,13 @@ page_snap_place(
 		*x = answer.x / zoom;
 	if ((answer.axes & 2U) != 0U)
 		*y = answer.y / zoom;
+
+	/* Back where the wheel's run started, which goes on (a finger's goes on by its next move). */
+	if (own && page->scroll_gesture == 0U && fabs(answer.x - page->snap.from_x) < 1.0 && fabs(answer.y - page->snap.from_y) < 1.0) {
+		page->snap.scroller = &scroller->node;
+		page->snap.lost_x += scroller->scroll_x * zoom - answer.x;
+		page->snap.lost_y += scroller->scroll_y * zoom - answer.y;
+	}
 
 	/* Succeeded: the place is on a position. */
 	return 1;
@@ -462,6 +478,8 @@ snap_begin(
 	page->snap.scroller = scroller;
 	page->snap.from_x = state.x;
 	page->snap.from_y = state.y;
+	page->snap.lost_x = 0.0;
+	page->snap.lost_y = 0.0;
 	page->snap.low_x = -HUGE_VAL;
 	page->snap.high_x = HUGE_VAL;
 	page->snap.low_y = -HUGE_VAL;
