@@ -2567,7 +2567,7 @@ box_details_content(
 	if (wrapper == NULL)
 		return ENOMEM;
 
-	/* The boxes after the first summary move into it; the ones before it stay. */
+	/* Every box but the ::before box and the first summary's moves into it, the text before that summary too. */
 	seen_summary = 0;
 	child = box->first_child;
 	box->first_child = NULL;
@@ -2579,8 +2579,6 @@ box_details_content(
 		if (!seen_summary && (child->node == NULL || (summary != NULL && summary->ns == DOM_NS_HTML && summary->tag == DOM_TAG_SUMMARY))) {
 			if (summary != NULL || child == made)
 				seen_summary = 1;
-			box_append(box, child);
-		} else if (!seen_summary && child->node != NULL && child->node->type != DOM_ELEMENT) {
 			box_append(box, child);
 		} else {
 			box_append(wrapper, child);
