@@ -995,16 +995,16 @@ case_query_races_refusal(
 		ticket = display_primary_ticket(&test_lease);
 		frame = test_image(GPU_PIXEL_BGRA8888, 0U);
 		node.refuse = ENOSPC;
-		__atomic_store_n(&race.go, round + 1U, __ATOMIC_RELEASE);
+		portable_atomic_store(&race.go, round + 1U, PORTABLE_RELEASE);
 		(void)test_present(frame, ticket);
-		while (__atomic_load_n(&race.done, __ATOMIC_ACQUIRE) != round + 1U)
+		while (portable_atomic_load(&race.done, PORTABLE_ACQUIRE) != round + 1U)
 			sched_yield();
 		if (race.first != VK_ERROR_OUT_OF_DATE_KHR)
 			lost_first++;
 		if (test_query() != VK_SUCCESS)
 			again++;
 	}
-	__atomic_store_n(&race.stop, 1U, __ATOMIC_RELEASE);
+	portable_atomic_store(&race.stop, 1U, PORTABLE_RELEASE);
 	(void)pthread_join(thread, NULL);
 
 	check(lost_first == 0U, "race: the refusal before the decision");
@@ -1022,8 +1022,8 @@ test_query_thread(
 
 	race = argument;
 	turn = 0U;
-	while (__atomic_load_n(&race->stop, __ATOMIC_ACQUIRE) == 0U) {
-		if (__atomic_load_n(&race->go, __ATOMIC_ACQUIRE) == turn)
+	while (portable_atomic_load(&race->stop, PORTABLE_ACQUIRE) == 0U) {
+		if (portable_atomic_load(&race->go, PORTABLE_ACQUIRE) == turn)
 			continue;
 		turn++;
 
@@ -1032,7 +1032,7 @@ test_query_thread(
 			result = test_query();
 		} while (result == VK_NOT_READY);
 		race->first = result;
-		__atomic_store_n(&race->done, turn, __ATOMIC_RELEASE);
+		portable_atomic_store(&race->done, turn, PORTABLE_RELEASE);
 	}
 
 	return NULL;
