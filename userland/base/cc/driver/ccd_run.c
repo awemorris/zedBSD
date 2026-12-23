@@ -66,6 +66,7 @@ static int module_has_omp(const struct ir_module *module);
 static int add_openmp_library(const struct ccd_options *options, struct zc_vec *inputs, struct zc_vec *owned_paths, struct zc_diag *diag);
 static int assemble_text(const struct ccd_options *options, const char *name, const struct zc_buf *assembly, struct zc_obj *obj, struct zc_diag *diag);
 static int write_object(const struct zc_obj *obj, const char *path, struct zc_diag *diag);
+static void make_dependencies(const struct ccd_options *options, struct pp_state *pp, const char *source, const char *object_path, struct zc_buf *text);
 static int write_dependencies(const struct ccd_options *options, struct pp_state *pp, const char *source, const char *object_path, struct zc_diag *diag);
 static char *output_name(const struct ccd_options *options, const char *source, const char *suffix, int single_file);
 static int link_all(const struct ccd_options *options, const struct ccd_target_paths *paths, struct zc_vec *link_objects, struct zc_diag *diag);
@@ -77,7 +78,6 @@ static int preprocess_operand(const struct ccd_options *options, const struct cc
 static int process_c_operand(const struct ccd_options *options, const struct ccd_target_paths *paths, const struct ccd_operand *operand, enum ccd_language language, int single_file, struct zc_vec *link_objects, struct zc_diag *diag);
 static int process_assembly_operand(const struct ccd_options *options, const struct ccd_target_paths *paths, const struct ccd_operand *operand, enum ccd_language language, int single_file, struct zc_vec *link_objects, struct zc_diag *diag);
 static int take_object(const struct ccd_options *options, const struct ccd_operand *operand, struct zc_obj *obj, int single_file, struct zc_vec *link_objects, struct zc_diag *diag);
-static void append_make_name(struct zc_buf *text, const char *name);
 static char *dependency_file_name(const struct ccd_options *options, const char *object_path);
 static int build_link_options(const struct ccd_options *options, const struct ccd_target_paths *paths, struct lk_options *link_options, char **runpath);
 static int add_link_operands(const struct ccd_options *options, struct lk_options *link_options, struct zc_vec *link_objects, struct zc_vec *inputs, struct zc_vec *owned_paths, struct zc_diag *diag);
@@ -555,7 +555,31 @@ write_object(
 	return 0;
 }
 
-/* Writes the make dependencies of one source (-MD, -MMD). */
+/* Appends the make rule of one source to text (-MD, -MMD, -M, -MM). */
+static void
+make_dependencies(
+	const struct ccd_options *options,
+	struct pp_state *pp,
+	const char *source,
+	const char *object_path,
+	struct zc_buf *text)
+{
+	struct zc_buf target;
+
+	/* The rule's targets are those -MT and -MQ gave, already written for make, or the object file's name. */
+	zc_buf_init(&target);
+	if (options->dependency_target != NULL)
+		zc_buf_puts(&target, options->dependency_target);
+	else
+		pp_append_make_name(&target, object_path);
+	zc_buf_putc(&target, '\0');
+
+	/* The rule: the source and its headers (-MMD leaves out the system ones), and an empty rule for each with -MP. */
+	pp_write_dependencies(pp, (const char *)target.data, source, options->dependencies == CCD_DEPS_USER, options->dependency_phony, text);
+	zc_buf_free(&target);
+}
+
+/* Writes the make dependencies of one source that is compiled (-MD, -MMD). */
 static int
 write_dependencies(
 	const struct ccd_options *options,
@@ -564,45 +588,13 @@ write_dependencies(
 	const char *object_path,
 	struct zc_diag *diag)
 {
-	const struct zc_vec *dependencies;
-	const struct pp_dependency *dependency;
 	struct zc_buf text;
-	const char *target;
 	char *file_name;
-	size_t index;
 	int error;
 
-	/* The rule's target is the name -MT gave, or the object file's name. */
-	target = options->dependency_target;
-	if (target == NULL)
-		target = object_path;
-
-	/* The first line: the target, the source and, each on a continued line, the headers. */
-	dependencies = pp_dependencies(pp);
+	/* The rule. */
 	zc_buf_init(&text);
-	append_make_name(&text, target);
-	zc_buf_puts(&text, ":");
-	zc_buf_puts(&text, " ");
-	append_make_name(&text, source);
-	for (index = 0; index < dependencies->count; index++) {
-		dependency = zc_vec_at(dependencies, index);
-		if (options->dependencies == CCD_DEPS_USER && dependency->system != 0)
-			continue;
-		zc_buf_puts(&text, " \\\n ");
-		append_make_name(&text, dependency->path);
-	}
-	zc_buf_puts(&text, "\n");
-
-	/* -MP adds an empty rule for every header, so that deleting a header does not stop make. */
-	if (options->dependency_phony != 0) {
-		for (index = 0; index < dependencies->count; index++) {
-			dependency = zc_vec_at(dependencies, index);
-			if (options->dependencies == CCD_DEPS_USER && dependency->system != 0)
-				continue;
-			append_make_name(&text, dependency->path);
-			zc_buf_puts(&text, ":\n");
-		}
-	}
+	make_dependencies(options, pp, source, object_path, &text);
 
 	/* Writes the rule where -MF says, or next to the object file. */
 	file_name = dependency_file_name(options, object_path);
@@ -855,8 +847,14 @@ preprocess_operand(
 	int single_file,
 	struct zc_diag *diag)
 {
+	struct pp_options pp_options;
+	struct pp_state *pp;
 	struct zc_buf text;
+	struct zc_buf rule;
+	unsigned long errors_before;
 	const char *output;
+	char *object_path;
+	char *file_name;
 	int status;
 
 	/* -o names the output when one operand makes one; otherwise the text goes to the standard output. */
@@ -864,11 +862,41 @@ preprocess_operand(
 	if (single_file != 0 && options->output != NULL)
 		output = options->output;
 
-	/* Preprocesses, and writes the text only when it was made without errors. */
+	/* Opens the source; a failure was reported. */
+	errors_before = diag->error_count;
+	pp = open_preprocessor(options, paths, operand->text, language, &pp_options, diag);
+	if (pp == NULL)
+		return -1;
+
+	/* Reads the whole translation unit as text, with the line markers unless -P, and makes the rule while the preprocessor still knows its headers. */
 	zc_buf_init(&text);
-	status = preprocess_to_text(options, paths, operand->text, language, &text, diag);
-	if (status == 0)
+	zc_buf_init(&rule);
+	status = pp_write_text(pp, options->no_line_markers == 0, &text);
+	if (status != 0 || diag->error_count != errors_before)
+		status = -1;
+	object_path = zc_path_with_suffix(operand->text, ".o");
+	if (status == 0 && options->dependencies != CCD_DEPS_NONE)
+		make_dependencies(options, pp, operand->text, object_path, &rule);
+	pp_close(pp);
+	pp_options_free(&pp_options);
+
+	/* Writes the text, except for -M and -MM, whose rule takes its place. */
+	if (status == 0 && options->dependency_only == 0)
 		status = write_text(output, &text, diag);
+
+	/* Writes the rule after the text: where -MF says, else to the output for -M and -MM, else next to the output or, without one, in the current directory. */
+	if (status == 0 && options->dependencies != CCD_DEPS_NONE) {
+		if (options->dependency_only != 0 && options->dependency_file == NULL)
+			file_name = zc_xstrdup(output);
+		else if (strcmp(output, "-") != 0)
+			file_name = dependency_file_name(options, output);
+		else
+			file_name = dependency_file_name(options, object_path);
+		status = write_text(file_name, &rule, diag);
+		free(file_name);
+	}
+	free(object_path);
+	zc_buf_free(&rule);
 	zc_buf_free(&text);
 
 	/* The result of the last stage. */
@@ -1051,27 +1079,6 @@ take_object(
 
 	/* Succeeded: the object file is written. */
 	return 0;
-}
-
-/* Appends a file name as make reads it in a rule: a space, a '$' and a '#' are escaped. */
-static void
-append_make_name(
-	struct zc_buf *text,
-	const char *name)
-{
-	size_t index;
-
-	/* Copies the name, escaping the characters that make would take for syntax. */
-	for (index = 0; name[index] != '\0'; index++) {
-		if (name[index] == ' ')
-			zc_buf_puts(text, "\\ ");
-		else if (name[index] == '#')
-			zc_buf_puts(text, "\\#");
-		else if (name[index] == '$')
-			zc_buf_puts(text, "$$");
-		else
-			zc_buf_putc(text, name[index]);
-	}
 }
 
 /* Returns the dependency file's name: -MF, or the object file's name with its suffix changed to .d (malloc'd). */

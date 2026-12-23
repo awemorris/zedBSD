@@ -1599,18 +1599,18 @@ test_dependency_text(void)
 	CHECK_STR((const char *)text.data, expected);
 	zc_buf_free(&text);
 
-	/* -MT names the target; a space and a '$' are escaped for make. */
-	options.dependency_target = "t g$.o";
+	/* The targets -MT and -MQ made are written as they are; the source's name is escaped for make. */
+	options.dependency_target = "$(OBJ)/t.o b\\ $$.o";
 	status = write_dependencies(&options, pp, "s r$.c", "a.o", &diag);
 	CHECK_I64(status, 0);
 	read_text(dependency, &text);
-	snprintf(expected, sizeof(expected), "t\\ g$$.o: s\\ r$$.c \\\n %s \\\n %s\n", header, system_header);
+	snprintf(expected, sizeof(expected), "$(OBJ)/t.o b\\ $$.o: s\\ r$$.c \\\n %s \\\n %s\n", header, system_header);
 	CHECK_STR((const char *)text.data, expected);
 	zc_buf_free(&text);
 
-	/* -MQ names the target the same way: a '$' is doubled, and a space and a '#' are escaped. */
-	options.dependency_target = "q$ #.o";
-	status = write_dependencies(&options, pp, "a.c", "a.o", &diag);
+	/* The default target, the object file's name, is escaped: a '$' is doubled, and a space and a '#' are escaped. */
+	options.dependency_target = NULL;
+	status = write_dependencies(&options, pp, "a.c", "q$ #.o", &diag);
 	CHECK_I64(status, 0);
 	read_text(dependency, &text);
 	snprintf(expected, sizeof(expected), "q$$\\ \\#.o: a.c \\\n %s \\\n %s\n", header, system_header);
@@ -1720,7 +1720,7 @@ test_extra_options(void)
 	CHECK_I64(session.options.dependencies, CCD_DEPS_ALL);
 	CHECK(session.options.dependency_target != NULL);
 	if (session.options.dependency_target != NULL)
-		CHECK_STR(session.options.dependency_target, "a$b");
+		CHECK_STR(session.options.dependency_target, "a$$b");
 	session_stop(&session);
 	session_start(&session, CCD_UTILITY_CC);
 	status = session_parse(&session, "-MQx.o -c a.c");
@@ -1729,6 +1729,44 @@ test_extra_options(void)
 	if (session.options.dependency_target != NULL)
 		CHECK_STR(session.options.dependency_target, "x.o");
 	session_stop(&session);
+
+	/* -MT as written and -MQ quoted: each adds a target, in order. */
+	session_start(&session, CCD_UTILITY_CC);
+	status = session_parse(&session, "-MT a -MT b -c a.c");
+	CHECK_I64(status, 0);
+	CHECK(session.options.dependency_target != NULL);
+	if (session.options.dependency_target != NULL)
+		CHECK_STR(session.options.dependency_target, "a b");
+	session_stop(&session);
+	session_start(&session, CCD_UTILITY_CC);
+	status = session_parse(&session, "-MT a$b -c a.c");
+	CHECK_I64(status, 0);
+	CHECK(session.options.dependency_target != NULL);
+	if (session.options.dependency_target != NULL)
+		CHECK_STR(session.options.dependency_target, "a$b");
+	session_stop(&session);
+
+	/* -M and -MM preprocess only and write the rule in place of the text; -P drops the line markers. */
+	session_start(&session, CCD_UTILITY_CC);
+	status = session_parse(&session, "-M a.c");
+	CHECK_I64(status, 0);
+	CHECK_I64(session.options.mode, CCD_MODE_PREPROCESS);
+	CHECK_I64(session.options.dependencies, CCD_DEPS_ALL);
+	CHECK_I64(session.options.dependency_only, 1);
+	session_stop(&session);
+	session_start(&session, CCD_UTILITY_CC);
+	status = session_parse(&session, "-MM a.c");
+	CHECK_I64(status, 0);
+	CHECK_I64(session.options.mode, CCD_MODE_PREPROCESS);
+	CHECK_I64(session.options.dependencies, CCD_DEPS_USER);
+	CHECK_I64(session.options.dependency_only, 1);
+	session_stop(&session);
+	session_start(&session, CCD_UTILITY_CC);
+	status = session_parse(&session, "-E -P a.c");
+	CHECK_I64(status, 0);
+	CHECK_I64(session.options.no_line_markers, 1);
+	session_stop(&session);
+	expect_usage_error(CCD_UTILITY_CC, "-M -c a.c", "cannot be used together");
 
 	/* -Wp,-MD,FILE is -MD -MF FILE; -MMD likewise. */
 	session_start(&session, CCD_UTILITY_CC);
@@ -1760,7 +1798,7 @@ test_extra_options(void)
 		CHECK_STR(session.options.dependency_file, "m.d");
 	CHECK(session.options.dependency_target != NULL);
 	if (session.options.dependency_target != NULL)
-		CHECK_STR(session.options.dependency_target, "u$.o");
+		CHECK_STR(session.options.dependency_target, "t.o u$$.o");
 	CHECK_U64(session.options.defines.count, 3);
 	CHECK_U64(session.options.include_dirs.count, 2);
 	if (session.options.defines.count == 3 && session.options.include_dirs.count == 2) {
@@ -3188,6 +3226,70 @@ test_extra_options_end_to_end(void)
 	snprintf(command, sizeof(command), "cd '%s' && '%s/cc' --target x86_64 --sysroot /nonexistent -c -Wp,-foo a.c > out.txt 2> err.txt", path, host_bin);
 	status = run_command(command);
 	CHECK_I64(status, 2);
+
+	/* -E -MD writes the rule next to the text: m.d in the current directory without -o, and beside -o with it. */
+	write_file_in_run("extra/dm.c", "#include \"h.h\"\nint dm = X;\n");
+	make_directory_in_run("extra/sub");
+	snprintf(command, sizeof(command), "cd '%s' && '%s/cc' --target x86_64 --sysroot /nonexistent -E -MD dm.c > out.txt 2> err.txt", path, host_bin);
+	status = run_command(command);
+	CHECK_I64(status, 0);
+	snprintf(command, sizeof(command), "%s/dm.d", path);
+	CHECK_I64(file_exists(command), 1);
+	if (file_exists(command) != 0) {
+		read_text(command, &plain);
+		CHECK(strncmp((const char *)plain.data, "dm.o: dm.c \\\n h.h", 17) == 0);
+		zc_buf_free(&plain);
+	}
+	snprintf(command, sizeof(command), "cd '%s' && '%s/cc' --target x86_64 --sysroot /nonexistent -E -MD dm.c -o sub/out.i > out.txt 2> err.txt", path, host_bin);
+	status = run_command(command);
+	CHECK_I64(status, 0);
+	snprintf(command, sizeof(command), "%s/sub/out.d", path);
+	CHECK_I64(file_exists(command), 1);
+	snprintf(command, sizeof(command), "cd '%s' && '%s/cc' --target x86_64 --sysroot /nonexistent -E -Wp,-MD,w.d dm.c > out.txt 2> err.txt", path, host_bin);
+	status = run_command(command);
+	CHECK_I64(status, 0);
+	snprintf(command, sizeof(command), "%s/w.d", path);
+	CHECK_I64(file_exists(command), 1);
+
+	/* -M writes only the rule to the standard output. */
+	snprintf(command, sizeof(command), "cd '%s' && '%s/cc' --target x86_64 --sysroot /nonexistent -M dm.c > out.txt 2> err.txt", path, host_bin);
+	status = run_command(command);
+	CHECK_I64(status, 0);
+	snprintf(command, sizeof(command), "%s/out.txt", path);
+	read_text(command, &plain);
+	CHECK(strncmp((const char *)plain.data, "dm.o: dm.c \\\n h.h", 17) == 0);
+	CHECK(strstr((const char *)plain.data, "int dm") == NULL);
+	zc_buf_free(&plain);
+
+	/* -MM with -MF writes the rule to that file and nothing to the standard output. */
+	snprintf(command, sizeof(command), "cd '%s' && '%s/cc' --target x86_64 --sysroot /nonexistent -MM -MF r.d dm.c > out.txt 2> err.txt", path, host_bin);
+	status = run_command(command);
+	CHECK_I64(status, 0);
+	snprintf(command, sizeof(command), "%s/out.txt", path);
+	read_text(command, &plain);
+	CHECK_U64(plain.length, 0);
+	zc_buf_free(&plain);
+	snprintf(command, sizeof(command), "%s/r.d", path);
+	CHECK_I64(file_exists(command), 1);
+
+	/* -P leaves out the line markers. */
+	snprintf(command, sizeof(command), "cd '%s' && '%s/cc' --target x86_64 --sysroot /nonexistent -E -P dm.c > out.txt 2> err.txt", path, host_bin);
+	status = run_command(command);
+	CHECK_I64(status, 0);
+	snprintf(command, sizeof(command), "%s/out.txt", path);
+	read_text(command, &plain);
+	CHECK(plain.length > 0);
+	CHECK(plain.length > 0 && strstr((const char *)plain.data, "int dm") != NULL);
+	CHECK(plain.length > 0 && strstr((const char *)plain.data, "# ") == NULL);
+	zc_buf_free(&plain);
+
+	/* A source with an error in an include makes no dependency file. */
+	write_file_in_run("extra/bad.c", "#include \"missing.h\"\n");
+	snprintf(command, sizeof(command), "cd '%s' && '%s/cc' --target x86_64 --sysroot /nonexistent -E -MD bad.c > out.txt 2> err.txt", path, host_bin);
+	status = run_command(command);
+	CHECK_I64(status, 1);
+	snprintf(command, sizeof(command), "%s/bad.d", path);
+	CHECK_I64(file_exists(command), 0);
 }
 
 /* Checks the cc program: usage errors, the stages, the objects and executables it makes, and that it builds every C90 test. */

@@ -134,7 +134,9 @@ struct ccd_options {
 	enum ccd_dependencies dependencies;
 	int dependency_phony;		/* -MP */
 	const char *dependency_file;	/* -MF, or NULL */
-	const char *dependency_target;	/* -MT, or NULL */
+	const char *dependency_target;	/* the rule's targets as make reads them: each -MT as written and each -MQ quoted, in order and separated by spaces (in the arena); NULL when neither was given */
+	int dependency_only;		/* -M or -MM: the rule is written in place of the preprocessed text */
+	int no_line_markers;		/* -P: the preprocessed text has no line markers */
 	int has_source_epoch;		/* SOURCE_DATE_EPOCH */
 	long source_epoch;
 	struct zc_arena arena;		/* strings the parser builds (split -Wl words) */

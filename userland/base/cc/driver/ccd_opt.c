@@ -54,6 +54,9 @@ enum flag_action {
 	FLAG_DEPENDENCIES_ALL,
 	FLAG_DEPENDENCIES_USER,
 	FLAG_DEPENDENCIES_PHONY,
+	FLAG_DEPENDENCY_RULE_ALL,
+	FLAG_DEPENDENCY_RULE_USER,
+	FLAG_NO_LINE_MARKERS,
 	FLAG_EXPORT_DYNAMIC,
 	FLAG_OPENMP,
 	FLAG_NO_OPENMP,
@@ -92,6 +95,7 @@ enum value_action {
 	VALUE_LANGUAGE,
 	VALUE_DEPENDENCY_FILE,
 	VALUE_DEPENDENCY_TARGET,
+	VALUE_DEPENDENCY_QUOTED_TARGET,
 	VALUE_LINKER_WORD,
 	VALUE_LINKER_LIST,
 	VALUE_SYSROOT,
@@ -250,6 +254,9 @@ static const struct flag_entry flag_table[] = {
 	{ "-MD", FLAG_DEPENDENCIES_ALL },
 	{ "-MMD", FLAG_DEPENDENCIES_USER },
 	{ "-MP", FLAG_DEPENDENCIES_PHONY },
+	{ "-M", FLAG_DEPENDENCY_RULE_ALL },
+	{ "-MM", FLAG_DEPENDENCY_RULE_USER },
+	{ "-P", FLAG_NO_LINE_MARKERS },
 	{ "-rdynamic", FLAG_EXPORT_DYNAMIC },
 	{ "-fopenmp", FLAG_OPENMP },
 	{ "-fno-openmp", FLAG_NO_OPENMP },
@@ -280,7 +287,7 @@ static const struct value_entry value_table[] = {
 	{ "-x", FORM_EITHER, VALUE_LANGUAGE },
 	{ "-MF", FORM_EITHER, VALUE_DEPENDENCY_FILE },
 	{ "-MT", FORM_EITHER, VALUE_DEPENDENCY_TARGET },
-	{ "-MQ", FORM_EITHER, VALUE_DEPENDENCY_TARGET },
+	{ "-MQ", FORM_EITHER, VALUE_DEPENDENCY_QUOTED_TARGET },
 	{ "-Xlinker", FORM_NEXT, VALUE_LINKER_WORD },
 	{ "-Wl,", FORM_ATTACHED, VALUE_LINKER_LIST },
 	{ "-Wp,", FORM_ATTACHED, VALUE_PREPROCESSOR_LIST },
@@ -296,6 +303,7 @@ static int parse_word(struct ccd_options *options, struct parse_state *state, in
 static int apply_flag(struct ccd_options *options, struct parse_state *state, enum flag_action action, struct zc_diag *diag);
 static int apply_value(struct ccd_options *options, struct parse_state *state, enum value_action action, const char *value, struct zc_diag *diag);
 static int set_mode(struct ccd_options *options, enum ccd_mode mode, struct zc_diag *diag);
+static void add_dependency_target(struct ccd_options *options, const char *value, int quoted);
 static int parse_target(struct ccd_options *options, const char *value, struct zc_diag *diag);
 static int parse_optimize_word(struct ccd_options *options, int argc, char **argv, int *index, struct zc_diag *diag);
 static int parse_link_kind_word(struct ccd_options *options, int argc, char **argv, int *index, struct zc_diag *diag);
@@ -811,7 +819,7 @@ apply_preprocessor_list(
 	} with_argument[] = {
 		{ "-MF", VALUE_DEPENDENCY_FILE },
 		{ "-MT", VALUE_DEPENDENCY_TARGET },
-		{ "-MQ", VALUE_DEPENDENCY_TARGET },
+		{ "-MQ", VALUE_DEPENDENCY_QUOTED_TARGET },
 		{ "-D", VALUE_DEFINE },
 		{ "-U", VALUE_UNDEFINE },
 		{ "-I", VALUE_INCLUDE_DIR }
@@ -1221,6 +1229,20 @@ apply_flag(
 	case FLAG_DEPENDENCIES_PHONY:
 		options->dependency_phony = 1;
 		break;
+	case FLAG_DEPENDENCY_RULE_ALL:
+	case FLAG_DEPENDENCY_RULE_USER:
+		/* -M and -MM preprocess only, and write the rule in place of the text. */
+		status = set_mode(options, CCD_MODE_PREPROCESS, diag);
+		if (status != 0)
+			return status;
+		options->dependencies = CCD_DEPS_ALL;
+		if (action == FLAG_DEPENDENCY_RULE_USER)
+			options->dependencies = CCD_DEPS_USER;
+		options->dependency_only = 1;
+		break;
+	case FLAG_NO_LINE_MARKERS:
+		options->no_line_markers = 1;
+		break;
 	case FLAG_EXPORT_DYNAMIC:
 		add_operand(options, CCD_OPERAND_LINKER_ARGUMENT, "--export-dynamic", CCD_LANG_BY_SUFFIX);
 		break;
@@ -1329,7 +1351,8 @@ apply_value(
 		options->dependency_file = value;
 		break;
 	case VALUE_DEPENDENCY_TARGET:
-		options->dependency_target = value;
+	case VALUE_DEPENDENCY_QUOTED_TARGET:
+		add_dependency_target(options, value, action == VALUE_DEPENDENCY_QUOTED_TARGET);
 		break;
 	case VALUE_LINKER_WORD:
 		add_operand(options, CCD_OPERAND_LINKER_ARGUMENT, value, CCD_LANG_BY_SUFFIX);
@@ -1368,6 +1391,32 @@ set_mode(
 
 	/* Succeeded: the mode is set. */
 	return 0;
+}
+
+/* Adds a target of the dependency rule: -MT as written, -MQ quoted for make; the targets build up in order. */
+static void
+add_dependency_target(
+	struct ccd_options *options,
+	const char *value,
+	int quoted)
+{
+	struct zc_buf text;
+
+	/* The targets so far, a space, and the new one. */
+	zc_buf_init(&text);
+	if (options->dependency_target != NULL) {
+		zc_buf_puts(&text, options->dependency_target);
+		zc_buf_puts(&text, " ");
+	}
+	if (quoted != 0)
+		pp_append_make_name(&text, value);
+	else
+		zc_buf_puts(&text, value);
+
+	/* The arena keeps the string for the life of the options (the end byte makes the buffer hold data even for an empty target). */
+	zc_buf_putc(&text, '\0');
+	options->dependency_target = zc_arena_strndup(&options->arena, (const char *)text.data, text.length - 1U);
+	zc_buf_free(&text);
 }
 
 /* Reads the value of --target: a CPU name, or a triple whose first part is the CPU. */
