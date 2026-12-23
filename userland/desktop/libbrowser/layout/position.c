@@ -1510,6 +1510,8 @@ position_row_item(
 		least = layout_from_px(item->style->width.value);
 		if (item->style->box_sizing == CSS_BOX_SIZING_BORDER)
 			least -= frame;
+		if (least < 0)
+			least = 0;
 	} else if (item->style->width.unit == CSS_UNIT_AUTO) {
 		least = -1;
 		if (item->replaced) {
@@ -1522,18 +1524,29 @@ position_row_item(
 			if (error != 0)
 				return error;
 		}
-
-		/* A picture's minimum in pixels, which its own layout leaves to the row. */
-		if (item->replaced && item->style->min_width.unit == CSS_UNIT_PX) {
-			limit = layout_from_px(item->style->min_width.value);
-			if (item->style->box_sizing == CSS_BOX_SIZING_BORDER)
-				limit -= frame;
-			if (least < limit)
-				least = limit;
-		}
 	} else {
 		*known = 0;
 		return 0;
+	}
+
+	/* A picture that does not shrink takes its basis in pixels, held within its maximum, if that is wider. */
+	if (item->replaced && item->style->flex_shrink == 0.0f && item->style->flex_basis.unit == CSS_UNIT_PX) {
+		limit = layout_from_px(item->style->flex_basis.value);
+		if (item->style->max_width.unit == CSS_UNIT_PX && limit > layout_from_px(item->style->max_width.value))
+			limit = layout_from_px(item->style->max_width.value);
+		if (item->style->box_sizing == CSS_BOX_SIZING_BORDER)
+			limit -= frame;
+		if (least < limit)
+			least = limit;
+	}
+
+	/* A picture's minimum in pixels, which its own layout leaves to the row. */
+	if (item->replaced && item->style->min_width.unit == CSS_UNIT_PX) {
+		limit = layout_from_px(item->style->min_width.value);
+		if (item->style->box_sizing == CSS_BOX_SIZING_BORDER)
+			limit -= frame;
+		if (least < limit)
+			least = limit;
 	}
 
 	/* Succeeded: the item's margin box. */

@@ -1196,7 +1196,6 @@ flex_layout(
 	layout_unit cross;
 	layout_unit line_cross;
 	layout_unit stretch_cross;
-	int room;
 	layout_unit max_above[2];
 	layout_unit max_below[2];
 	layout_unit column_before[2];
@@ -1206,6 +1205,7 @@ flex_layout(
 	int column_right;
 	int horizontal;
 	int group;
+	int room;
 	layout_unit cross_cursor;
 	layout_unit sizing;
 	layout_unit percentage_basis;
@@ -1552,6 +1552,9 @@ flex_layout(
 		}
 	}
 
+	/* A share of the room a column's width is measured in is no width: its items are laid out in the whole of it. */
+	room = !row && tree->measuring != 0 && box->width >= LAYOUT_MEASURE_ROOM;
+
 	/* Each line: its items stretched across and placed. */
 	first_line = 1;
 	content_cross = 0;
@@ -1561,8 +1564,7 @@ flex_layout(
 		if (!wrap && row && box->style->height.unit == CSS_UNIT_PX)
 			percentage_basis = line_cross;
 
-		/* A share of the room a column's width is measured in is no width: its items are laid out in the whole of it. */
-		room = !row && tree->measuring != 0 && box->width >= LAYOUT_MEASURE_ROOM;
+		/* The width the line's items are laid out in. */
 		stretch_cross = room ? box->width : line_cross;
 		began = layout_profile_start(profile);
 		error = flex_relay_cross(tree, box, items + lines[index].start, lines[index].end - lines[index].start,
