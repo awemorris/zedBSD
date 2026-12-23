@@ -6,7 +6,7 @@
  */
 
 /*
- * The PIN's keypad (lock-keypad.h, ws199-p001 section 3.8).
+ * The PIN's keypad (lock-keypad.h).
  *
  * The digits, three keys a row:
  *
@@ -15,10 +15,19 @@
  *
  * The letters, ten key widths a row:
  *
- *   q w e r t y u i o p / a s d f g h j k l / Shift z x c v b n m <- / 123 OK
+ *   q w e r t y u i o p / a s d f g h j k l / Shift z x c v b n m <- / 123 #+= space OK
+ *
+ * The first face of symbols:
+ *
+ *   ! @ # $ % ^ & * ( ) / - _ = + ; : ' " , / 1/2 . / ? < > ~ ` <- / 123 ABC space OK
+ *
+ * The second:
+ *
+ *   [ ] { } \ | / (nothing) / 2/2 <- / 123 ABC space OK
  *
  * Shift makes the next letter a capital (pressed twice it stays until
- * pressed again); "123" goes back to the digits.
+ * pressed again); "123" goes back to the digits, "#+=" to the symbols, "ABC"
+ * to the letters, and "1/2" and "2/2" turn between the two faces of symbols.
  */
 
 #include "lock-keypad.h"
@@ -33,6 +42,14 @@ static const char *const keypad_letter_rows[3] = {
 	"zxcvbnm"
 };
 
+/* The symbols' rows: the first face's three, then the second face's one. */
+static const char *const keypad_symbol_rows[3] = {
+	"!@#$%^&*()",
+	"-_=+;:'\",",
+	"./?<>~`"
+};
+static const char keypad_more_row[] = "[]{}\\|";
+
 /* The labels of the keys that are not characters (the arrows from the glyph cache, as Log In's). */
 #define KEYPAD_LABEL_BACKSPACE	"\xe2\x86\x90"
 #define KEYPAD_LABEL_SHIFT	"\xe2\x86\x91"
@@ -40,6 +57,11 @@ static const char *const keypad_letter_rows[3] = {
 static void keypad_key(struct kwl_keypad_key *keys, size_t capacity, size_t *count, int32_t x, int32_t y, int32_t width, enum kwl_keypad_action action, char character, const char *label);
 static void keypad_digits(const struct kwl_keypad *pad, int32_t x, int32_t y, int32_t width, struct kwl_keypad_key *keys, size_t capacity, size_t *count);
 static void keypad_letters(const struct kwl_keypad *pad, int32_t x, int32_t y, int32_t width, struct kwl_keypad_key *keys, size_t capacity, size_t *count);
+static void keypad_symbols(int32_t x, int32_t y, int32_t width, struct kwl_keypad_key *keys, size_t capacity, size_t *count);
+static void keypad_more(int32_t x, int32_t y, int32_t width, struct kwl_keypad_key *keys, size_t capacity, size_t *count);
+static void keypad_row(const char *characters, int32_t start, int32_t row_y, int32_t unit, struct kwl_keypad_key *keys, size_t capacity, size_t *count);
+static void keypad_bottom(int32_t x, int32_t y, int32_t width, enum kwl_keypad_action action, const char *label, struct kwl_keypad_key *keys, size_t capacity,
+    size_t *count);
 
 /* Starts a keypad on its digits, lower case; digits_only for the PIN. */
 void
@@ -75,12 +97,27 @@ kwl_keypad_layout(
 {
 	size_t count;
 
-	/* The letters, or the digits. */
+	/* The PIN has the digits alone, whatever the face. */
 	count = 0U;
-	if (pad->letters && !pad->digits_only) {
-		keypad_letters(pad, x, y, width, keys, capacity, &count);
-	} else {
+	if (pad->digits_only) {
 		keypad_digits(pad, x, y, width, keys, capacity, &count);
+		return count;
+	}
+
+	/* The face shown. */
+	switch (pad->face) {
+	case KWL_KEYPAD_FACE_LETTERS:
+		keypad_letters(pad, x, y, width, keys, capacity, &count);
+		break;
+	case KWL_KEYPAD_FACE_SYMBOLS:
+		keypad_symbols(x, y, width, keys, capacity, &count);
+		break;
+	case KWL_KEYPAD_FACE_MORE:
+		keypad_more(x, y, width, keys, capacity, &count);
+		break;
+	default:
+		keypad_digits(pad, x, y, width, keys, capacity, &count);
+		break;
 	}
 
 	/* Succeeded: the keys. */
@@ -113,7 +150,7 @@ kwl_keypad_hit(
 }
 
 /*
- * Presses a key: the letters, the digits and Shift change the keypad; a
+ * Presses a key: the keys that turn the face and Shift change the keypad; a
  * character is given in *character (a capital once, after Shift).
  * Returns what the caller is to do (KWL_KEYPAD_CHARACTER, _BACKSPACE,
  * _ENTER) or what the keypad did.
@@ -137,12 +174,22 @@ kwl_keypad_press(
 		break;
 	case KWL_KEYPAD_LETTERS:
 		/* The letters, lower case. */
-		pad->letters = 1U;
+		pad->face = KWL_KEYPAD_FACE_LETTERS;
 		pad->upper = 0U;
 		break;
 	case KWL_KEYPAD_DIGITS:
 		/* The digits. */
-		pad->letters = 0U;
+		pad->face = KWL_KEYPAD_FACE_DIGITS;
+		pad->upper = 0U;
+		break;
+	case KWL_KEYPAD_SYMBOLS:
+		/* The first face of symbols. */
+		pad->face = KWL_KEYPAD_FACE_SYMBOLS;
+		pad->upper = 0U;
+		break;
+	case KWL_KEYPAD_MORE:
+		/* The second face of symbols. */
+		pad->face = KWL_KEYPAD_FACE_MORE;
 		pad->upper = 0U;
 		break;
 	case KWL_KEYPAD_SHIFT:
@@ -234,7 +281,7 @@ keypad_digits(
 	    KEYPAD_LABEL_BACKSPACE);
 }
 
-/* Lays the letters out: three rows of letters (Shift and Backspace in the third), then 123 and OK. */
+/* Lays the letters out: three rows of letters (Shift and Backspace in the third), then 123, #+=, space and OK. */
 static void
 keypad_letters(
 	const struct kwl_keypad *pad,
@@ -287,9 +334,136 @@ keypad_letters(
 		}
 	}
 
-	/* The last row: back to the digits, and OK. */
+	/* The last row: back to the digits, the symbols, a space, and OK. */
 	row_y = y + 3 * (KWL_KEYPAD_KEY + KWL_KEYPAD_GAP);
-	keypad_key(keys, capacity, count, x, row_y, (width - KWL_KEYPAD_GAP) / 2, KWL_KEYPAD_DIGITS, '\0', "123");
-	keypad_key(keys, capacity, count, x + (width + KWL_KEYPAD_GAP) / 2, row_y, (width - KWL_KEYPAD_GAP) / 2, KWL_KEYPAD_ENTER, '\0',
-	    "OK");
+	keypad_bottom(x, row_y, width, KWL_KEYPAD_SYMBOLS, "#+=", keys, capacity, count);
+}
+
+/* Lays the first face of symbols out: two rows of symbols, the third between "1/2" and Backspace, then 123, ABC, space and OK. */
+static void
+keypad_symbols(
+	int32_t x,
+	int32_t y,
+	int32_t width,
+	struct kwl_keypad_key *keys,
+	size_t capacity,
+	size_t *count)
+{
+	int32_t unit;
+	int32_t start;
+	int32_t row_y;
+	int32_t row;
+	size_t length;
+
+	/* Ten key widths a row. */
+	unit = (width + KWL_KEYPAD_GAP) / 10;
+
+	/* The first two rows, centred. */
+	for (row = 0; row < 2; row++) {
+		length = strlen(keypad_symbol_rows[row]);
+		row_y = y + row * (KWL_KEYPAD_KEY + KWL_KEYPAD_GAP);
+		start = x + (int32_t)(10U - length) * unit / 2;
+		keypad_row(keypad_symbol_rows[row], start, row_y, unit, keys, capacity, count);
+	}
+
+	/* The third row: the next face, its symbols, and Backspace. */
+	row_y = y + 2 * (KWL_KEYPAD_KEY + KWL_KEYPAD_GAP);
+	keypad_key(keys, capacity, count, x, row_y, unit + unit / 2 - KWL_KEYPAD_GAP, KWL_KEYPAD_MORE, '\0', "1/2");
+	start = x + unit + unit / 2;
+	keypad_row(keypad_symbol_rows[2], start, row_y, unit, keys, capacity, count);
+	start += (int32_t)strlen(keypad_symbol_rows[2]) * unit;
+	keypad_key(keys, capacity, count, start, row_y, x + width - start, KWL_KEYPAD_BACKSPACE, '\0', KEYPAD_LABEL_BACKSPACE);
+
+	/* The last row: back to the digits or the letters, a space, and OK. */
+	row_y = y + 3 * (KWL_KEYPAD_KEY + KWL_KEYPAD_GAP);
+	keypad_bottom(x, row_y, width, KWL_KEYPAD_LETTERS, "ABC", keys, capacity, count);
+}
+
+/* Lays the second face of symbols out: one row of symbols, "2/2" and Backspace where the first face has them, then 123, ABC, space and OK. */
+static void
+keypad_more(
+	int32_t x,
+	int32_t y,
+	int32_t width,
+	struct kwl_keypad_key *keys,
+	size_t capacity,
+	size_t *count)
+{
+	int32_t unit;
+	int32_t start;
+	int32_t row_y;
+
+	/* Ten key widths a row. */
+	unit = (width + KWL_KEYPAD_GAP) / 10;
+
+	/* The row of symbols, centred; the second row is empty. */
+	start = x + (int32_t)(10U - strlen(keypad_more_row)) * unit / 2;
+	keypad_row(keypad_more_row, start, y, unit, keys, capacity, count);
+
+	/* The third row: the face before, and Backspace at the end. */
+	row_y = y + 2 * (KWL_KEYPAD_KEY + KWL_KEYPAD_GAP);
+	keypad_key(keys, capacity, count, x, row_y, unit + unit / 2 - KWL_KEYPAD_GAP, KWL_KEYPAD_SYMBOLS, '\0', "2/2");
+	start = x + unit + unit / 2 + 7 * unit;
+	keypad_key(keys, capacity, count, start, row_y, x + width - start, KWL_KEYPAD_BACKSPACE, '\0', KEYPAD_LABEL_BACKSPACE);
+
+	/* The last row: back to the digits or the letters, a space, and OK. */
+	row_y = y + 3 * (KWL_KEYPAD_KEY + KWL_KEYPAD_GAP);
+	keypad_bottom(x, row_y, width, KWL_KEYPAD_LETTERS, "ABC", keys, capacity, count);
+}
+
+/* Lays a key for each of characters side by side from start, one unit apart. */
+static void
+keypad_row(
+	const char *characters,
+	int32_t start,
+	int32_t row_y,
+	int32_t unit,
+	struct kwl_keypad_key *keys,
+	size_t capacity,
+	size_t *count)
+{
+	char label[2];
+	size_t index;
+
+	/* Each character is its own label. */
+	for (index = 0U; characters[index] != '\0'; index++) {
+		label[0] = characters[index];
+		label[1] = '\0';
+		keypad_key(keys, capacity, count, start + (int32_t)index * unit, row_y, unit - KWL_KEYPAD_GAP, KWL_KEYPAD_CHARACTER,
+		    characters[index], label);
+	}
+}
+
+/*
+ * Lays the last row of the letters and the symbols out: 123 (two key widths),
+ * the key that turns to another face (two), a space (three and a half) and OK
+ * (two and a half, up to the right edge).
+ */
+static void
+keypad_bottom(
+	int32_t x,
+	int32_t y,
+	int32_t width,
+	enum kwl_keypad_action action,
+	const char *label,
+	struct kwl_keypad_key *keys,
+	size_t capacity,
+	size_t *count)
+{
+	int32_t unit;
+	int32_t space;
+	int32_t enter;
+
+	/* Ten key widths a row. */
+	unit = (width + KWL_KEYPAD_GAP) / 10;
+
+	/* Where the space and OK start. */
+	space = x + 4 * unit;
+	enter = x + 15 * unit / 2;
+
+	/* The four keys; a space has no label, the drawing gives it a mark. */
+	keypad_key(keys, capacity, count, x, y, 2 * unit - KWL_KEYPAD_GAP, KWL_KEYPAD_DIGITS, '\0', "123");
+	keypad_key(keys, capacity, count, x + 2 * unit, y, 2 * unit - KWL_KEYPAD_GAP, action, '\0', label);
+	keypad_key(keys, capacity, count, space, y, enter - space - KWL_KEYPAD_GAP, KWL_KEYPAD_CHARACTER, ' ', "");
+	keypad_key(keys, capacity, count, enter, y, x + width - enter, KWL_KEYPAD_ENTER, '\0', "OK");
 }
