@@ -547,7 +547,7 @@ struct motion_record {
 	struct motion_clock anim[CSS_ANIMATIONS];
 	int anim_count;
 	struct css_motion_mask anim_mask;
-	/* Set while an animation of a pseudo-element gives a value of another property than its transform or its opacity (cleared with anim_mask). */
+	/* Set while an animation of a pseudo-element gives a value of another property than its transform and those only painted (cleared with anim_mask). */
 	int anim_unfollowed;
 	int anim_seen;
 	struct motion_script script[CSS_MOTION_SCRIPTS];
@@ -3732,9 +3732,38 @@ css_motions_drop_tree(
 }
 
 /*
- * Tells whether what a record of a ::before or an ::after moves is its transform and its opacity alone: the pseudo-element's box in
- * the tree that stands can take such values without a new layout.  No script's animation, one channel or more, each of them a
- * transform's or the opacity, and no animation that gives a value of another property.
+ * Tells whether a channel is of a property a pseudo-element's box can take without a layout, as css_style_paint_only lets an
+ * element's: a transform's, or one that is only painted.
+ */
+static int
+motion_painted(
+	int channel)
+{
+	/* The transform and the opacity. */
+	if (channel == CSS_MOTION_TRANSFORM || channel == CSS_MOTION_TRANSLATE || channel == CSS_MOTION_SCALE || channel == MOTION_OPACITY)
+		return 1;
+
+	/* The background, the border, the outline, the corners and the shadows (not the color, which the lines of the text record). */
+	switch (motion_field_kind(channel)) {
+	case MOTION_FIELD_BACKGROUND_COLOR:
+	case MOTION_FIELD_BORDER_COLOR:
+	case MOTION_FIELD_OUTLINE_WIDTH:
+	case MOTION_FIELD_OUTLINE_OFFSET:
+	case MOTION_FIELD_OUTLINE_COLOR:
+	case MOTION_FIELD_DECORATION_COLOR:
+	case MOTION_FIELD_RADIUS:
+	case MOTION_FIELD_BOX_SHADOWS:
+	case MOTION_FIELD_TEXT_SHADOWS:
+		return 1;
+	default:
+		return 0;
+	}
+}
+
+/*
+ * Tells whether a record of a ::before or an ::after moves nothing but its transform and what is only painted of it
+ * (motion_painted), or nothing at all: the pseudo-element's box in the tree that stands can take its values without a new layout.
+ * A script's animation, and one that gives a value of another property, may move anything.
  */
 static int
 motion_moves_only(
@@ -3742,7 +3771,7 @@ motion_moves_only(
 {
 	int runs;
 	int given;
-	int any;
+	int painted;
 	int kind;
 
 	/* Only a ::before or an ::after has a box of its element's to take them. */
@@ -3753,25 +3782,24 @@ motion_moves_only(
 	if (record->scripted_count != 0 || record->anim_unfollowed)
 		return 0;
 
-	/* Each channel a transition or an animation moves. */
-	any = 0;
+	/* Each channel a transition or an animation moves (none: a transition only declared, or one that ended). */
 	for (kind = 0; kind < MOTION_CHANNELS_ALL; kind++) {
 		runs = motion_mask_has(&record->runs, kind);
 		given = motion_mask_has(&record->anim_mask, kind);
 		if (!runs && !given)
 			continue;
-		any = 1;
-		if (kind != CSS_MOTION_TRANSFORM && kind != CSS_MOTION_TRANSLATE && kind != CSS_MOTION_SCALE && kind != MOTION_OPACITY)
+		painted = motion_painted(kind);
+		if (!painted)
 			return 0;
 	}
 
-	/* One that moves nothing does not move them alone. */
-	return any;
+	/* Nothing else moves. */
+	return 1;
 }
 
 /*
- * Tells what the table has of a pseudo-element: 0 when it has no record of it, 1 when the record moves its transform and its
- * opacity alone (motion_moves_only), -1 otherwise.
+ * Tells what the table has of a pseudo-element: 0 when it has no record of it, 1 when the record moves nothing but its transform
+ * and what is only painted of it (motion_moves_only), -1 otherwise.
  */
 int
 css_motions_pseudo_moves(
@@ -3900,8 +3928,8 @@ css_motions_mark(
 			dom_note_change(&record->element->node, DOM_CHANGE_ANIMATION, NULL, NULL);
 
 		/*
-		 * A pseudo-element's style is computed as its element's boxes are made: the element is laid out again, but when its
-		 * transform and its opacity alone move, which its box takes as the element's is painted again.
+		 * A pseudo-element's style is computed as its element's boxes are made: the element is laid out again, but when nothing but
+		 * its transform and what is only painted moves, which its box takes as the element's is painted again.
 		 */
 		if (touched && record->pseudo != CSS_PSEUDO_ELEMENT_NONE) {
 			moves = motion_moves_only(record);
@@ -4768,8 +4796,8 @@ css_motions_animation_apply(
 }
 
 /*
- * Tells the table that an animation of a pseudo-element gives a value of another property than its transform or its opacity: its
- * element is laid out again at each step of it (css_motions_pseudo_moves).
+ * Tells the table that an animation of a pseudo-element gives a value of another property than its transform and those only
+ * painted: its element is laid out again at each step of it (css_motions_pseudo_moves).
  */
 void
 css_motions_animation_unfollowed(
