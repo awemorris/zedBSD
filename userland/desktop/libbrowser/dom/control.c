@@ -405,7 +405,9 @@ dom_select_chosen(
 }
 
 /*
- * Writes an option's collapsed native text label into cleared output storage.
+ * Writes an option's collapsed native label into cleared output storage: its
+ * label attribute when it has one that is not the empty string, else its text
+ * (the HTML Standard's label of an option).
  *
  * Leading and trailing whitespace is trimmed; internal runs become one space.
  */
@@ -416,6 +418,7 @@ dom_option_text(
 {
 	/* Each collapsed internal whitespace run contributes this single ordinary space. */
 	static const uint16_t space = 0x20U;
+	struct vm_string *attribute;
 	struct wb_units text;
 	size_t index;
 	uint16_t unit;
@@ -423,10 +426,19 @@ dom_option_text(
 	int is_space;
 	int error;
 
-	/* The option's text. */
+	/* The option's label attribute, unless it is absent or empty; then the option's text. */
 	wb_units_clear(out);
 	wb_units_init(&text);
-	error = control_text_of(&option->node, &text);
+	attribute = dom_attribute_ascii(option, "label");
+	if (attribute != NULL && attribute->length != 0) {
+		error = 0;
+		for (index = 0; index < attribute->length && error == 0; index++) {
+			unit = vm_string_at(attribute, index);
+			error = wb_units_append(&text, &unit, 1);
+		}
+	} else {
+		error = control_text_of(&option->node, &text);
+	}
 	if (error != 0) {
 		wb_units_release(&text);
 		return error;
