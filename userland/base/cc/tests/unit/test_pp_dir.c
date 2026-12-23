@@ -1428,6 +1428,34 @@ test_line_directive(void)
 	run_default("#line 50 \"e.c\"\n#error here\n", &result);
 	expect_text(&result, "", 1, 0);
 	CHECK(strstr(result.messages, "e.c:50:") != NULL);
+
+	/* A line marker is taken in C input too: the next line has the number and the name, and __LINE__ follows them. */
+	run_default("a\n# 33 \"x.c\"\nb __LINE__ __FILE__\n", &result);
+	expect_text(&result, "a b 33 \"x.c\"", 0, 0);
+	CHECK_STR(result.tokens[1].file, "x.c");
+	CHECK_U64(result.tokens[1].line, 33);
+
+	/* A marker is not macro-expanded, may end in flags, and may have no name. */
+	run_default("#define N 70\n# 5 \"h.h\" 1 3\nN\n# 9\nz\n", &result);
+	expect_text(&result, "70 z", 0, 0);
+	CHECK_STR(result.tokens[1].file, "h.h");
+	CHECK_U64(result.tokens[1].line, 9);
+	run_default("#define N 70\n# N\nz\n", &result);
+	expect_text(&result, "z", 1, 0);
+
+	/* A marker in a skipped group is skipped; -pedantic warns about one, -pedantic-errors refuses it. */
+	run_default("#if 0\n# 77 \"z.c\"\n#endif\nc __LINE__\n", &result);
+	expect_text(&result, "c 4", 0, 0);
+	run_config_init(&config, "# 33 \"x.c\"\nx\n");
+	config.pedantic = 1;
+	run_text(&config, &result);
+	expect_text(&result, "x", 0, 1);
+	CHECK_U64(result.tokens[0].line, 33);
+	run_config_init(&config, "# 33 \"x.c\"\nx\n");
+	config.pedantic = 1;
+	config.pedantic_errors = 1;
+	run_text(&config, &result);
+	expect_text(&result, "x", 1, 0);
 }
 
 /* Checks error directive. */
@@ -1467,10 +1495,10 @@ test_unknown_directive(void)
 	struct run_config config;
 	struct run_result result;
 
-	/* In a C source an unknown directive is an error, and the line is dropped. */
+	/* In a C source an unknown directive is an error, and the line is dropped; a number after the '#' is a line marker instead. */
 	run_default("#foo bar\nx\n", &result);
 	expect_text(&result, "x", 1, 0);
-	run_default("# 5 \"x\"\ny\n", &result);
+	run_default("# \"x\"\ny\n", &result);
 	expect_text(&result, "y", 1, 0);
 	run_default("#!shebang\ny\n", &result);
 	expect_text(&result, "y", 1, 0);

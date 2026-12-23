@@ -1044,6 +1044,15 @@ of the file
 The number is a decimal constant from 1 to 2147483647.
 The text of the line is macro-expanded first.
 .TP
+.BI "# " "number" " [""file""] [" flag "...]"
+A line marker, as the output writes it, does what
+.B #line
+does, except that its text is not macro-expanded, the number may be 0, and the
+flags after the name are ignored.
+It is an extension, and
+.B \-pedantic
+warns about it; in assembler input the line is a comment.
+.TP
 .BI "#error " text
 Report an error with the text.
 Preprocessing goes on, and the exit status of the run is 1.
