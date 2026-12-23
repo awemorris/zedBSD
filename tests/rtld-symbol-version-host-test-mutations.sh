@@ -113,6 +113,12 @@ mutate M29 's/\tif \(object == interpreter_object\)\n\t\treturn;\n\n\t\/\* One a
 mutate M30 's/\tif \(object->versym != NULL\)\n\t\treturn NULL;\n//'
 # M31: dlvsym() never takes a definition without a version.
 mutate M31 's/return symbol_name->unversioned;(\n\}\n\n\/\*\n \* Looks a name up in one object, computing)/return NULL;$1/'
+# M32: RTLD_DEFAULT does not look at who calls.
+mutate M32 's/group = caller_group\(caller\);/group = NULL;/'
+# M33: RTLD_DEFAULT searches the group of the caller before the global scope.
+mutate M33 's/\t\tresult = lookup_global_optional\(name, version, &found\);\n(\n\t\t\/\* Then the group.*?\n\t\t\}\n)/\t\tfound = 0;\n$1\t\tif (!found)\n\t\t\tresult = lookup_global_optional(name, version, &found);\n/s'
+# M34: a group keeps naming an object that was unloaded.
+mutate M34 's/member->group = member;/(void)0;/'
 
 echo "$n mutations, $survived not killed"
 [ "$survived" -eq 0 ] || exit 1

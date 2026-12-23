@@ -119,9 +119,20 @@ Only those are searched, breadth first: the object itself, the objects it names,
 and then the ones those name in turn.
 If
 .I handle
-is
-.B RTLD_DEFAULT
-or the handle of the main program, the global scope is searched.
+is the handle of the main program, the global scope is searched.
+If it is
+.BR RTLD_DEFAULT ,
+the global scope is searched, and then the objects of the
+.B dlopen
+that brought in the object whose code made the call (that object first, then
+what it needs), so that a plug-in opened without
+.B RTLD_GLOBAL
+finds its own symbols.
+The loader takes the caller from the return address: a function that ends in
+.B return dlsym(RTLD_DEFAULT, ...)
+may be compiled to jump to
+.BR dlsym ,
+and the search is then made for the object that called that function.
 A symbol whose value is
 .B NULL
 is told from a failure by checking

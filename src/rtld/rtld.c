@@ -238,6 +238,13 @@ struct rtld_object {
 	 */
 	unsigned global;
 	struct rtld_object *global_next;
+
+	/*
+	 * The object dlopen() named when it first loaded this one, NULL for one
+	 * loaded at startup: RTLD_DEFAULT from the code of this object searches
+	 * that object's group after the global scope.
+	 */
+	struct rtld_object *group;
 	unsigned direct_refs;
 	unsigned dependency_refs;
 	uint32_t generation;
@@ -702,6 +709,8 @@ debug_map_remove(
 	map->l_prev = NULL;
 }
 
+static void *rtld_dlsym_common(void *value, const char *name, const char *version, const void *caller);
+
 __attribute__((visibility("default")))
 const struct __rtld_exports __rtld_exports = {
     .abi_version = KERN_RTLD_ABI_VERSION,
@@ -723,6 +732,7 @@ const struct __rtld_exports __rtld_exports = {
     .tls_get_addr = __tls_get_addr,
     .dladdr = __rtld_dladdr,
     .dl_iterate_phdr = __rtld_dl_iterate_phdr,
+    .dlsym_from = rtld_dlsym_common,
 };
 
 
@@ -908,8 +918,8 @@ static void global_scope_add(struct rtld_object *object);
 static void global_scope_add_group(struct rtld_object *object);
 static void global_scope_remove(struct rtld_object *object);
 static Elf_Sym *find_definition(struct rtld_symbol_name *symbol_name, const char *version, struct rtld_object **owner);
-static void *rtld_dlsym_common(void *value, const char *name, const char *version);
 static struct rtld_handle *validate_handle(void *value);
+static struct rtld_object *caller_group(const void *caller);
 static uintptr_t lookup_global_optional(const char *name, const char *version, int *found);
 static uintptr_t lookup_handle_graph(struct rtld_object *object, const char *name, const char *version, int *found);
 static int bootstrap_relative(uintptr_t base, const Elf_Phdr *phdr, unsigned phnum);
@@ -1506,6 +1516,7 @@ __rtld_dlopen(
 	int flags)
 {
 	struct rtld_object *object;
+	struct rtld_object *member;
 	struct rtld_handle *handle;
 	const char *name;
 	const char *loaded_name;
@@ -1634,6 +1645,12 @@ __rtld_dlopen(
 	 */
 	load_dependencies();
 	lookup_group(object);
+
+	/* The members not yet relocated are the ones this call loaded. */
+	for (member = object; member != NULL; member = member->lookup_next) {
+		if (!member->relocated)
+			member->group = object;
+	}
 	relocation_group = object;
 	relocate_object(object);
 	relocation_group = NULL;
@@ -1698,7 +1715,7 @@ __rtld_dlsym(
 	void *function_result;
 
 	/* Obtains the rtld dlsym common result. */
-	function_result = rtld_dlsym_common(value, name, NULL);
+	function_result = rtld_dlsym_common(value, name, NULL, NULL);
 
 	/* Returns the computed result. */
 	return function_result;
@@ -1725,7 +1742,7 @@ __rtld_dlvsym(
 	}
 
 	/* Obtains the rtld dlsym common result. */
-	function_result = rtld_dlsym_common(value, name, version);
+	function_result = rtld_dlsym_common(value, name, version, NULL);
 
 	/* Returns the computed result. */
 	return function_result;
@@ -6919,6 +6936,7 @@ unload_object_locked(
 	struct rtld_object **dependencies;
 	struct rtld_object_tables tables;
 	struct rtld_tls_module *module;
+	struct rtld_object *member;
 	rtld_exit_finalizer finalizer;
 	uintptr_t handle_address;
 	unsigned i, dependency_count;
@@ -7021,6 +7039,16 @@ unload_object_locked(
 			    "invalid shared-object dependency reference");
 		}
 		dependencies[i]->dependency_refs--;
+	}
+
+	/*
+	 * An object loaded with this one and still mapped keeps a group of its
+	 * own, itself and what it needs, once this one's slot is gone.
+	 */
+	for (i = 0; i < object_count; i++) {
+		member = object_at(i);
+		if (member->active && member->group == object)
+			member->group = member;
 	}
 
 	/* Clears the slot, keeping its tables to release after the walk. */
@@ -7164,9 +7192,11 @@ static void *
 rtld_dlsym_common(
 	void *value,
 	const char *name,
-	const char *version)
+	const char *version,
+	const void *caller)
 {
 	struct rtld_handle *handle;
+	struct rtld_object *group;
 	uintptr_t result;
 	int found;
 
@@ -7187,6 +7217,16 @@ rtld_dlsym_common(
 	/* Searches the global symbol scope when RTLD_DEFAULT is given. */
 	if (value == RTLD_DEFAULT) {
 		result = lookup_global_optional(name, version, &found);
+
+		/* Then the group of the calling code, for a plug-in's own names. */
+		group = NULL;
+		if (!found)
+			group = caller_group(caller);
+		if (group != NULL) {
+			lookup_generation_next();
+			result = lookup_handle_graph(group, name, version, &found);
+		}
+
 		if (!found)
 			set_loader_error("symbol not found");
 	} else {
@@ -7254,6 +7294,38 @@ validate_handle(
 
 	/* Returns the computed result. */
 	return handle;
+}
+
+/*
+ * Finds the group of the code at an address: that of the object whose segments
+ * hold it, or NULL.  An object being unloaded counts, so that its destructors
+ * still reach what it needs.  The caller holds the loader lock.
+ */
+static struct rtld_object *
+caller_group(
+	const void *caller)
+{
+	struct rtld_object *object;
+	unsigned i;
+	int contains;
+
+	/* A call that does not say where it came from has no group. */
+	if (caller == NULL)
+		return NULL;
+
+	/* Looks for the object that holds the address. */
+	for (i = 0; i < object_count; i++) {
+		object = object_at(i);
+		if (!object->active)
+			continue;
+
+		contains = object_contains(object, (uintptr_t)caller, 1, 0);
+		if (contains)
+			return object->group;
+	}
+
+	/* The address is in no object. */
+	return NULL;
 }
 
 /* Supports the lookup global optional operation. */

@@ -211,8 +211,8 @@ echo 'V1 { global: foo; };' >"$WORK/v1.map"
 
 # The file that stands for the loader, and the entry of the programs.  Its
 # functions jump to the addresses the test program writes in the words at its
-# ELF entry: __tls_get_addr, then hook.
-printf '\t.text\n\t.globl __tls_get_addr\n\t.type __tls_get_addr,@function\n__tls_get_addr:\tjmp *slot(%%rip)\n\t.globl hook\n\t.type hook,@function\nhook:\tjmp *slot+8(%%rip)\n\t.data\n\t.globl slot\n\t.hidden slot\nslot:\t.quad 0, 0\n' | assemble interpreter
+# ELF entry: __tls_get_addr, hook, then dlsym.
+printf '\t.text\n\t.globl __tls_get_addr\n\t.type __tls_get_addr,@function\n__tls_get_addr:\tjmp *slot(%%rip)\n\t.globl hook\n\t.type hook,@function\nhook:\tjmp *slot+8(%%rip)\n\t.globl dlsym\n\t.type dlsym,@function\ndlsym:\tjmp *slot+16(%%rip)\n\t.data\n\t.globl slot\n\t.hidden slot\nslot:\t.quad 0, 0, 0\n' | assemble interpreter
 "$LD" -shared -Bsymbolic -e slot -soname ld.so -o "$WORK/interpreter.so" "$WORK/interpreter.o" || exit 1
 printf '\t.text\n\t.globl _start\n_start:\tud2\n' | assemble entry
 value 100 | assemble own
@@ -260,6 +260,16 @@ value 73 | library l --version-script="$WORK/v1.map"
 echo 'V9 { global: bar; };' >"$WORK/v9.map"
 { value 72; printf '\t.globl bar\nbar:\t.long 0\n'; } | library k --version-script="$WORK/v9.map"
 { :; } | library 3 "$D/libk.so" "$D/libv.so"
+
+# i and 1 have ask(), which looks foo up with the value it is given,
+# RTLD_DEFAULT, from inside the library.  i has a foo of its own, and 2 needs 1
+# and c.
+asker() {
+	printf '\t.section .rodata\nasked:\t.asciz "foo"\n\t.text\n\t.globl ask\n\t.type ask,@function\nask:\tsubq $8, %%rsp\n\tleaq asked(%%rip), %%rsi\n\tcall dlsym@PLT\n\taddq $8, %%rsp\n\tret\n'
+}
+{ value 70; asker; } | library i
+asker | library 1
+{ :; } | library 2 "$D/lib1.so" "$D/libc.so"
 
 # A library whose dependency is not there when it is opened.
 mkdir -p "$WORK/gone"
@@ -387,6 +397,16 @@ scope "none" ok v0
 scope "1" ov v0
 scope "73" ol v0
 scope "1 72" o3 v0 f0
+
+# RTLD_DEFAULT from inside a library searches the global scope, then the group
+# the library was opened with; a group whose root is closed leaves its members
+# their own.
+scope "70" oi a0
+scope "61" Op oi a1
+scope "none" o1 a0
+scope "60" o2 a0
+scope "none" oc o1 a1
+scope "none" o2 o1 c0 oc a1
 
 # The loader's own file does not join the global scope, even opened by name.
 got=$(TEST_LIBRARY_PATH=$D timeout 60 "$WORK/startup" "$WORK/interpreter.so" "$WORK/empty" Old.so scope 2>&1 3>/dev/null)

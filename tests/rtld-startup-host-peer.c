@@ -34,6 +34,7 @@ static int peer_list(struct dl_phdr_info *info, size_t size, void *directory);
 static void peer_get(void *handle);
 static void peer_foo(void *handle);
 static void peer_version(void *handle);
+static void peer_ask(void *handle);
 static void peer_value(const int *foo);
 
 /*
@@ -132,6 +133,8 @@ peer_command(
 		peer_foo(peer_handles[number]);
 	} else if (command[0] == 'v') {
 		peer_version(peer_handles[number]);
+	} else if (command[0] == 'a') {
+		peer_ask(peer_handles[number]);
 	} else if (command[0] == 'c') {
 		closed = dlclose(peer_handles[number]);
 		printf("%s", closed == 0 ? "closed" : "not-closed");
@@ -213,6 +216,24 @@ peer_version(
 	const int *foo;
 
 	foo = dlvsym(handle, "foo", "V1");
+	peer_value(foo);
+}
+
+/* Calls the ask() a handle finds and writes the value of the foo it got. */
+static void
+peer_ask(
+	void *handle)
+{
+	const int *(*ask)(void *);
+	const int *foo;
+
+	*(void **)&ask = dlsym(handle, "ask");
+	if (ask == NULL) {
+		printf("no-ask");
+		return;
+	}
+
+	foo = ask(RTLD_DEFAULT);
 	peer_value(foo);
 }
 

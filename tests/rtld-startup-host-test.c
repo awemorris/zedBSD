@@ -13,7 +13,7 @@
  *   rtld-startup INTERPRETER MAIN COMMAND...
  *
  * INTERPRETER is a shared object that stands for the loader's own file.  Its
- * __tls_get_addr and hook jump to the addresses in the words its ELF entry
+ * __tls_get_addr, hook and dlsym jump to the addresses in the words its ELF entry
  * names, which are filled in with the functions of the loader under test and of
  * this program.
  * MAIN is the program, whose entry is never reached.  The loader sees
@@ -35,6 +35,8 @@
  *   cN        closes it
  *   vN        the value of the foo of version V1, looked up with dlvsym() in
  *             the Nth object opened
+ *   aN        the value of the foo that ask() of the Nth object opened finds:
+ *             ask() hands RTLD_DEFAULT to dlsym() from inside its library
  *
  * A constructor of some objects calls hook(), which opens a library by name and
  * closes it; "+" is written when both worked, "?" when one did not.
@@ -105,6 +107,7 @@ static unsigned char test_file[TEST_IMAGE_SIZE];
 static intptr_t host_call(long number, uintptr_t a0, uintptr_t a1, uintptr_t a2, uintptr_t a3, uintptr_t a4, uintptr_t a5);
 static uintptr_t test_map_file(const char *path);
 static void test_hook(const char *name);
+static void *test_dlsym(void *value, const char *name);
 static void test_command(const char *command);
 static int test_open_flags(char command);
 static void test_list(void);
@@ -113,6 +116,7 @@ static void test_letter(const struct rtld_object *object);
 static void test_get(void *handle);
 static void test_foo(void *handle);
 static void test_version(void *handle);
+static void test_ask(void *handle);
 static void test_value(const int *foo);
 static void test_write(const char *text);
 static void test_write_number(int number);
@@ -249,6 +253,9 @@ main(
 
 	/* Leads the calls of their constructors to this program. */
 	words[1] = (uintptr_t)test_hook;
+
+	/* Leads the dlsym() of the libraries to the loader, as the C library does. */
+	words[2] = (uintptr_t)test_dlsym;
 
 	/* The argument vector: the name of the program. */
 	top = stack;
@@ -400,6 +407,26 @@ test_hook(
 	test_write("+");
 }
 
+/*
+ * What dlsym() of the C library does: hands the loader the address it was
+ * called from.  The interpreter's dlsym jumps here, so the return address is
+ * that of the library that called.
+ */
+static void *
+test_dlsym(
+	void *value,
+	const char *name)
+{
+	const void *caller;
+	void *answer;
+
+	caller = __builtin_return_address(0);
+	answer = __rtld_exports.dlsym_from(value, name, NULL, caller);
+
+	/* The address of the definition, or NULL. */
+	return answer;
+}
+
 /* Carries out one command and writes its word. */
 static void
 test_command(
@@ -454,6 +481,8 @@ test_command(
 		test_foo(test_handles[number]);
 	} else if (command[0] == 'v') {
 		test_version(test_handles[number]);
+	} else if (command[0] == 'a') {
+		test_ask(test_handles[number]);
 	} else if (command[0] == 'c') {
 		if (__rtld_dlclose(test_handles[number]) == 0)
 			test_write("closed");
@@ -533,6 +562,24 @@ test_letter(
 	letter[0] = name[3];
 	letter[1] = '\0';
 	test_write(letter);
+}
+
+/* Calls the ask() a handle finds and writes the value of the foo it got. */
+static void
+test_ask(
+	void *handle)
+{
+	const int *(*ask)(void *);
+	const int *foo;
+
+	*(void **)&ask = __rtld_dlsym(handle, "ask");
+	if (ask == NULL) {
+		test_write("no-ask");
+		return;
+	}
+
+	foo = ask(RTLD_DEFAULT);
+	test_value(foo);
 }
 
 /* Calls the get() a lookup finds and writes what it returns. */

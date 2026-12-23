@@ -294,6 +294,11 @@ follows:
 - The names of an object opened without `RTLD_GLOBAL` are not in the global
   scope, so a plug-in does not take the names of a library loaded after it,
   whether its definitions have versions or not.
+- `dlsym()` with `RTLD_DEFAULT` looks through the global scope and then the
+  group of the `dlopen()` that brought in the object holding the calling code,
+  so such a plug-in finds its own names. The C library hands the loader the
+  return address for this. When the object the group was opened by is
+  unloaded, each member still mapped keeps a group of itself and what it needs.
 
 The layout is chosen to satisfy the kernel's loader and the run-time loader.
 The file starts with the ELF header, the program headers and the read-only
