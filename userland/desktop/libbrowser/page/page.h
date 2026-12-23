@@ -1368,7 +1368,7 @@ struct page_anchor {
 };
 /* Finds the element that is to stay where it is in the viewport while the page is laid out again as judged. */
 void page_auto_anchor(struct page *page, struct page_anchor *anchor);
-/* Moves the page's scroll by as much as the layout made since moved that element (no scroll event). */
+/* Moves the page's scroll by as much as the layout made since moved that element; its scroll event is due. */
 void page_auto_hold(struct page *page, const struct page_anchor *anchor);
 /* Judges which elements with content-visibility auto are near the viewport (only the ones not judged yet when new_only); returns 1 when the page is to be laid out again. */
 int page_auto_judge(struct page *page, int new_only);

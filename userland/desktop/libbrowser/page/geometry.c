@@ -1325,7 +1325,9 @@ page_rendering(
 		page_auto_remember(page);
 
 	/* What came near the viewport or went far with content-visibility auto is shown or skipped, and laid out so; where that moved things to is judged in the next update. */
-	page_auto_anchor(page, &anchor);
+	anchor.node = NULL;
+	if (laid_out)
+		page_auto_anchor(page, &anchor);
 	judged = page_auto_judge(page, 0);
 	if (judged) {
 		/* Lays it out as judged, keeps the sizes of what is now shown and the scroll where it was in the content, and asks for the next update. */
@@ -1443,7 +1445,7 @@ geometry_anchor_find(
 
 /*
  * Moves the page's scroll by as much as the layout made since page_auto_anchor moved the element it found, so that the
- * element stays where it was in the viewport.  No scroll event is fired: the page shows the same content.
+ * element stays where it was in the viewport.  The scroll event is due: the scripts see another scroll position.
  */
 void
 page_auto_hold(
@@ -1456,6 +1458,7 @@ page_auto_hold(
 	double low_y;
 	double high_y;
 	double y;
+	int moved;
 
 	/* Nothing to hold, or the element lost its box. */
 	if (anchor->node == NULL || !page->laid_out)
@@ -1474,7 +1477,10 @@ page_auto_hold(
 
 	/* A scroll the person has under way goes on by as much more. */
 	page->scroll_held += y - page->scroll_y;
+	moved = y != page->scroll_y;
 	geometry_scroll_place(page, page->scroll_x, y, 1);
+	if (moved)
+		(void)bind_note_scroll_kept(&page->document->node);
 }
 
 /* Puts the page's scroll at a place (device pixels) for the view to take, with the boxes that stay with the viewport. */

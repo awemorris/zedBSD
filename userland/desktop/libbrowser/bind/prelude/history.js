@@ -377,8 +377,14 @@
     // Scrolling: an entry keeps where the page was scrolled when it was left, and a fragment navigation scrolls to its target.
     // One left where its fragment had put it goes back to the fragment, wherever that is by then.
     function saveScroll(entry) {
-      var target = frag(entry.url) ? document.querySelector(':target') : null, box = target && native.nodeRect(target);
+      var f = frag(entry.url), target = f ? document.querySelector(':target') : null, box, name;
       entry.scroll = [g.scrollX || 0, g.scrollY || 0];
+      entry.atTarget = false;
+      if (!target) return;
+      // The target may still be an earlier entry's: pushState changes the fragment alone.
+      try { name = decodeURIComponent(f); } catch (e) { name = f; }
+      if (target.id !== name && target.getAttribute('name') !== name) return;
+      box = native.nodeRect(target);
       entry.atTarget = !!box && Math.abs(box[1]) < 1;
     }
     function restoreScroll(entry) {

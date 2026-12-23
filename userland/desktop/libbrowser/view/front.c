@@ -177,6 +177,7 @@ struct front_item {
 	uint64_t place;
 	double base;
 	double held;
+	double scale;
 	char *text;
 	char *code;
 	char *typed;
@@ -794,6 +795,9 @@ view_front_scroll_to(
 	item.y = y;
 	item.sequence = front->scroll_sent + 1U;
 	item.place = front->place_sent + 1U;
+
+	/* The scale its pixels count, for the thread that runs it. */
+	item.scale = front->scale_queued;
 
 	/* What it moves from: the page's scroll as published when no placement waits, else where the last placement put it, moved with the content since. */
 	item.held = shown->scroll_held;
@@ -2159,7 +2163,7 @@ front_loop(
 				chained = 1;
 			} else if (!ending) {
 				if (item->kind == FRONT_SCROLL_TO && chained) {
-					item->base = chain_base + (item->held - chain_held) * front->scale_queued;
+					item->base = chain_base + (item->held - chain_held) * item->scale;
 					chained = 0;
 				}
 				unit = vm_agent_unit_begin(&front->agent, 0);

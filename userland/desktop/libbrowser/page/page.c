@@ -1228,6 +1228,8 @@ page_set_device_scale(
 	/* The scroll counts device pixels: it keeps the place it shows.  Every box is measured again, and none of the old layout is reused. */
 	page->scroll_x *= scale / old;
 	page->scroll_y *= scale / old;
+	page->scroll_held *= scale / old;
+	page->fragment_y *= scale / old;
 	page->reuse_valid = 0;
 	if (page->document != NULL)
 		dom_note_change(&page->document->node, DOM_CHANGE_DOCUMENT, NULL, NULL);
