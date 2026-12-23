@@ -27,12 +27,13 @@
 #define SK_AUTH_AAGUID_SIZE	16U
 #define SK_AUTH_ATTESTED_MIN	55U
 #define SK_FLAG_UP		0x01U
+#define SK_FLAG_UV		0x04U
 #define SK_FLAG_AT		0x40U
 
 /* The CBOR of an empty map. */
 #define SK_CBOR_EMPTY_MAP	0xa0U
 
-static int sk_auth_data_valid(const uint8_t *data, size_t size, const uint8_t *application);
+static int sk_auth_data_valid(const uint8_t *data, size_t size, const uint8_t *application, int require_uv);
 static int sk_listed(const uint8_t *id, size_t size, const struct kl_backend_security_key_credential *credentials, size_t credential_count);
 static void sk_result_none(struct sk_result *result);
 static void sk_result_view(struct sk_result *result);
@@ -40,7 +41,8 @@ static void sk_result_view(struct sk_result *result);
 /*
  * Shapes a sign-in's answer: 0, or EBADMSG for an answer that does not match
  * the request.  application is the hash of the rp_id, or of the appid when
- * it was used; the caller sets appid_used.
+ * it was used; require_uv refuses an answer without user verification; the
+ * caller sets appid_used.
  */
 int
 sk_result_from_get(
@@ -48,7 +50,8 @@ sk_result_from_get(
 	const struct pk_assertion_reply *reply,
 	const struct kl_backend_security_key_credential *credentials,
 	size_t credential_count,
-	const uint8_t *application)
+	const uint8_t *application,
+	int require_uv)
 {
 	const uint8_t *id;
 	size_t id_size;
@@ -57,7 +60,7 @@ sk_result_from_get(
 
 	/* The data the signature is over. */
 	memset(result, 0, sizeof(*result));
-	error = sk_auth_data_valid(reply->auth_data, reply->auth_data_size, application);
+	error = sk_auth_data_valid(reply->auth_data, reply->auth_data_size, application, require_uv);
 	if (error != 0)
 		return error;
 	if (reply->auth_data_size > sizeof(result->auth_data) || reply->signature_size == 0U ||
@@ -102,7 +105,8 @@ sk_result_from_get(
 /*
  * Shapes a registration's answer: 0, or EBADMSG.  Without keep_attestation
  * the format is none, the statement empty, and the AAGUID zeros.
- * resident_key is what is known of the key's keeping it (-1, 0 or 1).
+ * resident_key is what is known of the key's keeping it (-1, 0 or 1), and
+ * require_uv refuses a credential made without user verification.
  */
 int
 sk_result_from_create(
@@ -110,13 +114,14 @@ sk_result_from_create(
 	const struct pk_made_credential *made,
 	const uint8_t *application,
 	int keep_attestation,
-	int resident_key)
+	int resident_key,
+	int require_uv)
 {
 	int error;
 
 	/* The data the key made. */
 	memset(result, 0, sizeof(*result));
-	error = sk_auth_data_valid(made->auth_data, made->auth_data_size, application);
+	error = sk_auth_data_valid(made->auth_data, made->auth_data_size, application, require_uv);
 	if (error != 0)
 		return error;
 	if (made->auth_data_size > sizeof(result->auth_data))
@@ -176,12 +181,13 @@ sk_u2f_presence_valid(
 	return 1;
 }
 
-/* Checks the authenticator data: its length, the relying party's hash, and the user's presence. */
+/* Checks the authenticator data: its length, the relying party's hash, the user's presence, and UV when required. */
 static int
 sk_auth_data_valid(
 	const uint8_t *data,
 	size_t size,
-	const uint8_t *application)
+	const uint8_t *application,
+	int require_uv)
 {
 	int compared;
 
@@ -194,6 +200,10 @@ sk_auth_data_valid(
 
 	/* A sign-in or a registration without the user's presence is refused. */
 	if ((data[SK_AUTH_FLAGS] & SK_FLAG_UP) == 0U)
+		return EBADMSG;
+
+	/* One without the user's verification, when the page requires it, is refused too. */
+	if (require_uv && (data[SK_AUTH_FLAGS] & SK_FLAG_UV) == 0U)
 		return EBADMSG;
 
 	/* Succeeded: the data is the relying party's. */

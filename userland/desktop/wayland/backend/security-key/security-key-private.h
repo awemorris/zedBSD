@@ -291,9 +291,10 @@ void sk_command_forget(struct sk_key *key);
 
 /* security-key-result.c: the answer's shape; application is the SHA-256 of the rp_id, or of the appid when it was used. */
 int sk_result_from_get(struct sk_result *result, const struct pk_assertion_reply *reply,
-    const struct kl_backend_security_key_credential *credentials, size_t credential_count, const uint8_t *application);
+    const struct kl_backend_security_key_credential *credentials, size_t credential_count, const uint8_t *application,
+    int require_uv);
 int sk_result_from_create(struct sk_result *result, const struct pk_made_credential *made, const uint8_t *application,
-    int keep_attestation, int resident_key);
+    int keep_attestation, int resident_key, int require_uv);
 int sk_u2f_presence_valid(uint8_t presence);
 
 /* security-key-run.c: the worker's thread. */

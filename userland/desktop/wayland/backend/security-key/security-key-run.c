@@ -1223,6 +1223,7 @@ sk_answer(
 	struct sk_key *key)
 {
 	int resident;
+	int require_uv;
 	int outcome;
 	int error;
 
@@ -1238,7 +1239,11 @@ sk_answer(
 		resident = -1;
 	else if (key->sent_resident)
 		resident = 1;
-	error = sk_result_from_create(&operation->result, key->made, operation->rp_hash, operation->keep_attestation, resident);
+	require_uv = 0;
+	if (operation->user_verification == KL_BACKEND_SECURITY_KEY_REQUIRED)
+		require_uv = 1;
+	error = sk_result_from_create(&operation->result, key->made, operation->rp_hash, operation->keep_attestation, resident,
+	    require_uv);
 	if (error != 0) {
 		sk_count_failure(key);
 		return SK_RESTART;
@@ -1260,6 +1265,7 @@ sk_answer_get(
 	size_t i;
 	unsigned index;
 	int appid_used;
+	int require_uv;
 	int outcome;
 	int error;
 
@@ -1276,11 +1282,15 @@ sk_answer_get(
 	key->reply_count = 0U;
 
 	/* Every account's answer must be good before the user chooses one. */
+	require_uv = 0;
+	if (operation->user_verification == KL_BACKEND_SECURITY_KEY_REQUIRED)
+		require_uv = 1;
 	error = 0;
 	for (i = 0U;
 	     i < count && error == 0;
 	     i++)
-		error = sk_result_from_get(&operation->result, &replies[i], operation->credentials, operation->credential_count, application);
+		error = sk_result_from_get(&operation->result, &replies[i], operation->credentials, operation->credential_count,
+		    application, require_uv);
 	outcome = KL_BACKEND_SECURITY_KEY_END_OK;
 	index = 0U;
 	if (error != 0) {
@@ -1292,7 +1302,8 @@ sk_answer_get(
 
 	/* The one chosen. */
 	if (outcome == KL_BACKEND_SECURITY_KEY_END_OK) {
-		(void)sk_result_from_get(&operation->result, &replies[index], operation->credentials, operation->credential_count, application);
+		(void)sk_result_from_get(&operation->result, &replies[index], operation->credentials, operation->credential_count,
+		    application, require_uv);
 		operation->result.view.appid_used = appid_used;
 	}
 
