@@ -9983,6 +9983,8 @@ static const char prelude_source_35[] =
 	"    if (localOf && sessionOf) native.setStorageHook(function (local, k, o, n, url) {\n"
 	"      var a;\n"
 	"      try { a = local ? localOf(g) : sessionOf(g); } catch (e) { return; }\n"
+	"      // A call with no URL is a change this window made through a named property: the other windows are told of it.\n"
+	"      if (url === undefined) { tell(a, k, o, n); return; }\n"
 	"      native.fire(g, new SAFE_STORAGE_EVENT('storage', { __proto__: null, key: k, oldValue: o, newValue: n, url: url, storageArea: a }), 'storage');\n"
 	"    });\n"
 	"    function tell(area, k, o, n) {\n"
@@ -10038,11 +10040,11 @@ static const char prelude_source_35[] =
 	"  // ---- Popover: the popover attribute and showPopover(), hidePopover(), togglePopover() (the top layer is a high z-index).\n"
 	"  // A popover shown moves the focus to its autofocus element (the page picks it: native.focus with 5, the popover's).\n"
 	"  // closePopovers(element) closes the auto and hint popovers element is not in, as what goes over them does (a dialog or a fullscreen element shown).\n"
-	"  var closePopovers = function (element) { };\n"
+	"  var closePopovers = function (element) { };\n";
+static const char prelude_source_36[] =
 	"  if (typeof g.Element === 'function' && typeof g.ShadowRoot === 'function' && !g.Element.prototype.showPopover) (function () {\n"
 	"    function kind(element) {\n"
-	"      var v = element.getAttribute('popover');\n";
-static const char prelude_source_36[] =
+	"      var v = element.getAttribute('popover');\n"
 	"      if (v === null) return null;\n"
 	"      v = v.toLowerCase();\n"
 	"      if (v === '' || v === 'auto') return 'auto';\n"
@@ -10344,15 +10346,15 @@ static const char prelude_source_36[] =
 	"      }\n"
 	"      function parseRel() {\n"
 	"        var a = parseUnion(), t;\n"
-	"        while ((t = peek()).k === 'op' && (t.v === '<' || t.v === '>' || t.v === '<=' || t.v === '>=')) {\n"
+	"        while ((t = peek()).k === 'op' && (t.v === '<' || t.v === '>' || t.v === '<=' || t.v === '>=')) {\n";
+static const char prelude_source_37[] =
 	"          pos++; a = { t: 'cmp', op: t.v, a: a, b: parseUnion() };\n"
 	"        }\n"
 	"        return a;\n"
 	"      }\n"
 	"      function parseUnion() {\n"
 	"        var list = [parsePath()];\n"
-	"        while (eat('|')) list.push(parsePath());\n";
-static const char prelude_source_37[] =
+	"        while (eat('|')) list.push(parsePath());\n"
 	"        return list.length === 1 ? list[0] : { t: 'union', list: list };\n"
 	"      }\n"
 	"      function startsStep(t) {\n"
@@ -10732,12 +10734,12 @@ static const char prelude_source_37[] =
 	"      if (r._o) { MUTATION_OBSERVER_DISCONNECT(r._o); r._o = null; }\n"
 	"    }\n"
 	"    function watch(r, root) {\n"
-	"      var o;\n"
+	"      var o;\n";
+static const char prelude_source_38[] =
 	"      if (!SAFE_MUTATION_OBSERVER) return;\n"
 	"      try {\n"
 	"        o = new SAFE_MUTATION_OBSERVER(function () {});\n"
-	"        MUTATION_OBSERVER_OBSERVE(o, root, { childList: true, subtree: true, attributes: true, characterData: true });\n";
-static const char prelude_source_38[] =
+	"        MUTATION_OBSERVER_OBSERVE(o, root, { childList: true, subtree: true, attributes: true, characterData: true });\n"
 	"      } catch (e) { return; }\n"
 	"      r._o = o;\n"
 	"      live.push(r);\n"
@@ -11024,14 +11026,14 @@ static const char prelude_source_38[] =
 	"      configurable: true, enumerable: true\n"
 	"    });\n"
 	"  })();\n"
-	"  // ---- Canvas: width and height reflect the attributes (300 by 150 when absent or not a number); setting one starts the 2D context again; toDataURL and toBlob give the picture as a PNG\n"
+	"  // ---- Canvas: width and height reflect the attributes (300 by 150 when absent or not a number); setting one starts the 2D context again; toDataURL and toBlob give the picture as a PNG\n";
+static const char prelude_source_39[] =
 	"  if (typeof g.HTMLCanvasElement === 'function') (function () {\n"
 	"    var P = g.HTMLCanvasElement.prototype;\n"
 	"    [['width', 300], ['height', 150]].forEach(function (d) {\n"
 	"      var name = d[0], fallback = d[1];\n"
 	"      OBJECT_DEFINE_PROPERTY(P, name, {\n"
-	"        get: function () {\n";
-static const char prelude_source_39[] =
+	"        get: function () {\n"
 	"          var v = parseInt(this.getAttribute(name), 10);\n"
 	"          return isFinite(v) && v >= 0 && v <= 2147483647 ? v : fallback;\n"
 	"        },\n"
@@ -11270,15 +11272,15 @@ static const char prelude_source_39[] =
 	"          var list = numbers(arguments, count);\n"
 	"          if (list !== null) run(this, list);\n"
 	"        }\n"
-	"      }[name];\n"
+	"      }[name];\n";
+static const char prelude_source_40[] =
 	"      OBJECT_DEFINE_PROPERTY(f, 'length', { __proto__: null, value: count, configurable: true });\n"
 	"      return f;\n"
 	"    }\n"
 	"    function call(self, code, list) { REFLECT_APPLY(native.canvasOp, null, [self, code].concat(list)); }\n"
 	"    function rule(value, method) {\n"
 	"      if (value === undefined) return 0;\n"
-	"      var text = String(value);\n";
-static const char prelude_source_40[] =
+	"      var text = String(value);\n"
 	"      if (text === 'nonzero') return 0;\n"
 	"      if (text === 'evenodd') return 1;\n"
 	"      throw new TypeError(\"Failed to execute '\" + method + \"' on '\" + O + \"': The provided value '\" + text + \"' is not a valid enum value of type CanvasFillRule.\");\n"
@@ -11519,12 +11521,12 @@ static const char prelude_source_40[] =
 	"        return;\n"
 	"      }\n"
 	"      this.setAttribute('open', '');\n"
-	"      closePopovers(this);\n"
+	"      closePopovers(this);\n";
+static const char prelude_source_41[] =
 	"      native.focus(this, 4);\n"
 	"    });\n"
 	"    def(P, 'showModal', function showModal() {\n"
-	"      if (ELEMENT_MATCHES(this, ':popover-open')) throw new DOMException(\"Failed to execute 'showModal' on 'HTMLDialogElement': The dialog is already open as a popover, and therefore cannot be opened as a modal dialog.\", 'InvalidStateError');\n";
-static const char prelude_source_41[] =
+	"      if (ELEMENT_MATCHES(this, ':popover-open')) throw new DOMException(\"Failed to execute 'showModal' on 'HTMLDialogElement': The dialog is already open as a popover, and therefore cannot be opened as a modal dialog.\", 'InvalidStateError');\n"
 	"      if (isOpen(this)) {\n"
 	"        if (modal(this)) return;\n"
 	"        throw new DOMException(\"Failed to execute 'showModal' on 'HTMLDialogElement': The dialog is already open as a non-modal dialog, and therefore cannot be opened as a modal dialog.\", 'InvalidStateError');\n"
@@ -11789,11 +11791,11 @@ static const char prelude_source_41[] =
 	"      WEAK_MAP_SET(TRANSFERS, dt, { mode: mode, entries: [], types: null, list: null, shown: 0, files: null, drop: 'none', allowed: mode === OWN ? 'none' : 'uninitialized' });\n"
 	"      return dt;\n"
 	"    }\n"
-	"    // The end of the event: the data goes, for whoever kept the object, its list or an item.\n"
+	"    // The end of the event: the data goes, for whoever kept the object, its list or an item.\n";
+static const char prelude_source_42[] =
 	"    function end(dt) { var s = WEAK_MAP_GET(TRANSFERS, dt); s.mode = GONE; s.entries = []; changed(s); }\n"
 	"\n"
-	"    var DataTransfer = class DataTransfer { constructor() { WEAK_MAP_SET(TRANSFERS, this, { mode: OWN, entries: [], types: null, list: null, shown: 0, files: null, drop: 'none', allowed: 'none' }); } };\n";
-static const char prelude_source_42[] =
+	"    var DataTransfer = class DataTransfer { constructor() { WEAK_MAP_SET(TRANSFERS, this, { mode: OWN, entries: [], types: null, list: null, shown: 0, files: null, drop: 'none', allowed: 'none' }); } };\n"
 	"    function accessor(C, name, get, set) { REFLECT_DEFINE_PROPERTY(C.prototype, name, { __proto__: null, get: get, set: set, enumerable: true, configurable: true }); }\n"
 	"    accessor(DataTransfer, 'dropEffect', function () { return of(TRANSFERS, this).drop; }, function (v) {\n"
 	"      var s = of(TRANSFERS, this);\n"
@@ -12081,12 +12083,12 @@ static const char prelude_source_42[] =
 	"      return new SAFE_PROMISE(function (resolve, reject) { rsReadWith(reader, resolve, reject); });\n"
 	"    }\n"
 	"    function rsReleaseReader(reader) {\n"
-	"      var s = reader._stream, e, requests;\n"
+	"      var s = reader._stream, e, requests;\n";
+static const char prelude_source_43[] =
 	"      if (!s) return;\n"
 	"      e = new TypeError('This readable stream reader has been released and cannot be used to monitor the stream\\'s state');\n"
 	"      if (s._state === 'readable') reader._closedReject(e);\n"
-	"      else { reader._closedPromise = PROMISE_REJECT(e); PROMISE_THEN(reader._closedPromise, undefined, noop); }\n";
-static const char prelude_source_43[] =
+	"      else { reader._closedPromise = PROMISE_REJECT(e); PROMISE_THEN(reader._closedPromise, undefined, noop); }\n"
 	"      requests = reader._requests;\n"
 	"      reader._requests = [];\n"
 	"      requests.forEach(function (r) { r.reject(e); });\n"
@@ -12383,7 +12385,8 @@ static const char prelude_source_43[] =
 	"      if (s._writer) wrEnsureRejected(s._writer, '_closed', s._storedError);\n"
 	"    }\n"
 	"    function wsStartErroring(s, reason) {\n"
-	"      s._state = 'erroring';\n"
+	"      s._state = 'erroring';\n";
+static const char prelude_source_44[] =
 	"      s._storedError = reason;\n"
 	"      if (s._writer) wrEnsureRejected(s._writer, '_ready', reason);\n"
 	"      if (!wsHasOperationInFlight(s) && s._controller._started) wsFinishErroring(s);\n"
@@ -12391,8 +12394,7 @@ static const char prelude_source_43[] =
 	"    function wsFinishErroring(s) {\n"
 	"      var c = s._controller, e = s._storedError, req;\n"
 	"      s._state = 'errored';\n"
-	"      c._queue = [];\n";
-static const char prelude_source_44[] =
+	"      c._queue = [];\n"
 	"      c._queueTotalSize = 0;\n"
 	"      s._writeRequests.forEach(function (r) { dReject(r, e); });\n"
 	"      s._writeRequests = [];\n"
@@ -12709,12 +12711,12 @@ static const char prelude_source_44[] =
 	"    class TransformStream {\n"
 	"      constructor(transformer = undefined, writableStrategy, readableStrategy) {\n"
 	"        var obj = transformer === undefined || transformer === null ? {} : transformer, self = this, by, c, start, ws, rs, startD = dNew();\n"
-	"        if (typeof obj !== 'object' && typeof obj !== 'function') throw new TypeError(\"Failed to construct 'TransformStream': The transformer is not an object\");\n"
+	"        if (typeof obj !== 'object' && typeof obj !== 'function') throw new TypeError(\"Failed to construct 'TransformStream': The transformer is not an object\");\n";
+static const char prelude_source_45[] =
 	"        if (obj.readableType !== undefined) throw new RangeError(\"Failed to construct 'TransformStream': Invalid readable type specified\");\n"
 	"        if (obj.writableType !== undefined) throw new RangeError(\"Failed to construct 'TransformStream': Invalid writable type specified\");\n"
 	"        start = sinkMethod(obj, 'start', 'TransformStream');\n"
-	"        ws = strategyOf(writableStrategy, 1, 'TransformStream');\n";
-static const char prelude_source_45[] =
+	"        ws = strategyOf(writableStrategy, 1, 'TransformStream');\n"
 	"        rs = strategyOf(readableStrategy, 0, 'TransformStream');\n"
 	"        by = native.incumbent();\n"
 	"        brand(this, B_TS);\n"
@@ -13036,15 +13038,15 @@ static const char prelude_source_45[] =
 	"    }\n"
 	"    OBJECT_DEFINE_PROPERTY(ITERATOR_PROTOTYPE, 'next', { __proto__: null, writable: true, enumerable: true, configurable: true, value: function next() {\n"
 	"      var st = WEAK_MAP_GET(ITERATORS, this), p;\n"
-	"      if (!st) return rsReject(new TypeError(\"Failed to execute 'next' on 'AsyncIterator_ReadableStream': Illegal invocation\"));\n"
+	"      if (!st) return rsReject(new TypeError(\"Failed to execute 'next' on 'AsyncIterator_ReadableStream': Illegal invocation\"));\n";
+static const char prelude_source_46[] =
 	"      function steps() { return iterNextSteps(st); }\n"
 	"      p = st.ongoing ? PROMISE_THEN(st.ongoing, steps, steps) : steps();\n"
 	"      st.ongoing = p;\n"
 	"      return p;\n"
 	"    } });\n"
 	"    OBJECT_DEFINE_PROPERTY(ITERATOR_PROTOTYPE, 'return', { __proto__: null, writable: true, enumerable: true, configurable: true, value: ({ return() {\n"
-	"      var st = WEAK_MAP_GET(ITERATORS, this), value = arguments[0], p;\n";
-static const char prelude_source_46[] =
+	"      var st = WEAK_MAP_GET(ITERATORS, this), value = arguments[0], p;\n"
 	"      if (!st) return rsReject(new TypeError(\"Failed to execute 'return' on 'AsyncIterator_ReadableStream': Illegal invocation\"));\n"
 	"      function steps() { return iterReturnSteps(st, value); }\n"
 	"      p = st.ongoing ? PROMISE_THEN(st.ongoing, steps, steps) : steps();\n"
@@ -13341,11 +13343,11 @@ static const char prelude_source_46[] =
 	"    hidden(this, '_total', total);\n"
 	"    hidden(this, '_dropped', dropped);\n"
 	"  }\n"
-	"  OBJECT_DEFINE_PROPERTY(VideoPlaybackQuality.prototype, 'creationTime', { get: function () { return this._time; }, enumerable: true, configurable: true });\n"
+	"  OBJECT_DEFINE_PROPERTY(VideoPlaybackQuality.prototype, 'creationTime', { get: function () { return this._time; }, enumerable: true, configurable: true });\n";
+static const char prelude_source_47[] =
 	"  OBJECT_DEFINE_PROPERTY(VideoPlaybackQuality.prototype, 'droppedVideoFrames', { get: function () { return this._dropped; }, enumerable: true, configurable: true });\n"
 	"  OBJECT_DEFINE_PROPERTY(VideoPlaybackQuality.prototype, 'totalVideoFrames', { get: function () { return this._total; }, enumerable: true, configurable: true });\n"
-	"  OBJECT_DEFINE_PROPERTY(VideoPlaybackQuality.prototype, 'corruptedVideoFrames', { get: function () { return 0; }, enumerable: true, configurable: true });\n";
-static const char prelude_source_47[] =
+	"  OBJECT_DEFINE_PROPERTY(VideoPlaybackQuality.prototype, 'corruptedVideoFrames', { get: function () { return 0; }, enumerable: true, configurable: true });\n"
 	"  tag(VideoPlaybackQuality, 'VideoPlaybackQuality');\n"
 	"  def(g, 'VideoPlaybackQuality', VideoPlaybackQuality);\n"
 	"  (function () {\n"
@@ -13620,7 +13622,8 @@ static const char prelude_source_47[] =
 	"        configurable: true\n"
 	"      });\n"
 	"    });\n"
-	"  }\n"
+	"  }\n";
+static const char prelude_source_48[] =
 	"  // Puts the list's items where list[0] ... list[length - 1] read them.\n"
 	"  function mseListSync(list) {\n"
 	"    var i, old = list._n;\n"
@@ -13631,8 +13634,7 @@ static const char prelude_source_47[] =
 	"    list._n = list._items.length;\n"
 	"  }\n"
 	"  class SourceBufferList extends EventTarget {\n"
-	"    constructor(token = undefined) {\n";
-static const char prelude_source_48[] =
+	"    constructor(token = undefined) {\n"
 	"      if (token !== mseListToken) throw new TypeError('Illegal constructor');\n"
 	"      super();\n"
 	"      hidden(this, '_items', []);\n"
@@ -13920,15 +13922,15 @@ static const char prelude_source_48[] =
 	"      sb._parent = null;\n"
 	"    }\n"
 	"    endOfStream(error = undefined) {\n"
-	"      if (error !== undefined && error !== 'network' && error !== 'decode') {\n"
+	"      if (error !== undefined && error !== 'network' && error !== 'decode') {\n";
+static const char prelude_source_49[] =
 	"        throw new TypeError(\"Failed to execute 'endOfStream' on 'MediaSource': The provided value '\" + String(error) + \"' is not a valid enum value of type EndOfStreamError.\");\n"
 	"      }\n"
 	"      if (this._state !== 'open' || mseUpdating(this)) throw mseDOM(\"Failed to execute 'endOfStream' on 'MediaSource': The MediaSource's readyState is not 'open', or a SourceBuffer is updating.\", 'InvalidStateError');\n"
 	"      mseEndSteps(this, error === 'network' ? 1 : error === 'decode' ? 2 : 0);\n"
 	"    }\n"
 	"    setLiveSeekableRange(start, end) {\n"
-	"      var begin, finish;\n";
-static const char prelude_source_49[] =
+	"      var begin, finish;\n"
 	"      if (arguments.length < 2) throw new TypeError(\"Failed to execute 'setLiveSeekableRange' on 'MediaSource': 2 arguments required, but only \" + arguments.length + ' present.');\n"
 	"      begin = Number(start);\n"
 	"      finish = Number(end);\n"
@@ -14232,15 +14234,15 @@ static const char prelude_source_49[] =
 	"    if (pk.user === undefined) throw new TypeError(\"The 'user' member of PublicKeyCredentialCreationOptions is required.\");\n"
 	"    if (pk.challenge === undefined) throw new TypeError(\"The 'challenge' member of PublicKeyCredentialCreationOptions is required.\");\n"
 	"    if (pk.pubKeyCredParams === undefined) throw new TypeError(\"The 'pubKeyCredParams' member of PublicKeyCredentialCreationOptions is required.\");\n"
-	"    rp = waDictionary(pk.rp, 'rp');\n"
+	"    rp = waDictionary(pk.rp, 'rp');\n";
+static const char prelude_source_50[] =
 	"    if (rp.name === undefined) throw new TypeError(\"The 'name' member of PublicKeyCredentialRpEntity is required.\");\n"
 	"    user = waDictionary(pk.user, 'user');\n"
 	"    if (user.id === undefined || user.name === undefined || user.displayName === undefined)\n"
 	"      throw new TypeError(\"The 'id', 'name' and 'displayName' members of PublicKeyCredentialUserEntity are required.\");\n"
 	"    var userId = waBytes(user.id, 'id');\n"
 	"    if (userId.length < 1 || userId.length > 64) throw new TypeError('The user handle must be between 1 and 64 bytes.');\n"
-	"    waItem(out, 2, waBytes(pk.challenge, 'challenge'));\n";
-static const char prelude_source_50[] =
+	"    waItem(out, 2, waBytes(pk.challenge, 'challenge'));\n"
 	"    if (rp.id !== undefined) waItem(out, 1, waUtf8(waText(rp.id)));\n"
 	"    waItem(out, 15, waUtf8(waText(rp.name)));\n"
 	"    waItem(out, 9, userId);\n"
@@ -14523,7 +14525,8 @@ static const char prelude_source_50[] =
 	"      }\n"
 	"    }\n"
 	"    store(credential) {\n"
-	"      if (!(credential instanceof Credential)) return PROMISE_REJECT(new TypeError(\"Failed to execute 'store' on 'CredentialsContainer': parameter 1 is not of type 'Credential'.\"));\n"
+	"      if (!(credential instanceof Credential)) return PROMISE_REJECT(new TypeError(\"Failed to execute 'store' on 'CredentialsContainer': parameter 1 is not of type 'Credential'.\"));\n";
+static const char prelude_source_51[] =
 	"      return PROMISE_REJECT(waError('NotSupportedError', 'Storing credentials is not supported.'));\n"
 	"    }\n"
 	"    preventSilentAccess() { return PROMISE_RESOLVE(); }\n"
@@ -14534,8 +14537,7 @@ static const char prelude_source_50[] =
 	"  function waExpose(name, value) {\n"
 	"    INTERFACES[INTERFACES.length] = value;\n"
 	"    OBJECT_DEFINE_PROPERTY(g, name, { __proto__: null,\n"
-	"      get: function () { return waAvailable() ? value : undefined; },\n";
-static const char prelude_source_51[] =
+	"      get: function () { return waAvailable() ? value : undefined; },\n"
 	"      set: function (v) { OBJECT_DEFINE_PROPERTY(g, name, { __proto__: null, value: v, writable: true, configurable: true, enumerable: false }); },\n"
 	"      configurable: true, enumerable: false\n"
 	"    });\n"
