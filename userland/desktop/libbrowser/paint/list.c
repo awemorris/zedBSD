@@ -11526,6 +11526,7 @@ snapshot_image(
 	own->has_natural = bitmap->has_natural;
 	own->natural_width = bitmap->natural_width;
 	own->natural_height = bitmap->natural_height;
+	own->view_ratio = bitmap->view_ratio;
 	own->vector = bitmap->vector;
 	own->layer = bitmap->layer;
 	return 0;

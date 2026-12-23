@@ -429,6 +429,12 @@ layout_shrink_to_fit(
 		return error;
 	}
 
+	/* A picture with only a ratio is as wide as the room, whatever its content's width. */
+	if (box->style->width.unit == CSS_UNIT_AUTO && layout_replaced_fills(box)) {
+		error = layout_block(tree, box, room);
+		return error;
+	}
+
 	/* A percentage is indefinite while an ancestor's intrinsic width is being measured. */
 	width = box->style->width;
 	indefinite_percentage = tree->measuring != 0 && css_length_relative(&width);

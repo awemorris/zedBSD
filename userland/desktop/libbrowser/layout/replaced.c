@@ -198,6 +198,20 @@ layout_replaced_size(
 				width = 0;
 			height = (layout_unit)((int64_t)width * natural_height / natural_width);
 		}
+
+		/* So does a picture of such an svg, less its frame; its content's width is nothing while it is measured. */
+		if (layout_replaced_fills(box)) {
+			width = 0;
+			if (containing_width < REPLACED_MEASURE_ROOM)
+				width = containing_width - box->margin[CSS_LEFT] - box->margin[CSS_RIGHT] - box->border[CSS_LEFT] - box->padding[CSS_LEFT] -
+				    box->padding[CSS_RIGHT] - box->border[CSS_RIGHT];
+			if (width < 0)
+				width = 0;
+			if (ratio_override)
+				height = (layout_unit)((float)(width + frame_x) / box->style->aspect_ratio) - frame_y;
+			else
+				height = (layout_unit)((float)width / box->image->view_ratio);
+		}
 	}
 
 	/* The limits (a percentage height limit only with a definite containing height). */
@@ -601,6 +615,14 @@ layout_replaced_ratio(
 		return 1;
 	}
 	return 0;
+}
+
+/* Tells whether a box shows a picture that has a ratio but no size of its own, which fills the width it is given when its sizes are auto (an <svg> itself is told by its attributes). */
+int
+layout_replaced_fills(
+	const struct layout_box *box)
+{
+	return box->replaced && box->control == DOM_CONTROL_NONE && box->image != NULL && box->image->view_ratio > 0.0f && !replaced_is_svg(box);
 }
 
 /* Tells whether a box is an HTML <canvas>'s. */
