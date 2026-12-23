@@ -301,7 +301,11 @@ macro and its
 .B (
 keeps the name from being a call, and one in the arguments of a call is part of
 the argument (and of its
-.BR # ).
+.BR # ),
+except at an end of an operand of
+.BR ## ,
+where it is dropped as white space so that the join is the same as without
+.BR \-C .
 A
 .B //
 comment in the arguments of a call is written as a

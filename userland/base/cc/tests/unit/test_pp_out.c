@@ -321,6 +321,7 @@ tree_setup(void)
 	tree_write("in_keep4.c", "#define f(x) [x]\nf(a // c\nb)\n");
 	tree_write("in_keep5.c", "#define D /\nD/*k*/\n");
 	tree_write("in_keep6.c", "#define f(x) [x]\nf /*c*/ (1)\n");
+	tree_write("in_keep7.c", "#define C(a,b) a ## b\n#define M(a,b) p a ## b\n#define V(...) x ## __VA_OPT__(__VA_ARGS__)\nC(a /*e*/, 2) C(3, /*f*/ b) C(/*g*/ c, 4)\nM(/*h*/, 1) V(/*i*/ q)\n");
 	tree_write("in_macros.h", "#define MAC 9\ntext_of_macros\n#pragma foo\n#include \"in_nested.h\"\n");
 	tree_write("in_nested.h", "text_of_nested\n#define NEST 4\n");
 	tree_write("in_imacros.c", "MAC NEST end\n");
@@ -1283,6 +1284,9 @@ check_program_extra_options(void)
 	/* A comment does not run into the slash before it, and keeps a name from being a call. */
 	expect_program("", "-P -C in_keep5.c out_k5.i", 0, "out_k5.i", "/ /*k*/\n");
 	expect_program("", "-P -C in_keep6.c out_k6.i", 0, "out_k6.i", "f /*c*/ (1)\n");
+
+	/* A comment at the end of an operand of ## is white space, so the join is as without -C; one away from the operator stays. */
+	expect_program("", "-P -C -std=c2x in_keep7.c out_k7.i", 0, "out_k7.i", "a2 3b /*g*/ c4\np 1 xq\n");
 
 	/* The rule takes the place of the macros with -M. */
 	expect_program("", "-P -M -dM in.c out_dm4.i", 0, "out_dm4.i", "in.o: in.c\n");
