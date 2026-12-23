@@ -248,6 +248,14 @@ static int media_query_holds(const struct css_media_query *query, const struct c
 static size_t media_skip_space(const struct css_token *tokens, size_t count, size_t index);
 static size_t media_close(const struct css_token *tokens, size_t count, size_t open);
 static int media_depth_after(int type, int depth);
+static int media_write_query(const struct css_media_query *query, const uint16_t *units, struct wb_units *out);
+static int media_write_condition(const struct css_condition *condition, const uint16_t *units, struct wb_units *out);
+static int media_write_test(const struct css_media_test *test, const uint16_t *units, struct wb_units *out);
+static int media_write_value(const struct css_media_test *test, int slot, const uint16_t *units, struct wb_units *out);
+static int media_write_part(const struct css_token *tokens, size_t count, const uint16_t *units, struct wb_units *out);
+static int media_write_ascii(const char *text, struct wb_units *out);
+static const char *media_operator_text(int comparison);
+static void media_lower(struct wb_units *out, size_t start);
 static int media_calc_atom(const struct css_token *tokens, size_t count, size_t *index, int depth, const struct css_media_env *env, float *value, int *kind);
 static int media_calc_choice(const struct css_token *tokens, size_t count, size_t *index, int depth, const struct css_media_env *env, int which, float *value, int *kind);
 static int media_calc_product(const struct css_token *tokens, size_t count, size_t *index, int depth, const struct css_media_env *env, float *value, int *kind);
@@ -365,6 +373,60 @@ css_media_matches(
 
 	/* Every list held. */
 	return 1;
+}
+
+/*
+ * Writes a media query list written as text as CSSOM serializes it: names,
+ * units and keywords in lower case, one space around and, or and not, numbers
+ * as style values write them, and a general group as it was written.  A query
+ * that does not read is not all, and all in front of a condition is left out.
+ * The queries are joined by ", "; ends (of size_t) gets where each ends in out.
+ * Returns 0, or ENOMEM.
+ */
+int
+css_media_text_canonical(
+	const uint16_t *units,
+	size_t length,
+	struct wb_units *out,
+	struct wb_vector *ends)
+{
+	struct wb_arena arena;
+	struct css_token *tokens;
+	struct css_media *parsed;
+	size_t count;
+	size_t index;
+	size_t end;
+	int error;
+
+	/* The tokens and the list live in a private arena. */
+	wb_arena_init(&arena, 1024);
+	parsed = NULL;
+	error = css_tokenize(&arena, units, length, &tokens, &count);
+	if (error == 0) {
+		/* The end-of-input token is not part of the list. */
+		if (count > 0)
+			count--;
+		error = css_media_parse(&arena, tokens, count, NULL, CSS_MEDIA_FEATURES_PAGE, &parsed);
+	}
+
+	/* Each query, and where it ends. */
+	for (index = 0; error == 0 && index < parsed->query_count; index++) {
+		if (index > 0)
+			error = media_write_ascii(", ", out);
+		if (error == 0)
+			error = media_write_query(&parsed->queries[index], units, out);
+		end = out->length;
+		if (error == 0)
+			error = wb_vector_push(ends, &end);
+	}
+	wb_arena_release(&arena);
+
+	/* Reports why the list could not be written. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the list is written. */
+	return 0;
 }
 
 /*
@@ -528,6 +590,333 @@ css_sizes_text_width(
 	}
 	wb_arena_release(&arena);
 	return 0;
+}
+
+/* Writes one query of a list. */
+static int
+media_write_query(
+	const struct css_media_query *query,
+	const uint16_t *units,
+	struct wb_units *out)
+{
+	size_t start;
+	int all;
+	int error;
+
+	/* A query that did not read. */
+	if (query->invalid) {
+		error = media_write_ascii("not all", out);
+		return error;
+	}
+
+	/* The word in front. */
+	error = 0;
+	if (query->restrictor == CSS_MEDIA_NOT)
+		error = media_write_ascii("not ", out);
+	else if (query->restrictor == CSS_MEDIA_ONLY)
+		error = media_write_ascii("only ", out);
+	if (error != 0)
+		return error;
+
+	/* The type, but all in front of a condition is left out when no word goes before it. */
+	if (query->type != NULL) {
+		all = css_ident_equal(query->type, "all");
+		if (!all || query->restrictor != CSS_MEDIA_PLAIN || query->condition == NULL) {
+			start = out->length;
+			error = css_serialize_ident_units(query->type->text, query->type->length, out);
+			if (error != 0)
+				return error;
+			media_lower(out, start);
+			if (query->condition != NULL)
+				error = media_write_ascii(" and ", out);
+			if (error != 0)
+				return error;
+		}
+	}
+
+	/* The condition. */
+	if (query->condition != NULL)
+		error = media_write_condition(query->condition, units, out);
+	return error;
+}
+
+/* Writes a condition with its parentheses as they were grouped. */
+static int
+media_write_condition(
+	const struct css_condition *condition,
+	const uint16_t *units,
+	struct wb_units *out)
+{
+	const struct css_condition *child;
+	const char *word;
+	int error;
+
+	/* The node's kind picks what is written. */
+	switch (condition->kind) {
+	case CSS_CONDITION_LEAF:
+		error = media_write_test(condition->leaf, units, out);
+		return error;
+	case CSS_CONDITION_UNKNOWN:
+		error = wb_units_append(out, units + condition->source_start, condition->source_end - condition->source_start);
+		return error;
+	case CSS_CONDITION_NOT:
+		error = media_write_ascii("not ", out);
+		if (error == 0)
+			error = media_write_condition(condition->first, units, out);
+		return error;
+	case CSS_CONDITION_GROUP:
+		error = media_write_ascii("(", out);
+		if (error == 0)
+			error = media_write_condition(condition->first, units, out);
+		if (error == 0)
+			error = media_write_ascii(")", out);
+		return error;
+	default:
+		break;
+	}
+
+	/* An and or an or between its children. */
+	word = " and ";
+	if (condition->kind == CSS_CONDITION_OR)
+		word = " or ";
+	error = 0;
+	for (child = condition->first; error == 0 && child != NULL; child = child->next) {
+		if (child != condition->first)
+			error = media_write_ascii(word, out);
+		if (error == 0)
+			error = media_write_condition(child, units, out);
+	}
+	return error;
+}
+
+/* Writes a feature in its parentheses, in the form it was written in. */
+static int
+media_write_test(
+	const struct css_media_test *test,
+	const uint16_t *units,
+	struct wb_units *out)
+{
+	const char *name;
+	int error;
+
+	/* The parenthesis; a value written first comes before the name. */
+	name = media_names[test->name].name;
+	error = media_write_ascii("(", out);
+	if (error == 0 && test->form == MEDIA_FORM_VALUE_FIRST) {
+		error = media_write_value(test, 0, units, out);
+		if (error == 0)
+			error = media_write_ascii(media_operator_text(media_flip(test->comparison[0])), out);
+	}
+
+	/* The name. */
+	if (error == 0)
+		error = media_write_ascii(name, out);
+
+	/* What follows it. */
+	if (error == 0 && test->form == MEDIA_FORM_PLAIN) {
+		error = media_write_ascii(": ", out);
+		if (error == 0)
+			error = media_write_value(test, 0, units, out);
+	}
+	if (error == 0 && test->form == MEDIA_FORM_NAME_FIRST) {
+		error = media_write_ascii(media_operator_text(test->comparison[0]), out);
+		if (error == 0)
+			error = media_write_value(test, 0, units, out);
+	}
+	if (error == 0 && test->form == MEDIA_FORM_VALUE_FIRST && test->comparisons == 2) {
+		error = media_write_ascii(media_operator_text(test->comparison[1]), out);
+		if (error == 0)
+			error = media_write_value(test, 1, units, out);
+	}
+
+	/* The closing parenthesis. */
+	if (error == 0)
+		error = media_write_ascii(")", out);
+	return error;
+}
+
+/* Writes the value of one comparison. */
+static int
+media_write_value(
+	const struct css_media_test *test,
+	int slot,
+	const uint16_t *units,
+	struct wb_units *out)
+{
+	const struct css_token *tokens;
+	size_t count;
+	size_t slash;
+	size_t index;
+	size_t before;
+	size_t after;
+	size_t start;
+	int depth;
+	int zero;
+	int kind;
+	int error;
+
+	/* A keyword is its lower-case spelling. */
+	tokens = test->tokens[slot];
+	count = test->token_count[slot];
+	kind = media_kind_of(media_names[test->name].feature);
+	if (kind == MEDIA_VALUE_IDENT) {
+		start = out->length;
+		error = wb_units_append(out, tokens[0].text, tokens[0].length);
+		if (error == 0)
+			media_lower(out, start);
+		return error;
+	}
+
+	/* Anything but a ratio is one value. */
+	if (kind != MEDIA_VALUE_RATIO) {
+		error = media_write_part(tokens, count, units, out);
+		return error;
+	}
+
+	/* A ratio is a part over a part, the second 1 when it is left out. */
+	depth = 0;
+	for (slash = 0; slash < count; slash++) {
+		depth = media_depth_after(tokens[slash].type, depth);
+		if (depth == 0 && tokens[slash].type == CSS_TOKEN_DELIM && tokens[slash].delim == '/')
+			break;
+	}
+
+	/* The parts without the white space around the solidus. */
+	before = slash;
+	while (before > 0 && tokens[before - 1U].type == CSS_TOKEN_WHITESPACE)
+		before--;
+	after = count;
+	if (slash < count)
+		after = media_skip_space(tokens, count, slash + 1U);
+
+	/* 0 / 0 is written as the infinite ratio it is. */
+	zero = 0;
+	if (slash < count && before == 1U && tokens[0].type == CSS_TOKEN_NUMBER && tokens[0].number == 0 &&
+	    after < count && tokens[after].type == CSS_TOKEN_NUMBER && tokens[after].number == 0)
+		zero = 1;
+	if (zero) {
+		error = media_write_ascii("1 / 0", out);
+		return error;
+	}
+
+	/* The numerator, the solidus and the denominator. */
+	error = media_write_part(tokens, before, units, out);
+	if (error == 0)
+		error = media_write_ascii(" / ", out);
+	if (error != 0)
+		return error;
+	if (after < count) {
+		index = after;
+		error = media_write_part(tokens + index, count - index, units, out);
+	} else {
+		error = media_write_ascii("1", out);
+	}
+	return error;
+}
+
+/* Writes a number or a math function as style values do, in lower case. */
+static int
+media_write_part(
+	const struct css_token *tokens,
+	size_t count,
+	const uint16_t *units,
+	struct wb_units *out)
+{
+	const uint16_t *text;
+	struct wb_units numbers;
+	struct wb_units math;
+	size_t length;
+	size_t start;
+	int handled;
+	int error;
+
+	/* The text of the value. */
+	text = units + tokens[0].source_start;
+	length = tokens[count - 1U].source_end - tokens[0].source_start;
+	wb_units_init(&numbers);
+	wb_units_init(&math);
+	start = out->length;
+
+	/* Its numbers as other browsers write them. */
+	handled = 0;
+	error = css_number_serialize(text, length, 0, 0, &numbers, &handled);
+	if (error == 0 && handled) {
+		text = numbers.data;
+		length = numbers.length;
+	}
+
+	/* A math function simplified. */
+	if (error == 0 && tokens[0].type == CSS_TOKEN_FUNCTION) {
+		error = wb_units_append(&math, text, length);
+		handled = 0;
+		if (error == 0)
+			error = css_math_canonical(&math, out, &handled);
+		if (error == 0 && !handled)
+			error = wb_units_append(out, text, length);
+	} else if (error == 0) {
+		error = wb_units_append(out, text, length);
+	}
+
+	/* The units and function names in lower case. */
+	if (error == 0)
+		media_lower(out, start);
+	wb_units_release(&math);
+	wb_units_release(&numbers);
+	return error;
+}
+
+/* Appends ASCII text. */
+static int
+media_write_ascii(
+	const char *text,
+	struct wb_units *out)
+{
+	uint16_t unit;
+	size_t index;
+	int error;
+
+	/* One unit at a time. */
+	error = 0;
+	for (index = 0; error == 0 && text[index] != '\0'; index++) {
+		unit = (uint16_t)(unsigned char)text[index];
+		error = wb_units_append(out, &unit, 1U);
+	}
+	return error;
+}
+
+/* Gives a comparison as it is written, with the space around it. */
+static const char *
+media_operator_text(
+	int comparison)
+{
+	/* The operator of each. */
+	switch (comparison) {
+	case MEDIA_AT_LEAST:
+		return " >= ";
+	case MEDIA_AT_MOST:
+		return " <= ";
+	case MEDIA_MORE:
+		return " > ";
+	case MEDIA_LESS:
+		return " < ";
+	default:
+		return " = ";
+	}
+}
+
+/* Folds the ASCII upper case of what was written from start on. */
+static void
+media_lower(
+	struct wb_units *out,
+	size_t start)
+{
+	size_t index;
+
+	/* Each unit from there. */
+	for (index = start; index < out->length; index++) {
+		if (out->data[index] >= 'A' && out->data[index] <= 'Z')
+			out->data[index] = (uint16_t)(out->data[index] - 'A' + 'a');
+	}
 }
 
 /*

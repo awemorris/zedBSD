@@ -2220,6 +2220,7 @@ int css_case_serialize(const uint16_t *name, size_t name_length, const uint16_t 
 int css_color_url_serialize(const uint16_t *units, size_t length, struct wb_units *out, int *handled);
 int css_decoration_line_parse(const uint16_t *units, size_t length, int *lines);
 int css_serialize_ident(const struct vm_string *name, struct wb_units *out);
+int css_serialize_ident_units(const uint16_t *units, size_t length, struct wb_units *out);
 int css_line_names_serialize(const struct css_line_names *names, struct wb_units *out);
 void css_subgrid_lines(const struct css_subgrid_names *declared, int count, struct css_line_names *lines);
 int css_grid_line_serialize(const struct css_grid_place *place, int end, struct wb_units *out);
@@ -2360,6 +2361,12 @@ struct css_media_env {
 	float rem;
 };
 int css_media_text_matches(const uint16_t *units, size_t length, const struct css_media_env *env, int *matches);
+/*
+ * Writes a media query list written as text as CSSOM serializes it into out
+ * (the queries joined by ", "); ends (of size_t) gets where each query ends.
+ * Returns 0, or ENOMEM.
+ */
+int css_media_text_canonical(const uint16_t *units, size_t length, struct wb_units *out, struct wb_vector *ends);
 /* Reads a sizes attribute written as text and gives the width in pixels of the source size it names for the environment (0, or ENOMEM). */
 int css_sizes_text_width(const uint16_t *units, size_t length, const struct css_media_env *env, float *width);
 void css_engine_set_viewport(struct css_engine *engine, float width, float height);

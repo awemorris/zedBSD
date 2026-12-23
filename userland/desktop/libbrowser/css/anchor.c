@@ -1663,6 +1663,25 @@ static int anchor_sum_rewrite(const struct wb_units *source, size_t start, size_
 static int anchor_math_all(const struct wb_units *source, struct wb_units *out, int *handled);
 static int anchor_math_canonical(const struct wb_units *source, struct wb_units *out, int *handled);
 
+/*
+ * Writes the simplified form of a calc(), min(), max() or clamp() as style
+ * values are written; handled is 0 when the value is as it was.
+ */
+int
+css_math_canonical(
+	const struct wb_units *source,
+	struct wb_units *out,
+	int *handled)
+{
+	int error;
+
+	/* The same writing as a value's calc(). */
+	error = anchor_calc_canonical(source, out, handled);
+
+	/* Reports whether it was written. */
+	return error;
+}
+
 /* Appends ASCII text. */
 static int
 anchor_append_text(

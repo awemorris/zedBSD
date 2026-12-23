@@ -1475,6 +1475,9 @@ const struct css_index_bucket *css_index_find(const struct css_index_table *tabl
 uint32_t css_index_name_hash(const struct vm_string *name);
 unsigned css_index_user_state(int pseudo);
 
+/* Writes a calc(), min(), max() or clamp() as style values are written (anchor.c); handled 0 when it is as it was. */
+int css_math_canonical(const struct wb_units *source, struct wb_units *out, int *handled);
+
 /* Conditions (condition.c). */
 int css_condition_parse(struct wb_arena *arena, const struct css_token *tokens, size_t count, int allow_or, css_condition_reader read, void *context, const struct css_condition **out);
 int css_condition_value(const struct css_condition *condition, css_condition_test test, void *context);

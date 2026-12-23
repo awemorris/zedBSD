@@ -53,6 +53,15 @@
     }
     function trim(s) { return s.replace(/^[\s]+|[\s]+$/g, ''); }
     function collapse(s) { return trim(s.replace(/\s+/g, ' ')); }
+    // A media text with the parentheses its end leaves open closed, so that it can stand before a block; null when it cannot.
+    function closedMedia(t) {
+      var c = t, n;
+      for (n = 0; n < 40; n++) {
+        if (scanTo(c + ';', 0, '{};') === c.length) return c;
+        c += ')';
+      }
+      return null;
+    }
     // The items of a block: declaration runs and nested rules, in order.
     function parseItems(body) {
       var items = [], i = 0, n = body.length, j, end, run = null;
@@ -89,12 +98,14 @@
         i = m ? m[0].length : 1;
       }
       j = scanTo(src, i, '{;');
-      if (j < 0) return { at: at, prelude: collapse(src.slice(i)), body: null };
+      // An @media prelude is kept as written: a group of it that is no feature is written back as it was.
+      var keep = at === 'media' ? trim : collapse;
+      if (j < 0) return { at: at, prelude: keep(src.slice(i)), body: null };
       if (src[j] === '{') {
         end = matchBlock(src, j);
         body = src.slice(j + 1, end);
       }
-      return { at: at, prelude: collapse(src.slice(i, j)), body: body };
+      return { at: at, prelude: keep(src.slice(i, j)), body: body };
     }
     // Declarations as written: [name, value, important] (for the kinds whose descriptors the engine's element style does not know).
     function rawDecls(text) {
@@ -300,12 +311,13 @@
     }
     tag(CSSNestedDeclarations, 'CSSNestedDeclarations');
     class CSSMediaRule extends CSSConditionRule {
+      get conditionText() { return this.media.mediaText; }
       get media() {
         var rule = this;
         return mediaListOf(rule, function () { return rule._prelude; }, function (v) {
           var old = rule._prelude, t = collapse(v);
-          // A text that would end the rule's prelude, or that is not closed, is no media query list.
-          rule._prelude = scanTo(t + ';', 0, '{};') === t.length ? t : 'not all';
+          // A text that would end the rule's prelude is no media query list.
+          rule._prelude = closedMedia(t) !== null ? t : 'not all';
           if (!rule._commit()) rule._prelude = old;
         });
       }
@@ -643,7 +655,10 @@
           // fall through
         case 'media': case 'supports': case 'container': case 'scope': case 'starting-style': case 'keyframes': case '-webkit-keyframes':
           head = '@' + kind;
-          if (kind === 'scope') {
+          if (kind === 'media') {
+            var queries = rule.media.mediaText;
+            if (queries !== '') head += ' ' + (closedMedia(queries) || 'not all');
+          } else if (kind === 'scope') {
             head += (rule._scope[0] !== null ? ' (' + rule._scope[0] + ')' : '') + (rule._scope[1] !== null ? ' to (' + rule._scope[1] + ')' : '');
           } else if (rule._prelude !== '') {
             head += ' ' + rule._prelude;
@@ -744,16 +759,8 @@
   (function () {
     var SS = g.StyleSheet, lists = new WeakMap(), sources = new WeakMap(), ML;
     if (typeof SS !== 'function' || !SS.prototype || !native.sheetMedia) return;
-    function items(t) {
-      var out = [], depth = 0, start = 0, i, c;
-      for (i = 0; i <= t.length; i++) {
-        c = t[i];
-        if (c === '(') depth++;
-        else if (c === ')') { if (depth) depth--; }
-        else if (i === t.length || (c === ',' && !depth)) { var m = t.slice(start, i).replace(/\s+/g, ' ').replace(/^ | $/g, ''); if (m !== '') out.push(m); start = i + 1; }
-      }
-      return out;
-    }
+    // The queries of a list's text, each as CSSOM serializes it (the engine reads them).
+    function items(t) { return native.mediaQueries(String(t)); }
     ML = function MediaList() { throw new TypeError('Illegal constructor'); };
     var P = ML.prototype;
     function sourceOf(l) { var s = sources.get(l); if (!s) throw new TypeError('Illegal invocation'); return s; }
@@ -761,8 +768,9 @@
     OBJECT_DEFINE_PROPERTY(P, 'mediaText', { get: function () { return text(this); }, set: function (v) { sourceOf(this).write(v === null ? '' : String(v)); }, enumerable: true, configurable: true });
     OBJECT_DEFINE_PROPERTY(P, 'length', { get: function () { return items(sourceOf(this).read()).length; }, enumerable: true, configurable: true });
     def(P, 'item', function item(i) { var l = items(sourceOf(this).read()); i = i >>> 0; return i < l.length ? l[i] : null; });
-    def(P, 'appendMedium', function appendMedium(m) { var s = sourceOf(this), l = items(s.read()); m = String(m).replace(/\s+/g, ' ').replace(/^ | $/g, ''); if (m === '' || l.indexOf(m) >= 0) return; l.push(m); s.write(l.join(', ')); });
-    def(P, 'deleteMedium', function deleteMedium(m) { var s = sourceOf(this), l = items(s.read()), i; m = String(m).replace(/\s+/g, ' ').replace(/^ | $/g, ''); i = l.indexOf(m); if (i < 0) throw new DOMException("Failed to execute 'deleteMedium' on 'MediaList': Failed to delete '" + m + "'.", 'NotFoundError'); l.splice(i, 1); s.write(l.join(', ')); });
+    // A medium is one query; a text of none or of several is not one.
+    def(P, 'appendMedium', function appendMedium(m) { var s = sourceOf(this), l = items(s.read()), q = items(String(m)); if (q.length !== 1 || l.indexOf(q[0]) >= 0) return; l.push(q[0]); s.write(l.join(', ')); });
+    def(P, 'deleteMedium', function deleteMedium(m) { var s = sourceOf(this), l = items(s.read()), q = items(String(m)), i = q.length === 1 ? l.indexOf(q[0]) : -1; if (i < 0) throw new DOMException("Failed to execute 'deleteMedium' on 'MediaList': Failed to delete '" + String(m) + "'.", 'NotFoundError'); l.splice(i, 1); s.write(l.join(', ')); });
     def(P, 'toString', function toString() { return text(this); });
     OBJECT_DEFINE_PROPERTY(P, Symbol.toStringTag, { value: 'MediaList', configurable: true });
     def(g, 'MediaList', ML);

@@ -192,6 +192,8 @@ static int prelude_animation_catch_up(struct vm_realm *realm, vm_value this_valu
 static int prelude_timeline_time(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_transition_seen(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_media_matches(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_media_queries(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_media_query_array(struct vm_realm *realm, const struct wb_units *written, const struct wb_vector *ends, vm_value *result);
 static int prelude_set_media_query_hook(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_viewport_exact(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_viewport_hook(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -5389,6 +5391,104 @@ prelude_media_matches(
 	return 0;
 }
 
+/*
+ * mediaQueries(text): the media queries of a list written as text, each as
+ * CSSOM serializes it, in an array (none for an empty list).
+ */
+static int
+prelude_media_queries(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	const struct vm_string *text;
+	struct wb_units units;
+	struct wb_units written;
+	struct wb_vector ends;
+	vm_value argument;
+	size_t index;
+	int is_string;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* The text to write. */
+	argument = js_argument(args, count, 0);
+	is_string = vm_value_is_string(argument);
+	if (!is_string)
+		return vm_throw_type_error(realm, "mediaQueries: parameter 1 is not a string.");
+	text = (const struct vm_string *)vm_value_as_cell(argument);
+
+	/* The text as UTF-16 units. */
+	wb_units_init(&units);
+	wb_units_init(&written);
+	wb_vector_init(&ends, sizeof(size_t));
+	status = 0;
+	for (index = 0; status == 0 && index < text->length; index++)
+		status = wb_units_append_code_point(&units, vm_string_at(text, index));
+
+	/* The list written again, and its queries as an array of strings. */
+	if (status == 0)
+		status = css_media_text_canonical(units.data, units.length, &written, &ends);
+	if (status == 0)
+		status = prelude_media_query_array(realm, &written, &ends, result);
+	wb_vector_release(&ends);
+	wb_units_release(&written);
+	wb_units_release(&units);
+	return status;
+}
+
+/* Makes the array of the queries that end at ends in written, which ", " separates. */
+static int
+prelude_media_query_array(
+	struct vm_realm *realm,
+	const struct wb_units *written,
+	const struct wb_vector *ends,
+	vm_value *result)
+{
+	struct vm_object *array;
+	struct vm_string *string;
+	struct vm_cell *root;
+	const size_t *end;
+	size_t start;
+	size_t index;
+	int status;
+
+	/* The array is held while the strings are made. */
+	root = NULL;
+	status = vm_heap_add_root(realm->heap, &root);
+	if (status != 0)
+		return status;
+	array = vm_array_create(realm->heap, realm->array_prototype);
+	if (array == NULL) {
+		status = ENOMEM;
+		goto cleanup;
+	}
+	root = &array->cell;
+
+	/* One string for each query. */
+	start = 0;
+	for (index = 0; index < ends->count; index++) {
+		end = wb_vector_at(ends, index);
+		string = vm_string_from_units(realm->heap, written->data + start, *end - start);
+		if (string == NULL) {
+			status = ENOMEM;
+			goto cleanup;
+		}
+		status = vm_object_define(realm->heap, array, vm_value_int32((int32_t)index), vm_value_cell(&string->cell), VM_PROPERTY_DEFAULT);
+		if (status != 0)
+			goto cleanup;
+		start = *end + 2U;
+	}
+	*result = vm_value_cell(&array->cell);
+
+cleanup:
+	vm_heap_remove_root(realm->heap, &root);
+	return status;
+}
+
 /* setMediaQueryHook(function): the function the window calls when its viewport or color scheme changed. */
 static int
 prelude_set_media_query_hook(
@@ -9302,6 +9402,10 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "ruleReplace", 3, prelude_rule_replace, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "ruleReplace", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "mediaQueries", 1, prelude_media_queries, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "mediaQueries", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "sheetMedia", 1, prelude_sheet_media, NULL, &function);
 	if (status == 0)
