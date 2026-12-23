@@ -125,6 +125,8 @@ struct overlay_sum {
 	unsigned seen;
 	uint32_t entering;
 	uint32_t refused;
+	/* The last change's reason: why the state is what it is now. */
+	enum kwl_overlay_why last_why;
 	uint32_t why[KWL_OVERLAY_WHY_REFUSED + 1];
 };
 
@@ -2138,6 +2140,9 @@ overlay_sum_change(
 	now = kwl_milliseconds();
 	overlay_sum_account(server, now);
 
+	/* Why the state is as it is now, for the sum line. */
+	overlay_sum.last_why = change->why;
+
 	/* A change that is about no video counts nothing. */
 	if (change->surface == 0U)
 		return;
@@ -2154,9 +2159,11 @@ overlay_sum_change(
 
 /*
  * Says once every OVERLAY_SUM_MS what the time since the last line held
- * (KWL OVERLAY sum): the share of it on the plane, the ways into ENTERING,
- * the refusals and each reason's count.  A time with neither a video nor the
- * plane says nothing.
+ * (KWL OVERLAY sum): how long it was (longer while no pass ran), the state
+ * and the reason it has now, the share of it on the plane, the ways into
+ * ENTERING, the refusals and each reason's count.  The line is one printf,
+ * so that no other thread's line comes into it.  A time with neither a video
+ * nor the plane says nothing.
  */
 static void
 overlay_sum_report(
@@ -2164,6 +2171,9 @@ overlay_sum_report(
 {
 	uint64_t now;
 	uint64_t elapsed;
+	char reasons[1024];
+	size_t length;
+	int written;
 	unsigned why;
 
 	/* Not yet ten seconds. */
@@ -2175,14 +2185,25 @@ overlay_sum_report(
 
 	/* One line, the reasons that came with their counts. */
 	if (overlay_sum.seen || overlay_sum.plane_ms != 0U) {
-		printf("KWL OVERLAY sum t=%llu plane_pct=%u entering=%u refused=%u",
-		       (unsigned long long)now, (unsigned)(overlay_sum.plane_ms * 100U / elapsed),
-		       overlay_sum.entering, overlay_sum.refused);
+		/* The counts of the reasons that came, one after another. */
+		reasons[0] = '\0';
+		length = 0U;
 		for (why = 1U; why <= (unsigned)KWL_OVERLAY_WHY_REFUSED; why++) {
-			if (overlay_sum.why[why] != 0U)
-				printf(" why.%s=%u", kwl_overlay_why_name((enum kwl_overlay_why)why), overlay_sum.why[why]);
+			if (overlay_sum.why[why] == 0U)
+				continue;
+			written = snprintf(reasons + length, sizeof(reasons) - length, " why.%s=%u",
+			    kwl_overlay_why_name((enum kwl_overlay_why)why), overlay_sum.why[why]);
+			if (written < 0 || (size_t)written >= sizeof(reasons) - length)
+				break;
+			length += (size_t)written;
 		}
-		printf("\n");
+
+		printf("KWL OVERLAY sum t=%llu ms=%llu state=%s why=%s plane_pct=%u entering=%u refused=%u%s\n",
+		       (unsigned long long)now, (unsigned long long)elapsed,
+		       kwl_overlay_state_name(server->overlay_machine.state),
+		       kwl_overlay_why_name(overlay_sum.last_why),
+		       (unsigned)(overlay_sum.plane_ms * 100U / elapsed),
+		       overlay_sum.entering, overlay_sum.refused, reasons);
 	}
 
 	/* The next sum starts now, in the same state. */

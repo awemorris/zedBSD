@@ -1828,7 +1828,7 @@ case_sum_once_in_ten_seconds(
 	(void)kwl_overlay_pass(server, &surface, 0U);
 	check(sum_lines == 1U, "sum: once");
 	snprintf(wanted, sizeof(wanted), " plane_pct=%u ", (unsigned)((11000U - planed) * 100U / 10000U));
-	check(strstr(sum_line, "t=11000") != NULL && strstr(sum_line, wanted) != NULL, "sum: the share on the plane");
+	check(strstr(sum_line, "t=11000 ms=10000 state=plane why=accepted ") != NULL && strstr(sum_line, wanted) != NULL, "sum: the share on the plane");
 	check(strstr(sum_line, " entering=1 refused=0 ") != NULL, "sum: entered once");
 	check(strstr(sum_line, " why.ready=1") != NULL && strstr(sum_line, " why.stable=1") != NULL && strstr(sum_line, " why.accepted=1") != NULL, "sum: the reasons");
 
@@ -1836,7 +1836,12 @@ case_sum_once_in_ten_seconds(
 	clock_ms = 21000U;
 	(void)kwl_overlay_pass(server, &surface, 0U);
 	check(sum_lines == 2U, "sum: the next ten seconds");
-	check(strcmp(sum_line, "KWL OVERLAY sum t=21000 plane_pct=100 entering=0 refused=0\n") == 0, "sum: kept on the plane");
+	check(strcmp(sum_line, "KWL OVERLAY sum t=21000 ms=10000 state=plane why=accepted plane_pct=100 entering=0 refused=0\n") == 0, "sum: kept on the plane");
+
+	/* A pass long after the last one: the line says how long it covered. */
+	clock_ms = 80000U;
+	(void)kwl_overlay_pass(server, &surface, 0U);
+	check(sum_lines == 3U && strstr(sum_line, " ms=59000 ") != NULL, "sum: a long time said");
 
 	/* A refused first frame: no time on the plane, one refusal. */
 	test_reset();
