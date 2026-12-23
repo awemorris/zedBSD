@@ -1297,6 +1297,18 @@ struct css_svg_target {
 };
 
 /*
+ * The inherited text properties a transition moves, without the values running transitions show: what an element's own
+ * transitions of them go to (the after-change values), the cascade's and the animations' values, or an inherited one's parent's.
+ */
+struct css_text_target {
+	float font_weight;
+	struct css_length line_height;
+	struct css_length text_indent;
+	struct css_length letter_spacing;
+	struct css_length word_spacing;
+};
+
+/*
  * The computed style of one element: every property this pass knows, with
  * lengths in pixels where they do not depend on the layout.  Colors are
  * 0xAARRGGBB, not premultiplied.
@@ -1609,6 +1621,8 @@ struct css_style {
 	struct css_length letter_spacing;
 	/* The spacing added after each word-separator character (pixels, or a percentage of the font size; zero for normal). */
 	struct css_length word_spacing;
+	/* What the transitions of the font's weight, the line height, text-indent and the spacings go to (see css_text_target). */
+	struct css_text_target text_target;
 	/* The distance between tab stops: CSS_UNIT_NUMBER (times a space with its spacing) or CSS_UNIT_PX (not negative; inherited). */
 	struct css_length tab_size;
 	int direction;

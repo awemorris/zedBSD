@@ -1206,6 +1206,7 @@ static const struct css_content *cascade_keep_content(struct css_engine *engine,
 static float cascade_font_size(struct css_engine *engine, const struct css_value *value, float parent_size);
 static float cascade_root_font_size(struct css_engine *engine, const struct css_value *value);
 static int cascade_font_size_keyword(const struct css_value *value, int parent_keyword);
+static struct css_length *cascade_text_target_length(struct css_style *style, int group);
 static float cascade_relative_weight(float parent, int bolder);
 static void cascade_families(struct css_style *style, const struct css_value *value);
 static int cascade_monospace_only(const struct css_style *style);
@@ -2589,6 +2590,9 @@ cascade_font_shown(
 		if (engine->motions != NULL)
 			css_motions_keep_moved(engine->motions, element, style, again);
 		again->font_size = style->font_size;
+
+		/* What the text's transitions go to is measured from the size the element goes to, as the cascade gave it first. */
+		again->text_target = style->text_target;
 		*style = *again;
 	}
 	free(again);
@@ -4396,6 +4400,7 @@ cascade_compute(
 		style->text_indent = parent->text_indent;
 		style->letter_spacing = parent->letter_spacing;
 		style->word_spacing = parent->word_spacing;
+		style->text_target = parent->text_target;
 		style->tab_size = parent->tab_size;
 		style->direction = parent->direction;
 		style->writing_mode = parent->writing_mode;
@@ -4506,6 +4511,14 @@ cascade_compute(
 			style->letter_spacing.value *= engine->work.zoom_rel;
 		if (style->word_spacing.unit == CSS_UNIT_PX)
 			style->word_spacing.value *= engine->work.zoom_rel;
+		if (style->text_target.line_height.unit == CSS_UNIT_PX)
+			style->text_target.line_height.value *= engine->work.zoom_rel;
+		if (style->text_target.text_indent.unit == CSS_UNIT_PX)
+			style->text_target.text_indent.value *= engine->work.zoom_rel;
+		if (style->text_target.letter_spacing.unit == CSS_UNIT_PX)
+			style->text_target.letter_spacing.value *= engine->work.zoom_rel;
+		if (style->text_target.word_spacing.unit == CSS_UNIT_PX)
+			style->text_target.word_spacing.value *= engine->work.zoom_rel;
 		if (style->tab_size.unit == CSS_UNIT_PX)
 			style->tab_size.value *= engine->work.zoom_rel;
 		style->border_spacing[0] *= engine->work.zoom_rel;
@@ -5114,6 +5127,8 @@ css_initial_style(
 	style->font_weight = 400;
 	style->generic_family = CSS_FAMILY_SERIF;
 	style->line_height.unit = CSS_UNIT_NORMAL;
+	style->text_target.font_weight = 400;
+	style->text_target.line_height.unit = CSS_UNIT_NORMAL;
 	style->text_align = CSS_TEXT_ALIGN_START;
 	style->white_space = CSS_WHITE_SPACE_NORMAL;
 	style->text_transform = CSS_TEXT_TRANSFORM_NONE;
@@ -14370,6 +14385,12 @@ cascade_apply(
 			style->font_weight = cascade_relative_weight(parent != NULL ? parent->font_weight : 400.0f, value->keyword == CSS_FONT_WEIGHT_BOLDER);
 		else
 			style->font_weight = (float)value->keyword;
+
+		/* What its transitions go to: bolder and lighter go from the weight the parent goes to. */
+		style->text_target.font_weight = style->font_weight;
+		if (parent != NULL && value->kind != CSS_VALUE_NUMBER &&
+		    (value->keyword == CSS_FONT_WEIGHT_BOLDER || value->keyword == CSS_FONT_WEIGHT_LIGHTER))
+			style->text_target.font_weight = cascade_relative_weight(parent->text_target.font_weight, value->keyword == CSS_FONT_WEIGHT_BOLDER);
 		break;
 	case CSS_PROP_FONT_STYLE:
 		style->font_italic = value->keyword;
@@ -14398,6 +14419,7 @@ cascade_apply(
 			}
 			style->line_height = cascade_nonnegative(style->line_height);
 		}
+		style->text_target.line_height = style->line_height;
 		engine->work.line_px = cascade_line_pixels(style);
 
 		break;
@@ -14406,12 +14428,15 @@ cascade_apply(
 		break;
 	case CSS_PROP_TEXT_INDENT:
 		style->text_indent = cascade_length(engine, value, style->font_size);
+		style->text_target.text_indent = style->text_indent;
 		break;
 	case CSS_PROP_LETTER_SPACING:
 		style->letter_spacing = cascade_length(engine, value, style->font_size);
+		style->text_target.letter_spacing = style->letter_spacing;
 		break;
 	case CSS_PROP_WORD_SPACING:
 		style->word_spacing = cascade_length(engine, value, style->font_size);
+		style->text_target.word_spacing = style->word_spacing;
 		break;
 	case CSS_PROP_TAB_SIZE:
 		/* A number of spaces, or a length in pixels; a calculation below zero is held at zero. */
@@ -15444,6 +15469,7 @@ cascade_inherit(
 		break;
 	case CSS_PROP_FONT_WEIGHT:
 		style->font_weight = parent->font_weight;
+		style->text_target.font_weight = parent->text_target.font_weight;
 		break;
 	case CSS_PROP_FONT_STYLE:
 		style->font_italic = parent->font_italic;
@@ -15455,18 +15481,22 @@ cascade_inherit(
 		break;
 	case CSS_PROP_LINE_HEIGHT:
 		style->line_height = parent->line_height;
+		style->text_target.line_height = parent->text_target.line_height;
 		break;
 	case CSS_PROP_TEXT_ALIGN:
 		style->text_align = parent->text_align;
 		break;
 	case CSS_PROP_TEXT_INDENT:
 		style->text_indent = parent->text_indent;
+		style->text_target.text_indent = parent->text_target.text_indent;
 		break;
 	case CSS_PROP_LETTER_SPACING:
 		style->letter_spacing = parent->letter_spacing;
+		style->text_target.letter_spacing = parent->text_target.letter_spacing;
 		break;
 	case CSS_PROP_WORD_SPACING:
 		style->word_spacing = parent->word_spacing;
+		style->text_target.word_spacing = parent->text_target.word_spacing;
 		break;
 	case CSS_PROP_TAB_SIZE:
 		style->tab_size = parent->tab_size;
@@ -17781,6 +17811,7 @@ cascade_animation_mix(
 {
 	struct css_length edges[4];
 	struct css_length *length;
+	struct css_length *target;
 	struct css_length *a;
 	struct css_length *b;
 	float *pixels;
@@ -17971,13 +18002,37 @@ cascade_animation_mix(
 		length->value = a->value + (b->value - a->value) * share;
 		if (length->value < 0.0f)
 			length->value = 0.0f;
-		return 1;
-	}
-	if (!cascade_length_mix(a, b, share, nonnegative, length))
+	} else if (!cascade_length_mix(a, b, share, nonnegative, length)) {
 		return 0;
+	}
 	if (group == CSS_PROP_VERTICAL_ALIGN)
 		style->vertical_align = CSS_VALIGN_LENGTH;
+
+	/* An inherited text length the animation gives is what its transitions go to, as the cascade's is. */
+	target = cascade_text_target_length(style, group);
+	if (target != NULL)
+		*target = *length;
 	return 1;
+}
+
+/* The after-change length of an inherited text property of a group (css_text_target), or NULL for another group. */
+static struct css_length *
+cascade_text_target_length(
+	struct css_style *style,
+	int group)
+{
+	switch (group) {
+	case CSS_PROP_LINE_HEIGHT:
+		return &style->text_target.line_height;
+	case CSS_PROP_TEXT_INDENT:
+		return &style->text_target.text_indent;
+	case CSS_PROP_LETTER_SPACING:
+		return &style->text_target.letter_spacing;
+	case CSS_PROP_WORD_SPACING:
+		return &style->text_target.word_spacing;
+	default:
+		return NULL;
+	}
 }
 
 /* Mixes two entries of background-size's width or height at a share: auto stays auto, lengths mix.  Returns 0 for a pair that does not mix. */

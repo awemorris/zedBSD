@@ -787,7 +787,7 @@ motion_get(
 /*
  * Makes a value motion_get read of an inherited property the one its transitions go to: the style's value without what running
  * transitions show (an inherited value's parent's after-change value; css_style.color_target, font_size_target, svg_target,
- * orphans_target and widows_target).  A paint server is the cascade's, as no transition runs to it.
+ * text_target, orphans_target and widows_target).  A paint server is the cascade's, as no transition runs to it.
  */
 static void
 motion_target(
@@ -796,11 +796,21 @@ motion_target(
 	struct motion_value *value)
 {
 	const struct motion_field *field;
+	size_t offset;
 	int kind;
 
 	if (channel >= MOTION_LENGTH_FIRST && channel < MOTION_FIELD_FIRST) {
-		if (motion_lengths[channel - MOTION_LENGTH_FIRST].offset == offsetof(struct css_style, stroke_width))
+		offset = motion_lengths[channel - MOTION_LENGTH_FIRST].offset;
+		if (offset == offsetof(struct css_style, stroke_width))
 			value->length = style->svg_target.stroke_width;
+		else if (offset == offsetof(struct css_style, line_height))
+			value->length = style->text_target.line_height;
+		else if (offset == offsetof(struct css_style, text_indent))
+			value->length = style->text_target.text_indent;
+		else if (offset == offsetof(struct css_style, letter_spacing))
+			value->length = style->text_target.letter_spacing;
+		else if (offset == offsetof(struct css_style, word_spacing))
+			value->length = style->text_target.word_spacing;
 		return;
 	}
 	if (channel < MOTION_FIELD_FIRST)
@@ -812,6 +822,9 @@ motion_target(
 		break;
 	case MOTION_FIELD_FONT_SIZE:
 		value->number = style->font_size_target;
+		break;
+	case MOTION_FIELD_FONT_WEIGHT:
+		value->number = style->text_target.font_weight;
 		break;
 	case MOTION_FIELD_PAINT:
 		if (value->keyword == 2)
