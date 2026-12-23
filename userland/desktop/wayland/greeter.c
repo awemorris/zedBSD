@@ -112,6 +112,11 @@
 /* The styles the card may offer side by side (ws187-p003, ws172-p007): the password, the PIN and a security key. */
 #define GREETER_STYLES		3U
 
+/* What the log has said of the keypad since the screen showed (greeter_keypad_logged). */
+#define GREETER_KEYPAD_UNSAID	0U
+#define GREETER_KEYPAD_NONE	1U
+#define GREETER_KEYPAD_SAID	2U
+
 /* The card: its width, its corner, a user row's height, and the password field's height. */
 #define GREETER_CARD_WIDTH	380
 #define GREETER_CARD_RADIUS	22.0f
@@ -337,17 +342,18 @@ static struct kwl_timer greeter_power_timer;
 static unsigned greeter_answer_quiet;
 
 /*
- * The link's place and the styles' places last written to the log for the
- * tests' pointer (ws172-p003, ws187-p003): they move with the keypad and
- * the message line, so they are written again whenever the screen lays
- * them out elsewhere.  greeter_places_logged is 0 until the first are
- * written.
+ * The styles whose places the log last said for the tests' pointer: the
+ * link's and the styles' places are written when the screen shows and when
+ * other styles are offered, not for a move a press brought about
+ * (input-secret.c).  greeter_places_logged is 0 until the first are written
+ * since the screen showed.
  */
-static int32_t greeter_logged_link[4];
-static int32_t greeter_logged_styles[GREETER_STYLES][4];
 static unsigned greeter_logged_bits[GREETER_STYLES];
 static unsigned greeter_logged_count;
 static unsigned greeter_places_logged;
+
+/* What the log has said of the keypad since the screen showed: nothing yet, that there is none, or its place. */
+static unsigned greeter_keypad_logged;
 
 /*
  * The lock screen's moves and grace (ws187-p002): whether the lock was the
@@ -445,6 +451,10 @@ kwl_greeter_open(
 	greeter_message[0] = '\0';
 	greeter_styles_reset();
 
+	/* The screen shows: its layout is logged once (greeter_keypad_log, greeter_places_log). */
+	greeter_keypad_logged = GREETER_KEYPAD_UNSAID;
+	greeter_places_logged = 0U;
+
 	/* A key already there is asked about once the screen runs (ws199-p001). */
 	kwl_key_reset(&greeter_key, 0U);
 	kwl_key_listen(&greeter_key);
@@ -508,6 +518,10 @@ kwl_lock(
 	greeter_styles_reset();
 	kwl_key_reset(&greeter_key, 1U);
 	kwl_keypad_reset(&greeter_keypad, 0U);
+
+	/* The screen shows: its layout is logged once (greeter_keypad_log, greeter_places_log). */
+	greeter_keypad_logged = GREETER_KEYPAD_UNSAID;
+	greeter_places_logged = 0U;
 
 	/* Whether the user chose the lock, and when it locked: the grace a swipe alone has (ws187-p002); only the clock shows. */
 	greeter_lock_manual = (unsigned)kwl_lock_reason_manual(reason);
@@ -621,7 +635,7 @@ kwl_greeter_answer(
 	/* The same answers for both. */
 	greeter_answered(server, error);
 
-	/* The answer may have moved the styles (a message line, the keypad back): where they are now. */
+	/* The answer may have changed the styles offered: where they are now. */
 	greeter_places_report(server);
 }
 
@@ -672,7 +686,7 @@ kwl_greeter_draw(
 		return;
 	}
 
-	/* The card with the users, the password and Log In; where its styles are, when they moved. */
+	/* The card with the users, the password and Log In; where its styles are, when others are offered. */
 	greeter_places_log(&layout);
 	greeter_draw_card(server, command, &layout);
 
@@ -782,10 +796,8 @@ kwl_greeter_key(
 
 	/* A key around a sleep is not the user's (the one that woke the machine, or typed unseen, sleep.c). */
 	held = kwl_sleep_keys_held_now(server);
-	if (held) {
-		printf("KWL SLEEP ignore key\n");
+	if (held)
 		return 1;
-	}
 
 	/*
 	 * A lock screen before its card: a key that does more than modify
@@ -832,7 +844,10 @@ kwl_greeter_key(
 		/* Esc stops a security key's attempt (ws172-p003), or clears the password. */
 		if (greeter_waiting && greeter_style == KL_BACKEND_STYLE_KEY) {
 			error = kl_backend_session_cancel(server->backend);
-			printf("KWL GREETER cancel error=%d\n", error);
+
+			/* Only a failure is logged: a line for every press would tell what is pressed (input-secret.c). */
+			if (error != 0)
+				printf("KWL GREETER cancel error=%d\n", error);
 			return 1;
 		}
 
@@ -1850,7 +1865,6 @@ greeter_select(
 	greeter_message[0] = '\0';
 	greeter_styles_reset();
 	server->dirty = 1;
-	printf("KWL GREETER select user=%s\n", greeter_users[user].name);
 
 	/* Another user than the key's owner leaves the key's mode (ws199-p001). */
 	match = -1;
@@ -2507,8 +2521,6 @@ greeter_style_choose(
 	greeter_message[0] = '\0';
 	kwl_keypad_reset(&greeter_keypad, 0U);
 	server->dirty = 1;
-	printf("KWL GREETER style=%u via=choice\n", greeter_style);
-	greeter_keypad_log(server);
 
 	/* Another style than the key's leaves the key's mode (ws199-p001). */
 	if (style != KL_BACKEND_STYLE_KEY) {
@@ -2681,12 +2693,12 @@ greeter_keypad_press(
 	if (index >= layout->key_count || greeter_waiting)
 		return;
 
-	/* What the key does (another face laid out is logged for the tests' pointer). */
+	/*
+	 * What the key does.  Nothing is logged for it, nor for another face it
+	 * lays out: the presses would tell what is typed (input-secret.c).
+	 */
 	action = kwl_keypad_press(&greeter_keypad, &layout->keys[index], &character);
 	server->dirty = 1;
-	printf("KWL GREETER keypad press action=%d\n", (int)action);
-	if (action == KWL_KEYPAD_LETTERS || action == KWL_KEYPAD_DIGITS || action == KWL_KEYPAD_SYMBOLS || action == KWL_KEYPAD_MORE)
-		greeter_keypad_log(server);
 
 	/* A character, Backspace, or Enter. */
 	switch (action) {
@@ -2871,8 +2883,6 @@ greeter_key_enter(
 	greeter_message[0] = '\0';
 	kwl_keypad_reset(&greeter_keypad, 0U);
 	server->dirty = 1;
-	printf("KWL GREETER key mode user=%s step=%d\n", greeter_users[greeter_selected].name, (int)greeter_key.step);
-	greeter_keypad_log(server);
 
 	/* The touch alone, or the lock's check: sent at once (after the styles, when they are asked). */
 	attempting = kwl_key_attempting(&greeter_key);
@@ -3009,45 +3019,56 @@ greeter_keypad_log(
 	/* Where everything goes. */
 	greeter_layout(server, &layout);
 
-	/* No keypad; the styles under the field then stand higher. */
+	/* No keypad; the styles under the field then stand higher.  Said once while the screen shows. */
 	if (layout.key_count == 0U) {
-		printf("KWL GREETER keypad none\n");
+		if (greeter_keypad_logged == GREETER_KEYPAD_UNSAID) {
+			printf("KWL GREETER keypad none\n");
+			greeter_keypad_logged = GREETER_KEYPAD_NONE;
+		}
+
+		/* The styles' places, when they are not where the log said. */
 		greeter_places_log(&layout);
 		return;
 	}
 
-	/* The first key and the last; the styles under the keypad. */
+	/*
+	 * The first key and the last, once while the screen shows: a line for
+	 * each layout would tell which keys were pressed (input-secret.c).  The
+	 * styles under the keypad follow.
+	 */
 	last = &layout.keys[layout.key_count - 1U];
-	printf("KWL GREETER keypad keys=%zu face=%u x=%d y=%d right=%d bottom=%d\n", layout.key_count, (unsigned)greeter_keypad.face, layout.keys[0].rect[0],
-	    layout.keys[0].rect[1], last->rect[0] + last->rect[2], last->rect[1] + last->rect[3]);
+	if (greeter_keypad_logged != GREETER_KEYPAD_SAID) {
+		printf("KWL GREETER keypad keys=%zu face=%u x=%d y=%d right=%d bottom=%d\n", layout.key_count, (unsigned)greeter_keypad.face, layout.keys[0].rect[0],
+		    layout.keys[0].rect[1], last->rect[0] + last->rect[2], last->rect[1] + last->rect[3]);
+		greeter_keypad_logged = GREETER_KEYPAD_SAID;
+	}
 	greeter_places_log(&layout);
 }
 
 /*
  * Logs where the link to the next style and the styles side by side are,
- * for the tests' pointer (ws172-p003, ws187-p003, ws172-p007), when they are
- * not where the log last said: the keypad and the message line move them.
+ * for the tests' pointer, when the screen shows and when other styles are
+ * offered than the log said.
  */
 static void
 greeter_places_log(
 	const struct greeter_layout *layout)
 {
 	unsigned index;
-	int link_moved;
-	int styles_moved;
 	int bits_changed;
 
-	/* How the places differ from what the log last said. */
-	link_moved = memcmp(greeter_logged_link, layout->link, sizeof(greeter_logged_link));
-	styles_moved = memcmp(greeter_logged_styles, layout->styles, sizeof(greeter_logged_styles[0]) * layout->style_count);
+	/* Whether the styles differ from what the log last said. */
 	bits_changed = memcmp(greeter_logged_bits, layout->style_bits, sizeof(greeter_logged_bits[0]) * layout->style_count);
 
-	/* The log says it already: lines were written, and the link, the count and each style are where they said. */
+	/*
+	 * The log says it already: lines were written, and either no style is
+	 * offered yet or the styles offered are the ones it said.  A move alone
+	 * is not said: it follows a press (the keypad or a message coming and
+	 * going), which the log does not tell (input-secret.c).
+	 */
 	if (greeter_places_logged &&
-	    link_moved == 0 &&
-	    greeter_logged_count == layout->style_count &&
-	    styles_moved == 0 &&
-	    bits_changed == 0)
+	    (layout->style_count == 0U ||
+	     (greeter_logged_count == layout->style_count && bits_changed == 0)))
 		return;
 
 	/* Where the link to the next style is. */
@@ -3060,14 +3081,12 @@ greeter_places_log(
 	}
 
 	/* What the log now says, to be compared with the next layout. */
-	memcpy(greeter_logged_link, layout->link, sizeof(greeter_logged_link));
-	memcpy(greeter_logged_styles, layout->styles, sizeof(greeter_logged_styles[0]) * layout->style_count);
 	memcpy(greeter_logged_bits, layout->style_bits, sizeof(greeter_logged_bits[0]) * layout->style_count);
 	greeter_logged_count = layout->style_count;
 	greeter_places_logged = 1U;
 }
 
-/* Lays the screen out and logs where its styles are when they moved. */
+/* Lays the screen out and logs where its styles are when others are offered. */
 static void
 greeter_places_report(
 	struct kwl_server *server)
@@ -3077,7 +3096,7 @@ greeter_places_report(
 	/* Where everything goes now. */
 	greeter_layout(server, &layout);
 
-	/* The styles' lines, when they moved. */
+	/* The styles' lines, when others are offered. */
 	greeter_places_log(&layout);
 }
 

@@ -63,6 +63,7 @@
 #include "title-tap.h"
 #include "overlay-state.h"
 #include "cursor-box.h"
+#include "secret-log.h"
 #include "lane.h"
 #include "input-thread.h"
 #include "seat-answer.h"
@@ -1695,6 +1696,13 @@ struct kwl_server {
 	int32_t pointer_x;
 	int32_t pointer_y;
 	/*
+	 * What the log leaves out (input-secret.c): the keys pressed while a
+	 * secret was typed, and whether the pointer's place was set while one
+	 * was (it stays unsaid until the pointer moves after it).
+	 */
+	struct kwl_secret_keys secret_keys;
+	unsigned pointer_secret;
+	/*
 	 * The pointer's place between units, in 256ths (0 to 255, added to
 	 * pointer_x and pointer_y): a mouse's motion and an absolute pointer
 	 * keep it on an output shown at another scale than 100 %, where a unit
@@ -3174,6 +3182,12 @@ void kwl_admin_ask_power(struct kwl_server *server);
 /* The system dialogs, which take every input: whether one shows, and whether it holds the input (system-dialog.c). */
 int kwl_system_dialog_showing(void);
 int kwl_system_dialog_holds(struct kwl_server *server);
+
+/* What the log leaves out while a secret is typed (input-secret.c). */
+int kwl_input_secret(struct kwl_server *server);
+int kwl_log_frames(struct kwl_server *server);
+int kwl_input_key_hidden(struct kwl_server *server, uint32_t key);
+int kwl_pointer_hidden(struct kwl_server *server);
 
 /* The pairing's window (bluetooth-ask.c, ws143-p006). */
 void kwl_bluetooth_ask_take(struct kwl_server *server, const struct kl_backend_bluetooth_question *question);

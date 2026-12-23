@@ -835,6 +835,10 @@ int
 kwl_compose_draw(
 	struct kwl_server *server)
 {
+	char place[KWL_SECRET_PLACE];
+	const char *at;
+	int hidden;
+	int logged;
 	struct kwl_object *windows[KWL_FRAME_WINDOWS];
 	struct kwl_render_job job;
 	struct kwl_compose *compose;
@@ -876,7 +880,8 @@ kwl_compose_draw(
 		return 0;
 
 	/* How long the frame pacing waited for the windows since the last frame was shown. */
-	if (server->log_frames) {
+	logged = kwl_log_frames(server);
+	if (logged) {
 		printf(
 			"KWL LAT pace frame=%llu awaiting=%u waited_ms=%llu wait_ms=%llu\n",
 			(unsigned long long)server->frame + 1U,
@@ -916,18 +921,22 @@ kwl_compose_draw(
 	subsurfaces = kwl_subsurface_collect(server, windows + all + popups, KWL_FRAME_WINDOWS - all - popups);
 
 	/* The frame's start, when the per-frame lines were asked for (the parts of a frame). */
-	if (server->log_frames) {
+	logged = kwl_log_frames(server);
+	if (logged) {
 		/* Identify a client cursor surface and whole-output invalidation in this frame. */
 		cursor_id = 0U;
 		if (server->cursor_surface != NULL)
 			cursor_id = server->cursor_surface->id;
 
+		/* The pointer's place, unsaid while it is one set as a secret was typed (input-secret.c). */
+		hidden = kwl_pointer_hidden(server);
+		at = kwl_secret_place(place, hidden, server->pointer_x, server->pointer_y);
+
 		/* One frame line carries the latest coalesced input instead of flooding the file. */
 		printf(
-			"KWL LAT draw frame=%llu x=%d y=%d input_us=%llu dirty=%u damage=%u cursor=%u opacity=%.3f at_us=%llu\n",
+			"KWL LAT draw frame=%llu%s input_us=%llu dirty=%u damage=%u cursor=%u opacity=%.3f at_us=%llu\n",
 			(unsigned long long)server->frame + 1U,
-			server->pointer_x,
-			server->pointer_y,
+			at,
 			(unsigned long long)server->pointer_accepted_us,
 			(unsigned)server->dirty,
 			(unsigned)server->damaged,
@@ -1069,7 +1078,8 @@ kwl_compose_draw(
 	}
 
 	/* The frame's lines, while its counts are this frame's (--log-frames). */
-	if (server->log_frames) {
+	logged = kwl_log_frames(server);
+	if (logged) {
 		compose_log_draws(server);
 		compose_log_passes(server);
 		compose_log_kinds(server);
@@ -1087,7 +1097,8 @@ kwl_compose_draw(
 	}
 
 	/* The frame given. */
-	if (server->log_frames)
+	logged = kwl_log_frames(server);
+	if (logged)
 		printf("KWL COMPOSE frame=%llu image=%u windows=%u at_ms=%llu\n", (unsigned long long)server->frame, image, count, (unsigned long long)kwl_milliseconds());
 
 	/* Succeeded: one frame is in flight. */
@@ -1132,6 +1143,7 @@ void
 kwl_compose_poll(
 	struct kwl_server *server)
 {
+	int logged;
 	struct kwl_render_message *messages;
 	struct kwl_render_message *message;
 	struct kwl_compose *compose;
@@ -1177,7 +1189,8 @@ kwl_compose_poll(
 
 	/* The images let go that nothing given uses any more, told with the frames' lines (--log-frames). */
 	destroyed = compose_graves(compose, 0U);
-	if (destroyed != 0U && server->log_frames)
+	logged = kwl_log_frames(server);
+	if (destroyed != 0U && logged)
 		printf("KWL GRAVE destroyed=%u\n", destroyed);
 
 	/* A wait for the thread that lasts is told. */
@@ -4684,6 +4697,8 @@ compose_turn_regions(
 	const VkRect2D *rects,
 	unsigned count)
 {
+	int hidden;
+	int logged;
 	struct kwl_compose *compose;
 	int32_t box[4];
 	int32_t turned[4];
@@ -4726,8 +4741,10 @@ compose_turn_regions(
 		}
 	}
 
-	/* The turn pass's part, for the tests (physical). */
-	if (server->log_frames) {
+	/* The turn pass's part, for the tests (physical); not where the pointer's place is unsaid. */
+	logged = kwl_log_frames(server);
+	hidden = kwl_pointer_hidden(server);
+	if (logged && !hidden) {
 		printf("KWL DAMAGE turn frame=%llu rotation=%u rects=%u", (unsigned long long)server->frame + 1U, compose->turn.rotation, drawn->present_count);
 		for (index = 0U; index < drawn->present_count; index++) {
 			printf(" %d,%d,%u,%u", drawn->present_rects[index].offset.x, drawn->present_rects[index].offset.y, drawn->present_rects[index].extent.width,
@@ -4798,6 +4815,8 @@ compose_region_since(
 	VkRect2D *rects,
 	unsigned *rect_count)
 {
+	int hidden;
+	int logged;
 	struct kwl_compose *compose;
 	int32_t list[KWL_DAMAGE_RECTS][4];
 	int32_t box[4];
@@ -4885,7 +4904,11 @@ compose_region_since(
 	region->extent.width = (uint32_t)(box[2] - box[0]);
 	region->extent.height = (uint32_t)(box[3] - box[1]);
 	*rect_count = kept;
-	if (server->log_frames) {
+
+	/* The part drawn, when frames are logged and the pointer's place may be said. */
+	logged = kwl_log_frames(server);
+	hidden = kwl_pointer_hidden(server);
+	if (logged && !hidden) {
 		if (image >= KWL_SWAPCHAIN_MAX)
 			printf("KWL DAMAGE turn-scene frame=%llu x=%d y=%d width=%u height=%u rects=%u", (unsigned long long)frame, box[0], box[1], region->extent.width, region->extent.height, kept);
 		else
@@ -4911,6 +4934,7 @@ compose_record(
 	unsigned count,
 	const struct kwl_frame_region *drawn)
 {
+	int logged;
 	struct kwl_compose *compose;
 	struct kwl_list *command;
 	VkRenderPassBeginInfo pass;
@@ -4991,7 +5015,8 @@ compose_record(
 	}
 
 	/* Log the actual reuse decision only through the supported frame diagnostic. */
-	if (server->log_frames) {
+	logged = kwl_log_frames(server);
+	if (logged) {
 		printf(
 			"KWL SCENE frame=%llu reuse=%u changed=%u valid=%u capture=%u\n",
 			(unsigned long long)server->frame + 1U,
@@ -6307,6 +6332,7 @@ compose_message(
 	struct kwl_server *server,
 	const struct kwl_render_message *message)
 {
+	int logged;
 	struct kwl_compose *compose;
 	VkResult result;
 	int lost;
@@ -6326,7 +6352,8 @@ compose_message(
 		compose->ready.next = NULL;
 		compose->ready_valid = 1U;
 		server->perf.compose_acquire_cycles += message->acquire_cycles;
-		if (server->log_frames && message->want_kind == KWL_RENDER_FRAME)
+		logged = kwl_log_frames(server);
+		if (logged && message->want_kind == KWL_RENDER_FRAME)
 			printf("KWL LAT acquired frame=%llu at_us=%llu\n", (unsigned long long)server->frame + 1U, (unsigned long long)message->acquired_us);
 
 		/* The loop draws at its next look. */
@@ -6421,6 +6448,7 @@ compose_task_done(
 	struct kwl_server *server,
 	const struct kwl_render_message *message)
 {
+	int logged;
 	struct kwl_compose *compose;
 	int lost;
 
@@ -6434,7 +6462,8 @@ compose_task_done(
 		compose->task_done = message->number;
 
 	/* Told with the frames' lines (--log-frames). */
-	if (server->log_frames)
+	logged = kwl_log_frames(server);
+	if (logged)
 		printf("KWL TASK done number=%llu result=%d\n", (unsigned long long)message->number, (int)message->result);
 
 	/* The GPU lost is answered by letting go of it (gpu-lost.c); any other failure is the compositor's. */
@@ -6463,6 +6492,7 @@ compose_completed(
 	struct kwl_server *server,
 	const struct kwl_render_message *message)
 {
+	int logged;
 	const struct kwl_render_outcome *outcome;
 	struct kwl_compose *compose;
 	struct kwl_frame_slot *slot;
@@ -6537,7 +6567,8 @@ compose_completed(
 	/* A test image's capture sends the frame it copied (shot.c). */
 	kwl_shot_complete(server);
 	kwl_screenshot_complete(server);
-	if (server->log_frames) {
+	logged = kwl_log_frames(server);
+	if (logged) {
 		printf("KWL LAT reaped frame=%llu drawing=%llu at_us=%llu\n", (unsigned long long)slot->number, (unsigned long long)compose->drawings_done,
 		       (unsigned long long)kwl_log_us());
 	}
@@ -6568,6 +6599,7 @@ compose_shown(
 	struct kwl_server *server,
 	const struct kwl_render_message *message)
 {
+	int logged;
 	struct kwl_compose *compose;
 	struct kwl_frame_told **link;
 	struct kwl_frame_told *told;
@@ -6604,7 +6636,8 @@ compose_shown(
 			compose->showing--;
 		kwl_callbacks_done(&told->callbacks);
 		server->frame_done_ms = kwl_milliseconds();
-		if (server->log_frames) {
+		logged = kwl_log_frames(server);
+		if (logged) {
 			printf("KWL LAT shown frame=%llu result=%d at_us=%llu\n", (unsigned long long)told->frame, (int)message->result,
 			       (unsigned long long)kwl_log_us());
 		}
@@ -6870,13 +6903,15 @@ compose_frame_presented(
 	const struct kwl_render_outcome *outcome,
 	uint64_t number)
 {
+	int logged;
 	struct kwl_compose *compose;
 	VkResult result;
 	int lost;
 
 	/* The render thread's times of the frame (KWL LAT). */
 	compose = server->compose;
-	if (server->log_frames) {
+	logged = kwl_log_frames(server);
+	if (logged) {
 		printf("KWL LAT recorded frame=%llu at_us=%llu\n", (unsigned long long)number, (unsigned long long)outcome->recorded_us);
 		printf("KWL LAT queued frame=%llu at_us=%llu\n", (unsigned long long)number, (unsigned long long)outcome->queued_us);
 		printf("KWL LAT submit frame=%llu at_us=%llu\n", (unsigned long long)number, (unsigned long long)outcome->presented_us);

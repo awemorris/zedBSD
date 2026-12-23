@@ -26,6 +26,7 @@
  *    tests/wayland-underlay-glass-host-test.c userland/desktop/wayland/shm.c \
  *    userland/desktop/wayland/compose-bind.c userland/desktop/wayland/draw-list.c \
  *    userland/desktop/wayland/batch.c userland/desktop/wayland/glass-map.c \
+ *    userland/desktop/wayland/secret-log.c \
  *    userland/desktop/wayland/shell.c userland/desktop/wayland/cursor.c \
  *    userland/desktop/wayland/viewport.c userland/desktop/wayland/theme.c \
  *    userland/desktop/wayland/bridge.c userland/desktop/wayland/overlay.c \
@@ -160,6 +161,23 @@ kwl_scanout_cursor_hidden(
 	(void)owner;
 
 	/* The cursor shows. */
+	return 0;
+}
+
+/* The presses' log is not under test: the option alone decides a frame's line. */
+int
+kwl_log_frames(
+	struct kwl_server *server)
+{
+	return server->log_frames != 0U;
+}
+
+/* Nothing secret is on the screen here. */
+int
+kwl_pointer_hidden(
+	struct kwl_server *server)
+{
+	(void)server;
 	return 0;
 }
 

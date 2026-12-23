@@ -51,6 +51,8 @@ KEILAND_SOURCES := \
 	userland/desktop/wayland/dnd-state.c \
 	userland/desktop/wayland/lock-swipe.c \
 	userland/desktop/wayland/lock-key.c \
+	userland/desktop/wayland/secret-log.c \
+	userland/desktop/wayland/input-secret.c \
 	userland/desktop/wayland/lock-keypad.c \
 	userland/desktop/wayland/lock-keypad-draw.c \
 	userland/desktop/wayland/power-dialog.c \

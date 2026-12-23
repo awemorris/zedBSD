@@ -401,11 +401,13 @@ static int
 host_log_frames(
 	const struct kl_backend_resource *any)
 {
+	int logged;
 	struct kwl_object *object;
 
-	/* --log-frames. */
+	/* --log-frames, held back while a secret is typed (input-secret.c). */
 	object = host_object(any);
-	if (object->client->server->log_frames)
+	logged = kwl_log_frames(object->client->server);
+	if (logged)
 		return 1;
 
 	/* Not asked for. */

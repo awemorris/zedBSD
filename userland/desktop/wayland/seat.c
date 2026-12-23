@@ -1124,9 +1124,16 @@ kwl_seat_key(
 	uint32_t others;
 	int tapped;
 	int taken;
+	int secret;
+	int hidden;
+
+	/* A key pressed while a secret is typed is marked, so that its release stays out of the log too. */
+	secret = kwl_input_secret(server);
+	kwl_secret_key(&server->secret_keys, key, state, secret);
 
 	/* When the key came to the seat, and its event's time (ms), for the key's latency (the per-frame lines). */
-	if (server->log_frames)
+	hidden = kwl_input_key_hidden(server, key);
+	if (server->log_frames && !hidden)
 		printf("KWL KEY in key=%u state=%u time_ms=%u at_us=%llu\n", key, state, time, (unsigned long long)kwl_log_us());
 
 	/* The release of a key a titlebar's field repeats ends the repeat, whatever takes the release (titlebar-shell.c). */
@@ -1334,6 +1341,7 @@ kwl_seat_key_deliver(
 {
 	struct kwl_object *object;
 	uint32_t words[4];
+	int hidden;
 
 	/* A key without focus reaches nobody. */
 	if (server->focus == NULL)
@@ -1358,7 +1366,8 @@ kwl_seat_key_deliver(
 	}
 
 	/* When the key went to the client, for the key's latency (the per-frame lines). */
-	if (server->log_frames)
+	hidden = kwl_input_key_hidden(server, key);
+	if (server->log_frames && !hidden)
 		printf("KWL KEY to=client key=%u state=%u at_us=%llu\n", key, state, (unsigned long long)kwl_log_us());
 
 	/* Succeeded: the focused client has heard the key. */

@@ -887,14 +887,17 @@ kwl_pointer_warp_to(
 	int32_t y)
 {
 	struct kwl_cursor_motion place;
+	int secret;
 
 	/* The place, on the anchor. */
 	place.x = x;
 	place.y = y;
 	place.output = KWL_PLANE_ANCHOR;
 
-	/* Written as a warp. */
+	/* Written as a warp; a place set while a secret is typed stays unsaid (input-secret.c). */
 	kwl_pointer_warp(server, NULL, pointer_warp_place, &place);
+	secret = kwl_input_secret(server);
+	server->pointer_secret = (unsigned)secret;
 }
 
 /*
@@ -1027,6 +1030,7 @@ apply_touchpad_actions(
 	unsigned activity;
 	unsigned index;
 	int moved;
+	int secret;
 	int taken;
 	int held;
 
@@ -1043,7 +1047,11 @@ apply_touchpad_actions(
 			if (server->pointer_unmoved && pad->nonzero[index]) {
 				server->pointer_unmoved = 0U;
 				kwl_damage_pointer(server, server->pointer_x, server->pointer_y);
-				printf("KWL CURSOR shown by=touchpad\n");
+
+				/* Not said while a secret is typed: its time is that of a press. */
+				secret = kwl_input_secret(server);
+				if (!secret)
+					printf("KWL CURSOR shown by=touchpad\n");
 			}
 
 			/* The pointer is where the input thread moved it, at the user's speed. */
@@ -1592,6 +1600,7 @@ apply_frame(
 	unsigned pointer_activity;
 	unsigned index;
 	int moved;
+	int secret;
 
 	/*
 	 * The device placed or moved the pointer, even onto the place it
@@ -1602,7 +1611,11 @@ apply_frame(
 	if (server->pointer_unmoved && frame->placed) {
 		server->pointer_unmoved = 0U;
 		kwl_damage_pointer(server, server->pointer_x, server->pointer_y);
-		printf("KWL CURSOR shown by=pointer device=%s\n", device->path);
+
+		/* Not said while a secret is typed: its time is that of a press. */
+		secret = kwl_input_secret(server);
+		if (!secret)
+			printf("KWL CURSOR shown by=pointer device=%s\n", device->path);
 	}
 
 	/* The report's kernel time, for the cursor plane's log line (ws213-p001 review-1 C1), and the box's lag. */
@@ -1740,6 +1753,7 @@ apply_motion(
 {
 	int32_t old_x;
 	int32_t old_y;
+	int secret;
 
 	/* No write of the box (a report that did not move the pointer). */
 	if (motion->write_us == 0U)
@@ -1757,12 +1771,17 @@ apply_motion(
 	    motion->output == server->pointer_output)
 		return 0;
 
+	/* Where the pointer is set while a secret is typed stays unsaid (input-secret.c). */
+	secret = kwl_input_secret(server);
+
 	/* A crossing to another output is logged once, and the outputs are drawn again (ws113-p007). */
 	if (motion->output != server->pointer_output) {
-		if (absolute) {
-			printf("KWL POINTER output=%u absolute\n", motion->output);
-		} else {
-			printf("KWL POINTER output=%u x=%d y=%d\n", motion->output, motion->x, motion->y);
+		if (!secret) {
+			if (absolute) {
+				printf("KWL POINTER output=%u absolute\n", motion->output);
+			} else {
+				printf("KWL POINTER output=%u x=%d y=%d\n", motion->output, motion->x, motion->y);
+			}
 		}
 
 		/* Every output is drawn with the cursor where it is now. */
@@ -1777,6 +1796,7 @@ apply_motion(
 	server->pointer_fraction_x = motion->fraction_x;
 	server->pointer_fraction_y = motion->fraction_y;
 	server->pointer_output = motion->output;
+	server->pointer_secret = (unsigned)secret;
 	kwl_seat_motion(server, time);
 	kwl_damage_pointer(server, old_x, old_y);
 
@@ -1803,6 +1823,7 @@ box_measure(
 	uint64_t write_gap;
 	uint64_t event_gap;
 	uint64_t excess;
+	int secret;
 
 	/* Only a write that came from a report has both ends. */
 	if (motion->write_us == 0U || motion->event_us == 0U)
@@ -1854,6 +1875,11 @@ box_measure(
 	if (lag <= 16700U)
 		return;
 	perf->box_over++;
+
+	/* Not while a secret is typed, whose presses the lines' times would tell. */
+	secret = kwl_input_secret(server);
+	if (secret)
+		return;
 	if (perf->box_lag_lines >= 20U)
 		return;
 	perf->box_lag_lines++;

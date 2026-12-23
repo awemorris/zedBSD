@@ -812,11 +812,15 @@ touch_press(
 	int32_t tilt_x;
 	int32_t tilt_y;
 	int taken;
+	int secret;
 
-	/* Where the pen touched, logical, and its tilt, for the tests (WS217). */
+	/* Where the pen touched, logical, and its tilt, for the tests; not while a secret is typed (input-secret.c). */
 	device_tilt(server, device, &tilt_x, &tilt_y);
-	printf("KWL TABLET down device=%s x=%d y=%d direct=%u tilt=%d,%d\n", device->input->path, device->place_x / 256, device->place_y / 256,
-	       device->input->direct, tilt_x / 256, tilt_y / 256);
+	secret = kwl_input_secret(server);
+	if (!secret) {
+		printf("KWL TABLET down device=%s x=%d y=%d direct=%u tilt=%d,%d\n", device->input->path, device->place_x / 256, device->place_y / 256,
+		       device->input->direct, tilt_x / 256, tilt_y / 256);
+	}
 
 	/* The compositor's grabs, screens and title bars see the press first. */
 	taken = kwl_seat_button_shell(server, time, KWL_BUTTON_LEFT, 1U);
@@ -1206,6 +1210,7 @@ send_axes(
 	unsigned pressure,
 	unsigned tilt)
 {
+	int logged;
 	int32_t words[2];
 	uint32_t value;
 	unsigned fresh;
@@ -1225,7 +1230,8 @@ send_axes(
 		send_tool(device, TOOL_MOTION, words, sizeof(words));
 
 		/* The time the place went out, when the per-frame lines were asked for (ws099-p015's pen latency). */
-		if (device->focus->client->server->log_frames)
+		logged = kwl_log_frames(device->focus->client->server);
+		if (logged)
 			printf("KWL LAT pen surface=%u at_us=%llu\n", device->focus->id, (unsigned long long)kwl_microseconds());
 	}
 
