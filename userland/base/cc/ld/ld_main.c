@@ -13,8 +13,11 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/types.h>
+#include <sys/stat.h>
 
 #include "lib/zc.h"
+#include "lib/zc_elf.h"
 #include "lib/zc_target.h"
 #include "ld/ld.h"
 
@@ -23,8 +26,13 @@
 #define LD_DEFAULT_LIBRARY_DIRECTORY	"/usr/lib"
 #endif
 
+/* The bytes of an ELF file up to the end of e_type, which has the same place in both classes. */
+#define LD_ELF_TYPE_OFFSET	16U
+#define LD_ELF_TYPE_END		18U
+
 static int parse_arguments(int argc, char **argv, struct lk_options *options, struct zc_vec *inputs, struct zc_vec *library_dirs, struct zc_diag *diag);
 static int find_library(const struct zc_vec *library_dirs, const char *name, int static_only, char **path);
+static int has_shared_operand(const struct zc_vec *inputs);
 static const struct zc_target *target_from_emulation(const char *emulation);
 static void usage(void);
 static int is_kind_word(const char *word);
@@ -314,10 +322,13 @@ parse_arguments(
 		position++;
 	}
 
-	/* When no word names the kind, and -Bstatic held for every library to the end of the line, the program needs no loader. */
+	/* When no word names the kind, and -Bstatic held for every library and shared object to the end of the line, the program needs no loader. */
 	archives_only = lk_inputs_archives_only(inputs);
-	if (kind_named == 0 && shared_allowed == 0 && archives_only != 0)
-		options->kind = LK_OUTPUT_EXEC;
+	if (kind_named == 0 && shared_allowed == 0 && archives_only != 0) {
+		shared_allowed = has_shared_operand(inputs);
+		if (shared_allowed == 0)
+			options->kind = LK_OUTPUT_EXEC;
+	}
 
 	/* A library that was not found is a link failure, not a usage error: the link is not attempted. */
 	if (failed != 0)
@@ -380,6 +391,53 @@ find_library(
 
 	/* Nowhere to be found. */
 	return -1;
+}
+
+/* Tells whether a shared object is among the inputs at a place where one is allowed: 1 or 0. */
+static int
+has_shared_operand(
+	const struct zc_vec *inputs)
+{
+	unsigned char header[LD_ELF_TYPE_END];
+	const struct lk_input *input;
+	struct zc_vec before;
+	struct stat info;
+	FILE *file;
+	uint64_t type;
+	size_t length;
+	size_t index;
+	int archives_only;
+	int status;
+
+	/* Each file that the words before it allow to be one; the link reports a file that cannot be read. */
+	before = *inputs;
+	for (index = 0; index < inputs->count; index++) {
+		input = zc_vec_at(inputs, index);
+		before.count = index;
+		archives_only = lk_inputs_archives_only(&before);
+		if (input->path == NULL || archives_only != 0)
+			continue;
+
+		/* A pipe gives its contents only once, and they are the link's: it counts as no shared object. */
+		status = stat(input->path, &info);
+		if (status != 0 || !S_ISREG(info.st_mode))
+			continue;
+		file = fopen(input->path, "rb");
+		if (file == NULL)
+			continue;
+
+		/* The start of the file has the magic bytes and the type, which is in the file's byte order. */
+		length = fread(header, 1, sizeof(header), file);
+		fclose(file);
+		if (length != sizeof(header))
+			continue;
+		type = zc_get_endian(header + LD_ELF_TYPE_OFFSET, 2, header[ZC_EI_DATA] == ZC_ELFDATA2MSB);
+		if (memcmp(header, "\177ELF", 4) == 0 && type == ZC_ET_DYN)
+			return 1;
+	}
+
+	/* None. */
+	return 0;
 }
 
 /* Returns the target of an -m emulation name, or NULL. */

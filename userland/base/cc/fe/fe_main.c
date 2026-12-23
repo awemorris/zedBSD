@@ -36,6 +36,7 @@ static int finish_object(struct fe_ctx *ctx, struct fe_symbol *entity);
 static void emit_init_entry(struct fe_ctx *ctx, const struct fe_symbol *entity, int is_destructor);
 static int emit_functions(struct fe_ctx *ctx);
 static void mark_reached(struct fe_ctx *ctx);
+static void warn_undefined_static(struct fe_ctx *ctx);
 static void warn_unused(struct fe_ctx *ctx);
 static int extension_is_standard(enum fe_standard standard, unsigned extension);
 static void skip_nested(struct fe_ctx *ctx);
@@ -587,6 +588,10 @@ finish_translation_unit(
 	if (status != 0)
 		failed = 1;
 
+	/* A static function that the generated code refers to needs a body here. */
+	if (failed == 0)
+		warn_undefined_static(ctx);
+
 	/* Each alias becomes a module symbol that is another name of its target. */
 	if (failed == 0)
 		resolve_aliases(ctx, 1);
@@ -1084,6 +1089,42 @@ mark_reached(
 	}
 
 	zc_vec_free(&reached);
+}
+
+/*
+ * Warns about the static functions that the code of the unit refers to and
+ * that have no definition.
+ *
+ * No other unit can define one, so the link would fail.  Only a reference
+ * that was generated counts: an operand that is not evaluated and a function
+ * that is not kept need no definition.
+ *
+ * Procedure referenced: [C17] 6.9p3 (an identifier with internal linkage that
+ * is used in an expression shall have exactly one external definition in the
+ * unit, unless it is the operand of sizeof or _Alignof).
+ */
+static void
+warn_undefined_static(
+	struct fe_ctx *ctx)
+{
+	const struct fe_symbol *entity;
+	size_t index;
+
+	for (index = 0;
+	     index < ctx->file_symbols.count;
+	     index++) {
+		entity = *(struct fe_symbol **)zc_vec_at(&ctx->file_symbols, index);
+		if (entity->kind != FE_SYM_FUNCTION || entity->linkage != FE_LINK_INTERNAL)
+			continue;
+
+		/* A body or an alias defines it. */
+		if (entity->function != NULL || entity->defined != 0 || entity->attrs.alias != NULL)
+			continue;
+
+		/* A reference gave it its module symbol. */
+		if (entity->ir_symbol != 0)
+			zc_warning(ctx->diag, &entity->loc, "'%s' is declared static and used, but never defined", entity->name);
+	}
 }
 
 /* Warns about unused static functions and objects under -Wall. */

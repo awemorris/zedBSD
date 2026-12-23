@@ -33,8 +33,8 @@ The `c17` program is the POSIX utility of that name; the others for later and
 earlier revisions are conveniences with the same shape. The six driver
 programs differ only in their `main`, which names the defaults to apply
 (`driver/ccd_c89.c` and its siblings). An argument `@file` of a driver
-program, and of `ar`, is replaced by the arguments written in the file, by
-the rules of GCC's response files; `cpp`, `as` and `ld` take no such
+program, and of `cpp` and `ar`, is replaced by the arguments written in the
+file, by the rules of GCC's response files; `as` and `ld` take no such
 arguments. When the file cannot be opened the argument stays an operand, and an
 operand that names no file is an error even in a command that would not use it
 (`cc -c @missing`), so that a build notices a response file that was not made.
@@ -194,7 +194,9 @@ requires, and every object marks its stack as not executable.
 **What the linker reads.** `ld` takes relocatable objects, archives and
 shared objects. The linker indexes an archive by the symbols its members
 define: a member is taken when it defines a symbol that is still undefined
-and is referenced strongly (a weak undefined reference takes no member), and
+and is referenced strongly (a weak undefined reference takes no member; a
+name of hidden, internal or protected visibility is undefined although a
+shared object defines it, for the loader could not find it there), and
 the scan repeats until nothing more is taken, so archives need no particular
 order and may be put in a group. Of a shared object the linker reads the
 dynamic symbol table, and it records the object as a needed library; a shared

@@ -12,11 +12,11 @@ pax \- portable archive interchange
 .SH DESCRIPTION
 \fBpax\fR reads, writes and lists archives, and copies a tree of files. The archive is in the \fBustar\fR format, or with \fB\-x pax\fR in the \fBpax\fR format, in which a member whose name or size does not fit the ustar header is written with an extended header; a reader also takes the long\-name headers of GNU \fBtar\fR.
 .PP
-With neither \fB\-r\fR nor \fB\-w\fR (list mode) the names of the members whose names match a \fIpattern\fR (all if there is none) are written. A \fIpattern\fR that matches the name of a directory also selects the members under it, unless \fB\-d\fR is given; a \fB/\fR in a name is matched as any other character, and one at the end of a \fIpattern\fR is ignored. With \fB\-r\fR (read mode) the matching members are extracted into the current directory. With \fB\-w\fR (write mode) the \fIfile\fR operands, with the files under each directory, are written to the archive; with no \fIfile\fR operand the names are read from standard input, one per line, and each is taken as a \fIfile\fR operand would be. With both, each \fIfile\fR is copied into \fIdirectory\fR, as if it were written and then read.
+With neither \fB\-r\fR nor \fB\-w\fR (list mode) the names of the members whose names match a \fIpattern\fR (all if there is none) are written. A \fIpattern\fR that matches the name of a directory also selects the members under it, unless \fB\-d\fR is given; a \fB/\fR in a name is matched as any other character, and one at the end of a \fIpattern\fR is ignored. With \fB\-r\fR (read mode) the matching members are extracted into the current directory. With \fB\-w\fR (write mode) the \fIfile\fR operands, with the files under each directory, are written to the archive, each under its name without a leading \fB/\fR, the slashes after it and everything up to its last \fB..\fR component (the first name that loses a \fB..\fR is told of on standard error, since files of different directories can then have one name); with no \fIfile\fR operand the names are read from standard input, one per line, and each is taken as a \fIfile\fR operand would be. With both, each \fIfile\fR is copied into \fIdirectory\fR, as if it were written and then read.
 .SH OPTIONS
 .TP
 \fB\-r\fR
-Read an archive and extract the members that match a \fIpattern\fR. A member whose path is absolute or contains a \fB..\fR component is not extracted, nor is a hard link to such a path. A symbolic link is made with its target as the archive holds it (absolute or with \fB..\fR), and no member is extracted through a symbolic link.
+Read an archive and extract the members that match a \fIpattern\fR. A member whose path is absolute or contains a \fB..\fR component is not extracted, nor is a hard link to such a path. A symbolic link is made with its target as the archive holds it (absolute or with \fB..\fR), and no member is extracted through a symbolic link. A member that cannot be extracted is reported, and the others are extracted.
 .TP
 \fB\-w\fR
 Write the \fIfile\fR operands, and the files under each directory, as an archive.
@@ -118,7 +118,8 @@ Write the name of each member as it is read or written. In list mode, write a lo
 Success.
 .TP
 1
-An error, for example a file or the archive could not be read, or a member could not be extracted, or nothing in the archive matched a \fIpattern\fR (except with \fB\-c\fR), which is reported.
+An error, for example a file or the archive could not be read, or a member could not be extracted, or the list could not be written, or nothing in the archive matched a \fIpattern\fR (except with \fB\-c\fR), which is reported.
+A file that shrinks while it is archived, or cannot be read to its end, is in the archive with zeros in place of the rest.
 .TP
 2
 The usage was wrong.

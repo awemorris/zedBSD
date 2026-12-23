@@ -107,6 +107,14 @@ mutate pm4 '	while (process->stop_requested) {
 	while (process->stop_requested) {
 		/* A kill seen after a wake ends the stop. */' '		if (curthread->stop_generation != process->stop_generation) {
 			curthread->stop_generation = process->stop_generation;
+
+			/*
+			 * A tracer that let go may still have settings on this
+			 * thread.  They are taken back before the thread
+			 * counts: the stop is published only when every thread
+			 * has, so none of the next tracer'"'"'s settings is taken.
+			 */
+			(void)process_trace_withdraw_current_locked();
 			process->stop_ack_count++;
 		}
 

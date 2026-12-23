@@ -25,9 +25,11 @@
  * refusals come before the slash; that a mounted name with a slash is busy;
  * that names changed just before the namespace transaction are judged as they
  * are then; that a path ending in . or .. is a name that is there when it
- * resolves and has the lookup's error when it does not; that a socket whose bind was refused can still be bound, once;
- * and that references, path buffers, transactions, storage guards and open
- * files balance after every call.
+ * resolves and has the lookup's error when it does not; that a call that makes
+ * a name says that the name is taken even where it may not make one, but says
+ * nothing about a directory the caller may not search; that a socket whose bind
+ * was refused can still be bound, once; and that references, path buffers,
+ * transactions, storage guards and open files balance after every call.
  *
  * Build and run from the top of the tree:
  *   sh tests/name-slash-host-test.sh
@@ -272,6 +274,8 @@ static void test_descriptor(void);
 static void test_refusals(void);
 static void test_races(void);
 static void test_dot_paths(void);
+static void test_taken_names(void);
+static void test_unsearchable(void);
 static void test_bind_again(void);
 static int run_bind(struct socket *socket, const char *path);
 static void check_race(const char *label, const char *remove, const char *make, enum inode_type type, enum operation operation, const char *path, int expected);
@@ -315,6 +319,8 @@ main(void)
 	test_refusals();
 	test_races();
 	test_dot_paths();
+	test_taken_names();
+	test_unsearchable();
 	test_bind_again();
 
 	/* Reports a failed run. */
@@ -2184,6 +2190,126 @@ test_dot_paths(void)
 		work->inode.i_mode = 0555;
 		(void)snprintf(label, sizeof(label), "unwritable %s P=.", calls[call].label);
 		check_call(label, calls[call].operation, ".", calls[call].taken, 0);
+	}
+}
+
+/* Runs the calls that make a name where the directory or the mount may not be changed. */
+static void
+test_taken_names(void)
+{
+	static const struct {
+		const char *path;
+		int taken;
+	} paths[] = {
+		{ "file", 1 },
+		{ "file/", 1 },
+		{ "dir", 1 },
+		{ "dir/", 1 },
+		{ "ldir", 1 },
+		{ "dangle", 1 },
+		{ "none", 0 }
+	};
+	static const struct {
+		const char *label;
+		enum operation operation;
+		int taken;
+		int taken_read_only;
+	} calls[] = {
+		{ "mkdir", OP_MKDIR, EEXIST, EEXIST },
+		{ "link", OP_LINK_ONTO, EEXIST, EEXIST },
+		{ "symlink", OP_SYMLINK, EEXIST, EEXIST },
+		{ "mkfifo", OP_MKFIFO, EEXIST, EEXIST },
+		{ "bind", OP_BIND, EADDRINUSE, EADDRINUSE },
+		{ "renameat2", OP_RENAME_NOREPLACE, EEXIST, EROFS },
+		{ "rename", OP_RENAME_ONTO, EACCES, EROFS }
+	};
+	char label[96];
+	unsigned call;
+	unsigned index;
+	int expected;
+	int error;
+
+	/* Runs each call on each path from a fresh tree. */
+	for (call = 0; call < sizeof(calls) / sizeof(calls[0]); call++) {
+		for (index = 0; index < sizeof(paths) / sizeof(paths[0]); index++) {
+			/* In a directory the caller may only search and read, a free name is EACCES. */
+			fresh();
+			work->inode.i_mode = 0555;
+			(void)snprintf(label, sizeof(label), "unwritable %s P=%s", calls[call].label, paths[index].path);
+			expected = EACCES;
+			if (paths[index].taken)
+				expected = calls[call].taken;
+			check_call(label, calls[call].operation, paths[index].path, expected, 0);
+
+			/* On a read-only mount, a free name is EROFS. */
+			fresh();
+			test_mount.m_flags |= MOUNT_READ_ONLY;
+			(void)snprintf(label, sizeof(label), "read-only %s P=%s", calls[call].label, paths[index].path);
+			expected = EROFS;
+			if (paths[index].taken)
+				expected = calls[call].taken_read_only;
+			check_call(label, calls[call].operation, paths[index].path, expected, 0);
+		}
+	}
+
+	/* A directory is never linked, but a taken new name is said first. */
+	fresh();
+	error = run_at(KERN_SYS_linkat, (uintptr_t)AT_FDCWD, (uintptr_t)"srcdir", (uintptr_t)AT_FDCWD, (uintptr_t)"file", 0);
+	check_answer("link(srcdir,file)", error, EEXIST);
+	check_balance("link(srcdir,file)");
+
+	/* A free new name leaves only the directory to refuse. */
+	fresh();
+	error = run_at(KERN_SYS_linkat, (uintptr_t)AT_FDCWD, (uintptr_t)"srcdir", (uintptr_t)AT_FDCWD, (uintptr_t)"none", 0);
+	check_answer("link(srcdir,none)", error, EPERM);
+	check_balance("link(srcdir,none)");
+}
+
+/* Runs every call in a directory the caller may write but not search: a taken and a free name are the same EACCES. */
+static void
+test_unsearchable(void)
+{
+	static const struct {
+		const char *label;
+		enum operation operation;
+	} calls[] = {
+		{ "unlink", OP_UNLINK },
+		{ "rmdir", OP_RMDIR },
+		{ "mkdir", OP_MKDIR },
+		{ "rename from", OP_RENAME_FROM },
+		{ "rename onto", OP_RENAME_ONTO },
+		{ "renameat2", OP_RENAME_NOREPLACE },
+		{ "link from", OP_LINK_FROM },
+		{ "link", OP_LINK_ONTO },
+		{ "symlink", OP_SYMLINK },
+		{ "mkfifo", OP_MKFIFO },
+		{ "bind", OP_BIND },
+		{ "stat", OP_STAT },
+		{ "open(O_CREAT)", OP_OPEN_CREATE },
+		{ "open(O_CREAT|O_EXCL)", OP_OPEN_EXCLUSIVE }
+	};
+	static const char *const paths[] = { "dir/in", "dir/none", "ldir/in", "ldir/none", "dir//in" };
+	char label[96];
+	struct entry *entry;
+	unsigned call;
+	unsigned index;
+
+	/* Runs each call on each path from a fresh tree. */
+	for (call = 0; call < sizeof(calls) / sizeof(calls[0]); call++) {
+		for (index = 0; index < sizeof(paths) / sizeof(paths[0]); index++) {
+			fresh();
+
+			/* Puts one file into the directory, then takes the search permission away. */
+			entry = entry_find(work, "dir", 3);
+			if (entry == NULL)
+				abort();
+			(void)object_make(entry->node, INODE_REG, "in", NULL);
+			entry->node->inode.i_mode = 0666;
+
+			/* The answer does not depend on the name. */
+			(void)snprintf(label, sizeof(label), "unsearchable %s P=%s", calls[call].label, paths[index]);
+			check_call(label, calls[call].operation, paths[index], EACCES, 0);
+		}
 	}
 }
 

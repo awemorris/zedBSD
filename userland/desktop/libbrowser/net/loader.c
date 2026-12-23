@@ -485,6 +485,7 @@ loader_start(
 	wb_buffer_init(&made->given_headers);
 	wb_buffer_init(&made->given_url);
 	wb_buffer_init(&made->given_bytes);
+	wb_buffer_init(&made->hop_stopped);
 	net_response_init(&made->response);
 
 	/* What a script added: the method, the header lines and the body, copied. */
@@ -506,6 +507,9 @@ loader_start(
 		if (send->origin != NULL)
 			made->origin = strdup(send->origin);
 		made->once = send->once;
+		made->hop_check = send->hop_check;
+		if (send->hop_rules != NULL)
+			made->hop_rules = strdup(send->hop_rules);
 		made->cookie_top_level = send->cookie_top_level;
 		made->mode = send->mode;
 		made->frame = send->frame;
@@ -523,7 +527,8 @@ loader_start(
 		/* A copy that could not be made fails the request. */
 		if ((send->method != NULL && made->method == NULL) || (send->headers != NULL && made->headers == NULL) || (send->referrer != NULL && made->referrer == NULL)
 		    || (send->cookie_site != NULL && made->cookie_site == NULL) || (send->cookie_initiator != NULL && made->cookie_initiator == NULL)
-		    || (send->origin != NULL && made->origin == NULL) || (send->body != NULL && send->body_length > 0 && made->body == NULL)) {
+		    || (send->origin != NULL && made->origin == NULL) || (send->body != NULL && send->body_length > 0 && made->body == NULL)
+		    || (send->hop_rules != NULL && made->hop_rules == NULL)) {
 			loader_free(made);
 			return ENOMEM;
 		}
@@ -743,6 +748,21 @@ net_request_posted(
 
 	/* It posted. */
 	return 1;
+}
+
+/*
+ * Gives the URL of the redirect that a request's rules refused, valid in its callback; NULL when none did.
+ */
+const char *
+net_request_stopped(
+	const struct net_request *request)
+{
+	/* Nothing is kept until a hop is refused. */
+	if (request->hop_stopped.length == 0)
+		return NULL;
+
+	/* The refused URL. */
+	return wb_buffer_string(&request->hop_stopped);
 }
 
 /* Gives a request's response (its final URL, status, Content-Type and body), valid in its callback. */
@@ -3044,6 +3064,7 @@ loader_finish(
 	int post;
 	int cache_control;
 	int ended;
+	int refused;
 	int error;
 
 	/* Whether it came whole, was cut short, or cannot be believed (a stream of HTTP/2 has no framing here, and ends with its own error). */
@@ -3198,6 +3219,21 @@ loader_finish(
 	if (!is_web) {
 		net_url_release(&next);
 		return EPROTONOSUPPORT;
+	}
+
+	/*
+	 * The next URL is asked of the request's rules before anything goes to it.  A refused one ends the request as a
+	 * failure, and its URL is kept for the caller that asks (net_request_stopped).
+	 */
+	refused = 0;
+	if (request->hop_check != NULL && request->hop_rules != NULL)
+		refused = request->hop_check(request->hop_rules, &next);
+	if (refused) {
+		error = net_url_serialize(&next, 0, &request->hop_stopped);
+		net_url_release(&next);
+		if (error != 0)
+			return error;
+		return EPERM;
 	}
 
 	/* A 303, or a 301 or 302 of a POST, is asked again with GET and no body; the others keep their method. */
@@ -3815,7 +3851,9 @@ loader_free(
 	wb_buffer_release(&request->given_headers);
 	wb_buffer_release(&request->given_url);
 	wb_buffer_release(&request->given_bytes);
+	wb_buffer_release(&request->hop_stopped);
 	net_response_release(&request->response);
+	free(request->hop_rules);
 	free(request->method);
 	free(request->headers);
 	free(request->referrer);

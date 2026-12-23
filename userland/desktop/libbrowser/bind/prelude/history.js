@@ -1960,7 +1960,7 @@
         }
         return { body: entriesQuery(form, list), type: 'application/x-www-form-urlencoded' };
       }
-      var action, method, target, u, data, list, source, handling, post = null;
+      var action, method, target, u, data, list, source, handling, post = null, rules;
       if (native.entryListBusy(form)) return;
       action = attr('formaction', 'action');
       method = SUBMIT_LOWER(SUBMIT_STRING(attr('formmethod', 'method') || 'get'));
@@ -1983,19 +1983,33 @@
           post = postBody();
         }
       } else if (!/^javascript:/i.test(u)) u = withQuery(u, entriesQuery(form, list));
-      // The form's document says where its forms may be sent (form-action), asked of the URL as it is sent.
-      if (!native.formActionAllowed(form, u)) return;
+      // The form's document says where its forms may be sent (form-action), asked of the URL as it is sent.  A string is
+      // what the redirects of the send are asked of; the native keeps it for the navigation of the task that sends.
+      rules = native.formActionAllowed(form, u);
+      if (!rules) return;
       if (target !== null && !/^\s*(_self)?\s*$/i.test(target) && !(/^\s*_(top|parent)\s*$/i.test(target) && g.top === g)) {
         // Another window's navigation: a GET goes there with the entries as the query, and a POST with its body in the enctype asked.
         SUBMIT_SET_TIMEOUT(function () {
-          navigateTarget(target, u, submitter || form, data, user === true,
-              { rel: SUBMIT_GET_ATTRIBUTE(form, 'rel'), policy: null, post: post });
+          if (rules !== true) native.setFormRules(form, rules, u);
+          try {
+            navigateTarget(target, u, submitter || form, data, user === true,
+                { rel: SUBMIT_GET_ATTRIBUTE(form, 'rel'), policy: null, post: post });
+          } finally {
+            native.setFormRules(form, null, '');
+          }
         }, 0);
         return;
       }
       source = submitter || form;
       handling = native.loadEnded() ? 'auto' : 'replace';
-      SUBMIT_SET_TIMEOUT(function () { navigateTo(u, { history: handling, navState: null, sourceElement: source, formData: data, post: post, user: user === true }); }, 0);
+      SUBMIT_SET_TIMEOUT(function () {
+        if (rules !== true) native.setFormRules(form, rules, u);
+        try {
+          navigateTo(u, { history: handling, navState: null, sourceElement: source, formData: data, post: post, user: user === true });
+        } finally {
+          native.setFormRules(form, null, '');
+        }
+      }, 0);
     }
     // A submission the user started (its submit event fired and not canceled) is carried out here, by the form's window.
     native.setFormSubmitter(function (form, submitter, user) { submitForm(form, submitter, user); });

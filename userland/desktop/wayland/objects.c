@@ -240,6 +240,7 @@ void
 kwl_buffer_put(
 	struct kwl_object *buffer)
 {
+	int logged;
 	int waits;
 	int error;
 
@@ -279,7 +280,8 @@ kwl_buffer_put(
 		buffer->busy = 0;
 
 		/* Names the release when the per-frame lines were asked for. */
-		if (buffer->client->server->log_frames)
+		logged = kwl_log_frames(buffer->client->server);
+		if (logged)
 			printf("KWL RELEASE client=%llu buffer=%u dead=%u at_us=%llu\n", (unsigned long long)buffer->client->number, buffer->id, buffer->dead,
 			       (unsigned long long)kwl_log_us());
 
@@ -314,6 +316,7 @@ void
 kwl_buffers_returned(
 	struct kwl_server *server)
 {
+	int logged;
 	struct kwl_compose *compose;
 	struct kwl_object **link;
 	struct kwl_object *buffer;
@@ -340,9 +343,10 @@ kwl_buffers_returned(
 		buffer->returning = 0U;
 
 		/* Told with the frames' lines, then released (or freed). */
-		if (server->log_frames) {
+		logged = kwl_log_frames(server);
+		if (logged) {
 			printf("KWL RETURN client=%llu buffer=%u read=%llu done=%llu\n", (unsigned long long)buffer->client->number, buffer->id,
-			       (unsigned long long)buffer->read_drawing, (unsigned long long)compose->drawings_done);
+			       (unsigned long long)kwl_log_count(buffer->read_drawing, server->secret_drawings), (unsigned long long)kwl_log_count(compose->drawings_done, server->secret_drawings));
 		}
 
 		/* The hold the returns kept goes: released to its client, or freed. */

@@ -443,6 +443,10 @@ struct net_request {
 	int uncounted;
 	struct net_url url;
 	int redirects;
+	/* What each redirect's next URL is asked of before it is followed (net_send), and the URL one was refused at. */
+	int (*hop_check)(const char *rules, const struct net_url *next);
+	char *hop_rules;
+	struct wb_buffer hop_stopped;
 	struct loader_name *name;
 	struct wb_os_addresses *addresses;
 	size_t address_index;

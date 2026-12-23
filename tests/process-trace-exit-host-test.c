@@ -17,11 +17,25 @@
  * machine), and the end of the exiting thread returns to the test.
  *
  * It checks that a process traced by a tracer that exits is let go: it is no
- * longer traced, its single-stepping is off, and it is a child of the parent
+ * longer traced, its threads are marked to take back the stepping and the
+ * debug points (the tracer touches no task), and it is a child of the parent
  * it was taken from, running again when the tracer had stopped it.  Where
- * that parent is gone, or the process is a zombie, init takes it.  The SIGSTOP
- * an attach sent, when it is still pending, is dropped before the resume.  A parent
- * that exits is forgotten as the parent a traced process goes back to.
+ * that parent is gone, init takes it.  A zombie goes back to its parent, which
+ * is told of it with SIGCHLD.  The SIGSTOP
+ * an attach sent, when it is still pending, is dropped before the resume.  For
+ * a parent that exits, the one that takes its children takes its place as the
+ * parent a traced process goes back to.
+ *
+ * It checks what a marked thread then does: it takes its settings back before
+ * it counts in the next stop, so those the next tracer sets stay; a SIGTRAP
+ * of a step or a watched point still pending is dropped, one of a breakpoint
+ * instruction is not; and a step or watched-point trap that reaches the trace
+ * stop is discarded.
+ *
+ * It checks that the parent a process was traced away from waits for it while
+ * the tracer has it, and gets it back, with its end and one SIGCHLD, after the
+ * wait of the tracer or when the tracer lets go; that the tracer SIGCHLD
+ * setting does not reap it; and that a sleeping wait of the parent is woken.
  *
  * It does not include the C library of the host: the kernel's own headers
  * are read (KERN_UAPI_NATIVE), and the host C library is only linked, for
@@ -70,6 +84,15 @@ spin_lock_irqsave(struct spinlock *lock)
 		lock_hook();
 	for (index = 0; index < LOCK_SLOTS; index++)
 		CHECK(held_locks[index] != lock);
+
+	/*
+	 * Every other lock taken here is a process's, and only the tree lock
+	 * may be held then: two processes' locks are never held at once.
+	 */
+	for (index = 0; index < LOCK_SLOTS; index++) {
+		if (lock != &process_tree_lock && held_locks[index] != NULL)
+			CHECK(held_locks[index] == &process_tree_lock);
+	}
 	for (index = 0; index < LOCK_SLOTS; index++) {
 		if (held_locks[index] == NULL) {
 			held_locks[index] = lock;
@@ -137,10 +160,35 @@ static struct thread *step_threads[8];
 static int step_values[8];
 static unsigned step_count;
 
+/* What the tracee's stop had counted when a step was last taken back. */
+static unsigned ack_at_take_back;
+static int state_at_take_back;
+
+/* Set while a thread the kernel wakes must already be marked. */
+static int wake_expects_mark;
+
+/* The signals sent to the members of a group that became orphaned, in order. */
+static struct process *group_targets[8];
+static int group_signals[8];
+static unsigned group_count;
+
+/* The reaper the kernel tells of work, and how often it was told. */
+static struct thread fake_reaper;
+static unsigned reaper_notices;
+
+/* The SIGCHLDs sent to a parent, in order. */
+static struct process *chld_parents[8];
+static struct signal_info chld_infos[8];
+static unsigned chld_count;
+
 int
 hal_task_set_single_step(hal_task_t task, int enable)
 {
 	CHECK(step_count < 8);
+	if (!enable && current_thread != NULL) {
+		ack_at_take_back = current_thread->proc->stop_ack_count;
+		state_at_take_back = current_thread->proc->state;
+	}
 	step_threads[step_count] = task;
 	step_values[step_count] = enable;
 	step_count++;
@@ -156,7 +204,9 @@ int
 hal_task_set_debug_points(hal_task_t task, const struct hal_debug_point *points,
     unsigned count)
 {
-	(void)points;
+	/* A take back is the thread's own. */
+	if (points == NULL)
+		CHECK(current_thread != NULL && task == current_thread->task);
 	points_thread = task;
 	points_calls++;
 	points_set = count;
@@ -169,22 +219,57 @@ sched_wakeup(struct thread *thread)
 	/* The process resumed must not find the attach's SIGSTOP pending. */
 	CHECK((thread->proc->signal_unqueued_pending & STOP_SET) == 0 ||
 	    thread->proc->signal_info[SIGSTOP].code != SI_KERNEL);
+
+	/* A thread let go must find its mark when it runs. */
+	if (wake_expects_mark != 0)
+		CHECK(thread->trace_withdraw == 1U);
 	woken_thread = thread;
 	woken_count++;
 }
 
+/* The queue of the case whose wakes are counted, and how often it was woken. */
+static struct wait_queue *watched_queue;
+static unsigned watched_wakes;
+
 void
 waitq_wake_all(struct wait_queue *queue)
 {
-	(void)queue;
+	if (queue == watched_queue)
+		watched_wakes++;
 }
+
+/* What happens while a waiter sleeps; the sleeper must be woken by it. */
+static void (*sleep_hook)(void);
 
 uint64_t waitq_sequence(const struct wait_queue *queue)
 { (void)queue; return 0; }
-int waitq_sleep(struct wait_queue *queue, struct spinlock *lock,
+
+int
+waitq_sleep(struct wait_queue *queue, struct spinlock *lock,
     uint64_t observed, uint64_t deadline, unsigned flags)
-{ (void)queue; (void)lock; (void)observed; (void)deadline; (void)flags;
-  CHECK(0); return 0; }
+{
+	struct thread *sleeper;
+	void (*hook)(void);
+	unsigned before;
+
+	(void)observed;
+	(void)deadline;
+	(void)flags;
+	CHECK(sleep_hook != NULL);
+	CHECK(queue == watched_queue);
+	hook = sleep_hook;
+	sleep_hook = NULL;
+	before = watched_wakes;
+	sleeper = current_thread;
+	spin_unlock_irqrestore(lock, 0);
+	hook();
+	current_thread = sleeper;
+	(void)spin_lock_irqsave(lock);
+
+	/* A sleeper that nothing woke would sleep on. */
+	CHECK(watched_wakes > before);
+	return 0;
+}
 
 /* The calls the exit path makes that these tests do not look at. */
 void tty_detach_process(struct process *process) { (void)process; }
@@ -209,15 +294,35 @@ unsigned vmspace_reap_owned(void (*hook)(void *), void *argument)
 int vm_phys_take(size_t pages, enum vm_phys_floor floor)
 { (void)pages; (void)floor; return 0; }
 void vm_phys_settle(size_t pages) { (void)pages; }
-void sched_notify_task(hal_task_t task) { (void)task; }
+void
+sched_notify_task(hal_task_t task)
+{
+	if (task == fake_reaper.task)
+		reaper_notices++;
+}
 void sched_interrupt(struct thread *thread) { (void)thread; }
 void sandbox_free(struct sandbox *sandbox) { (void)sandbox; }
-int signal_send_process(struct process *process, int signo)
-{ (void)process; (void)signo; return 0; }
+int
+signal_send_process(struct process *process, int signo)
+{
+	CHECK(group_count < 8);
+	group_targets[group_count] = process;
+	group_signals[group_count] = signo;
+	group_count++;
+	return 0;
+}
 
 int signal_send_process_info(struct process *process, int signo,
     const struct signal_info *info)
-{ (void)process; (void)signo; (void)info; return 0; }
+{
+	if (signo == SIGCHLD) {
+		CHECK(chld_count < 8);
+		chld_parents[chld_count] = process;
+		chld_infos[chld_count] = *info;
+		chld_count++;
+	}
+	return 0;
+}
 void signal_kill_thread_locked(struct thread *thread) { (void)thread; }
 int signal_cred_may_send(const struct ucred *sender_cred,
     struct process *target)
@@ -365,6 +470,18 @@ world_init(void)
 	points_set = 0;
 	woken_count = 0;
 	woken_thread = NULL;
+	ack_at_take_back = 0;
+	state_at_take_back = 0;
+	wake_expects_mark = 0;
+	chld_count = 0;
+	watched_queue = NULL;
+	watched_wakes = 0;
+	sleep_hook = NULL;
+	group_count = 0;
+	kern_memset(&fake_reaper, 0, sizeof(fake_reaper));
+	fake_reaper.task = &fake_reaper;
+	reaper_thread = NULL;
+	reaper_notices = 0;
 }
 
 /* Leaves a SIGSTOP of the kernel pending, as signal.c does. */
@@ -428,8 +545,10 @@ check_let_go(void)
 	CHECK(!tracee_fx.process.wait_continued);
 	CHECK(!tracee_fx.process.wait_stopped);
 	CHECK(woken_count == 1 && woken_thread == &tracee_fx.thread);
-	CHECK(step_count == 1 && step_threads[0] == &tracee_fx.thread &&
-	    step_values[0] == 0);
+
+	/* The thread is marked, and its task was not touched. */
+	CHECK(tracee_fx.thread.trace_withdraw == 1U);
+	CHECK(step_count == 0 && points_calls == 0);
 }
 
 /* The tracer ends while its original parent lives: the tracee goes back. */
@@ -438,6 +557,7 @@ test_tracer_exit_returns_tracee(void)
 {
 	world_init();
 	attach_and_stop();
+	wake_expects_mark = 1;
 	run_exit(&tracer_fx);
 	check_let_go();
 	CHECK(tracee_fx.process.parent == &shell_fx.process);
@@ -468,7 +588,10 @@ test_tracer_exit_several_tracees(void)
 	CHECK(other_fx.process.parent == &shell_fx.process);
 	CHECK(tracee_fx.process.state == PROCESS_RUNNING);
 	CHECK(other_fx.process.state == PROCESS_RUNNING);
-	CHECK(woken_count == 2 && step_count == 2);
+	CHECK(woken_count == 2 && step_count == 0 && points_calls == 0);
+	CHECK(tracee_fx.thread.trace_withdraw == 1U);
+	CHECK(other_fx.thread.trace_withdraw == 1U);
+	CHECK(child_fx.thread.trace_withdraw == 0U);
 
 	/* The child it did not trace is init's, and is not touched. */
 	CHECK(child_fx.process.parent == &init_fx.process);
@@ -487,7 +610,7 @@ test_tracer_exit_parent_gone(void)
 	CHECK(has_child(&init_fx.process, &tracee_fx.process));
 }
 
-/* A tracee that ended while traced is left to init, not to a parent that never heard of it. */
+/* A tracee that ended while traced goes back to its parent, which hears of it. */
 static void
 test_tracer_exit_zombie_tracee(void)
 {
@@ -499,7 +622,9 @@ test_tracer_exit_zombie_tracee(void)
 	CHECK(!tracee_fx.process.traced);
 	CHECK(tracee_fx.process.trace_parent == NULL);
 	CHECK(tracee_fx.process.state == PROCESS_ZOMBIE);
-	CHECK(tracee_fx.process.parent == &init_fx.process);
+	CHECK(tracee_fx.process.parent == &shell_fx.process);
+	CHECK(has_child(&shell_fx.process, &tracee_fx.process));
+	CHECK(chld_count == 1 && chld_parents[0] == &shell_fx.process);
 	CHECK(woken_count == 0);
 }
 
@@ -533,7 +658,7 @@ test_parent_exit_traceme(void)
 	CHECK(woken_count == 1);
 }
 
-/* A parent that exits is forgotten as the parent a traced process goes back to. */
+/* For a parent that exits, init takes its place as the parent a traced process goes back to. */
 static void
 test_original_parent_exit(void)
 {
@@ -544,15 +669,15 @@ test_original_parent_exit(void)
 	/* The tracer is alive and keeps the tracee. */
 	run_exit(&shell_fx);
 	CHECK(tracee_fx.process.traced);
-	CHECK(tracee_fx.process.trace_parent == NULL);
+	CHECK(tracee_fx.process.trace_parent == &init_fx.process);
 	CHECK(tracee_fx.process.parent == &tracer_fx.process);
 	CHECK(has_child(&tracer_fx.process, &tracee_fx.process));
 	CHECK(woken_count == 0);
 
-	/* A detach later has nobody to give it back to. */
+	/* A detach later gives it to init, as the shell's other children are. */
 	CHECK(process_trace_detach(&tracee_fx.process,
 	    &tracer_fx.process) == 0);
-	CHECK(tracee_fx.process.parent == &tracer_fx.process);
+	CHECK(tracee_fx.process.parent == &init_fx.process);
 }
 
 /* Checks that a pending SIGSTOP of the attach is gone, with its record. */
@@ -653,10 +778,9 @@ test_traceme_no_attach_stop(void)
 }
 
 /*
- * The tracer ends while a thread of the tracee is exiting: another CPU may be
- * reaping it, so its task, which goes first, is not touched.  The debug points
- * of the other thread are taken back when the tracee is stopped, and left when
- * it may be running.
+ * The tracer ends while a thread of the tracee is exiting, with the tracee
+ * stopped or running: no task is touched, so another CPU may be reaping the
+ * exiting thread's, and the thread that runs on is marked.
  */
 static void
 test_tracer_exit_exiting_thread(void)
@@ -682,10 +806,8 @@ test_tracer_exit_exiting_thread(void)
 		tracee_fx.process.threads = &exiting;
 		run_exit(&tracer_fx);
 		CHECK(!tracee_fx.process.traced);
-		CHECK(step_count == 1 && step_threads[0] == &tracee_fx.thread);
-		CHECK((int)points_calls == stopped);
-		if (stopped)
-			CHECK(points_thread == &tracee_fx.thread && points_set == 0);
+		CHECK(step_count == 0 && points_calls == 0);
+		CHECK(tracee_fx.thread.trace_withdraw == 1U);
 	}
 }
 
@@ -713,6 +835,9 @@ static unsigned stop_count;
 /* The signal the tracer continues the tracee with, or -1 for none said. */
 static int continue_signal = -1;
 
+/* What the tracer does while the tracee is stopped for it. */
+static void (*stop_hook)(void);
+
 void
 sched_sleep_locked_notify(uint64_t deadline, struct spinlock *lock,
     void (*notify)(void *), void *argument)
@@ -727,6 +852,8 @@ sched_sleep_locked_notify(uint64_t deadline, struct spinlock *lock,
 	/* A stop with no tracer is one that nobody ends. */
 	CHECK(tracee_fx.process.traced || !tracee_fx.process.stop_requested);
 	if (tracee_fx.process.traced) {
+		if (stop_hook != NULL)
+			stop_hook();
 		if (continue_signal >= 0)
 			tracee_fx.process.trace_signal = continue_signal;
 		(void)process_continue(&tracee_fx.process, 0);
@@ -856,8 +983,10 @@ pick_event(
 
 /*
  * The tracee changes its parent between the two halves of a wait, by an
- * attach, a detach or the end of the tracer: the wait fails, and the event is
- * there for the new parent.
+ * attach, a detach or the end of the tracer: the event is there for the new
+ * parent.  After an attach the old parent, which the process was taken from,
+ * still reports what it picked; after a detach or the end of the tracer the
+ * tracer's wait fails.
  */
 static void
 test_wait_across_move(void)
@@ -897,7 +1026,7 @@ test_wait_across_move(void)
 
 		/* The new parent's wait is not undone by the old one's end. */
 		pick_event(to, kinds[index % 2], &next);
-		CHECK(process_wait_commit(&event) == ECHILD);
+		CHECK(process_wait_commit(&event) == (way == 0 ? 0 : ECHILD));
 		process_wait_abort(&event);
 		CHECK(tracee_fx.process.wait_reserved == kinds[index % 2]);
 		CHECK(process_wait_commit(&next) == 0);
@@ -912,6 +1041,680 @@ test_wait_across_move(void)
 	CHECK(process_trace_attach(&tracee_fx.process,
 	    &tracer_fx.process, NULL) == 0);
 	CHECK(tracee_fx.process.wait_reserved == PROCESS_WAIT_EXITED);
+}
+
+/* The next tracer sets a step and one debug point on the stopped thread. */
+static void
+set_in_stop(void)
+{
+	static struct hal_debug_point point;
+
+	/* The earlier settings were taken back on the way into the stop. */
+	CHECK(step_count == 1 && step_values[0] == 0);
+	CHECK(points_calls == 1 && points_set == 0);
+	(void)hal_task_set_single_step(tracee_fx.thread.task, 1);
+	(void)hal_task_set_debug_points(tracee_fx.thread.task, &point, 1);
+}
+
+/*
+ * What the next tracer sets in a stop stays when the thread runs on: the thread
+ * took the earlier tracer's settings back before it counted in that stop.
+ */
+static void
+test_next_tracer_settings_stay(void)
+{
+	world_init();
+	attach_and_stop();
+	run_exit(&tracer_fx);
+	CHECK(process_trace_attach(&tracee_fx.process,
+	    &other_fx.process, NULL) == 0);
+	tracee_fx.thread.state = THREAD_RUNNING;
+	current_thread = &tracee_fx.thread;
+	stop_count = 0;
+	stop_hook = set_in_stop;
+	process_stop_current(SIGSTOP);
+	stop_hook = NULL;
+	current_thread = NULL;
+	CHECK(!locks_held());
+	CHECK(stop_count == 1);
+
+	/* Taken back before the stop counted the thread or was published. */
+	CHECK(ack_at_take_back == 0 && state_at_take_back == PROCESS_RUNNING);
+
+	/* Nothing was taken back after the new settings were made. */
+	CHECK(step_count == 2 && step_values[1] == 1);
+	CHECK(points_calls == 2 && points_set == 1);
+	CHECK(tracee_fx.thread.trace_withdraw == 0U);
+}
+
+/*
+ * A SIGTRAP still pending from a step or a watched point is dropped as the
+ * thread takes its settings back; one of a breakpoint instruction stays.
+ */
+static void
+test_pending_trap_dropped(void)
+{
+	static const int codes[] = { TRAP_TRACE, TRAP_HWBKPT, TRAP_BRKPT };
+	struct thread *thread;
+	sigset_t trap;
+	sigset_t other;
+	unsigned index;
+
+	thread = &tracee_fx.thread;
+	trap = (sigset_t)1 << ((unsigned)SIGTRAP - 1U);
+	other = (sigset_t)1 << ((unsigned)SIGUSR1 - 1U);
+	for (index = 0; index < 3; index++) {
+		world_init();
+		attach_and_stop();
+		run_exit(&tracer_fx);
+		thread->signal_pending = trap | other;
+		thread->signal_info[SIGTRAP].code = codes[index];
+		current_thread = thread;
+		CHECK(process_trace_withdraw_current() == 1);
+		CHECK(!locks_held());
+		CHECK(thread->trace_withdraw == 0U);
+		CHECK(step_count == 1 && step_threads[0] == thread &&
+		    step_values[0] == 0);
+		CHECK(points_calls == 1 && points_thread == thread &&
+		    points_set == 0);
+		if (codes[index] == TRAP_BRKPT) {
+			CHECK(thread->signal_pending == (trap | other));
+			CHECK(thread->signal_info[SIGTRAP].code == TRAP_BRKPT);
+		} else {
+			CHECK(thread->signal_pending == other);
+			CHECK(thread->signal_info[SIGTRAP].code == 0);
+		}
+
+		/* The mark is spent: nothing is done twice. */
+		CHECK(process_trace_withdraw_current() == 0);
+		CHECK(step_count == 1 && points_calls == 1);
+		current_thread = NULL;
+	}
+}
+
+/*
+ * A thread took a SIGTRAP and reaches the trace stop after its tracer let go: a
+ * step or a watched-point trap is discarded, also with the next tracer there,
+ * and a breakpoint goes on as usual.
+ */
+static void
+test_trap_after_let_go(void)
+{
+	static const int kinds[] = {
+		PTRACE_STOP_STEP, PTRACE_STOP_WATCHPOINT, PTRACE_STOP_BREAKPOINT
+	};
+	unsigned index;
+	unsigned next;
+	int delivered;
+	int breakpoint;
+
+	for (index = 0; index < 6; index++) {
+		next = index / 3;
+		breakpoint = 0;
+		if (kinds[index % 3] == PTRACE_STOP_BREAKPOINT)
+			breakpoint = 1;
+		world_init();
+		attach_and_stop();
+		run_exit(&tracer_fx);
+		if (next != 0) {
+			CHECK(process_trace_attach(&tracee_fx.process,
+			    &other_fx.process, NULL) == 0);
+		}
+		tracee_fx.thread.state = THREAD_RUNNING;
+		current_thread = &tracee_fx.thread;
+		stop_count = 0;
+		delivered = process_trace_stop(kinds[index % 3], SIGTRAP, NULL);
+		CHECK(!locks_held());
+		CHECK(tracee_fx.thread.trace_withdraw == 0U);
+		if (!breakpoint) {
+			CHECK(delivered == 0 && stop_count == 0);
+		} else if (next != 0) {
+			CHECK(delivered == 0 && stop_count == 1);
+		} else {
+			CHECK(delivered == -1 && stop_count == 0);
+		}
+
+		/* With the mark spent, an untraced step is the program's own. */
+		if (next == 0)
+			CHECK(process_trace_stop(PTRACE_STOP_STEP, SIGTRAP, NULL) == -1);
+		current_thread = NULL;
+	}
+}
+
+/*
+ * Waits without blocking as one of the parents, and commits what it picks, as
+ * waitpid() with WUNTRACED and WCONTINUED does.  Reports what the call would
+ * return.
+ */
+static pid_t
+wait_now(
+	struct fixture *waiter,
+	pid_t selector,
+	int *status)
+{
+	struct process_wait_event event;
+	pid_t pid;
+
+	current_thread = &waiter->thread;
+	pid = process_wait_select_mask(&waiter->process, selector, WNOHANG,
+	    PROCESS_WAIT_EVENT_EXITED | PROCESS_WAIT_EVENT_STOPPED |
+	    PROCESS_WAIT_EVENT_CONTINUED, &event);
+	if (pid > 0) {
+		*status = event.status;
+		CHECK(process_wait_commit(&event) == 0);
+	}
+	current_thread = NULL;
+	CHECK(!locks_held());
+	return pid;
+}
+
+/* Counts the SIGCHLDs sent to one parent. */
+static unsigned
+chld_to(
+	const struct process *parent)
+{
+	unsigned index;
+	unsigned count;
+
+	count = 0;
+	for (index = 0; index < chld_count; index++) {
+		if (chld_parents[index] == parent)
+			count++;
+	}
+	return count;
+}
+
+/* Counts the signals of one number sent to one member of an orphaned group. */
+static unsigned
+group_to(
+	const struct process *member,
+	int signo)
+{
+	unsigned index;
+	unsigned count;
+
+	count = 0;
+	for (index = 0; index < group_count; index++) {
+		if (group_targets[index] == member &&
+		    group_signals[index] == signo)
+			count++;
+	}
+	return count;
+}
+
+/* Retires the thread of an exiting tracee, which makes it a zombie. */
+static void
+retire_tracee(void)
+{
+	tracee_fx.thread.state = THREAD_ZOMBIE;
+	process_thread_retired(&tracee_fx.thread);
+	CHECK(!locks_held());
+	CHECK(tracee_fx.process.state == PROCESS_ZOMBIE);
+
+	/* The scheduler lets the thread go. */
+	tracee_fx.process.threads = NULL;
+	tracee_fx.process.thread_count = 0;
+}
+
+/* Ends the tracee with a wait status, through the exit and the retirement. */
+static void
+end_tracee(
+	int status)
+{
+	/* A stopped process is continued before it can end, as a kill does. */
+	(void)process_continue(&tracee_fx.process, 0);
+	tracee_fx.process.exit_status = status;
+	run_exit(&tracee_fx);
+	retire_tracee();
+}
+
+/* The shell has the tracee as its only child; the others are init's. */
+static void
+leave_one_child(void)
+{
+	shell_fx.process.children = NULL;
+	fixture_adopt(&shell_fx.process, &tracee_fx.process);
+	fixture_adopt(&init_fx.process, &tracer_fx.process);
+	fixture_adopt(&init_fx.process, &other_fx.process);
+}
+
+/* Makes a parent ignore SIGCHLD, or ask for no zombies. */
+static void
+ignore_chld(
+	struct fixture *parent,
+	int no_wait)
+{
+	if (no_wait)
+		parent->process.signal_actions[SIGCHLD].flags = SA_NOCLDWAIT;
+	else
+		parent->process.signal_actions[SIGCHLD].handler = (uintptr_t)SIG_IGN;
+}
+
+/* While the tracer has the process, stopped or running, the parent has nothing to report. */
+static void
+test_parent_waits_for_traced(void)
+{
+	int status;
+
+	world_init();
+	attach_and_stop();
+	CHECK(wait_now(&shell_fx, 30, &status) == 0);
+	CHECK(tracee_fx.process.wait_stopped);
+	CHECK(wait_now(&tracer_fx, 30, &status) == 30);
+
+	CHECK(process_continue(&tracee_fx.process, 0) == 1);
+	CHECK(wait_now(&shell_fx, 30, &status) == 0);
+	CHECK(chld_to(&shell_fx.process) == 0);
+}
+
+/*
+ * A tracee that ended is the tracer's to report first.  Then it is its
+ * parent's again, which hears of it once, reaps it and is charged for it.
+ */
+static void
+test_tracer_reports_first(void)
+{
+	struct process_wait_event event;
+	uint64_t user;
+	uint64_t system;
+	int status;
+
+	world_init();
+	attach_and_stop();
+	atomic_u64_store_release(&tracee_fx.process.user_ticks, 5);
+	end_tracee(6 << 8);
+	CHECK(chld_to(&tracer_fx.process) == 1);
+	CHECK(chld_to(&shell_fx.process) == 0);
+	CHECK(wait_now(&shell_fx, 30, &status) == 0);
+
+	/* WNOWAIT, which gives the event back, hands nothing over. */
+	current_thread = &tracer_fx.thread;
+	CHECK(process_wait_select(&tracer_fx.process, 30, WNOHANG,
+	    &event) == 30);
+	process_wait_abort(&event);
+	CHECK(tracee_fx.process.traced);
+	CHECK(tracee_fx.process.parent == &tracer_fx.process);
+	CHECK(chld_to(&shell_fx.process) == 0);
+
+	/* Another waiter of the tracer is woken by the wait that hands it over. */
+	watched_queue = &tracer_fx.process.child_waitq;
+	CHECK(process_wait_select(&tracer_fx.process, 30, WNOHANG,
+	    &event) == 30);
+	CHECK(event.status == 6 << 8);
+	CHECK(process_wait_commit_usage(&event, &user, &system) == 0);
+	current_thread = NULL;
+	CHECK(watched_wakes >= 1);
+	CHECK(user == 5 && system == 0);
+	CHECK(atomic_u64_load_acquire(&tracer_fx.process.child_user_ticks) == 0);
+	CHECK(!tracee_fx.process.traced);
+	CHECK(tracee_fx.process.trace_parent == NULL);
+	CHECK(tracee_fx.process.parent == &shell_fx.process);
+	CHECK(tracee_fx.process.wait_reserved == PROCESS_WAIT_NONE);
+	CHECK(chld_to(&shell_fx.process) == 1);
+	CHECK(chld_infos[chld_count - 1].status == 6);
+
+	/* The tracer has no such child left, and the parent reaps it once. */
+	CHECK(wait_now(&tracer_fx, 30, &status) == -ECHILD);
+	CHECK(wait_now(&shell_fx, 30, &status) == 30);
+	CHECK(status == 6 << 8);
+	CHECK(atomic_u64_load_acquire(&shell_fx.process.child_user_ticks) == 5);
+	CHECK(wait_now(&shell_fx, 30, &status) == -ECHILD);
+	CHECK(chld_to(&shell_fx.process) == 1);
+}
+
+/* A tracer that ends without a wait gives a killed tracee back once, whether it is a zombie yet or not. */
+static void
+test_tracer_ends_after_kill(void)
+{
+	int retired_first;
+	int status;
+
+	for (retired_first = 0; retired_first < 2; retired_first++) {
+		world_init();
+		attach_and_stop();
+		CHECK(process_continue(&tracee_fx.process, 0) == 1);
+		tracee_fx.process.exit_status = SIGKILL;
+		run_exit(&tracee_fx);
+		if (retired_first)
+			retire_tracee();
+		run_exit(&tracer_fx);
+		CHECK(!tracee_fx.process.traced);
+		CHECK(tracee_fx.process.parent == &shell_fx.process);
+		if (!retired_first) {
+			CHECK(chld_to(&shell_fx.process) == 0);
+			retire_tracee();
+		}
+		CHECK(chld_to(&shell_fx.process) == 1);
+		CHECK(wait_now(&shell_fx, 30, &status) == 30);
+		CHECK(status == SIGKILL);
+		CHECK(wait_now(&shell_fx, 30, &status) == -ECHILD);
+		CHECK(chld_to(&shell_fx.process) == 1);
+	}
+}
+
+/* After a detach the process is an ordinary child again. */
+static void
+test_detached_child(void)
+{
+	int status;
+
+	world_init();
+	attach_and_stop();
+	CHECK(process_trace_detach(&tracee_fx.process,
+	    &tracer_fx.process) == 0);
+	end_tracee(6 << 8);
+	CHECK(chld_to(&shell_fx.process) == 1);
+	CHECK(wait_now(&shell_fx, 30, &status) == 30);
+	CHECK(status == 6 << 8);
+}
+
+/*
+ * A tracer that ignores SIGCHLD, or asks for no zombies, does not have the
+ * tracee reaped for it: the parent still reports it, after the tracer's wait
+ * or the tracer's end.
+ */
+static void
+test_tracer_ignores_chld(void)
+{
+	int no_wait;
+	int by_wait;
+	int status;
+
+	for (no_wait = 0; no_wait < 2; no_wait++) {
+		for (by_wait = 0; by_wait < 2; by_wait++) {
+			world_init();
+			ignore_chld(&tracer_fx, no_wait);
+			attach_and_stop();
+			end_tracee(6 << 8);
+			CHECK((tracee_fx.process.flags & PROCESS_AUTOREAP) == 0);
+			CHECK(wait_now(&shell_fx, 30, &status) == 0);
+			CHECK(chld_to(&shell_fx.process) == 0);
+			if (by_wait)
+				CHECK(wait_now(&tracer_fx, 30, &status) == 30);
+			else
+				run_exit(&tracer_fx);
+			CHECK(chld_to(&shell_fx.process) == 1);
+			CHECK(wait_now(&shell_fx, 30, &status) == 30);
+			CHECK(status == 6 << 8);
+			CHECK(wait_now(&shell_fx, 30, &status) == -ECHILD);
+		}
+	}
+}
+
+/* A reaper holds the exit of one tracee: the tracer's end lets go of both, and moves it not. */
+static void
+test_tracer_ends_with_held_exit(void)
+{
+	world_init();
+	CHECK(process_trace_attach(&other_fx.process,
+	    &tracer_fx.process, NULL) == 0);
+	attach_and_stop();
+	tracee_fx.process.state = PROCESS_ZOMBIE;
+	tracee_fx.process.flags |= PROCESS_AUTOREAP;
+	tracee_fx.process.wait_reserved = PROCESS_WAIT_EXITED;
+	run_exit(&tracer_fx);
+	CHECK(!tracee_fx.process.traced && !other_fx.process.traced);
+	CHECK(tracee_fx.process.wait_reserved == PROCESS_WAIT_EXITED);
+	CHECK(tracee_fx.process.parent == &init_fx.process);
+	CHECK(other_fx.process.parent == &shell_fx.process);
+	CHECK(chld_to(&shell_fx.process) == 0);
+}
+
+/* A tracee with no parent to go back to stays with the tracer, and then init takes it. */
+static void
+test_tracer_ends_no_parent(void)
+{
+	world_init();
+	attach_and_stop();
+	tracee_fx.process.trace_parent = NULL;
+	tracee_fx.process.state = PROCESS_ZOMBIE;
+	run_exit(&tracer_fx);
+	CHECK(!tracee_fx.process.traced);
+	CHECK(tracee_fx.process.parent == &init_fx.process);
+	CHECK(chld_to(&shell_fx.process) == 0);
+}
+
+/* A parent asks for the tracee by any selector; a selector that matches nothing finds nothing. */
+static void
+test_wait_selectors(void)
+{
+	static const pid_t matching[] = { 30, 0, -55, -1 };
+	static const pid_t other_selectors[] = { 31, -77 };
+	unsigned index;
+	int status;
+
+	world_init();
+	leave_one_child();
+	tracee_fx.process.pgrp = 55;
+	shell_fx.process.pgrp = 55;
+	attach_and_stop();
+	for (index = 0; index < 4; index++)
+		CHECK(wait_now(&shell_fx, matching[index], &status) == 0);
+	for (index = 0; index < 2; index++)
+		CHECK(wait_now(&shell_fx, other_selectors[index], &status) ==
+		    -ECHILD);
+
+	/* A process on its way out of the tree is not waited for. */
+	tracee_fx.process.state = PROCESS_DEAD;
+	CHECK(wait_now(&shell_fx, 30, &status) == -ECHILD);
+}
+
+/* The hooks of the sleeping waiter of the shell. */
+static void
+sleep_tracer_waits(void)
+{
+	int status;
+
+	CHECK(wait_now(&tracer_fx, 30, &status) == 30);
+}
+
+static void
+sleep_tracer_ends(void)
+{
+	run_exit(&tracer_fx);
+}
+
+static void
+sleep_tracee_ends(void)
+{
+	end_tracee(6 << 8);
+}
+
+static void
+sleep_tracer_detaches(void)
+{
+	/* What the parent waits for after the detach is its end. */
+	sleep_hook = sleep_tracee_ends;
+	CHECK(process_trace_detach(&tracee_fx.process,
+	    &tracer_fx.process) == 0);
+}
+
+/* The reaper sleeps until it is told of work: untold, it does nothing. */
+static void
+sleep_reaper_runs(void)
+{
+	if (reaper_notices != 0)
+		CHECK(process_test_autoreap_once(&tracee_fx.process) == 1);
+}
+
+static void
+sleep_tracer_waits_then_reaper(void)
+{
+	sleep_hook = sleep_reaper_runs;
+	sleep_tracer_waits();
+}
+
+/* Waits for the tracee as the shell does, sleeping until it has something. */
+static pid_t
+shell_waits(
+	int *status)
+{
+	struct process_wait_event event;
+	pid_t pid;
+
+	watched_queue = &shell_fx.process.child_waitq;
+	current_thread = &shell_fx.thread;
+	pid = process_wait_select(&shell_fx.process, 30, 0, &event);
+	if (pid > 0) {
+		*status = event.status;
+		CHECK(process_wait_commit(&event) == 0);
+	}
+	current_thread = NULL;
+	CHECK(!locks_held());
+	CHECK(sleep_hook == NULL);
+	return pid;
+}
+
+/*
+ * A parent asleep in wait is woken by what brings its child back: the
+ * tracer's wait, the tracer's end, a detach, and, when it ignores SIGCHLD, the
+ * reap that follows.
+ */
+static void
+test_sleeping_parent(void)
+{
+	int status;
+
+	/* The tracer's wait. */
+	world_init();
+	attach_and_stop();
+	end_tracee(6 << 8);
+	sleep_hook = sleep_tracer_waits;
+	CHECK(shell_waits(&status) == 30 && status == 6 << 8);
+
+	/* The end of the tracer. */
+	world_init();
+	attach_and_stop();
+	end_tracee(6 << 8);
+	sleep_hook = sleep_tracer_ends;
+	CHECK(shell_waits(&status) == 30 && status == 6 << 8);
+
+	/* A detach of the running tracee, which ends later. */
+	world_init();
+	attach_and_stop();
+	sleep_hook = sleep_tracer_detaches;
+	CHECK(shell_waits(&status) == 30 && status == 6 << 8);
+
+	/* A parent that ignores SIGCHLD is told there is no child left. */
+	world_init();
+	reaper_thread = &fake_reaper;
+	ignore_chld(&shell_fx, 0);
+	attach_and_stop();
+	end_tracee(6 << 8);
+	CHECK((tracee_fx.process.flags & PROCESS_AUTOREAP) == 0);
+	CHECK(reaper_notices == 0);
+	sleep_hook = sleep_tracer_waits_then_reaper;
+	CHECK(shell_waits(&status) == -ECHILD);
+}
+
+/*
+ * The parent is exiting, not yet having handed its children on, when the
+ * tracee ends.  The tracer's SIGCHLD setting reaps nothing, and init gets it.
+ */
+static void
+test_parent_exiting_when_tracee_ends(void)
+{
+	int status;
+
+	world_init();
+	ignore_chld(&tracer_fx, 0);
+	attach_and_stop();
+	shell_fx.process.state = PROCESS_EXITING;
+	end_tracee(6 << 8);
+	CHECK((tracee_fx.process.flags & PROCESS_AUTOREAP) == 0);
+	run_exit(&shell_fx);
+	CHECK(tracee_fx.process.trace_parent == &init_fx.process);
+	CHECK(wait_now(&tracer_fx, 30, &status) == 30);
+	CHECK(tracee_fx.process.parent == &init_fx.process);
+	CHECK(chld_to(&init_fx.process) == 1);
+	CHECK(wait_now(&init_fx, 30, &status) == 30);
+	CHECK(status == 6 << 8);
+}
+
+/* The parent ends before the tracee: init takes its place, or nobody does without init. */
+static void
+test_parent_gone_first(void)
+{
+	int status;
+
+	/* Init hears of the tracee once, after the tracer's wait. */
+	world_init();
+	attach_and_stop();
+	run_exit(&shell_fx);
+	end_tracee(6 << 8);
+	CHECK(chld_to(&init_fx.process) == 0);
+	CHECK(wait_now(&tracer_fx, 30, &status) == 30);
+	CHECK(chld_to(&init_fx.process) == 1);
+	CHECK(wait_now(&init_fx, 30, &status) == 30);
+	CHECK(status == 6 << 8);
+
+	/* Init that traced it hears of it once, as its tracer. */
+	world_init();
+	CHECK(process_trace_attach(&tracee_fx.process,
+	    &init_fx.process, NULL) == 0);
+	run_exit(&shell_fx);
+	CHECK(tracee_fx.process.trace_parent == &init_fx.process);
+	end_tracee(6 << 8);
+	CHECK(wait_now(&init_fx, 30, &status) == 30);
+	CHECK(status == 6 << 8);
+	CHECK(chld_to(&init_fx.process) == 1);
+
+	/* Without init the tracee is left to the tracer. */
+	world_init();
+	attach_and_stop();
+	init_fx.process.state = PROCESS_ZOMBIE;
+	run_exit(&shell_fx);
+	CHECK(tracee_fx.process.trace_parent == NULL);
+}
+
+/* A stop picked by the parent before an attach is still reported, with what the child spent. */
+static void
+test_picked_stop_after_attach(void)
+{
+	struct process_wait_event event;
+	uint64_t user;
+	uint64_t system;
+
+	world_init();
+	pick_event(&shell_fx, PROCESS_WAIT_STOPPED, &event);
+	atomic_u64_store_release(&tracee_fx.process.user_ticks, 7);
+	CHECK(process_trace_attach(&tracee_fx.process,
+	    &tracer_fx.process, NULL) == 0);
+	CHECK(process_wait_commit_usage(&event, &user, &system) == 0);
+	CHECK(user == 7 && system == 0);
+	CHECK(tracee_fx.process.wait_stopped);
+}
+
+/*
+ * A tracee that ended goes back into a group that then has no member with a
+ * parent outside it, while a member of it is stopped: every member is told
+ * with SIGHUP and SIGCONT.
+ */
+static void
+test_handed_back_orphans_group(void)
+{
+	int status;
+
+	/* One session; only the tracer is in another group than the rest. */
+	world_init();
+	shell_fx.process.session = 100;
+	shell_fx.process.pgrp = 55;
+	tracee_fx.process.session = 100;
+	tracee_fx.process.pgrp = 55;
+	other_fx.process.session = 100;
+	other_fx.process.pgrp = 55;
+	other_fx.process.state = PROCESS_STOPPED;
+	tracer_fx.process.session = 100;
+	tracer_fx.process.pgrp = 66;
+	attach_and_stop();
+	end_tracee(6 << 8);
+
+	/* While the tracer holds it, the group has a parent outside it. */
+	CHECK(group_count == 0);
+	CHECK(wait_now(&tracer_fx, 30, &status) == 30);
+	CHECK(group_to(&other_fx.process, SIGHUP) == 1);
+	CHECK(group_to(&other_fx.process, SIGCONT) == 1);
+	CHECK(group_to(&tracer_fx.process, SIGHUP) == 0);
 }
 
 int
@@ -932,6 +1735,22 @@ main(void)
 	test_continue_signal();
 	test_tracer_exit_next_tracer();
 	test_wait_across_move();
+	test_next_tracer_settings_stay();
+	test_pending_trap_dropped();
+	test_trap_after_let_go();
+	test_parent_waits_for_traced();
+	test_tracer_reports_first();
+	test_tracer_ends_after_kill();
+	test_detached_child();
+	test_tracer_ignores_chld();
+	test_tracer_ends_with_held_exit();
+	test_tracer_ends_no_parent();
+	test_wait_selectors();
+	test_sleeping_parent();
+	test_parent_exiting_when_tracee_ends();
+	test_parent_gone_first();
+	test_picked_stop_after_attach();
+	test_handed_back_orphans_group();
 	printf("process-trace-exit-host-test: PASS\n");
 	return 0;
 }
