@@ -1566,6 +1566,7 @@ struct fe_const {
 	enum fe_const_kind kind;
 	const struct fe_type *type;
 	uint64_t bits;			/* INT: value wrapped to the type */
+	uint64_t bits_high;		/* INT: the high 64 bits of the value extended to 128 bits by the signedness of the type; for a type of 64 bits or less, 0 or the extension of the sign of bits */
 	struct zc_fp fp;		/* FLOAT: rounded to the type's format; of a complex type, the real part in the part's format */
 	struct zc_fp imag;		/* FLOAT of a complex type (C99 6.2.5p13): the imaginary part in the part's format; unused otherwise */
 	struct fe_symbol *symbol;	/* ADDRESS: object or function */
@@ -1599,6 +1600,11 @@ int fe_const_eval(struct fe_ctx *ctx, const struct fe_expr *expr, enum fe_const_
  * 0 after the error "<what> is not an integer constant expression".
  */
 int fe_const_int(struct fe_ctx *ctx, struct fe_expr *expr, const char *what, uint64_t *value);
+
+/*
+ * Tells whether an integer constant is zero, in both halves: 1 or 0.
+ */
+int fe_const_is_zero(const struct fe_const *value);
 
 /*
  * Tells whether a typed expression folds to a constant, as

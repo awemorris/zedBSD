@@ -657,6 +657,7 @@ fe_is_null_pointer_constant(
 	const struct fe_type *type;
 	int is_integer;
 	int status;
+	int is_zero;
 
 	/* An expression that was not typed is nothing yet. */
 	if (expr->type == NULL)
@@ -684,7 +685,8 @@ fe_is_null_pointer_constant(
 		if (constant.kind != FE_CONST_INT)
 			return 0;
 
-		if (constant.bits != 0)
+		is_zero = fe_const_is_zero(&constant);
+		if (is_zero == 0)
 			return 0;
 
 		/* Succeeded: the value is zero. */
@@ -715,7 +717,8 @@ fe_is_null_pointer_constant(
 	if (constant.kind != FE_CONST_INT)
 		return 0;
 
-	if (constant.bits != 0)
+	is_zero = fe_const_is_zero(&constant);
+	if (is_zero == 0)
 		return 0;
 
 	/* Succeeded: a zero cast to a pointer to void. */

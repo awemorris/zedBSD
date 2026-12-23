@@ -51,7 +51,10 @@ static int eval_conditional(struct fe_ctx *ctx, const struct fe_expr *expr, enum
 static int eval_logical(struct fe_ctx *ctx, const struct fe_expr *expr, enum fe_const_context context, struct fe_const *value);
 static int eval_compare(struct fe_ctx *ctx, const struct fe_expr *expr, enum fe_const_context context, struct fe_const *value);
 static int is_error_value(const struct fe_ctx *ctx, const struct fe_expr *expr);
-static int set_int(struct fe_const *value, const struct fe_type *type, uint64_t bits);
+static int set_int(struct fe_ctx *ctx, struct fe_const *value, const struct fe_type *type, uint64_t bits);
+static int set_int128(struct fe_const *value, const struct fe_type *type, struct zc_int128 number);
+static struct zc_int128 const_int128(const struct fe_const *value);
+static uint64_t extension_high(struct fe_ctx *ctx, const struct fe_type *type, uint64_t bits);
 static int set_float(struct fe_const *value, const struct fe_type *type, const struct zc_fp *fp);
 static int set_address(struct fe_const *value, const struct fe_type *type, struct fe_symbol *symbol, struct fe_string *string, int64_t offset);
 static int eval_truth(struct fe_ctx *ctx, const struct fe_expr *expr, enum fe_const_context context, int *truth);
@@ -72,7 +75,7 @@ static int eval_cast(struct fe_ctx *ctx, const struct fe_expr *expr, enum fe_con
 static int eval_binary(struct fe_ctx *ctx, const struct fe_expr *expr, enum fe_const_context context, struct fe_const *value);
 static int eval_unary(struct fe_ctx *ctx, const struct fe_expr *expr, enum fe_const_context context, struct fe_const *value);
 static int eval_address(struct fe_ctx *ctx, const struct fe_expr *expr, struct fe_const *value);
-static int int_operation(struct fe_ctx *ctx, enum zc_int_op op, const struct fe_type *type, uint64_t left, uint64_t right, uint64_t *result, const struct zc_loc *loc);
+static int int_operation(struct fe_ctx *ctx, enum zc_int_op op, const struct fe_type *type, struct zc_int128 left, struct zc_int128 right, struct zc_int128 *result, const struct zc_loc *loc);
 static int float_operation(struct fe_ctx *ctx, enum fe_punct op, const struct fe_type *type, const struct zc_fp *left, const struct zc_fp *right, struct zc_fp *result, const struct zc_loc *loc);
 static enum zc_fp_format float_format(struct fe_ctx *ctx, const struct fe_type *type);
 static unsigned type_width(struct fe_ctx *ctx, const struct fe_type *type);
@@ -196,8 +199,30 @@ fe_const_int(
 		return 0;
 	}
 
+	/* A 128-bit value that 64 bits do not hold has no use as a constant here. */
+	if (constant.bits_high != extension_high(ctx, constant.type, constant.bits)) {
+		zc_error(ctx->diag, &typed->loc, "%s is too large", what);
+		*value = 0;
+		return 0;
+	}
+
 	/* Succeeded: the value, already wrapped to the width of its type. */
 	*value = constant.bits;
+	return 1;
+}
+
+/*
+ * Tells whether an integer constant is zero, in both halves: 1 or 0.
+ */
+int
+fe_const_is_zero(
+	const struct fe_const *value)
+{
+	/* Either half that is not zero makes the value not zero. */
+	if (value->bits != 0 || value->bits_high != 0)
+		return 0;
+
+	/* Succeeded: the value is zero. */
 	return 1;
 }
 
@@ -349,11 +374,14 @@ eval(
 	status = 0;
 	switch (expr->kind) {
 	case FE_E_INT:
-		/* An integer constant holds the bits of its type. */
+		/* An integer constant holds the bits of its type; no literal and no node of the checks has a 128-bit type. */
 		width = type_width(ctx, type);
+		if (width > 64)
+			zc_internal_error(__FILE__, __LINE__, "a 128-bit integer constant node");
+
 		is_signed = fe_type_is_signed(ctx, type);
 		bits = zc_int_wrap(expr->int_value, width, is_signed);
-		status = set_int(value, type, bits);
+		status = set_int(ctx, value, type, bits);
 		break;
 
 	case FE_E_CAST:
@@ -527,7 +555,7 @@ eval_logical(
 		if (status == 0)
 			return 0;
 
-		status = set_int(value, expr->type, bits);
+		status = set_int(ctx, value, expr->type, bits);
 		return status;
 	}
 
@@ -541,7 +569,7 @@ eval_logical(
 		bits = 1;
 
 	/* Succeeded: the truth value of the right operand. */
-	status = set_int(value, expr->type, bits);
+	status = set_int(ctx, value, expr->type, bits);
 	return status;
 }
 
@@ -595,7 +623,7 @@ eval_compare(
 
 	/* Orders them as the type of the operands does. */
 	is_signed = fe_type_is_signed(ctx, expr->left->type);
-	order = zc_int_compare(left.bits, right.bits, is_signed);
+	order = zc_int128_compare(const_int128(&left), const_int128(&right), is_signed);
 
 	/* Turns the order into the truth of the operator. */
 	bits = 0;
@@ -632,7 +660,7 @@ eval_compare(
 	}
 
 	/* Succeeded: 1 when the comparison holds. */
-	status = set_int(value, expr->type, bits);
+	status = set_int(ctx, value, expr->type, bits);
 	return status;
 }
 
@@ -654,9 +682,14 @@ is_error_value(
 	return 1;
 }
 
-/* Fills value with an integer constant of type; returns 1. */
+/*
+ * Fills value with an integer constant of type, whose value is bits wrapped to
+ * the width of the type, or for a 128-bit type bits extended by the type's
+ * signedness; returns 1.
+ */
 static int
 set_int(
+	struct fe_ctx *ctx,
 	struct fe_const *value,
 	const struct fe_type *type,
 	uint64_t bits)
@@ -666,9 +699,59 @@ set_int(
 	value->kind = FE_CONST_INT;
 	value->type = type;
 	value->bits = bits;
+	value->bits_high = extension_high(ctx, type, bits);
 
 	/* Succeeded: the constant is filled. */
 	return 1;
+}
+
+/* Fills value with an integer constant of type from both halves, already wrapped to the type; returns 1. */
+static int
+set_int128(
+	struct fe_const *value,
+	const struct fe_type *type,
+	struct zc_int128 number)
+{
+	/* The constant is both halves. */
+	memset(value, 0, sizeof(*value));
+	value->kind = FE_CONST_INT;
+	value->type = type;
+	value->bits = number.low;
+	value->bits_high = number.high;
+
+	/* Succeeded: the constant is filled. */
+	return 1;
+}
+
+/* Returns the two halves of an integer constant. */
+static struct zc_int128
+const_int128(
+	const struct fe_const *value)
+{
+	struct zc_int128 number;
+
+	number.low = value->bits;
+	number.high = value->bits_high;
+
+	/* Succeeded: the halves. */
+	return number;
+}
+
+/* Returns the high half that extends 64 bits of a value of type: all ones for a negative value of a signed type, else 0. */
+static uint64_t
+extension_high(
+	struct fe_ctx *ctx,
+	const struct fe_type *type,
+	uint64_t bits)
+{
+	int is_signed;
+
+	is_signed = fe_type_is_signed(ctx, type);
+	if (is_signed != 0 && (int64_t)bits < 0)
+		return ~(uint64_t)0;
+
+	/* Succeeded: zero extension. */
+	return 0;
 }
 
 /* Fills value with a floating constant of type; returns 1. */
@@ -725,6 +808,7 @@ eval_truth(
 {
 	struct fe_const operand;
 	int is_complex;
+	int is_zero;
 	int status;
 
 	/* Folds the operand. */
@@ -734,9 +818,10 @@ eval_truth(
 
 	/* An integer is true when its bits are not zero. */
 	if (operand.kind == FE_CONST_INT) {
-		*truth = 0;
-		if (operand.bits != 0)
-			*truth = 1;
+		*truth = 1;
+		is_zero = fe_const_is_zero(&operand);
+		if (is_zero != 0)
+			*truth = 0;
 
 		return 1;
 	}
@@ -848,7 +933,7 @@ eval_compare_float(
 	}
 
 	/* Succeeded: 1 when the comparison holds. */
-	status = set_int(value, expr->type, bits);
+	status = set_int(ctx, value, expr->type, bits);
 	return status;
 }
 
@@ -1006,7 +1091,7 @@ eval_float_conversion(
 			return status;
 
 		is_signed = fe_type_is_signed(ctx, source);
-		zc_fp_from_int(inner.bits, is_signed, format, &fp);
+		zc_fp_from_int128(const_int128(&inner), is_signed, format, &fp);
 		status = set_float(value, expr->type, &fp);
 		return status;
 	}
@@ -1098,6 +1183,7 @@ eval_cast(
 	const struct fe_type *source;
 	struct fe_const inner;
 	struct zc_fp fp;
+	struct zc_int128 number;
 	enum zc_fp_format format;
 	uint64_t bits;
 	unsigned fp_status;
@@ -1106,6 +1192,7 @@ eval_cast(
 	int source_integer;
 	int source_arithmetic;
 	int is_named;
+	int is_zero;
 	enum fe_const_context operand_context;
 	int is_signed;
 	int status;
@@ -1134,14 +1221,19 @@ eval_cast(
 
 		/* A conversion to _Bool, or to an enumeration whose underlying type is _Bool, tells whether the value is zero. */
 		if (target_base->kind == FE_TY_BOOL) {
-			bits = 0;
-			if (inner.bits != 0)
-				bits = 1;
-		} else {
-			bits = zc_int_wrap(inner.bits, width, is_signed);
+			bits = 1;
+			is_zero = fe_const_is_zero(&inner);
+			if (is_zero != 0)
+				bits = 0;
+
+			status = set_int(ctx, value, target, bits);
+			return status;
 		}
 
-		status = set_int(value, target, bits);
+		/* The source's value, which is extended to 128 bits already, wraps to the new width. */
+		number = const_int128(&inner);
+		zc_int128_wrap(&number, width, is_signed);
+		status = set_int128(value, target, number);
 		return status;
 	}
 
@@ -1203,12 +1295,12 @@ eval_cast(
 		if (fp.kind == ZC_FP_ZERO)
 			bits = 0;
 
-		status = set_int(value, target, bits);
+		status = set_int(ctx, value, target, bits);
 		return status;
 	}
 
 	/* Truncates toward zero; a value outside the type is undefined in C90 and is refused. */
-	fp_status = zc_fp_to_int(&fp, width, is_signed, &bits);
+	fp_status = zc_fp_to_int128(&fp, width, is_signed, &number);
 	if ((fp_status & ZC_FP_INVALID) != 0) {
 		if (quiet_depth == 0)
 			zc_error(ctx->diag, &expr->loc, "floating constant is out of range of the integer type in a constant expression");
@@ -1217,7 +1309,7 @@ eval_cast(
 	}
 
 	/* Succeeded: the truncated value. */
-	status = set_int(value, target, bits);
+	status = set_int128(value, target, number);
 	return status;
 }
 
@@ -1239,12 +1331,13 @@ eval_binary(
 	struct fe_const right;
 	const struct fe_type *type;
 	enum zc_int_op operation;
-	uint64_t left_bits;
-	uint64_t right_bits;
-	uint64_t bits;
+	struct zc_int128 left_number;
+	struct zc_int128 right_number;
+	struct zc_int128 result;
 	unsigned width;
 	int is_signed;
 	int right_signed;
+	int is_negative;
 	int is_shift;
 	int status;
 
@@ -1326,27 +1419,32 @@ eval_binary(
 	type = expr->type;
 	width = type_width(ctx, type);
 	is_signed = fe_type_is_signed(ctx, type);
-	left_bits = zc_int_wrap(left.bits, width, is_signed);
-	right_bits = zc_int_wrap(right.bits, width, is_signed);
+	left_number = const_int128(&left);
+	right_number = const_int128(&right);
+	zc_int128_wrap(&left_number, width, is_signed);
+	zc_int128_wrap(&right_number, width, is_signed);
 
 	/* A shift count has a type of its own; one that cannot be a count becomes the width, which no count can be. */
 	if (is_shift != 0) {
-		right_bits = right.bits;
+		right_number = const_int128(&right);
 		right_signed = fe_type_is_signed(ctx, expr->right->type);
-		if (right_signed != 0 && (int64_t)right_bits < 0)
-			right_bits = width;
+		is_negative = 0;
+		if (right_signed != 0 && (int64_t)right_number.high < 0)
+			is_negative = 1;
 
-		if (right_bits >= (uint64_t)width)
-			right_bits = width;
+		if (is_negative != 0 || right_number.high != 0 || right_number.low >= (uint64_t)width) {
+			right_number.low = width;
+			right_number.high = 0;
+		}
 	}
 
 	/* Folds the operation and reports an overflow, a division by zero or a bad shift. */
-	status = int_operation(ctx, operation, type, left_bits, right_bits, &bits, &expr->loc);
+	status = int_operation(ctx, operation, type, left_number, right_number, &result, &expr->loc);
 	if (status != 1)
 		return status;
 
 	/* Succeeded: the folded value. */
-	status = set_int(value, type, bits);
+	status = set_int128(value, type, result);
 	return status;
 }
 
@@ -1365,7 +1463,9 @@ eval_unary(
 {
 	struct fe_const operand;
 	const struct fe_type *type;
-	uint64_t operand_bits;
+	struct zc_int128 number;
+	struct zc_int128 zero;
+	struct zc_int128 result;
 	uint64_t bits;
 	unsigned width;
 	int is_signed;
@@ -1382,7 +1482,7 @@ eval_unary(
 		if (truth == 0)
 			bits = 1;
 
-		status = set_int(value, expr->type, bits);
+		status = set_int(ctx, value, expr->type, bits);
 		return status;
 	}
 
@@ -1395,25 +1495,30 @@ eval_unary(
 	type = expr->type;
 	width = type_width(ctx, type);
 	is_signed = fe_type_is_signed(ctx, type);
-	operand_bits = zc_int_wrap(operand.bits, width, is_signed);
+	number = const_int128(&operand);
+	zc_int128_wrap(&number, width, is_signed);
 
 	/* Folds the operator. */
-	bits = 0;
+	zero.low = 0;
+	zero.high = 0;
+	result = zero;
 	switch (expr->kind) {
 	case FE_E_POS:
-		bits = operand_bits;
+		result = number;
 		break;
 
 	case FE_E_NEG:
 		/* Negation is a subtraction from zero, so the most negative value overflows. */
-		status = int_operation(ctx, ZC_INT_SUB, type, 0, operand_bits, &bits, &expr->loc);
+		status = int_operation(ctx, ZC_INT_SUB, type, zero, number, &result, &expr->loc);
 		if (status != 1)
 			return status;
 
 		break;
 
 	case FE_E_BITNOT:
-		bits = zc_int_wrap(~operand_bits, width, is_signed);
+		result.low = ~number.low;
+		result.high = ~number.high;
+		zc_int128_wrap(&result, width, is_signed);
 		break;
 
 	default:
@@ -1422,7 +1527,7 @@ eval_unary(
 	}
 
 	/* Succeeded: the folded value. */
-	status = set_int(value, type, bits);
+	status = set_int128(value, type, result);
 	return status;
 }
 
@@ -1467,7 +1572,7 @@ eval_address(
 		/* An integer constant of pointer type is a fixed address, as wide as a pointer. */
 		width = type_width(ctx, type);
 		bits = zc_int_wrap(expr->int_value, width, 0);
-		status = set_int(value, type, bits);
+		status = set_int(ctx, value, type, bits);
 		break;
 
 	case FE_E_ADDR:
@@ -1678,9 +1783,11 @@ eval_pointer_conversion(
 			*value = inner;
 	}
 
-	/* The result has the pointer type of the node. */
-	if (status == 1)
+	/* The result has the pointer type of the node; an integer that became a pointer keeps only its low bits. */
+	if (status == 1) {
 		value->type = expr->type;
+		value->bits_high = 0;
+	}
 
 	/* Reports what the conversion folded to. */
 	return status;
@@ -1701,11 +1808,12 @@ eval_nullptr(
 	struct fe_const *value)
 {
 	struct fe_const inner;
+	int is_zero;
 	int status;
 
 	/* The keyword is the null pointer. */
 	if (expr->kind == FE_E_NULLPTR) {
-		status = set_int(value, expr->type, 0);
+		status = set_int(ctx, value, expr->type, 0);
 		return status;
 	}
 
@@ -1727,11 +1835,15 @@ eval_nullptr(
 		return status;
 
 	/* Only a null value is a null pointer constant. */
-	if (inner.kind != FE_CONST_INT || inner.bits != 0)
+	if (inner.kind != FE_CONST_INT)
+		return 0;
+
+	is_zero = fe_const_is_zero(&inner);
+	if (is_zero == 0)
 		return 0;
 
 	/* Succeeded: the null pointer. */
-	status = set_int(value, expr->type, 0);
+	status = set_int(ctx, value, expr->type, 0);
 	return status;
 }
 
@@ -1878,6 +1990,7 @@ eval_address_cast(
 	const struct fe_type *target;
 	const struct fe_type *target_base;
 	struct fe_const inner;
+	struct zc_int128 number;
 	uint64_t bits;
 	unsigned width;
 	int is_signed;
@@ -1899,16 +2012,21 @@ eval_address_cast(
 		inner.bits = (uint64_t)inner.offset;
 	}
 
-	/* A fixed address is an integer, cut to the width of the target. */
+	/* A fixed address is an integer, cut to the width of the target; a wider one takes it zero-extended. */
 	if (inner.kind == FE_CONST_INT) {
-		bits = zc_int_wrap(inner.bits, width, is_signed);
 		if (target_base->kind == FE_TY_BOOL) {
 			bits = 0;
 			if (inner.bits != 0)
 				bits = 1;
+
+			status = set_int(ctx, value, target, bits);
+			return status;
 		}
 
-		status = set_int(value, target, bits);
+		number.low = inner.bits;
+		number.high = 0;
+		zc_int128_wrap(&number, width, is_signed);
+		status = set_int128(value, target, number);
 		return status;
 	}
 
@@ -1969,9 +2087,9 @@ int_operation(
 	struct fe_ctx *ctx,
 	enum zc_int_op op,
 	const struct fe_type *type,
-	uint64_t left,
-	uint64_t right,
-	uint64_t *result,
+	struct zc_int128 left,
+	struct zc_int128 right,
+	struct zc_int128 *result,
 	const struct zc_loc *loc)
 {
 	enum zc_int_status folded;
@@ -1981,7 +2099,7 @@ int_operation(
 	/* Folds at the width and signedness of the type. */
 	width = type_width(ctx, type);
 	is_signed = fe_type_is_signed(ctx, type);
-	folded = zc_int_binary(op, left, right, width, is_signed, result);
+	folded = zc_int128_binary(op, left, right, width, is_signed, result);
 	if (folded == ZC_INT_OK)
 		return 1;
 
@@ -2201,7 +2319,7 @@ eval_complex_operand(
 			return status;
 
 		is_signed = fe_type_is_signed(ctx, expr->type);
-		zc_fp_from_int(constant.bits, is_signed, format, real);
+		zc_fp_from_int128(const_int128(&constant), is_signed, format, real);
 		return 1;
 	}
 
@@ -2527,7 +2645,7 @@ eval_named_constant(
 			return status;
 		}
 
-		status = set_int(value, type, 0);
+		status = set_int(ctx, value, type, 0);
 		return status;
 	}
 
@@ -2543,6 +2661,7 @@ eval_named_constant(
 		bits = zc_int_wrap(value->bits, width, is_signed);
 		bits = zc_int_wrap(bits, type_width(ctx, type), is_signed);
 		value->bits = bits;
+		value->bits_high = extension_high(ctx, type, bits);
 	}
 
 	/* The constant has the type of the expression that named it. */

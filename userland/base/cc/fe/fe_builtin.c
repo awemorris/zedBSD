@@ -2520,7 +2520,7 @@ builtin_expect_probability(
 
 	/* The probability lies from 0.0 to 1.0; a NaN does not. */
 	if (constant.kind == FE_CONST_INT) {
-		in_range = constant.bits <= 1;
+		in_range = constant.bits <= 1 && constant.bits_high == 0;
 	} else {
 		zc_fp_from_int(0, 0, ZC_FP_BINARY128, &zero);
 		zc_fp_from_int(1, 0, ZC_FP_BINARY128, &one);
@@ -4797,7 +4797,7 @@ builtin_choose_expr(
 
 	/* The chosen argument is the node; an lvalue stays an lvalue. */
 	chosen = call->args[2];
-	if (value.bits != 0)
+	if (value.bits != 0 || value.bits_high != 0)
 		chosen = call->args[1];
 
 	node = fe_sema_expr(ctx, chosen);
@@ -5358,7 +5358,7 @@ atomic_value_argument(
 			is_integer = fe_type_is_integer(type);
 			if (is_integer != 0) {
 				status = fe_const_eval(ctx, argument, FE_CONST_INTEGRAL, &constant);
-				if (status == 1 && constant.kind == FE_CONST_INT && constant.bits == 0)
+				if (status == 1 && constant.kind == FE_CONST_INT && constant.bits == 0 && constant.bits_high == 0)
 					is_valid = 1;
 			}
 		}
@@ -5466,7 +5466,7 @@ builtin_atomic_fold_lock_free(
 	call->type = ctx->basic[FE_TY_INT];
 	call->int_type = FE_ICT_INT;
 	call->int_value = 0;
-	if (constant.bits == 1 || constant.bits == 2 || constant.bits == 4 || constant.bits == 8) {
+	if (constant.bits_high == 0 && (constant.bits == 1 || constant.bits == 2 || constant.bits == 4 || constant.bits == 8)) {
 		inline_max = zc_target_atomic_inline_max(ctx->target, ctx->module->features);
 		if (constant.bits <= inline_max)
 			call->int_value = 1;
@@ -5628,7 +5628,7 @@ builtin_atomic_select_cmpxchg(
 
 	/* The flag selects the form, and the two orders move up. */
 	call->builtin = FE_BUILTIN_ATOMIC_CMPXCHG_STRONG;
-	if (constant.bits != 0)
+	if (constant.bits != 0 || constant.bits_high != 0)
 		call->builtin = FE_BUILTIN_ATOMIC_CMPXCHG_WEAK;
 
 	call->args[3] = call->args[4];
@@ -6087,7 +6087,7 @@ atomic_order_read(
 	*raw = ATOMIC_ORDER_UNKNOWN;
 	status = fe_const_eval(gen->ctx, expr, FE_CONST_INTEGRAL, &constant);
 	if (status == 1 && constant.kind == FE_CONST_INT) {
-		if (constant.bits <= 5)
+		if (constant.bits <= 5 && constant.bits_high == 0)
 			*raw = (unsigned)constant.bits;
 
 		return 0;
