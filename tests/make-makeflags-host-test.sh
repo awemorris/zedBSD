@@ -1,7 +1,8 @@
 #!/bin/sh
 # Host test of the options a makefile adds to MAKEFLAGS (MAKEFLAGS += -r),
 # which work in the make that reads it too, and of those of the command line
-# that a recursive make inherits through it, whatever the makefile sets it to.
+# that a recursive make inherits through it, whatever the makefile sets it to;
+# and of its two parts, MFLAGS and MAKEOVERRIDES.
 #
 #   sh tests/make-makeflags-host-test.sh [WORKDIR]
 #
@@ -143,7 +144,7 @@ most() {
 	dir=$2
 	want=$3
 	shift 3
-	mkdir -p "$dir/run"
+	mkdir -p "$dir/run" "$dir/done"
 	: >"$dir/count"
 	log=$(cd "$dir" && "$MAKE" "$@" 2>&1)
 	got=$(sort -n "$dir/count" | tail -n 1)
@@ -161,7 +162,7 @@ parallel() {
 	cat >"$D/par.mk" <<'EOF'
 all: 1 2 3 4 5 6
 1 2 3 4 5 6:
-	@mkdir run/$(S)$@; ls run | wc -l | tr -d ' ' >>count; sleep 0.4; rmdir run/$(S)$@
+	@mkdir run/$(S)$@; ls run | wc -l | tr -d ' ' >>count; sleep 0.4; mv run/$(S)$@ done/$(S)$@.$$$$
 EOF
 }
 
@@ -190,6 +191,21 @@ EOF
 parallel
 most "-j: shared by recursive makes" "$D" 3
 most "-j: shared, with a variable on the command line" "$D" 3 A=1
+
+# A recursive make gets the number of -j as it was given, and so does the
+# one it runs; it is not a number of jobs for each of them.
+makefile number <<'EOF'
+all: ; @$(MAKE) -f sub.mk
+EOF
+parallel
+printf 'all: ; @echo "$(filter -j%%,$(MAKEFLAGS))"; $(MAKE) -f sub2.mk\n' \
+    >"$D/sub.mk"
+printf 'all: ; @echo "$(filter -j%%,$(MAKEFLAGS))"; $(MAKE) -f par.mk\n' \
+    >"$D/sub2.mk"
+mkdir -p "$D/run" "$D/done"
+expect "-j: the number in recursive makes" "$D" "-j5
+-j5" --no-print-directory -j5
+most "-j: the number holds for them together" "$D" 4 --no-print-directory -j4
 
 # A wrong count, an option without its value, and a -C and a -f are
 # skipped, here and in a recursive make.
@@ -314,6 +330,138 @@ all: ; +@echo "$(filter -j%,$(MAKEFLAGS))"; $(MAKE) -f sub.mk | sed 's/-j.*auth=
 EOF
 expect "replaced: with -j" "$D" "-j3
 [k jobserver -- A=1] 1 " --no-print-directory -k -j3 A=1
+
+# MAKEOVERRIDES has the variables of the command line, those that came
+# through MAKEFLAGS too, once each and as words of MAKEFLAGS; MFLAGS has the
+# options with their dash.
+cat >"$WORK/parts.mk" <<'EOF'
+$(info $(MAKELEVEL) [$(MAKEOVERRIDES)] [$(MFLAGS)])
+all: ; @$(if $(filter 2,$(MAKELEVEL)),:,$(MAKE) $(M$(MAKELEVEL)) -f $(firstword $(MAKEFILE_LIST)))
+EOF
+expect "MAKEOVERRIDES: emptied by the command line" "$WORK" "0 [] [--no-print-directory]
+1 [] [--no-print-directory]
+2 [B=2] [-k --no-print-directory]" \
+    --no-print-directory -f parts.mk M1="-k B=2" MAKEOVERRIDES=
+expect "MAKEOVERRIDES and MFLAGS: in recursive makes" "$WORK" \
+"0 [A=1 M1=-k\\ B=2] [-s --no-print-directory]
+1 [A=1 M1=-k\\ B=2] [-s --no-print-directory]
+2 [A=1 M1=-k\\ B=2 B=2] [-ks --no-print-directory]" \
+    --no-print-directory -s -f parts.mk A=1 M1="-k B=2"
+makefile mflagsempty <<'EOF'
+all: ; @echo "[$(MFLAGS)]"
+EOF
+expect "MFLAGS: empty" "$D" "[]" A=1
+
+# A blank, a backslash, a quote and a $ in a value: MAKEOVERRIDES is a text
+# that the shell can have in quotes, and a recursive make reads it back.
+makefile words <<'EOF'
+all:
+	@printf '%s\n' '$(subst ','\'',$(MAKEOVERRIDES))'
+	@$(MAKE) -f sub.mk
+EOF
+printf 'all:\n\t@printf "%%s\\n" "$$A" "$$B" "$$C" "$$D"\n' >"$D/sub.mk"
+expect "MAKEOVERRIDES: blanks, quotes and \$" "$D" \
+"A=1\\ 2 B=\$(A)x C='q'\\ \"d\"\\ \\\\b D=a\$\$b
+1 2
+1 2x
+'q' \"d\" \\b
+a\$b" --no-print-directory 'A=1 2' 'B=$(A)x' "C='q' \"d\" \\b" 'D=a$$b'
+
+# What a makefile does to MAKEOVERRIDES says which variables a recursive
+# make has as its command line's; the others are in its environment, which
+# its makefile beats.  With .POSIX it says nothing.
+overrides() {
+	makefile "$1"
+	printf 'A = file\nB = file\nC = file\nall: ; @echo "[$(MAKEFLAGS)] $(A) $(B) $(C)"\n' \
+	    >"$D/sub.mk"
+}
+overrides overempty <<'EOF'
+MAKEOVERRIDES =
+all: ; @echo "[$(MAKEOVERRIDES)] $(A)"; $(MAKE) -f sub.mk
+EOF
+expect "MAKEOVERRIDES: emptied" "$D" "[] 1
+[ --no-print-directory] file file file" --no-print-directory A=1 B=2
+overrides overfilter <<'EOF'
+MAKEOVERRIDES := $(filter-out A=%,$(MAKEOVERRIDES)) C=3 -k no
+MAKEFLAGS += D=4
+all: ; @$(MAKE) -f sub.mk
+EOF
+expect "MAKEOVERRIDES: changed" "$D" \
+"[ --no-print-directory -- B=2 C=3 D=4] file 2 3" --no-print-directory A=1 B=2
+overrides overappend <<'EOF'
+MAKEOVERRIDES += C=$(X)
+X = 3
+all: ; @$(MAKE) -f sub.mk
+MAKEOVERRIDES += B=$(X)\ $(X)
+EOF
+expect "MAKEOVERRIDES: added to" "$D" \
+"[ --no-print-directory -- A=1 C= B=3\\ 3] 1 3 3 " --no-print-directory A=1
+overrides overposix <<'EOF'
+.POSIX:
+MAKEOVERRIDES =
+all: ; @$(MAKE) -f sub.mk
+EOF
+expect "MAKEOVERRIDES: emptied with .POSIX" "$D" \
+"[ --no-print-directory -- A=1] 1 file file" --no-print-directory A=1
+
+# What a make above exported of the two is not this make's.
+makefile overenvironment <<'EOF'
+export
+all: ; @$(MAKE) -k -f sub.mk B=2
+EOF
+printf 'all: ; @echo "[$(MAKEOVERRIDES)] [$(MFLAGS)]"\n' >"$D/sub.mk"
+expect "MAKEOVERRIDES and MFLAGS: from the environment" "$D" \
+"[A=1 B=2] [-ek --no-print-directory]" --no-print-directory -e A=1
+
+# MFLAGS follows what a makefile adds to MAKEFLAGS, but not over a value
+# that the makefile gave it.
+makefile mflags <<'EOF'
+MAKEFLAGS += -k
+all: ; @echo "[$(MFLAGS)]"
+EOF
+expect "MFLAGS: after MAKEFLAGS" "$D" "[-k --no-print-directory]" \
+    --no-print-directory A=1
+makefile mflagsset <<'EOF'
+MAKEFLAGS += -k
+MFLAGS = own
+all: ; @echo "[$(MFLAGS)]"
+EOF
+expect "MFLAGS: set by the makefile" "$D" "[own]" --no-print-directory
+
+# A recursive make that gets MFLAGS shares the jobs all the same; a -j after
+# it is its own.
+makefile mflagsjobs <<'EOF'
+all: a b
+a b: ; @$(MAKE) $(MFLAGS) $(MORE) -f par.mk S=$@
+EOF
+parallel
+most "MFLAGS: the jobs are shared" "$D" 3 --no-print-directory -j3
+expect "MFLAGS: without a warning" "$D" "" --no-print-directory -j3
+makefile mflagsown <<'EOF'
+all: ; @$(MAKE) $(MFLAGS) -j4 -f par.mk
+EOF
+parallel
+most "MFLAGS: a -j after it" "$D" 4 --no-print-directory -j2
+
+# A file that has the value of MAKEOVERRIDES and changes only with it: what
+# is made from it is made again for another command line, and only then.
+makefile stamp <<'EOF'
+all: package
+.PHONY: FORCE
+FORCE:
+stamp: FORCE
+	@printf '%s\n' '$(subst ','\'',$(MAKEOVERRIDES))' > $@.new
+	@if cmp -s $@.new $@; then mv -f $@.new $@.same; else mv -f $@.new $@; fi
+package: stamp
+	@echo "package [$(X)]"; echo >$@
+EOF
+expect "MAKEOVERRIDES: a file of it, first" "$D" "package [1]" X=1
+expect "MAKEOVERRIDES: a file of it, the same" "$D" "" X=1
+sleep 0.1
+expect "MAKEOVERRIDES: a file of it, another value" "$D" "package [2]" X=2
+expect "MAKEOVERRIDES: a file of it, the other again" "$D" "" X=2
+sleep 0.1
+expect "MAKEOVERRIDES: a file of it, no variable" "$D" "package []"
 
 # An override, and a MAKEFLAGS of the command line, are taken as they are.
 replaced replacedoverride <<'EOF'

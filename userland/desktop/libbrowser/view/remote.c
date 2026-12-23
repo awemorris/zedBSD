@@ -5337,6 +5337,9 @@ remote_commit(
 	made = NULL;
 	changed = width != remote->laid_width || height != remote->laid_height || zoom != remote->laid_zoom ||
 	    screen_width != remote->laid_screen_width || screen_height != remote->laid_screen_height || page_needs_layout(page);
+	/* A view transition follows a layout a script forced. */
+	if (!changed)
+		changed = page_view_transition_follow(page);
 	if (changed) {
 		/*
 		 * The zoom first: the viewport is given in device pixels, which it counts in CSS pixels.  The screen is told only when it
@@ -5360,6 +5363,10 @@ remote_commit(
 					page_auto_hold(page, &anchor);
 			}
 		}
+
+		/* A box a view transition shows that this layout gave another size or place: laid out once more, for the tree of the transition. */
+		if (error == 0 && page_view_transition_follow(page))
+			error = page_layout(page, width, height);
 		kept = 0;
 		reframed = 0;
 		if (error == 0 && page_paint_kept(page)) {

@@ -11,21 +11,25 @@
  * ground is built from, and what becomes of a keyboard request a client made
  * for a text control.
  *
- * It checks that the ground is white where the glass maps white (a floating
- * titlebar, in either appearance, and a docked one in the light appearance),
- * black only where the colours are kept in the dark appearance (a window
- * docked in the dark system bar), and that the opacity is carried through;
+ * It checks that the ground is white in the light appearance; that in the dark
+ * one it is the system bar's black once it is drawn, whether the glass turns
+ * its lightness over (a floating titlebar) or keeps it (a window docked in the
+ * system bar); and that the opacity is carried through;
  * and that a request runs while its window has the keyboard, is dropped
  * when a window that had the keyboard has not now (a window the user left),
  * and waits while a window that has not had it yet (a new one) does not.
  *
  * cc -std=gnu11 -Wall -Wextra -Werror -Iuserland/desktop/wayland \
- *    tests/titlebar-policy-host-test.c -o <out> && <out>
+ *    tests/titlebar-policy-host-test.c -o <out> -lm && <out>
  */
 
 #include "titlebar-policy.h"
 
+#include <math.h>
 #include <stdio.h>
+
+/* How near a channel is to be, below what 8 bits show. */
+#define NEAR	0.001f
 
 static unsigned failures;
 
@@ -50,19 +54,39 @@ ground_is(int dark, unsigned keep, float alpha, float value, const char *what)
 	check(ground[3] == alpha, what);
 }
 
+/* Checks that the ground of the dark appearance is the bar's black as it is drawn. */
+static void
+black_is(unsigned keep, float alpha, const char *what)
+{
+	float ground[4] = { 0.5f, 0.5f, 0.5f, 0.5f };
+	float shift;
+
+	/* What the glass does with a colour of little saturation, unless the colours are kept (glass.c). */
+	kwl_titlebar_ground(1, keep, alpha, ground);
+	shift = 0.0f;
+	if (keep == 0U)
+		shift = 1.0f - (fmaxf(ground[0], fmaxf(ground[1], ground[2])) + fminf(ground[0], fminf(ground[1], ground[2])));
+
+	/* The bar's own colour. */
+	check(fabsf(ground[0] + shift - KA_BAR_RED) < NEAR, what);
+	check(fabsf(ground[1] + shift - KA_BAR_GREEN) < NEAR, what);
+	check(fabsf(ground[2] + shift - KA_BAR_BLUE) < NEAR, what);
+	check(ground[3] == alpha, what);
+}
+
 int
 main(void)
 {
-	/* A floating titlebar's ground is white; the glass maps it in the dark appearance. */
+	/* White in the light appearance, floating or docked. */
 	ground_is(0, 0U, 0.55f, 1.0f, "light floating is white");
-	ground_is(1, 0U, 0.55f, 1.0f, "dark floating is white (mapped by the glass)");
-
-	/* A docked window's colours are kept: white in the light appearance, black in the dark one. */
 	ground_is(0, 1U, 0.95f, 1.0f, "light docked is white");
-	ground_is(1, 1U, 0.95f, 0.0f, "dark docked is black");
+
+	/* The bar's black in the dark one: turned over by the glass, or kept. */
+	black_is(0U, 0.55f, "dark floating is the bar's black");
+	black_is(1U, 0.95f, "dark docked is the bar's black");
 
 	/* The opacity is the caller's. */
-	ground_is(1, 1U, 0.0f, 0.0f, "dark docked, clear");
+	black_is(1U, 0.0f, "dark docked, clear");
 	ground_is(0, 0U, 0.35f, 1.0f, "the pill's opacity");
 
 	/* A window with the keyboard gets its request done, whether or not it had it before. */

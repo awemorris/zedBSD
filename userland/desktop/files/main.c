@@ -348,6 +348,9 @@ main(
 		return 1;
 	}
 
+	/* The light colours, until the compositor tells the appearance (below); the desktop's icons keep them. */
+	fm_palette_set();
+
 	/* The file manager itself. */
 	main_startup.present = fm_clock();
 	main_app.now = main_startup.present;
@@ -409,7 +412,7 @@ main(
 		error = kl_appearance_open(main_window.display, main_appearance_changed, NULL, &main_appearance);
 		if (error != 0)
 			fm_log("APPEARANCE none errno=%d", error);
-		fm_palette_set(kl_appearance_get(main_appearance));
+		fm_palette_set();
 		fm_log("APPEARANCE appearance=%u accent=%u", kl_appearance_get(main_appearance), kl_accent_get());
 	}
 
@@ -2153,7 +2156,7 @@ main_desktop_accent_changed(
 
 	/* The icons stay light whatever the appearance. */
 	kl_accent_values((unsigned)accent, KL_APPEARANCE_LIGHT, &values);
-	fm_palette_take(KL_APPEARANCE_LIGHT, &values);
+	fm_palette_take(&values);
 
 	/*
 	 * Every cell is drawn again: the kept frame's cells record what they
@@ -2165,7 +2168,7 @@ main_desktop_accent_changed(
 	fm_log("ACCENT index=%d", accent);
 }
 
-/* Takes the desktop's new appearance: the window's colours become its, and the frame is drawn again. */
+/* Takes the desktop's new look (the appearance, the accent or the colours): the window's colours become the theme's, and the frame is drawn again. */
 static void
 main_appearance_changed(
 	void *data,
@@ -2173,7 +2176,7 @@ main_appearance_changed(
 {
 	/* The colours, and a new frame. */
 	(void)data;
-	fm_palette_set(appearance);
+	fm_palette_set();
 	main_app.dirty = 1;
 	fm_log("APPEARANCE appearance=%u accent=%u", appearance, kl_accent_get());
 }

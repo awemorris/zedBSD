@@ -2281,8 +2281,8 @@ int css_style_animation_key(const struct css_style *style, int property);
 /* Adds the bits of the properties an element's @keyframes animations declare (by its style): all of them to declared, those of the ones with an effect now to bits; gives whether it added one. */
 int css_engine_animated_properties(const struct css_engine *engine, const struct dom_element *element, const struct css_style *style, unsigned char bits[CSS_STYLE_HELD_BYTES], unsigned char declared[CSS_STYLE_HELD_BYTES]);
 int css_animation_is_off(void);
-/* Forbids (1) or allows (0) the calling thread to compute styles; a compute on a thread that is forbidden stops at an assertion (it is the thread of a layout's subtree, not the one that holds the lend). */
-void css_compute_forbid(int forbid);
+/* Forbids (1) or allows (0) the calling thread to compute styles; a compute on a thread that is forbidden stops at an assertion (it is the thread of a layout's subtree, not the one that holds the lend).  Reports what it was, to be put back. */
+int css_compute_forbid(int forbid);
 void css_engine_set_scope(struct css_engine *engine, struct dom_node *scope);
 int css_engine_parse_media(struct css_engine *engine, const uint16_t *units, size_t length, const struct css_media **media);
 /* Tells whether a media list (with its parents; NULL for none) holds in the engine's environment now. */
