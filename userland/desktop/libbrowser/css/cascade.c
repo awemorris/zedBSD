@@ -3356,7 +3356,7 @@ css_style_makes_context(
 	/* The effects that paint the box and its content as one. */
 	if (style->opacity < 1.0f || style->filter_count != 0 || style->backdrop_filter_count != 0 || style->clip_url != NULL ||
 	    style->clip_shape != NULL || style->transform_set || style->transform_own != 0 || style->isolation != 0 || style->mix_blend_mode != 0 ||
-	    (style->will_change_contains & CSS_WILL_CHANGE_CONTEXT) != 0 ||
+	    style->perspective.unit != CSS_UNIT_NONE || (style->will_change_contains & CSS_WILL_CHANGE_CONTEXT) != 0 ||
 	    style->mask_image != NULL || style->mask_gradient != NULL)
 		return 1;
 
@@ -5069,6 +5069,7 @@ css_initial_style(
 	style->max_width.unit = CSS_UNIT_NONE;
 	style->min_height.unit = CSS_UNIT_AUTO;
 	style->max_height.unit = CSS_UNIT_NONE;
+	style->perspective.unit = CSS_UNIT_NONE;
 	for (side = 0; side < 4; side++) {
 		style->margin[side].unit = CSS_UNIT_PX;
 		style->padding[side].unit = CSS_UNIT_PX;
@@ -5205,8 +5206,9 @@ css_style_contains_fixed(
 	const struct css_style *style,
 	int root)
 {
-	/* A transform, or a will-change that names a property that makes one. */
-	if (style->transform_set || style->transform_own != 0 || (style->will_change_contains & CSS_WILL_CHANGE_FIXED) != 0)
+	/* A transform or a perspective, or a will-change that names a property that makes one. */
+	if (style->transform_set || style->transform_own != 0 || style->perspective.unit != CSS_UNIT_NONE ||
+	    (style->will_change_contains & CSS_WILL_CHANGE_FIXED) != 0)
 		return 1;
 
 	/* A filter or a backdrop filter, except the root's. */
@@ -14951,6 +14953,9 @@ cascade_apply(
 	case CSS_PROP_SHAPE_MARGIN:
 		style->shape_margin = cascade_length(engine, value, style->font_size);
 		break;
+	case CSS_PROP_PERSPECTIVE:
+		style->perspective = cascade_nonnegative(cascade_length(engine, value, style->font_size));
+		break;
 	case CSS_PROP_SHAPE_IMAGE_THRESHOLD:
 		style->shape_threshold = value->number;
 		break;
@@ -15240,6 +15245,9 @@ cascade_inherit(
 		break;
 	case CSS_PROP_SHAPE_MARGIN:
 		style->shape_margin = parent->shape_margin;
+		break;
+	case CSS_PROP_PERSPECTIVE:
+		style->perspective = parent->perspective;
 		break;
 	case CSS_PROP_SHAPE_IMAGE_THRESHOLD:
 		style->shape_threshold = parent->shape_threshold;
@@ -16895,6 +16903,7 @@ static const struct {
 	{ CSS_PROP_TEXT_INDENT, "text-indent" },
 	{ CSS_PROP_LETTER_SPACING, "letter-spacing" },
 	{ CSS_PROP_WORD_SPACING, "word-spacing" },
+	{ CSS_PROP_PERSPECTIVE, "perspective" },
 	{ CSS_PROP_FONT_SIZE, "font-size" },
 	{ CSS_PROP_FONT_WEIGHT, "font-weight" },
 	{ CSS_PROP_ORPHANS, "orphans" },
@@ -17331,6 +17340,8 @@ cascade_animation_length(
 		return &style->flex_basis;
 	case CSS_PROP_SHAPE_MARGIN:
 		return &style->shape_margin;
+	case CSS_PROP_PERSPECTIVE:
+		return &style->perspective;
 	default:
 		return NULL;
 	}

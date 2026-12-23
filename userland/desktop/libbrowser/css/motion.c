@@ -107,7 +107,8 @@ static const struct motion_length motion_lengths[] = {
 	{ "line-height", "font", offsetof(struct css_style, line_height), 1, 1 },
 	{ "text-indent", "", offsetof(struct css_style, text_indent), 0, 0 },
 	{ "letter-spacing", "", offsetof(struct css_style, letter_spacing), 0, 0 },
-	{ "word-spacing", "", offsetof(struct css_style, word_spacing), 0, 0 }
+	{ "word-spacing", "", offsetof(struct css_style, word_spacing), 0, 0 },
+	{ "perspective", "", offsetof(struct css_style, perspective), 1, 0 }
 };
 /* The first channel of the other fields (the border, the outline and the others of motion_fields), after the lengths. */
 #define MOTION_FIELD_FIRST (MOTION_LENGTH_FIRST + (int)(sizeof(motion_lengths) / sizeof(motion_lengths[0])))

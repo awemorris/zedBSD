@@ -1565,6 +1565,9 @@ struct css_style {
 	/* Whether transform is anything but none (the box then contains its descendants out of the flow). */
 	int transform_set;
 
+	/* perspective: pixels, not negative, or CSS_UNIT_NONE (any other value contains the descendants out of the flow, as a transform does). */
+	struct css_length perspective;
+
 	/*
 	 * The individual transform properties, applied in the order translate, rotate, scale and then transform: the
 	 * translation (x and y in pixels, or a percentage of the border box; z in pixels), the rotation (its axis and its
