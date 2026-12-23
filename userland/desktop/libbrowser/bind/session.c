@@ -50,6 +50,8 @@ struct session_entry {
 	char *id;
 	int manual;
 	int no_referrer;
+	/* Its document came by a form's POST, which a traversal or reload would have to send again. */
+	int posted;
 	int has_classic;
 	int has_state;
 	struct bind_tape classic;
@@ -1170,6 +1172,9 @@ session_leave(
 		memset(&items[index].entry, 0, sizeof(items[index].entry));
 		list[index].handle = items[index].handle;
 		list[index].doc = window->session_doc;
+		/* An entry written back under the same URL keeps what brought its document. */
+		if (session_find(session, items[index].handle, &at) && strcmp(session->entries[at].url, list[index].url) == 0)
+			list[index].posted = session->entries[at].posted;
 	}
 	for (index = 0; index < session->count; index++)
 		session_entry_release(&session->entries[index]);
@@ -1264,6 +1269,7 @@ session_navigate(
 	char *url;
 	size_t at;
 	int found;
+	int posted;
 	int started;
 	int status;
 
@@ -1275,12 +1281,22 @@ session_navigate(
 		return 0;
 	wb_mutex_lock(&session->lock);
 	url = NULL;
+	posted = 0;
 	found = session_writer(window) != NULL && session_find(session, session_handle_of(js_argument(args, count, 0)), &at);
-	if (found)
+	if (found) {
+		posted = session->entries[at].posted;
 		url = session_strdup(session->entries[at].url, strlen(session->entries[at].url));
+	}
 	wb_mutex_unlock(&session->lock);
 	if (!found)
 		return 0;
+
+	/* A form's POST would have to be sent again, which nothing asks the user about. */
+	if (posted) {
+		free(url);
+		bind_console(window, BIND_CONSOLE_WARN, "The page a form's POST brought is not asked for again.");
+		return 0;
+	}
 	if (url == NULL)
 		return ENOMEM;
 	navigator = window;
@@ -1294,7 +1310,7 @@ session_navigate(
 		status = navigator != window ? bind_window_referrer_url(navigator, &referrer) : 0;
 		if (status == 0)
 			status = bind_window_request_navigation(window, navigator != window ? bind_window_origin(navigator) : NULL,
-			    wb_buffer_string(&referrer), navigator != window ? bind_window_referrer_policy(navigator) : 0, url, 0, NULL);
+			    wb_buffer_string(&referrer), navigator != window ? bind_window_referrer_policy(navigator) : 0, url, 0, NULL, NULL);
 		wb_buffer_release(&referrer);
 		started = status == 0;
 	}
@@ -1409,6 +1425,51 @@ bind_session_attach(
 		return 0;
 	}
 	return status == ENOMEM ? status : 0;
+}
+
+/*
+ * Keeps, on the entry the window's document took, whether a form's POST brought
+ * that document.
+ */
+void
+bind_session_set_posted(
+	struct bind_window *window,
+	int posted)
+{
+	struct bind_session *session;
+
+	/* A window without a history has no entry to keep it on. */
+	session = session_of(window);
+	if (session == NULL || window->session_doc == 0)
+		return;
+
+	/* The entry the document took is the current one. */
+	wb_mutex_lock(&session->lock);
+	if (window->session_doc == session->live_doc && session->current < session->count)
+		session->entries[session->current].posted = posted;
+	wb_mutex_unlock(&session->lock);
+}
+
+/* Tells whether a form's POST brought the document of the window's current entry. */
+int
+bind_session_is_posted(
+	struct bind_window *window)
+{
+	struct bind_session *session;
+	int posted;
+
+	/* A window without a history has none. */
+	session = session_of(window);
+	if (session == NULL)
+		return 0;
+
+	/* The current entry, when it is this document's. */
+	posted = 0;
+	wb_mutex_lock(&session->lock);
+	if (window->session_doc != 0 && window->session_doc == session->live_doc && session->current < session->count)
+		posted = session->entries[session->current].posted;
+	wb_mutex_unlock(&session->lock);
+	return posted;
 }
 
 /* Puts the natives of the frame's session history on the prelude's object of natives. */

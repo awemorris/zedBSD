@@ -60,6 +60,8 @@ struct frame_load {
 	/* The URL of the document its request was sent from (allocated; NULL: none) and the referrer policy it was sent under, which document.referrer reads. */
 	char *referrer;
 	int referrer_policy;
+	/* A form's POST brought the response. */
+	int posted;
 };
 
 /*
@@ -1299,6 +1301,7 @@ frame_load_done(
 
 	/* Copies actual response metadata while the loader still owns the borrowed bytes. */
 	net_request_timing(request, &load->timing);
+	load->posted = net_request_posted(request);
 	response = net_request_response(request);
 	load->response.status = response->status;
 	error = wb_buffer_append(&load->response.url, response->url.data, response->url.length);
@@ -2613,6 +2616,7 @@ frame_load_activate(
 	int told;
 	int nosniff;
 	int shown;
+	int attachment;
 	char type[PAGE_DOCUMENT_TYPE_MAX];
 	int error;
 
@@ -2697,6 +2701,14 @@ frame_load_activate(
 
 		/* A 204 or 205 response says there is no document to show: a navigated frame keeps the one it has. */
 		if (load->element->tag != DOM_TAG_OBJECT && (load->response.status == 204 || load->response.status == 205)) {
+			frame_load_drop_handover(load);
+			return 0;
+		}
+
+		/* Nor is an attachment shown, which would be saved as a file. */
+		attachment = page_policy_attachment((const char *)load->response.headers.data, load->response.headers.length);
+		if (load->element->tag != DOM_TAG_OBJECT && attachment) {
+			bind_console(load->element->node.document->view, BIND_CONSOLE_WARN, "Downloads are not supported yet, so no file is saved.");
 			frame_load_drop_handover(load);
 			return 0;
 		}
@@ -2883,6 +2895,9 @@ frame_load_activate(
 
 		/* The sandbox its headers set joins its frame's, before its scripts run. */
 		bind_window_sandbox_add(window, policy);
+
+		/* The history entry the document took keeps whether a form's POST brought it. */
+		bind_session_set_posted(window, load->posted);
 
 		/* The Content-Security-Policies its headers carry, before its scripts run (a blank or srcdoc document has none of its own: it inherits its parent's). */
 		if (!load->blank && !load->srcdoc) {
@@ -3090,6 +3105,7 @@ frame_load_remote(
 	response.status = load->response.status;
 	response.referrer = load->referrer;
 	response.referrer_policy = load->referrer_policy;
+	response.posted = load->posted;
 
 	/* What the parent's document decides for the frame's, which its own agent cannot see. */
 	response.insecure = parent->insecure;
@@ -3207,7 +3223,8 @@ page_remote_loaded(
  * another agent or of its own as its origin says.  The navigation carries the
  * URL of the document that made it (referrer; NULL or empty: none) and the
  * referrer policy it gave (a NET_REFERRER_*; 0: none), and the form-action rules of a form that asked for it (rules;
- * NULL: none), and asks the server again when it is a reload (revalidate).  The page's tasks are held.
+ * NULL: none), what that form posts (post, copied; NULL: nothing), and asks the server again when it is a reload
+ * (revalidate).  The page's tasks are held.
  */
 int
 page_remote_navigate(
@@ -3218,10 +3235,12 @@ page_remote_navigate(
 	int referrer_policy,
 	const char *url,
 	const char *rules,
+	const struct bind_post *post,
 	int revalidate)
 {
 	struct vm_string *string;
 	struct bind_origin *copy;
+	struct bind_post *posted;
 	char *from;
 	char *carried;
 
@@ -3253,10 +3272,20 @@ page_remote_navigate(
 			return ENOMEM;
 		}
 	}
+	posted = NULL;
+	if (post != NULL) {
+		posted = bind_post_create(post->content_type, post->body, post->length);
+		if (posted == NULL) {
+			free(copy);
+			free(from);
+			free(carried);
+			return ENOMEM;
+		}
+	}
 	element->child_navigation = string;
 	dom_node_barrier(&element->node, string);
 	free(element->child_post);
-	element->child_post = NULL;
+	element->child_post = posted;
 	free(element->child_rules);
 	element->child_rules = carried;
 	free(element->child_initiator);

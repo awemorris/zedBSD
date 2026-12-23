@@ -1370,18 +1370,17 @@
       if (typeof name !== 'string' || name === '' || /^_/.test(name)) return null;
       return native.frameFind(name, out, u === undefined ? null : u);
     }
-    // An ancestor of another origin is navigated through its location's href (a frame of another agent's proxy).  A submission that sends
-    // its entries (a POST, entries set) is not: the href would go there as a GET with no entries, and a POST is carried to no window here,
-    // so nothing is navigated, as a window of this origin is not by its own navigation with entries.
-    function otherOrigin(w, u, entries) {
-      if (!w || w === g || entries) return null;
+    // An ancestor of another origin is navigated through its location's href (a frame of another agent's proxy).  A POST's body goes with
+    // that through the native that holds it while the form is sent (setFormPost).
+    function otherOrigin(w, u) {
+      if (!w || w === g) return null;
       try { w.location.href = u; } catch (e) { return null; }
       return true;
     }
     // A window of another origin that a name found, through its location's href (a javascript: URL navigates only a window of the same origin).
-    function namedOther(w, u, entries) {
+    function namedOther(w, u) {
       if (/^\s*javascript:/i.test(u)) return false;
-      return otherOrigin(w, u, entries);
+      return otherOrigin(w, u);
     }
     // The sandboxing flags (the BIND_SANDBOX_* bits of bind/internal.h) the navigations below look at.
     var SANDBOX_POPUPS = 0x1, SANDBOX_TOP = 0x2, SANDBOX_TOP_USER = 0x4, SANDBOX_FORMS = 0x10, SANDBOX_NAVIGATION = 0x200;
@@ -1406,7 +1405,7 @@
     // top-level window that is navigated in its place, as that window's own navigation would be; that window is returned for the caller to
     // navigate.  Returns true when the program was asked, false when nothing is opened.
     var OPEN_GET_ATTRIBUTE = UNCURRY(Element.prototype.getAttribute), OPEN_STRING = String;
-    function openNew(name, u, user, extra, formData) {
+    function openNew(name, u, user, extra) {
       var f = native.sandboxFlags(), post = OBJECT_HAS_OWN(extra, 'post') ? extra.post : null;
       if (f & SANDBOX_POPUPS) return popupRefused("the request was made in a sandboxed frame whose 'allow-popups' permission is not set", u);
       if (native.canOpenWindow())
@@ -1417,7 +1416,7 @@
       if (!topAllowed(true)) return popupRefused("there is no new window to open it in, and the sandboxed frame's 'allow-top-navigation' or 'allow-top-navigation-by-user-activation' permission, which opening it in place of the top-level page needs, is not set", u);
       // The new window it stands for uses the user's activation up.
       native.takeActivation(true);
-      return sameOriginWindow(g.top) || otherOrigin(g.top, u, formData);
+      return sameOriginWindow(g.top) || otherOrigin(g.top, u);
     }
     // The windows navigated check this one's sandbox, with the user's activation when a user's click or submission asked.  extra (rel, policy,
     // post) is what a new window is asked for with.
@@ -1431,20 +1430,20 @@
       var w, post, carried, f = native.sandboxFlags(), out = { navigated: false };
       if (/^\s*_top\s*$/i.test(name) || (/^\s*_parent\s*$/i.test(name) && WINDOW_PARENT(g) === g.top)) {
         if (!topAllowed(user)) return sandboxRefused("the 'allow-top-navigation' permission is not set", u);
-        w = sameOriginWindow(g.top) || otherOrigin(g.top, u, formData);
+        w = sameOriginWindow(g.top) || otherOrigin(g.top, u);
       } else if (/^\s*_parent\s*$/i.test(name)) {
         if (f & SANDBOX_NAVIGATION) return sandboxRefused('the target is not its own descendant', u);
-        w = sameOriginWindow(WINDOW_PARENT(g)) || otherOrigin(WINDOW_PARENT(g), u, formData);
+        w = sameOriginWindow(WINDOW_PARENT(g)) || otherOrigin(WINDOW_PARENT(g), u);
       } else {
-        w = /^\s*_blank\s*$/i.test(name) ? null : namedFrame(name, out, formData || /^\s*javascript:/i.test(u) ? null : u);
-        // A window of another origin (or of an opaque one) is navigated by the native that found it, or through its location's href (neither
-        // with a submission's entries); a window that a name found is never left for another (when it cannot be navigated, nothing is).
+        w = /^\s*_blank\s*$/i.test(name) ? null : namedFrame(name, out, /^\s*javascript:/i.test(u) ? null : u);
+        // A window of another origin (or of an opaque one) is navigated by the native that found it, or through its location's href; a
+        // window that a name found is never left for another (when it cannot be navigated, nothing is).
         if (out.navigated) return true;
-        if (w && !sameOriginWindow(w)) return namedOther(w, u, formData) === true;
+        if (w && !sameOriginWindow(w)) return namedOther(w, u) === true;
         // No window to open it in: a new top-level window (the program's, or in place of the top-level page where it has none).
         // A script URL is not a page to open in a new window: it runs in the window it is navigated in, and there is none.
         if (!w && /^\s*javascript:/i.test(u)) return false;
-        if (!w) w = openNew(/^\s*_blank\s*$/i.test(name) ? '' : name, u, user, extra || {}, formData);
+        if (!w) w = openNew(/^\s*_blank\s*$/i.test(name) ? '' : name, u, user, extra || {});
       }
       if (w === true) return true;
       if (!w) return false;
@@ -2110,11 +2109,13 @@
         // Another window's navigation: a GET goes there with the entries as the query, and a POST with its body in the enctype asked.
         SUBMIT_SET_TIMEOUT(function () {
           if (rules !== true) native.setFormRules(form, rules, u);
+          if (post) native.setFormPost(form, u, post.body, post.type);
           try {
             navigateTarget(target, u, submitter || form, data, user === true,
                 { rel: SUBMIT_GET_ATTRIBUTE(form, 'rel'), policy: null, post: post });
           } finally {
             native.setFormRules(form, null, '');
+            if (post) native.setFormPost(form, '');
           }
         }, 0);
         return;

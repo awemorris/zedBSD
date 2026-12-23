@@ -4222,6 +4222,8 @@ window_release(
 	free(window->top_navigation_rules);
 	free(window->form_rules);
 	free(window->form_rules_url);
+	free(window->form_post);
+	free(window->form_post_url);
 	if (window->open_request != NULL) {
 		bind_open_request_release(window->open_request);
 		free(window->open_request);
