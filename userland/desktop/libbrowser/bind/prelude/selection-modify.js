@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Awe Morris
 // SPDX-License-Identifier: Zlib
 
-  // ---- What Selection.modify() (selection.js) moves a caret by: the drawn places of the page in document order, and the lines, words, sentences and paragraphs made of them
+  // ---- What Selection.modify() (selection.js) moves a caret by: the drawn places of the page in document order (those of one editing region), and the lines, words, sentences and paragraphs made of them
   if (typeof g.Range === 'function' && typeof g.Node === 'function' && typeof g.getComputedStyle === 'function') (function () {
     function getter(proto, name) { return UNCURRY(REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(proto, name).get); }
     var N = g.Node.prototype;
@@ -23,9 +23,28 @@
     var SPACE = /^[ \t\n\r\f]$/, BLANK = /^[ \t\n\r\f]*$/, BREAKS = /[\r\n]/g, KEPT = /^pre|^break/;
     var RTL = /[\u0590-\u08FF\uFB1D-\uFDFF\uFE70-\uFEFF]/, LETTER = /\p{L}/u;
 
-    // What one call of modify() reads of the document: its root and the styles and character boundaries it has asked for.
-    function view(doc) {
-      return { root: doc.body || doc.documentElement, styles: new SAFE_MAP(), clusters: new SAFE_MAP() };
+    // What one call of modify() reads of the document: its root, the editing region the move stays in and the regions,
+    // styles and character boundaries it has asked for.
+    function view(doc, node) {
+      var v = { root: doc.body || doc.documentElement, region: null, regions: new SAFE_MAP(), styles: new SAFE_MAP(), clusters: new SAFE_MAP() };
+      v.region = regionOf(v, KIND(node) === 1 ? node : PARENT(node));
+      return v;
+    }
+    // The editing region an element's content is in: its editing host when it is editable; the outermost element that is
+    // not editable within a host, for what a host holds that is not; else null, the content outside every host.
+    function regionOf(v, element) {
+      var region, e, top;
+      if (!element || KIND(element) !== 1) return null;
+      region = MAP_GET(v.regions, element);
+      if (region !== undefined) return region;
+      region = null;
+      if (isEditable(element)) {
+        for (e = element; e && KIND(e) === 1; e = PARENT(e)) if (isEditingHost(e)) { region = e; break; }
+      } else {
+        for (top = element, e = PARENT(element); e && KIND(e) === 1; top = e, e = PARENT(e)) if (isEditable(e)) { region = top; break; }
+      }
+      MAP_SET(v.regions, element, region);
+      return region;
     }
     function styleOf(v, element) {
       var s = MAP_GET(v.styles, element);
@@ -65,12 +84,16 @@
       while (open(v, node) && LAST(node)) node = LAST(node);
       return node;
     }
+    // Whether a node has places the move may go to: a drawn leaf of the editing region it stays in.
+    function reached(v, node) {
+      return isLeaf(v, node) && shown(v, node) && regionOf(v, PARENT(node)) === v.region;
+    }
     function nextLeaf(v, node) {
-      for (node = following(v, node); node; node = following(v, node)) if (isLeaf(v, node) && shown(v, node)) return node;
+      for (node = following(v, node); node; node = following(v, node)) if (reached(v, node)) return node;
       return null;
     }
     function previousLeaf(v, node) {
-      for (node = preceding(v, node); node; node = preceding(v, node)) if (isLeaf(v, node) && shown(v, node)) return node;
+      for (node = preceding(v, node); node; node = preceding(v, node)) if (reached(v, node)) return node;
       return null;
     }
     // Whether no ancestor keeps a node from being drawn.
@@ -99,7 +122,7 @@
     function placeOf(v, node, offset) {
       var child, i, found, last;
       if (KIND(node) !== 1 && KIND(node) !== 9 && KIND(node) !== 11) {
-        if (isLeaf(v, node) && shown(v, node)) return { n: node, o: offset };
+        if (reached(v, node)) return { n: node, o: offset };
         found = nextLeaf(v, node);
         if (found) return startOf(found);
         found = previousLeaf(v, node);
@@ -108,14 +131,14 @@
       child = FIRST(node);
       for (i = 0; child && i < offset; i++) child = NEXT(child);
       if (child) {
-        if (isLeaf(v, child) && shown(v, child)) return startOf(child);
+        if (reached(v, child)) return startOf(child);
         found = nextLeaf(v, child);
         if (found) return startOf(found);
       }
       // Past the last child: the end of the last leaf inside the node or before it.
       last = node;
       while (LAST(last) && (last === node || open(v, last))) last = LAST(last);
-      if (last !== node && isLeaf(v, last) && shown(v, last)) return endOf(last);
+      if (last !== node && reached(v, last)) return endOf(last);
       found = previousLeaf(v, last);
       return found ? endOf(found) : null;
     }
@@ -300,13 +323,13 @@
       }
       return best;
     }
-    // The same x on the next or previous line or paragraph, or the document's edge when there is none.
-    function across(v, p, forward, paragraph) {
+    // The place nearest x on the next or previous line or paragraph, or the document's edge when there is none.
+    function across(v, p, forward, paragraph, x) {
       var from = rectOf(p), block = blockOf(v, p.n), n = p, r;
       if (!from) return null;
       while ((n = step(v, n, forward))) {
         r = rectOf(n);
-        if (r && (paragraph ? blockOf(v, n.n) !== block : !sameLine(from, r))) return nearest(v, n, forward, from[0]);
+        if (r && (paragraph ? blockOf(v, n.n) !== block : !sameLine(from, r))) return nearest(v, n, forward, x);
       }
       return documentEdge(v, p, forward);
     }
@@ -324,16 +347,18 @@
     // The start of a selection's move: a place at the end of a text whose next text is drawn at the same point is that text's start.
     function canonical(v, node, offset) {
       var next, a, b;
-      if (KIND(node) !== 3 || offset !== DATA(node).length || !isLeaf(v, node) || !shown(v, node)) return [node, offset];
+      if (KIND(node) !== 3 || offset !== DATA(node).length || !reached(v, node)) return [node, offset];
       next = nextLeaf(v, node);
       if (!next || !isText(next) || blockOf(v, next) !== blockOf(v, node)) return [node, offset];
       a = rectOf({ n: node, o: offset });
       b = rectOf(startOf(next));
       return a && b && samePlace(a, b) ? [next, 0] : [node, offset];
     }
-    // Where modify() takes a selection's focus: {forward, anchor, focus} (focus is null when it does not move), or null without a place.
-    SELECTION.modify = function (doc, anchorNode, anchorOffset, focusNode, focusOffset, direction, granularity) {
-      var v = view(doc), p, to = null, forward;
+    // Where modify() takes a selection's focus: {forward, anchor, focus, column} (focus is null when it does not move), or
+    // null without a place.  The column is the document's x a move by lines or paragraphs keeps: the one given (null: none
+    // is kept), else the focus's.
+    SELECTION.modify = function (doc, anchorNode, anchorOffset, focusNode, focusOffset, direction, granularity, column) {
+      var v = view(doc, focusNode), p, from, to = null, forward;
       if (!v.root) return null;
       p = placeOf(v, focusNode, focusOffset);
       if (!p) return null;
@@ -343,12 +368,14 @@
       else if (granularity === 'word') to = word(v, p, forward);
       else if (granularity === 'sentence') to = sentence(v, p, forward, false);
       else if (granularity === 'sentenceboundary') to = sentence(v, p, forward, true);
-      else if (granularity === 'line') to = across(v, p, forward, false);
-      else if (granularity === 'paragraph') to = across(v, p, forward, true);
-      else if (granularity === 'lineboundary') to = lineEdge(v, p, forward);
+      else if (granularity === 'line' || granularity === 'paragraph') {
+        from = rectOf(p);
+        if (column === null && from) column = from[0] + SCROLL_X(g);
+        to = across(v, p, forward, granularity === 'paragraph', column - SCROLL_X(g));
+      } else if (granularity === 'lineboundary') to = lineEdge(v, p, forward);
       else if (granularity === 'paragraphboundary') to = forward ? runEnd(v, run(v, p.n)) : runStart(v, run(v, p.n));
       else to = documentEdge(v, p, forward);
       if (to && !forward) to = upstream(v, to);
-      return { forward: forward, anchor: canonical(v, anchorNode, anchorOffset), focus: to && boundary(to) };
+      return { forward: forward, anchor: canonical(v, anchorNode, anchorOffset), focus: to && boundary(to), column: column };
     };
   })();
