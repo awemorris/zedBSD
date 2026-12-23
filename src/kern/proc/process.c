@@ -145,6 +145,7 @@ static void detach_tty_from_list_locked(struct process *list, pid_t session, str
 static uid_t process_real_uid(struct process *process);
 static int wait_selector_matches(const struct process *child, pid_t selector, pid_t caller_pgrp);
 static void notify_parent_job_event_tree_locked(struct process *process, int code, int status);
+static void process_exit_notify_locked(struct process *process, struct process *parent);
 static void process_stop_locked(struct process *process, int signo);
 static void process_stop_notify(void *argument);
 static int process_continue_locked(struct process *process, int report_continued);
@@ -3048,11 +3049,8 @@ process_thread_retired(
 	struct process *parent;
 	struct thread *member;
 	struct vmspace *dead_vmspace;
-	struct signal_info info;
 	unsigned long irq;
 	unsigned long process_irq;
-	uid_t real_uid;
-	int notify;
 	int autoreap;
 	int borrowing;
 	int final_cleanup;
@@ -3062,8 +3060,6 @@ process_thread_retired(
 	borrowing = 0;
 	parent = NULL;
 	dead_vmspace = NULL;
-	real_uid = 0;
-	notify = 0;
 	autoreap = 0;
 	final_cleanup = 0;
 	last = 1;
@@ -3094,12 +3090,7 @@ process_thread_retired(
 		parent = process->parent;
 		if (parent != NULL)
 			process_ref(parent);
-		notify = parent != NULL && parent != &process0;
 		autoreap = (process->flags & PROCESS_AUTOREAP) != 0;
-
-		/* The parent's wait may free the credential once it is woken below. */
-		if (process->cred != NULL)
-			real_uid = process->cred->ruid;
 
 		/*
 		 * No task can enter this address space again, so the zombie
@@ -3135,21 +3126,6 @@ process_thread_retired(
 		 */
 		if (borrowing && dead_vmspace != NULL)
 			vmspace_borrow_end(dead_vmspace);
-
-		/* How the child ended, for the parent's SIGCHLD. */
-		if (notify) {
-			kern_memset(&info, 0, sizeof(info));
-			if ((process->exit_status & 0x7f) == 0)
-				info.code = CLD_EXITED;
-			else
-				info.code = CLD_KILLED;
-			info.pid = process->pid;
-			info.uid = real_uid;
-			if (info.code == CLD_EXITED)
-				info.status = (process->exit_status >> 8) & 0xff;
-			else
-				info.status = process->exit_status & 0x7f;
-		}
 	}
 
 	spin_unlock_irqrestore(&process->lock, process_irq);
@@ -3160,12 +3136,8 @@ process_thread_retired(
 	 * are the waiters woken: a parent whose wait reports the exit already
 	 * has the signal pending when it unblocks it.
 	 */
-	if (final_cleanup) {
-		if (notify)
-			(void)signal_send_process_info(parent, SIGCHLD, &info);
-		if (parent != NULL)
-			child_waiters_wake(parent);
-	}
+	if (final_cleanup)
+		process_exit_notify_locked(process, parent);
 
 	spin_unlock_irqrestore(&process_tree_lock, irq);
 
@@ -3750,6 +3722,41 @@ notify_parent_job_event_tree_locked(
 
 	if ((action_flags & SA_NOCLDSTOP) == 0)
 		(void)signal_send_process_info(parent, SIGCHLD, &info);
+	child_waiters_wake(parent);
+}
+
+/* Sends the parent of a zombie its SIGCHLD and wakes its waiters; the caller holds the tree lock. */
+static void
+process_exit_notify_locked(
+	struct process *process,
+	struct process *parent)
+{
+	struct signal_info info;
+
+	/* Reports nothing without a parent. */
+	if (parent == NULL)
+		return;
+
+	/* The kernel process takes no signal; its waiters are woken all the same. */
+	if (parent != &process0) {
+		/* Describes how the child ended. */
+		kern_memset(&info, 0, sizeof(info));
+		if ((process->exit_status & 0x7f) == 0)
+			info.code = CLD_EXITED;
+		else
+			info.code = CLD_KILLED;
+		info.pid = process->pid;
+		info.uid = process_real_uid(process);
+		if (info.code == CLD_EXITED)
+			info.status = (process->exit_status >> 8) & 0xff;
+		else
+			info.status = process->exit_status & 0x7f;
+
+		/* Makes the signal pending before the waiters can report the exit. */
+		(void)signal_send_process_info(parent, SIGCHLD, &info);
+	}
+
+	/* Lets a sleeping wait look again. */
 	child_waiters_wake(parent);
 }
 
