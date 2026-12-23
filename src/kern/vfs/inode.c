@@ -128,6 +128,7 @@ static unsigned inode_resident_total;
 static int inode_create_locked(struct inode *i, const struct componentname *n, const struct inode_creation_request *request, struct inode **r);
 static int inode_mkdir_locked(struct inode *i, const struct componentname *n, const struct inode_creation_request *request, struct inode **r);
 static int inode_mknod_locked(struct inode *i, const struct componentname *n, const struct inode_creation_request *request, struct inode **r);
+static int new_name_check(struct inode *directory, const struct componentname *name);
 static int inode_unlink_locked(struct inode *i, const struct componentname *n);
 static int inode_rmdir_locked(struct inode *i, const struct componentname *n);
 static int inode_rename_locked(struct inode *od, const struct componentname *on, struct inode *nd, const struct componentname *nn, unsigned flags);
@@ -2262,6 +2263,33 @@ inode_mkdir_locked(
 	return 0;
 }
 
+/* Refuses to make a non-directory under a name a slash follows: EEXIST when the name is taken, ENOENT when it is free. */
+static int
+new_name_check(
+	struct inode *directory,
+	const struct componentname *name)
+{
+	struct inode *existing;
+	int error;
+
+	/* A slash after the name leaves nothing to make under it here. */
+	if ((name->cn_flags & COMPONENT_DIRECTORY) != 0) {
+		/* Tells a taken name from a free one, which the lookup reports. */
+		error = inode_lookup(directory, name, &existing);
+		if (error != 0)
+			return error;
+
+		/* Gives back the object, of which only its being there matters. */
+		inode_release(existing);
+
+		/* Reports the taken name. */
+		return EEXIST;
+	}
+
+	/* Succeeded: the new object may take the name. */
+	return 0;
+}
+
 /*
  * Creates a FIFO, socket, or device node in a directory.
  */
@@ -2287,6 +2315,11 @@ inode_mknod_locked(
 		return EOPNOTSUPP;
 	if (readonly(i))
 		return EROFS;
+
+	/* Refuses a slash after the name, as only a directory may take one. */
+	error = new_name_check(i, n);
+	if (error != 0)
+		return error;
 
 	/* Delegates to the filesystem. */
 	if (i->i_op != NULL && i->i_op->mknod != NULL)
@@ -2331,6 +2364,12 @@ inode_unlink_locked(
 	error = inode_lookup(i, n, &target);
 	if (error != 0)
 		return error;
+
+	/* A slash after the name asks for a directory. */
+	if ((n->cn_flags & COMPONENT_DIRECTORY) != 0 && target->i_type != INODE_DIR) {
+		inode_release(target);
+		return ENOTDIR;
+	}
 
 	/* Preserves mounted and bound namespace anchors. */
 	error = mount_namespace_check_inode(target);
@@ -2498,6 +2537,14 @@ inode_rename_locked(
 	error = inode_lookup(od, on, &source);
 	if (error != 0)
 		return error;
+
+	/* A slash after the old name asks for a directory. */
+	if ((on->cn_flags & COMPONENT_DIRECTORY) != 0 && source->i_type != INODE_DIR) {
+		inode_release(source);
+		return ENOTDIR;
+	}
+
+	/* Keeps a source that a mount covers, or that holds one, in its place. */
 	error = mount_namespace_check_inode(source);
 	if (error != 0) {
 		inode_release(source);
@@ -2537,6 +2584,16 @@ inode_rename_locked(
 			backing_mutation_end(&source_guard);
 			inode_release(source);
 			return EEXIST;
+		}
+
+		/* A slash after the new name asks for a directory; a directory already there is judged below. */
+		if ((nn->cn_flags & COMPONENT_DIRECTORY) != 0 &&
+		    source->i_type != INODE_DIR &&
+		    target->i_type != INODE_DIR) {
+			inode_release(target);
+			backing_mutation_end(&source_guard);
+			inode_release(source);
+			return ENOTDIR;
 		}
 
 		error = mount_namespace_check_inode(target);
@@ -2595,6 +2652,12 @@ inode_rename_locked(
 		backing_mutation_end(&source_guard);
 		inode_release(source);
 		return error;
+	} else if ((nn->cn_flags & COMPONENT_DIRECTORY) != 0 &&
+	    source->i_type != INODE_DIR) {
+		/* A free new name with a slash after it takes only a directory. */
+		backing_mutation_end(&source_guard);
+		inode_release(source);
+		return ENOTDIR;
 	}
 
 	/* Runs the filesystem rename and updates both directories. */
@@ -2676,6 +2739,11 @@ inode_link_locked(
 	if (readonly(directory))
 		return EROFS;
 
+	/* Refuses a slash after the new name, which a link to a non-directory cannot take. */
+	error = new_name_check(directory, name);
+	if (error != 0)
+		return error;
+
 	/*
 	 * Refuses a target whose last name was removed.
 	 *
@@ -2741,6 +2809,11 @@ inode_symlink_locked(
 		return ENOENT;
 	if (readonly(directory))
 		return EROFS;
+
+	/* Refuses a slash after the name, which a symbolic link cannot take. */
+	error = new_name_check(directory, name);
+	if (error != 0)
+		return error;
 
 	/* Delegates to the filesystem. */
 	if (directory->i_op != NULL && directory->i_op->symlink != NULL)

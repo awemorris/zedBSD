@@ -278,7 +278,8 @@ or
 .B \-E
 it is an error to give
 .B \-o
-and more than one file operand.
+and more than one file operand that is a source;
+a file for the linker, which is unused then, does not count.
 When more than one of the three is given, the one that stops at the earliest
 stage counts, in any order:
 .B \-E
@@ -299,6 +300,15 @@ The link command shows with
 the directories where a
 .B \-l
 library is looked for, in the order of the search.
+It has every word the linker is given, those of
+.B \-Wl,
+and
+.B \-Xlinker
+in their place among the inputs, and is a command of
+.BR ld (1)
+that makes the same output, except that a source compiled in the same command
+has no object file and stands as
+.BI <memory: name >\fR.\fP
 The preprocessing of a source is followed by the list of the directories its
 .B #include
 lines search, in the form of other compilers: the lines
@@ -827,6 +837,19 @@ does not end in a newline.
 Like
 .BR \-pedantic ,
 but report the extensions as errors.
+The missing newline stays a warning.
+.TP
+.B \-Wpedantic
+The same as
+.BR \-pedantic .
+.TP
+.B \-Wno-pedantic
+Take back an earlier
+.B \-pedantic
+or
+.BR \-pedantic-errors ,
+and with it everything that the option changed.
+The last of the options wins.
 .TP
 .B \-w
 Do not show any warning.
@@ -851,10 +874,44 @@ is given.
 .B \-Werror
 Count every warning about a source as an error: no output is written for that
 source.
+The warning about
+.B \-flto
+is an error of the whole command.
 The warnings of the assembler and of the linker, and the one about a file that
 is not used because nothing is linked, stay warnings; for the assembler there
 is
 .BR \-Wa,\-\-fatal\-warnings .
+.TP
+.B \-Wnewline-eof
+Warn about a file (not a system header) whose last line does not end in a
+newline, without
+.B \-pedantic
+too.
+.TP
+.B \-Wno-newline-eof
+Do not warn about it, with
+.B \-pedantic
+or
+.B \-pedantic-errors
+either.
+The last of the two options wins.
+.TP
+.B \-Werror=newline-eof
+Report such a file as an error.
+A later
+.B \-Wnewline-eof
+does not change that, and a later
+.B \-Wno-newline-eof
+does.
+.TP
+.B \-Wno-error=newline-eof
+Make an earlier
+.B \-Werror=newline-eof
+the same as
+.BR \-Wnewline-eof .
+It has no other effect: under
+.B \-Werror
+the warning is still an error.
 .TP
 .B \-Wunknown-pragmas
 Warn about each
@@ -879,6 +936,20 @@ sequential code.
 Cancel an earlier
 .BR \-fopenmp .
 The last of the two options wins.
+.TP
+.B \-flto
+.TQ
+.BI \-flto= name
+There is no link-time optimization: a command that compiles or links warns, and
+makes ordinary objects and programs.
+With
+.B \-Werror
+the warning is an error.
+.TP
+.B \-fno-lto
+Cancel an earlier
+.BR \-flto .
+The last of the options wins.
 .TP
 .B \-ffreestanding
 Compile for a freestanding implementation:
@@ -1499,6 +1570,8 @@ floating point is that of SSE already.
 .TQ
 .BR \-mno-3dnow ", " \-mno-3dnowa
 .TQ
+.B \-mno-fxsr
+.TQ
 .B \-mno-sse3
 .TQ
 .B \-mno-ssse3
@@ -1510,7 +1583,8 @@ floating point is that of SSE already.
 .BI \-mno-avx512 set
 .TQ
 .BI \-mno-avx other
-On x86_64 and i386, accepted with no effect: the code uses none of these units.
+On x86_64 and i386, accepted with no effect: the code uses none of these units and
+instructions.
 The
 .I set
 and
@@ -1704,6 +1778,16 @@ a shared object
 .BR .so ,
 or a name with no suffix) is an input of the link, and is unused, with a
 warning, when the link is not done.
+A
+.B .s
+is unused in the same way with
+.BR \-S ,
+.B \-E
+and
+.BR \-fsyntax\-only .
+.B \-Werror
+makes no error of these warnings.
+A file that does not exist is an error, though, whether or not it would be used.
 .PP
 The operands are taken in the order they are written.
 The objects made from sources and the files for the linker are linked in that
@@ -1736,6 +1820,36 @@ and its make rule lists only the headers.
 A command line with no file operand is an error, except
 .B \-v
 alone.
+.SS Arguments from a file
+An argument
+.BI @ file
+is replaced by the arguments that are written in the file, before anything else
+is done with the command line.
+It may stand anywhere, for an option, for the argument of an option or for an
+operand, and behind
+.B \-\-
+too.
+A build system uses it for a command line that is too long for the system.
+.PP
+The arguments in the file are separated by white space.
+A single or a double quote keeps the white space up to the next quote of its
+kind in the argument; two quotes with nothing between them are an empty
+argument.
+A backslash takes the character after it as it is, in quotes too.
+There are no comments and no other special characters.
+.PP
+An argument
+.BI @ file
+in the file is read in the same way.
+Its name is relative to the working directory, not to the file it is written
+in.
+One command reads at most 2000 files, which hold at most 64 MiB together: a
+file that names itself is an error.
+.PP
+An argument whose file cannot be opened is taken as it is written, so it is an
+operand with that name, and an error when there is no file of that name either.
+A file that opens but cannot be read, such as a directory, and one that has a
+NUL character are usage errors.
 .SH ENVIRONMENT
 .TP
 .B SOURCE_DATE_EPOCH
@@ -2422,6 +2536,28 @@ of two
 .B int
 members, say) is reached through them too, by every operation, since an
 instruction needs the alignment.
+So is a complex object less aligned than its size, and one whose type is a
+typedef that an
+.B aligned
+attribute gives less than its usual alignment.
+Only the
+.B __sync_
+operations below are instructions whatever the alignment of the type.
+.PP
+The compound assignments,
+.B ++
+and
+.B \-\-
+on an atomic
+.B _BitInt
+and the operations of
+.I stdatomic.h
+compute in the width of the type and wrap there, whatever the size of the
+object is.
+The fetch operations of
+.I stdatomic.h
+take a 128-bit integer as well, which the functions of the library read and
+exchange.
 .PP
 The GNU spellings of the atomic operations are accepted on an object that need not
 be atomic:
@@ -2462,6 +2598,21 @@ and
 .BR __ATOMIC_SEQ_CST
 (0 to 5).
 .PP
+.BI __atomic_always_lock_free( size ", " pointer )
+and
+.B __atomic_is_lock_free
+are constants: 1 when an operation of that many bytes on an object of the type
+that
+.I pointer
+points to is done by instructions, and 0 when it calls the library.
+The answer takes the alignment from the type, so a
+.B "void *"
+or a
+.B "char *"
+is 1 only for a size of 1, and a null pointer of any type asks about an object
+that is aligned to its size.
+The pointer is not evaluated.
+.PP
 .BR __atomic_load ,
 .BR __atomic_store ,
 .B __atomic_exchange
@@ -2493,7 +2644,10 @@ and so on, whose value is the new one,
 .B __sync_lock_release
 and
 .BR __sync_synchronize .
-They work on an integer or a pointer of 1, 2, 4 or 8 bytes and order as
+They work on an integer or a pointer of 1, 2, 4 or 8 bytes, always with
+instructions of the target, even where the type is less aligned than its size;
+the object has to have the alignment that the instructions of the target need.
+They order as
 .BR __ATOMIC_SEQ_CST ,
 except that
 .B __sync_lock_test_and_set
@@ -2508,6 +2662,16 @@ or
 .B _8
 takes its object as a volatile unsigned integer of that many bytes.
 Arguments beyond those an operation takes are not evaluated.
+.PP
+The GNU fetch operations, and the
+.B __sync_
+operations whose name has no size, do not take a
+.B _BitInt
+that does not fill its bytes: one of 7 bits is an error, and one of 8 or 32 bits
+is accepted.
+The operations of
+.I stdatomic.h
+take every width.
 .PP
 A GNU operation adds its value to a pointer object in bytes, and takes a
 pointer object in every fetch operation.
@@ -2635,13 +2799,42 @@ A file that holds
 .B #pragma once
 and one that an include guard hides is not read again.
 .PP
-The only pragma that
 .B cc
-acts on is
-.BR "#pragma once" ;
-it is not written to the output of
+acts on
+.BR "#pragma once" ,
+which is not written to the output of
 .BR \-E ,
-and in the main file it draws a warning.
+and which draws a warning in the main file, and on
+.BR "#pragma GCC target" ,
+.BR push_options ,
+.B pop_options
+and
+.BR reset_options .
+The strings of
+.BR "#pragma GCC target" ,
+in parentheses or not, add to the words of the
+.B target
+attribute for the functions after it, before the words of the attributes of
+the function itself;
+.B push_options
+saves the words in force and
+.B pop_options
+goes back to them, and
+.B reset_options
+forgets them.
+The definition of a function for which a word that the attribute refuses is in
+force, at the definition or at another declaration of the function, before or
+after it, is an error, for a
+.B static
+function under the same condition as with the attribute.
+The names in these lines are not expanded as macros.
+A
+.B pop_options
+without its
+.B push_options
+and a
+.B target
+without a string are ignored with a warning.
 Every other pragma, including those whose first word is
 .B omp
 and
@@ -2812,6 +3005,11 @@ value 0 + 2i.
 In every revision.
 An integer constant with the suffix is an error, because there are no complex
 integer types.
+.TP
+.B "~ of a complex number"
+The conjugate of the number: the imaginary part has the opposite sign and the
+type is that of the operand, with no promotion.
+In every revision.
 .TP
 .B typeof
 The keyword is read from C23 on; the spelling
@@ -3562,19 +3760,81 @@ On a
 function it changes nothing and is accepted.
 .PP
 .B target
-is an error when its string has the word
+on a function is an error when a word of its strings takes the floating-point
+registers away and no later word takes that back:
 .B general-regs-only
-(on x86_64, i386 and arm64),
+on x86_64, i386 and arm64,
 .B no-sse
-or
+and
 .B no-sse2
-(on x86_64, with no
-.B sse2
-after it), or the modifier
+on x86_64, and the modifiers
 .B +nofp
-or
+and
 .B +nosimd
-(on arm64): the compiler keeps a whole unit out of the floating-point registers,
+on arm64.
+On x86_64 a later word that needs SSE2 takes all three words back:
+.BR sse2 ,
+.BR sse3 ,
+.BR ssse3 ,
+.BR sse4 ,
+.BR sse4.1 ,
+.BR sse4.2 ,
+.BR sse4a ,
+.BR fma ,
+.BR fma4 ,
+.BR xop ,
+.BR f16c ,
+.BR aes ,
+.BR pclmul ,
+.BR sha ,
+.BR sha512 ,
+.BR sm3 ,
+.BR sm4 ,
+.BR vaes ,
+.BR vpclmulqdq ,
+.BR kl ,
+.B widekl
+and every word that begins with
+.BR avx .
+On arm64 a later
+.B +fp
+or
+.B +fp16
+takes
+.B +nofp
+back, and a later
+.BR +simd ,
+.BR +crypto ,
+.BR +aes ,
+.BR +sha2 ,
+.BR +dotprod ,
+.BR +rdma ,
+.B arch=
+or
+.B cpu=
+both modifiers; nothing takes
+.B general-regs-only
+back there or on i386.
+The strings may be in more parentheses, and the
+.B target
+attributes of one declaration are read as one.
+A
+.B static
+function, inline or not, is an error only when the program can reach it: when an
+external function, another
+.B static
+function that can be reached, an initializer at file scope, an alias or one of
+the attributes
+.BR used ,
+.B constructor
+and
+.B destructor
+refers to it or keeps it.
+With
+.B \-fsyntax\-only
+such functions are not looked at, and neither are the pragmas at a declaration
+that comes after the definition.
+The compiler keeps a whole unit out of the floating-point registers,
 with the option
 .BR \-mgeneral-regs-only ,
 and not one function.

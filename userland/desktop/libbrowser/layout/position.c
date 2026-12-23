@@ -168,7 +168,7 @@ static int position_place(struct layout_tree *tree, struct layout_box *box, cons
 static int position_place_once(struct layout_tree *tree, struct layout_box *box, const struct position_block *containing);
 static int position_height_limit(const struct css_length *limit, layout_unit area_height, layout_unit frame, layout_unit *bound);
 static void position_content_width(struct css_length *length, layout_unit area_width, layout_unit frame);
-static void position_parent_area(struct layout_box *box);
+static void position_parent_area(const struct layout_tree *tree, struct layout_box *box);
 static int position_place_fallbacks(struct layout_tree *tree, struct layout_box *box, const struct position_block *containing);
 static int position_restore(struct layout_tree *tree, struct layout_box *box, const struct layout_box *saved);
 static int position_fits(const struct layout_box *box, const struct position_block *containing);
@@ -193,6 +193,7 @@ static int position_splits(const struct layout_box *box);
 static layout_unit position_measured_width(const struct layout_box *box, int narrow, const struct position_floats *before, int depth);
 static layout_unit position_columns_width(const struct layout_box *box, int depth);
 static layout_unit position_block_width(const struct layout_box *child, int narrow, const struct position_floats *before, int depth);
+static int position_height_carried(const struct layout_box *child, layout_unit *width);
 static layout_unit position_limited_width(const struct layout_box *box, layout_unit width);
 static layout_unit position_fixed_frame(const struct layout_box *box);
 static layout_unit position_sum(layout_unit first, layout_unit second);
@@ -2359,11 +2360,14 @@ position_block_width(
 	int depth)
 {
 	layout_unit width;
+	int carried;
 
-	/* The content: measured and limited, or the width the child was given. */
+	/* The content: the width the child was given, or the one its ratio gives, or measured, and limited. */
 	width = child->width;
 	if (child->style->width.unit == CSS_UNIT_AUTO || css_length_relative(&child->style->width)) {
-		width = position_measured_width(child, narrow, before, depth + 1);
+		carried = position_height_carried(child, &width);
+		if (!carried)
+			width = position_measured_width(child, narrow, before, depth + 1);
 		width = position_limited_width(child, width);
 	}
 
@@ -2372,6 +2376,43 @@ position_block_width(
 
 	/* The border box's width. */
 	return width;
+}
+
+/*
+ * Finds the content width that the ratio of a child laid out already gives
+ * from its pixel height, for the intrinsic width of the box it is in, and
+ * returns 1; or returns 0 when it has none.  It is no less than the
+ * content's narrowest width, where that is the automatic minimum.
+ */
+static int
+position_height_carried(
+	const struct layout_box *child,
+	layout_unit *width)
+{
+	const struct css_style *style;
+	layout_unit height;
+	layout_unit limit;
+
+	/* Only a horizontal box with a ratio and a height in pixels, not a picture. */
+	style = child->style;
+	if (child->replaced || style->aspect_ratio <= 0.0f || style->height.unit != CSS_UNIT_PX || style->writing_mode != CSS_WRITING_HORIZONTAL_TB)
+		return 0;
+
+	/* The height within its maximum and its minimum, which wins (-1 for one not in pixels). */
+	height = layout_from_px(style->height.value);
+	limit = position_height(&style->max_height, -1);
+	if (limit >= 0 && height > limit)
+		height = limit;
+	limit = position_height(&style->min_height, -1);
+	if (height < limit)
+		height = limit;
+
+	/* The width it gives, no less than the content's narrowest, known when the child was held to it. */
+	*width = position_carry(child, position_fixed_frame(child), height);
+	if (child->min_content_known && *width < child->min_content && style->min_width.unit == CSS_UNIT_AUTO &&
+	    style->overflow_x == CSS_OVERFLOW_VISIBLE && style->overflow_y == CSS_OVERFLOW_VISIBLE)
+		*width = child->min_content;
+	return 1;
 }
 
 /*
@@ -3318,6 +3359,7 @@ position_content_width(
 /* Gives a box whose static position fills its parent's content box the area from there to the far edges (a fieldset's legend takes the room before it). */
 static void
 position_parent_area(
+	const struct layout_tree *tree,
 	struct layout_box *box)
 {
 	const struct layout_box *parent;
@@ -3328,6 +3370,12 @@ position_parent_area(
 	parent = box->parent;
 	left = parent->x + parent->border[CSS_LEFT] + parent->padding[CSS_LEFT];
 	top = parent->y + parent->border[CSS_TOP] + parent->padding[CSS_TOP];
+
+	/* A box fixed to the viewport has the scroll in its static position already (position_place): its parent's box moves with it. */
+	if (box->static_scrolled) {
+		left += tree->scroll_x;
+		top += tree->scroll_y;
+	}
 
 	/* The static position names the area's left or right edge, and its top. */
 	box->static_x_area_width = left + parent->width - box->static_x;
@@ -3414,7 +3462,7 @@ position_place_once(
 	 * https://drafts.csswg.org/css-flexbox-1/#abspos-items
 	 */
 	if (box->static_fills_parent && box->parent != NULL)
-		position_parent_area(box);
+		position_parent_area(tree, box);
 
 	/* Insets and sizes with anchor functions are finished against the containing block. */
 	if (layout_anchor_wanted(box)) {

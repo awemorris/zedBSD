@@ -34,7 +34,8 @@ const struct variable_scope make_global_scope = {&make_global_variables, NULL};
 /*
  * Set by .EXPORT_ALL_VARIABLES and by an export without a name: every
  * variable that is not built in, with a valid name, goes to the environment
- * of the recipes, but for SHELL.
+ * of the recipes, but for SHELL.  Those that make sets as a makefile would
+ * go too: CURDIR, MAKEFILE_LIST, MAKEOVERRIDES and MFLAGS.
  */
 static int export_all;
 
@@ -314,6 +315,8 @@ variable_assign(
  * never comes from the environment.  So are MFLAGS and MAKEOVERRIDES, which
  * each make writes from its own options and variables.  It writes MAKEFLAGS
  * from them too, so that -e does not put that above the makefiles.
+ * MAKEFILE_LIST starts empty, with -e too: the makefiles of the make above
+ * are not among those this one reads.
  */
 void
 variable_import_environment(
@@ -322,12 +325,14 @@ variable_import_environment(
 	enum variable_origin origin;
 	struct variable *variable;
 	const char *equals;
+	const char *value;
 	char *name;
 	size_t index;
 	int shell;
 	int flags;
 	int overrides;
 	int all_flags;
+	int makefiles;
 
 	/* Each entry with a name before its =. */
 	for (index = 0; environment[index] != NULL; index++) {
@@ -347,9 +352,17 @@ variable_import_environment(
 		if (make_options.environment_overrides && all_flags != 0)
 			origin = ORIGIN_ENVIRONMENT_OVERRIDE;
 
+		/* The makefiles are listed from the first that this make reads. */
+		value = equals + 1;
+		makefiles = strcmp(name, "MAKEFILE_LIST");
+		if (makefiles == 0) {
+			value = "";
+			origin = ORIGIN_ENVIRONMENT;
+		}
+
 		/* The variable, unless it is one of those left out. */
 		if (shell != 0 && flags != 0 && overrides != 0) {
-			variable = variable_set_value(&make_global_variables, name, equals + 1, FLAVOR_RECURSIVE, origin);
+			variable = variable_set_value(&make_global_variables, name, value, FLAVOR_RECURSIVE, origin);
 			variable->environment = equals + 1;
 		}
 

@@ -6,16 +6,17 @@
  */
 
 /*
- * The PIN's keypad of the login screen and the lock screen (lock-keypad.c,
- * ws199-p001 section 3.8): drawn just under the field while it takes a
- * PIN, so a machine without a keyboard (a tablet) can type one.  The
- * digits 3 by 4, and for a security key's PIN "ABC" turns it into the
- * letters (with Shift); the Software Security Key's PIN has the
- * digits alone.  A physical keyboard types as well.
+ * The PIN's keypad of the login screen and the lock screen (lock-keypad.c):
+ * drawn just under the field while it takes a PIN, so a machine without a
+ * keyboard (a tablet) can type one.  The digits 3 by 4, and for a security
+ * key's PIN "ABC" turns it into the letters (with Shift), from which two
+ * faces of symbols are reached, so every printable ASCII character can be
+ * typed; the Software Security Key's PIN has the digits alone.  A physical
+ * keyboard types as well.
  *
  * It knows nothing of the server or the fonts: the caller hands it the
- * place and a press, and draws and types what it says (greeter.c).  So
- * the host tests run it alone.  Every size is in logical pixels.
+ * place and a press, and draws (lock-keypad-draw.c) and types what it says.
+ * So the host tests run it alone.  Every size is in logical pixels.
  */
 
 #ifndef KWL_LOCK_KEYPAD_H
@@ -38,13 +39,23 @@ enum kwl_keypad_action {
 	KWL_KEYPAD_ENTER,
 	KWL_KEYPAD_LETTERS,
 	KWL_KEYPAD_DIGITS,
-	KWL_KEYPAD_SHIFT
+	KWL_KEYPAD_SHIFT,
+	KWL_KEYPAD_SYMBOLS,
+	KWL_KEYPAD_MORE
 };
 
-/* The keypad's state: the digits alone (the PIN), the letters shown, and the capitals. */
+/* The faces a keypad shows: the digits, the letters, and two of symbols. */
+enum kwl_keypad_face {
+	KWL_KEYPAD_FACE_DIGITS,
+	KWL_KEYPAD_FACE_LETTERS,
+	KWL_KEYPAD_FACE_SYMBOLS,
+	KWL_KEYPAD_FACE_MORE
+};
+
+/* The keypad's state: the digits alone (the PIN), the face shown, and the capitals. */
 struct kwl_keypad {
 	unsigned digits_only;
-	unsigned letters;
+	enum kwl_keypad_face face;
 	unsigned upper;
 };
 

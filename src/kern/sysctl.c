@@ -32,6 +32,7 @@
 #include "kern/thread.h"
 #include "kern/vmspace.h"
 #include "kern/exec-stack.h"
+#include "kern/cred.h"
 #include <kern/kcrt.h>
 #include <kern/os-name.h>
 
@@ -218,6 +219,7 @@ static int sysctl_writeback(const int *name, void *oldp, size_t *oldlenp, const 
 static int oid_compare(const int *a, unsigned alen, const int *b, unsigned blen);
 static const struct sysctl_leaf *find_oid(const int *oid, unsigned oidlen);
 static int sysctl_output(void *oldp, size_t *oldlenp, const void *value, size_t size);
+static int sysctl_process_path(struct process *caller, pid_t pid, void *oldp, size_t *oldlenp);
 static int sysctl_gpu_stages(void *oldp, size_t *oldlenp, const void *newp, size_t newlen);
 static int sysctl_boot_parameter(enum kern_boot_parameter_key key, void *oldp, size_t *oldlenp, const void *newp, size_t newlen);
 static int sysctl_meta(int operation, void *oldp, size_t *oldlenp, const void *newp, size_t newlen);
@@ -638,7 +640,7 @@ kern_sysctl(
 		return sysctl_output(oldp, oldlenp, selector, kern_strlen(selector) + 1);
 	}
 
-	/* Reports the current process's executable path or initial stack bounds. */
+	/* Reports a process's executable path, or the caller's initial stack bounds. */
 	if (namelen == 4 && name[0] == CTL_KERN && name[1] == KERN_PROC &&
 	    (name[2] == KERN_PROC_PATHNAME || name[2] == KERN_PROC_STACK)) {
 		struct process *process;
@@ -649,8 +651,21 @@ kern_sysctl(
 		process = (curthread != NULL) ? curthread->proc : NULL;
 		if (process == NULL)
 			return EINVAL;
-		if ((int)name[3] != -1 && (pid_t)name[3] != process->pid)
-			return ESRCH;
+		if ((int)name[3] != -1 && (pid_t)name[3] != process->pid) {
+			/* Only the executable's path is told about another process. */
+			if (name[2] != KERN_PROC_PATHNAME)
+				return ESRCH;
+
+			/* Reports the other process's path, if the caller may see it. */
+			error = sysctl_process_path(process, (pid_t)name[3], oldp, oldlenp);
+
+			/* Reports why the path could not be given. */
+			if (error != 0)
+				return error;
+
+			/* Succeeded: the path, or its size, is the caller's. */
+			return 0;
+		}
 		if (name[2] == KERN_PROC_PATHNAME) {
 			if (process->exec_path[0] == '\0')
 				return ENOENT;
@@ -947,6 +962,72 @@ sysctl_output(
 	kern_memcpy(oldp, value, size);
 
 	/* Reports the copied value. */
+	return 0;
+}
+
+/*
+ * Copies out another process's executable path, for root and for a caller of
+ * that process's effective user.
+ */
+static int
+sysctl_process_path(
+	struct process *caller,
+	pid_t pid,
+	void *oldp,
+	size_t *oldlenp)
+{
+	struct process *target;
+	struct ucred *caller_credential;
+	struct ucred *target_credential;
+	int visible;
+	int error;
+
+	/* Finds the process asked about, holding it while it is read. */
+	target = process_find_ref(pid);
+	if (target == NULL)
+		return ESRCH;
+
+	/* The identities of both sides, each held while they are compared. */
+	caller_credential = cred_process_ref(caller);
+	target_credential = cred_process_ref(target);
+
+	/* Root sees every process, anyone else only those of its own user. */
+	visible = 0;
+	if (caller_credential != NULL && target_credential != NULL) {
+		if (caller_credential->euid == 0)
+			visible = 1;
+		else if (caller_credential->euid == target_credential->euid)
+			visible = 1;
+	}
+
+	/*
+	 * A process of another user is answered as if there were none.  The path
+	 * is a fixed array whose last byte is only ever zero, so reading it
+	 * without a lock stays inside it, though a program being run in that
+	 * process at the same moment may leave a mix of the two paths.
+	 */
+	error = ESRCH;
+	if (visible) {
+		if (target->exec_path[0] == '\0')
+			error = ENOENT;
+		else
+			error = sysctl_output(oldp, oldlenp, target->exec_path, kern_strlen(target->exec_path) + 1U);
+
+		/* Ends the copy, which a longer path written meanwhile would leave open. */
+		if (error == 0 && oldp != NULL)
+			((char *)oldp)[*oldlenp - 1U] = '\0';
+	}
+
+	/* Lets go of both identities and the process. */
+	cred_release(target_credential);
+	cred_release(caller_credential);
+	process_release(target);
+
+	/* Reports why the path could not be given. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the path, or its size, is the caller's. */
 	return 0;
 }
 

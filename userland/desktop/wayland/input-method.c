@@ -936,8 +936,8 @@ kwl_ime_popup_draw(
 	if (ime->active == NULL)
 		return;
 
-	/* Nothing of the input method's shows while the admin dialog does (admin-ask.c). */
-	showing = kwl_admin_ask_showing();
+	/* Nothing of the input method's shows while a system dialog does (system-dialog.c). */
+	showing = kwl_system_dialog_showing();
 	if (showing)
 		return;
 
@@ -963,7 +963,7 @@ kwl_ime_popup_showing(
 	ime = server->ime;
 	if (ime == NULL || !ime->activated || ime->active == NULL)
 		return 0;
-	if (kwl_admin_ask_showing())
+	if (kwl_system_dialog_showing())
 		return 0;
 	for (i = 0; i < sizeof(ime->popups) / sizeof(ime->popups[0]); i++) {
 		if (ime->popups[i] == NULL)
@@ -2213,8 +2213,8 @@ ime_keyboard_key(
 
 	ime = server->ime;
 
-	/* The input method's keys go nowhere while the admin dialog shows (admin-ask.c). */
-	held = kwl_admin_ask_holds(server);
+	/* The input method's keys go nowhere while a system dialog holds the input (system-dialog.c). */
+	held = kwl_system_dialog_holds(server);
 	if (held)
 		return;
 

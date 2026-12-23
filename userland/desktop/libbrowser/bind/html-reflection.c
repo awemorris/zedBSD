@@ -76,6 +76,14 @@ static int reflection_parse_ulong(const struct vm_string *text, uint32_t *number
 		return error; \
 	}
 
+/* The members with which a submit button (tag is DOM_TAG_BUTTON or DOM_TAG_INPUT) overrides its form's action, method, enctype, target and novalidate. */
+#define REFLECT_SUBMITTER(linkage, prefix, tag) \
+	REFLECT_URL(linkage, prefix##_form_action, tag, "formaction") \
+	REFLECT_ENUMERATED(linkage, prefix##_form_method, tag, "formmethod", submitter_methods) \
+	REFLECT_ENUMERATED(linkage, prefix##_form_enctype, tag, "formenctype", submitter_enctypes) \
+	REFLECT_STRING(linkage, prefix##_form_target, tag, "formtarget") \
+	REFLECT_BOOLEAN(linkage, prefix##_form_no_validate, tag, "formnovalidate")
+
 /* A reflected unsigned long attribute: absent or unparseable reads as zero. */
 #define REFLECT_ULONG(linkage, function, tag, attribute) \
 	linkage int function##_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result) \
@@ -123,11 +131,22 @@ static int reflection_parse_ulong(const struct vm_string *text, uint32_t *number
 		return error; \
 	}
 
+/* A submit button's method and encoding: the empty keyword is what one without the attribute reads as. */
+static const char *const submitter_methods[] = { "", "get", "post", "dialog", NULL };
+static const char *const submitter_enctypes[] = { "", "application/x-www-form-urlencoded", "multipart/form-data", "text/plain", NULL };
+REFLECT_SUBMITTER(static, button, DOM_TAG_BUTTON)
+REFLECT_SUBMITTER(, bind_input, DOM_TAG_INPUT)
+
 /* Button type and value are content-attribute views, not activation state. */
 static const struct bind_attribute button_attributes[] = {
 	{ "type", button_type_get, button_type_set },
 	{ "value", button_value_get, button_value_set },
 	{ "form", bind_button_form_get, NULL },
+	{ "formAction", button_form_action_get, button_form_action_set },
+	{ "formEnctype", button_form_enctype_get, button_form_enctype_set },
+	{ "formMethod", button_form_method_get, button_form_method_set },
+	{ "formNoValidate", button_form_no_validate_get, button_form_no_validate_set },
+	{ "formTarget", button_form_target_get, button_form_target_set },
 	{ NULL, NULL, NULL }
 };
 
@@ -479,6 +498,7 @@ bind_reflect_url_get(
 {
 	struct dom_element *element;
 	struct vm_string *attribute;
+	struct wb_buffer url;
 	int error;
 
 	/* Rejects forged or foreign-tag receivers before reading any attribute. */
@@ -486,8 +506,18 @@ bind_reflect_url_get(
 	if (error != 0)
 		return error;
 
-	/* Absence is distinct from a present empty URL, which resolves against the base. */
+	/* A submit button's action that is missing or empty is the document's own URL, which no base element changes. */
 	attribute = dom_attribute_ascii(element, name);
+	if ((attribute == NULL || attribute->length == 0) && strcmp(name, "formaction") == 0) {
+		wb_buffer_init(&url);
+		error = bind_document_url(element->node.document, 0, &url);
+		if (error == 0)
+			error = bind_string(realm, wb_buffer_string(&url), result);
+		wb_buffer_release(&url);
+		return error;
+	}
+
+	/* Absence is distinct from a present empty URL, which resolves against the base. */
 	if (attribute == NULL) {
 		error = bind_string(realm, "", result);
 		if (error != 0)
@@ -1666,8 +1696,12 @@ reflection_enum_get(
 	if (error != 0)
 		return error;
 
-	/* A missing or unknown value keeps the default, the first keyword. */
+	/* A list that starts with the empty keyword has it for a missing attribute only: the default of an unknown value is the next one. */
 	attribute = dom_attribute_ascii(element, name);
+	if (attribute != NULL && keywords[0][0] == '\0')
+		keywords++;
+
+	/* A missing or unknown value keeps the default, the first keyword. */
 	for (index = 0; keywords[index] != NULL; index++) {
 		if (reflection_equal_folded(attribute, keywords[index]))
 			break;
