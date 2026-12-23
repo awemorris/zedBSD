@@ -305,7 +305,8 @@ The names in the dynamic symbol table are the names the output imports (names
 of shared objects that a relocation uses, and in a shared object the
 undefined names) and the names it exports.
 A shared object exports every defined global and weak name of default or
-protected visibility, except the ones that a version script makes local.
+protected visibility, except the ones that a version script makes local, and a
+version script with named nodes gives them versions.
 An executable exports the names that a shared object it links also refers to,
 the names a list given with
 .B \-\-export\-dynamic\-symbol\-list
@@ -591,14 +592,17 @@ Any other keyword is an error.
 .BI \-\-version\-script " file"
 Read the version script
 .I file
-and use it to decide which names a shared object exports.
+and use it to decide which names a shared object exports, and which version
+each of them has.
 The option may be given once.
 The script is read, and a mistake in it is an error, for every kind of output;
 it takes effect only for a shared object.
 .IP
-The script is one unnamed node,
+The script is one node without a name,
 .RB `` "{ global: " "pattern" "; ... local: " "pattern" "; ... };" '',
-with C comments
+or one or more nodes with names,
+.RB `` "version { global: " "pattern" "; ... local: " "pattern" "; ... } parent ... ;" ''
+(see below), with C comments
 .RB ( /* " ... " */ )
 and comments from a
 .B #
@@ -607,17 +611,21 @@ The labels
 .B global:
 and
 .B local:
-may each be written once, in either order; patterns before the first label are
-global.
-Each pattern ends with a semicolon, the closing brace is followed by a
-semicolon, and nothing follows it: the last semicolon is required.
+may each be written once in a node, in either order; patterns before the first
+label are global.
+Each pattern ends with a semicolon, and so does each node: the last semicolon
+is required.
 A pattern is made of letters, digits and the characters
 .BR _ ,
 .BR . ,
 .BR $ ,
 .B \-
 and
-.BR ! ,
+.B !
+(and, for C++ names,
+.B ~
+and
+.BR :: ),
 and may use the shell wildcards
 .BR * ,
 .B ?
@@ -626,7 +634,6 @@ and
 (see
 .BR fnmatch (3)).
 A name in double quotes is taken as it is, whatever characters it has.
-A named version node is an error.
 .IP
 Patterns may also stand in a block
 .RB `` "extern \(dqC\(dq { " "pattern" "; ... };" ''
@@ -676,8 +683,41 @@ the names that begin with
 are made local and every other name is exported.
 A name that is made local is left out of the dynamic symbol table, binds
 inside the shared object, and is a local symbol of the static symbol table.
-A name written out (with no wildcard) in both lists is an error, and only when
-the output is a shared object.
+A name written out (with no wildcard) in both lists of a node is an error, and
+only when the output is a shared object.
+.IP
+A node with a name defines a version of that name, and an exported name that a
+pattern of the node matches has that version.
+The names after the closing brace are those of earlier nodes it inherits from.
+They are written into the output, and the patterns of an inherited node are
+not repeated by it.
+A script has either one node without a name or nodes that all have names, each
+a different one.
+When the patterns of several nodes match a name, one written out in full
+decides before a wildcard, and a wildcard before the pattern
+.B *
+alone, as above; among the nodes, the first one that writes the name out
+decides, but the last one whose wildcard matches it, and the last one with
+.B *
+alone.
+A warning is written when two nodes write out the same name, or both have
+.B *
+alone, unless both make it local.
+A name that no pattern matches is exported without a version.
+.IP
+With named nodes the output has the sections
+.B .gnu.version
+and
+.B .gnu.version_d
+and the dynamic entries
+.BR DT_VERSYM ,
+.B DT_VERDEF
+and
+.BR DT_VERDEFNUM ;
+the first version in them is the shared object itself, named by
+.B \-soname
+or else by the output file.
+With an unnamed node it has none of them.
 .TP
 .BI \-\-icf= mode
 .I mode
@@ -1009,8 +1049,13 @@ The unwind tables of the inputs are dropped, and so are notes.
 .IP \(bu 2
 Symbols of the indirect function type are an error.
 .IP \(bu 2
-A version script can only be the one anonymous node of patterns; named
-versions and version references are errors, and the C++ patterns do not match
-mangled names.
+The versions of the names of a shared object that is linked are not read: the
+output refers to those names without a version (it has no
+.B .gnu.version_r
+section), and the run-time loader binds such a reference to the default version
+of the name.
+.IP \(bu 2
+A version script cannot match mangled C++ names against C++ patterns, and a
+shared object cannot define two versions of one name.
 .IP \(bu 2
 Binding is never lazy, and there is no GNU hash table.

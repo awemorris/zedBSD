@@ -201,10 +201,42 @@ shared object may leave it to the run-time loader, unless `--no-undefined`
 
 The linker does not write a relocatable object from several (a partial
 link), and it does not read linker scripts: the layout is fixed. The one
-script it reads is a version script (`--version-script`), a single
-`global:`/`local:` list that says which defined names a shared object exports
-and which are bound inside it; it has no named versions, and the output has
-no symbol version tables.
+script it reads is a version script (`--version-script`), described next.
+
+**Symbol versions.** A version script says, with lists of names and shell
+patterns after `global:` and `local:`, which defined names a shared object
+exports and which are bound inside it. A script with one node without a name
+does only that, and leaves no other trace in the output. A script of named
+nodes also gives each exported name the version of its node:
+
+- The output then has `.gnu.version` (`DT_VERSYM`), with one index for each
+  dynamic symbol, and `.gnu.version_d` (`DT_VERDEF`, `DT_VERDEFNUM`), with one
+  record for each version. Index 1 is the shared object itself and also means
+  "no version", which is what an import and a name that no pattern matches
+  have; the nodes take the indexes from 2 on in the order of the script. The
+  record of a node also names the nodes it inherits from, which has no effect
+  on the binding.
+- A name written out in full is decided before the wildcards, and the
+  wildcards before a lone `*`. Among the nodes the first one that writes a
+  name out decides, and the last one whose wildcard matches. This is the
+  order that GNU ld and lld share for scripts that both accept. Two nodes that
+  claim the same name in full, or both the lone `*`, give a warning. A node
+  that is defined twice, one that inherits from a node that is not defined
+  before it, and a node without a name beside another one are errors.
+- The patterns of an `extern "C++"` block are compared with names that are not
+  mangled only. The linker has no demangler; when the shared object defines a
+  mangled name that the script does not write out, the link fails rather than
+  export the wrong set.
+
+The linker does not read the versions of the shared objects it links against:
+the references of its outputs carry no version, and there is no
+`.gnu.version_r` (`DT_VERNEED`). The run-time loader binds a reference without
+a version to the default version of a name, so an output of this linker works
+with a library that has versions, whichever linker made it. In the other
+direction, an output of a linker that records versions names the version it
+was linked against, and the run-time loader binds it only to a library that
+defines that version. A library that is to serve such programs therefore must
+keep the nodes of its script.
 
 The layout is chosen to satisfy the kernel's loader and the run-time loader.
 The file starts with the ELF header, the program headers and the read-only

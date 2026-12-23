@@ -215,6 +215,7 @@ struct lk_symbol {
 	unsigned char visibility;		/* most constraining seen: HIDDEN > PROTECTED > DEFAULT; INTERNAL is treated as HIDDEN */
 	int is_local;				/* STB_LOCAL of one input */
 	int version_local;			/* a global made local by the version script's local: patterns */
+	uint16_t version;			/* the index of the version the script gives a global, 0 for none */
 	int referenced_strongly;		/* some input has a non-weak undefined reference */
 	int referenced_by_shared;		/* the name is in some shared input's .dynsym, defined or undefined (PIE export rule) */
 	uint32_t live_references;		/* relocations to it that scan passed to ops->scan (not consumed) */
@@ -295,7 +296,8 @@ struct lk_archive {
  * Classes of output sections, in layout order.
  */
 enum lk_section_rank {
-	LK_RANK_INTERP, LK_RANK_DYNSYM, LK_RANK_DYNSTR, LK_RANK_HASH, LK_RANK_RELA_DYN, LK_RANK_RELA_PLT,
+	LK_RANK_INTERP, LK_RANK_DYNSYM, LK_RANK_DYNSTR, LK_RANK_HASH, LK_RANK_VERSYM, LK_RANK_VERDEF,
+	LK_RANK_RELA_DYN, LK_RANK_RELA_PLT,
 	LK_RANK_RODATA, LK_RANK_OTHER_R,
 	LK_RANK_PLT, LK_RANK_TEXT, LK_RANK_OTHER_RX,
 	LK_RANK_TDATA, LK_RANK_TBSS, LK_RANK_PREINIT_ARRAY, LK_RANK_INIT_ARRAY, LK_RANK_FINI_ARRAY,
@@ -400,9 +402,11 @@ struct lk_ctx {
 	struct zc_vec dynsyms;			/* struct lk_symbol *; [0] NULL */
 	struct zc_vec needed;			/* const char * sonames, input order, unique */
 	struct zc_vec export_patterns;		/* const char *, ctx arena: the names (globs) of the export lists */
+	const struct lk_version_script *versions;	/* the version script when it has named nodes and the output is shared, else NULL */
 	uint32_t tls_ld_index;			/* LK_NONE */
 	int got_referenced;			/* _GLOBAL_OFFSET_TABLE_ or a GOT-relative relocation seen */
 	struct lk_output_section *s_interp, *s_dynsym, *s_dynstr, *s_hash, *s_rela_dyn, *s_rela_plt;
+	struct lk_output_section *s_versym, *s_verdef;
 	struct lk_output_section *s_plt, *s_got, *s_dynamic, *s_tdata, *s_tbss;
 	int has_tls;
 	uint64_t tls_address, tls_file_size, tls_memory_size, tls_align;
@@ -696,29 +700,50 @@ int lk_symbols_check_undefined(struct lk_ctx *ctx);
  */
 struct lk_version_pattern {
 	const char *text;		/* ended by a NUL, in the script's text */
+	size_t node;			/* the node it is in: an index of the script's nodes */
 	int local;			/* 1 after "local:", 0 for a name to export */
 	int literal;			/* written in double quotes: a name, whatever characters it has */
 	int cplusplus;			/* written in an extern "C++" block */
 };
 
 /*
- * One version script: the patterns of its anonymous node.
+ * One node a version node inherits from.
+ */
+struct lk_version_parent {
+	size_t node;			/* the node that names it */
+	size_t parent;			/* the node named, an earlier one */
+};
+
+/*
+ * One version script: its one anonymous node, or its named ones.
  */
 struct lk_version_script {
+	struct zc_vec nodes;		/* const char *: each node's name, in the order of the file; NULL for the anonymous one */
+	struct zc_vec parents;		/* struct lk_version_parent, in the order of the file */
 	struct zc_vec patterns;		/* struct lk_version_pattern, in the order of the file */
 	char *text;			/* the names of the script, each ended by a NUL; patterns point into it */
 };
 
 /*
- * Reads the version script at path: 0, or -1 after a diagnostic (unreadable, syntax error, a named node).
+ * Reads the version script at path: 0, or -1 after a diagnostic (unreadable, syntax error, a node defined twice or inherited before it is defined).
  * The script is freed with lk_version_free even after a failure.
  */
 int lk_version_load(const char *path, struct lk_version_script *script, struct zc_diag *diag);
 
 /*
- * Sets version_local on each defined global or weak symbol of default or protected visibility that the script makes local: 0, or -1 after a diagnostic (an exact name is both global and local, or an extern "C++" pattern meets a mangled name).
+ * Sets version_local or version on each defined global or weak symbol of default or protected visibility that a pattern of the script matches, and ctx->versions when the script has named nodes: 0, or -1 after a diagnostic (an exact name is both global and local, or an extern "C++" pattern meets a mangled name).  The script must live as long as the link.
  */
 int lk_version_apply(struct lk_ctx *ctx, const struct lk_version_script *script);
+
+/*
+ * Makes .gnu.version and .gnu.version_d from ctx->versions, which is set, and adds the versions' names to .dynstr; .dynsym's symbols are chosen before.
+ */
+void lk_version_make_tables(struct lk_ctx *ctx);
+
+/*
+ * Returns the number of versions .gnu.version_d defines, the object's own included.
+ */
+uint32_t lk_version_count(const struct lk_ctx *ctx);
 
 /*
  * Frees what lk_version_load made.
@@ -816,6 +841,11 @@ int lk_dynamic_prepare(struct lk_ctx *ctx);
  * object, with their dynamic relocations.
  */
 int lk_dynamic_finish(struct lk_ctx *ctx);
+
+/*
+ * Appends a name to the contents of .dynstr and returns its offset.
+ */
+uint32_t lk_dynstr_add(struct zc_buf *table, const char *text);
 
 /*
  * Returns the System V ELF hash of a symbol name (gABI "Hash Table").

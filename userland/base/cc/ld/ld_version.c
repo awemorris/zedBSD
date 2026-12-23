@@ -10,6 +10,11 @@
  *
  *	{ global: name; pattern*; local: *; };
  *
+ * or any number of named ones, each with the nodes it inherits from
+ *
+ *	V1 { global: name; local: *; };
+ *	V2 { global: other; } V1;
+ *
  * that says which defined names the shared object exports.  A name that
  * matches a "global:" pattern is exported; a name that matches a "local:"
  * pattern is bound inside the shared object and left out of its dynamic
@@ -24,7 +29,16 @@
  * matched as it is, and a mangled one is an error, because this linker does
  * not turn a mangled name back.
  *
- * Values referenced: the script format is that of the tree's own
+ * A name that a "global:" pattern of a named node matches has that node's
+ * version.  The versions go into two tables the run-time loader reads:
+ * .gnu.version, a 2-byte version index for each entry of .dynsym, and
+ * .gnu.version_d, a record for each version.  Index 1 is the object itself,
+ * and it is also the index of a name with no version; the nodes follow in
+ * the order of the script.  A script with the anonymous node makes neither
+ * table.
+ *
+ * Values referenced: the tables are those of the Linux Standard Base Core
+ * Specification 5.0, "Symbol Versioning"; the script format is that of the tree's own
  * exports.map files (userland/desktop); the patterns are the shell
  * patterns of POSIX fnmatch with no flags.
  */
@@ -39,6 +53,25 @@
 #include "lib/zc_obj.h"
 #include "lib/zc_target.h"
 #include "ld/ld.h"
+
+/*
+ * The version index of the object itself and of a name with no version, and the index of the first node.
+ */
+#define VERSION_GLOBAL		1U
+#define VERSION_FIRST_NODE	2U
+
+/*
+ * The most nodes a script can have: an index has 15 bits.
+ */
+#define VERSION_NODES_MAX	0x7ffeU
+
+/*
+ * The sizes of a record of .gnu.version_d and of the entry for one of its names, the same in every ELF form, and the version and the flag of a record.
+ */
+#define VERDEF_SIZE		20U
+#define VERDAUX_SIZE		8U
+#define VERDEF_CURRENT		1U
+#define VERDEF_FLAG_BASE	1U
 
 /*
  * What one token of the script is.
@@ -78,22 +111,29 @@ struct token {
 
 static int read_script(struct reader *reader);
 static int read_node(struct reader *reader);
+static int read_parents(struct reader *reader);
+static int find_node(const struct lk_version_script *script, const char *name, size_t *found);
 static int read_label(struct reader *reader, const struct token *word, int *local, unsigned *seen);
 static int read_extern(struct reader *reader, int local);
 static int expect_token(struct reader *reader, enum token_kind kind, const char *message);
 static void reader_error(const struct reader *reader, unsigned long line, const char *message);
+static void reader_name_error(const struct reader *reader, unsigned long line, const char *message, const char *name);
 static void next_token(struct reader *reader, struct token *token);
 static int token_is(const struct token *token, const char *text);
 static int is_word_char(int letter);
 static const char *copy_text(struct reader *reader, const struct token *token);
 static void add_pattern(struct reader *reader, const struct token *token, int local, int cplusplus);
 static int index_exact(const struct lk_version_script *script, struct zc_hash *exact, struct zc_diag *diag);
+static void check_stars(const struct lk_version_script *script, struct zc_diag *diag);
 static int is_exact(const struct lk_version_pattern *pattern);
 static int is_star(const struct lk_version_pattern *pattern);
 static const struct lk_version_pattern *match_pattern(const struct lk_version_script *script, const struct zc_hash *exact, const char *name);
 static const struct lk_version_pattern *match_wildcards(const struct lk_version_script *script, const char *name, int star);
 static int has_cplusplus(const struct lk_version_script *script);
 static int is_mangled(const char *name);
+static const char *node_name(const struct lk_version_script *script, size_t node);
+static void put_verdef(struct lk_ctx *ctx, struct zc_buf *table, size_t version, const char *name);
+static void put_verdaux(struct lk_ctx *ctx, struct zc_buf *table, const char *name, size_t remaining);
 
 /*
  * Reads the version script at path.
@@ -109,6 +149,8 @@ lk_version_load(
 	int status;
 
 	/* The script starts empty so that it can be freed after a failure. */
+	zc_vec_init(&script->nodes, sizeof(const char *));
+	zc_vec_init(&script->parents, sizeof(struct lk_version_parent));
 	zc_vec_init(&script->patterns, sizeof(struct lk_version_pattern));
 	script->text = NULL;
 
@@ -137,12 +179,12 @@ lk_version_load(
 	if (status != 0)
 		return -1;
 
-	/* Succeeded: the script holds its patterns. */
+	/* Succeeded: the script holds its nodes and patterns. */
 	return 0;
 }
 
 /*
- * Sets version_local on each defined global the script makes local.
+ * Sets version_local on each defined global the script makes local, and version on each one a named node exports.
  */
 int
 lk_version_apply(
@@ -154,6 +196,7 @@ lk_version_apply(
 	struct zc_hash exact;
 	size_t index;
 	int cplusplus;
+	int named;
 	int status;
 
 	/* The names written out in full are looked up in a table. */
@@ -162,6 +205,16 @@ lk_version_apply(
 	if (status != 0) {
 		zc_hash_free(&exact);
 		return -1;
+	}
+
+	/* A lone "*" in two nodes is worth a warning. */
+	check_stars(script, ctx->diag);
+
+	/* Only named nodes are versions; the tables of the output come from them. */
+	named = 0;
+	if (script->nodes.count != 0 && node_name(script, 0) != NULL) {
+		named = 1;
+		ctx->versions = script;
 	}
 
 	/* Each definition other modules could see is checked against the patterns. */
@@ -181,14 +234,75 @@ lk_version_apply(
 			return -1;
 		}
 
-		/* A name no pattern matches stays exported. */
-		if (pattern != NULL && pattern->local != 0)
+		/* A name no pattern matches stays exported, with no version. */
+		if (pattern == NULL)
+			continue;
+		if (pattern->local != 0)
 			symbol->version_local = 1;
+		else if (named != 0)
+			symbol->version = (uint16_t)(pattern->node + VERSION_FIRST_NODE);
 	}
 	zc_hash_free(&exact);
 
 	/* Succeeded. */
 	return 0;
+}
+
+/*
+ * Makes .gnu.version and .gnu.version_d, and adds the versions' names to .dynstr.
+ */
+void
+lk_version_make_tables(
+	struct lk_ctx *ctx)
+{
+	struct lk_output_section *section;
+	const struct lk_symbol *symbol;
+	const char *name;
+	size_t index;
+	uint16_t version;
+
+	/* The index of each symbol's version, the null symbol's being 0; an import has none, because the libraries' versions are not read. */
+	section = lk_output_section_get(ctx, ".gnu.version", ZC_SHT_GNU_VERSYM, ZC_SHF_ALLOC, LK_RANK_VERSYM);
+	section->align = 2;
+	section->entry_size = 2;
+	section->synthetic = 1;
+	zc_buf_put_endian(&section->contents, 0, 2, ctx->target->big_endian);
+	for (index = 1; index < ctx->dynsyms.count; index++) {
+		symbol = *(const struct lk_symbol **)zc_vec_at(&ctx->dynsyms, index);
+		version = symbol->version;
+		if (version == 0)
+			version = VERSION_GLOBAL;
+		zc_buf_put_endian(&section->contents, version, 2, ctx->target->big_endian);
+	}
+	section->size = section->contents.length;
+
+	/* The object's own record, by the name other objects need it under, then one for each node. */
+	section = lk_output_section_get(ctx, ".gnu.version_d", ZC_SHT_GNU_VERDEF, ZC_SHF_ALLOC, LK_RANK_VERDEF);
+	section->align = 4;
+	section->synthetic = 1;
+	name = ctx->options->soname;
+	if (name == NULL)
+		name = zc_path_basename(ctx->options->output);
+	put_verdef(ctx, &section->contents, VERSION_GLOBAL, name);
+	for (index = 0; index < ctx->versions->nodes.count; index++) {
+		name = node_name(ctx->versions, index);
+		put_verdef(ctx, &section->contents, index + VERSION_FIRST_NODE, name);
+	}
+	section->size = section->contents.length;
+
+	/* The string table grew. */
+	ctx->s_dynstr->size = ctx->s_dynstr->contents.length;
+}
+
+/*
+ * Returns the number of versions .gnu.version_d defines, the object's own included.
+ */
+uint32_t
+lk_version_count(
+	const struct lk_ctx *ctx)
+{
+	/* One for each node and one for the object. */
+	return (uint32_t)ctx->versions->nodes.count + 1U;
 }
 
 /*
@@ -198,44 +312,138 @@ void
 lk_version_free(
 	struct lk_version_script *script)
 {
-	/* The patterns and the text they point into. */
+	/* The nodes, the patterns and the text they point into. */
+	zc_vec_free(&script->nodes);
+	zc_vec_free(&script->parents);
 	zc_vec_free(&script->patterns);
 	free(script->text);
 	script->text = NULL;
 }
 
-/* Reads the one node of the script and what must follow it: 0, or -1 after a diagnostic. */
+/* Reads the nodes of the script, each with the semicolon after it: 0, or -1 after a diagnostic. */
 static int
 read_script(
 	struct reader *reader)
 {
+	struct lk_version_script *script;
 	struct token token;
+	const char **slot;
+	const char *name;
+	size_t found;
+	int named;
 	int status;
 
-	/* The node opens with a brace; a name before it is a named version node, which this linker does not have. */
+	/* The first node says whether the nodes have names. */
+	script = reader->script;
 	next_token(reader, &token);
-	if (token.kind == TOKEN_WORD) {
-		reader_error(reader, token.line, "named version nodes are not supported");
-		return -1;
-	}
-	if (token.kind != TOKEN_LBRACE) {
-		if (token.kind != TOKEN_BAD)
-			reader_error(reader, token.line, "expected `{' at the start of the version script");
-		return -1;
-	}
-	status = read_node(reader);
-	if (status != 0)
-		return -1;
+	named = 1;
+	if (token.kind == TOKEN_LBRACE)
+		named = 0;
 
-	/* A semicolon follows the closing brace and nothing follows it. */
-	status = expect_token(reader, TOKEN_SEMICOLON, "expected `;' after `}' in the version script");
-	if (status != 0)
-		return -1;
-	status = expect_token(reader, TOKEN_END, "more than one version node is not supported");
-	if (status != 0)
-		return -1;
+	/* One node after another, up to the end of the file; there is at least one. */
+	do {
+		/* The name of a node comes before its brace; the anonymous node starts with it. */
+		name = NULL;
+		if (token.kind == TOKEN_WORD || token.kind == TOKEN_STRING) {
+			name = copy_text(reader, &token);
+			if (find_node(script, name, &found) != 0) {
+				reader_name_error(reader, token.line, "the version script has a second node named", name);
+				return -1;
+			}
+			status = expect_token(reader, TOKEN_LBRACE, "expected `{' after the name of a version node");
+			if (status != 0)
+				return -1;
+		} else if (token.kind != TOKEN_LBRACE) {
+			if (token.kind != TOKEN_BAD)
+				reader_error(reader, token.line, "expected `{' or the name of a node in the version script");
+			return -1;
+		}
+
+		/* The anonymous node stands alone. */
+		if (script->nodes.count != 0 && (named == 0 || name == NULL)) {
+			reader_error(reader, token.line, "a version node without a name cannot stand with another node");
+			return -1;
+		}
+		if (script->nodes.count == VERSION_NODES_MAX) {
+			reader_error(reader, token.line, "too many nodes in the version script");
+			return -1;
+		}
+		slot = zc_vec_push(&script->nodes);
+		*slot = name;
+
+		/* What it holds, and what follows its closing brace. */
+		status = read_node(reader);
+		if (status != 0)
+			return -1;
+		if (named != 0)
+			status = read_parents(reader);
+		else
+			status = expect_token(reader, TOKEN_SEMICOLON, "expected `;' after `}' in the version script");
+		if (status != 0)
+			return -1;
+		next_token(reader, &token);
+	} while (token.kind != TOKEN_END);
 
 	/* Succeeded: the whole script was read. */
+	return 0;
+}
+
+/* Reads the names of the nodes the last node inherits from, after its closing brace, and the semicolon: 0, or -1 after a diagnostic. */
+static int
+read_parents(
+	struct reader *reader)
+{
+	struct lk_version_parent *entry;
+	struct token token;
+	const char *name;
+	size_t parent;
+
+	/* Each name is that of an earlier node; the last node itself is not one. */
+	for (;;) {
+		next_token(reader, &token);
+		if (token.kind != TOKEN_WORD && token.kind != TOKEN_STRING)
+			break;
+		name = copy_text(reader, &token);
+		if (find_node(reader->script, name, &parent) == 0 || parent == reader->script->nodes.count - 1U) {
+			reader_name_error(reader, token.line, "the version script has no earlier node named", name);
+			return -1;
+		}
+		entry = zc_vec_push(&reader->script->parents);
+		entry->node = reader->script->nodes.count - 1U;
+		entry->parent = parent;
+	}
+
+	/* The semicolon that ends the node. */
+	if (token.kind != TOKEN_SEMICOLON) {
+		if (token.kind != TOKEN_BAD)
+			reader_error(reader, token.line, "expected `;' or the name of a node after `}' in the version script");
+		return -1;
+	}
+
+	/* Succeeded: the node ended. */
+	return 0;
+}
+
+/* Looks for the node of a name: 1 with its index in *found, or 0. */
+static int
+find_node(
+	const struct lk_version_script *script,
+	const char *name,
+	size_t *found)
+{
+	const char *existing;
+	size_t index;
+
+	/* The anonymous node has no name to find. */
+	for (index = 0; index < script->nodes.count; index++) {
+		existing = node_name(script, index);
+		if (existing == NULL || strcmp(existing, name) != 0)
+			continue;
+		*found = index;
+		return 1;
+	}
+
+	/* No node has it. */
 	return 0;
 }
 
@@ -414,6 +622,23 @@ reader_error(
 	zc_error(reader->diag, &loc, "%s", message);
 }
 
+/* Writes one error with the script's path and a line, the message followed by a name. */
+static void
+reader_name_error(
+	const struct reader *reader,
+	unsigned long line,
+	const char *message,
+	const char *name)
+{
+	struct zc_loc loc;
+
+	/* The place is the file and the line; the column is not tracked. */
+	loc.file = reader->path;
+	loc.line = line;
+	loc.column = 0;
+	zc_error(reader->diag, &loc, "%s `%s'", message, name);
+}
+
 /* Reads the next token, skipping spaces and comments; a bad character or an unfinished comment or string is TOKEN_BAD after its diagnostic. */
 static void
 next_token(
@@ -561,7 +786,7 @@ copy_text(
 	return copy;
 }
 
-/* Adds a pattern to the script. */
+/* Adds a pattern to the last node of the script. */
 static void
 add_pattern(
 	struct reader *reader,
@@ -574,6 +799,7 @@ add_pattern(
 	/* A name in double quotes has no wildcard characters. */
 	pattern = zc_vec_push(&reader->script->patterns);
 	pattern->text = copy_text(reader, token);
+	pattern->node = reader->script->nodes.count - 1U;
 	pattern->local = local;
 	pattern->cplusplus = cplusplus;
 	pattern->literal = 0;
@@ -581,7 +807,7 @@ add_pattern(
 		pattern->literal = 1;
 }
 
-/* Puts each name written out in full into the table with its pattern: 0, or -1 after a diagnostic when one is both global and local. */
+/* Puts each name written out in full into the table with its pattern: 0, or -1 after a diagnostic when one node makes one both global and local. */
 static int
 index_exact(
 	const struct lk_version_script *script,
@@ -599,21 +825,52 @@ index_exact(
 		if (is_exact(pattern) == 0)
 			continue;
 
-		/* The first pattern of a name stays; the same name on both sides is a contradiction. */
+		/* The first pattern of a name stays. */
 		length = strlen(pattern->text);
 		first = zc_hash_get(exact, pattern->text, length);
 		if (first == NULL) {
 			zc_hash_put(exact, pattern->text, length, pattern);
 			continue;
 		}
-		if (first->local != pattern->local) {
-			zc_error(diag, NULL, "the version script makes `%s' both global and local", pattern->text);
-			return -1;
+
+		/* The same name on both sides of a node is a contradiction. */
+		if (first->node == pattern->node) {
+			if (first->local != pattern->local) {
+				zc_error(diag, NULL, "the version script makes `%s' both global and local", pattern->text);
+				return -1;
+			}
+			continue;
 		}
+
+		/* A name can have one version; two nodes that both keep it inside agree. */
+		if (first->local == 0 || pattern->local == 0)
+			zc_warning(diag, NULL, "the version script has `%s' in the nodes `%s' and `%s'; the first is used", pattern->text, node_name(script, first->node), node_name(script, pattern->node));
 	}
 
 	/* Succeeded: the names are in the table. */
 	return 0;
+}
+
+/* Warns when two nodes have the lone "*" and do not agree on what it does. */
+static void
+check_stars(
+	const struct lk_version_script *script,
+	struct zc_diag *diag)
+{
+	const struct lk_version_pattern *pattern;
+	const struct lk_version_pattern *last;
+	size_t index;
+
+	/* Compares each lone "*" with the one before it. */
+	last = NULL;
+	for (index = 0; index < script->patterns.count; index++) {
+		pattern = zc_vec_at(&script->patterns, index);
+		if (is_star(pattern) == 0)
+			continue;
+		if (last != NULL && last->node != pattern->node && (last->local == 0 || pattern->local == 0))
+			zc_warning(diag, NULL, "the version script has `*' in the nodes `%s' and `%s'; the last is used", node_name(script, last->node), node_name(script, pattern->node));
+		last = pattern;
+	}
 }
 
 /* Tells whether a pattern is a name, with no character fnmatch treats specially: 1 or 0. */
@@ -646,10 +903,11 @@ is_star(
 
 /*
  * Returns the pattern that decides a name, or NULL when no pattern matches it.  The name written out comes first,
- * then the wildcards, then the lone "*"; of the wildcards that match, a global one comes before a local one.
+ * then the wildcards, then the lone "*".  Of the nodes with a wildcard that matches, the last one decides, and in it
+ * a global wildcard comes before a local one.
  *
  * Procedure referenced: GNU ld and lld try a pattern that is only "*" after every other pattern, so that
- * "{ global: *; local: foo_*; };" keeps foo_a local.
+ * "{ global: *; local: foo_*; };" keeps foo_a local; and both let the wildcards of a later node win.
  */
 static const struct lk_version_pattern *
 match_pattern(
@@ -685,10 +943,12 @@ match_wildcards(
 	const struct lk_version_pattern *found;
 	size_t index;
 
-	/* A global pattern decides at once; a local one waits for a global one. */
+	/* From the last node back: a global pattern decides at once, and a local one waits for a global one of its node. */
 	found = NULL;
-	for (index = 0; index < script->patterns.count; index++) {
-		pattern = zc_vec_at(&script->patterns, index);
+	for (index = script->patterns.count; index > 0; index--) {
+		pattern = zc_vec_at(&script->patterns, index - 1U);
+		if (found != NULL && found->node != pattern->node)
+			break;
 		if (is_exact(pattern) != 0 || is_star(pattern) != star)
 			continue;
 		if (star == 0 && fnmatch(pattern->text, name, 0) != 0)
@@ -732,4 +992,85 @@ is_mangled(
 
 	/* A name as the source has it. */
 	return 0;
+}
+
+/* Returns the name of a node, or NULL for the anonymous one. */
+static const char *
+node_name(
+	const struct lk_version_script *script,
+	size_t node)
+{
+	/* The list has the names in the order of the file. */
+	return *(const char **)zc_vec_at(&script->nodes, node);
+}
+
+/* Appends the record of a version, its name and the names of the nodes it inherits from; the last version's record is the last. */
+static void
+put_verdef(
+	struct lk_ctx *ctx,
+	struct zc_buf *table,
+	size_t version,
+	const char *name)
+{
+	const struct lk_version_parent *parent;
+	size_t names;
+	size_t index;
+	uint32_t next;
+	unsigned flags;
+	int big_endian;
+
+	/* The version's own name, then one for each parent. */
+	names = 1;
+	for (index = 0; index < ctx->versions->parents.count; index++) {
+		parent = zc_vec_at(&ctx->versions->parents, index);
+		if (parent->node + VERSION_FIRST_NODE == version)
+			names++;
+	}
+
+	/* The distance to the next record, 0 in the last. */
+	next = 0;
+	if (version != lk_version_count(ctx))
+		next = VERDEF_SIZE + (uint32_t)names * VERDAUX_SIZE;
+	flags = 0;
+	if (version == VERSION_GLOBAL)
+		flags = VERDEF_FLAG_BASE;
+
+	/* The record: its form's version, the flags, the index, the number of names, the hash of its own name, where its names are, and the distance. */
+	big_endian = ctx->target->big_endian;
+	zc_buf_put_endian(table, VERDEF_CURRENT, 2, big_endian);
+	zc_buf_put_endian(table, flags, 2, big_endian);
+	zc_buf_put_endian(table, version, 2, big_endian);
+	zc_buf_put_endian(table, names, 2, big_endian);
+	zc_buf_put_endian(table, lk_sysv_hash(name), 4, big_endian);
+	zc_buf_put_endian(table, VERDEF_SIZE, 4, big_endian);
+	zc_buf_put_endian(table, next, 4, big_endian);
+
+	/* The names, with the number of those that follow each. */
+	names--;
+	put_verdaux(ctx, table, name, names);
+	for (index = 0; index < ctx->versions->parents.count; index++) {
+		parent = zc_vec_at(&ctx->versions->parents, index);
+		if (parent->node + VERSION_FIRST_NODE != version)
+			continue;
+		names--;
+		put_verdaux(ctx, table, node_name(ctx->versions, parent->parent), names);
+	}
+}
+
+/* Appends the entry of one name of a version's record: its offset in .dynstr, where it is added, and the distance to the next entry, 0 when none remains. */
+static void
+put_verdaux(
+	struct lk_ctx *ctx,
+	struct zc_buf *table,
+	const char *name,
+	size_t remaining)
+{
+	uint32_t next;
+
+	/* The entries of a record stand one after another. */
+	next = 0;
+	if (remaining != 0)
+		next = VERDAUX_SIZE;
+	zc_buf_put_endian(table, lk_dynstr_add(&ctx->s_dynstr->contents, name), 4, ctx->target->big_endian);
+	zc_buf_put_endian(table, next, 4, ctx->target->big_endian);
 }
