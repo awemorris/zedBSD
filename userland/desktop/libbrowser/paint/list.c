@@ -12847,7 +12847,7 @@ list_region_run_of(
 	/* Each context from the box outwards. */
 	from = box;
 	for (;;) {
-		for (context = from; context != NULL; context = context->parent) {
+		for (context = from; context != NULL; context = layout_above(context)) {
 			is_context = list_box_context(context);
 			if (is_context)
 				break;
@@ -12898,7 +12898,7 @@ list_region_run_of(
 			return 0;
 
 		/* A group around it cannot be cut through: the context outside is taken. */
-		from = context->parent;
+		from = layout_above(context);
 	}
 }
 
@@ -12910,8 +12910,8 @@ list_region_inside(
 {
 	const struct layout_box *up;
 
-	/* The box's chain of parents. */
-	for (up = box; up != NULL; up = up->parent) {
+	/* The box's chain of the boxes around it (a box in the top layer is apart from its ancestors). */
+	for (up = box; up != NULL; up = layout_above(up)) {
 		if (up == context)
 			return 1;
 	}
