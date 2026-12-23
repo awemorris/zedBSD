@@ -87,6 +87,7 @@ static const struct error_row error_rows[] = {
 	{ EHOSTUNREACH, "No route to host" },
 	{ EALREADY, "Operation already in progress" },
 	{ EINPROGRESS, "Operation now in progress" },
+	{ ECANCELED, "Operation canceled" },
 #ifdef EDQUOT
 	{ EDQUOT, "Disk quota exceeded" },
 #endif

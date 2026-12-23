@@ -94,6 +94,7 @@ static void reuse_auto_take(struct layout_tree *tree, struct layout_tree *previo
 static size_t reuse_slot(const struct reuse_entry *table, size_t capacity, const struct dom_node *node);
 static struct reuse_entry *reuse_find(const struct layout_reuse *reuse, const struct dom_node *node);
 static unsigned reuse_inputs(const struct layout_tree *tree, const struct layout_box *box, int own_context, int recording);
+static const struct layout_box *reuse_replaced(const struct layout_tree *tree, const struct layout_box *box);
 static int reuse_allowed(const struct layout_tree *tree, const struct layout_box *box);
 static void reuse_shift_blocks(struct layout_box *box, layout_unit x, layout_unit y, int depth);
 static void reuse_shift_inlines(struct layout_box *first, layout_unit x, layout_unit y, int depth);
@@ -574,7 +575,7 @@ reuse_find(
 	return &reuse->table[slot];
 }
 
-/* The flags a box's layout depends on besides its containing block's size: what the tree and the box say about heights, measuring, the writing mode and (for a block that shares its parent's context) floats. */
+/* The flags a box's layout depends on besides its containing block's size: what the tree and the box say about heights, measuring, the writing mode, whether it has a formatting context of its own and, when it has not, floats. */
 static unsigned
 reuse_inputs(
 	const struct layout_tree *tree,
@@ -595,14 +596,14 @@ reuse_inputs(
 		inputs |= 8U;
 	inputs |= (unsigned)tree->logical_mode << 8;
 
-	/* A block in its parent's formatting context lays out around the floats there are. */
-	if (!own_context && tree->floats != NULL) {
-		if (recording) {
-			if (box->reuse_float_entry || layout_floats_bottom(tree) > box->border[CSS_TOP] + box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM])
-				inputs |= 16U;
-		} else if (layout_floats_bottom(tree) > 0) {
-			inputs |= 16U;
-		}
+	/*
+	 * A block in its parent's formatting context lays out around the floats before it that reach below the top of its
+	 * content (its own are there too when its layout is recorded).
+	 */
+	if (own_context) {
+		inputs |= 32U;
+	} else if ((recording ? box->reuse_float_entry : layout_floats_reach(tree)) > -box->rise) {
+		inputs |= 16U;
 	}
 	return inputs;
 }
@@ -611,7 +612,9 @@ reuse_inputs(
  * Records what a block's layout was made with, for a later tree to compare:
  * the width of its containing block and the room in it, the height the tree held (and whether
  * it was definite) and the flags of reuse_inputs; and whether the box and all
- * below it is plain flow, which a later tree may then use as it is.
+ * below it is plain flow, which a later tree may then use as it is.  The
+ * floats its content left in its parent's formatting context, those after the
+ * first floats_before, are kept with it.
  */
 void
 layout_reuse_record(
@@ -619,7 +622,8 @@ layout_reuse_record(
 	struct layout_box *box,
 	layout_unit containing_width,
 	layout_unit room,
-	int own_context)
+	int own_context,
+	size_t floats_before)
 {
 	if (!tree->cached || tree->measuring != 0)
 		return;
@@ -642,6 +646,29 @@ layout_reuse_record(
 		box->reuse_oof = oof;
 		box->reuse_escape = box->out_of_flow || (escape && !layout_contains_absolute(box));
 	}
+
+	/* Its floats, for a tree that keeps its layout; one whose floats are not kept is laid out again. */
+	if (own_context || (box->reuse_inputs & 16U) != 0U || box->kind != LAYOUT_BLOCK || !reuse_whole(box))
+		box->kept_floats = NULL;
+	else if (!layout_floats_keep(tree, box, reuse_replaced(tree, box), floats_before))
+		box->reuse_inputs |= 16U;
+}
+
+/* Finds the box of the previous tree a box built again stands for, when its memory stays with the tree (NULL: none). */
+static const struct layout_box *
+reuse_replaced(
+	const struct layout_tree *tree,
+	const struct layout_box *box)
+{
+	const struct reuse_entry *entry;
+
+	/* The memory of a previous tree nothing was taken from goes with it. */
+	if (tree->reuse == NULL || tree->reuse_boxes == 0U || box->node == NULL)
+		return NULL;
+	entry = reuse_find(tree->reuse, box->node);
+	if (entry == NULL || entry->ambiguous || entry->box == box)
+		return NULL;
+	return entry->box;
 }
 
 /* Tells whether a recorded box may be taken and kept whole: plain, or sealed with every box out of the flow below it held by a containing block in it. */
@@ -719,8 +746,6 @@ reuse_sealed_local(
 	if (box->subgrid_column_span != 0 || box->subgrid_row_span != 0 || box->grid_orthogonal != 0)
 		return 0;
 	if (box->style->writing_mode != CSS_WRITING_HORIZONTAL_TB || box->style->shape_outside != NULL)
-		return 0;
-	if (box->style->container_type != 0)
 		return 0;
 	if (box->control != 0)
 		return 0;
@@ -943,10 +968,10 @@ layout_reuse_take(
 /*
  * Lets a block that was taken from the previous tree keep what it has when
  * its layout would be the same: when the same sizes are given as when it was
- * laid out, and, for one in its parent's formatting context, there were no
- * floats in that context (none of its own either) and there are none.  *grafted tells
- * whether it does (the final pass moves its content); otherwise it is laid
- * out again, in the place it is.  Returns 0.
+ * laid out, and, for one in its parent's formatting context, no float of that
+ * context reached into it and none does; the floats its content left there are
+ * put back.  *grafted tells whether it does (the final pass moves its content);
+ * otherwise it is laid out again, in the place it is.
  */
 int
 layout_reuse_graft(
@@ -957,6 +982,9 @@ layout_reuse_graft(
 	int own_context,
 	int *grafted)
 {
+	unsigned inputs;
+	int error;
+
 	/* A box this tree made has nothing to keep; one taken is laid out again unless it comes out as it did. */
 	*grafted = 0;
 	if (tree->reuse == NULL || box->born == tree->serial)
@@ -968,16 +996,24 @@ layout_reuse_graft(
 		return 0;
 	/*
 	 * A block in its parent's context has its lines and clearance made by the floats there are: it keeps what it has
-	 * only where no float of that context reached into it as it was laid out, none of its own reached out below it,
-	 * and none reaches below its top now.
+	 * only where no float of that context reached into it as it was laid out, and none reaches below the top of its
+	 * content now.
 	 */
-	if (!own_context && ((box->reuse_inputs | reuse_inputs(tree, box, own_context, 0)) & 16U) != 0U)
+	inputs = reuse_inputs(tree, box, own_context, 0);
+	if (!own_context && ((box->reuse_inputs | inputs) & 16U) != 0U)
 		return 0;
 
 	/* The same box laid out with the same things given. */
 	if (box->reuse_width != containing_width || box->reuse_room != room || box->reuse_height != tree->containing_height ||
-	    box->reuse_inputs != reuse_inputs(tree, box, own_context, 0))
+	    box->reuse_inputs != inputs)
 		return 0;
+
+	/* What follows it meets the floats its content left in its parent's context, as after a layout. */
+	if (!own_context) {
+		error = layout_floats_return(tree, box);
+		if (error != 0)
+			return error;
+	}
 
 	/*
 	 * A measurement since (or what the container made of the auto margins) may have left other margins and paddings: they are

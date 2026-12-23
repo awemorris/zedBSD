@@ -1211,11 +1211,11 @@ void vm_heap_pretenure_begin(struct vm_heap *heap);
 void vm_heap_pretenure_end(struct vm_heap *heap);
 
 /*
- * The young cells (heap.c), which every heap makes: the pool's size in blocks
- * for Eden and for each survivor space, set before the first young cell (the
- * small one when it is not; 0 Eden blocks: no young cells),
- * a minor collection now, how many ran, and the most minor collections a
- * cell lives through before it is made old.
+ * The young cells (heap.c), which a heap makes only when the environment asks
+ * for them (VM_GC_YOUNG=eden,survivor; without it every cell is old and none
+ * of these functions has an effect): the pool's size in blocks for Eden and
+ * for each survivor space, a minor collection now, how many ran, and the most
+ * minor collections a cell lives through before it is made old.
  */
 #define VM_YOUNG_EDEN_SMALL		32U
 #define VM_YOUNG_SURVIVOR_SMALL		8U

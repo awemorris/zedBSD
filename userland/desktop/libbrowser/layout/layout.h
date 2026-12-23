@@ -793,8 +793,12 @@ struct layout_box {
 	int reuse_escape;
 	/* Whether a box out of the flow is below it (set with the record). */
 	int reuse_oof;
-	/* Set while the block is laid out when a float of its parent's context reached below its top as it started. */
-	int reuse_float_entry;
+	/* How far below its top the floats before it in its parent's context reached as its layout started (layout_floats_reach). */
+	layout_unit reuse_float_entry;
+	/* How far above its top its content in its parent's context was placed (negative margins; 0: not above). */
+	layout_unit rise;
+	/* The floats the block's content left in its parent's formatting context (set with the record; NULL: none). */
+	struct layout_kept_floats *kept_floats;
 	/* How high the box was where it was too tall beside a float (NULL: it never was). */
 	struct layout_tall *tall;
 	/* The build that made the box (layout_tree.serial), and where the box's content box started after the final pass. */
@@ -1595,6 +1599,10 @@ void layout_context_begin(struct layout_tree *tree, struct layout_context *conte
 void layout_context_end(struct layout_tree *tree, const struct layout_context *context);
 int layout_place_float(struct layout_tree *tree, struct layout_box *box, layout_unit y_min, layout_unit width);
 int layout_floats_shaped(const struct layout_tree *tree);
+layout_unit layout_floats_reach(const struct layout_tree *tree);
+size_t layout_floats_count(const struct layout_tree *tree);
+int layout_floats_keep(struct layout_tree *tree, struct layout_box *box, const struct layout_box *replaced, size_t before);
+int layout_floats_return(struct layout_tree *tree, const struct layout_box *box);
 /* shape-outside (shape.c): the shape of a float in the coordinates of the tree's writing mode, and the extent it takes in a band. */
 struct layout_shape;
 int layout_shape_build(struct layout_tree *tree, const struct layout_box *box, layout_unit container_width, struct layout_shape **shape);
@@ -1670,7 +1678,7 @@ void layout_reuse_store(struct layout_tree *tree, struct layout_box *box);
 size_t layout_reuse_spares_left(const struct layout_tree *tree, const struct layout_box *box);
 const struct layout_list_rows *layout_reuse_list_rows(struct layout_tree *tree, struct css_engine *css, const struct dom_element *select, const struct css_style *style);
 int layout_reuse_graft(struct layout_tree *tree, struct layout_box *box, layout_unit containing_width, layout_unit room, int own_context, int *grafted);
-void layout_reuse_record(struct layout_tree *tree, struct layout_box *box, layout_unit containing_width, layout_unit room, int own_context);
+void layout_reuse_record(struct layout_tree *tree, struct layout_box *box, layout_unit containing_width, layout_unit room, int own_context, size_t floats_before);
 void layout_reuse_shift(struct layout_box *box, layout_unit x, layout_unit y);
 int layout_reuse_adopt(struct layout_tree *tree, struct layout_tree *previous);
 int layout_reuse_frozen(const struct layout_tree *tree, const struct layout_box *box);

@@ -2800,6 +2800,12 @@ box_build_element(
 		box_append(parent, box);
 	}
 
+	/* A line break has no boxes below it, whatever a script put in the element or a rule generates there. */
+	if (kind == LAYOUT_LINE_BREAK) {
+		error = 0;
+		goto done;
+	}
+
 	/* A loaded object or iframe keeps fallback children only in the DOM; an svg's picture has boxes only for the HTML in its foreignObject elements. */
 	if (replaced || is_iframe || is_loaded_object) {
 		/* Nor has it the boxes of a ::before and an ::after, which rules may name. */

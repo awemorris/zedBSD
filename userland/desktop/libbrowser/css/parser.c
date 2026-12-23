@@ -63,9 +63,15 @@ struct parser_state {
 	struct wb_vector properties;
 	/* The @scope whose block is being read (NULL outside one). */
 	const struct css_scope *scope;
-	/* The cascade layers named so far (full names, in the order they appeared) and the one whose block is being read (0 for none). */
+	/* The cascade layers named so far (struct css_layer), the places that name them, and the one whose block is being read (0 for none). */
 	struct wb_vector layers;
+	struct wb_vector layer_uses;
 	int layer;
+	/* The layer of each @import and how many places name one up to it. */
+	struct wb_vector import_layers;
+	struct wb_vector import_layer_uses;
+	/* What was read that an @import may follow: nothing but @layer statements, @import rules too, or else it may not (PARSER_IMPORTS_*). */
+	int imports_state;
 	/* The @container conditions of the block being read (NULL outside one). */
 	const struct css_media *container;
 	/* Nonzero while the block of an @starting-style is read. */
@@ -74,6 +80,11 @@ struct parser_state {
 	unsigned rules_depth;
 	unsigned supports_depth;
 };
+
+/* An @import may follow @layer statements and other @import rules, but no @layer statement after an @import. */
+#define PARSER_IMPORTS_FIRST	0
+#define PARSER_IMPORTS_SEEN	1
+#define PARSER_IMPORTS_OVER	2
 
 /*
  * The selectors of the style rule whose nested rules are being read: & in a nested selector stands for them
@@ -85,7 +96,7 @@ struct parser_nest {
 	uint32_t specificity;
 };
 
-static const struct parser_nest *parser_nest_parent;
+static PORTABLE_THREAD_LOCAL const struct parser_nest *parser_nest_parent;
 
 /* Nonzero while selector() of @supports is read: a forgiving list then fails on an argument it cannot read. */
 static PORTABLE_THREAD_LOCAL int parser_strict;
@@ -248,7 +259,7 @@ static const struct parser_pseudo_name parser_pseudo_names[] = {
 	{ "user-invalid", CSS_PSEUDO_USER_INVALID },
 	{ "host", CSS_PSEUDO_HOST },
 	{ "active-view-transition", CSS_PSEUDO_ACTIVE_VT },
-	{ "hover", CSS_PSEUDO_NEVER }, { "active", CSS_PSEUDO_NEVER }, { "focus", CSS_PSEUDO_NEVER },
+	{ "hover", CSS_PSEUDO_HOVER }, { "active", CSS_PSEUDO_NEVER }, { "focus", CSS_PSEUDO_NEVER },
 	{ "focus-visible", CSS_PSEUDO_NEVER }, { "focus-within", CSS_PSEUDO_NEVER },
 	{ "autofill", CSS_PSEUDO_NEVER }, { "-webkit-autofill", CSS_PSEUDO_NEVER },
 	{ "fullscreen", CSS_PSEUDO_FULLSCREEN }, { "-webkit-full-screen", CSS_PSEUDO_FULLSCREEN },
@@ -317,9 +328,11 @@ static int parser_font_format(const struct css_token *format);
 static int parser_keep_font_faces(struct parser_state *state);
 static int parser_add_rule(struct parser_state *state, struct token_range prelude, struct token_range block, const struct css_media *media);
 static int parser_selectors(struct vm_heap *heap, struct wb_arena *arena, struct token_range prelude, struct css_selector **selectors, size_t *count);
-static int parser_layer_path(struct parser_state *state, const struct css_token *tokens, size_t count, int *index);
-static int parser_layer_names(struct parser_state *state, const struct css_token *tokens, size_t count);
-static int parser_layer_block(struct parser_state *state, const struct css_token *tokens, size_t count);
+static int parser_layer_valid(const struct css_token *tokens, size_t count);
+static int parser_layer_name(struct parser_state *state, int parent, struct vm_string *name, const struct css_media *media, int *layer);
+static int parser_layer_path(struct parser_state *state, const struct css_token *tokens, size_t count, const struct css_media *media, int *layer);
+static int parser_layer_names(struct parser_state *state, const struct css_token *tokens, size_t count, const struct css_media *media);
+static int parser_keep_layers(struct parser_state *state);
 static int parser_scope(struct parser_state *state, const struct css_token *prelude, size_t prelude_count, const struct css_token *body, size_t body_count, const struct css_media *media);
 static int parser_scope_selectors(struct parser_state *state, struct token_range range, const struct css_selector **selectors, size_t *count);
 static int parser_scoped_selectors(struct parser_state *state, struct token_range prelude, struct css_selector **selectors, size_t *count);
@@ -466,10 +479,14 @@ parser_sheet_back(
 	state.scope = NULL;
 	state.container = NULL;
 	state.layer = 0;
+	state.imports_state = PARSER_IMPORTS_FIRST;
 	state.starting = 0;
 	state.rules_depth = 0;
 	state.supports_depth = 0;
-	wb_vector_init(&state.layers, sizeof(struct vm_string *));
+	wb_vector_init(&state.layers, sizeof(struct css_layer));
+	wb_vector_init(&state.layer_uses, sizeof(struct css_layer_use));
+	wb_vector_init(&state.import_layers, sizeof(int));
+	wb_vector_init(&state.import_layer_uses, sizeof(size_t));
 	wb_vector_init(&state.rules, sizeof(struct css_rule));
 	wb_vector_init(&state.imports, sizeof(struct vm_string *));
 	wb_vector_init(&state.import_media, sizeof(struct css_media *));
@@ -490,6 +507,8 @@ parser_sheet_back(
 	parser_user_agent = 0;
 	if (error == 0)
 		error = parser_keep_imports(&state);
+	if (error == 0)
+		error = parser_keep_layers(&state);
 	if (error == 0)
 		error = parser_keep_font_faces(&state);
 	if (error == 0 && state.try_rules.count != 0) {
@@ -523,6 +542,9 @@ parser_sheet_back(
 	wb_vector_release(&state.properties);
 	wb_vector_release(&state.try_rules);
 	wb_vector_release(&state.layers);
+	wb_vector_release(&state.layer_uses);
+	wb_vector_release(&state.import_layers);
+	wb_vector_release(&state.import_layer_uses);
 	if (error != 0) {
 		wb_vector_release(&state.rules);
 		return error;
@@ -1431,138 +1453,216 @@ parser_rules_list(
 }
 
 /*
- * Reads one layer name path (identifiers joined by dots, under the layer being read) from tokens and makes it a
- * layer of the sheet when it is new; reports its place (1 for the first layer; 0 when the tokens are no name).
+ * Tells whether tokens are a layer's name: identifiers joined by dots with nothing between them (whitespace may be around the
+ * whole).
  */
+static int
+parser_layer_valid(
+	const struct css_token *tokens,
+	size_t count)
+{
+	struct token_range range;
+	size_t index;
+
+	/* The whitespace around the whole name does not count. */
+	range.tokens = tokens;
+	range.count = count;
+	range = parser_trim(range);
+
+	/* A name has one more word than dots: an odd number of tokens. */
+	if (range.count % 2U == 0)
+		return 0;
+
+	/* The words are at the even places, the dots between them. */
+	for (index = 0; index < range.count; index++) {
+		/* An odd place holds a dot. */
+		if (index % 2U != 0) {
+			if (range.tokens[index].type != CSS_TOKEN_DELIM)
+				return 0;
+			if (range.tokens[index].delim != '.')
+				return 0;
+			continue;
+		}
+
+		/* An even place holds a word. */
+		if (range.tokens[index].type != CSS_TOKEN_IDENT)
+			return 0;
+	}
+
+	/* Every word and every dot is in its place. */
+	return 1;
+}
+
+/*
+ * Names one layer in another (parent; 0 for none): the one of the name the sheet has there, or a new one (always a new one
+ * without a name), and notes the place that names it under its media list.  A layer already named under no media list has its
+ * place in the order whatever names it later, so that is not noted.
+ */
+static int
+parser_layer_name(
+	struct parser_state *state,
+	int parent,
+	struct vm_string *name,
+	const struct css_media *media,
+	int *layer)
+{
+	struct css_layer *layers;
+	struct css_layer made;
+	struct css_layer_use use;
+	size_t index;
+	int error;
+
+	/* The layer the sheet has there (an anonymous one is never one it has). */
+	layers = state->layers.items;
+	index = state->layers.count;
+	if (name != NULL) {
+		for (index = 0; index < state->layers.count; index++) {
+			if (layers[index].parent == parent && layers[index].name == name)
+				break;
+		}
+	}
+
+	/* A new one is added at the end. */
+	if (index == state->layers.count) {
+		made.name = name;
+		made.parent = parent;
+		made.settled = 0;
+		error = wb_vector_push(&state->layers, &made);
+		if (error != 0)
+			return error;
+	}
+	*layer = (int)index + 1;
+
+	/* The place, unless an earlier one under no media list names it. */
+	layers = state->layers.items;
+	if (layers[index].settled)
+		return 0;
+
+	/* A place under no media list settles it. */
+	if (media == NULL)
+		layers[index].settled = 1;
+
+	/* Notes the place. */
+	use.layer = *layer;
+	use.media = media;
+	error = wb_vector_push(&state->layer_uses, &use);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the layer is named. */
+	return 0;
+}
+
+/* Names the layers of a path that is a layer's name (parser_layer_valid), from the outermost, under the layer being read; reports the last. */
 static int
 parser_layer_path(
 	struct parser_state *state,
 	const struct css_token *tokens,
 	size_t count,
-	int *index)
+	const struct css_media *media,
+	int *layer)
 {
-	uint16_t units[256];
-	struct vm_string **names;
 	struct vm_string *name;
-	size_t length;
-	size_t at;
-	size_t unit;
-	int found;
+	size_t index;
 	int error;
 
-	/* The enclosing layer's name, a dot, then the path. */
-	*index = 0;
-	length = 0;
-	if (state->layer != 0) {
-		names = state->layers.items;
-		for (unit = 0; unit < names[state->layer - 1]->length && length < 250U; unit++)
-			units[length++] = vm_string_at(names[state->layer - 1], unit);
-		units[length++] = (uint16_t)'.';
-	}
-	found = 0;
-	for (at = 0; at < count; at++) {
-		if (tokens[at].type == CSS_TOKEN_WHITESPACE)
+	/* Each word in the layer of the one before it. */
+	*layer = state->layer;
+	for (index = 0; index < count; index++) {
+		if (tokens[index].type != CSS_TOKEN_IDENT)
 			continue;
-		if (tokens[at].type == CSS_TOKEN_DELIM && tokens[at].length == 1U && tokens[at].text[0] == '.') {
-			if (length < 250U)
-				units[length++] = (uint16_t)'.';
-			continue;
-		}
-		if (tokens[at].type != CSS_TOKEN_IDENT)
-			return 0;
-		for (unit = 0; unit < tokens[at].length && length < 250U; unit++)
-			units[length++] = tokens[at].text[unit];
-		found = 1;
+		name = css_atom_from_units(state->heap, tokens[index].text, tokens[index].length);
+		if (name == NULL)
+			return ENOMEM;
+		error = parser_layer_name(state, *layer, name, media, layer);
+		if (error != 0)
+			return error;
 	}
-	if (!found)
-		return 0;
 
-	/* A name the sheet has is its place; a new one is added at the end. */
-	name = css_atom_from_units(state->heap, units, length);
-	if (name == NULL)
-		return ENOMEM;
-	names = state->layers.items;
-	for (at = 0; at < state->layers.count; at++) {
-		if (names[at] == name) {
-			*index = (int)at + 1;
-			return 0;
-		}
-	}
-	error = wb_vector_push(&state->layers, &name);
-	if (error != 0)
-		return error;
-	*index = (int)state->layers.count;
+	/* Succeeded: the path is named. */
 	return 0;
 }
 
-/* Names the layers of an @layer statement (comma separated paths), in the order given. */
+/* Names the layers of an @layer statement (comma separated names), in the order given; one bad name drops the statement. */
 static int
 parser_layer_names(
 	struct parser_state *state,
 	const struct css_token *tokens,
-	size_t count)
+	size_t count,
+	const struct css_media *media)
 {
 	size_t start;
 	size_t at;
-	int index;
+	int valid;
+	int layer;
 	int error;
 
+	/* Without its semicolon. */
+	if (count != 0 && tokens[count - 1U].type == CSS_TOKEN_SEMICOLON)
+		count--;
+
+	/* A bad name drops the whole statement, so every name is looked at before any is named. */
 	start = 0;
 	for (at = 0; at <= count; at++) {
-		if (at < count && tokens[at].type != CSS_TOKEN_COMMA && tokens[at].type != CSS_TOKEN_SEMICOLON)
+		if (at < count && tokens[at].type != CSS_TOKEN_COMMA)
 			continue;
-		error = parser_layer_path(state, tokens + start, at - start, &index);
-		if (error != 0 && error != EINVAL)
+		valid = parser_layer_valid(tokens + start, at - start);
+		if (!valid)
+			return 0;
+		start = at + 1U;
+	}
+
+	/* Names them in the order given. */
+	start = 0;
+	for (at = 0; at <= count; at++) {
+		if (at < count && tokens[at].type != CSS_TOKEN_COMMA)
+			continue;
+		error = parser_layer_path(state, tokens + start, at - start, media, &layer);
+		if (error != 0)
 			return error;
 		start = at + 1U;
 	}
+
+	/* Succeeded: the layers are named. */
 	return 0;
 }
 
-/*
- * The layer an @layer block's rules are in: the one its name makes, or a layer of its own (an anonymous one is
- * the next after those named so far).
- */
+/* Moves the layers, the places that name them and what the @import rules have of them into the sheet's arena. */
 static int
-parser_layer_block(
-	struct parser_state *state,
-	const struct css_token *tokens,
-	size_t count)
+parser_keep_layers(
+	struct parser_state *state)
 {
-	struct vm_string *name;
-	size_t at;
-	int named;
-	int index;
+	struct css_sheet *sheet;
 
-	named = 0;
-	for (at = 0; at < count; at++) {
-		if (tokens[at].type != CSS_TOKEN_WHITESPACE)
-			named = 1;
-	}
-	if (named) {
-		if (parser_layer_path(state, tokens, count, &index) != 0)
-			return state->layer;
-		return index;
-	}
+	/* A sheet that names no layer keeps nothing. */
+	sheet = state->sheet;
+	if (state->layers.count == 0)
+		return 0;
 
-	/* An anonymous layer: a name no path can have (a space and its place). */
-	{
-		uint16_t units[16];
-		size_t length;
-		unsigned number;
+	/* The layers and the places. */
+	sheet->layers = wb_arena_alloc(&sheet->arena, state->layers.count * sizeof(struct css_layer));
+	sheet->layer_uses = wb_arena_alloc(&sheet->arena, state->layer_uses.count * sizeof(struct css_layer_use));
+	if (sheet->layers == NULL || sheet->layer_uses == NULL)
+		return ENOMEM;
+	memcpy(sheet->layers, state->layers.items, state->layers.count * sizeof(struct css_layer));
 
-		length = 0;
-		units[length++] = (uint16_t)' ';
-		number = (unsigned)state->layers.count + 1U;
-		do {
-			units[length++] = (uint16_t)('0' + number % 10U);
-			number /= 10U;
-		} while (number != 0 && length < 15U);
-		name = css_atom_from_units(state->heap, units, length);
-		if (name == NULL || wb_vector_push(&state->layers, &name) != 0)
-			return state->layer;
-		return (int)state->layers.count;
-	}
+	/* The places are kept with them. */
+	memcpy(sheet->layer_uses, state->layer_uses.items, state->layer_uses.count * sizeof(struct css_layer_use));
+	sheet->layer_count = state->layers.count;
+	sheet->layer_use_count = state->layer_uses.count;
+
+	/* What each @import has of them. */
+	if (state->imports.count == 0)
+		return 0;
+	sheet->import_layers = wb_arena_alloc(&sheet->arena, state->imports.count * sizeof(int));
+	sheet->import_layer_uses = wb_arena_alloc(&sheet->arena, state->imports.count * sizeof(size_t));
+	if (sheet->import_layers == NULL || sheet->import_layer_uses == NULL)
+		return ENOMEM;
+	memcpy(sheet->import_layers, state->import_layers.items, state->imports.count * sizeof(int));
+	memcpy(sheet->import_layer_uses, state->import_layer_uses.items, state->imports.count * sizeof(size_t));
+
+	/* Succeeded: the sheet has its layers. */
+	return 0;
 }
 
 /*
@@ -1580,8 +1680,10 @@ parser_at_rule(
 	const struct css_media *media)
 {
 	struct css_media *nested;
+	struct token_range prelude;
 	size_t open;
 	size_t body_count;
+	int layer;
 	int outer_layer;
 	int is_media;
 	int is_supports;
@@ -1596,13 +1698,17 @@ parser_at_rule(
 	int is_starting;
 	int outer_starting;
 	int holds;
+	int valid;
 	int error;
 
-	/* An @import counts only before the style rules and at the top. */
+	/* An @import counts only at the top, before the style rules and blocks and not after an @layer statement that follows an @import. */
 	is_import = css_ident_equal(&tokens[0], "import");
 	if (is_import) {
-		if (state->rules.count != 0 || media != NULL)
+		if (state->rules.count != 0 ||
+		    media != NULL ||
+		    state->imports_state == PARSER_IMPORTS_OVER)
 			return 0;
+		state->imports_state = PARSER_IMPORTS_SEEN;
 		error = parser_import(state, tokens + 1, count - 1U);
 		if (error == ENOMEM)
 			return error;
@@ -1629,12 +1735,18 @@ parser_at_rule(
 	if (open >= count) {
 		/* @layer a, b; names the layers, in this order. */
 		if (is_layer) {
-			error = parser_layer_names(state, tokens + 1, count - 1U);
+			/* One after an @import ends the place for more. */
+			if (state->imports_state == PARSER_IMPORTS_SEEN)
+				state->imports_state = PARSER_IMPORTS_OVER;
+			error = parser_layer_names(state, tokens + 1, count - 1U, media);
 			if (error == ENOMEM)
 				return error;
 		}
 		return 0;
 	}
+
+	/* No @import may follow a block. */
+	state->imports_state = PARSER_IMPORTS_OVER;
 
 	/* The block's rules, without its closing brace. */
 	body_count = count - open - 1U;
@@ -1709,9 +1821,25 @@ parser_at_rule(
 		return error;
 	}
 
-	/* An @layer block's rules are in the layer it names (or one of its own without a name). */
+	/* An @layer block's rules are in the layer it names (or one of its own without a name); a block with a bad name is dropped. */
+	prelude.tokens = tokens + 1;
+	prelude.count = open - 1U;
+	prelude = parser_trim(prelude);
+	if (prelude.count == 0) {
+		error = parser_layer_name(state, state->layer, NULL, media, &layer);
+	} else {
+		/* A block with a bad name is dropped. */
+		valid = parser_layer_valid(prelude.tokens, prelude.count);
+		if (!valid)
+			return 0;
+		error = parser_layer_path(state, prelude.tokens, prelude.count, media, &layer);
+	}
+	if (error != 0)
+		return error;
+
+	/* Reads its rules in the layer. */
 	outer_layer = state->layer;
-	state->layer = parser_layer_block(state, tokens + 1, open - 1U);
+	state->layer = layer;
 	error = parser_rules(state, tokens + open + 1U, body_count, media);
 	state->layer = outer_layer;
 	if (error != 0)
@@ -2475,8 +2603,9 @@ parser_supports_group(
 
 /*
  * Reads an @import rule (the tokens after its at-keyword): a string or
- * url() first, then an optional media query list.  An @import without a
- * URL is ignored.
+ * url() first, then optionally the layer the sheet is put in (layer, or
+ * layer() with its name), a supports() condition and a media query list.
+ * An @import without a URL, or whose condition does not hold, is ignored.
  */
 static int
 parser_import(
@@ -2488,7 +2617,18 @@ parser_import(
 	struct vm_string *url;
 	struct css_media *media;
 	size_t index;
+	size_t layer_start;
+	size_t layer_count;
+	size_t uses;
+	size_t inner;
+	size_t end;
+	int layered;
+	int layer;
+	int holds;
 	int is_url;
+	int is_keyword;
+	int is_function;
+	int valid;
 	int error;
 
 	/* The atoms are the sheet's heap's. */
@@ -2527,10 +2667,66 @@ parser_import(
 	if (url == NULL)
 		return EINVAL;
 
-	/* The media list after the URL (up to the semicolon), when there is one. */
+	/* Up to the semicolon. */
 	index++;
 	while (count > index && (tokens[count - 1U].type == CSS_TOKEN_SEMICOLON || tokens[count - 1U].type == CSS_TOKEN_WHITESPACE))
 		count--;
+	while (index < count && tokens[index].type == CSS_TOKEN_WHITESPACE)
+		index++;
+
+	/* Whether the layer is named next: the keyword for an anonymous one, or layer() with a name. */
+	is_keyword = 0;
+	is_function = 0;
+	if (index < count && tokens[index].type == CSS_TOKEN_IDENT)
+		is_keyword = css_ident_equal(&tokens[index], "layer");
+	if (index < count && tokens[index].type == CSS_TOKEN_FUNCTION)
+		is_function = css_ident_equal(&tokens[index], "layer");
+
+	/* Takes it (a layer() that holds no name is left to be read as a media query, which never holds). */
+	layered = 0;
+	layer_start = 0;
+	layer_count = 0;
+	if (is_keyword) {
+		layered = 1;
+		index++;
+	} else if (is_function) {
+		/* The name is what the parentheses hold. */
+		end = parser_skip_block(tokens, count, index);
+		layer_start = index + 1U;
+		layer_count = end - layer_start;
+		if (layer_count != 0 && tokens[end - 1U].type == CSS_TOKEN_CLOSE_PAREN)
+			layer_count--;
+		valid = parser_layer_valid(tokens + layer_start, layer_count);
+		if (valid) {
+			layered = 1;
+			index = end;
+		}
+	}
+	while (index < count && tokens[index].type == CSS_TOKEN_WHITESPACE)
+		index++;
+
+	/* Whether a supports() condition is next. */
+	is_function = 0;
+	if (index < count && tokens[index].type == CSS_TOKEN_FUNCTION)
+		is_function = css_ident_equal(&tokens[index], "supports");
+
+	/* The condition, or a declaration in it; an @import whose condition does not hold is ignored. */
+	if (is_function) {
+		end = parser_skip_block(tokens, count, index);
+		inner = end - index - 1U;
+		if (inner != 0 && tokens[end - 1U].type == CSS_TOKEN_CLOSE_PAREN)
+			inner--;
+		error = css_supports_tokens(heap, tokens + index + 1U, inner, &holds);
+		if (error != 0)
+			return error;
+		if (!holds)
+			return 0;
+		index = end;
+		while (index < count && tokens[index].type == CSS_TOKEN_WHITESPACE)
+			index++;
+	}
+
+	/* The media list after them, when there is one. */
 	media = NULL;
 	if (index < count) {
 		error = css_media_parse(&state->sheet->arena, tokens + index, count - index, NULL, &media);
@@ -2543,6 +2739,27 @@ parser_import(
 	if (error != 0)
 		return ENOMEM;
 	error = wb_vector_push(&state->import_media, &media);
+	if (error != 0)
+		return ENOMEM;
+
+	/* Names its layer under that list (layer() has a name, the keyword none). */
+	layer = 0;
+	error = 0;
+	if (layered && layer_count == 0)
+		error = parser_layer_name(state, 0, NULL, media, &layer);
+	else if (layered)
+		error = parser_layer_path(state, tokens + layer_start, layer_count, media, &layer);
+	if (error != 0)
+		return error;
+
+	/* Keeps which layer it is. */
+	error = wb_vector_push(&state->import_layers, &layer);
+	if (error != 0)
+		return ENOMEM;
+
+	/* Keeps how many places name a layer up to here. */
+	uses = state->layer_uses.count;
+	error = wb_vector_push(&state->import_layer_uses, &uses);
 	if (error != 0)
 		return ENOMEM;
 

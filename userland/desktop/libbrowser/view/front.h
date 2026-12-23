@@ -212,6 +212,7 @@ int view_front_compose(struct browser_view *view, const char *preedit, int begin
 int view_front_commit_text(struct browser_view *view, int checked, uint64_t session, const char *text, uint32_t delete_before, uint32_t delete_after);
 int view_front_request_image(struct browser_view *view, float x, float y);
 int view_front_authenticator_answer(struct browser_view *view, uint64_t id, const struct browser_authenticator_result *result);
+int view_front_clipboard_answer(struct browser_view *view, uint64_t id, int error, const struct browser_clipboard_item *plain);
 
 /* The program's calls that wait for the script thread's answer (front.c): a settle, a dump, the page committed as it is now. */
 int view_front_settle(struct browser_view *view, double budget, unsigned flags);

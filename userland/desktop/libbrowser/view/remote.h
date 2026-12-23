@@ -112,19 +112,8 @@ uint64_t view_remotes_focus(struct view_remotes *remotes, struct page *page, int
 /* A press moved the page's focus, on the page's own thread: no frame that a press went into before has the keys for it. */
 void view_remotes_page_pressed(struct view_remotes *remotes);
 
-/*
- * The person chose, with an input made at a time (wb_stats_now_us's clock),
- * the document the last view_remotes_focus reported, on the page's own thread:
- * the keys are its since then, not since the input was carried out.
- */
-void view_remotes_chosen(struct view_remotes *remotes, int64_t input_us);
-
-/*
- * Whether what the person typed at a time (the same clock) was meant for the
- * document the last view_remotes_focus reported, on the page's own thread: 0
- * when another document had the keys then, whose text it is.
- */
-int view_remotes_meant(const struct view_remotes *remotes, int64_t input_us);
+/* Reports, once, when the frame that has the keys was given another agent's document (wb_stats_now_us's clock), 0 when it was not. */
+int64_t view_remotes_moved(struct view_remotes *remotes);
 
 /*
  * Hands an authenticator's answer to the frame whose window made the request, on the page's own thread.  Reports 0,

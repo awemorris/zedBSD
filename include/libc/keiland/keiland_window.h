@@ -669,7 +669,7 @@ int kl_window_set_glass_blur(struct kl_window *window, int enabled);
 #define KL_DND_MOVE		2U
 #define KL_DND_ASK		4U
 
-/* One type a drag offers, and its data. */
+/* One type a drag or a copy (kl_window_copy_items) offers, and its data. */
 struct kl_drag_data {
 	const char *type;
 	const void *data;
@@ -680,6 +680,47 @@ void kl_window_answer_drop(struct kl_window *window, unsigned actions, unsigned 
 int kl_window_receive_drop(struct kl_window *window, char **data, size_t *length, unsigned *type);
 void kl_window_finish_drop(struct kl_window *window, unsigned action);
 int kl_window_start_drag(struct kl_window *window, const struct kl_drag_data *data, size_t count, unsigned actions, uint32_t serial);
+
+/*
+ * KL_VERSION 123: the clipboard by type, without waiting for its owner.
+ * Every call is made on the window's thread (the application's thread for a
+ * window of an application); what comes later comes within
+ * kl_window_dispatch or the application's own.
+ *
+ * kl_window_copy_items makes items (copied) the clipboard, as
+ * kl_window_copy does a text, and tells whether it did: 0, EINVAL, ENOMEM,
+ * EBUSY (another program holds the clipboard), or ENOTSUP when the system
+ * can offer none of the types; one it cannot offer among others is left
+ * out.  An item's data is there at the call (NULL only with length 0:
+ * EINVAL; kl_window_drag_fill is a drag's alone).  0 says the system was
+ * given them: a Wayland compositor that will not take them does not say so.
+ * The primary selection stays.  KL_COPY_SECRET asks that the clipboard's
+ * history not keep it, where the system can be asked.
+ *
+ * kl_window_paste_start asks for a selection's (KL_SELECTION_*) data of a
+ * type ("text/plain" is UTF-8, whatever the owner calls it) of at most limit
+ * bytes (not 0), and gives the paste's number (never 0); a window may have
+ * more than one out.  Returns 0, ENOENT when nothing of the type is offered,
+ * ENOTSUP for a type or a selection the system has not, EINVAL, or ENOMEM.
+ * The end of a paste that was started
+ * comes once, as a KL_WINDOW_PASTE input, never from inside the call and
+ * never dropped: the number in id, and in code 0, ETIMEDOUT (nothing came
+ * for a second, or it took longer than ten), EFBIG (longer than the limit)
+ * or another errno value (EBUSY: another program holds the clipboard).
+ * What came is never cut.
+ *
+ * kl_window_paste_data lends the data of a paste that ended with 0, until
+ * kl_window_paste_end (its bytes as the owner wrote them, line ends too,
+ * and no NUL after them): 0, EAGAIN before its input, or ENOENT for another
+ * number or one that failed.  kl_window_paste_end lets a paste go, ended or
+ * not (its input then does not come); closing the window lets every one go.
+ */
+#define KL_WINDOW_PASTE	38U
+#define KL_COPY_SECRET	1U
+int kl_window_copy_items(struct kl_window *window, const struct kl_drag_data *items, size_t count, unsigned flags);
+int kl_window_paste_start(struct kl_window *window, unsigned selection, const char *type, size_t limit, int32_t *number);
+int kl_window_paste_data(const struct kl_window *window, int32_t number, const void **data, size_t *length);
+void kl_window_paste_end(struct kl_window *window, int32_t number);
 
 /* A control's value (a progress's share, a breadcrumb's KL_BREADCRUMB_BOXED), a text control's suggestions, and the keyboard given to a control as KL_FOCUS_FIELD or _EDIT (KL_VERSION 46). */
 int kl_window_set_control_value(struct kl_window *window, uint32_t id, unsigned value);
