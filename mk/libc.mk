@@ -16,6 +16,7 @@ LIBC_SOURCES := \
 	src/libc/int64.c \
 	src/libc/strto.c \
 	src/libc/softfloat.c \
+	src/libc/fpformat.c \
 	src/libc/float-parse.c \
 	src/libc/format.c \
 	src/libc/stdio.c \
@@ -126,6 +127,11 @@ LIBM_SOURCES := \
 	src/libc/math/sqrt.c \
 	src/libc/math/float.c \
 	src/libc/math/long-double.c \
+	src/libc/math/long-double-support.c \
+	src/libc/math/long-double-classify.c \
+	src/libc/math/long-double-round.c \
+	src/libc/math/long-double-remainder.c \
+	src/libc/math/long-double-arith.c \
 	src/libc/math/tables.c \
 	src/libc/math/exp.c \
 	src/libc/math/log.c \
@@ -145,7 +151,8 @@ LIBM_SOURCES := \
 
 LIBM_HEADERS := \
 	src/libc/math/math-internal.h \
-	src/libc/math/math-constants.h
+	src/libc/math/math-constants.h \
+	src/libc/math/long-double-core.h
 
 # The compiler runtime is compiled from the LLVM source tree, which a build
 # that installed the cached toolchain has not extracted: a missing source
