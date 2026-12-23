@@ -57,6 +57,7 @@ static int surface_parents_of(struct bind_window *window, const struct surface_i
 static int surface_define_members(struct vm_realm *realm, struct vm_object *target, const struct surface_interface *entry, int statics);
 static int surface_define_member(struct vm_realm *realm, struct vm_object *target, const struct surface_interface *entry, const struct surface_member *member);
 static int surface_define_operation(struct vm_realm *realm, struct vm_object *target, const struct surface_interface *entry, const struct surface_member *member);
+static int surface_define_array_operation(struct vm_realm *realm, struct vm_object *target, const struct surface_member *member);
 static int surface_define_attribute(struct vm_realm *realm, struct vm_object *target, const struct surface_interface *entry, const struct surface_member *member);
 static uint32_t surface_member_data(const struct surface_interface *entry, const struct surface_member *member);
 static void surface_function_data(vm_value function, uint32_t data);
@@ -65,6 +66,7 @@ static int surface_member_is_static(const struct surface_member *member);
 static int surface_has_member(const struct surface_interface *entry, const char *name);
 static int surface_global_value(struct vm_realm *realm, const char *name, struct vm_object **object);
 static int surface_copy_parents(struct bind_window *window, struct vm_function *const *constructors);
+static int surface_copy_array_functions(struct bind_window *window);
 static int surface_make_eager(struct bind_window *window);
 static int surface_order_install(struct bind_window *window);
 
@@ -107,6 +109,11 @@ bind_surface_install(
 
 	/* Copies what the table's parents name, before a page can change it. */
 	error = surface_copy_parents(window, constructors);
+	if (error != 0)
+		return error;
+
+	/* And the array methods a value iterable takes, likewise. */
+	error = surface_copy_array_functions(window);
 	if (error != 0)
 		return error;
 
@@ -392,6 +399,10 @@ bind_surface_trace(
 		for (index = 0; index < (size_t)SURFACE_PARENT_COUNT; index++)
 			VM_HEAP_VISIT_FIELD(heap, window->surface_parents[index]);
 	}
+
+	/* The array methods of value iterables. */
+	for (index = 0; index < sizeof(window->surface_array_functions) / sizeof(window->surface_array_functions[0]); index++)
+		VM_HEAP_VISIT_FIELD(heap, window->surface_array_functions[index]);
 
 	/* The script groups' objects and their values' records, up to and including the last group's number. */
 	if (window->surface_groups != NULL) {
@@ -838,6 +849,16 @@ surface_define_operation(
 	int symbol;
 	int error;
 
+	/* A value iterable's method is Array.prototype's own, which needs no data. */
+	if (member->behavior == SURFACE_ARRAY) {
+		error = surface_define_array_operation(realm, target, member);
+		if (error != 0)
+			return error;
+
+		/* Succeeded: the operation is defined. */
+		return 0;
+	}
+
 	/* What the operation calls: a stub throws, a native member calls its function, a script's member is forwarded to its group. */
 	if (member->behavior == SURFACE_STUB)
 		native = surface_stub;
@@ -872,10 +893,11 @@ surface_define_operation(
 
 	/*
 	 * A member keyed by a symbol.  Iteration's function is the same object as
-	 * another: the interface's entries (a map-like interface, whose entries
-	 * the table puts before the symbol-keyed members), or else the realm's
-	 * Array.prototype.values (an interface with an indexed getter, as
-	 * NodeList has).  A new function is made only when there is neither.
+	 * another: the realm's Array.prototype.values for an interface that
+	 * iterates its indexed values (it has a length), else the interface's
+	 * entries (a map-like interface, whose entries the table puts before the
+	 * symbol-keyed members), else Array.prototype.values.  A new function is
+	 * made only when there is none of these.
 	 */
 	name = "[Symbol.asyncIterator]";
 	symbol = VM_SYMBOL_ASYNC_ITERATOR;
@@ -883,7 +905,7 @@ surface_define_operation(
 	if (member->symbol == SURFACE_SYMBOL_ITERATOR) {
 		symbol = VM_SYMBOL_ITERATOR;
 		name = "values";
-		if (surface_has_member(entry, "entries")) {
+		if (!surface_has_member(entry, "length") && surface_has_member(entry, "entries")) {
 			name = "entries";
 			key = vm_key_from_ascii(realm->heap, "entries");
 			if (key == VM_VALUE_EMPTY)
@@ -910,6 +932,59 @@ surface_define_operation(
 	/* The property: writable and configurable, not enumerable. */
 	key = vm_symbol_key(realm, symbol);
 	error = vm_object_define(realm->heap, target, key, vm_value_cell(same), JS_BUILTIN_METHOD);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the operation is defined. */
+	return 0;
+}
+
+/*
+ * Defines an operation of a value iterable: the realm's own Array.prototype
+ * function of its name (values and @@iterator are the same one), as it was
+ * before any script.
+ */
+static int
+surface_define_array_operation(
+	struct vm_realm *realm,
+	struct vm_object *target,
+	const struct surface_member *member)
+{
+	struct bind_window *window;
+	struct vm_object *function;
+	vm_value key;
+	uint32_t attributes;
+	int error;
+
+	/* The window that kept the functions. */
+	window = bind_window_of(realm);
+	if (window == NULL)
+		return EINVAL;
+
+	/* The function of the member's name; iteration's is values. */
+	function = NULL;
+	if (member->symbol == SURFACE_SYMBOL_ITERATOR || strcmp(member->name, "values") == 0)
+		function = realm->intrinsics[VM_INTRINSIC_ARRAY_VALUES];
+	else if (strcmp(member->name, "entries") == 0)
+		function = window->surface_array_functions[0];
+	else if (strcmp(member->name, "keys") == 0)
+		function = window->surface_array_functions[1];
+	else if (strcmp(member->name, "forEach") == 0)
+		function = window->surface_array_functions[2];
+	if (function == NULL)
+		return EINVAL;
+
+	/* The property: an operation's, or a symbol-keyed one's. */
+	if (member->symbol == SURFACE_SYMBOL_NONE) {
+		key = vm_key_from_ascii(realm->heap, member->name);
+		if (key == VM_VALUE_EMPTY)
+			return ENOMEM;
+		attributes = JS_BUILTIN_METHOD | VM_PROPERTY_ENUMERABLE;
+	} else {
+		key = vm_symbol_key(realm, VM_SYMBOL_ITERATOR);
+		attributes = JS_BUILTIN_METHOD;
+	}
+	error = vm_object_define(realm->heap, target, key, vm_value_cell(function), attributes);
 	if (error != 0)
 		return error;
 
@@ -1145,6 +1220,34 @@ surface_copy_parents(
 	}
 
 	/* Succeeded: the parents are copied. */
+	return 0;
+}
+
+/* Keeps Array.prototype's entries, keys and forEach as they are at the install, when no script has run. */
+static int
+surface_copy_array_functions(
+	struct bind_window *window)
+{
+	static const char *const names[] = { "entries", "keys", "forEach" };
+	struct vm_realm *realm;
+	struct vm_property property;
+	vm_value key;
+	size_t index;
+	int found;
+
+	/* Each method, an own data property of Array.prototype. */
+	realm = window->realm;
+	for (index = 0; index < sizeof(names) / sizeof(names[0]); index++) {
+		key = vm_key_from_ascii(realm->heap, names[index]);
+		if (key == VM_VALUE_EMPTY)
+			return ENOMEM;
+		found = vm_object_get_own_ordinary(realm->array_prototype, key, &property);
+		if (found <= 0 || !vm_value_is_object(*property.value))
+			return EINVAL;
+		window->surface_array_functions[index] = (struct vm_object *)vm_value_as_cell(*property.value);
+	}
+
+	/* Succeeded: the functions are kept. */
 	return 0;
 }
 

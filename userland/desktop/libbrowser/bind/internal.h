@@ -579,6 +579,10 @@ struct bind_window {
 	 */
 	struct vm_object **surface_groups;
 	struct vm_cell **surface_registries;
+
+	/* Array.prototype's entries, keys and forEach as they were before any script (surface.c puts them on value iterables). */
+	struct vm_object *surface_array_functions[3];
+
 	/*
 	 * Web Crypto (bind/subtle.c): the global crypto object, the one SubtleCrypto object, and the implementation the
 	 * "subtle" script group gave (an object of functions by interface and member).  NULL until made; traced.
@@ -1368,6 +1372,8 @@ struct bind_group_native {
 
 /* The natives of the group "geometry" (surface-geometry.c). */
 extern const struct bind_group_native bind_geometry_natives[];
+/* The natives of the group "typed-om" (typed-om.c). */
+extern const struct bind_group_native bind_typed_om_natives[];
 /* The rendering update's observer steps: the ResizeObservers report, then the IntersectionObservers' entries are made (environment.c). */
 int bind_environment_rendering(struct bind_window *window);
 /* Asks for a rendering update when none is asked for (timer.c). */

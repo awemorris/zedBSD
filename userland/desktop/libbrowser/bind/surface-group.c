@@ -72,10 +72,14 @@ struct surface_group_primordial {
 	int index;
 };
 
-/* A group and the natives its host has besides the common ones. */
+/*
+ * A group, the natives its host has besides the common ones, and the
+ * built-ins only its host holds (a name of NULL ends them; NULL for none).
+ */
 struct surface_group_natives {
 	const char *group;
 	const struct bind_group_native *natives;
+	const struct surface_group_primordial *primordials;
 };
 
 static int surface_group_forward(struct vm_realm *realm, const char *prefix, int with_receiver, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -84,6 +88,7 @@ static int surface_group_function(struct vm_realm *realm, struct vm_object *grou
 static int surface_group_own(struct vm_realm *realm, struct vm_object *object, const char *name, vm_value *value);
 static int surface_group_host(struct bind_window *window, unsigned group, struct vm_object **host);
 static int surface_group_add_native(struct vm_realm *realm, struct vm_object *host, const struct bind_group_native *native, unsigned group);
+static int surface_group_add_primordial(struct vm_realm *realm, struct vm_object *host, struct vm_object *primordials, const struct surface_group_primordial *primordial);
 static int surface_group_native_registry(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int surface_group_native_prototype(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int surface_group_native_exception(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -119,9 +124,22 @@ static const struct surface_group_primordial surface_group_primordials[] = {
 	{ "symbolIterator", JS_PRIMORDIAL_SYMBOL_ITERATOR }
 };
 
+/* The built-ins only the Typed OM's host holds, for its arrays' proxies.  Constant for the life of the program. */
+static const struct surface_group_primordial surface_group_typed_om_primordials[] = {
+	{ "Proxy", JS_PRIMORDIAL_PROXY },
+	{ "reflectGet", JS_PRIMORDIAL_REFLECT_GET },
+	{ "reflectSet", JS_PRIMORDIAL_REFLECT_SET },
+	{ "reflectHas", JS_PRIMORDIAL_REFLECT_HAS },
+	{ "ownKeys", JS_PRIMORDIAL_REFLECT_OWN_KEYS },
+	{ "reflectDefineProperty", JS_PRIMORDIAL_REFLECT_DEFINE_PROPERTY },
+	{ "reflectDeleteProperty", JS_PRIMORDIAL_REFLECT_DELETE_PROPERTY },
+	{ NULL, 0 }
+};
+
 /* The groups and their natives.  Constant for the life of the program. */
 static const struct surface_group_natives surface_group_lists[] = {
-	{ "geometry", bind_geometry_natives }
+	{ "geometry", bind_geometry_natives, NULL },
+	{ "typed-om", bind_typed_om_natives, surface_group_typed_om_primordials }
 };
 
 /*
@@ -595,27 +613,27 @@ surface_group_host(
 	unsigned group,
 	struct vm_object **host)
 {
-	const struct bind_group_native *own;
+	const struct surface_group_natives *list;
+	const struct surface_group_primordial *extra;
 	const char *name;
 	struct vm_realm *realm;
 	struct vm_object *primordials;
 	struct vm_object *made;
-	vm_value value;
 	size_t index;
 	int error;
 
-	/* The group's own natives, by its name. */
+	/* The group's own natives and built-ins, by its name. */
 	name = bind_surface_group_name(group);
 	if (name == NULL)
 		return EINVAL;
-	own = NULL;
+	list = NULL;
 	for (index = 0; index < sizeof(surface_group_lists) / sizeof(surface_group_lists[0]); index++) {
 		if (strcmp(surface_group_lists[index].group, name) == 0) {
-			own = surface_group_lists[index].natives;
+			list = &surface_group_lists[index];
 			break;
 		}
 	}
-	if (own == NULL)
+	if (list == NULL)
 		return EINVAL;
 
 	/* No prototype: nothing a page adds to Object.prototype is found through it. */
@@ -629,11 +647,13 @@ surface_group_host(
 	if (primordials == NULL)
 		return EINVAL;
 	for (index = 0; index < sizeof(surface_group_primordials) / sizeof(surface_group_primordials[0]); index++) {
-		value = VM_VALUE_UNDEFINED;
-		error = js_builtin_part_value(primordials, (uint32_t)surface_group_primordials[index].index, &value);
+		error = surface_group_add_primordial(realm, made, primordials, &surface_group_primordials[index]);
 		if (error != 0)
 			return error;
-		error = js_builtin_value(realm, made, surface_group_primordials[index].name, value, JS_BUILTIN_METHOD);
+	}
+	extra = list->primordials;
+	for (index = 0; extra != NULL && extra[index].name != NULL; index++) {
+		error = surface_group_add_primordial(realm, made, primordials, &extra[index]);
 		if (error != 0)
 			return error;
 	}
@@ -646,14 +666,40 @@ surface_group_host(
 	}
 
 	/* The group's natives. */
-	for (index = 0; own[index].name != NULL; index++) {
-		error = surface_group_add_native(realm, made, &own[index], group);
+	for (index = 0; list->natives[index].name != NULL; index++) {
+		error = surface_group_add_native(realm, made, &list->natives[index], group);
 		if (error != 0)
 			return error;
 	}
 
 	/* Succeeded: the host object is made. */
 	*host = made;
+	return 0;
+}
+
+/* Puts one of the realm's primordials on a host object, under the name the script calls it. */
+static int
+surface_group_add_primordial(
+	struct vm_realm *realm,
+	struct vm_object *host,
+	struct vm_object *primordials,
+	const struct surface_group_primordial *primordial)
+{
+	vm_value value;
+	int error;
+
+	/* The built-in as the realm was made with it. */
+	value = VM_VALUE_UNDEFINED;
+	error = js_builtin_part_value(primordials, (uint32_t)primordial->index, &value);
+	if (error != 0)
+		return error;
+
+	/* The host's property. */
+	error = js_builtin_value(realm, host, primordial->name, value, JS_BUILTIN_METHOD);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the host has the built-in. */
 	return 0;
 }
 

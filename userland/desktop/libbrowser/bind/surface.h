@@ -24,13 +24,17 @@
  * What a member of an interface does when it is used.  A stub throws a
  * TypeError, as a member of an interface with no object does in any
  * environment; native calls a C function; script calls the implementation
- * the interface's script group gives.  A constant has no behavior to give:
- * its behavior is SURFACE_NATIVE with no function, and is not read.
+ * the interface's script group gives; array is the realm's own
+ * Array.prototype function of the member's name (entries, keys, values,
+ * forEach and @@iterator of an interface that iterates its indexed values).
+ * A constant has no behavior to give: its behavior is SURFACE_NATIVE with no
+ * function, and is not read.
  */
 enum surface_behavior {
 	SURFACE_STUB,
 	SURFACE_NATIVE,
-	SURFACE_SCRIPT
+	SURFACE_SCRIPT,
+	SURFACE_ARRAY
 };
 
 /*

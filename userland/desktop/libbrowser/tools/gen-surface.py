@@ -33,6 +33,8 @@ build does not run this script.  The rules the inputs must keep, each of which t
      no stub member; one that reads a global's prototype is eager.
   8. The parent of an eager interface that the table holds is eager, and the parents never form a loop.
   9. An interface that can be made with new, a namespace and an interface of existing objects has no stub.
+     An M row's array (the realm's Array.prototype method of the name) is only for the operations entries, keys,
+     values, forEach and @@iterator of an interface whose prototype has a length attribute (a value iterable).
  10. A member named @@iterator or @@asyncIterator or @@unscopables is a symbol-keyed member (@@toStringTag
      is not written: every interface has it).
  11. A local name of an SVG element (a T row) names an interface of the table whose objects exist ("wrap")
@@ -79,6 +81,9 @@ MEMBER_LIMIT = 0x10000
 # The well-known symbols a member may be keyed by, as the C enumerators name them.
 SYMBOLS = {"iterator": "SURFACE_SYMBOL_ITERATOR", "asyncIterator": "SURFACE_SYMBOL_ASYNC_ITERATOR",
            "unscopables": "SURFACE_SYMBOL_UNSCOPABLES"}
+
+# The operations of a value iterable that are Array.prototype's own (the behavior array).
+ARRAY_OPERATIONS = ("entries", "keys", "values", "forEach", "@@iterator")
 
 # The observed member kinds, as the C enumerators name them: the prototype's (P rows) and the interface object's (S rows).
 PROTOTYPE_KINDS = {"attr": "SURFACE_ATTRIBUTE", "attr-rw": "SURFACE_ATTRIBUTE_WRITABLE", "op": "SURFACE_OPERATION",
@@ -263,7 +268,7 @@ def read_expose(path):
 
 def parse_behavior(where, text, writable):
     """Returns (behavior, getter, setter, group) of the text of an M row's last field; behavior 'absent' leaves the member out."""
-    if text in ("stub", "absent"):
+    if text in ("stub", "absent", "array"):
         return text, None, None, None
     if text.startswith("script:"):
         group = text[7:]
@@ -279,7 +284,7 @@ def parse_behavior(where, text, writable):
         if len(names) == 1 and writable:
             fail(where, "a writable attribute needs a getter and a setter")
         return "native", names[0], names[1] if len(names) == 2 else None, None
-    fail(where, "the behavior is %r (stub, native:<getter>[,<setter>], script:<group> or absent)" % text)
+    fail(where, "the behavior is %r (stub, array, native:<getter>[,<setter>], script:<group> or absent)" % text)
 
 
 def idl_type(where, text):
@@ -525,6 +530,12 @@ def build(bind_dir):
                 if behavior != "constant":
                     fail(where_member, "a constant has no behavior to give (use absent to leave it out)")
                 behavior_enum = "SURFACE_NATIVE"
+            elif behavior == "array":
+                if static or kind != "op" or member not in ARRAY_OPERATIONS:
+                    fail(where_member, "array is for the operations %s" % ", ".join(ARRAY_OPERATIONS))
+                if not any(mem[0] == "length" and mem[1] != "op" for mem in iface["proto"]):
+                    fail(where_member, "array is for an interface with a length attribute (a value iterable)")
+                behavior_enum = "SURFACE_ARRAY"
             elif behavior == "stub":
                 if static:
                     fail(where_member, "a static member is not a stub (rule 3)")
