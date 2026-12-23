@@ -508,6 +508,8 @@ enum css_property {
 	CSS_PROP_WIDOWS,
 	/* The distance between tab stops: a number of spaces or a length. */
 	CSS_PROP_TAB_SIZE,
+	/* The distance from the viewer to the plane z = 0 of the children, or none. */
+	CSS_PROP_PERSPECTIVE,
 	CSS_PROP_COUNT
 };
 

@@ -226,6 +226,7 @@ enum computed_property {
 	COMPUTED_BORDER_SPACING,
 	COMPUTED_OBJECT_POSITION,
 	COMPUTED_TRANSFORM_ORIGIN,
+	COMPUTED_PERSPECTIVE,
 	COMPUTED_STROKE_WIDTH,
 	COMPUTED_MASK_IMAGE,
 	COMPUTED_MASK_REPEAT,
@@ -444,7 +445,6 @@ static const struct computed_fallback computed_fallbacks[] = {
 	{ "forced-color-adjust", "auto" },
 	{ "print-color-adjust", "economy" },
 	{ "backface-visibility", "visible" },
-	{ "perspective", "none" },
 	{ "transform-style", "flat" },
 	/* The engine places every background image in the padding box. */
 	{ "background-origin", "padding-box" },
@@ -659,6 +659,7 @@ static const struct computed_entry computed_entries[] = {
 	{ "outline-offset", COMPUTED_OUTLINE_OFFSET },
 	{ "transform", COMPUTED_TRANSFORM },
 	{ "transform-origin", COMPUTED_TRANSFORM_ORIGIN },
+	{ "perspective", COMPUTED_PERSPECTIVE },
 	{ "translate", COMPUTED_TRANSLATE },
 	{ "rotate", COMPUTED_ROTATE },
 	{ "scale", COMPUTED_SCALE },
@@ -4100,6 +4101,12 @@ computed_write_keyword(
 		break;
 	case COMPUTED_OUTLINE_OFFSET:
 		error = computed_pixels(style->outline_offset, out);
+		break;
+	case COMPUTED_PERSPECTIVE:
+		if (style->perspective.unit == CSS_UNIT_NONE)
+			error = computed_ascii("none", out);
+		else
+			error = computed_pixels(style->perspective.value, out);
 		break;
 	case COMPUTED_BORDER_SPACING:
 		/* One length when the two are alike. */

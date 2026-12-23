@@ -234,6 +234,8 @@ static const struct values_name values_names[] = {
 	{ "letter-spacing", CSS_PROP_LETTER_SPACING },
 	{ "word-spacing", CSS_PROP_WORD_SPACING },
 	{ "tab-size", CSS_PROP_TAB_SIZE },
+	{ "perspective", CSS_PROP_PERSPECTIVE },
+	{ "-webkit-perspective", CSS_PROP_PERSPECTIVE },
 	{ "white-space", CSS_PROP_WHITE_SPACE },
 	{ "text-transform", CSS_PROP_TEXT_TRANSFORM },
 	{ "cursor", CSS_PROP_CURSOR },
@@ -563,6 +565,7 @@ static const struct values_name values_names[] = {
 static const struct values_alias values_aliases[] = {
 	{ "-webkit-transform", "transform" },
 	{ "-webkit-transform-origin", "transform-origin" },
+	{ "-webkit-perspective", "perspective" },
 	{ "-webkit-box-sizing", "box-sizing" },
 	{ "-webkit-flex", "flex" },
 	{ "-webkit-flex-direction", "flex-direction" },
@@ -3984,6 +3987,29 @@ values_single(
 			return error;
 
 		/* Succeeded: the selected native scalar component was parsed. */
+		return 0;
+	}
+
+	/* perspective: none, or a length that is not negative (a calculation is held at zero when it is used), and no percentage. */
+	if (property == CSS_PROP_PERSPECTIVE) {
+		if (tokens[0].type == CSS_TOKEN_FUNCTION && values_function_length(tokens, count) == count) {
+			error = values_calc(parse, property, tokens, count, value);
+			if (error != 0)
+				return error;
+			if (value->kind != CSS_VALUE_LENGTH || (value->unit == CSS_DUNIT_CALC && values_calc_has_percent(value->calc)))
+				return EINVAL;
+			return 0;
+		}
+		if (count != 1 || tokens[0].type == CSS_TOKEN_PERCENTAGE)
+			return EINVAL;
+		if (css_ident_equal(&tokens[0], "none")) {
+			value->kind = CSS_VALUE_KEYWORD;
+			value->keyword = CSS_UNIT_NONE;
+			return 0;
+		}
+		error = values_length(&tokens[0], 0, value);
+		if (error != 0 || value->number < 0)
+			return EINVAL;
 		return 0;
 	}
 
