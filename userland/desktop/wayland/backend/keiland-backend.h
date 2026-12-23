@@ -1787,6 +1787,15 @@ int kl_backend_peer_uid(int descriptor, uid_t *uid);
 int kl_backend_peer_pid(int descriptor, pid_t *pid);
 
 /*
+ * The program at the other end of a client's connection: the path its
+ * process was started from, for showing which program asks for something.
+ * The process is the one that connected; asked right after the accept, the
+ * answer is that process's.  Returns 0, or an errno value (ENOENT when the
+ * system has no path, ENAMETOOLONG when it does not fit).
+ */
+int kl_backend_peer_program(int descriptor, char *path, size_t size);
+
+/*
  * The power.
  *
  * The machine's power source and the actions a user may take on the
