@@ -906,6 +906,12 @@ struct dom_document {
 	 * called in the middle of a change of the tree: it may not allocate a VM cell, collect, run a script or change a tree.
 	 */
 	void (*slot_changed)(struct dom_document *document, struct dom_element *slot);
+	/*
+	 * Told of a select that markup or a change of the tree chose an option of (a selected attribute that took effect, a
+	 * chosen option that came into it, the parser's among them); NULL: nobody.  It is called in the middle of a change of
+	 * the tree: it may not allocate a VM cell, collect, run a script or change a tree.
+	 */
+	void (*select_chosen)(struct dom_document *document, struct dom_element *select);
 };
 
 /*
