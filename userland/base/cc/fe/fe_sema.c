@@ -2422,6 +2422,9 @@ sema_dereference(
  * + and - take an arithmetic operand, ~ an integer, ! a scalar.  The first
  * three are done in the promoted type of the operand, which is also the
  * type of the result; ! gives an int.
+ *
+ * ~ of a complex number is its conjugate, an extension of GCC and Clang,
+ * which has the type of the operand.
  */
 static struct fe_expr *
 sema_arithmetic_unary(
@@ -2457,14 +2460,16 @@ sema_arithmetic_unary(
 		return expr;
 	}
 
-	/* A complex operand of + or - keeps its type, with no promotion (C99 6.5.3.3 paragraph 3). */
-	if (expr->kind != FE_E_BITNOT) {
-		is_valid = fe_type_is_complex(operand->type);
-		if (is_valid != 0) {
-			expr->type = operand->type->unqualified;
-			expr->is_lvalue = 0;
-			return expr;
-		}
+	/* A complex operand of + - or ~ keeps its type, with no promotion (C99 6.5.3.3 paragraph 3). */
+	is_valid = fe_type_is_complex(operand->type);
+	if (is_valid != 0) {
+		/* The conjugate is no operator of the standard. */
+		if (expr->kind == FE_E_BITNOT)
+			fe_extension(ctx, &expr->loc, expr->from_system_header, FE_EXT_CONJUGATE, "'~' for the conjugate of a complex number");
+
+		expr->type = operand->type->unqualified;
+		expr->is_lvalue = 0;
+		return expr;
 	}
 
 	/* The complement needs an integer; the sign operators any number. */

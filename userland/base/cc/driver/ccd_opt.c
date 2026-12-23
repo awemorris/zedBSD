@@ -77,6 +77,8 @@ enum flag_action {
 	FLAG_HOSTED,
 	FLAG_TRIGRAPHS,
 	FLAG_NO_TRIGRAPHS,
+	FLAG_WARN_NEWLINE_EOF,
+	FLAG_NO_WARN_NEWLINE_EOF,
 	FLAG_WARN_UNKNOWN_PRAGMAS,
 	FLAG_NO_WARN_UNKNOWN_PRAGMAS,
 	FLAG_SYNTAX_ONLY,
@@ -349,6 +351,8 @@ static const struct flag_entry flag_table[] = {
 	{ "-trigraphs", FLAG_TRIGRAPHS },
 	{ "-ftrigraphs", FLAG_TRIGRAPHS },
 	{ "-fno-trigraphs", FLAG_NO_TRIGRAPHS },
+	{ "-Wnewline-eof", FLAG_WARN_NEWLINE_EOF },
+	{ "-Wno-newline-eof", FLAG_NO_WARN_NEWLINE_EOF },
 	{ "-Wunknown-pragmas", FLAG_WARN_UNKNOWN_PRAGMAS },
 	{ "-Wno-unknown-pragmas", FLAG_NO_WARN_UNKNOWN_PRAGMAS },
 	{ "-fsyntax-only", FLAG_SYNTAX_ONLY }
@@ -1849,6 +1853,12 @@ apply_flag(
 	case FLAG_NO_TRIGRAPHS:
 		options->trigraphs = 0;
 		break;
+	case FLAG_WARN_NEWLINE_EOF:
+		options->warn_newline_eof = 1;
+		break;
+	case FLAG_NO_WARN_NEWLINE_EOF:
+		options->warn_newline_eof = -1;
+		break;
 	case FLAG_WARN_UNKNOWN_PRAGMAS:
 		options->warn_unknown_pragmas = 1;
 		break;
@@ -2035,25 +2045,10 @@ parse_target(
 	const char *value,
 	struct zc_diag *diag)
 {
-	char name[32];
 	const struct zc_target *target;
-	const char *dash;
-	size_t length;
-
-	/* The CPU is what comes before the first '-' of a triple such as x86_64-unknown-zedbsd. */
-	dash = strchr(value, '-');
-	length = strlen(value);
-	if (dash != NULL)
-		length = (size_t)(dash - value);
-	if (length >= sizeof(name)) {
-		zc_error(diag, NULL, "unknown target `%s'", value);
-		return -1;
-	}
-	memcpy(name, value, length);
-	name[length] = '\0';
 
 	/* Looks the CPU up. */
-	target = zc_target_find(name);
+	target = zc_target_find_triple(value);
 	if (target == NULL) {
 		zc_error(diag, NULL, "unknown target `%s'", value);
 		return -1;

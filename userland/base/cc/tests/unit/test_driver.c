@@ -3636,6 +3636,62 @@ test_warnings_as_errors_end_to_end(void)
 	CHECK_I64(extra_exists("lw.o"), 1);
 }
 
+/* Checks -Wnewline-eof and -Wno-newline-eof in cc and cpp: the later word wins, and over -pedantic too. */
+static void
+test_newline_eof_end_to_end(void)
+{
+	static const struct {
+		const char *words;
+		int warns;
+	} cases[] = {
+		{ "nl.c", 0 },
+		{ "-pedantic nl.c", 1 },
+		{ "-Wnewline-eof nl.c", 1 },
+		{ "-pedantic -Wno-newline-eof nl.c", 0 },
+		{ "-Wno-newline-eof -pedantic nl.c", 0 },
+		{ "-pedantic-errors -Wno-newline-eof nl.c", 0 },
+		{ "-Wno-newline-eof -Wnewline-eof nl.c", 1 },
+		{ "-Wnewline-eof -Wno-newline-eof nl.c", 0 },
+		{ "-Wnewline-eof -w nl.c", 0 }
+	};
+	static const char *const tools[] = { "cc -E", "cpp" };
+	char command[PATH_MAX_TEST];
+	const char *host_bin;
+	size_t tool;
+	size_t index;
+	int warns;
+	int status;
+
+	/* Without the tools there is nothing to run. */
+	host_bin = getenv("ZCC_HOST_BIN");
+	if (host_bin == NULL || host_bin[0] == '\0') {
+		printf("SKIP test_newline_eof_end_to_end: ZCC_HOST_BIN is not set\n");
+		return;
+	}
+	make_directory_in_run("extra");
+	write_file_in_run("extra/nl.c", "#include \"nl.h\"\nint nl;\n");
+	write_file_in_run("extra/nl.h", "int nh;");
+
+	/* Each line of words, in the compiler driver and in the preprocessor. */
+	for (tool = 0; tool < ZC_COUNTOF(tools); tool++) {
+		for (index = 0; index < ZC_COUNTOF(cases); index++) {
+			snprintf(command, sizeof(command), "'%s'/%s --target=x86_64 -nostdinc %s > out.txt 2> err.txt", host_bin, tools[tool], cases[index].words);
+			status = run_command_in_extra(command);
+			CHECK_I64(status, 0);
+			warns = extra_has("err.txt", "nl.h:1:8: warning: no newline at end of file");
+			if (warns != cases[index].warns)
+				printf("  %s %s\n", tools[tool], cases[index].words);
+			CHECK_I64(warns, cases[index].warns);
+		}
+	}
+
+	/* -Werror makes an error of it. */
+	status = run_in_extra(host_bin, "cc", "-Werror -Wnewline-eof -nostdinc -c nl.c -o nl.o");
+	CHECK_I64(status, 1);
+	CHECK_I64(extra_has("err.txt", "error: no newline at end of file"), 1);
+	CHECK_I64(extra_exists("nl.o"), 0);
+}
+
 /* Checks -flto: a warning that build systems understand and an ordinary object, an error with -Werror, and nothing after -fno-lto or where no code is made. */
 static void
 test_lto_end_to_end(void)
@@ -5151,6 +5207,8 @@ test_tool_versions(void)
 
 	/* --version names the tool, the version and the target, and reads no input: none of the files exists. */
 	check_printed(host_bin, "cpp", "--target=x86_64 --version", "zedBSD cpp 0.1\nTarget: x86_64-unknown-zedbsd\n");
+	check_printed(host_bin, "cpp", "--target=riscv64-unknown-zedbsd --version", "zedBSD cpp 0.1\nTarget: riscv64-unknown-zedbsd\n");
+	check_printed(host_bin, "cpp", "-target aarch64-unknown-zedbsd --version", "zedBSD cpp 0.1\nTarget: aarch64-unknown-zedbsd\n");
 	check_printed(host_bin, "cpp", "-target arm64 nonexistent.c --version", "zedBSD cpp 0.1\nTarget: aarch64-unknown-zedbsd\n");
 	check_printed(host_bin, "as", "--target=x86_64 --version", "zedBSD as 0.1\nTarget: x86_64-unknown-zedbsd\n");
 	check_printed(host_bin, "as", "--target=ppc64 --version -o version.o nonexistent.s", "zedBSD as 0.1\nTarget: powerpc64-unknown-zedbsd\n");
@@ -5251,6 +5309,7 @@ main(void)
 	test_warnings_as_errors_end_to_end();
 	test_link_words_end_to_end();
 	test_lto_end_to_end();
+	test_newline_eof_end_to_end();
 	test_assembler_suffixes();
 	test_include_list_end_to_end();
 	test_end_to_end();

@@ -869,6 +869,20 @@ is not used because nothing is linked, stay warnings; for the assembler there
 is
 .BR \-Wa,\-\-fatal\-warnings .
 .TP
+.B \-Wnewline-eof
+Warn about a file (not a system header) whose last line does not end in a
+newline, without
+.B \-pedantic
+too.
+.TP
+.B \-Wno-newline-eof
+Do not warn about it, with
+.B \-pedantic
+or
+.B \-pedantic-errors
+either.
+The last of the two options wins.
+.TP
 .B \-Wunknown-pragmas
 Warn about each
 .B #pragma
@@ -2845,6 +2859,11 @@ value 0 + 2i.
 In every revision.
 An integer constant with the suffix is an error, because there are no complex
 integer types.
+.TP
+.B "~ of a complex number"
+The conjugate of the number: the imaginary part has the opposite sign and the
+type is that of the operand, with no promotion.
+In every revision.
 .TP
 .B typeof
 The keyword is read from C23 on; the spelling

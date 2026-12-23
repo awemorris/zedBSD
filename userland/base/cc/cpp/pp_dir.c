@@ -2819,7 +2819,8 @@ open_include(
 }
 
 /*
- * Warns under -pedantic about a file that does not end in a new-line.
+ * Warns under -pedantic or -Wnewline-eof about a file that does not end in a
+ * new-line.
  *
  * The standard asks for the new-line (C90 5.1.1.2) but for no diagnostic,
  * and the text is read as if it had one, so other compilers say nothing by
@@ -2837,8 +2838,14 @@ warn_missing_newline(
 	if (source->lacks_newline == 0)
 		return;
 
-	/* Only -pedantic asks, and only about the user's own files. */
-	if (pp->options->pedantic == 0 || source->system != 0)
+	/* Only the user's own files are asked about. */
+	if (source->system != 0)
+		return;
+
+	/* -Wno-newline-eof takes the question back; without either word it is a part of -pedantic. */
+	if (pp->options->warn_newline_eof < 0)
+		return;
+	if (pp->options->warn_newline_eof == 0 && pp->options->pedantic == 0)
 		return;
 
 	/* The place is the end of the last line, where the new-line was added. */

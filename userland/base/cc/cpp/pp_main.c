@@ -48,6 +48,8 @@ enum option_kind {
 	OPTION_PEDANTIC,
 	OPTION_PEDANTIC_ERRORS,
 	OPTION_NO_WARNINGS,
+	OPTION_WARN_NEWLINE_EOF,
+	OPTION_NO_WARN_NEWLINE_EOF,
 	OPTION_TARGET,
 	OPTION_STANDARD,
 	OPTION_LANGUAGE,
@@ -162,6 +164,7 @@ struct command_line {
 	int no_library_includes;		/* -nostdlibinc */
 	int pedantic;
 	int pedantic_errors;
+	int warn_newline_eof;		/* 1 after -Wnewline-eof, -1 after -Wno-newline-eof, 0 when neither was given */
 	int line_markers;
 	int verbose;			/* -v: write the version line and the include directories, then preprocess */
 	int identity;			/* --version: print the name, the version and the target, and stop */
@@ -218,6 +221,8 @@ static const struct option_entry option_table[] = {
 	{ "-fno-trigraphs", 0, OPTION_NO_TRIGRAPHS },
 	{ "-ansi", 0, OPTION_ANSI },
 	{ "-Werror", 0, OPTION_WARNINGS_ARE_ERRORS },
+	{ "-Wnewline-eof", 0, OPTION_WARN_NEWLINE_EOF },
+	{ "-Wno-newline-eof", 0, OPTION_NO_WARN_NEWLINE_EOF },
 	{ "-traditional", 0, OPTION_TRADITIONAL },
 	{ "-traditional-cpp", 0, OPTION_TRADITIONAL },
 	{ "-v", 0, OPTION_VERBOSE },
@@ -627,8 +632,16 @@ read_option(
 		diag->warnings_suppressed = 1;
 		break;
 
+	case OPTION_WARN_NEWLINE_EOF:
+		command->warn_newline_eof = 1;
+		break;
+
+	case OPTION_NO_WARN_NEWLINE_EOF:
+		command->warn_newline_eof = -1;
+		break;
+
 	case OPTION_TARGET:
-		command->target = zc_target_find(argument);
+		command->target = zc_target_find_triple(argument);
 		if (command->target == NULL) {
 			zc_error(diag, NULL, "unknown target '%s'", argument);
 			return -1;
@@ -1165,6 +1178,7 @@ apply_command_line(
 	options->no_library_includes = command->no_library_includes;
 	options->pedantic = command->pedantic;
 	options->pedantic_errors = command->pedantic_errors;
+	options->warn_newline_eof = command->warn_newline_eof;
 	options->no_system_predefines = command->no_system_predefines;
 	options->keep_comments = command->keep_comments;
 	options->dump_directives = command->dump;
@@ -1270,7 +1284,8 @@ usage(void)
 	      "           [-std=standard]\n", stderr);
 	fputs("           [-ansi] [-ffreestanding] [-fhosted] [-fopenmp] [-fno-openmp]\n"
 	      "           [-trigraphs | -fno-trigraphs] [-pedantic] [-pedantic-errors]\n"
-	      "           [-w] [-Werror] [-v] [--version]\n"
+	      "           [-w] [-Werror] [-Wnewline-eof | -Wno-newline-eof]\n"
+	      "           [-v] [--version]\n"
 	      "           [-M | -MM | -MD | -MMD] [-MP] [-MF file] [-MT target] [-MQ target]\n"
 	      "           [-Wp,option,...] [-x assembler-with-cpp] [-o output] [input [output]]\n", stderr);
 }

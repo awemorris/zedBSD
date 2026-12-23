@@ -518,8 +518,7 @@ test_complex_usual_conversions(void)
  *
  * Values referenced: [C99] 6.5.5 paragraph 2 (* and / take arithmetic
  * operands, % takes integers), 6.5.7 paragraph 2, 6.5.8 paragraph 2 (the
- * relational operators take real operands), 6.5.3.3 paragraph 1 (~ takes an
- * integer), 6.5.2.4 paragraph 1 (++ and -- take real operands), 6.5.10
+ * relational operators take real operands), 6.5.2.4 paragraph 1 (++ and -- take real operands), 6.5.10
  * paragraph 2 (& takes integers), 6.5.3.3 paragraph 5, 6.5.15 paragraph 2,
  * 6.8.4.1 paragraph 1 (a scalar controls the conditions).
  */
@@ -538,7 +537,6 @@ test_complex_constraints(void)
 	CHECK_U64(count_expression_errors(declarations, "i = z >= w;"), 1);
 	CHECK_U64(count_expression_errors(declarations, "w = z << 1;"), 1);
 	CHECK_U64(count_expression_errors(declarations, "w = z >> 1;"), 1);
-	CHECK_U64(count_expression_errors(declarations, "w = ~z;"), 1);
 	CHECK_U64(count_expression_errors(declarations, "z++;"), 1);
 	CHECK_U64(count_expression_errors(declarations, "--z;"), 1);
 	CHECK_U64(count_expression_errors(declarations, "w = z & 1;"), 1);
@@ -690,6 +688,97 @@ test_complex_imaginary_constants(void)
 	CHECK_U64(count_errors("double _Complex a = 1.0ij;\n", FE_STD_C99), 1);
 	CHECK_U64(count_errors("double _Complex a = 1i.0;\n", FE_STD_C99), 1);
 	CHECK_U64(count_errors("double _Complex a = 1.0iu;\n", FE_STD_C99), 1);
+}
+
+/*
+ * Checks ~ of a complex number, its conjugate (GNU).
+ *
+ * Values referenced: the conjugate of a + bi is a - bi, with a changed in
+ * nothing; [IEEE754] 1.0 is 0x3FF0000000000000, -2.0 is 0xC000000000000000,
+ * 1.0f is 0x3F800000, -2.0f is 0xC0000000 and -0.0 is 0x8000000000000000,
+ * written least significant byte first.
+ */
+static void
+test_complex_conjugate(void)
+{
+	/* 1 - 2i. */
+	static const unsigned char double_bytes[16] = {
+		0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xF0, 0x3F,
+		0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xC0
+	};
+	static const unsigned char float_bytes[8] = {
+		0x00, 0x00, 0x80, 0x3F, 0x00, 0x00, 0x00, 0xC0
+	};
+
+	/* 1 - 0i: the zero of the imaginary part changes its sign too. */
+	static const unsigned char negative_zero[16] = {
+		0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xF0, 0x3F,
+		0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x80
+	};
+
+	/* The operand is read once; every type of complex number is taken. */
+	static const char *const program[] = {
+		"int calls;\n",
+		"double _Complex next(void)\n",
+		"{\n",
+		"\tcalls++;\n",
+		"\treturn __zcc_complex(1.0, 2.0);\n",
+		"}\n",
+		"int main(void)\n",
+		"{\n",
+		"\tdouble _Complex z;\n",
+		"\tfloat _Complex f;\n",
+		"\tlong double _Complex l;\n",
+		"\tz = ~next();\n",
+		"\tif (__real__ z != 1.0 || __imag__ z != -2.0 || calls != 1) return 1;\n",
+		"\tz = ~z;\n",
+		"\tif (__real__ z != 1.0 || __imag__ z != 2.0) return 2;\n",
+		"\tz = z * ~z;\n",
+		"\tif (__real__ z != 5.0 || __imag__ z != 0.0) return 3;\n",
+		"\tf = __zcc_complex(-3.0f, -4.0f);\n",
+		"\tf = ~f;\n",
+		"\tif (__real__ f != -3.0f || __imag__ f != 4.0f) return 4;\n",
+		"\tl = __zcc_complex(0.5L, 0.25L);\n",
+		"\tl = ~l;\n",
+		"\tif (__real__ l != 0.5L || __imag__ l != -0.25L) return 5;\n",
+		"\tif (__imag__ ~__zcc_complex(1.0, 3.0) != -3.0) return 6;\n",
+		"\treturn 0;\n",
+		"}\n",
+		NULL
+	};
+	struct fe_test_unit unit;
+	const char *declarations;
+	int exit_status;
+	int status;
+
+	/* The conjugate has the type of the operand, and is not an lvalue. */
+	declarations = "const float _Complex f; double _Complex z; long double _Complex l; double r;";
+	check_type(declarations, "~f", "float _Complex");
+	check_type(declarations, "~z", "double _Complex");
+	check_type(declarations, "~l", "long double _Complex");
+	CHECK_U64(count_expression_errors(declarations, "~z = z;"), 1);
+
+	/* A real number that is no integer still has no complement. */
+	CHECK_U64(count_expression_errors(declarations, "z = ~r;"), 1);
+
+	/* The conjugate of a constant is a constant. */
+	check_object_bytes("static double _Complex a = ~__zcc_complex(1.0, 2.0);\n", "a", double_bytes, 16);
+	check_object_bytes("static float _Complex b = ~(1.0f + 2.0fi);\n", "b", float_bytes, 8);
+	check_object_bytes("static double _Complex c = ~__zcc_complex(1.0, 0.0);\n", "c", negative_zero, 16);
+
+	/* The program computes the conjugates that are not constant. */
+	status = run_lines(program, &exit_status);
+	CHECK_I64(status, 0);
+	CHECK_I64(exit_status, 0);
+
+	/* -pedantic reports the extension as a warning. */
+	status = open_standard(&unit, "double _Complex f(double _Complex z) { return ~z; }\n", FE_TEST_PEDANTIC | FE_TEST_NO_CODEGEN, FE_STD_C17);
+	if (status != 0)
+		return;
+	fe_test_parse(&unit);
+	CHECK_U64(fe_test_error_count(&unit), 0);
+	CHECK(fe_test_diag_contains(&unit, "ISO C17 does not support '~' for the conjugate of a complex number"));
+	fe_test_close(&unit);
 }
 
 /*
@@ -1531,6 +1620,7 @@ main(void)
 	test_complex_constraints();
 	test_complex_builtin_constant();
 	test_complex_imaginary_constants();
+	test_complex_conjugate();
 	test_complex_static_initializers();
 	test_complex_arith_run();
 	test_complex_compare_run();

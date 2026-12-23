@@ -365,6 +365,9 @@ written for GCC and clang often use:
   whose magnitude fits 64 bits (before C23 every enumerator has to fit `int`),
   and a `case` label is converted to the type of the controlling expression,
   with a warning when no 64-bit type holds it;
+- `__real__` and `__imag__`, the imaginary constants (`2.0i`), and `~` on a
+  complex number, which gives its conjugate. There are no complex integer
+  types;
 - `__attribute__` with the attributes the system headers use, some of which
   change the code (`packed`, `aligned`, `weak`, `visibility`, `section`,
   `used`, `noreturn`, and on i386 `regparm`) and some of which are read and

@@ -72,6 +72,7 @@ struct fe_value;
 #define FE_EXT_LABEL_DECLARATION	19U	/* a declaration right after a label: standard from C23 */
 #define FE_EXT_LABEL_AT_END		20U	/* a label right before the closing brace of a block: standard from C23 */
 #define FE_EXT_ATTRIBUTE_SPECIFIER	21U	/* a [[ ]] attribute specifier: standard from C23 */
+#define FE_EXT_CONJUGATE		22U	/* ~ of a complex number, its conjugate (GNU): never standard */
 
 /*
  * The deepest nesting the front end reads and checks by recursion: the
@@ -1272,6 +1273,7 @@ struct fe_expr {
 	int is_lvalue;			/* after sema */
 	int is_bitfield;		/* MEMBER/ARROW naming a bit-field */
 	int parenthesized;		/* for warnings only */
+	int from_system_header;		/* the prefix operators: the operator's token comes from a system header */
 	int gnu_alignof;		/* ALIGNOF: written __alignof__ or __alignof, which gives the preferred alignment (and the declared one of an object or member) */
 	struct fe_expr *left;
 	struct fe_expr *right;

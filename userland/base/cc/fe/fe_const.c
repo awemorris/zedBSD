@@ -2573,7 +2573,7 @@ eval_complex_binary(
  *
  * A complex constant is a conversion of a real or a complex constant, a call
  * of the builtin that makes a complex number from its two parts, a unary sign,
- * or a sum, difference, product or quotient of constants.  The real part is
+ * a conjugate (~), or a sum, difference, product or quotient of constants.  The real part is
  * left in fp and the imaginary part in imag, each rounded to the format of
  * the part type.
  *
@@ -2639,15 +2639,16 @@ eval_complex(
 
 	case FE_E_POS:
 	case FE_E_NEG:
-		/* The sign operators act on both parts. */
+	case FE_E_BITNOT:
+		/* The sign operators act on both parts, the conjugate on the imaginary part alone. */
 		status = eval_complex_operand(ctx, expr->left, context, format, &real, &imag, &is_complex);
 		if (status != 1)
 			return status;
 
-		if (expr->kind == FE_E_NEG) {
+		if (expr->kind == FE_E_NEG)
 			negate_fp(&real);
+		if (expr->kind != FE_E_POS)
 			negate_fp(&imag);
-		}
 
 		status = set_complex(value, expr->type, &real, &imag);
 		break;
