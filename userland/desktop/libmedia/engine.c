@@ -123,6 +123,15 @@
 /* How long no picture may have gone into the ring before one that came late is shown and not dropped (ms). */
 #define ENGINE_LATE_SHOW_MS	100U
 
+/*
+ * How long no picture may have gone into the ring before the decoder is
+ * asked for the pixels of late pictures again (ms).  A picture comes out of
+ * the decoder some pictures after it was decoded (the reordering, and those
+ * in flight), so the asking goes ahead of ENGINE_LATE_SHOW_MS: a picture
+ * with its pixels is then there when one is due.
+ */
+#define ENGINE_LATE_COPY_MS	50U
+
 /* The rate of the inner sink (frames a second; the clock's reckoning does not depend on it). */
 #define ENGINE_INNER_RATE	48000U
 
@@ -435,7 +444,7 @@ static int engine_picture(struct media_engine *engine, struct media_frame *pictu
 static int engine_place(struct media_engine *engine);
 static int engine_picture_put(struct media_engine *engine, struct media_frame *picture, double time, int sought);
 static int engine_kept_put(struct media_engine *engine);
-static int engine_late_due(struct media_engine *engine);
+static int engine_late_due(struct media_engine *engine, unsigned quiet_ms);
 static void engine_unseen_tell(struct media_engine *engine);
 static unsigned engine_nal_length(const struct media_track *track);
 static int engine_late_skip(struct media_engine *engine, const struct media_packet *packet);
@@ -3160,7 +3169,7 @@ engine_picture_put(
 	engine_deblock_follow(engine, time, clock, playing);
 
 	/* A picture whose time passed by more than its length is dropped now, unless no other was to be seen for a while. */
-	if (playing && time < clock - length && !engine_late_due(engine)) {
+	if (playing && time < clock - length && !engine_late_due(engine, ENGINE_LATE_SHOW_MS)) {
 		media_os_mutex_lock(&engine->lock);
 		engine->dropped++;
 		media_os_mutex_unlock(&engine->lock);
@@ -3180,13 +3189,15 @@ engine_picture_put(
 
 /*
  * Tells whether a picture that came late is to be shown all the same: none
- * waits in the ring, and none went into it for ENGINE_LATE_SHOW_MS.  A
- * decoder slower than the sound would otherwise show nothing for as long as
- * it stays behind.  Returns 1 or 0.
+ * waits in the ring, and none went into it for quiet_ms
+ * (ENGINE_LATE_SHOW_MS to show it, ENGINE_LATE_COPY_MS to have its pixels
+ * ready).  A decoder slower than the sound would otherwise show nothing for
+ * as long as it stays behind.  Returns 1 or 0.
  */
 static int
 engine_late_due(
-	struct media_engine *engine)
+	struct media_engine *engine,
+	unsigned quiet_ms)
 {
 	unsigned waiting;
 
@@ -3198,7 +3209,7 @@ engine_late_due(
 		return 0;
 
 	/* The last one is recent enough. */
-	if (engine_now_us() - engine->placed_us < (uint64_t)ENGINE_LATE_SHOW_MS * 1000U)
+	if (engine_now_us() - engine->placed_us < (uint64_t)quiet_ms * 1000U)
 		return 0;
 
 	/* It is due. */
@@ -3209,7 +3220,7 @@ engine_late_due(
  * Tells the video decoder the time before which its pictures are not
  * looked at: those engine_picture_put would drop as late (none while a
  * seek looks for its picture, the engine does not play, or a late picture
- * is due to be shown).  The pictures it left uncopied since the last time
+ * is soon due to be shown).  The pictures it left uncopied since the last time
  * are counted as decoded and dropped.
  */
 static void
@@ -3223,9 +3234,9 @@ engine_unseen_tell(
 	int due;
 	int status;
 
-	/* The pictures that would be dropped as late, by the same test. */
+	/* The pictures that would be dropped as late, but for those that come out about when one is due. */
 	before_us = INT64_MIN;
-	due = engine_late_due(engine);
+	due = engine_late_due(engine, ENGINE_LATE_COPY_MS);
 	if (!due && !engine->seek_keeping) {
 		length = (double)engine_frame_us(engine) / 1000000.0;
 		media_os_mutex_lock(&engine->lock);
