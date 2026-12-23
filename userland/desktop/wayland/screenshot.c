@@ -609,12 +609,12 @@ screenshot_reason(
 		break;
 	case EACCES:
 	case EPERM:
-		if (differs != 0) {
+		/* The words name the Pictures folder; another folder has the system's. */
+		if (differs != 0)
 			(void)snprintf(out, out_size, "%s", kl_tr("The Pictures folder cannot be written to."));
-			break;
-		}
-
-		/* Falls through to the system's words. */
+		else
+			(void)kl_tr_format(out, out_size, kl_tr("Could not write the file ({1})."), strerror(error), (const char *)NULL);
+		break;
 	default:
 		(void)kl_tr_format(out, out_size, kl_tr("Could not write the file ({1})."), strerror(error), (const char *)NULL);
 		break;
