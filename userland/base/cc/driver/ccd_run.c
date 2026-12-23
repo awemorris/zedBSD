@@ -932,7 +932,9 @@ preprocess_operand(
 	char *object_path;
 	char *file_name;
 	int status;
+	int write_status;
 	int with_rule;
+	int keep_output;
 
 	/* -o names the output when one operand makes one; otherwise the text goes to the standard output. */
 	output = "-";
@@ -954,6 +956,12 @@ preprocess_operand(
 	status = pp_write_text(pp, options->no_line_markers == 0, &text);
 	if (status != 0 || diag->error_count != errors_before)
 		status = -1;
+
+	/* After an error -E still writes what it read (or the macros of -dM) when the output is the standard output, as other compilers do; a file named by -o is not made, nor the rule. */
+	keep_output = 0;
+	if (status == 0 || (options->mode == CCD_MODE_PREPROCESS && strcmp(output, "-") == 0))
+		keep_output = 1;
+
 	/* The rule's target: the object named by the source, or under -S the output file named by -o. */
 	if (options->mode == CCD_MODE_ASSEMBLY && strcmp(output, "-") != 0)
 		object_path = zc_xstrdup(output);
@@ -963,28 +971,31 @@ preprocess_operand(
 		make_dependencies(options, pp, operand->text, object_path, &rule);
 
 	/* -dM writes the macros defined at the end in place of the text. */
-	if (status == 0 && options->dump_macros != 0) {
+	if (keep_output != 0 && options->dump_macros != 0) {
 		text.length = 0;
 		pp_write_macros(pp, &text);
 	}
 	pp_close(pp);
 	pp_options_free(&pp_options);
 
-	/* Writes the text, except for -M and -MM, whose rule takes its place. */
-	if (status == 0 && options->dependency_only == 0)
-		status = write_text(output, &text, diag);
+	/* Writes the text, except for -M and -MM, whose rule takes its place; a failed write fails the operand, and an earlier error still does. */
+	write_status = 0;
+	if (keep_output != 0 && options->dependency_only == 0)
+		write_status = write_text(output, &text, diag);
 
 	/* Writes the rule after the text: where -MF says, else to the output for -M and -MM, else next to the output or, without one, in the current directory. */
-	if (status == 0 && with_rule != 0) {
+	if (status == 0 && write_status == 0 && with_rule != 0) {
 		if (options->dependency_only != 0 && options->dependency_file == NULL)
 			file_name = zc_xstrdup(output);
 		else if (strcmp(output, "-") != 0)
 			file_name = dependency_file_name(options, output);
 		else
 			file_name = dependency_file_name(options, object_path);
-		status = write_text(file_name, &rule, diag);
+		write_status = write_text(file_name, &rule, diag);
 		free(file_name);
 	}
+	if (write_status != 0)
+		status = -1;
 	free(object_path);
 	zc_buf_free(&rule);
 	zc_buf_free(&text);
