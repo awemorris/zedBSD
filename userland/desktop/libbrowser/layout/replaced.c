@@ -278,14 +278,14 @@ layout_replaced_size(
 	} else {
 		/* max-width shrinks a wider box, and its height with it when that was not given. */
 		if (max_width >= 0 && width > max_width) {
-			if (!height_given && width > 0)
+			if (!height_given && width > 0 && (has_ratio || ratio_override))
 				height = (layout_unit)((int64_t)height * max_width / width);
 			width = max_width;
 		}
 
 		/* max-height shrinks a taller box, and its width with it when that was not given. */
 		if (max_height >= 0 && height > max_height) {
-			if (!width_given && height > 0)
+			if (!width_given && height > 0 && (has_ratio || ratio_override))
 				width = (layout_unit)((int64_t)width * max_height / height);
 			height = max_height;
 		}
