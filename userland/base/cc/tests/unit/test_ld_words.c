@@ -87,6 +87,7 @@ static const struct fixture fixtures[] = {
 	{ "maybe.o", ".text\n.globl f3\nf3:\n.data\n.p2align 3\n.weak gone\n.quad gone\n" },
 	{ "twice.o", ".text\n.globl f5\nf5:\n.data\n.p2align 3\n.weak gone\n.quad gone\n.quad rename_to_gone\n" },
 	{ "local.o", ".text\n.globl f4\nf4:\nCALL __tls_get_addr\n" },
+	{ "hidden.o", ".text\n.globl f12\nf12:\n.hidden __tls_get_addr\nCALL __tls_get_addr\n" },
 	{ "strong.o", ".text\n.globl f6\nf6:\nCALL w\n" },
 	{ "keep.o", ".text\n.globl _start\n_start:\nCALL k\n" },
 	{ "far.o", ".text\n.globl f7\nf7:\n.weak farfn\nCALL farfn\n.data\n.p2align 3\n.weak faraway\n.quad faraway\n" },
@@ -1313,6 +1314,16 @@ test_loader_name(void)
 	run(&result, LK_OUTPUT_EXEC, "small.o local.o");
 	CHECK_I64(result.status, -1);
 	CHECK(strstr(result.message, "undefined reference to `__tls_get_addr'") != NULL);
+	release(&result);
+
+	/* A reference that is not visible outside the output cannot be left to the loader, with a visible one beside it or not. */
+	run(&result, LK_OUTPUT_PIE, "small.o hidden.o");
+	CHECK_I64(result.status, -1);
+	CHECK(strstr(result.message, "hidden.o: undefined reference to `__tls_get_addr'") != NULL);
+	release(&result);
+	run(&result, LK_OUTPUT_PIE, "small.o local.o hidden.o liba.so");
+	CHECK_I64(result.status, -1);
+	CHECK(strstr(result.message, "hidden.o: undefined reference to `__tls_get_addr'") != NULL);
 	release(&result);
 }
 

@@ -104,6 +104,7 @@ lk_write_relocatable(
 	size_t index;
 	size_t count;
 	unsigned long errors_before;
+	int is_input;
 	int error;
 	int status;
 
@@ -128,7 +129,8 @@ lk_write_relocatable(
 	/* The flags of the object are those of all the inputs. */
 	for (index = 0; index < count; index++) {
 		file = *(struct lk_file **)zc_vec_at(&ctx->files, index);
-		if (is_input_object(ctx, file) != 0)
+		is_input = is_input_object(ctx, file);
+		if (is_input != 0)
 			state.out.elf_flags |= file->object->elf_flags;
 	}
 
@@ -136,7 +138,8 @@ lk_write_relocatable(
 	make_sections(&state);
 	for (index = 0; index < count; index++) {
 		file = *(struct lk_file **)zc_vec_at(&ctx->files, index);
-		if (is_input_object(ctx, file) == 0)
+		is_input = is_input_object(ctx, file);
+		if (is_input == 0)
 			continue;
 		if (ctx->options->strip != 0)
 			find_named_symbols(&state, file, &state.files[index]);
@@ -272,24 +275,28 @@ is_stripped_group(
 	const struct zc_obj_section *section;
 	uint32_t count;
 	uint32_t index;
+	int any_stripped;
+	int copied;
 	int stripped;
 
 	/* Looks at the members; the relocation sections and the tables are not copied in any case. */
-	stripped = 0;
+	any_stripped = 0;
 	count = (uint32_t)file->object->sections.count;
 	for (index = 1; index < count; index++) {
 		section = zc_obj_section_at(file->object, index);
-		if (section->group != group || is_copied_type(section->type) == 0)
+		copied = is_copied_type(section->type);
+		if (section->group != group || copied == 0)
 			continue;
 
 		/* One member that stays keeps the group. */
-		if (is_stripped_section(state, section) == 0)
+		stripped = is_stripped_section(state, section);
+		if (stripped == 0)
 			return 0;
-		stripped = 1;
+		any_stripped = 1;
 	}
 
 	/* A group that had no member to begin with stays as it is. */
-	return stripped;
+	return any_stripped;
 }
 
 /* Tells whether the output already has an attributes section like this one: 1 or 0. */
@@ -448,6 +455,7 @@ make_group_sections(
 	uint32_t count;
 	uint32_t index;
 	uint32_t made_index;
+	int stripped;
 
 	/* A group that was dropped (another file kept its signature) has no output. */
 	count = (uint32_t)file->object->sections.count;
@@ -457,7 +465,8 @@ make_group_sections(
 			continue;
 		if (file->sections[index].discarded != 0)
 			continue;
-		if (is_stripped_group(state, file, index) != 0)
+		stripped = is_stripped_group(state, file, index);
+		if (stripped != 0)
 			continue;
 
 		/* The group section is a section of its own: it is not joined with the groups of other files. */
@@ -484,12 +493,18 @@ make_sections(
 	uint32_t count;
 	uint32_t index;
 	uint32_t target;
+	int is_input;
+	int is_attributes;
+	int copied;
+	int stripped;
+	int present;
 
 	/* The files in link order, so the sections of the output are in the order of the inputs. */
 	ctx = state->ctx;
 	for (file_index = 0; file_index < ctx->files.count; file_index++) {
 		file = *(struct lk_file **)zc_vec_at(&ctx->files, file_index);
-		if (is_input_object(ctx, file) == 0)
+		is_input = is_input_object(ctx, file);
+		if (is_input == 0)
 			continue;
 		rel = &state->files[file_index];
 		count = (uint32_t)file->object->sections.count;
@@ -508,16 +523,22 @@ make_sections(
 		/* Each section the file keeps. */
 		for (index = 1; index < count; index++) {
 			section = zc_obj_section_at(file->object, index);
-			if (is_copied_type(section->type) == 0)
+			copied = is_copied_type(section->type);
+			if (copied == 0)
 				continue;
 			if (file->sections[index].discarded != 0)
 				continue;
-			if (is_stripped_section(state, section) != 0)
+			stripped = is_stripped_section(state, section);
+			if (stripped != 0)
 				continue;
 
 			/* The attributes of the first input stay; the others are dropped (they cannot be joined as bytes). */
-			if (is_attributes_type(section->type) != 0 && has_attributes_section(state, section) != 0)
-				continue;
+			is_attributes = is_attributes_type(section->type);
+			if (is_attributes != 0) {
+				present = has_attributes_section(state, section);
+				if (present != 0)
+					continue;
+			}
 
 			/* A member of a group stays a section of its own, in the output's group; so does a section ordered by its link, which names the section of its place; any other section joins the ones of its kind. */
 			if (section->group != ZC_OBJ_NONE && section->group < count && rel->group[section->group] != 0) {
@@ -673,6 +694,7 @@ make_global_symbols(
 	uint64_t value;
 	uint64_t size;
 	unsigned other;
+	int stripped;
 	int failed;
 
 	/* Each name in the order it was first seen. */
@@ -701,9 +723,10 @@ make_global_symbols(
 				section = rel->section[symbol->section->index];
 
 				/* A name of a section that -s left out goes with it; a relocation that still refers to it is an error. */
-				if (section == 0 && is_stripped_section(state, symbol->section->section) != 0)
-					continue;
 				if (section == 0) {
+					stripped = is_stripped_section(state, symbol->section->section);
+					if (stripped != 0)
+						continue;
 					zc_error(ctx->diag, NULL, "%s: the symbol `%s' is defined in a section the output does not have", symbol->section->file->name, symbol->name);
 					failed = 1;
 					continue;
@@ -837,6 +860,7 @@ make_relocations(
 	uint32_t index;
 	uint32_t symbol;
 	int64_t adjust;
+	int is_input;
 	int failed;
 	int status;
 
@@ -845,7 +869,8 @@ make_relocations(
 	failed = 0;
 	for (file_index = 0; file_index < ctx->files.count; file_index++) {
 		file = *(struct lk_file **)zc_vec_at(&ctx->files, file_index);
-		if (is_input_object(ctx, file) == 0)
+		is_input = is_input_object(ctx, file);
+		if (is_input == 0)
 			continue;
 		rel = &state->files[file_index];
 		count = (uint32_t)file->object->sections.count;
@@ -894,13 +919,15 @@ set_group_signatures(
 	uint32_t index;
 	uint32_t symbol;
 	int64_t adjust;
+	int is_input;
 	int status;
 
 	/* Each kept group of each file. */
 	ctx = state->ctx;
 	for (file_index = 0; file_index < ctx->files.count; file_index++) {
 		file = *(struct lk_file **)zc_vec_at(&ctx->files, file_index);
-		if (is_input_object(ctx, file) == 0)
+		is_input = is_input_object(ctx, file);
+		if (is_input == 0)
 			continue;
 		rel = &state->files[file_index];
 		count = (uint32_t)file->object->sections.count;

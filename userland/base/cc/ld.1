@@ -159,6 +159,9 @@ position-independent executable, too.
 A name that is only weakly referenced and not defined is zero in a static
 executable, and in a position-independent executable when no shared object is
 among the inputs.
+(In the second case
+.BR ld.lld (1)
+does the same, and the GNU linker leaves the weak import on some CPUs.)
 Otherwise it is left for the run-time loader as a weak import, which is zero
 when no object of the program defines the name.
 Such a name of hidden, internal or protected visibility is zero at the link in

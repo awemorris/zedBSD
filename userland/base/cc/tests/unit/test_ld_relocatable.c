@@ -104,7 +104,7 @@ static char archive_path[256];
 	"\t.weak weakdef\nweakdef:\tnop\n" \
 	"\t.data\n\t.p2align 3\n\t.quad 0\n\t.quad outside\n\t.weak maybe\n\t.quad maybe\n" \
 	"\t.comm shared,8,8\n" \
-	"\t.section .debug_info,\"\",@progbits\n\t.quad fn\n\t.quad outside\ndebug_local:\t.long 1\n" \
+	"\t.section .debug_info,\"\",@progbits\n\t.quad fn\n\t.quad outside\n\t.quad 0\ndebug_local:\t.long 1\n" \
 	"\t.section .debug_macro,\"G\",@progbits,macros,comdat\n\t.weak macros\nmacros:\t.long 5\n" \
 	"\t.section .text.inl,\"axG\",@progbits,inl,comdat\n\t.weak inl\ninl:\tnop\n" \
 	"\t.section .debug_types,\"G\",@progbits,inl,comdat\n\t.long 6\n"
@@ -825,6 +825,7 @@ check_strip(
 	char message[TEXT_MAX];
 	uint32_t local;
 	uint32_t data;
+	uint32_t debug;
 	uint32_t index;
 	unsigned groups;
 	int kept;
@@ -836,6 +837,12 @@ check_strip(
 	data = zc_obj_find_section(objects[0], ".data");
 	CHECK(local != ZC_OBJ_NONE && data != ZC_OBJ_NONE);
 	zc_obj_add_reloc(objects[0], data, 0, word_type, local, 0);
+
+	/* The one of .debug_info names a local symbol that nothing else does: it has to go with the section. */
+	local = zc_obj_find_symbol(objects[0], "unused_local");
+	debug = zc_obj_find_section(objects[0], ".debug_info");
+	CHECK(local != ZC_OBJ_NONE && debug != ZC_OBJ_NONE);
+	zc_obj_add_reloc(objects[0], debug, 16, word_type, local, 0);
 	objects[1] = assemble_for(target, STRIP_SECOND);
 	status = link_with_strip(target, strip, objects, 2, message, sizeof(message));
 	if (status != 0)
