@@ -7,7 +7,7 @@ include $(dir $(lastword $(MAKEFILE_LIST)))../package.mk
 
 override CFLAGS += -fPIC
 
-# The archive goes to /usr/lib: rootfs.mk copies $(BUILD)/usr/lib to the root.
+# The archive also goes to /usr/lib in the root, as a data file.
 CURSES_DATA = /usr/lib/libcurses.a=$(STANDALONE_LIB_DIR)/libcurses.a
 
 CURSES_SOURCES := \

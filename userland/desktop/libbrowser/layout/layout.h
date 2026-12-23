@@ -245,6 +245,24 @@ struct layout_memo_out {
 };
 
 /*
+ * How high a box was at a width at which it was too tall to stay beside a
+ * float, which its next tries in the same pass go by (block.c).  One entry is
+ * kept for each kind of layout, as the layout of a grid, a table or a flex
+ * container goes from one to another: in a measurement or not, and with a
+ * definite height for percentages or not.
+ */
+struct layout_tall {
+	/* The pass that made the entries (layout_tree.memo_epoch). */
+	uint64_t epoch;
+	/* The width, the height (zero: none was found), and the containing block's height where percentages have it. */
+	struct {
+		layout_unit width;
+		layout_unit height;
+		layout_unit containing;
+	} kinds[4];
+};
+
+/*
  * What a flex container remembers of the last layout of one of its items (flex.c), so that measuring the item
  * again under the same things, or laying it out at the size it was measured at, leaves the item as the layout
  * did instead of laying out all below it again.  Within a tree it holds for one pass (epoch): a layout of any
@@ -435,6 +453,8 @@ struct layout_box {
 	/* The alignment written safe: an overflowing box starts at the area's start instead. */
 	int static_x_safe;
 	int static_y_safe;
+	/* The static position is aligned in the content box of its Grid or Flex parent, whose final size is known only once the parent is placed. */
+	int static_fills_parent;
 	/* Definite Grid area supplies the containing block for explicit insets. */
 	int static_grid_area;
 	/*
@@ -733,11 +753,13 @@ struct layout_box {
 	int height_indefinite;
 
 	/*
-	 * What a block's layout was last made with (layout_block records it): the containing block's width and
-	 * height, and the flags layout_reuse_inputs makes; a later tree takes the block as it is when its
-	 * element and what is below it did not change and the same things are given again (reuse.c).
+	 * What a block's layout was last made with (layout_block records it): the containing block's width, the room the
+	 * floats beside the box left of it, the containing block's height, and the flags layout_reuse_inputs makes; a later
+	 * tree takes the block as it is when its element and what is below it did not change and the same things are given
+	 * again (reuse.c).
 	 */
 	layout_unit reuse_width;
+	layout_unit reuse_room;
 	layout_unit reuse_height;
 	unsigned reuse_inputs;
 	int reuse_recorded;
@@ -755,6 +777,8 @@ struct layout_box {
 	int reuse_oof;
 	/* Set while the block is laid out when a float of its parent's context reached below its top as it started. */
 	int reuse_float_entry;
+	/* How high the box was where it was too tall beside a float (NULL: it never was). */
+	struct layout_tall *tall;
 	/* The build that made the box (layout_tree.serial), and where the box's content box started after the final pass. */
 	uint64_t born;
 	layout_unit abs_x;
@@ -1080,6 +1104,8 @@ struct layout_tree {
 	/* Set around the layout of a row item at its width (it is the lead one), and while a record may not stand in for a layout. */
 	int replay_lead;
 	int replay_off;
+	/* How many of the boxes being laid out are tried beside floats, one in another. */
+	int beside_depth;
 	/* Whether the boxes fold the operations laid on them into their trace (set when the tree is built; layout_trace_enable). */
 	int trace;
 	/* The build's state of its parallel layout (NULL: it is serial), and the task this copy of the tree is run by (NULL: it is the tree itself). */
@@ -1177,7 +1203,7 @@ int layout_svg_foreign_build(struct layout_tree *tree, struct css_engine *css, s
 void layout_svg_foreign_style(struct css_style *style, struct layout_svg_fo *fo);
 /* Places a foreignObject's box in its svg's content box, by the svg's viewBox and the transforms between them; svg is laid out (its size is known). */
 int layout_svg_foreign_fit(struct layout_tree *tree, const struct layout_box *svg, struct layout_box *box);
-void layout_replaced_size(struct layout_box *box, layout_unit containing_width, layout_unit containing_height, int height_definite);
+void layout_replaced_size(struct layout_box *box, layout_unit containing_width, layout_unit room, layout_unit containing_height, int height_definite);
 void layout_absolute(struct layout_box *box, layout_unit x, layout_unit y);
 layout_unit layout_placed_top(const struct layout_box *box);
 int layout_is_positioned(const struct layout_box *box);
@@ -1568,6 +1594,9 @@ int layout_inline_border_union(const struct layout_box *block, const struct layo
 /* The clip-path rectangle of an inline box over those spans, in the page's pixels. */
 int layout_inline_clip_shape(const struct layout_tree *tree, const struct layout_box *block, const struct layout_box *box, struct layout_clip_shape *out);
 void layout_line_room(const struct layout_tree *tree, layout_unit top, layout_unit bottom, layout_unit width, layout_unit *left, layout_unit *right);
+/* The bottom of a band below which no float starts. */
+#define LAYOUT_BAND_ENDLESS	((layout_unit)1 << 30)
+void layout_band_room(const struct layout_tree *tree, layout_unit top, layout_unit bottom, layout_unit width, layout_unit *left, layout_unit *right, layout_unit *until);
 layout_unit layout_below_float(const struct layout_tree *tree, layout_unit top);
 layout_unit layout_clearance(const struct layout_tree *tree, int clear);
 layout_unit layout_float_floor(const struct layout_tree *tree, int clear);
@@ -1606,6 +1635,7 @@ size_t layout_box_count(const struct layout_tree *tree);
 /* Tells whether a box paints a background image or gradient in any layer (a background color is not asked). */
 int layout_box_has_background(const struct layout_box *box);
 int layout_block(struct layout_tree *tree, struct layout_box *box, layout_unit containing_width);
+int layout_block_beside(struct layout_tree *tree, struct layout_box *box, layout_unit containing_width, layout_unit room);
 /* Taking boxes of the previous tree as they are, and recording what the blocks were laid out with (reuse.c). */
 int layout_reuse_open(struct layout_tree *tree, const struct layout_tree *previous);
 void layout_reuse_close(struct layout_tree *tree);
@@ -1615,8 +1645,8 @@ void layout_reuse_store(struct layout_tree *tree, struct layout_box *box);
 /* How many line stores of the previous tree the box of a box's element still has to give to anonymous blocks (0: none). */
 size_t layout_reuse_spares_left(const struct layout_tree *tree, const struct layout_box *box);
 const struct layout_list_rows *layout_reuse_list_rows(struct layout_tree *tree, struct css_engine *css, const struct dom_element *select, const struct css_style *style);
-int layout_reuse_graft(struct layout_tree *tree, struct layout_box *box, layout_unit containing_width, int own_context, int *grafted);
-void layout_reuse_record(struct layout_tree *tree, struct layout_box *box, layout_unit containing_width, int own_context);
+int layout_reuse_graft(struct layout_tree *tree, struct layout_box *box, layout_unit containing_width, layout_unit room, int own_context, int *grafted);
+void layout_reuse_record(struct layout_tree *tree, struct layout_box *box, layout_unit containing_width, layout_unit room, int own_context);
 void layout_reuse_shift(struct layout_box *box, layout_unit x, layout_unit y);
 int layout_reuse_adopt(struct layout_tree *tree, struct layout_tree *previous);
 int layout_reuse_frozen(const struct layout_tree *tree, const struct layout_box *box);
@@ -1651,7 +1681,7 @@ void layout_sides_physical(const layout_unit logical[4], int mode, layout_unit p
 /* A style's writing mode as position-area reads it (sideways-lr is the mode 3). */
 int position_area_mode(const struct css_style *style);
 int layout_logical_wanted(const struct layout_tree *tree, const struct layout_box *box);
-int layout_logical(struct layout_tree *tree, struct layout_box *box, layout_unit containing_width);
+int layout_logical(struct layout_tree *tree, struct layout_box *box, layout_unit containing_width, layout_unit room);
 int layout_table(struct layout_tree *tree, struct layout_box *box);
 int layout_table_fixed(const struct layout_box *box);
 int layout_table_collapse(struct layout_tree *tree, struct layout_box *box);

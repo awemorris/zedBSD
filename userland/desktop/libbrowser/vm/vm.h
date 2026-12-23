@@ -1202,7 +1202,6 @@ void vm_heap_scan_always_remove(struct vm_heap *heap, struct vm_cell *cell);
 void vm_heap_set_verify(struct vm_heap *heap, int mode, size_t every);
 int vm_heap_set_verify_edges(struct vm_heap *heap);
 size_t vm_heap_verify_violations(const struct vm_heap *heap);
-void vm_heap_start_young(struct vm_heap *heap);
 void vm_heap_set_minor_every(struct vm_heap *heap, size_t every);
 void vm_heap_set_pin_test(struct vm_heap *heap, unsigned permille);
 void vm_heap_set_fail_promote(struct vm_heap *heap, size_t from);
@@ -1212,8 +1211,9 @@ void vm_heap_pretenure_begin(struct vm_heap *heap);
 void vm_heap_pretenure_end(struct vm_heap *heap);
 
 /*
- * The young cells (heap.c): the pool's size in blocks for Eden and for each
- * survivor space, before the first young cell (0 Eden blocks: no young cells),
+ * The young cells (heap.c), which every heap makes: the pool's size in blocks
+ * for Eden and for each survivor space, set before the first young cell (the
+ * small one when it is not; 0 Eden blocks: no young cells),
  * a minor collection now, how many ran, and the most minor collections a
  * cell lives through before it is made old.
  */

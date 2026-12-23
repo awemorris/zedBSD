@@ -625,6 +625,13 @@ struct kwl_frame_slot {
 	struct kl_backend_gpu_overlay_state overlay;
 	struct kwl_object *overlay_buffer;
 	uint32_t overlay_surface;	/* the video shown (overlay_serial), 0 for a hiding */
+
+	/*
+	 * Set by the render thread (release) once it made the frame's present,
+	 * after which the state is libvulkan's; cleared by the main thread
+	 * before the frame is given and read by it (acquire).
+	 */
+	uint32_t overlay_presented;
 };
 
 /*
