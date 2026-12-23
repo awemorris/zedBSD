@@ -17,6 +17,9 @@
 
 #include <errno.h>
 
+/* How many floats a box steps below one at a time before it goes below them all. */
+#define BLOCK_FLOAT_STEPS 64
+
 static layout_unit block_resolve(const struct css_length *length, layout_unit containing_width);
 static void block_width(struct layout_box *box, layout_unit containing_width, int unlimited);
 static int block_max_width_free(const struct layout_tree *tree, const struct layout_box *box);
@@ -1186,6 +1189,7 @@ block_children(
 	layout_unit needed;
 	int own_context;
 	int keyword;
+	int steps;
 	int collapse_top;
 	int collapse_bottom;
 	int first;
@@ -1287,9 +1291,13 @@ block_children(
 				needed += child->margin[CSS_LEFT] + child->margin[CSS_RIGHT];
 			}
 
-			/* One that does not fit beside the floats goes below the next one to end, until it fits. */
+			/* One that does not fit beside the floats goes below the next one to end, until it fits (past many, below them all). */
+			steps = 0;
 			while (needed > room_width && room_width < box->width) {
 				below = layout_below_float(tree, estimate);
+				steps++;
+				if (steps > BLOCK_FLOAT_STEPS)
+					below = layout_clearance(tree, CSS_CLEAR_BOTH);
 				if (below <= estimate)
 					break;
 

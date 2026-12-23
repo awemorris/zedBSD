@@ -1382,7 +1382,8 @@ position_float_border(
 			width -= frame;
 		if (width < 0)
 			width = 0;
-	} else if (narrow && child->min_content_known && child->style->width.unit != CSS_UNIT_MAX_CONTENT) {
+	} else if ((narrow || child->style->width.unit == CSS_UNIT_MIN_CONTENT) &&
+	    child->min_content_known && child->style->width.unit != CSS_UNIT_MAX_CONTENT) {
 		width = child->min_content;
 	} else if (child->max_content_known && (!narrow || child->style->width.unit == CSS_UNIT_MAX_CONTENT)) {
 		width = child->max_content;
