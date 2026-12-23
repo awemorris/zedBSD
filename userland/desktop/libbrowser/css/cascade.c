@@ -4328,6 +4328,7 @@ cascade_compute(
 	float font_target;
 	float font_start;
 	int font_keyword;
+	int font_compared;
 	float root_font;
 	float root_zoom;
 	float root_line;
@@ -4550,7 +4551,11 @@ cascade_compute(
 	font_size = NULL;
 	font_family = NULL;
 	line_height = NULL;
+	font_compared = 0;
 	for (index = 0; index < list.count; index++) {
+		if (matches[index].declaration->property == CSS_PROP_TRANSITION_DURATION ||
+		    matches[index].declaration->property == CSS_PROP_TRANSITION_DELAY)
+			font_compared = 1;
 		if (matches[index].declaration->property == CSS_PROP_FONT_SIZE)
 			font_size = matches[index].declaration;
 		if (matches[index].declaration->property == CSS_PROP_FONT_FAMILY)
@@ -4606,6 +4611,15 @@ cascade_compute(
 	}
 	if (engine->work.font_forced && pseudo == CSS_PSEUDO_ELEMENT_NONE)
 		style->font_size = engine->work.font_shown;
+
+	/*
+	 * An element that declares no transition compares no value of its own with the size it goes to, so its other lengths are
+	 * measured from the size it shows at once, and the commit that shows that size need not make the cascade again.
+	 */
+	if (font_shown > 0.0f && !font_compared && !engine->work.font_forced && !cascade_animation_suppressed && engine->motions != NULL) {
+		engine->work.record->em_size = font_shown;
+		style->font_size = font_shown;
+	}
 
 	/*
 	 * The root's own lengths in rem and rlh are measured from that size and its line height too: the engine takes them, and the
