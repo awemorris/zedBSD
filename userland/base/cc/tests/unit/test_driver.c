@@ -1773,6 +1773,24 @@ test_extra_options(void)
 	CHECK_I64(status, 0);
 	CHECK_I64(session.options.no_line_markers, 1);
 	session_stop(&session);
+
+	/* -undef, -C, -dM and -imacros, also as words of -Wp. */
+	session_start(&session, CCD_UTILITY_CC);
+	status = session_parse(&session, "-E -undef -C -dM -imacros m.h -Wp,-imacros,n.h a.c");
+	CHECK_I64(status, 0);
+	CHECK_I64(session.options.no_system_predefines, 1);
+	CHECK_I64(session.options.keep_comments, 1);
+	CHECK_I64(session.options.dump_macros, 1);
+	CHECK_U64(session.options.macro_includes.count, 2);
+	CHECK_U64(session.options.operands.count, 1);
+	session_stop(&session);
+	session_start(&session, CCD_UTILITY_CC);
+	status = session_parse(&session, "-E -Wp,-undef,-C,-dM a.c");
+	CHECK_I64(status, 0);
+	CHECK_I64(session.options.no_system_predefines, 1);
+	CHECK_I64(session.options.keep_comments, 1);
+	CHECK_I64(session.options.dump_macros, 1);
+	session_stop(&session);
 	expect_usage_error(CCD_UTILITY_CC, "-M -c a.c", "cannot be used together");
 
 	/* -Wp,-MD,FILE is -MD -MF FILE; -MMD likewise. */
@@ -3313,6 +3331,34 @@ test_extra_options_end_to_end(void)
 	snprintf(command, sizeof(command), "cd '%s' && printf 'int so;\\n' | '%s/cc' --target x86_64 --sysroot /nonexistent -c - > out.txt 2> err.txt", path, host_bin);
 	status = run_command(command);
 	CHECK_I64(status, 2);
+
+	/* -dM lists the macros in place of the text; -undef leaves out the target's; -C keeps the comments; -imacros keeps only the macros of its file. */
+	snprintf(command, sizeof(command), "cd '%s' && echo | '%s/cc' --target x86_64 --sysroot /nonexistent -nostdinc -E -dM - > out.txt 2> err.txt", path, host_bin);
+	status = run_command(command);
+	CHECK_I64(status, 0);
+	snprintf(command, sizeof(command), "%s/out.txt", path);
+	read_text(command, &plain);
+	CHECK(plain.length > 0 && strstr((const char *)plain.data, "#define __x86_64__ 1\n") != NULL);
+	CHECK(plain.length > 0 && strstr((const char *)plain.data, "__LINE__") == NULL);
+	zc_buf_free(&plain);
+	snprintf(command, sizeof(command), "cd '%s' && echo | '%s/cc' --target x86_64 --sysroot /nonexistent -nostdinc -E -undef -DU=1 -dM - > out.txt 2> err.txt", path, host_bin);
+	status = run_command(command);
+	CHECK_I64(status, 0);
+	snprintf(command, sizeof(command), "%s/out.txt", path);
+	read_text(command, &plain);
+	CHECK(plain.length > 0 && strstr((const char *)plain.data, "#define __STDC__ 1\n") != NULL);
+	CHECK(plain.length > 0 && strstr((const char *)plain.data, "#define U 1\n") != NULL);
+	CHECK(plain.length > 0 && strstr((const char *)plain.data, "__x86_64__") == NULL);
+	zc_buf_free(&plain);
+	write_file_in_run("extra/im.h", "#define IM 5\nimtext\n");
+	snprintf(command, sizeof(command), "cd '%s' && printf 'int im = IM; /* c */\\n' | '%s/cc' --target x86_64 --sysroot /nonexistent -nostdinc -E -P -C -imacros im.h - > out.txt 2> err.txt", path, host_bin);
+	status = run_command(command);
+	CHECK_I64(status, 0);
+	snprintf(command, sizeof(command), "%s/out.txt", path);
+	read_text(command, &plain);
+	CHECK(plain.length > 0 && strstr((const char *)plain.data, "int im = 5; /* c */") != NULL);
+	CHECK(plain.length > 0 && strstr((const char *)plain.data, "imtext") == NULL);
+	zc_buf_free(&plain);
 
 	/* A source with an error in an include makes no dependency file. */
 	write_file_in_run("extra/bad.c", "#include \"missing.h\"\n");
