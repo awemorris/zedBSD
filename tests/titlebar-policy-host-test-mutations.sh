@@ -17,6 +17,7 @@ ROOT=$(cd "$(dirname -- "$0")/.." && pwd)
 WORK=${1:-$ROOT/build/tmp/titlebar-policy-mut}
 DIR=userland/desktop/wayland
 SRC=$DIR/titlebar-policy.h
+COLORS=userland/desktop/artwork/theme-colors.h
 mkdir -p "$WORK"
 survived=0
 n=0
@@ -26,7 +27,8 @@ mutate() {
 	id=$1
 	expr=$2
 	n=$((n + 1))
-	mkdir -p "$WORK/$id/$DIR" "$WORK/$id/tests"
+	mkdir -p "$WORK/$id/$DIR" "$WORK/$id/userland/desktop/artwork" "$WORK/$id/tests"
+	cp "$ROOT/$COLORS" "$WORK/$id/$COLORS"
 	cp "$ROOT/$SRC" "$WORK/$id/$SRC"
 	cp "$ROOT/tests/titlebar-policy-host-test.c" "$WORK/$id/tests/titlebar-policy-host-test.c"
 	perl -0pi -e "$expr" "$WORK/$id/$SRC"
@@ -36,7 +38,7 @@ mutate() {
 		return
 	fi
 	if ! cc -std=gnu11 -O1 -Wall -Wextra -I"$WORK/$id/$DIR" \
-	    "$WORK/$id/tests/titlebar-policy-host-test.c" -o "$WORK/$id/test" \
+	    "$WORK/$id/tests/titlebar-policy-host-test.c" -o "$WORK/$id/test" -lm \
 	    >"$WORK/$id/build.log" 2>&1; then
 		echo "$id: DID NOT BUILD"
 		survived=$((survived + 1))
@@ -64,12 +66,12 @@ wire() {
 	fi
 }
 
-# M1: a docked window in the dark appearance gets white.
-mutate M1 's/dark != 0 && keep_colours != 0U/dark != 0 \&\& keep_colours != 0U \&\& 0/'
-# M2: the dark appearance is black even where the glass maps it.
-mutate M2 's/if \(dark != 0 && keep_colours != 0U\)/if (dark != 0)/'
+# M1: a docked window in the dark appearance gets the colour that is turned over.
+mutate M1 's/if \(keep_colours == 0U\)/if (1)/'
+# M2: the dark appearance is the black even where the glass turns it over.
+mutate M2 's/if \(keep_colours == 0U\)/if (0)/'
 # M3: the light appearance's docked window is black as well.
-mutate M3 's/if \(dark != 0 && keep_colours != 0U\)/if (keep_colours != 0U)/'
+mutate M3 's/if \(dark == 0\)/if (dark == 0 \&\& keep_colours == 0U)/'
 # M4: the opacity is lost.
 mutate M4 's/ground\[3\] = alpha;/ground[3] = 1.0f;/'
 # M5: a window that lost the keyboard keeps its request instead of dropping it.
