@@ -1452,7 +1452,7 @@ dom_node_barrier_value(
 }
 
 /*
- * The write barrier after an attribute record's strings were stored in the node that holds the record (an element, or
+ * The write barrier after an attribute record's strings and Attr were stored in the node that holds the record (an element, or
  * an Attr's own record), with no allocation since.
  */
 static __inline void
@@ -1460,11 +1460,12 @@ dom_attribute_barrier(
 	struct dom_node *node,
 	const struct dom_attribute *record)
 {
-	/* Each string the record refers to (its Attr is never young). */
+	/* Each string the record refers to, and its Attr. */
 	dom_node_barrier(node, record->name);
 	dom_node_barrier(node, record->prefix);
 	dom_node_barrier(node, record->value);
 	dom_node_barrier(node, record->namespace_uri);
+	dom_node_barrier(node, record->attr);
 }
 
 #endif

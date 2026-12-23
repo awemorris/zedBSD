@@ -1677,6 +1677,7 @@ found:
 	/* Remember the member so that a nearby index starts its count here. */
 	if (cached) {
 		state->cache_node = node;
+		vm_heap_barrier(node->document->heap, &state->cell, node);
 		state->cache_index = index;
 		state->cache_valid |= COLLECTION_CACHE_NODE;
 	}
@@ -3493,6 +3494,7 @@ collection_cached(
 		state->cache_valid = 0;
 		state->cache_node = NULL;
 		state->cache_document = document;
+		vm_heap_barrier(document->heap, &state->cell, document);
 		state->cache_generation = generation;
 	}
 

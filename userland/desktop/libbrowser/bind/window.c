@@ -2677,6 +2677,7 @@ bind_window_install(
 
 	/* The global object can find its owning realm during live named lookup. */
 	window->realm->global->internal = vm_value_cell(window->realm);
+	vm_heap_barrier(window->realm->heap, &window->realm->global->cell, window->realm);
 	window->realm->global->native_operations = &window_named_native;
 	/* A string name finds a stored property of the window before it asks the document. */
 	window->realm->global->flags |= VM_OBJECT_STRINGS_ORDINARY_FIRST;

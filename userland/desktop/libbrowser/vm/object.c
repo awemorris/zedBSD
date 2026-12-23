@@ -1479,6 +1479,7 @@ object_named_scan(
  */
 int
 vm_array_move_dense(
+	struct vm_heap *heap,
 	struct vm_object *array,
 	uint32_t source,
 	uint32_t target,
@@ -1514,6 +1515,7 @@ vm_array_move_dense(
 				return 0;
 		}
 		memmove(&array->elements[target], &array->elements[source], (size_t)count * sizeof(vm_value));
+		vm_heap_barrier_owner(heap, &array->cell);
 		*moved = 1;
 		return 0;
 	}
@@ -1566,6 +1568,7 @@ vm_array_move_dense(
 			return error;
 	}
 	memmove(&array->elements[target], &array->elements[source], (size_t)count * sizeof(vm_value));
+	vm_heap_barrier_owner(heap, &array->cell);
 	if (top > array->length) {
 		array->length = (uint32_t)top;
 		object_sync_length(NULL, array);

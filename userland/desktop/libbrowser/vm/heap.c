@@ -1899,9 +1899,9 @@ vm_heap_set_verify(
  * until the check ends.
  *
  * The check alone asks for a barrier only where a cell came to refer to one
- * made since the last collection, which a marking that runs between the
- * program's stores is not content with: it must be told of every reference
- * stored in a cell it has traced.  With this, each collection keeps what
+ * made since the last collection.  A marking that ran between the program's
+ * stores would need more: to be told of every reference stored in a cell it
+ * has traced.  With this, each collection keeps what
  * every cell refers to, and a cell the last collection left alive that
  * refers to one it did not refer to then, while its card is clean, is a
  * store without its barrier (atoms, and the shape a cell that is no shape

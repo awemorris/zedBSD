@@ -389,6 +389,7 @@ dom_form_past_name_set(
 	names->entries[names->count].element = element;
 	names->count++;
 	dom_node_barrier(&form->node, name);
+	dom_node_barrier(&form->node, element);
 	return 0;
 }
 

@@ -236,6 +236,7 @@ adopt_tree(
 
 			/* Publish the owner only after all subscriptions follow the destination. */
 			walk->document = target;
+			dom_node_barrier(walk, target);
 		}
 
 		/* An Attr a script saw for an attribute belongs to the element's Document. */
@@ -246,8 +247,10 @@ adopt_tree(
 			if (element->ns == DOM_NS_SVG && element->tag == DOM_TAG_FOREIGNOBJECT)
 				target->svg_foreign_seen = 1;
 			for (index = 0; index < element->attribute_count; index++) {
-				if (element->attributes[index].attr != NULL)
-					element->attributes[index].attr->node.document = target;
+				if (element->attributes[index].attr == NULL)
+					continue;
+				element->attributes[index].attr->node.document = target;
+				dom_node_barrier(&element->attributes[index].attr->node, target);
 				if (element->attributes[index].ns == DOM_NS_NONE && vm_string_equal_ascii(element->attributes[index].name, "form"))
 					target->form_named_seen = 1;
 			}

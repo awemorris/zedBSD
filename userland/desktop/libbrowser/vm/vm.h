@@ -446,9 +446,12 @@ struct interpreter;
 
 /*
  * VM_CELL_PRETENURE says the cells of the type are never young: they are
- * made among the old cells and are not moved.  A store of one needs no
- * barrier (its owner may still need one for its other stores), and the
- * check of the barrier takes such a cell for an old one.
+ * made among the old cells and are not moved.  A store of one is told to
+ * the barrier like any other: the barrier passes over it while only the
+ * young cells ask for it, but a marking that ran between the program's
+ * stores would have to hear of it.  The check of the barrier for the young
+ * cells takes such a cell for an old one; the check of every reference
+ * gained (vm_heap_set_verify_edges) does not.
  */
 #define VM_CELL_PRETENURE	0x4U
 
@@ -1414,7 +1417,7 @@ int vm_object_get(struct vm_object *object, vm_value key, vm_value *value);
 int vm_object_set(struct vm_heap *heap, struct vm_object *object, vm_value key, vm_value value, int *done);
 int vm_object_delete(struct vm_heap *heap, struct vm_object *object, vm_value key, int *deleted);
 /* Moves elements of a dense array in one step when the generic per-index move would be plain own data access; *moved says whether it did. */
-int vm_array_move_dense(struct vm_object *array, uint32_t source, uint32_t target, uint32_t count, int *moved);
+int vm_array_move_dense(struct vm_heap *heap, struct vm_object *array, uint32_t source, uint32_t target, uint32_t count, int *moved);
 /* EPERM reports a fixed-index shrink refusal after higher deletions and length restoration to the failed index plus one. */
 int vm_array_set_length(struct vm_heap *heap, struct vm_object *array, uint32_t length);
 int vm_object_own_keys(struct vm_heap *heap, struct vm_object *object, struct wb_vector *keys);

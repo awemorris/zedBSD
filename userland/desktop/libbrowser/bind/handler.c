@@ -832,6 +832,7 @@ handler_set(
 		listeners->items[index].source = NULL;
 		listeners->items[index].incumbent = vm_incumbent_realm(realm->heap);
 		vm_heap_barrier_value(realm->heap, &listeners->cell, value);
+		vm_heap_barrier(realm->heap, &listeners->cell, listeners->items[index].incumbent);
 		return 0;
 	}
 	if (found)
