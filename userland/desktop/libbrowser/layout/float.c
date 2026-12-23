@@ -35,6 +35,8 @@ struct float_rect {
 	layout_unit y;
 	layout_unit width;
 	layout_unit height;
+	/* How far down the floats up to this one matter: the lowest bottom, or top of one of a negative height. */
+	layout_unit reach;
 	/* The shape the lines beside it follow (NULL for the margin box). */
 	struct layout_shape *shape;
 };
@@ -53,6 +55,7 @@ struct layout_kept_floats {
 	layout_unit y;
 };
 
+static int float_add(struct wb_vector *floats, struct float_rect *rect);
 static int float_kept_same(const struct layout_kept_floats *kept, const struct wb_vector *floats, size_t before, layout_unit *dx, layout_unit *dy);
 static int float_overlaps(const struct float_rect *rect, layout_unit top, layout_unit bottom);
 static void float_room(const struct layout_tree *tree, layout_unit top, layout_unit bottom, layout_unit width, int shaped, layout_unit *left, layout_unit *right, layout_unit *until);
@@ -167,7 +170,7 @@ layout_place_float(
 
 	/* The context keeps it. */
 	if (tree->floats != NULL) {
-		error = wb_vector_push(tree->floats, &rect);
+		error = float_add(tree->floats, &rect);
 		if (error != 0)
 			return error;
 	}
@@ -363,21 +366,14 @@ layout_unit
 layout_floats_reach(
 	const struct layout_tree *tree)
 {
-	const struct float_rect *rect;
-	layout_unit bottom;
-	layout_unit reach;
-	size_t index;
+	const struct float_rect *last;
 
-	reach = -((layout_unit)1 << 30);
-	if (tree->floats == NULL)
-		return reach;
-	for (index = 0; index < tree->floats->count; index++) {
-		rect = wb_vector_at(tree->floats, index);
-		bottom = rect->height > 0 ? rect->y + rect->height : rect->y;
-		if (bottom - tree->origin_y > reach)
-			reach = bottom - tree->origin_y;
-	}
-	return reach;
+	if (tree->floats == NULL || tree->floats->count == 0)
+		return -((layout_unit)1 << 30);
+
+	/* The last float knows it of all before it. */
+	last = wb_vector_at(tree->floats, tree->floats->count - 1U);
+	return last->reach - tree->origin_y;
 }
 
 /* Reports how many floats the current context has. */
@@ -454,6 +450,25 @@ layout_floats_keep(
 	return 1;
 }
 
+/* Adds a float to a context, and notes how far down the floats up to it matter. */
+static int
+float_add(
+	struct wb_vector *floats,
+	struct float_rect *rect)
+{
+	const struct float_rect *last;
+	int error;
+
+	rect->reach = rect->height > 0 ? rect->y + rect->height : rect->y;
+	if (floats->count != 0) {
+		last = wb_vector_at(floats, floats->count - 1U);
+		if (last->reach > rect->reach)
+			rect->reach = last->reach;
+	}
+	error = wb_vector_push(floats, rect);
+	return error;
+}
+
 /* Tells whether kept floats are those of a context after the first before, all moved by the same distance, and reports it. */
 static int
 float_kept_same(
@@ -504,7 +519,7 @@ layout_floats_return(
 		rect = kept->rects[index];
 		rect.x += tree->origin_x - kept->x;
 		rect.y += tree->origin_y - kept->y;
-		error = wb_vector_push(tree->floats, &rect);
+		error = float_add(tree->floats, &rect);
 		if (error != 0)
 			return error;
 	}

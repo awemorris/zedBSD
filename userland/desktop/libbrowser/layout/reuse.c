@@ -974,6 +974,7 @@ layout_reuse_graft(
 	int own_context,
 	int *grafted)
 {
+	unsigned inputs;
 	int error;
 
 	/* A box this tree made has nothing to keep; one taken is laid out again unless it comes out as it did. */
@@ -990,12 +991,13 @@ layout_reuse_graft(
 	 * only where no float of that context reached into it as it was laid out, and none reaches below the top of its
 	 * content now.
 	 */
-	if (!own_context && ((box->reuse_inputs | reuse_inputs(tree, box, own_context, 0)) & 16U) != 0U)
+	inputs = reuse_inputs(tree, box, own_context, 0);
+	if (!own_context && ((box->reuse_inputs | inputs) & 16U) != 0U)
 		return 0;
 
 	/* The same box laid out with the same things given. */
 	if (box->reuse_width != containing_width || box->reuse_room != room || box->reuse_height != tree->containing_height ||
-	    box->reuse_inputs != reuse_inputs(tree, box, own_context, 0))
+	    box->reuse_inputs != inputs)
 		return 0;
 
 	/* What follows it meets the floats its content left in its parent's context, as after a layout. */

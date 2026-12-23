@@ -307,6 +307,7 @@ flex_memo_state(
 	copy.tall = NULL;
 	copy.kept_floats = NULL;
 	copy.reuse_float_entry = 0;
+	copy.rise = 0;
 	flex_memo_unrecord(&copy);
 	copy.memo = NULL;
 	copy.trace = 0;
