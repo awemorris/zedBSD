@@ -3836,6 +3836,7 @@ extract_member(
 	uint64_t member_end;
 	int error;
 	int linked;
+	int ended;
 
 	/* A regular file (7, contiguous, is one too) is its body; nothing else has one worth reading. */
 	if (type == '0' || type == '\0' || type == '7') {
@@ -3853,10 +3854,15 @@ extract_member(
 			return 0;
 		}
 
-		/* Extracts the file from the archive; one that cannot be is reported. */
+		/*
+		 * Extracts the file from the archive.  One that cannot be is
+		 * reported, but not when the archive ends in it: there is no error
+		 * number for that, and the caller tells of the archive.
+		 */
 		member_end = archive_bytes_read + size + payload_padding(size);
 		error = extract_regular(name, size, metadata);
-		if (error != 0)
+		ended = feof(archive_file);
+		if (error != 0 && !ended)
 			warn_path("extract", name);
 
 		/* Passes over the padding, and what is left of the body of a file that failed. */

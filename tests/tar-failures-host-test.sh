@@ -161,10 +161,12 @@ head -c 60000 all.tar >cut.tar
 report "tar -x -O: a body cut short" "2: tar: cut.tar: the archive is damaged or cut short|" "$(run "$TAR" -x -O -f cut.tar big)"
 mkdir -p cut
 report "tar -x: a cut archive" "2: tar: cut.tar: the archive is damaged or cut short|" \
-    "$(run "$TAR" -x -f cut.tar -C cut | sed 's/tar: extract big: [^|]*|//')"
+    "$(run "$TAR" -x -f cut.tar -C cut)"
 report "tar -x: the file before the cut" "a" "$(ls cut)"
 report "pax -r: a cut archive" "1: pax: archive read failed|" \
-    "$(cd cut && run "$PAX" -r -f ../cut.tar | sed 's/pax: extract big: [^|]*|//')"
+    "$(cd cut && run "$PAX" -r -f ../cut.tar)"
+report "tar -x: an archive that cannot be read" "2: tar: extract big: Input/output error|tar: ../all.tar: the archive is damaged or cut short|" \
+    "$(cd cut && PAX_TEST_READ_LIMIT=40000 && export PAX_TEST_READ_LIMIT && run "$FAILING/tar" -x -f ../all.tar big)"
 
 # A copy goes on after a file it has no place for.
 mkdir -p copy/a/kept
