@@ -981,6 +981,9 @@ page_edit_commit(
 	if (same)
 		return 0;
 
+	/* The commit is the user's interaction with the control (:user-valid, :user-invalid), which the change listeners see. */
+	dom_control_set_user_validity(element, 1);
+
 	/* change, which bubbles and cannot be canceled. */
 	error = bind_fire_event(page_input_window(page, &element->node), &element->node, "change", BIND_EVENT_BUBBLES, &canceled);
 	if (error != 0)
@@ -1746,6 +1749,9 @@ form_toggle(
 	error = bind_fire_event(page_input_window(page, &element->node), &element->node, "input", BIND_EVENT_BUBBLES | BIND_EVENT_COMPOSED, &canceled);
 	if (error != 0)
 		return error;
+
+	/* The user's change is an interaction with the control (:user-valid, :user-invalid), which the change listeners see. */
+	dom_control_set_user_validity(element, 1);
 	error = bind_fire_event(page_input_window(page, &element->node), &element->node, "change", BIND_EVENT_BUBBLES, &canceled);
 	if (error != 0)
 		return error;
@@ -2357,8 +2363,11 @@ page_select_changed(
 		return error;
 	page->focus_generation++;
 	error = bind_fire_event(page_input_window(page, &select->node), &select->node, "input", BIND_EVENT_BUBBLES | BIND_EVENT_COMPOSED, &ignored);
-	if (error == 0 && dom_is_connected(&select->node))
+	if (error == 0 && dom_is_connected(&select->node)) {
+		/* The user's choice is an interaction with the select (:user-valid, :user-invalid), which the change listeners see. */
+		dom_control_set_user_validity(select, 1);
 		error = bind_fire_event(page_input_window(page, &select->node), &select->node, "change", BIND_EVENT_BUBBLES, &ignored);
+	}
 	vm_heap_remove_root(page->heap, (struct vm_cell **)&select);
 	return error;
 }

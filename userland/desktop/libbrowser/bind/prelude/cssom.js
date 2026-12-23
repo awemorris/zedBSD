@@ -439,7 +439,12 @@
       }
     }
     tag(CSSPositionTryDescriptors, 'CSSPositionTryDescriptors');
-    function camel(p) { return p.replace(/-([a-z])/g, function (m, c) { return c.toUpperCase(); }); }
+    // The camel-cased names of TRY_PROPS, in the same order.
+    var TRY_CAMEL = ['margin', 'marginTop', 'marginRight', 'marginBottom', 'marginLeft', 'marginBlock', 'marginBlockStart', 'marginBlockEnd', 'marginInline',
+      'marginInlineStart', 'marginInlineEnd', 'inset', 'top', 'left', 'right', 'bottom', 'insetBlock', 'insetBlockStart', 'insetBlockEnd',
+      'insetInline', 'insetInlineStart', 'insetInlineEnd', 'width', 'height', 'minWidth', 'maxWidth', 'minHeight', 'maxHeight', 'blockSize',
+      'minBlockSize', 'maxBlockSize', 'inlineSize', 'minInlineSize', 'maxInlineSize', 'placeSelf', 'alignSelf', 'justifySelf', 'positionAnchor',
+      'positionArea'];
     // The accessors of one name of a property (each name has its own getter and setter, named after it).
     function tryAccessor(name, p) {
       OBJECT_DEFINE_PROPERTY(CSSPositionTryDescriptors.prototype, name, { __proto__: null,
@@ -448,9 +453,9 @@
         enumerable: true, configurable: true
       });
     }
-    TRY_PROPS.forEach(function (p) {
+    TRY_PROPS.forEach(function (p, i) {
       tryAccessor(p, p);
-      if (camel(p) !== p) tryAccessor(camel(p), p);
+      if (TRY_CAMEL[i] !== p) tryAccessor(TRY_CAMEL[i], p);
     });
     class CSSPositionTryRule extends CSSRule {
       get name() { return this._prelude; }

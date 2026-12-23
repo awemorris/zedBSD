@@ -1909,8 +1909,10 @@ sema_constant(
  *
  * The callee is a function or a pointer to one.  An undeclared name that is
  * called is declared implicitly, and a name that begins with __builtin_ or
- * __zcc_atomic_, or an undeclared one of the GNU __atomic_ operations, is a builtin the extension typing finishes.  The arguments are converted
- * as the prototype says, or promoted when there is none.
+ * __zcc_atomic_, an undeclared one of the GNU __atomic_ operations, or an
+ * undeclared one of the __sync_ family that the builtins know, is a builtin
+ * the extension typing finishes.  The arguments are converted as the
+ * prototype says, or promoted when there is none.
  */
 static struct fe_expr *
 sema_call(
@@ -1930,6 +1932,7 @@ sema_call(
 	int is_atomic_name;
 	int is_gnu_atomic_name;
 	int is_unreachable_name;
+	int is_sync_name;
 	int is_twice;
 	int status;
 
@@ -1943,6 +1946,17 @@ sema_call(
 		is_atomic_name = strncmp(callee->name, "__zcc_atomic_", 13);
 		is_gnu_atomic_name = strncmp(callee->name, "__atomic_", 9);
 		is_unreachable_name = strcmp(callee->name, "__zcc_unreachable");
+		is_sync_name = strncmp(callee->name, "__sync_", 7);
+
+		/* An undeclared __sync_ operation is a builtin; any other __sync_ name is an ordinary function of the runtime. */
+		if (symbol == NULL && is_sync_name == 0) {
+			builtin = fe_builtin_lookup(ctx, callee->name);
+			if (builtin != FE_BUILTIN_NONE) {
+				node = sema_builtin_call(ctx, expr, builtin);
+				return node;
+			}
+		}
+
 		if (symbol == NULL && (is_builtin_name == 0 || is_complex_name == 0 || is_atomic_name == 0 || is_gnu_atomic_name == 0 || is_unreachable_name == 0)) {
 			builtin = fe_builtin_lookup(ctx, callee->name);
 			if (builtin == FE_BUILTIN_NONE) {
