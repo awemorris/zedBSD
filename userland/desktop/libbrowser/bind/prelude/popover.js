@@ -16,17 +16,25 @@
     function need(element) {
       if (kind(element) === null) throw new DOMException('The element has no popover attribute.', 'NotSupportedError');
     }
+    // The ToggleEvent of a popover's change; a plain Event with the two states when the page has put something else in its name.
+    function toggleEvent(type, init) {
+      var ev;
+      try {
+        ev = new g.ToggleEvent(type, init);
+        if (ev instanceof SAFE_EVENT) return ev;
+      } catch (e) { }
+      ev = new SAFE_EVENT(type, init);
+      ev.oldState = init.oldState;
+      ev.newState = init.newState;
+      return ev;
+    }
     function change(element, to) {
-      var from = to === 'open' ? 'closed' : 'open', ev;
-      if (typeof g.ToggleEvent === 'function') ev = new g.ToggleEvent('beforetoggle', { __proto__: null, oldState: from, newState: to, cancelable: to === 'open' });
-      else { ev = new SAFE_EVENT('beforetoggle', { __proto__: null, cancelable: to === 'open' }); ev.oldState = from; ev.newState = to; }
+      var from = to === 'open' ? 'closed' : 'open';
+      var ev = toggleEvent('beforetoggle', { __proto__: null, oldState: from, newState: to, cancelable: to === 'open' });
       if (!EVENT_TARGET_DISPATCH(element, ev) && to === 'open') return false;
       native.setPopover(element, to === 'open');
       QUEUE_MICROTASK(function () {
-        var t;
-        if (typeof g.ToggleEvent === 'function') t = new g.ToggleEvent('toggle', { __proto__: null, oldState: from, newState: to });
-        else { t = new SAFE_EVENT('toggle'); t.oldState = from; t.newState = to; }
-        EVENT_TARGET_DISPATCH(element, t);
+        EVENT_TARGET_DISPATCH(element, toggleEvent('toggle', { __proto__: null, oldState: from, newState: to }));
       });
       return true;
     }
