@@ -150,6 +150,37 @@ check('self-operations', function () {
       "Failed to execute 'skewX' on 'DOMMatrixReadOnly': Cannot convert a Symbol value to a number");
 });
 
+check('quarter-turns', function () {
+  return new DOMMatrix().rotate(90).toString() === 'matrix(0, 1, -1, 0, 0, 0)' &&
+    new DOMMatrix().rotate(180).toString() === 'matrix(-1, 0, 0, -1, 0, 0)' &&
+    new DOMMatrix().rotate(-90).toString() === 'matrix(0, -1, 1, 0, 0, 0)' &&
+    new DOMMatrix('rotate(0.75turn)').toString() === 'matrix(0, -1, 1, 0, 0, 0)' &&
+    new DOMMatrix().rotateAxisAngle(1, 0, 0, 90).toString() === 'matrix3d(1, 0, 0, 0, 0, 0, 1, 0, 0, -1, 0, 0, 0, 0, 0, 1)' &&
+    new DOMMatrix('rotate(360deg)').isIdentity && new DOMMatrix().rotate(-720).isIdentity;
+});
+// A NaN in a 2D matrix stays in its six numbers: putting them back gives the identity.
+check('two-dimensional-nan', function () {
+  var a = new DOMMatrix().translate(NaN), b = new DOMMatrix([1, 0, 0, 1, NaN, 0]).preMultiplySelf(new DOMMatrix());
+  var w = new DOMMatrix().translate(NaN).transformPoint({ x: 1 }).w;
+  a.e = 0; a.f = 0; b.e = 0; b.f = 0;
+  return a.is2D && a.isIdentity && b.isIdentity && w === 1;
+});
+check('inverse-subnormal', function () {
+  var m = new DOMMatrix([1e-160, 0, 0, 1e-160, 0, 0]).inverse(), n = new DOMMatrix([1e-15, 0, 0, 1e-15, 0, 0]).inverse();
+  return isNaN(m.a) && isNaN(m.m33) && !m.is2D && Math.abs(n.a * 1e-15 - 1) < 1e-12 && n.is2D;
+});
+// Each point of a DOMQuadInit is read and converted before the next one is read.
+check('quad-init-order', function () {
+  var read = [], init = {};
+  ['p1', 'p2', 'p3', 'p4'].forEach(function (n) {
+    Object.defineProperty(init, n, { get: function () { read.push(n); return { get w() { read.push(n + '.w'); return 1; } }; } });
+  });
+  DOMQuad.fromQuad(init);
+  return same(read, ['p1', 'p1.w', 'p2', 'p2.w', 'p3', 'p3.w', 'p4', 'p4.w']) &&
+    throwsA(function () { DOMQuad.fromQuad({ p1: 5 }); }, TypeError, undefined,
+      "Failed to execute 'fromQuad' on 'DOMQuad': Failed to read the 'p1' property from 'DOMQuadInit': The provided value is not of type 'DOMPointInit'.");
+});
+
 check('point-values', function () {
   var a = new DOMPoint(), b = new DOMPointReadOnly(1), c = new DOMPoint(1, 2);
   c.x = '5'; c.w = null;

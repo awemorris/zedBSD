@@ -187,12 +187,17 @@
       newPoint(x, y + height)));
   }
 
-  // The record of a quadrilateral of new points with the values of four DOMPointInits, read in turn.
-  function quadOfPoints(p1, p2, p3, p4, method) {
-    var first = makePoint('DOMPoint', readPoint(p1, method, 'DOMQuad'));
-    var second = makePoint('DOMPoint', readPoint(p2, method, 'DOMQuad'));
-    var third = makePoint('DOMPoint', readPoint(p3, method, 'DOMQuad'));
-    return quadRecord(first, second, third, makePoint('DOMPoint', readPoint(p4, method, 'DOMQuad')));
+  // A new point of a quadrilateral with the values of a DOMPointInit.
+  function quadPoint(value, method) {
+    return makePoint('DOMPoint', readPoint(value, method, 'DOMQuad'));
+  }
+
+  // The point of a member of a DOMQuadInit, whose name is part of the error for a value that is no dictionary.
+  function quadMember(init, name) {
+    var value = init[name];
+    if (value !== undefined && value !== null && !isObject(value))
+      throw new TypeError(`${prefix('fromQuad', 'DOMQuad')}Failed to read the '${name}' property from 'DOMQuadInit': The provided value is not of type 'DOMPointInit'.`);
+    return quadPoint(value, 'fromQuad');
   }
 
   // ---- Matrices: sixteen numbers in the order of matrix3d() (m11 to m14, then m21 to m24, and so on: column by
@@ -249,13 +254,19 @@
   // The rotation of an angle in degrees about an axis, as CSS rotate3d() makes it (no rotation when the axis has no
   // length).
   function rotation(x, y, z, degrees) {
-    var length = sqrt(x * x + y * y + z * z), angle = degrees * PI / 180, s, c, t, m = identity();
+    var length = sqrt(x * x + y * y + z * z), angle = degrees * PI / 180, turned, s, c, t, m = identity();
     if (length === 0 || degrees === 0) return m;
     x /= length;
     y /= length;
     z /= length;
     s = sin(angle);
     c = cos(angle);
+    // A multiple of 90 degrees is exact.
+    if (degrees % 90 === 0) {
+      turned = (degrees % 360 + 360) % 360;
+      s = turned === 90 ? 1 : turned === 270 ? -1 : 0;
+      c = turned === 0 ? 1 : turned === 180 ? -1 : 0;
+    }
     t = 1 - c;
     m[0] = t * x * x + c;
     m[1] = t * x * y + s * z;
@@ -283,7 +294,8 @@
     var c5 = m[10] * m[15] - m[14] * m[11], c4 = m[9] * m[15] - m[13] * m[11], c3 = m[9] * m[14] - m[13] * m[10];
     var c2 = m[8] * m[15] - m[12] * m[11], c1 = m[8] * m[14] - m[12] * m[10], c0 = m[8] * m[13] - m[12] * m[9];
     var det = s0 * c5 - s1 * c4 + s2 * c3 + s3 * c2 - s4 * c1 + s5 * c0, out, i;
-    if (det === 0 || det - det !== 0) return null;
+    // No inverse when the determinant is zero, a subnormal number, an infinity or NaN.
+    if ((det < 2.2250738585072014e-308 && det > -2.2250738585072014e-308) || det - det !== 0) return null;
     out = [
       m[5] * c5 - m[6] * c4 + m[7] * c3, -m[1] * c5 + m[2] * c4 - m[3] * c3, m[13] * s5 - m[14] * s4 + m[15] * s3,
       -m[9] * s5 + m[10] * s4 - m[11] * s3,
@@ -327,9 +339,17 @@
     return make('DOMMatrix', record);
   }
 
+  // The product of two matrices; when both are 2D ones only their six numbers take part, so that a NaN or an infinity
+  // does not spread to the others, which stay those of a 2D matrix.
+  function multiplied(a, b, flat) {
+    if (!flat) return product(a, b);
+    return from2D(a[0] * b[0] + a[4] * b[1], a[1] * b[0] + a[5] * b[1], a[0] * b[4] + a[4] * b[5], a[1] * b[4] + a[5] * b[5],
+      a[0] * b[12] + a[4] * b[13] + a[12], a[1] * b[12] + a[5] * b[13] + a[13]);
+  }
+
   function postMultiply(record, values, flat) {
-    record.m = product(record.m, values);
     record.is2D = record.is2D && flat;
+    record.m = multiplied(record.m, values, record.is2D);
   }
 
   // The matrix of a DOMMatrixInit (read in WebIDL's order, then checked and completed as the specification fixes up a
@@ -492,8 +512,8 @@
         break;
       }
       if (count < entry[1]) return null;
-      values = product(values, transformMatrix(name, list, count));
       if (entry[2]) flat = false;
+      values = multiplied(values, transformMatrix(name, list, count), flat);
     }
     return { __proto__: null, m: values, is2D: flat };
   }
@@ -672,7 +692,7 @@
     DOMQuad: {
       __proto__: null,
       construct(object, p1, p2, p3, p4) {
-        attach(object, quadOfPoints(p1, p2, p3, p4, null));
+        attach(object, quadRecord(quadPoint(p1, null), quadPoint(p2, null), quadPoint(p3, null), quadPoint(p4, null)));
       },
       get_p1(receiver) { return need(receiver, QUAD).p1; },
       get_p2(receiver) { return need(receiver, QUAD).p2; },
@@ -690,7 +710,8 @@
       },
       static_fromQuad(other) {
         var init = dictionary(other, 'DOMQuadInit', 'fromQuad', 'DOMQuad');
-        return make('DOMQuad', quadOfPoints(init.p1, init.p2, init.p3, init.p4, 'fromQuad'));
+        return make('DOMQuad', quadRecord(quadMember(init, 'p1'), quadMember(init, 'p2'), quadMember(init, 'p3'),
+          quadMember(init, 'p4')));
       }
     },
 
@@ -758,8 +779,8 @@
       preMultiplySelf(receiver, other) {
         var record = need(receiver, MATRIX, true);
         var b = readInit(other, 'preMultiplySelf', 'DOMMatrix');
-        record.m = product(b.m, record.m);
         record.is2D = record.is2D && b.is2D;
+        record.m = multiplied(b.m, record.m, record.is2D);
         return receiver;
       },
       setMatrixValue(receiver, value) {
