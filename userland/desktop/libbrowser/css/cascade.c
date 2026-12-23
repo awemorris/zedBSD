@@ -42,6 +42,12 @@
 /* The largest font size, in pixels before the zoom (other browsers hold a font size to this). */
 #define CASCADE_FONT_SIZE_MAX		10000.0f
 
+/*
+ * The largest computed length, in pixels in the zoom: 2^25, the range of the
+ * layout's fixed point (other browsers hold an absolute length to it).
+ */
+#define CASCADE_LENGTH_MAX		33554432.0f
+
 /* The viewport the vw and vh units measure until the layout sets one. */
 #define CASCADE_DEFAULT_VIEWPORT_WIDTH	1024.0f
 #define CASCADE_DEFAULT_VIEWPORT_HEIGHT	768.0f
@@ -1129,6 +1135,9 @@ static void cascade_svg_target(struct css_style *style, const struct css_style *
 static struct css_length cascade_flex_basis(struct css_engine *engine, const struct css_value *value, float font_size);
 static struct css_length cascade_length(struct css_engine *engine, const struct css_value *value, float font_size);
 static struct css_length cascade_length_on(struct css_engine *engine, const struct css_value *value, float font_size, float basis);
+static struct css_length cascade_length_unheld(struct css_engine *engine, const struct css_value *value, float font_size);
+static struct css_length cascade_length_resolve(struct css_engine *engine, const struct css_value *value, float font_size, float basis);
+static struct css_length cascade_length_limit(struct css_length length);
 static struct css_length cascade_nonnegative(struct css_length length);
 static struct css_length cascade_zero_length(void);
 static void cascade_shape_far(const struct css_length *a, const struct css_length *b, struct css_length *side);
@@ -15251,7 +15260,7 @@ cascade_apply(
 			style->tab_size.value = value->number;
 			style->tab_size.offset = 0;
 		} else {
-			style->tab_size = cascade_length(engine, value, style->font_size);
+			style->tab_size = cascade_length_unheld(engine, value, style->font_size);
 			if (style->tab_size.unit != CSS_UNIT_PX)
 				style->tab_size.value = 0;
 			style->tab_size.unit = CSS_UNIT_PX;
@@ -15330,7 +15339,7 @@ cascade_apply(
 		/* Only a length in pixels moves in depth. */
 		style->translate_own_z = 0.0f;
 		if (value->kind != CSS_VALUE_KEYWORD) {
-			length = cascade_length(engine, value, style->font_size);
+			length = cascade_length_unheld(engine, value, style->font_size);
 			if (length.unit == CSS_UNIT_PX)
 				style->translate_own_z = length.value;
 		}
@@ -15380,7 +15389,7 @@ cascade_apply(
 		{
 			struct css_length width;
 
-			width = cascade_length(engine, value, style->font_size);
+			width = cascade_length_unheld(engine, value, style->font_size);
 			style->multicol_width = width.unit == CSS_UNIT_PX ? width.value : 0.0f;
 		}
 		break;
@@ -15698,7 +15707,7 @@ cascade_apply(
 		style->outline_width = cascade_nonnegative(cascade_length(engine, value, style->font_size)).value;
 		break;
 	case CSS_PROP_TEXT_STROKE_WIDTH:
-		style->text_stroke_width = cascade_nonnegative(cascade_length(engine, value, style->font_size)).value;
+		style->text_stroke_width = cascade_nonnegative(cascade_length_unheld(engine, value, style->font_size)).value;
 		break;
 	case CSS_PROP_TEXT_FILL_COLOR:
 		/* currentcolor stays a keyword (inherited as one): the glyphs then take the color. */
@@ -15747,7 +15756,7 @@ cascade_apply(
 		style->shape_margin = cascade_length(engine, value, style->font_size);
 		break;
 	case CSS_PROP_PERSPECTIVE:
-		style->perspective = cascade_nonnegative(cascade_length(engine, value, style->font_size));
+		style->perspective = cascade_nonnegative(cascade_length_unheld(engine, value, style->font_size));
 		break;
 	case CSS_PROP_OFFSET_ROTATE:
 		/* reverse is auto turned half round. */
@@ -22151,7 +22160,7 @@ cascade_shadows(
 	for (index = 0; value->kind == CSS_VALUE_SHADOWS && value->shadows != NULL && index < value->shadows->count && index < CSS_SHADOWS; index++) {
 		declared = &value->shadows->shadows[index];
 		for (part = 0; part < 4U; part++) {
-			length = cascade_length(engine, &declared->lengths[part], style->font_size);
+			length = cascade_length_unheld(engine, &declared->lengths[part], style->font_size);
 			lengths[part] = 0;
 			if (length.unit == CSS_UNIT_PX)
 				lengths[part] = length.value;
@@ -22208,11 +22217,11 @@ cascade_filters(
 		built[index].color = 0;
 		built[index].url = declared->url;
 		if (declared->kind == CSS_FILTER_DROP_SHADOW) {
-			length = cascade_length(engine, &declared->shadow.lengths[0], style->font_size);
+			length = cascade_length_unheld(engine, &declared->shadow.lengths[0], style->font_size);
 			built[index].dx = length.unit == CSS_UNIT_PX ? length.value : 0.0f;
-			length = cascade_length(engine, &declared->shadow.lengths[1], style->font_size);
+			length = cascade_length_unheld(engine, &declared->shadow.lengths[1], style->font_size);
 			built[index].dy = length.unit == CSS_UNIT_PX ? length.value : 0.0f;
-			length = cascade_length(engine, &declared->shadow.lengths[2], style->font_size);
+			length = cascade_length_unheld(engine, &declared->shadow.lengths[2], style->font_size);
 			built[index].blur = length.unit == CSS_UNIT_PX ? length.value : 0.0f;
 			built[index].color = declared->shadow.color;
 		}
@@ -22248,11 +22257,11 @@ cascade_text_shadow(
 	for (index = 0; value->kind == CSS_VALUE_SHADOWS && value->shadows != NULL && index < value->shadows->count && index < CSS_SHADOWS; index++) {
 		declared = &value->shadows->shadows[index];
 		shadow = &style->text_shadows[index];
-		length = cascade_length(engine, &declared->lengths[0], style->font_size);
+		length = cascade_length_unheld(engine, &declared->lengths[0], style->font_size);
 		shadow->x = length.unit == CSS_UNIT_PX ? length.value : 0.0f;
-		length = cascade_length(engine, &declared->lengths[1], style->font_size);
+		length = cascade_length_unheld(engine, &declared->lengths[1], style->font_size);
 		shadow->y = length.unit == CSS_UNIT_PX ? length.value : 0.0f;
-		length = cascade_length(engine, &declared->lengths[2], style->font_size);
+		length = cascade_length_unheld(engine, &declared->lengths[2], style->font_size);
 		shadow->blur = length.unit == CSS_UNIT_PX ? length.value : 0.0f;
 		shadow->color = declared->color;
 		style->text_shadow_count++;
@@ -22331,6 +22340,44 @@ cascade_length(
  */
 static struct css_length
 cascade_length_on(
+	struct css_engine *engine,
+	const struct css_value *value,
+	float font_size,
+	float basis)
+{
+	return cascade_length_limit(cascade_length_resolve(engine, value, font_size, basis));
+}
+
+/*
+ * Converts a declared length to a computed one, as cascade_length does, without holding pixels to the range of a
+ * length: other browsers keep a shadow's, a depth's and a few other plain numbers as they are.
+ */
+static struct css_length
+cascade_length_unheld(
+	struct css_engine *engine,
+	const struct css_value *value,
+	float font_size)
+{
+	return cascade_length_resolve(engine, value, font_size, -1.0f);
+}
+
+/* Holds a computed length in pixels to the range of a length (a percentage, and pixels with one, are the layout's). */
+static struct css_length
+cascade_length_limit(
+	struct css_length length)
+{
+	if (length.unit != CSS_UNIT_PX)
+		return length;
+	if (length.value > CASCADE_LENGTH_MAX)
+		length.value = CASCADE_LENGTH_MAX;
+	else if (length.value < -CASCADE_LENGTH_MAX)
+		length.value = -CASCADE_LENGTH_MAX;
+	return length;
+}
+
+/* Converts a declared length to pixels, a percentage or a keyword, at any size. */
+static struct css_length
+cascade_length_resolve(
 	struct css_engine *engine,
 	const struct css_value *value,
 	float font_size,
@@ -22462,13 +22509,13 @@ cascade_transforms(
 		case CSS_TRANSFORM_TRANSLATE:
 			built[index].length[0] = cascade_length(engine, &declared->length[0], style->font_size);
 			built[index].length[1] = cascade_length(engine, &declared->length[1], style->font_size);
-			length = cascade_length(engine, &declared->length[2], style->font_size);
+			length = cascade_length_unheld(engine, &declared->length[2], style->font_size);
 			built[index].number[0] = length.unit == CSS_UNIT_PX ? length.value : 0.0f;
 			break;
 		case CSS_TRANSFORM_PERSPECTIVE:
 			built[index].number[0] = 0.0f;
 			if (declared->length[0].kind != CSS_VALUE_KEYWORD) {
-				length = cascade_length(engine, &declared->length[0], style->font_size);
+				length = cascade_length_unheld(engine, &declared->length[0], style->font_size);
 				built[index].number[0] = length.unit == CSS_UNIT_PX ? length.value : 0.0f;
 			}
 			break;
