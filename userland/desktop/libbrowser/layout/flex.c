@@ -1833,23 +1833,27 @@ flex_static_positions(
 }
 
 /*
- * Tells whether an item of a flex or grid container is a scroll container, which has no automatic minimum.
+ * Tells whether an item of a flex or grid container is a scroll container in an axis (its width's when horizontal is
+ * set), where it has no automatic minimum.
  *
  * A control whose content is one line and an embedded document are none, whatever overflow says; a <textarea> is one
- * unless it clips.
+ * unless it clips, a picture one where it does not show its overflow, and a table one only when it hides both ways.
  */
 int
 layout_item_scrolls(
-	const struct layout_box *child)
+	const struct layout_box *child,
+	int horizontal)
 {
+	int overflow;
 	const struct dom_element *element;
 	const struct css_style *style;
 
 	/* The controls and the embedded documents, whose overflow is not the author's to set. */
 	style = child->style;
+	overflow = horizontal ? style->overflow_x : style->overflow_y;
 	switch (child->replaced ? child->control : DOM_CONTROL_NONE) {
 	case DOM_CONTROL_TEXTAREA:
-		return style->overflow_x != CSS_OVERFLOW_CLIP;
+		return overflow != CSS_OVERFLOW_CLIP;
 	case DOM_CONTROL_TEXT:
 	case DOM_CONTROL_PASSWORD:
 	case DOM_CONTROL_BUTTON:
@@ -1869,6 +1873,12 @@ layout_item_scrolls(
 		    (element->tag == DOM_TAG_IFRAME || element->tag == DOM_TAG_OBJECT || element->tag == DOM_TAG_EMBED))
 			return 0;
 	}
+
+	/* A picture's own axis, and both of a table's. */
+	if (child->replaced && child->control == DOM_CONTROL_NONE)
+		return overflow != CSS_OVERFLOW_VISIBLE && overflow != CSS_OVERFLOW_CLIP;
+	if (style->display == CSS_DISPLAY_TABLE)
+		return style->overflow_x == CSS_OVERFLOW_HIDDEN && style->overflow_y == CSS_OVERFLOW_HIDDEN;
 
 	/* An axis that is visible computes to auto when the other one scrolls, so either axis that scrolls makes one. */
 	if (style->overflow_x != CSS_OVERFLOW_VISIBLE && style->overflow_x != CSS_OVERFLOW_CLIP)
@@ -2433,7 +2443,7 @@ flex_base_size(
 	item->auto_minimum = 0;
 
 	/* An item that is no scroll container has the automatic minimum of its main axis. */
-	scrolls = layout_item_scrolls(child);
+	scrolls = layout_item_scrolls(child, row);
 	if (row && own->min_width.unit == CSS_UNIT_AUTO && !scrolls)
 		item->auto_minimum = 1;
 	if (!row && own->aspect_ratio <= 0.0f && own->writing_mode == box->style->writing_mode &&
