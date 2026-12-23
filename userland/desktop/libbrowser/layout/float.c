@@ -39,6 +39,24 @@ struct float_rect {
 	struct layout_shape *shape;
 };
 
+/* The most floats kept with one block: a block that left more is laid out again (its children are still kept). */
+#define FLOAT_KEEP_MAX	1024U
+
+/*
+ * The floats a block's content left in the formatting context the block is
+ * in, in the order they were placed, for a later tree that keeps the block's
+ * layout.  They and the origin the block was laid out at are in the same
+ * coordinates.  The floats never change once kept: a block and the only one
+ * of its children that left any have the same ones.
+ */
+struct layout_kept_floats {
+	const struct float_rect *rects;
+	size_t count;
+	layout_unit x;
+	layout_unit y;
+};
+
+static int float_kept_same(const struct layout_kept_floats *kept, const struct wb_vector *floats, size_t before, layout_unit *dx, layout_unit *dy);
 static int float_overlaps(const struct float_rect *rect, layout_unit top, layout_unit bottom);
 static void float_room(const struct layout_tree *tree, layout_unit top, layout_unit bottom, layout_unit width, int shaped, layout_unit *left, layout_unit *right, layout_unit *until);
 static layout_unit float_next_bottom(const struct layout_tree *tree, layout_unit top);
@@ -337,6 +355,137 @@ layout_floats_bottom(
 
 	/* Reports it. */
 	return bottom;
+}
+
+/* Reports how many floats the current context has. */
+size_t
+layout_floats_count(
+	const struct layout_tree *tree)
+{
+	if (tree->floats == NULL)
+		return 0;
+	return tree->floats->count;
+}
+
+/*
+ * Keeps with a block, laid out at the tree's origin, the floats its content
+ * left in the current context: those after the first before.  Tells whether
+ * the block has them all (not when there are too many, or no memory for them).
+ */
+int
+layout_floats_keep(
+	struct layout_tree *tree,
+	struct layout_box *box,
+	size_t before)
+{
+	const struct layout_kept_floats *earlier;
+	const struct layout_box *child;
+	struct layout_kept_floats *kept;
+	struct float_rect *rects;
+	layout_unit dx;
+	layout_unit dy;
+	size_t count;
+
+	/* None. */
+	earlier = box->kept_floats;
+	box->kept_floats = NULL;
+	count = layout_floats_count(tree) - before;
+	if (count == 0)
+		return 1;
+	if (count > FLOAT_KEEP_MAX)
+		return 0;
+	kept = wb_arena_alloc(&tree->arena, sizeof(*kept));
+	if (kept == NULL)
+		return 0;
+	kept->count = count;
+
+	/* The same ones as it had, or as one of its children has: the memory is shared. */
+	child = box->first_child;
+	while (earlier == NULL || !float_kept_same(earlier, tree->floats, before, &dx, &dy)) {
+		if (child == NULL) {
+			earlier = NULL;
+			break;
+		}
+		earlier = child->kept_floats;
+		child = child->next;
+	}
+	if (earlier != NULL) {
+		kept->rects = earlier->rects;
+		kept->x = tree->origin_x - dx;
+		kept->y = tree->origin_y - dy;
+		box->kept_floats = kept;
+		return 1;
+	}
+
+	/* Its own copy. */
+	rects = wb_arena_alloc(&tree->arena, count * sizeof(*rects));
+	if (rects == NULL)
+		return 0;
+	memcpy(rects, wb_vector_at(tree->floats, before), count * sizeof(*rects));
+	kept->rects = rects;
+	kept->x = tree->origin_x;
+	kept->y = tree->origin_y;
+	box->kept_floats = kept;
+	return 1;
+}
+
+/* Tells whether kept floats are those of a context after the first before, all moved by the same distance, and reports it. */
+static int
+float_kept_same(
+	const struct layout_kept_floats *kept,
+	const struct wb_vector *floats,
+	size_t before,
+	layout_unit *dx,
+	layout_unit *dy)
+{
+	const struct float_rect *now;
+	const struct float_rect *then;
+	size_t index;
+
+	if (kept->count != floats->count - before)
+		return 0;
+	for (index = 0; index < kept->count; index++) {
+		now = wb_vector_at(floats, before + index);
+		then = &kept->rects[index];
+		if (index == 0) {
+			*dx = now->x - then->x;
+			*dy = now->y - then->y;
+		}
+		if (now->x - then->x != *dx || now->y - then->y != *dy || now->width != then->width || now->height != then->height ||
+		    now->side != then->side || now->shape != then->shape)
+			return 0;
+	}
+	return 1;
+}
+
+/*
+ * Puts the floats kept with a block back in the current context, where the
+ * block's layout at the tree's origin would leave them.
+ */
+int
+layout_floats_return(
+	struct layout_tree *tree,
+	const struct layout_box *box)
+{
+	const struct layout_kept_floats *kept;
+	struct float_rect rect;
+	size_t index;
+	int error;
+
+	kept = box->kept_floats;
+	if (kept == NULL || tree->floats == NULL)
+		return 0;
+	for (index = 0; index < kept->count; index++) {
+		rect = kept->rects[index];
+		rect.x += tree->origin_x - kept->x;
+		rect.y += tree->origin_y - kept->y;
+		error = wb_vector_push(tree->floats, &rect);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: what follows the block meets its floats. */
+	return 0;
 }
 
 /* Tells whether a float's margin box reaches into a band (top inclusive, bottom exclusive). */

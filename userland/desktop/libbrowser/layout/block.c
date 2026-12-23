@@ -118,6 +118,7 @@ layout_block_beside(
 	struct layout_box *legend;
 	layout_unit ratio_height;
 	int ratio_floor;
+	size_t floats_before;
 	int own_context;
 	int intrinsic;
 	int height_definite;
@@ -157,6 +158,7 @@ layout_block_beside(
 	}
 	box->born = tree->serial;
 	box->reuse_float_entry = tree->floats != NULL && layout_floats_bottom(tree) > 0;
+	floats_before = layout_floats_count(tree);
 
 	/* A width of max-content, min-content or fit-content is measured first (ws074-p074). */
 	intrinsic = block_is_intrinsic(&box->style->width);
@@ -199,7 +201,7 @@ layout_block_beside(
 		box->collapsed_bottom = box->margin[CSS_BOTTOM];
 
 		/* Recorded too: a later tree may take the box (and the picture it shows) while nothing changed under its element, and size it again. */
-		layout_reuse_record(tree, box, containing_width, room, layout_owns_context(box));
+		layout_reuse_record(tree, box, containing_width, room, layout_owns_context(box), floats_before);
 		return 0;
 	}
 
@@ -400,7 +402,7 @@ layout_block_beside(
 	layout_center_button(box, content_height);
 
 	/* What the layout was made with, for a later tree to take the content as it is. */
-	layout_reuse_record(tree, box, containing_width, room, own_context);
+	layout_reuse_record(tree, box, containing_width, room, own_context, floats_before);
 
 	/* Succeeded: the box has its size. */
 	return 0;
