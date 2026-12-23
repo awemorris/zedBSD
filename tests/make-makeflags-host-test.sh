@@ -44,6 +44,8 @@ $CC -std=c11 -D_DEFAULT_SOURCE -D_GNU_SOURCE -O1 -g -Wall -Wextra -Werror \
 	exit 1
 }
 MAKE=$WORK/make
+# The makefiles below have the CC that is built in, not the one of this test.
+unset CC
 
 FAILED=0
 # expect NAME DIR EXPECTED ARGS...: runs make in DIR; PASS when what it
@@ -564,11 +566,12 @@ expect_with "environment: SHELL that a target exports, and of the command line" 
     "$D" "SHELL=/no/sh" SHELL=/no/sh "$MAKE" -f target.mk SHELL=/bin/sh
 
 # An export without a name is not one that names SHELL, however it was set.
+printf 'export\ninclude Makefile\n' >"$D/builtin.mk"
 printf 'export\ninclude set.mk\n' >"$D/all.mk"
 printf '.EXPORT_ALL_VARIABLES:\ninclude set.mk\n' >"$D/special.mk"
 printf 'export\noverride SHELL = %s\ninclude Makefile\n' "$SH" >"$D/override.mk"
 printf 'export\nexport SHELL\ninclude set.mk\n' >"$D/named.mk"
-for file in all special override; do
+for file in builtin all special override; do
 	expect_with "environment: SHELL and an export of all: $file.mk" "$D" \
 	    "SHELL=/no/sh" SHELL=/no/sh "$MAKE" -f "$file.mk"
 	expect_with "environment: no SHELL and an export of all: $file.mk" "$D" \

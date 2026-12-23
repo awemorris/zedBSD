@@ -162,6 +162,8 @@ expect "grouped: -j4 runs the recipe once" "$D" "make a" -j4
 expect "grouped: up to date" "$D" "make: Nothing to be done for 'all'."
 away "$D/b"
 expect "grouped: one missing" "$D" "make a"
+# Later than the files just made by more than the clock of the files counts.
+sleep 0.1
 touch "$D/src"
 expect "grouped: -n" "$D" 'echo "make a"; sleep 1; touch a b c' -n
 away "$D/a" "$D/b" "$D/c"
@@ -228,6 +230,7 @@ expect "pattern: a prerequisite of the other target" "$D" \
 away "$D/x.b"
 expect "pattern: the other missing" "$D" "make: 'x.a' is up to date." x.a
 expect "pattern: the missing one" "$D" "make x.b from x.c stem x"
+sleep 0.1
 touch "$D/x.c" "$D/sub/y.c"
 expect "pattern: -t touches what is needed" "$D" "touch x.a" -t x.a
 
