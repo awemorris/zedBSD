@@ -57,6 +57,14 @@ expect() {
 	fi
 }
 
+# away FILE...: takes files out of a makefile's directory, into one of its own.
+AWAY=0
+away() {
+	AWAY=$((AWAY + 1))
+	mkdir -p "$WORK/away/$AWAY"
+	mv "$@" "$WORK/away/$AWAY/"
+}
+
 # A static pattern rule in the form libc.mk uses: $<, $* and $|.  The
 # header named before the rule does not become $<.
 D=$WORK/static
@@ -145,11 +153,11 @@ src: ; @touch src
 EOF
 expect "grouped: -j4 runs the recipe once" "$D" "make a" -j4
 expect "grouped: up to date" "$D" "make: Nothing to be done for 'all'."
-rm -f "$D/b"
+away "$D/b"
 expect "grouped: one missing" "$D" "make a"
 touch "$D/src"
 expect "grouped: -n" "$D" 'echo "make a"; sleep 1; touch a b c' -n
-rm -f "$D/a" "$D/b" "$D/c"
+away "$D/a" "$D/b" "$D/c"
 expect "grouped: -t touches all" "$D" "touch a
 touch b
 touch c" -t
@@ -170,7 +178,7 @@ EOF
 expect "grouped: a member's own prerequisite" "$D" "x
 gen a"
 expect "grouped: then up to date" "$D" "make: Nothing to be done for 'all'."
-rm -f "$D/a"
+away "$D/a"
 expect "grouped: goal b with a missing" "$D" "gen b" b
 
 # A phony member is not touched by -t.
@@ -210,7 +218,7 @@ sleep 1
 touch "$D/extra"
 expect "pattern: a prerequisite of the other target" "$D" \
 "make x.a from x.c stem x" x.a
-rm -f "$D/x.b"
+away "$D/x.b"
 expect "pattern: the other missing" "$D" "make: 'x.a' is up to date." x.a
 expect "pattern: the missing one" "$D" "make x.b from x.c stem x"
 touch "$D/x.c" "$D/sub/y.c"
@@ -303,7 +311,7 @@ expect "nothing: -n" "$D" "make: Nothing to be done for 'all'." -n
 expect "nothing: an empty recipe" "$D" "make: 'empty' is up to date." empty
 expect "nothing: a command that expands to nothing" "$D" \
 "make: 'blank' is up to date." blank
-rm -f "$D/x"
+away "$D/x"
 expect "nothing: -n shows a command" "$D" "echo gen; touch x" -n
 
 # A recipe after ; is kept as it is written: a # in it, escaped or not, goes

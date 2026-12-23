@@ -25,7 +25,7 @@
 #include <stddef.h>
 #include <stdio.h>
 
-/* The number of hash chains in a variable table or the target table. */
+/* The number of hash chains in a variable table, and in the target table at first. */
 #define MAKE_HASH_SIZE 1024
 
 /*
@@ -228,7 +228,9 @@ struct pattern_rule {
 	struct pattern_rule *next;
 	struct pattern_rule *first;	/* the first target pattern of the same rule; the others follow it */
 	char *target_pattern;
+	const char *target_percent;	/* its %; one before it is a character like any other */
 	char **prerequisites;		/* the ordinary ones, then the order-only ones; no .WAIT */
+	const char **percents;		/* the % of each of them, or NULL */
 	int *waits;			/* for each of them, whether .WAIT stood before it */
 	size_t prerequisite_count;	/* the ordinary ones */
 	size_t order_only_count;	/* the order-only ones after them */
@@ -317,6 +319,7 @@ const char *buffer_text(const struct buffer *buffer);
 int make_is_blank(char character);
 void make_trim_trailing(char *text);
 const char *make_plain_name(const char *name);
+char *make_unquote_pattern(char *pattern);
 const char *make_next_word(const char **cursor, size_t *length);
 
 /* variable.c */
@@ -336,7 +339,8 @@ char *expand(const struct expansion *context, const char *text);
 void expand_into(const struct expansion *context, const char *text, size_t length, struct buffer *out);
 
 /* function.c */
-int function_call(const struct expansion *context, const char *text, size_t length, struct buffer *out);
+int function_call(const struct expansion *context, const char *text, size_t length, char open, struct buffer *out);
+const char *function_named(const char *text, size_t length, size_t *name_length);
 void function_patsubst_words(struct buffer *out, const char *value, const char *pattern, const char *replacement);
 
 /* read.c */
