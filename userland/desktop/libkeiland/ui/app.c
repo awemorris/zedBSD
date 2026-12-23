@@ -334,7 +334,7 @@ kl_app_dispatch(
 
 	/* The windows' pastes and texts sent move on; a paste that ended queues its input. */
 	for (window = app->windows; window != NULL; window = window->app_next)
-		keiui_clipboard_step(window, &descriptors[2], carried);
+		keiui_clipboard_step(window);
 
 	/* The settings' events read: a change of the language queues its event. */
 	if (app->settings != NULL)

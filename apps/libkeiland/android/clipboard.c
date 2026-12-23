@@ -119,6 +119,8 @@ kl_window_copy_items(
 	unsigned flags)
 {
 	const struct kl_drag_data *text;
+	char *kept;
+	size_t kept_length;
 	size_t index;
 	int error;
 	int same;
@@ -145,13 +147,22 @@ kl_window_copy_items(
 	if (text == NULL)
 		return ENOTSUP;
 
-	/* The program's copy, then the system's. */
-	error = clipboard_keep(&clipboard_text, &clipboard_length, text->data, text->length);
+	/* The new copy, given to Java; the last one stays where either fails. */
+	kept = NULL;
+	kept_length = 0U;
+	error = clipboard_keep(&kept, &kept_length, text->data, text->length);
 	if (error != 0)
 		return error;
-	error = keiland_java_clipboard_set(clipboard_text, clipboard_length);
-	if (error != 0)
+	error = keiland_java_clipboard_set(kept, kept_length);
+	if (error != 0) {
+		(void)clipboard_keep(&kept, &kept_length, NULL, 0U);
 		return error;
+	}
+
+	/* The program's copy takes its place, the old one wiped. */
+	(void)clipboard_keep(&clipboard_text, &clipboard_length, NULL, 0U);
+	clipboard_text = kept;
+	clipboard_length = kept_length;
 
 	/* Succeeded: the clipboard is on its way. */
 	return 0;

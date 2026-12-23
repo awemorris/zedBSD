@@ -389,8 +389,9 @@ struct keiui_paste {
 /*
  * A text on its way to another program that did not take it all at once,
  * until all of it is written, its reader goes, its time is up or the
- * window closes: the pipe, a copy of what was left, how much of the copy
- * is written and when it is given up.  data NULL: the place is free.
+ * window closes: the pipe, a copy of the text, how much of the copy is
+ * written, when it is given up if the reader takes no more (put off while it
+ * does) and when it is given up at last.  data NULL: the place is free.
  */
 struct keiui_sending {
 	int fd;
@@ -398,6 +399,7 @@ struct keiui_sending {
 	size_t length;
 	size_t written;
 	uint64_t due_ms;
+	uint64_t end_ms;
 };
 
 /*
@@ -884,13 +886,13 @@ void keiui_primary_close(struct kl_window *window);
 /*
  * The pipes of a window's pastes and of its copies on their way (clipboard.c):
  * the descriptors a dispatch waits for (their count; at most room), a wait
- * shortened to their times, what became ready or ran out of time done, a
- * text written to another program's descriptor without waiting for it, and
- * a paste's input taken out of the window's queue (window.c).
+ * shortened to their times, what can move on moved and what ran out of time
+ * given up, a text written to another program's descriptor without waiting
+ * for it, and a paste's input taken out of the window's queue (window.c).
  */
 unsigned keiui_clipboard_fds(struct kl_window *window, struct pollfd *fds, unsigned room);
 int keiui_clipboard_wait(const struct kl_window *window, int timeout_ms);
-void keiui_clipboard_step(struct kl_window *window, const struct pollfd *fds, unsigned count);
+void keiui_clipboard_step(struct kl_window *window);
 void keiui_clipboard_send_text(struct kl_window *window, int fd, const char *text, size_t length);
 void keiui_window_forget_paste(struct kl_window *window, int32_t number);
 

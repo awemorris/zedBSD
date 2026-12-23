@@ -66,6 +66,15 @@
 #define CLIPBOARD_TYPE_URIS	"text/uri-list"
 #define CLIPBOARD_TYPE_PNG	"image/png"
 
+/*
+ * The type password managers mark a secret copy with, and what a reader
+ * asking for it is sent.  The type's name tells nothing of the text; a
+ * reader that does not know it takes the text types as before, and one that
+ * does (the clipboard's history) keeps none of it.
+ */
+#define CLIPBOARD_TYPE_SECRET	"x-kde-passwordManagerHint"
+#define CLIPBOARD_SECRET_ANSWER	"secret"
+
 /* The most a drop's data may be, in bytes, by its type (WS131 p020: Files' file names; ws189: a picture, text). */
 #define CLIPBOARD_URIS_MAX	((size_t)1024U * 1024U)
 #define CLIPBOARD_IMAGE_MAX	((size_t)64U * 1024U * 1024U)
@@ -86,10 +95,18 @@
 /* The most of a paste read in one dispatch, so that a long one does not hold the thread. */
 #define CLIPBOARD_PASTE_STEP	((size_t)1048576U)
 
-/* How long a paste waits for more and for all of it, and how long a text sent may take (milliseconds). */
+/* How long a paste waits for more and for all of it, and how long a reader of a text sent may take none of it (milliseconds). */
 #define CLIPBOARD_PASTE_QUIET_MS	1000U
 #define CLIPBOARD_PASTE_MS		10000U
 #define CLIPBOARD_SENDING_MS		10000U
+
+/*
+ * A text sent ends at last even while its reader takes a little each time:
+ * it has CLIPBOARD_SENDING_MS and a millisecond more for each of these bytes
+ * (16 KB a second, so 16 MiB have under twenty minutes).  Else such a reader
+ * holds the copy, and one of the window's places, for as long as it likes.
+ */
+#define CLIPBOARD_SENDING_BYTES_PER_MS	16U
 
 static void clipboard_offer(void *data, struct wl_data_device *device, struct wl_data_offer *offer);
 static void clipboard_enter(void *data, struct wl_data_device *device, uint32_t serial, struct wl_surface *surface, wl_fixed_t x, wl_fixed_t y, struct wl_data_offer *offer);
@@ -118,7 +135,7 @@ static void clipboard_icon_make(struct kl_window *window, const struct kl_drag_i
 static void clipboard_icon_draw(uint32_t *out, int width, int height, const struct kl_drag_icon *icon);
 static uint32_t clipboard_icon_edge(uint32_t pixel);
 static void clipboard_icon_free(struct kl_window *window);
-static void clipboard_source_offer(struct kl_window *window, struct wl_data_source *source);
+static void clipboard_source_offer(struct kl_window *window, struct wl_data_source *source, int secret);
 static unsigned clipboard_paste_find(const struct kl_window *window, int32_t number);
 static int clipboard_paste_own(const struct kl_window *window, struct keiui_paste *paste, unsigned selection);
 static int clipboard_paste_receive(struct kl_window *window, struct keiui_paste *paste, unsigned selection);
@@ -131,7 +148,6 @@ static void clipboard_paste_free(struct keiui_paste *paste);
 static int clipboard_nonblocking(int fd);
 static int clipboard_write(int fd, const char *data, size_t length, size_t *written);
 static void clipboard_sending_end(struct keiui_sending *sending);
-static int clipboard_ready(const struct pollfd *fds, unsigned count, int fd);
 static int clipboard_sooner(int timeout_ms, uint64_t now, uint64_t due);
 
 /* The data device's events. */
@@ -226,7 +242,7 @@ kl_window_copy(
 	window->data_source = wl_data_device_manager_create_data_source(window->data_manager);
 	if (window->data_source == NULL)
 		return;
-	clipboard_source_offer(window, window->data_source);
+	clipboard_source_offer(window, window->data_source, 0);
 	wl_data_device_set_selection(window->data_device, window->data_source, window->serial);
 	(void)wl_display_flush(window->display);
 }
@@ -290,8 +306,9 @@ kl_window_can_paste(
 /*
  * Makes items the clipboard and tells whether it did (KL_VERSION 123): the
  * first "text/plain" item is offered, the others are left out.  A copy
- * that fails leaves the last one.  Wayland has no way to ask a clipboard's
- * history not to keep a KL_COPY_SECRET copy, so the flag changes nothing.
+ * that fails leaves the last one.  A KL_COPY_SECRET copy is also offered as
+ * the password managers' hint, so that a clipboard's history does not keep
+ * it.
  *
  * Returns 0, EINVAL, ENOMEM, or ENOTSUP without a text item.
  */
@@ -365,7 +382,7 @@ kl_window_copy_items(
 	if (window->data_source != NULL)
 		wl_data_source_destroy(window->data_source);
 	window->data_source = source;
-	clipboard_source_offer(window, source);
+	clipboard_source_offer(window, source, (flags & KL_COPY_SECRET) != 0U);
 	wl_data_device_set_selection(window->data_device, source, window->serial);
 	(void)wl_display_flush(window->display);
 
@@ -591,8 +608,10 @@ keiui_clipboard_wait(
 	/* Each text still sent: when it is given up. */
 	for (index = 0; index < KEIUI_SENDINGS; index++) {
 		sending = &window->sendings[index];
-		if (sending->data != NULL)
-			timeout_ms = clipboard_sooner(timeout_ms, now, sending->due_ms);
+		if (sending->data == NULL)
+			continue;
+		timeout_ms = clipboard_sooner(timeout_ms, now, sending->due_ms);
+		timeout_ms = clipboard_sooner(timeout_ms, now, sending->end_ms);
 	}
 
 	/* Succeeded: the wait. */
@@ -600,22 +619,22 @@ keiui_clipboard_wait(
 }
 
 /*
- * Does what the pipes of a dispatch's wait are ready for (fds, as
- * keiui_clipboard_fds listed them), gives up what ran out of time, and
- * queues the input of each paste that is over.  An input the full queue
- * has no room for is queued by a later call.
+ * Moves the window's pastes and texts sent on after a dispatch's wait, gives
+ * up what ran out of time, and queues the input of each paste that is over.
+ * Each pipe is tried whether or not the wait woke for it: after a busy spell
+ * the answer is in the pipe already, and a pipe the wait had no room for
+ * moves on too.  An input the full queue has no room for is queued by a
+ * later call.
  */
 void
 keiui_clipboard_step(
-	struct kl_window *window,
-	const struct pollfd *fds,
-	unsigned count)
+	struct kl_window *window)
 {
 	struct keiui_sending *sending;
 	struct keiui_paste *paste;
 	uint64_t now;
+	size_t written;
 	unsigned index;
-	int ready;
 	int error;
 
 	/* Each paste: read what came, give up what waited too long, tell what is over. */
@@ -624,11 +643,8 @@ keiui_clipboard_step(
 		paste = &window->pastes[index];
 		if (paste->state == KEIUI_PASTE_READING && paste->fd < 0)
 			paste->state = KEIUI_PASTE_ENDED;
-		if (paste->state == KEIUI_PASTE_READING) {
-			ready = clipboard_ready(fds, count, paste->fd);
-			if (ready)
-				clipboard_paste_read(paste);
-		}
+		if (paste->state == KEIUI_PASTE_READING)
+			clipboard_paste_read(paste);
 
 		/* Still being read past one of its times. */
 		if (paste->state == KEIUI_PASTE_READING) {
@@ -646,11 +662,14 @@ keiui_clipboard_step(
 		sending = &window->sendings[index];
 		if (sending->data == NULL)
 			continue;
-		error = EAGAIN;
-		ready = clipboard_ready(fds, count, sending->fd);
-		if (ready)
-			error = clipboard_write(sending->fd, sending->data, sending->length, &sending->written);
-		if (error != EAGAIN || now >= sending->due_ms)
+		written = sending->written;
+		error = clipboard_write(sending->fd, sending->data, sending->length, &sending->written);
+
+		/* The reader's time starts again while it takes some. */
+		if (sending->written != written)
+			sending->due_ms = now + CLIPBOARD_SENDING_MS;
+
+		if (error != EAGAIN || now >= sending->due_ms || now >= sending->end_ms)
 			clipboard_sending_end(sending);
 	}
 }
@@ -658,8 +677,9 @@ keiui_clipboard_step(
 /*
  * Writes a text into another program's descriptor without waiting for the
  * reader, and closes it when all is written; what is not taken at once is
- * copied and written by later dispatches.  With no place left or no memory
- * the descriptor is closed where the writing stopped.
+ * written by later dispatches from a copy.  A place among the texts on their
+ * way and the copy are had before anything is written: without them the
+ * descriptor is closed with nothing, never part of the way through.
  */
 void
 keiui_clipboard_send_text(
@@ -669,9 +689,10 @@ keiui_clipboard_send_text(
 	size_t length)
 {
 	struct keiui_sending *sending;
+	uint64_t now;
 	unsigned index;
 	size_t written;
-	char *rest;
+	char *copy;
 	int error;
 
 	/* A descriptor that does not block. */
@@ -681,41 +702,48 @@ keiui_clipboard_send_text(
 		return;
 	}
 
-	/* As much as the reader takes now; all of it, or a failure, ends here. */
-	written = 0;
-	error = clipboard_write(fd, text, length, &written);
-	if (error != EAGAIN) {
-		close(fd);
-		return;
-	}
-
-	/* A free place for the rest. */
+	/* A free place for it; too many on their way leave none. */
 	for (index = 0; index < KEIUI_SENDINGS; index++) {
 		if (window->sendings[index].data == NULL)
 			break;
 	}
-
-	/* Too many on their way. */
 	if (index == KEIUI_SENDINGS) {
 		close(fd);
 		return;
 	}
 
-	/* A copy of the rest (the window's text may change before it is written). */
-	rest = malloc(length - written);
-	if (rest == NULL) {
+	/* An empty text is sent by the end alone. */
+	if (length == 0U) {
 		close(fd);
 		return;
 	}
-	memcpy(rest, text + written, length - written);
+
+	/* A copy of it (the window's text may change before it is written). */
+	copy = malloc(length);
+	if (copy == NULL) {
+		close(fd);
+		return;
+	}
+	memcpy(copy, text, length);
+
+	/* As much as the reader takes now; all of it, or a failure, ends here. */
+	written = 0;
+	error = clipboard_write(fd, copy, length, &written);
+	if (error != EAGAIN) {
+		free(copy);
+		close(fd);
+		return;
+	}
 
 	/* Kept until it is written or given up. */
+	now = keiui_clock_ms();
 	sending = &window->sendings[index];
 	sending->fd = fd;
-	sending->data = rest;
-	sending->length = length - written;
-	sending->written = 0;
-	sending->due_ms = keiui_clock_ms() + CLIPBOARD_SENDING_MS;
+	sending->data = copy;
+	sending->length = length;
+	sending->written = written;
+	sending->due_ms = now + CLIPBOARD_SENDING_MS;
+	sending->end_ms = sending->due_ms + length / CLIPBOARD_SENDING_BYTES_PER_MS;
 }
 
 /*
@@ -1513,11 +1541,20 @@ clipboard_send(
 	const char *text;
 	size_t length;
 	int own;
+	int secret;
 
 	/* The drag's data of the type (nothing of another), or the copied text whatever the text type. */
 	window = data;
 	text = window->clipboard;
 	length = window->clipboard_length;
+
+	/* The hint of a secret copy is a word of its own, never the text. */
+	secret = strcmp(mime_type, CLIPBOARD_TYPE_SECRET);
+	if (secret == 0 && source != window->drag_source) {
+		text = CLIPBOARD_SECRET_ANSWER;
+		length = sizeof(CLIPBOARD_SECRET_ANSWER) - 1U;
+	}
+
 	if (source == window->drag_source) {
 		own = clipboard_own_data(window, mime_type, &text, &length);
 		if (!own) {
@@ -2017,16 +2054,19 @@ clipboard_drag_owner(
 	return NULL;
 }
 
-/* Offers the two text types on a source of the window's and hears its events. */
+/* Offers the two text types on a source of the window's (and the hint of a secret one) and hears its events. */
 static void
 clipboard_source_offer(
 	struct kl_window *window,
-	struct wl_data_source *source)
+	struct wl_data_source *source,
+	int secret)
 {
 	/* The events, then the types. */
 	(void)wl_data_source_add_listener(source, &source_listener, window);
 	wl_data_source_offer(source, CLIPBOARD_TYPE_UTF8);
 	wl_data_source_offer(source, CLIPBOARD_TYPE_PLAIN);
+	if (secret)
+		wl_data_source_offer(source, CLIPBOARD_TYPE_SECRET);
 }
 
 /* Finds the paste of a number; KEIUI_PASTES for none. */
@@ -2408,25 +2448,6 @@ clipboard_sending_end(
 	free(sending->data);
 	memset(sending, 0, sizeof(*sending));
 	sending->fd = -1;
-}
-
-/* Tells whether a wait found something for a descriptor. */
-static int
-clipboard_ready(
-	const struct pollfd *fds,
-	unsigned count,
-	int fd)
-{
-	unsigned index;
-
-	/* Its entry among those waited for. */
-	for (index = 0; index < count; index++) {
-		if (fds[index].fd == fd && fds[index].revents != 0)
-			return 1;
-	}
-
-	/* Nothing for it. */
-	return 0;
 }
 
 /* Reports the wait (milliseconds, -1 for ever) shortened to end at a time. */
