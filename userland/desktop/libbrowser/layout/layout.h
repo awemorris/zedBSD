@@ -112,7 +112,7 @@ struct layout_fragment {
 	layout_unit shift;
 	/* A fragment of no text that stands for an inline box's start or end margin, border and padding (1 start, 2 end: the left and the right, or the other way in a right-to-left box). */
 	int edge;
-	/* Its level in a line put in the bidirectional order (1 right to left, 2 left to right), or 0 when its line was not reordered. */
+	/* Its level in a line put in the bidirectional order (1 right to left; 2 left to right above it, 0 at a left-to-right paragraph's level), or 0 when its line was not reordered. */
 	unsigned char level;
 	/* Where the fragment's text starts in its text node's data, and how many units of the data it stands for (a collapsed space: its whole run). */
 	size_t source;

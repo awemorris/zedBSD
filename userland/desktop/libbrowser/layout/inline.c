@@ -232,21 +232,23 @@ struct inline_decoration_list {
 	size_t mask;
 };
 
-/* The bidirectional classes the order of a right-to-left line tells apart. */
+/* The bidirectional classes the order of a line tells apart. */
 #define INLINE_BIDI_NEUTRAL	0	/* whitespace, punctuation, symbols, marks */
 #define INLINE_BIDI_LEFT	1	/* L */
 #define INLINE_BIDI_NUMBER	2	/* EN */
 #define INLINE_BIDI_RIGHT	3	/* R and AL, and what only comes with them */
 
 /*
- * For each piece of a right-to-left block, the last strong class before it
- * in its paragraph (RIGHT at the paragraph's start) and the first class that
- * is not neutral from it to the paragraph's end (NEUTRAL when none); each
- * array has one entry more than the pieces.
+ * For each piece of a block whose lines are put in the bidirectional order,
+ * the last strong class before it in its paragraph (base at the paragraph's
+ * start) and the first class that is not neutral from it to the paragraph's
+ * end (NEUTRAL when none); each array has one entry more than the pieces.
+ * base is the paragraphs' direction: RIGHT in a right-to-left block, else LEFT.
  */
 struct inline_bidi_context {
 	const unsigned char *before;
 	const unsigned char *after;
+	int base;
 };
 
 /* A range of code points of one class; code points in no range are left-to-right. */
@@ -293,7 +295,8 @@ static int inline_fragment_in(const struct layout_fragment *fragment, const stru
 static void inline_place_edges(struct layout_line *line, size_t count, int reordered);
 static int inline_bidi_class(uint32_t code_point);
 static void inline_bidi_scan(const uint16_t *text, size_t length, int *first, int *last_strong, int *kind);
-static void inline_bidi_fill(const struct inline_piece *pieces, size_t count, unsigned char *before, unsigned char *after);
+static void inline_bidi_fill(const struct inline_piece *pieces, size_t count, int base, unsigned char *before, unsigned char *after);
+static int inline_bidi_right(const struct inline_piece *pieces, size_t count);
 static int inline_align(struct layout_tree *tree, struct layout_box *box, const struct css_style *first, struct layout_line *line, struct inline_reach *reach, size_t count, const struct inline_unseen *unseen, layout_unit *above, layout_unit *below, struct inline_align_node *room, struct inline_align_node **nodes, size_t *node_count);
 static int inline_align_grow(struct inline_align_node **list, struct inline_align_node *room, size_t *capacity, size_t used, size_t need);
 static int inline_walked_met(struct inline_walked *walked, const struct layout_box *box);
@@ -2129,13 +2132,17 @@ inline_build_lines(
 	/* Lines wrap unless the block's white-space forbids it. */
 	wrap_lines = !box->vertical_inline && inline_wraps(box);
 
-	/* A right-to-left block's pieces know their bidirectional context in their paragraph (kept in the block's store, like its lines). */
+	/*
+	 * The pieces of a right-to-left block, or of a horizontal left-to-right one with right-to-left text, know their
+	 * bidirectional context in their paragraph (kept in the block's store, like its lines); their lines are reordered.
+	 */
 	bidi = NULL;
-	if (count != 0 && inline_reorders(box)) {
+	if (count != 0 && (inline_reorders(box) || (box->style->writing_mode == CSS_WRITING_HORIZONTAL_TB && inline_bidi_right(pieces, count)))) {
 		bidi_store = inline_store_take(tree, box, (count + 1U) * 2U, 0);
 		if (bidi_store == NULL)
 			return ENOMEM;
-		inline_bidi_fill(pieces, count, bidi_store, bidi_store + count + 1U);
+		bidi_context.base = inline_reorders(box) ? INLINE_BIDI_RIGHT : INLINE_BIDI_LEFT;
+		inline_bidi_fill(pieces, count, bidi_context.base, bidi_store, bidi_store + count + 1U);
 		bidi_context.before = bidi_store;
 		bidi_context.after = bidi_store + count + 1U;
 		bidi = &bidi_context;
@@ -2973,10 +2980,10 @@ inline_finish_pieces(
 	if (error != 0)
 		return error;
 
-	/* The pieces of a right-to-left line stand in the order the bidirectional algorithm gives them, and each box's edges at their sides. */
-	if (inline_reorders(box))
+	/* The pieces of a line with a bidirectional context stand in the order the algorithm gives them, and each box's edges at their sides. */
+	if (bidi != NULL)
 		inline_reorder(&line, piece_count, bidi, bidi_start, bidi_end);
-	inline_place_edges(&line, piece_count, inline_reorders(box));
+	inline_place_edges(&line, piece_count, bidi != NULL);
 
 	/* The inline boxes with a background, borders or padding take their share of the line. */
 	error = inline_decorations(tree, box, &line, piece_count, nodes, node_count);
@@ -3165,7 +3172,7 @@ static const struct inline_bidi_range inline_bidi_ranges[] = {
 	{ 0xE0000U, 0xE0FFFU, INLINE_BIDI_NEUTRAL },
 };
 
-/* Whether a right-to-left block's lines are put in the bidirectional order. */
+/* Whether a block is horizontal and right-to-left: its lines run from the right and are always put in the bidirectional order. */
 static int
 inline_reorders(const struct layout_box *box)
 {
@@ -3433,16 +3440,45 @@ inline_bidi_scan(
 		*kind = INLINE_BIDI_NEUTRAL;
 }
 
+/* Whether any of a block's pieces holds right-to-left text. */
+static int
+inline_bidi_right(
+	const struct inline_piece *pieces,
+	size_t count)
+{
+	uint32_t code_point;
+	size_t index;
+	size_t offset;
+	size_t used;
+
+	for (index = 0; index < count; index++) {
+		if (pieces[index].edge != 0 || pieces[index].text == NULL)
+			continue;
+		for (offset = 0; offset < pieces[index].length; offset += used) {
+			/* No code point below U+0590 is right-to-left. */
+			used = 1;
+			if (pieces[index].text[offset] < 0x0590U)
+				continue;
+			used = wb_utf16_decode(pieces[index].text + offset, pieces[index].length - offset, &code_point);
+			if (inline_bidi_class(code_point) == INLINE_BIDI_RIGHT)
+				return 1;
+		}
+	}
+	return 0;
+}
+
 /*
  * Fills the bidirectional context of a block's pieces (see struct
  * inline_bidi_context) in one pass forwards and one backwards, so a line asks
  * for it without reading the pieces around it again.  A forced break ends a
- * paragraph; inline box edges and atomic boxes carry no class.
+ * paragraph; inline box edges and atomic boxes carry no class.  base is the
+ * paragraphs' direction.
  */
 static void
 inline_bidi_fill(
 	const struct inline_piece *pieces,
 	size_t count,
+	int base,
 	unsigned char *before,
 	unsigned char *after)
 {
@@ -3453,11 +3489,11 @@ inline_bidi_fill(
 	int kind;
 
 	/* The last strong class before each piece. */
-	state = INLINE_BIDI_RIGHT;
+	state = base;
 	for (index = 0; index < count; index++) {
 		before[index] = (unsigned char)state;
 		if (pieces[index].forced_break) {
-			state = INLINE_BIDI_RIGHT;
+			state = base;
 			continue;
 		}
 		if (pieces[index].edge != 0 || pieces[index].text == NULL)
@@ -3484,15 +3520,18 @@ inline_bidi_fill(
 }
 
 /*
- * Puts the pieces of a line of a right-to-left block in their visual order
- * (the bidirectional algorithm's rules W7, N1, N2 and L2 for the pieces, which
- * are whole runs of text or atomic boxes).  The context beside the line, up to
- * the paragraph's ends, comes from bidi: a number after left-to-right text is
- * left-to-right text; what is neutral between two left-to-right pieces is
- * left-to-right, with them at an even level, and the rest, text of a
- * right-to-left script among it, is at the block's level, so the pieces run
- * from the right (the painting turns the characters of a piece at that level).
- * piece_start and piece_end bound the line's pieces.
+ * Puts the pieces of a line in their visual order (the bidirectional
+ * algorithm's rules W7, N1, N2, I1, I2 and L2 for the pieces, which are whole
+ * runs of text or atomic boxes).  The context beside the line, up to the
+ * paragraph's ends, and the paragraph's direction come from bidi: a number
+ * after left-to-right text is left-to-right text; what is neutral between two
+ * left-to-right pieces is left-to-right, between two right-to-left ones (a
+ * number counts as one) right-to-left, and the rest takes the paragraph's
+ * direction.  Right-to-left text is at level 1, so its pieces run from the
+ * right (the painting turns the characters of a piece at that level);
+ * left-to-right text is at 2 in a right-to-left paragraph and 0 in a
+ * left-to-right one, and a number that stayed one at 2.  piece_start and
+ * piece_end bound the line's pieces.
  */
 static void
 inline_reorder(
@@ -3521,6 +3560,9 @@ inline_reorder(
 	int right_kind;
 	int top;
 	int lowest;
+	int base;
+	int low;
+	int ltr;
 
 	if (count == 0)
 		return;
@@ -3540,8 +3582,13 @@ inline_reorder(
 		kind[index] = (unsigned char)class;
 	}
 
+	/* The paragraph's level, and that of its left-to-right text. */
+	base = bidi != NULL ? bidi->base : INLINE_BIDI_RIGHT;
+	low = base == INLINE_BIDI_RIGHT ? 1 : 0;
+	ltr = low == 1 ? 2 : 0;
+
 	/* A number after left-to-right text in its paragraph is left-to-right text, one after right-to-left text stays a number. */
-	before = bidi != NULL ? bidi->before[piece_start] : INLINE_BIDI_RIGHT;
+	before = bidi != NULL ? bidi->before[piece_start] : base;
 	strong = before;
 	for (index = 0; index < count; index++) {
 		if (kind[index] == INLINE_BIDI_LEFT || kind[index] == INLINE_BIDI_RIGHT)
@@ -3550,21 +3597,24 @@ inline_reorder(
 			kind[index] = INLINE_BIDI_LEFT;
 	}
 
-	/* What follows the line in its paragraph: a number there is read with the last strong class of this line; the paragraph's end counts as right-to-left. */
+	/* What follows the line in its paragraph: a number there is read with the last strong class of this line; the paragraph's end counts as its direction. */
 	after = bidi != NULL ? bidi->after[piece_end] : INLINE_BIDI_NEUTRAL;
 	if (after == INLINE_BIDI_NUMBER)
 		after = strong == INLINE_BIDI_LEFT ? INLINE_BIDI_LEFT : INLINE_BIDI_RIGHT;
 	else if (after == INLINE_BIDI_NEUTRAL)
-		after = INLINE_BIDI_RIGHT;
+		after = base;
 
 	/*
-	 * The levels: right-to-left text is at the block's, left-to-right text and numbers above it; neutrals between two
-	 * left-to-right pieces are left-to-right, the others right-to-left (a number that stayed one counts as right-to-left
-	 * beside a neutral).
+	 * The levels: right-to-left text at 1, left-to-right text at ltr, numbers at 2; neutrals between two left-to-right
+	 * pieces are left-to-right, between two right-to-left ones right-to-left (a number that stayed one counts as
+	 * right-to-left beside a neutral), the others at the paragraph's level.
 	 */
 	for (index = 0; index < count; index++) {
 		if (kind[index] != INLINE_BIDI_NEUTRAL) {
-			level[index] = kind[index] == INLINE_BIDI_RIGHT ? 1 : 2;
+			if (kind[index] == INLINE_BIDI_RIGHT)
+				level[index] = 1;
+			else
+				level[index] = (unsigned char)(kind[index] == INLINE_BIDI_LEFT ? ltr : 2);
 			continue;
 		}
 		left_kind = before;
@@ -3581,7 +3631,12 @@ inline_reorder(
 				break;
 			}
 		}
-		level[index] = (left_kind == INLINE_BIDI_LEFT && right_kind == INLINE_BIDI_LEFT) ? 2 : 1;
+		if (left_kind == INLINE_BIDI_LEFT && right_kind == INLINE_BIDI_LEFT)
+			level[index] = (unsigned char)ltr;
+		else if (left_kind != INLINE_BIDI_LEFT && right_kind != INLINE_BIDI_LEFT)
+			level[index] = 1;
+		else
+			level[index] = (unsigned char)low;
 	}
 
 	/* An inline box's edge is no character: it goes with the content next to it inside the box. */
@@ -3608,7 +3663,7 @@ inline_reorder(
 			level[index] = level[at];
 	}
 
-	/* The order: the runs at the higher level turned first, then the whole line. */
+	/* The order: the runs at level 2 turned first, then those at 1 and up (the whole line in a right-to-left paragraph). */
 	order = malloc(count * sizeof(*order));
 	copy = malloc(count * sizeof(*copy));
 	if (order == NULL || copy == NULL) {
