@@ -198,6 +198,7 @@ static int csp_next_token(const char **cursor, const char *end, const char **tok
 static unsigned csp_scan_flags(const char *list, size_t length);
 static int csp_directive_index(const char *name, size_t length);
 static const char *csp_meta_forbidden(const char *name, size_t length);
+static int csp_meta_self(const struct bind_window *window, struct wb_buffer *self);
 static void csp_policy_free(struct bind_csp_policy *policy);
 static int csp_console(struct bind_window *window, int level, const char *first, const char *second, const char *third);
 static int csp_parse(struct bind_window *window, const char *text, size_t length, int report_only, int from_meta, const char *self, struct bind_csp_policy **out);
@@ -522,18 +523,61 @@ bind_csp_meta(
 		return error;
 	}
 
-	/* 'self' is the document's origin; the document's URL for a local file; none for an opaque origin. */
+	/* What 'self' stands for, then the policy itself. */
 	wb_buffer_init(&self);
-	error = 0;
-	if (window->origin.kind == BIND_ORIGIN_TUPLE)
-		error = wb_buffer_append_string(&self, window->origin.text);
-	else if (window->origin.kind == BIND_ORIGIN_FILE)
-		error = bind_document_url(window->document, 0, &self);
+	error = csp_meta_self(window, &self);
 	if (error == 0)
 		error = bind_csp_add(window, wb_buffer_string(&content), content.length, 0, 1, self.length != 0 ? wb_buffer_string(&self) : NULL);
 	wb_buffer_release(&self);
 	wb_buffer_release(&content);
 	return error;
+}
+
+/* Writes what 'self' stands for in a meta element's policy: the document's origin, or a local file's URL (nothing when it has none). */
+static int
+csp_meta_self(
+	const struct bind_window *window,
+	struct wb_buffer *self)
+{
+	struct bind_origin origin;
+	struct net_url parsed;
+	int error;
+
+	/* A document whose URL names no place (about:srcdoc, about:blank, data:) has the 'self' of the one its frame is in. */
+	while (window != NULL && !window->detached) {
+		wb_buffer_clear(self);
+		error = bind_document_url(window->document, 0, self);
+		if (error != 0)
+			return error;
+
+		/* A sandbox makes the document's origin opaque, but its 'self' stays the origin of its URL. */
+		origin = window->origin;
+		if (origin.kind == BIND_ORIGIN_OPAQUE) {
+			memset(&parsed, 0, sizeof(parsed));
+			error = net_url_parse(wb_buffer_string(self), self->length, NULL, &parsed);
+			if (error == 0)
+				error = bind_origin_of_url(&parsed, &origin);
+			net_url_release(&parsed);
+			if (error == ENOMEM)
+				return ENOMEM;
+		}
+
+		/* A file is its URL, which is written; a web origin replaces it. */
+		if (origin.kind == BIND_ORIGIN_FILE)
+			return 0;
+		if (origin.kind == BIND_ORIGIN_TUPLE) {
+			wb_buffer_clear(self);
+			error = wb_buffer_append_string(self, origin.text);
+			return error;
+		}
+		if (window->frame == NULL)
+			break;
+		window = window->frame->node.document->view;
+	}
+
+	/* None: 'self' covers nothing. */
+	wb_buffer_clear(self);
+	return 0;
 }
 
 /* The parser's hook for a meta element it inserted; context is the document's window. */
