@@ -420,7 +420,7 @@ kwl_cursor_plane_update(
 	plane = &server->compose->cursor_plane;
 
 	/* What the cursor thread's log may say now (input-secret.c). */
-	quiet = kwl_input_secret(server);
+	quiet = kwl_log_quiet(server);
 	hidden = kwl_pointer_hidden(server);
 
 	/* A failed thread has stopped presenting: the plane closes, and frames draw the cursor. */
