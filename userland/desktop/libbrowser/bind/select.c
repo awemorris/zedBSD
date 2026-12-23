@@ -998,7 +998,6 @@ select_length_get(
 	vm_value *result)
 {
 	struct dom_element *select;
-	uint32_t length;
 	int status;
 
 	UNUSED_PARAMETER(args);
@@ -1008,10 +1007,11 @@ select_length_get(
 	status = select_this(realm, receiver, DOM_TAG_SELECT, &select);
 	if (status != 0)
 		return status;
-	length = select_option_count(&select->node);
+	status = bind_select_length(realm, select, result);
+	if (status != 0)
+		return status;
 
 	/* Succeeded: the length. */
-	*result = vm_value_number((double)length);
 	return 0;
 }
 
@@ -1070,10 +1070,10 @@ select_item(
 		select_unroot(realm->heap, roots, 1);
 		return status;
 	}
-	option = select_option_at(&select->node, index);
 	*result = VM_VALUE_NULL;
-	status = 0;
-	if (option != NULL)
+	option = NULL;
+	status = bind_select_option(realm, select, index, &option);
+	if (status == 0 && option != NULL)
 		status = bind_wrap(NULL, option, result);
 	select_unroot(realm->heap, roots, 1);
 	if (status != 0)

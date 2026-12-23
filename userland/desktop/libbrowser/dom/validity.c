@@ -20,6 +20,7 @@
 #include "dom/dom.h"
 
 #include <errno.h>
+#include <float.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -37,8 +38,8 @@
 #define VALIDITY_MS_MIN		-62135596800000.0
 #define VALIDITY_MONTH_MIN	((1L - 1970L) * 12L)
 
-/* How far a count of steps may be from a whole number and still be one. */
-#define VALIDITY_STEP_TOLERANCE	1e-9
+/* How many units in the last place a number may be off a step and still be on it. */
+#define VALIDITY_STEP_ULPS	4.0
 
 /* The most that maxlength and minlength are read as; no value is longer. */
 #define VALIDITY_LENGTH_MAX	0x7fffffffUL
@@ -71,6 +72,7 @@ static double validity_days(long year, long month, long day);
 static int validity_weekday(double days);
 static void validity_civil(double days, long *year, long *month, long *day);
 static int validity_step(const struct dom_element *element, int type, double *step, double *base, int *any);
+static void validity_step_place(int type, double number, double base, double step, double *index, int *aligned);
 static int validity_bounds(const struct dom_element *element, int type, double *low, double *high, int *explicit_ends);
 static int validity_decimals(double number, int *decimals);
 static int validity_round(double step, double base, double *number);
@@ -403,11 +405,13 @@ dom_input_ms_month(
 
 /*
  * Steps an input's value (its value as scripts read it) by a count of the
- * allowed value step, up (stepUp) or down (stepDown): a value off the step
- * moves only to its neighbor, the result stays within the minimum and the
- * maximum, and a step that would go the other way does nothing.  *outcome
- * says whether out holds a new value (DOM_STEP_VALUE), nothing changes, or
- * the input takes no step (its type, or a step of "any").  0 or ENOMEM.
+ * allowed value step, up (stepUp) or down (stepDown), as browsers do: a
+ * value off the step first moves to its neighbor in the count's direction,
+ * which counts as one of the steps (a count of 0 moves nothing), the result
+ * stays within the minimum and the maximum, and a result on the other side
+ * of the value does nothing.  *outcome says whether out holds a new value
+ * (DOM_STEP_VALUE), nothing changes, or the input takes no step (its type,
+ * or a step of "any").  0 or ENOMEM.
  */
 int
 dom_input_step(
@@ -424,14 +428,13 @@ dom_input_step(
 	double high;
 	double current;
 	double result;
-	double steps;
+	double index;
 	double smallest;
 	double largest;
 	double signed_count;
 	int explicit_ends;
 	int type;
 	int any;
-	int rising;
 	int aligned;
 	int finite;
 	int error;
@@ -458,8 +461,20 @@ dom_input_step(
 		return error;
 	if (explicit_ends && low > high)
 		return 0;
-	smallest = base + ceil((low - base) / step - VALIDITY_STEP_TOLERANCE) * step;
-	largest = base + floor((high - base) / step + VALIDITY_STEP_TOLERANCE) * step;
+	smallest = low;
+	finite = isfinite(low);
+	if (finite) {
+		validity_step_place(type, low, base, step, &index, &aligned);
+		if (!aligned)
+			index += 1.0;
+		smallest = base + index * step;
+	}
+	largest = high;
+	finite = isfinite(high);
+	if (finite) {
+		validity_step_place(type, high, base, step, &index, &aligned);
+		largest = base + index * step;
+	}
 	if (smallest > largest)
 		return 0;
 
@@ -473,30 +488,34 @@ dom_input_step(
 			current = 0.0;
 	}
 
-	/* The direction is that of the count, or of the method when the count is 0. */
+	/* A value on the step moves by the count; one off it snaps as the first of the count's steps. */
 	signed_count = up ? (double)count : -(double)count;
-	rising = signed_count > 0.0 || (signed_count == 0.0 && up);
-
-	/* A value off the step goes to its neighbor; one on the step moves by the count. */
-	steps = (current - base) / step;
-	aligned = fabs(steps - floor(steps + 0.5)) <= VALIDITY_STEP_TOLERANCE * fmax(1.0, fabs(steps));
+	validity_step_place(type, current, base, step, &index, &aligned);
 	if (aligned)
 		result = current + signed_count * step;
+	else if (signed_count > 0.0)
+		result = base + (index + signed_count) * step;
+	else if (signed_count < 0.0)
+		result = base + (index + 1.0 + signed_count) * step;
 	else
-		result = base + (rising ? ceil(steps) : floor(steps)) * step;
+		result = current;
 	if (result < low)
 		result = smallest;
 	if (result > high)
 		result = largest;
 
-	/* The noise of the arithmetic is rounded away; a step that goes the other way, or out of numbers, does nothing. */
-	error = validity_round(step, base, &result);
-	if (error != 0)
-		return error;
+	/* The noise of the arithmetic is rounded away from a moved value. */
+	if (result != current) {
+		error = validity_round(step, base, &result);
+		if (error != 0)
+			return error;
+	}
+
+	/* A result on the other side of the value, or out of numbers, does nothing. */
 	finite = isfinite(result);
 	if (!finite)
 		return 0;
-	if ((rising && result < current) || (!rising && result > current))
+	if ((signed_count > 0.0 && result < current) || (signed_count < 0.0 && result > current))
 		return 0;
 
 	/* The new value's text. */
@@ -1166,10 +1185,11 @@ validity_number_field(
 	double high;
 	double step;
 	double base;
-	double steps;
+	double index;
 	int has_low;
 	int has_high;
 	int any;
+	int aligned;
 	int error;
 
 	/* A number field whose typed text is not a number has the empty value and bad input. */
@@ -1211,8 +1231,8 @@ validity_number_field(
 		return error;
 	if (any)
 		return 0;
-	steps = (number - base) / step;
-	if (fabs(steps - floor(steps + 0.5)) > 1e-9 * fmax(1.0, fabs(steps)))
+	validity_step_place(type, number, base, step, &index, &aligned);
+	if (!aligned)
 		*flags |= DOM_VALIDITY_STEP_MISMATCH;
 	return 0;
 }
@@ -1655,6 +1675,11 @@ validity_step(
 			number = 1.0;
 	}
 	*step = number * scale;
+	if (type == DOM_INPUT_TIME || type == DOM_INPUT_DATETIME_LOCAL) {
+		*step = floor(*step + 0.5);
+		if (*step < 1.0)
+			*step = 1.0;
+	}
 
 	/* The steps are counted from the min, else from the value attribute. */
 	error = dom_input_attribute_number(element, type, "min", &start);
@@ -1670,6 +1695,45 @@ validity_step(
 
 	/* Succeeded: the step is read. */
 	return 0;
+}
+
+/*
+ * Places a number on the steps counted from a base: *index is the step it is
+ * on, or the one below it when it is between two, and *aligned says which.
+ * Types counted in whole milliseconds or months have whole steps and are
+ * compared exactly; a number or a range is on a step when it is within a few
+ * units in the last place of it.
+ */
+static void
+validity_step_place(
+	int type,
+	double number,
+	double base,
+	double step,
+	double *index,
+	int *aligned)
+{
+	double difference;
+	double remainder;
+	double slack;
+
+	/* Whole units divide exactly. */
+	difference = number - base;
+	if (type != DOM_INPUT_NUMBER && type != DOM_INPUT_RANGE) {
+		remainder = fmod(difference, step);
+		if (remainder < 0.0)
+			remainder += step;
+		*aligned = remainder == 0.0;
+		*index = (difference - remainder) / step;
+		return;
+	}
+
+	/* A binary fraction misses a decimal step by the rounding of its parts. */
+	*index = floor(difference / step + 0.5);
+	slack = VALIDITY_STEP_ULPS * DBL_EPSILON * fmax(fabs(number), fabs(base));
+	*aligned = fabs(difference - *index * step) <= slack;
+	if (!*aligned)
+		*index = floor(difference / step);
 }
 
 /*

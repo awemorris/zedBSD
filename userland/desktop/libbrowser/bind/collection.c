@@ -355,7 +355,7 @@ static int collection_element_list(struct vm_realm *realm, struct dom_node *node
 static int collection_indexed_property(struct collection_state *state, uint32_t index, struct vm_object *holder, struct vm_property *property);
 static int collection_index_keys(struct vm_heap *heap, struct collection_state *state, struct wb_vector *keys);
 static int collection_option_define(struct vm_realm *realm, struct dom_node *select, uint32_t index, const struct vm_descriptor *descriptor, int *done);
-static struct collection_state *select_options_state(struct vm_object *object, struct collection_state *local);
+static int select_options_state(struct vm_realm *realm, struct dom_element *select, struct collection_state **out);
 static int collection_this(struct vm_realm *realm, vm_value receiver, int list, struct collection_state **out);
 static struct dom_node *collection_next(struct collection_state *state, struct dom_node *node);
 static struct dom_node *collection_previous(struct collection_state *state, struct dom_node *node);
@@ -3499,24 +3499,76 @@ collection_option_define(
 	return 0;
 }
 
-/* Gives the state that walks a select's list: its options collection's once it has one, else a walk of its own. */
-static struct collection_state *
-select_options_state(
-	struct vm_object *object,
-	struct collection_state *local)
+/*
+ * Reports the number of a select's options through its options collection,
+ * which remembers it until the tree changes.  0 or an errno.
+ */
+int
+bind_select_length(
+	struct vm_realm *realm,
+	struct dom_element *select,
+	vm_value *result)
 {
-	struct dom_element *select;
+	struct collection_state *state;
+	int status;
 
-	/* The collection, once made, remembers where the last read of it was. */
-	select = (struct dom_element *)vm_value_as_cell(object->internal);
-	if (select->options_collection != NULL)
-		return (struct collection_state *)vm_value_as_cell(select->options_collection->internal);
-	memset(local, 0, sizeof(*local));
-	local->root = &select->node;
-	local->kind = COLLECTION_OPTIONS;
+	/* The collection's length. */
+	status = select_options_state(realm, select, &state);
+	if (status != 0)
+		return status;
+	status = collection_read_length(state, result);
+	if (status != 0)
+		return status;
 
-	/* Succeeded: a walk over the list. */
-	return local;
+	/* Succeeded: the length. */
+	return 0;
+}
+
+/*
+ * Gives a select's option of an index, or NULL past the end, through its
+ * options collection, which starts from where the last read was.  0 or an
+ * errno.
+ */
+int
+bind_select_option(
+	struct vm_realm *realm,
+	struct dom_element *select,
+	uint32_t index,
+	struct dom_node **out)
+{
+	struct collection_state *state;
+	int status;
+
+	/* The collection's member. */
+	status = select_options_state(realm, select, &state);
+	if (status != 0)
+		return status;
+	*out = collection_index(state, index);
+
+	/* Succeeded: the option, or none. */
+	return 0;
+}
+
+/* Gives the state of a select's options collection, making the collection the first time.  0 or an errno. */
+static int
+select_options_state(
+	struct vm_realm *realm,
+	struct dom_element *select,
+	struct collection_state **out)
+{
+	struct vm_object *wrapper;
+	vm_value collection;
+	int status;
+
+	/* The collection the select keeps, the same one its options getter gives. */
+	status = collection_element_list(realm, &select->node, &select->options_collection, COLLECTION_OPTIONS, &collection);
+	if (status != 0)
+		return status;
+	wrapper = (struct vm_object *)vm_value_as_cell(collection);
+
+	/* Succeeded: its state. */
+	*out = (struct collection_state *)vm_value_as_cell(wrapper->internal);
+	return 0;
 }
 
 /* A select's own property of an index is the option there; its other properties are ordinary. */
@@ -3526,7 +3578,6 @@ select_get_own(
 	vm_value key,
 	struct vm_property *property)
 {
-	struct collection_state local;
 	struct collection_state *state;
 	uint32_t index;
 	int is_index;
@@ -3536,7 +3587,9 @@ select_get_own(
 	is_index = bind_legacy_index_key(key, &index);
 	if (!is_index)
 		return 0;
-	state = select_options_state(object, &local);
+	status = select_options_state(NULL, (struct dom_element *)vm_value_as_cell(object->internal), &state);
+	if (status != 0)
+		return -status;
 	status = collection_indexed_property(state, index, object, property);
 	return status;
 }
@@ -3548,12 +3601,13 @@ select_own_keys(
 	struct vm_object *object,
 	struct wb_vector *keys)
 {
-	struct collection_state local;
 	struct collection_state *state;
 	int status;
 
 	/* The ordinary keys are appended by the VM afterward. */
-	state = select_options_state(object, &local);
+	status = select_options_state(NULL, (struct dom_element *)vm_value_as_cell(object->internal), &state);
+	if (status != 0)
+		return status;
 	status = collection_index_keys(heap, state, keys);
 	return status;
 }
@@ -3613,11 +3667,11 @@ select_delete(
 	int *handled,
 	int *deleted)
 {
-	struct collection_state local;
 	struct collection_state *state;
 	struct dom_node *node;
 	uint32_t index;
 	int is_index;
+	int status;
 
 	UNUSED_PARAMETER(heap);
 
@@ -3627,7 +3681,9 @@ select_delete(
 	if (!is_index)
 		return 0;
 	*handled = 1;
-	state = select_options_state(object, &local);
+	status = select_options_state(NULL, (struct dom_element *)vm_value_as_cell(object->internal), &state);
+	if (status != 0)
+		return status;
 	node = collection_index(state, index);
 	*deleted = node == NULL;
 
@@ -4274,6 +4330,13 @@ collection_cached(
 {
 	struct dom_document *document;
 	uint32_t generation;
+
+	/*
+	 * A state on the stack (one walk for an element that has no collection yet) is no heap cell: it remembers
+	 * nothing, so no write barrier takes it for an owner, and the nodes it walks are kept by their tree.
+	 */
+	if (state->cell.type == NULL)
+		return 0;
 
 	/*
 	 * The lists follow the shape of their tree and their members' tags (an option's owner is decided by its

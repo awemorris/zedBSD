@@ -1126,6 +1126,9 @@ int bind_select_remove(struct vm_realm *realm, vm_value receiver, const vm_value
 int bind_select_index_get(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 int bind_select_index_set(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 int bind_select_length_set(struct vm_realm *realm, struct dom_node *select, vm_value value);
+/* A select's length and option of an index, read through its options collection (collection.c). */
+int bind_select_length(struct vm_realm *realm, struct dom_element *select, vm_value *result);
+int bind_select_option(struct vm_realm *realm, struct dom_element *select, uint32_t index, struct dom_node **out);
 int bind_select_option_set(struct vm_realm *realm, struct dom_node *select, uint32_t index, vm_value value);
 
 /* SameObject live Document links (collection.c). */

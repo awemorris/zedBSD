@@ -418,6 +418,69 @@ accessorShape(HTMLImageElement.prototype, 'x', false);
 accessorShape(HTMLImageElement.prototype, 'y', false);
 accessorShape(HTMLObjectElement.prototype, 'contentWindow', false);
 
-console.log('SURFACE DONE ' + passed + ' ' + failed);
+// An index read before the element's list was asked for, then the list kept up with changes.
+same('select index before options', function () {
+  var select = document.createElement('select');
+  select.innerHTML = '<option>a</option><option>b</option>';
+  var first = select[0].text, length = select.length;
+  select.add(new Option('c'));
+  return [first, length, select.length, select[2].text, select.item(1).text, select[3] === undefined, select.options.length];
+}, ['a', 2, 3, 'c', 'b', true, 3]);
+same('form index before elements', function () {
+  var form = document.createElement('form');
+  form.innerHTML = '<input name=a><input name=b>';
+  return [form[0].name, form[1].name, form.length];
+}, ['a', 'b', 2]);
+
+// Steps of values with seconds and of large numbers are decided exactly.
+[['datetime-local', {}, '2026-12-24T10:00:01', 1, '2026-12-24T10:01'], ['datetime-local', {}, '2026-12-24T10:00:01', -1, '2026-12-24T10:00'],
+  ['datetime-local', { step: 1 }, '2026-12-24T10:00:00.5', 1, '2026-12-24T10:00:01'], ['number', {}, '600000000.5', 1, '600000001'],
+  ['number', { step: 0.1 }, '100.3', 1, '100.4'],
+  // A value off the step snaps as the first of the count's steps; a count of 0 moves nothing.
+  ['number', {}, '1.5', 4, '5'], ['number', {}, '1.5', -4, '-2'], ['number', {}, '1.5', 0, '1.5'], ['number', { max: 5 }, '9', 0, '5']].forEach(function (p) {
+  same('step ' + p[0] + ' ' + JSON.stringify(p[1]) + ' ' + p[2] + ' by ' + p[3], function () { return stepped(p[0], p[1], p[2], p[3]); }, p[4]);
+});
+same('stepDown by a negative count', function () {
+  var control = input('number');
+  control.value = '1.5';
+  control.stepDown(-4);
+  return control.value;
+}, '5');
+same('step mismatch of a time with seconds', function () {
+  return ['2026-12-24T10:00:00', '2026-12-24T10:00:01', '2026-12-24T10:00:02', '2026-12-24T10:01:00'].map(function (value) {
+    var control = input('datetime-local');
+    control.value = value;
+    return control.validity.stepMismatch;
+  });
+}, [false, true, true, false]);
+same('step mismatch of numbers', function () {
+  return [['0.1', '0.3'], ['1', '600000000.5'], ['0.1', '0.35']].map(function (p) {
+    var control = input('number', { step: p[0] });
+    control.value = p[1];
+    return control.validity.stepMismatch;
+  });
+}, [false, true, true]);
+
+// A sandboxed object shows a window of another origin, seen as a sandboxed frame is.  The child is this page, whose scripts the sandbox keeps from running.
+var sandboxed = document.createElement('object');
+sandboxed.setAttribute('sandbox', '');
+sandboxed.data = 'surface-form.html';
+var finished = false;
+function finish() {
+  if (finished) return;
+  finished = true;
+  var view = sandboxed.contentWindow;
+  same('window of a sandboxed object', function () {
+    var refused;
+    try { view.document; } catch (e) { refused = e.name; }
+    return [sandboxed.contentDocument, typeof view, refused, typeof view.postMessage, view === sandboxed.contentWindow];
+  }, [null, 'object', 'SecurityError', 'function', true]);
+  sandboxed.remove();
+  same('window of a removed object', function () { return [sandboxed.contentWindow, view.closed]; }, [null, true]);
+  console.log('SURFACE DONE ' + passed + ' ' + failed);
+}
+sandboxed.onload = finish;
+setTimeout(finish, 300);
+document.body.appendChild(sandboxed);
 </script>
 </body></html>
