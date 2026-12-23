@@ -1402,7 +1402,7 @@ motion_track_blends(
 }
 
 /*
- * Whether a channel's value can move from one value to the other (a length only between pixels and percentages, or between two
+ * Whether a channel's value can move from one value to the other (a length only between pixels, percentages and kept calculations, or between two
  * numbers where the property has them (line-height), z-index only between two numbers, a grid's tracks only between lists of the
  * same length whose tracks blend).
  */
@@ -1517,7 +1517,7 @@ motion_mix_length_kept(
 	memset(&out, 0, sizeof(out));
 	if (a->unit == CSS_UNIT_CALC || a->unit == CSS_UNIT_CALC_MIX || b->unit == CSS_UNIT_CALC || b->unit == CSS_UNIT_CALC_MIX) {
 		/* Where the mix cannot be kept, the length goes from one end to the other at the half. */
-		if (!css_length_mix_kept(a, b, t, nonnegative, &out))
+		if (!css_length_mix_kept(a, b, t, nonnegative, 1, &out))
 			out = t < 0.5f ? *a : *b;
 		return out;
 	}

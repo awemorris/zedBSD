@@ -19374,7 +19374,7 @@ cascade_length_add(
 	struct css_length *length)
 {
 	if (below->unit == CSS_UNIT_CALC || below->unit == CSS_UNIT_CALC_MIX || length->unit == CSS_UNIT_CALC || length->unit == CSS_UNIT_CALC_MIX)
-		return css_length_add_kept(below, length);
+		return css_length_add_kept(below, length, 0);
 	if ((below->unit != CSS_UNIT_PX && below->unit != CSS_UNIT_PERCENT) || (length->unit != CSS_UNIT_PX && length->unit != CSS_UNIT_PERCENT))
 		return 0;
 	if (below->unit == length->unit) {
@@ -19409,7 +19409,7 @@ cascade_length_mix(
 	float pixels_b;
 
 	if (a->unit == CSS_UNIT_CALC || a->unit == CSS_UNIT_CALC_MIX || b->unit == CSS_UNIT_CALC || b->unit == CSS_UNIT_CALC_MIX)
-		return css_length_mix_kept(a, b, share, nonnegative, out);
+		return css_length_mix_kept(a, b, share, nonnegative, 0, out);
 	if ((a->unit != CSS_UNIT_PX && a->unit != CSS_UNIT_PERCENT) || (b->unit != CSS_UNIT_PX && b->unit != CSS_UNIT_PERCENT))
 		return 0;
 	if (a->unit == b->unit) {

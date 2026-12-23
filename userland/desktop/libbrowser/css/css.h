@@ -920,11 +920,11 @@ float css_calc_kept_mix_at(uint32_t entry, float share, float basis_px);
 /* Writes the sum an entry of CSS_CALC_KEPT_MIX is at a share (not kept); 0 for another entry. */
 int css_calc_kept_mix_sum(uint32_t entry, float share, struct css_calc_kept *out);
 
-/* Mixes two lengths of which one at least is a kept calculation; 0, writing nothing, when they do not mix or cannot be kept. */
-int css_length_mix_kept(const struct css_length *a, const struct css_length *b, float share, int nonnegative, struct css_length *out);
+/* Mixes two lengths of which one at least is a kept calculation; 0, writing nothing, when they do not mix or cannot be kept (a mix among them cannot unless freeze is set). */
+int css_length_mix_kept(const struct css_length *a, const struct css_length *b, float share, int nonnegative, int freeze, struct css_length *out);
 
-/* Adds a length under another to it, one at least a kept calculation; 0, leaving the length as it was, when they do not add or cannot be kept. */
-int css_length_add_kept(const struct css_length *below, struct css_length *length);
+/* Adds a length under another to it, one at least a kept calculation; 0, leaving the length as it was, when they do not add or cannot be kept (a mix among them cannot unless freeze is set). */
+int css_length_add_kept(const struct css_length *below, struct css_length *length, int freeze);
 
 /* How many functions one transform may hold (more makes the declaration invalid). */
 #define CSS_TRANSFORMS 32
