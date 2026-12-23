@@ -21,12 +21,16 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 /* The most positions a case compares. */
 #define POSITIONS 10
 
 /* The most bytes that the uses of a long list in brackets take in all. */
 #define LIST_BYTES (64L * 1024 * 1024)
+
+/* The longest the matches of the speed part may take in all, in seconds. */
+#define SPEED_SECONDS 60
 
 /* The most bytes that the uses of a short pattern with many empty paths take in all. */
 #define PATH_BYTES (1024L * 1024)
@@ -161,6 +165,17 @@ static const struct regex_case cases[] = {
 	{"((b*)\\2)*a", ERE, "bbbba", 0, "(0,5)(0,4)(0,2)"},
 	{"()\\1\\1", ERE, "", 0, "(0,0)(0,0)"},
 
+	/*
+	 * Paths that meet at one place of the subject.  A later one adds nothing
+	 * when an earlier one there had the same strings for the back references
+	 * and had passed no empty back reference that it has not passed too.
+	 */
+	{"\\(.* \\)*\\(-L[^ ]*\\) \\(.* \\)*\\2 ", BRE, "a -Lx b -Lx c", 0, "(0,12)(0,2)(2,5)(6,8)"},
+	{"\\(/[^/]*\\)\\(/.*\\)*\\1$", BRE, "/a/b/c/a", 0, "(0,8)(0,2)(2,6)"},
+	{"()((a|)\\1(\\3b)?|a)*c", ERE, "abc", 0, "(0,3)(0,0)(1,2)(1,1)(1,2)"},
+	{"()(a|(a|)\\1(\\3b)?)*c", ERE, "abc", 0, "(0,3)(0,0)(1,2)(1,1)(1,2)"},
+	{"()(a|(|a)\\1(\\3b)?)*c", ERE, "ababbc", 0, "(0,6)(0,0)(4,5)(4,4)(4,5)"},
+
 	/* What stands next to the start of a later attempt. */
 	{"ba|()(\\1\\>)", ERE, "ab", 0, "(2,2)(2,2)(2,2)"},
 
@@ -221,7 +236,7 @@ static const struct regex_case cases[] = {
 static int failures;
 
 int test_use_utf8(void);
-void test_fail_after(long count);
+long test_fail_after(long count);
 void test_limit_bytes(long bytes);
 int __zed_collate_symbol(void *locale, const char *name, size_t length, uint32_t *sequence, size_t *count);
 int __zed_collate_equiv(void *locale, uint32_t character, uint32_t *out, size_t capacity);
@@ -233,6 +248,10 @@ static void check_random(int patterns, int length, unsigned long seed);
 static void check_long(void);
 static void check_lists(void);
 static void check_paths(void);
+static void repeat(char *subject, const char *unit, size_t length);
+static void check_positions(const char *pattern, int cflags, const char *subject, const char *wanted);
+static void check_alternatives(int count);
+static void check_speed(void);
 static void check_memory(const char *pattern, int cflags, const char *subject, int eflags, const char *wanted);
 
 /* The collation lookups a bracket expression makes; no case uses them. */
@@ -295,6 +314,9 @@ main(int argc, char **argv)
 	/* Long lists in brackets. */
 	check_lists();
 	check_paths();
+
+	/* Back references that take exponential time unless paths are dropped. */
+	check_speed();
 
 	/* Memory that runs out is reported, and nothing is lost. */
 	check_memory("((a|ab)(c|bcd)(d*)){1,3}", ERE, "abcdabcd", 0, "(0,8)(4,8)(4,6)(6,7)(7,8)");
@@ -523,7 +545,107 @@ check_paths(void)
 	test_limit_bytes(-1);
 }
 
-/* Makes each allocation of a case fail in turn; the answer is REG_ESPACE, until none is left to fail. */
+/* Writes a subject of so many characters that repeats unit. */
+static void
+repeat(
+	char *subject,
+	const char *unit,
+	size_t length)
+{
+	size_t size;
+	size_t i;
+
+	size = strlen(unit);
+	for (i = 0; i < length; i++)
+		subject[i] = unit[i % size];
+	subject[length] = '\0';
+}
+
+/* Compares the positions of one match, with all of them asked for. */
+static void
+check_positions(
+	const char *pattern,
+	int cflags,
+	const char *subject,
+	const char *wanted)
+{
+	char found[512];
+
+	find(pattern, cflags, subject, 0, POSITIONS, found);
+	if (strcmp(found, wanted) != 0) {
+		printf("FAIL: %.40s on \"%.40s\": found %s, wanted %s\n", pattern, subject, found, wanted);
+		failures++;
+	}
+}
+
+/* Matches a line of repeated words with many branches that have a back reference. */
+static void
+check_alternatives(
+	int count)
+{
+	static char pattern[65536];
+	static char subject[7000];
+	size_t used;
+	int i;
+
+	strcpy(pattern, "()(");
+	used = strlen(pattern);
+	for (i = 0; i < count; i++) {
+		sprintf(pattern + used, "%sw%dx*\\1", i == 0 ? "" : "|", i);
+		used += strlen(pattern + used);
+	}
+	strcpy(pattern + used, ")Z");
+
+	repeat(subject, "w1xxxx ", 900 * 7);
+	check_positions(pattern, ERE, subject, "none");
+}
+
+/*
+ * Matches that end only when the matcher drops the paths that add nothing:
+ * each takes far longer than the time allowed otherwise.  Only the answers
+ * are judged, not the times.
+ */
+static void
+check_speed(void)
+{
+	static const char link[] =
+	    "-L/usr/lib/x86_64 -L/opt/foo/lib -lfoo -lbar -L/usr/local/lib -Wl,-rpath,/usr/lib ";
+	static const char words[] = "\\(.* \\)*\\(-L[^ ]*\\) \\(.* \\)*\\2 ";
+	static const char path[] = "\\(/[^/]*\\)\\(/.*\\)*\\1$";
+	static char subject[1001];
+
+	alarm(SPEED_SECONDS);
+
+	/* A link line of a build, where the same directory comes twice. */
+	repeat(subject, link, 1000);
+	check_positions(words, BRE, subject, "(0,964)(0,865)(865,881)(882,947)");
+	check_positions("\\(.* \\)*\\(-L[^ ]*\\) \\(.* \\)*\\2 x", BRE, subject, "none");
+
+	/* A path that ends as it has a part before. */
+	repeat(subject, "/usr/lib/a/b/../c", 80);
+	check_positions(path, BRE, subject, "(10,80)(10,12)(12,78)");
+	repeat(subject, "/usr/lib/a/b/../c", 1000);
+	check_positions(path, BRE, subject, "none");
+
+	/* Patterns made to leave many ways to one place. */
+	check_positions("(a?)*(a?b|\\1?\\1a*|\\1.\\1*)*a*", ERE, "abababab", "(0,8)(0,1)(6,8)");
+	check_positions("()\\1{0,2}{2}{0,2}{0,2}{0,2}", ERE, "a", "(0,0)(0,0)");
+	check_positions("((\\<|\\b|^)[a-z]*(\\>|\\b|$)[ ,]?)*\\1Z", ERE, "ab ab ab ab ab ab ab ab ab ab ", "none");
+	check_positions("(\\B)\\1{2,3}{2,3}{0,2}{2,3}\\B?*(([1aA]))", ERE, "aA", "(1,2)(1,1)(1,2)(1,2)");
+	check_positions("()\\1\\1?{2}{2}{2}{2,3}|", ERE, "bb", "(0,0)(0,0)");
+
+	/* Many branches, each with a back reference. */
+	check_alternatives(400);
+	check_alternatives(4000);
+
+	alarm(0);
+}
+
+/*
+ * Makes each allocation of a case fail in turn, until none is left to fail.
+ * The answer is REG_ESPACE, or the right one where the matcher can do without
+ * what it asked for.
+ */
 static void
 check_memory(
 	const char *pattern,
@@ -536,6 +658,8 @@ check_memory(
 	char espace_match[32];
 	char found[512];
 	int differs;
+	long left;
+	long without;
 	long i;
 
 	/* The two forms of the error. */
@@ -543,19 +667,24 @@ check_memory(
 	sprintf(espace_match, "regexec error %d", REG_ESPACE);
 
 	/* Lets one more allocation succeed each time. */
+	without = 0;
 	for (i = 0; i < 100000; i++) {
 		test_fail_after(i);
 		find(pattern, cflags, subject, eflags, POSITIONS, found);
-		test_fail_after(-1);
+		left = test_fail_after(-1);
 
 		differs = strcmp(found, wanted);
-		if (differs == 0)
-			break;
-		if (strcmp(found, espace_compile) != 0 && strcmp(found, espace_match) != 0) {
+		if (differs != 0 && (left >= 0 || (strcmp(found, espace_compile) != 0 && strcmp(found, espace_match) != 0))) {
 			printf("FAIL: %s with allocation %ld failing: %s\n", pattern, i, found);
 			failures++;
 			return;
 		}
+
+		/* No allocation was left to fail. */
+		if (left >= 0)
+			break;
+		if (differs == 0)
+			without++;
 	}
-	printf("memory: %s, %ld allocations\n", pattern, i);
+	printf("memory: %s, %ld allocations, %ld done without\n", pattern, i, without);
 }
