@@ -3,7 +3,7 @@
 # which work in the make that reads it too, and of those of the command line
 # that a recursive make inherits through it, whatever the makefile sets it to;
 # and of its two parts, MFLAGS and MAKEOVERRIDES.  Also of which variables
-# the environment of a recipe has.
+# the environment of a recipe has, and of -B.
 #
 #   sh tests/make-makeflags-host-test.sh [WORKDIR]
 #
@@ -590,6 +590,127 @@ all: ; @$(MAKE) --no-print-directory -f sub.mk
 EOF
 expect "replaced: by an override" "$D" "[ --no-print-directory] 1 " \
     --no-print-directory -k A=1
+
+# A target's own MAKEFLAGS is for the recursive makes of its recipe.
+replaced replacedtarget <<'EOF'
+all: a b
+a: MAKEFLAGS += -k B=3
+a b: ; @$(MAKE) -f sub.mk
+EOF
+expect "replaced: for a target" "$D" \
+"[k --no-print-directory -- A=1 B=3] 1 3
+[ --no-print-directory -- A=1] 1 " --no-print-directory A=1
+
+# After undefine the options still reach a recursive make; the variables do
+# not after that of MAKEOVERRIDES, and are only in the environment then.
+replaced replacedundefined <<'EOF'
+undefine MAKEFLAGS
+undefine MFLAGS
+all: ; @echo "[$(MFLAGS)]"; $(MAKE) -f sub.mk
+EOF
+expect "replaced: by undefine" "$D" "[]
+[k --no-print-directory -- A=1] 1 " --no-print-directory -k A=1
+makefile undefinedoverrides <<'EOF'
+undefine MAKEOVERRIDES
+all: ; @$(MAKE) -f sub.mk
+EOF
+echo 'all: ; @echo "[$(MAKEFLAGS)] $(A) $(origin A)"' >"$D/sub.mk"
+expect "MAKEOVERRIDES: after undefine" "$D" \
+"[ --no-print-directory] 1 environment" --no-print-directory A=1
+
+# With -e a MAKEFLAGS of the environment is still written anew.
+replaced environmentflags <<'EOF'
+A = m
+all: ; @$(MAKE) -f sub.mk
+EOF
+expect_with "-e: MAKEFLAGS of the environment" "$D" \
+"[ek --no-print-directory -- B=2] 1 2" \
+    A=1 MAKEFLAGS=k "$MAKE" -e --no-print-directory B=2
+
+# A variable that each level sets again is in MAKEFLAGS once, with its last
+# value; all stay when one was expanded in its turn.  ::= is an operator too.
+replaced repeated <<'EOF'
+all: ; @$(MAKE) A=2 -f sub.mk
+EOF
+expect "repeated: in a recursive make" "$D" \
+"[ --no-print-directory -- B=3 A=2] 2 3" --no-print-directory A=1 B=3
+expect "repeated: ::=" "$D" "[ --no-print-directory -- B::=4 A=2] 2 4" \
+    --no-print-directory B=3 B::=4
+makefile repeatedreference <<'EOF'
+$(info [$(MAKEFLAGS)] $(A) $(B))
+all: ; @:
+EOF
+expect "repeated: a reference and :=" "$D" \
+"[ --no-print-directory -- A=1 B:=\$(A) A=3] 3 1" \
+    --no-print-directory A=1 'B:=$(A)' A=3
+
+# export and unexport before a target's own variable are for that target.
+makefile environmentmarks <<'EOF'
+all: a b
+a: export A = 1
+a: export B += 2
+a: override export C = 3
+a: unexport D = 4
+a: unexport override E += 5
+a: F = 6
+a b: ; @echo "$@ A[$$A] B[$$B] C[$$C] D[$$D] E[$$E] F[$$F]"
+EOF
+expect_with "environment: export for a target" "$D" \
+"a A[1] B[2] C[3] D[] E[] F[]
+b A[] B[] C[] D[0] E[0] F[]" D=0 E=0 "$MAKE"
+
+# -s says no directories, unless -w asks for them.
+makefile silentdirectory <<'EOF'
+all: ; @echo hi
+EOF
+expect "-s: with -C" "$D" "hi" -s -C .
+expect "-s: with -C and -w" "$D" "make: Entering directory '$(cd "$D" && pwd -P)'
+hi
+make: Leaving directory '$(cd "$D" && pwd -P)'" -s -w -C .
+
+# -B makes every target that has a recipe, up to date or not: the middle of a
+# chain and one run of a grouped rule too.
+makefile always <<'EOF'
+all: x.a g1 g2 d src ; @$(MAKE) -f sub.mk
+%.a: %.b ; @echo "$@ $^"; touch $@
+%.b: %.c ; @echo "$@ $^"; touch $@
+g1 g2 &: src ; @echo group; touch g1 g2
+d:: src ; @echo d1; touch d
+d:: src ; @echo d2; touch d
+.SECONDARY:
+EOF
+cp "$WORK/show.mk" "$D/sub.mk"
+: >"$D/x.c"
+: >"$D/src"
+expect "-B: the first time, without it" "$D" "x.b x.c
+x.a x.b
+group
+d1
+[ --no-print-directory]  " --no-print-directory
+expect "-B: without it" "$D" "[ --no-print-directory]  " --no-print-directory
+expect "-B" "$D" "x.b x.c
+x.a x.b
+group
+d1
+d2
+[B --no-print-directory]  " --no-print-directory -B
+expect "-B: --always-make and -n" "$D" "echo group; touch g1 g2" \
+    --always-make -n g2
+expect "-B: a file without a recipe" "$D" "make: Nothing to be done for 'src'." \
+    -B src
+
+# With -B a makefile is made again once, and make starts again once; how
+# often it did does not reach the recipes.
+makefile alwaysmakefile <<'EOF'
+include g.mk
+all: ; @echo "all $(G) $(MAKE_RESTARTS) [$$MAKE_RESTARTS]"
+g.mk: ; @echo gen; echo G = 1 >$@
+EOF
+expect "-B: a makefile that is not there" "$D" "gen
+all 1 1 []" -B
+expect "-B: a makefile that is there" "$D" "gen
+all 1 1 []" -B
+expect "-B: without it, the makefile stays" "$D" "all 1  []"
 
 if [ "$FAILED" -ne 0 ]; then
 	echo FAIL

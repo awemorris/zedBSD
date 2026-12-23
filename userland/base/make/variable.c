@@ -129,7 +129,8 @@ variable_lookup_outer(
 
 /*
  * Defines a variable in a table, unless it is there already from an
- * origin that takes precedence; returns the variable as it stands.
+ * origin that takes precedence; returns the variable as it stands.  A value
+ * that is replaced while it is being expanded stays allocated.
  */
 struct variable *
 variable_set_value(
@@ -153,7 +154,10 @@ variable_set_value(
 		new_rank = origin_rank(origin);
 		if (new_rank < old_rank)
 			return variable;
-		free(variable->value);
+
+		/* A value whose expansion assigns to its own variable is read further. */
+		if (!variable->expanding)
+			free(variable->value);
 		variable->value = make_strdup(value);
 		variable->flavor = flavor;
 		variable->origin = origin;
@@ -173,6 +177,61 @@ variable_set_value(
 
 	/* Succeeded: the new variable. */
 	return variable;
+}
+
+/*
+ * Takes a global variable away, as if it was never set, unless it is from
+ * an origin that takes precedence.  It stays allocated, as it may be being
+ * expanded.
+ */
+void
+variable_undefine(
+	const char *name,
+	enum variable_origin origin)
+{
+	struct variable **link;
+	struct variable *variable;
+	size_t length;
+	unsigned chain;
+	int old_rank;
+	int new_rank;
+
+	/* The variable, if there is one that the origin may replace. */
+	length = strlen(name);
+	variable = find_in_set(&make_global_variables, name, length);
+	if (variable == NULL)
+		return;
+	old_rank = origin_rank(variable->origin);
+	new_rank = origin_rank(origin);
+	if (new_rank < old_rank)
+		return;
+
+	/* What leads to it in its chain leads past it. */
+	chain = hash_name(name, length);
+	link = &make_global_variables.chains[chain];
+	while (*link != variable)
+		link = &(*link)->next;
+	*link = variable->next;
+}
+
+/*
+ * Marks a variable of a table, if it is there, as one that goes to the
+ * environment of the recipes (1) or stays in make (-1).
+ */
+void
+variable_set_export(
+	struct variable_set *set,
+	const char *name,
+	int export)
+{
+	struct variable *variable;
+	size_t length;
+
+	/* The variable of that table alone. */
+	length = strlen(name);
+	variable = find_in_set(set, name, length);
+	if (variable != NULL)
+		variable->export_state = export;
 }
 
 /*
@@ -253,7 +312,8 @@ variable_assign(
  * Makes a variable of each NAME=value of the environment, which stays
  * where it is.  SHELL is left out, but for the recipes: a makefile's shell
  * never comes from the environment.  So are MFLAGS and MAKEOVERRIDES, which
- * each make writes from its own options and variables.
+ * each make writes from its own options and variables.  It writes MAKEFLAGS
+ * from them too, so that -e does not put that above the makefiles.
  */
 void
 variable_import_environment(
@@ -267,11 +327,7 @@ variable_import_environment(
 	int shell;
 	int flags;
 	int overrides;
-
-	/* -e puts the environment above the makefiles. */
-	origin = ORIGIN_ENVIRONMENT;
-	if (make_options.environment_overrides)
-		origin = ORIGIN_ENVIRONMENT_OVERRIDE;
+	int all_flags;
 
 	/* Each entry with a name before its =. */
 	for (index = 0; environment[index] != NULL; index++) {
@@ -284,6 +340,14 @@ variable_import_environment(
 		overrides = strcmp(name, "MAKEOVERRIDES");
 		if (shell == 0)
 			environment_shell = equals + 1;
+
+		/* -e puts the environment above the makefiles. */
+		origin = ORIGIN_ENVIRONMENT;
+		all_flags = strcmp(name, "MAKEFLAGS");
+		if (make_options.environment_overrides && all_flags != 0)
+			origin = ORIGIN_ENVIRONMENT_OVERRIDE;
+
+		/* The variable, unless it is one of those left out. */
 		if (shell != 0 && flags != 0 && overrides != 0) {
 			variable = variable_set_value(&make_global_variables, name, equals + 1, FLAVOR_RECURSIVE, origin);
 			variable->environment = equals + 1;

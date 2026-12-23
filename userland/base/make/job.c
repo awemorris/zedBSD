@@ -1094,15 +1094,15 @@ shell_of(
 	struct variable *variable;
 	char *shell;
 
-	/* Finds SHELL as the makefiles set it; without it, /bin/sh. */
+	/* Finds SHELL as the makefiles set it; without it, or for a command that its own value runs, /bin/sh. */
 	variable = variable_lookup(context->scope, "SHELL", 5);
-	if (variable == NULL) {
+	if (variable == NULL || variable->expanding) {
 		shell = make_strdup("/bin/sh");
 		return shell;
 	}
 
 	/* Expands the value, which may name other variables and end with blanks. */
-	shell = expand(context, variable->value);
+	shell = expand(context, "$(SHELL)");
 	make_trim_trailing(shell);
 
 	/* An empty SHELL is /bin/sh too. */

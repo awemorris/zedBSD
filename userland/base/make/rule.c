@@ -738,7 +738,8 @@ rule_find_implicit(
 /*
  * Assigns a variable of some targets' own.  A += on a target that has no
  * value of its own adds, when it is used, to the value the target
- * inherits.
+ * inherits.  export is 1 or -1 for a variable that export or unexport marks,
+ * or 0.
  */
 void
 rule_define_variable(
@@ -748,6 +749,7 @@ rule_define_variable(
 	const char *value,
 	enum assign_kind kind,
 	enum variable_origin origin,
+	int export,
 	const struct expansion *context)
 {
 	struct variable_scope own;
@@ -776,12 +778,15 @@ rule_define_variable(
 			if (variable == NULL) {
 				variable = variable_set_value(target->variables, name, value, FLAVOR_RECURSIVE, origin);
 				variable->append = 1;
+				variable->export_state = export;
 				continue;
 			}
 		}
 
 		/* Any other assignment in the target's table. */
 		variable_assign(target->variables, name, value, kind, origin, context);
+		if (export != 0)
+			variable_set_export(target->variables, name, export);
 	}
 }
 
