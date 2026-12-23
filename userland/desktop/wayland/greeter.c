@@ -81,6 +81,7 @@
 #include "lock-keypad.h"
 #include "lock-keypad-draw.h"
 #include "lock-swipe.h"
+#include "typed-character.h"
 
 #include "userland/desktop/wayland/backend/keiland-backend.h"
 #include "include/kern/os-name.h"
@@ -201,13 +202,6 @@
 #define GREETER_KEY_KPENTER	96U
 #define GREETER_KEY_UP		103U
 #define GREETER_KEY_DOWN	108U
-
-/* How many evdev codes the character tables cover (up to the space bar). */
-#define GREETER_KEYS		58U
-
-/* The depressed Shift and the locked Caps Lock in the seat's modifier masks. */
-#define GREETER_SHIFT		0x1U
-#define GREETER_CAPS		0x2U
 
 /* The pointer's left button. */
 #define GREETER_BUTTON_LEFT	0x110U
@@ -367,20 +361,6 @@ static unsigned greeter_lock_manual;
 static int64_t greeter_lock_at;
 static unsigned greeter_lock_card;
 static struct kwl_lock_swipe greeter_swipe;
-
-/* The characters each key types, without and with Shift (US layout); 0 for none. */
-static const char greeter_plain[GREETER_KEYS] = {
-	0, 0, '1', '2', '3', '4', '5', '6', '7', '8', '9', '0', '-', '=', 0, 0,
-	'q', 'w', 'e', 'r', 't', 'y', 'u', 'i', 'o', 'p', '[', ']', 0, 0,
-	'a', 's', 'd', 'f', 'g', 'h', 'j', 'k', 'l', ';', '\'', '`', 0, '\\',
-	'z', 'x', 'c', 'v', 'b', 'n', 'm', ',', '.', '/', 0, 0, 0, ' '
-};
-static const char greeter_shifted[GREETER_KEYS] = {
-	0, 0, '!', '@', '#', '$', '%', '^', '&', '*', '(', ')', '_', '+', 0, 0,
-	'Q', 'W', 'E', 'R', 'T', 'Y', 'U', 'I', 'O', 'P', '{', '}', 0, 0,
-	'A', 'S', 'D', 'F', 'G', 'H', 'J', 'K', 'L', ':', '"', '~', 0, '|',
-	'Z', 'X', 'C', 'V', 'B', 'N', 'M', '<', '>', '?', 0, 0, 0, ' '
-};
 
 static void greeter_read_users(void);
 static void greeter_add_user(const char *name, const char *gecos);
@@ -1881,21 +1861,9 @@ greeter_type(
 	uint32_t key)
 {
 	char character;
-	int shift;
 
-	/* Keys beyond the table type nothing. */
-	if (key >= GREETER_KEYS)
-		return;
-
-	/* Shift, and Caps Lock for the letters. */
-	shift = 0;
-	if ((server->modifiers & GREETER_SHIFT) != 0U)
-		shift = 1;
-	character = greeter_plain[key];
-	if ((server->locked_modifiers & GREETER_CAPS) != 0U && character >= 'a' && character <= 'z')
-		shift = !shift;
-	if (shift)
-		character = greeter_shifted[key];
+	/* The key's character on the US layout, with Shift and Caps Lock (typed-character.c). */
+	character = kwl_typed_character(key, server->modifiers, server->locked_modifiers);
 	if (character == 0)
 		return;
 

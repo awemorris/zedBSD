@@ -120,6 +120,11 @@ unsigned kwl_key_view_state_now(void);
 uint64_t kwl_key_view_first_ms(void);
 uint64_t kwl_key_view_due_ms(void);
 
+/* What the person did in the dialog (key-ask.c); each acts on the request whose dialog shows. */
+void kwl_key_ask_pin(struct kwl_server *server);
+void kwl_key_ask_account(struct kwl_server *server, unsigned index);
+void kwl_key_ask_confirm(struct kwl_server *server);
+
 /* The request's events and its copies (key-ask-request.c); each answer ends it. */
 void kwl_key_ask_emit_failed(struct key_ask_request *request, uint32_t reason);
 void kwl_key_ask_emit_asking(struct key_ask_request *request);

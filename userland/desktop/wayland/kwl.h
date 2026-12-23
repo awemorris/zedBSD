@@ -3223,6 +3223,9 @@ void kwl_key_ask_keys_changed(struct kwl_server *server);
 int kwl_key_ask_showing(void);
 int kwl_key_ask_holds(struct kwl_server *server);
 void kwl_key_ask_pressed(struct kwl_object *surface);
+int kwl_key_ask_button(struct kwl_server *server, uint32_t button, uint32_t state);
+int kwl_key_ask_motion(struct kwl_server *server);
+int kwl_key_ask_key(struct kwl_server *server, uint32_t key, uint32_t state);
 
 /* The system dialogs, which take every input: whether one shows, and whether it holds the input (system-dialog.c). */
 int kwl_system_dialog_showing(void);

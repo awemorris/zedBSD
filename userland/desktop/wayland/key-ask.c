@@ -28,6 +28,7 @@
 
 #include "userland/desktop/libkeiland/security-key/kl-security-key-protocol.h"
 #include "userland/desktop/wayland/key-ask-rules.h"
+#include "userland/desktop/wayland/key-ask-secret.h"
 #include "userland/desktop/wayland/key-rules.h"
 #include "userland/desktop/wayland/key-states.h"
 
@@ -264,6 +265,7 @@ kwl_key_ask_tick(
 {
 	uint64_t now;
 	uint64_t first_ms;
+	uint64_t view_due;
 	int armed;
 	int released;
 
@@ -286,6 +288,11 @@ kwl_key_ask_tick(
 	key_ask_front(server, now);
 	key_ask_current(server, now);
 	key_ask_take(server);
+
+	/* A dialog that has been seen long enough is drawn again, armed. */
+	view_due = kwl_key_view_due_ms();
+	if (view_due <= now)
+		server->dirty = 1;
 
 	/* The engine may ask for a touch once the dialog has been seen for a while. */
 	if (key_ask_state.current != NULL &&
@@ -324,6 +331,72 @@ kwl_key_ask_close(
 		if (request->stage == KEY_ASK_FRONT)
 			key_ask_cancel(server, request, cause, why);
 	}
+}
+
+/*
+ * Hands the PIN typed to the keys, once, and empties the field whatever the
+ * keys' side answered.  Taken, the dialog checks it; refused (it is not
+ * asking any more), the next state says what to do.  It is never sent again
+ * by itself.
+ */
+void
+kwl_key_ask_pin(
+	struct kwl_server *server)
+{
+	struct key_ask_request *current;
+	const char *pin;
+	unsigned state;
+	int error;
+
+	/* Only the dialog that asks for the PIN. */
+	current = key_ask_state.current;
+	if (current == NULL || current->stage != KEY_ASK_SHOWN || current->operation_engine == NULL)
+		return;
+	state = kwl_key_view_state_now();
+	if (state != KWL_KEY_STATE_PIN)
+		return;
+
+	/* Once, and the field zeroed at once. */
+	pin = kwl_key_secret_text();
+	error = kl_backend_security_key_pin(current->operation_engine, pin);
+	kwl_key_secret_wipe();
+	if (error != 0)
+		return;
+
+	/* Succeeded: the keys check it. */
+	kwl_key_view_state(server, KWL_KEY_STATE_CHECKING, 0U, 0U, 0U, 0, 0U);
+}
+
+/* Answers with the account the person chose. */
+void
+kwl_key_ask_account(
+	struct kwl_server *server,
+	unsigned index)
+{
+	struct key_ask_request *current;
+	unsigned state;
+
+	/* Only the dialog that lists them. */
+	current = key_ask_state.current;
+	if (current == NULL || current->stage != KEY_ASK_SHOWN || current->operation_engine == NULL)
+		return;
+	state = kwl_key_view_state_now();
+	if (state != KWL_KEY_STATE_ACCOUNT)
+		return;
+
+	/* The keys' side answers with its next event. */
+	(void)kl_backend_security_key_account(current->operation_engine, index);
+	server->dirty = 1;
+}
+
+/* Takes the dialog's OK: it ends a request whose key is registered already, and nothing else. */
+void
+kwl_key_ask_confirm(
+	struct kwl_server *server)
+{
+	/* The current request alone; the ones waiting are not the person's answer to this one. */
+	key_ask_close_current(server, KWL_KEY_CLOSE_OK, "ok");
+	key_ask_wake(server);
 }
 
 /*
@@ -590,6 +663,7 @@ key_ask_wake(
 	uint64_t due;
 	uint64_t first_ms;
 	uint64_t view_due;
+	uint64_t now;
 
 	/* The waits for a window. */
 	due = UINT64_MAX;
@@ -610,7 +684,8 @@ key_ask_wake(
 			if (!key_ask_state.touch_asked && first_ms != 0U && first_ms + KEY_ASK_SHOW_MS < due)
 				due = first_ms + KEY_ASK_SHOW_MS;
 			view_due = kwl_key_view_due_ms();
-			if (view_due < due)
+			now = kwl_milliseconds();
+			if (view_due > now && view_due < due)
 				due = view_due;
 		}
 	}

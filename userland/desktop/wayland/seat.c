@@ -559,6 +559,13 @@ kwl_seat_motion_shell(
 		return 1;
 	}
 
+	/* The security key's dialog takes it the same way (key-ask-view.c). */
+	taken = kwl_key_ask_motion(server);
+	if (taken) {
+		kwl_cursor_frame(server, 0U);
+		return 1;
+	}
+
 	/* A drag and drop has the pointer (data.c). */
 	if (server->dnd_active) {
 		kwl_data_drag_motion(server, time);
@@ -718,6 +725,13 @@ kwl_seat_button_shell(
 
 	/* The admin dialog takes every button while it shows (admin-ask.c). */
 	taken = kwl_admin_ask_button(server, button, state);
+	if (taken) {
+		interactive_clear(server);
+		return 1;
+	}
+
+	/* The security key's dialog too (key-ask-view.c). */
+	taken = kwl_key_ask_button(server, button, state);
 	if (taken) {
 		interactive_clear(server);
 		return 1;
@@ -1171,6 +1185,18 @@ kwl_seat_key(
 	taken = kwl_admin_ask_key(server, key, state);
 	if (taken) {
 		/* Super+L: the lock screen comes, and closes the dialog. */
+		if (key == SEAT_KEY_L &&
+		    state != 0U &&
+		    (server->modifiers & SEAT_MODIFIER_SUPER) != 0U)
+			(void)kwl_lock(server, "key");
+		return;
+	}
+
+	/* The security key's dialog the same way (key-ask-view.c). */
+	taken = kwl_key_ask_key(server, key, state);
+	if (taken) {
+		/* A key of the person's: the screen's idle time starts over. */
+		server->lock_input_ms = kwl_milliseconds();
 		if (key == SEAT_KEY_L &&
 		    state != 0U &&
 		    (server->modifiers & SEAT_MODIFIER_SUPER) != 0U)

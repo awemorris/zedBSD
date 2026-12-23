@@ -6,60 +6,151 @@
  */
 
 /*
- * The security key dialog: whether it is open and which state it shows.
- * Everything here runs on the event loop's thread.
+ * The security key dialog of the compositor's requests (key-ask.c): what it
+ * shows of the state the keys report, the input it takes while it
+ * shows, and the PIN's field.  The drawing is another file.
+ *
+ * The dialog takes every button, motion and key while it shows.  Whatever
+ * accepts (the arrow, OK, an account, Enter and Space) waits until the state
+ * has been on screen for KEY_VIEW_ARM_MS, so that a press or a key meant
+ * for the screen before is never one of this one's; Cancel, Esc and the
+ * PIN's characters act at once.  A point is read against the last drawn
+ * frame, which is what the person saw.  A PIN is sent once per confirming,
+ * never again by itself.
  */
 
-#include "key-ask.h"
+#include "userland/desktop/wayland/key-ask.h"
 
+#include "userland/desktop/wayland/key-ask-secret.h"
+#include "userland/desktop/wayland/key-ask-view.h"
 #include "userland/desktop/wayland/key-states.h"
+#include "userland/desktop/wayland/typed-character.h"
+#include "data.h"
+#include "extras.h"
+#include "popup.h"
+#include "tablet.h"
+#include "touch.h"
 
-/* Marks a parameter a function has for its callers' shape and does not use. */
+#include <string.h>
+
+/* How long a state is on screen before what accepts may act (ms). */
+#define KEY_VIEW_ARM_MS		500U
+
+/* The codes of the keys whose release still belongs to the dialog. */
+#define KEY_VIEW_KEYS		768U
+
+/* The evdev codes the dialog takes apart from the characters. */
+#define KEY_VIEW_ESC		1U
+#define KEY_VIEW_BACKSPACE	14U
+#define KEY_VIEW_TAB		15U
+#define KEY_VIEW_ENTER		28U
+#define KEY_VIEW_SPACE		57U
+#define KEY_VIEW_KPENTER	96U
+#define KEY_VIEW_UP		103U
+#define KEY_VIEW_DOWN		108U
+
+/* The depressed modifiers in the seat's masks. */
+#define KEY_VIEW_SHIFT		0x01U
+#define KEY_VIEW_CONTROL	0x04U
+#define KEY_VIEW_ALT		0x08U
+#define KEY_VIEW_SUPER		0x40U
+
+/* The most items the keys' choice moves among: the field, its arrow, the accounts' rows, OK and Cancel. */
+#define KEY_VIEW_CHOICES	(2U + KWL_KEY_ASK_ACCOUNT_ROWS + 2U)
+
+/* Marks a parameter a function takes for its type's sake and does not use. */
 #define UNUSED_PARAMETER(name)	((void)(name))
 
-/*
- * The dialog's state: open from kwl_key_view_open to kwl_key_view_close,
- * the state it shows (enum kwl_key_state) and, in NOTICE, why (enum
- * kwl_key_notice); all 0 while it is closed.
- */
-static struct {
-	unsigned open;
-	unsigned state;
-	unsigned notice;
-} key_view;
+/* The dialog, and the keys pressed while it showed whose release is still its too. */
+static struct kwl_key_view key_view;
+static uint8_t key_view_held[KEY_VIEW_KEYS / 8U];
 
-/* Opens the dialog for a request, waiting.  Returns 0. */
+static int key_view_row_shown(unsigned row);
+static int key_view_inside(const int32_t *rect, int32_t x, int32_t y);
+static int key_view_hit(int32_t x, int32_t y);
+static void key_view_press(struct kwl_server *server, int item);
+static void key_view_pad_press(struct kwl_server *server, unsigned index);
+static void key_view_activate(struct kwl_server *server, int item, const char *why);
+static void key_view_confirm(struct kwl_server *server);
+static void key_view_choose(struct kwl_server *server, unsigned row);
+static void key_view_move(struct kwl_server *server, int back);
+static int key_view_type(struct kwl_server *server, uint32_t key);
+
+/*
+ * Opens the dialog of a request whose relying party is checked: what holds
+ * the input lets go of it, then the clients lose the keyboard and the
+ * pointer to the dialog.  Returns 0, or an errno value when the PIN's field
+ * cannot be made.
+ */
 int
 kwl_key_view_open(
 	struct kwl_server *server,
 	const struct key_ask_request *request)
 {
-	UNUSED_PARAMETER(server);
+	int error;
+
 	UNUSED_PARAMETER(request);
 
-	/* The dialog starts waiting for the keys. */
-	key_view.open = 1U;
-	key_view.state = KWL_KEY_STATE_WAIT;
-	key_view.notice = 0U;
+	/* The PIN's field first: without it there is no dialog. */
+	error = kwl_key_secret_open();
+	if (error != 0)
+		return error;
 
-	/* Succeeded: it is open. */
+	/* A popup's grab, a drag and drop, a window's move or resize, the fingers and the pens let go. */
+	kwl_popup_dismiss_grab(server);
+	if (server->dnd_active)
+		kwl_data_drag_cancel(server);
+	kwl_seat_grabs_end(server);
+	kwl_touch_cancel(server, "key");
+	kwl_tablet_cancel(server);
+
+	/* The dialog from now, looking for keys, with Cancel chosen. */
+	memset(&key_view, 0, sizeof(key_view));
+	key_view.open = 1U;
+	key_view.opened_ms = kwl_milliseconds();
+	key_view.state = KWL_KEY_STATE_WAIT;
+	key_view.focus = KEY_VIEW_CANCEL;
+	key_view.pressed = KEY_VIEW_NONE;
+	key_view.hover = KEY_VIEW_NONE;
+	kwl_keypad_reset(&key_view.keypad, 0U);
+
+	/* No client has the keyboard or the pointer while it shows (seat.c), and the cursor is the compositor's arrow. */
+	kwl_seat_focus(server);
+	kwl_seat_pointer_update(server);
+	kwl_cursor_frame(server, 0U);
+	server->dirty = 1;
+
+	/* Succeeded: it shows from the next frame. */
 	return 0;
 }
 
-/* Closes the dialog. */
+/* Closes the dialog, empties the PIN's field and forgets the accounts' names; the window on top gets the keyboard back. */
 void
 kwl_key_view_close(
 	struct kwl_server *server)
 {
-	UNUSED_PARAMETER(server);
+	/* What was typed and what the keys named goes, whether or not it shows. */
+	kwl_key_secret_wipe();
+	memset(key_view.accounts, 0, sizeof(key_view.accounts));
+	key_view.account_count = 0U;
+	if (!key_view.open)
+		return;
 
-	/* Nothing is kept of the dialog. */
+	/* The dialog goes. */
 	key_view.open = 0U;
-	key_view.state = 0U;
-	key_view.notice = 0U;
+	key_view.laid_out = 0U;
+	key_view.pressed = KEY_VIEW_NONE;
+
+	/* The keyboard's focus as it would be without it. */
+	kwl_seat_focus(server);
+	server->dirty = 1;
 }
 
-/* Shows a state and its counts. */
+/*
+ * Shows a state the keys report, with its counts.  A new state empties the
+ * field, starts the keypad over, moves the keys' choice to the field or
+ * Cancel and waits to be seen again; the same state changes the counts alone.
+ */
 void
 kwl_key_view_state(
 	struct kwl_server *server,
@@ -70,52 +161,634 @@ kwl_key_view_state(
 	int wrong,
 	unsigned accounts)
 {
-	UNUSED_PARAMETER(server);
-	UNUSED_PARAMETER(keys);
-	UNUSED_PARAMETER(retries);
-	UNUSED_PARAMETER(wrong);
-	UNUSED_PARAMETER(accounts);
-
-	/* Only an open dialog has a state. */
+	/* Only a dialog that shows. */
 	if (!key_view.open)
 		return;
+
+	/* The counts, of this state or the new one. */
+	if (accounts > KL_BACKEND_SECURITY_KEY_ACCOUNTS_MAX)
+		accounts = KL_BACKEND_SECURITY_KEY_ACCOUNTS_MAX;
+	key_view.keys = keys;
+	key_view.retries = retries;
+	key_view.wrong = wrong;
+	key_view.account_count = accounts;
+	server->dirty = 1;
+	if (state == key_view.state && notice == key_view.notice)
+		return;
+
+	/* A new screen: nothing typed or held carries over, and it is not armed until it has been seen. */
+	kwl_key_secret_wipe();
+	kwl_keypad_reset(&key_view.keypad, 0U);
 	key_view.state = state;
 	key_view.notice = notice;
+	key_view.too_short = 0U;
+	key_view.account_page = 0U;
+	key_view.pressed = KEY_VIEW_NONE;
+	key_view.hover = KEY_VIEW_NONE;
+	key_view.state_ms = 0U;
+	key_view.armed_drawn = 0U;
+	key_view.focus = KEY_VIEW_CANCEL;
+	if (state == KWL_KEY_STATE_PIN)
+		key_view.focus = KEY_VIEW_FIELD;
 }
 
-/* Keeps an account's names for the list to choose from. */
+/* Keeps one account's names, as the keys gave them. */
 void
 kwl_key_view_account(
 	unsigned index,
 	const struct kl_backend_security_key_account *account)
 {
-	UNUSED_PARAMETER(index);
-	UNUSED_PARAMETER(account);
+	struct kl_backend_security_key_account *slot;
+
+	/* Within the list. */
+	if (index >= KL_BACKEND_SECURITY_KEY_ACCOUNTS_MAX)
+		return;
+
+	/* The names, ended whatever they were. */
+	slot = &key_view.accounts[index];
+	*slot = *account;
+	slot->name[KL_BACKEND_SECURITY_KEY_NAME_MAX - 1U] = '\0';
+	slot->display_name[KL_BACKEND_SECURITY_KEY_NAME_MAX - 1U] = '\0';
 }
 
-/* The state the dialog shows; 0 while it is closed. */
+/* Gives the state shown, or 0 without a dialog. */
 unsigned
 kwl_key_view_state_now(
 	void)
 {
-	/* The state. */
+	if (!key_view.open)
+		return 0U;
 	return key_view.state;
 }
 
-/* When the dialog's first frame was drawn; 0 before it. */
+/* Gives when the dialog was first drawn, or 0 before that. */
 uint64_t
 kwl_key_view_first_ms(
 	void)
 {
-	/* No frame is drawn yet. */
-	return 0U;
+	return key_view.first_ms;
 }
 
-/* When the dialog must be drawn again; UINT64_MAX for not at all. */
+/* Gives when the dialog is to be drawn again because it becomes armed, or UINT64_MAX when it is not. */
 uint64_t
 kwl_key_view_due_ms(
 	void)
 {
-	/* Nothing changes with time. */
-	return UINT64_MAX;
+	/* Nothing waits before the state was drawn, or once it was drawn armed. */
+	if (!key_view.open || key_view.state_ms == 0U || key_view.armed_drawn)
+		return UINT64_MAX;
+
+	/* Succeeded: the time it arms. */
+	return key_view.state_ms + KEY_VIEW_ARM_MS;
+}
+
+/* Gives the dialog's state to the drawing. */
+const struct kwl_key_view *
+kwl_key_view_get(
+	void)
+{
+	return &key_view;
+}
+
+/* Gives how many rows of accounts the card has: the accounts while four or fewer, else four and "More accounts". */
+unsigned
+kwl_key_view_rows(
+	void)
+{
+	struct kwl_key_screen screen;
+	int error;
+
+	/* Only a state that lists them. */
+	error = kwl_key_state_screen(key_view.state, key_view.notice, &screen);
+	if (error != 0 || (screen.fields & KWL_KEY_FIELD_ACCOUNTS) == 0U)
+		return 0U;
+
+	/* A page of them, and the row that turns it. */
+	if (key_view.account_count > KWL_KEY_VIEW_PAGE)
+		return KWL_KEY_ASK_ACCOUNT_ROWS;
+	return key_view.account_count;
+}
+
+/* Tells whether what accepts may act: the state has been on screen long enough. */
+int
+kwl_key_view_armed(
+	uint64_t now)
+{
+	if (!key_view.open || key_view.state_ms == 0U)
+		return 0;
+	if (now < key_view.state_ms + KEY_VIEW_ARM_MS)
+		return 0;
+	return 1;
+}
+
+/* Takes the placement the drawing laid out, and lays the keypad's keys out in it. */
+void
+kwl_key_view_place(
+	const struct kwl_key_ask_layout *layout)
+{
+	/* The frame's placement, which the input is read against from now. */
+	key_view.layout = *layout;
+	key_view.laid_out = 1U;
+
+	/* The keypad, when the card has one. */
+	key_view.pad_count = 0U;
+	if (layout->keypad[3] > 0) {
+		key_view.pad_count = kwl_keypad_layout(&key_view.keypad, layout->keypad[0], layout->keypad[1], layout->keypad[2],
+		    key_view.pad_keys, KWL_KEYPAD_KEYS);
+	}
+}
+
+/* Notes that a frame drew the dialog at now: the first one, the state's first one, and an armed one. */
+void
+kwl_key_view_drawn(
+	uint64_t now)
+{
+	int armed;
+
+	if (key_view.first_ms == 0U)
+		key_view.first_ms = now;
+	if (key_view.state_ms == 0U)
+		key_view.state_ms = now;
+	armed = kwl_key_view_armed(now);
+	if (armed)
+		key_view.armed_drawn = 1U;
+}
+
+/*
+ * Takes a button while the dialog shows: the keypad's keys act as they are
+ * pressed, the rest as a press on them is let go there.  Returns 1 when the
+ * button was the dialog's (every one while it shows and the screen is not
+ * locked).
+ */
+int
+kwl_key_ask_button(
+	struct kwl_server *server,
+	uint32_t button,
+	uint32_t state)
+{
+	int choice;
+	int item;
+
+	/* Only while it shows; the lock screen has the buttons once the screen is locked. */
+	if (!key_view.open || server->locked)
+		return 0;
+
+	/* Only the left button (a finger's tap and a pen's touch are one) acts. */
+	if (button != KWL_BUTTON_LEFT)
+		return 1;
+	item = key_view_hit(server->pointer_x, server->pointer_y);
+
+	/* A press holds what it is on. */
+	if (state != 0U) {
+		key_view_press(server, item);
+		return 1;
+	}
+
+	/* A release on what its press held takes it (the keypad's keys acted already). */
+	choice = key_view.pressed;
+	key_view.pressed = KEY_VIEW_NONE;
+	server->dirty = 1;
+	if (choice >= 0 && choice < KEY_VIEW_KEYPAD && item == choice)
+		key_view_activate(server, choice, "press");
+
+	/* Succeeded: the button was the dialog's. */
+	return 1;
+}
+
+/* Takes the pointer's motion while the dialog shows (what is under it is drawn lit).  Returns 1 when it was the dialog's. */
+int
+kwl_key_ask_motion(
+	struct kwl_server *server)
+{
+	int item;
+
+	/* Only while it shows and the screen is not locked. */
+	if (!key_view.open || server->locked)
+		return 0;
+
+	/* Only a change of what is under the pointer is drawn again. */
+	item = key_view_hit(server->pointer_x, server->pointer_y);
+	if (item != key_view.hover)
+		server->dirty = 1;
+	key_view.hover = item;
+
+	/* Succeeded: the motion was the dialog's. */
+	return 1;
+}
+
+/*
+ * Takes a key while the dialog shows: Esc cancels, Enter and Space take the
+ * keys' choice once armed, Tab and the arrows move it, and in the PIN's
+ * state the characters and Backspace write the field.  The release of a key
+ * pressed while it showed is its too, after it closed.  Returns 1 when the
+ * key was the dialog's (every one while it shows and the screen is not
+ * locked).
+ */
+int
+kwl_key_ask_key(
+	struct kwl_server *server,
+	uint32_t key,
+	uint32_t state)
+{
+	uint64_t now;
+	uint8_t bit;
+	int held;
+	int armed;
+	int enter;
+	int pin;
+	int back;
+
+	/* Whether the dialog had the press of the key (only the codes it keeps). */
+	bit = (uint8_t)(1U << (key % 8U));
+	held = 0;
+	if (key < KEY_VIEW_KEYS && (key_view_held[key / 8U] & bit) != 0U)
+		held = 1;
+
+	/* Its release goes nowhere else. */
+	if (state == 0U && held) {
+		key_view_held[key / 8U] &= (uint8_t)~bit;
+		return 1;
+	}
+
+	/* Only while it shows; the lock screen has the keys once the screen is locked. */
+	if (!key_view.open || server->locked)
+		return 0;
+
+	/* A key pressed now is the dialog's until it is let go. */
+	if (state == 1U && key < KEY_VIEW_KEYS)
+		key_view_held[key / 8U] |= bit;
+
+	/* A repeating Backspace erases; nothing else repeats. */
+	pin = key_view.state == KWL_KEY_STATE_PIN;
+	if (state == 2U && key == KEY_VIEW_BACKSPACE && pin) {
+		kwl_key_secret_erase();
+		key_view.too_short = 0U;
+		server->dirty = 1;
+		return 1;
+	}
+	if (state != 1U)
+		return 1;
+
+	/* Esc cancels at once. */
+	if (key == KEY_VIEW_ESC) {
+		kwl_key_ask_close(server, KWL_KEY_CLOSE_CANCEL, "escape");
+		return 1;
+	}
+
+	/* Enter, and Space outside the field, take the keys' choice once armed. */
+	now = kwl_milliseconds();
+	armed = kwl_key_view_armed(now);
+	enter = key == KEY_VIEW_ENTER || key == KEY_VIEW_KPENTER;
+	if (enter || (key == KEY_VIEW_SPACE && !pin)) {
+		if (armed)
+			key_view_activate(server, key_view.focus, "key");
+		return 1;
+	}
+
+	/* Tab and the arrows move the keys' choice; Shift and the up arrow go back. */
+	if (key == KEY_VIEW_TAB || key == KEY_VIEW_UP || key == KEY_VIEW_DOWN) {
+		back = key == KEY_VIEW_UP;
+		if (key == KEY_VIEW_TAB && (server->modifiers & KEY_VIEW_SHIFT) != 0U)
+			back = 1;
+		key_view_move(server, back);
+		return 1;
+	}
+
+	/* The PIN's field takes the rest. */
+	if (!pin)
+		return 1;
+	if (key == KEY_VIEW_SPACE && !armed)
+		return 1;
+	if (key == KEY_VIEW_SPACE && key_view.focus == KEY_VIEW_CANCEL) {
+		key_view_activate(server, KEY_VIEW_CANCEL, "key");
+		return 1;
+	}
+
+	/* Succeeded: typed, or nothing. */
+	(void)key_view_type(server, key);
+	return 1;
+}
+
+/* Tells whether a row of the accounts holds something: an account of the page, or "More accounts". */
+static int
+key_view_row_shown(
+	unsigned row)
+{
+	unsigned rows;
+
+	rows = kwl_key_view_rows();
+	if (row >= rows)
+		return 0;
+	if (rows == KWL_KEY_ASK_ACCOUNT_ROWS && row == KWL_KEY_VIEW_PAGE)
+		return 1;
+	if (key_view.account_page * KWL_KEY_VIEW_PAGE + row >= key_view.account_count)
+		return 0;
+	return 1;
+}
+
+/* Tells whether a point is within a rectangle of some height. */
+static int
+key_view_inside(
+	const int32_t *rect,
+	int32_t x,
+	int32_t y)
+{
+	if (rect[3] <= 0)
+		return 0;
+	if (x < rect[0] || x >= rect[0] + rect[2])
+		return 0;
+	if (y < rect[1] || y >= rect[1] + rect[3])
+		return 0;
+	return 1;
+}
+
+/* Gives what the point is on in the last drawn frame (enum key_view_item), KEY_VIEW_NONE for nothing that acts. */
+static int
+key_view_hit(
+	int32_t x,
+	int32_t y)
+{
+	struct kwl_key_screen screen;
+	unsigned row;
+	int index;
+	int inside;
+	int shown;
+	int error;
+
+	/* Nothing is anywhere before the first frame. */
+	if (!key_view.laid_out)
+		return KEY_VIEW_NONE;
+	error = kwl_key_state_screen(key_view.state, key_view.notice, &screen);
+	if (error != 0)
+		return KEY_VIEW_NONE;
+
+	/* The PIN's keypad, field and arrow. */
+	if ((screen.fields & KWL_KEY_FIELD_PIN) != 0U) {
+		if (key_view.layout.keypad[3] > 0) {
+			index = kwl_keypad_hit(key_view.pad_keys, key_view.pad_count, x, y);
+			if (index >= 0)
+				return KEY_VIEW_KEYPAD + index;
+		}
+		inside = key_view_inside(key_view.layout.field, x, y);
+		if (inside)
+			return KEY_VIEW_FIELD;
+		inside = key_view_inside(key_view.layout.confirm, x, y);
+		if (inside)
+			return KEY_VIEW_CONFIRM;
+	}
+
+	/* The accounts' rows. */
+	for (row = 0U; row < key_view.layout.accounts && row < KWL_KEY_ASK_ACCOUNT_ROWS; row++) {
+		shown = key_view_row_shown(row);
+		inside = key_view_inside(key_view.layout.account[row], x, y);
+		if (shown && inside)
+			return KEY_VIEW_ACCOUNT + (int)row;
+	}
+
+	/* Cancel or Close, and OK where the state has one beside it. */
+	inside = key_view_inside(key_view.layout.button[1], x, y);
+	if (key_view.layout.buttons >= 1U && inside)
+		return KEY_VIEW_CANCEL;
+	inside = key_view_inside(key_view.layout.button[0], x, y);
+	if (key_view.layout.buttons >= 2U && key_view.state == KWL_KEY_STATE_EXCLUDED && inside)
+		return KEY_VIEW_OK;
+
+	/* Nothing there. */
+	return KEY_VIEW_NONE;
+}
+
+/* A press: a keypad's key acts at once, the field takes the keys' choice, the rest is held until let go. */
+static void
+key_view_press(
+	struct kwl_server *server,
+	int item)
+{
+	uint64_t now;
+	int armed;
+
+	/* The keypad's key, lit while held. */
+	if (item >= KEY_VIEW_KEYPAD) {
+		key_view.pressed = item;
+		server->dirty = 1;
+		key_view_pad_press(server, (unsigned)(item - KEY_VIEW_KEYPAD));
+		return;
+	}
+
+	/* The field: the keys go to it. */
+	if (item == KEY_VIEW_FIELD) {
+		key_view.focus = KEY_VIEW_FIELD;
+		server->dirty = 1;
+		return;
+	}
+
+	/* Cancel at once; what accepts only once armed. */
+	if (item < 0)
+		return;
+	now = kwl_milliseconds();
+	armed = kwl_key_view_armed(now);
+	if (item != KEY_VIEW_CANCEL && !armed)
+		return;
+	key_view.pressed = item;
+	server->dirty = 1;
+}
+
+/* Does what a keypad's key does, then lays the keys out again for the face it left. */
+static void
+key_view_pad_press(
+	struct kwl_server *server,
+	unsigned index)
+{
+	enum kwl_keypad_action action;
+	uint64_t now;
+	char character;
+	int armed;
+
+	/* A key of the frame the person saw. */
+	if (index >= key_view.pad_count)
+		return;
+	character = '\0';
+	action = kwl_keypad_press(&key_view.keypad, &key_view.pad_keys[index], &character);
+
+	/* A character or Backspace writes the field; the face's keys changed the keypad already. */
+	if (action == KWL_KEYPAD_CHARACTER) {
+		(void)kwl_key_secret_add(character);
+		key_view.too_short = 0U;
+	} else if (action == KWL_KEYPAD_BACKSPACE) {
+		kwl_key_secret_erase();
+		key_view.too_short = 0U;
+	}
+
+	/* The keys of the face now shown, so that the next finger lands on them. */
+	if (key_view.layout.keypad[3] > 0) {
+		key_view.pad_count = kwl_keypad_layout(&key_view.keypad, key_view.layout.keypad[0], key_view.layout.keypad[1],
+		    key_view.layout.keypad[2], key_view.pad_keys, KWL_KEYPAD_KEYS);
+	}
+	server->dirty = 1;
+
+	/* The keypad's OK confirms, once armed. */
+	if (action != KWL_KEYPAD_ENTER)
+		return;
+	now = kwl_milliseconds();
+	armed = kwl_key_view_armed(now);
+	if (armed)
+		key_view_confirm(server);
+}
+
+/* Does what an item does (a press let go on it, or the keys' choice taken). */
+static void
+key_view_activate(
+	struct kwl_server *server,
+	int item,
+	const char *why)
+{
+	/* Each item. */
+	switch (item) {
+	case KEY_VIEW_FIELD:
+	case KEY_VIEW_CONFIRM:
+		key_view_confirm(server);
+		break;
+	case KEY_VIEW_CANCEL:
+		kwl_key_ask_close(server, KWL_KEY_CLOSE_CANCEL, why);
+		break;
+	case KEY_VIEW_OK:
+		kwl_key_ask_confirm(server);
+		break;
+	default:
+		if (item >= KEY_VIEW_ACCOUNT && item < KEY_VIEW_ACCOUNT + (int)KWL_KEY_ASK_ACCOUNT_ROWS)
+			key_view_choose(server, (unsigned)(item - KEY_VIEW_ACCOUNT));
+		break;
+	}
+}
+
+/* Sends the PIN typed, once it is long enough; a shorter one stays in the field and is not sent. */
+static void
+key_view_confirm(
+	struct kwl_server *server)
+{
+	unsigned length;
+
+	/* Only while the PIN is asked for. */
+	if (key_view.state != KWL_KEY_STATE_PIN)
+		return;
+
+	/* A PIN shorter than CTAP lets one be would only be refused. */
+	length = kwl_key_secret_length();
+	if (length < KWL_KEY_SECRET_MIN) {
+		key_view.too_short = 1U;
+		server->dirty = 1;
+		return;
+	}
+
+	/* Succeeded: handed to the keys. */
+	kwl_key_ask_pin(server);
+}
+
+/* Takes a row of the accounts: "More accounts" turns the page, another row chooses its account. */
+static void
+key_view_choose(
+	struct kwl_server *server,
+	unsigned row)
+{
+	unsigned pages;
+	unsigned index;
+	int shown;
+
+	/* Only a row that holds something. */
+	shown = key_view_row_shown(row);
+	if (!shown)
+		return;
+
+	/* The next page, around to the first. */
+	if (key_view.account_count > KWL_KEY_VIEW_PAGE && row == KWL_KEY_VIEW_PAGE) {
+		pages = (key_view.account_count + KWL_KEY_VIEW_PAGE - 1U) / KWL_KEY_VIEW_PAGE;
+		key_view.account_page = (key_view.account_page + 1U) % pages;
+		server->dirty = 1;
+		return;
+	}
+
+	/* Succeeded: the account. */
+	index = key_view.account_page * KWL_KEY_VIEW_PAGE + row;
+	kwl_key_ask_account(server, index);
+}
+
+/* Moves the keys' choice to the next item shown, from the top: the field, its arrow, the accounts, OK, Cancel. */
+static void
+key_view_move(
+	struct kwl_server *server,
+	int back)
+{
+	struct kwl_key_screen screen;
+	int choices[KEY_VIEW_CHOICES];
+	unsigned count;
+	unsigned place;
+	unsigned row;
+	int shown;
+	int error;
+
+	/* What the state shows that can be chosen. */
+	error = kwl_key_state_screen(key_view.state, key_view.notice, &screen);
+	if (error != 0)
+		return;
+	count = 0U;
+	if ((screen.fields & KWL_KEY_FIELD_PIN) != 0U) {
+		choices[count++] = KEY_VIEW_FIELD;
+		choices[count++] = KEY_VIEW_CONFIRM;
+	}
+	for (row = 0U; row < KWL_KEY_ASK_ACCOUNT_ROWS; row++) {
+		shown = key_view_row_shown(row);
+		if (shown)
+			choices[count++] = KEY_VIEW_ACCOUNT + (int)row;
+	}
+	if (key_view.state == KWL_KEY_STATE_EXCLUDED)
+		choices[count++] = KEY_VIEW_OK;
+	choices[count++] = KEY_VIEW_CANCEL;
+
+	/* From the choice now, or the first when it is not among them. */
+	for (place = 0U; place < count; place++) {
+		if (choices[place] == key_view.focus)
+			break;
+	}
+	if (place == count) {
+		place = 0U;
+	} else if (back) {
+		place = (place + count - 1U) % count;
+	} else {
+		place = (place + 1U) % count;
+	}
+
+	/* Succeeded: chosen, and drawn so. */
+	key_view.focus = choices[place];
+	server->dirty = 1;
+}
+
+/* Types a key into the PIN's field, or takes the last character back.  Returns 1 when the field changed. */
+static int
+key_view_type(
+	struct kwl_server *server,
+	uint32_t key)
+{
+	char character;
+	int taken;
+
+	/* Backspace. */
+	if (key == KEY_VIEW_BACKSPACE) {
+		kwl_key_secret_erase();
+		key_view.too_short = 0U;
+		server->dirty = 1;
+		return 1;
+	}
+
+	/* Keys held with Control, Alt or Super are shortcuts, not characters. */
+	if ((server->modifiers & (KEY_VIEW_CONTROL | KEY_VIEW_ALT | KEY_VIEW_SUPER)) != 0U)
+		return 0;
+	character = kwl_typed_character(key, server->modifiers, server->locked_modifiers);
+	if (character == '\0')
+		return 0;
+
+	/* Succeeded: into the field, where the keys then are. */
+	taken = kwl_key_secret_add(character);
+	key_view.too_short = 0U;
+	key_view.focus = KEY_VIEW_FIELD;
+	server->dirty = 1;
+	return taken;
 }
