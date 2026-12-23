@@ -364,27 +364,24 @@ bind_mutation_trace(
 	if (agent != NULL) {
 		pending = agent->pending.items;
 		for (index = 0; index < agent->pending.count; index++)
-			vm_heap_mark(heap, pending[index]);
+			vm_heap_visit(heap, &pending[index]);
 
 		/* The observers being served stay reachable until their turn is over. */
 		pending = agent->notifying.items;
 		for (index = 0; index < agent->notifying.count; index++)
-			vm_heap_mark(heap, pending[index]);
+			vm_heap_visit(heap, &pending[index]);
 
 		/* The signalled slots stay reachable until their slotchange is fired. */
 		pending = agent->slot_signals.items;
 		for (index = 0; index < agent->slot_signals.count; index++)
-			vm_heap_mark(heap, pending[index]);
+			vm_heap_visit(heap, &pending[index]);
 		pending = agent->slot_firing.items;
 		for (index = 0; index < agent->slot_firing.count; index++)
-			vm_heap_mark(heap, pending[index]);
+			vm_heap_visit(heap, &pending[index]);
 	}
-	if (window->mutation_notify != NULL)
-		vm_heap_mark(heap, window->mutation_notify);
-	if (window->custom_observer != NULL)
-		vm_heap_mark(heap, window->custom_observer);
-	if (window->custom_names != NULL)
-		vm_heap_mark(heap, window->custom_names);
+	vm_heap_visit(heap, &window->mutation_notify);
+	vm_heap_visit(heap, &window->custom_observer);
+	vm_heap_visit(heap, &window->custom_names);
 
 	/* Succeeded: the pending observers are reachable. */
 	return;
@@ -1673,9 +1670,8 @@ mutation_observer_trace(
 
 	/* The object is the receiver of the callback, so it lives as long as the observer. */
 	observer = (struct mutation_observer *)cell;
-	if (observer->wrapper != NULL)
-		vm_heap_mark(heap, &observer->wrapper->cell);
-	vm_heap_mark_value(heap, observer->callback);
+	VM_HEAP_VISIT_FIELD(heap, observer->wrapper);
+	vm_heap_visit_value(heap, &observer->callback);
 	if (observer->owner_global != NULL)
 		vm_heap_mark(heap, &observer->owner_global->cell);
 	if (observer->incumbent != NULL && observer->incumbent->managed)
@@ -1684,7 +1680,7 @@ mutation_observer_trace(
 	/* The waiting records are delivered later, so they must survive until then. */
 	records = observer->records.items;
 	for (index = 0; index < observer->records.count; index++)
-		vm_heap_mark_value(heap, records[index]);
+		vm_heap_visit_value(heap, &records[index]);
 
 	/* Succeeded: the observer's graph is reachable. */
 	return;
@@ -1775,40 +1771,32 @@ mutation_record_trace(
 
 	/* The target and the two siblings. */
 	record = (struct mutation_record *)cell;
-	if (record->target != NULL)
-		vm_heap_mark(heap, &record->target->cell);
-	if (record->previous != NULL)
-		vm_heap_mark(heap, &record->previous->cell);
-	if (record->next != NULL)
-		vm_heap_mark(heap, &record->next->cell);
+	VM_HEAP_VISIT_FIELD(heap, record->target);
+	VM_HEAP_VISIT_FIELD(heap, record->previous);
+	VM_HEAP_VISIT_FIELD(heap, record->next);
 
 	/* The nodes that were added and removed. */
 	if (record->added.count == 1U) {
-		vm_heap_mark(heap, &record->added.one->cell);
+		VM_HEAP_VISIT_FIELD(heap, record->added.one);
 	} else {
 		for (index = 0; index < record->added.count; index++)
-			vm_heap_mark(heap, &record->added.many[index]->cell);
+			VM_HEAP_VISIT_FIELD(heap, record->added.many[index]);
 	}
 	if (record->removed.count == 1U) {
-		vm_heap_mark(heap, &record->removed.one->cell);
+		VM_HEAP_VISIT_FIELD(heap, record->removed.one);
 	} else {
 		for (index = 0; index < record->removed.count; index++)
-			vm_heap_mark(heap, &record->removed.many[index]->cell);
+			VM_HEAP_VISIT_FIELD(heap, record->removed.many[index]);
 	}
 
 	/* The attribute's name, namespace and old value. */
-	if (record->name != NULL)
-		vm_heap_mark(heap, &record->name->cell);
-	if (record->namespace_uri != NULL)
-		vm_heap_mark(heap, &record->namespace_uri->cell);
-	if (record->old_value != NULL)
-		vm_heap_mark(heap, &record->old_value->cell);
+	VM_HEAP_VISIT_FIELD(heap, record->name);
+	VM_HEAP_VISIT_FIELD(heap, record->namespace_uri);
+	VM_HEAP_VISIT_FIELD(heap, record->old_value);
 
 	/* The lists the script has already read stay the same objects. */
-	if (record->added_list != NULL)
-		vm_heap_mark(heap, &record->added_list->cell);
-	if (record->removed_list != NULL)
-		vm_heap_mark(heap, &record->removed_list->cell);
+	VM_HEAP_VISIT_FIELD(heap, record->added_list);
+	VM_HEAP_VISIT_FIELD(heap, record->removed_list);
 	if (record->global != NULL)
 		vm_heap_mark(heap, &record->global->cell);
 

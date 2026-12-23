@@ -176,10 +176,10 @@ promise_combinator_trace(
 
 	/* The values and the capability. */
 	combinator = (struct promise_combinator *)cell;
-	vm_heap_mark_value(heap, combinator->values);
-	vm_heap_mark_value(heap, combinator->promise);
-	vm_heap_mark_value(heap, combinator->resolve);
-	vm_heap_mark_value(heap, combinator->reject);
+	vm_heap_visit_value(heap, &combinator->values);
+	vm_heap_visit_value(heap, &combinator->promise);
+	vm_heap_visit_value(heap, &combinator->resolve);
+	vm_heap_visit_value(heap, &combinator->reject);
 }
 
 /* Marks an element function's combinator. */

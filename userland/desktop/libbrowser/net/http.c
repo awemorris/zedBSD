@@ -137,6 +137,7 @@ struct http_connection {
 	struct net_tls *tls;
 };
 
+static int http_origin_line(const struct net_send *send, const struct net_url *url, struct wb_buffer *request);
 static int http_request(struct net_cookie_jar *jar, const struct net_url *url, const struct net_send *send, struct net_response *response, struct wb_buffer *location);
 static int http_decode_body(int encoding, struct net_response *response);
 static int http_connect(const struct net_url *url, wb_os_socket *socket);
@@ -192,9 +193,11 @@ net_http_fetch_send(
 	struct net_url url;
 	struct net_url next;
 	struct wb_buffer location;
+	char *kept_lines;
 	int redirects;
 	int is_web;
 	int redirected;
+	int same;
 	int error;
 
 	/* The URL (and no TLS failure yet: the empty response has no reason). */
@@ -209,6 +212,7 @@ net_http_fetch_send(
 
 	/* Each request, then the next one a redirect names. */
 	wb_buffer_init(&location);
+	kept_lines = NULL;
 	current = send;
 	for (redirects = 0;; redirects++) {
 		/* Only http and https. */
@@ -236,10 +240,21 @@ net_http_fetch_send(
 		/* The method after a redirect. */
 		if (current != NULL && (response->status == 303 || ((response->status == 301 || response->status == 302)
 		    && current->method != NULL && strcmp(current->method, "POST") == 0))) {
+			/* The header lines that described the body go with it, from a copy of them. */
+			if (current->headers != NULL && kept_lines == NULL) {
+				kept_lines = strdup(current->headers);
+				if (kept_lines == NULL) {
+					error = ENOMEM;
+					break;
+				}
+				net_http_drop_body_headers(kept_lines);
+			}
 			again = *current;
 			again.method = NULL;
+			again.headers = kept_lines;
 			again.body = NULL;
 			again.body_length = 0;
+			again.once = 0;
 			current = &again;
 		}
 
@@ -249,6 +264,16 @@ net_http_fetch_send(
 			break;
 		if (current != NULL && current->credentials == NET_CREDENTIALS_SAME_ORIGIN && !net_url_same_origin(&url, &next))
 			jar = NULL;
+
+		/* Its origin is told to no other origin it is redirected to. */
+		if (current != NULL && current->origin != NULL) {
+			same = net_url_same_origin(&url, &next);
+			if (!same) {
+				again = *current;
+				again.origin = "null";
+				current = &again;
+			}
+		}
 		net_url_release(&url);
 		url = next;
 	}
@@ -258,6 +283,7 @@ net_http_fetch_send(
 		error = net_url_serialize(&url, 0, &response->url);
 	net_url_release(&url);
 	wb_buffer_release(&location);
+	free(kept_lines);
 	if (error != 0) {
 		net_response_release(response);
 		return error;
@@ -607,6 +633,70 @@ http_hint_lines(
 }
 
 /*
+ * Writes the Origin line of a document's POST to url: the origin it was started
+ * from, or "null" where the referrer policy keeps it from url (under the
+ * default ones, from https to anything else).
+ */
+static int
+http_origin_line(
+	const struct net_send *send,
+	const struct net_url *url,
+	struct wb_buffer *request)
+{
+	struct net_url from;
+	const char *text;
+	int web;
+	int differs;
+	int secure;
+	int same;
+	int error;
+
+	/* An opaque origin says nothing but that. */
+	text = send->origin;
+	web = strcmp(text, "null");
+	if (web == 0) {
+		error = wb_buffer_append_string(request, "Origin: null\r\n");
+		return error;
+	}
+
+	/* What the policy lets url know of it. */
+	error = net_url_parse(text, strlen(text), NULL, &from);
+	if (error != 0)
+		return error;
+	secure = 0;
+	differs = strcmp(from.scheme, "https");
+	if (differs == 0) {
+		differs = strcmp(url->scheme, "https");
+		secure = differs != 0;
+	}
+	same = net_url_same_origin(&from, url);
+	switch (send->referrer_policy) {
+	case NET_REFERRER_NO_REFERRER:
+		text = "null";
+		break;
+	case NET_REFERRER_SAME_ORIGIN:
+		if (!same)
+			text = "null";
+		break;
+	case NET_REFERRER_ORIGIN:
+	case NET_REFERRER_ORIGIN_WHEN_CROSS_ORIGIN:
+	case NET_REFERRER_UNSAFE_URL:
+		break;
+	default:
+		if (secure)
+			text = "null";
+		break;
+	}
+	net_url_release(&from);
+	error = wb_buffer_printf(request, "Origin: %s\r\n", text);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the line is written. */
+	return 0;
+}
+
+/*
  * Writes the Sec-Fetch-Site, -Mode, -User and -Dest lines of a request
  * for a kind of fetch.  The site is judged against the document the request
  * comes from (its referrer, else the origin that started it); a request that
@@ -726,6 +816,7 @@ net_http_request_text_send(
 	const char *target;
 	const char *method;
 	const char *coding;
+	int reads;
 	int error;
 
 	/* The request line: the method, the path (at least "/") and the query. */
@@ -800,6 +891,15 @@ net_http_request_text_send(
 			error = wb_buffer_printf(request, "Referer: %s\r\n", wb_buffer_string(&referer));
 		wb_buffer_release(&referer);
 	}
+
+	/* A document's POST says where it was started from; a GET or HEAD says nothing of it. */
+	if (error == 0 && send != NULL && send->origin != NULL) {
+		reads = strcmp(method, "GET") == 0;
+		if (!reads)
+			reads = strcmp(method, "HEAD") == 0;
+		if (!reads)
+			error = http_origin_line(send, url, request);
+	}
 	if (error == 0 && extra != NULL)
 		error = wb_buffer_append_string(request, extra);
 
@@ -819,6 +919,45 @@ net_http_request_text_send(
 
 	/* Succeeded: the request is written. */
 	return 0;
+}
+
+/*
+ * Drops the header lines that describe a body from a request's header lines, in
+ * place: a redirect that turned the request into a GET leaves no body for them
+ * to describe.  Each line ends in CR LF.
+ */
+void
+net_http_drop_body_headers(
+	char *headers)
+{
+	static const char *const names[] = { "content-type:", "content-length:", "content-encoding:", "content-language:", "content-location:", NULL };
+	const char *line;
+	const char *next;
+	char *out;
+	size_t index;
+	int differs;
+
+	/* Each line, moved down over the ones dropped before it unless it is dropped itself. */
+	out = headers;
+	for (line = headers; *line != '\0'; line = next) {
+		next = strchr(line, '\n');
+		if (next != NULL)
+			next++;
+		else
+			next = line + strlen(line);
+
+		/* The names a body brings. */
+		for (index = 0; names[index] != NULL; index++) {
+			differs = http_case_differs(line, names[index], strlen(names[index]));
+			if (!differs)
+				break;
+		}
+		if (names[index] != NULL)
+			continue;
+		memmove(out, line, (size_t)(next - line));
+		out += next - line;
+	}
+	*out = '\0';
 }
 
 /* The longest Referer holding a whole URL: a longer one holds only the origin. */
@@ -1716,6 +1855,64 @@ net_http_parse_head(
 		wb_buffer_init(&response.headers);
 	}
 	net_response_release(&response);
+	return error;
+}
+
+/*
+ * Reads from a response's header lines (one "Name: value" and LF each, as
+ * net_response keeps them) the type of its body (appended to content_type,
+ * the last Content-Type header winning; nothing when there is none) and
+ * whether a Cache-Control header says no-store, as the parse of the whole
+ * response reads them.  Returns 0, or ENOMEM.
+ */
+int
+net_http_header_facts(
+	const char *headers,
+	size_t length,
+	struct wb_buffer *content_type,
+	int *no_store)
+{
+	struct net_response control;
+	const char *line;
+	const char *end;
+	const char *newline;
+	const char *value;
+	size_t line_length;
+	size_t value_length;
+	int found;
+	int error;
+
+	/* Nothing is said yet. */
+	net_response_init(&control);
+	wb_buffer_clear(content_type);
+	error = 0;
+
+	/* Each line. */
+	line = headers;
+	end = headers + length;
+	while (error == 0 && line < end) {
+		newline = memchr(line, '\n', (size_t)(end - line));
+		if (newline == NULL)
+			newline = end;
+		line_length = (size_t)(newline - line);
+
+		/* The type, the last one winning. */
+		found = http_header_value(line, line_length, "content-type", &value, &value_length);
+		if (found) {
+			wb_buffer_clear(content_type);
+			error = wb_buffer_append(content_type, value, value_length);
+		}
+
+		/* What caching the response may do. */
+		found = http_header_value(line, line_length, "cache-control", &value, &value_length);
+		if (found)
+			http_cache_control(value, value_length, &control);
+		line = newline + 1;
+	}
+
+	/* Succeeded or out of memory: the no-store directive as found. */
+	*no_store = control.no_store;
+	net_response_release(&control);
 	return error;
 }
 

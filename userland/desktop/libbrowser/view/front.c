@@ -29,17 +29,20 @@
  */
 
 #include "view/authenticate.h"
+#include "view/clipboard.h"
 #include "view/front.h"
 #include "view/frames.h"
 #include "view/presenter.h"
 #include "view/remote.h"
 #include "view/stats.h"
 #include "view/style.h"
+#include "view/watch.h"
 #include "base/base.h"
 #include "base/os-time.h"
 #include "base/stats.h"
 #include "base/thread.h"
 #include "net/net.h"
+#include "page/page.h"
 #include "userland/desktop/portable.h"
 
 #include <errno.h>
@@ -109,7 +112,8 @@ enum front_kind {
 	FRONT_FRAME,
 	FRONT_AUTHENTICATE,
 	FRONT_OPEN,
-	FRONT_FULLSCREEN
+	FRONT_FULLSCREEN,
+	FRONT_CLIPBOARD
 };
 
 /* What a notification tells the program. */
@@ -124,7 +128,8 @@ enum front_note_kind {
 	FRONT_NOTE_FIELD,
 	FRONT_NOTE_AUTHENTICATE,
 	FRONT_NOTE_OPEN,
-	FRONT_NOTE_FULLSCREEN
+	FRONT_NOTE_FULLSCREEN,
+	FRONT_NOTE_CLIPBOARD
 };
 
 /*
@@ -181,6 +186,7 @@ struct front_item {
 	char *typed;
 	struct front_call *call;
 	struct browser_authenticator_result *answer;
+	struct browser_clipboard_item *clipboard;
 	struct browser_open_request *open;
 	int64_t pushed_us;
 	int64_t stamp_us;
@@ -209,6 +215,7 @@ struct front_note {
 	char *reason;
 	struct browser_image *image;
 	struct browser_authenticator_request *authentication;
+	struct browser_clipboard_request *clipboard;
 	struct browser_open_request *open;
 	float caret[4];
 };
@@ -323,6 +330,8 @@ struct view_front {
 	struct view_style *style;
 	struct view_presenter *presenter;
 	struct view_frames *frames;
+	/* The memory of the lines of the times of the page's loading (NULL: not asked for), from before the script thread starts to after it ended. */
+	struct view_watch *watch;
 	struct front_call *settling;
 	int64_t input_oldest_us;
 	int64_t input_pending;
@@ -367,6 +376,7 @@ static void front_input_settle(struct view_front *front, const struct wb_vector 
 static void front_unit_noted(void *context, int64_t length_us, int counted);
 static int front_scroll_superseded(const struct wb_vector *taken, size_t index);
 static void front_navigation(struct view_front *front);
+static void front_watch_pressed(struct browser_view *view, int pressed);
 static void front_abort_waits(struct view_front *front);
 static int front_note(struct view_front *front, struct front_note *note);
 static void front_note_free(struct front_note *note);
@@ -388,6 +398,8 @@ static void front_script_error(void *context, struct browser_view *view, int err
 static void front_authenticate(void *context, struct browser_view *view, const struct browser_authenticator_request *request);
 static int front_open_window(void *context, struct browser_view *view, const struct browser_open_request *request);
 static int front_fullscreen(void *context, struct browser_view *view, int on);
+static int front_clipboard(void *context, struct browser_view *view, const struct browser_clipboard_request *request);
+static void front_clipboard_supersede(struct view_front *front, struct browser_view *view, int scripted, uint64_t waiting);
 static struct browser_open_request *front_open_copy(const struct browser_open_request *request);
 static void front_tell(struct view_front *front, struct front_note *note);
 static int front_call(struct browser_view *view, int kind, struct front_call *call);
@@ -441,6 +453,8 @@ view_front_create(
 		front->inner.open_window = front_open_window;
 	if (front->program.fullscreen != NULL)
 		front->inner.fullscreen = front_fullscreen;
+	if (front->program.clipboard != NULL)
+		front->inner.clipboard = front_clipboard;
 	front->inner.context = front;
 
 	/* Its lock and condition. */
@@ -457,6 +471,9 @@ view_front_create(
 		return error;
 	}
 
+	/* The lines of the times of the page's loading, when they are asked for. */
+	front->watch = view_watch_create();
+
 	/* The script thread, with a stack for deep scripts (smaller where the address space is). */
 	stack = WB_SCRIPT_STACK_64;
 	if (sizeof(void *) < 8U)
@@ -466,6 +483,7 @@ view_front_create(
 		wb_cond_destroy(&front->answered);
 		wb_cond_destroy(&front->changed);
 		wb_mutex_destroy(&front->lock);
+		view_watch_destroy(front->watch);
 		free(front);
 		return error;
 	}
@@ -492,6 +510,7 @@ view_front_create(
 		wb_mutex_destroy(&front->lock);
 		wb_vector_release(&front->items);
 		wb_vector_release(&front->notes);
+		view_watch_destroy(front->watch);
 		free(front);
 		return error;
 	}
@@ -578,6 +597,7 @@ view_front_destroy(
 	wb_cond_destroy(&front->answered);
 	wb_cond_destroy(&front->changed);
 	wb_mutex_destroy(&front->lock);
+	view_watch_destroy(front->watch);
 	free(front);
 }
 
@@ -923,6 +943,7 @@ view_front_pointer_button(
 	item.number = button;
 	item.pressed = pressed;
 	item.modifiers = modifiers;
+	front_watch_pressed(view, pressed);
 	error = front_push(view, &item);
 	if (error != 0)
 		return error;
@@ -1091,6 +1112,7 @@ view_front_key(
 	}
 
 	/* Pushes the item to the front's queue. */
+	front_watch_pressed(view, pressed);
 	error = front_push(view, &item);
 	if (error != 0)
 		return error;
@@ -1244,6 +1266,52 @@ view_front_authenticator_answer(
 	error = front_push(view, &item);
 	if (error != 0)
 		return error;
+
+	/* Succeeded: the answer is queued. */
+	return 0;
+}
+
+/* Queues the answer to a request of the clipboard, for the script thread: its error, and a copy of the plain text of a read (NULL: none). */
+int
+view_front_clipboard_answer(
+	struct browser_view *view,
+	uint64_t id,
+	int error,
+	const struct browser_clipboard_item *plain)
+{
+	struct front_item item;
+	struct browser_clipboard_item *copy;
+	char *data;
+	int pushed;
+
+	/* The entry. */
+	memset(&item, 0, sizeof(item));
+	item.kind = FRONT_CLIPBOARD;
+	item.sequence = id;
+	item.number = error;
+
+	/* The item and its bytes in one block; without room for them the request ends with that. */
+	copy = NULL;
+	if (plain != NULL) {
+		copy = malloc(sizeof(*copy) + plain->length + 1U);
+		if (copy == NULL)
+			item.number = ENOMEM;
+	}
+	if (copy != NULL) {
+		data = (char *)(copy + 1);
+		if (plain->length != 0)
+			memcpy(data, plain->data, plain->length);
+		data[plain->length] = '\0';
+		copy->type = "text/plain";
+		copy->data = data;
+		copy->length = plain->length;
+		item.clipboard = copy;
+	}
+	pushed = front_push(view, &item);
+	if (pushed != 0)
+		return pushed;
+	if (plain != NULL && copy == NULL)
+		return ENOMEM;
 
 	/* Succeeded: the answer is queued. */
 	return 0;
@@ -1765,6 +1833,8 @@ view_front_presented(
 		nav = portable_atomic_load(&front->drawn_nav, PORTABLE_RELAXED);
 		if (nav == portable_atomic_load(&stats->nav_count, PORTABLE_ACQUIRE))
 			view_stats_mark(stats, VIEW_MARK_PRESENT_FIRST, now);
+		if (front->watch != NULL)
+			view_watch_presented(front->watch, serial, now);
 	}
 
 	/* The chance, and the script thread wakes. */
@@ -1801,6 +1871,26 @@ view_front_queued(
 
 	/* Succeeded: the count. */
 	return count;
+}
+
+/*
+ * Reports the times of the lines of the page's loading (view_watch_times):
+ * -1 each when they are not asked for.
+ */
+void
+view_front_watched(
+	const struct browser_view *view,
+	int64_t *still_ms,
+	int64_t *play_ms)
+{
+	const struct view_front *front;
+
+	/* Nothing is known without them. */
+	*still_ms = -1;
+	*play_ms = -1;
+	front = view_front_of(view);
+	if (front != NULL && front->watch != NULL)
+		view_watch_times(front->watch, still_ms, play_ms);
 }
 
 /*
@@ -2045,7 +2135,6 @@ front_run(
 	/* The view runs until its end, then goes (its iframes' threads with its pages), then the style thread that served its pages. */
 	vm_agent_set_unit_hook(&front->agent, front_unit_noted, front);
 	front_loop(front);
-	vm_agent_set_unit_hook(&front->agent, NULL, NULL);
 
 	/* The program hears that the loop ended; a stop it began ends before the view closes (it reads the view's loader). */
 	wb_mutex_lock(&front->lock);
@@ -2061,6 +2150,9 @@ front_run(
 	view_presenter_stop(front->presenter);
 	front->presenter = NULL;
 	view_frames_enter(front->frames);
+
+	/* The hook reads the view, which goes below; the iframes' threads read it at each of their units, so it is taken away with the agent held. */
+	vm_agent_set_unit_hook(&front->agent, NULL, NULL);
 
 	/* The page hears that the view closes, then the iframes' waits are woken (the program did not stop them). */
 	view_close_page(view);
@@ -2101,10 +2193,14 @@ front_loop(
 	struct front_item *item;
 	struct view_stats *stats;
 	struct vm_agent *unit;
+	char rect[VIEW_WATCH_RECT_MAX];
+	uint32_t page_serial;
+	int loading;
 	size_t index;
 	int64_t now;
 	int64_t waited;
 	int64_t opportunity_us;
+	int64_t idle_us;
 	double chain_base;
 	double chain_held;
 	int opportunity;
@@ -2114,6 +2210,7 @@ front_loop(
 	int timeout;
 	int ending;
 	int idle;
+	int found;
 
 	/* The view's counters, which the round's tasks and waits are noted in. */
 	stats = view_stats_of(front->view);
@@ -2125,6 +2222,14 @@ front_loop(
 
 	/* Round after round. */
 	for (;;) {
+		/* The looks at the page of the lines of its times go on while it is quiet. */
+		idle_us = 0;
+		if (front->watch != NULL) {
+			idle_us = wb_stats_now_us();
+			if (timeout < 0 || timeout > VIEW_WATCH_TICK_MS)
+				timeout = VIEW_WATCH_TICK_MS;
+		}
+
 		/* The wait: for an entry, news or the end, at most until the next timer. */
 		wb_mutex_lock(&front->lock);
 
@@ -2146,6 +2251,10 @@ front_loop(
 		ending = front->ending;
 
 		wb_mutex_unlock(&front->lock);
+
+		/* How long the thread had nothing to do. */
+		if (front->watch != NULL)
+			view_watch_idle(idle_us, wb_stats_now_us());
 
 		/* The agent, which an iframe's thread may hold for its turn. */
 		view_frames_enter(front->frames);
@@ -2285,6 +2394,14 @@ front_loop(
 		/* Releases the table of the taken entries. */
 		wb_vector_release(&taken);
 
+		/* The look at the page of the lines of its times; the place of the link to click goes the way of the console's lines. */
+		if (front->watch != NULL) {
+			loading = view_page_loading(front->view, &page_serial);
+			found = view_watch_round(front->watch, view_page_shown(front->view), page_serial, loading, rect);
+			if (found)
+				front_console(front, front->view, 0, rect, strlen(rect));
+		}
+
 		/* The next wait's bound (no longer than a settle's next look), and the agent for the iframes' threads. */
 		timeout = browser_view_timeout(front->view);
 		if (front->settling != NULL)
@@ -2392,6 +2509,10 @@ front_execute(
 	/* The page's clock first: the entry's events read it. */
 	view_page_time_sync(view);
 
+	/* The lines of the times of the page's loading hear of a load that is asked for. */
+	if (front->watch != NULL && (item->kind == FRONT_LOAD || item->kind == FRONT_FOLLOW || item->kind == FRONT_OPEN || item->kind == FRONT_GO))
+		view_watch_navigate(front->watch);
+
 	/* By what the entry asks. */
 	switch (item->kind) {
 	case FRONT_LOAD:
@@ -2435,6 +2556,8 @@ front_execute(
 		error = browser_view_pointer_move(view, (float)item->x, (float)item->y, item->modifiers);
 		break;
 	case FRONT_BUTTON:
+		if (front->watch != NULL && item->pressed)
+			view_watch_input(front->watch, item->stamp_us);
 		error = browser_view_pointer_button(view, (float)item->x, (float)item->y, item->number, item->pressed, item->modifiers);
 		break;
 	case FRONT_LEAVE:
@@ -2461,6 +2584,8 @@ front_execute(
 			error = browser_view_scroll_end(view, (uint32_t)item->sequence);
 		break;
 	case FRONT_KEY:
+		if (front->watch != NULL && item->pressed)
+			view_watch_pressed(front->watch);
 		error = browser_view_key(view, item->text, item->code, item->typed, item->pressed, item->other, item->modifiers);
 		break;
 	case FRONT_FOCUS:
@@ -2501,6 +2626,10 @@ front_execute(
 	case FRONT_AUTHENTICATE:
 		/* The answer to a request of the page, which the script takes (the request may be over by now: nothing to tell). */
 		(void)browser_view_authenticator_answer(view, item->sequence, item->answer);
+		break;
+	case FRONT_CLIPBOARD:
+		/* The program's answer about the clipboard (a request given up by now takes nothing). */
+		(void)browser_view_clipboard_answer(view, item->sequence, item->number, item->clipboard, item->clipboard != NULL ? 1U : 0U);
 		break;
 	case FRONT_IMAGE:
 		/* The image, copied for the program, or why there is none. */
@@ -2858,6 +2987,8 @@ front_commit(
 		front->present_seen = 0;
 	portable_atomic_fetch_add(&stats->commit_count, 1, PORTABLE_RELAXED);
 	view_stats_note_list(stats, &scene->list, place.scroll_y, height);
+	if (front->watch != NULL)
+		view_watch_commit(front->watch, commit, same);
 
 	/* Succeeded: the drawing thread draws this one next (when the window does not show it already). */
 	if (shown != NULL)
@@ -3439,6 +3570,25 @@ front_navigation(
 
 	/* The requests it waits for. */
 	front_abort_waits(front);
+
+	/* The lines of the times of the page's loading: what is shown now no longer counts as standing still. */
+	if (front->watch != NULL)
+		view_watch_left(front->watch);
+}
+
+/* Tells the lines of the times of the page's loading, on the program's thread, of a press that is about to be queued: what is shown stands still from now. */
+static void
+front_watch_pressed(
+	struct browser_view *view,
+	int pressed)
+{
+	struct view_front *front;
+
+	/* Only a press, when the lines are asked for. */
+	front = view_front_of(view);
+	if (front->watch == NULL || !pressed)
+		return;
+	view_watch_pressed(front->watch);
 }
 
 /* Wakes the requests the script thread and the iframes' threads wait for (the loader lives as long as the view). */
@@ -3534,6 +3684,8 @@ front_note_free(
 	free(note->reason);
 	free(note->authentication);
 	note->authentication = NULL;
+	free(note->clipboard);
+	note->clipboard = NULL;
 	free(note->open);
 	note->open = NULL;
 	if (note->image != NULL) {
@@ -3558,6 +3710,8 @@ front_item_free(
 	free(item->typed);
 	free(item->answer);
 	item->answer = NULL;
+	free(item->clipboard);
+	item->clipboard = NULL;
 	free(item->open);
 	item->open = NULL;
 	item->text = NULL;
@@ -4012,6 +4166,100 @@ front_fullscreen(
 	return front_note(context, &note);
 }
 
+/*
+ * A page writes the clipboard, or a paste reads it (on the script thread):
+ * the program gets a copy of the request on its thread.  A write takes the
+ * place of the writes of the same side, the person's or the scripts', that
+ * the program has not taken yet, and goes after what else waits; so the last
+ * write asked for is the one that stays.
+ */
+static int
+front_clipboard(
+	void *context,
+	struct browser_view *view,
+	const struct browser_clipboard_request *request)
+{
+	const struct view_clipboard *clipboard;
+	struct view_front *front;
+	struct front_note note;
+	int error;
+
+	/* The request, copied. */
+	front = context;
+	clipboard = view_clipboard_of(view);
+	memset(&note, 0, sizeof(note));
+	note.kind = FRONT_NOTE_CLIPBOARD;
+	note.clipboard = view_clipboard_request_copy(request);
+	if (note.clipboard == NULL)
+		return ENOMEM;
+
+	/* What it takes the place of. */
+	if (request->operation == BROWSER_CLIPBOARD_WRITE) {
+		if (clipboard->writer == PAGE_CLIPBOARD_SCRIPT || clipboard->writer == PAGE_CLIPBOARD_PROMISE)
+			note.state = 1;
+		front_clipboard_supersede(front, view, note.state, clipboard->waiting);
+	}
+	error = front_note(front, &note);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: browser_view_process asks the program. */
+	return 0;
+}
+
+/*
+ * Takes the writes of the clipboard that wait for the program out of the
+ * notifications: the scripts' (scripted) or the person's, but for the cut
+ * whose answer is waited for (waiting).  Each is answered as if done, since
+ * the one that replaces it would have replaced it on the clipboard.
+ */
+static void
+front_clipboard_supersede(
+	struct view_front *front,
+	struct browser_view *view,
+	int scripted,
+	uint64_t waiting)
+{
+	struct front_note *note;
+	struct front_note taken;
+	struct front_note *next;
+	size_t index;
+	size_t moved;
+	int found;
+
+	/* One at a time: at most one of each side waits, but for a cut that was given up. */
+	do {
+		found = 0;
+		wb_mutex_lock(&front->lock);
+
+		for (index = 0; index < front->notes.count && !found; index++) {
+			note = wb_vector_at(&front->notes, index);
+			if (note->kind != FRONT_NOTE_CLIPBOARD || note->clipboard->operation != BROWSER_CLIPBOARD_WRITE)
+				continue;
+			if (note->state != scripted || note->clipboard->id == waiting)
+				continue;
+
+			/* It is taken out, and those after it move up. */
+			taken = *note;
+			found = 1;
+			for (moved = index + 1U; moved < front->notes.count; moved++) {
+				next = wb_vector_at(&front->notes, moved);
+				*note = *next;
+				note = next;
+			}
+			wb_vector_pop(&front->notes);
+		}
+
+		wb_mutex_unlock(&front->lock);
+
+		/* Its answer goes through the mailbox, as the program's does: no promise settles inside the script that writes. */
+		if (found) {
+			(void)view_front_clipboard_answer(view, taken.clipboard->id, 0, NULL);
+			front_note_free(&taken);
+		}
+	} while (found);
+}
+
 /* A timer's script failed (on the script thread); a stopped one is no failure. */
 static void
 front_script_error(
@@ -4095,6 +4343,15 @@ front_tell(
 		error = calls->fullscreen(calls->context, view, note->state);
 		if (error != 0 && note->state != 0)
 			view_front_fullscreen(view, (int)BROWSER_FULLSCREEN_REFUSED);
+		break;
+	case FRONT_NOTE_CLIPBOARD:
+		if (calls->clipboard == NULL)
+			break;
+
+		/* What it returns is the answer, unless it gave one already; a read that is over needs none. */
+		error = calls->clipboard(calls->context, view, note->clipboard);
+		if (error != 0 && note->clipboard->operation != BROWSER_CLIPBOARD_CANCEL)
+			(void)view_front_clipboard_answer(view, note->clipboard->id, error, NULL);
 		break;
 	case FRONT_NOTE_FIELD:
 		if (calls->field != NULL) {

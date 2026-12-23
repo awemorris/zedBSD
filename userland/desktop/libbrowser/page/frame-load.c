@@ -5232,6 +5232,10 @@ frame_scroller_move(
 	state->x = document->scroll_x * zoom;
 	state->y = document->scroll_y * zoom;
 	page_viewport_user_axes(tree, &user_x, &user_y);
+	if (dom_iframe_still(frame)) {
+		user_x = 0;
+		user_y = 0;
+	}
 	if (!user_x)
 		state->low_x = state->high_x = state->x;
 	if (!user_y)

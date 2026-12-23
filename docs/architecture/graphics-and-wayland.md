@@ -227,18 +227,44 @@ zedBSD's Vulkan implementation integrates natively with Wayland through
      extension to put the picture on the overlay, below the desktop (`belowPrimary`) or over
      it; `libvulkan` commits the frame and the picture together with
      `GPU_DISPLAY_COMMIT` (see [the display specification](../specs/gpu-display.md#9-planes-and-commits)).
+   - A composed video in its window draws the plane's physical rectangle and
+     even source rectangle, and the NV12 shaders read chroma sited on the left
+     of each luma pair, so that switching between the plane and composing does
+     not move the picture (only the scaling filters differ). A window in an
+     animation, and a head drawn at its own scale, keep their own places. The
+     chroma sample's place comes from the NV12 vertex shader and a push
+     constant, since not every native compiler takes a texture size query. A
+     driver that refuses the NV12 pipeline leaves only NV12 pictures uncomposed;
+     the desktop starts all the same.
+   - An image drawn opaque (XRGB, or a GPU buffer declared opaque) writes
+     alpha 1 whatever its fourth byte holds, so that drawing it over the hole
+     closes it: the glass look's shader takes the shape's opaque flag, and the
+     plain quad samples through a second view whose alpha reads as one (made
+     the first time it is needed, with its own descriptor sets, and let go
+     with the image). The punch itself keeps the window's own view, as it
+     writes the window's alpha.
    - A scheduled state goes with the first primary present asked for after it,
-     whose hole it matches; a commit of the picture alone waits
-     (`VK_NOT_READY`) while such a state is not presented. A state the output
+     whose hole it matches. While such a state is not presented, a commit of the
+     picture alone at the same place (source, destination and side of the
+     primary) puts its picture into the state instead, and the frame carries the
+     newest picture; elsewhere, or over a hide, it waits (`VK_NOT_READY`). The
+     primary commit that takes a state waits for the record before first, so a
+     picture that comes meanwhile is the one shown. The compositor itself holds
+     a new picture back only while a frame carrying the state is not presented
+     yet, where a commit would pass ahead of it. A picture swapped out of a
+     state never shows: `libvulkan` counts them and, at most every five
+     seconds, writes `WSI OVERLAY swapped=N taken=N ms=N` (the states primary
+     commits took in the same time), and `KWL PERF overlay` counts the passes
+     the compositor held a picture back (`held=`). A state the output
      refuses lets that frame be shown alone only where the plane already shows
      the state's place; otherwise the frame is not shown, the screen keeps the
      earlier one, the refusal is reported once, and the compositor composes
      the video and draws the dropped frame again.
    - The compositor's main thread does not wait for the output: a commit of the
-     picture alone and the question whether a buffer is still read answer "not
-     ready" and "in use" while a present or a commit is in flight or the last
-     record is not on the screen yet, and a timer asks again (`KWL PERF
-     overlay` counts them). A record that has not reached the screen 250 ms
+     picture alone (unless a waiting state takes its picture) and the question
+     whether a buffer is still read answer "not ready" and "in use" while a
+     present or a commit is in flight or the last record is not on the screen
+     yet, and a timer asks again (`KWL PERF overlay` counts them). A record that has not reached the screen 250 ms
      after it was made is waited for no longer this way: the next commit goes
      to the kernel, which waits for the latch and judges it (an error composes
      the video). The third such commit in a row, with no record found on the
@@ -261,7 +287,43 @@ zedBSD's Vulkan implementation integrates natively with Wayland through
      `entering` and `plane` cut the hole. `overlay.c` gathers each pass's
      facts and does what a transition asks; every transition and change of
      reason is a `KWL OVERLAY ... state=<from>-><to> why=<why>` log line
-     (at most ten a second).
+     (at most ten a second). Every ten seconds with a video, one `KWL OVERLAY
+     sum` line gives how long it covered (longer while nothing was drawn), the
+     state and reason now, the share of the time on the plane, the ways into
+     `entering`, the refusals and how often each reason came.
+   - A video is composed while a mirrored display (another screen or a network
+     display) copies the desktop, since the plane is not in the copy, and while
+     the video or its window reaches another output of the extended desktop,
+     which draws its own picture of the window.
+   - What of the compositor's own UI keeps a video composed depends on the
+     side of the desktop the video is on. Whole-screen things keep it composed
+     on either side: the lock screen, App Home and the glass look's other
+     gestures (Wiseview, a corner's hint, the on-screen keyboard, a
+     notification's popup), the switcher and window animations, the power,
+     Bluetooth pairing and admin dialogs, and a picture of the desktop being
+     taken. The rest (the shell's menus, the network, Bluetooth, power,
+     volume and status panels, the arrangement menu, an application's
+     previews, a titlebar field's suggestions, the input method's candidates
+     and clients' popups) give their place (`kwl_*_box`): on a plane above
+     the desktop any that overlaps the video keeps it composed, while a video
+     below the desktop shows through the hole and they blend over it as over
+     the composed video. The exception below the desktop is glass that reads
+     the desktop under itself (`draw_backdrop` in `shell.c`: the arrangement
+     menu, and the on-screen keyboard of `--keyboard-blur`, which keeps every
+     video composed anyway): it would sample the hole, so it keeps the video
+     composed when it comes within the blur's reach of it
+     (`kwl_backdrop_reach`). The glass of a window that asked for a blur
+     (`set_blur`), or centred in the docked space, reads the scene too, but
+     only the windows below it: a video takes the plane from the window on top
+     alone, so that glass never reads the hole. All other glass samples the
+     blurred wallpaper. Not yet among these checks are a drag's icon, the
+     drop's mark and a cursor drawn into the frame (no cursor plane): over a
+     video on a plane above the desktop they are hidden under it.
+     **A new piece of UI must be given to `overlay.c`**: a box function in
+     the list of `overlay_ui_blocked`, or a whole-screen check in
+     `overlay_global_blocked` (or `kwl_glass_overlay`), and, if its glass
+     samples the scene (`draw_backdrop`), `overlay_glass_blocked`. UI left out
+     is hidden under a video on a plane above it, or shows the hole as black.
    - Of several videos the one with the largest visible area times pictures
      per second is offered; another takes over after being at least 1.5 times
      larger for a second. A video enters the plane only after three pictures

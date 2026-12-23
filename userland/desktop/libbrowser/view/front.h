@@ -58,6 +58,7 @@ struct view_scroll_answer {
 /* The most bytes of the focused field's value the published state keeps (browser_view_text_context). */
 #define VIEW_SNAPSHOT_TEXT_MAX	8192U
 
+struct page;
 struct view_front;
 struct view_stats;
 struct net_loader;
@@ -211,6 +212,7 @@ int view_front_compose(struct browser_view *view, const char *preedit, int begin
 int view_front_commit_text(struct browser_view *view, int checked, uint64_t session, const char *text, uint32_t delete_before, uint32_t delete_after);
 int view_front_request_image(struct browser_view *view, float x, float y);
 int view_front_authenticator_answer(struct browser_view *view, uint64_t id, const struct browser_authenticator_result *result);
+int view_front_clipboard_answer(struct browser_view *view, uint64_t id, int error, const struct browser_clipboard_item *plain);
 
 /* The program's calls that wait for the script thread's answer (front.c): a settle, a dump, the page committed as it is now. */
 int view_front_settle(struct browser_view *view, double budget, unsigned flags);
@@ -271,6 +273,9 @@ int view_idle_collect(struct browser_view *view, int wait_ms);
 size_t view_idle_sweep(struct browser_view *view, uint64_t budget_us);
 struct net_loader *view_loader(const struct browser_view *view);
 struct view_stats *view_stats_of(struct browser_view *view);
+struct page *view_page_shown(struct browser_view *view);
+int view_page_loading(const struct browser_view *view, uint32_t *serial);
+void view_front_watched(const struct browser_view *view, int64_t *still_ms, int64_t *play_ms);
 void view_close_page(struct browser_view *view);
 int view_fill_snapshot(struct browser_view *view, struct view_snapshot *snapshot);
 void view_fill_answers(const struct browser_view *view, struct view_snapshot *snapshot);

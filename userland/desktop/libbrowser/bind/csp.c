@@ -208,6 +208,7 @@ static int csp_policy_decide(struct csp_check *check, const struct bind_csp_poli
 static int csp_pick(const struct bind_csp_policy *policy, const struct csp_kind *kind, int *position);
 static int csp_message(struct csp_check *check, const struct bind_csp_policy *policy, const struct csp_kind *kind, int position, struct wb_buffer *message);
 static int csp_blocked_uri(struct csp_check *check, struct wb_buffer *out);
+static int csp_form_uri(struct csp_check *check, struct wb_buffer *out);
 static int csp_frame_uri(struct csp_check *check, int console, struct wb_buffer *out);
 static int csp_event_string(struct bind_window *window, struct csp_event_values *event, const char *text, size_t length);
 static void csp_event_trace(struct vm_heap *heap, void *context);
@@ -1789,6 +1790,7 @@ csp_policy_decide(
 	int script;
 	int parser_created;
 	int matches;
+	int differs;
 	int error;
 
 	/* The directive's source list and keywords. */
@@ -1881,6 +1883,17 @@ csp_policy_decide(
 		return error;
 	if (!check->url_valid)
 		return 0;
+
+	/* A form sent to about:blank sends nothing anywhere, and no policy stops it, as other browsers hold. */
+	if (check->request->kind == BIND_CSP_FORM) {
+		differs = strcmp(check->url.scheme, "about");
+		if (differs == 0)
+			differs = strcmp(check->url.path, "blank");
+		if (differs == 0) {
+			*allowed = 1;
+			return 0;
+		}
+	}
 	error = csp_self_url(policy, &self);
 	if (error != 0)
 		return error;
@@ -2102,12 +2115,60 @@ csp_blocked_uri(
 		return error;
 	}
 
+	/* A form's URL is shown without what it may carry that names its user. */
+	if (check->request->kind == BIND_CSP_FORM) {
+		error = csp_form_uri(check, out);
+		return error;
+	}
+
 	/* Anything else shows its URL. */
 	error = wb_buffer_append_string(out, check->request->url);
 	if (error != 0)
 		return error;
 
 	/* Succeeded: the blocked URI is written. */
+	return 0;
+}
+
+/*
+ * Gives what a form's violation shows of its URL: a web URL without its
+ * credentials and fragment, and only the scheme of any other (javascript:,
+ * data:, mailto:).
+ */
+static int
+csp_form_uri(
+	struct csp_check *check,
+	struct wb_buffer *out)
+{
+	struct net_url shown;
+	char empty[1];
+	int web;
+	int error;
+
+	/* A URL that cannot be read shows nothing. */
+	error = csp_request_url(check);
+	if (error != 0)
+		return error;
+	if (!check->url_valid)
+		return 0;
+
+	/* One of no network scheme says its scheme only. */
+	web = net_http_is_web(check->url.scheme);
+	if (!web) {
+		error = wb_buffer_append_string(out, check->url.scheme);
+		return error;
+	}
+
+	/* A web URL, its credentials and fragment left out. */
+	empty[0] = '\0';
+	shown = check->url;
+	shown.username = empty;
+	shown.password = empty;
+	error = net_url_serialize(&shown, 1, out);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the URL is written. */
 	return 0;
 }
 

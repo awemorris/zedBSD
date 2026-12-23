@@ -520,6 +520,13 @@ Otherwise x86_64 code calls no arithmetic helper: integer division of up to
 64 bits and every floating-point operation, `long double` included, are
 instructions.
 
+The C library converts `long double` to and from text, and computes the
+`<math.h>` functions whose results C17 fixes, on the encodings with integer
+arithmetic: the formats and the one rounding are in `src/libc/fpformat.c`,
+used by `float-parse.c`, `format.c` and `math/long-double*.c`. On x86_64 and
+i386, `libzedbsd-compiler-rt.a`, built with a 64-bit `long double`, leaves
+these `long double` functions out.
+
 The driver defines the macros that the headers use to see the target (`__STDC__`,
 `__ZEDBSD__`, `__ELF__`, `__LP64__` and the CPU's own name, the type-size and
 limit macros, `__CHAR_UNSIGNED__` where `char` is unsigned), and

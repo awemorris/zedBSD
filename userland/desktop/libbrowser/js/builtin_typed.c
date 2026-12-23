@@ -278,7 +278,7 @@ typed_view_trace(
 	struct vm_heap *heap,
 	struct vm_cell *cell)
 {
-	vm_heap_mark_value(heap, ((struct typed_view *)cell)->buffer_object);
+	vm_heap_visit_value(heap, &((struct typed_view *)cell)->buffer_object);
 }
 
 /* Frees a buffer's bytes. */

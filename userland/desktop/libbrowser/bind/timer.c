@@ -610,15 +610,15 @@ bind_timers_trace(
 	struct vm_heap *heap,
 	struct bind_window *window)
 {
-	const struct bind_timer *timer;
+	struct bind_timer *timer;
 	size_t index;
 
 	/* Each timer's callback and arguments. */
 	for (index = 0; index < window->timers.count; index++) {
 		/* The stored timer owns both callback and argument values until removal. */
 		timer = wb_vector_at(&window->timers, index);
-		vm_heap_mark_value(heap, timer->callback);
-		vm_heap_mark_value(heap, timer->arguments);
+		vm_heap_visit_value(heap, &timer->callback);
+		vm_heap_visit_value(heap, &timer->arguments);
 		if (timer->incumbent != NULL && timer->incumbent->managed)
 			vm_heap_mark(heap, &timer->incumbent->cell);
 	}
@@ -626,7 +626,7 @@ bind_timers_trace(
 	/* The callbacks of the rendering update that is running. */
 	for (index = 0; index < window->frame_callbacks.count; index++) {
 		timer = wb_vector_at(&window->frame_callbacks, index);
-		vm_heap_mark_value(heap, timer->callback);
+		vm_heap_visit_value(heap, &timer->callback);
 		if (timer->incumbent != NULL && timer->incumbent->managed)
 			vm_heap_mark(heap, &timer->incumbent->cell);
 	}

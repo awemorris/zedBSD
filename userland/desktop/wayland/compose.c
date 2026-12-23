@@ -28,6 +28,7 @@
 #include "rdp-headless.h"
 #include "bridge.h"
 #include "netdisp.h"
+#include "userland/desktop/portable.h"
 
 #include <errno.h>
 #include <stdio.h>
@@ -73,6 +74,7 @@ static void compose_limits(struct kwl_server *server);
 static VkResult compose_refresh(struct kwl_server *server, VkDisplayKHR display, uint32_t width, uint32_t height, uint32_t *refresh);
 static VkResult compose_objects(struct kwl_compose *compose);
 static VkResult compose_pass(struct kwl_compose *compose);
+static void compose_nv12_pipeline(struct kwl_compose *compose);
 static VkResult compose_pipeline(struct kwl_compose *compose, enum kwl_draw draw, VkShaderModule vertex, VkShaderModule fragment, VkPipelineLayout layout, const VkPipelineVertexInputStateCreateInfo *custom, VkPipeline *pipeline);
 static VkResult compose_panel_pipeline(struct kwl_compose *compose);
 static void compose_pipelines_destroy(struct kwl_compose *compose);
@@ -86,6 +88,7 @@ static void compose_lists_log(struct kwl_server *server, struct kwl_object **win
 static void compose_quad_part(struct kwl_server *server, struct kwl_list *command, const struct kwl_import *import, int32_t x, int32_t y, uint32_t quad_width, uint32_t quad_height, const float *uv);
 static void compose_quad_place(struct kwl_server *server, struct kwl_list *command, const struct kwl_import *import, const float *place, const float *uv);
 static void compose_cursor_quad(struct kwl_server *server, struct kwl_list *command, const struct kwl_import *image, const struct kwl_object *surface, int32_t x, int32_t y);
+static VkDescriptorSet compose_opaque_set(struct kwl_compose *compose, const struct kwl_import *import, int linear, VkDescriptorSet fallback);
 static const struct kwl_import *surface_image(const struct kwl_object *surface);
 static void compose_cursor(struct kwl_server *server, struct kwl_list *command);
 static void compose_cursor_note(struct kwl_server *server, unsigned reason, unsigned drawn);
@@ -2621,6 +2624,9 @@ compose_objects(
 	if (result != VK_SUCCESS)
 		return result;
 	layout.pSetLayouts = &compose->nv12_set_layout;
+
+	/* NV12's vertices also take how far right chroma is sampled. */
+	range.size = 9U * sizeof(float);
 	result = vkCreatePipelineLayout(compose->device, &layout, NULL, &compose->nv12_layout);
 	if (result != VK_SUCCESS)
 		return result;
@@ -2862,25 +2868,63 @@ compose_pass(
 	if (result == VK_SUCCESS)
 		result = compose_pipeline(compose, KWL_DRAW_ALPHA, vertex, fragment, compose->layout, NULL, &compose->pipelines[KWL_DRAW_ALPHA]);
 	vkDestroyShaderModule(compose->device, fragment, NULL);
-	if (result == VK_SUCCESS) {
-		VkShaderModule nv12_fragment;
-
-		nv12_fragment = VK_NULL_HANDLE;
-		module.codeSize = sizeof(kwl_quad_nv12_frag);
-		module.pCode = kwl_quad_nv12_frag;
-		result = vkCreateShaderModule(compose->device, &module, NULL, &nv12_fragment);
-		if (result == VK_SUCCESS) {
-			result = compose_pipeline(compose, KWL_DRAW_OPAQUE, vertex, nv12_fragment, compose->nv12_layout, NULL, &compose->nv12_pipeline);
-			vkDestroyShaderModule(compose->device, nv12_fragment, NULL);
-		}
-	}
 	vkDestroyShaderModule(compose->device, vertex, NULL);
 	if (result != VK_SUCCESS)
 		return result;
 
+	/* NV12's pipeline; without it NV12 pictures are not composed. */
+	compose_nv12_pipeline(compose);
+
 	/* The glass look's pipeline. */
 	result = compose_panel_pipeline(compose);
 	return result;
+}
+
+/*
+ * Creates the pipeline of NV12 pictures.  A driver's compiler that refuses
+ * it leaves compose->nv12_pipeline VK_NULL_HANDLE and says so: the desktop
+ * still starts, and only NV12 pictures are left out when composing.
+ */
+static void
+compose_nv12_pipeline(
+	struct kwl_compose *compose)
+{
+	VkShaderModuleCreateInfo module;
+	VkShaderModule vertex;
+	VkShaderModule fragment;
+	VkResult result;
+
+	/* Its own vertex shader, which also places the chroma sample. */
+	memset(&module, 0, sizeof(module));
+	module.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
+	module.codeSize = sizeof(kwl_quad_nv12_vert);
+	module.pCode = kwl_quad_nv12_vert;
+	vertex = VK_NULL_HANDLE;
+	result = vkCreateShaderModule(compose->device, &module, NULL, &vertex);
+
+	/* The fragment shader, which converts the two planes' samples. */
+	fragment = VK_NULL_HANDLE;
+	if (result == VK_SUCCESS) {
+		module.codeSize = sizeof(kwl_quad_nv12_frag);
+		module.pCode = kwl_quad_nv12_frag;
+		result = vkCreateShaderModule(compose->device, &module, NULL, &fragment);
+	}
+
+	/* The pipeline, drawn opaque. */
+	if (result == VK_SUCCESS)
+		result = compose_pipeline(compose, KWL_DRAW_OPAQUE, vertex, fragment, compose->nv12_layout, NULL, &compose->nv12_pipeline);
+
+	/* The shaders are needed no more. */
+	if (fragment != VK_NULL_HANDLE)
+		vkDestroyShaderModule(compose->device, fragment, NULL);
+	if (vertex != VK_NULL_HANDLE)
+		vkDestroyShaderModule(compose->device, vertex, NULL);
+
+	/* A failure leaves no pipeline, and is reported. */
+	if (result != VK_SUCCESS) {
+		compose->nv12_pipeline = VK_NULL_HANDLE;
+		printf("KWL VULKAN_ERROR operation=nv12-pipeline result=%d\n", (int)result);
+	}
 }
 
 /* Creates premultiplied panel pipelines without computing unused shape modes. */
@@ -3934,6 +3978,139 @@ kwl_compose_linear_set(
 }
 
 /*
+ * Gives an image its record for drawing it opaque: its view's format and the
+ * sampler of its nearest set.  Nothing of Vulkan's is made yet.
+ */
+VkResult
+kwl_compose_opaque_prepare(
+	struct kwl_import *import,
+	VkFormat format,
+	VkSampler sampler)
+{
+	struct kwl_opaque_view *opaque;
+
+	/* The record, with no view and no sets. */
+	opaque = calloc(1, sizeof(*opaque));
+	if (opaque == NULL)
+		return VK_ERROR_OUT_OF_HOST_MEMORY;
+	opaque->format = format;
+	opaque->sampler = sampler;
+	import->opaque = opaque;
+
+	/* Succeeded. */
+	return VK_SUCCESS;
+}
+
+/*
+ * Lets go of an image's record for drawing it opaque, with whatever of its
+ * view and sets was made: called when the image's own objects are destroyed,
+ * once nothing given uses them.
+ */
+void
+kwl_compose_opaque_release(
+	struct kwl_compose *compose,
+	struct kwl_import *import)
+{
+	struct kwl_opaque_view *opaque;
+
+	/* An image that has none. */
+	opaque = import->opaque;
+	if (opaque == NULL)
+		return;
+
+	/* The sets go back for the next images; the view goes before the image. */
+	if (opaque->set != VK_NULL_HANDLE)
+		kwl_compose_set_put(compose, opaque->set);
+	if (opaque->linear_set != VK_NULL_HANDLE)
+		kwl_compose_set_put(compose, opaque->linear_set);
+	if (opaque->view != VK_NULL_HANDLE)
+		vkDestroyImageView(compose->device, opaque->view, NULL);
+	free(opaque);
+	import->opaque = NULL;
+}
+
+/*
+ * The descriptor set that samples an image with its alpha read as one, with
+ * the linear sampler or the nearest one, made the first time it is asked
+ * for.  Returns fallback (the image's own set) where the image has no record
+ * or the view or set cannot be made: a view that cannot be made is not tried
+ * again, a set the pool had none of is asked again at a later draw.  A set
+ * is written once, when it is made, and never again, so no set the GPU reads
+ * is rewritten.
+ */
+static VkDescriptorSet
+compose_opaque_set(
+	struct kwl_compose *compose,
+	const struct kwl_import *import,
+	int linear,
+	VkDescriptorSet fallback)
+{
+	struct kwl_opaque_view *opaque;
+	VkImageViewCreateInfo view;
+	VkDescriptorImageInfo image_info;
+	VkWriteDescriptorSet write;
+	VkDescriptorSet *set;
+	VkResult result;
+
+	/* No record, or one whose view already failed. */
+	opaque = import->opaque;
+	if (opaque == NULL || opaque->failed)
+		return fallback;
+
+	/* The set of the sampler asked for, once made. */
+	set = linear ? &opaque->linear_set : &opaque->set;
+	if (*set != VK_NULL_HANDLE)
+		return *set;
+
+	/* The view whose alpha reads as one (the colours as they are). */
+	if (opaque->view == VK_NULL_HANDLE) {
+		memset(&view, 0, sizeof(view));
+		view.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+		view.image = import->image;
+		view.viewType = VK_IMAGE_VIEW_TYPE_2D;
+		view.format = opaque->format;
+		view.components.a = VK_COMPONENT_SWIZZLE_ONE;
+		view.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+		view.subresourceRange.levelCount = 1U;
+		view.subresourceRange.layerCount = 1U;
+		result = vkCreateImageView(compose->device, &view, NULL, &opaque->view);
+		if (result != VK_SUCCESS) {
+			opaque->view = VK_NULL_HANDLE;
+			opaque->failed = 1U;
+			printf("KWL VULKAN_ERROR operation=opaque-view result=%d\n", (int)result);
+			return fallback;
+		}
+	}
+
+	/* A set of its own for it. */
+	result = kwl_compose_set_get(compose, set);
+	if (result != VK_SUCCESS) {
+		*set = VK_NULL_HANDLE;
+		if (!opaque->set_reported)
+			printf("KWL VULKAN_ERROR operation=opaque-set result=%d\n", (int)result);
+		opaque->set_reported = 1U;
+		return fallback;
+	}
+
+	/* The view with the sampler. */
+	memset(&image_info, 0, sizeof(image_info));
+	image_info.sampler = linear ? compose->linear_sampler : opaque->sampler;
+	image_info.imageView = opaque->view;
+	image_info.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+	memset(&write, 0, sizeof(write));
+	write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+	write.dstSet = *set;
+	write.dstBinding = 0U;
+	write.descriptorCount = 1U;
+	write.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+	write.pImageInfo = &image_info;
+	vkUpdateDescriptorSets(compose->device, 1U, &write, 0U, NULL);
+
+	/* Succeeded. */
+	return *set;
+}
+
+/*
  * Returns the image window mode samples for a surface, for the glass look.
  */
 const struct kwl_import *
@@ -3996,6 +4173,23 @@ kwl_compose_image_quad(
 {
 	/* The quad. */
 	compose_quad_part(server, command, import, x, y, width, height, uv);
+}
+
+/*
+ * Draws a part of an image (uv: left, top, right, bottom as fractions) as a
+ * quad at a place and size of the desktop given in floats (left, top,
+ * width, height), which may lie between units, in the frame being recorded.
+ */
+void
+kwl_compose_image_quad_place(
+	struct kwl_server *server,
+	struct kwl_list *command,
+	const struct kwl_import *import,
+	const float *place,
+	const float *uv)
+{
+	/* The quad. */
+	compose_quad_place(server, command, import, place, uv);
 }
 
 /*
@@ -4208,7 +4402,8 @@ compose_quad_place_mode(
 	VkDescriptorSet set;
 	VkPipeline pipeline;
 	VkPipelineLayout layout;
-	float constants[8];
+	float constants[9];
+	uint32_t constants_size;
 	float plane[4];
 	float quad[4];
 	float width;
@@ -4216,6 +4411,10 @@ compose_quad_place_mode(
 	uint64_t pixels;
 	int visible;
 	unsigned alpha;
+
+	/* NV12 has no pipeline where the driver refused its shaders. */
+	if (import->nv12 && server->compose->nv12_pipeline == VK_NULL_HANDLE)
+		return;
 
 	/* The output drawn: the anchor, or a head's part of the plane. */
 	memcpy(plane, place, sizeof(plane));
@@ -4239,6 +4438,7 @@ compose_quad_place_mode(
 	constants[2] = 2.0f * (quad[0] + quad[2]) / width - 1.0f;
 	constants[3] = 2.0f * (quad[1] + quad[3]) / height - 1.0f;
 	memcpy(&constants[4], uv, 4U * sizeof(float));
+	constants_size = 8U * sizeof(float);
 
 	/* NV12 imports use the two-plane YUV shader; RGBA/BGRA imports choose nearest or linear sampling. */
 	if (import->nv12) {
@@ -4246,6 +4446,10 @@ compose_quad_place_mode(
 		layout = server->compose->nv12_layout;
 		set = import->set;
 		alpha = 0U;
+
+		/* A quarter of a pixel of the UV plane, which is half as wide as the picture, rounded up. */
+		constants[8] = 0.25f / (float)((import->width + 1U) / 2U);
+		constants_size = 9U * sizeof(float);
 	} else {
 		enum kwl_draw draw_mode;
 
@@ -4254,6 +4458,14 @@ compose_quad_place_mode(
 		layout = server->compose->layout;
 		set = kwl_compose_image_set(server, import, plane[2], plane[3], uv);
 		alpha = (draw_mode == KWL_DRAW_ALPHA);
+
+		/*
+		 * An image drawn opaque (XRGB) may hold anything in its alpha, which
+		 * the opaque pipeline would write as it is: its view reads it as one.
+		 * The punch keeps the image's own view, as it writes the window's alpha.
+		 */
+		if (!force_opaque && import->draw == KWL_DRAW_OPAQUE)
+			set = compose_opaque_set(server->compose, import, set == import->linear_set, set);
 	}
 
 	/* The pipeline for the window's way of drawing, its image, and the strip. */
@@ -4262,7 +4474,7 @@ compose_quad_place_mode(
 	kwl_compose_count_kind(server, KWL_COUNT_QUAD, pixels);
 	kwl_batch_flush(server, command);
 	kwl_compose_bind(server, command, pipeline, layout, set);
-	kwl_list_push_constants(command, layout, VK_SHADER_STAGE_VERTEX_BIT, 0U, sizeof(constants), constants);
+	kwl_list_push_constants(command, layout, VK_SHADER_STAGE_VERTEX_BIT, 0U, constants_size, constants);
 	kwl_compose_clip_draw(server, command, quad[0], quad[1], quad[2], quad[3], KWL_QUAD_VERTICES);
 	kwl_compose_count_commands(server, 1U, 1U);
 }
@@ -6744,6 +6956,9 @@ compose_op_run(
 	if (slot->overlay_valid)
 		outcome->overlay_result = kl_backend_gpu_overlay_schedule(compose->output.swapchain, &slot->overlay);
 	outcome->present_result = vkQueuePresentKHR(compose->queue, &present);
+
+	/* Made or failed, the present is over: a commit of the video alone may follow the state now (overlay.c). */
+	portable_atomic_store(&slot->overlay_presented, 1U, PORTABLE_RELEASE);
 
 	/* Each head's image to its display after the commands. */
 	for (index = 0U; index < KWL_HEADS; index++) {

@@ -2355,8 +2355,8 @@ kwl_perf_report(
 			overlay_waiting_max = perf->overlay_waiting_max[second];
 	}
 
-	if (perf->overlay_offers != 0U || perf->overlay_replaced != 0U || overlay_return_max != 0U || overlay_waiting_max != 0U) {
-		printf("KWL PERF overlay pass_ms=%.1f pass_max_us=%.0f commits=%u commit_ms=%.1f commit_max_us=%.0f not_ready=%u not_ready_ms=%.1f replaced=%u import_max_us=%.0f",
+	if (perf->overlay_offers != 0U || perf->overlay_held != 0U || perf->overlay_replaced != 0U || overlay_return_max != 0U || overlay_waiting_max != 0U) {
+		printf("KWL PERF overlay pass_ms=%.1f pass_max_us=%.0f commits=%u commit_ms=%.1f commit_max_us=%.0f not_ready=%u not_ready_ms=%.1f held=%u replaced=%u import_max_us=%.0f",
 		    (double)perf->overlay_pass_cycles / per_ms,
 		    (double)perf->overlay_pass_max_cycles * 1000.0 / per_ms,
 		    perf->overlay_commits,
@@ -2364,6 +2364,7 @@ kwl_perf_report(
 		    (double)perf->overlay_commit_max_cycles * 1000.0 / per_ms,
 		    perf->overlay_not_ready,
 		    (double)perf->overlay_not_ready_cycles / per_ms,
+		    perf->overlay_held,
 		    perf->overlay_replaced,
 		    (double)perf->overlay_import_max_cycles * 1000.0 / per_ms);
 

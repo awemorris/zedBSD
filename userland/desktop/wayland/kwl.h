@@ -1191,7 +1191,9 @@ struct kwl_perf {
 	 * The overlay plane (overlay.c, KWL PERF overlay): the passes' time and
 	 * longest, the pictures offered, the commits of the video alone with
 	 * their time and longest, those the output could not take at once and
-	 * the time they took, the pictures replaced before the plane took them, and the longest import.
+	 * the time they took, the passes that held the video back for a frame
+	 * not presented yet, the pictures replaced before the plane took them,
+	 * and the longest import.
 	 */
 	uint64_t overlay_pass_cycles;
 	uint64_t overlay_pass_max_cycles;
@@ -1201,6 +1203,7 @@ struct kwl_perf {
 	uint64_t overlay_commit_max_cycles;
 	uint32_t overlay_not_ready;
 	uint64_t overlay_not_ready_cycles;
+	uint32_t overlay_held;
 	uint32_t overlay_replaced;
 	uint64_t overlay_import_max_cycles;
 	/*
@@ -2878,6 +2881,8 @@ void kwl_scanout_client_gone(struct kwl_server *server, struct kwl_client *clien
 int kwl_scanout_cursor_hidden(struct kwl_server *server);
 /* Hardware NV12 overlay routing (overlay.c). */
 int kwl_overlay_pass(struct kwl_server *server, struct kwl_object *top, unsigned had_other_dirty);
+int kwl_overlay_video_boxes(struct kwl_server *server, struct kwl_object *top, struct kwl_object *surface, struct kwl_overlay_box *source, struct kwl_overlay_box *destination);
+void kwl_overlay_box_add_shadowed(struct kwl_overlay_box *box, int32_t x, int32_t y, uint32_t width, uint32_t height, int32_t drop, int32_t margin);
 void kwl_overlay_init_buffer(struct kwl_object *object);
 void kwl_overlay_buffer_gone(struct kwl_server *server, struct kwl_object *buffer);
 void kwl_overlay_buffer_release(struct kwl_server *server, struct kwl_object *buffer);
@@ -2895,6 +2900,7 @@ int kwl_overlay_quiesce(struct kwl_server *server, enum kwl_overlay_why why, uin
 void kwl_overlay_caps_bind(struct kwl_server *server, struct kwl_object *factory);
 void kwl_glass_body_rect(struct kwl_server *server, const struct kwl_object *surface, int32_t *x, int32_t *y, uint32_t *width, uint32_t *height);
 int kwl_ime_popup_showing(const struct kwl_server *server);
+int kwl_ime_popup_box(struct kwl_server *server, struct kwl_overlay_box *box);
 void kwl_shot_open(struct kwl_server *server);
 void kwl_shot_close(struct kwl_server *server);
 void kwl_shot_tick(struct kwl_server *server);
@@ -3179,6 +3185,7 @@ int kwl_bluetooth_button(struct kwl_server *server, uint32_t button, uint32_t st
 int kwl_bluetooth_key(struct kwl_server *server, uint32_t key, uint32_t state);
 int kwl_bluetooth_motion(struct kwl_server *server);
 int kwl_bluetooth_is_open(void);
+int kwl_bluetooth_box(struct kwl_server *server, struct kwl_overlay_box *box);
 void kwl_bluetooth_dismiss(struct kwl_server *server, const char *via);
 unsigned kwl_bluetooth_open_output(void);
 void kwl_bluetooth_panel_state(unsigned *usable, unsigned *on, char *text, size_t size);
@@ -3376,6 +3383,7 @@ int kwl_network_button(struct kwl_server *server, uint32_t button, uint32_t stat
 int kwl_network_key(struct kwl_server *server, uint32_t key, uint32_t state);
 int kwl_network_motion(struct kwl_server *server);
 int kwl_network_is_open(void);
+int kwl_network_box(struct kwl_server *server, struct kwl_overlay_box *box);
 struct kl_backend_network *kwl_network_watch(void);
 void kwl_network_close(void);
 void kwl_network_state(struct kl_backend_network_state *state);
@@ -3405,6 +3413,7 @@ int kwl_volume_media_key(struct kwl_server *server, uint32_t key, uint32_t state
 int kwl_volume_motion(struct kwl_server *server);
 int kwl_volume_axis(struct kwl_server *server, int32_t vertical, int32_t horizontal);
 int kwl_volume_is_open(void);
+int kwl_volume_box(struct kwl_server *server, struct kwl_overlay_box *box);
 void kwl_volume_dismiss(struct kwl_server *server, const char *via);
 unsigned kwl_volume_open_output(void);
 void kwl_volume_panel_state(unsigned *value, unsigned *muted, int *sound);
@@ -3434,6 +3443,7 @@ int kwl_status_panel_button(struct kwl_server *server, uint32_t button, uint32_t
 int kwl_status_panel_motion(struct kwl_server *server);
 int kwl_status_panel_key(struct kwl_server *server, uint32_t key, uint32_t state);
 int kwl_status_panel_is_open(void);
+int kwl_status_panel_box(struct kwl_server *server, struct kwl_overlay_box *box);
 void kwl_status_panel_dismiss(struct kwl_server *server, const char *via);
 unsigned kwl_status_panel_open_output(void);
 void kwl_power_menu_init(struct kwl_server *server);
@@ -3444,6 +3454,7 @@ void kwl_power_menu_open(struct kwl_server *server, unsigned slot);
 void kwl_power_menu_dismiss(struct kwl_server *server, const char *via);
 void kwl_power_menu_close(void);
 int kwl_power_menu_is_open(void);
+int kwl_power_menu_box(struct kwl_server *server, struct kwl_overlay_box *box);
 unsigned kwl_power_menu_open_output(void);
 int kwl_power_menu_button(struct kwl_server *server, uint32_t button, uint32_t state);
 int kwl_power_menu_key(struct kwl_server *server, uint32_t key, uint32_t state);

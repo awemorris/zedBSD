@@ -174,6 +174,7 @@ kl_app_dispatch(
 	app_activity_drain(app);
 	app_bridge_drain(app);
 	app_posts_drain(app);
+	android_clipboard_step(app);
 	if (app->event_count != 0U)
 		wait = 0;
 
@@ -480,6 +481,40 @@ android_window_queue(
 
 	/* Succeeded: the input is queued. */
 	return 0;
+}
+
+/*
+ * Takes the KL_WINDOW_PASTE input of a window's paste out of the ring (the
+ * others keep their order).
+ */
+void
+android_app_forget_paste(
+	struct kl_app *app,
+	const struct kl_window *window,
+	int32_t number)
+{
+	const struct kl_app_event *event;
+	size_t kept;
+	size_t index;
+	size_t from;
+
+	/* The ring again without the paste's input. */
+	kept = 0U;
+	for (index = 0U; index < app->event_count; index++) {
+		from = (app->event_head + index) % app->event_capacity;
+		event = &app->events[from];
+		if (event->window == window &&
+		    event->kind == KL_APP_WINDOW &&
+		    event->input.kind == KL_WINDOW_PASTE &&
+		    event->input.id == number)
+			continue;
+		if (kept != index)
+			app->events[(app->event_head + kept) % app->event_capacity] = *event;
+		kept++;
+	}
+
+	/* The ring is as long as what was kept. */
+	app->event_count = kept;
 }
 
 /* Handles what the Activity queued: the windows, the input queue and the life cycle. */
