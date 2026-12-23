@@ -5707,10 +5707,10 @@ cascade_compute(
 	    (style->writing_mode != parent->writing_mode || style->writing_sideways != parent->writing_sideways))
 		style->display = CSS_DISPLAY_INLINE_BLOCK;
 
-	/* A progress bar or a meter that would be an inline box is an inline block, and one with no box of its own is not shown. */
+	/* A progress bar or a meter that would be an inline box is an inline block (unless its appearance is none), and one with no box of its own is not shown. */
 	if (pseudo == CSS_PSEUDO_ELEMENT_NONE && element->ns == DOM_NS_HTML &&
 	    (element->tag == DOM_TAG_PROGRESS || element->tag == DOM_TAG_METER)) {
-		if (style->display == CSS_DISPLAY_INLINE)
+		if (style->display == CSS_DISPLAY_INLINE && style->appearance != CSS_APPEARANCE_NONE)
 			style->display = CSS_DISPLAY_INLINE_BLOCK;
 		else if (style->display == CSS_DISPLAY_CONTENTS)
 			style->display = CSS_DISPLAY_NONE;
@@ -17692,6 +17692,10 @@ cascade_apply(
 			style->outline_width = 3.0f * engine->work.zoom_eff;
 		if (property == CSS_PROP_COLUMN_RULE_WIDTH)
 			style->column_rule_width = 3.0f * engine->work.zoom_eff;
+
+		/* The initial appearance is none: that of a control is the user agent's, which only a revert brings back. */
+		if (property == CSS_PROP_APPEARANCE && value->keyword == 0)
+			style->appearance = CSS_APPEARANCE_NONE;
 
 		/* The initial family is the UA's default, the serif generic. */
 		if (property == CSS_PROP_FONT_FAMILY) {
