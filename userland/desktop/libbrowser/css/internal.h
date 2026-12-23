@@ -588,7 +588,8 @@ struct css_selector {
  * A sum of lengths of the kinds calc() mixes, each the number of its unit:
  * pixels (the absolute units converted), percentages, font-relative and
  * viewport-relative lengths, and at most one min(), max() or clamp()
- * inside it times a factor (nested, in the parse's arena).
+ * inside it times a factor (nested, in the parse's arena; two or more
+ * such functions are held as a sum of them, itself nested).
  * The cascade turns it into pixels and a percentage the layout resolves.
  */
 struct css_calc_sum {
@@ -613,7 +614,8 @@ struct css_calc_sum {
 
 /*
  * A calc(), min(), max() or clamp() length: one sum, or the
- * least or greatest of several, or the middle one of three.
+ * least or greatest of several, or the middle one of three.  Nested in
+ * a sum, a calculation of several sums adds them.
  */
 struct css_calc {
 	int operation;

@@ -1590,7 +1590,7 @@ static int values_calc_product(struct wb_arena *arena, const struct css_token *t
 static int values_calc_value(struct wb_arena *arena, const struct css_token *tokens, size_t count, size_t *index, struct values_term *term);
 static void values_calc_scale(struct css_calc_sum *sum, float factor);
 static float values_calc_times(float field, float factor, int *held);
-static int values_calc_add(struct css_calc_sum *sum, const struct css_calc_sum *other, float sign);
+static int values_calc_add(struct wb_arena *arena, struct css_calc_sum *sum, const struct css_calc_sum *other, float sign);
 static int values_calc_has_percent(const struct css_calc *calc);
 /* The types a calculation can have while it is parsed. */
 #define VALUES_FIXED_NUMBER 0
@@ -8555,7 +8555,7 @@ values_position_place(
 		if (error != 0)
 			return error;
 	}
-	error = values_calc_add(&calc->sums[0], &other, -1.0f);
+	error = values_calc_add(parse->arena, &calc->sums[0], &other, -1.0f);
 	if (error != 0)
 		return error;
 
@@ -9499,8 +9499,8 @@ values_calc_sum(
 			continue;
 		}
 
-		/* Two lengths (with one min(), max() or clamp() between them at most). */
-		error = values_calc_add(&term->sum, &right.sum, sign);
+		/* Two lengths, each of which may hold a min(), max() or clamp(). */
+		error = values_calc_add(arena, &term->sum, &right.sum, sign);
 		if (error != 0)
 			return error;
 	}
@@ -9914,25 +9914,38 @@ values_columns(
 }
 
 /*
- * Adds (sign 1) or subtracts (sign -1) one sum to or from another; two
- * sums that each hold a min(), max() or clamp() are not added in this
- * pass (EINVAL).
+ * Adds (sign 1) or subtracts (sign -1) one sum to or from another.  When
+ * both hold a min(), max() or clamp(), the two functions become the
+ * arguments of a calculation that adds them (in the arena), which the
+ * sum holds times one.
  */
 static int
 values_calc_add(
+	struct wb_arena *arena,
 	struct css_calc_sum *sum,
 	const struct css_calc_sum *other,
 	float sign)
 {
-	/* The other's function, when it has one, becomes the sum's. */
-	if (other->nested != NULL) {
-		/* This representation owns at most one nested nonlinear expression. */
-		if (sum->nested != NULL)
-			return EINVAL;
+	struct css_calc *both;
 
-		/* Retains the single arena child and applies the addition sign to its factor. */
+	/* The other's function, when it has one, becomes the sum's. */
+	if (other->nested != NULL && sum->nested == NULL) {
+		/* Retains the arena child and applies the addition sign to its factor. */
 		sum->nested = other->nested;
 		sum->nested_factor = sign * other->nested_factor;
+	} else if (other->nested != NULL) {
+		/* A sum holds one function: the two, each times its factor, are added in a calculation of their own. */
+		both = wb_arena_zalloc(arena, sizeof(*both));
+		if (both == NULL)
+			return ENOMEM;
+		both->operation = CSS_CALC_SUM;
+		both->count = 2U;
+		both->sums[0].nested = sum->nested;
+		both->sums[0].nested_factor = sum->nested_factor;
+		both->sums[1].nested = other->nested;
+		both->sums[1].nested_factor = sign * other->nested_factor;
+		sum->nested = both;
+		sum->nested_factor = 1.0f;
 	}
 
 	/* Each kind of length. */
@@ -15758,7 +15771,7 @@ values_computed_sum(
 	return 1;
 }
 
-/* The pixels a min(), max() or clamp() of lengths picks; 0 when one of them holds a percentage or cannot be computed. */
+/* The pixels a min(), max() or clamp() of lengths picks (a sum of functions adds them); 0 when one of them holds a percentage or cannot be computed. */
 static int
 values_computed_pick(
 	const struct css_calc *calc,
@@ -15778,7 +15791,11 @@ values_computed_pick(
 			return 0;
 	}
 	result = values[0];
-	if (calc->operation == CSS_CALC_MIN) {
+	if (calc->operation == CSS_CALC_SUM) {
+		/* A sum of several arguments (functions a sum holds together) adds them. */
+		for (index = 1; index < calc->count; index++)
+			result += values[index];
+	} else if (calc->operation == CSS_CALC_MIN) {
 		for (index = 1; index < calc->count; index++)
 			result = fmin(result, values[index]);
 	} else if (calc->operation == CSS_CALC_MAX) {

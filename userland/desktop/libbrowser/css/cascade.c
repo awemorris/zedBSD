@@ -8870,6 +8870,14 @@ cascade_calc(
 			any_percent = 1;
 	}
 
+	/* Functions a sum holds together are the arguments of a sum, which adds them. */
+	if (calc->operation == CSS_CALC_SUM) {
+		for (index = 1; index < calc->count; index++) {
+			values[0] += values[index];
+			percents[0] += percents[index];
+		}
+	}
+
 	/* A sum keeps its percentage for the layout. */
 	length.value = values[0];
 	length.unit = CSS_UNIT_PX;
