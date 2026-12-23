@@ -260,7 +260,7 @@ LIMIT=10
 {
 	printf 'A := '
 	repeat 300000 '\\'
-	printf 'z # comment\n$(info $(words $(A)) $(patsubst %z,z,$(A)))\n'
+	printf 'z # comment\n$(info $(words $(A)) $(patsubst %%z,z,$(A)))\n'
 	printf 'all: ; @:\n'
 } >"$WORK/long.mk"
 check "long: backslashes in a value" "1 z" <"$WORK/long.mk"
