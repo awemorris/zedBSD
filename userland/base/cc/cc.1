@@ -363,10 +363,13 @@ The option does not make
 unnecessary, because the headers are read from the sysroot.
 .TP
 .B \-MD
-Write a make dependency rule for each C source operand while compiling it,
-listing the source and every header it included.
+Write a make dependency rule for each C source operand and each assembly
+source of suffix
+.B .S
+while compiling it, listing the source and every header it included.
 The compiling goes on.
-The option has none on an assembly source that is compiled.
+The option has none on an assembly source of suffix
+.BR .s .
 The name of the dependency file is the one given with
 .BR \-MF ,
 or else the name of the object file the source makes (the one named by
