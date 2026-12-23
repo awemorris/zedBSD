@@ -124,6 +124,9 @@ wanted, so that the order of the archives does not matter, and
 and
 .B \-\-end\-group
 change nothing.
+An archive is searched until it gives nothing more before the next one is, so
+a name that a member of an archive asks for comes from that archive when it
+defines the name.
 .IP
 The archives named before a shared object are searched in this way before the
 shared object is read.

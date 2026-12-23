@@ -240,6 +240,7 @@ lk_search_archives(
 	size_t archive_index;
 	size_t member;
 	int loaded;
+	int again;
 	int needed;
 	int status;
 	int failed;
@@ -248,28 +249,34 @@ lk_search_archives(
 	if (ctx->archives_searched != 0)
 		return 0;
 
-	/* Passes over every archive in command order until a pass loads nothing: a loaded member can refer to a member before it or in another archive. */
+	/* Passes over every archive in command order until a pass loads nothing: a loaded member can refer to a member of an archive before its own. */
 	failed = 0;
 	do {
 		loaded = 0;
 		for (archive_index = 0; archive_index < ctx->archives.count; archive_index++) {
 			archive = *(struct lk_archive **)zc_vec_at(&ctx->archives, archive_index);
 
-			/* Members are looked at in archive order, so the order they are loaded in is fixed. */
-			for (member = 0; member < archive->member_count; member++) {
-				entry = &archive->members[member];
-				if (entry->loaded != 0 || entry->object == NULL)
-					continue;
+			/* Searches one archive until it gives nothing more, so that what its members ask for comes from it before a later archive. */
+			do {
+				again = 0;
 
-				/* Loads the member that defines a name some file needs. */
-				needed = member_is_needed(ctx, archive, member);
-				if (needed == 0)
-					continue;
-				status = lk_load_archive_member(ctx, archive, member);
-				if (status != 0)
-					failed = 1;
-				loaded = 1;
-			}
+				/* Members are looked at in archive order, so the order they are loaded in is fixed. */
+				for (member = 0; member < archive->member_count; member++) {
+					entry = &archive->members[member];
+					if (entry->loaded != 0 || entry->object == NULL)
+						continue;
+
+					/* Loads the member that defines a name some file needs. */
+					needed = member_is_needed(ctx, archive, member);
+					if (needed == 0)
+						continue;
+					status = lk_load_archive_member(ctx, archive, member);
+					if (status != 0)
+						failed = 1;
+					loaded = 1;
+					again = 1;
+				}
+			} while (again != 0);
 		}
 	} while (loaded != 0);
 
