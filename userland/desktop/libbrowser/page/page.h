@@ -1513,6 +1513,8 @@ void page_auto_reveal(void *context, struct dom_node *node);
 void page_publish_waiting(struct page *page);
 /* Tells whether a node of the page's own document has a box in the layout, by the box index (the layout must be current). */
 int page_node_has_box(struct page *page, const struct dom_node *node);
+/* Tells whether a node's box in the last layout shows a picture at a density (0 when no layout stands to tell). */
+int page_node_shows(struct page *page, const struct dom_node *node, const struct img_bitmap *image, float density);
 /* Tells whether an element of the page whose animation only turns may be in sight (0: hidden, or far out of the view; CSS_MOTIONS_SEEN_UNSURE; a css_motions_mark test). */
 int page_turn_seen(void *context, const struct dom_element *element);
 int page_pseudo_box(void *context, struct dom_node *node, int pseudo, struct bind_box *box);
