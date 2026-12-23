@@ -34,6 +34,7 @@
 #include "h264sw-transform.h"
 #include "h264sw-weight.h"
 
+struct h264sw_dsp;
 struct h264sw_recon_threads;
 
 /*
@@ -161,6 +162,9 @@ struct h264sw_mb_job {
  * NULL when the caller does it all; with them, rows_done and deblock_row
  * are kept under the threads' mutex, and job_head and job_count are not
  * used.
+ * dsp: the table of sample operations the decoder was made with, NULL for
+ * the fastest one there is.  Nothing reads it yet: there is only the C
+ * code.
  */
 struct h264sw_picture_ctx {
 	struct h264sw_frame *frame;
@@ -184,6 +188,7 @@ struct h264sw_picture_ctx {
 	unsigned deblock_row;
 	int filter;
 	struct h264sw_recon_threads *threads;
+	const struct h264sw_dsp *dsp;
 };
 
 /*
