@@ -210,6 +210,82 @@ same('anchors receiver', function () {
   return Object.getOwnPropertyDescriptor(Document.prototype, 'anchors').get.call(a);
 }, 'TypeError: Illegal invocation');
 
+// The nodes a document makes: CDATA sections and processing instructions.
+operationShape(Document.prototype, 'createCDATASection', 1);
+operationShape(Document.prototype, 'createProcessingInstruction', 2);
+function made(node) { return [Object.prototype.toString.call(node), node.length, node.nodeName]; }
+function documentError(name, operation, rest) {
+  return name + ": Failed to execute '" + operation + "' on 'Document': " + rest;
+}
+same('cdata in html', function () { return document.createCDATASection('a'); },
+  documentError('NotSupportedError', 'createCDATASection', 'This operation is not supported for HTML documents.'));
+same('cdata in xml', function () { return made(x.createCDATASection('a')); }, ['[object CDATASection]', 1, '#cdata-section']);
+same('cdata with its end', function () { return x.createCDATASection('a]]>'); },
+  documentError('InvalidCharacterError', 'createCDATASection', "String cannot contain ']]>' since that is the end delimiter of a CData section."));
+same('cdata without argument', function () { return x.createCDATASection(); },
+  documentError('TypeError', 'createCDATASection', '1 argument required, but only 0 present.'));
+same('instruction', function () { return made(document.createProcessingInstruction('a', 'b')); }, ['[object ProcessingInstruction]', 1, 'a']);
+same('instruction of xml', function () { return made(document.createProcessingInstruction('xml', 'b')); }, ['[object ProcessingInstruction]', 1, 'xml']);
+same('instruction with a colon', function () { return document.createProcessingInstruction('a:b', 'c').target; }, 'a:b');
+same('instruction astral name', function () { return document.createProcessingInstruction('\ud800\udc00', 'c').target.length; }, 2);
+same('instruction data with its end', function () { return document.createProcessingInstruction('a', '?>'); },
+  documentError('InvalidCharacterError', 'createProcessingInstruction', "The data provided ('?>') contains '?>'."));
+same('instruction bad name', function () { return document.createProcessingInstruction('1', 'b'); },
+  documentError('InvalidCharacterError', 'createProcessingInstruction', "The target provided ('1') is not a valid name."));
+['', 'a b', '-a', '\ud800', '\udc00a'].forEach(function (name) {
+  same('instruction refuses ' + JSON.stringify(name), function () { return document.createProcessingInstruction(name, 'b') && 'made'; },
+    documentError('InvalidCharacterError', 'createProcessingInstruction',
+      "The target provided ('" + name.replace(/[\ud800-\udfff]/g, '\ufffd') + "') is not a valid name."));
+});
+same('instruction few', function () { return document.createProcessingInstruction('xml'); },
+  documentError('TypeError', 'createProcessingInstruction', '2 arguments required, but only 1 present.'));
+
+// The document's last modification time, in local time.
+accessorShape(Document.prototype, 'lastModified', false);
+var stamp = /^\d\d\/\d\d\/\d{4} \d\d:\d\d:\d\d$/;
+same('last modified shape', function () { return [stamp.test(document.lastModified), stamp.test(x.lastModified)]; }, [true, true]);
+same('last modified is now', function () {
+  var text = x.lastModified;
+  var parts = text.split(/[\/ :]/).map(Number);
+  var at = new Date(parts[2], parts[0] - 1, parts[1], parts[3], parts[4], parts[5]);
+  return Math.abs(Date.now() - at.getTime()) < 60000;
+}, true);
+
+// The body's color attributes through the document.
+['bgColor', 'fgColor', 'linkColor', 'vlinkColor', 'alinkColor'].forEach(function (name) { accessorShape(Document.prototype, name, true); });
+same('colors read', function () { return [document.bgColor, document.fgColor, document.linkColor, x.bgColor]; }, ['red', 'blue', '', '']);
+same('colors write', function () {
+  document.linkColor = 'green';
+  document.vlinkColor = 5;
+  document.alinkColor = undefined;
+  return [document.body.getAttribute('link'), document.body.getAttribute('vlink'), document.body.getAttribute('alink')];
+}, ['green', '5', 'undefined']);
+same('color null', function () { document.bgColor = null; return document.body.getAttribute('bgcolor'); }, '');
+same('color without body', function () { x.bgColor = 'red'; return x.bgColor; }, '');
+same('color of a frameset', function () {
+  var html = document.implementation.createHTMLDocument('t');
+  html.body.remove();
+  html.documentElement.appendChild(html.createElement('frameset'));
+  html.bgColor = 'red';
+  return [html.bgColor, html.body.hasAttribute('bgcolor')];
+}, ['', false]);
+same('color conversion runs before the body', function () {
+  var seen = [];
+  var html = document.implementation.createHTMLDocument('t');
+  html.fgColor = { toString: function () { seen.push(!!html.body); return 'navy'; } };
+  return [seen, html.body.getAttribute('text')];
+}, [[true], 'navy']);
+
+// The visibility under its WebKit names, and the methods that do nothing.
+accessorShape(Document.prototype, 'webkitHidden', false);
+accessorShape(Document.prototype, 'webkitVisibilityState', false);
+same('webkit visibility', function () { return [document.webkitHidden, document.webkitVisibilityState]; }, [false, 'visible']);
+['clear', 'captureEvents', 'releaseEvents'].forEach(function (name) {
+  operationShape(Document.prototype, name, 0);
+  same('nothing ' + name, function () { var result = document[name](); return result === undefined ? 'undefined' : result; }, 'undefined');
+  same('nothing receiver ' + name, function () { return Document.prototype[name].call(a); }, 'TypeError: Illegal invocation');
+});
+
 console.log('SURFACE DONE ' + passed + ' ' + failed);
 </script>
 </body></html>

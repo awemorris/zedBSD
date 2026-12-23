@@ -1215,6 +1215,8 @@ unsigned page_policy_sandbox(const char *headers, size_t headers_length);
 /* Tells whether a response's Content-Disposition makes it a file to save rather than a document to show (frame-policy.c). */
 int page_policy_attachment(const char *headers, size_t headers_length);
 int page_origin_sandboxed(const struct page *page);
+/* Reads an HTTP date of the preferred form into seconds since 1970; 0 for another form (media.c). */
+int page_http_date(const char *text, size_t length, int64_t *seconds);
 /* Gives a window the Content-Security-Policies a response's headers carry (frame-policy.c). */
 int page_policy_install(struct bind_window *window, int status, const char *headers, size_t headers_length, const char *self);
 /* Puts the page's document in the sandbox its headers set, before its first script runs (page.c). */

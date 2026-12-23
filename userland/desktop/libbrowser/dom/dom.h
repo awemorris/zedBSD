@@ -840,6 +840,9 @@ struct dom_document {
 	/* Loaded Documents own their final URL and normalized declared MIME essence. */
 	struct vm_string *resource_url;
 	struct vm_string *resource_mime;
+	/* What document.lastModified reads once last_modified_known: the response's Last-Modified time in milliseconds since 1970 (else the current time). */
+	double last_modified;
+	int last_modified_known;
 	/* What document.referrer reads (NULL: the empty string): the Referer the document's request carried. */
 	struct vm_string *referrer;
 	/*

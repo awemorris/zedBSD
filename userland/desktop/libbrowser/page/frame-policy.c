@@ -538,6 +538,8 @@ page_policy_install(
 	struct wb_buffer declared;
 	int referrer;
 	int found;
+	int64_t modified;
+	int dated;
 	int error;
 
 	/* The status code of an HTTP response (another scheme's answer has none, though the loader may say 200). */
@@ -568,6 +570,13 @@ page_policy_install(
 				error = wb_buffer_append_string(&declared, ", ");
 			if (error == 0)
 				error = wb_buffer_append(&declared, value, value_length);
+			continue;
+		}
+		if (policy_equal(name, name_length, "last-modified")) {
+			/* A date of another form leaves the document without one. */
+			dated = page_http_date(value, value_length, &modified);
+			if (dated)
+				bind_document_set_last_modified(window, modified);
 			continue;
 		}
 		report_only = 0;

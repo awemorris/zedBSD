@@ -14,6 +14,7 @@
 #include "bind/internal.h"
 #include "html/html.h"
 #include "net/net.h"
+#include "xml/xml.h"
 
 #include <errno.h>
 #include <math.h>
@@ -60,6 +61,26 @@ static int document_namespace_id(const struct vm_string *uri);
 static int document_create_text_node(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int document_create_comment(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int document_create_fragment(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int document_create_cdata_section(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int document_create_processing_instruction(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int document_create_made(struct vm_realm *realm, struct dom_document *document, struct dom_node *node, vm_value *result);
+static int document_require(struct vm_realm *realm, const char *operation, unsigned required, unsigned count);
+static int document_refuse_data(struct vm_realm *realm, const char *operation, const char *before, const struct vm_string *text, const char *after);
+static int document_last_modified(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static struct dom_element *document_color_body(struct dom_document *document);
+static int document_color_get(struct vm_realm *realm, vm_value this_value, const char *attribute, vm_value *result);
+static int document_color_set(struct vm_realm *realm, vm_value this_value, const char *attribute, const vm_value *args, unsigned count);
+static int document_bg_color_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int document_bg_color_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int document_fg_color_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int document_fg_color_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int document_link_color_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int document_link_color_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int document_vlink_color_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int document_vlink_color_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int document_alink_color_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int document_alink_color_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int document_obsolete_nothing(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int document_element_from_point(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int document_elements_from_point(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int document_cookie_window(struct dom_document *document, struct bind_window **window, int *opaque, struct wb_buffer *url);
@@ -105,6 +126,14 @@ static const struct bind_attribute document_attributes[] = {
 	{ "referrer", document_referrer, NULL },
 	{ "hidden", document_hidden, NULL },
 	{ "visibilityState", document_visibility_state, NULL },
+	{ "webkitHidden", document_hidden, NULL },
+	{ "webkitVisibilityState", document_visibility_state, NULL },
+	{ "lastModified", document_last_modified, NULL },
+	{ "bgColor", document_bg_color_get, document_bg_color_set },
+	{ "fgColor", document_fg_color_get, document_fg_color_set },
+	{ "linkColor", document_link_color_get, document_link_color_set },
+	{ "vlinkColor", document_vlink_color_get, document_vlink_color_set },
+	{ "alinkColor", document_alink_color_get, document_alink_color_set },
 	{ "compatMode", document_compat_mode, NULL },
 	{ "designMode", document_design_mode_get, document_design_mode_set },
 	{ "characterSet", document_character_set, NULL },
@@ -149,6 +178,11 @@ static const struct bind_operation document_operations[] = {
 	{ "createTextNode", 1, document_create_text_node },
 	{ "createComment", 1, document_create_comment },
 	{ "createDocumentFragment", 0, document_create_fragment },
+	{ "createCDATASection", 1, document_create_cdata_section },
+	{ "createProcessingInstruction", 2, document_create_processing_instruction },
+	{ "clear", 0, document_obsolete_nothing },
+	{ "captureEvents", 0, document_obsolete_nothing },
+	{ "releaseEvents", 0, document_obsolete_nothing },
 	{ "createEvent", 1, bind_document_create_event },
 	{ "createTreeWalker", 1, bind_create_tree_walker },
 	{ "createNodeIterator", 1, bind_create_node_iterator },
@@ -3143,6 +3177,618 @@ document_create_fragment(
 		return status;
 
 	/* Succeeded: the fragment is made. */
+	return 0;
+}
+
+/* Makes a CDATA section of the document (createCDATASection), which an HTML document refuses. */
+static int
+document_create_cdata_section(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_document *document;
+	struct dom_node *node;
+	struct vm_string *string;
+	struct wb_units units;
+	size_t index;
+	int status;
+
+	/* The document and its one argument. */
+	status = document_this(realm, this_value, &document);
+	if (status != 0)
+		return status;
+	status = document_require(realm, "createCDATASection", 1U, count);
+	if (status != 0)
+		return status;
+	status = bind_to_string(realm, args[0], &string);
+	if (status != 0)
+		return status;
+
+	/* An HTML document has no CDATA sections. */
+	if (document->content == DOM_CONTENT_HTML) {
+		status = bind_throw_dom(realm, "NotSupportedError",
+		    "Failed to execute 'createCDATASection' on 'Document': This operation is not supported for HTML documents.");
+		return status;
+	}
+
+	/* The characters, which may not hold the section's own end. */
+	wb_units_init(&units);
+	status = vm_string_append_units(string, &units);
+	if (status != 0) {
+		wb_units_release(&units);
+		return status;
+	}
+	for (index = 0; index + 2U < units.length; index++) {
+		if (units.data[index] == ']' && units.data[index + 1U] == ']' && units.data[index + 2U] == '>') {
+			wb_units_release(&units);
+			status = bind_throw_dom(realm, "InvalidCharacterError",
+			    "Failed to execute 'createCDATASection' on 'Document': String cannot contain ']]>' since that is the end delimiter of a CData section.");
+			return status;
+		}
+	}
+
+	/* The node and its object. */
+	status = dom_cdata_create(document, units.data, units.length, &node);
+	wb_units_release(&units);
+	if (status != 0)
+		return status;
+	status = document_create_made(realm, document, node, result);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the section is made. */
+	return 0;
+}
+
+/* Makes a processing instruction of the document (createProcessingInstruction). */
+static int
+document_create_processing_instruction(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_document *document;
+	struct dom_node *node;
+	struct vm_string *target;
+	struct vm_string *data;
+	struct vm_cell *target_root;
+	struct wb_units units;
+	struct wb_units name;
+	size_t index;
+	int valid;
+	int status;
+
+	/* The document and both arguments. */
+	status = document_this(realm, this_value, &document);
+	if (status != 0)
+		return status;
+	status = document_require(realm, "createProcessingInstruction", 2U, count);
+	if (status != 0)
+		return status;
+
+	/* The target stays rooted while the data's conversion runs script. */
+	status = bind_to_string(realm, args[0], &target);
+	if (status != 0)
+		return status;
+	target_root = &target->cell;
+	status = vm_heap_add_root(realm->heap, &target_root);
+	if (status != 0)
+		return status;
+	wb_units_init(&name);
+	wb_units_init(&units);
+	status = bind_to_string(realm, args[1], &data);
+	if (status != 0)
+		goto cleanup;
+
+	/* Copies of both strings' characters. */
+	status = vm_string_append_units(target, &name);
+	if (status != 0)
+		goto cleanup;
+	status = vm_string_append_units(data, &units);
+	if (status != 0)
+		goto cleanup;
+
+	/* The target must be an XML name. */
+	valid = xml_name_is_valid(name.data, name.length);
+	if (!valid) {
+		status = document_refuse_data(realm, "createProcessingInstruction", "The target provided ('", target, "') is not a valid name.");
+		goto cleanup;
+	}
+
+	/* The data may not hold the instruction's own end. */
+	for (index = 0; index + 1U < units.length; index++) {
+		if (units.data[index] == '?' && units.data[index + 1U] == '>') {
+			status = document_refuse_data(realm, "createProcessingInstruction", "The data provided ('", data, "') contains '?>'.");
+			goto cleanup;
+		}
+	}
+
+	/* The node and its object. */
+	status = dom_pi_create(document, target, units.data, units.length, &node);
+	if (status != 0)
+		goto cleanup;
+	status = document_create_made(realm, document, node, result);
+
+cleanup:
+	/* The copies and the root are this call's own. */
+	wb_units_release(&name);
+	wb_units_release(&units);
+	vm_heap_remove_root(realm->heap, &target_root);
+
+	/* Reports a refusal or a failure. */
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the instruction is made. */
+	return 0;
+}
+
+/* Gives a new node of the document its object, the node rooted while it is made. */
+static int
+document_create_made(
+	struct vm_realm *realm,
+	struct dom_document *document,
+	struct dom_node *node,
+	vm_value *result)
+{
+	struct vm_cell *node_root;
+	int status;
+
+	/* Nothing else holds the node yet. */
+	node_root = &node->cell;
+	status = vm_heap_add_root(document->heap, &node_root);
+	if (status != 0)
+		return status;
+
+	/* Its object. */
+	status = bind_wrap(bind_window_of(realm), node, result);
+	vm_heap_remove_root(document->heap, &node_root);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the object is made. */
+	return 0;
+}
+
+/* Throws the TypeError of an operation of Document that was called with too few arguments. */
+static int
+document_require(
+	struct vm_realm *realm,
+	const char *operation,
+	unsigned required,
+	unsigned count)
+{
+	const char *plural;
+	char message[160];
+	int status;
+
+	/* Enough arguments. */
+	if (count >= required)
+		return 0;
+
+	/* One argument, or several. */
+	plural = "arguments";
+	if (required == 1U)
+		plural = "argument";
+	snprintf(message, sizeof(message), "Failed to execute '%s' on 'Document': %u %s required, but only %u present.",
+		 operation, required, plural, count);
+	status = vm_throw_type_error(realm, message);
+	return status;
+}
+
+/* Throws an InvalidCharacterError whose message quotes the refused string between two parts. */
+static int
+document_refuse_data(
+	struct vm_realm *realm,
+	const char *operation,
+	const char *before,
+	const struct vm_string *text,
+	const char *after)
+{
+	struct wb_buffer message;
+	int status;
+
+	/* The message names the operation and the text, as other browsers do. */
+	wb_buffer_init(&message);
+	status = wb_buffer_printf(&message, "Failed to execute '%s' on 'Document': %s", operation, before);
+	if (status != 0) {
+		wb_buffer_release(&message);
+		return status;
+	}
+	status = vm_string_to_utf8(text, &message);
+	if (status != 0) {
+		wb_buffer_release(&message);
+		return status;
+	}
+	status = wb_buffer_append_string(&message, after);
+	if (status != 0) {
+		wb_buffer_release(&message);
+		return status;
+	}
+
+	/* The exception. */
+	status = bind_throw_dom(realm, "InvalidCharacterError", wb_buffer_string(&message));
+	wb_buffer_release(&message);
+	return status;
+}
+
+/* Reports when the document was last modified, as MM/DD/YYYY hh:mm:ss in local time (lastModified). */
+static int
+document_last_modified(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_document *document;
+	double time;
+	int fields[6];
+	char text[64];
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The document. */
+	status = document_this(realm, this_value, &document);
+	if (status != 0)
+		return status;
+
+	/* The response's time, or now when it gave none. */
+	if (document->last_modified_known)
+		time = document->last_modified;
+	else
+		time = js_date_current(realm);
+
+	/* Its local calendar fields. */
+	js_date_local_fields(time, fields);
+	snprintf(text, sizeof(text), "%02d/%02d/%04d %02d:%02d:%02d", fields[1], fields[2], fields[0], fields[3], fields[4], fields[5]);
+	status = bind_string(realm, text, result);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the text is reported. */
+	return 0;
+}
+
+/* Finds the body element whose attributes the document's colors are (NULL: none, or a frameset). */
+static struct dom_element *
+document_color_body(
+	struct dom_document *document)
+{
+	struct dom_element *body;
+
+	/* Only an HTML body carries them. */
+	body = document_html_child(document, DOM_TAG_BODY);
+	return body;
+}
+
+/* Reports a color attribute of the body, "" without the body or the attribute. */
+static int
+document_color_get(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const char *attribute,
+	vm_value *result)
+{
+	struct dom_document *document;
+	struct dom_element *body;
+	struct vm_string *value;
+	int status;
+
+	/* The document and its body. */
+	status = document_this(realm, this_value, &document);
+	if (status != 0)
+		return status;
+	body = document_color_body(document);
+
+	/* The attribute, when both exist. */
+	value = NULL;
+	if (body != NULL)
+		value = dom_attribute_ascii(body, attribute);
+	if (value != NULL) {
+		*result = vm_value_cell(value);
+		return 0;
+	}
+
+	/* Succeeded: nothing to reflect reads as empty. */
+	status = bind_string(realm, "", result);
+	if (status != 0)
+		return status;
+	return 0;
+}
+
+/* Writes a color attribute of the body; null writes "", and a document without the body keeps nothing. */
+static int
+document_color_set(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const char *attribute,
+	const vm_value *args,
+	unsigned count)
+{
+	struct dom_document *document;
+	struct dom_element *body;
+	struct vm_string *string;
+	vm_value value;
+	int status;
+
+	/* The document. */
+	status = document_this(realm, this_value, &document);
+	if (status != 0)
+		return status;
+
+	/* The text is converted before the body is looked for, as the script may change the tree meanwhile. */
+	value = js_argument(args, count, 0);
+	if (value == VM_VALUE_NULL) {
+		status = bind_string(realm, "", &value);
+		if (status != 0)
+			return status;
+	}
+	status = bind_to_string(realm, value, &string);
+	if (status != 0)
+		return status;
+
+	/* The body's attribute. */
+	body = document_color_body(document);
+	if (body == NULL)
+		return 0;
+	status = bind_reflection_write(realm, body, attribute, vm_value_cell(string));
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the attribute is written. */
+	return 0;
+}
+
+/* Reports the body's bgcolor attribute (bgColor). */
+static int
+document_bg_color_get(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The body's attribute. */
+	status = document_color_get(realm, this_value, "bgcolor", result);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the color is reported. */
+	return 0;
+}
+
+/* Writes the body's bgcolor attribute (bgColor). */
+static int
+document_bg_color_set(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	int status;
+
+	/* The body's attribute. */
+	status = document_color_set(realm, this_value, "bgcolor", args, count);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the setter reports nothing. */
+	*result = VM_VALUE_UNDEFINED;
+	return 0;
+}
+
+/* Reports the body's text attribute (fgColor). */
+static int
+document_fg_color_get(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The body's attribute. */
+	status = document_color_get(realm, this_value, "text", result);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the color is reported. */
+	return 0;
+}
+
+/* Writes the body's text attribute (fgColor). */
+static int
+document_fg_color_set(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	int status;
+
+	/* The body's attribute. */
+	status = document_color_set(realm, this_value, "text", args, count);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the setter reports nothing. */
+	*result = VM_VALUE_UNDEFINED;
+	return 0;
+}
+
+/* Reports the body's link attribute (linkColor). */
+static int
+document_link_color_get(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The body's attribute. */
+	status = document_color_get(realm, this_value, "link", result);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the color is reported. */
+	return 0;
+}
+
+/* Writes the body's link attribute (linkColor). */
+static int
+document_link_color_set(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	int status;
+
+	/* The body's attribute. */
+	status = document_color_set(realm, this_value, "link", args, count);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the setter reports nothing. */
+	*result = VM_VALUE_UNDEFINED;
+	return 0;
+}
+
+/* Reports the body's vlink attribute (vlinkColor). */
+static int
+document_vlink_color_get(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The body's attribute. */
+	status = document_color_get(realm, this_value, "vlink", result);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the color is reported. */
+	return 0;
+}
+
+/* Writes the body's vlink attribute (vlinkColor). */
+static int
+document_vlink_color_set(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	int status;
+
+	/* The body's attribute. */
+	status = document_color_set(realm, this_value, "vlink", args, count);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the setter reports nothing. */
+	*result = VM_VALUE_UNDEFINED;
+	return 0;
+}
+
+/* Reports the body's alink attribute (alinkColor). */
+static int
+document_alink_color_get(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The body's attribute. */
+	status = document_color_get(realm, this_value, "alink", result);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the color is reported. */
+	return 0;
+}
+
+/* Writes the body's alink attribute (alinkColor). */
+static int
+document_alink_color_set(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	int status;
+
+	/* The body's attribute. */
+	status = document_color_set(realm, this_value, "alink", args, count);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the setter reports nothing. */
+	*result = VM_VALUE_UNDEFINED;
+	return 0;
+}
+
+/* Does nothing, as the standard says of clear, captureEvents and releaseEvents. */
+static int
+document_obsolete_nothing(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_document *document;
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The receiver must still be a document. */
+	status = document_this(realm, this_value, &document);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: nothing changes. */
+	*result = VM_VALUE_UNDEFINED;
 	return 0;
 }
 
