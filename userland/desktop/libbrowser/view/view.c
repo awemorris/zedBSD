@@ -565,6 +565,7 @@ static void view_prefetch_free_one(struct view_prefetch_script *script);
 static void view_preloads_free(struct browser_view *view, int all);
 static int view_prefetch_waiting(const struct browser_view *view);
 static size_t view_parse_cut(const struct browser_view *view, int *complete);
+static size_t view_parse_piece(const struct browser_view *view, size_t cut);
 static int view_parse_due(const struct browser_view *view);
 static void view_parse_advance(struct browser_view *view);
 static void view_parse_discard(struct browser_view *view);
@@ -7481,6 +7482,44 @@ view_parse_cut(
 	return cut;
 }
 
+/*
+ * Tells how much of the document that can be fed (up to cut) is fed at once:
+ * while a resource fetched ahead has not come, up to the tag of the next one,
+ * so that what comes during the feed is handed over soon; else all of it.
+ */
+static size_t
+view_parse_piece(
+	const struct browser_view *view,
+	size_t cut)
+{
+	const struct view_prefetch_script *script;
+	size_t piece;
+	size_t index;
+	int coming;
+
+	/* Text that is read only as a whole. */
+	if (!view->parsing_pieces)
+		return cut;
+
+	/* The first tag after what was fed, and whether anything is to come. */
+	piece = cut;
+	coming = 0;
+	for (index = 0; index < view->prefetches.count; index++) {
+		script = *(const struct view_prefetch_script **)wb_vector_at(&view->prefetches, index);
+		if (!script->arrived && script->request != NULL)
+			coming = 1;
+		if (script->offset > view->parsing->parse_fed && script->offset < piece)
+			piece = script->offset;
+	}
+
+	/* Everything came: nothing would be handed over between the pieces. */
+	if (!coming)
+		return cut;
+
+	/* Succeeded: up to that tag. */
+	return piece;
+}
+
 /* Tells whether the parse of the document that arrived has something to do now: more of it to feed, or its end. */
 static int
 view_parse_due(
@@ -7528,10 +7567,9 @@ view_parse_advance(
 	page = view->parsing;
 
 	/*
-	 * What came for it is handed over first, in the rounds after this one:
-	 * the feed may run to the end of the document, and a large script that
-	 * is prepared or a sheet that is parsed on another thread meanwhile
-	 * would only begin after it.
+	 * What came for it is handed over first, by the rounds after this one: a
+	 * large script or a sheet is parsed on another thread meanwhile, which
+	 * would only begin after a feed that may run to the document's end.
 	 */
 	waiting = view_prefetch_waiting(view);
 	if (waiting && !page->parse_aborted)
@@ -7551,8 +7589,13 @@ view_parse_advance(
 		}
 		cut = view_parse_cut(view, &complete);
 		if (cut > page->parse_fed) {
-			error = page_load_feed(page, cut);
+			error = page_load_feed(page, view_parse_piece(view, cut));
 			if (error != 0 || view->parsing != page)
+				break;
+
+			/* What came during the feed is handed over before it goes on. */
+			waiting = view_prefetch_waiting(view);
+			if (waiting && !page->parse_aborted)
 				break;
 			continue;
 		}
