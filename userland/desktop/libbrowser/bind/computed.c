@@ -148,6 +148,10 @@ enum computed_property {
 	COMPUTED_TEXT_DECORATION_STYLE,
 	COMPUTED_TEXT_DECORATION_SKIP_INK,
 	COMPUTED_TEXT_DECORATION_COLOR,
+	COMPUTED_TEXT_EMPHASIS,
+	COMPUTED_TEXT_EMPHASIS_STYLE,
+	COMPUTED_TEXT_EMPHASIS_COLOR,
+	COMPUTED_TEXT_EMPHASIS_POSITION,
 	COMPUTED_WRITING_MODE,
 	COMPUTED_TEXT_ORIENTATION,
 	COMPUTED_UNICODE_BIDI,
@@ -469,6 +473,7 @@ static int computed_ascii(const char *ascii, struct wb_units *out);
 static int computed_animation_list(const struct css_style *style, int property, struct wb_units *out);
 static int computed_decoration_append(struct wb_units *out, const struct wb_units *part);
 static int computed_decoration(const struct css_style *style, struct wb_units *out);
+static int computed_emphasis_style(const struct css_style *style, struct wb_units *out);
 static int computed_touch_action(const struct css_style *style, struct wb_units *out);
 static int computed_scroll_snap_type(const struct css_style *style, struct wb_units *out);
 static int computed_scroll_snap_align(const struct css_style *style, struct wb_units *out);
@@ -823,6 +828,9 @@ static const struct computed_entry computed_entries[] = {
 	{ "text-decoration-style", COMPUTED_TEXT_DECORATION_STYLE },
 	{ "text-decoration-skip-ink", COMPUTED_TEXT_DECORATION_SKIP_INK },
 	{ "text-decoration-color", COMPUTED_TEXT_DECORATION_COLOR },
+	{ "text-emphasis-color", COMPUTED_TEXT_EMPHASIS_COLOR },
+	{ "text-emphasis-position", COMPUTED_TEXT_EMPHASIS_POSITION },
+	{ "text-emphasis-style", COMPUTED_TEXT_EMPHASIS_STYLE },
 	{ "shape-margin", COMPUTED_SHAPE_MARGIN },
 	{ "shape-image-threshold", COMPUTED_SHAPE_IMAGE_THRESHOLD },
 	{ "shape-outside", COMPUTED_SHAPE_OUTSIDE },
@@ -2095,7 +2103,7 @@ static const struct { const char *name; const char *sides[4]; } computed_border_
 #define COMPUTED_SHORTHAND_SLOTS	128U
 #define COMPUTED_GROUP_SLOTS	8U
 #define COMPUTED_SPECIAL_SLOTS	64U
-#define COMPUTED_SPECIAL_COUNT	20U
+#define COMPUTED_SPECIAL_COUNT	21U
 #define COMPUTED_NO_ENTRY	((size_t)-1)
 
 /*
@@ -2125,6 +2133,7 @@ static const struct computed_entry computed_specials[] = {
 	{ "offset", COMPUTED_OFFSET },
 	{ "column-rule", COMPUTED_COLUMN_RULE },
 	{ "container", COMPUTED_CONTAINER },
+	{ "text-emphasis", COMPUTED_TEXT_EMPHASIS },
 	{ NULL, 0 }
 };
 
@@ -3851,6 +3860,9 @@ computed_hash_fields(
 	case COMPUTED_TEXT_DECORATION_COLOR:
 		*hash = computed_hash_color(value, style->text_decoration_color, style->text_decoration_current_color);
 		return 1;
+	case COMPUTED_TEXT_EMPHASIS_COLOR:
+		*hash = computed_hash_color(value, style->text_emphasis_color, style->text_emphasis_current_color);
+		return 1;
 	case COMPUTED_TEXT_STROKE_COLOR:
 		*hash = computed_hash_color(value, style->text_stroke_color, !style->text_stroke_set);
 		return 1;
@@ -4877,6 +4889,26 @@ computed_write_keyword(
 			error = computed_color(style->color, out);
 		else
 			error = computed_color(style->text_decoration_color, out);
+		break;
+	case COMPUTED_TEXT_EMPHASIS:
+		/* The style and the color, both always written. */
+		error = computed_emphasis_style(style, out);
+		if (error == 0)
+			error = computed_ascii(" ", out);
+		if (error == 0)
+			error = computed_color(style->text_emphasis_current_color ? style->color : style->text_emphasis_color, out);
+		break;
+	case COMPUTED_TEXT_EMPHASIS_STYLE:
+		error = computed_emphasis_style(style, out);
+		break;
+	case COMPUTED_TEXT_EMPHASIS_COLOR:
+		error = computed_color(style->text_emphasis_current_color ? style->color : style->text_emphasis_color, out);
+		break;
+	case COMPUTED_TEXT_EMPHASIS_POSITION:
+		/* right is the default and left out. */
+		error = computed_ascii(style->text_emphasis_under ? "under" : "over", out);
+		if (error == 0 && style->text_emphasis_left)
+			error = computed_ascii(" left", out);
 		break;
 	case COMPUTED_WHITE_SPACE:
 		error = computed_name(computed_white_spaces, 6, style->white_space, out);
@@ -8189,6 +8221,40 @@ cleanup:
 	for (index = 0U; index < 4U; index++)
 		wb_units_release(&parts[index]);
 	return error;
+}
+
+/* Writes text-emphasis-style: none, the string in quotes, or the shape, open before it (filled is not written). */
+static int
+computed_emphasis_style(
+	const struct css_style *style,
+	struct wb_units *out)
+{
+	static const char *const shapes[] = { "dot", "circle", "double-circle", "triangle", "sesame" };
+	int mark;
+	int error;
+
+	/* None, or the string. */
+	mark = style->text_emphasis_mark;
+	if (mark == CSS_EMPHASIS_NONE)
+		return computed_ascii("none", out);
+	if (mark == CSS_EMPHASIS_STRING) {
+		error = computed_ascii("\"", out);
+		if (error == 0)
+			error = computed_write_string_body(style->text_emphasis_text, out);
+		if (error == 0)
+			error = computed_ascii("\"", out);
+		return error;
+	}
+
+	/* A shape; one not named is the writing mode's. */
+	if (mark == CSS_EMPHASIS_AUTO)
+		mark = style->writing_mode == CSS_WRITING_HORIZONTAL_TB ? CSS_EMPHASIS_DOT : CSS_EMPHASIS_SESAME;
+	if (style->text_emphasis_open) {
+		error = computed_ascii("open ", out);
+		if (error != 0)
+			return error;
+	}
+	return computed_ascii(shapes[mark - CSS_EMPHASIS_DOT], out);
 }
 
 /* Writes a number of pixels ("12px", "12.5px"). */
