@@ -841,6 +841,8 @@ struct css_engine {
 	 */
 	int container_unkept;
 	struct wb_vector container_uses;
+	/* The sizes of the query containers an owner without a lookup of its own gave (struct css_container_size, css_engine_set_container_sizes). */
+	struct wb_vector container_sizes;
 	/*
 	 * How many times a style computed met a query container (it counts
 	 * on until the page clears it), and whether the style css_engine_compute
@@ -1683,6 +1685,7 @@ css_engine_create(
 	wb_vector_init(&created->layered, sizeof(struct cascade_layered));
 	wb_vector_init(&created->layer_runs, sizeof(struct cascade_layer_run));
 	wb_vector_init(&created->layer_ranks, sizeof(int));
+	wb_vector_init(&created->container_sizes, sizeof(struct css_container_size));
 	cascade_work_init(&created->work);
 	wb_vector_init(&created->class_atoms, sizeof(struct vm_string *));
 	wb_buffer_init(&created->class_text);
@@ -1755,6 +1758,7 @@ css_engine_destroy(
 	wb_vector_release(&engine->layered);
 	wb_vector_release(&engine->layer_runs);
 	wb_vector_release(&engine->layer_ranks);
+	wb_vector_release(&engine->container_sizes);
 	cascade_work_release(&engine->work);
 	wb_vector_release(&engine->home->class_atoms);
 	wb_buffer_release(&engine->home->class_text);
@@ -2954,6 +2958,72 @@ css_engine_container_use(
 	*container = use->element;
 	*width = use->width;
 	*height = use->height;
+}
+
+/*
+ * Keeps the sizes of a document's query containers, ordered by the elements'
+ * addresses, for css_engine_container_size; the ones kept before go.  Without
+ * memory none is kept and ENOMEM is reported.
+ */
+int
+css_engine_set_container_sizes(
+	struct css_engine *engine,
+	const struct css_container_size *sizes,
+	size_t count)
+{
+	size_t index;
+	int error;
+
+	/* The new ones take the place of the old. */
+	wb_vector_clear(&engine->container_sizes);
+	for (index = 0; index < count; index++) {
+		error = wb_vector_push(&engine->container_sizes, &sizes[index]);
+		if (error != 0) {
+			wb_vector_clear(&engine->container_sizes);
+			return error;
+		}
+	}
+
+	/* Succeeded: the sizes are kept. */
+	return 0;
+}
+
+/* A css_container_lookup over the sizes an engine keeps (context: the engine). */
+int
+css_engine_container_size(
+	void *context,
+	const struct dom_element *container,
+	float *width,
+	float *height)
+{
+	const struct css_container_size *size;
+	const struct css_engine *engine;
+	size_t low;
+	size_t high;
+	size_t middle;
+
+	/* Halves the run of entries ordered by address. */
+	engine = context;
+	low = 0;
+	high = engine->container_sizes.count;
+	while (low < high) {
+		middle = low + (high - low) / 2U;
+		size = wb_vector_at(&engine->container_sizes, middle);
+		if (size->element == container) {
+			if (size->width < 0.0f)
+				return 0;
+			*width = size->width;
+			*height = size->height;
+			return 1;
+		}
+		if ((uintptr_t)size->element < (uintptr_t)container)
+			low = middle + 1U;
+		else
+			high = middle;
+	}
+
+	/* The container has no size kept. */
+	return 0;
 }
 
 /*
@@ -7774,6 +7844,16 @@ cascade_presentational(
 		value = dom_attribute_ascii(element, "cellspacing");
 		if (value != NULL)
 			error = cascade_hint_length(&units, "border-spacing", value);
+	}
+
+	/* border is the width of the table's border: a pixel when it gives no number. */
+	if (error == 0 && table) {
+		value = dom_attribute_ascii(element, "border");
+		if (value != NULL) {
+			error = cascade_hint_ascii(&units, "border-width:1px;");
+			if (error == 0)
+				error = cascade_hint_length(&units, "border-width", value);
+		}
 	}
 
 	/* A table's align moves the table; the other old align attributes align text. */
@@ -17609,7 +17689,7 @@ cascade_share_hint_named(
 	const struct dom_element *element,
 	const struct dom_attribute *attribute)
 {
-	static const char *const names[] = { "width", "height", "cellspacing", "align", "valign", "bgcolor", "color", "clear", "nowrap" };
+	static const char *const names[] = { "width", "height", "border", "cellspacing", "align", "valign", "bgcolor", "color", "clear", "nowrap" };
 	static const char *const geometry[] = { "x", "y", "cx", "cy", "r", "rx", "ry" };
 	size_t at;
 

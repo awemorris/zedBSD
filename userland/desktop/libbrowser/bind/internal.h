@@ -562,6 +562,8 @@ struct bind_window {
 	struct vm_cell *navigation_handoff;
 	/* The prelude's function that fires a securitypolicyviolation event (NULL until the prelude sets it). */
 	struct vm_cell *violation_hook;
+	/* The prelude's function that carries out a declarative refresh from its content (NULL until the prelude sets it). */
+	struct vm_cell *refresh_hook;
 	/* The HTTP status code of the response the document came from, which its violations report (0: not from an HTTP response). */
 	int response_status;
 	/* The prelude's function that fires a storage event another window of the origin queued here (NULL until the prelude sets it). */
@@ -1382,6 +1384,7 @@ int bind_window_media_matches(struct bind_window *window, const struct vm_string
 int bind_style_context_engine(struct bind_window *window, struct css_engine **engine);
 int bind_style_context_query_engine(struct bind_window *window, struct css_engine **engine);
 int bind_style_context_compute(struct bind_window *window, struct dom_element *element, struct css_style *style);
+int bind_style_context_compute_pseudo(struct bind_window *window, struct dom_element *element, int pseudo, const struct vm_string *name, struct css_style *style);
 unsigned bind_document_color_scheme(const struct dom_document *document);
 void bind_style_context_release(struct bind_window *window);
 void bind_style_memo_release(struct bind_window *window);

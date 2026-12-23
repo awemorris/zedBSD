@@ -5,7 +5,7 @@
 // The network objects of the web platform written in the page's own language: fetch, Headers,
 // Request, Response, Blob, File, FileReader, FormData, TextEncoder, TextDecoder, XMLHttpRequest, sendBeacon.
 // bind/prelude.c runs this over a few natives: send(method, url, headerLines, body, callback, credentials, mode, referrer,
-// referrerPolicy, redirect, cache, progress) starts a request (the page's loader; callback(error, status, url, headerLines, bodyBuffer,
+// referrerPolicy, redirect, cache, progress, upload, preflight, keepalive) starts a request (the page's loader; callback(error, status, url, headerLines, bodyBuffer,
 // type) is called on the page's event loop, type 0 basic, 1 cors, 2 opaque, 3 opaqueredirect; progress(0, status, url, headerLines,
 // type) tells of the head of a response that is still coming and progress(1, buffer) of the next part of its body, before callback,
 // which still has the whole body (the parts are its start); the body
@@ -895,7 +895,10 @@
         throw new TypeError("Failed to construct 'Request': The provided value '" + init.referrerPolicy + "' is not a valid enum value of type ReferrerPolicy.");
       hidden(this, '_referrerPolicy', init.referrerPolicy !== undefined ? String(init.referrerPolicy) : (src ? src._referrerPolicy : ''));
       hidden(this, '_signal', init.signal !== undefined && init.signal !== null ? init.signal : (src ? src._signal : new g.AbortController().signal));
-      hidden(this, '_keepalive', !!init.keepalive);
+      hidden(this, '_keepalive', init.keepalive !== undefined ? !!init.keepalive : (src ? src._keepalive : false));
+      // A request that may outlive its page has its whole body at once.
+      if (this._keepalive && ReadableStreamClass && init.body instanceof ReadableStreamClass)
+        throw new TypeError("Failed to construct 'Request': Keepalive request with a streaming body is not allowed.");
     }
     get url() { return this._url; }
     get method() { return this._method; }
@@ -921,22 +924,28 @@
   // for each part of its body, before callback, which has the whole body (a request completed at once is told of its end alone).
   // upload (optional, with progress) hears of the request's body as it goes out: upload(sent, total), before the head.
   // preflight (optional) has a request to another origin ask the server's leave first even when its method and headers need none.
-  function startRequest(method, url, headers, body, callback, credentials, mode, referrer, referrerPolicy, redirect, cache, progress, upload, preflight) {
+  // keepalive (optional) lets the request go on when the page goes.
+  function startRequest(method, url, headers, body, callback, credentials, mode, referrer, referrerPolicy, redirect, cache, progress, upload, preflight, keepalive) {
     // A completion inside the call that started the request (a data: URL, a refused request) comes later.
     var sync = true, queued = null, id;
     id = native.send(method, url, headers, body, function (error, status, finalUrl, lines, buffer, type) {
       if (sync) { queued = [error, status, finalUrl, lines, buffer, type]; return; }
       callback(error, status, finalUrl, lines, buffer, type);
-    }, credentials, mode, referrer, referrerPolicy, redirect, cache, progress, upload, !!preflight);
+    }, credentials, mode, referrer, referrerPolicy, redirect, cache, progress, upload, !!preflight, !!keepalive);
     sync = false;
     if (queued) QUEUE_MICROTASK(function () { callback(queued[0], queued[1], queued[2], queued[3], queued[4], queued[5]); });
     return id;
   }
   function networkError() { return new TypeError('Failed to fetch'); }
+  // The bytes of the bodies of the requests kept alive (fetch's and sendBeacon's) that are still on their way, and the most
+  // they may hold together.
+  var KEEPALIVE_LIMIT = 65536, keptGoing = 0;
   def(g, 'fetch', function fetch(input) {
     var init = arguments[1];
     return new SAFE_PROMISE(function (resolve, reject) {
-      var request, signal, headers, body, id, finished = false, headed = false, live = null, onabort, abortReason, response;
+      var request, signal, headers, body, id, finished = false, headed = false, live = null, onabort, abortReason, response, kept = 0;
+      // The body of a request kept alive stops counting toward the limit once the request has ended.
+      function release() { keptGoing -= kept; kept = 0; }
       try { request = new Request(input, init); } catch (e) { reject(e); return; }
       signal = request._signal;
       abortReason = function () { return signal.reason !== undefined ? signal.reason : new DOMException('signal is aborted without reason', 'AbortError'); };
@@ -944,6 +953,12 @@
       headers = new Headers(request._headers);
       body = request._body;
       if (/^(data|blob|file):/i.test(request._url)) headers = new Headers();
+      // A request kept alive whose body does not fit under the limit with the others fails.
+      if (request._keepalive && isWebURL(request._url)) {
+        kept = body === null ? 0 : sentLength(body);
+        if (keptGoing + kept > KEEPALIVE_LIMIT) { kept = 0; reject(networkError()); return; }
+        keptGoing += kept;
+      }
       // Whether the response has a body (a null body status, or the answer to HEAD, has none).
       function hasBody(status) { return !(status === 204 || status === 205 || status === 304 || request._method === 'HEAD'); }
       // The Response of a status, final URL, header lines and type (not opaque), with no body yet.
@@ -961,9 +976,11 @@
         r._headers._guard = 'immutable';
         return r;
       }
-      id = startRequest(request._method, request._url, headerLines(headers), body, function (error, status, finalUrl, lines, buffer, type) {
+      // A request that cannot start takes nothing of the limit.
+      try { id = startRequest(request._method, request._url, headerLines(headers), body, function (error, status, finalUrl, lines, buffer, type) {
         if (finished) return;
         finished = true;
+        release();
         // The response was resolved at its head: its body ends (or fails) now.
         if (headed) {
           if (live) {
@@ -1000,6 +1017,7 @@
             live = newLive(function () {
               if (finished) return;
               finished = true;
+              release();
               native.cancel(id);
               if (signal && onabort) EVENT_TARGET_REMOVE(signal, 'abort', onabort);
             });
@@ -1010,7 +1028,7 @@
         }
         // The next part of the body.
         if (live) liveChunk(live, new Uint8Array(a));
-      });
+      }, undefined, false, request._keepalive); } catch (e) { release(); throw e; }
       if (signal) {
         onabort = function () {
           var reason;
@@ -1024,6 +1042,7 @@
             return;
           }
           finished = true;
+          release();
           native.cancel(id);
           reason = abortReason();
           // The response is out, its body still coming: the body fails with the reason.
@@ -1040,9 +1059,9 @@
     });
   });
   // ---- navigator.sendBeacon (Beacon): a POST with the credentials, whose response no script hears of.  The bodies still on their
-  // way count toward a limit (the one of Fetch for requests kept alive); a beacon past it is not taken (false).
+  // way count toward the limit of the requests kept alive, as one of them; a beacon past it is not taken (false).
   if (g.Navigator) (function () {
-    var LIMIT = 65536, WHERE = "Failed to execute 'sendBeacon' on 'Navigator': ", going = 0;
+    var WHERE = "Failed to execute 'sendBeacon' on 'Navigator': ";
     var NAVIGATOR_CHECK = UNCURRY(Object.getOwnPropertyDescriptor(g.Navigator.prototype, 'platform').get);
     def(g.Navigator.prototype, 'sendBeacon', { sendBeacon(url, data = null) {
       var body, address, length, headers = new Headers(), mode = 'no-cors';
@@ -1054,14 +1073,17 @@
       try { address = absoluteURL(url, apiBase()); } catch (e) { throw new TypeError(WHERE + 'The URL argument is ill-formed or unsupported.'); }
       if (!isWebURL(address)) throw new TypeError(WHERE + 'Beacons are only supported over HTTP(S).');
       length = body.src === null ? 0 : sentLength(body.src);
-      if (going + length > LIMIT) return false;
+      if (keptGoing + length > KEEPALIVE_LIMIT) return false;
       // A type a form could not send asks the other origin's leave first.
       if (body.type) {
         headers.set('content-type', body.type);
         if (!noCorsSafelisted('content-type', body.type)) mode = 'cors';
       }
-      going += length;
-      startRequest('POST', address, headerLines(headers), body.src === null ? '' : body.src, function () { going -= length; }, 'include', mode);
+      keptGoing += length;
+      try {
+        startRequest('POST', address, headerLines(headers), body.src === null ? '' : body.src, function () { keptGoing -= length; }, 'include', mode,
+          undefined, undefined, undefined, undefined, undefined, undefined, false, true);
+      } catch (e) { keptGoing -= length; throw e; }
       return true;
     } }.sendBeacon);
   })();

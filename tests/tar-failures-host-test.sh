@@ -161,10 +161,12 @@ head -c 60000 all.tar >cut.tar
 report "tar -x -O: a body cut short" "2: tar: cut.tar: the archive is damaged or cut short|" "$(run "$TAR" -x -O -f cut.tar big)"
 mkdir -p cut
 report "tar -x: a cut archive" "2: tar: cut.tar: the archive is damaged or cut short|" \
-    "$(run "$TAR" -x -f cut.tar -C cut | sed 's/tar: extract big: [^|]*|//')"
+    "$(run "$TAR" -x -f cut.tar -C cut)"
 report "tar -x: the file before the cut" "a" "$(ls cut)"
 report "pax -r: a cut archive" "1: pax: archive read failed|" \
-    "$(cd cut && run "$PAX" -r -f ../cut.tar | sed 's/pax: extract big: [^|]*|//')"
+    "$(cd cut && run "$PAX" -r -f ../cut.tar)"
+report "tar -x: an archive that cannot be read" "2: tar: extract big: Input/output error|tar: ../all.tar: the archive is damaged or cut short|" \
+    "$(cd cut && PAX_TEST_READ_LIMIT=40000 && export PAX_TEST_READ_LIMIT && run "$FAILING/tar" -x -f ../all.tar big)"
 
 # A copy goes on after a file it has no place for.
 mkdir -p copy/a/kept
@@ -285,6 +287,17 @@ done
 report "pax -p e: the owner of a directory" "owner t 0 0" \
     "$(mkdir -p owned && cd owned && "$FAILING/pax" -r -p e -f ../made/directory.tar t 2>&1)"
 
+# A directory the archive has twice, as an archive that was added to does, has
+# the metadata of the later member, however the name is written; those in it
+# have theirs before it does.
+for number in 0 1 2 3; do
+	for program in tar pax; do
+		mkdir -p "again-$number-$program"
+		report "$program: a directory twice, $number" "0 500 200 750 70 755 300 700 60" \
+		    "$(cd "again-$number-$program" && if [ "$program" = tar ]; then "$TAR" -x -p -f ../made/again-$number.tar; else "$PAX" -r -p p -f ../made/again-$number.tar; fi; echo $? $(stat -c '%a %Y' d d/x p p/d))"
+	done
+done
+
 # A size no file can have ends the archive, as there is no next member to be
 # found; an empty one is that of the header.
 damaged="tar: corrupt extended header|tar: ../made/SIZE.tar: the archive is damaged or cut short|"
@@ -366,6 +379,22 @@ yes a | head -n 5000 >list
 (cd src && "$TAR" -c -f ../many.tar -T ../list)
 report "-t: standard output is not written whole" "tar: standard output was not written whole 2" \
     "$(echo $(PAX_TEST_FLUSH=1 "$FAILING/tar" -t -f many.tar 2>&1 >/dev/full; echo $?))"
+
+# The records of more files than there are lists of them: the first name of
+# each file, the times of the members, and the sources of a copy with -l.
+mkdir -p crowd/one crowd/two crowded
+(cd crowd/one && seq 1 5000 | xargs touch -d @1000)
+(cd crowd/one && seq 1 5000 | xargs ln -t ../two)
+touch -d @2000 crowd/one/77
+"$TAR" -c -f crowd.tar crowd
+report "-c: every second name is a link to the first" "5000" \
+    "$("$TAR" -t -v -f crowd.tar | sed -n 's,.* crowd/\([a-z]*\)/\([0-9]*\) link to crowd/\([a-z]*\)/\2$,\1 \3,p' | grep -c 'one two\|two one')"
+report "-w -a -u: nothing is newer" "0:  1" "$(run "$PAX" -w -a -u -f crowd.tar crowd/one/1) $("$TAR" -t -f crowd.tar | grep -c '^crowd/one/1$')"
+touch -d @3000 crowd/one/77
+report "-w -a -u: the newer file" "2 crowd/one/77 crowd/two/77" \
+    "$("$PAX" -w -a -u -f crowd.tar crowd/one crowd/two; echo $("$TAR" -t -f crowd.tar | grep '^crowd/.*/77$' | sort | uniq -c | sed 's/^ *//' | grep '^2') | sed 's/ 2 / /')"
+report "pax -rw -l: every file is its source" "10000" \
+    "$("$PAX" -rw -l crowd crowded; find crowded -type f -links 4 | wc -l | tr -d ' ')"
 
 # --no-recursion holds for the operands after it, until --recursion.
 report "--no-recursion: every operand" "a d l" "$(names --no-recursion a d l)"

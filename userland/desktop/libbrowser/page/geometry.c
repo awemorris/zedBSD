@@ -138,7 +138,8 @@ static double geometry_box_zoom(const struct layout_box *box);
 static double geometry_own_zoom(const struct layout_box *box);
 static void geometry_rect_unscale(struct bind_rect *rect, double zoom);
 static void geometry_margins_scale(const struct bind_margins *margins, double zoom, struct bind_margins *out);
-static int geometry_child_box(struct page *page, struct dom_node *node, struct bind_box *box, int scroll);
+static int geometry_child_box(struct page *page, struct dom_node *node, int pseudo, struct bind_box *box, int scroll);
+static const struct layout_box *geometry_pseudo_child(const struct layout_box *first, int pseudo);
 static int geometry_child_tree(struct page *page, struct bind_window *window, struct geometry_child_lease *lease, int *width, int *height, double *zoom);
 static int geometry_child_lend(struct page *page, struct dom_document *document, struct css_engine *engine, int width, int height, double zoom, struct geometry_child_lease *lease);
 static struct page_child_tree *geometry_child_kept(struct page *page, const struct dom_document *document, uint64_t epoch, int width, int height, layout_unit scroll_x, layout_unit scroll_y);
@@ -243,19 +244,48 @@ page_pseudo_box(
 	struct page *page;
 	const struct layout_box *first;
 	const struct layout_box *child;
+	int found;
 
 	page = page_of_document(context, node->document);
 	memset(box, 0, sizeof(*box));
-	if (node->document != page->document || !geometry_layout(page))
+
+	/* A frame's node is read in its frame's layout. */
+	if (node->document != page->document) {
+		found = geometry_child_box(page, node, pseudo, box, 0);
+		return found;
+	}
+
+	/* The page's own layout, made current. */
+	if (!geometry_layout(page))
 		return 0;
 	first = geometry_first_box(page, node);
-	if (first == NULL)
+	child = geometry_pseudo_child(first, pseudo);
+	if (child == NULL)
 		return 0;
+	found = geometry_tree_box(&page->layout, child, node, box, 0);
+	return found;
+}
+
+/* Finds the box of the ::before or ::after of the element a box is of, or NULL (first may be NULL). */
+static const struct layout_box *
+geometry_pseudo_child(
+	const struct layout_box *first,
+	int pseudo)
+{
+	const struct layout_box *child;
+
+	/* No box, so no pseudo-element of it. */
+	if (first == NULL)
+		return NULL;
+
+	/* The children made for it. */
 	for (child = first->first_child; child != NULL; child = child->next) {
 		if (child->pseudo == pseudo && child->kind == LAYOUT_BLOCK)
-			return geometry_tree_box(&page->layout, child, node, box, 0);
+			return child;
 	}
-	return 0;
+
+	/* None of them. */
+	return NULL;
 }
 
 /*
@@ -365,7 +395,7 @@ geometry_node_box(
 
 	/* Foreign nodes use their own active child cascade and actual content viewport. */
 	if (node->document != page->document) {
-		found = geometry_child_box(page, node, box, scroll);
+		found = geometry_child_box(page, node, 0, box, scroll);
 		if (!found)
 			return 0;
 
@@ -2265,6 +2295,61 @@ page_scroll_clamp(
 }
 
 /*
+ * Gives a frame's cascade the sizes of its document's query containers, from a
+ * layout of it as it is now (one kept of it serves), and retires the styles
+ * made with other sizes (bind_host.child_containers_sync).  A frame of no
+ * width or height is laid out too.  Nothing is done for a window with no
+ * document, cascade or viewport, or without memory.
+ */
+void
+page_child_containers_sync(
+	void *context,
+	struct bind_window *window)
+{
+	struct page *page;
+	struct dom_document *document;
+	struct css_engine *engine;
+	struct geometry_child_lease lease;
+	struct vm_cell *root;
+	uint32_t lookups;
+	double zoom;
+	int width;
+	int height;
+	int status;
+
+	/* A window with a document and a cascade, after the page's own layout (which sizes the frame). */
+	page = context;
+	document = bind_window_child_document(window);
+	if (document == NULL || !geometry_layout(page))
+		return;
+	status = bind_window_child_styles(window, &engine, &width, &height);
+	if (status != 0 || engine == NULL || bind_window_child_document(window) != document)
+		return;
+
+	/* A cascade none of whose styles asked for a query container has nothing to be told. */
+	lookups = css_engine_container_lookups(engine);
+	if (lookups == 0U)
+		return;
+
+	/* The document laid out in the pixels of its zoom, at a viewport of no width or height too. */
+	zoom = (double)css_engine_base_zoom(engine);
+	if (width < 0 || height < 0 || !geometry_child_size(window, zoom, &width, &height))
+		return;
+	root = &document->node.cell;
+	status = vm_heap_add_root(page->heap, &root);
+	if (status != 0)
+		return;
+	status = geometry_child_lend(page, document, engine, width, height, zoom, &lease);
+	vm_heap_remove_root(page->heap, &root);
+	if (status != 0)
+		return;
+
+	/* The sizes of its query containers go to the cascade; without memory it has none, and answers as before them. */
+	(void)page_child_containers_note(engine, lease.tree);
+	geometry_child_return(page, &lease);
+}
+
+/*
  * Finds the laid-out size of a frame's document for bind_host.child_document_size: what its viewport scrolls over
  * (zero when it cannot be laid out).
  */
@@ -3482,11 +3567,16 @@ geometry_scroll_size(
 	box->scroll_height = layout_to_px(bottom - top);
 }
 
-/* Reads a node's box in a layout of its frame's document (the one kept while the document is as it was, geometry_child_lend). */
+/*
+ * Reads a node's box, or with pseudo nonzero its ::before's or ::after's, in a
+ * layout of its frame's document (the one kept while the document is as it was,
+ * geometry_child_lend).
+ */
 static int
 geometry_child_box(
 	struct page *page,
 	struct dom_node *node,
+	int pseudo,
 	struct bind_box *box,
 	int scroll)
 {
@@ -3563,6 +3653,15 @@ geometry_child_box(
 
 		/* Copies actual child bounds before giving the layout back. */
 		first = geometry_lease_box(page, &lease, node);
+
+		/* A pseudo-element is a box inside the element's; it has no row or absence of its own. */
+		if (pseudo != 0) {
+			first = geometry_pseudo_child(first, pseudo);
+			if (first != NULL)
+				found = geometry_tree_box(lease.tree, first, node, box, scroll);
+			geometry_child_return(page, &lease);
+			goto release_roots;
+		}
 
 		/* An option or optgroup of a list box stands for the row drawn for it, as in the page's own document. */
 		select = first == NULL ? geometry_list_select(node) : NULL;
@@ -3703,7 +3802,7 @@ geometry_child_lend(
 	}
 
 	/* A new one. */
-	status = page_lend_layout(page, &lease->own, engine, document, width, height, scroll_x, scroll_y, NULL);
+	status = page_lend_layout(page, &lease->own, engine, document, width, height, scroll_x, scroll_y, NULL, &epoch);
 	if (status != 0) {
 		layout_release(&lease->own);
 		return status;
@@ -4752,8 +4851,9 @@ geometry_cascade(
 /*
  * Tells, without laying the page out, that a node of the page's document has
  * no box: the cascade gives its element (a node that is not an element goes
- * by its parent), or an element above it in the flat tree, no display.  Asked
- * only of a page laid out before whose layout is out of date; while a view
+ * by its parent), or an element above it in the flat tree, no display, or the
+ * element is not in the document (any more).  Asked only of a page laid out
+ * before whose layout is out of date; while a view
  * transition is shown, or when a style met a query container or has a
  * vertical flow, the layout decides (the answer is then 0, as it is for an
  * element that may have a box).
@@ -4806,7 +4906,7 @@ geometry_hidden(
 	return hidden;
 }
 
-/* Computes an element's style from the root element down to it (a work lent by geometry_cascade). */
+/* Computes an element's style from the root element down to it (a work lent by geometry_cascade); ENOENT for one outside the document. */
 static int
 geometry_cascade_work(
 	void *argument)
@@ -4822,15 +4922,31 @@ geometry_cascade_work(
 	size_t count;
 	size_t index;
 	int *bound;
+	int connected;
 	int contained;
 	int error;
 
-	/* The element's ancestors that are elements, it first. */
+	/* What was lent. */
 	args = argument;
 	page = args->page;
 	element = args->element;
 	style = args->style;
 	bound = args->bound;
+
+	/*
+	 * An element outside the document has no box and no style.  The cascade must not be asked of it: the engine and the
+	 * motions keep what they are asked of until it leaves the document, and one that is outside already never does, so they
+	 * would keep it after its memory is another's.
+	 */
+	connected = dom_is_connected(&element->node);
+	if (!connected) {
+		if (args->hidden == NULL)
+			return ENOENT;
+		*args->hidden = 1;
+		return 0;
+	}
+
+	/* The element's ancestors that are elements, it first. */
 	chain = malloc(GEOMETRY_STYLE_DEPTH * sizeof(*chain));
 	if (chain == NULL)
 		return ENOMEM;

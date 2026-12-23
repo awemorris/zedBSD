@@ -194,6 +194,8 @@ static int frame_load_csp(struct dom_element *element, const char *url, int redi
 static int frame_load_url_key(const char *text, size_t length, struct wb_buffer *out, int *valid);
 static int frame_load_current(struct frame_load *load);
 static void frame_load_drop_handover(struct frame_load *load);
+static void frame_load_unshown(const struct frame_load *load, int refusal);
+static int frame_load_object_failed(struct frame_load *load);
 static int frame_load_activate(struct frame_load *load);
 static int frame_load_parse(struct frame_load *load, struct dom_document **document);
 static int frame_load_metadata(struct frame_load *load, struct dom_document *document);
@@ -1498,6 +1500,7 @@ frame_load_start(
 	int permitted;
 	int recursive;
 	int remote;
+	int malformed;
 	int error;
 
 	/* A frame more than the page may have gets no browsing context (an object without data gets none to count). */
@@ -1550,6 +1553,7 @@ frame_load_start(
 	error = 0;
 	allowed = blank || srcdoc;
 	permitted = 1;
+	malformed = 0;
 	if (!blank && !srcdoc) {
 		error = vm_string_to_utf8(source, &raw);
 		if (error != 0)
@@ -1562,6 +1566,15 @@ frame_load_start(
 
 		/* Parses the source against the validated native base. */
 		error = net_url_parse(wb_buffer_string(&raw), raw.length, &base, &parsed);
+		if (error == EINVAL && element->tag == DOM_TAG_OBJECT) {
+			/* An object hears that its URL is none, in the load's own task (frame_load_object_failed). */
+			malformed = 1;
+			allowed = 1;
+			error = 0;
+			goto release_urls;
+		}
+
+		/* Any other failure starts no load. */
 		if (error != 0)
 			goto release_urls;
 
@@ -1651,6 +1664,10 @@ release_urls:
 		return error;
 	}
 	if (blank) {
+		load->ready = 1;
+	} else if (malformed) {
+		/* Nothing is fetched. */
+		load->error = EINVAL;
 		load->ready = 1;
 	} else if (!permitted) {
 		/* A refused URL is not fetched: an empty document stands for it at once. */
@@ -2423,6 +2440,81 @@ frame_load_drop_handover(
 	bind_session_drop_pending(element);
 }
 
+/*
+ * Tells the embedding document's console why an iframe shows no new document: its response is of a type that is not shown in a
+ * frame (refusal is ENOTSUP), or names no valid type.  Only the origin of its URL is told, not its path or query,
+ * which may be private.  An object needs no line, as it shows its fallback content.
+ */
+static void
+frame_load_unshown(
+	const struct frame_load *load,
+	int refusal)
+{
+	struct bind_window *parent;
+	struct wb_buffer origin;
+	struct wb_buffer line;
+	struct net_url url;
+	const char *type;
+	int error;
+
+	/* Only a window that is still there has a console. */
+	parent = load->element->node.document->view;
+	if (load->element->tag != DOM_TAG_IFRAME || parent == NULL || parent->detached)
+		return;
+
+	/* The type without its parameters. */
+	type = "unknown";
+	if (refusal == ENOTSUP)
+		type = wb_buffer_string(&load->response.content_type);
+
+	/* The line; one lost for want of memory changes nothing. */
+	wb_buffer_init(&origin);
+	wb_buffer_init(&line);
+	memset(&url, 0, sizeof(url));
+	error = net_url_parse(wb_buffer_string(&load->response.url), load->response.url.length, NULL, &url);
+	if (error == 0)
+		error = net_url_component(&url, NET_URL_ORIGIN, &origin);
+	if (error == 0)
+		error = wb_buffer_printf(&line, "An iframe loaded no document: one of type %.*s cannot be shown in it, and downloads are not supported yet: %s", (int)strcspn(type, "; \t"), type, wb_buffer_string(&origin));
+	if (error == 0)
+		bind_console(parent, BIND_CONSOLE_INFO, wb_buffer_string(&line));
+	net_url_release(&url);
+	wb_buffer_release(&origin);
+	wb_buffer_release(&line);
+}
+
+/*
+ * Fires error at an object whose data could not be loaded: its URL does not parse, the request failed, or the status is
+ * not a success.  An object whose data loaded, but is of a type that is not shown, only shows its fallback content.
+ */
+static int
+frame_load_object_failed(
+	struct frame_load *load)
+{
+	struct bind_window *parent;
+	int canceled;
+	int current;
+	int error;
+
+	/* An iframe hears no error, nor does an object that went or was given other data since. */
+	parent = load->element->node.document->view;
+	current = frame_load_current(load);
+	if (load->element->tag != DOM_TAG_OBJECT || !current || parent == NULL || parent->detached)
+		return 0;
+
+	/* A page with no loader cannot tell: it asked for no document, and may show the data as an image. */
+	if (load->error == ENOTSUP)
+		return 0;
+
+	/* The event. */
+	error = bind_fire_event(parent, &load->element->node, "error", 0, &canceled);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: its listeners were told. */
+	return 0;
+}
+
 /* Publishes a verified supported parse before inline scripts and actual completion events. */
 static int
 frame_load_activate(
@@ -2474,7 +2566,7 @@ frame_load_activate(
 					return error;
 			}
 			frame_load_drop_handover(load);
-			return 0;
+			return frame_load_object_failed(load);
 		}
 		error = frame_load_refuse(load);
 		if (error != 0)
@@ -2487,11 +2579,11 @@ frame_load_activate(
 		if (load->error == ENOMEM)
 			return ENOMEM;
 		frame_load_drop_handover(load);
-		return 0;
+		return frame_load_object_failed(load);
 	}
 	if (load->element->tag == DOM_TAG_OBJECT && !load->blank &&
 	    (load->response.status < 200 || load->response.status > 299))
-		return 0;
+		return frame_load_object_failed(load);
 
 	/* Redirects must retain the verified actual origin before any parsed DOM is exposed. */
 	policy = 0;
@@ -2626,6 +2718,7 @@ frame_load_activate(
 		if (error != 0) {
 			/* Unsupported MIME/ordinary refusal still creates no accessible child. */
 			if (error == ENOTSUP || error == EINVAL) {
+				frame_load_unshown(load, error);
 				error = 0;
 				frame_load_drop_handover(load);
 			}
@@ -4230,7 +4323,7 @@ frame_tree(
 	    layout_from_px((float)(scroll_x * zoom)), layout_from_px((float)(scroll_y * zoom)), tree))
 		status = 0;
 	else
-		status = page_lend_layout(page, tree, engine, document, viewport_width, viewport_height, layout_from_px((float)(scroll_x * zoom)), layout_from_px((float)(scroll_y * zoom)), transition);
+		status = page_lend_layout(page, tree, engine, document, viewport_width, viewport_height, layout_from_px((float)(scroll_x * zoom)), layout_from_px((float)(scroll_y * zoom)), transition, &laid->epoch);
 
 	/* A scroll the document no longer reaches (it shrank, or its frame grew) is kept inside it, and laid out at that. */
 	if (status == 0) {
@@ -4243,7 +4336,7 @@ frame_tree(
 			layout_release(tree);
 			memset(tree, 0, sizeof(*tree));
 			frame_laid_read(page, document, engine, viewport_width, viewport_height, scroll_x * zoom, scroll_y * zoom, laid);
-			status = page_lend_layout(page, tree, engine, document, viewport_width, viewport_height, layout_from_px((float)(scroll_x * zoom)), layout_from_px((float)(scroll_y * zoom)), transition);
+			status = page_lend_layout(page, tree, engine, document, viewport_width, viewport_height, layout_from_px((float)(scroll_x * zoom)), layout_from_px((float)(scroll_y * zoom)), transition, &laid->epoch);
 		}
 	}
 	if (status != 0) {

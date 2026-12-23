@@ -348,6 +348,8 @@ struct browser_view {
 	uint64_t open_epoch;
 	enum browser_fetch fetch;
 	struct net_loader *loader;
+	/* The requests kept alive that the view's pages left (freed once the loader is gone). */
+	struct script_left left;
 	struct net_request *pending;
 	char *pending_path;
 	/* When (wb_stats_now_us) the load in flight was asked for: the new page's time 0. */
@@ -366,6 +368,8 @@ struct browser_view {
 	int pending_referrer_policy;
 	/* Whether the navigation being started is one a script asked for without a user's activation (its request carries no Sec-Fetch-User). */
 	int navigation_scripted;
+	/* Whether it is one that asks the server again rather than taking the kept response (a refresh of the location itself). */
+	int navigation_revalidate;
 	int pending_step;
 	/* The history destination is published only when this pending page commits. */
 	size_t pending_index;
@@ -1067,6 +1071,7 @@ browser_view_destroy(
 	view_preloads_free(view, 1);
 	if (view->loader != NULL)
 		page_net_destroy(view->loader);
+	page_script_left_release(&view->left);
 	wb_buffer_release(&view->title);
 
 	/*
@@ -5762,7 +5767,30 @@ view_commit_scene(
 	place->overscroll = view->overscroll_y;
 	place->document_height = view->page->layout.document_height;
 	place->user_fixed = !view_user_scrolls(view);
+	place->page_serial = view->page_serial;
 	return 0;
+}
+
+/*
+ * Tells, on the script thread, whether the page shown keeps its last
+ * picture (1): a view transition of its document has the old state and
+ * not the new one yet, so what the update callback changes is not shown
+ * before the transition starts.
+ */
+int
+view_picture_held(
+	const struct browser_view *view)
+{
+	/* No page, or none of a transition, shows what it is now. */
+	if (view->page == NULL)
+		return 0;
+	if (!view->page->transition_on)
+		return 0;
+
+	/* The tree of the transition is shown once the new state is known. */
+	if (view->page->transition.show)
+		return 0;
+	return 1;
 }
 
 /* Tells the page shown that a frame was presented (on the script thread): its animation frames are due now. */
@@ -6727,6 +6755,7 @@ view_make_page(
 
 	/* Its http and https images come through the loader (without one, they are read at once), with the instance's cookies and storage and the view's sessionStorage. */
 	page_set_loader(made, view->loader);
+	page_set_script_left(made, &view->left);
 	page_set_instance(made, view->instance);
 	page_set_session_areas(made, &view->session_areas);
 
@@ -7110,6 +7139,8 @@ view_start_request(
 	send.cookie_initiator = initiator;
 	send.cookie_top_level = 1;
 	send.scripted = view->navigation_scripted;
+	if (view->navigation_revalidate)
+		send.cache = NET_CACHE_NO_CACHE;
 	if (view->pending_rules != NULL) {
 		send.hop_check = bind_csp_hop_refused;
 		send.hop_rules = view->pending_rules;
@@ -10669,7 +10700,9 @@ view_script_navigation_of(
 			view_before_unload(view);
 		view->navigation_scripted = scripted;
 		view->navigation_rules = rules;
+		view->navigation_revalidate = replace == BIND_NAVIGATION_REVALIDATE;
 		(void)view_navigate(view, wb_buffer_string(&path), step, history_index, referrer.length != 0 ? wb_buffer_string(&referrer) : NULL, referrer_policy, started, post);
+		view->navigation_revalidate = 0;
 		view->navigation_rules = NULL;
 		view->navigation_scripted = 0;
 		wb_buffer_release(&referrer);

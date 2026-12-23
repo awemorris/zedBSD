@@ -98,6 +98,9 @@ enum follow_mode {
 	FOLLOW_ALL
 };
 
+/* How many lists the records of files are kept on, by name or i-node number, so that no search goes over all. */
+#define RECORD_LISTS 4096U
+
 struct hard_link {
 	dev_t device;
 	ino_t inode;
@@ -215,12 +218,14 @@ struct member_metadata {
 /*
  * A directory extracted, whose metadata waits for the end of the archive:
  * the members created in it afterwards would change its time, and a mode
- * without write permission would keep them from being created.
+ * without write permission would keep them from being created.  An entry is on
+ * the list of all of them, and on that of the names with its hash.
  */
 struct deferred_directory {
 	char *name;
 	struct member_metadata metadata;
 	struct deferred_directory *next;
+	struct deferred_directory *next_of_hash;
 };
 
 /*
@@ -288,11 +293,14 @@ int pattern_is_name;
  */
 unsigned strip_components;
 
-static struct hard_link *links;
+static struct hard_link *links[RECORD_LISTS];
 static struct substitution *substitutions;
 
 /* The directories whose metadata is applied when the archive has been read. */
 static struct deferred_directory *deferred_directories;
+
+/* The same directories by the hash of the name, to find one the archive has again. */
+static struct deferred_directory *deferred_by_hash[RECORD_LISTS];
 
 /* The umask, which a member whose mode bits are not kept is subject to. */
 static mode_t creation_mask;
@@ -467,14 +475,14 @@ static int list_pax_form;
  * The members already in the archive that -u -a appends to, with their
  * times.  Empty unless -u and -a were both given.
  */
-static struct archived_time *archived_times;
+static struct archived_time *archived_times[RECORD_LISTS];
 
 /*
  * The regular files a copy with -l may link to, kept while the copy runs,
  * and the directory the copy was started in, which their names are relative
  * to.  The directory is -1 outside a copy.
  */
-static struct copy_source *copy_sources;
+static struct copy_source *copy_sources[RECORD_LISTS];
 static int copy_source_directory = -1;
 
 static void hold_standard_descriptors(void);
@@ -504,6 +512,7 @@ static int next_header(unsigned char *block, struct cpio_member *member, int *fi
 static uint64_t payload_padding(uint64_t length);
 static int file_is_newer_than_archived(const char *name, uint64_t modification);
 static void restore_file_access_time(FILE *input, const struct stat *status);
+static size_t name_list(const char *name, size_t length);
 static int remember_copy_source(const char *member, const char *source, int through_link);
 static int link_copy_source(const char *member);
 static void forget_copy_sources(void);
@@ -2452,6 +2461,7 @@ remember_copy_source(
 	int through_link)
 {
 	struct copy_source *entry;
+	size_t list;
 
 	/* Allocates the record. */
 	entry = malloc(sizeof(*entry));
@@ -2473,10 +2483,11 @@ remember_copy_source(
 		return -1;
 	}
 
-	/* Puts the record at the head of the list. */
+	/* Puts the record at the head of its list. */
+	list = name_list(member, strlen(member));
 	entry->through_link = through_link;
-	entry->next = copy_sources;
-	copy_sources = entry;
+	entry->next = copy_sources[list];
+	copy_sources[list] = entry;
 
 	/* Succeeded: the member's source is known. */
 	return 0;
@@ -2493,6 +2504,7 @@ link_copy_source(
 	const char *member)
 {
 	const struct copy_source *entry;
+	size_t list;
 	int different;
 	int flags;
 	int error;
@@ -2502,7 +2514,8 @@ link_copy_source(
 		return 0;
 
 	/* Finds the source the member came from. */
-	for (entry = copy_sources; entry != NULL; entry = entry->next) {
+	list = name_list(member, strlen(member));
+	for (entry = copy_sources[list]; entry != NULL; entry = entry->next) {
 		different = strcmp(entry->member, member);
 		if (different == 0)
 			break;
@@ -2543,14 +2556,17 @@ forget_copy_sources(
 	void)
 {
 	struct copy_source *entry;
+	size_t list;
 
-	/* Releases each record. */
-	while (copy_sources != NULL) {
-		entry = copy_sources;
-		copy_sources = entry->next;
-		free(entry->member);
-		free(entry->source);
-		free(entry);
+	/* Releases each record of each list. */
+	for (list = 0; list < RECORD_LISTS; list++) {
+		while (copy_sources[list] != NULL) {
+			entry = copy_sources[list];
+			copy_sources[list] = entry->next;
+			free(entry->member);
+			free(entry->source);
+			free(entry);
+		}
 	}
 }
 
@@ -2567,6 +2583,7 @@ load_archived_times(
 	struct extension extension;
 	struct tar_header *header;
 	struct archived_time *entry;
+	size_t list;
 	uint64_t size;
 	uint64_t mode;
 	uint64_t mtime;
@@ -2668,8 +2685,9 @@ load_archived_times(
 		/* Keeps the member's name and time. */
 		entry->name = raw_name;
 		entry->modification = mtime;
-		entry->next = archived_times;
-		archived_times = entry;
+		list = name_list(entry->name, strlen(entry->name));
+		entry->next = archived_times[list];
+		archived_times[list] = entry;
 
 		/* Passes over the member's body. */
 		error = skip_payload(size);
@@ -2689,6 +2707,7 @@ load_cpio_times(
 {
 	struct cpio_member member;
 	struct archived_time *entry;
+	size_t list;
 	int result;
 	int error;
 
@@ -2716,8 +2735,9 @@ load_cpio_times(
 		/* Keeps the member's name and time. */
 		entry->name = member.name;
 		entry->modification = member.mtime;
-		entry->next = archived_times;
-		archived_times = entry;
+		list = name_list(entry->name, strlen(entry->name));
+		entry->next = archived_times[list];
+		archived_times[list] = entry;
 		free(member.linkname);
 
 		/* Passes over the member's contents. */
@@ -2769,12 +2789,14 @@ file_is_newer_than_archived(
 	uint64_t modification)
 {
 	const struct archived_time *entry;
+	size_t list;
 	int different;
 	int found;
 
 	/* A member of the name that is not older than the file keeps the file out. */
 	found = 0;
-	for (entry = archived_times; entry != NULL; entry = entry->next) {
+	list = name_list(name, strlen(name));
+	for (entry = archived_times[list]; entry != NULL; entry = entry->next) {
 		different = strcmp(entry->name, name);
 		if (different == 0 && entry->modification >= modification)
 			found = 1;
@@ -2796,7 +2818,7 @@ known_link(
 	struct hard_link *entry;
 
 	/* Process each linked entry. */
-	for (entry = links; entry != NULL; entry = entry->next) {
+	for (entry = links[status->st_ino % RECORD_LISTS]; entry != NULL; entry = entry->next) {
 		/* Handles the entry condition. */
 		if (entry->device == status->st_dev &&
 		    entry->inode == status->st_ino)
@@ -3286,8 +3308,8 @@ remember_link(
 	}
 	entry->device = status->st_dev;
 	entry->inode = status->st_ino;
-	entry->next = links;
-	links = entry;
+	entry->next = links[status->st_ino % RECORD_LISTS];
+	links[status->st_ino % RECORD_LISTS] = entry;
 
 	/* Reports successful completion. */
 	return 0;
@@ -3831,6 +3853,7 @@ extract_member(
 	uint64_t member_end;
 	int error;
 	int linked;
+	int ended;
 
 	/* A regular file (7, contiguous, is one too) is its body; nothing else has one worth reading. */
 	if (type == '0' || type == '\0' || type == '7') {
@@ -3848,10 +3871,15 @@ extract_member(
 			return 0;
 		}
 
-		/* Extracts the file from the archive; one that cannot be is reported. */
+		/*
+		 * Extracts the file from the archive.  One that cannot be is
+		 * reported, but not when the archive ends in it: there is no error
+		 * number for that, and the caller tells of the archive.
+		 */
 		member_end = archive_bytes_read + size + payload_padding(size);
 		error = extract_regular(name, size, metadata);
-		if (error != 0)
+		ended = feof(archive_file);
+		if (error != 0 && !ended)
 			warn_path("extract", name);
 
 		/* Passes over the padding, and what is left of the body of a file that failed. */
@@ -3933,13 +3961,53 @@ extract_directory(
 	defer_directory(name, metadata);
 }
 
-/* Remembers a directory whose metadata is applied after the last member. */
+/* Tells which of the lists of records a name of a length belongs to. */
+static size_t
+name_list(
+	const char *name,
+	size_t length)
+{
+	size_t index;
+	unsigned hash;
+
+	/* Every byte of the name counts. */
+	hash = 0;
+	for (index = 0; index < length; index++)
+		hash = hash * 31U + (unsigned char)name[index];
+
+	/* Reports the list of that number. */
+	return hash % RECORD_LISTS;
+}
+
+/*
+ * Remembers a directory whose metadata is applied after the last member.  One
+ * that the archive has again keeps its place, with the metadata it has last.
+ */
 static void
 defer_directory(
 	const char *name,
 	const struct member_metadata *metadata)
 {
 	struct deferred_directory *entry;
+	struct deferred_directory **list;
+	size_t length;
+	int different;
+
+	/* The name without a ./ before it or a slash after it, and the list it belongs to. */
+	name = portable_name(name);
+	length = strlen(name);
+	while (length > 1 && name[length - 1] == '/')
+		length--;
+	list = &deferred_by_hash[name_list(name, length)];
+
+	/* A directory that is there again gets the later metadata. */
+	for (entry = *list; entry != NULL; entry = entry->next_of_hash) {
+		different = strncmp(entry->name, name, length);
+		if (different == 0 && entry->name[length] == '\0') {
+			entry->metadata = *metadata;
+			return;
+		}
+	}
 
 	/* The entry, with its own copy of the name. */
 	entry = malloc(sizeof(*entry));
@@ -3949,7 +4017,7 @@ defer_directory(
 	}
 
 	/* The name, which the archive's buffers do not keep. */
-	entry->name = strdup(name);
+	entry->name = strndup(name, length);
 	if (entry->name == NULL) {
 		free(entry);
 		warn_path("mkdir", name);
@@ -3960,6 +4028,8 @@ defer_directory(
 	entry->metadata = *metadata;
 	entry->next = deferred_directories;
 	deferred_directories = entry;
+	entry->next_of_hash = *list;
+	*list = entry;
 }
 
 /*
@@ -3976,6 +4046,9 @@ apply_deferred_directories(
 	struct stat status;
 	int is_directory;
 	int error;
+
+	/* No more members come, so none is looked for. */
+	memset(deferred_by_hash, 0, sizeof(deferred_by_hash));
 
 	/* Each directory, the last extracted first. */
 	while (deferred_directories != NULL) {

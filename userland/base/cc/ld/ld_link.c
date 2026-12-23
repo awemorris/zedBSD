@@ -126,7 +126,7 @@ lk_options_parse_word(
 	}
 
 	/* The run-time loader's path. */
-	matched = parse_value_word(words, count, &position, "--dynamic-linker", "-dynamic-linker", &value, diag);
+	matched = parse_value_word(words, count, &position, "-dynamic-linker", NULL, &value, diag);
 	if (matched < 0)
 		return -1;
 	if (matched > 0) {
@@ -149,6 +149,14 @@ lk_options_parse_word(
 	matched = parse_value_word(words, count, &position, "-rpath", "-R", &value, diag);
 	if (matched < 0)
 		return -1;
+	if (matched == 0 && word[0] == '-' && word[1] == 'R') {
+		/* The short name may have its directory right behind it. */
+		value = word + 2;
+		position++;
+		matched = 1;
+	}
+
+	/* Keeps the directory. */
 	if (matched > 0) {
 		if (options->runpath == NULL) {
 			options->runpath = value;
@@ -173,7 +181,7 @@ lk_options_parse_word(
 	}
 
 	/* Only the one kind of hash table is made, so the choice is accepted and ignored. */
-	matched = parse_value_word(words, count, &position, "--hash-style", NULL, &value, diag);
+	matched = parse_value_word(words, count, &position, "-hash-style", NULL, &value, diag);
 	if (matched < 0)
 		return -1;
 	if (matched > 0) {
@@ -227,7 +235,7 @@ lk_options_parse_word(
 	}
 
 	/* The file of the names a shared object exports; only one is allowed. */
-	matched = parse_value_word(words, count, &position, "--version-script", NULL, &value, diag);
+	matched = parse_value_word(words, count, &position, "-version-script", NULL, &value, diag);
 	if (matched < 0)
 		return -1;
 	if (matched > 0) {
@@ -272,7 +280,7 @@ lk_options_parse_word(
 	}
 
 	/* A file of names (globs) an executable also exports; any number of files. */
-	matched = parse_value_word(words, count, &position, "--export-dynamic-symbol-list", NULL, &value, diag);
+	matched = parse_value_word(words, count, &position, "-export-dynamic-symbol-list", NULL, &value, diag);
 	if (matched < 0)
 		return -1;
 	if (matched > 0) {
@@ -283,7 +291,7 @@ lk_options_parse_word(
 	}
 
 	/* The file the map of the output is written to. */
-	matched = parse_value_word(words, count, &position, "--Map", "-Map", &value, diag);
+	matched = parse_value_word(words, count, &position, "-Map", NULL, &value, diag);
 	if (matched < 0)
 		return -1;
 	if (matched > 0) {
@@ -558,7 +566,7 @@ parse_z_word(
 	return -1;
 }
 
-/* Matches "--x=v", "--x v" and "-x v": returns 1 and the value (advancing *index) when the word is this option, 0 when it is not, -1 when its value is missing. */
+/* Matches "-long=v", "-long v", the same with two hyphens, and "-x v": returns 1 and the value (advancing *index) when the word is this option, 0 when it is not, -1 when its value is missing. */
 static int
 parse_value_word(
 	char **words,
@@ -574,12 +582,16 @@ parse_value_word(
 	size_t length;
 	int round;
 
-	/* Tries the long name, then the short name. */
+	/* Tries the long name, which one hyphen or two may begin, then the short name. */
 	word = words[*index];
+	if (word[0] == '-' && word[1] == '-')
+		word++;
 	for (round = 0; round < 2; round++) {
 		name = long_name;
-		if (round == 1)
+		if (round == 1) {
+			word = words[*index];
 			name = short_name;
+		}
 		if (name == NULL)
 			continue;
 		length = strlen(name);
@@ -596,7 +608,7 @@ parse_value_word(
 		/* The value is the next word. */
 		if (word[length] == '\0') {
 			if (*index + 1 >= count) {
-				zc_error(diag, NULL, "option `%s' needs a value", word);
+				zc_error(diag, NULL, "option `%s' needs a value", words[*index]);
 				return -1;
 			}
 			*value = words[*index + 1];
