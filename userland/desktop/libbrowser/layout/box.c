@@ -44,6 +44,9 @@
 #define BOX_DISCLOSURE_CLOSED	0x25b8U
 #define BOX_DISCLOSURE_OPEN	0x25beU
 
+/* The farthest an overflow-clip-margin reaches, in pixels. */
+#define BOX_CLIP_MARGIN_MAX	1048576.0f
+
 /*
  * Where the walk over a block's inline content has got to: the forced
  * breaks passed, the last box of the content walked so far, the last one
@@ -1875,6 +1878,94 @@ layout_padding_radii(
 		}
 	}
 	return round;
+}
+
+/*
+ * Finds what a box that clips its overflow leaves of its content: its padding box, or the box overflow-clip-margin says
+ * grown by its length when overflow is clip on both axes (a box that scrolls clips to its padding box, and one that
+ * clips one axis alone does, as in other browsers).  The corners are round only when both axes are clipped.
+ * https://drafts.csswg.org/css-overflow-4/#overflow-clip-margin
+ * Returns the axes clipped (layout_clip_axes): 0 leaves *area alone.
+ */
+unsigned
+layout_clip_area(
+	const struct layout_box *box,
+	struct layout_clip_area *area)
+{
+	const struct css_style *style;
+	layout_unit out[4];
+	layout_unit grown;
+	layout_unit *radius;
+	float ratio;
+	unsigned axes;
+	int margin;
+	int corner;
+	int axis;
+	int side;
+
+	/* A box that does not clip leaves everything. */
+	axes = layout_clip_axes(box);
+	if (axes == 0U)
+		return 0U;
+
+	/* The padding box, and its corners. */
+	memset(area, 0, sizeof(*area));
+	area->axes = axes;
+	area->x = box->x + box->border[CSS_LEFT];
+	area->y = box->y + box->border[CSS_TOP];
+	area->width = box->padding[CSS_LEFT] + box->width + box->padding[CSS_RIGHT];
+	area->height = box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM];
+	if (axes == (LAYOUT_CLIP_X | LAYOUT_CLIP_Y))
+		area->rounded = layout_padding_radii(box, area->radius);
+
+	/* Most boxes have no margin to their clip. */
+	style = box->style;
+	margin = style->clip_margin != 0.0f || style->clip_margin_box != CSS_CLIP_PADDING_BOX;
+	if (!margin || style->overflow_x != CSS_OVERFLOW_CLIP || style->overflow_y != CSS_OVERFLOW_CLIP)
+		return axes;
+
+	/* How far the clip is outside the padding box on each side (inside it below 0); a margin past any screen is held, so that the sums stay within a layout unit. */
+	if (style->clip_margin < BOX_CLIP_MARGIN_MAX)
+		grown = layout_from_px(style->clip_margin);
+	else
+		grown = layout_from_px(BOX_CLIP_MARGIN_MAX);
+	for (side = 0; side < 4; side++) {
+		out[side] = grown;
+		if (style->clip_margin_box == CSS_CLIP_BORDER_BOX)
+			out[side] += box->border[side];
+		else if (style->clip_margin_box == CSS_CLIP_CONTENT_BOX)
+			out[side] -= box->padding[side];
+	}
+	area->x -= out[CSS_LEFT];
+	area->y -= out[CSS_TOP];
+	area->width += out[CSS_LEFT] + out[CSS_RIGHT];
+	area->height += out[CSS_TOP] + out[CSS_BOTTOM];
+
+	/*
+	 * Each round corner grows with it, one smaller than what it grows by by less, so that a small curve stays one
+	 * (css-backgrounds section 6.1.1); a square one stays square.
+	 */
+	area->rounded = 0;
+	for (corner = 0; corner < 4; corner++) {
+		radius = area->radius[corner];
+		for (axis = 0; axis < 2 && radius[axis] > 0; axis++) {
+			if (axis == 0)
+				side = corner == CSS_TOP_LEFT || corner == CSS_BOTTOM_LEFT ? CSS_LEFT : CSS_RIGHT;
+			else
+				side = corner == CSS_TOP_LEFT || corner == CSS_TOP_RIGHT ? CSS_TOP : CSS_BOTTOM;
+			ratio = 0.0f;
+			if (radius[axis] < out[side])
+				ratio = (float)radius[axis] / (float)out[side] - 1.0f;
+			radius[axis] += (layout_unit)((float)out[side] * (1.0f + ratio * ratio * ratio));
+		}
+		if (radius[0] <= 0 || radius[1] <= 0) {
+			radius[0] = 0;
+			radius[1] = 0;
+		} else {
+			area->rounded = 1;
+		}
+	}
+	return axes;
 }
 
 /*
@@ -6731,6 +6822,21 @@ box_relative_offset(
 {
 	/* Its containing block is its parent. */
 	box_relative_within(box, box->parent, dx, dy);
+}
+
+/*
+ * Tells how far below its parent's content box's top the layout put the top of a block that the final pass has placed: less
+ * the offsets that pass added to it (layout_absolute).
+ */
+layout_unit
+layout_placed_top(
+	const struct layout_box *box)
+{
+	layout_unit dx;
+	layout_unit dy;
+
+	box_relative_offset(box, &dx, &dy);
+	return box->y - box->parent->abs_y - dy - box->transform_dy;
 }
 
 /* Moves the fragments and decorations of a block's lines by the offsets of their relatively positioned inline boxes. */
