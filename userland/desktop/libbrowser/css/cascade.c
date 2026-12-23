@@ -4595,8 +4595,8 @@ css_style_svg_paint_same(
 
 /*
  * Tells whether two styles have the same transform: the functions of
- * transform (by what they are: each copy has its own), its origin, and the
- * individual transform properties.
+ * transform (by what they are: each copy has its own), its origin and
+ * transform-box, and the individual transform properties.
  */
 int
 css_style_transform_same(
@@ -4611,7 +4611,9 @@ css_style_transform_same(
 	    memcmp(kept->transform_ops, style->transform_ops, (size_t)kept->transform_op_count * sizeof(*kept->transform_ops)) != 0))
 		return 0;
 
-	/* The origin and the individual properties. */
+	/* The reference box, the origin and the individual properties. */
+	if (kept->transform_box != style->transform_box)
+		return 0;
 	if (kept->transform_set != style->transform_set || kept->transform_own != style->transform_own)
 		return 0;
 	if (memcmp(kept->transform_origin, style->transform_origin, sizeof(kept->transform_origin)) != 0 ||
@@ -19618,6 +19620,9 @@ cascade_apply(
 	case CSS_PROP_ISOLATION:
 		style->isolation = value->keyword;
 		break;
+	case CSS_PROP_TRANSFORM_BOX:
+		style->transform_box = value->keyword;
+		break;
 	case CSS_PROP_TRANSITION_PROPERTY:
 		style->transition_property = value->keyword == 2 ? value->ident : NULL;
 		break;
@@ -20987,6 +20992,9 @@ cascade_inherit(
 		break;
 	case CSS_PROP_ISOLATION:
 		style->isolation = parent->isolation;
+		break;
+	case CSS_PROP_TRANSFORM_BOX:
+		style->transform_box = parent->transform_box;
 		break;
 	case CSS_PROP_BACKDROP_FILTER:
 		error = cascade_inherit_filters(engine, parent->backdrop_filters, parent->backdrop_filter_count, parent->current_backdrops,

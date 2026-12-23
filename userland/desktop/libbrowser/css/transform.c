@@ -278,15 +278,14 @@ css_transform_parts_of(
 }
 
 /*
- * Gives the matrix of parts about their origin, for a reference box of a width and a height without the zoom: the
+ * Gives the matrix of parts about their origin, for a reference box (x, y, width, height) without the zoom: the
  * engine's lengths are under the zoom, so they are resolved in the box under it and the matrix is brought back.
  * Gives 0 and writes nothing when there is no transform.
  */
 int
 css_transform_parts_matrix(
 	const struct css_transform_parts *parts,
-	float width,
-	float height,
+	const float box[4],
 	struct css_matrix *out)
 {
 	struct css_matrix own;
@@ -300,9 +299,9 @@ css_transform_parts_matrix(
 
 	/* The matrix and the origin, in the box under the zoom. */
 	zoom = parts->zoom > 0.0f ? parts->zoom : 1.0f;
-	transform_own_parts(parts, width * zoom, height * zoom, &own);
-	x = css_length_at(&parts->origin[0], width * zoom) / zoom;
-	y = css_length_at(&parts->origin[1], height * zoom) / zoom;
+	transform_own_parts(parts, box[2] * zoom, box[3] * zoom, &own);
+	x = box[0] + css_length_at(&parts->origin[0], box[2] * zoom) / zoom;
+	y = box[1] + css_length_at(&parts->origin[1], box[3] * zoom) / zoom;
 
 	/* The matrix acts about the origin: there, then it, then back. */
 	out->a = own.a;

@@ -51,7 +51,7 @@ struct foreign_run {
 
 static int foreign_children(struct foreign_run *run, const struct dom_node *node, const struct css_style *style, const struct layout_svg_fo_step *steps, int depth, int first_only);
 static int foreign_visit(struct foreign_run *run, struct dom_element *element, const struct css_style *parent, const struct layout_svg_fo_step *steps, int depth);
-static int foreign_step(struct foreign_run *run, const struct css_style *style, const struct layout_svg_fo_step **steps);
+static int foreign_step(struct foreign_run *run, const struct dom_element *element, const struct css_style *style, const struct layout_svg_fo_step **steps);
 static int foreign_make(struct foreign_run *run, struct dom_element *element, const struct css_style *parent, const struct layout_svg_fo_step *steps, int depth);
 static const char *foreign_attribute(const struct dom_element *element, const char *name, struct wb_buffer *buffer);
 static int foreign_same_name(const struct vm_string *string, const char *name);
@@ -169,7 +169,7 @@ foreign_visit(
 	}
 
 	/* Its style's transform, the transform attribute's among them, is the next step in. */
-	error = foreign_step(run, own, &steps);
+	error = foreign_step(run, element, own, &steps);
 	if (error != 0) {
 		free(own);
 		return error;
@@ -187,33 +187,84 @@ foreign_visit(
 	return error;
 }
 
-/* Adds a style's transform to the ones around it, when it has one (the list of functions is copied: the style goes). */
+/*
+ * Adds a style's transform to the ones around it, when it has one (the list of functions is copied: the style goes).
+ * A group, a link or a switch whose transform-box is its bounding box, which is not known here, keeps its transform
+ * attribute alone.
+ */
 static int
 foreign_step(
 	struct foreign_run *run,
+	const struct dom_element *element,
 	const struct css_style *style,
 	const struct layout_svg_fo_step **steps)
 {
 	struct layout_svg_fo_step *step;
 	struct css_transform_op *ops;
+	struct vec_matrix matrix;
+	struct wb_buffer buffer;
+	const char *text;
 	size_t size;
+	int attribute;
+	int is_foreign;
+	int error;
+
+	/* A foreignObject's bounding box is its rectangle; a group has none here. */
+	is_foreign = element->tag == DOM_TAG_FOREIGNOBJECT;
+	attribute = !is_foreign && style->transform_box != CSS_TRANSFORM_BOX_VIEW;
+
+	/* The attribute's matrix (an invalid one is ignored), or nothing. */
+	if (attribute) {
+		wb_buffer_init(&buffer);
+		text = foreign_attribute(element, "transform", &buffer);
+		error = EINVAL;
+		if (text != NULL)
+			error = svg_parse_transform(text, &matrix);
+		wb_buffer_release(&buffer);
+		if (error != 0)
+			return 0;
+	}
 
 	/* No function and no individual property leaves the chain as it is. */
-	if (style->transform_op_count == 0 && style->transform_own == 0)
+	if (!attribute && style->transform_op_count == 0 && style->transform_own == 0)
 		return 0;
 
-	/* The parts, in the tree's memory. */
+	/* The step, in the tree's memory. */
 	step = wb_arena_zalloc(&run->tree->arena, sizeof(*step));
 	if (step == NULL)
 		return ENOMEM;
-	css_transform_parts_of(style, &step->parts);
-	if (step->parts.op_count > 0) {
-		size = (size_t)step->parts.op_count * sizeof(*ops);
-		ops = wb_arena_alloc(&run->tree->arena, size);
+
+	if (attribute) {
+		/* One matrix about the origin of the user space. */
+		ops = wb_arena_zalloc(&run->tree->arena, sizeof(*ops));
 		if (ops == NULL)
 			return ENOMEM;
-		memcpy(ops, step->parts.ops, size);
+		ops->kind = CSS_TRANSFORM_MATRIX;
+		ops->number[0] = matrix.a;
+		ops->number[1] = matrix.b;
+		ops->number[2] = matrix.c;
+		ops->number[3] = matrix.d;
+		ops->number[4] = matrix.e;
+		ops->number[5] = matrix.f;
 		step->parts.ops = ops;
+		step->parts.op_count = 1;
+		step->parts.origin[0].unit = CSS_UNIT_PX;
+		step->parts.origin[1].unit = CSS_UNIT_PX;
+		step->parts.zoom = 1.0f;
+	} else {
+		/* The parts of the style, a foreignObject's own measured in its rectangle for another transform-box. */
+		css_transform_parts_of(style, &step->parts);
+		step->own_box = style->transform_box != CSS_TRANSFORM_BOX_VIEW;
+
+		/* The list is copied, as the style goes. */
+		if (step->parts.op_count > 0) {
+			size = (size_t)step->parts.op_count * sizeof(*ops);
+			ops = wb_arena_alloc(&run->tree->arena, size);
+			if (ops == NULL)
+				return ENOMEM;
+			memcpy(ops, step->parts.ops, size);
+			step->parts.ops = ops;
+		}
 	}
 
 	/* Succeeded: it is the innermost one. */
@@ -356,6 +407,7 @@ layout_svg_foreign_fit(
 	float content_width;
 	float content_height;
 	float geometry[4];
+	float viewport[4];
 	float number[4];
 	float left;
 	float top;
@@ -414,13 +466,20 @@ layout_svg_foreign_fit(
 	if (geometry[3] < 0.0f)
 		geometry[3] = 0.0f;
 
+	/* The reference box of a transform in the viewport. */
+	viewport[0] = 0.0f;
+	viewport[1] = 0.0f;
+	viewport[2] = context.viewport_width;
+	viewport[3] = context.viewport_height;
+
 	/*
-	 * The transforms from the innermost out (their percentages of the viewport), then the viewBox's: where the top left
-	 * goes, and the linear part the box is scaled and turned by.
+	 * The transforms from the innermost out (their percentages of the viewport, or of the rectangle for a transform-box
+	 * that is the bounding box), then the viewBox's: where the top left goes, and the linear part the box is scaled and
+	 * turned by.
 	 */
 	vec_matrix_identity(&whole);
 	for (step = fo->step; step != NULL; step = step->outer) {
-		has = css_transform_parts_matrix(&step->parts, context.viewport_width, context.viewport_height, &transform);
+		has = css_transform_parts_matrix(&step->parts, step->own_box ? geometry : viewport, &transform);
 		if (!has)
 			continue;
 		local.a = transform.a;
