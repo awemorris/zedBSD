@@ -13,8 +13,12 @@
 #include "net/net.h"
 
 #include <errno.h>
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
+
+/* What a size in device pixels may fall short of a whole pixel by and still count as it (as the frame's layout rounds). */
+#define STYLE_CONTEXT_PIXEL_SLACK 1e-6
 
 /* One Window owns this C cache; its sheets lend storage to the engine. */
 struct bind_style_context {
@@ -30,6 +34,7 @@ struct bind_style_context {
 };
 
 static int style_context_resolve_url(void *argument, const struct vm_string *url, struct vm_string **resolved);
+static float style_context_viewport(double exact, double scale);
 
 /*
  * The cascade of an element's ancestors down to it, lent to the style thread
@@ -179,8 +184,13 @@ bind_style_context_engine(
 		style_context_destroy(old);
 	}
 
-	/* Viewport changes invalidate the engine's own computed-style cache. */
-	css_engine_set_viewport(context->engine, window->viewport_width, window->viewport_height);
+	/*
+	 * Viewport changes invalidate the engine's own computed-style cache.  The size is the one the document is laid out
+	 * at (its real size in whole device pixels down, back in CSS pixels): another one here would be undone by each
+	 * layout, and the styles forgotten twice for every reading.
+	 */
+	css_engine_set_viewport(context->engine, style_context_viewport(window->viewport_exact_width, window->device_scale),
+	    style_context_viewport(window->viewport_exact_height, window->device_scale));
 	css_engine_set_color_scheme(context->engine, window->dark);
 	css_engine_set_scripting(context->engine, (window->sandbox & BIND_SANDBOX_SCRIPTS) == 0);
 	css_engine_set_screen(context->engine, (float)window->screen_width, (float)window->screen_height);
@@ -601,4 +611,16 @@ style_context_resolve_url(
 	wb_buffer_release(&out);
 	wb_units_release(&units);
 	return error;
+}
+
+/*
+ * Gives a real length of a frame's viewport in CSS pixels as the frame's layout sees it: in whole device pixels down
+ * at the scale, divided by the scale again.
+ */
+static float
+style_context_viewport(
+	double exact,
+	double scale)
+{
+	return (float)floor(exact * scale + STYLE_CONTEXT_PIXEL_SLACK) / (float)scale;
 }
