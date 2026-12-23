@@ -433,10 +433,14 @@ struct motion_buffer {
  * A transition that runs: its values, when it started (seconds of the clock) and its length, delay and timing function; one made
  * since the last frame is pending (its start follows the clock until the next frame fixes it).  One between values that cannot be
  * moved (its transition allows the discrete values) is discrete: it shows the first value until the half of its progress, then the second.
+ * A change back to the value it left (back: its first value, or the end of the one it turned round) makes one that takes only the part
+ * of the time the way back is of the whole (shorten, 1 for one that is no way back; the reversing shortening factor).
  */
 struct motion_run {
 	struct motion_value from;
 	struct motion_value to;
+	struct motion_value back;
+	double shorten;
 	double start;
 	double duration;
 	double delay;
@@ -776,6 +780,7 @@ motion_run_free(
 		return;
 	motion_value_clear(&run->from);
 	motion_value_clear(&run->to);
+	motion_value_clear(&run->back);
 	free(run);
 }
 
@@ -2791,6 +2796,7 @@ css_motions_rehold(
 			if (channel->run != NULL) {
 				motion_value_hold(&channel->run->from, &fresh);
 				motion_value_hold(&channel->run->to, &fresh);
+				motion_value_hold(&channel->run->back, &fresh);
 			}
 		}
 	}
@@ -2804,6 +2810,26 @@ css_motions_calc_crowded(
 	const struct css_motions *motions)
 {
 	return motions != NULL && css_calc_kept_crowded(&motions->calc_holder);
+}
+
+/* The timing function's progress of a transition at a time. */
+static float
+motion_run_eased(
+	const struct motion_run *run,
+	double now)
+{
+	double progress;
+
+	/* One with no duration shows its first value through its delay, and its second from then. */
+	if (run->duration > 0.0)
+		progress = (now - run->start - run->delay) / run->duration;
+	else
+		progress = now - run->start - run->delay < 0.0 ? 0.0 : 1.0;
+	if (progress < 0.0)
+		progress = 0.0;
+	if (progress > 1.0)
+		progress = 1.0;
+	return css_timing_ease((float)progress, run->timing);
 }
 
 /*
@@ -2820,19 +2846,9 @@ motion_current(
 	struct motion_value *out,
 	struct motion_buffer *buffer)
 {
-	double progress;
 	float eased;
 
-	/* One with no duration shows its first value through its delay, and its second from then. */
-	if (run->duration > 0.0)
-		progress = (now - run->start - run->delay) / run->duration;
-	else
-		progress = now - run->start - run->delay < 0.0 ? 0.0 : 1.0;
-	if (progress < 0.0)
-		progress = 0.0;
-	if (progress > 1.0)
-		progress = 1.0;
-	eased = css_timing_ease((float)progress, run->timing);
+	eased = motion_run_eased(run, now);
 	if (run->discrete) {
 		/* display shows the value that is not none between the ends (https://drafts.csswg.org/css-display-4/#display-animation). */
 		if (motion_field_kind(channel) == MOTION_FIELD_DISPLAY && (int)run->from.whole == CSS_DISPLAY_NONE)
@@ -2942,6 +2958,8 @@ motion_channel_apply(
 			channel->run->from.color = style->color;
 		if (channel->run != NULL && channel->run->to.current)
 			channel->run->to.color = style->color;
+		if (channel->run != NULL && channel->run->back.current)
+			channel->run->back.color = style->color;
 	}
 
 	/* The shadows and the filters' drop shadows that were currentcolor have the element's color now too (the color moved first). */
@@ -2956,6 +2974,7 @@ motion_channel_apply(
 		if (channel->run != NULL) {
 			motion_current_color(&channel->run->from, kind, style->color, NULL, NULL);
 			motion_current_color(&channel->run->to, kind, style->color, NULL, NULL);
+			motion_current_color(&channel->run->back, kind, style->color, NULL, NULL);
 		}
 	}
 	if (animated || channel->animated) {
@@ -3016,14 +3035,26 @@ motion_channel_apply(
 			error = motion_keep(&fresh->from, &from, holder);
 			if (error == 0)
 				error = motion_keep(&fresh->to, &base, holder);
+
+			/* The way back of the one that runs takes the part of the time that one had gone of its whole way. */
+			fresh->shorten = 1.0;
+			if (run != NULL && motion_equal(kind, &run->back, &base)) {
+				fresh->shorten = fabs((double)motion_run_eased(run, now) * run->shorten + 1.0 - run->shorten);
+				if (fresh->shorten > 1.0)
+					fresh->shorten = 1.0;
+				if (error == 0)
+					error = motion_keep(&fresh->back, &run->to, holder);
+			} else if (error == 0) {
+				error = motion_keep(&fresh->back, &from, holder);
+			}
 			if (error != 0) {
 				motion_run_free(fresh);
 				return error;
 			}
 			fresh->start = now;
 			fresh->pending = 1;
-			fresh->duration = item->duration;
-			fresh->delay = item->delay;
+			fresh->duration = item->duration * fresh->shorten;
+			fresh->delay = item->delay < 0.0 ? item->delay * fresh->shorten : item->delay;
 			fresh->discrete = !smooth;
 			snprintf(fresh->timing, sizeof(fresh->timing), "%s", item->timing);
 			motion_run_free(run);
@@ -3377,6 +3408,8 @@ motion_rezoom(
 			error = motion_scale(kind, &channel->run->from, ratio, NULL, holder);
 		if (error == 0 && channel->run != NULL)
 			error = motion_scale(kind, &channel->run->to, ratio, &base, holder);
+		if (error == 0 && channel->run != NULL)
+			error = motion_scale(kind, &channel->run->back, ratio, &base, holder);
 	}
 	if (error == 0)
 		return;
@@ -4123,6 +4156,18 @@ css_motions_channel_runs(
 		return 0;
 	record = motion_find(motions, element);
 	return record != NULL && record->channel != NULL && record->channel[channel].run != NULL;
+}
+
+/* The part of its time a transition that runs on a channel of an element takes (1 for none, and for one that is no way back of another). */
+double
+css_motions_channel_shorten(
+	const struct css_motions *motions,
+	const struct dom_element *element,
+	int channel)
+{
+	if (!css_motions_channel_runs(motions, element, channel))
+		return 1.0;
+	return motion_find(motions, element)->channel[channel].run->shorten;
 }
 
 /*
