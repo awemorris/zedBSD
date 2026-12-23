@@ -1058,52 +1058,52 @@ canvas_native_op(
 		canvas_transform_set(surface, n[0], n[1], n[2], n[3], n[4], n[5]);
 		break;
 	case CANVAS_OP_BEGIN_PATH:
-		canvas_path_begin(surface);
+		canvas_path_begin(&surface->path);
 		break;
 	case CANVAS_OP_CLOSE_PATH:
-		canvas_path_close(surface);
+		canvas_path_close(&surface->path);
 		break;
 	case CANVAS_OP_MOVE_TO:
-		canvas_path_move_to(surface, n[0], n[1]);
+		canvas_path_move_to(&surface->path, &surface->state.matrix, n[0], n[1]);
 		break;
 	case CANVAS_OP_LINE_TO:
-		canvas_path_line_to(surface, n[0], n[1]);
+		canvas_path_line_to(&surface->path, &surface->state.matrix, n[0], n[1]);
 		break;
 	case CANVAS_OP_QUAD_TO:
-		canvas_path_quad_to(surface, n[0], n[1], n[2], n[3]);
+		canvas_path_quad_to(&surface->path, &surface->state.matrix, n[0], n[1], n[2], n[3]);
 		break;
 	case CANVAS_OP_BEZIER_TO:
-		canvas_path_bezier_to(surface, n[0], n[1], n[2], n[3], n[4], n[5]);
+		canvas_path_bezier_to(&surface->path, &surface->state.matrix, n[0], n[1], n[2], n[3], n[4], n[5]);
 		break;
 	case CANVAS_OP_ARC_TO:
-		canvas_path_arc_to(surface, n[0], n[1], n[2], n[3], n[4]);
+		canvas_path_arc_to(&surface->path, &surface->state.matrix, n[0], n[1], n[2], n[3], n[4]);
 		break;
 	case CANVAS_OP_ELLIPSE:
-		canvas_path_ellipse(surface, n[0], n[1], n[2], n[3], n[4], n[5], n[6], n[7] != 0.0);
+		canvas_path_ellipse(&surface->path, &surface->state.matrix, n[0], n[1], n[2], n[3], n[4], n[5], n[6], n[7] != 0.0);
 		break;
 	case CANVAS_OP_RECT:
-		canvas_path_rect(surface, n[0], n[1], n[2], n[3]);
+		canvas_path_rect(&surface->path, &surface->state.matrix, n[0], n[1], n[2], n[3]);
 		break;
 	case CANVAS_OP_ROUND_RECT:
-		canvas_path_round_rect(surface, n[0], n[1], n[2], n[3], &n[4]);
+		canvas_path_round_rect(&surface->path, &surface->state.matrix, n[0], n[1], n[2], n[3], &n[4]);
 		break;
 	case CANVAS_OP_FILL:
-		canvas_path_fill(surface, n[0] != 0.0 ? VEC_FILL_EVENODD : VEC_FILL_NONZERO, &note);
+		canvas_path_fill(surface, &surface->path, n[0] != 0.0 ? VEC_FILL_EVENODD : VEC_FILL_NONZERO, &note);
 		canvas_notify(realm, context, note);
 		break;
 	case CANVAS_OP_CLIP:
-		canvas_path_clip(surface, n[0] != 0.0 ? VEC_FILL_EVENODD : VEC_FILL_NONZERO);
+		canvas_path_clip(surface, &surface->path, n[0] != 0.0 ? VEC_FILL_EVENODD : VEC_FILL_NONZERO);
 		break;
 	case CANVAS_OP_IS_POINT_IN_PATH:
-		inside = canvas_path_contains(surface, n[0], n[1], n[2] != 0.0 ? VEC_FILL_EVENODD : VEC_FILL_NONZERO);
+		inside = canvas_path_contains(surface, &surface->path, n[0], n[1], n[2] != 0.0 ? VEC_FILL_EVENODD : VEC_FILL_NONZERO);
 		*result = inside ? VM_VALUE_TRUE : VM_VALUE_FALSE;
 		break;
 	case CANVAS_OP_STROKE:
-		canvas_path_stroke(surface, &note);
+		canvas_path_stroke(surface, &surface->path, &note);
 		canvas_notify(realm, context, note);
 		break;
 	case CANVAS_OP_IS_POINT_IN_STROKE:
-		inside = canvas_path_stroke_contains(surface, n[0], n[1]);
+		inside = canvas_path_stroke_contains(surface, &surface->path, n[0], n[1]);
 		*result = inside ? VM_VALUE_TRUE : VM_VALUE_FALSE;
 		break;
 	case CANVAS_OP_LINE_GET:

@@ -234,6 +234,8 @@ struct canvas_surface {
 	size_t overflow;
 	/* The current path, in canvas pixels (each point was mapped by the transform when it was added), and the memory the drawing reuses. */
 	struct vec_path path;
+	/* A Path2D mapped to canvas pixels for one drawing; its memory is reused by the next. */
+	struct vec_path placed;
 	struct vec_lines lines;
 	struct vec_lines outline;
 	struct vec_coverage cover;
@@ -290,24 +292,32 @@ uint32_t canvas_composite_pixel(uint32_t destination, uint32_t color, unsigned c
 int canvas_is_axis_aligned(const struct canvas_state *state);
 void canvas_composite_coverage(struct canvas_surface *surface, enum canvas_operation operation, uint32_t color, canvas_shader shader, void *shader_context, const struct vec_coverage *coverage, int *note);
 
-/* The transform and the path (canvas-path.c); the numbers are in the user's space, the arguments finite. */
+/*
+ * The transform and the path (canvas-path.c); the numbers are in the user's
+ * space, the arguments finite.  A function that builds a path takes the
+ * matrix its points are mapped by (the transform for the current path, the
+ * identity for a Path2D); one that uses a path takes it in canvas pixels, the
+ * current path or what canvas_path_place made of a Path2D.
+ */
 void canvas_transform_multiply(struct canvas_surface *surface, double a, double b, double c, double d, double e, double f);
 void canvas_transform_set(struct canvas_surface *surface, double a, double b, double c, double d, double e, double f);
-void canvas_path_begin(struct canvas_surface *surface);
-void canvas_path_close(struct canvas_surface *surface);
-void canvas_path_move_to(struct canvas_surface *surface, double x, double y);
-void canvas_path_line_to(struct canvas_surface *surface, double x, double y);
-void canvas_path_quad_to(struct canvas_surface *surface, double cx, double cy, double x, double y);
-void canvas_path_bezier_to(struct canvas_surface *surface, double c1x, double c1y, double c2x, double c2y, double x, double y);
-void canvas_path_arc_to(struct canvas_surface *surface, double x1, double y1, double x2, double y2, double radius);
-void canvas_path_ellipse(struct canvas_surface *surface, double x, double y, double radius_x, double radius_y, double rotation, double start, double end, int anticlockwise);
-void canvas_path_rect(struct canvas_surface *surface, double x, double y, double width, double height);
-void canvas_path_round_rect(struct canvas_surface *surface, double x, double y, double width, double height, const double radii[8]);
-void canvas_path_fill(struct canvas_surface *surface, enum vec_fill_rule rule, int *note);
-void canvas_path_clip(struct canvas_surface *surface, enum vec_fill_rule rule);
-int canvas_path_contains(struct canvas_surface *surface, double x, double y, enum vec_fill_rule rule);
-void canvas_path_stroke(struct canvas_surface *surface, int *note);
-int canvas_path_stroke_contains(struct canvas_surface *surface, double x, double y);
+void canvas_path_begin(struct vec_path *path);
+void canvas_path_close(struct vec_path *path);
+void canvas_path_move_to(struct vec_path *path, const struct vec_matrix *matrix, double x, double y);
+void canvas_path_line_to(struct vec_path *path, const struct vec_matrix *matrix, double x, double y);
+void canvas_path_quad_to(struct vec_path *path, const struct vec_matrix *matrix, double cx, double cy, double x, double y);
+void canvas_path_bezier_to(struct vec_path *path, const struct vec_matrix *matrix, double c1x, double c1y, double c2x, double c2y, double x, double y);
+void canvas_path_arc_to(struct vec_path *path, const struct vec_matrix *matrix, double x1, double y1, double x2, double y2, double radius);
+void canvas_path_ellipse(struct vec_path *path, const struct vec_matrix *matrix, double x, double y, double radius_x, double radius_y, double rotation, double start, double end, int anticlockwise);
+void canvas_path_rect(struct vec_path *path, const struct vec_matrix *matrix, double x, double y, double width, double height);
+void canvas_path_round_rect(struct vec_path *path, const struct vec_matrix *matrix, double x, double y, double width, double height, const double radii[8]);
+void canvas_path_add(struct vec_path *path, const struct vec_path *from, const struct vec_matrix *matrix);
+const struct vec_path *canvas_path_place(struct canvas_surface *surface, const struct vec_path *from);
+void canvas_path_fill(struct canvas_surface *surface, const struct vec_path *path, enum vec_fill_rule rule, int *note);
+void canvas_path_clip(struct canvas_surface *surface, const struct vec_path *path, enum vec_fill_rule rule);
+int canvas_path_contains(struct canvas_surface *surface, const struct vec_path *path, double x, double y, enum vec_fill_rule rule);
+void canvas_path_stroke(struct canvas_surface *surface, const struct vec_path *path, int *note);
+int canvas_path_stroke_contains(struct canvas_surface *surface, const struct vec_path *path, double x, double y);
 void canvas_stroke_rect_shape(struct canvas_surface *surface, double x, double y, double width, double height, int *note);
 int canvas_stroke_is_plain(const struct canvas_state *state);
 int canvas_rects_coverage(struct canvas_surface *surface, const double outer[4], const double inner[4]);

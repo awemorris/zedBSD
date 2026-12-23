@@ -251,7 +251,7 @@ canvas_glyph_contour(
 		start.on_curve = 1U;
 	}
 	canvas_glyph_map_point(map, &start, &x, &y);
-	canvas_path_move_to(surface, x, y);
+	canvas_path_move_to(&surface->path, &surface->state.matrix, x, y);
 
 	/* The rest of the points. */
 	pending = 0;
@@ -263,10 +263,10 @@ canvas_glyph_contour(
 			canvas_glyph_map_point(map, &points[index], &x, &y);
 			if (pending) {
 				canvas_glyph_map_point(map, &control, &cx, &cy);
-				canvas_path_quad_to(surface, cx, cy, x, y);
+				canvas_path_quad_to(&surface->path, &surface->state.matrix, cx, cy, x, y);
 				pending = 0;
 			} else {
-				canvas_path_line_to(surface, x, y);
+				canvas_path_line_to(&surface->path, &surface->state.matrix, x, y);
 			}
 		} else if (pending) {
 			middle.x = (control.x + points[index].x) / 2.0f;
@@ -274,7 +274,7 @@ canvas_glyph_contour(
 			middle.on_curve = 1U;
 			canvas_glyph_map_point(map, &control, &cx, &cy);
 			canvas_glyph_map_point(map, &middle, &x, &y);
-			canvas_path_quad_to(surface, cx, cy, x, y);
+			canvas_path_quad_to(&surface->path, &surface->state.matrix, cx, cy, x, y);
 			control = points[index];
 		} else {
 			control = points[index];
@@ -286,9 +286,9 @@ canvas_glyph_contour(
 	if (pending) {
 		canvas_glyph_map_point(map, &control, &cx, &cy);
 		canvas_glyph_map_point(map, &start, &x, &y);
-		canvas_path_quad_to(surface, cx, cy, x, y);
+		canvas_path_quad_to(&surface->path, &surface->state.matrix, cx, cy, x, y);
 	}
-	canvas_path_close(surface);
+	canvas_path_close(&surface->path);
 }
 
 /*
@@ -449,9 +449,9 @@ canvas_draw_text(
 	/* Painted, and the path given back. */
 	if (error != ENOMEM) {
 		if (stroke)
-			canvas_path_stroke(surface, note);
+			canvas_path_stroke(surface, &surface->path, note);
 		else
-			canvas_path_fill(surface, VEC_FILL_NONZERO, note);
+			canvas_path_fill(surface, &surface->path, VEC_FILL_NONZERO, note);
 	}
 	vec_path_release(&surface->path);
 	surface->path = saved;
