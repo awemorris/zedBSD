@@ -8550,8 +8550,17 @@ sys_thread_detach_call(
 
 	spin_unlock_irqrestore(&process->lock, irq);
 
-	if (error == 0 && reap)
+	/*
+	 * The end of the target publishes the zombie and only then looks at the
+	 * mark set above, so it may reap the thread itself.  The thread is
+	 * detached all the same, and EBUSY says just who reaped it.
+	 */
+	if (error == 0 && reap) {
 		error = thread_wait(target, NULL);
+		if (error == EBUSY)
+			error = 0;
+	}
+
 	thread_release(target);
 
 	/* Reports the outcome of the call. */
