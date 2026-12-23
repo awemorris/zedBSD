@@ -204,7 +204,6 @@ static const char *const pp_common_predefines[] = {
 	"__unix__=1",
 	"__unix=1",
 	"__USER_LABEL_PREFIX__=",
-	"__REGISTER_PREFIX__=",
 	"__CHAR_BIT__=8",
 	"__SIZEOF_SHORT__=2",
 	"__SIZEOF_INT__=4",
@@ -267,6 +266,15 @@ static const char *const pp_common_predefines[] = {
 	"__ATOMIC_RELEASE=3",
 	"__ATOMIC_ACQ_REL=4",
 	"__ATOMIC_SEQ_CST=5",
+	NULL
+};
+
+/*
+ * The prefix of register names of every target but m68k, whose own table
+ * holds it: empty, since the assembler takes the names bare.
+ */
+static const char *const pp_bare_register_predefines[] = {
+	"__REGISTER_PREFIX__=",
 	NULL
 };
 
@@ -571,12 +579,13 @@ static const char *const pp_ppc64_predefines[] = {
 
 /*
  * The predefined macros of m68k only: the CPU's marks, which show the
- * instructions of the 68020 and later.
+ * instructions of the 68020 and later, and the prefix of register names.
  */
 static const char *const pp_m68k_predefines[] = {
 	"__m68k__=1",
 	"__mc68000__=1",
 	"__mc68020__=1",
+	"__REGISTER_PREFIX__=%",
 	NULL
 };
 
@@ -684,6 +693,10 @@ pp_options_init(
 
 	/* Adds the macros every target has. */
 	push_predefines(options, pp_common_predefines);
+
+	/* Adds the empty prefix of register names; m68k's own table holds its "%". */
+	if (target->arch != ZC_ARCH_M68K)
+		push_predefines(options, pp_bare_register_predefines);
 
 	/* Adds the macros that depend on the width of long and pointers. */
 	if (target->size[ZC_CT_POINTER] == 8)

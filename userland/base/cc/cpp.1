@@ -1028,8 +1028,10 @@ is 1 for assembler text.
 The other macros describe the target: the system
 (\fB__ZEDBSD__\fR, \fB__ELF__\fR, \fB__unix__\fR and \fB__unix\fR), the
 prefixes of symbol and register names in assembler text
-(\fB__USER_LABEL_PREFIX__\fR and \fB__REGISTER_PREFIX__\fR, both empty on
-ELF), the
+(\fB__USER_LABEL_PREFIX__\fR, empty on ELF, and \fB__REGISTER_PREFIX__\fR,
+empty except on m68k, where it is
+.BR % ),
+the
 sizes of the types
 .RB ( __SIZEOF_ type __ ),
 the exact-width, least-width and fastest types of
@@ -1067,7 +1069,6 @@ __ELF__ 1
 __unix__ 1
 __unix 1
 __USER_LABEL_PREFIX__ (empty)
-__REGISTER_PREFIX__ (empty)
 __CHAR_BIT__ 8
 __SIZEOF_SHORT__ 2
 __SIZEOF_INT__ 4
@@ -1124,6 +1125,7 @@ __UINT8_C_SUFFIX__ (empty)
 __UINT16_C_SUFFIX__ (empty)
 __UINT32_C_SUFFIX__ U
 __FLT_EVAL_METHOD__ 0
+__REGISTER_PREFIX__ (empty)
 .fi
 .SS "64-bit pointers and long (x86_64, arm64 and riscv64)"
 .nf
