@@ -83,6 +83,7 @@ static int task_push_walk(struct fm_task *task, const char *source, const char *
 static struct fm_step *task_add(struct fm_task *task, unsigned kind, const char *source, const char *target);
 static int task_run(struct fm_task *task, uint64_t deadline);
 static int task_run_step(struct fm_task *task, struct fm_step *step, uint64_t deadline);
+static void task_drop_record(const struct fm_task *task, const struct fm_step *step);
 static int task_copy_chunk(struct fm_task *task, struct fm_step *step, uint64_t deadline);
 static void task_copy_xattrs(int in, int out);
 static void task_copy_close(struct fm_task *task, int keep);
@@ -750,6 +751,7 @@ task_plan(
 	uint64_t deadline)
 {
 	uint64_t now;
+	int error;
 
 	/* Walks and sources, one at a time (a failure is recorded with its source and the plan goes on). */
 	for (;;) {
@@ -757,7 +759,11 @@ task_plan(
 		if (task->walk_count != 0U) {
 			(void)task_plan_walk(task);
 		} else if (task->source_index < task->source_count) {
-			(void)task_plan_source(task);
+			error = task_plan_source(task);
+
+			/* A source that failed is not planned again for the item it was replacing. */
+			if (error != 0)
+				task->replacing = 0;
 
 			/* A source whose replaced item is being removed is planned again once that is planned. */
 			if (task->replacing == 0)
@@ -1518,16 +1524,19 @@ task_run_step(
 {
 	const char *failed_path;
 	int status;
+	int error;
 
 	/*
 	 * A source that failed keeps what it has: the removal of a source whose
 	 * copy failed would lose the only copy, a replacing source must not move
-	 * once the item in its way could not be moved away, and the trash's record
-	 * of an item that was not put back stays.
+	 * once the item in its way could not be moved away, no record is written
+	 * for an item that will not reach a trash, and the trash's record of an
+	 * item that was not put back stays.
 	 */
 	if ((step->kind == FM_STEP_UNLINK ||
 	     step->kind == FM_STEP_RMDIR ||
 	     step->kind == FM_STEP_RENAME ||
+	     step->kind == FM_STEP_TRASHINFO ||
 	     step->kind == FM_STEP_UNTRASHINFO) &&
 	    task->kind != FM_TASK_DELETE &&
 	    task->failed[step->owner] != 0)
@@ -1582,10 +1591,17 @@ task_run_step(
 
 	/* A failed step is counted against its source. */
 	if (status != 0) {
+		error = errno;
+
+		/* An item that did not move into a trash leaves no record there. */
+		if (step->kind == FM_STEP_RENAME)
+			task_drop_record(task, step);
+
+		/* The failure, about where the item was going when it was going somewhere. */
 		failed_path = step->source;
 		if (step->target != NULL)
 			failed_path = step->target;
-		task_fail(task, step->owner, errno, failed_path);
+		task_fail(task, step->owner, error, failed_path);
 		return 0;
 	}
 
@@ -1596,6 +1612,34 @@ task_run_step(
 	    step->kind != FM_STEP_UNTRASHINFO)
 		task->files_done++;
 	return 0;
+}
+
+/*
+ * Removes the trash record written just before a rename into that trash
+ * failed (the record is the step before, about the same item).
+ */
+static void
+task_drop_record(
+	const struct fm_task *task,
+	const struct fm_step *step)
+{
+	const struct fm_step *record;
+	int differs;
+
+	/* Only a step with one before it. */
+	if (step == task->steps)
+		return;
+
+	/* The record of the same item for the same source. */
+	record = step - 1;
+	if (record->kind != FM_STEP_TRASHINFO || record->owner != step->owner)
+		return;
+	differs = strcmp(record->source, step->source);
+	if (differs != 0)
+		return;
+
+	/* The record goes; the item is where it was. */
+	(void)unlink(record->target);
 }
 
 /* Copies a file a chunk at a time until it is done (0) or the deadline passes (1). */

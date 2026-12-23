@@ -52,6 +52,9 @@ static void check_two_trash(void);
 static void check_two_replace(void);
 static void check_two_copies(void);
 static void check_late_target(void);
+static void check_late_trash(void);
+static void check_source_gone(void);
+static int count_entries(const char *name);
 
 /* The log is not read here. */
 void
@@ -95,6 +98,8 @@ main(
 	check_two_replace();
 	check_two_copies();
 	check_late_target();
+	check_late_trash();
+	check_source_gone();
 
 	/* Tells how it went. */
 	if (failures != 0) {
@@ -206,6 +211,81 @@ check_late_target(void)
 	expect(task->error_count == 1U && task->error == EEXIST, "the move is refused");
 	expect(holds("a/x", "A") && holds("dst/x", "late"), "both stay");
 	fm_task_free(task);
+}
+
+/* A rename into the trash that is refused leaves no record there. */
+static void
+check_late_trash(void)
+{
+	struct fm_task *task;
+
+	begin("late-trash");
+	put("a/x", "A");
+	task = make_task(FM_TASK_TRASH, "a/x", NULL, "home/.local/share/Trash");
+	plan(task);
+	mkdir(at("home/.local"), 0755);
+	mkdir(at("home/.local/share"), 0755);
+	mkdir(at("home/.local/share/Trash"), 0700);
+	mkdir(at("home/.local/share/Trash/files"), 0700);
+	mkdir(at("home/.local/share/Trash/info"), 0700);
+	put("home/.local/share/Trash/files/x", "late");
+	run(task);
+	expect(task->error_count == 1U && task->error == EEXIST, "the move is refused");
+	expect(holds("a/x", "A") && holds("home/.local/share/Trash/files/x", "late"), "both stay");
+	expect(count_entries("home/.local/share/Trash/info") == 0, "no record is left");
+	fm_task_free(task);
+}
+
+/* A source that goes away while its replacement is planned ends the task, and the item in the way stays. */
+static void
+check_source_gone(void)
+{
+	struct fm_task *task;
+	unsigned round;
+	int more;
+
+	begin("source-gone");
+	put("a/x", "A");
+	put("dst/x", "old");
+	task = make_task(FM_TASK_MOVE, "a/x", NULL, "dst");
+	task->collisions[0] = FM_COLLISION_REPLACE;
+	while (task->replacing == 0 && task->state == FM_TASK_PLANNING)
+		fm_task_step(task, 0U);
+	expect(rename(at("a/x"), at("a/gone")) == 0, "the source goes away");
+	more = 1;
+	for (round = 0; more != 0 && round < 1000U; round++)
+		more = fm_task_step(task, 1000U);
+	expect(more == 0, "the task ends");
+	expect(task->error_count == 1U, "one failure");
+	expect(holds("dst/x", "old") && holds("a/gone", "A"), "the item in the way stays");
+	fm_task_free(task);
+}
+
+/* Counts the entries of a folder of the case (0 when it is not there). */
+static int
+count_entries(
+	const char *name)
+{
+	DIR *directory;
+	struct dirent *entry;
+	int count;
+
+	/* Every entry but the folder itself and its parent. */
+	directory = opendir(at(name));
+	if (directory == NULL)
+		return 0;
+	count = 0;
+	for (;;) {
+		entry = readdir(directory);
+		if (entry == NULL)
+			break;
+		if (strcmp(entry->d_name, ".") != 0 && strcmp(entry->d_name, "..") != 0)
+			count++;
+	}
+
+	/* Reports how many there are. */
+	closedir(directory);
+	return count;
 }
 
 /* Makes a new directory for a case, with HOME and the folders in it. */
