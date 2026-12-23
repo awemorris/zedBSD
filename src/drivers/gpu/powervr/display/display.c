@@ -3535,6 +3535,14 @@ check_direct_scan(
 		resource->uv_stride = image->stride;
 		resource->yuv_colorspace = (uint8_t)((image->layout_parameter & GPU_IMAGE_NV12_COLORSPACE_MASK) >> GPU_IMAGE_NV12_COLORSPACE_SHIFT);
 		resource->yuv_full_range = (image->layout_parameter & GPU_IMAGE_NV12_FULL_RANGE) != 0U ? 1U : 0U;
+
+		/*
+		 * Zero names BT.601, but a picture whose producer names no colour
+		 * space carries zero too, so it is shown as BT.709, as a
+		 * composition of the same picture shows it.
+		 */
+		if (resource->yuv_colorspace == GPU_IMAGE_NV12_BT601)
+			resource->yuv_colorspace = GPU_IMAGE_NV12_BT709;
 	} else {
 		span_bytes = (uint64_t)image->stride * image->height;
 	}

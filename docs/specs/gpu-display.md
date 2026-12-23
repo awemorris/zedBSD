@@ -466,6 +466,13 @@ fail with `ENOSPC`). The descriptor's colour space 0 (BT.601) is shown as BT.709
 limited range for now, as the compositor's own NV12 composition shows it, since
 no producer names the colour space yet.
 
+**PowerVR.** The VisionFive 2's node (the DC8200 display controller) has one
+overlay plane. Colour space 0 (BT.601) is shown as BT.709, as i915 and xe do,
+so the picture agrees with what a compositor makes of the same NV12 picture;
+BT.709 and BT.2020 are shown as named, and the full-range flag is honoured. A
+producer that names no colour space leaves 0 too, so a picture named BT.601
+cannot be told from an unnamed one and is shown as BT.709 as well.
+
 **xe.** The panel of a display 20 node (display 1; Meteor Lake, Arrow Lake and
 Lunar Lake) has one overlay plane (`plane_count` 2, `GPU_DISPLAY_HAS_OVERLAYS`,
 `formats` including `GPU_DISPLAY_FORMAT_NV12`) and the driver declares
