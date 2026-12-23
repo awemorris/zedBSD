@@ -569,6 +569,10 @@ fe_type_is_integer(
 	if (type->kind >= FE_TY_BOOL && type->kind <= FE_TY_ULLONG)
 		return 1;
 
+	/* So are the 128-bit integers. */
+	if (type->kind == FE_TY_INT128 || type->kind == FE_TY_UINT128)
+		return 1;
+
 	if (type->kind == FE_TY_ENUM)
 		return 1;
 
@@ -667,6 +671,7 @@ fe_type_is_signed(
 	case FE_TY_INT:
 	case FE_TY_LONG:
 	case FE_TY_LLONG:
+	case FE_TY_INT128:
 	case FE_TY_ENUM:
 	case FE_TY_BITINT:
 	case FE_TY_FLOAT:
@@ -1013,7 +1018,8 @@ fe_member_align(
 }
 
 /*
- * Integer conversion order: bool 0, char 1, short 2, int 3, long 4, llong 5.
+ * Integer conversion order: bool 0, char 1, short 2, int 3, long 4, llong 5,
+ * __int128 6.
  */
 unsigned
 fe_type_rank(
@@ -1051,6 +1057,10 @@ fe_type_rank(
 	case FE_TY_LLONG:
 	case FE_TY_ULLONG:
 		return 5;
+
+	case FE_TY_INT128:
+	case FE_TY_UINT128:
+		return 6;
 
 	default:
 		break;
@@ -1859,6 +1869,21 @@ fe_type_is_bitint(
 }
 
 /*
+ * Tells whether type is __int128 or unsigned __int128: 1 or 0.
+ */
+int
+fe_type_is_int128(
+	const struct fe_type *type)
+{
+	/* The two kinds are the 128-bit integers, qualified or not. */
+	if (type->kind == FE_TY_INT128 || type->kind == FE_TY_UINT128)
+		return 1;
+
+	/* Everything else is not. */
+	return 0;
+}
+
+/*
  * Returns a key that orders the integer conversion ranks of the target.
  *
  * Procedure referenced: [C23] 6.3.1.1p1 (a greater width gives a greater
@@ -1890,7 +1915,7 @@ fe_type_rank_key(
 	}
 
 	/* Only the integer kinds have a rank. */
-	if (kind < FE_TY_BOOL || kind > FE_TY_ULLONG)
+	if ((kind < FE_TY_BOOL || kind > FE_TY_ULLONG) && kind != FE_TY_INT128 && kind != FE_TY_UINT128)
 		zc_internal_error(__FILE__, __LINE__, "the rank of a type that is not an integer type");
 
 	/* bool has one value bit; the others have their size in bits. */
@@ -1904,7 +1929,7 @@ fe_type_rank_key(
 	return key;
 }
 
-/* Returns the order of a standard integer kind among the standard kinds of one width: bool 0, char 1, short 2, int 3, long 4, long long 5. */
+/* Returns the order of a standard integer kind among the standard kinds of one width: bool 0, char 1, short 2, int 3, long 4, long long 5, __int128 6. */
 static unsigned
 rank_standard_order(
 	enum fe_type_kind kind)
@@ -1931,6 +1956,10 @@ rank_standard_order(
 	case FE_TY_LLONG:
 	case FE_TY_ULLONG:
 		return 5;
+
+	case FE_TY_INT128:
+	case FE_TY_UINT128:
+		return 6;
 
 	default:
 		break;
@@ -2035,6 +2064,10 @@ basic_size(
 	if (kind == FE_TY_BOOL)
 		return 1;
 
+	/* A 128-bit integer is 16 bytes on every target that has it. */
+	if (kind == FE_TY_INT128 || kind == FE_TY_UINT128)
+		return 16;
+
 	/* The size from the target's table; a complex type is two of its real type. */
 	ctype = basic_ctype(kind);
 	size = ctx->target->size[ctype];
@@ -2045,7 +2078,7 @@ basic_size(
 	return size;
 }
 
-/* Returns the unsigned integer kind that corresponds to a signed kind of int, long or long long. */
+/* Returns the unsigned integer kind that corresponds to a signed kind of int, long, long long or __int128. */
 static enum fe_type_kind
 unsigned_kind_of(
 	enum fe_type_kind kind)
@@ -2057,6 +2090,9 @@ unsigned_kind_of(
 
 	case FE_TY_LLONG:
 		return FE_TY_ULLONG;
+
+	case FE_TY_INT128:
+		return FE_TY_UINT128;
 
 	default:
 		break;
@@ -2077,6 +2113,10 @@ basic_align(
 	/* _Bool is one byte whatever char is. */
 	if (kind == FE_TY_BOOL)
 		return 1;
+
+	/* A 128-bit integer is aligned to its 16 bytes on every target that has it. */
+	if (kind == FE_TY_INT128 || kind == FE_TY_UINT128)
+		return 16;
 
 	/* The alignment from the target's table; a complex type aligns as its real type. */
 	ctype = basic_ctype(kind);
@@ -2971,6 +3011,13 @@ agg_collect(
 		leaf_add(leaves, base + part_size, part_type);
 		return;
 
+	case FE_TY_INT128:
+	case FE_TY_UINT128:
+		/* A 128-bit integer is two 64-bit halves side by side: the back ends see no 128-bit leaf. */
+		leaf_add(leaves, base, IR_I64);
+		leaf_add(leaves, base + 8, IR_I64);
+		return;
+
 	default:
 		break;
 	}
@@ -3816,6 +3863,9 @@ int_ir_type(
 	case 8:
 		return IR_I64;
 
+	case 16:
+		return IR_I128;
+
 	default:
 		break;
 	}
@@ -4014,6 +4064,12 @@ basic_name(
 
 	case FE_TY_ULLONG:
 		return "unsigned long long";
+
+	case FE_TY_INT128:
+		return "__int128";
+
+	case FE_TY_UINT128:
+		return "unsigned __int128";
 
 	case FE_TY_FLOAT:
 		return "float";

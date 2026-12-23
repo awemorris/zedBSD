@@ -864,6 +864,7 @@ parse_switch(
 	const struct fe_token *token;
 	struct zc_loc loc;
 	int is_integer;
+	int is_int128;
 
 	token = fe_peek(&ctx->lexer, 0);
 	loc = token->loc;
@@ -881,8 +882,12 @@ parse_switch(
 		control = full_expression(ctx, control);
 		control = fe_sema_rvalue(ctx, control);
 		is_integer = fe_type_is_integer(control->type);
+		is_int128 = fe_type_is_int128(control->type);
 		if (is_integer == 0) {
 			zc_error(ctx->diag, &control->loc, "the controlling expression of a switch is not an integer");
+			info->control_type = ctx->basic[FE_TY_INT];
+		} else if (is_int128 != 0) {
+			zc_error(ctx->diag, &control->loc, "a switch on a 128-bit integer is not supported");
 			info->control_type = ctx->basic[FE_TY_INT];
 		} else {
 			info->control_type = fe_type_promote(ctx, control->type);

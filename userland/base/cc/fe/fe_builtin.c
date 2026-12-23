@@ -2907,11 +2907,19 @@ builtin_overflow(
 	const struct fe_type *target;
 	unsigned index;
 	int is_integer;
+	int is_int128;
 
 	/* The operands are integers that fit 64 bits. */
 	for (index = 0;
 	     index < 2;
 	     index++) {
+		is_int128 = fe_type_is_int128(call->args[index]->type);
+		if (is_int128 != 0) {
+			zc_error(ctx->diag, &call->args[index]->loc, "'%s' does not support 128-bit integers", call->name);
+			node = fe_sema_error(ctx, &call->loc);
+			return node;
+		}
+
 		is_integer = fe_type_is_integer(call->args[index]->type);
 		if (is_integer == 0 || call->args[index]->type->kind == FE_TY_BITINT || call->args[index]->type->kind == FE_TY_UBITINT) {
 			zc_error(ctx->diag, &call->args[index]->loc, "the argument of '%s' is not an integer", call->name);
@@ -2928,6 +2936,13 @@ builtin_overflow(
 	}
 
 	target = call->args[2]->type->base;
+	is_int128 = fe_type_is_int128(target);
+	if (is_int128 != 0) {
+		zc_error(ctx->diag, &call->args[2]->loc, "'%s' does not support 128-bit integers", call->name);
+		node = fe_sema_error(ctx, &call->loc);
+		return node;
+	}
+
 	is_integer = fe_type_is_integer(target);
 	if (is_integer == 0 || target->kind == FE_TY_BOOL || target->kind == FE_TY_ENUM || target->kind == FE_TY_BITINT || target->kind == FE_TY_UBITINT) {
 		zc_error(ctx->diag, &call->args[2]->loc, "the third argument of '%s' does not point to an integer", call->name);
