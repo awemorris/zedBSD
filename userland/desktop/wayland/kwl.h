@@ -1190,8 +1190,8 @@ struct kwl_perf {
 	/*
 	 * The overlay plane (overlay.c, KWL PERF overlay): the passes' time and
 	 * longest, the pictures offered, the commits of the video alone with
-	 * their time and longest, those the output could not take at once, the
-	 * pictures replaced before the plane took them, and the longest import.
+	 * their time and longest, those the output could not take at once and
+	 * the time they took, the pictures replaced before the plane took them, and the longest import.
 	 */
 	uint64_t overlay_pass_cycles;
 	uint64_t overlay_pass_max_cycles;
@@ -1200,6 +1200,7 @@ struct kwl_perf {
 	uint64_t overlay_commit_cycles;
 	uint64_t overlay_commit_max_cycles;
 	uint32_t overlay_not_ready;
+	uint64_t overlay_not_ready_cycles;
 	uint32_t overlay_replaced;
 	uint64_t overlay_import_max_cycles;
 	/*

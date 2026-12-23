@@ -1803,6 +1803,7 @@ overlay_hole_present(
 			 */
 			if (res == VK_NOT_READY) {
 				server->perf.overlay_not_ready++;
+				server->perf.overlay_not_ready_cycles += spent;
 				overlay_retry_not_ready(server);
 				return 1;
 			}
