@@ -4069,9 +4069,9 @@ style_canonical_display(
 	struct vm_string *value,
 	struct vm_string **out)
 {
-	static const char *const inners[] = { "flow", "flow-root", "table", "flex", "grid" };
-	static const char *const blocks[] = { "block", "flow-root", "table", "flex", "grid" };
-	static const char *const inlines[] = { "inline", "inline-block", "inline-table", "inline-flex", "inline-grid" };
+	static const char *const inners[] = { "flow", "flow-root", "table", "flex", "grid", "ruby" };
+	static const char *const blocks[] = { "block", "flow-root", "table", "flex", "grid", "block ruby" };
+	static const char *const inlines[] = { "inline", "inline-block", "inline-table", "inline-flex", "inline-grid", "ruby" };
 	char words[3][16];
 	const char *canonical;
 	uint16_t unit;
@@ -4142,7 +4142,11 @@ style_canonical_display(
 		if (list)
 			canonical = inner == 1 ? "flow-root list-item" : "list-item";
 		else
-			canonical = outer == 1 ? inlines[inner] : blocks[inner];
+			canonical = blocks[inner];
+
+		/* An inline outer type, or ruby alone (whose outer type is inline), takes the inline name. */
+		if (!list && (outer == 1 || (outer < 0 && inner == 5)))
+			canonical = inlines[inner];
 	}
 
 	/* A new string only when it differs. */

@@ -202,6 +202,29 @@ static int frame_threads_walk(struct page *page, struct bind_window *window, int
 static int frame_tree_walk(struct page *page, const struct dom_document *document, const layout_unit *point, struct layout_tree **tree, layout_unit *left, layout_unit *top);
 
 /*
+ * Tells whether a document the page's iframes showed when they were laid out last has a touch-action other than auto,
+ * or a slider: what each frame was found to have as it was made (struct paint_frame), so that a layout of the page
+ * walks no box of its iframes.
+ */
+int
+page_frames_touch_actions(
+	const struct page *page)
+{
+	const struct frame_cache_entry *entry;
+	size_t index;
+
+	/* Each iframe's layout. */
+	for (index = 0; index < page->frame_cache.count; index++) {
+		entry = frame_cache_at(page, index);
+		if (entry->frame != NULL && entry->frame->touch_actions)
+			return 1;
+	}
+
+	/* None has. */
+	return 0;
+}
+
+/*
  * Initializes the Page's empty child response task ownership.
  */
 void
@@ -2554,6 +2577,8 @@ frame_load_remote(
 	struct frame_load *load)
 {
 	struct page_remote_response response;
+	struct bind_origin origin;
+	struct net_url url;
 	struct wb_buffer ancestors;
 	struct wb_buffer name;
 	struct bind_window *parent;
@@ -2640,6 +2665,25 @@ frame_load_remote(
 	response.status = load->response.status;
 	response.referrer = load->referrer;
 	response.referrer_policy = load->referrer_policy;
+
+	/* What the parent's document decides for the frame's, which its own agent cannot see. */
+	response.insecure = parent->insecure;
+	memset(&url, 0, sizeof(url));
+	error = net_url_parse(response.url, load->response.url.length, NULL, &url);
+	if (error == 0)
+		error = bind_origin_of_url(&url, &origin);
+	net_url_release(&url);
+	if (error == EINVAL) {
+		bind_origin_opaque(&origin);
+		error = 0;
+	}
+	if (error == 0)
+		error = bind_frame_permissions(load->element, &origin, &response.permissions);
+	if (error != 0) {
+		wb_buffer_release(&ancestors);
+		wb_buffer_release(&name);
+		return error;
+	}
 	error = load->page->frame_calls->remote_load(load->page->frame_calls_context, load->page, load->element, &response);
 	wb_buffer_release(&ancestors);
 	wb_buffer_release(&name);
@@ -4063,6 +4107,11 @@ frame_make_held(
 	frame->refs = 1U;
 	tree->focused = page->window_focused ? page_focused_element(page) : NULL;
 	tree->range_pressed = page->range_pressed;
+
+	/* A touch-action or a slider in it is one the shell waits for the page's answer for. */
+	frame->touch_actions = page_touch_actions_find(tree);
+	if (frame->touch_actions)
+		page->touch_actions_used = 1;
 	status = page_lend_paint(page, &frame->list, tree);
 
 	/* A script the lends let run may have taken the iframe out, or shown another document in it: it shows nothing then. */

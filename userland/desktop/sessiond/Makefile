@@ -15,6 +15,7 @@ SESSIOND_SOURCES := \
 	userland/desktop/sessiond/main.c \
 	userland/desktop/sessiond/greeter.c \
 	userland/desktop/sessiond/session.c \
+	userland/desktop/sessiond/runtime-dir.c \
 	userland/desktop/sessiond/sweep-rules.c \
 	userland/desktop/sessiond/seat.c \
 	userland/desktop/sessiond/auth.c \

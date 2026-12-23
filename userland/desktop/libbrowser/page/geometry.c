@@ -4812,8 +4812,8 @@ geometry_root_flow(
  * page's events: the directions of a pan and the pinch, and the double tap (CSS_TOUCH_ALLOW_* and
  * PAGE_TOUCH_DOUBLE_TAP).  They are what every element from the one under the point up to the root allows, by
  * its touch-action; an element whose touch-action does not apply (no box, a box that is a non-replaced inline, a
- * table row, a row group or a column) allows everything.  A point in an iframe of the page's agent is read by its
- * document's elements alone.
+ * table row, a row group or a column) allows everything.  A slider allows only the pans across it.  A point in an
+ * iframe of the page's agent is read by its document's elements alone.
  */
 unsigned
 page_touch_action(
@@ -4858,6 +4858,10 @@ page_touch_action(
 		allowed = css_touch_action_allowed(box->style->touch_action);
 		if (box->style->touch_action == 0U)
 			allowed |= PAGE_TOUCH_DOUBLE_TAP;
+
+		/* A slider keeps the fingers that go along it, and leaves the others to the browser. */
+		if (box->control == DOM_CONTROL_RANGE)
+			allowed &= page_range_pan(page, (const struct dom_element *)node, x, y);
 		actions &= allowed;
 	}
 

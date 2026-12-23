@@ -188,7 +188,9 @@ kwl_scanout_pass(
 	struct kwl_scanout_facts facts;
 	unsigned reason;
 	VkFormat format;
+	uint64_t now;
 	int busy;
+	int off;
 
 	/* The pass's facts and the rules' answer. */
 	scanout_facts(server, top, &facts);
@@ -224,6 +226,12 @@ kwl_scanout_pass(
 	/* Only a window whose chain can draw into the display's images. */
 	format = scanout_lendable(server, top);
 	if (format == VK_FORMAT_UNDEFINED)
+		return 0;
+
+	/* A video on the overlay plane is composed and the plane hidden first; window mode draws meanwhile. */
+	now = kwl_milliseconds();
+	off = kwl_overlay_quiesce(server, KWL_OVERLAY_WHY_SCANOUT, now);
+	if (!off)
 		return 0;
 
 	/*

@@ -24,6 +24,8 @@
  * output into a program and runs it on an x86_64 Linux host: the program
  * exits with the value its data holds, which is right only when the
  * relocations of the joined sections were rewritten to the new places.
+ * What -s leaves out of a relocatable output is what GNU ld leaves out: the
+ * debugging sections and the local symbols that no relocation names.
  */
 
 #include <stdio.h>
@@ -94,6 +96,35 @@ static char archive_path[256];
 	"\t.globl api_x\napi_x:\tret\n" \
 	"\t.globl api_y\napi_y:\tret\n" \
 	"\t.globl internal_z\ninternal_z:\tret\n"
+
+/* Two objects with one of each kind of thing that -s keeps in a relocatable output or leaves out of it; this is the first one, whose first word of the data gets a relocation against kept_local. */
+#define STRIP_SOURCE \
+	"\t.file \"strip.c\"\n" \
+	"\t.text\n\t.globl fn\nfn:\tnop\nunused_local:\tnop\nkept_local:\tnop\n" \
+	"\t.weak weakdef\nweakdef:\tnop\n" \
+	"\t.data\n\t.p2align 3\n\t.quad 0\n\t.quad outside\n\t.weak maybe\n\t.quad maybe\n" \
+	"\t.comm shared,8,8\n" \
+	"\t.section .debug_info,\"\",@progbits\n\t.quad fn\n\t.quad outside\ndebug_local:\t.long 1\n" \
+	"\t.section .debug_macro,\"G\",@progbits,macros,comdat\n\t.weak macros\nmacros:\t.long 5\n" \
+	"\t.section .text.inl,\"axG\",@progbits,inl,comdat\n\t.weak inl\ninl:\tnop\n" \
+	"\t.section .debug_types,\"G\",@progbits,inl,comdat\n\t.long 6\n"
+
+/* The second one. */
+#define STRIP_SECOND \
+	"\t.text\n\t.globl other\nother:\tnop\nother_local:\tnop\n" \
+	"\t.section .debug_info,\"\",@progbits\n\t.long 2\n" \
+	"\t.section .zdebug_line,\"\",@progbits\n\t.long 1\n" \
+	"\t.section .line,\"\",@progbits\n\t.long 1\n" \
+	"\t.section .stab,\"\",@progbits\n\t.long 1\n" \
+	"\t.section .stabstr,\"\",@progbits\n\t.long 1\n" \
+	"\t.section .debug_table,\"a\",@progbits\n\t.long 1\n" \
+	"\t.section .note.place,\"\",@progbits\n\t.long 1\n"
+
+/* A pair of RISC-V instructions, of which the second one's relocation names the label of the first. */
+#define STRIP_PAIR_RISCV \
+	"\t.text\n\t.globl pair\npair:\n" \
+	".Lupper:\tauipc a0, %pcrel_hi(target)\n\taddi a0, a0, %pcrel_lo(.Lupper)\n\tret\n" \
+	".Lother:\tret\n"
 
 /* Starts a diagnostic sink in a temporary file. */
 static FILE *
@@ -325,10 +356,11 @@ round_up(
 	return ((size + align - 1U) / align) * align;
 }
 
-/* Links a list of objects of a target as a relocatable output into output_path: returns lk_link's status and the diagnostics. */
+/* Links a list of objects of a target as a relocatable output, with or without -s, into output_path: returns lk_link's status and the diagnostics. */
 static int
-link_relocatable_for(
+link_with_strip(
 	const struct zc_target *target,
+	int strip,
 	struct zc_obj **objects,
 	size_t count,
 	char *message,
@@ -346,6 +378,7 @@ link_relocatable_for(
 	lk_options_init(&options, target);
 	options.kind = LK_OUTPUT_RELOCATABLE;
 	options.output = output_path;
+	options.strip = strip;
 	for (index = 0; index < count; index++)
 		set_object(&inputs[index], objects[index], "in.o");
 	log = open_log(&diag);
@@ -357,6 +390,19 @@ link_relocatable_for(
 
 	/* The status. */
 	return status;
+}
+
+/* Links a list of objects of a target as a relocatable output into output_path: returns lk_link's status and the diagnostics. */
+static int
+link_relocatable_for(
+	const struct zc_target *target,
+	struct zc_obj **objects,
+	size_t count,
+	char *message,
+	size_t message_size)
+{
+	/* Everything of the inputs is kept. */
+	return link_with_strip(target, 0, objects, count, message, message_size);
 }
 
 /* Links a list of x86_64 objects as a relocatable output into output_path: returns lk_link's status and the diagnostics. */
@@ -562,6 +608,200 @@ test_comdat(void)
 	CHECK(zc_obj_find_symbol(&joined, "inl") != ZC_OBJ_NONE);
 	zc_obj_free(&joined);
 	remove(output_path);
+	release_object(objects[0]);
+	release_object(objects[1]);
+}
+
+/* Checks whether a section is in an object. */
+static void
+check_section(
+	const struct zc_obj *obj,
+	const char *name,
+	int expected)
+{
+	int found;
+
+	/* Says which one is wrong. */
+	found = 0;
+	if (zc_obj_find_section(obj, name) != ZC_OBJ_NONE)
+		found = 1;
+	if (found != expected)
+		fprintf(stderr, "%s: the section %s\n", obj->target->name, name);
+	CHECK_I64(found, expected);
+}
+
+/* Checks whether a symbol is in an object. */
+static void
+check_symbol(
+	const struct zc_obj *obj,
+	const char *name,
+	int expected)
+{
+	int found;
+
+	/* Says which one is wrong. */
+	found = 0;
+	if (zc_obj_find_symbol(obj, name) != ZC_OBJ_NONE)
+		found = 1;
+	if (found != expected)
+		fprintf(stderr, "%s: the symbol %s\n", obj->target->name, name);
+	CHECK_I64(found, expected);
+}
+
+/* Links the objects that have one of each kind for one target, with or without -s, and checks what the output holds. */
+static void
+check_strip(
+	const struct zc_target *target,
+	uint32_t word_type,
+	int strip)
+{
+	struct zc_obj *objects[2];
+	struct zc_obj joined;
+	const struct zc_obj_section *section;
+	const struct zc_obj_reloc *reloc;
+	const struct zc_obj_symbol *symbol;
+	char message[TEXT_MAX];
+	uint32_t local;
+	uint32_t data;
+	uint32_t index;
+	unsigned groups;
+	int kept;
+	int status;
+
+	/* The first word of the data gets its relocation, which names a local symbol. */
+	objects[0] = assemble_for(target, STRIP_SOURCE);
+	local = zc_obj_find_symbol(objects[0], "kept_local");
+	data = zc_obj_find_section(objects[0], ".data");
+	CHECK(local != ZC_OBJ_NONE && data != ZC_OBJ_NONE);
+	zc_obj_add_reloc(objects[0], data, 0, word_type, local, 0);
+	objects[1] = assemble_for(target, STRIP_SECOND);
+	status = link_with_strip(target, strip, objects, 2, message, sizeof(message));
+	if (status != 0)
+		fprintf(stderr, "%s: %s", target->name, message);
+	CHECK_I64(status, 0);
+	CHECK_I64(read_object_for(target, output_path, &joined), 0);
+	CHECK_U64(joined.elf_type, ZC_ET_REL);
+
+	/* The sections for the debugger are there only without -s. */
+	kept = 1;
+	if (strip != 0)
+		kept = 0;
+	check_section(&joined, ".debug_info", kept);
+	check_section(&joined, ".zdebug_line", kept);
+	check_section(&joined, ".line", kept);
+	check_section(&joined, ".stab", kept);
+	check_section(&joined, ".stabstr", kept);
+	check_section(&joined, ".debug_macro", kept);
+	check_section(&joined, ".debug_types", kept);
+
+	/* A section with a place in memory stays whatever its name is, and so does one that is not for the debugger. */
+	check_section(&joined, ".debug_table", 1);
+	check_section(&joined, ".note.place", 1);
+	check_section(&joined, ".text.inl", 1);
+
+	/* The group that held only debugging information goes with it; the other one keeps its function. */
+	groups = 0;
+	for (index = 1; index < joined.sections.count; index++) {
+		section = zc_obj_section_at(&joined, index);
+		if (section->type == ZC_SHT_GROUP)
+			groups++;
+	}
+	CHECK_U64(groups, strip != 0 ? 1U : 2U);
+
+	/* The local symbols nothing names are there only without -s, and so is a name that a debugging section defines. */
+	check_symbol(&joined, "strip.c", kept);
+	check_symbol(&joined, "unused_local", kept);
+	check_symbol(&joined, "other_local", kept);
+	check_symbol(&joined, "debug_local", kept);
+	check_symbol(&joined, "macros", kept);
+
+	/* The names a later link can use stay. */
+	check_symbol(&joined, "fn", 1);
+	check_symbol(&joined, "other", 1);
+	check_symbol(&joined, "weakdef", 1);
+	check_symbol(&joined, "outside", 1);
+	check_symbol(&joined, "maybe", 1);
+	check_symbol(&joined, "shared", 1);
+	check_symbol(&joined, "inl", 1);
+
+	/* The local symbol of the relocation stays, and the relocation still names it. */
+	check_symbol(&joined, "kept_local", 1);
+	section = zc_obj_section_at(&joined, zc_obj_find_section(&joined, ".data"));
+	CHECK_U64(section->relocs.count, 3);
+	kept = 0;
+	for (index = 0; index < section->relocs.count; index++) {
+		reloc = zc_vec_at(&section->relocs, index);
+		symbol = zc_obj_symbol_at(&joined, reloc->symbol);
+		if (reloc->offset == 0 && reloc->type == word_type && strcmp(symbol->name, "kept_local") == 0)
+			kept = 1;
+	}
+	CHECK_I64(kept, 1);
+
+	/* Releases the objects. */
+	zc_obj_free(&joined);
+	remove(output_path);
+	release_object(objects[0]);
+	release_object(objects[1]);
+}
+
+/* -s leaves the debugging sections and the local symbols nothing names out of a relocatable output, and the output is still an input of a link. */
+static void
+test_strip(void)
+{
+	struct zc_obj *objects[2];
+	struct zc_obj *start;
+	struct zc_obj joined;
+	struct lk_input inputs[2];
+	struct lk_options options;
+	struct zc_diag diag;
+	char message[TEXT_MAX];
+	FILE *log;
+	int status;
+	int value;
+
+	/* What stays and what goes, on each target; without -s everything stays. */
+	check_strip(&zc_target_x86_64, ZC_R_X86_64_64, 0);
+	check_strip(&zc_target_x86_64, ZC_R_X86_64_64, 1);
+	check_strip(&zc_target_arm64, ZC_R_AARCH64_ABS64, 0);
+	check_strip(&zc_target_arm64, ZC_R_AARCH64_ABS64, 1);
+	check_strip(&zc_target_riscv64, ZC_R_RISCV_64, 0);
+	check_strip(&zc_target_riscv64, ZC_R_RISCV_64, 1);
+
+	/* The label that ties two RISC-V instructions together is named by a relocation. */
+	objects[0] = assemble_for(&zc_target_riscv64, STRIP_PAIR_RISCV);
+	status = link_with_strip(&zc_target_riscv64, 1, objects, 1, message, sizeof(message));
+	CHECK_I64(status, 0);
+	CHECK_I64(read_object_for(&zc_target_riscv64, output_path, &joined), 0);
+	check_symbol(&joined, ".Lupper", 1);
+	check_symbol(&joined, ".Lother", 0);
+	zc_obj_free(&joined);
+	release_object(objects[0]);
+
+	/* A program made from a stripped output runs like the one made from the whole output. */
+	objects[0] = assemble(OBJECT_B);
+	objects[1] = assemble(OBJECT_A);
+	status = link_with_strip(&zc_target_x86_64, 1, objects, 2, message, sizeof(message));
+	CHECK_I64(status, 0);
+	start = assemble(OBJECT_START);
+	lk_options_init(&options, &zc_target_x86_64);
+	options.kind = LK_OUTPUT_EXEC;
+	options.output = second_path;
+	memset(inputs, 0, sizeof(inputs));
+	inputs[0].path = output_path;
+	set_object(&inputs[1], start, "start.o");
+	log = open_log(&diag);
+	remove(second_path);
+	status = lk_link(&options, inputs, 2, &diag);
+	read_log(log, message, sizeof(message));
+	fclose(log);
+	lk_options_free(&options);
+	CHECK_I64(status, 0);
+	value = run_program(second_path);
+	if (value != -2)
+		CHECK_I64(value, 35);
+	remove(second_path);
+	remove(output_path);
+	release_object(start);
 	release_object(objects[0]);
 	release_object(objects[1]);
 }
@@ -1553,6 +1793,7 @@ main(void)
 	test_join();
 	test_duplicate();
 	test_comdat();
+	test_strip();
 	test_dropped_section_rela();
 	test_dropped_section_rel();
 	test_attributes();
