@@ -8,19 +8,27 @@
 /*
  * Shapes (hidden classes): the tree of property layouts objects share.
  *
- * A shape is the shape before it plus one property: its key, its
- * attributes and the slot its value takes (the count of properties
- * before it).  Objects made the same way walk the same path from the
- * heap's root shape and share every shape on it; the transitions from a
- * shape to the shapes made from it are kept so the path is found again.
+ * A shape is the shape before it plus one step: a property's key and
+ * attributes, whose value takes the slot numbered by the count of steps
+ * before it, or a mark that says a key is deleted.  Objects made the
+ * same way walk the same path from the heap's root shape and share every
+ * shape on it; the transitions from a shape to the shapes made from it
+ * are kept so the path is found again.
  * Keys are values: an atom, a symbol, or an int32 index.
+ *
+ * Deleting a key from an object of many slots adds a mark rather than
+ * making the path again.  The path then has a dead step for the key (and
+ * the mark), so the count of slots (the steps) and the count of
+ * properties (the living keys) differ; a key added again after a mark
+ * takes a new slot, which leaves the old step dead as well.  Shapes are
+ * never changed: a mark is one more shape.
  *
  * Finding a key walks the path back to the root, which is slow for an
  * object of many properties.  A shape of at least SHAPE_TABLE_MIN
  * properties is given a hash table of its path's keys the first time a
  * key is looked up in it.  The table is shared with the shapes before it
  * on the path: an entry whose slot is below a shape's count is that
- * shape's own property, and one at or past it is a later one.  A shape
+ * shape's own step, and one at or past it is a later one.  A shape
  * made from the table's last shape takes the table on, one entry longer,
  * so an object that grows a property at a time keeps a single table.
  *
@@ -55,6 +63,9 @@
 /* The fewest entries of a key table (a power of two, at least twice the keys it holds). */
 #define SHAPE_TABLE_ENTRIES_MIN	16U
 
+/* The attributes of a mark, a step that says its key is deleted (no property's attributes use this bit). */
+#define SHAPE_DELETED		0x80000000U
+
 /*
  * One entry of a key table: a key on the path, its slot (its place on the
  * path) and its attributes.  An entry whose key is VM_VALUE_EMPTY is free.
@@ -69,11 +80,12 @@ struct vm_shape_entry {
  * A hash table of the keys on the path to its last shape, last.
  *
  * Every shape whose table it is lies on that path, so an entry whose slot
- * is below the shape's count is a property of the shape.  references
- * counts those shapes; the last one to go frees the table.  duplicates is
- * set when a key is on the path twice (each entry holds the last one), and
- * a shape before the last one then walks its path for a key whose entry
- * is past it.  mask is the entry count less one.
+ * is below the shape's count is a step of the shape: a property, or a mark
+ * that says the key is deleted.  references counts those shapes; the last
+ * one to go frees the table.  duplicates is set when a key is on the path
+ * twice (each entry holds the last one), which every mark does, and a
+ * shape before the last one then walks its path for a key whose entry is
+ * past it.  mask is the entry count less one.
  */
 struct vm_shape_table {
 	struct vm_shape *last;
@@ -97,8 +109,10 @@ struct vm_shape_transition {
  * A shape.
  *
  * parent is NULL for the root, whose key is VM_VALUE_EMPTY.  count is the
- * number of properties on the path to this shape (this one's slot plus
- * one).  The transitions are malloc'd and freed with the shape; the shape
+ * number of steps on the path to this shape, which is the number of slots
+ * it lays out (this step's slot plus one).  live is the number of
+ * properties the shape has, which is below count when the path has marks.
+ * The transitions are malloc'd and freed with the shape; the shape
  * holds the shapes they lead to, so a path lives as long as its root.
  * transition_mask is the entry count less one of the hash table that
  * follows the transition_capacity transitions, or 0 when there is none
@@ -112,7 +126,7 @@ struct vm_shape {
 	struct vm_shape *parent;
 	vm_value key;
 	uint32_t attributes;
-	uint32_t slot;
+	uint32_t live;
 	uint32_t count;
 	uint32_t transition_count;
 	uint32_t transition_capacity;
@@ -185,7 +199,8 @@ vm_shape_root(
 
 /*
  * Reports the shape of a shape plus a property, following the transition
- * made before or making it; NULL when out of memory.
+ * made before or making it; NULL when out of memory.  The attributes
+ * SHAPE_DELETED (only from vm_shape_delete) make a mark.
  */
 struct vm_shape *
 vm_shape_add(
@@ -210,8 +225,14 @@ vm_shape_add(
 	added->parent = shape;
 	added->key = key;
 	added->attributes = attributes;
-	added->slot = shape->count;
 	added->count = shape->count + 1U;
+
+	/* A mark takes one property away; any other step adds one. */
+	if (attributes == SHAPE_DELETED) {
+		added->live = shape->live - 1U;
+	} else {
+		added->live = shape->live + 1U;
+	}
 
 	/* Room for the transition. */
 	if (shape->transition_count == shape->transition_capacity) {
@@ -240,6 +261,32 @@ vm_shape_add(
 }
 
 /*
+ * Reports the shape of a shape without a key it has: the path before it when
+ * the last step is that key's own, and otherwise a mark that says the key is
+ * gone.  The caller ensures the shape has the key; NULL when out of memory.
+ */
+struct vm_shape *
+vm_shape_delete(
+	struct vm_heap *heap,
+	struct vm_shape *shape,
+	vm_value key)
+{
+	struct vm_shape *marked;
+
+	/* The last step is the key's own: the path before it lays out the same slots without it. */
+	if (shape->key == key)
+		return shape->parent;
+
+	/* Otherwise one step more says the key is gone. */
+	marked = vm_shape_add(heap, shape, key, SHAPE_DELETED);
+	if (marked == NULL)
+		return NULL;
+
+	/* Succeeded: the shape without the key. */
+	return marked;
+}
+
+/*
  * Finds a key's slot and attributes in a shape; zero when the shape does
  * not have the key.
  *
@@ -256,6 +303,20 @@ vm_shape_find(
 	struct vm_shape_entry *entry;
 	struct vm_shape_table *table;
 	int found;
+
+	/*
+	 * A shape without a table, one step past a shape that has one, answers from
+	 * its own step or else from that table.  A table of its own would hold the
+	 * whole path, and deleting the last key and adding another makes such a
+	 * shape every time.
+	 */
+	if (shape != NULL && shape->table == NULL && shape->parent != NULL && shape->parent->table != NULL) {
+		if (shape->key == key) {
+			found = shape_walk(shape, key, slot, attributes);
+			return found;
+		}
+		shape = shape->parent;
+	}
 
 	/* A shape of few properties walks its path. */
 	if (shape == NULL || shape->count < SHAPE_TABLE_MIN) {
@@ -279,8 +340,10 @@ vm_shape_find(
 	if (entry->key != key)
 		return 0;
 
-	/* An entry within the shape's count is its own property. */
+	/* An entry within the shape's count is its own step: a mark there says the key is deleted. */
 	if (entry->slot < shape->count) {
+		if (entry->attributes == SHAPE_DELETED)
+			return 0;
 		*slot = entry->slot;
 		*attributes = entry->attributes;
 		return 1;
@@ -303,13 +366,26 @@ uint32_t
 vm_shape_count(
 	const struct vm_shape *shape)
 {
-	/* The count kept on the shape. */
+	/* The living keys counted on the shape. */
+	return shape->live;
+}
+
+/*
+ * Reports how many slots a shape lays out: the steps of its path, marks and
+ * dead steps included.
+ */
+uint32_t
+vm_shape_slot_count(
+	const struct vm_shape *shape)
+{
+	/* The steps counted on the shape. */
 	return shape->count;
 }
 
 /*
  * Writes a shape's keys, slots and attributes in the order they were
- * added (each array as long as the shape's count).
+ * added (each array as long as the shape's count of properties).  A slot is
+ * the property's own, which need not be its place in the arrays.
  */
 int
 vm_shape_keys(
@@ -318,17 +394,43 @@ vm_shape_keys(
 	uint32_t *slots,
 	uint32_t *attributes)
 {
+	struct vm_shape *last;
+	const struct vm_shape *step;
 	uint32_t index;
+	uint32_t slot;
+	uint32_t found_attributes;
+	int marked;
+	int found;
 
-	/* From the last property to the first, each at its own place. */
-	index = shape->count;
-	while (shape->parent != NULL) {
+	/* A path with marks has dead steps.  Looking a key up only makes the key table, which is why the constness may go. */
+	last = (struct vm_shape *)shape;
+	marked = 0;
+	if (shape->live != shape->count)
+		marked = 1;
+
+	/* From the last step to the first, each property at its own place. */
+	index = shape->live;
+	for (step = shape; step->parent != NULL; step = step->parent) {
+		/* A mark is no property. */
+		if (step->attributes == SHAPE_DELETED)
+			continue;
+
+		/* A step whose key was deleted, or added again later, holds nothing now. */
+		if (marked) {
+			found = vm_shape_find(last, step->key, &slot, &found_attributes);
+			if (!found)
+				continue;
+			if (slot != step->count - 1U)
+				continue;
+		}
+
+		/* The property. */
 		index--;
-		keys[index] = shape->key;
-		slots[index] = shape->slot;
-		attributes[index] = shape->attributes;
-		shape = shape->parent;
+		keys[index] = step->key;
+		slots[index] = step->count - 1U;
+		attributes[index] = step->attributes;
 	}
+	assert(index == 0U);
 
 	/* Succeeded: the arrays are filled. */
 	return 0;
@@ -497,9 +599,11 @@ shape_walk(
 {
 	/* Walks from the last property added to the first. */
 	while (shape != NULL && shape->parent != NULL) {
-		/* The key's own shape. */
+		/* The key's own step, the last one for it: a mark says it is deleted. */
 		if (shape->key == key) {
-			*slot = shape->slot;
+			if (shape->attributes == SHAPE_DELETED)
+				return 0;
+			*slot = shape->count - 1U;
 			*attributes = shape->attributes;
 			return 1;
 		}
@@ -651,7 +755,7 @@ shape_table_make(
 			continue;
 		}
 		entry->key = walk->key;
-		entry->slot = walk->slot;
+		entry->slot = walk->count - 1U;
 		entry->attributes = walk->attributes;
 		table->used++;
 	}
@@ -680,7 +784,7 @@ shape_table_extend(
 		return;
 
 	/* The new key, then the new shape shares the table. */
-	error = shape_table_put(table, added->key, added->slot, added->attributes);
+	error = shape_table_put(table, added->key, added->count - 1U, added->attributes);
 	if (error != 0)
 		return;
 	table->last = added;
