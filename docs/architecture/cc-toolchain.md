@@ -286,7 +286,8 @@ identifies itself to the library headers with the macro `__ZEDBSD_CC__`.
 The headers of the system, which every program includes, use a few constructs
 that are not in the oldest revisions, and so do programs written for other
 systems. The compiler therefore accepts a small set of extensions in every
-revision. They are the ones the headers need and nothing more:
+revision. They are the ones the headers need and the builtins that programs
+written for GCC and clang often use:
 
 - constructs of later revisions (`long long`, `restrict`, `inline`, `_Bool`,
   `_Static_assert`, unnamed structure and union members, flexible array
@@ -304,8 +305,19 @@ revision. They are the ones the headers need and nothing more:
   `trap` on ppc, `illegal` on m68k; control never goes on after it);
   `__builtin_unreachable` and `__builtin_complex` (the same builtins as
   `__zcc_unreachable` and `__zcc_complex`),
+  `__builtin_frame_address` and `__builtin_return_address` (level 0 only, on
+  x86_64, arm64 and riscv64; a function that uses the return address is not
+  inlined), `__builtin_extract_return_addr` and `__builtin_frob_return_addr`
+  (the pointer itself, as a pointer to void, since the return address of
+  every target is the address as it is), `__builtin_unwind_init` (the
+  prologue saves every register that a call preserves),
+  `__builtin___clear_cache` (no instruction on x86; the other targets call
+  `__clear_cache`), the three `__builtin_add_overflow`, `sub_overflow` and
+  `mul_overflow`, and `__builtin_constant_p` (the `int` 1 when the operand
+  folds to a constant, 0 otherwise; the operand is never evaluated),
   `__builtin_expect_with_probability` (typed as `__builtin_expect`; the
-  probability must be a constant and is not used),
+  probability must be a constant from 0.0 to 1.0, and one outside that range
+  or not a number is an error; it is not used),
   `__builtin_assume_aligned` (its value is the pointer, as a pointer to
   void), `__builtin_assume` (the operand is not evaluated),
   `__builtin_prefetch` (the address is evaluated and the hint dropped),

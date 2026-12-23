@@ -231,6 +231,8 @@ static const char *const known_builtins[] = {
 	"__builtin_constant_p",
 	"__builtin_frame_address",
 	"__builtin_return_address",
+	"__builtin_extract_return_addr",
+	"__builtin_frob_return_addr",
 	"__builtin_unwind_init",
 	"__builtin___clear_cache",
 	"__builtin_add_overflow",
