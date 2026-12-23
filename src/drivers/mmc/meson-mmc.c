@@ -2316,6 +2316,7 @@ disk_submit(
 	struct meson_mmc_unit *unit;
 	size_t transferred;
 	int write;
+	int gone;
 	int error;
 
 	/* Picks the unit and the direction of a read or a write. */
@@ -2325,6 +2326,7 @@ disk_submit(
 		write = 1;
 
 	/* Serves the request by its kind. */
+	gone = 0;
 	error = 0;
 	if (bio->b_op == BIO_FLUSH) {
 		/* A flush has nothing left to write. */
@@ -2340,8 +2342,15 @@ disk_submit(
 		if (!unit->failed)
 			error = transfer_blocks(unit, write, bio->b_mapped_block, bio->b_block_count, bio->b_data);
 
+		/* A card marked failed is taken as taken out of the slot. */
+		gone = unit->failed;
+
 		mutex_unlock(&unit->lock);
 	}
+
+	/* Closes the disk of a card that is gone, so that its mounts can be released. */
+	if (gone)
+		disk_media_gone(disk);
 
 	/* Completes the request with the bytes it moved. */
 	transferred = 0;
