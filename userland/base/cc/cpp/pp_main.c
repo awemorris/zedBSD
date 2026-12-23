@@ -692,6 +692,8 @@ read_option(
 	case OPTION_NO_OPENMP:
 		/* The last of -fopenmp and -fno-openmp wins. */
 		command->openmp = (entry->kind == OPTION_OPENMP);
+		break;
+
 	case OPTION_TRIGRAPHS:
 	case OPTION_NO_TRIGRAPHS:
 		/* The last of -trigraphs, -ftrigraphs and -fno-trigraphs wins over the edition of an earlier -std=. */
