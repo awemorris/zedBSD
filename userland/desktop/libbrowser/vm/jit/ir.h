@@ -232,7 +232,8 @@ struct vm_jit_ir_node {
 	uint8_t repr;
 	uint8_t reserved;
 	uint32_t opcode;	/* the instruction's opcode, VM_OP_NOP for a node of none */
-	uint32_t pc;		/* the instruction's offset, NONE for a node of none */
+	uint32_t pc;		/* the instruction's offset, NONE for a node of none; the jump added after a block that
+				 * falls through has its last instruction's offset and the opcode VM_OP_NOP */
 	uint32_t aux;
 	uint32_t block;		/* NONE when taken out */
 	uint32_t prev;		/* in the block's list */
@@ -259,7 +260,7 @@ struct vm_jit_ir_state {
 struct vm_jit_ir_block {
 	uint32_t kind;		/* VM_JIT_IR_BLOCK_ENTRY, _BODY, _EDGE */
 	uint32_t flow;		/* the bytecode's block; for an edge the one it leaves; NONE for the entry */
-	uint32_t pc;		/* its first instruction's offset; for the entry the entry's */
+	uint32_t pc;		/* its first instruction's offset; for the entry the entry's; for an edge the step's */
 	uint32_t first;		/* its nodes */
 	uint32_t last;
 	uint32_t preds;		/* the first of the edges in, in the graph's preds (a block's id each) */
@@ -329,7 +330,8 @@ uint32_t vm_jit_flow_order(struct vm_jit_flow *flow, uint32_t root, int handlers
 /*
  * The tables of a graph (ir.c).  vm_jit_ir_add_state and vm_jit_ir_add_outs
  * fill their entries with NONE and vm_jit_ir_add_node its arguments, for the
- * caller to write; they return 0, ENOMEM or E2BIG.
+ * caller to write; they return 0, ENOMEM or E2BIG.  After a failure of
+ * vm_jit_ir_link_preds the graph is only to be released.
  */
 void vm_jit_ir_init(struct vm_jit_ir *graph);
 void vm_jit_ir_release(struct vm_jit_ir *graph);

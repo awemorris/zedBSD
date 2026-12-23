@@ -288,7 +288,9 @@ dump_edges(
 		error = wb_buffer_append_string(out, " <-");
 		for (edge = 0; error == 0 && edge < block->pred_count; edge++)
 			error = wb_buffer_printf(out, " b%u", graph->preds[block->preds + edge]);
-		if (error == 0)
+		if (error == 0 && block->idom == VM_JIT_IR_NONE)
+			error = wb_buffer_append_string(out, " idom=?");
+		else if (error == 0)
 			error = wb_buffer_printf(out, " idom=b%u", block->idom);
 	}
 
@@ -350,10 +352,11 @@ static const char *
 dump_name(
 	const struct vm_jit_ir_node *node)
 {
-	if (node->op >= VM_JIT_IR_GENERIC && node->op < VM_JIT_IR_EXITS && node->op != VM_JIT_IR_JUMP)
+	if (node->op >= VM_JIT_IR_GENERIC && node->op < VM_JIT_IR_EXITS && node->op != VM_JIT_IR_JUMP &&
+	    node->opcode < VM_OPCODE_COUNT)
 		return vm_opcodes[node->opcode].name;
 
-	/* A node that is no instruction. */
+	/* A node that is no instruction, or names none. */
 	return vm_jit_ir_op_name(node->op);
 }
 
@@ -380,12 +383,16 @@ dump_attributes(
 	case VM_JIT_IR_PROJ:
 		if (node->aux == 1U)
 			error = wb_buffer_append_string(out, " 1");
-		else
+		else if (node->aux == 0U)
 			error = wb_buffer_append_string(out, " next");
+		else
+			error = wb_buffer_append_string(out, " ?");
 		break;
 	default:
 		break;
 	}
+
+	/* Its instruction's offset. */
 	if (error == 0 && node->pc != VM_JIT_IR_NONE)
 		error = wb_buffer_printf(out, " @%u", node->pc);
 	if (error != 0)
@@ -422,6 +429,8 @@ dump_arguments(
 		if (error == 0)
 			error = dump_value(graph, argument, values, out);
 	}
+
+	/* The list is closed. */
 	if (error == 0)
 		error = wb_buffer_append_string(out, ")");
 	if (error != 0)
@@ -454,6 +463,8 @@ dump_state(
 		if (error == 0)
 			error = dump_value(graph, entry->value, values, out);
 	}
+
+	/* The state is closed. */
 	if (error == 0)
 		error = wb_buffer_append_string(out, "}");
 	if (error != 0)

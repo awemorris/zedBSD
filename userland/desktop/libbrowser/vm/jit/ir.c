@@ -138,8 +138,11 @@ vm_jit_ir_add_node(
 	added->args = graph->arg_count;
 	added->arg_count = arg_count;
 	added->state = VM_JIT_IR_NONE;
+
+	/* Its arguments are for the caller to write. */
 	for (index = 0; index < arg_count; index++)
 		graph->args[graph->arg_count + index] = VM_JIT_IR_NONE;
+
 	graph->arg_count += arg_count;
 	graph->node_count++;
 
@@ -226,7 +229,8 @@ vm_jit_ir_add_outs(
 /*
  * Writes every block's edges in from the successors of all blocks, taken in
  * the order of the blocks' ids and of their successors, and marks the blocks
- * an edge comes into from the block itself or a later one.
+ * an edge comes into from the block itself or a later one.  On a failure the
+ * blocks' edges in are not to be read: the graph is only to be released.
  */
 int
 vm_jit_ir_link_preds(
@@ -245,6 +249,8 @@ vm_jit_ir_link_preds(
 		graph->blocks[block].pred_count = 0;
 		graph->blocks[block].flags &= ~VM_JIT_IR_BLOCK_LOOP;
 	}
+
+	/* Counted from the successors. */
 	total = 0;
 	for (block = 0; block < graph->block_count; block++) {
 		for (edge = 0; edge < graph->blocks[block].succ_count; edge++) {
@@ -358,6 +364,8 @@ vm_jit_ir_dominators(
 				else
 					found = ir_common_dominator(graph, pred, found);
 			}
+
+			/* A dominator that moved asks for another pass. */
 			if (found != block->idom) {
 				block->idom = found;
 				changed = 1;
@@ -452,6 +460,7 @@ ir_common_dominator(
 	uint32_t one,
 	uint32_t other)
 {
+	/* Up from the later block until the two meet. */
 	while (one != other) {
 		if (one > other)
 			one = graph->blocks[one].idom;

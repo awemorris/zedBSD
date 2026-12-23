@@ -95,6 +95,12 @@ vm_jit_ir_build(
 	/* An empty graph. */
 	vm_jit_ir_init(graph);
 
+	/* A call enters at the first instruction and a loop at its head: nothing else is an entry. */
+	if (kind != VM_JIT_IR_ENTRY_CALL && kind != VM_JIT_IR_ENTRY_LOOP)
+		return EINVAL;
+	if (kind == VM_JIT_IR_ENTRY_CALL && pc != 0U)
+		return EINVAL;
+
 	/* The entry is the head of a block that the unit's start reaches. */
 	if (pc >= flow->code->word_count)
 		return EINVAL;
@@ -328,7 +334,9 @@ ir_build_entry(
 	/* What is alive at the root, and whether only the entry comes to it. */
 	code = build->flow->code;
 	live = &build->flow->live_in[(size_t)root * build->flow->words];
-	single = build->graph->entry_kind == VM_JIT_IR_ENTRY_CALL && build->graph->blocks[1].pred_count == 1U;
+	single = 0;
+	if (build->graph->entry_kind == VM_JIT_IR_ENTRY_CALL && build->graph->blocks[1].pred_count == 1U)
+		single = 1;
 	undefined = VM_JIT_IR_NONE;
 	memset(build->current, 0xff, (size_t)code->register_count * sizeof(*build->current));
 
@@ -337,7 +345,10 @@ ir_build_entry(
 		alive = ir_set_has(live, reg);
 		if (!alive)
 			continue;
-		parameter = reg < code->parameter_count;
+		/* A parameter, or the arguments object's register, is given by the call. */
+		parameter = 0;
+		if (reg < code->parameter_count)
+			parameter = 1;
 		if ((code->flags & VM_CODE_ARGUMENTS) != 0U && reg == code->arguments_register)
 			parameter = 1;
 		if (!single || parameter) {
@@ -349,12 +360,15 @@ ir_build_entry(
 			build->current[reg] = node;
 			continue;
 		}
+
+		/* The first register that holds undefined makes the node they share. */
 		if (undefined == VM_JIT_IR_NONE) {
 			error = ir_build_node(build, 0, VM_JIT_IR_UNDEFINED, 0, VM_JIT_IR_NONE, VM_OP_NOP, &undefined);
 			if (error != 0)
 				return error;
 			build->graph->nodes[undefined].repr = VM_JIT_REPR_BOXED;
 		}
+
 		build->current[reg] = undefined;
 	}
 
@@ -392,6 +406,8 @@ ir_build_head(
 		next = made->succ[0];
 		found = build->graph->blocks[next].flow;
 	}
+
+	/* Those registers. */
 	live = &build->flow->live_in[(size_t)found * build->flow->words];
 
 	/* Nothing is known before; each live register gets a value. */
@@ -438,7 +454,9 @@ ir_build_head_value(
 	graph = build->graph;
 	made = &graph->blocks[id];
 	count = made->pred_count;
-	back = (made->flags & VM_JIT_IR_BLOCK_LOOP) != 0U;
+	back = 0;
+	if ((made->flags & VM_JIT_IR_BLOCK_LOOP) != 0U)
+		back = 1;
 
 	/* One block before it: what that one ends with. */
 	if (count == 1U && !back) {
@@ -462,6 +480,8 @@ ir_build_head_value(
 		else if (value != first)
 			differs = 1;
 	}
+
+	/* One value needs no phi. */
 	if (!differs) {
 		build->current[reg] = first;
 		return 0;
@@ -474,6 +494,8 @@ ir_build_head_value(
 	graph->nodes[node].repr = VM_JIT_REPR_BOXED;
 	graph->nodes[node].aux = reg;
 	build->current[reg] = node;
+
+	/* Its arguments, when every block before it is done. */
 	for (edge = 0; edge < count && !back; edge++) {
 		pred = graph->preds[graph->blocks[id].preds + edge];
 		graph->args[graph->nodes[node].args + edge] = ir_out_value(graph, pred, reg);
@@ -518,6 +540,8 @@ ir_build_body(
 		if (error != 0)
 			return error;
 	}
+
+	/* The values its end holds. */
 	error = ir_build_outs(build, id, &build->flow->live_out[(size_t)found * build->flow->words]);
 	if (error != 0)
 		return error;
@@ -638,6 +662,8 @@ ir_build_general(
 		if ((info->reads & (1U << (operand - 1U))) != 0U)
 			count++;
 	}
+
+	/* And the range's registers. */
 	if (info->range != 0U)
 		count += words[pc + info->range + 1U];
 
@@ -672,6 +698,8 @@ ir_build_general(
 		build->graph->args[build->graph->nodes[second].args] = node;
 		build->current[words[pc + info->second]] = second;
 	}
+
+	/* The first result is the node's own value. */
 	if (info->result != 0U)
 		build->current[words[pc + info->result]] = node;
 
@@ -991,8 +1019,10 @@ ir_build_trivial_phis(
 		if (graph->args[index] != VM_JIT_IR_NONE)
 			graph->args[index] = ir_resolve(forward, graph->args[index]);
 	}
-	for (index = 0; index < graph->entry_count; index++)
-		graph->entries[index].value = ir_resolve(forward, graph->entries[index].value);
+	for (index = 0; index < graph->entry_count; index++) {
+		if (graph->entries[index].value != VM_JIT_IR_NONE)
+			graph->entries[index].value = ir_resolve(forward, graph->entries[index].value);
+	}
 
 	/* Succeeded: the needless phis are gone. */
 	return 0;
@@ -1043,6 +1073,7 @@ ir_resolve(
 	uint32_t *forward,
 	uint32_t value)
 {
+	/* To the value that stands for itself. */
 	while (forward[value] != value) {
 		forward[value] = forward[forward[value]];
 		value = forward[value];
