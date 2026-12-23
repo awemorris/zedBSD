@@ -34,7 +34,7 @@
  *     sleep, says so once after ten seconds, and goes on sleeping after a
  *     wakeup that left it pending;
  *   - process_wait_commit() returns only after the hook ran, after the
- *     child's own queued space was taken in their own context; a kill of
+ *     child's own queued space was taken in its own context; a kill of
  *     the waiter ends the wait with the child reaped; a space destroyed by
  *     a synchronous put before the wait looks costs the wait nothing;
  *   - the reaping reports the CPU time of the child and of the children it

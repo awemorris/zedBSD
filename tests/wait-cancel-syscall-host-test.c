@@ -18,7 +18,8 @@
  * It checks that the flag reaches the selection as PROCESS_WAIT_CANCELABLE
  * and only then; that any other bit of the flag argument, its high bits
  * included, another spare argument, or the internal bit among the options of
- * the user is refused without a selection; that a call restarted after a
+ * the user is refused without a selection; that the options of the user reach
+ * the selection unchanged beside it; that a call restarted after a
  * stop, or after a handler installed with SA_RESTART, carries the flag
  * again.  The saving and restoring of the handler level by the signal
  * delivery is not covered.
@@ -87,6 +88,7 @@ static intptr_t call_wait4(uintptr_t flag, uintptr_t spare5, uintptr_t options);
 static intptr_t call_waitid(uintptr_t flag, uintptr_t spare5);
 static void test_flag_reaches_selection(void);
 static void test_bad_arguments(void);
+static void test_user_options(void);
 static void test_stop_restart(void);
 static void test_handler_restart(void);
 static void test_stopped_by_another(void);
@@ -100,6 +102,7 @@ main(void)
 {
 	test_flag_reaches_selection();
 	test_bad_arguments();
+	test_user_options();
 	test_stop_restart();
 	test_handler_restart();
 	test_stopped_by_another();
@@ -455,6 +458,46 @@ test_bad_arguments(
 	CHECK(call_waitpid(0, 0, 0, PROCESS_WAIT_CANCELABLE) == -EINVAL);
 	CHECK(call_wait4(0, 0, PROCESS_WAIT_CANCELABLE) == -EINVAL);
 	CHECK(select_count == 0);
+}
+
+/*
+ * The options of the user reach the selection as they were, with the flag
+ * adding its one bit and nothing else.  waitid passes on only WNOHANG of its
+ * options; the events it asks for go in the mask.
+ */
+static void
+test_user_options(
+	void)
+{
+	const int all = WNOHANG | WUNTRACED | WCONTINUED;
+	uintptr_t args[6];
+
+	world_init();
+	CHECK(call_waitpid(KERN_WAIT_CANCELABLE, 0, 0, (uintptr_t)all) == -ECHILD);
+	CHECK(selected_options[0] == (all | PROCESS_WAIT_CANCELABLE));
+	world_init();
+	CHECK(call_waitpid(0, 0, 0, (uintptr_t)all) == -ECHILD);
+	CHECK(selected_options[0] == all);
+
+	world_init();
+	CHECK(call_wait4(KERN_WAIT_CANCELABLE, 0, (uintptr_t)all) == -ECHILD);
+	CHECK(selected_options[0] == (all | PROCESS_WAIT_CANCELABLE));
+	world_init();
+	CHECK(call_wait4(0, 0, (uintptr_t)all) == -ECHILD);
+	CHECK(selected_options[0] == all);
+
+	kern_memset(args, 0, sizeof(args));
+	args[0] = P_ALL;
+	args[2] = 1;
+	args[3] = WEXITED | WNOHANG;
+	args[4] = KERN_WAIT_CANCELABLE;
+	world_init();
+	CHECK(kernel_syscall_handler(KERN_SYS_waitid, args) == -ECHILD);
+	CHECK(selected_options[0] == (WNOHANG | PROCESS_WAIT_CANCELABLE));
+	args[4] = 0;
+	world_init();
+	CHECK(kernel_syscall_handler(KERN_SYS_waitid, args) == -ECHILD);
+	CHECK(selected_options[0] == WNOHANG);
 }
 
 /* A call restarted after a stop asks for the cancellable wait again. */

@@ -206,12 +206,15 @@ run_wait(
 	struct rusage usage;
 	int status;
 
-	/* Calls the function of the kind with a status it can write. */
+	/*
+	 * Calls the function of the kind with a status it can write, and with
+	 * options which are not zero, so that a second call can be compared.
+	 */
 	switch (kind) {
 	case KIND_WAITPID:
-		return zed_waitpid(CHILD_PID, &status, 0);
+		return zed_waitpid(CHILD_PID, &status, WNOHANG);
 	case KIND_WAIT4:
-		return zed_wait4(CHILD_PID, &status, 0, &usage);
+		return zed_wait4(CHILD_PID, &status, WNOHANG, &usage);
 	case KIND_WAITID:
 		return zed_waitid(P_PID, CHILD_PID, &information, WEXITED);
 	default:
@@ -343,6 +346,25 @@ test_cancel_after(
 	CHECK(cancel_after == 0);
 }
 
+/* Checks that the second call differs from the first in the flag alone. */
+static void
+check_same_but_flag(
+	enum wait_kind kind)
+{
+	unsigned flag_index;
+	unsigned argument;
+
+	flag_index = 3;
+	if (kind == KIND_WAIT4 || kind == KIND_WAITID)
+		flag_index = 4;
+
+	/* Compares each of the other arguments. */
+	for (argument = 0; argument < 6; argument++) {
+		if (argument != flag_index)
+			CHECK(calls[1].args[argument] == calls[0].args[argument]);
+	}
+}
+
 /* An EINVAL with the flag is asked again once without it, for an older kernel. */
 static void
 test_older_kernel(
@@ -359,6 +381,7 @@ test_older_kernel(
 	CHECK(call_count == 2);
 	check_call(kind, 0, KERN_WAIT_CANCELABLE);
 	check_call(kind, 1, 0);
+	check_same_but_flag(kind);
 
 	/* A real EINVAL is reported after the second call. */
 	reset();
