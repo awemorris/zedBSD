@@ -3860,7 +3860,9 @@ process_trace_autoreap_locked(
 		return;
 
 	/* A process traced away from its parent stays for the tracer, then for that parent. */
-	if (process->traced && process->trace_parent != NULL && process->trace_parent != parent)
+	if (process->traced &&
+	    process->trace_parent != NULL &&
+	    process->trace_parent != parent)
 		return;
 
 	/*
@@ -3958,7 +3960,9 @@ process_trace_return_dead_locked(
 
 	/* Nor without another parent than the one it has. */
 	original = child->trace_parent;
-	if (original == NULL || original == &process0 || original == child->parent)
+	if (original == NULL ||
+	    original == &process0 ||
+	    original == child->parent)
 		return 0;
 
 	/* A parent on its way out takes nothing back. */
