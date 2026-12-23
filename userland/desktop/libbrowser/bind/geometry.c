@@ -1664,17 +1664,17 @@ geometry_measure(
 			value = box.border_left;
 		break;
 	case GEOMETRY_SCROLL_TOP:
-		/* The root scrolls with the document; another element by what it was scrolled to. */
+		/* The root scrolls with the document; another element by what it was scrolled to, while its box scrolls (the place is kept while it does not). */
 		if (root)
 			value = scroll_y;
-		else if (found && box.block)
+		else if (found && box.block && box.scrolls)
 			value = element->scroll_y;
 		break;
 	case GEOMETRY_SCROLL_LEFT:
-		/* The root scrolls with the document; another element by what it was scrolled to. */
+		/* The root scrolls with the document; another element by what it was scrolled to, while its box scrolls. */
 		if (root)
 			value = scroll_x;
-		else if (found && box.block)
+		else if (found && box.block && box.scrolls)
 			value = element->scroll_x;
 		break;
 	case GEOMETRY_OFFSET_WIDTH:

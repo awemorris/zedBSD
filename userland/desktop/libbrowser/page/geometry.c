@@ -1573,6 +1573,41 @@ page_auto_hold(
 		(void)bind_note_scroll_kept(&page->document->node);
 }
 
+/*
+ * Writes the places a layout held elements' scrolls at (their boxes grew or
+ * their content shrank past them) back to the elements, on the page's thread,
+ * when the page takes the tree; their scroll events wait for the next
+ * rendering update.
+ */
+void
+page_scroll_settle(
+	struct page *page,
+	const struct layout_tree *tree)
+{
+	const struct layout_scroll_clamp *clamp;
+	struct dom_element *element;
+	size_t index;
+
+	UNUSED_PARAMETER(page);
+
+	/* Each element the layout held. */
+	for (index = 0; index < tree->scroll_clamp_count; index++) {
+		clamp = &tree->scroll_clamps[index];
+		element = clamp->element;
+
+		/* An element written back already (a tree taken again) is left. */
+		if (element->scroll_x == clamp->x && element->scroll_y == clamp->y)
+			continue;
+		element->scroll_x = clamp->x;
+		element->scroll_y = clamp->y;
+		(void)bind_note_scroll(&element->node, 0);
+
+		/* A box an anchor placed was put where the scroll stood before: the page is laid out again. */
+		if (tree->anchor_followed)
+			dom_note_change(&element->node, DOM_CHANGE_SCROLL, NULL, NULL);
+	}
+}
+
 /* Puts the page's scroll at a place (device pixels) for the view to take, with the boxes that stay with the viewport. */
 static void
 geometry_scroll_place(

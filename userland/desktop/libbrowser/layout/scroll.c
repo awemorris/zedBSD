@@ -15,7 +15,10 @@
  * containing block is the container or inside it; one placed against
  * something outside does not.  A box that is placed by an anchor follows the
  * scroll of the scroll containers the anchor is in, except the ones its
- * containing block is in too.
+ * containing block is in too.  A container cannot stay scrolled past the end
+ * of what it scrolls over (its box grew, or its content shrank): the distance
+ * is held within that as the content is moved, and the tree records the
+ * element's place for the page to write back.
  * https://drafts.csswg.org/css-anchor-position-1/#scroll
  * https://drafts.csswg.org/cssom-view-1/#scrolling
  */
@@ -37,7 +40,8 @@ static void scroll_overflow_below(const struct layout_box *box, const struct lay
 static int scroll_collect(const struct layout_tree *tree, const struct layout_box *box, struct wb_vector *containers, int depth);
 static void scroll_shift(struct layout_box *box, const struct layout_box *root, layout_unit dx, layout_unit dy, int self, int depth);
 static int scroll_inside(const struct layout_box *box, const struct layout_box *ancestor);
-static void scroll_hold(const struct layout_box *box, double *y);
+static int scroll_clamp(struct layout_tree *tree, const struct layout_box *box, size_t room, double *x, double *y);
+static layout_unit scroll_within(layout_unit at, layout_unit range, int flip);
 static void scroll_lines(struct layout_box *box, layout_unit dx, layout_unit dy);
 
 /*
@@ -57,6 +61,10 @@ layout_scroll_apply(
 	size_t index;
 	int error;
 
+	/* Nothing is recorded yet. */
+	tree->scroll_clamps = NULL;
+	tree->scroll_clamp_count = 0;
+
 	/* The containers that are scrolled. */
 	if (tree->root == NULL)
 		return 0;
@@ -72,6 +80,13 @@ layout_scroll_apply(
 	for (index = 0; index < containers.count; index++) {
 		box = *(const struct layout_box **)wb_vector_at(&containers, index);
 		layout_scroll_offset(box, &x, &y);
+
+		/* A scroll past the end of what the container scrolls over is held at the end. */
+		error = scroll_clamp(tree, box, containers.count, &x, &y);
+		if (error != 0) {
+			wb_vector_release(&containers);
+			return error;
+		}
 		dx = -layout_from_px((float)x);
 		dy = -layout_from_px((float)y);
 		scroll_shift((struct layout_box *)box, box, dx, dy, 0, 0);
@@ -300,69 +315,115 @@ layout_scroll_offset(
 	/* The element's scroll counts CSS pixels of its document; the layout counts the document's zoom times them. */
 	*x = element->scroll_x * box->style->zoom_base;
 	*y = element->scroll_y * box->style->zoom_base;
-	scroll_hold(box, y);
 	return 1;
 }
 
-/* The lowest edge of the boxes under a box (their margin boxes); -1 when a box out of the flow is among them. */
-static layout_unit
-scroll_bottom(
-	const struct layout_box *box,
-	int depth)
-{
-	const struct layout_box *child;
-	layout_unit bottom;
-	layout_unit inner;
-
-	bottom = 0;
-	if (depth > SCROLL_DEPTH)
-		return -1;
-	for (child = box->first_child; child != NULL; child = child->next) {
-		if (child->kind == LAYOUT_TEXT || child->kind == LAYOUT_LINE_BREAK)
-			continue;
-		if (child->out_of_flow)
-			return -1;
-		if (child->kind != LAYOUT_INLINE) {
-			inner = child->y + child->border[CSS_TOP] + child->padding[CSS_TOP] + child->height + child->padding[CSS_BOTTOM] +
-			    child->border[CSS_BOTTOM] + child->margin[CSS_BOTTOM];
-			if (inner > bottom)
-				bottom = inner;
-		}
-		inner = scroll_bottom(child, depth + 1);
-		if (inner < 0)
-			return -1;
-		if (inner > bottom)
-			bottom = inner;
-	}
-	return bottom;
-}
-
 /*
- * A scroll container that became larger (or whose content became smaller) cannot stay scrolled past
- * its end: the vertical offset is held within the extent of the boxes inside it, when that is known
- * from them (a container of blocks only).
+ * Holds the distance a container is scrolled within what it scrolls over, and
+ * records the element's place to be written back when it was past an end
+ * (room: how many containers there are, the most that can be recorded).  The
+ * distances x and y are in the layout's pixels.  Returns 0 or ENOMEM.
  */
-static void
-scroll_hold(
+static int
+scroll_clamp(
+	struct layout_tree *tree,
 	const struct layout_box *box,
+	size_t room,
+	double *x,
 	double *y)
 {
-	layout_unit bottom;
-	layout_unit edge;
-	double most;
+	struct layout_scroll_extent extent;
+	struct layout_scroll_clamp *clamp;
+	struct dom_element *element;
+	layout_unit range_x;
+	layout_unit range_y;
+	layout_unit at_x;
+	layout_unit at_y;
+	layout_unit held_x;
+	layout_unit held_y;
+	double zoom;
+	double place_x;
+	double place_y;
 
-	if (*y <= 0.0 || box->children_inline || box->first_child == NULL)
-		return;
-	bottom = scroll_bottom(box, 0);
-	if (bottom < 0)
-		return;
-	bottom += box->padding[CSS_BOTTOM];
-	edge = box->y + box->border[CSS_TOP] + box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM];
-	most = (double)layout_to_px(bottom - edge);
-	if (most < 0.0)
-		most = 0.0;
-	if (*y > most)
-		*y = most;
+	/*
+	 * A control's box (a textarea scrolls the lines of its value, which are no
+	 * boxes inside it) and a box cut in pieces are not measured by the boxes
+	 * inside them.
+	 */
+	if (box->control != 0 || box->continuation != 0 || box->fragmented != 0)
+		return 0;
+
+	/* What the box scrolls over, before its content is moved, past its padding box. */
+	layout_scroll_measure(box, 0, 0, &extent);
+	range_x = extent.width - (box->padding[CSS_LEFT] + box->width + box->padding[CSS_RIGHT]);
+	range_y = extent.height - (box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM]);
+
+	/* A box as large as its content has no range. */
+	if (range_x < 0)
+		range_x = 0;
+	if (range_y < 0)
+		range_y = 0;
+
+	/* The distance within the range from the scroll origin, compared in layout units. */
+	at_x = layout_from_px((float)*x);
+	at_y = layout_from_px((float)*y);
+	held_x = scroll_within(at_x, range_x, extent.flip_x);
+	held_y = scroll_within(at_y, range_y, extent.flip_y);
+	if (held_x == at_x && held_y == at_y)
+		return 0;
+
+	/* The element's place in its document's pixels: the end it is past, on that axis alone. */
+	element = (struct dom_element *)box->node;
+	zoom = box->style->zoom_base > 0.0f ? (double)box->style->zoom_base : 1.0;
+	place_x = element->scroll_x;
+	place_y = element->scroll_y;
+	if (held_x != at_x)
+		place_x = (double)layout_to_px(held_x) / zoom;
+	if (held_y != at_y)
+		place_y = (double)layout_to_px(held_y) / zoom;
+
+	/* Recorded in the tree's arena for the page to write back to the element. */
+	if (tree->scroll_clamps == NULL) {
+		tree->scroll_clamps = wb_arena_alloc(&tree->arena, room * sizeof(*tree->scroll_clamps));
+		if (tree->scroll_clamps == NULL)
+			return ENOMEM;
+	}
+	clamp = &tree->scroll_clamps[tree->scroll_clamp_count];
+	clamp->element = element;
+	clamp->x = place_x;
+	clamp->y = place_y;
+	tree->scroll_clamp_count++;
+
+	/* The content moves as the element's place will say (the distance a script's measure takes back is made the same way). */
+	*x = place_x * box->style->zoom_base;
+	*y = place_y * box->style->zoom_base;
+
+	/* Succeeded: the distance is held. */
+	return 0;
+}
+
+/* Holds a distance scrolled from the scroll origin within a range that runs toward the end (flip: toward the start). */
+static layout_unit
+scroll_within(
+	layout_unit at,
+	layout_unit range,
+	int flip)
+{
+	layout_unit low;
+	layout_unit high;
+
+	/* The range runs from the origin toward the far end, or back toward the start. */
+	low = flip ? -range : 0;
+	high = flip ? 0 : range;
+
+	/* A distance past an end is that end. */
+	if (at < low)
+		return low;
+	else if (at > high)
+		return high;
+
+	/* Succeeded: the distance is in the range. */
+	return at;
 }
 
 /* Tells whether a box is a box or inside it. */

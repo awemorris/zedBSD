@@ -4905,10 +4905,9 @@ layout_box_transform_differs(
  * tree any anchor places a box in.  A box in a sticky one, or in a fixed one
  * that the viewport holds, or that is the fixed one, can take it: that pin is
  * made of the holding box and what is around it, and moves the box by as far
- * as it moves the holding box.  A scrolled container that holds it holds its scroll within where
- * the boxes inside it reach down before a scale, so the new transform must
- * move the box as far down as the old one did there (one that turns or
- * scales it, or moves it across).
+ * as it moves the holding box.  A scrolled container that holds it holds its scroll within what
+ * the boxes inside it cover, so the new transform must move the box as far down as the old one
+ * did there (one that turns or scales it, or moves it across).
  * Inside it is nothing that is placed apart from it (box_transform_contained),
  * but the boxes out of the flow that it contains when the new transform does
  * not move what is inside it (one that only turns it).
@@ -4977,7 +4976,7 @@ box_transform_patchable(
 			scrolled = 1;
 	}
 
-	/* In a scrolled container, the box reaches as far down before a scale with the new transform (the container holds its scroll within that). */
+	/* In a scrolled container, the box reaches as far down before a scale with the new transform (the container holds its scroll within what it covers). */
 	if (scrolled) {
 		box_transform_translation(box, box->style, &old_x, &old_y);
 		box_transform_translation(box, from, &new_x, &new_y);

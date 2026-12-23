@@ -1015,6 +1015,18 @@ struct layout_scroll_extent {
 	int flip_y;
 };
 
+/*
+ * An element whose scroll was past the end of what its box scrolls over, and
+ * the place it is held at, in its document's pixels.  It lives in the tree's
+ * arena and keeps no node alive: the page writes it back as it takes the tree,
+ * before a script runs.
+ */
+struct layout_scroll_clamp {
+	struct dom_element *element;
+	double x;
+	double y;
+};
+
 struct layout_tree {
 	/* Gives the painted document an <iframe> shows in a viewport of a size (a reference the caller releases; NULL for none), for the painting. */
 	layout_frame_paint frame_paint;
@@ -1095,6 +1107,11 @@ struct layout_tree {
 	const struct layout_transition *transition;
 	/* Whether a scroll container of the tree has its content moved by its scroll (scroll.c): what a later tree cannot take as it is. */
 	int scrolled;
+	/* The elements whose scroll was held at an end as their content was moved (scroll.c). */
+	struct layout_scroll_clamp *scroll_clamps;
+	size_t scroll_clamp_count;
+	/* Whether a box was placed by an anchor that a scroll moves (it is placed again when a scroll was held). */
+	int anchor_followed;
 	/* Whether boxes that are not plain flow may be taken from the previous tree (it was laid out in a viewport of the same size). */
 	int reuse_sealed_ok;
 	/* How many boxes with columns are having their flow laid out (the cut reads the positions below them as the flow left them). */

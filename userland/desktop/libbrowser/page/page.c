@@ -1967,6 +1967,10 @@ page_layout(
 	/* The inline svg pictures no box or item points at any more go (a layout the gate let stand made none). */
 	if (error == 0 && !page->layout_gated)
 		page_images_sweep(page);
+
+	/* The scrolls the new layout held at an end are the elements' now. */
+	if (error == 0 && !page->layout_gated && page->laid_out)
+		page_scroll_settle(page, &page->layout);
 	page->laying_out = 0;
 	return error;
 }
