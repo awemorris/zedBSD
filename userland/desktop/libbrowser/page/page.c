@@ -5517,8 +5517,9 @@ page_style_covered(
 	const struct page_style_pass *pass,
 	const struct dom_node *node)
 {
-	const struct dom_node *above;
 	const struct dom_node *covered;
+	const struct dom_node *above;
+	const struct dom_element *host;
 
 	/* Nothing retired yet. */
 	covered = pass->covered;
@@ -5526,11 +5527,16 @@ page_style_covered(
 		return 0;
 
 	/* The node or an ancestor of it is the one retired, or a sibling of it (one that comes later, as the node comes later). */
-	for (above = node; above != NULL; above = above->parent) {
+	above = node;
+	while (above != NULL) {
 		if (above == covered)
 			return 1;
 		if (pass->siblings && covered->parent != NULL && above->parent == covered->parent)
 			return 1;
+
+		/* On to the parent, or from the root of a shadow tree to its host. */
+		host = above->parent == NULL ? dom_shadow_host(above) : NULL;
+		above = host != NULL ? &host->node : above->parent;
 	}
 	return 0;
 }
