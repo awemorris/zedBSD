@@ -312,6 +312,26 @@ msg	Battery critically low	バッテリーの残量がほとんどありませ�
 msg	Battery low	バッテリーの残量が少なくなっています
 # userland/desktop/wayland/power-dialog.c:541
 msg	Power Off	電源を切る
+# userland/desktop/wayland/screenshot.c:365
+msg	{1} A copy is in {2}.	{1}コピーは {2} にあります。
+# userland/desktop/wayland/screenshot.c:447
+msg	Screenshot saved	画面を保存しました
+# userland/desktop/wayland/screenshot.c:457
+msg	Screenshot not saved	画面の保存に失敗
+# userland/desktop/wayland/screenshot.c:477, userland/desktop/wayland/screenshot.c:693, userland/desktop/wayland/screenshot.c:804
+msg	There is not enough memory.	メモリが足りません。
+# userland/desktop/wayland/screenshot.c:481
+msg	The disk is full.	ディスクに空きがありません。
+# userland/desktop/wayland/screenshot.c:484
+msg	The disk is read-only.	ディスクは読み取り専用です。
+# userland/desktop/wayland/screenshot.c:489
+msg	The Pictures folder cannot be written to.	ピクチャフォルダに書き込めません。
+# userland/desktop/wayland/screenshot.c:495
+msg	Could not write the file ({1}).	ファイルに書き込めませんでした（{1}）。
+# userland/desktop/wayland/screenshot.c:674, userland/desktop/wayland/screenshot.c:695, userland/desktop/wayland/screenshot.c:790
+msg	The screen could not be read.	画面を読み取れませんでした。
+# userland/desktop/wayland/screenshot.c:681, userland/desktop/wayland/screenshot.c:782
+msg	This display cannot be captured.	このディスプレイは撮影できません。
 # userland/desktop/wayland/shell.c:4624
 msg	Window	ウインドウ
 # userland/desktop/wayland/shell.c:4628
