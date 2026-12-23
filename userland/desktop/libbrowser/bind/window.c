@@ -60,6 +60,7 @@ static int window_frame_named_get(struct vm_realm *realm, vm_value this_value, c
 static int window_index_define(struct vm_realm *realm, struct vm_object *object, vm_value key, const struct vm_descriptor *descriptor, int *handled, int *done);
 static int window_index_delete(struct vm_heap *heap, struct vm_object *object, vm_value key, int *handled, int *deleted);
 static int window_prevent_extensions(struct vm_object *object, int *allowed);
+static int window_make_replaceable(struct vm_realm *realm, const char *name);
 
 /*
  * Window's frames by index and live document id names (unenumerable) are virtual own properties; as the WindowProxy
@@ -93,6 +94,15 @@ static const struct bind_attribute window_attributes[] = {
 	{ "crossOriginIsolated", bind_window_cross_origin_isolated, NULL },
 	{ "originAgentCluster", bind_window_origin_agent_cluster, NULL },
 	{ NULL, NULL, NULL }
+};
+
+/*
+ * The [Replaceable] attributes of Window whose getters are defined without a setter (the table above, the environment and
+ * the prelude): the window gives each the setter that replaces it.  The list is constant for the life of the program.
+ */
+static const char *const window_replaceable_names[] = {
+	"parent", "frames", "length", "origin", "navigation", "innerWidth", "innerHeight", "scrollX", "scrollY", "pageXOffset",
+	"pageYOffset", "visualViewport", "outerWidth", "outerHeight", "devicePixelRatio"
 };
 
 /*
@@ -2339,7 +2349,8 @@ cleanup:
 
 /*
  * Throws the SyntaxError of a classic script that does not compile (what the engine does not support yet
- * included), from the place the parser found in the script whose metadata is given.
+ * included; a RangeError for one that nests too deeply), from the place the parser found in the script
+ * whose metadata is given.
  */
 static int
 window_throw_syntax(
@@ -2350,7 +2361,7 @@ window_throw_syntax(
 	int status;
 
 	/* The error object. */
-	status = vm_throw_error(realm, VM_ERROR_SYNTAX, syntax->message);
+	status = vm_throw_error(realm, syntax->too_deep ? VM_ERROR_RANGE : VM_ERROR_SYNTAX, syntax->message);
 	if (status != VM_THROWN)
 		return status;
 
@@ -2462,6 +2473,53 @@ window_global_replace(
 }
 
 /*
+ * Gives an accessor of the global object the setter of a [Replaceable]
+ * attribute, named "set NAME"; its getter stays.  A name that is no accessor
+ * there is left as it is.  Returns 0, or an error number (ENOMEM, EIO, or
+ * what the lookup returns).
+ */
+static int
+window_make_replaceable(
+	struct vm_realm *realm,
+	const char *name)
+{
+	struct vm_property property;
+	struct vm_function *setter;
+	struct vm_accessor *accessor;
+	char function_name[80];
+	vm_value key;
+	int printed;
+	int found;
+	int error;
+
+	/* The accessor the name has. */
+	key = vm_key_from_ascii(realm->heap, name);
+	if (key == VM_VALUE_EMPTY)
+		return ENOMEM;
+	found = vm_object_get_own(realm->global, key, &property);
+	if (found < 0)
+		return -found;
+	if (found == 0 || (property.attributes & VM_PROPERTY_ACCESSOR) == 0U)
+		return 0;
+	accessor = (struct vm_accessor *)vm_value_as_cell(*property.value);
+
+	/* The setter, which keeps the name, takes the place of the accessor's own. */
+	printed = snprintf(function_name, sizeof(function_name), "set %s", name);
+	if (printed < 0 || (size_t)printed >= sizeof(function_name))
+		return EIO;
+	error = js_builtin_function(realm, function_name, 1, window_global_replace, NULL, &setter);
+	if (error != 0)
+		return error;
+	setter->data = key;
+	vm_heap_barrier_value(realm->heap, &setter->object.cell, key);
+	accessor->setter = vm_value_cell(setter);
+	vm_heap_barrier(realm->heap, &accessor->cell, setter);
+
+	/* Succeeded: the attribute can be replaced. */
+	return 0;
+}
+
+/*
  * Puts a Window attribute whose value is fixed for the window on its global
  * object: an enumerable accessor (configurable unless attributes leaves it
  * out) with a getter named "get NAME" that gives the value and, for a
@@ -2478,12 +2536,9 @@ bind_window_global_value(
 	int replaceable)
 {
 	struct vm_function *getter;
-	struct vm_function *setter;
 	struct vm_accessor *accessor;
-	struct vm_cell *roots[3];
+	struct vm_cell *roots[2];
 	char function_name[80];
-	vm_value key;
-	vm_value setter_value;
 	unsigned registered;
 	int printed;
 	int error;
@@ -2514,39 +2569,19 @@ bind_window_global_value(
 		goto cleanup;
 	registered++;
 
-	/* The setter of a [Replaceable] one keeps the name. */
-	setter_value = VM_VALUE_UNDEFINED;
-	if (replaceable) {
-		printed = snprintf(function_name, sizeof(function_name), "set %s", name);
-		if (printed < 0 || (size_t)printed >= sizeof(function_name)) {
-			error = EIO;
-			goto cleanup;
-		}
-		key = vm_key_from_ascii(realm->heap, name);
-		if (key == VM_VALUE_EMPTY) {
-			error = ENOMEM;
-			goto cleanup;
-		}
-		error = js_builtin_function(realm, function_name, 1, window_global_replace, NULL, &setter);
-		if (error != 0)
-			goto cleanup;
-		setter->data = key;
-		vm_heap_barrier_value(realm->heap, &setter->object.cell, key);
-		roots[2] = &setter->object.cell;
-		error = vm_heap_add_root(realm->heap, &roots[2]);
-		if (error != 0)
-			goto cleanup;
-		registered++;
-		setter_value = vm_value_cell(setter);
-	}
-
-	/* The pair as the window's property. */
-	accessor = vm_accessor_create(realm->heap, vm_value_cell(getter), setter_value);
+	/* The accessor as the window's property. */
+	accessor = vm_accessor_create(realm->heap, vm_value_cell(getter), VM_VALUE_UNDEFINED);
 	if (accessor == NULL) {
 		error = ENOMEM;
 		goto cleanup;
 	}
 	error = js_builtin_value(realm, realm->global, name, vm_value_cell(accessor), VM_PROPERTY_ACCESSOR | VM_PROPERTY_ENUMERABLE | attributes);
+	if (error != 0)
+		goto cleanup;
+
+	/* A [Replaceable] one gets its setter. */
+	if (replaceable)
+		error = window_make_replaceable(realm, name);
 
 cleanup:
 	while (registered > 0U) {
@@ -2640,6 +2675,7 @@ bind_window_install(
 {
 	struct vm_function *constructors[BIND_INTERFACES];
 	struct vm_object *properties;
+	size_t name;
 	int index;
 	int error;
 
@@ -2675,8 +2711,16 @@ bind_window_install(
 	if (error != 0)
 		return error;
 
+	/* The attributes a page may replace. */
+	for (name = 0; name < sizeof(window_replaceable_names) / sizeof(window_replaceable_names[0]); name++) {
+		error = window_make_replaceable(window->realm, window_replaceable_names[name]);
+		if (error != 0)
+			return error;
+	}
+
 	/* The global object can find its owning realm during live named lookup. */
 	window->realm->global->internal = vm_value_cell(window->realm);
+	vm_heap_barrier(window->realm->heap, &window->realm->global->cell, window->realm);
 	window->realm->global->native_operations = &window_named_native;
 	/* A string name finds a stored property of the window before it asks the document. */
 	window->realm->global->flags |= VM_OBJECT_STRINGS_ORDINARY_FIRST;

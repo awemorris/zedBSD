@@ -159,6 +159,10 @@ struct vm_jit_bl {
 /* The compiler (baseline.c). */
 int vm_jit_baseline_compile(struct vm_heap *heap, struct vm_code *code, unsigned char **bytes, size_t *size, struct vm_jit_baseline **baseline);
 
+/* What the tests and the tools see of the machine code (jit-observe.c). */
+void vm_jit_observe_placed(struct vm_heap *heap, const struct vm_code *code, const struct vm_jit_baseline *baseline);
+void vm_jit_observe_step(struct vm_heap *heap, uint32_t opcode);
+
 /* What the templates share (baseline.c). */
 vm_masm_label vm_jit_bl_slow(struct vm_jit_bl *bl, uint32_t pc);
 vm_masm_label vm_jit_bl_exit_ret(struct vm_jit_bl *bl);

@@ -972,7 +972,6 @@ static int environment_screen_size(struct vm_realm *realm, vm_value this_value, 
 static int environment_name_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int environment_name_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int environment_device_pixel_ratio(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
-static int environment_device_pixel_ratio_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int environment_location_part(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int environment_fragment_target(struct bind_window *window, const struct wb_buffer *fragment, struct dom_node **target);
 static int environment_reveal_target(struct bind_window *window, struct dom_node *target);
@@ -2100,10 +2099,10 @@ environment_install_window(
 	struct vm_object *global;
 	int error;
 
-	/* The device pixels per CSS pixel the document is drawn at: a replaceable accessor, as the global object has it elsewhere. */
+	/* The device pixels per CSS pixel the document is drawn at (the window makes it replaceable). */
 	realm = window->realm;
 	global = realm->global;
-	error = environment_part_accessor(realm, global, "devicePixelRatio", environment_device_pixel_ratio, environment_device_pixel_ratio_set, 0);
+	error = environment_part_accessor(realm, global, "devicePixelRatio", environment_device_pixel_ratio, NULL, 0);
 	if (error != 0)
 		return error;
 
@@ -2984,29 +2983,6 @@ environment_device_pixel_ratio(
 
 	/* Succeeded: the ratio. */
 	*result = vm_value_number(window->device_scale);
-	return 0;
-}
-
-/* Sets devicePixelRatio: [Replaceable], so the value replaces the accessor with an ordinary property. */
-static int
-environment_device_pixel_ratio_set(
-	struct vm_realm *realm,
-	vm_value this_value,
-	const vm_value *args,
-	unsigned count,
-	vm_value *result)
-{
-	int error;
-
-	UNUSED_PARAMETER(this_value);
-	*result = VM_VALUE_UNDEFINED;
-
-	/* The own property of the global object becomes the value. */
-	error = js_builtin_value(realm, realm->global, "devicePixelRatio", js_argument(args, count, 0), VM_PROPERTY_DEFAULT);
-	if (error != 0)
-		return error;
-
-	/* Succeeded: the value is kept. */
 	return 0;
 }
 

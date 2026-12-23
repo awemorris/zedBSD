@@ -1398,6 +1398,7 @@ geometry_reveal(
 	struct dom_element *anchor;
 	struct dom_element *scroller;
 	struct dom_element *frame;
+	const struct dom_element *reached;
 	const struct dom_node *walk;
 	const double *part;
 	struct bind_box box;
@@ -1429,13 +1430,17 @@ geometry_reveal(
 		if (!geometry_target(window, anchor, part, &box))
 			return;
 
-		/* The scroll containers around it that move it, nearest first (the root and the body scroll with the document). */
+		/* The scroll containers around it that move it, nearest first (the root and the body scroll with the document), up to one in the top layer. */
 		escape = box.out_of_flow;
 		pinned = box.viewport_fixed;
-		for (walk = dom_flat_parent(&anchor->node); walk != NULL; walk = dom_flat_parent(walk)) {
+		reached = anchor;
+		for (walk = dom_flat_parent(&anchor->node);
+		     walk != NULL && reached->popover_open == 0;
+		     walk = dom_flat_parent(walk)) {
 			if (walk->type != DOM_ELEMENT)
 				continue;
 			scroller = (struct dom_element *)walk;
+			reached = scroller;
 			if (!geometry_box(window, scroller, &port))
 				continue;
 
@@ -1816,6 +1821,39 @@ bind_element_padding_origin(
 
 	/* Succeeded: the origin. */
 	return 1;
+}
+
+/*
+ * Takes a point of the viewport, in CSS pixels, back through the transforms on an element's box and around it, to where
+ * the layout placed what is there (where bind_element_padding_origin measures from).  The point is kept where the host
+ * cannot take it back.
+ */
+void
+bind_element_layout_point(
+	struct bind_window *window,
+	struct dom_element *element,
+	double *x,
+	double *y)
+{
+	double scroll_x;
+	double scroll_y;
+	double point_x;
+	double point_y;
+	int found;
+
+	/* A host that does not tell transforms keeps the point. */
+	if (window->host.node_local_point == NULL)
+		return;
+
+	/* The point of the document, and back in the viewport what the host gives. */
+	geometry_scroll(window, &scroll_x, &scroll_y);
+	point_x = *x + scroll_x;
+	point_y = *y + scroll_y;
+	found = window->host.node_local_point(window->host.context, &element->node, &point_x, &point_y);
+	if (!found)
+		return;
+	*x = point_x - scroll_x;
+	*y = point_y - scroll_y;
 }
 
 /*
@@ -2694,9 +2732,9 @@ geometry_offset_parent(
 	if (body)
 		return 0;
 
-	/* Nor does an element without a box. */
+	/* Nor does an element without a box, or one in the top layer. */
 	found = geometry_box(window, element, &box);
-	if (!found)
+	if (!found || element->popover_open != 0)
 		return 0;
 
 	/* Nor a fixed one. */
@@ -2720,6 +2758,10 @@ geometry_offset_parent(
 				*parent = ancestor;
 				return 0;
 			}
+
+			/* None above one in the top layer holds it. */
+			if (ancestor->popover_open != 0)
+				return 0;
 		}
 		return 0;
 	}

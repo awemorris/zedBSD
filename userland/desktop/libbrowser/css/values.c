@@ -2072,7 +2072,7 @@ css_parse_property(
 		if (value.kind == CSS_VALUE_UNSET && css_ident_equal(&tokens[0], "revert"))
 			value.keyword = 1;
 
-		/* revert-layer is computed as unset, and told apart for what asks only whether the page gave a value. */
+		/* revert-layer by another: it takes the value of the layers below (the cascade looks it up too). */
 		if (value.kind == CSS_VALUE_UNSET && css_ident_equal(&tokens[0], "revert-layer"))
 			value.keyword = 2;
 		values_wide_keyword(property, &value, out, out_count);
