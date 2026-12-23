@@ -1009,7 +1009,7 @@ struct layout_tree {
 	int cached;
 	/* Whether the content of the boxes with content-visibility hidden is made (a tree built to answer what a script asks of a skipped content). */
 	unsigned char unskip;
-	/* The elements with a box of content-visibility auto that can skip its content, in tree order (in the arena; for the page to judge). */
+	/* The elements with a box of content-visibility auto that can skip its content (in the arena; for the page to judge): the ones the build made in tree order, then the ones of the boxes taken from the previous tree. */
 	struct layout_auto *auto_first;
 	struct layout_auto *auto_last;
 	/* How many trees of boxes the arena holds besides its own (each one that a tree took boxes from). */
