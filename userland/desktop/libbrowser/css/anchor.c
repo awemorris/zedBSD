@@ -1554,6 +1554,27 @@ anchor_units_close(
 	return (size_t)-1;
 }
 
+/* The names of min() (0), max() (1) and clamp() (2) as they are written. */
+static const char *const anchor_math_names[] = { "min(", "max(", "clamp(" };
+
+/* Tells which of min() (0), max() (1) and clamp() (2) opens at a place (-1 when none), and where its parenthesis is. */
+static int
+anchor_units_math(
+	const struct wb_units *source,
+	size_t at,
+	size_t *open)
+{
+	size_t which;
+
+	for (which = 0; which < sizeof(anchor_math_names) / sizeof(anchor_math_names[0]); which++) {
+		if (anchor_units_match(source, at, anchor_math_names[which])) {
+			*open = at + strlen(anchor_math_names[which]) - 1U;
+			return (int)which;
+		}
+	}
+	return -1;
+}
+
 /* Tells whether a range is one anchor() or anchor-size() call. */
 static int
 anchor_units_call(
@@ -1580,7 +1601,7 @@ anchor_units_call(
 struct anchor_term {
 	int numeric;		/* 1: a number with a unit, 0: an anchor function or a product written as it is */
 	double value;
-	char unit[8];		/* "" is a number, "%" a percentage, else a lowercase unit (an absolute one as px) */
+	char unit[8];		/* "" is a number, "%" a percentage, else a lowercase unit (a unit with a fixed ratio to another is that one, as px) */
 	int negative;		/* the sign of an anchor function */
 	size_t start;		/* the source range of an anchor function */
 	size_t end;
@@ -1600,8 +1621,11 @@ static int anchor_term_before(const struct anchor_term *first, const struct anch
 static int anchor_sum_collect(const struct wb_units *source, size_t start, size_t end, int negate, struct anchor_term *terms, size_t *count, int depth);
 static int anchor_sum_term(const struct wb_units *source, size_t start, size_t end, int negate, struct anchor_term *terms, size_t *count, int depth);
 static int anchor_sum_product(const struct wb_units *source, size_t start, size_t end, int negate, struct anchor_term *term, int depth);
+static int anchor_term_add(struct anchor_term *terms, size_t *count, double value, const char *unit);
+static int anchor_sum_scaled(const struct wb_units *source, size_t start, size_t end, int negate, struct anchor_term *terms, size_t *count, int depth, int *matched);
 static int anchor_sum_write(const struct wb_units *source, const struct anchor_term *terms, size_t count, struct wb_units *out);
-static int anchor_sum_rewrite(const struct wb_units *source, size_t start, size_t end, struct wb_units *out, int *found);
+static int anchor_sum_rewrite(const struct wb_units *source, size_t start, size_t end, struct wb_units *out, int *found, struct anchor_term *single);
+static int anchor_math_all(const struct wb_units *source, struct wb_units *out, int *handled);
 static int anchor_math_canonical(const struct wb_units *source, struct wb_units *out, int *handled);
 
 /* Appends ASCII text. */
@@ -1635,8 +1659,9 @@ anchor_append_number(
 
 /*
  * Reads a number and its unit (a percentage, letters, or none) from a
- * range.  An absolute unit is made pixels.  Returns 0 when the range is
- * something else.
+ * range.  A unit that has a fixed ratio to another (inches to pixels,
+ * turns to degrees, milliseconds to seconds, and so on) is made that
+ * one.  Returns 0 when the range is something else.
  */
 static int
 anchor_number_unit(
@@ -1648,9 +1673,13 @@ anchor_number_unit(
 {
 	static const struct {
 		const char *name;
-		double pixels;
-	} absolute[] = {
-		{ "in", 96.0 }, { "cm", 96.0 / 2.54 }, { "mm", 96.0 / 25.4 }, { "q", 96.0 / 101.6 }, { "pt", 4.0 / 3.0 }, { "pc", 16.0 }
+		double factor;
+		const char *canonical;
+	} canonical_units[] = {
+		{ "in", 96.0, "px" }, { "cm", 96.0 / 2.54, "px" }, { "mm", 96.0 / 25.4, "px" }, { "q", 96.0 / 101.6, "px" },
+		{ "pt", 4.0 / 3.0, "px" }, { "pc", 16.0, "px" }, { "rad", 57.29577951308232, "deg" }, { "grad", 0.9, "deg" },
+		{ "turn", 360.0, "deg" }, { "ms", 0.001, "s" }, { "khz", 1000.0, "hz" }, { "dpi", 1.0 / 96.0, "dppx" },
+		{ "dpcm", 2.54 / 96.0, "dppx" }, { "x", 1.0, "dppx" }
 	};
 	char text[32];
 	size_t at;
@@ -1707,10 +1736,10 @@ anchor_number_unit(
 			return 0;
 		unit[index] = (char)letter;
 	}
-	for (index = 0; index < sizeof(absolute) / sizeof(absolute[0]); index++) {
-		if (strcmp(unit, absolute[index].name) == 0) {
-			*value *= absolute[index].pixels;
-			strcpy(unit, "px");
+	for (index = 0; index < sizeof(canonical_units) / sizeof(canonical_units[0]); index++) {
+		if (strcmp(unit, canonical_units[index].name) == 0) {
+			*value *= canonical_units[index].factor;
+			strcpy(unit, canonical_units[index].canonical);
 			break;
 		}
 	}
@@ -1827,6 +1856,8 @@ anchor_sum_term(
 	double value;
 	char unit[8];
 	int level;
+	int matched;
+	int error;
 
 	if (end <= start)
 		return EINVAL;
@@ -1836,24 +1867,8 @@ anchor_sum_term(
 		return anchor_sum_collect(source, inner_start, inner_end, negate, terms, count, depth + 1);
 
 	/* A number with a unit is added to the term of the same unit. */
-	if (anchor_number_unit(source, start, end, &value, unit)) {
-		if (negate)
-			value = -value;
-		for (index = 0; index < *count; index++) {
-			if (terms[index].numeric && strcmp(terms[index].unit, unit) == 0) {
-				terms[index].value += value;
-				return 0;
-			}
-		}
-		if (*count >= ANCHOR_SUM_TERMS)
-			return EINVAL;
-		term = &terms[(*count)++];
-		memset(term, 0, sizeof(*term));
-		term->numeric = 1;
-		term->value = value;
-		memcpy(term->unit, unit, sizeof(term->unit));
-		return 0;
-	}
+	if (anchor_number_unit(source, start, end, &value, unit))
+		return anchor_term_add(terms, count, negate ? -value : value, unit);
 
 	/* A product or quotient. */
 	level = 0;
@@ -1864,6 +1879,9 @@ anchor_sum_term(
 			level--;
 		else if (level == 0 && source->data[index] == ' ' && (source->data[index + 1U] == '*' || source->data[index + 1U] == '/') &&
 		    source->data[index + 2U] == ' ') {
+			error = anchor_sum_scaled(source, start, end, negate, terms, count, depth, &matched);
+			if (matched)
+				return error;
 			if (*count >= ANCHOR_SUM_TERMS)
 				return EINVAL;
 			term = &terms[*count];
@@ -1887,6 +1905,126 @@ anchor_sum_term(
 		return 0;
 	}
 	return EINVAL;
+}
+
+/* Adds a number with a unit to the term of the same unit, or as a new term. */
+static int
+anchor_term_add(
+	struct anchor_term *terms,
+	size_t *count,
+	double value,
+	const char *unit)
+{
+	struct anchor_term *term;
+	size_t index;
+
+	for (index = 0; index < *count; index++) {
+		if (terms[index].numeric && strcmp(terms[index].unit, unit) == 0) {
+			terms[index].value += value;
+			return 0;
+		}
+	}
+	if (*count >= ANCHOR_SUM_TERMS)
+		return EINVAL;
+	term = &terms[(*count)++];
+	memset(term, 0, sizeof(*term));
+	term->numeric = 1;
+	term->value = value;
+	memcpy(term->unit, unit, sizeof(term->unit));
+	return 0;
+}
+
+/*
+ * Collects a term that is a number times, or divided into, numbers with
+ * units (one, or a parenthesized sum of them): each is multiplied and added
+ * to the term of its unit.  *matched is 0 when the term is another form
+ * (nothing is collected, and it is left to be read as a product), else 1
+ * and the result is that of collecting it.
+ */
+static int
+anchor_sum_scaled(
+	const struct wb_units *source,
+	size_t start,
+	size_t end,
+	int negate,
+	struct anchor_term *terms,
+	size_t *count,
+	int depth,
+	int *matched)
+{
+	struct anchor_term inner[ANCHOR_SUM_TERMS];
+	size_t inner_count;
+	size_t operator_at;
+	size_t factor_start;
+	size_t factor_end;
+	size_t inner_start;
+	size_t inner_end;
+	size_t index;
+	double number;
+	char unit[8];
+	int level;
+	int divide;
+	int error;
+
+	*matched = 0;
+
+	/* One operator at depth 0, a number without a unit on one side (the right of a quotient). */
+	level = 0;
+	operator_at = (size_t)-1;
+	for (index = start; index + 2U < end; index++) {
+		if (source->data[index] == '(')
+			level++;
+		else if (source->data[index] == ')')
+			level--;
+		else if (level == 0 && source->data[index] == ' ' && (source->data[index + 1U] == '*' || source->data[index + 1U] == '/') &&
+		    source->data[index + 2U] == ' ') {
+			if (operator_at != (size_t)-1)
+				return EINVAL;
+			operator_at = index;
+		}
+	}
+	if (operator_at == (size_t)-1)
+		return EINVAL;
+	divide = source->data[operator_at + 1U] == '/';
+	if (!divide && anchor_number_unit(source, start, operator_at, &number, unit) && unit[0] == '\0') {
+		factor_start = operator_at + 3U;
+		factor_end = end;
+	} else if (anchor_number_unit(source, operator_at + 3U, end, &number, unit) && unit[0] == '\0') {
+		factor_start = start;
+		factor_end = operator_at;
+	} else
+		return EINVAL;
+	if (divide) {
+		if (number == 0.0)
+			return EINVAL;
+		number = 1.0 / number;
+	}
+	if (negate)
+		number = -number;
+
+	/* The other side holds numbers with units alone. */
+	if (anchor_has_function(source, factor_start, factor_end))
+		return EINVAL;
+	inner_count = 0;
+	if (anchor_units_wrapped(source, factor_start, factor_end, &inner_start, &inner_end))
+		error = anchor_sum_collect(source, inner_start, inner_end, 0, inner, &inner_count, depth + 1);
+	else
+		error = anchor_sum_term(source, factor_start, factor_end, 0, inner, &inner_count, depth + 1);
+	if (error != 0)
+		return error;
+	for (index = 0; index < inner_count; index++) {
+		if (!inner[index].numeric)
+			return EINVAL;
+	}
+
+	/* The form is this one: a failure from here on fails the whole sum. */
+	*matched = 1;
+	for (index = 0; index < inner_count; index++) {
+		error = anchor_term_add(terms, count, inner[index].value * number, inner[index].unit);
+		if (error != 0)
+			return error;
+	}
+	return 0;
 }
 
 /* Reads a term that is a number times, or divided into, an anchor function or a parenthesized sum. */
@@ -2071,10 +2209,11 @@ anchor_sum_write(
 }
 
 /*
- * Writes a sum that holds anchor functions in order (found 1) from a range:
- * the numbers with units added and put first, then the anchor functions.
- * found is 0, with nothing written, when the range holds no anchor function
- * or has a form that is not handled.
+ * Writes a sum in order (found 1) from a range: the numbers with units added
+ * and put first, then the anchor functions.  found is 0, with nothing
+ * written, when the range has a form that is not handled.  When the sum is
+ * one number with a unit alone, it is also stored in *single (numeric 0
+ * otherwise; single may be NULL).
  */
 static int
 anchor_sum_rewrite(
@@ -2082,7 +2221,8 @@ anchor_sum_rewrite(
 	size_t start,
 	size_t end,
 	struct wb_units *out,
-	int *found)
+	int *found,
+	struct anchor_term *single)
 {
 	struct anchor_term terms[ANCHOR_SUM_TERMS];
 	struct wb_units written;
@@ -2090,11 +2230,13 @@ anchor_sum_rewrite(
 	int error;
 
 	*found = 0;
-	if (!anchor_has_function(source, start, end))
-		return 0;
 	count = 0;
+	if (single != NULL)
+		single->numeric = 0;
 	if (anchor_sum_collect(source, start, end, 0, terms, &count, 0) != 0 || count == 0)
 		return 0;
+	if (single != NULL && count == 1U && terms[0].numeric)
+		*single = terms[0];
 	wb_units_init(&written);
 	error = anchor_sum_write(source, terms, count, &written);
 	if (error == 0)
@@ -2107,8 +2249,10 @@ anchor_sum_rewrite(
 }
 
 /*
- * Writes min(), max() or clamp() with the sum of each argument that holds
- * an anchor function in order.  handled is 0 when the value is as it was.
+ * Writes min(), max() or clamp() (in lowercase) with the sum of each argument
+ * in order.  When every argument is one number of the same unit, it is the
+ * calc() of the least (min), the greatest (max) or the middle (clamp) one.
+ * handled is 0 when the value is as it was.
  */
 static int
 anchor_math_canonical(
@@ -2116,6 +2260,9 @@ anchor_math_canonical(
 	struct wb_units *out,
 	int *handled)
 {
+	struct anchor_term single;
+	struct anchor_term picked;
+	double bounds[3];
 	struct wb_units built;
 	struct wb_units sum;
 	size_t open;
@@ -2124,25 +2271,28 @@ anchor_math_canonical(
 	size_t arg_end;
 	size_t trim_start;
 	size_t trim_end;
+	size_t args;
+	int which;
 	int level;
 	int found;
 	int any;
+	int same;
 	int error;
 
 	*handled = 0;
 	length = source->length;
-	if (anchor_units_match(source, 0, "min(") || anchor_units_match(source, 0, "max("))
-		open = 3U;
-	else if (anchor_units_match(source, 0, "clamp("))
-		open = 5U;
-	else
+	which = anchor_units_math(source, 0, &open);
+	if (which < 0)
 		return 0;
 	if (length < open + 3U || source->data[length - 1U] != ')' || anchor_units_close(source, open) != length - 1U)
 		return 0;
 	wb_units_init(&built);
 	wb_units_init(&sum);
-	error = wb_units_append(&built, source->data, open + 1U);
+	error = anchor_append_text(&built, anchor_math_names[which]);
 	any = 0;
+	args = 0;
+	same = 1;
+	memset(&picked, 0, sizeof(picked));
 	arg_start = open + 1U;
 	while (error == 0 && arg_start <= length - 1U) {
 
@@ -2166,7 +2316,16 @@ anchor_math_canonical(
 			error = anchor_append_text(&built, ", ");
 		found = 0;
 		if (error == 0)
-			error = anchor_sum_rewrite(source, trim_start, trim_end, &sum, &found);
+			error = anchor_sum_rewrite(source, trim_start, trim_end, &sum, &found, &single);
+
+		/* The arguments of one unit alone are compared: min() and max() keep the least or greatest, clamp() the middle. */
+		if (!found || !single.numeric || (args != 0 && strcmp(single.unit, picked.unit) != 0) || (which == 2 && args >= 3U))
+			same = 0;
+		else if (args == 0 || (which == 0 && single.value < picked.value) || (which == 1 && single.value > picked.value))
+			picked = single;
+		if (which == 2 && args < 3U)
+			bounds[args] = single.value;
+		args++;
 		if (error == 0 && found) {
 			any = 1;
 			error = wb_units_append(&built, sum.data, sum.length);
@@ -2175,6 +2334,19 @@ anchor_math_canonical(
 		} else if (error == 0)
 			error = wb_units_append(&built, source->data + trim_start, trim_end - trim_start);
 		arg_start = arg_end + 1U;
+	}
+	if (error == 0 && same && (which != 2 || args == 3U)) {
+		if (which == 2)
+			picked.value = bounds[1] < bounds[2] ? bounds[1] : bounds[2];
+		if (which == 2 && bounds[0] > picked.value)
+			picked.value = bounds[0];
+		built.length = 0;
+		error = anchor_append_text(&built, "calc(");
+		if (error == 0)
+			error = anchor_append_number(&built, picked.value);
+		if (error == 0)
+			error = anchor_append_text(&built, picked.unit);
+		any = 1;
 	}
 	if (error == 0 && any)
 		error = wb_units_append(&built, source->data + length - 1U, 1U);
@@ -2188,10 +2360,11 @@ anchor_math_canonical(
 }
 
 /*
- * Writes the simplified form of a calculation that holds anchor functions:
- * calc() of one function is the function, and the terms of a sum are
- * put in the order Chromium writes them (the numbers with units added, a
- * percentage first, then the anchor functions), a quotient is a product
+ * Writes the simplified form of a calc(), min(), max() or clamp():
+ * calc() of one anchor function, min(), max() or clamp() is that function,
+ * and the terms of a sum are put in the order Chromium writes them (the
+ * numbers with units added, a percentage first, then the anchor
+ * functions), a quotient is a product
  * (calc((a + b) / 2) is calc(0.5 * (a + b))), and the sums in min(), max()
  * and clamp() are put in order the same way.  handled is 0 when the value is
  * as it was.
@@ -2203,18 +2376,23 @@ anchor_calc_canonical(
 	int *handled)
 {
 	struct wb_units sum;
+	struct wb_units built;
 	size_t length;
 	size_t inner;
+	size_t open;
 	size_t end;
 	int found;
 	int error;
 
 	*handled = 0;
 	length = source->length;
-	if (!anchor_units_match(source, 0, "calc(") || length < 7U || source->data[length - 1U] != ')' ||
-	    anchor_units_close(source, 4U) != length - 1U)
+	inner = 0;
+	if (anchor_units_match(source, 0, "calc("))
+		inner = 5U;
+	else if (anchor_units_match(source, 0, "-webkit-calc("))
+		inner = 13U;
+	if (inner == 0 || length < inner + 2U || source->data[length - 1U] != ')' || anchor_units_close(source, inner - 1U) != length - 1U)
 		return anchor_math_canonical(source, out, handled);
-	inner = 5U;
 	end = length - 1U;
 
 	/* calc() of one function. */
@@ -2223,18 +2401,121 @@ anchor_calc_canonical(
 		return wb_units_append(out, source->data + inner, end - inner);
 	}
 
-	/* The sum in order, when it is not as it was written. */
+	/* calc() of one min(), max() or clamp() is that function. */
 	wb_units_init(&sum);
-	error = anchor_sum_rewrite(source, inner, end, &sum, &found);
-	if (error == 0 && found && (sum.length != end - inner || memcmp(sum.data, source->data + inner, sum.length * sizeof(uint16_t)) != 0)) {
-		error = wb_units_append(out, source->data, inner);
+	wb_units_init(&built);
+	if (anchor_units_math(source, inner, &open) >= 0 && anchor_units_close(source, open) == end - 1U) {
+		error = wb_units_append(&sum, source->data + inner, end - inner);
 		if (error == 0)
+			error = anchor_math_canonical(&sum, out, handled);
+		if (error == 0 && !*handled)
 			error = wb_units_append(out, sum.data, sum.length);
-		if (error == 0)
-			error = wb_units_append(out, source->data + end, 1U);
+		*handled = error == 0;
+		wb_units_release(&sum);
+		return error;
+	}
+
+	/* The sum in order, written as calc(), when it is not as it was written. */
+	error = anchor_sum_rewrite(source, inner, end, &sum, &found, NULL);
+	if (error == 0 && found)
+		error = anchor_append_text(&built, "calc(");
+	if (error == 0 && found)
+		error = wb_units_append(&built, sum.data, sum.length);
+	if (error == 0 && found)
+		error = anchor_append_text(&built, ")");
+	if (error == 0 && found && (built.length != length || memcmp(built.data, source->data, length * sizeof(uint16_t)) != 0)) {
+		error = wb_units_append(out, built.data, built.length);
 		*handled = error == 0;
 	}
+	wb_units_release(&built);
 	wb_units_release(&sum);
+	return error;
+}
+
+/*
+ * Writes a value with each calc(), min(), max() and clamp() in it, outside
+ * strings and url(), simplified as anchor_calc_canonical does.  A value with
+ * var(), env(), attr() or if() is kept as it is (handled 0), as it is until
+ * they are substituted.
+ */
+static int
+anchor_math_all(
+	const struct wb_units *source,
+	struct wb_units *out,
+	int *handled)
+{
+	static const char *const names[] = { "-webkit-calc(", "calc(", "min(", "max(", "clamp(" };
+	static const char *const substituted[] = { "var(", "env(", "attr(", "if(" };
+	struct wb_units piece;
+	struct wb_units simplified;
+	size_t at;
+	size_t close;
+	size_t open;
+	size_t which;
+	uint16_t quote;
+	int changed;
+	int error;
+
+	*handled = 0;
+	for (at = 0; at < source->length; at++) {
+		if (at > 0 && anchor_units_ident(source->data[at - 1U]))
+			continue;
+		for (which = 0; which < sizeof(substituted) / sizeof(substituted[0]); which++) {
+			if (anchor_units_match(source, at, substituted[which]))
+				return 0;
+		}
+	}
+	wb_units_init(&piece);
+	wb_units_init(&simplified);
+	error = 0;
+	at = 0;
+	while (error == 0 && at < source->length) {
+		/* A string is copied to its closing quote, a url() to its parenthesis. */
+		quote = source->data[at];
+		open = (size_t)-1;
+		if (quote == '"' || quote == '\'') {
+			for (close = at + 1U; close < source->length && source->data[close] != quote; close++) {
+				if (source->data[close] == '\\')
+					close++;
+			}
+			close = close < source->length ? close : source->length - 1U;
+			error = wb_units_append(out, source->data + at, close + 1U - at);
+			at = close + 1U;
+			continue;
+		}
+		if (at == 0 || !anchor_units_ident(source->data[at - 1U])) {
+			if (anchor_units_match(source, at, "url("))
+				open = at + 3U;
+			for (which = 0; open == (size_t)-1 && which < sizeof(names) / sizeof(names[0]); which++) {
+				if (anchor_units_match(source, at, names[which]))
+					open = at + strlen(names[which]) - 1U;
+			}
+		}
+		close = open == (size_t)-1 ? (size_t)-1 : anchor_units_close(source, open);
+		if (close == (size_t)-1) {
+			error = wb_units_append(out, source->data + at, 1U);
+			at++;
+			continue;
+		}
+
+		/* A math function, simplified when it can be. */
+		piece.length = 0;
+		simplified.length = 0;
+		changed = 0;
+		error = wb_units_append(&piece, source->data + at, close + 1U - at);
+		if (error == 0 && !anchor_units_match(source, at, "url("))
+			error = anchor_calc_canonical(&piece, &simplified, &changed);
+		if (error == 0 && changed)
+			error = wb_units_append(out, simplified.data, simplified.length);
+		else if (error == 0)
+			error = wb_units_append(out, piece.data, piece.length);
+		*handled |= changed;
+		at = close + 1U;
+	}
+	wb_units_release(&simplified);
+	wb_units_release(&piece);
+	if (error != 0)
+		*handled = 0;
 	return error;
 }
 
@@ -2405,14 +2686,14 @@ css_anchor_canonical(
 		struct wb_units simplified;
 		int changed;
 
-		/* The other properties: only an anchor function's argument order is made canonical. */
+		/* The other properties: the math functions in the value are simplified, and an anchor function's argument order is made canonical. */
 		wb_units_init(&text);
 		wb_units_init(&reordered);
 		wb_units_init(&simplified);
 		changed = 0;
 		error = vm_string_append_units(value, &text);
 		if (error == 0)
-			error = anchor_calc_canonical(&text, &simplified, &changed);
+			error = anchor_math_all(&text, &simplified, &changed);
 		if (error == 0 && changed) {
 			wb_units_release(&text);
 			text = simplified;
