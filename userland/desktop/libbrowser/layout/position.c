@@ -37,6 +37,7 @@
 #include "layout/layout.h"
 #include "userland/desktop/portable.h"
 
+#include <assert.h>
 #include <stdlib.h>
 
 #include <errno.h>
@@ -55,6 +56,9 @@ position_frozen_extent(
 {
 	const struct layout_box *child;
 	layout_unit bottom_edge;
+
+	/* Placing writes the document's height and what elements remember: never a task's. */
+	assert(tree->task == NULL);
 
 	if (depth > LAYOUT_DEPTH_MAX)
 		return;
@@ -182,6 +186,9 @@ layout_position_box(
 {
 	struct position_block containing;
 	const struct layout_box *ancestor;
+
+	/* Placing writes the document's height and what elements remember: never a task's. */
+	assert(tree->task == NULL);
 
 	/* Once a pass. */
 	if (box->placed_pass == tree->position_pass)
@@ -1260,6 +1267,9 @@ position_place_fallbacks(
 	int item;
 	int other;
 	int error;
+
+	/* Placing writes the document's height and what elements remember: never a task's. */
+	assert(tree->task == NULL);
 
 	/* The box as it is, placed in this pass. */
 	box->placed_pass = tree->position_pass;

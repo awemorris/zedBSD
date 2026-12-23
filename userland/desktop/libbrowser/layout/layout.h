@@ -746,6 +746,9 @@ struct layout_box {
 	struct layout_memo *memo;
 	/* A hash of the operations laid on the box (layout_trace_operation), kept while the tree traces; 0 otherwise. */
 	uint64_t trace;
+	/* The weight and the height of the box and all below it, for the tasks of a parallel layout (0: not weighed yet). */
+	uint32_t task_weight;
+	uint32_t task_height;
 };
 
 /*
@@ -913,6 +916,20 @@ struct layout_counter {
 	int list;
 };
 
+/* A part of a tree laid out as a task of a group (fork.c): the box it is laid out under. */
+struct layout_task {
+	/* The box the task lays out: nothing above it is written by the task. */
+	struct layout_box *root;
+	/* Whether a layout in the task would have ended what the flex containers above the root remember (the caller of the group ends it after the join). */
+	int touched_above;
+	/* The lane the task runs on, and whether it ran a group of its own. */
+	unsigned lane;
+	int forked;
+};
+
+/* The state of the parallel layout of a build (fork.c). */
+struct layout_par;
+
 struct layout_tree {
 	/* Gives the painted document an <iframe> shows in a viewport of a size (a reference the caller releases; NULL for none), for the painting. */
 	layout_frame_paint frame_paint;
@@ -1035,6 +1052,9 @@ struct layout_tree {
 	int replay_off;
 	/* Whether the boxes fold the operations laid on them into their trace (set when the tree is built; layout_trace_enable). */
 	int trace;
+	/* The build's state of its parallel layout (NULL: it is serial), and the task this copy of the tree is run by (NULL: it is the tree itself). */
+	struct layout_par *par;
+	struct layout_task *task;
 	/* What the foreignObject whose box is being built is placed by (foreign.c hands it to the element's box; NULL: none). */
 	struct layout_svg_fo *foreign_next;
 	/*
@@ -1280,14 +1300,16 @@ layout_style_w(
  * Ends what the flex containers remember of the boxes a layout of box changes: the box's own and its
  * ancestors' up to the first one out of the flow (flex.c holds the records; one is kept only while nothing at or
  * below its item is laid out).  A tree that takes boxes of an earlier tree has the records of those ended too, whether
- * or not it has any of its own yet.
+ * or not it has any of its own yet.  A task stops at its root and tells its caller, which goes on from the
+ * container after the join.
  */
 static inline void
 layout_memo_touch(
 	const struct layout_tree *tree,
 	struct layout_box *box)
 {
-	if (tree->reuse == NULL && (tree->memo_live == 0 || !tree->memo_on))
+	/* No record can hold: none was made by this tree, and it took none (a task cannot tell: its copy counts only its own). */
+	if (tree->reuse == NULL && (!tree->memo_on || (tree->memo_live == 0 && tree->task == NULL)))
 		return;
 	for (; box != NULL; box = box->parent) {
 		if (box->memo != NULL)
@@ -1296,6 +1318,12 @@ layout_memo_touch(
 		/* A layout out of the flow does not change the size of what holds it in the flow. */
 		if (box->out_of_flow)
 			break;
+
+		/* What is above a task's box is not the task's to write. */
+		if (tree->task != NULL && box == tree->task->root) {
+			tree->task->touched_above = 1;
+			break;
+		}
 	}
 }
 

@@ -25,6 +25,7 @@
 #define LAYOUT_KAPPA_OWN_FIRST 15000ULL
 #define LAYOUT_KAPPA_CONSUME_FIRST 1500ULL
 #define LAYOUT_KAPPA_RATIO_FIRST 1280ULL
+#define LAYOUT_KAPPA_LAYOUT_FIRST 8000ULL
 
 /* A weight under this says too little to be taken for the time of a unit. */
 #define LAYOUT_KAPPA_WEIGHT_LEAST 64ULL
@@ -37,6 +38,17 @@
 #define LAYOUT_GRAIN_GROUP_WAKES 16ULL
 
 /*
+ * What the environment says of the grain of one kind of groups: state -1 until it was read, then 0 or 1 (1: the grain
+ * variable is 0, so there is no least time); the least times asked for in nanoseconds (0: not asked for).  Stored
+ * before the state is.
+ */
+struct layout_grain_env {
+	int state;
+	uint64_t task_ns;
+	uint64_t group_ns;
+};
+
+/*
  * What the environment says of the layout's threads: -1 until it was read, then the kind; the order and the seed are
  * stored before the kind is, and read after it.  A race between two readers writes the same values.
  */
@@ -45,13 +57,9 @@ static int layout_env_order;
 static uint64_t layout_env_seed;
 static int layout_env_gate;
 
-/*
- * What the environment says of the grain of the style's groups: -1 until it was read, then 0 or 1 (1: BROWSER_LAYOUT_STYLE_GRAIN
- * is 0, so there is no least time); the least times asked for in nanoseconds (0: not asked for).  Stored before the flag is.
- */
-static int layout_env_grain = -1;
-static uint64_t layout_env_task_ns;
-static uint64_t layout_env_group_ns;
+/* The environment of the grain of the style's groups and of the layout's. */
+static struct layout_grain_env layout_env_style = { -1, 0, 0 };
+static struct layout_grain_env layout_env_layout = { -1, 0, 0 };
 
 /*
  * The pool's wake cost in nanoseconds as this process measured it (0: not measured, or the measure was made while the
@@ -64,9 +72,12 @@ static uint64_t layout_wake_ns;
  * steers scheduling: two threads noting at once leave one of the two values, which is as good.
  */
 static uint64_t layout_kappas[LAYOUT_KAPPAS] = {
-	LAYOUT_KAPPA_STYLE_FIRST, LAYOUT_KAPPA_PREPARE_FIRST, LAYOUT_KAPPA_OWN_FIRST, LAYOUT_KAPPA_CONSUME_FIRST, LAYOUT_KAPPA_RATIO_FIRST
+	LAYOUT_KAPPA_STYLE_FIRST, LAYOUT_KAPPA_PREPARE_FIRST, LAYOUT_KAPPA_OWN_FIRST, LAYOUT_KAPPA_CONSUME_FIRST, LAYOUT_KAPPA_RATIO_FIRST,
+	LAYOUT_KAPPA_LAYOUT_FIRST
 };
 
+static void layout_grain_of(struct layout_grain_env *env, const char *zero, const char *task, const char *group, struct layout_grain *grain);
+static int layout_grain_env_read(struct layout_grain_env *env, const char *zero, const char *task, const char *group);
 static uint64_t layout_grain_read(const char *name);
 
 /*
@@ -165,59 +176,33 @@ void
 layout_grain_style(
 	struct layout_grain *grain)
 {
-	const char *value;
-	uint64_t cost;
-	uint64_t task_ns;
-	uint64_t group_ns;
-	int parsed;
+	layout_grain_of(&layout_env_style, "BROWSER_LAYOUT_STYLE_GRAIN", "BROWSER_LAYOUT_STYLE_TASK_US",
+	    "BROWSER_LAYOUT_STYLE_GROUP_US", grain);
+}
+
+/*
+ * Tells the grain of the layout's groups.
+ */
+void
+layout_grain_layout(
+	struct layout_grain *grain)
+{
+	layout_grain_of(&layout_env_layout, "BROWSER_LAYOUT_GRAIN", "BROWSER_LAYOUT_TASK_US", "BROWSER_LAYOUT_GROUP_US",
+	    grain);
+}
+
+/*
+ * Tells whether BROWSER_LAYOUT_GRAIN is 0.
+ */
+int
+layout_grain_layout_zero(void)
+{
 	int zero;
-	int same;
 
-	/* The environment, read once. */
-	parsed = portable_atomic_load(&layout_env_grain, PORTABLE_ACQUIRE);
-	if (parsed < 0) {
-		zero = 0;
-		value = getenv("BROWSER_LAYOUT_STYLE_GRAIN");
-		if (value != NULL) {
-			same = strcmp(value, "0") == 0;
-			if (same)
-				zero = 1;
-		}
-		task_ns = layout_grain_read("BROWSER_LAYOUT_STYLE_TASK_US");
-		group_ns = layout_grain_read("BROWSER_LAYOUT_STYLE_GROUP_US");
-		portable_atomic_store(&layout_env_task_ns, task_ns, PORTABLE_RELAXED);
-		portable_atomic_store(&layout_env_group_ns, group_ns, PORTABLE_RELAXED);
-		portable_atomic_store(&layout_env_grain, zero, PORTABLE_RELEASE);
-		parsed = zero;
-	}
-
-	/* No least time at all: every group of two tasks is forked. */
-	if (parsed == 1) {
-		grain->task_ns = 0;
-		grain->group_ns = 0;
-		return;
-	}
-
-	/*
-	 * The multiples of the pool's wake cost.  The cost is measured once for the process and kept; one measured while
-	 * the pool was busy (over a millisecond) is used for this pass and measured again by the next.
-	 */
-	cost = portable_atomic_load(&layout_wake_ns, PORTABLE_RELAXED);
-	if (cost == 0) {
-		cost = wb_fork_wake_cost();
-		if (cost != 0 && cost <= LAYOUT_WAKE_KEEP_NS)
-			portable_atomic_store(&layout_wake_ns, cost, PORTABLE_RELAXED);
-	}
-	grain->task_ns = cost * LAYOUT_GRAIN_TASK_WAKES;
-	grain->group_ns = cost * LAYOUT_GRAIN_GROUP_WAKES;
-
-	/* A time the environment asks for replaces the multiple. */
-	task_ns = portable_atomic_load(&layout_env_task_ns, PORTABLE_RELAXED);
-	if (task_ns != 0)
-		grain->task_ns = task_ns;
-	group_ns = portable_atomic_load(&layout_env_group_ns, PORTABLE_RELAXED);
-	if (group_ns != 0)
-		grain->group_ns = group_ns;
+	/* The environment only: no wake cost is measured. */
+	zero = layout_grain_env_read(&layout_env_layout, "BROWSER_LAYOUT_GRAIN", "BROWSER_LAYOUT_TASK_US",
+	    "BROWSER_LAYOUT_GROUP_US");
+	return zero;
 }
 
 /*
@@ -354,6 +339,86 @@ layout_kappa_note(
 	if (next == 0U)
 		next = 1U;
 	portable_atomic_store(&layout_kappas[kind], next, PORTABLE_RELAXED);
+}
+
+/* The grain of one kind of groups, from its environment variables or the pool's wake cost. */
+static void
+layout_grain_of(
+	struct layout_grain_env *env,
+	const char *zero,
+	const char *task,
+	const char *group,
+	struct layout_grain *grain)
+{
+	uint64_t cost;
+	uint64_t task_ns;
+	uint64_t group_ns;
+	int none;
+
+	/* No least time at all: every group of two tasks is forked. */
+	none = layout_grain_env_read(env, zero, task, group);
+	if (none == 1) {
+		grain->task_ns = 0;
+		grain->group_ns = 0;
+		return;
+	}
+
+	/*
+	 * The multiples of the pool's wake cost.  The cost is measured once for the process and kept; one measured while
+	 * the pool was busy (over a millisecond) is used for this pass and measured again by the next.
+	 */
+	cost = portable_atomic_load(&layout_wake_ns, PORTABLE_RELAXED);
+	if (cost == 0) {
+		cost = wb_fork_wake_cost();
+		if (cost != 0 && cost <= LAYOUT_WAKE_KEEP_NS)
+			portable_atomic_store(&layout_wake_ns, cost, PORTABLE_RELAXED);
+	}
+	grain->task_ns = cost * LAYOUT_GRAIN_TASK_WAKES;
+	grain->group_ns = cost * LAYOUT_GRAIN_GROUP_WAKES;
+
+	/* A time the environment asks for replaces the multiple. */
+	task_ns = portable_atomic_load(&env->task_ns, PORTABLE_RELAXED);
+	if (task_ns != 0)
+		grain->task_ns = task_ns;
+	group_ns = portable_atomic_load(&env->group_ns, PORTABLE_RELAXED);
+	if (group_ns != 0)
+		grain->group_ns = group_ns;
+}
+
+/* Reads the environment of the grain of one kind of groups, once; tells whether its grain variable is 0. */
+static int
+layout_grain_env_read(
+	struct layout_grain_env *env,
+	const char *zero,
+	const char *task,
+	const char *group)
+{
+	const char *value;
+	uint64_t task_ns;
+	uint64_t group_ns;
+	int parsed;
+	int none;
+	int same;
+
+	/* What was read before is given. */
+	parsed = portable_atomic_load(&env->state, PORTABLE_ACQUIRE);
+	if (parsed >= 0)
+		return parsed;
+	none = 0;
+	value = getenv(zero);
+	if (value != NULL) {
+		same = strcmp(value, "0") == 0;
+		if (same)
+			none = 1;
+	}
+	task_ns = layout_grain_read(task);
+	group_ns = layout_grain_read(group);
+
+	/* Keeps what was read, the state last: it says the others are there. */
+	portable_atomic_store(&env->task_ns, task_ns, PORTABLE_RELAXED);
+	portable_atomic_store(&env->group_ns, group_ns, PORTABLE_RELAXED);
+	portable_atomic_store(&env->state, none, PORTABLE_RELEASE);
+	return none;
 }
 
 /* Reads a least time the environment asks for in microseconds, as nanoseconds (0: not asked for, or not a number). */
