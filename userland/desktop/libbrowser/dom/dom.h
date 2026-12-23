@@ -1369,6 +1369,13 @@ struct dom_range {
 int dom_input_range(const struct dom_element *element, struct dom_range *range);
 int dom_input_range_ratio(struct dom_element *element, double *ratio);
 
+/* What <progress> and <meter> show (gauge.c): how good the part of a meter's gauge its value is in is. */
+#define DOM_METER_OPTIMUM	0
+#define DOM_METER_SUBOPTIMUM	1
+#define DOM_METER_WORST		2
+double dom_progress_position(const struct dom_element *element);
+double dom_meter_position(const struct dom_element *element, int *range);
+
 /* Form controls (control.c). */
 int dom_control_kind(const struct dom_element *element);
 struct dom_control *dom_control_of(struct dom_element *element);

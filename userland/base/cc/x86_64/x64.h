@@ -301,12 +301,12 @@ struct x64_asm_operand {
 	unsigned st_index;		/* st(i) for x87 register operands; reg = CG_REG_NONE */
 	unsigned size;			/* REG: register size; others: 0 (taken from the mnemonic) */
 	cg_reg base;			/* MEM: CG_REG_NONE, a GPR, or X64_RIP */
-	unsigned address_size;		/* MEM: 0 for a 64-bit base or none; 4 for (%esi) and the like and 2 for (%dx), which only string and port instructions take */
+	unsigned address_size;		/* MEM: 0 for a 64-bit base or none; 4 for (%esi) and the like; 2 for (%dx), which only the port instructions take */
 	cg_reg index;			/* MEM: CG_REG_NONE or a GPR other than rsp */
 	unsigned scale;			/* MEM: 1, 2, 4, 8 */
 	struct as_expr expr;		/* IMM value, MEM displacement, TARGET */
 	int indirect;			/* '*' before a register or memory operand of call/jmp */
-	unsigned segment;		/* MEM: 0, X64_SEGMENT_FS for "%fs:" (C17 TLS), X64_SEGMENT_GS for "%gs:" (a kernel's per-CPU data), or another X64_SEGMENT_*, which only string instructions take */
+	unsigned segment;		/* MEM: 0, X64_SEGMENT_FS for "%fs:" (C17 TLS), X64_SEGMENT_GS for "%gs:" (a kernel's per-CPU data), or another X64_SEGMENT_* */
 };
 
 #define X64_SEGMENT_FS	1U
@@ -323,7 +323,7 @@ struct x64_asm_operand {
 struct x64_asm_inst {
 	const char *mnemonic;		/* exactly as written, e.g. "movq", "cvtsi2sdq", "jae" */
 	int lock;			/* "lock" written before the mnemonic (C17 atomics) */
-	unsigned char rep;		/* 0, or the 0xF3 of rep, repe and repz or the 0xF2 of repne and repnz before a string instruction */
+	unsigned char rep;		/* 0, or the 0xF3 of rep, repe and repz or the 0xF2 of repne and repnz before a string instruction, or the 0xF3 before a near return */
 	unsigned operand_count;
 	struct x64_asm_operand op[3];
 };

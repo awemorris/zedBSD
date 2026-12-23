@@ -1484,9 +1484,11 @@ window_script_run(
 		return status;
 	}
 
-	/* Running out of memory stops the page. */
-	if (status == ENOMEM)
+	/* Running out of memory stops the page; say which script it was. */
+	if (status == ENOMEM) {
+		window_report_internal(window, status, name);
 		return status;
+	}
 
 	/* Any other failure (the engine reached a limit it cannot report as an exception) ends the script; say so. */
 	if (status != 0)
