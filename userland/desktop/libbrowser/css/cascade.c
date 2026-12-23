@@ -3654,8 +3654,8 @@ css_style_makes_context(
  * and not in what any box is made of: the background color, the places and
  * sizes of the background's layers, the gradients of the layers, of the mask
  * and of the border image that have one in both (the layout reads only
- * whether there is one; they are drawn of the style each time), the border colors, the outline color
- * and offset, the corner radii, the box shadows and the opacity, the place
+ * whether there is one; they are drawn of the style each time), the border colors, the outline,
+ * the corner radii, the box shadows and the opacity, the place
  * of a replaced element's content, the text decoration's color, and the custom properties
  * with them (they reach a box only through the properties that use them);
  * and the transform of an element that has one in both (the transform moves
@@ -3663,9 +3663,10 @@ css_style_makes_context(
  * everything is laid out: layout_box_patch_paint does that again).  Not when
  * the element has rules for a pseudo-element that makes a box of it (whose
  * style comes from the element's; root tells whether the element is the
- * document's root, the only one a view transition's are made of), nor when a
- * background or the shadows come or go (an inline box's line records the
- * boxes it paints a background or shadows for), nor when the opacity makes
+ * document's root, the only one a view transition's are made of), nor when
+ * the shadows come or go, or a background color or an outline of an element
+ * that may have an inline box (an inline box's line records the
+ * boxes it paints one of them for), nor when the opacity makes
  * or ends a stacking context, nor when the radii change of a box whose
  * shape-outside may be made of them (the floats' shapes are laid out).  Of
  * the properties that are inherited, the text's fill and stroke colors and
@@ -3693,8 +3694,11 @@ css_style_paint_only(
 		return 0;
 
 	/* What the layout reads of them: whether there is a background or a shadow, and whether the box makes a stacking context. */
-	if (((kept->background_color >> 24) != 0) != ((style->background_color >> 24) != 0))
-		return 0;
+	if (((kept->background_color >> 24) != 0) != ((style->background_color >> 24) != 0) ||
+	    (kept->outline_width > 0.0f) != (style->outline_width > 0.0f)) {
+		if (style->display == CSS_DISPLAY_INLINE || style->display == CSS_DISPLAY_CONTENTS)
+			return 0;
+	}
 	if ((kept->shadow_count != 0) != (style->shadow_count != 0))
 		return 0;
 	if (css_style_makes_context(kept, 1) != css_style_makes_context(style, 1))
@@ -3710,8 +3714,13 @@ css_style_paint_only(
 	mixed.background_size_keyword = kept->background_size_keyword;
 	memcpy(mixed.object_position, kept->object_position, sizeof(mixed.object_position));
 	memcpy(mixed.border_color, kept->border_color, sizeof(mixed.border_color));
+	mixed.outline_width = kept->outline_width;
+	mixed.outline_width_cascaded = kept->outline_width_cascaded;
+	mixed.outline_style = kept->outline_style;
+	mixed.outline_style_declared = kept->outline_style_declared;
 	mixed.outline_color = kept->outline_color;
 	mixed.outline_offset = kept->outline_offset;
+	mixed.current_colors = kept->current_colors;
 	memcpy(mixed.radius, kept->radius, sizeof(mixed.radius));
 	mixed.text_decoration_color = kept->text_decoration_color;
 	mixed.text_decoration_current_color = kept->text_decoration_current_color;
