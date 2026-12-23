@@ -4653,6 +4653,7 @@ process_trace_detach(
 	struct process *tracer)
 {
 	struct process *parent;
+	struct process *taken_back;
 	unsigned long process_irq;
 	unsigned long tree_irq;
 	int error;
@@ -4661,6 +4662,7 @@ process_trace_detach(
 	if (process == NULL || tracer == NULL)
 		return EINVAL;
 
+	taken_back = NULL;
 	tree_irq = spin_lock_irqsave(&process_tree_lock);
 	process_irq = spin_lock_irqsave(&process->lock);
 
@@ -4676,8 +4678,10 @@ process_trace_detach(
 		trace_drop_attach_stop_locked(process);
 
 		/* Puts the displaced parent back. */
-		if (parent != NULL && parent != tracer)
+		if (parent != NULL && parent != tracer) {
 			trace_reparent_locked(process, parent);
+			taken_back = parent;
+		}
 
 		/* Tells the last request to mark the threads to take back what the tracer set. */
 		process->trace_detached = 1;
@@ -4686,6 +4690,10 @@ process_trace_detach(
 	}
 
 	spin_unlock_irqrestore(&process->lock, process_irq);
+
+	/* A wait of the parent that has the process again looks once more. */
+	child_waiters_wake(taken_back);
+
 	spin_unlock_irqrestore(&process_tree_lock, tree_irq);
 
 	/* Reports the outcome. */
