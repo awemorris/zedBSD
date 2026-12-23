@@ -8278,6 +8278,7 @@ prelude_send(
 		request.redirect = redirect;
 		request.cache = cache;
 		request.preflight = vm_to_boolean(js_argument(args, count, 13));
+		request.keepalive = vm_to_boolean(js_argument(args, count, 14));
 		if (pending->progress != NULL) {
 			request.head = prelude_request_head;
 			request.chunk = prelude_request_chunk;
@@ -8855,7 +8856,7 @@ bind_reset_form(
 	return status;
 }
 
-/* Cancels the window's pending script requests with its host and forgets them (their callbacks are not called). */
+/* Lets go of the window's pending script requests with its host and forgets them (their callbacks are not called; one kept alive may go on). */
 void
 bind_requests_cancel(
 	struct bind_window *window)
@@ -8864,7 +8865,9 @@ bind_requests_cancel(
 
 	/* Each host request, then the records. */
 	for (pending = window->requests; pending != NULL; pending = pending->next) {
-		if (pending->handle != NULL && window->host.request_cancel != NULL)
+		if (pending->handle != NULL && window->host.request_leave != NULL)
+			window->host.request_leave(window->host.context, pending->handle);
+		else if (pending->handle != NULL && window->host.request_cancel != NULL)
 			window->host.request_cancel(window->host.context, pending->handle);
 		pending->handle = NULL;
 	}

@@ -413,7 +413,8 @@ typedef void (*bind_request_sent)(void *context, size_t sent, size_t total);
  * out; it is not called for a request without a body, nor for one without head
  * and chunk.  preflight (non-zero) has a CORS request to another origin ask
  * the server's leave first even when its method and headers need none (the
- * use-CORS-preflight flag of Fetch).
+ * use-CORS-preflight flag of Fetch).  keepalive (non-zero) lets the request go on when the window that made it
+ * goes (the keepalive flag of Fetch): no callback of it is called any more then.
  */
 struct bind_request {
 	const char *method;
@@ -431,6 +432,7 @@ struct bind_request {
 	bind_request_chunk chunk;
 	bind_request_sent sent;
 	int preflight;
+	int keepalive;
 };
 
 /* The type of a request's response (as Response.type names it). */
@@ -826,6 +828,8 @@ struct bind_host {
 	/* Starts a request; done is called once, from here or later, and *handle names it for request_cancel. */
 	int (*request)(void *context, const struct bind_request *request, bind_request_done done, void *done_context, void **handle);
 	void (*request_cancel)(void *context, void *handle);
+	/* Lets go of a request of a window that goes, without calling done: the host may let one kept alive go on (may be NULL: request_cancel is called). */
+	void (*request_leave)(void *context, void *handle);
 	int (*fetch_sync)(void *context, const char *href, struct wb_buffer *bytes, struct wb_buffer *final_url);
 	/* Makes a request and waits for it: done is called once before it returns (may be NULL: no synchronous requests). */
 	int (*request_sync)(void *context, const struct bind_request *request, bind_request_done done, void *done_context);

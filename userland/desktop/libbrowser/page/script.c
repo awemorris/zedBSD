@@ -193,6 +193,16 @@ struct page_fetch_request {
 	struct script_access access;
 	struct script_hop hop;
 
+	/*
+	 * Whether the request goes on when its page or window goes (Fetch's keepalive).  A request left behind has no
+	 * page and no callbacks: it is on the list left of the thread that held the page, sends its next hops
+	 * through client, and takes what it sends from access alone.
+	 */
+	int keepalive;
+	struct net_loader_client *client;
+	struct script_left *left;
+	struct page_fetch_request *left_next;
+
 	/* Whether the page's own document asked (a frame's request is its frame's, and not the page's resource timeline's). */
 	int timing_own;
 
@@ -290,6 +300,12 @@ static int script_range_equal_folded(const struct vm_string *string, size_t star
 static int script_kind(const struct dom_element *script);
 static int script_request(void *context, const struct bind_request *request, bind_request_done done, void *done_context, void **handle);
 static void script_request_cancel(void *context, void *handle);
+static void script_request_leave(void *context, void *handle);
+static struct page_fetch_request *script_request_find(struct page *page, void *handle);
+static int script_access_keep(struct page *page, struct script_access *access);
+static void script_fetch_leave(struct page_fetch_request *entry);
+static void script_fetch_detach(struct page_fetch_request *entry);
+static void script_fetch_left_drop(struct page_fetch_request *entry);
 static int script_fetch_file(struct page *page, const struct dom_element *element, const char *href, struct wb_buffer *bytes, struct wb_buffer *final_url, struct wb_buffer *mime, struct js_prepared **prepared);
 static void script_prefetched_prepare(struct page_prefetched *entry);
 static struct js_prepared *script_prefetched_prepared(struct page_prefetched *entry, const struct dom_element *element);
@@ -402,6 +418,37 @@ page_scripts_init(
 	wb_vector_init(&page->prefetch_coming, sizeof(char *));
 }
 
+/*
+ * Sets where the requests kept alive go when the page or a window of it goes (the list of the thread that holds the
+ * page; NULL cancels them).
+ */
+void
+page_set_script_left(
+	struct page *page,
+	struct script_left *left)
+{
+	/* The list from now on. */
+	page->left = left;
+}
+
+/*
+ * Frees the requests left behind.  It is called once nothing of them can be called back: after their loader, or the
+ * client their hops went through, is gone.
+ */
+void
+page_script_left_release(
+	struct script_left *left)
+{
+	struct page_fetch_request *entry;
+
+	/* Each, its request gone with the loader. */
+	while (left->first != NULL) {
+		entry = left->first;
+		left->first = entry->left_next;
+		script_fetch_free(entry);
+	}
+}
+
 /* Cancels and frees the page's dynamic external scripts. */
 void
 page_scripts_release(
@@ -418,11 +465,10 @@ page_scripts_release(
 		script_release(entry);
 	}
 
-	/* Fetch API requests have no callback while cancellation frees them. */
-	for (index = 0; index < page->fetches.count; index++) {
-		fetch = *(struct page_fetch_request **)wb_vector_at(&page->fetches, index);
-		net_request_cancel(fetch->request);
-		script_fetch_free(fetch);
+	/* Fetch API requests: one kept alive goes on without the page, the others are cancelled (no callback runs). */
+	while (page->fetches.count != 0) {
+		fetch = *(struct page_fetch_request **)wb_vector_at(&page->fetches, page->fetches.count - 1U);
+		script_fetch_leave(fetch);
 	}
 
 	/* The scripts fetched ahead own their location and bytes; one still on its way is cancelled, and the view told it is gone. */
@@ -1747,6 +1793,7 @@ page_start_scripts(
 	host.script_time = script_time;
 	host.request = script_request;
 	host.request_cancel = script_request_cancel;
+	host.request_leave = script_request_leave;
 	host.fetch_sync = script_fetch_sync;
 	host.request_sync = script_request_sync;
 	host.focused = page_focused_host;
@@ -1994,7 +2041,8 @@ script_access_refused(
 	struct wb_buffer message;
 	int error;
 
-	if (page->window == NULL)
+	/* A request left behind by its page has no console to say it on. */
+	if (page == NULL || page->window == NULL)
 		return;
 	wb_buffer_init(&origin);
 	wb_buffer_init(&message);
@@ -2074,6 +2122,10 @@ script_access_origin(
 {
 	if (access->origin[0] != '\0')
 		return wb_buffer_append_string(out, access->origin);
+
+	/* A request left behind by its page has kept its origin; one that did not has an opaque one. */
+	if (page == NULL)
+		return wb_buffer_append_string(out, "null");
 	return page_origin_text(page, out);
 }
 
@@ -2084,6 +2136,18 @@ script_access_cookie_send(
 	const struct script_access *access,
 	struct net_send *send)
 {
+	/* A request left behind by its page sends what it started with. */
+	if (page == NULL) {
+		send->cookie_site = NULL;
+		send->cookie_initiator = NULL;
+		send->cookie_top_level = 0;
+		if (access->site[0] != '\0') {
+			send->cookie_site = access->site;
+			send->cookie_initiator = access->origin;
+		}
+		return;
+	}
+
 	page_cookie_send(page, access->origin[0] != '\0' ? access->origin : NULL, send);
 	if (send->cookie_site != NULL && access->site[0] != '\0')
 		send->cookie_site = access->site;
@@ -2096,9 +2160,49 @@ script_access_owns(
 	const struct script_access *access,
 	const char *url)
 {
-	if (access->origin[0] == '\0')
+	if (access->origin[0] == '\0' && page != NULL)
 		return page_url_own_origin(page, url);
 	return page_origin_owns(access->origin, url);
+}
+
+/*
+ * Writes into a request's access what its page gives it, so that it can go on without the page (a request kept
+ * alive): the origin it is made from and the site for cookies.  Returns 1, or 0 when it cannot.
+ */
+static int
+script_access_keep(
+	struct page *page,
+	struct script_access *access)
+{
+	struct wb_buffer origin;
+	struct net_send send;
+	int error;
+
+	/* The origin, "null" when it is longer than the copy holds. */
+	if (access->origin[0] == '\0') {
+		wb_buffer_init(&origin);
+		error = page_origin_text(page, &origin);
+		if (error == 0 && origin.length < sizeof(access->origin))
+			strcpy(access->origin, wb_buffer_string(&origin));
+		else if (error == 0)
+			strcpy(access->origin, "null");
+		wb_buffer_release(&origin);
+		if (error != 0)
+			return 0;
+	}
+
+	/* The site for cookies of the page, when no frame's document gave its own (none for a page that is no web page). */
+	if (access->site[0] == '\0') {
+		memset(&send, 0, sizeof(send));
+		page_cookie_send(page, NULL, &send);
+		if (send.cookie_site != NULL && strlen(send.cookie_site) < sizeof(access->site))
+			strcpy(access->site, send.cookie_site);
+		else if (send.cookie_site != NULL)
+			strcpy(access->site, "null");
+	}
+
+	/* Succeeded: the access stands alone. */
+	return 1;
 }
 
 /*
@@ -3546,6 +3650,8 @@ script_request(
 			entry->sent = request->sent;
 			entry->access = access;
 			entry->timing_own = request->window == NULL || request->window == page->window;
+			if (request->keepalive)
+				entry->keepalive = script_access_keep(page, &entry->access);
 			error = script_hop_init(&entry->hop, wb_buffer_string(&location), request);
 			if (error == 0)
 				error = wb_vector_push(&page->fetches, &entry);
@@ -3639,22 +3745,50 @@ script_request_cancel(
 	void *context,
 	void *handle)
 {
-	struct page *page;
+	struct page_fetch_request *entry;
+
+	/* The entry must still be in the table; completion removed the others. */
+	entry = script_request_find(context, handle);
+	if (entry == NULL)
+		return;
+	if (entry->request != NULL)
+		net_request_cancel(entry->request);
+	entry->request = NULL;
+	script_fetch_remove(entry);
+}
+
+/* Lets go of a request of a window that goes (its callback is not called): one kept alive goes on without it. */
+static void
+script_request_leave(
+	void *context,
+	void *handle)
+{
+	struct page_fetch_request *entry;
+
+	/* Only one still in the table has anything left to do. */
+	entry = script_request_find(context, handle);
+	if (entry != NULL)
+		script_fetch_leave(entry);
+}
+
+/* Finds the request a handle names in the page's table (NULL when it has completed or is gone). */
+static struct page_fetch_request *
+script_request_find(
+	struct page *page,
+	void *handle)
+{
 	struct page_fetch_request *entry;
 	size_t index;
 
-	/* The entry must still be in the table; completion removed the others. */
-	page = context;
-	entry = handle;
+	/* Each entry. */
 	for (index = 0; index < page->fetches.count; index++) {
-		if (*(struct page_fetch_request **)wb_vector_at(&page->fetches, index) != entry)
-			continue;
-		if (entry->request != NULL)
-			net_request_cancel(entry->request);
-		entry->request = NULL;
-		script_fetch_remove(entry);
-		return;
+		entry = *(struct page_fetch_request **)wb_vector_at(&page->fetches, index);
+		if (entry == handle)
+			return entry;
 	}
+
+	/* Not found. */
+	return NULL;
 }
 
 /* Completes one script request from the asynchronous loader. */
@@ -3691,6 +3825,12 @@ script_fetch_arrived(
 		error = script_fetch_go(entry, 0);
 		if (error == 0)
 			return;
+	}
+
+	/* A request left behind by its page has no one to tell of its last response. */
+	if (entry->page == NULL) {
+		script_fetch_left_drop(entry);
+		return;
 	}
 
 	/* The last response of the request is a resource of the page's own document. */
@@ -3759,6 +3899,12 @@ script_fetch_progress(
 	net_progress_init(&progress);
 	net_request_take_progress(request, &progress);
 
+	/* A request left behind by its page has no one to tell. */
+	if (page == NULL) {
+		net_progress_release(&progress);
+		return;
+	}
+
 	/* A page put away holds the outcome whole (page_bring_back): what came meanwhile is not handed over, nor anything after it. */
 	if (page->put_away)
 		entry->progress_off = 1;
@@ -3772,8 +3918,8 @@ script_fetch_progress(
 		entry->sent(entry->done_context, progress.sent, entry->hop.body_length);
 		told = 1;
 
-		/* The script ended the request in its callback: the entry may be gone. */
-		if (net_request_cancelled(request)) {
+		/* The script ended the request in its callback (the entry may be gone), or its window went and left it. */
+		if (net_request_cancelled(request) || entry->page == NULL) {
 			net_progress_release(&progress);
 			(void)bind_checkpoint(page->window);
 			return;
@@ -3805,7 +3951,7 @@ script_fetch_progress(
 	}
 
 	/* The body that came, when the script has its head and has not ended the request in its callback (its entry may be gone). */
-	if (!net_request_cancelled(request) && entry->headed && progress.bytes.length != 0) {
+	if (!net_request_cancelled(request) && entry->page != NULL && entry->headed && progress.bytes.length != 0) {
 		entry->chunk(entry->done_context, progress.bytes.data, progress.bytes.length);
 		told = 1;
 	}
@@ -3835,8 +3981,14 @@ script_fetch_end(
 	struct page *page;
 	size_t size;
 
-	/* Settlement queues Promise jobs, which this task then runs; the entry is gone before the script can cancel it. */
+	/* A request left behind by its page (its preflight failed) has no one to tell. */
 	page = entry->page;
+	if (page == NULL) {
+		script_fetch_left_drop(entry);
+		return;
+	}
+
+	/* Settlement queues Promise jobs, which this task then runs; the entry is gone before the script can cancel it. */
 	if (!page->put_away) {
 		script_fetch_unlink(entry);
 		entry->done(entry->done_context, error, status, url, headers, bytes, length, type);
@@ -3861,14 +4013,12 @@ script_fetch_end(
 		}
 	}
 
-	/* Too much (or no memory) to hold: the page's requests go, this one with them. */
+	/* Too much (or no memory) to hold: the page's requests go, this one with them; one kept alive goes on. */
 	page->held_over = 1;
 	page->held_bytes = 0;
 	while (page->fetches.count != 0) {
 		entry = *(struct page_fetch_request **)wb_vector_at(&page->fetches, page->fetches.count - 1U);
-		page->fetches.count--;
-		net_request_cancel(entry->request);
-		script_fetch_free(entry);
+		script_fetch_leave(entry);
 	}
 }
 
@@ -3947,9 +4097,16 @@ script_fetch_go(
 	struct wb_buffer lines;
 	struct wb_buffer names;
 	struct wb_buffer asked;
+	struct net_loader_client *client;
 	struct net_send send;
 	int preflight;
 	int error;
+
+	/* A request left behind by its page goes through the client it had when it was left. */
+	if (entry->page != NULL)
+		client = page_client(entry->page);
+	else
+		client = entry->client;
 
 	wb_buffer_init(&lines);
 	wb_buffer_init(&names);
@@ -3960,10 +4117,10 @@ script_fetch_go(
 		error = entry->names == NULL ? ENOMEM : script_preflight_lines(entry->page, &entry->access, &entry->hop, entry->names, &asked);
 		script_preflight_send(entry->page, &entry->access, wb_buffer_string(&asked), &send);
 		if (error == 0)
-			error = net_loader_client_send(page_client(entry->page), entry->hop.location, NET_FETCH_SCRIPT_API, &send,
+			error = net_loader_client_send(client, entry->hop.location, NET_FETCH_SCRIPT_API, &send,
 			    script_preflight_arrived, entry, &entry->request);
 	} else if (error == 0) {
-		error = net_loader_client_send_progress(page_client(entry->page), entry->hop.location, NET_FETCH_SCRIPT_API, &send,
+		error = net_loader_client_send_progress(client, entry->hop.location, NET_FETCH_SCRIPT_API, &send,
 		    script_fetch_arrived, entry->head != NULL ? script_fetch_progress : NULL, entry, &entry->request);
 	}
 	wb_buffer_release(&asked);
@@ -3990,6 +4147,65 @@ script_fetch_unlink(
 		entry->page->fetches.count--;
 		break;
 	}
+}
+
+/* Lets go of a request whose page or window goes: one kept alive goes on without them, any other is cancelled. */
+static void
+script_fetch_leave(
+	struct page_fetch_request *entry)
+{
+	/* One kept alive and still on its way goes on (one held has ended). */
+	script_fetch_unlink(entry);
+	if (entry->keepalive &&
+	    entry->request != NULL &&
+	    entry->page->left != NULL) {
+		script_fetch_detach(entry);
+		return;
+	}
+
+	/* Any other is cancelled (one held has no request any more). */
+	net_request_cancel(entry->request);
+	script_fetch_free(entry);
+}
+
+/* Moves a request, already out of its page's table, to the list of the requests left behind: it tells no one any more. */
+static void
+script_fetch_detach(
+	struct page_fetch_request *entry)
+{
+	/* The next hops go through the client the calling thread uses now. */
+	entry->client = page_client(entry->page);
+	entry->left = entry->page->left;
+
+	/* The callbacks belong to the page's windows, which go. */
+	entry->done = NULL;
+	entry->done_context = NULL;
+	entry->head = NULL;
+	entry->chunk = NULL;
+	entry->sent = NULL;
+	entry->page = NULL;
+
+	/* On the list until it ends. */
+	entry->left_next = entry->left->first;
+	entry->left->first = entry;
+}
+
+/* Takes a request that ended off the list of the ones left behind, and frees it. */
+static void
+script_fetch_left_drop(
+	struct page_fetch_request *entry)
+{
+	struct page_fetch_request **link;
+
+	/* The link that names it. */
+	for (link = &entry->left->first; *link != NULL; link = &(*link)->left_next) {
+		if (*link != entry)
+			continue;
+		*link = entry->left_next;
+		break;
+	}
+
+	script_fetch_free(entry);
 }
 
 /* Removes and frees a request. */

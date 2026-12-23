@@ -336,6 +336,8 @@ struct view_cluster {
 	int started;
 	const void *stack_base;
 	struct net_loader_client *client;
+	/* The requests kept alive that its frames' pages left (freed once the client is closed). */
+	struct script_left left;
 	struct wb_mutex lock;
 	struct wb_cond changed;
 	struct wb_cond over;
@@ -4691,9 +4693,10 @@ static void
 cluster_free(
 	struct view_cluster *cluster)
 {
-	/* Its client, then what it holds. */
+	/* Its client, then what it holds (the requests its pages left are dropped with the client). */
 	if (cluster->client != NULL)
 		net_loader_client_close(cluster->client);
+	page_script_left_release(&cluster->left);
 	wb_vector_release(&cluster->members);
 	wb_cond_destroy(&cluster->over);
 	wb_cond_destroy(&cluster->changed);
@@ -5239,6 +5242,9 @@ cluster_make_page(
 		cluster_drop_heap(cluster);
 		return error;
 	}
+
+	/* What its windows leave behind is the cluster's. */
+	page_set_script_left(*page, &cluster->left);
 
 	/* Succeeded: the page is empty. */
 	return 0;

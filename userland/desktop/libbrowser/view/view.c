@@ -348,6 +348,8 @@ struct browser_view {
 	uint64_t open_epoch;
 	enum browser_fetch fetch;
 	struct net_loader *loader;
+	/* The requests kept alive that the view's pages left (freed once the loader is gone). */
+	struct script_left left;
 	struct net_request *pending;
 	char *pending_path;
 	/* When (wb_stats_now_us) the load in flight was asked for: the new page's time 0. */
@@ -1056,6 +1058,7 @@ browser_view_destroy(
 	view_preloads_free(view, 1);
 	if (view->loader != NULL)
 		page_net_destroy(view->loader);
+	page_script_left_release(&view->left);
 	wb_buffer_release(&view->title);
 
 	/*
@@ -6709,6 +6712,7 @@ view_make_page(
 
 	/* Its http and https images come through the loader (without one, they are read at once), with the instance's cookies and storage and the view's sessionStorage. */
 	page_set_loader(made, view->loader);
+	page_set_script_left(made, &view->left);
 	page_set_instance(made, view->instance);
 	page_set_session_areas(made, &view->session_areas);
 
