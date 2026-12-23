@@ -3069,6 +3069,13 @@ collection_table_next(
 			rank = 2;
 			child = node->next;
 		} else {
+			/* A row no longer in one of this table's sections gives no place to go on from. */
+			if (parent == NULL || parent->parent != root)
+				return NULL;
+			rank = collection_section_rank(parent);
+			if (rank == 0)
+				return NULL;
+
 			/* Remaining direct rows in this section precede the next eligible section. */
 			for (row = node->next;
 			     row != NULL;
@@ -3079,7 +3086,6 @@ collection_table_next(
 			}
 
 			/* The completed actual section determines the group without storing traversal state. */
-			rank = collection_section_rank(parent);
 			child = parent->next;
 		}
 	}
@@ -3147,6 +3153,13 @@ collection_table_previous(
 			rank = 2;
 			child = node->previous;
 		} else {
+			/* A row no longer in one of this table's sections gives no place to go back from. */
+			if (parent == NULL || parent->parent != root)
+				return NULL;
+			rank = collection_section_rank(parent);
+			if (rank == 0)
+				return NULL;
+
 			/* Earlier direct rows in this section follow the previous eligible section in reverse. */
 			for (row = node->previous;
 			     row != NULL;
@@ -3156,8 +3169,7 @@ collection_table_previous(
 					return row;
 			}
 
-			/* A parent that is no longer a section yields no group, so the caller counts from the start. */
-			rank = collection_section_rank(parent);
+			/* The completed actual section determines the group, as in the forward walk. */
 			child = parent->previous;
 		}
 	}
