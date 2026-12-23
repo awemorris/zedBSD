@@ -96,6 +96,9 @@
 /* How long a cluster waits before it tries again to hand over a frame that no memory was left for, in nanoseconds. */
 #define CLUSTER_RETRY_NS	100000000ULL
 
+/* The collections a cluster makes after pages that went take at most one part in this many of its time. */
+#define CLUSTER_COLLECT_SHARE	20U
+
 /* How far a button may go from its press, in the frame's pixels, and its release still be a click (as in the view). */
 #define REMOTE_CLICK_SLOP	4
 
@@ -255,7 +258,9 @@ struct remote_slot {
  * watched (a settle waits for it: its round's end wakes the page's own
  * thread); and frame_waits: an animation frame of a member waits for a
  * present, which wakes the thread.  Its thread's: heap, which its members'
- * pages live in (NULL while none has a page).
+ * pages live in (NULL while none has a page), collect_ns (when a collection
+ * for pages that went is due on the monotonic clock, 0: none) and
+ * collected_ns (the soonest the next one may be).
  */
 struct view_cluster {
 	struct view_remotes *remotes;
@@ -282,6 +287,8 @@ struct view_cluster {
 	struct view_remote *current;
 	int unloading;
 	struct page_heap *heap;
+	uint64_t collect_ns;
+	uint64_t collected_ns;
 };
 
 /*
@@ -419,6 +426,7 @@ static int child_history(void *context, struct bind_window *from, int op, uint64
 static uint64_t child_frame_number(void *context, const struct dom_element *element);
 static int child_slot(void *context, int kind, uint64_t frame, size_t index, uint64_t *number);
 static uint64_t child_self(void *context, int which);
+static struct bind_window *child_local(void *context, uint64_t number);
 static int remote_slot_none(void *context, int kind, uint64_t frame, size_t index, uint64_t *number);
 static uint64_t remote_self_none(void *context, int which);
 static uint64_t remote_element_number(struct view_remotes *remotes, struct dom_element *element);
@@ -482,6 +490,7 @@ static void cluster_publish(struct view_cluster *cluster, uint64_t deadline, int
 static int cluster_make_page(struct view_cluster *cluster, struct view_remote *remote, int width, int height, float zoom, int screen_width, int screen_height, struct page **page);
 static void cluster_drop_page(struct view_cluster *cluster, struct page *page);
 static void cluster_drop_heap(struct view_cluster *cluster);
+static void cluster_collect(struct view_cluster *cluster);
 static void remote_round_inbox(struct view_remote *remote);
 static void remote_round_page(struct view_remote *remote);
 static void remote_unload(struct view_remote *remote);
@@ -527,6 +536,7 @@ const struct bind_remote_calls view_remote_parent_calls = {
 	remote_port_forget,
 	remote_slot_none,
 	remote_self_none,
+	NULL,
 	remote_history
 };
 
@@ -547,6 +557,7 @@ static const struct bind_remote_calls remote_child_calls = {
 	child_port_forget,
 	child_slot,
 	child_self,
+	child_local,
 	child_history
 };
 
@@ -2512,6 +2523,30 @@ remote_self_none(
 	return 0;
 }
 
+/* The window of another frame of the frame's cluster a number names, or NULL (bind_remote_calls's local; on the cluster's thread, whose the pages are). */
+static struct bind_window *
+child_local(
+	void *context,
+	uint64_t number)
+{
+	struct view_remote *remote;
+	struct view_remote *other;
+	size_t index;
+
+	/* Each member, by its number, which never changes. */
+	remote = context;
+	for (index = 0;; index++) {
+		other = cluster_member(remote->home, index);
+		if (other == NULL)
+			break;
+		if (other->number == number && other->own != NULL)
+			return other->own->window;
+	}
+
+	/* Another agent's window's, or a frame's without a document. */
+	return NULL;
+}
+
 /* A step of the page's joint session history a frame made, or its history.go(): queued for the top-level window of the view's agent. */
 static int
 child_history(
@@ -3857,6 +3892,9 @@ cluster_run(
 		}
 		cluster_set_current(cluster, NULL, 0);
 
+		/* The cells of the pages that went. */
+		cluster_collect(cluster);
+
 		/* The next timer of any, and whether an animation frame waits for a present. */
 		deadline = later ? wb_os_monotonic_ns() + CLUSTER_RETRY_NS : UINT64_MAX;
 		waits = 0;
@@ -3872,6 +3910,10 @@ cluster_run(
 				waits = 1;
 		}
 		cluster_publish(cluster, deadline, waits);
+
+		/* A collection that is due later wakes the thread too, which no settle waits for. */
+		if (cluster->collect_ns != 0 && cluster->collect_ns < deadline)
+			deadline = cluster->collect_ns;
 	}
 
 	/* Its thread is over, for the holder of the view's agent to join. */
@@ -4222,11 +4264,39 @@ cluster_drop_page(
 	struct view_cluster *cluster,
 	struct page *page)
 {
-	/* The page, then what nothing of the other pages holds of its documents. */
+	uint64_t now;
+
+	/* The page; what nothing of the other pages holds of its documents goes at the round's end, or later when collections take long. */
 	page_destroy(page);
-	if (cluster->heap->pages.count != 0)
-		vm_heap_collect(cluster->heap->heap);
+	if (cluster->collect_ns == 0) {
+		now = wb_os_monotonic_ns();
+		cluster->collect_ns = now > cluster->collected_ns ? now : cluster->collected_ns;
+	}
+
+	/* The heap with the last page. */
 	cluster_drop_heap(cluster);
+}
+
+/* Collects a cluster's heap when that is due for the pages that went (at a round's end, on its thread, no task under way). */
+static void
+cluster_collect(
+	struct view_cluster *cluster)
+{
+	uint64_t started;
+	uint64_t ended;
+
+	/* Not due, or the heap went too. */
+	started = wb_os_monotonic_ns();
+	if (cluster->collect_ns == 0 || started < cluster->collect_ns)
+		return;
+	cluster->collect_ns = 0;
+	if (cluster->heap == NULL)
+		return;
+
+	/* The collection, and the time until another, by how long it took. */
+	vm_heap_collect(cluster->heap->heap);
+	ended = wb_os_monotonic_ns();
+	cluster->collected_ns = ended + (ended - started) * CLUSTER_COLLECT_SHARE;
 }
 
 /* Destroys a cluster's heap when no page lives in it (on its thread). */
@@ -4244,6 +4314,7 @@ cluster_drop_heap(
 	wb_mutex_unlock(&cluster->lock);
 	page_heap_destroy(cluster->heap);
 	cluster->heap = NULL;
+	cluster->collect_ns = 0;
 }
 
 /*

@@ -551,7 +551,10 @@ struct bind_remote_source {
  * a window of another agent named by its number (BIND_REMOTE_WINDOW: the
  * number slot gives for the index-th frame of the parent or of the top; 0
  * for a frame that shows no window, ENOENT when there is none) and, of a
- * window, what it is itself (self).
+ * window, what it is itself (self).  A number may name a window of the
+ * caller's own agent, the top-level one of another frame that shares it:
+ * local gives that window (NULL when it is another agent's), which a script
+ * sees itself, not through a proxy.
  * post takes a message's tape (it is the callee's then, released on either
  * outcome) with the origin it may go to ("*", or one serialized: "null"
  * goes to no window) and the sender's; navigate points the window at a URL (resolved already); name tells
@@ -600,6 +603,7 @@ struct bind_remote_calls {
 	void (*port_forget)(void *context, struct bind_window *window);
 	int (*slot)(void *context, int kind, uint64_t frame, size_t index, uint64_t *number);
 	uint64_t (*self)(void *context, int which);
+	struct bind_window *(*local)(void *context, uint64_t number);
 	int (*history)(void *context, struct bind_window *from, int op, uint64_t frame, uint32_t a, uint32_t b);
 };
 
