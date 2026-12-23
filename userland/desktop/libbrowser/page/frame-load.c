@@ -163,6 +163,8 @@ frame_cache_at(
 static void frame_cache_settle(struct page *page, struct dom_document *document);
 static struct layout_tree *frame_cache_tree(const struct frame_cache_entry *entry, const struct dom_element *element);
 static void frame_laid_read(const struct page *page, const struct dom_document *document, const struct css_engine *engine, int width, int height, double scroll_x, double scroll_y, struct frame_laid *laid);
+static void frame_scroll_note(struct page *page, struct dom_node *node);
+static void frame_scroll_settle(struct page *page, const struct layout_tree *tree);
 static uint64_t frame_document_sum(struct dom_document *document, int depth, size_t *iframes);
 static void frame_load_release(struct frame_load *load);
 static void frame_load_done(void *context, struct net_request *request);
@@ -236,6 +238,31 @@ page_frames_touch_actions(
 }
 
 /*
+ * Notes the scrolls frames' layouts held, on the page's thread and outside a
+ * lend: their scroll events wait for the next rendering update.
+ */
+void
+page_frame_scrolls_note(
+	struct page *page)
+{
+	struct dom_node *node;
+	struct dom_node **items;
+
+	/* Inside a lend they wait for the outermost one to be back. */
+	if (page->lending != 0 || vm_thread_is_borrower())
+		return;
+
+	/* In the order they were held, each taken off before it is noted (noting may run the prelude, which lends again). */
+	while (page->scroll_settled.count != 0) {
+		items = page->scroll_settled.items;
+		node = items[0];
+		page->scroll_settled.count--;
+		memmove(&items[0], &items[1], page->scroll_settled.count * sizeof(items[0]));
+		(void)bind_note_scroll_kept(node);
+	}
+}
+
+/*
  * Initializes the Page's empty child response task ownership.
  */
 void
@@ -247,6 +274,7 @@ page_frames_init(
 	wb_vector_init(&page->frame_cache, sizeof(struct frame_cache_entry *));
 	wb_vector_init(&page->frame_elements, sizeof(struct frame_element));
 	page->frame_elements_valid = 0;
+	wb_vector_init(&page->scroll_settled, sizeof(struct dom_node *));
 	page->frames_running = 0;
 	wb_buffer_init(&page->embedder_urls);
 	wb_buffer_init(&page->embedder_origins);
@@ -723,6 +751,7 @@ page_frames_release(
 	/* The iframe elements it found in its document. */
 	wb_vector_release(&page->frame_elements);
 	page->frame_elements_valid = 0;
+	wb_vector_release(&page->scroll_settled);
 	wb_buffer_release(&page->embedder_urls);
 	wb_buffer_release(&page->embedder_origins);
 	wb_buffer_release(&page->cookie_site);
@@ -4341,6 +4370,9 @@ frame_tree(
 		if (scroll_x != document->scroll_x || scroll_y != document->scroll_y) {
 			document->scroll_x = scroll_x;
 			document->scroll_y = scroll_y;
+
+			/* Its scroll events are noted on the page's thread once the lend is back (this may be a painting). */
+			frame_scroll_note(page, &document->node);
 			layout_release(tree);
 			memset(tree, 0, sizeof(*tree));
 			frame_laid_read(page, document, engine, viewport_width, viewport_height, scroll_x * zoom, scroll_y * zoom, laid);
@@ -4359,7 +4391,52 @@ frame_tree(
 	tree->overlay_lookup = page_media_overlay;
 	laid->on = transition == NULL;
 	*out = tree;
+
+	/* The elements the layout held are written back, not in a view transition's tree, and noted as the document is. */
+	if (transition == NULL)
+		frame_scroll_settle(page, tree);
+	page_frame_scrolls_note(page);
 	return 0;
+}
+
+/*
+ * Keeps a node whose scroll a frame's layout held, for the page's thread to
+ * note (page_frame_scrolls_note).  A failure for memory loses its events.
+ */
+static void
+frame_scroll_note(
+	struct page *page,
+	struct dom_node *node)
+{
+	(void)wb_vector_push(&page->scroll_settled, &node);
+}
+
+/* Writes the places a frame's layout held its elements' scrolls at back to them (as page_scroll_settle, noted later). */
+static void
+frame_scroll_settle(
+	struct page *page,
+	const struct layout_tree *tree)
+{
+	const struct layout_scroll_clamp *clamp;
+	struct dom_element *element;
+	size_t index;
+
+	/* Each element the layout held. */
+	for (index = 0; index < tree->scroll_clamp_count; index++) {
+		clamp = &tree->scroll_clamps[index];
+		element = clamp->element;
+
+		/* An element written back already (a tree taken from the geometry) is left. */
+		if (element->scroll_x == clamp->x && element->scroll_y == clamp->y)
+			continue;
+		element->scroll_x = clamp->x;
+		element->scroll_y = clamp->y;
+		frame_scroll_note(page, &element->node);
+
+		/* A box an anchor placed was put where the scroll stood before: the frame is laid out again. */
+		if (tree->anchor_followed)
+			dom_note_change(&element->node, DOM_CHANGE_SCROLL, NULL, NULL);
+	}
 }
 
 /* Reads what a frame's document would be laid out of now, at a size and a scroll in the pixels of its zoom (frame_tree). */
