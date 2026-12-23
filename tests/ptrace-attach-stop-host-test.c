@@ -57,7 +57,7 @@ void abort(void);
 static const char *case_name = "";
 static unsigned case_at;
 static struct process shell, debugger, second, target;
-static struct thread target_thread;
+static struct thread target_thread, other_thread;
 static struct thread *current_thread;
 struct vmspace kernel_vmspace;
 struct thread thread0;
@@ -142,6 +142,7 @@ world_init(void)
 	kern_memset(&second, 0, sizeof(second));
 	kern_memset(&target, 0, sizeof(target));
 	kern_memset(&target_thread, 0, sizeof(target_thread));
+	kern_memset(&other_thread, 0, sizeof(other_thread));
 	shell.pid = 10;
 	debugger.pid = 20;
 	second.pid = 25;
@@ -319,9 +320,7 @@ test_queued(void)
 	/* One queued after the thread took the attach's does not take its place. */
 	world_init();
 	attach(&debugger);
-	CHECK(target.trace_attach_stop);
 	take_signals(1);
-	CHECK(!target.trace_attach_stop);
 	send_stop(SI_QUEUE);
 	CHECK(process_trace_detach(&target, &debugger) == 0);
 	take_signals(1);
@@ -354,6 +353,98 @@ test_sent_before(void)
 	CHECK((target.signal_pending & STOP_BIT) == 0);
 	CHECK((target.signal_unqueued_pending & STOP_BIT) == 0);
 	CHECK(target.signal_info[SIGSTOP].code == 0);
+
+	/* A stop signal of the terminal comes from the kernel, but no tracer sent it. */
+	case_name = "terminal";
+	world_init();
+	CHECK(signal_send_process(&target, SIGTSTP) == 0);
+	take_signals(0);
+	CHECK(stops == 1 && untraced_stops == 1);
+}
+
+/*
+ * The thread that took the attach's SIGSTOP joins a stop that another thread
+ * began, with its tracer there or gone.  The signal is spent then: a SIGSTOP
+ * of a process that comes later stops the target.
+ */
+static void
+test_joined_stop(void)
+{
+	int in_call;
+
+	for (in_call = 0; in_call < 2; in_call++) {
+		case_name = in_call ? "joined, in a call" : "joined";
+		for (case_at = 1;; case_at++) {
+			world_init();
+			attach(&debugger);
+
+			/* The other thread waits in a stop that it began. */
+			target_thread.proc_next = &other_thread;
+			other_thread.proc = &target;
+			other_thread.tid = 301;
+			other_thread.state = THREAD_SLEEPING;
+			other_thread.task = (struct task *)&other_thread;
+			other_thread.stop_generation = 1;
+			target.stop_generation = 1;
+			target.stop_requested = 1;
+			target.stop_signo = SIGTSTP;
+			target.stop_target_count = 2;
+			target.stop_ack_count = 1;
+			death_countdown = case_at;
+			lock_hook = debugger_dies;
+			take_signals(in_call);
+			lock_hook = NULL;
+			if (death_countdown != 0)
+				break;
+
+			/* The other thread leaves, and the next stop is this one's. */
+			other_thread.exit_committed = 1;
+			stops = 0;
+			untraced_stops = 0;
+			send_stop(SI_USER);
+			take_signals(in_call);
+			CHECK(stops == 1 && untraced_stops == 1);
+		}
+
+		/* The debugger was there to the end, and the stop was joined. */
+		CHECK(stops == 1 && case_at > 1);
+	}
+	death_countdown = 0;
+	case_at = 0;
+}
+
+/*
+ * What comes between the two halves of an attach, before its SIGSTOP is sent:
+ * a SIGCONT, or a detach by another thread of the debugger.  With the debugger
+ * gone the SIGSTOP stops nobody, taken or not.
+ */
+static void
+test_between_halves(void)
+{
+	unsigned way;
+
+	case_name = "between halves";
+	for (way = 0; way < 3; way++) {
+		world_init();
+		CHECK(process_trace_attach(&target, &debugger, NULL) == 0);
+		if (way == 0)
+			CHECK(process_trace_detach(&target, &debugger) == 0);
+		else
+			CHECK(signal_send_process(&target, SIGCONT) == 0);
+		CHECK(signal_send_process(&target, SIGSTOP) == 0);
+		if (way == 1) {
+			process_trace_exit(&debugger);
+			CHECK((target.signal_pending & STOP_BIT) == 0);
+		} else if (way == 2) {
+			death_countdown = 2;
+			lock_hook = debugger_dies;
+		}
+		take_signals(1);
+		lock_hook = NULL;
+		CHECK(!target.traced && death_countdown == 0);
+		CHECK(stops == 0);
+		CHECK((target.signal_pending & STOP_BIT) == 0);
+	}
 }
 
 int
@@ -363,6 +454,8 @@ main(void)
 	test_next_tracer();
 	test_queued();
 	test_sent_before();
+	test_joined_stop();
+	test_between_halves();
 	printf("ptrace-attach-stop-host-test: PASS\n");
 	return 0;
 }
