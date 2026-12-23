@@ -172,9 +172,30 @@
     return mathValue(tree.kind, values, tree.type);
   }
 
-  // The value a text spells, or null.
+  // The unit of the number, percentage or dimension token at i, or null.
+  function unitAt(t, i) {
+    var k = t[i], name;
+    if (k === NUMBER) return 'number';
+    if (k === PERCENTAGE) return 'percent';
+    if (k !== DIMENSION) return null;
+    name = host.lower(t[i + 3]);
+    return units[name] === undefined || name === 'number' || name === 'percent' ? null : name;
+  }
+
+  // The value a text spells, or null.  One number or dimension is read without the math parser, whose functions are
+  // made anew at each call.
   function parse(source) {
-    var t = host.tokens(source), at = 0, end = t.length;
+    var t = host.tokens(source), at = 0, end = t.length, name;
+    while (at < end && t[at] === WHITESPACE) at += 4;
+    while (end > at && t[end - 4] === WHITESPACE) end -= 4;
+    if (at === end) return null;
+    if (t[at] === FUNCTION) return math(t, at, end);
+    name = unitAt(t, at);
+    return end - at === 4 && name !== null ? unitValue(t[at + 2], name) : null;
+  }
+
+  // The value of a math function, whose first token is at t[at], or null.
+  function math(t, at, end) {
     function kind() {
       return at < end ? t[at] : 0;
     }
@@ -200,15 +221,8 @@
     }
     // A number, percentage or dimension, in the unit written.
     function leaf() {
-      var k = kind(), name, value;
-      if (k === NUMBER) name = 'number';
-      else if (k === PERCENTAGE) name = 'percent';
-      else if (k === DIMENSION) {
-        name = host.lower(t[at + 3]);
-        if (units[name] === undefined || name === 'number' || name === 'percent') throw null;
-      } else {
-        throw null;
-      }
+      var name = at < end ? unitAt(t, at) : null, value;
+      if (name === null) throw null;
       value = t[at + 2];
       at += 4;
       return leafNode(value, name);
@@ -283,16 +297,7 @@
       throw null;
     }
     try {
-      var tree, name;
-      spaces();
-      while (end > at && t[end - 4] === WHITESPACE) end -= 4;
-      if (end - at === 4 && kind() !== FUNCTION) {
-        tree = leaf();
-        return unitValue(tree.value, tree.unit);
-      }
-      if (kind() !== FUNCTION) return null;
-      name = host.lower(t[at + 3]);
-      tree = func();
+      var name = host.lower(t[at + 3]), tree = func();
       if (at < end) return null;
       if (name === 'calc' && tree.kind === UNIT) tree = node(SUM, [tree], tree.type);
       return build(tree);
