@@ -6112,13 +6112,19 @@ page_paint_patch_one(
 	layout_unit height;
 	layout_unit dx;
 	layout_unit dy;
+	const struct img_bitmap *picture;
+	uint64_t serial;
 	int stack_kept;
 	int turned;
 	int error;
 
-	/* Whether the transform alone differs, on a box whose picture is not looked up again. */
-	turned = layout_box_transform_differs(box, from) && layout_box_paint_alike(box, from) && !page_svg_picture_box(box) &&
+	/* Whether the transform alone differs, on a box whose <img> is not looked up again. */
+	turned = layout_box_transform_differs(box, from) && layout_box_paint_alike(box, from) &&
 	    !dom_element_is(box->node, DOM_NS_HTML, DOM_TAG_IMG);
+	picture = box->image;
+	serial = 0;
+	if (picture != NULL)
+		serial = picture->serial;
 	x = box->x;
 	y = box->y;
 	width = box->width;
@@ -6131,6 +6137,10 @@ page_paint_patch_one(
 	error = page_paint_patch_box(page, tree, box, from);
 	if (error != 0)
 		return error;
+
+	/* A picture drawn again (an inline svg's) is painted again, not turned. */
+	if (box->image != picture || (picture != NULL && picture->serial != serial))
+		turned = 0;
 
 	/* Nothing of it moved, nor did the painting order change. */
 	if (turned && (box->x != x || box->y != y || box->width != width || box->height != height || box->transform_dx != dx ||

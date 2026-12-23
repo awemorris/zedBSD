@@ -4474,8 +4474,9 @@ layout_box_transform_differs(
  * it, as the final pass of a layout would (box_transform_place), without
  * anything else of the tree changing: a block with a transform before and
  * after (so it contains the boxes out of the flow inside it, and makes a
- * stacking context either way), not the root, nor an atomic or replaced
- * piece of a line, whose transform scales, turns or skews when it did if
+ * stacking context either way), not the root, nor an atomic piece of a
+ * line (a replaced block with no box inside only where the new transform
+ * leaves it at its place and size), whose transform scales, turns or skews when it did if
  * something is inside it (whether the boxes inside it are painted in their
  * own turns depends on that), that is not a sticky box (whose pin is made of
  * where it and its containing block stand), nor placed by an anchor or in a
@@ -4522,7 +4523,9 @@ box_transform_patchable(
 	int scaled;
 
 	/* A block with a transform before and after, not the root, nor a piece of a line; an element's, or a ::before's or ::after's. */
-	if (box->kind != LAYOUT_BLOCK || box->atomic || box->replaced || box->parent == NULL)
+	if (box->kind != LAYOUT_BLOCK || box->atomic || box->parent == NULL)
+		return 0;
+	if (box->replaced && box->first_child != NULL)
 		return 0;
 	if (box->pseudo == 0 && (box->node == NULL || !box->node_element))
 		return 0;
@@ -4562,6 +4565,14 @@ box_transform_patchable(
 	moved.style = &style;
 	box_transform_place(&moved, &dx, &dy);
 	moved.y += dy;
+
+	/* A replaced box (an svg's picture drawn as a block) is taken only where it stands, at its size: one the transform only turns. */
+	if (box->replaced) {
+		if (dx != 0 || dy != 0 || moved.x != box->x || moved.y != box->y)
+			return 0;
+		if (moved.width != box->width || moved.height != box->height)
+			return 0;
+	}
 
 	/* Nothing inside placed apart from it (the boxes out of the flow it contains stay where they are when nothing inside moves). */
 	if (!box_transform_contained(box, dx == 0 && dy == 0, 0))
