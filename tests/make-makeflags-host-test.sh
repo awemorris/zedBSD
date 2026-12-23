@@ -2,8 +2,9 @@
 # Host test of the options a makefile adds to MAKEFLAGS (MAKEFLAGS += -r),
 # which work in the make that reads it too, and of those of the command line
 # that a recursive make inherits through it, whatever the makefile sets it to;
-# and of its two parts, MFLAGS and MAKEOVERRIDES.  Also of which variables
-# the environment of a recipe has, and of -B.
+# and of its two parts, MFLAGS and MAKEOVERRIDES, for the recipes and for
+# $(shell).  Also of which variables the environment of a recipe has, and of
+# -B.
 #
 #   sh tests/make-makeflags-host-test.sh [WORKDIR]
 #
@@ -463,6 +464,73 @@ all: ; @$(MAKE) -f sub.mk
 EOF
 expect "MAKEOVERRIDES: emptied with .POSIX" "$D" \
 "[ --no-print-directory -- A=1] 1 file file" --no-print-directory A=1
+
+# A $(shell) or a != run while the makefiles are read gets the variables of
+# MAKEOVERRIDES as it is then, as a recipe's recursive make does later;
+# MAKEFLAGS itself is not changed by it.
+shelloverrides() {
+	makefile "$1"
+	printf 'all: ; @echo "[$(MAKEFLAGS)] $(origin A) $(A) ($(origin C): $(C))"\n' \
+	    >"$D/sub.mk"
+}
+shelloverrides shellempty <<'EOF'
+MAKEOVERRIDES =
+$(info $(shell $(MAKE) -f sub.mk))
+B != $(MAKE) -f sub.mk
+$(info $(B))
+$(info [$(MAKEFLAGS)])
+all: ; @$(MAKE) -f sub.mk
+EOF
+expect "MAKEOVERRIDES: emptied, for \$(shell) and !=" "$D" \
+"[ --no-print-directory] environment 1 (undefined: )
+[ --no-print-directory] environment 1 (undefined: )
+[ --no-print-directory -- A=1]
+[ --no-print-directory] environment 1 (undefined: )" --no-print-directory A=1
+shelloverrides shelladded <<'EOF'
+MAKEOVERRIDES += C=3
+$(info $(shell $(MAKE) -f sub.mk))
+all: ; @$(MAKE) -f sub.mk
+EOF
+expect "MAKEOVERRIDES: added to, for \$(shell)" "$D" \
+"[ --no-print-directory -- A=1 C=3] command line 1 (command line: 3)
+[ --no-print-directory -- A=1 C=3] command line 1 (command line: 3)" \
+    --no-print-directory A=1
+shelloverrides shelloptions <<'EOF'
+MAKEFLAGS += -k
+MAKEOVERRIDES =
+$(info $(shell $(MAKE) -f sub.mk))
+$(info [$(MAKEFLAGS)])
+all: ; @$(MAKE) -f sub.mk
+EOF
+expect "MAKEOVERRIDES: emptied, with an option added to MAKEFLAGS" "$D" \
+"[k --no-print-directory] environment 1 (undefined: )
+[ --no-print-directory -- A=1 -k]
+[k --no-print-directory] environment 1 (undefined: )" --no-print-directory A=1
+shelloverrides shellposix <<'EOF'
+.POSIX:
+MAKEOVERRIDES =
+$(info $(shell $(MAKE) -f sub.mk))
+all: ; @:
+EOF
+expect "MAKEOVERRIDES: emptied with .POSIX, for \$(shell)" "$D" \
+"[ --no-print-directory -- A=1] command line 1 (undefined: )" \
+    --no-print-directory A=1
+
+# A MAKEOVERRIDES made by a $(shell), or of a variable that one is making.
+makefile shellown <<'EOF'
+MAKEOVERRIDES = $(shell echo C=2)
+$(info [$(MAKEOVERRIDES)])
+all: ; @:
+EOF
+expect "MAKEOVERRIDES: of a \$(shell)" "$D" "[C=2]" --no-print-directory A=1
+makefile shellloop <<'EOF'
+X = $(shell echo 1)
+MAKEOVERRIDES = B=$(X)
+$(info [$(X)])
+all: ; @:
+EOF
+expect "MAKEOVERRIDES: of a variable being made by a \$(shell)" "$D" "[1]" \
+    --no-print-directory A=1
 
 # What a make above exported of the two is not this make's.
 makefile overenvironment <<'EOF'

@@ -473,6 +473,29 @@ variable_in_shell_environment(
 }
 
 /*
+ * Starts expanding what the environment of a $(shell) needs, before that is
+ * built: as while it is built, a variable that needs itself has the value
+ * make was started with, and a $(shell) gets an environment with nothing
+ * expanded.  variable_shell_need_end() ends it.
+ */
+void
+variable_shell_need_begin(
+	void)
+{
+	/* One more that is for the needs of another. */
+	shell_environments++;
+}
+
+/* Ends what variable_shell_need_begin() started. */
+void
+variable_shell_need_end(
+	void)
+{
+	/* One fewer. */
+	shell_environments--;
+}
+
+/*
  * Builds an environment from the exported variables visible in a scope.
  * With plain set none is expanded: one that needs it has the value make was
  * started with, or is left out.

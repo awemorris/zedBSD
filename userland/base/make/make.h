@@ -305,6 +305,9 @@ extern int make_silent_all;
 extern int make_posix;
 extern int make_not_parallel;
 
+/* main.c */
+char **make_shell_environment(void);
+
 /* dircache.c */
 void dircache_setup_glob(glob_t *found);
 void dircache_flush(void);
@@ -343,6 +346,8 @@ void variable_import_environment(char **environment);
 char **variable_environment(const struct variable_scope *scope, const struct automatic *automatic);
 char **variable_shell_environment(void);
 int variable_in_shell_environment(void);
+void variable_shell_need_begin(void);
+void variable_shell_need_end(void);
 void variable_free_environment(char **environment);
 struct variable_set *variable_new_set(void);
 void variable_export_all(void);
