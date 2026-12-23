@@ -510,7 +510,7 @@ scroll_lines(
 	}
 }
 
-/* Adds the extent of a block's lines (their fragments) to a rectangle. */
+/* Adds the extent of a block's lines (their fragments, where they are and where their relative offsets moved them from) to a rectangle. */
 static void
 scroll_lines_overflow(
 	const struct layout_box *box,
@@ -527,6 +527,8 @@ scroll_lines_overflow(
 	layout_unit y0;
 	layout_unit x1;
 	layout_unit y1;
+	layout_unit dx;
+	layout_unit dy;
 	size_t index;
 	size_t item;
 
@@ -557,6 +559,18 @@ scroll_lines_overflow(
 				*right = x1;
 			if (y1 > *bottom)
 				*bottom = y1;
+
+			/* The line keeps the room of a fragment moved along it. */
+			layout_inline_offset(fragment->box, box, &dx, &dy);
+			if (fragment->box->kind == LAYOUT_REPLACED && box->vertical_inline == 0)
+				dx += fragment->box->transform_dx;
+			if (box->vertical_inline) {
+				*top = y0 - dx < *top ? y0 - dx : *top;
+				*bottom = y1 - dx > *bottom ? y1 - dx : *bottom;
+			} else {
+				*left = x0 - dx < *left ? x0 - dx : *left;
+				*right = x1 - dx > *right ? x1 - dx : *right;
+			}
 		}
 	}
 }
@@ -612,7 +626,10 @@ scroll_placed_inside(
  * the boxes out of the flow placed in root or in a box inside it (and their
  * descendants that do not clip) to a rectangle, finding those out of the
  * flow inside inline boxes too; a flex or grid item's margins count too.
- * What a transformed child covers counts where its transform puts it.
+ * What a transformed child covers counts where its transform puts it.  When
+ * root scrolls, the place its child takes in the flow counts too, wherever the
+ * child's offsets, transform or sticky move put it.
+ * https://drafts.csswg.org/css-overflow-3/#scrollable
  */
 static void
 scroll_overflow(
@@ -632,10 +649,13 @@ scroll_overflow(
 	layout_unit x1;
 	layout_unit y1;
 	layout_unit inner[4];
+	layout_unit dx;
+	layout_unit dy;
 	struct layout_paint_map map;
 	int items;
 	int lines;
 	int mapped;
+	int scrolls;
 
 	/* Stops at the depth the layout stops at. */
 	if (depth > 64)
@@ -647,6 +667,13 @@ scroll_overflow(
 		scroll_lines_overflow(box, left, top, right, bottom);
 	items = box->style->display == CSS_DISPLAY_FLEX || box->style->display == CSS_DISPLAY_INLINE_FLEX ||
 	    box->style->display == CSS_DISPLAY_GRID || box->style->display == CSS_DISPLAY_INLINE_GRID;
+
+	/* Whether the box is the scroll container measured (one that clips without scrolling is none). */
+	scrolls = 0;
+	if (box == root && root->style->overflow_x != CSS_OVERFLOW_CLIP && root->style->overflow_y != CSS_OVERFLOW_CLIP)
+		scrolls = layout_clips(root);
+
+	/* What each child and what is inside it reach. */
 	for (child = box->first_child; child != NULL; child = child->next) {
 		/* A box out of the flow counts when it is placed in root or in a box inside it. */
 		if (child->out_of_flow && !scroll_placed_inside(child, root))
@@ -683,10 +710,27 @@ scroll_overflow(
 			*right = inner[2] > *right ? inner[2] : *right;
 			*bottom = inner[3] > *bottom ? inner[3] : *bottom;
 
-			/* The place a child of root takes in the flow counts too. */
-			if (box != root || lines || child->out_of_flow)
+			/* The place the child takes in the flow may count too. */
+			if (!scrolls || lines || child->out_of_flow)
 				continue;
 		}
+
+		/* The place a scroll container's child takes in the flow: where it is (which a transformed child's mapped bounds hold already) counts by itself. */
+		if (scrolls && !child->out_of_flow) {
+			layout_flow_shift(child, &dx, &dy);
+			if (!mapped && (dx != 0 || dy != 0)) {
+				*left = x0 < *left ? x0 : *left;
+				*top = y0 < *top ? y0 : *top;
+				*right = x1 > *right ? x1 : *right;
+				*bottom = y1 > *bottom ? y1 : *bottom;
+			}
+			x0 -= dx;
+			x1 -= dx;
+			y0 -= dy;
+			y1 -= dy;
+		}
+
+		/* The margins that count with it. */
 		if (items && !child->out_of_flow) {
 			x0 -= child->margin[CSS_LEFT] > 0 ? child->margin[CSS_LEFT] : 0;
 			y0 -= child->margin[CSS_TOP] > 0 ? child->margin[CSS_TOP] : 0;

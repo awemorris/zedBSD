@@ -59,6 +59,13 @@ go('nested', '', '<div class=s style="width:150px;height:900px"><div class=c sty
 	return first + ' then ' + at(s.c) + ' in ' + at(s);
 });
 
+// A child moved off its place in the flow leaves the room it takes there to scroll over (only in a box that scrolls).
+function sized(s) { var place = at(s); return place + ' of ' + s.scrollWidth + 'x' + s.scrollHeight; }
+go('translated', '', '', 300, 800, function (s) { s.c.style.transform = 'translate(-250px,-600px)'; return sized(s); });
+go('relative', '', '', 300, 800, function (s) { s.c.style.cssText = 'position:relative;left:-250px;top:-600px'; return sized(s); });
+go('sticky', '', '<div class=c></div><div style="position:sticky;bottom:0;height:50px"></div>', 0, 0, sized);
+go('visible', 'overflow:visible', '<div class=c style="position:relative;left:-250px;top:-600px"></div>', 0, 0, sized);
+
 // A textarea scrolls the lines of its value, which are no boxes: its place is not taken away.
 var area = document.createElement('textarea');
 area.style.cssText = 'width:100px;height:60px;border:0;padding:0;line-height:20px;font-size:16px;resize:none';
@@ -163,6 +170,10 @@ EL shrink 50,200
 EL rtl -200,700
 EL column-reverse 100,-700
 EL nested 0,800 then 0,800 in 0,200
+EL translated 300,800 of 400x900
+EL relative 300,800 of 400x900
+EL sticky 0,0 of 400x950
+EL visible 0,0 of 150x300
 EL textarea 500
 EL events 200,700 scroll 1 scrollend 1
 PAGE at the end scroll 1

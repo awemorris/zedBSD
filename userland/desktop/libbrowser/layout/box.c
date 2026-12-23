@@ -6914,6 +6914,18 @@ layout_placed_top(
 	return box->y - box->parent->abs_y - dy - box->transform_dy;
 }
 
+/* Tells how far a placed box is moved from where the flow put it: by its relative offsets, its transform's translation and its sticky move. */
+void
+layout_flow_shift(
+	const struct layout_box *box,
+	layout_unit *dx,
+	layout_unit *dy)
+{
+	box_relative_offset(box, dx, dy);
+	*dx += box->transform_dx + box->sticky_dx;
+	*dy += box->transform_dy + box->sticky_dy;
+}
+
 /*
  * Moves the fragments and decorations of a block's lines by the offsets of their relatively positioned inline boxes, and
  * the replaced pieces by their transforms' translations too, and gives the replaced pieces their places.
