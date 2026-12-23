@@ -1865,7 +1865,7 @@ int css_declaration_valid(struct vm_heap *heap, const uint16_t *units, size_t le
 int css_supports_condition(struct vm_heap *heap, const uint16_t *units, size_t length, int *holds);
 const char *css_property_name(size_t index);
 const char *css_property_standard_name(const uint16_t *name, size_t length);
-int css_number_serialize(const uint16_t *units, size_t length, struct wb_units *out, int *handled);
+int css_number_serialize(const uint16_t *units, size_t length, int integers, struct wb_units *out, int *handled);
 int css_decoration_line_parse(const uint16_t *units, size_t length, int *lines);
 int css_serialize_ident(const struct vm_string *name, struct wb_units *out);
 int css_line_names_serialize(const struct css_line_names *names, struct wb_units *out);

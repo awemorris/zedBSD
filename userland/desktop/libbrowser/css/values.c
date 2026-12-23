@@ -2713,111 +2713,143 @@ done:
 }
 
 /*
- * Serializes one declared numeric component using the native legacy scalar representation.
- * Nonnumeric components remain unhandled, and the caller retains their original grammar and spelling.
+ * Appends a numeric token as other browsers write a declared number: six significant digits with a dot, no plus
+ * sign and no negative zero, the magnitude bounded by float's, and a dimension's unit in lower case.  With
+ * integers, a plain number written without a fraction or exponent is a whole one, bounded by int's and written
+ * in full.
  */
-int
-css_number_serialize(
-	const uint16_t *units,
-	size_t length,
+static int
+number_append(
 	struct wb_units *out,
-	int *handled)
+	const struct css_token *token,
+	int integers)
 {
-	struct wb_arena arena;
-	struct css_token *tokens;
 	char text[64];
 	double number;
-	size_t count;
-	size_t start;
-	size_t end;
 	size_t index;
-	unsigned char unit;
-	int decimal;
-	int numeric;
+	uint16_t unit;
 	int written;
-	int status;
+	int error;
 
-	/* The production tokenizer supplies exact declared doubles and skips CSS comments. */
-	*handled = 0;
-	wb_arena_init(&arena, 0);
-	status = css_tokenize(&arena, units, length, &tokens, &count);
-	if (status != 0)
-		goto cleanup;
-	start = 0;
-	end = count;
-	if (end != 0U &&
-	    tokens[end - 1U].type == CSS_TOKEN_EOF)
-		end--;
-
-	/* Only one numeric token surrounded by whitespace belongs to this scalar component path. */
-	while (start < end &&
-	       tokens[start].type == CSS_TOKEN_WHITESPACE)
-		start++;
-	while (end > start &&
-	       tokens[end - 1U].type == CSS_TOKEN_WHITESPACE)
-		end--;
-	if (end - start != 1U)
-		goto cleanup;
-	if (tokens[start].type != CSS_TOKEN_NUMBER)
-		goto cleanup;
-
-	/* Declared precision remains double, while the native supported numeric range is bounded by float magnitude. */
-	number = tokens[start].number;
+	/* The bounded value; a negative zero is zero. */
+	number = token->number;
 	if (number > FLT_MAX)
 		number = FLT_MAX;
 	if (number < -FLT_MAX)
 		number = -FLT_MAX;
 	if (number == 0.0)
 		number = 0.0;
-	written = snprintf(text, sizeof(text), "%.6g", number);
-	if (written < 0) {
-		status = EIO;
-		goto cleanup;
+	if (integers && token->type == CSS_TOKEN_NUMBER && token->integer) {
+		if (number > INT_MAX)
+			number = INT_MAX;
+		if (number < INT_MIN)
+			number = INT_MIN;
+		written = snprintf(text, sizeof(text), "%d", (int)number);
+	} else {
+		written = snprintf(text, sizeof(text), "%.6g", number);
 	}
+	if (written < 0 || (size_t)written >= sizeof(text))
+		return EINVAL;
 
-	/* The fixed buffer must contain the complete finite scalar representation. */
-	if ((size_t)written >= sizeof(text)) {
-		status = EOVERFLOW;
-		goto cleanup;
-	}
-
-	/* CSS uses a dot regardless of the process locale; a printf decimal separator is its only nondigit punctuation. */
-	decimal = 0;
-	for (index = 0; index < (size_t)written; index++) {
-		unit = (unsigned char)text[index];
-		numeric = 0;
-		if (unit >= '0' &&
-		    unit <= '9')
-			numeric = 1;
-		if (unit == 'e' ||
-		    unit == 'E' ||
-		    unit == '+' ||
-		    unit == '-')
-			numeric = 1;
-		if (!numeric) {
-			if (decimal)
-				continue;
+	/* Digits, signs and the exponent marker; anything else is the locale's decimal point, written as a dot. */
+	error = 0;
+	for (index = 0; index < (size_t)written && error == 0; index++) {
+		unit = (uint16_t)(unsigned char)text[index];
+		if (!((unit >= '0' && unit <= '9') || unit == 'e' || unit == '+' || unit == '-'))
 			unit = '.';
-			decimal = 1;
-		}
+		error = wb_units_append(out, &unit, 1U);
+	}
 
-		/* Append ASCII digits, signs, exponent marker and the normalized decimal point. */
-		status = wb_units_append_code_point(out, unit);
-		if (status != 0)
+	/* A percentage's sign, or a dimension's unit. */
+	if (error == 0 && token->type == CSS_TOKEN_PERCENTAGE) {
+		unit = '%';
+		error = wb_units_append(out, &unit, 1U);
+	}
+	for (index = 0; token->type == CSS_TOKEN_DIMENSION && index < token->length && error == 0; index++) {
+		unit = token->text[index];
+		if (unit >= 'A' && unit <= 'Z')
+			unit = (uint16_t)(unit - 'A' + 'a');
+		error = wb_units_append(out, &unit, 1U);
+	}
+	return error;
+}
+
+/*
+ * Writes a declared value with its numbers as other browsers serialize them (number_append) and the rest as it
+ * is written.  A value with a substitution function stays as it is, as does one whose numbers are already so
+ * written: *handled is 1 only when out has a different text.
+ */
+int
+css_number_serialize(
+	const uint16_t *units,
+	size_t length,
+	int integers,
+	struct wb_units *out,
+	int *handled)
+{
+	const struct css_token *token;
+	struct css_token *tokens;
+	struct wb_arena arena;
+	size_t count;
+	size_t index;
+	size_t start;
+	size_t at;
+	size_t depth;
+	size_t math;
+	int status;
+
+	/* The value's tokens; one that substitutes is written as it is. */
+	*handled = 0;
+	start = out->length;
+	wb_arena_init(&arena, 0);
+	status = css_tokenize(&arena, units, length, &tokens, &count);
+	if (status != 0)
+		goto cleanup;
+	for (index = 0; index < count; index++) {
+		token = &tokens[index];
+		if (token->type == CSS_TOKEN_FUNCTION &&
+		    (css_ident_equal(token, "var") || css_ident_equal(token, "env") || css_ident_equal(token, "attr")))
 			goto cleanup;
 	}
 
-	/* A complete numeric serialization is now available to the caller. */
-	*handled = 1;
+	/* Each number written again, with the text between them as it is; one in a function but repeat() is a number. */
+	at = 0;
+	depth = 0;
+	math = 0;
+	for (index = 0; index < count && status == 0; index++) {
+		token = &tokens[index];
+		if (token->type == CSS_TOKEN_FUNCTION || token->type == CSS_TOKEN_OPEN_PAREN) {
+			depth++;
+			if (math == 0 && token->type == CSS_TOKEN_FUNCTION && !css_ident_equal(token, "repeat"))
+				math = depth;
+		}
+		if (token->type == CSS_TOKEN_CLOSE_PAREN && depth != 0) {
+			if (depth == math)
+				math = 0;
+			depth--;
+		}
+		if (token->type != CSS_TOKEN_NUMBER && token->type != CSS_TOKEN_PERCENTAGE &&
+		    token->type != CSS_TOKEN_DIMENSION)
+			continue;
+		status = wb_units_append(out, units + at, token->source_start - at);
+		if (status == 0)
+			status = number_append(out, token, integers && math == 0);
+		at = token->source_end;
+	}
+	if (status == 0)
+		status = wb_units_append(out, units + at, length - at);
+
+	/* Only a different text is one. */
+	if (status == 0 && (out->length - start != length ||
+	    memcmp(out->data + start, units, length * sizeof(uint16_t)) != 0))
+		*handled = 1;
+	if (!*handled)
+		out->length = start;
 
 cleanup:
 	/* No tokenizer source slice survives its arena. */
 	wb_arena_release(&arena);
-	if (status != 0)
-		return status;
-
-	/* Succeeded: handled distinguishes a scalar result from an untouched nonnumeric component. */
-	return 0;
+	return status;
 }
 
 /* Parses one text-decoration-line value with the production CSS tokenizer. */
