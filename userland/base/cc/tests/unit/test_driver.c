@@ -3708,6 +3708,28 @@ test_extra_options_end_to_end(void)
 	CHECK_I64((long)plain.length, 0);
 	zc_buf_free(&plain);
 
+	/* So do the markers that -E writes around what a system header's macro made: the text compiles with the warnings of the source, none for the macro of <sysm.h> and one for the program's own line. */
+	write_file_in_run("extra/sysm.h", "#define SYSBIG long long\n");
+	write_file_in_run("extra/sx.c", "#include <sysm.h>\nSYSBIG a;\nint sx(void) { return sizeof(SYSBIG); }\n");
+	write_file_in_run("extra/sw.c", "#include <sysm.h>\nSYSBIG a;\nlong long b;\n");
+	snprintf(command, sizeof(command), "cd '%s' && '%s/cc' --target x86_64 --sysroot /nonexistent -isystem . -E sx.c -o sx.i > out.txt 2> err.txt", path, host_bin);
+	status = run_command(command);
+	CHECK_I64(status, 0);
+	snprintf(command, sizeof(command), "cd '%s' && '%s/cc' --target x86_64 --sysroot /nonexistent -std=c89 -pedantic-errors -c sx.i -o sub/sx.o > out.txt 2> err.txt", path, host_bin);
+	status = run_command(command);
+	CHECK_I64(status, 0);
+	snprintf(command, sizeof(command), "cd '%s' && '%s/cc' --target x86_64 --sysroot /nonexistent -isystem . -E sw.c -o sw.i > out.txt 2> err.txt", path, host_bin);
+	status = run_command(command);
+	CHECK_I64(status, 0);
+	snprintf(command, sizeof(command), "cd '%s' && '%s/cc' --target x86_64 --sysroot /nonexistent -std=c89 -pedantic-errors -c sw.i -o sub/sw.o > out.txt 2> err.txt", path, host_bin);
+	status = run_command(command);
+	CHECK_I64(status, 1);
+	snprintf(command, sizeof(command), "%s/err.txt", path);
+	read_text(command, &plain);
+	CHECK(strstr((const char *)plain.data, "sw.c:3:") != NULL);
+	CHECK(strstr((const char *)plain.data, "sw.c:2:") == NULL);
+	zc_buf_free(&plain);
+
 	/* -fsyntax-only reports the errors of the language and writes no object, no assembly and no program, but still the rule of -MD. */
 	write_file_in_run("extra/sy.c", "#include \"h.h\"\nint sy(void) { return X; }\n");
 	write_file_in_run("extra/sb.c", "int sb(void) { return undeclared_name; }\n");

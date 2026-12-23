@@ -67,7 +67,7 @@ enum pp_token_kind {
 #define PP_TOKEN_PLACEMARKER	0x08U	/* internal: stands for an empty argument next to ## */
 #define PP_TOKEN_PRAGMA		0x10U	/* internal: a whole #pragma line kept for -E output */
 #define PP_TOKEN_PASTE_OP	0x20U	/* internal: a ## that came from a replacement list (an operator) */
-#define PP_TOKEN_SYSTEM_HEADER	0x40U	/* spelled in a system header (found through -isystem or the standard directory, or after a line marker with the flag 3), directly or through a macro defined there */
+#define PP_TOKEN_SYSTEM_HEADER	0x40U	/* spelled in a system header (found through -isystem or the standard directory, or after a line marker with the flag 3), directly or through a macro defined there, or made by any macro its text uses */
 
 /*
  * One preprocessing token. Its spelling stays valid until pp_close.

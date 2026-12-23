@@ -3344,6 +3344,8 @@ apply_pragma_operator_body(
 		pragma.length = text.length;
 		pragma.loc = name->loc;
 		pragma.flags = PP_TOKEN_LINE_START | PP_TOKEN_PRAGMA;
+		if (system != 0)
+			pragma.flags |= PP_TOKEN_SYSTEM_HEADER;
 		pragma.depth = name->depth;
 		pp_unread(pp, &pragma, 1);
 		zc_buf_free(&text);
@@ -3399,11 +3401,12 @@ install_predefines(
 	struct pp_state *pp)
 {
 	const struct pp_define *define;
+	const char *long_long;
 	struct pp_macro *macro;
 	size_t length;
 	size_t index;
 
-	/* Defines the target's macros; they belong to the compiler, so the extensions their text holds (long long in the integer types) are not the program's. */
+	/* Defines the target's macros; they belong to the compiler, so an extension that the text of one holds (long long, or a constant of that type) is not the program's.  The others are no different from the program's own text. */
 	for (index = 0; index < pp->options->predefines.count; index++) {
 		define = zc_vec_at(&pp->options->predefines, index);
 
@@ -3418,7 +3421,10 @@ install_predefines(
 		if (define->undefine == 0) {
 			length = strcspn(define->text, "=");
 			macro = zc_hash_get(&pp->macros, define->text, length);
-			if (macro != NULL && macro != &pp_undefined_marker)
+			long_long = strstr(define->text, "long long");
+			if (long_long == NULL)
+				long_long = strstr(define->text, "LL");
+			if (macro != NULL && macro != &pp_undefined_marker && long_long != NULL)
 				macro->system = 1;
 		}
 	}

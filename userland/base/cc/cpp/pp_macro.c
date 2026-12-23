@@ -250,8 +250,10 @@ pp_expand(
 	struct zc_vec arguments;
 	struct zc_vec result;
 	struct pp_token close_paren;
+	struct pp_token *token;
 	uint32_t hide_set;
 	uint32_t shared;
+	size_t index;
 	int status;
 
 	/* A built-in macro is replaced by a token computed from the invocation. */
@@ -298,6 +300,14 @@ pp_expand(
 	if (status < 0) {
 		zc_vec_free(&result);
 		return 1;
+	}
+
+	/* Text of a system header stays the system header's where it uses a macro of the program. */
+	if (pp->source != NULL && pp->source->system != 0) {
+		for (index = 0; index < result.count; index++) {
+			token = zc_vec_at(&result, index);
+			token->flags |= PP_TOKEN_SYSTEM_HEADER;
+		}
 	}
 
 	/* Pushes the replacement to be read again, which is the rescan. */

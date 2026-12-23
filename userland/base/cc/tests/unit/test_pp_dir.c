@@ -574,6 +574,7 @@ tree_setup(void)
 	tree_write("sys/empty.h", "");
 	tree_write("extra.h", EXTRA_TOKENS_TEXT);
 	tree_write("sys/extra.h", EXTRA_TOKENS_TEXT);
+	tree_write("sys/pragmac.h", "#define PRAGOP _Pragma(\"foo\")\n");
 	tree_write("sys/oncemac.h", "#define ONCEOP _Pragma(\"once extra\")\n");
 	tree_write("main_file.c", "#define MAINDEF 5\nMAINDEF here\n");
 
@@ -2804,7 +2805,27 @@ test_system_header_flag(void)
 	CHECK_U64(result.tokens[0].flags & PP_TOKEN_SYSTEM_HEADER, PP_TOKEN_SYSTEM_HEADER);
 	CHECK_U64(result.tokens[1].flags & PP_TOKEN_SYSTEM_HEADER, PP_TOKEN_SYSTEM_HEADER);
 
-	/* A macro defined in the main file keeps its replacement tokens unflagged, even when used in a system header's text. */
+	/* A pragma line kept for the text output is the system header's when its macro made the operator, and the user's otherwise. */
+	run_config_init(&config, "#include <pragmac.h>\nPRAGOP\n_Pragma(\"bar\")\nx\n");
+	config.name = main_work;
+	config.standard = PP_STD_C99;
+	config.system_dirs = sys_dirs;
+	config.system_count = 1;
+	config.keep_pragmas = 1;
+	run_text(&config, &result);
+	expect_text(&result, "#pragma foo #pragma bar x", 0, 0);
+	CHECK_U64(result.tokens[0].flags & PP_TOKEN_SYSTEM_HEADER, PP_TOKEN_SYSTEM_HEADER);
+	CHECK_U64(result.tokens[1].flags & PP_TOKEN_SYSTEM_HEADER, 0);
+
+	/* A predefined macro is the program's own text, except where the text holds long long, an extension that the program did not write. */
+	run_config_init(&config, "__SIZEOF_INT__ __INT64_TYPE__\n");
+	config.target = zc_target_find("i386");
+	run_text(&config, &result);
+	expect_text(&result, "4 long long int", 0, 0);
+	CHECK_U64(result.tokens[0].flags & PP_TOKEN_SYSTEM_HEADER, 0);
+	CHECK_U64(result.tokens[1].flags & PP_TOKEN_SYSTEM_HEADER, PP_TOKEN_SYSTEM_HEADER);
+
+	/* A macro of the main file has unflagged tokens in the main file, and flagged ones where a system header's text uses it. */
 	run_config_init(&config, "#define MAINM mval\nMAINM\n");
 	config.name = main_work;
 	run_text(&config, &result);

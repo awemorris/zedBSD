@@ -84,6 +84,7 @@ static void check_blank_gap(unsigned gap);
 static void check_stopped_run(void);
 static void list_tokens(const char *source, int preprocessed, char *list, size_t size);
 static void check_round_trip(const char *source);
+static void check_system_macros(void);
 static void expect_program(const char *environment, const char *arguments, int expected_status, const char *output_name, const char *expected_text);
 static void check_ignored_epoch(const char *environment, const char *output_name);
 static void check_program_basics(void);
@@ -316,7 +317,12 @@ tree_setup(void)
 	tree_make_dir("sys");
 	tree_write("sys/s.h", "int s1;\n\n\n\n\n\n\n\n\n\n\n\nint s2;\n");
 
+	/* A system header with macros, and one whose text uses a macro of the program. */
+	tree_write("sys/m.h", "#define SNULL ((void *)0)\n#define SID(x) (x)\n#define SLONG long long\n");
+	tree_write("sys/u.h", "USERM u;\n");
+
 	/* The inputs of the cpp program tests. */
+	tree_write("in_predefined.c", "v=__x86_64__.__SIZEOF_INT__;\n");
 	tree_write("in.c", "int x;\n#define A 5\nA\n");
 	tree_write("in_error.c", "#error boom\nint z;\n");
 	tree_write("in_define.c", "X __x86_64__ __aarch64__\n");
@@ -577,6 +583,9 @@ test_line_markers(void)
 	sprintf(expected, "# 1 \"main.c\"\n# 1 \"%s\" 1 3\n# 1 \"%s\" 3\nint s1;\n# 13 \"%s\" 3\nint s2;\n# 2 \"main.c\" 2\nint m;\n", root_sys, root_sys, root_sys);
 	expect_output(&test, expected);
 
+	/* The tokens of a system header's macros are told from the user's. */
+	check_system_macros();
+
 	/* The marker's name has the backslash and the double quote escaped. */
 	case_init(&test, "a\n");
 	test.name = "d\\x\"y.c";
@@ -605,6 +614,8 @@ list_tokens(
 	struct pp_state *pp;
 	struct pp_token token;
 	const char **directory;
+	const char *mark;
+	char sys_directory[PATH_MAX_TEST];
 	FILE *stream;
 	size_t length;
 	size_t used;
@@ -616,6 +627,9 @@ list_tokens(
 	options.preprocessed = preprocessed;
 	directory = zc_vec_push(&options.include_dirs);
 	*directory = tree_root;
+	tree_path(sys_directory, sizeof(sys_directory), "sys");
+	directory = zc_vec_push(&options.system_dirs);
+	*directory = sys_directory;
 	stream = tmpfile();
 	CHECK(stream != NULL);
 	zc_diag_init(&diag, "test", stream);
@@ -623,7 +637,7 @@ list_tokens(
 	pp = pp_open_memory(&options, "main.c", source, length, &diag);
 	CHECK(pp != NULL);
 
-	/* Appends "spelling file:line " for each token until the end. */
+	/* Appends "spelling file:line " for each token until the end, with a '!' after the line of a system header's token. */
 	used = 0;
 	list[0] = '\0';
 	for (guard = 0; pp != NULL && guard < RUN_GUARD; guard++) {
@@ -633,7 +647,10 @@ list_tokens(
 		CHECK(used + token.length + strlen(token.loc.file) + 40 < size);
 		if (used + token.length + strlen(token.loc.file) + 40 >= size)
 			break;
-		used += (size_t)sprintf(list + used, "%s %s:%lu ", token.spelling, token.loc.file, (unsigned long)token.loc.line);
+		mark = "";
+		if ((token.flags & PP_TOKEN_SYSTEM_HEADER) != 0)
+			mark = "!";
+		used += (size_t)sprintf(list + used, "%s %s:%lu%s ", token.spelling, token.loc.file, (unsigned long)token.loc.line, mark);
 	}
 	CHECK_U64(diag.error_count, 0);
 	if (pp != NULL)
@@ -644,7 +661,53 @@ list_tokens(
 }
 
 /*
- * Checks that the output of a text, read back as preprocessed input, has the same tokens at the same files and lines.
+ * Checks how the tokens that a system header's macro puts into a user's line are told from the user's.
+ */
+static void
+check_system_macros(void)
+{
+	static const char source[] = "#include <m.h>\nint *p = SNULL, q;\nSID(1)\n+ 2;\n";
+	struct text_case test;
+	char sys_directory[PATH_MAX_TEST];
+	char header[PATH_MAX_TEST];
+	char expected[OUTPUT_MAX];
+
+	/* They stand on lines of their own, after a marker with the flag 3; the user's tokens, an argument too, follow a marker without it. */
+	tree_path(sys_directory, sizeof(sys_directory), "sys");
+	tree_path(header, sizeof(header), "sys/m.h");
+	case_init(&test, source);
+	test.system_dir = sys_directory;
+	sprintf(expected, "# 1 \"main.c\"\n# 1 \"%s\" 1 3\n# 1 \"%s\" 3\n# 2 \"main.c\" 2\n"
+	    "int *p =\n# 2 \"main.c\" 3\n((void *)0)\n# 2 \"main.c\"\n, q;\n"
+	    "# 3 \"main.c\" 3\n(\n# 3 \"main.c\"\n1\n# 3 \"main.c\" 3\n)\n# 4 \"main.c\"\n+ 2;\n", header, header);
+	expect_output(&test, expected);
+
+	/* Without markers nothing can tell them apart, and the line stays whole. */
+	test.line_markers = 0;
+	expect_output(&test, "int *p = ((void *)0), q;\n(1)\n+ 2;\n");
+
+	/* In assembler text a new line would end the statement. */
+	case_init(&test, "#include <m.h>\n.quad SID(1)+2\n");
+	test.system_dir = sys_directory;
+	test.assembler = 1;
+	sprintf(expected, "# 1 \"main.c\"\n# 1 \"%s\" 1 3\n# 1 \"%s\" 3\n# 2 \"main.c\" 2\n.quad (1)+2\n", header, header);
+	expect_output(&test, expected);
+
+	/* The text of a system header is not split where it uses a macro of the program. */
+	tree_path(header, sizeof(header), "sys/u.h");
+	case_init(&test, "#define USERM long long\n#include <u.h>\nUSERM v;\n");
+	test.system_dir = sys_directory;
+	sprintf(expected, "# 1 \"main.c\"\n# 1 \"%s\" 1 3\n# 1 \"%s\" 3\nlong long u;\n# 3 \"main.c\" 2\nlong long v;\n", header, header);
+	expect_output(&test, expected);
+
+	/* Read back, every token has its line and is a system header's or not as it was. */
+	check_round_trip(source);
+	check_round_trip("#define USERM long long\n#include <u.h>\nUSERM v;\n");
+	check_round_trip("#include <m.h>\n#define USERM SLONG\nUSERM a;\nSID(USERM) b; SID(SNULL\n)\n\n\nc\n#include <u.h>\nSLONG d;\n");
+}
+
+/*
+ * Checks that the output of a text, read back as preprocessed input, has the same tokens at the same files and lines, and the same of them from a system header.
  */
 static void
 check_round_trip(
@@ -654,11 +717,14 @@ check_round_trip(
 	char text[OUTPUT_MAX];
 	char original[OUTPUT_MAX];
 	char again[OUTPUT_MAX];
+	char sys_directory[PATH_MAX_TEST];
 	unsigned long errors;
 	int status;
 
 	case_init(&test, source);
 	test.include_dir = tree_root;
+	tree_path(sys_directory, sizeof(sys_directory), "sys");
+	test.system_dir = sys_directory;
 	status = run_case(&test, text, sizeof(text), &errors);
 	CHECK_I64(status, 0);
 	CHECK_U64(errors, 0);
@@ -1160,6 +1226,7 @@ check_program_basics(void)
 	int status;
 
 	/* A file to a file: the line numbers of the source are kept by one blank line, and markers are written. */
+	expect_program("", "-target x86_64 in_predefined.c out_pre.i", 0, "out_pre.i", "# 1 \"in_predefined.c\"\nv=1 . 4;\n");
 	expect_program("", "in.c out.i", 0, "out.i", "# 1 \"in.c\"\nint x;\n\n5\n");
 
 	/* -P leaves the marker out, and the blank line that kept the line number of what follows the directive. */
