@@ -512,8 +512,8 @@ page_policy_attachment(
 }
 
 /*
- * Gives a document's window the Content-Security-Policies its response's headers carry, and the referrer policy
- * its Referrer-Policy headers give (the last known token of all of them).
+ * Gives a document's window the Content-Security-Policies its response's headers carry, the referrer policy its
+ * Referrer-Policy headers give (the last known token of all of them) and what its Permissions-Policy headers declare.
  *
  * Every Content-Security-Policy header is enforced and every Content-Security-Policy-Report-Only header only reports;
  * self is the response's URL, which 'self' stands for.  It is called before the document's first script runs.
@@ -535,6 +535,7 @@ page_policy_install(
 	size_t name_length;
 	size_t value_length;
 	int report_only;
+	struct wb_buffer declared;
 	int referrer;
 	int found;
 	int error;
@@ -550,13 +551,23 @@ page_policy_install(
 
 	/* Goes header by header. */
 	referrer = 0;
+	wb_buffer_init(&declared);
+	error = 0;
 	cursor = headers;
 	end = headers + headers_length;
-	while (policy_header_next(&cursor, end, &name, &name_length, &value, &value_length)) {
+	while (error == 0 && policy_header_next(&cursor, end, &name, &name_length, &value, &value_length)) {
 		if (policy_equal(name, name_length, "referrer-policy")) {
 			found = net_referrer_policy_parse(value, value_length, NET_REFERRER_PARSE_LIST);
 			if (found != 0)
 				referrer = found;
+			continue;
+		}
+		if (policy_equal(name, name_length, "permissions-policy")) {
+			/* The headers' values are one dictionary. */
+			if (declared.length != 0)
+				error = wb_buffer_append_string(&declared, ", ");
+			if (error == 0)
+				error = wb_buffer_append(&declared, value, value_length);
 			continue;
 		}
 		report_only = 0;
@@ -567,9 +578,14 @@ page_policy_install(
 
 		/* The window takes the policies of the value. */
 		error = bind_csp_add(window, value, value_length, report_only, 0, self);
-		if (error != 0)
-			return error;
 	}
+
+	/* What the document declares of its features. */
+	if (error == 0 && declared.length != 0)
+		error = bind_window_declare_policy(window, wb_buffer_string(&declared), declared.length);
+	wb_buffer_release(&declared);
+	if (error != 0)
+		return error;
 
 	/* The referrer policy the headers gave. */
 	if (referrer != 0)
