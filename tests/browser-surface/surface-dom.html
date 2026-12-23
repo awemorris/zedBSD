@@ -360,6 +360,32 @@ same('before unload keeps its own return value', function () {
   return [first, e.returnValue, e.defaultPrevented];
 }, ['', 'stay', false]);
 
+// compareDocumentPosition: an attribute stands where its element does, before its children.
+same('position of attributes', function () {
+  var holder = document.createElement('div'), e, first, second;
+  holder.innerHTML = '<p a="1" b="2">t</p>';
+  e = holder.firstChild;
+  first = e.getAttributeNode('a');
+  second = e.getAttributeNode('b');
+  return [e.compareDocumentPosition(first), first.compareDocumentPosition(e), first.compareDocumentPosition(second),
+    second.compareDocumentPosition(first), e.firstChild.compareDocumentPosition(first), first.compareDocumentPosition(e.firstChild),
+    first.compareDocumentPosition(first)];
+}, [20, 10, 36, 34, 2, 4, 0]);
+same('position of attributes of other elements', function () {
+  var holder = document.createElement('div'), i, b, one, two;
+  holder.innerHTML = '<i a="1"></i><b c="2"></b>';
+  i = holder.firstChild;
+  b = holder.lastChild;
+  one = i.getAttributeNode('a');
+  two = b.getAttributeNode('c');
+  return [one.compareDocumentPosition(two), two.compareDocumentPosition(one), holder.compareDocumentPosition(one),
+    one.compareDocumentPosition(holder), one.compareDocumentPosition(b)];
+}, [4, 2, 20, 10, 4]);
+same('position of a detached attribute', function () {
+  var free = document.createAttribute('z'), bits = document.body.compareDocumentPosition(free);
+  return [bits & 33, (bits & 6) === 2 || (bits & 6) === 4, document.body.compareDocumentPosition(free) === bits];
+}, [33, true, true]);
+
 console.log('SURFACE DONE ' + passed + ' ' + failed);
 </script>
 </body></html>
