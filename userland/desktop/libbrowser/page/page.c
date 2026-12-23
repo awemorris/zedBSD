@@ -5305,6 +5305,13 @@ page_update_styles(
 	if (error != 0)
 		return error;
 
+	/*
+	 * An engine that made much of a nearly full table of kept calculations is made again: the entries only its old styles
+	 * hold go with it (not while sheets are on their way, which make the engine again anyway).
+	 */
+	if (page->css != NULL && !page_sheets_pending(page) && css_engine_calc_crowded(page->css))
+		return page_gather_styles(page);
+
 	/* Styles that are up to date stay. */
 	if (page->css != NULL &&
 	    page->styled_generation == page_generation(page) &&
