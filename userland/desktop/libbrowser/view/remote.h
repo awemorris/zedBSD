@@ -91,6 +91,18 @@ int view_remotes_pointer(struct view_remotes *remotes, uint64_t frame, const cha
 int view_remotes_touch(struct view_remotes *remotes, uint64_t frame, int what, uint32_t contact, const struct page_pointer *pointer);
 
 /*
+ * Hands a step of the program's scroll gesture (its number) to a frame, on the page's own thread.  VIEW_REMOTE_SCROLL_BEGIN
+ * asks which scroller at the pointer's place can move toward its distance: the frame keeps it for the gesture, and says
+ * only whether there is one (view_scroll_answered).  VIEW_REMOTE_SCROLL_BY moves that scroller by the pointer's distance
+ * inside its range (moves that wait for the frame's thread add up), and VIEW_REMOTE_SCROLL_END lets it go (both read
+ * nothing else of the pointer).  Reports what view_remotes_pointer reports: the frame does not answer after an error.
+ */
+#define VIEW_REMOTE_SCROLL_BEGIN 0
+#define VIEW_REMOTE_SCROLL_BY 1
+#define VIEW_REMOTE_SCROLL_END 2
+int view_remotes_scroll(struct view_remotes *remotes, uint64_t frame, int step, uint32_t gesture, const struct page_pointer *pointer);
+
+/*
  * Hands a key's input to a frame, on the page's own thread, which does with
  * it what the view does with a key of the page: text is what the key types
  * (NULL or empty for none), and history the view's own action of the key (a
@@ -191,6 +203,9 @@ void view_history_do(struct browser_view *view, int action);
  * PAGE_SCROLL_NONE, by a wheel's distance in pixels.
  */
 void view_scroll_around(struct browser_view *view, struct dom_element *element, int step, double delta_x, double delta_y);
+
+/* What a frame of another agent answered for the program's scroll gesture (VIEW_REMOTE_SCROLL_BEGIN), on the page's own thread (view.c): whether something in it moves. */
+void view_scroll_answered(struct browser_view *view, uint32_t gesture, int moves);
 
 /* Makes a frame's page on its thread (view.c): the view's fonts, console, loader and instance, the size it is laid out at, its heap's stack to here. */
 int view_make_remote_page(struct browser_view *view, const void *stack_base, int width, int height, float zoom, int dark, int screen_width, int screen_height, struct page_heap *shared, struct page **page);

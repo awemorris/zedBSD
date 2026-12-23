@@ -2295,7 +2295,12 @@ front_loop(
 		unit = vm_agent_unit_begin(&front->agent, 0);
 		view_page_time_sync(front->view);
 		view_frames_deliver(front->frames);
+		answering = view_scroll_settle(front->view);
 		vm_agent_unit_end(unit);
+
+		/* What a frame said of the program's scroll gesture goes to the program now too. */
+		if (answering)
+			front_publish_answers(front);
 		(void)view_focus_settle(front->view);
 
 		/* A present came: the page's animation frames are due in the round, and the frame owed may be committed. */
@@ -2350,6 +2355,7 @@ front_loop(
 			front_settled(front, &timeout);
 		front_commit_deadline(front, &timeout);
 		front_tick_deadline(front, &timeout);
+		view_scroll_deadline(front->view, &timeout);
 
 		/*
 		 * Nothing queued and no timer soon: a collection the page's
@@ -2364,6 +2370,7 @@ front_loop(
 					front_settled(front, &timeout);
 				front_commit_deadline(front, &timeout);
 				front_tick_deadline(front, &timeout);
+				view_scroll_deadline(front->view, &timeout);
 			}
 		}
 

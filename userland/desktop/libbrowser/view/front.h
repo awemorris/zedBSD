@@ -281,6 +281,9 @@ void view_fill_answers(const struct browser_view *view, struct view_snapshot *sn
 int view_commit_scene(struct browser_view *view, struct paint_scene **scene, struct view_place *place);
 void view_frame_opportunity(struct browser_view *view);
 int view_animation_waiting(struct browser_view *view);
+/* Answers for a frame of another agent that did not say in time whether it scrolls for the program's scroll gesture (whether an answer was kept since the last time), and bounds the script thread's wait by that time. */
+int view_scroll_settle(struct browser_view *view);
+void view_scroll_deadline(const struct browser_view *view, int *timeout);
 int view_settle_state(struct browser_view *view, double budget, int *done, int *wait);
 int view_rendering_checkpoint(struct browser_view *view);
 int view_front_yield_wanted(const struct browser_view *view);
