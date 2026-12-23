@@ -269,7 +269,9 @@ the comment in [keiland_window.h](../../include/libc/keiland/keiland_window.h):
   `EFBIG`; an owner that sends nothing for a second, or takes longer than
   ten, is `ETIMEDOUT` (on Windows a paste has one second from its start). A
   window has at most eight pastes.
-- What the clipboard holds, and how long it is, is never written to a log.
+- What the clipboard holds, and how long it is, is never written to a log
+  (the compositor's diagnostic interface is the one exception, see *Typed text
+  in logs*).
 
 How each system carries them out:
 
@@ -323,6 +325,25 @@ keys of the clipboard do nothing and scripts are refused.
 - **Limits**: 16 MiB of UTF-8 each way, whole or not at all; 1024 inputs held.
 - What is copied or pasted, and how long it is, is never written to a log, a
   trace or the statistics.
+
+### Typed text in logs
+
+The lines the programs write go into the session's log, which every program of
+the same user can read, and a program cannot always tell a secret from other
+text (a password asked at the far end of a connection). So no program writes
+what the user typed into a log: a field's or an input method's text, a preedit
+or a reading, a search, the text copied out of a document, a name typed into a
+name field, the title of a tab or a notification. The line keeps its form and
+says the text by its length in bytes, as `<6>`
+([typed-log.h](../../userland/desktop/typed-log.h)). The paths and names of
+files already on the disk are written as they are.
+
+`KL_LOG_TEXT=1` in the environment is the diagnostic interface that writes the
+texts themselves, and, in the compositor's clipboard lines, their lengths and
+checksums, which are otherwise left out. A field known to be a secret is
+written by no line, with this set too: neither its text nor its length.
+
+The browser does not yet follow this rule.
 
 ## libkeiland-backend: the operating-system boundary
 
