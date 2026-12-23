@@ -833,6 +833,17 @@ page_scan_feed(
 			error = script_scan_meta_csp(scan, bytes, length, at);
 			if (error != 0)
 				break;
+
+			/* On past the tag: what its attributes hold is not markup (an unclosed one is read on as it is). */
+			tag = at;
+			wb_buffer_clear(&type);
+			wb_buffer_clear(&src_unused);
+			error = script_scan_tag(bytes, length, &tag, "", &type, &has_type, "", &src_unused, &has_cors);
+			if (error == 0)
+				at = tag;
+			else if (error != EINVAL)
+				break;
+			error = 0;
 			continue;
 		}
 
@@ -867,10 +878,24 @@ page_scan_feed(
 			continue;
 		}
 
-		/* Anything but a script's start tag is passed over a byte at a time ("<scripts" or "<script-x" is another element). */
+		/* Anything but a script's start tag ("<scripts" or "<script-x" is another element): a start tag goes whole, for what its attributes hold is not markup. */
 		found = script_scan_starts(bytes, length, at, "<script");
 		if (!found || !script_scan_tag_end(bytes, length, at + 7U)) {
-			at++;
+			if (bytes[at] != '<' || at + 1U >= length || (bytes[at + 1U] | 0x20U) < 'a' || (bytes[at + 1U] | 0x20U) > 'z') {
+				at++;
+				continue;
+			}
+			tag = at + 1U;
+			wb_buffer_clear(&type);
+			wb_buffer_clear(&src_unused);
+			error = script_scan_tag(bytes, length, &tag, "", &type, &has_type, "", &src_unused, &has_cors);
+			if (error == EINVAL) {
+				error = 0;
+				break;
+			}
+			if (error != 0)
+				break;
+			at = tag;
 			continue;
 		}
 
