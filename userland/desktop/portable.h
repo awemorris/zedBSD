@@ -66,6 +66,9 @@ typedef SSIZE_T ssize_t;
 /* A function that reads other frames' words, which a sanitizer would call out of bounds. */
 #define PORTABLE_NO_SANITIZE_SCAN
 
+/* A function that calls machine code the program wrote (a just-in-time compiler's). */
+#define PORTABLE_NO_SANITIZE_FUNCTION
+
 /* A variable each thread has its own of. */
 #define PORTABLE_THREAD_LOCAL	__declspec(thread)
 
@@ -102,6 +105,18 @@ typedef SSIZE_T ssize_t;
 
 /* A function that reads other frames' words, which a sanitizer would call out of bounds. */
 #define PORTABLE_NO_SANITIZE_SCAN	__attribute__((no_sanitize_address)) __attribute__((no_sanitize("thread")))
+
+/*
+ * A function that calls machine code the program wrote (a just-in-time
+ * compiler's): clang's check of a callee's type (-fsanitize=function) reads
+ * the bytes before the callee, which such code does not have and which may be
+ * no memory at all.  gcc has no such check and would warn of the name.
+ */
+#if defined(__clang__)
+#define PORTABLE_NO_SANITIZE_FUNCTION	__attribute__((no_sanitize("function")))
+#else
+#define PORTABLE_NO_SANITIZE_FUNCTION
+#endif
 
 /* A variable each thread has its own of. */
 #define PORTABLE_THREAD_LOCAL	_Thread_local

@@ -321,14 +321,40 @@ vm_jit_heap_set_config(
 
 /*
  * Lets go of a heap's part of the compilers when the heap is destroyed,
- * after every cell was finalized: its counts go to the process's.
+ * after every cell was finalized: its code region goes back to the system
+ * and its counts go to the process's.
  *
- * A heap destroyed before vm_jit_heap_init (all zero) has nothing to let go.
+ * The region goes even when its pages could not be decommitted first (the
+ * release of the reservation takes their commit charge with it), so every
+ * committed byte leaves the process's counter; the failed decommit is
+ * counted.  A heap destroyed before vm_jit_heap_init (all zero) has nothing
+ * to let go.
  */
 void
 vm_jit_heap_release(
 	struct vm_heap *heap)
 {
+	struct vm_jit_region *region;
+	size_t committed;
+	int error;
+
+	/* The code region, forced back to the system. */
+	region = &heap->jit.region;
+	if (region->base != NULL) {
+		committed = region->committed;
+		error = vm_jit_region_release(region, 1, 0);
+
+		/* Every committed byte went with the reservation. */
+		if (committed != 0)
+			wb_stats_add(WB_STAT_JS_JIT_CODE_BYTES, -(int64_t)committed);
+
+		/* A decommit that failed first is a failure of the system all the same. */
+		if (error != 0) {
+			heap->jit.counts.fails++;
+			heap->jit.counts.dirty = 1;
+		}
+	}
+
 	/* What the heap counted since its last exit. */
 	vm_jit_flush_stats(heap);
 }

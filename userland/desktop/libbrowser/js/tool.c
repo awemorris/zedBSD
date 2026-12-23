@@ -30,6 +30,9 @@
 /* The most live bytes a script run by the tool may keep in its heap. */
 #define TOOL_HEAP_LIMIT		((size_t)1024U * 1024U * 1024U)
 
+/* What the last jitselftest's mode counted (jitdetail). */
+static int64_t tool_jit_detail;
+
 static int tool_dump_ast(const char *path, unsigned how, int positions);
 static int tool_dump_functions(const char *path, unsigned how);
 static int tool_dump_tokens(const char *path, unsigned how);
@@ -48,6 +51,9 @@ static int tool_hook_verify(struct vm_realm *realm, vm_value this_value, const v
 static int tool_hook_move(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int tool_hook_minor(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int tool_hook_tenure(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int tool_hook_jit_selftest(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int tool_hook_jit_detail(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int tool_hook_jit_mode(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 
 /*
  * Runs a JavaScript file, or writes its syntax tree or its code, as the
@@ -404,7 +410,10 @@ tool_define_hook(
  * makes every allocation collect first, heapstats() reports the heap,
  * gcverify(mode) checks the write barrier at each collection, gcmove(on)
  * has every collection move what it may, gcminorgc() runs a minor
- * collection, and gctenure(max) sets the oldest age of a young cell.
+ * collection, and gctenure(max) sets the oldest age of a young cell.  The
+ * tests of the just-in-time compilers' code memory use jitselftest(mode),
+ * which runs a mode of its self-test, jitdetail(), what that mode counted,
+ * and jitmode(), the compilers' mode in effect.
  */
 static int
 tool_define_hooks(
@@ -426,7 +435,88 @@ tool_define_hooks(
 		error = tool_define_hook(realm, "gcminorgc", 0, tool_hook_minor);
 	if (error == 0)
 		error = tool_define_hook(realm, "gctenure", 1, tool_hook_tenure);
+	if (error == 0)
+		error = tool_define_hook(realm, "jitselftest", 1, tool_hook_jit_selftest);
+	if (error == 0)
+		error = tool_define_hook(realm, "jitdetail", 0, tool_hook_jit_detail);
+	if (error == 0)
+		error = tool_define_hook(realm, "jitmode", 0, tool_hook_jit_mode);
 	return error;
+}
+
+/*
+ * jitselftest(mode): runs a mode of the self-test of the code memory and
+ * gives 0 when it passed, the stage that failed, or -1 when the mode is not
+ * supported.  Mode 1 ends the process when the system works.
+ */
+static int
+tool_hook_jit_selftest(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	double number;
+	unsigned mode;
+	int failed;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* The mode, a small whole number (anything else is a mode no test has). */
+	number = -1;
+	if (count > 0) {
+		status = vm_to_number(realm, args[0], &number);
+		if (status != 0)
+			return status;
+	}
+	mode = UINT32_MAX;
+	if (number >= 0 && number <= 255 && number == (double)(unsigned)number)
+		mode = (unsigned)number;
+
+	/* The test, and what it counted for jitdetail. */
+	tool_jit_detail = 0;
+	failed = vm_heap_jit_selftest(realm->heap, mode, &tool_jit_detail);
+	*result = vm_value_int32(failed);
+	return 0;
+}
+
+/* jitdetail(): what the last jitselftest's mode counted. */
+static int
+tool_hook_jit_detail(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	UNUSED_PARAMETER(realm);
+	UNUSED_PARAMETER(this_value);
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The count. */
+	*result = vm_value_double((double)tool_jit_detail);
+	return 0;
+}
+
+/* jitmode(): the mode of the just-in-time compilers in effect in the heap. */
+static int
+tool_hook_jit_mode(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	UNUSED_PARAMETER(this_value);
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The mode. */
+	*result = vm_value_int32((int32_t)vm_heap_jit_mode(realm->heap));
+	return 0;
 }
 
 /* gc(): collects the heap. */
