@@ -82,6 +82,7 @@ static struct ir_operand emit_convert(struct fe_irgen *gen, enum ir_op op, enum 
 static struct ir_operand float_constant(struct fe_irgen *gen, const struct fe_type *type, const struct zc_fp *fp);
 static struct ir_operand float_one(struct fe_irgen *gen, const struct fe_type *type);
 static struct ir_operand convert_operand(struct fe_irgen *gen, struct ir_operand operand, const struct fe_type *from, const struct fe_type *to);
+static struct ir_operand wide_constant(struct fe_irgen *gen, uint64_t value, unsigned from_width, int from_signed);
 static struct ir_operand truth_operand(struct fe_irgen *gen, struct ir_operand operand, const struct fe_type *type);
 static const struct fe_type *enum_base_type(const struct fe_type *type);
 static struct ir_operand arithmetic_operation(struct fe_irgen *gen, enum fe_punct op, const struct fe_type *type, struct ir_operand left, struct ir_operand right);
@@ -809,6 +810,9 @@ fe_irgen_condition(
 	if (expr->kind == FE_E_INT) {
 		ir_type = fe_type_ir(gen->ctx, expr->type);
 		width = ir_type_size(ir_type) * 8;
+		if (width > 64)
+			zc_internal_error(__FILE__, __LINE__, "a 128-bit integer constant node");
+
 		bits = zc_int_wrap(expr->int_value, width, 0);
 		target = false_block;
 		if (bits != 0)
@@ -1847,9 +1851,19 @@ convert_operand(
 			return operand;
 		}
 
-		/* A constant is converted while the code is generated. */
+		/*
+		 * A constant is converted while the code is generated.  An immediate
+		 * of 128 bits stands for its 64 bits zero-extended, so a negative
+		 * value of that width needs a constant instruction.
+		 */
 		if (operand.kind == IR_OPD_IMM) {
-			bits = zc_int_wrap(operand.u.imm, from_width, from_signed);
+			if (to_width == 128)
+				return wide_constant(gen, operand.u.imm, from_width, from_signed);
+
+			bits = operand.u.imm;
+			if (from_width < 64)
+				bits = zc_int_wrap(bits, from_width, from_signed);
+
 			if (to_width < 64)
 				bits = zc_int_wrap(bits, to_width, 0);
 
@@ -1931,6 +1945,38 @@ convert_operand(
 
 	/* Succeeded: the converted value. */
 	return middle;
+}
+
+/*
+ * Makes the 128-bit operand for a constant of from_width bits, 64 at most,
+ * extended by the signedness of its type: an immediate when the value is not
+ * negative, else the register of a constant instruction.
+ */
+static struct ir_operand
+wide_constant(
+	struct fe_irgen *gen,
+	uint64_t value,
+	unsigned from_width,
+	int from_signed)
+{
+	uint64_t bits;
+	uint64_t high;
+	ir_vreg result;
+
+	bits = zc_int_wrap(value, from_width, from_signed);
+	high = 0;
+	if (from_signed != 0 && (int64_t)bits < 0)
+		high = ~(uint64_t)0;
+
+	/* A value that is not negative is the zero extension an immediate stands for. */
+	if (high == 0)
+		return ir_opd_imm(bits);
+
+	current_block(gen);
+	result = ir_emit_const(&gen->builder, IR_I128, bits, high);
+
+	/* Succeeded: the register that holds the constant. */
+	return ir_opd_vreg(result);
 }
 
 /*
@@ -2442,7 +2488,10 @@ gen_constant(
 		return 0;
 	}
 
-	/* An integer constant is an immediate of the width of its type. */
+	/* An integer constant is an immediate of the width of its type; no literal and no node of the checks has a 128-bit type. */
+	if (ir_type == IR_I128)
+		zc_internal_error(__FILE__, __LINE__, "a 128-bit integer constant node");
+
 	operand = immediate(ir_type, expr->int_value);
 	set_scalar(value, ir_type, operand);
 

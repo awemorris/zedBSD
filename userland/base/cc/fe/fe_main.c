@@ -100,6 +100,15 @@ fe_translate(
 			failed = 1;
 	}
 
+	/* The 128-bit integers are split into 64-bit halves here, so that no later stage sees one. */
+	if (failed == 0 &&
+	    options->syntax_only == 0 &&
+	    diag->error_count == errors_before) {
+		status = ir_wide_run(module);
+		if (status != 0)
+			failed = 1;
+	}
+
 	/* A module the front end made must satisfy the IR rules; a violation is the front end's own mistake. */
 	if (failed == 0 &&
 	    options->syntax_only == 0 &&
