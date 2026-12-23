@@ -174,6 +174,7 @@ static const struct bind_operation element_operations[] = {
 	{ "setAttributeNodeNS", 1, bind_set_attribute_node },
 	{ "removeAttributeNode", 1, bind_remove_attribute_node },
 	{ "getElementsByTagName", 1, bind_get_elements_by_tag_name },
+	{ "getElementsByTagNameNS", 2, bind_get_elements_by_tag_name_ns },
 	{ "getElementsByClassName", 1, bind_get_elements_by_class_name },
 	{ "append", 0, bind_append },
 	{ "prepend", 0, bind_prepend },

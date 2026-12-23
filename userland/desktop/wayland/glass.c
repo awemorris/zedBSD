@@ -47,6 +47,7 @@
 #include <truetype/truetype.h>
 
 #include "userland/desktop/paths.h"
+#include "userland/desktop/typed-log.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -627,6 +628,7 @@ static int glass_ground_dark(const struct kwl_server *server, const struct glass
 static void glass_ground_color(float alpha, float *color);
 static void glass_shape_glass_constants(float *constants);
 static void glass_blur_hold_fired(void *context, struct kwl_timer *timer);
+static const char *glass_codepoint_said(char *room, uint32_t codepoint);
 
 /*
  * Set once, before the look makes its wallpaper (kwl_glass_open): the
@@ -5340,6 +5342,8 @@ glass_cache_glyph(
 	unsigned id;
 	unsigned pending;
 	int error;
+	char codepoint_room[TYPED_LOG_ROOM];
+	const char *said_codepoint;
 
 	/* No cache without room or fonts. */
 	if (atlas->cache_count == 0U || glass->face_count == 0U)
@@ -5516,7 +5520,8 @@ glass_cache_glyph(
 	cell->glyph.advance = metrics.advance;
 	glass->clock++;
 	cell->used = glass->clock;
-	printf("KWL GLASS glyph codepoint=U+%04X size=%u face=%u cell=%u pending=%u scale=%u\n", codepoint, (unsigned)size, which, oldest, pending, atlas->scale);
+	said_codepoint = glass_codepoint_said(codepoint_room, codepoint);
+	printf("KWL GLASS glyph %ssize=%u face=%u cell=%u pending=%u scale=%u\n", said_codepoint, (unsigned)size, which, oldest, pending, atlas->scale);
 
 	/* Succeeded: the glyph. */
 	return &cell->glyph;
@@ -5543,6 +5548,8 @@ glass_cache_color(
 	unsigned per_row;
 	int error;
 	int line;
+	char codepoint_room[TYPED_LOG_ROOM];
+	const char *said_codepoint;
 
 	/*
 	 * The glyph worker decodes it when it runs: the box measured here from
@@ -5578,7 +5585,8 @@ glass_cache_color(
 			cell->glyph.color = 1;
 			glass->clock++;
 			cell->used = glass->clock;
-			printf("KWL GLASS glyph codepoint=U+%04X size=%u face=emoji cell=%u color=1 pending=1\n", codepoint, (unsigned)size, slot);
+			said_codepoint = glass_codepoint_said(codepoint_room, codepoint);
+			printf("KWL GLASS glyph %ssize=%u face=emoji cell=%u color=1 pending=1\n", said_codepoint, (unsigned)size, slot);
 			return &cell->glyph;
 		}
 	}
@@ -5620,7 +5628,8 @@ glass_cache_color(
 	cell->glyph.color = 1;
 	glass->clock++;
 	cell->used = glass->clock;
-	printf("KWL GLASS glyph codepoint=U+%04X size=%u face=emoji cell=%u color=1\n", codepoint, (unsigned)size, slot);
+	said_codepoint = glass_codepoint_said(codepoint_room, codepoint);
+	printf("KWL GLASS glyph %ssize=%u face=emoji cell=%u color=1\n", said_codepoint, (unsigned)size, slot);
 	return &cell->glyph;
 }
 
@@ -5716,6 +5725,8 @@ glass_take_color(
 	struct glass_cached *cell;
 	uint32_t *row;
 	int line;
+	char codepoint_room[TYPED_LOG_ROOM];
+	const char *said_codepoint;
 
 	/* The cell holds another glyph now, or no longer waits. */
 	cell = &atlas->cache[job->slot];
@@ -5727,7 +5738,8 @@ glass_take_color(
 		cell->glyph.pending = 0U;
 		cell->glyph.width = 0U;
 		cell->glyph.height = 0U;
-		printf("KWL GLASS glyph codepoint=U+%04X cell=%u color=1 errno=%d\n", cell->codepoint, job->slot, job->error);
+		said_codepoint = glass_codepoint_said(codepoint_room, cell->codepoint);
+		printf("KWL GLASS glyph %scell=%u color=1 errno=%d\n", said_codepoint, job->slot, job->error);
 		return;
 	}
 
@@ -5754,6 +5766,8 @@ glass_take_cell(
 	const struct kwl_glyph_job *job)
 {
 	struct glass_cached *cell;
+	char codepoint_room[TYPED_LOG_ROOM];
+	const char *said_codepoint;
 
 	/* The cell holds another glyph now, or no longer waits. */
 	cell = &atlas->cache[job->slot];
@@ -5765,7 +5779,8 @@ glass_take_cell(
 		cell->glyph.pending = 0U;
 		cell->glyph.width = 0U;
 		cell->glyph.height = 0U;
-		printf("KWL GLASS glyph codepoint=U+%04X cell=%u errno=%d\n", cell->codepoint, job->slot, job->error);
+		said_codepoint = glass_codepoint_said(codepoint_room, cell->codepoint);
+		printf("KWL GLASS glyph %scell=%u errno=%d\n", said_codepoint, job->slot, job->error);
 		return;
 	}
 
@@ -6862,4 +6877,28 @@ glass_blur_hold_fired(
 {
 	(void)context;
 	(void)timer;
+}
+
+/*
+ * Gives what a glyph's log line says of its character: the code point, with
+ * a space after it, when the environment asks for the typed texts, else
+ * nothing (a glyph may be of what the user typed or copied).
+ */
+static const char *
+glass_codepoint_said(
+	char *room,
+	uint32_t codepoint)
+{
+	int shown;
+
+	/* Nothing, unless asked for. */
+	shown = typed_log_shown();
+	if (!shown)
+		return "";
+
+	/* The field, as it stands in the line. */
+	(void)snprintf(room, TYPED_LOG_ROOM, "codepoint=U+%04X ", codepoint);
+
+	/* Succeeded: the field's text. */
+	return room;
 }

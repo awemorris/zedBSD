@@ -31,6 +31,7 @@
 #include "tablet.h"
 #include "extras.h"
 #include "popup.h"
+#include "userland/desktop/typed-log.h"
 #include <errno.h>
 #include <stdio.h>
 #include <string.h>
@@ -814,6 +815,7 @@ touch_press(
 	int taken;
 	int secret;
 	int on_keys;
+	int shown;
 	char place[KWL_SECRET_PLACE];
 	const char *at;
 
@@ -823,9 +825,10 @@ touch_press(
 	if (!secret)
 		secret = kwl_place_unknown(server, device->place_x / 256, device->place_y / 256);
 	if (!secret) {
-		/* A place on the on-screen keyboard tells the key: said only with --log-frames. */
+		/* A place on the on-screen keyboard tells the key: said only with --log-frames and KL_LOG_TEXT=1. */
 		on_keys = kwl_keyboard_at(device->place_x / 256, device->place_y / 256);
-		at = kwl_secret_place(place, on_keys && !server->log_frames, device->place_x / 256, device->place_y / 256);
+		shown = typed_log_shown();
+		at = kwl_secret_place(place, on_keys && !(server->log_frames && shown), device->place_x / 256, device->place_y / 256);
 		printf("KWL TABLET down device=%s%s direct=%u tilt=%d,%d\n", device->input->path, at,
 		       device->input->direct, tilt_x / 256, tilt_y / 256);
 	}

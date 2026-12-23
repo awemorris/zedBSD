@@ -92,7 +92,6 @@ static const struct reflect_row reflect_rows[] = {
 	{ "label", "label", NULL, 0, 0, 0, REFLECT_STR, BIND_HTML_TRACK_ELEMENT },
 	{ "default", "default", NULL, 0, 0, 0, REFLECT_BOOL, BIND_HTML_TRACK_ELEMENT },
 	{ "dateTime", "datetime", NULL, 0, 0, 0, REFLECT_STR, BIND_HTML_TIME_ELEMENT },
-	{ "htmlFor", "for", NULL, 0, 0, 0, REFLECT_STR, BIND_HTML_TEMPLATE_ELEMENT },
 	{ "align", "align", NULL, 0, 0, 0, REFLECT_STR, BIND_HTML_TABLE_SECTION_ELEMENT },
 	{ "ch", "char", NULL, 0, 0, 0, REFLECT_STR, BIND_HTML_TABLE_SECTION_ELEMENT },
 	{ "chOff", "charoff", NULL, 0, 0, 0, REFLECT_STR, BIND_HTML_TABLE_SECTION_ELEMENT },

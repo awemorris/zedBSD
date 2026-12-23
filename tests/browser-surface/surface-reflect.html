@@ -44,7 +44,6 @@ HTMLTrackElement srclang srclang STR
 HTMLTrackElement label label STR
 HTMLTrackElement default default BOOL
 HTMLTimeElement dateTime datetime STR
-HTMLTemplateElement htmlFor for STR
 HTMLTableSectionElement align align STR
 HTMLTableSectionElement ch char STR
 HTMLTableSectionElement chOff charoff STR
@@ -220,7 +219,7 @@ var ROWS = TABLE.trim().split('\n').map(function (line) {
   var f = line.trim().split(/\s+/);
   return { iface: f[0], member: f[1], attr: f[2], kind: f[3], args: f.slice(4) };
 });
-check('table-size', ROWS.length === 181, String(ROWS.length));
+check('table-size', ROWS.length === 180, String(ROWS.length));
 
 var documentURL = new URL('', document.URL).href;
 
