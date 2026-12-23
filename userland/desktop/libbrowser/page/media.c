@@ -801,8 +801,13 @@ page_media_click(
 	int x,
 	int y)
 {
+	const struct layout_box *box;
 	struct layout_rect rect;
 	struct page_media *media;
+	layout_unit point_x;
+	layout_unit point_y;
+	double at_x;
+	double at_y;
 	double left;
 	double top;
 	double width;
@@ -810,6 +815,7 @@ page_media_click(
 	double bar;
 	double fraction;
 	int found;
+	int placed;
 
 	/* A video with controls, and its box. */
 	media = media_find(page, element);
@@ -819,6 +825,18 @@ page_media_click(
 	found = layout_node_bounds(&page->layout, &element->node, &rect);
 	if (!found)
 		return 0;
+	box = layout_box_of(&page->layout, &element->node);
+	if (box == NULL)
+		return 0;
+
+	/* The point with the transforms on the video and around it undone, as the box was painted (none covers nothing). */
+	point_x = (layout_unit)x * LAYOUT_UNIT;
+	point_y = (layout_unit)y * LAYOUT_UNIT;
+	placed = layout_point_into(box, &point_x, &point_y);
+	if (!placed)
+		return 0;
+	at_x = (double)layout_to_px(point_x);
+	at_y = (double)layout_to_px(point_y);
 	left = (double)layout_to_px(rect.x);
 	top = (double)layout_to_px(rect.y);
 	width = (double)layout_to_px(rect.width);
@@ -830,13 +848,13 @@ page_media_click(
 	bar = height * (double)media_bar_height(media->bitmap.height) / (double)media->bitmap.height;
 
 	/* Above the bar, or on its button: play or pause. */
-	if ((double)y < top + height - bar || (double)x < left + bar) {
+	if (at_y < top + height - bar || at_x < left + bar) {
 		(void)page_media_play(page, element, media->paused);
 		return 1;
 	}
 
 	/* On the track: the time at that place. */
-	fraction = ((double)x - (left + bar)) / (width - bar * 1.5);
+	fraction = (at_x - (left + bar)) / (width - bar * 1.5);
 	if (fraction < 0.0)
 		fraction = 0.0;
 	if (fraction > 1.0)
