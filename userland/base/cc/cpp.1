@@ -681,6 +681,32 @@ line is read once, and a file that is a single
 group is not read again while the macro of the group is defined (this changes
 nothing but the speed).
 .TP
+.BI #include_next " <file>"
+.TQ
+.BI #include_next " \(dqfile\(dq"
+.TQ
+.BI #include_next " tokens"
+Read the text of a file as
+.B #include
+does, but go on with the search from the directory after the one in which the
+file that holds this line was found.
+The directories are taken in the order given for
+.BR #include ,
+with the directories of
+.B \-iquote
+before those of
+.BR \-I ,
+and those of
+.B \-idirafter
+after
+.BR /usr/include .
+In the main file, and in a file that was not found along that search (one named
+by a path that begins with a slash, for example), the search starts from the
+beginning, as for
+.BR #include ;
+the main file draws a warning.
+A file that is not found in the directories after is an error.
+.TP
 .BI "#if " expression
 .TQ
 .BI "#ifdef " name
@@ -703,12 +729,17 @@ In the expression
 .BI defined " name"
 and
 .BI defined( name )
-tell whether a macro is defined, and the seven operators below are known in
+tell whether a macro is defined, and the eight operators below are known in
 every edition:
 .B __has_include
 .RI ( header ),
 whether the header can be found as
 .B #include
+would find it;
+.B __has_include_next
+.RI ( header ),
+whether the header can be found as
+.B #include_next
 would find it;
 .B __has_embed
 .RI ( resource ),
@@ -748,7 +779,8 @@ expanded; with
 .B \-pedantic\-errors
 both give the same value).
 The operators other than
-.B __has_include
+.BR __has_include ,
+.B __has_include_next
 and
 .B __has_embed
 are also taken when a macro of the line expands to them, as with
