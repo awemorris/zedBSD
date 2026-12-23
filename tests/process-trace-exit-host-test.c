@@ -37,6 +37,10 @@
  * wait of the tracer or when the tracer lets go; that the tracer SIGCHLD
  * setting does not reap it; and that a sleeping wait of the parent is woken.
  *
+ * It checks the sleep of a wait: it ends on a cancellation only when the
+ * selection is asked to with PROCESS_WAIT_CANCELABLE, an interrupted sleep
+ * reserves nothing, and a zombie or WNOHANG is answered without sleeping.
+ *
  * It checks that a process group is orphaned, and its stopped members told with
  * SIGHUP and SIGCONT once, by the end of the parent a traced process was taken
  * from, and neither by a tracer that takes the process nor by one that lets it
@@ -254,6 +258,14 @@ waitq_wake_all(struct wait_queue *queue)
 /* What happens while a waiter sleeps; the sleeper must be woken by it. */
 static void (*sleep_hook)(void);
 
+/*
+ * The sleep a case asks to end with EINTR, and what the last sleep was asked
+ * for: how often the queue was slept on and with which flags.
+ */
+static int sleep_interrupts;
+static unsigned sleep_flags;
+static unsigned sleep_calls;
+
 uint64_t waitq_sequence(const struct wait_queue *queue)
 { (void)queue; return 0; }
 
@@ -267,7 +279,13 @@ waitq_sleep(struct wait_queue *queue, struct spinlock *lock,
 
 	(void)observed;
 	(void)deadline;
-	(void)flags;
+	sleep_flags = flags;
+	sleep_calls++;
+
+	/* An interrupted sleep returns with the lock held, as the real one does. */
+	if (sleep_interrupts != 0)
+		return EINTR;
+
 	CHECK(sleep_hook != NULL);
 	CHECK(queue == watched_queue);
 	hook = sleep_hook;
@@ -490,6 +508,9 @@ world_init(void)
 	watched_queue = NULL;
 	watched_wakes = 0;
 	sleep_hook = NULL;
+	sleep_interrupts = 0;
+	sleep_flags = 0;
+	sleep_calls = 0;
 	group_count = 0;
 	kern_memset(&fake_reaper, 0, sizeof(fake_reaper));
 	fake_reaper.task = &fake_reaper;
@@ -2072,6 +2093,75 @@ test_job_joined(void)
 	CHECK(group_count == 6);
 }
 
+/* Checks that a wait left nothing reserved and no lock held. */
+static void
+check_nothing_reserved(void)
+{
+	CHECK(tracee_fx.process.wait_reserved == PROCESS_WAIT_NONE);
+	CHECK(!locks_held());
+}
+
+/*
+ * The sleep of a wait ends on a cancellation only when the caller of the
+ * selection asks for it, and a child that can be reported is reported first.
+ */
+static void
+test_wait_cancelable(void)
+{
+	struct process_wait_event event;
+
+	/* Without the bit the sleep ends on a signal only. */
+	world_init();
+	current_thread = &shell_fx.thread;
+	sleep_interrupts = 1;
+	CHECK(process_wait_select(&shell_fx.process, 30, 0, &event) == -EINTR);
+	CHECK(sleep_calls == 1);
+	CHECK(sleep_flags == WAITQ_INTERRUPTIBLE);
+	check_nothing_reserved();
+
+	/* With the bit it ends on a cancellation too (the waitpid path). */
+	world_init();
+	current_thread = &shell_fx.thread;
+	sleep_interrupts = 1;
+	CHECK(process_wait_select(&shell_fx.process, 30,
+	    PROCESS_WAIT_CANCELABLE, &event) == -EINTR);
+	CHECK(sleep_calls == 1);
+	CHECK(sleep_flags == (WAITQ_INTERRUPTIBLE | WAITQ_CANCELABLE));
+	check_nothing_reserved();
+
+	/* The waitid path, which selects with a mask of its own. */
+	world_init();
+	current_thread = &shell_fx.thread;
+	sleep_interrupts = 1;
+	CHECK(process_wait_select_mask(&shell_fx.process, 30,
+	    PROCESS_WAIT_CANCELABLE, PROCESS_WAIT_EVENT_EXITED,
+	    &event) == -EINTR);
+	CHECK(sleep_calls == 1);
+	CHECK(sleep_flags == (WAITQ_INTERRUPTIBLE | WAITQ_CANCELABLE));
+	check_nothing_reserved();
+
+	/* A zombie is found before anything sleeps. */
+	world_init();
+	current_thread = &shell_fx.thread;
+	sleep_interrupts = 1;
+	tracee_fx.process.state = PROCESS_ZOMBIE;
+	CHECK(process_wait_select(&shell_fx.process, 30,
+	    PROCESS_WAIT_CANCELABLE, &event) == 30);
+	CHECK(sleep_calls == 0);
+	process_wait_abort(&event);
+	check_nothing_reserved();
+
+	/* A wait that must not block reports nothing and does not sleep. */
+	world_init();
+	current_thread = &shell_fx.thread;
+	sleep_interrupts = 1;
+	CHECK(process_wait_select(&shell_fx.process, 30,
+	    WNOHANG | PROCESS_WAIT_CANCELABLE, &event) == 0);
+	CHECK(sleep_calls == 0);
+	check_nothing_reserved();
+	current_thread = NULL;
+}
+
 int
 main(void)
 {
@@ -2118,6 +2208,7 @@ main(void)
 	test_job_traced_by_shell();
 	test_job_parent_setsid();
 	test_job_joined();
+	test_wait_cancelable();
 	printf("process-trace-exit-host-test: PASS\n");
 	return 0;
 }

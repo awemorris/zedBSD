@@ -50,7 +50,7 @@ for page in "$pages"/*.html; do
 	status=$?
 	fails=$(grep -c '^console: SURFACE FAIL ' "$log")
 	passes=$(grep -c '^console: SURFACE PASS ' "$log")
-	done=$(grep -c '^console: SURFACE DONE ' "$log")
+	done=$(grep -cE '^console: SURFACE DONE( |$)' "$log")
 	if [ $status -ne 0 ] || [ "$fails" -ne 0 ] || [ "$done" -ne 1 ] || [ "$passes" -eq 0 ]; then
 		echo "FAIL: $name (status $status, $passes passed, $fails failed, done $done)"
 		grep '^console: SURFACE FAIL ' "$log" | head -20
@@ -69,7 +69,7 @@ run_keys() {
 	status=$?
 	fails=$(grep -c '^SURFACE FAIL ' "$log")
 	passes=$(grep -c '^SURFACE PASS ' "$log")
-	done=$(grep -c '^SURFACE DONE ' "$log")
+	done=$(grep -cE '^SURFACE DONE( |$)' "$log")
 	if [ $status -ne 0 ] || [ "$fails" -ne 0 ] || [ "$done" -ne 1 ] || [ "$passes" -eq 0 ]; then
 		echo "FAIL: $name (status $status, $passes passed, $fails failed, done $done)"
 		grep '^SURFACE FAIL ' "$log" | head -20

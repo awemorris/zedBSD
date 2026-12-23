@@ -89,6 +89,7 @@
 #include "extras.h"
 #include "popup.h"
 #include "subsurface.h"
+#include "userland/desktop/typed-log.h"
 #include <keiland/keiland.h>
 #include <errno.h>
 #include <stdio.h>
@@ -527,6 +528,10 @@ kwl_touch_frame(
 	uint64_t stamp;
 	unsigned slot;
 	unsigned index;
+	int on_keys;
+	int shown;
+	char place[KWL_SECRET_PLACE];
+	const char *at;
 
 	/* A node that is not a known touch screen is ignored. */
 	screen = screen_of(input);
@@ -571,9 +576,12 @@ kwl_touch_frame(
 		if (server->log_frames) {
 			hidden = contact_hidden(server, contact);
 			if (!hidden) {
-				printf("KWL TOUCH report contact=%u x=%d y=%d stamp_ms=%llu host_ms=%llu scan=%u\n", contact_id(screen, slot),
-				       contact->place_x / 256, contact->place_y / 256, (unsigned long long)(stamp / 1000U),
-				       (unsigned long long)(input->frame_time_us / 1000U), screen->msc_present);
+				/* A place on the on-screen keyboard tells the key: said only when the typed texts are asked for. */
+				on_keys = kwl_keyboard_at(contact->place_x / 256, contact->place_y / 256);
+				shown = typed_log_shown();
+				at = kwl_secret_place(place, on_keys && !shown, contact->place_x / 256, contact->place_y / 256);
+				printf("KWL TOUCH report contact=%u%s stamp_ms=%llu host_ms=%llu scan=%u\n", contact_id(screen, slot), at,
+				       (unsigned long long)(stamp / 1000U), (unsigned long long)(input->frame_time_us / 1000U), screen->msc_present);
 			}
 		}
 	}
@@ -1155,6 +1163,7 @@ contact_begin(
 	int inside;
 	int joined;
 	int held;
+	int shown;
 	char place[KWL_SECRET_PLACE];
 	const char *at;
 
@@ -1211,9 +1220,10 @@ contact_begin(
 		if (taken) {
 			contact->route = ROUTE_OSK;
 
-			/* A place on the on-screen keyboard tells the key: said only with --log-frames. */
+			/* A place on the on-screen keyboard tells the key: said only with --log-frames and KL_LOG_TEXT=1. */
 			hidden = contact_hidden(server, contact);
-			at = kwl_secret_place(place, !server->log_frames, x, y);
+			shown = typed_log_shown();
+			at = kwl_secret_place(place, !(server->log_frames && shown), x, y);
 			if (!hidden)
 				printf("KWL TOUCH osk contact=%u%s\n", contact_id(screen, slot), at);
 			return;

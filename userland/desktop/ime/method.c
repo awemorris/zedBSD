@@ -23,6 +23,8 @@
 
 #include "program.h"
 
+#include "userland/desktop/typed-log.h"
+
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
@@ -812,6 +814,8 @@ status_predict(
 	char list[METHOD_PREDICT_LIST];
 	size_t length;
 	unsigned i;
+	char room[TYPED_LOG_ROOM];
+	const char *said;
 
 	/* No words yet. */
 	program = data;
@@ -829,7 +833,10 @@ status_predict(
 
 	/* The answer, with the request's serial. */
 	kl_ime_status_v1_predictions(status, serial, list);
-	printf("ZEDBSD-IME PREDICT serial=%u reading=%s bytes=%zu\n", serial, reading, length);
+
+	/* The log line the tests read: the reading only when asked for. */
+	said = typed_log_text(room, reading);
+	printf("ZEDBSD-IME PREDICT serial=%u reading=%s bytes=%zu\n", serial, said, length);
 }
 
 /*
@@ -847,6 +854,10 @@ status_learn(
 	struct program *program;
 	struct ime_engine *engine;
 	unsigned i;
+	char reading_room[TYPED_LOG_ROOM];
+	char word_room[TYPED_LOG_ROOM];
+	const char *said_reading;
+	const char *said_word;
 
 	UNUSED_PARAMETER(status);
 
@@ -861,6 +872,8 @@ status_learn(
 		break;
 	}
 
-	/* The log line the tests read. */
-	printf("ZEDBSD-IME LEARN reading=%s word=%s\n", reading, word);
+	/* The log line the tests read: the reading and the word only when asked for. */
+	said_reading = typed_log_text(reading_room, reading);
+	said_word = typed_log_text(word_room, word);
+	printf("ZEDBSD-IME LEARN reading=%s word=%s\n", said_reading, said_word);
 }

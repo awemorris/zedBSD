@@ -344,6 +344,45 @@ js_builtin_install_date(
 	return 0;
 }
 
+/*
+ * Splits a time value in UTC milliseconds into its local calendar fields: the
+ * year, the month (1 to 12), the day, the hour, the minute and the second.
+ * The time must be finite.
+ */
+void
+js_date_local_fields(
+	double time,
+	int fields[6])
+{
+	struct date_parts parts;
+
+	/* The local time's parts. */
+	date_split(date_local(time), &parts);
+
+	/* The month counts from 1 here, as people write it. */
+	fields[0] = (int)parts.year;
+	fields[1] = (int)parts.month + 1;
+	fields[2] = (int)parts.date;
+	fields[3] = (int)parts.hours;
+	fields[4] = (int)parts.minutes;
+	fields[5] = (int)parts.seconds;
+}
+
+/*
+ * Reports the current time in milliseconds, as Date.now() reads it: the
+ * host's clock when it keeps one.
+ */
+double
+js_date_current(
+	struct vm_realm *realm)
+{
+	double now;
+
+	/* The same clock the built-ins read. */
+	now = date_now(realm);
+	return now;
+}
+
 /* Date called as a function: the current time as toString writes it. */
 static int
 date_call(

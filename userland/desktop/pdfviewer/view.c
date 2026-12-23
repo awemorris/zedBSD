@@ -39,6 +39,8 @@
 
 #include "viewer.h"
 
+#include "userland/desktop/typed-log.h"
+
 #include <errno.h>
 #include <math.h>
 #include <stdarg.h>
@@ -273,10 +275,20 @@ pv_app_event(
 	struct pv_event local;
 	int sidebar;
 	int taken;
+	int shown;
 
-	/* Each key pressed or repeated is logged for the tests (BUG-111). */
-	if (event->type == PV_EVENT_KEY && event->pressed)
-		pv_log("KEY key=%u modifiers=%u repeat=%d", event->key, event->modifiers, event->repeat);
+	/*
+	 * Each key pressed or repeated is logged for the tests, except on the
+	 * password card, whose keys make the password.  A key's code tells what
+	 * was typed, so it is written only when asked for.
+	 */
+	if (event->type == PV_EVENT_KEY && event->pressed && !app->asking_password) {
+		shown = typed_log_shown();
+		if (shown)
+			pv_log("KEY key=%u modifiers=%u repeat=%d", event->key, event->modifiers, event->repeat);
+		else
+			pv_log("KEY modifiers=%u repeat=%d", event->modifiers, event->repeat);
+	}
 
 	/*
 	 * A key held repeats only where more of the same makes sense (moving,
@@ -2136,6 +2148,15 @@ ask_password(
 	app->choosing = 0;
 	app->dirty = 1;
 
+	/*
+	 * The find field inside the window takes the keys before the card
+	 * does, so it closes: what is typed is the password, never a search.
+	 */
+	pv_find_bar_close(app);
+
+	/* A Find asked for just before is dropped too, so that no field takes the keys. */
+	app->want_find_focus = 0;
+
 	/* The log the tests read; never the password. */
 	pv_log("PASSWORD asked path=%s wrong=%d", path, wrong);
 }
@@ -2251,7 +2272,7 @@ submit_password(
 
 	/* Opens it with the password; a refusal shows the card again, saying so. */
 	error = open_document(app, path, password);
-	memset(password, 0, sizeof(password));
+	explicit_bzero(password, sizeof(password));
 	if (error != 0)
 		return;
 

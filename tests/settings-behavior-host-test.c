@@ -10,6 +10,8 @@
  * pane in terminal settings-page.c when the program provides more than 12
  * items (matching apps/terminal/common/page.c's 13 items, with the 13th
  * item in TERMINAL_PANE_BEHAVIOR).
+ *
+ * cc -std=gnu11 -Wall -Wextra -fsanitize=address,undefined -I. -Iapps/keiland/include tests/settings-behavior-host-test.c userland/desktop/terminal/settings-page.c userland/desktop/terminal/settings-hosts.c -o <out> && <out>
  */
 
 #include "userland/desktop/terminal/settings-page.h"
@@ -118,6 +120,9 @@ int kl_button_width(const struct kl_style *st, const char *label) { (void)st; re
 int kl_button(struct kl_ui *ui, const struct kl_style *st, uint32_t id, const struct kl_rect *r, const char *label, unsigned flags) { (void)ui; (void)st; (void)id; (void)r; (void)label; (void)flags; return 0; }
 int kl_icon_button(struct kl_ui *ui, const struct kl_style *st, uint32_t id, uint32_t idx, const struct kl_rect *r, enum kl_icon icon, int px, unsigned flags) { (void)ui; (void)st; (void)id; (void)idx; (void)r; (void)icon; (void)px; (void)flags; return 0; }
 int kl_switch(struct kl_ui *ui, const struct kl_style *st, uint32_t id, int x, int y, int *on, unsigned flags) { (void)ui; (void)st; (void)id; (void)x; (void)y; (void)on; (void)flags; return 0; }
+int kl_slider(struct kl_ui *ui, const struct kl_style *st, uint32_t id, const struct kl_rect *r, double minimum, double maximum, double step, double *value) { (void)ui; (void)st; (void)id; (void)r; (void)minimum; (void)maximum; (void)step; (void)value; return 0; }
+/* The page asks which parts to draw again only for a lit widget: here always the whole frame. */
+int kl_ui_take_frame(struct kl_ui *ui, struct kl_rect *parts, unsigned capacity, unsigned *count) { (void)ui; (void)parts; (void)capacity; *count = 0U; return KL_FRAME_WHOLE; }
 
 void
 kl_field_set(

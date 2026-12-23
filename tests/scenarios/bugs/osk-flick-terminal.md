@@ -14,6 +14,7 @@ since: ws102-p026
 
 ## 準備
 AAT の image。入力方式を日本語（method 1）にし（helper、終わりに戻す）、App Home から Terminal を開き、`echo ` を打つ。
+session は `KL_LOG_TEXT=1` で起こす（下の確認が log の本文を読むため。無いと本文は `<byte 数>` になる）。
 
 ## 操作と確認
 1. 操作: 右下の角の swipe で flick の panel を開き、kana の面にする。
@@ -28,5 +29,5 @@ AAT の image。入力方式を日本語（method 1）にし（helper、終わ�
 1〜3 の全部。2 の commit が 2 回以上か delete があれば二重入力の再現（fail）。
 
 ## 注記
-OSK の文字・label・key の番号・場所・候補の行（`text=`・`code=`・`word=`・`reading=`・`crect` など）は、compositor を `--log-frames` で起動した時だけ log に出る。
+OSK の文字・label・key の番号・場所・候補の行（`text=`・`code=`・`word=`・`reading=`・`crect` など）は、compositor を `--log-frames` で起動した時だけ log に出る。打った文字そのもの（`text=`・`label=`・`word=`・`reading=`・`first=` の値）は、さらに `KL_LOG_TEXT=1` の時だけで、無ければ `<byte 数>` になる。
 QEMU の osk-guest の `p026` の段（`plan/ws102/tests/osk-guest.sh`）が同じことを英字・数字の面・次のApp・QWERTY の配置まで含めて確かめる。helper は `plan/tools/aat/scenarios/helpers_bugs.py`。
