@@ -733,6 +733,7 @@ static int keyboard_secret(const struct kwl_text_input *input);
 static int keyboard_private(void);
 static void keyboard_press_begins(struct kwl_server *server);
 static int keyboard_detailed(struct kwl_server *server);
+static const char *keyboard_said_place(struct kwl_server *server, char *place, int32_t x, int32_t y);
 static void keyboard_say(struct kwl_server *server, const char *format, ...) PORTABLE_PRINTF(2, 3);
 static void keyboard_candidate_rect(struct kwl_server *server, unsigned slot, int32_t *rect);
 static int keyboard_candidate_at(struct kwl_server *server, int32_t x, int32_t y, unsigned *slot);
@@ -872,7 +873,6 @@ kwl_keyboard_touch_down(
 {
 	char place[KWL_SECRET_PLACE];
 	const char *at;
-	int detailed;
 	int rolled;
 	int taken;
 
@@ -898,8 +898,7 @@ kwl_keyboard_touch_down(
 	}
 
 	/* Succeeded: said for the tests. */
-	detailed = keyboard_detailed(server);
-	at = kwl_secret_place(place, !detailed, x, y);
+	at = keyboard_said_place(server, place, x, y);
 	keyboard_say(server, "KWL OSK touch down id=%u%s taken=%d rollover=%d\n", id, at, taken, rolled);
 	return taken;
 }
@@ -952,7 +951,6 @@ kwl_keyboard_touch_up(
 {
 	char place[KWL_SECRET_PLACE];
 	const char *at;
-	int detailed;
 	int acted;
 
 	/* A finger that does not hold the press. */
@@ -966,8 +964,7 @@ kwl_keyboard_touch_up(
 	/* The press is no finger's now. */
 	if (keyboard.touch_owner == id + 1U)
 		keyboard.touch_owner = 0U;
-	detailed = keyboard_detailed(server);
-	at = kwl_secret_place(place, !detailed, x, y);
+	at = keyboard_said_place(server, place, x, y);
 	keyboard_say(server, "KWL OSK touch up id=%u%s acted=%d\n", id, at, acted);
 	return 1;
 }
@@ -1460,7 +1457,6 @@ keyboard_contact_begin(
 	int open;
 	char place[KWL_SECRET_PLACE];
 	const char *at;
-	int detailed;
 
 	/* The login and lock screens, App Home and Wiseview have no keyboard. */
 	if (server->greeter || server->locked)
@@ -1515,8 +1511,7 @@ keyboard_contact_begin(
 
 	/* Succeeded: the contact is the keyboard's. */
 	keyboard_press_begins(server);
-	detailed = keyboard_detailed(server);
-	at = kwl_secret_place(place, !detailed, x, y);
+	at = keyboard_said_place(server, place, x, y);
 	keyboard_say(server, "KWL OSK press corner=%s source=%s%s\n", keyboard_kind_name(corner), keyboard_source_name(server->shell_source), at);
 	return 1;
 }
@@ -1956,7 +1951,6 @@ keyboard_panel_button(
 	int found;
 	char place[KWL_SECRET_PLACE];
 	const char *at;
-	int detailed;
 
 	/* The release of a press the panel took: a key held acts, the close key closes. */
 	(void)button;
@@ -2120,8 +2114,7 @@ keyboard_panel_button(
 		inside = keyboard_contains(close, server->pointer_x, server->pointer_y);
 		if (inside) {
 			keyboard_hand_point(server, server->pointer_x, server->pointer_y, 1);
-			detailed = keyboard_detailed(server);
-			at = kwl_secret_place(place, !detailed, server->pointer_x, server->pointer_y);
+			at = keyboard_said_place(server, place, server->pointer_x, server->pointer_y);
 			keyboard_say(server, "KWL OSK hand stroke-begin%s\n", at);
 			return 1;
 		}
@@ -2152,8 +2145,7 @@ keyboard_panel_button(
 	}
 
 	/* Succeeded: the press is the panel's. */
-	detailed = keyboard_detailed(server);
-	at = kwl_secret_place(place, !detailed, server->pointer_x, server->pointer_y);
+	at = keyboard_said_place(server, place, server->pointer_x, server->pointer_y);
 	keyboard_say(server, "KWL OSK panel-press%s key=%d\n", at, found);
 	return 1;
 }
@@ -6392,6 +6384,31 @@ keyboard_detailed(
 	/* Succeeded: asked for, and nothing secret now. */
 	frames = kwl_log_frames(server);
 	return frames;
+}
+
+/*
+ * Gives the text a line of a press says its place with: the place tells the
+ * key, so it is said only when the details are logged and the typed texts
+ * are asked for (KL_LOG_TEXT=1), and is empty otherwise.
+ */
+static const char *
+keyboard_said_place(
+	struct kwl_server *server,
+	char *place,
+	int32_t x,
+	int32_t y)
+{
+	const char *at;
+	int detailed;
+	int shown;
+
+	/* Both asked for, and nothing secret now. */
+	detailed = keyboard_detailed(server);
+	shown = typed_log_shown();
+	at = kwl_secret_place(place, !(detailed && shown), x, y);
+
+	/* Succeeded: the place's text, or nothing. */
+	return at;
 }
 
 /*

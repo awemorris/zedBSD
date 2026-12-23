@@ -320,9 +320,8 @@ texts_by_length(
 }
 
 /*
- * An ordinary field: the lines stay; places and times only with
- * --log-frames; characters and which keys only when the typed texts are
- * asked for too.
+ * An ordinary field: the lines stay; times only with --log-frames; places,
+ * characters and which keys only when the typed texts are asked for too.
  */
 static void
 case_ordinary(void)
@@ -349,7 +348,8 @@ case_ordinary(void)
 	before = log_size();
 	type_both();
 	log = log_since(before);
-	check(strstr(log, "KWL OSK panel-press x=") != NULL, "with the option: the place");
+	check(strstr(log, " x=") == NULL, "with the option alone: no place");
+	check(strstr(log, "KWL OSK panel-press key=1") != NULL, "with the option alone: the press is said");
 	check(strstr(log, " ms=") != NULL, "with the option: the time");
 	check(strstr(log, "label=") == NULL, "with the option alone: no label");
 	check(texts_by_length(log), "with the option alone: a text by its length alone");
@@ -364,6 +364,7 @@ case_ordinary(void)
 	check(strstr(log, "label=q") != NULL, "asked for: the label");
 	check(strstr(log, "text=") != NULL, "asked for: the character");
 	check(strstr(log, "row=") != NULL, "asked for: the key's place in the grid");
+	check(strstr(log, "KWL OSK panel-press x=") != NULL, "asked for: the place");
 }
 
 /* Puts the focused field in a kind of content and lets the keyboard follow it. */

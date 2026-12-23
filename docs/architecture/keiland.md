@@ -337,13 +337,16 @@ name typed into a name field, the title of a tab or a notification. The line
 keeps its form and says the text by its length in bytes, as `<6>`
 ([typed-log.h](../../userland/desktop/typed-log.h)). The paths and names of
 files already on the disk are written as they are, and so are the addresses
-and name servers typed for the wired network, which are no secret.
+and name servers typed for the wired network, the SSID of a Wi-Fi network and
+a user's name, which are no secret.
 
 What tells the text in another way is left out as well:
 
 - which key was pressed (its code, row, column or index), in the compositor's
   and the on-screen keyboard's lines, with `--log-frames` too, and in the PDF
-  viewer's;
+  viewer's and the image viewer's;
+- where on the on-screen keyboard a finger, a pen or the pointer was (the
+  place tells the key), with `--log-frames` too;
 - the code point of a glyph the compositor draws into its atlas;
 - the length and the checksum of what is copied, pasted, selected or dragged,
   in every program;
