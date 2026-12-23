@@ -854,6 +854,13 @@ test_separator(void)
 	test.line_markers = 0;
 	expect_output(&test, "\"a\"\"b\" 'c''d'\n");
 
+	/* A quote left open on a text line is no error in the text output: the line is written as it stands, with no space before the quote. */
+	case_init(&test, "don't\nI(x) it's here\nsay \"hi\n");
+	test.options = call;
+	test.option_count = 1;
+	test.line_markers = 0;
+	expect_output(&test, "don't\nx it's here\nsay \"hi\n");
+
 	/* Each run of white space becomes one space, and a line's indentation is dropped. */
 	case_init(&test, "   a   +   b  /* c */  d\n");
 	test.line_markers = 0;

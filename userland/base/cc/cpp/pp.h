@@ -464,6 +464,7 @@ struct pp_state {
 	size_t raw_changes_after;	/* changes_after of the context pp_read_raw last read a token from; 0 for a token of a file */
 	int keep_file_changes;		/* pp_write_text is reading with line markers: open_include and pop_source record file_changes */
 	int keep_pragmas;		/* pp_write_text is reading: #pragma lines are returned as PP_TOKEN_PRAGMA tokens */
+	int text_output;		/* pp_write_text is reading: a quote left open on a text line is a warning, the line is written as it stands */
 	int collecting_arguments;	/* a function-like macro's arguments are being read: a directive line there is an error */
 	unsigned long file_crossings;	/* #include lines carried out and included files left: a macro's name and its '(' have none between them */
 	int ended;			/* END was returned */
