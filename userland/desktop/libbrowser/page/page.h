@@ -431,6 +431,8 @@ struct page {
 	int animations_syncing;
 	/* Set by the walk for those events when no box had an animation or a transition (boxes that take new painted values keep it so). */
 	int motions_none;
+	/* The motions' count of the transitions they cancelled (css_motions_cancels) at the last walk for those events. */
+	uint32_t motions_cancels;
 	/* Set while a layout runs (one asked for meanwhile is not started, and what would run a script waits for page_set_time). */
 	int laying_out;
 	/* Set by a layout that found every sheet and web font in: page_set_time resolves document.fonts.ready. */
