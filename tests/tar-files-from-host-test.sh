@@ -9,28 +9,95 @@
 # runs it by the name tar in WORKDIR (default: a new directory under
 # build/tmp, whose path is printed).  When the host has GNU tar, the names it
 # archives from the same list are compared where the two are meant to agree.
+# SRC_PAX names another directory of the source to test.
 # Nothing of WORKDIR is removed.
 #
 # Prints PASS or FAIL per check and exits 1 if one failed.
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
 set -u
 ROOT=$(cd "$(dirname -- "$0")/.." && pwd)
+SOURCE=${SRC_PAX:-$ROOT/userland/base/pax}
 CC=${CC:-cc}
 mkdir -p "$ROOT/build/tmp"
 WORK=${1:-$(mktemp -d "$ROOT/build/tmp/tar-files-from.XXXXXX")}
-mkdir -p "$WORK/bin" "$WORK/run"
+mkdir -p "$WORK/bin/bad" "$WORK/run"
 echo "work directory: $WORK"
 TMPDIR=$WORK
 export TMPDIR
 
 $CC -std=c11 -D_DEFAULT_SOURCE -D_GNU_SOURCE -O1 -g -Wall -Wextra -Werror \
     -fsanitize=address,undefined -fno-sanitize-recover=all -I"$ROOT" \
-    "$ROOT"/userland/base/pax/*.c -o "$WORK/bin/tar" >"$WORK/build.log" 2>&1 || {
+    "$SOURCE"/*.c -o "$WORK/bin/tar" >"$WORK/build.log" 2>&1 || {
 	echo "BUILD FAILED"
 	cat "$WORK/build.log"
 	exit 1
 }
 TAR=$WORK/bin/tar
+
+# A tar for which a list named *.bad breaks off in its second line with a read
+# error, after which the file says that it is at its end.  It reads the lists
+# with the getdelim of src/libc, which returns the piece it has read and tries
+# again when called again; that of the host may do neither.
+cat >"$WORK/bad-list.c" <<'EOF'
+#define _GNU_SOURCE
+#include <errno.h>
+#include <limits.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/types.h>
+
+#define getdelim read_line
+
+ssize_t read_line(char **line, size_t *capacity, int delimiter, FILE *file);
+FILE *open_list(const char *path, const char *mode);
+
+/* Gives "a\nb" first, then an error, then the end of the file. */
+static ssize_t
+bad_read(void *cookie, char *buffer, size_t size)
+{
+	int *step = cookie;
+
+	(void)size;
+	(*step)++;
+	if (*step == 1) {
+		memcpy(buffer, "a\nb", 3);
+		return 3;
+	}
+	errno = EIO;
+	return *step == 2 ? -1 : 0;
+}
+
+/* Opens a file as fopen does, or a list that cannot be read to its end. */
+FILE *
+open_list(const char *path, const char *mode)
+{
+	static int step;
+	cookie_io_functions_t functions = { .read = bad_read };
+	size_t length = strlen(path);
+
+	step = 0;
+	if (length > 4 && strcmp(path + length - 4, ".bad") == 0)
+		return fopencookie(&step, mode, functions);
+	return fopen(path, mode);
+}
+
+EOF
+awk '/^ssize_t$/ { held = $0; next }
+    held != "" && $0 == "getdelim(" { print held; on = 1 }
+    { held = "" }
+    on { print } on && /^}$/ { exit }' "$ROOT/src/libc/openbsd.c" >>"$WORK/bad-list.c"
+{ grep -q '^getdelim($' "$WORK/bad-list.c" &&
+    $CC -std=c11 -O1 -g -Wall -Wextra -Werror -c "$WORK/bad-list.c" -o "$WORK/bad-list.o" &&
+    $CC -std=c11 -D_DEFAULT_SOURCE -D_GNU_SOURCE -Dfopen=open_list -Dgetdelim=read_line \
+    -O1 -g -Wall -Wextra -Werror \
+    -fsanitize=address,undefined -fno-sanitize-recover=all -I"$ROOT" \
+    "$SOURCE"/*.c "$WORK/bad-list.o" -o "$WORK/bin/bad/tar"; } >"$WORK/build-bad.log" 2>&1 || {
+	echo "BUILD FAILED"
+	cat "$WORK/build-bad.log"
+	exit 1
+}
 GNU=
 case $(tar --version 2>/dev/null) in
 *GNU*)
@@ -166,7 +233,8 @@ refused "standard input twice" "asked for twice" -T - -T - <lab
 "$TAR" -c -f all.tar a b d e 'g[1]'
 status=0
 "$TAR" -t -T - <all.tar >out 2>err || status=$?
-report "the archive and the list both on standard input" "2 0" "$status $(wc -c <out | tr -d ' ')"
+report "the archive and the list both on standard input" "2 0 tar: standard input is asked for twice" \
+    "$status $(wc -c <out | tr -d ' ') $(cat err)"
 
 # Names that begin with a dash.
 printf 'a\n-dash\n' >ld
@@ -175,6 +243,8 @@ printf '  -C d\nx\n' >ldc
 refused "an option in a list" "ldc:1:" -T ldc
 create "--verbatim-files-from" "0: a -dash " --verbatim-files-from -T ld
 same "--verbatim-files-from" --verbatim-files-from -T ld
+refused "--verbatim-files-from is not for the list before it" "ld:2: -dash" -T ld --verbatim-files-from -T la
+create "--verbatim-files-from is for the list after it" "0: a a -dash " -T la --verbatim-files-from -T ld
 printf './-dash\n' >lds
 create "./ before the dash" "0: -dash " -T lds
 refused "--verbatim-files-from too late" "must come before" -T ld --verbatim-files-from
@@ -200,6 +270,10 @@ create "a list of empty lines" "0: " -T lblank
 refused "no list and no operand" "empty archive"
 refused "a list that is not there" "nosuchlist" -T nosuchlist
 refused "a list that is a directory" "list of names" -T d
+echo kept >kept.tar
+status=0
+"$WORK/bin/bad/tar" -c -f kept.tar -T cut.bad 2>err || status=$?
+report "a list whose reading fails in a line" "2 kept 1" "$status $(cat kept.tar) $(grep -c 'cut.bad: .*[Ii]nput/output error' err)"
 status=0
 "$TAR" -c -f out.tar -T 2>err || status=$?
 report "-T with nothing after it" 2 "$status"

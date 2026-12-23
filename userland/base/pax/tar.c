@@ -275,7 +275,7 @@ tar_usage(
 {
 	fprintf(stderr,
 		"usage: tar {c|r|t|x}[vzOmpo][f archive] [-C directory] [-T list] [file ...]\n"
-		"       tar -c [-vz] [-f archive] [-C directory] [-T list] file ...\n"
+		"       tar -c [-vz] [-f archive] [-C directory] [-T list] [file ...]\n"
 		"       tar -t [-vz] [-f archive] [-T list] [pattern ...]\n"
 		"       tar -x [-vzOmp] [-f archive] [-C directory] [-T list] [--strip-components n] [pattern ...]\n");
 }
@@ -802,6 +802,7 @@ tar_read_list(
 	ssize_t length;
 	unsigned long line_number;
 	int separator;
+	int failed;
 	int ended;
 	int error;
 
@@ -818,6 +819,11 @@ tar_read_list(
 		errno = 0;
 		length = getdelim(&line, &capacity, separator, file);
 		if (length < 0)
+			break;
+
+		/* What came before a read error is only a piece of a name. */
+		failed = ferror(file);
+		if (failed)
 			break;
 		line_number++;
 
@@ -867,8 +873,9 @@ tar_read_list(
 
 	/* The names stop at the end of the list, or where it could not be read. */
 	free(line);
+	failed = ferror(file);
 	ended = feof(file);
-	if (!ended) {
+	if (failed || !ended) {
 		warn_path("read the list of names", list->value);
 		return -1;
 	}
