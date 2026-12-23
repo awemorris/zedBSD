@@ -2162,6 +2162,8 @@ struct css_record_flag {
  *    from another element's is)
  *  - font_inherited: the font size the element shows, measured from the size its parent shows, when that is not the size the
  *    parent goes to (a transition of the parent's runs); 0: the style's own
+ *  - font_animated: the font size the animations started from when they gave the element another (the size it shows without
+ *    them); 0: they did not
  */
 struct css_cascade_record {
 	struct css_record_flag flags[CSS_RECORD_FLAGS];
@@ -2172,6 +2174,7 @@ struct css_cascade_record {
 	int stop;
 	float em_size;
 	float font_inherited;
+	float font_animated;
 };
 
 /* What a cascade's parts took, filled in while set (css_engine_set_times, css_lane_set_times): nanoseconds and counts. */
