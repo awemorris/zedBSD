@@ -2277,8 +2277,8 @@ uint64_t css_engine_restyle_hits(const struct css_engine *engine);
 uint64_t css_engine_arena_bytes(const struct css_engine *engine);
 /* Gives the style the engine keeps for an element as it is (nothing computed, no one told), or NULL when it keeps none or a stale one. */
 const struct css_style *css_engine_kept_style(struct css_engine *engine, const struct dom_element *element);
-/* Tells whether a style makes its box a stacking context without an integer z-index. */
-int css_style_makes_context(const struct css_style *style);
+/* Tells whether a style makes its box a stacking context without an integer z-index; contained: layout and paint containment apply to the box. */
+int css_style_makes_context(const struct css_style *style, int contained);
 /* Tells whether two styles of an element differ only in what is painted of its own box or in its transform (not in what any box is made of); root: the element is the document's root. */
 int css_style_paint_only(const struct css_style *kept, const struct css_style *style, int root);
 /* Gives a style another's fill and stroke and the properties that go with them (what an inline svg's picture is drawn of). */
@@ -2702,8 +2702,8 @@ void css_transform_list_matrix(const struct css_transform_op *ops, int count, fl
 void css_transform_list_matrix3d(const struct css_transform_op *ops, int count, float width, float height, double *out);
 /* The matrix of a style's own transform: translate, rotate, scale, then the functions of transform; with no origin. */
 void css_transform_own_matrix(const struct css_style *style, float width, float height, struct css_matrix *out);
-/* Whether a box of a style is the containing block of the fixed boxes inside it (root: the box is the document's root). */
-int css_style_contains_fixed(const struct css_style *style, int root);
+/* Whether a box of a style is the containing block of the fixed boxes inside it (root: the box is the document's root; contained: layout and paint containment apply to it). */
+int css_style_contains_fixed(const struct css_style *style, int root, int contained);
 /* How many layers a style's background has (the length of its background-image list; at least one). */
 int css_background_layer_count(const struct css_style *style);
 /* Resolves the entries of a style's background lists that belong to a layer (a list shorter than the layers repeats). */

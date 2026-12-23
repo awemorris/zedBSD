@@ -3565,7 +3565,8 @@ cascade_style_same_but_custom(
  * z-index: an opacity under one, a filter or a backdrop filter, a clip-path,
  * a transform, isolation, a blend mode, a will-change that names a property
  * that makes one, layout or paint containment (which content-visibility
- * brings), or a fixed or sticky position.
+ * brings) when contained tells it applies to the box, or a fixed or sticky
+ * position.
  * https://drafts.csswg.org/css-color-3/#transparency
  * https://drafts.fxtf.org/filter-effects-2/#BackdropFilterProperty
  * https://drafts.fxtf.org/css-masking-1/#the-clip-path
@@ -3577,7 +3578,8 @@ cascade_style_same_but_custom(
  */
 int
 css_style_makes_context(
-	const struct css_style *style)
+	const struct css_style *style,
+	int contained)
 {
 	/* The effects that paint the box and its content as one. */
 	if (style->opacity < 1.0f || style->filter_count != 0 || style->backdrop_filter_count != 0 || style->clip_url != NULL ||
@@ -3586,8 +3588,8 @@ css_style_makes_context(
 	    style->mask_image != NULL || style->mask_gradient != NULL)
 		return 1;
 
-	/* Layout or paint containment. */
-	if ((style->contain & 6U) != 0 || style->content_visibility != 0)
+	/* Layout or paint containment, where it applies. */
+	if (contained && ((style->contain & 6U) != 0 || style->content_visibility != 0))
 		return 1;
 
 	/* A fixed or sticky box, z-index auto or not. */
@@ -3643,7 +3645,7 @@ css_style_paint_only(
 		return 0;
 	if ((kept->shadow_count != 0) != (style->shadow_count != 0))
 		return 0;
-	if (css_style_makes_context(kept) != css_style_makes_context(style))
+	if (css_style_makes_context(kept, 1) != css_style_makes_context(style, 1))
 		return 0;
 	if (style->shape_outside != NULL && memcmp(kept->radius, style->radius, sizeof(style->radius)) != 0)
 		return 0;
@@ -5495,7 +5497,8 @@ css_initial_style(
  * Tells whether a box of a style is the containing block of the fixed boxes
  * inside it: a transform, a filter or a backdrop filter (not the root's), a
  * will-change that names one of those, paint or layout containment, or a
- * content-visibility that is not visible (which contains the paint).
+ * content-visibility that is not visible (which contains the paint), the
+ * last two when contained tells containment applies to the box.
  * https://drafts.csswg.org/css-transforms-1/#containing-block-for-all-descendants
  * https://drafts.fxtf.org/filter-effects-1/#FilterProperty
  * https://drafts.csswg.org/css-contain-2/#containment-paint
@@ -5503,7 +5506,8 @@ css_initial_style(
 int
 css_style_contains_fixed(
 	const struct css_style *style,
-	int root)
+	int root,
+	int contained)
 {
 	/* A transform or a perspective, or a will-change that names a property that makes one. */
 	if (style->transform_set || style->transform_own != 0 || style->perspective.unit != CSS_UNIT_NONE ||
@@ -5515,7 +5519,7 @@ css_style_contains_fixed(
 		return 1;
 
 	/* Layout or paint containment, which content-visibility auto and hidden bring. */
-	return (style->contain & 6U) != 0 || style->content_visibility != 0;
+	return contained && ((style->contain & 6U) != 0 || style->content_visibility != 0);
 }
 
 /* Makes one URL of a style attribute's declaration absolute with the engine's resolver; one it cannot resolve stays. */
