@@ -223,9 +223,13 @@ tree, so the rule that waits for that tree to be extracted is here as well.
   rules between stamps.
 - `firmware-licenses` runs, one after another, the license confirmation of each selected firmware package
   (`yes | make firmware-licenses`).
-- When the configuration stamp (`$(BUILD)/.package-config`) or `userland.mk` itself changes, the make of every package is
+- When the configuration stamp (`$(BUILD)/.package-config`: the configuration file, the command line's variables and the
+  flags the platform gives the packages) or `userland.mk` itself changes, the make of every package is
   run again. The make of one package is run again when a file of its directory changes, is added or is taken away (the
-  list of the files is kept in `$(BUILD)/packages/<name>/sources`).
+  list of the files is kept in `$(BUILD)/packages/<name>/sources`), and when a file its last make read changes or is taken
+  away, wherever it is: the package's make writes the sources, data, headers and makefiles it read to
+  `$(BUILD)/packages/<name>/inputs`. A Makefile whose own rule reads a file outside its directory adds it to
+  `STANDALONE_INPUTS`.
 - Records: a package's make writes `$(BUILD)/packages/<name>/root-files`, the list of the files it puts in the root with
   their modes, and `userland.mk` writes `needs` beside it, the names of the packages made before it. The root tree is
   assembled from these records.
