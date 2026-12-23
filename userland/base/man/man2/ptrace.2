@@ -63,7 +63,8 @@ that changes it.
 .B PT_DETACH
 End the trace.
 The single-stepping of every thread is turned off, its hardware debug points
-are removed, and the process continues.
+are removed, the process goes back to the parent it was taken from, and it
+continues.
 A step or a debug point that another request sets meanwhile is taken back too.
 .TP
 .B PT_CONTINUE
@@ -182,6 +183,26 @@ or
 At most 8 points can be set.
 The set is given as a whole, and the call is refused as a whole if the
 processor cannot hold it.
+.SS The parent of a traced process
+A process that
+.B PT_ATTACH
+takes away from its parent is still a child for that parent to wait for.
+While it is traced, a
+.BR wait (2)
+of the parent has nothing to report about it: it sleeps, or returns 0 with
+.BR WNOHANG ,
+instead of failing with
+.BR ECHILD .
+.PP
+When the traced process ends, its status is reported to the tracer first.
+That wait does not reap it: the process goes back to its parent, which is sent
+.B SIGCHLD
+and reports and reaps it, and its CPU time is counted for that parent only.
+A tracer that ends lets go of its processes in the same way, ended or not.
+A tracer that ignores
+.B SIGCHLD
+does not have such a process reaped for it.
+When the parent has ended meanwhile, the process with ID 1 takes its place.
 .SS Stops
 After the traced process calls
 .BR execve (2)
