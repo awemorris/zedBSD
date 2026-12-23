@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Turns a binary PPM into a PNG with the same pixels (ws138-p001).
+"""Turns a binary PPM into a PNG with the same pixels.
 
     userland/desktop/wallpapers/ppm-to-png.py IN.ppm OUT.png [--filter=best|none|up]
 
@@ -8,8 +8,8 @@ takes the filter (None, Sub, Up, Average or Paeth) whose filtered bytes, read as
 absolute sum, the way libpng chooses by default.  After writing, the PNG is decoded again here and its pixels are
 compared with the PPM's byte for byte; the exit status is 1 when they differ.
 
-write_png() and read_png() are imported by generate.py (the bundled wallpapers) and by the WS138 tests.  Only the
-Python standard library is used.
+write_png() and read_png() are imported by generate.py (the bundled wallpapers) and by tests.  Only the Python
+standard library is used.
 Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
 """
 import struct
