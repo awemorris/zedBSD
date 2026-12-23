@@ -345,6 +345,48 @@ page_view_transition_tick(
 }
 
 /*
+ * Brings the shown tree to where the named boxes of the new state are in the page's layout, as each update of the
+ * rendering does: the group of a box that grew or moved since goes to its new rectangle, and its new image has the shape
+ * of what the box is now (its content is painted live, and would be squeezed into the old shape).  Returns whether a
+ * rectangle changed; the page is to be laid out again then, for the boxes of the tree alone.
+ */
+int
+page_view_transition_follow(
+	struct page *page)
+{
+	struct layout_transition_name *entry;
+	const struct layout_box *box;
+	struct layout_rect rect;
+	size_t index;
+	int moved;
+
+	/* Only a tree that is shown, over a layout that stands. */
+	if (!page->transition_on || !page->transition.show || !page->laid_out || page->layout.root == NULL)
+		return 0;
+
+	/* Each name of the new state but the root's, which is the viewport (one whose box is gone keeps the last it had). */
+	moved = 0;
+	for (index = 0; index < page->transition.count; index++) {
+		entry = &page->transition.names[index];
+		if (!entry->has_new || entry->is_root)
+			continue;
+		box = layout_transition_box(&page->transition, page->layout.root, entry->name, 0);
+		if (box == NULL || box->fragmented || !layout_transition_box_rect(box, &rect))
+			continue;
+		if (rect.x == entry->new_rect.x && rect.y == entry->new_rect.y &&
+		    rect.width == entry->new_rect.width && rect.height == entry->new_rect.height)
+			continue;
+		entry->new_rect = rect;
+		moved = 1;
+	}
+
+	/* Only the boxes of the tree read the rectangles: the others may be taken from this layout, as when the time moves. */
+	if (moved)
+		page->transition_frame++;
+	return moved;
+}
+
+/*
  * Computes the style of a view transition pseudo-element of the root element, each inheriting from the one
  * above it (the group's classes are the entry's of the name when there is a transition).
  */

@@ -420,6 +420,24 @@ layout_reuse_store(
 }
 
 /*
+ * Tells how many line stores the previous tree's box of a box's element still has to give to anonymous blocks.
+ */
+size_t
+layout_reuse_spares_left(
+	const struct layout_tree *tree,
+	const struct layout_box *box)
+{
+	const struct reuse_entry *entry;
+
+	if (tree->reuse == NULL || box->node == NULL)
+		return 0;
+	entry = reuse_find(tree->reuse, box->node);
+	if (entry == NULL)
+		return 0;
+	return entry->spare_count - entry->spare_next;
+}
+
+/*
  * Gives the rows of a list box that the box of the same select in the previous tree holds, when making them again would
  * give the same: nothing under the select changed since (an option or optgroup that came, went, or whose text, attributes,
  * state or style changed what is laid out marks the select), the engine holds the select's style as it computed it, the
@@ -694,13 +712,6 @@ reuse_sealed_local(
 		return 0;
 	if (box->style->writing_mode != CSS_WRITING_HORIZONTAL_TB || box->style->shape_outside != NULL)
 		return 0;
-	if ((box->style->transform_set != 0 || box->style->transform_own != 0) && layout_bakes_scale(box)) {
-		struct css_matrix matrix;
-
-		css_transform_own_matrix(box->style, 0.0f, 0.0f, &matrix);
-		if (css_matrix_is_scale(&matrix) && (matrix.a != 1.0 || matrix.d != 1.0))
-			return 0;
-	}
 	if (box->style->container_type != 0)
 		return 0;
 	if (box->control != 0)
@@ -954,6 +965,13 @@ layout_reuse_graft(
 	if (box->reuse_width != containing_width || box->reuse_height != tree->containing_height ||
 	    box->reuse_inputs != reuse_inputs(tree, box, own_context, 0))
 		return 0;
+
+	/*
+	 * A measurement since (or what the container made of the auto margins) may have left other margins and paddings: they are
+	 * those of this containing block, as a layout would make them.
+	 */
+	layout_box_model(box, containing_width);
+	layout_auto_margins(box, containing_width);
 	box->reuse_skipped = 1;
 	tree->reuse_grafts++;
 	*grafted = 1;
@@ -1026,7 +1044,7 @@ reuse_shift_blocks(
 	}
 }
 
-/* Moves the floats and inline blocks among the inline content of a block (the inline boxes and the text stay where they are). */
+/* Moves the floats, the inline blocks and the replaced pieces among the inline content of a block (the inline boxes and the text stay where they are). */
 static void
 reuse_shift_inlines(
 	struct layout_box *first,
@@ -1039,7 +1057,7 @@ reuse_shift_inlines(
 	if (depth > LAYOUT_DEPTH_MAX)
 		return;
 	for (child = first; child != NULL; child = child->next) {
-		if (child->floating != CSS_FLOAT_NONE || child->atomic || child->svg_foreign || child->out_of_flow) {
+		if (child->floating != CSS_FLOAT_NONE || child->atomic || child->kind == LAYOUT_REPLACED || child->out_of_flow) {
 			child->x += x;
 			child->y += y;
 			child->abs_x += x;

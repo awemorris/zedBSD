@@ -895,6 +895,14 @@ svg_size(
 	if (!stretch && out_width > 0 && out_height > 0 && paint != NULL && paint->style != NULL && paint->style->zoom_eff > 0.0f)
 		zoom = paint->style->zoom_eff;
 
+	/* A picture drawn larger for its box's transform to scale has units as much larger. */
+	if (!stretch &&
+	    out_width > 0 &&
+	    out_height > 0 &&
+	    paint != NULL &&
+	    paint->magnify > 0.0f)
+		zoom *= paint->magnify;
+
 	/* A size larger than a bitmap's bound is scaled down, keeping the ratio. */
 	shrink = 1.0f;
 	if (out_width <= 0 && width > (float)SVG_SIDE_MAX)

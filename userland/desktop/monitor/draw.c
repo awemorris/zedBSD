@@ -20,12 +20,27 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* The layers' surfaces and edges, from the back (0) to the front (2). */
-static const uint32_t layer_surface[3] = { TOKEN_SURFACE_0, TOKEN_SURFACE_1, TOKEN_SURFACE_2 };
-static const uint32_t layer_edge[3] = { TOKEN_EDGE_0, TOKEN_EDGE_1, TOKEN_EDGE_2 };
-
 static void draw_vertex(struct sm_scene *scene, float x, float y, float lx, float ly, const float *shape, struct sm_color color, struct sm_color second);
 static void draw_use(struct sm_scene *scene, unsigned pipe, size_t first);
+
+/*
+ * A ground or an edge of the monitor's (0xRRGGBB): its own colour in the
+ * light appearance, and in the dark one the other, moved with the desktop's
+ * ground.
+ */
+uint32_t
+sm_ground(
+	uint32_t own,
+	uint32_t dark)
+{
+	kl_color moved;
+	kl_color chosen;
+
+	/* The monitor's own does not move: the desktop's light ground is none of it. */
+	moved = kl_theme_follow(own, dark);
+	chosen = kl_theme_choose(own, moved);
+	return (uint32_t)chosen;
+}
 
 /*
  * A colour token (0xRRGGBB) with an alpha, as floats.
@@ -276,8 +291,22 @@ sm_draw_plate(
 	unsigned layer,
 	float radius)
 {
-	/* The plate in its layer's colours. */
-	sm_draw_round(scene, box->x, box->y, box->width, box->height, radius, sm_rgb(layer_surface[layer], 1.0f), sm_rgb(layer_edge[layer], 1.0f));
+	uint32_t surface;
+	uint32_t edge;
+
+	/* The layer's colours, from the back (0) to the front (2). */
+	surface = TOKEN_SURFACE_0;
+	edge = TOKEN_EDGE_0;
+	if (layer == 1U) {
+		surface = TOKEN_SURFACE_1;
+		edge = TOKEN_EDGE_1;
+	} else if (layer >= 2U) {
+		surface = TOKEN_SURFACE_2;
+		edge = TOKEN_EDGE_2;
+	}
+
+	/* The plate in them. */
+	sm_draw_round(scene, box->x, box->y, box->width, box->height, radius, sm_rgb(surface, 1.0f), sm_rgb(edge, 1.0f));
 }
 
 /*

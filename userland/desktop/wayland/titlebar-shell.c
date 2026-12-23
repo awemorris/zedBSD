@@ -1974,6 +1974,8 @@ shell_draw_button(
 	unsigned icon;
 	unsigned enabled;
 	unsigned checked;
+	unsigned labelled;
+	unsigned part;
 	unsigned kept;
 	int32_t label_width;
 	int hovered;
@@ -1988,7 +1990,12 @@ shell_draw_button(
 		icon = shell_icon(control->role);
 	}
 
-	/* A checked control sits on a white knob. */
+	/* A wide generic or primary control shows its label, any other its icon. */
+	labelled = 0;
+	if (control != NULL && (control->role == KWL_CONTROL_GENERIC || control->role == KWL_CONTROL_PRIMARY_ACTION) && width > size)
+		labelled = 1;
+
+	/* A checked control sits on a knob of its own ground. */
 	if (checked != 0U) {
 		shell_ground(server, 0.95f * fade, ground);
 		glass_draw_solid(server, command, (float)x + 1.0f, (float)y + 1.0f, (float)width - 2.0f, (float)size - 2.0f, (float)(size / 2 - 1), ground);
@@ -2003,17 +2010,22 @@ shell_draw_button(
 		glass_draw_solid(server, command, (float)x, (float)y, (float)width, (float)size, (float)(size / 2), ground);
 	}
 
+	/* A checked label on the dark appearance's ground is in the accent made for text, which reads on it. */
+	part = KWL_ACCENT_FILL;
+	if (labelled != 0U && server->dark != 0)
+		part = KWL_ACCENT_TEXT;
+
 	/* The icon (the accent the user chose when checked, as it is), or a label, pale when it does nothing. */
 	shell_colour(colour, ink, fade);
 	kept = server->keep_colours;
 	if (checked != 0U) {
-		kwl_accent_colour(server, server->dark, KWL_ACCENT_FILL, 1.0f, accent);
+		kwl_accent_colour(server, server->dark, part, 1.0f, accent);
 		shell_colour(colour, accent, fade);
 		kept = kwl_accent_as_is(server);
 	}
 	if (enabled == 0U)
 		colour[3] *= 0.35f;
-	if (control != NULL && (control->role == KWL_CONTROL_GENERIC || control->role == KWL_CONTROL_PRIMARY_ACTION) && width > size) {
+	if (labelled != 0U) {
 		label_width = glass_text_width(server, SIZE_BAR, control->label);
 		glass_draw_text(server, command, SIZE_BAR, x + (width - label_width) / 2, y + size / 2 + 5, control->label, width, colour);
 	} else {
@@ -3119,7 +3131,7 @@ shell_draw_drop_part(
 	glass_draw_solid(server, command, (float)x - 1.0f, (float)y + 1.0f, (float)width + 2.0f, (float)size - 2.0f, 9.0f, colour);
 	kwl_accent_done(server, kept);
 
-	/* The face within it: the ground's white (mapped in the dark appearance), tinted with the accent. */
+	/* The face within it: a control's ground, tinted with the accent. */
 	shell_ground(server, 0.95f * fade, colour);
 	glass_draw_solid(server, command, (float)x + 1.0f, (float)y + 3.0f, (float)width - 2.0f, (float)size - 6.0f, 7.0f, colour);
 	kwl_accent_colour(server, server->dark, KWL_ACCENT_FILL, 0.16f * fade, colour);
@@ -4045,9 +4057,9 @@ shell_colour(
 }
 
 /*
- * Makes the colour of a control's ground at an opacity: white, which the
- * dark appearance maps; black while the colours are kept (a window docked in
- * the system bar, drawn as it is) in the dark appearance.
+ * Makes the colour of a control's ground at an opacity: white in the light
+ * appearance; in the dark one the system bar's black once it is drawn, a
+ * window docked in the bar included (titlebar-policy.h).
  */
 static void
 shell_ground(

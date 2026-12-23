@@ -1324,6 +1324,7 @@ page_start_scripts(
 	host.selector_engine = page_selector_engine;
 	host.node_box = page_node_box;
 	host.node_scroll_box = page_node_scroll_box;
+	host.node_local_point = page_node_local_point;
 	host.intersections = page_intersections;
 	host.frames_note = page_frames_note;
 	host.pseudo_box = page_pseudo_box;

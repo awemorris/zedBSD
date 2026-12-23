@@ -149,13 +149,14 @@
  * The desk around the page: a soft wash like the desktop's blurred landscape --
  * pale sky at the top, a light haze a little below the middle, pale leaf
  * green at the bottom; in the dark appearance the system bar's black, a
- * little lighter in the haze; the page stays white paper) -- and the page's
+ * little lighter in the haze; all three move with the desktop's ground
+ * (main_desk_color), and the page stays white paper -- and the page's
  * slate shadow: its colour, its darkest alpha, how many pixels it fades over
  * and how far it drops below the page.
  */
-#define MAIN_DESK_TOP		kl_theme_choose(0xd9e6f5ffU, 0x21262fffU)
-#define MAIN_DESK_HAZE		kl_theme_choose(0xeef3f6ffU, 0x242932ffU)
-#define MAIN_DESK_BOTTOM	kl_theme_choose(0xdfecd6ffU, 0x1f232bffU)
+#define MAIN_DESK_TOP		main_desk_color(0xd9e6f5U, 0x21262fU)
+#define MAIN_DESK_HAZE		main_desk_color(0xeef3f6U, 0x242932U)
+#define MAIN_DESK_BOTTOM	main_desk_color(0xdfecd6U, 0x1f232bU)
 #define MAIN_DESK_HAZE_SHARE	0.58f
 #define MAIN_SHADOW_COLOR	0x1f3a6600U
 #define MAIN_SHADOW_ALPHA	44
@@ -526,6 +527,7 @@ static void app_draw(struct notes_app *app);
 static VkResult app_picture(struct notes_app *app, const struct notes_page *page, struct notes_view *view);
 static struct notes_frame *app_page_frame(struct notes_app *app, const struct notes_page *page, float scale, int *clear);
 static void app_desk(struct notes_app *app, const struct notes_view *view, float width, float height);
+static uint32_t main_desk_color(uint32_t light, uint32_t dark);
 static void app_mark(struct notes_app *app, const struct notes_view *view, int over_toolbar);
 static void app_circle(struct notes_frame *frame, float cx, float cy, float radius, uint32_t color);
 static void app_ring(struct notes_frame *frame, float cx, float cy, float radius, float thickness, uint32_t color);
@@ -2773,6 +2775,19 @@ app_page_frame(
 
 	/* Reports the page frame. */
 	return &app->page_frame;
+}
+
+/* Chooses a colour of the desk by the appearance, moved with the desktop's ground: 0xRRGGBB to the frame's opaque 0xRRGGBBAA. */
+static uint32_t
+main_desk_color(
+	uint32_t light,
+	uint32_t dark)
+{
+	kl_color color;
+
+	/* The colour, its channels moved up over the opacity. */
+	color = kl_theme_follow(light, dark);
+	return ((uint32_t)color << 8) | 0xffU;
 }
 
 /* Adds the desk: the soft wash over the window, and the page's shadow. */

@@ -92,6 +92,43 @@ layer_filter_outset(
 	}
 }
 
+/*
+ * Finds how many pixels a texel of a filtered group's picture may stand for
+ * along an axis (a power of two, 1 for a picture of a texel a pixel): what a
+ * wide blur leaves needs few texels to draw, and the passes over them cost
+ * the square of that less.  The widest blur keeps a deviation of at least
+ * least texels.
+ */
+uint32_t
+layer_filter_scale(
+	const struct css_filter *filters,
+	int count,
+	float least)
+{
+	uint32_t scale;
+	float widest;
+	float sigma;
+	int index;
+
+	/* The widest blur of the list, which everything the group draws goes through. */
+	widest = 0.0f;
+	for (index = 0; index < count && index < CSS_FILTERS; index++) {
+		if (filters[index].kind != CSS_FILTER_BLUR)
+			continue;
+		sigma = layer_sigma(filters[index].amount);
+		if (sigma > widest)
+			widest = sigma;
+	}
+
+	/* Twice as few texels as long as the blur is still wide in them. */
+	scale = 1U;
+	while (scale < LAYER_SCALE_MAX && widest >= least * 2.0f * (float)scale)
+		scale *= 2U;
+
+	/* Succeeded: the scale. */
+	return scale;
+}
+
 /* Tells whether a filter function only changes the colors of a pixel (and an opacity's alpha), as a color function does. */
 int
 layer_filter_is_color(

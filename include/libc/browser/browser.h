@@ -1013,8 +1013,8 @@ void browser_video_picture_release(struct browser_video_picture *picture);
  * The view's options and BROWSER_API_VERSION are unchanged (a call
  * added).
  */
-#define BROWSER_STATS_VERSION		1
-#define BROWSER_STATS_MAX		192
+#define BROWSER_STATS_VERSION		2
+#define BROWSER_STATS_MAX		320
 #define BROWSER_STATS_SCRIPTS		8
 #define BROWSER_STATS_URL		160
 

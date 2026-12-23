@@ -1873,8 +1873,19 @@ scan_float_store(
 	float float_value;
 	char *end;
 
-	/* A text strtod does not read whole does not match. */
-	double_value = strtod(text->bytes, &end);
+	/*
+	 * Converts the text once, straight to the type of its object, so that it
+	 * is rounded once and only that conversion reports errors.
+	 */
+	if (size == SCAN_SIZE_LONG_DOUBLE) {
+		long_double_value = strtold(text->bytes, &end);
+	} else if (size == SCAN_SIZE_LONG) {
+		double_value = strtod(text->bytes, &end);
+	} else {
+		float_value = strtof(text->bytes, &end);
+	}
+
+	/* A text the conversion does not read whole does not match. */
 	if (end != text->bytes + text->length)
 		return EINVAL;
 
@@ -1882,14 +1893,12 @@ scan_float_store(
 	if (target == NULL)
 		return 0;
 
-	/* Stores the value in the precision of its object. */
+	/* Stores the value into its object. */
 	if (size == SCAN_SIZE_LONG_DOUBLE) {
-		long_double_value = strtold(text->bytes, NULL);
 		*(long double *)target = long_double_value;
 	} else if (size == SCAN_SIZE_LONG) {
 		*(double *)target = double_value;
 	} else {
-		float_value = strtof(text->bytes, NULL);
 		*(float *)target = float_value;
 	}
 

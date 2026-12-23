@@ -40,6 +40,7 @@
 #include "glyph-worker.h"
 #include "lane.h"
 #include "../artwork/mark.h"
+#include "../artwork/theme-colors.h"
 #include "../picture/color-glyph.h"
 #include "../picture/wallpaper.h"
 
@@ -6467,14 +6468,14 @@ glass_ground_color(
 	float rest;
 
 	/* No less of the scene covered than the bar covers. */
-	if (alpha < GLASS_BAR_ALPHA)
-		alpha = GLASS_BAR_ALPHA;
+	if (alpha < KA_BAR_ALPHA)
+		alpha = KA_BAR_ALPHA;
 
 	/* The bar's colour, and the grey for the part covered beyond it. */
-	rest = alpha - GLASS_BAR_ALPHA;
-	color[0] = (GLASS_BAR_RED * GLASS_BAR_ALPHA + GLASS_SOLID_DARK_RED * rest) / alpha;
-	color[1] = (GLASS_BAR_GREEN * GLASS_BAR_ALPHA + GLASS_SOLID_DARK_GREEN * rest) / alpha;
-	color[2] = (GLASS_BAR_BLUE * GLASS_BAR_ALPHA + GLASS_SOLID_DARK_BLUE * rest) / alpha;
+	rest = alpha - KA_BAR_ALPHA;
+	color[0] = (KA_BAR_RED * KA_BAR_ALPHA + GLASS_SOLID_DARK_RED * rest) / alpha;
+	color[1] = (KA_BAR_GREEN * KA_BAR_ALPHA + GLASS_SOLID_DARK_GREEN * rest) / alpha;
+	color[2] = (KA_BAR_BLUE * KA_BAR_ALPHA + GLASS_SOLID_DARK_BLUE * rest) / alpha;
 	color[3] = alpha;
 }
 

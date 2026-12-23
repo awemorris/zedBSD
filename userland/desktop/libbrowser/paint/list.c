@@ -175,6 +175,9 @@ static const struct list_range_colors list_range_dark = {
 	{ 0xff3b3b3bU, 0xff363636U, 0xff3b3b3bU }, { 0xff99c8ffU, 0xff757575U, 0xff61a9ffU }, { 0xff858585U, 0xff626262U, 0xff6e6e6eU }
 };
 
+/* How many of the moving block of an indeterminate progress bar its length is. */
+#define LIST_PROGRESS_BLOCKS	5
+
 /* How thick a slider's track is and how wide its thumb, in pixels at its zoom. */
 #define LIST_RANGE_TRACK	8
 
@@ -398,6 +401,7 @@ static int list_box_grouped(const struct list_walk *walk, const struct layout_bo
 static void list_filter_items(struct list_walk *walk, const struct layout_box *box, const struct css_filter *filters, int filter_count, int kind);
 static void list_fade(struct list_walk *walk, size_t first, float opacity);
 static void list_scale(struct list_walk *walk, size_t first, const struct layout_box *box);
+static layout_unit list_scale_side(const struct paint_item *item, layout_unit length, float scale, layout_unit origin, layout_unit *start);
 static int list_border_shape(const struct layout_box *box, struct list_shape *shape);
 static int list_clip_shape(const struct layout_box *box, int clip, struct list_shape *shape);
 static int list_inset_shape(const struct list_shape *shape, const layout_unit inset[4], struct list_shape *inner);
@@ -495,6 +499,7 @@ static int list_accent_scheme(const struct layout_box *box, uint32_t light, uint
 static double list_contrast(uint32_t first, uint32_t second);
 static double list_luminance(uint32_t color);
 static uint32_t list_accent_pressed(uint32_t accent, int dark);
+static void list_progress(struct list_walk *walk, const struct layout_box *box);
 static void list_range_theme(struct list_walk *walk, const struct layout_box *box, layout_unit width, layout_unit height, const struct layout_range *range, const struct list_range_colors *colors, int state);
 static int list_part_begin(struct list_walk *walk, struct layout_box *part, struct list_part *begun);
 static void list_part_end(struct list_walk *walk, const struct layout_box *part, const struct list_part *begun);
@@ -511,6 +516,7 @@ static void list_preedit_underline(struct list_walk *walk, const struct text_fon
 static int list_shown_x(struct list_walk *walk, const struct text_font *font, const struct layout_shown *shown, size_t line, size_t source, layout_unit *x);
 static void list_style_font(struct list_walk *walk, const struct css_style *style, struct text_font *font);
 static void list_text_run(struct list_walk *walk, const struct text_font *font, uint32_t color, const uint16_t *units, size_t length, layout_unit x, layout_unit baseline);
+static float list_magnify(const struct layout_box *box);
 static void list_image_item(struct list_walk *walk, const struct layout_box *box, const struct img_bitmap *image, layout_unit x, layout_unit y, layout_unit width, layout_unit height);
 static int list_image_live(const struct layout_box *box, const struct img_bitmap *image);
 static int list_image_nearest(const struct layout_box *box);
@@ -1031,6 +1037,7 @@ paint_around_begin(
 				item.map_x = map.origin_x;
 				item.map_y = map.origin_y;
 				item.turned_by = up;
+				item.magnify = list_magnify(up);
 				item.pin = layout_pin_of(tree, up);
 				level->group = list->items.count;
 				error = wb_vector_push(&list->items, &item);
@@ -1885,7 +1892,7 @@ list_box_part(
 	if (clipped)
 		list_unclip(walk);
 
-	/* A transformed box scales what was painted for it (the layout scaled a box that has nothing inside). */
+	/* A transformed box scales what was painted for it. */
 	list_scale(walk, first, box);
 
 	/* A translucent box fades what was painted for it. */
@@ -1957,6 +1964,7 @@ list_group_begin(
 	item->map_x = map.origin_x;
 	item->map_y = map.origin_y;
 	item->turned_by = box;
+	item->magnify = list_magnify(box);
 }
 
 /* Ends the groups of the layers that are not ancestors of a layer (NULL: all of them). */
@@ -2565,6 +2573,7 @@ list_box_own(
 	int imaged;
 	int visible;
 	int own;
+	int themed;
 	int before;
 	int clips;
 	size_t clip_at;
@@ -2576,6 +2585,13 @@ list_box_own(
 
 	/* The box's own painting is in its whole turn, its decoration turn and the first phase of its flow. */
 	own = visible && (part == LIST_BOX_FULL || part == LIST_BOX_DECORATION || part == LIST_FLOW_BLOCKS) && !layout_inline_split(box);
+
+	/* A progress bar with the theme's look is drawn by the theme, with no background and no border of its own. */
+	themed = 0;
+	if (box->style->native_look &&
+	    box->node_element &&
+	    ((const struct dom_element *)box->node)->tag == DOM_TAG_PROGRESS)
+		themed = 1;
 
 	/* A form control standing as a block draws itself from its state. */
 	if (own && box->control != DOM_CONTROL_NONE) {
@@ -2595,11 +2611,11 @@ list_box_own(
 	/* The background fills the area its background-clip leaves of the border box, rounded as that is, unless it went to the canvas. */
 	rounded = list_border_shape(box, &shape);
 	/* A box painted by its background color alone, under a mask, paints the mask's shape in that color. */
-	if (own && box != walk->canvas_box && list_mask_solid(box)) {
+	if (own && !themed && box != walk->canvas_box && list_mask_solid(box)) {
 		list_mask(walk, box);
 		return;
 	}
-	if (own && box != walk->canvas_box) {
+	if (own && !themed && box != walk->canvas_box) {
 		list_fill_begin(walk, box);
 		list_background_color(walk, box);
 
@@ -2614,13 +2630,17 @@ list_box_own(
 
 	/* The borders go over the background, or the border image in their place (it is not cut by rounded corners). */
 	imaged = 0;
-	if (own && box->collapsed == NULL)
+	if (own && !themed && box->collapsed == NULL)
 		imaged = list_border_image(walk, box);
-	if (own && !imaged && rounded && box->collapsed == NULL) {
+	if (own && !themed && !imaged && rounded && box->collapsed == NULL) {
 		list_round_borders(walk, box, &shape);
-	} else if (own && !imaged) {
+	} else if (own && !themed && !imaged) {
 		list_borders(walk, box);
 	}
+
+	/* The theme draws the progress bar. */
+	if (own && themed)
+		list_progress(walk, box);
 
 	/* The old or new image of a view transition name. */
 	if (own && (box->vt_old != NULL || box->vt_new != NULL)) {
@@ -3255,11 +3275,13 @@ list_edges(
 	layout_unit length;
 	layout_unit begin;
 	layout_unit end;
+	size_t first;
 	int count;
 	int band;
 	int side;
 
 	/* Each side, the top and bottom first. */
+	first = walk->list->items.count;
 	for (side = 0; side < 4 && walk->error == 0; side++) {
 		if (edges->side[side] <= 0 || edges->style[side] == CSS_BORDER_NONE)
 			continue;
@@ -3300,6 +3322,10 @@ list_edges(
 		if (list_mitered(edges, side < 2 ? CSS_TOP : CSS_BOTTOM, side == 0 || side == 3 ? CSS_LEFT : CSS_RIGHT))
 			list_corner(walk, edges, side < 2 ? CSS_TOP : CSS_BOTTOM, side == 0 || side == 3 ? CSS_LEFT : CSS_RIGHT);
 	}
+
+	/* Marks them as edges, which a scale keeps seen (list_scale). */
+	for (; first < walk->list->items.count; first++)
+		((struct paint_item *)wb_vector_at(&walk->list->items, first))->edge = 1;
 }
 
 /*
@@ -3810,7 +3836,7 @@ list_border_image_tile(
 		fit = list_fit(pixel_width, pixel_height, LIST_VECTOR_SIDE, LIST_VECTOR_PIXELS);
 		round = fit < 1.0f ? 0.0f : 0.5f;
 		drawn = walk->source->image_variant(walk->source->image_context, box, image, list_fit_side(pixel_width * fit + round),
-		    list_fit_side(pixel_height * fit + round));
+		    list_fit_side(pixel_height * fit + round), 1.0f);
 	}
 	if (drawn == NULL || drawn->width <= 0 || drawn->height <= 0)
 		return;
@@ -6030,17 +6056,32 @@ list_replaced(
 	layout_unit width;
 	layout_unit height;
 	size_t first;
+	size_t group_at;
 	float opacity;
 	int rounded;
 	int clipped;
+	int grouped;
 
 	/* Its opacity and the inline boxes' around it fade all it paints (in its own turn, the loop over the layers fades it by theirs); none paints nothing. */
 	opacity = box->style->opacity * (box == walk->replaced_turn ? 1.0f : list_inline_opacity(box, walk->inline_turn));
 	if (opacity <= LIST_OPACITY_NONE)
 		return;
+
+	/* Its filter, or its transform that turns it, works on its painting apart: a group, unless the loop over the layers opened it. */
+	group_at = walk->list->items.count;
+	grouped = list_effect_grouped(walk, box);
+	if (walk->loop_groups && box == walk->replaced_turn)
+		grouped = 0;
+
+	/* The group starts, with what is behind it first. */
+	if (grouped) {
+		list_group_backdrop(walk, box, 0);
+		group_at = walk->list->items.count;
+		list_group_begin(walk, box);
+	}
 	first = walk->list->items.count;
 
-	/* The box as if its border box were placed there (the layout places only blocks). */
+	/* The box as if its border box were placed there. */
 	placed = *box;
 	placed.x = x + box->margin[CSS_LEFT];
 	placed.y = y + box->margin[CSS_TOP];
@@ -6054,8 +6095,11 @@ list_replaced(
 		list_outline(walk, &placed);
 		if (clipped)
 			list_unclip(walk);
+		list_scale(walk, first, box);
 		if (opacity < 1.0f)
 			list_fade(walk, first, opacity);
+		if (grouped)
+			list_group_end(walk, group_at);
 		return;
 	}
 
@@ -6087,12 +6131,15 @@ list_replaced(
 	/* The document an <iframe> shows. */
 	list_frame(walk, box, placed.x + box->border[CSS_LEFT] + box->padding[CSS_LEFT], placed.y + box->border[CSS_TOP] + box->padding[CSS_TOP]);
 
-	/* The outline over all of it. */
+	/* The outline over all of it, then its transform's scale and its opacity over what was painted. */
 	list_outline(walk, &placed);
 	if (clipped)
 		list_unclip(walk);
+	list_scale(walk, first, box);
 	if (opacity < 1.0f)
 		list_fade(walk, first, opacity);
+	if (grouped)
+		list_group_end(walk, group_at);
 }
 
 /*
@@ -6880,6 +6927,126 @@ list_range(
 	/* So does the rest of the track's painting. */
 	if (drawn && range.track.style != NULL)
 		list_part_end(walk, &range.track, &track);
+}
+
+/*
+ * Draws a progress bar as Chromium's look: along the middle of its border box, half as thick as that, a bar with round
+ * ends and a thin frame, filled as far as the value (an indeterminate one's by a block a fifth of the bar).
+ */
+static void
+list_progress(
+	struct list_walk *walk,
+	const struct layout_box *box)
+{
+	const struct list_range_colors *colors;
+	const struct dom_element *element;
+	struct list_shape track;
+	struct list_area filled;
+	layout_unit frame[4];
+	uint32_t frame_colors[4];
+	layout_unit width;
+	layout_unit height;
+	layout_unit along;
+	layout_unit part;
+	layout_unit line;
+	layout_unit narrow;
+	uint32_t value;
+	double position;
+	float zoom;
+	int vertical;
+	int reversed;
+	int dark;
+	int corner;
+
+	/* Takes its border box, at whole pixels. */
+	width = box->border[CSS_LEFT] + box->padding[CSS_LEFT] + box->width + box->padding[CSS_RIGHT] + box->border[CSS_RIGHT];
+	height = box->border[CSS_TOP] + box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM];
+	track.x = (layout_unit)floorf(layout_to_px(box->x) + 0.5f) * LAYOUT_UNIT;
+	track.y = (layout_unit)floorf(layout_to_px(box->y) + 0.5f) * LAYOUT_UNIT;
+	track.width = (layout_unit)floorf(layout_to_px(box->x + width) + 0.5f) * LAYOUT_UNIT - track.x;
+	track.height = (layout_unit)floorf(layout_to_px(box->y + height) + 0.5f) * LAYOUT_UNIT - track.y;
+	if (walk->error != 0 || track.width <= 0 || track.height <= 0)
+		return;
+
+	/* Finds which way its length runs, and how long it is. */
+	vertical = 0;
+	along = track.width;
+	if (box->style->writing_mode != CSS_WRITING_HORIZONTAL_TB) {
+		vertical = 1;
+		along = track.height;
+	}
+
+	/* Takes the share of it that is filled; an indeterminate one shows a block. */
+	element = (const struct dom_element *)box->node;
+	position = dom_progress_position(element);
+	if (position < 0.0)
+		position = 1.0 / LIST_PROGRESS_BLOCKS;
+
+	/* Places the filled part, in whole pixels, from the end the text starts at. */
+	part = (layout_unit)(layout_to_px(along) * position) * LAYOUT_UNIT;
+	reversed = layout_range_reversed(box->style);
+	filled.x = track.x;
+	filled.y = track.y;
+	filled.width = track.width;
+	filled.height = track.height;
+	if (vertical) {
+		filled.height = part;
+		if (reversed)
+			filled.y = track.y + along - part;
+	} else {
+		filled.width = part;
+		if (reversed)
+			filled.x = track.x + along - part;
+	}
+
+	/* The bar is the middle half of the box. */
+	if (vertical) {
+		track.x += track.width / 4;
+		track.width /= 2;
+	} else {
+		track.y += track.height / 4;
+		track.height /= 2;
+	}
+
+	/* Rounds its ends by half its thickness. */
+	narrow = track.height;
+	if (track.width < track.height)
+		narrow = track.width;
+	for (corner = 0; corner < 4; corner++) {
+		track.radius[corner][0] = narrow / 2;
+		track.radius[corner][1] = track.radius[corner][0];
+	}
+
+	/* The colors of a slider's track; accent-color fills the value, in the scheme whose track shows next to it. */
+	colors = box->style->scheme_dark ? &list_range_dark : &list_range_light;
+	value = colors->value[LIST_RANGE_REST];
+	if (box->style->accent_set) {
+		dark = list_accent_scheme(box, list_range_light.track[LIST_RANGE_REST], list_range_dark.track[LIST_RANGE_REST], &value);
+		colors = dark ? &list_range_dark : &list_range_light;
+	}
+
+	/* Draws the bar. */
+	list_round_fill(walk, &track, colors->track[LIST_RANGE_REST]);
+
+	/* Draws the part of it that is filled. */
+	if (part > 0) {
+		list_clip_rect(walk, &filled);
+		list_round_fill(walk, &track, value);
+		list_unclip(walk);
+	}
+
+	/* Takes the frame's width: a CSS pixel at its zoom, and no thinner than a pixel. */
+	zoom = box->style->zoom_eff;
+	line = LAYOUT_UNIT;
+	if (zoom >= 1.0f)
+		line = (layout_unit)(int)zoom * LAYOUT_UNIT;
+
+	/* Draws the frame over both. */
+	for (corner = 0; corner < 4; corner++) {
+		frame[corner] = line;
+		frame_colors[corner] = colors->frame[LIST_RANGE_REST];
+	}
+	list_round_ring(walk, &track, frame, frame_colors);
 }
 
 /*
@@ -8080,6 +8247,46 @@ list_overlay_at(
 	return origin + (layout_unit)((int64_t)length * (int64_t)pixel / (int64_t)pixels);
 }
 
+/*
+ * Tells how many times the size it is shown at a vector picture of a box is drawn at, for the box's own transform to
+ * scale it down to where it shows, not up: the first of a few steps that is no smaller than the transform's scale (so that
+ * an animated scale draws the picture again only where it passes one).
+ */
+static float
+list_magnify(
+	const struct layout_box *box)
+{
+	/* The steps a picture is drawn at, the last one for any larger scale. */
+	static const float steps[] = { 0.25f, 0.5f, 1.0f, 1.5f, 2.0f, 3.0f, 4.0f, 6.0f, 8.0f };
+	struct layout_paint_map map;
+	float scale;
+	float across;
+	size_t index;
+	int mapped;
+
+	/* A box the painting maps nothing for is drawn at the size it is shown at. */
+	if (box == NULL)
+		return 1.0f;
+	mapped = layout_paint_map(box, &map);
+	if (!mapped)
+		return 1.0f;
+
+	/* The larger of the lengths the transform makes of the two axes' units. */
+	scale = hypotf(map.a, map.b);
+	across = hypotf(map.c, map.d);
+	if (across > scale)
+		scale = across;
+
+	/* The first step no smaller than that, a rounding past it allowed. */
+	for (index = 0; index + 1U < sizeof(steps) / sizeof(steps[0]); index++) {
+		if (scale <= steps[index] * 1.001f)
+			break;
+	}
+
+	/* The step. */
+	return steps[index];
+}
+
 /* Adds an image item: an image stretched over a rectangle. */
 static void
 list_image_item(
@@ -8092,6 +8299,7 @@ list_image_item(
 	layout_unit height)
 {
 	struct paint_item item;
+	float magnify;
 	int error;
 
 	/* Nothing to add after an error, without an image, or for an empty rectangle. */
@@ -8106,10 +8314,12 @@ list_image_item(
 		return;
 	}
 
-	/* A vector picture is drawn at the size it is shown at. */
-	if (image->vector && walk->source != NULL && walk->source->image_variant != NULL)
-		image = walk->source->image_variant(walk->source->image_context, box, image, (int)(layout_to_px(width) + 0.5f),
-		    (int)(layout_to_px(height) + 0.5f));
+	/* A vector picture is drawn at the size it is shown at, as many times larger as its box's transform scales it. */
+	if (image->vector && walk->source != NULL && walk->source->image_variant != NULL) {
+		magnify = list_magnify(box);
+		image = walk->source->image_variant(walk->source->image_context, box, image, (int)(layout_to_px(width) * magnify + 0.5f),
+		    (int)(layout_to_px(height) * magnify + 0.5f), magnify);
+	}
 
 	/* The item. */
 	memset(&item, 0, sizeof(item));
@@ -9026,8 +9236,9 @@ list_backdrop(
  * grows the groups around them to cover where they draw now, as
  * list_group_fit would have when they ended.  Each box must turn what it
  * holds now and have done so when the list was painted (it has a group of
- * its own), and no box above it scales what is painted inside it (a scale
- * goes through the maps of the groups inside).  Reports 0, or EAGAIN when a
+ * its own), no box above it scales what is painted inside it (a scale goes
+ * through the maps of the groups inside), and its vector pictures must be
+ * drawn at the step its map now asks for.  Reports 0, or EAGAIN when a
  * box cannot be given its map so (the items may be changed then: the list
  * is painted again).
  */
@@ -9056,6 +9267,7 @@ paint_list_remap(
 	size_t box;
 	float scale_x;
 	float scale_y;
+	float magnify;
 
 	/* Not while a view transition is shown (its items are scaled to its images), and each box turns what it holds now, under no box that scales it. */
 	if (count == 0 || count > PAINT_REMAP_BOXES || (list->pin_flags & PAINT_PIN_TRANSITION) != 0U)
@@ -9083,6 +9295,11 @@ paint_list_remap(
 				for (box = 0; box < count; box++) {
 					if (item->turned_by != boxes[box])
 						continue;
+
+					/* Its vector pictures were drawn for the size of another step: the list is painted again. */
+					magnify = list_magnify(boxes[box]);
+					if (magnify != item->magnify)
+						return EAGAIN;
 					item->map[0] = maps[box].a;
 					item->map[1] = maps[box].b;
 					item->map[2] = maps[box].c;
@@ -9194,7 +9411,8 @@ list_group_turned_bounds(
 
 /*
  * Grows a group's rectangle (the box's border box) to cover the items in it (from start to end, not counted), so that what is
- * painted outside the box is not cut away.
+ * painted outside the box is not cut away.  An empty rectangle covers nothing: its corner does not count, and the group is
+ * just as large as the items (0 by 0 where it holds none).
  */
 static void
 list_group_fit(
@@ -9214,6 +9432,7 @@ list_group_fit(
 	layout_unit size;
 	layout_unit pad;
 	size_t index;
+	int empty;
 
 	if (walk->error != 0 || start >= walk->list->items.count)
 		return;
@@ -9224,6 +9443,16 @@ list_group_fit(
 	top = item->y;
 	right = item->x + item->width;
 	bottom = item->y + item->height;
+
+	/* Whether nothing is covered yet. */
+	empty = 0;
+	if (item->width <= 0 || item->height <= 0) {
+		right = left;
+		bottom = top;
+		empty = 1;
+	}
+
+	/* Each item inside. */
 	for (index = start + 1; index < end && index < walk->list->items.count; index++) {
 		item = wb_vector_at(&walk->list->items, index);
 		if (item->kind == PAINT_CLIP || item->kind == PAINT_UNCLIP || item->kind == PAINT_GROUP_END)
@@ -9255,14 +9484,15 @@ list_group_fit(
 		}
 		if (width <= 0 || height <= 0)
 			continue;
-		if (x < left)
+		if (empty || x < left)
 			left = x;
-		if (y < top)
+		if (empty || y < top)
 			top = y;
-		if (x + width > right)
+		if (empty || x + width > right)
 			right = x + width;
-		if (y + height > bottom)
+		if (empty || y + height > bottom)
 			bottom = y + height;
+		empty = 0;
 	}
 	item = wb_vector_at(&walk->list->items, start);
 	item->x = left;
@@ -9347,6 +9577,13 @@ list_filter_items(
 	item.y = box->y;
 	item.width = box->border[CSS_LEFT] + box->padding[CSS_LEFT] + box->width + box->padding[CSS_RIGHT] + box->border[CSS_RIGHT];
 	item.height = box->border[CSS_TOP] + box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM];
+
+	/* A box of a line has no place of its own (its line puts it): its group starts empty, and is fitted to what the line paints of it. */
+	if (kind == PAINT_GROUP && (box->kind == LAYOUT_INLINE || box->kind == LAYOUT_REPLACED)) {
+		item.width = 0;
+		item.height = 0;
+	}
+
 	/* A group is added even for an empty box: its end is always added, and the group is fitted to what it holds (list_group_fit). */
 	if ((item.width <= 0 || item.height <= 0) && kind != PAINT_GROUP)
 		return;
@@ -9441,7 +9678,7 @@ list_scale(
 	size_t glyph;
 	int corner;
 
-	/* Only a block with content and a plain scale, about its origin in the document. */
+	/* Only a box with a plain scale, about its origin in the document. */
 	if (!layout_paint_scale(box, &scale_x, &scale_y, &origin_x, &origin_y))
 		return;
 
@@ -9520,8 +9757,8 @@ list_scale(
 			item->fill_height = (layout_unit)((float)item->fill_height * scale_y);
 			continue;
 		}
-		item->width = (layout_unit)((float)item->width * scale_x);
-		item->height = (layout_unit)((float)item->height * scale_y);
+		item->width = list_scale_side(item, item->width, scale_x, origin_x, &item->x);
+		item->height = list_scale_side(item, item->height, scale_y, origin_y, &item->y);
 		if (item->rounded) {
 			for (corner = 0; corner < 4; corner++) {
 				item->radius[corner][0] = (layout_unit)((float)item->radius[corner][0] * scale_x);
@@ -9529,6 +9766,36 @@ list_scale(
 			}
 		}
 	}
+}
+
+/*
+ * Scales an item's side: a border's piece at least a pixel thick stays so (toward the origin, inside the box it
+ * edges), unless the scale takes it to nothing.
+ */
+static layout_unit
+list_scale_side(
+	const struct paint_item *item,
+	layout_unit length,
+	float scale,
+	layout_unit origin,
+	layout_unit *start)
+{
+	layout_unit scaled;
+
+	/* The side as the scale makes it, which is it for all but a border's piece scaled to less than a pixel (not to nothing). */
+	scaled = (layout_unit)((float)length * scale);
+	if (!item->edge ||
+	    length < LAYOUT_UNIT ||
+	    scaled >= LAYOUT_UNIT ||
+	    scaled <= 0)
+		return scaled;
+
+	/* A piece past the origin keeps its far edge and grows back toward it. */
+	if (*start > origin)
+		*start -= LAYOUT_UNIT - scaled;
+
+	/* The pixel it keeps. */
+	return LAYOUT_UNIT;
 }
 
 /*

@@ -119,7 +119,8 @@ enum canvas_op {
 	CANVAS_OP_DASH_PUSH,
 	CANVAS_OP_DASH_GET,
 	CANVAS_OP_SMOOTHING_GET,
-	CANVAS_OP_SMOOTHING_SET
+	CANVAS_OP_SMOOTHING_SET,
+	CANVAS_OP_GET_TRANSFORM
 };
 
 /* Which member of the line's style CANVAS_OP_LINE_GET and CANVAS_OP_LINE_SET name: the prelude uses the same numbers. */
@@ -1004,6 +1005,7 @@ canvas_native_op(
 	struct canvas_context *context;
 	struct canvas_surface *surface;
 	double n[CANVAS_OP_NUMBERS];
+	float matrix[6];
 	double operation;
 	unsigned index;
 	int note;
@@ -1125,6 +1127,16 @@ canvas_native_op(
 			surface->state.smoothing = n[1] != 0.0;
 		else if (n[1] >= 0.0 && n[1] <= 2.0)
 			surface->state.smoothing_quality = (int)n[1];
+		break;
+	case CANVAS_OP_GET_TRANSFORM:
+		matrix[0] = surface->state.matrix.a;
+		matrix[1] = surface->state.matrix.b;
+		matrix[2] = surface->state.matrix.c;
+		matrix[3] = surface->state.matrix.d;
+		matrix[4] = surface->state.matrix.e;
+		matrix[5] = surface->state.matrix.f;
+		if (n[0] >= 0.0 && n[0] < 6.0)
+			*result = vm_value_number((double)matrix[(size_t)n[0]]);
 		break;
 	default:
 		break;

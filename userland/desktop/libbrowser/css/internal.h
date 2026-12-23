@@ -154,7 +154,14 @@ enum css_pseudo_class {
 	CSS_PSEUDO_OUT_OF_RANGE,
 	CSS_PSEUDO_USER_VALID,
 	CSS_PSEUDO_USER_INVALID,
-	CSS_PSEUDO_FULLSCREEN
+	CSS_PSEUDO_FULLSCREEN,
+	/* The user agent's sheet's own: a box inside a <meter> that has the theme's look. */
+	CSS_PSEUDO_NATIVE_LOOK,
+	CSS_PSEUDO_HOVER,
+	CSS_PSEUDO_ACTIVE,
+	CSS_PSEUDO_FOCUS,
+	CSS_PSEUDO_FOCUS_VISIBLE,
+	CSS_PSEUDO_FOCUS_WITHIN
 };
 
 /*
@@ -1193,7 +1200,8 @@ struct css_has_name {
  * its arguments reach when each of them is a chain of child combinators
  * (0 when one is not), and the names its arguments mention.  has is the
  * :has() itself, whose arguments' first compounds are read with
- * CSS_HAS_CHILD_LEAD.  Everything lives in the sheet's arena.
+ * CSS_HAS_CHILD_LEAD, and user_states the states of the user's doings
+ * (DOM_USER_*) its arguments name.  Everything lives in the sheet's arena.
  */
 struct css_has_entry {
 	const struct css_compound *anchor;
@@ -1203,6 +1211,7 @@ struct css_has_entry {
 	unsigned child_depth;
 	const struct css_has_name *names;
 	size_t name_count;
+	unsigned user_states;
 };
 
 /* Where a name stands in the selectors of a sheet, as the element it is matched against relates to the element styled (index.c). */
@@ -1214,8 +1223,9 @@ struct css_has_entry {
 /*
  * One use of a name: where it stands, and the compound it is in (with the one around the :is() or :not() it is the last compound
  * of), which the element that changed must be able to match; a NULL compound needs no test.  subject is the key the rule index
- * files the use's selector under (the id, class or type of its last compound, an atom): of the elements below or after the one
- * that changed, only those looked up by it can match the selector.  NULL is any element.
+ * files the use's selector under (the id, class or type of its last compound, an atom), or for one filed under none what its last
+ * compound asks of the element: of the elements below or after the one that changed, only those looked up by it can match the
+ * selector.  NULL is any element.
  */
 struct css_name_use {
 	const struct css_compound *compound;
@@ -1227,25 +1237,35 @@ struct css_name_use {
 /* How many uses of one name at a position other than the element's own are tested one by one before they all count. */
 #define CSS_NAME_USES_MAX 16U
 
-/* What a css_name_test is on: the class, the id, another attribute (by its name), or a pseudo-class that reads the element's attributes or states. */
+/* What a css_name_test is on: the class, the id, another attribute (by its name), a pseudo-class that reads the element's attributes or states, or one of the user's doings. */
 #define CSS_NAME_TEST_CLASS	0
 #define CSS_NAME_TEST_ID	1
 #define CSS_NAME_TEST_OTHER	2
 #define CSS_NAME_TEST_STATE	3
+#define CSS_NAME_TEST_USER	4
 
-/* One attribute selector or pseudo-class (the simple selector), the key of its selector's subject (as css_name_use has it), where it stands, and what it is on (CSS_NAME_TEST_*). */
+/*
+ * One attribute selector or pseudo-class (the simple selector), the key of its selector's subject (as css_name_use has it), where
+ * it stands, and what it is on (CSS_NAME_TEST_*).  One of the user's doings (CSS_NAME_TEST_USER) also has the compound it is in
+ * and the one around the :is() or :not() that compound is the last one of (as css_name_use has them), which the element that
+ * changed must be able to match, and the key (a class, id or type) it is looked up by.  Others have NULL in all three.
+ */
 struct css_name_test {
 	const struct css_simple *simple;
 	struct vm_string *subject;
 	unsigned position;
 	int kind;
+	const struct css_compound *compound;
+	const struct css_compound *outer;
+	struct vm_string *key;
 };
 
 /*
  * The positions of the classes and ids a sheet's selectors name: each table's bucket for a name holds the run of its uses (start
  * and count).  The tests are in the order of their kinds: the ones on class and id come first (up to other_start), then the
  * attribute selectors on other attributes, which the table of attributes finds by their names (folded to lower case) as runs,
- * then the pseudo-classes (from state_start).
+ * then the pseudo-classes (from state_start), then those of the user's doings (from user_start): first the user_keyless ones
+ * without a key, then runs that the table of users finds by their keys.
  */
 struct css_name_positions {
 	struct css_index_table classes;
@@ -1256,6 +1276,9 @@ struct css_name_positions {
 	size_t test_count;
 	size_t other_start;
 	size_t state_start;
+	size_t user_start;
+	size_t user_keyless;
+	struct css_index_table users;
 	struct css_name_use *uses;
 	int valid;
 };
@@ -1309,6 +1332,9 @@ struct css_sheet {
 	struct css_has_entry *has_entries;
 	size_t has_entry_count;
 	struct css_name_positions positions;
+	/* The states of the user's doings (DOM_USER_*) the selectors name, and those named inside a :has(), found with the features. */
+	unsigned user_states;
+	unsigned has_user_states;
 };
 
 /*
@@ -1372,6 +1398,7 @@ int css_units_equal_ascii(const uint16_t *units, size_t length, const char *asci
 int css_index_build(struct css_sheet *sheet);
 const struct css_index_bucket *css_index_find(const struct css_index_table *table, const struct vm_string *key);
 uint32_t css_index_name_hash(const struct vm_string *name);
+unsigned css_index_user_state(int pseudo);
 
 /* Media queries (media.c). */
 int css_media_parse(struct wb_arena *arena, const struct css_token *tokens, size_t count, const struct css_media *parent, struct css_media **media);
