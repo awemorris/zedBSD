@@ -76,9 +76,10 @@ when the result overflows the range of float or is a subnormal and
 inexact.
 .PP
 .B fmal
-converts its arguments to double, calls
-.B fma
-and converts the result back, so it has the precision of double.
+computes
+.I "x * y + z"
+and rounds it once to long double.
+On i386 and PowerPC, long double has the same format as double.
 .SH SEE ALSO
 .BR fmod (3),
 .BR fmax (3)
