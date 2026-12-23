@@ -53,6 +53,7 @@ LIBBROWSER_SCRIPT_SOURCES := $(LIBBROWSER_OS_SOURCES) \
 	$(LIBBROWSER_DIR)/vm/jit/jit-region.c \
 	$(LIBBROWSER_DIR)/vm/jit/masm.c \
 	$(LIBBROWSER_DIR)/vm/jit/masm-x86_64.c \
+	$(LIBBROWSER_DIR)/vm/jit/masm-check.c \
 	$(LIBBROWSER_DIR)/js/lexer.c \
 	$(LIBBROWSER_DIR)/js/parser.c \
 	$(LIBBROWSER_DIR)/js/parse_expr.c \

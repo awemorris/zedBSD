@@ -76,8 +76,9 @@ static const unsigned char x86_registers[VM_MASM_REG_COUNT] = {
  * The argument registers of a C call, in order, and the registers the entry
  * receives its arguments in.
  * Values referenced: System V Application Binary Interface, AMD64
- * Architecture Processor Supplement (the INTEGER class's registers rdi,
- * rsi, rdx, rcx, r8, r9; rbx, rbp, r12 to r15 preserved across a call).
+ * Architecture Processor Supplement (version 1.0) (the INTEGER class's
+ * registers rdi, rsi, rdx, rcx, r8, r9; rbx, rbp, r12 to r15 preserved across
+ * a call).
  */
 static const unsigned char x86_arguments[VM_MASM_ARGS_MAX] = {
 	X86_RDI,
@@ -97,8 +98,8 @@ static const unsigned char x86_saved[] = {
 /*
  * The condition of each comparison, as the low 4 bits of a Jcc's opcode.
  * Values referenced: Intel 64 and IA-32 Architectures Software Developer's
- * Manual, Volume 2 (Jcc: E 4, NE 5, L C, LE E, G F, GE D, B 2, BE 6, A 7,
- * AE 3 in 0F 80+cc).
+ * Manual (325462-093US), Volume 2 (Jcc: E 4, NE 5, L C, LE E, G F, GE D, B 2,
+ * BE 6, A 7, AE 3 in 0F 80+cc).
  */
 static const unsigned char x86_conditions[VM_MASM_COND_COUNT] = {
 	0x4U,	/* VM_MASM_EQ */
@@ -189,8 +190,8 @@ vm_masm_prologue(
 
 	/*
 	 * push rbp; mov rbp, rsp: the frame a debugger walks.
-	 * Values referenced: Intel 64 and IA-32 Architectures Software
-	 * Developer's Manual, Volume 2 (PUSH, 50+rd; MOV, REX.W 89 /r).
+	 * Values referenced: Intel 64 and IA-32 Architectures Software Developer's
+	 * Manual (325462-093US), Volume 2 (PUSH, 50+rd; MOV, REX.W 89 /r).
 	 */
 	x86_push(m, X86_RBP);
 	x86_rr(m, 1, 0x89U, X86_RSP, X86_RBP);
@@ -204,8 +205,8 @@ vm_masm_prologue(
 
 	/*
 	 * sub rsp, frame: the scratch slots, with the stack aligned to 16 at a call.
-	 * Values referenced: Intel 64 and IA-32 Architectures Software
-	 * Developer's Manual, Volume 2 (SUB, REX.W 83 /5 ib).
+	 * Values referenced: Intel 64 and IA-32 Architectures Software Developer's
+	 * Manual (325462-093US), Volume 2 (SUB, REX.W 83 /5 ib).
 	 */
 	frame = x86_frame_bytes(m->saved);
 	x86_group1(m, 1, 5U, X86_RSP, (int32_t)frame);
@@ -218,8 +219,8 @@ vm_masm_prologue(
 
 	/*
 	 * jmp rcx: to the instruction the entry was asked for.
-	 * Values referenced: Intel 64 and IA-32 Architectures Software
-	 * Developer's Manual, Volume 2 (JMP, FF /4).
+	 * Values referenced: Intel 64 and IA-32 Architectures Software Developer's
+	 * Manual (325462-093US), Volume 2 (JMP, FF /4).
 	 */
 	x86_rr(m, 0, 0xffU, 4U, X86_RCX);
 }
@@ -241,8 +242,8 @@ vm_masm_epilogue(
 
 	/*
 	 * add rsp, frame: the scratch slots.
-	 * Values referenced: Intel 64 and IA-32 Architectures Software
-	 * Developer's Manual, Volume 2 (ADD, REX.W 83 /0 ib).
+	 * Values referenced: Intel 64 and IA-32 Architectures Software Developer's
+	 * Manual (325462-093US), Volume 2 (ADD, REX.W 83 /0 ib).
 	 */
 	frame = x86_frame_bytes(m->saved);
 	x86_group1(m, 1, 0U, X86_RSP, (int32_t)frame);
@@ -255,8 +256,8 @@ vm_masm_epilogue(
 
 	/*
 	 * pop rbp; ret.
-	 * Values referenced: Intel 64 and IA-32 Architectures Software
-	 * Developer's Manual, Volume 2 (POP, 58+rd; RET, the near return C3).
+	 * Values referenced: Intel 64 and IA-32 Architectures Software Developer's
+	 * Manual (325462-093US), Volume 2 (POP, 58+rd; RET, the near return C3).
 	 */
 	x86_pop(m, X86_RBP);
 	vm_masm_put8(m, 0xc3U);
@@ -341,8 +342,8 @@ vm_masm_load64(
 
 	/*
 	 * mov dst, qword ptr [base + disp].
-	 * Values referenced: Intel 64 and IA-32 Architectures Software
-	 * Developer's Manual, Volume 2 (MOV, REX.W 8B /r).
+	 * Values referenced: Intel 64 and IA-32 Architectures Software Developer's
+	 * Manual (325462-093US), Volume 2 (MOV, REX.W 8B /r).
 	 */
 	x86_mem(m, 1, 0, 0x8bU, d, b, X86_NO_INDEX, 0, disp);
 }
@@ -366,8 +367,8 @@ vm_masm_load32u(
 
 	/*
 	 * mov dst32, dword ptr [base + disp], which clears the high half.
-	 * Values referenced: Intel 64 and IA-32 Architectures Software
-	 * Developer's Manual, Volume 2 (MOV, 8B /r).
+	 * Values referenced: Intel 64 and IA-32 Architectures Software Developer's
+	 * Manual (325462-093US), Volume 2 (MOV, 8B /r).
 	 */
 	x86_mem(m, 0, 0, 0x8bU, d, b, X86_NO_INDEX, 0, disp);
 }
@@ -391,8 +392,8 @@ vm_masm_load32s(
 
 	/*
 	 * movsxd dst, dword ptr [base + disp].
-	 * Values referenced: Intel 64 and IA-32 Architectures Software
-	 * Developer's Manual, Volume 2 (MOVSXD, REX.W 63 /r).
+	 * Values referenced: Intel 64 and IA-32 Architectures Software Developer's
+	 * Manual (325462-093US), Volume 2 (MOVSXD, REX.W 63 /r).
 	 */
 	x86_mem(m, 1, 0, 0x63U, d, b, X86_NO_INDEX, 0, disp);
 }
@@ -416,8 +417,8 @@ vm_masm_load8u(
 
 	/*
 	 * movzx dst32, byte ptr [base + disp].
-	 * Values referenced: Intel 64 and IA-32 Architectures Software
-	 * Developer's Manual, Volume 2 (MOVZX, 0F B6 /r).
+	 * Values referenced: Intel 64 and IA-32 Architectures Software Developer's
+	 * Manual (325462-093US), Volume 2 (MOVZX, 0F B6 /r).
 	 */
 	x86_mem(m, 0, 0, 0x0fb6U, d, b, X86_NO_INDEX, 0, disp);
 }
@@ -441,8 +442,8 @@ vm_masm_store64(
 
 	/*
 	 * mov qword ptr [base + disp], src.
-	 * Values referenced: Intel 64 and IA-32 Architectures Software
-	 * Developer's Manual, Volume 2 (MOV, REX.W 89 /r).
+	 * Values referenced: Intel 64 and IA-32 Architectures Software Developer's
+	 * Manual (325462-093US), Volume 2 (MOV, REX.W 89 /r).
 	 */
 	x86_mem(m, 1, 0, 0x89U, s, b, X86_NO_INDEX, 0, disp);
 }
@@ -466,8 +467,8 @@ vm_masm_store32(
 
 	/*
 	 * mov dword ptr [base + disp], src32.
-	 * Values referenced: Intel 64 and IA-32 Architectures Software
-	 * Developer's Manual, Volume 2 (MOV, 89 /r).
+	 * Values referenced: Intel 64 and IA-32 Architectures Software Developer's
+	 * Manual (325462-093US), Volume 2 (MOV, 89 /r).
 	 */
 	x86_mem(m, 0, 0, 0x89U, s, b, X86_NO_INDEX, 0, disp);
 }
@@ -500,8 +501,8 @@ vm_masm_store8(
 
 	/*
 	 * mov byte ptr [base + disp], src8.
-	 * Values referenced: Intel 64 and IA-32 Architectures Software
-	 * Developer's Manual, Volume 2 (MOV, 88 /r; the byte registers SPL,
+	 * Values referenced: Intel 64 and IA-32 Architectures Software Developer's
+	 * Manual (325462-093US), Volume 2 (MOV, 88 /r; the byte registers SPL,
 	 * BPL, SIL, DIL with any REX prefix).
 	 */
 	x86_mem(m, 0, force, 0x88U, s, b, X86_NO_INDEX, 0, disp);
@@ -524,8 +525,8 @@ vm_masm_store32_imm(
 
 	/*
 	 * mov dword ptr [base + disp], value.
-	 * Values referenced: Intel 64 and IA-32 Architectures Software
-	 * Developer's Manual, Volume 2 (MOV, C7 /0 id).
+	 * Values referenced: Intel 64 and IA-32 Architectures Software Developer's
+	 * Manual (325462-093US), Volume 2 (MOV, C7 /0 id).
 	 */
 	x86_mem(m, 0, 0, 0xc7U, 0U, b, X86_NO_INDEX, 0, disp);
 	vm_masm_put32(m, (uint32_t)value);
@@ -548,8 +549,8 @@ vm_masm_store8_imm(
 
 	/*
 	 * mov byte ptr [base + disp], value.
-	 * Values referenced: Intel 64 and IA-32 Architectures Software
-	 * Developer's Manual, Volume 2 (MOV, C6 /0 ib).
+	 * Values referenced: Intel 64 and IA-32 Architectures Software Developer's
+	 * Manual (325462-093US), Volume 2 (MOV, C6 /0 ib).
 	 */
 	x86_mem(m, 0, 0, 0xc6U, 0U, b, X86_NO_INDEX, 0, disp);
 	vm_masm_put8(m, value);
@@ -670,7 +671,7 @@ vm_masm_store_scratch(
 /*
  * Adds two registers' 64 bits.
  * Values referenced: Intel 64 and IA-32 Architectures Software Developer's
- * Manual, Volume 2 (ADD, REX.W 01 /r).
+ * Manual (325462-093US), Volume 2 (ADD, REX.W 01 /r).
  */
 void
 vm_masm_add(
@@ -685,7 +686,7 @@ vm_masm_add(
 /*
  * Subtracts b from a in 64 bits.
  * Values referenced: Intel 64 and IA-32 Architectures Software Developer's
- * Manual, Volume 2 (SUB, REX.W 29 /r).
+ * Manual (325462-093US), Volume 2 (SUB, REX.W 29 /r).
  */
 void
 vm_masm_sub(
@@ -700,7 +701,7 @@ vm_masm_sub(
 /*
  * Ands two registers' 64 bits.
  * Values referenced: Intel 64 and IA-32 Architectures Software Developer's
- * Manual, Volume 2 (AND, REX.W 21 /r).
+ * Manual (325462-093US), Volume 2 (AND, REX.W 21 /r).
  */
 void
 vm_masm_and(
@@ -715,7 +716,7 @@ vm_masm_and(
 /*
  * Ors two registers' 64 bits.
  * Values referenced: Intel 64 and IA-32 Architectures Software Developer's
- * Manual, Volume 2 (OR, REX.W 09 /r).
+ * Manual (325462-093US), Volume 2 (OR, REX.W 09 /r).
  */
 void
 vm_masm_or(
@@ -730,7 +731,7 @@ vm_masm_or(
 /*
  * Exclusive-ors two registers' 64 bits.
  * Values referenced: Intel 64 and IA-32 Architectures Software Developer's
- * Manual, Volume 2 (XOR, REX.W 31 /r).
+ * Manual (325462-093US), Volume 2 (XOR, REX.W 31 /r).
  */
 void
 vm_masm_xor(
@@ -761,8 +762,8 @@ vm_masm_addi(
 
 	/*
 	 * In place: add dst, value.  Into another register: lea dst, [a + value].
-	 * Values referenced: Intel 64 and IA-32 Architectures Software
-	 * Developer's Manual, Volume 2 (ADD, REX.W 83 /0 ib and 81 /0 id; LEA,
+	 * Values referenced: Intel 64 and IA-32 Architectures Software Developer's
+	 * Manual (325462-093US), Volume 2 (ADD, REX.W 83 /0 ib and 81 /0 id; LEA,
 	 * REX.W 8D /r).
 	 */
 	if (d == s) {
@@ -775,7 +776,7 @@ vm_masm_addi(
 /*
  * Ands a register's 64 bits with a sign-extended constant.
  * Values referenced: Intel 64 and IA-32 Architectures Software Developer's
- * Manual, Volume 2 (AND, REX.W 83 /4 ib and 81 /4 id).
+ * Manual (325462-093US), Volume 2 (AND, REX.W 83 /4 ib and 81 /4 id).
  */
 void
 vm_masm_andi(
@@ -795,7 +796,7 @@ vm_masm_andi(
 /*
  * Ors a register's 64 bits with a sign-extended constant.
  * Values referenced: Intel 64 and IA-32 Architectures Software Developer's
- * Manual, Volume 2 (OR, REX.W 83 /1 ib and 81 /1 id).
+ * Manual (325462-093US), Volume 2 (OR, REX.W 83 /1 ib and 81 /1 id).
  */
 void
 vm_masm_ori(
@@ -815,7 +816,7 @@ vm_masm_ori(
 /*
  * Exclusive-ors a register's 64 bits with a sign-extended constant.
  * Values referenced: Intel 64 and IA-32 Architectures Software Developer's
- * Manual, Volume 2 (XOR, REX.W 83 /6 ib and 81 /6 id).
+ * Manual (325462-093US), Volume 2 (XOR, REX.W 83 /6 ib and 81 /6 id).
  */
 void
 vm_masm_xori(
@@ -835,7 +836,7 @@ vm_masm_xori(
 /*
  * Shifts a register's 64 bits left by a constant (0 to 63).
  * Values referenced: Intel 64 and IA-32 Architectures Software Developer's
- * Manual, Volume 2 (SHL, REX.W C1 /4 ib).
+ * Manual (325462-093US), Volume 2 (SHL, REX.W C1 /4 ib).
  */
 void
 vm_masm_shli(
@@ -855,7 +856,7 @@ vm_masm_shli(
 /*
  * Shifts a register's 64 bits right by a constant (0 to 63), with zeros.
  * Values referenced: Intel 64 and IA-32 Architectures Software Developer's
- * Manual, Volume 2 (SHR, REX.W C1 /5 ib).
+ * Manual (325462-093US), Volume 2 (SHR, REX.W C1 /5 ib).
  */
 void
 vm_masm_shri(
@@ -875,7 +876,7 @@ vm_masm_shri(
 /*
  * Shifts a register's 64 bits right by a constant (0 to 63), with the sign.
  * Values referenced: Intel 64 and IA-32 Architectures Software Developer's
- * Manual, Volume 2 (SAR, REX.W C1 /7 ib).
+ * Manual (325462-093US), Volume 2 (SAR, REX.W C1 /7 ib).
  */
 void
 vm_masm_sari(
@@ -895,7 +896,8 @@ vm_masm_sari(
 /*
  * Adds two registers' low 32 bits.
  * Values referenced: Intel 64 and IA-32 Architectures Software Developer's
- * Manual, Volume 2 (ADD, 01 /r; a 32-bit result clears the high half).
+ * Manual (325462-093US), Volume 2 (ADD, 01 /r; a 32-bit result clears the
+ * high half).
  */
 void
 vm_masm_add32(
@@ -910,7 +912,7 @@ vm_masm_add32(
 /*
  * Subtracts b's low 32 bits from a's.
  * Values referenced: Intel 64 and IA-32 Architectures Software Developer's
- * Manual, Volume 2 (SUB, 29 /r).
+ * Manual (325462-093US), Volume 2 (SUB, 29 /r).
  */
 void
 vm_masm_sub32(
@@ -925,7 +927,7 @@ vm_masm_sub32(
 /*
  * Ands two registers' low 32 bits.
  * Values referenced: Intel 64 and IA-32 Architectures Software Developer's
- * Manual, Volume 2 (AND, 21 /r).
+ * Manual (325462-093US), Volume 2 (AND, 21 /r).
  */
 void
 vm_masm_and32(
@@ -940,7 +942,7 @@ vm_masm_and32(
 /*
  * Ors two registers' low 32 bits.
  * Values referenced: Intel 64 and IA-32 Architectures Software Developer's
- * Manual, Volume 2 (OR, 09 /r).
+ * Manual (325462-093US), Volume 2 (OR, 09 /r).
  */
 void
 vm_masm_or32(
@@ -955,7 +957,7 @@ vm_masm_or32(
 /*
  * Exclusive-ors two registers' low 32 bits.
  * Values referenced: Intel 64 and IA-32 Architectures Software Developer's
- * Manual, Volume 2 (XOR, 31 /r).
+ * Manual (325462-093US), Volume 2 (XOR, 31 /r).
  */
 void
 vm_masm_xor32(
@@ -1028,8 +1030,8 @@ vm_masm_not32(
 
 	/*
 	 * not dst32, which clears the high half.
-	 * Values referenced: Intel 64 and IA-32 Architectures Software
-	 * Developer's Manual, Volume 2 (NOT, F7 /2).
+	 * Values referenced: Intel 64 and IA-32 Architectures Software Developer's
+	 * Manual (325462-093US), Volume 2 (NOT, F7 /2).
 	 */
 	x86_rr(m, 0, 0xf7U, 2U, d);
 }
@@ -1052,8 +1054,8 @@ vm_masm_zext32(
 
 	/*
 	 * mov dst32, a32, also when they are the same register.
-	 * Values referenced: Intel 64 and IA-32 Architectures Software
-	 * Developer's Manual, Volume 2 (MOV, 89 /r).
+	 * Values referenced: Intel 64 and IA-32 Architectures Software Developer's
+	 * Manual (325462-093US), Volume 2 (MOV, 89 /r).
 	 */
 	x86_rr(m, 0, 0x89U, s, d);
 }
@@ -1076,8 +1078,8 @@ vm_masm_sext32(
 
 	/*
 	 * movsxd dst, a32.
-	 * Values referenced: Intel 64 and IA-32 Architectures Software
-	 * Developer's Manual, Volume 2 (MOVSXD, REX.W 63 /r).
+	 * Values referenced: Intel 64 and IA-32 Architectures Software Developer's
+	 * Manual (325462-093US), Volume 2 (MOVSXD, REX.W 63 /r).
 	 */
 	x86_rr(m, 1, 0x63U, d, s);
 }
@@ -1134,8 +1136,8 @@ vm_masm_sub32_ovf(
 
 	/*
 	 * jo label (a mov leaves the flags).
-	 * Values referenced: Intel 64 and IA-32 Architectures Software
-	 * Developer's Manual, Volume 2 (JO, 0F 80 cd).
+	 * Values referenced: Intel 64 and IA-32 Architectures Software Developer's
+	 * Manual (325462-093US), Volume 2 (JO, 0F 80 cd).
 	 */
 	x86_jump_to(m, 0x0f80U, label);
 }
@@ -1177,8 +1179,8 @@ vm_masm_srem32(
 {
 	/*
 	 * cdq; idiv ecx; mov eax, edx: T0 is eax, T1 ecx and T2 edx.
-	 * Values referenced: Intel 64 and IA-32 Architectures Software
-	 * Developer's Manual, Volume 2 (CDQ, 99; IDIV, F7 /7, the remainder in
+	 * Values referenced: Intel 64 and IA-32 Architectures Software Developer's
+	 * Manual (325462-093US), Volume 2 (CDQ, 99; IDIV, F7 /7, the remainder in
 	 * EDX; MOV, 89 /r).
 	 */
 	vm_masm_put8(m, 0x99U);
@@ -1189,7 +1191,8 @@ vm_masm_srem32(
 /*
  * Compares a with b in 64 bits and branches to label when cond holds.
  * Values referenced: Intel 64 and IA-32 Architectures Software Developer's
- * Manual, Volume 2 (CMP, REX.W 39 /r, which sets the flags of a minus b).
+ * Manual (325462-093US), Volume 2 (CMP, REX.W 39 /r, which sets the flags of
+ * a minus b).
  */
 void
 vm_masm_branch(
@@ -1214,7 +1217,7 @@ vm_masm_branch(
 /*
  * Compares a's low 32 bits with b's and branches to label when cond holds.
  * Values referenced: Intel 64 and IA-32 Architectures Software Developer's
- * Manual, Volume 2 (CMP, 39 /r).
+ * Manual (325462-093US), Volume 2 (CMP, 39 /r).
  */
 void
 vm_masm_branch32(
@@ -1240,7 +1243,7 @@ vm_masm_branch32(
  * Compares a with a sign-extended constant in 64 bits and branches to label
  * when cond holds.
  * Values referenced: Intel 64 and IA-32 Architectures Software Developer's
- * Manual, Volume 2 (CMP, REX.W 83 /7 ib and 81 /7 id).
+ * Manual (325462-093US), Volume 2 (CMP, REX.W 83 /7 ib and 81 /7 id).
  */
 void
 vm_masm_branch_imm(
@@ -1264,7 +1267,7 @@ vm_masm_branch_imm(
  * Compares a's low 32 bits with a constant and branches to label when cond
  * holds.
  * Values referenced: Intel 64 and IA-32 Architectures Software Developer's
- * Manual, Volume 2 (CMP, 83 /7 ib and 81 /7 id).
+ * Manual (325462-093US), Volume 2 (CMP, 83 /7 ib and 81 /7 id).
  */
 void
 vm_masm_branch32_imm(
@@ -1287,7 +1290,7 @@ vm_masm_branch32_imm(
 /*
  * Jumps to label.
  * Values referenced: Intel 64 and IA-32 Architectures Software Developer's
- * Manual, Volume 2 (JMP, E9 cd).
+ * Manual (325462-093US), Volume 2 (JMP, E9 cd).
  */
 void
 vm_masm_jump(
@@ -1347,8 +1350,8 @@ vm_masm_call(
 	/*
 	 * call qword ptr [r13 + 8 * index]: the function's address in the
 	 * constant table.
-	 * Values referenced: Intel 64 and IA-32 Architectures Software
-	 * Developer's Manual, Volume 2 (CALL, FF /2).
+	 * Values referenced: Intel 64 and IA-32 Architectures Software Developer's
+	 * Manual (325462-093US), Volume 2 (CALL, FF /2).
 	 */
 	x86_mem(m, 0, 0, 0xffU, 2U, X86_R13, X86_NO_INDEX, 0, (int32_t)(8U * index));
 }
@@ -1405,7 +1408,7 @@ x86_frame_bytes(
  * Writes a REX prefix when one is needed (a 64-bit operand, an extended
  * register) or forced (a byte register named only with one).
  * Values referenced: Intel 64 and IA-32 Architectures Software Developer's
- * Manual, Volume 2 (REX prefix, 0100WRXB).
+ * Manual (325462-093US), Volume 2 (REX prefix, 0100WRXB).
  */
 static void
 x86_rex(
@@ -1456,7 +1459,7 @@ x86_opcode(
  * Writes an instruction whose operands are two registers (or a register
  * and an opcode extension in reg).
  * Values referenced: Intel 64 and IA-32 Architectures Software Developer's
- * Manual, Volume 2 (ModR/M, mod 11 for a register operand).
+ * Manual (325462-093US), Volume 2 (ModR/M, mod 11 for a register operand).
  */
 static void
 x86_rr(
@@ -1476,10 +1479,10 @@ x86_rr(
  * Writes an instruction with a memory operand at base (plus index times
  * 1 << scale when index is not X86_NO_INDEX) plus disp.
  * Values referenced: Intel 64 and IA-32 Architectures Software Developer's
- * Manual, Volume 2 (ModR/M and SIB: mod 00, 01 with disp8, 10 with disp32;
- * rm 100 for a SIB byte, which rsp and r12 as a base need; mod 00 with base
- * 101, rbp and r13, means no base, so they take a disp8 of 0; index 100
- * means no index).
+ * Manual (325462-093US), Volume 2 (ModR/M and SIB: mod 00, 01 with disp8, 10
+ * with disp32; rm 100 for a SIB byte, which rsp and r12 as a base need; mod
+ * 00 with base 101, rbp and r13, means no base, so they take a disp8 of 0;
+ * index 100 means no index).
  */
 static void
 x86_mem(
@@ -1540,7 +1543,8 @@ x86_mem(
  * Writes an instruction of the first group (add, or, and, sub, xor, cmp by
  * the opcode extension digit) on a register and a sign-extended constant.
  * Values referenced: Intel 64 and IA-32 Architectures Software Developer's
- * Manual, Volume 2 (83 /digit ib with a sign-extended imm8, 81 /digit id).
+ * Manual (325462-093US), Volume 2 (83 /digit ib with a sign-extended imm8, 81
+ * /digit id).
  */
 static void
 x86_group1(
@@ -1566,7 +1570,7 @@ x86_group1(
  * Writes a shift of a register's 64 bits by a constant (shl 4, shr 5, sar 7
  * by the opcode extension digit).
  * Values referenced: Intel 64 and IA-32 Architectures Software Developer's
- * Manual, Volume 2 (SAL/SAR/SHL/SHR, REX.W C1 /digit ib).
+ * Manual (325462-093US), Volume 2 (SAL/SAR/SHL/SHR, REX.W C1 /digit ib).
  */
 static void
 x86_shift(
@@ -1589,7 +1593,7 @@ x86_shift(
 /*
  * Pushes a register.
  * Values referenced: Intel 64 and IA-32 Architectures Software Developer's
- * Manual, Volume 2 (PUSH, 50+rd with REX.B for r8 to r15).
+ * Manual (325462-093US), Volume 2 (PUSH, 50+rd with REX.B for r8 to r15).
  */
 static void
 x86_push(
@@ -1603,7 +1607,7 @@ x86_push(
 /*
  * Pops a register.
  * Values referenced: Intel 64 and IA-32 Architectures Software Developer's
- * Manual, Volume 2 (POP, 58+rd with REX.B for r8 to r15).
+ * Manual (325462-093US), Volume 2 (POP, 58+rd with REX.B for r8 to r15).
  */
 static void
 x86_pop(
@@ -1617,8 +1621,8 @@ x86_pop(
 /*
  * Sets a physical register to a constant with the shortest of three forms.
  * Values referenced: Intel 64 and IA-32 Architectures Software Developer's
- * Manual, Volume 2 (MOV, B8+rd id, which clears the high half; REX.W C7 /0
- * id, sign-extended; REX.W B8+rd io).
+ * Manual (325462-093US), Volume 2 (MOV, B8+rd id, which clears the high half;
+ * REX.W C7 /0 id, sign-extended; REX.W B8+rd io).
  */
 static void
 x86_mov_imm(
@@ -1684,8 +1688,8 @@ x86_alu(
 
 	/*
 	 * dst is b of a subtraction: neg dst; add dst, a.
-	 * Values referenced: Intel 64 and IA-32 Architectures Software
-	 * Developer's Manual, Volume 2 (NEG, F7 /3; ADD, 01 /r).
+	 * Values referenced: Intel 64 and IA-32 Architectures Software Developer's
+	 * Manual (325462-093US), Volume 2 (NEG, F7 /3; ADD, 01 /r).
 	 */
 	if (d == t) {
 		x86_rr(m, wide, 0xf7U, 3U, d);
@@ -1703,8 +1707,8 @@ x86_alu(
  * opcode extension digit): the value is shifted in r11, since the count must
  * be in cl, and rcx is kept in r10 while it holds the count.
  * Values referenced: Intel 64 and IA-32 Architectures Software Developer's
- * Manual, Volume 2 (SAL/SAR/SHL/SHR, D3 /digit, the count in CL masked to 5
- * bits for a 32-bit operand).
+ * Manual (325462-093US), Volume 2 (SAL/SAR/SHL/SHR, D3 /digit, the count in
+ * CL masked to 5 bits for a 32-bit operand).
  */
 static void
 x86_shift32(
@@ -1761,7 +1765,7 @@ x86_jump_to(
 /*
  * Writes a conditional branch to label.
  * Values referenced: Intel 64 and IA-32 Architectures Software Developer's
- * Manual, Volume 2 (Jcc, 0F 80+cc cd).
+ * Manual (325462-093US), Volume 2 (Jcc, 0F 80+cc cd).
  */
 static void
 x86_jcc(
@@ -1783,7 +1787,7 @@ x86_jcc(
  * Moves the register arguments of a call into the argument registers as one
  * parallel move: a move is written once its destination is no other pending
  * move's source, and a cycle is broken by keeping one destination's value in
- * a register of this file.
+ * r11.
  */
 static void
 x86_arguments_move(
@@ -1794,7 +1798,6 @@ x86_arguments_move(
 	unsigned sources[VM_MASM_ARGS_MAX];
 	unsigned targets[VM_MASM_ARGS_MAX];
 	unsigned pending;
-	unsigned spare;
 	unsigned i;
 	unsigned j;
 	unsigned k;
@@ -1837,22 +1840,17 @@ x86_arguments_move(
 			continue;
 		}
 
-		/* Every move is in a cycle: a spare register no pending move reads. */
-		spare = X86_R11;
-		for (k = 0; k < pending; k++) {
-			if (sources[k] == X86_R11)
-				spare = X86_R10;
-		}
-		for (k = 0; k < pending; k++) {
-			if (sources[k] == X86_R10 && spare == X86_R10)
-				spare = X86_R9;
-		}
-
-		/* Keeps the first move's destination in it, for the moves that read that register. */
-		x86_rr(m, 1, 0x89U, targets[0], spare);
+		/*
+		 * Every destination is another move's source: the destinations
+		 * are distinct and as many as the sources, so the sources are
+		 * the same registers, and none is r11 (what an earlier cycle
+		 * left there was read before its last move).  Keeps the first
+		 * move's destination in r11 for the moves that read it.
+		 */
+		x86_rr(m, 1, 0x89U, targets[0], X86_R11);
 		for (k = 0; k < pending; k++) {
 			if (sources[k] == targets[0])
-				sources[k] = spare;
+				sources[k] = X86_R11;
 		}
 	}
 }

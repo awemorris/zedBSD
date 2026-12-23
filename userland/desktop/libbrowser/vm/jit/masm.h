@@ -201,7 +201,10 @@ void vm_masm_mov(struct vm_masm *m, enum vm_masm_reg dst, enum vm_masm_reg src);
 void vm_masm_mov_imm(struct vm_masm *m, enum vm_masm_reg dst, int64_t value);
 void vm_masm_mov_imm32(struct vm_masm *m, enum vm_masm_reg dst, int32_t value);
 
-/* Memory at base plus disp (and plus index shifted, for the _index forms). */
+/*
+ * Memory at base plus disp (and plus index shifted, for the _index forms).
+ * An index's shift is 0 to 3; any other is EINVAL.
+ */
 void vm_masm_load64(struct vm_masm *m, enum vm_masm_reg dst, enum vm_masm_reg base, int32_t disp);
 void vm_masm_load32u(struct vm_masm *m, enum vm_masm_reg dst, enum vm_masm_reg base, int32_t disp);
 void vm_masm_load32s(struct vm_masm *m, enum vm_masm_reg dst, enum vm_masm_reg base, int32_t disp);
@@ -218,7 +221,10 @@ void vm_masm_store64_index(struct vm_masm *m, enum vm_masm_reg src, enum vm_masm
 void vm_masm_load_scratch(struct vm_masm *m, enum vm_masm_reg dst, uint32_t slot);
 void vm_masm_store_scratch(struct vm_masm *m, enum vm_masm_reg src, uint32_t slot);
 
-/* Integer operations of 64 bits (an immediate is sign-extended). */
+/*
+ * Integer operations of 64 bits (an immediate is sign-extended).  A constant
+ * shift's count is 0 to 63; any other is EINVAL.
+ */
 void vm_masm_add(struct vm_masm *m, enum vm_masm_reg dst, enum vm_masm_reg a, enum vm_masm_reg b);
 void vm_masm_sub(struct vm_masm *m, enum vm_masm_reg dst, enum vm_masm_reg a, enum vm_masm_reg b);
 void vm_masm_and(struct vm_masm *m, enum vm_masm_reg dst, enum vm_masm_reg a, enum vm_masm_reg b);
@@ -268,12 +274,21 @@ void vm_masm_branch32_imm(struct vm_masm *m, enum vm_masm_cond cond, enum vm_mas
 void vm_masm_jump(struct vm_masm *m, vm_masm_label label);
 
 /*
- * Calls the function whose address is the constant table's entry index with
- * args[0..count): the registers' values are moved into the ABI's argument
+ * Calls the function whose address is the constant table's entry index (0 to
+ * INT32_MAX / 8; any other is EINVAL) with args[0..count), count at most
+ * VM_MASM_ARGS_MAX: the registers' values are moved into the ABI's argument
  * registers as one parallel move, then the constants and the scratch slots'
  * addresses are written.  The result is in RET (a C int in its low 32 bits);
  * every temporary, RET and double register is lost.
  */
 void vm_masm_call(struct vm_masm *m, uint32_t index, uint32_t count, const struct vm_masm_arg *args);
+
+/*
+ * Runs the code of every operation above on this machine and compares it with
+ * C: 0, the number of the group that failed, or ENOTSUP where the code is not
+ * this machine's.  It is masm-check.c's, which needs the engine's code region:
+ * a program of the macro assembler alone does not have it.
+ */
+int vm_masm_check(int64_t *detail);
 
 #endif

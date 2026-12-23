@@ -55,7 +55,8 @@ vm_masm_supported(void)
 /*
  * Makes an assembler empty, with the most code it may write.
  *
- * Nothing is allocated until the first byte, label or waiting place.
+ * Nothing is allocated until the first byte, label or waiting place.  A limit
+ * above the offsets a label holds is brought down to them.
  */
 void
 vm_masm_init(
@@ -65,10 +66,15 @@ vm_masm_init(
 	/* Starts with no buffer and no failure. */
 	memset(m, 0, sizeof(*m));
 	m->size_max = size_max;
+
+	/* Every offset of the code is a label's 32 bits, and not the mark of an unbound one. */
+	if (m->size_max >= MASM_UNBOUND)
+		m->size_max = MASM_UNBOUND - 1U;
 }
 
 /*
- * Gives back an assembler's buffers, leaving it empty.
+ * Gives back an assembler's buffers, leaving it as vm_masm_init did: empty,
+ * with no failure and the same limit, so that it may write other code.
  */
 void
 vm_masm_release(
@@ -79,7 +85,8 @@ vm_masm_release(
 	free(m->labels);
 	free(m->fixups);
 
-	/* Leaves it as vm_masm_init would, but for the limit. */
+	/* No code, label or waiting place is left, and no failure of the code that went. */
+	m->error = 0;
 	m->bytes = NULL;
 	m->size = 0;
 	m->capacity = 0;
@@ -156,7 +163,7 @@ vm_masm_bind(
 		return;
 	}
 
-	/* The code is below size_max, which is below 4 GiB for any machine. */
+	/* The end of the code, which the limit keeps within a label's 32 bits. */
 	m->labels[label] = (uint32_t)m->size;
 }
 
@@ -224,6 +231,10 @@ vm_masm_emit_bytes(
 	size_t count)
 {
 	int error;
+
+	/* No bytes: there may be no buffer to copy to yet. */
+	if (count == 0)
+		return;
 
 	/* Room for them. */
 	error = masm_reserve(m, count);
