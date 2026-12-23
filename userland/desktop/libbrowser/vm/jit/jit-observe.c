@@ -137,7 +137,11 @@ vm_jit_observe_step(
 		heap->jit.step_hist[opcode]++;
 }
 
-/* Writes the exits to the step a heap counted to standard error, a line for each instruction that had one, and frees them. */
+/*
+ * Writes the exits to the step a heap counted to standard error, a line for
+ * each instruction that had one, and frees them.  A line begins with the
+ * heap's number, for a page's workers have heaps of their own.
+ */
 void
 vm_jit_observe_release(
 	struct vm_heap *heap)
@@ -152,7 +156,7 @@ vm_jit_observe_release(
 	for (opcode = 0; opcode < (uint32_t)VM_OPCODE_COUNT; opcode++) {
 		if (heap->jit.step_hist[opcode] == 0U)
 			continue;
-		fprintf(stderr, "jit-step %s %" PRIu64 "\n", vm_opcodes[opcode].name, heap->jit.step_hist[opcode]);
+		fprintf(stderr, "jit-step %" PRIu32 " %s %" PRIu64 "\n", heap->jit.number, vm_opcodes[opcode].name, heap->jit.step_hist[opcode]);
 	}
 
 	/* The counts go. */
