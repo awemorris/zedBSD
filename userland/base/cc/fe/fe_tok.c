@@ -1107,7 +1107,8 @@ collect_pragma(
 	}
 
 	/* GCC names the options pragmas as well as three loop pragmas. */
-	if (strcmp(begin->spelling, "GCC") == 0 && pragma->token_count != 0) {
+	different = strcmp(begin->spelling, "GCC");
+	if (different == 0 && pragma->token_count != 0) {
 		for (index = 0;
 		     index < sizeof(options_names) / sizeof(options_names[0]);
 		     index++) {

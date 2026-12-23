@@ -2552,6 +2552,7 @@ read_x86_word(
 		"sha", "sha512", "sm3", "sm4", "vaes", "vpclmulqdq", "kl", "widekl"
 	};
 	int is_found;
+	int different;
 
 	/* The word that both have. */
 	is_found = target_word_in(word, length, general, ZC_COUNTOF(general));
@@ -2572,7 +2573,8 @@ read_x86_word(
 
 	/* The words that need it, of which AVX has many. */
 	is_found = target_word_in(word, length, needs_sse2, ZC_COUNTOF(needs_sse2));
-	if (length >= 3 && strncmp(word, "avx", 3) == 0)
+	different = strncmp(word, "avx", 3);
+	if (length >= 3 && different == 0)
 		is_found = 1;
 
 	if (is_found != 0)
@@ -2601,6 +2603,7 @@ read_arm64_word(
 	size_t start;
 	size_t end;
 	int is_found;
+	int different;
 
 	/* The word of every target. */
 	is_found = target_word_in(word, length, general, ZC_COUNTOF(general));
@@ -2608,10 +2611,12 @@ read_arm64_word(
 		target_ask(target, FE_TARGET_GENERAL, 0);
 
 	/* The architecture or the CPU, before its modifiers. */
-	if (length >= 5 && strncmp(word, "arch=", 5) == 0)
+	different = strncmp(word, "arch=", 5);
+	if (length >= 5 && different == 0)
 		target_ask(target, 0, FE_TARGET_NO_FP | FE_TARGET_NO_SIMD);
 
-	if (length >= 4 && strncmp(word, "cpu=", 4) == 0)
+	different = strncmp(word, "cpu=", 4);
+	if (length >= 4 && different == 0)
 		target_ask(target, 0, FE_TARGET_NO_FP | FE_TARGET_NO_SIMD);
 
 	/* Each modifier goes from its plus sign to the next one. */
