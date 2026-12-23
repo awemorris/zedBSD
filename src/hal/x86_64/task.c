@@ -124,6 +124,7 @@ static void build_initial_stack(struct amd64_task *task, void (*start)(void *), 
 static int task_stack_guard_intact(const struct amd64_task *task);
 static size_t task_stack_depth(const struct amd64_task *task);
 static void task_stack_record_depth(const struct amd64_task *task);
+static void task_copy_step_flags(struct amd64_interrupt_frame *copy, int single_step);
 
 /*
  * Initializes task state for the current CPU.
@@ -352,6 +353,14 @@ hal_task_fork_current(
 	resume[7] = (uintptr_t)amd64_user_frame_entry;
 	copy = (struct amd64_interrupt_frame *)(resume + 8);
 	*copy = *source;
+
+	/*
+	 * A step a tracer asked of the parent is not asked of the child,
+	 * which would end on the trap with no tracer to take it.
+	 */
+	task_copy_step_flags(copy, current_task->single_step);
+	child->single_step = 0;
+
 	copy->rax = (uint64_t)child_result;
 	child->resume_rsp = (uintptr_t)resume;
 	child->tls = current_task->tls;
@@ -451,6 +460,9 @@ hal_task_exec_current(
 	current_task->tls = 0;
 	asm_write_msr(AMD64_MSR_FS_BASE, 0);
 	current_task->signal_depth = 0;
+
+	/* The rebuilt frame has no trap flag, and no step is asked of the new image. */
+	current_task->single_step = 0;
 
 	/*
 	 * Restores the canonical initial extended state.  The processor loads
@@ -569,6 +581,14 @@ hal_task_signal_enter(
 	/* Saves the interrupted integer and floating-point contexts. */
 	depth = current_task->signal_depth;
 	current_task->signal_frame[depth] = *frame;
+
+	/*
+	 * The trap flag of a step a tracer asked for stays in the live frame,
+	 * so that the step goes on into the handler, and is left out of the
+	 * saved one, which would bring it back after the tracer has let go.
+	 */
+	task_copy_step_flags(&current_task->signal_frame[depth], current_task->single_step);
+
 	area = amd64_xstate_area_at(current_task->signal_fp_areas, depth);
 	amd64_xstate_save(area);
 	current_task->signal_token[depth] = token;
@@ -624,6 +644,10 @@ hal_task_signal_return(
 
 	/* Restores the integer result and floating-point context. */
 	*frame = current_task->signal_frame[depth];
+
+	/* A step asked for now goes on over the return from the handler. */
+	frame->rflags = amd64_debug_step_return_flags(current_task->single_step, frame->rflags);
+
 	*value = (intptr_t)frame->rax;
 	area = amd64_xstate_area_at(current_task->signal_fp_areas, depth);
 	amd64_xstate_restore(area);
@@ -1430,6 +1454,18 @@ task_stack_record_depth(
 }
 
 /*
+ * Takes the trap flag of a tracer's step out of a copy of a user frame.
+ */
+static void
+task_copy_step_flags(
+	struct amd64_interrupt_frame *copy,
+	int single_step)
+{
+	/* The policy keeps a trap flag the program set itself. */
+	copy->rflags = amd64_debug_step_copy_flags(single_step, copy->rflags);
+}
+
+/*
  * Debugging a task
  */
 
@@ -1890,18 +1926,24 @@ hal_task_set_single_step(
 	hal_task_t handle,
 	int enable)
 {
+	struct amd64_task *task;
 	struct amd64_interrupt_frame *frame;
 
+	task = handle;
+
 	/* Requires a task with a user frame. */
-	frame = task_user_frame(handle);
+	frame = task_user_frame(task);
 	if (frame == NULL)
 		return -1;
 
-	/* Records the request in the flags the task returns with. */
-	if (enable)
+	/* Records the request on the task and in the flags it returns with. */
+	if (enable) {
+		task->single_step = 1;
 		frame->rflags |= AMD64_RFLAGS_TRAP;
-	else
+	} else {
+		task->single_step = 0;
 		frame->rflags &= ~AMD64_RFLAGS_TRAP;
+	}
 
 	/* Succeeded. */
 	return 0;
