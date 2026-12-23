@@ -189,9 +189,12 @@ create "a carriage return is a part of the name" "0: $(printf 'cr\r') " --files-
 same "a carriage return" -T l3
 printf 'a\r\nb\n' >l4
 "$TAR" -c -f out.tar -T l4 2>/dev/null
-report "a line that ends with CR LF names no file a" "1: b " "$?: $(names out.tar)"
+report "a line that ends with CR LF names no file a" "2: b " "$?: $(names out.tar)"
 printf 'nosuch\na\n' >l5
-create "a name that is no file" "1: a " -T l5
+create "a name that is no file" "2: a " -T l5
+same "a name that is no file" -T l5
+create "an operand that is no file" "2: a b " a nosuch b
+same "an operand that is no file" a nosuch b
 printf 'b\\n\n' >l6
 create "a backslash is a part of the name" '0: b\n ' -T l6
 printf 'd\n' >l7
@@ -208,7 +211,7 @@ status=0
 report "5000 names" "0 5000" "$status $("$TAR" tf out.tar | wc -l | tr -d ' ')"
 { printf './%.0s' $(seq 1 5000); echo a; } >l9
 "$TAR" -c -f out.tar -T l9 2>err
-report "a line of 10001 bytes fails as a file alone" 1 $?
+report "a line of 10001 bytes fails as a file alone" 2 $?
 
 # Where the list stands.
 printf 'a\n' >la
@@ -287,8 +290,11 @@ printf 'a\nb\n' >lab
 status=0
 "$TAR" -r -f app.tar -T lab || status=$?
 report "-r" "0: e/z a b " "$status: $(names app.tar)"
+status=0
+"$TAR" -r -f app.tar nosuch d/x 2>err || status=$?
+report "-r of a name that is no file" "2: e/z a b d/x " "$status: $(names app.tar)"
 "$TAR" -r -f app.tar -T lempty
-report "-r of an empty list" "0: e/z a b " "$?: $(names app.tar)"
+report "-r of an empty list" "0: e/z a b d/x " "$?: $(names app.tar)"
 "$TAR" -r -f new.tar -T nosuchlist 2>/dev/null
 report "-r with no list makes no archive" "2 no" "$? $([ -e new.tar ] && echo yes || echo no)"
 

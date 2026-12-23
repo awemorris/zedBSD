@@ -52,8 +52,8 @@ extern int list_long;
 /* Whether regular members go to standard output instead of the file system (tar -O). */
 extern int extract_to_stdout;
 
-/* Whether a pattern naming a directory also selects the members under it (tar). */
-extern int pattern_selects_subtree;
+/* Whether a pattern also selects the member whose name it is, whatever special characters it holds (tar). */
+extern int pattern_is_name;
 
 /* How many leading components of each member's name are dropped on reading. */
 extern unsigned strip_components;

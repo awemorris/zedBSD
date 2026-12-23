@@ -264,8 +264,8 @@ int list_long;
 /* Whether regular members are written to standard output instead of extracted (tar -O). */
 int extract_to_stdout;
 
-/* Whether a pattern that names a directory also selects the members under it (tar). */
-int pattern_selects_subtree;
+/* Whether a pattern also selects the member whose name it is, whatever special characters it holds (tar). */
+int pattern_is_name;
 
 /*
  * How many leading components of each member's name are dropped when it
@@ -291,7 +291,8 @@ static int write_access_times;
 
 /*
  * Whether a directory is archived as its own entry only (-d), so that the
- * caller's list of names decides every member.  It is set while the command
+ * caller's list of names decides every member, and selected from an archive
+ * without what lies under it.  It is set while the command
  * line is parsed, stays set for the run, and is zero for tar, which never
  * sets it.
  */
@@ -434,6 +435,7 @@ static struct archived_time *archived_times;
 static struct copy_source *copy_sources;
 static int copy_source_directory = -1;
 
+static void hold_standard_descriptors(void);
 static int add_substitution(const char *argument);
 static int parse_block_size(const char *argument, size_t *size);
 static int check_option_modes(const unsigned char *given, int mode);
@@ -443,8 +445,8 @@ static int is_own_ancestor(const struct tree_ancestor *ancestors, const struct s
 static char *interactive_name(const char *name);
 static int path_exists(const char *path);
 static int member_is_newer(const char *name, uint64_t modification);
-static int select_member(const char *name, char **patterns, int pattern_count);
-static void note_matches(const char *name, char **patterns, int pattern_count);
+static int select_member(char *name, char **patterns, int pattern_count);
+static void note_matches(char *name, char **patterns, int pattern_count);
 static int load_archived_times(void);
 static int load_cpio_times(void);
 static int archive_format_differs(FILE *file, int want_cpio);
@@ -504,7 +506,7 @@ static int parse_octal(const char *field, size_t length, uint64_t *value);
 static char *archive_name(const struct tar_header *header);
 static char *transform_name(const char *name);
 static char *replace_once(const char *input, const struct substitution *rule, int *matched);
-static int pattern_selects(const char *pattern, const char *name);
+static size_t pattern_selects(const char *pattern, char *name);
 static int skip_payload(uint64_t length);
 static int safe_path(const char *path);
 static int extract_regular(const char *path, uint64_t size, const struct member_metadata *metadata);
@@ -546,6 +548,9 @@ main(
 
 	/* The patterns follow the locale of the environment (XCU pax, LC_CTYPE and LC_COLLATE). */
 	(void)setlocale(LC_ALL, "");
+
+	/* The archive must not become standard input, output or error, where other data goes. */
+	hold_standard_descriptors();
 
 	/* The engine writes the names of -v to standard error unless the command says otherwise. */
 	verbose_stream = stderr;
@@ -657,7 +662,7 @@ main(
 			verbose = 1;
 			break;
 		case 'd':
-			/* Archives a directory as its own entry only. */
+			/* Takes a directory as its own entry only. */
 			write_no_descent = 1;
 			break;
 		case 'o':
@@ -736,13 +741,6 @@ main(
 		fprintf(stderr, "pax: -a requires -w\n");
 
 		/* Reports operation failure. */
-		return 2;
-	}
-
-	/* -d concerns the files a write or a copy visits, so it needs -w. */
-	if (write_no_descent && !write_mode) {
-		fprintf(stderr, "pax: -d requires -w\n");
-		usage();
 		return 2;
 	}
 
@@ -918,6 +916,39 @@ main(
 
 	/* Returns the computed result. */
 	return exit_status;
+}
+
+/*
+ * Opens /dev/null on each of the descriptors 0, 1 and 2 that is closed, so
+ * that no file opened later takes its number.  An archive there would get the
+ * names of -v or the messages, or be replaced when gzip is given its input.
+ * It is opened for the direction the descriptor is not used in, so that
+ * using it still fails.
+ */
+static void
+hold_standard_descriptors(
+	void)
+{
+	int descriptor;
+	int flags;
+	int opened;
+
+	/* Opening takes the lowest number that is free, which is the one looked at. */
+	for (descriptor = STDIN_FILENO; descriptor <= STDERR_FILENO; descriptor++) {
+		flags = fcntl(descriptor, F_GETFD);
+		if (flags >= 0)
+			continue;
+
+		/* Standard input is the one that is read. */
+		if (descriptor == STDIN_FILENO)
+			opened = open("/dev/null", O_WRONLY);
+		else
+			opened = open("/dev/null", O_RDONLY);
+
+		/* Without /dev/null the command runs with what it was given. */
+		if (opened < 0)
+			return;
+	}
 }
 
 /* Supports the add substitution operation. */
@@ -3133,6 +3164,7 @@ read_archive(
 	char **patterns,
 	int pattern_count)
 {
+	size_t length;
 	int result;
 	int index;
 
@@ -3146,6 +3178,13 @@ read_archive(
 		pattern_marks = calloc((size_t)pattern_count, 1);
 		if (pattern_marks == NULL)
 			return -1;
+	}
+
+	/* A slash after the name of a directory changes nothing. */
+	for (index = 0; index < pattern_count; index++) {
+		length = strlen(patterns[index]);
+		while (length > 1U && patterns[index][length - 1U] == '/')
+			patterns[index][--length] = '\0';
 	}
 
 	/*
@@ -4599,16 +4638,18 @@ replace_once(
 }
 
 /*
- * Tells how a pattern selects a name: 1 when it matches the whole name,
- * 2 when it names a directory above it (for tar), and 0 when it does not.
+ * Tells whether a pattern selects a name: by matching the whole name, or the
+ * name of a directory above it unless -d keeps a directory to its own entry.
+ * Returns the length of the part it matches, or 0.  The name is cut short to
+ * compare each part, and is whole again on return.
  */
-static int
+static size_t
 pattern_selects(
 	const char *pattern,
-	const char *name)
+	char *name)
 {
 	size_t length;
-	int matched;
+	char ended;
 	int different;
 
 	/* A name that differs before the first special character is not selected; most end here. */
@@ -4617,27 +4658,30 @@ pattern_selects(
 	if (different != 0)
 		return 0;
 
-	/* The pattern matches the whole name. */
-	matched = fnmatch(pattern, name, 0);
-	if (matched == 0)
-		return 1;
+	/* Compares the whole name, then each directory above it, without the slashes after them. */
+	length = strlen(name);
+	for (;;) {
+		while (length > 1U && name[length - 1U] == '/')
+			length--;
+		ended = name[length];
+		name[length] = '\0';
+		different = fnmatch(pattern, name, 0);
+		if (different != 0 && pattern_is_name)
+			different = strcmp(pattern, name);
+		name[length] = ended;
+		if (different == 0)
+			return length;
 
-	/*
-	 * For tar, the name of a member selects it though it holds what a
-	 * pattern gives a meaning to, and the name of a directory selects
-	 * what lies under it as well.
-	 */
-	if (pattern_selects_subtree) {
-		length = strlen(pattern);
-		different = strncmp(pattern, name, length);
-		if (different == 0 && name[length] == '\0')
-			return 1;
-		if (different == 0 && name[length] == '/')
-			return 2;
+		/* With -d what lies under a directory is not selected by its name. */
+		if (write_no_descent)
+			return 0;
+
+		/* Goes back to the slash after the directory the part is in; the root is no such directory. */
+		while (length > 0 && name[length - 1U] != '/')
+			length--;
+		if (length <= 1U)
+			return 0;
 	}
-
-	/* The pattern does not select the name. */
-	return 0;
 }
 
 /*
@@ -4649,12 +4693,13 @@ pattern_selects(
  */
 static int
 select_member(
-	const char *name,
+	char *name,
 	char **patterns,
 	int pattern_count)
 {
+	size_t length;
 	int index;
-	int how;
+	int different;
 
 	/* With no pattern every member is selected. */
 	if (pattern_count == 0)
@@ -4662,20 +4707,31 @@ select_member(
 
 	/* Looks for a pattern that selects the member. */
 	for (index = 0; index < pattern_count; index++) {
-		how = pattern_selects(patterns[index], name);
-		if (how == 0)
+		/* With -n a pattern that has selected its member, whose name it is now, selects only what lies under it. */
+		if ((pattern_marks[index] & PATTERN_USED) != 0) {
+			length = strlen(patterns[index]);
+			different = strncmp(name, patterns[index], length);
+			if (different == 0 && name[length] == '/' && name[length + 1U] != '\0' && !write_no_descent)
+				return 1;
+			continue;
+		}
+
+		/* Compares the name with a pattern that is still one. */
+		length = pattern_selects(patterns[index], name);
+		if (length == 0)
 			continue;
 
 		/* With -c a member a pattern selects is the one left out. */
 		if (select_inverted)
 			return 0;
 
-		/* With -n a pattern that has selected its member selects no other. */
-		if (select_first_only && how == 1) {
-			if ((pattern_marks[index] & PATTERN_USED) != 0)
-				continue;
-
-			/* The pattern has now selected its one member. */
+		/* With -n the name of the member takes the place of the pattern, for the rest of the run. */
+		if (select_first_only) {
+			patterns[index] = strndup(name, length);
+			if (patterns[index] == NULL) {
+				fprintf(stderr, "%s: out of memory\n", program_name);
+				exit(1);
+			}
 			pattern_marks[index] |= PATTERN_USED;
 		}
 
@@ -4694,19 +4750,19 @@ select_member(
 /* Marks every pattern that a member of a name matches. */
 static void
 note_matches(
-	const char *name,
+	char *name,
 	char **patterns,
 	int pattern_count)
 {
+	size_t length;
 	int index;
-	int how;
 
 	/* A pattern that is marked already need not be compared again. */
 	for (index = 0; index < pattern_count; index++) {
 		if ((pattern_marks[index] & PATTERN_MATCHED) != 0)
 			continue;
-		how = pattern_selects(patterns[index], name);
-		if (how != 0)
+		length = pattern_selects(patterns[index], name);
+		if (length != 0)
 			pattern_marks[index] |= PATTERN_MATCHED;
 	}
 }
