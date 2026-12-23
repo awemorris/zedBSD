@@ -1560,7 +1560,7 @@ grid_vertical_auto(
 				content_height = 0;
 			own->height.value = layout_to_px(content_height);
 			own->height.offset = 0;
-			child->max_content_known = 0;
+			memset(child->max_content, 0, sizeof(child->max_content));
 		}
 		error = layout_max_content(tree, child, &width);
 		own->height = saved_height;

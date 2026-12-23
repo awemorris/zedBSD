@@ -769,9 +769,9 @@ replaced_flex_main(
 	const struct layout_box *parent;
 	int column;
 
-	/* A child of a flex container. */
+	/* A child of a flex container, unless the container has it apply its limits itself. */
 	parent = box->parent;
-	if (parent == NULL || box->out_of_flow ||
+	if (parent == NULL || box->own_limits || box->out_of_flow ||
 	    (parent->style->display != CSS_DISPLAY_FLEX && parent->style->display != CSS_DISPLAY_INLINE_FLEX))
 		return 0;
 
