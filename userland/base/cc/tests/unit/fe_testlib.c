@@ -112,6 +112,9 @@ fe_test_open(
 	if ((flags & FE_TEST_WALL) != 0)
 		unit->options.warn_all = 1;
 
+	if ((flags & FE_TEST_FREESTANDING) != 0)
+		unit->options.freestanding = 1;
+
 	/* The module the types and the IR layouts are made in, then the context over it. */
 	ir_module_init(&unit->module, unit->target, &unit->diag);
 	status = fe_ctx_init(&unit->ctx, &unit->options, unit->pp, &unit->module, &unit->diag);

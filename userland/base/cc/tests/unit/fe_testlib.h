@@ -27,6 +27,7 @@
 #define FE_TEST_PEDANTIC	4U	/* -pedantic */
 #define FE_TEST_NO_BOOL		8U	/* allow_bool = 0 */
 #define FE_TEST_WALL		16U	/* -Wall */
+#define FE_TEST_FREESTANDING	32U	/* -ffreestanding */
 
 /*
  * One translation unit opened from a string, for tests.

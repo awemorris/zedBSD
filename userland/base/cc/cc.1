@@ -678,7 +678,10 @@ The last of the two options wins.
 .B \-ffreestanding
 Compile for a freestanding implementation:
 .B __STDC_HOSTED__
-is 0 in place of 1.
+is 0 in place of 1, and
+.B main
+is an ordinary function, which may be declared
+.BR inline .
 Nothing else changes: the headers that are searched, the library that is
 linked and the code are those without the option, and
 .B \-nostdlibinc
