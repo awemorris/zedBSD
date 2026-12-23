@@ -116,6 +116,8 @@ struct kl_window {
 	kl_window_resize_fn resize_callback;
 	void *resize_data;
 	int text_input;
+	/* The content asked for is a secret field's (kl_window_text_context): letters only, and nothing composed. */
+	int text_secret;
 	int keyboard_suppressed;
 	int fullscreen;
 	struct android_paste pastes[ANDROID_PASTES];

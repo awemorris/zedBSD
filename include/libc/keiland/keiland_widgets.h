@@ -148,6 +148,16 @@ int kl_ui_text(struct kl_ui *ui, const struct kl_window_event *event);
 int kl_ui_text_wanted(const struct kl_ui *ui, struct kl_rect *caret);
 
 /*
+ * KL_VERSION 125: tells whether the focused widget of the frame shown is a
+ * secret field, with its caret's rectangle in the window (caret may be
+ * NULL): 1 when it is, else 0.  kl_ui_text_wanted is 0 for such a field, so
+ * that a program which tells no content type does not turn an input method
+ * on in it.  A program that asks for text there tells first that it is
+ * secret (kl_window_text_context).
+ */
+int kl_ui_text_secret(const struct kl_ui *ui, struct kl_rect *caret);
+
+/*
  * KL_VERSION 47: the wiring every program with widgets on a window needs, so
  * that each field takes an input method's text.  kl_ui_window_input gives one
  * input of the window to the widgets (the pointer, the main button, the
@@ -156,7 +166,8 @@ int kl_ui_text_wanted(const struct kl_ui *ui, struct kl_rect *caret);
  * kl_ui_window_text, after each frame, asks for the window's text input while
  * the focused widget takes text and tells where its caret is
  * (kl_ui_text_wanted, kl_window_text_input and kl_window_text_cursor); a
- * secret field takes none.
+ * secret field (kl_ui_text_secret) is asked for with its content type
+ * (kl_window_text_context), so that nothing is composed or learned in it.
  */
 int kl_ui_window_input(struct kl_ui *ui, const struct kl_window_event *event);
 void kl_ui_window_text(struct kl_ui *ui, struct kl_window *window);

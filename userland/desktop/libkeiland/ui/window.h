@@ -649,6 +649,8 @@ struct kl_window {
 	struct zwp_text_input_manager_v3 *text_manager;
 	struct zwp_text_input_v3 *text_input;
 	int text_wanted;
+	/* Whether kl_ui_window_text last asked for text in a secret field. */
+	int text_ui_secret;
 	int text_entered;
 	int text_enabled;
 	int text_focus_valid;
