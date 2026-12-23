@@ -3880,7 +3880,13 @@ frame_tree(
 	document = window->document;
 	scroll_x = document->scroll_x;
 	scroll_y = document->scroll_y;
-	status = page_lend_layout(page, tree, engine, document, viewport_width, viewport_height, layout_from_px((float)(scroll_x * zoom)), layout_from_px((float)(scroll_y * zoom)), transition);
+
+	/* The layout geometry kept of the document, when it was made of all this one is made of (no transition's is kept). */
+	if (transition == NULL && page_child_tree_take(page, document, engine, viewport_width, viewport_height,
+	    layout_from_px((float)(scroll_x * zoom)), layout_from_px((float)(scroll_y * zoom)), tree))
+		status = 0;
+	else
+		status = page_lend_layout(page, tree, engine, document, viewport_width, viewport_height, layout_from_px((float)(scroll_x * zoom)), layout_from_px((float)(scroll_y * zoom)), transition);
 
 	/* A scroll the document no longer reaches (it shrank, or its frame grew) is kept inside it, and laid out at that. */
 	if (status == 0) {
