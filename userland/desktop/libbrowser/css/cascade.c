@@ -1252,6 +1252,8 @@ static int cascade_pseudo_boxes(const struct css_style *style, int root);
 static int cascade_pseudo_moves(const struct css_engine *engine, int pseudo);
 static int cascade_style_boxless(const struct dom_element *element, const struct css_style *kept, const struct css_style *style);
 static int cascade_svg_drawn(const struct dom_element *element);
+static int cascade_svg_foreign_moved(const struct dom_element *element, const struct css_style *kept, const struct css_style *style);
+static int cascade_holds_foreign(const struct dom_node *node, unsigned depth);
 static int cascade_img_shown(const struct dom_element *element, const struct css_style *kept, const struct css_style *style, int root, int pseudo_takes);
 static int cascade_svg_use(const struct dom_element *element);
 static unsigned cascade_change_scope(struct css_engine *engine, struct dom_element *element, int kind, const struct vm_string *attribute, struct dom_node *child, const struct vm_string *old_value);
@@ -3530,6 +3532,8 @@ css_engine_commit(
 					paint_only = engine->painted != NULL &&
 					    (css_style_paint_only(cached->style, style, cascade_element_root(element), pseudo_takes) || cascade_svg_drawn(element) ||
 					    cascade_img_shown(element, cached->style, style, cascade_element_root(element), pseudo_takes));
+					if (paint_only && cascade_svg_foreign_moved(element, cached->style, style))
+						paint_only = 0;
 					if (paint_only)
 						outcome = CASCADE_LOG_PAINTED;
 					if (engine->restyling != NULL) {
@@ -4675,6 +4679,52 @@ cascade_svg_drawn(
 			return 0;
 		if (node->type == DOM_ELEMENT && ((const struct dom_element *)node)->ns == DOM_NS_SVG)
 			return ((const struct dom_element *)node)->tag != DOM_TAG_FOREIGNOBJECT;
+	}
+	return 0;
+}
+
+/*
+ * Tells whether a new style of an element drawn in an inline svg's picture moves or hides the boxes of the
+ * foreignObjects in it: its transform or its display changed and it holds one.  The svg's box is made again then.
+ */
+static int
+cascade_svg_foreign_moved(
+	const struct dom_element *element,
+	const struct css_style *kept,
+	const struct css_style *style)
+{
+	int same;
+
+	/* Only an SVG element with no box of its own. */
+	if (element->ns != DOM_NS_SVG || !element->node.document->svg_foreign_seen || !cascade_svg_drawn(element))
+		return 0;
+
+	/* What places the boxes below it. */
+	same = css_style_transform_same(kept, style);
+	if (same && kept->display == style->display)
+		return 0;
+	return cascade_holds_foreign(&element->node, 0U);
+}
+
+/* Tells whether a node's subtree has a foreignObject of the SVG namespace (too deep a tree says no). */
+static int
+cascade_holds_foreign(
+	const struct dom_node *node,
+	unsigned depth)
+{
+	const struct dom_node *child;
+	const struct dom_element *element;
+
+	if (depth > CASCADE_BOXLESS_DEPTH)
+		return 0;
+	for (child = node->first_child; child != NULL; child = child->next) {
+		if (child->type != DOM_ELEMENT)
+			continue;
+		element = (const struct dom_element *)child;
+		if (element->ns == DOM_NS_SVG && element->tag == DOM_TAG_FOREIGNOBJECT)
+			return 1;
+		if (cascade_holds_foreign(child, depth + 1U))
+			return 1;
 	}
 	return 0;
 }

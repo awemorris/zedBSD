@@ -3932,12 +3932,10 @@ svg_transform_of(
 	const struct css_style *computed,
 	struct svg_matrix *local)
 {
+	struct css_transform_parts parts;
 	struct css_matrix own;
 	struct wb_buffer buffer;
 	const char *text;
-	float zoom;
-	float x;
-	float y;
 	int found;
 
 	/* A drawing without the page's style reads the attribute. */
@@ -3949,23 +3947,16 @@ svg_transform_of(
 		return found;
 	}
 
-	/* The style's transform, which the attribute is a part of as a presentation attribute. */
-	if (computed->transform_op_count == 0 && computed->transform_own == 0)
+	/* The style's transform, which the attribute is a part of as a presentation attribute, about its origin. */
+	css_transform_parts_of(computed, &parts);
+	if (!css_transform_parts_matrix(&parts, svg_view_width, svg_view_height, &own))
 		return 0;
-
-	/* The engine's lengths are under the zoom; user units are not. */
-	zoom = computed->zoom_eff > 0.0f ? computed->zoom_eff : 1.0f;
-	css_transform_own_matrix(computed, svg_view_width * zoom, svg_view_height * zoom, &own);
-	x = css_length_at(&computed->transform_origin[0], svg_view_width * zoom) / zoom;
-	y = css_length_at(&computed->transform_origin[1], svg_view_height * zoom) / zoom;
-
-	/* The matrix acts about the origin: there, then it, then back. */
 	local->a = own.a;
 	local->b = own.b;
 	local->c = own.c;
 	local->d = own.d;
-	local->e = own.e / zoom + x - (own.a * x + own.c * y);
-	local->f = own.f / zoom + y - (own.b * x + own.d * y);
+	local->e = own.e;
+	local->f = own.f;
 
 	/* Succeeded: the element has a transform. */
 	return 1;

@@ -1044,6 +1044,18 @@ struct css_matrix {
 	float a, b, c, d, e, f;
 };
 
+/* What a style's own transform is made of, with its origin and the zoom its lengths are under. */
+struct css_transform_parts {
+	const struct css_transform_op *ops;
+	int op_count;
+	int own;
+	struct css_length translate[2];
+	float rotate[4];
+	float scale[3];
+	struct css_length origin[2];
+	float zoom;
+};
+
 /*
  * The shape of a float's shape-outside: a basic shape or a gradient, with
  * the reference box its coordinates are in.  Lengths are computed (pixels or
@@ -3014,6 +3026,13 @@ void css_transform_list_matrix(const struct css_transform_op *ops, int count, fl
 void css_transform_list_matrix3d(const struct css_transform_op *ops, int count, float width, float height, double *out);
 /* The matrix of a style's own transform: translate, rotate, scale, then the functions of transform; with no origin. */
 void css_transform_own_matrix(const struct css_style *style, float width, float height, struct css_matrix *out);
+/* Takes a style's transform apart (the list of functions stays the style's). */
+void css_transform_parts_of(const struct css_style *style, struct css_transform_parts *parts);
+/*
+ * The matrix of parts about their origin, as an SVG element's is: width and height are the reference box without the zoom,
+ * and so is the matrix.  Gives 0 when there is no transform (out is then not written).
+ */
+int css_transform_parts_matrix(const struct css_transform_parts *parts, float width, float height, struct css_matrix *out);
 /* Whether a box of a style is the containing block of the fixed boxes inside it (root: the box is the document's root; contained: layout and paint containment apply to it). */
 int css_style_contains_fixed(const struct css_style *style, int root, int contained);
 /* How many layers a style's background has (the length of its background-image list; at least one). */
