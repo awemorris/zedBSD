@@ -1824,7 +1824,8 @@ position_place_once(
 	saved_max_height = own->max_height;
 	width_converted = 0;
 	height_converted = 0;
-	if (own->height.unit == CSS_UNIT_AUTO && has_top && has_bottom && !box->replaced &&
+	if (own->height.unit == CSS_UNIT_AUTO && has_top && has_bottom &&
+	    (!box->replaced || box->control != DOM_CONTROL_NONE) &&
 	    !((own->writing_mode == CSS_WRITING_HORIZONTAL_TB) != (tree->logical_mode == CSS_WRITING_HORIZONTAL_TB) &&
 	    layout_logical_wanted(tree, box))) {
 		height_converted = 1;
@@ -1893,6 +1894,19 @@ position_place_once(
 			own->height.value = layout_to_px(content);
 			own->height.offset = 0;
 		}
+	}
+
+	/* A form control fills the room between a left and a right too, though it is sized as a picture is. */
+	if (box->control != DOM_CONTROL_NONE && own->width.unit == CSS_UNIT_AUTO && has_left && has_right) {
+		layout_box_model(box, area_width);
+		content = room - box->margin[CSS_LEFT] - box->margin[CSS_RIGHT];
+		if (own->box_sizing != CSS_BOX_SIZING_BORDER)
+			content -= position_frame(box);
+		if (content < 0)
+			content = 0;
+		own->width.unit = CSS_UNIT_PX;
+		own->width.value = layout_to_px(content);
+		own->width.offset = 0;
 	}
 
 	/* A width set, or both sides set, lays the box out in that room; otherwise it shrinks to fit. */
