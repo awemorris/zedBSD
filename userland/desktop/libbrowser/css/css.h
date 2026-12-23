@@ -1635,6 +1635,12 @@ struct css_style {
 	/* orphans and widows: the fewest lines of a block before a break and after it (1 or more; inherited). */
 	int orphans;
 	int widows;
+	/*
+	 * orphans and widows without the values running transitions show (the after-change values their own transitions go to): what
+	 * the cascade and the animations gave, or what an inherited value's parent has here.
+	 */
+	int orphans_target;
+	int widows_target;
 	int white_space;
 	int text_transform;
 	int text_overflow;

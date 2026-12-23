@@ -786,8 +786,8 @@ motion_get(
 
 /*
  * Makes a value motion_get read of an inherited property the one its transitions go to: the style's value without what running
- * transitions show (an inherited value's parent's after-change value; css_style.color_target, font_size_target and svg_target).  A paint server
- * is the cascade's, as no transition runs to it.
+ * transitions show (an inherited value's parent's after-change value; css_style.color_target, font_size_target, svg_target,
+ * orphans_target and widows_target).  A paint server is the cascade's, as no transition runs to it.
  */
 static void
 motion_target(
@@ -829,6 +829,9 @@ motion_target(
 		break;
 	case MOTION_FIELD_MITER_LIMIT:
 		value->number = style->svg_target.stroke_miterlimit;
+		break;
+	case MOTION_FIELD_LINES:
+		value->number = (float)(field->side == 0 ? style->orphans_target : style->widows_target);
 		break;
 	default:
 		break;
