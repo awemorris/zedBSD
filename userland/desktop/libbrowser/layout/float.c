@@ -105,7 +105,7 @@ layout_place_float(
 	layout_unit top;
 	layout_unit left;
 	layout_unit right;
-	layout_unit clear;
+	layout_unit least;
 	layout_unit next;
 	int tries;
 	int error;
@@ -118,20 +118,9 @@ layout_place_float(
 
 	/* No higher than asked, nor above an earlier float, nor above what it clears. */
 	top = y_min;
-	clear = layout_clearance(tree, box->style->clear);
-	if (clear > top)
-		top = clear;
-	if (tree->floats != NULL) {
-		size_t at;
-
-		for (at = 0; at < tree->floats->count; at++) {
-			const struct float_rect *earlier;
-
-			earlier = wb_vector_at(tree->floats, at);
-			if (earlier->y - tree->origin_y > top)
-				top = earlier->y - tree->origin_y;
-		}
-	}
+	least = layout_float_floor(tree, box->style->clear);
+	if (least > top)
+		top = least;
 
 	/* Moves down past floats until the box fits between the others (or is alone on its band). */
 	for (tries = 0; tries < 1000; tries++) {
@@ -172,6 +161,31 @@ layout_place_float(
 	box->x = rect.x - tree->origin_x + box->margin[CSS_LEFT];
 	box->y = top + box->margin[CSS_TOP];
 	return 0;
+}
+
+/*
+ * Reports the highest a float that clears a side (CSS_FLOAT_NONE for none)
+ * may go in the current block's content box: not above an earlier float's
+ * top, nor above what it clears; a very low value when nothing holds it.
+ */
+layout_unit
+layout_float_floor(
+	const struct layout_tree *tree,
+	int clear)
+{
+	const struct float_rect *earlier;
+	layout_unit least;
+	size_t at;
+
+	least = layout_clearance(tree, clear);
+	if (tree->floats == NULL)
+		return least;
+	for (at = 0; at < tree->floats->count; at++) {
+		earlier = wb_vector_at(tree->floats, at);
+		if (earlier->y - tree->origin_y > least)
+			least = earlier->y - tree->origin_y;
+	}
+	return least;
 }
 
 /*
