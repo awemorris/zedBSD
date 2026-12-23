@@ -465,4 +465,48 @@ struct vm_env *vm_env_create(struct vm_heap *heap, struct vm_env *parent, uint32
 vm_value *vm_env_slots(struct vm_env *env);
 struct vm_import_binding *vm_import_binding_create(struct vm_heap *heap, struct vm_env *env, uint32_t slot);
 
+/* Makes the function of a code unit, with no environment; what the makers of vm/core.h say holds for it. */
+static __inline int
+vm_function_new(
+	struct vm_realm *realm,
+	struct vm_code *code,
+	vm_value *result)
+{
+	struct vm_function *function;
+
+	/* The function, of this realm. */
+	function = vm_function_create(realm, code);
+	if (function == NULL)
+		return ENOMEM;
+	*result = vm_value_cell(function);
+
+	/* Succeeded: the caller has the function. */
+	return 0;
+}
+
+/* Makes an environment of count slots inside another (NULL for none); what the makers of vm/core.h say holds for it. */
+static __inline int
+vm_env_new(
+	struct vm_heap *heap,
+	struct vm_env *parent,
+	uint32_t count,
+	vm_value *result)
+{
+	struct vm_env *env;
+
+	/* The environment, whose slots are not initialized as the program sees them. */
+	env = vm_env_create(heap, parent, count);
+	if (env == NULL)
+		return ENOMEM;
+	*result = vm_value_cell(env);
+
+	/* Succeeded: the caller has the environment. */
+	return 0;
+}
+
+/* The two makers a file that holds its values in slots does not name (see the end of vm/core.h). */
+#if defined(VM_SLOT_API) && defined(__GNUC__)
+#pragma GCC poison vm_function_create vm_env_create
+#endif
+
 #endif

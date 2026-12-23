@@ -3945,7 +3945,7 @@ heap_free_pins(
 /*
  * Tells whether a cell may move: not a cell of a type made old (which C
  * structures keep by address), not an atom (the atom table and the shapes
- * keep it), not a place a collection moved from.
+ * keep it) nor a string made to stay, not a place a collection moved from.
  */
 static int
 heap_movable(
@@ -3963,8 +3963,8 @@ heap_movable(
 	if (type == &vm_forwarded_type || type == &heap_moved_type)
 		return 0;
 
-	/* An atom. */
-	if (type == &vm_string_type && (((const struct vm_string *)cell)->flags & VM_STRING_ATOM) != 0U)
+	/* An atom, or a string made to stay. */
+	if (type == &vm_string_type && (((const struct vm_string *)cell)->flags & (VM_STRING_ATOM | VM_STRING_FIXED)) != 0U)
 		return 0;
 
 	/* Any other cell. */

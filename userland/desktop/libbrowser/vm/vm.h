@@ -55,6 +55,9 @@
 /* The characters are the first length units of a separate buffer cell (struct vm_string_buffered). */
 #define VM_STRING_BUFFERED 0x8U
 
+/* The string is never moved, for C code that keeps its address (vm_string_fix and the vm_string_fixed_ functions). */
+#define VM_STRING_FIXED 0x10U
+
 /* The small constants. */
 #define VM_VALUE_EMPTY 0x00ULL
 #define VM_VALUE_NULL 0x02ULL
@@ -1270,6 +1273,11 @@ struct vm_string *vm_string_from_utf8(struct vm_heap *heap, const char *bytes, s
 struct vm_string *vm_string_concat(struct vm_heap *heap, const struct vm_string *left, const struct vm_string *right);
 /* Reports an old string with the same characters, for a C structure that keeps it for long: the string itself when it is not young. */
 struct vm_string *vm_string_tenure(struct vm_heap *heap, struct vm_string *string);
+/* The strings that are never moved: C code knows them by their address and keeps them as it keeps any cell (NULL without memory). */
+struct vm_string *vm_string_fix(struct vm_heap *heap, vm_value string);
+struct vm_string *vm_string_fixed_latin1(struct vm_heap *heap, const unsigned char *bytes, size_t length);
+struct vm_string *vm_string_fixed_units(struct vm_heap *heap, const uint16_t *units, size_t length);
+struct vm_string *vm_string_fixed_utf8(struct vm_heap *heap, const char *bytes, size_t length);
 const unsigned char *vm_string_latin1(const struct vm_string *string);
 const uint16_t *vm_string_units(const struct vm_string *string);
 uint16_t vm_string_at(const struct vm_string *string, size_t index);
@@ -2122,5 +2130,8 @@ vm_heap_barrier(
 
 /* The slots of C code, and the writes and comparisons of values, which need what is above. */
 #include "vm/gc.h"
+
+/* The calls C code makes on values in such slots. */
+#include "vm/core.h"
 
 #endif
