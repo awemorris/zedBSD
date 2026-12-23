@@ -360,6 +360,39 @@ same('before unload keeps its own return value', function () {
   return [first, e.returnValue, e.defaultPrevented];
 }, ['', 'stay', false]);
 
+// A stop set before a dispatch holds through it; the dispatch clears it at its end.
+function dispatched(prepare) {
+  var t = document.createElement('p'), e = new Event('x'), heard = 0, first;
+  t.addEventListener('x', function () { heard++; });
+  prepare(e);
+  first = t.dispatchEvent(e);
+  return [first, heard, e.cancelBubble, t.dispatchEvent(e), heard];
+}
+same('stopped before dispatch', function () { return dispatched(function (e) { e.stopPropagation(); }); }, [true, 0, false, true, 1]);
+same('cancel bubble before dispatch', function () { return dispatched(function (e) { e.cancelBubble = true; }); }, [true, 0, false, true, 1]);
+same('stopped immediately before dispatch', function () {
+  return dispatched(function (e) { e.stopImmediatePropagation(); });
+}, [true, 0, false, true, 1]);
+same('initEvent clears the stop', function () {
+  return dispatched(function (e) { e.stopPropagation(); e.initEvent('x', false, false); });
+}, [true, 1, false, true, 2]);
+same('the same event again', function () {
+  var t = document.createElement('p'), e = new Event('x'), heard = [];
+  t.addEventListener('x', function (event) { heard.push('first'); event.stopImmediatePropagation(); });
+  t.addEventListener('x', function () { heard.push('second'); });
+  t.dispatchEvent(e);
+  t.dispatchEvent(e);
+  return heard;
+}, ['first', 'first']);
+same('dispatch during dispatch', function () {
+  var t = document.createElement('p'), e = new Event('x'), seen = [];
+  t.addEventListener('x', function () {
+    try { t.dispatchEvent(e); } catch (error) { seen.push(error.name); }
+  });
+  t.dispatchEvent(e);
+  return seen;
+}, ['InvalidStateError']);
+
 // compareDocumentPosition: an attribute stands where its element does, before its children.
 same('position of attributes', function () {
   var holder = document.createElement('div'), e, first, second;
