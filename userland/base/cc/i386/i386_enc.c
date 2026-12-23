@@ -181,7 +181,7 @@ struct i386_form {
 	unsigned char operands[3];	/* enum i386_form_operand, AT&T order */
 	unsigned char operand_size;	/* I386_SZ_*: the size the operand-size prefix is judged by */
 	unsigned char opcode_length;
-	unsigned char opcode[2];
+	unsigned char opcode[3];
 	signed char modrm;		/* I386_MODRM_* or 0..7 */
 	signed char reg_operand;	/* operand index into the reg field / +r / +i, or -1 */
 	signed char rm_operand;		/* operand index into r/m, or -1 */
@@ -243,6 +243,7 @@ static int i386_mnemonic_known(const char *mnemonic);
 static int i386_count_jump_fits(const struct i386_form *form, unsigned address_bits);
 static int i386_moves_to_code_segment(const struct i386_form *form, const struct i386_asm_inst *inst);
 static int i386_is_string_form(const struct i386_form *form);
+static int i386_repeat_allowed(const struct i386_form *form);
 static const struct as_expr *i386_branch_candidate(const struct i386_asm_inst *inst);
 static int i386_lock_allowed(const struct i386_form *form, const struct i386_asm_inst *inst);
 static int i386_form_matches(const struct i386_form *form, const struct i386_asm_inst *inst);
@@ -650,6 +651,28 @@ static const struct i386_form i386_forms[] = {
 	{ "outw", 2, { I386F_AX, I386F_DX, I386F_NONE }, I386_SZ_16, 1, { 0xEF, 0x00 }, I386_MODRM_NONE, -1, -1, -1 },
 	{ "outl", 2, { I386F_EAX, I386F_IMM8U, I386F_NONE }, I386_SZ_32, 1, { 0xE7, 0x00 }, I386_MODRM_NONE, -1, -1, 1 },
 	{ "outl", 2, { I386F_EAX, I386F_DX, I386F_NONE }, I386_SZ_32, 1, { 0xEF, 0x00 }, I386_MODRM_NONE, -1, -1, -1 },
+
+	/* The same with the accumulator left out: the size letter tells which it is. */
+	{ "inb", 1, { I386F_IMM8U, I386F_NONE, I386F_NONE }, I386_SZ_NONE, 1, { 0xE4, 0x00 }, I386_MODRM_NONE, -1, -1, 0 },
+	{ "inb", 1, { I386F_DX, I386F_NONE, I386F_NONE }, I386_SZ_NONE, 1, { 0xEC, 0x00 }, I386_MODRM_NONE, -1, -1, -1 },
+	{ "inw", 1, { I386F_IMM8U, I386F_NONE, I386F_NONE }, I386_SZ_16, 1, { 0xE5, 0x00 }, I386_MODRM_NONE, -1, -1, 0 },
+	{ "inw", 1, { I386F_DX, I386F_NONE, I386F_NONE }, I386_SZ_16, 1, { 0xED, 0x00 }, I386_MODRM_NONE, -1, -1, -1 },
+	{ "inl", 1, { I386F_IMM8U, I386F_NONE, I386F_NONE }, I386_SZ_32, 1, { 0xE5, 0x00 }, I386_MODRM_NONE, -1, -1, 0 },
+	{ "inl", 1, { I386F_DX, I386F_NONE, I386F_NONE }, I386_SZ_32, 1, { 0xED, 0x00 }, I386_MODRM_NONE, -1, -1, -1 },
+	{ "outb", 1, { I386F_IMM8U, I386F_NONE, I386F_NONE }, I386_SZ_NONE, 1, { 0xE6, 0x00 }, I386_MODRM_NONE, -1, -1, 0 },
+	{ "outb", 1, { I386F_DX, I386F_NONE, I386F_NONE }, I386_SZ_NONE, 1, { 0xEE, 0x00 }, I386_MODRM_NONE, -1, -1, -1 },
+	{ "outw", 1, { I386F_IMM8U, I386F_NONE, I386F_NONE }, I386_SZ_16, 1, { 0xE7, 0x00 }, I386_MODRM_NONE, -1, -1, 0 },
+	{ "outw", 1, { I386F_DX, I386F_NONE, I386F_NONE }, I386_SZ_16, 1, { 0xEF, 0x00 }, I386_MODRM_NONE, -1, -1, -1 },
+	{ "outl", 1, { I386F_IMM8U, I386F_NONE, I386F_NONE }, I386_SZ_32, 1, { 0xE7, 0x00 }, I386_MODRM_NONE, -1, -1, 0 },
+	{ "outl", 1, { I386F_DX, I386F_NONE, I386F_NONE }, I386_SZ_32, 1, { 0xEF, 0x00 }, I386_MODRM_NONE, -1, -1, -1 },
+
+	/* Values referenced: [SDM2] Vol.2 POPCNT, TZCNT and LZCNT instruction pages, Opcode tables (F3 0F B8 /r, F3 0F BC /r and F3 0F BD /r; the F3 is part of the opcode and follows 66). */
+	{ "popcntw", 2, { I386F_RM16, I386F_R16, I386F_NONE }, I386_SZ_16, 3, { 0xF3, 0x0F, 0xB8 }, I386_MODRM_REG, 1, 0, -1 },
+	{ "popcntl", 2, { I386F_RM32, I386F_R32, I386F_NONE }, I386_SZ_32, 3, { 0xF3, 0x0F, 0xB8 }, I386_MODRM_REG, 1, 0, -1 },
+	{ "tzcntw", 2, { I386F_RM16, I386F_R16, I386F_NONE }, I386_SZ_16, 3, { 0xF3, 0x0F, 0xBC }, I386_MODRM_REG, 1, 0, -1 },
+	{ "tzcntl", 2, { I386F_RM32, I386F_R32, I386F_NONE }, I386_SZ_32, 3, { 0xF3, 0x0F, 0xBC }, I386_MODRM_REG, 1, 0, -1 },
+	{ "lzcntw", 2, { I386F_RM16, I386F_R16, I386F_NONE }, I386_SZ_16, 3, { 0xF3, 0x0F, 0xBD }, I386_MODRM_REG, 1, 0, -1 },
+	{ "lzcntl", 2, { I386F_RM32, I386F_R32, I386F_NONE }, I386_SZ_32, 3, { 0xF3, 0x0F, 0xBD }, I386_MODRM_REG, 1, 0, -1 },
 
 	/* Values referenced: [SDM2] Vol.2 RCL/RCR/ROL/ROR, SAL/SAR/SHL/SHR and SHLD, SHRD instruction pages, Opcode tables (D0 /n, D1 /n, C0 /n ib, C1 /n ib, D2 /n, D3 /n; 0F A4 /r ib, 0F AC /r ib). A shift by the constant 1 and a shift with no count take the D0 and D1 forms. */
 	{ "rolb", 2, { I386F_ONE, I386F_RM8, I386F_NONE }, I386_SZ_NONE, 1, { 0xD0, 0x00 }, 0, -1, 1, -1 },
@@ -1168,6 +1191,15 @@ i386_encode(
 		}
 	}
 
+	/* Refuses a repeat prefix on an instruction that does not take one here. */
+	if (inst->rep != 0) {
+		status = i386_repeat_allowed(form);
+		if (!status) {
+			*message = "repeat prefix needs a string instruction, a near return or nop";
+			return -1;
+		}
+	}
+
 	/* Takes the size of the mode, and from it the size of the operands and of the addresses. */
 	mode_bits = 32;
 	if (inst->code_bits == 16)
@@ -1559,7 +1591,7 @@ i386_format_inst(
  *
  * A leading "lock", "rep", "repe", "repz", "repne", "repnz", "data16",
  * "data32", "addr16" or "addr32" is a prefix word: the real mnemonic follows
- * it.  Prefix words other than lock with nothing after them are their bytes
+ * it.  Prefix words with nothing after them are their bytes
  * alone.  The instruction is written in the mode the last .code16, .code16gcc,
  * .code32 or .code64 set; 64-bit code is handed to the x86_64 encoder.
  * data16 and data32 set the size of its operands, addr16 and addr32 the size
@@ -1634,10 +1666,10 @@ i386_as_instruction(
 			inst.rep = prefix_byte;
 		written[written_count++] = (unsigned char)prefix_byte;
 
-		/* Prefix words with nothing after them are their bytes alone, in the order written; a lock prefix among them has no instruction to lock. */
+		/* Prefix words with nothing after them are their bytes alone, in the order written; lock is the last of them, and does not go with a repeat. */
 		at_end = as_lex_at_end(lex);
-		if (at_end && prefix_byte != I386_PREFIX_LOCK) {
-			if (inst.lock) {
+		if (at_end) {
+			if (inst.lock && (prefix_byte != I386_PREFIX_LOCK || inst.rep != 0)) {
 				zc_error(as_diag(ctx), as_location(ctx), "the prefix 'lock' needs an instruction");
 				return -1;
 			}
@@ -3177,6 +3209,31 @@ i386_is_string_form(
 		return 1;
 
 	/* No other instruction without operands has such an opcode. */
+	return 0;
+}
+
+/*
+ * Tells whether an instruction may carry a repeat prefix: a string instruction, a near return, or nop, which the
+ * prefix makes pause.
+ *
+ * Values referenced: [SDM2] Vol.2 REP/REPE/REPZ/REPNE/REPNZ, RET (C3, C2 iw) and PAUSE (F3 90) instruction pages.
+ */
+static int
+i386_repeat_allowed(
+	const struct i386_form *form)
+{
+	int is_string;
+
+	/* The string instructions, which the prefix repeats. */
+	is_string = i386_is_string_form(form);
+	if (is_string)
+		return 1;
+
+	/* The near returns, where it only lengthens the instruction, and nop, which is the 90 that exchanges no operands. */
+	if (form->opcode[0] == 0xC3 || form->opcode[0] == 0xC2 || (form->opcode[0] == 0x90 && form->operand_count == 0))
+		return 1;
+
+	/* No other instruction of the table takes one; the prefixes of HLE and MPX are not supported. */
 	return 0;
 }
 
