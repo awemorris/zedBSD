@@ -85,6 +85,7 @@ static void boot_framebuffer(const struct ghci_device *device, uint64_t *first, 
 static int boot_range(struct ghci_device *device, uint64_t address, uint64_t bytes, uint32_t *offset, uint32_t *length);
 static void boot_add(struct ghci_device *device, uint32_t offset, uint32_t bytes);
 static int local_reserve(struct ghci_device *device);
+static int boot_console_writes(const struct ghci_device *device);
 static void window_users_change(struct ghci_device *device, int change);
 
 /*
@@ -493,8 +494,8 @@ ghci_memory_alloc_local_locked(
  * range kept out of it.  A device that is not
  * discrete, whose MEM_VRAM_BASE is not on a page, or whose allocator cannot
  * be made keeps everything in host memory.  The local window stays open
- * while the boot console may write a kept boot framebuffer through it,
- * and is closed otherwise.  The caller owns the device alone.  Returns 0; a failure
+ * while a boot display runs whose kept framebuffer the boot console may
+ * write through it, and is closed otherwise.  The caller owns the device alone.  Returns 0; a failure
  * only leaves the device unified.
  */
 int
@@ -504,6 +505,7 @@ ghci_memory_local_start(
 	int discrete;
 	int walker;
 	int aligned;
+	int console;
 	int error;
 
 	/* Nothing in use yet. */
@@ -562,14 +564,17 @@ ghci_memory_local_start(
 	}
 
 	/*
-	 * The window: the kept boot framebuffer is its one user, and without
-	 * one it closes.
+	 * The window: the kept framebuffer of a boot display that runs is its
+	 * one user, and without one it closes.  A reservation without such a
+	 * display is only the firmware's own memory, which no console writes.
 	 *
-	 * Procedure referenced: amaterrace-gpu d9252e4 docs/ghci.md (section
-	 * 13.3, the window kept open while the boot console may write, and
-	 * closed at once when no boot framebuffer is found).
+	 * Procedure referenced: lumiere-gpu f7e0e755 ghci.md (section 13.3,
+	 * the window kept open until the takeover while console writes
+	 * continue; BOOT_DISP_STATUS[0] ACTIVE, a boot display that is active
+	 * and valid).
 	 */
-	window_users_change(device, device->boot_reserved ? 1 : 0);
+	console = boot_console_writes(device);
+	window_users_change(device, console);
 
 	/* Succeeded: local memory is in use, or everything stays in host memory. */
 	return 0;
@@ -646,11 +651,13 @@ ghci_memory_boot_release(
 	struct ghci_device *device)
 {
 	int released;
+	int console;
 
 	/* The boot console's use, once; the ranges stay out of the allocator. */
 	mutex_lock(&device->lock);
 
 	released = 0;
+	console = boot_console_writes(device);
 	if (device->boot_reserved) {
 		device->boot_reserved = 0;
 		released = 1;
@@ -664,8 +671,8 @@ ghci_memory_boot_release(
 
 	mutex_unlock(&device->lock);
 
-	/* Succeeded: the boot console no longer uses the window. */
-	if (released)
+	/* Succeeded: the boot console no longer uses the window, which it did only while a boot display ran. */
+	if (console)
 		window_users_change(device, -1);
 }
 
@@ -1042,6 +1049,27 @@ local_reserve(
 
 	/* Succeeded: the ranges are out of the allocator. */
 	return 0;
+}
+
+/*
+ * Reports whether the boot console may write local memory through the
+ * window: 1 while the firmware's reservation is kept and the boot display
+ * ran when the start read the device's registers.
+ */
+static int
+boot_console_writes(
+	const struct ghci_device *device)
+{
+	/* Nothing of the firmware's is kept, or it was given back. */
+	if (!device->boot_reserved)
+		return 0;
+
+	/* No boot display ran: nothing is drawn to the reservation. */
+	if ((device->caps.boot_disp_status & GHCI_BOOT_DISP_ACTIVE) == 0U)
+		return 0;
+
+	/* Succeeded: the console may draw to the kept framebuffer. */
+	return 1;
 }
 
 /*

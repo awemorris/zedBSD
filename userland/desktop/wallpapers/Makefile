@@ -3,24 +3,34 @@
 #
 # SPDX-License-Identifier: Zlib
 
+# The desktop's bundled wallpapers.  Every picture is a file of this directory and the build installs it as it is,
+# running no python for it.  Aurora, Dawn, Lagoon, Meadow, Tokyo and Twilight are drawn on the host by generate.py
+# (Tokyo takes its skyline from Tokyo-skyline.png, which is not installed).  Never edit those six by hand:
+#   make -C userland/desktop/wallpapers wallpapers-regenerate    draws them again and writes them here;
+#   make -C userland/desktop/wallpapers wallpapers-check         fails unless they are what generate.py draws.
+# The check compares bytes, so it also depends on the zlib of the host's python.
+
 WALLPAPERS_DIR := $(dir $(lastword $(MAKEFILE_LIST)))
 REPO_ROOT      ?= $(abspath $(WALLPAPERS_DIR)/../../..)
 BUILD          ?= $(REPO_ROOT)/build/$(if $(PLATFORM),$(PLATFORM),x86_64)
-PYTHON         ?= python3
+PYTHON         ?= /usr/bin/python3
 
 KEILAND_WALLPAPERS          ?= $(if $(filter wayland,$(CONFIG_USERLAND_PROGRAMS)),y,n)
 KEILAND_WALLPAPER_DEFAULT   := Dawn
 KEILAND_WALLPAPER_GENERATED := Aurora Dawn Lagoon Meadow Tokyo Twilight
 KEILAND_WALLPAPER_NAMES     := $(filter-out $(KEILAND_WALLPAPER_DEFAULT),$(KEILAND_WALLPAPER_GENERATED))
-KEILAND_WALLPAPER_FILES     := $(addprefix $(BUILD)/wallpapers/,$(addsuffix .png,$(KEILAND_WALLPAPER_GENERATED)))
+KEILAND_WALLPAPER_FILES     := $(addprefix $(WALLPAPERS_DIR),$(addsuffix .png,$(KEILAND_WALLPAPER_GENERATED)))
+KEILAND_WALLPAPER_WORK      := $(BUILD)/wallpapers
 
 # The pictures as DESTINATION=SOURCE, and those the image takes: all
 # of them, less any the root's extra files (ROOTFS_EXTRA_FILES) name.
+# Tokyo-Dawn.jpg: Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
 KEILAND_WALLPAPER_DATA := \
-	/usr/share/keiland/wallpaper.png=$(BUILD)/wallpapers/$(KEILAND_WALLPAPER_DEFAULT).png \
+	/usr/share/keiland/wallpaper.png=$(WALLPAPERS_DIR)$(KEILAND_WALLPAPER_DEFAULT).png \
 	/usr/share/keiland/wallpapers/Birch-Lake.png=$(WALLPAPERS_DIR)Birch-Lake.png \
 	/usr/share/keiland/wallpapers/Lakeside.png=$(WALLPAPERS_DIR)Lakeside.png \
-	$(foreach name,$(KEILAND_WALLPAPER_NAMES),/usr/share/keiland/wallpapers/$(name).png=$(BUILD)/wallpapers/$(name).png)
+	/usr/share/keiland/wallpapers/Tokyo-Dawn.jpg=$(WALLPAPERS_DIR)Tokyo-Dawn.jpg \
+	$(foreach name,$(KEILAND_WALLPAPER_NAMES),/usr/share/keiland/wallpapers/$(name).png=$(WALLPAPERS_DIR)$(name).png)
 
 KEILAND_WALLPAPER_TAKEN := \
 	$(if $(filter y,$(KEILAND_WALLPAPERS)), \
@@ -45,6 +55,20 @@ all: build
 build: $(KEILAND_WALLPAPER_FILES)
 endif
 
-$(KEILAND_WALLPAPER_FILES) &: $(WALLPAPERS_DIR)generate.py $(WALLPAPERS_DIR)Tokyo-skyline.png
-	@mkdir -p $(BUILD)/wallpapers
-	$(PYTHON) $(WALLPAPERS_DIR)generate.py $(BUILD)/wallpapers >/dev/null
+# ---------------------------------------------------------------- the pictures, on the host
+
+# The pictures drawn again, in the work directory.
+.PHONY: wallpapers-generate
+wallpapers-generate:
+	@mkdir -p '$(KEILAND_WALLPAPER_WORK)'
+	$(PYTHON) -I '$(WALLPAPERS_DIR)generate.py' '$(KEILAND_WALLPAPER_WORK)' >/dev/null
+
+# The pictures drawn again replace the ones kept here.
+.PHONY: wallpapers-regenerate
+wallpapers-regenerate: wallpapers-generate
+	$(foreach name,$(KEILAND_WALLPAPER_GENERATED),cp '$(KEILAND_WALLPAPER_WORK)/$(name).png' '$(WALLPAPERS_DIR)$(name).png' &&) true
+
+# The pictures drawn again must be the ones kept here, byte for byte.
+.PHONY: wallpapers-check
+wallpapers-check: wallpapers-generate
+	$(foreach name,$(KEILAND_WALLPAPER_GENERATED),cmp '$(KEILAND_WALLPAPER_WORK)/$(name).png' '$(WALLPAPERS_DIR)$(name).png' &&) true

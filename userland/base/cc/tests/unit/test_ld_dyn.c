@@ -2703,7 +2703,7 @@ run_checker(
 	sprintf(input, "%s.chk", output_path);
 	sprintf(report, "%s.rpt", output_path);
 	write_file(input, bytes, size);
-	sprintf(command, "python3 -I %s --machine x86_64 %s %s > %s 2>&1", script, arguments, input, report);
+	sprintf(command, "/usr/bin/python3 -I %s --machine x86_64 %s %s > %s 2>&1", script, arguments, input, report);
 	status = system(command);
 	read_text(report, text, sizeof(text));
 	if (status != 0)

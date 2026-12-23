@@ -435,12 +435,20 @@ shows: the windows, the system bar and any open popup.
 
 | File | What it is |
 | --- | --- |
-| `~/Pictures/screenshot-YYYYMMDD-HHMMSS.png` | The screenshot, named by the local date and time. `~/Pictures` is made when it is missing. Without a `HOME`, the file goes to `/tmp` instead |
+| `~/Pictures/screenshot-YYYYMMDD-HHMMSS.png` | The screenshot, named by the local date and time. `~/Pictures` is made when it is missing. Without a `HOME`, the file goes to `/tmp` instead. A name that is taken is never written over: a second screenshot of the same second is `screenshot-YYYYMMDD-HHMMSS-2.png`, the next one `-3`, up to `-999` |
 | `/tmp/keiland-screenshot.png` | A copy of the latest screenshot, under a name that never changes. The next one replaces it |
 
-A notification tells how it went. "Screenshot saved" gives the file's name.
-"Screenshot not saved" gives the reason, for example that the disk is full.
-Only the file in `~/Pictures` counts as saved: when it could not be written
+Both files have mode 0600, whatever the umask: a screenshot shows whatever was
+on the screen, so only its owner can read it. To share one, change its mode or
+copy it. The copy in `/tmp` is written under an unpredictable name and then
+renamed, so that a file or a link another user left in `/tmp` is never written
+through. If another user already owns a `/tmp/keiland-screenshot.png`, the
+copy cannot replace it; only the log says so, and the file in `~/Pictures` is
+not affected.
+
+A notification tells how it went. "Screenshot saved" gives the file's name,
+with its number if it has one. "Screenshot not saved" gives the reason, for
+example that the disk is full. Only the file in `~/Pictures` counts as saved: when it could not be written
 but the copy in `/tmp` was, the notification still says "Screenshot not
 saved", and adds where the copy is. The notification is posted after the
 picture was taken, so it is not in the picture it speaks of. Like every

@@ -39,12 +39,9 @@ gmake -C apps/keiland/freebsd install DESTDIR=/tmp/keiland-stage
 
 The default prefix is `/opt/keiland`; its private RUNPATH supplies the libraries.
 No global `LD_LIBRARY_PATH`, standard library replacement or Python alias is
-needed. `KEILAND_PREFIX`, `KEILAND_FREEBSD_BUILD`, `KEILAND_FREEBSD_LOCALBASE` and
-`KEILAND_FREEBSD_PYTHON` can select another prefix/build/localbase/interpreter.
-Use the same selections for build and install. The default interpreter is
-`python3`; this must match the installed native Meson/Python tools. The `python3`
-package supplies that command. Set `KEILAND_FREEBSD_PYTHON=python3.11` for the
-earlier verified environment if it has only the versioned interpreter.
+needed. `KEILAND_PREFIX`, `KEILAND_FREEBSD_BUILD` and `KEILAND_FREEBSD_LOCALBASE`
+can select another prefix/build/localbase. Use the same selections for build and
+install.
 
 Linux likewise uses the host compiler: `make -C apps/keiland/linux`, then
 `sudo make -C apps/keiland/linux install`. Linux GDM registration is a separate
@@ -57,9 +54,10 @@ the seatd backend. The system seatd daemon supplies device authority; Keiland
 does not use the system libseat client, whose installed dependencies may differ.
 Private compatibility headers remain in the build directory. Public Keiland,
 Wayland-client, UI, PDF and seat client headers are installed under the prefix.
-The model/textures, fonts/licenses, dictionary, App Home and generated wallpapers
-are installed with the applications. The default wallpaper is generated Aurora;
-`KEILAND_FREEBSD_WALLPAPER` selects a different existing picture at build time.
+The model/textures, fonts/licenses, dictionary, App Home and bundled wallpapers
+are installed with the applications. The default wallpaper is the tree's
+`userland/desktop/wallpapers/Dawn.png`; `KEILAND_FREEBSD_WALLPAPER` selects a
+different existing picture at build time.
 
 ## Seat and graphics
 

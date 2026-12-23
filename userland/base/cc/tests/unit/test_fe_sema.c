@@ -1632,6 +1632,12 @@ test_sema_pointer_qualifier_conversions(void)
 		{ "void g(int (*p)[3]); void f(_Atomic int (*q)[3]) { g(q); }\n", 1, "incompatible pointer types" },
 		/* The qualifiers of the elements of an array count when it becomes a pointer to void. */
 		{ "void g(void *p); void f(const int (*q)[3]) { g(q); }\n", 1, "discards a qualifier" },
+		/* They count too when a pointer to void becomes a pointer to an array. */
+		{ "void g(const int (*p)[3]); void f(const void *q) { g(q); }\n", 0, NULL },
+		{ "void g(const int (*p)[2][3]); void f(const void *q) { g(q); }\n", 0, NULL },
+		{ "void g(const int (*p)[3]); void f(void *q) { g(q); }\n", 0, NULL },
+		{ "void g(int (*p)[3]); void f(const void *q) { g(q); }\n", 1, "discards a qualifier" },
+		{ "void g(const int (*p)[3]); void f(volatile void *q) { g(q); }\n", 1, "discards a qualifier" },
 		/* const, volatile and the rest of the pair are still reported, with _Atomic or not. */
 		{ "void g(void *p); void f(const int *q) { g(q); }\n", 1, "discards a qualifier" },
 		{ "void g(void *p); void f(volatile int *q) { g(q); }\n", 1, "discards a qualifier" },

@@ -1098,6 +1098,17 @@ operands, and a word the linker does not know is an error (see
 They have no use when the link is not done, and
 .B cc
 warns about each.
+.IP
+In a command that links, the word
+.B \-\-version
+writes to the standard output what
+.B ld \-\-version
+does and succeeds: nothing is compiled or linked, and no operand and no
+.B \-\-sysroot
+is needed.
+The word
+.B \-v
+writes the version line of the linker before the link.
 .TP
 .BI \-Xlinker " word"
 Pass the next word to the linker, like a word of

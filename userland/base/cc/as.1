@@ -14,6 +14,8 @@ as \- the assembler
 .RB [ \-\-fatal\-warnings ]
 .RB [ \-g ]
 .RB [ \-\-64 ]
+.RB [ \-v ]
+.RB [ \-\-version ]
 .RI [ file " ...]"
 .SH DESCRIPTION
 .B as
@@ -138,6 +140,18 @@ The assembler makes no debugging information.
 Accepted for the x86_64 target, where it only says what the target already
 is.
 For any other target it is a usage error.
+.TP
+.B \-v
+Write to the standard error a line with the name the command was called by, the
+version and the target, then assemble as without the option.
+.TP
+.B \-\-version
+Write to the standard output a line with the name the command was called by and
+the version, then a line
+.B "Target:"
+with the target triple, and succeed.
+No input is read, not even the standard input, and no object is written.
+A usage error on the same line still counts.
 .SH SYNTAX
 .SS "Lines and statements"
 The text is read line by line.
