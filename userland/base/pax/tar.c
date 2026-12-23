@@ -1128,10 +1128,10 @@ tar_read(
 	extract = command->mode == TAR_MODE_EXTRACT;
 	error = read_archive(extract, patterns, pattern_count);
 	free(patterns);
-	if (error != 0) {
+	if (error < 0)
 		fprintf(stderr, "tar: %s: the archive is damaged or cut short\n", command->archive);
+	if (error != 0)
 		exit_status = TAR_FATAL;
-	}
 
 	/* Reads what follows the archive's end, so the processes that feed it finish their writing. */
 	tar_drain(archive_file);
@@ -1143,7 +1143,7 @@ tar_read(
 	if (waited != 0)
 		return TAR_FATAL;
 
-	/* Reports the outcome: 0, 1 when a member failed, 2 when the archive was bad. */
+	/* Reports the outcome: 0, 1 when a member failed, 2 when a name was not in the archive or the archive was bad. */
 	return exit_status;
 }
 

@@ -37,7 +37,7 @@ PAX=$WORK/bin/pax
 GNU=
 case $(tar --version 2>/dev/null) in
 *GNU*)
-	GNU=$(command -v tar)
+	GNU=tar
 	;;
 *)
 	echo "NOTE: no GNU tar here: nothing is compared with it"
@@ -94,6 +94,50 @@ report "strip: a directory selects" "0: sub sub/y x " \
 report "strip: no name" "0: sub sub/y x z " \
     "$(run "$TAR" -x -v -f all.tar -C s3 --strip-components=1)"
 report "strip: -t" "0: y " "$(run "$TAR" -t -f all.tar --strip-components=2 d/sub/y)"
+
+# A name no member has is reported, the others are listed, and tar ends with 2.
+report "-t: no such name" "2: tar: nosuch: Not found in archive|" "$(run "$TAR" -t -f all.tar nosuch)"
+report "-t: some names" "2: a b tar: nosuch: Not found in archive|tar: zz: Not found in archive|" \
+    "$(run "$TAR" -t -f all.tar a nosuch b zz)"
+report "-t: every name" "0: a e e/z " "$(run "$TAR" -t -f all.tar a e/)"
+report "-t: no name" "0: a b c.c d d/sub d/sub/y d/x e e/z " "$(run "$TAR" -t -f all.tar | sed 's,/ , ,g')"
+report "-t: a pattern that matches" "0: c.c " "$(run "$TAR" -t -f all.tar '*.c')"
+report "-t: a pattern that matches nothing" "2: tar: *.h: Not found in archive|" "$(run "$TAR" -t -f all.tar '*.h')"
+report "-t: a name twice" "0: a " "$(run "$TAR" -t -f all.tar a a)"
+report "-t: a name under one given before" "0: e e/z " "$(run "$TAR" -t -f all.tar e e/z)"
+report "-t: the beginning of a name" "2: tar: c: Not found in archive|" "$(run "$TAR" -t -f all.tar c)"
+printf 'b\nnosuch\n' >list
+report "-t: a name in a list" "2: b tar: nosuch: Not found in archive|" "$(run "$TAR" -t -f all.tar -T list)"
+mkdir -p x1 x2
+report "-x: some names" "2: tar: nosuch: Not found in archive|" \
+    "$(run "$TAR" -x -f all.tar -C x1 a nosuch b)"
+report "-x: the others are extracted" "a b" "$(cd x1 && echo *)"
+report "-x: a name that --strip-components drops" "0: " \
+    "$(run "$TAR" -x -f all.tar -C x2 --strip-components=1 a)"
+report "-x: a name that is only left after --strip-components" "2: tar: x: Not found in archive|" \
+    "$(run "$TAR" -x -f all.tar -C x2 --strip-components=1 x)"
+for name in nosuch ./a /a d/sub d/s '*.h'; do
+	same "-t $name" -t -f all.tar a "$name" e
+done
+
+# An archive cut short may have held the name.
+head -c 1100 all.tar >cut.tar
+report "a damaged archive" "2: a tar: cut.tar: the archive is damaged or cut short|" \
+    "$(run "$TAR" -t -f cut.tar a b)"
+
+# pax says the same and ends with 1; what -c is given is not missing.
+report "pax: some names" "1: a pax: nosuch: Not found in archive|" "$(run "$PAX" -f all.tar a nosuch)"
+report "pax: a pattern that matches nothing" "1: pax: *.h: Not found in archive|" "$(run "$PAX" -f all.tar '*.h')"
+report "pax: patterns" "0: a b c.c " "$(run "$PAX" -f all.tar '[ab]' 'c\.?')"
+report "pax -c" "0: a b c.c " "$(run "$PAX" -c -f all.tar 'd*' 'e*' nosuch)"
+report "pax -n" "0: d/x e/z " "$(run "$PAX" -n -f all.tar d/x '*/z' '*z')"
+report "pax -n: no such name" "1: a pax: nosuch: Not found in archive|" "$(run "$PAX" -n -f all.tar a nosuch)"
+mkdir -p x3
+touch x3/a
+report "pax -r -u: a file that is newer than the member" "0: 0" \
+    "$(cd x3 && run "$PAX" -r -u -f ../all.tar a)$(wc -c <x3/a | tr -d ' ')"
+report "pax -r" "1: pax: nosuch: Not found in archive| b" \
+    "$(cd x3 && run "$PAX" -r -f ../all.tar b nosuch) $(cat x3/b)"
 
 echo "----"
 if [ "$FAILED" -eq 0 ]; then
