@@ -1,6 +1,7 @@
 #!/bin/sh
-# Host test of what tar and pax do with a member or a file they cannot handle:
-# the others are still handled, and the end tells of the failure.
+# Host test of what tar and pax do with a member or a file they cannot handle
+# (the others are still handled, and the end tells of the failure), and of the
+# names files are archived under.
 #
 #   sh tests/tar-failures-host-test.sh [WORKDIR]
 #
@@ -88,6 +89,11 @@ report "tar -x: a link among the directories" "2: tar: extract d/x: Too many lev
     "$(run "$TAR" -x -f under.tar -C linked)"
 report "tar -x: nothing behind the link" "z ." "$(cat linked/z) $(cd outside && find .)"
 
+mkdir -p filed
+echo d >filed/d
+report "tar -x: a file among the directories" "2: tar: extract d/x: Not a directory|" \
+    "$(run "$TAR" -x -f under.tar -C filed)"
+
 # A file that cannot be written whole is not left behind, nor is its
 # descriptor open, and the next one is written.
 mkdir -p many short
@@ -148,6 +154,28 @@ mkdir -p copy/a/kept
 report "pax -rw: no place for a" "1: pax: extract a: Directory not empty|" \
     "$(cd src && run "$PAX" -rw a z ../copy)"
 report "pax -rw: the other" "z" "$(cat copy/z)"
+
+# names OPERAND...: the names of the archive tar makes of the operands in src.
+names() {
+	(cd src && "$TAR" -c -f ../names.tar "$@") && echo $("$TAR" -t -f names.tar | LC_ALL=C sort)
+}
+
+# The slashes after an operand are not a part of the names.
+report "names: d/" "d d/x" "$(names d/)"
+report "names: ./d///" "d d/x" "$(names ./d///)"
+report "names: a slash in the middle" "d//x" "$(names d//x)"
+report "names: ./" ". ./v" "$(names -C l ./)"
+ln -s d src/link
+report "names: a link with a slash is the directory" "link link/x" "$(names link/)"
+report "pax -w: d/" "d d/x" "$(cd src && "$PAX" -w d/ | "$PAX" | LC_ALL=C sort | tr '\n' ' ' | sed 's/ $//')"
+report "pax -w -x cpio: d/" "d d/x" "$(cd src && "$PAX" -w -x cpio d/ | "$PAX" | LC_ALL=C sort | tr '\n' ' ' | sed 's/ $//')"
+report "pax -w -s: d/" "e d/x" "$(cd src && "$PAX" -w -s ',^d$,e,' d/ | "$PAX" | tr '\n' ' ' | sed 's/ $//')"
+mkdir -p closed/d
+chmod 0 closed/d
+if [ ! -r closed/d ]; then
+	report "a message: closed/" "2: tar: open directory closed/d: Permission denied|" "$(run "$TAR" -c -f names.tar closed/)"
+fi
+chmod 700 closed/d
 
 echo "----"
 if [ "$FAILED" -eq 0 ]; then

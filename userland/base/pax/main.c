@@ -1387,17 +1387,30 @@ write_standard_input_names(
 
 /*
  * Archives a file under a stored name, and every file under it when it
- * is a directory.
+ * is a directory.  The slashes after the stored name are not kept.
  */
 int
 write_tree(
 	const char *filesystem_name,
 	const char *stored_name)
 {
+	char *name;
+	size_t length;
 	int error;
 
+	/* A name and the same name with slashes after it are one member's. */
+	length = strlen(stored_name);
+	while (length > 1U && stored_name[length - 1U] == '/')
+		length--;
+	name = strndup(stored_name, length);
+	if (name == NULL) {
+		warn_path("archive", filesystem_name);
+		return -1;
+	}
+
 	/* Walks the operand as the root of its file hierarchy. */
-	error = walk_tree(filesystem_name, stored_name, NULL, 1, 0);
+	error = walk_tree(filesystem_name, name, NULL, 1, 0);
+	free(name);
 
 	/* Reports whether the operand could be archived. */
 	return error;
@@ -1424,6 +1437,7 @@ walk_tree(
 	char *renamed;
 	char *substituted;
 	const char *member_name;
+	const char *separator;
 	size_t fs_length;
 	size_t stored_length;
 	struct stat status;
@@ -1565,6 +1579,14 @@ walk_tree(
 	here.device = status.st_dev;
 	here.inode = status.st_ino;
 	here.parent = ancestors;
+
+	/* An operand may end with a slash, which the names under it do not repeat. */
+	separator = "/";
+	fs_length = strlen(filesystem_name);
+	if (filesystem_name[fs_length - 1U] == '/')
+		separator = "";
+
+	/* Archives each file of the directory. */
 	while ((entry = readdir(directory)) != NULL) {
 		/* Selects the matching value. */
 		if (!strcmp(entry->d_name, ".") || !strcmp(entry->d_name, ".."))
@@ -1581,8 +1603,8 @@ walk_tree(
 			exit_status = 1;
 			break;
 		}
-		(void)snprintf(child_fs, fs_length, "%s/%s", filesystem_name,
-			       entry->d_name);
+		(void)snprintf(child_fs, fs_length, "%s%s%s", filesystem_name,
+			       separator, entry->d_name);
 		(void)snprintf(child_stored, stored_length, "%s/%s",
 			       stored_name, entry->d_name);
 		(void)walk_tree(child_fs, child_stored, &here, 0, root_device);
@@ -5041,10 +5063,13 @@ make_parents(
 		/* Handles a failed lstat operation. */
 		if (lstat(copy, &status) == 0) {
 			/* Handles a failed S ISDIR operation. */
-			if (!S_ISDIR(status.st_mode) ||
-			    S_ISLNK(status.st_mode)) {
-				errno = ELOOP;
+			if (!S_ISDIR(status.st_mode)) {
 				free(copy);
+
+				/* A link would lead elsewhere; any other file holds no names. */
+				errno = ENOTDIR;
+				if (S_ISLNK(status.st_mode))
+					errno = ELOOP;
 
 				/* Reports operation failure. */
 				return -1;
