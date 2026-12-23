@@ -822,6 +822,8 @@ int paint_software(const struct paint_list *list, struct text_system *text, layo
 int paint_software_at(const struct paint_list *list, struct text_system *text, const struct paint_scroll *scroll, struct paint_bitmap *bitmap, struct paint_video_state *video);
 int paint_software_part(const struct paint_list *list, struct text_system *text, const struct paint_scroll *scroll, struct paint_bitmap *bitmap, struct paint_video_state *video, const struct paint_clip *part);
 int paint_video_hole(const struct paint_item *item, layout_unit scroll_y, const struct paint_clip *clip, struct paint_video_state *video, int *first_x, int *first_y, int *last_x, int *last_y);
+int paint_video_hole_meets(const struct paint_item *item, layout_unit scroll_y, const struct paint_video_state *video);
+int paint_group_shows_layer(const struct paint_list *list, size_t start, size_t end, const struct paint_video_state *video);
 const struct img_bitmap *paint_video_picture(const struct paint_item *item, layout_unit scroll_y, struct paint_video_state *video);
 int paint_group_draws(const struct paint_item *group);
 size_t paint_group_end(const struct paint_list *list, size_t start, size_t last);

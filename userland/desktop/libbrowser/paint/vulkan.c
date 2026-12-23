@@ -245,7 +245,6 @@ static void gpu_instances_free(struct paint_gpu *gpu);
 static VkResult gpu_pipeline(struct paint_gpu *gpu);
 static VkResult gpu_prepare(struct paint_gpu *gpu, const struct paint_list *list, struct text_system *text, const struct paint_scroll *scroll, VkExtent2D extent, struct paint_video_state *video);
 static int gpu_stage_group(struct paint_gpu *gpu, struct gpu_level *level, const struct paint_list *list, struct text_system *text, const struct paint_scroll *scroll, size_t start, size_t end, VkExtent2D extent, const struct paint_clip *clip, const struct paint_video_state *video, int *skipped);
-static int gpu_group_shows_layer(const struct paint_list *list, size_t start, size_t end, const struct paint_video_state *video);
 static int gpu_stage_picture(struct paint_gpu *gpu, struct gpu_level *level, const struct img_bitmap *image, int x, int y, layout_unit group_scroll, VkExtent2D extent, const struct paint_clip *clip);
 static uint64_t gpu_group_hash(const uint32_t *pixels, size_t count);
 static uint64_t gpu_group_key(const struct paint_list *list, size_t start, size_t end, const struct paint_scroll *scroll, VkExtent2D extent, const struct paint_clip *clip, struct paint_group_picture *place);
@@ -3546,7 +3545,7 @@ gpu_stage(
 			/* A group that is not closed holds the items up to the list's last: the last one is not its end. */
 			if (!apart && ((const struct paint_item *)wb_vector_at(&list->items, end))->kind != PAINT_GROUP_END)
 				end = list->items.count;
-			if (gpu_group_shows_layer(list, index, end, level->video))
+			if (paint_group_shows_layer(list, index, end, level->video))
 				continue;
 			if (!apart) {
 				status = gpu_stage_layer(&stager, index, end, used, item_scroll, &outcome);
@@ -3573,11 +3572,11 @@ gpu_stage(
 		/*
 		 * A backdrop filter works on pixels already drawn: the page's frame is divided there, the pixels are copied out,
 		 * filtered in pictures and drawn over themselves.  When that cannot be (the target cannot be copied out of, or no
-		 * picture is to be had) the CPU renderer draws the rectangle again, staged as one image.  Inside a picture it is not
-		 * drawn.
+		 * picture is to be had) the CPU renderer draws the rectangle again, staged as one image.  Inside a picture, and over a
+		 * layer's hole, it is not drawn.
 		 */
 		if (item->kind == PAINT_BACKDROP) {
-			if (!paint_group_draws(used) || gpu->draw_mode == PAINT_DRAW_NO_BACKDROP)
+			if (!paint_group_draws(used) || gpu->draw_mode == PAINT_DRAW_NO_BACKDROP || paint_video_hole_meets(used, item_scroll, level->video))
 				continue;
 			if (stager.depth > 0) {
 				wb_stats_add(WB_STAT_GPU_GROUP_DROPPED_COUNT, 1);
@@ -4079,32 +4078,6 @@ gpu_group_held(
 	}
 
 	/* The GPU does not hold the pixels. */
-	return 0;
-}
-
-/* Reports whether a group holds a video that a layer shows. */
-static int
-gpu_group_shows_layer(
-	const struct paint_list *list,
-	size_t start,
-	size_t end,
-	const struct paint_video_state *video)
-{
-	const struct paint_item *item;
-	size_t index;
-	size_t layer;
-
-	if (video == NULL)
-		return 0;
-	for (index = start + 1; index < end; index++) {
-		item = wb_vector_at(&list->items, index);
-		if (item->kind != PAINT_VIDEO || !item->layer_ok)
-			continue;
-		for (layer = 0; layer < video->ready_count; layer++) {
-			if (video->ready[layer] == item->layer)
-				return 1;
-		}
-	}
 	return 0;
 }
 
