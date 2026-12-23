@@ -280,6 +280,7 @@ static int style_canonical_shape(struct vm_realm *realm, const struct vm_string 
 static int style_canonical_offset(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
 static int style_canonical_color_url(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
 static int style_canonical_case(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
+static int style_canonical_size(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
 static int style_canonical_grid_empty_lines(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
 static int style_canonical_grid_auto_flow(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
 static int style_canonical_grid_placement(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
@@ -3201,6 +3202,7 @@ style_canonical_value(
 		style_canonical_shape,
 		style_canonical_color_url,
 		style_canonical_case,
+		style_canonical_size,
 		style_canonical_whole,
 	};
 	struct vm_cell *root;
@@ -4245,6 +4247,32 @@ style_canonical_offset(
 		return 0;
 	wb_units_init(&canonical);
 	status = css_offset_canonical(name, value, &canonical, &handled);
+	if (status == 0 && handled) {
+		*out = vm_string_from_units(realm->heap, canonical.data, canonical.length);
+		if (*out == NULL)
+			status = ENOMEM;
+	}
+	wb_units_release(&canonical);
+	return status;
+}
+
+/* Puts a background's or a mask's size in its canonical form, with both its sides (another property's value as it is). */
+static int
+style_canonical_size(
+	struct vm_realm *realm,
+	const struct vm_string *name,
+	struct vm_string *value,
+	struct vm_string **out)
+{
+	struct wb_units canonical;
+	int handled;
+	int status;
+
+	*out = value;
+	if (!vm_string_equal_ascii(name, "background-size") && !vm_string_equal_ascii(name, "mask-size"))
+		return 0;
+	wb_units_init(&canonical);
+	status = css_whole_size(value, &canonical, &handled);
 	if (status == 0 && handled) {
 		*out = vm_string_from_units(realm->heap, canonical.data, canonical.length);
 		if (*out == NULL)
