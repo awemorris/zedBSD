@@ -1441,7 +1441,7 @@ form_changed(
 	return 0;
 }
 
-/* Reads a control's maxlength (the most characters it takes; a large number when it has none). */
+/* Reads a control's maxlength (the most characters it takes; a large number when it has none or it does not apply). */
 static size_t
 form_limit(
 	const struct dom_element *element)
@@ -1450,6 +1450,12 @@ form_limit(
 	size_t index;
 	size_t number;
 	uint16_t unit;
+	int numeric;
+
+	/* maxlength holds for a text-like field and a textarea, not for a number input. */
+	numeric = form_number(element);
+	if (numeric)
+		return FORM_LENGTH_MAX;
 
 	/* No maxlength is no limit worth the name. */
 	attribute = dom_attribute_ascii(element, "maxlength");
