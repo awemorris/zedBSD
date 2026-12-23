@@ -2905,6 +2905,10 @@ motion_scale(
 			case CSS_TRANSFORM_MATRIX:
 				ops[index].number[4] *= ratio;
 				ops[index].number[5] *= ratio;
+				ops[index].depth[8] *= ratio;
+				ops[index].depth[1] /= ratio;
+				ops[index].depth[3] /= ratio;
+				ops[index].depth[7] /= ratio;
 				if (other != NULL) {
 					motion_snap(&ops[index].number[4], other->number[4]);
 					motion_snap(&ops[index].number[5], other->number[5]);

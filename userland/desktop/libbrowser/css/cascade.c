@@ -22766,6 +22766,7 @@ cascade_transforms(
 		declared = &value->transforms->ops[index];
 		built[index].kind = declared->kind;
 		memcpy(built[index].number, declared->number, sizeof(built[index].number));
+		memcpy(built[index].depth, declared->depth, sizeof(built[index].depth));
 		switch (declared->kind) {
 		case CSS_TRANSFORM_TRANSLATE:
 			built[index].length[0] = cascade_length(engine, &declared->length[0], style->font_size);
@@ -22776,13 +22777,19 @@ cascade_transforms(
 		case CSS_TRANSFORM_PERSPECTIVE:
 			built[index].number[0] = 0.0f;
 			if (declared->length[0].kind != CSS_VALUE_KEYWORD) {
+				/* A distance below one pixel (zero, or a negative calculation) is one pixel. */
 				length = cascade_length_unheld(engine, &declared->length[0], style->font_size);
-				built[index].number[0] = length.unit == CSS_UNIT_PX ? length.value : 0.0f;
+				built[index].number[0] = length.unit == CSS_UNIT_PX ? fmaxf(length.value, 1.0f) : 1.0f;
 			}
 			break;
 		case CSS_TRANSFORM_MATRIX:
+			/* The moves are zoomed as lengths, and the perspective that divides by depth the other way. */
 			built[index].number[4] *= engine->work.zoom_eff;
 			built[index].number[5] *= engine->work.zoom_eff;
+			built[index].depth[8] *= engine->work.zoom_eff;
+			built[index].depth[1] /= engine->work.zoom_eff;
+			built[index].depth[3] /= engine->work.zoom_eff;
+			built[index].depth[7] /= engine->work.zoom_eff;
 			break;
 		default:
 			break;

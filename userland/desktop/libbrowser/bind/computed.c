@@ -3339,28 +3339,39 @@ computed_write_origin(
 	return error != 0 ? error : computed_write_origin_depth(style, out);
 }
 
-/* Writes the six numbers of a matrix as matrix(a, b, c, d, e, f), its translation in the unzoomed pixels (the leading text is up to the caller). */
+/*
+ * Writes a matrix in depth (sixteen numbers, column by column) as matrix(a, b, c, d, e, f) when it is of the plane, matrix3d() of
+ * the sixteen otherwise; its moves in the unzoomed pixels (the leading text is up to the caller, the closing parenthesis too).
+ */
 static int
 computed_write_matrix(
-	const struct css_matrix *matrix,
+	const double *matrix,
 	struct wb_units *out)
 {
-	double values[6];
+	static const int plane[6] = { 0, 1, 4, 5, 12, 13 };
+	double values[16];
 	int error;
 	int index;
+	int flat;
 
-	values[0] = (double)matrix->a;
-	values[1] = (double)matrix->b;
-	values[2] = (double)matrix->c;
-	values[3] = (double)matrix->d;
-	values[4] = (double)matrix->e / (double)computed_zoom;
-	values[5] = (double)matrix->f / (double)computed_zoom;
-	error = computed_ascii("matrix(", out);
-	for (index = 0; error == 0 && index < 6; index++) {
+	/* The moves are taken out of the zoom, and the perspective that divides by depth the other way. */
+	memcpy(values, matrix, sizeof(values));
+	values[12] /= (double)computed_zoom;
+	values[13] /= (double)computed_zoom;
+	values[14] /= (double)computed_zoom;
+	values[3] *= (double)computed_zoom;
+	values[7] *= (double)computed_zoom;
+	values[11] *= (double)computed_zoom;
+
+	/* Of the plane: nothing in depth, and no perspective. */
+	flat = values[2] == 0.0 && values[3] == 0.0 && values[6] == 0.0 && values[7] == 0.0 && values[8] == 0.0 && values[9] == 0.0 &&
+	    values[10] == 1.0 && values[11] == 0.0 && values[14] == 0.0 && values[15] == 1.0;
+	error = computed_ascii(flat ? "matrix(" : "matrix3d(", out);
+	for (index = 0; error == 0 && index < (flat ? 6 : 16); index++) {
 		if (index > 0)
 			error = computed_ascii(", ", out);
 		if (error == 0)
-			error = computed_number(values[index], out);
+			error = computed_number(values[flat ? plane[index] : index], out);
 	}
 	return error;
 }
@@ -3376,13 +3387,13 @@ computed_write_transform(
 	int found,
 	struct wb_units *out)
 {
-	struct css_matrix matrix;
+	double matrix[16];
 	int error;
 
 	if (!style->transform_set || !found)
 		return computed_ascii("none", out);
-	css_transform_list_matrix(style->transform_ops, style->transform_op_count, (float)(box->width * (double)(style->zoom_base > 0.0f ? style->zoom_base : 1.0f)), (float)(box->height * (double)(style->zoom_base > 0.0f ? style->zoom_base : 1.0f)), &matrix);
-	error = computed_write_matrix(&matrix, out);
+	css_transform_list_matrix3d(style->transform_ops, style->transform_op_count, (float)(box->width * (double)(style->zoom_base > 0.0f ? style->zoom_base : 1.0f)), (float)(box->height * (double)(style->zoom_base > 0.0f ? style->zoom_base : 1.0f)), matrix);
+	error = computed_write_matrix(matrix, out);
 	if (error == 0)
 		error = computed_ascii(")", out);
 	return error;

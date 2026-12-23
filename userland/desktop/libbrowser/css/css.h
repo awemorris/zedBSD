@@ -907,12 +907,15 @@ enum css_transform_kind {
  * One function of a computed transform.  TRANSLATE keeps x and y in length (pixels, or a percentage of the border box that may
  * carry an offset) and z in number[0] (pixels); SCALE keeps x, y and z; ROTATE keeps the angle in degrees in number[0]; ROTATE3D
  * the axis x, y, z and the angle; SKEW the angles x and y; MATRIX a to f (e and f in pixels); PERSPECTIVE the distance in pixels
- * (zero for none).  Unused fields stay zero, so equal functions are equal bytes.
+ * (zero for none; otherwise at least one pixel).  MATRIX keeps in depth the entries of a matrix3d that a matrix of the plane does
+ * not have (m13, m14, m23, m24, m31, m32, m33, m34, m43, m44), each less the identity's, so a matrix of the plane has them zero.
+ * Unused fields stay zero, so equal functions are equal bytes.
  */
 struct css_transform_op {
 	int kind;
 	struct css_length length[2];
 	float number[6];
+	float depth[10];
 };
 
 /* A matrix of the plane: x' = a x + c y + e and y' = b x + d y + f (pixels). */
@@ -2511,6 +2514,8 @@ void css_matrix_point(const struct css_matrix *matrix, float x, float y, float *
 int css_matrix_is_scale(const struct css_matrix *matrix);
 /* The matrix of the functions in order alone (no individual property, no origin). */
 void css_transform_list_matrix(const struct css_transform_op *ops, int count, float width, float height, struct css_matrix *out);
+/* The same functions' matrix in depth: sixteen numbers in the order of matrix3d() (column by column). */
+void css_transform_list_matrix3d(const struct css_transform_op *ops, int count, float width, float height, double *out);
 /* The matrix of a style's own transform: translate, rotate, scale, then the functions of transform; with no origin. */
 void css_transform_own_matrix(const struct css_style *style, float width, float height, struct css_matrix *out);
 /* Whether a box of a style is the containing block of the fixed boxes inside it (root: the box is the document's root). */

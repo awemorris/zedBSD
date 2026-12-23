@@ -17300,7 +17300,7 @@ values_transform_function(
 		return values_transform_angle(&parts[0], &op->number[css_ident_equal(name, "skewx") ? 0 : 1]);
 	}
 
-	/* matrix: the six numbers; matrix3d: the sixteen, of which the plane's six are kept. */
+	/* matrix: the six numbers; matrix3d: the sixteen, the plane's six in number and the others (less the identity's) in depth. */
 	if (css_ident_equal(name, "matrix") || css_ident_equal(name, "matrix3d")) {
 		op->kind = CSS_TRANSFORM_MATRIX;
 		if (count != (css_ident_equal(name, "matrix") ? 6U : 16U))
@@ -17320,6 +17320,16 @@ values_transform_function(
 		op->number[3] = matrix[5];
 		op->number[4] = matrix[12];
 		op->number[5] = matrix[13];
+		op->depth[0] = matrix[2];
+		op->depth[1] = matrix[3];
+		op->depth[2] = matrix[6];
+		op->depth[3] = matrix[7];
+		op->depth[4] = matrix[8];
+		op->depth[5] = matrix[9];
+		op->depth[6] = matrix[10] - 1.0f;
+		op->depth[7] = matrix[11];
+		op->depth[8] = matrix[14];
+		op->depth[9] = matrix[15] - 1.0f;
 		return 0;
 	}
 
