@@ -125,7 +125,13 @@ a swap file or a loop device file.
 .B RENAME_NOREPLACE
 was given and
 .I newpath
-exists.
+exists;
+.BR / ,
+and a path that ends in
+.B .
+or
+.B ..
+and resolves, exist.
 .TP
 .B EFAULT
 .I oldpath
@@ -141,7 +147,10 @@ is below it.
 The last component of either path is empty,
 .BR . ,
 or
-.BR .. .
+.BR .. ,
+and
+.B EEXIST
+does not apply.
 .I flags
 of
 .B renameat2

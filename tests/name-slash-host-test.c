@@ -24,7 +24,8 @@
  * as install does, keeps the file; that the permission and read-only
  * refusals come before the slash; that a mounted name with a slash is busy;
  * that names changed just before the namespace transaction are judged as they
- * are then; that a socket whose bind was refused can still be bound, once;
+ * are then; that a path ending in . or .. is a name that is there when it
+ * resolves and has the lookup's error when it does not; that a socket whose bind was refused can still be bound, once;
  * and that references, path buffers, transactions, storage guards and open
  * files balance after every call.
  *
@@ -133,7 +134,7 @@ static const char *const specials[] = { "/", "//", ".", "..", "./", "../" };
 
 /* What every call answers for every form. */
 static const struct row rows[] = {
-	{ "unlink(P)", OP_UNLINK, EINVAL,
+	{ "unlink(P)", OP_UNLINK, EPERM,
 	    { 0, ENOTDIR, EPERM, EPERM, 0, ENOTDIR,
 	      ENOENT, ENOENT, EPERM, ENOTDIR, ENOTDIR, ENOTDIR } },
 	{ "rmdir(P)", OP_RMDIR, EINVAL,
@@ -154,19 +155,19 @@ static const struct row rows[] = {
 	{ "rename(srcdir,P)", OP_RENAME_DIRECTORY_ONTO, EINVAL,
 	    { ENOTDIR, ENOTDIR, 0, 0, ENOTDIR, ENOTDIR,
 	      0, 0, 0, ENOTDIR, ENOTDIR, ENOTDIR } },
-	{ "renameat2(src,P,NOREPLACE)", OP_RENAME_NOREPLACE, EINVAL,
+	{ "renameat2(src,P,NOREPLACE)", OP_RENAME_NOREPLACE, EEXIST,
 	    { EEXIST, EEXIST, EEXIST, EEXIST, EEXIST, EEXIST,
 	      0, ENOTDIR, EEXIST, EEXIST, EEXIST, EEXIST } },
 	{ "link(P,new)", OP_LINK_FROM, EPERM,
 	    { 0, ENOTDIR, EPERM, EPERM, 0, EPERM,
 	      ENOENT, ENOENT, EPERM, ENOTDIR, ENOTDIR, ENOENT } },
-	{ "link(src,P)", OP_LINK_ONTO, EINVAL,
+	{ "link(src,P)", OP_LINK_ONTO, EEXIST,
 	    { EEXIST, EEXIST, EEXIST, EEXIST, EEXIST, EEXIST,
 	      0, ENOENT, EEXIST, EEXIST, EEXIST, EEXIST } },
-	{ "symlink(t,P)", OP_SYMLINK, EINVAL,
+	{ "symlink(t,P)", OP_SYMLINK, EEXIST,
 	    { EEXIST, EEXIST, EEXIST, EEXIST, EEXIST, EEXIST,
 	      0, ENOENT, EEXIST, EEXIST, EEXIST, EEXIST } },
-	{ "mkfifo(P)", OP_MKFIFO, EINVAL,
+	{ "mkfifo(P)", OP_MKFIFO, EEXIST,
 	    { EEXIST, EEXIST, EEXIST, EEXIST, EEXIST, EEXIST,
 	      0, ENOENT, EEXIST, EEXIST, EEXIST, EEXIST } },
 	{ "bind(P)", OP_BIND, EADDRINUSE,
@@ -270,6 +271,7 @@ static void test_install(void);
 static void test_descriptor(void);
 static void test_refusals(void);
 static void test_races(void);
+static void test_dot_paths(void);
 static void test_bind_again(void);
 static int run_bind(struct socket *socket, const char *path);
 static void check_race(const char *label, const char *remove, const char *make, enum inode_type type, enum operation operation, const char *path, int expected);
@@ -312,6 +314,7 @@ main(void)
 	test_descriptor();
 	test_refusals();
 	test_races();
+	test_dot_paths();
 	test_bind_again();
 
 	/* Reports a failed run. */
@@ -1971,6 +1974,12 @@ test_descriptor(void)
 		{ "linkat(src,none/)", KERN_SYS_linkat, "src", "none/", 0, ENOENT },
 		{ "symlinkat(t,none/)", KERN_SYS_symlinkat, "t", "none/", 0, ENOENT },
 		{ "mknodat(none/)", KERN_SYS_mknodat, "none/", NULL, 0, ENOENT },
+		{ "unlinkat(.)", KERN_SYS_unlinkat, ".", NULL, 0, EPERM },
+		{ "renameat2(src,.)", KERN_SYS_renameat2, "src", ".", RENAME_NOREPLACE, EEXIST },
+		{ "linkat(src,.)", KERN_SYS_linkat, "src", ".", 0, EEXIST },
+		{ "linkat(src,none/.)", KERN_SYS_linkat, "src", "none/.", 0, ENOENT },
+		{ "symlinkat(t,dir/..)", KERN_SYS_symlinkat, "t", "dir/..", 0, EEXIST },
+		{ "mknodat(..)", KERN_SYS_mknodat, "..", NULL, 0, EEXIST },
 		{ "fstatat(file/)", KERN_SYS_fstatat, "file/", NULL, 0, ENOTDIR },
 		{ "openat(none/,O_CREAT)", KERN_SYS_openat, "none/", NULL, O_CREAT | O_WRONLY, ENOENT }
 	};
@@ -2118,6 +2127,64 @@ check_race(
 	}
 
 	check_balance(label);
+}
+
+/* Runs the calls that ask for a free name, and unlink, over longer paths that end in . or .. */
+static void
+test_dot_paths(void)
+{
+	static const struct {
+		const char *path;
+		int missing;
+	} paths[] = {
+		{ "dir/.", 0 },
+		{ "dir/..", 0 },
+		{ "dir/./", 0 },
+		{ "ldir/.", 0 },
+		{ "/work/.", 0 },
+		{ "none/.", ENOENT },
+		{ "none/..", ENOENT },
+		{ "dangle/.", ENOENT },
+		{ "file/.", ENOTDIR },
+		{ "file/../", ENOTDIR }
+	};
+	static const struct {
+		const char *label;
+		enum operation operation;
+		int taken;
+	} calls[] = {
+		{ "mkdir", OP_MKDIR, EEXIST },
+		{ "link", OP_LINK_ONTO, EEXIST },
+		{ "symlink", OP_SYMLINK, EEXIST },
+		{ "mkfifo", OP_MKFIFO, EEXIST },
+		{ "bind", OP_BIND, EADDRINUSE },
+		{ "renameat2", OP_RENAME_NOREPLACE, EEXIST },
+		{ "unlink", OP_UNLINK, EPERM }
+	};
+	char label[96];
+	unsigned call;
+	unsigned index;
+	int expected;
+
+	/* Runs each call on each path from a fresh tree. */
+	for (call = 0; call < sizeof(calls) / sizeof(calls[0]); call++) {
+		for (index = 0; index < sizeof(paths) / sizeof(paths[0]); index++) {
+			fresh();
+			(void)snprintf(label, sizeof(label), "%s P=%s", calls[call].label, paths[index].path);
+
+			/* A path that resolves is taken; any other has the lookup's error. */
+			expected = paths[index].missing;
+			if (expected == 0)
+				expected = calls[call].taken;
+			check_call(label, calls[call].operation, paths[index].path, expected, 0);
+		}
+
+		/* The name is taken whether or not the directory may be written. */
+		fresh();
+		work->inode.i_mode = 0555;
+		(void)snprintf(label, sizeof(label), "unwritable %s P=.", calls[call].label);
+		check_call(label, calls[call].operation, ".", calls[call].taken, 0);
+	}
 }
 
 /* Binds a socket to a path as the caller, and reports the error. */
