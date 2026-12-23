@@ -208,8 +208,7 @@ thread_getter | library t
 closer libs.so | library d "$D/libs.so"
 closer libn.so | library g
 
-# u calls a function that nothing defines.  r needs p and u, and w needs t's
-# definition h and u.
+# u calls a function that nothing defines.  r needs p and u, and w needs h and u.
 caller init nowhere | library u
 { :; } | library r "$D/libp.so" "$D/libu.so"
 { :; } | library w "$D/libh.so" "$D/libu.so"
@@ -218,8 +217,8 @@ caller init nowhere | library u
 { :; } | library i -z nodelete
 { :; } | library j "$D/libi.so" "$D/libu.so"
 
-# m needs s and a library whose file is not there; k needs s and c, whose file is not a
-# library; l is cut short.
+# m needs s and a library whose file is not there; k needs s and c, whose file is
+# not a library; l is cut short.
 mkdir -p "$WORK/gone"
 "$LD" -shared -soname libgone.so -o "$WORK/gone/libgone.so" "$WORK/entry.o" || exit 1
 "$LD" -shared -soname libc.so -o "$WORK/gone/libc.so" "$WORK/entry.o" || exit 1
