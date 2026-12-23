@@ -1340,7 +1340,18 @@ or
 .B \-l
 with the name in the word after it, is the driver's own
 .B \-l
-at that place.
+at that place, and
+.BI \-L dir\fR,
+or
+.B \-L
+with the directory in the word after it, is the driver's own
+.BR \-L ;
+the directories of both are searched in the order in which they are written.
+The long names
+.BI \-\-library= name
+and
+.BI \-\-library\-path= dir
+mean the same, and may also have the value in the word after them.
 The words
 .B \-static
 and
