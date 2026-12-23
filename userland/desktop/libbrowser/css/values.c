@@ -9976,6 +9976,7 @@ values_takes_length(
 	case CSS_PROP_OUTLINE_OFFSET:
 	case CSS_PROP_COLUMN_WIDTH:
 	case CSS_PROP_STROKE_WIDTH:
+	case CSS_PROP_VERTICAL_ALIGN:
 		return 1;
 	default:
 		return 0;
