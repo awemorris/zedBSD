@@ -35,6 +35,7 @@ static void check_ok(const char *source);
 static void check_error(const char *source);
 static void check_warning(const char *source);
 static void check_some_error(const char *source, enum fe_standard standard);
+static void check_target(const char *target, const char *source, int translated, unsigned long errors, unsigned long warnings, const char *text);
 
 static void test_attr_syntax(void);
 static void test_attr_underscored(void);
@@ -49,6 +50,11 @@ static void test_attribute_statement_order(void);
 static void test_attribute_statement_value(void);
 static void test_assume(void);
 static void test_musttail(void);
+static void test_unsupported(void);
+static void test_unsupported_by_target(void);
+static void test_unsupported_prefixed(void);
+static void test_convention_on_type(void);
+static void test_gnu_inline(void);
 static void test_extension_before_attributes(void);
 static void test_noreturn_attr(void);
 static void test_function_type_attrs(void);
@@ -276,6 +282,57 @@ check_some_error(
 		print_diagnostics(&unit, source);
 
 	CHECK(found >= 1);
+	fe_test_close(&unit);
+}
+
+/*
+ * Checks the counts of a C23 source for a target and that the diagnostics contain text, which may be NULL.
+ *
+ * translated asks for the code of the unit too, which is where some rules of
+ * a definition are checked.
+ */
+static void
+check_target(
+	const char *target,
+	const char *source,
+	int translated,
+	unsigned long errors,
+	unsigned long warnings,
+	const char *text)
+{
+	struct fe_test_unit unit;
+	unsigned long found;
+	unsigned flags;
+	int status;
+
+	flags = FE_TEST_NO_CODEGEN;
+	if (translated != 0)
+		flags = 0;
+
+	status = fe_test_open(&unit, target, source, flags);
+	CHECK_I64(status, 0);
+	if (status != 0)
+		return;
+
+	use_standard(&unit, FE_STD_C23);
+
+	/* Reads the unit, and makes its code when that is asked for. */
+	if (translated != 0)
+		fe_test_compile(&unit);
+	else
+		fe_test_parse(&unit);
+
+	found = fe_test_error_count(&unit);
+	if (found != errors || unit.diag.warning_count != warnings) {
+		printf("  target: %s\n", target);
+		print_diagnostics(&unit, source);
+	}
+
+	CHECK_U64(found, errors);
+	CHECK_U64(unit.diag.warning_count, warnings);
+	if (text != NULL)
+		CHECK_I64(fe_test_diag_contains(&unit, text), 1);
+
 	fe_test_close(&unit);
 }
 
@@ -978,6 +1035,226 @@ test_musttail(void)
 }
 
 /*
+ * Checks the attributes that would change the code, the layout or the linkage
+ * on every target: each is one error that names it, in both syntaxes, and
+ * the declaration goes on after its arguments.
+ *
+ * Expectations: the GNU C documentation of function, variable and type
+ * attributes and the Clang attribute reference, which give each a meaning
+ * that the program depends on.
+ */
+static void
+test_unsupported(void)
+{
+	static const char *const sources[][2] = {
+		{ "int f(int a) __attribute__((ifunc(\"choose\")));\n", "attribute 'ifunc' is not supported" },
+		{ "int f(int a) __attribute__((__ifunc__(\"choose\")));\n", "attribute 'ifunc' is not supported" },
+		{ "[[gnu::ifunc(\"choose\")]] int f(int a);\n", "attribute 'gnu::ifunc' is not supported" },
+		{ "__attribute__((naked)) void f(void);\n", "attribute 'naked' is not supported" },
+		{ "[[__gnu__::__naked__]] void f(void);\n", "attribute '__gnu__::__naked__' is not supported" },
+		{ "__attribute__((interrupt)) void f(void *p);\n", "attribute 'interrupt' is not supported" },
+		{ "__attribute__((interrupt(\"machine\"))) void f(void);\n", "attribute 'interrupt' is not supported" },
+		{ "__attribute__((interrupt_handler)) void f(void);\n", "attribute 'interrupt_handler' is not supported" },
+		{ "__attribute__((patchable_function_entry(2, 1))) void f(void);\n", "attribute 'patchable_function_entry' is not supported" },
+		{ "__attribute__((target_version(\"x\"))) int f(void);\n", "attribute 'target_version' is not supported" },
+		{ "__attribute__((cpu_dispatch(generic))) int f(void);\n", "attribute 'cpu_dispatch' is not supported" },
+		{ "__attribute__((cpu_specific(generic))) int f(void);\n", "attribute 'cpu_specific' is not supported" },
+		{ "__attribute__((strub(\"internal\"))) int f(void);\n", "attribute 'strub' is not supported" },
+		{ "void c(int *p);\nvoid f(void) { int v __attribute__((cleanup(c))) = 1; v++; }\n", "attribute 'cleanup' is not supported" },
+		{ "typedef int t __attribute__((mode(DI)));\nt x;\n", "attribute 'mode' is not supported" },
+		{ "typedef int t __attribute__((vector_size(16)));\nt x;\n", "attribute 'vector_size' is not supported" },
+		{ "typedef float t __attribute__((ext_vector_type(4)));\nt x;\n", "attribute 'ext_vector_type' is not supported" },
+		{ "typedef __attribute__((neon_vector_type(4))) int t;\nt x;\n", "attribute 'neon_vector_type' is not supported" },
+		{ "typedef float t __attribute__((matrix_type(2, 2)));\nt x;\n", "attribute 'matrix_type' is not supported" },
+		{ "int __attribute__((address_space(256))) *p;\n", "attribute 'address_space' is not supported" },
+		{ "typedef char t __attribute__((hardbool(1, 2)));\nt x;\n", "attribute 'hardbool' is not supported" },
+		{ "struct s { int a; } __attribute__((scalar_storage_order(\"big-endian\")));\nstruct s x;\n", "attribute 'scalar_storage_order' is not supported" },
+		{ "struct s { char a; int b : 3; } __attribute__((__ms_struct__));\nstruct s x;\n", "attribute 'ms_struct' is not supported" },
+		{ "typedef union { int *a; long *b; } u __attribute__((__transparent_union__));\nint f(u);\n", "attribute 'transparent_union' is not supported" },
+		{ "int t(void);\nint f(void) __attribute__((copy(t)));\n", "attribute 'copy' is not supported" },
+		{ "static int f(void) __attribute__((weakref(\"other\")));\n", "attribute 'weakref' is not supported" },
+		{ "extern int f(void) __attribute__((weak_import));\n", "attribute 'weak_import' is not supported" },
+		{ "int f(void) __attribute__((symver(\"f@V1\")));\n", "attribute 'symver' is not supported" },
+		{ "int v __attribute__((selectany)) = 1;\n", "attribute 'selectany' is not supported" },
+		{ "int v __attribute__((common));\n", "attribute 'common' is not supported" },
+		{ "int v __attribute__((noinit));\n", "attribute 'noinit' is not supported" },
+		{ "int v __attribute__((internal_linkage));\n", "attribute 'internal_linkage' is not supported" },
+		{ "int f(int a) __attribute__((overloadable));\n", "attribute 'overloadable' is not supported" },
+		{ "int f(int a) __attribute__((enable_if(a > 0, \"x\")));\n", "attribute 'enable_if' is not supported" },
+		{ "int f(void *p __attribute__((pass_object_size(0))));\n", "attribute 'pass_object_size' is not supported" }
+	};
+	static const char *const targets[] = { "x86_64", "arm64", "riscv64", "i386" };
+	size_t source_count;
+	size_t target_count;
+	size_t index;
+	size_t target;
+
+	/* Each source is one error on every target, whatever stands after the attribute. */
+	source_count = sizeof(sources) / sizeof(sources[0]);
+	target_count = sizeof(targets) / sizeof(targets[0]);
+	for (index = 0; index < source_count; index++) {
+		for (target = 0; target < target_count; target++)
+			check_target(targets[target], sources[index][0], 0, 1, 0, sources[index][1]);
+	}
+
+	/* The other attributes of the list still count, and two of these are two errors. */
+	check_case("int f(int a) __attribute__((weak, naked, ifunc(\"x\"), unused));\n", FE_STD_C17, 0, 2, 0);
+	check_case("int f(int a) __attribute__((naked));\n", FE_STD_C89, 0, 1, 0);
+
+	/* An attribute without a prefix in the standard syntax is an unknown one, as in gcc and clang. */
+	check_text("[[naked]] void f(void);\n", 0, 1, "unknown attribute 'naked' ignored");
+
+	/* What only guides the optimizer, a warning pass or a hardening of the code stays a warning. */
+	check_case("int f(int a) __attribute__((simd));\n", FE_STD_C17, 0, 0, 1);
+	check_case("int f(int a) __attribute__((target_clones(\"avx2\", \"default\")));\n", FE_STD_C17, 0, 0, 1);
+	check_case("extern int v __attribute__((tls_model(\"initial-exec\")));\n", FE_STD_C17, 0, 0, 1);
+	check_case("int v __attribute__((nocommon));\n", FE_STD_C17, 0, 0, 1);
+	check_case("int f(int a) __attribute__((access(none, 1), zero_call_used_regs(\"used\")));\n", FE_STD_C17, 0, 0, 2);
+}
+
+/*
+ * Checks the attributes that name a rule of one processor: an error on the
+ * target that has the rule, and a warning on another, where it changes
+ * nothing.
+ *
+ * Expectations: the GNU C documentation of the x86, AArch64 and RISC-V
+ * function attributes and the Clang attribute reference; gcc and clang warn
+ * about each on a target without the rule.
+ */
+static void
+test_unsupported_by_target(void)
+{
+	static const char *const targets[] = { "x86_64", "arm64", "riscv64", "i386" };
+
+	/* The name of the attribute, and a letter for each target above: E for an error and w for a warning. */
+	static const char *const expected[][2] = {
+		{ "stdcall", "wwwE" },
+		{ "__fastcall__", "wwwE" },
+		{ "thiscall", "wwwE" },
+		{ "pascal", "wwwE" },
+		{ "sseregparm", "wwwE" },
+		{ "callee_pop_aggregate_return(1)", "wwwE" },
+		{ "vectorcall", "EwwE" },
+		{ "regcall", "EwwE" },
+		{ "intel_ocl_bicc", "EwwE" },
+		{ "force_align_arg_pointer", "EwwE" },
+		{ "ms_hook_prologue", "EwwE" },
+		{ "no_caller_saved_registers", "EwwE" },
+		{ "no_callee_saved_registers", "EwwE" },
+		{ "preserve_most", "EEwE" },
+		{ "preserve_all", "EEwE" },
+		{ "preserve_none", "EEwE" },
+		{ "swiftcall", "EEwE" },
+		{ "swiftasynccall", "EEwE" },
+		{ "aarch64_vector_pcs", "wEww" },
+		{ "aarch64_sve_pcs", "wEww" },
+		{ "riscv_vector_cc", "wwEw" },
+		{ "riscv_vls_cc(128)", "wwEw" },
+		{ "m68k_rtd", "wwww" },
+		{ "altivec(vector__)", "wwww" }
+	};
+	char source[128];
+	size_t count;
+	size_t index;
+	size_t target;
+
+	/* Declares a function with each attribute for each target. */
+	count = sizeof(expected) / sizeof(expected[0]);
+	for (index = 0; index < count; index++) {
+		sprintf(source, "int f(int a) __attribute__((%s));\n", expected[index][0]);
+		for (target = 0; target < 4; target++) {
+			if (expected[index][1][target] == 'E') {
+				check_target(targets[target], source, 0, 1, 0, "' is not supported");
+			} else {
+				check_target(targets[target], source, 0, 0, 1, "' attribute is ignored on this target");
+			}
+		}
+	}
+
+	/* The two that belong to a target of their own. */
+	check_target("m68k", "int f(int a) __attribute__((m68k_rtd));\n", 0, 1, 0, "attribute 'm68k_rtd' is not supported");
+	check_target("ppc32", "typedef __attribute__((altivec(vector__))) int t;\n", 0, 1, 0, "attribute 'altivec' is not supported");
+	check_target("ppc64", "int f(int a) __attribute__((swiftcall));\n", 0, 1, 0, "attribute 'swiftcall' is not supported");
+
+	/* cdecl is the convention every target has already. */
+	check_target("i386", "int f(int a) __attribute__((cdecl));\n", 0, 0, 1, "unknown attribute 'cdecl' ignored");
+}
+
+/*
+ * Checks the same attributes under the other prefixes of the standard syntax.
+ *
+ * Expectations: the Clang attribute reference (which attributes have a clang
+ * spelling), the Arm C Language Extensions (the arm attributes) and the
+ * RISC-V C API (riscv::vector_cc); any other prefixed attribute is ignored
+ * without a word ([C23] 6.7.13.1p2).
+ */
+static void
+test_unsupported_prefixed(void)
+{
+	check_text("[[clang::overloadable]] int f(int a);\n", 1, 0, "attribute 'clang::overloadable' is not supported");
+	check_text("[[_Clang::__internal_linkage__]] int f(int a);\n", 1, 0, "attribute '_Clang::__internal_linkage__' is not supported");
+	check_text("typedef float t [[clang::ext_vector_type(4)]];\n", 1, 0, "attribute 'clang::ext_vector_type' is not supported");
+	check_text("int f(void *p [[clang::pass_object_size(0)]]);\n", 1, 0, "attribute 'clang::pass_object_size' is not supported");
+	check_target("x86_64", "[[clang::vectorcall]] int f(int a);\n", 0, 1, 0, "attribute 'clang::vectorcall' is not supported");
+	check_target("arm64", "[[clang::vectorcall]] int f(int a);\n", 0, 0, 0, NULL);
+
+	/* clang has no such spelling of these, and ignores them. */
+	check_ok("[[clang::naked]] void f(void);\n");
+	check_ok("[[clang::always_inline]] int f(int a);\n");
+
+	/* The attributes of the matrix extension and of the vector calls belong to one target each. */
+	check_target("arm64", "int f(int a) [[arm::streaming]];\n", 0, 1, 0, "attribute 'arm::streaming' is not supported");
+	check_target("arm64", "[[__arm__::__new__(\"za\")]] int f(int a);\n", 0, 1, 0, "attribute '__arm__::__new__' is not supported");
+	check_target("arm64", "int f(int a) [[arm::other]];\n", 0, 0, 0, NULL);
+	check_target("x86_64", "int f(int a) [[arm::streaming]];\n", 0, 0, 0, NULL);
+	check_target("riscv64", "[[riscv::vector_cc]] int f(int a);\n", 0, 1, 0, "attribute 'riscv::vector_cc' is not supported");
+	check_target("x86_64", "[[riscv::vector_cc]] int f(int a);\n", 0, 0, 0, NULL);
+
+	/* The names of one prefix mean nothing under another. */
+	check_target("arm64", "[[clang::streaming]] int f(int a);\n", 0, 0, 0, NULL);
+	check_target("arm64", "int f(int a) __attribute__((streaming));\n", 0, 0, 1, "unknown attribute 'streaming' ignored");
+}
+
+/*
+ * Checks a calling convention written on a type in the standard syntax, which
+ * is not read there and may not be dropped.
+ *
+ * Expectations: [C23] 6.7.13.1p3 (an attribute after the parameter list
+ * appertains to the function type), as gcc reads gnu::regparm there.
+ */
+static void
+test_convention_on_type(void)
+{
+	check_target("i386", "int f(int a) [[gnu::regparm(2)]];\n", 0, 1, 0, "attribute 'gnu::regparm' is not supported here");
+	check_target("i386", "int (*p)(int) [[gnu::regparm(2)]];\n", 0, 1, 0, "attribute 'gnu::regparm' is not supported here");
+	check_target("i386", "int (* [[gnu::regparm(2)]] p)(int);\n", 0, 1, 0, "attribute 'gnu::regparm' is not supported here");
+	check_target("i386", "[[gnu::regparm(2)]] int f(int a);\n", 0, 0, 0, NULL);
+	check_target("i386", "int f(int a) [[gnu::regparm(0)]];\n", 0, 0, 1, "'gnu::regparm' attribute is ignored here");
+	check_target("x86_64", "int f(int a) [[gnu::regparm(2)]];\n", 0, 0, 2, "'regparm' attribute is ignored on this target");
+}
+
+/*
+ * Checks gnu_inline: the rule of an inline function that is not static is the
+ * reverse of the C99 one, so a definition with it is refused, and a static
+ * function is the same under both rules.
+ *
+ * Expectations: the GNU C documentation of gnu_inline.
+ */
+static void
+test_gnu_inline(void)
+{
+	check_target("x86_64", "extern inline __attribute__((gnu_inline)) int f(int a) { return a; }\nint g(int a) { return f(a); }\n", 1, 1, 0, "attribute 'gnu_inline' is not supported on 'f', which is not static");
+	check_target("x86_64", "inline __attribute__((__gnu_inline__)) int f(int a) { return a; }\n", 1, 1, 0, "attribute 'gnu_inline' is not supported on 'f'");
+	check_target("x86_64", "[[gnu::gnu_inline]] inline int f(int a) { return a; }\n", 1, 1, 0, "attribute 'gnu_inline' is not supported on 'f'");
+	check_target("x86_64", "extern int f(int) __attribute__((gnu_inline));\ninline int f(int a) { return a; }\n", 1, 1, 0, "attribute 'gnu_inline' is not supported on 'f'");
+
+	/* A static function, a declaration alone and a function that is not inline are not changed by it. */
+	check_target("x86_64", "static inline __attribute__((gnu_inline)) int f(int a) { return a; }\nint g(int a) { return f(a); }\n", 1, 0, 0, NULL);
+	check_target("x86_64", "extern int f(int) __attribute__((gnu_inline));\nint g(int a) { return f(a); }\n", 1, 0, 0, NULL);
+	check_target("x86_64", "__attribute__((gnu_inline)) int f(int a) { return a; }\n", 1, 0, 0, NULL);
+}
+
+/*
  * Checks __extension__ before attributes, which changes nothing in them.
  *
  * Expectations: the GNU C grammar (__extension__ before a declaration, which
@@ -1357,6 +1634,11 @@ main(void)
 	test_attribute_statement_value();
 	test_assume();
 	test_musttail();
+	test_unsupported();
+	test_unsupported_by_target();
+	test_unsupported_prefixed();
+	test_convention_on_type();
+	test_gnu_inline();
 	test_extension_before_attributes();
 	test_noreturn_attr();
 	test_function_type_attrs();

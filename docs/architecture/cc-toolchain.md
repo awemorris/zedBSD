@@ -313,10 +313,18 @@ written for GCC and clang often use:
   with a warning when no 64-bit type holds it;
 - `__attribute__` with the attributes the system headers use, some of which
   change the code (`packed`, `aligned`, `weak`, `visibility`, `section`,
-  `used`, `noreturn`, and on i386 `regparm`) and some of which are read and
-  ignored; an attribute that the compiler cannot honor (`alias`, `constructor`,
-  `destructor`, `cleanup`, `vector_size`, `mode`, `musttail`) is an error rather
-  than being dropped; `__attribute__((fallthrough));` and
+  `used`, `noreturn`, `alias`, `constructor`, `destructor`, and on i386
+  `regparm`) and some of which are read and ignored because they only guide the
+  optimizer or a warning. An attribute that changes the code, the layout, the
+  calling convention or the linkage and that the compiler does not carry out
+  (`ifunc`, `naked`, `cleanup`, `vector_size`, `mode`, `musttail`, `weakref`,
+  `transparent_union` and the others that `cc(1)` lists) is an error rather
+  than being dropped, in the `[[gnu::...]]` and `[[clang::...]]` spellings too,
+  and `__has_attribute` is 0 for it. One that names a rule of a single processor
+  (`stdcall`, `vectorcall`, `aarch64_vector_pcs`) is an error on the targets
+  that have the rule and a warning on the others, where it changes nothing;
+  `gnu_inline` is an error only on a function that is not `static`. Any other
+  name gives a warning and is skipped. `__attribute__((fallthrough));` and
   `__attribute__((assume(e)));` are statements in every edition (`e` is checked
   and never evaluated), and other attributes may follow a label or stand alone
   as a statement or at file scope without an effect. The standard spelling
