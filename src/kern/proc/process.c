@@ -693,35 +693,6 @@ process_cred_commit(
 }
 
 /*
- * Takes a reference to a process's credential and reads its set_id.
- */
-struct ucred *
-process_cred_ref_set_id(
-	struct process *process,
-	unsigned *set_id)
-{
-	struct ucred *cred;
-	unsigned long irq;
-
-	/* There is no credential without a process. */
-	*set_id = 0;
-	if (process == NULL)
-		return NULL;
-
-	/* Reads both under the lock a replacement takes. */
-	irq = spin_lock_irqsave(&process->lock);
-
-	cred = process->cred;
-	cred_ref(cred);
-	*set_id = process->set_id;
-
-	spin_unlock_irqrestore(&process->lock, irq);
-
-	/* Reports the referenced credential, or none. */
-	return cred;
-}
-
-/*
  * Replaces a process's credential built from the one it still has.
  *
  * An exec in progress owns the credential and refuses the replacement.
@@ -2441,6 +2412,16 @@ process_stop_current(
 			sched_sleep_locked(0, &process->lock);
 		}
 	}
+
+	/*
+	 * The stop has ended, but a tracer's request that began in it may
+	 * still be reading or writing this process.  Every thread waits for
+	 * it here, a killed one too: past this point the process could exec
+	 * or end under the request.  The request never waits for a stopped
+	 * thread, so this wait ends with it.
+	 */
+	while (process->trace_requests != 0)
+		sched_sleep_locked(0, &process->lock);
 
 	spin_unlock_irqrestore(&process->lock, process_irq);
 }
@@ -4221,6 +4202,7 @@ process_trace_self(
 	void)
 {
 	struct process *process;
+	unsigned long process_irq;
 	unsigned long tree_irq;
 	int error;
 
@@ -4231,11 +4213,18 @@ process_trace_self(
 		return EINVAL;
 
 	tree_irq = spin_lock_irqsave(&process_tree_lock);
+	process_irq = spin_lock_irqsave(&process->lock);
 
-	/* Rejects a process that is already traced or has no parent. */
+	/*
+	 * Rejects a process that is already traced or has no parent, and one
+	 * whose other thread is in an exec that takes set-id bits: the
+	 * parent would hold the image that exec commits.
+	 */
 	if (process->traced || process->parent == NULL ||
 	    process->parent == &process0) {
 		error = EBUSY;
+	} else if (process->exec_set_id) {
+		error = EPERM;
 	} else {
 		/*
 		 * The parent is already where stops are reported, so
@@ -4250,6 +4239,7 @@ process_trace_self(
 		error = 0;
 	}
 
+	spin_unlock_irqrestore(&process->lock, process_irq);
 	spin_unlock_irqrestore(&process_tree_lock, tree_irq);
 
 	/* Reports the outcome. */
@@ -4257,15 +4247,23 @@ process_trace_self(
 }
 
 /*
- * Attaches a tracer to a process.
+ * Attaches a tracer to a process its credential may trace.
+ *
+ * The process's lock is held from the check of its credential until it is
+ * marked traced.  Exec reads the mark and publishes the identity it will
+ * take under the same lock, so either exec sees the tracer and takes no
+ * set-id bits, or the attach sees the identity and is refused.
  */
 int
 process_trace_attach(
 	struct process *process,
-	struct process *tracer)
+	struct process *tracer,
+	const struct ucred *tracer_cred)
 {
 	unsigned long process_irq;
 	unsigned long tree_irq;
+	unsigned set_id;
+	int allowed;
 	int error;
 
 	/* Rejects a missing process, the kernel process, and tracing self. */
@@ -4274,9 +4272,18 @@ process_trace_attach(
 		return EINVAL;
 
 	tree_irq = spin_lock_irqsave(&process_tree_lock);
+	process_irq = spin_lock_irqsave(&process->lock);
 
-	/* Rejects a process that is already traced, or tracing the tracer. */
-	if (process->traced)
+	/* Only a process of the tracer's own identity, unless the tracer is the superuser. */
+	set_id = process->set_id;
+	if (process->exec_set_id)
+		set_id = 1;
+	allowed = cred_may_trace(tracer_cred, process->cred, set_id);
+
+	/* Rejects also a process that is already traced, or tracing the tracer. */
+	if (!allowed)
+		error = EPERM;
+	else if (process->traced)
 		error = EBUSY;
 	else if (tracer->traced && tracer->trace_parent == process)
 		error = EINVAL;
@@ -4291,12 +4298,11 @@ process_trace_attach(
 		trace_reparent_locked(process, tracer);
 
 		/* The SIGSTOP the caller sends next is not taken yet. */
-		process_irq = spin_lock_irqsave(&process->lock);
 		process->trace_attach_stop = 1;
-		spin_unlock_irqrestore(&process->lock, process_irq);
 		error = 0;
 	}
 
+	spin_unlock_irqrestore(&process->lock, process_irq);
 	spin_unlock_irqrestore(&process_tree_lock, tree_irq);
 
 	/* Reports the outcome. */
@@ -4369,26 +4375,70 @@ process_trace_drop_attach_stop(
 }
 
 /*
- * Tests whether one process is tracing another.
+ * Begins a tracer's request about a stopped process, holding it there.
  */
 int
-process_trace_is_tracer(
-	const struct process *process,
+process_trace_request_begin(
+	struct process *process,
 	const struct process *tracer)
 {
+	unsigned long process_irq;
 	unsigned long tree_irq;
-	int result;
+	int error;
 
 	/* Reports no relation without both processes. */
 	if (process == NULL || tracer == NULL)
-		return 0;
+		return ESRCH;
 
+	/* Checks the tracer and the stop, and holds the stop, in one step. */
 	tree_irq = spin_lock_irqsave(&process_tree_lock);
-	result = process->traced && process->parent == tracer;
+	process_irq = spin_lock_irqsave(&process->lock);
+
+	error = 0;
+	if (!process->traced || process->parent != tracer)
+		error = ESRCH;
+	else if (process->state != PROCESS_STOPPED)
+		error = EBUSY;
+	else
+		process->trace_requests++;
+
+	spin_unlock_irqrestore(&process->lock, process_irq);
 	spin_unlock_irqrestore(&process_tree_lock, tree_irq);
 
-	/* Reports the relation. */
-	return result;
+	/* Reports whether the request may go on. */
+	return error;
+}
+
+/*
+ * Ends a tracer's request, letting the process go when its stop has ended.
+ */
+void
+process_trace_request_end(
+	struct process *process)
+{
+	struct thread *thread;
+	unsigned long process_irq;
+
+	process_irq = spin_lock_irqsave(&process->lock);
+
+	if (process->trace_requests == 0)
+		HAL_FATAL("trace request underflow");
+	process->trace_requests--;
+
+	/*
+	 * The last request of a stop that ended wakes the threads held at
+	 * the end of process_stop_current().  A process still stopped is
+	 * left asleep, as the tracer's next request expects it.
+	 */
+	if (process->trace_requests == 0 && process->state != PROCESS_STOPPED) {
+		for (thread = process->threads; thread != NULL;
+		     thread = thread->proc_next) {
+			if (thread->state == THREAD_SLEEPING)
+				sched_wakeup(thread);
+		}
+	}
+
+	spin_unlock_irqrestore(&process->lock, process_irq);
 }
 
 /*

@@ -205,9 +205,11 @@ process_release(struct process *process)
 	released_subject++;
 }
 
-int process_trace_is_tracer(const struct process *process,
+int process_trace_request_begin(struct process *process,
     const struct process *who)
-{ return process == &tracee && who == &tracer; }
+{ return process == &tracee && who == &tracer ? 0 : ESRCH; }
+void process_trace_request_end(struct process *process)
+{ CHECK(process == &tracee && released_subject == 0); }
 
 /*
  * The instruction stream of a page written while it stayed executable is
@@ -248,7 +250,6 @@ int signal_send_process(struct process *process, int signo)
 { (void)process; (void)signo; return 0; }
 #define UNUSED_STUB(name)						\
 	__asm__(".globl " #name "\n" #name ": ud2\n")
-UNUSED_STUB(cred_may_trace);
 UNUSED_STUB(cred_process_ref);
 UNUSED_STUB(cred_release);
 UNUSED_STUB(hal_task_get_debug_points);
@@ -260,7 +261,6 @@ UNUSED_STUB(hal_task_set_single_step);
 UNUSED_STUB(hal_task_set_user_fpregs);
 UNUSED_STUB(hal_task_set_user_gpregs);
 UNUSED_STUB(hal_task_set_user_vregs);
-UNUSED_STUB(process_cred_ref_set_id);
 UNUSED_STUB(process_trace_attach);
 UNUSED_STUB(process_trace_self);
 

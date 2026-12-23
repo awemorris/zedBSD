@@ -249,6 +249,7 @@ UNUSED_STUB(sched_set_cpu);
 UNUSED_STUB(sched_wait_task);
 UNUSED_STUB(vmspace_user_range_valid);
 UNUSED_STUB(cred_alloc_root);
+UNUSED_STUB(cred_may_trace);
 UNUSED_STUB(cred_ref);
 UNUSED_STUB(cwdinfo_clone);
 UNUSED_STUB(filedesc_clone);

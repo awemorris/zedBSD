@@ -354,6 +354,7 @@ kern_test_checkpoint(enum kern_test_checkpoint_id id, void *object)
 	__asm__(".globl " #name "\n" #name ": ud2\n")
 UNUSED_STUB(clock_ticks_ceil);
 UNUSED_STUB(cred_alloc_root);
+UNUSED_STUB(cred_may_trace);
 UNUSED_STUB(cred_ref);
 UNUSED_STUB(cwdinfo_clone);
 UNUSED_STUB(filedesc_clone);

@@ -1593,14 +1593,22 @@ process_exec_file(
 	}
 
 	/*
-	 * A traced process takes no set-id bits (ws160-p001): its tracer
-	 * would otherwise hold a process of another identity.
+	 * A traced process takes no set-id bits: its tracer would otherwise
+	 * hold a process of another identity.  This is decided once, because
+	 * the new image's stack is built from it.  A process found untraced
+	 * publishes the identity it will take in the same step, and an
+	 * attach is judged by it from here on.
 	 */
 	mount_flags = target.mount_flags;
+	process_irq = spin_lock_irqsave(&process->lock);
+
 	if (process->traced)
 		mount_flags |= MOUNT_NOSUID;
 	exec_credential_prepare(prospective_cred, &target.status,
 				mount_flags, 0, &secure);
+	process->exec_set_id = secure;
+
+	spin_unlock_irqrestore(&process->lock, process_irq);
 
 	/* Loads the new image into a fresh address space. */
 	new_vm = vmspace_create();
@@ -1791,6 +1799,7 @@ out:
 	process_irq = spin_lock_irqsave(&process->lock);
 
 	process->execing = 0;
+	process->exec_set_id = 0;
 
 	spin_unlock_irqrestore(&process->lock, process_irq);
 

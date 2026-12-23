@@ -13,7 +13,10 @@
  * Every request here needs the same two things first: that the caller is
  * the one tracing the named process, and that the process has stopped.  A
  * debugger reads and writes a stopped program; letting it do so while the
- * program runs would report registers that were true a moment ago.
+ * program runs would report registers that were true a moment ago.  Both
+ * hold until the request ends: a request holds the process in its stop, so
+ * another thread's detach, continue or kill, or a signal from outside,
+ * takes effect only after it.
  *
  * The register sets the hardware layer holds are copied field by field
  * into the ones this system publishes, rather than handed outward: what a
@@ -150,7 +153,8 @@ trace_debug_request(
 
 /*
  * Answers whether the caller may make requests about this process, and
- * gives back a reference to it.
+ * gives back a reference to it, held in its stop.  The caller ends the
+ * request with process_trace_request_end() before it drops the reference.
  */
 static int
 trace_subject(
@@ -159,6 +163,7 @@ trace_subject(
 {
 	struct process *process;
 	struct process *caller;
+	int error;
 
 	caller = curthread != NULL ? curthread->proc : NULL;
 
@@ -171,16 +176,11 @@ trace_subject(
 	if (process == NULL)
 		return ESRCH;
 
-	/* Rejects a process this caller is not tracing. */
-	if (!process_trace_is_tracer(process, caller)) {
+	/* Rejects a process this caller is not tracing, or that has not stopped. */
+	error = process_trace_request_begin(process, caller);
+	if (error != 0) {
 		process_release(process);
-		return ESRCH;
-	}
-
-	/* Rejects a process that has not stopped. */
-	if (process->state != PROCESS_STOPPED) {
-		process_release(process);
-		return EBUSY;
+		return error;
 	}
 	*result = process;
 
@@ -242,10 +242,7 @@ trace_io(
 	/* Reads from the traced process. */
 	if (request->piod_op == PIOD_READ_D ||
 	    request->piod_op == PIOD_READ_I) {
-		/*
-		 * The address space is held for the copy: the traced process
-		 * may be killed meanwhile and let go of it.
-		 */
+		/* The address space is held for the copy. */
 		vmspace = process_vmspace_ref(process);
 		if (vmspace == NULL) {
 			kern_free(buffer);
@@ -310,10 +307,7 @@ trace_write(
 	int raised;
 	int error;
 
-	/*
-	 * The address space is held until the write ends: the traced
-	 * process may be killed meanwhile and let go of it.
-	 */
+	/* The address space is held until the write ends. */
 	vmspace = process_vmspace_ref(process);
 	if (vmspace == NULL)
 		return ESRCH;
@@ -865,9 +859,6 @@ kern_ptrace(
 	struct ptrace_io_desc io;
 	struct ptrace_state state;
 	struct ucred *tracer_cred;
-	struct ucred *target_cred;
-	unsigned target_set_id;
-	int allowed;
 	int error;
 
 	caller = curthread != NULL ? curthread->proc : NULL;
@@ -887,18 +878,10 @@ kern_ptrace(
 		if (process == NULL)
 			return ESRCH;
 
-		/* Only a process of the caller's own identity, unless the caller is the superuser (ws160-p001). */
+		/* The attach checks that this credential may trace the process. */
 		tracer_cred = cred_process_ref(caller);
-		target_cred = process_cred_ref_set_id(process, &target_set_id);
-		allowed = cred_may_trace(tracer_cred, target_cred, target_set_id);
-		cred_release(target_cred);
+		error = process_trace_attach(process, caller, tracer_cred);
 		cred_release(tracer_cred);
-		if (!allowed) {
-			process_release(process);
-			return EPERM;
-		}
-
-		error = process_trace_attach(process, caller);
 		if (error == 0)
 			error = signal_send_process(process, SIGSTOP);
 		process_release(process);
@@ -1259,6 +1242,8 @@ kern_ptrace(
 		break;
 	}
 
+	/* Lets the process move again if the request, or anything else, resumed it. */
+	process_trace_request_end(process);
 	process_release(process);
 
 	/* Reports the outcome. */

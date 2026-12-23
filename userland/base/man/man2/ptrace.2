@@ -28,11 +28,17 @@ Except for these two requests, every request needs that the caller is the
 tracer of
 .I pid
 and that the traced process is stopped.
+Both hold until the request ends.
+When another thread of the tracer detaches, continues or kills the process
+meanwhile, or a signal from elsewhere does, the process leaves its stop only
+after every request already begun has ended.
 .SS Requests
 .TP
 .B PT_TRACE_ME
 The calling process asks to be traced by its parent.
-No credential is checked.
+No credential is checked, but the call is refused while another thread is in an
+.BR execve (2)
+that changes the identity of the process.
 .I pid
 is not used.
 .TP
@@ -47,7 +53,9 @@ Any other caller must have equal real and effective user IDs, the target's
 real, effective and saved user IDs and group IDs must all equal those of the
 caller, and the target must not have changed its identity with
 .BR setuid (2)
-or a related call.
+or a related call, nor be in an
+.BR execve (2)
+that changes it.
 .TP
 .B PT_DETACH
 End the trace.
@@ -254,7 +262,11 @@ The architecture cannot set single-stepping (for
 .TP
 .B EPERM
 .B PT_ATTACH
-was refused by the credential rule above, or the call was made in a sandbox.
+was refused by the credential rule above; or
+.B PT_TRACE_ME
+was called during an
+.BR execve (2)
+that changes the identity of the process; or the call was made in a sandbox.
 .TP
 .B ESRCH
 There is no process
