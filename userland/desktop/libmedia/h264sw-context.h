@@ -258,7 +258,7 @@ struct h264sw_mb_syntax {
  * (h264sw_mb_neighbours), n.current is the entry being written.
  * decoded_4x4: the bits (luma4x4BlkIdx) of the current macroblock's 4x4
  * blocks whose motion is already derived, for h264sw_mvpred; cleared by
- * h264sw_slice_data before each macroblock, set by the reconstruction.
+ * h264sw_slice_row before each macroblock, set by the reconstruction.
  * qp: QPY of the last macroblock (QPY,PREV of 7.4.5), first
  * SliceQPY.  prev_qp_delta_nonzero: whether the previous macroblock in
  * decoding order had a non-zero mb_qp_delta (the CABAC context of
@@ -271,6 +271,8 @@ struct h264sw_mb_syntax {
  * the CAVLC loop of 7.3.4).
  * concealed: the macroblocks of this slice decoded with errors.
  * syntax: the current macroblock's syntax.
+ * next_addr: the address h264sw_slice_row decodes next, first
+ * first_mb_in_slice (h264sw_slice_begin).
  */
 struct h264sw_slice_ctx {
 	struct h264sw_picture_ctx *picture;
@@ -295,6 +297,7 @@ struct h264sw_slice_ctx {
 	unsigned concealed;
 
 	struct h264sw_mb_syntax syntax;
+	unsigned next_addr;
 };
 
 #endif
