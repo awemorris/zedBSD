@@ -921,9 +921,11 @@ ir_verify_projection(
 	value = graph->args[made->args];
 	argument = &graph->nodes[value];
 
-	/* A second result: of the instruction before it, which has one. */
+	/* A second result: of the instruction before it, which has one; a PROJ has its opcode too but is no instruction. */
 	if (made->aux == 1U) {
 		if (value != made->prev || argument->opcode >= VM_OPCODE_COUNT)
+			return 0;
+		if (argument->op < VM_JIT_IR_GENERIC || argument->op > VM_JIT_IR_CONSTRUCT)
 			return 0;
 		if (vm_jit_ir_opcodes[argument->opcode].second == 0U)
 			return 0;
