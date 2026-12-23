@@ -258,6 +258,7 @@ static int page_attribute_styled(void *context, const struct dom_element *elemen
 /*
  * Sizes a page's young pool by the machine: the larger one when it has more
  * than 2 GiB of physical memory or does not tell, the small one otherwise.
+ * The heap makes young cells only when the environment asks (VM_GC_YOUNG).
  */
 static void
 page_choose_young(

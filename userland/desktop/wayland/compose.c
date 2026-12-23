@@ -4033,8 +4033,10 @@ kwl_compose_opaque_release(
  * The descriptor set that samples an image with its alpha read as one, with
  * the linear sampler or the nearest one, made the first time it is asked
  * for.  Returns fallback (the image's own set) where the image has no record
- * or the view or set cannot be made.  A set is written once, when it is
- * made, and never again, so no set the GPU reads is rewritten.
+ * or the view or set cannot be made: a view that cannot be made is not tried
+ * again, a set the pool had none of is asked again at a later draw.  A set
+ * is written once, when it is made, and never again, so no set the GPU reads
+ * is rewritten.
  */
 static VkDescriptorSet
 compose_opaque_set(
@@ -4050,7 +4052,7 @@ compose_opaque_set(
 	VkDescriptorSet *set;
 	VkResult result;
 
-	/* No record, or one that already failed. */
+	/* No record, or one whose view already failed. */
 	opaque = import->opaque;
 	if (opaque == NULL || opaque->failed)
 		return fallback;
@@ -4084,8 +4086,9 @@ compose_opaque_set(
 	result = kwl_compose_set_get(compose, set);
 	if (result != VK_SUCCESS) {
 		*set = VK_NULL_HANDLE;
-		opaque->failed = 1U;
-		printf("KWL VULKAN_ERROR operation=opaque-set result=%d\n", (int)result);
+		if (!opaque->set_reported)
+			printf("KWL VULKAN_ERROR operation=opaque-set result=%d\n", (int)result);
+		opaque->set_reported = 1U;
 		return fallback;
 	}
 

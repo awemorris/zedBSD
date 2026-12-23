@@ -1067,6 +1067,29 @@ net_loader_client_pending(
 }
 
 /*
+ * Tells how many requests a client still holds: under way, or ended and
+ * not dispatched or released yet.  Unlike the pending count it has the
+ * cancelled and uncounted ones too, whose memory closing the client would
+ * free while whoever started them may still point at them.
+ */
+size_t
+net_loader_client_live(
+	struct net_loader_client *client)
+{
+	struct net_loader *loader;
+	size_t live;
+
+	/* The client's count, under the lock the network thread changes it under. */
+	loader = client->loader;
+	wb_mutex_lock(&loader->lock);
+
+	live = client->live_count;
+
+	wb_mutex_unlock(&loader->lock);
+	return live;
+}
+
+/*
  * Waits until the network thread has news for net_loader_dispatch, or for
  * a number of milliseconds at most (-1: until there is news).  For a
  * caller without a notify function (the headless modes).

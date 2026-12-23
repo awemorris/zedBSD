@@ -76,7 +76,7 @@
 #define KWL_PANEL_INSIDES		7U
 
 /* Bound the buffers that hold a descriptor set at once. */
-#define KWL_DESCRIPTOR_MAX	512U
+#define KWL_DESCRIPTOR_MAX	1024U
 #define KWL_NV12_DESCRIPTOR_MAX	64U
 
 /* The window-mode background, a dark blue-grey (0x20, 0x30, 0x40). */
@@ -170,8 +170,10 @@ struct kwl_opaque_view {
 	VkImageView view;
 	VkDescriptorSet set;
 	VkDescriptorSet linear_set;
-	/* Set when the view or a set could not be made: the image's own view draws it, and no more is tried. */
+	/* Set when the view could not be made: the image's own view draws it, and no more is tried. */
 	unsigned failed;
+	/* Set when a set could not be had and that was said; a later draw tries again. */
+	unsigned set_reported;
 };
 
 /* The glass look's images and glyphs (glass.c). */
@@ -1381,6 +1383,7 @@ VkResult kwl_compose_load_pass(struct kwl_compose *compose);
 
 /* The backdrop of the glass (backdrop.c). */
 int kwl_backdrop_begin(struct kwl_server *server, struct kwl_list *command);
+uint32_t kwl_backdrop_reach(void);
 void kwl_backdrop_end(struct kwl_server *server, struct kwl_list *command);
 void kwl_backdrop_reset(struct kwl_server *server);
 void kwl_backdrop_destroy(struct kwl_compose *compose);

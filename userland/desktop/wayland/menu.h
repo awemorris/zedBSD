@@ -100,6 +100,7 @@ void kwl_menu_send_context_activated(struct kwl_object *context, const struct kw
 void kwl_menu_send_context_done(struct kwl_object *context);
 int kwl_menu_open_context(struct kwl_server *server, struct kwl_object *context, struct kwl_object *surface, int32_t x, int32_t y);
 int kwl_menu_is_open(void);
+int kwl_menu_box(struct kwl_server *server, struct kwl_overlay_box *box);
 
 /* The menus the compositor draws and operates (menu-shell.c). */
 void kwl_menu_frame(struct kwl_server *server);

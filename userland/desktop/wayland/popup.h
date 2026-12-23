@@ -48,6 +48,7 @@ void kwl_popup_object_gone(struct kwl_object *object);
 int kwl_popup_origin(struct kwl_server *server, struct kwl_object *surface, int32_t *x, int32_t *y);
 unsigned kwl_popup_collect(struct kwl_server *server, struct kwl_object **popups, unsigned capacity);
 void kwl_popup_draw(struct kwl_server *server, struct kwl_list *command);
+int kwl_popup_box(struct kwl_server *server, struct kwl_overlay_box *box);
 struct kwl_object *kwl_popup_focus(struct kwl_server *server, struct kwl_object *target);
 struct kwl_object *kwl_popup_chain_at(struct kwl_server *server);
 struct kwl_object *kwl_popup_root(struct kwl_object *surface);
