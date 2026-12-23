@@ -627,6 +627,38 @@ bind_get_client_rects(
 	return bind_rect_list_create(realm, &rect, 1U, result);
 }
 
+/*
+ * Gives the size of an element's content box in the element's own CSS
+ * pixels, as the page is laid out now; 0 by 0 for an element without a box.
+ */
+void
+bind_geometry_content_size(
+	struct bind_window *window,
+	struct dom_element *element,
+	double *width,
+	double *height)
+{
+	struct bind_box box;
+	int found;
+
+	/* The box. */
+	*width = 0;
+	*height = 0;
+	found = geometry_box(window, element, &box);
+	if (!found)
+		return;
+
+	/* What is inside its borders and paddings. */
+	*width = fmax(box.width - box.border_left - box.border_right - box.padding_left - box.padding_right, 0.0);
+	*height = fmax(box.height - box.border_top - box.border_bottom - box.padding_top - box.padding_bottom, 0.0);
+
+	/* In the element's own pixels under a zoom. */
+	if (box.zoom > 0.0 && box.zoom != 1.0) {
+		*width /= box.zoom;
+		*height /= box.zoom;
+	}
+}
+
 /* Reports the width of an element's padding box, or the viewport's for the root (clientWidth). */
 int
 bind_client_width(

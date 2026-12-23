@@ -841,6 +841,9 @@ extern const struct bind_interface bind_svg_text_path_element_interface;
 extern const struct bind_interface bind_svg_a_element_interface;
 extern const struct bind_interface bind_svg_use_element_interface;
 extern const struct bind_interface bind_svg_image_element_interface;
+/* The length attributes of the use and image elements (svg-length.c). */
+extern const struct bind_attribute bind_svg_use_attributes[];
+extern const struct bind_attribute bind_svg_image_attributes[];
 extern const struct bind_interface bind_svg_style_element_interface;
 
 /* Scoped branded HTML reflected attributes (html-reflection.c). */
@@ -1374,6 +1377,8 @@ int bind_style_install(struct bind_window *window);
 /* The computed style (computed.c). */
 int bind_get_computed_style(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_computed_element(vm_value value, struct dom_element **element);
+int bind_computed_font_size(struct bind_window *window, struct dom_element *element, double *size);
+int bind_computed_rendered(struct bind_window *window, struct dom_element *element, int *rendered);
 int bind_computed_value(struct vm_realm *realm, struct dom_element *element, const struct vm_string *name, vm_value *result);
 int bind_check_visibility(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_computed_held(struct vm_realm *realm, vm_value declaration, const char *name, int *held);
@@ -1434,6 +1439,7 @@ int bind_get_bounding_client_rect(struct vm_realm *realm, vm_value this_value, c
 int bind_get_client_rects(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_rect_list_create(struct vm_realm *realm, const vm_value *rects, uint32_t count, vm_value *result);
 int bind_client_width(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+void bind_geometry_content_size(struct bind_window *window, struct dom_element *element, double *width, double *height);
 int bind_client_height(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_client_top(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_client_left(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
