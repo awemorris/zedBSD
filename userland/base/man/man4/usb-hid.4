@@ -51,7 +51,21 @@ The input reports are taken by a thread of the driver.
 Write the report descriptor of every HID interface, and its first 300 reports,
 in hexadecimal to the log.
 This is for finding why a device does not work as it should.
+The reports of an interface that has a keyboard's key (a keyboard, a keypad,
+or a receiver that sends a keyboard and a mouse in one), and of one that is not
+known to be a pointer, a pen or a touch device (a vendor's interface), are
+logged by their lengths alone, since they may hold what is typed.
 The parameter is looked for in the boot command line.
+.TP
+.B usbhid.dump=keys
+As
+.BR usbhid.dump=1 ,
+but every report is logged whole.
+The log then holds what was typed on a keyboard since the start, a password at
+the login too, and it is kept in
+.IR /var/log/kernel.log .
+Use it only to find why a keyboard does not work, and remove it afterwards.
+A line at the start says that it is on.
 .SH FILES
 .TP
 .BI /dev/input/event N
