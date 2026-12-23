@@ -2108,6 +2108,8 @@ int css_motions_turn_rest(const struct css_motions *motions, int (*seen)(void *c
 void css_motions_start_pending(struct css_motions *motions);
 /* Whether any transition runs. */
 int css_motions_running(const struct css_motions *motions);
+/* How many transitions the motions cancelled before their end (a count that wraps). */
+uint32_t css_motions_cancels(const struct css_motions *motions);
 /* Tells whether the motions have a record of an element (a transition or an animation it has or had); reads only. */
 int css_motions_has(const struct css_motions *motions, const struct dom_element *element);
 /* A layout begins: the records made from now on belong to it. */

@@ -515,7 +515,8 @@ struct motion_record {
 
 /*
  * The table: open addressing on the element's address (a power of two of slots), a removal moving the ones behind it back.  The
- * animations whose values only turn take their next step together at turn_at (seconds of the clock).
+ * animations whose values only turn take their next step together at turn_at (seconds of the clock).  The transitions that went
+ * before their end are counted (cancels).
  */
 struct css_motions {
 	struct motion_record **slots;
@@ -528,6 +529,7 @@ struct css_motions {
 	double turn_at;
 	uint32_t epoch;
 	uint32_t serial;
+	uint32_t cancels;
 };
 
 /* The transition a style asks of a property: the item of its lists that belongs to it, and whether it allows the discrete values. */
@@ -2634,14 +2636,16 @@ motion_channel_apply(
 		/*
 		 * A new transition starts from what is shown now, or the last value when nothing runs, and only when that value can move
 		 * to the new one (what is shown can hold items of the old start that the old end lacks), or the transition allows the
-		 * discrete values (it switches at its half then).
+		 * discrete values (it switches at its half then).  When what is shown is the new value already (the one that runs is still
+		 * in its delay, say), none starts and the one that runs is cancelled.
 		 */
 		if (run != NULL)
 			motion_current(kind, run, now, style->color, &from, &buffer);
 		else
 			from = channel->last;
 		smooth = motion_interpolable(kind, &from, &base);
-		if (eligible && !ticked && item->duration > 0.0 && channel->moved && (smooth || item->discrete)) {
+		if (eligible && !ticked && item->duration > 0.0 && channel->moved && (smooth || item->discrete) &&
+		    (run == NULL || !motion_equal(kind, &from, &base))) {
 			fresh = calloc(1U, sizeof(*fresh));
 			if (fresh == NULL)
 				return ENOMEM;
@@ -3042,9 +3046,11 @@ css_motions_apply(
 {
 	struct motion_record *record;
 	struct motion_item items[MOTION_CHANNELS_ALL];
+	const struct motion_run *run;
 	double now;
 	int eligible;
 	int animated;
+	int live;
 	int any;
 	int idle;
 	int kind;
@@ -3090,9 +3096,13 @@ css_motions_apply(
 	for (kind = 0; record->channel != NULL && kind < MOTION_CHANNELS_ALL; kind++) {
 		eligible = items[kind].found && items[kind].duration + items[kind].delay > 0.0;
 		animated = record->anim_seen && motion_mask_has(&record->anim_mask, kind);
+		run = record->channel[kind].run;
+		live = run != NULL && (run->pending || now - run->start - run->delay < run->duration);
 		error = motion_channel_apply(&record->channel[kind], kind, intern, style, &items[kind], eligible, animated, ticked, now);
 		if (error != 0)
 			return error;
+		if (live && record->channel[kind].run == NULL)
+			motions->cancels++;
 		if (record->channel[kind].run != NULL || record->channel[kind].animated)
 			idle = 0;
 	}
@@ -3701,6 +3711,14 @@ css_motions_has(
 
 	/* Whether there is one. */
 	return record != NULL;
+}
+
+/* How many transitions went before their end (a count that wraps): a change of it is one the page reports, whatever it shows. */
+uint32_t
+css_motions_cancels(
+	const struct css_motions *motions)
+{
+	return motions != NULL ? motions->cancels : 0U;
 }
 
 /* Whether any transition runs, or an animation whose values move. */

@@ -1757,11 +1757,13 @@ page_layout_run(
 		/*
 		 * The animation and transition events, for a transition that runs, and for the boxes that took new values: the
 		 * transitions of what is only painted are told by the values of the boxes (a transition the page does not move
-		 * ends as it starts).  The marks of what was painted differently go with the layout ones.
+		 * ends as it starts).  So for one the motions cancelled where it showed the new value already, which changed no box.  The
+		 * marks of what was painted differently go with the layout ones.
 		 */
 		page_frames_fonts_unpainted(page, page->document, &page->layout);
 		page_styles_settle(page);
-		if ((patched && !page->motions_none) || css_motions_running(page->motions))
+		if ((patched && !page->motions_none) || css_motions_running(page->motions) ||
+		    css_motions_cancels(page->motions) != page->motions_cancels)
 			page_animations_sync(page);
 
 		/* A box that a new transform moved moves what an observer watches (a failure for memory only loses this evaluation). */
@@ -3786,10 +3788,10 @@ page_transition_report(
 
 		/*
 		 * A value the motions move starts its events only when they started its transition: they start it from the value shown now,
-		 * which (while one runs) can hold items the value before lacks, so that the new one cannot be reached from it.  The value
-		 * jumps then, and the transition that ran is cancelled.
+		 * which (while one runs) can hold items the value before lacks, so that the new one cannot be reached from it, or can be
+		 * the new one already.  The value jumps (or stays) then, and the transition that ran is cancelled.
 		 */
-		if (changed && shown && !entry->discrete && entry->motion >= 0 && entry->duration > 0.0 && pass->page->motions != NULL &&
+		if (changed && shown && entry->motion >= 0 && entry->duration > 0.0 && pass->page->motions != NULL &&
 		    !css_motions_channel_runs(pass->page->motions, element, entry->motion))
 			record->born = pass->number;
 
@@ -4203,6 +4205,7 @@ page_animations_sync(
 	page->motions_none = 0;
 	if (page->css == NULL || page->layout.root == NULL)
 		return;
+	page->motions_cancels = css_motions_cancels(page->motions);
 	page->animations_syncing = 1;
 	bind_animation_sync(page->window, 0, NULL, NULL, 0.0, 0.0, 0.0);
 	found = 0;
