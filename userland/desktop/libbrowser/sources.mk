@@ -70,6 +70,7 @@ LIBBROWSER_SCRIPT_SOURCES := $(LIBBROWSER_OS_SOURCES) \
 	$(LIBBROWSER_DIR)/vm/jit/ir-flow.c \
 	$(LIBBROWSER_DIR)/vm/jit/ir-dump.c \
 	$(LIBBROWSER_DIR)/vm/jit/ir-verify.c \
+	$(LIBBROWSER_DIR)/vm/jit/ir-walk.c \
 	$(LIBBROWSER_DIR)/vm/jit/baseline-element.c \
 	$(LIBBROWSER_DIR)/vm/jit/baseline-number.c \
 	$(LIBBROWSER_DIR)/js/lexer.c \

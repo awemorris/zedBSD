@@ -300,6 +300,9 @@ struct vm_jit_ir {
 	uint32_t entry_capacity;
 };
 
+/* The instructions one walk of a graph goes along at most, in all its runs. */
+#define VM_JIT_IR_WALK_MOST	65536U
+
 /* What a check found. */
 struct vm_jit_ir_report {
 	uint32_t counts[VM_JIT_IR_RULE_COUNT];	/* violations of each rule */
@@ -347,12 +350,15 @@ void vm_jit_ir_dominators(struct vm_jit_ir *graph);
 int vm_jit_ir_build(struct vm_jit_ir *graph, struct vm_jit_flow *flow, uint32_t pc, uint32_t kind);
 
 /*
- * The checks (ir-verify.c).  They add what is wrong to a report the caller
- * has zeroed and return 0 or ENOMEM.
+ * The checks (ir-verify.c) and the walk of a graph beside its unit's
+ * instructions (ir-walk.c).  They add what is wrong to a report the caller
+ * has zeroed and return 0 or ENOMEM.  The walk is for a graph whose ids and
+ * edges vm_jit_ir_verify found whole.
  */
 void vm_jit_ir_report_add(struct vm_jit_ir_report *report, uint32_t rule, uint32_t block, uint32_t node, uint32_t pc);
 int vm_jit_ir_verify(const struct vm_jit_ir *graph, struct vm_jit_ir_report *report);
 int vm_jit_flow_verify(const struct vm_jit_flow *flow, struct vm_jit_ir_report *report);
+int vm_jit_ir_walk(const struct vm_jit_ir *graph, struct vm_jit_ir_report *report);
 
 /* The text of a flow and of a graph (ir-dump.c). */
 int vm_jit_flow_dump(const struct vm_jit_flow *flow, struct wb_buffer *out);
