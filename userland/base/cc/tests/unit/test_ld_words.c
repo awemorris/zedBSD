@@ -100,6 +100,15 @@ static const struct fixture fixtures[] = {
 	{ "needsi.o", ".text\n.globl f14\nf14:\n.internal buried\nCALL buried\n" },
 	{ "plain.o", ".text\n.globl f15\nf15:\nCALL secret\n" },
 	{ "unused.o", ".text\n.globl f16\nf16:\n.globl secret\n.hidden secret\n" },
+	{ "kept.o", ".section .text.grp,\"axG\",@progbits,grp,comdat\n.weak grp\ngrp:\t.long 1\n" },
+	{ "losth.o", ".section .text.grp,\"axG\",@progbits,grp,comdat\n.weak grp\ngrp:\t.long 1\n.globl secret\n.hidden secret\nsecret:\t.long 2\n"
+	    ".text\n.globl f17\nf17:\nCALL secret\n" },
+	{ "lostv.o", ".section .text.grp,\"axG\",@progbits,grp,comdat\n.weak grp\ngrp:\t.long 1\n.globl secret\nsecret:\t.long 2\n"
+	    ".text\n.globl f18\nf18:\nCALL secret\n" },
+	{ "lostw.o", ".section .text.grp,\"axG\",@progbits,grp,comdat\n.weak grp\ngrp:\t.long 1\n.weak secret\n.hidden secret\nsecret:\t.long 2\n"
+	    ".text\n.globl f19\nf19:\nCALL secret\n" },
+	{ "secretdef.o", ".text\n.globl secret\n.type secret,@function\nsecret:\n" },
+	{ "lostu.o", ".section .text.grp,\"axG\",@progbits,grp,comdat\n.weak grp\ngrp:\t.long 1\n.globl secret\n.hidden secret\nsecret:\t.long 2\n" },
 	{ "small.o", ".text\n.globl _start\n_start:\n.data\n.globl x\n.type x,@object\n.size x,4\nx:\t.long 1\n" },
 	{ "large.o", ".comm x,16,8\n" },
 	{ "useonce.o", ".text\n.globl f11\nf11:\n.data\n.p2align 3\n.quad once\n" },
@@ -1382,6 +1391,54 @@ test_invisible_archive(void)
 	remove(paths[2]);
 }
 
+/* A strong name that only the dropped copy of a group defines is a name without a definition for the file that uses it. */
+static void
+test_dropped_definition(void)
+{
+	static const char *const hidden[] = {
+		"small.o kept.o losth.o",
+		"small.o kept.o losth.o libsecret.so",
+		"libsecret.so small.o kept.o losth.o"
+	};
+	struct linked result;
+	size_t index;
+
+	/* Hidden, it is an error in any output, also when a shared object has the name. */
+	for (index = 0; index < sizeof(hidden) / sizeof(hidden[0]); index++) {
+		run(&result, LK_OUTPUT_PIE, hidden[index]);
+		CHECK_I64(result.status, -1);
+		CHECK(strstr(result.message, "losth.o: undefined reference to `secret'") != NULL);
+		release(&result);
+		run(&result, LK_OUTPUT_SHARED, hidden[index]);
+		CHECK_I64(result.status, -1);
+		CHECK(strstr(result.message, "hidden symbol `secret' is not defined") != NULL);
+		release(&result);
+	}
+	run(&result, LK_OUTPUT_EXEC, "small.o kept.o lostv.o");
+	CHECK_I64(result.status, -1);
+	CHECK(strstr(result.message, "lostv.o: undefined reference to `secret'") != NULL);
+	release(&result);
+
+	/* Visible, it is an import like any other: a shared object may leave it to the loader, and an executable needs an object that has it. */
+	check_import_of(LK_OUTPUT_SHARED, "kept.o lostv.o", "secret", ZC_STB_GLOBAL);
+	check_import("small.o kept.o lostv.o --as-needed libsecret.so", "secret", ZC_STB_GLOBAL);
+	check_needed("small.o kept.o lostv.o --as-needed libsecret.so", "libsecret.so ");
+	run(&result, LK_OUTPUT_PIE, "small.o kept.o lostv.o liba.so");
+	CHECK_I64(result.status, -1);
+	CHECK(strstr(result.message, "lostv.o: undefined reference to `secret'") != NULL);
+	release(&result);
+
+	/* A weak name is 0 as before, and a name that no relocation needs is no mistake. */
+	check_import_of(LK_OUTPUT_SHARED, "kept.o lostw.o", "secret", ABSENT);
+	check_import("small.o kept.o lostw.o libsecret.so", "secret", ABSENT);
+	check_import_of(LK_OUTPUT_SHARED, "kept.o lostu.o", "secret", ABSENT);
+
+	/* When the copy that has the name is the kept one, or another object defines it, nothing is missing. */
+	check_import_of(LK_OUTPUT_SHARED, "losth.o kept.o", "secret", ABSENT);
+	check_needed("small.o kept.o losth.o secretdef.o --as-needed libsecret.so", "");
+	check_needed("small.o secretdef.o kept.o losth.o --as-needed libsecret.so", "");
+}
+
 /* A unique name is as strong as a global one, and is written as one. */
 static void
 test_unique(void)
@@ -1716,6 +1773,7 @@ main(void)
 		test_invisible_weak();
 		test_invisible_strong();
 		test_invisible_archive();
+		test_dropped_definition();
 		test_unique();
 		test_loader_name();
 		test_no_undefined();

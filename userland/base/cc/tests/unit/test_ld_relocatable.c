@@ -614,6 +614,47 @@ test_comdat(void)
 	release_object(objects[1]);
 }
 
+/* A name that only the dropped copy of a group defines is undefined in the output, with the binding of the definition. */
+static void
+test_comdat_missing_name(void)
+{
+	struct zc_obj *objects[2];
+	struct zc_obj joined;
+	const struct zc_obj_symbol *symbol;
+	char message[TEXT_MAX];
+	uint32_t strong;
+	uint32_t weak;
+	int status;
+
+	/* The first copy, which is kept, has neither name. */
+	objects[0] = assemble(COMDAT_FIRST);
+	objects[1] = assemble("\t.text\n\t.globl second\nsecond:\tcall strong\n\tcall weak\n\tret\n"
+			      "\t.section .text.inl,\"axG\",@progbits,inl,comdat\n\t.weak inl\ninl:\tret\n"
+			      "\t.globl strong\n\t.hidden strong\nstrong:\tret\n\t.weak weak\nweak:\tret\n");
+	status = link_relocatable(objects, 2, message, sizeof(message));
+	CHECK_I64(status, 0);
+	CHECK_I64(read_object(output_path, &joined), 0);
+	strong = zc_obj_find_symbol(&joined, "strong");
+	weak = zc_obj_find_symbol(&joined, "weak");
+	CHECK(strong != ZC_OBJ_NONE);
+	CHECK(weak != ZC_OBJ_NONE);
+	if (strong != ZC_OBJ_NONE && weak != ZC_OBJ_NONE) {
+		symbol = zc_obj_symbol_at(&joined, strong);
+		CHECK_U64(symbol->section, ZC_OBJ_UNDEF);
+		CHECK_U64(symbol->binding, ZC_STB_GLOBAL);
+		CHECK_U64(symbol->visibility, ZC_STV_HIDDEN);
+		symbol = zc_obj_symbol_at(&joined, weak);
+		CHECK_U64(symbol->section, ZC_OBJ_UNDEF);
+		CHECK_U64(symbol->binding, ZC_STB_WEAK);
+	}
+
+	/* Frees the objects and the file. */
+	zc_obj_free(&joined);
+	remove(output_path);
+	release_object(objects[0]);
+	release_object(objects[1]);
+}
+
 /* Makes the undefined symbol name, which the assembler made as the signature of a group, a local symbol of the group section itself. */
 static void
 make_signature_local(
@@ -1962,6 +2003,7 @@ main(void)
 	test_join();
 	test_duplicate();
 	test_comdat();
+	test_comdat_missing_name();
 	test_local_signature();
 	test_strip();
 	test_dropped_section_rela();

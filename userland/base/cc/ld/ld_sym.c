@@ -74,6 +74,7 @@ static struct lk_symbol *symbol_get(struct lk_ctx *ctx, const char *name);
 static struct lk_symbol *symbol_local(struct lk_ctx *ctx, struct lk_file *file, uint32_t index);
 static int merge_definition(struct lk_ctx *ctx, struct lk_symbol *symbol, struct lk_file *file, uint32_t index, const struct zc_obj_symbol *entry);
 static void merge_reference(struct lk_symbol *symbol, struct lk_file *file, uint32_t index, const struct zc_obj_symbol *entry);
+static void settle_dropped(struct lk_ctx *ctx);
 static void merge_visibility(struct lk_symbol *symbol, unsigned visibility);
 static int apply_comdat(struct lk_ctx *ctx, struct lk_file *file);
 static const char *group_signature(const struct lk_file *file, uint32_t index);
@@ -177,6 +178,10 @@ lk_symbols_add_file(
 			entry_copy.binding = ZC_STB_WEAK;
 			entry_copy.section = ZC_OBJ_UNDEF;
 			merge_reference(symbol, file, index, &entry_copy);
+
+			/* When the kept group turns out not to, the file's own uses of a strong name have no definition. */
+			if (entry->binding == ZC_STB_GLOBAL)
+				symbol->dropped_strongly = 1;
 			continue;
 		}
 
@@ -232,6 +237,9 @@ lk_resolve_archives(
 			}
 		}
 	} while (loaded != 0);
+
+	/* No further definition can come now. */
+	settle_dropped(ctx);
 
 	/* Reports a duplicate or damage found while loading members. */
 	if (failed != 0)
@@ -777,6 +785,29 @@ merge_reference(
 	}
 }
 
+/* Makes a strong reference of each name whose strong definition went with a dropped COMDAT group and that no object defines otherwise. */
+static void
+settle_dropped(
+	struct lk_ctx *ctx)
+{
+	struct lk_symbol *symbol;
+	size_t index;
+
+	/* The copies of a group may hold different names; the file that lost its copy may still use a name that the kept one lacks. */
+	for (index = 0; index < ctx->globals.count; index++) {
+		symbol = *(struct lk_symbol **)zc_vec_at(&ctx->globals, index);
+		if (symbol->dropped_strongly == 0)
+			continue;
+		if (symbol->state != LK_SYM_UNDEFINED && symbol->state != LK_SYM_SHARED)
+			continue;
+
+		/* The entry is undefined with the binding it had. */
+		symbol->referenced_strongly = 1;
+		if (symbol->state == LK_SYM_UNDEFINED)
+			symbol->binding = ZC_STB_GLOBAL;
+	}
+}
+
 /* Keeps the most constraining visibility of a symbol. */
 static void
 merge_visibility(
@@ -1114,8 +1145,16 @@ report_undefined(
 
 			/* An object may have the name in several entries, of which a weak one says nothing about the others. */
 			entry = zc_obj_symbol_at(file->object, (uint32_t)index);
-			if (entry->section != ZC_OBJ_UNDEF || entry->binding != ZC_STB_GLOBAL)
+			if (entry->binding != ZC_STB_GLOBAL)
 				continue;
+
+			/* A definition that went with a dropped COMDAT group is one more use; any other is not. */
+			if (entry->section != ZC_OBJ_UNDEF) {
+				if (entry->section >= file->object->sections.count)
+					continue;
+				if (file->sections[entry->section].discarded == 0)
+					continue;
+			}
 			zc_error(ctx->diag, NULL, "%s: undefined reference to `%s'", file->name, symbol->name);
 			reported = 1;
 			break;
