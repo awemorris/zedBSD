@@ -1917,6 +1917,13 @@ verify_agg(
 		problems++;
 	}
 
+	/* V4: so is the alignment of the calling conventions, which is never below the object's. */
+	aligned = is_power_of_two(agg->abi_align);
+	if (!aligned || agg->abi_align < agg->align) {
+		report_format(diag, NULL, "V4", "aggregate of size %lu has calling alignment %lu", (unsigned long)agg->size, (unsigned long)agg->abi_align);
+		problems++;
+	}
+
 	/* V24: a complex aggregate is two leaves of one floating type. */
 	if ((agg->flags & IR_AGG_COMPLEX) != 0) {
 		if (agg->leaf_count != 2) {

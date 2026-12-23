@@ -193,6 +193,7 @@ static void test_attr_keyword_as_identifier(void);
 static void test_attr_before_c23(void);
 static void test_attr_names_match_cpp(void);
 static void test_block_item_forms(void);
+static void test_attribute_places(void);
 
 /*
  * Makes the preprocessor and the front end of a unit follow standard.
@@ -2118,6 +2119,126 @@ test_block_item_forms(void)
 }
 
 /*
+ * One declaration with an attribute, the errors and the warnings it gives.
+ */
+struct place_case {
+	const char *source;
+	unsigned long errors;
+	unsigned long warnings;
+};
+
+/*
+ * section, weak, alias, packed, constructor, destructor and returns_twice on
+ * every kind of declaration that may carry them.  Read-only.
+ *
+ * Expectations: GCC's diagnostics for each place (an error where the program
+ * would not link or be placed as written, else a warning that the attribute
+ * is ignored).  A block's extern declaration with section is accepted, as
+ * clang accepts it.
+ */
+static const struct place_case place_cases[] = {
+	{ "typedef int t __attribute__((section(\"s\"))); t v;", 1, 0 },
+	{ "void f(int p __attribute__((section(\"s\")))) { (void)p; }", 1, 0 },
+	{ "int f(void) { int l __attribute__((section(\"s\"))) = 1; return l; }", 1, 0 },
+	{ "int f(void) { static int l __attribute__((section(\"s\"))) = 1; return l; }", 0, 0 },
+	{ "int f(void) { extern int l __attribute__((section(\"s\"))); return l; }", 0, 0 },
+	{ "struct s { int m __attribute__((section(\"s\"))); } v;", 1, 0 },
+	{ "struct s { int m : 3 __attribute__((section(\"s\"))); } v;", 1, 0 },
+	{ "struct __attribute__((section(\"s\"))) s { int m; } v;", 0, 1 },
+	{ "struct s { int m; } __attribute__((section(\"s\"))) v;", 0, 1 },
+	{ "enum __attribute__((section(\"s\"))) e { E1 } v;", 0, 1 },
+	{ "enum e { E1 } __attribute__((section(\"s\")));", 0, 1 },
+	{ "enum e { E1 __attribute__((section(\"s\"))) = 1 } v;", 1, 0 },
+	{ "void f(void) { goto l; l: __attribute__((section(\"s\"))); }", 1, 0 },
+	{ "int v __attribute__((section(\"s\"))) = 1; void f(void) __attribute__((section(\"t\")));", 0, 0 },
+
+	{ "typedef int t __attribute__((weak)); t v;", 0, 1 },
+	{ "void f(int p __attribute__((weak))) { (void)p; }", 0, 1 },
+	{ "int f(void) { int l __attribute__((weak)) = 1; return l; }", 1, 0 },
+	{ "int f(void) { static int l __attribute__((weak)) = 1; return l; }", 1, 0 },
+	{ "static int v __attribute__((weak)) = 1; int *q = &v;", 1, 0 },
+	{ "static void f(void) __attribute__((weak)); static void f(void) { } void (*q)(void) = f;", 1, 0 },
+	{ "extern int v __attribute__((weak)); void f(void) __attribute__((weak)); int f2(void) { extern int l __attribute__((weak)); return l; }", 0, 0 },
+	{ "struct s { int m __attribute__((weak)); } v;", 0, 1 },
+	{ "struct __attribute__((weak)) s { int m; } v;", 0, 1 },
+	{ "enum e { E1 } __attribute__((weak));", 0, 1 },
+	{ "enum e { E1 __attribute__((weak)) = 1 } v;", 0, 1 },
+	{ "void f(void) { goto l; l: __attribute__((weak)); }", 0, 1 },
+
+	{ "typedef int t __attribute__((alias(\"x\"))); t v;", 0, 1 },
+	{ "void f(int p __attribute__((alias(\"x\")))) { (void)p; }", 0, 1 },
+	{ "int f(void) { int l __attribute__((alias(\"x\"))) = 1; return l; }", 1, 0 },
+	{ "int f(void) { static int l __attribute__((alias(\"x\"))) = 1; return l; }", 1, 0 },
+	{ "struct s { int m __attribute__((alias(\"x\"))); } v;", 0, 1 },
+	{ "struct s { int m : 3 __attribute__((alias(\"x\"))); } v;", 0, 1 },
+	{ "struct __attribute__((alias(\"x\"))) s { int m; } v;", 0, 1 },
+	{ "enum __attribute__((alias(\"x\"))) e { E1 } v;", 0, 1 },
+	{ "enum e { E1 __attribute__((alias(\"x\"))) = 1 } v;", 0, 1 },
+	{ "void f(void) { goto l; l: __attribute__((alias(\"x\"))); }", 0, 1 },
+
+	{ "typedef struct { char c; int i; } t __attribute__((packed)); t v;", 0, 1 },
+	{ "typedef void t(void) __attribute__((packed)); t v;", 0, 1 },
+	{ "void f(int p __attribute__((packed))) { (void)p; }", 0, 1 },
+	{ "int f(void) { int l __attribute__((packed)) = 1; return l; }", 0, 1 },
+	{ "int f(void) { static int l __attribute__((packed)) = 1; return l; }", 0, 1 },
+	{ "int f(void) { extern int l __attribute__((packed)); return l; }", 0, 1 },
+	{ "int f(void) { extern int l(void) __attribute__((packed)); return l(); }", 0, 1 },
+	{ "struct s { char c; int m __attribute__((packed)); } v;", 0, 0 },
+	{ "struct s { char c; int m : 3 __attribute__((packed)); } v;", 0, 0 },
+	{ "struct __attribute__((packed)) s { char c; int m; } v;", 0, 0 },
+	{ "enum __attribute__((packed)) e { E1 } v;", 0, 0 },
+	{ "enum e { E1 __attribute__((packed)) = 1, E2 } v;", 0, 1 },
+	{ "int v __attribute__((packed)) = 1;", 0, 1 },
+	{ "static int v __attribute__((packed)) = 1; int *q = &v;", 0, 1 },
+	{ "void f(void) __attribute__((packed));", 0, 1 },
+	{ "static void f(void) __attribute__((packed)); void (*q)(void) = f; static void f(void) { }", 0, 1 },
+	{ "void (*f)(void) __attribute__((packed));", 0, 1 },
+	{ "int a[3] __attribute__((packed));", 0, 1 },
+	{ "void f(void) { goto l; l: __attribute__((packed)); }", 0, 1 },
+
+	{ "typedef int t __attribute__((constructor)); t v;", 0, 1 },
+	{ "void f(int p __attribute__((constructor))) { (void)p; }", 0, 1 },
+	{ "int f(void) { int l __attribute__((constructor)) = 1; return l; }", 0, 1 },
+	{ "int f(void) { static int l __attribute__((constructor)) = 1; return l; }", 0, 1 },
+	{ "int f(void) { extern int l __attribute__((constructor)); return l; }", 0, 1 },
+	{ "int f(void) { extern int l(void) __attribute__((constructor)); return l(); }", 0, 0 },
+	{ "struct s { int m __attribute__((constructor)); } v;", 0, 1 },
+	{ "struct s { int m : 3 __attribute__((constructor)); } v;", 0, 1 },
+	{ "struct __attribute__((constructor)) s { int m; } v;", 0, 1 },
+	{ "struct s { int m; } __attribute__((constructor)) v;", 0, 1 },
+	{ "enum __attribute__((constructor)) e { E1 } v;", 0, 1 },
+	{ "enum e { E1 __attribute__((constructor)) = 1 } v;", 0, 1 },
+	{ "int v __attribute__((constructor)) = 1;", 0, 1 },
+	{ "void (*f)(void) __attribute__((constructor));", 0, 1 },
+	{ "void f(void) __attribute__((constructor)); __attribute__((destructor)) void g(void) { }", 0, 0 },
+	{ "void f(void) { goto l; l: __attribute__((constructor)); }", 0, 1 },
+	{ "int v __attribute__((destructor)) = 1;", 0, 1 },
+
+	{ "typedef int t __attribute__((returns_twice)); t v;", 0, 1 },
+	{ "void f(int p __attribute__((returns_twice))) { (void)p; }", 0, 1 },
+	{ "int v __attribute__((returns_twice));", 0, 1 },
+	{ "void (*f)(void) __attribute__((returns_twice));", 0, 1 },
+	{ "struct s { int m __attribute__((returns_twice)); } v;", 0, 1 },
+	{ "int f(int *) __attribute__((returns_twice)); static int g(void) __attribute__((returns_twice));", 0, 0 },
+
+	/* An enumeration takes no alignment; the warning is all it gets. */
+	{ "enum __attribute__((aligned(16))) e { E1 } v; _Static_assert(_Alignof(enum e) == 4, \"\");", 0, 1 },
+	{ "enum e { E1 } __attribute__((aligned(16))); _Static_assert(_Alignof(enum e) == 4, \"\");", 0, 1 },
+	{ "enum __attribute__((aligned)) { E1 } v;", 0, 1 }
+};
+
+/* Checks what each attribute that only some declarations take gives on each of them. */
+static void
+test_attribute_places(void)
+{
+	size_t index;
+
+	/* Reads each declaration on its own. */
+	for (index = 0; index < sizeof(place_cases) / sizeof(place_cases[0]); index++)
+		check_case(place_cases[index].source, FE_STD_C17, 0, place_cases[index].errors, place_cases[index].warnings);
+}
+
+/*
  * Runs every test of this program and reports the counts.
  */
 int
@@ -2157,6 +2278,7 @@ main(void)
 	test_attr_before_c23();
 	test_attr_names_match_cpp();
 	test_block_item_forms();
+	test_attribute_places();
 
 	/* Prints the summary line the test runner reads. */
 	status = check_report("test_fe_attr");
