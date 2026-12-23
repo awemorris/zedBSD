@@ -16,6 +16,7 @@
 #include "base/stats.h"
 #include "base/thread.h"
 #include "base/os-time.h"
+#include "base/unicode.h"
 #include "userland/desktop/portable.h"
 
 #include <assert.h>
@@ -5783,6 +5784,166 @@ cascade_option_indented(
 	return dom_select_list_rows((struct dom_element *)above) > 0;
 }
 
+/* Tells whether an attribute value is a keyword, ASCII case apart, with no whitespace trimmed (dir="auto " is not auto). */
+static int
+cascade_ascii_is(
+	const struct vm_string *value,
+	const char *keyword)
+{
+	size_t index;
+	uint16_t unit;
+
+	for (index = 0; keyword[index] != '\0'; index++) {
+		if (index >= value->length)
+			return 0;
+		unit = vm_string_at(value, index);
+		if (unit >= 'A' && unit <= 'Z')
+			unit = (uint16_t)(unit - 'A' + 'a');
+		if (unit != (uint16_t)keyword[index])
+			return 0;
+	}
+	return index == value->length;
+}
+
+/* The state of an HTML element's dir: ltr, rtl or auto when the attribute says so, auto for a bdi without a valid one, else none. */
+static int
+cascade_dir_state(
+	const struct dom_element *element)
+{
+	const struct vm_string *value;
+
+	if (element->ns != DOM_NS_HTML)
+		return CASCADE_DIR_NONE;
+	value = dom_attribute_ascii(element, "dir");
+	if (value != NULL) {
+		if (cascade_ascii_is(value, "ltr"))
+			return CASCADE_DIR_LTR;
+		if (cascade_ascii_is(value, "rtl"))
+			return CASCADE_DIR_RTL;
+		if (cascade_ascii_is(value, "auto"))
+			return CASCADE_DIR_AUTO;
+	}
+	return element->tag == DOM_TAG_BDI ? CASCADE_DIR_AUTO : CASCADE_DIR_NONE;
+}
+
+/* Tells whether the text of an element is left out of the direction an ancestor's dir=auto takes: it has a direction of its own or shows no text. */
+static int
+cascade_direction_skips(
+	const struct dom_element *element)
+{
+	if (cascade_dir_state(element) != CASCADE_DIR_NONE)
+		return 1;
+	return element->ns == DOM_NS_HTML && (element->tag == DOM_TAG_SCRIPT || element->tag == DOM_TAG_STYLE || element->tag == DOM_TAG_TEXTAREA);
+}
+
+/* The direction of the first strong character of a text (left or right), or none when it has no such character. */
+static int
+cascade_text_direction(
+	const struct wb_units *text)
+{
+	uint32_t code_point;
+	size_t offset;
+	size_t used;
+	int class;
+
+	for (offset = 0; offset < text->length; offset += used) {
+		used = wb_utf16_decode(text->data + offset, text->length - offset, &code_point);
+		class = wb_bidi_class(code_point);
+		if (class == WB_BIDI_LEFT)
+			return CASCADE_DIR_LTR;
+		if (class == WB_BIDI_RIGHT)
+			return CASCADE_DIR_RTL;
+	}
+	return CASCADE_DIR_NONE;
+}
+
+/*
+ * The direction an element with an auto direction takes: that of the first strong character of its text, the text of the elements
+ * with a direction of their own and of the script, style and textarea elements left out; left to right when there is none.
+ */
+static int
+cascade_auto_direction(
+	const struct dom_element *element)
+{
+	const struct dom_node *root;
+	const struct dom_node *node;
+	int direction;
+
+	root = &element->node;
+	node = root->first_child;
+	while (node != NULL) {
+		if (node->type == DOM_TEXT || node->type == DOM_CDATA_SECTION) {
+			direction = cascade_text_direction(&((const struct dom_character_data *)node)->data);
+			if (direction != CASCADE_DIR_NONE)
+				return direction;
+		} else if (node->type == DOM_ELEMENT && node->first_child != NULL && !cascade_direction_skips((const struct dom_element *)node)) {
+			node = node->first_child;
+			continue;
+		}
+		while (node != root && node->next == NULL)
+			node = node->parent;
+		if (node == root)
+			break;
+		node = node->next;
+	}
+	return CASCADE_DIR_LTR;
+}
+
+/*
+ * Marks the element with an auto direction that an element's change reaches (the nearest one above it, when no element between
+ * has a direction of its own) for a new style; its descendants too when a selector asks for the directionality (subtree).
+ */
+static void
+cascade_auto_direction_mark(
+	struct dom_element *element,
+	int subtree)
+{
+	struct dom_node *node;
+	int state;
+
+	for (node = &element->node; node != NULL && node->type == DOM_ELEMENT; node = node->parent) {
+		state = cascade_dir_state((const struct dom_element *)node);
+		if (state == CASCADE_DIR_AUTO) {
+			dom_changes_mark_style(node, subtree ? DOM_CHANGED_STYLE_SUBTREE : DOM_CHANGED_STYLE);
+			return;
+		}
+		if (cascade_direction_skips((const struct dom_element *)node))
+			return;
+	}
+}
+
+/*
+ * The directionality :dir() reads: the element's own dir, the first strong character of its text when auto, a telephone input
+ * left to right, otherwise that of its parent element (the host above a shadow tree); left to right at the top.
+ */
+static int
+cascade_directionality(
+	const struct dom_element *element)
+{
+	const struct dom_node *parent;
+	const struct vm_string *type;
+	int state;
+
+	for (;;) {
+		state = cascade_dir_state(element);
+		if (state == CASCADE_DIR_LTR || state == CASCADE_DIR_RTL)
+			return state;
+		if (state == CASCADE_DIR_AUTO)
+			return cascade_auto_direction(element);
+		if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_INPUT) {
+			type = dom_attribute_ascii(element, "type");
+			if (type != NULL && cascade_ascii_is(type, "tel"))
+				return CASCADE_DIR_LTR;
+		}
+		parent = element->node.parent;
+		if (parent != NULL && parent->type != DOM_ELEMENT && dom_shadow_host(parent) != NULL)
+			parent = &dom_shadow_host(parent)->node;
+		if (parent == NULL || parent->type != DOM_ELEMENT)
+			return CASCADE_DIR_LTR;
+		element = (const struct dom_element *)parent;
+	}
+}
+
 /*
  * Adds the common HTML presentational hints as author declarations of
  * specificity zero.  They therefore win over the user agent sheet and lose
@@ -5907,6 +6068,10 @@ cascade_presentational(
 		if (error == 0 && value != NULL)
 			error = cascade_hint_svg_length(&units, "height", value);
 	}
+
+	/* A dir=auto element, or a bdi, takes the direction of its first strong character. */
+	if (error == 0 && cascade_dir_state(element) == CASCADE_DIR_AUTO)
+		error = cascade_hint_ascii(&units, cascade_auto_direction(element) == CASCADE_DIR_RTL ? "direction:rtl;" : "direction:ltr;");
 
 	/* A MathML element's dir attribute is a presentational hint that sets its direction. */
 	if (error == 0 && element->ns == DOM_NS_MATHML) {
@@ -11178,6 +11343,8 @@ cascade_pseudo_class(
 		/* The nearest declared language controls both this element and its descendants. */
 		matches = cascade_language(element, simple->value);
 		return matches;
+	case CSS_PSEUDO_DIR:
+		return simple->nth_a != CASCADE_DIR_NONE && cascade_directionality(element) == simple->nth_a;
 	case CSS_PSEUDO_EMPTY:
 		/* Elements and text containing any data prevent structural emptiness. */
 		for (child = element->node.first_child; child != NULL; child = child->next) {
@@ -12343,10 +12510,19 @@ css_engine_change_scope(
 {
 	unsigned scope;
 	int generated;
+	int dirsub;
 
 	/* A change of what a key holds: the entries of the shared styles and the tokens made before may stand for nothing now. */
 	if (cascade_share_change_reaches(engine, element, kind, attribute))
 		engine->share_epoch++;
+
+	/* A text or a child that changes the first strong character of an auto direction, or a dir that an element gains or loses. */
+	dirsub = (cascade_features(engine) & CASCADE_FEATURE_DIR) != 0U;
+	if (kind == DOM_CHANGE_TEXT || kind == DOM_CHANGE_CHILDREN)
+		cascade_auto_direction_mark(element, dirsub);
+	else if (kind == DOM_CHANGE_ATTRIBUTE && (attribute == NULL || vm_string_equal_ascii(attribute, "dir")) &&
+	    element->node.parent != NULL && element->node.parent->type == DOM_ELEMENT)
+		cascade_auto_direction_mark((struct dom_element *)element->node.parent, dirsub);
 
 	/* Told before anything else is, so that no early answer leaves it out. */
 	scope = cascade_change_scope(engine, element, kind, attribute, child, old_value);
@@ -14152,6 +14328,10 @@ cascade_share_begin(
 
 	/* Its own language. */
 	if (!share->refused && cascade_language_declared(element) != NULL)
+		share->refused = 1;
+
+	/* Its direction follows its text, which no key holds. */
+	if (!share->refused && cascade_dir_state(element) == CASCADE_DIR_AUTO)
 		share->refused = 1;
 
 	/*
@@ -24183,6 +24363,10 @@ cascade_attribute_scope(
 	if (cascade_attribute_reaches(element, attribute))
 		return 1;
 
+	/* The directionality :dir() reads goes down from a dir attribute. */
+	if ((features & CASCADE_FEATURE_DIR) != 0U && vm_string_equal_ascii(attribute, "dir"))
+		return 1;
+
 	/* The attribute's name as the selectors have it (folded); none: no attribute selector names it. */
 	if (cascade_folded_atom(engine, attribute, &name) != 0)
 		return 1;
@@ -24304,7 +24488,7 @@ cascade_attribute_pseudos(
 		{ "selected", (uint64_t)1 << CSS_PSEUDO_CHECKED },
 		{ "checked", (uint64_t)1 << CSS_PSEUDO_CHECKED },
 		{ "type", ((uint64_t)1 << CSS_PSEUDO_CHECKED) | ((uint64_t)1 << CSS_PSEUDO_PLACEHOLDER_SHOWN) |
-		    ((uint64_t)1 << CSS_PSEUDO_READ_WRITE) | ((uint64_t)1 << CSS_PSEUDO_READ_ONLY) },
+		    ((uint64_t)1 << CSS_PSEUDO_READ_WRITE) | ((uint64_t)1 << CSS_PSEUDO_READ_ONLY) | ((uint64_t)1 << CSS_PSEUDO_DIR) },
 		{ "placeholder", (uint64_t)1 << CSS_PSEUDO_PLACEHOLDER_SHOWN },
 		{ "value", (uint64_t)1 << CSS_PSEUDO_PLACEHOLDER_SHOWN },
 		{ "required", ((uint64_t)1 << CSS_PSEUDO_REQUIRED) | ((uint64_t)1 << CSS_PSEUDO_OPTIONAL) },
