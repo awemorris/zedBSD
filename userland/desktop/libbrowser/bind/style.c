@@ -303,7 +303,7 @@ static int style_canonical_whole(struct vm_realm *realm, const struct vm_string 
 static int style_whole_longhand(const struct vm_string *name);
 static int style_engine_reads(struct vm_realm *realm, const struct vm_string *name, int *known);
 static uint32_t style_whole_find(const struct style_list *list, const struct vm_string *name, uint32_t before);
-static int style_whole_merge(struct vm_realm *realm, struct style_list *list, uint32_t index, const struct vm_string *name, const struct vm_string *value, int *merged);
+static int style_whole_merge(struct vm_realm *realm, struct style_list *list, uint32_t index, const struct vm_string *name, const struct vm_string *value, int *merged, int *changed);
 static int style_whole_gather(struct vm_realm *realm, struct style_list *list);
 static int style_whole_taken(const struct style_list *list, uint32_t place, const struct vm_string *name, const char *longhand);
 static int style_whole_break(struct vm_realm *realm, struct style_list *list, uint32_t index, const struct vm_string *name, int *broken);
@@ -2055,6 +2055,7 @@ style_set(
 	int kept;
 	int valid;
 	int whole;
+	int merged;
 	int changed;
 	int readback;
 	int status;
@@ -2181,9 +2182,17 @@ style_set(
 		if (place != list.names->length) {
 			present = vm_to_boolean(list.priorities->elements[place]) != 0;
 			if (present == (important != 0)) {
-				status = style_whole_merge(realm, &list, place, name, value, &changed);
-				if (status == 0 && changed)
+				status = style_whole_merge(realm, &list, place, name, value, &merged, &changed);
+				if (status == 0 && merged && changed)
 					goto write;
+
+				/* A shorthand that says it already changes nothing (the element keeps the list as read). */
+				if (status == 0 && merged) {
+					if (key != VM_VALUE_NULL)
+						(void)style_cache_store(realm, element, &list, key, read_exact, NULL);
+					goto cleanup;
+				}
+				changed = 0;
 			} else if (present) {
 				status = style_whole_break(realm, &list, place, name, &changed);
 			}
@@ -7183,7 +7192,8 @@ style_whole_find(
 
 /*
  * Puts a longhand's value in the value of the shorthand kept whole at a
- * place of the list.  *merged is 1 when the shorthand's value says it now.
+ * place of the list.  *merged is 1 when the shorthand's value says it now,
+ * and *changed is 0 when it said it before, which leaves the list as it is.
  */
 static int
 style_whole_merge(
@@ -7192,7 +7202,8 @@ style_whole_merge(
 	uint32_t index,
 	const struct vm_string *name,
 	const struct vm_string *value,
-	int *merged)
+	int *merged,
+	int *changed)
 {
 	const struct vm_string *shorthand;
 	struct vm_string *made;
@@ -7203,19 +7214,23 @@ style_whole_merge(
 	int valid;
 	int status;
 
-	/* Its value with the longhand's in place. */
+	/* Its value with the longhand's in place (made again only when that is another one). */
 	*merged = 0;
+	*changed = 0;
 	shorthand = (const struct vm_string *)vm_value_as_cell(list->names->elements[index]);
 	css_whole_init(&whole);
 	wb_units_init(&text);
 	status = css_whole_split(shorthand, (const struct vm_string *)vm_value_as_cell(list->values->elements[index]), 0, &whole, &found);
 	if (status == 0 && found)
-		status = css_whole_set(&whole, name, value, &found);
-	if (status == 0 && found)
+		status = css_whole_set(&whole, name, value, &found, changed);
+	*merged = status == 0 && found && !*changed;
+	if (status == 0 && found && *changed)
 		status = css_whole_join(&whole, &text, &found);
 	css_whole_release(&whole);
+
+	/* Leaves a value that says it already, or that cannot. */
 	made = NULL;
-	if (status == 0 && found) {
+	if (status == 0 && found && *changed) {
 		made = vm_string_from_units(realm->heap, text.data, text.length);
 		if (made == NULL)
 			status = ENOMEM;
@@ -7223,6 +7238,13 @@ style_whole_merge(
 	wb_units_release(&text);
 	if (status != 0 || made == NULL)
 		return status;
+
+	/* Another way of writing the longhand can make the value there already. */
+	if (vm_string_equal(made, (const struct vm_string *)vm_value_as_cell(list->values->elements[index]))) {
+		*merged = 1;
+		*changed = 0;
+		return 0;
+	}
 
 	/* Kept when the engine reads it. */
 	root = &made->cell;
@@ -7249,8 +7271,10 @@ style_whole_gather(
 	uint32_t index;
 	uint32_t place;
 	int merged;
+	int changed;
 	int status;
 
+	/* Each declaration after the first, against the shorthands before it. */
 	index = 1;
 	while (index < list->names->length) {
 		name = (const struct vm_string *)vm_value_as_cell(list->names->elements[index]);
@@ -7262,7 +7286,7 @@ style_whole_gather(
 		if (place != index && (vm_to_boolean(list->priorities->elements[place]) != 0) ==
 		    (vm_to_boolean(list->priorities->elements[index]) != 0))
 			status = style_whole_merge(realm, list, place, name,
-			    (const struct vm_string *)vm_value_as_cell(list->values->elements[index]), &merged);
+			    (const struct vm_string *)vm_value_as_cell(list->values->elements[index]), &merged, &changed);
 		if (status == 0 && merged)
 			status = style_list_remove_at(realm, list, index);
 		if (status != 0)

@@ -1331,13 +1331,8 @@ int css_offset_shape_canonical(const uint16_t *source, size_t source_length, str
 #define CSS_POSITION_PLAIN 0
 #define CSS_POSITION_DEPTH 1
 #define CSS_POSITION_LAYERS 2
-/* Which parts of a layer's position css_position_layers reads. */
-enum {
-	CSS_POSITION_PART_X,
-	CSS_POSITION_PART_Y,
-	CSS_POSITION_PART_BOTH
-};
-int css_position_layers(const struct vm_string *value, int layered, const char *absent, int skip, int part, struct wb_units *out, int *found);
+int css_position_axes(const uint16_t *units, const struct css_token *tokens, size_t count, int layered, const char *absent,
+    struct wb_units *x, struct wb_units *y, int *known);
 int css_position_canonical(const uint16_t *units, const struct css_token *tokens, size_t start, size_t end, int third,
     struct wb_units *out, int *known);
 

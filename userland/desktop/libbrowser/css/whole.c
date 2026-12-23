@@ -107,6 +107,12 @@ static const char *const whole_boxes[] = {
 static const char *const whole_composites[] = { "add", "subtract", "intersect", "exclude", NULL };
 static const char *const whole_modes[] = { "alpha", "luminance", "match-source", NULL };
 static const char *const whole_maths[] = { "calc", "-webkit-calc", "min", "max", "clamp", NULL };
+static const char *const whole_images[] = {
+	"url", "linear-gradient", "radial-gradient", "conic-gradient", "repeating-linear-gradient",
+	"repeating-radial-gradient", "repeating-conic-gradient", "-webkit-linear-gradient", "-webkit-radial-gradient",
+	"-webkit-repeating-linear-gradient", "-webkit-repeating-radial-gradient", "-webkit-gradient", "image-set",
+	"-webkit-image-set", "cross-fade", "-webkit-cross-fade", "element", "paint", NULL
+};
 static const char *const whole_colors[] = {
 	"rgb", "rgba", "hsl", "hsla", "hwb", "lab", "lch", "oklab", "oklch", "color", "color-mix", "light-dark", NULL
 };
@@ -117,6 +123,9 @@ static const char *const whole_easing_functions[] = { "cubic-bezier", "steps", "
 static const char *const whole_behaviors[] = { "normal", "allow-discrete", NULL };
 static const char *const whole_styles[] = { "italic", "oblique", NULL };
 static const char *const whole_weights[] = { "bold", "bolder", "lighter", NULL };
+static const char *const whole_font_sizes[] = {
+	"xx-small", "x-small", "small", "medium", "large", "x-large", "xx-large", "xxx-large", "larger", "smaller", NULL
+};
 static const char *const whole_stretches[] = {
 	"ultra-condensed", "extra-condensed", "condensed", "semi-condensed", "semi-expanded", "expanded",
 	"extra-expanded", "ultra-expanded", NULL
@@ -320,6 +329,7 @@ whole_layer(
 	size_t part;
 	int after_slash;
 
+	/* Each component in turn. */
 	*error = 0;
 	sizes = 0;
 	boxes = 0;
@@ -328,8 +338,12 @@ whole_layer(
 	for (index = 0; index < count && *error == 0; index += used) {
 		token = &tokens[index];
 		used = whole_component(token, count - index);
+
+		/* White space only separates them. */
 		if (token->type == CSS_TOKEN_WHITESPACE)
 			continue;
+
+		/* A slash comes before the size. */
 		if (token->type == CSS_TOKEN_DELIM && token->delim == '/') {
 			after_slash = 1;
 			continue;
@@ -347,7 +361,7 @@ whole_layer(
 		if (whole_number(token) || whole_word(token, whole_edges))
 			continue;
 
-		/* What a word says. */
+		/* What a word or a function says. */
 		if (whole_word(token, whole_repeats)) {
 			part = WHOLE_REPEAT;
 			repeats++;
@@ -367,20 +381,27 @@ whole_layer(
 			} else {
 				boxes = 0;
 			}
+
+			/* Refuses a third box. */
 			if (parts[part].length != 0)
 				return 0;
 		} else if (token->type == CSS_TOKEN_URL || css_ident_equal(token, "none") ||
-		    (token->type == CSS_TOKEN_FUNCTION && !whole_named(token, whole_colors))) {
+		    (token->type == CSS_TOKEN_FUNCTION && whole_named(token, whole_images))) {
 			part = WHOLE_IMAGE;
 		} else {
+			/* A mask has no color, and a function that makes neither an image nor a color can be a part of the position. */
 			part = WHOLE_COLOR;
-			if (mask)
+			if (mask || (token->type == CSS_TOKEN_FUNCTION && !whole_named(token, whole_colors)))
 				return 0;
 		}
+
+		/* Refuses what is said twice, but for the two words of a repeat. */
 		if (parts[part].length != 0 && (part != WHOLE_REPEAT || repeats > 2U))
 			return 0;
 		*error = whole_take(&parts[part], units, token, used);
 	}
+
+	/* Leaves a text that could not grow to the caller. */
 	if (*error != 0)
 		return 1;
 
@@ -393,6 +414,8 @@ whole_layer(
 		*error = whole_tidy_size(&parts[WHOLE_SIZE]);
 	if (*error == 0)
 		*error = whole_tidy_repeat(&parts[WHOLE_REPEAT]);
+
+	/* Succeeded: every component is one of the layer's. */
 	return 1;
 }
 
@@ -433,7 +456,41 @@ whole_transition(
 	return 1;
 }
 
-/* Reads a font into its longhands' texts: the words before its size, the size, the line height after a slash, and the families as they are. */
+/*
+ * Tells whether a component before the family of a font is its weight: a
+ * word, a number (0 is a size), or a calculation without a length or a
+ * percentage.
+ */
+static int
+whole_weight(
+	const struct css_token *tokens,
+	size_t used)
+{
+	size_t index;
+
+	/* A number that a weight can be. */
+	if (tokens[0].type == CSS_TOKEN_NUMBER)
+		return tokens[0].number >= 1;
+
+	/* Anything but a calculation is a weight when it is one of the words. */
+	if (tokens[0].type != CSS_TOKEN_FUNCTION)
+		return whole_word(&tokens[0], whole_weights);
+
+	/* A calculation with a length or a percentage makes a size. */
+	for (index = 1; index < used; index++) {
+		if (tokens[index].type == CSS_TOKEN_DIMENSION || tokens[index].type == CSS_TOKEN_PERCENTAGE)
+			return 0;
+	}
+
+	/* The calculation is of a number. */
+	return 1;
+}
+
+/*
+ * Reads a font into its longhands' texts: the words before its size, the
+ * size, the line height after a slash, and the families as they are.
+ * Returns false for a font it does not know.
+ */
 static int
 whole_font(
 	const uint16_t *units,
@@ -447,19 +504,23 @@ whole_font(
 	size_t used;
 	size_t part;
 
-	/* The words before the size (normal says nothing). */
+	/* The words before the size. */
 	*error = 0;
 	part = WHOLE_FAMILY;
 	for (index = 0; index < count && *error == 0; index += used) {
 		token = &tokens[index];
 		used = whole_component(token, count - index);
+
+		/* The word normal says nothing. */
 		if (token->type == CSS_TOKEN_WHITESPACE || css_ident_equal(token, "normal"))
 			continue;
+
+		/* The longhand it is for; anything else is the size. */
 		if (whole_word(token, whole_styles))
 			part = WHOLE_STYLE;
 		else if (css_ident_equal(token, "small-caps"))
 			part = WHOLE_CAPS;
-		else if (whole_word(token, whole_weights) || token->type == CSS_TOKEN_NUMBER)
+		else if (whole_weight(token, used))
 			part = WHOLE_WEIGHT;
 		else if (whole_word(token, whole_stretches))
 			part = WHOLE_STRETCH;
@@ -468,28 +529,42 @@ whole_font(
 		else
 			break;
 
-		/* An angle after oblique is the style's too. */
+		/* An angle after oblique is the style's too; nothing else is said twice. */
 		if (token->type == CSS_TOKEN_DIMENSION)
 			part = WHOLE_STYLE;
 		else if (parts[part].length != 0)
 			return 0;
 		*error = whole_take(&parts[part], units, token, used);
 	}
+
+	/* Leaves a text that could not grow to the caller. */
 	if (*error != 0)
 		return 1;
+
+	/* Refuses a font without a size. */
 	if (index >= count)
 		return 0;
 
-	/* The size, and the line height after a slash. */
-	used = whole_component(&tokens[index], count - index);
-	*error = whole_take(&parts[WHOLE_FONT_SIZE], units, &tokens[index], used);
+	/* Refuses a word that is no size, which would be a system font's name or a family's. */
+	token = &tokens[index];
+	if (token->type != CSS_TOKEN_NUMBER && token->type != CSS_TOKEN_PERCENTAGE && token->type != CSS_TOKEN_DIMENSION &&
+	    token->type != CSS_TOKEN_FUNCTION && !whole_word(token, whole_font_sizes))
+		return 0;
+
+	/* The size. */
+	used = whole_component(token, count - index);
+	*error = whole_take(&parts[WHOLE_FONT_SIZE], units, token, used);
 	index += used;
 	while (index < count && tokens[index].type == CSS_TOKEN_WHITESPACE)
 		index++;
+
+	/* The line height after a slash. */
 	if (*error == 0 && index < count && tokens[index].type == CSS_TOKEN_DELIM && tokens[index].delim == '/') {
 		index++;
 		while (index < count && tokens[index].type == CSS_TOKEN_WHITESPACE)
 			index++;
+
+		/* Refuses a slash with nothing after it. */
 		if (index >= count)
 			return 0;
 		used = whole_component(&tokens[index], count - index);
@@ -499,11 +574,20 @@ whole_font(
 			index++;
 	}
 
-	/* The families, which start with a name (a calculated weight taken for the size leaves the size there). */
-	if (index >= count || (tokens[index].type != CSS_TOKEN_IDENT && tokens[index].type != CSS_TOKEN_STRING))
+	/* Refuses families with anything but names, which leaves no word before the size among them. */
+	if (index >= count)
 		return 0;
+	for (part = index; part < count; part++) {
+		if (tokens[part].type != CSS_TOKEN_IDENT && tokens[part].type != CSS_TOKEN_STRING &&
+		    tokens[part].type != CSS_TOKEN_COMMA && tokens[part].type != CSS_TOKEN_WHITESPACE)
+			return 0;
+	}
+
+	/* The families. */
 	if (*error == 0)
 		*error = whole_take(&parts[WHOLE_FAMILY], units, &tokens[index], count - index);
+
+	/* Succeeded: every word is one of the font's. */
 	return 1;
 }
 
@@ -517,24 +601,6 @@ whole_layer_end(
 	while (index < count && tokens[index].type != CSS_TOKEN_COMMA)
 		index += whole_component(&tokens[index], count - index);
 	return index;
-}
-
-/* Reads the positions of a value's layers into the two lists of their parts (layered when the layers have more). */
-static int
-whole_positions(
-	const struct vm_string *value,
-	int layered,
-	const char *absent,
-	struct wb_units *x,
-	struct wb_units *y,
-	int *known)
-{
-	int error;
-
-	error = css_position_layers(value, layered, absent, 0, CSS_POSITION_PART_X, x, known);
-	if (error == 0 && *known)
-		error = css_position_layers(value, layered, absent, 0, CSS_POSITION_PART_Y, y, known);
-	return error;
 }
 
 /* Makes the values of a shorthand's longhands empty, with nothing the caller must release yet. */
@@ -652,7 +718,7 @@ css_whole_split(
 
 	/* The positions, which have a reader of their own. */
 	if (whole->kind == CSS_WHOLE_POSITION) {
-		error = whole_positions(value, 0, "", &whole->parts[0], &whole->parts[1], &known);
+		error = css_position_axes(text.data, tokens + first, count - first, 0, "", &whole->parts[0], &whole->parts[1], &known);
 		for (; first < count; first = whole_layer_end(tokens, first, count) + 1U)
 			whole->layers++;
 		*found = error == 0 && known;
@@ -667,7 +733,8 @@ css_whole_split(
 		}
 		known = 1;
 		if (placed) {
-			error = whole_positions(value, 1, absent, &whole->parts[WHOLE_X], &whole->parts[WHOLE_Y], &known);
+			error = css_position_axes(text.data, tokens + first, count - first, 1, absent, &whole->parts[WHOLE_X],
+			    &whole->parts[WHOLE_Y], &known);
 		} else {
 			/* One layer that says no position. */
 			error = whole_put(&whole->parts[WHOLE_X], absent);
@@ -787,18 +854,29 @@ whole_cut(
 	return 0;
 }
 
+/* Tells whether two texts are the same. */
+static int
+whole_same(
+	const struct wb_units *one,
+	const struct wb_units *other)
+{
+	return one->length == other->length && memcmp(one->data, other->data, one->length * sizeof(uint16_t)) == 0;
+}
+
 /*
  * Puts a value in place of what the shorthand says of a longhand, or of
  * the two parts of its position.  *known is 0, with nothing changed, when
  * the shorthand cannot say it: a CSS-wide keyword or a value made at run
  * time on either side, another number of layers, or another property.
+ * *changed is 0 when the shorthand says that very value already.
  */
 int
 css_whole_set(
 	struct css_whole *whole,
 	const struct vm_string *longhand,
 	const struct vm_string *value,
-	int *known)
+	int *known,
+	int *changed)
 {
 	struct wb_arena arena;
 	struct wb_units text;
@@ -817,6 +895,7 @@ css_whole_set(
 
 	/* The longhand. */
 	*known = 0;
+	*changed = 0;
 	if (whole->wide)
 		return 0;
 	for (part = 0; part < whole->count; part++) {
@@ -859,10 +938,17 @@ css_whole_set(
 
 	/* Both parts of the position. */
 	if (position) {
-		error = whole_positions(value, 0, "", &made, &other, known);
+		while (count > 0 && (tokens[count - 1U].type == CSS_TOKEN_EOF || tokens[count - 1U].type == CSS_TOKEN_WHITESPACE))
+			count--;
+		error = css_position_axes(text.data, tokens, count, 0, "", &made, &other, known);
 		if (error != 0 || !*known)
 			goto done;
+
+		/* They stay when they are the ones there. */
 		x = WHOLE_X;
+		if (whole_same(&whole->parts[x], &made) && whole_same(&whole->parts[x + 1U], &other))
+			goto done;
+		*changed = 1;
 		whole->parts[x].length = 0;
 		whole->parts[x + 1U].length = 0;
 		error = wb_units_append(&whole->parts[x], made.data, made.length);
@@ -888,7 +974,10 @@ css_whole_set(
 		if (error == 0)
 			error = wb_units_append(&made, item.data, item.length);
 	}
-	if (error == 0) {
+
+	/* It takes the place of the one there, unless they are the same. */
+	if (error == 0 && !whole_same(&whole->parts[part], &made)) {
+		*changed = 1;
 		whole->parts[part].length = 0;
 		error = wb_units_append(&whole->parts[part], made.data, made.length);
 	}
@@ -1060,14 +1149,21 @@ whole_join_font(
 	size_t part;
 	int error;
 
+	/* The words before the size. */
 	base = out->length;
 	error = 0;
 	for (part = WHOLE_STYLE; part < WHOLE_FONT_SIZE && error == 0; part++) {
 		if (!whole_is(&whole->parts[part], "normal"))
 			error = whole_say(out, base, &whole->parts[part]);
 	}
-	if (error == 0)
+
+	/* The size, which is a length when it is 0. */
+	if (error == 0 && whole_is(&whole->parts[WHOLE_FONT_SIZE], "0"))
+		error = whole_say_word(out, base, "0px");
+	else if (error == 0)
 		error = whole_say(out, base, &whole->parts[WHOLE_FONT_SIZE]);
+
+	/* The line height after a slash, and the families. */
 	if (error == 0 && !whole_is(&whole->parts[WHOLE_LINE_HEIGHT], "normal")) {
 		error = whole_say_word(out, base, "/");
 		if (error == 0)
@@ -1075,7 +1171,13 @@ whole_join_font(
 	}
 	if (error == 0)
 		error = whole_say(out, base, &whole->parts[WHOLE_FAMILY]);
-	return error;
+
+	/* Reports a text that could not grow. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the font is in the text. */
+	return 0;
 }
 
 /*
@@ -1106,12 +1208,12 @@ css_whole_join(
 	if (whole->kind == CSS_WHOLE_FONT)
 		return whole_join_font(whole, out);
 
-	/* The layers of each. */
+	/* The layers of each (a value of one layer is that layer). */
 	for (part = 0; part < CSS_WHOLE_MAX; part++)
 		wb_units_init(&item[part]);
 	wb_arena_init(&arena, 0);
 	error = 0;
-	for (part = 0; part < whole->count && error == 0; part++) {
+	for (part = 0; part < whole->count && error == 0 && whole->layers != 1U; part++) {
 		if (whole->kind == CSS_WHOLE_BACKGROUND && part == WHOLE_COLOR)
 			continue;
 		error = whole_cut(&arena, &whole->parts[part], &layers[part]);
@@ -1123,7 +1225,7 @@ css_whole_join(
 	for (index = 0; index < whole->layers && error == 0; index++) {
 		for (part = 0; part < whole->count && error == 0; part++) {
 			item[part].length = 0;
-			single = whole->kind == CSS_WHOLE_BACKGROUND && part == WHOLE_COLOR;
+			single = whole->layers == 1U || (whole->kind == CSS_WHOLE_BACKGROUND && part == WHOLE_COLOR);
 			if (single)
 				error = wb_units_append(&item[part], whole->parts[part].data, whole->parts[part].length);
 			else
