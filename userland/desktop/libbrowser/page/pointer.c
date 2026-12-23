@@ -17,6 +17,11 @@
  * next pointer event, with gotpointercapture and lostpointercapture to
  * tell the elements.
  *
+ * The press of the main button on a slider has the slider's thumb capture the mouse in the same way, so the moves and
+ * the release go to the slider wherever the pointer is.  The thumb is no element of its own here: the capture is the
+ * slider's, marked as the thumb's (capture_thumb), which hasPointerCapture does not tell and releasePointerCapture
+ * does not end.  The drag and that capture end together.
+ *
  * A finger is a pointer of its own: it goes down on the element under it, which captures it from then on (an
  * implicit capture that its listeners can give up), and its events are pointer events only.  The mouse events of a
  * tap follow when the tap itself comes (page_pointer_compat), as a mouse that moved there and pressed; a canceled
@@ -62,6 +67,7 @@ static size_t pointer_kept_count(const struct page_pointer_state *state, size_t 
 static void pointer_keep_chain(struct page_pointer_state *state, size_t level, struct dom_node **chain, size_t count);
 static int pointer_hold(struct page *page, struct dom_node **nodes, size_t count);
 static void pointer_let_go(struct page *page, struct dom_node **nodes, size_t count);
+static int pointer_drags(struct dom_node *node);
 static struct dom_node *pointer_click_target(struct page *page, struct dom_node *down, struct dom_node *up, int captured);
 static int pointer_boundary_event(struct page *page, struct page_pointer_state *state, int kind, const char *name, struct dom_node *target, struct dom_node *related, const struct page_pointer *input, int button);
 static size_t pointer_frames(struct page *page, struct dom_node *node, struct dom_node **frames);
@@ -152,14 +158,14 @@ page_pointer_capture(
 
 	/* Asking whether the element has it. */
 	if (op == BIND_CAPTURE_HAS) {
-		if (state->pending == element)
+		if (state->pending == element && !state->pending_thumb)
 			*answer = 1;
 		return 0;
 	}
 
 	/* Giving it up is only for the one that has it. */
 	if (op == BIND_CAPTURE_RELEASE) {
-		if (state->pending == element)
+		if (state->pending == element && !state->pending_thumb)
 			state->pending = NULL;
 		return 0;
 	}
@@ -170,9 +176,34 @@ page_pointer_capture(
 	if (state->type == BIND_POINTER_MOUSE && state->buttons == 0U)
 		return 0;
 	state->pending = element;
+	state->pending_thumb = 0;
 
 	/* Succeeded: the element is asked to capture the pointer. */
 	return 0;
+}
+
+/*
+ * The mouse begins to drag a slider: its thumb is asked to capture the mouse, in place of an element the listeners of
+ * the press asked for.  NULL ends the drag, and the capture is given up when the thumb still has it.  Either takes
+ * hold as a script's does.
+ */
+void
+page_pointer_drag(
+	struct page *page,
+	struct dom_element *slider)
+{
+	struct page_pointer_state *state;
+
+	/* The end of a drag leaves the capture of another element alone. */
+	state = &page->pointers[0];
+	if (slider == NULL && !state->pending_thumb)
+		return;
+
+	/* The slider's thumb, or no element. */
+	state->pending = slider;
+	state->pending_thumb = 0;
+	if (slider != NULL)
+		state->pending_thumb = 1;
 }
 
 /* Finds the pointer of a number, or NULL. */
@@ -399,7 +430,7 @@ pointer_mouse_event(
 /*
  * Makes the capture a pointer asked for its own: the element that held it is told with lostpointercapture (the
  * document when the element left it), the new one with gotpointercapture; both carry the button of the input that
- * brings them.
+ * brings them.  A slider whose thumb loses the mouse is dragged no more, and fires change.
  */
 static int
 pointer_process_capture(
@@ -411,19 +442,32 @@ pointer_process_capture(
 	struct dom_element *old;
 	struct dom_node *target;
 	int canceled;
+	int held;
+	int thumb;
 	int error;
 
 	/* An element that left the document cannot be asked for. */
 	if (state->pending != NULL && !pointer_connected(&state->pending->node))
 		state->pending = NULL;
 
+	/* Nor can the thumb of a slider that can be dragged no more. */
+	if (state->pending != NULL && state->pending_thumb) {
+		held = page_range_held(page);
+		if (!held)
+			state->pending = NULL;
+	}
+	if (state->pending == NULL)
+		state->pending_thumb = 0;
+
 	/* Nothing changes. */
-	if (state->capture == state->pending)
+	if (state->capture == state->pending && state->capture_thumb == state->pending_thumb)
 		return 0;
 
 	/* The new capture is the pointer's from now on. */
 	old = state->capture;
+	thumb = state->capture_thumb;
 	state->capture = state->pending;
+	state->capture_thumb = state->pending_thumb;
 
 	/* The one that held it is told. */
 	if (old != NULL) {
@@ -431,6 +475,13 @@ pointer_process_capture(
 		if (!pointer_connected(target) && target->document != NULL)
 			target = &target->document->node;
 		error = pointer_send(page, state, target, "lostpointercapture", BIND_EVENT_BUBBLES | BIND_EVENT_COMPOSED, input, button, state->buttons, NULL, &canceled);
+		if (error != 0)
+			return error;
+	}
+
+	/* The drag of a slider whose thumb held it is over. */
+	if (thumb) {
+		error = page_range_release(page);
 		if (error != 0)
 			return error;
 	}
@@ -629,6 +680,26 @@ pointer_click_target(
 	if (down == NULL || down->type != DOM_ELEMENT)
 		return NULL;
 	return down;
+}
+
+/* Tells whether a press on a node could begin a drag and drop: the node or an element around it, in the flat tree, is draggable. */
+static int
+pointer_drags(
+	struct dom_node *node)
+{
+	int draggable;
+
+	/* From the node outward; one that is not draggable leaves it to the ones around it. */
+	for (; node != NULL; node = dom_flat_parent(node)) {
+		if (node->type != DOM_ELEMENT)
+			continue;
+		draggable = bind_element_draggable((const struct dom_element *)node);
+		if (draggable)
+			return 1;
+	}
+
+	/* None is. */
+	return 0;
 }
 
 /* Fires one boundary event (over, out, enter or leave) as a pointer event or a mouse event. */
@@ -1062,6 +1133,8 @@ pointer_press(
 
 	/* No press is kept until this one finds its element (an earlier press's node is not used for this one's focus). */
 	state->pressed = NULL;
+	if (input->button == 0)
+		state->down_drags = 0;
 
 	/* The buttons held now; a capture asked for takes hold first.  A press goes into a blank document (its context is made). */
 	before = state->buttons;
@@ -1129,6 +1202,12 @@ pointer_press(
 		state->pressed = NULL;
 	if (index < count)
 		error = pointer_mouse_event(page, chain[index], "mousedown", BIND_EVENT_BUBBLES | BIND_EVENT_CANCELABLE | BIND_EVENT_COMPOSED, input, input->button, state->buttons, NULL, canceled);
+	if (error != 0)
+		goto done;
+
+	/* The main button's press that was not canceled may begin a drag and drop, as the listeners left the elements. */
+	if (input->button == 0 && !*canceled)
+		state->down_drags = pointer_drags(state->down);
 
 done:
 	pointer_let_go(page, chain, count);
@@ -1147,6 +1226,7 @@ pointer_release(
 	struct dom_node *old;
 	int pointer_canceled;
 	int captured;
+	int ended;
 	int held;
 	int blank;
 	int error;
@@ -1154,6 +1234,7 @@ pointer_release(
 	/* The buttons held now; a capture asked for takes hold first. */
 	state->pressed = NULL;
 	state->click = NULL;
+	state->click_captured = 0;
 	state->link = NULL;
 	state->buttons = input->buttons;
 	error = pointer_process_capture(page, state, input, input->button);
@@ -1198,14 +1279,36 @@ pointer_release(
 			goto done;
 	}
 
+	/* The main button up ends the drag of a slider, which fires change (after a canceled mouseup, the end of the thumb's capture does). */
+	ended = 0;
+	if (input->button == 0 && state->capture_thumb)
+		ended = 1;
+	if (ended && !*canceled) {
+		error = page_range_release(page);
+		if (error != 0)
+			goto done;
+	}
+
 	/* The click goes to the element both the press and the release were in, as the listeners left them. */
 	if (input->button == 0)
 		state->click = pointer_click_target(page, state->down, target, captured);
 	state->down = NULL;
 
-	/* The last button up ends the press: the mouse events come again, and the capture is given up. */
+	/* A captured mouse's click comes wherever the release was, but not when the move was for a drag and drop. */
+	if (captured && state->click != NULL && !state->down_drags)
+		state->click_captured = 1;
+
+	/* The last button up ends the press: the mouse events come again. */
+	ended = 0;
 	if (state->buttons == 0U) {
 		state->prevent_mouse = 0;
+		ended = 1;
+	}
+
+	/* The capture is given up with it, and a slider's thumb's with the drag, even while another button is held. */
+	if (state->capture_thumb && state->pending == NULL)
+		ended = 1;
+	if (ended) {
 		held = state->capture != NULL;
 		error = pointer_release_capture(page, state, input, input->button);
 		if (error != 0)
@@ -1245,6 +1348,13 @@ pointer_leave(
 	/* The view lets the buttons go with the pointer. */
 	state->buttons = 0U;
 	state->prevent_mouse = 0;
+
+	/* No release of a slider that is dragged will come: its thumb gives up the mouse, or no longer asks for it, and the drag ends. */
+	if (state->capture_thumb || state->pending_thumb) {
+		error = pointer_release_capture(page, state, input, -1);
+		if (error != 0)
+			return error;
+	}
 
 	/* Nothing is left that was not entered, and a capture keeps the pointer where it is. */
 	if (state->over == NULL || state->capture != NULL)
