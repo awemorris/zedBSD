@@ -2143,12 +2143,12 @@ directive_error(
 }
 
 /*
- * Carries out #pragma: once is understood, an OpenMP directive or a loop pragma is passed on, others are dropped or kept for -E.
+ * Carries out #pragma: once is carried out and not written, an OpenMP directive or a loop pragma is passed on, others are dropped or kept for -E.
  *
  * With openmp a "#pragma omp" line, and with loop_pragmas a line of a loop
  * pragma, becomes PRAGMA_BEGIN, the line's tokens and PRAGMA_END, which
  * pp_next returns.  When the run keeps pragma lines (-E output) every line
- * but an omp one is pushed as one token of its own, which pp_next returns
+ * but an omp or once one is pushed as one token of its own, which pp_next returns
  * only to a reader that asked for them.  A line that is neither passed on
  * nor kept is dropped, with a warning when asked for.
  */
@@ -2177,7 +2177,11 @@ directive_pragma(
 	if (class == PRAGMA_ONCE && source->path != NULL)
 		zc_hash_put(&pp->once_paths, source->path, strlen(source->path), &pp_present_marker);
 
-	if (class == PRAGMA_OMP) {
+	if (class == PRAGMA_ONCE) {
+		/* #pragma once is carried out and not written; in the main file it has nothing to keep from being read again. */
+		if (source->parent == NULL)
+			zc_warning(pp->diag, &tokens[0].loc, "#pragma once in main file");
+	} else if (class == PRAGMA_OMP) {
 		/* An OpenMP directive goes to the front end with its macros expanded, whether or not -E writes the line. */
 		push_pragma_tokens(pp, &tokens[0], loc, source->depth, source->system, tokens + 1, line.count - 1, 0, 0);
 	} else if (class == PRAGMA_LOOP && pp->keep_pragmas == 0) {
@@ -3062,7 +3066,7 @@ apply_pragma_operator(
  * that is not ( string-literal ) is an error; the tokens read are dropped.
  * The string loses its encoding prefix (only L in C99, any in C17) and its
  * quotes, \" becomes " and \\ becomes \, and the rest is lexed and handled as
- * the line of a #pragma: once takes effect, an OpenMP directive or a loop
+ * the line of a #pragma: once takes effect and is not written, an OpenMP directive or a loop
  * pragma is pushed for the front end as PRAGMA_BEGIN, tokens and PRAGMA_END,
  * and when the run keeps pragma lines any other pragma is pushed back as one
  * token.  The operator inside a pragma line being passed on is an error.
@@ -3164,7 +3168,11 @@ apply_pragma_operator_body(
 		zc_hash_put(&pp->once_paths, pp->source->path, strlen(pp->source->path), &pp_present_marker);
 
 	system = (name->flags & PP_TOKEN_SYSTEM_HEADER) != 0;
-	if (class == PRAGMA_OMP) {
+	if (class == PRAGMA_ONCE) {
+		/* The operator's once is carried out and not written; in the main file it has nothing to keep from being read again. */
+		if (pp->source != NULL && pp->source->parent == NULL)
+			zc_warning(pp->diag, &name->loc, "#pragma once in main file");
+	} else if (class == PRAGMA_OMP) {
 		/* An OpenMP directive goes to the front end with its macros expanded, whether or not -E writes the line. */
 		push_pragma_tokens(pp, &tokens[0], &name->loc, name->depth, system, tokens + 1, count - 1, 0, 1);
 	} else if (class == PRAGMA_LOOP && pp->keep_pragmas == 0) {

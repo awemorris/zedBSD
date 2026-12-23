@@ -1280,15 +1280,21 @@ test_pragma_once_and_guard(void)
 	run_text(&config, &result);
 	expect_text(&result, "ONCE end", 0, 0);
 
-	/* Without keeping pragmas, the line leaves no token; with them it is a token of its own. */
+	/* Even when pragmas are kept, #pragma once leaves no token (and warns in the main file); another pragma is a token of its own. */
 	run_config_init(&config, "#pragma once\n#pragma foo bar\nx\n");
 	config.name = main_here;
 	config.keep_pragmas = 1;
 	run_text(&config, &result);
-	expect_text(&result, "#pragma once #pragma foo bar x", 0, 0);
+	expect_text(&result, "#pragma foo bar x", 0, 1);
 	CHECK_U64(result.tokens[0].flags & PP_TOKEN_PRAGMA, PP_TOKEN_PRAGMA);
-	CHECK_U64(result.tokens[1].flags & PP_TOKEN_PRAGMA, PP_TOKEN_PRAGMA);
-	CHECK_U64(result.tokens[2].flags & PP_TOKEN_PRAGMA, 0);
+	CHECK_U64(result.tokens[1].flags & PP_TOKEN_PRAGMA, 0);
+
+	/* In a header the kept run neither writes nor warns about #pragma once, and still reads the header once. */
+	run_config_init(&config, "#include \"once.h\"\n#include \"once.h\"\nend\n");
+	config.name = main_here;
+	config.keep_pragmas = 1;
+	run_text(&config, &result);
+	expect_text(&result, "ONCE end", 0, 0);
 
 	/* A file that is one #ifndef group is read once, and is remembered as guarded. */
 	run_config_init(&config, "#include \"guard.h\"\n#include \"guard.h\"\nend\n");
