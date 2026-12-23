@@ -2881,6 +2881,7 @@ void kwl_scanout_client_gone(struct kwl_server *server, struct kwl_client *clien
 int kwl_scanout_cursor_hidden(struct kwl_server *server);
 /* Hardware NV12 overlay routing (overlay.c). */
 int kwl_overlay_pass(struct kwl_server *server, struct kwl_object *top, unsigned had_other_dirty);
+int kwl_overlay_video_boxes(struct kwl_server *server, struct kwl_object *top, struct kwl_object *surface, struct kwl_overlay_box *source, struct kwl_overlay_box *destination);
 void kwl_overlay_init_buffer(struct kwl_object *object);
 void kwl_overlay_buffer_gone(struct kwl_server *server, struct kwl_object *buffer);
 void kwl_overlay_buffer_release(struct kwl_server *server, struct kwl_object *buffer);

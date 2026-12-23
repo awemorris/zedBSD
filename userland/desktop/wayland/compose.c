@@ -4000,6 +4000,23 @@ kwl_compose_image_quad(
 }
 
 /*
+ * Draws a part of an image (uv: left, top, right, bottom as fractions) as a
+ * quad at a place and size of the desktop given in floats (left, top,
+ * width, height), which may lie between units, in the frame being recorded.
+ */
+void
+kwl_compose_image_quad_place(
+	struct kwl_server *server,
+	struct kwl_list *command,
+	const struct kwl_import *import,
+	const float *place,
+	const float *uv)
+{
+	/* The quad. */
+	compose_quad_place(server, command, import, place, uv);
+}
+
+/*
  * Counts one draw of the frame being recorded (KWL DRAWS): a
  * glass shape (shape nonzero) or a window's quad, in the section drawn now,
  * and whether its pipeline and descriptor set differ from the draw before.

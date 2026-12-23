@@ -227,6 +227,11 @@ zedBSD's Vulkan implementation integrates natively with Wayland through
      extension to put the picture on the overlay, below the desktop (`belowPrimary`) or over
      it; `libvulkan` commits the frame and the picture together with
      `GPU_DISPLAY_COMMIT` (see [the display specification](../specs/gpu-display.md#9-planes-and-commits)).
+   - A composed video in its window draws the plane's physical rectangle and
+     even source rectangle, and the NV12 shader reads chroma sited on the left
+     of each luma pair, so that switching between the plane and composing does
+     not move the picture (only the scaling filters differ). A window in an
+     animation, and a head drawn at its own scale, keep their own places.
    - A scheduled state goes with the first primary present asked for after it,
      whose hole it matches. While such a state is not presented, a commit of the
      picture alone at the same place (source, destination and side of the
