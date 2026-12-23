@@ -4033,6 +4033,7 @@ browser_view_record(
 	error = view_turn_list(&view->page->paint, view->turn_degrees, &turned, &used);
 	if (error != 0)
 		return error;
+	view->gpu.turned = view->turn_degrees != 0;
 	result = paint_gpu_prepare(&view->gpu, used, &view->page->text, view_drawn_scroll(view), extent, NULL);
 	if (result != VK_SUCCESS) {
 		if (used == &turned)
