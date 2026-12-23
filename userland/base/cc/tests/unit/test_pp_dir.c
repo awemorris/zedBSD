@@ -1707,18 +1707,15 @@ test_file_without_newline(void)
 	run_text(&config, &result);
 	expect_text(&result, "NONL MAIN", 0, 0);
 
-	/* -pedantic warns once for each file. */
+	/* -pedantic warns once for each file, and -pedantic-errors makes no error of it: the standard asks for no diagnostic. */
 	config.pedantic = 1;
 	run_text(&config, &result);
 	expect_text(&result, "NONL MAIN", 0, 2);
 	CHECK(strstr(result.messages, "t.c:2:5: warning: no newline at end of file") != NULL);
 	CHECK(strstr(result.messages, "nonl.h:1:5: warning: no newline at end of file") != NULL);
-
-	/* -pedantic-errors makes errors of them, as Clang does, although the standard asks for no diagnostic. */
 	config.pedantic_errors = 1;
 	run_text(&config, &result);
-	expect_text(&result, "NONL MAIN", 2, 0);
-	CHECK(strstr(result.messages, "nonl.h:1:5: error: no newline at end of file") != NULL);
+	expect_text(&result, "NONL MAIN", 0, 2);
 
 	/* A system header is not warned about. */
 	run_config_init(&config, "#include <nonl.h>\nMAIN\n");

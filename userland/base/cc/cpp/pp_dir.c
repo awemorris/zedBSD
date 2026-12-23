@@ -2820,11 +2820,12 @@ open_include(
 
 /*
  * Reports a file that does not end in a new-line: a warning under -pedantic
- * or -Wnewline-eof, an error under -pedantic-errors or -Werror=newline-eof.
+ * or -Wnewline-eof, an error under -Werror=newline-eof.
  *
  * The standard asks for the new-line (C90 5.1.1.2) but for no diagnostic,
  * and the text is read as if it had one, so other compilers say nothing by
- * default.  A system header is not the user's to change.
+ * default; -pedantic-errors makes no error of it.  A system header is not
+ * the user's to change.
  */
 static void
 report_missing_newline(
@@ -2832,7 +2833,6 @@ report_missing_newline(
 	const struct pp_source *source)
 {
 	struct zc_loc loc;
-	int is_error;
 
 	/* Most files end in one. */
 	if (source->lacks_newline == 0)
@@ -2852,16 +2852,9 @@ report_missing_newline(
 	if (pp->options->warn_newline_eof == 0 && pp->options->pedantic == 0)
 		return;
 
-	/* -pedantic-errors makes an error of what it asks for itself; -Wnewline-eof asks for a warning, with it too. */
-	is_error = 0;
-	if (pp->options->warn_newline_eof == 2)
-		is_error = 1;
-	else if (pp->options->warn_newline_eof == 0 && pp->options->pedantic_errors != 0)
-		is_error = 1;
-
-	/* The place is the end of the last line, where the new-line was added. */
+	/* The place is the end of the last line, where the new-line was added; only -Werror=newline-eof makes an error of it. */
 	loc = pp_source_loc(source, source->length - 1);
-	if (is_error != 0)
+	if (pp->options->warn_newline_eof == 2)
 		zc_error(pp->diag, &loc, "no newline at end of file");
 	else
 		zc_warning(pp->diag, &loc, "no newline at end of file");

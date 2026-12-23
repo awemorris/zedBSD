@@ -507,11 +507,9 @@ and a file (not a system header) whose last line does not end in a newline.
 .B \-pedantic-errors
 As
 .BR \-pedantic ,
-and make those diagnostics errors, apart from the one about the number of
-.BR #line ,
-which stays a warning, and the one about the newline at the end of a file when
-.B \-Wnewline-eof
-is given too.
+and make those diagnostics errors, apart from the ones about the number of
+.B #line
+and about the newline at the end of a file, which stay warnings.
 It also makes the warning about the incompatible redefinition of a macro an error.
 .TP
 .B \-Wpedantic

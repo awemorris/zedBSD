@@ -163,7 +163,7 @@ struct pp_options {
 	int keep_comments;		/* -C (1): the comments of text lines come out of pp_next as PP_TOKEN_COMMENT; -CC (2): also those of #define lines, kept in the replacement list; for pp_write_text only */
 	enum pp_dump dump_directives;	/* -dD, -dN, -dU: the #define and #undef lines pp_write_text writes besides the text; for pp_write_text only */
 	int dump_includes;		/* -dI: pp_write_text writes each #include line before the text of the file; for pp_write_text only */
-	int warn_newline_eof;		/* about a file of the user's whose last line has no new-line: 2 is an error (-Werror=newline-eof), 1 warns (-Wnewline-eof), -1 does neither (-Wno-newline-eof), 0 (the default) warns when pedantic is set and is an error when pedantic_errors is */
+	int warn_newline_eof;		/* about a file of the user's whose last line has no new-line: 2 is an error (-Werror=newline-eof), 1 warns (-Wnewline-eof), -1 does neither (-Wno-newline-eof), 0 (the default) warns when pedantic is set */
 	int warn_unknown_pragmas;	/* -Wunknown-pragmas: warn once per pragma line that is neither passed on nor known (once); 0 by default; never for a line in a system header */
 };
 
