@@ -186,11 +186,20 @@ lk_options_parse_word(
 		return 0;
 	}
 
-	/* Only the one kind of hash table is made, so the choice is accepted and ignored. */
+	/* Only the one kind of hash table is made, so a choice of the style is accepted and ignored once it names one. */
 	matched = parse_value_word(words, count, &position, "-hash-style", NULL, &value, diag);
 	if (matched < 0)
 		return -1;
 	if (matched > 0) {
+		differs = strcmp(value, "sysv");
+		if (differs != 0)
+			differs = strcmp(value, "gnu");
+		if (differs != 0)
+			differs = strcmp(value, "both");
+		if (differs != 0) {
+			zc_error(diag, NULL, "--hash-style: `%s' is not sysv, gnu or both", value);
+			return -1;
+		}
 		*index = position;
 		return 0;
 	}

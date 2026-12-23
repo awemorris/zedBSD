@@ -854,7 +854,15 @@ relaxation above).
 .BI \-\-hash\-style= style
 .TQ
 .BI \-\-hash\-style " style"
-Accepted and ignored; the only hash table that is made is the System V one.
+.I style
+is
+.BR sysv ,
+.B gnu
+or
+.BR both ;
+anything else is an error.
+The choice is accepted and ignored: the only hash table that is made is the
+System V one.
 .TP
 .B \-\-gc\-sections
 .TQ

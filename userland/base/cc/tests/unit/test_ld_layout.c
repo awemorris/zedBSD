@@ -2596,6 +2596,26 @@ test_options_words(void)
 	CHECK_I64(parse_one(&options, &inputs, &diag, words, 1, &index), 0);
 	CHECK_U64(options.export_dynamic, 1);
 
+	/* --hash-style takes sysv, gnu or both, and nothing else, not even no value. */
+	words[0] = "--hash-style=sysv";
+	CHECK_I64(parse_one(&options, &inputs, &diag, words, 1, &index), 0);
+	words[0] = "--hash-style=gnu";
+	CHECK_I64(parse_one(&options, &inputs, &diag, words, 1, &index), 0);
+	words[0] = "-hash-style";
+	words[1] = "both";
+	CHECK_I64(parse_one(&options, &inputs, &diag, words, 2, &index), 0);
+	CHECK_U64(index, 2);
+	CHECK_U64(diag.error_count, 28);
+	words[0] = "--hash-style=bogus";
+	CHECK_I64(parse_one(&options, &inputs, &diag, words, 1, &index), -1);
+	words[0] = "--hash-style=";
+	CHECK_I64(parse_one(&options, &inputs, &diag, words, 1, &index), -1);
+	words[0] = "--hash-style";
+	words[1] = "sysvx";
+	CHECK_I64(parse_one(&options, &inputs, &diag, words, 2, &index), -1);
+	CHECK_U64(index, 0);
+	CHECK_U64(diag.error_count, 31);
+
 	/* The messages. */
 	fflush(log);
 	rewind(log);
@@ -2621,6 +2641,8 @@ test_options_words(void)
 	CHECK(contains(text, "unknown -z keyword `lazy'"));
 	CHECK(contains(text, "unknown -z keyword `common-page-size=8192'"));
 	CHECK(contains(text, "unknown linker option `--compress-debug-sections=zlib'"));
+	CHECK(contains(text, "--hash-style: `bogus' is not sysv, gnu or both"));
+	CHECK(contains(text, "--hash-style: `' is not sysv, gnu or both"));
 	lk_options_free(&options);
 	CHECK(options.runpath == NULL);
 	zc_vec_free(&inputs);

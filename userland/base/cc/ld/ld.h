@@ -162,7 +162,7 @@ void lk_options_free(struct lk_options *options);
  * -Bstatic (-dn, -non_shared) and -Bdynamic (-dy, -call_shared), after which a
  * caller that looks for libraries asks lk_inputs_archives_only.
  * --no-export-dynamic clears export_dynamic; switches that would not change
- * the output are accepted.
+ * the output are accepted, and so is --hash-style with sysv, gnu or both.
  * --no-undefined and -z defs set no_undefined, -z undefs clears it; -O with a
  * number is accepted and changes nothing.  --export-dynamic-symbol-list
  * FILE adds a file of names to export.  -Map FILE is kept in map_file.
