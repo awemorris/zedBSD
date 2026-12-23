@@ -315,6 +315,12 @@ struct page_frame_calls {
 /* The most ancestors a pointer's boundary events walk, and the most of the element it is over that it keeps. */
 #define PAGE_POINTER_CHAIN_MAX 256U
 
+/* Elements the page gave a state of the user's doings to (DOM_USER_*), innermost first (roots of the heap). */
+struct page_user_chain {
+	struct dom_element *items[PAGE_POINTER_CHAIN_MAX];
+	size_t count;
+};
+
 /* The most autofocus candidates a page keeps (input.c); the ones inserted past them are not taken. */
 #define PAGE_AUTOFOCUS_MAX 16U
 struct page_pointer_state {
@@ -825,6 +831,8 @@ struct page {
 	size_t autofocus_count;
 	int autofocus_done;
 	struct page_pointer_state pointers[PAGE_POINTERS_MAX];
+	/* The elements around the mouse's place, which :hover matches. */
+	struct page_user_chain hover;
 	/*
 	 * The list box the main button's press chose in (its drag goes on choosing, its release fires input and change when
 	 * the selection differs from the press's), and the option a shift press or the drag extends from (roots of the heap;
@@ -1237,6 +1245,10 @@ int page_pointer_capture(void *context, struct dom_element *element, int32_t id,
 int page_pointer_touch(struct page *page, int what, uint32_t contact, const struct page_pointer *pointer, unsigned *actions);
 int page_pointer_compat(struct page *page, int what, uint32_t contact, const struct page_pointer *pointer, int *canceled);
 void page_pointer_drag(struct page *page, struct dom_element *slider);
+/* Takes the state of the mouse's place (:hover) to the elements around a node (NULL: none). */
+void page_hover_set(struct page *page, struct dom_node *target);
+/* Drops the elements the page no longer shows from its chains, and their states. */
+void page_user_sweep(struct page *page);
 void page_pointer_click(const struct page *page, uint32_t contact, struct bind_pointer *pointer);
 unsigned page_touch_action(struct page *page, int x, int y);
 /* The element under a point (deep: in the document of the iframe it is in); NULL where that document is a blank one whose context is not made yet (nothing in it listens). */

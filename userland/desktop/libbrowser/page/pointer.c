@@ -62,6 +62,8 @@ static int pointer_mouse_event(struct page *page, struct dom_node *target, const
 static int pointer_process_capture(struct page *page, struct page_pointer_state *state, const struct page_pointer *input, int button);
 static int pointer_release_capture(struct page *page, struct page_pointer_state *state, const struct page_pointer *input, int button);
 static size_t pointer_chain(struct dom_node *node, struct dom_node **chain);
+static size_t pointer_user_chain(struct page *page, struct dom_node *target, struct dom_element **items);
+static void pointer_user_set(struct page_user_chain *kept, struct dom_element *const *items, size_t count, unsigned state);
 static size_t pointer_kept_start(const struct page_pointer_state *state, size_t level);
 static size_t pointer_kept_count(const struct page_pointer_state *state, size_t start);
 static void pointer_keep_chain(struct page_pointer_state *state, size_t level, struct dom_node **chain, size_t count);
@@ -204,6 +206,61 @@ page_pointer_drag(
 	state->pending_thumb = 0;
 	if (slider != NULL)
 		state->pending_thumb = 1;
+}
+
+/*
+ * The mouse is over a node, or over nothing (NULL): the elements around it, through the iframes it is in, get :hover, and the
+ * ones that had it and are not around it lose it.
+ */
+void
+page_hover_set(
+	struct page *page,
+	struct dom_node *target)
+{
+	struct dom_element *items[PAGE_POINTER_CHAIN_MAX];
+	size_t count;
+
+	/* The elements around the node. */
+	count = 0;
+	if (target != NULL)
+		count = pointer_user_chain(page, target, items);
+
+	/* The state moves to them. */
+	pointer_user_set(&page->hover, items, count, DOM_USER_HOVER);
+}
+
+/*
+ * The elements that left the documents the page shows (removed, or in an iframe that was) lose the states of the user's doings
+ * and leave the chains.  Nothing is marked for them: they are computed afresh if they come back.
+ */
+void
+page_user_sweep(
+	struct page *page)
+{
+	struct page_user_chain *kept;
+	struct dom_element *element;
+	size_t count;
+	size_t at;
+	int shown;
+
+	/* The elements the page still shows stay, in their order. */
+	kept = &page->hover;
+	count = 0;
+	for (at = 0; at < kept->count; at++) {
+		element = kept->items[at];
+		shown = pointer_shown(page, &element->node);
+		if (!shown) {
+			dom_element_set_user_state(element, DOM_USER_HOVER, 0);
+			continue;
+		}
+		kept->items[count] = element;
+		count++;
+	}
+
+	/* The places past them hold nothing. */
+	for (at = count; at < kept->count; at++)
+		kept->items[at] = NULL;
+	kept->count = count;
 }
 
 /* Finds the pointer of a number, or NULL. */
@@ -536,6 +593,98 @@ pointer_chain(
 
 	/* The chain. */
 	return count;
+}
+
+/*
+ * Lists the elements around a node in the flat tree, the node first, going on from a document to the iframe that shows it
+ * (in the page's agent); at most PAGE_POINTER_CHAIN_MAX of them, the outer ones left out.  Returns their count.
+ */
+static size_t
+pointer_user_chain(
+	struct page *page,
+	struct dom_node *target,
+	struct dom_element **items)
+{
+	struct dom_node *chain[POINTER_CHAIN_MAX];
+	struct dom_element *owner;
+	struct dom_node *node;
+	size_t listed;
+	size_t count;
+	size_t at;
+	int shown;
+
+	/* Each document from the node's up to the page's own. */
+	count = 0;
+	node = target;
+	while (node != NULL && count < PAGE_POINTER_CHAIN_MAX) {
+		listed = pointer_chain(node, chain);
+
+		/* Its elements, not the document. */
+		for (at = 0; at < listed && count < PAGE_POINTER_CHAIN_MAX; at++) {
+			if (chain[at]->type != DOM_ELEMENT)
+				continue;
+			items[count] = (struct dom_element *)chain[at];
+			count++;
+		}
+
+		/* On to the iframe that shows the document (the page's own has none). */
+		node = NULL;
+		if (listed != 0 && chain[listed - 1U]->type == DOM_DOCUMENT) {
+			owner = page_frame_owner(page, (const struct dom_document *)chain[listed - 1U], &shown);
+			if (owner != NULL)
+				node = &owner->node;
+		}
+	}
+
+	/* Succeeded: the elements around the node. */
+	return count;
+}
+
+/*
+ * Gives a state to the elements of a chain (innermost first) in place of the ones the page gave it before.  The ends the two
+ * share are left alone; of the rest, those not in the new one lose it before the new ones get it.
+ */
+static void
+pointer_user_set(
+	struct page_user_chain *kept,
+	struct dom_element *const *items,
+	size_t count,
+	unsigned state)
+{
+	size_t old;
+	size_t fresh;
+	size_t at;
+	size_t other;
+
+	/* The outer elements the two chains share. */
+	old = kept->count;
+	fresh = count;
+	while (old != 0 && fresh != 0 && kept->items[old - 1U] == items[fresh - 1U]) {
+		old--;
+		fresh--;
+	}
+
+	/* The old ones that are not among the new rest lose the state. */
+	for (at = 0; at < old; at++) {
+		/* Looks for the element among the new rest. */
+		for (other = 0; other < fresh; other++) {
+			if (items[other] == kept->items[at])
+				break;
+		}
+		if (other == fresh)
+			dom_element_set_user_state(kept->items[at], state, 0);
+	}
+
+	/* The new rest gets it. */
+	for (at = 0; at < fresh; at++)
+		dom_element_set_user_state(items[at], state, 1);
+
+	/* The chain is the one the page gave the state to. */
+	for (at = 0; at < count; at++)
+		kept->items[at] = items[at];
+	for (at = count; at < kept->count; at++)
+		kept->items[at] = NULL;
+	kept->count = count;
 }
 
 /* Where the kept chain's level begins (counted from the page's own document), or SIZE_MAX when it keeps fewer levels before it. */
@@ -1013,6 +1162,10 @@ pointer_cross(
 	size_t level;
 	int crossed;
 	int error;
+
+	/* The mouse gives :hover to what it goes to before any event tells of it. */
+	if (state == &page->pointers[0])
+		page_hover_set(page, target);
 
 	/*
 	 * The elements either side in each document, and the documents where they are the same: up to the last one the
