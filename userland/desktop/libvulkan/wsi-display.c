@@ -133,6 +133,13 @@ struct wsi_display_overlay {
 #define DISPLAY_OVERLAY_STUCK_NS	250000000ULL
 
 /*
+ * Commits in a row that went past DISPLAY_OVERLAY_STUCK_NS before the video
+ * is refused: an output that adopts no record in time would show it a few
+ * times a second, so the caller composes it instead.
+ */
+#define DISPLAY_OVERLAY_STUCK_LIMIT	3U
+
+/*
  * One external overlay state (vkScheduleOverlayZEDBSD) that a primary
  * present takes: min_primary is the first primary ticket given after it
  * was scheduled, so it goes with the frame made for it.
@@ -257,11 +264,14 @@ struct wsi_display_plane {
 
 		/*
 		 * When the record recorded_sequence numbers was made
-		 * (display_overlay_now), and whether a commit that stopped
-		 * waiting for it has been told (display_overlay_mutex).
+		 * (display_overlay_now), whether a commit that stopped waiting
+		 * for it has been told, and the shown commits in a row that
+		 * went past the wait since a record was last found on the
+		 * screen (display_overlay_mutex).
 		 */
 		uint64_t recorded_ns;
 		VkBool32 stuck_told;
+		uint32_t stuck_count;
 	} direct_overlay;
 };
 
@@ -5240,7 +5250,8 @@ vkScheduleOverlayZEDBSD(
  * nothing, when the frame's acquire fence is not done yet, a present or a
  * commit is in flight, a scheduled state waits for its primary present, or
  * the last record is not on the screen yet (for DISPLAY_OVERLAY_STUCK_NS
- * after it was made at most).  Otherwise the kernel records
+ * after it was made at most; after DISPLAY_OVERLAY_STUCK_LIMIT such waits
+ * in a row, VK_ERROR_OUT_OF_DATE_KHR).  Otherwise the kernel records
  * the state at once and shows it from the next refresh it can; the image it
  * replaced stays in use (vkOverlayBufferInUseZEDBSD) until the record is
  * adopted.  VK_ERROR_OUT_OF_DATE_KHR when the output cannot show the
@@ -5360,8 +5371,23 @@ vkCommitOverlayZEDBSD(
 				plane->direct_overlay.stuck_told = VK_TRUE;
 				display_overlay_log_stuck(plane->recorded_sequence, plane->adopted, waited_ns);
 			}
+
+			/* A stall on and on refuses the video, and the count starts anew. */
+			if (pPresent->shown != VK_FALSE) {
+				plane->direct_overlay.stuck_count++;
+				if (plane->direct_overlay.stuck_count >= DISPLAY_OVERLAY_STUCK_LIMIT) {
+					plane->direct_overlay.stuck_count = 0U;
+					pthread_mutex_unlock(&display_overlay_mutex);
+					pthread_mutex_unlock(&display_mutex);
+					return VK_ERROR_OUT_OF_DATE_KHR;
+				}
+			}
 		}
 	}
+
+	/* A record found on the screen starts the count of stalls anew. */
+	if (plane->recorded_sequence <= plane->adopted)
+		plane->direct_overlay.stuck_count = 0U;
 
 	/* A refused earlier scheduled state is reported first. */
 	if (pPresent->shown != VK_FALSE) {

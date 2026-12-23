@@ -241,7 +241,10 @@ zedBSD's Vulkan implementation integrates natively with Wayland through
      overlay` counts them). A record that has not reached the screen 250 ms
      after it was made is waited for no longer this way: the next commit goes
      to the kernel, which waits for the latch and judges it (an error composes
-     the video). While only the overlay's state is busy the in-use question
+     the video). The third such commit in a row, with no record found on the
+     screen in between, is refused (`VK_ERROR_OUT_OF_DATE_KHR`), so an output
+     that keeps falling behind composes the video rather than showing a few
+     pictures a second. While only the overlay's state is busy the in-use question
      answers by the buffer's holds, so a free buffer is never reported in use
      for as long as presents go on.
    - A client offers its video for the overlay (and cuts the hole for it) only
