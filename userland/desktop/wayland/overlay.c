@@ -902,7 +902,11 @@ overlay_ui_blocked(
  * below the desktop: the arrangement menu's, which samples the scene under
  * it blurred, the hole and all, as far as the blur carries.  (The on-screen
  * keyboard of --keyboard-blur reads it too, but it keeps every video
- * composed while it shows.)  The other glass samples the blurred wallpaper.
+ * composed while it shows.)  The glass of a window that asked for a blur
+ * (set_blur), or centred in the docked space, reads the scene too, but only
+ * the windows below it: a video takes the plane from the window on top
+ * alone, so that glass never reads the hole.  The rest samples the blurred
+ * wallpaper.
  */
 static enum kwl_overlay_why
 overlay_glass_blocked(

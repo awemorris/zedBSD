@@ -312,7 +312,13 @@ zedBSD's Vulkan implementation integrates natively with Wayland through
      menu, and the on-screen keyboard of `--keyboard-blur`, which keeps every
      video composed anyway): it would sample the hole, so it keeps the video
      composed when it comes within the blur's reach of it
-     (`kwl_backdrop_reach`). All other glass samples the blurred wallpaper.
+     (`kwl_backdrop_reach`). The glass of a window that asked for a blur
+     (`set_blur`), or centred in the docked space, reads the scene too, but
+     only the windows below it: a video takes the plane from the window on top
+     alone, so that glass never reads the hole. All other glass samples the
+     blurred wallpaper. Not yet among these checks are a drag's icon, the
+     drop's mark and a cursor drawn into the frame (no cursor plane): over a
+     video on a plane above the desktop they are hidden under it.
      **A new piece of UI must be given to `overlay.c`**: a box function in
      the list of `overlay_ui_blocked`, or a whole-screen check in
      `overlay_global_blocked` (or `kwl_glass_overlay`), and, if its glass

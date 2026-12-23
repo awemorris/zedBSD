@@ -20,7 +20,8 @@
  *    -Ibuild/keiland-linux/include -no-pie -Wl,--unresolved-symbols=ignore-all \
  *    tests/wayland-underlay-glass-host-test.c userland/desktop/wayland/shm.c \
  *    userland/desktop/wayland/compose-bind.c userland/desktop/wayland/draw-list.c \
- *    userland/desktop/wayland/batch.c -lvulkan -lm -pthread -o <out>
+ *    userland/desktop/wayland/batch.c userland/desktop/wayland/glass-map.c \
+ *    -lvulkan -lm -pthread -o <out> && <out>
  */
 
 #include "userland/desktop/wayland/compose.c"
