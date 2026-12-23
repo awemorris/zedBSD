@@ -6,7 +6,7 @@
  */
 
 /*
- * The rectangle a node takes on the laid out page (ws074-p056): the union
+ * The rectangle a node takes on the laid out page: the union
  * of the border boxes of the blocks it makes and of the pieces of lines
  * its text and inline replaced boxes make, leaving out what is inside a
  * box that clips its overflow.  The focus ring is drawn around it, and a
