@@ -1636,6 +1636,8 @@ computed_custom_value(
 	/* The style the engine keeps: a box's copy does not follow a change of a custom property alone. */
 	if (computed_pseudo != 0 && window->host.vt_pseudo_style != NULL)
 		error = window->host.vt_pseudo_style(window->host.context, element, computed_pseudo, computed_pseudo_name, style);
+	else if (computed_pseudo != 0 && window->host.computed_style == NULL)
+		error = bind_style_context_compute_pseudo(window, element, computed_pseudo, computed_pseudo_name, style);
 	else if (window->host.custom_style != NULL)
 		error = window->host.custom_style(window->host.context, element, style);
 	else if (window->host.computed_style != NULL)
@@ -2821,6 +2823,8 @@ computed_write(
 	}
 	if (computed_pseudo != 0 && window->host.vt_pseudo_style != NULL) {
 		error = window->host.vt_pseudo_style(window->host.context, element, computed_pseudo, computed_pseudo_name, style);
+	} else if (computed_pseudo != 0 && window->host.computed_style == NULL) {
+		error = bind_style_context_compute_pseudo(window, element, computed_pseudo, computed_pseudo_name, style);
 	} else if (computed_pseudo == 0 && window->host.cascaded_style != NULL && !layout_bound) {
 		/* A value the layout does not decide needs no new layout. */
 		error = window->host.cascaded_style(window->host.context, element, style);
@@ -2895,13 +2899,14 @@ computed_write(
 	/* Its box, for the used values (a value the layout does not give needs none). */
 	memset(&box, 0, sizeof(box));
 	found = 0;
-	if (layout_bound &&
-	    (computed_pseudo == CSS_PSEUDO_ELEMENT_BEFORE || computed_pseudo == CSS_PSEUDO_ELEMENT_AFTER) &&
-	    window->host.pseudo_box != NULL)
-		found = window->host.pseudo_box(window->host.context, &element->node, computed_pseudo, &box);
-	else if (layout_bound && computed_pseudo != CSS_PSEUDO_ELEMENT_FIRST_LETTER && computed_pseudo != CSS_PSEUDO_ELEMENT_FIRST_LINE &&
-	    computed_pseudo != CSS_PSEUDO_ELEMENT_MARKER && window->host.node_box != NULL)
+	if (layout_bound && (computed_pseudo == CSS_PSEUDO_ELEMENT_BEFORE || computed_pseudo == CSS_PSEUDO_ELEMENT_AFTER)) {
+		/* A ::before's or ::after's box is its own: with no way to read it, there is none. */
+		if (window->host.pseudo_box != NULL)
+			found = window->host.pseudo_box(window->host.context, &element->node, computed_pseudo, &box);
+	} else if (layout_bound && computed_pseudo != CSS_PSEUDO_ELEMENT_FIRST_LETTER && computed_pseudo != CSS_PSEUDO_ELEMENT_FIRST_LINE &&
+	    computed_pseudo != CSS_PSEUDO_ELEMENT_MARKER && window->host.node_box != NULL) {
 		found = window->host.node_box(window->host.context, &element->node, &box);
+	}
 
 	/*
 	 * An automatic minimum size stays auto only on a flex or grid item; with no box (a pseudo-element's is known only by

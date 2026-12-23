@@ -463,6 +463,7 @@ bind_frame_install(
 		host.context = parent->host.context;
 		host.console = parent->host.console;
 		host.node_box = parent->host.node_box;
+		host.pseudo_box = parent->host.pseudo_box;
 		host.node_scroll_box = parent->host.node_scroll_box;
 		host.node_local_point = parent->host.node_local_point;
 		host.intersections = parent->host.intersections;
@@ -474,6 +475,7 @@ bind_frame_install(
 		host.node_inserted = parent->host.node_inserted;
 		host.child_elements_at = parent->host.child_elements_at;
 		host.child_document_size = parent->host.child_document_size;
+		host.child_containers_sync = parent->host.child_containers_sync;
 		host.child_scroll_to = parent->host.child_scroll_to;
 		host.pointer_capture = parent->host.pointer_capture;
 		host.frame_count = parent->host.frame_count;
