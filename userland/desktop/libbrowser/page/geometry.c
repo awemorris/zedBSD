@@ -239,7 +239,7 @@ page_pseudo_box(
 	const struct layout_box *first;
 	const struct layout_box *child;
 
-	page = context;
+	page = page_of_document(context, node->document);
 	memset(box, 0, sizeof(*box));
 	if (node->document != page->document || !geometry_layout(page))
 		return 0;
@@ -263,7 +263,7 @@ page_node_box(
 	struct dom_node *node,
 	struct bind_box *box)
 {
-	return geometry_node_box(context, node, box, 0);
+	return geometry_node_box(page_of_document(context, node->document), node, box, 0);
 }
 
 /* The same with what a block scrolls over (bind_host.node_scroll_box), which walks the boxes inside it. */
@@ -273,7 +273,7 @@ page_node_scroll_box(
 	struct dom_node *node,
 	struct bind_box *box)
 {
-	return geometry_node_box(context, node, box, 1);
+	return geometry_node_box(page_of_document(context, node->document), node, box, 1);
 }
 
 /* Finds a node's current geometry, with what a block scrolls over when scroll is nonzero. */
@@ -778,7 +778,7 @@ page_intersections(
 	int ok;
 
 	/* Nothing is found until the layout says. */
-	page = context;
+	page = page_of_document(context, document);
 	memset(root_rect, 0, 4U * sizeof(double));
 	for (index = 0; index < count; index++) {
 		items[index].found = 0;
@@ -1008,7 +1008,7 @@ page_node_rects(
 	size_t index;
 
 	/* Only the primary document's inline content is listed by line. */
-	page = context;
+	page = page_of_document(context, node->document);
 	*count = 0;
 	if (node->document != page->document || !geometry_layout(page))
 		return 0;
@@ -1065,7 +1065,7 @@ page_caret_rect(
 	struct layout_rect caret;
 	struct layout_finder find;
 
-	page = context;
+	page = page_of_document(context, node->document);
 	if (node->document != page->document || !geometry_layout(page))
 		return 0;
 	find.lookup = geometry_box_lookup;
@@ -1133,7 +1133,7 @@ page_text_rects(
 	size_t index;
 
 	/* Only the primary document's text is laid out here. */
-	page = context;
+	page = page_of_document(context, node->document);
 	*count = 0;
 	if (node->document != page->document || !geometry_layout(page))
 		return 0;
@@ -1203,7 +1203,7 @@ page_grid_tracks(
 	int error;
 
 	/* Child Documents use transient geometry trees and need a separate owned-copy path. */
-	page = context;
+	page = page_of_document(context, node->document);
 	*found = 0;
 	*leading = 0;
 	*repeats = 0;
@@ -1905,7 +1905,7 @@ page_computed_style(
 	struct page *page;
 
 	/* An element outside the document, or out of its flat tree, has no style. */
-	page = context;
+	page = page_of_document(context, element->node.document);
 	for (walk = &element->node; dom_flat_parent_assigned(walk) != NULL; walk = dom_flat_parent_assigned(walk))
 		continue;
 	if (walk != &page->document->node)
@@ -1969,7 +1969,7 @@ page_cascaded_style(
 	int error;
 
 	/* An element outside the document, or out of its flat tree, has no style. */
-	page = context;
+	page = page_of_document(context, element->node.document);
 	for (walk = &element->node; dom_flat_parent_assigned(walk) != NULL; walk = dom_flat_parent_assigned(walk))
 		continue;
 	if (walk != &page->document->node)
@@ -2022,7 +2022,7 @@ page_custom_style(
 	int error;
 
 	/* An element outside the document, or out of its flat tree, has no style. */
-	page = context;
+	page = page_of_document(context, element->node.document);
 	for (walk = &element->node; dom_flat_parent_assigned(walk) != NULL; walk = dom_flat_parent_assigned(walk))
 		continue;
 	if (walk != &page->document->node)

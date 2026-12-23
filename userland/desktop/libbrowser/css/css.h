@@ -2480,6 +2480,8 @@ int css_transition_physical(const struct css_style *style, const char *item, cha
 int css_motions_moved(const struct css_motions *motions, const struct dom_element *element, int channel);
 /* Whether a transition runs on a channel of an element (the styles show its value in place of the cascade's). */
 int css_motions_channel_runs(const struct css_motions *motions, const struct dom_element *element, int channel);
+/* The part of its time a transition that runs on a channel takes: below 1 for one that goes back the way another had gone. */
+double css_motions_channel_shorten(const struct css_motions *motions, const struct dom_element *element, int channel);
 /* Copies a style with the cascade's values in place of the element's running transitions'; gives 0, copying nothing, when none runs. */
 int css_motions_cascade_style(const struct css_motions *motions, const struct dom_element *element, const struct css_style *shown, struct css_style *out);
 /* Forgets the elements a test says are not shown, the transitions and animations they have ended. */

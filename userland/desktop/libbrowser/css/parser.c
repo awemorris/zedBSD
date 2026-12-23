@@ -228,7 +228,7 @@ static const struct parser_pseudo_name parser_pseudo_names[] = {
 	{ "hover", CSS_PSEUDO_NEVER }, { "active", CSS_PSEUDO_NEVER }, { "focus", CSS_PSEUDO_NEVER },
 	{ "focus-visible", CSS_PSEUDO_NEVER }, { "focus-within", CSS_PSEUDO_NEVER },
 	{ "autofill", CSS_PSEUDO_NEVER }, { "-webkit-autofill", CSS_PSEUDO_NEVER },
-	{ "fullscreen", CSS_PSEUDO_NEVER }, { "-webkit-full-screen", CSS_PSEUDO_NEVER },
+	{ "fullscreen", CSS_PSEUDO_FULLSCREEN }, { "-webkit-full-screen", CSS_PSEUDO_FULLSCREEN },
 	{ "-webkit-full-screen-ancestor", CSS_PSEUDO_NEVER }, { "-webkit-full-page-media", CSS_PSEUDO_NEVER },
 	{ "-webkit-drag", CSS_PSEUDO_NEVER }, { "picture-in-picture", CSS_PSEUDO_NEVER }, { "xr-overlay", CSS_PSEUDO_NEVER },
 	{ "current", CSS_PSEUDO_NEVER }, { "past", CSS_PSEUDO_NEVER }, { "future", CSS_PSEUDO_NEVER },

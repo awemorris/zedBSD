@@ -27,6 +27,8 @@
 #include "html/encoding.h"
 #include "userland/desktop/portable.h"
 
+#include <browser/browser.h>
+
 #include <errno.h>
 #include <math.h>
 #include <stdio.h>
@@ -187,6 +189,14 @@ static int prelude_media_matches(struct vm_realm *realm, vm_value this_value, co
 static int prelude_set_media_query_hook(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_viewport_exact(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_viewport_hook(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_set_fullscreen_hook(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_fullscreen_enabled(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_ask_fullscreen(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_set_fullscreen(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_fullscreen_note(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_fullscreen_top(const struct bind_window *window);
+static int prelude_fullscreen_call(struct bind_window *window, int op, int state);
+static int prelude_top_layer_next(void);
 static int prelude_frame_hold(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_view_transition(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_view_transition_active(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -2372,7 +2382,13 @@ prelude_name_accessor(
 	found = vm_object_get_own_ordinary(object, name_key, &property);
 	if (found < 0)
 		return -found;
+
+	/* A name that cannot be changed, or added, stays as it is. */
+	if (found == 0 && (object->flags & VM_OBJECT_NOT_EXTENSIBLE) != 0U)
+		return 0;
 	if (found > 0) {
+		if ((property.attributes & VM_PROPERTY_CONFIGURABLE) == 0U)
+			return 0;
 		if ((property.attributes & VM_PROPERTY_ACCESSOR) != 0U)
 			return 0;
 		is_string = vm_value_is_string(*property.value);
@@ -5114,6 +5130,224 @@ prelude_set_viewport_hook(
 	return 0;
 }
 
+/* setFullscreenHook(function): the prelude's function of the fullscreen elements (the states, the events, the document left). */
+static int
+prelude_set_fullscreen_hook(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	vm_value hook;
+	int callable;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+
+	/* Only a function can be called later. */
+	hook = js_argument(args, count, 0);
+	callable = vm_value_is_callable(hook);
+	if (!callable)
+		return vm_throw_type_error(realm, "setFullscreenHook: parameter 1 is not a function.");
+	window = bind_window_of(realm);
+	window->fullscreen_hook = vm_value_as_cell(hook);
+
+	/* Succeeded: the hook is kept. */
+	return 0;
+}
+
+/* fullscreenEnabled(): whether this window's document may be fullscreen (a top-level one, in a program that can make its window so). */
+static int
+prelude_fullscreen_enabled(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	int top;
+	int able;
+
+	UNUSED_PARAMETER(this_value);
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* A frame's document is not, nor one whose program has no full screen. */
+	window = bind_window_of(realm);
+	top = prelude_fullscreen_top(window);
+	able = 0;
+	if (top && window->host.program_fullscreen != NULL)
+		able = window->host.program_fullscreen(window->host.context);
+	*result = vm_value_boolean(able);
+
+	/* Succeeded: the answer is given. */
+	return 0;
+}
+
+/* askFullscreen(enter): asks the program to make its window fullscreen (true) or to leave it, which the view takes. */
+static int
+prelude_ask_fullscreen(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	vm_value enter;
+	int top;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+
+	/* Only a top-level document asks. */
+	window = bind_window_of(realm);
+	top = prelude_fullscreen_top(window);
+	if (!top)
+		return 0;
+
+	/* The request: 1 to enter, 2 to leave; a later one replaces one not taken. */
+	enter = js_argument(args, count, 0);
+	window->fullscreen_request = 2;
+	if (enter == VM_VALUE_TRUE)
+		window->fullscreen_request = 1;
+
+	/* Succeeded: the view takes it. */
+	return 0;
+}
+
+/* setFullscreen(element, on): makes the element fullscreen or takes it out of it (the page is styled again). */
+static int
+prelude_set_fullscreen(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_node *node;
+	struct dom_element *element;
+	vm_value wanted;
+	int on;
+	int order;
+	int root;
+
+	UNUSED_PARAMETER(realm);
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+
+	/* Only an element can be. */
+	node = bind_node_of(js_argument(args, count, 0));
+	if (node == NULL || node->type != DOM_ELEMENT)
+		return 0;
+	element = (struct dom_element *)node;
+	wanted = js_argument(args, count, 1);
+	on = 0;
+	if (wanted == VM_VALUE_TRUE)
+		on = 1;
+
+	/*
+	 * Any but the document element takes a place in the top layer, above what was opened before; the document element
+	 * fills the viewport already and keeps its own place.
+	 */
+	root = 0;
+	if (node->parent != NULL && node->parent->type == DOM_DOCUMENT)
+		root = 1;
+	order = 0;
+	if (on && !root)
+		order = prelude_top_layer_next();
+	element->popover_open = order;
+	element->dialog_modal = 0;
+	element->fullscreen = on;
+	dom_note_change(&element->node, DOM_CHANGE_STATE, NULL, NULL);
+
+	/* Succeeded: the element is as asked. */
+	return 0;
+}
+
+/* fullscreenNote(): fullscreen events wait for the next rendering update. */
+static int
+prelude_fullscreen_note(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+
+	UNUSED_PARAMETER(this_value);
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+	*result = VM_VALUE_UNDEFINED;
+	window = bind_window_of(realm);
+	window->fullscreen_events = 1;
+
+	/* Succeeded: the next update fires them. */
+	return 0;
+}
+
+/* Tells whether a window's document is a top-level one (a frame's, of this agent or another, is not). */
+static int
+prelude_fullscreen_top(
+	const struct bind_window *window)
+{
+	/* A window gone is none. */
+	if (window->detached)
+		return 0;
+
+	/* A frame of this agent, or of another. */
+	if (window->frame != NULL || window->top_global != NULL || window->remote_framed)
+		return 0;
+
+	/* Succeeded: the window is the top-level one. */
+	return 1;
+}
+
+/* Calls the prelude's fullscreen hook with an op and a state, then runs the jobs it left. */
+static int
+prelude_fullscreen_call(
+	struct bind_window *window,
+	int op,
+	int state)
+{
+	vm_value arguments[2];
+	vm_value returned;
+	int status;
+
+	/* The call, whose failure is the page's to report. */
+	arguments[0] = vm_value_int32(op);
+	arguments[1] = vm_value_int32(state);
+	status = vm_call(window->realm, vm_value_cell(window->fullscreen_hook), VM_VALUE_UNDEFINED, arguments, 2U, &returned);
+	status = bind_callback_status(window, status, "a fullscreen listener");
+	if (status != 0)
+		return status;
+
+	/* The promises it settled run their reactions. */
+	status = bind_checkpoint(window);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the hook has run. */
+	return 0;
+}
+
+/* The number of the next element of the top layer: a later one is above (counted for the process with an atomic). */
+static int
+prelude_top_layer_next(void)
+{
+	static int top_layer_order;
+	int order;
+
+	order = portable_atomic_add_fetch(&top_layer_order, 1, PORTABLE_RELAXED);
+
+	/* Succeeded: the number is the caller's. */
+	return order;
+}
+
 /* viewportExact(): the viewport's width and height in CSS pixels as real numbers, in a new array. */
 static int
 prelude_viewport_exact(
@@ -5152,8 +5386,16 @@ int
 bind_viewport_steps_pending(
 	const struct bind_window *window)
 {
-	/* A window that is gone or has no size yet has none. */
-	if (window->detached || !window->viewport_reported)
+	/* A window that is gone has none. */
+	if (window->detached)
+		return 0;
+
+	/* A state of the window's full screen the hook has not had, or fullscreen events not fired. */
+	if (window->fullscreen_hook != NULL && (window->fullscreen_told_count != 0U || window->fullscreen_events))
+		return 1;
+
+	/* A window with no size yet has no others. */
+	if (!window->viewport_reported)
 		return 0;
 
 	/* The size differs from the one a resize event reported. */
@@ -5173,9 +5415,10 @@ bind_viewport_steps_pending(
 
 /*
  * Runs the steps of a rendering update that follow a change of the
- * viewport: the window's resize event, visualViewport's resize event, then
- * the media query lists whose result changed fire their change events (in
- * the order they were made).
+ * viewport: the window's full screen states (a request's promise settles
+ * before the resize it brought), the window's resize event, visualViewport's
+ * resize event, then the media query lists whose result changed fire their
+ * change events (in the order they were made), then the fullscreen events.
  */
 int
 bind_viewport_steps(
@@ -5184,10 +5427,21 @@ bind_viewport_steps(
 	vm_value returned;
 	int canceled;
 	int status;
+	int state;
 
 	/* Nothing waits. */
 	if (!bind_viewport_steps_pending(window))
 		return 0;
+
+	/* The window's full screen states the program told, oldest first. */
+	while (window->fullscreen_told_count != 0U && window->fullscreen_hook != NULL) {
+		state = window->fullscreen_told[0];
+		window->fullscreen_told_count--;
+		memmove(window->fullscreen_told, window->fullscreen_told + 1, window->fullscreen_told_count * sizeof(window->fullscreen_told[0]));
+		status = prelude_fullscreen_call(window, 0, state);
+		if (status != 0)
+			return status;
+	}
 
 	/* The resize event, when the size is not the one last reported. */
 	if (window->viewport_width != window->reported_width || window->viewport_height != window->reported_height) {
@@ -5227,8 +5481,121 @@ bind_viewport_steps(
 			return status;
 	}
 
+	/* The fullscreen events noted, after the resize. */
+	if (window->fullscreen_events && window->fullscreen_hook != NULL) {
+		window->fullscreen_events = 0;
+		status = prelude_fullscreen_call(window, 1, 0);
+		if (status != 0)
+			return status;
+	}
+
 	/* Succeeded: the steps are done. */
 	return 0;
+}
+
+/*
+ * Takes what a top-level window's script asked of the program's full
+ * screen: whether it asked, with *enter 1 to go fullscreen and 0 to leave it.
+ */
+int
+bind_take_fullscreen(
+	struct bind_window *window,
+	int *enter)
+{
+	/* Nothing asked. */
+	if (window == NULL || window->fullscreen_request == 0)
+		return 0;
+
+	/* The request, handed over; an enter waits for its answer from here on. */
+	*enter = 0;
+	if (window->fullscreen_request == 1) {
+		*enter = 1;
+		window->fullscreen_asking = 1;
+	}
+	window->fullscreen_request = 0;
+	return 1;
+}
+
+/* Tells whether a request of the script for the program's full screen waits for the view. */
+int
+bind_window_fullscreen_pending(
+	const struct bind_window *window)
+{
+	/* No window has none. */
+	if (window == NULL || window->fullscreen_request == 0)
+		return 0;
+
+	/* Succeeded: one waits. */
+	return 1;
+}
+
+/*
+ * Gives a window the state of the program's full screen (an enum
+ * browser_fullscreen), which its script takes at the next rendering update.
+ * PAGE and REFUSED answer a request; a refusal changes nothing else.
+ */
+void
+bind_window_set_fullscreen(
+	struct bind_window *window,
+	int state)
+{
+	unsigned last;
+
+	/* No window hears nothing. */
+	if (window == NULL || window->detached)
+		return;
+
+	/* The answer to an enter, and the state the window is in. */
+	if (state == BROWSER_FULLSCREEN_PAGE || state == BROWSER_FULLSCREEN_REFUSED)
+		window->fullscreen_asking = 0;
+	if (state != BROWSER_FULLSCREEN_REFUSED)
+		window->fullscreen_state = state;
+
+	/* Kept for the hook after the ones before it; a full list has its last replaced. */
+	last = window->fullscreen_told_count;
+	if (last == BIND_FULLSCREEN_TOLD)
+		last = BIND_FULLSCREEN_TOLD - 1;
+	window->fullscreen_told[last] = state;
+	window->fullscreen_told_count = last + 1U;
+}
+
+/*
+ * Puts away the full screen of a window whose document is left: its script
+ * drops its fullscreen elements and requests with no event.  Returns whether
+ * the window held the program's full screen for its page or had asked for it.
+ */
+int
+bind_window_fullscreen_left(
+	struct bind_window *window)
+{
+	int held;
+	int stopped;
+
+	/* No window holds nothing. */
+	if (window == NULL || window->detached)
+		return 0;
+
+	/* What it held or asked for. */
+	held = 0;
+	if (window->fullscreen_state == BROWSER_FULLSCREEN_PAGE || window->fullscreen_asking || window->fullscreen_request == 1)
+		held = 1;
+	if (!held)
+		return 0;
+
+	/* Nothing of it is taken or told afterwards. */
+	window->fullscreen_request = 0;
+	window->fullscreen_asking = 0;
+	window->fullscreen_state = BROWSER_FULLSCREEN_NONE;
+	window->fullscreen_told_count = 0U;
+	window->fullscreen_events = 0;
+
+	/* The script drops its elements (one whose script was stopped runs no more, and its failures are its own). */
+	stopped = bind_window_was_terminated(window);
+	if (!stopped && window->fullscreen_hook != NULL)
+		(void)prelude_fullscreen_call(window, 2, 0);
+
+	/* Succeeded: the program's full screen was held for the document. */
+	return 1;
 }
 
 /*
@@ -5919,10 +6286,11 @@ prelude_sheet_adopt(
 	vm_value *result)
 {
 	struct dom_node *root;
-	struct dom_node *nodes[64];
 	struct dom_node *node;
+	struct dom_element **elements;
 	size_t made;
 	unsigned index;
+	int status;
 
 	UNUSED_PARAMETER(realm);
 	UNUSED_PARAMETER(this_value);
@@ -5930,14 +6298,18 @@ prelude_sheet_adopt(
 	root = bind_node_of(js_argument(args, count, 0));
 	if (root == NULL)
 		return 0;
+	elements = calloc(count, sizeof(*elements));
+	if (elements == NULL)
+		return ENOMEM;
 	made = 0;
-	for (index = 1; index < count && made < 64U; index++) {
+	for (index = 1; index < count; index++) {
 		node = bind_node_of(args[index]);
 		if (node != NULL && node->type == DOM_ELEMENT)
-			nodes[made++] = node;
+			elements[made++] = (struct dom_element *)node;
 	}
-	dom_adopted_set(root, nodes, made);
-	return 0;
+	status = dom_adopted_set(root, elements, made);
+	free(elements);
+	return status;
 }
 
 /*
@@ -5980,7 +6352,11 @@ prelude_script_animation(
 	window = bind_window_of(realm);
 	if (node->document != NULL && node->document->view != NULL)
 		window = node->document->view;
-	if (window->host.script_animation == NULL || window->detached)
+
+	/* One set in the page's document is ended in the page wherever its element went since (a frame's window keeps none). */
+	if (count < 12U && window->host.script_animation == NULL)
+		window = prelude_top_window(realm, window);
+	if (window == NULL || window->host.script_animation == NULL || window->detached)
 		return 0;
 	status = vm_to_uint32(realm, args[1], &id);
 	if (status != 0)
@@ -6300,6 +6676,7 @@ prelude_set_popover(
 	struct dom_node *node;
 	struct dom_element *element;
 	int open;
+	int order;
 
 	UNUSED_PARAMETER(this_value);
 	*result = VM_VALUE_UNDEFINED;
@@ -6309,12 +6686,11 @@ prelude_set_popover(
 	element = (struct dom_element *)node;
 	open = js_argument(args, count, 1) == VM_VALUE_TRUE;
 	if ((element->popover_open != 0) != (open != 0)) {
-		/* What opens later is above (its number is its place in the top layer, counted for the process with an atomic). */
-		static int top_layer_order;
-		int order;
-
-		order = portable_atomic_add_fetch(&top_layer_order, 1, PORTABLE_RELAXED);
-		element->popover_open = open ? order : 0;
+		/* What opens later is above. */
+		order = 0;
+		if (open)
+			order = prelude_top_layer_next();
+		element->popover_open = order;
 		element->dialog_modal = open && js_argument(args, count, 2) == VM_VALUE_TRUE;
 		dom_note_change(&element->node, DOM_CHANGE_STATE, NULL, NULL);
 	}
@@ -8657,6 +9033,26 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "setViewportHook", 1, prelude_set_viewport_hook, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "setViewportHook", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "setFullscreenHook", 1, prelude_set_fullscreen_hook, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "setFullscreenHook", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "fullscreenEnabled", 0, prelude_fullscreen_enabled, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "fullscreenEnabled", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "askFullscreen", 1, prelude_ask_fullscreen, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "askFullscreen", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "setFullscreen", 2, prelude_set_fullscreen, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "setFullscreen", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "fullscreenNote", 0, prelude_fullscreen_note, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "fullscreenNote", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "viewportExact", 0, prelude_viewport_exact, NULL, &function);
 	if (status == 0)

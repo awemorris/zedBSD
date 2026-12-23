@@ -67,6 +67,8 @@ struct paint_gpu_image;
 struct paint_gpu_group;
 struct paint_gpu_layers;
 struct paint_gpu_textures;
+struct paint_diagnose;
+struct gpu_instance;
 
 /*
  * The Vulkan objects of the GPU renderer.
@@ -104,6 +106,14 @@ struct paint_gpu {
 	VkPipeline pipeline;
 	/* The pipeline of the holes of video layers: it writes its color as it is (no blending). */
 	VkPipeline hole_pipeline;
+	/*
+	 * The short way for the plain rectangles: a shader that writes the item's color, premultiplied, which draws the
+	 * same pixels as the pipeline above for far less work; flat_pipeline does not blend (opaque ones), tint_pipeline
+	 * blends as the pipeline above (see-through ones).  Either is none when it could not be made (those items are
+	 * then drawn by the pipeline above).
+	 */
+	VkPipeline flat_pipeline;
+	VkPipeline tint_pipeline;
 	VkDescriptorPool descriptor_pool;
 	VkDescriptorSet set;
 	VkSampler sampler;
@@ -198,6 +208,18 @@ struct paint_gpu {
 	VkCommandBuffer command;
 	VkFence fence;
 
+	/*
+	 * The measuring and checking modes the environment asks for (diagnose.h): the state of the counters and the check
+	 * (NULL when neither is on) and the way the frame is drawn (PAINT_DRAW_*).  long_only is set while the check
+	 * records its second drawing, which draws every item by the long shader.
+	 */
+	struct paint_diagnose *diagnose;
+	int draw_mode;
+	int long_only;
+
+	/* Whether the list of the frame is the page's turned about the target (the caller sets it; such a frame is not compared with the one before). */
+	int turned;
+
 	/* The Vulkan call that failed last, for the error line. */
 	const char *operation;
 };
@@ -240,6 +262,9 @@ void paint_gpu_frame_done(struct paint_gpu *gpu, int submitted);
 /* What paint_gpu_frame_done is told when the caller did not say whether the frame was submitted. */
 #define PAINT_GPU_UNREPORTED	(-1)
 void paint_gpu_close(struct paint_gpu *gpu);
+
+/* Whether a staged instance is one the short way draws (vulkan.c). */
+int paint_instance_flat(const struct gpu_instance *instance);
 
 /* The offscreen image (vulkan.c). */
 VkResult paint_offscreen_open(struct paint_offscreen *offscreen, uint32_t width, uint32_t height);
