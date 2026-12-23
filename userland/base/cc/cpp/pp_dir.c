@@ -3148,7 +3148,7 @@ pop_source(
 }
 
 /*
- * Installs the macros that depend on the standard: __ZEDBSD_CC__ for all, __STDC_HOSTED__ for C90, install_c99_predefines for the later ones.
+ * Installs the macros that depend on the standard: __ZCC__ and its version for all, __STDC_HOSTED__ for C90, install_c99_predefines for the later ones.
  *
  * __STDC_HOSTED__ is a macro of C99 6.10.8, but C90 6.8.8 lets an
  * implementation predefine other names that begin with two underscores, so
@@ -3168,8 +3168,14 @@ install_standard_predefines(
 	struct pp_state *pp)
 {
 	/* Every standard tells the headers that this compiler reads them, unless -undef asked for none of the compiler's macros. */
-	if (pp->options->no_system_predefines == 0)
+	if (pp->options->no_system_predefines == 0) {
+		pp_define_option(pp, "__ZCC__", 0);
+		pp_define_option(pp, "__ZCC_MAJOR__=" ZC_DIGITS(ZC_VERSION_MAJOR), 0);
+		pp_define_option(pp, "__ZCC_MINOR__=" ZC_DIGITS(ZC_VERSION_MINOR), 0);
+
+		/* The earlier name of __ZCC__. */
 		pp_define_option(pp, "__ZEDBSD_CC__", 0);
+	}
 
 	/* With -fopenmp the program can test for OpenMP support. */
 	if (pp->options->openmp != 0)

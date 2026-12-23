@@ -195,6 +195,7 @@ dom_select_reset(
 
 	/* Remember the selected member, if any, for later changes of the list. */
 	((struct dom_element *)select)->select_selected = last != NULL ? &last->node : NULL;
+	dom_node_barrier(select, last);
 
 	/* Options whose selectedness this changed are styled again (:checked). */
 	if (changed)
@@ -269,6 +270,7 @@ dom_select_tree_changed(
 			owner = dom_option_select(node);
 			old = option->option_select;
 			option->option_select = owner;
+			dom_node_barrier(&option->node, owner);
 
 			/* Reconcile both cached and current owners after a membership change. */
 			if (old != owner) {
@@ -491,6 +493,7 @@ select_leave(
 	if (node != NULL) {
 		((struct dom_element *)node)->option_selected = 1;
 		element->select_selected = node;
+		dom_node_barrier(&element->node, node);
 		select_restyle(select);
 	}
 }
@@ -771,6 +774,7 @@ select_prefer(
 		node = dom_select_option_next(select, node);
 	}
 	((struct dom_element *)select)->select_selected = preferred;
+	dom_node_barrier(select, preferred);
 
 	/* Options this cleared are styled again (:checked). */
 	if (changed)

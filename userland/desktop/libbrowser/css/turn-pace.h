@@ -33,6 +33,10 @@
  * set while nothing but dear ones came since heavy_since, the last of them at
  * shared_at.  late tells that the step taken last came a frame or more after
  * its time, as when the drawing does not keep up.
+ *
+ * stepped_at is the time of that step, and frame how long a frame of the
+ * display is, as far as the steps of every frame have shown (that of 60 Hz at
+ * most).
  */
 struct css_turn_pace {
 	int level;
@@ -46,6 +50,8 @@ struct css_turn_pace {
 	double heavy_since;
 	double shared_at;
 	int late;
+	double stepped_at;
+	double frame;
 };
 
 void css_turn_pace_start(struct css_turn_pace *pace);

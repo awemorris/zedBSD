@@ -173,6 +173,8 @@ large C++ programs. The caller may also set it explicitly, as in `make BUILD_JOB
 | `environment.sh` | A file that sets `CC`, `CXX`, `AR`, `PKG_CONFIG` and so on |
 | `bin/zedbsd-*` | Compiler and tool wrappers that add the target, sysroot and link conventions |
 | `zedbsd.cmake` (and `zedbsd.cache`) | A CMake toolchain file |
+| `zedbsd-zcc.cmake` | A CMake toolchain file for zcc, on x86_64, arm64 and riscv64 (see below) |
+| `cmake/` | What the two toolchain files tell CMake about zedBSD and zcc |
 | `meson-cross.ini` (and `meson-native.ini`) | A Meson cross file |
 | `lib/` | The shared libraries programs link against (`libc.so`, and `libutil.so` on some architectures) |
 
@@ -181,6 +183,19 @@ The target triple is decided by `ARCHITECTURE` (`x86_64-unknown-zedbsd`, `i386-u
 `aarch64-unknown-zedbsd`, `riscv64-unknown-zedbsd` and `armv7-unknown-zedbsd-eabihf`). The CPU and floating-point flags come from the platform's `ZCC_DEFAULT_TARGET_FLAGS`
 (without `--target`), because the i386-family platforms share one triple. `userland.mk` also reads this
 file, and the ports tree uses the same cross environment.
+
+`zedbsd.cmake` compiles with clang. `zedbsd-zcc.cmake` compiles C and assembler files with zcc, the C compiler of this
+tree, and C++ files with clang. It uses the host's zcc in `build/zcc`, which `make toolchain-zcc` builds, and the sysroot
+of the platform, and is chosen on CMake's command line:
+
+```sh
+make toolchain-zcc
+make cross-env
+cmake -S SOURCE -B OUTPUT -DCMAKE_TOOLCHAIN_FILE="$PWD/build/x86_64/cross/zedbsd-zcc.cmake"
+```
+
+CMake calls the compiler `ZCC`. A CMake that does not know that name works too, because the files in `cmake/` describe
+the compiler.
 
 **`foreign.mk`** has targets for the host side, not for building a zedBSD platform: `mikuscape-win32` and
 `terminal-win32` (Windows). The Keiland desktop's Linux and FreeBSD builds are not part of the zedBSD build: they are
@@ -380,7 +395,7 @@ installs them into `build/zcc/bin/`: `cc`, `cpp`, `as` and `ld` (from `userland/
 | File | Contents |
 |---|---|
 | `zcc.mk` | `toolchain-zcc` (build the tools above) and the switch of the userland's commands: with `USERLAND_TOOLCHAIN=zcc`, `USERLAND_CC`, `USERLAND_AS`, `USERLAND_LD`, `USERLAND_AR`, `USERLAND_RANLIB`, `USERLAND_NM`, `USERLAND_READELF`, `USERLAND_STRIP`, `USERLAND_OBJCOPY` and `USERLAND_OBJDUMP` name these tools |
-| `sysroot.mk` | With `USERLAND_TOOLCHAIN=zcc`, gives the libc and sysroot targets of the platform the commands of zcc (target-specific `CC`, `LD`, `AR`, `NM` and `READELF`) and links the program that checks the sysroot without a linker script, which the linker of zcc does not read. It is read after the platform's `libc.mk` and `sysroot.mk` |
+| `sysroot.mk` | With `USERLAND_TOOLCHAIN=zcc`, gives the libc and sysroot targets of the platform the commands of zcc (target-specific `CC`, `LD`, `AR`, `NM` and `READELF`) and links the program that checks the sysroot without a linker script, which the linker of zcc does not read. Those targets also depend, order-only, on zcc's own stamp, so zcc is brought up to date before they are made. It is read after the platform's `libc.mk` and `sysroot.mk` |
 | `Makefile` | A stand-alone entry point (`make -C mk/toolchain-zcc`, which builds `toolchain-zcc`) |
 
 `USERLAND_TOOLCHAIN` (`llvm` by default, set in `mk/config.mk`) chooses the commands that build libc, the sysroot and the

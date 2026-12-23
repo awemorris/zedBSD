@@ -2476,7 +2476,12 @@ void css_motions_drop_tree(struct css_motions *motions, const struct dom_node *n
 int css_motions_mark(struct css_motions *motions, int (*seen)(void *context, const struct dom_element *element), void *context);
 /* Tells what the table has of a pseudo-element: 0 no record, 1 one that moves nothing but its transform and what is only painted of it, -1 any other. */
 int css_motions_pseudo_moves(const struct css_motions *motions, const struct dom_element *element, int pseudo);
-/* The milliseconds until the next step of the animations that only turn (at least 1); 0 when none turns, -1 when the test says all that turn are out of sight. */
+/* Whether an animation that asks for no frames is to change now, as its delay or its time is over (the next mark notes it). */
+int css_motions_change_due(const struct css_motions *motions);
+/*
+ * The milliseconds until the next step of the animations that only turn, or the end of one (at least 1); 0 when there is none, -1 when
+ * the test says all that turn are out of sight.
+ */
 int css_motions_turn_rest(const struct css_motions *motions, int (*seen)(void *context, const struct dom_element *element), void *context);
 /* Whether the next mark takes a step of the animations that only turn, when any is in sight. */
 int css_motions_turn_due(const struct css_motions *motions);

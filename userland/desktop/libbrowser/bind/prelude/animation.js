@@ -1600,7 +1600,9 @@
             }
             var v2 = REFLECT_GET(target, key, target);
             return typeof v2 === 'function' ? FUNCTION_BIND(v2, target) : v2;
-          }
+          },
+          // A property is set on the declaration itself, whose setters refuse to change a computed one.
+          set: function (target, key, value) { return REFLECT_SET(target, key, value, target); }
         });
       });
     }

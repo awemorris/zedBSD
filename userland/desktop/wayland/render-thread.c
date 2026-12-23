@@ -49,7 +49,7 @@ static void render_fences_take(struct kwl_render_thread *render, struct kwl_rend
 static void render_presents_give(struct kwl_render_thread *render, const struct kwl_render_job *job, const struct kwl_render_outcome *outcome, struct kwl_shown_present **taken);
 static void render_present_give(struct kwl_render_thread *render, uint64_t number, unsigned key, struct kwl_shown_present *present, VkResult result);
 static void render_shown_now(struct kwl_render_thread *render, const struct kwl_render_message *completion);
-static void render_shown_post(struct kwl_render_thread *render, uint64_t number, unsigned key, VkResult result);
+static void render_shown_post(struct kwl_render_thread *render, uint64_t number, unsigned key, VkResult result, unsigned judged);
 static int render_present_queued(VkResult result);
 static struct kwl_shown_present *shown_spare_take(struct kwl_shown *shown);
 static void shown_spare_put(struct kwl_shown *shown, struct kwl_shown_present *present);
@@ -822,7 +822,7 @@ kwl_shown_step(
 		shown_unlink(shown, present);
 		if (result != VK_SUCCESS) {
 			shown->counts.failed++;
-			render_shown_post(shown->render, present->number, present->key, result);
+			render_shown_post(shown->render, present->number, present->key, result, 0U);
 			shown->ops.destroy(shown->context, present->fence);
 			free(present);
 			continue;
@@ -830,7 +830,7 @@ kwl_shown_step(
 
 		/* Shown, with the present's own result. */
 		shown->counts.shown++;
-		render_shown_post(shown->render, present->number, present->key, present->result);
+		render_shown_post(shown->render, present->number, present->key, present->result, 1U);
 
 		/* Reset for its next present; one that cannot be is destroyed instead of being spare. */
 		result = shown->ops.reset(shown->context, present->fence);
@@ -1636,14 +1636,14 @@ render_present_give(
 
 	/* No fence: told now, with what came of the present. */
 	if (present == NULL) {
-		render_shown_post(render, number, key, result);
+		render_shown_post(render, number, key, result, 0U);
 		return;
 	}
 
 	/* Not queued: the fence is untouched and spare again; the present is told failed. */
 	if (!queued) {
 		shown_spare_put(render->shown, present);
-		render_shown_post(render, number, key, result);
+		render_shown_post(render, number, key, result, 0U);
 		return;
 	}
 
@@ -1677,7 +1677,7 @@ render_shown_now(
 	result = outcome->present_result;
 	if (outcome->result != VK_SUCCESS)
 		result = outcome->result;
-	render_shown_post(render, completion->number, KWL_RENDER_SHOWN_OUTPUT, result);
+	render_shown_post(render, completion->number, KWL_RENDER_SHOWN_OUTPUT, result, 0U);
 
 	/* Each head's present. */
 	for (index = 0U; index < KWL_RENDER_HEADS; index++) {
@@ -1690,7 +1690,7 @@ render_shown_now(
 			result = VK_ERROR_INITIALIZATION_FAILED;
 		if (outcome->result != VK_SUCCESS)
 			result = outcome->result;
-		render_shown_post(render, completion->number, 1U + index, result);
+		render_shown_post(render, completion->number, 1U + index, result, 0U);
 	}
 }
 
@@ -1704,7 +1704,8 @@ render_shown_post(
 	struct kwl_render_thread *render,
 	uint64_t number,
 	unsigned key,
-	VkResult result)
+	VkResult result,
+	unsigned judged)
 {
 	struct kwl_render_message *message;
 
@@ -1721,6 +1722,7 @@ render_shown_post(
 	message->want_kind = KWL_RENDER_FRAME;
 	message->shown_key = key;
 	message->result = result;
+	message->judged = judged;
 	render_post(render, message);
 }
 
@@ -1854,7 +1856,7 @@ shown_fail_all(
 
 		/* Told failed, and gone with its fence. */
 		shown->counts.failed++;
-		render_shown_post(shown->render, present->number, present->key, result);
+		render_shown_post(shown->render, present->number, present->key, result, 0U);
 		shown->ops.destroy(shown->context, present->fence);
 		free(present);
 	}

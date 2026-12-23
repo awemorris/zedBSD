@@ -62,6 +62,7 @@ static int remote_navigate(struct vm_realm *realm, vm_value this_value, const vm
 static int remote_info(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int remote_frame_at(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int remote_self(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int remote_parent(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int remote_detach(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int remote_detached(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int remote_blocked(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -265,7 +266,7 @@ static const char remote_source[] =
 	"  function index(k) { var n; if (typeof k !== 'string') return -1; n = +k >>> 0; return '' + n === k ? n : -1; }\n"
 	"  // The proxy of the window of another agent a number names: made once, from the proxy its relation goes through.\n"
 	"  function windowOf(n, from) { var p = known[n]; if (p === undefined) { p = make(WINDOW, n, from); known[n] = p; } return p; }\n"
-	"  function lookup(n, via) { return windowOf(n, via === TOP ? g.top : g.parent); }\n"
+	"  function lookup(n, via) { return windowOf(n, via === TOP ? g.top : native.parent()); }\n"
 	"  function make(kind, frame, owner) {\n"
 	"    var proxy, location, post, replace, noop;\n"
 	"    function closed() { return native.info(kind, frame, 0) !== 0; }\n"
@@ -275,7 +276,7 @@ static const char remote_source[] =
 	"      if (i >= native.info(kind, frame, 1)) return undefined;\n"
 	"      r = native.frameAt(kind, frame, i);\n"
 	"      if (typeof r !== 'number') return r;\n"
-	"      if (r === native.self(1)) return g.parent;\n"
+	"      if (r === native.self(1)) return native.parent();\n"
 	"      return windowOf(r, proxy);\n"
 	"    }\n"
 	"    function go(url, replacing, what) {\n"
@@ -900,6 +901,7 @@ bind_remote_ready(
 		{ "info", 3, remote_info },
 		{ "frameAt", 3, remote_frame_at },
 		{ "self", 1, remote_self },
+		{ "parent", 0, remote_parent },
 		{ "detach", 1, remote_detach },
 		{ "detached", 1, remote_detached },
 		{ "blocked", 0, remote_blocked },
@@ -1315,6 +1317,24 @@ remote_self(
 		return 0;
 	*result = vm_value_number((double)window->host.remote->self(window->host.remote_context, (int)which));
 	return 0;
+}
+
+/* parent(): what the window's parent attribute gives, which a page may have replaced. */
+static int
+remote_parent(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+
+	UNUSED_PARAMETER(this_value);
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+	window = bind_window_of(realm);
+	return bind_frame_relative(realm, window, window, 0, result);
 }
 
 /* detach(buffer): an ArrayBuffer transferred with a message keeps no bytes. */

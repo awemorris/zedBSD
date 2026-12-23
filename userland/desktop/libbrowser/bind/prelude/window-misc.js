@@ -19,7 +19,6 @@
   if (!('isSecureContext' in g)) {
     OBJECT_DEFINE_PROPERTY(g, 'isSecureContext', {
       get: function isSecureContext() { return secureContext(); },
-      set: function (v) { OBJECT_DEFINE_PROPERTY(g, 'isSecureContext', { __proto__: null, value: v, writable: true, configurable: true, enumerable: true }); },
       configurable: true, enumerable: true
     });
   }

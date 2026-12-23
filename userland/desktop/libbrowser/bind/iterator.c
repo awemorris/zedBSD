@@ -287,6 +287,7 @@ iterator_adjust(
 		node = iterator_following(removed, state->root, 0);
 		if (node != NULL) {
 			pointer->node = node;
+			vm_heap_barrier(node->document->heap, &state->cell, node);
 			return;
 		}
 	}
@@ -304,6 +305,7 @@ iterator_adjust(
 	/* Both fallback paths represent the cursor after its new surviving node. */
 	pointer->node = node;
 	pointer->before = 0;
+	vm_heap_barrier(removed->document->heap, &state->cell, node);
 
 	/* Succeeded: the repaired position remains in the iterator collection. */
 	return;
@@ -495,6 +497,7 @@ iterator_move(
 		/* The original argument remains traced while pre-removal repair can replace candidate.node. */
 		state->candidate.node = node;
 		state->pending = node;
+		vm_heap_barrier(realm->heap, &state->cell, node);
 		status = iterator_filter(realm, state, node, &accepted);
 		if (status != 0) {
 			state->candidate.node = NULL;

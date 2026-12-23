@@ -4496,8 +4496,7 @@ parser_all(
 
 	/*
 	 * Every longhand takes it, but direction (and unicode-bidi, which this pass does not know).  The flow-relative ones are left
-	 * out: the cascade gives them a physical property, which the list has already (a revert of one would find no user agent
-	 * declaration of its own name, and so undo the physical one's).
+	 * out: the cascade gives them a physical property, which the list has already.
 	 */
 	for (property = 0; property < CSS_PROP_COUNT; property++) {
 		if (property == CSS_PROP_DIRECTION || property == CSS_PROP_OVERFLOW_INLINE || property == CSS_PROP_OVERFLOW_BLOCK ||

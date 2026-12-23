@@ -480,13 +480,14 @@ page_trace_slot(
 		vm_heap_visit(heap, slot);
 }
 
-/* Visits the cells the page's own fields refer to: the document, the focus, the pointers' elements, the autofocus candidates and the frames' documents laid out. */
+/* Visits the cells the page's own fields refer to: the document, the focus, the pointers' elements, the autofocus candidates, the frames' documents laid out and the elements whose sheet's event waits. */
 static void
 page_trace(
 	struct vm_heap *heap,
 	void *context)
 {
 	struct page_pointer_state *pointer;
+	struct page_link_event *events;
 	struct page *page;
 	size_t index;
 	size_t chain;
@@ -524,6 +525,11 @@ page_trace(
 		page_trace_slot(heap, (struct vm_cell **)&page->autofocus[index]);
 	for (index = 0; index < PAGE_CHILD_TREES; index++)
 		page_trace_slot(heap, (struct vm_cell **)&page->child_trees[index].document);
+
+	/* The link and style elements whose load or error event waits: a script may have taken them out of the document since. */
+	events = page->link_events.items;
+	for (index = 0; index < page->link_events.count; index++)
+		page_trace_slot(heap, (struct vm_cell **)&events[index].element);
 }
 
 /*
@@ -4857,12 +4863,20 @@ page_animation_catch_up(
 	void *context)
 {
 	struct page *page;
+	int moves;
 
 	page = context;
 	if (page->now <= page->motion_time)
 		return;
 	page->motion_time = page->now;
-	if (page->motions != NULL && css_motions_running(page->motions))
+	if (page->motions == NULL)
+		return;
+
+	/* One that asks for no frames changes too as its delay or its time ends, which is when its events come. */
+	moves = css_motions_running(page->motions);
+	if (!moves)
+		moves = css_motions_change_due(page->motions);
+	if (moves)
 		(void)css_motions_mark(page->motions, NULL, NULL);
 }
 

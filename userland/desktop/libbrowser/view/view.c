@@ -398,10 +398,10 @@ struct browser_view {
 	struct paint_scene *cpu_kept_scene;
 	layout_unit cpu_kept_scroll_y;
 	layout_unit cpu_kept_pin_scroll;
-	/* The frame of another agent the pointer's press went into, which the keys go to (0: the page). */
-	uint64_t input_frame;
 	/* The frame of another agent the mouse's press went into, which has the mouse while a button is held (0: the page has it). */
 	uint64_t press_frame;
+	/* When the program handed over the input that runs now, which waited for the view's own thread (0: it did not wait). */
+	int64_t input_us;
 	/* The frame of another agent the mouse's last input went to (0: the page), which is told when the mouse leaves it. */
 	uint64_t hover_frame;
 	struct paint_scene *scene;
@@ -633,6 +633,8 @@ static int view_refuses_top_data(struct browser_view *view, const char *href);
 static int view_link_runs_script(const char *href);
 static void view_before_unload(struct browser_view *view);
 static int view_key_default(struct browser_view *view, const char *key, const char *text, uint32_t modifiers);
+static void view_focus_chosen(struct browser_view *view, int into_frame);
+static int view_input_meant(const struct browser_view *view);
 static int view_key_named(const char *key);
 static int view_move_focus(struct browser_view *view, int backward);
 static int view_activate(struct browser_view *view, int space);
@@ -2266,6 +2268,7 @@ view_pointer_button_run(
 	uint32_t contact)
 {
 	struct page_pointer pointer;
+	const struct dom_element *focused;
 	float distance_x;
 	float distance_y;
 	const char *type;
@@ -2296,10 +2299,8 @@ view_pointer_button_run(
 	held = before != 0U;
 	if (pressed)
 		held = (before & ~bit) != 0U;
-	if (pressed && !held) {
-		view->input_frame = 0;
+	if (pressed && !held)
 		view->press_frame = 0;
-	}
 	type = "mouseup";
 	if (pressed)
 		type = "mousedown";
@@ -2344,6 +2345,7 @@ view_pointer_button_run(
 			return error;
 		view_pointer_at(view, x, y, button, modifiers, &pointer);
 		pointer.contact = contact;
+		focused = page_focused_element(view->page);
 		if (contact != 0U) {
 			/* A tap's press or release: the mouse events only (the finger's pointer events were told). */
 			error = page_pointer_compat(view->page, pressed ? PAGE_POINTER_PRESS : PAGE_POINTER_RELEASE, contact, &pointer, &canceled);
@@ -2352,6 +2354,10 @@ view_pointer_button_run(
 		} else {
 			error = page_pointer_mouse(view->page, PAGE_POINTER_RELEASE, &pointer, &canceled);
 		}
+
+		/* A listener of the press that moved the focus moved the keys, whatever a frame says of a press before. */
+		if (pressed && view->front != NULL && page_focused_element(view->page) != focused)
+			view_remotes_page_pressed(view_frames_remotes(view_front_frames(view->front)));
 		if (error != 0)
 			return error;
 	}
@@ -2378,6 +2384,12 @@ view_pointer_button_run(
 			error = page_focus_pressed(view->page, pointer.x, pointer.y);
 		else
 			error = page_focus_at(view->page, pointer.x, pointer.y);
+
+		/* The keys go where the press left the focus, whatever a frame says of a press before. */
+		if (view->front != NULL) {
+			view_remotes_page_pressed(view_frames_remotes(view_front_frames(view->front)));
+			view_focus_chosen(view, 0);
+		}
 		if (error == 0)
 			error = page_list_box_press(view->page, &pointer);
 		if (error != 0)
@@ -3097,13 +3109,15 @@ browser_view_key(
 {
 	struct bind_key event;
 	struct bind_key typed;
-	struct view_frames *frames;
+	uint64_t frame;
+	uint64_t before;
 	const char *type;
 	int canceled;
 	int handled;
 	int typing;
 	int entering;
 	int armed;
+	int meant;
 	int error;
 	int windowed;
 
@@ -3117,16 +3131,21 @@ browser_view_key(
 	/* The page's clock first: its handlers read it. */
 	view_page_time_sync(view);
 
-	/* A frame of another agent pressed last takes the keys while it lasts. */
-	if (view->input_frame != 0 && view->front != NULL) {
+	/* A key that waited from before the document that has the focus got it was meant for another: it is nobody's now. */
+	frame = view_focus_settle(view);
+	meant = view_input_meant(view);
+	if (!meant)
+		return 0;
+
+	/* The frame of another agent that has the focus takes the keys, and the page hears nothing of them. */
+	if (frame != 0) {
 		type = "keyup";
 		if (pressed)
 			type = "keydown";
-		frames = view_front_frames(view->front);
-		error = view_remotes_key(view_frames_remotes(frames), view->input_frame, type, key, code, repeat, view_bind_modifiers(modifiers));
+		error = view_remotes_key(view_frames_remotes(view_front_frames(view->front)), frame, type, key, code, text, repeat,
+		    view_bind_modifiers(modifiers), view_history_of_key(key != NULL ? key : "", modifiers));
 		if (error != ENOENT)
 			return 0;
-		view->input_frame = 0;
 	}
 
 	/* The key as the page sees it (a missing name is empty). */
@@ -3203,10 +3222,18 @@ browser_view_key(
 		}
 	}
 
-	/* The key's default action. */
+	/* The key's default action (what the listeners did with the focus is told first: it is not the person's choice). */
+	before = view_focus_settle(view);
 	error = view_key_default(view, event.key, text, modifiers);
 	if (error != 0)
 		return error;
+
+	/* Tab that took the focus into a frame, or out of one, took the keys typed since there. */
+	if (strcmp(event.key, "Tab") == 0) {
+		frame = view_focus_settle(view);
+		if (frame != before)
+			view_focus_chosen(view, 1);
+	}
 
 	/* Succeeded: the key is carried out. */
 	return 0;
@@ -3239,14 +3266,67 @@ browser_view_focus(
 	if (view->page == NULL)
 		return 0;
 
-	/* The page's. */
+	/* The page's, and the frame's of another agent that has the page's focus. */
 	error = page_window_focus(view->page, focused);
 	if (error != 0)
 		return error;
+	(void)view_focus_settle(view);
 	view_changed(view);
 
 	/* Succeeded: the focus is told. */
 	return 0;
+}
+
+/* Tells the view when the program handed over the input that is about to run on the view's own thread (0: it did not wait). */
+void
+view_set_input_time(
+	struct browser_view *view,
+	int64_t input_us)
+{
+	view->input_us = input_us;
+}
+
+/* Tells the frames of other agents which of them has the focus of the page, and reports the one a key goes to (0: the page). */
+uint64_t
+view_focus_settle(
+	struct browser_view *view)
+{
+	/* Only a view of its own threads has frames of other agents. */
+	if (view->front == NULL)
+		return 0;
+	return view_remotes_focus(view_frames_remotes(view_front_frames(view->front)), view->page, view->has_focus);
+}
+
+/*
+ * The input that runs, a press or Tab, moved the focus as the person meant:
+ * what was typed since it was made is for the document it left the keys to.
+ * Without into_frame only the page's own document counts: a frame that has the
+ * focus after a press of the page has it by a listener's doing.
+ */
+static void
+view_focus_chosen(
+	struct browser_view *view,
+	int into_frame)
+{
+	uint64_t frame;
+
+	/* Where it went; an input that did not wait needs no more. */
+	frame = view_focus_settle(view);
+	if (view->front == NULL || view->input_us == 0)
+		return;
+	if (frame == 0 || into_frame)
+		view_remotes_chosen(view_frames_remotes(view_front_frames(view->front)), view->input_us);
+}
+
+/* Tells whether the text input that runs was made while the document that has the keys now (view_focus_settle) had them. */
+static int
+view_input_meant(
+	const struct browser_view *view)
+{
+	/* An input that did not wait is. */
+	if (view->front == NULL || view->input_us == 0)
+		return 1;
+	return view_remotes_meant(view_frames_remotes(view_front_frames(view->front)), view->input_us);
 }
 
 /*
@@ -3287,6 +3367,7 @@ browser_view_focus_field(
 		return -focused;
 	if (focused == 0)
 		return ENOENT;
+	(void)view_focus_settle(view);
 	view_changed(view);
 
 	/* In view. */
@@ -3480,6 +3561,8 @@ browser_view_compose(
 	int begin,
 	int end)
 {
+	uint64_t frame;
+	int meant;
 	int cursor;
 	int error;
 	int windowed;
@@ -3494,8 +3577,16 @@ browser_view_compose(
 	/* The page's clock first: its handlers read it. */
 	view_page_time_sync(view);
 
-	/* No page has nothing to compose in. */
+	/* No page has nothing to compose in, and a frame of another agent that has the keys has the text too: it is not the page's. */
 	if (view->page == NULL)
+		return 0;
+	frame = view_focus_settle(view);
+	if (frame != 0)
+		return 0;
+
+	/* What was composed before the page got the focus was meant for the frame that had it. */
+	meant = view_input_meant(view);
+	if (!meant)
 		return 0;
 
 	/* The cursor: its end, its begin, or none (the text's end); the chosen part runs from begin to end when both are given. */
@@ -3532,6 +3623,8 @@ browser_view_commit_text(
 	uint32_t delete_before,
 	uint32_t delete_after)
 {
+	uint64_t frame;
+	int meant;
 	int error;
 	int windowed;
 
@@ -3545,8 +3638,16 @@ browser_view_commit_text(
 	/* The page's clock first: its handlers read it. */
 	view_page_time_sync(view);
 
-	/* No page has nothing to commit to. */
+	/* No page has nothing to commit to, and a frame of another agent that has the keys has the text too: it is not the page's. */
 	if (view->page == NULL)
+		return 0;
+	frame = view_focus_settle(view);
+	if (frame != 0)
+		return 0;
+
+	/* What was composed before the page got the focus was meant for the frame that had it. */
+	meant = view_input_meant(view);
+	if (!meant)
 		return 0;
 
 	/* A missing text commits only the deletion. */
@@ -4988,6 +5089,10 @@ view_route_pointer(
 	pointer.delta_y = (double)delta_y;
 	frames = view_front_frames(view->front);
 	order = strcmp(type, "mousedown");
+	if (order == 0) {
+		/* The frames hear where the focus went until now before the press, which may move it. */
+		(void)view_focus_settle(view);
+	}
 	if (contact != 0U) {
 		/* A tap's press or release is the frame's mouse events of the finger. */
 		what = VIEW_REMOTE_TAP_RELEASE;
@@ -5002,10 +5107,10 @@ view_route_pointer(
 		return 0;
 	}
 
-	/* A press makes the frame the keys' and the held mouse's too. */
+	/* A press makes the frame the held mouse's too (one the frame could not take is lost, and is not the page's), and what is typed since is the frame's. */
 	if (order == 0) {
-		view->input_frame = frame;
 		view->press_frame = frame;
+		view_focus_chosen(view, 1);
 	}
 
 	/* Reports that the frame of another agent took the input. */
@@ -9250,6 +9355,7 @@ view_key_default(
 	int ctrl;
 	int meta;
 	int shift;
+	int action;
 	int pressable;
 	int handled;
 	int error;
@@ -9293,34 +9399,11 @@ view_key_default(
 		}
 	}
 
-	/* The history, reloading and stopping, with or without a page (a failure goes to the load callback). */
-	switch (named) {
-	case VIEW_KEY_BACK:
-		(void)browser_view_go(view, -1);
+	/* The history, reloading and stopping, with or without a page. */
+	action = view_history_of_key(key, modifiers);
+	if (action != VIEW_HISTORY_NONE) {
+		view_history_do(view, action);
 		return 0;
-	case VIEW_KEY_FORWARD:
-		(void)browser_view_go(view, 1);
-		return 0;
-	case VIEW_KEY_LEFT:
-		if (alt)
-			(void)browser_view_go(view, -1);
-		return 0;
-	case VIEW_KEY_RIGHT:
-		if (alt)
-			(void)browser_view_go(view, 1);
-		return 0;
-	case VIEW_KEY_REFRESH:
-		(void)browser_view_go(view, 0);
-		return 0;
-	case VIEW_KEY_R:
-		if (ctrl)
-			(void)browser_view_go(view, 0);
-		return 0;
-	case VIEW_KEY_STOP:
-		view_stop_load(view, 1);
-		return 0;
-	default:
-		break;
 	}
 
 	/* The rest need a page, and neither Alt nor Meta. */
@@ -9380,6 +9463,56 @@ view_key_default(
 	return 0;
 }
 
+/* Finds which of the view's own actions a key asks for with the modifiers held: the history, reloading and stopping (VIEW_HISTORY_NONE for every other). */
+int
+view_history_of_key(
+	const char *key,
+	uint32_t modifiers)
+{
+	/* The keys of the history alone, the arrows with Alt and R with Control. */
+	switch (view_key_named(key)) {
+	case VIEW_KEY_BACK:
+		return VIEW_HISTORY_BACK;
+	case VIEW_KEY_FORWARD:
+		return VIEW_HISTORY_FORWARD;
+	case VIEW_KEY_LEFT:
+		if ((modifiers & BROWSER_MOD_ALT) != 0U)
+			return VIEW_HISTORY_BACK;
+		return VIEW_HISTORY_NONE;
+	case VIEW_KEY_RIGHT:
+		if ((modifiers & BROWSER_MOD_ALT) != 0U)
+			return VIEW_HISTORY_FORWARD;
+		return VIEW_HISTORY_NONE;
+	case VIEW_KEY_REFRESH:
+		return VIEW_HISTORY_RELOAD;
+	case VIEW_KEY_R:
+		if ((modifiers & BROWSER_MOD_CTRL) != 0U)
+			return VIEW_HISTORY_RELOAD;
+		return VIEW_HISTORY_NONE;
+	case VIEW_KEY_STOP:
+		return VIEW_HISTORY_STOP;
+	default:
+		return VIEW_HISTORY_NONE;
+	}
+}
+
+/* Does one of the view's own actions of a key (a failure goes to the load callback). */
+void
+view_history_do(
+	struct browser_view *view,
+	int action)
+{
+	/* A step of the history, the page again, or the load stopped. */
+	if (action == VIEW_HISTORY_BACK)
+		(void)browser_view_go(view, -1);
+	else if (action == VIEW_HISTORY_FORWARD)
+		(void)browser_view_go(view, 1);
+	else if (action == VIEW_HISTORY_RELOAD)
+		(void)browser_view_go(view, 0);
+	else if (action == VIEW_HISTORY_STOP)
+		view_stop_load(view, 1);
+}
+
 /* Finds which of the keys with a default action a DOM key name is (VIEW_KEY_OTHER for the rest). */
 static int
 view_key_named(
@@ -9405,6 +9538,7 @@ view_move_focus(
 	struct browser_view *view,
 	int backward)
 {
+	int left;
 	int error;
 
 	/* The order of the elements is the page's as it is laid out now. */
@@ -9413,7 +9547,7 @@ view_move_focus(
 		return error;
 
 	/* The move. */
-	error = page_focus_move(view->page, backward);
+	error = page_focus_move(view->page, backward, &left);
 	if (error != 0)
 		return error;
 	view_changed(view);
