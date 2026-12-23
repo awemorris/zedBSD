@@ -405,7 +405,10 @@ source of suffix
 while compiling it, listing the source and every header it included.
 The compiling goes on.
 The option has none on an assembly source of suffix
-.BR .s .
+.B .s
+or on a preprocessed source (suffix
+.B .i
+or \fB\-x c-cpp-output\fR), which has no headers to list.
 The name of the dependency file is the one given with
 .BR \-MF ,
 or else the name of the file the source makes with the suffix replaced by
@@ -478,6 +481,7 @@ preprocessed text: to the standard output, to the file named by
 .B \-o
 when there is exactly one file operand, or to the file named by
 .BR \-MF .
+A preprocessed source has no rule, and nothing is written for it.
 The option cannot be used with
 .B \-c
 or

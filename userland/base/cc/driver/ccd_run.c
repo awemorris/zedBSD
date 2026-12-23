@@ -880,11 +880,15 @@ preprocess_operand(
 	char *object_path;
 	char *file_name;
 	int status;
+	int with_rule;
 
 	/* -o names the output when one operand makes one; otherwise the text goes to the standard output. */
 	output = "-";
 	if (single_file != 0 && options->output != NULL)
 		output = options->output;
+
+	/* A preprocessed source (.i) has no headers to list, so -MD, -MMD, -M and -MM make no rule for it, as other compilers do. */
+	with_rule = (options->dependencies != CCD_DEPS_NONE && language != CCD_LANG_PREPROCESSED);
 
 	/* Opens the source; a failure was reported. */
 	errors_before = diag->error_count;
@@ -903,7 +907,7 @@ preprocess_operand(
 		object_path = zc_xstrdup(output);
 	else
 		object_path = zc_path_with_suffix(operand->text, ".o");
-	if (status == 0 && options->dependencies != CCD_DEPS_NONE)
+	if (status == 0 && with_rule != 0)
 		make_dependencies(options, pp, operand->text, object_path, &rule);
 
 	/* -dM writes the macros defined at the end in place of the text. */
@@ -919,7 +923,7 @@ preprocess_operand(
 		status = write_text(output, &text, diag);
 
 	/* Writes the rule after the text: where -MF says, else to the output for -M and -MM, else next to the output or, without one, in the current directory. */
-	if (status == 0 && options->dependencies != CCD_DEPS_NONE) {
+	if (status == 0 && with_rule != 0) {
 		if (options->dependency_only != 0 && options->dependency_file == NULL)
 			file_name = zc_xstrdup(output);
 		else if (strcmp(output, "-") != 0)
@@ -968,10 +972,10 @@ process_c_operand(
 	if (pp == NULL)
 		return -1;
 
-	/* Compiles it to assembly text, and writes the dependencies while the preprocessor still knows its headers; the rule is for the file -o names (the object, the assembly text, or the linked program) when there is one source, as other compilers do. */
+	/* Compiles it to assembly text, and writes the dependencies while the preprocessor still knows its headers; the rule is for the file -o names (the object, the assembly text, or the linked program) when there is one source, as other compilers do.  A preprocessed source (.i) has no headers to list and gets no rule, also as they do. */
 	zc_buf_init(&assembly);
 	status = compile_to_assembly(options, pp, operand->text, &assembly, diag);
-	if (status == 0 && options->dependencies != CCD_DEPS_NONE) {
+	if (status == 0 && options->dependencies != CCD_DEPS_NONE && language != CCD_LANG_PREPROCESSED) {
 		object_path = output_name(options, operand->text, ".o", single_file);
 		dependencies_status = write_dependencies(options, pp, operand->text, object_path, diag);
 		free(object_path);
