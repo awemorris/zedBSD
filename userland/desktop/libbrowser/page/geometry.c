@@ -3747,7 +3747,7 @@ geometry_child_lend(
 	}
 
 	/* A new one. */
-	status = page_lend_layout(page, &lease->own, engine, document, width, height, scroll_x, scroll_y, NULL);
+	status = page_lend_layout(page, &lease->own, engine, document, width, height, scroll_x, scroll_y, NULL, &epoch);
 	if (status != 0) {
 		layout_release(&lease->own);
 		return status;

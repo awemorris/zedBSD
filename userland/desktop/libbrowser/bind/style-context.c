@@ -51,11 +51,14 @@ struct style_context_args {
 	/* The pseudo-element asked for (CSS_PSEUDO_ELEMENT_*; 0: the element itself), and a view transition's name. */
 	int pseudo;
 	const struct vm_string *name;
+	/* Set when a style computed asked for a query container. */
+	int contained;
 };
 
 static void style_context_destroy(struct bind_style_context *context);
 static int style_context_control_validity(void *argument, struct dom_element *element);
 static int style_context_compute_for(struct bind_window *window, struct dom_element *element, int pseudo, const struct vm_string *name, struct css_style *style);
+static int style_context_compute_once(struct bind_window *window, struct dom_element *element, int pseudo, const struct vm_string *name, struct css_style *style, int *contained);
 static int style_context_compute_work(void *argument);
 static int style_context_gather(struct bind_style_context *context, struct bind_window *window);
 static int style_context_add(struct bind_style_context *context, struct dom_element *element);
@@ -169,6 +172,7 @@ bind_style_context_engine(
 		}
 		context->heap = window->realm->heap;
 		css_engine_set_control_check(context->engine, bind_control_check, NULL);
+		css_engine_set_container_lookup(context->engine, css_engine_container_size, context->engine);
 		error = bind_reflection_base(window->document, &context->base);
 		if (error == ENOMEM) {
 			style_context_destroy(context);
@@ -365,7 +369,11 @@ bind_style_context_compute_pseudo(
 	return error;
 }
 
-/* Computes the style of a connected child or of its pseudo-element (pseudo 0: the element's). */
+/*
+ * Computes the style of a connected child or of its pseudo-element (pseudo 0:
+ * the element's).  One that asked for a query container is computed again once
+ * the frame is laid out, which tells the engine the containers' sizes.
+ */
 static int
 style_context_compute_for(
 	struct bind_window *window,
@@ -373,6 +381,60 @@ style_context_compute_for(
 	int pseudo,
 	const struct vm_string *name,
 	struct css_style *style)
+{
+	struct dom_document *document;
+	struct vm_heap *heap;
+	struct vm_cell *roots[2];
+	double width;
+	double height;
+	int contained;
+	int error;
+
+	/* The style as the engine knows the containers now. */
+	error = style_context_compute_once(window, element, pseudo, name, style, &contained);
+	if (error != 0)
+		return error;
+	if (!contained || window->host.child_document_size == NULL || window->frame == NULL)
+		return 0;
+
+	/* The element and its document stay alive across the layout. */
+	heap = window->realm->heap;
+	document = element->node.document;
+	roots[0] = &document->node.cell;
+	roots[1] = &element->node.cell;
+	error = vm_heap_add_root(heap, &roots[0]);
+	if (error != 0)
+		return error;
+	error = vm_heap_add_root(heap, &roots[1]);
+	if (error != 0) {
+		vm_heap_remove_root(heap, &roots[0]);
+		return error;
+	}
+
+	/* The frame is laid out as it is now (a layout kept of it serves), and the style computed with the sizes it gives. */
+	window->host.child_document_size(window->host.context, window, &width, &height);
+	if (document->view != window)
+		error = ENOENT;
+	else
+		error = style_context_compute_once(window, element, pseudo, name, style, &contained);
+	vm_heap_remove_root(heap, &roots[1]);
+	vm_heap_remove_root(heap, &roots[0]);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the style as the frame's layout measures it. */
+	return 0;
+}
+
+/* Computes a connected child's style, or its pseudo-element's, once; *contained says whether it asked for a query container. */
+static int
+style_context_compute_once(
+	struct bind_window *window,
+	struct dom_element *element,
+	int pseudo,
+	const struct vm_string *name,
+	struct css_style *style,
+	int *contained)
 {
 	struct style_context_args args;
 	struct css_engine *engine;
@@ -437,7 +499,9 @@ style_context_compute_for(
 	args.style = style;
 	args.pseudo = pseudo;
 	args.name = name;
+	args.contained = 0;
 	error = vm_heap_lend(window->realm->heap, style_context_compute_work, &args);
+	*contained = args.contained;
 
 	/* Releases scratch storage without releasing the engine-backed style pointers. */
 	free(inherited);
@@ -459,7 +523,10 @@ style_context_compute_work(
 	struct style_context_args *args;
 	struct dom_element *ancestor;
 	const struct css_style *parent;
+	uint32_t lookups;
+	uint32_t met;
 	size_t index;
+	int contained;
 	int error;
 
 	/* Each ancestor from the outermost, inheriting from the one before. */
@@ -470,6 +537,9 @@ style_context_compute_work(
 		error = css_engine_compute(args->engine, ancestor, parent, args->style);
 		if (error != 0)
 			return error;
+		contained = css_engine_computed_contained(args->engine);
+		if (contained)
+			args->contained = 1;
 
 		/* Passes this ancestor's resolved inheritance to the next child. */
 		*args->inherited = *args->style;
@@ -482,12 +552,18 @@ style_context_compute_work(
 
 	/* The pseudo-element's style inherits from the element's, which the loop left in inherited. */
 	ancestor = *(struct dom_element **)wb_vector_at(args->ancestors, 0U);
+	lookups = css_engine_container_lookups(args->engine);
 	if (args->pseudo >= CSS_PSEUDO_ELEMENT_VT_ROOT && args->pseudo <= CSS_PSEUDO_ELEMENT_VT_NEW)
 		error = css_engine_compute_vt_pseudo(args->engine, ancestor, args->pseudo, args->name, NULL, CSS_VT_FIRST | CSS_VT_LAST, -1.0f, parent, args->style);
 	else
 		error = css_engine_compute_pseudo(args->engine, ancestor, args->pseudo, parent, args->style);
 	if (error != 0)
 		return error;
+
+	/* A pseudo-element's style is not kept: the count of the containers met tells whether it asked for one. */
+	met = css_engine_container_lookups(args->engine);
+	if (met != lookups)
+		args->contained = 1;
 
 	/* Succeeded: the pseudo-element's style. */
 	return 0;
