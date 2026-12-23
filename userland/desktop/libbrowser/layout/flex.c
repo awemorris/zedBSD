@@ -2256,6 +2256,22 @@ flex_base_size(
 		if (own->min_width.unit == CSS_UNIT_PX || css_length_relative(&own->min_width))
 			item->minimum = flex_length(&own->min_width, box->width) - sizing;
 
+		/* An intrinsic keyword minimum is the content's width it names, measured without the keyword (fit-content: as narrow as the content goes). */
+		if (own->min_width.unit == CSS_UNIT_MAX_CONTENT || own->min_width.unit == CSS_UNIT_MIN_CONTENT ||
+		    own->min_width.unit == CSS_UNIT_FIT_CONTENT) {
+			struct css_length keyword;
+
+			keyword = own->min_width;
+			own->min_width.unit = CSS_UNIT_AUTO;
+			if (keyword.unit == CSS_UNIT_MAX_CONTENT)
+				error = layout_max_content_unlimited(tree, child, &item->minimum);
+			else
+				error = flex_min_content(tree, child, &item->minimum);
+			own->min_width = keyword;
+			if (error != 0)
+				return error;
+		}
+
 		/* A finite width maximum limits the eventual hypothetical size (one the frame exceeds leaves no content, not no limit). */
 		if (own->max_width.unit == CSS_UNIT_PX || css_length_relative(&own->max_width)) {
 			item->maximum = flex_length(&own->max_width, box->width) - sizing;

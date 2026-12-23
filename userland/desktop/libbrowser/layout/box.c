@@ -2288,13 +2288,13 @@ layout_element_restyle_childless(
 	return !(element->ns == DOM_NS_HTML && element->tag == DOM_TAG_SELECT && dom_select_list_rows((struct dom_element *)element) > 0);
 }
 
-/* Makes an HTML button of an inline-level display an inline block (HTML's button layout), in place. */
+/* Makes an HTML button or fieldset of an inline-level display an inline block (HTML's button and fieldset layouts), in place. */
 void
 layout_button_style(
 	const struct dom_element *element,
 	struct css_style *style)
 {
-	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_BUTTON && style->display == CSS_DISPLAY_INLINE)
+	if (element->ns == DOM_NS_HTML && (element->tag == DOM_TAG_BUTTON || element->tag == DOM_TAG_FIELDSET) && style->display == CSS_DISPLAY_INLINE)
 		style->display = CSS_DISPLAY_INLINE_BLOCK;
 }
 
