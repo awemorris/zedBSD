@@ -407,6 +407,27 @@ kwl_bluetooth_motion(
 	return 1;
 }
 
+/*
+ * Gives the place on the desktop Bluetooth's menu and its shadow cover.
+ * Returns 0 when it is closed.
+ */
+int
+kwl_bluetooth_box(
+	struct kwl_server *server,
+	struct kwl_overlay_box *box)
+{
+	memset(box, 0, sizeof(*box));
+	if (!bar_view.open)
+		return 0;
+
+	/* Laid out as it draws. */
+	bar_layout(server);
+	kwl_overlay_box_add_shadowed(box, bar_view.menu_x, bar_view.menu_y, BAR_MENU_WIDTH, (uint32_t)bar_view.menu_height, 6, 40);
+
+	/* Succeeded: the menu's place. */
+	return 1;
+}
+
 /* Tells whether the menu is open. */
 int
 kwl_bluetooth_is_open(

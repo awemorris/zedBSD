@@ -99,6 +99,19 @@ kwl_backdrop_begin(
 }
 
 /*
+ * Gives how far, in the output's pixels, the blur carries what lies under
+ * the glass: in each round a tap reaches 3.23 texels times the spread (5
+ * texels) across and down, and the scaled-up image adds one texel more.
+ */
+uint32_t
+kwl_backdrop_reach(
+	void)
+{
+	/* Succeeded: the texels of all the rounds, at the backdrop's scale. */
+	return (BACKDROP_ROUNDS * 5U + 1U) * BACKDROP_SCALE;
+}
+
+/*
  * Ends the scene under a window: it is blurred across and down, the
  * output's pass is taken up again with its pixels, and the glass drawn
  * from now on samples the blurred scene.
