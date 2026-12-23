@@ -519,7 +519,9 @@ struct motion_scripted {
  * one that has a run is in it, and one whose run ended may still be.  given is a copy of the style the cascade gave the last
  * computation that had channels (its bytes are compared, what it points to is not read; NULL when there was no memory), and
  * settled has the channels that computation left with nothing to do again for the same style (motion_note).  document is the
- * document the element was in when a script last gave it an animation.
+ * document the element was in when a script last gave it an animation.  held is 1 while the element is a root of its heap: an
+ * element with a script's animation may be out of the document, where no removal tells the table that it goes, and the script
+ * that would end the animation may be gone before it (motion_hold).
  */
 struct motion_record {
 	struct dom_element *element;
@@ -543,6 +545,7 @@ struct motion_record {
 	struct motion_scripted *scripted;
 	int scripted_count;
 	const struct dom_document *document;
+	int held;
 };
 
 /*
@@ -822,6 +825,29 @@ motion_given(
 		memcpy(record->given, style, sizeof(*style));
 }
 
+/* Keeps the element of a record alive, or lets it go; ENOMEM when it cannot be kept. */
+static int
+motion_hold(
+	struct motion_record *record,
+	int hold)
+{
+	struct vm_heap *heap;
+	int error;
+
+	if (record->held == hold)
+		return 0;
+	heap = record->element->node.document->heap;
+	if (hold) {
+		error = vm_heap_add_root(heap, (struct vm_cell **)&record->element);
+		if (error != 0)
+			return error;
+	} else {
+		vm_heap_remove_root(heap, (struct vm_cell **)&record->element);
+	}
+	record->held = hold;
+	return 0;
+}
+
 /* Frees a record. */
 static void
 motion_record_free(
@@ -838,6 +864,7 @@ motion_record_free(
 		css_sheet_destroy(record->scripted[index].sheet);
 	if (record->scripted_count != 0)
 		record->element->animation_scripted = 0;
+	(void)motion_hold(record, 0);
 	free(record->scripted);
 	free(record);
 }
@@ -4670,6 +4697,14 @@ css_motions_scripted_set(
 			return ENOMEM;
 		}
 	}
+
+	/* The element lives while the record has any (see motion_record.held). */
+	if (motion_hold(record, 1) != 0) {
+		css_sheet_destroy(sheet);
+		if (made)
+			motion_remove_slot(motions, motion_find_slot(motions, element, CSS_PSEUDO_ELEMENT_NONE));
+		return ENOMEM;
+	}
 	index = motion_scripted_find(record, id);
 	if (index < 0) {
 		/* A new one, kept in the order of the numbers; past the most an element keeps, the oldest (the lowest number) is let go. */
@@ -4739,8 +4774,10 @@ css_motions_scripted_remove(
 	css_sheet_destroy(record->scripted[index].sheet);
 	record->scripted_count--;
 	memmove(&record->scripted[index], &record->scripted[index + 1], (size_t)(record->scripted_count - index) * sizeof(record->scripted[0]));
-	if (record->scripted_count == 0)
+	if (record->scripted_count == 0) {
 		element->animation_scripted = 0;
+		(void)motion_hold(record, 0);
+	}
 	dom_note_change(&element->node, DOM_CHANGE_ANIMATION, NULL, NULL);
 	if (record->scripted_count == 0 && (!dom_is_connected(&element->node) || element->node.document != record->document))
 		motion_remove_slot(motions, motion_find_slot(motions, element, CSS_PSEUDO_ELEMENT_NONE));
