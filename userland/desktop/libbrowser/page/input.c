@@ -2545,7 +2545,8 @@ page_input_window(
 
 /*
  * For a target in an iframe's document: the point's place in that document, measured from where the page shows that
- * document, so a point outside its iframe (the pointer leaving it, or captured by an element in it) is placed there too.
+ * document, the transforms on the iframe undone, so a point outside its iframe (the pointer leaving it, or captured by an
+ * element in it) is placed there too.
  */
 void
 page_input_frame_point(
@@ -2560,10 +2561,12 @@ page_input_frame_point(
 	layout_unit top;
 	int offset_x;
 	int offset_y;
+	int found;
 
 	if (target == NULL || target->document == NULL || target->document == page->document)
 		return;
-	if (!page_frame_tree(page, target->document, &tree, &left, &top))
+	found = page_frame_tree_at(page, target->document, (layout_unit)x * LAYOUT_UNIT, (layout_unit)y * LAYOUT_UNIT, &tree, &left, &top);
+	if (!found)
 		return;
 	offset_x = (int)layout_to_px(left);
 	offset_y = (int)layout_to_px(top);

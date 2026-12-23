@@ -3100,12 +3100,16 @@ page_list_box_scroll(
 	layout_unit low;
 	layout_unit high;
 	layout_unit delta;
+	int placed;
 
 	page->list_scroll_due = 0.0;
 	select = page->list_pressed;
 	if (select == NULL || !page->list_scrolling || (page->pointers[0].buttons & 1U) == 0U)
 		return 0;
-	if (!page_frame_tree(page, select->node.document, &tree, &left, &top))
+	x = (layout_unit)page->list_x * LAYOUT_UNIT;
+	y = (layout_unit)page->list_y * LAYOUT_UNIT;
+	placed = page_frame_tree_at(page, select->node.document, x, y, &tree, &left, &top);
+	if (!placed)
 		return 0;
 	box = layout_box_of(tree, &select->node);
 	if (box == NULL || box->control != DOM_CONTROL_SELECT || !page_box_content_origin(tree, box, &select->node, &content_x, &content_y))
@@ -3885,7 +3889,9 @@ form_range_point(
 
 	/* The slider's box, laid out as the listeners left the page. */
 	(void)page_layout_current(page);
-	placed = page_frame_tree(page, element->node.document, &tree, &left, &top);
+	x = (layout_unit)pointer->x * LAYOUT_UNIT;
+	y = (layout_unit)pointer->y * LAYOUT_UNIT;
+	placed = page_frame_tree_at(page, element->node.document, x, y, &tree, &left, &top);
 	if (!placed)
 		return 0;
 	box = layout_box_of(tree, &element->node);
