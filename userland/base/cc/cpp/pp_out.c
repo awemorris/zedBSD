@@ -526,10 +526,12 @@ needs_separator(
 /*
  * Writes the markers for the first count changes of file that the run recorded since the last
  * token, and records the place they leave the output in: a header entered gets the line with the
- * flag 1 and one without a flag, a return gets the line with the flag 2. Output that has not
- * begun first names the main file. The changes after the first count are kept, in order, for a
- * later call. A -dU line is held, with the changes after it, while next is the token that begins
- * the line of the use, so that it comes after that line; next is NULL when everything is written.
+ * flag 1 and one without it, a return gets the line with the flag 2, and a line marker of the
+ * input that neither entered nor returned gets one line with neither. Every line that goes to a
+ * system header also has the flag 3. Output that has not begun first names the main file. The
+ * changes after the first count are kept, in order, for a later call. A -dU line is held, with
+ * the changes after it, while next is the token that begins the line of the use, so that it comes
+ * after that line; next is NULL when everything is written.
  */
 static void
 drain_changes(

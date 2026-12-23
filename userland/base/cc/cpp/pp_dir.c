@@ -2003,6 +2003,7 @@ directive_line(
 	int from_marker)
 {
 	struct pp_source *source;
+	struct pp_file_change *change;
 	struct zc_vec line;
 	struct zc_vec expanded;
 	struct zc_loc next;
@@ -2113,7 +2114,10 @@ directive_line(
 			flag = 0;
 			if (tokens[index].kind == PP_TOKEN_PP_NUMBER && tokens[index].length == 1)
 				flag = tokens[index].spelling[0] - '0';
-			if (flag <= last_flag || flag > 4 || (flag == 4 && last_flag != 3) || (flag == 2 && last_flag != 0)) {
+			if (flag <= last_flag ||
+			    flag > 4 ||
+			    (flag == 4 && last_flag != 3) ||
+			    (flag == 2 && last_flag != 0)) {
 				zc_error(pp->diag, &tokens[index].loc, "invalid flag \"%s\" in line directive", tokens[index].spelling);
 				index++;
 				break;
@@ -2141,16 +2145,21 @@ directive_line(
 			source->presumed = pp_intern(pp, name, strlen(name));
 
 		/* A marker that enters or leaves a file, or changes whether it is a system header, is a change of file for the text output. */
-		if (from_marker != 0 && (entry != 0 || system != source->system) &&
-		    pp->keep_file_changes != 0 && source->drop_text == 0) {
-			struct pp_file_change *change;
+		if (from_marker != 0 &&
+		    (entry != 0 || system != source->system) &&
+		    pp->keep_file_changes != 0 &&
+		    source->drop_text == 0) {
 			change = zc_vec_push(&pp->file_changes);
 			change->file = source->presumed;
 			change->line = (unsigned long)number;
 			change->depth = source->depth;
-			change->entered = (entry == 1);
-			change->plain = (entry == 0);
 			change->system = system;
+
+			/* The pushed item is zero-filled: a flag 1 enters a file, and no flag 1 or 2 neither enters nor returns. */
+			if (entry == 1)
+				change->entered = 1;
+			else if (entry == 0)
+				change->plain = 1;
 		}
 
 		source->system = system;
