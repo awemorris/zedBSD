@@ -2,8 +2,8 @@
 # Host test of how make reads the lines of a makefile: what a # starts, which
 # blanks a value keeps, which characters a backslash escapes in a rule, what
 # a directive says of text after it, when its word is a name, what undefine
-# and an assignment inside a value do, where a private variable is seen, and
-# how long a very long line takes.
+# and an assignment inside a value do, where a private variable is seen,
+# what $(file) writes and reads, and how long a very long line takes.
 #
 #   sh tests/make-read-host-test.sh [WORKDIR]
 #
@@ -984,6 +984,119 @@ x
 endef
 $(info $(value O))
 $(info [y])
+all: ; @:
+EOF
+
+# $(file) writes, appends and reads a file.  nl is one newline.
+check "file: write and read back" "[one]
+1" <<'EOF'
+$(file >f,one)
+$(info [$(file <f)])
+$(info $(shell wc -l <f | tr -d ' '))
+all: ; @:
+EOF
+check "file: append" "[one
+a
+b]
+3" <<'EOF'
+define two
+a
+b
+endef
+$(file >f,one)
+$(file >>f,$(two))
+$(info [$(file <f)])
+$(info $(shell wc -l <f | tr -d ' '))
+all: ; @:
+EOF
+check "file: no newline after a text that ends in one" "1" <<'EOF'
+define nl
+
+
+endef
+$(file >f,x$(nl))
+$(info $(shell wc -l <f | tr -d ' '))
+all: ; @:
+EOF
+check "file: one newline goes at a read" "[x
+]" <<'EOF'
+define nl
+
+
+endef
+$(file >f,x$(nl)$(nl))
+$(info [$(file <f)])
+all: ; @:
+EOF
+check "file: no text and an empty text" "[0] [1]" <<'EOF'
+$(file >f)
+$(file >g,)
+$(info [$(shell wc -c <f | tr -d ' ')] [$(shell wc -c <g | tr -d ' ')])
+all: ; @:
+EOF
+check "file: an append makes the file" "[x]" <<'EOF'
+$(file >>new,x)
+$(info [$(file <new)])
+all: ; @:
+EOF
+check "file: a missing file reads as empty" "[]" <<'EOF'
+$(info [$(file <none)])
+all: ; @:
+EOF
+check "file: an empty file takes no newline from before it" "[x
+]" <<'EOF'
+define nl
+
+
+endef
+$(file >empty)
+$(info [x$(nl)$(file <empty)])
+all: ; @:
+EOF
+check "file: commas in the text" "[a,b]" <<'EOF'
+$(file > f,a,b)
+$(info [$(file <f)])
+all: ; @:
+EOF
+check "file: wildcard sees the new file" "[]
+[w1]" <<'EOF'
+$(info [$(wildcard w*)])
+$(file >w1,)
+$(info [$(wildcard w*)])
+all: ; @:
+EOF
+check "file: in a recipe, when its line comes" "1" <<'EOF'
+all:
+	$(file >r,1)
+	@cat r
+EOF
+check "file: written with -n" "[x]
+:" -n <<'EOF'
+all:
+	$(file >n,x)$(info [$(file <n)])@:
+EOF
+check "file: no operation" \
+    "Makefile:1: *** file: invalid file operation: f.  Stop." <<'EOF'
+$(file f)
+all: ; @:
+EOF
+check "file: no name" "Makefile:1: *** file: missing filename.  Stop." <<'EOF'
+$(file >)
+all: ; @:
+EOF
+check "file: a text for a read" \
+    "Makefile:1: *** file: too many arguments.  Stop." <<'EOF'
+$(file <f,x)
+all: ; @:
+EOF
+check "file: a file that cannot be opened" \
+    "Makefile:1: *** open: no/f: No such file or directory.  Stop." <<'EOF'
+$(file >no/f,x)
+all: ; @:
+EOF
+check "file: a file that cannot be read" \
+    "Makefile:1: *** read: .: Is a directory.  Stop." <<'EOF'
+$(file <.)
 all: ; @:
 EOF
 
