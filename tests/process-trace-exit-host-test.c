@@ -84,6 +84,15 @@ spin_lock_irqsave(struct spinlock *lock)
 		lock_hook();
 	for (index = 0; index < LOCK_SLOTS; index++)
 		CHECK(held_locks[index] != lock);
+
+	/*
+	 * Every other lock taken here is a process's, and only the tree lock
+	 * may be held then: two processes' locks are never held at once.
+	 */
+	for (index = 0; index < LOCK_SLOTS; index++) {
+		if (lock != &process_tree_lock && held_locks[index] != NULL)
+			CHECK(held_locks[index] == &process_tree_lock);
+	}
 	for (index = 0; index < LOCK_SLOTS; index++) {
 		if (held_locks[index] == NULL) {
 			held_locks[index] = lock;
@@ -157,6 +166,15 @@ static int state_at_take_back;
 
 /* Set while a thread the kernel wakes must already be marked. */
 static int wake_expects_mark;
+
+/* The signals sent to the members of a group that became orphaned, in order. */
+static struct process *group_targets[8];
+static int group_signals[8];
+static unsigned group_count;
+
+/* The reaper the kernel tells of work, and how often it was told. */
+static struct thread fake_reaper;
+static unsigned reaper_notices;
 
 /* The SIGCHLDs sent to a parent, in order. */
 static struct process *chld_parents[8];
@@ -276,11 +294,23 @@ unsigned vmspace_reap_owned(void (*hook)(void *), void *argument)
 int vm_phys_take(size_t pages, enum vm_phys_floor floor)
 { (void)pages; (void)floor; return 0; }
 void vm_phys_settle(size_t pages) { (void)pages; }
-void sched_notify_task(hal_task_t task) { (void)task; }
+void
+sched_notify_task(hal_task_t task)
+{
+	if (task == fake_reaper.task)
+		reaper_notices++;
+}
 void sched_interrupt(struct thread *thread) { (void)thread; }
 void sandbox_free(struct sandbox *sandbox) { (void)sandbox; }
-int signal_send_process(struct process *process, int signo)
-{ (void)process; (void)signo; return 0; }
+int
+signal_send_process(struct process *process, int signo)
+{
+	CHECK(group_count < 8);
+	group_targets[group_count] = process;
+	group_signals[group_count] = signo;
+	group_count++;
+	return 0;
+}
 
 int signal_send_process_info(struct process *process, int signo,
     const struct signal_info *info)
@@ -447,6 +477,11 @@ world_init(void)
 	watched_queue = NULL;
 	watched_wakes = 0;
 	sleep_hook = NULL;
+	group_count = 0;
+	kern_memset(&fake_reaper, 0, sizeof(fake_reaper));
+	fake_reaper.task = &fake_reaper;
+	reaper_thread = NULL;
+	reaper_notices = 0;
 }
 
 /* Leaves a SIGSTOP of the kernel pending, as signal.c does. */
@@ -1189,6 +1224,24 @@ chld_to(
 	return count;
 }
 
+/* Counts the signals of one number sent to one member of an orphaned group. */
+static unsigned
+group_to(
+	const struct process *member,
+	int signo)
+{
+	unsigned index;
+	unsigned count;
+
+	count = 0;
+	for (index = 0; index < group_count; index++) {
+		if (group_targets[index] == member &&
+		    group_signals[index] == signo)
+			count++;
+	}
+	return count;
+}
+
 /* Retires the thread of an exiting tracee, which makes it a zombie. */
 static void
 retire_tracee(void)
@@ -1476,10 +1529,12 @@ sleep_tracer_detaches(void)
 	    &tracer_fx.process) == 0);
 }
 
+/* The reaper sleeps until it is told of work: untold, it does nothing. */
 static void
 sleep_reaper_runs(void)
 {
-	CHECK(process_test_autoreap_once(&tracee_fx.process) == 1);
+	if (reaper_notices != 0)
+		CHECK(process_test_autoreap_once(&tracee_fx.process) == 1);
 }
 
 static void
@@ -1542,10 +1597,12 @@ test_sleeping_parent(void)
 
 	/* A parent that ignores SIGCHLD is told there is no child left. */
 	world_init();
+	reaper_thread = &fake_reaper;
 	ignore_chld(&shell_fx, 0);
 	attach_and_stop();
 	end_tracee(6 << 8);
 	CHECK((tracee_fx.process.flags & PROCESS_AUTOREAP) == 0);
+	CHECK(reaper_notices == 0);
 	sleep_hook = sleep_tracer_waits_then_reaper;
 	CHECK(shell_waits(&status) == -ECHILD);
 }
@@ -1628,6 +1685,38 @@ test_picked_stop_after_attach(void)
 	CHECK(tracee_fx.process.wait_stopped);
 }
 
+/*
+ * A tracee that ended goes back into a group that then has no member with a
+ * parent outside it, while a member of it is stopped: every member is told
+ * with SIGHUP and SIGCONT.
+ */
+static void
+test_handed_back_orphans_group(void)
+{
+	int status;
+
+	/* One session; only the tracer is in another group than the rest. */
+	world_init();
+	shell_fx.process.session = 100;
+	shell_fx.process.pgrp = 55;
+	tracee_fx.process.session = 100;
+	tracee_fx.process.pgrp = 55;
+	other_fx.process.session = 100;
+	other_fx.process.pgrp = 55;
+	other_fx.process.state = PROCESS_STOPPED;
+	tracer_fx.process.session = 100;
+	tracer_fx.process.pgrp = 66;
+	attach_and_stop();
+	end_tracee(6 << 8);
+
+	/* While the tracer holds it, the group has a parent outside it. */
+	CHECK(group_count == 0);
+	CHECK(wait_now(&tracer_fx, 30, &status) == 30);
+	CHECK(group_to(&other_fx.process, SIGHUP) == 1);
+	CHECK(group_to(&other_fx.process, SIGCONT) == 1);
+	CHECK(group_to(&tracer_fx.process, SIGHUP) == 0);
+}
+
 int
 main(void)
 {
@@ -1661,6 +1750,7 @@ main(void)
 	test_parent_exiting_when_tracee_ends();
 	test_parent_gone_first();
 	test_picked_stop_after_attach();
+	test_handed_back_orphans_group();
 	printf("process-trace-exit-host-test: PASS\n");
 	return 0;
 }
