@@ -118,6 +118,11 @@ EOF
 # A reference that nothing closes has no comment after it.
 check "comment: an unclosed reference" \
 "Makefile:1: *** unterminated variable reference.  Stop." <<'EOF'
+a := $(subst$(b) # comment
+all: ; @:
+EOF
+check "comment: an unclosed function" \
+"Makefile:1: *** unterminated call to function 'subst': missing ')'.  Stop." <<'EOF'
 a := $(subst x,#,axb # comment
 all: ; @:
 EOF
@@ -229,6 +234,135 @@ ifeq (a,a)
 endif foo # comment
 endif# comment
 all: ; @echo yes
+EOF
+
+# Only the brackets a reference is written with hide the commas of its
+# function.
+check "arguments: other brackets" "[axb] [a#b] [4] [x{y]" <<'EOF'
+a := ${subst (,x,a(b}
+b := $(subst {,#,a{b)
+c := $(words a } # b)
+d := $(if x,x{y,z})
+$(info [$(a)] [$(b)] [$(c)] [$(d)])
+all: ; @:
+EOF
+check "arguments: a comma in another bracket" \
+"Makefile:1: *** unterminated call to function 'if': missing '}'.  Stop." <<'EOF'
+a := $(subst ${if x,;},y,a;b)
+all: ; @:
+EOF
+
+# A backslash makes a blank or a | a character of a name, also one that comes
+# from a variable; a | in a reference starts no order-only prerequisites.
+check "escape: a blank and | in a rule" "<a b>
+<c|d>
+<v w>
+<p>
+<o o>
+[a b c|d v w p] [o o] [a b]" <<'EOF'
+N = v\ w
+all: a\ b c\|d $(N) $(shell echo p | cat) | o\ o ; $(info [$^] [$|] [$<]) @:
+a\ b $(N): ; $(info <$@>) @:
+c\|d p o\ o: ; $(info <$@>) @:
+EOF
+check "escape: backslashes that stay" "<a\\\\>
+<b>
+<c\\d>
+<e\\\\f>" <<'EOF'
+all: a\\ b c\d e\\f ; @:
+%: ; $(info <$@>) @:
+Makefile: ;
+EOF
+
+# A backslash quotes a % in a pattern and in the name of a target; of two
+# before the % that stands for any text one goes, and those after it stay.
+mkdir -p "$WORK/$((COUNT + 1))/src"
+: >"$WORK/$((COUNT + 1))/src/v%1.c"
+check "escape: % in a pattern" \
+"[r%1 r%2] [a%1] [a2 p%x\\\\]
+<a%b>
+<x%1.o y%1.c>
+<s%2.o t%2.c>
+[a%b x%1.o s%2.o src/v%1.c]" <<'EOF'
+.SECONDARY:
+P = a%1 a2
+vpath v\%%.c src
+all: a%b x%1.o s%2.o v%1.c ; $(info [$^]) @:
+a\%b: ; $(info <$@>) @:
+x\%%.o: y\%%.c ; $(info <$@ $<>) @:
+y\%1.c: ;
+s\%2.o: s\%%.o: t\%%.c ; $(info <$@ $<>) @:
+t\%2.c: ;
+$(info [$(patsubst a\%%,r\%%,a%1 a%2)] [$(filter a\%%,$(P))] [$(filter-out a\%%,$(P)) $(patsubst %x,p\%%x\\,x)])
+EOF
+
+# A line with two words before its = is no assignment: here it is a rule
+# whose recipe is A=1, or not make at all.
+check "assignment: two words" "1
+[x b=c]" <<'EOF'
+R = all:
+$(R) ; @A=1; echo $$A; echo '[$^]'
+$(R) x b=c
+x b=c:
+EOF
+check "assignment: two words of a variable" "1" <<'EOF'
+N = a b
+$(N) = 1
+$(info $($(N)))
+all: ; @:
+EOF
+check "assignment: two words and no rule" \
+"Makefile:1: *** missing separator.  Stop." <<'EOF'
+a b = 1
+all: ; @:
+EOF
+
+# A pattern rule replaces the one before it with the same patterns, at its
+# own place; without a recipe it cancels it, and a built-in rule too.
+: >"$WORK/x.c"
+check "pattern rule: replaced" "two x.a
+other x.b" -r VPATH="$WORK" <<'EOF'
+all: x.a x.b
+%.a: %.c ; @echo one $@
+%.a: %.c ; @echo two $@
+%.b: %.c ; @echo one $@
+%.b: ; @echo other $@
+%.b: %.c ; @echo two $@
+EOF
+check "pattern rule: canceled" "x.a:
+make: *** No rule to make target 'x.b', needed by 'all'.  Stop." \
+    -r VPATH="$WORK" <<'EOF'
+all: x.a x.b
+%.a %.d: %.c ; @echo x.a:
+%.a: %.c
+%.b: %.c ; @echo one $@
+%.b: %.c
+EOF
+check "pattern rule: a built-in one canceled" \
+"make: *** No rule to make target 'x.o', needed by 'all'.  Stop." \
+    VPATH="$WORK" <<'EOF'
+all: x.o
+%.o: %.c
+EOF
+
+# The lines of a define are those of a recipe: the tab after a
+# backslash-newline goes.
+check "define: a line that goes on" "echo 'a \\
+	b'
+a \\
+	b
+echo 'c \\
+	d'
+c \\
+	d" SHELL=/bin/bash <<'EOF'
+define F
+echo 'a \
+		b'
+endef
+all:
+	$(F)
+	echo 'c \
+		d'
 EOF
 
 # A ./ before the pattern of vpath goes, as the one before a name does.

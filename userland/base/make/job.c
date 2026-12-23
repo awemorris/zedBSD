@@ -137,6 +137,7 @@ static volatile sig_atomic_t token_descriptor = -1;
 
 static int job_advance(struct job *job);
 static int job_next_line(struct job *job);
+static void drop_tabs(char *text);
 static int start_command(struct job *job, char *command);
 static void job_end(struct job *job);
 static void inherit_server(const char *inherited);
@@ -520,6 +521,7 @@ static int
 job_next_line(
 	struct job *job)
 {
+	const char *continued;
 	size_t index;
 
 	/* Leaves the line whose commands are done. */
@@ -537,13 +539,44 @@ job_next_line(
 	/* A line that names $(MAKE) runs even with -n (GNU make and POSIX). */
 	job->force = names_make(job->recipe->lines[index]);
 
-	/* Expands the line; its commands are taken from the expansion. */
+	/* Expands the line. */
 	job->context.line = job->recipe->line_numbers[index];
 	job->expanded = expand(&job->context, job->recipe->lines[index]);
+
+	/* Lines that a variable brought (define) lose the tab after a backslash-newline, as those of the recipe did. */
+	continued = strstr(job->recipe->lines[index], "\\\n");
+	if (continued == NULL)
+		drop_tabs(job->expanded);
+
+	/* Its commands are taken from the expansion. */
 	job->command = job->expanded;
 
 	/* Succeeded: the line's commands are next. */
 	return 1;
+}
+
+/* Takes the tab after each backslash-newline out of a text. */
+static void
+drop_tabs(
+	char *text)
+{
+	char *read;
+	char *write;
+
+	/* Copies the text onto itself, less those tabs. */
+	write = text;
+	for (read = text; *read != '\0'; read++) {
+		*write = *read;
+		write++;
+		if (read[0] == '\\' && read[1] == '\n' && read[2] == '\t') {
+			*write = '\n';
+			write++;
+			read += 2;
+		}
+	}
+
+	/* The copy ends. */
+	*write = '\0';
 }
 
 /*
@@ -695,7 +728,10 @@ inherit_server(
 	if (read_open >= 0 && write_open >= 0) {
 		server_read = read_end;
 		server_write = write_end;
-		make_options.jobs = 2;
+
+		/* The number that came with it is the one to hand on; without one, it is more than one. */
+		if (make_options.jobs < 2)
+			make_options.jobs = 2;
 	} else {
 		make_message("warning: jobserver unavailable: using -j1.  Add '+' to parent make rule.");
 		make_options.jobs = 1;

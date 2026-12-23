@@ -19,7 +19,7 @@
  * define, export, unexport, override), an assignment, or a rule, told
  * apart by the first : or = outside any $(...).  What follows the ; of a
  * rule is the first line of its recipe, kept as it is too.  A backslash
- * makes a : or a ; of a rule a character of a name.  Targets and
+ * makes a :, a ;, a | or a blank of a rule a character of a name.  Targets and
  * prerequisites are expanded when the rule is read; recipes when they
  * run.
  */
@@ -113,10 +113,12 @@ static void read_define(struct reader *reader, char *rest, enum variable_origin 
 static void skip_define(struct reader *reader);
 static void process_include(struct reader *reader, char *rest, int must_exist);
 static void process_export(struct reader *reader, char *rest, int export);
+static const char *skip_modifiers(const char *text);
 static int find_separator(const char *text, const char **separator, enum assign_kind *kind, size_t *operator_length);
 static void process_assignment(struct reader *reader, char *text, const char *separator, enum assign_kind kind, size_t operator_length, enum variable_origin origin, int export);
 static char *cut_recipe(char *line);
 static void process_rule(struct reader *reader, char *text, const char *colon, char *recipe);
+static char *find_bar(char *text);
 static char **expand_names(const struct expansion *context, const char *text, size_t *count);
 static void halve_trailing_backslashes(char *text);
 static void process_target_variable(struct reader *reader, char **targets, size_t target_count, char *text);
@@ -1402,10 +1404,46 @@ process_export(
 }
 
 /*
+ * Returns the text after the words export, unexport, override and private
+ * that may come before the name of a variable, and the blanks after them.
+ */
+static const char *
+skip_modifiers(
+	const char *text)
+{
+	static const char *const modifiers[] = {"export", "unexport", "override", "private"};
+	char *rest;
+	size_t index;
+	int is_word;
+
+	/* The blanks before the first word. */
+	text = skip_blanks((char *)text);
+
+	/* Each word that is one of them. */
+	index = 0;
+	while (index < sizeof(modifiers) / sizeof(modifiers[0])) {
+		is_word = word_is(text, modifiers[index], &rest);
+		if (is_word) {
+			text = rest;
+			index = 0;
+			continue;
+		}
+
+		/* The next of them. */
+		index++;
+	}
+
+	/* Succeeded: the name. */
+	return text;
+}
+
+/*
  * Finds the first : or = outside $(...) and ${...} in a line.  Returns 1
  * for an assignment (with its kind and the length of its operator, from
  * *separator), 2 for a rule (*separator at the colon), and 0 for neither.
- * A : that a backslash escapes is part of a name and makes no rule.
+ * A : that a backslash escapes is part of a name and makes no rule.  The
+ * name of a variable has no blank in it (one may come from a reference), so
+ * that an = after two words is no operator.
  */
 static int
 find_separator(
@@ -1415,11 +1453,39 @@ find_separator(
 	size_t *operator_length)
 {
 	const char *cursor;
+	const char *name;
+	const char *operator;
 	size_t length;
+	int blank;
+	int after_blank;
+	int words;
+
+	/* The name starts after the words that may come before it. */
+	name = skip_modifiers(text);
 
 	/* Each character outside the references, which are passed over whole. */
-	cursor = text;
+	cursor = name;
+	after_blank = 0;
+	words = 0;
 	while (*cursor != '\0') {
+		/* A second word, unless it is an operator, is no part of the name of a variable. */
+		blank = make_is_blank(*cursor);
+		if (blank) {
+			if (cursor > name)
+				after_blank = 1;
+			cursor++;
+			continue;
+		}
+		if (after_blank) {
+			operator = strchr(":=+?!", *cursor);
+			if (operator == NULL)
+				words = 1;
+			if (operator != NULL && *cursor != ':' && *cursor != '=' && cursor[1] != '=')
+				words = 1;
+		}
+		after_blank = 0;
+
+		/* A reference. */
 		if (*cursor == '$') {
 			length = reference_length(cursor);
 			cursor += length;
@@ -1427,7 +1493,7 @@ find_separator(
 		}
 
 		/* =, and the operators that end in it. */
-		if (*cursor == '=') {
+		if (*cursor == '=' && !words) {
 			*kind = ASSIGN_RECURSIVE;
 			*separator = cursor;
 			*operator_length = 1;
@@ -1457,7 +1523,7 @@ find_separator(
 
 		/* := and ::= are assignments, whatever is before them. */
 		if (*cursor == ':') {
-			if (cursor[1] == '=') {
+			if (cursor[1] == '=' && !words) {
 				*kind = ASSIGN_SIMPLE;
 				*separator = cursor;
 				*operator_length = 2;
@@ -1465,7 +1531,7 @@ find_separator(
 			}
 
 			/* ::=, as POSIX spells it. */
-			if (cursor[1] == ':' && cursor[2] == '=') {
+			if (cursor[1] == ':' && cursor[2] == '=' && !words) {
 				*kind = ASSIGN_SIMPLE;
 				*separator = cursor;
 				*operator_length = 3;
@@ -1640,6 +1706,7 @@ process_rule(
 	char *target_text;
 	char *prerequisite_text;
 	char *bar;
+	char *name;
 	char *rest;
 	char *start;
 	char **patterns;
@@ -1730,11 +1797,12 @@ process_rule(
 	}
 
 	/* The prerequisites, expanded; those after | are order-only. */
-	bar = strchr(start, '|');
+	bar = find_bar(start);
 	order_only = NULL;
 	order_only_count = 0;
 	if (bar != NULL) {
 		*bar = '\0';
+		halve_trailing_backslashes(start);
 		order_only = expand_names(&context, bar + 1, &order_only_count);
 	}
 
@@ -1749,7 +1817,10 @@ process_rule(
 	reader->rule_marked = make_malloc(target_count * sizeof(*reader->rule_marked));
 	reader->rule_marks = make_malloc(target_count * sizeof(*reader->rule_marks));
 	for (index = 0; index < target_count; index++) {
-		reader->rule_marked[index] = target_lookup(targets[index]);
+		name = make_strdup(targets[index]);
+		(void)make_unquote_pattern(name);
+		reader->rule_marked[index] = target_lookup(name);
+		free(name);
 		reader->rule_marks[index] = NULL;
 		if (reader->rule_marked[index] != NULL)
 			reader->rule_marks[index] = reader->rule_marked[index]->dependencies_tail;
@@ -1806,10 +1877,51 @@ process_rule(
 }
 
 /*
+ * Finds the | that starts the order-only prerequisites: the first outside
+ * $(...) and ${...} that no backslash escapes.  Returns NULL when there is
+ * none.
+ */
+static char *
+find_bar(
+	char *text)
+{
+	char *cursor;
+	size_t length;
+
+	/* Each character outside the references. */
+	cursor = text;
+	while (*cursor != '\0') {
+		if (*cursor == '$') {
+			length = reference_length(cursor);
+			cursor += length;
+			continue;
+		}
+
+		/* The backslashes before a character, and one that an odd number of them escapes. */
+		length = backslash_count(cursor);
+		cursor += length;
+		if (length % 2U != 0 && *cursor == '|') {
+			cursor++;
+			continue;
+		}
+
+		/* The | itself. */
+		if (*cursor == '|')
+			return cursor;
+		if (length == 0)
+			cursor++;
+	}
+
+	/* None. */
+	return NULL;
+}
+
+/*
  * Expands the names of a rule's targets or prerequisites and splits them.
- * In each, of the backslashes before a :, each two are one, and the odd
- * one that made the : a character of the name goes.  A ./ before a name
- * goes too, so that a pattern matches the names of the target table.
+ * A backslash makes a blank, a : or a | after it a character of a name; of
+ * several before one, each two are one.  Backslashes before a blank that
+ * they do not escape, or before any other character, stay.  A ./ before a
+ * name goes, so that a pattern matches the names of the target table.
  */
 static char **
 expand_names(
@@ -1817,45 +1929,64 @@ expand_names(
 	const char *text,
 	size_t *count)
 {
+	struct buffer name;
 	char **names;
 	char *expanded;
 	const char *read;
-	char *write;
-	size_t index;
+	const char *plain;
+	size_t capacity;
 	size_t length;
-	size_t kept;
+	int blank;
 
-	/* The names as they expand: a : in the value of a variable is escaped too. */
+	/* The names as they expand: a character in the value of a variable is escaped too. */
 	expanded = expand(context, text);
-	names = split_words(expanded, count);
-	free(expanded);
+	names = NULL;
+	*count = 0;
+	capacity = 0;
+	memset(&name, 0, sizeof(name));
 
-	/* Each name, copied onto itself. */
-	for (index = 0; index < *count; index++) {
-		read = make_plain_name(names[index]);
-		write = names[index];
-		while (*read != '\0') {
+	/* Each name. */
+	read = expanded;
+	for (;;) {
+		while (*read == ' ' || *read == '\t' || *read == '\n')
+			read++;
+		if (*read == '\0')
+			break;
+
+		/* Its characters, up to a blank. */
+		name.length = 0;
+		while (*read != '\0' && *read != ' ' && *read != '\t' && *read != '\n') {
 			length = backslash_count(read);
-			if (length > 0) {
-				kept = length;
-				if (read[length] == ':')
-					kept = length / 2U;
-				memset(write, '\\', kept);
-				write += kept;
+			blank = make_is_blank(read[length]);
+			if (read[length] == ':' || read[length] == '|' || (blank && length % 2U != 0)) {
+				/* The backslashes that stay, and the character. */
+				buffer_add(&name, read, length / 2U);
+				buffer_add_char(&name, read[length]);
+				read += length + 1U;
+			} else if (length > 0) {
+				/* Backslashes that escape nothing. */
+				buffer_add(&name, read, length);
 				read += length;
-			}
-
-			/* The character after them, or any other. */
-			if (*read != '\0') {
-				*write = *read;
-				write++;
+			} else {
+				/* Any other character. */
+				buffer_add_char(&name, *read);
 				read++;
 			}
 		}
 
-		/* The copy ends. */
-		*write = '\0';
+		/* One more in the array. */
+		if (*count == capacity) {
+			capacity = capacity * 2U + 8U;
+			names = make_realloc(names, capacity * sizeof(*names));
+		}
+		plain = make_plain_name(name.text);
+		names[*count] = make_strdup(plain);
+		(*count)++;
 	}
+
+	/* The texts are done with. */
+	free(name.text);
+	free(expanded);
 
 	/* Succeeded. */
 	return names;
