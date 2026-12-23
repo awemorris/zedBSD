@@ -509,7 +509,8 @@ static void extra_drop_locked(struct powervr_display_resource *resource, struct 
 static void commit_settle_locked(struct powervr_display *display, struct powervr_display_resource **freed, unsigned *count);
 static int commit_kick_locked(struct powervr_display *display);
 static int commit_wait_inflight_locked(struct powervr_display *display, struct powervr_display_resource **freed, unsigned *count);
-static int commit_plane_stage(struct powervr_display *display, struct powervr_display_session *session, void *object, const struct gpu_display_plane_state *state, struct powervr_display_resource **freed, unsigned *count);
+static int commit_plane_check(struct powervr_display *display, struct powervr_display_session *session, void *object, const struct gpu_display_plane_state *state, struct powervr_display_resource **resource, int *shown);
+static void commit_plane_apply(struct powervr_display *display, const struct gpu_display_plane_state *state, struct powervr_display_resource *resource, int shown, struct powervr_display_resource **freed, unsigned *count);
 static int commit_staged(const struct powervr_display *display);
 static void commit_lose_locked(struct powervr_display *display, uint64_t sequence, uint64_t reached);
 static int commit_recover_locked(struct powervr_display *display);
@@ -2978,67 +2979,109 @@ kick_thread(
 	}
 }
 
-/* Validates and stages one plane's state for output_commit() under display->mutex. */
+/*
+ * Checks one plane's state for output_commit() without changing the
+ * display, and reports the resource and the visibility the apply records;
+ * EALREADY for a state no newer than the plane's last one.  The caller
+ * holds the mutex.
+ */
 static int
-commit_plane_stage(
+commit_plane_check(
 	struct powervr_display *display,
 	struct powervr_display_session *session,
 	void *object,
 	const struct gpu_display_plane_state *state,
-	struct powervr_display_resource **freed,
-	unsigned *count)
+	struct powervr_display_resource **resource,
+	int *shown)
 {
-	struct powervr_display_resource *resource;
-	struct powervr_display_resource *old_res;
-	struct powervr_display_resource *new_res;
+	struct powervr_display_resource *found;
 	int has_image;
-	int shown;
+	int visible;
+	int ready;
+	int fits;
 	uint32_t max_w;
 	uint32_t max_h;
 
+	/* The node has the primary and one overlay. */
 	if (state->plane >= 2U)
 		return EINVAL;
-	if (state->plane == 1U && (!display->scanout || !drv_powervr_dc_scanout_ready()))
+
+	/* The overlay needs a controller that counts blanks. */
+	if (state->plane == 1U && !display->scanout)
 		return EINVAL;
 
-	shown = (state->flags & GPU_DISPLAY_PLANE_SHOWN) != 0U;
-	has_image = (state->flags & GPU_DISPLAY_PLANE_IMAGE) != 0U;
-	resource = NULL;
+	/* The overlay also needs the controller to still have the screen. */
+	if (state->plane == 1U) {
+		ready = drv_powervr_dc_scanout_ready();
+		if (!ready)
+			return EINVAL;
+	}
+
+	/* Reads whether the state shows the plane. */
+	visible = 0;
+	if ((state->flags & GPU_DISPLAY_PLANE_SHOWN) != 0U)
+		visible = 1;
+
+	/* Reads whether the state names a new image. */
+	has_image = 0;
+	if ((state->flags & GPU_DISPLAY_PLANE_IMAGE) != 0U)
+		has_image = 1;
+
+	/* Finds the resource the plane would show: the named one, or the one it keeps. */
+	found = NULL;
 	if (has_image) {
-		resource = object;
-		if (resource == NULL || resource->owner != session)
+		/* A new image is a resource of the caller's own open. */
+		found = object;
+		if (found == NULL || found->owner != session)
 			return ESTALE;
-		if (resource->buffer == NULL)
+
+		/* Only an imported render buffer has an image. */
+		if (found->buffer == NULL)
 			return EINVAL;
-		if (state->width != resource->image.width ||
-		    state->height != resource->image.height ||
-		    state->format != resource->image.format ||
-		    state->stride != resource->image.stride ||
-		    state->offset != resource->image.offset)
+
+		/* The plane's words must describe the image as it was exported. */
+		if (state->width != found->image.width ||
+		    state->height != found->image.height ||
+		    state->format != found->image.format ||
+		    state->stride != found->image.stride ||
+		    state->offset != found->image.offset)
 			return EINVAL;
-		if (!resource->direct)
+
+		/* The controller reads the buffer itself; nothing is copied for a commit. */
+		if (!found->direct)
 			return EINVAL;
 	} else {
-		resource = display->staged[state->plane].resource;
-		if (shown && resource == NULL) {
+		/* A plane shown without a new image keeps the recorded one, or the primary's front. */
+		found = display->staged[state->plane].resource;
+		if (visible && found == NULL) {
 			if (state->plane == 0U && display->flip.front != NULL)
-				resource = resource_of_hold(display->flip.front);
+				found = resource_of_hold(display->flip.front);
 			else
 				return EINVAL;
 		}
 	}
 
+	/* Checks what the controller can show on the plane named. */
 	if (state->plane == 0U) {
-		if (shown) {
+		/* A shown primary is one unturned RGB frame over the whole screen. */
+		if (visible) {
+			/* The primary is not turned. */
 			if ((state->flags & GPU_DISPLAY_PLANE_ROTATE_180) != 0U)
 				return EOPNOTSUPP;
-			if (resource->image.format != GPU_PIXEL_BGRA8888 &&
-			    resource->image.format != GPU_PIXEL_RGBA8888)
+
+			/* The primary shows 32-bit RGB only. */
+			if (found->image.format != GPU_PIXEL_BGRA8888 &&
+			    found->image.format != GPU_PIXEL_RGBA8888)
 				return EINVAL;
-			if (!drv_powervr_dc_frame_fits(resource->image.width,
-						       resource->image.height,
-						       resource->image.stride))
+
+			/* The frame has the plane's extent and row pitch. */
+			fits = drv_powervr_dc_frame_fits(found->image.width,
+							 found->image.height,
+							 found->image.stride);
+			if (!fits)
 				return EINVAL;
+
+			/* The whole screen is shown unscaled. */
 			if (state->src_x != 0U || state->src_y != 0U ||
 			    state->src_width != display->screen.width ||
 			    state->src_height != display->screen.height ||
@@ -3047,42 +3090,83 @@ commit_plane_stage(
 			    state->dst_height != display->screen.height)
 				return EINVAL;
 		}
+
+		/* Nothing lies above the primary for it to be below. */
 		if ((state->flags & GPU_DISPLAY_PLANE_BELOW) != 0U)
 			return EINVAL;
-	} else if (shown) {
+	} else if (visible) {
+		/* The overlay is not turned. */
 		if ((state->flags & GPU_DISPLAY_PLANE_ROTATE_180) != 0U)
 			return EINVAL;
-		if (resource->image.format != GPU_PIXEL_BGRA8888 &&
-		    resource->image.format != GPU_PIXEL_RGBA8888 &&
-		    resource->image.format != GPU_PIXEL_NV12)
+
+		/* The overlay shows 32-bit RGB and NV12. */
+		if (found->image.format != GPU_PIXEL_BGRA8888 &&
+		    found->image.format != GPU_PIXEL_RGBA8888 &&
+		    found->image.format != GPU_PIXEL_NV12)
 			return EINVAL;
+
+		/* Neither rectangle is empty. */
 		if (state->src_width == 0U || state->src_height == 0U ||
 		    state->dst_width == 0U || state->dst_height == 0U)
 			return EINVAL;
+
+		/* The source is no larger than the overlay reads. */
 		max_w = display->screen.width;
 		max_h = display->screen.height;
 		if (state->src_width > POWERVR_DISPLAY_OVERLAY_MAX_EDGE ||
 		    state->src_height > POWERVR_DISPLAY_OVERLAY_MAX_EDGE)
 			return ENOSPC;
+
+		/* The destination lies on the screen. */
 		if (state->dst_x > max_w || state->dst_width > max_w - state->dst_x ||
 		    state->dst_y > max_h || state->dst_height > max_h - state->dst_y)
 			return EINVAL;
+
+		/* The scale is within the controller's: down to a third, up to ten times. */
 		if ((uint64_t)state->dst_width * 3U < state->src_width ||
 		    (uint64_t)state->dst_height * 3U < state->src_height ||
 		    state->dst_width > (uint64_t)state->src_width * 10U ||
 		    state->dst_height > (uint64_t)state->src_height * 10U)
 			return ENOSPC;
-		if (resource->image.format == GPU_PIXEL_NV12 &&
+
+		/* NV12 shares one chroma sample between two pixels each way. */
+		if (found->image.format == GPU_PIXEL_NV12 &&
 		    ((state->src_x & 1U) != 0U || (state->src_y & 1U) != 0U ||
 		     (state->src_width & 1U) != 0U || (state->src_height & 1U) != 0U))
 			return EINVAL;
 	}
 
-	/* Drop stale serial updates after all validation passes; caller handles result. */
+	/* A state no newer than the plane's last one is dropped, after it passed every check. */
 	if (state->serial != 0U &&
 	    display->staged[state->plane].serial != 0U &&
 	    state->serial <= display->staged[state->plane].serial)
 		return EALREADY;
+
+	/* Hands the apply what it records. */
+	*resource = found;
+	*shown = visible;
+
+	/* Succeeded: the state can be recorded. */
+	return 0;
+}
+
+/*
+ * Stages one plane's state for output_commit().  It cannot fail: it takes
+ * only a state commit_plane_check() accepted, with the resource and the
+ * visibility that reported.  The caller holds the mutex.
+ */
+static void
+commit_plane_apply(
+	struct powervr_display *display,
+	const struct gpu_display_plane_state *state,
+	struct powervr_display_resource *resource,
+	int shown,
+	struct powervr_display_resource **freed,
+	unsigned *count)
+{
+	struct powervr_display_resource *old_res;
+	struct powervr_display_resource *new_res;
+	int has_image;
 
 	/* Counts a shown overlay state, and one it replaces before that was written. */
 	if (state->plane == 1U && shown) {
@@ -3091,15 +3175,26 @@ commit_plane_stage(
 			display->overlay_replaced++;
 	}
 
+	/* Records the state's order and visibility, to be written. */
 	if (state->serial != 0U)
 		display->staged[state->plane].serial = state->serial;
 	display->staged[state->plane].has_state = 1;
 	display->staged[state->plane].shown = shown;
 	display->staged[state->plane].dirty = 1;
 
+	/* Reads whether the state names a new image. */
+	has_image = 0;
+	if ((state->flags & GPU_DISPLAY_PLANE_IMAGE) != 0U)
+		has_image = 1;
+
+	/* A new image, or a hidden plane, changes which resource the plane holds. */
 	if (has_image || !shown) {
 		old_res = display->staged[state->plane].resource;
-		new_res = shown ? resource : NULL;
+		new_res = NULL;
+		if (shown)
+			new_res = resource;
+
+		/* Moves the plane's hold from the old resource to the new one. */
 		if (new_res != old_res) {
 			extra_retain(new_res);
 			extra_drop_locked(old_res, freed, count);
@@ -3107,11 +3202,14 @@ commit_plane_stage(
 		}
 	}
 
+	/* Records where the controller reads the plane from. */
 	if (state->plane == 0U && shown) {
 		display->staged[0].frame = resource->frame;
 	} else if (state->plane == 1U) {
 		kern_memset(&display->staged[1].overlay, 0, sizeof(display->staged[1].overlay));
 		display->staged[1].overlay.shown = shown ? 1U : 0U;
+
+		/* A hidden overlay names no buffer and no rectangle. */
 		if (shown) {
 			display->staged[1].overlay.nv12 = resource->overlay_nv12 ? 1U : 0U;
 			display->staged[1].overlay.below_primary = (state->flags & GPU_DISPLAY_PLANE_BELOW) ? 1U : 0U;
@@ -3134,14 +3232,15 @@ commit_plane_stage(
 			display->staged[1].overlay.dst_height = state->dst_height;
 		}
 	}
-
-	return 0;
 }
 
 /*
  * Records plane updates for the lease atomically without blocking for the next
  * vertical blank (GPU_DISPLAY_COMMIT); callers pass GPU_DISPLAY_COMMIT_WAIT to
  * wait for adoption.
+ *
+ * Every named state is checked before any is recorded: a commit refused for
+ * one plane changes no plane, so nothing of it is written later.
  *
  * The record is written at once when no commit is in flight; otherwise it
  * stays staged and the kicker thread writes it once the commit in flight
@@ -3161,11 +3260,13 @@ output_commit(
 	struct powervr_display *display;
 	struct powervr_display_session *session;
 	struct powervr_display_resource *freed[POWERVR_DISPLAY_FREED_MAX];
+	struct powervr_display_resource *resources[2] = { NULL, NULL };
+	int shown[2] = { 0, 0 };
+	int answers[2] = { 0, 0 };
 	unsigned count;
 	uint32_t index;
 	uint32_t applied;
 	int recover_error;
-	int plane_error;
 	int staged;
 	int error;
 
@@ -3179,6 +3280,10 @@ output_commit(
 	if (request->generation != POWERVR_DISPLAY_GENERATION)
 		return ESTALE;
 	if (request->count == 0U || request->count > 2U)
+		return EINVAL;
+
+	/* Each state is checked against the display as it is, so a plane named twice is refused. */
+	if (request->count == 2U && request->planes[0].plane == request->planes[1].plane)
 		return EINVAL;
 
 	mutex_lock(&display->mutex);
@@ -3195,22 +3300,30 @@ output_commit(
 
 	commit_settle_locked(display, freed, &count);
 
+	/* Checks every state; an older one is dropped alone, any other refusal fails the commit. */
 	error = 0;
-	applied = 0U;
 	for (index = 0U; index < request->count; index++) {
-		plane_error = commit_plane_stage(display, session, objects[index], &request->planes[index], freed, &count);
-		if (plane_error == EALREADY) {
-			request->planes[index].result = GPU_DISPLAY_PLANE_DROPPED;
-		} else if (plane_error != 0) {
-			error = plane_error;
+		answers[index] = commit_plane_check(display, session, objects[index], &request->planes[index], &resources[index], &shown[index]);
+		if (answers[index] != 0 && answers[index] != EALREADY) {
+			error = answers[index];
 			break;
-		} else {
-			request->planes[index].result = GPU_DISPLAY_PLANE_APPLIED;
-			applied++;
 		}
 	}
 
+	/* Records the states that passed, and tells the caller which were dropped. */
 	if (error == 0) {
+		applied = 0U;
+		for (index = 0U; index < request->count; index++) {
+			if (answers[index] == EALREADY) {
+				request->planes[index].result = GPU_DISPLAY_PLANE_DROPPED;
+			} else {
+				commit_plane_apply(display, &request->planes[index], resources[index], shown[index], freed, &count);
+				request->planes[index].result = GPU_DISPLAY_PLANE_APPLIED;
+				applied++;
+			}
+		}
+
+		/* A commit that recorded a state takes the next number. */
 		if (applied != 0U) {
 			display->sequence++;
 			display->pending_sequence = display->sequence;
