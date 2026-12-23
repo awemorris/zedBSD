@@ -5870,7 +5870,10 @@ bind_event_counts_get(
 	if (status != 0)
 		return status;
 
-	/* The count as it is after the conversion, which may have run script. */
+	/* The conversion may have run script that removed the window's frame, so its window is taken again. */
+	status = environment_event_counts_of(realm, this_value, &window);
+	if (status != 0)
+		return status;
 	*result = VM_VALUE_UNDEFINED;
 	index = environment_counted_type_index(type);
 	if (index >= 0)
@@ -6028,6 +6031,11 @@ bind_event_counts_for_each(
 		if (status != 0)
 			break;
 		root = vm_value_as_cell(arguments[1]);
+
+		/* The callback may have removed the window's frame, so its window is taken at each turn. */
+		status = environment_event_counts_of(realm, this_value, &window);
+		if (status != 0)
+			break;
 		arguments[0] = vm_value_number((double)environment_event_count(window, index));
 		arguments[2] = this_value;
 		status = vm_call(realm, callback, this_argument, arguments, 3U, &ignored);

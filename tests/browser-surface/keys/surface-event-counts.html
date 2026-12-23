@@ -61,6 +61,24 @@ check('for-each-throws', thrown(function () { counts.forEach(function () { stopp
   stopped === 1, '');
 check('not-given', !('interactionCount' in performance) && !('memory' in performance), '');
 
+// The counts of a frame that script removes while they are read: from forEach's callback and from the
+// conversion of get's argument.
+function junk() { for (var i = 0; i < 100000; i++) ({ z: 'q' + i }); }
+function framed() {
+  var frame = document.createElement('iframe');
+  document.body.appendChild(frame);
+  return frame;
+}
+var frame = framed(), inner = frame.contentWindow.performance.eventCounts, turns = [];
+inner.forEach(function (value, key, map) {
+  turns.push(value);
+  if (turns.length === 1) { frame.remove(); junk(); }
+});
+same('removed-for-each', [turns.length, turns.filter(function (value) { return value !== 0; }).length], [36, 0]);
+var other = framed(), there = other.contentWindow.performance.eventCounts;
+same('removed-get', there.get({ toString: function () { other.remove(); junk(); return 'keydown'; } }), 0);
+same('removed-after', [there.size, there.has('click'), Array.from(there.values()).length], [36, true, 36]);
+
 var text = document.getElementById('text');
 text.addEventListener('click', function () {});
 text.dispatchEvent(new Event('click'));
