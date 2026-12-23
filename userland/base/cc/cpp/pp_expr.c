@@ -2666,3 +2666,83 @@ replace_has_operators(
 	/* Succeeded: line holds the tokens of the expression with the operators replaced. */
 	return 0;
 }
+
+/*
+ * Replaces a __has_c_attribute, __has_builtin, __has_attribute,
+ * __has_feature or __has_extension operator met outside #if and #elif by
+ * its value; 1 if name is one of them, 0 if not.
+ *
+ * Procedure referenced: [C23] 6.10.2 paragraph 9 (the value of
+ * __has_c_attribute); gcc and clang replace these operators in the text as
+ * well, as built-in function-like macros.
+ */
+int
+pp_expand_has_operator(
+	struct pp_state *pp,
+	const struct pp_token *name)
+{
+	struct zc_vec line;
+	struct pp_token token;
+	struct pp_token *slot;
+	unsigned depth;
+	int found;
+	int saved;
+	int status;
+
+	/* __has_include and __has_embed are left as they are, as replace_has_operators leaves them after an expansion. */
+	status = is_has_operator_name(pp, name->spelling);
+	if (status == 0 || name->spelling == pp->name_has_include || name->spelling == pp->name_has_embed)
+		return 0;
+
+	/* Gathers the operator and its parenthesized operand as a line of their own; the operand is not expanded. */
+	zc_vec_init(&line, sizeof(struct pp_token));
+	slot = zc_vec_push(&line);
+	*slot = *name;
+	saved = pp->collecting_arguments;
+	depth = 0;
+	for (;;) {
+		found = pp_read_raw(pp, &token);
+
+		/* The end of the text, of the expanded tokens or of a pragma line ends the operand, and is put back for the reader. */
+		if (found == 0)
+			break;
+		if (token.kind == PP_TOKEN_END || token.kind == PP_TOKEN_PRAGMA_BEGIN || token.kind == PP_TOKEN_PRAGMA_END || (token.flags & PP_TOKEN_PRAGMA) != 0) {
+			pp_unread(pp, &token, 1);
+			break;
+		}
+
+		/* Anything but an open parenthesis right after the name is not part of the operator. */
+		status = is_punctuator_token(&token, "(");
+		if (depth == 0 && status == 0) {
+			pp_unread(pp, &token, 1);
+			break;
+		}
+
+		/* A directive line inside the operand is refused, as inside the arguments of a macro. */
+		pp->collecting_arguments = 1;
+		slot = zc_vec_push(&line);
+		*slot = token;
+		if (status != 0)
+			depth++;
+		status = is_punctuator_token(&token, ")");
+		if (status != 0) {
+			depth--;
+			if (depth == 0)
+				break;
+		}
+	}
+
+	pp->collecting_arguments = saved;
+
+	/* Folds the operator as #if does, which diagnoses a malformed one; the number is read next in its place. */
+	status = replace_has_operators(pp, &line, 1);
+	if (status == 0 && line.count == 1) {
+		slot = zc_vec_at(&line, 0);
+		pp_unread(pp, slot, 1);
+	}
+
+	zc_vec_free(&line);
+
+	/* Succeeded: the operator was consumed. */
+	return 1;
+}

@@ -555,6 +555,18 @@ uint32_t pp_name_id(struct pp_state *pp, const char *name);
 int pp_eval_if(struct pp_state *pp, const struct zc_loc *loc, int *value);
 
 /*
+ * Replaces a __has_c_attribute, __has_builtin, __has_attribute,
+ * __has_feature or __has_extension operator met outside #if and #elif by
+ * its value, as gcc and clang do: 1 if name is one of them, 0 if not.
+ *
+ * The operand is read up to the matching parenthesis and the number is put
+ * back to be read next.  A malformed use is consumed and diagnosed, and
+ * nothing is put back.  __has_include and __has_embed name a header, which
+ * only a directive line holds, so they are not replaced.
+ */
+int pp_expand_has_operator(struct pp_state *pp, const struct pp_token *name);
+
+/*
  * Evaluates the constant expression of an embed parameter limit ( ... ).
  *
  * tokens and count are the tokens between the parentheses, the parentheses
