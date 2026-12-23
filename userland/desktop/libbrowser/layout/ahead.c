@@ -2455,8 +2455,8 @@ ahead_children_wanted(
 	if (kind.replaced || kind.is_iframe || kind.is_loaded_object || kind.is_bare)
 		return 0;
 
-	/* The content of a box with content-visibility hidden is skipped. */
-	if (given->content_visibility == 2)
+	/* The content of a box with content-visibility hidden is skipped (an item of a flex or grid container that was inline is not known here, and has its children's styles computed for nothing). */
+	if (layout_skips_content(kind.kind, given, 0))
 		return 0;
 	return 1;
 }
