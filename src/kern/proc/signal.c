@@ -1827,29 +1827,6 @@ signal_timer_completion_add(
 	(*count)++;
 }
 
-/* Removes every pending instance of a signal set from a process. */
-void
-signal_discard_process(
-	struct process *process,
-	sigset_t set)
-{
-	struct signal_timer_completion completions[SIGNAL_TIMER_COMPLETION_MAX];
-	unsigned long irq;
-	unsigned completion_count;
-
-	completion_count = 0;
-
-	/* Ignores a missing process or the kernel process. */
-	if (process == NULL || process == &process0)
-		return;
-
-	irq = spin_lock_irqsave(&process->lock);
-	signal_discard_locked(process, set, completions, &completion_count);
-	spin_unlock_irqrestore(&process->lock, irq);
-
-	signal_timer_completions_run(process, completions, completion_count);
-}
-
 /* Completes the remembered timer notifications outside the process lock. */
 static void
 signal_timer_completions_run(

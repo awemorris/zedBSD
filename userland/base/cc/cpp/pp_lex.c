@@ -618,8 +618,8 @@ skip_white(
 			break;
 		}
 
-		/* A line comment exists only in the later standards, and never in assembler input. */
-		if (next == '/' && pp->options->standard != PP_STD_C89 && !pp->options->assembler && !pp->options->traditional) {
+		/* A line comment exists in the later standards and in assembler input, never in the traditional mode. */
+		if (next == '/' && (pp->options->standard != PP_STD_C89 || pp->options->assembler) && !pp->options->traditional) {
 			*saw_space |= LEX_WHITE_SEEN;
 			after = skip_line_comment(text, position);
 			if (after <= position)
@@ -1427,8 +1427,8 @@ clean_text(
  * Returns the end of the comment at position, or 0 when none starts there.
  *
  * A comment that never closes runs to the end of the text, after a
- * diagnostic; a // comment (C99 and later, never in assembler input) ends
- * before its new-line.
+ * diagnostic; a // comment (C99 and later and assembler input, never the
+ * traditional mode) ends before its new-line.
  */
 static size_t
 scan_comment(
@@ -1459,8 +1459,8 @@ scan_comment(
 		return source->length;
 	}
 
-	/* A line comment exists only in the later standards, and never in assembler input. */
-	if (text[position + 1] == '/' && pp->options->standard != PP_STD_C89 && !pp->options->assembler && !pp->options->traditional)
+	/* A line comment exists in the later standards and in assembler input, never in the traditional mode. */
+	if (text[position + 1] == '/' && (pp->options->standard != PP_STD_C89 || pp->options->assembler) && !pp->options->traditional)
 		return skip_line_comment(text, position);
 
 	/* Not a comment. */

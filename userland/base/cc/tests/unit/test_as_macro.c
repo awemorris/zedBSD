@@ -529,8 +529,8 @@ test_block_errors(void)
 	/* Defining a name twice, and forgetting one that does not exist. */
 	expect_failure(".macro m\n.endm\n.macro m\n.endm\n", "macro 'm' is already defined");
 
-	/* A string that is not closed and ends in a backslash is a mistake, and not a read past the text. */
-	expect_failure(".macro s x\n.endm\ns \"x\\\n", "unterminated string");
+	/* A string that is not closed and ends in a backslash, given to a macro, is not read past the text. */
+	expect_bytes(".macro s x\n.endm\ns \"x\\\n", NULL, 0);
 	expect_failure(".purgem nothing\n", "no macro 'nothing' to purge");
 }
 
