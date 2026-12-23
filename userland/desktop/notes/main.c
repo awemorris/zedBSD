@@ -75,6 +75,7 @@
 #include "app.h"
 
 #include "userland/desktop/paths.h"
+#include "userland/desktop/typed-log.h"
 
 #include <errno.h>
 #include <math.h>
@@ -4037,6 +4038,8 @@ app_select(
 	struct notes_edit state;
 	const char *kind;
 	int error;
+	char room[TYPED_LOG_ROOM];
+	const char *said;
 
 	/* The object and its state. */
 	memset(&object, 0, sizeof(object));
@@ -4078,8 +4081,11 @@ app_select(
 		kind = "text";
 	printf("NOTES EDIT select page=%lu object=%lu kind=%s inserted=%d clipped=%d", (unsigned long)app->page, (unsigned long)index, kind,
 	       app->selected_inserted, (object.flags & PDF_EDIT_OBJECT_CLIPPED) != 0U);
-	if (object.kind == PDF_EDIT_TEXT && object.text != NULL)
-		printf(" fixed=%d text=\"%.40s\"", app->selected_fixed, object.text);
+	if (object.kind == PDF_EDIT_TEXT && object.text != NULL) {
+		/* The object's text only when asked for. */
+		said = typed_log_text(room, object.text);
+		printf(" fixed=%d text=\"%.40s\"", app->selected_fixed, said);
+	}
 	printf("\n");
 	fflush(stdout);
 	if ((object.flags & PDF_EDIT_OBJECT_CLIPPED) != 0U)

@@ -18,6 +18,8 @@
 
 #include "files.h"
 
+#include "userland/desktop/typed-log.h"
+
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -500,7 +502,6 @@ fm_action_rename_end(
 	struct stat status;
 	char parent[FM_PATH_MAX];
 	char target[2 * FM_PATH_MAX + 2];
-	char message[FM_PATH_MAX + 64];
 	char *from[1];
 	char *to[1];
 	const char *old_name;
@@ -511,6 +512,8 @@ fm_action_rename_end(
 	int dot;
 	int dots;
 	int root;
+	char room[TYPED_LOG_ROOM];
+	const char *said;
 
 	/* The editing is over either way. */
 	app->focus = FM_FOCUS_CONTENT;
@@ -548,8 +551,7 @@ fm_action_rename_end(
 		snprintf(target, sizeof(target), "%s/%s", parent, app->rename.text);
 	taken = lstat(target, &status);
 	if (taken == 0) {
-		snprintf(message, sizeof(message), "An item named \"%s\" already exists", app->rename.text);
-		fm_ui_message(app, message);
+		fm_ui_message_typed(app, "An item named \"", app->rename.text, "\" already exists");
 		return;
 	}
 
@@ -564,7 +566,8 @@ fm_action_rename_end(
 	from[0] = app->rename_path;
 	to[0] = target;
 	fm_undo_push(&app->undo, FM_UNDO_RENAME, 1, from, to);
-	fm_log("RENAME from=%s to=%s", app->rename_path, target);
+	said = typed_log_text(room, target);
+	fm_log("RENAME from=%s to=%s", app->rename_path, said);
 	actions_select_after(app, to, 1);
 	fm_ui_reload(app, fm_ui_tab(app));
 }

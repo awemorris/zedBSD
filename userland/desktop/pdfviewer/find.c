@@ -46,6 +46,8 @@
 
 #include "viewer.h"
 
+#include "userland/desktop/typed-log.h"
+
 #include <errno.h>
 #include <math.h>
 #include <stdio.h>
@@ -201,6 +203,8 @@ pv_find_next(
 	int found;
 	int first;
 	int unreadable;
+	char room[TYPED_LOG_ROOM];
+	const char *said;
 
 	/* Words to look for, in a document. */
 	length = app->find_key_length;
@@ -263,7 +267,8 @@ pv_find_next(
 	/* Not found: the marks go (logged), saying so when some characters could not be read. */
 	if (!found) {
 		app->find_found = 0;
-		pv_log("FIND none query=\"%s\"", app->find_query);
+		said = typed_log_text(room, app->find_query);
+		pv_log("FIND none query=\"%s\"", said);
 		unreadable = find_unreadable(app);
 		if (unreadable) {
 			pv_app_message(app, "Not found (some text could not be read)", FIND_MESSAGE_MS);
@@ -283,7 +288,8 @@ pv_find_next(
 	app->find_key_at = at;
 	app->find_from = key->origins[at];
 	app->find_length = key->lasts[last] - key->origins[at] + 1U;
-	pv_log("FIND found query=\"%s\" page=%lu from=%lu length=%lu", app->find_query, (unsigned long)page, (unsigned long)app->find_from,
+	said = typed_log_text(room, app->find_query);
+	pv_log("FIND found query=\"%s\" page=%lu from=%lu length=%lu", said, (unsigned long)page, (unsigned long)app->find_from,
 	       (unsigned long)app->find_length);
 	find_reveal(app);
 	find_announce(app);
@@ -305,6 +311,8 @@ pv_find_tick(
 	uint64_t start;
 	uint64_t spent;
 	size_t index;
+	char room[TYPED_LOG_ROOM];
+	const char *said;
 
 	/* Words to count, a document, and pages left. */
 	if (app->find_key_length == 0 || !app->has_document || app->find_counted)
@@ -341,7 +349,8 @@ pv_find_tick(
 
 	/* Every page counted (logged); a place shown is told with its number. */
 	app->find_counted = 1;
-	pv_log("FIND count query=\"%s\" total=%lu", app->find_query, (unsigned long)app->find_total);
+	said = typed_log_text(room, app->find_query);
+	pv_log("FIND count query=\"%s\" total=%lu", said, (unsigned long)app->find_total);
 	if (app->find_found)
 		find_announce(app);
 	return -1;
@@ -779,6 +788,8 @@ pv_select_copy(
 	size_t unreadable;
 	size_t copied_pages;
 	int error;
+	char room[TYPED_LOG_ROOM];
+	const char *said;
 
 	/* A selection. */
 	if (!app->has_selection || !app->has_document)
@@ -806,7 +817,10 @@ pv_select_copy(
 	free(app->copy_text);
 	app->copy_text = out;
 	app->copy_length = length;
-	pv_log("COPY bytes=%lu text=\"%.40s\" unreadable=%lu", (unsigned long)length, out, (unsigned long)unreadable);
+
+	/* The log line the tests read: the copied text only when asked for. */
+	said = typed_log_text(room, out);
+	pv_log("COPY bytes=%lu text=\"%.40s\" unreadable=%lu", (unsigned long)length, said, (unsigned long)unreadable);
 
 	/* Told when it was cut short. */
 	if (copied_pages < last_page - first_page + 1U) {

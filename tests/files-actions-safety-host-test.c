@@ -72,6 +72,17 @@ fm_ui_message(
 }
 
 void
+fm_ui_message_typed(
+	struct fm_app *window,
+	const char *before,
+	const char *typed,
+	const char *after)
+{
+	(void)window;
+	snprintf(message, sizeof(message), "%s%s%s", before, typed, after);
+}
+
+void
 fm_ui_reload(
 	struct fm_app *window,
 	struct fm_tab *shown)
