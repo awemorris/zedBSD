@@ -141,6 +141,7 @@ static void geometry_margins_scale(const struct bind_margins *margins, double zo
 static int geometry_child_box(struct page *page, struct dom_node *node, struct bind_box *box, int scroll);
 static int geometry_child_tree(struct page *page, struct bind_window *window, struct geometry_child_lease *lease, int *width, int *height, double *zoom);
 static int geometry_child_lend(struct page *page, struct dom_document *document, struct css_engine *engine, int width, int height, double zoom, struct geometry_child_lease *lease);
+static int geometry_child_settle(struct page *page, struct dom_document *document, struct css_engine *engine, int width, int height, double zoom, struct geometry_child_lease *lease, layout_unit *scroll_x, layout_unit *scroll_y, uint32_t *generation);
 static struct page_child_tree *geometry_child_kept(struct page *page, const struct dom_document *document, uint64_t epoch, int width, int height, layout_unit scroll_x, layout_unit scroll_y);
 static struct page_child_tree *geometry_child_slot(struct page *page, const struct dom_document *document);
 static void geometry_child_drop(struct page_child_tree *kept);
@@ -3381,6 +3382,14 @@ geometry_child_lend(
 		layout_release(&lease->own);
 		return status;
 	}
+
+	/* The scrolls it now holds within what they scroll over are the document's and elements' now (it may be laid out again). */
+	status = geometry_child_settle(page, document, engine, width, height, zoom, lease, &scroll_x, &scroll_y, &generation);
+	if (status != 0) {
+		layout_release(&lease->own);
+		return status;
+	}
+
 	/* A hit test in it clips to a clip-path's url() as a painted frame's tree does (frame_tree). */
 	lease->own.clip_lookup = page_svg_clip_shape;
 	lease->tree = &lease->own;
@@ -3409,6 +3418,76 @@ geometry_child_lend(
 	kept->readers++;
 	lease->tree = &kept->tree;
 	lease->kept = kept;
+	return 0;
+}
+
+/*
+ * Holds the scroll of a frame's document, and of its elements, within what a
+ * new layout of it scrolls over, as the frame's painting does (frame_tree):
+ * the document's move lays it out once more, and their scroll events wait for
+ * the next rendering update.  The scroll and the generation the layout is kept
+ * under become what they are after that.  Returns 0 or the layout's error.
+ */
+static int
+geometry_child_settle(
+	struct page *page,
+	struct dom_document *document,
+	struct css_engine *engine,
+	int width,
+	int height,
+	double zoom,
+	struct geometry_child_lease *lease,
+	layout_unit *scroll_x,
+	layout_unit *scroll_y,
+	uint32_t *generation)
+{
+	double low_x;
+	double high_x;
+	double low_y;
+	double high_y;
+	double x;
+	double y;
+	size_t index;
+	int moved;
+	int status;
+
+	/* The document's scroll held within the range of the layout. */
+	page_scroll_limits(&lease->own, (double)width, (double)height, &low_x, &high_x, &low_y, &high_y);
+	x = document->scroll_x;
+	y = document->scroll_y;
+	page_scroll_clamp(&x, low_x / zoom, high_x / zoom);
+	page_scroll_clamp(&y, low_y / zoom, high_y / zoom);
+	moved = x != document->scroll_x || y != document->scroll_y;
+
+	/* A document that moved is laid out again at its new place. */
+	if (moved) {
+		document->scroll_x = x;
+		document->scroll_y = y;
+		*scroll_x = layout_from_px((float)(x * zoom));
+		*scroll_y = layout_from_px((float)(y * zoom));
+		layout_release(&lease->own);
+		memset(&lease->own, 0, sizeof(lease->own));
+		status = page_lend_layout(page, &lease->own, engine, document, width, height, *scroll_x, *scroll_y, NULL);
+		if (status != 0)
+			return status;
+		dom_note_change(&document->node, DOM_CHANGE_SCROLL, NULL, NULL);
+		(void)bind_note_scroll(&document->node, 0);
+	}
+
+	/* The elements the layout held, noted as changed too: this layout is not always followed by a painting. */
+	page_scroll_settle(page, &lease->own);
+	for (index = 0; index < lease->own.scroll_clamp_count; index++)
+		dom_note_change(&lease->own.scroll_clamps[index].element->node, DOM_CHANGE_SCROLL, NULL, NULL);
+
+	/* A box an anchor placed before a scroll was held is laid out again next time: this tree is not kept as current. */
+	if (lease->own.anchor_followed && lease->own.scroll_clamp_count != 0)
+		return 0;
+
+	/* What was written back is part of what this layout was made from. */
+	if (moved || lease->own.scroll_clamp_count != 0)
+		*generation = document->generation;
+
+	/* Succeeded: the scrolls are held. */
 	return 0;
 }
 

@@ -2336,6 +2336,7 @@ page_lend(
 		(void)page_images_fetch_deferred(page);
 		page_fonts_fetch_wanted(page);
 		page_sheets_fetch_deferred(page);
+		page_frame_scrolls_note(page);
 	}
 	if (error != 0)
 		return error;

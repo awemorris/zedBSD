@@ -872,6 +872,8 @@ struct page {
 	 * walk the whole tree each time.
 	 */
 	struct wb_vector frame_elements;
+	/* Nodes (struct dom_node *) whose scroll a frame's layout held, until the page's thread notes them once no lend is out (page_frame_scrolls_note). */
+	struct wb_vector scroll_settled;
 	uint32_t frame_elements_generation;
 	int frame_elements_valid;
 	/* Defer nested child-response checkpoints while the outer snapshot drains. */
@@ -1751,6 +1753,7 @@ int page_scroll_step(struct page *page, struct dom_node *node, int step);
 int page_scroll_own(struct page *page, int apply, double delta_x, double delta_y);
 void page_scroll_keep(struct page *page);
 void page_scroll_settle(struct page *page, const struct layout_tree *tree);
+void page_frame_scrolls_note(struct page *page);
 
 /* Web Storage (storage.c): the window's calls, the release of an instance's or a view's areas, and the view's sessionStorage areas a page uses. */
 const struct bind_storage_calls *page_storage_calls(void);
