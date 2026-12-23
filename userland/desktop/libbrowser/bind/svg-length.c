@@ -11,7 +11,8 @@
  * elements.  The records they hold are svg-reflect.c's.
  *
  * A length is read from its content attribute each time and written back to
- * it.  A length in a unit SVGLength does not name (rem, vw, calc() and the
+ * it, in the unit the attribute has (a function, which has none, is written
+ * over with a number).  A length in a unit SVGLength does not name (rem, vw, calc() and the
  * like) has the unit type 0.  A length in a relative unit (a percentage, em,
  * ex or rem) is worked out in user units when it is asked for
  * (svg-viewport.c); the other relative units and calc() and var() are not,
@@ -182,6 +183,7 @@ static int svg_length_parse(const struct vm_string *text, double *number, int *u
 static int svg_length_format(double number, int unit, char *text, size_t capacity);
 static int svg_length_factor(struct vm_realm *realm, const struct svg_reflect *state, int unit, double *factor);
 static int svg_length_publish(struct svg_reflect *state, double number, int unit);
+static double svg_length_in_unit(double user, double factor);
 static int svg_length_is_function(const char *text);
 static int svg_length_function_text(struct vm_realm *realm, const struct svg_reflect *state, vm_value *result);
 static int svg_length_unit_argument(struct vm_realm *realm, vm_value value, int *unit);
@@ -708,7 +710,7 @@ svg_string_get(
 	return 0;
 }
 
-/* Sets value: a number of user units, written without a unit. */
+/* Sets value: a number of user units, written in the unit the attribute has. */
 static int
 svg_value_set(
 	struct vm_realm *realm,
@@ -826,15 +828,9 @@ svg_convert_units(
 	if (error == ENOTSUP)
 		error = bind_throw_dom(realm, "NotSupportedError", "The SVG length cannot be converted.");
 
-	/* The same size in the new unit; a unit of no size (a viewport of none) gives 0, and a float bounds it. */
-	if (error == 0 && current != unit) {
-		number = to > 0.0 ? number * from / to : 0.0;
-		if (number > FLT_MAX)
-			number = FLT_MAX;
-		if (number < -FLT_MAX)
-			number = -FLT_MAX;
-		number = (float)number;
-	}
+	/* The same size in the new unit. */
+	if (error == 0 && current != unit)
+		number = svg_length_in_unit(number * from, to);
 
 	if (error == 0)
 		error = svg_length_publish(state, number, unit);
@@ -1034,6 +1030,7 @@ svg_length_write(
 	struct vm_string *string;
 	double number;
 	double previous;
+	double factor;
 	int unit;
 	int error;
 
@@ -1072,12 +1069,22 @@ svg_length_write(
 			error = bind_throw_dom(realm, "SyntaxError", "Invalid scalar SVG length.");
 	}
 
-	/* valueInSpecifiedUnits keeps the unit the attribute has after the conversion; a function has none to keep. */
-	if (error == 0 && mode == SVG_LENGTH_SPECIFIED) {
+	/* value and valueInSpecifiedUnits keep the unit the attribute has after the conversion; a function has none to keep. */
+	if (error == 0 && mode != SVG_LENGTH_STRING) {
 		previous = 0;
 		error = svg_length_current(state, &previous, &unit);
 		if (unit == SVG_LENGTH_UNIT_FUNCTION)
 			unit = 1;
+	}
+
+	/* value is in user units, so it is written as that many of the unit, which must be one that is worked out. */
+	if (error == 0 && mode == SVG_LENGTH_VALUE) {
+		factor = 0;
+		error = svg_length_factor(realm, state, unit, &factor);
+		if (error == ENOTSUP)
+			error = bind_throw_dom(realm, "NotSupportedError", "Could not resolve relative length.");
+		if (error == 0)
+			number = svg_length_in_unit(number, factor);
 	}
 
 	if (error == 0)
@@ -1474,6 +1481,32 @@ svg_length_factor(
 
 	/* Succeeded: one of the unit in user units. */
 	return 0;
+}
+
+/*
+ * Gives how many of a unit a length in user units is, as a float: 0 for a
+ * unit of no size (a viewport of none), and no more than a float holds.
+ */
+static double
+svg_length_in_unit(
+	double user,
+	double factor)
+{
+	double number;
+
+	/* Nothing is any number of a unit of no size. */
+	if (factor <= 0.0)
+		return 0.0;
+
+	/* Bounded by the float range. */
+	number = user / factor;
+	if (number > FLT_MAX)
+		number = FLT_MAX;
+	if (number < -FLT_MAX)
+		number = -FLT_MAX;
+
+	/* Succeeded: the WebIDL float. */
+	return (float)number;
 }
 
 /* Writes a number of a unit to the attribute. */

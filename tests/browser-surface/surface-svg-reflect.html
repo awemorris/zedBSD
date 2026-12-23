@@ -9,7 +9,8 @@
   value the specification gives it, a write changes the attribute, animVal cannot be
   written, and a member used on a receiver of another interface is a TypeError.  A length
   in a unit SVGLength does not name has the unit type 0 and keeps its unit when its number
-  is written.  A percentage is of the viewBox or the size of the svg element around (the
+  is written, by value too: value is in user units and is written as that many of the
+  attribute's unit, a NotSupportedError where the unit cannot be worked out.  A percentage is of the viewBox or the size of the svg element around (the
   content box of the outermost one, which is its own viewport), em of the element's font
   size, ex of half of it, rem of the root's; an element outside the document throws a
   NotSupportedError, one that has no box reads percentages as 0.  The transform lists are
@@ -105,8 +106,8 @@ c.cx.baseVal.convertToSpecifiedUnits(2);
 same('length-percent-unchanged', c.getAttribute('cx'), '50%');
 c.cx.baseVal.valueInSpecifiedUnits = 25;
 same('length-percent-specified-write', c.getAttribute('cx'), '25%');
-c.cx.baseVal.value = 3;
-same('length-percent-value-write', c.getAttribute('cx'), '3');
+c.cx.baseVal.value = 100;
+same('length-percent-value-write', c.getAttribute('cx'), '25%');
 c.setAttribute('cx', '2em');
 same('length-em', length(c.cx), [3, 2, '2em', 32]);
 c.cx.baseVal.valueAsString = '5mm';
@@ -284,6 +285,7 @@ same('write-observed', observer.takeRecords().map(function (m) { return m.attrib
 observer.disconnect();
 s.removeAttribute('viewBox');
 s.style.width = '';
+s.setAttribute('width', '100');
 s.width.baseVal.value = 120;
 var wide = s.getBoundingClientRect().width;
 s.width.baseVal.value = 90;
@@ -338,6 +340,27 @@ loose.width.baseVal.valueInSpecifiedUnits = 3;
 same('detached-specified-write', loose.getAttribute('width'), '3vw');
 loose.setAttribute('width', '4px');
 same('detached-absolute', loose.width.baseVal.value, 4);
+
+// value is written in the unit the attribute has: a percentage (of the viewBox's 200 across),
+// rem (the root's 16px), an absolute unit, and outside the document.
+function write(element, name, text, value) {
+  element.setAttribute(name, text);
+  element[name].baseVal.value = value;
+  return element.getAttribute(name);
+}
+same('value-write-percent', write(br, 'width', '50%', 30), '15%');
+same('value-write-rem', write(br, 'width', '2rem', 48), '3rem');
+same('value-write-absolute', [write(br, 'width', '4px', 30), write(br, 'width', '2in', 48), write(br, 'width', '101.6Q', 30), write(br, 'width', 'calc(1px + 2px)', 30)],
+     ['30px', '0.5in', '31.75q', '30']);
+same('value-write-zero-viewport', write($('zero-rect'), 'width', '50%', 30), '0%');
+same('value-write-default', (br.removeAttribute('height'), br.height.baseVal.value = 7, br.getAttribute('height')), '7');
+throws('value-write-unknown-unit', function () { write(br, 'width', '1vw', 30); }, 'NotSupportedError');
+['50%', '2em', '2ex', '2rem', '1vw'].forEach(function (text) {
+  throws('detached-value-write ' + text, function () { write(loose, 'width', text, 30); }, 'NotSupportedError');
+  same('detached-value-write-unchanged ' + text, loose.getAttribute('width'), text);
+});
+same('detached-value-write-absolute', [write(loose, 'width', '4px', 30), write(loose, 'width', '101.6Q', 30), write(loose, 'width', 'calc(1px + 2px)', 30)],
+     ['30px', '31.75q', '30']);
 
 // A wrapper keeps its element and takes the realm of its element's window.
 var kept = (function () {
