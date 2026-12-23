@@ -209,7 +209,10 @@ struct pdf_display_item {
  * anything of the page could not be drawn.
  *
  * It owns everything its items point at and lives from pdf_page_render()
- * to pdf_display_list_destroy(), independently of its document.
+ * to pdf_display_list_destroy(), independently of its document.  The library
+ * keeps more behind it than is declared here: only the pointer that
+ * pdf_page_render() or pdf_page_editor_render() gave may be rasterized or
+ * destroyed, never a copy of the structure or one the caller filled in.
  */
 struct pdf_display_list {
 	double width;
@@ -350,8 +353,10 @@ int pdf_document_open_memory_password(const void *data, size_t size, const char 
  * PDF_EFORMAT); NULL with another size is EINVAL.  After success it is the
  * document's until pdf_document_close(), and the caller neither writes nor
  * reads it.  password may be NULL (the empty one); it is used during the call
- * only and is not kept.  After ENOMEM, the caller reads the bytes again
- * before trying once more.  On failure *document is left as it was.
+ * only and is not kept.  On failure *document is left as it was, and the
+ * bytes are gone, after PDF_EPASSWORD as after any other: a caller that means
+ * to try again (with another password, or with more memory) keeps a copy of
+ * its own, reads them again, or uses pdf_document_open_memory_password().
  */
 int pdf_document_open_owned(void *data, size_t size, const char *password, struct pdf_document **document);
 void pdf_document_close(struct pdf_document *document);
