@@ -6,143 +6,90 @@
  */
 
 /*
- * The colours of Files in the light appearance and in the dark one.  The
- * light set is the colours Files always had; the dark set turns the greys
- * over -- a dark ground and panels, light text -- and keeps the accent and
- * the folders' blue.  Its grounds are the system bar's black, as those of
- * libkeiland's dark theme are (libkeiland/ui/theme.c).  Its text on its
- * panels keeps a contrast of 4.5 or more.  The set in use takes the accent
- * the user chose over blue: the accent, the selection, the ink on the
- * accent and the accent as text.
+ * The colours of Files.  They are libkeiland's theme (kl_theme_default),
+ * which follows the desktop's appearance, its accent and the colours the
+ * compositor tells, so that the window looks as every other does.  Only what
+ * the theme has no name for is Files' own: a panel's rim on the glass, a
+ * button, a card's inner ground and a progress bar's rail, which move with the
+ * desktop's ground (kl_theme_follow), and a heading's ink.  The text on every
+ * ground keeps a contrast of 4.5 or more.
  */
 
 #include "files.h"
 
 #include <keiland/keiland.h>
 
-/* The light appearance's colours. */
-static const struct fm_palette palette_light = {
-	KL_RGB(0xeef2f7),		/* background_top */
-	KL_RGB(0xe6ebf3),		/* background_bottom */
-	KL_RGB(0xffffff),		/* panel */
-	KL_RGB(0xe2e7ef),		/* panel_edge */
-	KL_RGBA(0xffffff, 170),		/* panel_rim */
-	KL_RGBA(0xffffff, 120),		/* sidebar */
-	KL_RGBA(0xffffff, 40),		/* glass_sidebar */
-	KL_RGBA(0xffffff, 60),		/* glass_content */
-	KL_RGBA(0x1f3a66, 34),		/* shadow */
-	KL_RGB(0x1e2632),		/* text */
-	KL_RGB(0x56606f),		/* text_secondary */
-	KL_RGB(0xa3abb8),		/* text_faint */
-	KL_RGB(0x2e3a4c),		/* title */
-	KL_RGB(0x46526a),		/* icon */
-	KL_RGB(0x2f7cf6),		/* accent */
-	KL_RGBA(0x2f7cf6, 40),		/* selection */
-	KL_RGBA(0x7a8699, 38),		/* selection_inactive */
-	KL_RGBA(0x5a6b85, 18),		/* hover */
-	KL_RGB(0x5aa2f5),		/* folder */
-	KL_RGB(0xe8ecf2),		/* separator */
-	KL_RGB(0xeef1f6),		/* button */
-	KL_RGB(0xe2e7ef),		/* button_lit */
-	KL_RGB(0xf4f6fa),		/* inner */
-	KL_RGBA(0xffffff, 150),		/* tile */
-	KL_RGB(0xe6ebf2),		/* rail */
-	KL_RGB(0xffffff),		/* accent_ink */
-	KL_RGB(0x2f7cf6),		/* accent_text */
-};
-
-/* The dark appearance's colours. */
-static const struct fm_palette palette_dark = {
-	KL_RGB(0x1f232b),		/* background_top */
-	KL_RGB(0x1b1f27),		/* background_bottom */
-	KL_RGB(0x23272f),		/* panel */
-	KL_RGB(0x343a45),		/* panel_edge */
-	KL_RGBA(0x3a404b, 170),		/* panel_rim */
-	KL_RGBA(0x1f232b, 120),		/* sidebar */
-	KL_RGBA(0xffffff, 14),		/* glass_sidebar */
-	KL_RGBA(0xffffff, 9),		/* glass_content */
-	KL_RGBA(0x000000, 70),		/* shadow */
-	KL_RGB(0xe9edf3),		/* text */
-	KL_RGB(0xa9b2bf),		/* text_secondary */
-	KL_RGB(0x747e8c),		/* text_faint */
-	KL_RGB(0xdde3ec),		/* title */
-	KL_RGB(0xc1c9d6),		/* icon */
-	KL_RGB(0x2f7cf6),		/* accent */
-	KL_RGBA(0x2f7cf6, 70),		/* selection */
-	KL_RGBA(0x8a96aa, 50),		/* selection_inactive */
-	KL_RGBA(0xffffff, 18),		/* hover */
-	KL_RGB(0x5aa2f5),		/* folder */
-	KL_RGB(0x2e333c),		/* separator */
-	KL_RGB(0x383e4a),		/* button */
-	KL_RGB(0x434b58),		/* button_lit */
-	KL_RGB(0x2a2f38),		/* inner */
-	KL_RGBA(0x363c47, 150),		/* tile */
-	KL_RGB(0x3f4652),		/* rail */
-	KL_RGB(0xffffff),		/* accent_ink */
-	KL_RGB(0x82b5ff),		/* accent_text */
-};
-
 /*
- * The set in use, written by fm_palette_set and fm_palette_take: the
- * appearance's with the accent's colours (the main thread alone writes it).
+ * The set in use, written by fm_palette_set and fm_palette_take (the main
+ * thread alone writes it); it has no colours before the first of them.
  */
 static struct fm_palette palette_now;
 
-/* The set in use: the light one until the compositor tells the dark appearance. */
-const struct fm_palette *fm_palette = &palette_light;
+/* The set in use, as the interface reads it. */
+const struct fm_palette *fm_palette = &palette_now;
 
 /*
- * Uses the set of an appearance (KL_APPEARANCE_*; any other value is
- * light) with the accent the user chose, as libkeiland's theme has it now.
+ * Makes the set the theme's of now: the light one until the compositor tells
+ * the appearance, and again whenever that changes.
  */
 void
 fm_palette_set(
-	unsigned appearance)
+	void)
 {
 	const struct kl_theme *theme;
-	struct kl_accent values;
 
-	/* The theme's accent colours (the theme follows the appearance and the accent told). */
+	/* The window's grounds, its panels and the veils on the glass. */
 	theme = kl_theme_default();
-	values.accent = theme->accent;
-	values.ink = theme->accent_ink;
-	values.text = theme->accent_text;
-	values.selection = theme->selection;
+	palette_now.background_top = theme->ground_top;
+	palette_now.background_bottom = theme->ground_bottom;
+	palette_now.panel = theme->panel;
+	palette_now.panel_edge = theme->panel_edge;
+	palette_now.panel_rim = kl_theme_follow(KL_RGBA(0xffffff, 170), KL_RGBA(0x3a404b, 170));
+	palette_now.sidebar = theme->sidebar;
+	palette_now.glass_sidebar = theme->glass_sidebar;
+	palette_now.glass_content = theme->glass_content;
+	palette_now.shadow = theme->shadow;
 
-	/* The appearance's set with them. */
-	fm_palette_take(appearance, &values);
+	/* The text and the icons; a heading is a little quieter than the text. */
+	palette_now.text = theme->text;
+	palette_now.text_secondary = theme->text_secondary;
+	palette_now.text_faint = theme->text_faint;
+	palette_now.title = kl_theme_choose(KL_RGB(0x2e3a4c), KL_RGB(0xdde3ec));
+	palette_now.icon = theme->icon;
+
+	/* What is chosen or under the pointer, a folder, and a line between two parts. */
+	palette_now.accent = theme->accent;
+	palette_now.selection = theme->selection;
+	palette_now.selection_inactive = theme->selection_inactive;
+	palette_now.hover = theme->hover;
+	palette_now.folder = theme->folder;
+	palette_now.separator = theme->separator;
+
+	/* The controls' grounds; a tile behind an icon is a card. */
+	palette_now.button = kl_theme_follow(KL_RGB(0xeef1f6), KL_RGB(0x383e4a));
+	palette_now.button_lit = kl_theme_follow(KL_RGB(0xe2e7ef), KL_RGB(0x434b58));
+	palette_now.inner = kl_theme_follow(KL_RGB(0xf4f6fa), KL_RGB(0x2a2f38));
+	palette_now.tile = theme->card;
+	palette_now.rail = kl_theme_follow(KL_RGB(0xe6ebf2), KL_RGB(0x3f4652));
+
+	/* The ink on the accent, and the accent as text. */
+	palette_now.accent_ink = theme->accent_ink;
+	palette_now.accent_text = theme->accent_text;
 }
 
 /*
- * Uses the set of an appearance with an accent's colours (the desktop's
- * icons, which stay light, take the accent's light colours this way).
+ * Makes the set the theme's of now with an accent's colours (the desktop's
+ * icons, which stay light and do not follow the appearance, take the accent's
+ * light colours this way).
  */
 void
 fm_palette_take(
-	unsigned appearance,
 	const struct kl_accent *values)
 {
-	/* The appearance's set, and the accent's colours over its blue. */
-	palette_now = *fm_palette_of(appearance);
+	/* The theme's set, and the accent's colours over its own. */
+	fm_palette_set();
 	palette_now.accent = values->accent;
 	palette_now.selection = values->selection;
 	palette_now.accent_ink = values->ink;
 	palette_now.accent_text = values->text;
-	fm_palette = &palette_now;
-}
-
-/*
- * Reports the set of an appearance (KL_APPEARANCE_*; any other value is
- * light).
- */
-const struct fm_palette *
-fm_palette_of(
-	unsigned appearance)
-{
-	/* The dark set. */
-	if (appearance == KL_APPEARANCE_DARK)
-		return &palette_dark;
-
-	/* The light set. */
-	return &palette_light;
 }
