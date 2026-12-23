@@ -561,6 +561,32 @@ page_net_fetch_send(
 }
 
 /*
+ * Starts a request as page_net_fetch_send does, and has progress called (from
+ * the loader's dispatch, before done) while its response is still coming.
+ */
+int
+page_net_fetch_send_progress(
+	struct net_loader *loader,
+	const char *location,
+	int kind,
+	const struct net_send *send,
+	page_request_done done,
+	net_request_progress progress,
+	void *context,
+	struct net_request **request)
+{
+	int error;
+
+	/* The loader's own client, as page_net_fetch_send asks. */
+	error = net_loader_client_send_progress(net_loader_own_client(loader), location, kind, send, done, progress, context, request);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the request runs. */
+	return 0;
+}
+
+/*
  * Cancels a request (its callback is not called).
  */
 void

@@ -236,6 +236,13 @@ zedBSD's Vulkan implementation integrates natively with Wayland through
      constant, since not every native compiler takes a texture size query. A
      driver that refuses the NV12 pipeline leaves only NV12 pictures uncomposed;
      the desktop starts all the same.
+   - An image drawn opaque (XRGB, or a GPU buffer declared opaque) writes
+     alpha 1 whatever its fourth byte holds, so that drawing it over the hole
+     closes it: the glass look's shader takes the shape's opaque flag, and the
+     plain quad samples through a second view whose alpha reads as one (made
+     the first time it is needed, with its own descriptor sets, and let go
+     with the image). The punch itself keeps the window's own view, as it
+     writes the window's alpha.
    - A scheduled state goes with the first primary present asked for after it,
      whose hole it matches. While such a state is not presented, a commit of the
      picture alone at the same place (source, destination and side of the
@@ -280,7 +287,9 @@ zedBSD's Vulkan implementation integrates natively with Wayland through
      `entering` and `plane` cut the hole. `overlay.c` gathers each pass's
      facts and does what a transition asks; every transition and change of
      reason is a `KWL OVERLAY ... state=<from>-><to> why=<why>` log line
-     (at most ten a second).
+     (at most ten a second). Every ten seconds with a video, one `KWL OVERLAY
+     sum` line gives the share of them on the plane, the ways into `entering`,
+     the refusals and how often each reason came.
    - Of several videos the one with the largest visible area times pictures
      per second is offered; another takes over after being at least 1.5 times
      larger for a second. A video enters the plane only after three pictures

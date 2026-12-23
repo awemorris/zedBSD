@@ -326,7 +326,7 @@ pk_cbor_skip(
  * at most PK_CBOR_DEPTH_MAX deep and PK_CBOR_ITEMS_MAX items, every head
  * of the shortest form, and (PK_CBOR_STRICT_MAPS) every map's keys in
  * canonical order and none repeated, or (PK_CBOR_UNIQUE_KEYS) none
- * repeated.  Gives the item's length.  Returns 0, EINVAL, or EMSGSIZE.
+ * repeated and at most PK_CBOR_PAIRS_MAX of them.  Gives the item's length.  Returns 0, EINVAL, or EMSGSIZE.
  */
 int
 pk_cbor_check(
@@ -479,6 +479,10 @@ cbor_walk_item(
 	/* Anything but a map ends here. */
 	if (item.kind != PK_CBOR_MAP)
 		return 0;
+
+	/* A map of too many pairs to compare their keys. */
+	if ((walk->flags & PK_CBOR_UNIQUE_KEYS) != 0U && item.value > PK_CBOR_PAIRS_MAX)
+		return EINVAL;
 
 	/* A map's pairs, the keys in canonical order, or none of them twice, when asked. */
 	previous = NULL;

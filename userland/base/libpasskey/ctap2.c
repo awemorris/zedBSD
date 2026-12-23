@@ -254,6 +254,7 @@ pk_ctap2_failure(
 	case PK_CTAP2_PIN_INVALID:
 		return PK_FAILURE_PIN_WRONG;
 	case PK_CTAP2_PIN_AUTH_INVALID:
+	case PK_CTAP2_PIN_TOKEN_EXPIRED:
 		return PK_FAILURE_PIN_TOKEN;
 	case PK_CTAP2_PIN_AUTH_BLOCKED:
 		return PK_FAILURE_PIN_REPLUG;
@@ -589,8 +590,12 @@ pk_ctap2_pin_token(
 			break;
 		if (key != 0x02U) {
 			error = pk_cbor_skip(&answer);
-			if (error != 0)
+			if (error != 0) {
+				error = EBADMSG;
 				break;
+			}
+
+			/* The next field. */
 			continue;
 		}
 		error = pk_cbor_read(&answer, &item);
@@ -598,7 +603,11 @@ pk_ctap2_pin_token(
 			error = EBADMSG;
 			break;
 		}
+
+		/* The token in the clear; one that is not whole blocks is the key's fault, not the caller's. */
 		error = pk_pin_decrypt(&shared, item.bytes, (size_t)item.value, plain, &plain_size);
+		if (error == EINVAL)
+			error = EBADMSG;
 		if (error != 0)
 			break;
 	}
@@ -607,7 +616,7 @@ pk_ctap2_pin_token(
 		error = EBADMSG;
 	if (error != 0) {
 		pk_crypto_wipe(plain, sizeof(plain));
-		return error == EBADMSG ? EBADMSG : error;
+		return error;
 	}
 
 	/* Succeeded: the token. */
@@ -884,8 +893,8 @@ pk_ctap2_get_assertion(
 		reply->credential_id_size = request->allow_sizes[0];
 	}
 
-	/* An answer without its parts is not one. */
-	if (reply->credential_id_size == 0U || reply->auth_data_size == 0U ||
+	/* An answer without its parts is not one (the authenticator data has its hash, flags and count at least). */
+	if (reply->credential_id_size == 0U || reply->auth_data_size < PK_AUTH_DATA_MIN ||
 	    (request->presence && reply->signature_size == 0U))
 		return EBADMSG;
 
@@ -919,7 +928,7 @@ pk_ctap2_get_next_assertion(
 		return error;
 
 	/* Each answer names its credential and signs. */
-	if (reply->credential_id_size == 0U || reply->auth_data_size == 0U || reply->signature_size == 0U)
+	if (reply->credential_id_size == 0U || reply->auth_data_size < PK_AUTH_DATA_MIN || reply->signature_size == 0U)
 		return EBADMSG;
 
 	/* Succeeded: the next assertion. */
@@ -1330,7 +1339,6 @@ ctap2_agree(
 {
 	struct pk_cbor_writer request;
 	struct pk_cbor_reader answer;
-	struct pk_cbor_item item;
 	uint8_t buffer[16];
 	uint8_t reply[256];
 	uint8_t x[PK_P256_SIZE];
@@ -1380,9 +1388,10 @@ ctap2_agree(
 	if (!found)
 		return EBADMSG;
 
-	/* The secret. */
-	(void)item;
+	/* The secret; a point that is not on the curve is the key's fault (the protocol was checked above). */
 	error = pk_pin_derive(protocol, x, y, shared);
+	if (error == EINVAL)
+		return EBADMSG;
 	if (error != 0)
 		return error;
 

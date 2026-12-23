@@ -672,6 +672,7 @@ bind_window_detach(
 	if (window->realm->managed)
 		bind_requests_cancel(window);
 	bind_webauthn_end(window, 1);
+	bind_clipboard_end(window);
 	bind_timers_drop(window);
 	vm_jobs_retire(window->realm);
 	bind_environment_disconnect(window);
@@ -4286,6 +4287,8 @@ window_trace(
 		vm_heap_mark(heap, window->viewport_hook);
 	if (window->fullscreen_hook != NULL)
 		vm_heap_mark(heap, window->fullscreen_hook);
+	if (window->clipboard_hook != NULL)
+		vm_heap_mark(heap, window->clipboard_hook);
 	if (window->window_wrapper != NULL)
 		vm_heap_mark(heap, window->window_wrapper);
 	if (window->frame_proxy_maker != NULL)

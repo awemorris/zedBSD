@@ -142,7 +142,7 @@ and
 .I iptr
 are not NULL.
 .PP
-The scale factor
+For float and double, the scale factor
 .I n
 is first limited to the range \-5000 to 5000; any larger factor already
 overflows or underflows every finite nonzero number.
@@ -160,9 +160,14 @@ for a float overflow or underflow.
 and
 .B modff
 are exact.
-The long double functions convert the arguments to double, call the
-double function and convert the result back, so they have the precision
-of double.
+.BR frexpl ,
+.BR ldexpl ,
+.BR scalbnl ,
+.B scalblnl
+and
+.B modfl
+work in long double; a scaled result is rounded once.
+On i386 and PowerPC, long double has the same format as double.
 .SH SEE ALSO
 .BR floor (3),
 .BR logb (3),

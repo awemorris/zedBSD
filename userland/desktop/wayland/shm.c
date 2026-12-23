@@ -1028,6 +1028,11 @@ image_create(
 	if (result != VK_SUCCESS)
 		return result;
 
+	/* What its view for drawing it opaque is made from, when it is. */
+	result = kwl_compose_opaque_prepare(import, view.format, sampler);
+	if (result != VK_SUCCESS)
+		return result;
+
 	/* The general layout for both: the CPU writes the staging image, copies fill the sampled one. */
 	result = image_layout(compose, import->staging, VK_IMAGE_LAYOUT_PREINITIALIZED);
 	if (result != VK_SUCCESS)
@@ -1213,6 +1218,7 @@ image_release(
 		kwl_compose_set_put(compose, import->set);
 	if (import->linear_set != VK_NULL_HANDLE)
 		kwl_compose_set_put(compose, import->linear_set);
+	kwl_compose_opaque_release(compose, import);
 	if (import->view != VK_NULL_HANDLE)
 		vkDestroyImageView(compose->device, import->view, NULL);
 	if (import->image != VK_NULL_HANDLE)

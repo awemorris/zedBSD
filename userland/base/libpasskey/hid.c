@@ -12,7 +12,8 @@
  * first PK_HID_INIT_DATA bytes) and continuation packets (channel,
  * sequence 0 to 127, PK_HID_CONT_DATA bytes each).  Reports are read
  * against one deadline for the whole transaction, KEEPALIVE included, so a
- * key that keeps the user waiting is given up at the caller's time.
+ * key that keeps the user waiting is given up at the caller's time, also
+ * one that always has another report ready.
  */
 
 #include "hid.h"
@@ -30,6 +31,7 @@
 static int hid_send(struct pk_hid *hid, uint32_t channel, uint8_t command, const uint8_t *data, size_t size);
 static int hid_receive(struct pk_hid *hid, uint32_t channel, uint8_t *command, uint8_t *data, size_t capacity,
     size_t *size, uint64_t deadline, pk_hid_keepalive_t keepalive, void *keepalive_context);
+static int hid_read(struct pk_hid *hid, uint8_t *report, uint64_t deadline);
 static uint64_t hid_now_ms(void);
 static unsigned hid_left(uint64_t deadline);
 static uint32_t hid_be32(const uint8_t *bytes);
@@ -232,7 +234,7 @@ hid_receive(
 
 	/* The channel's initialization packet, KEEPALIVE told and skipped. */
 	for (;;) {
-		error = hid->io.read(hid->io.context, report, sizeof(report), hid_left(deadline));
+		error = hid_read(hid, report, deadline);
 		if (error != 0)
 			return error;
 		if (hid_be32(report) != channel || (report[4] & 0x80U) == 0U)
@@ -257,7 +259,7 @@ hid_receive(
 	/* The continuations, in order. */
 	sequence = 0U;
 	while (received < total) {
-		error = hid->io.read(hid->io.context, report, sizeof(report), hid_left(deadline));
+		error = hid_read(hid, report, deadline);
 		if (error != 0)
 			return error;
 		if (hid_be32(report) != channel)
@@ -277,6 +279,30 @@ hid_receive(
 	return 0;
 }
 
+/* Reads one report (PK_HID_REPORT bytes), or answers ETIMEDOUT past the deadline even when one is ready. */
+static int
+hid_read(
+	struct pk_hid *hid,
+	uint8_t *report,
+	uint64_t deadline)
+{
+	unsigned left;
+	int error;
+
+	/* No more reports once the time is over. */
+	left = hid_left(deadline);
+	if (left == 0U)
+		return ETIMEDOUT;
+
+	/* The next report, waited for in the time left. */
+	error = hid->io.read(hid->io.context, report, PK_HID_REPORT, left);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the report. */
+	return 0;
+}
+
 /* Gives the monotonic clock in milliseconds. */
 static uint64_t
 hid_now_ms(
@@ -289,7 +315,7 @@ hid_now_ms(
 	return (uint64_t)now.tv_sec * 1000U + (uint64_t)now.tv_nsec / 1000000U;
 }
 
-/* Gives the milliseconds left before a deadline (0 once it passed: a read then answers ETIMEDOUT). */
+/* Gives the milliseconds left before a deadline (0 once it passed). */
 static unsigned
 hid_left(
 	uint64_t deadline)

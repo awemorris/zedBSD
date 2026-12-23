@@ -284,6 +284,8 @@ static int script_encoding(const struct dom_element *element, const char *mime, 
 static int script_location_url(const char *location, struct wb_buffer *out);
 static int script_csp_allowed(struct bind_window *window, struct dom_element *script, const char *location, int *allowed, int *trusted);
 static int script_scan_starts(const unsigned char *bytes, size_t length, size_t at, const char *lower);
+static int script_scan_undecided(const unsigned char *bytes, size_t length, size_t at);
+static int script_scan_body(struct page_scan *scan, const unsigned char *bytes, size_t length, size_t at, size_t body, const char *lower, int final, size_t *end);
 static size_t script_scan_find(const unsigned char *bytes, size_t length, size_t at, const char *lower);
 static int script_scan_tag(const unsigned char *bytes, size_t length, size_t *at, const char *first_name, struct wb_buffer *first, int *has_first, const char *second_name, struct wb_buffer *second, int *has_second);
 static int script_scan_tag_end(const unsigned char *bytes, size_t length, size_t at);
@@ -435,74 +437,53 @@ page_scripts_release(
 	wb_vector_release(&page->prefetch_coming);
 }
 
+/* Starts the scan of a document's markup from its start, with nothing named yet. */
+void
+page_scan_init(
+	struct page_scan *scan)
+{
+	/* Nothing read, no policy, no base of the document's own. */
+	memset(scan, 0, sizeof(*scan));
+	scan->text_at = (size_t)-1;
+	wb_buffer_init(&scan->scan_base);
+
+	/* The lists of what the document names. */
+	wb_vector_init(&scan->locations, sizeof(char *));
+	wb_vector_init(&scan->kinds, sizeof(int));
+	wb_vector_init(&scan->offsets, sizeof(size_t));
+	wb_vector_init(&scan->late, sizeof(int));
+	wb_vector_init(&scan->policies, sizeof(int));
+	wb_vector_init(&scan->modes, sizeof(int));
+}
+
 /*
- * Finds the parser-blocking scripts and the style sheets a document
- * names, so that the view fetches them before the document is parsed: the
- * parser runs a <script src> as it reaches it and would otherwise read it
- * at once, and the scripts after the parse wait for the linked sheets,
- * either of which blocks the window while the network works.
- *
- * The scan is a light reading of the markup, not the parser: the src of
- * each <script> outside comments whose type runs, and the href of each
- * <link> whose rel names a style sheet and not an alternate one, resolved
- * against base (against the document's first <base href> from there on),
- * when it is an http or https URL, each once and at most
- * SCRIPT_PREFETCH_MAX.  A disabled link, or one whose media is not all or
- * screen, is left to the parser, which fetches it when it reaches it and
- * holds the scripts after it only when its media hold.  The content of a
- * <template> (but a declarative shadow root's) is inert and that of a
- * <noscript> is text when scripts run, so nothing in either is named.  One it misses (a
- * script writes it) is read as before; one it finds that is not used is
- * only fetched.  locations receives a copy (char *) of each, which the
- * caller frees; kinds receives what each is for (an int, NET_FETCH_STYLE
- * or NET_FETCH_SCRIPT) at the same index, and policies the referrer policy
- * it is fetched with (an int, a NET_REFERRER_*: its referrerpolicy
- * attribute, or the last valid <meta name=referrer> before it; 0 for
- * neither, which leaves the response's header).
- *
- * An async classic script is not fetched ahead: the parser hands it to the
- * loader when it reaches it.  A deferred script is, but only the end of the
- * parse needs it; so is a module script (async or not), in the CORS mode a
- * module asks for.  offsets receives where each one's tag starts in the bytes (a
- * size_t) and late whether only the end of the parse needs it (an int, 1 for
- * a deferred script), at the same index: the parse can go as far as the first
- * tag of one the parse needs that has not come.
- *
- * A <link rel=preload> as a script, a style sheet or a font (and whose media
- * holds) is fetched ahead too, in the CORS mode its crossorigin attribute asks
- * for, for the one of that kind the page adds later: late is
- * PAGE_SCAN_PRELOAD for it, which the parse never waits for, neither before
- * its tag nor at its end (a script tag, or a <link rel=stylesheet>, of the
- * same URL makes it an ordinary one).  At most SCRIPT_PRELOAD_MAX
- * preloads are named, besides the SCRIPT_PREFETCH_MAX others.  A
- * <link rel=modulepreload> is fetched ahead in the CORS mode of a module
- * script, for the modules the end of the parse runs: late is
- * PAGE_SCAN_PRELOAD for it too (a module script of the same URL makes it an
- * ordinary one), and at most SCRIPT_PRELOAD_MAX are named, besides the
- * others.
- *
- * modes receives the CORS mode each is fetched in (an int, a PAGE_CORS_*: the
- * crossorigin attribute of a script or a style sheet's link asks for one;
- * PAGE_CORS_NONE for the others),
- * at the same index.  A location named again in another mode is not named
- * again: the later tag reads it at once.
+ * Goes on with the scan of a document whose first length bytes are bytes (the
+ * whole of what came, from the document's start), with final set when nothing
+ * more comes.  Without final it stops at the first tag, comment or text that
+ * is not closed yet (scan->at is then where it starts) and goes on from there
+ * at the next call, so that what it names is what a scan of the whole document
+ * names; with final it reads to the end.  base is the document's URL, the same
+ * at every call.  The lists gain what is named; a later tag may change late
+ * and offsets of an entry named before (a preload a script tag names makes it
+ * an ordinary one).  Returns 0, or ENOMEM (what was found stays).
  */
 int
-page_scan_scripts(
+page_scan_feed(
+	struct page_scan *scan,
 	const char *base,
 	const unsigned char *bytes,
 	size_t length,
-	struct wb_vector *locations,
-	struct wb_vector *kinds,
-	struct wb_vector *offsets,
-	struct wb_vector *late,
-	struct wb_vector *policies,
-	struct wb_vector *modes)
+	int final)
 {
 	struct wb_buffer src;
 	struct wb_buffer type;
 	struct wb_buffer src_unused;
-	struct wb_buffer scan_base;
+	struct wb_vector *locations;
+	struct wb_vector *kinds;
+	struct wb_vector *offsets;
+	struct wb_vector *late;
+	struct wb_vector *policies;
+	struct wb_vector *modes;
 	const char *use;
 	size_t at;
 	size_t start;
@@ -530,31 +511,49 @@ page_scan_scripts(
 	int preload;
 	int kind;
 	int found;
+	int complete;
 	int meta;
 	int policy;
 	int error;
 
-	/* The markup from its start, with no src read yet. */
+	/* A scan that ended names nothing more: all that came is read. */
+	if (scan->done) {
+		scan->at = length;
+		return 0;
+	}
+
+	/* The markup from where the last call stopped, with what it learnt. */
 	wb_buffer_init(&src);
 	wb_buffer_init(&type);
 	wb_buffer_init(&src_unused);
-	wb_buffer_init(&scan_base);
+	locations = &scan->locations;
+	kinds = &scan->kinds;
+	offsets = &scan->offsets;
+	late = &scan->late;
+	policies = &scan->policies;
+	modes = &scan->modes;
 	use = base;
-	based = 0;
-	at = 0;
-	meta = 0;
-	templates = 0;
+	if (scan->rebased)
+		use = wb_buffer_string(&scan->scan_base);
+	based = scan->based;
+	at = scan->at;
+	meta = scan->meta;
+	templates = scan->templates;
+	preloads = scan->preloads;
+	modules = scan->modules;
 	error = 0;
 
-	/* Each tag or comment, up to the end of the document or the most scripts (the preloads and the module preloads named have their own room). */
-	preloads = 0;
-	modules = 0;
+	/* Each tag or comment, up to the end of what came or the most scripts (the preloads and the module preloads named have their own room). */
 	while (at < length && locations->count < SCRIPT_PREFETCH_MAX + preloads + modules) {
+		/* A "<" near the end that may yet start a tag or a comment the scan reads waits for the rest. */
+		if (!final && script_scan_undecided(bytes, length, at))
+			break;
+
 		/* A comment's text is not markup: on past its end (an unclosed one ends the document). */
 		found = script_scan_starts(bytes, length, at, "<!--");
 		if (found) {
-			end = script_scan_find(bytes, length, at + 4U, "-->");
-			if (end == length)
+			complete = script_scan_body(scan, bytes, length, at, at + 4U, "-->", final, &end);
+			if (!complete || end == length)
 				break;
 			at = end + 3U;
 			continue;
@@ -563,19 +562,24 @@ page_scan_scripts(
 		/* A noscript's content is text when scripts run: on past its end tag. */
 		found = script_scan_starts(bytes, length, at, "<noscript");
 		if (found && script_scan_tag_end(bytes, length, at + 9U)) {
-			at = script_scan_find(bytes, length, at + 9U, "</noscript");
+			complete = script_scan_body(scan, bytes, length, at, at + 9U, "</noscript", final, &end);
+			if (!complete)
+				break;
+			at = end;
 			continue;
 		}
 
 		/* A template's start tag: one in inert content, or one that is not a declarative shadow root, makes what follows inert up to its end tag (an unclosed tag ends the document). */
 		found = script_scan_starts(bytes, length, at, "<template");
 		if (found && script_scan_tag_end(bytes, length, at + 9U)) {
+			tag_at = at;
 			at += 9U;
 			wb_buffer_clear(&type);
 			wb_buffer_clear(&src_unused);
 			error = script_scan_tag(bytes, length, &at, "shadowrootmode", &type, &has_type, "shadowrootclonable", &src_unused, &has_cors);
 			if (error == EINVAL) {
 				error = 0;
+				at = tag_at;
 				break;
 			}
 			if (error != 0)
@@ -597,10 +601,14 @@ page_scan_scripts(
 		/* Inert content names nothing: a script's text is passed over whole, anything else a byte at a time. */
 		if (templates != 0) {
 			found = script_scan_starts(bytes, length, at, "<script");
-			if (found && script_scan_tag_end(bytes, length, at + 7U))
-				at = script_scan_find(bytes, length, at + 7U, "</script");
-			else
+			if (found && script_scan_tag_end(bytes, length, at + 7U)) {
+				complete = script_scan_body(scan, bytes, length, at, at + 7U, "</script", final, &end);
+				if (!complete)
+					break;
+				at = end;
+			} else {
 				at++;
+			}
 			continue;
 		}
 
@@ -616,6 +624,7 @@ page_scan_scripts(
 			error = script_scan_tag(bytes, length, &at, "rel", &type, &has_type, "href", &src, &has_src);
 			if (error == EINVAL) {
 				error = 0;
+				at = tag_at;
 				break;
 			}
 			runs = error == 0 && has_type && has_src && src.length != 0 && script_scan_stylesheet(&type);
@@ -716,6 +725,18 @@ page_scan_scripts(
 		/* A <meta name=referrer> with a valid content sets the policy of the fetches after it. */
 		found = script_scan_starts(bytes, length, at, "<meta");
 		if (found && script_scan_tag_end(bytes, length, at + 5U)) {
+			if (!final) {
+				tag = at + 5U;
+				wb_buffer_clear(&type);
+				wb_buffer_clear(&src_unused);
+				error = script_scan_tag(bytes, length, &tag, "name", &type, &has_type, "content", &src_unused, &has_cors);
+				if (error == EINVAL) {
+					error = 0;
+					break;
+				}
+				if (error != 0)
+					break;
+			}
 			at += 5U;
 			policy = script_scan_policy(bytes, length, at, 1, &src_unused);
 			if (policy != 0)
@@ -726,23 +747,27 @@ page_scan_scripts(
 		/* The document's base: the first <base> with an href names what the links after it resolve against (an unclosed tag ends the document). */
 		found = script_scan_starts(bytes, length, at, "<base");
 		if (found && script_scan_tag_end(bytes, length, at + 5U)) {
+			tag_at = at;
 			at += 5U;
 			wb_buffer_clear(&src);
 			wb_buffer_clear(&type);
 			error = script_scan_tag(bytes, length, &at, "href", &src, &has_src, "target", &type, &has_type);
 			if (error == EINVAL) {
 				error = 0;
+				at = tag_at;
 				break;
 			}
 			if (error != 0)
 				break;
 			if (has_src && !based) {
 				based = 1;
-				wb_buffer_clear(&scan_base);
-				error = page_resolve_location(base, wb_buffer_string(&src), &scan_base);
-				if (error == 0 && scan_base.length != 0 && strncmp(wb_buffer_string(&scan_base), "data:", 5U) != 0 && strncmp(wb_buffer_string(&scan_base), "javascript:", 11U) != 0)
-					use = wb_buffer_string(&scan_base);
-				else if (error == EINVAL || error == EPROTONOSUPPORT || error == ENOENT)
+				wb_buffer_clear(&scan->scan_base);
+				error = page_resolve_location(base, wb_buffer_string(&src), &scan->scan_base);
+				if (error == 0 && scan->scan_base.length != 0 && strncmp(wb_buffer_string(&scan->scan_base), "data:", 5U) != 0 &&
+				    strncmp(wb_buffer_string(&scan->scan_base), "javascript:", 11U) != 0) {
+					use = wb_buffer_string(&scan->scan_base);
+					scan->rebased = 1;
+				} else if (error == EINVAL || error == EPROTONOSUPPORT || error == ENOENT)
 					error = 0;
 				if (error != 0)
 					break;
@@ -767,6 +792,7 @@ page_scan_scripts(
 		error = script_scan_tag(bytes, length, &at, "src", &src, &has_src, "type", &type, &has_type);
 		if (error == EINVAL) {
 			error = 0;
+			at = tag_at;
 			break;
 		}
 		if (error != 0)
@@ -808,6 +834,13 @@ page_scan_scripts(
 				cors = has_cors && script_scan_value_is(&type, "use-credentials") ? PAGE_CORS_CREDENTIALS : PAGE_CORS_ANONYMOUS;
 		}
 
+		/* The script's text, which is not markup, has to be there to go past it: one not closed yet waits where its tag starts. */
+		complete = script_scan_body(scan, bytes, length, tag_at, at, "</script", final, &end);
+		if (!complete) {
+			at = tag_at;
+			break;
+		}
+
 		/* A script that runs from a web URL is one to fetch ahead (an empty src loads nothing). */
 		if (has_src && runs && src.length != 0) {
 			count = locations->count;
@@ -819,8 +852,7 @@ page_scan_scripts(
 				break;
 		}
 
-		/* The script's text is not markup: on past its end tag. */
-		end = script_scan_find(bytes, length, at, "</script");
+		/* On past its text to its end tag. */
 		at = end;
 	}
 
@@ -828,13 +860,147 @@ page_scan_scripts(
 	wb_buffer_release(&src);
 	wb_buffer_release(&type);
 	wb_buffer_release(&src_unused);
-	wb_buffer_release(&scan_base);
+
+	/* What was learnt, for the next call. */
+	scan->based = based;
+	scan->at = at;
+	scan->meta = meta;
+	scan->templates = templates;
+	scan->preloads = preloads;
+	scan->modules = modules;
+
+	/* The end of the document, the most resources, or a failure ends the scan. */
+	if (final || error != 0 || locations->count >= SCRIPT_PREFETCH_MAX + preloads + modules) {
+		scan->done = 1;
+		scan->at = length;
+	}
 
 	/* Reports a failure (memory) to keep what was found. */
 	if (error != 0)
 		return error;
 
-	/* Succeeded: locations holds the scripts to fetch ahead. */
+	/* Succeeded: the lists hold what the bytes so far name. */
+	return 0;
+}
+
+/* Lets go of a scan: the locations still in its list and the lists. */
+void
+page_scan_release(
+	struct page_scan *scan)
+{
+	size_t index;
+
+	/* The copies of the locations are the scan's. */
+	for (index = 0; index < scan->locations.count; index++)
+		free(*(char **)wb_vector_at(&scan->locations, index));
+
+	/* The base and the lists. */
+	wb_buffer_release(&scan->scan_base);
+	wb_vector_release(&scan->locations);
+	wb_vector_release(&scan->kinds);
+	wb_vector_release(&scan->offsets);
+	wb_vector_release(&scan->late);
+	wb_vector_release(&scan->policies);
+	wb_vector_release(&scan->modes);
+}
+
+/*
+ * Finds the parser-blocking scripts and the style sheets a document
+ * names, so that the view fetches them before the parser reaches them: the
+ * parser runs a <script src> as it reaches it and would otherwise read it
+ * at once, and the scripts after the parse wait for the linked sheets,
+ * either of which blocks the window while the network works.
+ *
+ * The scan is a light reading of the markup, not the parser: the src of
+ * each <script> outside comments whose type runs, and the href of each
+ * <link> whose rel names a style sheet and not an alternate one, resolved
+ * against base (against the document's first <base href> from there on),
+ * when it is an http or https URL, each once and at most
+ * SCRIPT_PREFETCH_MAX.  A disabled link, or one whose media is not all or
+ * screen, is left to the parser, which fetches it when it reaches it and
+ * holds the scripts after it only when its media hold.  The content of a
+ * <template> (but a declarative shadow root's) is inert and that of a
+ * <noscript> is text when scripts run, so nothing in either is named.  One it misses (a
+ * script writes it) is read as before; one it finds that is not used is
+ * only fetched.  locations receives a copy (char *) of each, which the
+ * caller frees; kinds receives what each is for (an int, NET_FETCH_STYLE
+ * or NET_FETCH_SCRIPT) at the same index, and policies the referrer policy
+ * it is fetched with (an int, a NET_REFERRER_*: its referrerpolicy
+ * attribute, or the last valid <meta name=referrer> before it; 0 for
+ * neither, which leaves the response's header).
+ *
+ * An async classic script is not fetched ahead: the parser hands it to the
+ * loader when it reaches it.  A deferred script is, but only the end of the
+ * parse needs it; so is a module script (async or not), in the CORS mode a
+ * module asks for.  offsets receives where each one's tag starts in the bytes (a
+ * size_t) and late whether only the end of the parse needs it (an int, 1 for
+ * a deferred script), at the same index: the parse can go as far as the first
+ * tag of one the parse needs that has not come.
+ *
+ * A <link rel=preload> as a script, a style sheet or a font (and whose media
+ * holds) is fetched ahead too, in the CORS mode its crossorigin attribute asks
+ * for, for the one of that kind the page adds later: late is
+ * PAGE_SCAN_PRELOAD for it, which the parse never waits for, neither before
+ * its tag nor at its end (a script tag, or a <link rel=stylesheet>, of the
+ * same URL makes it an ordinary one).  At most SCRIPT_PRELOAD_MAX
+ * preloads are named, besides the SCRIPT_PREFETCH_MAX others.  A
+ * <link rel=modulepreload> is fetched ahead in the CORS mode of a module
+ * script, for the modules the end of the parse runs: late is
+ * PAGE_SCAN_PRELOAD for it too (a module script of the same URL makes it an
+ * ordinary one), and at most SCRIPT_PRELOAD_MAX are named, besides the
+ * others.
+ *
+ * modes receives the CORS mode each is fetched in (an int, a PAGE_CORS_*: the
+ * crossorigin attribute of a script or a style sheet's link asks for one;
+ * PAGE_CORS_NONE for the others),
+ * at the same index.  A location named again in another mode is not named
+ * again: the later tag reads it at once.
+ */
+int
+page_scan_scripts(
+	const char *base,
+	const unsigned char *bytes,
+	size_t length,
+	struct wb_vector *locations,
+	struct wb_vector *kinds,
+	struct wb_vector *offsets,
+	struct wb_vector *late,
+	struct wb_vector *policies,
+	struct wb_vector *modes)
+{
+	struct page_scan scan;
+	int error;
+
+	/* The whole document at once. */
+	page_scan_init(&scan);
+	error = page_scan_feed(&scan, base, bytes, length, 1);
+
+	/* The lists go to the caller, who frees the locations (a failure keeps what was found). */
+	wb_vector_release(locations);
+	wb_vector_release(kinds);
+	wb_vector_release(offsets);
+	wb_vector_release(late);
+	wb_vector_release(policies);
+	wb_vector_release(modes);
+	*locations = scan.locations;
+	*kinds = scan.kinds;
+	*offsets = scan.offsets;
+	*late = scan.late;
+	*policies = scan.policies;
+	*modes = scan.modes;
+	wb_vector_init(&scan.locations, sizeof(char *));
+	wb_vector_init(&scan.kinds, sizeof(int));
+	wb_vector_init(&scan.offsets, sizeof(size_t));
+	wb_vector_init(&scan.late, sizeof(int));
+	wb_vector_init(&scan.policies, sizeof(int));
+	wb_vector_init(&scan.modes, sizeof(int));
+	page_scan_release(&scan);
+
+	/* Reports a failure (memory). */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: locations holds the resources to fetch ahead. */
 	return 0;
 }
 
@@ -1209,6 +1375,59 @@ page_add_prefetched_pending(
 }
 
 /*
+ * Makes the preload of a resource one the parser reads, once a tag of the
+ * document that came after it names the resource (a NET_FETCH_* and the CORS
+ * mode it was fetched in).  One that came is kept as fetched ahead; one still
+ * on its way loses its place, so that its end gives it to the page as any
+ * fetched ahead (page_add_prefetched), its request going on.  One a script
+ * already took stays as it is.
+ */
+void
+page_prefetched_require(
+	struct page *page,
+	const char *location,
+	int kind,
+	int cors)
+{
+	struct page_prefetched *entry;
+	struct page_prefetched **slot;
+	size_t index;
+	int differs;
+
+	/* The preload of the location that nothing took. */
+	for (index = 0; index < page->prefetched.count; index++) {
+		entry = *(struct page_prefetched **)wb_vector_at(&page->prefetched, index);
+		if (!entry->preload || entry->used || entry->kind != kind || entry->cors != cors)
+			continue;
+		differs = strcmp(entry->location, location);
+		if (differs == 0)
+			break;
+	}
+	if (index == page->prefetched.count)
+		return;
+
+	/* One that came is kept as fetched ahead, its imports started as for one that came so. */
+	if (!entry->pending) {
+		entry->preload = 0;
+		if (kind == NET_FETCH_SCRIPT && cors != PAGE_CORS_NONE)
+			(void)page_modules_prefetched(page, location);
+		return;
+	}
+
+	/* One on its way leaves the table (nothing waits for it, as nothing took it), and the view's field forgets it. */
+	slot = (struct page_prefetched **)wb_vector_at(&page->prefetched, index);
+	*slot = *(struct page_prefetched **)wb_vector_at(&page->prefetched, page->prefetched.count - 1U);
+	wb_vector_pop(&page->prefetched);
+	*entry->owner = NULL;
+	free(entry->location);
+	free(entry->cors_origin);
+	wb_buffer_release(&entry->mime);
+	wb_buffer_release(&entry->headers);
+	wb_buffer_release(&entry->bytes);
+	free(entry);
+}
+
+/*
  * Notes that the view is fetching a CORS script for the parse whose result
  * has not come (page_add_prefetched forgets it when it comes): a module
  * the parser reaches waits for it instead of fetching it again.
@@ -1477,6 +1696,7 @@ page_start_scripts(
 	host.media_text = page_media_text;
 	host.mse = &page_mse_calls;
 	host.authenticator = &page_authenticator_calls;
+	host.clipboard = &page_clipboard_calls;
 	host.window_opener = script_window_opener;
 	host.program_fullscreen = script_program_fullscreen;
 	host.image = page_image_host;
@@ -6803,6 +7023,90 @@ script_scan_starts(
 
 	/* Every character matched. */
 	return 1;
+}
+
+/*
+ * Tells whether the bytes end before it can be told which of the tags or
+ * comments the scan reads starts at an offset: a "<" near the end that may
+ * yet be one of them.
+ */
+static int
+script_scan_undecided(
+	const unsigned char *bytes,
+	size_t length,
+	size_t at)
+{
+	static const char *const opens[] = { "<!--", "<noscript", "<template", "</template", "<link", "<meta", "<base", "<script", NULL };
+	size_t left;
+	size_t need;
+	size_t index;
+	size_t place;
+	unsigned char c;
+
+	/* Only a "<" starts any of them. */
+	if (bytes[at] != '<')
+		return 0;
+
+	/* Each in turn: a tag needs the character that ends its name too, a comment does not. */
+	left = length - at;
+	for (index = 0; opens[index] != NULL; index++) {
+		need = strlen(opens[index]);
+		if (index != 0)
+			need++;
+		if (left >= need)
+			continue;
+
+		/* The bytes that came against the start of its text. */
+		for (place = 0; place < left && opens[index][place] != '\0'; place++) {
+			c = bytes[at + place];
+			if (c >= 'A' && c <= 'Z')
+				c = (unsigned char)(c - 'A' + 'a');
+			if (c != (unsigned char)opens[index][place])
+				break;
+		}
+		if (place == left || opens[index][place] == '\0')
+			return 1;
+	}
+
+	/* None can start here. */
+	return 0;
+}
+
+/*
+ * Finds where the text that is not markup starting at body ends (lower starts
+ * what ends it), for the tag or comment at at.  Returns 1 with *end (length
+ * when final and it does not end), or 0 when it may still end in what comes;
+ * the next call then looks from where this one did, not from body again.
+ */
+static int
+script_scan_body(
+	struct page_scan *scan,
+	const unsigned char *bytes,
+	size_t length,
+	size_t at,
+	size_t body,
+	const char *lower,
+	int final,
+	size_t *end)
+{
+	size_t from;
+	size_t span;
+
+	/* From the body, or from where the last call for this place got to. */
+	from = body;
+	if (scan->text_at == at && scan->text_from > from)
+		from = scan->text_from;
+	*end = script_scan_find(bytes, length, from, lower);
+	if (*end != length || final)
+		return 1;
+
+	/* Not yet: what ends it may start in the last bytes that came. */
+	span = strlen(lower) - 1U;
+	scan->text_at = at;
+	scan->text_from = 0;
+	if (length > span)
+		scan->text_from = length - span;
+	return 0;
 }
 
 /* Reports the offset of the first place from an offset where lower-case ASCII text starts (ignoring case); length when it does not. */

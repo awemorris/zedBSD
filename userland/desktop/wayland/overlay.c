@@ -64,6 +64,9 @@
 /* The most state lines a second; more are counted and said on the next line. */
 #define OVERLAY_LOG_LINES		10U
 
+/* What the state lines said is summed and said once in this long (KWL OVERLAY sum). */
+#define OVERLAY_SUM_MS			10000U
+
 /* Hiding the plane before the output is given away waits at most this long, asked again this often. */
 #define OVERLAY_QUIESCE_MS		1000U
 #define OVERLAY_QUIESCE_POLL_MS		100U
@@ -108,6 +111,26 @@ struct overlay_candidates {
 	unsigned occluded;
 };
 
+/*
+ * What the time since the last sum line held: when it started, the state and
+ * since when, the time on the plane, whether there was a video, and the
+ * counts of the ways into ENTERING, of the refusals and of each reason.
+ */
+struct overlay_sum {
+	uint64_t start_ms;
+	uint64_t since_ms;
+	uint64_t plane_ms;
+	enum kwl_overlay_state state;
+	unsigned started;
+	unsigned seen;
+	uint32_t entering;
+	uint32_t refused;
+	uint32_t why[KWL_OVERLAY_WHY_REFUSED + 1];
+};
+
+/* The sum of the state since the last sum line; a process runs one compositor. */
+static struct overlay_sum overlay_sum;
+
 static void overlay_reap_waiting(struct kwl_server *server);
 static unsigned overlay_perf_second(const struct kwl_server *server);
 static void overlay_perf_waiting(struct kwl_server *server);
@@ -140,6 +163,9 @@ static void overlay_apply(struct kwl_server *server, const struct kwl_overlay_ch
 static int overlay_hole_present(struct kwl_server *server, struct kwl_object *top, const struct overlay_picture *picture, unsigned had_other_dirty);
 static void overlay_callbacks_take(struct kwl_server *server, struct kwl_object *surface);
 static void overlay_log(struct kwl_server *server, const struct kwl_overlay_change *change, VkResult result);
+static void overlay_sum_account(struct kwl_server *server, uint64_t now);
+static void overlay_sum_change(struct kwl_server *server, const struct kwl_overlay_change *change);
+static void overlay_sum_report(struct kwl_server *server);
 static void overlay_answer_accept(struct kwl_server *server);
 static void overlay_answer_refused(struct kwl_server *server, VkResult result);
 static void overlay_forget(struct kwl_server *server, struct kwl_object *surface);
@@ -1370,6 +1396,9 @@ kwl_overlay_pass(
 	uint64_t spent;
 	int handled;
 
+	/* What the last ten seconds held, said before this pass adds to the next. */
+	overlay_sum_report(server);
+
 	/* The pass, timed (KWL PERF overlay). */
 	start = kwl_cycles();
 	handled = overlay_pass_run(server, top, had_other_dirty);
@@ -1487,6 +1516,8 @@ overlay_pass_run(
 
 	/* The facts, the picture imported, and the transitions. */
 	overlay_facts_take(server, top, &facts, &picture);
+	if (facts.surface != 0U)
+		overlay_sum.seen = 1U;
 	overlay_import(server, &facts, &picture);
 	overlay_machine_run(server, &facts);
 
@@ -1781,8 +1812,9 @@ overlay_apply(
 		overlay_hole_close(server);
 	}
 
-	/* One line for it. */
+	/* One line for it, and its place in the sum. */
 	overlay_log(server, change, result);
+	overlay_sum_change(server, change);
 }
 
 /*
@@ -2071,6 +2103,95 @@ overlay_log(
 	       subject->src.width, subject->src.height, subject->src.x, subject->src.y,
 	       subject->dst.width, subject->dst.height, subject->dst.x, subject->dst.y,
 	       subject->below, extra);
+}
+
+/* Adds the time since the last account to the state it was in, and takes the machine's state now. */
+static void
+overlay_sum_account(
+	struct kwl_server *server,
+	uint64_t now)
+{
+	/* The first account starts the first sum. */
+	if (!overlay_sum.started) {
+		overlay_sum.started = 1U;
+		overlay_sum.start_ms = now;
+		overlay_sum.since_ms = now;
+	}
+
+	/* The time on the plane. */
+	if (overlay_sum.state == KWL_OVERLAY_PLANE)
+		overlay_sum.plane_ms += now - overlay_sum.since_ms;
+
+	overlay_sum.since_ms = now;
+	overlay_sum.state = server->overlay_machine.state;
+}
+
+/* Counts one transition, or one new reason, of a video for the sum line. */
+static void
+overlay_sum_change(
+	struct kwl_server *server,
+	const struct kwl_overlay_change *change)
+{
+	uint64_t now;
+
+	/* The time until now belongs to the state left. */
+	now = kwl_milliseconds();
+	overlay_sum_account(server, now);
+
+	/* A change that is about no video counts nothing. */
+	if (change->surface == 0U)
+		return;
+	overlay_sum.seen = 1U;
+
+	/* The ways into ENTERING, the refusals and the reasons. */
+	if (change->to == KWL_OVERLAY_ENTERING && change->from != KWL_OVERLAY_ENTERING)
+		overlay_sum.entering++;
+	if (change->why == KWL_OVERLAY_WHY_REFUSED)
+		overlay_sum.refused++;
+	if (change->why != KWL_OVERLAY_WHY_NONE && (unsigned)change->why <= (unsigned)KWL_OVERLAY_WHY_REFUSED)
+		overlay_sum.why[change->why]++;
+}
+
+/*
+ * Says once every OVERLAY_SUM_MS what the time since the last line held
+ * (KWL OVERLAY sum): the share of it on the plane, the ways into ENTERING,
+ * the refusals and each reason's count.  A time with neither a video nor the
+ * plane says nothing.
+ */
+static void
+overlay_sum_report(
+	struct kwl_server *server)
+{
+	uint64_t now;
+	uint64_t elapsed;
+	unsigned why;
+
+	/* Not yet ten seconds. */
+	now = kwl_milliseconds();
+	overlay_sum_account(server, now);
+	elapsed = now - overlay_sum.start_ms;
+	if (elapsed < OVERLAY_SUM_MS)
+		return;
+
+	/* One line, the reasons that came with their counts. */
+	if (overlay_sum.seen || overlay_sum.plane_ms != 0U) {
+		printf("KWL OVERLAY sum t=%llu plane_pct=%u entering=%u refused=%u",
+		       (unsigned long long)now, (unsigned)(overlay_sum.plane_ms * 100U / elapsed),
+		       overlay_sum.entering, overlay_sum.refused);
+		for (why = 1U; why <= (unsigned)KWL_OVERLAY_WHY_REFUSED; why++) {
+			if (overlay_sum.why[why] != 0U)
+				printf(" why.%s=%u", kwl_overlay_why_name((enum kwl_overlay_why)why), overlay_sum.why[why]);
+		}
+		printf("\n");
+	}
+
+	/* The next sum starts now, in the same state. */
+	overlay_sum.start_ms = now;
+	overlay_sum.plane_ms = 0U;
+	overlay_sum.seen = 0U;
+	overlay_sum.entering = 0U;
+	overlay_sum.refused = 0U;
+	memset(overlay_sum.why, 0, sizeof(overlay_sum.why));
 }
 
 void
