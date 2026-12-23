@@ -1684,7 +1684,8 @@ view_front_drawn(
  * frame at a scroll and the scroll of the boxes that stay with the
  * viewport, or none (commit NULL: a drawing that failed, or one that
  * differs at each drawing).  A frame committed since with the same scene at
- * that scroll is not drawn again.
+ * that scroll, or with one that draws the same picture there, is not drawn
+ * again.
  */
 void
 view_front_drawing(
@@ -2613,7 +2614,8 @@ front_publish(
 
 	/*
 	 * A committed frame at the view's size, when the page changed and the drawing thread is ready for one; one the
-	 * window shows already (the drawing thread drew its scene at its scroll) is not drawn again.  An animation frame
+	 * window shows already (the drawing thread drew its scene, or one that draws the same, at its scroll) is not
+	 * drawn again.  An animation frame
 	 * that waits then has its chance a frame's time after the last one; but the frame is drawn again for its present
 	 * when no present came since the latest frame, and once in a while.
 	 */
@@ -2870,7 +2872,9 @@ front_commit(
  * scene (or one that draws the same picture, when the page painted again
  * only what is covered or off the window) and size, and is drawn at the new
  * frame's scroll (a placement of the program's the view's thread has run
- * since, or the frame's own scroll that did not change).
+ * since, or the frame's own scroll that did not change).  The first frame
+ * of a navigation is never one, even when it draws what the page before it
+ * did.
  */
 static int
 front_commit_shown(
@@ -2882,6 +2886,10 @@ front_commit_shown(
 	if (old == NULL)
 		return 0;
 	if (old->width != commit->width || old->height != commit->height || old->scale != commit->scale)
+		return 0;
+
+	/* The first frame of a navigation is drawn, as its present is marked. */
+	if (old->nav != commit->nav)
 		return 0;
 
 	/* Drawn last (or being drawn), at the same scroll. */
