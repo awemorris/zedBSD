@@ -123,6 +123,7 @@ static int geometry_list_row(const struct layout_tree *tree, const struct layout
 static int geometry_list_inner(const struct layout_tree *tree, const struct layout_box *first, struct dom_node *select, double edges[4]);
 static double geometry_page_zoom(const struct page *page);
 static double geometry_box_zoom(const struct layout_box *box);
+static double geometry_own_zoom(const struct layout_box *box);
 static void geometry_rect_unscale(struct bind_rect *rect, double zoom);
 static void geometry_margins_scale(const struct bind_margins *margins, double zoom, struct bind_margins *out);
 static int geometry_child_box(struct page *page, struct dom_node *node, struct bind_box *box, int scroll);
@@ -456,7 +457,8 @@ struct geometry_seen {
 /*
  * Cuts clip (the border box of the element of first) by the clipping boxes between it and root_box (NULL: the tree's
  * root), except the ones it escapes (fixed in the viewport: all; absolute or fixed in a box: up to its containing block), each grown by
- * scroll_margins (NULL: not grown).  Reports 0 when nothing is left; *reached is 0 when the element escapes the root.
+ * scroll_margins (NULL: not grown; in the document's pixels, enlarged by each box's own zoom).  Reports 0 when nothing is
+ * left; *reached is 0 when the element escapes the root.
  */
 static int
 geometry_clip_up(
@@ -467,6 +469,7 @@ geometry_clip_up(
 	int *reached)
 {
 	const struct layout_box *up;
+	struct bind_margins grown;
 	double step[4];
 	unsigned axes;
 	int escape;
@@ -491,8 +494,10 @@ geometry_clip_up(
 		axes = layout_clip_axes(up);
 		if (escape == 0 && up->kind == LAYOUT_BLOCK && axes != 0U) {
 			geometry_edges_of(up, 1, step);
-			if (scroll_margins != NULL)
-				geometry_edges_grow(step, scroll_margins);
+			if (scroll_margins != NULL) {
+				geometry_margins_scale(scroll_margins, geometry_own_zoom(up), &grown);
+				geometry_edges_grow(step, &grown);
+			}
 			/* An axis the box leaves open does not cut. */
 			if ((axes & LAYOUT_CLIP_X) == 0U) {
 				step[0] = clip[0];
@@ -712,6 +717,7 @@ page_intersections(
 	double unit;
 	struct bind_margins grown;
 	struct bind_margins grown_scroll;
+	struct bind_margins grown_inner;
 	const struct bind_margins *original;
 	double scroll_x;
 	double scroll_y;
@@ -850,6 +856,9 @@ page_intersections(
 		rr[2] = frame_rr[2] + scroll_x;
 		rr[3] = frame_rr[3] + scroll_y;
 	} else if (!dead) {
+		/* An element root's own zoom enlarges the margins, as it does its lengths. */
+		if (root_box != NULL)
+			geometry_margins_scale(original, zoom * geometry_own_zoom(root_box), &grown);
 		geometry_edges_grow(rr, margins);
 		root_rect[0] = (rr[0] - scroll_x) / zoom;
 		root_rect[1] = (rr[1] - scroll_y) / zoom;
@@ -900,8 +909,10 @@ page_intersections(
 		reached = 1;
 		if (select == NULL || first != root_box) {
 			if (select != NULL) {
-				if (scroll_margins != NULL)
-					geometry_edges_grow(inner, scroll_margins);
+				if (scroll_margins != NULL) {
+					geometry_margins_scale(scroll_margins, geometry_own_zoom(first), &grown_inner);
+					geometry_edges_grow(inner, &grown_inner);
+				}
 				ok = geometry_edges_meet(clip, inner);
 			}
 			if (ok)
@@ -2045,6 +2056,16 @@ geometry_box_zoom(
 	if (box == NULL || box->style == NULL || !(box->style->zoom_base > 0.0f))
 		return 1.0;
 	return (double)box->style->zoom_base;
+}
+
+/* Tells the zoom of a box besides its document's: the product of the zoom properties of its element and its ancestors. */
+static double
+geometry_own_zoom(
+	const struct layout_box *box)
+{
+	if (box == NULL || box->style == NULL || !(box->style->zoom_eff > 0.0f))
+		return 1.0;
+	return (double)box->style->zoom_eff / geometry_box_zoom(box);
 }
 
 /* Makes margins of CSS pixels ones of device pixels (a percentage stays as it is). */
