@@ -27,7 +27,15 @@
 #include <stdio.h>
 
 /* The version of the tools: cc, cpp, as and ld are one set and share it. */
-#define ZC_VERSION	"0.1"
+#define ZC_VERSION_MAJOR	0
+#define ZC_VERSION_MINOR	1
+
+/* The digits of a version number as a string literal. */
+#define ZC_DIGITS_OF(number)	#number
+#define ZC_DIGITS(number)	ZC_DIGITS_OF(number)
+
+/* The version as --version prints it. */
+#define ZC_VERSION	ZC_DIGITS(ZC_VERSION_MAJOR) "." ZC_DIGITS(ZC_VERSION_MINOR)
 
 /*
  * Diagnostics
