@@ -1,7 +1,8 @@
 #!/bin/sh
 # Host test of make's static pattern rules (targets: pattern: prerequisites),
-# grouped targets (targets &: prerequisites), .WAIT in pattern rules and what
-# make says when nothing was to be done.
+# grouped targets (targets &: prerequisites), pattern rules with several
+# target patterns, .WAIT in pattern rules and what make says when nothing was
+# to be done.
 #
 #   sh tests/make-static-grouped-host-test.sh [WORKDIR]
 #
@@ -186,6 +187,62 @@ expect "grouped: &:: is not grouped" "$D" \
 "Makefile:2: warning: &:: is read as ::; its targets are not grouped
 gen a
 gen b"
+
+# A pattern rule with several target patterns runs its recipe once for the
+# targets of one stem, whichever is needed first.
+D=$WORK/pattern
+mkdir -p "$D/sub"
+: >"$D/x.c"
+: >"$D/sub/y.c"
+cat >"$D/Makefile" <<'EOF'
+all: x.a x.b sub/y.b sub/y.a
+%.a %.b: %.c
+	@echo "make $@ from $< stem $*"; touch $*.a $*.b
+x.b: extra
+extra:
+	@echo extra; touch extra
+EOF
+expect "pattern: one run for each stem" "$D" "extra
+make x.a from x.c stem x
+make sub/y.b from sub/y.c stem sub/y"
+expect "pattern: up to date" "$D" "make: Nothing to be done for 'all'."
+sleep 1
+touch "$D/extra"
+expect "pattern: a prerequisite of the other target" "$D" \
+"make x.a from x.c stem x" x.a
+rm -f "$D/x.b"
+expect "pattern: the other missing" "$D" "make: 'x.a' is up to date." x.a
+expect "pattern: the missing one" "$D" "make x.b from x.c stem x"
+touch "$D/x.c" "$D/sub/y.c"
+expect "pattern: -t touches what is needed" "$D" "touch x.a" -t x.a
+
+# With -j the targets needed at the same time do not each start it.
+D=$WORK/patternj
+mkdir -p "$D"
+cat >"$D/Makefile" <<'EOF'
+all: x.a x.b
+%.a %.b: %.c
+	@echo "make $@"; sleep 0.3; touch $*.a $*.b
+x.c:
+	@sleep 0.2; touch x.c
+EOF
+expect "pattern: -j4 runs the recipe once" "$D" "make x.a" -j4
+
+# A target that the recipe does not make is warned about; one that has a
+# recipe of its own is not made by the pattern rule.
+D=$WORK/patternw
+mkdir -p "$D"
+: >"$D/x.c"
+cat >"$D/Makefile" <<'EOF'
+all: x.a x.b x.d
+%.a %.b %.d: %.c
+	@echo "make $@"; touch $*.a
+x.d:
+	@echo own; touch x.d
+EOF
+expect "pattern: a target that was not made" "$D" "make x.a
+Makefile:3: warning: pattern recipe did not update peer target 'x.b'.
+own"
 
 # .WAIT among the prerequisites of a pattern rule, order-only ones too, is
 # not a prerequisite, does not become $<, and with -j holds the ones after it.

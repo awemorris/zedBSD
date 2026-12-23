@@ -168,12 +168,14 @@ enum target_state {
 };
 
 /*
- * The targets of a grouped rule (targets &: ...): one run of its recipe
+ * The targets of a grouped rule (targets &: ...), or those a pattern rule
+ * with several target patterns makes from one stem: one run of the recipe
  * makes them all.
  */
 struct target_group {
 	struct target **members;
 	size_t count;
+	int by_pattern;			/* a pattern rule's: a member's own file does not date the others */
 };
 
 /*
@@ -198,7 +200,7 @@ struct target {
 	char *stem;			/* $* when an implicit rule made it */
 	char *path;			/* where VPATH found its file, or NULL for its name */
 	struct target *implicit_first;	/* the prerequisite an implicit or static pattern rule gave it ($<) */
-	struct target_group *group;	/* the grouped rule that makes it with others, or NULL */
+	struct target_group *group;	/* the rule that makes it together with others, or NULL */
 	struct variable_set *variables;	/* its target-specific variables, or NULL */
 	const struct variable_scope *scope;	/* the variables its recipe sees, from its first visit */
 	struct variable_scope own_scope;	/* its own table in front of its parent's, when it has one */
@@ -218,6 +220,7 @@ struct target {
  */
 struct pattern_rule {
 	struct pattern_rule *next;
+	struct pattern_rule *first;	/* the first target pattern of the same rule; the others follow it */
 	char *target_pattern;
 	char **prerequisites;		/* the ordinary ones, then the order-only ones; no .WAIT */
 	int *waits;			/* for each of them, whether .WAIT stood before it */

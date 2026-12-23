@@ -15,10 +15,10 @@
  * The special targets (.PHONY, .SUFFIXES and the others) mark targets
  * instead.  A target with % is a pattern rule.  A static pattern rule
  * gives each target it names prerequisites from its stem, and the
- * targets of a grouped rule are made together by one run of its recipe.
- * A target whose name is
- * one or two known suffixes (.c.o, .sh) is a suffix rule, which the
- * implicit search uses as POSIX says: for a target that ends with a
+ * targets of a grouped rule, or of a pattern rule with several target
+ * patterns, are made together by one run of its recipe.  A target whose
+ * name is one or two known suffixes (.c.o, .sh) is a suffix rule, which
+ * the implicit search uses as POSIX says: for a target that ends with a
  * suffix, each other suffix in the order of .SUFFIXES.
  */
 
@@ -73,9 +73,11 @@ static int is_special(const char *name);
 static void define_special(const char *name, char **prerequisites, size_t prerequisite_count);
 static struct target *new_rule_target(const char *name);
 static void add_prerequisites(struct target *target, char **names, size_t count, int order_only);
-static void define_pattern(struct target *holder, const char *pattern, char **prerequisites, size_t count, char **order_only, size_t order_only_count, int double_colon);
+static struct pattern_rule *define_pattern(struct target *holder, const char *pattern, char **prerequisites, size_t count, char **order_only, size_t order_only_count, int double_colon);
 static size_t add_pattern_prerequisites(struct pattern_rule *rule, size_t at, char **names, size_t count);
 static int try_pattern_rules(struct target *target);
+static void use_pattern_rule(struct target *target, const struct pattern_rule *rule, char **names, const char *stem, const char *directory);
+static void group_pattern_targets(struct target *target, const struct pattern_rule *rule, char **names, const char *stem, const char *directory);
 static int pattern_stem(const char *pattern, const char *name, char **stem, char **directory);
 static int static_stem(const char *pattern, const char *name, char **stem);
 static char *apply_stem(const char *pattern, const char *stem, const char *directory);
@@ -207,6 +209,8 @@ rule_define(
 	struct target **receivers;
 	struct target *target;
 	struct target *rule;
+	struct pattern_rule *pattern;
+	struct pattern_rule *first_pattern;
 	size_t index;
 	int special;
 	const char *percent;
@@ -214,17 +218,25 @@ rule_define(
 
 	/* One receiver for each target. */
 	receivers = make_malloc(target_count * sizeof(*receivers));
+
+	/* Each target, by its kind. */
+	first_pattern = NULL;
 	for (index = 0; index < target_count; index++) {
 		/* A special target marks others; it still receives a recipe (.DEFAULT uses it). */
 		special = is_special(targets[index]);
 		if (special)
 			define_special(targets[index], prerequisites, prerequisite_count);
 
-		/* A target with % is a pattern rule. */
+		/* A target with % is a pattern rule, which knows the first pattern of its rule. */
 		percent = strchr(targets[index], '%');
 		if (percent != NULL) {
 			rule = new_rule_target(targets[index]);
-			define_pattern(rule, targets[index], prerequisites, prerequisite_count, order_only, order_only_count, double_colon);
+			pattern = define_pattern(rule, targets[index], prerequisites, prerequisite_count, order_only, order_only_count, double_colon);
+			if (first_pattern == NULL)
+				first_pattern = pattern;
+
+			/* Its recipe goes to the holder. */
+			pattern->first = first_pattern;
 			receivers[index] = rule;
 			continue;
 		}
@@ -380,6 +392,7 @@ rule_group(
 	group = make_malloc(sizeof(*group));
 	group->members = make_malloc(count * sizeof(*group->members));
 	group->count = count;
+	group->by_pattern = 0;
 	for (index = 0; index < count; index++) {
 		group->members[index] = targets[index];
 		targets[index]->group = group;
@@ -923,10 +936,10 @@ add_prerequisites(
 }
 
 /*
- * Adds a pattern rule, whose recipe will go to its holder.  The
- * order-only prerequisites are kept after the ordinary ones.
+ * Adds a pattern rule, whose recipe will go to its holder, and returns
+ * it.  The order-only prerequisites are kept after the ordinary ones.
  */
-static void
+static struct pattern_rule *
 define_pattern(
 	struct target *holder,
 	const char *pattern,
@@ -952,6 +965,9 @@ define_pattern(
 	/* The rule joins the list. */
 	*pattern_tail = rule;
 	pattern_tail = &rule->next;
+
+	/* Succeeded: the new rule. */
+	return rule;
 }
 
 /*
@@ -1002,7 +1018,6 @@ try_pattern_rules(
 	struct target *target)
 {
 	struct pattern_rule *rule;
-	struct target *prerequisite;
 	char **names;
 	char *stem;
 	char *directory;
@@ -1012,7 +1027,6 @@ try_pattern_rules(
 	int present;
 	int exists;
 	int usable;
-	int order_only;
 
 	/* Each rule in the order it was read. */
 	for (rule = pattern_rules; rule != NULL; rule = rule->next) {
@@ -1034,21 +1048,10 @@ try_pattern_rules(
 				usable = 0;
 		}
 
-		/* The rule is used: its recipe, the stem, and its prerequisites before the target's own. */
+		/* The rule is used, for the target and for the others it makes with it. */
 		if (usable) {
-			target->recipe = rule->holder->recipe;
-			target->stem = make_malloc(strlen(directory) + strlen(stem) + 1U);
-			strcpy(target->stem, directory);
-			strcat(target->stem, stem);
-			for (index = total; index > 0; index--) {
-				prerequisite = target_enter(names[index - 1U]);
-				order_only = index > rule->prerequisite_count;
-				prepend_dependency(target, prerequisite, order_only, rule->waits[index - 1U]);
-			}
-
-			/* The first of them is $<. */
-			if (rule->prerequisite_count > 0)
-				target->implicit_first = target_lookup(names[0]);
+			use_pattern_rule(target, rule, names, stem, directory);
+			group_pattern_targets(target, rule, names, stem, directory);
 		}
 
 		/* The names and the stem are done with. */
@@ -1063,6 +1066,133 @@ try_pattern_rules(
 
 	/* None applies. */
 	return 0;
+}
+
+/*
+ * Gives a target a pattern rule's recipe, the stem, and the rule's
+ * prerequisites, named from the stem already, before the target's own.
+ */
+static void
+use_pattern_rule(
+	struct target *target,
+	const struct pattern_rule *rule,
+	char **names,
+	const char *stem,
+	const char *directory)
+{
+	struct target *prerequisite;
+	size_t index;
+	int order_only;
+
+	/* The recipe, and the stem after the directory that was set apart. */
+	target->recipe = rule->holder->recipe;
+	target->stem = make_malloc(strlen(directory) + strlen(stem) + 1U);
+	strcpy(target->stem, directory);
+	strcat(target->stem, stem);
+
+	/* The prerequisites, the last put in front first. */
+	for (index = rule->prerequisite_count + rule->order_only_count; index > 0; index--) {
+		prerequisite = target_enter(names[index - 1U]);
+
+		/* The order-only ones are after the ordinary ones. */
+		order_only = 0;
+		if (index > rule->prerequisite_count)
+			order_only = 1;
+
+		/* In front of those put there already. */
+		prepend_dependency(target, prerequisite, order_only, rule->waits[index - 1U]);
+	}
+
+	/* The first of them is $<. */
+	if (rule->prerequisite_count > 0)
+		target->implicit_first = target_lookup(names[0]);
+}
+
+/*
+ * Makes the targets that the other target patterns of a rule name from
+ * the same stem one group with the target the rule was chosen for.  They
+ * take the rule too, so that whichever is looked at first runs the recipe
+ * for all.  One that has a recipe or a group of its own, that is phony,
+ * or that was looked at already is left as it is.
+ */
+static void
+group_pattern_targets(
+	struct target *target,
+	const struct pattern_rule *rule,
+	char **names,
+	const char *stem,
+	const char *directory)
+{
+	const struct pattern_rule *other;
+	struct target **members;
+	struct target *member;
+	const char *slash;
+	char *name;
+	size_t count;
+	int present;
+
+	/* A target that a grouped rule named stays in that group. */
+	if (target->group != NULL)
+		return;
+
+	/* Room for the target and one for each pattern of the rule. */
+	count = 1;
+	for (other = rule->first;
+	     other != NULL && other->first == rule->first;
+	     other = other->next)
+		count++;
+
+	/* The target comes first. */
+	members = make_malloc(count * sizeof(*members));
+	members[0] = target;
+
+	/* The target each other pattern names. */
+	count = 1;
+	for (other = rule->first;
+	     other != NULL && other->first == rule->first;
+	     other = other->next) {
+		/* As when a target is matched, a pattern with a slash takes the directory into its %. */
+		slash = strchr(other->target_pattern, '/');
+		if (slash != NULL) {
+			name = apply_stem(other->target_pattern, target->stem, "");
+		} else {
+			name = apply_stem(other->target_pattern, stem, directory);
+		}
+
+		/* The target itself is in already. */
+		member = target_enter(name);
+		free(name);
+		if (member == target)
+			continue;
+
+		/* Any other can be made by a rule now. */
+		member->is_target = 1;
+
+		/* One that is made another way does not join. */
+		present = target_has_recipe(member);
+		if (present ||
+		    member->phony ||
+		    member->is_double_colon ||
+		    member->group != NULL)
+			continue;
+
+		/* Nor does one that was looked at already. */
+		if (member->state != TARGET_UNVISITED)
+			continue;
+
+		/* It takes the rule and joins. */
+		use_pattern_rule(member, other, names, stem, directory);
+		members[count] = member;
+		count++;
+	}
+
+	/* The group, unless the target is alone. */
+	rule_group(members, count);
+	if (target->group != NULL)
+		target->group->by_pattern = 1;
+
+	/* The group has its own list of them. */
+	free(members);
 }
 
 /*
