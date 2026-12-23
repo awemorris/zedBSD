@@ -125,6 +125,9 @@ struct request {
  */
 static const struct request *reading_request;
 
+/* Set once the makefiles are read: a $(shell) from then on is one of a recipe. */
+static int makefiles_read;
+
 static void add_string(char ***list, size_t *count, const char *text);
 static void read_makeflags(struct request *request, const char *flags);
 static void reread_makeflags(struct request *request);
@@ -231,6 +234,7 @@ main(
 	reading_request = NULL;
 	reread_makeflags(&request);
 	rule_finish_reading();
+	makefiles_read = 1;
 
 	/* The makefiles themselves, and the missing includes, may have rules that remake them. */
 	remake_makefiles(argv, make_path, start_directory);
@@ -286,7 +290,7 @@ make_shell_environment(
 	followed = shell_makeflags();
 
 	/* The exported variables, with that in MAKEFLAGS; the environment has a copy of it. */
-	environment = variable_shell_environment(followed);
+	environment = variable_shell_environment(followed, makefiles_read);
 	free(followed);
 
 	/* Succeeded: the environment. */

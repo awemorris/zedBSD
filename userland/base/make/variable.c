@@ -21,7 +21,10 @@
  *
  * A private variable is seen where its own table is the first one looked
  * at, and nowhere inside it: not by the prerequisites of a target, nor, for
- * a global one, by any target.
+ * a global one, by any target.  A recipe has a private global one that make
+ * was started with all the same, with the value it had then: it is the
+ * variable of the makefile that is private, not the environment.  Those
+ * whose value make itself writes are not handled so.
  */
 
 #include "make.h"
@@ -64,7 +67,8 @@ static unsigned hash_name(const char *name, size_t length);
 static struct variable *find_in_set(struct variable_set *set, const char *name, size_t length);
 static struct variable *lookup_scope(const struct variable_scope *scope, const char *name, size_t length, int inherited);
 static int origin_rank(enum variable_origin origin);
-static char **build_environment(const struct variable_scope *scope, const struct automatic *automatic, int plain, const char *makeflags);
+static char **build_environment(const struct variable_scope *scope, const struct automatic *automatic, int plain, const char *makeflags, int recipe);
+static int is_made_by_make(const char *name);
 static int is_exported(const struct variable_scope *scope, const struct variable *variable);
 static int is_valid_name(const char *name);
 static int add_environment_entry(struct buffer *entries, const struct variable *variable, const struct expansion *context, int plain, const char *instead);
@@ -424,7 +428,7 @@ variable_environment(
 	char **environment;
 
 	/* All of them, expanded. */
-	environment = build_environment(scope, automatic, 0, NULL);
+	environment = build_environment(scope, automatic, 0, NULL, 1);
 
 	/* Succeeded. */
 	return environment;
@@ -437,12 +441,14 @@ variable_environment(
  * in GNU make.  In the environment of a $(shell) that such a variable runs
  * nothing is expanded, so that several of them do not run each other over
  * and over.  makeflags, when not NULL, is the value MAKEFLAGS has in this
- * environment instead of its own.  The caller frees it with
+ * environment instead of its own; recipe is set for a $(shell) that runs once
+ * the makefiles are read.  The caller frees it with
  * variable_free_environment().
  */
 char **
 variable_shell_environment(
-	const char *makeflags)
+	const char *makeflags,
+	int recipe)
 {
 	char **environment;
 	int plain;
@@ -454,7 +460,7 @@ variable_shell_environment(
 
 	/* The variables. */
 	shell_environments++;
-	environment = build_environment(&make_global_scope, NULL, plain, makeflags);
+	environment = build_environment(&make_global_scope, NULL, plain, makeflags, recipe);
 	shell_environments--;
 
 	/* Succeeded. */
@@ -501,14 +507,17 @@ variable_shell_need_end(
  * Builds an environment from the exported variables visible in a scope.
  * With plain set none is expanded: one that needs it has the value make was
  * started with, or is left out.  A makeflags that is not NULL is what
- * MAKEFLAGS has there.
+ * MAKEFLAGS has there.  With recipe set the environment is for a recipe or
+ * a $(shell) of one: a private global variable that make was started with,
+ * and that no other of its name stands before, has there the value of then.
  */
 static char **
 build_environment(
 	const struct variable_scope *scope,
 	const struct automatic *automatic,
 	int plain,
-	const char *makeflags)
+	const char *makeflags,
+	int recipe)
 {
 	const struct variable_scope *table;
 	struct expansion context;
@@ -526,6 +535,8 @@ build_environment(
 	int added;
 	int compare;
 	int has_shell;
+	int as_started;
+	int made;
 
 	/* Variables expand in the scope of the recipe. */
 	context.scope = scope;
@@ -542,17 +553,33 @@ build_environment(
 			for (variable = table->set->chains[chain]; variable != NULL; variable = variable->next) {
 				length = strlen(variable->name);
 				visible = variable_lookup(scope, variable->name, length);
-				if (visible != variable)
-					continue;
-				exported = is_exported(table, variable);
-				if (!exported)
-					continue;
 
-				/* MAKEFLAGS as the caller has it for this environment. */
+				/* A private global one that a recipe does not see, or must not see changed, goes as it was. */
+				as_started = 0;
+				if (recipe && table->set == &make_global_variables && variable->is_private && variable->environment != NULL) {
+					made = is_made_by_make(variable->name);
+					if (!made && (visible == NULL || visible == variable))
+						as_started = 1;
+				}
+
+				/* That one unless unexport names it; any other when it is the one seen and is exported. */
 				instead = NULL;
-				compare = strcmp(variable->name, "MAKEFLAGS");
-				if (compare == 0)
-					instead = makeflags;
+				if (as_started) {
+					if (variable->export_state < 0)
+						continue;
+					instead = variable->environment;
+				} else {
+					if (visible != variable)
+						continue;
+					exported = is_exported(table, variable);
+					if (!exported)
+						continue;
+
+					/* MAKEFLAGS as the caller has it for this environment. */
+					compare = strcmp(variable->name, "MAKEFLAGS");
+					if (compare == 0)
+						instead = makeflags;
+				}
 				added = add_environment_entry(&entries, variable, &context, plain, instead);
 				if (!added)
 					continue;
@@ -784,10 +811,8 @@ is_exported(
 		if (same == NULL)
 			continue;
 
-		/* One further out that is private is not inherited, with what a directive said of it. */
-		if (same != variable && same->is_private)
-			continue;
-		if (state == 0)
+		/* One further out that is private is not inherited, nor what a directive said of it; where its name came from stays. */
+		if (state == 0 && (same == variable || !same->is_private))
 			state = same->export_state;
 		if (same->environment != NULL)
 			from_environment = 1;
@@ -818,6 +843,28 @@ is_exported(
 		return 1;
 
 	/* Anything else stays in make. */
+	return 0;
+}
+
+/* Reports whether make itself writes the value of a variable, whatever the environment had. */
+static int
+is_made_by_make(
+	const char *name)
+{
+	static const char *const names[] = {
+		"MAKEFLAGS", "MAKEOVERRIDES", "MFLAGS", "MAKELEVEL", "CURDIR", "MAKEFILE_LIST"
+	};
+	size_t index;
+	int compare;
+
+	/* One of the names. */
+	for (index = 0; index < sizeof(names) / sizeof(names[0]); index++) {
+		compare = strcmp(name, names[index]);
+		if (compare == 0)
+			return 1;
+	}
+
+	/* Another variable. */
 	return 0;
 }
 

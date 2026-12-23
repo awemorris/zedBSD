@@ -651,6 +651,40 @@ expect "MAKEOVERRIDES: a file of it, the other again" "$D" "" X=2
 sleep 0.1
 expect "MAKEOVERRIDES: a file of it, no variable" "$D" "package []"
 
+# A private variable of a makefile is not seen by a recipe, but what make was
+# started with stays in its environment, as it was.
+makefile privatepath <<'EOF'
+private PATH := $(PATH):/x
+$(info $(shell echo $$PATH))
+all: ; @echo "$$PATH [$(PATH)] $(shell echo $$PATH)"
+EOF
+expect_with "environment: a private one, as make was started with it" "$D" \
+    "/usr/bin:/bin:/x
+/usr/bin:/bin [] /usr/bin:/bin" PATH=/usr/bin:/bin "$MAKE"
+makefile privatetarget <<'EOF'
+private X = 2
+private Y = 3
+unexport Y
+all: X = t
+all: ; @echo "[$$X] [$(X)] [$${Y-unset}]"
+EOF
+expect_with "environment: a private one, under a target's and unexport" "$D" \
+    "[t] [t] [unset]" X=e Y=f "$MAKE"
+makefile privateexport <<'EOF'
+export private X = 1
+all: X = t
+all: ; @echo "[$${X-unset}] [$(X)]"
+EOF
+expect_with "environment: a private one's export stays with it" "$D" \
+    "[unset] [t]" -u X "$MAKE"
+makefile privateown <<'EOF'
+private MAKEFLAGS += -k
+private CURDIR := elsewhere
+all: ; @echo "[$${MAKEFLAGS-unset}] [$${CURDIR-unset}]"
+EOF
+expect_with "environment: a private one that make writes is not as it was" "$D" \
+    "[unset] [unset]" MAKEFLAGS=r CURDIR=/nowhere "$MAKE"
+
 # A variable of the environment goes to the recipes with the value that a
 # makefile gave it, whatever the operator; unexport stops it.
 makefile environment <<'EOF'
