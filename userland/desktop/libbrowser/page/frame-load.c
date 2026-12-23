@@ -3461,6 +3461,7 @@ frame_load_inline(
 	struct wb_buffer final;
 	struct wb_buffer bytes;
 	struct wb_buffer content_type;
+	struct wb_buffer rules;
 	struct wb_units units;
 	struct bind_script_scope scope;
 	int status;
@@ -3468,6 +3469,9 @@ frame_load_inline(
 	int canceled;
 	int allowed;
 	int trusted;
+	int remote;
+	int refused;
+	int judged;
 	int error;
 
 	/* A document whose sandbox (its own or inherited) lacks allow-scripts runs none. */
@@ -3527,6 +3531,7 @@ frame_load_inline(
 		wb_buffer_init(&final);
 		wb_buffer_init(&bytes);
 		wb_buffer_init(&content_type);
+		wb_buffer_init(&rules);
 		wb_units_init(&units);
 		memset(&base, 0, sizeof(base));
 		memset(&parsed, 0, sizeof(parsed));
@@ -3544,11 +3549,23 @@ frame_load_inline(
 			error = bind_csp_check_script(window, script, wb_buffer_string(&location), NULL, 0, 0, &allowed, &trusted);
 			if (error == 0 && !allowed)
 				error = EACCES;
+			if (error == 0)
+				error = bind_csp_script_rules(window, script, &rules);
 		}
-		if (error == 0 && page_cors_mode(script) != PAGE_CORS_NONE && net_loader_takes(wb_buffer_string(&location)))
+		remote = error == 0 && net_loader_takes(wb_buffer_string(&location));
+		if (error == 0 && remote && page_cors_mode(script) != PAGE_CORS_NONE)
 			error = page_script_fetch_cors_now(page, window, script, page_cors_mode(script), wb_buffer_string(&location), &bytes, &final, &content_type, &status);
 		else if (error == 0)
-			error = page_window_fetch_now(page, window, wb_buffer_string(&location), NET_FETCH_SCRIPT, &bytes, &final, &content_type, &status);
+			error = page_window_fetch_now(page, window, wb_buffer_string(&location), NET_FETCH_SCRIPT, wb_buffer_string(&rules), &bytes, &final, &content_type, &status);
+
+		/* A redirect the policies do not allow is a script they refused. */
+		if ((error == 0 || error == EPERM) && remote && final.length != 0) {
+			judged = bind_csp_script_redirected(window, script, wb_buffer_string(&rules), wb_buffer_string(&location), wb_buffer_string(&final), &refused);
+			if (judged != 0)
+				error = judged;
+			else if (refused)
+				error = EACCES;
+		}
 		if (error == 0 && (status < 200 || status > 299))
 			error = EINVAL;
 		if (error == 0)
@@ -3583,6 +3600,7 @@ frame_load_inline(
 		wb_buffer_release(&final);
 		wb_buffer_release(&bytes);
 		wb_buffer_release(&content_type);
+		wb_buffer_release(&rules);
 		wb_units_release(&units);
 
 		/* A script that cannot be fetched, or fails, is only that script's failure. */
