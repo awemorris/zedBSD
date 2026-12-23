@@ -60,6 +60,8 @@ struct frame_load {
 	/* The URL of the document its request was sent from (allocated; NULL: none) and the referrer policy it was sent under, which document.referrer reads. */
 	char *referrer;
 	int referrer_policy;
+	/* A form's POST brought the response. */
+	int posted;
 };
 
 /*
@@ -175,6 +177,7 @@ static int frame_load_ask_unload(struct page *page, struct wb_vector *asked);
 static int frame_unload_collect(struct wb_vector *windows, struct wb_vector *remotes, struct bind_window *window, int with_root);
 static int frame_unload_fire(struct page *page, struct wb_vector *windows, struct wb_vector *remotes);
 static int frame_load_start(struct page *page, struct dom_element *element, struct vm_string *source, const struct bind_origin *initiator);
+static int frame_load_send(struct page *page, struct dom_element *element, struct vm_string *source, const struct bind_origin *initiator, const struct bind_post *post);
 static int frame_load_blank(const struct vm_string *source);
 static int frame_srcdoc_again(struct dom_element *element, const struct bind_origin *initiator);
 static int frame_path_blank(const char *path);
@@ -445,6 +448,8 @@ frame_threads_walk(
 			page->frame_calls->remote_close(page->frame_calls_context, element);
 			element->child_load_seen = 0;
 			element->child_navigation = NULL;
+			free(element->child_post);
+			element->child_post = NULL;
 		}
 
 		/* Ends the thread of the iframe's own frame. */
@@ -1296,6 +1301,7 @@ frame_load_done(
 
 	/* Copies actual response metadata while the loader still owns the borrowed bytes. */
 	net_request_timing(request, &load->timing);
+	load->posted = net_request_posted(request);
 	response = net_request_response(request);
 	load->response.status = response->status;
 	error = wb_buffer_append(&load->response.url, response->url.data, response->url.length);
@@ -1434,6 +1440,8 @@ frame_load_scan(
 			element->child_attribute = source;
 			dom_node_barrier(&element->node, source);
 			element->child_navigation = NULL;
+			free(element->child_post);
+			element->child_post = NULL;
 			bind_session_ask(element, 0);
 			error = frame_load_start(page, element, source, NULL);
 			if (error != 0)
@@ -1510,6 +1518,7 @@ frame_srcdoc_again(
  * complete URL.  initiator is the origin of the window that navigated the
  * frame to source (NULL: source is the element's attribute); such a source
  * is a URL, which loads the srcdoc text only when it is about:srcdoc.
+ * What a form posted with that navigation goes with this attempt alone.
  */
 static int
 frame_load_start(
@@ -1517,6 +1526,31 @@ frame_load_start(
 	struct dom_element *element,
 	struct vm_string *source,
 	const struct bind_origin *initiator)
+{
+	struct bind_post *post;
+	int error;
+
+	/* A navigation asked for while this one starts brings its own. */
+	post = NULL;
+	if (initiator != NULL) {
+		post = element->child_post;
+		element->child_post = NULL;
+	}
+
+	/* The loader copies what it sends. */
+	error = frame_load_send(page, element, source, initiator, post);
+	free(post);
+	return error;
+}
+
+/* Carries out frame_load_start, posting post (NULL: the source is fetched with GET). */
+static int
+frame_load_send(
+	struct page *page,
+	struct dom_element *element,
+	struct vm_string *source,
+	const struct bind_origin *initiator,
+	const struct bind_post *post)
 {
 	struct frame_load *load;
 	struct net_url base;
@@ -1738,13 +1772,17 @@ release_urls:
 		struct wb_buffer site;
 		struct wb_buffer parent;
 		struct wb_buffer rules;
+		struct wb_buffer headers;
+		char *judged;
 		int policy;
 
 		memset(&send, 0, sizeof(send));
+		judged = NULL;
 		wb_buffer_init(&origins);
 		wb_buffer_init(&site);
 		wb_buffer_init(&parent);
 		wb_buffer_init(&rules);
+		wb_buffer_init(&headers);
 
 		/*
 		 * The document that holds the frame is the referrer of a load its source attribute starts, under the
@@ -1761,6 +1799,15 @@ release_urls:
 			if (policy != 0)
 				send.referrer_policy = policy;
 		}
+
+		/*
+		 * A navigation's SameSite cookies and Sec-Fetch-Site are judged from the window that made it (a traversal or
+		 * reload of the history as that entry's load was), not from the one that holds the frame.
+		 */
+		if (error == 0)
+			error = bind_session_load(element, initiator, wb_buffer_string(&location), post != NULL, &judged);
+		if (judged != NULL && send.cookie_site != NULL)
+			send.cookie_initiator = judged;
 		send.frame = 1;
 		if (revalidate)
 			send.cache = NET_CACHE_NO_CACHE;
@@ -1792,18 +1839,24 @@ release_urls:
 			send.hop_check = bind_csp_hop_refused;
 			send.hop_rules = wb_buffer_string(&rules);
 		}
+
+		/* A form's post to the frame, from the origin of the window that submitted it. */
+		if (error == 0 && post != NULL)
+			error = page_post_fill(&send, &headers, post->content_type, post->body, post->length, initiator->text);
 		if (error == 0)
 			error = net_loader_client_send(page_client(page), wb_buffer_string(&location), NET_FETCH_DOCUMENT, &send, frame_load_done, load, &load->request);
+		free(judged);
 		wb_buffer_release(&origins);
 		wb_buffer_release(&site);
 		wb_buffer_release(&parent);
 		wb_buffer_release(&rules);
+		wb_buffer_release(&headers);
 		if (error != 0) {
 			wb_buffer_release(&location);
 			frame_load_release(load);
 			return error;
 		}
-	} else if (!remote) {
+	} else if (!remote && post == NULL) {
 		error = page_fetch_response(page_cookies(load->page), "about:blank", wb_buffer_string(&location), &load->response);
 		if (error != 0) {
 			/* A local resource refusal is the task outcome, not a setup failure. */
@@ -1814,6 +1867,7 @@ release_urls:
 		/* Local completion is consumed by the same outer task as network completion. */
 		load->ready = 1;
 	} else {
+		/* No loader for a web address, or a post to an address that is not one, which fetches nothing in its place. */
 		load->error = ENOTSUP;
 		load->ready = 1;
 	}
@@ -2586,6 +2640,7 @@ frame_load_activate(
 	int waiting;
 	int told;
 	int nosniff;
+	int attachment;
 	enum dom_document_content content;
 	struct page_document_choice choice;
 	const char *decided;
@@ -2676,6 +2731,14 @@ frame_load_activate(
 
 		/* A 204 or 205 response says there is no document to show: a navigated frame keeps the one it has. */
 		if (load->element->tag != DOM_TAG_OBJECT && (load->response.status == 204 || load->response.status == 205)) {
+			frame_load_drop_handover(load);
+			return 0;
+		}
+
+		/* Nor is an attachment shown, which would be saved as a file. */
+		attachment = page_policy_attachment((const char *)load->response.headers.data, load->response.headers.length);
+		if (load->element->tag != DOM_TAG_OBJECT && attachment) {
+			bind_console(load->element->node.document->view, BIND_CONSOLE_WARN, "Downloads are not supported yet, so no file is saved.");
 			frame_load_drop_handover(load);
 			return 0;
 		}
@@ -2866,6 +2929,9 @@ frame_load_activate(
 
 		/* The sandbox its headers set joins its frame's, before its scripts run. */
 		bind_window_sandbox_add(window, policy);
+
+		/* The history entry the document took keeps whether a form's POST brought it. */
+		bind_session_set_posted(window, load->posted);
 
 		/* The Content-Security-Policies its headers carry, before its scripts run (a blank or srcdoc document has none of its own: it inherits its parent's). */
 		if (!load->blank && !load->srcdoc) {
@@ -3073,6 +3139,7 @@ frame_load_remote(
 	response.status = load->response.status;
 	response.referrer = load->referrer;
 	response.referrer_policy = load->referrer_policy;
+	response.posted = load->posted;
 
 	/* What the parent's document decides for the frame's, which its own agent cannot see. */
 	response.insecure = parent->insecure;
@@ -3190,7 +3257,8 @@ page_remote_loaded(
  * another agent or of its own as its origin says.  The navigation carries the
  * URL of the document that made it (referrer; NULL or empty: none) and the
  * referrer policy it gave (a NET_REFERRER_*; 0: none), and the form-action rules of a form that asked for it (rules;
- * NULL: none), and asks the server again when it is a reload (revalidate).  The page's tasks are held.
+ * NULL: none), what that form posts (post, copied; NULL: nothing), and asks the server again when it is a reload
+ * (revalidate).  The page's tasks are held.
  */
 int
 page_remote_navigate(
@@ -3201,10 +3269,12 @@ page_remote_navigate(
 	int referrer_policy,
 	const char *url,
 	const char *rules,
+	const struct bind_post *post,
 	int revalidate)
 {
 	struct vm_string *string;
 	struct bind_origin *copy;
+	struct bind_post *posted;
 	char *from;
 	char *carried;
 
@@ -3236,8 +3306,20 @@ page_remote_navigate(
 			return ENOMEM;
 		}
 	}
+	posted = NULL;
+	if (post != NULL) {
+		posted = bind_post_create(post->content_type, post->body, post->length);
+		if (posted == NULL) {
+			free(copy);
+			free(from);
+			free(carried);
+			return ENOMEM;
+		}
+	}
 	element->child_navigation = string;
 	dom_node_barrier(&element->node, string);
+	free(element->child_post);
+	element->child_post = posted;
 	free(element->child_rules);
 	element->child_rules = carried;
 	free(element->child_initiator);

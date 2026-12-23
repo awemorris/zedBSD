@@ -353,6 +353,8 @@ struct page_remote_response {
 	size_t headers_length;
 	/* The response's status code (0: none). */
 	int status;
+	/* A form's POST brought it (a redirect that turned into a GET did not). */
+	int posted;
 	/* The target name of the frame (its window.name), UTF-8 (NULL or empty: none). */
 	const char *name;
 	size_t name_length;
@@ -1269,7 +1271,8 @@ int page_frames_resume(struct page *page);
 uint64_t page_frame_remote(void *context, const struct dom_element *element, layout_unit width, layout_unit height, float zoom);
 void page_remote_loading(struct page *page, struct dom_element *element);
 int page_remote_loaded(struct page *page, struct dom_element *element, int fire);
-int page_remote_navigate(struct page *page, struct dom_element *element, const struct bind_origin *initiator, const char *referrer, int referrer_policy, const char *url, const char *rules, int revalidate);
+int page_remote_navigate(struct page *page, struct dom_element *element, const struct bind_origin *initiator, const char *referrer, int referrer_policy, const char *url, const char *rules,
+    const struct bind_post *post, int revalidate);
 int page_before_unload(struct page *page);
 
 /* Dynamic scripts (script.c). */
@@ -1606,6 +1609,7 @@ int page_cookie_context(struct page *page, struct bind_window *window, const str
 /* The origins of the documents of a window and of those that embed it, nearest first, each ended by LF (frame-load.c). */
 int page_window_ancestor_origins(struct page *page, struct bind_window *window, struct wb_buffer *out);
 int page_referrer_send(struct page *page, struct bind_window *window, struct wb_buffer *text, struct net_send *send);
+int page_post_fill(struct net_send *send, struct wb_buffer *headers, const char *content_type, const unsigned char *body, size_t body_length, const char *origin);
 int page_set_referrer(struct page *page, const char *referrer, int policy, const char *url);
 int page_document_set_referrer(struct page *page, struct dom_document *document, const char *referrer, int policy, const char *url);
 int page_referrer_text(struct page *page, struct wb_buffer *text);

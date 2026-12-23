@@ -795,7 +795,8 @@ done:
 /*
  * Points a window at a URL for a window of another agent (its location
  * set through a proxy): a top-level window asks the program, as its own
- * script would; a frame's is loaded into its iframe at the next scan.
+ * script would; a frame's is loaded into its iframe at the next scan.  post
+ * (copied; NULL: nothing) is what a form's submission posts there.
  */
 int
 bind_window_request_navigation(
@@ -805,8 +806,10 @@ bind_window_request_navigation(
 	int referrer_policy,
 	const char *url,
 	int replace,
-	const char *rules)
+	const char *rules,
+	const struct bind_post *post)
 {
+	struct bind_post *posted;
 	char *copy;
 	char *from;
 	char *carried;
@@ -819,7 +822,7 @@ bind_window_request_navigation(
 
 	/* A frame's, which replaces the frame's entry when asked to. */
 	if (window->frame != NULL) {
-		status = bind_frame_navigate(window, initiator, referrer, referrer_policy, url, strlen(url), rules, &started);
+		status = bind_frame_navigate(window, initiator, referrer, referrer_policy, url, strlen(url), rules, post, &started);
 		if (status == 0 && started)
 			bind_session_ask(window->frame, replace);
 		return status;
@@ -829,17 +832,19 @@ bind_window_request_navigation(
 	copy = strdup(url);
 	from = initiator != NULL ? strdup(referrer != NULL ? referrer : "") : NULL;
 	carried = rules != NULL ? strdup(rules) : NULL;
-	if (copy == NULL || (initiator != NULL && from == NULL) || (rules != NULL && carried == NULL)) {
+	posted = post != NULL ? bind_post_create(post->content_type, post->body, post->length) : NULL;
+	if (copy == NULL || (initiator != NULL && from == NULL) || (rules != NULL && carried == NULL) || (post != NULL && posted == NULL)) {
 		free(copy);
 		free(from);
 		free(carried);
+		free(posted);
 		return ENOMEM;
 	}
 	free(window->top_navigation_rules);
 	window->top_navigation_rules = carried;
 	free(window->top_navigation);
 	free(window->top_navigation_post);
-	window->top_navigation_post = NULL;
+	window->top_navigation_post = posted;
 	free(window->top_navigation_referrer);
 	window->top_navigation = copy;
 	window->top_navigation_referrer = from;
