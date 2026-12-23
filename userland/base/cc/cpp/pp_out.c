@@ -55,6 +55,7 @@ static void drain_changes(struct pp_state *pp, size_t count, const struct pp_tok
 static void write_predefined(struct pp_state *pp, struct zc_buf *out, int line_markers);
 static void write_marker(struct zc_buf *out, unsigned long line, const char *file, int flag);
 static int needs_separator(struct pp_state *pp, const struct pp_token *previous, const struct pp_token *next);
+static int is_open_literal(struct pp_state *pp, const struct pp_token *token);
 static unsigned long count_newlines(const char *text, size_t length);
 
 /*
@@ -82,6 +83,7 @@ pp_write_text(
 	int after_pragma;
 	int in_pragma;
 	int saved_keep_pragmas;
+	int saved_text_output;
 	int new_line;
 	int separate;
 	int status;
@@ -111,6 +113,10 @@ pp_write_text(
 	/* Asks the reader to hand over #pragma lines, which the text must keep. */
 	saved_keep_pragmas = pp->keep_pragmas;
 	pp->keep_pragmas = 1;
+
+	/* Tells the reader that the text lines are written, not compiled: an open quote in one is only a warning. */
+	saved_text_output = pp->text_output;
+	pp->text_output = 1;
 
 	/* Writes every token of the translation unit. */
 	for (;;) {
@@ -206,6 +212,7 @@ pp_write_text(
 
 	/* Gives the reader its own setting back. */
 	pp->keep_pragmas = saved_keep_pragmas;
+	pp->text_output = saved_text_output;
 
 	/* Reports whether the run read to its end (0) or was stopped by an error (-1). */
 	return result;
@@ -431,13 +438,43 @@ write_marker(
 }
 
 /*
+ * Tells whether token is a character constant or string literal whose
+ * quote was left open (it ran to the end of its line), which cannot be
+ * read back even on its own.  Nothing is diagnosed.
+ */
+static int
+is_open_literal(
+	struct pp_state *pp,
+	const struct pp_token *token)
+{
+	struct pp_token tokens[2];
+	unsigned count;
+	int status;
+
+	/* Only a quoted token can be left open. */
+	if (token->kind != PP_TOKEN_CHAR_CONSTANT && token->kind != PP_TOKEN_STRING_LITERAL)
+		return 0;
+
+	/* Reads the spelling alone, quietly: an open quote is a lexical error. */
+	count = 0;
+	status = pp_lex_spelling(pp, token->spelling, token->length, 1, tokens, 2, &count);
+	if (status < 0)
+		return 1;
+
+	/* The quote is closed. */
+	return 0;
+}
+
+/*
  * Tells whether a space must separate two tokens so they do not join.
  *
  * Two tokens written with nothing between them are read back as the
  * tokens of their joined text.  They stay apart only if that text is
  * again exactly two tokens, the first as long as the first of the pair.
  * A text that cannot be read (an unterminated comment, for one) needs the
- * space too.  Nothing is diagnosed.
+ * space too, unless what cannot be read is the next token itself, a literal
+ * left open to the end of its line: the space would not mend it.  Nothing is
+ * diagnosed.
  */
 static int
 needs_separator(
@@ -482,9 +519,12 @@ needs_separator(
 	status = pp_lex_spelling(pp, joined, length, 1, tokens, 3, &count);
 	free(joined);
 
-	/* A text that cannot be read as tokens must be kept apart. */
-	if (status < 0)
+	/* A text that cannot be read as tokens must be kept apart, unless only the open literal after the previous token fails. */
+	if (status < 0) {
+		if (count == 1 && tokens[0].length == previous->length && is_open_literal(pp, next))
+			return 0;
 		return 1;
+	}
 
 	/* A different number of tokens means the two have run together (or split elsewhere). */
 	if (count != 2)
