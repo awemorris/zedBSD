@@ -765,6 +765,8 @@ struct layout_box {
 	int logical_root;
 	/* Set while a flex container lays the item out: its main size is not definite for its children's percentages. */
 	int height_indefinite;
+	/* Set while a column measures its width with a picture at the picture's own height: the picture's height limits count, which its flex container applies otherwise. */
+	int own_limits;
 
 	/*
 	 * What a block's layout was last made with (layout_block records it): the containing block's width, the room the

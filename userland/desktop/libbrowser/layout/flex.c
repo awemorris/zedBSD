@@ -319,6 +319,9 @@ flex_memo_state(
 	copy.reuse_skipped = 0;
 	copy.replayed = 0;
 	copy.tall = NULL;
+
+	/* The widths kept of its content are a cache under its own key, whose places change with its use. */
+	memset(copy.max_content, 0, sizeof(copy.max_content));
 	flex_memo_unrecord(&copy);
 	copy.memo = NULL;
 	copy.trace = 0;
@@ -4215,12 +4218,16 @@ flex_lay_sized(
 		}
 
 		/* Its auto margins across are shared out when the line places it, not by the width it was laid out in. */
+		child->own_limits = measured && child->replaced;
 		error = flex_item_layout(tree, child, 0, box->width, 1, &final);
+		child->own_limits = 0;
 		return error;
 	}
 
 	/* An item that does not stretch is as wide as its content (its auto margins across are shared out when the line places it). */
+	child->own_limits = measured && child->replaced;
 	error = flex_item_layout(tree, child, 1, box->width, 1, &final);
+	child->own_limits = 0;
 	return error;
 }
 
@@ -4327,7 +4334,9 @@ flex_relay_column_item(
 	own->margin[CSS_BOTTOM].unit = CSS_UNIT_PX;
 	own->margin[CSS_BOTTOM].value = layout_to_px(item->margin_end);
 	own->margin[CSS_BOTTOM].offset = 0;
+	child->own_limits = measured && child->replaced;
 	error = flex_item_layout(tree, child, 0, box->width, 0, NULL);
+	child->own_limits = 0;
 	own->aspect_ratio = ratio;
 	own->box_sizing = saved.box_sizing;
 	own->width = saved.width;

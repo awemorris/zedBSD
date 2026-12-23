@@ -116,6 +116,13 @@ struct position_widths {
 	layout_unit aside;
 };
 
+/* The margins, paddings and borders a box was laid out with, kept while a measurement resolves them otherwise (position_edges_save). */
+struct position_edges {
+	layout_unit margin[4];
+	layout_unit padding[4];
+	layout_unit border[4];
+};
+
 /*
  * The floats that stand before a line while a box is measured: their widths
  * added, and the side of the last (CSS_FLOAT_NONE without one).
@@ -203,6 +210,8 @@ static void position_widths_save(const struct layout_box *box, struct position_w
 static void position_widths_restore(struct layout_box *box, struct css_style *own, const struct position_widths *saved);
 static layout_unit position_carry(const struct layout_box *box, layout_unit frame, layout_unit height);
 static layout_unit position_carried_limits(const struct layout_box *box, layout_unit frame, layout_unit width);
+static void position_edges_save(const struct layout_box *box, struct position_edges *edges);
+static void position_edges_restore(struct layout_box *box, const struct position_edges *edges);
 static int position_row_width(struct layout_tree *tree, struct layout_box *box, layout_unit *width);
 static int position_row_item(struct layout_tree *tree, const struct layout_box *box, struct layout_box *item, layout_unit *width, int *known);
 static layout_unit position_sizing_height(const struct layout_tree *tree, const struct layout_box *box);
@@ -1357,6 +1366,28 @@ layout_min_content(
 	return 0;
 }
 
+/* Keeps a box's margins, paddings and borders. */
+static void
+position_edges_save(
+	const struct layout_box *box,
+	struct position_edges *edges)
+{
+	memcpy(edges->margin, box->margin, sizeof(edges->margin));
+	memcpy(edges->padding, box->padding, sizeof(edges->padding));
+	memcpy(edges->border, box->border, sizeof(edges->border));
+}
+
+/* Puts back the margins, paddings and borders kept of a box. */
+static void
+position_edges_restore(
+	struct layout_box *box,
+	const struct position_edges *edges)
+{
+	memcpy(box->margin, edges->margin, sizeof(box->margin));
+	memcpy(box->padding, edges->padding, sizeof(box->padding));
+	memcpy(box->border, edges->border, sizeof(box->border));
+}
+
 /*
  * Lowers a single-line flex row's min-content width to the sum of its
  * items' narrowest widths.  The row was laid out already, so the height the
@@ -1370,6 +1401,7 @@ position_row_width(
 	layout_unit *width)
 {
 	struct layout_box *item;
+	struct position_edges edges;
 	layout_unit saved_height;
 	layout_unit own_height;
 	layout_unit least;
@@ -1399,7 +1431,11 @@ position_row_width(
 	for (item = box->first_child; item != NULL && known; item = item->next) {
 		if (item->out_of_flow)
 			continue;
+
+		/* The sum resolves the item's edges against nothing: what the item was laid out with is put back, as its content may be kept with it. */
+		position_edges_save(item, &edges);
 		error = position_row_item(tree, box, item, &least, &known);
+		position_edges_restore(item, &edges);
 		if (error != 0)
 			break;
 
@@ -1453,6 +1489,7 @@ position_row_item(
 	layout_unit frame;
 	layout_unit margins;
 	layout_unit least;
+	layout_unit limit;
 	int error;
 
 	/* An item of another orientation is not summed. */
@@ -1483,6 +1520,15 @@ position_row_item(
 			error = layout_min_content(tree, item, &least);
 			if (error != 0)
 				return error;
+		}
+
+		/* A picture's minimum in pixels, which its own layout leaves to the row. */
+		if (item->replaced && item->style->min_width.unit == CSS_UNIT_PX) {
+			limit = layout_from_px(item->style->min_width.value);
+			if (item->style->box_sizing == CSS_BOX_SIZING_BORDER)
+				limit -= frame;
+			if (least < limit)
+				least = limit;
 		}
 	} else {
 		*known = 0;
