@@ -2759,7 +2759,7 @@ front_publish_answers(
  * (a new one when the page painted again), the scroll and the size, as the
  * latest committed frame; the one before goes when nobody draws from it.
  * With shown, *shown tells whether the window shows the frame already (the
- * drawing thread drew the frame before with the same scene at the same
+ * drawing thread drew the frame before with the same picture at the same
  * size and scroll, as it draws a placement the program made): its inputs
  * then wait for no present, and a present that came stays seen.  Reports
  * 0, or an error (no page: ENOENT; the latest stays).
@@ -2867,9 +2867,10 @@ front_commit(
  * Tells, on the script thread with the front's lock held, whether the
  * picture the drawing thread draws or drew last is what a new committed
  * frame would draw (1): the frame before it, the one drawn, has the same
- * scene and size, and is drawn at the new frame's scroll (a placement of
- * the program's the view's thread has run since, or the frame's own scroll
- * that did not change).
+ * scene (or one that draws the same picture, when the page painted again
+ * only what is covered or off the window) and size, and is drawn at the new
+ * frame's scroll (a placement of the program's the view's thread has run
+ * since, or the frame's own scroll that did not change).
  */
 static int
 front_commit_shown(
@@ -2877,8 +2878,8 @@ front_commit_shown(
 	const struct view_commit *old,
 	const struct view_commit *commit)
 {
-	/* The same scene at the same size. */
-	if (old == NULL || old->scene != commit->scene)
+	/* The same size. */
+	if (old == NULL)
 		return 0;
 	if (old->width != commit->width || old->height != commit->height || old->scale != commit->scale)
 		return 0;
@@ -2889,8 +2890,10 @@ front_commit_shown(
 	if (front->picture_scroll != commit->scroll_y || front->picture_pin != commit->layout_scroll)
 		return 0;
 
-	/* The window shows it. */
-	return 1;
+	/* The same scene, or one that draws the same there. */
+	if (old->scene == commit->scene)
+		return 1;
+	return paint_scene_alike(old->scene, commit->scene, commit->scroll_y, commit->layout_scroll, commit->width, commit->height);
 }
 
 /*
