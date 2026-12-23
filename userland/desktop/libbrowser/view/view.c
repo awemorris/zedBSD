@@ -713,7 +713,7 @@ static void view_gpu_target(struct browser_view *view, const struct browser_targ
 static void view_framebuffers_release(struct browser_view *view);
 static int view_render_gpu(struct browser_view *view, const struct browser_target *target, VkCommandBuffer commands, uint64_t *serial);
 static int view_render_cpu(struct browser_view *view, uint32_t *pixels, unsigned width, unsigned height, size_t stride);
-static int view_render_text(struct browser_view *view, struct text_bytes *const *faces, int *changed);
+static int view_render_text(struct browser_view *view, struct text_bytes *const *faces, const struct text_adjust *adjust, int *changed);
 static int view_render_place(const struct view_commit *commit, const struct view_draw *draw, struct paint_scroll *scroll);
 static void view_render_counted(struct browser_view *view, const struct view_commit *commit, int placed);
 static void view_gpu_glyphs(struct browser_view *view, const struct text_system *text);
@@ -5200,7 +5200,7 @@ view_render_gpu(
 
 	/* The frames of other agents its list shows, the drawing's faces for the fonts, the renderer for the target, and the framebuffer over it. */
 	view_render_frames(view, scene, &drawing);
-	error = view_render_text(view, drawing.faces, &changed);
+	error = view_render_text(view, drawing.faces, drawing.adjust, &changed);
 	if (error == 0)
 		error = view_gpu_ready(view, target);
 
@@ -5301,7 +5301,7 @@ view_render_cpu(
 
 	/* The frames of other agents its list shows, and the drawing's faces for the fonts (a GPU atlas of other glyphs starts over). */
 	view_render_frames(view, commit->scene, &drawing);
-	error = view_render_text(view, drawing.faces, &changed);
+	error = view_render_text(view, drawing.faces, drawing.adjust, &changed);
 	if (error != 0) {
 		paint_drawing_release(&drawing);
 		view_commit_release(commit);
@@ -5374,13 +5374,14 @@ view_render_cpu(
 /*
  * Makes the drawing's text system draw a scene's glyphs: opened at the
  * first drawing on the view's fonts (the page's base faces), its web
- * faces on the font files the scene holds.  *changed says the glyphs it
+ * faces on the font files and overrides the scene holds.  *changed says the glyphs it
  * cached were forgotten.
  */
 static int
 view_render_text(
 	struct browser_view *view,
 	struct text_bytes *const *faces,
+	const struct text_adjust *adjust,
 	int *changed)
 {
 	int replaced;
@@ -5407,7 +5408,7 @@ view_render_text(
 
 	/* Each web face, the scene's. */
 	for (face = TEXT_FACE_WEB; face < TEXT_FACES; face++) {
-		error = text_system_use_face(&view->render_text, face, faces[face], &replaced);
+		error = text_system_use_face(&view->render_text, face, faces[face], &adjust[face], &replaced);
 		if (replaced)
 			*changed = 1;
 		if (error != 0)
