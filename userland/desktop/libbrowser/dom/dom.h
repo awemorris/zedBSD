@@ -844,6 +844,8 @@ struct dom_document {
 	uint32_t svg_markup_generation;
 	/* Set, and never cleared, once an SVG foreignObject was made in the document, or nodes came from a document where one had (dom_adopt): without it no svg has the boxes of one. */
 	int svg_foreign_seen;
+	/* Set, and never cleared, once an element of the document got a form attribute, or came with one from another document (dom_adopt): without it no control names its form by an id. */
+	int form_named_seen;
 	/* Set, and never cleared, once an element of the document got a shadow root, or nodes came from a document where one had (dom_adopt). */
 	int shadow_attached;
 	/* The document a template's contents are of, made when first needed (NULL: none yet); template_inert is set in such a document, which is its own. */

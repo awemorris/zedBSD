@@ -571,6 +571,15 @@ struct bind_window {
 	 */
 	struct vm_object **surface_parents;
 	/*
+	 * The script groups of the table (bind/surface-group.c): what each group's function gave (an object of functions
+	 * by interface and member), and the WeakMap of the records of the group's values, which the windows of a top-level
+	 * window's tree share (only the top-level window's is used).  Both are indexed by the group's number, which starts
+	 * at 1, so each holds SURFACE_GROUP_COUNT + 1 slots; NULL until used (malloc'd, traced, freed when the window is
+	 * released).
+	 */
+	struct vm_object **surface_groups;
+	struct vm_cell **surface_registries;
+	/*
 	 * Web Crypto (bind/subtle.c): the global crypto object, the one SubtleCrypto object, and the implementation the
 	 * "subtle" script group gave (an object of functions by interface and member).  NULL until made; traced.
 	 */
@@ -1335,6 +1344,30 @@ int bind_surface_bind_ancestor(uint32_t number, int *index);
 void bind_surface_trace(struct vm_heap *heap, struct bind_window *window);
 /* Frees the window's arrays of the table; the realm's maker stays. */
 void bind_surface_release(struct bind_window *window);
+/* The name of a script group by its number; NULL for 0 and for a number the table has no group of. */
+const char *bind_surface_group_name(unsigned group);
+
+/* The script groups of the table (surface-group.c). */
+/* Gives a script group's object of functions, evaluating the group when it is not yet (0, EINVAL, ENOMEM or VM_THROWN). */
+int bind_surface_group(struct bind_window *window, unsigned group, struct vm_object **object);
+/* What the getters, the setters, the operations and the static operations of a member the group implements call. */
+int bind_surface_script_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_surface_script_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_surface_script_call(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_surface_script_static(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+/* What an interface object the group constructs calls without new (it throws) and with new. */
+int bind_surface_script_plain_call(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_surface_script_construct(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+
+/* A native a script group's host has besides the common ones: its name, its length and its function (a name of NULL ends a list). */
+struct bind_group_native {
+	const char *name;
+	unsigned length;
+	vm_native native;
+};
+
+/* The natives of the group "geometry" (surface-geometry.c). */
+extern const struct bind_group_native bind_geometry_natives[];
 /* The rendering update's observer steps: the ResizeObservers report, then the IntersectionObservers' entries are made (environment.c). */
 int bind_environment_rendering(struct bind_window *window);
 /* Asks for a rendering update when none is asked for (timer.c). */
