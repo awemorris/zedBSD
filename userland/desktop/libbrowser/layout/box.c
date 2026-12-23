@@ -5548,6 +5548,8 @@ box_anonymous_style(
 	style->font_size_keyword = parent->font_size_keyword;
 	style->font_weight = parent->font_weight;
 	style->font_italic = parent->font_italic;
+	style->font_style = parent->font_style;
+	style->font_oblique = parent->font_oblique;
 	style->generic_family = parent->generic_family;
 	memcpy(style->families, parent->families, sizeof(style->families));
 	style->family_count = parent->family_count;

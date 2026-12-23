@@ -724,6 +724,18 @@ enum css_font_weight_relative {
 };
 
 /*
+ * The forms of font-style, as the declared value's keyword carries them (an angle in its number for
+ * CSS_FONT_STYLE_OBLIQUE_ANGLE) and as the style keeps them.
+ */
+enum css_font_style {
+	CSS_FONT_STYLE_NORMAL = 0,
+	CSS_FONT_STYLE_ITALIC = 1,
+	/* oblique without an angle. */
+	CSS_FONT_STYLE_OBLIQUE = 2,
+	CSS_FONT_STYLE_OBLIQUE_ANGLE = 3
+};
+
+/*
  * How many layers of a multiple background are kept; the layers past it
  * are dropped, as a style with that many is far beyond what a page writes.
  */
@@ -1628,7 +1640,11 @@ struct css_style {
 	float font_size_target;
 	int font_size_keyword;
 	float font_weight;
+	/* Whether the text is slanted (any font_style but normal), which picks the face. */
 	int font_italic;
+	/* The form of font-style (css_font_style), and for an oblique angle the angle in degrees (not zero). */
+	int font_style;
+	float font_oblique;
 	int generic_family;
 	struct vm_string *families[CSS_FAMILIES_MAX];
 	int family_count;

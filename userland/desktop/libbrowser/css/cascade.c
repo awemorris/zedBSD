@@ -1226,6 +1226,7 @@ static float cascade_font_size_limit(float size, float zoom);
 static int cascade_font_size_keyword(const struct css_value *value, int parent_keyword);
 static struct css_length *cascade_text_target_length(struct css_style *style, int group);
 static float cascade_relative_weight(float parent, int bolder);
+static void cascade_font_style(struct css_style *style, const struct css_value *value);
 static void cascade_families(struct css_style *style, const struct css_value *value);
 static int cascade_monospace_only(const struct css_style *style);
 static int cascade_generic_is(const struct vm_string *family, const char *generic);
@@ -4470,6 +4471,8 @@ cascade_compute(
 		style->font_size_keyword = parent->font_size_keyword;
 		style->font_weight = parent->font_weight;
 		style->font_italic = parent->font_italic;
+		style->font_style = parent->font_style;
+		style->font_oblique = parent->font_oblique;
 		style->generic_family = parent->generic_family;
 		memcpy(style->families, parent->families, sizeof(style->families));
 		style->family_count = parent->family_count;
@@ -15232,7 +15235,7 @@ cascade_apply(
 			style->text_target.font_weight = cascade_relative_weight(parent->text_target.font_weight, value->keyword == CSS_FONT_WEIGHT_BOLDER);
 		break;
 	case CSS_PROP_FONT_STYLE:
-		style->font_italic = value->keyword;
+		cascade_font_style(style, value);
 		break;
 	case CSS_PROP_FONT_FAMILY:
 		cascade_families(style, value);
@@ -16337,6 +16340,8 @@ cascade_inherit(
 		break;
 	case CSS_PROP_FONT_STYLE:
 		style->font_italic = parent->font_italic;
+		style->font_style = parent->font_style;
+		style->font_oblique = parent->font_oblique;
 		break;
 	case CSS_PROP_FONT_FAMILY:
 		style->generic_family = parent->generic_family;
@@ -22653,6 +22658,35 @@ cascade_font_size_keyword(
 
 	/* Any other length is absolute. */
 	return 0;
+}
+
+/*
+ * Sets font-style: its form, and an oblique angle held from -90deg to 90deg and cut toward zero to a quarter of a
+ * degree, as Chromium keeps it.  An angle that comes to zero (or is not a number) is normal.
+ */
+static void
+cascade_font_style(
+	struct css_style *style,
+	const struct css_value *value)
+{
+	float degrees;
+
+	style->font_style = value->keyword;
+	style->font_oblique = 0.0f;
+	if (value->keyword == CSS_FONT_STYLE_OBLIQUE_ANGLE) {
+		degrees = isnan(value->number) ? 0.0f : value->number;
+		if (degrees < -90.0f)
+			degrees = -90.0f;
+		if (degrees > 90.0f)
+			degrees = 90.0f;
+		degrees = truncf(degrees * 4.0f) / 4.0f;
+		if (degrees == 0.0f)
+			style->font_style = CSS_FONT_STYLE_NORMAL;
+		else
+			style->font_oblique = degrees;
+	}
+	style->font_italic = style->font_style == CSS_FONT_STYLE_ITALIC || style->font_style == CSS_FONT_STYLE_OBLIQUE ||
+	    (style->font_style == CSS_FONT_STYLE_OBLIQUE_ANGLE && style->font_oblique > 0.0f);
 }
 
 /* The weight bolder or lighter makes of the parent's weight, by the table of CSS Fonts. */
