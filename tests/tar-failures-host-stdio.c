@@ -6,20 +6,24 @@
  */
 
 /*
- * Stands in for some calls of stdio of pax in tar-failures-host-test.sh.
+ * Stands in for some calls of pax in tar-failures-host-test.sh.
  *
  * PAX_TEST_READ_LIMIT is a number of bytes: once the run has read them, every
  * read fails with EIO.  With PAX_TEST_FLUSH set, a flush of standard output
- * succeeds without writing, as one does that has nothing left to write.
+ * succeeds without writing, as one does that has nothing left to write.  A
+ * change of owner, which takes a privileged user, is only written to standard
+ * error.
  */
 
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <sys/types.h>
 
 size_t pax_test_fread(void *buffer, size_t size, size_t count, FILE *file);
 int pax_test_ferror(FILE *file);
 int pax_test_fflush(FILE *file);
+int pax_test_fchownat(int directory, const char *path, uid_t user, gid_t group, int flags);
 
 /* The bytes read so far, and the last file a read was made to fail on. */
 static size_t bytes_read;
@@ -87,4 +91,23 @@ pax_test_fflush(
 	if (setting != NULL && file == stdout)
 		return 0;
 	return fflush(file);
+}
+
+/*
+ * Tells of the file whose owner would be changed, and changes nothing.
+ */
+int
+pax_test_fchownat(
+	int directory,
+	const char *path,
+	uid_t user,
+	gid_t group,
+	int flags)
+{
+	(void)directory;
+	(void)flags;
+
+	/* Succeeded: the name is in what the run wrote. */
+	fprintf(stderr, "owner %s %lu %lu\n", path, (unsigned long)user, (unsigned long)group);
+	return 0;
 }
