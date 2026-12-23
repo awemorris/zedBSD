@@ -41,7 +41,8 @@
  * SIGHUP and SIGCONT once, by the end of the parent a traced process was taken
  * from, and neither by a tracer that takes the process nor by one that lets it
  * go.  A parent that starts a session of its own orphans the group too, and
- * one that only changes its group does not.
+ * one that only changes its group does not.  A process that joins a group that
+ * is orphaned already has nothing told there.
  *
  * It does not include the C library of the host: the kernel's own headers
  * are read (KERN_UAPI_NATIVE), and the host C library is only linked, for
@@ -55,10 +56,16 @@
  *      -o build/tmp/process-trace-exit-host-test
  *   build/tmp/process-trace-exit-host-test
  *
- * The last line is "process-trace-exit-host-test: PASS".
+ * -DPROCESS_TRACE_EXIT_TEST_SOURCE=\"path\" tests another copy of process.c
+ * (the mutation check does).  The last line is
+ * "process-trace-exit-host-test: PASS".
  */
 
+#ifdef PROCESS_TRACE_EXIT_TEST_SOURCE
+#include PROCESS_TRACE_EXIT_TEST_SOURCE
+#else
 #include "../src/kern/proc/process.c"
+#endif
 
 int printf(const char *, ...);
 void abort(void);
@@ -1967,6 +1974,16 @@ test_job_parent_setsid(void)
 	CHECK(process_pgrp_is_orphaned(&tracee_fx.process));
 	job_told(1);
 
+	/* A tracee stopped for its tracer is no stopped member: the job is orphaned and not told. */
+	job_init(100, 100);
+	shell_fx.process.pgrp = 50;
+	other_fx.process.state = PROCESS_RUNNING;
+	attach_and_stop();
+	CHECK(process_setsid(&shell_fx.process) == 10);
+	CHECK(process_pgrp_is_orphaned(&tracee_fx.process));
+	job_told(0);
+	CHECK(tracee_fx.process.state == PROCESS_STOPPED);
+
 	/* A member whose parent stays in the session keeps the group. */
 	job_init(100, 100);
 	shell_fx.process.pgrp = 50;
@@ -1986,6 +2003,73 @@ test_job_parent_setsid(void)
 	job_look(1);
 	CHECK(!process_pgrp_is_orphaned(&tracee_fx.process));
 	job_told(0);
+}
+
+/* Lays out a job with a stopped member and a process of the group 20 that is a child of one of its members. */
+static void
+join_init(
+	pid_t shell_session,
+	struct process *joiner_parent)
+{
+	unsigned long irq;
+
+	job_init(100, shell_session);
+	irq = spin_lock_irqsave(&process_tree_lock);
+	trace_reparent_locked(&tracer_fx.process, joiner_parent);
+	spin_unlock_irqrestore(&process_tree_lock, irq);
+}
+
+/* A process that changes its group tells the group it joins only what the move changed. */
+static void
+test_job_joined(void)
+{
+	unsigned long irq;
+
+	/* It comes from a group that is not orphaned into one that is: nothing changes there. */
+	join_init(1, &tracee_fx.process);
+	CHECK(process_setpgid(&tracer_fx.process, 0, 30) == 0);
+	CHECK(tracer_fx.process.pgrp == 30);
+	CHECK(process_pgrp_is_orphaned(&tracee_fx.process));
+	CHECK(process_pgrp_is_orphaned(&tracer_fx.process));
+	job_told(0);
+
+	/* Its parent moves it there, and it is the stopped one. */
+	join_init(1, &tracee_fx.process);
+	other_fx.process.state = PROCESS_RUNNING;
+	tracer_fx.process.state = PROCESS_STOPPED;
+	CHECK(process_setpgid(&tracee_fx.process, 20, 30) == 0);
+	CHECK(process_pgrp_is_orphaned(&tracer_fx.process));
+	job_told(0);
+
+	/* It leaves for a group of its own, which is orphaned from the start: neither group is told. */
+	join_init(100, &init_fx.process);
+	tracer_fx.process.pgrp = 30;
+	job_look(0);
+	CHECK(process_setpgid(&tracer_fx.process, 0, 0) == 0);
+	CHECK(tracer_fx.process.pgrp == 20);
+	CHECK(process_pgrp_is_orphaned(&tracer_fx.process));
+	CHECK(!process_pgrp_is_orphaned(&tracee_fx.process));
+	job_told(0);
+
+	/* It names the group it is in: nothing moves, and nothing is told. */
+	CHECK(process_setpgid(&tracer_fx.process, 0, 20) == 0);
+	CHECK(process_pgrp_is_orphaned(&tracer_fx.process));
+	job_told(0);
+
+	/* It was the parent that kept the job from being orphaned: every member is told, once. */
+	join_init(1, &init_fx.process);
+	irq = spin_lock_irqsave(&process_tree_lock);
+	trace_reparent_locked(&other_fx.process, &tracer_fx.process);
+	spin_unlock_irqrestore(&process_tree_lock, irq);
+	job_look(0);
+	CHECK(!process_pgrp_is_orphaned(&other_fx.process));
+	CHECK(process_setpgid(&tracer_fx.process, 0, 30) == 0);
+	CHECK(process_pgrp_is_orphaned(&other_fx.process));
+	CHECK(group_to(&tracee_fx.process, SIGHUP) == 1);
+	CHECK(group_to(&other_fx.process, SIGHUP) == 1);
+	CHECK(group_to(&other_fx.process, SIGCONT) == 1);
+	CHECK(group_to(&tracer_fx.process, SIGHUP) == 1);
+	CHECK(group_count == 6);
 }
 
 int
@@ -2033,6 +2117,7 @@ main(void)
 	}
 	test_job_traced_by_shell();
 	test_job_parent_setsid();
+	test_job_joined();
 	printf("process-trace-exit-host-test: PASS\n");
 	return 0;
 }

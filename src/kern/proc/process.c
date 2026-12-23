@@ -962,6 +962,25 @@ process_setpgid(
 		old_pgrp = target->pgrp;
 		process_group_recheck_locked(target->session, old_pgrp, 0);
 		process_group_recheck_locked(target->session, pgid, 0);
+
+		/*
+		 * The target takes over the flag of the group it joins.  The one
+		 * it brings tells of the group it leaves, and would make a group
+		 * that was orphaned all along look newly orphaned.
+		 */
+		for (member = all_processes; member != NULL;
+		     member = member->all_next) {
+			if (member == target ||
+			    member->state == PROCESS_DEAD ||
+			    member->session != target->session ||
+			    member->pgrp != pgid)
+				continue;
+			target->flags &= ~PROCESS_PGRP_ORPHANED;
+			target->flags |= member->flags & PROCESS_PGRP_ORPHANED;
+			break;
+		}
+
+		/* Joins the group and looks at what that changed. */
 		target->pgrp = pgid;
 		process_group_recheck_locked(target->session, old_pgrp, 1);
 		process_group_recheck_locked(target->session, pgid, 1);
