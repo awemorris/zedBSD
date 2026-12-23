@@ -197,7 +197,9 @@ in the current directory.
 An operand that is already assembly source is left alone with a warning.
 .TP
 .B \-E
-Stop after preprocessing, and write the preprocessed text, with line markers,
+Stop after preprocessing, and write the preprocessed text, with line markers
+(none with
+.BR \-P ),
 to the standard output, or to the file named by
 .B \-o
 when there is exactly one file operand.
@@ -364,9 +366,7 @@ unnecessary, because the headers are read from the sysroot.
 Write a make dependency rule for each C source operand while compiling it,
 listing the source and every header it included.
 The compiling goes on.
-The option has no effect with
-.BR \-E ,
-and none on an assembly source.
+The option has none on an assembly source that is compiled.
 The name of the dependency file is the one given with
 .BR \-MF ,
 or else the name of the object file the source makes (the one named by
@@ -377,8 +377,22 @@ or else the source name with its suffix replaced by
 .B .o
 in the current directory) with the suffix replaced by
 .BR .d .
-The target of the rule is the name given with
-.BR \-MT ,
+With
+.BR \-E ,
+the file is named by
+.B \-o
+with its suffix replaced by
+.BR .d ,
+or else by the source name without its directory and with the suffix replaced
+by
+.BR .d ,
+in the current directory; the target of the rule is the source name without its
+directory and with the suffix replaced by
+.BR .o .
+The targets of the rule are those given with
+.B \-MT
+and
+.BR \-MQ ,
 or else the object file name.
 .TP
 .B \-MMD
@@ -393,12 +407,17 @@ Write the dependency rule to
 .BI \-MT " target"
 Use
 .I target
-as the target of the dependency rule.
+as it is written as a target of the dependency rule.
+Several
+.B \-MT
+and
+.B \-MQ
+add targets, in the order given.
 .TP
 .BI \-MQ " target"
-Use
+Add
 .I target
-as the target of the dependency rule, with the characters that make reads as
+to the targets of the dependency rule, with the characters that make reads as
 syntax quoted: a
 .B $
 is written as
@@ -406,8 +425,30 @@ is written as
 and a space and a
 .B #
 are preceded by a backslash.
-.B \-MT
-quotes the same characters.
+.TP
+.B \-M
+Stop after preprocessing, and write the make dependency rule of each C source
+operand, listing the source and every header it included, in place of the
+preprocessed text: to the standard output, to the file named by
+.B \-o
+when there is exactly one file operand, or to the file named by
+.BR \-MF .
+The option cannot be used with
+.B \-c
+or
+.BR \-S .
+.TP
+.B \-MM
+Like
+.BR \-M ,
+but leave out the headers that were found in system directories.
+.TP
+.B \-P
+With
+.BR \-E ,
+write the preprocessed text without line markers.
+The option has no effect without
+.BR \-E .
 .TP
 .BI \-Wp, list
 Read the words of
