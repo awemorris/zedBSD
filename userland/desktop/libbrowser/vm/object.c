@@ -39,6 +39,9 @@
 /* The largest index kept as an int32 key. */
 #define OBJECT_INDEX_MAX	0x7FFFFFFFU
 
+/* The fewest slots an object's shape lays out before a delete marks the key instead of making the path again. */
+#define OBJECT_DELETE_MARK_MIN	32U
+
 static int object_key_is_private(vm_value key);
 static void object_proxy_trace(struct vm_heap *heap, struct vm_cell *cell);
 static void object_symbol_trace(struct vm_heap *heap, struct vm_cell *cell);
@@ -73,6 +76,8 @@ static int object_grow_slots(struct vm_object *object, uint32_t count);
 static int object_grow_elements(struct vm_object *object, uint32_t index);
 static int object_store_named(struct vm_heap *heap, struct vm_object *object, vm_value key, vm_value value, uint32_t attributes);
 static int object_reshape(struct vm_heap *heap, struct vm_object *object, vm_value skip, vm_value change, uint32_t attributes);
+static int object_mark_deleted(struct vm_heap *heap, struct vm_object *object, vm_value key, uint32_t slot);
+static int object_pack_slots(struct vm_heap *heap, struct vm_object *object);
 static int object_lazy_settle(struct vm_object *object, vm_value key, struct vm_property *property);
 static int object_lazy_layout_make(struct vm_heap *heap, struct vm_shape *from, uint32_t first, uint32_t count, vm_lazy_key name, void *context, uint32_t attributes,
     struct vm_lazy_layout **result);
@@ -1051,12 +1056,16 @@ vm_object_define(
 		object->elements[index] = VM_VALUE_EMPTY;
 	}
 
-	/* A property the shape has keeps its slot, with new attributes when they differ. */
+	/* A property the shape has keeps its value's place, with new attributes when they differ. */
 	if (named) {
 		if (old_attributes != attributes) {
 			error = object_reshape(heap, object, VM_VALUE_EMPTY, key, attributes);
 			if (error != 0)
 				return error;
+
+			/* Making the path again drops dead slots, which can move this one. */
+			named = vm_shape_find(object->shape, key, &slot, &old_attributes);
+			assert(named);
 		}
 
 		/* The value in its slot. */
@@ -1200,6 +1209,8 @@ vm_object_delete(
 	uint32_t index;
 	uint32_t slot;
 	uint32_t attributes;
+	uint32_t slot_count;
+	uint32_t kept_count;
 	int is_index;
 	int named;
 	int error;
@@ -1237,8 +1248,18 @@ vm_object_delete(
 		return 0;
 	}
 
-	/* The shape is made again without it. */
-	error = object_reshape(heap, object, key, VM_VALUE_EMPTY, 0U);
+	/*
+	 * Making the path again takes time and shapes for every key after this
+	 * one, so an object of many slots marks the key gone, until more than half
+	 * of the path would be dead.
+	 */
+	slot_count = vm_shape_slot_count(object->shape);
+	kept_count = vm_shape_count(object->shape) - 1U;
+	if (slot_count >= OBJECT_DELETE_MARK_MIN && kept_count * 2U > slot_count + 1U) {
+		error = object_mark_deleted(heap, object, key, slot);
+	} else {
+		error = object_reshape(heap, object, key, VM_VALUE_EMPTY, 0U);
+	}
 	if (error != 0)
 		return error;
 
@@ -1791,10 +1812,10 @@ vm_object_trace(
 	if (object->prototype != NULL)
 		VM_HEAP_VISIT_FIELD(heap, object->prototype);
 
-	/* The slots in use. */
+	/* The slots in use: every one the shape lays out, which dead ones can be among. */
 	count = 0;
 	if (object->shape != NULL)
-		count = vm_shape_count(object->shape);
+		count = vm_shape_slot_count(object->shape);
 	for (index = 0; index < count && index < object->slot_capacity; index++)
 		vm_heap_visit_value(heap, &object->slots[index]);
 
@@ -1915,7 +1936,7 @@ object_grow_slots(
 
 /*
  * Adds a property for which the caller has the shape that names it (an
- * object's shape with one more key) and its slot, the count of properties
+ * object's shape with one more key) and its slot, the count of slots
  * before it.  The room comes first, so a failure changes nothing; no cell is
  * made, so the collector does not run.
  */
@@ -2023,8 +2044,8 @@ object_store_named(
 		goto cleanup;
 	}
 
-	/* The slot, whose number is the count of properties before it. */
-	slot = vm_shape_count(shape) - 1U;
+	/* The slot, whose number is the count of slots before it. */
+	slot = vm_shape_slot_count(shape) - 1U;
 	error = object_grow_slots(object, slot + 1U);
 	if (error != 0)
 		goto cleanup;
@@ -2151,6 +2172,63 @@ object_reshape(
 	return 0;
 }
 
+/* Deletes a named property by taking a shape that says its key is gone, leaving the other values where they are. */
+static int
+object_mark_deleted(
+	struct vm_heap *heap,
+	struct vm_object *object,
+	vm_value key,
+	uint32_t slot)
+{
+	struct vm_shape *shape;
+	struct vm_cell *root;
+	int error;
+
+	/* Retain the owner while a shape allocation can collect. */
+	root = &object->cell;
+	error = vm_heap_add_root_fast(heap, &root);
+	if (error != 0)
+		return error;
+
+	/* The shape without the key; without memory the object stays as it was. */
+	shape = vm_shape_delete(heap, object->shape, key);
+	vm_heap_remove_root_fast(heap, &root);
+	if (shape == NULL)
+		return ENOMEM;
+
+	/* The value goes with the shape that names it, with nothing made in between (no cell is stored: no barrier). */
+	object->slots[slot] = VM_VALUE_UNDEFINED;
+	object->shape = shape;
+
+	/* Succeeded: the property is gone. */
+	return 0;
+}
+
+/* Makes an object's path again when it has dead slots, so that each property's slot is its place in the order. */
+static int
+object_pack_slots(
+	struct vm_heap *heap,
+	struct vm_object *object)
+{
+	uint32_t slot_count;
+	uint32_t count;
+	int error;
+
+	/* A path without a dead step is packed already. */
+	slot_count = vm_shape_slot_count(object->shape);
+	count = vm_shape_count(object->shape);
+	if (slot_count == count)
+		return 0;
+
+	/* The same properties on a new path, their values moved down. */
+	error = object_reshape(heap, object, VM_VALUE_EMPTY, VM_VALUE_EMPTY, 0U);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: no slot is dead. */
+	return 0;
+}
+
 /*
  * Puts an object's named properties in an order: the keys given first, in
  * their order, then the rest as they were.  A key given that the object does
@@ -2204,6 +2282,11 @@ vm_object_order_keys(
 			return EINVAL;
 	}
 
+	/* The slots are used as places in the order below, so none may be dead. */
+	error = object_pack_slots(heap, object);
+	if (error != 0)
+		return error;
+
 	/* The old layout, and room for the new one. */
 	old_count = vm_shape_count(object->shape);
 	if (count > UINT32_MAX - old_count - 1U)
@@ -2234,7 +2317,7 @@ vm_object_order_keys(
 	kept = 0;
 	for (index = 0; error == 0 && index < count; index++) {
 		if (vm_shape_find(object->shape, keys[index], &slot, &found_attributes)) {
-			/* A shape's slot is its place on the path, which vm_shape_keys keeps. */
+			/* With no dead slot, a key's slot is its place in the order vm_shape_keys gives. */
 			if (slot >= old_count || placed[slot])
 				continue;
 			placed[slot] = 1;
@@ -2319,6 +2402,11 @@ vm_object_map_attributes(
 	uint32_t index;
 	int changed;
 	int error;
+
+	/* The values stay where they are below, so no slot may be dead. */
+	error = object_pack_slots(heap, object);
+	if (error != 0)
+		return error;
 
 	/* An object with no named property has nothing to change. */
 	count = vm_shape_count(object->shape);
@@ -2421,7 +2509,7 @@ vm_object_add_lazy_accessors(
 	}
 
 	/* The slots' room first, so that nothing fails once the object changes. */
-	base = vm_shape_count(from);
+	base = vm_shape_slot_count(from);
 	error = object_grow_slots(object, base + layout->count);
 	if (error != 0)
 		return error;
@@ -2469,7 +2557,7 @@ object_lazy_layout_make(
 		return ENOMEM;
 
 	/* The keys in the table's order (a shape is reachable from the root shape, so it needs no root). */
-	base = vm_shape_count(from);
+	base = vm_shape_slot_count(from);
 	shape = from;
 	error = 0;
 	for (index = 0; index < count; index++) {
