@@ -1116,6 +1116,10 @@ event_heard(
  * Tells whether an event the browser is about to fire at a node can be left
  * unmade because nobody would hear it.  An event left out is counted in
  * performance.eventCounts, as one that is dispatched is.
+ *
+ * It does not see a handler attribute of the body whose handler is the
+ * window's (onblur, onscroll, ...) and is no listener yet, so it is not for
+ * the types of those: it is asked about the events of an edit only.
  */
 int
 bind_event_skip(

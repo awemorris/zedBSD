@@ -993,6 +993,16 @@ page_window_focus(
 	/* No change is nothing to do. */
 	if (page->window_focused == focused)
 		return 0;
+
+	/* What an input method was composing goes into the value while the view still has the focus; a listener may move the focus in the page meanwhile. */
+	if (!focused) {
+		element = input_focused(page);
+		error = page_compose_commit(page, element);
+		if (error != 0)
+			return error;
+	}
+
+	/* The view has the focus, or not, from now on. */
 	page->window_focused = focused;
 	page->focus_generation++;
 
@@ -2826,12 +2836,18 @@ input_set_focus_in(
 
 	/*
 	 * What an input method was composing in the old element goes into its
-	 * value before the focus leaves it, as a click in it would put it
-	 * (input fires; ws177-p019).
+	 * value before the focus leaves it, as a click in it would put it (the
+	 * page hears of the edit).  A listener may move the focus itself: it is
+	 * the element that has it then that loses it, and a move to where the
+	 * focus is already is over.
 	 */
 	error = page_compose_commit(page, old);
 	if (error != 0)
 		return error;
+	old = input_focused(page);
+	old_document = input_focus_document(page);
+	if (old == element && old_document == document)
+		return 0;
 
 	/*
 	 * Nothing has the focus while the old element hears that it lost it (a

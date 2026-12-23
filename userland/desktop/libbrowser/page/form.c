@@ -130,6 +130,7 @@ static int form_before(struct page *page, struct dom_element *element, const cha
 static int form_changed(struct page *page, struct dom_element *element, const char *input_type, const uint16_t *data, size_t length, int composing);
 static int form_reachable(struct page *page, const struct dom_element *element);
 static int form_types(const struct dom_element *element);
+static int form_holds_text(const struct dom_element *element);
 static int form_keeps_focus(struct page *page, const struct dom_element *element);
 static size_t form_step_back(const struct wb_units *units, size_t offset);
 static size_t form_step_on(const struct wb_units *units, size_t offset);
@@ -731,10 +732,10 @@ page_compose_context(
  * Shows text an input method is composing at the focused control's caret
  * (an empty text ends the composing), with its cursor cursor bytes into it
  * (past the end when negative) and its chosen part from begin bytes to the
- * cursor (none when begin is negative or not before the cursor;
- * ws177-p019).  Line breaks are dropped and the value does not change; the
- * page hears of the composition (compositionstart, compositionupdate, and
- * compositionend when it ends so).
+ * cursor (none when begin is negative or not before the cursor).  Line
+ * breaks are dropped and the value does not change; the page hears of the
+ * composition (compositionstart, compositionupdate, and compositionend when
+ * it ends so).
  */
 int
 page_compose(
@@ -867,8 +868,8 @@ page_compose_end(
 
 /*
  * Puts what an input method was composing in a control the focus leaves
- * into its value at the caret, as typing would (input fires; ws177-p019);
- * nothing when it composes nothing.
+ * into its value at the caret, as typing would (the page hears of the
+ * edit); nothing when it composes nothing.
  */
 int
 page_compose_commit(
@@ -1139,6 +1140,7 @@ form_compose_start(
 {
 	struct dom_control *control;
 	struct wb_units value;
+	const uint16_t *selected;
 	size_t start;
 	size_t end;
 	int backward;
@@ -1154,10 +1156,15 @@ form_compose_start(
 	}
 	dom_control_selection(control, value.length, &start, &end, &backward);
 
+	/* Its text (an empty value has none to point into). */
+	selected = NULL;
+	if (end > start)
+		selected = value.data + start;
+
 	/* The page hears of it; from now on it is owed the end. */
 	control->composing = 1;
 	wb_units_clear(&control->composed);
-	error = bind_fire_composition_event(page_input_window(page, &element->node), &element->node, "compositionstart", value.data + start, end - start);
+	error = bind_fire_composition_event(page_input_window(page, &element->node), &element->node, "compositionstart", selected, end - start);
 	wb_units_release(&value);
 	if (error != 0)
 		return error;
@@ -1286,6 +1293,13 @@ form_commit(
 	if (text[0] == '\0')
 		return 0;
 
+	/* A control a listener took away, or that takes no more text, gets none. */
+	composes = page_compose_element(page);
+	if (composes != element) {
+		error = form_compose_over(page, element);
+		return error;
+	}
+
 	/* The text, the last of a composition when there is one. */
 	error = form_text_units(text, 1, &committed);
 	composing = control->composing;
@@ -1412,8 +1426,7 @@ form_compose_finish(
 	struct dom_control *control;
 	struct wb_units composed;
 	int canceled;
-	int kind;
-	int text;
+	int holds;
 	int reachable;
 	int error;
 
@@ -1439,9 +1452,8 @@ form_compose_finish(
 	page->document->compose_session++;
 
 	/* One a script dropped, or of a control without a text now, ends empty. */
-	kind = dom_control_kind(element);
-	text = form_is_text(kind);
-	if (composed.length == 0 || !text) {
+	holds = form_holds_text(element);
+	if (composed.length == 0 || !holds) {
 		wb_units_release(&composed);
 		wb_units_clear(&control->composed);
 		error = form_compose_over(page, element);
@@ -1450,10 +1462,9 @@ form_compose_finish(
 
 	/* Into the value, like typing: the page hears of it before and after, and cannot cancel it. */
 	error = form_before(page, element, "insertCompositionText", &composed, 1, &canceled);
-	kind = dom_control_kind(element);
-	text = form_is_text(kind);
+	holds = form_holds_text(element);
 	reachable = form_reachable(page, element);
-	if (error == 0 && text && reachable)
+	if (error == 0 && holds && reachable)
 		error = form_insert(page, element, &composed, 1);
 	wb_units_release(&composed);
 	if (error != 0)
@@ -1490,16 +1501,14 @@ form_editable(
 	return element;
 }
 
-/* Tells whether an element is a text control that takes typing: neither a widget, nor disabled, nor read-only. */
+/* Tells whether an element is a control whose value is a text the user edits: a text control, and not a widget that reads as a text field (a color, a file, a date or a time). */
 static int
-form_types(
+form_holds_text(
 	const struct dom_element *element)
 {
-	struct vm_string *read_only;
 	int kind;
 	int text;
 	int widget;
-	int disabled;
 
 	/* A text control. */
 	kind = dom_control_kind(element);
@@ -1507,9 +1516,23 @@ form_types(
 	if (!text)
 		return 0;
 
-	/* Not a widget that reads as a text field (a color, a file, a date or a time). */
+	/* Not a widget. */
 	widget = form_widget(element);
-	if (widget)
+	return !widget;
+}
+
+/* Tells whether an element is a text control that takes typing: neither a widget, nor disabled, nor read-only. */
+static int
+form_types(
+	const struct dom_element *element)
+{
+	struct vm_string *read_only;
+	int holds;
+	int disabled;
+
+	/* A text control that is no widget. */
+	holds = form_holds_text(element);
+	if (!holds)
 		return 0;
 
 	/* Neither disabled nor read-only. */
