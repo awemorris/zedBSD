@@ -7195,8 +7195,8 @@ view_document_arrived(
 	view->pending = NULL;
 	error = page_net_result(request, &bytes, &length, &url);
 
-	/* A body parsed as it came that could not be decoded further shows what came of it, as other browsers do. */
-	if (error == EILSEQ && view->parsing != NULL) {
+	/* A body parsed as it came that could not be decoded further, or whose connection was lost, shows what came of it, as other browsers do. */
+	if (view->parsing != NULL && (error == EILSEQ || error == ECONNRESET || error == ETIMEDOUT)) {
 		free(view->pending_rules);
 		view->pending_rules = NULL;
 		view_arrival_cut_short(view);

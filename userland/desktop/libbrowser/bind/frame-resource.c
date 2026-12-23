@@ -345,7 +345,9 @@ bind_frame_location(
 /*
  * Retires the context an iframe element shows (it is to show a frame of
  * another agent): its window is detached, as when it is replaced by
- * another of this agent, and the element keeps no proxy of it.
+ * another of this agent, and the element keeps no proxy of it.  An iframe
+ * that shows a frame of another agent already has no such context, and keeps
+ * its proxy, which names the frame and not the document it shows.
  */
 void
 bind_frame_retire(
@@ -357,10 +359,10 @@ bind_frame_retire(
 
 	/* The window, if there is one, goes as a replaced one does. */
 	previous = (struct vm_realm *)element->child_context;
-	element->child_context = NULL;
-	element->frame_proxy = NULL;
 	if (previous == NULL)
 		return;
+	element->child_context = NULL;
+	element->frame_proxy = NULL;
 	retired = previous->host;
 	if (retired != NULL) {
 		retired->frame = NULL;
