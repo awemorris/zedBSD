@@ -53,6 +53,9 @@
  */
 #define CASCADE_MONOSPACE_FONT_SIZE	13.0f
 
+/* The most units a family name css_family_face knows has. */
+#define CASCADE_FAMILY_UNITS		16U
+
 /* The largest font size, in pixels before the zoom (other browsers hold a font size to this). */
 #define CASCADE_FONT_SIZE_MAX		10000.0f
 
@@ -24178,31 +24181,37 @@ cascade_root_font_size(
 	return size;
 }
 
-/* Records a font-family list: the names, and the generic family the list ends in. */
+/*
+ * Records a font-family list: the names, and the generic family whose face
+ * the system draws the list with (the initial one, not the parent's, for a
+ * list that names no family the system has).
+ */
 static void
 cascade_families(
 	struct css_style *style,
 	const struct css_value *value)
 {
+	uint16_t units[CASCADE_FAMILY_UNITS];
+	const struct vm_string *family;
+	size_t unit;
 	int index;
-	int monospace;
-	int sans_serif;
-	int serif;
+	int face;
 
-	/* Keeps the names; the last generic name in the list picks the generic family. */
+	/* Keeps the names; the last one the system has a face for picks the generic family. */
 	style->family_count = value->family_count;
+	style->generic_family = CSS_FAMILY_SERIF;
 	for (index = 0; index < value->family_count; index++) {
+		family = value->families[index];
 		style->families[index] = value->families[index];
-		monospace = cascade_generic_is(value->families[index], "monospace");
-		sans_serif = cascade_generic_is(value->families[index], "sans-serif");
-		serif = cascade_generic_is(value->families[index], "serif");
-		if (monospace) {
-			style->generic_family = CSS_FAMILY_MONOSPACE;
-		} else if (sans_serif) {
-			style->generic_family = CSS_FAMILY_SANS_SERIF;
-		} else if (serif) {
-			style->generic_family = CSS_FAMILY_SERIF;
-		}
+
+		/* A name longer than any the system has is not one of them. */
+		if (family->length > CASCADE_FAMILY_UNITS)
+			continue;
+		for (unit = 0; unit < family->length; unit++)
+			units[unit] = vm_string_at(family, unit);
+		face = css_family_face(units, family->length);
+		if (face >= 0)
+			style->generic_family = face;
 	}
 }
 
@@ -24343,6 +24352,52 @@ css_family_generic(
 			return 1;
 	}
 	return 0;
+}
+
+/*
+ * Tells which generic family's face (css_generic_family) the system draws a
+ * family name with, or -1 for a name it has no face for.  Besides the generic
+ * families, these are the common fonts of the other systems and the free fonts
+ * made to their widths, which Chromium draws with one another too.
+ */
+int
+css_family_face(
+	const uint16_t *units,
+	size_t length)
+{
+	static const struct {
+		const char *name;
+		int family;
+	} faces[] = {
+		{ "sans-serif", CSS_FAMILY_SANS_SERIF },
+		{ "monospace", CSS_FAMILY_MONOSPACE },
+		{ "serif", CSS_FAMILY_SERIF },
+		{ "system-ui", CSS_FAMILY_SANS_SERIF },
+		{ "cursive", CSS_FAMILY_SANS_SERIF },
+		{ "fantasy", CSS_FAMILY_SANS_SERIF },
+		{ "arial", CSS_FAMILY_SANS_SERIF },
+		{ "helvetica", CSS_FAMILY_SANS_SERIF },
+		{ "arimo", CSS_FAMILY_SANS_SERIF },
+		{ "liberation sans", CSS_FAMILY_SANS_SERIF },
+		{ "times", CSS_FAMILY_SERIF },
+		{ "times new roman", CSS_FAMILY_SERIF },
+		{ "tinos", CSS_FAMILY_SERIF },
+		{ "liberation serif", CSS_FAMILY_SERIF },
+		{ "courier", CSS_FAMILY_MONOSPACE },
+		{ "courier new", CSS_FAMILY_MONOSPACE },
+		{ "cousine", CSS_FAMILY_MONOSPACE },
+		{ "liberation mono", CSS_FAMILY_MONOSPACE }
+	};
+	size_t index;
+
+	/* The name, in any ASCII case. */
+	for (index = 0; index < sizeof(faces) / sizeof(faces[0]); index++) {
+		if (css_units_equal_ascii(units, length, faces[index].name))
+			return faces[index].family;
+	}
+
+	/* No face goes by the name. */
+	return -1;
 }
 
 /*
