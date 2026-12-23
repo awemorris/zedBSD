@@ -1826,6 +1826,23 @@ css_property_standard_name(
 }
 
 /*
+ * Reads a CSS-wide keyword into a value (revert is told from unset by keyword 1, as css_parse_property tells it); 0 for any
+ * other token.
+ */
+int
+css_wide_keyword(
+	const struct css_token *token,
+	struct css_value *value)
+{
+	memset(value, 0, sizeof(*value));
+	if (!values_keyword(values_wide, token, &value->kind))
+		return 0;
+	if (value->kind == CSS_VALUE_UNSET && css_ident_equal(token, "revert"))
+		value->keyword = 1;
+	return 1;
+}
+
+/*
  * Parses a declaration's value into longhand declarations.
  *
  * Returns EINVAL for an unknown property or an invalid value (the
