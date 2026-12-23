@@ -252,7 +252,7 @@ static int style_write(struct vm_realm *realm, struct dom_element *element, cons
 static int style_serialize(struct vm_realm *realm, const struct style_list *list, int canonical, struct wb_units *units, int *lossy, const struct style_previous *previous, struct style_starts *starts);
 static int style_append_previous(struct wb_units *units, const struct style_previous *previous, uint32_t first, uint32_t last, uint32_t *starts);
 static uint8_t style_name_family(const struct vm_string *name);
-static int style_serialize_at(struct vm_realm *realm, const struct style_list *list, uint32_t index, uint8_t *consumed, const uint8_t *families, struct wb_units *units, int *grouped, int *lossy);
+static int style_serialize_at(struct vm_realm *realm, const struct style_list *list, uint32_t index, int canonical, uint8_t *consumed, const uint8_t *families, struct wb_units *units, int *grouped, int *lossy);
 static int style_find(const struct style_list *list, const struct vm_string *name, uint32_t *index);
 static int style_set(struct vm_realm *realm, struct dom_element *element, struct vm_string *name, struct vm_string *value, int important);
 static int style_remove(struct vm_realm *realm, struct dom_element *element, struct vm_string *name, vm_value *old_value);
@@ -300,7 +300,9 @@ static int style_is_space(uint16_t unit);
 static int style_member_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int style_member_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int style_css_supports(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
-static int style_factor_name(const struct vm_string *name);
+static int style_number_maybe(const struct vm_string *name, const struct vm_string *value);
+static int style_integer_name(const struct vm_string *name, const char *ascii);
+static int style_canonical_numbers(struct wb_units *units, size_t from, int integers);
 static int style_name_starts(const struct vm_string *name, const char *prefix);
 static int style_name_ends(const struct vm_string *name, const char *suffix);
 static int style_canonical_factor(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
@@ -1665,8 +1667,9 @@ style_write(
 		goto cleanup;
 	*readback = !lossy;
 	factors = 0;
-	for (index = 0; index < list->names->length; index++)
-		factors |= style_factor_name((const struct vm_string *)vm_value_as_cell(list->names->elements[index]));
+	for (index = 0; index < list->names->length && !factors; index++)
+		factors = style_number_maybe((const struct vm_string *)vm_value_as_cell(list->names->elements[index]),
+		    (const struct vm_string *)vm_value_as_cell(list->values->elements[index]));
 	if (factors) {
 		status = style_serialize(realm, list, 1, &visible, NULL, NULL, NULL);
 		if (status != 0)
@@ -1834,7 +1837,7 @@ style_serialize(
 		priority = vm_to_boolean(list->priorities->elements[index]);
 
 		/* Longhands of a shorthand are written together. */
-		status = style_serialize_at(realm, list, index, consumed, families, units, &grouped, lossy);
+		status = style_serialize_at(realm, list, index, canonical, consumed, families, units, &grouped, lossy);
 		if (status != 0 || grouped)
 			continue;
 
@@ -2659,33 +2662,173 @@ style_valid_text(
 	return 0;
 }
 
-/* Identify the selected native longhand factor components without widening other property grammars. */
+/*
+ * Tells whether the numbers of a property's value may be written otherwise in a public view (style_canonical_factor):
+ * a custom property's are kept, and a value whose numbers are all already written as that view writes them is not
+ * worth tokenizing.  A false answer of 1 only costs time.
+ */
 static int
-style_factor_name(
-	const struct vm_string *name)
+style_number_maybe(
+	const struct vm_string *name,
+	const struct vm_string *value)
 {
-	uint16_t first;
-	int same;
+	uint32_t index;
+	uint32_t length;
+	uint32_t integer;
+	uint32_t fraction;
+	uint32_t zeros;
+	uint32_t significant;
+	uint32_t at;
+	uint16_t unit;
+	uint16_t next;
+	int negative;
+	int nonzero;
 
-	/* Refuses at once a name that cannot be one: they are 9 or 11 characters long and start with an 'f'. */
-	if (name->length != 9U && name->length != 11U)
-		return 0;
-	first = vm_string_at(name, 0);
-	if (first != 'f')
-		return 0;
-
-	/* The grow factor has one nonnegative numeric component. */
-	same = vm_string_equal_ascii(name, "flex-grow");
-	if (same)
-		return 1;
-
-	/* The shrink factor uses the same declared-number serialization. */
-	same = vm_string_equal_ascii(name, "flex-shrink");
-	if (!same)
+	/* A custom property's value is kept as it is written. */
+	if (style_name_starts(name, "--"))
 		return 0;
 
-	/* Succeeded: this is a selected factor longhand. */
-	return 1;
+	length = value->length;
+	index = 0;
+	while (index < length) {
+		unit = vm_string_at(value, index);
+		next = index + 1U < length ? vm_string_at(value, index + 1U) : 0;
+
+		/* A number starts with a digit, a dot and a digit, or a sign and either; not inside an identifier or a hash. */
+		if (index != 0 && (style_ident_unit(vm_string_at(value, index - 1U)) || vm_string_at(value, index - 1U) == '#')) {
+			index++;
+			continue;
+		}
+		at = index;
+		negative = 0;
+		if (unit == '+' || unit == '-') {
+			if (!((next >= '0' && next <= '9') || (next == '.' && at + 2U < length &&
+			    vm_string_at(value, at + 2U) >= '0' && vm_string_at(value, at + 2U) <= '9'))) {
+				index++;
+				continue;
+			}
+			if (unit == '+')
+				return 1;
+			negative = 1;
+			at++;
+		} else if (!((unit >= '0' && unit <= '9') || (unit == '.' && next >= '0' && next <= '9'))) {
+			index++;
+			continue;
+		}
+
+		/* The integer part: a leading zero before more digits, or seven digits or more, is written otherwise. */
+		integer = 0;
+		nonzero = 0;
+		while (at < length && vm_string_at(value, at) >= '0' && vm_string_at(value, at) <= '9') {
+			if (vm_string_at(value, at) != '0')
+				nonzero = 1;
+			if (integer == 0 && vm_string_at(value, at) == '0' && at + 1U < length &&
+			    vm_string_at(value, at + 1U) >= '0' && vm_string_at(value, at + 1U) <= '9')
+				return 1;
+			integer++;
+			at++;
+		}
+		if (integer >= 7U)
+			return 1;
+		if (integer == 0)
+			return 1;
+
+		/* The fraction: empty, ending in zero, many significant digits, or many zeros after a zero integer part. */
+		fraction = 0;
+		zeros = 0;
+		if (at < length && vm_string_at(value, at) == '.') {
+			at++;
+			while (at < length && vm_string_at(value, at) >= '0' && vm_string_at(value, at) <= '9') {
+				if (vm_string_at(value, at) != '0')
+					nonzero = 1;
+				else if (fraction == zeros)
+					zeros++;
+				fraction++;
+				at++;
+			}
+			if (fraction == 0 || vm_string_at(value, at - 1U) == '0')
+				return 1;
+			significant = nonzero && integer == 1U && vm_string_at(value, index + negative) == '0' ?
+			    fraction - zeros : integer + fraction;
+			if (significant >= 7U)
+				return 1;
+			if (integer == 1U && vm_string_at(value, index + negative) == '0' && zeros >= 4U)
+				return 1;
+		}
+
+		/* An exponent. */
+		if (at < length && (vm_string_at(value, at) == 'e' || vm_string_at(value, at) == 'E') && at + 1U < length) {
+			next = vm_string_at(value, at + 1U);
+			if ((next >= '0' && next <= '9') ||
+			    ((next == '+' || next == '-') && at + 2U < length &&
+			    vm_string_at(value, at + 2U) >= '0' && vm_string_at(value, at + 2U) <= '9'))
+				return 1;
+		}
+
+		/* A negative zero. */
+		if (negative && !nonzero)
+			return 1;
+
+		/* A unit with an upper-case letter. */
+		while (at < length && style_ident_unit(vm_string_at(value, at))) {
+			unit = vm_string_at(value, at);
+			if (unit >= 'A' && unit <= 'Z')
+				return 1;
+			at++;
+		}
+		index = at > index ? at : index + 1U;
+	}
+
+	/* Every number is written as a public view writes it. */
+	return 0;
+}
+
+/* Tells whether a property's plain numbers are whole ones, which a public view writes in full. */
+static int
+style_integer_name(
+	const struct vm_string *name,
+	const char *ascii)
+{
+	static const char *const names[] = {
+		"z-index", "order", "orphans", "widows", "column-count", "columns",
+		"counter-increment", "counter-reset", "counter-set",
+		"grid-row-start", "grid-row-end", "grid-column-start", "grid-column-end",
+		"grid-row", "grid-column", "grid-area", "grid-template-rows", "grid-template-columns",
+		"grid-template", "grid", "-webkit-line-clamp", "line-clamp", "font-feature-settings",
+	};
+	size_t index;
+
+	/* The name given as a string or as ASCII. */
+	for (index = 0; index < sizeof(names) / sizeof(names[0]); index++) {
+		if (name != NULL && vm_string_equal_ascii(name, names[index]))
+			return 1;
+		if (ascii != NULL && strcmp(ascii, names[index]) == 0)
+			return 1;
+	}
+
+	/* Its numbers are numbers. */
+	return 0;
+}
+
+/* Writes the numbers of the text of units from a place on as a public view shows them. */
+static int
+style_canonical_numbers(
+	struct wb_units *units,
+	size_t from,
+	int integers)
+{
+	struct wb_units canonical;
+	int handled;
+	int status;
+
+	wb_units_init(&canonical);
+	status = css_number_serialize(units->data + from, units->length - from, integers, &canonical, &handled);
+	if (status == 0 && handled) {
+		units->length = from;
+		status = wb_units_append(units, canonical.data, canonical.length);
+	}
+	wb_units_release(&canonical);
+	return status;
 }
 
 /* Tells whether a property name begins with an ASCII prefix. */
@@ -2744,21 +2887,19 @@ style_canonical_factor(
 {
 	struct wb_units source;
 	struct wb_units canonical;
-	int factor;
 	int handled;
 	int status;
 
-	/* Other properties, custom properties and nonnumeric grammar keep their existing representation. */
+	/* A custom property, and a value whose numbers are already so written, keep their representation. */
 	*out = value;
-	factor = style_factor_name(name);
-	if (!factor)
+	if (!style_number_maybe(name, value))
 		return 0;
 	wb_units_init(&source);
 	wb_units_init(&canonical);
 	status = vm_string_append_units(value, &source);
 	if (status != 0)
 		goto cleanup;
-	status = css_number_serialize(source.data, source.length, &canonical, &handled);
+	status = css_number_serialize(source.data, source.length, style_integer_name(name, NULL), &canonical, &handled);
 	if (status != 0)
 		goto cleanup;
 	if (handled) {
@@ -6176,6 +6317,8 @@ style_expansion_get(
 	start = joined.length;
 	if (status == 0)
 		status = style_expansion_make(realm, expansion, values, &joined, 0, &ok, &omitted);
+	if (status == 0 && ok)
+		status = style_canonical_numbers(&joined, start, style_integer_name(NULL, expansion->name));
 	if (status == 0 && ok) {
 		text = vm_string_from_units(realm->heap, joined.data + start, joined.length - start);
 		if (text == NULL) {
@@ -6382,6 +6525,7 @@ style_serialize_at(
 	struct vm_realm *realm,
 	const struct style_list *list,
 	uint32_t index,
+	int canonical,
 	uint8_t *consumed,
 	const uint8_t *families,
 	struct wb_units *units,
@@ -6399,6 +6543,7 @@ style_serialize_at(
 	size_t row;
 	size_t mark;
 	size_t start;
+	size_t value_start;
 	unsigned at;
 	uint8_t family;
 	int priority;
@@ -6434,8 +6579,11 @@ style_serialize_at(
 			status = style_append_ascii(units, expansion->name);
 		if (status == 0)
 			status = wb_units_append(units, style_colon_space, 2);
+		value_start = units->length;
 		if (status == 0)
 			status = style_expansion_make(realm, expansion, values, units, start, &ok, &omitted);
+		if (status == 0 && ok && canonical)
+			status = style_canonical_numbers(units, value_start, style_integer_name(NULL, expansion->name));
 		if (status != 0)
 			return status;
 
