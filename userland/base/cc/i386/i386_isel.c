@@ -50,7 +50,8 @@
  * GOT_BASE, which the emitter writes as a call to the next instruction, a pop
  * of its address into ebx and the addition of the distance to the table;
  * ebx is saved and restored like any callee-saved register.  A function that
- * does not reach the table does not set ebx up.
+ * does not reach the table does not set ebx up.  Code that is not position
+ * independent calls every symbol directly (R_386_PC32), as it never sets ebx up.
  */
 
 #include <string.h>
@@ -2639,9 +2640,13 @@ i386_call_target(
 	struct cg_operand target;
 	int local;
 
-	/* A symbol bound in this module is called directly. */
+	/*
+	 * A symbol bound in this module is called directly, and so is every symbol in code that is not position independent:
+	 * that code does not put the table's start in ebx, which a PLT entry of a position-independent output jumps through, so
+	 * the call is R_386_PC32 and a link that would need such an entry refuses it instead of making a call that goes astray.
+	 */
 	local = i386_symbol_is_local(isel->module, symbol);
-	if (local)
+	if (local || !isel->pic)
 		target = cg_opd_sym(symbol + 1, 0, CG_REF_PCREL);
 	else
 		target = cg_opd_sym(symbol + 1, 0, CG_REF_CALL);
