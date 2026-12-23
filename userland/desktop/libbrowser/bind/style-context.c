@@ -51,6 +51,7 @@ struct style_context_args {
 };
 
 static void style_context_destroy(struct bind_style_context *context);
+static int style_context_control_validity(void *argument, struct dom_element *element);
 static int style_context_compute_work(void *argument);
 static int style_context_gather(struct bind_style_context *context, struct bind_window *window);
 static int style_context_add(struct bind_style_context *context, struct dom_element *element);
@@ -188,6 +189,10 @@ bind_style_context_engine(
 		old = window->style_context;
 		window->style_context = context;
 		style_context_destroy(old);
+
+		/* A change of a control is told when its answer in this cascade changes (the Document keeps the Window alive). */
+		window->document->control_validity_context = window;
+		window->document->control_validity = style_context_control_validity;
 	}
 
 	/*
@@ -446,6 +451,32 @@ bind_style_context_release(
 
 	/* Succeeded: the Window no longer owns CSS engine storage. */
 	return;
+}
+
+/*
+ * Tells how a control of a child Document stands to the :valid and :invalid
+ * of its sheets, for a change of it to be told only when that changes.  It
+ * is not known (-1) when the cascade is not of the Document and its sheets
+ * as they are now: a sheet that came may ask what this one is not asked.
+ */
+static int
+style_context_control_validity(
+	void *argument,
+	struct dom_element *element)
+{
+	struct bind_window *window;
+	struct bind_style_context *context;
+	uint32_t sheets;
+
+	/* Only the current cascade of the control's own Document. */
+	window = argument;
+	context = window->style_context;
+	if (context == NULL || window->detached || element->node.document != window->document || context->generation != window->document->generation)
+		return -1;
+	sheets = window->host.sheets_generation != NULL ? window->host.sheets_generation(window->host.context) : 0U;
+	if (context->sheets_generation != sheets)
+		return -1;
+	return css_engine_control_validity(context->engine, element);
 }
 
 /* Releases engine caches before the parsed sheets whose storage they borrow. */

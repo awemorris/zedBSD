@@ -5,7 +5,7 @@
   // ---- Constraint validation: ValidityState, willValidate, validationMessage, checkValidity, reportValidity and setCustomValidity on
   // the listed form controls, checkValidity and reportValidity on forms, and the reflected constraint attributes.
   (function () {
-    var STATE = new SAFE_WEAK_MAP(), OWNER = new SAFE_WEAK_MAP(), CUSTOM = new SAFE_WEAK_MAP(), EDITED = new SAFE_WEAK_MAP(), PATTERNS = new SAFE_MAP();
+    var STATE = new SAFE_WEAK_MAP(), OWNER = new SAFE_WEAK_MAP(), CUSTOM = new SAFE_WEAK_MAP(), PATTERNS = new SAFE_MAP();
     var TOKEN = {};
     var CONTROLS = ['HTMLInputElement', 'HTMLTextAreaElement', 'HTMLSelectElement', 'HTMLButtonElement', 'HTMLFieldSetElement',
       'HTMLOutputElement', 'HTMLObjectElement'];
@@ -150,7 +150,7 @@
         else if (REQUIRED_TYPES.test(type)) f.valueMissing = v === '';
       }
       if (name === 'textarea' || TEXT_TYPES.test(type)) {
-        if (WEAK_MAP_GET(EDITED, el) === true && v !== '') {
+        if (v !== '' && native.controlUserEdited(el)) {
           max = nonNegative(attr(el, 'maxlength'));
           min = nonNegative(attr(el, 'minlength'));
           f.tooLong = max >= 0 && v.length > max;
@@ -293,17 +293,6 @@
       def(g.HTMLFormElement.prototype, 'checkValidity', function checkValidity() { return formCheck(this, false); });
       def(g.HTMLFormElement.prototype, 'reportValidity', function reportValidity() { return formCheck(this, true); });
     }
-    // The user edits a value (the browser fires a trusted input); a script that sets it takes that back.
-    g.addEventListener('input', function (e) {
-      var t = e.isTrusted ? e.composedPath()[0] : null;
-      if (t && (t.localName === 'input' || t.localName === 'textarea')) WEAK_MAP_SET(EDITED, t, true);
-    }, true);
-    ['HTMLInputElement', 'HTMLTextAreaElement'].forEach(function (name) {
-      var P = g[name] && g[name].prototype, d = P && Object.getOwnPropertyDescriptor(P, 'value');
-      if (!d || !d.set) return;
-      OBJECT_DEFINE_PROPERTY(P, 'value', { get: d.get, set: function (v) { REFLECT_APPLY(d.set, this, [v]); WEAK_MAP_SET(EDITED, this, false); },
-        configurable: true, enumerable: d.enumerable });
-    });
     // The reflected constraint attributes.
     function bool(P, prop, a) {
       if (prop in P) return;

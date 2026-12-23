@@ -95,6 +95,7 @@ static int prelude_form_query(struct vm_realm *realm, vm_value this_value, const
 static int prelude_form_units(struct vm_realm *realm, vm_value value, struct wb_units *units);
 static int prelude_control_disabled(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_control_set_custom_error(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_control_user_edited(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_fire_form_data(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_entry_list_busy(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_form_charset(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -2332,6 +2333,33 @@ prelude_control_set_custom_error(
 	status = dom_control_set_custom_error((struct dom_element *)node, custom);
 	*result = VM_VALUE_UNDEFINED;
 	return status;
+}
+
+/* controlUserEdited(element): whether the user's edit made the control's value last (a value a script gave and a reset take that back), as tooLong and tooShort ask. */
+static int
+prelude_control_user_edited(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	const struct dom_element *element;
+	const struct dom_node *node;
+	int edited;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* Only an element has a control. */
+	node = bind_node_of(js_argument(args, count, 0));
+	if (node == NULL || node->type != DOM_ELEMENT)
+		return vm_throw_type_error(realm, "controlUserEdited: parameter 1 is not an element.");
+
+	/* Succeeded: a control that has no state yet was not edited. */
+	element = (const struct dom_element *)node;
+	edited = element->control != NULL && element->control->user_edited;
+	*result = vm_value_boolean(edited);
+	return 0;
 }
 
 /* The form a native's argument is (NULL for anything else). */
@@ -7895,6 +7923,10 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "controlSetCustomError", 2, prelude_control_set_custom_error, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "controlSetCustomError", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "controlUserEdited", 1, prelude_control_user_edited, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "controlUserEdited", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "documentBase", 1, prelude_document_base, NULL, &function);
 	if (status == 0)

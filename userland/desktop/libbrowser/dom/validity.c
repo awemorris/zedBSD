@@ -416,6 +416,15 @@ dom_control_validation_value(
 	return 0;
 }
 
+/* Tells whether the value of a control is a list of addresses (an email input with multiple), each of which is checked. */
+int
+dom_control_value_listed(
+	const struct dom_element *element)
+{
+	return element->tag == DOM_TAG_INPUT && dom_input_type(element) == DOM_INPUT_EMAIL &&
+	    dom_attribute_ascii(element, "multiple") != NULL;
+}
+
 /*
  * Walks the values of a control that are checked one by one: each address
  * of the list an email input with multiple holds (with the spaces around
@@ -432,16 +441,15 @@ dom_control_value_item(
 {
 	size_t from;
 	size_t end;
-	int multiple;
+	int listed;
 
 	/* Past the last part. */
 	if (*at > value->length)
 		return 0;
 
 	/* The whole value, unless it is a list of addresses. */
-	multiple = element->tag == DOM_TAG_INPUT && dom_input_type(element) == DOM_INPUT_EMAIL &&
-	    dom_attribute_ascii(element, "multiple") != NULL;
-	if (!multiple) {
+	listed = dom_control_value_listed(element);
+	if (!listed) {
 		*start = 0;
 		*length = value->length;
 		*at = value->length + 1U;

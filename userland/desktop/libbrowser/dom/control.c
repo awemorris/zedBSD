@@ -55,7 +55,8 @@ static const struct control_type control_types[] = {
 
 static int control_equal_folded(const struct vm_string *string, const char *ascii);
 static int control_text_of(const struct dom_node *node, struct wb_units *out);
-static int control_selected_by(struct dom_element *element, int *untold);
+static int control_selected_by(struct dom_element *element);
+static int control_validity(struct dom_element *element);
 
 /*
  * Classifies an element's current native form-control kind.
@@ -217,42 +218,38 @@ dom_control_value(
 /*
  * Tells what the selectors that read a control's value see of it: whether
  * its placeholder shows in place of an empty value (:placeholder-shown),
- * how the value stands to its range (:in-range, :out-of-range) and whether
- * it is valid (:valid, :invalid).  *untold says that only the page can
- * tell the validity (a pattern or a URL), so the answer cannot be compared.
+ * and how the value stands to its range (:in-range, :out-of-range).
  */
 static int
 control_selected_by(
-	struct dom_element *element,
-	int *untold)
+	struct dom_element *element)
 {
 	const struct dom_control *control;
-	unsigned flags;
-	unsigned unknown;
 	int empty;
-	int validity;
-	int barred;
-	int error;
 
 	/* The placeholder shows while the value is empty (a clean value is its default, which counts as another answer until it is replaced). */
 	control = element->control;
 	empty = 0;
 	if (dom_attribute_ascii(element, "placeholder") != NULL)
 		empty = control->dirty ? control->value.length == 0 : 2;
+	return empty * 4 + dom_control_range(element);
+}
 
-	/* Neither for a control that is not validated, else whether it is invalid; a failed check is taken as valid. */
-	*untold = 0;
-	validity = 0;
-	barred = dom_control_barred(element);
-	if (!barred) {
-		validity = 1;
-		error = dom_control_validity(element, &flags, &unknown);
-		if (error == 0 && flags != 0U)
-			validity = 2;
-		else if (error == 0 && unknown != 0U)
-			*untold = 1;
-	}
-	return empty * 12 + validity * 4 + dom_control_range(element);
+/*
+ * Tells how a control stands to the :valid and :invalid of its document's
+ * sheets (0 when no sheet asks), or less than 0 when that is not known.
+ */
+static int
+control_validity(
+	struct dom_element *element)
+{
+	const struct dom_document *document;
+
+	/* Only the style engine knows whether a sheet asks. */
+	document = element->node.document;
+	if (document->control_validity == NULL)
+		return -1;
+	return document->control_validity(document->control_validity_context, element);
 }
 
 /*
@@ -269,9 +266,8 @@ dom_control_set_value(
 {
 	struct dom_control *control;
 	int selected;
+	int validity;
 	int now;
-	int untold;
-	int untold_before;
 	int error;
 
 	/* The state that holds the value. */
@@ -288,7 +284,8 @@ dom_control_set_value(
 	}
 
 	/* The new value replaces the old. */
-	selected = control_selected_by(element, &untold_before);
+	selected = control_selected_by(element);
+	validity = control_validity(element);
 	wb_units_clear(&control->value);
 	error = wb_units_append(&control->value, units, length);
 	if (error != 0)
@@ -305,12 +302,14 @@ dom_control_set_value(
 	/*
 	 * The styles are computed again only when a selector that reads the
 	 * value can answer otherwise now: most keys change none, and the caller
-	 * paints the new text without a layout.  A validity only the page can
-	 * tell, before the key or after it, may answer otherwise after any key.
+	 * paints the new text without a layout.  A validity that is not known
+	 * may be another one.
 	 */
-	now = control_selected_by(element, &untold);
-	if (now != selected || untold || untold_before)
+	now = control_validity(element);
+	if (control_selected_by(element) != selected)
 		dom_note_change(&element->node, DOM_CHANGE_STATE, NULL, NULL);
+	else if (now != validity || now < 0)
+		dom_note_change(&element->node, DOM_CHANGE_VALIDITY, NULL, NULL);
 
 	/* Succeeded: the control has its new value. */
 	return 0;
@@ -327,6 +326,8 @@ dom_control_set_custom_error(
 	int custom)
 {
 	struct dom_control *control;
+	int validity;
+	int now;
 
 	/* A control that has no state yet has no message to take back. */
 	custom = custom != 0;
@@ -339,8 +340,13 @@ dom_control_set_custom_error(
 		return ENOMEM;
 	if (control->custom_error == custom)
 		return 0;
+	validity = control_validity(element);
 	control->custom_error = custom;
-	dom_note_change(&element->node, DOM_CHANGE_STATE, NULL, NULL);
+
+	/* A message can leave the answer as it was (the control is invalid without it, or no sheet asks). */
+	now = control_validity(element);
+	if (now != validity || now < 0)
+		dom_note_change(&element->node, DOM_CHANGE_VALIDITY, NULL, NULL);
 	return 0;
 }
 

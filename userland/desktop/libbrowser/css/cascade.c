@@ -1118,12 +1118,13 @@ static struct dom_node *cascade_form_next(struct dom_node *node, struct dom_node
 static void cascade_validity_mark(struct cascade_validity_pass *pass, struct dom_element *element, int kind, const struct vm_string *attribute, struct dom_node *child, const struct vm_string *old_value);
 static void cascade_validity_restyle(struct cascade_validity_pass *pass, struct dom_element *element);
 static void cascade_validity_owners(struct cascade_validity_pass *pass, struct dom_element *element);
+static void cascade_validity_named(struct cascade_validity_pass *pass, struct dom_element *fieldset);
 static void cascade_validity_group(struct cascade_validity_pass *pass, struct dom_node *root, const struct vm_string *name);
 static void cascade_validity_forms(struct cascade_validity_pass *pass, struct dom_node *root);
 static int cascade_validity_shaped(const struct dom_node *node);
 static int cascade_validity_attribute(const struct vm_string *attribute);
 static int cascade_validity(struct css_engine *engine, struct dom_element *element);
-static int cascade_control_invalid(struct css_engine *engine, struct dom_element *element);
+static int cascade_control_validity(struct css_engine *engine, struct dom_element *element);
 static int cascade_has_index_build(struct css_engine *engine);
 static int cascade_has_invalidate(struct css_engine *engine, struct dom_element *element, int kind, const struct vm_string *attribute, struct dom_node *child, const struct vm_string *old_value);
 static int cascade_children_mark(struct dom_element *element, struct dom_node *child, unsigned features);
@@ -4253,6 +4254,26 @@ css_engine_set_control_check(
 	engine->control_check = check;
 	engine->control_context = context;
 	cascade_style_forget(engine);
+}
+
+/*
+ * Tells how a control stands to the :valid and :invalid of the engine's
+ * sheets: 0 when it is not validated or no selector asks, 1 when it is
+ * valid, 2 when it is invalid, and -1 when that could not be found out.
+ * It is what a change of the control is compared by, so nothing is checked
+ * for a document whose sheets do not ask.
+ */
+int
+css_engine_control_validity(
+	struct css_engine *engine,
+	struct dom_element *element)
+{
+	unsigned features;
+
+	features = cascade_features(engine);
+	if ((features & CASCADE_FEATURE_VALIDITY) == 0U)
+		return 0;
+	return cascade_control_validity(engine, element);
 }
 
 /* Tells whether an element is an HTML hyperlink with an href (what :link and :visited can match). */
@@ -11811,8 +11832,7 @@ cascade_validity(
 	struct dom_node *node;
 	struct dom_element *x;
 	struct dom_element *owner;
-	int barred;
-	int invalid;
+	int validity;
 
 	if (element->ns != DOM_NS_HTML)
 		return 0;
@@ -11830,62 +11850,66 @@ cascade_validity(
 			x = (struct dom_element *)node;
 			if (!dom_form_listed(x))
 				continue;
-			barred = dom_control_barred(x);
-			if (barred)
-				continue;
 			if (element->tag == DOM_TAG_FORM) {
 				owner = dom_form_owner(x);
 				if (owner != element)
 					continue;
 			}
-			invalid = cascade_control_invalid(engine, x);
-			if (invalid)
+			validity = cascade_control_validity(engine, x);
+			if (validity == 2)
 				return 2;
 		}
 		return 1;
 	}
 
-	/* A control that is not validated is neither. */
-	barred = dom_control_barred(element);
-	if (barred)
-		return 0;
-	invalid = cascade_control_invalid(engine, element);
-	if (invalid)
-		return 2;
-	return 1;
+	/* A control; a check that failed is taken as valid. */
+	validity = cascade_control_validity(engine, element);
+	if (validity < 0)
+		return 1;
+	return validity;
 }
 
 /*
- * Tells whether a control that is validated is invalid.  What the DOM alone
- * cannot say (a pattern or a URL) the page is asked, which keeps what it
- * computed with the control, so a lane gives the style up instead.  A check
- * that fails is taken as valid.
+ * Tells whether a control is validated and valid: 0 when it is not
+ * validated, 1 when it is valid, 2 when it is invalid, and -1 when that is
+ * not known: memory ran out, or a lane asked.  What the DOM alone cannot say
+ * (a pattern or a URL) the page is asked, which keeps what it computed with
+ * the control, so a lane gives the style up instead.
  */
 static int
-cascade_control_invalid(
+cascade_control_validity(
 	struct css_engine *engine,
 	struct dom_element *element)
 {
 	unsigned flags;
 	unsigned unknown;
+	int barred;
 	int error;
 
+	/* What the document alone tells. */
+	barred = dom_control_barred(element);
+	if (barred)
+		return 0;
 	error = dom_control_validity(element, &flags, &unknown);
 	if (error != 0)
-		return 0;
+		return -1;
 	if (flags != 0U)
-		return 1;
+		return 2;
 	if (unknown == 0U || engine->control_check == NULL)
-		return 0;
+		return 1;
+
+	/* What only the page tells, on the thread that keeps the styles. */
 	if (engine->work.ahead) {
 		cascade_stop(engine, CSS_STOP_FORM);
-		return 0;
+		return -1;
 	}
 	flags = unknown;
 	error = engine->control_check(engine->control_context, element, &flags);
 	if (error != 0)
-		return 0;
-	return flags != 0U;
+		return -1;
+	if (flags != 0U)
+		return 2;
+	return 1;
 }
 
 /* Tells whether an element matches any selector of an :is() or :not() argument list. */
@@ -13311,8 +13335,11 @@ cascade_form_peers(
  * :valid or :invalid a change can alter, the select whose value it changed
  * and the radio buttons of a group, which share their answer, and what a
  * :has() around them asks.  A form whose controls moved without it being
- * known which form they left has every form of the tree marked.  The changed
- * element itself is restyled by what the change says.
+ * known which form they left has every form of the tree marked.  An element
+ * whose own attribute or state changed is restyled by what the change says;
+ * a select and a textarea, whose value their children make, are marked here
+ * for those (without a selector that counts children a change of them
+ * restyles nothing).
  */
 static void
 cascade_validity_mark(
@@ -13333,6 +13360,7 @@ cascade_validity_mark(
 	int any;
 	int listed;
 	int radio;
+	int legend;
 
 	root = &element->node;
 	while (root->parent != NULL)
@@ -13369,8 +13397,18 @@ cascade_validity_mark(
 					cascade_validity_group(pass, root, name);
 			}
 		}
+
+		/* A legend that comes into or goes out of a disabled fieldset can change its first legend, whose controls are the ones not disabled. */
+		legend = kind == DOM_CHANGE_CHILDREN && element->ns == DOM_NS_HTML && element->tag == DOM_TAG_FIELDSET &&
+		    dom_attribute_ascii(element, "disabled") != NULL && (child == NULL || dom_element_is(child, DOM_NS_HTML, DOM_TAG_LEGEND));
+		if (legend) {
+			relevant = 1;
+			cascade_validity_named(pass, element);
+		}
 		if (!relevant)
 			return;
+		if (element->ns == DOM_NS_HTML && (element->tag == DOM_TAG_SELECT || element->tag == DOM_TAG_TEXTAREA))
+			cascade_validity_restyle(pass, element);
 		cascade_validity_owners(pass, element);
 		if (any)
 			cascade_validity_forms(pass, root);
@@ -13402,17 +13440,7 @@ cascade_validity_mark(
 		/* A fieldset's disabled keeps the controls in it out; its other attributes and states change nothing. */
 		if (kind != DOM_CHANGE_ATTRIBUTE || (attribute != NULL && !vm_string_equal_ascii(attribute, "disabled")))
 			return;
-		for (node = element->node.first_child; node != NULL; node = cascade_form_next(node, &element->node)) {
-			if (node->type != DOM_ELEMENT)
-				continue;
-			x = (struct dom_element *)node;
-			listed = dom_form_listed(x);
-			if (listed && dom_attribute_ascii(x, "form") != NULL) {
-				owner = dom_form_owner(x);
-				if (owner != NULL)
-					cascade_validity_restyle(pass, owner);
-			}
-		}
+		cascade_validity_named(pass, element);
 		break;
 	case DOM_TAG_FORM:
 		/* A control that names a form by its id may now name another. */
@@ -13489,7 +13517,31 @@ cascade_validity_owners(
 	}
 }
 
-/* Marks the radio buttons that have a name and what they are in. */
+/* Marks the forms that the controls in a fieldset name by their form attribute (they need not be around the fieldset). */
+static void
+cascade_validity_named(
+	struct cascade_validity_pass *pass,
+	struct dom_element *fieldset)
+{
+	struct dom_node *node;
+	struct dom_element *x;
+	struct dom_element *owner;
+	int listed;
+
+	for (node = fieldset->node.first_child; node != NULL; node = cascade_form_next(node, &fieldset->node)) {
+		if (node->type != DOM_ELEMENT)
+			continue;
+		x = (struct dom_element *)node;
+		listed = dom_form_listed(x);
+		if (!listed || dom_attribute_ascii(x, "form") == NULL)
+			continue;
+		owner = dom_form_owner(x);
+		if (owner != NULL)
+			cascade_validity_restyle(pass, owner);
+	}
+}
+
+/* Marks the radio buttons of a tree that have the name given (whatever their form is), and the forms and fieldsets they are in. */
 static void
 cascade_validity_group(
 	struct cascade_validity_pass *pass,
@@ -25679,10 +25731,10 @@ cascade_attribute_scope(
 
 /*
  * What a change of an element's state restyles (whether it is defined or shown in the top layer, the checkedness, the value or
- * the indeterminate state of an input or a textarea): 0 with the scope, or 1 when it cannot be told so.  The element itself
- * always, and the positions of the pseudo-classes that read such a state, as for an attribute (cascade_attribute_scope).  Which of
- * the states changed is not known, so each one the element has counts.  A select's stands for the selectedness of its options,
- * which are below it, and so it is not told so.
+ * the indeterminate state of an input or a textarea, whether a control is valid): 0 with the scope, or 1 when it cannot be told
+ * so.  The element itself always, and the positions of the pseudo-classes that read such a state, as for an attribute
+ * (cascade_attribute_scope).  Which of the states changed is not known, so each one the element has counts.  A select's stands
+ * for the selectedness of its options, which are below it, and so it is not told so.
  */
 static int
 cascade_state_scope(
@@ -25713,6 +25765,8 @@ cascade_state_scope(
 			    ((uint64_t)1 << CSS_PSEUDO_IN_RANGE) | ((uint64_t)1 << CSS_PSEUDO_OUT_OF_RANGE);
 		if (element->tag == DOM_TAG_OPTION)
 			pseudos |= (uint64_t)1 << CSS_PSEUDO_CHECKED;
+		if (element->tag == DOM_TAG_BUTTON)
+			pseudos |= ((uint64_t)1 << CSS_PSEUDO_VALID) | ((uint64_t)1 << CSS_PSEUDO_INVALID);
 	}
 
 	/* The element itself, and the positions each sheet has them at. */

@@ -406,7 +406,7 @@ struct dom_control {
 	int user_edited;
 	/* Whether setCustomValidity gave the control a message that is not empty. */
 	int custom_error;
-	/* What the page's validity check keeps of the control (its compiled pattern), and how to free it (NULL: nothing). */
+	/* What the page's validity check keeps of the control (its compiled pattern and its last answers), and how to free it (NULL: nothing). */
 	void *check_cache;
 	void (*check_cache_free)(void *cache);
 	struct wb_units preedit;
@@ -936,6 +936,13 @@ struct dom_document {
 	int text_was_empty;
 	/* Told of a node that was taken out of the document's tree (with everything below it), so the style engine drops what it kept for it; NULL: nobody. */
 	void (*change_removed)(void *context, struct dom_node *node);
+	/*
+	 * Tells how a control stands to the :valid and :invalid of the document's sheets now: 0 when it is neither or no sheet
+	 * asks, 1 valid, 2 invalid, and less than 0 when that is not known.  NULL (no style was computed yet): it is not known.
+	 * It may not allocate a VM cell, collect, run a script or change a tree.
+	 */
+	int (*control_validity)(void *context, struct dom_element *element);
+	void *control_validity_context;
 	int (*attribute_styled)(void *context, const struct dom_element *element, const struct vm_string *name);
 	void *attribute_styled_context;
 	uint32_t compose_session;
@@ -1098,6 +1105,8 @@ enum dom_change_kind {
 	DOM_CHANGE_ATTRIBUTE,
 	/* The element's state that is not an attribute (a control's value or checkedness, a popover's opening) changed. */
 	DOM_CHANGE_STATE,
+	/* Whether a control is valid changed (:valid, :invalid), which only styles read: a state that no box is made of. */
+	DOM_CHANGE_VALIDITY,
 	/* The element's scroll position changed. */
 	DOM_CHANGE_SCROLL,
 	/* A resource the element (or, on the document node, any element) shows arrived or changed; the generation does not grow. */
@@ -1292,6 +1301,7 @@ int dom_control_range(const struct dom_element *element);
 
 int dom_control_validity(const struct dom_element *element, unsigned *flags, unsigned *unknown);
 int dom_control_validation_value(const struct dom_element *element, struct wb_units *out);
+int dom_control_value_listed(const struct dom_element *element);
 int dom_control_value_item(const struct dom_element *element, const struct wb_units *value, size_t *at, size_t *start, size_t *length);
 struct dom_element *dom_form_default_button(const struct dom_element *form);
 
