@@ -352,6 +352,7 @@ struct pp_source {
 	size_t position;		/* next unread character */
 	struct zc_vec line_map;		/* struct pp_line_entry, increasing offset */
 	struct zc_vec conditions;	/* struct pp_condition, innermost last */
+	struct zc_vec marker_includers;	/* const char *, interned: for each file that a line marker entered (flag 1) and none has left (flag 2), the name the text had before it; innermost last */
 	unsigned depth;
 	int at_line_start;		/* nothing but white space read on this line yet */
 	int line_led_by_comment;	/* keep_comments: a comment token began this line, which is still at its start */

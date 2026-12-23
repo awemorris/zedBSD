@@ -584,6 +584,7 @@ static void directive_elif(struct pp_state *pp, const struct zc_loc *loc);
 static void directive_else(struct pp_state *pp, const struct zc_loc *loc);
 static void directive_endif(struct pp_state *pp, const struct zc_loc *loc);
 static void directive_line(struct pp_state *pp, int from_marker);
+static int leave_marker_file(struct pp_state *pp, struct pp_source *source, const struct zc_loc *loc, const char *name, const char **includer);
 static void directive_error(struct pp_state *pp, const struct zc_loc *loc);
 static void directive_pragma(struct pp_state *pp, const struct zc_loc *loc);
 static void directive_ident(struct pp_state *pp, const struct zc_loc *loc, const char *name, int expand);
@@ -1998,7 +1999,10 @@ directive_endif(
  * on.  A marker is not macro-expanded, and after its name it may have the
  * flag 1 (a file entered) or 2 (a file returned to), then 3 (a system
  * header), then 4 (taken as 3), in that order; a marker with a name makes
- * the file a system header or not by the flag 3.
+ * the file a system header or not by the flag 3.  A marker with the flag 2
+ * must name the file that the last entry not yet returned from came from, or
+ * give an empty name, which stands for that file; any other is dropped with a
+ * warning.
  */
 static void
 directive_line(
@@ -2014,6 +2018,8 @@ directive_line(
 	const struct pp_token *tokens;
 	const char *spelling;
 	const char *from_file;
+	const char *includer;
+	const char **slot;
 	char *name;
 	uint64_t number;
 	long physical;
@@ -2033,6 +2039,7 @@ directive_line(
 	expanded_made = 0;
 	last_flag = 0;
 	entry = 0;
+	includer = NULL;
 	system = source->system;
 
 	/* Collects the rest of the line. */
@@ -2139,6 +2146,13 @@ directive_line(
 
 		if (index < count)
 			report_extra_tokens(pp, &tokens[index].loc, source->system, NULL);
+
+		/* A return goes to the file that the innermost entry came from; a marker that would return elsewhere is dropped whole. */
+		if (entry == 2) {
+			status = leave_marker_file(pp, source, &tokens[2].loc, name, &includer);
+			if (status != 0)
+				valid = 0;
+		}
 	}
 
 	/* Makes the next physical line carry the number, and the file the name. */
@@ -2148,8 +2162,16 @@ directive_line(
 		next = pp_source_loc(source, source->position);
 		physical = (long)next.line;
 		source->line_offset = (long)number - physical;
-		if (name != NULL)
+		if (entry == 2)
+			source->presumed = includer;
+		else if (name != NULL)
 			source->presumed = pp_intern(pp, name, strlen(name));
+
+		/* An entered file remembers the name to return to. */
+		if (entry == 1) {
+			slot = zc_vec_push(&source->marker_includers);
+			*slot = from_file;
+		}
 
 		/* A marker that enters or leaves a file, or changes whether it is a system header, is a change of file for the text output. */
 		if (from_marker != 0 &&
@@ -2180,6 +2202,50 @@ directive_line(
 	zc_vec_free(&line);
 	if (expanded_made != 0)
 		zc_vec_free(&expanded);
+}
+
+/*
+ * Ends the innermost file that a line marker entered, for a marker with the
+ * flag 2 and the given name.
+ *
+ * The entries belong to the file that holds the markers: a marker returns
+ * neither from a file that #include opened nor to the one before it.  loc is
+ * the flag, for the warning.  Returns 0 with *includer the interned name of
+ * the file returned to, or -1, and nothing is ended, when no file is entered
+ * or the name is not that of the file it was entered from.
+ */
+static int
+leave_marker_file(
+	struct pp_state *pp,
+	struct pp_source *source,
+	const struct zc_loc *loc,
+	const char *name,
+	const char **includer)
+{
+	const char *const *innermost;
+	int nested;
+	int difference;
+
+	/* The name must be that of the file the innermost entry came from; an empty name stands for it. */
+	nested = 0;
+	if (source->marker_includers.count != 0) {
+		innermost = zc_vec_at(&source->marker_includers, source->marker_includers.count - 1);
+		*includer = *innermost;
+		difference = strcmp(name, *innermost);
+		if (difference == 0 || name[0] == '\0')
+			nested = 1;
+	}
+
+	/* A marker that does not nest says nothing that can be relied on; a system header's is not the program's to mend. */
+	if (nested == 0) {
+		if (source->system == 0)
+			zc_warning(pp->diag, loc, "file \"%s\" linemarker ignored due to incorrect nesting", name);
+		return -1;
+	}
+
+	/* Succeeded: the entry is ended. */
+	source->marker_includers.count--;
+	return 0;
 }
 
 /* Carries out #error: an error with the line's text. */

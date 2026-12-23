@@ -569,6 +569,7 @@ tree_setup(void)
 	tree_write("macro.h", "#define FROM_HEADER 7\n");
 
 	/* Text after the operands of every directive that may have it, for a user's header and a system one. */
+	tree_write("markers.h", "# 30 \"main.c\" 2\nMARKED\n# 1 \"m.c\" 1\n");
 	tree_write("empty.h", "");
 	tree_write("sys/empty.h", "");
 	tree_write("extra.h", EXTRA_TOKENS_TEXT);
@@ -1386,6 +1387,7 @@ test_line_directive(void)
 {
 	struct run_config config;
 	struct run_result result;
+	char main_c[PATH_MAX_TEST];
 
 	/* The line after #line has the number; the name changes with it. */
 	run_default("#line 100 \"x.c\"\nfoo\n__LINE__\n", &result);
@@ -1546,7 +1548,7 @@ test_line_directive(void)
 	CHECK_U64(result.tokens[0].flags & PP_TOKEN_SYSTEM_HEADER, PP_TOKEN_SYSTEM_HEADER);
 
 	/* The flag 3 makes a system header of what follows and of the macros defined there, until a marker with a name and without it. */
-	run_default("a\n# 5 \"h.h\" 1 3\nb\n#define M m1\nM\n# 9 \"m.c\" 2\nc\nM\n", &result);
+	run_default("a\n# 5 \"h.h\" 1 3\nb\n#define M m1\nM\n# 9 \"t.c\" 2\nc\nM\n", &result);
 	expect_text(&result, "a b m1 c m1", 0, 0);
 	CHECK_U64(result.tokens[0].flags & PP_TOKEN_SYSTEM_HEADER, 0);
 	CHECK_U64(result.tokens[1].flags & PP_TOKEN_SYSTEM_HEADER, PP_TOKEN_SYSTEM_HEADER);
@@ -1559,6 +1561,40 @@ test_line_directive(void)
 	expect_text(&result, "b c", 0, 0);
 	CHECK_U64(result.tokens[0].flags & PP_TOKEN_SYSTEM_HEADER, PP_TOKEN_SYSTEM_HEADER);
 	CHECK_U64(result.tokens[1].flags & PP_TOKEN_SYSTEM_HEADER, PP_TOKEN_SYSTEM_HEADER);
+
+	/* A return names the file that the entry came from, by the name it had there, or gives an empty name for it. */
+	run_default("#line 3 \"q.c\"\n# 1 \"h.h\" 1\n# 1 \"i.h\" 1\n#line 20 \"other.h\"\na\n# 6 \"h.h\" 2\nb\n# 7 \"\" 2\nc\n", &result);
+	expect_text(&result, "a b c", 0, 0);
+	CHECK_STR(result.tokens[0].file, "other.h");
+	CHECK_STR(result.tokens[1].file, "h.h");
+	CHECK_U64(result.tokens[1].line, 6);
+	CHECK_STR(result.tokens[2].file, "q.c");
+	CHECK_U64(result.tokens[2].line, 7);
+
+	/* A return with no entry, or to another file, is dropped with a warning: neither the name, the number nor the flag 3 applies. */
+	run_default("# 5 \"h.h\" 2 3\na\n# 5 \"\" 2\nb\n", &result);
+	expect_text(&result, "a b", 0, 2);
+	CHECK(strstr(result.messages, "t.c:1:11: warning: file \"h.h\" linemarker ignored due to incorrect nesting") != NULL);
+	CHECK_STR(result.tokens[0].file, "t.c");
+	CHECK_U64(result.tokens[0].line, 2);
+	CHECK_U64(result.tokens[0].flags & PP_TOKEN_SYSTEM_HEADER, 0);
+	CHECK_STR(result.tokens[1].file, "t.c");
+	run_default("# 1 \"h.h\" 1\n# 1 \"i.h\" 1\na\n# 6 \"t.c\" 2\nb\n# 7 \"h.h\" 2\nc\n# 8 \"t.c\" 2\nd\n# 9 \"t.c\" 2\ne\n", &result);
+	expect_text(&result, "a b c d e", 0, 2);
+	CHECK_STR(result.tokens[1].file, "i.h");
+	CHECK_U64(result.tokens[1].line, 3);
+	CHECK_STR(result.tokens[2].file, "h.h");
+	CHECK_STR(result.tokens[3].file, "t.c");
+	CHECK_U64(result.tokens[4].line, 10);
+
+	/* A marker of an included file returns neither from that file nor to the main one, and its entries end with it. */
+	tree_path(main_c, sizeof(main_c), "main.c");
+	run_config_init(&config, "#include \"markers.h\"\nb __LINE__\n# 9 \"m.c\" 2\nc __LINE__\n");
+	config.name = main_c;
+	run_text(&config, &result);
+	expect_text(&result, "MARKED b 2 c 4", 0, 2);
+	CHECK_U64(result.tokens[0].line, 2);
+	CHECK_STR(result.tokens[1].file, main_c);
 
 	/* Under -pedantic a marker inside a system header is not warned about. */
 	run_config_init(&config, "# 5 \"h.h\" 3\n# 9 \"h.h\" 3\nx\n");

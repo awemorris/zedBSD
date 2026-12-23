@@ -173,6 +173,7 @@ pp_source_load(
 	loaded->at_line_start = 1;
 	zc_vec_init(&loaded->line_map, sizeof(struct pp_line_entry));
 	zc_vec_init(&loaded->conditions, sizeof(struct pp_condition));
+	zc_vec_init(&loaded->marker_includers, sizeof(const char *));
 
 	/* A byte order mark at the start of the file is not part of the program. */
 	if (length >= 3 && (unsigned char)text[0] == 0xEFU && (unsigned char)text[1] == 0xBBU && (unsigned char)text[2] == 0xBFU) {
@@ -228,6 +229,7 @@ pp_source_free(
 	free(source->text);
 	zc_vec_free(&source->line_map);
 	zc_vec_free(&source->conditions);
+	zc_vec_free(&source->marker_includers);
 	free(source);
 }
 

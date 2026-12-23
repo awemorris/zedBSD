@@ -1335,6 +1335,10 @@ name may be followed by flags.
 The flag 1 or 2 comes first, then 3, then 4, each at most once and in this
 order, and 4 only after 3; a flag out of order or any other word is an error,
 and what follows it is warned about.
+The flag 1 says that the file was entered from the one before it, and 2 that
+the line returns to the file it was entered from: the name must be the one that
+file had, or empty, which stands for it; a marker with any other name, or
+without an entry before it in the same file, is ignored with a warning.
 The flag 3 makes the file a system header from this line on, as far as the
 warnings of
 .B \-pedantic
