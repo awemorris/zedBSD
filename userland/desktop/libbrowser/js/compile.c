@@ -95,6 +95,9 @@ struct module_resolution {
 #define MODULE_UNRESOLVED	1
 #define MODULE_AMBIGUOUS	2
 
+/* The shortest row of binary operators js_operator_chain lists. */
+#define OPERATOR_CHAIN_MIN	32U
+
 /* The (module, name) pairs a resolution has visited, which end a cycle of re-exports. */
 struct module_resolve_set {
 	struct module_resolve_visit {
@@ -322,6 +325,7 @@ compile_program(
 	compiler->realm = realm;
 	compiler->arena = &program->arena;
 	compiler->error = error;
+	compiler->stack_start = PORTABLE_FRAME_ADDRESS();
 	compiler->module_instance = module != NULL;
 	compiler->module = module;
 	if (site != NULL) {
@@ -1896,6 +1900,81 @@ js_compile_out_of_memory(
 }
 
 /*
+ * Fails the compilation at a node when it has used the C stack it may use:
+ * the source nests too deeply.
+ */
+void
+js_compile_check_stack(
+	struct js_compiler *compiler,
+	const struct js_node *node)
+{
+	int deep;
+
+	/* Measures from where the compile started. */
+	deep = js_stack_is_deep(compiler->stack_start);
+	if (!deep)
+		return;
+
+	/* The mark makes it a RangeError for the script rather than a SyntaxError. */
+	compiler->error->too_deep = 1;
+	js_compile_fail(compiler, node, JS_TOO_DEEP_MESSAGE);
+}
+
+/*
+ * Lists a row of binary and logical operators, which the parser builds
+ * leaning to the left (a + b + c is (a + b) + c): the operator nodes from
+ * node down its left operands, the deepest last, in the arena, with *count
+ * of them.  A walk visits the last one, then the right operand of each
+ * other from the end back to the first.
+ *
+ * Returns NULL with *count 0 for a row shorter than OPERATOR_CHAIN_MIN (or
+ * when memory runs out), which the walk follows by recursion.
+ */
+struct js_node **
+js_operator_chain(
+	struct wb_arena *arena,
+	struct js_node *node,
+	size_t *count)
+{
+	struct js_node **chain;
+	struct js_node *at;
+	size_t length;
+	size_t index;
+
+	/* A short row needs no list (most are of one or two). */
+	*count = 0;
+	length = 0;
+	for (at = node;
+	     length < OPERATOR_CHAIN_MIN &&
+	     (at->kind == JS_NODE_BINARY || at->kind == JS_NODE_LOGICAL);
+	     at = at->first) {
+		length++;
+	}
+	if (length < OPERATOR_CHAIN_MIN)
+		return NULL;
+
+	/* Counts the rest of the row. */
+	for (; at->kind == JS_NODE_BINARY || at->kind == JS_NODE_LOGICAL; at = at->first)
+		length++;
+
+	/* Makes the list; without memory the walk follows the row by recursion. */
+	chain = wb_arena_alloc(arena, length * sizeof(*chain));
+	if (chain == NULL)
+		return NULL;
+
+	/* Lists the row, the deepest operator last. */
+	at = node;
+	for (index = 0; index < length; index++) {
+		chain[index] = at;
+		at = at->first;
+	}
+
+	/* Succeeded: the list. */
+	*count = length;
+	return chain;
+}
+
+/*
  * Compiles a function (or, with no parent, the program) into its code
  * unit; name is its name (NULL for the node's own).
  */
@@ -2016,7 +2095,7 @@ compile_infer_names(
 		name_length = own->length;
 	}
 	compile_function_name(node, &name, &name_length);
-	js_infer_names(compiler->arena, node, info->class_node, name, name_length);
+	js_infer_names(compiler->arena, compiler->stack_start, node, info->class_node, name, name_length);
 }
 
 /* Gives a function's name: the one given, or the node's own; the hidden binding of a default export names it default. */
@@ -2097,6 +2176,7 @@ js_compile_stub(
 	compiler->realm = realm;
 	compiler->arena = &program->arena;
 	compiler->error = error;
+	compiler->stack_start = PORTABLE_FRAME_ADDRESS();
 	compiler->lazy_root = stub;
 	compiler->lazy_root_node = program->root;
 	wb_vector_init(&compiler->records, sizeof(struct js_scope_record *));
@@ -2655,6 +2735,9 @@ compile_statement(
 {
 	uint32_t saved_line;
 	uint32_t saved_column;
+
+	/* A source that nests too deeply is refused rather than run out of stack. */
+	js_compile_check_stack(fc->compiler, node);
 
 	/* The statement's instructions carry its source position. */
 	js_emit_at(fc, node, &saved_line, &saved_column);

@@ -33,6 +33,7 @@
 #include "vm/internal.h"
 #include "base/base.h"
 #include "base/os-system.h"
+#include "base/os-time.h"
 
 #include <errno.h>
 #include <limits.h>
@@ -75,6 +76,7 @@ static void jit_bl_force_island(struct vm_jit_bl *bl);
 static void jit_bl_natural_island(struct vm_jit_bl *bl);
 static void jit_bl_flush_slows(struct vm_jit_bl *bl);
 static vm_masm_label jit_bl_cold(struct vm_jit_bl *bl, uint32_t pc, uint32_t kind);
+static int jit_bl_compile_timed(struct vm_heap *heap, struct vm_code *code, unsigned char **bytes, size_t *size, struct vm_jit_baseline **baseline);
 static int jit_bl_install(struct vm_heap *heap, struct vm_code *code, struct vm_jit_code *state, int32_t retry);
 static int32_t jit_bl_shortage(struct vm_jit_code *state, int32_t retry);
 static void jit_bl_refuse(struct vm_heap *heap, struct vm_code *code, struct vm_jit_code *state);
@@ -285,6 +287,8 @@ vm_jit_run(
 
 	/* An instruction the code only leaves to the step goes there at once. */
 	if ((entry & VM_JIT_PC_STEP) != 0U) {
+		if (jit->config.step_hist != 0U)
+			vm_jit_observe_step(heap, run->code->words[run->pc]);
 		jit->counts.steps++;
 		jit->counts.dirty = 1;
 		*status = INTERPRETER_STEP;
@@ -307,8 +311,11 @@ vm_jit_run(
 	jit->counts.dirty = 1;
 	target = baseline->code + (entry >> VM_JIT_PC_SHIFT);
 	reported = baseline->entry(run, &run->realm->stack[run->base + FRAME_HEADER], baseline->consts, target);
-	if (reported == INTERPRETER_STEP)
+	if (reported == INTERPRETER_STEP) {
+		if (jit->config.step_hist != 0U)
+			vm_jit_observe_step(heap, run->code->words[run->pc]);
 		jit->counts.steps++;
+	}
 
 	/* What it reported, to the loop. */
 	*status = reported;
@@ -907,6 +914,36 @@ jit_bl_cold(
 	return label;
 }
 
+/* Compiles a unit (vm_jit_baseline_compile), counting the time it took when the heap is to measure it; the clock is not read otherwise. */
+static int
+jit_bl_compile_timed(
+	struct vm_heap *heap,
+	struct vm_code *code,
+	unsigned char **bytes,
+	size_t *size,
+	struct vm_jit_baseline **baseline)
+{
+	uint64_t start_ns;
+	uint64_t end_ns;
+	int error;
+
+	/* The time is not asked for. */
+	if (heap->jit.config.time == 0U) {
+		error = vm_jit_baseline_compile(heap, code, bytes, size, baseline);
+		return error;
+	}
+
+	/* The compile between two readings of the clock. */
+	start_ns = wb_os_monotonic_ns();
+	error = vm_jit_baseline_compile(heap, code, bytes, size, baseline);
+	end_ns = wb_os_monotonic_ns();
+
+	/* The time, of a compile that failed too. */
+	if (end_ns > start_ns)
+		heap->jit.counts.bl_ns += end_ns - start_ns;
+	return error;
+}
+
 /*
  * Compiles a unit and puts its machine code in the region.  Returns 1 with
  * the unit's state set, or 0 with the unit's budget set to when it is looked
@@ -938,7 +975,7 @@ jit_bl_install(
 	}
 
 	/* The machine code: no memory for it now is tried again later and later, any other error is the unit's. */
-	error = vm_jit_baseline_compile(heap, code, &bytes, &size, &baseline);
+	error = jit_bl_compile_timed(heap, code, &bytes, &size, &baseline);
 	if (error == ENOMEM) {
 		jit->counts.bl_retry++;
 		code->jit_budget = jit_bl_shortage(state, retry);
@@ -980,6 +1017,9 @@ jit_bl_install(
 	state->code_bytes = size;
 	state->flags &= ~VM_JIT_DROPPED;
 	state->shortages = 0;
+
+	/* What the tools see of it, when they ask. */
+	vm_jit_observe_placed(heap, code, baseline);
 
 	/* One more unit with machine code. */
 	jit->counts.baseline++;

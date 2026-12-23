@@ -1502,6 +1502,7 @@ int bind_dom_error_message(struct vm_realm *realm, vm_value this_value, const vm
 int bind_window_bar_prop_visible(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_window_external_ignore(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_element_padding_origin(struct bind_window *window, struct dom_element *element, double *x, double *y);
+void bind_element_layout_point(struct bind_window *window, struct dom_element *element, double *x, double *y);
 int bind_element_layer_origin(struct bind_window *window, struct dom_element *element, int *found, double *x, double *y);
 void bind_window_scroll(const struct bind_window *window, double *x, double *y);
 void bind_window_scroll_move(struct bind_window *window, double x, double y);

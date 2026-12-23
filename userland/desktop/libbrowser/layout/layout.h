@@ -74,9 +74,10 @@ struct layout_box;
 /*
  * Finds a vector picture drawn at the pixel size it is shown at (the picture
  * itself when it cannot be), for the box that shows it; the page supplies it
- * for the painting.
+ * for the painting.  The size is magnify times the one the box shows it at
+ * (its transform scales what is painted), and so are an inline svg's user units.
  */
-typedef const struct img_bitmap *(*layout_image_variant)(void *context, const struct layout_box *box, const struct img_bitmap *image, int width, int height);
+typedef const struct img_bitmap *(*layout_image_variant)(void *context, const struct layout_box *box, const struct img_bitmap *image, int width, int height, float magnify);
 
 /*
  * Finds the decoded image a style's URL names (a background image; NULL
@@ -738,18 +739,9 @@ struct layout_box {
 	uint64_t born;
 	layout_unit abs_x;
 	layout_unit abs_y;
-	/* How far the box's own transform moved its border box from where the layout placed it: the translation, and the shift a scale the layout did makes. */
+	/* How far the box's own transform moved its border box from where the layout placed it: the translation. */
 	layout_unit transform_dx;
 	layout_unit transform_dy;
-	/*
-	 * A box with nothing inside that its transform scaled (box_apply_scale): its border widths and content size before
-	 * the scale, which a new transform of a tree that stands is applied to (layout_box_patch_paint).  unscaled is 0 when
-	 * the layout did not scale the box (its sizes are those).
-	 */
-	int unscaled;
-	layout_unit unscaled_border[4];
-	layout_unit unscaled_width;
-	layout_unit unscaled_height;
 	/* What the flex container the box is an item of remembers of its last layout (flex.c; NULL: nothing). */
 	struct layout_memo *memo;
 	/* A hash of the operations laid on the box (layout_trace_operation), kept while the tree traces; 0 otherwise. */
@@ -1196,6 +1188,7 @@ int layout_inline_line_run(const struct layout_box *block, const struct layout_b
 #define LAYOUT_CLIP_DEPTH	64
 int layout_z_index_applies(const struct layout_box *box);
 int layout_in_top_layer(const struct layout_box *box);
+struct layout_box *layout_above(const struct layout_box *box);
 int layout_paint_scale(const struct layout_box *box, float *scale_x, float *scale_y, layout_unit *origin_x, layout_unit *origin_y);
 /* The map the painting applies to a box and what is inside it: p' = origin + L (p - origin), L being x' = a x + c y and y' = b x + d y; the origin is in the document's layout units. */
 struct layout_paint_map {
@@ -1315,21 +1308,6 @@ layout_image_density(
 	const struct layout_box *box)
 {
 	return box->image_density > 0 ? box->image_density : 1.0f;
-}
-
-/*
- * Whether the layout makes a box's plain scale (of transform) its size, as it does for a box with nothing inside, and the
- * painting does not scale it: no children and no lines, or an svg that has the boxes of its foreignObject elements
- * (they are placed for the scale, as a box with nothing inside).
- */
-static inline int
-layout_bakes_scale(
-	const struct layout_box *box)
-{
-	/* A slider's thumb and track are not laid out: the painting scales them. */
-	if (box->pseudo == CSS_PSEUDO_ELEMENT_SLIDER_THUMB || box->pseudo == CSS_PSEUDO_ELEMENT_SLIDER_TRACK)
-		return 0;
-	return (box->first_child == NULL || box->svg_foreign) && box->lines == NULL;
 }
 
 /* Whether the content of a laid out box is skipped (it has no boxes in a tree that is not an unskipped one). */

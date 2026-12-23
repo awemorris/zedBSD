@@ -4893,7 +4893,7 @@ inline_half_x_height(
 }
 
 /*
- * Places the inline blocks of a stacked line: each border box relative to
+ * Places the inline blocks and the replaced pieces of a stacked line: each border box relative to
  * the block's content box, from the line's left and its piece's baseline.
  */
 static void
@@ -4904,11 +4904,11 @@ inline_place_atomics(
 	struct layout_box *atomic;
 	size_t index;
 
-	/* Each inline block's margin box starts at its piece, its top its reach above the piece's baseline. */
+	/* Each one's margin box starts at its piece, its top its reach above the piece's baseline. */
 	for (index = 0; index < line->fragment_count; index++) {
 		fragment = &line->fragments[index];
 		atomic = fragment->box;
-		if (!atomic->atomic && !atomic->svg_foreign)
+		if (!atomic->atomic && atomic->kind != LAYOUT_REPLACED)
 			continue;
 		atomic->x = line->left + fragment->x + atomic->margin[CSS_LEFT];
 		atomic->y = line->y + line->baseline + fragment->shift - fragment->ascent + atomic->margin[CSS_TOP];

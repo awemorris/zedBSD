@@ -72,6 +72,8 @@ struct infer_name {
  */
 struct infer {
 	struct wb_arena *arena;
+	/* Where the C stack was when the compile started: too deep a source names nothing more (the code pass refuses it). */
+	const void *stack_start;
 	struct wb_vector names;
 	struct wb_vector waiting;
 	int failed;
@@ -118,6 +120,7 @@ static int infer_is_capital(uint16_t unit);
 void
 js_infer_names(
 	struct wb_arena *arena,
+	const void *stack_start,
 	struct js_node *node,
 	const struct js_node *class_node,
 	const uint16_t *name,
@@ -134,6 +137,7 @@ js_infer_names(
 	/* The stack starts with a constructor's name. */
 	memset(&infer, 0, sizeof(infer));
 	infer.arena = arena;
+	infer.stack_start = stack_start;
 	wb_vector_init(&infer.names, sizeof(struct infer_name));
 	wb_vector_init(&infer.waiting, sizeof(struct js_node *));
 	if (name != NULL && name_length != 0U) {
@@ -655,11 +659,19 @@ infer_walk(
 	struct infer *infer,
 	struct js_node *node)
 {
+	struct js_node **chain;
 	struct js_node *item;
+	size_t count;
+	size_t index;
 	size_t top;
 	int call;
 
 	if (node == NULL || infer->failed)
+		return;
+
+	/* Too deep a source stops the naming. */
+	infer->failed = js_stack_is_deep(infer->stack_start);
+	if (infer->failed)
 		return;
 	switch (node->kind) {
 	case JS_NODE_IDENTIFIER:
@@ -724,6 +736,14 @@ infer_walk(
 		break;
 	case JS_NODE_BINARY:
 	case JS_NODE_LOGICAL:
+		/* A long row of operators, from the left, without recursion. */
+		chain = js_operator_chain(infer->arena, node, &count);
+		if (chain != NULL) {
+			infer_walk(infer, chain[count - 1U]);
+			for (index = count - 1U; index != 0U; index--)
+				infer_walk(infer, chain[index - 1U]->second);
+			break;
+		}
 		infer_walk(infer, node->first);
 		infer_walk(infer, node->second);
 		break;
