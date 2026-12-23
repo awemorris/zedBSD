@@ -97,6 +97,14 @@ const struct dis_x86_64_opcode dis_x86_64_one_byte[] = {
 	{ 0x6B, DIS_X64_MODRM | DIS_X64_SUFFIX, "imul", { DIS_X64_OP_Gv, DIS_X64_OP_Ev, DIS_X64_OP_Ibs }, 0 },
 
 	/*
+	 * The string instructions of the ports (6C to 6F), which have no 64-bit form.
+	 */
+	{ 0x6C, DIS_X64_STRING | DIS_X64_SUFFIX | DIS_X64_BYTE, "ins", { DIS_X64_OP_Yb, DIS_X64_OP_DX, DIS_X64_OP_NONE }, 0 },
+	{ 0x6D, DIS_X64_STRING | DIS_X64_SUFFIX | DIS_X64_NO_64, "ins", { DIS_X64_OP_Yv, DIS_X64_OP_DX, DIS_X64_OP_NONE }, 0 },
+	{ 0x6E, DIS_X64_STRING | DIS_X64_SUFFIX | DIS_X64_BYTE, "outs", { DIS_X64_OP_DX, DIS_X64_OP_Xb, DIS_X64_OP_NONE }, 0 },
+	{ 0x6F, DIS_X64_STRING | DIS_X64_SUFFIX | DIS_X64_NO_64, "outs", { DIS_X64_OP_DX, DIS_X64_OP_Xv, DIS_X64_OP_NONE }, 0 },
+
+	/*
 	 * The conditional jumps with an 8-bit displacement (70 to 7F).
 	 */
 	{ 0x70, 0, "jo", { DIS_X64_OP_Jb, DIS_X64_OP_NONE, DIS_X64_OP_NONE }, 0 },
@@ -130,6 +138,15 @@ const struct dis_x86_64_opcode dis_x86_64_one_byte[] = {
 	{ 0x89, DIS_X64_MODRM | DIS_X64_SUFFIX, "mov", { DIS_X64_OP_Ev, DIS_X64_OP_Gv, DIS_X64_OP_NONE }, 0 },
 	{ 0x8A, DIS_X64_MODRM | DIS_X64_SUFFIX | DIS_X64_BYTE, "mov", { DIS_X64_OP_Gb, DIS_X64_OP_Eb, DIS_X64_OP_NONE }, 0 },
 	{ 0x8B, DIS_X64_MODRM | DIS_X64_SUFFIX, "mov", { DIS_X64_OP_Gv, DIS_X64_OP_Ev, DIS_X64_OP_NONE }, 0 },
+
+	/*
+	 * The moves of the segment registers (8C, 8E): to and from memory always 16 bits, and a load takes no operand-size prefix.
+	 */
+	{ 0x8C, DIS_X64_MODRM | DIS_X64_MEMORY_ONLY, "movw", { DIS_X64_OP_Ew, DIS_X64_OP_Sw, DIS_X64_OP_NONE }, 0 },
+	{ 0x8C, DIS_X64_MODRM | DIS_X64_REGISTER_ONLY | DIS_X64_SUFFIX, "mov", { DIS_X64_OP_Ev, DIS_X64_OP_Sw, DIS_X64_OP_NONE }, 0 },
+	{ 0x8E, DIS_X64_MODRM | DIS_X64_MEMORY_ONLY, "movw", { DIS_X64_OP_Sw, DIS_X64_OP_Ew, DIS_X64_OP_NONE }, 0 },
+	{ 0x8E, DIS_X64_MODRM | DIS_X64_REGISTER_ONLY | DIS_X64_NAMES3 | DIS_X64_WSIZE, "/movl/movq", { DIS_X64_OP_Sw, DIS_X64_OP_Ev, DIS_X64_OP_NONE }, 0 },
+
 	{ 0x8D, DIS_X64_MODRM | DIS_X64_SUFFIX, "lea", { DIS_X64_OP_Gv, DIS_X64_OP_M, DIS_X64_OP_NONE }, 0 },
 	{ 0x8F, DIS_X64_MODRM | DIS_X64_GROUP, NULL, { DIS_X64_OP_NONE, DIS_X64_OP_NONE, DIS_X64_OP_NONE }, DIS_X64_GROUP_1A },
 
@@ -194,7 +211,7 @@ const struct dis_x86_64_opcode dis_x86_64_one_byte[] = {
 	{ 0xBF, DIS_X64_NAMES3, "movw/movl/movabsq", { DIS_X64_OP_Zv, DIS_X64_OP_Iv, DIS_X64_OP_NONE }, 0 },
 
 	/*
-	 * The shift groups (C0, C1, D0 to D3), ret (C2, C3), the mov group (C6, C7), enter, leave and int (C8, C9, CC, CD).
+	 * The shift groups (C0, C1, D0 to D3), ret (C2, C3), the mov group (C6, C7), enter, leave, the far ret (CA, CB) and int (CC, CD).
 	 */
 	{ 0xC0, DIS_X64_MODRM | DIS_X64_GROUP | DIS_X64_SUFFIX | DIS_X64_BYTE, NULL, { DIS_X64_OP_Eb, DIS_X64_OP_Ib, DIS_X64_OP_NONE }, DIS_X64_GROUP_2 },
 	{ 0xC1, DIS_X64_MODRM | DIS_X64_GROUP | DIS_X64_SUFFIX, NULL, { DIS_X64_OP_Ev, DIS_X64_OP_Ib, DIS_X64_OP_NONE }, DIS_X64_GROUP_2 },
@@ -204,6 +221,8 @@ const struct dis_x86_64_opcode dis_x86_64_one_byte[] = {
 	{ 0xC7, DIS_X64_MODRM | DIS_X64_GROUP | DIS_X64_SUFFIX, NULL, { DIS_X64_OP_Ev, DIS_X64_OP_Iz, DIS_X64_OP_NONE }, DIS_X64_GROUP_11 },
 	{ 0xC8, DIS_X64_KEEP_ORDER, "enter", { DIS_X64_OP_Iw, DIS_X64_OP_Ib, DIS_X64_OP_NONE }, 0 },
 	{ 0xC9, 0, "leave", { DIS_X64_OP_NONE, DIS_X64_OP_NONE, DIS_X64_OP_NONE }, 0 },
+	{ 0xCA, DIS_X64_NAMES3, "lretw/lretl/lretq", { DIS_X64_OP_Iw, DIS_X64_OP_NONE, DIS_X64_OP_NONE }, 0 },
+	{ 0xCB, DIS_X64_NAMES3, "lretw/lretl/lretq", { DIS_X64_OP_NONE, DIS_X64_OP_NONE, DIS_X64_OP_NONE }, 0 },
 	{ 0xCC, 0, "int3", { DIS_X64_OP_NONE, DIS_X64_OP_NONE, DIS_X64_OP_NONE }, 0 },
 	{ 0xCD, 0, "int", { DIS_X64_OP_Ib, DIS_X64_OP_NONE, DIS_X64_OP_NONE }, 0 },
 	{ 0xCF, DIS_X64_NAMES3, "iretw/iretl/iretq", { DIS_X64_OP_NONE, DIS_X64_OP_NONE, DIS_X64_OP_NONE }, 0 },
@@ -225,15 +244,23 @@ const struct dis_x86_64_opcode dis_x86_64_one_byte[] = {
 	{ 0xDF, DIS_X64_MODRM | DIS_X64_X87, NULL, { DIS_X64_OP_NONE, DIS_X64_OP_NONE, DIS_X64_OP_NONE }, 0 },
 
 	/*
-	 * The loops and branches (E0 to E3, E8, E9, EB), hlt, cmc, group 3 (F6, F7), the flag instructions (F8 to FD) and groups 4 and 5 (FE, FF).
+	 * The loops and branches (E0 to E3, E8, E9, EB), the port instructions (E4 to E7, EC to EF, which have no 64-bit form), hlt, cmc, group 3 (F6, F7), the flag instructions (F8 to FD) and groups 4 and 5 (FE, FF).
 	 */
 	{ 0xE0, 0, "loopne", { DIS_X64_OP_Jb, DIS_X64_OP_NONE, DIS_X64_OP_NONE }, 0 },
 	{ 0xE1, 0, "loope", { DIS_X64_OP_Jb, DIS_X64_OP_NONE, DIS_X64_OP_NONE }, 0 },
 	{ 0xE2, 0, "loop", { DIS_X64_OP_Jb, DIS_X64_OP_NONE, DIS_X64_OP_NONE }, 0 },
 	{ 0xE3, 0, "jrcxz", { DIS_X64_OP_Jb, DIS_X64_OP_NONE, DIS_X64_OP_NONE }, 0 },
+	{ 0xE4, DIS_X64_SUFFIX | DIS_X64_BYTE, "in", { DIS_X64_OP_AL, DIS_X64_OP_Ib, DIS_X64_OP_NONE }, 0 },
+	{ 0xE5, DIS_X64_SUFFIX | DIS_X64_NO_64, "in", { DIS_X64_OP_rAX, DIS_X64_OP_Ib, DIS_X64_OP_NONE }, 0 },
+	{ 0xE6, DIS_X64_SUFFIX | DIS_X64_BYTE, "out", { DIS_X64_OP_Ib, DIS_X64_OP_AL, DIS_X64_OP_NONE }, 0 },
+	{ 0xE7, DIS_X64_SUFFIX | DIS_X64_NO_64, "out", { DIS_X64_OP_Ib, DIS_X64_OP_rAX, DIS_X64_OP_NONE }, 0 },
 	{ 0xE8, 0, "call", { DIS_X64_OP_Jz, DIS_X64_OP_NONE, DIS_X64_OP_NONE }, 0 },
 	{ 0xE9, 0, "jmp", { DIS_X64_OP_Jz, DIS_X64_OP_NONE, DIS_X64_OP_NONE }, 0 },
 	{ 0xEB, 0, "jmp", { DIS_X64_OP_Jb, DIS_X64_OP_NONE, DIS_X64_OP_NONE }, 0 },
+	{ 0xEC, DIS_X64_SUFFIX | DIS_X64_BYTE, "in", { DIS_X64_OP_AL, DIS_X64_OP_DX, DIS_X64_OP_NONE }, 0 },
+	{ 0xED, DIS_X64_SUFFIX | DIS_X64_NO_64, "in", { DIS_X64_OP_rAX, DIS_X64_OP_DX, DIS_X64_OP_NONE }, 0 },
+	{ 0xEE, DIS_X64_SUFFIX | DIS_X64_BYTE, "out", { DIS_X64_OP_DX, DIS_X64_OP_AL, DIS_X64_OP_NONE }, 0 },
+	{ 0xEF, DIS_X64_SUFFIX | DIS_X64_NO_64, "out", { DIS_X64_OP_DX, DIS_X64_OP_rAX, DIS_X64_OP_NONE }, 0 },
 	{ 0xF4, 0, "hlt", { DIS_X64_OP_NONE, DIS_X64_OP_NONE, DIS_X64_OP_NONE }, 0 },
 	{ 0xF5, 0, "cmc", { DIS_X64_OP_NONE, DIS_X64_OP_NONE, DIS_X64_OP_NONE }, 0 },
 	{ 0xF6, DIS_X64_MODRM | DIS_X64_GROUP | DIS_X64_SUFFIX | DIS_X64_BYTE, NULL, { DIS_X64_OP_Eb, DIS_X64_OP_NONE, DIS_X64_OP_NONE }, DIS_X64_GROUP_3B },

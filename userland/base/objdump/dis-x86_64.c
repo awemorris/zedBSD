@@ -160,6 +160,11 @@ static const char *const x64_names_debug[8] = {
 	"dr0", "dr1", "dr2", "dr3", "dr4", "dr5", "dr6", "dr7"
 };
 
+/* The segment registers, in the order of their hardware numbers. */
+static const char *const x64_names_segment[6] = {
+	"es", "cs", "ss", "ds", "fs", "gs"
+};
+
 /* The x87 registers, as an operand. */
 static const char *const x64_names_x87[8] = {
 	"st(0)", "st(1)", "st(2)", "st(3)", "st(4)", "st(5)", "st(6)", "st(7)"
@@ -522,6 +527,8 @@ x64_read_instruction(
 	if ((row->flags & DIS_X64_NEED_W) != 0 && instruction->operand_size != 8)
 		return -1;
 	if ((row->flags & DIS_X64_NO_16) != 0 && instruction->operand_size == 2)
+		return -1;
+	if ((row->flags & DIS_X64_NO_64) != 0 && instruction->operand_size == 8)
 		return -1;
 
 	/* Refuses the operands that the kind of the ModRM operand or the register number does not allow. */
@@ -995,14 +1002,16 @@ x64_resolve_x87(
 
 /*
  * Checks the operands against the ModRM byte: an operand that is only a register
- * is not memory, a control register is one that exists, and a debug register is
- * one of the eight.
+ * is not memory, a control register is one that exists, a debug register is one
+ * of the eight, and a segment register is one of the six (and not cs when the
+ * instruction loads it).
  *
  * Returns 0, or -1 when an operand cannot be.
  *
  * Values referenced: [SDM3] Vol. 3A Section 2.5 (Control Registers: CR0, CR2,
  * CR3, CR4 and CR8 in 64-bit mode) and Vol. 3B Section 20.2 (Debug Registers:
- * DR0 to DR7).
+ * DR0 to DR7); [SDM2] Vol. 2 MOV instruction page (the segment registers, and
+ * CS is not loaded).
  */
 static int
 x64_check_operands(
@@ -1032,6 +1041,14 @@ x64_check_operands(
 		/* The debug registers are the eight DR0 to DR7, so REX.R has nothing to add. */
 		if (kind == DIS_X64_OP_Dr && (instruction->rex & 4) != 0)
 			return -1;
+
+		/* The segment registers are six, and cs (1) is never the destination, which is the first operand. */
+		if (kind == DIS_X64_OP_Sw) {
+			if (instruction->reg > 5)
+				return -1;
+			if (index == 0 && instruction->reg == 1)
+				return -1;
+		}
 	}
 
 	/* Succeeded: the operands can be. */
@@ -1630,8 +1647,8 @@ x64_write_operand(
 
 /*
  * Writes an operand of an SSE, MMX, x87 or system instruction: a register of the
- * reg field or of the rm field (which may be memory), a control or debug
- * register, or a fixed register.
+ * reg field or of the rm field (which may be memory), a control, debug or
+ * segment register, or a fixed register.
  *
  * Returns 1 when the kind is one of these and the operand is written, 0 when it is not.
  *
@@ -1701,6 +1718,12 @@ x64_write_vector_operand(
 		return 1;
 	}
 
+	/* The segment registers. */
+	if (kind == DIS_X64_OP_Sw) {
+		x64_text_register(text, x64_names_segment[instruction->reg]);
+		return 1;
+	}
+
 	/* The x87 registers and the accumulator that the status word goes to. */
 	if (kind == DIS_X64_OP_ST0) {
 		x64_text_register(text, "st");
@@ -1714,6 +1737,12 @@ x64_write_vector_operand(
 
 	if (kind == DIS_X64_OP_AX) {
 		x64_text_register(text, "ax");
+		return 1;
+	}
+
+	/* The register that holds the number of a port. */
+	if (kind == DIS_X64_OP_DX) {
+		x64_text_register(text, "dx");
 		return 1;
 	}
 
