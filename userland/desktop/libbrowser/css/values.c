@@ -1627,6 +1627,7 @@ static size_t values_math_term_end(const struct css_token *tokens, size_t limit,
 static size_t values_math_put(const struct css_token *span, size_t used, const struct values_fixed *fixed, int nested, struct css_token *out, size_t made);
 static int values_angle(const struct css_token *token, float *degrees);
 static int values_oblique_angle(const struct css_token *tokens, size_t count, int *keyword);
+static int values_oblique_degrees(const struct css_token *tokens, size_t count, float *degrees);
 static int values_rotate_part(const struct values_part *part, int *kind, float *number);
 static size_t values_skip_space(const struct css_token *tokens, size_t count, size_t index);
 static int values_calc_constant(const struct css_token *token, float *number);
@@ -16653,18 +16654,34 @@ values_oblique_angle(
 	size_t count,
 	int *keyword)
 {
-	struct values_fixed fixed;
 	float degrees;
+	int error;
+
+	/* The angle, of which only zero is upright. */
+	error = values_oblique_degrees(tokens, count, &degrees);
+	if (error != 0)
+		return error;
+	*keyword = degrees != 0.0f;
+	return 0;
+}
+
+/* Reads the angle after oblique in font-style, as values_oblique_angle does, in degrees. */
+static int
+values_oblique_degrees(
+	const struct css_token *tokens,
+	size_t count,
+	float *degrees)
+{
+	struct values_fixed fixed;
 	int error;
 
 	/* One angle token, which must be in range. */
 	if (count == 1U) {
-		error = values_angle(&tokens[0], &degrees);
+		error = values_angle(&tokens[0], degrees);
 		if (error != 0)
 			return error;
-		if (degrees < -90.0f || degrees > 90.0f)
+		if (*degrees < -90.0f || *degrees > 90.0f)
 			return EINVAL;
-		*keyword = degrees != 0.0f;
 		return 0;
 	}
 
@@ -16674,7 +16691,35 @@ values_oblique_angle(
 		return error;
 	if (fixed.type != VALUES_FIXED_ANGLE)
 		return EINVAL;
-	*keyword = fixed.value != 0.0;
+	*degrees = (float)fixed.value;
+	return 0;
+}
+
+/*
+ * Reads the angle that may follow oblique in a font shorthand: after any white space, the tokens up to the next white
+ * space outside brackets, read as font-style reads them.  Returns 0 with used past the angle and the angle in degrees,
+ * or EINVAL when those tokens are not such an angle.
+ */
+int
+css_font_oblique_angle(
+	const struct css_token *tokens,
+	size_t count,
+	size_t *used,
+	float *degrees)
+{
+	size_t first;
+	size_t end;
+	int error;
+
+	/* The run of tokens that would be the angle. */
+	first = values_skip_space(tokens, count, 0);
+	if (first >= count)
+		return EINVAL;
+	end = first + values_split_at(tokens + first, count - first, CSS_TOKEN_WHITESPACE, 0);
+	error = values_oblique_degrees(tokens + first, end - first, degrees);
+	if (error != 0)
+		return error;
+	*used = end;
 	return 0;
 }
 
