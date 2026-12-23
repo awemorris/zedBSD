@@ -4247,14 +4247,15 @@ cascade_paint_color(
 
 /*
  * The font size of the parent a font size is measured from: the one the parent goes to (its transitions left out), or the one it
- * shows while the size the element shows is measured.
+ * shows while the size the element shows is measured.  A style no commit follows (no record: a copy, a pseudo-element) runs no
+ * transition of its own, so it always shows what its parent shows.
  */
 static float
 cascade_parent_font(
 	const struct css_engine *engine,
 	const struct css_style *parent)
 {
-	return engine->work.font_parent_shown ? parent->font_size : parent->font_size_target;
+	return engine->work.font_parent_shown || engine->work.record == NULL ? parent->font_size : parent->font_size_target;
 }
 
 /* The line height of a style in pixels (the lh unit): a number scales the font size, and normal is a little over one. */
@@ -4546,7 +4547,8 @@ cascade_compute(
 	 * measured from the one the parent shows, by the same declarations (the family applied twice is the same).
 	 */
 	font_shown = 0.0f;
-	if (pseudo == CSS_PSEUDO_ELEMENT_NONE && !engine->work.visited_pass && parent != NULL && parent->font_size != parent->font_size_target) {
+	if (pseudo == CSS_PSEUDO_ELEMENT_NONE && !engine->work.visited_pass && engine->work.record != NULL && parent != NULL &&
+	    parent->font_size != parent->font_size_target) {
 		font_target = style->font_size;
 		font_keyword = style->font_size_keyword;
 		style->font_size = engine->work.zoom_rel != 1.0f ? parent->font_size * engine->work.zoom_rel : parent->font_size;
