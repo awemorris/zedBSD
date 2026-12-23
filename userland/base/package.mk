@@ -215,6 +215,14 @@ STANDALONE_SINGLE_PROGRAMS :=
 STANDALONE_ROOT_FILES :=
 STANDALONE_ROOT_NEEDS :=
 
+# The files the package is made from, and the header lists of its objects,
+# which the declarations collect for the record of its inputs.  A Makefile
+# whose own rule reads a file outside its directory, or one more than three
+# directories below it, adds the file to STANDALONE_INPUTS (as a path from
+# the top of the tree, or an absolute one).
+STANDALONE_INPUTS :=
+STANDALONE_HEADER_LISTS :=
+
 #
 # Whether a program goes into the single program: (1) type, (2) mode.  A
 # program of a package named there goes in when it runs with its caller's
@@ -411,6 +419,8 @@ STANDALONE_OBJ_DIR_$(1) = $$(STANDALONE_WORK_DIR_$(1))/obj
 STANDALONE_FLAGS_STAMP_$(1) = $$(STANDALONE_WORK_DIR_$(1))/.flags
 STANDALONE_SOURCES_$(1) := $(4) $(if $(filter program,$(7)),$(call standalone_extra_sources,$(1),$(3),$(5)))
 STANDALONE_OBJECTS_$(1) = $$(foreach src,$$(STANDALONE_SOURCES_$(1)),$$(STANDALONE_OBJ_DIR_$(1))/$$(if $$(filter /%,$$(src)),_abs)$$(src:.c=.o))
+STANDALONE_INPUTS += $$(STANDALONE_SOURCES_$(1))
+STANDALONE_HEADER_LISTS += $$(STANDALONE_OBJECTS_$(1):.o=.d)
 STANDALONE_SO_LIST_$(1) := $(foreach req,$(5),$(call standalone_required_so,$(req)))
 
 # The object compile and link settings of the type (a static class program is
@@ -646,6 +656,7 @@ standalone_data_origin = $(patsubst $(REPO_ROOT)/%,%,$(abspath $(if $(filter /%,
 define STANDALONE_DATA_RULE
 STANDALONE_DATA_OUTPUTS_$(1) += $$(STANDALONE_BUILD_DIR)$(2)
 STANDALONE_ROOT_FILES += $(2):$(call standalone_data_mode,$(2)):$(patsubst /%,%,$(2)):$(call standalone_data_origin,$(3))
+STANDALONE_INPUTS += $(call standalone_data_origin,$(3))
 $$(STANDALONE_BUILD_DIR)$(2): $(if $(filter /%,$(3)),$(3),$$(REPO_ROOT)/$(3)) Makefile
 	$$(call standalone_log,DATA,$(2))
 	$$(Q)mkdir -p "$$(@D)"
@@ -689,7 +700,7 @@ $(foreach prog,$(PROGS),$(eval $(call STANDALONE_RULES,$(prog),$(prog),$($(prog)
 .PHONY: all build install clean FORCE
 FORCE:
 
-all: build standalone-package-record
+all: build standalone-package-record standalone-input-record
 
 # The sources are prepared before anything a declaration adds to build.
 build: patch
@@ -788,6 +799,34 @@ STANDALONE_ROOT_RECORD_TMP := $(STANDALONE_PACKAGE_DIR)/root-files.tmp.$(shell e
 standalone-package-record: build | $(STANDALONE_PACKAGE_DIR)
 	$(if $(STANDALONE_DRY_RUN),,$(file >$(STANDALONE_ROOT_RECORD_TMP),$(STANDALONE_ROOT_RECORD)))
 	$(Q)mv -f "$(STANDALONE_ROOT_RECORD_TMP)" "$(STANDALONE_PACKAGE_DIR)/root-files"
+
+#
+# The record of the files this package is made from (inputs), a path from the
+# top of the tree on each line: its sources and data, the headers its objects
+# include (the compiler's lists end the name of each with a colon) and the
+# makefiles read.  The top-level build runs this make again when one of them
+# changes or is gone (mk/userland.mk), wherever it is.  What is made in the
+# build directory, and what is outside the tree, is left out.  The two lists
+# it is made from stay beside it.
+#
+STANDALONE_INPUT_RECORD := $(STANDALONE_PACKAGE_DIR)/inputs
+STANDALONE_INPUT_MAKE := $(shell echo $$PPID)
+STANDALONE_INPUT_MAKEFILES = $(filter-out $(abspath $(STANDALONE_CONFIG)),$(abspath $(filter %.mk %Makefile,$(MAKEFILE_LIST))))
+
+.PHONY: standalone-input-record
+standalone-input-record: build | $(STANDALONE_PACKAGE_DIR)
+	$(if $(STANDALONE_DRY_RUN),,$(file >$(STANDALONE_INPUT_RECORD).names.$(STANDALONE_INPUT_MAKE),$(STANDALONE_INPUTS) $(STANDALONE_INPUT_MAKEFILES)))
+	$(if $(STANDALONE_DRY_RUN),,$(file >$(STANDALONE_INPUT_RECORD).lists.$(STANDALONE_INPUT_MAKE),$(STANDALONE_HEADER_LISTS)))
+	$(Q)mv -f "$(STANDALONE_INPUT_RECORD).names.$(STANDALONE_INPUT_MAKE)" "$(STANDALONE_INPUT_RECORD).names"
+	$(Q)mv -f "$(STANDALONE_INPUT_RECORD).lists.$(STANDALONE_INPUT_MAKE)" "$(STANDALONE_INPUT_RECORD).lists"
+	$(Q){ tr ' ' '\n' < "$(STANDALONE_INPUT_RECORD).names"; \
+		xargs cat /dev/null < "$(STANDALONE_INPUT_RECORD).lists" | sed -n -e '/^\//!s,^,$(CURDIR)/,' -e 's/:$$//p'; } | \
+		awk -v top="$(REPO_ROOT)/" -v made="$(STANDALONE_BUILD_DIR)/" ' \
+			$$0 == "" || index($$0, made) == 1 { next } \
+			index($$0, top) == 1 { $$0 = substr($$0, length(top) + 1) } \
+			index($$0, "/") != 1 && index($$0, "build/") != 1 { print }' | \
+		LC_ALL=C sort -u > "$(STANDALONE_INPUT_RECORD).tmp.$(STANDALONE_INPUT_MAKE)"
+	$(Q)mv -f "$(STANDALONE_INPUT_RECORD).tmp.$(STANDALONE_INPUT_MAKE)" "$(STANDALONE_INPUT_RECORD)"
 
 #
 # The record of the programs this package puts in the single program,

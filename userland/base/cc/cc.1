@@ -882,6 +882,17 @@ is not used because nothing is linked, stay warnings; for the assembler there
 is
 .BR \-Wa,\-\-fatal\-warnings .
 .TP
+.B \-Wno-error
+Take back an earlier
+.BR \-Werror :
+the warnings stay warnings.
+The last of the two options wins.
+The errors of
+.B \-pedantic-errors
+and of
+.B \-Werror=newline-eof
+are not changed.
+.TP
 .B \-Wnewline-eof
 Warn about a file (not a system header) whose last line does not end in a
 newline, without
@@ -1160,7 +1171,13 @@ Each directory is searched in turn for
 and then
 .BI lib name .a
 (only the archive when the link is static or makes a relocatable object with
-.BR \-r ):
+.BR \-r ,
+or after the linker's
+.B \-Bstatic
+in
+.B \-Wl,
+or
+.BR \-Xlinker ):
 first the
 .B \-L
 directories in the order they are written, then the
@@ -1310,6 +1327,25 @@ The words are read by the linker's own option reader, in the order of the
 operands, and a word the linker does not know is an error (see
 .BR ld (1)).
 They have no use when the link is not done, and are left alone then.
+.IP
+The word
+.BI \-l name\fR,
+or
+.B \-l
+with the name in the word after it, is the driver's own
+.B \-l
+at that place.
+The words
+.B \-static
+and
+.B \-\-static
+mean
+.BR \-Bstatic ,
+which makes the
+.B \-l
+operands after it take archives, and not the
+.B \-static
+of the driver.
 .IP
 In a command that links, the word
 .B \-\-version
@@ -1798,6 +1834,18 @@ The start file is put in front, and the default libraries behind them all:
 for a dynamic link the shared C library, and for a static link the archives of
 the mathematics library, the C library and the compiler run-time library, read
 as one group.
+A
+.B \-Wl,\-Bstatic
+is about the
+.B \-l
+operands after it, up to a
+.B \-Wl,\-Bdynamic
+or a
+.B \-Wl,\-\-pop\-state
+that takes it back, and not about the default libraries: when it is still in
+force after the last operand,
+.B \-Bdynamic
+is put in the link before them.
 The start file and the default libraries are left out by
 .BR \-nostartfiles ,
 .B \-nodefaultlibs

@@ -31,7 +31,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
-/* The exit status of a command that could not run at all. */
+/* The exit status of every failure but that of a member that could not be extracted. */
 #define TAR_FATAL	2
 
 /* How many operands room is made for at first. */
@@ -161,7 +161,6 @@ static int tar_start_filter(const char *option, int input, int output, pid_t *fi
 static int tar_wait_children(const struct tar_children *children);
 static void tar_drain(FILE *file);
 static int tar_change_directory(const char *directory);
-static void tar_trim_slashes(char *path);
 
 /*
  * Runs the tar command.
@@ -179,7 +178,7 @@ tar_main(
 
 	/* The engine's messages and patterns speak tar. */
 	program_name = "tar";
-	pattern_selects_subtree = 1;
+	pattern_is_name = 1;
 
 	/* Starts with nothing asked and no operand. */
 	memset(&command, 0, sizeof(command));
@@ -264,7 +263,7 @@ tar_main(
 	/* The operands are no longer needed. */
 	tar_free_items(command.items, command.item_count);
 
-	/* Reports the outcome: 0, 1 when a member failed, 2 when the command could not run. */
+	/* Reports the outcome: 0, 1 when a member could not be extracted, 2 for any other failure. */
 	return status;
 }
 
@@ -984,8 +983,12 @@ tar_create(
 	if (waited != 0)
 		return TAR_FATAL;
 
-	/* Reports the outcome: 0, or 1 when a member could not be archived. */
-	return exit_status;
+	/* Reports a file that could not be archived; the others are in the archive. */
+	if (exit_status != 0)
+		return TAR_FATAL;
+
+	/* Succeeded: every file is in the archive. */
+	return 0;
 }
 
 /* Adds the operands to the end of an existing archive, or to a new one. */
@@ -1066,8 +1069,12 @@ tar_append(
 		exit_status = 1;
 	}
 
-	/* Reports the outcome: 0, or 1 when a member could not be archived. */
-	return exit_status;
+	/* Reports a file that could not be archived; the others are in the archive. */
+	if (exit_status != 0)
+		return TAR_FATAL;
+
+	/* Succeeded: every file is in the archive. */
+	return 0;
 }
 
 /*
@@ -1124,8 +1131,7 @@ tar_read(
 			continue;
 		}
 
-		/* A name selects that member, and the members under it; a slash after it changes nothing. */
-		tar_trim_slashes(command->items[index].value);
+		/* A name selects that member, and the members under it. */
 		patterns[pattern_count] = command->items[index].value;
 		pattern_count++;
 	}
@@ -1481,19 +1487,4 @@ tar_change_directory(
 
 	/* Succeeded: the operands after it are relative to it. */
 	return 0;
-}
-
-/* Removes the slashes at the end of a path, keeping a path that is only slashes. */
-static void
-tar_trim_slashes(
-	char *path)
-{
-	size_t length;
-
-	/* Drops each slash at the end, down to the first character. */
-	length = strlen(path);
-	while (length > 1U && path[length - 1U] == '/') {
-		length--;
-		path[length] = '\0';
-	}
 }

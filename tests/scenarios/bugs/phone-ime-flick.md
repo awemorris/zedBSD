@@ -27,4 +27,5 @@ AAT の image。helper が `~/Documents/Phone` に連絡先 2 つ（Ben・Aiko�
 1・2・3 の全部。どれかが無ければ BUG-203 か BUG-204 の再現（fail、note に段）。
 
 ## 注記
+OSK の文字・label・key の番号・場所・候補の行（`text=`・`code=`・`word=`・`reading=`・`crect` など）は、compositor を `--log-frames` で起動した時だけ log に出る。
 Mailer・Calendar の欄は T1-260・T1-317 で確認済み（ticket）。実機の画面 keyboard の flick は touch screen の UAT。 helper は `plan/tools/aat/scenarios/helpers_bugs.py`、一覧と読み方は `plan/agents/bug-ui-sweep-20261008.md`（q911）。

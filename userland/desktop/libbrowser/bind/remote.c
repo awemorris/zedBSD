@@ -804,10 +804,12 @@ bind_window_request_navigation(
 	const char *referrer,
 	int referrer_policy,
 	const char *url,
-	int replace)
+	int replace,
+	const char *rules)
 {
 	char *copy;
 	char *from;
+	char *carried;
 	int started;
 	int status;
 
@@ -817,7 +819,7 @@ bind_window_request_navigation(
 
 	/* A frame's, which replaces the frame's entry when asked to. */
 	if (window->frame != NULL) {
-		status = bind_frame_navigate(window, initiator, referrer, referrer_policy, url, strlen(url), &started);
+		status = bind_frame_navigate(window, initiator, referrer, referrer_policy, url, strlen(url), rules, &started);
 		if (status == 0 && started)
 			bind_session_ask(window->frame, replace);
 		return status;
@@ -826,11 +828,15 @@ bind_window_request_navigation(
 	/* A top-level window's, which the program takes (bind_take_navigation). */
 	copy = strdup(url);
 	from = initiator != NULL ? strdup(referrer != NULL ? referrer : "") : NULL;
-	if (copy == NULL || (initiator != NULL && from == NULL)) {
+	carried = rules != NULL ? strdup(rules) : NULL;
+	if (copy == NULL || (initiator != NULL && from == NULL) || (rules != NULL && carried == NULL)) {
 		free(copy);
 		free(from);
+		free(carried);
 		return ENOMEM;
 	}
+	free(window->top_navigation_rules);
+	window->top_navigation_rules = carried;
 	free(window->top_navigation);
 	free(window->top_navigation_post);
 	window->top_navigation_post = NULL;

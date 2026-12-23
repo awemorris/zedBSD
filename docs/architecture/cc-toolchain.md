@@ -33,8 +33,8 @@ The `c17` program is the POSIX utility of that name; the others for later and
 earlier revisions are conveniences with the same shape. The six driver
 programs differ only in their `main`, which names the defaults to apply
 (`driver/ccd_c89.c` and its siblings). An argument `@file` of a driver
-program, and of `ar`, is replaced by the arguments written in the file, by
-the rules of GCC's response files; `cpp`, `as` and `ld` take no such
+program, and of `cpp` and `ar`, is replaced by the arguments written in the
+file, by the rules of GCC's response files; `as` and `ld` take no such
 arguments. When the file cannot be opened the argument stays an operand, and an
 operand that names no file is an error even in a command that would not use it
 (`cc -c @missing`), so that a build notices a response file that was not made.
@@ -59,8 +59,13 @@ them.
 together with the options and the inputs it hands to the linker, word by word,
 so the line is the link that is done: the words of `-Wl,` and `-Xlinker` stand
 in it where they stood among the operands, and `ld` makes the same output from
-it. Only an object that was compiled in the same command has no file to name;
-it is written `<memory:name>`.
+it. The driver looks up `-l` names itself, so it asks the linker's code, at each
+`-l`, whether the words before it (`-Bstatic`, `-Bdynamic`, `--push-state`,
+`--pop-state`) leave only an archive. Those words are about the libraries of
+the command: when `-Bstatic` is still in force after the last operand, the
+driver puts a `-Bdynamic` of its own in the link before the OpenMP runtime and
+the default libraries. Only an object that was compiled in the same command has
+no file to name; it is written `<memory:name>`.
 
 ## Structure
 

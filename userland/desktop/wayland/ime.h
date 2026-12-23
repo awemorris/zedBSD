@@ -188,6 +188,8 @@ int kwl_text_input_request(struct kwl_object *object, uint32_t opcode, const uns
 void kwl_text_input_object_gone(struct kwl_object *object);
 void kwl_text_input_focus(struct kwl_server *server, struct kwl_object *previous);
 struct kwl_text_input *kwl_text_input_current(struct kwl_server *server);
+int kwl_text_input_secret(struct kwl_server *server);
+int kwl_text_input_enabled(struct kwl_server *server);
 void kwl_text_input_deliver(struct kwl_text_input *input, const char *preedit, int32_t begin, int32_t end, const char *commit, uint32_t before, uint32_t after);
 
 /* input-method.c */

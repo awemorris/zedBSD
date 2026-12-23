@@ -174,6 +174,14 @@ struct kwl_cursor_box {
 	unsigned stop;
 	unsigned parked;
 	unsigned failed;
+	/*
+	 * Whether the cursor thread's log keeps quiet: log_quiet while a
+	 * secret is typed (no line), place_hidden while the pointer's place is
+	 * one not to say (input-secret.c).  The main thread writes both under
+	 * the lock; the cursor thread reads them there before it logs.
+	 */
+	unsigned log_quiet;
+	unsigned place_hidden;
 	const struct kwl_import *copies[KWL_CURSOR_COPIES];
 	unsigned pins[KWL_CURSOR_COPIES];
 	unsigned copy_wanted;

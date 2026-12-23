@@ -68,6 +68,15 @@ struct media_decoder_ops {
 	int (*gpu_hold)(void *state, unsigned hold);
 	int (*room)(const void *state);
 	void (*gpu_info)(const void *state, unsigned *hold, int *gpu);
+
+	/*
+	 * Optional.  unseen tells that the pictures the CPU is to hold whose
+	 * time is before before_us are not looked at (INT64_MIN: all are), so
+	 * the back end may leave their pixels where they were decoded and not
+	 * give them out; *passed receives how many it did so with since the
+	 * last call.  Returns 0 or an errno value.
+	 */
+	int (*unseen)(void *state, int64_t before_us, unsigned *passed);
 };
 
 /* The pictures held at once a program asked the GPU's decoders for (media_decoder_gpu_pictures), zero for none. */
@@ -75,6 +84,9 @@ unsigned media_decoder_gpu_hold(void);
 
 /* Opens a decoder for a track as media_decoder_open does, its back end's threads made through threads (NULL: the system's); the engine's path. */
 int media_decoder_open_threads(const struct media_track *track, const struct media_threads *threads, struct media_decoder **decoder);
+
+/* Tells a decoder's back end the time before which no picture is looked at (media_decoder_ops.unseen); ENOTSUP for one without it. */
+int media_decoder_unseen(struct media_decoder *decoder, int64_t before_us, unsigned *passed);
 
 /*
  * A retained native picture owns its backend operation table and CPU representation until the last reference is let go

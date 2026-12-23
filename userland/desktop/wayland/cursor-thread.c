@@ -28,6 +28,7 @@
  */
 
 #include "cursor-thread.h"
+#include "secret-log.h"
 #include "threads.h"
 
 #include <signal.h>
@@ -66,6 +67,8 @@ struct cursor_snapshot {
 	int32_t hotspot_x;
 	int32_t hotspot_y;
 	unsigned show;
+	unsigned log_quiet;
+	unsigned place_hidden;
 	int pin;
 };
 
@@ -202,6 +205,8 @@ kwl_cursor_thread_step(
 	snapshot.hotspot_x = cursor->box->hotspot_x;
 	snapshot.hotspot_y = cursor->box->hotspot_y;
 	snapshot.show = cursor->box->show;
+	snapshot.log_quiet = cursor->box->log_quiet;
+	snapshot.place_hidden = cursor->box->place_hidden;
 
 	/*
 	 * A copy of a client's cursor is pinned while this step may read it,
@@ -456,6 +461,8 @@ cursor_present(
 	uint64_t spent;
 	uint64_t started_us;
 	uint64_t ended_us;
+	char place[KWL_SECRET_PLACE];
+	const char *at;
 	VkResult result;
 	VkResult presented;
 	unsigned copied;
@@ -646,10 +653,10 @@ cursor_present(
 	pthread_mutex_unlock(&cursor->box->lock);
 
 	/* The frame log ties the present to the report it shows (no lock is held). */
-	if (cursor->log) {
-		printf("KWL CURSOR_PLANE present x=%d y=%d copy=%u event_us=%llu present_cycles=%llu at_us=%llu\n",
-		       x,
-		       y,
+	if (cursor->log && !snapshot->log_quiet) {
+		at = kwl_secret_place(place, (int)snapshot->place_hidden, x, y);
+		printf("KWL CURSOR_PLANE present%s copy=%u event_us=%llu present_cycles=%llu at_us=%llu\n",
+		       at,
 		       stats.copies,
 		       (unsigned long long)snapshot->event_us,
 		       (unsigned long long)spent,

@@ -201,6 +201,7 @@ kwl_edit_action(
 	struct kwl_server *server,
 	unsigned action)
 {
+	int secret;
 	const struct edit_keys *keys;
 	struct kwl_object *window;
 	struct kwl_object *edit;
@@ -217,8 +218,10 @@ kwl_edit_action(
 
 	/* The focused window, and its edit object if it has one. */
 	edit = edit_focused(server, &window);
+	secret = kwl_input_secret(server);
 	if (window == NULL) {
-		printf("KWL EDIT action=%s via=none reason=no-focus\n", edit_names[action]);
+		if (!secret)
+			printf("KWL EDIT action=%s via=none reason=no-focus\n", edit_names[action]);
 		return ENOENT;
 	}
 
@@ -226,7 +229,8 @@ kwl_edit_action(
 	if (edit != NULL && (edit->edit_actions & (1U << action)) != 0U) {
 		word = action;
 		(void)kwl_emit(edit->client, edit->id, EDIT_EVENT_ACTION, &word, sizeof(word));
-		printf("KWL EDIT action=%s via=protocol surface=%u app=%s\n", edit_names[action], window->id, window->app_id);
+		if (!secret)
+			printf("KWL EDIT action=%s via=protocol surface=%u app=%s\n", edit_names[action], window->id, window->app_id);
 		return 0;
 	}
 
@@ -240,7 +244,8 @@ kwl_edit_action(
 		with = keys->terminal_modifiers;
 	}
 	if (key == 0U) {
-		printf("KWL EDIT action=%s via=none reason=no-keys surface=%u app=%s\n", edit_names[action], window->id, window->app_id);
+		if (!secret)
+			printf("KWL EDIT action=%s via=none reason=no-keys surface=%u app=%s\n", edit_names[action], window->id, window->app_id);
 		return ENOTSUP;
 	}
 
@@ -254,8 +259,9 @@ kwl_edit_action(
 	server->modifiers = modifiers;
 	kwl_seat_modifiers(server);
 
-	/* Succeeded: the keys were sent. */
-	printf("KWL EDIT action=%s via=keys key=%u modifiers=0x%x terminal=%d surface=%u app=%s\n", edit_names[action], key, with, terminal, window->id, window->app_id);
+	/* Succeeded: the keys were sent (their line not while a secret is typed, input-secret.c). */
+	if (!secret)
+		printf("KWL EDIT action=%s via=keys key=%u modifiers=0x%x terminal=%d surface=%u app=%s\n", edit_names[action], key, with, terminal, window->id, window->app_id);
 	return 0;
 }
 

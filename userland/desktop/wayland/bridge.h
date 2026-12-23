@@ -91,6 +91,9 @@ void kwl_bridge_gpu_done(struct kwl_bridge *bridge, uint64_t microseconds);
  */
 void kwl_bridge_tick(struct kwl_server *server);
 
+/* Drops the statistics' counts without saying them (a secret's typing, input-secret.c). */
+void kwl_bridge_forget(struct kwl_server *server);
+
 /* Tells whether the bridge lays the cursor itself (1 while it is open, a drag included), else 0. */
 int kwl_bridge_cursor_takes(const struct kwl_server *server);
 

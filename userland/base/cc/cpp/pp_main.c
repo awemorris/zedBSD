@@ -19,8 +19,14 @@
 #include <limits.h>
 
 #include "lib/zc.h"
+#include "lib/zc_args.h"
 #include "lib/zc_target.h"
 #include "cpp/pp.h"
+
+/*
+ * The size of the message of a response file that cannot be used.
+ */
+#define ARGUMENT_MESSAGE_SIZE	1024U
 
 /*
  * Which language an input is taken to be: by its name's suffix, or as
@@ -80,6 +86,7 @@ enum option_kind {
 	OPTION_NO_TRIGRAPHS,
 	OPTION_ANSI,
 	OPTION_WARNINGS_ARE_ERRORS,
+	OPTION_WARNINGS_ARE_NOT_ERRORS,
 	OPTION_TRADITIONAL,
 	OPTION_VERBOSE,
 	OPTION_IDENTITY,
@@ -226,6 +233,7 @@ static const struct option_entry option_table[] = {
 	{ "-fno-trigraphs", 0, OPTION_NO_TRIGRAPHS },
 	{ "-ansi", 0, OPTION_ANSI },
 	{ "-Werror", 0, OPTION_WARNINGS_ARE_ERRORS },
+	{ "-Wno-error", 0, OPTION_WARNINGS_ARE_NOT_ERRORS },
 	{ "-Wnewline-eof", 0, OPTION_WARN_NEWLINE_EOF },
 	{ "-Wno-newline-eof", 0, OPTION_NO_WARN_NEWLINE_EOF },
 	{ "-Werror=newline-eof", 0, OPTION_NEWLINE_EOF_IS_ERROR },
@@ -279,6 +287,7 @@ static const struct language_entry language_table[] = {
 	{ "none", LANGUAGE_BY_SUFFIX }
 };
 
+static int run_program(int argc, char **argv);
 static int parse_arguments(int argc, char **argv, struct pp_options *options, const char **input, const char **output, int *line_markers, int *dump_macros, int *verbose, int *identity, struct dependency_request *dependencies, struct zc_diag *diag);
 static void usage(void);
 static int read_source_epoch(struct pp_options *options, struct zc_diag *diag);
@@ -296,14 +305,44 @@ static void apply_command_line(struct command_line *command, struct pp_options *
 static int is_assembler_name(const char *path);
 
 /*
- * Preprocesses the input named on the command line.
+ * Runs the cpp program on its arguments, with the @file ones read: the exit status.
+ */
+int
+main(
+	int argc,
+	char **argv)
+{
+	struct zc_args args;
+	struct zc_diag diag;
+	char message[ARGUMENT_MESSAGE_SIZE];
+	int status;
+
+	/* The @file arguments are read before anything is made of the words. */
+	status = zc_args_expand(&args, argc, argv, message, sizeof(message));
+	if (status != 0) {
+		zc_diag_init(&diag, "cpp", NULL);
+		zc_error(&diag, NULL, "%s", message);
+		usage();
+		return 2;
+	}
+
+	/* Preprocesses; the options and the file names point into the arguments, so these are freed behind it. */
+	status = run_program(args.count, args.values);
+	zc_args_free(&args);
+
+	/* Reports the exit status of the run. */
+	return status;
+}
+
+/*
+ * Preprocesses the input named on the command line: the exit status.
  *
  * The text goes to the output (the standard output unless a second operand
  * names a file).  It is written even when the input had errors; the exit
  * status says whether it did.
  */
-int
-main(
+static int
+run_program(
 	int argc,
 	char **argv)
 {
@@ -788,6 +827,11 @@ read_option(
 
 	case OPTION_WARNINGS_ARE_ERRORS:
 		diag->warnings_are_errors = 1;
+		break;
+
+	case OPTION_WARNINGS_ARE_NOT_ERRORS:
+		/* The last of -Werror and -Wno-error wins; the errors of -pedantic-errors and of -Werror=newline-eof stay. */
+		diag->warnings_are_errors = 0;
 		break;
 
 	case OPTION_TRADITIONAL:
@@ -1308,7 +1352,7 @@ usage(void)
 	      "           [-std=standard]\n", stderr);
 	fputs("           [-ansi] [-ffreestanding] [-fhosted] [-fopenmp] [-fno-openmp]\n"
 	      "           [-trigraphs | -fno-trigraphs] [-pedantic] [-pedantic-errors]\n"
-	      "           [-Wpedantic | -Wno-pedantic] [-w] [-Werror]\n"
+	      "           [-Wpedantic | -Wno-pedantic] [-w] [-Werror | -Wno-error]\n"
 	      "           [-Wnewline-eof | -Wno-newline-eof]\n"
 	      "           [-Werror=newline-eof | -Wno-error=newline-eof]\n"
 	      "           [-v] [--version]\n"

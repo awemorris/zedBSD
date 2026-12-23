@@ -26,7 +26,7 @@ root で `service stop bluetoothd`（boot で rc.conf が起動した物を止�
 2. 操作: 10 秒待って撮る。
    確認事項: 周りの機器。正解: `KWL BT device address=0A:0B:0C:0D:0E:01 … paired=0` を含む行、頁の Other Devices に loopback の機器が並び、各々に Pair。確認方法: log、撮影。
 3. 操作: Other Devices の 0A:0B:0C:0D:0E:01 の Pair を click。compositor の窓が出たら撮り、窓の Pair を click。
-   確認事項: 数字の確認。正解: `ZSETTINGS BLUETOOTH ask kind=pair error=0`、`KWL BT ask kind=confirm id=N number=123456 own=1`、`KWL BT ask card …`・`KWL BT ask button=pair …`、
+   確認事項: 数字の確認。正解: `ZSETTINGS BLUETOOTH ask kind=pair error=0`、`KWL BT ask kind=confirm id=N own=1`（番号は log に出ない。窓の表示で確かめる）、`KWL BT ask card …`・`KWL BT ask button=pair …`、
    窓に機器の名前と 123456 と残り秒、Pair と Cancel。click の後 `KWL BT answer yes via=press error=0`、`KWL BT ask closed via=…`、`KWL BT result … error=0`、
    `ZSETTINGS BLUETOOTH result kind=pair errno=0`、頁の下に「The device is paired.」、01 が My Devices に移る。確認方法: log、撮影。
 4. 操作: 0A:0B:0C:0D:0E:07 の Pair を click。窓が出たら撮り、Esc。

@@ -27,7 +27,8 @@
  *    -Iuserland/desktop/wayland -no-pie -Wl,--unresolved-symbols=ignore-all \
  *    tests/wayland-opaque-view-host-test.c userland/desktop/wayland/shm.c \
  *    userland/desktop/wayland/compose-bind.c userland/desktop/wayland/draw-list.c \
- *    userland/desktop/wayland/batch.c -lvulkan -lm -pthread -o <out>
+ *    userland/desktop/wayland/batch.c \
+ *    userland/desktop/wayland/secret-log.c -lvulkan -lm -pthread -o <out>
  * VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.json <out>
  */
 
@@ -111,6 +112,23 @@ vkAllocateDescriptorSets(
 		return VK_ERROR_OUT_OF_POOL_MEMORY;
 	allocate = (PFN_vkAllocateDescriptorSets)vkGetDeviceProcAddr(device, "vkAllocateDescriptorSets");
 	return allocate(device, info, sets);
+}
+
+/* The presses' log is not under test: the option alone decides a frame's line. */
+int
+kwl_log_frames(
+	struct kwl_server *server)
+{
+	return server->log_frames != 0U;
+}
+
+/* Nothing secret is on the screen here. */
+int
+kwl_pointer_hidden(
+	struct kwl_server *server)
+{
+	(void)server;
+	return 0;
 }
 
 /*

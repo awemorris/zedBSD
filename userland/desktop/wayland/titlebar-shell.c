@@ -1228,8 +1228,8 @@ kwl_titlebar_field_input(
 {
 	struct shell_field *field;
 	struct kwl_object *surface;
-	const char *committed;
 	size_t length;
+	size_t preedit_length;
 	unsigned changed;
 
 	/* Only the field with the keyboard. */
@@ -1252,6 +1252,7 @@ kwl_titlebar_field_input(
 	}
 
 	/* The committed text in place of the selection. */
+	length = 0U;
 	if (commit != NULL && commit[0] != '\0') {
 		length = strlen(commit);
 		shell_field_insert(commit, length);
@@ -1264,11 +1265,9 @@ kwl_titlebar_field_input(
 		(void)snprintf(field->preedit, sizeof(field->preedit), "%s", preedit);
 	server->dirty = 1;
 
-	/* Logged for the tests. */
-	committed = "";
-	if (commit != NULL)
-		committed = commit;
-	printf("KWL TITLEBAR ime commit=%s preedit=%s text=%s\n", committed, field->preedit, field->text);
+	/* Logged for the tests: only the texts' lengths, never what is typed. */
+	preedit_length = strlen(field->preedit);
+	printf("KWL TITLEBAR ime commit=<%zu> preedit=<%zu> text=<%zu>\n", length, preedit_length, field->length);
 
 	/* The client and the input method hear a changed text. */
 	if (changed)
@@ -4175,7 +4174,7 @@ shell_suggest_apply(
 	field->length = length;
 	field->cursor = length;
 	field->anchor = length;
-	printf("KWL TITLEBAR suggestion chosen index=%d text=%s\n", index, field->text);
+	printf("KWL TITLEBAR suggestion chosen index=%d text=<%zu>\n", index, field->length);
 
 	/* The client hears it as typing (and the list goes with the old text). */
 	shell_field_changed(server);
