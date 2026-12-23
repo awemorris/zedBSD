@@ -1524,6 +1524,7 @@ static int values_hex_digit(uint16_t unit);
 static int values_rgb_function(const struct css_token *tokens, size_t count, uint32_t *color);
 static int values_hsl_function(const struct css_token *tokens, size_t count, uint32_t *color);
 static int values_light_dark_function(const struct css_token *tokens, size_t count, uint32_t *color);
+static int values_color_mix_function(const struct css_token *tokens, size_t count, uint32_t *color);
 static void values_wide_keyword(int property, const struct css_value *value, struct css_declaration *out, size_t *made);
 static int values_background(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
 static int values_background_layer(struct css_parse *parse, const struct css_token *tokens, size_t count, int last, struct values_bg_layer *layer);
@@ -2308,6 +2309,251 @@ values_color_text(
 	    (unsigned)(color & 0xffU), rounded);
 }
 
+/* The names of the color spaces, and the words of the hue interpolation methods. */
+static const struct values_keyword values_mix_spaces[] = {
+	{ "srgb", CSS_COLOR_SPACE_SRGB },
+	{ "srgb-linear", CSS_COLOR_SPACE_SRGB_LINEAR },
+	{ "display-p3", CSS_COLOR_SPACE_DISPLAY_P3 },
+	{ "display-p3-linear", CSS_COLOR_SPACE_DISPLAY_P3_LINEAR },
+	{ "a98-rgb", CSS_COLOR_SPACE_A98_RGB },
+	{ "prophoto-rgb", CSS_COLOR_SPACE_PROPHOTO_RGB },
+	{ "rec2020", CSS_COLOR_SPACE_REC2020 },
+	{ "xyz", CSS_COLOR_SPACE_XYZ_D65 },
+	{ "xyz-d65", CSS_COLOR_SPACE_XYZ_D65 },
+	{ "xyz-d50", CSS_COLOR_SPACE_XYZ_D50 },
+	{ "lab", CSS_COLOR_SPACE_LAB },
+	{ "lch", CSS_COLOR_SPACE_LCH },
+	{ "oklab", CSS_COLOR_SPACE_OKLAB },
+	{ "oklch", CSS_COLOR_SPACE_OKLCH },
+	{ "hsl", CSS_COLOR_SPACE_HSL },
+	{ "hwb", CSS_COLOR_SPACE_HWB },
+	{ NULL, 0 }
+};
+#define VALUES_HUE_SHORTER 0
+#define VALUES_HUE_LONGER 1
+#define VALUES_HUE_INCREASING 2
+#define VALUES_HUE_DECREASING 3
+static const struct values_keyword values_mix_hues[] = {
+	{ "shorter", VALUES_HUE_SHORTER },
+	{ "longer", VALUES_HUE_LONGER },
+	{ "increasing", VALUES_HUE_INCREASING },
+	{ "decreasing", VALUES_HUE_DECREASING },
+	{ NULL, 0 }
+};
+
+/*
+ * Reads one color of color-mix(): a color and an optional percentage (from 0 to 100, as a number or a calculation) in
+ * either order.  The percentage is -1 when it is absent.
+ */
+static int
+values_mix_part(
+	const struct css_token *tokens,
+	size_t count,
+	uint32_t *color,
+	double *percent)
+{
+	struct values_fixed fixed;
+	size_t first;
+	size_t length;
+	size_t rest;
+	int error;
+
+	/* The first component: a percentage, or the color. */
+	*percent = -1.0;
+	first = values_skip_space(tokens, count, 0);
+	if (first >= count)
+		return EINVAL;
+	length = values_function_length(tokens + first, count - first);
+	if (tokens[first].type == CSS_TOKEN_PERCENTAGE) {
+		*percent = tokens[first].number;
+	} else if (values_fixed_calc(tokens + first, length, &fixed) == 0 && fixed.type == VALUES_FIXED_PERCENT) {
+		/* A calculation is clamped to the range, where a literal out of it is an error. */
+		*percent = fmin(fmax(fixed.value, 0.0), 100.0);
+	} else {
+		/* The color first, and the percentage, if any, after it. */
+		rest = first + length;
+		error = css_parse_color(tokens + first, rest - first, color);
+		if (error != 0)
+			return error;
+		rest = values_skip_space(tokens, count, rest);
+		if (rest >= count)
+			return *color == CSS_CURRENT_COLOR ? EINVAL : 0;
+		length = values_function_length(tokens + rest, count - rest);
+		if (values_skip_space(tokens, count, rest + length) != count)
+			return EINVAL;
+		if (tokens[rest].type == CSS_TOKEN_PERCENTAGE)
+			*percent = tokens[rest].number;
+		else if (values_fixed_calc(tokens + rest, length, &fixed) == 0 && fixed.type == VALUES_FIXED_PERCENT)
+			*percent = fmin(fmax(fixed.value, 0.0), 100.0);
+		else
+			return EINVAL;
+		if (*percent < 0.0 || *percent > 100.0)
+			return EINVAL;
+		return *color == CSS_CURRENT_COLOR ? EINVAL : 0;
+	}
+
+	/* The percentage first, and the color after it. */
+	if (*percent < 0.0 || *percent > 100.0)
+		return EINVAL;
+	rest = values_skip_space(tokens, count, first + length);
+	if (rest >= count)
+		return EINVAL;
+	error = css_parse_color(tokens + rest, count - rest, color);
+	if (error != 0)
+		return error;
+	return *color == CSS_CURRENT_COLOR ? EINVAL : 0;
+}
+
+/*
+ * Parses color-mix([in <space> [<hue> hue]?,]? <color> <percentage>?, <color> <percentage>?): the two colors mixed in
+ * the space with their alpha premultiplied, the percentages normalized to sum to 100% (a sum below it scales the
+ * alpha).  The space is oklab when it is not named.  A color that is currentcolor is not supported: the mix of it is
+ * known only when the style is computed.
+ */
+static int
+values_color_mix_function(
+	const struct css_token *tokens,
+	size_t count,
+	uint32_t *color)
+{
+	const struct css_token *word;
+	uint32_t colors[2];
+	double channels[2][4];
+	double percents[2];
+	double weights[2];
+	double alpha;
+	double scale;
+	double delta;
+	size_t starts[3];
+	size_t ends[3];
+	size_t parts;
+	size_t index;
+	size_t at;
+	int depth;
+	int space;
+	int hue;
+	int hue_index;
+	int side;
+	int error;
+
+	/* The arguments between the commas outside nested functions: two colors, after a method or not. */
+	parts = 0;
+	depth = 0;
+	starts[0] = 1;
+	for (index = 1; index + 1U < count; index++) {
+		if (tokens[index].type == CSS_TOKEN_FUNCTION || tokens[index].type == CSS_TOKEN_OPEN_PAREN)
+			depth++;
+		else if (tokens[index].type == CSS_TOKEN_CLOSE_PAREN)
+			depth--;
+		else if (tokens[index].type == CSS_TOKEN_COMMA && depth == 0) {
+			if (parts >= 2U)
+				return EINVAL;
+			ends[parts++] = index;
+			starts[parts] = index + 1U;
+		}
+	}
+	ends[parts++] = count - 1U;
+
+	/* The method: in, the space, and for a polar space the hue interpolation method and hue. */
+	space = CSS_COLOR_SPACE_OKLAB;
+	hue = VALUES_HUE_SHORTER;
+	at = values_skip_space(tokens, ends[0], starts[0]);
+	if (parts == 3U) {
+		if (at >= ends[0] || !css_ident_equal(&tokens[at], "in"))
+			return EINVAL;
+		at = values_skip_space(tokens, ends[0], at + 1U);
+		if (at >= ends[0] || !values_keyword(values_mix_spaces, &tokens[at], &space))
+			return EINVAL;
+		at = values_skip_space(tokens, ends[0], at + 1U);
+		if (at < ends[0]) {
+			if (css_color_hue_index(space) < 0)
+				return EINVAL;
+			if (!values_keyword(values_mix_hues, &tokens[at], &hue))
+				return EINVAL;
+			at = values_skip_space(tokens, ends[0], at + 1U);
+			word = at < ends[0] ? &tokens[at] : NULL;
+			if (word == NULL || word->type != CSS_TOKEN_IDENT || !css_ident_equal(word, "hue") ||
+			    values_skip_space(tokens, ends[0], at + 1U) != ends[0])
+				return EINVAL;
+		}
+	} else if (parts != 2U || (at < ends[0] && css_ident_equal(&tokens[at], "in"))) {
+		return EINVAL;
+	}
+
+	/* The two colors with their percentages. */
+	for (side = 0; side < 2; side++) {
+		index = parts - 2U + (size_t)side;
+		error = values_mix_part(tokens + starts[index], ends[index] - starts[index], &colors[side], &percents[side]);
+		if (error != 0)
+			return error;
+	}
+
+	/* The percentages: one absent is the rest of the other, both absent are halves; a sum below 100% scales the alpha. */
+	if (percents[0] < 0.0 && percents[1] < 0.0) {
+		percents[0] = 50.0;
+		percents[1] = 50.0;
+	} else if (percents[0] < 0.0) {
+		percents[0] = 100.0 - percents[1];
+	} else if (percents[1] < 0.0) {
+		percents[1] = 100.0 - percents[0];
+	}
+	scale = (percents[0] + percents[1]) / 100.0;
+	if (scale <= 0.0) {
+		weights[0] = 0.5;
+		weights[1] = 0.5;
+	} else {
+		weights[0] = percents[0] / (scale * 100.0);
+		weights[1] = percents[1] / (scale * 100.0);
+	}
+	if (scale > 1.0)
+		scale = 1.0;
+
+	/* Both colors in the space; a hue missing on one side takes the other's. */
+	hue_index = css_color_hue_index(space);
+	for (side = 0; side < 2; side++) {
+		channels[side][0] = (double)((colors[side] >> 16) & 0xffU) / 255.0;
+		channels[side][1] = (double)((colors[side] >> 8) & 0xffU) / 255.0;
+		channels[side][2] = (double)(colors[side] & 0xffU) / 255.0;
+		channels[side][3] = (double)(colors[side] >> 24) / 255.0;
+		css_color_from_srgb(space, channels[side]);
+	}
+	if (hue_index >= 0) {
+		for (side = 0; side < 2; side++) {
+			if (isnan(channels[side][hue_index]))
+				channels[side][hue_index] = isnan(channels[1 - side][hue_index]) ? 0.0 : channels[1 - side][hue_index];
+		}
+
+		/* The hue interpolation method moves one of the hues by a turn. */
+		delta = channels[1][hue_index] - channels[0][hue_index];
+		if ((hue == VALUES_HUE_SHORTER && delta > 180.0) || (hue == VALUES_HUE_LONGER && delta > 0.0 && delta < 180.0) ||
+		    (hue == VALUES_HUE_DECREASING && delta > 0.0))
+			channels[0][hue_index] += 360.0;
+		else if ((hue == VALUES_HUE_SHORTER && delta < -180.0) || (hue == VALUES_HUE_LONGER && delta > -180.0 && delta <= 0.0) ||
+		    (hue == VALUES_HUE_INCREASING && delta < 0.0))
+			channels[1][hue_index] += 360.0;
+	}
+
+	/* The mix of the premultiplied channels (the hue is not premultiplied), then the alpha divided out and scaled. */
+	alpha = channels[0][3] * weights[0] + channels[1][3] * weights[1];
+	for (index = 0; index < 3; index++) {
+		if ((int)index == hue_index) {
+			channels[0][index] = channels[0][index] * weights[0] + channels[1][index] * weights[1];
+			continue;
+		}
+		channels[0][index] = channels[0][index] * channels[0][3] * weights[0] + channels[1][index] * channels[1][3] * weights[1];
+		if (alpha > 0.0)
+			channels[0][index] /= alpha;
+	}
+	alpha *= scale;
+
+	/* Back to sRGB, clipped to its gamut. */
+	css_color_to_srgb(space, channels[0]);
+	*color = (uint32_t)(fmin(fmax(alpha, 0.0), 1.0) * 255.0 + 0.5) << 24;
+	for (index = 0; index < 3; index++)
+		*color |= (uint32_t)(fmin(fmax(channels[0][index], 0.0), 1.0) * 255.0 + 0.5) << (16 - 8 * index);
+	return 0;
+}
+
 /*
  * Parses light-dark(a, b) into its first color.  Neither the color-scheme
  * property nor the color-scheme meta is supported, so every element's used
@@ -2347,7 +2593,7 @@ values_light_dark_function(
 
 /*
  * Parses a color: a named color, transparent, currentcolor, #rgb, #rgba,
- * #rrggbb, #rrggbbaa, rgb(), rgba(), hsl(), hsla() or light-dark().
+ * #rrggbb, #rrggbbaa, rgb(), rgba(), hsl(), hsla(), light-dark() or color-mix().
  *
  * currentcolor is reported as 0x00000001, a value no real color has with
  * zero alpha, which the cascade replaces with the color property.
@@ -2365,6 +2611,7 @@ css_parse_color(
 	int same;
 	int hsl;
 	int scheme;
+	int mix;
 
 	/* Skips leading whitespace. */
 	while (count > 0 && tokens[0].type == CSS_TOKEN_WHITESPACE) {
@@ -2416,7 +2663,8 @@ css_parse_color(
 			same = css_ident_equal(token, "rgba");
 		hsl = css_ident_equal(token, "hsl") || css_ident_equal(token, "hsla");
 		scheme = css_ident_equal(token, "light-dark");
-		if (!same && !hsl && !scheme)
+		mix = css_ident_equal(token, "color-mix");
+		if (!same && !hsl && !scheme && !mix)
 			return EINVAL;
 		if (count < 2U || tokens[count - 1U].type != CSS_TOKEN_CLOSE_PAREN)
 			return EINVAL;
@@ -2425,6 +2673,8 @@ css_parse_color(
 			return EINVAL;
 		if (scheme)
 			return values_light_dark_function(tokens, count, color);
+		if (mix)
+			return values_color_mix_function(tokens, count, color);
 		if (hsl)
 			return values_hsl_function(tokens + 1, count - 1U, color);
 		return values_rgb_function(tokens + 1, count - 1U, color);

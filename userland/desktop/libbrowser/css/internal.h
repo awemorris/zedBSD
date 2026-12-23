@@ -1251,6 +1251,33 @@ struct css_custom_metrics {
 
 int css_custom_computed(int syntax, const struct css_token *in, size_t count, const struct css_custom_metrics *metrics, struct wb_arena *arena,
     struct css_token *out, size_t *out_count);
+
+/* The color spaces a color converts to and from (color-space.c); the rgb ones come first. */
+enum css_color_space {
+	CSS_COLOR_SPACE_SRGB,
+	CSS_COLOR_SPACE_SRGB_LINEAR,
+	CSS_COLOR_SPACE_DISPLAY_P3,
+	CSS_COLOR_SPACE_DISPLAY_P3_LINEAR,
+	CSS_COLOR_SPACE_A98_RGB,
+	CSS_COLOR_SPACE_PROPHOTO_RGB,
+	CSS_COLOR_SPACE_REC2020,
+	CSS_COLOR_SPACE_XYZ_D65,
+	CSS_COLOR_SPACE_XYZ_D50,
+	CSS_COLOR_SPACE_LAB,
+	CSS_COLOR_SPACE_LCH,
+	CSS_COLOR_SPACE_OKLAB,
+	CSS_COLOR_SPACE_OKLCH,
+	CSS_COLOR_SPACE_HSL,
+	CSS_COLOR_SPACE_HWB
+};
+
+/* Converts a color between sRGB (encoded, 0 to 1) and a space; a hue that means nothing is NaN, and the way back does not clip. */
+void css_color_from_srgb(int space, double c[3]);
+void css_color_to_srgb(int space, double c[3]);
+
+/* Returns which component of a space is its hue (0 or 2), or -1 when it has none. */
+int css_color_hue_index(int space);
+
 int css_gradient_function(const struct css_token *token);
 int css_gradient_parse(struct css_parse *parse, const struct css_token *tokens, size_t count, const struct css_gradient **gradient);
 int css_parse_value_as(struct css_parse *parse, int property, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *out_count);
