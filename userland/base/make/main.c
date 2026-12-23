@@ -132,6 +132,7 @@ static void add_string(char ***list, size_t *count, const char *text);
 static void read_makeflags(struct request *request, const char *flags);
 static void reread_makeflags(struct request *request);
 static void take_makefile_variables(struct request *request, const struct request *added);
+static int has_variable(const struct request *request, size_t count, const char *assignment);
 static void drop_repeated_variables(struct request *request);
 static size_t variable_name_length(const char *assignment);
 static void take_overrides(struct request *request, size_t started);
@@ -457,34 +458,44 @@ take_makefile_variables(
 	struct request *request,
 	const struct request *added)
 {
-	const char *assignment;
 	size_t started;
 	size_t index;
-	size_t other;
+	int known;
+
+	/* Each one, against those make was started with: a new name joins them. */
+	started = request->variable_count;
+	for (index = 0; index < added->variable_count; index++) {
+		known = has_variable(request, started, added->variables[index]);
+		if (!known)
+			add_string(&request->variables, &request->variable_count, added->variables[index]);
+	}
+}
+
+/* Tests whether one of the first count variables of a request has the name of an assignment. */
+static int
+has_variable(
+	const struct request *request,
+	size_t count,
+	const char *assignment)
+{
+	size_t index;
 	size_t length;
 	size_t other_length;
 	int compare;
-	int known;
 
-	/* Each one, against those make was started with. */
-	started = request->variable_count;
-	for (index = 0; index < added->variable_count; index++) {
-		assignment = added->variables[index];
-		length = variable_name_length(assignment);
-		known = 0;
-		for (other = 0; other < started; other++) {
-			other_length = variable_name_length(request->variables[other]);
-			if (other_length != length)
-				continue;
-			compare = strncmp(assignment, request->variables[other], length);
-			if (compare == 0)
-				known = 1;
-		}
-
-		/* A new name joins them. */
-		if (!known)
-			add_string(&request->variables, &request->variable_count, assignment);
+	/* Each of them. */
+	length = variable_name_length(assignment);
+	for (index = 0; index < count; index++) {
+		other_length = variable_name_length(request->variables[index]);
+		if (other_length != length)
+			continue;
+		compare = strncmp(assignment, request->variables[index], length);
+		if (compare == 0)
+			return 1;
 	}
+
+	/* None has it. */
+	return 0;
 }
 
 /*
@@ -1385,10 +1396,9 @@ write_makeflags(
 
 /*
  * Returns a value of MAKEFLAGS, to be freed: the letters of the options
- * without a dash, then the other options, then what a makefile added to the
- * value (added, empty for none), then " -- " and the variables of the
- * request, with blanks and backslashes escaped.  Letters without a dash are
- * read only in the first word, so what was added goes before the variables.
+ * without a dash, then the other options, then " -- " and the variables of
+ * the request, with blanks and backslashes escaped, then what a makefile
+ * added to the value (added, empty for none), where a += leaves it.
  */
 static char *
 makeflags_value(
@@ -1396,19 +1406,14 @@ makeflags_value(
 	const char *added)
 {
 	struct buffer flags;
+	const char *equals;
 	char *value;
 	size_t index;
+	int known;
 
 	/* The options. */
 	memset(&flags, 0, sizeof(flags));
 	add_options(&flags);
-
-	/* What was added, with a blank between it and an option. */
-	if (added[0] != '\0') {
-		if (flags.length > 0 && added[0] != ' ')
-			buffer_add_char(&flags, ' ');
-		buffer_add_string(&flags, added);
-	}
 
 	/* The variables. */
 	if (request->variable_count > 0)
@@ -1416,6 +1421,21 @@ makeflags_value(
 	for (index = 0; index < request->variable_count; index++) {
 		buffer_add_char(&flags, ' ');
 		add_escaped(&flags, request->variables[index]);
+	}
+
+	/* What was added, with a blank between it and what is before it. */
+	if (flags.length > 0 && added[0] != '\0' && added[0] != ' ')
+		buffer_add_char(&flags, ' ');
+	buffer_add_string(&flags, added);
+
+	/* An added variable does not count when make was started with one of its name: that comes again. */
+	equals = strchr(added, '=');
+	for (index = 0; equals != NULL && index < request->variable_count; index++) {
+		known = has_variable(reading_request, reading_request->variable_count, request->variables[index]);
+		if (known) {
+			buffer_add_string(&flags, " -- ");
+			add_escaped(&flags, request->variables[index]);
+		}
 	}
 
 	/* Succeeded: the text, empty without either. */
@@ -1483,7 +1503,7 @@ shell_makeflags(
 			added = NULL;
 	}
 
-	/* MAKEFLAGS with the variables of the copy. */
+	/* MAKEFLAGS with the variables of the copy, then what was added, where a += leaves it. */
 	followed = NULL;
 	if (added != NULL)
 		followed = makeflags_value(&taken, added);

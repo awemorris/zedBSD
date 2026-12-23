@@ -570,6 +570,51 @@ printf 'all: ; @echo "[$(MAKEFLAGS)] ($(CC)) $(C)"\n' >"$D/sub.mk"
 expect "MAKEOVERRIDES: added to, with letters added to MAKEFLAGS" "$D" \
 "[rR --no-print-directory -- C=3] () 3
 [rR --no-print-directory -- C=3] () 3"
+expect "MAKEOVERRIDES: the same, with a variable on the command line" "$D" \
+"[rR --no-print-directory -- A=1 C=3] () 3
+[rR --no-print-directory -- A=1 C=3] () 3" A=1
+
+# A variable that a makefile adds to both has its value of MAKEFLAGS, unless
+# make was started with one of that name: then what MAKEFLAGS adds does not
+# count.  The value of an option is no variable, and one without its value
+# at the end takes none away.  The order of the variables may differ.
+bothflags() {
+	makefile "$1"
+	echo 'all: ; @echo "[$(sort $(MAKEFLAGS))] <$(A)> <$(C)> <$(d)>"' >"$D/sub.mk"
+}
+bothflags bothadded <<'EOF'
+MAKEFLAGS += C=9 -k
+MAKEOVERRIDES += C=3
+$(info $(shell $(MAKE) --no-print-directory -f sub.mk))
+all: ; @$(MAKE) --no-print-directory -f sub.mk
+EOF
+expect "added to both" "$D" \
+"[-- --no-print-directory C=9 k] <> <9> <>
+[-- --no-print-directory C=9 k] <> <9> <>"
+expect "added to both: with a variable on the command line" "$D" \
+"[-- --no-print-directory A=1 C=9 k] <1> <9> <>
+[-- --no-print-directory A=1 C=9 k] <1> <9> <>" A=1
+expect "added to both: on the command line too" "$D" \
+"[-- --no-print-directory C=3 k] <> <3> <>
+[-- --no-print-directory C=3 k] <> <3> <>" C=1
+bothflags bothstarted <<'EOF'
+MAKEFLAGS += A=5 C=9 -I
+MAKEOVERRIDES += C=3
+$(info $(shell $(MAKE) --no-print-directory -f sub.mk | sed 's/\[.*\]//'))
+all: ; @$(MAKE) --no-print-directory -f sub.mk | sed 's/\[.*\]//'
+EOF
+expect "added to both: one of the command line in MAKEFLAGS" "$D" \
+" <1> <9> <>
+ <1> <9> <>" A=1
+bothflags bothvalue <<'EOF'
+MAKEFLAGS += -I d=1
+MAKEOVERRIDES += C=3
+$(info $(shell $(MAKE) --no-print-directory -f sub.mk))
+all: ; @$(MAKE) --no-print-directory -f sub.mk
+EOF
+expect "added to both: the value of an option" "$D" \
+"[-- --no-print-directory -Id=1 A=1 C=3] <1> <3> <>
+[-- --no-print-directory -Id=1 A=1 C=3] <1> <3> <>" A=1
 
 # An assignment to MAKEFLAGS while the environment of such a $(shell) is
 # being built stays.

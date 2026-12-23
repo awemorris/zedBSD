@@ -986,6 +986,24 @@ $(info $(value O))
 $(info [y])
 all: ; @:
 EOF
+# After unexport it is the name of a variable, there as anywhere else.
+check "define: after unexport" "unexport define
+[y]" <<'EOF'
+unexport define
+ifeq (a,b)
+unexport define
+export unexport define A
+override define B
+unexport define
+endef
+endif
+define O
+unexport define
+endef
+$(info $(value O))
+$(info [y])
+all: ; @:
+EOF
 
 # repeat COUNT TEXT: the text that many times, without a newline.
 repeat() {
