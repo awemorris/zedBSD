@@ -22,7 +22,7 @@
 #include <string.h>
 
 /* The colours (0xAARRGGBB, not premultiplied), the light appearance's and the dark one's (ws089-p017). */
-#define DRAW_GROUND		kl_theme_choose(0xffe6ecf2U, 0xff16191fU)
+#define DRAW_GROUND		kl_theme_choose(0xffe6ecf2U, 0xff1b1f27U)
 #define DRAW_CARD		kl_theme_choose(0xf4fbfcfdU, 0xf4262b34U)
 #define DRAW_CARD_OPAQUE	kl_theme_choose(0xfffbfcfdU, 0xff262b34U)
 #define DRAW_TEXT		kl_theme_choose(0xff1e293bU, 0xffe2e8f0U)
