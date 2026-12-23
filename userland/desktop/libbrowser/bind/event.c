@@ -1114,6 +1114,34 @@ event_heard(
 }
 
 /*
+ * Tells whether anybody listens to a type of event on the way from a node to
+ * its window: a listener, or a handler attribute.  Without the memory to
+ * tell, somebody does.
+ */
+int
+bind_event_wanted(
+	struct bind_window *window,
+	struct dom_node *target,
+	const char *type)
+{
+	struct vm_string *name;
+	struct vm_string *handler;
+	char attribute[EVENT_TYPE_MAX + 2U];
+	int heard;
+
+	/* The type and its handler attribute's name. */
+	snprintf(attribute, sizeof(attribute), "on%s", type);
+	name = vm_atom_from_ascii(window->realm->heap, type);
+	handler = vm_atom_from_ascii(window->realm->heap, attribute);
+	if (name == NULL || handler == NULL)
+		return 1;
+
+	/* The way. */
+	heard = event_heard(window, target, name, handler);
+	return heard;
+}
+
+/*
  * Tells whether an event the browser is about to fire at a node can be left
  * unmade because nobody would hear it.  An event left out is counted in
  * performance.eventCounts, as one that is dispatched is.

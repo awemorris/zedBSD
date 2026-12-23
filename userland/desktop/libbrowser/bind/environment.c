@@ -7426,6 +7426,9 @@ bind_environment_release(
 	/* The program is told the window's WebAuthn requests are over. */
 	bind_webauthn_end(window, 1);
 
+	/* The answers to its writes of the clipboard are nobody's. */
+	bind_clipboard_end(window);
+
 	/* The window's list of observers waiting for a checkpoint is C storage; the observers are not read. */
 	bind_mutation_release(window);
 	wb_vector_release(&window->layout_pending);

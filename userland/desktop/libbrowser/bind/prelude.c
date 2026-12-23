@@ -1782,6 +1782,25 @@ prelude_fire_event(
 	return 0;
 }
 
+/* Fires an event the prelude made, as fire does, for the browser itself; whether a listener canceled it. */
+int
+bind_prelude_fire(
+	struct vm_realm *realm,
+	vm_value target,
+	vm_value event,
+	const char *type,
+	int *canceled)
+{
+	vm_value kept;
+	int status;
+
+	/* The event, checked as one of the prelude's. */
+	kept = VM_VALUE_TRUE;
+	status = prelude_fire_event(realm, target, event, VM_VALUE_UNDEFINED, type, &kept);
+	*canceled = kept == VM_VALUE_FALSE;
+	return status;
+}
+
 /* fire(target, event, type): dispatches an event the browser fires (it is trusted) of that type; whether no listener canceled it. */
 static int
 prelude_fire(
@@ -9120,6 +9139,8 @@ bind_install_prelude(
 		status = bind_canvas_natives(realm, natives);
 	if (status == 0)
 		status = bind_webauthn_natives(realm, natives);
+	if (status == 0)
+		status = bind_clipboard_natives(realm, natives);
 	if (status == 0)
 		status = bind_port_natives(realm, natives);
 	if (status == 0)

@@ -307,7 +307,9 @@ typedef void (*net_request_progress)(void *context, struct net_request *request)
  * last time.  The body bytes are always a prefix of the body the callback of
  * the request's end gives, and follow one another without a gap.  A request
  * with a body is also told how much of the body went out: sent_moved says it
- * grew since the last time, and sent is how many bytes of the body went.
+ * grew since the last time, and sent is how many bytes of the body went.  With
+ * the head come the times of the fetch as they are then (those of the steps
+ * not taken yet, such as its end, are 0).
  */
 struct net_progress {
 	int head;
@@ -317,6 +319,7 @@ struct net_progress {
 	struct wb_buffer headers;
 	struct wb_buffer url;
 	struct wb_buffer bytes;
+	struct net_timing timing;
 };
 
 /*
@@ -402,6 +405,7 @@ void net_http_framing_update(struct net_http_framing *framing, const unsigned ch
 int net_http_peek_caching(const unsigned char *raw, size_t length, struct net_http_caching *caching);
 int net_http_parse_response(struct net_cookie_jar *jar, const struct net_url *url, int cookie_context, const struct wb_buffer *raw, struct net_response *response, struct wb_buffer *location);
 int net_http_is_redirect(int status);
+int net_http_header_facts(const char *headers, size_t length, struct wb_buffer *content_type, int *no_store);
 int net_http_is_web(const char *scheme);
 int net_http_referer(const char *source, const struct net_url *target, int policy, struct wb_buffer *out);
 int net_referrer_policy_parse(const char *text, size_t length, int form);

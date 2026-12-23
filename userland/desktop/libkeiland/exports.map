@@ -515,6 +515,10 @@
 		kl_window_receive_drop;
 		kl_window_finish_drop;
 		kl_window_start_drag;
+		kl_window_copy_items;
+		kl_window_paste_start;
+		kl_window_paste_data;
+		kl_window_paste_end;
 		kl_window_set_control_value;
 		kl_window_set_control_suggestions;
 		kl_window_focus_control_mode;

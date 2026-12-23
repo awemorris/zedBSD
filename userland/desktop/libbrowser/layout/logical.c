@@ -402,8 +402,7 @@ logical_convert(
 	if (style == NULL)
 		return ENOMEM;
 	logical_style(style, mode);
-	box->max_content_known = 0;
-	box->min_content_known = 0;
+	layout_forget_widths(box);
 
 	/*
 	 * A box of the other vertical mode has its own block start at its
@@ -904,8 +903,7 @@ logical_restore(
 	if (error != 0)
 		return error;
 	box->physical_style = NULL;
-	box->max_content_known = 0;
-	box->min_content_known = 0;
+	layout_forget_widths(box);
 
 	/* The children of the domain. */
 	for (child = box->first_child; child != NULL; child = child->next) {
