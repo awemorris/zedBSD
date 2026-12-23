@@ -87,6 +87,7 @@ struct variable {
 	int expanding;			/* set while its value is being expanded, to catch a loop */
 	int append;			/* a target's += that adds to the global value */
 	int command_line;		/* the command line set it, whatever an override made of it */
+	int is_private;			/* a makefile said private: what is inside its table does not see it */
 	const char *environment;	/* its value in the environment make was started with, or NULL */
 };
 
@@ -98,11 +99,14 @@ struct variable_set {
 /*
  * The tables a name is looked up in, innermost first: a target's own
  * variables, then those of the target that needed it, then the global
- * table.  A scope lives on the stack of the code that built it.
+ * table.  $(foreach) and $(call) put a table of their own in front, which
+ * is not a level of its own for private.  A scope lives on the stack of
+ * the code that built it, or in its target.
  */
 struct variable_scope {
 	struct variable_set *set;
 	const struct variable_scope *parent;
+	int of_function;		/* the table of a $(foreach) or a $(call) */
 };
 
 /*
@@ -333,6 +337,8 @@ struct variable *variable_set_value(struct variable_set *set, const char *name, 
 void variable_assign(struct variable_set *set, const char *name, const char *value, enum assign_kind kind, enum variable_origin origin, const struct expansion *context);
 void variable_undefine(const char *name, enum variable_origin origin);
 void variable_set_export(struct variable_set *set, const char *name, int export);
+void variable_set_private(struct variable_set *set, const char *name, enum variable_origin origin);
+int variable_has_private(void);
 void variable_import_environment(char **environment);
 char **variable_environment(const struct variable_scope *scope, const struct automatic *automatic);
 char **variable_shell_environment(void);
@@ -377,7 +383,7 @@ void rule_finish_reading(void);
 const char *rule_default_goal(void);
 int rule_find_implicit(struct target *target);
 struct recipe *rule_default_recipe(void);
-void rule_define_variable(char **targets, size_t target_count, const char *name, const char *value, enum assign_kind kind, enum variable_origin origin, int export, const struct expansion *context);
+void rule_define_variable(char **targets, size_t target_count, const char *name, const char *value, enum assign_kind kind, enum variable_origin origin, int export, int private_word, const struct expansion *context);
 void rule_vpath_set(const char *pattern, char **directories, size_t count);
 char *rule_vpath_search(const char *name);
 

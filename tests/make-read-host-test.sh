@@ -2,7 +2,8 @@
 # Host test of how make reads the lines of a makefile: what a # starts, which
 # blanks a value keeps, which characters a backslash escapes in a rule, what
 # a directive says of text after it, when its word is a name, what undefine
-# and an assignment inside a value do, and how long a very long line takes.
+# and an assignment inside a value do, where a private variable is seen, and
+# how long a very long line takes.
 #
 #   sh tests/make-read-host-test.sh [WORKDIR]
 #
@@ -814,6 +815,129 @@ R += differs
 endif
 $(info $(R))
 all: ; @:
+EOF
+
+# A private variable of a target is its own: the prerequisites see what they
+# would see without it.
+check "private: a target's variable" "b []
+all [1]" <<'EOF'
+all: private X = 1
+all: b ; @echo "all [$(X)]"
+b: ; @echo "b [$(X)]"
+EOF
+check "private: the global value below a target's" "b [global]
+all [own]" <<'EOF'
+X = global
+all: private X = own
+all: b ; @echo "all [$(X)]"
+b: ; @echo "b [$(X)]"
+EOF
+check "private: further down, beside one that is inherited" "c [] [2]
+b [] [2]
+all [1] [2]" <<'EOF'
+all: private X = 1
+all: Y = 2
+all: b ; @echo "all [$(X)] [$(Y)]"
+b: c ; @echo "b [$(X)] [$(Y)]"
+c: ; @echo "c [$(X)] [$(Y)]"
+EOF
+check "private: += of a target" "b [g]
+all [g a]" <<'EOF'
+X = g
+all: private X += a
+all: b ; @echo "all [$(X)]"
+b: ; @echo "b [$(X)]"
+EOF
+check "private: += below a private one" "b [g c]
+all [p]" <<'EOF'
+X = g
+all: private X = p
+all: b ; @echo "all [$(X)]"
+b: X += c
+b: ; @echo "b [$(X)]"
+EOF
+
+# A private global variable is seen outside the recipes only.
+check "private: a global variable" "2
+[]" <<'EOF'
+private Y = 2
+$(info $(Y))
+all: ; @echo "[$(Y)]"
+EOF
+check "private: := and override" "[x] [b] [c]
+[] [] []" <<'EOF'
+X := x
+private A := $(X)
+override private B = b
+private override C = c
+$(info [$(A)] [$(B)] [$(C)])
+all: ; @echo "[$(A)] [$(B)] [$(C)]"
+EOF
+check "private: define" "[d] [e]
+[] []" <<'EOF'
+private define D
+d
+endef
+override private define E
+e
+endef
+$(info [$(D)] [$(E)])
+all: ; @echo "[$(D)] [$(E)]"
+EOF
+check "private: export of a global one" "[1] [2] [3]
+[] [] []" <<'EOF'
+export private Z = 1
+private export W = 2
+V = 3
+export private V
+$(info [$(Z)] [$(W)] [$(V)])
+all: ; @echo "[$$Z] [$$W] [$$V]"
+EOF
+check "private: export of a target's" "u []
+t [1]" <<'EOF'
+t: export private W = 1
+t: u ; @echo "t [$$W]"
+u: ; @echo "u [$$W]"
+EOF
+check "private: in \$(call) and \$(foreach)" "[p] [p]
+[] [tt]" <<'EOF'
+private P = p
+f = $(P)
+g = $(T)
+$(info [$(call f)] [$(foreach i,1,$(P))])
+all: private T = t
+all: ; @echo "[$(call f)] [$(foreach i,1,$(T))$(call g)]"
+EOF
+check "private: a grouped rule" "1
+[v] []" <<'EOF'
+private P = 1
+$(info $(P))
+all: V = v
+all: a
+a b &: ; @echo "[$(V)] [$(P)]"
+EOF
+check "private: the command line wins" "1
+[1]" A=1 <<'EOF'
+private A = 2
+$(info $(A))
+all: ; @echo "[$(A)]"
+EOF
+check "private: override above the command line" "1
+[] [own]" O=9 <<'EOF'
+override private O = 1
+$(info $(O))
+all: t ; @echo "[$(O)] $(R)"
+t: O = own
+t: ; @$(eval R = [$(O)])
+EOF
+check "private: a variable and a target of that name" "private
+other
+[1] [2] [1]" <<'EOF'
+private = 1
+override = 2
+export private
+all: private other ; @echo "[$(private)] [$(override)] [$$private]"
+private other: ; @echo $@
 EOF
 
 # repeat COUNT TEXT: the text that many times, without a newline.

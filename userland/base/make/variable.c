@@ -18,6 +18,10 @@
  * value a makefile may have replaced, those of the command line, and those
  * an export directive named.  SHELL is apart: a recipe gets the one make
  * was started with, unless an export directive named it.
+ *
+ * A private variable is seen where its own table is the first one looked
+ * at, and nowhere inside it: not by the prerequisites of a target, nor, for
+ * a global one, by any target.
  */
 
 #include "make.h"
@@ -29,13 +33,14 @@
 struct variable_set make_global_variables;
 
 /* The scope of the global variables alone. */
-const struct variable_scope make_global_scope = {&make_global_variables, NULL};
+const struct variable_scope make_global_scope = {&make_global_variables, NULL, 0};
 
 /*
  * Set by .EXPORT_ALL_VARIABLES and by an export without a name: every
  * variable that is not built in, with a valid name, goes to the environment
  * of the recipes, but for SHELL.  Those that make sets as a makefile would
- * go too: CURDIR, MAKEFILE_LIST, MAKEOVERRIDES and MFLAGS.
+ * go too: CURDIR, MAKEFILE_LIST, MAKEOVERRIDES and MFLAGS.  A private global
+ * one is not seen by a recipe, and so does not go.
  */
 static int export_all;
 
@@ -48,8 +53,16 @@ static const char *environment_shell;
  */
 static int shell_environments;
 
+/*
+ * Set once a variable is private, and never cleared: a target without
+ * variables of its own then needs an empty table, so that the one of what
+ * needed it is not its first.
+ */
+static int any_private;
+
 static unsigned hash_name(const char *name, size_t length);
 static struct variable *find_in_set(struct variable_set *set, const char *name, size_t length);
+static struct variable *lookup_scope(const struct variable_scope *scope, const char *name, size_t length, int inherited);
 static int origin_rank(enum variable_origin origin);
 static char **build_environment(const struct variable_scope *scope, const struct automatic *automatic, int plain);
 static int is_exported(const struct variable_scope *scope, const struct variable *variable);
@@ -62,7 +75,7 @@ static char *shell_value(const struct expansion *context, const char *command);
  * Finds a variable by name in a scope, innermost table first; returns
  * NULL when no table has it.  A variable of the command line (or an
  * override) wins over a target's own of a lower origin, as GNU make
- * does.
+ * does.  A private one of an outer table is passed over.
  */
 struct variable *
 variable_lookup(
@@ -71,29 +84,12 @@ variable_lookup(
 	size_t length)
 {
 	struct variable *found;
-	struct variable *global;
 
-	/* Each table outward. */
-	for (;
-	     scope != NULL;
-	     scope = scope->parent) {
-		found = find_in_set(scope->set, name, length);
-		if (found == NULL)
-			continue;
+	/* The scope from its first table. */
+	found = lookup_scope(scope, name, length, 0);
 
-		/* A target's variable yields to the command line's. */
-		if (scope->set != &make_global_variables && found->origin < ORIGIN_COMMAND_LINE) {
-			global = find_in_set(&make_global_variables, name, length);
-			if (global != NULL && global->origin >= ORIGIN_COMMAND_LINE)
-				return global;
-		}
-
-		/* Succeeded: the target's variable. */
-		return found;
-	}
-
-	/* No table has it. */
-	return NULL;
+	/* Succeeded or not: what is seen there. */
+	return found;
 }
 
 /*
@@ -123,8 +119,8 @@ variable_lookup_outer(
 	if (scope == NULL)
 		return NULL;
 
-	/* Succeeded or not: the tables after it. */
-	found = variable_lookup(scope->parent, inner->name, length);
+	/* Succeeded or not: the tables after it, which inherit nothing private. */
+	found = lookup_scope(scope->parent, inner->name, length, 1);
 	return found;
 }
 
@@ -233,6 +229,50 @@ variable_set_export(
 	variable = find_in_set(set, name, length);
 	if (variable != NULL)
 		variable->export_state = export;
+}
+
+/*
+ * Marks a variable of a table as private, unless it is from an origin
+ * above that of the assignment that said so: an assignment that was
+ * ignored marks nothing.
+ */
+void
+variable_set_private(
+	struct variable_set *set,
+	const char *name,
+	enum variable_origin origin)
+{
+	struct variable *variable;
+	size_t length;
+	int old_rank;
+	int new_rank;
+
+	/* The variable of that table alone. */
+	length = strlen(name);
+	variable = find_in_set(set, name, length);
+	if (variable == NULL)
+		return;
+	old_rank = origin_rank(variable->origin);
+	new_rank = origin_rank(origin);
+	if (new_rank < old_rank)
+		return;
+
+	/* The mark stays, whatever is assigned later; the targets are to know there is one. */
+	variable->is_private = 1;
+	any_private = 1;
+}
+
+/* Reports whether any variable is private. */
+int
+variable_has_private(
+	void)
+{
+	/* One was, at the least. */
+	if (any_private)
+		return 1;
+
+	/* None. */
+	return 0;
 }
 
 /*
@@ -625,6 +665,52 @@ find_in_set(
 	return NULL;
 }
 
+/*
+ * variable_lookup() from a table of a scope on; inherited is set when a
+ * target's or the global table stands before it, whose private variables
+ * of this one and of those outside it are then not seen.
+ */
+static struct variable *
+lookup_scope(
+	const struct variable_scope *scope,
+	const char *name,
+	size_t length,
+	int inherited)
+{
+	struct variable *found;
+	struct variable *global;
+	int hidden;
+
+	/* Each table outward. */
+	for (;
+	     scope != NULL;
+	     scope = scope->parent) {
+		found = find_in_set(scope->set, name, length);
+		hidden = 0;
+		if (found != NULL && inherited && found->is_private)
+			hidden = 1;
+
+		/* What is inside a table of a target or the global one inherits from it; a function's table is no level. */
+		if (!scope->of_function)
+			inherited = 1;
+		if (found == NULL || hidden)
+			continue;
+
+		/* A target's variable yields to the command line's, but not to a private one, which it does not inherit. */
+		if (scope->set != &make_global_variables && found->origin < ORIGIN_COMMAND_LINE) {
+			global = find_in_set(&make_global_variables, name, length);
+			if (global != NULL && global->origin >= ORIGIN_COMMAND_LINE && !global->is_private)
+				return global;
+		}
+
+		/* Succeeded: the target's variable. */
+		return found;
+	}
+
+	/* No table has it. */
+	return NULL;
+}
+
 /* Returns the precedence of an origin: a higher one is not replaced by a lower. */
 static int
 origin_rank(
@@ -662,6 +748,10 @@ is_exported(
 	     scope = scope->parent) {
 		same = find_in_set(scope->set, variable->name, length);
 		if (same == NULL)
+			continue;
+
+		/* One further out that is private is not inherited, with what a directive said of it. */
+		if (same != variable && same->is_private)
 			continue;
 		if (state == 0)
 			state = same->export_state;
