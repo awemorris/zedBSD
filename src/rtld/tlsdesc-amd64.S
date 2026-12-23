@@ -14,7 +14,12 @@
 	.hidden d_tlsdesc_resolver
 	.type d_tlsdesc_resolver,@function
 d_tlsdesc_resolver:
-	/* The TLSDESC ABI preserves every register except the result in %rax. */
+	/*
+	 * The TLSDESC ABI preserves every register except the result in %rax
+	 * and the flags.  The C code keeps the callee-saved registers itself
+	 * and uses no vector register (rtld.h), so only the other general
+	 * registers are saved.
+	 */
 	pushq %rdi
 	pushq %rsi
 	pushq %rdx

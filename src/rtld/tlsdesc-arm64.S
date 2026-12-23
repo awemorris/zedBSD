@@ -14,7 +14,12 @@
 	.hidden d_tlsdesc_resolver
 	.type d_tlsdesc_resolver,%function
 d_tlsdesc_resolver:
-	/* AArch64 TLSDESC may clobber x0 only.  x0 already holds the descriptor. */
+	/*
+	 * A TLSDESC call may change x0, x30 and the flags only; x0 already
+	 * holds the descriptor.  The C code keeps x19-x28 itself and uses no
+	 * floating-point or vector register (rtld.h), so only the other
+	 * general registers are saved.
+	 */
 	sub sp, sp, #160
 	stp x1, x2, [sp, #0]
 	stp x3, x4, [sp, #16]
