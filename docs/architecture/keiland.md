@@ -241,6 +241,46 @@ How a system call is carried out differs per operating system (for example
 how Wi-Fi is controlled on zedBSD, Linux and FreeBSD). That difference stays
 below libkeiland; the call's meaning does not change.
 
+### Clipboard
+
+`kl_window_copy` and `kl_window_paste` deal in text. `kl_window_paste` waits
+for the owner of the selection, inside the call, and cuts what does not fit
+the caller's buffer.
+
+The calls by type (`KL_VERSION` 123) never wait and never cut; the contract is
+the comment in [keiland_window.h](../../include/libc/keiland/keiland_window.h):
+
+- `kl_window_copy_items` makes items of a type the clipboard and returns
+  whether it did; a copy that fails leaves the last one. Only `text/plain`
+  is offered. `KL_COPY_SECRET` asks the clipboard's history not to keep the
+  copy, where the system can be asked: the Windows layer does; Wayland has no
+  way to, and the Android layer does not yet.
+- `kl_window_paste_start` gives the paste a number. Its end is a
+  `KL_WINDOW_PASTE` input (the number and 0 or an `errno` value) that a later
+  dispatch queues, never the call itself, and that is kept until the input
+  queue has room. `kl_window_paste_data` lends the bytes until
+  `kl_window_paste_end`, which also gives up a paste under way and takes its
+  input out of the queue.
+- The data comes whole or not at all: longer than the caller's limit is
+  `EFBIG`; an owner that sends nothing for a second, or takes longer than
+  ten, is `ETIMEDOUT` (on Windows the whole read has one second). A window
+  has at most eight pastes.
+- What the clipboard holds, and how long it is, is never written to a log.
+
+How each system carries them out:
+
+- **Wayland** (zedBSD and both kinds of Wayland compositor): data offers and
+  pipes that do not block, read and written from the dispatch, at most 1 MiB
+  of a paste per dispatch. A program that reads the window's copy slowly does
+  not stop the window either: what it does not take at once is copied and
+  written later, and given up after ten seconds (at most eight such copies on
+  their way).
+- **Windows**: one worker thread for the process reads the clipboard, since
+  the owner may make the data only when asked. The primary selection is the
+  application's own.
+- **Android**: the copy the Java side told the process of answers at the next
+  dispatch.
+
 ## libkeiland-backend: the operating-system boundary
 
 Existing Wayland compositors are tightly bound to Linux interfaces (DRM/KMS,
