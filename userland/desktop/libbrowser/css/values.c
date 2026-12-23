@@ -2204,6 +2204,79 @@ css_parse_font(
 	return 0;
 }
 
+/* Reads the digits of a hex color (3, 4, 6 or 8 of them, without the #) as 0xAARRGGBB. */
+static int
+values_hex_color(
+	const uint16_t *text,
+	size_t length,
+	uint32_t *color)
+{
+	uint32_t value;
+	size_t index;
+	int digit;
+
+	value = 0;
+	for (index = 0; index < length; index++) {
+		digit = values_hex_digit(text[index]);
+		if (digit < 0)
+			return EINVAL;
+		value = value * 16U + (uint32_t)digit;
+	}
+
+	/* The number of digits picks the form. */
+	switch (length) {
+	case 3:
+		*color = 0xff000000U | ((value >> 8) & 0xfU) * 0x110000U | ((value >> 4) & 0xfU) * 0x1100U | (value & 0xfU) * 0x11U;
+		return 0;
+	case 4:
+		*color = ((value & 0xfU) * 0x11U) << 24 | ((value >> 12) & 0xfU) * 0x110000U | ((value >> 8) & 0xfU) * 0x1100U |
+		    ((value >> 4) & 0xfU) * 0x11U;
+		return 0;
+	case 6:
+		*color = 0xff000000U | value;
+		return 0;
+	case 8:
+		*color = (value << 24) | (value >> 8);
+		return 0;
+	default:
+		return EINVAL;
+	}
+}
+
+/*
+ * Writes a color as its specified value serializes: rgb(r, g, b), or rgba(r, g, b, a) when it is not opaque, the alpha
+ * with the fewest decimals (three at most) that stand for its byte.
+ */
+static void
+values_color_text(
+	uint32_t color,
+	char *text,
+	size_t size)
+{
+	unsigned alpha;
+	double fraction;
+	double rounded;
+	double scale;
+	int digits;
+
+	alpha = (color >> 24) & 0xffU;
+	if (alpha == 0xffU) {
+		snprintf(text, size, "rgb(%u, %u, %u)", (unsigned)((color >> 16) & 0xffU), (unsigned)((color >> 8) & 0xffU),
+		    (unsigned)(color & 0xffU));
+		return;
+	}
+	fraction = alpha / 255.0;
+	rounded = fraction;
+	for (digits = 1; digits <= 3; digits++) {
+		scale = pow(10.0, digits);
+		rounded = floor(fraction * scale + 0.5) / scale;
+		if ((unsigned)floor(rounded * 255.0 + 0.5) == alpha)
+			break;
+	}
+	snprintf(text, size, "rgba(%u, %u, %u, %g)", (unsigned)((color >> 16) & 0xffU), (unsigned)((color >> 8) & 0xffU),
+	    (unsigned)(color & 0xffU), rounded);
+}
+
 /*
  * Parses a color: a named color, transparent, currentcolor, #rgb, #rgba,
  * #rrggbb, #rrggbbaa, rgb(), rgba(), hsl() or hsla().
@@ -2218,11 +2291,9 @@ css_parse_color(
 	uint32_t *color)
 {
 	const struct css_token *token;
-	uint32_t value;
 	size_t index;
 	size_t used;
 	int keyword;
-	int digit;
 	int same;
 	int hsl;
 
@@ -2266,37 +2337,7 @@ css_parse_color(
 	if (token->type == CSS_TOKEN_HASH) {
 		if (count != 1U)
 			return EINVAL;
-		value = 0;
-		for (index = 0; index < token->length; index++) {
-			digit = values_hex_digit(token->text[index]);
-			if (digit < 0)
-				return EINVAL;
-			value = value * 16U + (uint32_t)digit;
-		}
-
-		/* The number of digits picks the form. */
-		switch (token->length) {
-		case 3:
-			*color = 0xff000000U |
-			    ((value >> 8) & 0xfU) * 0x110000U |
-			    ((value >> 4) & 0xfU) * 0x1100U |
-			    (value & 0xfU) * 0x11U;
-			return 0;
-		case 4:
-			*color = ((value & 0xfU) * 0x11U) << 24 |
-			    ((value >> 12) & 0xfU) * 0x110000U |
-			    ((value >> 8) & 0xfU) * 0x1100U |
-			    ((value >> 4) & 0xfU) * 0x11U;
-			return 0;
-		case 6:
-			*color = 0xff000000U | value;
-			return 0;
-		case 8:
-			*color = (value << 24) | (value >> 8);
-			return 0;
-		default:
-			return EINVAL;
-		}
+		return values_hex_color(token->text, token->length, color);
 	}
 
 	/* rgb() and rgba(). */
@@ -2358,9 +2399,9 @@ filter_number_like(
 
 /*
  * Writes a filter list in the canonical form the specified value serializes to: a bare zero gets its unit (blur's
- * length, hue-rotate's angle, a drop-shadow's lengths), a drop-shadow's color comes first, and the amount of grayscale(),
- * invert(), opacity() and sepia() is limited to one (100%).  The other functions and anything that is not a function are
- * kept as written.
+ * length, hue-rotate's angle, a drop-shadow's lengths), a drop-shadow's color comes first (a hex color as rgb() or
+ * rgba()), and the amount of grayscale(), invert(), opacity() and sepia() is limited to one (100%).  The other functions
+ * and anything that is not a function are kept as written.
  */
 int
 css_filter_canonical(
@@ -2384,6 +2425,8 @@ css_filter_canonical(
 	size_t colors;
 	char color[128];
 	char lengths[128];
+	uint16_t hex[8];
+	uint32_t rgba;
 	int first;
 	int error;
 	double amount;
@@ -2513,6 +2556,13 @@ css_filter_canonical(
 					break;
 				token_start = used + 1U;
 			}
+			if (colors != 0 && color[0] == '#' && strlen(color) <= sizeof(hex) / sizeof(hex[0]) + 1U) {
+				/* A hex color as rgb() or rgba(). */
+				for (used = 1; color[used] != '\0'; used++)
+					hex[used - 1U] = (uint16_t)(unsigned char)color[used];
+				if (values_hex_color(hex, used - 1U, &rgba) == 0)
+					values_color_text(rgba, color, sizeof(color));
+			}
 			if (colors != 0) {
 				error = filter_append(out, color, strlen(color));
 				if (error == 0 && lengths[0] != '\0')
@@ -2582,10 +2632,10 @@ shadow_append_dimension(
 
 /*
  * Writes a text-shadow or box-shadow list in the canonical form its specified value serializes to: each shadow's
- * color (as written) first, then its lengths, a bare zero as 0px and a dimension's number written shortest (a math
- * function as written), and a box shadow's inset last.  A value it does not know (none, a CSS-wide keyword, var(),
- * anything but a color, two or three lengths (four in a box shadow) and one inset at most in a shadow) is not
- * handled, and the caller keeps it as written.
+ * color first (a hex color as rgb() or rgba(), another as written), then its lengths, a bare zero as 0px and a
+ * dimension's number written shortest (a math function as written), and a box shadow's inset last.  A value it does
+ * not know (none, a CSS-wide keyword, var(), anything but a color, two or three lengths (four in a box shadow) and one
+ * inset at most in a shadow) is not handled, and the caller keeps it as written.
  */
 int
 css_shadow_canonical(
@@ -2601,6 +2651,8 @@ css_shadow_canonical(
 	const struct css_token *color_first;
 	const struct css_token *color_last;
 	const struct css_token *token;
+	char color_text[64];
+	uint32_t rgba;
 	size_t count;
 	size_t index;
 	size_t used;
@@ -2705,7 +2757,14 @@ css_shadow_canonical(
 			error = filter_append(out, ", ", 2U);
 		first = 0;
 		if (error == 0 && colors != 0) {
-			error = shadow_append_source(out, units.data, color_first, color_last);
+			/* A hex color as rgb() or rgba(), another color as written. */
+			if (color_first == color_last && color_first->type == CSS_TOKEN_HASH &&
+			    css_parse_color(color_first, 1U, &rgba) == 0) {
+				values_color_text(rgba, color_text, sizeof(color_text));
+				error = filter_append(out, color_text, strlen(color_text));
+			} else {
+				error = shadow_append_source(out, units.data, color_first, color_last);
+			}
 			if (error == 0)
 				error = filter_append(out, " ", 1U);
 		}
