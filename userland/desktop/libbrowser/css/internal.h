@@ -19,9 +19,6 @@
 /* How many families a declared font-family keeps. */
 #define CSS_DECLARED_FAMILIES CSS_FAMILIES_MAX
 
-/* The most arguments a min(), max() or clamp() keeps. */
-#define CSS_CALC_ARGUMENTS 3
-
 /* The most items a content value keeps. */
 #define VALUES_CONTENT_ITEMS	16
 

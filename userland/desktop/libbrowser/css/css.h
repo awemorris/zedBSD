@@ -133,7 +133,12 @@ enum css_unit {
 	CSS_UNIT_FIT_CONTENT,
 	CSS_UNIT_CONTENT,
 	/* A sum with anchor functions, in the style's anchor slot of the property (css_style.anchor). */
-	CSS_UNIT_ANCHOR
+	CSS_UNIT_ANCHOR,
+	/*
+	 * A min(), max() or clamp() with a percentage, kept for the layout to measure: value is the number of its entry in the
+	 * table of kept calculations, and offset what it is with the percentage taken as zero (its value where the whole is not known).
+	 */
+	CSS_UNIT_CALC
 };
 
 /* The most anchor functions in one value, and names in one anchor-name or anchor-scope. */
@@ -819,6 +824,46 @@ struct css_length {
 	int unit;
 	float offset;
 };
+
+/* The most arguments a min(), max() or clamp() keeps. */
+#define CSS_CALC_ARGUMENTS 3
+
+/* What a kept calculation does with its arguments. */
+enum css_calc_kept_operation {
+	CSS_CALC_KEPT_SUM,
+	CSS_CALC_KEPT_MIN,
+	CSS_CALC_KEPT_MAX,
+	CSS_CALC_KEPT_CLAMP
+};
+
+/*
+ * A min(), max() or clamp() with a percentage, kept for the layout to measure against the containing block (calckept.c).
+ * Its arguments are sums of pixels, a percentage and a nested kept calculation times a factor; for CSS_CALC_KEPT_SUM the
+ * arguments are added.  nonnegative says a negative result is zero (a property that cannot be negative).
+ * nested is the number of an entry kept before this one, or 0 for none.
+ */
+struct css_calc_kept {
+	int operation;
+	int count;
+	int nonnegative;
+	float px[CSS_CALC_ARGUMENTS];
+	float percent[CSS_CALC_ARGUMENTS];
+	uint32_t nested[CSS_CALC_ARGUMENTS];
+	float factor[CSS_CALC_ARGUMENTS];
+};
+
+/* The kept calculations (calckept.c): the process's table, shared by all engines, an entry never changed once made. */
+uint32_t css_calc_keep(const struct css_calc_kept *calc);
+int css_calc_kept_get(uint32_t entry, struct css_calc_kept *out);
+
+/* Tells whether a length is measured against a whole the layout knows: a percentage, or a kept calculation. */
+int css_length_relative(const struct css_length *length);
+
+/* Gives a length in pixels against a whole of basis pixels: a length in pixels as it is, 0 for the units that are not lengths. */
+float css_length_at(const struct css_length *length, float basis_px);
+
+/* Gives the pixels a kept calculation (CSS_UNIT_CALC, by its entry) comes to against a whole of basis pixels; 0 for an entry there is none of. */
+float css_calc_kept_at(uint32_t entry, float basis_px);
 
 /* How many functions one transform may hold (more makes the declaration invalid). */
 #define CSS_TRANSFORMS 32

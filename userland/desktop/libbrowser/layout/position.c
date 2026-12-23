@@ -428,7 +428,7 @@ layout_shrink_to_fit(
 
 	/* A percentage is indefinite while an ancestor's intrinsic width is being measured. */
 	width = box->style->width;
-	indefinite_percentage = tree->measuring != 0 && width.unit == CSS_UNIT_PERCENT;
+	indefinite_percentage = tree->measuring != 0 && css_length_relative(&width);
 	if (width.unit != CSS_UNIT_AUTO && !indefinite_percentage) {
 		error = layout_block(tree, box, room);
 		return error;
@@ -758,7 +758,7 @@ layout_min_content(
 		gap = 0;
 		if (box->style->column_gap.unit == CSS_UNIT_PX)
 			gap = layout_from_px(box->style->column_gap.value);
-		if (box->style->column_gap.unit == CSS_UNIT_PERCENT)
+		if (css_length_relative(&box->style->column_gap))
 			gap = layout_from_px(box->style->column_gap.offset);
 		if (items > 1 && gap > 0)
 			sum += (layout_unit)(items - 1) * gap;
@@ -950,7 +950,7 @@ layout_content_width(
 	 * percentage of the width being measured is as wide as its image (a
 	 * control as its natural width), since that width is indefinite.
 	 */
-	if (box->replaced && box->style->width.unit == CSS_UNIT_PERCENT) {
+	if (box->replaced && css_length_relative(&box->style->width)) {
 		if (box->image != NULL)
 			return layout_from_px((float)img_natural_width(box->image) * box->style->zoom_eff / layout_image_density(box));
 		return box->natural_width;
@@ -1023,7 +1023,7 @@ layout_content_width(
 		width = child->width;
 		if (child->style->width.unit == CSS_UNIT_AUTO) {
 			width = layout_content_width(child, depth + 1);
-		} else if (child->style->width.unit == CSS_UNIT_PERCENT) {
+		} else if (css_length_relative(&child->style->width)) {
 			width = layout_content_width(child, depth + 1);
 		}
 
@@ -1032,7 +1032,7 @@ layout_content_width(
 		 * max-width and min-width (min-width wins), as the width the box
 		 * will take is: its contribution is its content width limited that way.
 		 */
-		if (child->style->width.unit == CSS_UNIT_AUTO || child->style->width.unit == CSS_UNIT_PERCENT) {
+		if (child->style->width.unit == CSS_UNIT_AUTO || css_length_relative(&child->style->width)) {
 			layout_unit limit;
 
 			if (child->style->max_width.unit == CSS_UNIT_PX) {
@@ -1065,17 +1065,17 @@ layout_content_width(
 			    box->style->display != CSS_DISPLAY_GRID && box->style->display != CSS_DISPLAY_INLINE_GRID)
 				width += child->style->margin[CSS_LEFT].unit == CSS_UNIT_PX ? layout_from_px(child->style->margin[CSS_LEFT].value) : 0;
 			else
-				width += child->style->margin[CSS_LEFT].unit == CSS_UNIT_PERCENT ? layout_from_px(child->style->margin[CSS_LEFT].offset) : child->margin[CSS_LEFT];
+				width += css_length_relative(&child->style->margin[CSS_LEFT]) ? layout_from_px(child->style->margin[CSS_LEFT].offset) : child->margin[CSS_LEFT];
 		}
 		width += position_frame(child);
 
 		/* A percentage padding or margin is cyclic here and counts as zero: only its fixed part adds (a padding not below zero). */
-		if (child->style->padding[CSS_LEFT].unit == CSS_UNIT_PERCENT)
+		if (css_length_relative(&child->style->padding[CSS_LEFT]))
 			width -= child->padding[CSS_LEFT] - (child->style->padding[CSS_LEFT].offset > 0.0f ? layout_from_px(child->style->padding[CSS_LEFT].offset) : 0);
-		if (child->style->padding[CSS_RIGHT].unit == CSS_UNIT_PERCENT)
+		if (css_length_relative(&child->style->padding[CSS_RIGHT]))
 			width -= child->padding[CSS_RIGHT] - (child->style->padding[CSS_RIGHT].offset > 0.0f ? layout_from_px(child->style->padding[CSS_RIGHT].offset) : 0);
 		if (child->style->margin[CSS_RIGHT].unit != CSS_UNIT_AUTO)
-			width += child->style->margin[CSS_RIGHT].unit == CSS_UNIT_PERCENT ? layout_from_px(child->style->margin[CSS_RIGHT].offset) : child->margin[CSS_RIGHT];
+			width += css_length_relative(&child->style->margin[CSS_RIGHT]) ? layout_from_px(child->style->margin[CSS_RIGHT].offset) : child->margin[CSS_RIGHT];
 
 		/*
 		 * Floats stand side by side (ws074-p074): a right one adds its margin
@@ -1566,8 +1566,8 @@ position_height_limit(
 	/* Pixels, or a percentage with its pixels. */
 	if (limit->unit == CSS_UNIT_PX)
 		*bound = layout_from_px(limit->value);
-	else if (limit->unit == CSS_UNIT_PERCENT)
-		*bound = layout_percent(area_height, limit->value, limit->offset);
+	else if (css_length_relative(limit))
+		*bound = layout_length_percent(area_height, limit);
 	else
 		return 0;
 
@@ -1588,14 +1588,14 @@ position_content_width(
 	layout_unit width;
 
 	/* Another unit is left as it is. */
-	if (length->unit != CSS_UNIT_PX && length->unit != CSS_UNIT_PERCENT)
+	if (length->unit != CSS_UNIT_PX && !css_length_relative(length))
 		return;
 
 	/* The border box's width less the frame, from zero up. */
 	if (length->unit == CSS_UNIT_PX)
 		width = layout_from_px(length->value);
 	else
-		width = layout_percent(area_width, length->value, length->offset);
+		width = layout_length_percent(area_width, length);
 	width -= frame;
 	if (width < 0)
 		width = 0;
@@ -1833,9 +1833,9 @@ position_place_once(
 		own->height.offset = 0;
 
 		/* The limits are applied: the layout sees none (as a flex item's measuring does). */
-		if (own->min_height.unit == CSS_UNIT_PX || own->min_height.unit == CSS_UNIT_PERCENT)
+		if (own->min_height.unit == CSS_UNIT_PX || css_length_relative(&own->min_height))
 			own->min_height.unit = CSS_UNIT_AUTO;
-		if (own->max_height.unit == CSS_UNIT_PX || own->max_height.unit == CSS_UNIT_PERCENT)
+		if (own->max_height.unit == CSS_UNIT_PX || css_length_relative(&own->max_height))
 			own->max_height.unit = CSS_UNIT_NONE;
 
 		/* The box now sizes its content: a border-box width is the content width less the frame. */
@@ -1885,7 +1885,7 @@ position_place_once(
 	if (own->width.unit != CSS_UNIT_AUTO || (has_left && has_right)) {
 		/* A percentage width is of the containing block, not of the room between the offsets. */
 		error = layout_block(tree, box,
-		    saved_width.unit == CSS_UNIT_PERCENT ? area_width : room);
+		    css_length_relative(&saved_width) ? area_width : room);
 	} else {
 		error = layout_shrink_to_fit(tree, box, room);
 	}
@@ -2164,8 +2164,8 @@ position_offset(
 	}
 
 	/* A percentage of the containing block. */
-	if (length->unit == CSS_UNIT_PERCENT) {
-		*value = layout_percent(size, length->value, length->offset);
+	if (css_length_relative(length)) {
+		*value = layout_length_percent(size, length);
 		return 1;
 	}
 

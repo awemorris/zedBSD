@@ -1461,6 +1461,7 @@ size_t layout_text_rects(const struct layout_tree *tree, const struct layout_fin
 layout_unit layout_from_px(float px);
 float layout_to_px(layout_unit value);
 layout_unit layout_percent(layout_unit whole, float percent, float offset);
+layout_unit layout_length_percent(layout_unit whole, const struct css_length *length);
 
 /* The text text-transform changes (text-transform.c). */
 int layout_text_transform(struct layout_tree *tree, struct layout_box *root);

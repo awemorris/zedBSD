@@ -2043,8 +2043,8 @@ geometry_side(
 {
 	if (length->unit == CSS_UNIT_PX)
 		return layout_from_px(length->value);
-	if (length->unit == CSS_UNIT_PERCENT)
-		return (layout_unit)((float)width * length->value / 100.0f) + layout_from_px(length->offset);
+	if (css_length_relative(length))
+		return layout_length_percent(width, length);
 	return 0;
 }
 

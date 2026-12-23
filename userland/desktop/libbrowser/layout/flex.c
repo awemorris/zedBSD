@@ -2029,7 +2029,7 @@ flex_base_size(
 		item->base = layout_from_px(basis->value) - sizing;
 
 	/* A percentage math result is clamped only after its basis becomes definite. */
-	if (basis->unit == CSS_UNIT_PERCENT &&
+	if (css_length_relative(basis) &&
 	    available >= 0 &&
 	    !(box->height_indefinite && !row) &&
 	    tree->measuring == 0) {
@@ -2110,7 +2110,7 @@ flex_base_size(
 
 	/* An explicit content basis ignores the non-replaced preferred main size. */
 	if (item->base < 0 &&
-	    (basis->unit == CSS_UNIT_CONTENT || (basis == &own->flex_basis && basis->unit == CSS_UNIT_PERCENT)) &&
+	    (basis->unit == CSS_UNIT_CONTENT || (basis == &own->flex_basis && css_length_relative(basis))) &&
 	    (!child->replaced || layout_replaced_is_canvas(child))) {
 		error = flex_content_basis(tree, box, child, row, &item->base);
 		if (error != 0)
@@ -2129,7 +2129,7 @@ flex_base_size(
 			 * width, and the item is as wide as it naturally is.
 			 */
 			given = own->width;
-			if (tree->measuring != 0 && box->style->width.unit != CSS_UNIT_PX && given.unit == CSS_UNIT_PERCENT)
+			if (tree->measuring != 0 && box->style->width.unit != CSS_UNIT_PX && css_length_relative(&given))
 				own->width.unit = CSS_UNIT_AUTO;
 			error = layout_block(tree, child, box->width);
 			own->width = given;
@@ -2245,11 +2245,11 @@ flex_base_size(
 	/* Resolves the main-axis limits after the unconstrained base is measured. */
 	if (row) {
 		/* An explicit width minimum limits the eventual hypothetical size. */
-		if (own->min_width.unit == CSS_UNIT_PX || own->min_width.unit == CSS_UNIT_PERCENT)
+		if (own->min_width.unit == CSS_UNIT_PX || css_length_relative(&own->min_width))
 			item->minimum = flex_length(&own->min_width, box->width) - sizing;
 
 		/* A finite width maximum limits the eventual hypothetical size (one the frame exceeds leaves no content, not no limit). */
-		if (own->max_width.unit == CSS_UNIT_PX || own->max_width.unit == CSS_UNIT_PERCENT) {
+		if (own->max_width.unit == CSS_UNIT_PX || css_length_relative(&own->max_width)) {
 			item->maximum = flex_length(&own->max_width, box->width) - sizing;
 			if (item->maximum < 0)
 				item->maximum = 0;
@@ -2276,12 +2276,12 @@ flex_base_size(
 	} else {
 		/* Explicit height limits apply on a column main axis (percentages of a definite height). */
 		if (own->min_height.unit == CSS_UNIT_PX ||
-		    (own->min_height.unit == CSS_UNIT_PERCENT && available >= 0))
+		    (css_length_relative(&own->min_height) && available >= 0))
 			item->minimum = flex_length(&own->min_height, available) - sizing;
 
 		/* A finite height maximum is independent of the measured base (one the frame exceeds leaves no content, not no limit). */
 		if (own->max_height.unit == CSS_UNIT_PX ||
-		    (own->max_height.unit == CSS_UNIT_PERCENT && available >= 0)) {
+		    (css_length_relative(&own->max_height) && available >= 0)) {
 			item->maximum = flex_length(&own->max_height, available) - sizing;
 			if (item->maximum < 0)
 				item->maximum = 0;
@@ -2632,7 +2632,7 @@ flex_ratio_definite_length(
 	}
 
 	/* Percentages need a definite basis, including when that basis is zero. */
-	if (length->unit != CSS_UNIT_PERCENT)
+	if (!css_length_relative(length))
 		return -1;
 
 	/* An indefinite containing dimension cannot resolve this percentage. */
@@ -3084,10 +3084,10 @@ flex_auto_minimums(
 
 		/* A size in pixels that is smaller is the minimum instead. */
 		size = row ? &child->style->width : &child->style->height;
-		if (size->unit == CSS_UNIT_PX || (size->unit == CSS_UNIT_PERCENT && available >= 0)) {
+		if (size->unit == CSS_UNIT_PX || (css_length_relative(size) && available >= 0)) {
 			given = layout_from_px(size->value);
-			if (size->unit == CSS_UNIT_PERCENT) {
-				given = layout_percent(available, size->value, size->offset);
+			if (css_length_relative(size)) {
+				given = layout_length_percent(available, size);
 
 				/* A compressible control (not a button) counts the percentage of its width as zero. */
 				if (row && child->replaced && child->control != DOM_CONTROL_NONE && child->control != DOM_CONTROL_BUTTON &&
@@ -3228,7 +3228,7 @@ flex_min_content(
 	*width = 0;
 	if (box->replaced) {
 		*width = box->width;
-		if (box->control != DOM_CONTROL_NONE && box->style->width.unit == CSS_UNIT_PERCENT && box->natural_width > 0)
+		if (box->control != DOM_CONTROL_NONE && css_length_relative(&box->style->width) && box->natural_width > 0)
 			*width = box->natural_width;
 		return 0;
 	}
@@ -3616,7 +3616,7 @@ flex_relay_cross(
 
 		/* A definite percentage, or an automatic cross size stretched to the line. */
 		stretched = 0;
-		if (child->style->height.unit == CSS_UNIT_PERCENT && percentage_basis >= 0) {
+		if (css_length_relative(&child->style->height) && percentage_basis >= 0) {
 			height = flex_length(&child->style->height, percentage_basis);
 			if (child->style->box_sizing == CSS_BOX_SIZING_BORDER)
 				height -= frame;
@@ -3643,7 +3643,7 @@ flex_relay_cross(
 			height = line_cross - child->margin[CSS_TOP] - child->margin[CSS_BOTTOM] - frame;
 
 			/* A percentage limit of the container's definite height holds the stretch. */
-			if (percentage_basis >= 0 && child->style->max_height.unit == CSS_UNIT_PERCENT) {
+			if (percentage_basis >= 0 && css_length_relative(&child->style->max_height)) {
 				limit = flex_length(&child->style->max_height, percentage_basis);
 				if (child->style->box_sizing == CSS_BOX_SIZING_BORDER)
 					limit -= frame;
@@ -4001,13 +4001,13 @@ flex_place_line(
 
 				/* A percentage limit is of the container's height when that is a length of its own. */
 				if (box->style->height.unit == CSS_UNIT_PX && box->style->box_sizing != CSS_BOX_SIZING_BORDER) {
-					if (child->style->max_height.unit == CSS_UNIT_PERCENT) {
-						limit = layout_percent(layout_from_px(box->style->height.value), child->style->max_height.value, child->style->max_height.offset) - sizing;
+					if (css_length_relative(&child->style->max_height)) {
+						limit = layout_length_percent(layout_from_px(box->style->height.value), &child->style->max_height) - sizing;
 						if (child->height > limit)
 							child->height = limit;
 					}
-					if (child->style->min_height.unit == CSS_UNIT_PERCENT) {
-						limit = layout_percent(layout_from_px(box->style->height.value), child->style->min_height.value, child->style->min_height.offset) - sizing;
+					if (css_length_relative(&child->style->min_height)) {
+						limit = layout_length_percent(layout_from_px(box->style->height.value), &child->style->min_height) - sizing;
 						if (child->height < limit)
 							child->height = limit;
 					}
@@ -4372,8 +4372,8 @@ flex_length(
 	value = 0;
 	if (length->unit == CSS_UNIT_PX)
 		value = layout_from_px(length->value);
-	if (length->unit == CSS_UNIT_PERCENT)
-		value = layout_percent(basis, length->value, length->offset);
+	if (css_length_relative(length))
+		value = layout_length_percent(basis, length);
 
 	/* Reports the length. */
 	return value;
