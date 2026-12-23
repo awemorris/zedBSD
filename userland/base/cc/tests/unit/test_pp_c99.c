@@ -480,12 +480,12 @@ tree_setup(void)
 	/* A header that defines named variable parameters, and one that calls a macro of the text including it. */
 	strcpy(path, tree_root);
 	strcat(path, "/named.h");
-	contents = "#define SF(a...) sf(a)\n#define SH(x, a...) sh(x, ## a)\n";
+	contents = "#define SF(a...) sf(a)\n#define SH(x, a...) sh(x, ## a)\n#define SV(x, ...) sv(x, ## __VA_ARGS__)\n";
 	error = zc_file_write(path, contents, strlen(contents), 0644);
 	CHECK_I64(error, 0);
 	strcpy(path, tree_root);
 	strcat(path, "/calls.h");
-	contents = "H(2)\n";
+	contents = "H(2) V(3)\n";
 	error = zc_file_write(path, contents, strlen(contents), 0644);
 	CHECK_I64(error, 0);
 
@@ -920,16 +920,38 @@ test_named_variadic(void)
 	run_text(&config, &result);
 	expect_text(&result, "f ( )", 0, 2);
 
-	/* A system header's definition says nothing, and neither does its call of the text's macro. */
+	/* A system header's definitions say nothing, in C89 too, and neither does a call of its macros without their variable arguments. */
 	tree_setup();
-	config.standard = PP_STD_C17;
 	config.system_dir = tree_root;
-	config.source = "#include <named.h>\nSH(1)";
+	config.source = "#include <named.h>\nSH(1) SV(1)";
+	for (index = 0; index < sizeof(standards) / sizeof(standards[0]); index++) {
+		config.standard = standards[index];
+		run_text(&config, &result);
+		expect_text(&result, "sh ( 1 ) sv ( 1 )", 0, 0);
+	}
+
+	/* A system header's call of the text's macros says nothing either; the definitions of the text are still the text's. */
+	config.source = "#define H(x, a...) h(x, ## a)\n#define V(x, ...) v(x, ## __VA_ARGS__)\n#include <calls.h>\n";
+	config.standard = PP_STD_C17;
 	run_text(&config, &result);
-	expect_text(&result, "sh ( 1 )", 0, 0);
-	config.source = "#define H(x, a...) h(x, ## a)\n#include <calls.h>\n";
+	expect_text(&result, "h ( 2 ) v ( 3 )", 0, 1);
+	config.standard = PP_STD_C89;
 	run_text(&config, &result);
-	expect_text(&result, "h ( 2 )", 0, 1);
+	expect_text(&result, "h ( 2 ) v ( 3 )", 0, 2);
+
+	/* A parameter named __VA_ARGS__ before the "..." is a duplicate in C89, as the later standards refuse the name itself. */
+	run_standard(PP_STD_C89, "#define F(__VA_ARGS__, ...) x\n", &result);
+	CHECK_U64(result.errors, 1);
+	expect_diagnostic(&result, "duplicate macro parameter");
+	run_standard(PP_STD_C89, "#define F(x, __VA_ARGS__, ...) x\n", &result);
+	CHECK_U64(result.errors, 1);
+	run_standard(PP_STD_C89, "#define F(__VA_ARGS__) __VA_ARGS__\n", &result);
+	CHECK_U64(result.errors, 0);
+	for (index = 0; index < sizeof(reserving) / sizeof(reserving[0]); index++) {
+		run_standard(reserving[index], "#define F(__VA_ARGS__, ...) x\n", &result);
+		CHECK_U64(result.errors, 1);
+		expect_diagnostic(&result, "can only appear");
+	}
 }
 
 /* Checks pragma operator. */

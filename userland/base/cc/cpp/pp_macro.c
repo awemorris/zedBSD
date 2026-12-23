@@ -44,6 +44,7 @@ static void append_escaped(struct zc_buf *text, const char *spelling, int escape
 static int collect_arguments(struct pp_state *pp, const struct pp_macro *macro, const struct pp_token *name, struct zc_vec *arguments, struct pp_token *close_paren, int *omitted);
 static int expand_argument(struct pp_state *pp, const struct zc_vec *argument, struct zc_vec *expanded);
 static int only_comments(const struct zc_vec *tokens);
+static int in_system_header(const struct pp_state *pp, const struct pp_macro *macro);
 static int stringize(struct pp_state *pp, const struct zc_vec *argument, const struct zc_loc *loc, struct pp_token *result);
 static int paste_all(struct pp_state *pp, struct zc_vec *tokens, int keep_placemarkers);
 static int paste_pair(struct pp_state *pp, const struct pp_token *left, const struct pp_token *right, struct pp_token *result);
@@ -893,10 +894,11 @@ define_from_line(
 							index++;
 						}
 
-						/* C90 has no dots in a parameter list; the definition is taken, and -pedantic says so. */
+						/* C90 has no dots in a parameter list; the definition is taken, and -pedantic says so outside a system header. */
 						if (failed == 0 &&
 						    pp->options->standard == PP_STD_C89 &&
-						    pp->options->pedantic != 0) {
+						    pp->options->pedantic != 0 &&
+						    (pp->source == NULL || pp->source->system == 0)) {
 							if (pp->options->pedantic_errors != 0)
 								zc_error(pp->diag, loc, "variadic macros need C99 or later");
 							else
@@ -1247,7 +1249,9 @@ collect_arguments(
 	struct pp_token *slot;
 	size_t changes_after;
 	size_t index;
+	size_t given;
 	unsigned depth;
+	int quiet;
 	int found;
 	int is_open;
 	int is_close;
@@ -1375,6 +1379,7 @@ collect_arguments(
 	}
 
 	/* A variadic macro called without an argument for its "..." gets an empty one (C99 6.10.3 paragraph 4). */
+	given = arguments->count;
 	if (macro->variadic != 0) {
 		status = collect_variadic_argument(pp, macro, name, arguments);
 		if (status < 0)
@@ -1389,9 +1394,14 @@ collect_arguments(
 
 	/* An empty argument is allowed, but C90 does not define it; C99 does. */
 	if (pp->options->pedantic != 0 && pp->options->standard == PP_STD_C89) {
+		quiet = in_system_header(pp, macro);
 		for (index = 0; index < arguments->count; index++) {
 			current = zc_vec_at(arguments, index);
 			if (only_comments(current) == 0)
+				continue;
+
+			/* The empty argument added above for a system header's call is not one anybody wrote. */
+			if (quiet != 0 && index >= given)
 				continue;
 
 			if (pp->options->pedantic_errors != 0)
@@ -1448,6 +1458,24 @@ only_comments(
 
 	/* None: the tokens are empty. */
 	return 1;
+}
+
+/* Tells whether a call concerns a system header, as the macro's definition or as the text being read: 1 or 0. */
+static int
+in_system_header(
+	const struct pp_state *pp,
+	const struct pp_macro *macro)
+{
+	/* The macro was defined in one. */
+	if (macro->system != 0)
+		return 1;
+
+	/* The call is read from one. */
+	if (pp->source != NULL && pp->source->system != 0)
+		return 1;
+
+	/* Neither: the call is the program's own. */
+	return 0;
 }
 
 /* Makes the # operator's string literal from an argument (C90 6.8.3.2) */
@@ -2217,6 +2245,7 @@ parse_variadic_params(
 {
 	const struct pp_token *tokens;
 	int is_close;
+	int taken;
 
 	tokens = line->items;
 
@@ -2233,8 +2262,14 @@ parse_variadic_params(
 		return -1;
 	}
 
-	/* A "..." that stands alone is the parameter __VA_ARGS__. */
+	/* A "..." that stands alone is the parameter __VA_ARGS__, which no other parameter may be named (C90 takes such a name before the dots). */
 	if (named == 0) {
+		taken = find_param(macro, pp->name_va_args);
+		if (taken >= 0) {
+			zc_error(pp->diag, &macro->loc, "duplicate macro parameter \"%s\"", pp->name_va_args);
+			return -1;
+		}
+
 		macro->params[macro->param_count] = pp->name_va_args;
 		macro->param_count++;
 	}
@@ -2252,8 +2287,8 @@ parse_variadic_params(
  * The arguments for the "..." were joined, commas included, by
  * collect_arguments.  A call that ends right after the named arguments gets
  * an empty one here.  It violates a constraint before C23, which -pedantic
- * says as a warning and -pedantic-errors as an error; for a named variable
- * parameter, not for a macro or a use in a system header.  Returns 0.
+ * says as a warning and -pedantic-errors as an error, not for a macro or a
+ * use in a system header.  Returns 0.
  *
  * Procedure referenced: C99 6.10.3 paragraph 4.
  */
@@ -2266,6 +2301,7 @@ collect_variadic_argument(
 {
 	struct zc_vec *empty;
 	int diagnose;
+	int quiet;
 
 	/* A call with an argument for every parameter, "..." included, needs nothing. */
 	if (arguments->count >= macro->param_count)
@@ -2280,11 +2316,10 @@ collect_variadic_argument(
 	if (pp->options->standard < PP_STD_C23 && pp->options->pedantic != 0)
 		diagnose = 1;
 
-	/* A named variable parameter is an extension already, so system headers that use it say nothing. */
-	if (diagnose != 0 && macro->params[macro->param_count - 1] != pp->name_va_args) {
-		if (macro->system != 0)
-			diagnose = 0;
-		else if (pp->source != NULL && pp->source->system != 0)
+	/* A macro of a system header, or a call read from one, says nothing. */
+	if (diagnose != 0) {
+		quiet = in_system_header(pp, macro);
+		if (quiet != 0)
 			diagnose = 0;
 	}
 
