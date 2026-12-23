@@ -711,6 +711,7 @@ const char *paint_heads_differ(const struct paint_list *first, const struct pain
 /* Whether an item draws nothing and opens nothing (a rectangle or a picture of no size): a region is filled up with them. */
 int paint_item_empty(const struct paint_item *item);
 int paint_scene_damage(const struct paint_scene *drawn, const struct paint_scene *scene, const struct paint_scroll *scroll, int width, int height, struct paint_clip *damage);
+int paint_scene_alike(const struct paint_scene *left, const struct paint_scene *right, layout_unit scroll_y, layout_unit pin_scroll, unsigned width, unsigned height);
 void paint_scene_retain(struct paint_scene *scene);
 void paint_scene_release(struct paint_scene *scene);
 void paint_drawing_init(struct paint_drawing *drawing);
