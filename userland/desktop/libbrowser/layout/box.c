@@ -3029,10 +3029,12 @@ box_build_backdrop(
 	struct layout_box *generated;
 	int error;
 
-	/* Only an element in the top layer has one, and only when some rule names it. */
+	/* Only an element in the top layer has one, and only when some rule names it (one with none has nothing running). */
 	if ((element_style->pseudo_elements & (1 << CSS_PSEUDO_ELEMENT_BACKDROP)) == 0 ||
-	    (element->popover_open == 0 && element_style->overlay == 0))
+	    (element->popover_open == 0 && element_style->overlay == 0)) {
+		css_engine_forget_pseudo(css, element, CSS_PSEUDO_ELEMENT_BACKDROP);
 		return 0;
+	}
 
 	/* Its style, inherited from the element's. */
 	style = malloc(sizeof(*style));
@@ -3094,9 +3096,11 @@ box_build_pseudo(
 	int kind;
 	int error;
 
-	/* Only a pseudo-element some rule names is styled. */
-	if ((box->style->pseudo_elements & (1 << pseudo)) == 0)
+	/* Only a pseudo-element some rule names is styled (one with none has nothing running). */
+	if ((box->style->pseudo_elements & (1 << pseudo)) == 0) {
+		css_engine_forget_pseudo(css, element, pseudo);
 		return 0;
+	}
 
 	/* Its style, inherited from the element's. */
 	style = malloc(sizeof(*style));
