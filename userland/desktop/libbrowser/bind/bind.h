@@ -633,6 +633,9 @@ struct bind_authenticator_calls {
 #define BIND_CLIPBOARD_PASTE		2
 #define BIND_CLIPBOARD_SELECT_ALL	3
 
+/* The longest text that goes to the clipboard or comes from it, in bytes (and so in UTF-16 units). */
+#define BIND_CLIPBOARD_LIMIT	((size_t)16 * 1024 * 1024)
+
 /*
  * What a window asks of the program's clipboard (bind_host.clipboard; NULL: there is none).  There is no call that reads
  * it: what is pasted comes with the person's own command (bind_clipboard_fire).  focused tells whether the window's

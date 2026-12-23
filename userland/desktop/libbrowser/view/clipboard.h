@@ -17,6 +17,7 @@
 #define VIEW_CLIPBOARD_H
 
 #include "base/base.h"
+#include "bind/bind.h"
 
 #include <browser/browser.h>
 
@@ -28,7 +29,7 @@ struct page;
 struct page_press_mark;
 
 /* The longest text a view puts on the clipboard or takes from it, in bytes. */
-#define VIEW_CLIPBOARD_LIMIT	((size_t)16 * 1024 * 1024)
+#define VIEW_CLIPBOARD_LIMIT	BIND_CLIPBOARD_LIMIT
 
 /* The kinds of input a paste or a cut that waits holds. */
 enum view_held_kind {
@@ -66,11 +67,20 @@ struct view_held {
 	struct page_press_mark *mark;
 };
 
-/* A script's writeText the program has not answered: its number, the window whose promise it settles, and when it is given up. */
+/*
+ * A script's writeText that is not settled: its number, the window whose
+ * promise it is, the page of that window (compared only), and when it is
+ * given up.  One of a page that is kept for Back and Forward runs no script
+ * until it is shown again: answered then says that the answer came, with
+ * error.
+ */
 struct view_clipboard_promise {
 	uint64_t id;
 	struct bind_window *window;
+	const struct page *page;
 	int64_t due_us;
+	int answered;
+	int error;
 };
 
 /*
@@ -122,6 +132,7 @@ int view_clipboard_hold(struct view_clipboard *clipboard, struct browser_view *v
 int view_clipboard_answer(struct view_clipboard *clipboard, struct browser_view *view, struct page *page, uint64_t id, int error, const struct browser_clipboard_item *plain);
 int view_clipboard_timeout(const struct view_clipboard *clipboard);
 void view_clipboard_expire(struct view_clipboard *clipboard, struct browser_view *view, struct page *page, const struct browser_callbacks *callbacks);
+void view_clipboard_resume(struct view_clipboard *clipboard, struct page *page);
 void view_clipboard_abandon(struct view_clipboard *clipboard, struct browser_view *view, struct page *page, const struct browser_callbacks *callbacks);
 
 /* Finds the plain text among an answer's items (*plain NULL: none); reports the answer's error, EINVAL for an answer browser.h does not allow, or EFBIG for a text over the limit. */

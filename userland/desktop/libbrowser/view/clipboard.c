@@ -45,7 +45,7 @@ static int clipboard_spent(const struct view_clipboard *clipboard);
 static void clipboard_wait(struct view_clipboard *clipboard, struct page *page, uint64_t id, int cutting);
 static int clipboard_ask(struct view_clipboard *clipboard, struct browser_view *view, struct page *page, const struct browser_callbacks *callbacks);
 static int clipboard_finish(struct view_clipboard *clipboard, struct browser_view *view, struct page *page, int error, const struct browser_clipboard_item *plain);
-static int clipboard_settle(struct view_clipboard *clipboard, size_t index, int error);
+static int clipboard_settle(struct view_clipboard *clipboard, const struct page *page, size_t index, int error);
 static void clipboard_cancel(struct browser_view *view, const struct browser_callbacks *callbacks, uint64_t id);
 static int clipboard_is_down(const struct view_held *input);
 static int clipboard_moves(const struct view_held *input);
@@ -198,8 +198,10 @@ view_clipboard_put(
 	/* A script's promise is kept until the answer. */
 	*id = ++clipboard->last;
 	if (writer == PAGE_CLIPBOARD_PROMISE) {
+		memset(&promise, 0, sizeof(promise));
 		promise.id = *id;
 		promise.window = window;
+		promise.page = page;
 		promise.due_us = wb_stats_now_us() + CLIPBOARD_WAIT_US;
 		error = wb_vector_push(&clipboard->promises, &promise);
 		if (error != 0) {
@@ -388,7 +390,7 @@ view_clipboard_answer(
 		promise = wb_vector_at(&clipboard->promises, index);
 		if (promise->id != id)
 			continue;
-		error = clipboard_settle(clipboard, index, error);
+		error = clipboard_settle(clipboard, page, index, error);
 		if (error == ENOMEM)
 			return ENOMEM;
 		return 0;
@@ -418,6 +420,8 @@ view_clipboard_timeout(
 	}
 	for (index = 0; index < clipboard->promises.count; index++) {
 		promise = wb_vector_at(&clipboard->promises, index);
+		if (promise->answered)
+			continue;
 		if (!waits || promise->due_us < due_us)
 			due_us = promise->due_us;
 		waits = 1;
@@ -451,8 +455,8 @@ view_clipboard_expire(
 	index = 0;
 	while (index < clipboard->promises.count) {
 		promise = wb_vector_at(&clipboard->promises, index);
-		if (now >= promise->due_us) {
-			(void)clipboard_settle(clipboard, index, ETIMEDOUT);
+		if (!promise->answered && now >= promise->due_us) {
+			(void)clipboard_settle(clipboard, page, index, ETIMEDOUT);
 			index = 0;
 		} else {
 			index++;
@@ -478,6 +482,28 @@ view_clipboard_expire(
 
 	/* What the person did meanwhile. */
 	(void)clipboard_run(clipboard, view);
+}
+
+/* A page that was kept is shown again: its scripts hear of the answers that came meanwhile. */
+void
+view_clipboard_resume(
+	struct view_clipboard *clipboard,
+	struct page *page)
+{
+	const struct view_clipboard_promise *promise;
+	size_t index;
+
+	/* Each of the page's (one that is settled may ask for another). */
+	index = 0;
+	while (index < clipboard->promises.count) {
+		promise = wb_vector_at(&clipboard->promises, index);
+		if (promise->answered && promise->page == page) {
+			(void)clipboard_settle(clipboard, page, index, promise->error);
+			index = 0;
+		} else {
+			index++;
+		}
+	}
 }
 
 /* The page shown is about to be left: the paste or the cut that waits was for it, and so was what is held. */
@@ -789,6 +815,7 @@ clipboard_finish(
 	struct wb_buffer cut;
 	struct wb_units text;
 	const struct wb_units *pasted;
+	uint64_t frame;
 	int cutting;
 	int shown;
 	int status;
@@ -796,7 +823,9 @@ clipboard_finish(
 
 	/* It waits no more (what follows may ask again). */
 	cutting = clipboard->cutting;
-	shown = page != NULL && page == clipboard->page;
+	shown = 0;
+	if (page != NULL && page == clipboard->page)
+		shown = 1;
 	cut = clipboard->cut_text;
 	wb_buffer_init(&clipboard->cut_text);
 	clipboard->waiting = 0;
@@ -812,9 +841,16 @@ clipboard_finish(
 			pasted = &text;
 	}
 
-	/* The page that asked, when it is shown still: a cut the program did not take leaves its field as it is. */
+	/*
+	 * The page that asked, when it is shown still and no frame of another
+	 * agent has taken its keys: a cut the program did not take leaves its
+	 * field as it is.
+	 */
 	status = 0;
-	if (shown && !cutting) {
+	frame = view_focus_settle(view);
+	if (shown && frame != 0) {
+		page_clipboard_drop(page);
+	} else if (shown && !cutting) {
 		status = page_clipboard_paste(page, pasted);
 	} else if (shown && error == 0) {
 		status = page_clipboard_cut_finish(page, wb_buffer_string(&cut), cut.length);
@@ -835,18 +871,28 @@ clipboard_finish(
 	return 0;
 }
 
-/* Settles the promise of a script's write at an index of the promises. */
+/* Settles the promise of a script's write at an index of the promises, or notes the answer for a page that is not the one shown. */
 static int
 clipboard_settle(
 	struct view_clipboard *clipboard,
+	const struct page *page,
 	size_t index,
 	int error)
 {
+	struct view_clipboard_promise *kept;
 	struct view_clipboard_promise promise;
 	int status;
 
+	/* A page that is kept hears of it when it is shown again. */
+	kept = wb_vector_at(&clipboard->promises, index);
+	if (kept->page != page) {
+		kept->answered = 1;
+		kept->error = error;
+		return 0;
+	}
+
 	/* It is off the list before the script runs, which may write again. */
-	promise = *(const struct view_clipboard_promise *)wb_vector_at(&clipboard->promises, index);
+	promise = *kept;
 	view_clipboard_forget(clipboard, promise.id);
 	status = bind_clipboard_written(promise.window, promise.id, error);
 	if (status != 0)

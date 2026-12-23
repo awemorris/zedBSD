@@ -612,9 +612,11 @@ clipboard_write(
 		return vm_throw_type_error(realm, "clipboardWrite: the parameters are not a string and a function.");
 	text = (struct vm_string *)vm_value_as_cell(js_argument(args, count, 0));
 
-	/* Whether it may, then the write. */
+	/* Whether it may, then the write; a text that is too long is not even copied. */
 	over = 1;
 	refusal = clipboard_refusal(window);
+	if (refusal == NULL && text->length > BIND_CLIPBOARD_LIMIT)
+		refusal = clipboard_denied;
 	if (refusal == NULL) {
 		error = clipboard_begin(window, text, settle, &over, &failed);
 		if (error != 0)

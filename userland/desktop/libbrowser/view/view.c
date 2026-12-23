@@ -7084,9 +7084,10 @@ view_restore(
 		view->callbacks.committed(view->callbacks.context, view);
 	view_redraw(view);
 
-	/* The page hears that it is shown again from the pages kept for the history, then what its requests brought meanwhile. */
+	/* The page hears that it is shown again from the pages kept for the history, then what its requests and its writes of the clipboard brought meanwhile. */
 	(void)page_page_transition(view->page, "pageshow", 1);
 	page_bring_back(view->page);
+	view_clipboard_resume(&view->clipboard, view->page);
 
 	/* Succeeded: the page is shown again. */
 	return 0;
