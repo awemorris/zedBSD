@@ -2034,7 +2034,7 @@ placed_x:
 			x = box->anchor_clamp[0] + box->margin[CSS_LEFT];
 	}
 
-	/* Auto margins down take the room between both insets for a box of a height (centering it when both are auto). */
+	/* Auto margins down take the room between both insets for a box of a height (centering it when both are auto), even when it is taller than that. */
 	if (has_top && has_bottom && (own->height.unit != CSS_UNIT_AUTO || height_converted ||
 	    (box->replaced && box->control == DOM_CONTROL_NONE)) && !position_aligned(own->align_self) &&
 	    (own->margin[CSS_TOP].unit == CSS_UNIT_AUTO || own->margin[CSS_BOTTOM].unit == CSS_UNIT_AUTO)) {
@@ -2046,8 +2046,6 @@ placed_x:
 		auto_bottom = own->margin[CSS_BOTTOM].unit == CSS_UNIT_AUTO;
 		free_room = area_height - top - bottom - position_outer_height(box) - (auto_top ? 0 : box->margin[CSS_TOP]) -
 		    (auto_bottom ? 0 : box->margin[CSS_BOTTOM]);
-		if (free_room < 0)
-			free_room = 0;
 		if (auto_top && auto_bottom) {
 			box->margin[CSS_TOP] = free_room / 2;
 			box->margin[CSS_BOTTOM] = free_room - free_room / 2;
