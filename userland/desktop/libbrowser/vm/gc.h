@@ -78,8 +78,8 @@ void vm_pin_local_values(struct vm_heap *heap, vm_value *first, size_t count);
 void vm_pin_vector(struct vm_heap *heap, struct vm_pin_vector *pin, vm_value *const *first, const size_t *count);
 void vm_unpin_local(struct vm_heap *heap, const vm_value *slot);
 
-/* Pins a parameter that was passed by value, which holds its value already. */
-#define vm_pin_argument(heap, parameter)	vm_pin_local_values((heap), &(parameter), 1U)
+/* Pins a parameter that was passed by value, which holds its value already; parameter is its address. */
+#define vm_pin_argument(heap, parameter)	vm_pin_local_values((heap), (parameter), 1U)
 
 /* The slots that outlive a call. */
 int vm_pin_global(struct vm_heap *heap, vm_value *slot);
