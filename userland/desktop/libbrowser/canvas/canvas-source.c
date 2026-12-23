@@ -200,6 +200,7 @@ canvas_paint_shader(
 	const struct canvas_source *source;
 	struct vec_matrix inverse;
 	struct vec_matrix total;
+	double scale;
 	int error;
 
 	/* A color needs nothing. */
@@ -218,17 +219,24 @@ canvas_paint_shader(
 		if (!source->origin_clean)
 			surface->origin_clean = 0;
 		vec_matrix_multiply(&total, &source->matrix, &surface->state.matrix);
-		error = vec_matrix_invert(&shading->inverse, &total);
+		error = canvas_matrix_invert_single(&shading->inverse, &total, 1.0);
 		if (error != 0)
 			return EINVAL;
 		shading->smooth = surface->state.smoothing;
 		return 0;
 	}
 
-	/* A gradient without stops, or without a line or circles to paint by, is transparent. */
-	error = vec_matrix_invert(&inverse, &surface->state.matrix);
+	/*
+	 * A gradient is sampled in the user's space measured in units of its length
+	 * on the canvas, its geometry in the same units, so that the numbers stay
+	 * the size of the canvas's (its colors do not change with the units).
+	 */
+	scale = canvas_matrix_scale(&surface->state.matrix);
+	error = canvas_matrix_invert_single(&inverse, &surface->state.matrix, scale);
 	if (error != 0)
 		return EINVAL;
+
+	/* A gradient without stops, or without a line or circles to paint by, is transparent. */
 	if (source->stop_count == 0U) {
 		shading->empty = 1;
 		return 0;
@@ -241,22 +249,22 @@ canvas_paint_shader(
 	shading->gradient.to_gradient = inverse;
 	if (source->kind == CANVAS_SOURCE_LINEAR) {
 		shading->gradient.kind = VEC_GRADIENT_LINEAR;
-		shading->gradient.start.x = (float)source->x0;
-		shading->gradient.start.y = (float)source->y0;
-		shading->gradient.end.x = (float)source->x1;
-		shading->gradient.end.y = (float)source->y1;
+		shading->gradient.start.x = (float)(source->x0 * scale);
+		shading->gradient.start.y = (float)(source->y0 * scale);
+		shading->gradient.end.x = (float)(source->x1 * scale);
+		shading->gradient.end.y = (float)(source->y1 * scale);
 		if (source->x0 == source->x1 && source->y0 == source->y1) {
 			shading->empty = 1;
 			return 0;
 		}
 	} else if (source->kind == CANVAS_SOURCE_RADIAL) {
 		shading->gradient.kind = VEC_GRADIENT_RADIAL;
-		shading->gradient.focal.x = (float)source->x0;
-		shading->gradient.focal.y = (float)source->y0;
-		shading->gradient.focal_radius = (float)source->r0;
-		shading->gradient.center.x = (float)source->x1;
-		shading->gradient.center.y = (float)source->y1;
-		shading->gradient.radius = (float)source->r1;
+		shading->gradient.focal.x = (float)(source->x0 * scale);
+		shading->gradient.focal.y = (float)(source->y0 * scale);
+		shading->gradient.focal_radius = (float)(source->r0 * scale);
+		shading->gradient.center.x = (float)(source->x1 * scale);
+		shading->gradient.center.y = (float)(source->y1 * scale);
+		shading->gradient.radius = (float)(source->r1 * scale);
 		if (source->x0 == source->x1 && source->y0 == source->y1 && source->r0 == source->r1) {
 			shading->empty = 1;
 			return 0;
@@ -264,8 +272,8 @@ canvas_paint_shader(
 	} else {
 		/* The canvas counts its angle from the positive x axis, the gradient from straight up. */
 		shading->gradient.kind = VEC_GRADIENT_CONIC;
-		shading->gradient.center.x = (float)source->x0;
-		shading->gradient.center.y = (float)source->y0;
+		shading->gradient.center.x = (float)(source->x0 * scale);
+		shading->gradient.center.y = (float)(source->y0 * scale);
 		shading->gradient.start_angle = (float)(source->r0 + 1.57079632679489661923);
 	}
 

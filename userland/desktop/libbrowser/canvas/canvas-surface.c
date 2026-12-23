@@ -104,6 +104,7 @@ canvas_surface_release(
 	surface->stack = NULL;
 	surface->capacity = 0;
 	vec_path_release(&surface->path);
+	vec_path_release(&surface->placed);
 	vec_lines_release(&surface->lines);
 	vec_lines_release(&surface->outline);
 	vec_coverage_release(&surface->cover);
