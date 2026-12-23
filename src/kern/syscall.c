@@ -5833,6 +5833,7 @@ sys_mutation_common(
 	int other_valid;
 	struct inode *victim;
 	int target_error;
+	int same_file;
 
 	/* Starts with nothing resolved and nothing held. */
 	process = current_process();
@@ -5989,8 +5990,15 @@ sys_mutation_common(
 				error = target_error;
 		}
 
+		/* Two names of one file leave nothing to remove or replace, so the directories need not be writable. */
+		same_file = 0;
+		if (error == 0 && target != NULL &&
+		    target->i_mount == source->i_mount &&
+		    target->i_ino == source->i_ino)
+			same_file = 1;
+
 		/* Checks the rename against the caller's credentials; a taken name that may not be replaced is said first. */
-		if (error == 0) {
+		if (error == 0 && !same_file) {
 			error = vfs_may_rename(parent.p_inode, source,
 			    other_parent.p_inode, target, credential);
 			if (error != 0 && target != NULL && (option & RENAME_NOREPLACE) != 0)
