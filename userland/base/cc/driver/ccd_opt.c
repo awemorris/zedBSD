@@ -60,7 +60,7 @@ enum flag_action {
 	FLAG_NO_LINE_MARKERS,
 	FLAG_NO_SYSTEM_PREDEFINES,
 	FLAG_KEEP_COMMENTS,
-	FLAG_DUMP_MACROS,
+	FLAG_KEEP_ALL_COMMENTS,
 	FLAG_EXPORT_DYNAMIC,
 	FLAG_OPENMP,
 	FLAG_NO_OPENMP,
@@ -298,7 +298,7 @@ static const struct flag_entry flag_table[] = {
 	{ "-P", FLAG_NO_LINE_MARKERS },
 	{ "-undef", FLAG_NO_SYSTEM_PREDEFINES },
 	{ "-C", FLAG_KEEP_COMMENTS },
-	{ "-dM", FLAG_DUMP_MACROS },
+	{ "-CC", FLAG_KEEP_ALL_COMMENTS },
 	{ "-rdynamic", FLAG_EXPORT_DYNAMIC },
 	{ "-fopenmp", FLAG_OPENMP },
 	{ "-fno-openmp", FLAG_NO_OPENMP },
@@ -350,6 +350,7 @@ static const struct value_entry value_table[] = {
 static int parse_word(struct ccd_options *options, struct parse_state *state, int argc, char **argv, int *index, struct zc_diag *diag);
 static int apply_flag(struct ccd_options *options, struct parse_state *state, enum flag_action action, struct zc_diag *diag);
 static int apply_value(struct ccd_options *options, struct parse_state *state, enum value_action action, const char *value, struct zc_diag *diag);
+static int apply_dump_letters(struct ccd_options *options, const char *word, struct zc_diag *diag);
 static int set_mode(struct ccd_options *options, enum ccd_mode mode, struct zc_diag *diag);
 static void add_dependency_target(struct ccd_options *options, const char *value, int quoted);
 static int parse_target(struct ccd_options *options, const char *value, struct zc_diag *diag);
@@ -864,7 +865,7 @@ split_linker_words(
  *
  * Only the options the driver reads itself are taken: -MD and -MMD (a word
  * after them that is not an option names the dependency file, as -MF does),
- * -MF, -MT, -MQ and -MP, -undef, -C and -dM, -D, -U and -I with the argument
+ * -MF, -MT, -MQ and -MP, -undef, -C, -CC and -d, -D, -U and -I with the argument
  * attached or in the next word, and -imacros with the argument in the next
  * word.  Any other word is a usage error.  Returns 0, or -1 after
  * a usage error.
@@ -891,7 +892,7 @@ apply_preprocessor_list(
 		{ "-MP", FLAG_DEPENDENCIES_PHONY },
 		{ "-undef", FLAG_NO_SYSTEM_PREDEFINES },
 		{ "-C", FLAG_KEEP_COMMENTS },
-		{ "-dM", FLAG_DUMP_MACROS }
+		{ "-CC", FLAG_KEEP_ALL_COMMENTS }
 	};
 	struct zc_vec words;
 	const char *start;
@@ -958,6 +959,14 @@ apply_preprocessor_list(
 		}
 		if (taken != 0)
 			continue;
+
+		/* -d and its letters. */
+		if (word[0] == '-' && word[1] == 'd') {
+			status = apply_dump_letters(options, word, diag);
+			if (status != 0)
+				result = -1;
+			continue;
+		}
 
 		/* -imacros, with its file in the next word. */
 		if (strcmp(word, "-imacros") == 0) {
@@ -1361,6 +1370,12 @@ parse_word(
 		}
 	}
 
+	/* -d: what -E writes of the macros and the includes, in letters. */
+	if (word[1] == 'd') {
+		status = apply_dump_letters(options, word, diag);
+		return status;
+	}
+
 	/* -O: the level is the rest of the word, or the next word when it is one level letter. */
 	if (word[1] == 'O') {
 		status = parse_optimize_word(options, argc, argv, index, diag);
@@ -1427,6 +1442,59 @@ parse_word(
 	/* Anything else is not an option of this utility. */
 	zc_error(diag, NULL, "unknown option `%s'", word);
 	return -1;
+}
+
+/*
+ * Reads the letters of -d, as cpp(1) does; 0, or -1 after a usage error.
+ *
+ * M, D, N and U choose what -E writes of the macros, the last of them
+ * counting; I adds the #include lines.  They may be given in one word
+ * (-dDI) or in several.
+ */
+static int
+apply_dump_letters(
+	struct ccd_options *options,
+	const char *word,
+	struct zc_diag *diag)
+{
+	const char *cursor;
+
+	/* -d alone names nothing to write. */
+	if (word[2] == '\0') {
+		zc_error(diag, NULL, "unknown option `%s'", word);
+		return -1;
+	}
+
+	/* Takes each letter in turn. */
+	for (cursor = word + 2; *cursor != '\0'; cursor++) {
+		switch (*cursor) {
+		case 'M':
+			options->dump_macros = 1;
+			options->dump_directives = PP_DUMP_NONE;
+			break;
+		case 'D':
+			options->dump_macros = 0;
+			options->dump_directives = PP_DUMP_DEFINES;
+			break;
+		case 'N':
+			options->dump_macros = 0;
+			options->dump_directives = PP_DUMP_NAMES;
+			break;
+		case 'U':
+			options->dump_macros = 0;
+			options->dump_directives = PP_DUMP_USED;
+			break;
+		case 'I':
+			options->dump_includes = 1;
+			break;
+		default:
+			zc_error(diag, NULL, "unknown option `%s'", word);
+			return -1;
+		}
+	}
+
+	/* Succeeded: the letters are recorded. */
+	return 0;
 }
 
 /* Carries out an option that stands alone; 0, or -1 after a usage error. */
@@ -1578,10 +1646,11 @@ apply_flag(
 		options->no_system_predefines = 1;
 		break;
 	case FLAG_KEEP_COMMENTS:
-		options->keep_comments = 1;
+		if (options->keep_comments == 0)
+			options->keep_comments = 1;
 		break;
-	case FLAG_DUMP_MACROS:
-		options->dump_macros = 1;
+	case FLAG_KEEP_ALL_COMMENTS:
+		options->keep_comments = 2;
 		break;
 	case FLAG_EXPORT_DYNAMIC:
 		add_operand(options, CCD_OPERAND_LINKER_ARGUMENT, "--export-dynamic", CCD_LANG_BY_SUFFIX);
