@@ -2501,6 +2501,25 @@ test_gnu_atomic_value_conversions(void)
 }
 
 /*
+ * Checks the fetch operations of the header on an integer of 16 bytes.
+ *
+ * No instruction works on 16 bytes, so the object is read and exchanged by the library in a loop.
+ */
+static void
+test_atomic_fetch_large(void)
+{
+	/* One call reads the object and one exchanges it. */
+	expect_calls("_Atomic __int128 a; __int128 f(void) { return __zcc_atomic_fetch_add(&a, 1, 5); }", "f", 2);
+	expect_calls("_Atomic unsigned __int128 a; void f(void) { __zcc_atomic_fetch_xor(&a, 1, 5); }", "f", 2);
+
+	/* The other sizes make no call. */
+	expect_calls("_Atomic long long a; long long f(void) { return __zcc_atomic_fetch_add(&a, 1, 5); }", "f", 0);
+
+	/* The GNU names stay with the sizes of an instruction. */
+	expect_errors("__int128 a; void f(void) { __atomic_fetch_add(&a, 1, 5); }", 1);
+}
+
+/*
  * Runs every test of this program and reports the counts.
  */
 int
@@ -2541,6 +2560,7 @@ main(void)
 	test_sync_names();
 	test_gnu_atomic_lock_free();
 	test_gnu_atomic_portable_h();
+	test_atomic_fetch_large();
 
 	/* Prints the summary line the test runner reads. */
 	status = check_report("test_fe_atomic");

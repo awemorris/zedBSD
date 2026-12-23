@@ -2252,6 +2252,13 @@ int fe_irgen_rvalue(struct fe_irgen *gen, const struct fe_expr *expr, struct fe_
 struct ir_operand fe_irgen_float_constant(struct fe_irgen *gen, const struct fe_type *type, const struct zc_fp *value);
 
 /*
+ * Brings a scalar to the canonical form of a bit-precise type, whose bits
+ * outside its width are the sign or zeros; a value of any other type is
+ * returned as it is.
+ */
+struct ir_operand fe_irgen_bitint_canonical(struct fe_irgen *gen, struct ir_operand operand, const struct fe_type *type);
+
+/*
  * Branches on a scalar.
  */
 int fe_irgen_condition(struct fe_irgen *gen, const struct fe_expr *expr, struct ir_block *true_block, struct ir_block *false_block);

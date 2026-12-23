@@ -438,12 +438,16 @@ written for GCC and clang often use:
   warning, and take any scalar as the weak argument (one that is not an integer
   constant selects the strong exchange). Every operation calls the library for
   an object no instruction accesses: a size other than 1, 2, 4 and 8 bytes, or
-  a structure, union or array less aligned than its size. An undeclared
+  a structure, union or array less aligned than its size. The GNU fetch
+  operations and the `__sync_*` operations without a size in the name refuse a
+  `_BitInt` that does not fill its bytes. An undeclared
   `__sync_` name that is none of them is an ordinary function;
 - the builtins that the library headers use for `<stdatomic.h>`,
   `<complex.h>` and `<stddef.h>`: the `__zcc_atomic_*` operations (load, store, exchange,
   compare-exchange, the fetch operations, the fences and the lock-free
-  query), `__zcc_complex` and `__zcc_unreachable`. These names belong to this
+  query; an add or a subtract on a `_BitInt` that does not fill its bytes, and
+  every fetch operation on a 128-bit integer, is a compare-exchange loop, so
+  that the value wraps at the width of the type), `__zcc_complex` and `__zcc_unreachable`. These names belong to this
   compiler and are for those headers, not for programs.
 
 Each use is an extension only in the revisions whose standard does not have

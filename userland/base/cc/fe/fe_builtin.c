@@ -686,6 +686,7 @@ static const struct libm_entry libm_table[] = {
  * Every other size goes through the generic functions of the library.
  */
 struct atomic_shape {
+	const struct fe_type *type;	/* the type of the object, without qualifiers */
 	uint64_t size;			/* bytes of the object */
 	unsigned align;			/* alignment of a temporary that holds it: that of the type, raised to the size when one instruction accesses it */
 	unsigned natural_align;		/* alignment of the type, the most that is known of memory the program owns */
@@ -818,6 +819,8 @@ static int atomic_order_arguments(struct fe_ctx *ctx, struct fe_expr *call, unsi
 static struct fe_expr *builtin_atomic_fold_lock_free(struct fe_ctx *ctx, struct fe_expr *call);
 static struct fe_expr *builtin_atomic_fetch(struct fe_ctx *ctx, struct fe_expr *call, const struct fe_type *base);
 static struct fe_expr *builtin_atomic(struct fe_ctx *ctx, struct fe_expr *call);
+static int atomic_bitint_is_narrow(const struct fe_type *type, uint64_t size);
+static void atomic_refuse_narrow(struct fe_ctx *ctx, const struct fe_expr *call, const struct fe_type *base);
 static struct fe_expr *atomic_gnu_operand(struct fe_ctx *ctx, struct fe_expr *call, const struct fe_type *type, int is_pointer_object);
 static int atomic_is_gnu_name(const char *name);
 static int builtin_atomic_select_cmpxchg(struct fe_ctx *ctx, struct fe_expr *call);
@@ -831,7 +834,9 @@ static struct fe_expr *builtin_atomic_flag(struct fe_ctx *ctx, struct fe_expr *c
 static int atomic_memory_pointee(struct fe_ctx *ctx, const struct fe_expr *call, unsigned index, uint64_t *size);
 static struct fe_expr *builtin_atomic_memory(struct fe_ctx *ctx, struct fe_expr *call);
 static void atomic_compare_orders(unsigned success_raw, unsigned failure_raw, enum ir_memory_order *success, enum ir_memory_order *failure);
-static void irgen_atomic_nand(struct fe_irgen *gen, const struct atomic_shape *shape, struct ir_operand object, struct ir_operand operand, enum ir_memory_order order, int is_new, struct fe_value *value);
+static void irgen_atomic_loop(struct fe_irgen *gen, const struct atomic_shape *shape, struct ir_operand object, struct ir_operand operand, enum ir_op operation, int is_inverted, enum ir_memory_order order, int is_new, struct fe_value *value);
+static void atomic_loop_load(struct fe_irgen *gen, const struct atomic_shape *shape, struct ir_operand object, struct ir_operand temporary);
+static struct ir_operand atomic_loop_exchange(struct fe_irgen *gen, const struct atomic_shape *shape, struct ir_operand object, struct ir_operand temporary, struct ir_operand updated, enum ir_memory_order order);
 static int irgen_sync_compare_and_swap(struct fe_irgen *gen, const struct fe_expr *call, struct fe_value *value);
 static int irgen_atomic_flag(struct fe_irgen *gen, const struct fe_expr *call, struct fe_value *value);
 static int irgen_atomic_memory(struct fe_irgen *gen, const struct fe_expr *call, struct fe_value *value);
@@ -6204,17 +6209,45 @@ builtin_atomic_fold_lock_free(
 }
 
 /*
+ * Tells whether the type is a bit-precise integer with fewer bits than its size bytes hold: 1 or 0.
+ *
+ * An instruction works on whole bytes, so its result is not that of such a type.
+ */
+static int
+atomic_bitint_is_narrow(
+	const struct fe_type *type,
+	uint64_t size)
+{
+	int is_bitint;
+
+	/* Any other integer fills its bytes. */
+	is_bitint = fe_type_is_bitint(type);
+	if (is_bitint == 0)
+		return 0;
+
+	if (type->bit_width >= size * 8)
+		return 0;
+
+	/* Some bits of the object are outside the type. */
+	return 1;
+}
+
+/*
  * Types __zcc_atomic_fetch_add and the other fetch operations: the type of the object is an integer or a pointer.
  *
  * Under the __zcc_atomic_ names only add and subtract take a pointer, which
  * moves by whole elements: the value is converted to ptrdiff_t and the code
  * multiplies it by the size of what is pointed to.  The GNU spellings,
  * __atomic_ and __sync_, take a pointer for every operation and move it by
- * bytes, with a value that is an integer or a pointer.
+ * bytes, with a value that is an integer or a pointer.  They work on the
+ * integers of one instruction, and not on a bit-precise one that does not
+ * fill its bytes, as in clang; the C11 names take every integer the
+ * standard has.
  *
- * Values referenced: [C17] 7.17.7.5 paragraphs 1 and 2 (the operations are
- * for the integer atomic types except atomic_bool, and add and subtract for
- * atomic pointers); the GCC user documentation of the __atomic_ and __sync_
+ * Values referenced: [C17] and [C23] 7.17.7.5 paragraphs 1 and 2 (the
+ * operations are for the integer atomic types except atomic_bool, and add and
+ * subtract for atomic pointers), [C23] 6.2.5 (the bit-precise types are
+ * integer types); the GCC user documentation of the __atomic_ and __sync_
  * builtins, and the code GCC 14 makes for them on a pointer (the value is
  * added as it is, without scaling).
  */
@@ -6232,6 +6265,7 @@ builtin_atomic_fetch(
 	int is_pointer;
 	int is_integer;
 	int is_complete;
+	int is_narrow;
 	int status;
 
 	is_pointer = 0;
@@ -6264,10 +6298,18 @@ builtin_atomic_fetch(
 		return node;
 	}
 
-	/* The object is accessed by one instruction. */
+	/* The object is accessed by one instruction; a C11 name also takes an integer of 16 bytes, through the library. */
 	size = fe_type_size(ctx, base, &call->loc);
-	if (size != 1 && size != 2 && size != 4 && size != 8) {
+	if (size != 1 && size != 2 && size != 4 && size != 8 && (size != 16 || is_gnu != 0)) {
 		zc_error(ctx->diag, &call->args[0]->loc, "'%s' needs an object that is accessed by one instruction", call->name);
+		node = fe_sema_error(ctx, &call->loc);
+		return node;
+	}
+
+	/* The GNU spellings are for the integers that fill their bytes. */
+	is_narrow = atomic_bitint_is_narrow(base, size);
+	if (is_gnu != 0 && is_narrow != 0) {
+		atomic_refuse_narrow(ctx, call, base);
 		node = fe_sema_error(ctx, &call->loc);
 		return node;
 	}
@@ -6314,6 +6356,23 @@ builtin_atomic_fetch(
 
 	/* Succeeded: the typed call. */
 	return call;
+}
+
+/* Reports a GNU operation on a bit-precise object that does not fill its bytes. */
+static void
+atomic_refuse_narrow(
+	struct fe_ctx *ctx,
+	const struct fe_expr *call,
+	const struct fe_type *base)
+{
+	const char *prefix;
+
+	/* Names the type the way it is declared. */
+	prefix = "";
+	if (base->kind == FE_TY_UBITINT)
+		prefix = "unsigned ";
+
+	zc_error(ctx->diag, &call->args[0]->loc, "the object of '%s' is %s_BitInt(%u), which does not fill its bytes; the operations of <stdatomic.h> take it", call->name, prefix, base->bit_width);
 }
 
 /*
@@ -6575,7 +6634,8 @@ builtin_atomic(
 /*
  * Types an operation of the __sync_ family and turns the call into the atomic operation that does it.
  *
- * The object is an integer or a pointer of 1, 2, 4 or 8 bytes.  A name with a
+ * The object is an integer or a pointer of 1, 2, 4 or 8 bytes, and not a
+ * bit-precise integer that does not fill them.  A name with a
  * size takes it as a volatile unsigned integer of that many bytes, whatever
  * the pointer's type, and its result has that type.  Arguments beyond the
  * ones the operation needs are typed and then dropped without being
@@ -6600,6 +6660,7 @@ builtin_sync(
 	unsigned needed;
 	unsigned index;
 	int is_integer;
+	int is_narrow;
 	int failed;
 	int status;
 
@@ -6682,6 +6743,14 @@ builtin_sync(
 	     object_size != 4 &&
 	     object_size != 8)) {
 		zc_error(ctx->diag, &call->args[0]->loc, "'%s' needs an object that is accessed by one instruction", call->name);
+		node = fe_sema_error(ctx, &call->loc);
+		return node;
+	}
+
+	/* An integer has to fill its bytes, which a bit-precise one need not do. */
+	is_narrow = atomic_bitint_is_narrow(base, object_size);
+	if (is_narrow != 0) {
+		atomic_refuse_narrow(ctx, call, base);
 		node = fe_sema_error(ctx, &call->loc);
 		return node;
 	}
@@ -7054,6 +7123,7 @@ atomic_shape_of(
 	int is_aggregate;
 
 	memset(shape, 0, sizeof(*shape));
+	shape->type = type;
 	shape->size = fe_type_size(gen->ctx, type, &call->loc);
 	shape->natural_align = fe_type_align(gen->ctx, type);
 	shape->align = shape->natural_align;
@@ -7228,6 +7298,7 @@ atomic_from_memory(
 	struct ir_operand address,
 	struct fe_value *value)
 {
+	struct ir_operand canonical;
 	ir_vreg loaded;
 
 	/* An aggregate stays where it is, as an address. */
@@ -7242,7 +7313,8 @@ atomic_from_memory(
 
 	/* A scalar is loaded as the type it has. */
 	loaded = ir_emit_load(&gen->builder, shape->ir_type, address, 0, shape->natural_align, 0);
-	atomic_set_scalar(value, shape->ir_type, ir_opd_vreg(loaded));
+	canonical = fe_irgen_bitint_canonical(gen, ir_opd_vreg(loaded), shape->type);
+	atomic_set_scalar(value, shape->ir_type, canonical);
 }
 
 /*
@@ -7281,10 +7353,12 @@ atomic_from_integer(
 	struct fe_value *value)
 {
 	struct ir_operand address;
+	struct ir_operand canonical;
 
 	/* An integer or a pointer is the value. */
 	if (shape->is_direct != 0) {
-		atomic_set_scalar(value, shape->ir_type, integer);
+		canonical = fe_irgen_bitint_canonical(gen, integer, shape->type);
+		atomic_set_scalar(value, shape->ir_type, canonical);
 		return;
 	}
 
@@ -7706,7 +7780,10 @@ irgen_atomic_compare_exchange(
  *
  * Under a C11 name a pointer object moves by whole elements, so the value is
  * multiplied by the size of what it points to; a GNU name adds it as it is.
- * The nand forms have no instruction and loop on a compare-exchange.
+ * The nand forms have no instruction and loop on a compare-exchange.  So does
+ * every operation on an integer of 16 bytes, and an add or a subtract on a
+ * bit-precise integer that does not fill its bytes, whose sum wraps at the
+ * width of the type and not where the instruction's does.
  *
  * Procedure referenced: [C17] 7.17.7.5 paragraph 2 (the value is added to,
  * subtracted from, or combined with the object by the operator of the C
@@ -7723,6 +7800,7 @@ irgen_atomic_fetch(
 	struct atomic_shape shape;
 	const struct fe_type *base;
 	struct ir_operand delta;
+	struct ir_operand canonical;
 	enum ir_memory_order order;
 	enum ir_rmw_op operation;
 	enum ir_op new_op;
@@ -7733,6 +7811,7 @@ irgen_atomic_fetch(
 	ir_vreg updated;
 	int is_gnu;
 	int is_new;
+	int is_narrow;
 	int status;
 
 	/* The pointer, the value, then the order. */
@@ -7759,29 +7838,33 @@ irgen_atomic_fetch(
 		if (call->builtin == FE_BUILTIN_ATOMIC_NAND_FETCH)
 			is_new = 1;
 
-		irgen_atomic_nand(gen, &shape, pointer.operand, operand.operand, order, is_new, value);
+		irgen_atomic_loop(gen, &shape, pointer.operand, operand.operand, IR_AND, 1, order, is_new, value);
 		return 0;
 	}
 
-	/* The instruction is chosen by the operation; the op_fetch forms also name the operation that gives the new value. */
+	/* The instruction is chosen by the operation, and new_op is the operation that gives the new value. */
 	operation = IR_RMW_ADD;
 	is_new = 0;
 	new_op = IR_ADD;
 	switch (call->builtin) {
 	case FE_BUILTIN_ATOMIC_FETCH_SUB:
 		operation = IR_RMW_SUB;
+		new_op = IR_SUB;
 		break;
 
 	case FE_BUILTIN_ATOMIC_FETCH_AND:
 		operation = IR_RMW_AND;
+		new_op = IR_AND;
 		break;
 
 	case FE_BUILTIN_ATOMIC_FETCH_OR:
 		operation = IR_RMW_OR;
+		new_op = IR_OR;
 		break;
 
 	case FE_BUILTIN_ATOMIC_FETCH_XOR:
 		operation = IR_RMW_XOR;
+		new_op = IR_XOR;
 		break;
 
 	case FE_BUILTIN_ATOMIC_ADD_FETCH:
@@ -7827,6 +7910,13 @@ irgen_atomic_fetch(
 		}
 	}
 
+	/* An object no instruction changes to the right value is changed by the loop. */
+	is_narrow = atomic_bitint_is_narrow(base, shape.size);
+	if (shape.is_lock_free == 0 || (is_narrow != 0 && (new_op == IR_ADD || new_op == IR_SUB))) {
+		irgen_atomic_loop(gen, &shape, pointer.operand, delta, new_op, 0, order, is_new, value);
+		return 0;
+	}
+
 	old = ir_emit_atomic_rmw(&gen->builder, operation, shape.ir_type, pointer.operand, delta, order);
 
 	/* The op_fetch forms apply the operation once more to the old value, which gives the value the object now has. */
@@ -7836,7 +7926,8 @@ irgen_atomic_fetch(
 		return 0;
 	}
 
-	atomic_set_scalar(value, shape.ir_type, ir_opd_vreg(old));
+	canonical = fe_irgen_bitint_canonical(gen, ir_opd_vreg(old), base);
+	atomic_set_scalar(value, shape.ir_type, canonical);
 
 	/* Succeeded: the value the object had. */
 	return 0;
@@ -7968,17 +8059,25 @@ atomic_compare_orders(
 }
 
 /*
- * Generates a nand: the object becomes ~(old & operand) by a compare-exchange loop, and the value is the old or, when is_new, the new one.
+ * Generates a fetch operation by a compare-exchange loop: the object becomes the operation done on what it held and the operand.
+ *
+ * operation is IR_ADD, IR_SUB, IR_AND, IR_OR or IR_XOR; with is_inverted the
+ * bits of its result are inverted, which makes nand of IR_AND.  The new value
+ * is brought to the form its type has in memory, so that a bit-precise
+ * object wraps at its width.  The value of the builtin is the old one or,
+ * when is_new, the new one.
  *
  * The first read is relaxed, since the exchange that succeeds gives the order
  * the program asked for; a failed one reads the value to try again with.
  */
 static void
-irgen_atomic_nand(
+irgen_atomic_loop(
 	struct fe_irgen *gen,
 	const struct atomic_shape *shape,
 	struct ir_operand object,
 	struct ir_operand operand,
+	enum ir_op operation,
+	int is_inverted,
 	enum ir_memory_order order,
 	int is_new,
 	struct fe_value *value)
@@ -7986,34 +8085,119 @@ irgen_atomic_nand(
 	struct ir_block *head;
 	struct ir_block *done;
 	struct ir_operand temporary;
-	ir_vreg first;
-	ir_vreg old;
-	ir_vreg both;
-	ir_vreg updated;
-	ir_vreg exchanged;
+	struct ir_operand old;
+	struct ir_operand updated;
+	struct ir_operand exchanged;
+	ir_vreg loaded;
+	ir_vreg computed;
 
 	/* The expected value of the loop is kept in a temporary that the exchange rewrites. */
 	temporary = atomic_temporary(gen, shape);
-	first = ir_emit_atomic_load(&gen->builder, shape->integer_type, object, IR_ORDER_RELAXED);
-	ir_emit_store(&gen->builder, shape->integer_type, temporary, 0, ir_opd_vreg(first), shape->natural_align, 0);
+	atomic_loop_load(gen, shape, object, temporary);
 
 	/* Loops until the object still holds the value the new one was made from. */
 	head = ir_block_new(gen->func);
 	done = ir_block_new(gen->func);
 	ir_emit_br(&gen->builder, head);
 	ir_builder_set_block(&gen->builder, head);
-	old = ir_emit_load(&gen->builder, shape->integer_type, temporary, 0, shape->natural_align, 0);
-	both = ir_emit_binary(&gen->builder, IR_AND, shape->integer_type, ir_opd_vreg(old), operand);
-	updated = ir_emit_unary(&gen->builder, IR_NOT, shape->integer_type, ir_opd_vreg(both));
-	exchanged = ir_emit_cmpxchg(&gen->builder, shape->integer_type, object, temporary, ir_opd_vreg(updated), order, IR_ORDER_RELAXED);
-	ir_emit_cbr(&gen->builder, ir_opd_vreg(exchanged), done, head);
+	loaded = ir_emit_load(&gen->builder, shape->ir_type, temporary, 0, shape->natural_align, 0);
+	old = fe_irgen_bitint_canonical(gen, ir_opd_vreg(loaded), shape->type);
+
+	/* Computes the new value. */
+	computed = ir_emit_binary(&gen->builder, operation, shape->ir_type, old, operand);
+	if (is_inverted != 0)
+		computed = ir_emit_unary(&gen->builder, IR_NOT, shape->ir_type, ir_opd_vreg(computed));
+
+	updated = fe_irgen_bitint_canonical(gen, ir_opd_vreg(computed), shape->type);
+
+	/* Puts it in the object, or goes round again. */
+	exchanged = atomic_loop_exchange(gen, shape, object, temporary, updated, order);
+	ir_emit_cbr(&gen->builder, exchanged, done, head);
 	ir_builder_set_block(&gen->builder, done);
 
 	/* The value of the builtin is the one before or the one after. */
 	if (is_new != 0)
-		atomic_set_scalar(value, shape->ir_type, ir_opd_vreg(updated));
+		atomic_set_scalar(value, shape->ir_type, updated);
 	else
-		atomic_set_scalar(value, shape->ir_type, ir_opd_vreg(old));
+		atomic_set_scalar(value, shape->ir_type, old);
+}
+
+/* Copies what the object of a compare-exchange loop holds to the temporary, by an instruction or by the library. */
+static void
+atomic_loop_load(
+	struct fe_irgen *gen,
+	const struct atomic_shape *shape,
+	struct ir_operand object,
+	struct ir_operand temporary)
+{
+	struct ir_operand operands[4];
+	enum ir_type types[4];
+	ir_vreg first;
+
+	/* A size with an instruction is read by it. */
+	if (shape->is_lock_free != 0) {
+		first = ir_emit_atomic_load(&gen->builder, shape->integer_type, object, IR_ORDER_RELAXED);
+		ir_emit_store(&gen->builder, shape->integer_type, temporary, 0, ir_opd_vreg(first), shape->natural_align, 0);
+		return;
+	}
+
+	/* The library takes the size, the object, where the value goes and the order. */
+	types[0] = ir_pointer_type(gen->module);
+	operands[0] = ir_opd_imm(shape->size);
+	types[1] = types[0];
+	operands[1] = object;
+	types[2] = types[0];
+	operands[2] = temporary;
+	types[3] = IR_I32;
+	operands[3] = ir_opd_imm(IR_ORDER_RELAXED);
+	atomic_library_call(gen, "__atomic_load", 4, operands, types, 0);
+}
+
+/* Exchanges the object of a compare-exchange loop, by an instruction or by the library, and returns whether it did; the temporary gets what a failed exchange saw. */
+static struct ir_operand
+atomic_loop_exchange(
+	struct fe_irgen *gen,
+	const struct atomic_shape *shape,
+	struct ir_operand object,
+	struct ir_operand temporary,
+	struct ir_operand updated,
+	enum ir_memory_order order)
+{
+	struct ir_operand operands[6];
+	struct ir_operand desired;
+	struct ir_operand outcome;
+	enum ir_type types[6];
+	ir_vreg exchanged;
+	ir_vreg widened;
+
+	/* A size with an instruction is exchanged by it. */
+	if (shape->is_lock_free != 0) {
+		exchanged = ir_emit_cmpxchg(&gen->builder, shape->integer_type, object, temporary, updated, order, IR_ORDER_RELAXED);
+		return ir_opd_vreg(exchanged);
+	}
+
+	/* The library reads the new value from memory. */
+	desired = atomic_temporary(gen, shape);
+	ir_emit_store(&gen->builder, shape->ir_type, desired, 0, updated, shape->natural_align, 0);
+	types[0] = ir_pointer_type(gen->module);
+	operands[0] = ir_opd_imm(shape->size);
+	types[1] = types[0];
+	operands[1] = object;
+	types[2] = types[0];
+	operands[2] = temporary;
+	types[3] = types[0];
+	operands[3] = desired;
+	types[4] = IR_I32;
+	operands[4] = ir_opd_imm(order);
+	types[5] = IR_I32;
+	operands[5] = ir_opd_imm(IR_ORDER_RELAXED);
+	outcome = atomic_library_call(gen, "__atomic_compare_exchange", 6, operands, types, 1);
+
+	/* The _Bool the library gave is widened to the int a branch tests. */
+	widened = ir_emit_convert(&gen->builder, IR_ZEXT, IR_I32, IR_I8, outcome);
+
+	/* Succeeded: whether the object was exchanged. */
+	return ir_opd_vreg(widened);
 }
 
 /*

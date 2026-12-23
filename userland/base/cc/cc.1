@@ -2417,6 +2417,21 @@ of two
 members, say) is reached through them too, by every operation, since an
 instruction needs the alignment.
 .PP
+The compound assignments,
+.B ++
+and
+.B \-\-
+on an atomic
+.B _BitInt
+and the operations of
+.I stdatomic.h
+compute in the width of the type and wrap there, whatever the size of the
+object is.
+The fetch operations of
+.I stdatomic.h
+take a 128-bit integer as well, which the functions of the library read and
+exchange.
+.PP
 The GNU spellings of the atomic operations are accepted on an object that need not
 be atomic:
 .BR __atomic_load_n ,
@@ -2502,6 +2517,16 @@ or
 .B _8
 takes its object as a volatile unsigned integer of that many bytes.
 Arguments beyond those an operation takes are not evaluated.
+.PP
+The GNU fetch operations, and the
+.B __sync_
+operations whose name has no size, do not take a
+.B _BitInt
+that does not fill its bytes: one of 7 bits is an error, and one of 8 or 32 bits
+is accepted.
+The operations of
+.I stdatomic.h
+take every width.
 .PP
 A GNU operation adds its value to a pointer object in bytes, and takes a
 pointer object in every fetch operation.
