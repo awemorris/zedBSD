@@ -84,7 +84,7 @@ KEILAND_FREEBSD_KEILAND_SOURCES := \
 	userland/desktop/libkeiland/ui/picker-view.c \
 	userland/desktop/picture/color-glyph.c \
 	$(LIBKEILAND_SECURITY_KEY_SOURCES) \
-	$(LIBKEILAND_SECURITY_KEY_LINUX_SOURCES) \
+	$(LIBKEILAND_SECURITY_KEY_FREEBSD_SOURCES) \
 	$(LIBCRYPTO_SOURCES) \
 	$(LIBCRYPTO_POSIX_SOURCES)
 
