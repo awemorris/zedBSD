@@ -273,6 +273,7 @@ size_t view_idle_sweep(struct browser_view *view, uint64_t budget_us);
 struct net_loader *view_loader(const struct browser_view *view);
 struct view_stats *view_stats_of(struct browser_view *view);
 struct page *view_page_shown(struct browser_view *view);
+int view_page_loading(const struct browser_view *view, uint32_t *serial);
 void view_front_watched(const struct browser_view *view, int64_t *still_ms, int64_t *play_ms);
 void view_close_page(struct browser_view *view);
 int view_fill_snapshot(struct browser_view *view, struct view_snapshot *snapshot);

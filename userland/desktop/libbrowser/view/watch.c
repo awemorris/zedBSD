@@ -47,6 +47,9 @@
 /* The least time between two looks at the page's elements, in microseconds. */
 #define WATCH_LOOK_US		200000
 
+/* The least time between two looks while the page is to be laid out again, in microseconds. */
+#define WATCH_AGAIN_US		20000
+
 /* How long the viewport stands still before the link to click is looked for, in microseconds. */
 #define WATCH_LINK_US		1000000
 
@@ -87,15 +90,29 @@ struct watch_frame {
  * for the fields read and written atomically: serial_told (the latest frame
  * with a commit line) and serial_shown (the latest with a present line, the
  * drawing thread's), presented and presented_us (the latest frame presented,
- * with or without a line, and when), and the times the program asks (changed_us, when the
- * viewport last changed, 0 before anything was shown; round_us, when the
- * script thread last came by; waits, whether pictures of the viewport are
- * waited for; play_us, when the player began to play since the last press, 0
- * not yet).  frames holds the frame before and the one being read, current
- * telling which is the one before, and lineage and scroll_y tell its list
- * and its place.  spent_us is what the comparing of frames took.  look_us is when the next look at the
- * elements may come, and look_cost_us what all of them took.  out are the rectangles left out, now and
- * at the frame before.
+ * with or without a line, and when), and the times the program asks
+ * (changed_us, when the viewport last changed, 0 before anything of the page
+ * asked for was shown; round_us, when the script thread last came by;
+ * known_us, when the last look that could tell the places was; waits,
+ * whether pictures of the viewport were waited for then; play_us, when the
+ * player began to play since the last press, 0 not yet).  The program's
+ * thread writes changed_us and play_us too, as it asks for a load or
+ * presses.
+ *
+ * frames holds the frame before and the one being read, current telling
+ * which is the one before, and lineage and scroll_y tell its list and its
+ * place.  spent_us is what the comparing of frames took.  look_us is when the
+ * next look at the elements may come, and look_cost_us what all of them
+ * took.
+ *
+ * serial is the page shown at the last round, navigating whether a load was
+ * asked for or went on since then, texts whether a text was ever shown, and
+ * told whether the pictures of the page had a line.
+ *
+ * out are the rectangles left out, as the last look that could tell them
+ * saw them: where the elements stood at the frame before.  A frame is
+ * compared before the page is looked at again, so an element that went is
+ * still left out of the frame it went in, and no longer of the next.
  */
 struct view_watch {
 	struct watch_frame frames[2];
@@ -106,10 +123,12 @@ struct view_watch {
 	int64_t spent_us;
 	unsigned waiting;
 	int video;
-	struct watch_box out[2U * PAGE_WATCH_OUT_MAX];
+	struct watch_box out[PAGE_WATCH_OUT_MAX];
 	unsigned out_count;
-	struct watch_box out_now[PAGE_WATCH_OUT_MAX];
-	unsigned out_now_count;
+	uint32_t serial;
+	int navigating;
+	int texts;
+	int told;
 	struct page_watch seen;
 	int64_t look_us;
 	int64_t look_cost_us;
@@ -123,6 +142,7 @@ struct view_watch {
 	int64_t presented_us;
 	int64_t changed_us;
 	int64_t round_us;
+	int64_t known_us;
 	int64_t play_us;
 	int waits;
 };
@@ -146,7 +166,8 @@ static uint64_t watch_mix_group(uint64_t hash, const struct paint_item *item);
 static int watch_key_order(const void *left, const void *right);
 static int64_t watch_differ(const struct view_watch *watch, const struct wb_vector *before, const struct wb_vector *after);
 static int64_t watch_key_pixels(const struct view_watch *watch, const struct watch_key *key);
-static void watch_places(struct view_watch *watch);
+static void watch_loading(struct view_watch *watch, uint32_t serial, int loading, int64_t now);
+static void watch_pictures(struct view_watch *watch, const struct page_watch *seen, int64_t now);
 static void watch_media_told(struct view_watch *watch, const struct page_watch *seen, int64_t now);
 
 /*
@@ -174,8 +195,9 @@ view_watch_create(void)
 		wb_vector_init(&watch->frames[index].content, sizeof(struct watch_key));
 	}
 
-	/* Succeeded: no navigation is known yet. */
+	/* Succeeded: no navigation is known yet, and no video was seen. */
 	watch->nav = -1;
+	watch->play_from = -1.0;
 	return watch;
 }
 
@@ -218,7 +240,50 @@ view_watch_input(
 	watch->play_from = -1.0;
 
 	/* The stillness counts from the press: what it changes has not come yet. */
-	portable_atomic_store(&watch->changed_us, now, PORTABLE_RELAXED);
+	view_watch_pressed(watch);
+}
+
+/*
+ * Counts the stillness anew from a press of a button or a key, on the
+ * program's thread as it is queued and on the script thread as the page is
+ * given it.
+ */
+void
+view_watch_pressed(
+	struct view_watch *watch)
+{
+	int64_t changed;
+
+	/* Nothing of the page asked for was shown yet: its stillness has not begun. */
+	changed = portable_atomic_load(&watch->changed_us, PORTABLE_RELAXED);
+	if (changed == 0)
+		return;
+	portable_atomic_store(&watch->changed_us, wb_stats_now_us(), PORTABLE_RELAXED);
+}
+
+/*
+ * Ends the stillness and the playing of the page shown, on the program's
+ * thread, as a load is asked for: neither is the page's to come.
+ */
+void
+view_watch_left(
+	struct view_watch *watch)
+{
+	/* As before anything was shown. */
+	portable_atomic_store(&watch->changed_us, 0, PORTABLE_RELAXED);
+	portable_atomic_store(&watch->play_us, 0, PORTABLE_RELAXED);
+}
+
+/*
+ * Notes that the script thread carries out a load: the stillness begins at
+ * the first text of its page, or anew when no page comes of it.
+ */
+void
+view_watch_navigate(
+	struct view_watch *watch)
+{
+	/* The next round looks what became of it. */
+	watch->navigating = 1;
 }
 
 /*
@@ -254,13 +319,14 @@ view_watch_commit(
 	int64_t content;
 	int64_t layout;
 	int64_t shown_us;
+	int64_t still_us;
 	uint64_t presented;
 	int changed;
 
 	/* The first frame of a navigation. */
 	began = wb_stats_now_us();
 	if (commit->nav != watch->nav) {
-		wb_watch_line("nav at=%lld nav=%lld", (long long)began, (long long)commit->nav);
+		wb_watch_line("nav at=%lld nav=%lld rules=%d", (long long)began, (long long)commit->nav, VIEW_WATCH_RULES);
 		watch->nav = commit->nav;
 		watch->lineage = 0;
 	}
@@ -275,7 +341,6 @@ view_watch_commit(
 	before = &watch->frames[watch->current];
 	after = &watch->frames[1 - watch->current];
 	watch_read(watch, after, commit, &count);
-	watch_places(watch);
 	layout = watch_differ(watch, &before->layout, &after->layout);
 	content = watch_differ(watch, &before->content, &after->content);
 	watch->current = 1 - watch->current;
@@ -290,12 +355,16 @@ view_watch_commit(
 	watch->video = count.video;
 	ended = wb_stats_now_us();
 	watch->spent_us += ended - began;
+
+	/* The stillness ends at a change that is large enough, once the page shows some text; the first text of a page begins it. */
+	still_us = portable_atomic_load(&watch->changed_us, PORTABLE_RELAXED);
+	if (count.text != 0U) {
+		watch->texts = 1;
+		if (still_us == 0 || layout >= WATCH_STILL_LAYOUT || content >= WATCH_STILL_CONTENT)
+			portable_atomic_store(&watch->changed_us, ended, PORTABLE_RELAXED);
+	}
 	if (!changed)
 		return;
-
-	/* The stillness ends at a change that is large enough, once the page shows some text. */
-	if (count.text != 0U && (layout >= WATCH_STILL_LAYOUT || content >= WATCH_STILL_CONTENT))
-		portable_atomic_store(&watch->changed_us, ended, PORTABLE_RELAXED);
 
 	/* The line, and the frame whose present is to be told. */
 	wb_watch_line("commit at=%lld serial=%llu shown=%d nav=%lld items=%u text=%u images=%u waiting=%u thumbs=%u video=%d frames=%u content=%lld layout=%lld cost=%lld spent=%lld",
@@ -326,14 +395,17 @@ view_watch_commit(
 
 /*
  * Looks at the page's elements now and then, on the script thread with
- * nothing of a task under way.  Reports 1 with the console line of the place
- * of the link to click (rect, VIEW_WATCH_RECT_MAX bytes) when the viewport
- * has just stood still for a while, or 0.
+ * nothing of a task under way.  serial is the number of the page shown and
+ * loading whether another is on its way.  Reports 1 with the console line of
+ * the place of the link to click (rect, VIEW_WATCH_RECT_MAX bytes) when the
+ * viewport has just stood still for a while, or 0.
  */
 int
 view_watch_round(
 	struct view_watch *watch,
 	struct page *page,
+	uint32_t serial,
+	int loading,
 	char *rect)
 {
 	struct page_watch seen;
@@ -341,11 +413,11 @@ view_watch_round(
 	int64_t now;
 	int64_t ended;
 	int64_t changed;
-	unsigned index;
 	int found;
 
-	/* The thread came by. */
+	/* What became of a load, then that the thread came by. */
 	now = wb_stats_now_us();
+	watch_loading(watch, serial, loading, now);
 	portable_atomic_store(&watch->round_us, now, PORTABLE_RELAXED);
 	if (page == NULL || now < watch->look_us)
 		return 0;
@@ -354,41 +426,26 @@ view_watch_round(
 	page_watch_look(page, &seen);
 	ended = wb_stats_now_us();
 	watch->look_us = ended + (ended - now) * WATCH_LOOK_SHARE;
-	if (watch->look_us < ended + WATCH_LOOK_US)
+	if (seen.known && watch->look_us < ended + WATCH_LOOK_US)
 		watch->look_us = ended + WATCH_LOOK_US;
+	if (!seen.known && watch->look_us < ended + WATCH_AGAIN_US)
+		watch->look_us = ended + WATCH_AGAIN_US;
 	watch->look_cost_us += ended - now;
 	if (watch->looks % WATCH_LOOKS_TOLD == 0U)
 		wb_watch_line("look at=%lld looks=%u cost=%lld", (long long)ended, watch->looks + 1U, (long long)watch->look_cost_us);
 	watch->looks++;
 
-	/* The pictures, when their counts changed. */
-	if (seen.images != watch->seen.images ||
-	    seen.missing != watch->seen.missing ||
-	    seen.blank != watch->seen.blank ||
-	    seen.failed != watch->seen.failed ||
-	    seen.out_count != watch->seen.out_count) {
-		wb_watch_line("page at=%lld images=%u missing=%u blank=%u failed=%u out=%u",
-			      (long long)ended,
-			      seen.images,
-			      seen.missing,
-			      seen.blank,
-			      seen.failed,
-			      seen.out_count);
-	}
-	portable_atomic_store(&watch->waits, seen.missing != 0U, PORTABLE_RELAXED);
-
-	/* The elements left out, in the viewport's pixels. */
-	watch->out_now_count = seen.out_count;
-	for (index = 0; index < seen.out_count; index++) {
-		watch->out_now[index].left = (int)(seen.out[index][0] * seen.zoom);
-		watch->out_now[index].top = (int)(seen.out[index][1] * seen.zoom);
-		watch->out_now[index].right = (int)((seen.out[index][0] + seen.out[index][2]) * seen.zoom + 1.0);
-		watch->out_now[index].bottom = (int)((seen.out[index][1] + seen.out[index][3]) * seen.zoom + 1.0);
-	}
-
 	/* The videos. */
 	watch_media_told(watch, &seen, ended);
-	watch->seen = seen;
+	memcpy(watch->seen.media, seen.media, sizeof(seen.media));
+	watch->seen.media_count = seen.media_count;
+
+	/* A look that could not tell the places leaves what the one before told, and the link for later. */
+	if (!seen.known)
+		return 0;
+
+	/* The pictures and the elements left out. */
+	watch_pictures(watch, &seen, ended);
 
 	/* The link to click, once for each stillness. */
 	changed = portable_atomic_load(&watch->changed_us, PORTABLE_RELAXED);
@@ -434,8 +491,9 @@ view_watch_presented(
 
 /*
  * Tells the program how long the viewport has stood still, up to when the
- * script thread last came by (-1 before it showed a text; 0 while a picture
- * is waited for), and how long the player has played since the last press
+ * script thread last came by (-1 before the page asked for showed a text; 0
+ * while a picture is waited for, or no look since the change could tell
+ * whether one is), and how long the player has played since the last press
  * (-1: it has not).
  */
 void
@@ -446,6 +504,7 @@ view_watch_times(
 {
 	int64_t changed;
 	int64_t round;
+	int64_t known;
 	int64_t play;
 	int waits;
 
@@ -453,10 +512,11 @@ view_watch_times(
 	*still_ms = -1;
 	changed = portable_atomic_load(&watch->changed_us, PORTABLE_RELAXED);
 	round = portable_atomic_load(&watch->round_us, PORTABLE_RELAXED);
+	known = portable_atomic_load(&watch->known_us, PORTABLE_ACQUIRE);
 	waits = portable_atomic_load(&watch->waits, PORTABLE_RELAXED);
 	if (changed != 0) {
 		*still_ms = 0;
-		if (round > changed && !waits)
+		if (known > changed && round > changed && !waits)
 			*still_ms = (round - changed) / 1000;
 	}
 
@@ -786,7 +846,7 @@ watch_key_pixels(
 	const struct watch_box *out;
 	unsigned index;
 
-	/* Inside an element left out, now or at the frame before. */
+	/* Inside an element left out. */
 	for (index = 0; index < watch->out_count; index++) {
 		out = &watch->out[index];
 		if (key->box.left >= out->left && key->box.right <= out->right &&
@@ -798,20 +858,85 @@ watch_key_pixels(
 	return (int64_t)(key->box.right - key->box.left) * (int64_t)(key->box.bottom - key->box.top);
 }
 
-/* Takes the rectangles left out for the next comparison: those seen last, and the ones of the comparison before. */
+/* Follows a load: nothing stands still and no player plays while a page is on its way, and the page that came is seen for the first time. */
 static void
-watch_places(
-	struct view_watch *watch)
+watch_loading(
+	struct view_watch *watch,
+	uint32_t serial,
+	int loading,
+	int64_t now)
 {
-	unsigned kept;
+	int64_t changed;
+	int same;
 
-	/* The ones of the comparison before stand first in the table: they move behind the new ones. */
-	kept = watch->out_count;
-	if (kept > PAGE_WATCH_OUT_MAX)
-		kept = PAGE_WATCH_OUT_MAX;
-	memmove(&watch->out[watch->out_now_count], &watch->out[0], kept * sizeof(watch->out[0]));
-	memcpy(&watch->out[0], watch->out_now, watch->out_now_count * sizeof(watch->out[0]));
-	watch->out_count = watch->out_now_count + kept;
+	/* Another page is shown: nothing of it was told. */
+	same = serial == watch->serial;
+	if (!same) {
+		watch->serial = serial;
+		watch->told = 0;
+		watch->seen.media_count = 0;
+		portable_atomic_store(&watch->known_us, 0, PORTABLE_RELAXED);
+	}
+
+	/* The page to come is not shown yet. */
+	if (loading || !same) {
+		portable_atomic_store(&watch->play_us, 0, PORTABLE_RELAXED);
+		watch->play_from = -1.0;
+	}
+	if (loading) {
+		watch->navigating = 1;
+		portable_atomic_store(&watch->changed_us, 0, PORTABLE_RELAXED);
+		return;
+	}
+	if (!watch->navigating)
+		return;
+	watch->navigating = 0;
+
+	/* A load no page came of (a place in the page, a download) leaves the one shown, which stands still from now. */
+	changed = portable_atomic_load(&watch->changed_us, PORTABLE_RELAXED);
+	if (same && changed == 0 && watch->texts)
+		portable_atomic_store(&watch->changed_us, now, PORTABLE_RELAXED);
+}
+
+/* Takes what a look told of the pictures in the viewport, with a line when it is new, and of the elements left out. */
+static void
+watch_pictures(
+	struct view_watch *watch,
+	const struct page_watch *seen,
+	int64_t now)
+{
+	unsigned index;
+
+	/* The pictures, when their counts changed or a page has none yet. */
+	if (!watch->told ||
+	    seen->images != watch->seen.images ||
+	    seen->missing != watch->seen.missing ||
+	    seen->blank != watch->seen.blank ||
+	    seen->failed != watch->seen.failed ||
+	    seen->out_count != watch->seen.out_count) {
+		wb_watch_line("page at=%lld images=%u missing=%u blank=%u failed=%u out=%u",
+			      (long long)now,
+			      seen->images,
+			      seen->missing,
+			      seen->blank,
+			      seen->failed,
+			      seen->out_count);
+	}
+	watch->told = 1;
+	watch->seen = *seen;
+
+	/* Whether some are waited for, then that it is known. */
+	portable_atomic_store(&watch->waits, seen->missing != 0U, PORTABLE_RELAXED);
+	portable_atomic_store(&watch->known_us, now, PORTABLE_RELEASE);
+
+	/* The elements left out, in the viewport's pixels. */
+	watch->out_count = seen->out_count;
+	for (index = 0; index < seen->out_count; index++) {
+		watch->out[index].left = (int)(seen->out[index][0] * seen->zoom);
+		watch->out[index].top = (int)(seen->out[index][1] * seen->zoom);
+		watch->out[index].right = (int)((seen->out[index][0] + seen->out[index][2]) * seen->zoom + 1.0);
+		watch->out[index].bottom = (int)((seen->out[index][1] + seen->out[index][3]) * seen->zoom + 1.0);
+	}
 }
 
 /* Tells of the videos whose state changed or that go on, and notes when the player's own video began to play. */
@@ -832,7 +957,7 @@ watch_media_told(
 		old = &watch->seen.media[index];
 		told = 0;
 		if (index >= watch->seen.media_count || media->number != old->number || media->ready != old->ready ||
-		    media->paused != old->paused || media->advertisement != old->advertisement || media->width != old->width)
+		    media->paused != old->paused || media->layer != old->layer || media->advertisement != old->advertisement || media->width != old->width)
 			told = 1;
 
 		/* A position that starts to move, or goes on moving for a while. */
@@ -840,9 +965,10 @@ watch_media_told(
 			told = 1;
 		if (told) {
 			watch->media_us[index] = now;
-			wb_watch_line("media at=%lld n=%u time=%.3f ready=%d paused=%d width=%d height=%d player=%d ad=%d",
+			wb_watch_line("media at=%lld n=%u layer=%u time=%.3f ready=%d paused=%d width=%d height=%d player=%d ad=%d",
 				      (long long)now,
 				      media->number,
+				      (unsigned)media->layer,
 				      media->time,
 				      media->ready,
 				      media->paused,

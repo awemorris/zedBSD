@@ -3909,10 +3909,12 @@ page_images_decoding(
 
 /*
  * Counts the <img> elements in the viewport by what became of their
- * pictures, for the lines of the times of the page's loading (page/watch.c):
- * nothing while the page's list of them is not the document's.
+ * pictures, for the lines of the times of the page's loading (page/watch.c).
+ * Reports 1 with the counts, or 0 when they cannot be told: the page's list
+ * of them is not the document's, or there is no memory or no layout.  The
+ * page is laid out as it stands (the caller sees to it).
  */
-void
+int
 page_images_look(
 	struct page *page,
 	struct page_watch *seen)
@@ -3929,13 +3931,18 @@ page_images_look(
 
 	/* No list, or one of the document as it was. */
 	current = images_list_current(page);
-	if (!current || page->images_list.count == 0)
-		return;
+	if (!current)
+		return 0;
+
+	/* A document without any has none to wait for. */
+	if (page->images_list.count == 0)
+		return 1;
 
 	/* Where each of them stands. */
 	items = calloc(page->images_list.count, sizeof(*items));
 	if (items == NULL)
-		return;
+		return 0;
+
 	for (index = 0; index < page->images_list.count; index++)
 		items[index].target = *(struct dom_node **)wb_vector_at(&page->images_list, index);
 	memset(&margins, 0, sizeof(margins));
@@ -3943,7 +3950,7 @@ page_images_look(
 	error = page_intersections(page, page->document, NULL, &margins, &margins, root, &given, items, page->images_list.count);
 	if (error != 0) {
 		free(items);
-		return;
+		return 0;
 	}
 
 	/* Each <img> that shows some of itself, by its picture. */
@@ -3966,7 +3973,10 @@ page_images_look(
 		else if (images_on_way(image) || image->bitmap.pixels == NULL)
 			seen->missing++;
 	}
+
+	/* Succeeded: the counts. */
 	free(items);
+	return 1;
 }
 
 /* Tells whether a watched <img> waits for an image still on its way. */

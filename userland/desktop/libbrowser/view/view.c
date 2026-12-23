@@ -4512,10 +4512,10 @@ browser_view_stats(
 	view_stats_put(stats, "media.wait.ms", (int64_t)media_counts.wait_ms);
 
 	/* How long the visible part of the page has stood still and the player has played, when the lines of these times are asked for. */
+	still_ms = -1;
+	play_ms = -1;
 	if (view->front != NULL)
 		view_front_watched(view, &still_ms, &play_ms);
-	else
-		still_ms = play_ms = -1;
 	if (still_ms >= 0)
 		view_stats_put(stats, "watch.still.ms", still_ms);
 	if (play_ms >= 0)
@@ -4545,6 +4545,21 @@ view_page_shown(
 {
 	/* The view's page. */
 	return view->page;
+}
+
+/*
+ * Tells front.c whether another document is on its way to be shown (1: it is
+ * fetched, parsed or finished), and the number of the page shown now, which
+ * changes with each page.
+ */
+int
+view_page_loading(
+	const struct browser_view *view,
+	uint32_t *serial)
+{
+	/* The page shown, and any of the steps of a load. */
+	*serial = view->page_serial;
+	return view->pending != NULL || view->parsing != NULL || view->finishing != NULL;
 }
 
 /* Gives the view's diagnostic counters to front.c, which counts the mailbox and the frames. */

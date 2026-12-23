@@ -370,6 +370,7 @@ static void front_input_settle(struct view_front *front, const struct wb_vector 
 static void front_unit_noted(void *context, int64_t length_us, int counted);
 static int front_scroll_superseded(const struct wb_vector *taken, size_t index);
 static void front_navigation(struct view_front *front);
+static void front_watch_pressed(struct browser_view *view, int pressed);
 static void front_abort_waits(struct view_front *front);
 static int front_note(struct view_front *front, struct front_note *note);
 static void front_note_free(struct front_note *note);
@@ -932,6 +933,7 @@ view_front_pointer_button(
 	item.number = button;
 	item.pressed = pressed;
 	item.modifiers = modifiers;
+	front_watch_pressed(view, pressed);
 	error = front_push(view, &item);
 	if (error != 0)
 		return error;
@@ -1100,6 +1102,7 @@ view_front_key(
 	}
 
 	/* Pushes the item to the front's queue. */
+	front_watch_pressed(view, pressed);
 	error = front_push(view, &item);
 	if (error != 0)
 		return error;
@@ -2132,6 +2135,8 @@ front_loop(
 	struct view_stats *stats;
 	struct vm_agent *unit;
 	char rect[VIEW_WATCH_RECT_MAX];
+	uint32_t page_serial;
+	int loading;
 	size_t index;
 	int64_t now;
 	int64_t waited;
@@ -2332,7 +2337,8 @@ front_loop(
 
 		/* The look at the page of the lines of its times; the place of the link to click goes the way of the console's lines. */
 		if (front->watch != NULL) {
-			found = view_watch_round(front->watch, view_page_shown(front->view), rect);
+			loading = view_page_loading(front->view, &page_serial);
+			found = view_watch_round(front->watch, view_page_shown(front->view), page_serial, loading, rect);
 			if (found)
 				front_console(front, front->view, 0, rect, strlen(rect));
 		}
@@ -2444,6 +2450,10 @@ front_execute(
 	/* The page's clock first: the entry's events read it. */
 	view_page_time_sync(view);
 
+	/* The lines of the times of the page's loading hear of a load that is asked for. */
+	if (front->watch != NULL && (item->kind == FRONT_LOAD || item->kind == FRONT_FOLLOW || item->kind == FRONT_OPEN || item->kind == FRONT_GO))
+		view_watch_navigate(front->watch);
+
 	/* By what the entry asks. */
 	switch (item->kind) {
 	case FRONT_LOAD:
@@ -2515,6 +2525,8 @@ front_execute(
 			error = browser_view_scroll_end(view, (uint32_t)item->sequence);
 		break;
 	case FRONT_KEY:
+		if (front->watch != NULL && item->pressed)
+			view_watch_pressed(front->watch);
 		error = browser_view_key(view, item->text, item->code, item->typed, item->pressed, item->other, item->modifiers);
 		break;
 	case FRONT_FOCUS:
@@ -3485,6 +3497,25 @@ front_navigation(
 
 	/* The requests it waits for. */
 	front_abort_waits(front);
+
+	/* The lines of the times of the page's loading: what is shown now no longer counts as standing still. */
+	if (front->watch != NULL)
+		view_watch_left(front->watch);
+}
+
+/* Tells the lines of the times of the page's loading, on the program's thread, of a press that is about to be queued: what is shown stands still from now. */
+static void
+front_watch_pressed(
+	struct browser_view *view,
+	int pressed)
+{
+	struct view_front *front;
+
+	/* Only a press, when the lines are asked for. */
+	front = view_front_of(view);
+	if (front->watch == NULL || !pressed)
+		return;
+	view_watch_pressed(front->watch);
 }
 
 /* Wakes the requests the script thread and the iframes' threads wait for (the loader lives as long as the view). */

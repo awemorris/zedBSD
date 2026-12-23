@@ -47,8 +47,10 @@
  * compositor's close does, and "wait-window N MS" waits until the window of
  * number N is opened or MS have passed and writes "ZBROWSER AUTOPILOT window
  * N opened=1|0".
- * "wait-quiet MS LIMIT" waits until what the view shows has stood still for MS
- * (and, with an id, the page reported a rectangle for it)
+ * "wait-quiet MS LIMIT [#id]" waits until what the view shows has stood still
+ * for MS, counted from the last load, press or key of a command at the
+ * earliest (and, with an id, the page reported a rectangle for it since that
+ * command and since the page became the one shown)
  * and "wait-play LIMIT" until the video of the page's player plays, both at
  * most LIMIT ms, and write "ZBROWSER AUTOPILOT wait-quiet state=quiet|timeout
  * t_ms=T" and "ZBROWSER AUTOPILOT wait-play state=play|timeout t_ms=T"; they
@@ -126,7 +128,7 @@ enum autopilot_load {
  * One rectangle the page reported for an element, in the page's CSS pixels
  * (the view's pixels are the window's scale of them).  A later report of the
  * same id replaces the earlier one, so the table holds the places of the
- * latest layout.
+ * latest layout.  turn is the script's turn it was reported in.
  */
 struct autopilot_rect {
 	char id[AUTOPILOT_ID_MAX];
@@ -134,6 +136,7 @@ struct autopilot_rect {
 	double y;
 	double width;
 	double height;
+	unsigned turn;
 };
 
 /*
@@ -157,7 +160,9 @@ struct autopilot_key {
  * windows the program has opened so far (opened), whether the target changed
  * and the loop is to look again (retarget), the pixels of the window in a CSS
  * pixel of the page (scale; the rectangles the page reported are in CSS
- * pixels), and the rectangles the page reported.  shots is the directory of
+ * pixels), and the rectangles the page reported, with the turn (counted at
+ * each load, press and key of a command and at each page that becomes the
+ * one shown) that tells those reported since from the older ones.  shots is the directory of
  * the pictures (the environment's string, NULL for none) and shot the name of
  * the one asked of the loop.  read is the last reading of the view's counters, kept here
  * because it is large.
@@ -194,6 +199,7 @@ struct shell_autopilot {
 	double scale;
 	const char *shots;
 	char shot[AUTOPILOT_ID_MAX];
+	unsigned turn;
 	unsigned rect_count;
 	struct autopilot_rect rects[AUTOPILOT_RECT_MAX];
 	struct browser_stats read;
@@ -445,6 +451,7 @@ shell_autopilot_committed(
 	/* The page of the navigation under way is shown from now on. */
 	autopilot->committed = 1;
 	autopilot->pad_set = 0;
+	autopilot->turn++;
 }
 
 /*
@@ -500,6 +507,7 @@ shell_autopilot_rect(
 	rect->y = y;
 	rect->width = width;
 	rect->height = height;
+	rect->turn = autopilot->turn;
 }
 
 /* Ends the script: the file and the state. */
@@ -597,6 +605,7 @@ autopilot_wait_watched(
 	uint64_t now_us,
 	int *next)
 {
+	const struct autopilot_rect *rect;
 	const char *name;
 	const char *state;
 	int64_t value;
@@ -619,8 +628,10 @@ autopilot_wait_watched(
 	if (autopilot->wait == AUTOPILOT_WAIT_QUIET) {
 		name = "wait-quiet";
 		found = 1;
-		if (autopilot->quiet_id[0] != '\0')
-			found = autopilot_find_rect(autopilot, autopilot->quiet_id) != NULL;
+		if (autopilot->quiet_id[0] != '\0') {
+			rect = autopilot_find_rect(autopilot, autopilot->quiet_id);
+			found = rect != NULL && rect->turn == autopilot->turn;
+		}
 		if (value >= autopilot->quiet_ms && found)
 			state = "quiet";
 	} else if (value >= 0) {
@@ -748,6 +759,7 @@ autopilot_wait_interactive(
 
 	/* A click that had no effect for a while is made again. */
 	if (now_us >= autopilot->next_click_us) {
+		autopilot->turn++;
 		autopilot_click(view, autopilot->click_x, autopilot->click_y, BROWSER_BUTTON_PRIMARY);
 		autopilot->clicks++;
 		autopilot->next_click_us = now_us + AUTOPILOT_CLICK_US;
@@ -815,6 +827,7 @@ autopilot_command(
 	char copy[AUTOPILOT_LINE_MAX];
 	char *words[AUTOPILOT_WORD_MAX];
 	const char *text;
+	size_t length;
 	unsigned count;
 	uint32_t modifiers;
 	int found;
@@ -845,6 +858,7 @@ autopilot_command(
 		text = copy + 4;
 		if (*text == ' ')
 			text++;
+		autopilot->turn++;
 		autopilot_type(view, text);
 		return;
 	}
@@ -874,7 +888,9 @@ autopilot_command(
 	if (differs == 0 && count >= 2U) {
 		found = 0;
 		autopilot_key(view, words, count, &found);
-		if (!found)
+		if (found)
+			autopilot->turn++;
+		else
 			autopilot_bad(autopilot);
 		return;
 	}
@@ -891,6 +907,7 @@ autopilot_command(
 	differs = strcmp(words[0], "tab");
 	if (differs == 0) {
 		modifiers = autopilot_modifiers_of(words, 1U, count);
+		autopilot->turn++;
 		autopilot_key_press(view, "Tab", "Tab", "", modifiers);
 		return;
 	}
@@ -898,6 +915,7 @@ autopilot_command(
 	/* Asks the view to load another page. */
 	differs = strcmp(words[0], "load");
 	if (differs == 0 && count == 2U) {
+		autopilot->turn++;
 		error = browser_view_load(view, words[1]);
 		if (error != 0) {
 			printf("ZBROWSER ERROR autopilot load error=%d\n", error);
@@ -929,10 +947,17 @@ autopilot_command(
 	/* Waits for the view to stand still. */
 	differs = strcmp(words[0], "wait-quiet");
 	if (differs == 0 && (count == 3U || count == 4U)) {
-		autopilot->wait = AUTOPILOT_WAIT_QUIET;
 		autopilot->quiet_id[0] = '\0';
-		if (count == 4U && words[3][0] == '#' && strlen(words[3]) < AUTOPILOT_ID_MAX)
-			memcpy(autopilot->quiet_id, words[3] + 1, strlen(words[3]));
+		if (count == 4U) {
+			/* The id, which must be one. */
+			length = strlen(words[3]);
+			if (words[3][0] != '#' || length < 2U || length > AUTOPILOT_ID_MAX) {
+				autopilot_bad(autopilot);
+				return;
+			}
+			memcpy(autopilot->quiet_id, words[3] + 1, length);
+		}
+		autopilot->wait = AUTOPILOT_WAIT_QUIET;
 		autopilot->quiet_ms = atoi(words[1]);
 		autopilot->began_us = now_us;
 		autopilot->deadline_us = now_us + (uint64_t)(atof(words[2]) * 1000.0);
@@ -1206,6 +1231,8 @@ autopilot_pointer(
 			autopilot_bad(autopilot);
 			return;
 		}
+		if (pressing == 0)
+			autopilot->turn++;
 		browser_view_pointer_move(view, x, y, 0);
 		browser_view_pointer_button(view, x, y, button, pressing == 0, 0);
 		return;
@@ -1214,6 +1241,7 @@ autopilot_pointer(
 	/* A click of the left button. */
 	differs = strcmp(words[0], "click");
 	if (differs == 0) {
+		autopilot->turn++;
 		autopilot_click(view, x, y, BROWSER_BUTTON_PRIMARY);
 		return;
 	}
@@ -1221,6 +1249,7 @@ autopilot_pointer(
 	/* Two clicks of the left button. */
 	differs = strcmp(words[0], "dblclick");
 	if (differs == 0) {
+		autopilot->turn++;
 		autopilot_click(view, x, y, BROWSER_BUTTON_PRIMARY);
 		autopilot_click(view, x, y, BROWSER_BUTTON_PRIMARY);
 		return;
@@ -1229,6 +1258,7 @@ autopilot_pointer(
 	/* A click of the right button. */
 	differs = strcmp(words[0], "rclick");
 	if (differs == 0) {
+		autopilot->turn++;
 		autopilot_click(view, x, y, BROWSER_BUTTON_SECONDARY);
 		return;
 	}
@@ -1242,6 +1272,7 @@ autopilot_pointer(
 			fflush(stdout);
 			return;
 		}
+		autopilot->turn++;
 		browser_view_pointer_move(view, x, y, 0);
 		browser_view_pointer_button(view, x, y, BROWSER_BUTTON_PRIMARY, 1, 0);
 		for (step = 1U;
@@ -1304,6 +1335,7 @@ autopilot_interactive(
 	/* The first click, and when the next is due. */
 	autopilot->click_x = x;
 	autopilot->click_y = y;
+	autopilot->turn++;
 	autopilot_click(view, x, y, BROWSER_BUTTON_PRIMARY);
 	autopilot->clicks = 1U;
 	autopilot->next_click_us = now_us + AUTOPILOT_CLICK_US;

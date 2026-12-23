@@ -1771,13 +1771,15 @@ const struct img_bitmap *page_element_bitmap(void *context, struct dom_element *
 struct text_system *page_text_system(void *context);
 int page_images_checkpoint(struct page *page);
 int page_images_waiting(const struct page *page);
+
 /* The most elements left out and videos a look tells of (struct page_watch). */
 #define PAGE_WATCH_OUT_MAX	4U
 #define PAGE_WATCH_MEDIA_MAX	4U
 
-/* One video or sound of the page: its place in the page's table, its position (seconds), its state, its picture's size, and whether it is in an element left out (the player) and shows an advertisement. */
+/* One video of the page: its place in the page's table, the layer its pictures go to (0: none), its position (seconds), its state, its picture's size, and whether it is in the player and shows an advertisement. */
 struct page_watch_media {
 	unsigned number;
+	uint32_t layer;
 	double time;
 	int ready;
 	int paused;
@@ -1788,13 +1790,16 @@ struct page_watch_media {
 };
 
 /*
- * What a look at a page's elements saw (page_watch_look): the <img>
- * elements in the viewport (images), those whose picture has not come or is
- * not decoded (missing), has no source (blank) or failed (failed), the
- * rectangles of the elements left out in CSS pixels of the viewport, the
- * device pixels in a CSS pixel (zoom), and the media.
+ * What a look at a page's elements saw (page_watch_look): whether the
+ * places of the elements were known (known: the page was laid out as it
+ * stands; the pictures and the elements left out say nothing without it),
+ * the <img> elements in the viewport (images), those whose picture has not
+ * come or is not decoded (missing), has no source (blank) or failed
+ * (failed), the rectangles of the elements left out in CSS pixels of the
+ * viewport, the device pixels in a CSS pixel (zoom), and the media.
  */
 struct page_watch {
+	int known;
 	unsigned images;
 	unsigned missing;
 	unsigned blank;
@@ -1808,7 +1813,7 @@ struct page_watch {
 
 void page_watch_look(struct page *page, struct page_watch *seen);
 int page_watch_link(struct page *page, double rect[4]);
-void page_images_look(struct page *page, struct page_watch *seen);
+int page_images_look(struct page *page, struct page_watch *seen);
 int page_images_pending(const struct page *page);
 int page_images_decoding(const struct page *page);
 int page_images_ready(const struct page *page);

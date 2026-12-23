@@ -11,7 +11,7 @@
  * changed, when the frames were presented, what became of the pictures in
  * the viewport, and how the videos go.  The lines:
  *
- *   nav at= nav=                       a navigation began
+ *   nav at= nav= rules=                the first frame of a navigation; rules is the version of these lines
  *   input at= run=                     a button was pressed (when it was made, and when the page was given it)
  *   commit at= serial= shown= nav= items= text= images= waiting= thumbs= video= frames= content= layout= cost= spent=
  *                                      a frame that changed something: how many items the viewport shows, its
@@ -22,11 +22,13 @@
  *                                      microseconds this look took, and all of them so far
  *   present at= serial=                a frame was presented
  *   page at= images= missing= blank= failed= out=
- *                                      the <img> elements in the viewport changed: how many, how many still wait
- *                                      for a picture, have no source, or failed;
- *                                      and how many of the elements left out are in the viewport
- *   media at= n= time= ready= paused= width= height= player= ad=
- *                                      a video goes on, from its place in the page's table
+ *                                      the <img> elements in the viewport changed, or are first told of a page: how
+ *                                      many, how many still wait for a picture, have no source, or failed; and how
+ *                                      many of the elements left out are in the viewport.  Nothing is told while
+ *                                      the page is to be laid out again: what the line before says may not hold
+ *   media at= n= layer= time= ready= paused= width= height= player= ad=
+ *                                      a video goes on, from its place in the page's table, with the layer its
+ *                                      pictures go to
  *   frame at= layer= way=             a picture of a video was handed on: to its layer (way=layer) or to the window's
  *                                      drawing (way=window), of every video that plays (view/presenter.c)
  *   idle from= to=                     the script thread waited, with nothing to do
@@ -49,14 +51,20 @@
 /* The longest the script thread waits while the lines are asked for, in milliseconds (the looks go on in a quiet page). */
 #define VIEW_WATCH_TICK_MS	200
 
+/* The version of the lines, for their reader (it changes when what a line means does). */
+#define VIEW_WATCH_RULES	2
+
 struct view_watch;
 
 struct view_watch *view_watch_create(void);
 void view_watch_destroy(struct view_watch *watch);
 void view_watch_input(struct view_watch *watch, int64_t made_us);
+void view_watch_pressed(struct view_watch *watch);
+void view_watch_left(struct view_watch *watch);
+void view_watch_navigate(struct view_watch *watch);
 void view_watch_idle(int64_t from_us, int64_t to_us);
 void view_watch_commit(struct view_watch *watch, const struct view_commit *commit, int shown);
-int view_watch_round(struct view_watch *watch, struct page *page, char *rect);
+int view_watch_round(struct view_watch *watch, struct page *page, uint32_t serial, int loading, char *rect);
 void view_watch_presented(struct view_watch *watch, uint64_t serial, int64_t at_us);
 void view_watch_times(const struct view_watch *watch, int64_t *still_ms, int64_t *play_ms);
 
