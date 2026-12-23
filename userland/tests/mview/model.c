@@ -1292,14 +1292,16 @@ model_float(
 	int finite;
 
 	/* The whole word must be one number. */
-	errno = 0;
 	parsed = strtof(reader->tokens[index], &end);
 	if (end == reader->tokens[index] || *end != '\0')
 		return model_fail(reader, "'%s' is not a number", reader->tokens[index]);
 
-	/* Infinities, NaN and overflow cannot be drawn. */
+	/*
+	 * Infinities and NaN cannot be drawn, and an overflow gives an infinity.
+	 * A number too small for a float is drawn as what it rounds to.
+	 */
 	finite = isfinite(parsed);
-	if (errno == ERANGE || finite == 0)
+	if (finite == 0)
 		return model_fail(reader, "'%s' is not a finite number", reader->tokens[index]);
 
 	/* Publishes the accepted value. */
