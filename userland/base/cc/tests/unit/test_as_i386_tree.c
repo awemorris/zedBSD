@@ -345,6 +345,18 @@ static const struct tree_row rows_jmp_restore[] = {
 	{ "jmp *20(%ecx)", -1, NULL, NULL, 0 }
 };
 
+/*
+ * The resume routine of the setjmp file for the older buffer: the frame
+ * pointer and the stack pointer come back from the buffer, and the jump goes
+ * to the recorded resume address.
+ */
+static const struct tree_row rows_compat_jmp_restore[] = {
+	{ "movl 4(%esp), %ecx", -1, NULL, NULL, 0 },
+	{ "movl (%ecx), %ebp", -1, NULL, NULL, 0 },
+	{ "movl 8(%ecx), %esp", -1, NULL, NULL, 0 },
+	{ "jmp *4(%ecx)", -1, NULL, NULL, 0 }
+};
+
 /* The functions of crt0, in the order the source defines them; only the child-starting routine is hidden. */
 static const struct tree_function functions_crt0[] = {
 	{ "_start", ZC_STV_DEFAULT, 0, -1, rows_start_crt0, ZC_COUNTOF(rows_start_crt0) },
@@ -376,11 +388,12 @@ static const struct tree_function functions_entry[] = {
 	{ "rtld_syscall6", ZC_STV_DEFAULT, 0, -1, rows_syscall6, ZC_COUNTOF(rows_syscall6) }
 };
 
-/* The functions of the setjmp file, each started on a 16-byte boundary; the first jumps into the second, and the last is hidden. */
+/* The functions of the setjmp file, each started on a 16-byte boundary; the first jumps into the second, and the two restore routines are hidden. */
 static const struct tree_function functions_setjmp[] = {
 	{ "__zed_setjmp_v2", ZC_STV_DEFAULT, 16, 1, rows_setjmp, ZC_COUNTOF(rows_setjmp) },
 	{ "__zed_sigsetjmp_v2", ZC_STV_DEFAULT, 16, -1, rows_sigsetjmp, ZC_COUNTOF(rows_sigsetjmp) },
-	{ "__zed_jmp_restore", ZC_STV_HIDDEN, 16, -1, rows_jmp_restore, ZC_COUNTOF(rows_jmp_restore) }
+	{ "__zed_jmp_restore", ZC_STV_HIDDEN, 16, -1, rows_jmp_restore, ZC_COUNTOF(rows_jmp_restore) },
+	{ "__zed_compat_jmp_restore", ZC_STV_HIDDEN, 16, -1, rows_compat_jmp_restore, ZC_COUNTOF(rows_compat_jmp_restore) }
 };
 
 /* The code sections of each object: the ordinary one (a 16-byte one for the setjmp file) and crt1's COMDAT section. */

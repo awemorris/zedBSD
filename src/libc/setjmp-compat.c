@@ -17,10 +17,10 @@
  * behaviour, so the programs go on working with this library.
  *
  * The older layout built on __builtin_setjmp (x86, PowerPC) is kept only
- * for the programs that were built before.  On x86-64 the assembly
- * resumes it, so this file builds with a compiler that lacks
- * __builtin_longjmp.  This file does not include <setjmp.h>, whose
- * declarations of the same names bind the new layout.
+ * for the programs that were built before.  On x86 the assembly resumes
+ * it, so this file builds with a compiler that lacks __builtin_longjmp.
+ * This file does not include <setjmp.h>, whose declarations of the same
+ * names bind the new layout.
  */
 
 #include <signal.h>
@@ -48,8 +48,8 @@
 #define COMPAT_HAS_SAVE_ROUTINE 0
 #endif
 
-/* x86-64 resumes the five words of __builtin_setjmp in assembly. */
-#if defined(__x86_64__)
+/* x86 resumes the five words of __builtin_setjmp in assembly. */
+#if defined(__x86_64__) || defined(__i386__)
 #define COMPAT_HAS_BUILTIN_RESTORE_ROUTINE 1
 #else
 #define COMPAT_HAS_BUILTIN_RESTORE_ROUTINE 0
