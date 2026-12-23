@@ -1020,7 +1020,8 @@ images_env_same(
 	const struct css_media_env *b)
 {
 	return a->width == b->width && a->height == b->height && a->dark == b->dark && a->resolution == b->resolution &&
-	    a->device_width == b->device_width && a->device_height == b->device_height && a->scripting == b->scripting;
+	    a->device_width == b->device_width && a->device_height == b->device_height && a->scripting == b->scripting &&
+	    a->em == b->em && a->rem == b->rem;
 }
 
 /* Tells whether the base URL the sources resolve against moved since the elements were last loaded against it. */
@@ -1206,6 +1207,8 @@ images_media_env(
 		window = page->window;
 	memset(env, 0, sizeof(*env));
 	env->resolution = 1.0f;
+	env->em = CSS_MEDIA_EM_PIXELS;
+	env->rem = CSS_MEDIA_EM_PIXELS;
 	if (window != NULL) {
 		bind_window_media_env(window, env);
 		return;

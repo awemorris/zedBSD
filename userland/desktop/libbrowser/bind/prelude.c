@@ -5311,6 +5311,8 @@ bind_window_media_env(
 	env->device_width = (float)window->screen_width;
 	env->device_height = (float)window->screen_height;
 	env->scripting = (window->sandbox & BIND_SANDBOX_SCRIPTS) == 0;
+	env->em = CSS_MEDIA_EM_PIXELS;
+	env->rem = CSS_MEDIA_EM_PIXELS;
 }
 
 /*

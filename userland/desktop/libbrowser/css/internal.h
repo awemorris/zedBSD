@@ -964,26 +964,68 @@ struct css_custom {
 	int invalid;
 };
 
-/*
- * One test of a media query: the feature it measures (media.c), how it
- * compares, and the value (pixels, a ratio, dppx, or 0 or 1).
- */
-struct css_media_test {
-	int feature;
-	int comparison;
-	float value;
+/* The kinds of node a condition is made of (condition.c). */
+enum css_condition_kind {
+	CSS_CONDITION_LEAF,
+	CSS_CONDITION_NOT,
+	CSS_CONDITION_AND,
+	CSS_CONDITION_OR,
+	CSS_CONDITION_GROUP,
+	CSS_CONDITION_UNKNOWN
 };
 
 /*
- * One media query: whether its media type is this browser's, its tests,
- * and whether not turns the answer round.
+ * One node of a condition of parenthesized groups joined by and, or and not,
+ * in the arena of the rule that owns it.  A leaf is what the reader of the
+ * rule made of a group; an unknown group keeps only its place in the text.
+ */
+struct css_condition {
+	int kind;
+	/* The child of a NOT or a GROUP, or the first child of an AND or an OR. */
+	const struct css_condition *first;
+	/* The next child of the same parent. */
+	const struct css_condition *next;
+	const void *leaf;
+	/* The text of an UNKNOWN group, as places in the tokenized text. */
+	size_t source_start;
+	size_t source_end;
+	/* Nonzero when the node or one below it is UNKNOWN. */
+	int unknown;
+};
+
+/*
+ * Reads a whole group (parentheses or a function) into a leaf in the arena:
+ * 0, EINVAL for one it does not understand, or ENOMEM.  A leaf may not point
+ * into the tokens, which do not outlive the reading.
+ */
+typedef int (*css_condition_reader)(void *context, struct wb_arena *arena, const struct css_token *tokens, size_t count, const void **leaf);
+
+/* Answers for a leaf: 1 when it holds, 0 when it does not, -1 when that is unknown. */
+typedef int (*css_condition_test)(void *context, const void *leaf);
+
+/* The word in front of a media query. */
+enum css_media_restrictor {
+	CSS_MEDIA_PLAIN,
+	CSS_MEDIA_NOT,
+	CSS_MEDIA_ONLY
+};
+
+/*
+ * One media query: the word in front, whether it failed to read (it is then
+ * not all), its media type when it has one (a copy of the token) and whether
+ * that type is this browser's, and its condition (NULL for none).
  */
 struct css_media_query {
-	int negate;
+	int restrictor;
+	int invalid;
 	int type_matches;
-	struct css_media_test *tests;
-	size_t test_count;
+	const struct css_token *type;
+	const struct css_condition *condition;
 };
+
+/* The features a condition may ask about: those of @media, or those of a query container. */
+#define CSS_MEDIA_FEATURES_PAGE		0x1U
+#define CSS_MEDIA_FEATURES_CONTAINER	0x2U
 
 /*
  * A media query list: one of its queries must hold, and so must the list
@@ -1433,8 +1475,12 @@ const struct css_index_bucket *css_index_find(const struct css_index_table *tabl
 uint32_t css_index_name_hash(const struct vm_string *name);
 unsigned css_index_user_state(int pseudo);
 
-/* Media queries (media.c). */
-int css_media_parse(struct wb_arena *arena, const struct css_token *tokens, size_t count, const struct css_media *parent, struct css_media **media);
+/* Conditions (condition.c). */
+int css_condition_parse(struct wb_arena *arena, const struct css_token *tokens, size_t count, int allow_or, css_condition_reader read, void *context, const struct css_condition **out);
+int css_condition_value(const struct css_condition *condition, css_condition_test test, void *context);
+
+/* Media queries (media.c).  features is CSS_MEDIA_FEATURES_PAGE or CSS_MEDIA_FEATURES_CONTAINER. */
+int css_media_parse(struct wb_arena *arena, const struct css_token *tokens, size_t count, const struct css_media *parent, unsigned features, struct css_media **media);
 int css_media_matches(const struct css_media *media, const struct css_media_env *env);
 
 /* Values (values.c). */

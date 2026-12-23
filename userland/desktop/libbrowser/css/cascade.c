@@ -2380,7 +2380,7 @@ css_engine_parse_media(
 		count--;
 
 	/* The list. */
-	error = css_media_parse(&engine->home->arena, tokens, count, NULL, &parsed);
+	error = css_media_parse(&engine->home->arena, tokens, count, NULL, CSS_MEDIA_FEATURES_PAGE, &parsed);
 	if (error != 0)
 		return error;
 
@@ -2540,6 +2540,8 @@ cascade_media_env(
 	env->device_width = engine->screen_width;
 	env->device_height = engine->screen_height;
 	env->scripting = engine->scripting;
+	env->em = CSS_MEDIA_EM_PIXELS;
+	env->rem = CSS_MEDIA_EM_PIXELS;
 }
 
 /*
@@ -10469,7 +10471,7 @@ cascade_if_media(
 
 	/* A list without a query that reads is false here (an empty @media list would hold). */
 	media = NULL;
-	status = css_media_parse(texts, tokens, count, NULL, &media);
+	status = css_media_parse(texts, tokens, count, NULL, CSS_MEDIA_FEATURES_PAGE, &media);
 	if (status == ENOMEM) {
 		*error = ENOMEM;
 		return -1;
@@ -12427,6 +12429,8 @@ cascade_container_holds(
 		env.device_width = 0.0f;
 		env.device_height = 0.0f;
 		env.scripting = engine->scripting;
+		env.em = CSS_MEDIA_EM_PIXELS;
+		env.rem = CSS_MEDIA_EM_PIXELS;
 		return css_media_matches(conditions, &env);
 	}
 

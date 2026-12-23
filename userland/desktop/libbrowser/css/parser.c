@@ -1873,7 +1873,7 @@ parser_at_rule(
 
 	/* An @media block's rules hold under its list and the ones it is nested in. */
 	if (is_media) {
-		error = css_media_parse(&state->sheet->arena, tokens + 1, open - 1U, media, &nested);
+		error = css_media_parse(&state->sheet->arena, tokens + 1, open - 1U, media, CSS_MEDIA_FEATURES_PAGE, &nested);
 		if (error != 0)
 			return error;
 		error = parser_group(state, tokens + open + 1U, body_count, nested);
@@ -2792,7 +2792,7 @@ parser_import(
 	/* The media list after them, when there is one. */
 	media = NULL;
 	if (index < count) {
-		error = css_media_parse(&state->sheet->arena, tokens + index, count - index, NULL, &media);
+		error = css_media_parse(&state->sheet->arena, tokens + index, count - index, NULL, CSS_MEDIA_FEATURES_PAGE, &media);
 		if (error != 0)
 			return error;
 	}
@@ -2881,7 +2881,7 @@ parser_container(
 	if (start < prelude_count && prelude[start].type == CSS_TOKEN_IDENT && !css_ident_equal(&prelude[start], "not") &&
 	    !css_ident_equal(&prelude[start], "and") && !css_ident_equal(&prelude[start], "or") && !css_ident_equal(&prelude[start], "only"))
 		start++;
-	error = css_media_parse(&state->sheet->arena, prelude + start, prelude_count - start, state->container, &condition);
+	error = css_media_parse(&state->sheet->arena, prelude + start, prelude_count - start, state->container, CSS_MEDIA_FEATURES_CONTAINER, &condition);
 	if (error == ENOMEM)
 		return error;
 	if (error != 0)
