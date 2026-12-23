@@ -86,6 +86,8 @@ struct variable {
 	int export_state;		/* 1 export, -1 unexport, 0 as the origin says */
 	int expanding;			/* set while its value is being expanded, to catch a loop */
 	int append;			/* a target's += that adds to the global value */
+	int command_line;		/* the command line set it, whatever an override made of it */
+	const char *environment;	/* its value in the environment make was started with, or NULL */
 };
 
 /* A table of variables: the global one, or the one of a target. */
@@ -330,6 +332,8 @@ struct variable *variable_set_value(struct variable_set *set, const char *name, 
 void variable_assign(struct variable_set *set, const char *name, const char *value, enum assign_kind kind, enum variable_origin origin, const struct expansion *context);
 void variable_import_environment(char **environment);
 char **variable_environment(const struct variable_scope *scope, const struct automatic *automatic);
+char **variable_shell_environment(void);
+int variable_in_shell_environment(void);
 void variable_free_environment(char **environment);
 struct variable_set *variable_new_set(void);
 void variable_export_all(void);

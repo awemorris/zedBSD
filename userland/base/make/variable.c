@@ -14,8 +14,10 @@
  * definition only replaces one of the same or a lower origin, so that the
  * command line beats the makefiles and the makefiles beat the
  * environment (unless -e).  The environment of a recipe is built from
- * the variables that are exported: those from the environment and the
- * command line, and those an export directive named.
+ * the variables that are exported: those make was started with, whose
+ * value a makefile may have replaced, those of the command line, and those
+ * an export directive named.  SHELL is apart: a recipe gets the one make
+ * was started with, unless an export directive named it.
  */
 
 #include "make.h"
@@ -35,12 +37,24 @@ const struct variable_scope make_global_scope = {&make_global_variables, NULL};
  */
 static int export_all;
 
+/* SHELL in the environment make was started with, or NULL. */
+static const char *environment_shell;
+
+/*
+ * How many environments of $(shell) are being built, one for the needs of
+ * the other: an exported variable may run a $(shell) of its own.
+ */
+static int shell_environments;
+
 static unsigned hash_name(const char *name, size_t length);
 static struct variable *find_in_set(struct variable_set *set, const char *name, size_t length);
 static int origin_rank(enum variable_origin origin);
-static int is_exported(const struct variable *variable);
+static char **build_environment(const struct variable_scope *scope, const struct automatic *automatic, int plain);
+static int is_exported(const struct variable_scope *scope, const struct variable *variable);
+static int shell_is_exported(int state, const struct variable *variable);
 static int is_valid_name(const char *name);
-static void add_environment_entry(struct buffer *entries, const struct variable *variable, const struct expansion *context);
+static int add_environment_entry(struct buffer *entries, const struct variable *variable, const struct expansion *context, int plain);
+static const char *plain_value(const struct variable *variable);
 static char *shell_value(const struct expansion *context, const char *command);
 
 /*
@@ -236,16 +250,17 @@ variable_assign(
 }
 
 /*
- * Makes a variable of each NAME=value of the environment.  SHELL is left
- * out: a makefile's shell never comes from the environment.  So are MFLAGS
- * and MAKEOVERRIDES, which each make writes from its own options and
- * variables.
+ * Makes a variable of each NAME=value of the environment, which stays
+ * where it is.  SHELL is left out, but for the recipes: a makefile's shell
+ * never comes from the environment.  So are MFLAGS and MAKEOVERRIDES, which
+ * each make writes from its own options and variables.
  */
 void
 variable_import_environment(
 	char **environment)
 {
 	enum variable_origin origin;
+	struct variable *variable;
 	const char *equals;
 	char *name;
 	size_t index;
@@ -267,8 +282,14 @@ variable_import_environment(
 		shell = strcmp(name, "SHELL");
 		flags = strcmp(name, "MFLAGS");
 		overrides = strcmp(name, "MAKEOVERRIDES");
-		if (shell != 0 && flags != 0 && overrides != 0)
-			variable_set_value(&make_global_variables, name, equals + 1, FLAVOR_RECURSIVE, origin);
+		if (shell == 0)
+			environment_shell = equals + 1;
+		if (shell != 0 && flags != 0 && overrides != 0) {
+			variable = variable_set_value(&make_global_variables, name, equals + 1, FLAVOR_RECURSIVE, origin);
+			variable->environment = equals + 1;
+		}
+
+		/* The next one. */
 		free(name);
 	}
 }
@@ -283,6 +304,68 @@ variable_environment(
 	const struct variable_scope *scope,
 	const struct automatic *automatic)
 {
+	char **environment;
+
+	/* All of them, expanded. */
+	environment = build_environment(scope, automatic, 0);
+
+	/* Succeeded. */
+	return environment;
+}
+
+/*
+ * Builds the environment of a $(shell) or a !=, from the global variables.
+ * An exported variable may itself be made by a $(shell), and need the
+ * environment being built: it has the value make was started with there, as
+ * in GNU make.  In the environment of a $(shell) that such a variable runs
+ * nothing is expanded, so that several of them do not run each other over
+ * and over.  The caller frees it with variable_free_environment().
+ */
+char **
+variable_shell_environment(
+	void)
+{
+	char **environment;
+	int plain;
+
+	/* Whether this one is for the needs of another. */
+	plain = 0;
+	if (shell_environments > 0)
+		plain = 1;
+
+	/* The variables. */
+	shell_environments++;
+	environment = build_environment(&make_global_scope, NULL, plain);
+	shell_environments--;
+
+	/* Succeeded. */
+	return environment;
+}
+
+/* Reports whether the environment of a $(shell) is being built. */
+int
+variable_in_shell_environment(
+	void)
+{
+	/* One of them, at the least. */
+	if (shell_environments > 0)
+		return 1;
+
+	/* None. */
+	return 0;
+}
+
+/*
+ * Builds an environment from the exported variables visible in a scope.
+ * With plain set none is expanded: one that needs it has the value make was
+ * started with, or is left out.
+ */
+static char **
+build_environment(
+	const struct variable_scope *scope,
+	const struct automatic *automatic,
+	int plain)
+{
 	const struct variable_scope *table;
 	struct expansion context;
 	struct buffer entries;
@@ -295,6 +378,7 @@ variable_environment(
 	size_t length;
 	unsigned chain;
 	int exported;
+	int added;
 
 	/* Variables expand in the scope of the recipe. */
 	context.scope = scope;
@@ -312,13 +396,26 @@ variable_environment(
 				visible = variable_lookup(scope, variable->name, length);
 				if (visible != variable)
 					continue;
-				exported = is_exported(variable);
+				exported = is_exported(table, variable);
 				if (!exported)
 					continue;
-				add_environment_entry(&entries, variable, &context);
-				count++;
+				added = add_environment_entry(&entries, variable, &context, plain);
+				if (added)
+					count++;
 			}
 		}
+	}
+
+	/* The SHELL make was started with, unless the makefile's own goes. */
+	variable = variable_lookup(scope, "SHELL", 5);
+	exported = 0;
+	if (variable != NULL)
+		exported = is_exported(scope, variable);
+	if (environment_shell != NULL && !exported) {
+		buffer_add_string(&entries, "SHELL=");
+		buffer_add_string(&entries, environment_shell);
+		buffer_add(&entries, "", 1);
+		count++;
 	}
 
 	/* The array points into one block of entries; the block follows the pointers. */
@@ -455,31 +552,87 @@ origin_rank(
 	return (int)origin;
 }
 
-/* Reports whether a variable goes to the environment of the recipes. */
+/*
+ * Reports whether a variable that a scope shows goes to the environment of
+ * the recipes.  A target's own variable goes where the one of the same name
+ * outside it goes, unless a directive says so of itself.
+ */
 static int
 is_exported(
+	const struct variable_scope *scope,
 	const struct variable *variable)
 {
+	const struct variable *same;
+	size_t length;
+	int state;
+	int from_environment;
+	int from_command_line;
+	int compare;
+	int exported;
 	int valid;
 
-	/* An export or unexport directive decides. */
-	if (variable->export_state > 0)
+	/* The innermost export or unexport directive, and whether make was started with one of the name. */
+	length = strlen(variable->name);
+	state = 0;
+	from_environment = 0;
+	from_command_line = 0;
+	for (;
+	     scope != NULL;
+	     scope = scope->parent) {
+		same = find_in_set(scope->set, variable->name, length);
+		if (same == NULL)
+			continue;
+		if (state == 0)
+			state = same->export_state;
+		if (same->environment != NULL)
+			from_environment = 1;
+		if (same->command_line)
+			from_command_line = 1;
+	}
+
+	/* SHELL has rules of its own. */
+	compare = strcmp(variable->name, "SHELL");
+	if (compare == 0) {
+		exported = shell_is_exported(state, variable);
+		return exported;
+	}
+
+	/* The directive decides. */
+	if (state > 0)
 		return 1;
-	if (variable->export_state < 0)
+	if (state < 0)
 		return 0;
 
-	/* What came from the environment or the command line goes back out. */
-	if (variable->origin == ORIGIN_ENVIRONMENT || variable->origin == ORIGIN_ENVIRONMENT_OVERRIDE)
-		return 1;
-	if (variable->origin == ORIGIN_COMMAND_LINE)
+	/* What came from the environment goes back out, with any value a makefile gave it. */
+	if (from_environment)
 		return 1;
 
-	/* .EXPORT_ALL_VARIABLES takes any name the shell can hold. */
+	/* So does what came from the command line, and .EXPORT_ALL_VARIABLES takes the rest, when the shell can hold the name. */
 	valid = is_valid_name(variable->name);
+	if (valid && from_command_line)
+		return 1;
 	if (export_all && valid && variable->origin != ORIGIN_DEFAULT)
 		return 1;
 
 	/* Anything else stays in make. */
+	return 0;
+}
+
+/* Reports whether the SHELL of the makefiles goes to the recipes: only an export directive sends it. */
+static int
+shell_is_exported(
+	int state,
+	const struct variable *variable)
+{
+	/* The one that names it. */
+	if (state > 0)
+		return 1;
+
+	/* The one for all, when a makefile set it. */
+	if (state == 0 && export_all && variable->origin == ORIGIN_FILE)
+		return 1;
+
+	/* Otherwise the one make was started with goes. */
 	return 0;
 }
 
@@ -513,17 +666,32 @@ is_valid_name(
 	return 1;
 }
 
-/* Appends NAME=value and a null for a variable, its value expanded. */
-static void
+/*
+ * Appends NAME=value and a null for a variable, its value expanded, or as
+ * plain_value() gives it with plain set.  Returns 0 when that gives none.
+ */
+static int
 add_environment_entry(
 	struct buffer *entries,
 	const struct variable *variable,
-	const struct expansion *context)
+	const struct expansion *context,
+	int plain)
 {
 	char level[32];
+	const char *text;
 	char *value;
 	char *reference;
 	int compare;
+
+	/* What no makefile replaced goes as it came, and what is in the making as it was. */
+	text = NULL;
+	if (variable->origin == ORIGIN_ENVIRONMENT || variable->origin == ORIGIN_ENVIRONMENT_OVERRIDE) {
+		text = variable->value;
+	} else if (plain || variable->expanding) {
+		text = plain_value(variable);
+		if (text == NULL)
+			return 0;
+	}
 
 	/* The name and the =. */
 	buffer_add_string(entries, variable->name);
@@ -535,7 +703,14 @@ add_environment_entry(
 		snprintf(level, sizeof(level), "%d", make_level + 1);
 		buffer_add_string(entries, level);
 		buffer_add(entries, "", 1);
-		return;
+		return 1;
+	}
+
+	/* The value that is not to be expanded, then the null. */
+	if (text != NULL) {
+		buffer_add_string(entries, text);
+		buffer_add(entries, "", 1);
+		return 1;
 	}
 
 	/* The value as a reference to it would read (a target's += included), then the null. */
@@ -550,6 +725,28 @@ add_environment_entry(
 
 	/* The null after the entry. */
 	buffer_add(entries, "", 1);
+
+	/* Succeeded: the entry is there. */
+	return 1;
+}
+
+/*
+ * Returns the value of a variable that is not to be expanded: its own when
+ * it has no reference, else that make was started with, which may be NULL.
+ */
+static const char *
+plain_value(
+	const struct variable *variable)
+{
+	const char *dollar;
+
+	/* Its own. */
+	dollar = strchr(variable->value, '$');
+	if (dollar == NULL || variable->flavor == FLAVOR_SIMPLE)
+		return variable->value;
+
+	/* That of the environment. */
+	return variable->environment;
 }
 
 /*

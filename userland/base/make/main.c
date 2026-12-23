@@ -1067,8 +1067,12 @@ define_command_line(
 		name = make_strndup(request->variables[index], length);
 		variable_assign(&make_global_variables, name, equals + 1, kind, ORIGIN_COMMAND_LINE, &context);
 		variable = variable_lookup(&make_global_scope, name, length);
-		if (variable != NULL)
+		if (variable != NULL) {
 			variable->export_state = 0;
+			variable->command_line = 1;
+		}
+
+		/* The next one. */
 		free(name);
 	}
 }

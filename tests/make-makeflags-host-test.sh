@@ -2,7 +2,8 @@
 # Host test of the options a makefile adds to MAKEFLAGS (MAKEFLAGS += -r),
 # which work in the make that reads it too, and of those of the command line
 # that a recursive make inherits through it, whatever the makefile sets it to;
-# and of its two parts, MFLAGS and MAKEOVERRIDES.
+# and of its two parts, MFLAGS and MAKEOVERRIDES.  Also of which variables
+# the environment of a recipe has.
 #
 #   sh tests/make-makeflags-host-test.sh [WORKDIR]
 #
@@ -45,7 +46,17 @@ expect() {
 	dir=$2
 	want=$3
 	shift 3
-	got=$(cd "$dir" && "$MAKE" "$@" 2>&1)
+	expect_with "$name" "$dir" "$want" "$MAKE" "$@"
+}
+
+# expect_with NAME DIR EXPECTED ARGS...: the same with the arguments of env:
+# variables of the environment, then make and its own arguments.
+expect_with() {
+	name=$1
+	dir=$2
+	want=$3
+	shift 3
+	got=$(cd "$dir" && env "$@" 2>&1)
 	if [ "$got" = "$want" ]; then
 		echo "PASS: $name"
 	else
@@ -462,6 +473,115 @@ expect "MAKEOVERRIDES: a file of it, another value" "$D" "package [2]" X=2
 expect "MAKEOVERRIDES: a file of it, the other again" "$D" "" X=2
 sleep 0.1
 expect "MAKEOVERRIDES: a file of it, no variable" "$D" "package []"
+
+# A variable of the environment goes to the recipes with the value that a
+# makefile gave it, whatever the operator; unexport stops it.
+makefile environment <<'EOF'
+A = $(B)c
+B := b
+C += c
+D ?= d
+E != echo e
+override F = f
+define G
+g
+g
+endef
+H = h
+unexport H
+all: ; @echo "A[$$A] B[$$B] C[$$C] D[$$D] E[$$E] F[$$F] G[$$G] H[$$H] I[$$I]"
+EOF
+expect_with "environment: replaced" "$D" "A[bc] B[b] C[1 c] D[1] E[e] F[f] G[g
+g] H[] I[1]" A=1 B=1 C=1 D=1 E=1 F=1 G=1 H=1 I=1 "$MAKE"
+expect_with "environment: replaced, with -e" "$D" \
+"A[1] B[1] C[1] D[1] E[1] F[f] G[1] H[] I[1]" \
+    A=1 B=1 C=1 D=1 E=1 F=1 G=1 H=1 I=1 "$MAKE" -e
+expect "environment: not there before" "$D" \
+"A[] B[] C[] D[] E[] F[] G[] H[] I[]"
+expect_with "environment: the command line's" "$D" \
+"A[2x] B[2] C[2] D[] E[2] F[f] G[] H[] I[2]" \
+    A=1 B=1 "$MAKE" 'A=$(B)x' B=2 C=2 E=2 F=2 H=2 I=2
+
+# One that no makefile replaced goes as it came, with its dollars, though a
+# reference expands it.
+makefile environmentkept <<'EOF'
+y = Y
+C += $(y)
+all: ; @echo "$$A" "$$B" "$$C" '$(A)'
+EOF
+expect_with "environment: dollars" "$D" 'a$$b$(y) $ c$Y Y a$bY' \
+    'A=a$$b$(y)' 'B=$' 'C=c$$$(y)' "$MAKE"
+
+# A target's own variable goes where the one outside it goes.
+makefile environmenttarget <<'EOF'
+export B = b
+C = c
+D = d
+unexport D
+all: a b c
+a: A = 2
+a: B = 2
+a: C = 2
+a: D = 2
+a: E += 2
+a b c: ; @echo "$@ A[$$A] B[$$B] C[$$C] D[$$D] E[$$E]"
+EOF
+expect_with "environment: a target's variables" "$D" \
+"a A[2] B[2] C[] D[] E[1 2]
+b A[1] B[b] C[] D[] E[1]
+c A[1] B[b] C[] D[] E[1]" A=1 D=1 E=1 "$MAKE"
+
+# The SHELL of the makefiles stays in make unless export names it; the
+# recipes have the one of the environment, if there is one.
+makefile environmentshell <<'EOF'
+all: ; @env | grep '^SHELL=' || echo none
+EOF
+printf 'SHELL = /bin/bash\ninclude Makefile\n' >"$D/set.mk"
+printf 'export SHELL = /bin/bash\ninclude Makefile\n' >"$D/export.mk"
+expect_with "environment: SHELL" "$D" "SHELL=/no/sh" SHELL=/no/sh "$MAKE"
+expect_with "environment: SHELL that a makefile sets" "$D" "SHELL=/no/sh" \
+    SHELL=/no/sh "$MAKE" -f set.mk
+expect_with "environment: SHELL that a makefile exports" "$D" \
+    "SHELL=/bin/bash" SHELL=/no/sh "$MAKE" -f export.mk
+expect_with "environment: SHELL of the command line" "$D" "SHELL=/no/sh" \
+    SHELL=/no/sh "$MAKE" SHELL=/bin/bash
+expect_with "environment: no SHELL" "$D" "none" -u SHELL "$MAKE" -f set.mk
+
+# A name the shell cannot hold reaches a recursive make, but not as a
+# variable of the environment.  The shell may drop such a variable for what it
+# runs, so that its own environment is what counts.
+makefile environmentname <<'EOF'
+all: ; @tr '\0' '\n' </proc/$$$$/environ | grep '^a-b=' || echo none; $(MAKE) -f sub.mk
+EOF
+echo 'all: ; @echo "[$(a-b)]"' >"$D/sub.mk"
+expect "environment: a name with a dash" "$D" "none
+[1]" --no-print-directory a-b=1
+
+# What $(shell) runs has the exported variables too.  One that needs itself
+# there has the value make was started with (V when V is made, and W too
+# when W is), and many of them do not run each other again and again.
+makefile environmentloop <<'EOF'
+V = $(shell echo "v$$V-$$W")
+W = $(V)w
+export V W
+all: ; @echo "$$V $$W"
+EOF
+expect_with "environment: \$(shell) that needs itself" "$D" \
+"v1-1w v1-w" V=1 "$MAKE"
+expect "environment: \$(shell) that needs itself, not there before" "$D" \
+"v-w v-w"
+makefile environmentmany <<'EOF'
+export A = $(shell echo A | tee -a ran)
+export B = $(shell echo B | tee -a ran)
+export C = $(shell echo C | tee -a ran)
+export D = $(shell echo D | tee -a ran)
+export E = $(shell echo E | tee -a ran)
+export F = $(shell echo F | tee -a ran)
+export G = $(shell echo G | tee -a ran)
+export H = $(shell echo H | tee -a ran)
+all: ; @echo "$$A$$B$$C$$D$$E$$F$$G$$H"; [ `wc -l <ran` -le 100 ] || echo many
+EOF
+expect "environment: many \$(shell)" "$D" "ABCDEFGH"
 
 # An override, and a MAKEFLAGS of the command line, are taken as they are.
 replaced replacedoverride <<'EOF'

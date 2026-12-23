@@ -388,7 +388,7 @@ job_shell_output(
 	context.file = NULL;
 	context.line = 0;
 	shell = shell_of(&context);
-	environment = variable_environment(&make_global_scope, NULL);
+	environment = variable_shell_environment();
 
 	/* Creates the pipe the command writes into. */
 	memset(&output, 0, sizeof(output));
