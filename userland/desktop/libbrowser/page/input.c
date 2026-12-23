@@ -1955,8 +1955,8 @@ int
 page_needs_paint(
 	const struct page *page)
 {
-	/* A page not painted needs it. */
-	if (!page->painted)
+	/* A page not painted needs it, as does one whose frames' documents changed since. */
+	if (!page->painted || page->paint_frames_stale)
 		return 1;
 
 	/* A change of the focus since. */
@@ -1996,8 +1996,8 @@ int
 page_paint_pixels_only(
 	const struct page *page)
 {
-	/* Only a list painted and taken into a scene. */
-	if (!page->painted || !page->paint_taken)
+	/* Only a list painted and taken into a scene, whose frames stand. */
+	if (!page->painted || !page->paint_taken || page->paint_frames_stale)
 		return 0;
 
 	/* Nothing else moved since. */
@@ -2034,6 +2034,26 @@ page_paint_pixels_follow(
 
 	/* A canvas drawn on, or a picture's pixels. */
 	return page->painted_canvas != page->canvas_generation || page->painted_images_pixels != page->images_pixels_generation;
+}
+
+/*
+ * Tells whether the only change since the display list was made, the list
+ * having gone into a scene, is in the documents of the frames painted into
+ * it: the scene is made again with them painted anew (page_paint_reframe)
+ * in place of painting the list again.
+ */
+int
+page_paint_frames_only(
+	const struct page *page)
+{
+	/* Only a list painted and taken into a scene, whose frames moved on. */
+	if (!page->painted || !page->paint_taken || !page->paint_frames_stale)
+		return 0;
+
+	/* Nothing else moved since. */
+	return page->painted_focus == page->focus_generation && page->painted_media == page->media_generation &&
+	    page->painted_media_picture == page->media_picture_generation && page->painted_canvas == page->canvas_generation &&
+	    page->painted_images_pixels == page->images_pixels_generation && page->painted_fonts_hidden == page->fonts_hidden_generation;
 }
 
 /*
