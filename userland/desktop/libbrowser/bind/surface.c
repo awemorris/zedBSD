@@ -86,9 +86,6 @@ bind_surface_install(
 	struct vm_realm *realm;
 	int error;
 
-	/* The script groups' names are the loader's, which no member of the table uses yet. */
-	UNUSED_PARAMETER(surface_group_names);
-
 	/* Makes the arrays the window keeps of the table. */
 	realm = window->realm;
 	window->surface_objects = calloc(SURFACE_INTERFACE_COUNT, sizeof(*window->surface_objects));
@@ -96,6 +93,14 @@ bind_surface_install(
 		return ENOMEM;
 	window->surface_parents = calloc(SURFACE_PARENT_COUNT, sizeof(*window->surface_parents));
 	if (window->surface_parents == NULL)
+		return ENOMEM;
+
+	/* The groups' numbers start at 1, so the arrays have one slot more than there are groups. */
+	window->surface_groups = calloc(SURFACE_GROUP_COUNT + 1U, sizeof(*window->surface_groups));
+	if (window->surface_groups == NULL)
+		return ENOMEM;
+	window->surface_registries = calloc(SURFACE_GROUP_COUNT + 1U, sizeof(*window->surface_registries));
+	if (window->surface_registries == NULL)
 		return ENOMEM;
 
 	/* Copies what the table's parents name, before a page can change it. */
@@ -248,6 +253,21 @@ bind_surface_entry_member(
 	return &surface_members[entry->first_member + index];
 }
 
+/* Gives the name of a script group by its number, or NULL when the number is no group's. */
+const char *
+bind_surface_group_name(
+	unsigned group)
+{
+	/* Number 0 is no group, and the groups follow it. */
+	if (group == 0U)
+		return NULL;
+	if (group > (unsigned)SURFACE_GROUP_COUNT)
+		return NULL;
+
+	/* Succeeded: the group's name. */
+	return surface_group_names[group];
+}
+
 /*
  * Gives the interface object of a surface number, making it and its parents
  * when it is not made yet.
@@ -358,6 +378,16 @@ bind_surface_trace(
 		for (index = 0; index < (size_t)SURFACE_PARENT_COUNT; index++)
 			VM_HEAP_VISIT_FIELD(heap, window->surface_parents[index]);
 	}
+
+	/* The script groups' objects and their values' records, up to and including the last group's number. */
+	if (window->surface_groups != NULL) {
+		for (index = 0; index <= (size_t)SURFACE_GROUP_COUNT; index++)
+			VM_HEAP_VISIT_FIELD(heap, window->surface_groups[index]);
+	}
+	if (window->surface_registries != NULL) {
+		for (index = 0; index <= (size_t)SURFACE_GROUP_COUNT; index++)
+			VM_HEAP_VISIT_FIELD(heap, window->surface_registries[index]);
+	}
 }
 
 /*
@@ -376,6 +406,10 @@ bind_surface_release(
 	window->surface_objects = NULL;
 	free(window->surface_parents);
 	window->surface_parents = NULL;
+	free(window->surface_groups);
+	window->surface_groups = NULL;
+	free(window->surface_registries);
+	window->surface_registries = NULL;
 }
 
 /*
@@ -489,19 +523,27 @@ surface_make_interface(
 	struct vm_object *prototype;
 	struct vm_function *constructor;
 	vm_native construct;
+	vm_native call;
 	int error;
 
-	/* Refuses what this file cannot make yet: objects of the interface that exist already, a script's implementation. */
+	/* Refuses what this file cannot make yet: objects of the interface that exist already. */
 	if (entry->instances == SURFACE_INSTANCES_EXISTING)
 		return EINVAL;
-	if (entry->construct == SURFACE_CONSTRUCT_ILLEGAL)
+
+	/* What a call without new and one with new do, by how the interface is constructed. */
+	call = bind_illegal_constructor;
+	if (entry->construct == SURFACE_CONSTRUCT_ILLEGAL) {
 		construct = bind_illegal_constructor;
-	else if (entry->construct == SURFACE_CONSTRUCT_EVENT)
+	} else if (entry->construct == SURFACE_CONSTRUCT_EVENT) {
 		construct = bind_surface_event_construct;
-	else if (entry->construct == SURFACE_CONSTRUCT_NATIVE)
+	} else if (entry->construct == SURFACE_CONSTRUCT_NATIVE) {
 		construct = entry->construct_native;
-	else
+	} else if (entry->construct == SURFACE_CONSTRUCT_SCRIPT) {
+		construct = bind_surface_script_construct;
+		call = bind_surface_script_plain_call;
+	} else {
 		return EINVAL;
+	}
 	if (construct == NULL)
 		return EINVAL;
 
@@ -519,12 +561,12 @@ surface_make_interface(
 		return ENOMEM;
 
 	/* The interface object: calling it and new throw like a constructor that is refused does, unless the table gives a constructor. */
-	error = js_builtin_function(realm, entry->name, entry->length, bind_illegal_constructor, construct, &constructor);
+	error = js_builtin_function(realm, entry->name, entry->length, call, construct, &constructor);
 	if (error != 0)
 		return error;
 
-	/* The generic event constructor reads which interface it makes from the interface object. */
-	if (entry->construct == SURFACE_CONSTRUCT_EVENT)
+	/* The constructors the events and the script groups share read which interface they make from the interface object. */
+	if (entry->construct == SURFACE_CONSTRUCT_EVENT || entry->construct == SURFACE_CONSTRUCT_SCRIPT)
 		surface_function_data(vm_value_cell(constructor), (uint32_t)(entry - surface_interfaces) << 16);
 
 	/* Its prototype property, which no script can change. */
@@ -762,13 +804,15 @@ surface_define_operation(
 	int symbol;
 	int error;
 
-	/* What the operation calls: a stub throws, a native member calls its function; a script's implementation is not here yet. */
+	/* What the operation calls: a stub throws, a native member calls its function, a script's member is forwarded to its group. */
 	if (member->behavior == SURFACE_STUB)
 		native = surface_stub;
 	else if (member->behavior == SURFACE_NATIVE)
 		native = member->getter;
+	else if (member->kind == SURFACE_STATIC_OPERATION)
+		native = bind_surface_script_static;
 	else
-		return EINVAL;
+		native = bind_surface_script_call;
 	if (native == NULL)
 		return EINVAL;
 
@@ -779,7 +823,7 @@ surface_define_operation(
 			return error;
 
 		/* A native serves several members, told apart by what the function keeps. */
-		if (member->behavior == SURFACE_NATIVE) {
+		if (member->behavior != SURFACE_STUB) {
 			key = vm_key_from_ascii(realm->heap, member->name);
 			if (key == VM_VALUE_EMPTY)
 				return ENOMEM;
@@ -824,7 +868,7 @@ surface_define_operation(
 		error = js_builtin_function(realm, name, member->length, native, NULL, &function);
 		if (error != 0)
 			return error;
-		if (member->behavior == SURFACE_NATIVE)
+		if (member->behavior != SURFACE_STUB)
 			surface_function_data(vm_value_cell(function), surface_member_data(entry, member));
 		same = &function->object;
 	}
@@ -864,6 +908,10 @@ surface_define_attribute(
 	} else if (member->behavior == SURFACE_NATIVE && member->kind != SURFACE_ATTRIBUTE_FORWARD) {
 		getter = member->getter;
 		setter = member->setter;
+	} else if (member->behavior == SURFACE_SCRIPT && member->kind != SURFACE_ATTRIBUTE_FORWARD) {
+		getter = bind_surface_script_get;
+		if (member->kind == SURFACE_ATTRIBUTE_WRITABLE)
+			setter = bind_surface_script_set;
 	}
 	if (getter == NULL)
 		return EINVAL;
@@ -876,7 +924,7 @@ surface_define_attribute(
 		return error;
 
 	/* A native serves several members, told apart by what the functions keep. */
-	if (member->behavior == SURFACE_NATIVE) {
+	if (member->behavior != SURFACE_STUB) {
 		key = vm_key_from_ascii(realm->heap, member->name);
 		if (key == VM_VALUE_EMPTY)
 			return ENOMEM;
