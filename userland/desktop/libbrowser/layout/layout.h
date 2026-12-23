@@ -623,11 +623,14 @@ struct layout_box {
 
 	/*
 	 * The width the box's content takes laid out without a limit (its
-	 * max-content width), once it has been measured for shrinking to fit;
-	 * the measurement does not depend on the room, so it is made once.
+	 * max-content width), once it has been measured for shrinking to fit,
+	 * with a hash of what it was measured under: the box's own sizes and
+	 * the containing block's height, but not the room, which it does not
+	 * depend on.
 	 */
 	layout_unit max_content;
 	int max_content_known;
+	uint64_t max_content_key;
 
 	/*
 	 * The width of the box's content laid out in no room (its min-content

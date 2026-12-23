@@ -773,6 +773,7 @@ flex_pack_box(
 	/* What a box keeps of its intrinsic widths is a cache under its own key, so it may differ without the layout differing. */
 	copy.max_content = 0;
 	copy.max_content_known = 0;
+	copy.max_content_key = 0;
 	copy.min_content = 0;
 	copy.min_content_known = 0;
 	memset(copy.min_content_sizes, 0, sizeof(copy.min_content_sizes));
@@ -1888,6 +1889,7 @@ flex_content_basis(
 	struct layout_context context;
 	struct wb_vector floats;
 	layout_unit cached_width;
+	uint64_t cached_key;
 	int cached_known;
 	int error;
 
@@ -1902,6 +1904,7 @@ flex_content_basis(
 	/* Saves the preferred size, main limits, and cache owned by ordinary layout. */
 	cached_width = child->max_content;
 	cached_known = child->max_content_known;
+	cached_key = child->max_content_key;
 	preferred = own->width;
 	minimum = own->min_width;
 	maximum = own->max_width;
@@ -1948,6 +1951,7 @@ flex_content_basis(
 	/* Restores ordinary layout state even when the measurement failed. */
 	child->max_content = cached_width;
 	child->max_content_known = cached_known;
+	child->max_content_key = cached_key;
 	if (row) {
 		own->width = preferred;
 		own->min_width = minimum;
@@ -2148,8 +2152,7 @@ flex_base_size(
 			if (box->style->height.unit == CSS_UNIT_PX && box->style->flex_wrap == CSS_FLEX_NOWRAP &&
 			    box->style->writing_mode == CSS_WRITING_HORIZONTAL_TB && own->writing_mode == CSS_WRITING_HORIZONTAL_TB &&
 			    own->height.unit == CSS_UNIT_AUTO && flex_align_of(box, child) == CSS_ALIGN_STRETCH &&
-			    own->margin[CSS_TOP].unit != CSS_UNIT_AUTO && own->margin[CSS_BOTTOM].unit != CSS_UNIT_AUTO &&
-			    !child->max_content_known) {
+			    own->margin[CSS_TOP].unit != CSS_UNIT_AUTO && own->margin[CSS_BOTTOM].unit != CSS_UNIT_AUTO) {
 				layout_unit inner;
 
 				inner = layout_from_px(box->style->height.value);
@@ -2171,13 +2174,13 @@ flex_base_size(
 			 */
 			orthogonal = box->style->writing_mode == CSS_WRITING_HORIZONTAL_TB && own->writing_mode != CSS_WRITING_HORIZONTAL_TB &&
 			    !child->atomic && !child->out_of_flow && own->display != CSS_DISPLAY_TABLE &&
-			    own->display != CSS_DISPLAY_INLINE_TABLE && !child->max_content_known;
+			    own->display != CSS_DISPLAY_INLINE_TABLE;
 			if (orthogonal) {
 				child->grid_orthogonal = 1;
 				child->grid_room = own->height.unit == CSS_UNIT_PX ? layout_from_px(own->height.value) : -1;
 			}
 
-			/* The content's width without a limit (measured once, its percentages indefinite). */
+			/* The content's width without a limit (its percentages indefinite). */
 			error = layout_max_content_unlimited(tree, child, &item->base);
 			if (orthogonal) {
 				child->grid_orthogonal = 0;

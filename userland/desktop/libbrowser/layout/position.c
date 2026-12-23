@@ -128,6 +128,8 @@ static int position_splits(const struct layout_box *box);
 static layout_unit position_inline_floats(const struct layout_box *box, int depth);
 static void position_min_content_sizes(const struct layout_box *box, struct css_length *sizes);
 static int position_min_content_kept(const struct layout_tree *tree, const struct layout_box *box);
+static uint64_t position_max_content_key(const struct layout_tree *tree, const struct layout_box *box);
+static uint64_t position_fold_length(uint64_t key, const struct css_length *length);
 static int position_length_same(const struct css_length *first, const struct css_length *second);
 static layout_unit position_fixed_padding(const struct css_length *length);
 
@@ -418,6 +420,7 @@ layout_shrink_to_fit(
 	struct css_length width;
 	struct css_length maximum;
 	layout_unit content;
+	layout_unit most;
 	layout_unit minimum;
 	layout_unit outside;
 	layout_unit available;
@@ -495,6 +498,7 @@ layout_shrink_to_fit(
 		own->width = width;
 		return error;
 	}
+	most = content;
 
 	/* The room available to the content after its margins and frame. */
 	layout_box_model(box, room);
@@ -513,8 +517,8 @@ layout_shrink_to_fit(
 		content = available;
 		if (content < minimum)
 			content = minimum;
-		if (content > box->max_content)
-			content = box->max_content;
+		if (content > most)
+			content = most;
 	}
 
 	/* An aspect-ratio carries a pixel minimum (or maximum) height over to the width. */
@@ -598,7 +602,7 @@ position_orthogonal_width(
  * max-content width): the box laid out very wide, while the count of
  * measurements in progress makes the percentages inside indefinite.  The
  * width does not depend on the room the box is later laid out in, so it
- * is measured once and kept in the box.
+ * is kept in the box, and holds while what it was measured under does.
  */
 int
 layout_max_content(
@@ -609,20 +613,26 @@ layout_max_content(
 	struct layout_context context;
 	struct wb_vector floats;
 	const struct layout_box *saved_root;
+	uint64_t key;
 	int saved_level;
 	int saved_narrowest;
+	int kept;
 	int error;
 
+	/* Whether the box was measured before under the same sizes. */
+	key = position_max_content_key(tree, box);
+	kept = box->max_content_known && box->max_content_key == key;
+
 	/* The measurement, for the box's trace. */
-	layout_trace_operation(tree, box, LAYOUT_TRACE_MAX_CONTENT, 0, box->max_content_known);
+	layout_trace_operation(tree, box, LAYOUT_TRACE_MAX_CONTENT, 0, kept);
 
 	/* An orthogonal grid item's width is its block size. */
 	if (box->grid_orthogonal && !box->out_of_flow && !box->logical_root && box->physical_style == NULL &&
 	    layout_logical_wanted(tree, box))
 		return position_orthogonal_width(tree, box, width);
 
-	/* A box measured before has its width already. */
-	if (box->max_content_known) {
+	/* Such a box has its width already. */
+	if (kept) {
 		*width = box->max_content;
 		return 0;
 	}
@@ -658,6 +668,7 @@ layout_max_content(
 	/* The content's own width, with the measurement over. */
 	box->max_content = layout_content_width(box, 0);
 	box->max_content_known = 1;
+	box->max_content_key = key;
 	tree->measuring--;
 
 	/* Succeeded: the width is measured. */
@@ -914,6 +925,81 @@ position_min_content_kept(
 
 	/* Succeeded: the kept width holds. */
 	return 1;
+}
+
+/*
+ * Hashes what a box's max-content width depends on besides its content:
+ * its sizes, its box-sizing and its aspect-ratio, its containing block's
+ * height, and what a caller sets on the box for the measurement alone (the
+ * max-width set aside, and the room of an item of another orientation).
+ */
+static uint64_t
+position_max_content_key(
+	const struct layout_tree *tree,
+	const struct layout_box *box)
+{
+	const struct css_style *style;
+	uint64_t key;
+	float ratio;
+	uint32_t bits;
+
+	/* The box's own sizes. */
+	style = box->style;
+	key = 0;
+	key = position_fold_length(key, &style->width);
+	key = position_fold_length(key, &style->min_width);
+	key = position_fold_length(key, &style->max_width);
+	key = position_fold_length(key, &style->height);
+	key = position_fold_length(key, &style->min_height);
+	key = position_fold_length(key, &style->max_height);
+	key = layout_trace_fold(key, (uint64_t)style->box_sizing);
+
+	/* The ratio, by its bits. */
+	ratio = style->aspect_ratio;
+	memcpy(&bits, &ratio, sizeof(bits));
+	key = layout_trace_fold(key, bits);
+
+	/* The containing block's height, whose value only matters when it is definite. */
+	key = layout_trace_fold(key, (uint64_t)tree->containing_height_definite);
+	if (tree->containing_height_definite)
+		key = layout_trace_fold(key, (uint64_t)(int64_t)tree->containing_height);
+
+	/* Whether the box's own height is indefinite, which matters only to a height it is given (by a length or a ratio). */
+	if (style->height.unit != CSS_UNIT_AUTO || style->aspect_ratio > 0.0f)
+		key = layout_trace_fold(key, (uint64_t)box->height_indefinite);
+
+	/* A maximum width set aside still bounds the repeated tracks of a grid. */
+	key = layout_trace_fold(key, (uint64_t)box->max_width_hidden);
+	if (box->max_width_hidden)
+		key = layout_trace_fold(key, (uint64_t)(int64_t)box->max_width_aside);
+
+	/* An item laid out along its row has the row's room. */
+	key = layout_trace_fold(key, (uint64_t)box->grid_orthogonal);
+	if (box->grid_orthogonal)
+		key = layout_trace_fold(key, (uint64_t)(int64_t)box->grid_room);
+
+	/* The hash. */
+	return key;
+}
+
+/* Folds a length into a hash; one that is auto or none counts by its unit alone. */
+static uint64_t
+position_fold_length(
+	uint64_t key,
+	const struct css_length *length)
+{
+	uint32_t bits;
+
+	/* The unit, all that an auto length or no limit says. */
+	key = layout_trace_fold(key, (uint64_t)length->unit);
+	if (length->unit == CSS_UNIT_AUTO || length->unit == CSS_UNIT_NONE)
+		return key;
+
+	/* The two numbers, by their bits. */
+	memcpy(&bits, &length->value, sizeof(bits));
+	key = layout_trace_fold(key, bits);
+	memcpy(&bits, &length->offset, sizeof(bits));
+	return layout_trace_fold(key, bits);
 }
 
 /* Gives the part of a padding that does not depend on a whole, the percentage taken as zero (not below zero). */
