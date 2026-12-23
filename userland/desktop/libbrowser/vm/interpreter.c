@@ -4976,8 +4976,8 @@ interpreter_note_stack(
 }
 
 /*
- * Appends an exception, caught or not, to a log: its script's file name (none for an address that is no .js, as an
- * inline script's), where its frames stand, and its text.  The text ends, with <the bytes left out>, at a word that
+ * Appends an exception, caught or not, to a log: its script's file name (none for an address that is no .js or m=NAMES,
+ * as an inline script's), where its frames stand, and its text.  The text ends, with <the bytes left out>, at a word that
  * may be the page's own: a long one, half a quotation, or one with a character an engine's message has not.
  */
 static void
@@ -5014,9 +5014,9 @@ interpreter_log_throw(
 	length = strcspn(word, "?#");
 	for (start = length; start > 0 && word[start - 1U] != '/'; start--)
 		continue;
-	if (length < 3U || memcmp(word + length - 3U, ".js", 3) != 0)
+	if ((length < 3U || memcmp(word + length - 3U, ".js", 3) != 0) && strncmp(word + start, "m=", 2) != 0)
 		start = length;
-	fprintf(file, "%.*s %s ", (int)(length - start), word + start, realm->throw_stack);
+	fprintf(file, "%.*s %s ", (int)(length - start < 60U ? length - start : 60U), word + start, realm->throw_stack);
 
 	/* The exception as a string (it stays the pending one), up to the first word to leave out. */
 	wb_buffer_clear(&text);
