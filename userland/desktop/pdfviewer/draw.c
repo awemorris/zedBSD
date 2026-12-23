@@ -42,7 +42,7 @@ static uint32_t draw_accent = 0xff2f7cf6U;
 static uint32_t draw_accent_ink = 0xffffffffU;
 
 /* The colours of the frame (0xAARRGGBB, not premultiplied), the light appearance's and the dark one's (ws089-p017; the pages stay white). */
-#define DRAW_BACKGROUND		draw_choose(0xffdfe2e7U, 0xff16191fU)
+#define DRAW_BACKGROUND		draw_choose(0xffdfe2e7U, 0xff21262fU)
 #define DRAW_SHADOW		0x22000000U
 #define DRAW_EDGE		0x33000000U
 #define DRAW_PILL		0xcc1f2430U
@@ -56,8 +56,8 @@ static uint32_t draw_accent_ink = 0xffffffffU;
 #define DRAW_NOTICE		draw_choose(0xf2f7f8faU, 0xf22c313bU)
 #define DRAW_NOTICE_TEXT	draw_choose(0xff3a4150U, 0xffcbd5e1U)
 #define DRAW_NOTICE_MARK	0xffe0a526U
-#define DRAW_SIDEBAR		draw_choose(0xffeceef2U, 0xff1f232aU)
-#define DRAW_SIDEBAR_EDGE	draw_choose(0xffcfd3daU, 0xff343a45U)
+#define DRAW_SIDEBAR		draw_choose(0xffeceef2U, 0xff292e37U)
+#define DRAW_SIDEBAR_EDGE	draw_choose(0xffcfd3daU, 0xff3c424eU)
 #define DRAW_CURRENT		((draw_accent & 0x00ffffffU) | 0x40000000U)
 #define DRAW_CURRENT_EDGE	draw_accent
 #define DRAW_FIELD		draw_choose(0xffffffffU, 0xff1f232aU)

@@ -265,7 +265,9 @@ C source that is already preprocessed.
 .B .s
 .TQ
 .B .S
-Assembly source (the second kind goes through the preprocessor first).
+.TQ
+.B .sx
+Assembly source (the last two kinds go through the preprocessor first).
 .PP
 Any other file is an input of the link: an object
 .RB ( .o ),
@@ -387,7 +389,7 @@ written.
 .B 1
 A source or the link failed: an error was diagnosed while the files were
 processed, or a library was not found.
-A warning counts as an error under
+A warning about a source counts as an error under
 .BR \-Werror .
 .TP
 .B 2

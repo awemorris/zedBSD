@@ -1930,9 +1930,9 @@ regexp_state_trace(
 	/* The two strings. */
 	state = (struct regexp_state *)cell;
 	if (state->source != NULL)
-		vm_heap_mark(heap, &state->source->cell);
+		VM_HEAP_VISIT_FIELD(heap, state->source);
 	if (state->flags != NULL)
-		vm_heap_mark(heap, &state->flags->cell);
+		VM_HEAP_VISIT_FIELD(heap, state->flags);
 }
 
 /* Frees a dead state cell's program. */

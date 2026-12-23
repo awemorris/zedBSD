@@ -16,11 +16,14 @@
  * may be set and which may be replaced), focus, blur and close; any other
  * access throws a SecurityError.  An iframe's proxy is kept by its element;
  * the top-level window of such a frame keeps those of its parent and top.
+ * The top-level windows of two such frames of one page whose documents have
+ * one origin are of one agent: each finds the other among the frames of its
+ * parent or its top, and as the source of a message, as the window itself.
  *
  * A message is written out of the sender's heap as a tape of plain items
  * (the structured clone's serialization: primitives, Arrays, plain
  * objects, Map, Set, Date, RegExp, the wrappers of primitives, Errors,
- * ArrayBuffers and their views, references to an object met before), an
+ * ArrayBuffers and their views, the geometry types, references to an object met before), an
  * ArrayBuffer of the transfer list is copied and its sender's detached,
  * a MessagePort of the transfer list goes as the number of the end of a pair
  * the embedder keeps (the tape's head: how many, and their numbers, which the
@@ -62,6 +65,7 @@ static int remote_self(struct vm_realm *realm, vm_value this_value, const vm_val
 static int remote_detach(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int remote_detached(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int remote_blocked(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static struct bind_window *remote_local(struct bind_window *window, uint64_t number);
 static int remote_make(struct bind_window *window, int kind, uint64_t frame, vm_value owner, vm_value *result);
 static int remote_origin(struct bind_window *window, struct wb_buffer *origin);
 static int remote_utf8(struct vm_realm *realm, vm_value value, struct wb_buffer *out);
@@ -76,6 +80,16 @@ static const char remote_source[] =
 	"  var blocked = native.blocked;\n"
 	"  function fail(what) { return new DOMException(what + ' could not be cloned.', 'DataCloneError'); }\n"
 	"  var CHILD = 0, PARENT = 1, TOP = 2, WINDOW = 3, known = {__proto__: null};\n"
+	"  // The numbers a geometry object is made of again, or null for another object.\n"
+	"  function geometry(x, name) {\n"
+	"    switch (name) {\n"
+	"    case 'DOMRect': case 'DOMRectReadOnly': return [x.x, x.y, x.width, x.height];\n"
+	"    case 'DOMPoint': case 'DOMPointReadOnly': return [x.x, x.y, x.z, x.w];\n"
+	"    case 'DOMQuad': return [].concat(geometry(x.p1, 'DOMPoint'), geometry(x.p2, 'DOMPoint'), geometry(x.p3, 'DOMPoint'), geometry(x.p4, 'DOMPoint'));\n"
+	"    case 'DOMMatrix': case 'DOMMatrixReadOnly': return x.is2D ? [x.a, x.b, x.c, x.d, x.e, x.f] : Array.from(x.toFloat64Array());\n"
+	"    }\n"
+	"    return null;\n"
+	"  }\n"
 	"  function write(value, transfer, source, what) {\n"
 	"    var tape = [], seen = new Map(), next = 0, list = [], ports = [], i, t, kind;\n"
 	"    var pre = \"Failed to execute 'postMessage' on '\" + (what || 'Window') + \"': \";\n"
@@ -155,6 +169,8 @@ static const char remote_source[] =
 	"        return;\n"
 	"      }\n"
 	"      if (x instanceof g.Error) { tape.push('E', String(x.name), String(x.message)); return; }\n"
+	"      keys = geometry(x, tag.slice(8, -1));\n"
+	"      if (keys !== null) { tape.push('G', tag.slice(8, -1), keys.length); for (i = 0; i < keys.length; i++) tape.push(keys[i]); return; }\n"
 	"      if (tag !== '[object Object]') throw fail('#<' + tag.slice(8, -1) + '>');\n"
 	"      keys = Object.keys(x);\n"
 	"      tape.push('o', keys.length);\n"
@@ -176,6 +192,7 @@ static const char remote_source[] =
 	"    var at = 0, refs = [], ports = [], count = tape[at++], j, r;\n"
 	"    for (j = 0; j < count; j++) ports.push(native.portAdopt(tape[at++]));\n"
 	"    function own(o, k, v) { Object.defineProperty(o, k, { value: v, writable: true, enumerable: true, configurable: true }); }\n"
+	"    function point(v, i) { return { x: v[i], y: v[i + 1], z: v[i + 2], w: v[i + 3] }; }\n"
 	"    function get() {\n"
 	"      var tag = tape[at++], r, n, i, id, k, v, s, b, u, name, off;\n"
 	"      switch (tag) {\n"
@@ -221,6 +238,14 @@ static const char remote_source[] =
 	"      case 'E':\n"
 	"        name = tape[at++]; s = tape[at++];\n"
 	"        r = new (Object.prototype.hasOwnProperty.call(ERRORS, name) ? ERRORS[name] : g.Error)(s); refs.push(r);\n"
+	"        return r;\n"
+	"      case 'G':\n"
+	"        name = tape[at++]; n = tape[at++]; v = tape.slice(at, at + n); at += n;\n"
+	"        if (name === 'DOMQuad') r = new g.DOMQuad(point(v, 0), point(v, 4), point(v, 8), point(v, 12));\n"
+	"        else if (name === 'DOMMatrix' || name === 'DOMMatrixReadOnly') r = new g[name](v);\n"
+	"        else if (name === 'DOMRect' || name === 'DOMRectReadOnly' || name === 'DOMPoint' || name === 'DOMPointReadOnly') r = new g[name](v[0], v[1], v[2], v[3]);\n"
+	"        else throw fail('A message');\n"
+	"        refs.push(r);\n"
 	"        return r;\n"
 	"      case 'o':\n"
 	"        n = tape[at++]; r = {}; refs.push(r);\n"
@@ -533,6 +558,44 @@ bind_remote_relative(
 }
 
 /*
+ * Gives the proxy of the parent of the top-level window of a frame of
+ * another agent (root), as another window of its agent (asker) sees it: the
+ * asker's own parent's when both are frames of one document, else the proxy
+ * the number of the parent's frame names, a frame of the top.  Reports 0
+ * (null when there is none), or why not.
+ */
+int
+bind_remote_parent_of(
+	struct bind_window *asker,
+	struct bind_window *root,
+	vm_value *result)
+{
+	const struct bind_remote_calls *calls;
+	uint64_t parent;
+	uint64_t own;
+	int status;
+
+	/* The frames the two are the children of (every window of a frame of another agent has the frame's calls). */
+	parent = 0;
+	own = 0;
+	calls = root->host.remote;
+	if (calls != NULL && calls->self != NULL)
+		parent = calls->self(root->host.remote_context, BIND_REMOTE_SELF_PARENT);
+	calls = asker->host.remote;
+	if (calls != NULL && calls->self != NULL)
+		own = calls->self(asker->host.remote_context, BIND_REMOTE_SELF_PARENT);
+
+	/* Another document's frame: its number, seen by the asker's own frame's window. */
+	if (parent != own && parent != 0) {
+		status = bind_remote_lookup(asker, parent, BIND_REMOTE_TOP, result);
+		return status;
+	}
+
+	/* One document's: the asker's own proxy of it. */
+	return bind_remote_relative(asker, BIND_REMOTE_PARENT, result);
+}
+
+/*
  * Gives the proxy of the window of another agent a number names, as a window
  * of that agent sees it (made once, by the window's prelude): via says whose
  * frames the number is one of, its parent's (BIND_REMOTE_PARENT) or its top's.
@@ -586,6 +649,7 @@ bind_remote_deliver(
 	const struct bind_remote_source *from)
 {
 	struct vm_realm *realm;
+	struct bind_window *sender;
 	struct bind_event *event;
 	struct vm_string *type;
 	struct vm_cell *roots[3];
@@ -671,7 +735,11 @@ bind_remote_deliver(
 		status = bind_remote_child(window, from->element, &source);
 		break;
 	case BIND_REMOTE_WINDOW:
-		status = bind_remote_lookup(window, from->number, from->via, &source);
+		sender = remote_local(window, from->number);
+		if (sender != NULL)
+			status = bind_window_view(realm, window, sender, &source);
+		else
+			status = bind_remote_lookup(window, from->number, from->via, &source);
 		break;
 	case BIND_REMOTE_NOBODY:
 		status = 0;
@@ -1136,8 +1204,8 @@ remote_info(
 
 /*
  * frameAt(kind, frame, index): the index-th frame of the window's parent or top (kind): undefined when there is none, null
- * when it shows no window, the window itself (as the script that asks sees it) when it is the frame the window is in, else
- * the number that names it.
+ * when it shows no window, the window itself (as the script that asks sees it) when it is the frame the window is in or
+ * another frame of the window's agent, else the number that names it.
  */
 static int
 remote_frame_at(
@@ -1149,6 +1217,7 @@ remote_frame_at(
 {
 	struct bind_window *window;
 	struct bind_window *root;
+	struct bind_window *local;
 	uint64_t number;
 	double kind;
 	double frame;
@@ -1192,9 +1261,33 @@ remote_frame_at(
 		return bind_window_view(realm, bind_window_incumbent(realm), root, result);
 	}
 
+	/* One of the window's agent: its window. */
+	local = remote_local(window, number);
+	if (local != NULL)
+		return bind_window_view(realm, bind_window_incumbent(realm), local, result);
+
 	/* Any other: its number. */
 	*result = vm_value_number((double)number);
 	return 0;
+}
+
+/* Reports the top-level window of a frame of a window's own agent that a number names, or NULL when the number is another agent's window's. */
+static struct bind_window *
+remote_local(
+	struct bind_window *window,
+	uint64_t number)
+{
+	struct bind_window *local;
+
+	/* Only the embedder of a frame of another agent knows such a window. */
+	if (window->host.remote == NULL || window->host.remote->local == NULL || window->detached)
+		return NULL;
+
+	/* One that is gone is no window to show. */
+	local = window->host.remote->local(window->host.remote_context, number);
+	if (local == NULL || local->detached)
+		return NULL;
+	return local;
 }
 
 /* self(which): what the window is itself (BIND_REMOTE_SELF_PARENT is the top-level window of a frame of another agent's only; else 0). */

@@ -316,6 +316,12 @@ struct bind_scroll_pending {
 	int kind;
 };
 
+/* How many BarProp attributes a Window has: locationbar, menubar, personalbar, scrollbars, statusbar and toolbar. */
+#define BIND_BAR_PROPS	6
+
+/* How many window states told by the program wait for the hook (PAGE then NONE at once are both given). */
+#define BIND_FULLSCREEN_TOLD 4
+
 /*
  * The window of a page: the realm whose global object it is, the
  * document, the host, the prototypes of the interfaces, the window's own
@@ -334,9 +340,15 @@ struct bind_scroll_pending {
  */
 struct bind_window {
 	struct vm_realm *realm;
-	/* Owned windows are finalized with their realm; detached windows run no tasks. */
+	/*
+	 * An owned window is an embedding element's (or was a page's that is gone): its document's URL is the document's
+	 * own record, and its realm finalizes it.  A detached window runs no tasks.
+	 */
 	int owned;
 	int detached;
+	/* The neighbours on the host's list of its windows (bind_host.windows), while on it. */
+	struct bind_window *list_next;
+	struct bind_window **list_link;
 	/* Error dispatch and extraction are separately bounded across reentrant reporting. */
 	int reporting_error;
 	unsigned exception_reports;
@@ -379,6 +391,7 @@ struct bind_window {
 	struct vm_object *prototypes[BIND_INTERFACES];
 	struct vm_object *console;
 	struct vm_cell *listeners;
+	/* The timers (struct bind_timer, traced), a heap by the order they run in: only timer.c changes it. */
 	struct wb_vector timers;
 	/* The first timer of each bucket of the timers' numbers (its place counted from 1; 0: empty), a power of two of buckets; a timer of number 0 is in none. */
 	uint32_t *timer_buckets;
@@ -507,6 +520,9 @@ struct bind_window {
 	struct vm_string *status_text;
 	/* window.styleMedia, made when it is first read (NULL until then). */
 	struct vm_object *style_media;
+	/* The BarProp objects of window.locationbar and the others, and window.external, each made at its first read. */
+	struct vm_object *bar_props[BIND_BAR_PROPS];
+	struct vm_object *external;
 	/* The event whose listener runs now, which window.event reads (NULL: none). */
 	struct vm_cell *current_event;
 	struct bind_request_pending *requests;
@@ -558,6 +574,15 @@ struct bind_window {
 	 */
 	struct vm_object **surface_parents;
 	/*
+	 * The script groups of the table (bind/surface-group.c): what each group's function gave (an object of functions
+	 * by interface and member), and the WeakMap of the records of the group's values, which the windows of a top-level
+	 * window's tree share (only the top-level window's is used).  Both are indexed by the group's number, which starts
+	 * at 1, so each holds SURFACE_GROUP_COUNT + 1 slots; NULL until used (malloc'd, traced, freed when the window is
+	 * released).
+	 */
+	struct vm_object **surface_groups;
+	struct vm_cell **surface_registries;
+	/*
 	 * Web Crypto (bind/subtle.c): the global crypto object, the one SubtleCrypto object, and the implementation the
 	 * "subtle" script group gave (an object of functions by interface and member).  NULL until made; traced.
 	 */
@@ -568,6 +593,8 @@ struct bind_window {
 	struct vm_cell *subtle_registry;
 	/* The window's performance buffer (bind/environment.c), where resource entries are made without the performance object; NULL until made; traced. */
 	struct vm_cell *performance_timeline;
+	/* performance.eventCounts: how many trusted events of each listed type the window dispatched (bind/environment.c; NULL until the first). */
+	uint32_t *event_counts;
 	/* The window's own structuredClone (bind/environment.c), which copies the detail of marks and measures whatever the page puts in its place; NULL when not made; traced. */
 	struct vm_cell *structured_clone;
 	/* The Content-Security-Policies the document is under (policies of its response, of its meta elements and of its parent's), and how many. */
@@ -600,6 +627,19 @@ struct bind_window {
 	struct vm_cell *media_query_hook;
 	/* The prelude's function that fires visualViewport's resize event (NULL until the prelude sets it). */
 	struct vm_cell *viewport_hook;
+	/* The prelude's function of the fullscreen elements (NULL until the prelude sets it): it takes the window's states, fires the events, and is told a document is left. */
+	struct vm_cell *fullscreen_hook;
+	/* What the script asks of the window's full screen and the view has not taken yet: 0 nothing, 1 go fullscreen, 2 leave it. */
+	int fullscreen_request;
+	/* Whether an enter the view took is not answered yet (the program has not told PAGE or REFUSED). */
+	int fullscreen_asking;
+	/* The window's state the program told last, but for a refusal, which changes nothing (an enum browser_fullscreen). */
+	int fullscreen_state;
+	/* The states the program told that the hook has not had, oldest first: a full list has its last replaced. */
+	int fullscreen_told[BIND_FULLSCREEN_TOLD];
+	unsigned fullscreen_told_count;
+	/* Whether fullscreen events wait for the next rendering update. */
+	int fullscreen_events;
 	/* The prelude's function that takes what a media element's host saw: events to queue, play() promises to settle (NULL until the prelude sets it). */
 	struct vm_cell *media_hook;
 	/* The prelude's function that gives the bytes of the Blob an object URL names, or null (NULL until the prelude sets it). */
@@ -834,6 +874,9 @@ extern const struct bind_interface bind_svg_text_path_element_interface;
 extern const struct bind_interface bind_svg_a_element_interface;
 extern const struct bind_interface bind_svg_use_element_interface;
 extern const struct bind_interface bind_svg_image_element_interface;
+/* The length attributes of the use and image elements (svg-length.c). */
+extern const struct bind_attribute bind_svg_use_attributes[];
+extern const struct bind_attribute bind_svg_image_attributes[];
 extern const struct bind_interface bind_svg_style_element_interface;
 
 /* Scoped branded HTML reflected attributes (html-reflection.c). */
@@ -1096,6 +1139,7 @@ int bind_window_frame_view(struct vm_realm *realm, struct bind_window *viewer, s
 struct dom_element *bind_window_frame_named(struct bind_window *window, const struct vm_string *name);
 int bind_remote_child(struct bind_window *viewer, struct dom_element *element, vm_value *result);
 int bind_remote_relative(struct bind_window *window, int kind, vm_value *result);
+int bind_remote_parent_of(struct bind_window *asker, struct bind_window *root, vm_value *result);
 /* The proxy of the window of another agent a number names, as the window sees it (via: the BIND_REMOTE_PARENT or _TOP proxy whose frames it is one of). */
 int bind_remote_lookup(struct bind_window *window, uint64_t number, int via, vm_value *result);
 void bind_remote_trace(struct vm_heap *heap, struct bind_window *window);
@@ -1290,6 +1334,18 @@ void bind_environment_disconnect(struct bind_window *window);
 /* The interfaces made when a page first uses their names (surface.c). */
 /* Puts the table's names on the global object in the observed order, once, after the prelude (0 or ENOMEM). */
 int bind_surface_install(struct bind_window *window, struct vm_function *const *constructors);
+/*
+ * The numbers of the values made later of the accessors of bind's tables,
+ * above the surface table's: a style property's by its place in the list,
+ * an event handler's by its interface above its type's index.  The realm's
+ * maker (bind_surface_begin) passes each to the file whose table it is.
+ */
+#define BIND_LAZY_STYLE		0x100000U
+#define BIND_LAZY_HANDLER	0x200000U
+/* Gives the realm the maker of its window's values made later, before any object takes one. */
+void bind_surface_begin(struct vm_realm *realm);
+int bind_style_lazy_make(struct vm_realm *realm, uint32_t index, vm_value *value);
+int bind_handler_lazy_make(struct vm_realm *realm, uint32_t number, vm_value *value);
 /* Gives a surface number's interface object, making it and its parents when needed (0, EINVAL or ENOMEM). */
 int bind_surface_object(struct bind_window *window, uint32_t number, struct vm_object **object);
 /* Gives a surface number's interface prototype; a namespace has none (0, EINVAL or ENOMEM). */
@@ -1304,6 +1360,30 @@ int bind_surface_bind_ancestor(uint32_t number, int *index);
 void bind_surface_trace(struct vm_heap *heap, struct bind_window *window);
 /* Frees the window's arrays of the table; the realm's maker stays. */
 void bind_surface_release(struct bind_window *window);
+/* The name of a script group by its number; NULL for 0 and for a number the table has no group of. */
+const char *bind_surface_group_name(unsigned group);
+
+/* The script groups of the table (surface-group.c). */
+/* Gives a script group's object of functions, evaluating the group when it is not yet (0, EINVAL, ENOMEM or VM_THROWN). */
+int bind_surface_group(struct bind_window *window, unsigned group, struct vm_object **object);
+/* What the getters, the setters, the operations and the static operations of a member the group implements call. */
+int bind_surface_script_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_surface_script_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_surface_script_call(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_surface_script_static(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+/* What an interface object the group constructs calls without new (it throws) and with new. */
+int bind_surface_script_plain_call(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_surface_script_construct(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+
+/* A native a script group's host has besides the common ones: its name, its length and its function (a name of NULL ends a list). */
+struct bind_group_native {
+	const char *name;
+	unsigned length;
+	vm_native native;
+};
+
+/* The natives of the group "geometry" (surface-geometry.c). */
+extern const struct bind_group_native bind_geometry_natives[];
 /* The rendering update's observer steps: the ResizeObservers report, then the IntersectionObservers' entries are made (environment.c). */
 int bind_environment_rendering(struct bind_window *window);
 /* Asks for a rendering update when none is asked for (timer.c). */
@@ -1367,6 +1447,8 @@ int bind_style_install(struct bind_window *window);
 /* The computed style (computed.c). */
 int bind_get_computed_style(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_computed_element(vm_value value, struct dom_element **element);
+int bind_computed_font_size(struct bind_window *window, struct dom_element *element, double *size);
+int bind_computed_rendered(struct bind_window *window, struct dom_element *element, int *rendered);
 int bind_computed_value(struct vm_realm *realm, struct dom_element *element, const struct vm_string *name, vm_value *result);
 int bind_check_visibility(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_computed_held(struct vm_realm *realm, vm_value declaration, const char *name, int *held);
@@ -1402,6 +1484,23 @@ int bind_split_classes(struct vm_realm *realm, const struct vm_string *classes, 
 
 /* The geometry of elements and the window's scrolling (geometry.c). */
 int bind_geometry_install(struct bind_window *window);
+/* Makes DOMRect inherit from DOMRectReadOnly, which the table has made (geometry.c). */
+int bind_geometry_inherit(struct bind_window *window, struct vm_function *const *constructors);
+/* The members of DOMRectReadOnly the table gives it (geometry.c). */
+int bind_dom_rect_readonly_construct(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_dom_rect_readonly_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_dom_rect_to_json(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_dom_rect_readonly_from_rect(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+/* QuotaExceededError and DOMError, whose interfaces the table makes (exception.c). */
+int bind_quota_exceeded_construct(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_quota_exceeded_quota(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_quota_exceeded_requested(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_dom_error_construct(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_dom_error_name(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_dom_error_message(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+/* BarProp's visible and External's two operations (window-legacy.c). */
+int bind_window_bar_prop_visible(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_window_external_ignore(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_element_padding_origin(struct bind_window *window, struct dom_element *element, double *x, double *y);
 int bind_element_layer_origin(struct bind_window *window, struct dom_element *element, int *found, double *x, double *y);
 void bind_window_scroll(const struct bind_window *window, double *x, double *y);
@@ -1410,6 +1509,7 @@ int bind_get_bounding_client_rect(struct vm_realm *realm, vm_value this_value, c
 int bind_get_client_rects(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_rect_list_create(struct vm_realm *realm, const vm_value *rects, uint32_t count, vm_value *result);
 int bind_client_width(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+void bind_geometry_content_size(struct bind_window *window, struct dom_element *element, double *width, double *height);
 int bind_client_height(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_client_top(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_client_left(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -1441,7 +1541,25 @@ int bind_crypto_subtle(struct vm_realm *realm, vm_value this_value, const vm_val
 
 /* The window's environment: navigator, screen, performance, location and Image (environment.c). */
 int bind_environment_install(struct bind_window *window);
-void bind_environment_rebase_timing(struct bind_window *window);
+/* The members of the performance interfaces the table gives natives (environment.c). */
+int bind_performance_entry_json(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_performance_legacy_navigation_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_performance_legacy_navigation_json(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_performance_measure_detail(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_performance_navigation_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_performance_resource_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_performance_timing_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_performance_timing_json(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+
+/* performance.eventCounts (environment.c): counts a trusted event of a listed type, and the members of EventCounts. */
+void bind_performance_count_event(struct bind_window *window, const struct vm_string *type);
+int bind_event_counts_size(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_event_counts_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_event_counts_has(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_event_counts_entries(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_event_counts_keys(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_event_counts_values(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_event_counts_for_each(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 double bind_epoch_milliseconds(void);
 int bind_document_create_event(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_location_part(struct bind_window *window, int part, vm_value *value);
@@ -1711,6 +1829,8 @@ int bind_handler_attribute_changed(struct bind_window *window, struct dom_elemen
 /* The timers (timer.c). */
 void bind_timers_trace(struct vm_heap *heap, struct bind_window *window);
 void bind_timers_drop(struct bind_window *window);
+/* Adds a timer to the window's queue; one of the browser's own tasks has the number 0. */
+int bind_timer_push(struct bind_window *window, const struct bind_timer *timer);
 int bind_set_timeout(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_set_interval(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_clear_timer(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);

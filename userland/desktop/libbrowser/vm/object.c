@@ -74,31 +74,14 @@ static int object_grow_elements(struct vm_object *object, uint32_t index);
 static int object_store_named(struct vm_heap *heap, struct vm_object *object, vm_value key, vm_value value, uint32_t attributes);
 static int object_reshape(struct vm_heap *heap, struct vm_object *object, vm_value skip, vm_value change, uint32_t attributes);
 static int object_lazy_settle(struct vm_object *object, vm_value key, struct vm_property *property);
+static int object_lazy_layout_make(struct vm_heap *heap, struct vm_shape *from, uint32_t first, uint32_t count, vm_lazy_key name, void *context, uint32_t attributes,
+    struct vm_lazy_layout **result);
 static int object_is_length(struct vm_object *object, vm_value key);
 static void object_sync_length(struct vm_heap *heap, struct vm_object *object);
 static int object_array_shrink_keys(struct vm_object *array, uint32_t length, struct wb_vector *keys);
 static int object_named_scan(const struct vm_object *object, int *has_index, int *length_writable);
 static int object_array_key_compare(const void *left, const void *right);
 static void object_array_keys_trace(struct vm_heap *heap, void *context);
-
-/*
- * Marks the cell a value refers to, if it refers to one.
- */
-void
-vm_heap_mark_value(
-	struct vm_heap *heap,
-	vm_value value)
-{
-	int is_cell;
-
-	/* Numbers and constants refer to nothing. */
-	is_cell = vm_value_is_cell(value);
-	if (!is_cell)
-		return;
-
-	/* The cell. */
-	vm_heap_mark(heap, vm_value_as_cell(value));
-}
 
 /* Marks by value the values a C array keeps (struct vm_value_list, a tracer's context). */
 void
@@ -699,8 +682,8 @@ vm_object_get_own(
 	if (found == 0)
 		return 0;
 
-	/* A global object's value made later is made now, before anyone reads it (a maker's throw or termination goes up as it is). */
-	if ((object->flags & VM_OBJECT_LAZY_SLOTS) != 0U && vm_value_is_lazy(*property->value)) {
+	/* A value made later is made now, before anyone reads it (a maker's throw or termination goes up as it is). */
+	if (vm_value_is_lazy(*property->value)) {
 		error = object_lazy_settle(object, key, property);
 		if (error == VM_THROWN || error == VM_TERMINATED)
 			return error;
@@ -714,8 +697,9 @@ vm_object_get_own(
 
 /*
  * Finds an own native or stored property's attributes, as vm_object_get_own
- * finds the property, without making a global object's value made later:
- * 1 with the attributes, 0 when there is none, or a negative errno.
+ * finds the property, without making a value made later (a global object's
+ * data or another object's accessor): 1 with the attributes, 0 when there is
+ * none, or a negative errno.
  */
 int
 vm_object_get_own_attributes(
@@ -754,21 +738,23 @@ vm_object_get_own_attributes(
 }
 
 /*
- * Makes the value of a global object's property that holds a lazy value
- * (the realm whose global object it is makes it) and stores it in the slot,
+ * Makes the value of a property that holds a lazy value (the realm the
+ * object's internal value names makes it: a global object's data, or an
+ * accessor added by vm_object_add_lazy_accessors) and stores it in the slot,
  * which the property then points to again.  The maker may allocate, collect
- * and run the built-ins written in the language (never a page's script);
- * the object stays where it is (the caller's pointer to it is on the stack
- * the collector scans, which pins it), and its slots are read again
- * afterwards.  The outermost value made gets the stack room kept back from
- * scripts (vm_realm_headroom), so that a script that used up the stack still
- * reads the name as it would have.  The maker may read the object's other
+ * and run the built-ins written in the language (never a page's script); the
+ * object stays where it is (the caller's pointer to it is on the stack the
+ * collector scans, which pins it), and its slots are read again afterwards.
+ * The outermost value made gets the stack room kept back from scripts
+ * (vm_realm_headroom), so that a script that used up the stack still reads
+ * the name as it would have.  The maker may read the global object's other
  * lazy values; a read of one that is being made already (the maker reading
  * its own name, directly or through another) fails with ELOOP instead of
- * recurring without a bound.  Once the realm has no maker (its window was
- * released) the property reads as undefined.  0, or with the slot as it was
- * an error number, VM_THROWN (the maker threw, the exception is the realm's)
- * or VM_TERMINATED.
+ * recurring without a bound.  An accessor whose maker gives no accessor
+ * cell, or whose realm has no maker, is made with no getter and no setter;
+ * such a data property reads as undefined.  0,
+ * or with the slot as it was an error number, VM_THROWN (the maker threw,
+ * the exception is the realm's) or VM_TERMINATED.
  */
 static int
 object_lazy_settle(
@@ -778,19 +764,24 @@ object_lazy_settle(
 {
 	const struct vm_lazy_frame *making;
 	struct vm_lazy_frame frame;
+	struct vm_accessor *accessor;
 	struct vm_realm *realm;
 	struct vm_shape *shape;
 	uint32_t number;
 	uint32_t slot;
 	uint32_t attributes;
 	vm_value value;
+	int is_accessor;
+	int is_made;
+	int is_cell;
 	int error;
 
-	/* The realm whose global object it is makes the value. */
+	/* The realm the object names makes the value; only a global object's data may be made later. */
 	if (!vm_value_is_cell(object->internal))
 		return EINVAL;
 	realm = (struct vm_realm *)vm_value_as_cell(object->internal);
-	if (realm->global != object)
+	is_accessor = (property->attributes & VM_PROPERTY_ACCESSOR) != 0U;
+	if (!is_accessor && realm->global != object)
 		return EINVAL;
 	number = vm_value_lazy_number(*property->value);
 
@@ -817,8 +808,19 @@ object_lazy_settle(
 			return error;
 	}
 
-	/* The object did not move while the maker ran (a moving collector must pin a global object). */
-	assert(realm->global == object);
+	/* An accessor's place holds an accessor, even when the realm has no maker or the maker gave none. */
+	if (is_accessor) {
+		is_made = 0;
+		is_cell = vm_value_is_cell(value);
+		if (is_cell)
+			is_made = vm_value_as_cell(value)->type == &vm_accessor_type;
+		if (!is_made) {
+			accessor = vm_accessor_create(realm->heap, VM_VALUE_UNDEFINED, VM_VALUE_UNDEFINED);
+			if (accessor == NULL)
+				return ENOMEM;
+			value = vm_value_cell(accessor);
+		}
+	}
 
 	/* The maker adds no property, so the slot is where it was; a value a nested read stored first stays. */
 	if (object->shape != shape || !vm_shape_find(object->shape, key, &slot, &attributes))
@@ -2291,6 +2293,229 @@ out:
 	free(sources);
 	free(values);
 	return error;
+}
+
+/*
+ * Changes the attributes of an object's named properties in one step (the
+ * path from the root shape is made once, not once for each property).  The
+ * caller holds the object.
+ */
+int
+vm_object_map_attributes(
+	struct vm_heap *heap,
+	struct vm_object *object,
+	vm_attribute_map map,
+	void *context)
+{
+	struct vm_shape *shape;
+	vm_value *keys;
+	uint32_t *slots;
+	uint32_t *attributes;
+	uint32_t count;
+	uint32_t wanted;
+	uint32_t index;
+	int changed;
+	int error;
+
+	/* An object with no named property has nothing to change. */
+	count = vm_shape_count(object->shape);
+	if (count == 0U)
+		return 0;
+
+	/* The layout: keys, slots and attributes in the order the properties were added. */
+	keys = calloc(count, sizeof(*keys));
+	slots = calloc(count, sizeof(*slots));
+	attributes = calloc(count, sizeof(*attributes));
+	if (keys == NULL ||
+	    slots == NULL ||
+	    attributes == NULL) {
+		free(keys);
+		free(slots);
+		free(attributes);
+		return ENOMEM;
+	}
+
+	/* Fills them from the shape. */
+	vm_shape_keys(object->shape, keys, slots, attributes);
+
+	/* Asks for each property's new attributes, keeping them in place of the old ones. */
+	changed = 0;
+	for (index = 0; index < count; index++) {
+		/* The values are not moved, so a property's slot must be its place in the order. */
+		assert(slots[index] == index);
+		wanted = map(context, keys[index], attributes[index]);
+		assert(((wanted ^ attributes[index]) & (VM_PROPERTY_ACCESSOR | VM_PROPERTY_WRITABLE)) == 0U);
+		if (wanted != attributes[index])
+			changed = 1;
+		attributes[index] = wanted;
+	}
+
+	/* An object whose attributes all stay keeps its shape. */
+	error = 0;
+	shape = object->shape;
+	if (changed) {
+		/* The new path from the root (each shape on it lives through its parent's transitions). */
+		shape = vm_shape_root(heap);
+		if (shape == NULL)
+			error = ENOMEM;
+		for (index = 0; error == 0 && index < count; index++) {
+			shape = vm_shape_add(heap, shape, keys[index], attributes[index]);
+			if (shape == NULL)
+				error = ENOMEM;
+		}
+	}
+
+	/* The lists of the old layout are no longer needed. */
+	free(keys);
+	free(slots);
+	free(attributes);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the object has its new attributes (a shape is never young: no barrier for it). */
+	object->shape = shape;
+	return 0;
+}
+
+/*
+ * Adds a table's accessors to an object, each a value made later.  The shape
+ * and the values that one table added to an object of one shape takes are
+ * made once and kept by the heap (vm_heap_destroy frees them).
+ */
+int
+vm_object_add_lazy_accessors(
+	struct vm_heap *heap,
+	struct vm_object *object,
+	struct vm_realm *realm,
+	uint32_t first,
+	uint32_t count,
+	vm_lazy_key name,
+	void *context,
+	uint32_t attributes)
+{
+	struct vm_lazy_layout *layout;
+	struct vm_shape *from;
+	uint32_t base;
+	int error;
+
+	/* An ordinary object, whose internal value is free to name the realm. */
+	assert(object->kind == VM_KIND_OBJECT);
+	assert(object->native_operations == NULL);
+	assert(object->internal == VM_VALUE_EMPTY);
+	assert((attributes & VM_PROPERTY_ACCESSOR) != 0U);
+
+	/* The layout made before for the table and the object's shape, or a new one. */
+	from = object->shape;
+	for (layout = heap->lazy_layouts; layout != NULL; layout = layout->next) {
+		if (layout->first == first && layout->from == from)
+			break;
+	}
+	assert(layout == NULL || (layout->indices == count && layout->attributes == attributes));
+	if (layout == NULL) {
+		error = object_lazy_layout_make(heap, from, first, count, name, context, attributes, &layout);
+		if (error != 0)
+			return error;
+	}
+
+	/* The slots' room first, so that nothing fails once the object changes. */
+	base = vm_shape_count(from);
+	error = object_grow_slots(object, base + layout->count);
+	if (error != 0)
+		return error;
+
+	/* The values (no cells, so no barrier), then the shape that names them. */
+	if (layout->count != 0U)
+		memcpy(&object->slots[base], layout->values, layout->count * sizeof(layout->values[0]));
+	object->shape = layout->to;
+
+	/* The realm that makes them. */
+	object->internal = vm_value_cell(realm);
+	vm_heap_barrier_value(heap, &object->cell, object->internal);
+
+	/* Succeeded: the accessors are there. */
+	return 0;
+}
+
+/* Makes the layout a table of lazy accessors takes on a shape, and keeps it. */
+static int
+object_lazy_layout_make(
+	struct vm_heap *heap,
+	struct vm_shape *from,
+	uint32_t first,
+	uint32_t count,
+	vm_lazy_key name,
+	void *context,
+	uint32_t attributes,
+	struct vm_lazy_layout **result)
+{
+	struct vm_lazy_layout *layout;
+	struct vm_shape *shape;
+	vm_value key;
+	uint32_t base;
+	uint32_t index;
+	uint32_t slot;
+	uint32_t found_attributes;
+	int is_index;
+	int error;
+
+	/* Every number fits a lazy value, and every value fits the layout. */
+	if (count > VM_VALUE_LAZY_MAX - first)
+		return EINVAL;
+	layout = calloc(1U, sizeof(*layout) + (size_t)count * sizeof(layout->values[0]));
+	if (layout == NULL)
+		return ENOMEM;
+
+	/* The keys in the table's order (a shape is reachable from the root shape, so it needs no root). */
+	base = vm_shape_count(from);
+	shape = from;
+	error = 0;
+	for (index = 0; index < count; index++) {
+		key = VM_VALUE_EMPTY;
+		error = name(heap, context, index, &key);
+		if (error != 0)
+			break;
+		if (key == VM_VALUE_EMPTY)
+			continue;
+		is_index = vm_key_array_index(key, &slot);
+		if (is_index) {
+			error = EINVAL;
+			break;
+		}
+
+		/* A key the object had is an error; one the table named before keeps its place. */
+		if (vm_shape_find(shape, key, &slot, &found_attributes)) {
+			if (slot < base) {
+				error = EINVAL;
+				break;
+			}
+			layout->values[slot - base] = vm_value_lazy(first + index);
+			continue;
+		}
+		shape = vm_shape_add(heap, shape, key, attributes);
+		if (shape == NULL) {
+			error = ENOMEM;
+			break;
+		}
+		layout->values[layout->count] = vm_value_lazy(first + index);
+		layout->count++;
+	}
+	if (error != 0) {
+		free(layout);
+		return error;
+	}
+
+	/* Kept for the next object of the shape (another realm's). */
+	layout->first = first;
+	layout->indices = count;
+	layout->attributes = attributes;
+	layout->from = from;
+	layout->to = shape;
+	layout->next = heap->lazy_layouts;
+	heap->lazy_layouts = layout;
+	*result = layout;
+
+	/* Succeeded: the layout is made. */
+	return 0;
 }
 
 /* Tells whether a key is an array's length. */

@@ -110,6 +110,7 @@ static struct fe_expr *sema_dereference(struct fe_ctx *ctx, struct fe_expr *expr
 static struct fe_expr *sema_address_of(struct fe_ctx *ctx, struct fe_expr *expr);
 static struct fe_expr *sema_arithmetic_unary(struct fe_ctx *ctx, struct fe_expr *expr);
 static int operands_failed(const struct fe_ctx *ctx, const struct fe_expr *left, const struct fe_expr *right);
+static void sema_wide_enumerator(struct fe_ctx *ctx, struct fe_expr *expr, const struct fe_symbol *symbol);
 static struct fe_expr *sema_ident(struct fe_ctx *ctx, struct fe_expr *expr, int is_callee);
 static struct fe_expr *sema_constant(struct fe_ctx *ctx, struct fe_expr *expr);
 static struct fe_expr *sema_call(struct fe_ctx *ctx, struct fe_expr *expr);
@@ -1743,6 +1744,41 @@ operands_failed(
 	return 0;
 }
 
+/*
+ * Makes the use of an enumeration constant of a 128-bit type a cast of a 64-bit constant.
+ *
+ * A constant node holds 64 bits.  On the targets that have the 128-bit types
+ * the value fits long when it is negative and unsigned long otherwise, except
+ * a negative one below the least long, for which the enumeration is an error
+ * when its list ends.
+ */
+static void
+sema_wide_enumerator(
+	struct fe_ctx *ctx,
+	struct fe_expr *expr,
+	const struct fe_symbol *symbol)
+{
+	struct fe_expr *constant;
+
+	/* The value, in the 64-bit type that keeps its sign. */
+	constant = fe_expr_new(ctx, FE_E_INT, &expr->loc);
+	constant->int_value = symbol->enum_value;
+	if (symbol->enum_negative != 0) {
+		constant->int_type = FE_ICT_LONG;
+		constant->type = ctx->basic[FE_TY_LONG];
+	} else {
+		constant->int_type = FE_ICT_ULONG;
+		constant->type = ctx->basic[FE_TY_ULONG];
+	}
+
+	/* The name becomes the conversion of that value to the type of the constant. */
+	expr->kind = FE_E_CAST;
+	expr->type_operand = symbol->type;
+	expr->left = constant;
+	expr->type = symbol->type;
+	expr->is_lvalue = 0;
+}
+
 /* Types an identifier, declaring a function implicitly when called. */
 static struct fe_expr *
 sema_ident(
@@ -1809,7 +1845,13 @@ sema_ident(
 		break;
 
 	case FE_SYM_ENUM_CONST:
-		/* An enumeration constant is a constant of its value, in the type its enumeration gave it (int before C23). */
+		/* While its enumeration is being read, a constant may have a 128-bit type. */
+		if (symbol->type->kind == FE_TY_INT128 || symbol->type->kind == FE_TY_UINT128) {
+			sema_wide_enumerator(ctx, expr, symbol);
+			break;
+		}
+
+		/* Any other enumeration constant is a constant of its value, in the type its enumeration gave it (int before C23). */
 		expr->kind = FE_E_INT;
 		expr->int_value = symbol->enum_value;
 		expr->int_type = FE_ICT_INT;
@@ -1909,8 +1951,10 @@ sema_constant(
  *
  * The callee is a function or a pointer to one.  An undeclared name that is
  * called is declared implicitly, and a name that begins with __builtin_ or
- * __zcc_atomic_, or an undeclared one of the GNU __atomic_ operations, is a builtin the extension typing finishes.  The arguments are converted
- * as the prototype says, or promoted when there is none.
+ * __zcc_atomic_, an undeclared one of the GNU __atomic_ operations, or an
+ * undeclared one of the __sync_ family that the builtins know, is a builtin
+ * the extension typing finishes.  The arguments are converted as the
+ * prototype says, or promoted when there is none.
  */
 static struct fe_expr *
 sema_call(
@@ -1930,6 +1974,7 @@ sema_call(
 	int is_atomic_name;
 	int is_gnu_atomic_name;
 	int is_unreachable_name;
+	int is_sync_name;
 	int is_twice;
 	int status;
 
@@ -1943,6 +1988,17 @@ sema_call(
 		is_atomic_name = strncmp(callee->name, "__zcc_atomic_", 13);
 		is_gnu_atomic_name = strncmp(callee->name, "__atomic_", 9);
 		is_unreachable_name = strcmp(callee->name, "__zcc_unreachable");
+		is_sync_name = strncmp(callee->name, "__sync_", 7);
+
+		/* An undeclared __sync_ operation is a builtin; any other __sync_ name is an ordinary function of the runtime. */
+		if (symbol == NULL && is_sync_name == 0) {
+			builtin = fe_builtin_lookup(ctx, callee->name);
+			if (builtin != FE_BUILTIN_NONE) {
+				node = sema_builtin_call(ctx, expr, builtin);
+				return node;
+			}
+		}
+
 		if (symbol == NULL && (is_builtin_name == 0 || is_complex_name == 0 || is_atomic_name == 0 || is_gnu_atomic_name == 0 || is_unreachable_name == 0)) {
 			builtin = fe_builtin_lookup(ctx, callee->name);
 			if (builtin == FE_BUILTIN_NONE) {
@@ -4776,9 +4832,10 @@ sema_label_address(
  *
  * When the block ends with an expression statement, its expression is the
  * value, converted as an operand is; otherwise the type is void.  Null
- * statements after the last statement are passed over, and a label on the
- * last statement is looked through to the statement it labels, as GCC and
- * Clang do.  The value is not an lvalue.
+ * statements after the last statement are passed over, but not one that a
+ * statement attribute makes, and a label on the last statement is looked
+ * through to the statement it labels, as GCC and Clang do.  The value is not
+ * an lvalue.
  *
  * Procedure referenced: GCC 14 manual, 6.1 Statements and Declarations in
  * Expressions (the last thing in the compound statement should be an
@@ -4800,13 +4857,15 @@ sema_statement_expression(
 	expr->left = NULL;
 	expr->value_item = 0;
 
-	/* The last statement is the last item that is not a null statement. */
+	/* The last statement is the last item that is not a mere null statement. */
 	body = expr->body;
 	if (body == NULL)
 		return expr;
 
 	index = body->item_count;
-	while (index > 0 && body->items[index - 1]->kind == FE_S_NULL)
+	while (index > 0 &&
+	       body->items[index - 1]->kind == FE_S_NULL &&
+	       body->items[index - 1]->is_attribute == 0)
 		index--;
 
 	/* A block without such a statement has no value. */

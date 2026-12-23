@@ -359,7 +359,8 @@ test_misplaced(void)
 
 /*
  * The cases 7 to 9: a stand-alone directive as a labeled statement, a
- * substatement and a body.
+ * substatement and a body.  Also a directive after the attributes of a
+ * substatement.
  */
 static void
 test_places(void)
@@ -371,6 +372,12 @@ test_places(void)
 	/* Expected from [OMP52] 3.1: a barrier as the substatement of an if is its then statement, at the place "substmt"; the next statement is the next item. */
 	check_body("if (n)\n#pragma omp barrier\nx = 1;",
 		   "(block (if n (omp barrier substmt -)) (expr (= x 1)))", -1, NULL, "OpenMP directive cannot appear here");
+
+	/* Attributes before the directive change nothing: it stands where the statement they begin does. */
+	check_body("if (n) __attribute__((unused))\n#pragma omp barrier\nx = 1;",
+		   "(block (if n (omp barrier substmt -)) (expr (= x 1)))", -1, NULL, "OpenMP directive cannot appear here");
+	check_body("if (n) __attribute__((unused))\n#pragma omp parallel\nx = 1;",
+		   "(block (if n (omp parallel substmt (expr (= x 1)))))", 0, NULL, "OpenMP directive cannot appear here");
 
 	/* Expected from [OMP52] 4.3: the statement of a parallel construct may be another directive; it is the body, at the place "body". */
 	check_body("#pragma omp parallel\n#pragma omp barrier",

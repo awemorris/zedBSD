@@ -160,48 +160,42 @@ sanitize_round(
 }
 
 /*
- * The range state's value sanitization: a value that is not a number takes
- * the default (halfway between the minimum and the maximum), then the value
- * is clamped to them and rounded to the nearest step from the step base.
+ * Reads what a range input's value moves in from its min, max, step and
+ * value attributes.  Returns 0 or ENOMEM.
  */
-static int
-sanitize_range(
+int
+dom_input_range(
 	const struct dom_element *element,
-	struct wb_units *units)
+	struct dom_range *range)
 {
 	struct vm_string *step_text;
-	struct wb_buffer text;
-	double minimum;
-	double maximum;
-	double step;
-	double base;
-	double value;
-	double steps;
 	size_t index;
 	uint16_t unit;
+	int has_minimum;
 	int status;
 
 	/* The minimum (0) and the maximum (100), the maximum never below the minimum. */
-	status = dom_input_attribute_number(element, DOM_INPUT_RANGE, "min", &minimum);
+	status = dom_input_attribute_number(element, DOM_INPUT_RANGE, "min", &range->minimum);
+	if (status == ENOMEM)
+		return status;
+	has_minimum = status == 0;
+	if (!has_minimum)
+		range->minimum = 0.0;
+	status = dom_input_attribute_number(element, DOM_INPUT_RANGE, "max", &range->maximum);
 	if (status == ENOMEM)
 		return status;
 	if (status != 0)
-		minimum = 0.0;
-	status = dom_input_attribute_number(element, DOM_INPUT_RANGE, "max", &maximum);
-	if (status == ENOMEM)
-		return status;
-	if (status != 0)
-		maximum = 100.0;
-	if (maximum < minimum)
-		maximum = minimum;
+		range->maximum = 100.0;
+	if (range->maximum < range->minimum)
+		range->maximum = range->minimum;
 
 	/* The step: 1 when absent or not a positive number, 0 for any. */
 	step_text = dom_attribute_ascii(element, "step");
-	status = dom_input_attribute_number(element, DOM_INPUT_RANGE, "step", &step);
+	status = dom_input_attribute_number(element, DOM_INPUT_RANGE, "step", &range->step);
 	if (status == ENOMEM)
 		return status;
-	if (status != 0 || step <= 0.0)
-		step = 1.0;
+	if (status != 0 || range->step <= 0.0)
+		range->step = 1.0;
 	if (step_text != NULL && step_text->length == 3) {
 		for (index = 0; index < 3U; index++) {
 			unit = vm_string_at(step_text, index);
@@ -211,52 +205,126 @@ sanitize_range(
 				break;
 		}
 		if (index == 3U)
-			step = 0.0;
+			range->step = 0.0;
 	}
 
 	/* The step base: the minimum when given, else the value attribute's number, else 0. */
-	status = dom_input_attribute_number(element, DOM_INPUT_RANGE, "min", &base);
-	if (status == ENOMEM)
-		return status;
-	if (status != 0) {
-		status = dom_input_attribute_number(element, DOM_INPUT_RANGE, "value", &base);
+	range->base = range->minimum;
+	if (!has_minimum) {
+		status = dom_input_attribute_number(element, DOM_INPUT_RANGE, "value", &range->base);
 		if (status == ENOMEM)
 			return status;
 		if (status != 0)
-			base = 0.0;
+			range->base = 0.0;
 	}
+
+	/* Succeeded: the range is read. */
+	return 0;
+}
+
+/*
+ * Tells how far a range input's value is from its minimum (0) to its
+ * maximum (1), which is where its thumb stands; 0 when the two are the
+ * same.  Returns 0 or ENOMEM.
+ */
+int
+dom_input_range_ratio(
+	struct dom_element *element,
+	double *ratio)
+{
+	struct dom_range range;
+	struct wb_units units;
+	double value;
+	int error;
+
+	/* The ends, and the value as the control shows it. */
+	*ratio = 0.0;
+	error = dom_input_range(element, &range);
+	if (error != 0)
+		return error;
+	wb_units_init(&units);
+	error = dom_control_value(element, &units);
+	if (error == 0)
+		error = dom_input_number(DOM_INPUT_RANGE, units.data, units.length, &value);
+	wb_units_release(&units);
+	if (error == EINVAL)
+		return 0;
+	if (error != 0)
+		return error;
+
+	/* An end moved after the value was set may leave it outside. */
+	if (value < range.minimum)
+		value = range.minimum;
+	if (value > range.maximum)
+		value = range.maximum;
+
+	/* Halved first, as two ends far apart have no finite distance. */
+	if (range.maximum > range.minimum)
+		*ratio = (value / 2.0 - range.minimum / 2.0) / (range.maximum / 2.0 - range.minimum / 2.0);
+
+	/* Succeeded: the ratio is found. */
+	return 0;
+}
+
+/*
+ * The range state's value sanitization: a value that is not a number takes
+ * the default (halfway between the minimum and the maximum), then the value
+ * is clamped to them and rounded to the nearest step from the step base.
+ */
+static int
+sanitize_range(
+	const struct dom_element *element,
+	struct wb_units *units)
+{
+	struct dom_range range;
+	struct wb_buffer text;
+	double value;
+	double steps;
+	double stepped;
+	size_t index;
+	uint16_t unit;
+	int status;
+
+	/* The ends, the step and its base. */
+	status = dom_input_range(element, &range);
+	if (status != 0)
+		return status;
 
 	/* The value's number, or the default. */
 	status = dom_input_number(DOM_INPUT_RANGE, units->data, units->length, &value);
 	if (status == ENOMEM)
 		return status;
 	if (status != 0) {
-		status = sanitize_round(minimum + (maximum - minimum) / 2.0, &value);
+		status = sanitize_round(range.minimum + (range.maximum - range.minimum) / 2.0, &value);
 		if (status != 0)
 			return status;
 	}
 
 	/* Clamped, then the nearest step (a half step away from the base), kept within the range. */
-	if (value < minimum)
-		value = minimum;
-	if (value > maximum)
-		value = maximum;
+	if (value < range.minimum)
+		value = range.minimum;
+	if (value > range.maximum)
+		value = range.maximum;
 	status = sanitize_round(value, &value);
 	if (status != 0)
 		return status;
-	if (step > 0.0) {
-		status = sanitize_round((value - base) / step, &steps);
+	if (range.step > 0.0) {
+		status = sanitize_round((value - range.base) / range.step, &steps);
 		if (status != 0)
 			return status;
-		status = sanitize_round(base + round(steps) * step, &value);
+		status = sanitize_round(range.base + round(steps) * range.step, &stepped);
 		if (status != 0)
 			return status;
-		if (value > maximum)
-			status = sanitize_round(value - step, &value);
-		else if (value < minimum)
-			status = sanitize_round(value + step, &value);
+		if (stepped > range.maximum)
+			status = sanitize_round(stepped - range.step, &stepped);
+		else if (stepped < range.minimum)
+			status = sanitize_round(stepped + range.step, &stepped);
 		if (status != 0)
 			return status;
+
+		/* A distance from the base past the largest number has no step to round to: the clamped value stays. */
+		if (isfinite(stepped))
+			value = stepped;
 	}
 
 	/* The number's shortest decimal text replaces the value. */

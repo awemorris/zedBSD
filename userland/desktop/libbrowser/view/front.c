@@ -112,7 +112,8 @@ enum front_kind {
 	FRONT_DUMP,
 	FRONT_FRAME,
 	FRONT_AUTHENTICATE,
-	FRONT_OPEN
+	FRONT_OPEN,
+	FRONT_FULLSCREEN
 };
 
 /* What a notification tells the program. */
@@ -126,7 +127,8 @@ enum front_note_kind {
 	FRONT_NOTE_IMAGE,
 	FRONT_NOTE_FIELD,
 	FRONT_NOTE_AUTHENTICATE,
-	FRONT_NOTE_OPEN
+	FRONT_NOTE_OPEN,
+	FRONT_NOTE_FULLSCREEN
 };
 
 /*
@@ -389,6 +391,7 @@ static void front_console(void *context, struct browser_view *view, int level, c
 static void front_script_error(void *context, struct browser_view *view, int error);
 static void front_authenticate(void *context, struct browser_view *view, const struct browser_authenticator_request *request);
 static int front_open_window(void *context, struct browser_view *view, const struct browser_open_request *request);
+static int front_fullscreen(void *context, struct browser_view *view, int on);
 static struct browser_open_request *front_open_copy(const struct browser_open_request *request);
 static void front_tell(struct view_front *front, struct front_note *note);
 static int front_call(struct browser_view *view, int kind, struct front_call *call);
@@ -440,6 +443,8 @@ view_front_create(
 		front->inner.authenticate = front_authenticate;
 	if (front->program.open_window != NULL)
 		front->inner.open_window = front_open_window;
+	if (front->program.fullscreen != NULL)
+		front->inner.fullscreen = front_fullscreen;
 	front->inner.context = front;
 
 	/* Its lock and condition. */
@@ -736,6 +741,21 @@ view_front_resize(
 
 	/* Succeeded: the size is queued. */
 	return 0;
+}
+
+/* Queues the state of the program's window (the answer to a fullscreen request, or a change). */
+void
+view_front_fullscreen(
+	struct browser_view *view,
+	int state)
+{
+	struct front_item item;
+
+	/* The entry (only a lack of memory loses it); no two are merged, each is told. */
+	memset(&item, 0, sizeof(item));
+	item.kind = FRONT_FULLSCREEN;
+	item.number = state;
+	(void)front_push(view, &item);
 }
 
 /* Queues a color scheme. */
@@ -2387,6 +2407,9 @@ front_execute(
 	case FRONT_SCHEME:
 		browser_view_set_color_scheme(view, (enum browser_color_scheme)item->number);
 		break;
+	case FRONT_FULLSCREEN:
+		browser_view_set_fullscreen(view, (enum browser_fullscreen)item->number);
+		break;
 	case FRONT_SCREEN:
 		browser_view_set_screen(view, item->width, item->height);
 		break;
@@ -3949,6 +3972,27 @@ front_open_window(
 	return front_note(context, &note);
 }
 
+/*
+ * A page asks to enter or leave full screen (on the script thread): the program is told on its thread and answers with
+ * browser_view_set_fullscreen.
+ */
+static int
+front_fullscreen(
+	void *context,
+	struct browser_view *view,
+	int on)
+{
+	struct front_note note;
+
+	UNUSED_PARAMETER(view);
+
+	/* The notification. */
+	memset(&note, 0, sizeof(note));
+	note.kind = FRONT_NOTE_FULLSCREEN;
+	note.state = on;
+	return front_note(context, &note);
+}
+
 /* A timer's script failed (on the script thread); a stopped one is no failure. */
 static void
 front_script_error(
@@ -3979,6 +4023,7 @@ front_tell(
 {
 	const struct browser_callbacks *calls;
 	struct browser_view *view;
+	int error;
 
 	/* The program's callbacks. */
 	calls = &front->program;
@@ -4022,6 +4067,15 @@ front_tell(
 	case FRONT_NOTE_OPEN:
 		if (calls->open_window != NULL)
 			(void)calls->open_window(calls->context, view, note->open);
+		break;
+	case FRONT_NOTE_FULLSCREEN:
+		if (calls->fullscreen == NULL)
+			break;
+
+		/* A program that cannot is answered for, so that the page's request ends. */
+		error = calls->fullscreen(calls->context, view, note->state);
+		if (error != 0 && note->state != 0)
+			view_front_fullscreen(view, (int)BROWSER_FULLSCREEN_REFUSED);
 		break;
 	case FRONT_NOTE_FIELD:
 		if (calls->field != NULL) {

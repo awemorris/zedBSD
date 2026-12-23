@@ -1388,6 +1388,8 @@ I	DecompressionStream	Object	1	new
 I	DOMStringList	Object	0	illegal
 I	DOMRectReadOnly	Object	0	new
 I	DOMQuad	Object	0	new
+I	DOMPointReadOnly	Object	0	new
+I	DOMPoint	DOMPointReadOnly	0	new
 I	DOMMatrixReadOnly	Object	0	new
 I	DOMMatrix	DOMMatrixReadOnly	0	new
 I	DOMError	Object	1	new
@@ -2631,6 +2633,18 @@ P	DOMQuad	p4	attr	-	DOMPoint
 P	DOMQuad	getBounds	op	0	-
 P	DOMQuad	toJSON	op	0	-
 P	DOMQuad	constructor	op	0	-
+P	DOMPointReadOnly	x	attr	-	unrestricted double
+P	DOMPointReadOnly	y	attr	-	unrestricted double
+P	DOMPointReadOnly	z	attr	-	unrestricted double
+P	DOMPointReadOnly	w	attr	-	unrestricted double
+P	DOMPointReadOnly	matrixTransform	op	0	-
+P	DOMPointReadOnly	toJSON	op	0	-
+P	DOMPointReadOnly	constructor	op	0	-
+P	DOMPoint	x	attr-rw	-	unrestricted double
+P	DOMPoint	y	attr-rw	-	unrestricted double
+P	DOMPoint	z	attr-rw	-	unrestricted double
+P	DOMPoint	w	attr-rw	-	unrestricted double
+P	DOMPoint	constructor	op	0	-
 P	DOMMatrixReadOnly	a	attr	-	unrestricted double
 P	DOMMatrixReadOnly	b	attr	-	unrestricted double
 P	DOMMatrixReadOnly	c	attr	-	unrestricted double
@@ -3944,6 +3958,8 @@ S	GeolocationPositionError	TIMEOUT	const	3	-
 S	DOMRectReadOnly	fromRect	sop	0	-
 S	DOMQuad	fromQuad	sop	0	-
 S	DOMQuad	fromRect	sop	0	-
+S	DOMPointReadOnly	fromPoint	sop	0	-
+S	DOMPoint	fromPoint	sop	0	-
 S	DOMMatrixReadOnly	fromFloat32Array	sop	1	-
 S	DOMMatrixReadOnly	fromFloat64Array	sop	1	-
 S	DOMMatrixReadOnly	fromMatrix	sop	0	-

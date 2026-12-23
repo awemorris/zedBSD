@@ -20,6 +20,12 @@
 #include "src/libc/fpformat.h"
 
 /*
+ * The most bits zfp_round_pack drops.  It is more than the 256 bits of the
+ * widest exact value, so dropping more would keep nothing and change nothing.
+ */
+#define ZFP_DROP_LIMIT 1000
+
+/*
  * binary32: 24 bits of precision, 8 exponent bits, exponents -126 to 127.
  *
  * Values referenced: IEEE 754-2019 table 3.5.
@@ -53,6 +59,13 @@ static enum zfp_kind zfp_explicit_kind(uint64_t field, uint64_t field_mask, unsi
 static enum zfp_kind zfp_implicit_kind(uint64_t field, uint64_t field_mask, int fraction_zero);
 static struct zfp_bits zfp_encode(const struct zfp_format *format, unsigned int sign, unsigned int field, const uint64_t *significand);
 static unsigned int zfp_field_mask(const struct zfp_format *format);
+static void zfp_round_at(const struct zfp_wide *wide, int sticky, int64_t drop, uint64_t *kept, int *rest);
+static void zfp_round_up(int mode, unsigned int sign, int rest, uint64_t *kept);
+static struct zfp_bits zfp_pack_overflow(const struct zfp_format *format, int mode, unsigned int sign, unsigned int *status);
+static struct zfp_bits zfp_pack_normal(const struct zfp_format *format, int mode, unsigned int sign, int64_t weight, unsigned int length, const struct zfp_wide *wide, int sticky, unsigned int *status);
+static struct zfp_bits zfp_pack_subnormal(const struct zfp_format *format, int mode, unsigned int sign, int64_t scale, int64_t weight, unsigned int length, const struct zfp_wide *wide, int sticky, unsigned int *status);
+static int zfp_tiny_after_rounding(const struct zfp_format *format, int mode, unsigned int sign, int64_t weight, unsigned int length, const struct zfp_wide *wide, int sticky);
+static void zfp_raise(unsigned int status);
 
 /*
  * Decides whether a rounding adds one to the magnitude it keeps.
@@ -275,19 +288,35 @@ zfp_round_pack(
 	unsigned int *status)
 {
 	struct zfp_bits result;
+	unsigned int length;
+	unsigned int flags;
+	int64_t weight;
 
-	/* Not written yet: nothing calls this function. */
-	(void)format;
-	(void)mode;
-	(void)sign;
-	(void)scale;
-	(void)wide;
-	(void)sticky;
-	(void)status;
+	/* Counts the bits of the value; 0 is the exact zero of the sign. */
+	length = zfp_limbs_bit_length(wide->limb, ZFP_WIDE_LIMBS);
+	if (length == 0U) {
+		*status = 0U;
+		result = zfp_zero(format, sign);
+		return result;
+	}
 
-	/* A placeholder encoding. */
-	result.high = 0U;
-	result.low = 0U;
+	/* The leading bit of the value weighs 2^weight. */
+	weight = scale + (int64_t)length - 1;
+
+	/* Picks the range the leading bit is in and rounds the value there. */
+	if (weight > (int64_t)format->max_exponent) {
+		result = zfp_pack_overflow(format, mode, sign, &flags);
+	} else if (weight >= (int64_t)format->min_exponent) {
+		result = zfp_pack_normal(format, mode, sign, weight, length, wide, sticky, &flags);
+	} else {
+		result = zfp_pack_subnormal(format, mode, sign, scale, weight, length, wide, sticky, &flags);
+	}
+
+	/* Raises the exceptions of this one rounding. */
+	zfp_raise(flags);
+
+	/* Succeeded: the caller learns how the value was rounded. */
+	*status = flags;
 	return result;
 }
 
@@ -833,4 +862,276 @@ zfp_encode(
 	bits.low = word[0];
 	bits.high = word[1];
 	return bits;
+}
+
+/*
+ * Drops the low "drop" bits of wide, with the sticky rest below them, into kept
+ * (ZFP_WIDE_LIMBS limbs) and names what was dropped as a ZFP_REST_ value.  A
+ * drop of 0 or less moves the value up instead.
+ */
+static void
+zfp_round_at(
+	const struct zfp_wide *wide,
+	int sticky,
+	int64_t drop,
+	uint64_t *kept,
+	int *rest)
+{
+	uint64_t half;
+	unsigned int index;
+	int lost;
+
+	/* Starts from the whole value. */
+	for (index = 0U; index < ZFP_WIDE_LIMBS; index++)
+		kept[index] = wide->limb[index];
+
+	/* Nothing is dropped: the value moves up, and only the sticky rest is left. */
+	if (drop <= 0) {
+		zfp_limbs_shift_left(kept, ZFP_WIDE_LIMBS, (unsigned int)-drop);
+		*rest = ZFP_REST_ZERO;
+		if (sticky != 0)
+			*rest = ZFP_REST_BELOW_HALF;
+		return;
+	}
+
+	/* Drops all but the highest of the bits to drop, and notes whether they held anything. */
+	lost = zfp_limbs_shift_right(kept, ZFP_WIDE_LIMBS, (unsigned int)drop - 1U);
+	if (sticky != 0)
+		lost = 1;
+
+	/* The highest dropped bit is worth one half of the last bit kept. */
+	half = kept[0] & 1U;
+	(void)zfp_limbs_shift_right(kept, ZFP_WIDE_LIMBS, 1U);
+
+	/* Names the rest by the half bit and by whether anything lies below it. */
+	if (half != 0U && lost != 0) {
+		*rest = ZFP_REST_ABOVE_HALF;
+	} else if (half != 0U) {
+		*rest = ZFP_REST_HALF;
+	} else if (lost != 0) {
+		*rest = ZFP_REST_BELOW_HALF;
+	} else {
+		*rest = ZFP_REST_ZERO;
+	}
+}
+
+/*
+ * Adds one to the integer kept (ZFP_WIDE_LIMBS limbs) when the direction asks
+ * for it.
+ */
+static void
+zfp_round_up(
+	int mode,
+	unsigned int sign,
+	int rest,
+	uint64_t *kept)
+{
+	uint64_t one[ZFP_WIDE_LIMBS];
+	int increment;
+
+	/* Asks the direction whether the dropped rest moves the value away from zero. */
+	increment = zfp_round_increment(mode, sign, rest, (int)(kept[0] & 1U));
+	if (increment == 0)
+		return;
+
+	/* Adds one unit of the last bit kept. */
+	zfp_limbs_clear(one, ZFP_WIDE_LIMBS);
+	one[0] = 1U;
+	(void)zfp_limbs_add(kept, one, ZFP_WIDE_LIMBS);
+}
+
+/*
+ * Gives the result of a value too large for the format.
+ */
+static struct zfp_bits
+zfp_pack_overflow(
+	const struct zfp_format *format,
+	int mode,
+	unsigned int sign,
+	unsigned int *status)
+{
+	struct zfp_bits result;
+	int away;
+
+	/* An overflow is always inexact. */
+	*status = ZFP_OVERFLOW | ZFP_INEXACT;
+
+	/*
+	 * A direction that moves a value above one half away from zero gives the
+	 * infinity, and the others stop at the largest finite value.
+	 */
+	away = zfp_round_increment(mode, sign, ZFP_REST_ABOVE_HALF, 0);
+	if (away != 0) {
+		result = zfp_infinity(format, sign);
+	} else {
+		result = zfp_maximum(format, sign);
+	}
+
+	/* Succeeded: the value of the overflow. */
+	return result;
+}
+
+/*
+ * Rounds a value whose leading bit weighs at least 2^emin to P bits.
+ */
+static struct zfp_bits
+zfp_pack_normal(
+	const struct zfp_format *format,
+	int mode,
+	unsigned int sign,
+	int64_t weight,
+	unsigned int length,
+	const struct zfp_wide *wide,
+	int sticky,
+	unsigned int *status)
+{
+	uint64_t kept[ZFP_WIDE_LIMBS];
+	struct zfp_bits result;
+	unsigned int rounded_length;
+	unsigned int field;
+	int rest;
+
+	/* Rounds the value to its P highest bits. */
+	zfp_round_at(wide, sticky, (int64_t)length - (int64_t)format->precision, kept, &rest);
+	zfp_round_up(mode, sign, rest, kept);
+
+	/* A carry leaves 2^P, which is 2^(P - 1) one exponent up; the shift loses nothing. */
+	rounded_length = zfp_limbs_bit_length(kept, ZFP_WIDE_LIMBS);
+	if (rounded_length > format->precision) {
+		(void)zfp_limbs_shift_right(kept, ZFP_WIDE_LIMBS, 1U);
+		weight++;
+	}
+
+	/* The rounding can carry the value past the largest finite one. */
+	if (weight > (int64_t)format->max_exponent) {
+		result = zfp_pack_overflow(format, mode, sign, status);
+		return result;
+	}
+
+	/* The result only differs from the value when something was dropped. */
+	*status = 0U;
+	if (rest != ZFP_REST_ZERO)
+		*status = ZFP_INEXACT;
+
+	/* Encodes the significand under the field of its exponent. */
+	field = (unsigned int)(weight - (int64_t)format->min_exponent + 1);
+	result = zfp_encode(format, sign, field, kept);
+
+	/* Succeeded: the normal value. */
+	return result;
+}
+
+/*
+ * Rounds a value below 2^emin to a multiple of the smallest subnormal one.
+ */
+static struct zfp_bits
+zfp_pack_subnormal(
+	const struct zfp_format *format,
+	int mode,
+	unsigned int sign,
+	int64_t scale,
+	int64_t weight,
+	unsigned int length,
+	const struct zfp_wide *wide,
+	int sticky,
+	unsigned int *status)
+{
+	uint64_t kept[ZFP_WIDE_LIMBS];
+	struct zfp_bits result;
+	unsigned int rounded_length;
+	unsigned int field;
+	int64_t drop;
+	int tiny;
+	int rest;
+
+	/* The last bit kept weighs 2^(emin - (P - 1)), whatever the value weighs. */
+	drop = (int64_t)format->min_exponent - (int64_t)(format->precision - 1U) - scale;
+	if (drop > ZFP_DROP_LIMIT)
+		drop = ZFP_DROP_LIMIT;
+	zfp_round_at(wide, sticky, drop, kept, &rest);
+	zfp_round_up(mode, sign, rest, kept);
+
+	/* An exact result raises nothing, a subnormal one included. */
+	*status = 0U;
+	if (rest != ZFP_REST_ZERO) {
+		*status = ZFP_INEXACT;
+
+		/* An inexact result that is tiny underflows too. */
+		tiny = zfp_tiny_after_rounding(format, mode, sign, weight, length, wide, sticky);
+		if (tiny != 0)
+			*status |= ZFP_UNDERFLOW;
+	}
+
+	/* A value that rounded up to 2^(P - 1) units is the smallest normal one. */
+	field = 0U;
+	rounded_length = zfp_limbs_bit_length(kept, ZFP_WIDE_LIMBS);
+	if (rounded_length == format->precision)
+		field = 1U;
+	result = zfp_encode(format, sign, field, kept);
+
+	/* Succeeded: the subnormal value, or the smallest normal one. */
+	return result;
+}
+
+/*
+ * Reports whether a value below 2^emin stays below it when rounded to P bits
+ * with an unlimited exponent range (tininess after rounding).
+ *
+ * Values referenced: IEEE 754-2019 7.5.
+ */
+static int
+zfp_tiny_after_rounding(
+	const struct zfp_format *format,
+	int mode,
+	unsigned int sign,
+	int64_t weight,
+	unsigned int length,
+	const struct zfp_wide *wide,
+	int sticky)
+{
+	uint64_t kept[ZFP_WIDE_LIMBS];
+	unsigned int rounded_length;
+	int rest;
+
+	/* Below 2^(emin - 1) no rounding reaches 2^emin. */
+	if (weight < (int64_t)format->min_exponent - 1)
+		return 1;
+
+	/* Rounds the value to its P highest bits, as if the range had no end. */
+	zfp_round_at(wide, sticky, (int64_t)length - (int64_t)format->precision, kept, &rest);
+	zfp_round_up(mode, sign, rest, kept);
+
+	/* A carry to 2^P makes the value exactly 2^emin, which is not tiny. */
+	rounded_length = zfp_limbs_bit_length(kept, ZFP_WIDE_LIMBS);
+	if (rounded_length > format->precision)
+		return 0;
+
+	/* The value stays below 2^emin. */
+	return 1;
+}
+
+/*
+ * Raises the exceptions of ZFP_ status bits with one call; none for 0.
+ */
+static void
+zfp_raise(
+	unsigned int status)
+{
+	int exceptions;
+
+	/* An exact result raises nothing. */
+	if (status == 0U)
+		return;
+
+	/* Translates every status bit into its exception. */
+	exceptions = 0;
+	if ((status & ZFP_INEXACT) != 0U)
+		exceptions |= FE_INEXACT;
+	if ((status & ZFP_OVERFLOW) != 0U)
+		exceptions |= FE_OVERFLOW;
+	if ((status & ZFP_UNDERFLOW) != 0U)
+		exceptions |= FE_UNDERFLOW;
+
+	/* Tells the floating-point environment. */
+	(void)feraiseexcept(exceptions);
 }
