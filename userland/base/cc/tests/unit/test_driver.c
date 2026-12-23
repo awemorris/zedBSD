@@ -3495,6 +3495,49 @@ test_assembler_words_end_to_end(void)
 	CHECK_I64(extra_exists("wv.o"), 1);
 }
 
+/* Checks what -Werror does: a warning of any stage of the compiler leaves no output. */
+static void
+test_warnings_as_errors_end_to_end(void)
+{
+	const char *host_bin;
+	int status;
+
+	/* Without the tools there is nothing to run. */
+	host_bin = getenv("ZCC_HOST_BIN");
+	if (host_bin == NULL || host_bin[0] == '\0') {
+		printf("SKIP test_warnings_as_errors_end_to_end: ZCC_HOST_BIN is not set\n");
+		return;
+	}
+	make_directory_in_run("extra");
+	write_file_in_run("extra/en.c", "int en;");
+	write_file_in_run("extra/eo.c", "int eo;\n");
+
+	/* A warning made while the source is opened (its last line has no new-line) leaves no object, no assembly text and no dependency rule. */
+	status = run_in_extra(host_bin, "cc", "-pedantic -Werror -c en.c -o en1.o -MD -MF en1.d");
+	CHECK_I64(status, 1);
+	CHECK_I64(extra_has("err.txt", "error: no newline at end of file"), 1);
+	CHECK_I64(extra_exists("en1.o"), 0);
+	CHECK_I64(extra_exists("en1.d"), 0);
+	status = run_in_extra(host_bin, "cc", "-pedantic -Werror -S en.c -o en1.s");
+	CHECK_I64(status, 1);
+	CHECK_I64(extra_exists("en1.s"), 0);
+	status = run_in_extra(host_bin, "cc", "-pedantic -Werror -r en.c -o en2.o");
+	CHECK_I64(status, 1);
+	CHECK_I64(extra_exists("en2.o"), 0);
+
+	/* The failure is that source's alone: the next one still gets its object. */
+	status = run_in_extra(host_bin, "cc", "-pedantic -Werror -c en.c eo.c");
+	CHECK_I64(status, 1);
+	CHECK_I64(extra_exists("en.o"), 0);
+	CHECK_I64(extra_exists("eo.o"), 1);
+
+	/* Without -Werror the warning is a warning, and the object is made. */
+	status = run_in_extra(host_bin, "cc", "-pedantic -c en.c -o en3.o");
+	CHECK_I64(status, 0);
+	CHECK_I64(extra_has("err.txt", "warning: no newline at end of file"), 1);
+	CHECK_I64(extra_exists("en3.o"), 1);
+}
+
 /* Checks the list of the include directories that -v writes: the form other tools read, in the order of the search. */
 static void
 test_include_list_end_to_end(void)
@@ -4893,6 +4936,7 @@ main(void)
 	test_extra_options_end_to_end();
 	test_relocatable_end_to_end();
 	test_assembler_words_end_to_end();
+	test_warnings_as_errors_end_to_end();
 	test_assembler_suffixes();
 	test_include_list_end_to_end();
 	test_end_to_end();

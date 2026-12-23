@@ -1288,6 +1288,7 @@ process_c_operand(
 	struct zc_obj *obj;
 	char *object_path;
 	char *output;
+	unsigned long errors_before;
 	int status;
 	int dependencies_status;
 
@@ -1298,13 +1299,18 @@ process_c_operand(
 	}
 
 	/* Opens the source; a failure was reported. */
+	errors_before = diag->error_count;
 	pp = open_preprocessor(options, paths, operand->text, language, &pp_options, diag);
 	if (pp == NULL)
 		return -1;
 
-	/* Compiles it to assembly text, and writes the dependencies while the preprocessor still knows its headers; the rule is for the file -o names (the object, the assembly text, or the linked program) when there is one source, as other compilers do.  A preprocessed source (.i) has no headers to list and gets no rule, also as they do. */
+	/* Compiles it to assembly text.  An error the preprocessor reported while it opened the source fails it as well, though the text could be read to its end. */
 	zc_buf_init(&assembly);
 	status = compile_to_assembly(options, pp, operand->text, &assembly, diag);
+	if (diag->error_count != errors_before)
+		status = -1;
+
+	/* Writes the dependencies while the preprocessor still knows its headers; the rule is for the file -o names (the object, the assembly text, or the linked program) when there is one source, as other compilers do.  A preprocessed source (.i) has no headers to list and gets no rule, also as they do. */
 	if (status == 0 && options->dependencies != CCD_DEPS_NONE && language != CCD_LANG_PREPROCESSED) {
 		object_path = output_name(options, operand->text, ".o", single_file);
 		dependencies_status = write_dependencies(options, pp, operand->text, object_path, diag);
