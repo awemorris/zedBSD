@@ -1247,7 +1247,7 @@ layout_fixed_to_viewport(
 		return 0;
 
 	/* An ancestor that contains it holds it in the page instead. */
-	for (up = box->parent; up != NULL; up = up->parent) {
+	for (up = layout_above(box); up != NULL; up = layout_above(up)) {
 		if (layout_contains_fixed(up))
 			return 0;
 	}
@@ -1264,6 +1264,26 @@ layout_in_top_layer(
 	const struct layout_box *box)
 {
 	return box->style->overlay != 0;
+}
+
+/*
+ * Gives the box whose place, clips, transforms and opacity reach a box: its parent, or NULL for one in the top layer, which
+ * is placed and painted as if the viewport held it (what is inside it still has it above).
+ * https://drafts.csswg.org/css-position-4/#top-styling
+ */
+struct layout_box *
+layout_above(
+	const struct layout_box *box)
+{
+	int top;
+
+	/* One in the top layer has no box above it. */
+	top = layout_in_top_layer(box);
+	if (top)
+		return NULL;
+
+	/* Any other box is held by its parent. */
+	return box->parent;
 }
 
 /*
@@ -1655,7 +1675,7 @@ layout_layer_clips(
 	escape = layer->kind == LAYOUT_BLOCK ? box_escape(layer) : 0;
 
 	/* Each ancestor: a clipping one counts once the containing block is reached; past max, the nearest are dropped. */
-	for (up = layer->parent; up != NULL; up = up->parent) {
+	for (up = layout_above(layer); up != NULL; up = layout_above(up)) {
 		if ((escape == CSS_POSITION_ABSOLUTE && layout_contains_absolute(up)) ||
 		    (escape == CSS_POSITION_FIXED && layout_contains_fixed(up)))
 			escape = 0;

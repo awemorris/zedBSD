@@ -215,12 +215,15 @@ struct js_program {
  * message.  unsupported says the source is a script but uses what the
  * compiler does not support yet.  out_of_memory says the message is no
  * syntax error: the parser's memory ran out, and the parser returns ENOMEM.
+ * too_deep says the source nests deeper than the parser or the compiler
+ * follows, which is a RangeError for the script.
  */
 struct js_syntax_error {
 	uint32_t line;
 	uint32_t column;
 	int unsupported;
 	int out_of_memory;
+	int too_deep;
 	char message[160];
 };
 
@@ -229,6 +232,7 @@ int js_parse(const uint16_t *source, size_t length, unsigned how, struct js_prog
 int js_parse_at(const uint16_t *source, size_t length, unsigned how, uint32_t line, uint32_t column, struct js_program *program, struct js_syntax_error *error);
 int js_parse_lazy(const uint16_t *units, size_t length, uint32_t origin, uint32_t line, uint32_t column, uint32_t state, struct js_program *program, struct js_syntax_error *error);
 void js_program_release(struct js_program *program);
+int js_syntax_error_kind(const struct js_syntax_error *error);
 
 /* Compiling and running (compile.c). */
 struct js_module;
