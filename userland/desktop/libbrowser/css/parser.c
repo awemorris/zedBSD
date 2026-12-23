@@ -1659,6 +1659,10 @@ parser_layer_names(
 		start = at + 1U;
 	}
 
+	/* A statement after an @import ends the place for more. */
+	if (state->imports_state == PARSER_IMPORTS_SEEN)
+		state->imports_state = PARSER_IMPORTS_OVER;
+
 	/* Names them in the order given. */
 	start = 0;
 	for (at = 0; at <= count; at++) {
@@ -1783,9 +1787,6 @@ parser_at_rule(
 	if (open >= count) {
 		/* @layer a, b; names the layers, in this order (none in a style rule, which holds only blocks). */
 		if (is_layer && state->style == NULL) {
-			/* One after an @import ends the place for more. */
-			if (state->imports_state == PARSER_IMPORTS_SEEN)
-				state->imports_state = PARSER_IMPORTS_OVER;
 			error = parser_layer_names(state, tokens + 1, count - 1U, media);
 			if (error == ENOMEM)
 				return error;
@@ -1796,6 +1797,16 @@ parser_at_rule(
 	/* In a style rule only the blocks that group rules count. */
 	if (state->style != NULL && (is_font_face || is_keyframes || is_property || is_try))
 		return 0;
+
+	/* What is before the block.  An @layer block with a bad name is dropped, as if it were not there: an @import may still follow. */
+	prelude.tokens = tokens + 1;
+	prelude.count = open - 1U;
+	prelude = parser_trim(prelude);
+	if (is_layer && prelude.count != 0) {
+		valid = parser_layer_valid(prelude.tokens, prelude.count);
+		if (!valid)
+			return 0;
+	}
 
 	/* No @import may follow a block. */
 	state->imports_state = PARSER_IMPORTS_OVER;
@@ -1833,8 +1844,6 @@ parser_at_rule(
 
 	/* An @scope block's rules apply in its scope, which is in the style rule's around it. */
 	if (is_scope && state->style != NULL) {
-		prelude.tokens = tokens + 1;
-		prelude.count = open - 1U;
 		body.tokens = tokens + open + 1U;
 		body.count = body_count;
 		error = parser_nested_scope(state, state->style->selectors, state->style->selector_count, prelude, body, media);
@@ -1883,19 +1892,11 @@ parser_at_rule(
 		return error;
 	}
 
-	/* An @layer block's rules are in the layer it names (or one of its own without a name); a block with a bad name is dropped. */
-	prelude.tokens = tokens + 1;
-	prelude.count = open - 1U;
-	prelude = parser_trim(prelude);
-	if (prelude.count == 0) {
+	/* An @layer block's rules are in the layer it names (or one of its own without a name). */
+	if (prelude.count == 0)
 		error = parser_layer_name(state, state->layer, NULL, media, &layer);
-	} else {
-		/* A block with a bad name is dropped. */
-		valid = parser_layer_valid(prelude.tokens, prelude.count);
-		if (!valid)
-			return 0;
+	else
 		error = parser_layer_path(state, prelude.tokens, prelude.count, media, &layer);
-	}
 	if (error != 0)
 		return error;
 
