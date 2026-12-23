@@ -1409,6 +1409,14 @@
     var ENGINE_ANIMATED = { __proto__: null, 'background-color': 1, 'color': 1 };
     // The properties whose CSS transitions the style engine runs (its computed value has them, but not when read without the animations).
     var ENGINE_TRANSITIONED = { __proto__: null, 'flex-grow': 1, 'flex-shrink': 1, 'order': 1, 'flex-basis': 1 };
+    // The value of a property under the animations: a number in all of its digits (the engine writes six), as a sum or a blend reads it
+    // back; shownText writes the result in six.
+    function baseValue(cs, prop) {
+      var type = TYPE_OF[prop];
+      if (type !== 'number' && type !== 'number+' && type !== 'integer') return cs.getPropertyValue(prop);
+      native.numberExact(1);
+      try { return cs.getPropertyValue(prop); } finally { native.numberExact(0); }
+    }
     function animatedValue(el, prop, unused, cs) {
       var st = stateOf(el), value, list = [], v, a, base, shown = null, moved = null, named = cs.getPropertyValue('animation-name') !== 'none', held, unshown = false, engine = false;
       // The page's styles show the script's animations too: the value under the animations is read without them.
@@ -1420,12 +1428,12 @@
         // An element whose display without the animations is none runs no CSS animation (the style engine gives it none either).
         unshown = cs.getPropertyValue('display') === 'none';
         native.animationOff(1);
-        base = cs.getPropertyValue(prop);
+        base = baseValue(cs, prop);
         if (unshown) unshown = cs.getPropertyValue('display') === 'none';
         native.animationOff(0);
         if (unshown) st.anim = null;
       } else {
-        base = cs.getPropertyValue(prop);
+        base = baseValue(cs, prop);
       }
       // The engine runs the transitions of the colors itself (the page tells none of their changes, and its value has them).
       value = transitionValue(el, prop, base, st, cs);
