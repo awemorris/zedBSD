@@ -114,7 +114,7 @@ repository_fetch() {
 		test "$arg" = --retry-all-errors || set -- "$@" "$arg"
 		count=$((count - 1))
 	done
-	"$@" --output "$out" "$url"
+	"$@" -o "$out" "$url"
 }
 
 if ! valid "$text"; then
@@ -123,7 +123,7 @@ if ! valid "$text"; then
 		if test -n "$repository"; then
 			echo "$package: could not fetch $name from the zedBSD firmware repository; fetching it from upstream" >&2
 		fi
-		"$@" --output "$part" "$upstream"
+		"$@" -o "$part" "$upstream"
 	fi
 	if ! valid "$part"; then
 		echo "$package: the license text $name does not have the declared size and SHA-256" >&2

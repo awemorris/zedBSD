@@ -1,0 +1,349 @@
+#!/bin/sh
+# Checks CSS Scroll Snap (layout/snap.c, page/snap.c): where a scroll container
+# comes to rest for a script's scrolls, the wheel, a finger, the keys and the
+# events of it, and how the properties compute.  On the Linux host, no other
+# site.  Last line: browser-scroll-snap-host-test: PASS or FAIL.
+#   BROWSER=path/to/browser sh tests/browser-scroll-snap-host-test.sh [WORK_DIR]
+# Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
+set -u
+cd "$(dirname -- "$0")/.."
+root=$(pwd)
+browser=${BROWSER:-$root/build/browser-linux/bin/browser}
+work=${1:-$root/build/tmp/browser-scroll-snap}
+[ -x "$browser" ] || { echo "browser-scroll-snap-host-test: FAIL (build)"; exit 1; }
+mkdir -p "$work/pages" || exit 1
+server=
+
+# Stops the web server this script started (only its own process).
+cleanup() {
+	if [ -n "$server" ]; then
+		kill "$server" 2>/dev/null
+		wait "$server" 2>/dev/null
+	fi
+}
+trap cleanup EXIT
+
+# A column of videos: a scroller 600 px high whose cards are 560 px and 16 px
+# apart (a step of 576), each a position that may not be passed.  ?from=N
+# starts there, ?append adds three cards, ?events counts the scroll events.
+# A q key writes where the scroller is.
+cat > "$work/pages/feed.html" <<'PAGE'
+<!DOCTYPE html><meta charset="utf-8"><style>
+html, body { margin: 0; height: 100%; overflow: hidden; }
+#app { position: absolute; inset: 0; display: flex; }
+#feed { width: 400px; height: 600px; margin-top: 20px; overflow-x: hidden; overflow-y: scroll;
+	scroll-snap-type: y mandatory; scroll-padding-top: 0; scrollbar-width: none; }
+.card { position: relative; height: 560px; margin-bottom: 16px; contain: size layout;
+	scroll-snap-align: start; scroll-snap-stop: always; }
+</style><body><div id="app"><div id="feed"><div id="in"></div></div></div><script>
+var feed = document.getElementById('feed'), inn = document.getElementById('in');
+var query = new URLSearchParams(location.search);
+function card(i) {
+	var d = document.createElement('div');
+	d.className = 'card';
+	d.id = 'c' + i;
+	d.tabIndex = 0;
+	d.textContent = 'card ' + i;
+	return d;
+}
+for (var i = 0; i < 9; i++)
+	inn.appendChild(card(i));
+if (query.has('append')) {
+	for (var i = 9; i < 12; i++)
+		inn.appendChild(card(i));
+}
+if (query.has('from'))
+	feed.scrollTo(0, +query.get('from'));
+document.getElementById('c0').focus({preventScroll: true});
+var seen = [];
+if (query.has('events')) {
+	feed.addEventListener('scroll', function () { seen.push('s'); });
+	feed.addEventListener('scrollend', function () { seen.push('e'); });
+}
+addEventListener('keydown', function (e) {
+	if (e.key !== 'q')
+		return;
+	if (query.has('events')) {
+		var scrolls = seen.filter(function (k) { return k === 's'; }).length;
+		var ends = seen.filter(function (k) { return k === 'e'; }).length;
+		console.log('EV scrolls ' + (scrolls >= 1) + ' scrollend ' + ends + ' last ' + seen[seen.length - 1]);
+	}
+	console.log('AT ' + feed.scrollTop);
+});
+</script>
+PAGE
+
+# The column in a frame from another origin of the same server.
+cat > "$work/pages/keys.html" <<'PAGE'
+<!DOCTYPE html><meta charset="utf-8"><style>body{margin:0}iframe{border:0;width:500px;height:600px;display:block}</style>
+<body><iframe id="f"></iframe><script>
+document.getElementById('f').src = 'http://localhost:' + location.port + '/feed.html' + location.search;
+</script>
+PAGE
+
+# The script's scrolls of the same column, each from the top.
+cat > "$work/pages/script.html" <<'PAGE'
+<!DOCTYPE html><meta charset="utf-8"><style>
+html, body { margin: 0; height: 100%; overflow: hidden; }
+#feed { width: 400px; height: 600px; overflow-y: scroll; scroll-snap-type: y mandatory; scrollbar-width: none; }
+.card { height: 560px; margin-bottom: 16px; contain: size layout; scroll-snap-align: start; scroll-snap-stop: always; }
+</style><body><div id="feed"></div><script>
+var feed = document.getElementById('feed');
+for (var i = 0; i < 9; i++) {
+	var d = document.createElement('div');
+	d.className = 'card';
+	d.id = 'c' + i;
+	d.tabIndex = 0;
+	feed.appendChild(d);
+}
+function from0(name, move) {
+	feed.scrollTo(0, 0);
+	move();
+	console.log('SC ' + name + ' ' + feed.scrollTop);
+}
+var c1 = document.getElementById('c1');
+[100, 287, 289, 400].forEach(function (y) { from0('to ' + y, function () { feed.scrollTo(0, y); }); });
+from0('top 400', function () { feed.scrollTop = 400; });
+from0('into nearest', function () { c1.scrollIntoView({block: 'nearest'}); });
+from0('into center', function () { c1.scrollIntoView({block: 'center'}); });
+from0('into end', function () { c1.scrollIntoView({block: 'end'}); });
+from0('focus', function () { c1.focus(); });
+// A scroll by a distance goes on to the next position that way; an addition to the place is a scroll to a place.
+from0('by 50', function () { feed.scrollBy(0, 50); });
+from0('by 1300', function () { feed.scrollBy(0, 1300); });
+feed.scrollTo(0, 576);
+feed.scrollBy(0, -50);
+console.log('SC by back ' + feed.scrollTop);
+from0('added 100', function () { feed.scrollTop += 100; });
+</script>
+PAGE
+
+# A scroller 300 px square, given a new style and content for each case.
+cat > "$work/pages/cases.html" <<'PAGE'
+<!DOCTYPE html><meta charset="utf-8"><style>body{margin:0}
+#feed{width:300px;height:300px;overflow:auto;scrollbar-width:none;position:relative}
+#in{position:relative} .a{box-sizing:border-box}</style><body><div id="feed"><div id="in"></div></div><script>
+var feed = document.getElementById('feed'), inn = document.getElementById('in');
+function make(css, html, innerCss) {
+	feed.style.cssText = css;
+	inn.style.cssText = innerCss || '';
+	inn.innerHTML = html;
+	feed.scrollTo(0, 0);
+	void feed.scrollHeight;
+}
+function rows(n, h, css) {
+	var s = '';
+	for (var i = 0; i < n; i++)
+		s += '<div class=a id=r' + i + ' style="height:' + h + 'px;' + (css || '') + '">' + i + '</div>';
+	return s;
+}
+function at(y, x) {
+	feed.scrollTo(x || 0, y);
+	return feed.scrollLeft + ',' + feed.scrollTop;
+}
+function each(name, list, x) {
+	console.log('CASE ' + name + ' ' + list.map(function (v) {
+		return x ? v + '>' + at(0, v) : v + '>' + at(v);
+	}).join(' '));
+}
+
+// The computed values, and the values that are not one.
+make('scroll-snap-type:y proximity', '<div style="scroll-snap-align:start start"></div><div style="scroll-snap-align:start end"></div>');
+console.log('CS type ' + getComputedStyle(feed).scrollSnapType);
+console.log('CS align ' + getComputedStyle(inn.children[0]).scrollSnapAlign + '/' + getComputedStyle(inn.children[1]).scrollSnapAlign);
+console.log('CS stop ' + getComputedStyle(inn.children[0]).scrollSnapStop);
+console.log('CS supports ' + [
+	['scroll-snap-type', 'y mandatory'], ['scroll-snap-type', 'mandatory'], ['scroll-snap-type', 'mandatory y'],
+	['scroll-snap-type', 'none mandatory'], ['scroll-snap-type', 'x y'], ['scroll-snap-align', 'start start start']
+].map(function (p) { return CSS.supports(p[0], p[1]); }).join(' '));
+
+// Short areas 500 px apart, so no area is larger than the port and only the distance counts.
+make('scroll-snap-type:y proximity', '<div style="height:20px;scroll-snap-align:start"></div><div style="height:480px"></div>'.repeat(20));
+each('proximity', [100, 101, 399, 400]);
+make('scroll-snap-type:y mandatory', rows(5, 700, 'scroll-snap-align:start'));
+each('tall', [0, 390, 400, 410, 560]);
+make('scroll-snap-type:y mandatory', rows(30, 100));
+each('no-areas', [140]);
+make('scroll-snap-type:y mandatory', rows(3, 100, 'scroll-snap-align:start') + '<div style="height:900px"></div>');
+each('far', [900]);
+make('scroll-snap-type:y mandatory', rows(10, 200, 'scroll-snap-align:start'));
+each('tie', [100, 300]);
+make('scroll-snap-type:y mandatory;scroll-padding:20px 0 30px', rows(20, 100, 'scroll-snap-align:start;scroll-margin:5px 0 7px'));
+each('padding-margin', [120, 160, 230]);
+make('scroll-snap-type:y mandatory', rows(10, 100, 'scroll-snap-align:start'));
+document.getElementById('r2').style.transform = 'translateY(20px)';
+each('translate', [215]);
+var nested = function (overflow) {
+	return '<div style="height:100px;scroll-snap-align:start"></div><div style="height:200px;overflow:' + overflow +
+	    '"><div style="height:50px;scroll-snap-align:start"></div></div><div style="height:900px"></div>';
+};
+make('scroll-snap-type:y mandatory', nested('hidden'));
+each('nested-hidden', [90]);
+make('scroll-snap-type:y mandatory', nested('clip'));
+each('nested-clip', [90]);
+make('scroll-snap-type:y mandatory', '<div style="height:2000px"></div>' +
+    '<div style="position:absolute;top:333px;height:20px;width:9px;scroll-snap-align:start"></div>');
+each('absolute', [100, 900]);
+make('scroll-snap-type:x mandatory;direction:rtl', '<div style="display:flex">' +
+    '<div style="scroll-snap-align:start;flex:none;width:200px;height:50px">x</div>'.repeat(8) + '</div>');
+each('rtl', [-90, -110], true);
+make('scroll-snap-type:block mandatory;writing-mode:vertical-rl', '<div>' +
+    '<div style="scroll-snap-align:start;width:200px;height:50px">x</div>'.repeat(8) + '</div>');
+each('vertical', [-90, -110], true);
+</script>
+PAGE
+
+# A list that adds items as it is scrolled near its end: nothing in it may not be passed, so a run of the wheel goes
+# on over the end it had when it started.
+cat > "$work/pages/lazy.html" <<'PAGE'
+<!DOCTYPE html><meta charset="utf-8"><style>html,body{margin:0;height:100%;overflow:hidden}
+#feed{width:400px;height:300px;overflow:auto;scrollbar-width:none;scroll-snap-type:y proximity}</style>
+<body><div id="feed" tabindex="0"></div><script>
+var feed = document.getElementById('feed');
+function add(n) {
+	for (var i = 0; i < n; i++) {
+		var d = document.createElement('div');
+		d.style.cssText = 'height:100px;scroll-snap-align:start';
+		feed.appendChild(d);
+	}
+}
+add(8);
+feed.addEventListener('scroll', function () {
+	if (feed.scrollTop + feed.clientHeight > feed.scrollHeight - 20 && feed.scrollHeight < 20000)
+		add(20);
+});
+addEventListener('keydown', function (e) {
+	if (e.key === 'q')
+		console.log('AT ' + feed.scrollTop);
+});
+</script>
+PAGE
+
+# The server, on a port of the system's choice (a port a run before left is taken away first).
+: > "$work/port"
+/usr/bin/python3 -I - "$work/pages" > "$work/port" 2> "$work/server.log" <<'PY' &
+import functools, http.server, sys
+
+handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=sys.argv[1])
+server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+print(server.server_address[1], flush=True)
+server.serve_forever()
+PY
+server=$!
+tries=0
+while [ ! -s "$work/port" ] && [ "$tries" -lt 100 ]; do
+	sleep 0.1
+	tries=$((tries + 1))
+done
+port=$(cat "$work/port")
+[ -n "$port" ] || { echo "browser-scroll-snap-host-test: FAIL (server)"; exit 1; }
+base="http://127.0.0.1:$port"
+: > "$work/got"
+: > "$work/expected"
+
+# Runs one page with the options given and keeps its lines, each after the name of the case.
+run() {
+	name=$1
+	page=$2
+	shift 2
+	timeout 60 "$browser" --run --width=800 --height=600 "$@" "$base/$page" > "$work/$name.out" 2>&1
+	grep -o '\(AT\|EV\|SC\|CS\|CASE\) .*' "$work/$name.out" | sed "s/^/$name: /" >> "$work/got"
+}
+
+# The lines a case must print (the name of the case before each).
+expect() {
+	name=$1
+	shift
+	for line in "$@"; do
+		echo "$name: $line" >> "$work/expected"
+	done
+}
+
+run script script.html
+expect script "SC to 100 0" "SC to 287 0" "SC to 289 576" "SC to 400 576" "SC top 400 576" \
+    "SC into nearest 576" "SC into center 576" "SC into end 576" "SC focus 576" \
+    "SC by 50 576" "SC by 1300 576" "SC by back 0" "SC added 100 0"
+
+run cases cases.html
+expect cases "CS type y" "CS align start/start end" "CS stop normal" \
+    "CS supports true false false false false false" \
+    "CASE proximity 100>0,0 101>0,101 399>0,399 400>0,500" \
+    "CASE tall 0>0,0 390>0,390 400>0,400 410>0,400 560>0,700" \
+    "CASE no-areas 140>0,140" \
+    "CASE far 900>0,200" \
+    "CASE tie 100>0,0 300>0,200" \
+    "CASE padding-margin 120>0,75 160>0,175 230>0,275" \
+    "CASE translate 215>0,220" \
+    "CASE nested-hidden 90>0,0" \
+    "CASE nested-clip 90>0,100" \
+    "CASE absolute 100>0,333 900>0,333" \
+    "CASE rtl -90>0,0 -110>-200,0" \
+    "CASE vertical -90>0,0 -110>-200,0"
+
+# The wheel: a notch goes on to the next card, a small turn goes back, and a run of turns passes one card only.
+run wheel40 feed.html --wheel=200,300,40 --key=q
+expect wheel40 "AT 0"
+run wheel100 feed.html --wheel=200,300,100 --key=q
+expect wheel100 "AT 576"
+run wheel800 feed.html --wheel=200,300,100,100,100,100,100,100,100,100 --key=q
+expect wheel800 "AT 576"
+run wheel-twice feed.html --wheel=200,300,100 --wheel=200,300,100 --key=q
+expect wheel-twice "AT 1152"
+run wheel-back "feed.html?from=576" --wheel=200,300,-100 --key=q
+expect wheel-back "AT 0"
+
+# A notch of the wheel is as far at any scale of the screen, and goes on to the next card at a large one too.
+run wheel-scale feed.html --device-scale=3 --wheel=200,300,100 --key=q
+expect wheel-scale "AT 576"
+
+# Twenty-six notches over a list that grows as they arrive: 2600, past the end the list had at first (500).
+notches=100
+for i in 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26; do
+	notches="$notches,100"
+done
+run lazy lazy.html --wheel=100,100,$notches --key=q
+expect lazy "AT 2600"
+
+# A finger: a short drag goes back, a long one goes on one card.
+run drag20 feed.html --drag=200,300,20 --key=q
+expect drag20 "AT 0"
+run drag200 feed.html --drag=200,300,200 --key=q
+expect drag200 "AT 576"
+run drag1500 feed.html --drag=200,300,500,500,500 --key=q
+expect drag1500 "AT 576"
+
+# The same from a view whose input runs on the page's own threads.
+run threads-wheel feed.html --threads --wheel=200,300,100,100,100 --key=q
+expect threads-wheel "AT 576"
+run threads-drag feed.html --threads --drag=200,300,200 --key=q
+expect threads-drag "AT 576"
+run threads-drag20 feed.html --threads --drag=200,300,20 --key=q
+expect threads-drag20 "AT 0"
+
+# The keys: an arrow or a page key goes to the next card, End and Home past every one.  The column is in a
+# frame of another origin, where keys scroll a box (a key of the document itself scrolls the page only).
+run down keys.html --threads --click=200,300 --key=ArrowDown,q
+expect down "AT 576"
+run pagedown keys.html --threads --click=200,300 --key=PageDown,q
+expect pagedown "AT 576"
+run space keys.html --threads --click=200,300 --key=Space,q
+expect space "AT 576"
+run up "keys.html?from=1152" --threads --click=200,300 --key=ArrowUp,q
+expect up "AT 576"
+run ends keys.html --threads --click=200,300 --key=End,q,Home,q
+expect ends "AT 4584" "AT 0"
+
+# The events of one wheel: scroll, and one scrollend at the end.
+run events "feed.html?events" --wheel=200,300,100 --key=q
+expect events "EV scrolls true scrollend 1 last e" "AT 576"
+
+# Cards added later are positions too.
+run append "feed.html?append&from=4608" --wheel=200,300,100 --wheel=200,300,100 --key=q
+expect append "AT 5760"
+
+if diff "$work/expected" "$work/got"; then
+	echo "browser-scroll-snap-host-test: PASS"
+	exit 0
+fi
+echo "browser-scroll-snap-host-test: FAIL"
+exit 1

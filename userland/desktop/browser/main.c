@@ -10,7 +10,7 @@
  *
  *   browser [--display=NAME] [--width=N] [--height=N] [--ca-file=PEM] [--no-gpu] [--no-video-layer] [URL]
  *   browser --dump=dom|style|layout|paint [--width=N] [--height=N] [--font=PATH] FILE
- *   browser --run [--width=N] [--height=N] [--screen=WxH] [--device-scale=S] [--rescale=S] [--color-scheme=light|dark] [--click=X,Y] [--key=K[,K...]] [--no-fullscreen] FILE
+ *   browser --run [--width=N] [--height=N] [--screen=WxH] [--device-scale=S] [--rescale=S] [--color-scheme=light|dark] [--click=X,Y] [--wheel=X,Y,DY[,DY...]] [--drag=X,Y,DY[,DY...]] [--key=K[,K...]] [--no-fullscreen] FILE
  *   browser --dump=ast [--module] [--strict] FILE.js
  *   browser --dump=tokens [--module] FILE.js
  *   browser --dump=ast-positions [--module] [--strict] FILE.js
@@ -74,6 +74,12 @@
  * and leaving gives it its own size back, and the page settles again.
  * --no-fullscreen makes a view whose program has no full screen.
  *
+ * --wheel=X,Y,DY[,DY...] (--run) turns the wheel at a place of the view by
+ * each distance in turn, 50 ms apart; --drag=X,Y,DY[,DY...] takes a scroll
+ * gesture there (a finger on the screen), moving by each distance 50 ms apart
+ * and then letting go.  Each is carried out in the order given, after the
+ * --click, with the page settling after each.
+ *
  * --key=K[,K...] (--run) presses and lets go of each key in turn at the
  * focused element (after the --click), the page settling after each: a
  * name of main_key_names, Space, or one printable character, after any of
@@ -95,6 +101,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 /* The version the program reports. */
 #define MAIN_VERSION		"0.1 (ws074)"
@@ -123,6 +130,10 @@
 
 /* How many times a headless mode answers a page's requests for full screen after one settle. */
 #define MAIN_FULLSCREEN_ANSWERS	8U
+
+/* The most --wheel and --drag a run takes, and the time between the steps of one, in milliseconds. */
+#define MAIN_GESTURES		8U
+#define MAIN_GESTURE_STEP_MS	50L
 
 /*
  * What the program was asked to do.
@@ -172,6 +183,9 @@ struct main_options {
 	float click_x;
 	float click_y;
 	const char *keys;
+	const char *gestures[MAIN_GESTURES];
+	int gesture_drag[MAIN_GESTURES];
+	unsigned gesture_count;
 };
 
 /* The keys --key knows by name, whose DOM key and code are the name and which type nothing. */
@@ -256,6 +270,8 @@ static int main_render(const struct main_options *options);
 static int main_run_page(const struct main_options *options);
 static int main_rescale(struct main_page *page);
 static int main_keys(struct main_page *page, const char *list);
+static int main_gesture(struct main_page *page, const char *text, int drag, uint32_t number);
+static void main_pause(struct main_page *page);
 static int main_open(const struct main_options *options, const void *stack_base, unsigned flags, struct main_page *page);
 static int main_settle(struct main_page *page, unsigned flags);
 static int main_settle_once(struct main_page *page, unsigned flags);
@@ -540,6 +556,7 @@ main_run_page(
 	const struct main_options *options)
 {
 	struct main_page page;
+	unsigned index;
 	int status;
 
 	/* The page, loaded and settled with its console on standard output. */
@@ -563,6 +580,15 @@ main_run_page(
 		(void)browser_view_pointer_button(page.view, options->click_x, options->click_y, BROWSER_BUTTON_PRIMARY, 0, 0U);
 		(void)browser_view_wheel(page.view, options->click_x, options->click_y, 0.0f, 40.0f, 0U);
 		status = main_settle(&page, 0U);
+		if (status != 0) {
+			main_close(&page);
+			return 1;
+		}
+	}
+
+	/* The wheel turns and gestures --wheel and --drag named, the page settled after each. */
+	for (index = 0U; index < options->gesture_count; index++) {
+		status = main_gesture(&page, options->gestures[index], options->gesture_drag[index], index + 1U);
 		if (status != 0) {
 			main_close(&page);
 			return 1;
@@ -675,6 +701,100 @@ main_keys(
 			return 0;
 		list += length + 1U;
 	}
+}
+
+/*
+ * Carries out a --wheel (drag 0) or --drag (drag 1, gesture number number) of X,Y,DY[,DY...] and lets the page
+ * settle, or with page NULL only checks it.  Reports 0, EINVAL for a list it cannot read (after saying so), or
+ * 1 when a settle failed.
+ */
+static int
+main_gesture(
+	struct main_page *page,
+	const char *text,
+	int drag,
+	uint32_t number)
+{
+	const char *at;
+	char *end;
+	double value;
+	double x;
+	double y;
+	unsigned count;
+	unsigned index;
+
+	/* The place, then each distance: every word a number, with a comma between. */
+	at = text;
+	x = 0.0;
+	y = 0.0;
+	count = 0U;
+	for (;;) {
+		errno = 0;
+		value = strtod(at, &end);
+		if (errno != 0 || end == at || (*end != ',' && *end != '\0') || !(value >= -65536.0 && value <= 65536.0)) {
+			fprintf(stderr, "browser: %s is not a wheel or a drag\n", text);
+			return EINVAL;
+		}
+		count++;
+		if (*end == '\0')
+			break;
+		at = end + 1;
+	}
+	if (count < 3U) {
+		fprintf(stderr, "browser: %s has no distance\n", text);
+		return EINVAL;
+	}
+	if (page == NULL)
+		return 0;
+
+	/* The words again, turning the wheel or moving the gesture as each distance is read. */
+	at = text;
+	for (index = 0U; index < count; index++) {
+		value = strtod(at, &end);
+		at = end + 1;
+		if (index == 0U) {
+			x = value;
+			continue;
+		}
+		if (index == 1U) {
+			y = value;
+			continue;
+		}
+		if (drag && index == 2U)
+			(void)browser_view_scroll_begin(page->view, number, (float)x, (float)y, 0.0f, (float)value);
+		if (drag)
+			(void)browser_view_scroll_by(page->view, number, 0.0f, (float)value);
+		else
+			(void)browser_view_wheel(page->view, (float)x, (float)y, 0.0f, (float)value, 0U);
+		main_pause(page);
+	}
+
+	/* The finger is let go. */
+	if (drag)
+		(void)browser_view_scroll_end(page->view, number);
+	if (main_settle(page, 0U) != 0)
+		return 1;
+
+	/* Succeeded: carried out. */
+	return 0;
+}
+
+/* Waits the time between two steps of a wheel or a drag, doing the view's work meanwhile. */
+static void
+main_pause(
+	struct main_page *page)
+{
+	struct timespec begin;
+	struct timespec now;
+	long passed;
+
+	/* The view runs until the time has passed. */
+	timespec_get(&begin, TIME_UTC);
+	do {
+		browser_view_process(page->view);
+		timespec_get(&now, TIME_UTC);
+		passed = (long)(now.tv_sec - begin.tv_sec) * 1000L + (now.tv_nsec - begin.tv_nsec) / 1000000L;
+	} while (passed < MAIN_GESTURE_STEP_MS);
 }
 
 /*
@@ -1546,6 +1666,7 @@ main_parse(
 	const char *value;
 	int differs;
 	int index;
+	int drag;
 	int dump;
 	int error;
 
@@ -1837,6 +1958,28 @@ main_parse(
 			continue;
 		}
 
+		/* A turn of the wheel or a scroll gesture (--run), checked now and carried out in the order given. */
+		value = main_value(argv[index], "--wheel=");
+		drag = 0;
+		if (value == NULL) {
+			value = main_value(argv[index], "--drag=");
+			drag = 1;
+		}
+		if (value != NULL) {
+			error = main_gesture(NULL, value, drag, 0U);
+			if (error != 0)
+				return error;
+			if (options->gesture_count == MAIN_GESTURES) {
+				fprintf(stderr, "browser: too many --wheel and --drag\n");
+				return EINVAL;
+			}
+
+			options->gestures[options->gesture_count] = value;
+			options->gesture_drag[options->gesture_count] = drag;
+			options->gesture_count++;
+			continue;
+		}
+
 		/* Keys pressed and let go at the focused element (--run), checked now. */
 		value = main_value(argv[index], "--key=");
 		if (value != NULL) {
@@ -2083,7 +2226,7 @@ main_usage(
 		"       browser --dump=dom|style|layout|paint [--width=N] [--height=N] [--device-scale=S] [--font=PATH]\n"
 		"                        [--mono-font=PATH] [--fallback-font=PATH] FILE\n"
 		"       browser --run [--width=N] [--height=N] [--screen=WxH] [--device-scale=S] [--rescale=S] [--color-scheme=light|dark]\n"
-		"                        [--click=X,Y]\n"
+		"                        [--click=X,Y] [--wheel=X,Y,DY[,DY...]] [--drag=X,Y,DY[,DY...]]\n"
 		"                        [--key=K[,K...]] [--no-fullscreen] FILE\n"
 		"       browser --render|--render-gpu --output=OUT.ppm [--width=N] [--height=N] [--font=PATH] [--async]\n"
 		"                        [--mono-font=PATH] [--fallback-font=PATH] [--render-frames=1..360] FILE\n"

@@ -2524,8 +2524,8 @@ frame_load_drop_handover(
 
 /*
  * Tells the embedding document's console why an iframe shows no new document: its response is of a type (type) that is
- * not shown in a frame.  Only the origin of its URL is told, not its path or query, which may be private.  An object
- * needs no line, as it shows its fallback content.
+ * not shown in a frame, or declares none that can be read (type is NULL).  Only the origin of its URL is told, not its
+ * path or query, which may be private.  An object needs no line, as it shows its fallback content.
  */
 static void
 frame_load_unshown(
@@ -2536,12 +2536,20 @@ frame_load_unshown(
 	struct wb_buffer origin;
 	struct wb_buffer line;
 	struct net_url url;
+	const char *what;
 	int error;
 
 	/* Only a window that is still there has a console. */
 	parent = load->element->node.document->view;
 	if (load->element->tag != DOM_TAG_IFRAME || parent == NULL || parent->detached)
 		return;
+
+	/* What the response lacks: a type that is shown, or any type. */
+	what = "of type ";
+	if (type == NULL) {
+		what = "with no declared type";
+		type = "";
+	}
 
 	/* The line; one lost for want of memory changes nothing. */
 	wb_buffer_init(&origin);
@@ -2551,7 +2559,7 @@ frame_load_unshown(
 	if (error == 0)
 		error = net_url_component(&url, NET_URL_ORIGIN, &origin);
 	if (error == 0)
-		error = wb_buffer_printf(&line, "An iframe loaded no document: one of type %s cannot be shown in it, and downloads are not supported yet: %s", type, wb_buffer_string(&origin));
+		error = wb_buffer_printf(&line, "An iframe loaded no document: one %s%s cannot be shown in it, and downloads are not supported yet: %s", what, type, wb_buffer_string(&origin));
 	if (error == 0)
 		bind_console(parent, BIND_CONSOLE_INFO, wb_buffer_string(&line));
 	net_url_release(&url);
@@ -2619,9 +2627,10 @@ frame_load_activate(
 	int waiting;
 	int told;
 	int nosniff;
-	int shown;
 	int attachment;
-	char type[PAGE_DOCUMENT_TYPE_MAX];
+	enum dom_document_content content;
+	struct page_document_choice choice;
+	const char *decided;
 	int error;
 
 	/*
@@ -2741,9 +2750,9 @@ frame_load_activate(
 				if (foreign) {
 					/* A response that is not shown as a document goes to no agent: the frame keeps the one it has. */
 					nosniff = page_policy_nosniff((const char *)load->response.headers.data, load->response.headers.length);
-					shown = page_response_shown(wb_buffer_string(&load->response.content_type), load->response.content_type.length, nosniff, load->response.body.data, load->response.body.length, type);
-					if (!shown) {
-						frame_load_unshown(load, type);
+					page_document_choose(wb_buffer_string(&load->response.content_type), load->response.content_type.length, nosniff, load->response.body.data, load->response.body.length, &choice);
+					if (!choice.shown) {
+						frame_load_unshown(load, choice.type);
 						frame_load_drop_handover(load);
 						return 0;
 					}
@@ -2821,10 +2830,14 @@ frame_load_activate(
 		if (error != 0) {
 			/* Unsupported MIME/ordinary refusal still creates no accessible child. */
 			if (error == ENOTSUP || error == EINVAL) {
-				/* The console is told the type that was decided, not only the declared one. */
+				/* The console is told the type that was decided, not only the declared one, or that none was declared. */
 				nosniff = page_policy_nosniff((const char *)load->response.headers.data, load->response.headers.length);
-				(void)page_response_shown(wb_buffer_string(&load->response.content_type), load->response.content_type.length, nosniff, load->response.body.data, load->response.body.length, type);
-				frame_load_unshown(load, type);
+				page_document_choose(wb_buffer_string(&load->response.content_type), load->response.content_type.length, nosniff, load->response.body.data, load->response.body.length, &choice);
+				error = page_document_content(wb_buffer_string(&load->response.content_type), load->response.content_type.length, &content);
+				decided = choice.type;
+				if (error == EINVAL)
+					decided = NULL;
+				frame_load_unshown(load, decided);
 				error = 0;
 				frame_load_drop_handover(load);
 			}
@@ -3678,7 +3691,10 @@ frame_load_inline(
 	return 0;
 }
 
-/* Runs only actual lowercase HTML-namespace scripts from the fully validated native XML tree. */
+/*
+ * Runs only actual lowercase HTML-namespace scripts from the fully validated native XML tree, and gives the window the
+ * pragmas of its meta elements, in the document's order as a parser would: a policy governs the scripts after it.
+ */
 static int
 frame_load_xml_scripts(
 	struct bind_window *window)
@@ -3687,6 +3703,8 @@ frame_load_xml_scripts(
 	struct dom_element *element;
 	struct vm_cell *root;
 	int script;
+	int meta;
+	int inert;
 	int error;
 
 	/* A saved traversal node remains precise while a preceding script mutates the tree. */
@@ -3700,22 +3718,32 @@ frame_load_xml_scripts(
 	while (walk != NULL && !window->detached) {
 		root = &walk->cell;
 		script = 0;
+		meta = 0;
 		if (walk->type == DOM_ELEMENT) {
 			element = (struct dom_element *)walk;
-			if (element->ns == DOM_NS_HTML)
+			if (element->ns == DOM_NS_HTML) {
 				script = vm_string_equal_ascii(element->local_name, "script");
+				meta = vm_string_equal_ascii(element->local_name, "meta");
+
+				/* What a template holds is inert: goes on after its last descendant. */
+				inert = vm_string_equal_ascii(element->local_name, "template");
+				while (inert && walk->last_child != NULL)
+					walk = walk->last_child;
+			}
 		}
 
 		/* Compute and retain the following native node before actual script callbacks. */
 		walk = bind_following(walk, &window->document->node);
 		if (walk != NULL)
 			root = &walk->cell;
-		if (script) {
+		error = 0;
+		if (script)
 			error = bind_run_inline_script(window, element);
-			if (error != 0) {
-				vm_heap_remove_root(window->realm->heap, &root);
-				return error;
-			}
+		else if (meta)
+			error = bind_csp_meta(window, element);
+		if (error != 0) {
+			vm_heap_remove_root(window->realm->heap, &root);
+			return error;
 		}
 	}
 
@@ -5713,6 +5741,8 @@ frame_scroller_move(
 	int shown;
 	int user_x;
 	int user_y;
+	int held;
+	int user;
 
 	if (state == NULL)
 		state = &own;
@@ -5744,13 +5774,23 @@ frame_scroller_move(
 		if (next_x == state->x && next_y == state->y)
 			return 0;
 		if (apply) {
+			/* A scroller that snaps is held within the positions its run may not pass; held in place, the run still goes on. */
+			held = page_snap_limit(page, node, state, &next_x, &next_y);
+			if (held && next_x == state->x && next_y == state->y) {
+				bind_note_scroll_held(node);
+				return 1;
+			}
+			user = 1;
+			if (page->snap.scroller == node)
+				user = 2;
+
 			/* The state counts the layout's pixels; the element keeps CSS pixels of its document. */
 			element->scroll_x = next_x / state->zoom;
 			element->scroll_y = next_y / state->zoom;
 			state->x = next_x;
 			state->y = next_y;
 			dom_note_change(&element->node, DOM_CHANGE_SCROLL, NULL, NULL);
-			(void)bind_note_scroll(&element->node, 1);
+			(void)bind_note_scroll(&element->node, user);
 			page_scroll_shown_note(page, &element->node);
 		}
 		return 1;

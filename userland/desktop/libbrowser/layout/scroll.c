@@ -33,7 +33,6 @@
 #define SCROLL_DEPTH	256
 
 static void scroll_lines_overflow(const struct layout_box *box, layout_unit *left, layout_unit *top, layout_unit *right, layout_unit *bottom);
-static void scroll_flows(const struct css_style *style, int *flip_x, int *flip_y);
 static int scroll_placed_inside(const struct layout_box *box, const struct layout_box *root);
 static void scroll_overflow(const struct layout_box *box, const struct layout_box *root, int depth, layout_unit *left, layout_unit *top, layout_unit *right, layout_unit *bottom);
 static void scroll_overflow_below(const struct layout_box *box, const struct layout_box *root, int depth, layout_unit *left, layout_unit *top, layout_unit *right, layout_unit *bottom);
@@ -171,7 +170,7 @@ layout_scroll_measure(
 	extent->flip_y = 0;
 	if (!flex) {
 		/* The inline axis runs backward for rtl (and for sideways-lr, which is vertical-lr with its lines flowing upward). */
-		scroll_flows(first->style, &extent->flip_x, &extent->flip_y);
+		layout_scroll_flows(first->style, &extent->flip_x, &extent->flip_y);
 		if (extent->flip_x)
 			right = pad_right;
 		else
@@ -261,6 +260,29 @@ layout_map_bounds(
 	bounds[1] = (layout_unit)lroundf(low_y);
 	bounds[2] = (layout_unit)lroundf(high_x);
 	bounds[3] = (layout_unit)lroundf(high_y);
+}
+
+/*
+ * Tells which ends of the axes a style's scrolling starts at (flow runs from the right or the bottom): a horizontal rtl
+ * block from the right, vertical-rl from the right, a vertical block's lines upward when rtl differs from sideways-lr.
+ */
+void
+layout_scroll_flows(
+	const struct css_style *style,
+	int *flip_x,
+	int *flip_y)
+{
+	int rtl;
+
+	rtl = style->direction == CSS_DIRECTION_RTL;
+	*flip_x = 0;
+	*flip_y = 0;
+	if (style->writing_mode == CSS_WRITING_HORIZONTAL_TB) {
+		*flip_x = rtl;
+		return;
+	}
+	*flip_x = style->writing_mode == CSS_WRITING_VERTICAL_RL;
+	*flip_y = rtl != (style->writing_sideways == 1);
 }
 
 /* Collects the scrolled containers in tree order. */
@@ -644,29 +666,6 @@ scroll_lines_overflow(
 }
 
 /*
- * Tells which ends of the axes a style's scrolling starts at (flow runs from the right or the bottom): a horizontal rtl
- * block from the right, vertical-rl from the right, a vertical block's lines upward when rtl differs from sideways-lr.
- */
-static void
-scroll_flows(
-	const struct css_style *style,
-	int *flip_x,
-	int *flip_y)
-{
-	int rtl;
-
-	rtl = style->direction == CSS_DIRECTION_RTL;
-	*flip_x = 0;
-	*flip_y = 0;
-	if (style->writing_mode == CSS_WRITING_HORIZONTAL_TB) {
-		*flip_x = rtl;
-		return;
-	}
-	*flip_x = style->writing_mode == CSS_WRITING_VERTICAL_RL;
-	*flip_y = rtl != (style->writing_sideways == 1);
-}
-
-/*
  * Tells whether a box out of the flow is placed in root or in a box inside
  * it; one placed in the initial containing block counts only for the
  * document's root (whose overflow the viewport scrolls), and one fixed to
@@ -806,7 +805,7 @@ scroll_overflow(
 			y1 += child->margin[CSS_BOTTOM] > 0 ? child->margin[CSS_BOTTOM] : 0;
 		} else if (!child->out_of_flow && child->kind == LAYOUT_BLOCK) {
 			/* A block child's margin at the end sides is scrollable too. */
-			scroll_flows(box->style, &flip_x, &flip_y);
+			layout_scroll_flows(box->style, &flip_x, &flip_y);
 			if (flip_x)
 				x0 -= child->margin[CSS_LEFT] > 0 ? child->margin[CSS_LEFT] : 0;
 			else

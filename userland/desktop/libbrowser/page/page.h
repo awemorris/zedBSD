@@ -555,6 +555,26 @@ struct page_child_tree {
 #define PAGE_CHILD_TREES	4
 
 /*
+ * The run of the person's input that moves one scroll container that snaps (page/snap.c), from its first move to when it
+ * comes to rest on a snap position: where it started, how far it may go on each axis before a position that may not be
+ * passed (-HUGE_VAL and HUGE_VAL where there is none), and how it comes to rest (PAGE_SNAP_*).  The positions are the layout's pixels.  The scroller is a root of the
+ * heap; NULL: no run is under way.
+ */
+#define PAGE_SNAP_MOVED		0	/* to the next position when it moved far, else to the nearest */
+#define PAGE_SNAP_AHEAD		1	/* to the next position (a key) */
+#define PAGE_SNAP_NEAREST	2	/* to the nearest position, past every one that may not be passed (Home, End) */
+struct page_snap {
+	struct dom_node *scroller;
+	double from_x;
+	double from_y;
+	double low_x;
+	double high_x;
+	double low_y;
+	double high_y;
+	int way;
+};
+
+/*
  * The heap of the pages of one agent: the documents of frames of one origin
  * live in it, so that their scripts reach each other's objects.  A page that
  * lives in a heap of its own has none of these.  pages lists the pages in it
@@ -961,6 +981,8 @@ struct page {
 	/* The scroller the program's scroll gesture moves (an element or a frame's document, a root of the heap; NULL: the page's own scroll) and the gesture's number (0: none). */
 	struct dom_node *scroll_latch;
 	uint32_t scroll_gesture;
+	/* The person's run on a scroller that snaps (snap.c). */
+	struct page_snap snap;
 	/* The scroller the person moved last (an element or a frame's document, a root of the heap; NULL: none), whose position the painting shows over it until scroll_shown_due (the page's time; 0: none). */
 	struct dom_node *scroll_shown;
 	double scroll_shown_due;
@@ -1710,6 +1732,7 @@ void page_unskipped_release(struct page *page);
 void page_scroll_to(void *context, double x, double y);
 void page_rendering(void *context);
 int page_layout_current(struct page *page);
+const struct layout_box *page_first_box(struct page *page, const struct dom_node *node);
 int page_elements_at(void *context, double x, double y, int all, struct wb_vector *elements, struct dom_node **target);
 int page_child_elements_at(void *context, struct bind_window *window, double x, double y, int all, struct wb_vector *elements, struct dom_node **target);
 void page_child_document_size(void *context, struct bind_window *window, double *width, double *height);
@@ -1737,6 +1760,12 @@ struct page_scroll_state {
 	double height;
 };
 int page_user_scroll_range(const struct layout_tree *tree, const struct dom_element *element, struct page_scroll_state *state);
+/* CSS Scroll Snap (snap.c): the person's inputs held and put on a snap position, and a script's places put on one. */
+int page_snap_limit(struct page *page, struct dom_node *scroller, const struct page_scroll_state *state, double *next_x, double *next_y);
+void page_snap_range(struct page *page, struct dom_node *scroller, struct page_scroll_state *state);
+void page_snap_key(struct page *page, struct dom_node *scroller, int way);
+int page_snap_rest(void *context, struct dom_node *target);
+int page_snap_place(void *context, struct dom_element *scroller, double *x, double *y, unsigned axes, int relative);
 struct dom_node *page_scroll_find(struct page *page, struct dom_node *node, double delta_x, double delta_y, struct page_scroll_state *state);
 int page_scroll_move(struct page *page, struct dom_node *scroller, double delta_x, double delta_y, struct page_scroll_state *state);
 int page_scroll_chain_by(struct page *page, struct dom_node *node, double delta_x, double delta_y);
@@ -1979,6 +2008,9 @@ struct dom_node *page_hit_image_map(const struct layout_tree *tree, struct dom_n
 const struct dom_element *page_area_image(const struct dom_element *area);
 int page_svg_decode(struct page *page, const unsigned char *bytes, size_t length, struct img_bitmap *bitmap, int width, int height);
 int page_svg_parse(struct page *page, const unsigned char *bytes, size_t length, struct vm_cell **root);
+/* The same from the text, and the first svg element of a document (NULL when none). */
+int page_svg_parse_units(struct page *page, const uint16_t *units, size_t length, struct vm_cell **root);
+struct dom_element *page_svg_first(struct dom_document *document);
 const char *page_svg_href(const struct dom_element *element, struct wb_buffer *buffer);
 const struct dom_document *page_svg_resource(struct page *page, const struct dom_element *use, const char *href, size_t length);
 const struct img_bitmap *page_image_variant(void *context, const struct layout_box *box, const struct img_bitmap *image, int width, int height, float magnify);
@@ -2115,9 +2147,37 @@ int page_script_cors_fill(const char *origin, int cors, const char *location, st
 int page_script_fetch_cors_now(struct page *page, struct bind_window *window, struct dom_element *element, int cors, const char *location, struct wb_buffer *bytes, struct wb_buffer *final_url, struct wb_buffer *mime, int *status);
 /* Declared MIME essence selects a supported native document kind; failures preserve content. */
 int page_document_content(const char *mime, size_t length, enum dom_document_content *content);
-/* The most bytes of a type's name page_response_shown gives back, its NUL included. */
+/* The most bytes of a type's name page_document_choose gives back, its NUL included. */
 #define PAGE_DOCUMENT_TYPE_MAX	64
-/* Tells whether a response is shown as a document, and the type it has, from its declared type and first bytes (resource.c). */
-int page_response_shown(const char *mime, size_t mime_length, int nosniff, const unsigned char *bytes, size_t length, char *type);
+
+/* How the bytes of a response become a document. */
+enum page_document_kind {
+	PAGE_DOCUMENT_HTML,
+	PAGE_DOCUMENT_XML,
+	PAGE_DOCUMENT_TEXT
+};
+
+/*
+ * What a response is as a document (page_document_choose).  It is decided once for one response and lives as long as
+ * the load that made it; its declared value is a range of the Content-Type the caller holds.
+ */
+struct page_document_choice {
+	enum page_document_kind kind;
+	/* The kind of XML document (DOM_CONTENT_HTML for the other kinds). */
+	enum dom_document_content content;
+	/* Whether it is shown as a document, rather than a file to save. */
+	int shown;
+	/* The type decided, lowercase, with no parameter, cut when it is longer. */
+	char type[PAGE_DOCUMENT_TYPE_MAX];
+	/* The declared value it was read from, for its charset (in the caller's bytes; NULL when there is none). */
+	const char *declared;
+	size_t declared_length;
+};
+
+/* The type a local file's extension declares, or application/octet-stream (link.c). */
+const char *page_file_mime(const char *path);
+
+/* Decides how a response becomes a document, from its declared type and first bytes (resource.c). */
+void page_document_choose(const char *mime, size_t mime_length, int nosniff, const unsigned char *bytes, size_t length, struct page_document_choice *choice);
 
 #endif

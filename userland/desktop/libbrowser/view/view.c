@@ -715,7 +715,7 @@ static void view_gpu_target(struct browser_view *view, const struct browser_targ
 static void view_framebuffers_release(struct browser_view *view);
 static int view_render_gpu(struct browser_view *view, const struct browser_target *target, VkCommandBuffer commands, uint64_t *serial);
 static int view_render_cpu(struct browser_view *view, uint32_t *pixels, unsigned width, unsigned height, size_t stride);
-static int view_render_text(struct browser_view *view, struct text_bytes *const *faces, int *changed);
+static int view_render_text(struct browser_view *view, struct text_bytes *const *faces, const struct text_adjust *adjust, int *changed);
 static int view_render_place(const struct view_commit *commit, const struct view_draw *draw, struct paint_scroll *scroll);
 static void view_render_counted(struct browser_view *view, const struct view_commit *commit, int placed);
 static void view_gpu_glyphs(struct browser_view *view, const struct text_system *text);
@@ -3107,6 +3107,10 @@ view_scroll_choose(
 		}
 		view->page->scroll_latch = scroller;
 		view->page->scroll_gesture = gesture;
+
+		/* A scroller that snaps takes the gesture as a run, which may not go past its stops. */
+		if (scroller != NULL && scroller->type == DOM_ELEMENT)
+			page_snap_range(view->page, scroller, &state);
 	}
 
 	/* The answer. */
@@ -3359,6 +3363,9 @@ browser_view_scroll_end(
 	struct browser_view *view,
 	uint32_t gesture)
 {
+	struct dom_node *scroller;
+	int moved;
+
 	if (gesture == 0U)
 		return EINVAL;
 
@@ -3372,8 +3379,17 @@ browser_view_scroll_end(
 		return 0;
 	}
 	if (view->page != NULL && view->page->scroll_gesture == gesture) {
+		scroller = view->page->scroll_latch;
 		view->page->scroll_latch = NULL;
 		view->page->scroll_gesture = 0U;
+
+		/* A scroller that snaps comes to rest now that the gesture is over. */
+		if (scroller != NULL) {
+			view_page_time_sync(view);
+			moved = page_snap_rest(view->page, scroller);
+			if (moved)
+				view_changed(view);
+		}
 	}
 	return 0;
 }
@@ -5202,7 +5218,7 @@ view_render_gpu(
 
 	/* The frames of other agents its list shows, the drawing's faces for the fonts, the renderer for the target, and the framebuffer over it. */
 	view_render_frames(view, scene, &drawing);
-	error = view_render_text(view, drawing.faces, &changed);
+	error = view_render_text(view, drawing.faces, drawing.adjust, &changed);
 	if (error == 0)
 		error = view_gpu_ready(view, target);
 
@@ -5303,7 +5319,7 @@ view_render_cpu(
 
 	/* The frames of other agents its list shows, and the drawing's faces for the fonts (a GPU atlas of other glyphs starts over). */
 	view_render_frames(view, commit->scene, &drawing);
-	error = view_render_text(view, drawing.faces, &changed);
+	error = view_render_text(view, drawing.faces, drawing.adjust, &changed);
 	if (error != 0) {
 		paint_drawing_release(&drawing);
 		view_commit_release(commit);
@@ -5376,13 +5392,14 @@ view_render_cpu(
 /*
  * Makes the drawing's text system draw a scene's glyphs: opened at the
  * first drawing on the view's fonts (the page's base faces), its web
- * faces on the font files the scene holds.  *changed says the glyphs it
+ * faces on the font files and overrides the scene holds.  *changed says the glyphs it
  * cached were forgotten.
  */
 static int
 view_render_text(
 	struct browser_view *view,
 	struct text_bytes *const *faces,
+	const struct text_adjust *adjust,
 	int *changed)
 {
 	int replaced;
@@ -5409,7 +5426,7 @@ view_render_text(
 
 	/* Each web face, the scene's. */
 	for (face = TEXT_FACE_WEB; face < TEXT_FACES; face++) {
-		error = text_system_use_face(&view->render_text, face, faces[face], &replaced);
+		error = text_system_use_face(&view->render_text, face, faces[face], &adjust[face], &replaced);
 		if (replaced)
 			*changed = 1;
 		if (error != 0)
@@ -7252,10 +7269,11 @@ view_document_arrived(
 	size_t length;
 	size_t mime_length;
 	int64_t first_byte_us;
-	enum dom_document_content content;
+	struct page_document_choice choice;
 	const char *reason;
 	const char *stopped;
 	char *rules;
+	int nosniff;
 	int kept;
 	int told;
 	int error;
@@ -7365,9 +7383,10 @@ view_document_arrived(
 		return;
 	}
 
-	/* A strict XHTML document has no HTML parser-blocking script prefetch in this scope. */
-	error = page_document_content(mime, mime_length, &content);
-	if (error == 0 && content == DOM_CONTENT_XHTML) {
+	/* Only an HTML document names scripts and sheets to fetch before its parser reaches them: not an XML one, nor a text. */
+	nosniff = page_policy_nosniff(view->arrived_headers, view->arrived_headers_length);
+	page_document_choose(mime, mime_length, nosniff, bytes, length, &choice);
+	if (choice.kind != PAGE_DOCUMENT_HTML) {
 		view_prefetch_clear(view);
 		view_commit_document(view, bytes, length, url, mime, mime_length);
 		return;
@@ -11054,13 +11073,12 @@ view_keeps_page(
 	const char *url,
 	const char **reason)
 {
-	char type[PAGE_DOCUMENT_TYPE_MAX];
+	struct page_document_choice choice;
 	struct wb_buffer origin;
 	struct wb_buffer line;
 	struct net_url parts;
 	int attachment;
 	int nosniff;
-	int shown;
 	int error;
 
 	/* No content. */
@@ -11073,8 +11091,8 @@ view_keeps_page(
 	attachment = page_policy_attachment((const char *)response->headers.data, response->headers.length);
 	if (!attachment) {
 		nosniff = page_policy_nosniff((const char *)response->headers.data, response->headers.length);
-		shown = page_response_shown(wb_buffer_string(&response->content_type), response->content_type.length, nosniff, response->body.data, response->body.length, type);
-		if (shown)
+		page_document_choose(wb_buffer_string(&response->content_type), response->content_type.length, nosniff, response->body.data, response->body.length, &choice);
+		if (choice.shown)
 			return 0;
 	}
 
@@ -11088,7 +11106,7 @@ view_keeps_page(
 	if (error == 0 && attachment)
 		error = wb_buffer_printf(&line, "Downloads are not supported yet, so no file is saved: %s", wb_buffer_string(&origin));
 	else if (error == 0)
-		error = wb_buffer_printf(&line, "A document of type %s cannot be shown yet, and downloads are not supported, so no file is saved: %s", type, wb_buffer_string(&origin));
+		error = wb_buffer_printf(&line, "A document of type %s cannot be shown yet, and downloads are not supported, so no file is saved: %s", choice.type, wb_buffer_string(&origin));
 	if (error == 0)
 		view_console(view, 1, wb_buffer_string(&line), line.length);
 	net_url_release(&parts);

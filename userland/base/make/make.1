@@ -28,7 +28,7 @@ Search \fIdir\fR for makefiles named by \fBinclude\fR.
 Ignore errors of recipes (the same as the target \fB.IGNORE\fR).
 .TP
 \fB\-j\fR [\fIjobs\fR]
-Run this many recipes at the same time (as many as there are runnable if no number is given). Recursive \fBmake\fR commands share the jobs through a jobserver.
+Run this many recipes at the same time (as many as there are runnable if no number is given). Recursive \fBmake\fR commands share the jobs through a jobserver. Targets named together on the command line are made at the same time too; what must be made in an order that the rules do not state is made by separate runs of \fBmake\fR.
 .TP
 \fB\-k\fR
 Keep going with the targets that do not depend on one that failed.

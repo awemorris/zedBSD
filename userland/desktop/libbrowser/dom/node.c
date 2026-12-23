@@ -1778,9 +1778,13 @@ element_trace(
 	if (element->frame_proxy != NULL)
 		vm_heap_mark(heap, element->frame_proxy);
 
-	/* A form alone retains its cached live controls list across collection. */
+	/* A form and a fieldset keep their cached live controls list across collection. */
 	if (element->controls_collection != NULL)
 		vm_heap_mark(heap, &element->controls_collection->cell);
+
+	/* A control keeps the list of its labels a script asked for. */
+	if (element->control != NULL && element->control->labels_collection != NULL)
+		vm_heap_mark(heap, &element->control->labels_collection->cell);
 
 	/* A form's past names keep their names and elements. */
 	if (element->past_names != NULL) {

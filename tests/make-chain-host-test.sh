@@ -392,6 +392,7 @@ milliseconds() {
 # The makefiles of the tree need no chain: a make that looks for none (its
 # search may try no rule) prints the same, and takes about the same time.  The
 # names of temporary files end with a process number, which is not compared.
+# The diagnostics are compared by themselves, in "$goal.errors.txt".
 if [ -f "$ROOT/config.mk" ]; then
 	mkdir -p "$WORK/none" "$WORK/with"
 	cp "$SOURCE"/*.c "$SOURCE"/*.h "$WORK/none/"
@@ -409,15 +410,20 @@ $none" \
 		start=$(milliseconds)
 		(cd "$ROOT" && "$WORK/none/make" -n "$goal") >"$WORK/none/$goal" 2>"$WORK/none/$goal.err"
 		middle=$(milliseconds)
-		(cd "$ROOT" && "$WORK/with/make" -n "$goal") >"$WORK/with/$goal" 2>&1
+		(cd "$ROOT" && "$WORK/with/make" -n "$goal") >"$WORK/with/$goal" 2>"$WORK/with/$goal.err"
 		end=$(milliseconds)
 		sed "s,$WORK/none/make,MAKE,g; s/\.tmp\.[0-9][0-9]*/.tmp.PID/g; s/\.names\.[0-9][0-9]*/.names.PID/g; s/\.lists\.[0-9][0-9]*/.lists.PID/g" "$WORK/none/$goal" >"$WORK/none/$goal.txt"
 		sed "s,$WORK/with/make,MAKE,g; s/\.tmp\.[0-9][0-9]*/.tmp.PID/g; s/\.names\.[0-9][0-9]*/.names.PID/g; s/\.lists\.[0-9][0-9]*/.lists.PID/g" "$WORK/with/$goal" >"$WORK/with/$goal.txt"
+		sed "s,$WORK/none/make,MAKE,g" "$WORK/none/$goal.err" >"$WORK/none/$goal.errors.txt"
+		sed "s,$WORK/with/make,MAKE,g" "$WORK/with/$goal.err" >"$WORK/with/$goal.errors.txt"
 		without=$((middle - start))
 		with=$((end - middle))
 		lines=$(wc -l <"$WORK/with/$goal.txt")
 		if ! cmp "$WORK/none/$goal.txt" "$WORK/with/$goal.txt"; then
 			echo "FAIL: tree: -n $goal: the output differs"
+			FAILED=1
+		elif ! cmp "$WORK/none/$goal.errors.txt" "$WORK/with/$goal.errors.txt"; then
+			echo "FAIL: tree: -n $goal: the diagnostics differ"
 			FAILED=1
 		elif [ "$with" -gt $((without * 3 / 2 + 1000)) ]; then
 			echo "FAIL: tree: -n $goal: $with ms, $without ms without chains"

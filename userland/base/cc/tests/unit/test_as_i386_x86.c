@@ -354,8 +354,8 @@ test_refused(void)
 		/* A 64-bit field that holds a symbol in 64-bit code, and the Intel syntax. */
 		".code64\nmovabsq $ext, %rax", ".intel_syntax\nnop", ".intel_syntax noprefix\nnop", ".att_syntax noprefix\nnop", ".att_syntax bogus\nnop",
 
-		/* A prefix word twice, or with nothing to prefix. */
-		"rep rep nop", "repne rep nop", "lock lock addl $1, (%eax)", "lock", "rep lock", "lock rep",
+		/* A prefix word twice, or a lock prefix alone with a repeat. */
+		"rep rep nop", "repne rep nop", "lock lock addl $1, (%eax)", "rep lock", "lock rep",
 
 		/* A relocation through the table of procedures in 16-bit code, which has no 16-bit form. */
 		".code16\ncall ext@PLT", ".code16\njmp ext@PLT", ".code16\nmovw ext@GOT(%bx), %cx", ".code16\nmovw $ext@GOTOFF, %cx",
@@ -373,7 +373,7 @@ test_refused(void)
 		/* A move to the code segment register. */
 		"movw %ax, %cs", "movl %eax, %cs", "movw (%bx), %cs", ".code16\nmovw %ax, %cs", ".code16\nmovw (%bx), %cs",
 
-		/* A size prefix word of the size of the mode, twice, against the registers of the address or the size of the instruction, or before a lone lock. */
+		/* A size prefix word of the size of the mode, twice, against the registers of the address or the size of the instruction, or alone after lock. */
 		".code16\ndata16 nop", ".code16\naddr16 nop", "data32 nop", "addr32 nop", ".code16\ndata32 data16 nop",
 		".code16\naddr32 movw (%bx), %cx", "addr16 movl (%eax), %ecx", "data16 movl %eax, %ecx", "lock data32"
 	};
