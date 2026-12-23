@@ -207,7 +207,8 @@ kinds of output.
 With `-r` the linker joins its inputs into one relocatable object (a partial
 link), which keeps its relocations and undefined names for a later link. No
 shared object can be part of it, so `-l` finds archives only then, as in a
-static link.
+static link. `-s` leaves the debugging sections and the local symbols that no
+relocation names out of it; every name other objects can refer to stays.
 
 The linker does not read linker scripts: the layout is fixed. The one script it
 reads is a version script (`--version-script`), described next.

@@ -118,7 +118,7 @@ struct lk_options {
 	const char *runpath;		/* DT_RUNPATH, or NULL */
 	const char *entry;		/* default "_start"; NULL for a shared object without -e */
 	uint64_t stack_size;		/* PT_GNU_STACK p_memsz; default 0x100000 */
-	int strip;			/* -s: no .symtab / .strtab */
+	int strip;			/* -s: no .symtab / .strtab; in a relocatable output, no debugging sections and no local symbols it does not need */
 	int export_dynamic;		/* -E: every defined global of an executable goes into .dynsym */
 	int symbolic_functions;		/* -Bsymbolic-functions: a shared object's functions bind to themselves */
 	int symbolic;			/* -Bsymbolic: every symbol of a shared object binds to itself */

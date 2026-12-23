@@ -276,7 +276,9 @@ tools are not joined: the first input's one is kept.
 .PP
 Names are resolved as in any link.
 A name that no input defines stays undefined, and a common symbol stays common.
-Every local symbol of the inputs is kept, except that the section symbols of
+Every local symbol of the inputs is kept (but see
+.BR \-s ),
+except that the section symbols of
 one output section are made one symbol.
 A shared object among the inputs is an error, and
 .B \-l
@@ -285,11 +287,13 @@ Archive members are read as the options of
 .B \-\-whole\-archive
 say.
 The options that only affect an executable or a shared object
-.RB ( \-\-gc\-sections ,
-.BR \-\-version\-script ,
-.BR \-s )
+.RB ( \-\-gc\-sections
+and
+.BR \-\-version\-script )
 are accepted and have no effect on the contents.
-Sections for the debugger are joined like the others; the list of
+Sections for the debugger are joined like the others, unless
+.B \-s
+is given; the list of
 address-significant symbols
 .RB ( .llvm_addrsig )
 is dropped.
@@ -400,6 +404,20 @@ Do not write the symbol table
 and
 .BR .strtab )
 of the output.
+.IP
+A relocatable output keeps its symbol table, which a later link needs.
+There
+.B \-s
+leaves out the sections for the debugger
+.RB ( .debug* ,
+.BR .zdebug* ,
+.B .line
+and
+.BR .stab* ),
+the groups that hold nothing else, and the local symbols that no relocation and
+no group of the output names.
+Every global, weak, common and undefined name stays, except the ones defined in
+a section that is left out.
 .TP
 .BI \-L dir
 .TQ
