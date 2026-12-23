@@ -69,7 +69,7 @@ mutate tm3 '		process_stop_for_signal(signo, sequence, 1);
 ' '		if (signal_pending_unblocked(thread_current()))
 			return EINTR;
 		process_stop_for_signal(signo, sequence, 1);
-''		if (signal_pending_unblocked(thread_current()))
+' '		if (signal_pending_unblocked(thread_current()))
 			return EINTR;
 
 		/* SIGCONT does not necessarily foreground the group. */' '		/* SIGCONT does not necessarily foreground the group. */'
