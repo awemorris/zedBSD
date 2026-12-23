@@ -14816,6 +14816,20 @@ values_container_named(
 	return names != 0 && (!none || names == 1U);
 }
 
+/* Tells whether a token names a query container in an @container prelude: a word of container-name's other than none. */
+int
+css_container_name_word(
+	const struct css_token *token)
+{
+	int named;
+	int none;
+
+	/* The words container-name takes, without none. */
+	named = values_container_named(token, 1U);
+	none = css_ident_equal(token, "none");
+	return named && !none;
+}
+
 /* Parses the names of container-name: none, or one or more names, kept as one atom of them joined by spaces. */
 static int
 values_container_name(

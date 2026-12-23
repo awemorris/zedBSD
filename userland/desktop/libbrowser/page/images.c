@@ -1215,6 +1215,8 @@ images_media_env(
 	}
 	env->width = (float)page->viewport_width;
 	env->height = (float)page->viewport_height;
+	env->viewport_width = env->width;
+	env->viewport_height = env->height;
 }
 
 /* Tells whether an image type (a MIME type, with its parameters) is one the decoders read; an empty one is. */

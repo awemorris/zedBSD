@@ -2361,6 +2361,9 @@ struct css_media_env {
 	/* The font sizes em (ex, ch) and rem are measured against: the initial one for @media. */
 	float em;
 	float rem;
+	/* The viewport the viewport units are measured against: width and height themselves for @media. */
+	float viewport_width;
+	float viewport_height;
 };
 int css_media_text_matches(const uint16_t *units, size_t length, const struct css_media_env *env, int *matches);
 /*
@@ -2369,6 +2372,13 @@ int css_media_text_matches(const uint16_t *units, size_t length, const struct cs
  * Returns 0, or ENOMEM.
  */
 int css_media_text_canonical(const uint16_t *units, size_t length, struct wb_units *out, struct wb_vector *ends);
+/*
+ * Writes an @container prelude as CSSOM serializes it: for each query its
+ * name and then its condition (either may be empty), ", " after each part;
+ * ends (of size_t) gets where each part ends.  *valid is 0 for a prelude
+ * that drops its rule.  Returns 0, or ENOMEM.
+ */
+int css_container_text_canonical(const uint16_t *units, size_t length, struct wb_units *out, struct wb_vector *ends, int *valid);
 /* Reads a sizes attribute written as text and gives the width in pixels of the source size it names for the environment (0, or ENOMEM). */
 int css_sizes_text_width(const uint16_t *units, size_t length, const struct css_media_env *env, float *width);
 void css_engine_set_viewport(struct css_engine *engine, float width, float height);
@@ -2400,11 +2410,12 @@ void css_engine_container_use(const struct css_engine *engine, size_t index, con
 void css_engine_forget_styles(struct css_engine *engine);
 
 /*
- * Retires every kept style that asked for a query container whose size the lookup
- * now gives differently from the one the style was made with (a height only
- * counts for a container of both sizes; no container and an unknown size count
- * as none), and forgets the misses and the sizes used.  A retired style is
- * computed again and compared with the kept one.  Returns how many were retired.
+ * Retires every kept style that asked for a query container when a container
+ * among the ancestors it looked at differs now from what the style was made
+ * with (its type, its name, or its size as the lookup gives it; a height only
+ * counts for a container of both sizes, and an unknown size counts as none),
+ * and forgets the misses and the sizes used.  A retired style is computed
+ * again and compared with the kept one.  Returns how many were retired.
  */
 size_t css_engine_containers_retire(struct css_engine *engine, css_container_lookup lookup, void *context);
 
@@ -2686,8 +2697,8 @@ struct css_record_flag {
  *    follows such a value of the parent's, which a style without it does not
  *  - contained, container_missed: the style asked for a query container's size (and there may have been no container) /
  *    a container's size was not known (never set by a lane)
- *  - contained_width, contained_height: the size of the query container the style was made with (below 0: none, or none
- *    that was known; a height only for a container of both sizes)
+ *  - contained_reach, contained_key: how many of the element's ancestors the style's container questions looked at
+ *    (UINT32_MAX: all of them), and a hash of the containers among those as they were (their types, names and known sizes)
  *  - stop: CSS_STOP_*; anything but CSS_STOP_NONE means the style is not to be used
  *  - em_size: the font size the lengths in font-relative units were measured from (0: the style's own, as a style given
  *    from another element's is)
@@ -2702,8 +2713,8 @@ struct css_cascade_record {
 	int anchor_clear;
 	int takes;
 	int contained;
-	float contained_width;
-	float contained_height;
+	uint32_t contained_reach;
+	uint64_t contained_key;
 	int container_missed;
 	int stop;
 	float em_size;

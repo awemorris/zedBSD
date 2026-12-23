@@ -6,7 +6,7 @@
  */
 
 /*
- * Media queries: the lists of @media rules, of @import rules and of
+ * Media queries and @container preludes: the lists of @media rules, of @import rules and of
  * <link media> read into conditions on the viewport, and evaluated when an
  * element is styled (a sheet is parsed once and used at any size).
  *
@@ -16,6 +16,10 @@
  * that does not read is not all; a group that is no known feature, or whose
  * value the feature does not take, is unknown, and what is unknown at the
  * top is not true.
+ *
+ * An @container prelude is queries between commas too, each a container's
+ * name, a condition on its size (of the features a container has), or both;
+ * one that does not read drops its rule.
  *
  * The browser is a screen with a fine pointer that hovers and no wish for
  * reduced motion; the features that depend only on that are decided while
@@ -117,6 +121,12 @@ struct media_discrete {
 	const char *name;
 	const char *current;
 	const char *others[6];
+};
+
+/* One reading of a container's condition: the tables its features are of, and the axes they measure. */
+struct media_container_reading {
+	unsigned features;
+	unsigned axes;
 };
 
 /*
@@ -223,9 +233,11 @@ static const struct media_discrete media_discretes[] = {
 
 static int media_query(struct wb_arena *arena, const struct css_token *tokens, size_t count, unsigned features, struct css_media_query *query);
 static int media_type_query(struct wb_arena *arena, const struct css_token *tokens, size_t count, size_t index, unsigned features, struct css_media_query *query);
-static void media_condition_keep(struct css_media_query *query, const struct css_condition *condition, unsigned features);
 static int media_condition_holds(struct wb_arena *arena, const struct css_token *tokens, size_t count, const struct css_media_env *env, int *holds);
 static int media_leaf_read(void *context, struct wb_arena *arena, const struct css_token *tokens, size_t count, const void **leaf);
+static int media_container_item(struct wb_arena *arena, const struct css_token *tokens, size_t count, const struct css_token **name, const struct css_condition **condition, unsigned *axes);
+static int media_container_leaf_read(void *context, struct wb_arena *arena, const struct css_token *tokens, size_t count, const void **leaf);
+static unsigned media_feature_axes(int feature);
 static int media_feature_read(struct wb_arena *arena, const struct css_token *tokens, size_t count, unsigned features, struct css_media_test *test);
 static int media_value_first_read(struct wb_arena *arena, const struct css_token *tokens, size_t count, unsigned features, struct css_media_test *test);
 static int media_value_set(struct wb_arena *arena, const struct css_token *tokens, size_t count, unsigned features, struct css_media_test *test, int slot);
@@ -335,6 +347,179 @@ css_media_parse(
 	/* Succeeded: the list is read. */
 	*media = made;
 	return 0;
+}
+
+/*
+ * Reads an @container prelude into the parse's arena: queries between
+ * commas, each a container name, a condition on the container's size, or a
+ * name and a condition.  parent is the prelude it is nested in, or NULL.
+ * Returns 0, EINVAL for a prelude that drops its rule, or ENOMEM.
+ */
+int
+css_container_parse(
+	struct css_parse *parse,
+	const struct css_token *tokens,
+	size_t count,
+	const struct css_container *parent,
+	struct css_container **out)
+{
+	struct css_container *made;
+	struct css_container_query *queries;
+	struct css_container_query *query;
+	const struct css_token *name;
+	size_t start;
+	size_t index;
+	size_t commas;
+	int depth;
+	int error;
+
+	/* Counts the queries, which commas outside brackets separate. */
+	commas = 0;
+	depth = 0;
+	for (index = 0; index < count; index++) {
+		depth = media_depth_after(tokens[index].type, depth);
+		if (tokens[index].type == CSS_TOKEN_COMMA && depth == 0)
+			commas++;
+	}
+
+	/* The prelude and its queries. */
+	made = wb_arena_zalloc(parse->arena, sizeof(*made));
+	if (made == NULL)
+		return ENOMEM;
+	queries = wb_arena_zalloc(parse->arena, (commas + 1U) * sizeof(*queries));
+	if (queries == NULL)
+		return ENOMEM;
+	made->parent = parent;
+	made->queries = queries;
+
+	/* Reads each query between the commas. */
+	start = 0;
+	depth = 0;
+	for (index = 0; index <= count; index++) {
+		if (index < count) {
+			depth = media_depth_after(tokens[index].type, depth);
+			if (tokens[index].type != CSS_TOKEN_COMMA || depth != 0)
+				continue;
+		}
+
+		/* The query between start and index. */
+		query = &queries[made->count];
+		error = media_container_item(parse->arena, tokens + start, index - start, &name, &query->condition, &query->axes);
+		if (error != 0)
+			return error;
+
+		/* Its name, kept as an atom. */
+		if (name != NULL) {
+			query->name = css_atom_from_units(parse->heap, name->text, name->length);
+			if (query->name == NULL)
+				return ENOMEM;
+		}
+		made->count++;
+		start = index + 1U;
+	}
+
+	/* Succeeded: the prelude is read. */
+	*out = made;
+	return 0;
+}
+
+/* Tells whether a container query's condition is true of the container the environment describes. */
+int
+css_container_condition_holds(
+	const struct css_condition *condition,
+	const struct css_media_env *env)
+{
+	int value;
+
+	/* Unknown is not true. */
+	value = css_condition_value(condition, media_leaf_holds, (void *)env);
+	return value == 1;
+}
+
+/*
+ * Writes an @container prelude written as text as CSSOM serializes it (see
+ * css.h).  Returns 0, or ENOMEM.
+ */
+int
+css_container_text_canonical(
+	const uint16_t *units,
+	size_t length,
+	struct wb_units *out,
+	struct wb_vector *ends,
+	int *valid)
+{
+	struct wb_arena arena;
+	struct css_token *tokens;
+	const struct css_token *name;
+	const struct css_condition *condition;
+	unsigned axes;
+	size_t count;
+	size_t start;
+	size_t index;
+	size_t end;
+	int depth;
+	int error;
+
+	/* The tokens and the conditions live in a private arena. */
+	*valid = 0;
+	wb_arena_init(&arena, 1024);
+	error = css_tokenize(&arena, units, length, &tokens, &count);
+	if (error != 0)
+		goto cleanup;
+
+	/* The end-of-input token is not part of the prelude. */
+	if (count > 0)
+		count--;
+
+	/* Each query between the commas: its name, then its condition. */
+	start = 0;
+	depth = 0;
+	for (index = 0; index <= count; index++) {
+		if (index < count) {
+			depth = media_depth_after(tokens[index].type, depth);
+			if (tokens[index].type != CSS_TOKEN_COMMA || depth != 0)
+				continue;
+		}
+
+		/* A query that does not read drops the rule. */
+		error = media_container_item(&arena, tokens + start, index - start, &name, &condition, &axes);
+		if (error == EINVAL) {
+			error = 0;
+			goto cleanup;
+		}
+		if (error != 0)
+			goto cleanup;
+
+		/* The name as it was written. */
+		if (name != NULL)
+			error = css_serialize_ident_units(name->text, name->length, out);
+		if (error != 0)
+			goto cleanup;
+		end = out->length;
+		error = wb_vector_push(ends, &end);
+		if (error == 0)
+			error = media_write_ascii(", ", out);
+
+		/* The condition. */
+		if (error == 0 && condition != NULL)
+			error = media_write_condition(condition, units, out);
+		if (error != 0)
+			goto cleanup;
+		end = out->length;
+		error = wb_vector_push(ends, &end);
+		if (error == 0)
+			error = media_write_ascii(", ", out);
+		if (error != 0)
+			goto cleanup;
+		start = index + 1U;
+	}
+
+	/* Succeeded: every query read. */
+	*valid = 1;
+
+cleanup:
+	wb_arena_release(&arena);
+	return error;
 }
 
 /*
@@ -994,7 +1179,7 @@ media_query(
 		return error;
 
 	/* Succeeded: the query is its condition. */
-	media_condition_keep(query, condition, features);
+	query->condition = condition;
 	return 0;
 }
 
@@ -1059,21 +1244,8 @@ media_type_query(
 		return error;
 
 	/* Succeeded: the type and its condition. */
-	media_condition_keep(query, condition, features);
-	return 0;
-}
-
-/* Keeps a query's condition; a container's query with anything unknown in it never holds. */
-static void
-media_condition_keep(
-	struct css_media_query *query,
-	const struct css_condition *condition,
-	unsigned features)
-{
-	/* A query container's unknown is not weighed against the known parts. */
 	query->condition = condition;
-	if ((features & CSS_MEDIA_FEATURES_CONTAINER) != 0U && condition->unknown)
-		query->invalid = 1;
+	return 0;
 }
 
 /*
@@ -1148,6 +1320,103 @@ media_leaf_read(
 	/* Succeeded: the leaf is the test. */
 	*leaf = test;
 	return 0;
+}
+
+/*
+ * Reads one query of an @container prelude: an optional name and then an
+ * optional condition, at least one of them.  Returns 0, EINVAL for a query
+ * that drops its rule, or ENOMEM.
+ */
+static int
+media_container_item(
+	struct wb_arena *arena,
+	const struct css_token *tokens,
+	size_t count,
+	const struct css_token **name,
+	const struct css_condition **condition,
+	unsigned *axes)
+{
+	struct media_container_reading reading;
+	size_t index;
+	int negation;
+	int named;
+	int error;
+
+	/* An empty query is none. */
+	*name = NULL;
+	*condition = NULL;
+	*axes = 0U;
+	index = media_skip_space(tokens, count, 0);
+	if (index >= count)
+		return EINVAL;
+
+	/* A name goes first; not starts a condition. */
+	if (tokens[index].type == CSS_TOKEN_IDENT) {
+		negation = css_ident_equal(&tokens[index], "not");
+		if (!negation) {
+			named = css_container_name_word(&tokens[index]);
+			if (!named)
+				return EINVAL;
+			*name = &tokens[index];
+			index = media_skip_space(tokens, count, index + 1U);
+		}
+	}
+
+	/* A name alone. */
+	if (index >= count)
+		return 0;
+
+	/* The condition, whose features are a query container's. */
+	reading.features = CSS_MEDIA_FEATURES_CONTAINER;
+	reading.axes = 0U;
+	error = css_condition_parse(arena, tokens + index, count - index, 1, media_container_leaf_read, &reading, condition);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the condition and the axes it measures. */
+	*axes = reading.axes;
+	return 0;
+}
+
+/* Reads a feature of a container's condition, and notes the axes it measures. */
+static int
+media_container_leaf_read(
+	void *context,
+	struct wb_arena *arena,
+	const struct css_token *tokens,
+	size_t count,
+	const void **leaf)
+{
+	struct media_container_reading *reading;
+	const struct css_media_test *test;
+	int error;
+
+	/* The feature as @media reads one, from the container's table. */
+	reading = context;
+	error = media_leaf_read(&reading->features, arena, tokens, count, leaf);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the axes of the feature are the condition's too. */
+	test = *leaf;
+	reading->axes |= media_feature_axes(media_names[test->name].feature);
+	return 0;
+}
+
+/* Tells which axes of a container a feature measures. */
+static unsigned
+media_feature_axes(
+	int feature)
+{
+	/* The width is the inline size, the height the block size; a shape needs both. */
+	switch (feature) {
+	case MEDIA_FEATURE_WIDTH:
+		return CSS_CONTAINER_AXIS_INLINE;
+	case MEDIA_FEATURE_HEIGHT:
+		return CSS_CONTAINER_AXIS_BLOCK;
+	default:
+		return CSS_CONTAINER_AXIS_INLINE | CSS_CONTAINER_AXIS_BLOCK;
+	}
 }
 
 /* Reads what is inside a feature's parentheses in any of its forms. */
@@ -1325,6 +1594,8 @@ media_value_set(
 		memset(&probe, 0, sizeof(probe));
 		probe.width = 1.0f;
 		probe.height = 1.0f;
+		probe.viewport_width = 1.0f;
+		probe.viewport_height = 1.0f;
 		probe.em = CSS_MEDIA_EM_PIXELS;
 		probe.rem = CSS_MEDIA_EM_PIXELS;
 		error = media_value(tokens, count, kind, varies ? &probe : NULL, &value);
@@ -1569,6 +1840,8 @@ media_varies(
 	memset(&probe, 0, sizeof(probe));
 	probe.width = 1.0f;
 	probe.height = 1.0f;
+	probe.viewport_width = 1.0f;
+	probe.viewport_height = 1.0f;
 	probe.em = CSS_MEDIA_EM_PIXELS;
 	probe.rem = CSS_MEDIA_EM_PIXELS;
 	*varies = 0;
@@ -1582,11 +1855,8 @@ media_varies(
 		font = media_font_unit(&tokens[index]);
 
 		/* A viewport unit is one that only the environment gives. */
-		if (fixed != 0 && measured == 0) {
-			if ((features & CSS_MEDIA_FEATURES_CONTAINER) != 0U)
-				return EINVAL;
+		if (fixed != 0 && measured == 0)
 			*varies = 1;
-		}
 
 		/* A container's font is known only when it is measured. */
 		if (font && (features & CSS_MEDIA_FEATURES_CONTAINER) != 0U)
@@ -2146,13 +2416,13 @@ media_length_unit(
 		rest.length--;
 	}
 	if (css_ident_equal(&rest, "vw"))
-		scale = env->width;
+		scale = env->viewport_width;
 	else if (css_ident_equal(&rest, "vh"))
-		scale = env->height;
+		scale = env->viewport_height;
 	else if (css_ident_equal(&rest, "vmin"))
-		scale = env->width < env->height ? env->width : env->height;
+		scale = env->viewport_width < env->viewport_height ? env->viewport_width : env->viewport_height;
 	else if (css_ident_equal(&rest, "vmax"))
-		scale = env->width > env->height ? env->width : env->height;
+		scale = env->viewport_width > env->viewport_height ? env->viewport_width : env->viewport_height;
 	else
 		return EINVAL;
 	*value = number * scale / 100.0f;

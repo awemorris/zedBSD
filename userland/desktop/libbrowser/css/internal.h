@@ -1038,6 +1038,32 @@ struct css_media {
 	const struct css_media *parent;
 };
 
+/* The axes of a query container a condition measures. */
+#define CSS_CONTAINER_AXIS_INLINE	0x1U
+#define CSS_CONTAINER_AXIS_BLOCK	0x2U
+
+/*
+ * One query of an @container prelude: the container's name (NULL for any),
+ * the condition on its size (NULL for a name alone) and the axes the
+ * condition measures.  A condition with anything unknown in it never holds.
+ */
+struct css_container_query {
+	struct vm_string *name;
+	const struct css_condition *condition;
+	unsigned axes;
+};
+
+/*
+ * An @container prelude: one of its queries must hold, and so must the
+ * prelude it is nested in (parent, NULL at the top), each against a
+ * container of its own.
+ */
+struct css_container {
+	const struct css_container_query *queries;
+	size_t count;
+	const struct css_container *parent;
+};
+
 /*
  * What parsing a value needs: the heap the names are atoms of, and the
  * arena a calculation is kept in.
@@ -1046,6 +1072,8 @@ struct css_parse {
 	struct vm_heap *heap;
 	struct wb_arena *arena;
 };
+
+struct css_container;
 
 /*
  * A style rule: its selectors and its declarations (in the sheet's arena).
@@ -1056,8 +1084,8 @@ struct css_rule {
 	struct css_declaration *declarations;
 	size_t declaration_count;
 	const struct css_media *media;
-	/* The @container conditions the rule is in (NULL for none): the size of its element's nearest query container is what they test. */
-	const struct css_media *container;
+	/* The @container preludes the rule is in (NULL for none): what they ask of its element's query containers. */
+	const struct css_container *container;
 	/* The @scope the rule is in (NULL for none). */
 	const struct css_scope *scope;
 	/* The cascade layer the rule is in: its place from 1 in the sheet's list (css_sheet.layers), 0 for none. */
@@ -1486,6 +1514,9 @@ int css_condition_value(const struct css_condition *condition, css_condition_tes
 /* Media queries (media.c).  features is CSS_MEDIA_FEATURES_PAGE or CSS_MEDIA_FEATURES_CONTAINER. */
 int css_media_parse(struct wb_arena *arena, const struct css_token *tokens, size_t count, const struct css_media *parent, unsigned features, struct css_media **media);
 int css_media_matches(const struct css_media *media, const struct css_media_env *env);
+int css_container_parse(struct css_parse *parse, const struct css_token *tokens, size_t count, const struct css_container *parent, struct css_container **out);
+int css_container_condition_holds(const struct css_condition *condition, const struct css_media_env *env);
+int css_container_name_word(const struct css_token *token);
 
 /* Values (values.c). */
 int css_property_lookup(const struct css_token *name);

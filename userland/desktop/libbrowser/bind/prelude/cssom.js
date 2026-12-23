@@ -53,7 +53,7 @@
     }
     function trim(s) { return s.replace(/^[\s]+|[\s]+$/g, ''); }
     function collapse(s) { return trim(s.replace(/\s+/g, ' ')); }
-    // A media text with the parentheses its end leaves open closed, so that it can stand before a block; null when it cannot.
+    // A media or container prelude with the parentheses its end leaves open closed, so that it can stand before a block; null when it cannot.
     function closedMedia(t) {
       var c = t, n;
       for (n = 0; n < 40; n++) {
@@ -98,8 +98,8 @@
         i = m ? m[0].length : 1;
       }
       j = scanTo(src, i, '{;');
-      // An @media prelude is kept as written: a group of it that is no feature is written back as it was.
-      var keep = at === 'media' ? trim : collapse;
+      // An @media or @container prelude is kept as written: a group of it that is no feature is written back as it was.
+      var keep = at === 'media' || at === 'container' ? trim : collapse;
       if (j < 0) return { at: at, prelude: keep(src.slice(i)), body: null };
       if (src[j] === '{') {
         end = matchBlock(src, j);
@@ -277,7 +277,7 @@
         parsed = parseItems(text);
         if (parsed.length !== 1 || !parsed[0].rule && !parsed[0].decls) throw new DOMException('The input is not one supported CSS rule.', 'SyntaxError');
         rule = parsed[0].rule ? makeRule(parsed[0].rule, this._sheet, this) : null;
-        if (!rule) throw new DOMException('The input is not one supported CSS rule.', 'SyntaxError');
+        if (!rule || droppedRule(rule)) throw new DOMException('The input is not one supported CSS rule.', 'SyntaxError');
         this._children.splice(index, 0, rule);
         this._commit();
         return index;
@@ -326,9 +326,20 @@
     tag(CSSMediaRule, 'CSSMediaRule');
     class CSSSupportsRule extends CSSConditionRule { }
     tag(CSSSupportsRule, 'CSSSupportsRule');
+    // The queries of an @container prelude, each its name and its condition as CSSOM serializes them; null for one that drops the rule.
+    function containerQueries(prelude) {
+      var flat = native.containerQueries(prelude), out = [], i;
+      if (flat === null) return null;
+      for (i = 0; i + 1 < flat.length; i += 2) out.push([flat[i], flat[i + 1]]);
+      return out;
+    }
+    function droppedRule(rule) { return rule._kind === 'container' && native.containerQueries(rule._prelude) === null; }
     class CSSContainerRule extends CSSConditionRule {
-      get containerName() { var m = /^(?!\(|not\b|style\(|scroll-state\()([-\w\\]+)\s/.exec(this._prelude + ' '); return m ? m[1] : ''; }
-      get containerQuery() { var n = this.containerName; return n ? trim(this._prelude.slice(n.length)) : this._prelude; }
+      get conditionText() {
+        return (containerQueries(this._prelude) || []).map(function (q) { return q[0] !== '' && q[1] !== '' ? q[0] + ' ' + q[1] : q[0] + q[1]; }).join(', ');
+      }
+      get containerName() { var q = containerQueries(this._prelude) || []; return q.length === 1 ? q[0][0] : ''; }
+      get containerQuery() { var q = containerQueries(this._prelude) || []; return q.length === 1 ? q[0][1] : ''; }
     }
     tag(CSSContainerRule, 'CSSContainerRule');
     class CSSScopeRule extends CSSGroupingRule {
@@ -563,7 +574,7 @@
       return s.length;
     }
     function makeRule(src, sheet, parent) {
-      var r = parseRule(src), C = pickClass(r), rule = newRule(C), kind = r.at === null ? 'style' : r.at, items, i, own, seenRule;
+      var r = parseRule(src), C = pickClass(r), rule = newRule(C), kind = r.at === null ? 'style' : r.at, items, i, own, seenRule, child;
       hidden(rule, '_kind', kind);
       hidden(rule, '_sheet', sheet);
       hidden(rule, '_parent', parent || null);
@@ -581,7 +592,8 @@
         for (i = 0; i < items.length; i++) {
           if (items[i].rule) {
             seenRule = true;
-            rule._children.push(makeRule(items[i].rule, sheet, rule));
+            child = makeRule(items[i].rule, sheet, rule);
+            if (!droppedRule(child)) rule._children.push(child);
           } else if (C === CSSStyleRule && !seenRule) {
             own = items[i].decls;
             scratchStyle(rule, own);
@@ -655,8 +667,8 @@
           // fall through
         case 'media': case 'supports': case 'container': case 'scope': case 'starting-style': case 'keyframes': case '-webkit-keyframes':
           head = '@' + kind;
-          if (kind === 'media') {
-            var queries = rule.media.mediaText;
+          if (kind === 'media' || kind === 'container') {
+            var queries = kind === 'media' ? rule.media.mediaText : rule.conditionText;
             if (queries !== '') head += ' ' + (closedMedia(queries) || 'not all');
           } else if (kind === 'scope') {
             head += (rule._scope[0] !== null ? ' (' + rule._scope[0] + ')' : '') + (rule._scope[1] !== null ? ' to (' + rule._scope[1] + ')' : '');

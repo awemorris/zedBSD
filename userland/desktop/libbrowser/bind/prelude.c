@@ -194,6 +194,7 @@ static int prelude_transition_seen(struct vm_realm *realm, vm_value this_value, 
 static int prelude_media_matches(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_media_queries(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_media_query_array(struct vm_realm *realm, const struct wb_units *written, const struct wb_vector *ends, vm_value *result);
+static int prelude_container_queries(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_media_query_hook(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_viewport_exact(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_viewport_hook(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -5308,6 +5309,8 @@ bind_window_media_env(
 {
 	env->width = (float)window->viewport_exact_width;
 	env->height = (float)window->viewport_exact_height;
+	env->viewport_width = env->width;
+	env->viewport_height = env->height;
 	env->dark = window->dark;
 	env->resolution = (float)window->device_scale;
 	env->device_width = (float)window->screen_width;
@@ -5486,6 +5489,59 @@ prelude_media_query_array(
 
 cleanup:
 	vm_heap_remove_root(realm->heap, &root);
+	return status;
+}
+
+/*
+ * containerQueries(text): an @container prelude's queries, each as its name
+ * and its condition (either may be empty) one after the other in an array;
+ * null for a prelude that drops its rule.
+ */
+static int
+prelude_container_queries(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	const struct vm_string *text;
+	struct wb_units units;
+	struct wb_units written;
+	struct wb_vector ends;
+	vm_value argument;
+	size_t index;
+	int is_string;
+	int valid;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* The prelude. */
+	argument = js_argument(args, count, 0);
+	is_string = vm_value_is_string(argument);
+	if (!is_string)
+		return vm_throw_type_error(realm, "containerQueries: parameter 1 is not a string.");
+	text = (const struct vm_string *)vm_value_as_cell(argument);
+
+	/* The text as UTF-16 units. */
+	wb_units_init(&units);
+	wb_units_init(&written);
+	wb_vector_init(&ends, sizeof(size_t));
+	status = 0;
+	for (index = 0; status == 0 && index < text->length; index++)
+		status = wb_units_append_code_point(&units, vm_string_at(text, index));
+
+	/* The queries written again, their parts as an array of strings. */
+	valid = 0;
+	if (status == 0)
+		status = css_container_text_canonical(units.data, units.length, &written, &ends, &valid);
+	*result = VM_VALUE_NULL;
+	if (status == 0 && valid)
+		status = prelude_media_query_array(realm, &written, &ends, result);
+	wb_vector_release(&ends);
+	wb_units_release(&written);
+	wb_units_release(&units);
 	return status;
 }
 
@@ -9406,6 +9462,10 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "mediaQueries", 1, prelude_media_queries, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "mediaQueries", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "containerQueries", 1, prelude_container_queries, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "containerQueries", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "sheetMedia", 1, prelude_sheet_media, NULL, &function);
 	if (status == 0)
