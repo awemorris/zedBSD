@@ -818,6 +818,10 @@ struct bind_host {
 	void (*scroll_to)(void *context, double x, double y);
 	/* Has the content a node is in shown where content-visibility auto skips it, before a scroll brings the node into view (may be NULL). */
 	void (*scroll_reveal)(void *context, struct dom_node *node);
+	/* Puts the place (the element's pixels; axes: 1 across, 2 down) a script scrolls an element to on a snap position of it; relative: the script gave a distance (may be NULL). */
+	int (*snap_place)(void *context, struct dom_element *scroller, double *x, double *y, unsigned axes, int relative);
+	/* Brings a scroller that snaps to rest once the person's input has stopped (may be NULL). */
+	int (*scroll_rest)(void *context, struct dom_node *target);
 	/* The animation frames of a round of timers ran their callbacks: the rendering update after the last of them happens (may be NULL). */
 	void (*rendering)(void *context);
 	/* Whether a round of timers should end now, its rest left for the next round (an input waits; may be NULL: never). */
@@ -1232,10 +1236,12 @@ int bind_image_update_waits(const struct dom_element *element);
 /* Fills what a media query of the window is tested against (its viewport, color scheme, resolution, screen and scripting). */
 struct css_media_env;
 void bind_window_media_env(const struct bind_window *window, struct css_media_env *env);
-/* A document's viewport (the document node) or an element was scrolled; user: by the user (its scrollend waits until the scrolls settle). 0 or ENOMEM. */
+/* A document's viewport (the document node) or an element was scrolled; user: by the user (its scrollend waits until the scrolls settle), 2 for a scroller that snaps, which comes to rest then (bind_host.scroll_rest). 0 or ENOMEM. */
 int bind_note_scroll(struct dom_node *target, int user);
 /* The page moved a document's or an element's scroll itself (to keep what it shows in place or within its range): as a script's scroll, but one of the user's under way goes on. 0 or ENOMEM. */
 int bind_note_scroll_kept(struct dom_node *target);
+/* The person's input on a scroller that snaps was held where it is: the wait for it to settle starts again. */
+void bind_note_scroll_held(struct dom_node *target);
 /* Asks for a rendering update when an IntersectionObserver watches something in the window and none runs (the scroll, the layout or the document changed). 0 or ENOMEM. */
 int bind_intersection_note(struct bind_window *window);
 /* Asks for a rendering update when an IntersectionObserver or a ResizeObserver watches something in the window and none runs (the layout or the document changed). 0 or ENOMEM. */

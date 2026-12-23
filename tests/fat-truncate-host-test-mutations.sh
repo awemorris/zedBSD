@@ -61,13 +61,13 @@ fi
 CHECK='	if (!last && !valid)
 		return EIO;
 
-	/* The kept part'
+	file->size = size;'
 
 # M1: a chain that goes on past the last kept cluster is refused.
 mutate M1 "$CHECK" '	if (!(last && !valid))
 		return EIO;
 
-	/* The kept part'
+	file->size = size;'
 # M2: the last kept cluster does not become the end of its chain.
 mutate M2 'result = fat_raw_set_cluster(file->mount, keep,
 					     fat_raw_end_of_chain(fat));' 'result = 0;'
@@ -75,6 +75,24 @@ mutate M2 'result = fat_raw_set_cluster(file->mount, keep,
 mutate M3 'result = fat_raw_free_chain(file->mount, tail);' 'result = 0;'
 # M4: a length that ends on a cluster boundary keeps one cluster more.
 mutate M4 'keep_index = ((uint32_t)size - 1U) / cluster_bytes;' 'keep_index = (uint32_t)size / cluster_bytes;'
+# M5: a tail that could not be joined back on does not keep the shorter record.
+mutate M5 '		if (rollback == 0) {
+			rollback = fat_raw_restore_directory(file, old_first,' '		if (rollback != EROFS) {
+			rollback = fat_raw_restore_directory(file, old_first,'
+# M6: the tail that could not be freed is not joined back on.
+mutate M6 'rollback = fat_raw_set_cluster(file->mount, keep, tail);' 'rollback = 0;'
+# M7: the record of a truncate that failed is not put back.
+mutate M7 '		/* Puts the record back; the chain is still whole. */
+		rollback = fat_raw_restore_directory(file, old_first, old_size,
+			old_directory_dirty);' '		rollback = 0;'
+# M8: the chain is cut before the shorter record is on the volume.
+mutate M8 '	result = fat_raw_flush_file(file);
+
+	/* The kept part of the chain' '	result = last ? 0 : fat_raw_set_cluster(file->mount, keep, fat_raw_end_of_chain(fat));
+	if (result == 0)
+		result = fat_raw_flush_file(file);
+
+	/* The kept part of the chain'
 
 echo "fat-truncate-host-test-mutations: $((n - survived)) of $n killed"
 [ "$survived" -eq 0 ]
