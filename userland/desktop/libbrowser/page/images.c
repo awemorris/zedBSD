@@ -319,6 +319,7 @@ static const struct bind_origin *images_element_origin(const struct page *page, 
 static struct bind_window *images_element_window(const struct page *page, const struct dom_element *element);
 static int images_load(struct page *page, const struct dom_element *element);
 static int images_lazy_waits(const struct page *page, const struct dom_element *element, int update);
+static int images_has_source(const struct dom_element *element);
 static const struct img_bitmap *images_svg(struct page *page, struct css_engine *css, const struct dom_element *element, const struct css_style *style);
 static int images_fetch(struct page *page, const char *location, int mode, const struct bind_origin *requester, int policy, struct bind_window *window, const char *initiator, struct page_image **loaded);
 static void images_origin_record(struct page_image *image, const char *final_url, const char *headers, size_t headers_length);
@@ -856,9 +857,12 @@ images_element(
 
 	/*
 	 * An HTML <img> loads its source (not again while it is watched since the last layout loaded it).  One whose change
-	 * the queued microtask takes up is left to it, so that what the script sets after counts.
+	 * the queued microtask takes up is left to it, so that what the script sets after counts.  One with nothing to choose
+	 * from, not watched and with no change to take up, has nothing to load and no event to fire (a source set later
+	 * queues its change).
 	 */
-	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_IMG && !bind_image_update_waits(element)) {
+	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_IMG && !bind_image_update_waits(element) &&
+	    (element->image_watched || element->image_update_queued || images_has_source(element))) {
 		/* One with loading=lazy waits until it comes near the viewport. */
 		if (images_lazy_waits(page, element, 0))
 			page->images_lazy_pending++;
@@ -4248,10 +4252,16 @@ images_lazy_waits(
 		return 0;
 
 	/* Something to load. */
-	if (dom_attribute_ascii(element, "src") == NULL && dom_attribute_ascii(element, "srcset") == NULL &&
-	    (element->node.parent == NULL || !dom_element_is(element->node.parent, DOM_NS_HTML, DOM_TAG_PICTURE)))
-		return 0;
-	return 1;
+	return images_has_source(element);
+}
+
+/* Tells whether an <img> has a source to choose from: a src or srcset attribute, or a <picture> it is in. */
+static int
+images_has_source(
+	const struct dom_element *element)
+{
+	return dom_attribute_ascii(element, "src") != NULL || dom_attribute_ascii(element, "srcset") != NULL ||
+	    (element->node.parent != NULL && dom_element_is(element->node.parent, DOM_NS_HTML, DOM_TAG_PICTURE));
 }
 
 /*
