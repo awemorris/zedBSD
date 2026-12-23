@@ -590,6 +590,23 @@ test_parse_traditional(void)
 	CHECK_I64(session.options.link_kind, CCD_LINK_STATIC);
 	CHECK_U64(session.options.operands.count, 1);
 	session_stop(&session);
+
+	/* -ffreestanding asks for __STDC_HOSTED__ 0, and the last of it and -fhosted wins. */
+	session_start(&session, CCD_UTILITY_CC);
+	status = session_parse(&session, "a.c");
+	CHECK_I64(status, 0);
+	CHECK_I64(session.options.freestanding, 0);
+	session_stop(&session);
+	session_start(&session, CCD_UTILITY_CC);
+	status = session_parse(&session, "-ffreestanding a.c");
+	CHECK_I64(status, 0);
+	CHECK_I64(session.options.freestanding, 1);
+	session_stop(&session);
+	session_start(&session, CCD_UTILITY_CC);
+	status = session_parse(&session, "-ffreestanding -fhosted a.c");
+	CHECK_I64(status, 0);
+	CHECK_I64(session.options.freestanding, 0);
+	session_stop(&session);
 	session_start(&session, CCD_UTILITY_CC);
 	status = session_parse(&session, "-static -shared -pie a.c");
 	CHECK_I64(status, 0);

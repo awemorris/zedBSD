@@ -136,6 +136,7 @@ struct pp_options {
 	long source_epoch;		/* seconds since 1970-01-01 UTC */
 	int openmp;			/* -fopenmp: #pragma omp lines go to the front end as PRAGMA_BEGIN ... PRAGMA_END with their macros expanded, and _OPENMP is predefined as 200505 ([OMP52] 3.1, 3.2); 0 by default */
 	int loop_pragmas;		/* #pragma ivdep, vector, novector, simd and GCC ivdep, unroll, novector go to the front end unexpanded; 0 by default (the Fortran and loop optimization work turns it on) */
+	int freestanding;		/* -ffreestanding: __STDC_HOSTED__ is 0 in place of 1 (C17 4p6, 6.10.8.1p1); 0 by default */
 	int no_system_predefines;	/* -undef: of the predefined macros only __STDC__, the standard's own and __ASSEMBLER__ are defined */
 	int keep_comments;		/* -C: the comments of text lines come out of pp_next as PP_TOKEN_COMMENT; for pp_write_text only */
 	int warn_unknown_pragmas;	/* -Wunknown-pragmas: warn once per pragma line that is neither passed on nor known (once); 0 by default; never for a line in a system header */

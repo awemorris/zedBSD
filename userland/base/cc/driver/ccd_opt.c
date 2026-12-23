@@ -65,6 +65,8 @@ enum flag_action {
 	FLAG_NO_OPENMP,
 	FLAG_INLINE,
 	FLAG_NO_INLINE,
+	FLAG_FREESTANDING,
+	FLAG_HOSTED,
 	FLAG_WARN_UNKNOWN_PRAGMAS,
 	FLAG_NO_WARN_UNKNOWN_PRAGMAS,
 	FLAG_NO_DEBUG,
@@ -269,6 +271,8 @@ static const struct flag_entry flag_table[] = {
 	{ "-fno-openmp", FLAG_NO_OPENMP },
 	{ "-finline", FLAG_INLINE },
 	{ "-fno-inline", FLAG_NO_INLINE },
+	{ "-ffreestanding", FLAG_FREESTANDING },
+	{ "-fhosted", FLAG_HOSTED },
 	{ "-Wunknown-pragmas", FLAG_WARN_UNKNOWN_PRAGMAS },
 	{ "-Wno-unknown-pragmas", FLAG_NO_WARN_UNKNOWN_PRAGMAS }
 };
@@ -1315,6 +1319,12 @@ apply_flag(
 		break;
 	case FLAG_NO_INLINE:
 		options->no_inline = 1;
+		break;
+	case FLAG_FREESTANDING:
+		options->freestanding = 1;
+		break;
+	case FLAG_HOSTED:
+		options->freestanding = 0;
 		break;
 	case FLAG_WARN_UNKNOWN_PRAGMAS:
 		options->warn_unknown_pragmas = 1;

@@ -590,6 +590,7 @@ static void set_date_time(struct pp_state *pp);
 static void pop_source(struct pp_state *pp);
 static void install_standard_predefines(struct pp_state *pp);
 static void install_c99_predefines(struct pp_state *pp);
+static void install_hosted_predefine(struct pp_state *pp);
 static int apply_pragma_operator(struct pp_state *pp, const struct pp_token *name);
 static int apply_pragma_operator_body(struct pp_state *pp, const struct pp_token *name);
 static enum pragma_class classify_pragma(const struct pp_state *pp, const struct pp_token *tokens, size_t count);
@@ -2747,9 +2748,9 @@ install_standard_predefines(
 	if (pp->options->openmp != 0)
 		pp_define_option(pp, "_OPENMP=200505", 0);
 
-	/* C90 has no edition macro, but says it is hosted like the later standards. */
+	/* C90 has no edition macro, but says whether it is hosted like the later standards. */
 	if (pp->options->standard == PP_STD_C89) {
-		pp_define_option(pp, "__STDC_HOSTED__=1", 0);
+		install_hosted_predefine(pp);
 		return;
 	}
 
@@ -2790,8 +2791,8 @@ install_c99_predefines(
 	else
 		pp_define_option(pp, "__STDC_VERSION__=199901L", 0);
 
-	/* A hosted implementation says so. */
-	pp_define_option(pp, "__STDC_HOSTED__=1", 0);
+	/* A hosted implementation says so, a freestanding one (-ffreestanding) says it is not. */
+	install_hosted_predefine(pp);
 
 	/* C11 and later state that char16_t and char32_t literals are UTF-16 and UTF-32. */
 	if (pp->options->standard >= PP_STD_C11) {
@@ -2806,6 +2807,24 @@ install_c99_predefines(
 		pp_define_option(pp, "__STDC_EMBED_EMPTY__=2", 0);
 		pp_define_option(pp, "__BITINT_MAXWIDTH__=64", 0);
 	}
+}
+
+/*
+ * Installs __STDC_HOSTED__: 1 for the hosted implementation, 0 when
+ * -ffreestanding asked for a freestanding one.
+ *
+ * Values referenced: [C17] 4p6 and 6.10.8.1p1 (__STDC_HOSTED__ is 1 if the
+ * implementation is a hosted implementation and 0 if it is not).
+ */
+static void
+install_hosted_predefine(
+	struct pp_state *pp)
+{
+	/* The freestanding program has only the freestanding headers and no library. */
+	if (pp->options->freestanding != 0)
+		pp_define_option(pp, "__STDC_HOSTED__=0", 0);
+	else
+		pp_define_option(pp, "__STDC_HOSTED__=1", 0);
 }
 
 /*
