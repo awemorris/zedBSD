@@ -62,6 +62,14 @@ The caller needs write and search permission on the directory that receives
 The old and the new name must be on the same mounted file system.
 A directory cannot be linked.
 .PP
+No link is made under a
+.I newpath
+that ends in a slash: the call fails with
+.B ENOENT
+when the name is free and with
+.B EEXIST
+when it is taken.
+.PP
 Unless the caller is the superuser or owns the file,
 .I oldpath
 must name a regular file without the set-user-ID or set-group-ID bit that the
@@ -92,7 +100,7 @@ nor an open descriptor.
 .TP
 .B EEXIST
 .I newpath
-is covered by a mounted file system.
+is covered by a mounted file system, or ends in a slash and exists.
 A
 .I newpath
 that already exists is otherwise reported by the file system.
@@ -123,7 +131,9 @@ A path does not fit in 256 bytes including the terminating null byte, or a
 component is longer than 255 bytes.
 .TP
 .B ENOENT
-A component of a path does not exist, or a path is empty.
+A component of a path does not exist, or a path is empty, or
+.I newpath
+ends in a slash and does not exist.
 .TP
 .B ENOTDIR
 A component of a path other than the last is not a directory, or the parent of
