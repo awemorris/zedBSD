@@ -75,6 +75,7 @@ enum rt_kind {
 	RK_I8U,					/* 0 to 255 (a shift count, the operand of int) */
 	RK_I64,					/* any 64-bit value */
 	RK_REL,					/* a branch target with a symbol */
+	RK_REL8,				/* the same with a displacement of one byte (the loops) */
 	RK_CL,					/* the register %cl */
 	RK_ST0,					/* %st */
 	RK_STI,					/* %st(i) */
@@ -87,7 +88,7 @@ enum rt_kind {
 struct rt_form {
 	char mnemonic[16];
 	int lock;
-	int segment_ok;			/* a memory operand may carry the %fs: segment */
+	int segment_ok;			/* a memory operand may carry a segment */
 	unsigned count;
 	unsigned kinds[3];
 };
@@ -296,7 +297,66 @@ static const struct dec_vector known_vectors[] = {
 	{ "0F AE F0", "mfence", "MFENCE = 0F AE F0" },
 	{ "64 48 8B 04 25 00 00 00 00", "movq %fs:0, %rax", "64 is the FS segment override; REX.W 8B /r; SIB 25: absolute disp32 0" },
 	{ "64 48 8B 00", "movq %fs:0(%rax), %rax", "64 REX.W 8B /r; ModRM 00 000 000" },
-	{ "64 F0 48 01 03", "lock addq %rax, %fs:0(%rbx)", "the prefixes F0 and 64 in either order" }
+	{ "64 F0 48 01 03", "lock addq %rax, %fs:0(%rbx)", "the prefixes F0 and 64 in either order" },
+	{ "F0 48 0F C7 0B", "lock cmpxchg16b 0(%rbx)", "CMPXCHG16B m128 = REX.W 0F C7 /1; ModRM 00 001 011" },
+	{ "0F C7 0B", "cmpxchg8b 0(%rbx)", "CMPXCHG8B m64 = 0F C7 /1" },
+	{ "F0 0F BA 2B 07", "lock btsl $7, 0(%rbx)", "BTS r/m32,imm8 = 0F BA /5 ib; ModRM 00 101 011" },
+	{ "F0 48 0F B3 03", "lock btrq %rax, 0(%rbx)", "BTR r/m64,r64 = REX.W 0F B3 /r" },
+	{ "F0 F7 13", "lock notl 0(%rbx)", "NOT r/m32 = F7 /2; ModRM 00 010 011" },
+	{ "F0 F6 1B", "lock negb 0(%rbx)", "NEG r/m8 = F6 /3" },
+	{ "F0 11 03", "lock adcl %eax, 0(%rbx)", "ADC r/m32,r32 = 11 /r" },
+
+	/* Carry arithmetic, rotates, double shifts, multiplication. */
+	{ "48 11 D1", "adcq %rdx, %rcx", "ADC r/m64,r64 = REX.W 11 /r; ModRM 11 010 001" },
+	{ "83 D0 00", "adcl $0, %eax", "ADC r/m32,imm8 = 83 /2 ib; ModRM 11 010 000" },
+	{ "48 19 C0", "sbbq %rax, %rax", "SBB r/m64,r64 = REX.W 19 /r" },
+	{ "48 83 DA 00", "sbbq $0, %rdx", "SBB r/m64,imm8 = REX.W 83 /3 ib; ModRM 11 011 010" },
+	{ "66 C1 C0 08", "rolw $8, %ax", "ROL r/m16,imm8 = 66 C1 /0 ib" },
+	{ "48 D3 C8", "rorq %cl, %rax", "ROR r/m64,CL = REX.W D3 /1; ModRM 11 001 000" },
+	{ "48 0F A4 C2 03", "shldq $3, %rax, %rdx", "SHLD r/m64,r64,imm8 = REX.W 0F A4 /r ib; reg rax, rm rdx" },
+	{ "48 0F AD D0", "shrdq %cl, %rdx, %rax", "SHRD r/m64,r64,CL = REX.W 0F AD /r; reg rdx, rm rax" },
+	{ "48 F7 E1", "mulq %rcx", "MUL r/m64 = REX.W F7 /4; ModRM 11 100 001" },
+	{ "F6 23", "mulb 0(%rbx)", "MUL r/m8 = F6 /4" },
+	{ "F7 E9", "imull %ecx", "IMUL r/m32 = F7 /5" },
+
+	/* Bits, conditional moves, the byte swap. */
+	{ "48 0F A3 C1", "btq %rax, %rcx", "BT r/m64,r64 = REX.W 0F A3 /r" },
+	{ "0F BA E0 1F", "btl $31, %eax", "BT r/m32,imm8 = 0F BA /4 ib; ModRM 11 100 000" },
+	{ "0F BA F8 09", "btcl $9, %eax", "BTC r/m32,imm8 = 0F BA /7 ib" },
+	{ "48 0F BC C7", "bsfq %rdi, %rax", "BSF r64,r/m64 = REX.W 0F BC /r: reg rax, rm rdi" },
+	{ "0F BD 07", "bsrl 0(%rdi), %eax", "BSR r32,r/m32 = 0F BD /r" },
+	{ "48 0F 44 C1", "cmoveq %rcx, %rax", "CMOVE r64,r/m64 = REX.W 0F 44 /r" },
+	{ "66 0F 4C 03", "cmovlw 0(%rbx), %ax", "CMOVL r16,r/m16 = 66 0F 4C /r" },
+	{ "49 0F C9", "bswapq %r9", "BSWAP r64 = REX.W 0F C8+rd; REX.B makes 1 r9" },
+	{ "0F C8", "bswapl %eax", "BSWAP r32 = 0F C8+rd" },
+
+	/* Control: the loops, the traps, the flags, and the return with a repeat prefix. */
+	{ "E2 FE", "loop rel(-2)", "LOOP rel8 = E2 cb" },
+	{ "E1 05", "loope rel(5)", "LOOPE rel8 = E1 cb" },
+	{ "E0 05", "loopne rel(5)", "LOOPNE rel8 = E0 cb" },
+	{ "E3 05", "jrcxz rel(5)", "JRCXZ rel8 = E3 cb" },
+	{ "CC", "int3", "INT3 = CC" },
+	{ "F5", "cmc", "CMC = F5" },
+	{ "F8", "clc", "CLC = F8" },
+	{ "F9", "stc", "STC = F9" },
+	{ "F3 C3", "rep ret", "F3 before RET = C3, which the processor ignores" },
+	{ "8F 00", "popq 0(%rax)", "POP r/m64 = 8F /0; 64-bit by default" },
+	{ "41 8F 45 08", "popq 8(%r13)", "8F /0; ModRM 01 000 101 with REX.B: r13, disp8 08" },
+
+	/* The moves of a quadword within the vector registers. */
+	{ "F3 0F 7E C1", "movq %xmm1, %xmm0", "MOVQ xmm1,xmm2/m64 = F3 0F 7E /r: reg xmm0, rm xmm1" },
+	{ "66 0F D6 03", "movq %xmm0, 0(%rbx)", "MOVQ xmm2/m64,xmm1 = 66 0F D6 /r" },
+
+	/* The segments and the 32-bit addresses. */
+	{ "26 8B 07", "movl %es:0(%rdi), %eax", "26 is the ES segment override" },
+	{ "2E 48 8B 07", "movq %cs:0(%rdi), %rax", "2E is the CS segment override" },
+	{ "36 8B 45 08", "movl %ss:8(%rbp), %eax", "36 is the SS segment override" },
+	{ "3E 89 07", "movl %eax, %ds:0(%rdi)", "3E is the DS segment override" },
+	{ "65 48 8B 04 25 10 00 00 00", "movq %gs:16, %rax", "65 is the GS segment override; SIB 25: absolute disp32" },
+	{ "67 8B 00", "movl 0(%eax), %eax", "67 makes the address 32 bits: the base is eax" },
+	{ "67 41 8B 44 88 04", "movl 4(%r8d,%ecx,4), %eax", "67, REX.B; ModRM 01 000 100; SIB 10 001 000: scale 4, index ecx, base r8d" },
+	{ "67 8B 05 08 00 00 00", "movl 8(%eip), %eax", "67 with ModRM 05: EIP + disp32" },
+	{ "67 65 8B 03", "movl %gs:0(%ebx), %eax", "67 and 65 together" }
 };
 
 /*
@@ -343,6 +403,16 @@ static const struct dec_vector alternative_vectors[] = {
 	{ "89 C3", "movl %eax, %ebx", "89 /r; reg eax, rm ebx" },
 	{ "87 D8", "xchgl %ebx, %eax", "XCHG r/m32,r32 = 87 /r with two registers: reg ebx, rm eax" },
 	{ "48 8D 00", "leaq 0(%rax), %rax", "LEA with a base only" },
+	{ "13 C3", "adcl %ebx, %eax", "ADC r32,r/m32 = 13 /r" },
+	{ "15 00 01 00 00", "adcl $256, %eax", "ADC EAX,imm32 = 15 id" },
+	{ "1C 01", "sbbb $1, %al", "SBB AL,imm8 = 1C ib" },
+	{ "D1 D0", "rcll $1, %eax", "RCL r/m32,1 = D1 /2" },
+	{ "48 D1 D8", "rcrq $1, %rax", "RCR r/m64,1 = REX.W D1 /3" },
+	{ "91", "xchgl %ecx, %eax", "XCHG EAX,r32 = 90+rd" },
+	{ "48 93", "xchgq %rbx, %rax", "XCHG RAX,r64 = REX.W 90+rd" },
+	{ "41 90", "xchgl %r8d, %eax", "90 with REX.B: r8d" },
+	{ "66 97", "xchgw %di, %ax", "XCHG AX,r16 = 66 90+rw" },
+	{ "8F C0", "popq %rax", "8F /0 with a register" },
 	{ "6A 00", NULL, "PUSH imm8 is not in the subset" }
 };
 
@@ -395,10 +465,10 @@ test_dec_known_bytes(void)
 static void
 test_dec_alternative_forms(void)
 {
-	static const char *const alu_stems[8] = { "add", "or", NULL, NULL, "and", "sub", "xor", "cmp" };
-	static const char *const group1_stems[8] = { "add", "or", NULL, NULL, "and", "sub", "xor", "cmp" };
-	static const char *const shift_stems[8] = { NULL, NULL, NULL, NULL, "shl", "shr", NULL, "sar" };
-	static const char *const unary_stems[8] = { "test", NULL, "not", "neg", NULL, NULL, "div", "idiv" };
+	static const char *const alu_stems[8] = { "add", "or", "adc", "sbb", "and", "sub", "xor", "cmp" };
+	static const char *const group1_stems[8] = { "add", "or", "adc", "sbb", "and", "sub", "xor", "cmp" };
+	static const char *const shift_stems[8] = { "rol", "ror", "rcl", "rcr", "shl", "shr", NULL, "sar" };
+	static const char *const unary_stems[8] = { "test", NULL, "not", "neg", "mul", "imul", "div", "idiv" };
 	unsigned char bytes[INSTRUCTION_SIZE];
 	char text[TEXT_SIZE];
 	unsigned index;
@@ -490,7 +560,7 @@ test_dec_alternative_forms(void)
 		check_built(bytes, 6, NULL);
 	}
 
-	/* Group 1 (80, 81, 83): the operation is the /digit of the ModRM byte; ADC and SBB are not in the subset. */
+	/* Group 1 (80, 81, 83): the operation is the /digit of the ModRM byte. */
 	for (digit = 0;
 	     digit < 8;
 	     digit++) {
@@ -511,7 +581,7 @@ test_dec_alternative_forms(void)
 		sprintf(text, "%sl $-1, %%eax", group1_stems[digit] == NULL ? "" : group1_stems[digit]);
 		check_built(bytes, 3, group1_stems[digit] == NULL ? NULL : text);
 
-		/* Lock with a memory operand: every operation but CMP (and not the two outside the subset). */
+		/* Lock with a memory operand: every operation but CMP. */
 		bytes[0] = 0xF0;
 		bytes[1] = 0x83;
 		bytes[2] = (unsigned char)(0x03 | (digit << 3));
@@ -530,7 +600,7 @@ test_dec_alternative_forms(void)
 		check_built(bytes, 7, (group1_stems[digit] == NULL || digit == 7) ? NULL : text);
 	}
 
-	/* Group 2: SHL (/4), SHR (/5), SAR (/7) by Ib (C0, C1), by 1 (D0, D1) and by CL (D2, D3); the rotates are not in the subset. */
+	/* Group 2: ROL (/0), ROR (/1), RCL (/2), RCR (/3), SHL (/4), SHR (/5), SAR (/7) by Ib (C0, C1), by 1 (D0, D1) and by CL (D2, D3); /6 is not in the subset. */
 	for (digit = 0;
 	     digit < 8;
 	     digit++) {
@@ -556,7 +626,7 @@ test_dec_alternative_forms(void)
 		check_built(bytes, 2, shift_stems[digit] == NULL ? NULL : text);
 	}
 
-	/* Group 3 (F6, F7): TEST with an immediate (/0), NOT (/2), NEG (/3); DIV (/6) and IDIV (/7) of 32 and 64 bits only; /1 is reserved and the one-operand MUL and IMUL are not in the subset. */
+	/* Group 3 (F6, F7): TEST with an immediate (/0), NOT (/2), NEG (/3), MUL (/4), IMUL (/5); DIV (/6) and IDIV (/7) of 32 and 64 bits only; /1 is reserved. */
 	for (digit = 0;
 	     digit < 8;
 	     digit++) {
@@ -564,7 +634,7 @@ test_dec_alternative_forms(void)
 		bytes[0] = 0xF6;
 		bytes[2] = 0x05;
 		sprintf(text, "%sb %s%%al", unary_stems[digit] == NULL ? "" : unary_stems[digit], digit == 0 ? "$5, " : "");
-		if (digit >= 4)
+		if (digit >= 6)
 			check_built(bytes, digit == 0 ? 3 : 2, NULL);
 		else
 			check_built(bytes, digit == 0 ? 3 : 2, unary_stems[digit] == NULL ? NULL : text);
@@ -718,12 +788,23 @@ test_dec_prefixes(void)
 	check_refused("F0 39 03");
 	check_refused("F0 48 8B 03");
 	check_refused("F0 90");
-	check_refused("F0 F7 13");
-	check_refused("F0 F7 1B");
-	check_refused("F0 F6 1B");
+	check_refused("F0 F7 D0");
+	check_refused("F0 F7 23");
+	check_refused("F0 0F A3 03");
+	check_refused("F0 0F BA 23 01");
+	check_refused("F0 0F BA E8 01");
+	check_refused("F0 D1 03");
+	check_refused("F0 0F 44 03");
 	check_refused("F0 8D 03");
 
-	/* A segment prefix needs a memory operand. */
+	/* A segment prefix needs a memory operand, and there is one segment at most. */
+	check_refused("26 01 D8");
+	check_refused("2E 90");
+	check_refused("36 C3");
+	check_refused("3E 0F A2");
+	check_refused("65 01 D8");
+	check_refused("64 65 8B 00");
+	check_refused("2E 2E 8B 00");
 	check_refused("64 01 D8");
 	check_refused("64 90");
 	check_refused("64 C3");
@@ -740,15 +821,23 @@ test_dec_prefixes(void)
 	check_refused("64 0F AE F0");
 	check_refused("48 0F AE F0");
 
-	/* The other segment prefixes and the address-size prefix are outside the subset. */
-	check_refused("2E 8B 00");
-	check_refused("65 8B 00");
-	check_refused("67 8B 00");
+	/* The address-size prefix needs a memory operand with a register to show it, once. */
+	check_refused("67 01 D8");
+	check_refused("67 90");
+	check_refused("67 E3 05");
+	check_refused("67 D9 E0");
+	check_refused("67 8B 04 25 00 00 00 00");
+	check_refused("67 67 8B 00");
+	check_refused("67 0F AE F0");
 
 	/* The mandatory prefix of another instruction, and one where the instruction takes none. */
 	check_refused("F3 01 D8");
 	check_refused("F2 01 D8");
-	check_refused("F3 C3");
+	check_refused("F2 C3");
+	check_refused("F3 0F BC C1");
+	check_refused("F3 0F BD C1");
+	check_refused("F3 0F C7 0B");
+	check_refused("66 0F C7 0B");
 	check_refused("66 0F 28 C1");
 	check_refused("66 0F 57 C0");
 	check_refused("F3 0F 2E C1");
@@ -769,6 +858,9 @@ test_dec_prefixes(void)
 	check_refused("66 F7 F9");
 	check_refused("66 0F B7 C1");
 	check_refused("66 63 C3");
+	check_refused("66 0F C8");
+	check_refused("66 8F 00");
+	check_refused("66 E2 05");
 	check_refused("66 0F 05");
 	check_refused("66 D9 E0");
 
@@ -785,7 +877,10 @@ test_dec_prefixes(void)
 	check_refused("44 83 C0 01");
 	check_refused("44 F7 D8");
 	check_refused("44 D1 E0");
-	check_refused("41 90");
+	check_refused("44 0F BA E0 01");
+	check_refused("48 8F 00");
+	check_refused("48 66 0F D6 03");
+	check_refused("F3 48 0F 7E C1");
 
 	/* The high byte registers, with no REX byte to turn them into spl, bpl, sil and dil. */
 	check_refused("00 E0");
@@ -803,17 +898,17 @@ test_dec_errors(void)
 {
 	static const char *const outside[] = {
 		/* Instructions of the manual that the assembler does not know. */
-		"F4", "CC", "C9", "9C", "9D", "98", "A4", "AA", "9B", "C2 08 00", "CA 08 00", "CB",
-		"6A 05", "68 00 01 00 00", "E3 05", "E0 05", "E2 05", "8F 00", "FF 30", "FF 00", "FF 08", "FE C0", "FE C8",
-		"F7 E0", "F7 E9", "F6 F1", "F6 F9", "D1 C0", "D1 C8", "D1 D0", "D1 D8", "11 C0", "19 C0", "15 00 00 00 00",
-		"06", "0E", "16", "1E", "26", "2E", "36", "3E", "07", "17", "1F", "27", "2F", "37", "3F", "60", "61", "63 C3", "0F 0A", "0F 0C", "82 C0 01", "9A", "D4 0A", "D6", "EA",
-		"86 C4", "91", "97", "A0 00 00 00 00 00 00 00 00", "CF", "0F 00 00", "0F 01 D0", "0F 06", "0F 07", "0F 08",
-		"0F 0D 00", "0F 18 00", "0F 1F 00", "0F 31", "0F A2", "0F A8", "0F A9", "0F BA 20 01", "0F BC C1", "0F C8", "0F 38 00 C1",
-		"0F 3A 0F C1 01", "0F 40 C1", "0F 4F C1", "0F A3 C1", "0F AB C1", "0F B3 C1", "0F BB C1", "0F A4 C1 01",
+		"F4", "C9", "9C", "9D", "98", "A4", "AA", "9B", "C2 08 00", "CA 08 00", "CB",
+		"6A 05", "68 00 01 00 00", "8F 08", "FF 30", "FF 00", "FF 08", "FE C0", "FE C8",
+		"F6 F1", "F6 F9", "D1 F0", "C1 F0 01",
+		"06", "0E", "16", "1E", "07", "17", "1F", "27", "2F", "37", "3F", "60", "61", "63 C3", "0F 0A", "0F 0C", "82 C0 01", "9A", "D4 0A", "D6", "EA",
+		"86 C4", "A0 00 00 00 00 00 00 00 00", "CF", "0F 00 00", "0F 01 D0", "0F 06", "0F 07", "0F 08",
+		"0F 0D 00", "0F 18 00", "0F 1F 00", "0F 31", "0F A2", "0F A8", "0F A9", "0F BA 00 01", "0F C7 C8", "0F C7 F0", "0F 38 00 C1",
+		"0F 3A 0F C1 01",
 		"C4 E1 78 10 C1", "C5 F8 10 C1", "62 F1 7C 48 10 C1", "8E C0", "8C C0", "CD",
 		/* The MMX, the packed and the double-precision forms of the SSE opcodes. */
 		"0F 10 C1", "66 0F 10 C1", "0F 11 C1", "0F 51 C1", "0F 54 C1", "0F 58 C1", "66 0F 58 C1", "0F 59 C1", "0F 5C C1", "0F 5E C1",
-		"0F 6F C1", "66 0F 6F C1", "F3 0F 6F C1", "F3 0F 7E C1", "66 0F D6 C1", "0F 7E C1", "66 0F 7E C1",
+		"0F 6F C1", "66 0F 6F C1", "F3 0F 6F C1", "0F 7E C1", "66 0F 7E C1",
 		"F3 0F 2D C0", "F2 0F 2D C0", "0F 2A C0", "66 0F 2A C0", "F3 0F 51 C1", "F2 0F 51 C1",
 		/* The x87 forms the subset leaves out, and the escapes the encoder never reads. */
 		"D8 00", "D8 D1", "D8 E9", "D8 F9", "D9 C9", "D9 D0", "D9 E1", "D9 E8", "D9 F8", "D9 20", "D9 30", "D9 10",
@@ -846,6 +941,11 @@ test_dec_errors(void)
 	check_refused("66");
 	check_refused("F0");
 	check_refused("64");
+	check_refused("26");
+	check_refused("2E");
+	check_refused("36");
+	check_refused("3E");
+	check_refused("67");
 	check_refused("48");
 	check_refused("0F");
 	check_refused("48 0F");
@@ -1069,6 +1169,8 @@ format_operand(
 	char *buffer,
 	const struct x64_asm_operand *operand)
 {
+	static const char *const segments[7] = { "", "%fs:", "%gs:", "%es:", "%cs:", "%ss:", "%ds:" };
+	const char *const *addresses;
 	char part[64];
 	const char *name;
 	unsigned number;
@@ -1116,10 +1218,15 @@ format_operand(
 		break;
 
 	case X64_OPD_MEM:
-		if (operand->segment != 0)
-			strcat(buffer, "%fs:");
+		strcat(buffer, segments[operand->segment]);
+		addresses = names64;
+		name = "rip";
+		if (operand->address_size == 4) {
+			addresses = names32;
+			name = "eip";
+		}
 		if (operand->base == X64_RIP) {
-			sprintf(part, "%ld(%%rip)", (long)operand->expr.value);
+			sprintf(part, "%ld(%%%s)", (long)operand->expr.value, name);
 			strcat(buffer, part);
 			break;
 		}
@@ -1131,11 +1238,11 @@ format_operand(
 		sprintf(part, "%ld(", (long)operand->expr.value);
 		strcat(buffer, part);
 		if (operand->base != CG_REG_NONE) {
-			sprintf(part, "%%%s", names64[operand->base - X64_RAX]);
+			sprintf(part, "%%%s", addresses[operand->base - X64_RAX]);
 			strcat(buffer, part);
 		}
 		if (operand->index != CG_REG_NONE) {
-			sprintf(part, ",%%%s,%u", names64[operand->index - X64_RAX], operand->scale);
+			sprintf(part, ",%%%s,%u", addresses[operand->index - X64_RAX], operand->scale);
 			strcat(buffer, part);
 		}
 		strcat(buffer, ")");
@@ -1148,7 +1255,7 @@ format_operand(
 }
 
 /*
- * Writes the text of a decoded instruction: the lock prefix, the mnemonic, the operands separated by a comma and a space.
+ * Writes the text of a decoded instruction: the lock or repeat prefix, the mnemonic, the operands separated by a comma and a space.
  */
 static void
 format_instruction(
@@ -1158,10 +1265,12 @@ format_instruction(
 	char part[TEXT_SIZE];
 	unsigned index;
 
-	/* The lock prefix and the mnemonic. */
+	/* The lock and repeat prefixes and the mnemonic. */
 	buffer[0] = '\0';
 	if (inst->lock)
 		strcat(buffer, "lock ");
+	if (inst->rep != 0)
+		strcat(buffer, "rep ");
 	strcat(buffer, inst->mnemonic);
 
 	/* The operands. */
@@ -1415,7 +1524,7 @@ random_register(
 }
 
 /*
- * Fills a memory operand with one of the forms of addressing: base, base and index, index only, RIP-relative and absolute, with a displacement of every size, and sometimes a symbol or the FS segment.
+ * Fills a memory operand with one of the forms of addressing: base, base and index, index only, RIP-relative and absolute, with a displacement of every size, and sometimes a symbol, a segment or 32-bit registers.
  */
 static void
 random_memory(
@@ -1429,6 +1538,7 @@ random_memory(
 	uint32_t shape;
 	uint32_t pick;
 	int64_t value;
+	int has_register;
 
 	/* Starts a memory operand with the scale of one the parser gives when there is no index. */
 	memset(operand, 0, sizeof(*operand));
@@ -1476,12 +1586,20 @@ random_memory(
 		operand->expr.value = 0;
 	}
 
-	/* The FS segment now and then. */
+	/* Now and then the registers of the address are the 32-bit ones; an address without a register does not show its size. */
+	pick = random_below(6);
+	has_register = 0;
+	if (operand->base != CG_REG_NONE || operand->index != CG_REG_NONE)
+		has_register = 1;
+	if (pick == 0 && has_register)
+		operand->address_size = 4;
+
+	/* One of the six segments now and then. */
 	pick = 1;
 	if (allow_segment)
 		pick = random_below(8);
 	if (pick == 0)
-		operand->segment = X64_SEGMENT_FS;
+		operand->segment = X64_SEGMENT_FS + random_below(6);
 }
 
 /*
@@ -1581,6 +1699,7 @@ random_operand(
 		break;
 
 	case RK_REL:
+	case RK_REL8:
 		operand->kind = X64_OPD_TARGET;
 		operand->expr.symbol = 1;
 		*has_symbol = 1;
@@ -1663,7 +1782,11 @@ static void
 build_forms(void)
 {
 	static const char suffixes[4] = { 'b', 'w', 'l', 'q' };
-	static const char *const alu_names[6] = { "add", "or", "and", "sub", "xor", "cmp" };
+	static const char *const alu_names[8] = { "add", "or", "adc", "sbb", "and", "sub", "xor", "cmp" };
+	static const char *const shift_names[] = { "shl", "shr", "sar", "rol", "ror", "rcl", "rcr" };
+	static const char *const bit_names[] = { "bt", "bts", "btr", "btc" };
+	static const char *const plain_names[] = { "ret", "nop", "pause", "syscall", "ud2", "mfence", "int3", "clc", "stc", "cmc" };
+	static const char *const loop_names[] = { "loop", "loope", "loopne", "jrcxz" };
 	static const char *const sse_names[] = {
 		"addss", "addsd", "subss", "subsd", "mulss", "mulsd", "divss", "divsd",
 		"ucomiss", "ucomisd", "xorps", "cvtss2sd", "cvtsd2ss"
@@ -1691,7 +1814,7 @@ build_forms(void)
 	/* The two-operand ALU instructions, in the four sizes: register to register or memory, memory to register, immediate to register or memory; and the locked forms of the ones that take lock. */
 	rt_form_count = 0;
 	for (alu = 0;
-	     alu < 6;
+	     alu < 8;
 	     alu++) {
 		for (size = 0;
 		     size < 4;
@@ -1700,7 +1823,7 @@ build_forms(void)
 			add_form(name, 0, RK_R8 + size, RK_RM8 + size, RK_NONE);
 			add_form(name, 0, RK_M, RK_R8 + size, RK_NONE);
 			add_form(name, 0, immediate_kind[size], RK_RM8 + size, RK_NONE);
-			if (alu != 5) {
+			if (alu != 7) {
 				add_form(name, 1, RK_R8 + size, RK_M, RK_NONE);
 				add_form(name, 1, immediate_kind[size], RK_M, RK_NONE);
 			}
@@ -1735,7 +1858,7 @@ build_forms(void)
 		add_form(name, 1, RK_R8 + size, RK_M, RK_NONE);
 	}
 
-	/* Load effective address (with no segment: the address is not used by a access), unary operations, and the shifts by a count and by %cl. */
+	/* Load effective address (with no segment: the address is not used by an access), unary operations, and the shifts and rotates by a count and by %cl. */
 	add_form("leaq", 0, RK_M, RK_R64, RK_NONE);
 	rt_forms[rt_form_count - 1].segment_ok = 0;
 	add_form("leal", 0, RK_M, RK_R32, RK_NONE);
@@ -1745,17 +1868,54 @@ build_forms(void)
 	     size++) {
 		sprintf(name, "neg%c", suffixes[size]);
 		add_form(name, 0, RK_RM8 + size, RK_NONE, RK_NONE);
+		add_form(name, 1, RK_M, RK_NONE, RK_NONE);
 		sprintf(name, "not%c", suffixes[size]);
 		add_form(name, 0, RK_RM8 + size, RK_NONE, RK_NONE);
-		sprintf(name, "shl%c", suffixes[size]);
-		add_form(name, 0, RK_I8U, RK_RM8 + size, RK_NONE);
-		add_form(name, 0, RK_CL, RK_RM8 + size, RK_NONE);
-		sprintf(name, "shr%c", suffixes[size]);
-		add_form(name, 0, RK_I8U, RK_RM8 + size, RK_NONE);
-		add_form(name, 0, RK_CL, RK_RM8 + size, RK_NONE);
-		sprintf(name, "sar%c", suffixes[size]);
-		add_form(name, 0, RK_I8U, RK_RM8 + size, RK_NONE);
-		add_form(name, 0, RK_CL, RK_RM8 + size, RK_NONE);
+		add_form(name, 1, RK_M, RK_NONE, RK_NONE);
+		sprintf(name, "mul%c", suffixes[size]);
+		add_form(name, 0, RK_RM8 + size, RK_NONE, RK_NONE);
+		sprintf(name, "imul%c", suffixes[size]);
+		add_form(name, 0, RK_RM8 + size, RK_NONE, RK_NONE);
+		for (index = 0;
+		     index < ZC_COUNTOF(shift_names);
+		     index++) {
+			sprintf(name, "%s%c", shift_names[index], suffixes[size]);
+			add_form(name, 0, RK_I8U, RK_RM8 + size, RK_NONE);
+			add_form(name, 0, RK_CL, RK_RM8 + size, RK_NONE);
+		}
+	}
+
+	/* The instructions with no byte form: double shifts, the bit tests and searches, the conditional moves. */
+	for (size = 1;
+	     size < 4;
+	     size++) {
+		sprintf(name, "shld%c", suffixes[size]);
+		add_form(name, 0, RK_I8U, RK_R8 + size, RK_RM8 + size);
+		add_form(name, 0, RK_CL, RK_R8 + size, RK_RM8 + size);
+		sprintf(name, "shrd%c", suffixes[size]);
+		add_form(name, 0, RK_I8U, RK_R8 + size, RK_RM8 + size);
+		add_form(name, 0, RK_CL, RK_R8 + size, RK_RM8 + size);
+		sprintf(name, "bsf%c", suffixes[size]);
+		add_form(name, 0, RK_RM8 + size, RK_R8 + size, RK_NONE);
+		sprintf(name, "bsr%c", suffixes[size]);
+		add_form(name, 0, RK_RM8 + size, RK_R8 + size, RK_NONE);
+		for (index = 0;
+		     index < ZC_COUNTOF(bit_names);
+		     index++) {
+			sprintf(name, "%s%c", bit_names[index], suffixes[size]);
+			add_form(name, 0, RK_R8 + size, RK_RM8 + size, RK_NONE);
+			add_form(name, 0, RK_I8U, RK_RM8 + size, RK_NONE);
+			if (index != 0) {
+				add_form(name, 1, RK_R8 + size, RK_M, RK_NONE);
+				add_form(name, 1, RK_I8U, RK_M, RK_NONE);
+			}
+		}
+		for (condition = 0;
+		     condition < 16;
+		     condition++) {
+			sprintf(name, "cmov%s%c", condition_names[condition], suffixes[size]);
+			add_form(name, 0, RK_RM8 + size, RK_R8 + size, RK_NONE);
+		}
 	}
 
 	/* Division, multiplication, sign extension of the accumulator. */
@@ -1772,17 +1932,26 @@ build_forms(void)
 	add_form("imull", 0, RK_I32S, RK_RM32, RK_R32);
 	add_form("imulq", 0, RK_I32S, RK_RM64, RK_R64);
 
-	/* Extensions, push and pop, the 64-bit immediate move and the move between the register files. */
+	/* The byte swap, and the compare and exchange of a pair of registers. */
+	add_form("bswapl", 0, RK_R32, RK_NONE, RK_NONE);
+	add_form("bswapq", 0, RK_R64, RK_NONE, RK_NONE);
+	add_form("cmpxchg8b", 0, RK_M, RK_NONE, RK_NONE);
+	add_form("cmpxchg8b", 1, RK_M, RK_NONE, RK_NONE);
+	add_form("cmpxchg16b", 0, RK_M, RK_NONE, RK_NONE);
+	add_form("cmpxchg16b", 1, RK_M, RK_NONE, RK_NONE);
+
+	/* Extensions, push and pop, the 64-bit immediate move and the moves of a quadword between the register files and within the vector registers. */
 	for (index = 0;
 	     index < ZC_COUNTOF(extend_names);
 	     index++)
 		add_form(extend_names[index], 0, extend_source[index], extend_destination[index], RK_NONE);
 	add_form("movslq", 0, RK_RM32, RK_R64, RK_NONE);
 	add_form("pushq", 0, RK_R64, RK_NONE, RK_NONE);
-	add_form("popq", 0, RK_R64, RK_NONE, RK_NONE);
+	add_form("popq", 0, RK_RM64, RK_NONE, RK_NONE);
 	add_form("movabsq", 0, RK_I64, RK_R64, RK_NONE);
 	add_form("movq", 0, RK_X, RK_RM64, RK_NONE);
 	add_form("movq", 0, RK_RM64, RK_X, RK_NONE);
+	add_form("movq", 0, RK_X, RK_X, RK_NONE);
 
 	/* Jumps and calls, the conditional jumps and the set instructions of the sixteen conditions. */
 	add_form("jmp", 0, RK_REL, RK_NONE, RK_NONE);
@@ -1798,13 +1967,17 @@ build_forms(void)
 		add_form(name, 0, RK_RM8, RK_NONE, RK_NONE);
 	}
 
+	/* The loops, whose displacement is one byte. */
+	for (index = 0;
+	     index < ZC_COUNTOF(loop_names);
+	     index++)
+		add_form(loop_names[index], 0, RK_REL8, RK_NONE, RK_NONE);
+
 	/* The instructions with no operand, and int. */
-	add_form("ret", 0, RK_NONE, RK_NONE, RK_NONE);
-	add_form("nop", 0, RK_NONE, RK_NONE, RK_NONE);
-	add_form("pause", 0, RK_NONE, RK_NONE, RK_NONE);
-	add_form("syscall", 0, RK_NONE, RK_NONE, RK_NONE);
-	add_form("ud2", 0, RK_NONE, RK_NONE, RK_NONE);
-	add_form("mfence", 0, RK_NONE, RK_NONE, RK_NONE);
+	for (index = 0;
+	     index < ZC_COUNTOF(plain_names);
+	     index++)
+		add_form(plain_names[index], 0, RK_NONE, RK_NONE, RK_NONE);
 	add_form("int", 0, RK_I8U, RK_NONE, RK_NONE);
 
 	/* Scalar floating point: loads and stores, arithmetic, comparison, conversion. */
@@ -1882,6 +2055,8 @@ operands_equal(
 		if (expected->index != actual->index)
 			return 0;
 		if (expected->scale != actual->scale)
+			return 0;
+		if (expected->address_size != actual->address_size)
 			return 0;
 		if (expected->segment != actual->segment)
 			return 0;
@@ -1997,6 +2172,8 @@ run_roundtrip_case(
 		     byte_index++)
 			encoded.bytes[encoded.fixups[fixup_index].offset + byte_index] = (unsigned char)(field >> (8 * byte_index));
 		value = (int64_t)(int32_t)(uint32_t)field;
+		if (field_size == 1)
+			value = (int64_t)(int8_t)(uint8_t)field;
 		if (field_size == 8)
 			value = (int64_t)field;
 		if (owner >= 0) {
@@ -2058,6 +2235,7 @@ static void
 run_random_bytes(
 	unsigned long count)
 {
+	static const unsigned char prefixes[] = { 0xF0, 0xF2, 0xF3, 0x66, 0x67, 0x26, 0x2E, 0x36, 0x3E, 0x64, 0x65 };
 	unsigned char bytes[INSTRUCTION_SIZE];
 	struct x64dec_inst first;
 	struct x64dec_inst second;
@@ -2098,17 +2276,8 @@ run_random_bytes(
 		for (index = 0;
 		     index < prefix_count;
 		     index++) {
-			pick = random_below(5);
-			if (pick == 0)
-				bytes[length++] = 0xF0;
-			else if (pick == 1)
-				bytes[length++] = 0xF2;
-			else if (pick == 2)
-				bytes[length++] = 0xF3;
-			else if (pick == 3)
-				bytes[length++] = 0x64;
-			else
-				bytes[length++] = 0x66;
+			pick = random_below(ZC_COUNTOF(prefixes));
+			bytes[length++] = prefixes[pick];
 		}
 
 		/* Maybe a REX byte, then an opcode of the one-byte map, the two-byte map or an x87 escape. */
@@ -2150,6 +2319,7 @@ run_random_bytes(
 		memset(&inst, 0, sizeof(inst));
 		inst.mnemonic = first.mnemonic;
 		inst.lock = first.lock;
+		inst.rep = (unsigned char)first.rep;
 		inst.operand_count = first.operand_count;
 		for (index = 0;
 		     index < first.operand_count;
@@ -2185,6 +2355,8 @@ run_random_bytes(
 		if (different_name != 0)
 			same = 0;
 		if (same && first.lock != second.lock)
+			same = 0;
+		if (same && first.rep != second.rep)
 			same = 0;
 		if (same && first.operand_count != second.operand_count)
 			same = 0;

@@ -190,9 +190,24 @@ A comment runs from a comment character to the end of the line.
 A comment character inside a string does not begin one.
 The comment characters are:
 .TP
-.B x86_64
+.BR x86_64 " and " i386
 .B #
-anywhere on the line.
+anywhere on the line, and
+.B /
+(so
+.B //
+too) where a statement may begin: at the start of the line, after a
+.B ;
+and after a label.
+Anywhere else
+.B /
+is a division.
+A
+.B /
+followed by
+.B *
+does not begin a comment: a C comment has to be taken away by
+.BR cpp (1).
 .TP
 .B riscv64
 .B #
@@ -422,27 +437,84 @@ or
 as in
 .B movq
 and
-.BR addl ;
-a spelling that is not in the assembler's table, such as
-.B mov
-with two registers and no suffix, is an unknown instruction.
+.BR addl .
+The integer instructions may leave it out when a register operand tells the
+size
+.RB ( "mov %rax, %rbx" ,
+.BR "cmove %ecx, %eax" ).
+Without the suffix and without such a register,
+.B push
+and
+.B pop
+are 64 bits wide,
+.BR sldt ,
+.B str
+and
+.B smsw
+16 bits, and
+.BR bt ,
+.BR bts ,
+.B btr
+and
+.B btc
+with an immediate and a memory operand 32 bits; any other instruction with an
+immediate or nothing beside a memory operand, such as
+.BR "mov $1, (%rax)" ,
+is an error.
 Mnemonics that have no size, such as
 .BR ret ,
 .BR call ,
 .B jmp
 and the conditional jumps, are written bare.
 .PP
+Shorter forms exist for the accumulator
+.RB ( "add $1000, %eax" )
+and for a shift by one.
+.BR add ,
+.BR or ,
+.BR and ,
+.BR sub ,
+.BR xor ,
+.BR cmp ,
+.BR test ,
+.BR shl ,
+.BR shr ,
+.B sar
+and
+.B xchg
+written with their suffix
+.RB ( "addl $1000, %eax" ", " "shlq $1, %rax" )
+do not use them.
+The same instructions without the suffix, or with an address of 32-bit
+registers or an override of
+.BR %es ,
+.BR %cs ,
+.B %ss
+or
+.BR %ds ,
+use them, as the GNU assembler and LLVM do.
+.BR adc ,
+.BR sbb ,
+.B sal
+and the rotates use them with and without the suffix.
+.PP
 A memory operand is
 .IB disp ( base , index , scale )
 with any part omitted that the instruction allows,
 .IB sym ( %rip )
 for a position-relative address, or a bare expression for an absolute address.
-The override
-.B %fs:
-or
-.B %gs:
-may begin a memory operand; the other segment registers are refused outside the
-string instructions.
+The base and the index may both be 32-bit registers
+.RB ( "(%eax,%ecx,4)" ,
+.BR sym(%eip) );
+the address is then 32 bits wide.
+A segment register and a colon may begin a memory operand
+.RB ( %fs:0 ,
+.BR %es:(%rdi) );
+the processor uses the override of
+.B %fs
+and
+.B %gs
+and ignores that of the others.
 The target of an indirect call or jump is written after an asterisk
 .RB ( "call *%rax" ,
 .BR "jmp *8(%rax)" ).
@@ -467,6 +539,12 @@ may be written before a string instruction
 with a size letter); alone in a statement
 .RB ( "rep; movsb" )
 a repeat prefix is written as its byte.
+.B rep
+(or
+.BR repe ,
+.BR repz )
+may also be written before
+.BR ret .
 .PP
 The operands of a string instruction may be written, as in
 .BR "movsb (%rsi), (%rdi)" ,
@@ -545,8 +623,40 @@ and
 .PP
 Branches and calls are always written with a 32-bit displacement: the
 assembler does not choose a shorter form.
+.BR loop ,
+.BR loope ,
+.BR loopne ,
+.B jrcxz
+and
+.B jecxz
+have an 8-bit displacement only, and a target that it does not reach is an
+error.
 The instructions known are those the compiler writes and the system's
-assembly sources use: the integer instructions, the x87 instructions, and the
+assembly sources use, and what is common in assembly written by hand: the
+integer instructions (with
+.BR adc ,
+.BR sbb ,
+the rotates,
+.BR shld ,
+.BR shrd ,
+.BR bt ,
+.BR bts ,
+.BR btr ,
+.BR btc ,
+.BR bsf ,
+.BR bsr ,
+.BR bswap ,
+.BI cmov cc\fR,
+.BR xchg ,
+.BR cmpxchg8b ,
+.BR cmpxchg16b ,
+.BR enter ,
+.BR int3 ,
+.BR clc ,
+.B stc
+and
+.BR cmc ),
+the x87 instructions, and the
 scalar SSE and SSE2 floating-point instructions, and a few instructions of
 system programs:
 .BR cli ,
@@ -578,11 +688,43 @@ with
 .B cld
 and
 .BR std ),
-and
 .B ldmxcsr
 and
-.BR stmxcsr .
+.BR stmxcsr ,
+the far
+.B lcall
+and
+.BR ljmp ,
+.B push
+and
+.B pop
+of
+.B %fs
+and
+.BR %gs ,
+and
+.BR sgdt ,
+.BR sidt ,
+.BR lldt ,
+.BR sldt ,
+.BR str ,
+.BR lmsw ,
+.BR smsw ,
+.BR clts ,
+.BR sysenter ,
+.BR sysexit ,
+.BR xsavec ,
+.B xsaves
+and
+.BR xrstors .
 An instruction outside that set, such as an AVX instruction, is unknown.
+The high byte registers
+.BR %ah ,
+.BR %bh ,
+.B %ch
+and
+.B %dh
+are not accepted either.
 .SS "arm64"
 Registers are
 .B x0
@@ -1806,7 +1948,11 @@ No debugging information is made, and
 does nothing.
 .IP \(bu 2
 Branches on x86_64 are never made shorter or longer to suit the distance:
-they are always the 32-bit form.
+they are always the 32-bit form, but for the loops,
+.B jrcxz
+and
+.BR jecxz ,
+which have no other than the 8-bit one.
 The assembler runs in passes for a CPU whose instructions have a short and a
 long form.
 The i386 asks for it for
