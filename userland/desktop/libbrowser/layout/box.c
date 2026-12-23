@@ -5481,9 +5481,21 @@ box_anonymous_style(
 	style->border_collapse = parent->border_collapse;
 	style->caption_side = parent->caption_side;
 	style->white_space = parent->white_space;
+	style->text_transform = parent->text_transform;
 	style->word_break = parent->word_break;
 	style->overflow_wrap = parent->overflow_wrap;
+	style->cursor = parent->cursor;
+	style->pointer_events = parent->pointer_events;
+	style->image_rendering = parent->image_rendering;
+	style->orphans = parent->orphans;
+	style->widows = parent->widows;
+	style->orphans_target = parent->orphans_target;
+	style->widows_target = parent->widows_target;
 	style->visibility = parent->visibility;
+	style->list_style = parent->list_style;
+	style->list_style_inside = parent->list_style_inside;
+	style->quotes = parent->quotes;
+	style->text_decoration_skip_ink = parent->text_decoration_skip_ink;
 	style->underline = parent->underline;
 }
 
