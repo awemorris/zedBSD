@@ -196,7 +196,7 @@ static int frame_load_csp(struct dom_element *element, const char *url, int redi
 static int frame_load_url_key(const char *text, size_t length, struct wb_buffer *out, int *valid);
 static int frame_load_current(struct frame_load *load);
 static void frame_load_drop_handover(struct frame_load *load);
-static void frame_load_unshown(const struct frame_load *load, int refusal);
+static void frame_load_unshown(const struct frame_load *load, const char *type);
 static int frame_load_object_failed(struct frame_load *load);
 static int frame_load_activate(struct frame_load *load);
 static int frame_load_parse(struct frame_load *load, struct dom_document **document);
@@ -2470,31 +2470,25 @@ frame_load_drop_handover(
 }
 
 /*
- * Tells the embedding document's console why an iframe shows no new document: its response is of a type that is not shown in a
- * frame (refusal is ENOTSUP), or names no valid type.  Only the origin of its URL is told, not its path or query,
- * which may be private.  An object needs no line, as it shows its fallback content.
+ * Tells the embedding document's console why an iframe shows no new document: its response is of a type (type) that is
+ * not shown in a frame.  Only the origin of its URL is told, not its path or query, which may be private.  An object
+ * needs no line, as it shows its fallback content.
  */
 static void
 frame_load_unshown(
 	const struct frame_load *load,
-	int refusal)
+	const char *type)
 {
 	struct bind_window *parent;
 	struct wb_buffer origin;
 	struct wb_buffer line;
 	struct net_url url;
-	const char *type;
 	int error;
 
 	/* Only a window that is still there has a console. */
 	parent = load->element->node.document->view;
 	if (load->element->tag != DOM_TAG_IFRAME || parent == NULL || parent->detached)
 		return;
-
-	/* The type without its parameters. */
-	type = "unknown";
-	if (refusal == ENOTSUP)
-		type = wb_buffer_string(&load->response.content_type);
 
 	/* The line; one lost for want of memory changes nothing. */
 	wb_buffer_init(&origin);
@@ -2504,7 +2498,7 @@ frame_load_unshown(
 	if (error == 0)
 		error = net_url_component(&url, NET_URL_ORIGIN, &origin);
 	if (error == 0)
-		error = wb_buffer_printf(&line, "An iframe loaded no document: one of type %.*s cannot be shown in it, and downloads are not supported yet: %s", (int)strcspn(type, "; \t"), type, wb_buffer_string(&origin));
+		error = wb_buffer_printf(&line, "An iframe loaded no document: one of type %s cannot be shown in it, and downloads are not supported yet: %s", type, wb_buffer_string(&origin));
 	if (error == 0)
 		bind_console(parent, BIND_CONSOLE_INFO, wb_buffer_string(&line));
 	net_url_release(&url);
@@ -2571,6 +2565,9 @@ frame_load_activate(
 	int current;
 	int waiting;
 	int told;
+	int nosniff;
+	int shown;
+	char type[PAGE_DOCUMENT_TYPE_MAX];
 	int error;
 
 	/*
@@ -2673,6 +2670,14 @@ frame_load_activate(
 				/* Tells whether the response's origin is another agent's. */
 				foreign = bind_frame_foreign(parent, wb_buffer_string(&load->response.url), load->response.url.length);
 				if (foreign) {
+					/* A response that is not shown as a document goes to no agent: the frame keeps the one it has. */
+					nosniff = page_policy_nosniff((const char *)load->response.headers.data, load->response.headers.length);
+					shown = page_response_shown(wb_buffer_string(&load->response.content_type), load->response.content_type.length, nosniff, load->response.body.data, load->response.body.length, type);
+					if (!shown) {
+						frame_load_unshown(load, type);
+						frame_load_drop_handover(load);
+						return 0;
+					}
 					error = frame_load_remote(load);
 					return error;
 				}
@@ -2747,7 +2752,10 @@ frame_load_activate(
 		if (error != 0) {
 			/* Unsupported MIME/ordinary refusal still creates no accessible child. */
 			if (error == ENOTSUP || error == EINVAL) {
-				frame_load_unshown(load, error);
+				/* The console is told the type that was decided, not only the declared one. */
+				nosniff = page_policy_nosniff((const char *)load->response.headers.data, load->response.headers.length);
+				(void)page_response_shown(wb_buffer_string(&load->response.content_type), load->response.content_type.length, nosniff, load->response.body.data, load->response.body.length, type);
+				frame_load_unshown(load, type);
 				error = 0;
 				frame_load_drop_handover(load);
 			}

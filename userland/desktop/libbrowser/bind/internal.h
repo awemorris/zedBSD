@@ -624,6 +624,17 @@ struct bind_window {
 	char *form_rules_url;
 	/* A top-level window's navigation to another document a script asked for, which the program carries out (NULL for none). */
 	char *top_navigation;
+	/*
+	 * A top-level window's session history beyond its own document, which the program's history keeps: the entries
+	 * before this document and after it (the program sets them), this document's entries, its frames' steps among
+	 * them (0 reads as 1), whether an entry was pushed (the steps after the document's are dropped), and the steps
+	 * to another document history.go() asks for (0: none).
+	 */
+	uint32_t history_before;
+	uint32_t history_after;
+	uint32_t history_own;
+	int history_pushed;
+	int history_go;
 	/* What that navigation posts (NULL: it is not a POST), owned until the program takes the navigation. */
 	struct bind_post *top_navigation_post;
 	int top_navigation_replace;
@@ -1189,7 +1200,7 @@ void bind_session_release(struct bind_session *session);
 int bind_session_attach(struct bind_window *window, struct bind_session *session);
 int bind_joint_record_frame(struct bind_window *top, struct dom_element *element, uint32_t prev, uint32_t key);
 int bind_joint_traverse_own(struct bind_window *window, uint32_t handle);
-int bind_joint_go_own(struct bind_window *top, int32_t delta);
+int bind_joint_go_own(struct bind_window *top, int32_t delta, int held);
 void bind_session_drop_pending(struct dom_element *element);
 void bind_session_ask(struct dom_element *element, int replace);
 int bind_session_pending(const struct dom_element *element);

@@ -3823,7 +3823,7 @@ grid_column_item_contribution(
 			kind = GRID_CONTRIBUTION_MIN_CONTENT;
 		} else if (item->style->min_width.unit == CSS_UNIT_MAX_CONTENT || item->style->min_width.unit == CSS_UNIT_FIT_CONTENT) {
 			kind = GRID_CONTRIBUTION_MAX_CONTENT;
-		} else if (!automatic || item->style->min_width.unit != CSS_UNIT_AUTO || layout_item_scrolls(item)) {
+		} else if (!automatic || item->style->min_width.unit != CSS_UNIT_AUTO || layout_item_scrolls(item, 1)) {
 			/* No automatic minimum: a scroll container, or an item that does not span an auto minimum. */
 			*outer = 0;
 			return 0;
@@ -4497,7 +4497,7 @@ grid_row_answer(
 	}
 
 	/* A scroll container, or an item with another kind of minimum, has none from its content. */
-	if (!automatic || item->style->min_height.unit != CSS_UNIT_AUTO || layout_item_scrolls(item))
+	if (!automatic || item->style->min_height.unit != CSS_UNIT_AUTO || layout_item_scrolls(item, 0))
 		return 0;
 
 	/* Otherwise the automatic minimum is its content's height, which a fixed maximum caps. */
