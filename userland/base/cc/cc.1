@@ -1467,6 +1467,14 @@ takes that word back;
 .B \-msse
 alone does not, since the code needs both units.
 .TP
+.B \-mmmx
+.TQ
+.B \-mfxsr
+.TQ
+.B \-mfpmath=sse
+On x86_64, accepted with no effect: every such CPU has these units, and the
+floating point is that of SSE already.
+.TP
 .B \-mno-mmx
 .TQ
 .BR \-mno-3dnow ", " \-mno-3dnowa

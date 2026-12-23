@@ -2295,6 +2295,9 @@ apply_lp64_word(
 	static const char *const x86_64_no_vector[] = {
 		"-mno-sse", "-mno-sse2"
 	};
+	static const char *const x86_64_present[] = {
+		"-msse", "-mmmx", "-mfxsr", "-mfpmath=sse"
+	};
 	static const char *const x86_64_models[] = {
 		"-mcmodel=small", "-mcmodel=kernel"
 	};
@@ -2325,9 +2328,9 @@ apply_lp64_word(
 		return 0;
 	}
 
-	/* -msse changes nothing: the code needs SSE2 too, which -msse does not turn back on after -mno-sse2. */
-	different = strcmp(word, "-msse");
-	if (different == 0 && target->arch == ZC_ARCH_X86_64)
+	/* The words for what every x86_64 has besides change nothing: the floating point is SSE's already, and -msse does not turn SSE2 back on after -mno-sse2. */
+	found = name_in_list(word, x86_64_present, ZC_COUNTOF(x86_64_present));
+	if (found != 0 && target->arch == ZC_ARCH_X86_64)
 		return 0;
 
 	/* Turning off x86_64 units that the code never uses changes nothing. */

@@ -2431,6 +2431,8 @@ test_machine_i386(void)
 	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target i386 -mfoo a.c", "unknown option");
 	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target i386 -mno-avxbar a.c", "unknown option");
 	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target i386 -mno-ssefoo a.c", "unknown option");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target i386 -mfxsr a.c", "unknown option");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target i386 -mfpmath=sse a.c", "unknown option");
 	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target i386 -mabi=sysv a.c", "ABI");
 
 	/* The 64-bit targets refuse the i386 words, with the way to ask for 32-bit code. */
@@ -2478,6 +2480,14 @@ test_machine_i386(void)
 	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target x86_64 -mno-avx512 a.c", "unknown option");
 	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target x86_64 -mno-sse4.3 a.c", "unknown option");
 	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target x86_64 -mno-mmxx a.c", "unknown option");
+
+	/* x86_64: the units that every such CPU has are taken, and the floating point is SSE's already; the x87 is not a choice, and the other targets have no such words. */
+	expect_features("--sysroot=/s --target x86_64 -mmmx -mfxsr -mfpmath=sse a.c", &zc_target_x86_64, 0);
+	expect_features("--sysroot=/s --target x86_64 -mno-sse -mmmx -mfxsr -mfpmath=sse a.c", &zc_target_x86_64, ZC_FEAT_GENERAL_REGS_ONLY);
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target x86_64 -mfpmath=387 a.c", "unknown option");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target x86_64 -mmmxx a.c", "unknown option");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target arm64 -mmmx a.c", "unknown option");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target riscv64 -mfpmath=sse a.c", "unknown option");
 
 	/* x86_64: -msse and -msse2 name what the code uses already; a later -msse2 takes back the words that keep out of the vector registers, and -msse alone does not. */
 	expect_features("--sysroot=/s --target x86_64 -msse -msse2 a.c", &zc_target_x86_64, 0);
