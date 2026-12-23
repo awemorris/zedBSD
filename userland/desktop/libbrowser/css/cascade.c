@@ -695,6 +695,12 @@ struct css_engine {
 	struct vm_string *atom_serif;
 	/* Whether the document has shadow trees, whose sheets' selectors are matched in their own tree. */
 	int shadow_scopes;
+	/*
+	 * Whether the engine styled an element with an auto direction (a dir=auto, or a bdi without a dir of its own): until it
+	 * has, no style it keeps comes from one, and a change of a text or of the children leaves nothing of the kind to mark.
+	 * Set once and never cleared; a lane sets it in its engine's own field, under the lock (cascade_auto_note).
+	 */
+	int auto_directions;
 	int container_missed;
 	struct wb_vector container_uses;
 	/*
@@ -5913,6 +5919,22 @@ cascade_auto_direction_mark(
 }
 
 /*
+ * Notes in the engine that it styled an element with an auto direction.  A lane reads its own copy of the field, which it
+ * never writes (its close finds the copy as it was), and sets the engine's, under the lock while lanes share the engine.
+ */
+static void
+cascade_auto_note(
+	struct css_engine *engine)
+{
+	/* Known already, to the engine or to the lane since it was opened. */
+	if (engine->auto_directions)
+		return;
+	cascade_lock_enter(engine);
+	engine->home->auto_directions = 1;
+	cascade_lock_leave(engine);
+}
+
+/*
  * The directionality :dir() reads: the element's own dir, the first strong character of its text when auto, a telephone input
  * left to right, otherwise that of its parent element (the host above a shadow tree); left to right at the top.
  */
@@ -6070,8 +6092,10 @@ cascade_presentational(
 	}
 
 	/* A dir=auto element, or a bdi, takes the direction of its first strong character. */
-	if (error == 0 && cascade_dir_state(element) == CASCADE_DIR_AUTO)
+	if (error == 0 && cascade_dir_state(element) == CASCADE_DIR_AUTO) {
+		cascade_auto_note(engine);
 		error = cascade_hint_ascii(&units, cascade_auto_direction(element) == CASCADE_DIR_RTL ? "direction:rtl;" : "direction:ltr;");
+	}
 
 	/* A MathML element's dir attribute is a presentational hint that sets its direction. */
 	if (error == 0 && element->ns == DOM_NS_MATHML) {
@@ -12516,13 +12540,18 @@ css_engine_change_scope(
 	if (cascade_share_change_reaches(engine, element, kind, attribute))
 		engine->share_epoch++;
 
-	/* A text or a child that changes the first strong character of an auto direction, or a dir that an element gains or loses. */
-	dirsub = (cascade_features(engine) & CASCADE_FEATURE_DIR) != 0U;
-	if (kind == DOM_CHANGE_TEXT || kind == DOM_CHANGE_CHILDREN)
-		cascade_auto_direction_mark(element, dirsub);
-	else if (kind == DOM_CHANGE_ATTRIBUTE && (attribute == NULL || vm_string_equal_ascii(attribute, "dir")) &&
-	    element->node.parent != NULL && element->node.parent->type == DOM_ELEMENT)
-		cascade_auto_direction_mark((struct dom_element *)element->node.parent, dirsub);
+	/*
+	 * A text or a child that changes the first strong character of an auto direction, or a dir that an element gains or loses.
+	 * Not before the engine styled an element with an auto direction: one not styled yet takes its direction when it is.
+	 */
+	if (engine->auto_directions) {
+		dirsub = (cascade_features(engine) & CASCADE_FEATURE_DIR) != 0U;
+		if (kind == DOM_CHANGE_TEXT || kind == DOM_CHANGE_CHILDREN)
+			cascade_auto_direction_mark(element, dirsub);
+		else if (kind == DOM_CHANGE_ATTRIBUTE && (attribute == NULL || vm_string_equal_ascii(attribute, "dir")) &&
+		    element->node.parent != NULL && element->node.parent->type == DOM_ELEMENT)
+			cascade_auto_direction_mark((struct dom_element *)element->node.parent, dirsub);
+	}
 
 	/* Told before anything else is, so that no early answer leaves it out. */
 	scope = cascade_change_scope(engine, element, kind, attribute, child, old_value);
