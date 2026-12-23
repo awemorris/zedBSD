@@ -37,6 +37,10 @@ When several threads call
 .B system
 at once, the two signals stay ignored until the last call returns, which
 puts back the actions they had before the first one.
+A process that another thread creates with
+.BR fork (2)
+meanwhile starts with the actions the two signals had before the command, as
+no command runs in it.
 .PP
 A cancellation of the calling thread takes effect when the shell ends,
 or when a signal caught without

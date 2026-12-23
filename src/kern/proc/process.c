@@ -962,6 +962,25 @@ process_setpgid(
 		old_pgrp = target->pgrp;
 		process_group_recheck_locked(target->session, old_pgrp, 0);
 		process_group_recheck_locked(target->session, pgid, 0);
+
+		/*
+		 * The target takes over the flag of the group it joins.  The one
+		 * it brings tells of the group it leaves, and would make a group
+		 * that was orphaned all along look newly orphaned.
+		 */
+		for (member = all_processes; member != NULL;
+		     member = member->all_next) {
+			if (member == target ||
+			    member->state == PROCESS_DEAD ||
+			    member->session != target->session ||
+			    member->pgrp != pgid)
+				continue;
+			target->flags &= ~PROCESS_PGRP_ORPHANED;
+			target->flags |= member->flags & PROCESS_PGRP_ORPHANED;
+			break;
+		}
+
+		/* Joins the group and looks at what that changed. */
 		target->pgrp = pgid;
 		process_group_recheck_locked(target->session, old_pgrp, 1);
 		process_group_recheck_locked(target->session, pgid, 1);
@@ -991,6 +1010,7 @@ process_setsid(
 	struct process *process)
 {
 	struct process *member;
+	struct process *parent;
 	unsigned long irq;
 	pid_t old_session;
 	pid_t old_pgrp;
@@ -1017,6 +1037,19 @@ process_setsid(
 	process->pgrp = process->pid;
 	process_group_recheck_locked(old_session, old_pgrp, 1);
 	process_group_recheck_locked(process->session, process->pgrp, 0);
+
+	/*
+	 * A parent in another session does not keep a group from being
+	 * orphaned, so the group of every child is looked at too.  A traced
+	 * process counts as a child of the parent it was taken from.
+	 */
+	for (member = all_processes; member != NULL; member = member->all_next) {
+		parent = member->parent;
+		if (member->traced)
+			parent = member->trace_parent;
+		if (parent == process)
+			process_group_recheck_locked(member->session, member->pgrp, 1);
+	}
 
 	spin_unlock_irqrestore(&process_tree_lock, irq);
 
@@ -2178,10 +2211,6 @@ out:
 
 	spin_unlock_irqrestore(&process_tree_lock, irq);
 
-	/* The move of a process handed back may have orphaned a stopped group. */
-	if (returned != 0)
-		process_group_deliver_notifications();
-
 	/*
 	 * Keep PROCESS_WAIT_EXITED reserved until process_free_mem() removes
 	 * the child from both the registry and the parent's list.  A second
@@ -3304,9 +3333,15 @@ process_group_recheck_locked(
 		have_member = 1;
 		if ((member->flags & PROCESS_PGRP_ORPHANED) == 0)
 			was_orphaned = 0;
-		if (member->state == PROCESS_STOPPED)
+
+		/* A stop under a tracer is the tracer's, not one of the job. */
+		if (member->state == PROCESS_STOPPED && !member->traced)
 			stopped = 1;
+
+		/* A tracer is a parent for the wait only: the one a traced process was taken from still counts. */
 		parent = member->parent;
+		if (member->traced)
+			parent = member->trace_parent;
 		if (parent != NULL &&
 		    parent != &process0 &&
 		    parent->session == session &&
@@ -3946,8 +3981,6 @@ process_trace_return_dead_locked(
 {
 	struct process *original;
 	unsigned long process_irq;
-	pid_t session;
-	pid_t pgrp;
 	int alive;
 
 	/* Only a process that is ending, or has ended, is given back this way. */
@@ -3982,12 +4015,8 @@ process_trace_return_dead_locked(
 	/* The exit is the original parent's to wait for. */
 	child->wait_reserved = PROCESS_WAIT_NONE;
 
-	/* Puts the process back, rechecking its group around the move. */
-	session = child->session;
-	pgrp = child->pgrp;
-	process_group_recheck_locked(session, pgrp, 0);
+	/* Puts the process back; its group always counted this parent. */
 	trace_reparent_locked(child, original);
-	process_group_recheck_locked(session, pgrp, 1);
 
 	/* Whether it is reaped at once is that parent's to say. */
 	process_trace_autoreap_locked(child, original);
@@ -4022,8 +4051,6 @@ process_trace_release_locked(
 	struct process *child;
 	struct process *original;
 	unsigned long process_irq;
-	pid_t session;
-	pid_t pgrp;
 	int back;
 	int returned;
 
@@ -4076,18 +4103,17 @@ process_trace_release_locked(
 	(void)process_continue_locked(child, 0);
 	spin_unlock_irqrestore(&child->lock, process_irq);
 
-	/* Puts the process back, rechecking its group around the move. */
+	/* Puts the process back. */
 	if (back) {
-		session = child->session;
-		pgrp = child->pgrp;
-		process_group_recheck_locked(session, pgrp, 0);
 		trace_reparent_locked(child, original);
-		process_group_recheck_locked(session, pgrp, 1);
 		child_waiters_wake(original);
 	} else if (original != NULL && original != process) {
 		/* The parent that does not get it back looks again at what it waits for. */
 		child_waiters_wake(original);
 	}
+
+	/* A process whose parent is not there to take it back may leave its group orphaned. */
+	process_group_recheck_locked(child->session, child->pgrp, 1);
 
 	/* Reports that a process was let go. */
 	return 1;
@@ -4136,10 +4162,12 @@ process_trace_orphan_locked(
 	if (adopter == &process0)
 		adopter = NULL;
 
-	/* Names the adopter in every process that was taken from the dying parent. */
+	/* Names the adopter in every process that was taken from the dying parent, which may orphan its group. */
 	for (other = all_processes; other != NULL; other = other->all_next) {
-		if (other->traced && other->trace_parent == process)
-			other->trace_parent = adopter;
+		if (!other->traced || other->trace_parent != process)
+			continue;
+		other->trace_parent = adopter;
+		process_group_recheck_locked(other->session, other->pgrp, 1);
 	}
 }
 

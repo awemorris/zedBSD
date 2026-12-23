@@ -80,6 +80,13 @@ minimum count, or if the repeated expression matched nothing else: with
 .B (a*)*
 reports (0,1) for subexpression 1 in "a", and (0,0) in "b".
 .PP
+Where a part can match the empty string in several ways, only the first
+whose anchors hold is used, so a group that only a later way sets takes
+no part: with
+.B REG_EXTENDED
+.B (|(.*))\e2
+does not match "a".
+.PP
 .I eflags
 is the bitwise OR of:
 .TP

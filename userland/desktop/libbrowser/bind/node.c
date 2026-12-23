@@ -46,7 +46,6 @@ static int node_compare_position(struct vm_realm *realm, vm_value this_value, co
 static int node_before(const struct dom_node *first, const struct dom_node *second);
 static int node_clone(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int node_link(struct vm_realm *realm, vm_value this_value, struct dom_node *linked, vm_value *result);
-static int node_prototype_index(const struct dom_node *node);
 static int node_attr_value_set(struct vm_realm *realm, struct dom_node *node, vm_value value);
 static int node_details_inserted(struct dom_node *node);
 
@@ -246,7 +245,7 @@ bind_wrap(
 		return status;
 
 	/* The object, with the prototype of the node's most specific interface. */
-	index = node_prototype_index(node);
+	index = bind_node_interface_index(node);
 	status = bind_interface_prototype(window, node->document, index, &prototype);
 	if (status != 0) {
 		vm_heap_remove_root(heap, &node_root);
@@ -2280,9 +2279,12 @@ node_attr_value_set(
 	return 0;
 }
 
-/* Reports the interface whose prototype a node's object gets. */
-static int
-node_prototype_index(
+/*
+ * Reports the interface whose prototype a node's object gets: a BIND_ index,
+ * or past them a surface table's (an SVG element's by its local name).
+ */
+int
+bind_node_interface_index(
 	const struct dom_node *node)
 {
 	const struct dom_element *element;

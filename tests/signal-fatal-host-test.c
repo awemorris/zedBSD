@@ -99,6 +99,7 @@ UNUSED_STUB(kern_thread_sleep_signal_locked);
 UNUSED_STUB(process0);
 UNUSED_STUB(process_continue);
 UNUSED_STUB(process_find_next_ref);
+UNUSED_STUB(process_pgrp_is_orphaned);
 UNUSED_STUB(process_release);
 UNUSED_STUB(process_stop_current);
 UNUSED_STUB(process_stop_requested);

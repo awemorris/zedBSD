@@ -2169,6 +2169,21 @@ typedef int (*css_element_url_resolver)(void *context, const struct dom_element 
  */
 typedef int (*css_container_lookup)(void *context, const struct dom_element *container, float *width, float *height);
 
+/*
+ * One query container and the size of its content box, which the container-
+ * relative units and the @container rules measure.  element is only compared
+ * (the layout is gone by the time it is asked, and the element may be too); a
+ * width below 0 says the element went out of the document, so none is known.
+ * order is the box's place in tree order, by which the first box of an element
+ * is kept.
+ */
+struct css_container_size {
+	const struct dom_element *element;
+	float width;
+	float height;
+	uint32_t order;
+};
+
 /* A native ordered top-level source list owns immutable entries until its final release. */
 struct css_rule_model;
 
@@ -2404,6 +2419,14 @@ int css_engine_has_starting(const struct css_engine *engine);
 void css_engine_set_base_zoom(struct css_engine *engine, float zoom);
 float css_engine_base_zoom(const struct css_engine *engine);
 void css_engine_set_container_lookup(struct css_engine *engine, css_container_lookup lookup, void *context);
+/*
+ * Keeps the sizes of a document's query containers, ordered by the elements'
+ * addresses, for css_engine_container_size; the ones kept before go.  Without
+ * memory none is kept and ENOMEM is reported.
+ */
+int css_engine_set_container_sizes(struct css_engine *engine, const struct css_container_size *sizes, size_t count);
+/* A css_container_lookup over the sizes an engine keeps (context: the engine). */
+int css_engine_container_size(void *context, const struct dom_element *container, float *width, float *height);
 int css_engine_container_missed(const struct css_engine *engine);
 size_t css_engine_container_uses(const struct css_engine *engine);
 uint32_t css_engine_container_lookups(const struct css_engine *engine);

@@ -216,6 +216,8 @@ static const struct bind_operation node_list_operations[] = {
 static const struct bind_attribute form_attributes[] = {
 	{ "elements", form_elements, NULL },
 	{ "length", form_length, NULL },
+	/* The link types a form knows are those of an a element. */
+	{ "relList", bind_anchor_rel_list_get, bind_anchor_rel_list_set },
 	{ NULL, NULL, NULL }
 };
 

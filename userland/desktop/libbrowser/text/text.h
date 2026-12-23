@@ -409,6 +409,8 @@ struct text_system {
 	int japanese;
 	/* Tells whether two family keys that differ name one family (NULL: only the same key does); the owner sets it once the system is open. */
 	int (*family_same)(const void *left, const void *right);
+	/* Tells whether the system itself draws a family's text, with the default face, when no declared face has the name (NULL: no family's); the owner sets it once the system is open. */
+	int (*family_drawn)(const void *family);
 	/* Told when a declared face is first wanted, with owner (NULL: nobody); it may open the face at once (text_open_wanted). */
 	void (*face_wanted)(void *owner, int entry);
 	void *owner;
