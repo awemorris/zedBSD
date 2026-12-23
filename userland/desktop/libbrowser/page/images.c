@@ -144,6 +144,8 @@ struct images_wait {
 struct page_image_variant {
 	int width;
 	int height;
+	/* How many times the size its box shows it at an inline svg's is drawn at. */
+	float magnify;
 	/* An inline svg's: whether its markup or style changed since it was drawn (drawn again where it is next asked for). */
 	int stale;
 	/* The page's images_variant_clock when it was last asked for. */
@@ -2579,13 +2581,15 @@ images_svg_wait_start(
 	struct img_bitmap *bitmap,
 	struct images_wait *wait,
 	int width,
-	int height)
+	int height,
+	float magnify)
 {
 	struct img_bitmap sized;
 	struct page_svg_paint paint;
 	int error;
 
 	images_svg_paint(page, &page->text, image->svg_css, box->style, &paint);
+	paint.magnify = magnify;
 	error = page_svg_measure_at((const struct dom_element *)box->node, width, height, &paint, &sized);
 	if (error != 0)
 		return error;
@@ -2657,7 +2661,8 @@ images_variant_redraw(
 	int width,
 	int height,
 	int key_width,
-	int key_height)
+	int key_height,
+	float magnify)
 {
 	struct img_bitmap drawn;
 	struct page_svg_paint paint;
@@ -2665,10 +2670,11 @@ images_variant_redraw(
 
 	memset(&drawn, 0, sizeof(drawn));
 	if (element != NULL && images_svg_defers(page))
-		error = images_svg_wait_start(page, image, box, &variant->bitmap, &variant->wait, width, height);
+		error = images_svg_wait_start(page, image, box, &variant->bitmap, &variant->wait, width, height, magnify);
 	else {
 		if (element != NULL) {
 			images_svg_paint(page, &page->text, image->svg_css, box->style, &paint);
+			paint.magnify = magnify;
 			error = page_svg_render(element, &drawn, width, height, &paint);
 		} else
 			error = page_svg_decode(page, image->markup, image->markup_length, &drawn, width, height);
@@ -2682,6 +2688,7 @@ images_variant_redraw(
 		return error;
 	variant->width = key_width;
 	variant->height = key_height;
+	variant->magnify = magnify;
 	variant->stale = 0;
 	variant->used = page->images_variant_clock;
 	return 0;
@@ -2700,7 +2707,8 @@ page_image_variant(
 	const struct layout_box *box,
 	const struct img_bitmap *base,
 	int width,
-	int height)
+	int height,
+	float magnify)
 {
 	struct page *page;
 	struct page_image *image;
@@ -2718,7 +2726,11 @@ page_image_variant(
 
 	page = context;
 	image = NULL;
-	if (width < 1 || height < 1 || (width == base->width && height == base->height)) {
+	if (width < 1 ||
+	    height < 1 ||
+	    (width == base->width &&
+	     height == base->height &&
+	     magnify == 1.0f)) {
 		if (base->pixels == NULL && base->vector)
 			image = images_of_bitmap(page, base);
 		if (image != NULL)
@@ -2748,8 +2760,16 @@ page_image_variant(
 	 * than a drawing's bitmap is found by the bitmap's size instead, the
 	 * largest of its ratio, so that one drawing serves every larger size it
 	 * is shown at (a window being resized).  Without a ratio, what it draws
-	 * depends on the size shown itself.
+	 * depends on the size shown itself, which its box's transform does not change.
 	 */
+	if (element == NULL &&
+	    base->no_ratio &&
+	    magnify != 1.0f) {
+		width = (int)((float)width / magnify + 0.5f);
+		height = (int)((float)height / magnify + 0.5f);
+		if (width < 1 || height < 1)
+			return base;
+	}
 	key_width = width;
 	key_height = height;
 	shrunk = 0;
@@ -2765,6 +2785,11 @@ page_image_variant(
 	for (index = 0; index < image->variant_count; index++) {
 		if (abs(image->variants[index]->width - key_width) > slack || abs(image->variants[index]->height - key_height) > slack)
 			continue;
+
+		/* An inline svg's drawing at another magnification has other user units. */
+		if (element != NULL && image->variants[index]->magnify != magnify)
+			continue;
+
 		image->variants[index]->used = page->images_variant_clock;
 		if (image->variants[index]->wait.pending) {
 			image->variants[index]->wait.box = box;
@@ -2774,13 +2799,14 @@ page_image_variant(
 			return &image->variants[index]->bitmap;
 		}
 		if (image->variants[index]->stale && images_svg_defers(page) &&
-		    images_svg_wait_start(page, image, box, &image->variants[index]->bitmap, &image->variants[index]->wait, width, height) == 0) {
+		    images_svg_wait_start(page, image, box, &image->variants[index]->bitmap, &image->variants[index]->wait, width, height, magnify) == 0) {
 			image->variants[index]->stale = 0;
 			return &image->variants[index]->bitmap;
 		}
 		if (image->variants[index]->stale) {
 			memset(&drawn, 0, sizeof(drawn));
 			images_svg_paint(page, &page->text, image->svg_css, box->style, &paint);
+			paint.magnify = magnify;
 			if (page_svg_render(element, &drawn, width, height, &paint) == 0) {
 				img_bitmap_release(&image->variants[index]->bitmap);
 				image->variants[index]->bitmap = drawn;
@@ -2791,7 +2817,7 @@ page_image_variant(
 	}
 	if (image->variant_count >= IMAGES_VARIANTS) {
 		made = images_variant_spare(page, image);
-		if (made != NULL && images_variant_redraw(page, image, made, box, element, width, height, key_width, key_height) == 0)
+		if (made != NULL && images_variant_redraw(page, image, made, box, element, width, height, key_width, key_height, magnify) == 0)
 			return &made->bitmap;
 		if (image->inline_svg)
 			images_svg_base_ask(page, image, box);
@@ -2803,7 +2829,7 @@ page_image_variant(
 	if (element != NULL && images_svg_defers(page)) {
 		made = calloc(1, sizeof(*made));
 		grown = made != NULL ? realloc(image->variants, (image->variant_count + 1U) * sizeof(*grown)) : NULL;
-		if (grown == NULL || images_svg_wait_start(page, image, box, &made->bitmap, &made->wait, width, height) != 0) {
+		if (grown == NULL || images_svg_wait_start(page, image, box, &made->bitmap, &made->wait, width, height, magnify) != 0) {
 			if (grown != NULL)
 				image->variants = grown;
 			free(made);
@@ -2812,6 +2838,7 @@ page_image_variant(
 		}
 		made->width = width;
 		made->height = height;
+		made->magnify = magnify;
 		made->used = page->images_variant_clock;
 		image->variants = grown;
 		image->variants[image->variant_count++] = made;
@@ -2819,6 +2846,7 @@ page_image_variant(
 	}
 	if (element != NULL) {
 		images_svg_paint(page, &page->text, image->svg_css, box->style, &paint);
+		paint.magnify = magnify;
 		error = page_svg_render(element, &drawn, width, height, &paint);
 	} else
 		error = page_svg_decode(page, image->markup, image->markup_length, &drawn, width, height);
@@ -2841,6 +2869,7 @@ page_image_variant(
 	/* Each drawing stays where it is (display lists point at it) while the table of them grows. */
 	made->width = key_width;
 	made->height = key_height;
+	made->magnify = magnify;
 	made->stale = 0;
 	made->used = page->images_variant_clock;
 	made->bitmap = drawn;
@@ -3435,8 +3464,9 @@ page_image_marks_list(
  * Frees the inline svg pictures nothing points at any more (their elements
  * left the document, or their paint changed), once there are twice as many
  * as the last sweep kept and more.  A picture stays while a box of a tree
- * the page keeps (its layout, the one before while a layout runs, and the
- * trees of the documents its iframes were painted in) shows it or one of
+ * the page keeps (its layout, the one before while a layout runs, the
+ * trees of the documents its iframes were painted in, and the ones geometry
+ * made of those documents, which a painting may take) shows it or one of
  * its drawings, while an item of the display list not taken yet or of an
  * iframe's painted document draws it, and when it was looked up in the
  * layout under way.  A scene holds its own records and pixels, so one being
@@ -3504,6 +3534,7 @@ page_images_sweep(
 	if (page->painted && !page->paint_taken)
 		page_image_marks_list(&marks, &page->paint);
 	page_frames_mark_images(page, &marks);
+	page_child_tree_mark_images(page, &marks);
 	wb_vector_release(&marks.boxes);
 	free(marks.slots);
 	if (marks.failed)
@@ -5787,6 +5818,7 @@ images_svg_wait_draw(
 	error = EINVAL;
 	if (element != NULL) {
 		images_svg_paint(page, &page->text, image->svg_css, box->style, &paint);
+		paint.magnify = variant != NULL ? variant->magnify : 1.0f;
 		error = page_svg_render(element, &drawn, variant != NULL ? variant->width : 0, variant != NULL ? variant->height : 0, &paint);
 	}
 	if (error != 0) {

@@ -13,6 +13,13 @@
  * Files and Settings.  The accent, the selection, the ink on the accent and
  * the accent as text come from the accent the user chose (ws179-p001,
  * artwork/accent.h); the tables below hold blue's.
+ *
+ * The compositor tells the ground, a card and its edge, and the two texts
+ * (appearance.c); the tables' values of them are the ones it tells unless
+ * the desktop's colours are others (artwork/theme-colors.h).  The theme's
+ * other grounds, its controls and its quiet marks are the library's own, and
+ * move with the ground: each channel by as much as the ground told differs
+ * from the table's.  With the table's ground told nothing moves.
  */
 
 #include <keiland/keiland.h>
@@ -20,13 +27,14 @@
 #include "internal.h"
 
 #include "../../artwork/accent.h"
+#include "../../artwork/theme-colors.h"
 
 /*
  * The light theme, the program's until the compositor tells the dark
  * appearance (ws089-p017).
  */
 static const struct kl_theme theme_light = {
-	KL_RGB(0xeef2f7),		/* ground_top */
+	KA_LIGHT_GROUND,		/* ground_top */
 	KL_RGB(0xe6ebf3),		/* ground_bottom */
 	KL_RGB(0xffffff),		/* panel */
 	KL_RGB(0xe2e7ef),		/* panel_edge */
@@ -34,8 +42,8 @@ static const struct kl_theme theme_light = {
 	KL_RGBA(0xffffff, 40),		/* glass_sidebar */
 	KL_RGBA(0xffffff, 60),		/* glass_content */
 	KL_RGBA(0xffffff, 120),	/* sidebar */
-	KL_RGB(0x1e2632),		/* text */
-	KL_RGB(0x56606f),		/* text_secondary */
+	KA_LIGHT_TEXT,			/* text */
+	KA_LIGHT_TEXT_SECONDARY,	/* text_secondary */
 	KL_RGB(0xa3abb8),		/* text_faint */
 	KL_RGB(0x46526a),		/* icon */
 	KL_RGB(0x2f7cf6),		/* accent */
@@ -51,8 +59,8 @@ static const struct kl_theme theme_light = {
 	13U,				/* text_body */
 	12U,				/* text_small */
 	15U,				/* text_title */
-	KL_RGBA(0xffffff, 150),	/* card */
-	KL_RGBA(0xffffff, 190),	/* card_edge */
+	KA_LIGHT_CARD,			/* card */
+	KA_LIGHT_EDGE,			/* card_edge */
 	KL_RGBA(0x8a96aa, 60),		/* row_separator */
 	KL_RGBA(0xffffff, 225),	/* control */
 	KL_RGBA(0x8a96aa, 70),		/* control_edge */
@@ -80,7 +88,7 @@ static const struct kl_theme theme_light = {
  * ground in this order.
  */
 static const struct kl_theme theme_dark = {
-	KL_RGB(0x1f232b),		/* ground_top */
+	KA_DARK_GROUND,			/* ground_top */
 	KL_RGB(0x1b1f27),		/* ground_bottom */
 	KL_RGB(0x23272f),		/* panel */
 	KL_RGB(0x343a45),		/* panel_edge */
@@ -88,8 +96,8 @@ static const struct kl_theme theme_dark = {
 	KL_RGBA(0xffffff, 14),		/* glass_sidebar */
 	KL_RGBA(0xffffff, 9),		/* glass_content */
 	KL_RGBA(0x1f232b, 120),	/* sidebar */
-	KL_RGB(0xe9edf3),		/* text */
-	KL_RGB(0xa9b2bf),		/* text_secondary */
+	KA_DARK_TEXT,			/* text */
+	KA_DARK_TEXT_SECONDARY,		/* text_secondary */
 	KL_RGB(0x747e8c),		/* text_faint */
 	KL_RGB(0xc1c9d6),		/* icon */
 	KL_RGB(0x2f7cf6),		/* accent */
@@ -105,8 +113,8 @@ static const struct kl_theme theme_dark = {
 	13U,				/* text_body */
 	12U,				/* text_small */
 	15U,				/* text_title */
-	KL_RGBA(0x363c47, 150),	/* card */
-	KL_RGBA(0x464d59, 190),	/* card_edge */
+	KA_DARK_CARD,			/* card */
+	KA_DARK_EDGE,			/* card_edge */
 	KL_RGBA(0x8a96aa, 50),		/* row_separator */
 	KL_RGBA(0x383e4a, 225),	/* control */
 	KL_RGBA(0x8a96aa, 80),		/* control_edge */
@@ -129,6 +137,16 @@ static struct kl_theme theme_now;
 static int theme_made;
 
 /*
+ * How far the ground told last is from the table's of its appearance: red,
+ * green and blue, from -255 to 255.  It is written with the theme handed
+ * out, and what moves with the ground is moved by it.
+ */
+static int theme_shift[3];
+
+static void theme_shift_set(kl_color table, kl_color told);
+static kl_color theme_moved(kl_color color);
+
+/*
  * Reports the theme applications draw with: the light one, or the dark
  * one once the compositor told the dark appearance (appearance.c).
  */
@@ -148,15 +166,56 @@ kl_theme_default(void)
 /*
  * Makes the theme handed out the appearance's (KL_APPEARANCE_*; any other
  * value is light) with an accent's colours (KL_ACCENT_*; past the last is
- * blue).
+ * blue) and the library's own colours, for a system that tells none.
  */
 void
 keiui_theme_set(
 	unsigned appearance,
 	unsigned accent)
 {
+	uint32_t colors[KA_COLORS];
+
+	/* The table's colours, as if they were told. */
+	ka_theme_colors(appearance, colors);
+	keiui_theme_apply(appearance, accent, colors);
+}
+
+/*
+ * Makes the theme handed out the appearance's with an accent's colours and
+ * the colours the compositor told, one of each role (KA_COLOR_*).
+ */
+void
+keiui_theme_apply(
+	unsigned appearance,
+	unsigned accent,
+	const uint32_t *colors)
+{
 	/* The appearance's theme, with the accent's colours. */
 	keiui_theme_with(appearance, accent, &theme_now);
+
+	/* How far the ground told is from this theme's. */
+	theme_shift_set(theme_now.ground_top, colors[KA_COLOR_GROUND]);
+
+	/* The colours told; the ground and the text are opaque whatever was told. */
+	theme_now.ground_top = 0xff000000U | colors[KA_COLOR_GROUND];
+	theme_now.card = colors[KA_COLOR_CARD];
+	theme_now.card_edge = colors[KA_COLOR_EDGE];
+	theme_now.text = 0xff000000U | colors[KA_COLOR_TEXT];
+	theme_now.text_secondary = 0xff000000U | colors[KA_COLOR_TEXT_SECONDARY];
+
+	/* The other grounds move with it. */
+	theme_now.ground_bottom = theme_moved(theme_now.ground_bottom);
+	theme_now.panel = theme_moved(theme_now.panel);
+	theme_now.panel_edge = theme_moved(theme_now.panel_edge);
+	theme_now.sidebar = theme_moved(theme_now.sidebar);
+
+	/* The controls and the quiet marks keep their distance from the ground. */
+	theme_now.text_faint = theme_moved(theme_now.text_faint);
+	theme_now.icon = theme_moved(theme_now.icon);
+	theme_now.hover = theme_moved(theme_now.hover);
+	theme_now.separator = theme_moved(theme_now.separator);
+	theme_now.control = theme_moved(theme_now.control);
+	theme_now.track = theme_moved(theme_now.track);
 	theme_made = 1;
 }
 
@@ -241,4 +300,64 @@ kl_theme_choose(
 
 	/* The light one otherwise. */
 	return light;
+}
+
+/*
+ * Chooses a program's own ground by the appearance told last, and moves it
+ * with the desktop's ground (keiland.h).
+ */
+kl_color
+kl_theme_follow(
+	kl_color light,
+	kl_color dark)
+{
+	kl_color chosen;
+	kl_color moved;
+
+	/* The appearance's colour. */
+	chosen = kl_theme_choose(light, dark);
+
+	/* As far from the ground told as it is from the table's. */
+	moved = theme_moved(chosen);
+	return moved;
+}
+
+/* Keeps how far each channel of the ground told is from the table's. */
+static void
+theme_shift_set(
+	kl_color table,
+	kl_color told)
+{
+	/* Red, green and blue; the opacity does not count. */
+	theme_shift[0] = (int)((told >> 16) & 0xffU) - (int)((table >> 16) & 0xffU);
+	theme_shift[1] = (int)((told >> 8) & 0xffU) - (int)((table >> 8) & 0xffU);
+	theme_shift[2] = (int)(told & 0xffU) - (int)(table & 0xffU);
+}
+
+/* Moves a colour as the ground told moved, each channel no further than 0 and 255; its opacity stays. */
+static kl_color
+theme_moved(
+	kl_color color)
+{
+	kl_color moved;
+	unsigned index;
+	unsigned down;
+	int channel;
+
+	/* The opacity as it is. */
+	moved = color & 0xff000000U;
+
+	/* Red, green and blue. */
+	for (index = 0U; index < 3U; index++) {
+		down = 16U - 8U * index;
+		channel = (int)((color >> down) & 0xffU) + theme_shift[index];
+		if (channel < 0)
+			channel = 0;
+		if (channel > 255)
+			channel = 255;
+		moved |= (kl_color)channel << down;
+	}
+
+	/* The colour moved. */
+	return moved;
 }

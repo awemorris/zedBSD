@@ -17,12 +17,21 @@
 #include <wchar.h>
 
 #include "format-internal.h"
+#include "src/libc/fpformat.h"
+
+/*
+ * The first length a printf cannot return.  The length of an output stops
+ * here, and a call that reaches it fails.
+ */
+#define FORMAT_LENGTH_LIMIT ((size_t)INT_MAX + 1U)
 
 /*
  * Where one call's output goes and how much of it there has been.
  *
  * length counts every byte the format produces, including those a too-small
  * buffer cannot hold, because that is what snprintf returns and %n stores.
+ * It stops at FORMAT_LENGTH_LIMIT, so that no sum of lengths can wrap, and
+ * size is no larger than that, so that nothing is written past it.
  * When count_characters is set, characters counts the same output in the
  * characters of the current locale instead, for the wide-character printf.
  */
@@ -72,11 +81,15 @@ union double_shape {
  * digits holds values 0 to 9, with the point after the first integer_count
  * of them.  A value below 1 has no integer digits, and its digits start
  * right after the point, leading zeros included.  Zero has no digits.
+ * negative is the sign of the value and round_mode the direction (a
+ * ZFP_ROUND_ value) in which the digits are rounded.
  */
 struct float_decimal {
 	unsigned char digits[FLOAT_DECIMAL_MAX + 1];
 	int count;
 	int integer_count;
+	unsigned int negative;
+	int round_mode;
 };
 
 /*
@@ -105,14 +118,16 @@ enum float_kind {
  * A floating value of any type as a sign, an integer mantissa and a power of
  * two: the magnitude is mantissa * 2^exponent.  mantissa has at most 113 bits,
  * least significant word first.  Zero, infinity and not-a-number have no
- * mantissa.  The value is read from the bytes of the argument, so that no
- * arithmetic of the argument's type is needed.
+ * mantissa.  The value is read from the bits of the argument, so that no
+ * arithmetic of the argument's type is needed.  round_mode is the direction (a
+ * ZFP_ROUND_ value) in which a conversion rounds the value.
  */
 struct float_parts {
 	int negative;
 	enum float_kind kind;
 	uint32_t mantissa[4];
 	int exponent;
+	int round_mode;
 };
 
 /*
@@ -145,6 +160,8 @@ struct float_hex {
  * when the value is below 1; integer_count digits come before the point.
  * Making the digits one at a time keeps the memory to a few kilobytes: the
  * whole 16494-digit fraction of the smallest binary128 value is never held.
+ * negative is the sign of the value and round_mode the direction (a ZFP_ROUND_
+ * value) in which the digits are rounded.
  */
 struct float_digits {
 	/* The integer part, in base 10^9, most significant first. */
@@ -162,12 +179,16 @@ struct float_digits {
 
 	/* The index of the next digit. */
 	int position;
+
+	/* The sign of the value and the direction of its rounding. */
+	unsigned int negative;
+	int round_mode;
 };
 
 /*
- * How the first digits of a value round, ties to even: whether they round up,
- * and where the last digit that is not 9 and the last that is not 0 are.
- * -1 means there is none.
+ * How the first digits of a value round in the direction asked: whether the
+ * magnitude grows, and where the last digit that is not 9 and the last that is
+ * not 0 are.  -1 means there is none.
  */
 struct float_round {
 	int up;
@@ -177,6 +198,7 @@ struct float_round {
 
 static void sink_character(struct float_sink *sink, char character);
 static void sink_separator(struct float_sink *sink);
+static void sink_zeros(struct float_sink *sink, size_t count);
 static char decimal_character(const struct float_decimal *decimal, int index);
 static void sink_exponent(struct float_sink *sink, int exponent, int upper);
 static void big_from_u64(uint32_t *words, uint64_t value, unsigned int shift);
@@ -185,17 +207,17 @@ static int big_is_zero(const uint32_t *words);
 static void exact_decimal(double magnitude, struct float_decimal *decimal);
 static void integer_digits(uint32_t *words, struct float_decimal *decimal);
 static void fraction_digits(uint32_t *words, unsigned int scale, struct float_decimal *decimal);
+static int general_fraction(int precision, int exponent);
+static int decimal_keep(const struct float_decimal *decimal, int start, int precision);
 static void round_decimal(struct float_decimal *decimal, int keep);
 static int first_nonzero(const struct float_decimal *decimal);
 static void format_fixed(struct float_sink *sink, const struct float_decimal *exact, int precision, int alternate, int strip);
 static void format_exponential(struct float_sink *sink, const struct float_decimal *exact, int precision, int upper, int alternate, int strip);
 static void format_general(struct float_sink *sink, const struct float_decimal *exact, int precision, int upper, int alternate);
 static void format_magnitude(struct float_sink *sink, const struct float_decimal *exact, const char *special, char conversion, int precision, int alternate);
-static void emit_float(struct format_output *output, double value, char conversion, int alternate, int left, int plus, int space, int zero, int width, int precision, const char *separator, const char *grouping);
+static void emit_float(struct format_output *output, double value, char conversion, int alternate, int left, int plus, int space, int zero, int width, int precision, const char *separator, const char *grouping, int round_mode);
+static void float_parts_from_bits(const struct zfp_format *format, struct zfp_bits bits, struct float_parts *parts);
 static void float_parts_from_double(double value, struct float_parts *parts);
-#if LDBL_MANT_DIG != 53
-static uint32_t float_read_word(const unsigned char *bytes);
-#endif
 static void float_parts_from_long_double(long double value, struct float_parts *parts);
 static void float_hex_normalize(const struct float_parts *parts, struct float_hex *hex, int *top);
 static int float_hex_bit(const struct float_hex *hex, int index);
@@ -212,11 +234,13 @@ static void float_digits_start(struct float_digits *digits, const struct float_p
 static void float_digits_rewind(struct float_digits *digits);
 static int float_digits_integer(const struct float_digits *digits, int position);
 static int float_digits_next(struct float_digits *digits);
+static int float_digits_spent(const struct float_digits *digits);
 static int float_digits_rest(const struct float_digits *digits);
 static int float_digits_first(struct float_digits *digits);
 static void float_digits_plan(struct float_digits *digits, int keep, struct float_round *round);
 static int float_round_digit(const struct float_round *round, int index, int digit);
 static int float_round_first(const struct float_round *round, int first);
+static int float_digits_keep(int start, int precision);
 static void format_long_zero(struct float_sink *sink, char conversion, int precision, int upper, int alternate);
 static void format_long_fixed(struct float_sink *sink, struct float_digits *digits, int precision, int alternate, int strip);
 static void format_long_exponential(struct float_sink *sink, struct float_digits *digits, int precision, int upper, int alternate, int strip);
@@ -231,12 +255,25 @@ static void format_count_character(struct format_output *output, char character)
 static int format_wide_text_characters(const wchar_t *text, int precision, size_t *text_length, size_t *characters);
 static int format_multibyte_text_characters(const char *text, int precision, size_t *text_length, size_t *characters);
 
+/* Adds to the length of the output, which stops at FORMAT_LENGTH_LIMIT. */
+static void
+output_advance(
+	struct format_output *output,
+	size_t count)
+{
+	/* The comparison is with what is left, which cannot wrap. */
+	if (count > FORMAT_LENGTH_LIMIT - output->length)
+		output->length = FORMAT_LENGTH_LIMIT;
+	else
+		output->length += count;
+}
+
 static void
 emit_character(struct format_output *output, char character)
 {
 	if (output->size != 0 && output->length + 1U < output->size)
 		output->buffer[output->length] = character;
-	output->length++;
+	output_advance(output, 1U);
 	if (output->count_characters)
 		format_count_character(output, character);
 }
@@ -298,8 +335,14 @@ format_count_character(
 static void
 emit_repeat(struct format_output *output, char character, size_t count)
 {
-	while (count-- != 0)
+	/* One at a time while they reach the buffer or must be counted as characters. */
+	while (count != 0 && (output->count_characters || output->length + 1U < output->size)) {
 		emit_character(output, character);
+		count--;
+	}
+
+	/* The rest only lengthen the output, however many they are. */
+	output_advance(output, count);
 }
 
 static void
@@ -487,6 +530,18 @@ sink_separator(
 	     *separator != '\0';
 	     separator++)
 		sink_character(sink, *separator);
+}
+
+/* Counts a run of zeros, and writes it when there is an output. */
+static void
+sink_zeros(
+	struct float_sink *sink,
+	size_t count)
+{
+	/* Written on the second pass only; counted on both. */
+	if (sink->output != NULL)
+		emit_repeat(sink->output, '0', count);
+	sink->length += count;
 }
 
 /* Returns a digit of a decimal as a character; past its digits it is 0. */
@@ -759,9 +814,49 @@ fraction_digits(
 }
 
 /*
- * Keeps the first digits of a decimal and rounds by the rest, to the
- * nearest and to even on a tie.  Rounding up past the first digit adds a
- * new first digit before the point.
+ * Returns the fraction digits of the %f that %g writes: P - 1 - X, for a
+ * precision P of 1 or more and an exponent X below P.
+ *
+ * An X below 0 can push that past INT_MAX.  Stopping at INT_MAX changes no
+ * result: %g strips the same zeros, and with the # flag the text is too long
+ * for an int either way.
+ */
+static int
+general_fraction(
+	int precision,
+	int exponent)
+{
+	/* The difference an int cannot hold. */
+	if (exponent < 0 && precision - 1 > INT_MAX + exponent)
+		return INT_MAX;
+
+	/* Succeeded: the digits. */
+	return precision - 1 - exponent;
+}
+
+/*
+ * Returns how many digits of a decimal a rounding keeps: start and precision
+ * together, but no more than the decimal holds, so that no precision overflows
+ * the sum.  start is at most the number of digits.
+ */
+static int
+decimal_keep(
+	const struct float_decimal *decimal,
+	int start,
+	int precision)
+{
+	/* A precision that reaches the last digit drops nothing. */
+	if (precision >= decimal->count - start)
+		return decimal->count;
+
+	/* Succeeded: the sum is below the number of digits. */
+	return start + precision;
+}
+
+/*
+ * Keeps the first digits of a decimal and rounds by the rest, in the
+ * direction of the decimal (to nearest, ties go to even).  Growing past the
+ * first digit adds a new first digit before the point.
  */
 static void
 round_decimal(
@@ -770,6 +865,8 @@ round_decimal(
 {
 	int next;
 	int sticky;
+	int rest;
+	int last_odd;
 	int up;
 	int index;
 
@@ -787,18 +884,25 @@ round_decimal(
 		}
 	}
 
-	/* Up above a half, and on a half when the kept digit is odd. */
-	up = 0;
-	if (next > 5) {
-		up = 1;
-	} else if (next == 5 && sticky) {
-		up = 1;
-	} else if (next == 5 && keep > 0) {
-		if ((decimal->digits[keep - 1] & 1U) != 0)
-			up = 1;
-	}
+	/* What the dropped digits are worth, compared with one half of the last digit kept. */
+	if (next == 0 && !sticky)
+		rest = ZFP_REST_ZERO;
+	else if (next < 5)
+		rest = ZFP_REST_BELOW_HALF;
+	else if (next == 5 && !sticky)
+		rest = ZFP_REST_HALF;
+	else
+		rest = ZFP_REST_ABOVE_HALF;
 
-	/* The kept digits; rounding down is done. */
+	/* Whether the last digit kept is odd; with none kept it counts as a 0. */
+	last_odd = 0;
+	if (keep > 0)
+		last_odd = decimal->digits[keep - 1] & 1;
+
+	/* The direction decides whether the magnitude grows. */
+	up = zfp_round_increment(decimal->round_mode, decimal->negative, rest, last_odd);
+
+	/* The kept digits; a magnitude that does not grow is done. */
 	decimal->count = keep;
 	if (!up)
 		return;
@@ -855,12 +959,15 @@ format_fixed(
 	struct float_decimal rounded;
 	char digit;
 	int grouped;
+	int keep;
+	int held;
 	int shown;
 	int index;
 
 	/* The value rounded after the last fraction digit shown. */
 	memcpy(&rounded, exact, sizeof(rounded));
-	round_decimal(&rounded, rounded.integer_count + precision);
+	keep = decimal_keep(&rounded, rounded.integer_count, precision);
+	round_decimal(&rounded, keep);
 
 	/* The integer part; 0 when the value is below 1. */
 	if (rounded.integer_count == 0)
@@ -876,22 +983,36 @@ format_fixed(
 		sink_character(sink, digit);
 	}
 
+	/* The fraction digits the decimal holds; every one past them is 0. */
+	held = rounded.count - rounded.integer_count;
+	if (held > precision)
+		held = precision;
+
 	/* How many fraction digits: trailing zeros go for %g. */
 	shown = precision;
-	while (strip && shown > 0) {
-		digit = decimal_character(&rounded, rounded.integer_count + shown - 1);
-		if (digit != '0')
-			break;
-		shown--;
+	if (strip) {
+		shown = held;
+		while (shown > 0) {
+			digit = decimal_character(&rounded, rounded.integer_count + shown - 1);
+			if (digit != '0')
+				break;
+			shown--;
+		}
 	}
 
-	/* The point, then the fraction digits. */
+	/* Fewer may be shown than are held. */
+	if (held > shown)
+		held = shown;
+
+	/* The point, then the fraction digits and the zeros after them. */
 	if (shown > 0 || alternate)
 		sink_character(sink, '.');
-	for (index = 0; index < shown; index++) {
+	for (index = 0; index < held; index++) {
 		digit = decimal_character(&rounded, rounded.integer_count + index);
 		sink_character(sink, digit);
 	}
+
+	sink_zeros(sink, (size_t)(shown - held));
 }
 
 /*
@@ -910,7 +1031,9 @@ format_exponential(
 	struct float_decimal rounded;
 	char digit;
 	int first;
+	int keep;
 	int exponent;
+	int held;
 	int shown;
 	int index;
 
@@ -919,7 +1042,8 @@ format_exponential(
 	first = first_nonzero(&rounded);
 	exponent = 0;
 	if (first >= 0) {
-		round_decimal(&rounded, first + precision + 1);
+		keep = decimal_keep(&rounded, first + 1, precision);
+		round_decimal(&rounded, keep);
 		first = first_nonzero(&rounded);
 		exponent = rounded.integer_count - 1 - first;
 	}
@@ -930,24 +1054,38 @@ format_exponential(
 		digit = '0';
 	sink_character(sink, digit);
 
+	/* The digits after the first that the decimal holds; every one past them is 0. */
+	held = 0;
+	if (first >= 0)
+		held = rounded.count - first - 1;
+	if (held > precision)
+		held = precision;
+
 	/* How many more digits: trailing zeros go for %g. */
 	shown = precision;
-	while (strip && shown > 0) {
-		digit = decimal_character(&rounded, first + shown);
-		if (first >= 0 && digit != '0')
-			break;
-		shown--;
+	if (strip) {
+		shown = held;
+		while (shown > 0) {
+			digit = decimal_character(&rounded, first + shown);
+			if (digit != '0')
+				break;
+			shown--;
+		}
 	}
 
-	/* The point, the digits, and the exponent. */
+	/* Fewer may be shown than are held. */
+	if (held > shown)
+		held = shown;
+
+	/* The point, the digits and the zeros after them. */
 	if (shown > 0 || alternate)
 		sink_character(sink, '.');
-	for (index = 1; index <= shown; index++) {
-		digit = '0';
-		if (first >= 0)
-			digit = decimal_character(&rounded, first + index);
+	for (index = 1; index <= held; index++) {
+		digit = decimal_character(&rounded, first + index);
 		sink_character(sink, digit);
 	}
+
+	sink_zeros(sink, (size_t)(shown - held));
 
 	/* The exponent. */
 	sink_exponent(sink, exponent, upper);
@@ -968,8 +1106,10 @@ format_general(
 {
 	struct float_decimal probe;
 	int first;
+	int keep;
 	int exponent;
 	int strip;
+	int fraction;
 
 	/* The precision. */
 	if (precision < 0)
@@ -982,7 +1122,8 @@ format_general(
 	exponent = 0;
 	first = first_nonzero(&probe);
 	if (first >= 0) {
-		round_decimal(&probe, first + precision);
+		keep = decimal_keep(&probe, first, precision);
+		round_decimal(&probe, keep);
 		first = first_nonzero(&probe);
 		exponent = probe.integer_count - 1 - first;
 	}
@@ -991,10 +1132,12 @@ format_general(
 	strip = 1;
 	if (alternate)
 		strip = 0;
-	if (precision > exponent && exponent >= -4)
-		format_fixed(sink, exact, precision - 1 - exponent, alternate, strip);
-	else
+	if (precision > exponent && exponent >= -4) {
+		fraction = general_fraction(precision, exponent);
+		format_fixed(sink, exact, fraction, alternate, strip);
+	} else {
 		format_exponential(sink, exact, precision - 1, upper, alternate, strip);
+	}
 }
 
 /*
@@ -1060,7 +1203,8 @@ emit_float(
 	int width,
 	int precision,
 	const char *separator,
-	const char *grouping)
+	const char *grouping,
+	int round_mode)
 {
 	struct float_decimal exact;
 	struct float_sink sink;
@@ -1101,9 +1245,11 @@ emit_float(
 		zero = 0;
 	}
 
-	/* The exact digits of a finite magnitude. */
+	/* The exact digits of a finite magnitude, rounded as the sign and the direction say. */
 	exact.count = 0;
 	exact.integer_count = 0;
+	exact.negative = (unsigned int)(shape.bits >> 63);
+	exact.round_mode = round_mode;
 	if (special == NULL) {
 		shape.bits &= 0x7fffffffffffffffULL;
 		exact_decimal(shape.value, &exact);
@@ -1133,10 +1279,77 @@ emit_float(
 }
 
 /*
+ * Splits an encoding of a format into its parts.
+ *
+ * An encoding the processor refuses (ZFP_KIND_INVALID) is a not-a-number.  The
+ * mantissa of a subnormal value is shifted back down, so that its bit 0 weighs
+ * no less than 2^(emin - P + 1), the bound the big integers of a long double's
+ * digits are sized for.  round_mode is ZFP_ROUND_NEAREST until the maker of
+ * the parts sets the direction.
+ */
+static void
+float_parts_from_bits(
+	const struct zfp_format *format,
+	struct zfp_bits bits,
+	struct float_parts *parts)
+{
+	struct zfp_unpacked unpacked;
+	int exponent;
+	int lowest;
+
+	/* Takes the encoding apart. */
+	zfp_unpack(format, bits, &unpacked);
+
+	/* The sign, and no mantissa until the value is known to have one. */
+	parts->negative = (int)unpacked.sign;
+	parts->kind = FLOAT_KIND_FINITE;
+	parts->mantissa[0] = 0;
+	parts->mantissa[1] = 0;
+	parts->mantissa[2] = 0;
+	parts->mantissa[3] = 0;
+	parts->exponent = 0;
+	parts->round_mode = ZFP_ROUND_NEAREST;
+
+	/* Zero has no mantissa. */
+	if (unpacked.kind == ZFP_KIND_ZERO) {
+		parts->kind = FLOAT_KIND_ZERO;
+		return;
+	}
+
+	/* Nor has infinity. */
+	if (unpacked.kind == ZFP_KIND_INFINITE) {
+		parts->kind = FLOAT_KIND_INFINITY;
+		return;
+	}
+
+	/* A not-a-number, or an encoding the processor refuses. */
+	if (unpacked.kind == ZFP_KIND_NAN || unpacked.kind == ZFP_KIND_INVALID) {
+		parts->kind = FLOAT_KIND_NAN;
+		return;
+	}
+
+	/* The weight of bit 0 of the significand. */
+	exponent = unpacked.exponent - ((int)format->precision - 1);
+
+	/* A subnormal value was shifted up to bit P - 1; shifting it back drops only zeros. */
+	if (unpacked.kind == ZFP_KIND_SUBNORMAL) {
+		lowest = format->min_exponent - ((int)format->precision - 1);
+		(void)zfp_limbs_shift_right(unpacked.significand, ZFP_SIGNIFICAND_LIMBS, (unsigned int)(lowest - exponent));
+		exponent = lowest;
+	}
+
+	/* The significand in words of 32 bits, the lowest first. */
+	parts->mantissa[0] = (uint32_t)(unpacked.significand[0] & 0xffffffffU);
+	parts->mantissa[1] = (uint32_t)(unpacked.significand[0] >> 32);
+	parts->mantissa[2] = (uint32_t)(unpacked.significand[1] & 0xffffffffU);
+	parts->mantissa[3] = (uint32_t)(unpacked.significand[1] >> 32);
+	parts->exponent = exponent;
+}
+
+/*
  * Splits a double into its parts.
  *
- * The bits are read through a union, as emit_float reads them.  A subnormal
- * double has no implicit leading bit and the smallest exponent.
+ * The bits are read through a union, as emit_float reads them.
  */
 static void
 float_parts_from_double(
@@ -1144,77 +1357,20 @@ float_parts_from_double(
 	struct float_parts *parts)
 {
 	union double_shape shape;
-	uint64_t fraction;
-	unsigned int field;
+	struct zfp_bits bits;
 
-	/* The sign, the exponent field and the fraction. */
+	/* The bits of a double are its binary64 encoding. */
 	shape.value = value;
-	parts->negative = (int)(shape.bits >> 63);
-	field = (unsigned int)((shape.bits >> 52) & 0x7ffU);
-	fraction = shape.bits & 0x000fffffffffffffULL;
-	parts->kind = FLOAT_KIND_FINITE;
-	parts->mantissa[0] = 0;
-	parts->mantissa[1] = 0;
-	parts->mantissa[2] = 0;
-	parts->mantissa[3] = 0;
-	parts->exponent = 0;
-
-	/* All ones in the exponent field is infinity, or not-a-number with a fraction. */
-	if (field == 0x7ffU) {
-		parts->kind = FLOAT_KIND_INFINITY;
-		if (fraction != 0) {
-			parts->kind = FLOAT_KIND_NAN;
-		}
-
-		/* Infinity and not-a-number have no mantissa. */
-		return;
-	}
-
-	/* A zero exponent field is zero, or a subnormal number without the implicit bit. */
-	if (field == 0) {
-		if (fraction == 0) {
-			parts->kind = FLOAT_KIND_ZERO;
-			return;
-		}
-
-		/* A subnormal number: the fraction as it is, at the smallest exponent. */
-		parts->mantissa[0] = (uint32_t)(fraction & 0xffffffffU);
-		parts->mantissa[1] = (uint32_t)(fraction >> 32);
-		parts->exponent = -1074;
-		return;
-	}
-
-	/* A normal number: the implicit bit 52 is set, and the field is biased by 1075. */
-	fraction |= 0x0010000000000000ULL;
-	parts->mantissa[0] = (uint32_t)(fraction & 0xffffffffU);
-	parts->mantissa[1] = (uint32_t)(fraction >> 32);
-	parts->exponent = (int)field - 1075;
+	bits.high = 0;
+	bits.low = shape.bits;
+	float_parts_from_bits(&zfp_binary64, bits, parts);
 }
-
-#if LDBL_MANT_DIG != 53
-/* Reads four bytes as a 32-bit word, least significant byte first. */
-static uint32_t
-float_read_word(
-	const unsigned char *bytes)
-{
-	uint32_t word;
-
-	/* The bytes are little-endian in both of the long double forms read here. */
-	word = (uint32_t)bytes[0];
-	word |= (uint32_t)bytes[1] << 8;
-	word |= (uint32_t)bytes[2] << 16;
-	word |= (uint32_t)bytes[3] << 24;
-
-	/* Succeeded: the word. */
-	return word;
-}
-#endif
 
 /*
  * Splits a long double into its parts, by the form of long double the
  * compiler has.
  *
- * The value is never converted or added: its bytes are copied, because the
+ * The value is never converted or added: its bits are copied, because the
  * arithmetic of a binary128 value would call into the soft-float library.
  */
 static void
@@ -1225,121 +1381,12 @@ float_parts_from_long_double(
 #if LDBL_MANT_DIG == 53
 	/* long double is double: the same bits, so the conversion keeps the value. */
 	float_parts_from_double((double)value, parts);
-#elif LDBL_MANT_DIG == 64
-	unsigned char bytes[sizeof(long double)];
-	uint32_t high_word;
-	unsigned int field;
-	uint32_t mantissa_high;
-
-	/* The x87 80-bit form is little-endian on every platform that has it. */
-#if __BYTE_ORDER__ != __ORDER_LITTLE_ENDIAN__
-#error "format.c: long double bytes are read little-endian"
-#endif
-
-	/* The bytes: 8 of mantissa with the explicit integer bit, then sign and exponent. */
-	memcpy(bytes, &value, sizeof(bytes));
-	parts->mantissa[0] = float_read_word(bytes);
-	parts->mantissa[1] = float_read_word(bytes + 4);
-	parts->mantissa[2] = 0;
-	parts->mantissa[3] = 0;
-	parts->exponent = 0;
-	parts->kind = FLOAT_KIND_FINITE;
-	high_word = (uint32_t)bytes[8] | ((uint32_t)bytes[9] << 8);
-	parts->negative = (int)((high_word >> 15) & 1U);
-	field = (unsigned int)(high_word & 0x7fffU);
-	mantissa_high = parts->mantissa[1];
-
-	/*
-	 * All ones in the exponent field is infinity or not-a-number.  Bit 63 is
-	 * not looked at, so a pseudo-infinity and a pseudo-NaN are read like the
-	 * real ones.
-	 */
-	if (field == 0x7fffU) {
-		parts->kind = FLOAT_KIND_NAN;
-		if (parts->mantissa[0] == 0 && (mantissa_high & 0x7fffffffU) == 0) {
-			parts->kind = FLOAT_KIND_INFINITY;
-		}
-
-		/* Infinity and not-a-number have no mantissa. */
-		parts->mantissa[0] = 0;
-		parts->mantissa[1] = 0;
-		return;
-	}
-
-	/* A mantissa of zero is zero, whatever the exponent field says. */
-	if (parts->mantissa[0] == 0 && mantissa_high == 0) {
-		parts->kind = FLOAT_KIND_ZERO;
-		return;
-	}
-
-	/* A zero exponent field has the smallest exponent: a subnormal or a pseudo-denormal. */
-	if (field == 0) {
-		parts->exponent = -16445;
-		return;
-	}
-
-	/*
-	 * Any other field: the value is mantissa * 2^(field - 16446).  An unnormal
-	 * number, whose bit 63 is clear, is read as that value too.
-	 */
-	parts->exponent = (int)field - 16446;
-#elif LDBL_MANT_DIG == 113
-	unsigned char bytes[sizeof(long double)];
-	unsigned int field;
-	int fraction_is_zero;
-
-	/* The binary128 form is little-endian on every platform that has it. */
-#if __BYTE_ORDER__ != __ORDER_LITTLE_ENDIAN__
-#error "format.c: long double bytes are read little-endian"
-#endif
-
-	/* The bytes: 112 bits of fraction, 15 of exponent, and the sign. */
-	memcpy(bytes, &value, sizeof(bytes));
-	parts->mantissa[0] = float_read_word(bytes);
-	parts->mantissa[1] = float_read_word(bytes + 4);
-	parts->mantissa[2] = float_read_word(bytes + 8);
-	parts->mantissa[3] = (uint32_t)bytes[12] | ((uint32_t)bytes[13] << 8);
-	parts->negative = (int)(bytes[15] >> 7);
-	field = (unsigned int)bytes[14] | (((unsigned int)bytes[15] & 0x7fU) << 8);
-	parts->kind = FLOAT_KIND_FINITE;
-	parts->exponent = 0;
-	fraction_is_zero = 0;
-	if (parts->mantissa[0] == 0 && parts->mantissa[1] == 0 &&
-	    parts->mantissa[2] == 0 && parts->mantissa[3] == 0)
-		fraction_is_zero = 1;
-
-	/* All ones in the exponent field is infinity, or not-a-number with a fraction. */
-	if (field == 0x7fffU) {
-		parts->kind = FLOAT_KIND_INFINITY;
-		if (!fraction_is_zero) {
-			parts->kind = FLOAT_KIND_NAN;
-		}
-
-		/* Infinity and not-a-number have no mantissa. */
-		parts->mantissa[0] = 0;
-		parts->mantissa[1] = 0;
-		parts->mantissa[2] = 0;
-		parts->mantissa[3] = 0;
-		return;
-	}
-
-	/* A zero exponent field is zero, or a subnormal number without the implicit bit. */
-	if (field == 0) {
-		if (fraction_is_zero) {
-			parts->kind = FLOAT_KIND_ZERO;
-			return;
-		}
-
-		/* A subnormal number: the fraction as it is, at the smallest exponent. */
-		parts->exponent = -16494;
-		return;
-	}
-
-	/* A normal number: the implicit bit 112 is set, and the field is biased by 16495. */
-	parts->mantissa[3] |= 0x10000U;
-	parts->exponent = (int)field - 16495;
 #else
-#error "format.c: unknown long double form"
+	struct zfp_bits bits;
+
+	/* The encoding of the value, taken apart by its format. */
+	bits = zfp_from_long_double(value);
+	float_parts_from_bits(ZFP_LONG_DOUBLE, bits, parts);
 #endif
 }
 
@@ -1567,8 +1614,8 @@ sink_hex_exponent(
  *
  * The first digit is 1 for every nonzero value, a subnormal one included, and
  * 0 for zero.  Without a precision the digits are exact and end at the last
- * one that is not zero.  With a precision they are rounded to nearest, ties to
- * even.
+ * one that is not zero.  With a precision they are rounded in the direction of
+ * the parts (to nearest, ties go to even).
  */
 static void
 format_hex(
@@ -1583,10 +1630,13 @@ format_hex(
 	int top;
 	int exponent;
 	int shown;
+	int held;
 	int position;
 	int half;
 	int sticky;
+	int rest;
 	int last;
+	int up;
 	int carry;
 	int digit;
 
@@ -1608,20 +1658,31 @@ format_hex(
 			shown = position;
 	}
 
-	/* A precision below 31 rounds: to nearest, and to even on a tie. */
+	/* A precision below 31 rounds in the direction of the value. */
 	if (precision >= 0) {
 		shown = precision;
 		if (precision < 31) {
 			half = float_hex_bit(&hex, 126 - 4 * precision);
 			sticky = float_hex_sticky(&hex, 126 - 4 * precision);
 
+			/* What the dropped bits are worth, compared with one half of the last digit kept. */
+			if (half != 0 && sticky != 0)
+				rest = ZFP_REST_ABOVE_HALF;
+			else if (half != 0)
+				rest = ZFP_REST_HALF;
+			else if (sticky != 0)
+				rest = ZFP_REST_BELOW_HALF;
+			else
+				rest = ZFP_REST_ZERO;
+
 			/* The digit kept last is odd; before the point it is the leading 1, which is odd. */
 			last = 1;
 			if (precision >= 1)
 				last = float_hex_bit(&hex, 127 - 4 * precision);
 
-			/* A tie goes to the even digit; anything above the tie goes up. */
-			if (half != 0 && (sticky != 0 || last != 0)) {
+			/* The direction decides whether the magnitude grows. */
+			up = zfp_round_increment(parts->round_mode, (unsigned int)parts->negative, rest, last);
+			if (up != 0) {
 				carry = float_hex_add(&hex, 127 - 4 * precision);
 
 				/* A carry out of the leading 1 makes 2, which is written as 1 with the exponent one higher. */
@@ -1649,11 +1710,18 @@ format_hex(
 	if (upper)
 		letters = "0123456789ABCDEF";
 
+	/* The number has 31 digits after the point; every one past them is 0. */
+	held = shown;
+	if (held > 31)
+		held = 31;
+
 	/* Every digit up to the one the precision or the value ends at. */
-	for (position = 1; position <= shown; position++) {
+	for (position = 1; position <= held; position++) {
 		digit = float_hex_digit(&hex, position);
 		sink_character(sink, letters[digit]);
 	}
+
+	sink_zeros(sink, (size_t)(shown - held));
 
 	/* The exponent of two. */
 	sink_hex_exponent(sink, exponent, upper);
@@ -1773,6 +1841,8 @@ float_digits_start(
 	memset(digits->fraction, 0, sizeof(digits->fraction));
 	digits->chunk_count = 0;
 	digits->scale = 0;
+	digits->negative = (unsigned int)parts->negative;
+	digits->round_mode = parts->round_mode;
 	if (parts->exponent < 0)
 		digits->scale = -parts->exponent;
 
@@ -1876,6 +1946,22 @@ float_digits_integer(
 }
 
 /*
+ * Tells whether every digit from the current position on is 0: the integer
+ * digits are all read and the fraction is used up.
+ */
+static int
+float_digits_spent(
+	const struct float_digits *digits)
+{
+	/* An integer digit is still to come. */
+	if (digits->position < digits->integer_count)
+		return 0;
+
+	/* Succeeded: whether nothing is left of the fraction. */
+	return digits->work_count == 0;
+}
+
+/*
  * Makes the digit at the current position, from 0 to 9, and moves on.
  *
  * An integer digit is read from the chunks.  A fraction digit is made by
@@ -1943,77 +2029,87 @@ float_digits_next(
 }
 
 /*
- * Compares everything after the digits made so far with one half of the last
- * digit made.  It returns -1 for less, 0 for equal and 1 for more, and does
- * not change the digits.
+ * Tells what everything after the digits made so far is worth, compared with
+ * one half of the last digit made: a ZFP_REST_ value.  It does not change the
+ * digits.
  */
 static int
 float_digits_rest(
 	const struct float_digits *digits)
 {
 	int digit;
+	int later;
 	int position;
 	int word;
 	int shift;
 	int index;
 	int rest_zero;
 
-	/* The digits still to come are integer digits: the next one decides, and a 5 needs the rest. */
+	/* The digits still to come are integer digits: the next one decides, but a 0 and a 5 need the rest. */
 	if (digits->position < digits->integer_count) {
 		digit = float_digits_integer(digits, digits->position);
+
+		/* A digit above 5 is above a half whatever follows. */
 		if (digit > 5)
-			return 1;
+			return ZFP_REST_ABOVE_HALF;
 
-		/* Below a half: the rest rounds down. */
-		if (digit < 5)
-			return -1;
+		/* A digit from 1 to 4 is below a half whatever follows. */
+		if (digit > 0 && digit < 5)
+			return ZFP_REST_BELOW_HALF;
 
-		/* A 5 is a tie only when every digit after it is 0, and the fraction too. */
+		/* Whether every digit after it is 0, and the fraction too. */
 		rest_zero = 1;
 		for (position = digits->position + 1; position < digits->integer_count; position++) {
-			digit = float_digits_integer(digits, position);
-			if (digit != 0)
+			later = float_digits_integer(digits, position);
+			if (later != 0)
 				rest_zero = 0;
 		}
 
-		/* A fraction that is not zero is more than a tie. */
+		/* A fraction that is not used up is not zero. */
 		if (digits->work_count != 0)
 			rest_zero = 0;
 
-		/* A tie only when nothing at all follows the 5. */
-		if (rest_zero)
-			return 0;
+		/* A 5 is a tie only when nothing at all follows it. */
+		if (digit == 5) {
+			if (rest_zero)
+				return ZFP_REST_HALF;
+			return ZFP_REST_ABOVE_HALF;
+		}
 
-		/* Something follows the 5: more than a half. */
-		return 1;
+		/* A 0 with nothing after it drops nothing. */
+		if (rest_zero)
+			return ZFP_REST_ZERO;
+
+		/* Something follows the 0: below a half. */
+		return ZFP_REST_BELOW_HALF;
 	}
 
-	/* The rest is the fraction work / 2^scale, compared with one half. */
+	/* The rest is the fraction work / 2^scale; a used up fraction is nothing. */
 	if (digits->scale == 0 || digits->work_count == 0)
-		return -1;
+		return ZFP_REST_ZERO;
 
 	/* One half is bit scale - 1; a rest without that bit is below it. */
 	word = (digits->scale - 1) / 32;
 	shift = (digits->scale - 1) % 32;
 	if (word >= digits->work_count)
-		return -1;
+		return ZFP_REST_BELOW_HALF;
 
 	/* Without that bit the rest is below a half. */
 	if (((digits->work[word] >> shift) & 1U) == 0)
-		return -1;
+		return ZFP_REST_BELOW_HALF;
 
 	/* That bit is set: any other bit below it makes the rest more than a half. */
 	if ((digits->work[word] & (((uint32_t)1 << shift) - 1U)) != 0)
-		return 1;
+		return ZFP_REST_ABOVE_HALF;
 
 	/* Any lower word that is not zero makes the rest more than a half. */
 	for (index = 0; index < word; index++) {
 		if (digits->work[index] != 0)
-			return 1;
+			return ZFP_REST_ABOVE_HALF;
 	}
 
 	/* Succeeded: exactly one half. */
-	return 0;
+	return ZFP_REST_HALF;
 }
 
 /*
@@ -2040,11 +2136,12 @@ float_digits_first(
 }
 
 /*
- * Finds how the first keep digits round, ties to even, and what they are
- * when written.
+ * Finds how the first keep digits round, in the direction of the digits, and
+ * what they are when written.
  *
  * The digits are rewound and read up to keep, and what follows decides the
- * rounding.  keep is 0 or more.
+ * rounding.  keep is 0 or more; the reading stops where only zeros are left,
+ * which round nothing.
  */
 static void
 float_digits_plan(
@@ -2055,7 +2152,8 @@ float_digits_plan(
 	int index;
 	int digit;
 	int last;
-	int status;
+	int rest;
+	int spent;
 
 	/* Reads the kept digits, noting the last that is not 9 and the last that is not 0. */
 	float_digits_rewind(digits);
@@ -2063,6 +2161,11 @@ float_digits_plan(
 	round->last_nonzero = -1;
 	last = 0;
 	for (index = 0; index < keep; index++) {
+		/* Past the last digit of the value there is nothing to note or to drop. */
+		spent = float_digits_spent(digits);
+		if (spent)
+			break;
+
 		digit = float_digits_next(digits);
 		if (digit != 9)
 			round->last_non_nine = index;
@@ -2075,15 +2178,9 @@ float_digits_plan(
 		last = digit;
 	}
 
-	/* The rest after them: above a half rounds up, a half rounds to the even last digit. */
-	status = float_digits_rest(digits);
-	round->up = 0;
-	if (status > 0)
-		round->up = 1;
-
-	/* A tie goes to the even digit, so an odd last digit rounds up. */
-	if (status == 0 && (last % 2) == 1)
-		round->up = 1;
+	/* The rest after them, and whether the direction makes the magnitude grow. */
+	rest = float_digits_rest(digits);
+	round->up = zfp_round_increment(digits->round_mode, digits->negative, rest, last % 2);
 }
 
 /*
@@ -2109,6 +2206,23 @@ float_round_digit(
 }
 
 /*
+ * Returns how many digits a rounding keeps: start (0 or more) and precision
+ * together, stopped at INT_MAX, which is far past the last digit of any value.
+ */
+static int
+float_digits_keep(
+	int start,
+	int precision)
+{
+	/* The sum an int cannot hold. */
+	if (precision > INT_MAX - start)
+		return INT_MAX;
+
+	/* Succeeded: the sum. */
+	return start + precision;
+}
+
+/*
  * Writes a number as the one digit it starts with, the point, and zeros, then
  * the exponent for %e, as zero is written in %f, %e and %g.
  *
@@ -2124,7 +2238,6 @@ format_long_zero(
 	int alternate)
 {
 	int zeros;
-	int index;
 
 	/* %f and %e write precision zeros; %g writes one fewer than the precision, with #. */
 	zeros = precision;
@@ -2139,9 +2252,8 @@ format_long_zero(
 	if (zeros > 0 || alternate)
 		sink_character(sink, '.');
 
-	/* The zeros after the point. */
-	for (index = 0; index < zeros; index++)
-		sink_character(sink, '0');
+	/* The zeros after the point, counted at once however many they are. */
+	sink_zeros(sink, (size_t)zeros);
 
 	/* %e ends with the exponent. */
 	if (conversion == 'e')
@@ -2168,9 +2280,12 @@ format_long_fixed(
 	int grouped;
 	int position;
 	int digit;
+	int keep;
+	int spent;
 
 	/* Rounds after the last fraction digit; all nines round up into a new first digit. */
-	float_digits_plan(digits, digits->integer_count + precision, &round);
+	keep = float_digits_keep(digits->integer_count, precision);
+	float_digits_plan(digits, keep, &round);
 	carry = 0;
 	if (round.up && round.last_non_nine < 0)
 		carry = 1;
@@ -2236,6 +2351,11 @@ format_long_fixed(
 	for (position = 0; position < shown; position++) {
 		digit = 0;
 		if (!carry) {
+			/* A value used up has only zeros left, which are counted at once below. */
+			spent = float_digits_spent(digits);
+			if (spent)
+				break;
+
 			digit = float_digits_next(digits);
 			digit = float_round_digit(&round, integer_total + position, digit);
 		}
@@ -2243,6 +2363,8 @@ format_long_fixed(
 		/* The digit, as a character. */
 		sink_character(sink, (char)('0' + digit));
 	}
+
+	sink_zeros(sink, (size_t)(shown - position));
 }
 
 /*
@@ -2284,10 +2406,13 @@ format_long_exponential(
 	int last;
 	int position;
 	int digit;
+	int keep;
+	int spent;
 
 	/* Rounds after the last digit shown, which is precision places after the first. */
 	first = float_digits_first(digits);
-	float_digits_plan(digits, first + precision + 1, &round);
+	keep = float_digits_keep(first + 1, precision);
+	float_digits_plan(digits, keep, &round);
 	low = float_round_first(&round, first);
 	exponent = digits->integer_count - 1 - low;
 
@@ -2333,16 +2458,23 @@ format_long_exponential(
 		sink_character(sink, '.');
 
 	/* The digits after the first, as many as shown. */
-	for (position = 1; position <= shown; position++) {
+	for (position = 0; position < shown; position++) {
 		digit = 0;
 		if (low >= first) {
+			/* A value used up has only zeros left, which are counted at once below. */
+			spent = float_digits_spent(digits);
+			if (spent)
+				break;
+
 			digit = float_digits_next(digits);
-			digit = float_round_digit(&round, first + position, digit);
+			digit = float_round_digit(&round, first + 1 + position, digit);
 		}
 
 		/* The digit, as a character. */
 		sink_character(sink, (char)('0' + digit));
 	}
+
+	sink_zeros(sink, (size_t)(shown - position));
 
 	/* The exponent. */
 	sink_exponent(sink, exponent, upper);
@@ -2366,10 +2498,13 @@ format_long_general(
 	int low;
 	int exponent;
 	int strip;
+	int keep;
+	int fraction;
 
 	/* The exponent %e would write with this precision. */
 	first = float_digits_first(digits);
-	float_digits_plan(digits, first + precision, &round);
+	keep = float_digits_keep(first, precision);
+	float_digits_plan(digits, keep, &round);
 	low = float_round_first(&round, first);
 	exponent = digits->integer_count - 1 - low;
 
@@ -2379,10 +2514,12 @@ format_long_general(
 		strip = 0;
 
 	/* The exponent chooses the style. */
-	if (precision > exponent && exponent >= -4)
-		format_long_fixed(sink, digits, precision - 1 - exponent, alternate, strip);
-	else
+	if (precision > exponent && exponent >= -4) {
+		fraction = general_fraction(precision, exponent);
+		format_long_fixed(sink, digits, fraction, alternate, strip);
+	} else {
 		format_long_exponential(sink, digits, precision - 1, upper, alternate, strip);
+	}
 }
 
 /*
@@ -2603,8 +2740,15 @@ emit_integer(struct format_output *output, uint64_t value, int negative,
 	emit_bytes(output, prefix, prefix_length);
 	emit_repeat(output, '0', width_zeroes);
 
-	/* The run of zeros and digits, a separator before each group. */
-	for (index = 0;
+	/* Without separators the zeros of the precision are one run, however long. */
+	index = 0;
+	if (separator == NULL) {
+		emit_repeat(output, '0', precision_zeroes);
+		index = precision_zeroes;
+	}
+
+	/* The rest of the run of zeros and digits, a separator before each group. */
+	for (;
 	     index < run;
 	     index++) {
 		if (index > 0 && separator != NULL) {
@@ -3899,21 +4043,28 @@ format_convert_float(
 {
 	struct float_parts parts;
 	char conversion;
+	int round_mode;
+
+	/* Reads the rounding direction of the environment, once for the whole conversion. */
+	round_mode = zfp_current_round();
 
 	/* A double's %e, %f and %g are written by their own conversion. */
 	conversion = spec->conversion;
 	if (spec->length != LENGTH_LONG_DOUBLE && conversion != 'a' && conversion != 'A') {
 		emit_float(output, argument->as_double, conversion, spec->alternate,
 			   spec->left, spec->plus, spec->space, spec->zero,
-			   spec->width, spec->precision, separator, grouping);
+			   spec->width, spec->precision, separator, grouping, round_mode);
 		return;
 	}
 
-	/* The parts of the value, from the bytes of the argument. */
+	/* The parts of the value, from the bits of the argument. */
 	if (spec->length == LENGTH_LONG_DOUBLE)
 		float_parts_from_long_double(argument->as_long_double, &parts);
 	else
 		float_parts_from_double(argument->as_double, &parts);
+
+	/* The value rounds in the direction read above. */
+	parts.round_mode = round_mode;
 
 	/* The conversion, with its flags, width and precision. */
 	emit_parts(output, &parts, spec, separator, grouping);
@@ -4007,11 +4158,15 @@ format_convert(
 /*
  * Writes a formatted string into a buffer of a given size.
  *
- * It is the one printf core.  count_characters picks what %n counts: bytes
- * for the narrow functions, or characters for the wide-character ones.  It
- * also picks what the width and the precision of %s, %ls and %c count:
- * bytes, or characters.  When it is set and characters is not NULL, the
- * number of characters of the whole output is stored there.
+ * It is the one printf core.  It returns the length of the whole output, or
+ * -1 with errno set (EINVAL, EILSEQ, or EOVERFLOW for a length above
+ * INT_MAX).
+ *
+ * count_characters picks what %n counts: bytes for the narrow functions, or
+ * characters for the wide-character ones.  It also picks what the width and
+ * the precision of %s, %ls and %c count: bytes, or characters.  When it is
+ * set and characters is not NULL, the number of characters of the whole
+ * output is stored there.
  *
  * The other conversions write ASCII, so for them a byte is a character.  The
  * one exception is a locale whose thousands separator or decimal point is
@@ -4036,6 +4191,8 @@ format_core(char *buffer, size_t size, const char *format, va_list arguments,
 	memset(&output, 0, sizeof(output));
 	output.buffer = buffer;
 	output.size = size;
+	if (output.size > FORMAT_LENGTH_LIMIT)
+		output.size = FORMAT_LENGTH_LIMIT;
 	output.count_characters = count_characters;
 
 	/*
@@ -4092,10 +4249,10 @@ format_core(char *buffer, size_t size, const char *format, va_list arguments,
 	if (status != 0)
 		return -1;
 
-	/* The terminating null, inside the buffer. */
-	if (size != 0) {
-		terminator = size - 1U;
-		if (output.length < size)
+	/* The terminating null, inside the buffer and no further than INT_MAX. */
+	if (output.size != 0) {
+		terminator = output.size - 1U;
+		if (output.length < output.size)
 			terminator = output.length;
 		buffer[terminator] = '\0';
 	}
@@ -4104,12 +4261,13 @@ format_core(char *buffer, size_t size, const char *format, va_list arguments,
 	if (characters != NULL)
 		*characters = output.characters;
 
-	/* Succeeded: the length the whole output has, whatever fit. */
+	/* A length an int cannot hold cannot be returned: POSIX gives EOVERFLOW. */
 	if (output.length > (size_t)INT_MAX) {
-		return INT_MAX;
+		errno = EOVERFLOW;
+		return -1;
 	}
 
-	/* The length fits an int. */
+	/* Succeeded: the length the whole output has, whatever fit. */
 	return (int)output.length;
 }
 

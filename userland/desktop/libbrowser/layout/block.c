@@ -17,6 +17,9 @@
 
 #include <errno.h>
 
+/* How many floats a box steps below one at a time before it goes below them all. */
+#define BLOCK_FLOAT_STEPS 64
+
 static layout_unit block_resolve(const struct css_length *length, layout_unit containing_width);
 static void block_width(struct layout_box *box, layout_unit containing_width, int unlimited);
 static int block_max_width_free(const struct layout_tree *tree, const struct layout_box *box);
@@ -26,12 +29,12 @@ static void block_place_legend(struct layout_box *box, struct layout_box *legend
 static int block_children(struct layout_tree *tree, struct layout_box *box);
 static layout_unit block_collapse(layout_unit first, layout_unit second);
 static layout_unit block_outer_height(const struct layout_box *box);
-static int block_owns_context(const struct layout_box *box);
 static int block_content(struct layout_tree *tree, struct layout_box *box);
 static int block_columns(struct layout_tree *tree, struct layout_box *box);
 static int block_intrinsic(struct layout_tree *tree, struct layout_box *box, layout_unit containing_width);
 static int block_limit_intrinsic(struct layout_tree *tree, struct layout_box *box, layout_unit containing_width, int maximum);
 static int block_is_button(const struct layout_box *box);
+static int block_button_needs(struct layout_tree *tree, struct layout_box *button, layout_unit containing_width, layout_unit *needed);
 static int block_is_fieldset(const struct layout_box *box);
 static int block_is_legend(const struct layout_box *box);
 static int block_is_rendered_legend(const struct layout_box *box);
@@ -96,7 +99,7 @@ layout_block(
 	if (tree->reuse != NULL && !box->replaced) {
 		int grafted;
 
-		error = layout_reuse_graft(tree, box, containing_width, block_owns_context(box), &grafted);
+		error = layout_reuse_graft(tree, box, containing_width, layout_owns_context(box), &grafted);
 		if (error != 0)
 			return error;
 		if (grafted)
@@ -146,7 +149,7 @@ layout_block(
 		box->collapsed_bottom = box->margin[CSS_BOTTOM];
 
 		/* Recorded too: a later tree may take the box (and the picture it shows) while nothing changed under its element, and size it again. */
-		layout_reuse_record(tree, box, containing_width, block_owns_context(box));
+		layout_reuse_record(tree, box, containing_width, layout_owns_context(box));
 		return 0;
 	}
 
@@ -255,7 +258,7 @@ layout_block(
 	/* A box that starts a formatting context lays its content out in it; another moves the origin to its content box. */
 	saved_x = tree->origin_x;
 	saved_y = tree->origin_y;
-	own_context = block_owns_context(box);
+	own_context = layout_owns_context(box);
 	if (own_context) {
 		layout_context_begin(tree, &context, &floats);
 	} else {
@@ -657,6 +660,67 @@ block_is_button(
 	return element->ns == DOM_NS_HTML && element->tag == DOM_TAG_BUTTON;
 }
 
+/*
+ * Measures the least room a block-level button needs when no length gives
+ * its width: its margin box at its content's min-content width (or its
+ * max-content one when its width is that), within its min-width and
+ * max-width.  An auto margin takes none.
+ */
+static int
+block_button_needs(
+	struct layout_tree *tree,
+	struct layout_box *button,
+	layout_unit containing_width,
+	layout_unit *needed)
+{
+	struct css_style *style;
+	struct css_length width;
+	layout_unit least;
+	layout_unit limit;
+	layout_unit frame;
+	int error;
+
+	/* The content measured with an auto width, in the button's own copy of the style. */
+	style = layout_style_w(tree, button);
+	if (style == NULL)
+		return ENOMEM;
+	width = style->width;
+	style->width.unit = CSS_UNIT_AUTO;
+	if (width.unit == CSS_UNIT_MAX_CONTENT) {
+		error = layout_max_content(tree, button, &least);
+	} else {
+		error = layout_min_content(tree, button, &least);
+	}
+	style->width = width;
+	if (error != 0)
+		return error;
+
+	/* The button's frame and margins in its containing block. */
+	layout_box_model(button, containing_width);
+	frame = button->border[CSS_LEFT] + button->padding[CSS_LEFT] + button->padding[CSS_RIGHT] + button->border[CSS_RIGHT];
+
+	/* The border box, no wider than the max-width and no narrower than the min-width. */
+	least += frame;
+	if (style->max_width.unit == CSS_UNIT_PX || css_length_relative(&style->max_width)) {
+		limit = block_resolve(&style->max_width, containing_width);
+		if (style->box_sizing != CSS_BOX_SIZING_BORDER)
+			limit += frame;
+		if (least > limit)
+			least = limit;
+	}
+	if (style->min_width.unit == CSS_UNIT_PX || css_length_relative(&style->min_width)) {
+		limit = block_resolve(&style->min_width, containing_width);
+		if (style->box_sizing != CSS_BOX_SIZING_BORDER)
+			limit += frame;
+		if (least < limit)
+			least = limit;
+	}
+
+	/* Succeeded: the margin box's width. */
+	*needed = least + button->margin[CSS_LEFT] + button->margin[CSS_RIGHT];
+	return 0;
+}
+
 /* Tells whether a box is an HTML fieldset's. */
 static int
 block_is_fieldset(
@@ -914,9 +978,12 @@ block_columns(
 	return layout_multicol_cut(tree, box, width, columns, column, gap);
 }
 
-/* Tells whether a box starts a block formatting context of its own (the root, floats, boxes out of the flow, clipping boxes, inline blocks, cells, flex). */
-static int
-block_owns_context(
+/*
+ * Tells whether a box starts a block formatting context of its own (the root,
+ * floats, boxes out of the flow, clipping boxes, inline blocks, cells, flex).
+ */
+int
+layout_owns_context(
 	const struct layout_box *box)
 {
 	int clips;
@@ -966,8 +1033,8 @@ block_owns_context(
 	if (layout_multicol_wanted(box))
 		return 1;
 
-	/* A fieldset, whose rendered legend and content are its own, and a rendered legend. */
-	if (block_is_fieldset(box))
+	/* A button, a fieldset, whose rendered legend and content are its own, and a rendered legend. */
+	if (block_is_button(box) || block_is_fieldset(box))
 		return 1;
 	legend = block_is_rendered_legend(box);
 	if (legend)
@@ -1007,7 +1074,7 @@ block_resolve(
  * Whether a block's max-width is left out. While a box's max-content is
  * measured, an auto-width block in the flow is laid out at its own
  * max-content width; the contribution is then clamped by the min-width and
- * max-width in layout_content_width.
+ * max-width in the measured width (position.c).
  */
 static int
 block_max_width_free(
@@ -1115,10 +1182,14 @@ block_children(
 	layout_unit origin_y;
 	layout_unit estimate;
 	layout_unit clearance;
+	layout_unit below;
 	layout_unit room_left;
 	layout_unit room_right;
 	layout_unit room_width;
+	layout_unit needed;
 	int own_context;
+	int keyword;
+	int steps;
 	int collapse_top;
 	int collapse_bottom;
 	int first;
@@ -1132,11 +1203,11 @@ block_children(
 	 * height is auto.
 	 */
 	collapse_top = 0;
-	if (box->parent != NULL && !block_owns_context(box) &&
+	if (box->parent != NULL && !layout_owns_context(box) &&
 	    box->border[CSS_TOP] == 0 && box->padding[CSS_TOP] == 0)
 		collapse_top = 1;
 	collapse_bottom = 0;
-	if (box->parent != NULL && !block_owns_context(box) &&
+	if (box->parent != NULL && !layout_owns_context(box) &&
 	    box->border[CSS_BOTTOM] == 0 && box->padding[CSS_BOTTOM] == 0 &&
 	    box->style->height.unit == CSS_UNIT_AUTO)
 		collapse_bottom = 1;
@@ -1195,33 +1266,48 @@ block_children(
 		/* A child with its own formatting context keeps out of the floats beside its top: it gets the room between them. */
 		room_left = 0;
 		room_width = box->width;
-		own_context = block_owns_context(child);
+		own_context = layout_owns_context(child);
 		if (own_context) {
 			layout_line_room(tree, estimate, estimate + 1, box->width, &room_left, &room_right);
 			room_width = room_right - room_left;
 			if (room_width < 0)
 				room_width = 0;
 
-			/* A box with a width of its own that does not fit beside the floats goes below them. */
-			if (room_width < box->width && child->style->width.unit != CSS_UNIT_AUTO && child->style->width.unit != CSS_UNIT_MAX_CONTENT &&
-			    child->style->width.unit != CSS_UNIT_MIN_CONTENT && child->style->width.unit != CSS_UNIT_FIT_CONTENT &&
+			/* The room a button fitting its content needs, or a box with a width of its own. */
+			needed = 0;
+			keyword = block_is_intrinsic(&child->style->width);
+			if (child->style->width.unit == CSS_UNIT_AUTO)
+				keyword = 1;
+			if (room_width < box->width && keyword && !child->replaced && block_is_button(child)) {
+				error = block_button_needs(tree, child, box->width, &needed);
+				if (error != 0)
+					return error;
+			} else if (room_width < box->width && !keyword &&
 			    child->style->margin[CSS_LEFT].unit != CSS_UNIT_AUTO && child->style->margin[CSS_RIGHT].unit != CSS_UNIT_AUTO) {
-				layout_unit needed;
-
 				layout_box_model(child, box->width);
 				needed = block_resolve(&child->style->width, box->width);
 				if (child->style->box_sizing != CSS_BOX_SIZING_BORDER)
 					needed += child->border[CSS_LEFT] + child->padding[CSS_LEFT] + child->padding[CSS_RIGHT] + child->border[CSS_RIGHT];
 				needed += child->margin[CSS_LEFT] + child->margin[CSS_RIGHT];
-				if (needed > room_width) {
-					clearance = layout_clearance(tree, CSS_CLEAR_BOTH);
-					if (estimate < clearance)
-						estimate = clearance;
-					layout_line_room(tree, estimate, estimate + 1, box->width, &room_left, &room_right);
-					room_width = room_right - room_left;
-					if (room_width < 0)
-						room_width = 0;
-				}
+			}
+
+			/* One that does not fit beside the floats goes below the next one to end, until it fits (past many, below them all). */
+			steps = 0;
+			while (needed > room_width && room_width < box->width) {
+				below = layout_below_float(tree, estimate);
+				steps++;
+				if (steps > BLOCK_FLOAT_STEPS)
+					below = layout_clearance(tree, CSS_CLEAR_BOTH);
+				if (below <= estimate)
+					break;
+
+				/* The room there; the box clears the floats above it. */
+				estimate = below;
+				clearance = below;
+				layout_line_room(tree, estimate, estimate + 1, box->width, &room_left, &room_right);
+				room_width = room_right - room_left;
+				if (room_width < 0)
+					room_width = 0;
 			}
 		}
 

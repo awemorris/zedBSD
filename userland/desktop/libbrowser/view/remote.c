@@ -78,10 +78,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* The stack of a frame's thread, as the page's own script thread's. */
-#define REMOTE_STACK_64		(8U * 1024U * 1024U)
-#define REMOTE_STACK_32		(2U * 1024U * 1024U)
-
 /* How long one round dispatches the network's news, in nanoseconds (the rest at the next round). */
 #define REMOTE_DISPATCH_NS	50000000ULL
 
@@ -346,8 +342,7 @@ struct view_cluster {
  *
  * The holder of the view's agent's: element, page (the parent's),
  * runner (the thread of its parent's document), loading (its parent waits
- * for its load), moved_us (when it was last given a document of another
- * agent, on the clock of the program's inputs).  Under the frames' lock: attached, cluster (the one it is
+ * for its load).  Under the frames' lock: attached, cluster (the one it is
  * to be in; its own lock is held too when it changes), home (the one whose
  * thread has it), width, height, sized
  * (the size changed since the frame laid out), the scene and its scroll,
@@ -373,7 +368,6 @@ struct view_remote {
 	struct page *page;
 	void *runner;
 	int loading;
-	int64_t moved_us;
 	int attached;
 	int width;
 	int height;
@@ -483,7 +477,9 @@ struct view_remotes {
 	 * program's then, and the frame a press went into that has not said yet whether it took the focus (0: none).  The presses
 	 * that wait for an answer are numbered (press_serial: the last one's); press_first is the first of those that went into
 	 * pressed_frame with none elsewhere since, and press_back says that an earlier one took the focus in vain, which the frame
-	 * is told if the last one takes none.  Under the lock: focused, the same for the frames' threads.
+	 * is told if the last one takes none.  key_owner is the frame the keys go to by all that (0: the page), and
+	 * key_since_us when that last changed, on the clock of the program's inputs: what the person typed before was meant for
+	 * another document.  Under the lock: focused, the same for the frames' threads.
 	 */
 	uint64_t focus_frame;
 	int focus_window;
@@ -491,6 +487,8 @@ struct view_remotes {
 	uint64_t press_serial;
 	uint64_t press_first;
 	int press_back;
+	uint64_t key_owner;
+	int64_t key_since_us;
 	int focused;
 };
 
@@ -537,6 +535,8 @@ static void remote_deliver_port(struct view_remotes *remotes, void *runner, stru
 static void remote_round_port(struct view_remote *remote, struct remote_entry *entry);
 static struct view_remote *remote_find(struct view_remotes *remotes, uint64_t number);
 static int remote_queue(struct view_remote *remote, struct remote_entry *entry, int bounded);
+static int remote_make_room(struct view_remote *remote, const struct remote_entry *entry);
+static int remote_entry_moves(const struct remote_entry *entry);
 static int remote_up(struct view_remote *remote, struct remote_up *up);
 static void remote_up_free(struct remote_up *up);
 static int remote_deliver_open(struct bind_window *window, const struct remote_up *up);
@@ -583,6 +583,7 @@ static void remote_leave_page(struct view_remote *remote, int gone);
 static void remote_show(struct view_remote *remote, struct remote_entry *entry);
 static void remote_input(struct view_remote *remote, struct remote_entry *entry);
 static void remote_click(struct view_remote *remote, const struct page_pointer *pointer);
+static void remote_click_captured(struct view_remote *remote, const struct page_pointer *pointer);
 static void remote_key(struct view_remote *remote, const struct remote_entry *entry);
 static void remote_activate(struct view_remote *remote, int space);
 static void remote_wheel(struct view_remote *remote, const struct page_pointer *pointer);
@@ -594,6 +595,7 @@ static void remote_focus_claim(void *context);
 static void remote_focus_decline(struct view_remote *remote, uint64_t serial);
 static uint64_t remote_press_begin(const struct view_remotes *remotes, uint64_t frame);
 static void remote_press_done(struct view_remotes *remotes, uint64_t frame, uint64_t serial);
+static void remote_press_over(struct view_remotes *remotes);
 static int remote_focus_tell(struct view_remotes *remotes, uint64_t frame, int held, int focused, int enter);
 static void remote_focus_deliver(struct view_remotes *remotes, struct view_remote *remote, int op, uint64_t serial);
 static void remote_focus_moved(struct view_remotes *remotes, struct view_remote *remote, struct remote_entry *entry);
@@ -1799,8 +1801,10 @@ view_remotes_pointer(
 		error = remote_queue(remote, &entry, 1);
 
 	wb_mutex_unlock(&remotes->lock);
-	if (press && error == 0)
+	if (press && error != ENOENT) {
+		/* One lost for want of memory is not answered: the keys that follow it are nobody's until the next press, never the page's. */
 		remote_press_done(remotes, frame, entry.serial);
+	}
 	return error;
 }
 
@@ -1840,8 +1844,10 @@ view_remotes_touch(
 		error = remote_queue(remote, &entry, 1);
 
 	wb_mutex_unlock(&remotes->lock);
-	if (press && error == 0)
+	if (press && error != ENOENT) {
+		/* One lost for want of memory is not answered: the keys that follow it are nobody's until the next press, never the page's. */
 		remote_press_done(remotes, frame, entry.serial);
+	}
 	return error;
 }
 
@@ -1914,7 +1920,7 @@ view_remotes_key(
  * Tells the frames which of them has the keys (the view's agent held): the
  * one the page's focused iframe shows.  The frame that had the focus hears that
  * it lost it before the next one hears that it got it, so that never two have
- * it.  Reports the frame a key goes to now.
+ * it.  Reports the frame a key goes to now, and notes when that changed.
  */
 uint64_t
 view_remotes_focus(
@@ -1925,6 +1931,7 @@ view_remotes_focus(
 	struct dom_element *element;
 	struct view_remote *remote;
 	uint64_t frame;
+	uint64_t owner;
 	int enter;
 	int error;
 
@@ -1964,45 +1971,53 @@ view_remotes_focus(
 	}
 
 	/* A press's frame has the keys until it said whether it took the focus. */
+	owner = frame;
 	if (remotes->pressed_frame != 0)
-		return remotes->pressed_frame;
-	return frame;
+		owner = remotes->pressed_frame;
+
+	/* Another document has the keys from now on (a change the person made says when: view_remotes_chosen). */
+	if (owner != remotes->key_owner) {
+		remotes->key_owner = owner;
+		remotes->key_since_us = wb_stats_now_us();
+	}
+	return owner;
 }
 
-/* A press went into the page (the view's agent held): no frame's answer is waited for any more. */
+/* A press moved the page's focus (the view's agent held): no frame's answer is waited for any more. */
 void
 view_remotes_page_pressed(
 	struct view_remotes *remotes)
 {
 	/* An answer that comes later is late. */
-	remotes->pressed_frame = 0;
-	remotes->press_back = 0;
+	remote_press_over(remotes);
 }
 
 /*
- * Tells whether what the person did at a time (on the clock of the program's
- * inputs) was meant for the document a frame shows now (the view's agent held):
- * not when the frame was given another agent's since.
+ * The person chose at a time (on the clock of the program's inputs) the
+ * document that has the keys now (view_remotes_focus, the view's agent held):
+ * what was typed since is its, however long the choice waited to be carried out.
+ */
+void
+view_remotes_chosen(
+	struct view_remotes *remotes,
+	int64_t input_us)
+{
+	remotes->key_since_us = input_us;
+}
+
+/*
+ * Tells whether what the person typed at a time (on the clock of the program's
+ * inputs) was meant for the document that has the keys now (view_remotes_focus,
+ * the view's agent held): not when another one had them then.
  */
 int
 view_remotes_meant(
-	struct view_remotes *remotes,
-	uint64_t frame,
+	const struct view_remotes *remotes,
 	int64_t input_us)
 {
-	struct view_remote *remote;
-	int meant;
-
-	/* The frame's last move to another agent. */
-	meant = 1;
-	wb_mutex_lock(&remotes->lock);
-
-	remote = remote_find(remotes, frame);
-	if (remote != NULL && input_us < remote->moved_us)
-		meant = 0;
-
-	wb_mutex_unlock(&remotes->lock);
-	return meant;
+	if (input_us < remotes->key_since_us)
+		return 0;
+	return 1;
 }
 
 /* The serial of a press about to go into a frame (the view's agent held), or 0 when the frame has the focus already and no answer is waited for. */
@@ -2025,17 +2040,36 @@ remote_press_done(
 {
 	/* The frame that has the focus already takes none. */
 	if (serial == 0) {
-		view_remotes_page_pressed(remotes);
+		remote_press_over(remotes);
 		return;
 	}
 
 	/* The first into the frame since a press elsewhere, or one more. */
 	if (remotes->pressed_frame != frame) {
+		remote_press_over(remotes);
 		remotes->press_first = serial;
-		remotes->press_back = 0;
 	}
 	remotes->press_serial = serial;
 	remotes->pressed_frame = frame;
+}
+
+/* Waits for no frame's answer to a press any more (the view's agent held): a frame that an earlier press gave the focus in vain hears that it lost it. */
+static void
+remote_press_over(
+	struct view_remotes *remotes)
+{
+	uint64_t frame;
+	int back;
+
+	/* The press that was waited for. */
+	frame = remotes->pressed_frame;
+	back = remotes->press_back;
+	remotes->pressed_frame = 0;
+	remotes->press_back = 0;
+
+	/* The frame that has the page's focus keeps it. */
+	if (back && frame != remotes->focus_frame)
+		(void)remote_focus_tell(remotes, frame, 0, 0, 0);
 }
 
 /* Reports the count of the view's navigations, which tells what a frame asks for from what it asked for before another. */
@@ -2102,11 +2136,8 @@ remote_focus_deliver(
 	/* A press that did not take the focus: the frame gives up what a press before the last one elsewhere took. */
 	waited = remotes->pressed_frame == remote->number;
 	if (op == REMOTE_FOCUS_DECLINED) {
-		if (waited && serial == remotes->press_serial) {
-			if (remotes->press_back)
-				(void)remote_focus_tell(remotes, remote->number, 0, 0, 0);
-			view_remotes_page_pressed(remotes);
-		}
+		if (waited && serial == remotes->press_serial)
+			remote_press_over(remotes);
 		return;
 	}
 
@@ -2118,8 +2149,10 @@ remote_focus_deliver(
 			remotes->press_back = 1;
 			return;
 		}
-		if (!late)
-			view_remotes_page_pressed(remotes);
+		if (!late) {
+			remotes->pressed_frame = 0;
+			remotes->press_back = 0;
+		}
 	}
 
 	/* The page's focus, unless the person went on elsewhere since the press. */
@@ -2150,8 +2183,11 @@ remote_focus_moved(
 	struct remote_up up;
 	int error;
 
-	/* What the frame was told last, and when it moved. */
-	remote->moved_us = wb_stats_now_us();
+	/* The keys are another document's from now on. */
+	if (remotes->key_owner == remote->number)
+		remotes->key_since_us = wb_stats_now_us();
+
+	/* What the frame was told last. */
 	entry->moved = 1;
 	entry->held = remotes->focus_frame == remote->number;
 	entry->focused = remotes->focus_window;
@@ -2179,7 +2215,12 @@ remote_focus_moved(
 	wb_mutex_unlock(&remotes->lock);
 }
 
-/* The iframe is to show no frame of another agent any more: the frame it has loses the focus without a word (the view's agent held). */
+/*
+ * The iframe is to show no frame of another agent any more: the frame it has
+ * loses the focus without a word (the view's agent held).  A press in it that
+ * waits for its answer took the person out of the page's field: the page gives
+ * up its focus too, or the keys that follow would go back into the field.
+ */
 static void
 remote_focus_lost(
 	struct view_remotes *remotes,
@@ -2191,8 +2232,12 @@ remote_focus_lost(
 		page_focus_frame_gone(remote->page, element);
 	if (remotes->focus_frame == remote->number)
 		remotes->focus_frame = 0;
-	if (remotes->pressed_frame == remote->number)
-		view_remotes_page_pressed(remotes);
+	if (remotes->pressed_frame == remote->number) {
+		remotes->pressed_frame = 0;
+		remotes->press_back = 0;
+		if (remote->page != NULL)
+			page_focus_drop(remote->page);
+	}
 }
 
 /*
@@ -3703,27 +3748,93 @@ remote_find(
 	return NULL;
 }
 
-/* Puts an entry in a frame's inbox and wakes its cluster; a bounded one is refused past the inbox's bound (ENOBUFS). */
+/* Puts an entry in a frame's inbox and wakes its cluster; a bounded one that finds no room past the inbox's bound is refused (ENOBUFS). */
 static int
 remote_queue(
 	struct view_remote *remote,
 	struct remote_entry *entry,
 	int bounded)
 {
+	int room;
 	int error;
 
 	/* The inbox, under the frame's lock. */
 	wb_mutex_lock(&remote->lock);
 
+	room = 1;
 	if (bounded && remote->inbox.count >= REMOTE_INBOX_MAX)
-		error = ENOBUFS;
-	else
+		room = remote_make_room(remote, entry);
+	error = ENOBUFS;
+	if (room)
 		error = wb_vector_push(&remote->inbox, entry);
 	if (error == 0)
 		cluster_wake(remote->cluster, 1);
 
 	wb_mutex_unlock(&remote->lock);
 	return error;
+}
+
+/*
+ * Makes room in a full inbox (its lock held) for what the person did.  The
+ * oldest move of the pointer goes: a later one stands for it.  Without one, a
+ * press or a release takes the place of the oldest of its own kind, or goes past
+ * the bound when it is the first (so by one of each kind at most): one that was
+ * lost would leave the keys that follow it to another document.  Reports whether
+ * the entry goes in.
+ */
+static int
+remote_make_room(
+	struct view_remote *remote,
+	const struct remote_entry *entry)
+{
+	struct remote_entry *other;
+	size_t index;
+	size_t found;
+	int pointing;
+	int same;
+
+	/* A press or a release, or a key; a move, a turn of the wheel or a message waits for no room. */
+	if (remote_entry_moves(entry))
+		return 0;
+	pointing = 0;
+	if (entry->kind == REMOTE_ENTRY_TOUCH || (entry->kind == REMOTE_ENTRY_POINTER && strcmp(entry->type, "wheel") != 0))
+		pointing = 1;
+	if (!pointing && entry->kind != REMOTE_ENTRY_KEY)
+		return 0;
+
+	/* The oldest move, or the oldest of the same kind. */
+	found = remote->inbox.count;
+	for (index = 0; index < remote->inbox.count; index++) {
+		other = wb_vector_at(&remote->inbox, index);
+		if (remote_entry_moves(other)) {
+			found = index;
+			break;
+		}
+		same = pointing && other->kind == entry->kind && other->touch == entry->touch && strcmp(other->type, entry->type) == 0;
+		if (same && found == remote->inbox.count)
+			found = index;
+	}
+	if (found == remote->inbox.count)
+		return pointing;
+
+	/* It goes, and the later ones move up. */
+	other = wb_vector_at(&remote->inbox, found);
+	remote_entry_free(other);
+	memmove(other, other + 1, (remote->inbox.count - found - 1U) * sizeof(*other));
+	remote->inbox.count--;
+	return 1;
+}
+
+/* Tells whether an entry is a move of the mouse or of a finger. */
+static int
+remote_entry_moves(
+	const struct remote_entry *entry)
+{
+	if (entry->kind == REMOTE_ENTRY_TOUCH)
+		return entry->touch == PAGE_TOUCH_MOVE;
+	if (entry->kind == REMOTE_ENTRY_POINTER)
+		return strcmp(entry->type, "mousemove") == 0;
+	return 0;
 }
 
 /*
@@ -4032,9 +4143,9 @@ cluster_start(
 		return 0;
 
 	/* The thread, with the page's own script thread's stack. */
-	stack = REMOTE_STACK_64;
+	stack = WB_SCRIPT_STACK_64;
 	if (sizeof(void *) < 8U)
-		stack = REMOTE_STACK_32;
+		stack = WB_SCRIPT_STACK_32;
 	error = wb_thread_start("browser-script", stack, cluster_run, cluster, &cluster->thread);
 	if (error != 0)
 		return error == ENOMEM ? error : EAGAIN;
@@ -5512,7 +5623,9 @@ remote_input(
 		(void)page_list_box_release(page, canceled);
 		(void)page_range_release(page);
 	}
-	if (clicked)
+	if (page->pointers[0].click_captured)
+		remote_click_captured(remote, &pointer);
+	else if (clicked)
 		remote_click(remote, &pointer);
 }
 
@@ -5839,6 +5952,36 @@ remote_menu(
 		(void)page_mouse_event(remote->own, "contextmenu", pointer, &canceled);
 }
 
+/* The click of a mouse an element captured, which is that element's wherever the button went up, and what it follows. */
+static void
+remote_click_captured(
+	struct view_remote *remote,
+	const struct page_pointer *pointer)
+{
+	struct wb_buffer href;
+	struct page *page;
+	int canceled;
+	int follow;
+	int error;
+
+	/* The click, which a script may cancel. */
+	page = remote->own;
+	error = page_mouse_click(page, pointer, &canceled);
+	if (error != 0 || canceled) {
+		page->pointers[0].click = NULL;
+		page->pointers[0].link = NULL;
+		return;
+	}
+
+	/* What the element does, and the link the frame follows itself. */
+	wb_buffer_init(&href);
+	follow = 0;
+	error = page_click_activate(page, pointer, &href, &follow);
+	if (error == 0 && follow)
+		(void)remote_navigate_own(remote, wb_buffer_string(&href));
+	wb_buffer_release(&href);
+}
+
 /*
  * The click where a button or a finger went up (the pointer's place in the frame's document), which a script may
  * cancel, and what it follows; any other button's click is auxclick, which follows nothing.
@@ -6066,6 +6209,9 @@ remote_commit(
 	made = NULL;
 	changed = width != remote->laid_width || height != remote->laid_height || zoom != remote->laid_zoom ||
 	    screen_width != remote->laid_screen_width || screen_height != remote->laid_screen_height || page_needs_layout(page);
+	/* A view transition follows a layout a script forced. */
+	if (!changed)
+		changed = page_view_transition_follow(page);
 	if (changed) {
 		/*
 		 * The zoom first: the viewport is given in device pixels, which it counts in CSS pixels.  The screen is told only when it
@@ -6089,6 +6235,10 @@ remote_commit(
 					page_auto_hold(page, &anchor);
 			}
 		}
+
+		/* A box a view transition shows that this layout gave another size or place: laid out once more, for the tree of the transition. */
+		if (error == 0 && page_view_transition_follow(page))
+			error = page_layout(page, width, height);
 
 		/* The scroll stays inside the new document, and the boxes that stay with the viewport sit for it. */
 		stuck = 0;

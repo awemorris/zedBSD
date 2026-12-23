@@ -1,7 +1,8 @@
 #!/bin/sh
 # Host test of how make reads the lines of a makefile: what a # starts, which
-# blanks a value keeps, which characters a backslash escapes in a rule, and
-# what a directive says of text after it.
+# blanks a value keeps, which characters a backslash escapes in a rule, what
+# a directive says of text after it, when its word is a name, what undefine
+# and an assignment inside a value do, and how long a very long line takes.
 #
 #   sh tests/make-read-host-test.sh [WORKDIR]
 #
@@ -26,9 +27,16 @@ ASAN_OPTIONS=detect_leaks=0
 export ASAN_OPTIONS
 unset MAKEFLAGS MFLAGS MAKELEVEL
 
+# A compiler without the sanitizers builds make as it is.
+SANITIZE="-fsanitize=address,undefined -fno-sanitize-recover=all"
+echo 'int main(void) { return 0; }' >"$WORK/probe.c"
+$CC $SANITIZE "$WORK/probe.c" -o "$WORK/probe" >"$WORK/probe.log" 2>&1 &&
+    "$WORK/probe" >>"$WORK/probe.log" 2>&1 || {
+	echo "NOTE: $CC has no ASan and UBSan here: make is built without them"
+	SANITIZE=
+}
 $CC -std=c11 -D_DEFAULT_SOURCE -D_GNU_SOURCE -O1 -g -Wall -Wextra -Werror \
-    -Wno-incompatible-pointer-types \
-    -fsanitize=address,undefined -fno-sanitize-recover=all \
+    -Wno-incompatible-pointer-types $SANITIZE \
     "$ROOT"/userland/base/make/*.c -o "$WORK/make" >"$WORK/build.log" 2>&1 || {
 	echo "BUILD FAILED"
 	cat "$WORK/build.log"
@@ -38,6 +46,8 @@ MAKE=$WORK/make
 
 FAILED=0
 COUNT=0
+# How many seconds a make may take before it is stopped, which is a FAIL.
+LIMIT=60
 # check NAME EXPECTED [ARGS...]: runs make on the makefile of standard input
 # in a new directory; PASS when what it writes (stdout and stderr) is EXPECTED.
 check() {
@@ -48,7 +58,7 @@ check() {
 	D=$WORK/$COUNT
 	mkdir -p "$D"
 	cat >"$D/Makefile"
-	got=$(cd "$D" && "$MAKE" "$@" 2>&1)
+	got=$(cd "$D" && timeout -k 2 "$LIMIT" "$MAKE" "$@" 2>&1)
 	if [ "$got" = "$want" ]; then
 		echo "PASS: $name"
 	else
@@ -116,6 +126,11 @@ EOF
 # A reference that nothing closes has no comment after it.
 check "comment: an unclosed reference" \
 "Makefile:1: *** unterminated variable reference.  Stop." <<'EOF'
+a := $(subst$(b) # comment
+all: ; @:
+EOF
+check "comment: an unclosed function" \
+"Makefile:1: *** unterminated call to function 'subst': missing ')'.  Stop." <<'EOF'
 a := $(subst x,#,axb # comment
 all: ; @:
 EOF
@@ -228,6 +243,535 @@ endif foo # comment
 endif# comment
 all: ; @echo yes
 EOF
+
+# So is text after else, where the branch is that of an else, and after the
+# two sides of a condition, define and endef.  A comment is no text.
+check "directives: text after them" \
+"Makefile:1: extraneous text after 'ifeq' directive
+Makefile:3: extraneous text after 'else' directive
+Makefile:6: extraneous text after 'ifneq' directive
+Makefile:10: extraneous text after 'else' directive
+Makefile:13: extraneous text after 'define' directive
+Makefile:15: extraneous text after 'endef' directive
+[2] [1] [d] [e]" <<'EOF'
+ifeq (a,b) x y
+A = 1
+else foo # comment
+A = 2
+endif # comment
+ifneq "a" "a" z
+endif
+ifeq (a,a) # comment
+B = 1
+else bar
+B = 2
+endif
+define D := q
+d
+endef z
+define E
+e
+endef # comment
+$(info [$(A)] [$(B)] [$(D)] [$(E)])
+all: ; @:
+EOF
+
+# ifdef takes one name, which may have a blank inside a reference.
+check "ifdef: one name" "[one] [none]" <<'EOF'
+one = 1
+ifdef $(or one,no such) # comment
+A = one
+endif
+ifndef $(if ,a b)
+B = none
+endif
+$(info [$(A)] [$(B)])
+all: ; @:
+EOF
+check "ifdef: two names" "Makefile:1: *** invalid syntax in conditional.  Stop." <<'EOF'
+ifdef A B
+endif
+EOF
+check "ifndef: two names" "Makefile:1: *** invalid syntax in conditional.  Stop." <<'EOF'
+ifndef $(A) B
+endif
+EOF
+
+# The word of a directive is a name when an operator or a : is after it.
+check "names: words of directives" "1b 2b 3 4 5 6 7 8 9 10 11 12 13
+export
+private
+override
+include
+7" <<'EOF'
+export = 1
+override := 2
+unexport += 3
+define ?= 4
+include = 5
+ifeq = 6
+ifdef := 7
+else = 8
+endif = 9
+vpath != echo 10
+private = 11
+undefine ::= 12
+sinclude = 13
+export export = 1b
+override override = 2b
+$(info $(export) $(override) $(unexport) $(define) $(include) $(ifeq) \
+    $(ifdef) $(else) $(endif) $(vpath) $(private) $(undefine) $(sinclude))
+all: export override include
+	@echo "$$export"
+export : ; @echo $@
+override : private ; @echo $@
+include : ; @echo $@
+private: ; @echo $@
+all: export = 7
+EOF
+
+# After undefine a variable is as if it was never set, a built-in one too; one
+# of the command line takes override undefine.  Its name may have a blank.
+check "undefine" "[] [] undefined undefined [x]
+[] [1] [] [5]" O=1 P=2 <<'EOF'
+undefine CC
+A = 1
+undefine  A # comment
+define a b
+x
+endef
+$(info [$(CC)] [$(A)] $(origin A) $(flavor CC) [$(a b)])
+N = a b
+undefine $(N)
+undefine O
+override undefine P
+undefine nothing
+A ?= 5
+$(info [$(a b)] [$(O)] [$(P)] [$(A)])
+all: ; @:
+EOF
+check "undefine: no name" "Makefile:1: *** empty variable name.  Stop." <<'EOF'
+undefine $(X)
+EOF
+
+# Bb and CA have the same hash, as Cb and DA do: one of a pair goes and the
+# other stays, whichever was set first.
+check "undefine: names with the same hash" "[undefined] [2] [3] [undefined]" <<'EOF'
+Bb = 1
+CA = 2
+Cb = 3
+DA = 4
+undefine Bb
+undefine DA
+$(info [$(origin Bb)] [$(CA)] [$(Cb)] [$(origin DA)])
+all: ; @:
+EOF
+
+# A value may assign to its own variable, or undefine it, when it is
+# expanded, so that it is made only once.
+check "eval: a variable in its own value" \
+"[abc] abc <abc> longer than it was before, to move it
+first 1 again, and longer than it was before 2 [] []
+hi
+hello" <<'EOF'
+X = $(eval X := abc)[$(X)]
+Y = $(eval Y = longer than it was before, to move it)<$(X)>
+f = $(eval f = again, and longer than it was before $$1)first $1
+U = $(eval undefine U)[$(U)]
+SHELL = $(eval SHELL := /bin/sh)$(SHELL)
+$(info $(X) $(X) $(Y) $(Y))
+$(info $(call f,1) $(call f,2) $(U) [$(U)])
+$(info $(shell echo hi))
+all: ; @echo hello
+EOF
+mkdir -p "$WORK/$((COUNT + 1))/d"
+: >"$WORK/$((COUNT + 1))/d/x.c"
+check "eval: VPATH in its own value" "d/x.c" <<'EOF'
+VPATH = $(eval VPATH := d and longer than it was before, to move it)d
+all: x.c ; @echo $^
+EOF
+check "eval: MAKEFILE_LIST while the makefiles are made" "Makefile
+two.mk
+all" <<'EOF'
+MAKEFILE_LIST += two.mk
+all: ; @echo all
+Makefile two.mk: now ; $(info $@) $(eval MAKEFILE_LIST := longer than before) @:
+now: ;
+EOF
+
+# A variable that reaches itself through what a target's += adds to is told.
+check "eval: a loop through a target's +=" \
+"make: *** Recursive variable 'V' references itself (eventually).  Stop." <<'EOF'
+V = $(W)
+W = $(V)x
+all: V += y
+all: ; @echo '$(V)'
+EOF
+
+# A SHELL that a command finds is found by /bin/sh.
+check "SHELL: from \$(shell)" "hi
+hello" <<'EOF'
+export SHELL = $(shell command -v sh)
+$(info $(shell echo hi))
+all: ; @echo hello
+EOF
+
+# Only the brackets a reference is written with hide the commas of its
+# function.
+check "arguments: other brackets" "[axb] [a#b] [4] [x{y]" <<'EOF'
+a := ${subst (,x,a(b}
+b := $(subst {,#,a{b)
+c := $(words a } # b)
+d := $(if x,x{y,z})
+$(info [$(a)] [$(b)] [$(c)] [$(d)])
+all: ; @:
+EOF
+check "arguments: a comma in another bracket" \
+"Makefile:1: *** unterminated call to function 'if': missing '}'.  Stop." <<'EOF'
+a := $(subst ${if x,;},y,a;b)
+all: ; @:
+EOF
+
+# A backslash makes a blank or a | a character of a name, also one that comes
+# from a variable; a | in a reference starts no order-only prerequisites.
+check "escape: a blank and | in a rule" "<a b>
+<c|d>
+<v w>
+<p>
+<o o>
+[a b c|d v w p] [o o] [a b]" <<'EOF'
+N = v\ w
+all: a\ b c\|d $(N) $(shell echo p | cat) | o\ o ; $(info [$^] [$|] [$<]) @:
+a\ b $(N): ; $(info <$@>) @:
+c\|d p o\ o: ; $(info <$@>) @:
+EOF
+check "escape: backslashes that stay" "<a\\\\>
+<b>
+<c\\d>
+<e\\\\f>" <<'EOF'
+all: a\\ b c\d e\\f ; @:
+%: ; $(info <$@>) @:
+Makefile: ;
+EOF
+
+# A backslash quotes a % in a pattern and in the name of a target; of two
+# before the % that stands for any text one goes, and those after it stay.
+mkdir -p "$WORK/$((COUNT + 1))/src"
+: >"$WORK/$((COUNT + 1))/src/v%1.c"
+check "escape: % in a pattern" \
+"[r%1 r%2] [a%1] [a2 p%x\\\\]
+<a%b>
+<x%1.o y%1.c>
+<s%2.o t%2.c>
+[a%b x%1.o s%2.o src/v%1.c]" <<'EOF'
+.SECONDARY:
+P = a%1 a2
+vpath v\%%.c src
+all: a%b x%1.o s%2.o v%1.c ; $(info [$^]) @:
+a\%b: ; $(info <$@>) @:
+x\%%.o: y\%%.c ; $(info <$@ $<>) @:
+y\%1.c: ;
+s\%2.o: s\%%.o: t\%%.c ; $(info <$@ $<>) @:
+t\%2.c: ;
+$(info [$(patsubst a\%%,r\%%,a%1 a%2)] [$(filter a\%%,$(P))] [$(filter-out a\%%,$(P)) $(patsubst %x,p\%%x\\,x)])
+EOF
+
+# Of two backslashes before a | one goes, and the | starts the order-only
+# prerequisites.
+check "escape: two backslashes before |" "[a\\] [b]" <<'EOF'
+all: a\\|b ; $(info [$^] [$|]) @:
+a\\ b: ;
+%: ;
+EOF
+
+# A % is quoted among the order-only prerequisites of a pattern rule and in
+# the target of a variable too; the prerequisites of another rule keep the
+# backslash.
+check "escape: % in order-only prerequisites" "<p%x.d>
+[p%x.d]
+<q%y.d>
+[q%y.d]" -r <<'EOF'
+all: x.o y.a
+%.o: | p\%%.d ; $(info [$|]) @:
+y.a: %.a: | q\%%.d ; $(info [$|]) @:
+p\%x.d q\%y.d: ; $(info <$@>) @:
+EOF
+check "escape: % in the target of a variable" "[1]" <<'EOF'
+all: a%b
+a\%b: V = 1
+a\%b: ; $(info [$(V)]) @:
+EOF
+check "escape: % in a prerequisite" \
+"make: *** No rule to make target 'a\\%b', needed by 'all'.  Stop." <<'EOF'
+all: a\%b
+a\%b: ; @:
+EOF
+
+# A name among both kinds of prerequisites is in both lists, once in each.
+check "names: both kinds of prerequisites" "[b a] [c b] [b a b]" <<'EOF'
+all: b a b | c b c ; $(info [$^] [$|] [$+]) @:
+a b c: ;
+EOF
+
+# The environment of a recipe is made once, for its first command, and not
+# at all for a recipe that runs nothing.
+check "environment: made once" "made
+v
+v" <<'EOF'
+export V = $(info made)v
+all: a b
+	@echo "$$V"
+	@echo "$$V"
+a b: ;
+EOF
+
+# The targets read first are found again after the table has grown for
+# those of the lines after them.
+{
+	printf 'all: first last ; @echo $(words $^)\nfirst: ; @echo $@\n'
+	awk 'BEGIN { for (i = 0; i < 5000; i++) printf "t%d: ;\n", i }'
+	printf 'last: first'
+	awk 'BEGIN { for (i = 0; i < 5000; i++) printf " t%d", i }'
+	printf ' ; @echo $(words $^)\n'
+} >"$WORK/many.mk"
+check "many targets" "first
+5001
+2" <"$WORK/many.mk"
+
+# A line with two words before its = is no assignment: here it is a rule
+# whose recipe is A=1, or not make at all.
+check "assignment: two words" "1
+[x b=c]" <<'EOF'
+R = all:
+$(R) ; @A=1; echo $$A; echo '[$^]'
+$(R) x b=c
+x b=c:
+EOF
+check "assignment: two words of a variable" "1" <<'EOF'
+N = a b
+$(N) = 1
+$(info $($(N)))
+all: ; @:
+EOF
+check "assignment: two words and no rule" \
+"Makefile:1: *** missing separator.  Stop." <<'EOF'
+a b = 1
+all: ; @:
+EOF
+
+# Two words before a := make it a rule for them with an assignment that has
+# no name, which is an error and not a line without effect.
+check "assignment: two words and :=" \
+"Makefile:1: *** empty variable name.  Stop." <<'EOF'
+FOO BAR := 1
+all: ; @:
+EOF
+check "assignment: two words and ::=" \
+"Makefile:1: *** empty variable name.  Stop." <<'EOF'
+FOO BAR ::= 1
+all: ; @:
+EOF
+check "assignment: two words of a variable and :=" \
+"Makefile:2: *** empty variable name.  Stop." <<'EOF'
+N = a b
+$(eval $(N)_X := 5)
+all: ; @:
+EOF
+
+# export and override come before a name in either order, also before define
+# and in the assignment of a target; without an assignment they are names.
+check "assignment: export and override" \
+"[override override override override]
+1 2 c d
+[3 4 5 6]
+exported too" A=0 B=0 C=0 D=0 V=0 W=0 X=0 <<'EOF'
+override export A = 1
+export override B = 2
+override export define C
+c
+endef
+export override define D
+d
+endef
+export override Y
+Y = exported
+N = override
+$(N) = too
+$(info [$(origin A) $(origin B) $(origin C) $(origin D)])
+all: override V = 3
+all: export override W = 4
+all: override export X = 5
+all: export Z = 6
+all:
+	@echo "$$A $$B $$C $$D"; echo '[$(V) $(W) $(X) $(Z)]'
+	@echo "$$Y $$override"
+EOF
+
+# A pattern rule replaces the one before it with the same patterns, at its
+# own place; without a recipe it cancels it, and a built-in rule too.
+: >"$WORK/x.c"
+check "pattern rule: replaced" "two x.a
+other x.b" -r VPATH="$WORK" <<'EOF'
+all: x.a x.b
+%.a: %.c ; @echo one $@
+%.a: %.c ; @echo two $@
+%.b: %.c ; @echo one $@
+%.b: ; @echo other $@
+%.b: %.c ; @echo two $@
+EOF
+check "pattern rule: canceled" "x.a:
+make: *** No rule to make target 'x.b', needed by 'all'.  Stop." \
+    -r VPATH="$WORK" <<'EOF'
+all: x.a x.b
+%.a %.d: %.c ; @echo x.a:
+%.a: %.c
+%.b: %.c ; @echo one $@
+%.b: %.c
+EOF
+check "pattern rule: a built-in one canceled" \
+"make: *** No rule to make target 'x.o', needed by 'all'.  Stop." \
+    VPATH="$WORK" <<'EOF'
+all: x.o
+%.o: %.c
+EOF
+
+# A rule with several target patterns is replaced and canceled whole, by one
+# with the same patterns.
+check "pattern rule: several patterns replaced" "two x.a
+two y.b" -r VPATH="$WORK" x.a y.b <<'EOF'
+%.a %.b: %.c ; @echo one $(filter x.a y.b,$@); touch x.a x.b y.a y.b
+%.a %.b: %.c ; @echo two $(filter x.a y.b,$@); touch x.a x.b y.a y.b
+y.c: ;
+EOF
+check "pattern rule: several patterns canceled" \
+"make: *** No rule to make target 'x.b'.  Stop." \
+    -r VPATH="$WORK" x.b <<'EOF'
+%.a %.b: %.c ; @echo one $@
+%.a %.b: %.c
+EOF
+
+# Of the suffix rules only a built-in one goes with the pattern rule that
+# says the same.
+check "pattern rule: a suffix rule of the makefile stays" "own x.o" \
+    VPATH="$WORK" <<'EOF'
+all: x.o
+.c.o: ; @echo own $@
+%.o: %.c
+EOF
+
+# The lines of a define are those of a recipe: the tab after a
+# backslash-newline goes.
+check "define: a line that goes on" "echo 'a \\
+	b'
+a \\
+	b
+echo 'c \\
+	d'
+c \\
+	d" SHELL=/bin/sh <<'EOF'
+define F
+echo 'a \
+		b'
+endef
+all:
+	$(F)
+	echo 'c \
+		d'
+EOF
+
+# A ./ before the pattern of vpath goes, as the one before a name does.
+mkdir -p "$WORK/$((COUNT + 1))/src"
+: >"$WORK/$((COUNT + 1))/src/x.c"
+check "vpath: ./ before the pattern" "src/x.c" <<'EOF'
+vpath ./%.c src
+all: ./x.c ; @echo $^
+EOF
+mkdir -p "$WORK/$((COUNT + 1))/src"
+: >"$WORK/$((COUNT + 1))/src/x.c"
+check "vpath: ./ before a pattern to forget" \
+"make: *** No rule to make target 'x.c', needed by 'all'.  Stop." <<'EOF'
+vpath %.c src
+vpath ./%.c
+all: x.c ; @echo $^
+EOF
+
+# The lines of a file may end with CR LF: a directive, a value, a define, a
+# recipe and a line that goes on have no CR.  One elsewhere stays.
+CR=$(printf '\r')
+printf '%s\r\n' 'A = x' 'ifeq ($(A),x)' 'B = y' 'else' 'endif' 'define C' 'c' \
+    'd' 'endef' '' 'D = a \' '  b' "E = \$(words ${CR}1)" 'all: b' \
+    '	@echo "[$(A)] [$(B)] [$(D)]" | tr -cd "\r" | wc -c | tr -d " "; \' \
+    '	echo e' 'b: ; $(info [$(C)]) @:' >"$WORK/crlf.mk"
+check "crlf: line ends" "[c
+d]
+0
+e" <"$WORK/crlf.mk"
+
+# In the text of $(eval) a CR is a character, also at the end of a line.
+check "crlf: eval" "[x<CR>] [y]" <<'EOF'
+CR := $(shell printf '\r')
+define NEWLINE
+
+
+endef
+$(eval A := x$(CR)$(NEWLINE)B := y)
+$(info [$(subst $(CR),<CR>,$(A))] [$(B)])
+all: ; @:
+EOF
+
+# Of the blanks around the two sides of ifeq (a,b) only those after b are
+# part of what is compared.
+check "ifeq: blanks" "same same differs" <<'EOF'
+E :=
+B := y $(E)
+ifeq (  $(B)  ,  y )
+R += same
+endif
+ifeq ($(B),$(B))
+R += same
+endif
+ifneq (y,y )
+R += differs
+endif
+$(info $(R))
+all: ; @:
+EOF
+
+# repeat COUNT TEXT: the text that many times, without a newline.
+repeat() {
+	awk -v count="$1" -v text="$2" \
+	    'BEGIN { for (i = 0; i < count; i++) printf "%s", text }'
+}
+
+# A long run of backslashes is read once, not again from each of them: what
+# takes a fraction of a second would take minutes.  The awk of repeat reads
+# \\ as one.
+LIMIT=10
+{
+	printf 'A := '
+	repeat 300000 '\\'
+	printf 'z # comment\n$(info $(words $(A)) $(patsubst %%z,z,$(A)))\n'
+	printf 'all: ; @:\n'
+} >"$WORK/long.mk"
+check "long: backslashes in a value" "1 z" <"$WORK/long.mk"
+{
+	printf 'all: ; @echo ran\nx: y'
+	repeat 300000 '\\'
+	printf 'z ; w\nx'
+	repeat 300000 '\\'
+	printf ': y\n'
+} >"$WORK/long.mk"
+check "long: backslashes in a rule" "ran" <"$WORK/long.mk"
+{
+	printf 'A := '
+	repeat 200000 '$(a)'
+	printf ' # x\n$(info [$(A)])\nall: '
+	awk 'BEGIN { for (i = 0; i < 100000; i++) printf "f%d ", i }'
+	printf '; @echo $(words $^) $(words $?) $(lastword $+)\nf%%: ;\n'
+} >"$WORK/long.mk"
+check "long: references and prerequisites" "[ ]
+100000 100000 f99999" <"$WORK/long.mk"
+LIMIT=60
 
 if [ "$FAILED" -ne 0 ]; then
 	echo FAIL

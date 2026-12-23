@@ -31,6 +31,7 @@ LIBBROWSER_SCRIPT_SOURCES := $(LIBBROWSER_OS_SOURCES) \
 	$(LIBBROWSER_DIR)/base/unicode-case-table.c \
 	$(LIBBROWSER_DIR)/js/unicode-props-table.c \
 	$(LIBBROWSER_DIR)/vm/heap.c \
+	$(LIBBROWSER_DIR)/vm/heap-check.c \
 	$(LIBBROWSER_DIR)/vm/string.c \
 	$(LIBBROWSER_DIR)/vm/atom.c \
 	$(LIBBROWSER_DIR)/vm/shape.c \
@@ -51,6 +52,7 @@ LIBBROWSER_SCRIPT_SOURCES := $(LIBBROWSER_OS_SOURCES) \
 	$(LIBBROWSER_DIR)/vm/interpreter.c \
 	$(LIBBROWSER_DIR)/vm/jit/jit.c \
 	$(LIBBROWSER_DIR)/vm/jit/jit-region.c \
+	$(LIBBROWSER_DIR)/vm/jit/jit-observe.c \
 	$(LIBBROWSER_DIR)/vm/jit/masm.c \
 	$(LIBBROWSER_DIR)/vm/jit/masm-x86_64.c \
 	$(LIBBROWSER_DIR)/vm/jit/masm-check.c \
@@ -66,6 +68,7 @@ LIBBROWSER_SCRIPT_SOURCES := $(LIBBROWSER_OS_SOURCES) \
 	$(LIBBROWSER_DIR)/js/infer.c \
 	$(LIBBROWSER_DIR)/js/compile.c \
 	$(LIBBROWSER_DIR)/js/lazy.c \
+	$(LIBBROWSER_DIR)/js/prepare.c \
 	$(LIBBROWSER_DIR)/js/module_graph.c \
 	$(LIBBROWSER_DIR)/js/compile_expr.c \
 	$(LIBBROWSER_DIR)/js/script.c \
@@ -150,6 +153,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/css/offset-path.c \
 	$(LIBBROWSER_DIR)/css/whole.c \
 	$(LIBBROWSER_DIR)/css/motion.c \
+	$(LIBBROWSER_DIR)/css/turn-pace.c \
 	$(LIBBROWSER_DIR)/css/index.c \
 	$(LIBBROWSER_DIR)/css/media.c \
 	$(LIBBROWSER_DIR)/css/ua.c \
@@ -330,6 +334,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/layout/profile.c \
 	$(LIBBROWSER_DIR)/layout/ahead.c \
 	$(LIBBROWSER_DIR)/layout/parallel.c \
+	$(LIBBROWSER_DIR)/layout/fork.c \
 	$(LIBBROWSER_DIR)/layout/hit.c \
 	$(LIBBROWSER_DIR)/layout/bounds.c \
 	$(LIBBROWSER_DIR)/layout/caret.c \
@@ -351,6 +356,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/svg/svg-bitmap.c \
 	$(LIBBROWSER_DIR)/paint/list.c \
 	$(LIBBROWSER_DIR)/paint/scene.c \
+	$(LIBBROWSER_DIR)/paint/compare.c \
 	$(LIBBROWSER_DIR)/paint/gradient.c \
 	$(LIBBROWSER_DIR)/paint/software.c \
 	$(LIBBROWSER_DIR)/paint/layer-key.c \

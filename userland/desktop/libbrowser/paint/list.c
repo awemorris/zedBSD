@@ -82,6 +82,9 @@
 /* An opacity at or under which a box and its content are not painted at all. */
 #define LIST_OPACITY_NONE	0.002f
 
+/* The block of the arena of a run painted again alone (paint_regions_make): runs are small and many. */
+#define LIST_REGION_BLOCK	4096U
+
 /* How many stacking contexts that hold a blend are kept in a table (more are searched for). */
 #define LIST_ISOLATORS_MAX	16
 
@@ -220,6 +223,8 @@ struct list_walk {
 	layout_unit viewport_width;
 	layout_unit viewport_height;
 	int error;
+	/* Whether a box painted has a clip-path url() (paint_list.url_clips). */
+	int url_clips;
 	/* While a view transition is painted: the tree, its transition, whether the named boxes are left out, and the box captured. */
 	const struct layout_tree *tree;
 	const struct layout_tree *source;
@@ -319,6 +324,14 @@ struct list_pin_run {
 	uint32_t pin;
 };
 
+/* A run of turns of a painting order painted again alone: from the turn first to end (not included), and its places in the list. */
+struct list_region_run {
+	size_t first;
+	size_t end;
+	struct paint_cut start;
+	struct paint_cut stop;
+};
+
 /*
  * A box's rounded shape in layout units: its rectangle and each corner's
  * radius, horizontal then vertical (CSS_TOP_LEFT and on, clockwise).
@@ -361,6 +374,24 @@ struct list_border_part {
 static const struct layout_box *list_canvas(const struct layout_tree *tree, uint32_t *color);
 static uint32_t list_canvas_default(const struct layout_tree *tree);
 static int paint_build_items(struct paint_list *list, const struct layout_tree *tree);
+static void list_turn_paint(struct list_walk *walk, const struct layout_stack_entry *turn);
+static struct paint_cuts *list_cuts_new(struct paint_list *list, const struct layout_tree *tree, const struct layout_box *canvas_box, size_t count);
+static void list_cut_note(const struct list_walk *walk, struct paint_cut *cut);
+static int list_holds_layers(const struct paint_list *list);
+static int list_region_runs(const struct paint_list *list, const struct layout_tree *tree, const struct layout_box *const *boxes, size_t count,
+    const struct layout_stack_entry **order, struct wb_vector *runs);
+static int list_region_lends_border(const struct layout_box *box);
+static const struct layout_box *list_region_cut_line(const struct layout_box *context);
+static int list_region_run_of(const struct paint_cuts *cuts, const struct layout_stack_entry *order, size_t flow_index, const struct layout_box *box,
+    struct list_region_run *run);
+static int list_region_inside(const struct layout_box *box, const struct layout_box *context);
+static int list_region_run_compare(const void *first, const void *second);
+static int list_region_paint(const struct paint_list *list, const struct layout_tree *tree, const struct layout_stack_entry *order,
+    const struct list_region_run *run, struct paint_region **out);
+static int list_region_check(const struct paint_list *list, const struct paint_list *painted, const struct list_region_run *run);
+static int list_region_fill(struct paint_list *painted, const struct list_region_run *run);
+static int list_region_images(struct paint_region *region, struct paint_list *painted);
+static void list_region_free(struct paint_region *region);
 static void list_box(struct list_walk *walk, const struct layout_box *box, const struct layout_box *layer, int depth);
 static void list_box_part(struct list_walk *walk, const struct layout_box *box, const struct layout_box *layer, int depth, int part);
 static void list_box_own(struct list_walk *walk, const struct layout_box *box, const struct layout_box *layer, int depth, int part);
@@ -401,6 +432,7 @@ static int list_box_grouped(const struct list_walk *walk, const struct layout_bo
 static void list_filter_items(struct list_walk *walk, const struct layout_box *box, const struct css_filter *filters, int filter_count, int kind);
 static void list_fade(struct list_walk *walk, size_t first, float opacity);
 static void list_scale(struct list_walk *walk, size_t first, const struct layout_box *box);
+static layout_unit list_scale_side(const struct paint_item *item, layout_unit length, float scale, layout_unit origin, layout_unit *start);
 static int list_border_shape(const struct layout_box *box, struct list_shape *shape);
 static int list_clip_shape(const struct layout_box *box, int clip, struct list_shape *shape);
 static int list_inset_shape(const struct list_shape *shape, const layout_unit inset[4], struct list_shape *inner);
@@ -515,6 +547,7 @@ static void list_preedit_underline(struct list_walk *walk, const struct text_fon
 static int list_shown_x(struct list_walk *walk, const struct text_font *font, const struct layout_shown *shown, size_t line, size_t source, layout_unit *x);
 static void list_style_font(struct list_walk *walk, const struct css_style *style, struct text_font *font);
 static void list_text_run(struct list_walk *walk, const struct text_font *font, uint32_t color, const uint16_t *units, size_t length, layout_unit x, layout_unit baseline);
+static float list_magnify(const struct layout_box *box);
 static void list_image_item(struct list_walk *walk, const struct layout_box *box, const struct img_bitmap *image, layout_unit x, layout_unit y, layout_unit width, layout_unit height);
 static int list_image_live(const struct layout_box *box, const struct img_bitmap *image);
 static int list_image_nearest(const struct layout_box *box);
@@ -554,7 +587,7 @@ static int list_layer_clips(struct list_walk *walk, const struct layout_box *lay
 static void list_clip_scale(struct list_walk *walk, size_t at, const struct layout_box *box, const struct layout_box *top);
 static void list_pin_set(struct list_walk *walk, uint32_t pin);
 static void list_pin_box(struct list_walk *walk, const struct layout_box *box);
-static void list_pin_finish(struct list_walk *walk);
+static void list_pin_finish(struct list_walk *walk, uint32_t before);
 static void list_color(struct wb_buffer *out, uint32_t color);
 
 /*
@@ -612,7 +645,9 @@ paint_build_items(
 {
 	struct list_walk walk;
 	struct layout_pin *pins;
-	struct wb_vector order;
+	const struct layout_stack_entry *order;
+	struct paint_cuts *cuts;
+	size_t order_count;
 	struct wb_vector order_vt;
 	const struct layout_stack_entry *turn;
 	const struct layout_box *layer;
@@ -715,7 +750,7 @@ paint_build_items(
 			paint_release(list);
 			return walk.error;
 		}
-		list_pin_finish(&walk);
+		list_pin_finish(&walk, 0U);
 		list_video_backdrops(list);
 		return 0;
 	}
@@ -728,51 +763,50 @@ paint_build_items(
 	/* The canvas's background image, under everything. */
 	list_canvas_background(&walk, tree);
 
-	/* The positioned boxes in painting order, and where the normal flow goes among them. */
-	wb_vector_init(&order, sizeof(struct layout_stack_entry));
-	error = layout_stacking_order(tree, &order, &flow_index);
+	/* The positioned boxes in painting order (kept by the tree), and where the normal flow goes among them. */
+	error = layout_stacking_kept(tree, &order, &order_count, &flow_index);
 	if (error != 0) {
-		wb_vector_release(&order);
 		wb_vector_release(&walk.pin_runs);
 		paint_release(list);
 		return error;
 	}
 
+	/*
+	 * The places the list may be cut at, so that the turns of a stacking context may be painted again alone: not while
+	 * a view transition is shown, nor when a box blends with what is under it.
+	 */
+	cuts = NULL;
+	if (walk.pinning && walk.blends == 0)
+		cuts = list_cuts_new(list, tree, walk.canvas_box, order_count);
+
 	/* The positioned boxes below the flow, the flow from the root, then the ones above it. */
-	for (index = 0; index < order.count; index++) {
+	for (index = 0; index < order_count; index++) {
 		if (index == flow_index) {
 			list_groups_close(&walk, NULL);
 			list_pin_set(&walk, 0);
+			if (cuts != NULL)
+				list_cut_note(&walk, &cuts->flow);
 			list_box(&walk, tree->root, NULL, 0);
 		}
-		turn = wb_vector_at(&order, index);
-		layer = turn->box;
+		turn = &order[index];
 
-		/* A layer is painted apart from its ancestors, so their opacity is applied here. */
-		fade = list_layer_opacity(layer, NULL);
-		if (fade <= LIST_OPACITY_NONE)
-			continue;
-		list_layer_groups(&walk, layer);
-		clips = list_layer_clips(&walk, layer, NULL, 1);
-		list_pin_box(&walk, layer);
-		first = list->items.count;
-		list_layer_turn(&walk, turn);
-		list_layer_scale(&walk, first, layer, NULL);
-		if (fade < 1.0f)
-			list_fade(&walk, first, fade);
-		while (clips > 0) {
-			list_unclip(&walk);
-			clips--;
-		}
+		/* The turn's items start after the groups that do not hold its box end, whether or not it paints any. */
+		list_groups_close(&walk, turn->box);
+		if (cuts != NULL)
+			list_cut_note(&walk, &cuts->turns[index]);
+		list_turn_paint(&walk, turn);
 	}
 
 	/* The flow is last when no box is above it. */
 	list_groups_close(&walk, NULL);
-	if (flow_index == order.count) {
+	if (cuts != NULL)
+		list_cut_note(&walk, &cuts->end);
+	if (flow_index == order_count) {
 		list_pin_set(&walk, 0);
+		if (cuts != NULL)
+			list_cut_note(&walk, &cuts->flow);
 		list_box(&walk, tree->root, NULL, 0);
 	}
-	wb_vector_release(&order);
 	if (walk.error != 0) {
 		wb_vector_release(&walk.pin_runs);
 		paint_release(list);
@@ -780,16 +814,60 @@ paint_build_items(
 	}
 
 	/* The items of each run of boxes get the pin of the run. */
-	list_pin_finish(&walk);
+	list_pin_finish(&walk, 0U);
 
 	/* The videos a backdrop filter reaches are not left to a layer. */
 	list_video_backdrops(list);
 
 	/* The frames whose items stand as they were put in. */
 	list_frame_slots_check(list);
+	list->url_clips = walk.url_clips;
+
+	/* The cuts are kept unless a background is cut to text (its runs are not painted alone). */
+	if (cuts != NULL && walk.fills == NULL) {
+		cuts->built = list->items.count;
+		cuts->layers = list_holds_layers(list);
+		list->cuts = cuts;
+	}
 
 	/* Succeeded: the list holds the page's painting. */
 	return 0;
+}
+
+/* Paints one turn of the loop over the layers: the groups and clips around its box, its pin, and the layer faded and scaled as its ancestors have it. */
+static void
+list_turn_paint(
+	struct list_walk *walk,
+	const struct layout_stack_entry *turn)
+{
+	const struct layout_box *layer;
+	size_t first;
+	float fade;
+	int clips;
+
+	/* A layer is painted apart from its ancestors, so their opacity is applied here; one of none paints nothing. */
+	layer = turn->box;
+	fade = list_layer_opacity(layer, NULL);
+	if (fade <= LIST_OPACITY_NONE)
+		return;
+
+	/* The groups and clips around it, and the pin that moves it. */
+	list_layer_groups(walk, layer);
+	clips = list_layer_clips(walk, layer, NULL, 1);
+	list_pin_box(walk, layer);
+
+	/* The turn, scaled and faded as the boxes around it are. */
+	first = walk->list->items.count;
+	list_layer_turn(walk, turn);
+	list_layer_scale(walk, first, layer, NULL);
+	if (fade < 1.0f)
+		list_fade(walk, first, fade);
+
+	/* The clips end. */
+	while (clips > 0) {
+		list_unclip(walk);
+		clips--;
+	}
 }
 
 /*
@@ -829,6 +907,120 @@ paint_list_init(
 	wb_vector_init(&list->items, sizeof(struct paint_item));
 	wb_vector_init(&list->frames, sizeof(struct paint_frame *));
 	wb_vector_init(&list->slots, sizeof(struct paint_frame_slot));
+}
+
+/*
+ * Paints again the runs of the turns of the stacking contexts around some
+ * boxes of the tree a list was painted of, each as the whole list has it,
+ * into a region pushed to regions.  A run has as many items as it has in
+ * the list (filled up with items that draw nothing).  list may have no
+ * items left; its cuts and its slots are read.  Reports 0, EAGAIN when the
+ * list cannot be painted so (the page is painted whole), or ENOMEM; regions
+ * is left empty then.
+ */
+int
+paint_regions_make(
+	const struct paint_list *list,
+	const struct layout_tree *tree,
+	const struct layout_box *const *boxes,
+	size_t count,
+	struct wb_vector *regions)
+{
+	const struct layout_stack_entry *order;
+	const struct list_region_run *run;
+	struct paint_region *region;
+	struct paint_region **made;
+	struct wb_vector runs;
+	int64_t started;
+	size_t index;
+	size_t items;
+	int error;
+
+	/* The runs of turns around the boxes. */
+	started = wb_stats_now_us();
+	wb_vector_init(&runs, sizeof(struct list_region_run));
+	error = list_region_runs(list, tree, boxes, count, &order, &runs);
+
+	/* Each run painted again. */
+	items = 0;
+	for (index = 0; error == 0 && index < runs.count; index++) {
+		run = wb_vector_at(&runs, index);
+		error = list_region_paint(list, tree, order, run, &region);
+		if (error != 0)
+			break;
+		error = wb_vector_push(regions, &region);
+		if (error != 0) {
+			paint_region_release(region);
+			break;
+		}
+		items += region->items.count;
+	}
+	wb_vector_release(&runs);
+
+	/* A failure leaves no region. */
+	if (error != 0) {
+		for (index = 0; index < regions->count; index++) {
+			made = wb_vector_at(regions, index);
+			paint_region_release(*made);
+		}
+		wb_vector_clear(regions);
+		return error;
+	}
+
+	/* Succeeded: the runs are painted. */
+	wb_stats_add(WB_STAT_PAINT_REGION_COUNT, (int64_t)regions->count);
+	wb_stats_add(WB_STAT_PAINT_REGION_ITEMS, (int64_t)items);
+	wb_stats_add(WB_STAT_PAINT_REGION_US, wb_stats_now_us() - started);
+	return 0;
+}
+
+/*
+ * Takes the places of the turns inside regions that a scene now shows, so
+ * that a context inside one of them is painted again alone next time.
+ */
+void
+paint_regions_settle(
+	const struct paint_list *list,
+	const struct wb_vector *regions)
+{
+	struct paint_region *const *made;
+	const struct paint_region *region;
+	struct paint_cut *cut;
+	size_t index;
+	size_t turn;
+
+	/* Each region's turns, at their places in the list. */
+	for (index = 0; index < regions->count; index++) {
+		made = wb_vector_at(regions, index);
+		region = *made;
+		for (turn = 0; turn < region->turn_count; turn++) {
+			cut = &list->cuts->turns[region->first_turn + turn];
+			if (region->turns[turn] == PAINT_CUT_NONE)
+				cut->first = PAINT_CUT_NONE;
+			else
+				cut->first = region->at + region->turns[turn];
+		}
+	}
+}
+
+/* Lets go of a region, from any thread (NULL is nothing); the last holder frees it. */
+void
+paint_region_release(
+	struct paint_region *region)
+{
+	unsigned refs;
+
+	/* Nothing held. */
+	if (region == NULL)
+		return;
+
+	/* Held by others still. */
+	refs = portable_atomic_sub_fetch(&region->refs, 1U, PORTABLE_ACQ_REL);
+	if (refs != 0U)
+		return;
+
+	/* The last one. */
+	list_region_free(region);
 }
 
 /*
@@ -999,7 +1191,7 @@ paint_around_begin(
 	count = layout_layer_clips(box, clips, LAYOUT_CLIP_DEPTH);
 	clip = 0;
 	maps = 0;
-	for (up = box; up != NULL && around->count < PAINT_AROUND_DEPTH; up = up->parent) {
+	for (up = box; up != NULL && around->count < PAINT_AROUND_DEPTH; up = layout_above(up)) {
 		cut = up == box ? own && layout_clips(up) : clip < count && clips[clip] == up;
 		if (up != box && cut)
 			clip++;
@@ -1035,6 +1227,7 @@ paint_around_begin(
 				item.map_x = map.origin_x;
 				item.map_y = map.origin_y;
 				item.turned_by = up;
+				item.magnify = list_magnify(up);
 				item.pin = layout_pin_of(tree, up);
 				level->group = list->items.count;
 				error = wb_vector_push(&list->items, &item);
@@ -1889,7 +2082,7 @@ list_box_part(
 	if (clipped)
 		list_unclip(walk);
 
-	/* A transformed box scales what was painted for it (the layout scaled a box that has nothing inside). */
+	/* A transformed box scales what was painted for it. */
 	list_scale(walk, first, box);
 
 	/* A translucent box fades what was painted for it. */
@@ -1961,6 +2154,7 @@ list_group_begin(
 	item->map_x = map.origin_x;
 	item->map_y = map.origin_y;
 	item->turned_by = box;
+	item->magnify = list_magnify(box);
 }
 
 /* Ends the groups of the layers that are not ancestors of a layer (NULL: all of them). */
@@ -1975,7 +2169,7 @@ list_groups_close(
 	int error;
 
 	while (walk->group_depth > 0) {
-		for (up = layer; up != NULL; up = up->parent) {
+		for (up = layer; up != NULL; up = layout_above(up)) {
 			if (up == walk->groups[walk->group_depth - 1])
 				break;
 		}
@@ -2200,12 +2394,21 @@ list_box_holds_blend(
 	const struct layout_box *box)
 {
 	const struct layout_box *node;
+	int blends;
+	int top;
 
 	/* Walk the boxes the context holds, but not those of the contexts inside it. */
 	node = box->first_child;
 	while (node != NULL && node != box) {
-		if (node->style != NULL && list_box_blends(node))
-			return 1;
+		/* One that blends does so within this context, unless it is in the top layer: it blends with the page. */
+		blends = 0;
+		if (node->style != NULL)
+			blends = list_box_blends(node);
+		if (blends) {
+			top = layout_in_top_layer(node);
+			if (!top)
+				return 1;
+		}
 		if (node->first_child != NULL && !layout_z_index_applies(node) && !layout_makes_context(node)) {
 			node = node->first_child;
 			continue;
@@ -2257,9 +2460,9 @@ list_isolators_collect(
 			walk->blends++;
 
 			/* The nearest stacking context above it (none when it is the root's). */
-			up = node->parent;
+			up = layout_above(node);
 			while (up != NULL && !list_box_context(up))
-				up = up->parent;
+				up = layout_above(up);
 			for (index = 0; up != NULL && index < walk->isolator_count; index++) {
 				if (walk->isolators[index] == up)
 					up = NULL;
@@ -2302,7 +2505,7 @@ list_layer_groups(
 
 	list_groups_close(walk, layer);
 	count = 0;
-	for (up = layer; up != NULL; up = up->parent) {
+	for (up = layer; up != NULL; up = layout_above(up)) {
 		if (!list_effect_grouped(walk, up))
 			continue;
 		for (open = 0; open < walk->group_depth; open++) {
@@ -2378,6 +2581,8 @@ list_clip_path(
 	}
 
 	/* The shape url() names, a circle, an ellipse, inset(), the reference box, or the rectangle around a polygon. */
+	if (box->style->clip_url != NULL)
+		walk->url_clips = 1;
 	if (walk->error != 0 || !layout_clip_path_shape(walk->source != NULL ? walk->source : walk->tree, box, &shape))
 		return 0;
 	list_clip_push(walk, &shape, box->x, box->y);
@@ -2433,6 +2638,8 @@ list_inline_clips(
 			continue;
 		if (walk->error != 0)
 			break;
+		if (node->style->clip_url != NULL)
+			walk->url_clips = 1;
 		if (!layout_inline_clip_shape(walk->source != NULL ? walk->source : walk->tree, block, node, &shape))
 			continue;
 		list_clip_push(walk, &shape, 0, 0);
@@ -2534,6 +2741,8 @@ list_inline_clip_to(
 				set->entries = grown;
 				set->capacity = set->capacity == 0 ? 8U : set->capacity * 2U;
 			}
+			if (node->style->clip_url != NULL)
+				walk->url_clips = 1;
 			set->entries[index].box = node;
 			set->entries[index].valid = layout_inline_clip_shape(walk->source != NULL ? walk->source : walk->tree, block, node, &set->entries[index].shape);
 			set->count++;
@@ -3271,11 +3480,13 @@ list_edges(
 	layout_unit length;
 	layout_unit begin;
 	layout_unit end;
+	size_t first;
 	int count;
 	int band;
 	int side;
 
 	/* Each side, the top and bottom first. */
+	first = walk->list->items.count;
 	for (side = 0; side < 4 && walk->error == 0; side++) {
 		if (edges->side[side] <= 0 || edges->style[side] == CSS_BORDER_NONE)
 			continue;
@@ -3316,6 +3527,10 @@ list_edges(
 		if (list_mitered(edges, side < 2 ? CSS_TOP : CSS_BOTTOM, side == 0 || side == 3 ? CSS_LEFT : CSS_RIGHT))
 			list_corner(walk, edges, side < 2 ? CSS_TOP : CSS_BOTTOM, side == 0 || side == 3 ? CSS_LEFT : CSS_RIGHT);
 	}
+
+	/* Marks them as edges, which a scale keeps seen (list_scale). */
+	for (; first < walk->list->items.count; first++)
+		((struct paint_item *)wb_vector_at(&walk->list->items, first))->edge = 1;
 }
 
 /*
@@ -3826,7 +4041,7 @@ list_border_image_tile(
 		fit = list_fit(pixel_width, pixel_height, LIST_VECTOR_SIDE, LIST_VECTOR_PIXELS);
 		round = fit < 1.0f ? 0.0f : 0.5f;
 		drawn = walk->source->image_variant(walk->source->image_context, box, image, list_fit_side(pixel_width * fit + round),
-		    list_fit_side(pixel_height * fit + round));
+		    list_fit_side(pixel_height * fit + round), 1.0f);
 	}
 	if (drawn == NULL || drawn->width <= 0 || drawn->height <= 0)
 		return;
@@ -6046,17 +6261,32 @@ list_replaced(
 	layout_unit width;
 	layout_unit height;
 	size_t first;
+	size_t group_at;
 	float opacity;
 	int rounded;
 	int clipped;
+	int grouped;
 
 	/* Its opacity and the inline boxes' around it fade all it paints (in its own turn, the loop over the layers fades it by theirs); none paints nothing. */
 	opacity = box->style->opacity * (box == walk->replaced_turn ? 1.0f : list_inline_opacity(box, walk->inline_turn));
 	if (opacity <= LIST_OPACITY_NONE)
 		return;
+
+	/* Its filter, or its transform that turns it, works on its painting apart: a group, unless the loop over the layers opened it. */
+	group_at = walk->list->items.count;
+	grouped = list_effect_grouped(walk, box);
+	if (walk->loop_groups && box == walk->replaced_turn)
+		grouped = 0;
+
+	/* The group starts, with what is behind it first. */
+	if (grouped) {
+		list_group_backdrop(walk, box, 0);
+		group_at = walk->list->items.count;
+		list_group_begin(walk, box);
+	}
 	first = walk->list->items.count;
 
-	/* The box as if its border box were placed there (the layout places only blocks). */
+	/* The box as if its border box were placed there. */
 	placed = *box;
 	placed.x = x + box->margin[CSS_LEFT];
 	placed.y = y + box->margin[CSS_TOP];
@@ -6070,8 +6300,11 @@ list_replaced(
 		list_outline(walk, &placed);
 		if (clipped)
 			list_unclip(walk);
+		list_scale(walk, first, box);
 		if (opacity < 1.0f)
 			list_fade(walk, first, opacity);
+		if (grouped)
+			list_group_end(walk, group_at);
 		return;
 	}
 
@@ -6103,12 +6336,15 @@ list_replaced(
 	/* The document an <iframe> shows. */
 	list_frame(walk, box, placed.x + box->border[CSS_LEFT] + box->padding[CSS_LEFT], placed.y + box->border[CSS_TOP] + box->padding[CSS_TOP]);
 
-	/* The outline over all of it. */
+	/* The outline over all of it, then its transform's scale and its opacity over what was painted. */
 	list_outline(walk, &placed);
 	if (clipped)
 		list_unclip(walk);
+	list_scale(walk, first, box);
 	if (opacity < 1.0f)
 		list_fade(walk, first, opacity);
+	if (grouped)
+		list_group_end(walk, group_at);
 }
 
 /*
@@ -8216,6 +8452,46 @@ list_overlay_at(
 	return origin + (layout_unit)((int64_t)length * (int64_t)pixel / (int64_t)pixels);
 }
 
+/*
+ * Tells how many times the size it is shown at a vector picture of a box is drawn at, for the box's own transform to
+ * scale it down to where it shows, not up: the first of a few steps that is no smaller than the transform's scale (so that
+ * an animated scale draws the picture again only where it passes one).
+ */
+static float
+list_magnify(
+	const struct layout_box *box)
+{
+	/* The steps a picture is drawn at, the last one for any larger scale. */
+	static const float steps[] = { 0.25f, 0.5f, 1.0f, 1.5f, 2.0f, 3.0f, 4.0f, 6.0f, 8.0f };
+	struct layout_paint_map map;
+	float scale;
+	float across;
+	size_t index;
+	int mapped;
+
+	/* A box the painting maps nothing for is drawn at the size it is shown at. */
+	if (box == NULL)
+		return 1.0f;
+	mapped = layout_paint_map(box, &map);
+	if (!mapped)
+		return 1.0f;
+
+	/* The larger of the lengths the transform makes of the two axes' units. */
+	scale = hypotf(map.a, map.b);
+	across = hypotf(map.c, map.d);
+	if (across > scale)
+		scale = across;
+
+	/* The first step no smaller than that, a rounding past it allowed. */
+	for (index = 0; index + 1U < sizeof(steps) / sizeof(steps[0]); index++) {
+		if (scale <= steps[index] * 1.001f)
+			break;
+	}
+
+	/* The step. */
+	return steps[index];
+}
+
 /* Adds an image item: an image stretched over a rectangle. */
 static void
 list_image_item(
@@ -8228,6 +8504,7 @@ list_image_item(
 	layout_unit height)
 {
 	struct paint_item item;
+	float magnify;
 	int error;
 
 	/* Nothing to add after an error, without an image, or for an empty rectangle. */
@@ -8242,10 +8519,12 @@ list_image_item(
 		return;
 	}
 
-	/* A vector picture is drawn at the size it is shown at. */
-	if (image->vector && walk->source != NULL && walk->source->image_variant != NULL)
-		image = walk->source->image_variant(walk->source->image_context, box, image, (int)(layout_to_px(width) + 0.5f),
-		    (int)(layout_to_px(height) + 0.5f));
+	/* A vector picture is drawn at the size it is shown at, as many times larger as its box's transform scales it. */
+	if (image->vector && walk->source != NULL && walk->source->image_variant != NULL) {
+		magnify = list_magnify(box);
+		image = walk->source->image_variant(walk->source->image_context, box, image, (int)(layout_to_px(width) * magnify + 0.5f),
+		    (int)(layout_to_px(height) * magnify + 0.5f), magnify);
+	}
 
 	/* The item. */
 	memset(&item, 0, sizeof(item));
@@ -9144,7 +9423,7 @@ list_backdrop(
 	const struct layout_box *ancestor;
 
 	/* Inside a backdrop root the backdrop is only what the root painted: none is drawn before this box here. */
-	for (ancestor = box->parent; ancestor != NULL && ancestor->parent != NULL; ancestor = ancestor->parent) {
+	for (ancestor = layout_above(box); ancestor != NULL && ancestor->parent != NULL; ancestor = layout_above(ancestor)) {
 		if (ancestor->style->backdrop_filter_count != 0 || ancestor->style->filter_count != 0 ||
 		    ancestor->style->opacity < 1.0f || ancestor->style->mix_blend_mode != 0 ||
 		    ancestor->style->clip_url != NULL || ancestor->style->clip_shape != NULL ||
@@ -9162,8 +9441,9 @@ list_backdrop(
  * grows the groups around them to cover where they draw now, as
  * list_group_fit would have when they ended.  Each box must turn what it
  * holds now and have done so when the list was painted (it has a group of
- * its own), and no box above it scales what is painted inside it (a scale
- * goes through the maps of the groups inside).  Reports 0, or EAGAIN when a
+ * its own), no box above it scales what is painted inside it (a scale goes
+ * through the maps of the groups inside), and its vector pictures must be
+ * drawn at the step its map now asks for.  Reports 0, or EAGAIN when a
  * box cannot be given its map so (the items may be changed then: the list
  * is painted again).
  */
@@ -9192,6 +9472,7 @@ paint_list_remap(
 	size_t box;
 	float scale_x;
 	float scale_y;
+	float magnify;
 
 	/* Not while a view transition is shown (its items are scaled to its images), and each box turns what it holds now, under no box that scales it. */
 	if (count == 0 || count > PAINT_REMAP_BOXES || (list->pin_flags & PAINT_PIN_TRANSITION) != 0U)
@@ -9199,7 +9480,7 @@ paint_list_remap(
 	for (box = 0; box < count; box++) {
 		if (!layout_paint_map(boxes[box], &maps[box]) || layout_paint_map_plain(&maps[box]))
 			return EAGAIN;
-		for (up = boxes[box]->parent; up != NULL; up = up->parent) {
+		for (up = layout_above(boxes[box]); up != NULL; up = layout_above(up)) {
 			if (layout_paint_scale(up, &scale_x, &scale_y, &x, &y))
 				return EAGAIN;
 		}
@@ -9219,6 +9500,11 @@ paint_list_remap(
 				for (box = 0; box < count; box++) {
 					if (item->turned_by != boxes[box])
 						continue;
+
+					/* Its vector pictures were drawn for the size of another step: the list is painted again. */
+					magnify = list_magnify(boxes[box]);
+					if (magnify != item->magnify)
+						return EAGAIN;
 					item->map[0] = maps[box].a;
 					item->map[1] = maps[box].b;
 					item->map[2] = maps[box].c;
@@ -9330,7 +9616,8 @@ list_group_turned_bounds(
 
 /*
  * Grows a group's rectangle (the box's border box) to cover the items in it (from start to end, not counted), so that what is
- * painted outside the box is not cut away.
+ * painted outside the box is not cut away.  An empty rectangle covers nothing: its corner does not count, and the group is
+ * just as large as the items (0 by 0 where it holds none).
  */
 static void
 list_group_fit(
@@ -9350,6 +9637,7 @@ list_group_fit(
 	layout_unit size;
 	layout_unit pad;
 	size_t index;
+	int empty;
 
 	if (walk->error != 0 || start >= walk->list->items.count)
 		return;
@@ -9360,6 +9648,16 @@ list_group_fit(
 	top = item->y;
 	right = item->x + item->width;
 	bottom = item->y + item->height;
+
+	/* Whether nothing is covered yet. */
+	empty = 0;
+	if (item->width <= 0 || item->height <= 0) {
+		right = left;
+		bottom = top;
+		empty = 1;
+	}
+
+	/* Each item inside. */
 	for (index = start + 1; index < end && index < walk->list->items.count; index++) {
 		item = wb_vector_at(&walk->list->items, index);
 		if (item->kind == PAINT_CLIP || item->kind == PAINT_UNCLIP || item->kind == PAINT_GROUP_END)
@@ -9391,14 +9689,15 @@ list_group_fit(
 		}
 		if (width <= 0 || height <= 0)
 			continue;
-		if (x < left)
+		if (empty || x < left)
 			left = x;
-		if (y < top)
+		if (empty || y < top)
 			top = y;
-		if (x + width > right)
+		if (empty || x + width > right)
 			right = x + width;
-		if (y + height > bottom)
+		if (empty || y + height > bottom)
 			bottom = y + height;
+		empty = 0;
 	}
 	item = wb_vector_at(&walk->list->items, start);
 	item->x = left;
@@ -9483,6 +9782,13 @@ list_filter_items(
 	item.y = box->y;
 	item.width = box->border[CSS_LEFT] + box->padding[CSS_LEFT] + box->width + box->padding[CSS_RIGHT] + box->border[CSS_RIGHT];
 	item.height = box->border[CSS_TOP] + box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM];
+
+	/* A box of a line has no place of its own (its line puts it): its group starts empty, and is fitted to what the line paints of it. */
+	if (kind == PAINT_GROUP && (box->kind == LAYOUT_INLINE || box->kind == LAYOUT_REPLACED)) {
+		item.width = 0;
+		item.height = 0;
+	}
+
 	/* A group is added even for an empty box: its end is always added, and the group is fitted to what it holds (list_group_fit). */
 	if ((item.width <= 0 || item.height <= 0) && kind != PAINT_GROUP)
 		return;
@@ -9577,7 +9883,7 @@ list_scale(
 	size_t glyph;
 	int corner;
 
-	/* Only a block with content and a plain scale, about its origin in the document. */
+	/* Only a box with a plain scale, about its origin in the document. */
 	if (!layout_paint_scale(box, &scale_x, &scale_y, &origin_x, &origin_y))
 		return;
 
@@ -9656,8 +9962,8 @@ list_scale(
 			item->fill_height = (layout_unit)((float)item->fill_height * scale_y);
 			continue;
 		}
-		item->width = (layout_unit)((float)item->width * scale_x);
-		item->height = (layout_unit)((float)item->height * scale_y);
+		item->width = list_scale_side(item, item->width, scale_x, origin_x, &item->x);
+		item->height = list_scale_side(item, item->height, scale_y, origin_y, &item->y);
 		if (item->rounded) {
 			for (corner = 0; corner < 4; corner++) {
 				item->radius[corner][0] = (layout_unit)((float)item->radius[corner][0] * scale_x);
@@ -9665,6 +9971,36 @@ list_scale(
 			}
 		}
 	}
+}
+
+/*
+ * Scales an item's side: a border's piece at least a pixel thick stays so (toward the origin, inside the box it
+ * edges), unless the scale takes it to nothing.
+ */
+static layout_unit
+list_scale_side(
+	const struct paint_item *item,
+	layout_unit length,
+	float scale,
+	layout_unit origin,
+	layout_unit *start)
+{
+	layout_unit scaled;
+
+	/* The side as the scale makes it, which is it for all but a border's piece scaled to less than a pixel (not to nothing). */
+	scaled = (layout_unit)((float)length * scale);
+	if (!item->edge ||
+	    length < LAYOUT_UNIT ||
+	    scaled >= LAYOUT_UNIT ||
+	    scaled <= 0)
+		return scaled;
+
+	/* A piece past the origin keeps its far edge and grows back toward it. */
+	if (*start > origin)
+		*start -= LAYOUT_UNIT - scaled;
+
+	/* The pixel it keeps. */
+	return LAYOUT_UNIT;
 }
 
 /*
@@ -9720,7 +10056,7 @@ list_layer_opacity(
 
 	/* Each ancestor up to the top. */
 	opacity = 1.0f;
-	for (ancestor = layer->parent; ancestor != NULL; ancestor = ancestor->parent) {
+	for (ancestor = layout_above(layer); ancestor != NULL; ancestor = layout_above(ancestor)) {
 		opacity *= ancestor->style->opacity;
 		if (ancestor == top)
 			break;
@@ -9745,7 +10081,7 @@ list_layer_scale(
 	const struct layout_box *up;
 
 	/* Each ancestor that scales, up to the top. */
-	for (up = layer->parent; up != NULL; up = up->parent) {
+	for (up = layout_above(layer); up != NULL; up = layout_above(up)) {
 		list_scale(walk, first, up);
 		if (up == top)
 			break;
@@ -11443,7 +11779,7 @@ list_layer_clips(
 	grouped = list_group_open(walk);
 	if (grouped != NULL) {
 		for (clips = 0; clips < count; clips++) {
-			for (up = grouped->parent; up != NULL && up != around[clips]; up = up->parent)
+			for (up = layout_above(grouped); up != NULL && up != around[clips]; up = layout_above(up))
 				;
 			if (up != NULL)
 				break;
@@ -11478,7 +11814,7 @@ list_clip_scale(
 	const struct layout_box *up;
 
 	/* A box outside top keeps its clip as it is. */
-	for (up = box; top != NULL && up != NULL && up != top; up = up->parent)
+	for (up = box; top != NULL && up != NULL && up != top; up = layout_above(up))
 		;
 	if (up == NULL || walk->error != 0)
 		return;
@@ -11534,13 +11870,14 @@ list_pin_box(
 
 /*
  * Ends a walk's pins: each item gets the pin of the run it is in (the items
- * before the first run, none), and the runs are let go.  A walk that gives no
+ * before the first run, the pin before), and the runs are let go.  A walk that gives no
  * pins leaves its items without any (those a frame's list carried in, which
  * name the frame's own boxes, are cleared).
  */
 static void
 list_pin_finish(
-	struct list_walk *walk)
+	struct list_walk *walk,
+	uint32_t before)
 {
 	struct list_pin_run *run;
 	struct paint_item *item;
@@ -11556,7 +11893,7 @@ list_pin_finish(
 		return;
 	}
 
-	/* The items before the first run have none. */
+	/* The items before the first run have the pin the walk started with. */
 	end = walk->list->items.count;
 	at = end;
 	if (walk->pin_runs.count != 0) {
@@ -11565,7 +11902,7 @@ list_pin_finish(
 	}
 	for (index = 0; index < at && index < end; index++) {
 		item = wb_vector_at(&walk->list->items, index);
-		item->pin = 0;
+		item->pin = before;
 	}
 
 	/* Each run, up to the start of the next. */
@@ -11648,7 +11985,7 @@ list_vt_blocked(
 	const struct layout_box *box,
 	const struct layout_box *stop)
 {
-	for (; box != NULL && box != stop; box = box->parent) {
+	for (; box != NULL && box != stop; box = layout_above(box)) {
 		if (list_vt_left_out(walk, box))
 			return 1;
 	}
@@ -11752,7 +12089,7 @@ list_vt_paint(
 					list_box_part(&sub, capture, capture, 0, LIST_BOX_INLINE);
 				continue;
 			}
-			for (up = layer->parent; up != NULL && up != capture; up = up->parent)
+			for (up = layout_above(layer); up != NULL && up != capture; up = layout_above(up))
 				;
 			if (up == NULL || list_vt_blocked(&sub, layer, capture))
 				continue;
@@ -12275,4 +12612,602 @@ paint_snapshot_release(
 	free(snapshot->items);
 	free(snapshot->glyphs);
 	free(snapshot);
+}
+
+/* Makes the room for the places of a list's turns in its arena (NULL without memory: the list is not cut). */
+static struct paint_cuts *
+list_cuts_new(
+	struct paint_list *list,
+	const struct layout_tree *tree,
+	const struct layout_box *canvas_box,
+	size_t count)
+{
+	struct paint_cuts *cuts;
+
+	/* The table and a place for each turn. */
+	cuts = wb_arena_zalloc(&list->arena, sizeof(*cuts));
+	if (cuts == NULL)
+		return NULL;
+	cuts->turns = wb_arena_zalloc(&list->arena, count * sizeof(*cuts->turns));
+	if (cuts->turns == NULL && count != 0)
+		return NULL;
+
+	/* What it is made of. */
+	cuts->serial = tree->stack_serial;
+	cuts->count = count;
+	cuts->canvas_box = canvas_box;
+
+	/* Succeeded: the places are filled as the walk goes. */
+	return cuts;
+}
+
+/* Notes the place the walk is at: the next item and the pin there, or no place inside a group. */
+static void
+list_cut_note(
+	const struct list_walk *walk,
+	struct paint_cut *cut)
+{
+	/* A group open around the place cannot be cut through. */
+	cut->first = PAINT_CUT_NONE;
+	if (walk->group_depth == 0)
+		cut->first = walk->list->items.count;
+
+	/* The pin of the items painted from there. */
+	cut->pin = walk->pin_now;
+}
+
+/* Tells whether a list has a video's layer or a frame that may show one. */
+static int
+list_holds_layers(
+	const struct paint_list *list)
+{
+	const struct paint_item *item;
+	size_t index;
+
+	/* Each item. */
+	for (index = 0; index < list->items.count; index++) {
+		item = wb_vector_at(&list->items, index);
+		if (item->kind == PAINT_FRAME || item->kind == PAINT_VIDEO)
+			return 1;
+		if (item->image != NULL && item->image->layer != 0)
+			return 1;
+	}
+
+	/* None. */
+	return 0;
+}
+
+/*
+ * Finds the runs of turns of the stacking contexts around some boxes, those
+ * inside another left out, in the order of the painting.  Reports EAGAIN
+ * when the list cannot be painted again in runs so.
+ */
+static int
+list_region_runs(
+	const struct paint_list *list,
+	const struct layout_tree *tree,
+	const struct layout_box *const *boxes,
+	size_t count,
+	const struct layout_stack_entry **order,
+	struct wb_vector *runs)
+{
+	const struct paint_cuts *cuts;
+	const struct layout_box *canvas;
+	struct list_region_run *run;
+	struct list_region_run *kept;
+	struct list_region_run made;
+	uint32_t color;
+	size_t order_count;
+	size_t flow_index;
+	size_t index;
+	size_t taken;
+	size_t total;
+	int canvas_set;
+	int lends;
+	int error;
+
+	/* Only a list with places to cut at. */
+	cuts = list->cuts;
+	if (cuts == NULL)
+		return EAGAIN;
+
+	/* The painting order the tree keeps now (made again first when it was forgotten), which is to be the list's. */
+	error = layout_stacking_kept(tree, order, &order_count, &flow_index);
+	if (error != 0)
+		return error;
+	if (tree->stack_serial != cuts->serial || order_count != cuts->count)
+		return EAGAIN;
+
+	/* A clip a box takes from another element may move with a change to that element, which no run here holds. */
+	if (list->url_clips)
+		return EAGAIN;
+
+	/* The canvas as it was: its box, its color and whether there is one. */
+	canvas = list_canvas(tree, &color);
+	canvas_set = canvas != NULL;
+	if (canvas != cuts->canvas_box || color != list->canvas_color || canvas_set != list->canvas_set)
+		return EAGAIN;
+
+	/* The run of each box. */
+	for (index = 0; index < count; index++) {
+		if (boxes[index] == canvas)
+			return EAGAIN;
+
+		/* Borders that collapse are painted by the cells beside a box, which the box's run may leave out. */
+		lends = list_region_lends_border(boxes[index]);
+		if (lends)
+			return EAGAIN;
+		error = list_region_run_of(cuts, *order, flow_index, boxes[index], &made);
+		if (error != 0)
+			return error;
+		error = wb_vector_push(runs, &made);
+		if (error != 0)
+			return error;
+	}
+
+	/* The runs in the painting order; contexts are inside one another or apart, so one inside the run before it is left out. */
+	if (runs->count > 1U)
+		qsort(runs->items, runs->count, sizeof(struct list_region_run), list_region_run_compare);
+	taken = 0;
+	total = 0;
+	for (index = 0; index < runs->count; index++) {
+		run = wb_vector_at(runs, index);
+		if (taken != 0) {
+			kept = wb_vector_at(runs, taken - 1U);
+			if (run->first < kept->end)
+				continue;
+		}
+		kept = wb_vector_at(runs, taken);
+		*kept = *run;
+		total += kept->stop.first - kept->start.first;
+		taken++;
+	}
+	runs->count = taken;
+
+	/* Painting most of the list again is no cheaper than painting it whole. */
+	if (total > cuts->built / 2U)
+		return EAGAIN;
+
+	/* Succeeded: the runs to paint. */
+	return 0;
+}
+
+/* Tells whether a box's borders may be painted by other boxes: a part of a table whose borders collapse. */
+static int
+list_region_lends_border(
+	const struct layout_box *box)
+{
+	int display;
+
+	/* The table itself and its cells keep the borders as resolved. */
+	if (box->collapsed != NULL)
+		return 1;
+
+	/*
+	 * A row or a row group of such a table offers its borders to the cells (each has the table's border-collapse).  A column's borders
+	 * take no part in them as the table is laid out now: it is taken for one all the same, which costs a whole paint and no more.
+	 */
+	if (!box->style->border_collapse)
+		return 0;
+	display = box->style->display;
+	return display == CSS_DISPLAY_TABLE_ROW || display == CSS_DISPLAY_TABLE_ROW_GROUP || display == CSS_DISPLAY_TABLE_COLUMN;
+}
+
+/*
+ * Reports the block that paints an inline box's pieces on a line it cuts with an ellipsis (painted whole, past the
+ * box's turn): the block whose lines hold the box, when it asks for an ellipsis (an anonymous block when its parent
+ * does); NULL otherwise.
+ */
+static const struct layout_box *
+list_region_cut_line(
+	const struct layout_box *context)
+{
+	const struct layout_box *block;
+	const struct layout_box *owner;
+
+	/* Only an inline box's turn is left out of such a line. */
+	if (context->kind != LAYOUT_INLINE)
+		return NULL;
+
+	/* The block whose lines hold it, and the block whose text-overflow it takes. */
+	for (block = context->parent; block != NULL && block->kind == LAYOUT_INLINE; block = block->parent)
+		;
+	if (block == NULL)
+		return NULL;
+	owner = block;
+	if (block->kind == LAYOUT_ANONYMOUS_BLOCK && block->parent != NULL &&
+	    block->style->text_overflow != CSS_TEXT_OVERFLOW_ELLIPSIS)
+		owner = block->parent;
+	if (owner->style->text_overflow != CSS_TEXT_OVERFLOW_ELLIPSIS)
+		return NULL;
+
+	/* Its lines may be cut. */
+	return block;
+}
+
+/*
+ * Finds the run of turns of the nearest stacking context around a box (the
+ * box itself included) whose places the list may be cut at.  Reports EAGAIN
+ * when there is none, the root's being the whole list.
+ */
+static int
+list_region_run_of(
+	const struct paint_cuts *cuts,
+	const struct layout_stack_entry *order,
+	size_t flow_index,
+	const struct layout_box *box,
+	struct list_region_run *run)
+{
+	const struct layout_box *context;
+	const struct layout_box *from;
+	const struct layout_box *block;
+	size_t first;
+	size_t end;
+	size_t index;
+	int is_context;
+	int inside;
+
+	/* Each context from the box outwards. */
+	from = box;
+	for (;;) {
+		for (context = from; context != NULL; context = layout_above(context)) {
+			is_context = list_box_context(context);
+			if (is_context)
+				break;
+		}
+		if (context == NULL)
+			return EAGAIN;
+
+		/* An inline box's pieces on a line cut with an ellipsis are painted by the block: the block's context is taken. */
+		block = list_region_cut_line(context);
+		if (block != NULL) {
+			from = block;
+			continue;
+		}
+
+		/* Its first turn, and the turns of what is in it, which follow one another. */
+		for (first = 0; first < cuts->count; first++) {
+			if (order[first].box == context)
+				break;
+		}
+		if (first == cuts->count)
+			return EAGAIN;
+		for (end = first + 1U; end < cuts->count; end++) {
+			inside = list_region_inside(order[end].box, context);
+			if (!inside)
+				break;
+		}
+		for (index = end; index < cuts->count; index++) {
+			inside = list_region_inside(order[index].box, context);
+			if (inside)
+				return EAGAIN;
+		}
+
+		/* The normal flow painted among them is not part of the run. */
+		if (first < flow_index && flow_index < end)
+			return EAGAIN;
+
+		/* Its places: where its first turn starts, and where the next turn, the flow or the turns above the flow end. */
+		run->first = first;
+		run->end = end;
+		run->start = cuts->turns[first];
+		if (end == flow_index)
+			run->stop = cuts->flow;
+		else if (end == cuts->count)
+			run->stop = cuts->end;
+		else
+			run->stop = cuts->turns[end];
+		if (run->start.first != PAINT_CUT_NONE && run->stop.first != PAINT_CUT_NONE)
+			return 0;
+
+		/* A group around it cannot be cut through: the context outside is taken. */
+		from = layout_above(context);
+	}
+}
+
+/* Tells whether a box is a context's box or inside it. */
+static int
+list_region_inside(
+	const struct layout_box *box,
+	const struct layout_box *context)
+{
+	const struct layout_box *up;
+
+	/* The box's chain of the boxes around it (a box in the top layer is apart from its ancestors). */
+	for (up = box; up != NULL; up = layout_above(up)) {
+		if (up == context)
+			return 1;
+	}
+
+	/* Not in it. */
+	return 0;
+}
+
+/* Orders two runs by their first turns, the longer first of two that start together. */
+static int
+list_region_run_compare(
+	const void *first,
+	const void *second)
+{
+	const struct list_region_run *one;
+	const struct list_region_run *other;
+
+	one = first;
+	other = second;
+	if (one->first < other->first)
+		return -1;
+	if (one->first > other->first)
+		return 1;
+	if (one->end > other->end)
+		return -1;
+	if (one->end < other->end)
+		return 1;
+	return 0;
+}
+
+/*
+ * Paints one run of turns again into a region of its own, as the walk of
+ * the whole list would at its place.  Reports 0 with *out, EAGAIN when the
+ * run cannot stand in for the list's items, or ENOMEM.
+ */
+static int
+list_region_paint(
+	const struct paint_list *list,
+	const struct layout_tree *tree,
+	const struct layout_stack_entry *order,
+	const struct list_region_run *run,
+	struct paint_region **out)
+{
+	struct paint_region *region;
+	struct paint_list painted;
+	struct list_walk walk;
+	const struct layout_stack_entry *turn;
+	const struct paint_item *item;
+	size_t index;
+	int error;
+
+	/* The region. */
+	*out = NULL;
+	region = calloc(1, sizeof(*region));
+	if (region == NULL)
+		return ENOMEM;
+	region->refs = 1U;
+	wb_vector_init(&region->items, sizeof(struct paint_item));
+	wb_vector_init(&region->holds, sizeof(struct img_hold *));
+	region->at = run->start.first;
+	region->first_turn = run->first;
+	region->turn_count = run->end - run->first;
+
+	/* A list of its own, its arena of small blocks, as large as the page. */
+	paint_list_init(&painted);
+	wb_arena_init(&painted.arena, LIST_REGION_BLOCK);
+	painted.width = list->width;
+	painted.height = list->height;
+	painted.pin_flags = list->pin_flags;
+	region->turns = wb_arena_alloc(&painted.arena, region->turn_count * sizeof(*region->turns));
+	if (region->turns == NULL) {
+		paint_release(&painted);
+		list_region_free(region);
+		return ENOMEM;
+	}
+
+	/* A walk as the loop over the layers has it there. */
+	memset(&walk, 0, sizeof(walk));
+	wb_vector_init(&walk.pin_runs, sizeof(struct list_pin_run));
+	walk.list = &painted;
+	walk.text = tree->text;
+	walk.source = tree;
+	walk.canvas_box = list->cuts->canvas_box;
+	walk.viewport_width = tree->viewport_width;
+	walk.viewport_height = tree->viewport_height;
+	walk.pinning = 1;
+	walk.loop_groups = 1;
+	walk.pin_now = run->start.pin;
+
+	/* The turns, their places noted as the list's are. */
+	for (index = run->first; index < run->end; index++) {
+		turn = &order[index];
+		list_groups_close(&walk, turn->box);
+		region->turns[index - run->first] = PAINT_CUT_NONE;
+		if (walk.group_depth == 0)
+			region->turns[index - run->first] = painted.items.count;
+		list_turn_paint(&walk, turn);
+	}
+	list_groups_close(&walk, NULL);
+	list_pin_finish(&walk, run->start.pin);
+	painted.url_clips = walk.url_clips;
+	error = walk.error;
+
+	/* It may stand in for the list's items, filled up to as many, its pictures' records its own. */
+	if (error == 0)
+		error = list_region_check(list, &painted, run);
+	if (error == 0)
+		error = list_region_fill(&painted, run);
+	if (error == 0)
+		error = list_region_images(region, &painted);
+	if (error != 0) {
+		paint_release(&painted);
+		list_region_free(region);
+		return error;
+	}
+
+	/* Whether it reads what is around it. */
+	for (index = 0; index < painted.items.count; index++) {
+		item = wb_vector_at(&painted.items, index);
+		if (item->kind == PAINT_BACKDROP || (item->kind == PAINT_GROUP && item->blend != 0))
+			region->backdrops = 1;
+	}
+
+	/* The items and the arena are the region's; the rest of the list goes. */
+	region->arena = painted.arena;
+	region->items = painted.items;
+	wb_arena_init(&painted.arena, 0);
+	wb_vector_init(&painted.items, sizeof(struct paint_item));
+	paint_release(&painted);
+
+	/* Counted as list memory. */
+	region->stats_bytes = wb_arena_bytes(&region->arena) + region->items.capacity * region->items.item_size;
+	wb_stats_memory_add(WB_MEMORY_LIST, (int64_t)region->stats_bytes);
+
+	/* Succeeded: the run painted again. */
+	*out = region;
+	return 0;
+}
+
+/*
+ * Tells whether the items of a run painted again may stand in for the
+ * list's: no frame, video, layer's or live or waiting picture, none where
+ * the list has a frame's place, and no backdrop in a list that may show a
+ * layer (which the whole list decides).  Reports 0 or EAGAIN.
+ */
+static int
+list_region_check(
+	const struct paint_list *list,
+	const struct paint_list *painted,
+	const struct list_region_run *run)
+{
+	const struct paint_frame_slot *slot;
+	const struct paint_item *item;
+	size_t index;
+
+	/* What the region paints (a clip taken from another element is only painted whole, so that the list knows of it). */
+	if (painted->url_clips || painted->slots.count != 0)
+		return EAGAIN;
+	for (index = 0; index < painted->items.count; index++) {
+		item = wb_vector_at(&painted->items, index);
+		if (item->kind == PAINT_FRAME || item->kind == PAINT_VIDEO || item->live)
+			return EAGAIN;
+		if (item->image != NULL && (item->image->layer != 0 || item->image->waiting))
+			return EAGAIN;
+		if (item->kind == PAINT_BACKDROP && list->cuts->layers)
+			return EAGAIN;
+	}
+
+	/* The frames of the list in the run's place. */
+	for (index = 0; index < list->slots.count; index++) {
+		slot = wb_vector_at(&list->slots, index);
+		if (slot->first >= run->stop.first)
+			continue;
+		if (slot->first + slot->count > run->start.first || slot->first >= run->start.first)
+			return EAGAIN;
+	}
+
+	/* It may. */
+	return 0;
+}
+
+/*
+ * Fills a run painted again up to as many items as it has in the list, with
+ * items that draw nothing under the pin of its last.  Reports 0, EAGAIN
+ * when it has more items than the list (the next whole painting has as
+ * many), or ENOMEM.
+ */
+static int
+list_region_fill(
+	struct paint_list *painted,
+	const struct list_region_run *run)
+{
+	const struct paint_item *last;
+	struct paint_item item;
+	size_t count;
+	int error;
+
+	count = run->stop.first - run->start.first;
+	if (painted->items.count > count)
+		return EAGAIN;
+
+	/* An item of no size draws nothing. */
+	memset(&item, 0, sizeof(item));
+	item.kind = PAINT_RECT;
+	item.pin = run->start.pin;
+	if (painted->items.count != 0) {
+		last = wb_vector_at(&painted->items, painted->items.count - 1U);
+		item.pin = last->pin;
+	}
+	while (painted->items.count < count) {
+		error = wb_vector_push(&painted->items, &item);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: as many items as the list has there. */
+	return 0;
+}
+
+/*
+ * Makes a region's picture items point at copies of the records of the
+ * pictures the page keeps (in the painted list's arena, which becomes the
+ * region's), whose pixels the region holds; a picture of the arena (a
+ * gradient's) lives as long as the region.  The items of one record share a
+ * copy when they follow one another, as the tiles of a background do.
+ */
+static int
+list_region_images(
+	struct paint_region *region,
+	struct paint_list *painted)
+{
+	const struct img_bitmap *source;
+	struct img_bitmap *copy;
+	struct paint_item *item;
+	struct img_hold *hold;
+	size_t index;
+	int error;
+
+	source = NULL;
+	copy = NULL;
+	for (index = 0; index < painted->items.count; index++) {
+		item = wb_vector_at(&painted->items, index);
+		if (item->image == NULL)
+			continue;
+
+		/* A picture of an arena stays as it is. */
+		if (item->image->hold == NULL && item->image->pixels != NULL)
+			continue;
+
+		/* The record copied for the item before. */
+		if (item->image == source) {
+			item->image = copy;
+			continue;
+		}
+		copy = wb_arena_alloc(&painted->arena, sizeof(*copy));
+		if (copy == NULL)
+			return ENOMEM;
+		source = item->image;
+		hold = img_hold_retain(source);
+		if (hold != NULL) {
+			error = wb_vector_push(&region->holds, &hold);
+			if (error != 0) {
+				img_hold_release(hold);
+				return error;
+			}
+		}
+		*copy = *source;
+		copy->hold = NULL;
+		item->image = copy;
+	}
+
+	/* Succeeded: every picture is the region's. */
+	return 0;
+}
+
+/* Frees a region no one holds: its pixels' holds, its items, its arena, and the bytes counted for them. */
+static void
+list_region_free(
+	struct paint_region *region)
+{
+	struct img_hold **hold;
+	size_t index;
+
+	/* The pixels of its pictures. */
+	for (index = 0; index < region->holds.count; index++) {
+		hold = wb_vector_at(&region->holds, index);
+		img_hold_release(*hold);
+	}
+	wb_vector_release(&region->holds);
+
+	/* The items and what they point at. */
+	wb_stats_memory_add(WB_MEMORY_LIST, -(int64_t)region->stats_bytes);
+	wb_vector_release(&region->items);
+	wb_arena_release(&region->arena);
+	free(region);
 }

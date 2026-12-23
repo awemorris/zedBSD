@@ -104,6 +104,7 @@ static int input_set_focus_in(struct page *page, struct dom_document *document, 
 static int input_set_focus_as(struct page *page, struct dom_document *document, struct dom_element *element, int visible, int quiet);
 static int input_shows_remote(const struct dom_element *element);
 static int input_window_focus_event(struct page *page, struct dom_document *document, const char *type);
+static int input_focus_dropped(struct page *page);
 static int input_paint_ring(struct page *page, struct paint_list *list, const struct layout_tree *tree, const struct dom_document *document);
 static int input_focusable(struct page *page, const struct dom_element *element, long *order);
 static void input_autofocus_inserted(void *context, struct dom_node *node);
@@ -1047,6 +1048,11 @@ page_window_focus(
 	if (page->window_focused == focused)
 		return 0;
 
+	/* The one that lost the focus with a frame hears of it while the view still has the focus. */
+	error = input_focus_dropped(page);
+	if (error != 0)
+		return error;
+
 	/* What an input method was composing goes into the value while the view still has the focus; a listener may move the focus in the page meanwhile. */
 	if (!focused) {
 		element = input_focused(page);
@@ -1149,6 +1155,66 @@ page_focus_frame_gone(
 }
 
 /*
+ * The person pressed in a frame of another agent that went before it said
+ * whether the press took the focus: nothing has the focus from now on, so that
+ * what is typed next is in no field the person left.  The iframe may be on its
+ * way out of the document, so the element that had the focus hears that it
+ * lost it later (input_focus_dropped).
+ */
+void
+page_focus_drop(
+	struct page *page)
+{
+	struct dom_element *element;
+
+	/* An iframe hears nothing: its frame does. */
+	element = input_focused(page);
+	if (element == NULL)
+		return;
+	if (!input_shows_remote(element))
+		page->focus_dropped = element;
+	page->space_armed = 0;
+	page_focus_frame_gone(page, element);
+}
+
+/*
+ * The element page_focus_drop took the focus from hears of it, before the
+ * focus moves again or with the rendering update: what an input method was
+ * composing in it goes into its value, then change for what the user typed,
+ * blur and focusout.  One no longer shown, or while the view has not its
+ * program's focus, hears nothing.
+ */
+static int
+input_focus_dropped(
+	struct page *page)
+{
+	struct dom_element *element;
+	int error;
+
+	/* Once. */
+	element = page->focus_dropped;
+	if (element == NULL)
+		return 0;
+	page->focus_dropped = NULL;
+	if (!page->window_focused || !input_shown_document(page, element->node.document, element)) {
+		page_compose_end(page, element);
+		return 0;
+	}
+
+	/* As when the focus leaves it for nothing. */
+	error = page_compose_commit(page, element);
+	if (error != 0)
+		return error;
+	error = page_edit_commit(page, element);
+	if (error != 0)
+		return error;
+	error = bind_fire_focus_event(page_input_window(page, &element->node), &element->node, "blur", 0, NULL);
+	if (error != 0)
+		return error;
+	return bind_fire_focus_event(page_input_window(page, &element->node), &element->node, "focusout", 1, NULL);
+}
+
+/*
  * Tells the page of a frame of another agent whether the frame has the focus
  * of the view's page (held), and whether the view has its program's then
  * (focused).  The window of the page's document that has the focus hears focus
@@ -1218,8 +1284,16 @@ page_focus_fixup(
 	int focusable;
 	int error;
 
-	/* Nothing focused stays so. */
+	/* The one that lost the focus with a frame hears of it, and may move the focus. */
 	*moved = 0;
+	if (page->focus_dropped != NULL) {
+		*moved = 1;
+		error = input_focus_dropped(page);
+		if (error != 0)
+			return error;
+	}
+
+	/* Nothing focused stays so. */
 	element = input_focused(page);
 	if (element == NULL)
 		return 0;
@@ -2148,8 +2222,8 @@ int
 page_needs_paint(
 	const struct page *page)
 {
-	/* A page not painted needs it, as does one whose frames' documents changed since, or whose boxes turned. */
-	if (!page->painted || page->paint_frames_stale || page->paint_turned_count != 0)
+	/* A page not painted needs it, as does one whose frames' documents changed since, or whose boxes changed. */
+	if (!page->painted || page->paint_frames_stale || page_paint_moves(page))
 		return 1;
 
 	/* A change of the focus since. */
@@ -2190,7 +2264,7 @@ page_paint_pixels_only(
 	const struct page *page)
 {
 	/* Only a list painted and taken into a scene, whose frames and boxes stand. */
-	if (!page->painted || !page->paint_taken || page->paint_frames_stale || page->paint_turned_count != 0)
+	if (!page->painted || !page->paint_taken || page->paint_frames_stale || page_paint_moves(page))
 		return 0;
 
 	/* Nothing else moved since. */
@@ -2232,16 +2306,17 @@ page_paint_pixels_follow(
 /*
  * Tells whether the only change since the display list was made, the list
  * having gone into a scene, is in the documents of the frames painted into
- * it, or in the transforms of boxes that stand where they were: the scene is
- * made again with the frames painted anew and the maps of the boxes' groups
- * (page_paint_reframe) in place of painting the list again.
+ * it, or in the boxes the page noted (page_paint_moved_note): the scene is
+ * made again with the frames painted anew, the maps of the groups of the
+ * boxes that turned and the runs around the others (page_paint_reframe) in
+ * place of painting the list again.
  */
 int
 page_paint_reframable(
 	const struct page *page)
 {
 	/* Only a list painted and taken into a scene, whose frames or boxes moved on. */
-	if (!page->painted || !page->paint_taken || (!page->paint_frames_stale && page->paint_turned_count == 0))
+	if (!page->painted || !page->paint_taken || (!page->paint_frames_stale && !page_paint_moves(page)))
 		return 0;
 
 	/* Nothing else moved since but the pixels of canvases and pictures, which the scene made again takes as they are now. */
@@ -2827,7 +2902,8 @@ page_input_window(
 
 /*
  * For a target in an iframe's document: the point's place in that document, measured from where the page shows that
- * document, so a point outside its iframe (the pointer leaving it, or captured by an element in it) is placed there too.
+ * document, the transforms on the iframe undone, so a point outside its iframe (the pointer leaving it, or captured by an
+ * element in it) is placed there too.
  */
 void
 page_input_frame_point(
@@ -2842,10 +2918,12 @@ page_input_frame_point(
 	layout_unit top;
 	int offset_x;
 	int offset_y;
+	int found;
 
 	if (target == NULL || target->document == NULL || target->document == page->document)
 		return;
-	if (!page_frame_tree(page, target->document, &tree, &left, &top))
+	found = page_frame_tree_at(page, target->document, (layout_unit)x * LAYOUT_UNIT, (layout_unit)y * LAYOUT_UNIT, &tree, &left, &top);
+	if (!found)
 		return;
 	offset_x = (int)layout_to_px(left);
 	offset_y = (int)layout_to_px(top);
@@ -3133,6 +3211,15 @@ input_set_focus_as(
 	int hushed;
 	int blocked;
 	int error;
+
+	/* The one that lost the focus with a frame hears of it first, and may take the new one away. */
+	if (page->focus_dropped != NULL) {
+		error = input_focus_dropped(page);
+		if (error != 0)
+			return error;
+		if (!input_shown_document(page, document, element))
+			return 0;
+	}
 
 	/* The same element of the same document keeps the focus; only whether its ring shows may change. */
 	old = input_focused(page);

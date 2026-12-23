@@ -14,7 +14,8 @@
  *
  * A reference is a function when its first word, followed by a blank,
  * names one.  The arguments are separated by the commas outside any
- * brackets; a function takes at most a fixed number of them, and the last
+ * brackets of the kind that the reference is written with, as only those
+ * nest in it; a function takes at most a fixed number of them, and the last
  * one keeps any further commas.  Most functions expand every argument
  * first; if, or, and, foreach and call expand only what they use, when
  * they use it.
@@ -44,7 +45,7 @@ struct function {
 };
 
 static const struct function *find_function(const char *name, size_t length);
-static size_t split_arguments(const char *text, size_t length, size_t maximum, char **arguments);
+static size_t split_arguments(const char *text, size_t length, char open, size_t maximum, char **arguments);
 static void add_word(struct buffer *out, const char *word, size_t length, int *first);
 static int match_pattern(const char *word, size_t length, const char *prefix, size_t prefix_length, const char *suffix, size_t suffix_length);
 static int matches_any(const char *word, size_t length, const char *patterns);
@@ -127,37 +128,36 @@ static const struct function functions[] = {
 };
 
 /*
- * Expands a function call when the reference names one; returns 0 when it
- * does not, and the reference is a variable.
+ * Expands a function call when the reference, which starts with the bracket
+ * open, names one; returns 0 when it does not, and the reference is a
+ * variable.
  */
 int
 function_call(
 	const struct expansion *context,
 	const char *text,
 	size_t length,
+	char open,
 	struct buffer *out)
 {
 	const struct function *function;
+	const char *name;
 	char *arguments[FUNCTION_ARGUMENT_MAX];
 	char *expanded;
 	size_t name_length;
 	size_t count;
 	size_t index;
 
-	/* The name runs to the first blank, which must be there. */
-	name_length = 0;
-	while (name_length < length && text[name_length] != ' ' && text[name_length] != '\t')
-		name_length++;
-	if (name_length == length)
+	/* The function, when the reference names one. */
+	name = function_named(text, length, &name_length);
+	if (name == NULL)
 		return 0;
-	function = find_function(text, name_length);
-	if (function == NULL)
-		return 0;
+	function = find_function(name, name_length);
 
 	/* The arguments after the blanks. */
 	while (name_length < length && (text[name_length] == ' ' || text[name_length] == '\t'))
 		name_length++;
-	count = split_arguments(text + name_length, length - name_length, function->maximum, arguments);
+	count = split_arguments(text + name_length, length - name_length, open, function->maximum, arguments);
 	if (count < function->minimum) {
 		if (context->file != NULL)
 			make_file_fatal(context->file, context->line, "insufficient number of arguments (%lu) to function '%s'", (unsigned long)count, function->name);
@@ -183,10 +183,39 @@ function_call(
 }
 
 /*
+ * Returns the name of the function that the text of a reference starts
+ * with, and its length in the text, or NULL when the reference is to a
+ * variable.
+ */
+const char *
+function_named(
+	const char *text,
+	size_t length,
+	size_t *name_length)
+{
+	const struct function *function;
+
+	/* The name runs to the first blank, which must be there. */
+	*name_length = 0;
+	while (*name_length < length && text[*name_length] != ' ' && text[*name_length] != '\t')
+		(*name_length)++;
+	if (*name_length == length)
+		return NULL;
+
+	/* A function of the table. */
+	function = find_function(text, *name_length);
+	if (function == NULL)
+		return NULL;
+
+	/* Succeeded. */
+	return function->name;
+}
+
+/*
  * Appends the words of a value with each word that matches a pattern (one
  * % standing for any text) replaced by the replacement, whose % becomes
  * the matched text.  Words are joined by single spaces.  A pattern
- * without % matches only the whole word.
+ * without % matches only the whole word.  A backslash quotes a % in both.
  */
 void
 function_patsubst_words(
@@ -195,6 +224,8 @@ function_patsubst_words(
 	const char *pattern,
 	const char *replacement)
 {
+	char *pattern_text;
+	char *replacement_text;
 	const char *percent;
 	const char *replacement_percent;
 	const char *cursor;
@@ -207,7 +238,9 @@ function_patsubst_words(
 	int first;
 
 	/* The pattern around its %; without one the whole pattern is a prefix to match. */
-	percent = strchr(pattern, '%');
+	pattern_text = make_strdup(pattern);
+	percent = make_unquote_pattern(pattern_text);
+	pattern = pattern_text;
 	prefix_length = strlen(pattern);
 	suffix_length = 0;
 	if (percent != NULL) {
@@ -216,7 +249,9 @@ function_patsubst_words(
 	}
 
 	/* The replacement's own %, where the matched text goes. */
-	replacement_percent = strchr(replacement, '%');
+	replacement_text = make_strdup(replacement);
+	replacement_percent = make_unquote_pattern(replacement_text);
+	replacement = replacement_text;
 
 	/* Each word, replaced when it matches. */
 	cursor = value;
@@ -256,6 +291,10 @@ function_patsubst_words(
 		buffer_add(out, word + prefix_length, length - prefix_length - suffix_length);
 		buffer_add_string(out, replacement_percent + 1);
 	}
+
+	/* The copies are done with. */
+	free(pattern_text);
+	free(replacement_text);
 }
 
 /* Returns the function of a name, or NULL. */
@@ -279,30 +318,38 @@ find_function(
 }
 
 /*
- * Splits the arguments of a function at the commas outside brackets, into
- * allocated copies; the last of maximum arguments keeps the commas after
- * it.  Returns how many there are (an empty text is one empty argument).
+ * Splits the arguments of a function at the commas outside brackets of the
+ * kind of open, into allocated copies; the last of maximum arguments keeps
+ * the commas after it.  Returns how many there are (an empty text is one
+ * empty argument).
  */
 static size_t
 split_arguments(
 	const char *text,
 	size_t length,
+	char open,
 	size_t maximum,
 	char **arguments)
 {
 	size_t start;
 	size_t index;
 	size_t count;
+	char close;
 	int depth;
+
+	/* The bracket that closes what open opens. */
+	close = ')';
+	if (open == '{')
+		close = '}';
 
 	/* Each comma at the top level ends an argument, until the last one. */
 	count = 0;
 	start = 0;
 	depth = 0;
 	for (index = 0; index < length; index++) {
-		if (text[index] == '(' || text[index] == '{') {
+		if (text[index] == open) {
 			depth++;
-		} else if (text[index] == ')' || text[index] == '}') {
+		} else if (text[index] == close) {
 			if (depth > 0)
 				depth--;
 		} else if (text[index] == ',' && depth == 0 && count + 1U < maximum) {
@@ -365,7 +412,7 @@ match_pattern(
 	return 1;
 }
 
-/* Reports whether a word matches any of the patterns of a list (each with at most one %). */
+/* Reports whether a word matches any of the patterns of a list (each with at most one % that no backslash quotes). */
 static int
 matches_any(
 	const char *word,
@@ -375,6 +422,7 @@ matches_any(
 	const char *cursor;
 	const char *pattern;
 	const char *percent;
+	char *quoted;
 	size_t pattern_length;
 	size_t prefix_length;
 	int matched;
@@ -388,6 +436,17 @@ matches_any(
 
 		/* The % divides the pattern into a prefix and a suffix; without one it is the word itself. */
 		percent = memchr(pattern, '%', pattern_length);
+
+		/* One that starts with quoted ones is read from a copy without the backslashes. */
+		quoted = NULL;
+		if (percent != NULL && percent > pattern && percent[-1] == '\\') {
+			quoted = make_strndup(pattern, pattern_length);
+			percent = make_unquote_pattern(quoted);
+			pattern = quoted;
+			pattern_length = strlen(quoted);
+		}
+
+		/* The word against the pattern. */
 		if (percent == NULL) {
 			matched = 0;
 			if (pattern_length == length)
@@ -398,6 +457,7 @@ matches_any(
 		}
 
 		/* One pattern that matches is enough. */
+		free(quoted);
 		if (matched)
 			return 1;
 	}
@@ -1364,6 +1424,7 @@ run_call(
 	struct expansion inner;
 	struct variable *variable;
 	char *name;
+	char *value;
 	char number[32];
 	size_t index;
 
@@ -1387,13 +1448,15 @@ run_call(
 		}
 	}
 
-	/* The value, expanded in that scope when it is recursive. */
+	/* The value, expanded in that scope when it is recursive: a copy, as it may assign to its own variable. */
 	inner = *context;
 	inner.scope = &scope;
 	if (variable->flavor == FLAVOR_SIMPLE) {
 		buffer_add_string(out, variable->value);
 	} else {
-		expand_into(&inner, variable->value, strlen(variable->value), out);
+		value = make_strdup(variable->value);
+		expand_into(&inner, value, strlen(value), out);
+		free(value);
 	}
 
 	/* The parameters are gone after the call. */

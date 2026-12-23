@@ -66,7 +66,7 @@ struct job {
 	const struct recipe *recipe;
 	struct recipe_variables *variables;
 	struct expansion context;
-	char **environment;
+	char **environment;		/* what its commands see, or NULL before the first */
 	size_t line_index;		/* the line being run */
 	char *expanded;			/* that line expanded, or NULL before the first */
 	char *command;			/* the next command of the expansion, or NULL when none is left */
@@ -137,6 +137,7 @@ static volatile sig_atomic_t token_descriptor = -1;
 
 static int job_advance(struct job *job);
 static int job_next_line(struct job *job);
+static void drop_tabs(char *text);
 static int start_command(struct job *job, char *command);
 static void job_end(struct job *job);
 static void inherit_server(const char *inherited);
@@ -191,7 +192,6 @@ job_start(
 	job->context.automatic = &variables->automatic;
 	job->context.file = recipe->file;
 	job->context.line = recipe->line;
-	job->environment = variable_environment(scope, &variables->automatic);
 	remember_target(job);
 
 	/* Takes the job this make has of its own, or a token taken for it. */
@@ -388,7 +388,7 @@ job_shell_output(
 	context.file = NULL;
 	context.line = 0;
 	shell = shell_of(&context);
-	environment = variable_environment(&make_global_scope, NULL);
+	environment = variable_shell_environment();
 
 	/* Creates the pipe the command writes into. */
 	memset(&output, 0, sizeof(output));
@@ -521,6 +521,7 @@ static int
 job_next_line(
 	struct job *job)
 {
+	const char *continued;
 	size_t index;
 
 	/* Leaves the line whose commands are done. */
@@ -538,13 +539,44 @@ job_next_line(
 	/* A line that names $(MAKE) runs even with -n (GNU make and POSIX). */
 	job->force = names_make(job->recipe->lines[index]);
 
-	/* Expands the line; its commands are taken from the expansion. */
+	/* Expands the line. */
 	job->context.line = job->recipe->line_numbers[index];
 	job->expanded = expand(&job->context, job->recipe->lines[index]);
+
+	/* Lines that a variable brought (define) lose the tab after a backslash-newline, as those of the recipe did. */
+	continued = strstr(job->recipe->lines[index], "\\\n");
+	if (continued == NULL)
+		drop_tabs(job->expanded);
+
+	/* Its commands are taken from the expansion. */
 	job->command = job->expanded;
 
 	/* Succeeded: the line's commands are next. */
 	return 1;
+}
+
+/* Takes the tab after each backslash-newline out of a text. */
+static void
+drop_tabs(
+	char *text)
+{
+	char *read;
+	char *write;
+
+	/* Copies the text onto itself, less those tabs. */
+	write = text;
+	for (read = text; *read != '\0'; read++) {
+		*write = *read;
+		write++;
+		if (read[0] == '\\' && read[1] == '\n' && read[2] == '\t') {
+			*write = '\n';
+			write++;
+			read += 2;
+		}
+	}
+
+	/* The copy ends. */
+	*write = '\0';
 }
 
 /*
@@ -602,6 +634,10 @@ start_command(
 	context.file = NULL;
 	context.line = 0;
 	shell = shell_of(&context);
+
+	/* The first command needs the environment, which a recipe that runs nothing never does. */
+	if (job->environment == NULL)
+		job->environment = variable_environment(job->context.scope, job->context.automatic);
 
 	/* Starts the shell on the command, after what make wrote so far. */
 	fflush(stdout);
@@ -692,7 +728,10 @@ inherit_server(
 	if (read_open >= 0 && write_open >= 0) {
 		server_read = read_end;
 		server_write = write_end;
-		make_options.jobs = 2;
+
+		/* The number that came with it is the one to hand on; without one, it is more than one. */
+		if (make_options.jobs < 2)
+			make_options.jobs = 2;
 	} else {
 		make_message("warning: jobserver unavailable: using -j1.  Add '+' to parent make rule.");
 		make_options.jobs = 1;
@@ -1055,15 +1094,15 @@ shell_of(
 	struct variable *variable;
 	char *shell;
 
-	/* Finds SHELL as the makefiles set it; without it, /bin/sh. */
+	/* Finds SHELL as the makefiles set it; without it, or for a command that its own value runs, /bin/sh. */
 	variable = variable_lookup(context->scope, "SHELL", 5);
-	if (variable == NULL) {
+	if (variable == NULL || variable->expanding) {
 		shell = make_strdup("/bin/sh");
 		return shell;
 	}
 
 	/* Expands the value, which may name other variables and end with blanks. */
-	shell = expand(context, variable->value);
+	shell = expand(context, "$(SHELL)");
 	make_trim_trailing(shell);
 
 	/* An empty SHELL is /bin/sh too. */

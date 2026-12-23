@@ -24,7 +24,7 @@
 #include <string.h>
 
 static const char *reference_end(const char *text, const char *end, char open, char close, const struct expansion *context);
-static void expand_reference(const struct expansion *context, const char *text, size_t length, struct buffer *out);
+static void expand_reference(const struct expansion *context, const char *text, size_t length, char open, struct buffer *out);
 static const char *top_level_char(const char *text, const char *end, char wanted);
 static void expand_name(const struct expansion *context, const char *name, size_t length, struct buffer *out);
 static void expand_variable_value(const struct expansion *context, struct variable *variable, struct buffer *out);
@@ -108,7 +108,7 @@ expand_into(
 		if (open == '{')
 			close_char = '}';
 		close = reference_end(dollar + 2, end, open, close_char, context);
-		expand_reference(context, dollar + 2, (size_t)(close - (dollar + 2)), out);
+		expand_reference(context, dollar + 2, (size_t)(close - (dollar + 2)), open, out);
 		cursor = close + 1;
 	}
 }
@@ -126,6 +126,8 @@ reference_end(
 	const struct expansion *context)
 {
 	const char *cursor;
+	const char *function;
+	size_t length;
 	int depth;
 
 	/* Only brackets of the same kind nest. */
@@ -140,7 +142,15 @@ reference_end(
 		}
 	}
 
-	/* No bracket closes it. */
+	/* No bracket closes the call of a function. */
+	function = function_named(text, (size_t)(end - text), &length);
+	if (function != NULL) {
+		if (context->file != NULL)
+			make_file_fatal(context->file, context->line, "unterminated call to function '%s': missing '%c'", function, close);
+		make_fatal("unterminated call to function '%s': missing '%c'", function, close);
+	}
+
+	/* Nor any other reference. */
 	if (context->file != NULL)
 		make_file_fatal(context->file, context->line, "unterminated variable reference");
 	make_fatal("unterminated variable reference");
@@ -148,14 +158,16 @@ reference_end(
 }
 
 /*
- * Expands what is inside $(...): a function call, a substitution
- * reference, or a variable whose name is expanded first.
+ * Expands what is inside $(...) or ${...}, which open tells apart: a
+ * function call, a substitution reference, or a variable whose name is
+ * expanded first.
  */
 static void
 expand_reference(
 	const struct expansion *context,
 	const char *text,
 	size_t length,
+	char open,
 	struct buffer *out)
 {
 	struct buffer name;
@@ -170,7 +182,7 @@ expand_reference(
 
 	/* A function: a known name, then a blank. */
 	end = text + length;
-	handled = function_call(context, text, length, out);
+	handled = function_call(context, text, length, open, out);
 	if (handled)
 		return;
 
@@ -252,6 +264,7 @@ expand_name(
 	size_t before;
 	int automatic;
 	int appended;
+	int in_shell;
 
 	/* The automatic variables. */
 	automatic = expand_automatic(context, name, length, out);
@@ -286,6 +299,14 @@ expand_name(
 		/* A space before the target's own text, when both have something. */
 		if (appended && variable->value[0] != '\0')
 			buffer_add_char(out, ' ');
+	}
+
+	/* One that $(shell) needs in its environment to be expanded itself has the value make was started with. */
+	in_shell = variable_in_shell_environment();
+	if (variable->expanding && in_shell) {
+		if (variable->environment != NULL)
+			buffer_add_string(out, variable->environment);
+		return;
 	}
 
 	/* A recursive one is expanded now, unless it is already being expanded. */
@@ -334,9 +355,19 @@ expand_variable_value(
 	struct variable *variable,
 	struct buffer *out)
 {
+	int in_shell;
+
 	/* A simple variable's value is ready. */
 	if (variable->flavor == FLAVOR_SIMPLE) {
 		buffer_add_string(out, variable->value);
+		return;
+	}
+
+	/* One that $(shell) needs in its environment to be expanded itself has the value make was started with. */
+	in_shell = variable_in_shell_environment();
+	if (variable->expanding && in_shell) {
+		if (variable->environment != NULL)
+			buffer_add_string(out, variable->environment);
 		return;
 	}
 

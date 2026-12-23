@@ -81,6 +81,16 @@ namei_path_flags_at(
 	struct path *result);
 
 int
+namei_path_create_at(
+	struct cwdinfo *context,
+	const char *path,
+	unsigned flags,
+	struct path *result,
+	struct path *parent,
+	struct componentname *last,
+	char storage[NAME_MAX + 1U]);
+
+int
 namei_parent_at(
 	struct cwdinfo *context,
 	const char *path,

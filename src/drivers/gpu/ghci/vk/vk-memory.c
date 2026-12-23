@@ -457,7 +457,6 @@ ghci_vk_image_layout(
 	uint32_t samples,
 	uint32_t texel_bytes,
 	uint32_t block,
-	uint32_t attachment,
 	struct ghci_layout_image *layout)
 {
 	/* The extent, the levels, the layers, the samples and the texel. */
@@ -469,7 +468,6 @@ ghci_vk_image_layout(
 	layout->levels = levels;
 	layout->layers = layers;
 	layout->samples = samples;
-	layout->attachment = attachment;
 }
 
 /*
@@ -960,8 +958,6 @@ image_admit(
 			     info->samples,
 			     bytes,
 			     block,
-			     (info->usage & (VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
-					     VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT)) != 0U,
 			     &image->layout);
 	image->bytes = ghci_layout_size(&image->layout);
 	if (image->bytes > ghci_vk_caps_heap_bytes(&session->device->caps))

@@ -25,7 +25,7 @@
 #include <stddef.h>
 #include <stdio.h>
 
-/* The number of hash chains in a variable table or the target table. */
+/* The number of hash chains in a variable table, and in the target table at first. */
 #define MAKE_HASH_SIZE 1024
 
 /*
@@ -86,6 +86,8 @@ struct variable {
 	int export_state;		/* 1 export, -1 unexport, 0 as the origin says */
 	int expanding;			/* set while its value is being expanded, to catch a loop */
 	int append;			/* a target's += that adds to the global value */
+	int command_line;		/* the command line set it, whatever an override made of it */
+	const char *environment;	/* its value in the environment make was started with, or NULL */
 };
 
 /* A table of variables: the global one, or the one of a target. */
@@ -228,7 +230,9 @@ struct pattern_rule {
 	struct pattern_rule *next;
 	struct pattern_rule *first;	/* the first target pattern of the same rule; the others follow it */
 	char *target_pattern;
+	const char *target_percent;	/* its %; one before it is a character like any other */
 	char **prerequisites;		/* the ordinary ones, then the order-only ones; no .WAIT */
+	const char **percents;		/* the % of each of them, or NULL */
 	int *waits;			/* for each of them, whether .WAIT stood before it */
 	size_t prerequisite_count;	/* the ordinary ones */
 	size_t order_only_count;	/* the order-only ones after them */
@@ -248,6 +252,7 @@ struct make_options {
 	int question;			/* -q */
 	int touch;			/* -t */
 	int environment_overrides;	/* -e */
+	int always_make;		/* -B */
 	int print_directory;		/* -w (1), --no-print-directory (0), unset (-1) */
 	int no_builtin_rules;		/* -r */
 	int no_builtin_variables;	/* -R */
@@ -317,6 +322,7 @@ const char *buffer_text(const struct buffer *buffer);
 int make_is_blank(char character);
 void make_trim_trailing(char *text);
 const char *make_plain_name(const char *name);
+char *make_unquote_pattern(char *pattern);
 const char *make_next_word(const char **cursor, size_t *length);
 
 /* variable.c */
@@ -325,8 +331,12 @@ struct variable *variable_lookup_outer(const struct variable_scope *scope, const
 void variable_free_set(struct variable_set *set);
 struct variable *variable_set_value(struct variable_set *set, const char *name, const char *value, enum variable_flavor flavor, enum variable_origin origin);
 void variable_assign(struct variable_set *set, const char *name, const char *value, enum assign_kind kind, enum variable_origin origin, const struct expansion *context);
+void variable_undefine(const char *name, enum variable_origin origin);
+void variable_set_export(struct variable_set *set, const char *name, int export);
 void variable_import_environment(char **environment);
 char **variable_environment(const struct variable_scope *scope, const struct automatic *automatic);
+char **variable_shell_environment(void);
+int variable_in_shell_environment(void);
 void variable_free_environment(char **environment);
 struct variable_set *variable_new_set(void);
 void variable_export_all(void);
@@ -336,7 +346,8 @@ char *expand(const struct expansion *context, const char *text);
 void expand_into(const struct expansion *context, const char *text, size_t length, struct buffer *out);
 
 /* function.c */
-int function_call(const struct expansion *context, const char *text, size_t length, struct buffer *out);
+int function_call(const struct expansion *context, const char *text, size_t length, char open, struct buffer *out);
+const char *function_named(const char *text, size_t length, size_t *name_length);
 void function_patsubst_words(struct buffer *out, const char *value, const char *pattern, const char *replacement);
 
 /* read.c */
@@ -366,7 +377,7 @@ void rule_finish_reading(void);
 const char *rule_default_goal(void);
 int rule_find_implicit(struct target *target);
 struct recipe *rule_default_recipe(void);
-void rule_define_variable(char **targets, size_t target_count, const char *name, const char *value, enum assign_kind kind, enum variable_origin origin, const struct expansion *context);
+void rule_define_variable(char **targets, size_t target_count, const char *name, const char *value, enum assign_kind kind, enum variable_origin origin, int export, const struct expansion *context);
 void rule_vpath_set(const char *pattern, char **directories, size_t count);
 char *rule_vpath_search(const char *name);
 

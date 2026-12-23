@@ -63,6 +63,10 @@ static int index_pseudo_reads_state(int pseudo);
 static int index_test_compare(const void *left, const void *right);
 static size_t index_test_names(const struct css_name_test *tests, size_t start, size_t end);
 static int index_positions_selector(struct wb_vector *list, struct wb_vector *tests, const struct css_selector *selector, unsigned outer, const struct css_compound *outer_compound, struct vm_string *subject);
+static unsigned index_user_names(const struct css_selector *selector, int in_has, unsigned *has_states);
+static void index_user_build(struct css_sheet *sheet);
+static struct vm_string *index_compound_key(const struct css_compound *compound);
+static struct vm_string *index_subject_key(const struct css_selector *selector);
 
 /*
  * Builds the rule index of a parsed sheet in its arena.
@@ -87,6 +91,11 @@ css_index_build(
 
 	/* What the selectors look at, once for the sheet (an engine adds it up for the sheets it has). */
 	sheet->features = index_features(sheet);
+
+	/* The states of the user's doings the selectors name (index_has_build leaves a sheet without :has() early). */
+	index_user_build(sheet);
+
+	/* The :has() that can be traced, which adds to the features when one cannot be. */
 	error = index_has_build(sheet);
 	if (error != 0)
 		return error;
@@ -239,6 +248,35 @@ css_index_name_hash(
 	/* The atom's address stands for the name. */
 	bits = ((uint64_t)(uintptr_t)name >> 4) * 0x9e3779b97f4a7c15ULL;
 	return (uint32_t)(bits >> 40) | 0x80000000U;
+}
+
+/*
+ * Tells the state of the user's doings (DOM_USER_*) a pseudo-class asks of an element.
+ *
+ * Reports 0 for a pseudo-class that asks none.
+ */
+unsigned
+css_index_user_state(
+	int pseudo)
+{
+	/* The pseudo-classes of what the user is doing with an element. */
+	switch (pseudo) {
+	case CSS_PSEUDO_HOVER:
+		return DOM_USER_HOVER;
+	case CSS_PSEUDO_ACTIVE:
+		return DOM_USER_ACTIVE;
+	case CSS_PSEUDO_FOCUS:
+		return DOM_USER_FOCUS;
+	case CSS_PSEUDO_FOCUS_VISIBLE:
+		return DOM_USER_FOCUS_VISIBLE;
+	case CSS_PSEUDO_FOCUS_WITHIN:
+		return DOM_USER_FOCUS_WITHIN;
+	default:
+		break;
+	}
+
+	/* Any other asks none. */
+	return 0U;
 }
 
 /*
@@ -839,6 +877,11 @@ index_has_make(
 	if (child_lead && (flags & CSS_HAS_SIBLING) == 0U)
 		flags |= CSS_HAS_CHILD_LEAD;
 
+	/* The states of the user's doings the arguments name. */
+	entry.user_states = 0U;
+	for (index = 0; index < has->argument_count; index++)
+		(void)index_user_names(&has->arguments[index], 1, &entry.user_states);
+
 	/* The entry, its names in the arena. */
 	entry.anchor = anchor;
 	entry.outer = outer;
@@ -975,6 +1018,13 @@ index_has_arguments(
 					/* Those of the element and of the other controls of its form or its group. */
 					*flags |= CSS_HAS_ANYATTR | CSS_HAS_STATE | CSS_HAS_PEERS;
 					break;
+				case CSS_PSEUDO_HOVER:
+				case CSS_PSEUDO_ACTIVE:
+				case CSS_PSEUDO_FOCUS:
+				case CSS_PSEUDO_FOCUS_VISIBLE:
+				case CSS_PSEUDO_FOCUS_WITHIN:
+					/* The states of the user's doings are told of apart, by the entry's user_states. */
+					break;
 				default:
 					/* :has() and what looks at the document or a tree's host cannot be traced. */
 					*flags |= CSS_HAS_NESTED;
@@ -1093,16 +1143,20 @@ index_positions_selector(
 {
 	const struct css_compound *compound;
 	const struct css_compound *around;
+	const struct css_compound *holder;
 	const struct css_simple *simple;
 	struct css_name_test test;
 	unsigned position;
 	unsigned inner;
+	unsigned state;
 	size_t index;
 	size_t at;
 	size_t argument;
 	int error;
 	int last;
 	int sibling;
+	int part;
+	int slotted;
 
 	/* Lists the names of each compound of the selector. */
 	for (index = 0; index < selector->count; index++) {
@@ -1141,6 +1195,8 @@ index_positions_selector(
 		}
 
 		/* Lists each class and id of the compound, and each attribute selector on class or id, then the names of its arguments. */
+		part = 0;
+		slotted = 0;
 		for (at = 0; at < compound->count; at++) {
 			/* Tells the simple selector apart by what it names. */
 			simple = &compound->simples[at];
@@ -1166,7 +1222,18 @@ index_positions_selector(
 				test.simple = simple;
 				test.subject = subject;
 				test.position = position;
+				test.compound = NULL;
+				test.outer = NULL;
+				test.key = NULL;
 				error = wb_vector_push(tests, &test) != 0 ? ENOMEM : 0;
+				break;
+			case CSS_SIMPLE_PART:
+				/* What follows the ::part() in the compound is asked of the part element. */
+				part = 1;
+				break;
+			case CSS_SIMPLE_SLOTTED:
+				/* What follows the ::slotted() in the compound is asked of the slotted element. */
+				slotted = 1;
 				break;
 			case CSS_SIMPLE_PSEUDO_CLASS:
 				/* Only one that reads the element's attributes or states is listed. */
@@ -1178,6 +1245,25 @@ index_positions_selector(
 				test.simple = simple;
 				test.subject = subject;
 				test.position = position;
+				test.compound = NULL;
+				test.outer = NULL;
+				test.key = NULL;
+
+				/* One of the user's doings also says what the element that changed must be able to match. */
+				state = css_index_user_state(simple->pseudo);
+				if (state != 0U) {
+					test.kind = CSS_NAME_TEST_USER;
+					if (part || slotted) {
+						/* A state after ::part() or ::slotted() is that element's own. */
+						test.position = CSS_POSITION_SELF;
+					} else {
+						test.compound = compound;
+						test.outer = around;
+						test.key = index_compound_key(compound);
+						if (test.key == NULL && around != NULL)
+							test.key = index_compound_key(around);
+					}
+				}
 				error = wb_vector_push(tests, &test) != 0 ? ENOMEM : 0;
 				break;
 			default:
@@ -1193,15 +1279,21 @@ index_positions_selector(
 			/*
 			 * Lists the names of each argument: one of :host-context() at an ancestor of the host, one of :is() or :not()
 			 * at the compound's own position (its last compound matched against the same element), and any other at the
-			 * compound's position.
+			 * compound's position.  One after a ::part() in the compound is matched against the part element, at its own position.
+			 * One after a ::slotted() is matched against the slotted element, which the compound around it is not about.
 			 */
 			for (argument = 0; argument < simple->argument_count; argument++) {
-				if (simple->kind == CSS_SIMPLE_PSEUDO_CLASS && simple->pseudo == CSS_PSEUDO_HOST_CONTEXT)
+				holder = compound;
+				if (slotted)
+					holder = NULL;
+				if (part)
+					error = index_positions_selector(list, tests, &simple->arguments[argument], CSS_POSITION_SELF, NULL, subject);
+				else if (simple->kind == CSS_SIMPLE_PSEUDO_CLASS && simple->pseudo == CSS_PSEUDO_HOST_CONTEXT)
 					error = index_positions_selector(list, tests, &simple->arguments[argument], index_position_combine(position, CSS_POSITION_SUBTREE), NULL, subject);
 				else if (simple->kind == CSS_SIMPLE_PSEUDO_CLASS && simple->pseudo == CSS_PSEUDO_IS)
-					error = index_positions_selector(list, tests, &simple->arguments[argument], position, compound, subject);
+					error = index_positions_selector(list, tests, &simple->arguments[argument], position, holder, subject);
 				else if (simple->kind == CSS_SIMPLE_PSEUDO_CLASS && simple->pseudo == CSS_PSEUDO_NOT)
-					error = index_positions_selector(list, tests, &simple->arguments[argument], position, compound, subject);
+					error = index_positions_selector(list, tests, &simple->arguments[argument], position, holder, subject);
 				else
 					error = index_positions_selector(list, tests, &simple->arguments[argument], position, NULL, subject);
 				if (error != 0)
@@ -1247,13 +1339,18 @@ index_pseudo_reads_state(
 	case CSS_PSEUDO_OUT_OF_RANGE:
 	case CSS_PSEUDO_USER_VALID:
 	case CSS_PSEUDO_USER_INVALID:
+	case CSS_PSEUDO_HOVER:
+	case CSS_PSEUDO_ACTIVE:
+	case CSS_PSEUDO_FOCUS:
+	case CSS_PSEUDO_FOCUS_VISIBLE:
+	case CSS_PSEUDO_FOCUS_WITHIN:
 		return 1;
 	default:
 		return 0;
 	}
 }
 
-/* Orders two tests by kind, then the attribute selectors on other attributes by name. */
+/* Orders two tests by kind, then the attribute selectors on other attributes by name and those of the user's doings by key. */
 static int
 index_test_compare(
 	const void *left,
@@ -1266,6 +1363,15 @@ index_test_compare(
 	b = right;
 	if (a->kind != b->kind)
 		return a->kind < b->kind ? -1 : 1;
+
+	/* The user's doings go by the address of their keys, the ones without a key first. */
+	if (a->kind == CSS_NAME_TEST_USER) {
+		if (a->key == b->key)
+			return 0;
+		return (uintptr_t)a->key < (uintptr_t)b->key ? -1 : 1;
+	}
+
+	/* The other attribute selectors go by the address of their attribute's name. */
 	if (a->kind != CSS_NAME_TEST_OTHER || a->simple->name == b->simple->name)
 		return 0;
 	return (uintptr_t)a->simple->name < (uintptr_t)b->simple->name ? -1 : 1;
@@ -1377,12 +1483,15 @@ index_positions_build(
 	/* Lists the names of each rule's selectors, and of its @scope roots and limits (which stand above the element styled). */
 	error = 0;
 	for (index = 0; index < sheet->rule_count && error == 0; index++) {
-		/* The rule's own selectors, each with the key it is filed under when that is an id, a class or a type (any other: none). */
+		/*
+		 * The rule's own selectors, each with the key it is filed under when that is an id, a class or a type, and one filed
+		 * under no name with what its last compound asks of the element (NULL when nothing is known).
+		 */
 		rule = &sheet->rules[index];
 		for (at = 0; at < rule->selector_count && error == 0; at++) {
 			kind = index_kind_of(&rule->selectors[at], &subject);
-			if (kind != INDEX_KIND_ID && kind != INDEX_KIND_CLASS && kind != INDEX_KIND_TAG)
-				subject = NULL;
+			if (kind == INDEX_KIND_UNIVERSAL)
+				subject = index_subject_key(&rule->selectors[at]);
 			error = index_positions_selector(&list, &tests, &rule->selectors[at], CSS_POSITION_SELF, NULL, subject);
 		}
 
@@ -1494,7 +1603,7 @@ index_positions_build(
 	if (error == 0 && tests.count != 0)
 		qsort(positions->tests, tests.count, sizeof(struct css_name_test), index_test_compare);
 
-	/* Where the attribute selectors on other attributes, and the pseudo-classes, begin. */
+	/* Where the attribute selectors on other attributes, the pseudo-classes and those of the user's doings begin. */
 	if (error == 0) {
 		at = 0;
 		while (at < positions->test_count && positions->tests[at].kind < CSS_NAME_TEST_OTHER)
@@ -1503,9 +1612,19 @@ index_positions_build(
 		while (at < positions->test_count && positions->tests[at].kind == CSS_NAME_TEST_OTHER)
 			at++;
 		positions->state_start = at;
+		while (at < positions->test_count && positions->tests[at].kind == CSS_NAME_TEST_STATE)
+			at++;
+		positions->user_start = at;
+		while (at < positions->test_count && positions->tests[at].key == NULL)
+			at++;
+		positions->user_keyless = at - positions->user_start;
 		error = index_table_make(&sheet->arena, &positions->attributes,
 		    index_test_names(positions->tests, positions->other_start, positions->state_start));
 	}
+
+	/* A table for the keys of the user's doings, sized for the tests that have one (at least as many as the keys). */
+	if (error == 0)
+		error = index_table_make(&sheet->arena, &positions->users, positions->test_count - positions->user_start - positions->user_keyless);
 
 	/* Files each other attribute's run of selectors under its name. */
 	start = positions->other_start;
@@ -1514,6 +1633,16 @@ index_positions_build(
 		while (at < positions->state_start && positions->tests[at].simple->name == positions->tests[start].simple->name)
 			at++;
 		index_table_insert(&positions->attributes, positions->tests[start].simple->name, (uint32_t)start, (uint32_t)(at - start));
+		start = at;
+	}
+
+	/* Files each key's run of the user's doings under it. */
+	start = positions->user_start + positions->user_keyless;
+	while (error == 0 && start < positions->test_count) {
+		at = start + 1U;
+		while (at < positions->test_count && positions->tests[at].key == positions->tests[start].key)
+			at++;
+		index_table_insert(&positions->users, positions->tests[start].key, (uint32_t)start, (uint32_t)(at - start));
 		start = at;
 	}
 
@@ -1530,4 +1659,164 @@ index_positions_build(
 
 	/* Succeeded: the tables can be read. */
 	positions->valid = 1;
+}
+
+/*
+ * The DOM_USER_* bits a selector names, in its arguments too; those named inside a :has() (in_has nonzero: the selector is inside
+ * one) are added to *has_states as well.
+ */
+static unsigned
+index_user_names(
+	const struct css_selector *selector,
+	int in_has,
+	unsigned *has_states)
+{
+	const struct css_compound *compound;
+	const struct css_simple *simple;
+	unsigned states;
+	unsigned state;
+	size_t index;
+	size_t at;
+	size_t argument;
+	int inside;
+
+	/* Each simple selector of each compound. */
+	states = 0U;
+	for (index = 0; index < selector->count; index++) {
+		compound = &selector->compounds[index];
+		for (at = 0; at < compound->count; at++) {
+			simple = &compound->simples[at];
+
+			/* The state the simple selector asks, and whether its arguments are inside a :has(). */
+			inside = in_has;
+			if (simple->kind == CSS_SIMPLE_PSEUDO_CLASS) {
+				state = css_index_user_state(simple->pseudo);
+				states |= state;
+				if (in_has)
+					*has_states |= state;
+				if (simple->pseudo == CSS_PSEUDO_HAS)
+					inside = 1;
+			}
+
+			/* The states its arguments name. */
+			for (argument = 0; argument < simple->argument_count; argument++)
+				states |= index_user_names(&simple->arguments[argument], inside, has_states);
+		}
+	}
+
+	/* Succeeded: the states the selector names. */
+	return states;
+}
+
+/* Finds the states of the user's doings the sheet's rules, and the roots and limits of the @scope around them, name. */
+static void
+index_user_build(
+	struct css_sheet *sheet)
+{
+	const struct css_rule *rule;
+	const struct css_scope *scope;
+	size_t index;
+	size_t at;
+
+	/* None until found. */
+	sheet->user_states = 0U;
+	sheet->has_user_states = 0U;
+
+	/* The selectors of every rule, and those of each @scope it is in. */
+	for (index = 0; index < sheet->rule_count; index++) {
+		rule = &sheet->rules[index];
+		for (at = 0; at < rule->selector_count; at++)
+			sheet->user_states |= index_user_names(&rule->selectors[at], 0, &sheet->has_user_states);
+
+		/* The roots and limits of the scopes, the innermost first. */
+		for (scope = rule->scope; scope != NULL; scope = scope->parent) {
+			for (at = 0; at < scope->root_count; at++)
+				sheet->user_states |= index_user_names(&scope->roots[at], 0, &sheet->has_user_states);
+			for (at = 0; at < scope->limit_count; at++)
+				sheet->user_states |= index_user_names(&scope->limits[at], 0, &sheet->has_user_states);
+		}
+	}
+}
+
+/*
+ * A class, id or type (an atom) an element must have for a compound to match it: the first class or id the compound names, else
+ * one found in the last compound of the one argument of an :is() (or :where(), or a nested &) in it, else its type.  NULL when
+ * none is known.
+ */
+static struct vm_string *
+index_compound_key(
+	const struct css_compound *compound)
+{
+	const struct css_simple *simple;
+	const struct css_selector *argument;
+	struct vm_string *key;
+	struct vm_string *type_name;
+	size_t at;
+
+	/* A class or an id, the first one named. */
+	for (at = 0; at < compound->count; at++) {
+		simple = &compound->simples[at];
+		if (simple->kind == CSS_SIMPLE_CLASS || simple->kind == CSS_SIMPLE_ID)
+			return simple->name;
+	}
+
+	/* What the one argument of an :is() asks of the element, which its last compound is matched against. */
+	for (at = 0; at < compound->count; at++) {
+		/* Only an :is() with one argument says what the element must have. */
+		simple = &compound->simples[at];
+
+		/* What follows a ::part() or ::slotted() is asked of another element. */
+		if (simple->kind == CSS_SIMPLE_PART || simple->kind == CSS_SIMPLE_SLOTTED)
+			break;
+		if (simple->kind != CSS_SIMPLE_PSEUDO_CLASS || simple->pseudo != CSS_PSEUDO_IS)
+			continue;
+		if (simple->argument_count != 1U)
+			continue;
+		argument = &simple->arguments[0];
+		if (argument->count == 0)
+			continue;
+
+		/* The key of the argument's last compound. */
+		key = index_compound_key(&argument->compounds[argument->count - 1U]);
+		if (key != NULL)
+			return key;
+	}
+
+	/* The type, when the compound names one. */
+	type_name = NULL;
+	for (at = 0; at < compound->count; at++) {
+		if (compound->simples[at].kind == CSS_SIMPLE_TYPE)
+			type_name = compound->simples[at].name;
+	}
+
+	/* Succeeded: the type, or NULL. */
+	return type_name;
+}
+
+/*
+ * What the subject of a selector the rule index files under no name must have (NULL: any element): as index_compound_key of its
+ * last compound, and nothing for ::part() and ::slotted(), whose subject is not the element the other simple selectors name.
+ */
+static struct vm_string *
+index_subject_key(
+	const struct css_selector *selector)
+{
+	const struct css_compound *compound;
+	struct vm_string *key;
+	size_t at;
+
+	/* A selector without compounds has no subject. */
+	if (selector->count == 0)
+		return NULL;
+
+	/* Leaves ::part() and ::slotted() to reach any element. */
+	compound = &selector->compounds[selector->count - 1U];
+	for (at = 0; at < compound->count; at++) {
+		if (compound->simples[at].kind == CSS_SIMPLE_PART || compound->simples[at].kind == CSS_SIMPLE_SLOTTED)
+			return NULL;
+	}
+
+	/* Succeeded: what the last compound asks of the element. */
+	key = index_compound_key(compound);
+	return key;
 }

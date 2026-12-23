@@ -50,8 +50,15 @@ int make_silent_all;
 int make_posix;
 int make_not_parallel;
 
-/* The target table, which holds every target until make ends. */
-static struct target *target_chains[MAKE_HASH_SIZE];
+/*
+ * The target table, which holds every target until make ends: its hash
+ * chains (NULL before the first target), how many chains there are, a power
+ * of two, and how many targets.  The chains grow with the targets, so that
+ * a makefile of very many finds each as fast as a small one.
+ */
+static struct target **target_chains;
+static size_t target_chain_count;
+static size_t target_total;
 
 /* The pattern rules of the makefiles, in the order they were read. */
 static struct pattern_rule *pattern_rules;
@@ -79,7 +86,9 @@ static int reading_builtin;
  */
 struct vpath_entry {
 	struct vpath_entry *next;
-	char *pattern;
+	char *pattern;			/* as it was written */
+	char *text;			/* the pattern without the backslashes that quote a % */
+	const char *percent;		/* its % in text, or NULL */
 	char **directories;
 	size_t count;
 };
@@ -124,12 +133,16 @@ struct chain_link {
 	const void *rule;		/* its first pattern_rule, or the target of a suffix rule */
 };
 
-static unsigned hash_name(const char *name);
+static size_t hash_name(const char *name);
+static void grow_target_table(void);
 static int is_special(const char *name);
 static void define_special(const char *name, char **prerequisites, size_t prerequisite_count);
 static struct target *new_rule_target(const char *name);
 static void add_prerequisites(struct target *target, char **names, size_t count, int order_only);
 static struct pattern_rule *define_pattern(struct target *holder, const char *pattern, char **prerequisites, size_t count, char **order_only, size_t order_only_count, int double_colon);
+static void replace_pattern_rule(const struct pattern_rule *first);
+static int same_pattern_rule(const struct pattern_rule *left, const struct pattern_rule *right);
+static void forget_suffix_rule(const struct pattern_rule *rule);
 static size_t add_pattern_prerequisites(struct pattern_rule *rule, size_t at, char **names, size_t count);
 static int try_chain(struct target *target);
 static int chain_name(struct chain_search *search, const struct chain_link *outer, const char *name);
@@ -145,9 +158,9 @@ static void chain_free(struct chain_step *step);
 static int try_pattern_rules(struct target *target);
 static void use_pattern_rule(struct target *target, const struct pattern_rule *rule, char **names, const char *stem, const char *directory);
 static void group_pattern_targets(struct target *target, const struct pattern_rule *rule, char **names, const char *stem, const char *directory);
-static int pattern_stem(const char *pattern, const char *name, char **stem, char **directory);
-static int static_stem(const char *pattern, const char *name, char **stem);
-static char *apply_stem(const char *pattern, const char *stem, const char *directory);
+static int pattern_stem(const char *pattern, const char *percent, const char *name, char **stem, char **directory);
+static int static_stem(const char *pattern, const char *percent, const char *name, char **stem);
+static char *apply_stem(const char *pattern, const char *percent, const char *stem, const char *directory);
 static int try_suffix_rules(struct target *target);
 static int use_rule(struct target *target, struct target *rule, const char *prerequisite, const char *stem);
 static void prepend_dependency(struct target *target, struct target *prerequisite, int order_only, int wait);
@@ -155,7 +168,7 @@ static int ought_to_exist(const char *name);
 static int ends_with(const char *name, const char *suffix);
 static struct target *suffix_rule(const char *first, const char *second);
 static char *search_directory(const char *directory, size_t length, const char *name);
-static int vpath_matches(const char *pattern, const char *name);
+static int vpath_matches(const struct vpath_entry *entry, const char *name);
 
 /*
  * Returns the target of a name, or NULL when no rule or prerequisite
@@ -166,12 +179,16 @@ target_lookup(
 	const char *name)
 {
 	struct target *target;
-	unsigned chain;
+	size_t chain;
 	int compare;
+
+	/* Nothing is named yet. */
+	if (target_chain_count == 0)
+		return NULL;
 
 	/* The chain of the name. */
 	name = make_plain_name(name);
-	chain = hash_name(name);
+	chain = hash_name(name) & (target_chain_count - 1U);
 	for (target = target_chains[chain]; target != NULL; target = target->next) {
 		compare = strcmp(target->name, name);
 		if (compare == 0)
@@ -191,19 +208,24 @@ target_enter(
 	const char *name)
 {
 	struct target *target;
-	unsigned chain;
+	size_t chain;
 
 	/* An existing target. */
 	target = target_lookup(name);
 	if (target != NULL)
 		return target;
 
+	/* As many chains as targets, at the least. */
+	if (target_total == target_chain_count)
+		grow_target_table();
+
 	/* A new one at the head of its chain. */
 	name = make_plain_name(name);
-	chain = hash_name(name);
+	chain = hash_name(name) & (target_chain_count - 1U);
 	target = new_rule_target(name);
 	target->next = target_chains[chain];
 	target_chains[chain] = target;
+	target_total++;
 
 	/* Succeeded. */
 	return target;
@@ -283,6 +305,7 @@ rule_define(
 	struct pattern_rule *first_pattern;
 	size_t index;
 	int special;
+	char *name;
 	const char *percent;
 	const char *slash;
 
@@ -297,9 +320,11 @@ rule_define(
 		if (special)
 			define_special(targets[index], prerequisites, prerequisite_count);
 
-		/* A target with % is a pattern rule, which knows the first pattern of its rule. */
-		percent = strchr(targets[index], '%');
+		/* A target with a % that no backslash quotes is a pattern rule, which knows the first pattern of its rule. */
+		name = make_strdup(targets[index]);
+		percent = make_unquote_pattern(name);
 		if (percent != NULL) {
+			free(name);
 			rule = new_rule_target(targets[index]);
 			pattern = define_pattern(rule, targets[index], prerequisites, prerequisite_count, order_only, order_only_count, double_colon);
 			if (first_pattern == NULL)
@@ -312,20 +337,21 @@ rule_define(
 		}
 
 		/* The target, named as a target now. */
-		target = target_enter(targets[index]);
+		target = target_enter(name);
 		target->is_target = 1;
 
 		/* The first ordinary target of the makefiles is the default goal (a dot only with a slash). */
-		slash = strchr(targets[index], '/');
+		slash = strchr(name, '/');
 		if (default_goal == NULL && !reading_builtin && !special) {
-			if (targets[index][0] != '.' || slash != NULL)
-				default_goal = make_strdup(targets[index]);
+			if (name[0] != '.' || slash != NULL)
+				default_goal = make_strdup(name);
 		}
 
 		/* A double-colon rule is a rule of its own under the target. */
 		if (double_colon) {
 			target->is_double_colon = 1;
-			rule = new_rule_target(targets[index]);
+			rule = new_rule_target(name);
+			free(name);
 			rule->is_target = 1;
 			rule->double_colon = target->double_colon;
 			target->double_colon = rule;
@@ -336,10 +362,15 @@ rule_define(
 		}
 
 		/* An ordinary rule adds to the target's prerequisites. */
+		free(name);
 		add_prerequisites(target, prerequisites, prerequisite_count, 0);
 		add_prerequisites(target, order_only, order_only_count, 1);
 		receivers[index] = target;
 	}
+
+	/* A pattern rule takes the place of one that says the same, or without a recipe cancels it. */
+	if (first_pattern != NULL)
+		replace_pattern_rule(first_pattern);
 
 	/* Succeeded. */
 	return receivers;
@@ -372,23 +403,30 @@ rule_define_static(
 	struct target **receivers;
 	struct target **received;
 	char **names;
+	const char **percents;
+	char *target_pattern;
+	char *name;
 	char *stem;
 	size_t total;
 	size_t index;
 	size_t word;
+	const char *target_percent;
 	const char *percent;
 	int matched;
 	int compare;
 
-	/* The target pattern needs a %; the targets may not have one. */
-	percent = strchr(pattern, '%');
-	if (percent == NULL)
+	/* The target pattern needs a %. */
+	target_pattern = make_strdup(pattern);
+	target_percent = make_unquote_pattern(target_pattern);
+	if (target_percent == NULL)
 		make_file_fatal(file, line, "target pattern contains no '%%'");
-	for (index = 0; index < target_count; index++) {
-		percent = strchr(targets[index], '%');
-		if (percent != NULL)
-			make_file_fatal(file, line, "mixed implicit and static pattern rules");
-	}
+
+	/* The % of each prerequisite pattern, the order-only ones after, whose quoting backslashes go. */
+	percents = make_malloc((prerequisite_count + order_only_count + 1U) * sizeof(*percents));
+	for (word = 0; word < prerequisite_count; word++)
+		percents[word] = make_unquote_pattern(prerequisites[word]);
+	for (word = 0; word < order_only_count; word++)
+		percents[prerequisite_count + word] = make_unquote_pattern(order_only[word]);
 
 	/* One receiver and one first prerequisite for each target. */
 	receivers = make_malloc(target_count * sizeof(*receivers));
@@ -397,25 +435,34 @@ rule_define_static(
 	names = make_malloc((total + 1U) * sizeof(*names));
 	for (index = 0; index < target_count; index++) {
 		(*firsts)[index] = NULL;
-		matched = static_stem(pattern, targets[index], &stem);
+
+		/* The targets may not be patterns. */
+		name = make_strdup(targets[index]);
+		percent = make_unquote_pattern(name);
+		if (percent != NULL)
+			make_file_fatal(file, line, "mixed implicit and static pattern rules");
+
+		/* One that does not match is only named. */
+		matched = static_stem(target_pattern, target_percent, name, &stem);
 		if (!matched) {
 			fflush(stdout);
-			fprintf(stderr, "%s:%ld: target '%s' doesn't match the target pattern\n", file, line, targets[index]);
+			fprintf(stderr, "%s:%ld: target '%s' doesn't match the target pattern\n", file, line, name);
 			received = rule_define(&targets[index], 1, NULL, 0, NULL, 0, double_colon);
 			receivers[index] = received[0];
 			free(received);
 
 			/* Its $* is its whole name, as GNU make has it. */
 			free(receivers[index]->stem);
-			receivers[index]->stem = make_strdup(targets[index]);
+			receivers[index]->stem = name;
 			continue;
 		}
 
 		/* The prerequisites named from the stem, the order-only ones after. */
+		free(name);
 		for (word = 0; word < prerequisite_count; word++)
-			names[word] = apply_stem(prerequisites[word], stem, "");
+			names[word] = apply_stem(prerequisites[word], percents[word], stem, "");
 		for (word = 0; word < order_only_count; word++)
-			names[prerequisite_count + word] = apply_stem(order_only[word], stem, "");
+			names[prerequisite_count + word] = apply_stem(order_only[word], percents[prerequisite_count + word], stem, "");
 		received = rule_define(&targets[index], 1, names, prerequisite_count, names + prerequisite_count, order_only_count, double_colon);
 		receivers[index] = received[0];
 		free(received);
@@ -438,6 +485,8 @@ rule_define_static(
 
 	/* Succeeded. */
 	free(names);
+	free(percents);
+	free(target_pattern);
 	return receivers;
 }
 
@@ -595,10 +644,10 @@ rule_forget_builtin(
 	void)
 {
 	struct target *target;
-	unsigned chain;
+	size_t chain;
 
 	/* Each target whose recipe is built in. */
-	for (chain = 0; chain < MAKE_HASH_SIZE; chain++) {
+	for (chain = 0; chain < target_chain_count; chain++) {
 		for (target = target_chains[chain]; target != NULL; target = target->next) {
 			if (!target->builtin)
 				continue;
@@ -689,7 +738,8 @@ rule_find_implicit(
 /*
  * Assigns a variable of some targets' own.  A += on a target that has no
  * value of its own adds, when it is used, to the value the target
- * inherits.
+ * inherits.  export is 1 or -1 for a variable that export or unexport marks,
+ * or 0.
  */
 void
 rule_define_variable(
@@ -699,18 +749,23 @@ rule_define_variable(
 	const char *value,
 	enum assign_kind kind,
 	enum variable_origin origin,
+	int export,
 	const struct expansion *context)
 {
 	struct variable_scope own;
 	struct target *target;
 	struct variable *variable;
+	char *target_name;
 	size_t index;
 	size_t length;
 
 	/* Each target, with a table of its own. */
 	length = strlen(name);
 	for (index = 0; index < target_count; index++) {
-		target = target_enter(targets[index]);
+		target_name = make_strdup(targets[index]);
+		(void)make_unquote_pattern(target_name);
+		target = target_enter(target_name);
+		free(target_name);
 		if (target->variables == NULL)
 			target->variables = variable_new_set();
 
@@ -723,19 +778,23 @@ rule_define_variable(
 			if (variable == NULL) {
 				variable = variable_set_value(target->variables, name, value, FLAVOR_RECURSIVE, origin);
 				variable->append = 1;
+				variable->export_state = export;
 				continue;
 			}
 		}
 
 		/* Any other assignment in the target's table. */
 		variable_assign(target->variables, name, value, kind, origin, context);
+		if (export != 0)
+			variable_set_export(target->variables, name, export);
 	}
 }
 
 /*
  * Carries out a vpath directive: with directories, adds them for the
  * pattern; without, forgets the pattern (or, with no pattern, every
- * pattern).
+ * pattern).  As the names of targets have no ./ before them, the pattern
+ * loses its own.
  */
 void
 rule_vpath_set(
@@ -747,6 +806,10 @@ rule_vpath_set(
 	struct vpath_entry *entry;
 	size_t index;
 	int compare;
+
+	/* The pattern as the names it is for are written. */
+	if (pattern != NULL)
+		pattern = make_plain_name(pattern);
 
 	/* Forgetting: every entry, or those of the pattern. */
 	if (count == 0) {
@@ -767,6 +830,7 @@ rule_vpath_set(
 				free(entry->directories[index]);
 			free(entry->directories);
 			free(entry->pattern);
+			free(entry->text);
 			free(entry);
 		}
 
@@ -778,6 +842,8 @@ rule_vpath_set(
 	entry = make_malloc(sizeof(*entry));
 	entry->next = NULL;
 	entry->pattern = make_strdup(pattern);
+	entry->text = make_strdup(pattern);
+	entry->percent = make_unquote_pattern(entry->text);
 	entry->directories = make_malloc(count * sizeof(*entry->directories));
 	for (index = 0; index < count; index++)
 		entry->directories[index] = make_strdup(directories[index]);
@@ -813,7 +879,7 @@ rule_vpath_search(
 
 	/* The vpath directives whose pattern matches, in order. */
 	for (entry = vpath_entries; entry != NULL; entry = entry->next) {
-		matched = vpath_matches(entry->pattern, name);
+		matched = vpath_matches(entry, name);
 		if (!matched)
 			continue;
 		for (index = 0; index < entry->count; index++) {
@@ -823,7 +889,7 @@ rule_vpath_search(
 		}
 	}
 
-	/* $(VPATH): directories separated by : or blanks. */
+	/* $(VPATH): directories separated by : or blanks.  Its value may assign to it. */
 	vpath = variable_lookup(&make_global_scope, "VPATH", 5);
 	if (vpath == NULL)
 		return NULL;
@@ -831,7 +897,7 @@ rule_vpath_search(
 	context.automatic = NULL;
 	context.file = NULL;
 	context.line = 0;
-	directories = expand(&context, vpath->value);
+	directories = expand(&context, "$(VPATH)");
 	cursor = directories;
 	found = NULL;
 	while (*cursor != '\0' && found == NULL) {
@@ -851,12 +917,12 @@ rule_vpath_search(
 	return found;
 }
 
-/* Returns the hash chain of a target's name. */
-static unsigned
+/* Returns the hash of a target's name, whose low bits choose its chain. */
+static size_t
 hash_name(
 	const char *name)
 {
-	unsigned hash;
+	size_t hash;
 	const char *cursor;
 
 	/* A multiplicative hash of the bytes. */
@@ -864,8 +930,44 @@ hash_name(
 	for (cursor = name; *cursor != '\0'; cursor++)
 		hash = hash * 33U + (unsigned char)*cursor;
 
-	/* Succeeded: the chain. */
-	return hash % MAKE_HASH_SIZE;
+	/* Succeeded. */
+	return hash;
+}
+
+/* Gives the target table its first chains, or twice as many, each target in its new one. */
+static void
+grow_target_table(
+	void)
+{
+	struct target **grown;
+	struct target *target;
+	struct target *next;
+	size_t count;
+	size_t index;
+	size_t chain;
+
+	/* The new chains, all empty. */
+	count = target_chain_count * 2U;
+	if (count == 0)
+		count = MAKE_HASH_SIZE;
+	grown = make_malloc(count * sizeof(*grown));
+	for (index = 0; index < count; index++)
+		grown[index] = NULL;
+
+	/* Each target goes over. */
+	for (index = 0; index < target_chain_count; index++) {
+		for (target = target_chains[index]; target != NULL; target = next) {
+			next = target->next;
+			chain = hash_name(target->name) & (count - 1U);
+			target->next = grown[chain];
+			grown[chain] = target;
+		}
+	}
+
+	/* The table is the new one. */
+	free(target_chains);
+	target_chains = grown;
+	target_chain_count = count;
 }
 
 /* Reports whether a name is a special target, which is not a goal. */
@@ -1073,7 +1175,9 @@ define_pattern(
 	rule = make_malloc(sizeof(*rule));
 	memset(rule, 0, sizeof(*rule));
 	rule->target_pattern = make_strdup(pattern);
+	rule->target_percent = make_unquote_pattern(rule->target_pattern);
 	rule->prerequisites = make_malloc((count + order_only_count + 1U) * sizeof(*rule->prerequisites));
+	rule->percents = make_malloc((count + order_only_count + 1U) * sizeof(*rule->percents));
 	rule->waits = make_malloc((count + order_only_count + 1U) * sizeof(*rule->waits));
 	rule->prerequisite_count = add_pattern_prerequisites(rule, 0, prerequisites, count);
 	rule->order_only_count = add_pattern_prerequisites(rule, rule->prerequisite_count, order_only, order_only_count);
@@ -1089,6 +1193,119 @@ define_pattern(
 }
 
 /*
+ * Takes out of the list the pattern rule before a new one, the last read,
+ * that has the same target patterns and the same prerequisites, and the
+ * built-in suffix rule that stands for it.  first is the first pattern of
+ * the new rule.
+ */
+static void
+replace_pattern_rule(
+	const struct pattern_rule *first)
+{
+	struct pattern_rule **link;
+	struct pattern_rule *rule;
+	int same;
+
+	/* The suffix rule. */
+	forget_suffix_rule(first);
+
+	/* Each rule before it, by its first pattern; there is one at the most. */
+	for (link = &pattern_rules; *link != first; link = &(*link)->next) {
+		rule = *link;
+		if (rule->first != rule)
+			continue;
+		same = same_pattern_rule(rule, first);
+		if (!same)
+			continue;
+
+		/* All its patterns go; what a chain or a target took from them stays allocated. */
+		while (rule != first && rule->first == *link)
+			rule = rule->next;
+		*link = rule;
+		break;
+	}
+}
+
+/* Reports whether two pattern rules, given by their first patterns, have the same patterns and prerequisites. */
+static int
+same_pattern_rule(
+	const struct pattern_rule *left,
+	const struct pattern_rule *right)
+{
+	const struct pattern_rule *left_first;
+	const struct pattern_rule *right_first;
+	size_t index;
+	size_t count;
+	int compare;
+
+	/* As many prerequisites of each kind. */
+	if (left->prerequisite_count != right->prerequisite_count)
+		return 0;
+	if (left->order_only_count != right->order_only_count)
+		return 0;
+
+	/* The same ones; each pattern of a rule has them. */
+	count = left->prerequisite_count + left->order_only_count;
+	for (index = 0; index < count; index++) {
+		compare = strcmp(left->prerequisites[index], right->prerequisites[index]);
+		if (compare != 0)
+			return 0;
+		if (left->percents[index] == NULL && right->percents[index] != NULL)
+			return 0;
+		if (left->percents[index] != NULL && right->percents[index] == NULL)
+			return 0;
+	}
+
+	/* The same target patterns in the same order. */
+	left_first = left;
+	right_first = right;
+	while (left != NULL && left->first == left_first) {
+		if (right == NULL || right->first != right_first)
+			return 0;
+		compare = strcmp(left->target_pattern, right->target_pattern);
+		if (compare != 0)
+			return 0;
+		left = left->next;
+		right = right->next;
+	}
+
+	/* The other one has no more. */
+	if (right != NULL && right->first == right_first)
+		return 0;
+
+	/* Succeeded: they say the same. */
+	return 1;
+}
+
+/* Takes the recipe of the built-in suffix rule (.c.o) that a pattern rule (%.o: %.c) stands for, if there is one. */
+static void
+forget_suffix_rule(
+	const struct pattern_rule *rule)
+{
+	struct target *built_in;
+	struct buffer name;
+
+	/* One pattern and one prerequisite that start with their %. */
+	if (rule->next != NULL || rule->prerequisite_count != 1 || rule->order_only_count != 0)
+		return;
+	if (rule->target_percent != rule->target_pattern || rule->percents[0] != rule->prerequisites[0])
+		return;
+
+	/* The suffix rule is the two suffixes together. */
+	memset(&name, 0, sizeof(name));
+	buffer_add_string(&name, rule->prerequisites[0] + 1);
+	buffer_add_string(&name, rule->target_pattern + 1);
+	built_in = target_lookup(name.text);
+	free(name.text);
+
+	/* Only a built-in one goes. */
+	if (built_in == NULL || !built_in->builtin)
+		return;
+	built_in->recipe = NULL;
+	built_in->builtin = 0;
+}
+
+/*
  * Copies prerequisite patterns into a pattern rule from an index on, and
  * returns how many they are.  As in add_prerequisites(), .WAIT among them
  * is not one: it marks the next to wait for those before it.
@@ -1100,6 +1317,7 @@ add_pattern_prerequisites(
 	char **names,
 	size_t count)
 {
+	char *pattern;
 	size_t index;
 	size_t added;
 	int wait;
@@ -1116,7 +1334,9 @@ add_pattern_prerequisites(
 		}
 
 		/* The pattern, carrying a .WAIT that came before it. */
-		rule->prerequisites[at + added] = make_strdup(names[index]);
+		pattern = make_strdup(names[index]);
+		rule->percents[at + added] = make_unquote_pattern(pattern);
+		rule->prerequisites[at + added] = pattern;
 		rule->waits[at + added] = wait;
 		wait = 0;
 		added++;
@@ -1252,7 +1472,7 @@ chain_rules(
 		compare = strcmp(rule->target_pattern, "%");
 		if (compare == 0 && specific && !rule->terminal)
 			continue;
-		matched = pattern_stem(rule->target_pattern, name, &stem, &directory);
+		matched = pattern_stem(rule->target_pattern, rule->target_percent, name, &stem, &directory);
 		if (!matched)
 			continue;
 
@@ -1266,7 +1486,7 @@ chain_rules(
 		step->name_count = rule->prerequisite_count + rule->order_only_count;
 		step->names = make_malloc((step->name_count + 1U) * sizeof(*step->names));
 		for (index = 0; index < step->name_count; index++)
-			step->names[index] = apply_stem(rule->prerequisites[index], stem, directory);
+			step->names[index] = apply_stem(rule->prerequisites[index], rule->percents[index], stem, directory);
 
 		/* It is a link of the chain when all of them can be had; what a :: rule needs must be there. */
 		link.outer = outer;
@@ -1476,7 +1696,7 @@ has_specific_rule(
 		compare = strcmp(rule->target_pattern, "%");
 		if (!present || compare == 0)
 			continue;
-		matched = pattern_stem(rule->target_pattern, name, &stem, &directory);
+		matched = pattern_stem(rule->target_pattern, rule->target_percent, name, &stem, &directory);
 		if (!matched)
 			continue;
 		free(stem);
@@ -1608,7 +1828,7 @@ try_pattern_rules(
 		present = target_has_recipe(rule->holder);
 		if (!present)
 			continue;
-		matched = pattern_stem(rule->target_pattern, target->name, &stem, &directory);
+		matched = pattern_stem(rule->target_pattern, rule->target_percent, target->name, &stem, &directory);
 		if (!matched)
 			continue;
 
@@ -1617,7 +1837,7 @@ try_pattern_rules(
 		names = make_malloc((total + 1U) * sizeof(*names));
 		usable = 1;
 		for (index = 0; index < total; index++) {
-			names[index] = apply_stem(rule->prerequisites[index], stem, directory);
+			names[index] = apply_stem(rule->prerequisites[index], rule->percents[index], stem, directory);
 			exists = ought_to_exist(names[index]);
 			if (!exists)
 				usable = 0;
@@ -1729,9 +1949,9 @@ group_pattern_targets(
 		/* As when a target is matched, a pattern with a slash takes the directory into its %. */
 		slash = strchr(other->target_pattern, '/');
 		if (slash != NULL) {
-			name = apply_stem(other->target_pattern, target->stem, "");
+			name = apply_stem(other->target_pattern, other->target_percent, target->stem, "");
 		} else {
-			name = apply_stem(other->target_pattern, stem, directory);
+			name = apply_stem(other->target_pattern, other->target_percent, stem, directory);
 		}
 
 		/* The target itself is in already. */
@@ -1771,7 +1991,7 @@ group_pattern_targets(
 }
 
 /*
- * Matches a name against a pattern with one %.  A pattern without a
+ * Matches a name against a pattern, given with its %.  A pattern without a
  * slash matches the file part of the name, and the directory part is
  * returned apart.  Returns 1 with the stem and the directory (both
  * allocated), or 0.
@@ -1779,11 +1999,11 @@ group_pattern_targets(
 static int
 pattern_stem(
 	const char *pattern,
+	const char *percent,
 	const char *name,
 	char **stem,
 	char **directory)
 {
-	const char *percent;
 	const char *base;
 	const char *slash;
 	size_t prefix_length;
@@ -1801,7 +2021,6 @@ pattern_stem(
 	}
 
 	/* The text before and after the %. */
-	percent = strchr(pattern, '%');
 	prefix_length = (size_t)(percent - pattern);
 	suffix_length = strlen(percent + 1);
 	length = strlen(base);
@@ -1827,17 +2046,16 @@ pattern_stem(
 static int
 static_stem(
 	const char *pattern,
+	const char *percent,
 	const char *name,
 	char **stem)
 {
-	const char *percent;
 	size_t prefix_length;
 	size_t suffix_length;
 	size_t length;
 	int compare;
 
 	/* The text before and after the % must start and end the name. */
-	percent = strchr(pattern, '%');
 	prefix_length = (size_t)(percent - pattern);
 	suffix_length = strlen(percent + 1);
 	length = strlen(name);
@@ -1855,20 +2073,19 @@ static_stem(
 	return 1;
 }
 
-/* Returns a prerequisite pattern with its % replaced by the stem, after the directory. */
+/* Returns a pattern with its %, if it has one, replaced by the stem, after the directory. */
 static char *
 apply_stem(
 	const char *pattern,
+	const char *percent,
 	const char *stem,
 	const char *directory)
 {
 	struct buffer name;
-	const char *percent;
 
 	/* The directory, then the pattern with the stem in place of %. */
 	memset(&name, 0, sizeof(name));
 	buffer_add_string(&name, directory);
-	percent = strchr(pattern, '%');
 	if (percent == NULL) {
 		buffer_add_string(&name, pattern);
 	} else {
@@ -2061,12 +2278,13 @@ search_directory(
 	return buffer_finish(&path);
 }
 
-/* Reports whether a name matches a vpath pattern (one % for any text; without %, the name itself). */
+/* Reports whether a name matches the pattern of a vpath directive (one % for any text; without %, the name itself). */
 static int
 vpath_matches(
-	const char *pattern,
+	const struct vpath_entry *entry,
 	const char *name)
 {
+	const char *pattern;
 	const char *percent;
 	size_t prefix_length;
 	size_t suffix_length;
@@ -2074,7 +2292,8 @@ vpath_matches(
 	int compare;
 
 	/* Without % the pattern is the name. */
-	percent = strchr(pattern, '%');
+	pattern = entry->text;
+	percent = entry->percent;
 	if (percent == NULL) {
 		compare = strcmp(pattern, name);
 		if (compare == 0)

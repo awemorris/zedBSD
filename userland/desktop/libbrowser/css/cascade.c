@@ -323,11 +323,13 @@ struct cascade_ancestor {
 /*
  * What cascade_author_decorates notes of a property: a revert took away all the page's values of it, or (else) the
  * layer whose values a revert-layer took away.  The layers are numbered from 1; the unlayered rules and the style
- * attribute have numbers of their own.
+ * attribute have numbers of their own, and the attributes that are presentational hints are below them all (in the
+ * inner-most tree).
  */
 #define CASCADE_REVERTED_ALL		0xffffffffU
 #define CASCADE_LAYER_UNLAYERED		0x40000000U
 #define CASCADE_LAYER_ATTRIBUTE		0x40000001U
+#define CASCADE_LAYER_HINT		(-1)
 
 /* Those of the values in them. */
 #define CASCADE_PSEUDO_VALUE \
@@ -758,6 +760,9 @@ struct css_engine {
 	/* The :has() of the sheets that can be traced (css_has_entry), found with the features. */
 	const struct css_has_entry **has_entries;
 	size_t has_entry_count;
+	/* The states of the user's doings (DOM_USER_*) the sheets' selectors name, and those named inside a :has(), found with the features. */
+	unsigned user_states;
+	unsigned has_user_states;
 	/* What the :has() mention, by name: a table of slots, each with the run of has_refs (numbers in has_entries) of the :has() that mention it, and which kinds of name there are at all (1 << CSS_HAS_*). */
 	struct cascade_has_slot *has_slots;
 	size_t has_slot_capacity;
@@ -976,6 +981,8 @@ struct cascade_match {
 	uint64_t order;
 	/* The declaration comes from a shadow tree (its sheet's, or its element's own style): that tree's root. */
 	int scoped;
+	/* The number from 1 of the match before it in the list that sets the same property, 0 for none (cascade_link_properties). */
+	uint32_t earlier;
 	const struct dom_node *tree;
 };
 
@@ -1166,7 +1173,10 @@ static int cascade_svg_drawn(const struct dom_element *element);
 static int cascade_img_shown(const struct dom_element *element, const struct css_style *kept, const struct css_style *style, int root, int pseudo_takes);
 static int cascade_svg_use(const struct dom_element *element);
 static unsigned cascade_change_scope(struct css_engine *engine, struct dom_element *element, int kind, const struct vm_string *attribute, struct dom_node *child, const struct vm_string *old_value);
-static void cascade_counted_mark(struct dom_element *element, unsigned features);
+static unsigned cascade_user_change(struct css_engine *engine, struct dom_element *element, unsigned features);
+static unsigned cascade_user_scope(struct css_engine *engine, struct dom_element *element, unsigned features);
+static void cascade_user_run(struct css_engine *engine, struct dom_element *element, const struct css_name_positions *positions, size_t start, size_t count, int deep, unsigned *bits, struct cascade_name_subjects *below, struct cascade_name_subjects *after);
+static int cascade_counted_mark(struct dom_element *element, unsigned features);
 static void cascade_form_mark(struct css_engine *engine, struct dom_element *element, int kind, const struct vm_string *attribute, struct dom_node *child, const struct vm_string *old_value);
 static void cascade_form_ids(struct css_engine *engine, struct cascade_validity_pass *validity, struct dom_element *element, int kind, const struct vm_string *attribute, struct dom_node *child, const struct vm_string *old_value);
 static int cascade_form_id_below(struct dom_node *root, const struct vm_string *id);
@@ -1186,6 +1196,9 @@ static int cascade_validity(struct css_engine *engine, struct dom_element *eleme
 static struct cascade_validity_memo *cascade_validity_kept(struct css_engine *engine, const struct dom_element *element);
 static int cascade_control_validity(struct css_engine *engine, struct dom_element *element);
 static int cascade_has_index_build(struct css_engine *engine);
+struct cascade_has_word;
+static int cascade_name_may_match(struct css_engine *engine, const struct dom_element *element, const struct css_compound *compound, int is_class, const struct cascade_has_word *changed, size_t changed_count);
+static int cascade_has_user_may(struct css_engine *engine, const struct dom_element *element, const struct css_selector *selectors, size_t count, const struct css_compound *outer, unsigned states);
 static int cascade_has_mark(struct css_engine *engine, const struct css_has_entry *entry, struct dom_element *start, int children, struct dom_node *child, unsigned bits, size_t *budget);
 static int cascade_has_invalidate(struct css_engine *engine, struct dom_element *element, int kind, const struct vm_string *attribute, struct dom_node *child, const struct vm_string *old_value);
 static int cascade_children_mark(struct dom_element *element, struct dom_node *child, unsigned features);
@@ -1278,6 +1291,7 @@ static int cascade_style_passes_same(const struct css_style *kept, const struct 
 static void cascade_name_note(unsigned *bits, unsigned position, struct vm_string *subject, int deep, struct cascade_name_subjects *below, struct cascade_name_subjects *after);
 static void cascade_name_walks(struct css_engine *engine, struct dom_element *element, unsigned *bits, const struct cascade_name_subjects *below, const struct cascade_name_subjects *after);
 static struct cascade_name_walk *cascade_name_walk_find(struct css_engine *engine, const struct dom_element *element, uint32_t shape);
+static int cascade_name_walked_above(struct css_engine *engine, const struct dom_element *element, uint32_t shape, const struct cascade_name_subjects *subjects);
 static struct cascade_name_walk *cascade_name_walk_make(struct css_engine *engine, const struct dom_element *element, uint32_t shape);
 static int cascade_name_known(const struct cascade_name_subjects *subjects, const struct cascade_name_subjects *walked);
 static int cascade_drop_slotted(struct css_engine *engine, struct dom_node *node, unsigned scope);
@@ -1367,6 +1381,7 @@ static int cascade_length_add(struct css_calc_holder *holder, const struct css_l
 static const struct css_shape *cascade_animation_shape(struct css_engine *engine, const struct css_shape *a, const struct css_shape *b, float share, int add);
 static int cascade_background_places_only(const struct css_background_more *kept, const struct css_background_more *more);
 static int cascade_border_image_gradient_only(const struct css_border_image *kept, const struct css_border_image *image);
+static int cascade_painted_reads_same(const struct css_style *kept, const struct css_style *style);
 
 /*
  * Whether a script reads a style without the animation filters and tracks
@@ -2935,7 +2950,17 @@ cascade_top_layer_held(
 	const struct dom_element *element,
 	struct css_style *style)
 {
-	if (!dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_DIALOG) || style->position != CSS_POSITION_ABSOLUTE)
+	int dialog;
+
+	/* What the author's style leaves in the flow is out of it, as any element of the top layer is. */
+	if (style->position != CSS_POSITION_ABSOLUTE && style->position != CSS_POSITION_FIXED) {
+		style->position = CSS_POSITION_ABSOLUTE;
+		return;
+	}
+
+	/* Only a dialog left absolute is shown fixed, as a modal one is. */
+	dialog = dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_DIALOG);
+	if (!dialog || style->position != CSS_POSITION_ABSOLUTE)
 		return;
 	style->position = CSS_POSITION_FIXED;
 	if (style->offset[CSS_TOP].unit == CSS_UNIT_AUTO && style->offset[CSS_BOTTOM].unit == CSS_UNIT_AUTO) {
@@ -3753,9 +3778,9 @@ css_style_makes_context(
  * the corner radii, the box shadows and the opacity, the place
  * of a replaced element's content, the text decoration's color, and the custom properties
  * with them (they reach a box only through the properties that use them);
- * and the transform of an element that has one in both (the transform moves
- * the box and what is in it, and scales a box with nothing inside, after
- * everything is laid out: layout_box_patch_paint does that again).  An
+ * and the transform of an element that has one in both (its translation moves
+ * the box and what is in it after everything is laid out, which
+ * layout_box_patch_paint does again, and the rest of it is painted).  An
  * element with rules for a pseudo-element that makes a box of it (whose
  * style comes from the element's) takes such a change only when that style
  * stays as it was: the element is not the document's root (root: the only
@@ -3804,17 +3829,10 @@ css_style_paint_only(
 			return 0;
 	}
 
-	/* What the layout reads of them: whether there is a background or a shadow, and whether the box makes a stacking context. */
-	if (((kept->background_color >> 24) != 0) != ((style->background_color >> 24) != 0) ||
-	    (kept->outline_width > 0.0f) != (style->outline_width > 0.0f)) {
-		if (style->display == CSS_DISPLAY_INLINE || style->display == CSS_DISPLAY_CONTENTS)
-			return 0;
-	}
-	if ((kept->shadow_count != 0) != (style->shadow_count != 0))
+	/* What the layout reads of them, and whether the box makes a stacking context. */
+	if (!cascade_painted_reads_same(kept, style))
 		return 0;
 	if (css_style_makes_context(kept, 1) != css_style_makes_context(style, 1))
-		return 0;
-	if (style->shape_outside != NULL && memcmp(kept->radius, style->radius, sizeof(style->radius)) != 0)
 		return 0;
 
 	/* The new style with the kept one's values of those properties is the kept one (copied whole, so that what the fields leave between them is compared as it is). */
@@ -3879,6 +3897,74 @@ css_style_paint_only(
 		mixed.transform_own = kept->transform_own;
 	}
 	return memcmp(&mixed, kept, sizeof(mixed)) == 0;
+}
+
+/*
+ * Tells whether the layout reads the same of what is only painted in two styles: whether an inline box has a background color
+ * and an outline, whether there is a shadow, and the radii a shape-outside may be made of.
+ */
+static int
+cascade_painted_reads_same(
+	const struct css_style *kept,
+	const struct css_style *style)
+{
+	int compared;
+
+	/* An inline box is decorated or not by its background color and its outline. */
+	if (((kept->background_color >> 24) != 0) != ((style->background_color >> 24) != 0) ||
+	    (kept->outline_width > 0.0f) != (style->outline_width > 0.0f)) {
+		if (style->display == CSS_DISPLAY_INLINE || style->display == CSS_DISPLAY_CONTENTS)
+			return 0;
+	}
+
+	/* Whether there is a shadow. */
+	if ((kept->shadow_count != 0) != (style->shadow_count != 0))
+		return 0;
+
+	/* The radii, where a shape may be made of them. */
+	if (style->shape_outside == NULL)
+		return 1;
+	compared = memcmp(kept->radius, style->radius, sizeof(style->radius));
+	if (compared != 0)
+		return 0;
+
+	/* All of it is the same. */
+	return 1;
+}
+
+/*
+ * Tells whether the box of a pseudo-element, made of the style kept, can take a new style of it without a layout when its motions
+ * move only properties that are only painted (css_motions_pseudo_moves tells it, and the values that are not painted are then the
+ * same): what the layout reads of those is the same, and the background differs only in its color, in the places and sizes of its
+ * layers and in the gradients of the layers that have one in both, as css_style_paint_only lets an element's.  The stacking
+ * context is told of the box (layout_box_paint_patchable), as kept is a style the layout may have written.
+ */
+int
+css_style_paint_fits(
+	const struct css_style *kept,
+	const struct css_style *style)
+{
+	int same;
+
+	/* What the layout reads of the painted values. */
+	same = cascade_painted_reads_same(kept, style);
+	if (!same)
+		return 0;
+
+	/* The first layer: its image with the resolution it is shown at, and how it is drawn. */
+	if (kept->background_image != style->background_image || (kept->background_gradient != NULL) != (style->background_gradient != NULL))
+		return 0;
+	if (kept->background_density != style->background_density)
+		return 0;
+	if (kept->background_repeat != style->background_repeat || kept->background_clip != style->background_clip ||
+	    kept->background_attachment != style->background_attachment)
+		return 0;
+
+	/* The lists of the layers. */
+	if (kept->background_more == NULL || style->background_more == NULL)
+		return kept->background_more == style->background_more;
+	same = cascade_background_places_only(kept->background_more, style->background_more);
+	return same;
 }
 
 /*
@@ -4697,6 +4783,10 @@ cascade_compute_painted(
 	if (error == 0)
 		style->overlay = pseudo == CSS_PSEUDO_ELEMENT_NONE && element->popover_open != 0;
 
+	/* One in the top layer is out of the flow: absolutely positioned unless it is fixed. */
+	if (error == 0 && style->overlay != 0 && style->position != CSS_POSITION_FIXED)
+		style->position = CSS_POSITION_ABSOLUTE;
+
 	/* Inert below an inert element, and from an HTML element's own inert attribute. */
 	if (error == 0)
 		style->inert = (parent != NULL && parent->inert != 0) ||
@@ -4802,23 +4892,153 @@ cascade_line_pixels(const struct css_style *style)
 	return style->font_size * 1.2f;
 }
 
-/* The declaration to apply for a match: a revert of an author declaration is the user agent's winning declaration of the property. */
-static const struct css_declaration *
-cascade_reverted(
+/*
+ * The layer a declaration of the page is in, as revert-layer counts them: a later one is more, whatever the importance (the weights
+ * of the important ones run the other way), and the style attribute's is above them all.
+ */
+static uint32_t
+cascade_match_layer(
+	const struct cascade_match *match)
+{
+	/* The style attribute. */
+	if (match->specificity == 0xffffffffU)
+		return CASCADE_LAYER_ATTRIBUTE;
+
+	/* A rule's layer, the important ones' weights turned round. */
+	if (match->rank == RANK_AUTHOR_IMPORTANT)
+		return CASCADE_LAYER_UNLAYERED - match->layer;
+	return match->layer;
+}
+
+/* Tells whether a declaration of the page is a revert or a revert-layer, whose value is that of a declaration below it. */
+static int
+cascade_reverts(
+	const struct cascade_match *match)
+{
+	/* The user agent's sheet has none. */
+	if (match->declaration->value.kind != CSS_VALUE_UNSET || match->declaration->value.keyword == 0)
+		return 0;
+	return match->rank == RANK_AUTHOR || match->rank == RANK_AUTHOR_IMPORTANT;
+}
+
+/* Tells whether a declaration is one a revert or a revert-layer goes down to: the user agent's, or for a revert-layer one of a layer below. */
+static int
+cascade_reverts_to(
+	const struct cascade_match *match,
+	const struct cascade_match *below)
+{
+	/* The user agent's is below all of the page's. */
+	if (below->rank == RANK_USER_AGENT)
+		return 1;
+	if (match->declaration->value.keyword == 1)
+		return 0;
+
+	/* An inner tree's layers are below the outer one's. */
+	if (below->scoped != match->scoped)
+		return below->scoped;
+	return cascade_match_layer(below) < cascade_match_layer(match);
+}
+
+/*
+ * Links each match of a sorted list to the one before it that sets the same property, by its name or by the flow-relative one that
+ * stands for it in the style's final flow.  cascade_reverted_linked then need not search the whole list for each declaration.
+ */
+static void
+cascade_link_properties(
+	const struct css_style *style,
+	struct cascade_match *matches,
+	size_t count)
+{
+	uint32_t last[CSS_PROP_COUNT];
+	size_t index;
+	int property;
+
+	/* No property has been met yet. */
+	memset(last, 0, sizeof(last));
+
+	/* Links the matches in cascade order. */
+	for (index = 0; index < count; index++) {
+		/* Custom properties are not longhands of the list, and have no links. */
+		matches[index].earlier = 0U;
+		property = cascade_margin_property(matches[index].declaration->property, style->writing_mode, style->direction, style->writing_sideways);
+		if (property < 0 || property >= CSS_PROP_COUNT)
+			continue;
+
+		/* The match met last for the property is the one before this. */
+		matches[index].earlier = last[property];
+		last[property] = (uint32_t)index + 1U;
+	}
+}
+
+/* The match whose declaration is applied for a match, as cascade_reverted tells it, by the links of cascade_link_properties. */
+static const struct cascade_match *
+cascade_reverted_linked(
 	const struct cascade_match *matches,
 	size_t index)
 {
-	const struct css_declaration *declaration;
-	size_t earlier;
+	const struct cascade_match *match;
+	uint32_t earlier;
 
-	declaration = matches[index].declaration;
-	if (declaration->value.kind != CSS_VALUE_UNSET || declaration->value.keyword != 1 || matches[index].rank != RANK_AUTHOR)
-		return declaration;
-	for (earlier = index; earlier > 0; earlier--) {
-		if (matches[earlier - 1U].rank == RANK_USER_AGENT && matches[earlier - 1U].declaration->property == declaration->property)
-			return matches[earlier - 1U].declaration;
+	/* Nearly every declaration has a value of its own (a list with no other kind has no links). */
+	match = &matches[index];
+	if (!cascade_reverts(match))
+		return match;
+
+	/* Goes down the matches of the property, on from another revert-layer or revert that wins there. */
+	for (earlier = match->earlier; earlier != 0U; earlier = matches[earlier - 1U].earlier) {
+		if (!cascade_reverts_to(match, &matches[earlier - 1U]))
+			continue;
+		match = &matches[earlier - 1U];
+		if (!cascade_reverts(match))
+			return match;
 	}
-	return declaration;
+
+	/* Nothing below sets the property. */
+	return match;
+}
+
+/*
+ * The match whose declaration is applied for a match: itself, or for a revert or a revert-layer the winning one of those it goes
+ * down to that set the same property, by its name or by the flow-relative one that stands for it.  With none there, the keyword is
+ * left, which is applied as unset.  It searches the list, for the few properties computed before the matches are linked.
+ */
+static const struct cascade_match *
+cascade_reverted(
+	const struct css_style *style,
+	const struct cascade_match *matches,
+	size_t index)
+{
+	const struct cascade_match *match;
+	int property;
+	int other;
+
+	/* Nearly every declaration has a value of its own. */
+	match = &matches[index];
+	if (!cascade_reverts(match))
+		return match;
+
+	/* Goes down the list, on from another revert-layer or revert that wins there. */
+	property = cascade_margin_property(match->declaration->property, style->writing_mode, style->direction, style->writing_sideways);
+	for (; index > 0; index--) {
+		if (!cascade_reverts_to(match, &matches[index - 1U]))
+			continue;
+
+		/* The property it sets, which one that still waits for var() names apart. */
+		other = matches[index - 1U].declaration->property;
+		if (other == CSS_PROP_PENDING)
+			other = matches[index - 1U].declaration->pending_property;
+		other = cascade_margin_property(other, style->writing_mode, style->direction, style->writing_sideways);
+		if (other != property)
+			continue;
+
+		/* Its value stands, unless it goes further down itself. */
+		match = &matches[index - 1U];
+		if (!cascade_reverts(match))
+			return match;
+	}
+
+	/* Nothing below sets the property. */
+	return match;
 }
 
 /*
@@ -4961,14 +5181,8 @@ cascade_author_decorates(
 		/* A flow-relative property is the physical one it stands for. */
 		property = cascade_margin_property(match->declaration->property, style->writing_mode, style->direction, style->writing_sideways);
 
-		/* Takes the declaration's layer; the weights of the important ones run the other way. */
-		layer = match->layer;
-		if (match->rank == RANK_AUTHOR_IMPORTANT)
-			layer = CASCADE_LAYER_UNLAYERED - match->layer;
-		if (match->specificity == 0xffffffffU)
-			layer = CASCADE_LAYER_ATTRIBUTE;
-
 		/* One a revert or a revert-layer above it took away gives nothing. */
+		layer = cascade_match_layer(match);
 		if (reverted[property] == CASCADE_REVERTED_ALL || reverted[property] == layer)
 			continue;
 
@@ -5002,10 +5216,12 @@ cascade_compute(
 {
 	struct css_transform_op pending;
 	struct cascade_match *matches;
+	const struct cascade_match *applied;
 	struct wb_vector list;
 	struct wb_arena scratch;
 	unsigned char held[(CSS_PROP_COUNT + 7) / 8 <= CSS_STYLE_HELD_BYTES ? (CSS_PROP_COUNT + 7) / 8 : -1];
 	int any_held;
+	int reverts;
 	int inside;
 	int decorates;
 	int key;
@@ -5283,11 +5499,11 @@ cascade_compute(
 		    matches[index].declaration->property == CSS_PROP_TRANSITION_DELAY)
 			font_compared = 1;
 		if (matches[index].declaration->property == CSS_PROP_FONT_SIZE)
-			font_size = cascade_reverted(matches, index);
+			font_size = cascade_reverted(style, matches, index)->declaration;
 		if (matches[index].declaration->property == CSS_PROP_FONT_FAMILY)
-			font_family = cascade_reverted(matches, index);
+			font_family = cascade_reverted(style, matches, index)->declaration;
 		if (matches[index].declaration->property == CSS_PROP_LINE_HEIGHT)
-			line_height = cascade_reverted(matches, index);
+			line_height = cascade_reverted(style, matches, index)->declaration;
 	}
 
 	/*
@@ -5386,23 +5602,40 @@ cascade_compute(
 		return error;
 	}
 
-	/* The final inherited flow determines which physical edge every logical margin uses. */
+	/*
+	 * The final inherited flow determines which physical edge every logical margin uses.  The user agent's sheet sets it only for
+	 * the dir attribute, which other browsers take as the page's hint: a revert passes it by, and a revert-layer does not.
+	 */
 	for (index = 0; index < list.count; index++) {
-		if (matches[index].declaration->property == CSS_PROP_WRITING_MODE ||
-		    matches[index].declaration->property == CSS_PROP_DIRECTION)
-			cascade_apply(engine, style, parent, matches[index].declaration);
+		if (matches[index].declaration->property != CSS_PROP_WRITING_MODE &&
+		    matches[index].declaration->property != CSS_PROP_DIRECTION)
+			continue;
+		applied = &matches[index];
+		if (applied->declaration->value.keyword != 1)
+			applied = cascade_reverted(style, matches, index);
+		cascade_apply(engine, style, parent, applied->declaration);
 	}
 
 	/* An animation does not move a property an !important declaration sets (those come after the animations in the cascade). */
 	memset(held, 0, sizeof(held));
 	any_held = 0;
+	reverts = 0;
 	for (index = 0; index < list.count; index++) {
+		/* Notes whether some declaration takes the value of another below it. */
+		if (cascade_reverts(&matches[index]))
+			reverts = 1;
+
+		/* Notes the property an !important declaration holds. */
 		key = cascade_animation_held_key(style, matches[index].declaration->property);
 		if (!matches[index].declaration->important || key < 0)
 			continue;
 		held[key / 8] |= (unsigned char)(1U << (key % 8));
 		any_held = 1;
 	}
+
+	/* The declarations of a property are linked for those that go down to one below. */
+	if (reverts)
+		cascade_link_properties(style, matches, list.count);
 
 	/* Then every other declaration in order, the later winning. */
 	for (index = 0; index < list.count; index++) {
@@ -5415,14 +5648,15 @@ cascade_compute(
 		if (matches[index].declaration->property == CSS_PROP_WRITING_MODE ||
 		    matches[index].declaration->property == CSS_PROP_DIRECTION)
 			continue;
-		engine->work.apply_tree = matches[index].tree;
-		cascade_apply(engine, style, parent, cascade_reverted(matches, index));
+		applied = cascade_reverted_linked(matches, index);
+		engine->work.apply_tree = applied->tree;
+		cascade_apply(engine, style, parent, applied->declaration);
 		engine->work.apply_tree = NULL;
 
 		/* View transition names and classes belong to the tree they are declared in: a shadow tree's are not the document's. */
-		if (matches[index].scoped && matches[index].declaration->property == CSS_PROP_VIEW_TRANSITION_NAME)
+		if (applied->scoped && applied->declaration->property == CSS_PROP_VIEW_TRANSITION_NAME)
 			style->view_transition_name = NULL;
-		if (matches[index].scoped && matches[index].declaration->property == CSS_PROP_VIEW_TRANSITION_CLASS)
+		if (applied->scoped && applied->declaration->property == CSS_PROP_VIEW_TRANSITION_CLASS)
 			style->view_transition_class = NULL;
 	}
 
@@ -5575,10 +5809,10 @@ cascade_compute(
 	    (style->writing_mode != parent->writing_mode || style->writing_sideways != parent->writing_sideways))
 		style->display = CSS_DISPLAY_INLINE_BLOCK;
 
-	/* A progress bar or a meter that would be an inline box is an inline block, and one with no box of its own is not shown. */
+	/* A progress bar or a meter that would be an inline box is an inline block (unless its appearance is none), and one with no box of its own is not shown. */
 	if (pseudo == CSS_PSEUDO_ELEMENT_NONE && element->ns == DOM_NS_HTML &&
 	    (element->tag == DOM_TAG_PROGRESS || element->tag == DOM_TAG_METER)) {
-		if (style->display == CSS_DISPLAY_INLINE)
+		if (style->display == CSS_DISPLAY_INLINE && style->appearance != CSS_APPEARANCE_NONE)
 			style->display = CSS_DISPLAY_INLINE_BLOCK;
 		else if (style->display == CSS_DISPLAY_CONTENTS)
 			style->display = CSS_DISPLAY_NONE;
@@ -6813,7 +7047,7 @@ cascade_hint_add(
 			return error;
 		if (error != 0)
 			continue;
-		error = cascade_add_declarations(matches, declarations, count, CSS_ORIGIN_AUTHOR, 0, CASCADE_UNSCOPED, 0, order, 0);
+		error = cascade_add_declarations(matches, declarations, count, CSS_ORIGIN_AUTHOR, 0, CASCADE_UNSCOPED, CASCADE_LAYER_HINT, order, NULL);
 		if (error != 0)
 			return error;
 		order += count;
@@ -8330,6 +8564,7 @@ cascade_add_declarations(
 	/* Each declaration with its rank. */
 	for (index = 0; index < count; index++) {
 		match.scoped = tree != NULL;
+		match.earlier = 0U;
 		match.tree = tree;
 		match.declaration = &declarations[index];
 		match.specificity = specificity;
@@ -8337,6 +8572,12 @@ cascade_add_declarations(
 		match.layer = layer != 0 ? (uint32_t)layer : 0x40000000U;
 		if (declarations[index].important)
 			match.layer = layer != 0 ? 0x40000000U - (uint32_t)layer : 0U;
+
+		/* A hint is below all the page's rules, those of the inner trees too. */
+		if (layer == CASCADE_LAYER_HINT) {
+			match.scoped = 1;
+			match.layer = 0U;
+		}
 		match.order = order + (uint64_t)index;
 		if (origin == CSS_ORIGIN_USER_AGENT) {
 			match.rank = RANK_USER_AGENT;
@@ -10565,7 +10806,7 @@ cascade_color_scheme_early(
 			winner = index;
 	}
 	if (winner < count) {
-		declaration = cascade_reverted(matches, winner);
+		declaration = cascade_reverted(style, matches, winner)->declaration;
 		if (declaration->property != CSS_PROP_PENDING) {
 			cascade_apply(engine, style, parent, declaration);
 		} else {
@@ -12046,6 +12287,13 @@ cascade_pseudo_class(
 	case CSS_PSEUDO_HOST_FN:
 	case CSS_PSEUDO_HOST_CONTEXT:
 		return cascade_host_matches(engine, element, simple);
+	case CSS_PSEUDO_HOVER:
+	case CSS_PSEUDO_ACTIVE:
+	case CSS_PSEUDO_FOCUS:
+	case CSS_PSEUDO_FOCUS_VISIBLE:
+	case CSS_PSEUDO_FOCUS_WITHIN:
+		/* The states the page gave the element. */
+		return (element->user_state & css_index_user_state(simple->pseudo)) != 0U;
 	case CSS_PSEUDO_FIRST_CHILD:
 		if (element == engine->work.copy_root)
 			return 1;
@@ -13509,6 +13757,8 @@ cascade_features(
 	engine->has_refs = NULL;
 	engine->has_slot_capacity = 0;
 	engine->has_kinds = 0U;
+	engine->user_states = 0U;
+	engine->has_user_states = 0U;
 	total = 0;
 
 	/* Counts the :has() the sheets have. */
@@ -13527,6 +13777,10 @@ cascade_features(
 		if (entry->sheet->origin == CSS_ORIGIN_USER_AGENT && (part & CASCADE_FEATURE_STRUCTURE) != 0U)
 			part = (part & ~CASCADE_FEATURE_STRUCTURE) | CASCADE_FEATURE_UA_STRUCTURE;
 		features |= part;
+
+		/* The states of the user's doings it names. */
+		engine->user_states |= entry->sheet->user_states;
+		engine->has_user_states |= entry->sheet->has_user_states;
 	}
 
 	/* Too many to trace one by one, or no room to list them: any change is a change of every :has(). */
@@ -13556,6 +13810,16 @@ cascade_features(
 	engine->features = features;
 	engine->features_valid = 1;
 	return features;
+}
+
+/* The states of the user's doings (DOM_USER_*) the engine's sheets name. */
+unsigned
+css_engine_user_states(
+	struct css_engine *engine)
+{
+	/* Found with the features of the sheets. */
+	(void)cascade_features(engine);
+	return engine->user_states;
 }
 
 /*
@@ -13589,6 +13853,9 @@ cascade_features(
  * for none, NULL when it is not known), child the node that came in or went
  * out of the element for DOM_CHANGE_CHILDREN (NULL when it is not known).
  * It reads the strings and allocates none, so nothing is collected under it.
+ * A change of the states of the user's doings (DOM_CHANGE_USER, those in the
+ * document's user_changing) is told by the selectors that name them
+ * (cascade_user_change).
  */
 unsigned
 css_engine_change_scope(
@@ -13657,13 +13924,17 @@ cascade_change_scope(
 	int details;
 	int quiet;
 
-	/* A :has() that cannot be traced can be changed by anything. */
+	/* A state of the user's doings is told by the selectors that name it, apart from the rest. */
 	features = cascade_features(engine);
+	if (kind == DOM_CHANGE_USER)
+		return cascade_user_change(engine, element, features);
+
+	/* A :has() that cannot be traced can be changed by anything. */
 	if ((features & CASCADE_FEATURE_HAS_NESTED) != 0U)
 		return CSS_RESTYLE_ALL;
 
 	/* The siblings of the element, when they were counted by a selector (:nth-child(of S)). */
-	cascade_counted_mark(element, features);
+	(void)cascade_counted_mark(element, features);
 
 	/* What the controls of a form tell of each other (the default button, a group of radio buttons) is looked at from the elements in it. */
 	if ((features & CASCADE_FEATURE_FORM) != 0U) {
@@ -13760,8 +14031,9 @@ cascade_change_scope(
  * Marks for a new style the siblings of an element that changed, by selectors that count by a selector (:nth-child(of S)): the
  * change can change whether S matches the element, and so the places of its siblings, when they were counted so
  * (DOM_NODE_PLACE_OF on the parent).  A change of an element above it reaches it, and them, through the subtree it restyles.
+ * Returns 1 when something was marked.
  */
-static void
+static int
 cascade_counted_mark(
 	struct dom_element *element,
 	unsigned features)
@@ -13771,13 +14043,57 @@ cascade_counted_mark(
 	/* Only where the siblings were counted so. */
 	parent = element->node.parent;
 	if ((features & CASCADE_FEATURE_NTH_OF) == 0U || parent == NULL || (parent->flags & DOM_NODE_PLACE_OF) == 0U)
-		return;
+		return 0;
 
 	/* The siblings at the top of a shadow tree are marked through its host. */
 	if (dom_shadow_host(parent) != NULL)
 		parent = &dom_shadow_host(parent)->node;
-	if (parent->type == DOM_ELEMENT)
-		dom_changes_mark_style(parent, DOM_CHANGED_STYLE_SUBTREE);
+	if (parent->type != DOM_ELEMENT)
+		return 0;
+
+	/* Succeeded: the siblings are marked through their parent. */
+	dom_changes_mark_style(parent, DOM_CHANGED_STYLE_SUBTREE);
+	return 1;
+}
+
+/*
+ * What a change of the states of the user's doings in the document's user_changing restyles: the siblings an element counted by
+ * them moves, the elements a :has() that reads them is asked of, and what the selectors that name them reach.  No form, validity
+ * or direction reads them.  With CSS_RESTYLE_MARKED in the answer, elements other than this one were marked.
+ */
+static unsigned
+cascade_user_change(
+	struct css_engine *engine,
+	struct dom_element *element,
+	unsigned features)
+{
+	unsigned changing;
+	unsigned scope;
+	int marked;
+	int error;
+
+	/* A :has() that cannot be traced and reads one of them can be changed by it anywhere. */
+	changing = element->node.document->user_changing;
+	if ((features & CASCADE_FEATURE_HAS_NESTED) != 0U && (engine->has_user_states & changing) != 0U)
+		return CSS_RESTYLE_ALL;
+
+	/* The siblings of the element, when they were counted by a selector (:nth-child(of S)). */
+	scope = CSS_RESTYLE_NONE;
+	marked = cascade_counted_mark(element, features);
+	if (marked)
+		scope |= CSS_RESTYLE_MARKED;
+
+	/* The elements a :has() that reads them is asked of (more than the budget has: every style). */
+	if (engine->has_entry_count != 0 && (engine->has_user_states & changing) != 0U) {
+		error = cascade_has_invalidate(engine, element, DOM_CHANGE_USER, NULL, NULL, NULL);
+		if (error != 0)
+			return CSS_RESTYLE_ALL;
+		scope |= CSS_RESTYLE_MARKED;
+	}
+
+	/* What the selectors that name them reach. */
+	scope |= cascade_user_scope(engine, element, features);
+	return scope;
 }
 
 /*
@@ -14137,7 +14453,7 @@ cascade_pseudos_restyle(
 
 	/* Its siblings, counted by a selector (:nth-child(of S)). */
 	features = cascade_features(engine);
-	cascade_counted_mark(element, features);
+	(void)cascade_counted_mark(element, features);
 
 	/* What the positions of the pseudo-classes reach (not told: everything below it and after it). */
 	if (cascade_pseudos_scope(engine, element, pseudos, features, &scope) != 0)
@@ -15468,6 +15784,7 @@ cascade_has_invalidate(
 	struct cascade_has_change change;
 	const struct css_has_entry *entry;
 	const struct dom_attribute *record;
+	unsigned changing;
 	unsigned bits;
 	size_t budget;
 	size_t old_count;
@@ -15478,6 +15795,7 @@ cascade_has_invalidate(
 	int children;
 	int child_known;
 	int child_type;
+	int may;
 	int error;
 
 	/* Every style is to be computed again already: no mark means more. */
@@ -15564,6 +15882,14 @@ cascade_has_invalidate(
 			/* The pseudo-classes of it read attributes that cannot be listed. */
 			hit[index] = (entry->flags & CSS_HAS_ANYATTR) != 0U;
 			break;
+		case DOM_CHANGE_USER:
+			/* One whose arguments read a state that came or went of an element the one that changed can be. */
+			changing = element->node.document->user_changing;
+			if ((entry->user_states & changing) != 0U) {
+				may = cascade_has_user_may(engine, element, entry->has->arguments, entry->has->argument_count, NULL, changing);
+				hit[index] = (unsigned char)may;
+			}
+			break;
 		default:
 			hit[index] = 1;
 			break;
@@ -15614,6 +15940,72 @@ cascade_has_invalidate(
 		    (entry->flags & CSS_HAS_ANCHOR_ALONE) != 0U ? bits & ~DOM_CHANGED_STYLE_SIBLINGS : bits, &budget);
 		if (error != 0)
 			return error;
+	}
+	return 0;
+}
+
+/*
+ * Tells whether a changed state of an element (states, DOM_USER_*) can change what the arguments of a :has() match: a compound
+ * that names one of them, at any depth, that the element can match (for the last compound of an argument of an :is() or :not(),
+ * the compound around it, outer, too).  The arguments of another pseudo-class (:nth-child(of S)) are about another element.
+ */
+static int
+cascade_has_user_may(
+	struct css_engine *engine,
+	const struct dom_element *element,
+	const struct css_selector *selectors,
+	size_t count,
+	const struct css_compound *outer,
+	unsigned states)
+{
+	const struct css_compound *compound;
+	const struct css_compound *around;
+	const struct css_simple *simple;
+	unsigned state;
+	size_t selector;
+	size_t index;
+	size_t at;
+	int reads;
+	int may;
+
+	/* Each compound of each argument. */
+	for (selector = 0; selector < count; selector++) {
+		for (index = 0; index < selectors[selector].count; index++) {
+			compound = &selectors[selector].compounds[index];
+
+			/* The states it names itself, and those its arguments name. */
+			reads = 0;
+			for (at = 0; at < compound->count; at++) {
+				simple = &compound->simples[at];
+				state = 0U;
+				around = NULL;
+				if (simple->kind == CSS_SIMPLE_PSEUDO_CLASS) {
+					state = css_index_user_state(simple->pseudo);
+					if (simple->pseudo == CSS_PSEUDO_IS || simple->pseudo == CSS_PSEUDO_NOT)
+						around = compound;
+				}
+				if ((state & states) != 0U)
+					reads = 1;
+
+				/* An argument that reads one of them of an element this one can be. */
+				if (simple->argument_count != 0) {
+					may = cascade_has_user_may(engine, element, simple->arguments, simple->argument_count, around, states);
+					if (may)
+						return 1;
+				}
+			}
+
+			/* A compound that names none of them asks nothing of the change. */
+			if (!reads)
+				continue;
+
+			/* The element can be the one this compound reads it of (the last one with the compound around it). */
+			may = cascade_name_may_match(engine, element, compound, 1, NULL, 0);
+			if (may && outer != NULL && index + 1U == selectors[selector].count)
+				may = cascade_name_may_match(engine, element, outer, 1, NULL, 0);
+			if (may)
+				return 1;
+		}
 	}
 	return 0;
 }
@@ -17437,8 +17829,8 @@ cascade_apply(
 	value = &declaration->value;
 	property = cascade_margin_property(declaration->property, style->writing_mode, style->direction, style->writing_sideways);
 
-	/* An outline-style the declarations set, other than a revert to the user agent's, replaces the focus ring. */
-	if (property == CSS_PROP_OUTLINE_STYLE && !(value->kind == CSS_VALUE_UNSET && value->keyword == 1))
+	/* An outline-style the declarations set, other than a revert or a revert-layer that nothing below answers, replaces the focus ring. */
+	if (property == CSS_PROP_OUTLINE_STYLE && !(value->kind == CSS_VALUE_UNSET && value->keyword != 0))
 		style->outline_style_declared = 1;
 
 	if (value->kind == CSS_VALUE_INHERIT || value->kind == CSS_VALUE_UNSET) {
@@ -17554,6 +17946,10 @@ cascade_apply(
 			style->outline_width = 3.0f * engine->work.zoom_eff;
 		if (property == CSS_PROP_COLUMN_RULE_WIDTH)
 			style->column_rule_width = 3.0f * engine->work.zoom_eff;
+
+		/* The initial appearance is none: that of a control is the user agent's, which only a revert brings back. */
+		if (property == CSS_PROP_APPEARANCE && value->keyword == 0)
+			style->appearance = CSS_APPEARANCE_NONE;
 
 		/* The initial family is the UA's default, the serif generic. */
 		if (property == CSS_PROP_FONT_FAMILY) {
@@ -19878,15 +20274,19 @@ css_animation_is_off(void)
 /*
  * Forbids (1) or allows (0) the calling thread to compute styles: a thread
  * that only lays out a tree's subtrees forbids it, and an assertion stops a
- * compute on it.
+ * compute on it.  Reports what it was, to be put back.
  */
-void
+int
 css_compute_forbid(
 	int forbid)
 {
+	int before;
+
+	before = cascade_compute_forbidden;
 	cascade_compute_forbidden = 0;
 	if (forbid)
 		cascade_compute_forbidden = 1;
+	return before;
 }
 
 /* Where the item of the text of a comma-separated list that an index falls on starts (the list repeats from its start; leading spaces skipped). */
@@ -20582,7 +20982,43 @@ cascade_animation_given_mask(
 	}
 }
 
-/* Tells whether an @keyframes rule sets a property that is not the transform (translate, scale, rotate) or the opacity. */
+/* Tells whether a property a keyframe gives is one that is only painted, which a pseudo-element's box can take (css_style_paint_fits tells of the values). */
+static int
+cascade_animation_painted(
+	int property)
+{
+	/* The background's layers and the corners' radii, by their places in the list of the properties. */
+	if (property >= CSS_PROP_BACKGROUND_IMAGE && property <= CSS_PROP_BACKGROUND_SIZE_HEIGHT)
+		return 1;
+	if (property >= CSS_PROP_RADIUS_TOP_LEFT_X && property <= CSS_PROP_RADIUS_END_START_Y)
+		return 1;
+
+	/* The others. */
+	switch (property) {
+	case CSS_PROP_OPACITY:
+	case CSS_PROP_BACKGROUND_COLOR:
+	case CSS_PROP_BORDER_TOP_COLOR:
+	case CSS_PROP_BORDER_RIGHT_COLOR:
+	case CSS_PROP_BORDER_BOTTOM_COLOR:
+	case CSS_PROP_BORDER_LEFT_COLOR:
+	case CSS_PROP_BORDER_INLINE_START_COLOR:
+	case CSS_PROP_BORDER_INLINE_END_COLOR:
+	case CSS_PROP_BORDER_BLOCK_START_COLOR:
+	case CSS_PROP_BORDER_BLOCK_END_COLOR:
+	case CSS_PROP_BOX_SHADOW:
+	case CSS_PROP_TEXT_SHADOW:
+	case CSS_PROP_OUTLINE_WIDTH:
+	case CSS_PROP_OUTLINE_STYLE:
+	case CSS_PROP_OUTLINE_COLOR:
+	case CSS_PROP_OUTLINE_OFFSET:
+	case CSS_PROP_TEXT_DECORATION_COLOR:
+		return 1;
+	default:
+		return 0;
+	}
+}
+
+/* Tells whether an @keyframes rule sets a property that is not the transform (translate, scale, rotate) nor one that is only painted. */
 static int
 cascade_animation_unfollowed(
 	const struct css_keyframes_rule *rule)
@@ -20592,12 +21028,14 @@ cascade_animation_unfollowed(
 	int property;
 	int channel;
 	int group;
+	int painted;
 
 	/* Each declaration of each keyframe. */
 	for (index = 0; index < rule->frame_count; index++) {
 		for (declaration = 0; declaration < rule->frames[index].declaration_count; declaration++) {
 			property = rule->frames[index].declarations[declaration].property;
-			if (property == CSS_PROP_OPACITY || property == CSS_PROP_ANIMATION_TIMING_FUNCTION || property == CSS_PROP_ANIMATION_COMPOSITION)
+			painted = cascade_animation_painted(property);
+			if (painted || property == CSS_PROP_ANIMATION_TIMING_FUNCTION || property == CSS_PROP_ANIMATION_COMPOSITION)
 				continue;
 			channel = cascade_animation_channel_of(property);
 			if (channel >= 0)
@@ -20609,7 +21047,7 @@ cascade_animation_unfollowed(
 		}
 	}
 
-	/* The transform and the opacity alone. */
+	/* The transform and what is only painted alone. */
 	return 0;
 }
 
@@ -20665,7 +21103,7 @@ cascade_animation_clocked(
 		cascade_animation_given_mask(engine, style, rule, &mask);
 	css_motions_animation_apply(engine->motions, element, pseudo, index, &mask, (moves & 1) != 0 ? 1 : moves);
 
-	/* A pseudo-element's box takes a new transform and opacity without a layout, and nothing else. */
+	/* A pseudo-element's box takes a new transform and what is only painted without a layout, and nothing else. */
 	if (*got && pseudo != CSS_PSEUDO_ELEMENT_NONE) {
 		unfollowed = cascade_animation_unfollowed(rule);
 		if (unfollowed)
@@ -26195,7 +26633,11 @@ cascade_retire_others(
 	engine->restyle_whole = 1;
 }
 
-/* Tells whether an element can match a compound before or after a change of its class (or id): the classes that changed (or the id) are taken to match, and so is everything but tags, ids, classes and attributes. */
+/*
+ * Tells whether an element can match a compound before or after a change of its class (or id): the classes that changed (or the
+ * id) are taken to match, and so is everything but tags, ids, classes, attributes and an :is() none of whose arguments it can
+ * match.  With is_class and no changed class, the element is taken as it is (a change of its states).
+ */
 static int
 cascade_name_may_match(
 	struct css_engine *engine,
@@ -26206,13 +26648,16 @@ cascade_name_may_match(
 	size_t changed_count)
 {
 	const struct css_simple *simple;
+	const struct css_selector *argument;
 	const struct dom_attribute *attribute;
 	size_t index;
 	size_t at;
 	size_t k;
 	int same;
+	int other;
 
 	/* Tests each simple selector of the compound: one the element cannot match rules it out. */
+	other = 0;
 	for (index = 0; index < compound->count; index++) {
 		simple = &compound->simples[index];
 
@@ -26282,6 +26727,26 @@ cascade_name_may_match(
 
 			/* Another attribute does not change: the element must have it. */
 			if (!cascade_has_attribute_present(element, simple))
+				return 0;
+			break;
+		case CSS_SIMPLE_PART:
+		case CSS_SIMPLE_SLOTTED:
+			/* What follows in the compound is asked of the part or slotted element, not of this one. */
+			other = 1;
+			break;
+		case CSS_SIMPLE_PSEUDO_CLASS:
+			/* An :is() (:where(), a nested &) is matched only when one of its arguments is, by its last compound. */
+			if (other || simple->pseudo != CSS_PSEUDO_IS || simple->argument_count == 0)
+				break;
+			same = 0;
+			for (at = 0; at < simple->argument_count && !same; at++) {
+				/* An argument without compounds is taken to match. */
+				argument = &simple->arguments[at];
+				same = 1;
+				if (argument->count != 0)
+					same = cascade_name_may_match(engine, element, &argument->compounds[argument->count - 1U], is_class, changed, changed_count);
+			}
+			if (!same)
 				return 0;
 			break;
 		default:
@@ -26625,7 +27090,7 @@ cascade_attribute_scope(
 		}
 
 		/* The pseudo-classes that read the attribute. */
-		for (at = entry->sheet->positions.state_start; pseudos != 0U && at < entry->sheet->positions.test_count; at++) {
+		for (at = entry->sheet->positions.state_start; pseudos != 0U && at < entry->sheet->positions.user_start; at++) {
 			test = &entry->sheet->positions.tests[at];
 			if ((pseudos & ((uint64_t)1 << test->simple->pseudo)) != 0U)
 				cascade_name_note(&bits, test->position, test->subject, deep, &below, &after);
@@ -26714,7 +27179,7 @@ cascade_pseudos_scope(
 			deep = 0;
 
 		/* The pseudo-classes that read the states. */
-		for (at = entry->sheet->positions.state_start; at < entry->sheet->positions.test_count; at++) {
+		for (at = entry->sheet->positions.state_start; at < entry->sheet->positions.user_start; at++) {
 			test = &entry->sheet->positions.tests[at];
 			if ((pseudos & ((uint64_t)1 << test->simple->pseudo)) != 0U)
 				cascade_name_note(&bits, test->position, test->subject, deep, &below, &after);
@@ -26724,6 +27189,141 @@ cascade_pseudos_scope(
 	/* Succeeded: the scope of the positions. */
 	*scope = cascade_name_finish(engine, element, bits, &below, &after, features);
 	return 0;
+}
+
+/*
+ * What a change of the states of the user's doings in the document's user_changing restyles by the selectors that name them: the
+ * tests of the sheets that ask one of them of an element that may be this one, their positions taken as a change of a class would
+ * (cascade_name_scope).  A sheet files each test under a name an element must have to match it, so only those of this element's
+ * id, type and classes are looked at, and those without one.
+ */
+static unsigned
+cascade_user_scope(
+	struct css_engine *engine,
+	struct dom_element *element,
+	unsigned features)
+{
+	const struct cascade_sheet *entry;
+	const struct css_name_positions *positions;
+	const struct css_index_bucket *bucket;
+	struct cascade_name_subjects below;
+	struct cascade_name_subjects after;
+	struct vm_string *const *classes;
+	struct vm_string *id;
+	struct vm_string *type;
+	unsigned bits;
+	unsigned scope;
+	size_t class_count;
+	size_t sheet;
+	size_t at;
+	int all;
+	int deep;
+	int error;
+
+	/* The names the element has, under which the tests are filed; all of them for one whose names are compared otherwise. */
+	all = element->ns != DOM_NS_HTML || cascade_names_exact(element);
+	id = NULL;
+	type = NULL;
+	classes = NULL;
+	class_count = 0;
+	if (!all) {
+		error = cascade_element_keys(engine, element, &id, &type);
+		if (error != 0)
+			return CSS_RESTYLE_ALL;
+		classes = engine->work.class_keys.items;
+		class_count = engine->work.class_keys.count;
+	}
+
+	/* The positions of the tests each sheet has, and the keys of the subjects behind a combinator. */
+	bits = 0U;
+	below.count = 0;
+	below.deep_count = 0;
+	after.count = 0;
+	after.deep_count = 0;
+	for (sheet = 0; sheet < engine->sheets.count; sheet++) {
+		/* A sheet without its tables of positions cannot tell. */
+		entry = wb_vector_at(&engine->sheets, sheet);
+		positions = &entry->sheet->positions;
+		if (!positions->valid)
+			return CSS_RESTYLE_ALL;
+
+		/* Whether its selectors reach the shadow trees (cascade_name_scope). */
+		deep = 1;
+		if (engine->shadow_scopes &&
+		    entry->sheet->origin == CSS_ORIGIN_AUTHOR &&
+		    entry->scope == NULL)
+			deep = 0;
+
+		/* Every test of the user's doings. */
+		if (all) {
+			cascade_user_run(engine, element, positions, positions->user_start, positions->test_count - positions->user_start, deep, &bits, &below, &after);
+			continue;
+		}
+
+		/* Those without a name, then those filed under the element's id, type and classes. */
+		cascade_user_run(engine, element, positions, positions->user_start, positions->user_keyless, deep, &bits, &below, &after);
+		bucket = css_index_find(&positions->users, id);
+		if (bucket != NULL)
+			cascade_user_run(engine, element, positions, bucket->start, bucket->count, deep, &bits, &below, &after);
+		bucket = css_index_find(&positions->users, type);
+		if (bucket != NULL)
+			cascade_user_run(engine, element, positions, bucket->start, bucket->count, deep, &bits, &below, &after);
+
+		/* Those of each class. */
+		for (at = 0; at < class_count; at++) {
+			bucket = css_index_find(&positions->users, classes[at]);
+			if (bucket != NULL)
+				cascade_user_run(engine, element, positions, bucket->start, bucket->count, deep, &bits, &below, &after);
+		}
+	}
+
+	/* The scope of the positions, told as marking other elements when some below or after it are looked up by a key. */
+	scope = cascade_name_finish(engine, element, bits, &below, &after, features);
+	if (below.count != 0 || after.count != 0)
+		scope |= CSS_RESTYLE_MARKED;
+	return scope;
+}
+
+/*
+ * Notes where the tests of one run of a sheet's that ask a state that came or went stand, leaving out those of an element that
+ * cannot be this one (by the compound it is in, and the one around the :is() or :not() it is in).
+ */
+static void
+cascade_user_run(
+	struct css_engine *engine,
+	struct dom_element *element,
+	const struct css_name_positions *positions,
+	size_t start,
+	size_t count,
+	int deep,
+	unsigned *bits,
+	struct cascade_name_subjects *below,
+	struct cascade_name_subjects *after)
+{
+	const struct css_name_test *test;
+	unsigned changing;
+	unsigned state;
+	size_t at;
+	int may;
+
+	/* Each test of the run. */
+	changing = element->node.document->user_changing;
+	for (at = start; at < start + count; at++) {
+		/* One of a state that did not change. */
+		test = &positions->tests[at];
+		state = css_index_user_state(test->simple->pseudo);
+		if ((state & changing) == 0U)
+			continue;
+
+		/* Whether the element can be the one the test asks. */
+		may = 1;
+		if (test->compound != NULL)
+			may = cascade_name_may_match(engine, element, test->compound, 1, NULL, 0);
+		if (may && test->outer != NULL)
+			may = cascade_name_may_match(engine, element, test->outer, 1, NULL, 0);
+		if (may)
+			cascade_name_note(bits, test->position, test->subject, deep, below, after);
+	}
 }
 
 /* Whether a value (NULL or dom_attribute_absent: none) matches an attribute selector. */
@@ -26945,7 +27545,8 @@ cascade_name_note(
  * instead: all there is to be restyled already, the walks since the style pass last took the marks used up what they may look at
  * together, or the tree is too deep or too large.  A walk again from the same element before the style pass, with the tree in the
  * same shape, marks nothing when its keys are among those the first one marked by (those marks are there still), and restyles all
- * there otherwise: walking the same elements again and again would cost more than restyling them once.
+ * there otherwise: walking the same elements again and again would cost more than restyling them once.  A walk whose keys a walk
+ * from an element above marked by marks nothing either: what it would look at was looked at then.
  */
 static void
 cascade_name_walks(
@@ -26998,6 +27599,10 @@ cascade_name_walks(
 		if (walk != NULL && walk->below_done)
 			known = cascade_name_known(below, &walk->below);
 
+		/* A walk from above that marked by these keys leaves nothing to do either. */
+		if (!covered && !known)
+			known = cascade_name_walked_above(engine, element, shape, below);
+
 		if (covered) {
 			/* All of it is to be restyled already. */
 			*bits |= CSS_POSITION_SUBTREE;
@@ -27028,6 +27633,10 @@ cascade_name_walks(
 		known = 0;
 		if (walk != NULL && walk->after_done)
 			known = cascade_name_known(after, &walk->after);
+
+		/* What is after it is below an element above it, whose walk may have marked by these keys. */
+		if (!covered && !known)
+			known = cascade_name_walked_above(engine, element, shape, after);
 
 		if (covered) {
 			/* All of it is to be restyled already. */
@@ -27076,6 +27685,58 @@ cascade_name_walk_find(
 			return walk;
 	}
 	return NULL;
+}
+
+/*
+ * Tells whether a walk from an element above, made since the style pass last took the marks with the tree in this shape, marked
+ * by these keys already: it looked at what is below the element and after it then.  Through the root of a shadow tree, the keys
+ * must have been looked for in the shadow trees by that walk.
+ */
+static int
+cascade_name_walked_above(
+	struct css_engine *engine,
+	const struct dom_element *element,
+	uint32_t shape,
+	const struct cascade_name_subjects *subjects)
+{
+	struct cascade_name_subjects need;
+	struct cascade_name_walk *walk;
+	const struct dom_element *host;
+	const struct dom_node *node;
+	size_t key;
+	int known;
+
+	/* Each element above, through the hosts of the shadow trees. */
+	need = *subjects;
+	node = &element->node;
+	for (;;) {
+		/* The parent, or else the host of the shadow tree the node is the root of. */
+		if (node->parent != NULL) {
+			node = node->parent;
+		} else {
+			host = dom_shadow_host(node);
+			if (host == NULL)
+				break;
+			node = &host->node;
+
+			/* Below the host, the keys are looked for in its shadow tree. */
+			for (key = 0; key < need.count; key++)
+				need.deep[key] = 1U;
+		}
+
+		/* Walks begin at elements only. */
+		if (node->type != DOM_ELEMENT)
+			continue;
+
+		/* A walk from it that marked by all of them. */
+		walk = cascade_name_walk_find(engine, (const struct dom_element *)node, shape);
+		if (walk == NULL || !walk->below_done)
+			continue;
+		known = cascade_name_known(&need, &walk->below);
+		if (known)
+			return 1;
+	}
+	return 0;
 }
 
 /* Remembers an element walked from with the tree in this shape, in place of its walks in another shape or of the oldest one, with no walk made whole yet. */

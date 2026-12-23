@@ -1061,7 +1061,13 @@ scope_visit(
 {
 	const uint16_t *private_text;
 	size_t private_length;
+	struct js_node **chain;
+	size_t count;
+	size_t index;
 	int found;
+
+	/* A source that nests too deeply is refused rather than run out of stack. */
+	js_compile_check_stack(compiler, node);
 
 	/* The kinds whose children are not all names in use. */
 	switch (node->kind) {
@@ -1126,6 +1132,16 @@ scope_visit(
 		if (js_is_direct_eval(node))
 			scope_direct_eval(compiler, scope, node);
 		break;
+	case JS_NODE_BINARY:
+	case JS_NODE_LOGICAL:
+		/* A long row of operators, from the left, without recursion. */
+		chain = js_operator_chain(compiler->arena, node, &count);
+		if (chain == NULL)
+			break;
+		scope_visit(compiler, scope, chain[count - 1U]);
+		for (index = count - 1U; index != 0U; index--)
+			scope_visit(compiler, scope, chain[index - 1U]->second);
+		return;
 	case JS_NODE_META_PROPERTY:
 		scope_meta_property(compiler, scope, node);
 		return;

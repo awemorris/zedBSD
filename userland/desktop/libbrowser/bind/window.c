@@ -15,6 +15,7 @@
 #include "bind/internal.h"
 #include "html/html.h"
 #include "css/css.h"
+#include "js/prepare.h"
 #include "net/net.h"
 #include "base/os-error.h"
 #include "base/stats.h"
@@ -60,6 +61,7 @@ static int window_frame_named_get(struct vm_realm *realm, vm_value this_value, c
 static int window_index_define(struct vm_realm *realm, struct vm_object *object, vm_value key, const struct vm_descriptor *descriptor, int *handled, int *done);
 static int window_index_delete(struct vm_heap *heap, struct vm_object *object, vm_value key, int *handled, int *deleted);
 static int window_prevent_extensions(struct vm_object *object, int *allowed);
+static int window_make_replaceable(struct vm_realm *realm, const char *name);
 
 /*
  * Window's frames by index and live document id names (unenumerable) are virtual own properties; as the WindowProxy
@@ -93,6 +95,15 @@ static const struct bind_attribute window_attributes[] = {
 	{ "crossOriginIsolated", bind_window_cross_origin_isolated, NULL },
 	{ "originAgentCluster", bind_window_origin_agent_cluster, NULL },
 	{ NULL, NULL, NULL }
+};
+
+/*
+ * The [Replaceable] attributes of Window whose getters are defined without a setter (the table above, the environment and
+ * the prelude): the window gives each the setter that replaces it.  The list is constant for the life of the program.
+ */
+static const char *const window_replaceable_names[] = {
+	"parent", "frames", "length", "origin", "navigation", "innerWidth", "innerHeight", "scrollX", "scrollY", "pageXOffset",
+	"pageYOffset", "visualViewport", "outerWidth", "outerHeight", "devicePixelRatio"
 };
 
 /*
@@ -310,9 +321,9 @@ static const struct bind_interface *const window_interfaces[BIND_INTERFACES] = {
 	&bind_dom_rect_list_interface
 };
 
-static int window_script_run(struct bind_window *window, const uint16_t *source, size_t length, const char *name, int kind, int trusted, uint32_t line, uint32_t column);
+static int window_script_run(struct bind_window *window, const uint16_t *source, size_t length, struct js_prepared *prepared, const char *name, int kind, int trusted, uint32_t line, uint32_t column);
 static int window_checkpoint_run(struct bind_window *window);
-static int window_run_source(struct bind_window *window, const uint16_t *source, size_t length, int kind, const char *url, int trusted, uint32_t line, uint32_t column, vm_value *completion);
+static int window_run_source(struct bind_window *window, const uint16_t *source, size_t length, struct js_prepared *prepared, int kind, const char *url, int trusted, uint32_t line, uint32_t column, vm_value *completion);
 static int window_throw_syntax(struct vm_realm *realm, const struct js_syntax_error *syntax, vm_value metadata);
 static int window_document_base(struct bind_window *window, struct vm_string **base);
 static int window_script_muted(struct bind_window *window, const char *url);
@@ -1329,7 +1340,7 @@ bind_run_script_at(
 
 	/* The script is a unit of work of its own, unless it runs inside one. */
 	unit = bind_unit_begin(window, 0);
-	status = window_script_run(window, source, length, name, kind, trusted, line, column);
+	status = window_script_run(window, source, length, NULL, name, kind, trusted, line, column);
 	bind_unit_end(unit);
 
 	/* Reports how the script ended. */
@@ -1437,7 +1448,7 @@ bind_run_script_external(
 
 	/* The script is a unit of work of its own, unless it runs inside one. */
 	unit = bind_unit_begin(window, 0);
-	status = window_script_run(window, source, length, url, WINDOW_SCRIPT_EXTERNAL, trusted, 1U, 1U);
+	status = window_script_run(window, source, length, NULL, url, WINDOW_SCRIPT_EXTERNAL, trusted, 1U, 1U);
 	bind_unit_end(unit);
 
 	/* Reports how the script ended. */
@@ -1448,12 +1459,47 @@ bind_run_script_external(
 	return 0;
 }
 
-/* Runs a classic script's source text and its checkpoint (bind_run_script_source), inside its unit. */
+/*
+ * Runs a classic script fetched from a URL whose text was prepared ahead
+ * (js/prepare.h), as bind_run_script_external runs it from its text.
+ *
+ * The script prepared is only borrowed: the caller lets it go, whether it
+ * ran or not.
+ */
+int
+bind_run_script_prepared(
+	struct bind_window *window,
+	struct js_prepared *prepared,
+	const char *url,
+	int trusted)
+{
+	void *unit;
+	int status;
+
+	/* A document whose sandbox (its own or inherited) lacks allow-scripts runs no script, whatever asked for it. */
+	if ((window->sandbox & BIND_SANDBOX_SCRIPTS) != 0)
+		return 0;
+
+	/* The script is a unit of work of its own, unless it runs inside one. */
+	unit = bind_unit_begin(window, 0);
+	status = window_script_run(window, NULL, 0, prepared, url, WINDOW_SCRIPT_EXTERNAL, trusted, 1U, 1U);
+	bind_unit_end(unit);
+
+	/* Reports how the script ended. */
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the script ran, or its error was reported. */
+	return 0;
+}
+
+/* Runs a classic script's source text, or the script prepared ahead from it (NULL for none), and its checkpoint (bind_run_script_source), inside its unit. */
 static int
 window_script_run(
 	struct bind_window *window,
 	const uint16_t *source,
 	size_t length,
+	struct js_prepared *prepared,
 	const char *name,
 	int kind,
 	int trusted,
@@ -1466,7 +1512,7 @@ window_script_run(
 
 	/* Runs the script, and tells the host how long that took. */
 	started = wb_stats_now_us();
-	status = window_run_source(window, source, length, kind, name, trusted, line, column, &completion);
+	status = window_run_source(window, source, length, prepared, kind, name, trusted, line, column, &completion);
 	if (!window->detached && window->host.script_time != NULL)
 		window->host.script_time(window->host.context, name, kind == WINDOW_SCRIPT_INLINE, wb_stats_now_us() - started);
 
@@ -1705,9 +1751,9 @@ bind_window_terminated(
 /*
  * Settles how a call into script ended for a caller that goes on with its
  * task: an exception is reported, a task asked to end is noted, and any other
- * error but running out of memory is said as an InternalError naming the
- * callback.  Returns 0 to go on, or ENOMEM or VM_TERMINATED, which stop the
- * task.
+ * error is said as an InternalError naming the callback (running out of
+ * memory only by the outermost caller, so that it is said once).  Returns 0 to
+ * go on, or ENOMEM or VM_TERMINATED, which stop the task.
  */
 int
 bind_callback_status(
@@ -1715,6 +1761,8 @@ bind_callback_status(
 	int status,
 	const char *name)
 {
+	unsigned depth;
+
 	/* The callback ended well. */
 	if (status == 0)
 		return 0;
@@ -1732,9 +1780,13 @@ bind_callback_status(
 		return VM_TERMINATED;
 	}
 
-	/* Running out of memory stops the page. */
-	if (status == ENOMEM)
+	/* Running out of memory stops the page; say what it stopped, unless a script around this call is stopped by it too and is said. */
+	if (status == ENOMEM) {
+		depth = vm_script_depth(window->realm->heap);
+		if (depth == 0)
+			window_report_internal(window, status, name);
 		return ENOMEM;
+	}
 
 	/* Any other failure ends the callback only; say so. */
 	window->realm->exception = VM_VALUE_UNDEFINED;
@@ -2205,12 +2257,14 @@ window_document_base(
  * An inline script's metadata names the Document's URL; an external one's names url, and is muted
  * for the page unless the URL is of the Document's origin.  A script of unknown origin has none.
  * A source that does not compile throws its SyntaxError from the place the parser found, with the same metadata.
+ * A script prepared ahead (NULL for none) is compiled in place of the source.
  */
 static int
 window_run_source(
 	struct bind_window *window,
 	const uint16_t *source,
 	size_t length,
+	struct js_prepared *prepared,
 	int kind,
 	const char *url,
 	int trusted,
@@ -2300,11 +2354,15 @@ window_run_source(
 		metadata = vm_value_cell(origin);
 	}
 
-	/* The ordinary production parser and compiler remain unchanged. */
-	status = js_parse_at(source, length, 0, line, column, &program, &syntax);
-	if (status == 0) {
-		status = js_compile(realm, &program, &function, &syntax);
-		js_program_release(&program);
+	/* The script's function, from what was prepared ahead or from the source. */
+	if (prepared != NULL) {
+		status = js_prepare_compile(realm, prepared, &function, &syntax);
+	} else {
+		status = js_parse_at(source, length, 0, line, column, &program, &syntax);
+		if (status == 0) {
+			status = js_compile(realm, &program, &function, &syntax);
+			js_program_release(&program);
+		}
 	}
 	if (status == EINVAL) {
 		status = window_throw_syntax(realm, &syntax, metadata);
@@ -2339,7 +2397,8 @@ cleanup:
 
 /*
  * Throws the SyntaxError of a classic script that does not compile (what the engine does not support yet
- * included), from the place the parser found in the script whose metadata is given.
+ * included; a RangeError for one that nests too deeply), from the place the parser found in the script
+ * whose metadata is given.
  */
 static int
 window_throw_syntax(
@@ -2350,7 +2409,7 @@ window_throw_syntax(
 	int status;
 
 	/* The error object. */
-	status = vm_throw_error(realm, VM_ERROR_SYNTAX, syntax->message);
+	status = vm_throw_error(realm, syntax->too_deep ? VM_ERROR_RANGE : VM_ERROR_SYNTAX, syntax->message);
 	if (status != VM_THROWN)
 		return status;
 
@@ -2462,6 +2521,53 @@ window_global_replace(
 }
 
 /*
+ * Gives an accessor of the global object the setter of a [Replaceable]
+ * attribute, named "set NAME"; its getter stays.  A name that is no accessor
+ * there is left as it is.  Returns 0, or an error number (ENOMEM, EIO, or
+ * what the lookup returns).
+ */
+static int
+window_make_replaceable(
+	struct vm_realm *realm,
+	const char *name)
+{
+	struct vm_property property;
+	struct vm_function *setter;
+	struct vm_accessor *accessor;
+	char function_name[80];
+	vm_value key;
+	int printed;
+	int found;
+	int error;
+
+	/* The accessor the name has. */
+	key = vm_key_from_ascii(realm->heap, name);
+	if (key == VM_VALUE_EMPTY)
+		return ENOMEM;
+	found = vm_object_get_own(realm->global, key, &property);
+	if (found < 0)
+		return -found;
+	if (found == 0 || (property.attributes & VM_PROPERTY_ACCESSOR) == 0U)
+		return 0;
+	accessor = (struct vm_accessor *)vm_value_as_cell(*property.value);
+
+	/* The setter, which keeps the name, takes the place of the accessor's own. */
+	printed = snprintf(function_name, sizeof(function_name), "set %s", name);
+	if (printed < 0 || (size_t)printed >= sizeof(function_name))
+		return EIO;
+	error = js_builtin_function(realm, function_name, 1, window_global_replace, NULL, &setter);
+	if (error != 0)
+		return error;
+	setter->data = key;
+	vm_heap_barrier_value(realm->heap, &setter->object.cell, key);
+	accessor->setter = vm_value_cell(setter);
+	vm_heap_barrier(realm->heap, &accessor->cell, setter);
+
+	/* Succeeded: the attribute can be replaced. */
+	return 0;
+}
+
+/*
  * Puts a Window attribute whose value is fixed for the window on its global
  * object: an enumerable accessor (configurable unless attributes leaves it
  * out) with a getter named "get NAME" that gives the value and, for a
@@ -2478,12 +2584,9 @@ bind_window_global_value(
 	int replaceable)
 {
 	struct vm_function *getter;
-	struct vm_function *setter;
 	struct vm_accessor *accessor;
-	struct vm_cell *roots[3];
+	struct vm_cell *roots[2];
 	char function_name[80];
-	vm_value key;
-	vm_value setter_value;
 	unsigned registered;
 	int printed;
 	int error;
@@ -2514,39 +2617,19 @@ bind_window_global_value(
 		goto cleanup;
 	registered++;
 
-	/* The setter of a [Replaceable] one keeps the name. */
-	setter_value = VM_VALUE_UNDEFINED;
-	if (replaceable) {
-		printed = snprintf(function_name, sizeof(function_name), "set %s", name);
-		if (printed < 0 || (size_t)printed >= sizeof(function_name)) {
-			error = EIO;
-			goto cleanup;
-		}
-		key = vm_key_from_ascii(realm->heap, name);
-		if (key == VM_VALUE_EMPTY) {
-			error = ENOMEM;
-			goto cleanup;
-		}
-		error = js_builtin_function(realm, function_name, 1, window_global_replace, NULL, &setter);
-		if (error != 0)
-			goto cleanup;
-		setter->data = key;
-		vm_heap_barrier_value(realm->heap, &setter->object.cell, key);
-		roots[2] = &setter->object.cell;
-		error = vm_heap_add_root(realm->heap, &roots[2]);
-		if (error != 0)
-			goto cleanup;
-		registered++;
-		setter_value = vm_value_cell(setter);
-	}
-
-	/* The pair as the window's property. */
-	accessor = vm_accessor_create(realm->heap, vm_value_cell(getter), setter_value);
+	/* The accessor as the window's property. */
+	accessor = vm_accessor_create(realm->heap, vm_value_cell(getter), VM_VALUE_UNDEFINED);
 	if (accessor == NULL) {
 		error = ENOMEM;
 		goto cleanup;
 	}
 	error = js_builtin_value(realm, realm->global, name, vm_value_cell(accessor), VM_PROPERTY_ACCESSOR | VM_PROPERTY_ENUMERABLE | attributes);
+	if (error != 0)
+		goto cleanup;
+
+	/* A [Replaceable] one gets its setter. */
+	if (replaceable)
+		error = window_make_replaceable(realm, name);
 
 cleanup:
 	while (registered > 0U) {
@@ -2640,6 +2723,7 @@ bind_window_install(
 {
 	struct vm_function *constructors[BIND_INTERFACES];
 	struct vm_object *properties;
+	size_t name;
 	int index;
 	int error;
 
@@ -2675,8 +2759,16 @@ bind_window_install(
 	if (error != 0)
 		return error;
 
+	/* The attributes a page may replace. */
+	for (name = 0; name < sizeof(window_replaceable_names) / sizeof(window_replaceable_names[0]); name++) {
+		error = window_make_replaceable(window->realm, window_replaceable_names[name]);
+		if (error != 0)
+			return error;
+	}
+
 	/* The global object can find its owning realm during live named lookup. */
 	window->realm->global->internal = vm_value_cell(window->realm);
+	vm_heap_barrier(window->realm->heap, &window->realm->global->cell, window->realm);
 	window->realm->global->native_operations = &window_named_native;
 	/* A string name finds a stored property of the window before it asks the document. */
 	window->realm->global->flags |= VM_OBJECT_STRINGS_ORDINARY_FIRST;

@@ -117,6 +117,17 @@ static const struct vm_cell_type shape_type = {
 };
 
 /*
+ * Tells whether a cell is a shape.
+ */
+int
+vm_cell_is_shape(
+	const struct vm_cell *cell)
+{
+	/* By its type. */
+	return cell->type == &shape_type;
+}
+
+/*
  * Reports the heap's root shape (no properties), making it the first time.
  */
 struct vm_shape *
@@ -200,6 +211,7 @@ vm_shape_add(
 	shape->transitions[shape->transition_count].attributes = attributes;
 	shape->transitions[shape->transition_count].shape = added;
 	shape->transition_count++;
+	vm_heap_barrier_owner(heap, &shape->cell);
 
 	/* The new shape takes on the key table its parent ends. */
 	shape_table_extend(shape, added);

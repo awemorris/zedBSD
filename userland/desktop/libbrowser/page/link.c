@@ -926,7 +926,10 @@ page_image_at(
 	return 0;
 }
 
-/* Searches a box and its descendants for the last replaced box with an image whose border box holds a point. */
+/*
+ * Searches a box and its descendants for the last replaced box with an image whose border box, as painted (its
+ * transforms included), holds a point.
+ */
 static const struct layout_box *
 link_image_box(
 	const struct layout_tree *tree,
@@ -939,6 +942,8 @@ link_image_box(
 	const struct layout_box *found;
 	const struct layout_box *deeper;
 	struct layout_rect rect;
+	layout_unit point_x;
+	layout_unit point_y;
 	int bounded;
 
 	/* Stops at the depth the layout stops at. */
@@ -949,11 +954,15 @@ link_image_box(
 	found = NULL;
 	if (box->replaced && box->image != NULL && box->node != NULL) {
 		bounded = layout_node_bounds(tree, box->node, &rect);
+		point_x = x;
+		point_y = y;
+		if (bounded)
+			bounded = layout_point_into(box, &point_x, &point_y);
 		if (bounded &&
-		    x >= rect.x &&
-		    y >= rect.y &&
-		    x < rect.x + rect.width &&
-		    y < rect.y + rect.height)
+		    point_x >= rect.x &&
+		    point_y >= rect.y &&
+		    point_x < rect.x + rect.width &&
+		    point_y < rect.y + rect.height)
 			found = box;
 	}
 

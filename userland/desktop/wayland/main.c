@@ -2339,6 +2339,19 @@ kwl_perf_report(
 	/* The drawings' walks and replays. */
 	perf_walk_report(perf, per_ms);
 
+	/* The overlay plane's passes and commits, when a video was offered to it in the window. */
+	if (perf->overlay_offers != 0U || perf->overlay_replaced != 0U) {
+		printf("KWL PERF overlay pass_ms=%.1f pass_max_us=%.0f commits=%u commit_ms=%.1f commit_max_us=%.0f not_ready=%u replaced=%u import_max_us=%.0f\n",
+		    (double)perf->overlay_pass_cycles / per_ms,
+		    (double)perf->overlay_pass_max_cycles * 1000.0 / per_ms,
+		    perf->overlay_commits,
+		    (double)perf->overlay_commit_cycles / per_ms,
+		    (double)perf->overlay_commit_max_cycles * 1000.0 / per_ms,
+		    perf->overlay_not_ready,
+		    perf->overlay_replaced,
+		    (double)perf->overlay_import_max_cycles * 1000.0 / per_ms);
+	}
+
 	/* wl_shm's copies: how many, and the CPU time of one. */
 	if (perf->shm_copies != 0) {
 		printf("KWL PERF shm copies=%u copy_ms=%.3f\n",

@@ -5260,6 +5260,8 @@ prelude_set_fullscreen(
 	if (on && !root)
 		order = prelude_top_layer_next();
 	element->popover_open = order;
+	if (order != 0)
+		element->top_place = order;
 	element->dialog_modal = 0;
 	element->fullscreen = on;
 	dom_note_change(&element->node, DOM_CHANGE_STATE, NULL, NULL);
@@ -6688,8 +6690,10 @@ prelude_set_popover(
 	if ((element->popover_open != 0) != (open != 0)) {
 		/* What opens later is above. */
 		order = 0;
-		if (open)
+		if (open) {
 			order = prelude_top_layer_next();
+			element->top_place = order;
+		}
 		element->popover_open = order;
 		element->dialog_modal = open && js_argument(args, count, 2) == VM_VALUE_TRUE;
 		dom_note_change(&element->node, DOM_CHANGE_STATE, NULL, NULL);

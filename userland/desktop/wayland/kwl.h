@@ -1177,6 +1177,21 @@ struct kwl_perf {
 	uint32_t shm_copies;
 	uint64_t shm_copy_cycles;
 	/*
+	 * The overlay plane (overlay.c, KWL PERF overlay): the passes' time and
+	 * longest, the pictures offered, the commits of the video alone with
+	 * their time and longest, those the output could not take at once, the
+	 * pictures replaced before the plane took them, and the longest import.
+	 */
+	uint64_t overlay_pass_cycles;
+	uint64_t overlay_pass_max_cycles;
+	uint32_t overlay_offers;
+	uint32_t overlay_commits;
+	uint64_t overlay_commit_cycles;
+	uint64_t overlay_commit_max_cycles;
+	uint32_t overlay_not_ready;
+	uint32_t overlay_replaced;
+	uint64_t overlay_import_max_cycles;
+	/*
 	 * The event loop's parts (ws213-p001 M0): the ticks before the poll,
 	 * then, of the work after it, the input devices, the clients' requests,
 	 * the finished frame, the scheduler and the last flush.  The scheduler's
@@ -1880,7 +1895,7 @@ struct kwl_server {
 	/*
 	 * The accent the user chose (appearance.accent, ws179-p001): 0 blue to
 	 * 7 graphite (artwork/accent.h).  The compositor's own controls draw
-	 * with it (kwl_accent) and kl_theme_v1 version 2 tells the clients.
+	 * with it (kwl_accent) and kl_theme_v1 tells the clients (version 2).
 	 * The event loop's thread alone changes it.
 	 */
 	int32_t accent;
@@ -2579,6 +2594,27 @@ struct kwl_server {
 	uint64_t overlay_last_cb_ms;
 	struct kwl_object *overlay_pending_callbacks;
 	struct kwl_timer overlay_vblank_timer;
+
+	/*
+	 * The answers for the overlay states carried by frames' jobs: the number
+	 * of the last job that carried one, of the last whose states were
+	 * answered (never beyond the first), and of a job to ask again (0:
+	 * none).  The main thread's.
+	 */
+	uint64_t overlay_carried_number;
+	uint64_t overlay_answered_number;
+	uint64_t overlay_ask_number;
+
+	/*
+	 * The retries of a state the output could not take at once (overlay.c):
+	 * the misses in a row, the time of the first, and the timer of the pass.
+	 */
+	unsigned overlay_retry_count;
+	uint64_t overlay_retry_since_ms;
+	struct kwl_timer overlay_retry_timer;
+
+	/* When a buffer the plane still reads was first waited for, or one last came back. */
+	uint64_t overlay_waiting_since_ms;
 };
 
 /*
@@ -2778,6 +2814,8 @@ void kwl_overlay_output_closed(struct kwl_server *server);
 struct kwl_frame_slot;
 void kwl_overlay_frame_take(struct kwl_server *server, struct kwl_frame_slot *slot);
 void kwl_overlay_frame_done(struct kwl_server *server, struct kwl_frame_slot *slot, int result);
+void kwl_overlay_frame_shown(struct kwl_server *server, uint64_t number, unsigned judged);
+void kwl_overlay_replaced(struct kwl_server *server, const struct kwl_object *surface, const struct kwl_object *previous);
 void kwl_overlay_lost(struct kwl_server *server);
 void kwl_overlay_caps_bind(struct kwl_server *server, struct kwl_object *factory);
 void kwl_glass_body_rect(struct kwl_server *server, const struct kwl_object *surface, int32_t *x, int32_t *y, uint32_t *width, uint32_t *height);
