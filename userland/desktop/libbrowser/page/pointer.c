@@ -144,7 +144,7 @@ page_pointer_capture(
 	struct page *page;
 
 	/* The pointer must be one that is down or moving now. */
-	page = context;
+	page = page_of_document(context, element->node.document);
 	*answer = 0;
 	state = pointer_find(page, id);
 	if (state == NULL)

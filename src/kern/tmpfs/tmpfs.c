@@ -2101,6 +2101,12 @@ tmpfs_getattr(
 	status->st_atime = inode->i_atime.tv_sec;
 	status->st_mtime = inode->i_mtime.tv_sec;
 	status->st_ctime = inode->i_ctime.tv_sec;
+
+	/* Reports the full precision: programs such as make order changes within one second by it. */
+	status->st_atim.tv_nsec = inode->i_atime.tv_nsec;
+	status->st_mtim.tv_nsec = inode->i_mtime.tv_nsec;
+	status->st_ctim.tv_nsec = inode->i_ctime.tv_nsec;
+
 	status->st_blksize = KERN_PAGE_SIZE;
 	if (node != NULL) {
 		status->st_blocks = (blkcnt_t)(node->pages.count *

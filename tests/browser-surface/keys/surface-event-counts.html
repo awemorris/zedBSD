@@ -1,0 +1,98 @@
+<!DOCTYPE html>
+<!-- zedBSD -->
+<!-- Copyright (C) 2026 Awe Morris -->
+<!-- SPDX-License-Identifier: Zlib -->
+<!--
+  performance.eventCounts: how many events of each type the browser fired.  Events a script dispatches
+  are not counted, and an event is counted whether or not anything listens to it.  Run with --key=a.
+  The list of types and their order are the ones browsers give.  Prints SURFACE PASS name /
+  SURFACE FAIL name why, and SURFACE DONE at the end.
+-->
+<html><body>
+<input id="text" type="text">
+<script>
+var failed = 0, passed = 0;
+function check(name, ok, why) {
+  if (ok) { passed++; console.log('SURFACE PASS ' + name); }
+  else { failed++; console.log('SURFACE FAIL ' + name + ' ' + (why || '')); }
+}
+function same(name, got, expected) {
+  var g = JSON.stringify(got), e = JSON.stringify(expected);
+  check(name, g === e, 'got ' + g + ', expected ' + e);
+}
+function thrown(run) {
+  try { run(); } catch (error) { return error; }
+  return null;
+}
+var TYPES = ['pointerdown', 'touchend', 'input', 'keydown', 'mouseleave', 'mouseenter', 'drop', 'beforeinput',
+  'pointerenter', 'dragend', 'pointercancel', 'compositionupdate', 'mousedown', 'dragleave', 'dragover',
+  'mouseup', 'pointerover', 'lostpointercapture', 'mouseover', 'gotpointercapture', 'dblclick', 'keyup',
+  'keypress', 'pointerup', 'compositionstart', 'auxclick', 'dragstart', 'touchstart', 'compositionend',
+  'pointerout', 'dragenter', 'touchcancel', 'click', 'contextmenu', 'mouseout', 'pointerleave'];
+var counts = performance.eventCounts;
+
+check('object', counts instanceof EventCounts && performance.eventCounts === counts &&
+  Object.prototype.toString.call(counts) === '[object EventCounts]', String(counts));
+same('size', counts.size, 36);
+same('keys', Array.from(counts.keys()), TYPES);
+same('values', Array.from(counts.values()), TYPES.map(function () { return 0; }));
+same('entries', Array.from(counts.entries()), TYPES.map(function (type) { return [type, 0]; }));
+check('iterator', counts[Symbol.iterator] === counts.entries, '');
+same('iterate', Array.from(counts).length, 36);
+same('get', [counts.get('click'), counts.has('click')], [0, true]);
+check('get-other', counts.get('mousemove') === undefined && counts.get('foo') === undefined, '');
+same('has-other', [counts.has('mousemove'), counts.has('foo'), counts.has(''), counts.has('clic')], [false, false, false, false]);
+check('get-none', thrown(function () { counts.get(); }) instanceof TypeError, '');
+check('has-none', thrown(function () { counts.has(); }) instanceof TypeError, '');
+check('get-converts', counts.get({ toString: function () { return 'click'; } }) === 0, '');
+check('brand', thrown(function () { EventCounts.prototype.get.call({}, 'click'); }) instanceof TypeError &&
+  thrown(function () { EventCounts.prototype.forEach.call(performance, function () {}); }) instanceof TypeError &&
+  thrown(function () { return Object.getOwnPropertyDescriptor(EventCounts.prototype, 'size').get.call({}); }) instanceof TypeError, '');
+var seen = [], mark = {}, wrong = 0;
+counts.forEach(function (value, key, map) {
+  if (this !== mark || map !== counts || value !== 0) wrong++;
+  for (var i = 0; i < 1000; i++) ({ z: 'q' + i });
+  seen.push(key);
+}, mark);
+same('for-each', [seen, wrong], [TYPES, 0]);
+check('for-each-callable', thrown(function () { counts.forEach(1); }) instanceof TypeError, '');
+var stopped = 0;
+check('for-each-throws', thrown(function () { counts.forEach(function () { stopped++; throw new RangeError('stop'); }); }) instanceof RangeError &&
+  stopped === 1, '');
+check('not-given', !('interactionCount' in performance) && !('memory' in performance), '');
+
+// The counts of a frame that script removes while they are read: from forEach's callback and from the
+// conversion of get's argument.
+function junk() { for (var i = 0; i < 100000; i++) ({ z: 'q' + i }); }
+function framed() {
+  var frame = document.createElement('iframe');
+  document.body.appendChild(frame);
+  return frame;
+}
+var frame = framed(), inner = frame.contentWindow.performance.eventCounts, turns = [];
+inner.forEach(function (value, key, map) {
+  turns.push(value);
+  if (turns.length === 1) { frame.remove(); junk(); }
+});
+same('removed-for-each', [turns.length, turns.filter(function (value) { return value !== 0; }).length], [36, 0]);
+var other = framed(), there = other.contentWindow.performance.eventCounts;
+same('removed-get', there.get({ toString: function () { other.remove(); junk(); return 'keydown'; } }), 0);
+same('removed-after', [there.size, there.has('click'), Array.from(there.values()).length], [36, true, 36]);
+
+var text = document.getElementById('text');
+text.addEventListener('click', function () {});
+text.dispatchEvent(new Event('click'));
+text.dispatchEvent(new KeyboardEvent('keydown'));
+text.click();
+same('untrusted', [counts.get('click'), counts.get('keydown')], [0, 0]);
+
+text.addEventListener('keyup', function () {
+  // Typing one letter fires keydown, keypress, input and keyup; nothing listens to keypress.
+  same('typed', [counts.get('keydown'), counts.get('keypress'), counts.get('input'), counts.get('keyup'), counts.get('click')],
+    [1, 1, 1, 1, 0]);
+  same('typed-map', Array.from(counts).filter(function (pair) { return pair[0] === 'keydown'; }), [['keydown', 1]]);
+  console.log('SURFACE DONE ' + failed + ' failed ' + passed + ' passed');
+});
+text.focus();
+</script>
+</body></html>

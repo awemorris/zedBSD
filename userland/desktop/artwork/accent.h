@@ -55,12 +55,13 @@ ka_accent_values(
 {
 	/*
 	 * The table, by index and then light and dark: the accent, its ink,
-	 * the accent as text, and the selection's opacity.  Blue keeps the
-	 * values the desktop had before the choice (design.md section 10).
+	 * the accent as text, and the selection's opacity.  Each dark text
+	 * colour reads on the dark appearance's selected row, whose ground
+	 * is the selection over the system bar's black.
 	 * The table is constant for the life of the program.
 	 */
 	static const uint32_t table[KA_ACCENTS][2][4] = {
-		{ { 0x2f7cf6U, KA_INK_WHITE, 0x2f7cf6U, 40U }, { 0x2f7cf6U, KA_INK_WHITE, 0x2f7cf6U, 70U } },
+		{ { 0x2f7cf6U, KA_INK_WHITE, 0x2f7cf6U, 40U }, { 0x2f7cf6U, KA_INK_WHITE, 0x82b5ffU, 70U } },
 		{ { 0x8553f5U, KA_INK_WHITE, 0x6526f2U, 40U }, { 0x9367f7U, KA_INK_BLACK, 0xc0a6faU, 70U } },
 		{ { 0xdb2676U, KA_INK_WHITE, 0xa91c5aU, 40U }, { 0xe1488cU, KA_INK_BLACK, 0xee95bcU, 70U } },
 		{ { 0xdc2f3cU, KA_INK_WHITE, 0xaf1d28U, 40U }, { 0xe1505aU, KA_INK_BLACK, 0xee999fU, 70U } },

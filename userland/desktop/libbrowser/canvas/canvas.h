@@ -189,6 +189,18 @@ struct canvas_state {
  * the bitmap has that size, or no pixels.  An opaque canvas (the context
  * was made with alpha: false) keeps every pixel's alpha at 255.
  */
+/*
+ * The surfaces of a page that have a spare (first).  The page and every
+ * surface given the list hold it (holds), as a surface of a document that
+ * a script keeps may outlive its page: from the page's end (closed) it
+ * takes none.
+ */
+struct canvas_spares {
+	struct canvas_surface *first;
+	size_t holds;
+	int closed;
+};
+
 struct canvas_surface {
 	struct img_bitmap bitmap;
 	/*
@@ -203,7 +215,7 @@ struct canvas_surface {
 	 * The list of the page's surfaces that have a spare (NULL: the surface is put on none), the surface's neighbours
 	 * there while it has one, the times a spare was taken, and the count and the time the list's sweep last saw.
 	 */
-	struct canvas_surface **spares;
+	struct canvas_spares *spares;
 	struct canvas_surface *spare_previous;
 	struct canvas_surface *spare_next;
 	unsigned spare_takes;
@@ -259,7 +271,10 @@ void canvas_state_reset(struct canvas_state *state);
 void canvas_surface_init(struct canvas_surface *surface, int opaque);
 void canvas_surface_release(struct canvas_surface *surface);
 int canvas_surface_reset(struct canvas_surface *surface, int width, int height);
-void canvas_spares_sweep(struct canvas_surface **spares, double now);
+int canvas_spares_create(struct canvas_spares **spares);
+void canvas_spares_close(struct canvas_spares *spares);
+void canvas_spares_join(struct canvas_surface *surface, struct canvas_spares *spares);
+void canvas_spares_sweep(struct canvas_spares *spares, double now);
 int canvas_touch(struct canvas_surface *surface, int left, int top, int right, int bottom, int whole, int *note);
 void canvas_clip_release(struct canvas_clip *clip);
 void canvas_save(struct canvas_surface *surface);

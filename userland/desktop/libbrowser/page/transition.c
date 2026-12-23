@@ -376,7 +376,7 @@ page_vt_pseudo_style(
 	int changed;
 	int error;
 
-	page = context;
+	page = page_of_document(context, element->node.document);
 
 	/*
 	 * ::before, ::after, ::first-letter, ::first-line and ::marker of any element: the cascade's style for the

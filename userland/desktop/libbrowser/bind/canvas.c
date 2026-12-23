@@ -517,7 +517,7 @@ canvas_get_context(
 	context->element = element;
 	context->will_read_frequently = frequently;
 	canvas_surface_init(&context->surface, !alpha);
-	context->surface.spares = window->host.canvas_spares;
+	canvas_spares_join(&context->surface, window->host.canvas_spares);
 
 	/* Its object, with CanvasRenderingContext2D's prototype. */
 	object = vm_object_create(realm->heap, window->prototypes[BIND_CANVAS_RENDERING_CONTEXT_2D]);

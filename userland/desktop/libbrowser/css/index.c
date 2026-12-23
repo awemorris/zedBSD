@@ -934,6 +934,12 @@ index_has_arguments(
 				case CSS_PSEUDO_ONLY_OF_TYPE:
 					/* The place among the siblings, which one added or taken away changes. */
 					*flags |= CSS_HAS_STRUCT;
+
+					/* An "of S" counts the siblings that match S, by what S looks at. */
+					if (simple->argument_count != 0)
+						*flags |= CSS_HAS_COUNTED;
+					for (argument = 0; argument < simple->argument_count && error == 0; argument++)
+						error = index_has_arguments(&simple->arguments[argument], flags, names);
 					break;
 				case CSS_PSEUDO_EMPTY:
 					*flags |= CSS_HAS_TEXT | CSS_HAS_STRUCT;

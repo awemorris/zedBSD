@@ -135,7 +135,8 @@ transparency, for a machine on which blurring is too much to ask. Everything
 the glass look has is there (the same windows, panels, title bars, bars, App
 Home and menus, and the same shadows), but nothing is blurred, nothing shows
 through, and the wallpaper is one plain colour: the compositor draws every glass
-shape as an opaque grey (a dark glass as a dark grey), draws no blur, makes the
+shape as an opaque grey (a dark glass as a dark grey, and white glass in the
+dark appearance as the system bar's black, below), draws no blur, makes the
 windows' opacity 1 and their panels opaque, and refuses a chosen wallpaper
 (the wallpaper already chosen stays in the settings for the glass look). A client sees
 no difference from the glass look: it binds `kl_glass_manager_v1` as before and
@@ -145,6 +146,33 @@ setting (0 glass, 1 solid; Settings, Appearance), which the compositor reads
 when a session starts, so a change takes effect at the next sign-in. The login
 screen is always the glass look, because the setting is not read before the
 user is known; the lock screen of a session is drawn in the session's look.
+
+**The dark appearance's black.** The dark appearance has one black, the system
+bar's. White glass (every channel of its colour 0.9 or more), which is the
+ground of the windows, title bars, menus, notifications and other popups, is
+drawn dark as the bar's own glass: the same bluish black, covering at least as
+much of the scene as the bar does. In the solid look it is the opaque
+`#191e27`, the bar's black without the lighter middle the bar has, and the
+plain look, which has no glass, draws the bar in `#21262f`, the average of the
+glass bar across its width. The rule is in one place (`glass_ground_dark` in
+`userland/desktop/wayland/glass.c`) and holds in all three looks. An
+application's own dark grounds (`kl_theme`) lie in the bar's range, and what it
+draws over the glass is a faint white, never a black.
+
+These do not follow the rule:
+
+- glass of another colour, which has its lightness turned over as every other
+  colour of little saturation has (the clear gaps between a window's cards,
+  which only blur, stay clear);
+- the wash over the whole login or lock screen, which is turned over too, so
+  that the card stands out from it;
+- glass drawn in its light colours for a client that does not know the
+  appearance, glass that is dark in both appearances, and the places that keep
+  their own colours (the system bar and App Home);
+- the grey (`#383e4a`) of what must stand out from the black: the on-screen
+  keyboard's acting keys, and the disc of a corner gesture off its diagonal.
+
+The light appearance is not affected by any of this.
 
 ## libkeiland: the stable public API
 

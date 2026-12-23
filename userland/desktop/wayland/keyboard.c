@@ -622,6 +622,14 @@ static float keyboard_blue[4];
 static float keyboard_on_blue[4];
 
 /*
+ * The ground of the acting keys (Shift, Return, the arrows and the like):
+ * the light appearance's pale grey, which every such key is drawn with, and
+ * what keyboard_draw_key gives it in the dark appearance.  Constants.
+ */
+static const float keyboard_acting[4] = { 0.86f, 0.89f, 0.93f, 0.95f };
+static const float keyboard_acting_dark[4] = { GLASS_RAISED_RED, GLASS_RAISED_GREEN, GLASS_RAISED_BLUE, GLASS_RAISED_ALPHA };
+
+/*
  * The timer of the handwriting's recognition: armed at the end of each
  * stroke for KEYBOARD_HAND_WAIT_MS later, when the ink is recognized
  * unless another stroke began.  A stroke begun, a face changed or a panel
@@ -2155,7 +2163,6 @@ keyboard_draw_panel(
 	static const float dark[4] = { 0.12f, 0.16f, 0.24f, 1.0f };
 	static const float key[4] = { 0.12f, 0.16f, 0.24f, 0.08f };
 	struct glass_shape shape;
-	static const float key_ground[4] = { 0.86f, 0.89f, 0.93f, 0.95f };
 	float edge_line[4] = { 0.12f, 0.16f, 0.24f, 0.0f };
 	int32_t close[4];
 	int32_t button[4];
@@ -2234,7 +2241,7 @@ keyboard_draw_panel(
 		label = "手書き";
 		if (keyboard.hand)
 			label = "ABC";
-		keyboard_draw_key(server, command, button, label, key_ground, dark, SIZE_TITLE);
+		keyboard_draw_key(server, command, button, label, keyboard_acting, dark, SIZE_TITLE);
 	}
 
 	/* The flick panel's number face's band button: full width while the input method composes, else half (ws102-p026). */
@@ -2244,7 +2251,7 @@ keyboard_draw_panel(
 		label = "半角";
 		if (on == 1)
 			label = "全角";
-		keyboard_draw_key(server, command, button, label, key_ground, dark, SIZE_TITLE);
+		keyboard_draw_key(server, command, button, label, keyboard_acting, dark, SIZE_TITLE);
 	}
 
 	/* The close key's sign. */
@@ -2328,6 +2335,15 @@ keyboard_draw_hint(
 		shape.color[1] = 0.88f;
 		shape.color[2] = 0.92f;
 		shape.color[3] = 0.60f;
+	}
+
+	/* In the dark appearance the disc is the bar's black, and off the diagonal the lighter grey, as it is. */
+	if (!diagonal && server->dark != 0) {
+		shape.color[0] = GLASS_RAISED_RED;
+		shape.color[1] = GLASS_RAISED_GREEN;
+		shape.color[2] = GLASS_RAISED_BLUE;
+		shape.color[3] = GLASS_RAISED_ALPHA;
+		shape.light = 1U;
 	}
 
 	/* The disc's edge, drawn. */
@@ -2769,7 +2785,6 @@ keyboard_draw_keys(
 	struct kwl_list *command)
 {
 	static const float white[4] = { 1.0f, 1.0f, 1.0f, 0.92f };
-	static const float grey[4] = { 0.86f, 0.89f, 0.93f, 0.95f };
 	static const float pale[4] = { 0.78f, 0.86f, 0.99f, 1.0f };
 	static const float dark[4] = { 0.12f, 0.16f, 0.24f, 1.0f };
 	const struct kwl_flick_key *key;
@@ -2792,7 +2807,7 @@ keyboard_draw_keys(
 			ground = white;
 			ink = dark;
 			if (key->action != KWL_FLICK_TYPE)
-				ground = grey;
+				ground = keyboard_acting;
 			if (key->action == KWL_FLICK_CASE && keyboard.flick_shift == KEYBOARD_SHIFT_ONCE)
 				ground = pale;
 			if (key->action == KWL_FLICK_CASE && keyboard.flick_shift == KEYBOARD_SHIFT_LOCKED) {
@@ -2831,14 +2846,21 @@ keyboard_draw_key(
 	int32_t width;
 	int32_t baseline;
 	unsigned kept;
+	unsigned raised;
 
 	/* A key in the accent is drawn in its colours as they are (the dark appearance's mapping would turn its ink over). */
 	kept = server->keep_colours;
 	if (ground == keyboard_blue)
 		kept = kwl_accent_as_is(server);
 
-	/* The ground. */
-	glass_draw_solid(server, command, (float)rect[0], (float)rect[1], (float)rect[2], (float)rect[3], KEYBOARD_KEY_RADIUS, ground);
+	/* The ground: an acting key's in the dark appearance is its own grey, as it is, for the mapping would make it the panel's black. */
+	if (ground == keyboard_acting && server->dark != 0) {
+		raised = kwl_accent_as_is(server);
+		glass_draw_solid(server, command, (float)rect[0], (float)rect[1], (float)rect[2], (float)rect[3], KEYBOARD_KEY_RADIUS, keyboard_acting_dark);
+		kwl_accent_done(server, raised);
+	} else {
+		glass_draw_solid(server, command, (float)rect[0], (float)rect[1], (float)rect[2], (float)rect[3], KEYBOARD_KEY_RADIUS, ground);
+	}
 
 	/* The label, centred (the baseline a little under the middle). */
 	width = glass_text_width(server, size, label);
@@ -3459,7 +3481,6 @@ keyboard_draw_qwerty(
 	struct kwl_list *command)
 {
 	static const float white[4] = { 1.0f, 1.0f, 1.0f, 0.92f };
-	static const float grey[4] = { 0.86f, 0.89f, 0.93f, 0.95f };
 	static const float pale[4] = { 0.78f, 0.86f, 0.99f, 1.0f };
 	static const float dark[4] = { 0.12f, 0.16f, 0.24f, 1.0f };
 	const struct kwl_qwerty_key *keys;
@@ -3485,7 +3506,7 @@ keyboard_draw_qwerty(
 			if (keyboard.shift != KEYBOARD_SHIFT_OFF)
 				label = keys[index].shifted_label;
 			if (keys[index].action != KWL_FLICK_TYPE)
-				ground = grey;
+				ground = keyboard_acting;
 			if (keys[index].action == KWL_FLICK_SHIFT && keyboard.shift == KEYBOARD_SHIFT_ONCE)
 				ground = pale;
 			if (keys[index].action == KWL_FLICK_CTRL && (keyboard.held & KEYBOARD_CTRL) != 0U)
@@ -3969,7 +3990,6 @@ keyboard_draw_hand(
 	static const float guide[4] = { 0.12f, 0.16f, 0.24f, 0.10f };
 	static const float ink[4] = { 0.10f, 0.20f, 0.45f, 1.0f };
 	static const float white[4] = { 1.0f, 1.0f, 1.0f, 0.92f };
-	static const float grey[4] = { 0.86f, 0.89f, 0.93f, 0.95f };
 	static const float dark[4] = { 0.12f, 0.16f, 0.24f, 1.0f };
 	static const float soft[4] = { 0.34f, 0.38f, 0.46f, 1.0f };
 	static const char *const labels[KEYBOARD_HAND_KEYS] = { "", "", "", "消す", "Del", "space", "Enter" };
@@ -4027,7 +4047,7 @@ keyboard_draw_hand(
 	for (index = 0; index < KEYBOARD_HAND_KEYS; index++) {
 		keyboard_hand_key_rect(index, rect);
 		label = labels[index];
-		ground = grey;
+		ground = keyboard_acting;
 		text_ink = dark;
 		if (index < KEYBOARD_HAND_CLEAR) {
 			ground = white;
@@ -4765,7 +4785,6 @@ keyboard_draw_tools(
 	struct kwl_list *command)
 {
 	static const float white[4] = { 1.0f, 1.0f, 1.0f, 0.92f };
-	static const float grey[4] = { 0.86f, 0.89f, 0.93f, 0.95f };
 	static const float pale[4] = { 0.78f, 0.86f, 0.99f, 1.0f };
 	static const float dark[4] = { 0.12f, 0.16f, 0.24f, 1.0f };
 	static const float faint[4] = { 0.12f, 0.16f, 0.24f, 0.30f };
@@ -4790,7 +4809,7 @@ keyboard_draw_tools(
 		ground = white;
 		ink = dark;
 		if (tool->row == 0U)
-			ground = grey;
+			ground = keyboard_acting;
 		if (tool->row >= 2U && keyboard.tools_face != KEYBOARD_FACE_EDIT)
 			continue;
 		if (tool->kind == TOOL_TAB_EDIT && keyboard.tools_face == KEYBOARD_FACE_EDIT)

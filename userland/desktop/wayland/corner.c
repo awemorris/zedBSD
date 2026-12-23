@@ -652,6 +652,15 @@ kwl_corner_draw(
 		shape.color[3] = 0.60f;
 	}
 
+	/* In the dark appearance the disc is the bar's black, and off the diagonal the lighter grey, as it is. */
+	if (!diagonal && server->dark != 0) {
+		shape.color[0] = GLASS_RAISED_RED;
+		shape.color[1] = GLASS_RAISED_GREEN;
+		shape.color[2] = GLASS_RAISED_BLUE;
+		shape.color[3] = GLASS_RAISED_ALPHA;
+		shape.light = 1U;
+	}
+
 	/* The disc's edge and fade, drawn. */
 	shape.edge = 0.85f;
 	shape.opacity = opacity;

@@ -148,14 +148,14 @@
 /*
  * The desk around the page: a soft wash like the desktop's blurred landscape --
  * pale sky at the top, a light haze a little below the middle, pale leaf
- * green at the bottom; in the dark appearance the same wash at night,
- * ws089-p017; the page stays white paper) -- and the page's slate shadow: its
- * colour, its darkest alpha, how many pixels it fades over and how far it
- * drops below the page.
+ * green at the bottom; in the dark appearance the system bar's black, a
+ * little lighter in the haze; the page stays white paper) -- and the page's
+ * slate shadow: its colour, its darkest alpha, how many pixels it fades over
+ * and how far it drops below the page.
  */
-#define MAIN_DESK_TOP		kl_theme_choose(0xd9e6f5ffU, 0x1b2230ffU)
-#define MAIN_DESK_HAZE		kl_theme_choose(0xeef3f6ffU, 0x20252dffU)
-#define MAIN_DESK_BOTTOM	kl_theme_choose(0xdfecd6ffU, 0x1a2219ffU)
+#define MAIN_DESK_TOP		kl_theme_choose(0xd9e6f5ffU, 0x21262fffU)
+#define MAIN_DESK_HAZE		kl_theme_choose(0xeef3f6ffU, 0x242932ffU)
+#define MAIN_DESK_BOTTOM	kl_theme_choose(0xdfecd6ffU, 0x1f232bffU)
 #define MAIN_DESK_HAZE_SHARE	0.58f
 #define MAIN_SHADOW_COLOR	0x1f3a6600U
 #define MAIN_SHADOW_ALPHA	44

@@ -523,14 +523,18 @@ plain_bar_inputs(
 	inputs->apps = apps;
 }
 
-/* Gives the strip's opaque colour and its hairline's in the appearance shown. */
+/*
+ * Gives the strip's opaque colour and its hairline's in the appearance
+ * shown.  The dark one is the glass bar's black on the average of its width
+ * (0x21262f), which the applications' dark grounds are too.
+ */
 static void
 plain_bar_strip_colours(
 	const struct kwl_server *server,
 	float *strip,
 	float *hairline)
 {
-	static const float dark_strip[4] = { 0.102f, 0.122f, 0.169f, 1.0f };
+	static const float dark_strip[4] = { 0.129f, 0.149f, 0.184f, 1.0f };
 	static const float dark_hairline[4] = { 1.0f, 1.0f, 1.0f, 0.09f };
 	static const float light_strip[4] = { 0.945f, 0.953f, 0.965f, 1.0f };
 	static const float light_hairline[4] = { 0.12f, 0.16f, 0.24f, 0.10f };

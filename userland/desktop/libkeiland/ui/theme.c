@@ -67,24 +67,30 @@ static const struct kl_theme theme_light = {
 };
 
 /*
- * The dark theme (ws089-p017): the light one's greys turned over -- a dark
- * ground and cards, light text -- with the accent, the selection, the
- * folder and the news kept; the sizes are the light theme's.  Its text on
- * its panel, its cards and its controls keeps a contrast of 4.5 or more
- * (plan/ws089/tests/host-dark.c).
+ * The dark theme: the light one's greys turned over -- a dark ground and
+ * cards, light text -- with the accent, the selection, the folder and the
+ * news kept; the sizes are the light theme's.  Its text on its panel, its
+ * cards and its controls keeps a contrast of 4.5 or more.
+ *
+ * Its grounds are the black of the desktop's system bar: opaque ones lie
+ * between the bar's darkest colour (0x191e27, at its ends) and its lightest
+ * (0x292e36, in its middle), and what is drawn on the compositor's glass is a
+ * faint white, as the bar's lighter middle is, never a black that would make
+ * the window darker than the bar.  Cards and controls are lighter than the
+ * ground in this order.
  */
 static const struct kl_theme theme_dark = {
-	KL_RGB(0x1b1f26),		/* ground_top */
-	KL_RGB(0x16191f),		/* ground_bottom */
+	KL_RGB(0x1f232b),		/* ground_top */
+	KL_RGB(0x1b1f27),		/* ground_bottom */
 	KL_RGB(0x23272f),		/* panel */
 	KL_RGB(0x343a45),		/* panel_edge */
 	KL_RGBA(0x000000, 70),		/* shadow */
-	KL_RGBA(0x000000, 40),		/* glass_sidebar */
-	KL_RGBA(0x000000, 60),		/* glass_content */
-	KL_RGBA(0x1b1f26, 120),	/* sidebar */
+	KL_RGBA(0xffffff, 14),		/* glass_sidebar */
+	KL_RGBA(0xffffff, 9),		/* glass_content */
+	KL_RGBA(0x1f232b, 120),	/* sidebar */
 	KL_RGB(0xe9edf3),		/* text */
 	KL_RGB(0xa9b2bf),		/* text_secondary */
-	KL_RGB(0x646d7a),		/* text_faint */
+	KL_RGB(0x747e8c),		/* text_faint */
 	KL_RGB(0xc1c9d6),		/* icon */
 	KL_RGB(0x2f7cf6),		/* accent */
 	KL_RGBA(0x2f7cf6, 70),		/* selection */
@@ -99,19 +105,19 @@ static const struct kl_theme theme_dark = {
 	13U,				/* text_body */
 	12U,				/* text_small */
 	15U,				/* text_title */
-	KL_RGBA(0x2a2f38, 150),	/* card */
-	KL_RGBA(0x3a404b, 190),	/* card_edge */
+	KL_RGBA(0x363c47, 150),	/* card */
+	KL_RGBA(0x464d59, 190),	/* card_edge */
 	KL_RGBA(0x8a96aa, 50),		/* row_separator */
-	KL_RGBA(0x2c313b, 225),	/* control */
+	KL_RGBA(0x383e4a, 225),	/* control */
 	KL_RGBA(0x8a96aa, 80),		/* control_edge */
-	KL_RGB(0x4a515d),		/* track */
+	KL_RGB(0x565e6b),		/* track */
 	KL_RGB(0x2fb45a),		/* good */
 	KL_RGB(0xe0533d),		/* bad */
 	32,				/* control_height */
 	44,				/* switch_width */
 	24,				/* switch_height */
 	KL_RGB(0xffffff),		/* accent_ink */
-	KL_RGB(0x2f7cf6)		/* accent_text */
+	KL_RGB(0x82b5ff)		/* accent_text */
 };
 
 /*

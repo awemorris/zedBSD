@@ -589,7 +589,7 @@ page_fonts_load(
 	int height;
 	int error;
 
-	page = context;
+	page = page_of_document(context, document);
 	*state = BIND_FONTS_IN;
 	coming = 0;
 	unasked = 0;

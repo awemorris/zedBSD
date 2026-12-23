@@ -2644,7 +2644,7 @@ page_sheets_link_state(
 	int error;
 
 	/* A link that names no sheet in use has none. */
-	page = context;
+	page = page_of_document(context, element->node.document);
 	state->status = BIND_LINK_NONE;
 	if (page->base == NULL)
 		return 0;

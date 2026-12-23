@@ -46,7 +46,7 @@
 /* The ground: clear over the glass, black when fullscreen, a light slate when the window is opaque (0xAARRGGBB). */
 #define MAIN_GROUND_GLASS	0x00000000U
 #define MAIN_GROUND_FULLSCREEN	0xff000000U
-#define MAIN_GROUND_OPAQUE	kl_theme_choose(0xffe8ecf1U, 0xff16191fU)
+#define MAIN_GROUND_OPAQUE	kl_theme_choose(0xffe8ecf1U, 0xff21262fU)
 
 /*
  * What the command line asked for.

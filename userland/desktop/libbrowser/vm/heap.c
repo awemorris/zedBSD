@@ -390,6 +390,8 @@ void
 vm_heap_destroy(
 	struct vm_heap *heap)
 {
+	struct vm_lazy_layout *layout;
+	struct vm_lazy_layout *next_layout;
 	struct vm_block *block;
 	struct vm_block *next;
 	struct vm_cell *cell;
@@ -476,6 +478,10 @@ vm_heap_destroy(
 	wb_vector_release(&heap->promoted);
 	heap_ephemeron_release(heap);
 	vm_jobs_release(heap);
+	for (layout = heap->lazy_layouts; layout != NULL; layout = next_layout) {
+		next_layout = layout->next;
+		free(layout);
+	}
 	free(heap);
 }
 

@@ -651,6 +651,7 @@ kwl_greeter_draw(
 	shape.color[2] = 1.0f;
 	shape.color[3] = 0.30f;
 	shape.opaque = 1.0f;
+	shape.wash = 1U;
 	glass_shape_draw(server, command, &shape);
 
 	/* The time and the date, above the card. */

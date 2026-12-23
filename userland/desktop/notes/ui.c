@@ -104,15 +104,15 @@
  * (the same values as the File Manager's).  The veil, its rim and the
  * text have the dark appearance's colours too (ws089-p017).
  */
-#define UI_WHITE		kl_theme_choose(0xffffffU, 0x23272fU)
-#define UI_RIM			kl_theme_choose(0xffffffU, 0x3a404bU)
+#define UI_WHITE		kl_theme_choose(0xffffffU, 0x2b303aU)
+#define UI_RIM			kl_theme_choose(0xffffffU, 0x434a56U)
 #define UI_GLASS_ALPHA		210U
 #define UI_RIM_ALPHA		235U
 #define UI_SLATE_EDGE		0x1f3a66U
 #define UI_EDGE_ALPHA		34U
 #define UI_TEXT			kl_theme_choose(0x1e2632U, 0xe9edf3U)
 #define UI_TEXT_SECONDARY	kl_theme_choose(0x6b7585U, 0xa9b2bfU)
-#define UI_TEXT_DISABLED	kl_theme_choose(0xa3abb8U, 0x646d7aU)
+#define UI_TEXT_DISABLED	kl_theme_choose(0xa3abb8U, 0x747e8cU)
 #define UI_ACCENT		(kl_theme_default()->accent & 0xffffffU)
 #define UI_ACCENT_TEXT		(kl_theme_default()->accent_text & 0xffffffU)
 #define UI_ACCENT_TINT_ALPHA	52U
