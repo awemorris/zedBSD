@@ -1970,6 +1970,7 @@ page_start_scripts(
 	host.caret_rect = page_caret_rect;
 	host.position_at = page_position_at;
 	host.text_rects = page_text_rects;
+	host.selection_changed = page_selection_changed;
 	host.grid_tracks = page_grid_tracks;
 	host.document_size = page_document_size;
 	host.scroll = page_scroll;

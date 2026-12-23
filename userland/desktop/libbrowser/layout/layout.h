@@ -1133,8 +1133,6 @@ struct layout_tree {
 	int logical_mode;
 	/* The view transition being shown or measured (not owned), and whether this build is the measuring one. */
 	const struct layout_transition *transition;
-	/* Whether a scroll container of the tree has its content moved by its scroll (scroll.c): what a later tree cannot take as it is. */
-	int scrolled;
 	/* The elements whose scroll was held at an end as their content was moved (scroll.c). */
 	struct layout_scroll_clamp *scroll_clamps;
 	size_t scroll_clamp_count;
@@ -1263,6 +1261,9 @@ struct layout_kind {
  * parent box.  imaged: an image was found for it (an <svg> or an <object>).
  */
 void layout_kind_of(const struct dom_element *element, const struct css_style *style, int root, int imaged, struct layout_kind *kind);
+
+/* The URL of the picture an element of a style shows in place of its content (content: url()), or NULL. */
+const struct vm_string *layout_content_url(const struct dom_element *element, const struct css_style *style);
 
 /* Makes an HTML button of an inline-level display an inline block (HTML's button layout), in place. */
 void layout_button_style(const struct dom_element *element, struct css_style *style);

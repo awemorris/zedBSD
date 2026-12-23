@@ -194,6 +194,7 @@ enum bind_interface_index {
 	BIND_MATHML_ELEMENT,
 	BIND_HTML_ALL_COLLECTION,
 	BIND_DOM_RECT_LIST,
+	BIND_PATH_2D,
 	BIND_INTERFACES
 };
 
@@ -688,6 +689,11 @@ struct bind_window {
 	struct vm_cell *fullscreen_hook;
 	/* The prelude's function that fires the clipboard's events (NULL until the prelude sets it). */
 	struct vm_cell *clipboard_hook;
+	/* The Range object the document's selection holds (NULL when it is empty), and whether its focus is the start. */
+	struct vm_cell *selection_range;
+	int selection_backward;
+	/* The prelude's function that places the selection's caret and reads its text (NULL until the prelude sets it). */
+	struct vm_cell *selection_hook;
 	/* The writes of the clipboard the window's scripts wait for (clipboard.c). */
 	struct bind_clipboard_pending *clipboard_writes;
 	/* What the script asks of the window's full screen and the view has not taken yet: 0 nothing, 1 go fullscreen, 2 leave it. */
@@ -1097,6 +1103,7 @@ extern const struct bind_interface bind_resize_observer_interface;
 extern const struct bind_interface bind_canvas_rendering_context_2d_interface;
 extern const struct bind_interface bind_canvas_gradient_interface;
 extern const struct bind_interface bind_canvas_pattern_interface;
+extern const struct bind_interface bind_path_2d_interface;
 extern const struct bind_interface bind_performance_observer_entry_list_interface;
 extern const struct bind_interface bind_location_interface;
 extern const struct bind_interface bind_html_image_element_interface;
@@ -1121,6 +1128,7 @@ extern const struct bind_interface bind_dom_exception_interface;
 int bind_svg_node_interface(const struct dom_element *element);
 int bind_html_interface_of(const struct dom_element *element);
 int bind_create_range(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
+int bind_range_points(struct vm_cell *range, struct dom_node **start, uint32_t *start_offset, struct dom_node **end, uint32_t *end_offset);
 int bind_select_options(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 int bind_input_labels_get(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 int bind_textarea_labels_get(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
@@ -1864,7 +1872,9 @@ void bind_webauthn_end(struct bind_window *window, int cancel);
 
 /* Adds the native that tells the prelude what navigator.userAgentData is made of (environment.c). */
 int bind_navigator_natives(struct vm_realm *realm, struct vm_object *natives);
-/* Adds the native that makes a DOMParser's document (parseDocument) to the object the prelude is given (implementation.c). */
+/* The XMLSerializer native: the node as XML (xml.c). */
+int bind_xml_serialize(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+/* Adds the natives that make a DOMParser's document (parseDocument) and write a node as XML (serializeXml) to the object the prelude is given (implementation.c). */
 int bind_implementation_natives(struct vm_realm *realm, struct vm_object *natives);
 int bind_array_push_node(struct bind_window *window, struct vm_object *array, struct dom_node *node);
 int bind_throw_dom(struct vm_realm *realm, const char *name, const char *message);

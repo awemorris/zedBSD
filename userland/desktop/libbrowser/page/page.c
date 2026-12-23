@@ -6059,6 +6059,11 @@ page_paint_work(
 	if (error != 0)
 		return error;
 
+	/* The selection's highlight, or an editing host's caret. */
+	error = page_paint_editing(page, &page->paint, &page->layout, page->document);
+	if (error != 0)
+		return error;
+
 	/* The place of the scroller the person moved last, over everything. */
 	error = page_paint_scroll_shown(page, &page->paint, &page->layout, page->document);
 	if (error != 0)

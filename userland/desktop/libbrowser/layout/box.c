@@ -2441,6 +2441,53 @@ layout_button_style(
 		style->display = CSS_DISPLAY_INLINE_BLOCK;
 }
 
+/*
+ * Finds the URL of the picture an element of a style shows in place of its
+ * content: the style's content is one url(), with an alternative text or
+ * not.  Returns NULL for any other content, and for an element that keeps
+ * what it is whatever its content says (a control, a picture, a media
+ * element, a frame, a bar and a break).
+ */
+const struct vm_string *
+layout_content_url(
+	const struct dom_element *element,
+	const struct css_style *style)
+{
+	const struct css_content *content;
+
+	/* Only a list whose first item is a URL and whose other items are its alternative text. */
+	if (style->content_kind != CSS_CONTENT_LIST || element->ns != DOM_NS_HTML)
+		return NULL;
+	content = style->content;
+	if (content->count == 0 || content->items[0].kind != CSS_CONTENT_ITEM_URL)
+		return NULL;
+	if (content->count > 1 && !content->items[1].is_alt)
+		return NULL;
+
+	/* The elements that are laid out as what they are. */
+	switch (element->tag) {
+	case DOM_TAG_INPUT:
+	case DOM_TAG_TEXTAREA:
+	case DOM_TAG_SELECT:
+	case DOM_TAG_BUTTON:
+	case DOM_TAG_FIELDSET:
+	case DOM_TAG_IMG:
+	case DOM_TAG_VIDEO:
+	case DOM_TAG_AUDIO:
+	case DOM_TAG_CANVAS:
+	case DOM_TAG_IFRAME:
+	case DOM_TAG_OBJECT:
+	case DOM_TAG_EMBED:
+	case DOM_TAG_PROGRESS:
+	case DOM_TAG_METER:
+	case DOM_TAG_BR:
+	case DOM_TAG_WBR:
+		return NULL;
+	default:
+		return content->items[0].text;
+	}
+}
+
 /* Fills kind for an element of a style (box_build_element makes the box of it so). */
 void
 layout_kind_of(
@@ -2468,6 +2515,10 @@ layout_kind_of(
 	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_CANVAS)
 		kind->replaced = 1;
 	if (imaged)
+		kind->replaced = 1;
+
+	/* So is one whose content is a picture (the root stays the block of the page). */
+	if (!root && layout_content_url(element, style) != NULL)
 		kind->replaced = 1;
 	if (kind->replaced && (kind->kind == LAYOUT_INLINE || style->display == CSS_DISPLAY_INLINE_BLOCK))
 		kind->kind = LAYOUT_REPLACED;

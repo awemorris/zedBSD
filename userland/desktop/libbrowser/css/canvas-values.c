@@ -8,12 +8,14 @@
 /*
  * The CSS values a canvas's 2D context reads from strings a script gives
  * it, parsed outside any style sheet: the color of fillStyle and
- * strokeStyle, and the font of the font attribute.
+ * strokeStyle, the font of the font attribute, and the lengths of
+ * letterSpacing and wordSpacing.
  */
 
 #include "css/internal.h"
 
 #include <errno.h>
+#include <float.h>
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
@@ -53,8 +55,12 @@ static const char *const canvas_font_ignored[] = {
 	"normal", "small-caps", "ultra-condensed", "extra-condensed", "condensed", "semi-condensed", "semi-expanded", "expanded", "extra-expanded", "ultra-expanded", NULL
 };
 
-/* The unit of a dimension and how many pixels one of it is (the font-relative units are the caller's). */
-static const struct { const char *name; double pixels; } canvas_font_units[] = {
+/*
+ * The units of a length and how many pixels one of each is, 0 for those
+ * that depend on a font, a line or a viewport.  The first ones are in the
+ * order of css_canvas_unit.  The table is constant.
+ */
+static const struct { const char *name; double pixels; } canvas_units[] = {
 	{ "px", 1.0 },
 	{ "pt", 4.0 / 3.0 },
 	{ "pc", 16.0 },
@@ -62,6 +68,48 @@ static const struct { const char *name; double pixels; } canvas_font_units[] = {
 	{ "cm", 96.0 / 2.54 },
 	{ "mm", 96.0 / 25.4 },
 	{ "q", 96.0 / 101.6 },
+	{ "em", 0.0 },
+	{ "rem", 0.0 },
+	{ "ex", 0.0 },
+	{ "rex", 0.0 },
+	{ "ch", 0.0 },
+	{ "rch", 0.0 },
+	{ "ic", 0.0 },
+	{ "ric", 0.0 },
+	{ "cap", 0.0 },
+	{ "rcap", 0.0 },
+	{ "lh", 0.0 },
+	{ "rlh", 0.0 },
+	{ "vw", 0.0 },
+	{ "vh", 0.0 },
+	{ "vi", 0.0 },
+	{ "vb", 0.0 },
+	{ "vmin", 0.0 },
+	{ "vmax", 0.0 },
+	{ "svw", 0.0 },
+	{ "svh", 0.0 },
+	{ "svi", 0.0 },
+	{ "svb", 0.0 },
+	{ "svmin", 0.0 },
+	{ "svmax", 0.0 },
+	{ "lvw", 0.0 },
+	{ "lvh", 0.0 },
+	{ "lvi", 0.0 },
+	{ "lvb", 0.0 },
+	{ "lvmin", 0.0 },
+	{ "lvmax", 0.0 },
+	{ "dvw", 0.0 },
+	{ "dvh", 0.0 },
+	{ "dvi", 0.0 },
+	{ "dvb", 0.0 },
+	{ "dvmin", 0.0 },
+	{ "dvmax", 0.0 },
+	{ "cqw", 0.0 },
+	{ "cqh", 0.0 },
+	{ "cqi", 0.0 },
+	{ "cqb", 0.0 },
+	{ "cqmin", 0.0 },
+	{ "cqmax", 0.0 },
 	{ NULL, 0.0 }
 };
 
@@ -122,6 +170,82 @@ css_canvas_color(
 	/* Succeeded: the color. */
 	*color = parsed;
 	return 0;
+}
+
+/*
+ * Parses what a script gave a canvas's letterSpacing or wordSpacing: one
+ * dimension of a length unit and nothing around it but comments.  A
+ * number too large for a float is kept as the largest one.
+ *
+ * Returns 0 with the length, EINVAL for text that is not one, or ENOMEM.
+ */
+int
+css_canvas_length(
+	const uint16_t *units,
+	size_t length,
+	struct css_canvas_length *out)
+{
+	struct wb_arena arena;
+	struct css_token *tokens;
+	size_t count;
+	size_t index;
+	double number;
+	int error;
+
+	/* The text as tokens, without the end that every list has. */
+	wb_arena_init(&arena, 0);
+	error = css_tokenize(&arena, units, length, &tokens, &count);
+	if (error != 0) {
+		wb_arena_release(&arena);
+		return error;
+	}
+	if (count > 0 && tokens[count - 1U].type == CSS_TOKEN_EOF)
+		count--;
+
+	/* The tokens are one finite dimension. */
+	error = EINVAL;
+	if (count != 1U || tokens[0].type != CSS_TOKEN_DIMENSION || !isfinite(tokens[0].number))
+		goto done;
+
+	/* Its unit among the names. */
+	for (index = 0; canvas_units[index].name != NULL; index++) {
+		if (canvas_text_is(&tokens[0], canvas_units[index].name))
+			break;
+	}
+	if (canvas_units[index].name == NULL)
+		goto done;
+
+	/* The number as a float; a negative zero is zero. */
+	number = tokens[0].number;
+	if (number > (double)FLT_MAX)
+		number = (double)FLT_MAX;
+	else if (number < -(double)FLT_MAX)
+		number = -(double)FLT_MAX;
+	else if (number == 0.0)
+		number = 0.0;
+	out->value = (float)number;
+	out->unit = (int)index;
+	error = 0;
+
+done:
+	wb_arena_release(&arena);
+	return error;
+}
+
+/* The name of a unit css_canvas_length gave. */
+const char *
+css_canvas_unit_name(
+	int unit)
+{
+	return canvas_units[unit].name;
+}
+
+/* How many pixels one of an absolute unit is, 0 for a unit that is not absolute. */
+double
+css_canvas_unit_pixels(
+	int unit)
+{
+	return canvas_units[unit].pixels;
 }
 
 /* Tells whether a token's text (an identifier, or a dimension's unit) spells a name, ASCII letters folded to lower case. */
@@ -239,9 +363,9 @@ canvas_font_size(
 	}
 
 	/* The absolute units. */
-	for (index = 0; canvas_font_units[index].name != NULL; index++) {
-		if (canvas_text_is(token, canvas_font_units[index].name)) {
-			pixels = canvas_font_units[index].pixels * token->number;
+	for (index = 0; canvas_units[index].name != NULL; index++) {
+		if (canvas_units[index].pixels > 0.0 && canvas_text_is(token, canvas_units[index].name)) {
+			pixels = canvas_units[index].pixels * token->number;
 			*size = (float)pixels;
 			return 0;
 		}
