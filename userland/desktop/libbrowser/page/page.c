@@ -231,6 +231,7 @@ static int page_svg_fallback(struct page *page, const uint16_t *units, size_t le
 static int page_xhtml_inline_scripts(struct page *page);
 static int page_xhtml_eligible(const struct dom_node *node, const struct dom_document *document);
 static int page_load_document(struct page *page, const unsigned char *bytes, size_t length, const char *mime, size_t mime_length);
+static int page_load_chosen(struct page *page, const unsigned char *bytes, size_t length, const struct page_document_choice *choice);
 static int page_parse_html(struct page *page, const unsigned char *bytes, size_t length, const struct page_document_choice *choice);
 static int page_parse_start(struct page *page, const unsigned char *bytes, size_t length, const struct page_document_choice *choice, int *pieces);
 static int page_parse_text(struct page *page, const struct page_document_choice *choice);
@@ -241,7 +242,6 @@ static int page_parse_end(struct page *page, const unsigned char *bytes, size_t 
 
 static int page_load_html_typed(struct page *page, const unsigned char *bytes, size_t length, const struct page_document_choice *choice);
 static int page_finish_html(struct page *page, int started);
-static int page_file_xhtml(const char *path);
 static int page_link_visited(void *context, struct dom_element *element);
 static int page_tree_settle(struct page_tree_args *args, struct wb_vector *sizes);
 static int page_containers_note(struct wb_vector *sizes, const struct layout_tree *tree);
@@ -1431,7 +1431,8 @@ page_load_begin(
 }
 
 /*
- * Loads an HTML document from a file.
+ * Loads the document of a local file.  The extension of its name says what it is, as a Content-Type would; a file with
+ * no extension, or one that is not known, is read by its first bytes, so only one that starts as HTML is HTML.
  */
 int
 page_load_file(
@@ -1442,7 +1443,8 @@ page_load_file(
 	struct wb_buffer full;
 	struct net_timing timing;
 	struct page_document_choice choice;
-	int xhtml;
+	const char *mime;
+	int differs;
 	int error;
 
 	/* The page's scripts and images find their files from the page's, by its absolute path. */
@@ -1477,16 +1479,17 @@ page_load_file(
 
 	/* The read of the document, for its navigation entry. */
 	timing.finished_us = wb_stats_now_us();
-	page_navigation_timing(page->window, page->base, 200, "text/html", strlen("text/html"), buffer.length, &timing, page->navigation_type);
+
+	/* What the file is as a document: a type the extensions do not name says nothing, so the bytes tell it. */
+	mime = page_file_mime(path);
+	differs = strcmp(mime, "application/octet-stream");
+	if (differs == 0)
+		mime = "unknown/unknown";
+	page_document_choose(mime, strlen(mime), 0, buffer.data, buffer.length, &choice);
+	page_navigation_timing(page->window, page->base, 200, choice.type, strlen(choice.type), buffer.length, &timing, page->navigation_type);
 
 	/* Loads its bytes. */
-	xhtml = page_file_xhtml(path);
-	if (xhtml) {
-		page_document_choose("application/xhtml+xml", strlen("application/xhtml+xml"), 0, buffer.data, buffer.length, &choice);
-		error = page_load_xml(page, buffer.data, buffer.length, &choice);
-	} else {
-		error = page_load_html(page, buffer.data, buffer.length);
-	}
+	error = page_load_chosen(page, buffer.data, buffer.length, &choice);
 	wb_buffer_release(&buffer);
 	if (error != 0)
 		return error;
@@ -8545,10 +8548,7 @@ page_load_document(
 
 	/* Picks the parser and loads the document with it. */
 	page_document_choose(mime, mime_length, page->window->nosniff, bytes, length, &choice);
-	if (choice.kind == PAGE_DOCUMENT_XML)
-		error = page_load_xml(page, bytes, length, &choice);
-	else
-		error = page_load_html_typed(page, bytes, length, &choice);
+	error = page_load_chosen(page, bytes, length, &choice);
 	if (error != 0)
 		return error;
 
@@ -8556,22 +8556,25 @@ page_load_document(
 	return 0;
 }
 
-/* Local top-level XHTML has extension-derived MIME just as file URL fetches do. */
+/* Loads the top-level document as the choice says, with the XML parser or with the HTML one. */
 static int
-page_file_xhtml(
-	const char *path)
+page_load_chosen(
+	struct page *page,
+	const unsigned char *bytes,
+	size_t length,
+	const struct page_document_choice *choice)
 {
-	const char *dot;
-	const char *slash;
+	int error;
 
-	dot = strrchr(path, '.');
-	if (dot == NULL)
-		return 0;
-	slash = strrchr(path, '/');
-	if (slash != NULL && dot < slash)
-		return 0;
-	if (strcmp(dot, ".xhtml") == 0 || strcmp(dot, ".xht") == 0)
-		return 1;
+	/* An XML document is loaded whole; HTML and a text go through the HTML parser. */
+	if (choice->kind == PAGE_DOCUMENT_XML)
+		error = page_load_xml(page, bytes, length, choice);
+	else
+		error = page_load_html_typed(page, bytes, length, choice);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the document is loaded. */
 	return 0;
 }
 

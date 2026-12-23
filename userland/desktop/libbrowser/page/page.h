@@ -2141,6 +2141,9 @@ struct page_document_choice {
 	size_t declared_length;
 };
 
+/* The type a local file's extension declares, or application/octet-stream (link.c). */
+const char *page_file_mime(const char *path);
+
 /* Decides how a response becomes a document, from its declared type and first bytes (resource.c). */
 void page_document_choose(const char *mime, size_t mime_length, int nosniff, const unsigned char *bytes, size_t length, struct page_document_choice *choice);
 
