@@ -1795,11 +1795,12 @@ page_hit_list_box(
 	const struct layout_box *box;
 	struct dom_element *element;
 	struct dom_node *row;
+	const struct layout_list_row *entry;
+	struct dom_node *found;
 	layout_unit left;
 	layout_unit top;
-	layout_unit height;
 	layout_unit bar;
-	long index;
+	size_t cursor;
 	int nested;
 
 	if (node == NULL || node->type != DOM_ELEMENT)
@@ -1808,13 +1809,11 @@ page_hit_list_box(
 	if (element->ns != DOM_NS_HTML || element->tag != DOM_TAG_SELECT || dom_select_list_rows(element) == 0)
 		return node;
 	box = layout_box_of(tree, node);
-	if (box == NULL || box->control != DOM_CONTROL_SELECT)
+	if (box == NULL || box->control != DOM_CONTROL_SELECT || box->list_rows == NULL)
 		return node;
 	if (!page_box_content_origin(tree, box, node, &left, &top))
 		return node;
 	if (!layout_point_into(box, &x, &y))
-		return node;
-	if (layout_control_list_row(tree->text, box->style, &height) != 0 || height <= 0)
 		return node;
 	bar = layout_from_px((float)LAYOUT_LIST_SCROLLBAR * box->style->zoom_eff);
 	x -= left;
@@ -1822,13 +1821,19 @@ page_hit_list_box(
 	if (x < 0 || x >= box->width - bar || y < 0 || y >= box->height)
 		return node;
 	y += layout_from_px((float)(element->scroll_y * box->style->zoom_eff));
-	index = (long)(y / height);
+
+	/* The option under the point; an optgroup's padding is the optgroup's, and a gap between rows is the select's. */
+	found = node;
+	cursor = 0;
 	for (row = dom_select_row_next(node, NULL, &nested); row != NULL; row = dom_select_row_next(node, row, &nested)) {
-		if (index == 0)
+		entry = layout_list_row_match(box->list_rows, row, &cursor);
+		if (entry == NULL || y < entry->y || y >= entry->y + entry->height || x < entry->x || x >= box->width - bar - entry->inset)
+			continue;
+		if (!entry->group)
 			return row;
-		index--;
+		found = row;
 	}
-	return node;
+	return found;
 }
 
 /* Scrolls a list box so that the row of an option is wholly shown (as little as it takes). */
@@ -1840,7 +1845,7 @@ form_list_reveal(
 {
 	struct layout_tree *tree;
 	const struct layout_box *box;
-	struct dom_node *row;
+	const struct layout_list_row *entry;
 	layout_unit left;
 	layout_unit top;
 	layout_unit height;
@@ -1848,24 +1853,18 @@ form_list_reveal(
 	layout_unit shown;
 	layout_unit next;
 	float zoom;
-	long index;
-	int nested;
 
 	if (!page_frame_tree(page, select->node.document, &tree, &left, &top))
 		return;
 	box = layout_box_of(tree, &select->node);
 	if (box == NULL || box->control != DOM_CONTROL_SELECT || box->style == NULL)
 		return;
-	if (layout_control_list_row(tree->text, box->style, &height) != 0 || height <= 0)
+	entry = layout_list_row_find(box->list_rows, &option->node);
+	if (entry == NULL)
 		return;
-	index = 0;
-	for (row = dom_select_row_next(&select->node, NULL, &nested); row != NULL && row != &option->node;
-	    row = dom_select_row_next(&select->node, row, &nested))
-		index++;
-	if (row == NULL)
-		return;
+	height = entry->height;
 	zoom = box->style->zoom_eff > 0.0f ? box->style->zoom_eff : 1.0f;
-	start = (layout_unit)index * height;
+	start = entry->y;
 	shown = layout_from_px((float)(select->scroll_y * zoom));
 	next = shown;
 	if (start < shown)
