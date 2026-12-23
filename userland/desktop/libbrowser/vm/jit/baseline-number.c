@@ -54,6 +54,9 @@ _Static_assert(VM_VALUE_EMPTY == 0 &&
     VM_VALUE_TRUE < JIT_BL_CONSTANT_LIMIT &&
     VM_VALUE_UNDEFINED < JIT_BL_CONSTANT_LIMIT, "the constants are below the limit");
 
+/* The tag is the top bits and nothing else, so a value is an int32 exactly when it is not below the tag. */
+_Static_assert(((~VM_VALUE_INT32_TAG + 1) & ~VM_VALUE_INT32_TAG) == 0, "the int32 tag is the top bits");
+
 /* An operation on two registers or two doubles, and one that branches on an overflow. */
 typedef void (*jit_bl_whole_op)(struct vm_masm *m, enum vm_masm_reg dst, enum vm_masm_reg a, enum vm_masm_reg b);
 typedef void (*jit_bl_double_op)(struct vm_masm *m, enum vm_masm_freg dst, enum vm_masm_freg a, enum vm_masm_freg b);
@@ -470,8 +473,7 @@ jit_bl_increment(
 	done = vm_masm_label_new(m);
 	slow = vm_jit_bl_slow(bl, pc);
 	vm_jit_bl_load(bl, VM_MASM_T0, op[2]);
-	vm_masm_and(m, VM_MASM_T1, VM_MASM_T0, VM_MASM_TAG);
-	vm_masm_branch(m, VM_MASM_NE, VM_MASM_T1, VM_MASM_TAG, doubles);
+	vm_masm_branch(m, VM_MASM_LTU, VM_MASM_T0, VM_MASM_TAG, doubles);
 	vm_masm_add32i_ovf(m, VM_MASM_T1, VM_MASM_T0, one, doubles);
 	vm_masm_or(m, VM_MASM_T1, VM_MASM_T1, VM_MASM_TAG);
 	vm_jit_bl_store(bl, VM_MASM_T1, op[1]);
@@ -507,8 +509,7 @@ jit_bl_to_number(
 	m = &bl->masm;
 	slow = vm_jit_bl_slow(bl, pc);
 	vm_jit_bl_load(bl, VM_MASM_T0, op[2]);
-	vm_masm_and(m, VM_MASM_T1, VM_MASM_T0, VM_MASM_TAG);
-	vm_masm_branch(m, VM_MASM_NE, VM_MASM_T1, VM_MASM_TAG, slow);
+	vm_masm_branch(m, VM_MASM_LTU, VM_MASM_T0, VM_MASM_TAG, slow);
 	vm_jit_bl_store(bl, VM_MASM_T0, op[1]);
 }
 
@@ -544,8 +545,7 @@ jit_bl_complement(
 	m = &bl->masm;
 	slow = vm_jit_bl_slow(bl, pc);
 	vm_jit_bl_load(bl, VM_MASM_T0, op[2]);
-	vm_masm_and(m, VM_MASM_T1, VM_MASM_T0, VM_MASM_TAG);
-	vm_masm_branch(m, VM_MASM_NE, VM_MASM_T1, VM_MASM_TAG, slow);
+	vm_masm_branch(m, VM_MASM_LTU, VM_MASM_T0, VM_MASM_TAG, slow);
 	vm_masm_not32(m, VM_MASM_T0, VM_MASM_T0);
 	vm_masm_or(m, VM_MASM_T0, VM_MASM_T0, VM_MASM_TAG);
 	vm_jit_bl_store(bl, VM_MASM_T0, op[1]);
@@ -739,7 +739,7 @@ jit_bl_is_nullish(
 	vm_masm_bind(m, done);
 }
 
-/* Writes a branch to others unless T0 and T1 are both int32s (vm_value_is_int32: every bit of the tag), losing T2. */
+/* Writes a branch to others unless T0 and T1 are both int32s (vm_value_is_int32: the bits the two share are not below the tag), losing T2. */
 static void
 jit_bl_int32s(
 	struct vm_jit_bl *bl,
@@ -747,8 +747,7 @@ jit_bl_int32s(
 {
 	/* The bits the two have in common. */
 	vm_masm_and(&bl->masm, VM_MASM_T2, VM_MASM_T0, VM_MASM_T1);
-	vm_masm_and(&bl->masm, VM_MASM_T2, VM_MASM_T2, VM_MASM_TAG);
-	vm_masm_branch(&bl->masm, VM_MASM_NE, VM_MASM_T2, VM_MASM_TAG, others);
+	vm_masm_branch(&bl->masm, VM_MASM_LTU, VM_MASM_T2, VM_MASM_TAG, others);
 }
 
 /* Writes the double of a number's value into dst, or a branch to other for a value that is no number, losing scratch. */
@@ -770,7 +769,7 @@ jit_bl_to_double(
 	done = vm_masm_label_new(m);
 	vm_masm_and(m, scratch, value, VM_MASM_TAG);
 	vm_masm_branch_imm(m, VM_MASM_EQ, scratch, 0, other);
-	vm_masm_branch(m, VM_MASM_NE, scratch, VM_MASM_TAG, is_double);
+	vm_masm_branch(m, VM_MASM_LTU, value, VM_MASM_TAG, is_double);
 
 	/* An int32's. */
 	vm_masm_fcvt_from_i32(m, dst, value);
