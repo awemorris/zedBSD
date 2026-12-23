@@ -260,6 +260,7 @@ signal_send_process(struct process *process, int signo)
 		lock_take(&target.lock);
 		target.signal_pending |= STOP_BIT;
 		target.signal_unqueued_pending |= STOP_BIT;
+		target.signal_info[SIGSTOP].code = SI_KERNEL;
 		lock_release(&target.lock);
 	}
 	return 0;
@@ -779,7 +780,6 @@ test_detach(void)
 		/* The pending SIGSTOP left is that of the attach that holds. */
 		CHECK((target.signal_pending == STOP_BIT) == attach_again);
 		CHECK(target.signal_pending == target.signal_unqueued_pending);
-		CHECK((int)target.trace_attach_stop == attach_again);
 		finish_target(host_threads);
 
 		start_target(attach_again ? "step, detach, attach" :
@@ -814,7 +814,7 @@ test_attach_ending(void)
 		world_init(index < 2 ? &user_cred : &root_cred);
 		target.state = states[index % 2];
 		CHECK(request(PT_ATTACH, NULL, 0) == EPERM);
-		CHECK(!target.traced && !target.trace_attach_stop);
+		CHECK(!target.traced);
 		CHECK(target.parent == &shell && shell.children == &target);
 		CHECK(debugger.children == NULL && target.signal_pending == 0);
 	}

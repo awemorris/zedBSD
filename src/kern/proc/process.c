@@ -2317,6 +2317,17 @@ process_stop_locked(
 		return;
 	}
 
+	/*
+	 * The SIGSTOP of an attach stops the process for its tracer alone.
+	 * When that tracer has let go since the thread took the signal, the
+	 * thread joins a stop under way but starts none.
+	 */
+	if (curthread->trace_attach_taken) {
+		curthread->trace_attach_taken = 0;
+		if (!process->traced)
+			signo = 0;
+	}
+
 	/* The first arrival starts the generation and counts its targets. */
 	if (!process->stop_requested) {
 		if (signo == 0 || process->state != PROCESS_RUNNING)
@@ -4219,13 +4230,25 @@ trace_reparent_locked(
 	process->parent = parent;
 	process->sibling = parent->children;
 	parent->children = process;
+
+	/*
+	 * A wait of the old parent that has picked a stop or a continue but
+	 * not committed it neither commits nor aborts it now, so the event is
+	 * put back for the new parent.  An exit that is being reaped stays
+	 * reserved until the process is freed.
+	 */
+	if (process->wait_reserved == PROCESS_WAIT_STOPPED ||
+	    process->wait_reserved == PROCESS_WAIT_CONTINUED)
+		process->wait_reserved = PROCESS_WAIT_NONE;
 }
 
 /*
- * Drops the SIGSTOP an attach sent when it is still pending, so that a process
- * let go does not stop again for it.  The caller holds the process lock from
- * the step that ends the trace: a tracer that attaches next sends a SIGSTOP of
- * its own, which has to stay.
+ * Drops the SIGSTOP an attach sent when it is still pending, as it is in a
+ * process stopped by an earlier trap (exec's), so that a process let go does
+ * not stop again for it.  It is told by its code: only an attach sends a
+ * SIGSTOP from the kernel.  The caller holds the process lock from the step
+ * that ends the trace: a tracer that attaches next sends a SIGSTOP of its own,
+ * which has to stay.
  */
 static void
 trace_drop_attach_stop_locked(
@@ -4234,10 +4257,9 @@ trace_drop_attach_stop_locked(
 	sigset_t stop_bit;
 	unsigned index;
 
-	/* The process took it already, or no attach sent one. */
-	if (!process->trace_attach_stop)
+	/* None is pending, or one a process sent before the attach, which stays. */
+	if (process->signal_info[SIGSTOP].code != SI_KERNEL)
 		return;
-	process->trace_attach_stop = 0;
 
 	/* Forgets the record a signal sent by the kernel is kept in. */
 	stop_bit = (sigset_t)1 << ((unsigned)SIGSTOP - 1U);
@@ -4250,6 +4272,8 @@ trace_drop_attach_stop_locked(
 		if (process->signal_queue[index].signo == SIGSTOP)
 			return;
 	}
+
+	/* No other is left. */
 	process->signal_pending &= ~stop_bit;
 }
 
@@ -4363,9 +4387,6 @@ process_trace_attach(
 		process->trace_stop_kind = PTRACE_STOP_SIGNAL;
 		process->trace_thread = 0;
 		trace_reparent_locked(process, tracer);
-
-		/* The SIGSTOP the caller sends next is not taken yet. */
-		process->trace_attach_stop = 1;
 		error = 0;
 	}
 
