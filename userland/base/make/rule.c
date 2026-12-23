@@ -135,6 +135,7 @@ struct chain_link {
 
 static size_t hash_name(const char *name);
 static void grow_target_table(void);
+static long recipe_line(const struct recipe *recipe);
 static void choose_default_goal(const char *name);
 static int is_special(const char *name);
 static void define_special(const char *name, char **prerequisites, size_t prerequisite_count);
@@ -522,8 +523,8 @@ rule_group(
 /*
  * Gives the recipe of a rule that has ended to the targets that receive
  * it.  An empty recipe (no lines and no ;) changes nothing.  A later
- * recipe replaces an earlier one, with a warning unless the earlier was
- * built in.  A target named twice in the rule is reported at the rule's
+ * recipe replaces an earlier one, with a warning at the line of each unless
+ * the earlier was built in.  A target named twice in the rule is reported at the rule's
  * line instead.
  */
 void
@@ -532,6 +533,7 @@ rule_set_recipe(
 	size_t count,
 	struct recipe *recipe)
 {
+	const struct recipe *old;
 	size_t index;
 	int present;
 	int old_present;
@@ -554,8 +556,10 @@ rule_set_recipe(
 
 		old_present = target_has_recipe(targets[index]);
 		if (old_present && !targets[index]->builtin && !targets[index]->is_double_colon) {
-			make_message("warning: overriding recipe for target '%s'", targets[index]->name);
-			make_message("warning: ignoring old recipe for target '%s'", targets[index]->name);
+			old = targets[index]->recipe;
+			fflush(stdout);
+			fprintf(stderr, "%s:%ld: warning: overriding recipe for target '%s'\n", recipe->file, recipe_line(recipe), targets[index]->name);
+			fprintf(stderr, "%s:%ld: warning: ignoring old recipe for target '%s'\n", old->file, recipe_line(old), targets[index]->name);
 		}
 
 		/* The target takes the recipe. */
@@ -969,6 +973,19 @@ grow_target_table(
 	free(target_chains);
 	target_chains = grown;
 	target_chain_count = count;
+}
+
+/* Returns the makefile line of a recipe: its first line, or its rule's when it has none. */
+static long
+recipe_line(
+	const struct recipe *recipe)
+{
+	/* A recipe of nothing after a ;. */
+	if (recipe->count == 0)
+		return recipe->line;
+
+	/* Succeeded: the first line. */
+	return recipe->line_numbers[0];
 }
 
 /*
