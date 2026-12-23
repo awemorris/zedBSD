@@ -683,6 +683,7 @@ typedef struct {
 	const char *str_byte;
 	tre_tnfa_transition_t *state;
 	int state_id;
+	int prev_c;
 	int next_c;
 	regoff_t *tags;
 #ifdef TRE_MBSTATE
@@ -747,6 +748,7 @@ typedef struct tre_backtrack_struct {
 		stack->item.str_byte = (_str_byte);                            \
 		stack->item.state = (_state);                                  \
 		stack->item.state_id = (_state_id);                            \
+		stack->item.prev_c = prev_c;                                   \
 		stack->item.next_c = (_next_c);                                \
 		for (i = 0; i < tnfa->num_tags; i++)                           \
 			stack->item.tags[i] = (_tags)[i];                      \
@@ -760,7 +762,9 @@ typedef struct tre_backtrack_struct {
 		pos = stack->item.pos;                                         \
 		str_byte = stack->item.str_byte;                               \
 		state = stack->item.state;                                     \
+		prev_c = stack->item.prev_c;                                   \
 		next_c = stack->item.next_c;                                   \
+		pos_add_next = str_byte - (const char *)string - pos;          \
 		for (i = 0; i < tnfa->num_tags; i++)                           \
 			tags[i] = stack->item.tags[i];                         \
 		BT_STACK_MBSTATE_OUT;                                          \
@@ -930,7 +934,8 @@ retry: {
 			regoff_t so, eo;
 			int bt = trans_i->u.backref;
 			regoff_t bt_len;
-			int result;
+			const char *ref, *ref_end;
+			wchar_t ref_c;
 
 			/* Get the substring we need to match against.  Remember
 			   to turn off REG_NOSUB temporarily. */
@@ -941,28 +946,27 @@ retry: {
 			eo = pmatch[bt].rm_eo;
 			bt_len = eo - so;
 
-			result = strncmp((const char *)string + so,
-					 str_byte - 1, (size_t)bt_len);
-
-			if (result == 0) {
-				/* Back reference matched.  Check for infinite
-				 * loop. */
-				if (bt_len == 0)
-					empty_br_match = 1;
-				if (empty_br_match &&
-				    states_seen[trans_i->state_id]) {
+			/* An empty string leaves the position as it is.  Check
+			   for infinite loop. */
+			if (bt_len == 0) {
+				if (states_seen[trans_i->state_id])
 					goto backtrack;
-				}
+				empty_br_match = 1;
+			}
+			states_seen[trans_i->state_id] = empty_br_match;
 
-				states_seen[trans_i->state_id] = empty_br_match;
-
-				/* Advance in input string and resync `prev_c',
-				   `next_c' and pos. */
-				str_byte += bt_len - 1;
-				pos += bt_len - 1;
+			/* Match its characters one by one, which keeps `prev_c',
+			   `next_c' and pos right. */
+			ref = (const char *)string + so;
+			ref_end = (const char *)string + eo;
+			while (ref < ref_end) {
+				ref += mbtowc(&ref_c, ref, MB_LEN_MAX);
+				if (ref_c != (wchar_t)next_c &&
+				    (!(tnfa->cflags & REG_ICASE) ||
+				     (tre_toupper(ref_c) != (tre_cint_t)next_c &&
+				      tre_tolower(ref_c) != (tre_cint_t)next_c)))
+					goto backtrack;
 				GET_NEXT_WCHAR();
-			} else {
-				goto backtrack;
 			}
 		} else {
 			/* Check for end of string. */
@@ -1041,6 +1045,7 @@ retry: {
 				mbstate = mbstate_start;
 #endif /* TRE_MBSTATE */
 				str_byte = str_byte_start;
+				pos_add_next = str_byte - (const char *)string - pos_start;
 				goto retry;
 			} else {
 				break;
@@ -1171,8 +1176,10 @@ regexec(const regex_t *restrict preg, const char *restrict string,
 		nmatch = 0;
 	if (tnfa->num_tags > 0 && nmatch > 0) {
 		tags = xmalloc(sizeof(*tags) * tnfa->num_tags);
-		if (tags == NULL)
+		if (tags == NULL) {
+			free(bounded);
 			return REG_ESPACE;
+		}
 	}
 
 	/* Dispatch to the appropriate matcher. */

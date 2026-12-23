@@ -132,6 +132,15 @@ static const struct regex_case cases[] = {
 	{"(a|ab|b)*|x(y)\\2", ERE, "aab", 0, "(0,3)(1,3)(-1,-1)"},
 	{"\\(.\\)\\(.\\)\\2\\1", BRE, "xabba", 0, "(1,5)(1,2)(2,3)"},
 
+	/* The characters of a back reference, without regard to case, and what stands next to it. */
+	{"(a)\\1", ERE, "aA", 0, "none"},
+	{"(a)\\1", ERE | REG_ICASE, "xaA", 0, "(1,3)(1,2)"},
+	{"\\(ab*\\)-\\1$", BRE | REG_ICASE, "aBb-Abb", 0, "(0,7)(0,3)"},
+	{"(b\n?)\\1^c", ERE | REG_NEWLINE, "b\nb\nc", 0, "(0,5)(0,2)"},
+	{"(.b)\\1\\>", ERE, "-b-b", 0, "(0,4)(0,2)"},
+	{"x()\\1\\<a", ERE, "xa", 0, "none"},
+	{"-()\\1\\<a", ERE, "-a", 0, "(0,2)(1,1)"},
+
 	/* Lines. */
 	{"^(a*)", ERE, "a", REG_NOTBOL, "none"},
 	{"(a*)$", ERE, "a", REG_NOTEOL, "none"},
@@ -146,6 +155,9 @@ static const struct regex_case cases[] = {
 	{"a(\303\251*)(\303\251x)*(x*)", ERE, "a\303\251xz", 0, "(0,4)(1,3)(-1,-1)(3,4)"},
 	{"(.)*([[:alpha:]])z", ERE, "\343\201\202\343\201\204z", 0, "(0,7)(0,3)(3,6)"},
 	{"([\343\201\202-\343\201\212]|a)+", ERE, "xa\343\201\204", 0, "(1,5)(2,5)"},
+	{"(\343\201\202)\\1", ERE, "\343\201\202\343\201\202", 0, "(0,6)(0,3)"},
+	{"(.+)-\\1b", ERE, "\303\251\343\201\202-\303\251\343\201\202b", 0, "(0,12)(0,5)"},
+	{"(\303\251|x)\\1", ERE | REG_ICASE, "x\303\251\303\211", 0, "(1,5)(1,3)"},
 
 	/* With REG_MINIMAL a repetition takes the shortest string. */
 	{"a.*b", ERE | REG_MINIMAL, "abab", 0, "(0,2)"},
@@ -168,7 +180,7 @@ static void check_random(int patterns, int length, unsigned long seed);
 static void check_reached(const struct regex_oracle_pattern *pattern, const char *text, const char *subject, const char *wanted, int reaches);
 static int empty_path(const struct regex_oracle_pattern *pattern, int number, int *reaches, int *asserts);
 static void check_long(void);
-static void check_memory(const char *pattern, int cflags, const char *subject, const char *wanted);
+static void check_memory(const char *pattern, int cflags, const char *subject, int eflags, const char *wanted);
 
 /* The collation lookups a bracket expression makes; no case uses them. */
 int
@@ -227,8 +239,9 @@ main(int argc, char **argv)
 	check_long();
 
 	/* Memory that runs out is reported, and nothing is lost. */
-	check_memory("((a|ab)(c|bcd)(d*)){1,3}", ERE, "abcdabcd", "(0,8)(4,8)(4,6)(6,7)(7,8)");
-	check_memory("\\(a*\\)\\(b*\\)\\1", BRE, "aabaa", "(0,5)(0,2)(2,3)");
+	check_memory("((a|ab)(c|bcd)(d*)){1,3}", ERE, "abcdabcd", 0, "(0,8)(4,8)(4,6)(6,7)(7,8)");
+	check_memory("\\(a*\\)\\(b*\\)\\1", BRE, "aabaa", 0, "(0,5)(0,2)(2,3)");
+	check_memory("(a*)b", ERE, "aab", REG_STARTEND, "(0,3)(0,2)");
 
 	if (failures != 0) {
 		printf("libc-regex-host-test: FAIL (%d)\n", failures);
@@ -287,7 +300,7 @@ check_case(
 	}
 }
 
-/* Writes the positions of a match as text, up to count of them. */
+/* Writes the positions of a match as text, up to count of them.  REG_STARTEND needs a count above 0. */
 static void
 find(
 	const char *pattern,
@@ -308,6 +321,10 @@ find(
 		sprintf(text, "regcomp error %d", error);
 		return;
 	}
+
+	/* With REG_STARTEND the whole subject is searched. */
+	match[0].rm_so = 0;
+	match[0].rm_eo = (regoff_t)strlen(subject);
 
 	/* Finds the match. */
 	error = regexec(&compiled, subject, count, match, eflags);
@@ -560,6 +577,7 @@ check_memory(
 	const char *pattern,
 	int cflags,
 	const char *subject,
+	int eflags,
 	const char *wanted)
 {
 	char espace_compile[32];
@@ -575,7 +593,7 @@ check_memory(
 	/* Lets one more allocation succeed each time. */
 	for (i = 0; i < 100000; i++) {
 		test_fail_after(i);
-		find(pattern, cflags, subject, 0, POSITIONS, found);
+		find(pattern, cflags, subject, eflags, POSITIONS, found);
 		test_fail_after(-1);
 
 		differs = strcmp(found, wanted);
