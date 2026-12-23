@@ -282,7 +282,8 @@ const struct lk_target_ops p32_lk_target_ops = {
 	P32_TLS_DTV_BIAS,
 	0,
 	P32_PLT_ENTRY_SIZE,
-	p32_lk_write_call_stub
+	p32_lk_write_call_stub,
+	0
 };
 
 /*

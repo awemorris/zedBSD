@@ -487,6 +487,7 @@ symbol_new(
 	symbol->plt_index = LK_NONE;
 	symbol->tls_gd_index = LK_NONE;
 	symbol->tls_ie_index = LK_NONE;
+	symbol->tls_desc_index = LK_NONE;
 
 	/* Succeeded: the new record. */
 	return symbol;

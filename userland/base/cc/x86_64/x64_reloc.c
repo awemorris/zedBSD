@@ -118,7 +118,8 @@ const struct lk_target_ops x64_lk_target_ops = {
 	0,
 	0xcc,
 	0,
-	NULL
+	NULL,
+	0
 };
 
 static const char *x64_reloc_name(uint32_t type);

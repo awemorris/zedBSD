@@ -220,6 +220,7 @@ a64_patch_field(
 	case ZC_R_AARCH64_ADR_GOT_PAGE:
 	case ZC_R_AARCH64_TLSGD_ADR_PAGE21:
 	case ZC_R_AARCH64_TLSIE_ADR_GOTTPREL_PAGE21:
+	case ZC_R_AARCH64_TLSDESC_ADR_PAGE21:
 		status = a64_patch_address(word, value, 1, 1, message);
 		break;
 
@@ -230,6 +231,7 @@ a64_patch_field(
 	case ZC_R_AARCH64_ADD_ABS_LO12_NC:
 	case ZC_R_AARCH64_TLSGD_ADD_LO12_NC:
 	case ZC_R_AARCH64_TLSLE_ADD_TPREL_LO12_NC:
+	case ZC_R_AARCH64_TLSDESC_ADD_LO12:
 	case ZC_R_AARCH64_LDST8_ABS_LO12_NC:
 	case ZC_R_AARCH64_TLSLE_LDST8_TPREL_LO12_NC:
 		status = a64_patch_low12(word, value, 0, 0, message);
@@ -249,6 +251,7 @@ a64_patch_field(
 	case ZC_R_AARCH64_LD64_GOT_LO12_NC:
 	case ZC_R_AARCH64_TLSIE_LD64_GOTTPREL_LO12_NC:
 	case ZC_R_AARCH64_TLSLE_LDST64_TPREL_LO12_NC:
+	case ZC_R_AARCH64_TLSDESC_LD64_LO12:
 		status = a64_patch_low12(word, value, 3, 0, message);
 		break;
 

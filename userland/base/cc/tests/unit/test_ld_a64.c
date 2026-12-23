@@ -1901,28 +1901,28 @@ test_ld_a64_unknown_type_error(void)
 }
 
 /*
- * The TLS descriptor kinds (560 to 569) are refused: the compilers of the tree
- * do not make them, and the loader's descriptors are not part of what the
- * linker writes.
+ * The TLS descriptor kinds of the tiny and large code models (560, 561 and 565 to 568) are refused: the compilers of
+ * the tree do not make them.  The four of the small model are linked (see the descriptor tests below).
  */
 static void
 test_ld_a64_tlsdesc_rejected(void)
 {
 	static const uint32_t words[1] = { NOP };
+	static const uint32_t types[6] = { 560, 561, 565, 566, 567, 568 };
 	struct zc_obj *object;
 	struct linked result;
 	uint32_t text;
 	uint32_t tdata;
 	uint32_t symbol;
-	uint32_t type;
+	unsigned index;
 
-	/* Every number of the run, against a thread-local symbol. */
-	for (type = 560; type <= 569; type++) {
+	/* Each of the numbers, against a thread-local symbol. */
+	for (index = 0; index < 6; index++) {
 		object = new_object();
 		text = make_text(object, words, 1);
 		tdata = make_tdata(object, 16, 16);
 		symbol = add_symbol(object, "v", ZC_STB_GLOBAL, ZC_STT_TLS, tdata, 0);
-		add_reloc(object, text, 0, type, symbol, 0);
+		add_reloc(object, text, 0, types[index], symbol, 0);
 		link_one(&result, LK_OUTPUT_EXEC, object);
 		CHECK_I64(result.status, -1);
 		CHECK(contains(result.message, "TLS descriptors are not supported"));
@@ -1930,14 +1930,14 @@ test_ld_a64_tlsdesc_rejected(void)
 		free_object(object);
 	}
 
-	/* The ones 5.7.11.5 names get their names, and 559 and 570 next to them do not belong to the run. */
+	/* The first of them gets its number as a name, and 570 next to the run does not belong to it. */
 	object = new_object();
 	text = make_text(object, words, 1);
 	tdata = make_tdata(object, 16, 16);
 	symbol = add_symbol(object, "v", ZC_STB_GLOBAL, ZC_STT_TLS, tdata, 0);
-	add_reloc(object, text, 0, ZC_R_AARCH64_TLSDESC_ADR_PAGE21, symbol, 0);
+	add_reloc(object, text, 0, 560, symbol, 0);
 	link_one(&result, LK_OUTPUT_EXEC, object);
-	CHECK(contains(result.message, "(R_AARCH64_TLSDESC_ADR_PAGE21)"));
+	CHECK(contains(result.message, "(R_AARCH64_560)"));
 	release(&result);
 	free_object(object);
 	object = new_object();
@@ -2430,6 +2430,253 @@ test_ld_a64_tls_gd_shared(void)
 }
 
 /*
+ * The instruction words of the descriptor sequence the compiler writes (adrp x0; ldr x1, [x0]; add x0, x0, #0;
+ * blr x1) and the words that replace the first two in an executable (the last two become nop).
+ */
+#define DESC_LDR	0xF9400001UL
+#define DESC_ADD	0x91000000UL
+#define DESC_BLR	0xD63F0020UL
+
+/* Makes the descriptor program of one thread-local variable and returns the text section; the symbol is v at the given offset of the block. */
+static uint32_t
+make_desc_program(
+	struct zc_obj *object,
+	uint64_t tdata_size,
+	uint64_t v_offset,
+	uint32_t *symbol_out)
+{
+	static const uint32_t words[4] = { GD_ADRP, DESC_LDR, DESC_ADD, DESC_BLR };
+	uint32_t text;
+	uint32_t tdata;
+	uint32_t v;
+
+	/* The sequence and v, with the four relocations of the small code model. */
+	text = make_text(object, words, 4);
+	tdata = make_tdata(object, 16, (size_t)tdata_size);
+	v = add_symbol(object, "v", ZC_STB_GLOBAL, ZC_STT_TLS, tdata, v_offset);
+	add_reloc(object, text, 0, ZC_R_AARCH64_TLSDESC_ADR_PAGE21, v, 0);
+	add_reloc(object, text, 4, ZC_R_AARCH64_TLSDESC_LD64_LO12, v, 0);
+	add_reloc(object, text, 8, ZC_R_AARCH64_TLSDESC_ADD_LO12, v, 0);
+	add_reloc(object, text, 12, ZC_R_AARCH64_TLSDESC_CALL, v, 0);
+	*symbol_out = v;
+	return text;
+}
+
+/*
+ * The descriptor sequence in a shared object stays, and reads a descriptor of two words (16 bytes in .got) that the
+ * loader fills: adrp x0 of the page of the descriptor, ldr x1 with its offset in its page in units of 8 (bits 21:10),
+ * add x0 with the offset itself (bits 21:10) and the blr as it was.  A default-visibility symbol (v) may be replaced,
+ * so the loader's TLSDESC (1031) names it, with no addend; a hidden one (w) binds here, so its TLSDESC has no symbol
+ * and the addend is its offset in the block (12).  Each variable has one descriptor, whatever the number of uses.
+ */
+static void
+test_ld_a64_tlsdesc_shared(void)
+{
+	static const uint32_t words[8] = { GD_ADRP, DESC_LDR, DESC_ADD, DESC_BLR, GD_ADRP, DESC_LDR, DESC_ADD, DESC_BLR };
+	struct zc_obj *object;
+	struct linked result;
+	struct section_view got;
+	struct rela_view entry;
+	uint32_t text;
+	uint32_t tdata;
+	uint32_t v;
+	uint32_t w;
+	uint64_t start;
+	uint64_t place;
+	uint64_t slot;
+	unsigned index;
+	unsigned count;
+
+	object = new_object();
+	text = make_text(object, words, 8);
+	tdata = make_tdata(object, 16, 16);
+	v = add_symbol(object, "v", ZC_STB_GLOBAL, ZC_STT_TLS, tdata, 8);
+	w = add_symbol(object, "w", ZC_STB_GLOBAL, ZC_STT_TLS, tdata, 12);
+	zc_obj_symbol_at(object, w)->visibility = ZC_STV_HIDDEN;
+	add_reloc(object, text, 0, ZC_R_AARCH64_TLSDESC_ADR_PAGE21, v, 0);
+	add_reloc(object, text, 4, ZC_R_AARCH64_TLSDESC_LD64_LO12, v, 0);
+	add_reloc(object, text, 8, ZC_R_AARCH64_TLSDESC_ADD_LO12, v, 0);
+	add_reloc(object, text, 12, ZC_R_AARCH64_TLSDESC_CALL, v, 0);
+	add_reloc(object, text, 16, ZC_R_AARCH64_TLSDESC_ADR_PAGE21, w, 0);
+	add_reloc(object, text, 20, ZC_R_AARCH64_TLSDESC_LD64_LO12, w, 0);
+	add_reloc(object, text, 24, ZC_R_AARCH64_TLSDESC_ADD_LO12, w, 0);
+	add_reloc(object, text, 28, ZC_R_AARCH64_TLSDESC_CALL, w, 0);
+	link_one(&result, LK_OUTPUT_SHARED, object);
+	CHECK_I64(result.status, 0);
+	if (result.status == 0) {
+		got = need_section(&result, ".got");
+		CHECK_U64(got.size, 32);
+		start = need_symbol(&result, "_start");
+
+		/* The descriptors are made in the order the relocations are read: v's at the start of .got, w's 16 bytes on. */
+		for (index = 0; index < 2; index++) {
+			place = start + 16U * index;
+			slot = got.address + 16U * index;
+			CHECK_U64(field32(&result, place), expected_adrp(GD_ADRP, (int64_t)(page_of(slot) - page_of(place))));
+			CHECK_U64(field32(&result, place + 4U), 0xF9400001UL | ((uint32_t)((slot & 0xfffU) >> 3) << 10));
+			CHECK_U64(field32(&result, place + 8U), DESC_ADD | ((uint32_t)(slot & 0xfffU) << 10));
+			CHECK_U64(field32(&result, place + 12U), DESC_BLR);
+		}
+
+		/* Two TLSDESC entries, found by their place rather than by their order. */
+		count = (unsigned)(need_section(&result, ".rela.dyn").size / 24U);
+		CHECK_U64(count, 2);
+		for (index = 0; index < count; index++) {
+			entry = rela_at(&result, ".rela.dyn", index);
+			CHECK_U64(entry.type, 1031);
+			if (entry.offset == got.address) {
+				CHECK(entry.symbol != 0);
+				CHECK_U64(entry.addend, 0);
+			} else {
+				CHECK_U64(entry.offset, got.address + 16U);
+				CHECK_U64(entry.symbol, 0);
+				CHECK_U64(entry.addend, 12);
+			}
+		}
+	} else {
+		fprintf(stderr, "link failed: %s\n", result.message);
+	}
+	release(&result);
+	free_object(object);
+}
+
+/*
+ * The descriptor sequence in a static executable becomes local-exec, word for word:
+ *   movz x0, #(tprel >> 16), lsl #16; movk x0, #(tprel & 0xFFFF); nop; nop
+ * with the offsets of the general-dynamic case (24 for a variable at 8 of a block of 16; 0x10020 for one at 0x10010
+ * of a block of 0x20000).  The executable has no GOT.  An addend is refused.
+ */
+static void
+test_ld_a64_tlsdesc_relax_le(void)
+{
+	static const struct {
+		uint64_t size;
+		uint64_t offset;
+		uint32_t movz;
+		uint32_t movk;
+	} cases[2] = {
+		{ 16, 8, 0xD2A00000UL, 0xF2800300UL },
+		{ 0x20000, 0x10010, 0xD2A00020UL, 0xF2800400UL }
+	};
+	struct zc_obj *object;
+	struct linked result;
+	struct section_view section;
+	uint32_t text;
+	uint32_t v;
+	uint64_t start;
+	unsigned index;
+
+	/* Both offsets, as a static executable. */
+	for (index = 0; index < 2; index++) {
+		object = new_object();
+		make_desc_program(object, cases[index].size, cases[index].offset, &v);
+		link_one(&result, LK_OUTPUT_EXEC, object);
+		CHECK_I64(result.status, 0);
+		if (result.status == 0) {
+			start = need_symbol(&result, "_start");
+			CHECK_U64(field32(&result, start), cases[index].movz);
+			CHECK_U64(field32(&result, start + 4U), cases[index].movk);
+			CHECK_U64(field32(&result, start + 8U), NOP);
+			CHECK_U64(field32(&result, start + 12U), NOP);
+			CHECK(find_section(&result, ".got", &section) == 0);
+		} else {
+			fprintf(stderr, "link failed: %s\n", result.message);
+		}
+		release(&result);
+		free_object(object);
+	}
+
+	/* The descriptor has no room for an addend. */
+	object = new_object();
+	text = make_desc_program(object, 16, 8, &v);
+	relocation_of(object, text, 0)->addend = 8;
+	link_one(&result, LK_OUTPUT_EXEC, object);
+	CHECK_I64(result.status, -1);
+	CHECK(contains(result.message, "with an addend"));
+	release(&result);
+	free_object(object);
+}
+
+/*
+ * The descriptor sequence of a symbol of a shared library, in a position-independent executable, becomes
+ * initial-exec: adrp x0, Page(slot); ldr x0, [x0, #(slot & 0xFFF)]; nop; nop.  The slot, 8 bytes in .got, is filled
+ * by the loader with a TLS_TPREL64 relocation (1030) against the symbol, and the executable keeps no descriptor.
+ */
+static void
+test_ld_a64_tlsdesc_relax_ie(void)
+{
+	char library[300];
+	struct zc_obj *object;
+	struct lk_input input;
+	struct zc_diag diag;
+	struct lk_options options;
+	struct linked result;
+	struct section_view got;
+	struct rela_view entry;
+	FILE *log;
+	uint32_t text;
+	uint32_t tdata;
+	uint32_t v;
+	uint64_t start;
+	int status;
+	static const uint32_t words[4] = { GD_ADRP, DESC_LDR, DESC_ADD, DESC_BLR };
+
+	/* A shared library that defines the thread-local v, kept in a file. */
+	sprintf(library, "%s.so", output_path);
+	object = new_object();
+	add_code(object, words, 1);
+	tdata = make_tdata(object, 16, 16);
+	add_symbol(object, "v", ZC_STB_GLOBAL, ZC_STT_TLS, tdata, 8);
+	memset(&input, 0, sizeof(input));
+	input.object = object;
+	input.name = "lib.o";
+	lk_options_init(&options, &zc_target_arm64);
+	options.kind = LK_OUTPUT_SHARED;
+	options.output = library;
+	options.entry = NULL;
+	log = open_log(&diag);
+	status = lk_link(&options, &input, 1, &diag);
+	fclose(log);
+	free_object(object);
+	CHECK_I64(status, 0);
+	if (status != 0)
+		return;
+
+	/* An executable that reaches v by the descriptor sequence. */
+	object = new_object();
+	text = make_text(object, words, 4);
+	v = add_symbol(object, "v", ZC_STB_GLOBAL, ZC_STT_TLS, ZC_OBJ_UNDEF, 0);
+	add_reloc(object, text, 0, ZC_R_AARCH64_TLSDESC_ADR_PAGE21, v, 0);
+	add_reloc(object, text, 4, ZC_R_AARCH64_TLSDESC_LD64_LO12, v, 0);
+	add_reloc(object, text, 8, ZC_R_AARCH64_TLSDESC_ADD_LO12, v, 0);
+	add_reloc(object, text, 12, ZC_R_AARCH64_TLSDESC_CALL, v, 0);
+	link_pie_with_library(&result, object, library);
+	CHECK_I64(result.status, 0);
+	if (result.status == 0) {
+		got = need_section(&result, ".got");
+		CHECK_U64(got.size, 8);
+		start = need_symbol(&result, "_start");
+		CHECK_U64(field32(&result, start), expected_adrp(GD_ADRP, (int64_t)(page_of(got.address) - page_of(start))));
+		CHECK_U64(field32(&result, start + 4U), 0xF9400000UL | ((uint32_t)((got.address & 0xfffU) >> 3) << 10));
+		CHECK_U64(field32(&result, start + 8U), NOP);
+		CHECK_U64(field32(&result, start + 12U), NOP);
+
+		/* The loader writes the slot: one TLS_TPREL64 against v with no addend. */
+		entry = rela_at(&result, ".rela.dyn", 0);
+		CHECK_U64(need_section(&result, ".rela.dyn").size, 24);
+		CHECK_U64(entry.offset, got.address);
+		CHECK_U64(entry.type, R_TPREL64);
+		CHECK(entry.symbol != 0);
+		CHECK_U64(entry.addend, 0);
+	} else {
+		fprintf(stderr, "link failed: %s\n", result.message);
+	}
+	release(&result);
+	free_object(object);
+	remove(library);
+}
+
+/*
  * What a position-independent output refuses.
  *
  * A pointer of 32 or 16 bits to an address that moves cannot be written (no
@@ -2790,6 +3037,9 @@ main(void)
 	test_ld_a64_tls_gd_relax_le();
 	test_ld_a64_tls_gd_relax_ie();
 	test_ld_a64_tls_gd_shared();
+	test_ld_a64_tlsdesc_shared();
+	test_ld_a64_tlsdesc_relax_le();
+	test_ld_a64_tlsdesc_relax_ie();
 
 	/* Prints the summary line the test runner reads. */
 	status = check_report("test_ld_a64");

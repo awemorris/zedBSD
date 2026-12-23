@@ -284,6 +284,32 @@ lk_tls_gd_slots(
 }
 
 /*
+ * Two-word descriptor; first index.
+ */
+uint32_t
+lk_tls_desc_slots(
+	struct lk_ctx *ctx,
+	struct lk_symbol *symbol)
+{
+	int dynamic;
+
+	/* The first request makes the descriptor: its first word, then the zero word. */
+	if (symbol->tls_desc_index == LK_NONE) {
+		symbol->tls_desc_index = got_entry_add(ctx, LK_GOT_TLS_DESC, symbol);
+		got_entry_add(ctx, LK_GOT_ZERO, symbol);
+		symbol->needs |= LK_NEED_TLS_DESC;
+	}
+
+	/* A name found at run time must be in the dynamic symbol table. */
+	dynamic = lk_symbol_is_dynamic(ctx, symbol);
+	if (dynamic != 0)
+		symbol->needs |= LK_NEED_DYNSYM;
+
+	/* The first slot's number. */
+	return symbol->tls_desc_index;
+}
+
+/*
  * Thread-pointer offset slot.
  */
 uint32_t
@@ -445,6 +471,17 @@ lk_symbol_tls_gd_index(
 {
 	/* The symbol keeps the number of its first slot. */
 	return symbol->tls_gd_index;
+}
+
+/*
+ * Returns the first of a symbol's two descriptor GOT slots, or LK_NONE.
+ */
+uint32_t
+lk_symbol_tls_desc_index(
+	const struct lk_symbol *symbol)
+{
+	/* The symbol keeps the number of its first slot. */
+	return symbol->tls_desc_index;
 }
 
 /*
