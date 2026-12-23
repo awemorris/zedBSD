@@ -309,7 +309,8 @@ struct cascade_ancestor {
 /* The pseudo-elements the layout computes a box's style of: each is unknown of a style kept new until it is computed (pseudo_takes). */
 #define CASCADE_PSEUDO_UNKNOWN \
 	((1 << CSS_PSEUDO_ELEMENT_BEFORE) | (1 << CSS_PSEUDO_ELEMENT_AFTER) | (1 << CSS_PSEUDO_ELEMENT_FIRST_LETTER) | \
-	    (1 << CSS_PSEUDO_ELEMENT_FIRST_LINE) | (1 << CSS_PSEUDO_ELEMENT_DETAILS_CONTENT) | (1 << CSS_PSEUDO_ELEMENT_BACKDROP))
+	    (1 << CSS_PSEUDO_ELEMENT_FIRST_LINE) | (1 << CSS_PSEUDO_ELEMENT_DETAILS_CONTENT) | (1 << CSS_PSEUDO_ELEMENT_BACKDROP) | \
+	    (1 << CSS_PSEUDO_ELEMENT_SLIDER_THUMB) | (1 << CSS_PSEUDO_ELEMENT_SLIDER_TRACK))
 
 /*
  * The most selectors a style is remembered with (the ones that looked at more than the key), the most classes of a key,
@@ -3811,6 +3812,8 @@ css_style_paint_only(
 	mixed.text_fill_set = kept->text_fill_set;
 	mixed.text_stroke_color = kept->text_stroke_color;
 	mixed.text_stroke_set = kept->text_stroke_set;
+	mixed.accent_color = kept->accent_color;
+	mixed.accent_set = kept->accent_set;
 	memcpy(mixed.text_shadows, kept->text_shadows, sizeof(mixed.text_shadows));
 	mixed.text_shadow_count = kept->text_shadow_count;
 	mixed.shadows = kept->shadows;
@@ -4854,6 +4857,10 @@ cascade_compute(
 			style->transform_set = 1;
 		}
 	}
+
+	/* The user agent makes a slider's thumb and track border boxes. */
+	if (pseudo == CSS_PSEUDO_ELEMENT_SLIDER_THUMB || pseudo == CSS_PSEUDO_ELEMENT_SLIDER_TRACK)
+		style->box_sizing = CSS_BOX_SIZING_BORDER;
 	if (parent != NULL) {
 		style->color = parent->color;
 		style->color_target = parent->color_target;
@@ -4926,6 +4933,8 @@ cascade_compute(
 		style->text_fill_set = parent->text_fill_set;
 		style->text_stroke_color = parent->text_stroke_color;
 		style->text_stroke_set = parent->text_stroke_set;
+		style->accent_color = parent->accent_color;
+		style->accent_set = parent->accent_set;
 		memcpy(style->text_shadows, parent->text_shadows, sizeof(style->text_shadows));
 		style->text_shadow_count = parent->text_shadow_count;
 		style->custom = parent->custom;
@@ -11151,6 +11160,7 @@ cascade_candidate_matches(
 {
 	int pseudo;
 	int matches;
+	int kind;
 
 	/* A selector for what is being styled is matched as it is. */
 	pseudo = selector->compounds[selector->count - 1U].pseudo_element;
@@ -11163,6 +11173,13 @@ cascade_candidate_matches(
 	if (engine->work.pseudo_wanted != CSS_PSEUDO_ELEMENT_NONE || pseudo == CSS_PSEUDO_ELEMENT_OTHER ||
 	    pseudo == CSS_PSEUDO_ELEMENT_MARKER)
 		return 0;
+
+	/* Only a slider has a thumb and a track: a rule for any element's must not mark the others. */
+	if (pseudo == CSS_PSEUDO_ELEMENT_SLIDER_THUMB || pseudo == CSS_PSEUDO_ELEMENT_SLIDER_TRACK) {
+		kind = dom_control_kind(element);
+		if (kind != DOM_CONTROL_RANGE)
+			return 0;
+	}
 
 	/* A ::before or ::after selector that would match marks the element. */
 	engine->work.pseudo_wanted = pseudo;
@@ -17210,6 +17227,7 @@ cascade_apply(
 		    property == CSS_PROP_TEXT_FILL_COLOR ||
 		    property == CSS_PROP_TEXT_STROKE_WIDTH ||
 		    property == CSS_PROP_TEXT_STROKE_COLOR ||
+		    property == CSS_PROP_ACCENT_COLOR ||
 		    property == CSS_PROP_TEXT_DECORATION_SKIP_INK ||
 		    property == CSS_PROP_TEXT_UNDERLINE_OFFSET ||
 		    property == CSS_PROP_CURSOR ||
@@ -18097,6 +18115,15 @@ cascade_apply(
 		style->text_stroke_set = value->color != CSS_CURRENT_COLOR;
 		style->text_stroke_color = value->color;
 		break;
+	case CSS_PROP_ACCENT_COLOR:
+		/* auto sets no color; currentcolor stays a keyword (inherited as one). */
+		style->accent_set = 0;
+		style->accent_color = 0U;
+		if (value->kind == CSS_VALUE_COLOR) {
+			style->accent_set = 1;
+			style->accent_color = value->color;
+		}
+		break;
 	case CSS_PROP_OUTLINE_STYLE:
 		style->outline_style = value->keyword;
 		break;
@@ -18163,6 +18190,12 @@ cascade_apply(
 	case CSS_PROP_CONTAIN_INTRINSIC_HEIGHT:
 		style->contain_intrinsic[property - CSS_PROP_CONTAIN_INTRINSIC_WIDTH] = cascade_nonnegative(cascade_length(engine, value, style->font_size));
 		style->contain_intrinsic_auto[property - CSS_PROP_CONTAIN_INTRINSIC_WIDTH] = (uint8_t)(value->integer != 0);
+		break;
+	case CSS_PROP_OVERFLOW_CLIP_MARGIN:
+		/* A calculation below 0 is 0. */
+		length = cascade_nonnegative(cascade_length(engine, value, style->font_size));
+		style->clip_margin = length.unit == CSS_UNIT_PX ? length.value : 0.0f;
+		style->clip_margin_box = (uint8_t)value->integer;
 		break;
 	case CSS_PROP_SVG_X:
 	case CSS_PROP_SVG_Y:
@@ -18477,6 +18510,10 @@ cascade_inherit(
 		style->text_fill_color = parent->text_fill_color;
 		style->text_fill_set = parent->text_fill_set;
 		break;
+	case CSS_PROP_ACCENT_COLOR:
+		style->accent_color = parent->accent_color;
+		style->accent_set = parent->accent_set;
+		break;
 	case CSS_PROP_TEXT_STROKE_COLOR:
 		style->text_stroke_color = parent->text_stroke_color;
 		style->text_stroke_set = parent->text_stroke_set;
@@ -18529,6 +18566,10 @@ cascade_inherit(
 	case CSS_PROP_CONTAIN_INTRINSIC_HEIGHT:
 		style->contain_intrinsic[property - CSS_PROP_CONTAIN_INTRINSIC_WIDTH] = parent->contain_intrinsic[property - CSS_PROP_CONTAIN_INTRINSIC_WIDTH];
 		style->contain_intrinsic_auto[property - CSS_PROP_CONTAIN_INTRINSIC_WIDTH] = parent->contain_intrinsic_auto[property - CSS_PROP_CONTAIN_INTRINSIC_WIDTH];
+		break;
+	case CSS_PROP_OVERFLOW_CLIP_MARGIN:
+		style->clip_margin = parent->clip_margin;
+		style->clip_margin_box = parent->clip_margin_box;
 		break;
 	case CSS_PROP_SVG_X:
 	case CSS_PROP_SVG_Y:
@@ -21336,6 +21377,14 @@ cascade_animation_mix(
 		style->text_fill_color = cascade_color_mix(from->text_fill_set ? from->text_fill_color : style->color,
 		    to->text_fill_set ? to->text_fill_color : style->color, share);
 		style->text_fill_set = 1;
+		return 1;
+	case CSS_PROP_ACCENT_COLOR:
+		/* auto does not interpolate with a color. */
+		if (!from->accent_set || !to->accent_set)
+			return 0;
+		style->accent_color = cascade_color_mix(from->accent_color != CSS_CURRENT_COLOR ? from->accent_color : style->color,
+		    to->accent_color != CSS_CURRENT_COLOR ? to->accent_color : style->color, share);
+		style->accent_set = 1;
 		return 1;
 	case CSS_PROP_TEXT_STROKE_COLOR:
 		if (!from->text_stroke_set && !to->text_stroke_set)
@@ -25789,6 +25838,8 @@ cascade_style_passes_same(
 	mixed.position = kept->position;
 	mixed.overflow_x = kept->overflow_x;
 	mixed.overflow_y = kept->overflow_y;
+	mixed.clip_margin = kept->clip_margin;
+	mixed.clip_margin_box = kept->clip_margin_box;
 	mixed.width = kept->width;
 	mixed.height = kept->height;
 	mixed.min_width = kept->min_width;
