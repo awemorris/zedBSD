@@ -1,7 +1,9 @@
 #!/bin/sh
 # Checks an element whose content is a picture (content: url()) on the Linux
 # host: its box has the picture's size and none of its children, it paints the
-# part of a sprite its place shows, and a control keeps what it is.
+# part of a sprite its place shows, and a control keeps what it is.  The same
+# for the pictures of ::before and ::after, which stand in a line with their
+# text.
 # Last line: browser-content-image-host-test: PASS or FAIL.
 #   BROWSER=path/to/browser sh tests/browser-content-image-host-test.sh [WORK_DIR]
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
@@ -74,6 +76,77 @@ at = lambda x, y: tuple(pixels[(y * 100 + x) * 3:(y * 100 + x) * 3 + 3])
 sys.exit(0 if at(10, 10) == (0, 170, 0) and at(30, 10) == (255, 255, 255) else 1)
 PY
 then echo "PASS paint"; else echo "FAIL paint"; status=1; fi
+
+# The sizes of the elements whose ::before or ::after has a picture.  A line of
+# font size 0 takes the pictures' height alone, so no font decides it.
+cat > "$work/pseudo.html" <<'HTML'
+<!DOCTYPE html><style>body{margin:0}.p{display:inline-block;margin:0;font:0/0 monospace}
+.t{font:16px/20px monospace}
+#one::before{content:url(sprite.svg)}
+#after::after{content:url(sprite.svg)}
+#two::before{content:url(sprite.svg) url(sprite.svg)}
+#mixed::before{content:"a" url(sprite.svg) "b"}
+#none::before{content:url(missing.svg)}
+#block::before{content:url(sprite.svg);display:block;width:120px;height:50px}
+#away::before{content:url(sprite.svg);position:absolute}
+#zoom{zoom:2}#zoom::before{content:url(sprite.svg)}
+#alt::before{content:url(sprite.svg) / "text"}
+</style>
+<div class=p id=one></div><br><div class=p id=after></div><br><div class=p id=two></div><br><div class="p t" id=mixed></div><br>
+<span class=t id=ref>ab</span><br><div class="p t" id=none></div><br><div class=p id=block></div><br><div class=p id=away></div><br>
+<div class=p id=zoom></div><br><div class=p id=alt></div>
+<script>
+onload = function () {
+	var i, r, ids = ['one', 'after', 'two', 'none', 'block', 'away', 'zoom', 'alt'];
+	for (i = 0; i < ids.length; i++) {
+		r = document.getElementById(ids[i]).getBoundingClientRect();
+		console.log(ids[i] + ' ' + r.width + 'x' + r.height);
+	}
+	r = document.getElementById('mixed').getBoundingClientRect().width - document.getElementById('ref').getBoundingClientRect().width;
+	console.log('mixed ' + Math.round(r));
+};
+</script>
+HTML
+cat > "$work/pseudo.want" <<'TEXT'
+one 60x20
+after 60x20
+two 120x20
+none 0x20
+block 120x50
+away 0x0
+zoom 120x40
+alt 60x20
+mixed 60
+TEXT
+timeout 60 "$browser" --run "$work/pseudo.html" 2>&1 | sed 's/^console: //' | sed '/^$/d' > "$work/pseudo.out"
+if diff "$work/pseudo.want" "$work/pseudo.out"; then echo "PASS pseudo size"; else echo "FAIL pseudo size"; status=1; fi
+
+# What the pseudo-elements paint: the whole picture, a clipped one, and the
+# middle square of a sprite placed to the left of its box.
+cat > "$work/pseudo-paint.html" <<'HTML'
+<!DOCTYPE html><style>body{margin:0;background:#fff;font:0/0 monospace}div{position:absolute;left:0}
+#whole{top:0}#whole::before{content:url(sprite.svg)}
+#cut{top:30px}#cut::before{content:url(sprite.svg);display:inline-block;width:20px;height:20px;overflow:hidden}
+#middle{top:60px;width:20px;height:20px;overflow:hidden}
+#middle::before{content:url(sprite.svg);position:absolute;left:-20px;top:0}</style>
+<div id=whole></div><div id=cut></div><div id=middle></div>
+HTML
+timeout 60 "$browser" --render --output="$work/pseudo-paint.ppm" --width=100 --height=100 "$work/pseudo-paint.html" || status=1
+if /usr/bin/python3 -I - "$work/pseudo-paint.ppm" <<'PY'
+import sys
+data = open(sys.argv[1], 'rb').read()
+pixels = data[len(data) - 100 * 100 * 3:]
+at = lambda x, y: tuple(pixels[(y * 100 + x) * 3:(y * 100 + x) * 3 + 3])
+red, green, blue, white = (204, 0, 0), (0, 170, 0), (0, 0, 204), (255, 255, 255)
+want = {(10, 10): red, (30, 10): green, (50, 10): blue, (70, 10): white,
+        (10, 40): red, (30, 40): white,
+        (10, 70): green, (30, 70): white}
+bad = [(p, at(*p)) for p, colour in want.items() if at(*p) != colour]
+if bad:
+    print(bad)
+sys.exit(1 if bad else 0)
+PY
+then echo "PASS pseudo paint"; else echo "FAIL pseudo paint"; status=1; fi
 
 [ "$status" -eq 0 ] && echo "$name: PASS" || echo "$name: FAIL"
 exit "$status"

@@ -84,6 +84,8 @@ static int box_build_element(struct layout_tree *tree, struct css_engine *css, s
 static int box_build_contents(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, const struct css_style *style, struct layout_box *parent, int depth);
 static int box_build_backdrop(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, const struct css_style *element_style, struct layout_box *parent);
 static int box_build_pseudo(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, const struct css_style *from, struct layout_box *box, int pseudo, int depth);
+static int box_pseudo_text(struct layout_tree *tree, struct layout_box *generated, const struct css_style *style, struct wb_units *text);
+static int box_pseudo_image(struct layout_tree *tree, struct layout_box *generated, const struct css_style *style, const struct vm_string *url);
 static void box_counters_apply(struct layout_tree *tree, const struct dom_element *element, const struct css_style *style, int depth);
 static void box_counters_leave(struct layout_tree *tree, int depth);
 static int box_build_children(struct layout_tree *tree, struct css_engine *css, struct dom_node *node, const struct css_style *style, struct layout_box *box, int depth);
@@ -4289,9 +4291,9 @@ box_build_backdrop(
 /*
  * Builds an element's ::before or ::after box as the last child so far of
  * the element's box (or of the one its children's go to, for an element of
- * display: contents): a box of its display with its content as text, when
- * some rule gives it content.  It inherits from the element's style (from).
- * The boxes belong to no node.
+ * display: contents): a box of its display with its content as text and the
+ * pictures of its url() items, when some rule gives it content.  It
+ * inherits from the element's style (from).  The boxes belong to no node.
  */
 static int
 box_build_pseudo(
@@ -4305,14 +4307,12 @@ box_build_pseudo(
 {
 	struct css_style *style;
 	struct layout_box *generated;
-	struct layout_box *text_box;
 	const struct css_content_item *item;
 	const struct vm_string *part;
 	struct dom_attribute *attribute;
 	struct wb_units text;
 	struct layout_counter *counter;
 	const struct vm_string *key;
-	uint16_t *units;
 	uint16_t unit;
 	size_t index;
 	size_t position;
@@ -4349,7 +4349,42 @@ box_build_pseudo(
 	/* The pseudo-element's own counters; they stay in scope for the element's children, and go with the element. */
 	box_counters_apply(tree, NULL, style, depth + 1);
 
-	/* The text: the items' strings and attributes' values, the counters' numbers and the quotes, joined. */
+	/* The box: inline, or a block (out of the flow, or floating, as an element's). */
+	kind = LAYOUT_BLOCK;
+	if (style->display == CSS_DISPLAY_INLINE)
+		kind = LAYOUT_INLINE;
+	out_of_flow = style->position == CSS_POSITION_ABSOLUTE || style->position == CSS_POSITION_FIXED;
+	floating = !out_of_flow ? style->float_side : CSS_FLOAT_NONE;
+	atomic = !out_of_flow && floating == CSS_FLOAT_NONE && style->display == CSS_DISPLAY_INLINE_BLOCK;
+	generated = box_new(tree, kind, NULL, style, box_writable(style, NULL, box, 0, out_of_flow, floating, atomic));
+	if (generated == NULL) {
+		free(style);
+		return ENOMEM;
+	}
+
+	/* Out of the flow, or floating, as an element's box would be; otherwise an inline block is atomic. */
+	if (style->position == CSS_POSITION_ABSOLUTE || style->position == CSS_POSITION_FIXED) {
+		generated->kind = LAYOUT_BLOCK;
+		generated->out_of_flow = 1;
+	} else if (style->float_side != CSS_FLOAT_NONE) {
+		generated->kind = LAYOUT_BLOCK;
+		generated->floating = style->float_side;
+	} else if (style->display == CSS_DISPLAY_INLINE_BLOCK) {
+		generated->atomic = 1;
+	}
+
+	/* The box goes into the element's. */
+	generated->pseudo = pseudo;
+
+	/* In the box of another element, it is not that element's ::before or ::after. */
+	if (box->node != &element->node)
+		generated->pseudo = LAYOUT_PSEUDO_CONTENTS;
+	box_append(box, generated);
+
+	/*
+	 * The content in order: the items' strings and attributes' values, the counters' numbers and the quotes are joined
+	 * into a text, which a picture (url()) ends and follows.
+	 */
 	wb_units_init(&text);
 	error = 0;
 	for (index = 0; index < style->content->count && error == 0; index++) {
@@ -4403,6 +4438,14 @@ box_build_pseudo(
 			continue;
 		}
 
+		/* A picture: the text before it gets its box, then the picture's. */
+		if (item->kind == CSS_CONTENT_ITEM_URL) {
+			error = box_pseudo_text(tree, generated, style, &text);
+			if (error == 0)
+				error = box_pseudo_image(tree, generated, style, item->text);
+			continue;
+		}
+
 		/* A string or an attribute's value adds its characters; the other items add nothing here. */
 		if (item->kind != CSS_CONTENT_ITEM_STRING && item->kind != CSS_CONTENT_ITEM_ATTR)
 			continue;
@@ -4430,63 +4473,12 @@ box_build_pseudo(
 		return error;
 	}
 
-	/* The box: inline, or a block (out of the flow, or floating, as an element's). */
-	kind = LAYOUT_BLOCK;
-	if (style->display == CSS_DISPLAY_INLINE)
-		kind = LAYOUT_INLINE;
-	out_of_flow = style->position == CSS_POSITION_ABSOLUTE || style->position == CSS_POSITION_FIXED;
-	floating = !out_of_flow ? style->float_side : CSS_FLOAT_NONE;
-	atomic = !out_of_flow && floating == CSS_FLOAT_NONE && style->display == CSS_DISPLAY_INLINE_BLOCK;
-	generated = box_new(tree, kind, NULL, style, box_writable(style, NULL, box, 0, out_of_flow, floating, atomic));
-	if (generated == NULL) {
+	/* The text left after the last picture. */
+	error = box_pseudo_text(tree, generated, style, &text);
+	if (error != 0) {
 		wb_units_release(&text);
 		free(style);
-		return ENOMEM;
-	}
-
-	/* Out of the flow, or floating, as an element's box would be; otherwise an inline block is atomic. */
-	if (style->position == CSS_POSITION_ABSOLUTE || style->position == CSS_POSITION_FIXED) {
-		generated->kind = LAYOUT_BLOCK;
-		generated->out_of_flow = 1;
-	} else if (style->float_side != CSS_FLOAT_NONE) {
-		generated->kind = LAYOUT_BLOCK;
-		generated->floating = style->float_side;
-	} else if (style->display == CSS_DISPLAY_INLINE_BLOCK) {
-		generated->atomic = 1;
-	}
-
-	/* The box goes into the element's. */
-	generated->pseudo = pseudo;
-
-	/* In the box of another element, it is not that element's ::before or ::after. */
-	if (box->node != &element->node)
-		generated->pseudo = LAYOUT_PSEUDO_CONTENTS;
-	box_append(box, generated);
-
-	/* The text as a text box, its characters copied into the tree's arena. */
-	if (text.length != 0) {
-		units = wb_arena_alloc(&tree->arena, text.length * sizeof(uint16_t));
-		if (units == NULL) {
-			wb_units_release(&text);
-			free(style);
-			return ENOMEM;
-		}
-
-		/* The characters. */
-		memcpy(units, text.data, text.length * sizeof(uint16_t));
-
-		/* The text box takes the pseudo-element's style. */
-		text_box = box_new(tree, LAYOUT_TEXT, NULL, style, LAYOUT_WRITABLE_NO);
-		if (text_box == NULL) {
-			wb_units_release(&text);
-			free(style);
-			return ENOMEM;
-		}
-
-		/* It shows the characters, inside the pseudo-element's box. */
-		text_box->text = units;
-		text_box->text_length = text.length;
-		box_append(generated, text_box);
+		return error;
 	}
 
 	/* The text and the style were copied into the boxes. */
@@ -4499,6 +4491,80 @@ box_build_pseudo(
 		return error;
 
 	/* Succeeded: the pseudo-element's box is built. */
+	return 0;
+}
+
+/* Adds the text gathered for a pseudo-element's box as a text box of it, if there is any, and empties it. */
+static int
+box_pseudo_text(
+	struct layout_tree *tree,
+	struct layout_box *generated,
+	const struct css_style *style,
+	struct wb_units *text)
+{
+	struct layout_box *text_box;
+	uint16_t *units;
+
+	/* Nothing gathered makes no box. */
+	if (text->length == 0)
+		return 0;
+
+	/* The characters, copied into the tree's arena. */
+	units = wb_arena_alloc(&tree->arena, text->length * sizeof(uint16_t));
+	if (units == NULL)
+		return ENOMEM;
+	memcpy(units, text->data, text->length * sizeof(uint16_t));
+
+	/* The text box takes the pseudo-element's style. */
+	text_box = box_new(tree, LAYOUT_TEXT, NULL, style, LAYOUT_WRITABLE_NO);
+	if (text_box == NULL)
+		return ENOMEM;
+
+	/* It shows the characters, inside the pseudo-element's box. */
+	text_box->text = units;
+	text_box->text_length = text->length;
+	box_append(generated, text_box);
+
+	/* The next text starts empty. */
+	wb_units_clear(text);
+
+	/* Succeeded: the text has its box. */
+	return 0;
+}
+
+/*
+ * Adds the picture a url() of a pseudo-element's content names to its box,
+ * as an inline replaced box of its natural size.  A picture that cannot be
+ * had still has its box, which is empty.
+ */
+static int
+box_pseudo_image(
+	struct layout_tree *tree,
+	struct layout_box *generated,
+	const struct css_style *style,
+	const struct vm_string *url)
+{
+	struct css_style made;
+	struct layout_box *picture;
+
+	/* An anonymous inline box's style: what it inherits, and the zoom its natural size is under. */
+	box_anonymous_style(style, &made);
+	made.display = CSS_DISPLAY_INLINE;
+	made.zoom_eff = style->zoom_eff;
+
+	/* The box, which belongs to no node. */
+	picture = box_new(tree, LAYOUT_REPLACED, NULL, &made, box_writable(&made, NULL, generated, 1, 0, CSS_FLOAT_NONE, 0));
+	if (picture == NULL)
+		return ENOMEM;
+
+	/* It shows the image, one of its pixels to a CSS pixel. */
+	picture->replaced = 1;
+	picture->image_density = 1.0f;
+	if (tree->url_lookup != NULL)
+		picture->image = tree->url_lookup(tree->image_context, url);
+	box_append(generated, picture);
+
+	/* Succeeded: the picture has its box. */
 	return 0;
 }
 
