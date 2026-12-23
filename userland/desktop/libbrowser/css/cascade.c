@@ -16899,7 +16899,12 @@ static const struct {
 	{ CSS_PROP_FONT_WEIGHT, "font-weight" },
 	{ CSS_PROP_ORPHANS, "orphans" },
 	{ CSS_PROP_WIDOWS, "widows" },
-	{ CSS_PROP_COLUMN_COUNT, "column-count" }
+	{ CSS_PROP_BOX_SHADOW, "box-shadow" },
+	{ CSS_PROP_TEXT_SHADOW, "text-shadow" },
+	{ CSS_PROP_FILTER, "filter" },
+	{ CSS_PROP_COLUMN_COUNT, "column-count" },
+	{ CSS_PROP_SHAPE_MARGIN, "shape-margin" },
+	{ CSS_PROP_CLIP, "clip" }
 };
 
 /*
