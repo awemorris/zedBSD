@@ -552,6 +552,9 @@ index_features_selector(
 					/* The number of children, and whether there are any, decide it. */
 					*features |= CASCADE_FEATURE_STRUCTURE;
 					break;
+				case CSS_PSEUDO_DIR:
+					*features |= CASCADE_FEATURE_DIR;
+					break;
 				default:
 					break;
 				}
@@ -1199,6 +1202,7 @@ index_pseudo_reads_state(
 	case CSS_PSEUDO_READ_ONLY:
 	case CSS_PSEUDO_DEFINED:
 	case CSS_PSEUDO_LANG:
+	case CSS_PSEUDO_DIR:
 	case CSS_PSEUDO_TARGET:
 	case CSS_PSEUDO_POPOVER_OPEN:
 	case CSS_PSEUDO_MODAL:

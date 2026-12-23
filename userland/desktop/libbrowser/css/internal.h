@@ -136,6 +136,7 @@ enum css_pseudo_class {
 	CSS_PSEUDO_READ_ONLY,
 	CSS_PSEUDO_DEFINED,
 	CSS_PSEUDO_LANG,
+	CSS_PSEUDO_DIR,
 	CSS_PSEUDO_SCOPE,
 	CSS_PSEUDO_SCOPE_NEST,
 	CSS_PSEUDO_TARGET,
@@ -574,6 +575,7 @@ struct css_simple {
 	int pseudo;
 	const struct css_selector *arguments;
 	size_t argument_count;
+	/* :dir() keeps the direction it asks for here (CASCADE_DIR_LTR, CASCADE_DIR_RTL, CASCADE_DIR_NONE for another word). */
 	int nth_a;
 	int nth_b;
 };
@@ -1067,6 +1069,14 @@ struct css_property_rule {
 #define CASCADE_FEATURE_HAS_NESTED	0x20U
 /* A selector counts the siblings after an element by a number (:nth-last-child, :nth-last-of-type). */
 #define CASCADE_FEATURE_NTH_LAST	0x40U
+/* A selector asks for the directionality (:dir()): a dir attribute or the text of a dir=auto element changes it for the elements below. */
+#define CASCADE_FEATURE_DIR		0x80U
+
+/* The directions of an element's dir attribute, and AUTO for a dir=auto element and for a bdi without a valid dir. */
+#define CASCADE_DIR_NONE	0
+#define CASCADE_DIR_LTR		1
+#define CASCADE_DIR_RTL		2
+#define CASCADE_DIR_AUTO	3
 /* A rule is inside @starting-style. */
 #define CASCADE_FEATURE_STARTING	0x80U
 
