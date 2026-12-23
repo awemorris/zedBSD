@@ -26,13 +26,14 @@
 /* The ratio of degrees to the half turn's radians. */
 #define GRADIENT_DEGREES_PER_RADIAN 57.29577951308232f
 
-static void gradient_fill_linear(const struct css_gradient *gradient, int width, int height, struct img_bitmap *bitmap);
-static void gradient_fill_radial(const struct css_gradient *gradient, int width, int height, struct img_bitmap *bitmap);
-static void gradient_fill_conic(const struct css_gradient *gradient, int width, int height, struct img_bitmap *bitmap);
+static void gradient_fill_linear(const struct css_gradient *gradient, const uint32_t *ramp, int width, int height, struct img_bitmap *bitmap);
+static void gradient_fill_radial(const struct css_gradient *gradient, const uint32_t *ramp, int width, int height, struct img_bitmap *bitmap);
+static void gradient_fill_conic(const struct css_gradient *gradient, const uint32_t *ramp, int width, int height, struct img_bitmap *bitmap);
 static void gradient_center(const struct css_gradient *gradient, int width, int height, float *center_x, float *center_y);
 static void gradient_radial_radii(const struct css_gradient *gradient, int width, int height, float center_x, float center_y, float *radius_x, float *radius_y);
 static void gradient_positions(const struct css_gradient *gradient, float line, float *at);
-static uint32_t gradient_color(const struct css_gradient *gradient, const float *at, float t);
+static uint32_t gradient_ramp_color(const uint32_t *ramp, float share);
+static uint32_t gradient_color(const struct css_gradient *gradient, const uint32_t *ramp, const float *at, float t);
 
 /*
  * Fills a bitmap of width by height pixels (its pixels in the arena) with the gradient.
@@ -46,7 +47,9 @@ paint_gradient_render(
 	struct img_bitmap *bitmap)
 {
 	struct css_gradient plain;
+	const uint32_t *ramp;
 	size_t count;
+	int error;
 
 	/* Only the three kinds are drawn here; the transition hints are not honored: the color stops alone. */
 	if (gradient->kind != CSS_GRADIENT_LINEAR && gradient->kind != CSS_GRADIENT_RADIAL && gradient->kind != CSS_GRADIENT_CONIC)
@@ -69,13 +72,18 @@ paint_gradient_render(
 	bitmap->height = height;
 	img_bitmap_renew(bitmap);
 
+	/* The colors between the stops when they are mixed in a space other than sRGB. */
+	error = css_gradient_ramp(gradient, arena, &ramp);
+	if (error != 0)
+		return error;
+
 	/* Each kind finds a pixel's place along its gradient its own way. */
 	if (gradient->kind == CSS_GRADIENT_LINEAR)
-		gradient_fill_linear(gradient, width, height, bitmap);
+		gradient_fill_linear(gradient, ramp, width, height, bitmap);
 	else if (gradient->kind == CSS_GRADIENT_RADIAL)
-		gradient_fill_radial(gradient, width, height, bitmap);
+		gradient_fill_radial(gradient, ramp, width, height, bitmap);
 	else
-		gradient_fill_conic(gradient, width, height, bitmap);
+		gradient_fill_conic(gradient, ramp, width, height, bitmap);
 
 	/* The pixels drawn are counted. */
 	wb_stats_add(WB_STAT_PAINT_GRADIENT_PIXELS, (int64_t)count);
@@ -120,6 +128,7 @@ paint_gradient_axis(
 static void
 gradient_fill_linear(
 	const struct css_gradient *gradient,
+	const uint32_t *ramp,
 	int width,
 	int height,
 	struct img_bitmap *bitmap)
@@ -167,7 +176,7 @@ gradient_fill_linear(
 	for (y = 0; y < height; y++) {
 		for (x = 0; x < width; x++) {
 			t = (((float)x + 0.5f - (float)width / 2.0f) * direction_x + ((float)y + 0.5f - (float)height / 2.0f) * direction_y) / line + 0.5f;
-			bitmap->pixels[(size_t)y * (size_t)width + (size_t)x] = gradient_color(gradient, at, t);
+			bitmap->pixels[(size_t)y * (size_t)width + (size_t)x] = gradient_color(gradient, ramp, at, t);
 		}
 	}
 }
@@ -176,6 +185,7 @@ gradient_fill_linear(
 static void
 gradient_fill_radial(
 	const struct css_gradient *gradient,
+	const uint32_t *ramp,
 	int width,
 	int height,
 	struct img_bitmap *bitmap)
@@ -213,7 +223,7 @@ gradient_fill_radial(
 			delta_x = ((float)x + 0.5f - center_x) / radius_x;
 			delta_y = ((float)y + 0.5f - center_y) / radius_y;
 			t = sqrtf(delta_x * delta_x + delta_y * delta_y);
-			bitmap->pixels[(size_t)y * (size_t)width + (size_t)x] = gradient_color(gradient, at, t);
+			bitmap->pixels[(size_t)y * (size_t)width + (size_t)x] = gradient_color(gradient, ramp, at, t);
 		}
 	}
 }
@@ -222,6 +232,7 @@ gradient_fill_radial(
 static void
 gradient_fill_conic(
 	const struct css_gradient *gradient,
+	const uint32_t *ramp,
 	int width,
 	int height,
 	struct img_bitmap *bitmap)
@@ -253,7 +264,7 @@ gradient_fill_conic(
 			degrees = degrees - gradient->angle;
 			degrees = degrees - 360.0f * floorf(degrees / 360.0f);
 			t = degrees / 360.0f;
-			bitmap->pixels[(size_t)y * (size_t)width + (size_t)x] = gradient_color(gradient, at, t);
+			bitmap->pixels[(size_t)y * (size_t)width + (size_t)x] = gradient_color(gradient, ramp, at, t);
 		}
 	}
 }
@@ -400,10 +411,48 @@ gradient_positions(
 	}
 }
 
+/* The color of a ramp between two stops at a share of the way (0 to 1): the two colors around it mixed channel by channel. */
+static uint32_t
+gradient_ramp_color(
+	const uint32_t *ramp,
+	float share)
+{
+	uint32_t low;
+	uint32_t high;
+	uint32_t out;
+	unsigned shift;
+	float place;
+	float part;
+	float a;
+	float b;
+	size_t step;
+
+	/* The two colors of the ramp around the place. */
+	if (share < 0.0f)
+		share = 0.0f;
+	place = share * (float)(CSS_GRADIENT_RAMP - 1U);
+	step = (size_t)place;
+	if (step >= CSS_GRADIENT_RAMP - 1U)
+		return ramp[CSS_GRADIENT_RAMP - 1U];
+	part = place - (float)step;
+	low = ramp[step];
+	high = ramp[step + 1U];
+
+	/* Each channel and the alpha between them. */
+	out = 0;
+	for (shift = 0; shift < 32U; shift += 8U) {
+		a = (float)((low >> shift) & 0xffU);
+		b = (float)((high >> shift) & 0xffU);
+		out |= (uint32_t)(a + (b - a) * part + 0.5f) << shift;
+	}
+	return out;
+}
+
 /* The color at a place along the line. */
 static uint32_t
 gradient_color(
 	const struct css_gradient *gradient,
+	const uint32_t *ramp,
 	const float *at,
 	float t)
 {
@@ -443,6 +492,10 @@ gradient_color(
 	share = 0.0f;
 	if (at[index] > at[index - 1U])
 		share = (t - at[index - 1U]) / (at[index] - at[index - 1U]);
+
+	/* Mixed in another space: between the two of the ramp's colors around the place. */
+	if (ramp != NULL)
+		return gradient_ramp_color(ramp + (size_t)(index - 1U) * CSS_GRADIENT_RAMP, share);
 
 	/* Mixed with premultiplied alpha. */
 	low_alpha = (float)(low->color >> 24) / 255.0f;

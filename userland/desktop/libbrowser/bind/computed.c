@@ -5899,6 +5899,7 @@ computed_gradient(
 		{ "conic-gradient(", "repeating-conic-gradient(" },
 		{ "-webkit-linear-gradient(", "-webkit-repeating-linear-gradient(" }
 	};
+	char method[48];
 	unsigned index;
 	int repeating;
 	int legacy;
@@ -5923,11 +5924,21 @@ computed_gradient(
 	if (error != 0)
 		return error;
 
-	/* The geometry, when it is not the default one. */
+	/* The geometry, when it is not the default one, then the color interpolation method when it is not sRGB. */
 	written = 0;
 	error = computed_gradient_geometry(gradient, out, &written);
 	if (error != 0)
 		return error;
+	css_gradient_method_text(gradient, method, sizeof(method));
+	if (method[0] != '\0') {
+		error = computed_ascii(written ? " " : "", out);
+		if (error != 0)
+			return error;
+		error = computed_ascii(method, out);
+		if (error != 0)
+			return error;
+		written = 1;
+	}
 
 	/* Each entry of the stop list. */
 	for (index = 0; index < gradient->count; index++) {

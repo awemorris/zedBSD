@@ -337,6 +337,12 @@ struct css_gradient {
 	 * the gradient puts its own color in them.
 	 */
 	uint32_t current_stops;
+	/*
+	 * The color space the colors between the stops are mixed in (enum css_color_space; 0, sRGB, is the default) and, for
+	 * a polar one, how the hue goes round (enum css_hue_method; 0, shorter, is the default).
+	 */
+	int space;
+	int hue;
 };
 
 /*
@@ -344,6 +350,19 @@ struct css_gradient {
  * consumers that do not honor hints.  Returns the copy's stop count.
  */
 unsigned css_gradient_color_stops(const struct css_gradient *gradient, struct css_gradient *stripped);
+
+/* The colors from one stop to the next in a ramp of css_gradient_ramp. */
+#define CSS_GRADIENT_RAMP	256
+
+/*
+ * The colors between each two adjacent stops of a gradient (without hints) that mixes them in a space other than sRGB:
+ * CSS_GRADIENT_RAMP colors (0xAARRGGBB) from one stop to the next for each pair, in the arena; *ramp is NULL when the
+ * gradient mixes in sRGB, whose 8-bit channels are mixed as they are drawn.  0 or ENOMEM.
+ */
+int css_gradient_ramp(const struct css_gradient *gradient, struct wb_arena *arena, const uint32_t **ramp);
+
+/* Writes a gradient's color interpolation method ("in oklab", "in hsl longer hue"); empty when it is the default. */
+void css_gradient_method_text(const struct css_gradient *gradient, char *text, size_t size);
 
 /* The most entries of position-try-fallbacks, and try-tactics (flip-block, flip-inline, flip-start, flip-x, flip-y) in one. */
 #define CSS_TRY_ENTRIES	8
