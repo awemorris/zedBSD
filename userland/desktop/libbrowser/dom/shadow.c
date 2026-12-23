@@ -17,7 +17,11 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* How deep shadow trees are walked into when the blocking element is looked for. */
+#define SHADOW_MODAL_DEPTH_MAX	64U
+
 static void adopted_trace(struct vm_heap *heap, struct vm_cell *cell);
+static void shadow_modal_walk(struct dom_node *root, unsigned depth, struct dom_element **modal, struct dom_element **fullscreen);
 
 /* The list of the sheets a root adopted. */
 static const struct vm_cell_type adopted_type = { "adopted-sheets", adopted_trace, NULL, VM_CELL_SIZED };
@@ -444,6 +448,96 @@ dom_flat_parent_assigned(
 }
 
 /*
+ * Tells whether an element is in the top layer as a modal dialog or a fullscreen element, which blocks what is
+ * outside it.
+ */
+int
+dom_element_top_modal(
+	const struct dom_element *element)
+{
+	/* Out of the top layer it blocks nothing. */
+	if (element->popover_open == 0)
+		return 0;
+
+	/* Succeeded: a modal dialog or a fullscreen element, not a popover. */
+	return element->dialog_modal != 0 || element->fullscreen != 0;
+}
+
+/*
+ * Reports the element that blocks a document: the modal dialog on top of the top layer, or else the fullscreen
+ * element on top (NULL: none).  A fullscreen document element is not in the top layer and blocks nothing.
+ */
+struct dom_element *
+dom_document_modal(
+	struct dom_document *document)
+{
+	struct dom_element *modal;
+	struct dom_element *fullscreen;
+
+	/* Nothing ever blocked this document. */
+	if (document->modal_opened == 0)
+		return NULL;
+
+	/* The answer found while nothing changed since. */
+	if (document->modal_known != 0 && document->modal_generation == document->generation)
+		return document->modal;
+
+	/* The highest modal dialog, and the highest fullscreen element, of the document's trees. */
+	modal = NULL;
+	fullscreen = NULL;
+	shadow_modal_walk(&document->node, 0U, &modal, &fullscreen);
+	if (modal == NULL)
+		modal = fullscreen;
+
+	/* Remembered for this generation. */
+	document->modal = modal;
+	document->modal_generation = document->generation;
+	document->modal_known = 1;
+
+	/* Succeeded: the element that blocks, or none. */
+	return modal;
+}
+
+/*
+ * Tells whether an element is inert: it or an element around it (in the flat tree) has the inert attribute, or a
+ * modal dialog or fullscreen element blocks the document and it is not inside it.  An inert attribute outside
+ * the blocking element does not reach into it.
+ */
+int
+dom_element_inert(
+	const struct dom_element *element)
+{
+	const struct dom_element *each;
+	const struct dom_element *modal;
+	const struct dom_node *node;
+	const struct vm_string *attribute;
+
+	/* What blocks the document. */
+	modal = dom_document_modal(element->node.document);
+
+	/* From the element up to the root. */
+	for (node = &element->node; node != NULL; node = dom_flat_parent(node)) {
+		if (node->type != DOM_ELEMENT)
+			continue;
+		each = (const struct dom_element *)node;
+
+		/* An HTML element's own inert attribute (the blocking element's too). */
+		if (each->ns == DOM_NS_HTML) {
+			attribute = dom_attribute_ascii((struct dom_element *)each, "inert");
+			if (attribute != NULL)
+				return 1;
+		}
+
+		/* Inside the blocking element nothing above reaches. */
+		if (each == modal)
+			return 0;
+	}
+
+	/* Succeeded: outside a blocking element it is inert, and else it is not. */
+	return modal != NULL;
+}
+
+/*
  * Reports the parent of a node in the path of an event: the slot a node is assigned to, the host of a
  * shadow root (but not for an event that is not composed, at the root of the tree of its first target),
  * and the parent otherwise.
@@ -640,4 +734,54 @@ adopted_trace(
 	adopted = (struct dom_adopted *)cell;
 	for (index = 0; index < adopted->count; index++)
 		vm_heap_mark(heap, &adopted->elements[index]->node.cell);
+}
+
+/*
+ * Walks a tree of the document, shadow trees included, keeping the highest modal dialog and the highest
+ * fullscreen element of the top layer.
+ */
+static void
+shadow_modal_walk(
+	struct dom_node *root,
+	unsigned depth,
+	struct dom_element **modal,
+	struct dom_element **fullscreen)
+{
+	struct dom_element *element;
+	struct dom_node *node;
+	int blocks;
+
+	/* Each node below the root, in tree order. */
+	node = root;
+	while (node != NULL) {
+		if (node->type == DOM_ELEMENT) {
+			element = (struct dom_element *)node;
+			blocks = dom_element_top_modal(element);
+
+			/* The highest modal dialog. */
+			if (blocks && element->dialog_modal != 0) {
+				if (*modal == NULL || element->popover_open > (*modal)->popover_open)
+					*modal = element;
+			}
+
+			/* The highest fullscreen element. */
+			if (blocks && element->fullscreen != 0) {
+				if (*fullscreen == NULL || element->popover_open > (*fullscreen)->popover_open)
+					*fullscreen = element;
+			}
+
+			/* The element's shadow tree. */
+			if (element->shadow_root != NULL && depth < SHADOW_MODAL_DEPTH_MAX)
+				shadow_modal_walk(element->shadow_root, depth + 1U, modal, fullscreen);
+		}
+
+		/* The next node: a child, or the next one after this subtree. */
+		if (node->first_child != NULL) {
+			node = node->first_child;
+			continue;
+		}
+		while (node != root && node->next == NULL)
+			node = node->parent;
+		node = node == root ? NULL : node->next;
+	}
 }
