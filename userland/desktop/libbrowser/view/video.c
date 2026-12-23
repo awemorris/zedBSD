@@ -83,8 +83,10 @@ struct browser_video_picture {
 /*
  * One layer of the board: its number, the newest picture posted and not
  * taken, the picture taken last, whether the page ended it, whether the
- * frame drawn last had a hole for it (placed) and where, and whether the
- * drawing thread was told that a picture waits for a hole (asked).
+ * frame drawn last had a hole for it (placed) and where, whether the
+ * drawing thread was told that a picture waits for a hole (asked), and
+ * whether a drawing had nothing to show for it as holes were not allowed
+ * (missed: a video that stands still posts no picture that would ask).
  */
 struct video_layer {
 	uint32_t id;
@@ -93,6 +95,7 @@ struct video_layer {
 	int retired;
 	int placed;
 	int asked;
+	int missed;
 	int32_t x;
 	int32_t y;
 	uint32_t width;
@@ -785,7 +788,7 @@ view_video_cpu_picture(
 {
 	struct view_video *video;
 	struct video_cpu *cpu;
-	const struct video_layer *found;
+	struct video_layer *found;
 	struct media_frame *old;
 	int error;
 	int posted;
@@ -799,6 +802,8 @@ view_video_cpu_picture(
 	if (cpu == NULL || cpu->retired || cpu->outdated) {
 		found = video_find(video, layer);
 		posted = found != NULL && !found->retired;
+		if (posted && !video->allow)
+			found->missed = 1;
 		wb_mutex_unlock(&video->lock);
 		return posted ? NULL : &video_nothing;
 	}
@@ -1547,7 +1552,7 @@ browser_view_video_next(
 
 	for (index = 0; index < video->count && result == 0; index++) {
 		layer = &video->layers[index];
-		if (layer->retired || layer->pending == NULL)
+		if (layer->retired || (layer->pending == NULL && (layer->placed || !layer->missed)))
 			continue;
 
 		/* A layer with a hole shows it where the hole is. */
@@ -1573,6 +1578,7 @@ browser_view_video_next(
 		/* One without a hole asks for a frame, once for each frame and each change of the allowance. */
 		if (video->has_caps && !layer->asked) {
 			layer->asked = 1;
+			layer->missed = 0;
 			result = 2;
 		}
 	}
