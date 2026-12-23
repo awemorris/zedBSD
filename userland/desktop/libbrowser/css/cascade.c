@@ -11932,6 +11932,7 @@ cascade_pseudo_class(
 		/* A dialog shown as a modal one. */
 		return element->popover_open != 0 && element->dialog_modal;
 	case CSS_PSEUDO_FULLSCREEN:
+		/* An element its document holds fullscreen. */
 		return element->fullscreen == 1;
 	case CSS_PSEUDO_OPEN:
 		/* A details or dialog element with its open attribute (no picker of a select or an input is shown as open). */

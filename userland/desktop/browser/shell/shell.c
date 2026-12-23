@@ -1772,8 +1772,12 @@ shell_fullscreen(
 	if (!on) {
 		if (state->fullscreen_asked) {
 			state->fullscreen_asked = 0;
-			if (!state->fullscreen_before)
+			/* The window is asked out again, and a request before it is back does not take it for the user's. */
+			if (!state->fullscreen_before) {
 				kl_window_set_fullscreen(state->window.kui, 0);
+				state->fullscreen_leaving = 1;
+				state->fullscreen_deadline = shell_clock() + SHELL_FULLSCREEN_WAIT_MS;
+			}
 		}
 		if (state->fullscreen_told == BROWSER_FULLSCREEN_PAGE)
 			shell_fullscreen_leave(state);
@@ -1782,8 +1786,9 @@ shell_fullscreen(
 		return 0;
 	}
 
-	/* Entering: a window already fullscreen (and not on its way out) stays so. */
-	state->fullscreen_before = kl_window_fullscreen(state->window.kui);
+	/* Entering: a window already fullscreen (and not on its way out) stays so; one fullscreen for the page was not before. */
+	if (state->fullscreen_told != BROWSER_FULLSCREEN_PAGE)
+		state->fullscreen_before = kl_window_fullscreen(state->window.kui);
 	if (state->fullscreen_leaving)
 		state->fullscreen_before = 0;
 	if (!state->fullscreen_before)
