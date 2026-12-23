@@ -220,6 +220,34 @@ is not preprocessed and is left alone with a warning; one of suffix
 .B .S
 is preprocessed.
 .TP
+.B \-fsyntax\-only
+Preprocess and compile each source operand only as far as the diagnostics of
+the language, and write no output: no object, no assembly text and no link.
+The make dependencies of
+.B \-MD
+and
+.B \-MMD
+are still written, for the file
+.B \-o
+names or for the object the operand would make.
+It takes the place of
+.B \-c
+and
+.BR \-S ,
+and
+.B \-E
+(or
+.BR \-M ,
+.BR \-MM )
+takes its place.
+An assembly source of suffix
+.B .S
+is preprocessed and not assembled; one of suffix
+.B .s
+is left alone with a warning.
+.B \-o
+may be given with more than one file operand, since nothing is written to it.
+.TP
 .BI \-o " file"
 Name the output: the executable or shared object of a link, or the one file of
 .BR \-c ,
@@ -1287,7 +1315,7 @@ Accepted: they ask for what the target does.
 .TP
 .BR \-fshort\-wchar ", " \-fshort\-enums ", " \-fpack\-struct ", " \-funsigned\-bitfields
 .TQ
-.BR \-fleading\-underscore ", " \-fsingle\-precision\-constant ", " \-fsyntax\-only
+.BR \-fleading\-underscore ", " \-fsingle\-precision\-constant
 .TQ
 .BR \-ftrapv ", " \-fsanitize= \fIlist\fR ", " \-finstrument\-functions
 .TQ
@@ -1298,10 +1326,6 @@ alignment (use
 .BR __attribute__((packed)) ),
 a plain int bit-field is signed, symbols have no leading underscore, floating
 constants have type double, and the code is not instrumented.
-.B \-fsyntax\-only
-is refused; use
-.B \-S \-o /dev/null
-to check one file.
 .TP
 .BR \-fpcc\-struct\-return ", " \-freg\-struct\-return
 Only

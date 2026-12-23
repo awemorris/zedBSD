@@ -9,7 +9,7 @@
  * The stages of each operand, called in this process: preprocess (.c, .S),
  * compile (.c, .i) to assembly text, assemble to an object, then link the
  * objects (kept in memory unless -c) with the target's start files and
- * libraries.  -E, -S and -c stop early; -MD and -MMD write make
+ * libraries.  -E, -S, -c and -fsyntax-only stop early; -MD and -MMD write make
  * dependencies.  No temporary file is made.
  */
 
@@ -481,6 +481,12 @@ compile_to_assembly(
 	if (status != 0 || diag->error_count != errors_before) {
 		ir_module_free(&module);
 		return -1;
+	}
+
+	/* -fsyntax-only wants the diagnostics of the front end and no code. */
+	if (options->mode == CCD_MODE_SYNTAX) {
+		ir_module_free(&module);
+		return 0;
 	}
 
 	/* Moves every parallel region into a function of its own, when the unit has a region or a call of the OpenMP runtime, and checks the module again. */
@@ -999,6 +1005,12 @@ process_c_operand(
 		return -1;
 	}
 
+	/* -fsyntax-only made no text and writes nothing. */
+	if (options->mode == CCD_MODE_SYNTAX) {
+		zc_buf_free(&assembly);
+		return 0;
+	}
+
 	/* -S stops at the assembly text. */
 	if (options->mode == CCD_MODE_ASSEMBLY) {
 		output = output_name(options, operand->text, ".s", single_file);
@@ -1047,6 +1059,12 @@ process_assembly_operand(
 		return 0;
 	}
 
+	/* -fsyntax-only has nothing to check in a plain .s. */
+	if (options->mode == CCD_MODE_SYNTAX && language == CCD_LANG_ASM) {
+		zc_warning(diag, NULL, "%s: the file is assembly: -fsyntax-only does nothing", operand->text);
+		return 0;
+	}
+
 	/* -E has nothing to do for a plain .s. */
 	if (options->mode == CCD_MODE_PREPROCESS && language == CCD_LANG_ASM) {
 		zc_warning(diag, NULL, "%s: the file is not preprocessed: -E does nothing", operand->text);
@@ -1070,6 +1088,12 @@ process_assembly_operand(
 		if (status != 0) {
 			zc_buf_free(&text);
 			return -1;
+		}
+
+		/* -fsyntax-only checks the directives of a .S and assembles nothing. */
+		if (options->mode == CCD_MODE_SYNTAX) {
+			zc_buf_free(&text);
+			return 0;
 		}
 	} else {
 		error = zc_file_read(operand->text, &text);
