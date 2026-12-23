@@ -642,7 +642,6 @@ bind_window_set_time(
 		else
 			window->time_origin = (double)(wb_os_wall_ns() / (int64_t)WINDOW_CLOCK_GRAIN_NS - (int64_t)(window->now * 10.0 + 0.5)) / 10.0;
 		window->origin_fixed = 1;
-		bind_environment_rebase_timing(window);
 	}
 
 	/* Where the live clock counts from: the window's time as of now. */
@@ -845,9 +844,13 @@ bind_window_set_hidden(
 	 * The state changes, and the document hears it (bubbling, not
 	 * cancelable).  A document is hidden only as it is unloaded, after its
 	 * pagehide, so it opens no new stream (document.open, or a write that
-	 * would open one) while it hears that.
+	 * would open one) while it hears that.  Its performance entry is made
+	 * before the event.
 	 */
 	window->hidden = hidden;
+	status = bind_performance_visibility(window, hidden);
+	if (status != 0)
+		return status;
 	if (hidden)
 		window->unload_depth++;
 	status = bind_fire_event(window, &window->document->node, "visibilitychange", BIND_EVENT_BUBBLES, &canceled);

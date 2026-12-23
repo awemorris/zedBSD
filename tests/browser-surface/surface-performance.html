@@ -1,0 +1,220 @@
+<!DOCTYPE html>
+<!-- zedBSD -->
+<!-- Copyright (C) 2026 Awe Morris -->
+<!-- SPDX-License-Identifier: Zlib -->
+<!--
+  The performance interfaces whose objects the window makes: PerformanceTiming, PerformanceNavigation,
+  PerformanceNavigationTiming, PerformanceResourceTiming, PerformanceMeasure and VisibilityStateEntry.
+  Expected values are worked by hand from Navigation Timing, User Timing, Performance Timeline and the
+  HTML standard's page visibility: the differences of given marks, the order of a document's moments,
+  and what WebIDL says of attributes and receivers.  Prints SURFACE PASS name / SURFACE FAIL name why,
+  and SURFACE DONE at the end.
+-->
+<html><body>
+<iframe id="frame" srcdoc="<p>x</p>"></iframe>
+<script>
+var failed = 0, passed = 0;
+function check(name, ok, why) {
+  if (ok) { passed++; console.log('SURFACE PASS ' + name); }
+  else { failed++; console.log('SURFACE FAIL ' + name + ' ' + (why || '')); }
+}
+function equal(name, value, expected) {
+  check(name, JSON.stringify(value) === JSON.stringify(expected), JSON.stringify(value) + ', expected ' + JSON.stringify(expected));
+}
+function thrown(fn) {
+  try { fn(); } catch (e) { return e.name; }
+  return 'nothing';
+}
+function tag(value) { return Object.prototype.toString.call(value); }
+var getOwn = Object.getOwnPropertyDescriptor;
+var MOMENTS = ['navigationStart', 'unloadEventStart', 'unloadEventEnd', 'redirectStart', 'redirectEnd', 'fetchStart',
+  'domainLookupStart', 'domainLookupEnd', 'connectStart', 'connectEnd', 'secureConnectionStart', 'requestStart',
+  'responseStart', 'responseEnd', 'domLoading', 'domInteractive', 'domContentLoadedEventStart',
+  'domContentLoadedEventEnd', 'domComplete', 'loadEventStart', 'loadEventEnd'];
+
+// performance has no property of its own: timing and navigation are readonly attributes of the interface.
+equal('performance-own', Object.getOwnPropertyNames(performance), []);
+['timing', 'navigation'].forEach(function (name) {
+  var d = getOwn(Performance.prototype, name);
+  check('attribute-' + name, d !== undefined && typeof d.get === 'function' && d.set === undefined && d.enumerable === true &&
+    d.configurable === true && d.get.name === 'get ' + name, JSON.stringify(d));
+  equal('attribute-receiver-' + name, thrown(function () { d.get.call({}); }), 'TypeError');
+  check('attribute-same-' + name, performance[name] === performance[name], '');
+});
+
+// performance.timing: the moments that have come, in whole milliseconds since 1970, and 0 for the others.
+var timing = performance.timing;
+check('timing-interface', timing instanceof PerformanceTiming && tag(timing) === '[object PerformanceTiming]' &&
+  Object.getPrototypeOf(timing) === PerformanceTiming.prototype, tag(timing));
+equal('timing-own', Object.getOwnPropertyNames(timing), []);
+check('timing-origin', timing.navigationStart === Math.floor(performance.timeOrigin), String(timing.navigationStart));
+equal('timing-to-come', ['domInteractive', 'domContentLoadedEventStart', 'domContentLoadedEventEnd', 'domComplete',
+  'loadEventStart', 'loadEventEnd'].map(function (name) { return timing[name]; }), [0, 0, 0, 0, 0, 0]);
+equal('timing-never', ['unloadEventStart', 'unloadEventEnd', 'redirectStart', 'redirectEnd'].map(function (name) { return timing[name]; }),
+  [0, 0, 0, 0]);
+check('timing-loading', timing.navigationStart <= timing.fetchStart && timing.fetchStart <= timing.responseStart &&
+  timing.responseStart <= timing.responseEnd && timing.responseEnd <= timing.domLoading, JSON.stringify(timing));
+var timingJson = timing.toJSON();
+equal('timing-json-keys', Object.keys(timingJson).sort(), MOMENTS.slice().sort());
+check('timing-json-values', MOMENTS.every(function (name) { return timingJson[name] === timing[name]; }), JSON.stringify(timingJson));
+check('timing-json-plain', Object.getPrototypeOf(timingJson) === Object.prototype, '');
+equal('timing-prototype', thrown(function () { return PerformanceTiming.prototype.fetchStart; }), 'TypeError');
+equal('timing-prototype-json', thrown(function () { PerformanceTiming.prototype.toJSON(); }), 'TypeError');
+equal('timing-receiver-performance', thrown(function () { getOwn(PerformanceTiming.prototype, 'fetchStart').get.call(performance); }), 'TypeError');
+equal('timing-receiver-navigation', thrown(function () { getOwn(PerformanceTiming.prototype, 'fetchStart').get.call(performance.navigation); }), 'TypeError');
+
+// performance.navigation: an ordinary navigation with no redirect.
+var legacy = performance.navigation;
+check('navigation-interface', legacy instanceof PerformanceNavigation && tag(legacy) === '[object PerformanceNavigation]', tag(legacy));
+equal('navigation-values', [legacy.type, legacy.redirectCount, legacy.TYPE_NAVIGATE, legacy.TYPE_RELOAD, legacy.TYPE_BACK_FORWARD, legacy.TYPE_RESERVED],
+  [0, 0, 0, 1, 2, 255]);
+equal('navigation-json', legacy.toJSON(), { type: 0, redirectCount: 0 });
+equal('navigation-own', Object.getOwnPropertyNames(legacy), []);
+equal('navigation-prototype', thrown(function () { return PerformanceNavigation.prototype.type; }), 'TypeError');
+equal('navigation-receiver-timing', thrown(function () { getOwn(PerformanceNavigation.prototype, 'type').get.call(timing); }), 'TypeError');
+
+// What is supported is what is made: the types are sorted, and each of the ones here is there once.
+var types = PerformanceObserver.supportedEntryTypes;
+equal('types-sorted', types.slice(), types.slice().sort());
+equal('types-there', ['mark', 'measure', 'navigation', 'resource', 'visibility-state'].map(function (type) {
+  return types.filter(function (each) { return each === type; }).length;
+}), [1, 1, 1, 1, 1]);
+equal('types-not-made', ['element', 'layout-shift', 'longtask', 'long-animation-frame'].filter(function (type) { return types.indexOf(type) >= 0; }), []);
+
+// The navigation entry comes first, the visibility's first state next, though a mark of time 0 was made before both were read.
+performance.mark('zero', { startTime: 0 });
+equal('entries-order', performance.getEntries().slice(0, 3).map(function (entry) { return entry.entryType; }), ['navigation', 'visibility-state', 'mark']);
+performance.clearMarks('zero');
+
+// VisibilityStateEntry: the document was visible from its beginning.
+var states = performance.getEntriesByType('visibility-state');
+equal('visibility-entries', states, [{ name: 'visible', entryType: 'visibility-state', startTime: 0, duration: 0 }]);
+check('visibility-interface', states[0] instanceof VisibilityStateEntry && states[0] instanceof PerformanceEntry &&
+  tag(states[0]) === '[object VisibilityStateEntry]', tag(states[0]));
+check('visibility-same', performance.getEntriesByType('visibility-state')[0] === states[0] && performance.getEntriesByName('visible')[0] === states[0], '');
+
+// PerformanceNavigationTiming: one entry, whose members say what has come so far.
+var arrived = performance.getEntriesByType('navigation')[0];
+equal('entry-count', performance.getEntriesByType('navigation').length, 1);
+check('entry-interface', arrived instanceof PerformanceNavigationTiming && arrived instanceof PerformanceResourceTiming &&
+  tag(arrived) === '[object PerformanceNavigationTiming]', tag(arrived));
+equal('entry-values', [arrived.name, arrived.entryType, arrived.startTime, arrived.duration, arrived.initiatorType, arrived.type,
+  arrived.redirectCount, arrived.loadEventEnd], [document.URL, 'navigation', 0, 0, 'navigation', 'navigate', 0, 0]);
+equal('entry-own', Object.getOwnPropertyNames(arrived), []);
+var navigationJson = arrived.toJSON();
+var expectedKeys = ['name', 'entryType', 'startTime', 'duration'];
+[PerformanceResourceTiming, PerformanceNavigationTiming].forEach(function (made) {
+  Object.getOwnPropertyNames(made.prototype).forEach(function (name) {
+    if (getOwn(made.prototype, name).get) expectedKeys.push(name);
+  });
+});
+equal('entry-json-keys', Object.keys(navigationJson).sort(), expectedKeys.sort());
+check('entry-members', expectedKeys.every(function (name) { return JSON.stringify(navigationJson[name]) === JSON.stringify(arrived[name]); }), JSON.stringify(navigationJson));
+
+// The members read only the entries of their own interface.
+var mark = performance.mark('a', { startTime: 10 });
+performance.mark('b', { startTime: 25 });
+equal('receiver-resource-mark', thrown(function () { getOwn(PerformanceResourceTiming.prototype, 'fetchStart').get.call(mark); }), 'TypeError');
+equal('receiver-resource-prototype', thrown(function () { return PerformanceResourceTiming.prototype.initiatorType; }), 'TypeError');
+equal('receiver-navigation-prototype', thrown(function () { return PerformanceNavigationTiming.prototype.type; }), 'TypeError');
+equal('receiver-json-mark', thrown(function () { PerformanceResourceTiming.prototype.toJSON.call(mark); }), 'TypeError');
+equal('receiver-measure-mark', thrown(function () { getOwn(PerformanceMeasure.prototype, 'detail').get.call(mark); }), 'TypeError');
+equal('receiver-resource-navigation', getOwn(PerformanceResourceTiming.prototype, 'initiatorType').get.call(arrived), 'navigation');
+
+// PerformanceMeasure: 25 - 10 = 15, 10 - 25 = -15, 20 - 9 = 11, and 25 from the origin.
+var measure = performance.measure('m', 'a', 'b');
+check('measure-interface', measure instanceof PerformanceMeasure && tag(measure) === '[object PerformanceMeasure]', tag(measure));
+equal('measure-values', [measure.startTime, measure.duration, measure.detail, measure.entryType], [10, 15, null, 'measure']);
+equal('measure-own', Object.getOwnPropertyNames(measure), []);
+equal('measure-back', performance.measure('back', 'b', 'a').duration, -15);
+equal('measure-duration', performance.measure('end', { end: 20, duration: 9 }).startTime, 11);
+equal('measure-origin', performance.measure('origin', undefined, 'b').duration, 25);
+var given = { a: 1 };
+var cloned = performance.measure('detail', { start: 5, end: 9, detail: given }).detail;
+check('measure-detail', cloned !== given && cloned.a === 1, JSON.stringify(cloned));
+performance.mark('a', { startTime: 30 });
+performance.mark('a', { startTime: 1 });
+equal('measure-latest-mark', performance.measure('latest', 'a').startTime, 30);
+equal('measure-timing-name', performance.measure('start', 'navigationStart').startTime, 0);
+equal('measure-timing-agrees', performance.measure('fetch', 'fetchStart').startTime, timing.fetchStart - timing.navigationStart);
+equal('measure-errors', [
+  function () { performance.measure(); },
+  function () { performance.measure('e', { start: 5, duration: 9, end: 4 }); },
+  function () { performance.measure('e', { detail: 1 }); },
+  function () { performance.measure('e', { start: 'a', end: 'b' }, 'b'); },
+  function () { performance.measure('e', { start: -1 }); },
+  function () { performance.measure('e', 'nope'); },
+  function () { performance.measure('e', 'loadEventEnd'); },
+  function () { performance.measure('e', { start: 5, end: 9, detail: function () {} }); }
+].map(thrown), ['TypeError', 'TypeError', 'TypeError', 'TypeError', 'TypeError', 'SyntaxError', 'InvalidAccessError', 'DataCloneError']);
+performance.clearMeasures('m');
+equal('measure-clear-name', performance.getEntriesByName('m').length, 0);
+performance.clearMeasures();
+equal('measure-clear', [performance.getEntriesByType('measure').length, performance.getEntriesByType('navigation').length,
+  performance.getEntriesByType('visibility-state').length], [0, 1, 1]);
+
+// The names replaced by the page change nothing of the entries made later.
+var KeptMeasure = PerformanceMeasure;
+window.PerformanceMeasure = 1;
+check('replaced-name', Object.getPrototypeOf(performance.measure('m')) === KeptMeasure.prototype, '');
+performance.clearMeasures();
+
+// Observers: what is buffered comes, of the kind asked for.
+var observed = { measure: [], navigation: [], 'visibility-state': [] };
+performance.measure('seen', { start: 1, end: 3 });
+Object.keys(observed).forEach(function (type) {
+  new PerformanceObserver(function (list) {
+    list.getEntries().forEach(function (entry) { observed[type].push(entry); });
+  }).observe({ type: type, buffered: true });
+});
+
+document.addEventListener('DOMContentLoaded', function () {
+  check('content-loaded', timing.domInteractive > 0 && timing.domContentLoadedEventStart > 0 && timing.domContentLoadedEventEnd === 0 &&
+    timing.loadEventEnd === 0 && arrived.loadEventEnd === 0 && arrived.domInteractive > 0, JSON.stringify(timing));
+});
+
+window.addEventListener('load', function () {
+  check('load-running', timing.loadEventStart > 0 && timing.loadEventEnd === 0, JSON.stringify(timing));
+  setTimeout(function () {
+    // The order of a document's moments, in the entry and in the record, once all have come.
+    var ORDER = ['fetchStart', 'responseStart', 'responseEnd', 'domInteractive', 'domContentLoadedEventStart',
+      'domContentLoadedEventEnd', 'domComplete', 'loadEventStart', 'loadEventEnd'];
+    check('entry-order', arrived.responseStart > 0 && ORDER.every(function (name, at) {
+      return at === 0 || arrived[ORDER[at - 1]] <= arrived[name];
+    }), JSON.stringify(arrived));
+    equal('entry-duration', arrived.duration, arrived.loadEventEnd);
+    check('timing-of-entry', ORDER.every(function (name) {
+      return timing[name] === Math.floor(performance.timeOrigin + arrived[name]);
+    }), JSON.stringify(timing));
+    check('entry-same', performance.getEntriesByType('navigation')[0] === arrived && observed.navigation.length >= 1 &&
+      observed.navigation.every(function (entry) { return entry === arrived; }), String(observed.navigation.length));
+    equal('observed-measure', observed.measure.map(function (entry) { return [entry.name, entry.startTime, entry.duration]; }), [['seen', 1, 2]]);
+    check('observed-visibility', observed['visibility-state'].length === 1 && observed['visibility-state'][0] === states[0],
+      String(observed['visibility-state'].length));
+    leaveFrame();
+  }, 0);
+});
+
+// A document that is left becomes hidden: its entry is there, and its observer has it, before the document hears the event.
+function leaveFrame() {
+  var frame = document.getElementById('frame');
+  var other = frame.contentWindow;
+  var observer = new other.PerformanceObserver(function () {});
+  observer.observe({ type: 'visibility-state' });
+  check('frame-records', other.performance.timing !== timing && other.performance.timing instanceof other.PerformanceTiming &&
+    other.performance.timing.domLoading >= other.performance.timing.navigationStart, '');
+  other.document.addEventListener('visibilitychange', function () {
+    var entries = other.performance.getEntriesByType('visibility-state');
+    equal('hidden-entries', entries.map(function (entry) { return [entry.name, entry.duration]; }), [['visible', 0], ['hidden', 0]]);
+    check('hidden-time', entries[1].startTime > 0 && entries[1].startTime <= other.performance.now(), String(entries[1].startTime));
+    var records = observer.takeRecords();
+    check('hidden-observed', records.length === 1 && records[0] === entries[1], String(records.length));
+  });
+  frame.addEventListener('load', function () {
+    check('done', true, '');
+    console.log('SURFACE DONE ' + failed + ' failed ' + passed + ' passed');
+  });
+  frame.srcdoc = '<p>y</p>';
+}
+</script>
+</body></html>
