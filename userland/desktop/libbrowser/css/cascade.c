@@ -1174,6 +1174,7 @@ static void cascade_style_stale(struct css_engine *engine, const struct dom_elem
 static int cascade_name_scope(struct css_engine *engine, struct dom_element *element, const struct vm_string *attribute, const struct vm_string *old_value, unsigned features, unsigned *scope);
 static unsigned cascade_name_finish(struct css_engine *engine, struct dom_element *element, unsigned bits, const struct cascade_name_subjects *below, const struct cascade_name_subjects *after, unsigned features);
 static int cascade_attribute_scope(struct css_engine *engine, struct dom_element *element, const struct vm_string *attribute, const struct vm_string *old_value, unsigned features, unsigned *scope);
+static int cascade_state_scope(struct css_engine *engine, struct dom_element *element, unsigned features, unsigned *scope);
 static int cascade_attribute_value_matches(const struct vm_string *value, const struct css_simple *simple, int insensitive, int html_type);
 static int cascade_attribute_reaches(const struct dom_element *element, const struct vm_string *attribute);
 static uint64_t cascade_attribute_pseudos(const struct vm_string *attribute);
@@ -12767,7 +12768,8 @@ cascade_features(
  * A change of another attribute restyles the element, and is told in the
  * same way by the attribute selectors that name it and the pseudo-classes
  * that read it, unless it reaches other elements than through them (lang,
- * contenteditable and so on: cascade_attribute_reaches).  An attribute that
+ * contenteditable and so on: cascade_attribute_reaches), and so is a state
+ * by the pseudo-classes that read it (cascade_state_scope).  An attribute that
  * styles nothing the sheets do not name (aria-*, data-*, role, tabindex)
  * restyles nothing.
  * With CSS_RESTYLE_LAYOUT in the answer, whatever else it says, the
@@ -12929,6 +12931,10 @@ cascade_change_scope(
 			return scope;
 		}
 	}
+
+	/* A state by the pseudo-classes that read it. */
+	if (kind == DOM_CHANGE_STATE && cascade_state_scope(engine, element, features, &scope) == 0)
+		return scope;
 
 	/* The element and what is below it, and the siblings after it when a selector joins them. */
 	scope = CSS_RESTYLE_SUBTREE;
@@ -25039,6 +25045,76 @@ cascade_attribute_scope(
 
 		/* The pseudo-classes that read the attribute. */
 		for (at = entry->sheet->positions.state_start; pseudos != 0U && at < entry->sheet->positions.test_count; at++) {
+			test = &entry->sheet->positions.tests[at];
+			if ((pseudos & ((uint64_t)1 << test->simple->pseudo)) != 0U)
+				cascade_name_note(&bits, test->position, test->subject, deep, &below, &after);
+		}
+	}
+
+	/* Succeeded: the scope of the positions. */
+	*scope = cascade_name_finish(engine, element, bits, &below, &after, features);
+	return 0;
+}
+
+/*
+ * What a change of an element's state restyles (whether it is defined or shown in the top layer, the checkedness, the value or
+ * the indeterminate state of an input or a textarea): 0 with the scope, or 1 when it cannot be told so.  The element itself
+ * always, and the positions of the pseudo-classes that read such a state, as for an attribute (cascade_attribute_scope).  Which of
+ * the states changed is not known, so each one the element has counts.  A select's stands for the selectedness of its options,
+ * which are below it, and so it is not told so.
+ */
+static int
+cascade_state_scope(
+	struct css_engine *engine,
+	struct dom_element *element,
+	unsigned features,
+	unsigned *scope)
+{
+	const struct cascade_sheet *entry;
+	const struct css_name_test *test;
+	struct cascade_name_subjects below;
+	struct cascade_name_subjects after;
+	uint64_t pseudos;
+	unsigned bits;
+	size_t sheet;
+	size_t at;
+	int deep;
+
+	/* The states of any element, then those of a control and of an option. */
+	pseudos = ((uint64_t)1 << CSS_PSEUDO_DEFINED) | ((uint64_t)1 << CSS_PSEUDO_POPOVER_OPEN) | ((uint64_t)1 << CSS_PSEUDO_MODAL);
+	if (element->ns == DOM_NS_HTML) {
+		if (element->tag == DOM_TAG_SELECT)
+			return 1;
+		if (element->tag == DOM_TAG_INPUT || element->tag == DOM_TAG_TEXTAREA)
+			pseudos |= ((uint64_t)1 << CSS_PSEUDO_CHECKED) | ((uint64_t)1 << CSS_PSEUDO_INDETERMINATE) |
+			    ((uint64_t)1 << CSS_PSEUDO_PLACEHOLDER_SHOWN) | ((uint64_t)1 << CSS_PSEUDO_DIR) |
+			    ((uint64_t)1 << CSS_PSEUDO_VALID) | ((uint64_t)1 << CSS_PSEUDO_INVALID) |
+			    ((uint64_t)1 << CSS_PSEUDO_IN_RANGE) | ((uint64_t)1 << CSS_PSEUDO_OUT_OF_RANGE);
+		if (element->tag == DOM_TAG_OPTION)
+			pseudos |= (uint64_t)1 << CSS_PSEUDO_CHECKED;
+	}
+
+	/* The element itself, and the positions each sheet has them at. */
+	bits = CSS_POSITION_SELF;
+	below.count = 0;
+	below.deep_count = 0;
+	after.count = 0;
+	after.deep_count = 0;
+	for (sheet = 0; sheet < engine->sheets.count; sheet++) {
+		/* A sheet without its tables of positions cannot tell. */
+		entry = wb_vector_at(&engine->sheets, sheet);
+		if (!entry->sheet->positions.valid)
+			return 1;
+
+		/* Whether its selectors reach the shadow trees (cascade_name_scope). */
+		deep = 1;
+		if (engine->shadow_scopes &&
+		    entry->sheet->origin == CSS_ORIGIN_AUTHOR &&
+		    entry->scope == NULL)
+			deep = 0;
+
+		/* The pseudo-classes that read the states. */
+		for (at = entry->sheet->positions.state_start; at < entry->sheet->positions.test_count; at++) {
 			test = &entry->sheet->positions.tests[at];
 			if ((pseudos & ((uint64_t)1 << test->simple->pseudo)) != 0U)
 				cascade_name_note(&bits, test->position, test->subject, deep, &below, &after);
