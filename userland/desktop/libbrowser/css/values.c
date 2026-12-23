@@ -2770,7 +2770,7 @@ css_shadow_canonical(
 			} else if (token->type == CSS_TOKEN_FUNCTION) {
 				used = values_function_length(token, count - index);
 				if (used == 0 || css_ident_equal(token, "var") || css_ident_equal(token, "env") ||
-				    css_ident_equal(token, "attr"))
+				    css_ident_equal(token, "attr") || css_ident_equal(token, "if"))
 					known = 0;
 				is_length = css_ident_equal(token, "calc") || css_ident_equal(token, "min") ||
 				    css_ident_equal(token, "max") || css_ident_equal(token, "clamp");
@@ -3483,7 +3483,7 @@ css_shape_canonical(
 	for (index = 0; index < count; index++) {
 		if (tokens[index].type == CSS_TOKEN_FUNCTION &&
 		    (css_ident_equal(&tokens[index], "var") || css_ident_equal(&tokens[index], "env") ||
-		    css_ident_equal(&tokens[index], "attr")))
+		    css_ident_equal(&tokens[index], "attr") || css_ident_equal(&tokens[index], "if")))
 			goto done;
 	}
 
@@ -3661,7 +3661,8 @@ css_number_serialize(
 	for (index = 0; index < count; index++) {
 		token = &tokens[index];
 		if (token->type == CSS_TOKEN_FUNCTION &&
-		    (css_ident_equal(token, "var") || css_ident_equal(token, "env") || css_ident_equal(token, "attr")))
+		    (css_ident_equal(token, "var") || css_ident_equal(token, "env") || css_ident_equal(token, "attr") ||
+		    css_ident_equal(token, "if")))
 			goto cleanup;
 	}
 
@@ -3979,7 +3980,8 @@ css_case_serialize(
 	for (index = 0; index < count; index++) {
 		token = &tokens[index];
 		if (token->type == CSS_TOKEN_FUNCTION &&
-		    (css_ident_equal(token, "var") || css_ident_equal(token, "env") || css_ident_equal(token, "attr")))
+		    (css_ident_equal(token, "var") || css_ident_equal(token, "env") || css_ident_equal(token, "attr") ||
+		    css_ident_equal(token, "if")))
 			goto cleanup;
 	}
 
