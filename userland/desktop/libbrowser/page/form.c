@@ -71,8 +71,18 @@ static const struct form_key form_keys[] = {
 	{ NULL, FORM_EDIT_NONE }
 };
 
+/*
+ * The input types that read as text fields to dom_control_kind but are
+ * widgets of their own: nobody types their value, and they do not block
+ * implicit submission (as in Chromium).  Lower case, ending with NULL.
+ */
+static const char *const form_widget_types[] = {
+	"range", "color", "file", "date", "month", "week", "time", "datetime-local", NULL
+};
+
 static struct dom_element *form_editable(struct page *page);
 static int form_is_text(int kind);
+static int form_widget(const struct dom_element *element);
 static int form_edit_of(const char *key);
 static int form_insert(struct page *page, struct dom_element *element, const char *text);
 static int form_compose_finish(struct page *page, struct dom_element *element);
@@ -926,6 +936,7 @@ form_editable(
 	struct vm_string *read_only;
 	int kind;
 	int text;
+	int widget;
 	int disabled;
 
 	/* The focused element, still in the document that has the focus (the page's own, or an iframe's). */
@@ -937,6 +948,11 @@ form_editable(
 	kind = dom_control_kind(element);
 	text = form_is_text(kind);
 	if (!text)
+		return NULL;
+
+	/* Not a widget that reads as a text field (a range, a color, a file, a date or a time). */
+	widget = form_widget(element);
+	if (widget)
 		return NULL;
 
 	/* Neither disabled nor read-only. */
@@ -965,6 +981,33 @@ form_is_text(
 		return 1;
 
 	/* The other kinds are not. */
+	return 0;
+}
+
+/* Tells whether an element is an input of one of the widget types (form_widget_types). */
+static int
+form_widget(
+	const struct dom_element *element)
+{
+	struct vm_string *type;
+	size_t index;
+	int same;
+
+	/* Only an input with a type is one. */
+	if (element->tag != DOM_TAG_INPUT)
+		return 0;
+	type = dom_attribute_ascii(element, "type");
+	if (type == NULL)
+		return 0;
+
+	/* The type's name, in any case. */
+	for (index = 0; form_widget_types[index] != NULL; index++) {
+		same = form_equal_folded(type, form_widget_types[index]);
+		if (same)
+			return 1;
+	}
+
+	/* Another type. */
 	return 0;
 }
 
@@ -1352,12 +1395,8 @@ static int
 form_blocks_submission(
 	const struct dom_element *element)
 {
-	static const char *const others[] = {
-	    "range", "color", "file", "date", "month", "week", "time", "datetime-local", NULL};
-	struct vm_string *type;
-	size_t index;
 	int kind;
-	int same;
+	int widget;
 
 	/* Only an input is such a field; a password field always is. */
 	if (element->tag != DOM_TAG_INPUT)
@@ -1368,15 +1407,10 @@ form_blocks_submission(
 	if (kind != DOM_CONTROL_TEXT)
 		return 0;
 
-	/* A text field is one unless its type is one of those drawn as a text field here only. */
-	type = dom_attribute_ascii(element, "type");
-	if (type == NULL)
-		return 1;
-	for (index = 0; others[index] != NULL; index++) {
-		same = form_equal_folded(type, others[index]);
-		if (same)
-			return 0;
-	}
+	/* A text field is one unless it is a widget drawn as a text field here only. */
+	widget = form_widget(element);
+	if (widget)
+		return 0;
 
 	/* A text-like field. */
 	return 1;
