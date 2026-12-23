@@ -34,6 +34,10 @@ as
 A zero
 .I enable
 cancels the request.
+A trap flag the program set itself is not part of the request and stays when
+the request is cancelled.
+On x86_64 and i386 a trap flag the program sets while it is being stepped
+cannot be told from the step's own, and is cleared with it.
 An architecture with no step facility of its own arranges the same observable
 behaviour by other means, because where the next instruction ends is
 something only the architecture knows.

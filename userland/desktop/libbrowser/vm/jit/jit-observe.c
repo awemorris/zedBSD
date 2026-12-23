@@ -7,8 +7,9 @@
 
 /*
  * What the tests and the tools see of the just-in-time compilers: the files
- * of the machine code placed (BROWSER_JIT_DUMP) and the exits to the step by
- * instruction (BROWSER_JIT_STEP_HIST).
+ * of the machine code placed (BROWSER_JIT_DUMP), and by instruction the exits
+ * to the step and the runs of the helper within the machine code
+ * (BROWSER_JIT_STEP_HIST).
  *
  * Nothing here runs unless its name is in the environment.  It makes no
  * cell, reads the unit's cells only while the unit is compiled, and stops
@@ -80,6 +81,8 @@ static int jit_observe_bytes(uint32_t number, const struct vm_jit_baseline *base
 static int jit_observe_text(uint32_t number, const struct vm_code *code, const struct vm_jit_baseline *baseline, const char *name);
 static int jit_observe_map(const struct vm_jit_baseline *baseline, const char *name);
 static void jit_observe_name(const struct vm_code *code, char *name);
+static void jit_observe_count(struct vm_heap *heap, uint64_t **hist, uint32_t opcode);
+static void jit_observe_write(const struct vm_heap *heap, const char *what, uint64_t **hist);
 
 /*
  * Writes a unit's machine code, just placed, to the process's dump, which
@@ -123,45 +126,47 @@ vm_jit_observe_step(
 	struct vm_heap *heap,
 	uint32_t opcode)
 {
-	/* The counts are made at the first exit. */
-	if (heap->jit.step_hist == NULL) {
-		heap->jit.step_hist = calloc((size_t)VM_OPCODE_COUNT, sizeof(*heap->jit.step_hist));
-		if (heap->jit.step_hist == NULL) {
-			heap->jit.config.step_hist = 0;
-			return;
-		}
-	}
-
-	/* One more (the compiler took the unit, so its words are instructions). */
-	if (opcode < (uint32_t)VM_OPCODE_COUNT)
-		heap->jit.step_hist[opcode]++;
+	/* One more exit. */
+	jit_observe_count(heap, &heap->jit.step_hist, opcode);
 }
 
 /*
- * Writes the exits to the step a heap counted to standard error, a line for
- * each instruction that had one, and frees them.  A line begins with the
- * heap's number, for a page's workers have heaps of their own.
+ * Runs an instruction as vm_jit_helper_step does and counts it: what the
+ * machine code calls in the helper's place when it was compiled with
+ * config.step_hist set.  An instruction the helper leaves to the step is
+ * counted at its exit instead.
+ */
+int
+vm_jit_observe_step_inside(
+	struct interpreter *run)
+{
+	struct vm_heap *heap;
+	uint32_t opcode;
+	int status;
+
+	/* The instruction, read before it runs. */
+	heap = run->realm->heap;
+	opcode = run->code->words[run->pc];
+
+	/* The helper's run, counted unless the instruction is the step's. */
+	status = vm_jit_helper_step(run);
+	if (status != INTERPRETER_STEP && heap->jit.config.step_hist != 0U)
+		jit_observe_count(heap, &heap->jit.inside_hist, opcode);
+	return status;
+}
+
+/*
+ * Writes the counts a heap made to standard error, a line for each
+ * instruction that had one, and frees them: the exits to the step, then the
+ * helper's runs within the machine code.
  */
 void
 vm_jit_observe_release(
 	struct vm_heap *heap)
 {
-	uint32_t opcode;
-
-	/* Nothing was counted. */
-	if (heap->jit.step_hist == NULL)
-		return;
-
-	/* The instructions, in the order of their numbers. */
-	for (opcode = 0; opcode < (uint32_t)VM_OPCODE_COUNT; opcode++) {
-		if (heap->jit.step_hist[opcode] == 0U)
-			continue;
-		fprintf(stderr, "jit-step %" PRIu32 " %s %" PRIu64 "\n", heap->jit.number, vm_opcodes[opcode].name, heap->jit.step_hist[opcode]);
-	}
-
-	/* The counts go. */
-	free(heap->jit.step_hist);
-	heap->jit.step_hist = NULL;
+	/* The exits, then the runs within. */
+	jit_observe_write(heap, "jit-step", &heap->jit.step_hist);
+	jit_observe_write(heap, "jit-inside", &heap->jit.inside_hist);
 }
 
 /*
@@ -387,4 +392,57 @@ jit_observe_name(
 		name[index] = (char)unit;
 	}
 	name[length] = '\0';
+}
+
+/*
+ * Counts an instruction in one of a heap's histograms, made at its first
+ * count.  Without memory for it the counting ends (config.step_hist).
+ */
+static void
+jit_observe_count(
+	struct vm_heap *heap,
+	uint64_t **hist,
+	uint32_t opcode)
+{
+	/* The counts are made at the first one. */
+	if (*hist == NULL) {
+		*hist = calloc((size_t)VM_OPCODE_COUNT, sizeof(**hist));
+		if (*hist == NULL) {
+			heap->jit.config.step_hist = 0;
+			return;
+		}
+	}
+
+	/* One more (the compiler took the unit, so its words are instructions). */
+	if (opcode < (uint32_t)VM_OPCODE_COUNT)
+		(*hist)[opcode]++;
+}
+
+/*
+ * Writes one histogram's lines, in the order of the instructions' numbers,
+ * and frees it.  A line begins with what is counted and the heap's number,
+ * for a page's workers have heaps of their own.
+ */
+static void
+jit_observe_write(
+	const struct vm_heap *heap,
+	const char *what,
+	uint64_t **hist)
+{
+	uint32_t opcode;
+
+	/* Nothing was counted. */
+	if (*hist == NULL)
+		return;
+
+	/* The instructions that have a count. */
+	for (opcode = 0; opcode < (uint32_t)VM_OPCODE_COUNT; opcode++) {
+		if ((*hist)[opcode] == 0U)
+			continue;
+		fprintf(stderr, "%s %" PRIu32 " %s %" PRIu64 "\n", what, heap->jit.number, vm_opcodes[opcode].name, (*hist)[opcode]);
+	}
+
+	/* The counts go. */
+	free(*hist);
+	*hist = NULL;
 }

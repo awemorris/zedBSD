@@ -4167,7 +4167,7 @@ jit_visit_call_op(
 
 	CONSUME_TMPVAR(dst);
 	CONSUME_TMPVAR(func);
-	CONSUME_IMM8(arg_count);
+	CONSUME_ARG_COUNT(arg_count);
 	for (i = 0; i < arg_count; i++) {
 		CONSUME_TMPVAR(arg_tmp);
 		arg[i] = arg_tmp;
@@ -4183,8 +4183,7 @@ jit_visit_call_op(
 
 		arg_addr = (uint64_t)(intptr_t)ctx->code;
 		for (i = 0; i < arg_count; i++) {
-			memcpy(ctx->code, &arg[i], sizeof(arg[i]));
-			ctx->code = (uint8_t *)ctx->code + 4;
+			ID((uint32_t)arg[i]);
 		}
 	} else {
 		arg_addr = 0;
@@ -4281,7 +4280,7 @@ jit_visit_thiscall_op(
 	symbol = NULL;
 	symbol_len = 0;
 	symbol_hash = (uint32_t)arg_tmp;
-	CONSUME_IMM8(arg_count);
+	CONSUME_ARG_COUNT(arg_count);
 	for (i = 0; i < arg_count; i++) {
 		CONSUME_TMPVAR(arg_tmp);
 		arg[i] = arg_tmp;
@@ -4296,8 +4295,7 @@ jit_visit_thiscall_op(
 
 	arg_addr = (uint64_t)(intptr_t)ctx->code;
 	for (i = 0; i < arg_count; i++) {
-		memcpy(ctx->code, &arg[i], sizeof(arg[i]));
-		ctx->code = (uint8_t *)ctx->code + 4;
+		ID((uint32_t)arg[i]);
 	}
 
 	if (IS_MSABI) {

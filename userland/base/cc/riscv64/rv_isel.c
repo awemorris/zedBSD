@@ -3172,7 +3172,7 @@ rv_emit_call(
 			continue;
 
 		/* The copy is aligned as its layout asks, from 8 up to the 16 the stack keeps. */
-		align = request->aggs[number]->align;
+		align = request->aggs[number]->abi_align;
 		if (align < 8)
 			align = 8;
 
@@ -3769,7 +3769,7 @@ rv_lower_vaarg(
 	by_reference = 0;
 	if (inst->type == IR_BLK) {
 		size = inst->agg->size;
-		align = inst->agg->align;
+		align = inst->agg->abi_align;
 		if (size > 16)
 			by_reference = 1;
 	} else {

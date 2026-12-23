@@ -74,35 +74,37 @@ amd64_debug_switch_loads(
 }
 
 /*
- * Gives the flags a copy of a user frame takes.
+ * Gives the flags the program itself sees in its user frame.
  */
 uint64_t
-amd64_debug_step_copy_flags(
+amd64_debug_step_program_flags(
 	int single_step,
+	int program_trap,
 	uint64_t flags)
 {
-	/* A step asked for by a tracer stays with the live frame alone. */
-	if (single_step != 0)
+	/* A trap flag that only a tracer's step set is not the program's. */
+	if (single_step != 0 && program_trap == 0)
 		return flags & ~AMD64_DEBUG_RFLAGS_TF;
 
-	/* Otherwise the trap flag is the program's own. */
+	/* Otherwise the flags are the program's own. */
 	return flags;
 }
 
 /*
- * Gives the flags the frame restored by a signal return takes.
+ * Gives the flags the live user frame takes.
  */
 uint64_t
-amd64_debug_step_return_flags(
+amd64_debug_step_live_flags(
 	int single_step,
+	int program_trap,
 	uint64_t flags)
 {
-	/* A step asked for by a tracer goes on over the return. */
-	if (single_step != 0)
+	/* A step asked for by a tracer and the program's own trap flag both need it set. */
+	if (single_step != 0 || program_trap != 0)
 		return flags | AMD64_DEBUG_RFLAGS_TF;
 
-	/* Otherwise the restored flags are taken as they were saved. */
-	return flags;
+	/* Neither asks for it: the trap flag is clear. */
+	return flags & ~AMD64_DEBUG_RFLAGS_TF;
 }
 
 /*

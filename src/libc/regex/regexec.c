@@ -518,13 +518,17 @@ tre_tnfa_run_parallel(const tre_tnfa_t *tnfa, const void *string,
 		reach_next = reach_i;
 
 		/* For each state in `reach', weed out states that don't fulfill
-		   the minimal matching conditions. */
+		   the minimal matching conditions: those where a repetition
+		   goes on longer than in the match, or has not ended yet; one
+		   that neither path has begun counts as not ended. */
 		if (tnfa->num_minimals && new_match) {
 			new_match = 0;
 			reach_next_i = reach_next;
 			for (reach_i = reach; reach_i->state; reach_i++) {
 				int skip = 0;
-				for (i = 0; tnfa->minimal_tags[i] >= 0;
+				/* A path that starts before the match can still replace it. */
+				int earlier = num_tags > 0 && reach_i->tags[0] < match_tags[0];
+				for (i = 0; !earlier && tnfa->minimal_tags[i] >= 0;
 				     i += 2) {
 					int end = tnfa->minimal_tags[i];
 					int start = tnfa->minimal_tags[i + 1];
@@ -533,8 +537,8 @@ tre_tnfa_run_parallel(const tre_tnfa_t *tnfa, const void *string,
 						break;
 					} else if (reach_i->tags[start] ==
 						       match_tags[start] &&
-						   reach_i->tags[end] <
-						       match_tags[end]) {
+						   (reach_i->tags[end] < 0 ||
+						    reach_i->tags[end] > match_tags[end])) {
 						skip = 1;
 						break;
 					}
@@ -707,6 +711,14 @@ error_exit:
     thought that people who use \<digit> deserve very slow execution.
     (Pun unintentional but very appropriate.)
 
+  A long search keeps a memo of the states it has searched from, keyed by
+  what the rest of the path can tell apart: the state, the position and the
+  strings a later back reference can name.  A path that reaches a key again
+  and cannot win the one recorded there is dropped, as it can only lead to
+  matches the recorded one leads to.  When better paths keep arriving late,
+  the search starts over once and takes the preferred transitions first; its
+  stack then grows with the length of the string.  The memo is only a
+  shortcut: what it forgets or cannot hold costs time, not the result.
 */
 
 typedef struct {
@@ -725,6 +737,8 @@ typedef struct {
 
 typedef struct tre_backtrack_struct {
 	tre_backtrack_item_t item;
+	/* The highest mark from this item down, or NULL; the marks chain through it. */
+	struct tre_backtrack_struct *last;
 	struct tre_backtrack_struct *prev;
 	struct tre_backtrack_struct *next;
 } *tre_backtrack_t;
@@ -749,24 +763,16 @@ typedef struct tre_backtrack_struct {
 			tre_backtrack_t s;                                     \
 			s = tre_bt_mem_alloc(mem, sizeof(*s));                 \
 			if (!s) {                                              \
-				tre_bt_mem_destroy(mem);                       \
-				if (tags)                                      \
-					xfree(tags);                           \
-				if (pmatch)                                    \
-					xfree(pmatch);                         \
-				return REG_ESPACE;                             \
+				ret = REG_ESPACE;                              \
+				goto error_exit;                               \
 			}                                                      \
 			s->prev = stack;                                       \
 			s->next = NULL;                                        \
 			s->item.tags = tre_bt_mem_alloc(                       \
 			    mem, sizeof(*tags) * num_values);                  \
 			if (!s->item.tags) {                                   \
-				tre_bt_mem_destroy(mem);                       \
-				if (tags)                                      \
-					xfree(tags);                           \
-				if (pmatch)                                    \
-					xfree(pmatch);                         \
-				return REG_ESPACE;                             \
+				ret = REG_ESPACE;                              \
+				goto error_exit;                               \
 			}                                                      \
 			stack->next = s;                                       \
 			stack = s;                                             \
@@ -776,6 +782,10 @@ typedef struct tre_backtrack_struct {
 		stack->item.str_byte = (_str_byte);                            \
 		stack->item.state = (_state);                                  \
 		stack->item.is_mark = (_is_mark);                              \
+		if (_is_mark)                                                  \
+			stack->last = stack;                                   \
+		else                                                           \
+			stack->last = stack->prev->last;                       \
 		stack->item.prev_c = prev_c;                                   \
 		stack->item.next_c = (_next_c);                                \
 		for (i = 0; i < num_values; i++)                               \
@@ -799,12 +809,633 @@ typedef struct tre_backtrack_struct {
 		stack = stack->prev;                                           \
 	} while (0)
 
+/*
+ * The steps the matcher takes before it keeps a memo: a short search does not
+ * pay for one.  A test defines 0, to keep one from the start, or -1, for none.
+ */
+#ifndef MEMO_STEPS
+#define MEMO_STEPS 4096
+#endif
+
+/* The slots the memo starts with, and the replacements after which the search starts over in the preferred order. */
+#ifndef MEMO_SLOTS
+#define MEMO_SLOTS 256
+#endif
+#ifndef MEMO_REPLACED
+#define MEMO_REPLACED 256
+#endif
+
+/* Each time this many lookups are done, a memo with fewer hits than one in MEMO_HIT_RATE rests for MEMO_REST steps. */
+#define MEMO_WINDOW 512
+#define MEMO_HIT_RATE 64
+#define MEMO_REST 16384
+
+/* The most bytes of the slots, of the rows of the states, and the most slots for each character of the string. */
+#define MEMO_BYTES ((size_t)8 * 1024 * 1024)
+#define MEMO_ROW_BYTES ((size_t)1024 * 1024)
+#define MEMO_PER_CHARACTER 64
+
+/* The slots a key can be in. */
+#define MEMO_WAYS 4
+
+/* The bits of a word of a set. */
+#define MEMO_BITS ((int)(sizeof(unsigned long) * CHAR_BIT))
+
+/* One path recorded: the state it reached and the position; a slot with no state is empty. */
+typedef struct {
+	const tre_tnfa_transition_t *state;
+	regoff_t pos;
+	uint32_t hash;
+} tre_memo_slot_t;
+
+/*
+ * The memo of one match with back references.  A state has a number (its
+ * position in the expression); ids, offsets and refs translate between the
+ * numbers and the transitions, and reach has a row for each number: the
+ * subexpressions a back reference from there on can name, then the states of
+ * back references that can be reached.  The slots are a hash table of
+ * MEMO_WAYS ways, and each slot has the tags and the marks of its path.
+ */
+typedef struct {
+	const tre_tnfa_t *tnfa;
+	int *ids;
+	int *offsets;
+	int *refs;
+	unsigned long *reach;
+	/* The marks of the path looked up, of the back reference states that can still be reached. */
+	unsigned long *current;
+	tre_memo_slot_t *slots;
+	regoff_t *tags;
+	unsigned long *marks;
+	/* The values of the tags and of a path, and the words of a set of marks and of a row. */
+	int num_values;
+	int mark_words;
+	int row_words;
+	/* Paths with the same key are the same: no tag beyond the start is compared. */
+	int key_only;
+	/* The number of slots and the most there may be, the records dropped for new ones since the table grew. */
+	size_t num_slots;
+	size_t limit;
+	size_t evicted;
+	unsigned int turn;
+	/* The records a better path replaced, and the lookups and the hits so far. */
+	size_t replaced;
+	size_t lookups;
+	size_t hits;
+} tre_memo_t;
+
+static tre_memo_t *tre_memo_new(const tre_tnfa_t *tnfa, int num_values, size_t length, int key_only);
+static void tre_memo_free(tre_memo_t *memo);
+static void tre_memo_reach(tre_memo_t *memo);
+static int tre_memo_resize(tre_memo_t *memo, size_t num_slots);
+static int tre_memo_value(const tre_memo_t *memo, const regoff_t *tags, int group, regoff_t *values);
+static int tre_memo_collect_marks(tre_memo_t *memo, const unsigned long *row, regoff_t pos, tre_backtrack_t stack);
+static uint32_t tre_memo_mix(uint32_t hash, uint32_t value);
+static uint32_t tre_memo_hash(const tre_memo_t *memo, const unsigned long *row, const tre_tnfa_transition_t *state, regoff_t pos, const regoff_t *tags);
+static int tre_memo_same_values(const tre_memo_t *memo, const unsigned long *row, const regoff_t *first, const regoff_t *second);
+static int tre_memo_seen(tre_memo_t *memo, const tre_tnfa_transition_t *state, regoff_t pos, regoff_t *tags, tre_backtrack_t stack, int unmatched);
+
+/*
+ * Makes the memo for a string of the length.  Returns NULL when there is none:
+ * the expression is too big for it or memory is short.  The match then goes on
+ * without one.
+ */
+static tre_memo_t *
+tre_memo_new(
+	const tre_tnfa_t *tnfa,
+	int num_values,
+	size_t length,
+	int key_only)
+{
+	const tre_tnfa_transition_t *trans;
+	tre_memo_t *memo;
+	size_t slot_bytes;
+	size_t size;
+	size_t count;
+	unsigned int n;
+	int num_refs;
+	int failed;
+	int i;
+
+	/* Allocates the memo and its tables of the states. */
+	memo = xcalloc(1, sizeof(*memo));
+	if (memo == NULL)
+		return NULL;
+	memo->tnfa = tnfa;
+	memo->num_values = num_values;
+	memo->key_only = key_only;
+	memo->ids = xmalloc(sizeof(*memo->ids) * ((size_t)tnfa->num_transitions + 1));
+	if (memo->ids == NULL)
+		goto fail;
+	memo->offsets = xmalloc(sizeof(*memo->offsets) * (size_t)tnfa->num_states);
+	if (memo->offsets == NULL)
+		goto fail;
+	memo->refs = xmalloc(sizeof(*memo->refs) * (size_t)tnfa->num_states);
+	if (memo->refs == NULL)
+		goto fail;
+
+	/* Finds where the transitions of each state begin. */
+	for (i = 0; i < tnfa->num_states; i++) {
+		memo->offsets[i] = -1;
+		memo->refs[i] = -1;
+	}
+	for (trans = tnfa->initial; trans->state != NULL; trans++)
+		memo->offsets[trans->state_id] = (int)(trans->state - tnfa->transitions);
+	for (n = 0; n < tnfa->num_transitions; n++) {
+		trans = &tnfa->transitions[n];
+		if (trans->state != NULL)
+			memo->offsets[trans->state_id] = (int)(trans->state - tnfa->transitions);
+	}
+
+	/* Numbers the states of back references, all of whose transitions have the same reference. */
+	num_refs = 0;
+	for (i = 0; i < tnfa->num_states; i++) {
+		if (memo->offsets[i] < 0)
+			continue;
+		memo->ids[memo->offsets[i]] = i;
+		trans = &tnfa->transitions[memo->offsets[i]];
+		if (trans->state != NULL && (trans->assertions & ASSERT_BACKREF) != 0)
+			memo->refs[i] = num_refs++;
+	}
+
+	/* Refuses an expression whose rows would take too much memory. */
+	memo->mark_words = num_refs / MEMO_BITS + 1;
+	memo->row_words = 1 + memo->mark_words;
+	if ((size_t)tnfa->num_states > MEMO_ROW_BYTES / sizeof(*memo->reach) / (size_t)memo->row_words)
+		goto fail;
+
+	/* Allocates the rows and the set of marks. */
+	memo->reach = xcalloc((size_t)tnfa->num_states * (size_t)memo->row_words, sizeof(*memo->reach));
+	if (memo->reach == NULL)
+		goto fail;
+	memo->current = xcalloc((size_t)memo->mark_words, sizeof(*memo->current));
+	if (memo->current == NULL)
+		goto fail;
+	tre_memo_reach(memo);
+
+	/* Refuses slots too big for the bytes they may take. */
+	if ((size_t)num_values > MEMO_BYTES / sizeof(*memo->tags))
+		goto fail;
+	slot_bytes = sizeof(*memo->slots) +
+		     (size_t)num_values * sizeof(*memo->tags) +
+		     (size_t)memo->mark_words * sizeof(*memo->marks);
+	memo->limit = MEMO_BYTES / slot_bytes;
+
+	/* A short string needs no more slots than this. */
+	if (length < memo->limit / MEMO_PER_CHARACTER)
+		memo->limit = (length + 1) * MEMO_PER_CHARACTER;
+	if (memo->limit < MEMO_WAYS)
+		goto fail;
+
+	/* The table has a power of two of slots, so that a hash picks the ways. */
+	count = MEMO_SLOTS;
+	if (count > memo->limit)
+		count = memo->limit;
+	size = MEMO_WAYS;
+	while (size * 2 <= count)
+		size *= 2;
+	failed = tre_memo_resize(memo, size);
+	if (failed)
+		goto fail;
+
+	/* Succeeded: the match keeps the memo until it ends. */
+	return memo;
+
+fail:
+	tre_memo_free(memo);
+
+	/* No memo for this match. */
+	return NULL;
+}
+
+/* Frees the memo and everything it has; NULL is allowed. */
+static void
+tre_memo_free(
+	tre_memo_t *memo)
+{
+	/* A match can end before it has a memo. */
+	if (memo == NULL)
+		return;
+
+	/* Frees the tables of the states, then those of the slots. */
+	xfree(memo->ids);
+	xfree(memo->offsets);
+	xfree(memo->refs);
+	xfree(memo->reach);
+	xfree(memo->current);
+	xfree(memo->slots);
+	xfree(memo->tags);
+	xfree(memo->marks);
+	xfree(memo);
+}
+
+/*
+ * Fills the row of each state with what the paths from there can still name: in
+ * word 0 the subexpressions, in the others the states of back references, the
+ * state itself among them.  A state takes over what its targets have until
+ * nothing changes.
+ */
+static void
+tre_memo_reach(
+	tre_memo_t *memo)
+{
+	const tre_tnfa_transition_t *trans;
+	const unsigned long *target;
+	unsigned long *row;
+	unsigned long merged;
+	int num_states;
+	int changed;
+	int ref;
+	int i;
+	int word;
+
+	/* Begins with what each back reference state names itself. */
+	num_states = memo->tnfa->num_states;
+	for (i = 0; i < num_states; i++) {
+		ref = memo->refs[i];
+		if (ref < 0)
+			continue;
+		row = memo->reach + (size_t)i * (size_t)memo->row_words;
+		trans = &memo->tnfa->transitions[memo->offsets[i]];
+		row[0] |= 1UL << trans->u.backref;
+		row[1 + ref / MEMO_BITS] |= 1UL << (ref % MEMO_BITS);
+	}
+
+	/* Passes the rows backwards until none changes; most transitions lead to later states. */
+	do {
+		changed = 0;
+		for (i = num_states - 1; i >= 0; i--) {
+			if (memo->offsets[i] < 0)
+				continue;
+			row = memo->reach + (size_t)i * (size_t)memo->row_words;
+			for (trans = &memo->tnfa->transitions[memo->offsets[i]]; trans->state != NULL; trans++) {
+				if (trans->state_id == i)
+					continue;
+				target = memo->reach + (size_t)trans->state_id * (size_t)memo->row_words;
+				for (word = 0; word < memo->row_words; word++) {
+					merged = row[word] | target[word];
+					if (merged != row[word]) {
+						row[word] = merged;
+						changed = 1;
+					}
+				}
+			}
+		}
+	} while (changed);
+}
+
+/*
+ * Gives the table a number of slots, a power of two, and moves the records
+ * over; one with no room left in its ways is dropped.  Returns 0, or -1 when
+ * memory is short and the table stays as it was.
+ */
+static int
+tre_memo_resize(
+	tre_memo_t *memo,
+	size_t num_slots)
+{
+	tre_memo_slot_t *slots;
+	regoff_t *tags;
+	unsigned long *marks;
+	size_t values;
+	size_t words;
+	size_t base;
+	size_t i;
+	size_t way;
+
+	/* Allocates the new table; its size is within MEMO_BYTES, so no product overflows. */
+	values = (size_t)memo->num_values;
+	words = (size_t)memo->mark_words;
+	slots = xcalloc(num_slots, sizeof(*slots));
+	if (slots == NULL)
+		return -1;
+	tags = xmalloc(num_slots * values * sizeof(*tags));
+	if (tags == NULL) {
+		xfree(slots);
+		return -1;
+	}
+	marks = xmalloc(num_slots * words * sizeof(*marks));
+	if (marks == NULL) {
+		xfree(slots);
+		xfree(tags);
+		return -1;
+	}
+
+	/* Moves each record to its ways in the new table. */
+	for (i = 0; i < memo->num_slots; i++) {
+		if (memo->slots[i].state == NULL)
+			continue;
+		base = memo->slots[i].hash & (num_slots - 1) & ~(size_t)(MEMO_WAYS - 1);
+		for (way = 0; way < MEMO_WAYS; way++) {
+			if (slots[base + way].state == NULL)
+				break;
+		}
+		if (way == MEMO_WAYS)
+			continue;
+		slots[base + way] = memo->slots[i];
+		memcpy(tags + (base + way) * values, memo->tags + i * values, values * sizeof(*tags));
+		memcpy(marks + (base + way) * words, memo->marks + i * words, words * sizeof(*marks));
+	}
+
+	/* Puts the new table in place of the old one. */
+	xfree(memo->slots);
+	xfree(memo->tags);
+	xfree(memo->marks);
+	memo->slots = slots;
+	memo->tags = tags;
+	memo->marks = marks;
+	memo->num_slots = num_slots;
+	memo->evicted = 0;
+
+	/* Succeeded: the table has the new size. */
+	return 0;
+}
+
+/*
+ * Stores the values a back reference to the subexpression depends on, in a
+ * path with these tags, and returns how many there are.  When the path has not
+ * entered it, the string kept from an earlier round is what counts.
+ */
+static int
+tre_memo_value(
+	const tre_memo_t *memo,
+	const regoff_t *tags,
+	int group,
+	regoff_t *values)
+{
+	const tre_submatch_data_t *data;
+
+	/* A subexpression no path can take has nothing to name. */
+	data = &memo->tnfa->submatch_data[group];
+	if (data->so_tag < 0)
+		return 0;
+
+	/* The end of one that lasts to the end of the match is not set yet. */
+	values[0] = tags[data->so_tag];
+	if (data->eo_tag == memo->tnfa->end_tag)
+		values[1] = -2;
+	else
+		values[1] = tags[data->eo_tag];
+
+	/* A started one is named by its own string only. */
+	if (values[0] >= 0)
+		return 2;
+
+	/* Else by the string kept of it. */
+	values[0] = -1;
+	values[1] = -1;
+	values[2] = tags[memo->tnfa->num_tags + 2 * group];
+	values[3] = tags[memo->tnfa->num_tags + 2 * group + 1];
+
+	return 4;
+}
+
+/*
+ * Collects in memo->current the marks of the path at pos that a back reference
+ * from the state of the row can still meet.  Returns whether there is any
+ * mark at pos at all.
+ */
+static int
+tre_memo_collect_marks(
+	tre_memo_t *memo,
+	const unsigned long *row,
+	regoff_t pos,
+	tre_backtrack_t stack)
+{
+	tre_backtrack_t mark;
+	int marked;
+	int ref;
+
+	/* Walks the marks from the top while they are at this position. */
+	memset(memo->current, 0, (size_t)memo->mark_words * sizeof(*memo->current));
+	marked = 0;
+	for (mark = stack->last; mark != NULL && mark->item.pos == pos; mark = mark->prev->last) {
+		marked = 1;
+		ref = memo->refs[memo->ids[mark->item.state - memo->tnfa->transitions]];
+		if ((row[1 + ref / MEMO_BITS] >> (ref % MEMO_BITS) & 1) != 0)
+			memo->current[ref / MEMO_BITS] |= 1UL << (ref % MEMO_BITS);
+	}
+
+	return marked;
+}
+
+/* Mixes a value into a hash. */
+static uint32_t
+tre_memo_mix(
+	uint32_t hash,
+	uint32_t value)
+{
+	uint32_t mixed;
+
+	/* Multiplies by the golden ratio and folds the high bits down. */
+	mixed = (hash ^ value) * (uint32_t)0x9E3779B1;
+
+	return mixed ^ (mixed >> 15);
+}
+
+/* Hashes the key: the state, the position and the values the references from the state's row depend on. */
+static uint32_t
+tre_memo_hash(
+	const tre_memo_t *memo,
+	const unsigned long *row,
+	const tre_tnfa_transition_t *state,
+	regoff_t pos,
+	const regoff_t *tags)
+{
+	regoff_t values[4];
+	uint32_t hash;
+	int count;
+	int group;
+	int i;
+
+	/* Starts with the state and the position. */
+	hash = (uint32_t)(state - memo->tnfa->transitions);
+	hash = tre_memo_mix(hash, (uint32_t)pos);
+
+	/* Adds the values of each subexpression named later. */
+	for (group = 1; group < REF_SUBMATCHES && group < (int)memo->tnfa->num_submatches; group++) {
+		if ((row[0] >> group & 1) == 0)
+			continue;
+		count = tre_memo_value(memo, tags, group, values);
+		for (i = 0; i < count; i++)
+			hash = tre_memo_mix(hash, (uint32_t)values[i]);
+	}
+
+	return hash ^ (hash >> 16);
+}
+
+/* Tells whether two paths give every subexpression named later the same values. */
+static int
+tre_memo_same_values(
+	const tre_memo_t *memo,
+	const unsigned long *row,
+	const regoff_t *first,
+	const regoff_t *second)
+{
+	regoff_t first_values[4];
+	regoff_t second_values[4];
+	int first_count;
+	int second_count;
+	int group;
+	int i;
+
+	/* Compares the values of each subexpression named later. */
+	for (group = 1; group < REF_SUBMATCHES && group < (int)memo->tnfa->num_submatches; group++) {
+		if ((row[0] >> group & 1) == 0)
+			continue;
+		first_count = tre_memo_value(memo, first, group, first_values);
+		second_count = tre_memo_value(memo, second, group, second_values);
+		if (first_count != second_count)
+			return 0;
+		for (i = 0; i < first_count; i++) {
+			if (first_values[i] != second_values[i])
+				return 0;
+		}
+	}
+
+	/* The references cannot tell the two apart. */
+	return 1;
+}
+
+/*
+ * Looks up the path that is at the state and position with these tags and the
+ * stack below it.  Returns 1 when a path recorded before reaches all this one
+ * can and wins it, so that this one can be dropped; else records it and
+ * returns 0.  unmatched says that no match has been found yet.
+ *
+ * A record with the same key covers the path when its marks are a part of the
+ * path's, so that no reference it could follow is stopped here, and it wins the
+ * path or no tag is compared.  Without a match yet, a path with no mark at this
+ * position is covered by the key alone: a path can only come back to a state
+ * still being searched from through an empty reference, which leaves a mark,
+ * so the recorded one has been searched to the end and found nothing.
+ */
+static int
+tre_memo_seen(
+	tre_memo_t *memo,
+	const tre_tnfa_transition_t *state,
+	regoff_t pos,
+	regoff_t *tags,
+	tre_backtrack_t stack,
+	int unmatched)
+{
+	const tre_tnfa_t *tnfa;
+	const unsigned long *row;
+	const unsigned long *marks;
+	tre_memo_slot_t *slot;
+	regoff_t *recorded;
+	uint32_t hash;
+	size_t values;
+	size_t words;
+	size_t base;
+	int marked;
+	int failed;
+	int same;
+	int record_within;
+	int path_within;
+	int wins;
+	int victim;
+	int empty;
+	int way;
+	int word;
+
+	/* Takes the row of the state and the marks that matter from it. */
+	tnfa = memo->tnfa;
+	row = memo->reach + (size_t)memo->ids[state - tnfa->transitions] * (size_t)memo->row_words;
+	marked = tre_memo_collect_marks(memo, row, pos, stack);
+	memo->lookups++;
+
+	/* Looks for a record of the key in its ways. */
+	values = (size_t)memo->num_values;
+	words = (size_t)memo->mark_words;
+	hash = tre_memo_hash(memo, row, state, pos, tags);
+	base = hash & (memo->num_slots - 1) & ~(size_t)(MEMO_WAYS - 1);
+	victim = -1;
+	empty = -1;
+	for (way = 0; way < MEMO_WAYS; way++) {
+		slot = &memo->slots[base + (size_t)way];
+		if (slot->state == NULL) {
+			if (empty < 0)
+				empty = way;
+			continue;
+		}
+		if (slot->hash != hash || slot->state != state || slot->pos != pos)
+			continue;
+
+		/* The hash only narrows the search; the values decide. */
+		recorded = memo->tags + (base + (size_t)way) * values;
+		same = tre_memo_same_values(memo, row, tags, recorded);
+		if (!same)
+			continue;
+
+		/* Whether the record's marks are within the path's, and the path's within the record's. */
+		marks = memo->marks + (base + (size_t)way) * words;
+		record_within = 1;
+		path_within = 1;
+		for (word = 0; word < memo->mark_words; word++) {
+			if ((marks[word] & ~memo->current[word]) != 0)
+				record_within = 0;
+			if ((memo->current[word] & ~marks[word]) != 0)
+				path_within = 0;
+		}
+
+		/* Drops the path when the record covers it. */
+		if (record_within) {
+			wins = 0;
+			if (unmatched && !marked) {
+				memo->hits++;
+				return 1;
+			}
+			if (!memo->key_only)
+				wins = tre_tag_order(tnfa->num_tags, tnfa->tag_directions, tags, recorded);
+			if (!wins) {
+				memo->hits++;
+				return 1;
+			}
+		}
+
+		/* A path that covers the record takes its place. */
+		if (path_within) {
+			wins = 0;
+			if (!memo->key_only)
+				wins = tre_tag_order(tnfa->num_tags, tnfa->tag_directions, recorded, tags);
+			if (!wins) {
+				victim = way;
+				memo->replaced++;
+			}
+		}
+	}
+
+	/* Records the path: over the record it covers, else in an empty way, else over one in turn. */
+	if (victim < 0)
+		victim = empty;
+	if (victim < 0) {
+		victim = (int)(memo->turn++ % MEMO_WAYS);
+		memo->evicted++;
+	}
+	slot = &memo->slots[base + (size_t)victim];
+	slot->state = state;
+	slot->pos = pos;
+	slot->hash = hash;
+	memcpy(memo->tags + (base + (size_t)victim) * values, tags, values * sizeof(*tags));
+	memcpy(memo->marks + (base + (size_t)victim) * words, memo->current, words * sizeof(*marks));
+
+	/* Grows a table that has lost as many records as it holds; one that cannot grow stays as it is. */
+	if (memo->evicted >= memo->num_slots && memo->num_slots * 2 <= memo->limit) {
+		failed = tre_memo_resize(memo, memo->num_slots * 2);
+		if (failed)
+			memo->limit = memo->num_slots;
+	}
+
+	return 0;
+}
+
 #undef MIN
 #define MIN(a, b) ((a) <= (b) ? (a) : (b))
 
 static reg_errcode_t
 tre_tnfa_run_backtrack(const tre_tnfa_t *tnfa, const void *string,
-		       regoff_t *match_tags, int eflags,
+		       regoff_t *match_tags, int num_ordered, int eflags,
 		       regoff_t *match_end_ofs)
 {
 	/* State variables required by GET_NEXT_WCHAR. */
@@ -849,9 +1480,28 @@ tre_tnfa_run_backtrack(const tre_tnfa_t *tnfa, const void *string,
 	regmatch_t *pmatch = NULL;
 	int ret;
 
+	/* The memo, the steps until it is used, and whether the search takes the preferred transitions first. */
+	tre_memo_t *memo = NULL;
+	long memo_steps = MEMO_STEPS;
+	int greedy = 0;
+	int key_only;
+	int skip;
+	size_t length;
+	tre_char_t prev_c_start;
+	int tag;
+
 #ifdef TRE_MBSTATE
 	memset(&mbstate, '\0', sizeof(mbstate));
 #endif /* TRE_MBSTATE */
+
+	/* The memo relies on where the tags are placed without REG_MINIMAL; that flag places them differently. */
+	if (tnfa->cflags & REG_MINIMAL)
+		memo_steps = -1;
+
+	/* Paths that agree on the key differ in no compared tag when only the start of the whole match is compared. */
+	key_only = 0;
+	if (match_tags == NULL || num_ordered == 1)
+		key_only = 1;
 
 	if (!mem)
 		return REG_ESPACE;
@@ -862,6 +1512,7 @@ tre_tnfa_run_backtrack(const tre_tnfa_t *tnfa, const void *string,
 	}
 	stack->prev = NULL;
 	stack->next = NULL;
+	stack->last = NULL;
 
 	if (num_values) {
 		tags = xmalloc(sizeof(*tags) * num_values);
@@ -887,17 +1538,19 @@ retry: {
 	}
 }
 
-	state = NULL;
 	pos = pos_start;
 	GET_NEXT_WCHAR();
 	pos_start = pos;
 	next_c_start = next_c;
+	prev_c_start = prev_c;
 	str_byte_start = str_byte;
 #ifdef TRE_MBSTATE
 	mbstate_start = mbstate;
 #endif /* TRE_MBSTATE */
 
+restart:
 	/* Handle initial states. */
+	state = NULL;
 	next_tags = NULL;
 	for (trans_i = tnfa->initial; trans_i->state; trans_i++) {
 		if (trans_i->assertions &&
@@ -906,6 +1559,14 @@ retry: {
 		}
 		if (state == NULL) {
 			/* Start from this state. */
+			state = trans_i->state;
+			next_tags = trans_i->tags;
+		} else if (greedy) {
+			/* The one before waits, and this one is taken first. */
+			BT_STACK_PUSH(pos, str_byte, 0, state,
+				      0, next_c, tags, mbstate);
+			tre_set_tags(tnfa, next_tags, stack->item.tags,
+				     tnfa->num_tags, pos, 0);
 			state = trans_i->state;
 			next_tags = trans_i->tags;
 		} else {
@@ -928,7 +1589,7 @@ retry: {
 		if (state == tnfa->final) {
 			if (match_eo < pos ||
 			    (match_eo == pos && match_tags &&
-			     tre_tag_order(tnfa->num_tags, tnfa->tag_directions,
+			     tre_tag_order(num_ordered, tnfa->tag_directions,
 					   tags, match_tags))) {
 				int i;
 				/* This match wins the previous match. */
@@ -940,6 +1601,55 @@ retry: {
 			/* Our TNFAs never have transitions leaving from the
 			   final state, so we jump right to backtracking. */
 			goto backtrack;
+		}
+
+		/* Counts down to the memo, or to the end of its rest, then looks the path up. */
+		if (memo_steps > 0) {
+			memo_steps--;
+		} else if (memo_steps == 0) {
+			/* Makes the memo on the first use; without one the search just goes on. */
+			if (memo == NULL) {
+				length = strlen((const char *)string);
+				memo = tre_memo_new(tnfa, num_values, length, key_only);
+				if (memo == NULL)
+					memo_steps = -1;
+			}
+
+			skip = 0;
+			if (memo != NULL) {
+				/* Looks up or records the path, and rests a memo that finds little. */
+				skip = tre_memo_seen(memo, state, pos, tags, stack, match_eo < 0);
+				if (memo->lookups % MEMO_WINDOW == 0 && memo->hits < memo->lookups / MEMO_HIT_RATE)
+					memo_steps = MEMO_REST;
+			}
+
+			/* A path recorded before covers this one. */
+			if (skip)
+				goto backtrack;
+
+			/*
+			 * Better paths that keep arriving late make the same
+			 * states searched again and again.  Starting over in
+			 * the preferred order meets them early; the best match
+			 * found so far is kept.
+			 */
+			if (memo != NULL && !greedy && memo->replaced >= MEMO_REPLACED) {
+				greedy = 1;
+				memset(memo->slots, 0, memo->num_slots * sizeof(*memo->slots));
+				while (stack->prev != NULL)
+					stack = stack->prev;
+				pos = pos_start;
+				prev_c = prev_c_start;
+				next_c = next_c_start;
+#ifdef TRE_MBSTATE
+				mbstate = mbstate_start;
+#endif /* TRE_MBSTATE */
+				str_byte = str_byte_start;
+				pos_add_next = str_byte - (const char *)string - pos;
+				for (tag = 0; tag < num_values; tag++)
+					tags[tag] = -1;
+				goto restart;
+			}
 		}
 
 		/* Go to the next character in the input string. */
@@ -975,11 +1685,11 @@ retry: {
 
 			/* An empty string leaves the position as it is.  The
 			   same back reference again at this position would go
-			   on for ever.  The items of the stack are all of this
+			   on for ever.  The marks of the stack are all of this
 			   path, and those at one position are together. */
 			if (so == eo) {
-				for (seen = stack; seen->prev && seen->item.pos == pos; seen = seen->prev) {
-					if (seen->item.is_mark && seen->item.state == state)
+				for (seen = stack->last; seen != NULL && seen->item.pos == pos; seen = seen->prev->last) {
+					if (seen->item.state == state)
 						goto backtrack;
 				}
 				BT_STACK_PUSH(pos, str_byte, 0, state, 1, next_c,
@@ -1021,6 +1731,22 @@ retry: {
 
 				if (next_state == NULL) {
 					/* First matching transition. */
+					next_state = trans_i->state;
+					next_tags = trans_i->tags;
+				} else if (greedy) {
+					/*
+					 * The later transitions of a state are
+					 * the preferred ones, such as going
+					 * round a loop again rather than
+					 * leaving it: the earlier one waits.
+					 */
+					BT_STACK_PUSH(pos, str_byte, 0,
+						      next_state,
+						      0, next_c,
+						      tags, mbstate);
+					tre_set_tags(tnfa, next_tags,
+						     stack->item.tags,
+						     tnfa->num_tags, pos, 0);
 					next_state = trans_i->state;
 					next_tags = trans_i->tags;
 				} else {
@@ -1085,6 +1811,7 @@ retry: {
 	*match_end_ofs = match_eo;
 
 error_exit:
+	tre_memo_free(memo);
 	tre_bt_mem_destroy(mem);
 #ifndef TRE_USE_ALLOCA
 	if (tags)
@@ -1178,7 +1905,8 @@ regexec(const regex_t *restrict preg, const char *restrict string,
 {
 	tre_tnfa_t *tnfa = (void *)preg->TRE_REGEX_T_FIELD;
 	reg_errcode_t status;
-	regoff_t *tags = NULL, eo;
+	regoff_t *tags = NULL;
+	regoff_t eo = -1;
 	int num_tags;
 	char *bounded = NULL;
 	regoff_t base = 0;
@@ -1208,22 +1936,21 @@ regexec(const regex_t *restrict preg, const char *restrict string,
 		}
 	}
 
+	/* The whole match alone needs its start, which is the first
+	   tag; the other tags only choose between the paths inside. */
+	num_tags = tnfa->num_tags;
+	if (nmatch == 1 && !(tnfa->cflags & REG_MINIMAL) && num_tags > 1)
+		num_tags = 1;
+
 	/* Dispatch to the appropriate matcher. */
 	if (tnfa->have_backrefs) {
 		/* The regex has back references, use the backtracking matcher.
 		 */
-		status =
-		    tre_tnfa_run_backtrack(tnfa, string, tags, eflags, &eo);
+		status = tre_tnfa_run_backtrack(tnfa, string, tags, num_tags,
+						eflags, &eo);
 	} else {
 		/* Exact matching, no back references, use the parallel matcher.
 		 */
-		num_tags = tnfa->num_tags;
-
-		/* The whole match alone needs its start, which is the first
-		   tag; the other tags only choose between the paths inside. */
-		if (nmatch == 1 && !(tnfa->cflags & REG_MINIMAL) && num_tags > 1)
-			num_tags = 1;
-
 		status = tre_tnfa_run_parallel(tnfa, string, tags, num_tags,
 					       eflags, &eo);
 	}

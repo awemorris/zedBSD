@@ -151,7 +151,7 @@ void lk_options_free(struct lk_options *options);
  * Reads one linker option at words[*index], with its argument word, and
  * advances *index past what it read.
  *
- * --start-group and --end-group append marker inputs.  A second -rpath is
+ * --start-group (-() and --end-group (-)) append marker inputs.  A second -rpath is
  * joined to the first with ':' in a new string that lk_options_free frees.
  * --version-script FILE is kept in version_script (a second one is
  * an error); --icf=none, --icf=safe and --icf=all are accepted and change
@@ -161,6 +161,8 @@ void lk_options_free(struct lk_options *options);
  * --no-as-needed, --push-state and --pop-state append markers too, and so do
  * -Bstatic (-dn, -non_shared) and -Bdynamic (-dy, -call_shared), after which a
  * caller that looks for libraries asks lk_inputs_archives_only.
+ * --no-export-dynamic clears export_dynamic; switches that would not change
+ * the output are accepted, and so is --hash-style with sysv, gnu or both.
  * --no-undefined and -z defs set no_undefined, -z undefs clears it; -O with a
  * number is accepted and changes nothing.  --export-dynamic-symbol-list
  * FILE adds a file of names to export.  -Map FILE is kept in map_file.
@@ -225,6 +227,7 @@ struct lk_symbol {
 	int referenced_strongly;		/* some input has a non-weak undefined reference */
 	int dropped_strongly;			/* a COMDAT group that was dropped had a non-weak definition */
 	int referenced_by_shared;		/* the name is in some shared input's .dynsym, defined or undefined (PIE export rule) */
+	int wanted_by_shared;			/* some shared input has a non-weak reference to it that asks for no version and does not define it: an archive member may give it */
 	uint32_t live_references;		/* relocations to it that scan passed to ops->scan (not consumed) */
 	struct lk_file *file;			/* defining file, or the first referencing file for UNDEFINED */
 	uint32_t object_symbol;			/* index in file->object->symbols */
@@ -690,16 +693,19 @@ int lk_symbols_add_file(struct lk_ctx *ctx, struct lk_file *file);
 /*
  * Loads archive members that define a strongly referenced undefined
  * symbol, again and again until none is loaded (every archive is one
- * group), after every input has been read.  A name whose strong definition
- * went with a dropped COMDAT group, and that still has no definition then,
- * counts as strongly referenced.
+ * group), after every input has been read.  A reference of a shared input
+ * that does not define the name takes a member as well, when it is not weak
+ * and asks for no version.  A name whose strong definition went with a
+ * dropped COMDAT group, and that still has no definition then, counts as
+ * strongly referenced.
  */
 int lk_resolve_archives(struct lk_ctx *ctx);
 
 /*
  * Loads, from the archives read so far, the members that define a strongly
- * referenced undefined symbol, until none is wanted.  Returns 0, or -1 after
- * an error.
+ * referenced undefined symbol, or one that a shared input refers to with a
+ * reference that is not weak and asks for no version and does not define,
+ * until none is wanted.  Returns 0, or -1 after an error.
  */
 int lk_search_archives(struct lk_ctx *ctx);
 

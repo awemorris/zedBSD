@@ -59,8 +59,36 @@ struct h264sw_slice_ctx;
  * rest.  A slice that runs past the last macroblock of the picture
  * returns EINVAL.  An mb_skip_run larger than the macroblocks left
  * returns EINVAL.
+ *
+ * It is h264sw_slice_begin, then h264sw_slice_row until the slice has no
+ * more.
  */
 int h264sw_slice_data(struct h264sw_slice_ctx *ctx);
+
+/*
+ * Starts the decoding of a slice's macroblocks, one row at a time.
+ *
+ * ctx is prepared as for h264sw_slice_data.  Sets the state that lasts
+ * the slice and the address of its first macroblock (ctx->next_addr).
+ * Returns 0, or ENOTSUP for a slice type without a macroblock layer
+ * here.
+ */
+int h264sw_slice_begin(struct h264sw_slice_ctx *ctx);
+
+/*
+ * Decodes a slice's macroblocks from where it has come to the end of that
+ * macroblock row or of the slice.
+ *
+ * ctx was started with h264sw_slice_begin.  *more is 1 when the slice
+ * goes on in a later row, 0 when it has ended or an error ends it.  A
+ * slice that starts inside a row ends its first call at that row's end.
+ * With *more 1 the next address may be past the picture's last macroblock
+ * (a broken stream): the next call then returns EINVAL, so a caller that
+ * makes a row number of ctx->next_addr checks it first.  Once *more is 0
+ * the slice is over, and the function must not be called for it again.
+ * Returns 0, or the errors of h264sw_slice_data.
+ */
+int h264sw_slice_row(struct h264sw_slice_ctx *ctx, int *more);
 
 /*
  * Parses one macroblock (7.3.5 and below) into ctx->syntax.

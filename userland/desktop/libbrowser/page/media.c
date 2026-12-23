@@ -3044,8 +3044,10 @@ media_source_remove(
 
 /*
  * Tells the presenter how the engine's pictures go: those the GPU holds go
- * to the layer while the video asks for one (or has it), the others are
- * the drawing's.
+ * to the layer while the video asks for one, has it, or gave it up and
+ * waits for the CPU's pictures (they come from the engine's next key frame,
+ * and the video would stand still until then), the others are the
+ * drawing's.
  */
 static void
 media_source_sync(
@@ -3057,7 +3059,7 @@ media_source_sync(
 	if (!media->presenting)
 		return;
 	want = VIEW_VIDEO_ROUTE_CPU;
-	if (media->route == PAGE_MEDIA_ASK_GPU || media->route == PAGE_MEDIA_LAYER)
+	if (media->route == PAGE_MEDIA_ASK_GPU || media->route == PAGE_MEDIA_LAYER || (media->route == PAGE_MEDIA_ASK_CPU && !media->layer_refused))
 		want = VIEW_VIDEO_ROUTE_LAYER;
 	if (want == media->source_route)
 		return;
@@ -3212,7 +3214,7 @@ media_layer_demote(
 	struct page_media *media,
 	int route)
 {
-	/* The engine gives the pictures in the CPU's memory again (the presenter wants no others). */
+	/* The engine gives the pictures in the CPU's memory again. */
 	media->route = route;
 	media_source_sync(media);
 	(void)media_engine_set_gpu(media->engine, 0U);

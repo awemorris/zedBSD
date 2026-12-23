@@ -7,6 +7,7 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import sys
 import urllib.error
 import urllib.parse
@@ -18,7 +19,14 @@ DEFAULT_BUCKET = "zedbsd-releases"
 DEFAULT_PUBLIC_URL = "https://pub-963f6fc4b65f454bbbe43eb2389d3a1b.r2.dev"
 MULTIPART_THRESHOLD = 32 * 1024 * 1024
 PART_SIZE = 32 * 1024 * 1024
-RELEASES_JSON_LIMIT = 32
+
+# How many of the newest nightlies and of the newest UAT releases stay; the older ones are deleted.
+# A tag of another form (an official release) is never deleted.
+KEEP_PER_KIND = 2
+TAG_KINDS = (
+    ("nightly", re.compile(r"nightly-[0-9]+")),
+    ("uat", re.compile(r"r[0-9]+-uat-[0-9]+(-acc)?")),
+)
 
 
 def sign(key: bytes, msg: str) -> bytes:
@@ -109,6 +117,28 @@ class R2Client:
                 return None
             raise
 
+    def list_keys(self, prefix: str) -> list[str]:
+        """The keys of every object under a prefix."""
+        keys: list[str] = []
+        token = ""
+        while True:
+            # The signature wants the query's names in order.
+            query = f"list-type=2&prefix={urllib.parse.quote(prefix, safe='')}"
+            if token:
+                query = f"continuation-token={urllib.parse.quote(token, safe='')}&{query}"
+            _, _, data = self._request("GET", "", query=query)
+            root = ET.fromstring(data)
+            ns = root.tag.split("}", 1)[0] + "}" if root.tag.startswith("{") else ""
+            keys += [el.text for el in root.findall(f"{ns}Contents/{ns}Key") if el.text]
+            if root.findtext(f"{ns}IsTruncated") != "true":
+                return keys
+            token = root.findtext(f"{ns}NextContinuationToken") or ""
+            if not token:
+                raise RuntimeError("Missing NextContinuationToken in a truncated listing")
+
+    def delete_object(self, key: str) -> None:
+        self._request("DELETE", key)
+
     def put_bytes(self, key: str, data: bytes, content_type: str = "application/octet-stream", cache_control: str | None = None) -> None:
         extra = {"cache-control": cache_control} if cache_control else None
         self._request("PUT", key, body=data, content_type=content_type, extra_headers=extra)
@@ -192,6 +222,76 @@ def cmd_upload(args: argparse.Namespace) -> int:
     return 0
 
 
+def tag_kind(tag: str) -> str | None:
+    """The kind of a release whose old ones are deleted, or None for one that always stays."""
+    for kind, pattern in TAG_KINDS:
+        if pattern.fullmatch(tag):
+            return kind
+    return None
+
+
+def newest_releases(releases: list[dict]) -> list[dict]:
+    """The releases that stay, newest first: the newest of each kind and every other one."""
+    counts: dict[str, int] = {}
+    kept = []
+    for release in sorted(releases, key=lambda r: r.get("published_at", ""), reverse=True):
+        tag = release.get("tag_name", "")
+        kind = tag_kind(tag)
+        if kind is not None:
+            counts[kind] = counts.get(kind, 0) + 1
+            if counts[kind] > KEEP_PER_KIND:
+                continue
+        kept.append(release)
+    return kept
+
+
+def old_release_keys(keys: list[str], releases: list[dict]) -> list[str]:
+    """The keys under releases/ of the nightlies and UAT releases that releases.json does not name."""
+    named = {release.get("tag_name") for release in releases}
+    old = []
+    for key in keys:
+        parts = key.split("/", 2)
+        if len(parts) != 3 or parts[0] != "releases":
+            continue
+        if tag_kind(parts[1]) is not None and parts[1] not in named:
+            old.append(key)
+    return old
+
+
+def read_releases(client: R2Client) -> list[dict]:
+    raw = client.get_object_optional("releases.json")
+    releases = json.loads(raw.decode("utf-8")) if raw else []
+    return releases if isinstance(releases, list) else []
+
+
+def write_releases(client: R2Client, releases: list[dict]) -> None:
+    payload = json.dumps(releases, indent=2).encode("utf-8")
+    client.put_bytes("releases.json", payload, content_type="application/json", cache_control="max-age=60")
+    print(f"Updated {client.public_url}/releases.json ({len(releases)} releases)")
+
+
+def cmd_prune(args: argparse.Namespace) -> int:
+    client = build_client(args)
+    before = read_releases(client)
+    releases = newest_releases(before)
+    if not releases:
+        raise SystemExit("error: releases.json names no release; nothing is deleted")
+    old = old_release_keys(client.list_keys("releases/"), releases)
+    print("Keeping: " + " ".join(release["tag_name"] for release in releases))
+    if args.dry_run:
+        for key in old:
+            print(f"Would delete {key}")
+        return 0
+
+    # The list first, so that it never names a file that is gone.
+    if releases != before:
+        write_releases(client, releases)
+    for key in old:
+        client.delete_object(key)
+        print(f"Deleted {key}", flush=True)
+    return 0
+
+
 def cmd_publish_release(args: argparse.Namespace) -> int:
     client = build_client(args)
     assets = []
@@ -209,14 +309,7 @@ def cmd_publish_release(args: argparse.Namespace) -> int:
             }
         )
 
-    existing_raw = client.get_object_optional("releases.json")
-    if existing_raw:
-        releases = json.loads(existing_raw.decode("utf-8"))
-        if not isinstance(releases, list):
-            releases = []
-    else:
-        releases = []
-
+    releases = read_releases(client)
     entry = {
         "tag_name": args.tag,
         "name": args.name or args.tag,
@@ -228,11 +321,7 @@ def cmd_publish_release(args: argparse.Namespace) -> int:
     releases = [r for r in releases if r.get("tag_name") != args.tag]
     releases.append(entry)
     releases.sort(key=lambda r: r.get("published_at", ""), reverse=True)
-    releases = releases[:RELEASES_JSON_LIMIT]
-
-    payload = json.dumps(releases, indent=2).encode("utf-8")
-    client.put_bytes("releases.json", payload, content_type="application/json", cache_control="max-age=60")
-    print(f"Updated {client.public_url}/releases.json ({len(releases)} releases)")
+    write_releases(client, releases)
     return 0
 
 
@@ -252,6 +341,10 @@ def main() -> int:
     p_rel.add_argument("--prerelease", action="store_true")
     p_rel.add_argument("files", nargs="+")
     p_rel.set_defaults(func=cmd_publish_release)
+
+    p_prune = sub.add_parser("prune", help="Delete the old nightlies and UAT releases")
+    p_prune.add_argument("--dry-run", action="store_true", help="Only print what would be deleted")
+    p_prune.set_defaults(func=cmd_prune)
 
     args = parser.parse_args()
     return args.func(args)
