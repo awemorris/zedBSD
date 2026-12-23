@@ -9716,6 +9716,13 @@ spawn_child_setup(
 			/* Handles a failed dup2 operation. */
 			if (dup2(a->descriptor, a->new_descriptor) < 0)
 				return errno;
+
+			/* dup2 leaves a descriptor duplicated onto itself as it is, but the program is to have it. */
+			if (a->descriptor == a->new_descriptor) {
+				e = fcntl(a->new_descriptor, F_SETFD, 0);
+				if (e < 0)
+					return errno;
+			}
 		} else if (a->operation == SPAWN_ACTION_OPEN) {
 			fd = open(a->path, a->flags, a->mode);
 
