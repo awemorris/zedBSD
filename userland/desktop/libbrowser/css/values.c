@@ -4768,17 +4768,20 @@ number_append(
 
 /*
  * Writes a declared value with its numbers as other browsers serialize them (number_append) and the rest as it
- * is written.  A value with a substitution function stays as it is, as does one whose numbers are already so
- * written: *handled is 1 only when out has a different text.
+ * is written.  With zero_lengths, a plain zero outside any function is a length, written as 0px.  A value with a
+ * substitution function stays as it is, as does one whose numbers are already so written: *handled is 1 only
+ * when out has a different text.
  */
 int
 css_number_serialize(
 	const uint16_t *units,
 	size_t length,
 	int integers,
+	int zero_lengths,
 	struct wb_units *out,
 	int *handled)
 {
+	static const uint16_t pixels[] = { 'p', 'x' };
 	const struct css_token *token;
 	struct css_token *tokens;
 	struct wb_arena arena;
@@ -4827,6 +4830,8 @@ css_number_serialize(
 		status = wb_units_append(out, units + at, token->source_start - at);
 		if (status == 0)
 			status = number_append(out, token, integers && math == 0);
+		if (status == 0 && zero_lengths && depth == 0 && token->type == CSS_TOKEN_NUMBER && token->number == 0.0)
+			status = wb_units_append(out, pixels, 2U);
 		at = token->source_end;
 	}
 	if (status == 0)

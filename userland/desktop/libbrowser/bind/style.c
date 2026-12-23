@@ -313,7 +313,8 @@ static int style_member_set(struct vm_realm *realm, vm_value this_value, const v
 static int style_css_supports(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int style_number_maybe(const struct vm_string *name, const struct vm_string *value);
 static int style_integer_name(const struct vm_string *name, const char *ascii);
-static int style_canonical_numbers(struct wb_units *units, size_t from, int integers);
+static int style_zero_length_name(const struct vm_string *name, const char *ascii);
+static int style_canonical_numbers(struct wb_units *units, size_t from, int integers, int zero_lengths);
 static int style_name_starts(const struct vm_string *name, const char *prefix);
 static int style_name_ends(const struct vm_string *name, const char *suffix);
 static int style_canonical_factor(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
@@ -2854,19 +2855,81 @@ style_integer_name(
 	return 0;
 }
 
+/*
+ * Tells whether a property's plain zeros outside any function are lengths, which a public view writes as 0px: its
+ * value takes no plain number there.
+ */
+static int
+style_zero_length_name(
+	const struct vm_string *name,
+	const char *ascii)
+{
+	static const char *const prefixes[] = {
+		"margin", "padding", "inset", "scroll-margin", "scroll-padding", "outline", "background", "border",
+		"-webkit-text-stroke",
+	};
+	static const char *const suffixes[] = {
+		"-radius", "gap", "flex-basis", "perspective", "column-width", "shape-margin", "mask-position", "mask-size",
+	};
+	static const char *const names[] = {
+		"width", "height", "min-width", "max-width", "min-height", "max-height", "inline-size", "block-size",
+		"min-inline-size", "max-inline-size", "min-block-size", "max-block-size", "top", "right", "bottom", "left",
+		"font-size", "vertical-align", "letter-spacing", "word-spacing", "text-indent", "text-decoration",
+		"text-decoration-thickness", "text-underline-offset", "translate", "offset-distance",
+		"grid-template-columns", "grid-template-rows", "grid-auto-columns", "grid-auto-rows", "mask", "-webkit-mask",
+	};
+	char text[STYLE_NAME_MAX];
+	size_t length;
+	size_t index;
+
+	/* The name in ASCII; a longer one, or one with another unit, is no such property. */
+	if (name != NULL) {
+		if (name->length >= STYLE_NAME_MAX)
+			return 0;
+		for (index = 0; index < name->length; index++) {
+			if (vm_string_at(name, index) == 0 || vm_string_at(name, index) > 0x7f)
+				return 0;
+			text[index] = (char)vm_string_at(name, index);
+		}
+		text[index] = '\0';
+		ascii = text;
+	}
+	length = strlen(ascii);
+
+	/* A border's image takes numbers. */
+	if (strncmp(ascii, "border-image", 12) == 0)
+		return 0;
+	for (index = 0; index < sizeof(prefixes) / sizeof(prefixes[0]); index++) {
+		if (strncmp(ascii, prefixes[index], strlen(prefixes[index])) == 0)
+			return 1;
+	}
+	for (index = 0; index < sizeof(suffixes) / sizeof(suffixes[0]); index++) {
+		if (length >= strlen(suffixes[index]) && strcmp(ascii + length - strlen(suffixes[index]), suffixes[index]) == 0)
+			return 1;
+	}
+	for (index = 0; index < sizeof(names) / sizeof(names[0]); index++) {
+		if (strcmp(ascii, names[index]) == 0)
+			return 1;
+	}
+
+	/* Its plain zeros are numbers. */
+	return 0;
+}
+
 /* Writes the numbers of the text of units from a place on as a public view shows them. */
 static int
 style_canonical_numbers(
 	struct wb_units *units,
 	size_t from,
-	int integers)
+	int integers,
+	int zero_lengths)
 {
 	struct wb_units canonical;
 	int handled;
 	int status;
 
 	wb_units_init(&canonical);
-	status = css_number_serialize(units->data + from, units->length - from, integers, &canonical, &handled);
+	status = css_number_serialize(units->data + from, units->length - from, integers, zero_lengths, &canonical, &handled);
 	if (status == 0 && handled) {
 		units->length = from;
 		status = wb_units_append(units, canonical.data, canonical.length);
@@ -2931,19 +2994,28 @@ style_canonical_factor(
 {
 	struct wb_units source;
 	struct wb_units canonical;
+	uint32_t index;
+	int zeros;
 	int handled;
 	int status;
 
-	/* A custom property, and a value whose numbers are already so written, keep their representation. */
+	/*
+	 * A custom property, and a value whose numbers are already so written, keep their representation; a zero
+	 * may be a length that is written with its unit.
+	 */
 	*out = value;
-	if (!style_number_maybe(name, value))
+	zeros = 0;
+	for (index = 0; index < value->length && !zeros; index++)
+		zeros = vm_string_at(value, index) == '0';
+	zeros = zeros && style_zero_length_name(name, NULL);
+	if (!zeros && !style_number_maybe(name, value))
 		return 0;
 	wb_units_init(&source);
 	wb_units_init(&canonical);
 	status = vm_string_append_units(value, &source);
 	if (status != 0)
 		goto cleanup;
-	status = css_number_serialize(source.data, source.length, style_integer_name(name, NULL), &canonical, &handled);
+	status = css_number_serialize(source.data, source.length, style_integer_name(name, NULL), zeros, &canonical, &handled);
 	if (status != 0)
 		goto cleanup;
 	if (handled) {
@@ -6775,7 +6847,7 @@ style_expansion_get(
 	if (status == 0)
 		status = style_expansion_make(realm, expansion, values, &joined, 0, &ok, &omitted);
 	if (status == 0 && ok)
-		status = style_canonical_numbers(&joined, start, style_integer_name(NULL, expansion->name));
+		status = style_canonical_numbers(&joined, start, style_integer_name(NULL, expansion->name), style_zero_length_name(NULL, expansion->name));
 	if (status == 0 && ok) {
 		text = vm_string_from_units(realm->heap, joined.data + start, joined.length - start);
 		if (text == NULL) {
@@ -7040,7 +7112,7 @@ style_serialize_at(
 		if (status == 0)
 			status = style_expansion_make(realm, expansion, values, units, start, &ok, &omitted);
 		if (status == 0 && ok && canonical)
-			status = style_canonical_numbers(units, value_start, style_integer_name(NULL, expansion->name));
+			status = style_canonical_numbers(units, value_start, style_integer_name(NULL, expansion->name), style_zero_length_name(NULL, expansion->name));
 		if (status != 0)
 			return status;
 
