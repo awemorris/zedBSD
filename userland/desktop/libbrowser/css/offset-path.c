@@ -475,7 +475,7 @@ offset_write_ray(
 		struct wb_units position;
 
 		wb_units_init(&position);
-		error = css_position_canonical(units, tokens, after_at, end, &position, known);
+		error = css_position_canonical(units, tokens, after_at, end, 0, &position, known);
 		if (error == 0 && *known) {
 			error = offset_put(out, " at ");
 			if (error == 0)
@@ -641,10 +641,11 @@ offset_canonical_path(
 }
 
 /*
- * Writes the value of offset-path, offset-position or offset-anchor in its canonical form: the keywords in lower case, a
- * position with both its parts, an offset-path as offset_canonical_path says (a basic shape or a box alone as a
- * clip-path writes it).  Another property's value, one with a substitution function and one it does not know are not
- * handled, and the caller keeps them as written.
+ * Writes the value of offset-path, offset-position, offset-anchor, object-position or transform-origin in its canonical
+ * form: the keywords in lower case, a position with both its parts (a transform-origin's depth after them), an
+ * offset-path as offset_canonical_path says (a basic shape or a box alone as a clip-path writes it).  Another
+ * property's value, one with a substitution function and one it does not know are not handled, and the caller keeps
+ * them as written.
  */
 int
 css_offset_canonical(
@@ -662,12 +663,16 @@ css_offset_canonical(
 	size_t last;
 	char text[32];
 	int path;
+	int offset;
+	int origin;
 	int known;
 	int error;
 
 	*handled = 0;
 	path = vm_string_equal_ascii(name, "offset-path");
-	if (!path && !vm_string_equal_ascii(name, "offset-position") && !vm_string_equal_ascii(name, "offset-anchor"))
+	offset = vm_string_equal_ascii(name, "offset-position") || vm_string_equal_ascii(name, "offset-anchor");
+	origin = vm_string_equal_ascii(name, "transform-origin") || vm_string_equal_ascii(name, "-webkit-transform-origin");
+	if (!path && !offset && !origin && !vm_string_equal_ascii(name, "object-position"))
 		return 0;
 
 	wb_units_init(&units);
@@ -706,8 +711,8 @@ css_offset_canonical(
 	if (first == last)
 		goto done;
 
-	/* normal and auto. */
-	if (last - first == 1U && offset_ident(&tokens[first], text, sizeof(text)) &&
+	/* normal and auto, which only the offset properties take. */
+	if (offset && last - first == 1U && offset_ident(&tokens[first], text, sizeof(text)) &&
 	    (strcmp(text, "auto") == 0 || (strcmp(text, "normal") == 0 && vm_string_equal_ascii(name, "offset-position")))) {
 		error = offset_put(out, text);
 		if (error == 0)
@@ -715,9 +720,9 @@ css_offset_canonical(
 		goto done;
 	}
 
-	/* A position. */
+	/* A position, with a depth after it for transform-origin. */
 	known = 1;
-	error = css_position_canonical(units.data, tokens, first, last, out, &known);
+	error = css_position_canonical(units.data, tokens, first, last, origin, out, &known);
 	if (error == 0 && known)
 		*handled = 1;
 
@@ -803,7 +808,8 @@ css_offset_shorthand_part(
 			error = offset_put(out, word);
 			handled = 1;
 		} else {
-			error = css_position_canonical(text.data, tokens, ranges.start[which], ranges.end[which], out, &known);
+			error = css_position_canonical(text.data, tokens, ranges.start[which], ranges.end[which], 0, out,
+			    &known);
 			handled = known;
 		}
 	} else if (which == 1U) {

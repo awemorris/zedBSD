@@ -1282,7 +1282,8 @@ struct css_offset_ranges {
 struct css_parse;
 int css_offset_split(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_offset_ranges *out);
 int css_offset_shape_canonical(const uint16_t *source, size_t source_length, struct wb_units *out, int *handled);
-int css_position_canonical(const uint16_t *units, const struct css_token *tokens, size_t start, size_t end, struct wb_units *out, int *known);
+int css_position_canonical(const uint16_t *units, const struct css_token *tokens, size_t start, size_t end, int depth,
+    struct wb_units *out, int *known);
 
 /* The unicode-range descriptor of @font-face (urange.c). */
 int css_urange_parse(const uint16_t *units, size_t length, uint32_t *first, uint32_t *last);
