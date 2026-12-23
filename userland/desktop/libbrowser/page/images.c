@@ -24,6 +24,7 @@
 #include "bind/internal.h"
 #include "net/net.h"
 #include "base/os-file.h"
+#include "base/stats.h"
 #include "base/os-system.h"
 #include "base/thread.h"
 
@@ -163,6 +164,9 @@ struct page_image {
 	struct bind_origin requester;
 	int cors_anonymous;
 	int cors_credentials;
+	/* What its resource entry names as the initiator, and whether the page's own document asked for it (a frame's picture is its frame's). */
+	const char *initiator;
+	int timing_own;
 	struct page *page;
 	struct net_request *request;
 	/* The body of the response that came, kept for the page's thread to decode with the others that came by then (NULL: none waits). */
@@ -283,6 +287,7 @@ struct images_deferred {
 	int mode;
 	int policy;
 	struct bind_window *window;
+	const char *initiator;
 };
 
 static int images_walk(struct page *page, const struct dom_node *node, int depth);
@@ -314,7 +319,7 @@ static struct bind_window *images_element_window(const struct page *page, const 
 static int images_load(struct page *page, const struct dom_element *element);
 static int images_lazy_waits(const struct page *page, const struct dom_element *element, int update);
 static const struct img_bitmap *images_svg(struct page *page, struct css_engine *css, const struct dom_element *element, const struct css_style *style);
-static int images_fetch(struct page *page, const char *location, int mode, const struct bind_origin *requester, int policy, struct bind_window *window, struct page_image **loaded);
+static int images_fetch(struct page *page, const char *location, int mode, const struct bind_origin *requester, int policy, struct bind_window *window, const char *initiator, struct page_image **loaded);
 static void images_origin_record(struct page_image *image, const char *final_url, const char *headers, size_t headers_length);
 static int images_origin_text(const char *url, int *web, struct wb_buffer *origin);
 static void images_svg_paint(struct page *page, struct text_system *text, struct css_engine *css, const struct css_style *style, struct page_svg_paint *paint);
@@ -322,7 +327,7 @@ static const char *images_header_value(const char *headers, size_t length, const
 static int images_clean(const struct page_image *image, const struct bind_origin *origin);
 static void images_cors_check(struct page *page, struct page_image *image);
 static struct page_image *images_of_element(struct page *page, const struct dom_element *element);
-static int images_defer(struct page *page, const char *location, int mode, int policy, struct bind_window *window);
+static int images_defer(struct page *page, const char *location, int mode, int policy, struct bind_window *window, const char *initiator);
 static void images_arrived(void *context, struct net_request *request);
 static int images_on_way(const struct page_image *image);
 static int images_probe_size(struct page_image *image, const unsigned char *bytes, size_t length);
@@ -354,7 +359,7 @@ static void images_free(struct page_image *image);
 static struct page_image *images_of_bitmap(struct page *page, const struct img_bitmap *bitmap);
 static int images_svg_base_draw(struct page *page, struct page_image *image, const struct layout_box *box);
 static int images_watch(struct page *page, struct dom_element *element, const char *location, int mode, const struct bind_origin *requester);
-static int images_fetch_as(struct page *page, const char *location, int mode, const struct bind_origin *requester, int policy, struct bind_window *window, int resource, struct page_image **loaded);
+static int images_fetch_as(struct page *page, const char *location, int mode, const struct bind_origin *requester, int policy, struct bind_window *window, int resource, const char *initiator, struct page_image **loaded);
 static int images_svg_resource(struct page *page, const struct dom_element *use);
 static void images_svg_document(struct page *page, struct page_image *image, const unsigned char *bytes, size_t length);
 static void images_svg_usable(struct page *page, struct page_image *image);
@@ -418,7 +423,7 @@ page_images_fetch_deferred(
 		wb_vector_init(&page->images_deferred, sizeof(struct images_deferred));
 		for (index = 0; index < taken.count; index++) {
 			deferred = wb_vector_at(&taken, index);
-			error = images_fetch(page, deferred->location, deferred->mode, &page->origin, deferred->policy, deferred->window, &image);
+			error = images_fetch(page, deferred->location, deferred->mode, &page->origin, deferred->policy, deferred->window, deferred->initiator, &image);
 			/* A style's URL (the style thread meets no other), which no watched <img> tells the layout of. */
 			if (error == 0)
 				image->unwatched_use = 1;
@@ -651,7 +656,7 @@ page_image_by_url(
 	}
 
 	/* The image of that location, loaded now when it is new. */
-	error = images_fetch(page, wb_buffer_string(&location), IMAGES_MODE_NONE, &page->origin, 0, NULL, &image);
+	error = images_fetch(page, wb_buffer_string(&location), IMAGES_MODE_NONE, &page->origin, 0, NULL, "css", &image);
 	wb_buffer_release(&location);
 	if (error == 0)
 		image->unwatched_use = 1;
@@ -1812,6 +1817,22 @@ images_index_make(
 	}
 }
 
+/* Gives the initiator a resource entry names for the picture an element asks for. */
+static const char *
+images_initiator(
+	const struct dom_element *element)
+{
+	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_INPUT)
+		return "input";
+	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_OBJECT)
+		return "object";
+	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_VIDEO)
+		return "video";
+	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_IMG)
+		return "img";
+	return "image";
+}
+
 /*
  * Loads an element's image location into the table, unless it is there already: its
  * bytes fetched and decoded, or the failure remembered.
@@ -1840,7 +1861,7 @@ images_load(
 
 	/* The location's image, fetched when it is new. */
 	error = images_fetch(page, wb_buffer_string(&location), images_mode(element), images_element_origin(page, element), bind_element_referrer_policy(element),
-	    images_element_window(page, element), &known);
+	    images_element_window(page, element), images_initiator(element), &known);
 	wb_buffer_release(&location);
 	if (error != 0)
 		return error;
@@ -1868,9 +1889,10 @@ images_fetch(
 	const struct bind_origin *requester,
 	int policy,
 	struct bind_window *window,
+	const char *initiator,
 	struct page_image **loaded)
 {
-	return images_fetch_as(page, location, mode, requester, policy, window, 0, loaded);
+	return images_fetch_as(page, location, mode, requester, policy, window, 0, initiator, loaded);
 }
 
 /* Does images_fetch's work; resource tells that a <use> names an element of the document (svg_resource). */
@@ -1883,6 +1905,7 @@ images_fetch_as(
 	int policy,
 	struct bind_window *window,
 	int resource,
+	const char *initiator,
 	struct page_image **loaded)
 {
 	struct page_image *image;
@@ -1893,6 +1916,7 @@ images_fetch_as(
 	struct net_send send;
 	const struct net_send *with;
 	char header[BIND_ORIGIN_TEXT_MAX + 16];
+	int64_t begun;
 	int borrower;
 	int remote;
 	int blob;
@@ -1910,7 +1934,7 @@ images_fetch_as(
 	borrower = vm_thread_is_borrower();
 	blob = strncmp(location, "blob:", 5U) == 0;
 	if ((page->loader != NULL && remote && borrower) || (blob && borrower)) {
-		error = images_defer(page, location, mode, policy, window);
+		error = images_defer(page, location, mode, policy, window, initiator);
 		if (error != 0)
 			return error;
 		return EAGAIN;
@@ -1933,6 +1957,8 @@ images_fetch_as(
 	image->mode = mode;
 	image->svg_resource = resource;
 	image->requester = *requester;
+	image->initiator = initiator;
+	image->timing_own = window == NULL || window == page->window;
 	/*
 	 * An image asked for with a crossorigin attribute tells its server which origin asks, so that it may say whether the image may be read;
 	 * an anonymous one sends cookies only while the request stays in the requester's origin.
@@ -1978,9 +2004,14 @@ images_fetch_as(
 	} else if (remote) {
 		/* An http or https image of a page without a loader is read at once; its response says whether the page's origin may read it. */
 		net_response_init(&response);
+		begun = wb_stats_now_us();
 		net_http_set_kind(NET_FETCH_IMAGE);
 		error = net_http_fetch_send(page_cookies(page), image->location, with, &response);
 		net_http_set_kind(NET_FETCH_DOCUMENT);
+		if (error == 0 && image->timing_own)
+			page_resource_timing_sync(page, image->initiator, image->location, wb_buffer_string(&response.url), response.status,
+			    (const char *)response.headers.data, response.headers.length, (const char *)response.content_type.data,
+			    response.content_type.length, response.body.length, begun, 0);
 		if (error == 0 && (response.status < 200 || response.status > 299))
 			error = EINVAL;
 		if (error == 0)
@@ -1996,7 +2027,10 @@ images_fetch_as(
 		/* The bytes, then the decoding; either failing marks the image failed. */
 		wb_buffer_init(&bytes);
 		wb_buffer_init(&final);
+		begun = wb_stats_now_us();
 		error = page_fetch(page_cookies(page), page->base, image->location, &bytes, &final);
+		if (error == 0 && image->timing_own && !blob && strncmp(image->location, "data:", 5U) != 0)
+			page_resource_timing_sync(page, image->initiator, image->location, wb_buffer_string(&final), 200, NULL, 0, NULL, 0, bytes.length, begun, 0);
 		if (error == 0)
 			error = images_decode(page, image, bytes.data, bytes.length);
 		if (error == 0)
@@ -2028,7 +2062,8 @@ images_defer(
 	const char *location,
 	int mode,
 	int policy,
-	struct bind_window *window)
+	struct bind_window *window,
+	const char *initiator)
 {
 	struct images_deferred *kept;
 	struct images_deferred entry;
@@ -2053,6 +2088,7 @@ images_defer(
 	entry.mode = mode;
 	entry.policy = policy;
 	entry.window = window;
+	entry.initiator = initiator;
 	error = wb_vector_push(&page->images_deferred, &entry);
 	if (error != 0) {
 		free(copy);
@@ -2160,7 +2196,7 @@ images_svg_resource(
 	error = images_source_text(page, use, href, &location, &found);
 	image = NULL;
 	if (error == 0 && found && bind_origin_owns_url(&page->origin, wb_buffer_string(&location))) {
-		error = images_fetch_as(page, wb_buffer_string(&location), IMAGES_MODE_NONE, &page->origin, 0, NULL, 1, &image);
+		error = images_fetch_as(page, wb_buffer_string(&location), IMAGES_MODE_NONE, &page->origin, 0, NULL, 1, "other", &image);
 		if (error == 0 && !image->svg_resource) {
 			/* A picture known before: its markup, when it was an SVG document, is the document's. */
 			image->svg_resource = 1;
@@ -2696,6 +2732,8 @@ images_arrived(
 	/* A response with the image's bytes. */
 	error = net_request_error(request);
 	response = net_request_response(request);
+	if (image->timing_own)
+		page_resource_timing_request(image->page, image->initiator, image->location, request, 0);
 	if (error == 0 && (response->status < 200 || response->status > 299))
 		error = EINVAL;
 
@@ -3480,7 +3518,7 @@ page_image_host(
 	/* Its image, fetched when it is new. */
 	known = images_find(page, wb_buffer_string(&location), images_mode(element), images_element_origin(page, element)) != NULL;
 	error = images_fetch(page, wb_buffer_string(&location), images_mode(element), images_element_origin(page, element), bind_element_referrer_policy(element),
-	    images_element_window(page, element), &image);
+	    images_element_window(page, element), "img", &image);
 	if (error == 0 && (restart || !element->image_watched))
 		error = images_watch(page, element, wb_buffer_string(&location), images_mode(element), images_element_origin(page, element));
 	wb_buffer_release(&location);

@@ -233,6 +233,8 @@ struct view_prefetch_script {
 	struct wb_buffer mime;
 	struct wb_buffer headers;
 	struct wb_buffer bytes;
+	/* When the steps of the fetch happened, for the page's resource timeline. */
+	struct net_timing timing;
 };
 
 /*
@@ -540,6 +542,7 @@ static int view_prefetch_start(struct browser_view *view, const unsigned char *b
 static size_t view_prefetch_pass(int late, int kind);
 static void view_prefetch_arrived(void *context, struct net_request *request);
 static void view_prefetch_hand(struct page *page, struct view_prefetch_script *script);
+static void view_prefetch_record(struct page *page, const struct view_prefetch_script *script);
 static void view_prefetch_clear(struct browser_view *view);
 static int view_prefetch_unkeep(struct browser_view *view, struct view_prefetch_script *script);
 static void view_prefetch_free(struct wb_vector *scripts);
@@ -7009,6 +7012,7 @@ view_prefetch_arrived(
 	/* The request is over: its error, or its body (of any status, as reading it at once gives) with the status and the type a sheet is checked by. */
 	script = context;
 	script->request = NULL;
+	net_request_timing(request, &script->timing);
 	error = page_net_result(request, &bytes, &length, &url);
 	if (error == 0) {
 		response = net_request_response(request);
@@ -7041,6 +7045,7 @@ view_prefetch_arrived(
 	if (script->pending != NULL) {
 		pending = script->pending;
 		kept = view_prefetch_unkeep(script->view, script);
+		view_prefetch_record(pending->page, script);
 		page_prefetched_fill(pending, &script->final_url, error, script->status, &script->mime, &script->headers, &script->bytes);
 		if (kept)
 			view_prefetch_free_one(script);
@@ -7052,12 +7057,33 @@ view_prefetch_arrived(
 		view_prefetch_hand(script->view->parsing, script);
 }
 
+/* Records a resource fetched ahead that came without an error in the resource timeline of the page that takes it (NULL: none yet). */
+static void
+view_prefetch_record(
+	struct page *page,
+	const struct view_prefetch_script *script)
+{
+	const char *initiator;
+
+	/* A failed fetch makes no entry. */
+	if (page == NULL || script->error != 0)
+		return;
+
+	/* A preload or a sheet is a link; a script the parse waits for is a script. */
+	initiator = "link";
+	if (script->late != PAGE_SCAN_PRELOAD && script->kind == NET_FETCH_SCRIPT)
+		initiator = "script";
+	page_resource_timing(page, initiator, script->location, script->final_url, script->status, (const char *)script->headers.data,
+	    script->headers.length, (const char *)script->mime.data, script->mime.length, script->bytes.length, &script->timing, script->late == 0);
+}
+
 /* Gives the page the result of a resource fetched ahead (without memory for that the parser reads it at once), and lets the entry's copy go. */
 static void
 view_prefetch_hand(
 	struct page *page,
 	struct view_prefetch_script *script)
 {
+	view_prefetch_record(page, script);
 	(void)page_add_prefetched(page, script->location, &script->final_url, script->error, script->status, &script->mime, &script->headers, &script->bytes,
 	    script->late == PAGE_SCAN_PRELOAD, script->kind, script->cors, script->cors_origin);
 	wb_buffer_release(&script->mime);

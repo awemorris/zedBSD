@@ -1321,4 +1321,32 @@ int bind_fire_focus_event(struct bind_window *window, struct dom_node *target, c
 /* The pointer events (pointer.c); related is the other target of an enter, leave, over or out, or NULL. */
 int bind_fire_pointer_event(struct bind_window *window, struct dom_node *target, const char *type, unsigned flags, const struct bind_mouse *mouse, const struct bind_pointer *pointer, struct dom_node *related, int *canceled);
 
+/*
+ * What the loader knew of a fetch that ended, for the window's performance buffer.  The times are the loader's
+ * (microseconds of its monotonic clock; 0 for a step that did not happen), as in struct net_timing.  initiator is
+ * a fixed text ("link", "script", "img", "css", "fetch", "xmlhttprequest", "iframe", "other"), content_type the
+ * type only (NULL for none), and protocol how the response came (0 from the cache or a replay, 1 HTTP/1.1, 2 HTTP/2).
+ * timing_allowed is whether the window's origin may see more than when the fetch began and ended.
+ */
+struct bind_resource_timing {
+	const char *name;
+	const char *initiator;
+	const char *content_type;
+	int status;
+	uint64_t body_size;
+	int protocol;
+	int render_blocking;
+	int timing_allowed;
+	int64_t begun_us;
+	int64_t resolved_us;
+	int64_t connected_us;
+	int64_t secured_us;
+	int64_t sent_us;
+	int64_t first_byte_us;
+	int64_t finished_us;
+};
+
+/* Adds a resource entry to a window's performance buffer (environment.c); nothing when the window cannot take one.  Returns 0 or an errno value. */
+int bind_performance_resource(struct bind_window *window, const struct bind_resource_timing *resource);
+
 #endif
