@@ -136,9 +136,9 @@ int wb_os_make_private_directory(const char *path);
  *       failure.
  * Returns 0, EINVAL, EEXIST (the name is there, whatever it names: a
  * symbolic link is not followed), ENOENT (the directory is missing), EACCES,
- * ENOSPC, EILSEQ, ENAMETOOLONG, ENOMEM, EIO.  Binary.  POSIX: O_CREAT |
- * O_EXCL with mode 0600.  Windows: CREATE_NEW; others may read the file while
- * it is written.
+ * ENOSPC, EILSEQ, ENAMETOOLONG, ENOMEM, EIO.  Binary, and not inherited by a
+ * child process.  POSIX: O_CREAT | O_EXCL with mode 0600.  Windows: the C
+ * library's exclusive mode ("x"), with the directory's access rights.
  */
 int wb_os_file_create(const char *path, FILE **file);
 

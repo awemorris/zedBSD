@@ -15,8 +15,6 @@
 #include <windows.h>
 
 #include <errno.h>
-#include <fcntl.h>
-#include <io.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -547,8 +545,8 @@ wb_os_make_private_directory(
 /*
  * Creates a file that is not there yet and opens it for writing.
  *
- * The handle goes to a descriptor of the C library and that to the stream,
- * each owning the one before it.
+ * The C library creates it exclusively ("x"), in binary, and no child process
+ * inherits it ("N").
  */
 int
 wb_os_file_create(
@@ -556,9 +554,7 @@ wb_os_file_create(
 	FILE **file)
 {
 	wchar_t *wide;
-	HANDLE handle;
 	FILE *stream;
-	int descriptor;
 	int error;
 
 	/* Refuses a call that names no place for the stream. */
@@ -572,35 +568,16 @@ wb_os_file_create(
 		return error;
 
 	/* Creates the file, and refuses a name that is there. */
-	handle = CreateFileW(
-		wide,
-		GENERIC_WRITE,
-		FILE_SHARE_READ,
-		NULL,
-		CREATE_NEW,
-		FILE_ATTRIBUTE_NORMAL,
-		NULL);
-	if (handle == INVALID_HANDLE_VALUE) {
-		error = os_open_error(wide);
-		free(wide);
-		return error;
-	}
-
-	/* Releases the converted path. */
+	errno = 0;
+	stream = _wfopen(wide, L"wbxN");
+	error = errno;
 	free(wide);
 
-	/* Its descriptor. */
-	descriptor = _open_osfhandle((intptr_t)handle, _O_BINARY);
-	if (descriptor < 0) {
-		CloseHandle(handle);
-		return EMFILE;
-	}
-
-	/* Its stream. */
-	stream = _fdopen(descriptor, "wb");
+	/* Gives the C library's reason, or an I/O error when it gave none. */
 	if (stream == NULL) {
-		_close(descriptor);
-		return ENOMEM;
+		if (error == 0)
+			return EIO;
+		return error;
 	}
 
 	/* Succeeded: the caller writes to the new file. */
