@@ -15,7 +15,8 @@
  * t6, a4 and a5 belong to this file: t6 is a far address or a comparison's
  * sign-extended operand, a4 and a5 a second operand and a result on the way.
  * F0 to F3 are ft0 to ft3 (f0 to f3).  The ABI's argument registers a0 to
- * a3 are written only in the call.
+ * a3 are written only in the call.  a4 and a5 are the ABI's fifth and sixth
+ * argument registers: a call of more than four arguments would clash.
  *
  * The entry builds the ABI's frame record with s0, keeps the fixed
  * registers and two scratch slots of 8 bytes at the bottom of a 64-byte

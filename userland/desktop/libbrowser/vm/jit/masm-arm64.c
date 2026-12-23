@@ -213,6 +213,10 @@ vm_masm_arch_patch(
 		return EINVAL;
 	words /= 4;
 
+	/* A place outside the code is a misuse. */
+	if ((size_t)fixup->at + 4U > m->size)
+		return EINVAL;
+
 	/* The instruction as it was written, with the field zero. */
 	at = &m->bytes[fixup->at];
 	word = (uint32_t)at[0] | ((uint32_t)at[1] << 8) | ((uint32_t)at[2] << 16) | ((uint32_t)at[3] << 24);
@@ -267,7 +271,6 @@ vm_masm_prologue(
 	 */
 	a64_emit(m, 0xa9bf53f3U);
 	a64_emit(m, 0xa9bf5bf5U);
-	m->saved = (1U << A64_X19) | (1U << A64_X20) | (1U << A64_X21) | (1U << A64_X22);
 
 	/* sub sp, sp, #16: the scratch slots, with the stack still aligned to 16. */
 	a64_add_imm(m, A64_X, 1, 0, A64_SP, A64_SP, (int32_t)A64_SCRATCH_BYTES);
@@ -1674,7 +1677,7 @@ a64_mov_reg(
  * (A64_W): one move-wide instruction for the first halfword that differs from
  * the filling (all zeros, or all ones when more halfwords are 0xffff) and a
  * MOVK for each other one that differs, so at most four.
- * Procedure referenced: noct userland/base/noct/noct/src/core/jit-arm64.c
+ * Procedure referenced: noct 2.0.3 userland/base/noct/noct/src/core/jit-arm64.c
  * (jit_put_movz, jit_put_movk).
  * Values referenced: Arm Architecture Reference Manual for A-profile
  * architecture (DDI 0487; MOVN 0x12800000, MOVZ 0x52800000, MOVK 0x72800000,
