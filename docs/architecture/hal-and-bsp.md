@@ -322,9 +322,10 @@ The HAL manages page tables and hardware address translations:
     and the kernel only carry the value. The placement is in
     [executable TLS](../specs/executable-tls.md).
 - **Registers & Debugging**:
-  - `hal_task_user_regs()`: Accesses user-mode register state during syscalls or traps.
-  - `hal_task_set_instruction_trap()`: Enables single-step execution.
-  - `hal_task_debug_set()`: Programs hardware breakpoints/watchpoints.
+  - `hal_task_get_user_gpregs()` and `hal_task_set_user_gpregs()`: Access the
+    user-mode register state of a task stopped after a trap or system call.
+  - `hal_task_set_single_step()`: Enables single-step execution.
+  - `hal_task_set_debug_points()`: Programs hardware breakpoints/watchpoints.
 - **x86_64 Extended Processor State**:
   - *Enabling*: when the processor has XSAVE, every CPU runs with the same
     CR4.OSXSAVE and the same XCR0: x87, SSE and AVX, plus the three AVX-512
