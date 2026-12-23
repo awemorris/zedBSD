@@ -4878,7 +4878,10 @@ cascade_gauge_size(
 	}
 }
 
-/* Tells whether a property is one of the background's, the borders', the corner radii's or the border image's. */
+/*
+ * Tells whether a property is one of the background's (but its repeat, which leaves a bar or a meter its look), the
+ * borders', the corner radii's or the border image's.
+ */
 static int
 cascade_decorates(
 	int property)
@@ -4891,8 +4894,12 @@ cascade_decorates(
 	if (property == CSS_PROP_BACKGROUND_COLOR)
 		return 1;
 
-	/* The rest of the background's. */
-	if (property >= CSS_PROP_BACKGROUND_IMAGE && property <= CSS_PROP_BACKGROUND_SIZE_HEIGHT)
+	/* The background's image. */
+	if (property == CSS_PROP_BACKGROUND_IMAGE)
+		return 1;
+
+	/* The rest of the background's, after its repeat in the list. */
+	if (property >= CSS_PROP_BACKGROUND_ATTACHMENT && property <= CSS_PROP_BACKGROUND_SIZE_HEIGHT)
 		return 1;
 
 	/* The corner radii, the logical ones too. */
@@ -5363,9 +5370,11 @@ cascade_compute(
 		if (style->appearance != CSS_APPEARANCE_NONE)
 			style->native_look = 1;
 
-		/* And from one the page's sheets give a background or a border. */
+		/* And from one the page's sheets give a background or a border (revert and revert-layer give none). */
 		for (index = 0; index < list.count && style->native_look; index++) {
 			if (matches[index].rank != RANK_AUTHOR && matches[index].rank != RANK_AUTHOR_IMPORTANT)
+				continue;
+			if (matches[index].declaration->value.kind == CSS_VALUE_UNSET && matches[index].declaration->value.keyword != 0)
 				continue;
 			decorates = cascade_decorates(matches[index].declaration->property);
 			if (decorates)
