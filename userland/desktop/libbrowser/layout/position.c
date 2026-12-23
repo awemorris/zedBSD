@@ -111,7 +111,9 @@ static int position_restore(struct layout_tree *tree, struct layout_box *box, co
 static int position_fits(const struct layout_box *box, const struct position_block *containing);
 static int position_aligned(int alignment);
 static int position_physical(int alignment, int rtl);
-static layout_unit position_align(int alignment, layout_unit start, layout_unit end, layout_unit margin_start, layout_unit margin_end, layout_unit size);
+static int position_self_aligned(int alignment);
+static layout_unit position_align(int alignment, int safe, int rtl, layout_unit start, layout_unit end, layout_unit margin_start, layout_unit margin_end, layout_unit size, layout_unit low, layout_unit high);
+static int position_auto_margins(const struct css_style *style, struct layout_box *box, int across, layout_unit room, int rtl);
 static uint32_t position_try_key(const struct css_style *style);
 static uint32_t position_style_key(const struct css_style *style);
 static int position_in_scroller(const struct layout_box *box);
@@ -1674,6 +1676,10 @@ position_place_once(
 	int has_right;
 	int has_top;
 	int has_bottom;
+	int justify;
+	int aligned_x;
+	int aligned_y;
+	int fills_y;
 	int error;
 
 	own = layout_style_w(tree, box);
@@ -1834,6 +1840,23 @@ position_place_once(
 	tree->containing_height = area_height;
 	tree->containing_height_definite = 1;
 
+	/* Between two insets a self-alignment that is not normal or stretch leaves an auto size its content's (a position-area aligns by its own rules). */
+	justify = position_physical(own->justify_self, own->direction == CSS_DIRECTION_RTL);
+	if (own->position_area >= 0) {
+		aligned_x = has_left && has_right && own->width.unit != CSS_UNIT_AUTO && position_aligned(justify);
+		aligned_y = has_top && has_bottom && own->height.unit != CSS_UNIT_AUTO && position_aligned(own->align_self);
+	} else {
+		aligned_x = has_left && has_right && position_self_aligned(justify);
+		aligned_y = has_top && has_bottom && position_self_aligned(own->align_self);
+	}
+
+	/* An auto height fills the room between a top and a bottom, unless it is aligned, a picture's, or made by an aspect-ratio from a width that is known. */
+	fills_y = own->height.unit == CSS_UNIT_AUTO && has_top && has_bottom && !aligned_y &&
+	    (!box->replaced || box->control != DOM_CONTROL_NONE);
+	if (own->aspect_ratio > 0.0f && own->align_self != CSS_ALIGN_STRETCH &&
+	    (own->width.unit != CSS_UNIT_AUTO || (has_left && has_right && !aligned_x)))
+		fills_y = 0;
+
 	/*
 	 * A box of an auto height between a top and a bottom has a definite height, the room between them (less its
 	 * max-height and more its min-height), for the percentage heights of its children.
@@ -1845,8 +1868,7 @@ position_place_once(
 	saved_max_height = own->max_height;
 	width_converted = 0;
 	height_converted = 0;
-	if (own->height.unit == CSS_UNIT_AUTO && has_top && has_bottom &&
-	    (!box->replaced || box->control != DOM_CONTROL_NONE) &&
+	if (fills_y &&
 	    !((own->writing_mode == CSS_WRITING_HORIZONTAL_TB) != (tree->logical_mode == CSS_WRITING_HORIZONTAL_TB) &&
 	    layout_logical_wanted(tree, box))) {
 		height_converted = 1;
@@ -1917,8 +1939,9 @@ position_place_once(
 		}
 	}
 
-	/* A form control fills the room between a left and a right too, though it is sized as a picture is. */
-	if (box->control != DOM_CONTROL_NONE && own->width.unit == CSS_UNIT_AUTO && has_left && has_right) {
+	/* A form control fills the room between a left and a right too, though it is sized as a picture is; so does a picture or a box of a ratio that is told to stretch. */
+	if (own->width.unit == CSS_UNIT_AUTO && has_left && has_right && !aligned_x && (box->control != DOM_CONTROL_NONE ||
+	    (own->justify_self == CSS_ALIGN_STRETCH && (box->replaced || own->aspect_ratio > 0.0f)))) {
 		layout_box_model(box, area_width);
 		content = room - box->margin[CSS_LEFT] - box->margin[CSS_RIGHT];
 		if (own->box_sizing != CSS_BOX_SIZING_BORDER)
@@ -1947,7 +1970,7 @@ position_place_once(
 	}
 
 	/* A width set, or both sides set, lays the box out in that room; otherwise it shrinks to fit. */
-	if (own->width.unit != CSS_UNIT_AUTO || (has_left && has_right)) {
+	if (own->width.unit != CSS_UNIT_AUTO || (has_left && has_right && !aligned_x)) {
 		/* A percentage width is of the containing block, not of the room between the offsets. */
 		error = layout_block(tree, box,
 		    css_length_relative(&saved_width) ? area_width : room);
@@ -1978,8 +2001,7 @@ position_place_once(
 		return error;
 
 	/* A height left auto between a top and a bottom fills the room between them. */
-	if (own->height.unit == CSS_UNIT_AUTO && has_top && has_bottom && !height_converted &&
-	    (!box->replaced || box->control != DOM_CONTROL_NONE)) {
+	if (fills_y && !height_converted) {
 		height = area_height - top - bottom - box->margin[CSS_TOP] - box->margin[CSS_BOTTOM] -
 		    box->border[CSS_TOP] - box->padding[CSS_TOP] - box->padding[CSS_BOTTOM] - box->border[CSS_BOTTOM];
 		if (height < 0)
@@ -1991,12 +2013,14 @@ position_place_once(
 
 	/* Horizontally: from the left, from the right, or where it would have been. */
 	frame = position_frame(box);
-	if (has_left && has_right && own->width.unit != CSS_UNIT_AUTO &&
-	    position_aligned(position_physical(own->justify_self, own->direction == CSS_DIRECTION_RTL))) {
+	if (has_left && has_right && position_auto_margins(own, box, 1, area_width - left - right - box->width - frame, containing->direction == CSS_DIRECTION_RTL)) {
+		/* Auto margins took the room, whatever the alignment. */
+		x = area_left + left + box->margin[CSS_LEFT];
+	} else if (aligned_x) {
 		/* Both insets set and a width that does not stretch: justify-self aligns the box between them. */
-		x = position_align(position_physical(own->justify_self, own->direction == CSS_DIRECTION_RTL),
+		x = position_align(justify, own->position_area >= 0 || (own->flex_keywords & 0x1000u) != 0, containing->direction == CSS_DIRECTION_RTL,
 		    area_left + left, area_left + area_width - right,
-		    box->margin[CSS_LEFT], box->margin[CSS_RIGHT], box->width + frame);
+		    box->margin[CSS_LEFT], box->margin[CSS_RIGHT], box->width + frame, area_left, area_left + area_width);
 	} else if (has_left && has_right && own->width.unit != CSS_UNIT_AUTO && containing->direction == CSS_DIRECTION_RTL &&
 	    !box->area_inset_x) {
 		/* Over-constrained in a right-to-left containing block: the left inset is ignored. */
@@ -2065,32 +2089,14 @@ placed_x:
 			x = box->anchor_clamp[0] + box->margin[CSS_LEFT];
 	}
 
-	/* Auto margins down take the room between both insets for a box of a height (centering it when both are auto), even when it is taller than that. */
-	if (has_top && has_bottom && (own->height.unit != CSS_UNIT_AUTO || height_converted ||
-	    (box->replaced && box->control == DOM_CONTROL_NONE)) && !position_aligned(own->align_self) &&
-	    (own->margin[CSS_TOP].unit == CSS_UNIT_AUTO || own->margin[CSS_BOTTOM].unit == CSS_UNIT_AUTO)) {
-		layout_unit free_room;
-		int auto_top;
-		int auto_bottom;
-
-		auto_top = own->margin[CSS_TOP].unit == CSS_UNIT_AUTO;
-		auto_bottom = own->margin[CSS_BOTTOM].unit == CSS_UNIT_AUTO;
-		free_room = area_height - top - bottom - position_outer_height(box) - (auto_top ? 0 : box->margin[CSS_TOP]) -
-		    (auto_bottom ? 0 : box->margin[CSS_BOTTOM]);
-		if (auto_top && auto_bottom) {
-			box->margin[CSS_TOP] = free_room / 2;
-			box->margin[CSS_BOTTOM] = free_room - free_room / 2;
-		} else if (auto_top) {
-			box->margin[CSS_TOP] = free_room;
-		} else {
-			box->margin[CSS_BOTTOM] = free_room;
-		}
-	}
-
 	/* Vertically: from the top, from the bottom, or where it would have been. */
-	if (has_top && has_bottom && (own->height.unit != CSS_UNIT_AUTO || height_converted) && position_aligned(own->align_self)) {
-		y = position_align(own->align_self, area_top + top, area_top + area_height - bottom,
-		    box->margin[CSS_TOP], box->margin[CSS_BOTTOM], position_outer_height(box));
+	if (has_top && has_bottom && position_auto_margins(own, box, 0, area_height - top - bottom - position_outer_height(box), 0)) {
+		/* Auto margins took the room, whatever the alignment. */
+		y = area_top + top + box->margin[CSS_TOP];
+	} else if (aligned_y) {
+		y = position_align(own->align_self, own->position_area >= 0 || (own->flex_keywords & 128u) != 0, 0,
+		    area_top + top, area_top + area_height - bottom,
+		    box->margin[CSS_TOP], box->margin[CSS_BOTTOM], position_outer_height(box), area_top, area_top + area_height);
 	} else if (has_top && !box->area_inset_y) {
 		y = area_top + top + box->margin[CSS_TOP];
 	} else if (has_bottom && !box->area_inset_y) {
@@ -2178,24 +2184,104 @@ position_aligned(
 	    alignment == CSS_ALIGN_RIGHT || alignment == CSS_ALIGN_SELF_END;
 }
 
-/* Puts a margin box of a size between two edges as an alignment says (the start when it does not fit); returns the border box's start. */
+/* Tells whether a self-alignment places a box between two insets, instead of making it fill them. */
+static int
+position_self_aligned(
+	int alignment)
+{
+	return alignment != CSS_ALIGN_AUTO && alignment != CSS_ALIGN_NORMAL && alignment != CSS_ALIGN_STRETCH &&
+	    alignment != CSS_ALIGN_ANCHOR_CENTER;
+}
+
+/*
+ * Puts a margin box of a size between two edges as an alignment says;
+ * returns the border box's start.  A box that does not fit stands at the
+ * start when the alignment is safe; otherwise it is moved back inside the
+ * containing block (from low to high), as far as it fits there (rtl: its
+ * right side first).
+ */
 static layout_unit
 position_align(
 	int alignment,
+	int safe,
+	int rtl,
 	layout_unit start,
 	layout_unit end,
 	layout_unit margin_start,
 	layout_unit margin_end,
-	layout_unit size)
+	layout_unit size,
+	layout_unit low,
+	layout_unit high)
 {
 	layout_unit room;
+	layout_unit place;
 
+	/* The start side, the end or the middle. */
 	room = end - start - margin_start - margin_end - size;
-	if (room < 0)
+	if (room < 0 && safe)
 		room = 0;
+	place = start;
 	if (alignment == CSS_ALIGN_CENTER)
-		room /= 2;
-	return start + margin_start + room;
+		place += room / 2;
+	else if (position_aligned(alignment))
+		place += room;
+
+	/* A box that does not fit between the insets stays in the containing block, its start first. */
+	if (room < 0) {
+		if (high < end)
+			high = end;
+		if (low > start)
+			low = start;
+		size += margin_start + margin_end;
+		if (rtl && place < low)
+			place = low;
+		if (place > high - size)
+			place = high - size;
+		if (!rtl && place < low)
+			place = low;
+	}
+	return place + margin_start;
+}
+
+/*
+ * Gives a box between two insets the room its size leaves (across, or
+ * down) to its auto margins: one takes it all, and two share it, but across
+ * they do not go below zero (the end side takes what is missing).  Returns
+ * whether there is an auto margin.
+ */
+static int
+position_auto_margins(
+	const struct css_style *style,
+	struct layout_box *box,
+	int across,
+	layout_unit room,
+	int rtl)
+{
+	int start;
+	int end;
+	int start_auto;
+	int end_auto;
+
+	/* The two margins of the axis, the start's side first. */
+	start = CSS_TOP;
+	end = CSS_BOTTOM;
+	if (across) {
+		start = rtl ? CSS_RIGHT : CSS_LEFT;
+		end = rtl ? CSS_LEFT : CSS_RIGHT;
+	}
+	start_auto = style->margin[start].unit == CSS_UNIT_AUTO;
+	end_auto = style->margin[end].unit == CSS_UNIT_AUTO;
+
+	/* Both share the room. */
+	if (start_auto && end_auto) {
+		box->margin[start] = across && room < 0 ? 0 : room / 2;
+		box->margin[end] = room - box->margin[start];
+	} else if (start_auto) {
+		box->margin[start] = room - box->margin[end];
+	} else if (end_auto) {
+		box->margin[end] = room - box->margin[start];
+	}
+	return start_auto || end_auto;
 }
 
 /* Reports a box's padding box as a containing block. */
