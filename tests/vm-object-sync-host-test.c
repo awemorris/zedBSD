@@ -1,0 +1,744 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * Runs the write-back of a file's dirty pages on the host, over a volume
+ * whose writes fail.
+ *
+ * The kernel source src/kern/vm/object-sync.c is included into this file, so
+ * the syncs of a file, of a range, of a mount and of the background writer
+ * run as they are built, over an object and pages this file lays out by
+ * hand.  The volume is a stub that takes a write, or refuses it with the
+ * error a step chooses, and counts what reached it.
+ *
+ * It checks that:
+ *   - a volume that stopped taking writes (EROFS) gives every dirty page up
+ *     in one sync that reports the failure, records it against the file and
+ *     its mount, and leaves the mount's next sync nothing to fail for,
+ *     whichever way the pages are written;
+ *   - a file's own sync goes on reporting that the volume stopped;
+ *   - bytes that were written, but whose barrier failed, are never reported
+ *     durable;
+ *   - any other failure keeps the pages: a medium that comes back within
+ *     the tries gets every byte, only the run that kept failing is given up,
+ *     and a failure that passes gives nothing up.
+ *
+ * Build and run it with tests/vm-object-sync-host-test.sh.  The last line is
+ * "vm-object-sync-host-test: PASS".
+ */
+
+#include "../src/kern/vm/object-sync.c"
+
+int printf(const char *, ...);
+void abort(void);
+void *malloc(size_t);
+void free(void *);
+
+#define CHECK(condition)						\
+	do {								\
+		if (!(condition)) {					\
+			printf("FAIL %s:%d: %s\n", __FILE__, __LINE__,	\
+			    #condition);				\
+			fflush(NULL);					\
+			abort();					\
+		}							\
+	} while (0)
+
+/* The pages of the object, 64 KiB to a batch: four batches. */
+#define TEST_PAGES	64U
+#define BATCH_PAGES	16U
+
+/* The globals of the files that are not included. */
+struct vm_object *shared_objects;
+struct vm_object *object_hash[VM_OBJECT_HASH_BUCKETS];
+uint64_t object_registry_generation;
+atomic_uint_t object_pages;
+
+/* The one object, its pages, and the file system around them. */
+static struct vm_object object;
+static struct vm_object_page pages[TEST_PAGES];
+static struct vm_object_page *resident[TEST_PAGES];
+static struct inode inode;
+static struct mount volume;
+static struct file writer;
+static struct file_ops writer_ops;
+static char memory[TEST_PAGES * PAGE_SIZE];
+static char staging[BATCH_PAGES * PAGE_SIZE];
+
+/* What the volume does: the error of a write of a page in [fail_low, fail_high), and of a barrier. */
+static int write_error;
+static unsigned fail_low;
+static unsigned fail_high;
+static int barrier_error;
+
+/* What the volume saw. */
+static unsigned writes;
+static unsigned page_written[TEST_PAGES];
+static unsigned barriers;
+
+/* The failures recorded against the file and the mount. */
+static unsigned file_failures;
+static unsigned mount_failures;
+static int last_failure;
+
+/* Whether the page cache writes the file itself. */
+static int page_io;
+
+/* The locks' balance. */
+static int locks_held;
+static int io_locks_held;
+
+/* Stops the test in a function it does not expect to be called. */
+static void
+unexpected(
+	const char *name)
+{
+	printf("FAIL: unexpected call of %s\n", name);
+	fflush(NULL);
+	abort();
+}
+
+/* The volume's answer to a write of whole pages from a page on. */
+static int
+volume_write(
+	unsigned first,
+	unsigned count)
+{
+	unsigned index;
+
+	/* Refuses a write that touches a page that fails. */
+	writes++;
+	for (index = first; index < first + count; index++) {
+		CHECK(index < TEST_PAGES);
+		if (write_error != 0 && index >= fail_low && index < fail_high)
+			return write_error;
+	}
+
+	/* Takes it. */
+	for (index = first; index < first + count; index++)
+		page_written[index]++;
+	return 0;
+}
+
+static int
+writer_fsync(
+	struct file *file)
+{
+	CHECK(file == &writer);
+	barriers++;
+	return barrier_error;
+}
+
+int
+file_io_begin(
+	struct file *file,
+	enum file_io_kind kind,
+	off_t offset,
+	unsigned internal_flags,
+	struct file_io *io)
+{
+	CHECK(file == &writer);
+	CHECK(kind == FILE_IO_PWRITE);
+	(void)internal_flags;
+	kern_memset(io, 0, sizeof(*io));
+	io->offset = offset;
+	return 0;
+}
+
+void
+file_io_end(
+	struct file_io *io)
+{
+	(void)io;
+}
+
+ssize_t
+file_io_transfer(
+	struct file_io *io,
+	void *buffer,
+	size_t length)
+{
+	int error;
+
+	(void)buffer;
+	error = volume_write((unsigned)(io->offset / PAGE_SIZE), (unsigned)(length / PAGE_SIZE));
+	if (error != 0)
+		return -(ssize_t)error;
+	return (ssize_t)length;
+}
+
+int
+vm_object_io_write_pages(
+	struct inode *target,
+	off_t base,
+	struct vm_object_page *const *run,
+	unsigned count,
+	size_t length,
+	const struct io_context *context,
+	vm_object_write_fallback fallback,
+	void *argument)
+{
+	(void)target;
+	(void)run;
+	(void)length;
+	(void)context;
+	(void)fallback;
+	(void)argument;
+	return volume_write((unsigned)(base / PAGE_SIZE), count);
+}
+
+int
+vm_object_page_io_candidate(
+	const struct vm_object *candidate)
+{
+	(void)candidate;
+	return page_io;
+}
+
+void
+io_error_record(
+	struct io_error_state *state,
+	int error)
+{
+	if (state == &inode.i_write_error)
+		file_failures++;
+	else if (state == &volume.m_write_error)
+		mount_failures++;
+	else
+		unexpected("io_error_record of another record");
+	last_failure = error;
+}
+
+/* The index of resident pages, in offset order. */
+struct vm_object_page *
+vm_object_page_at_or_after(
+	const struct vm_object *owner,
+	uint64_t offset)
+{
+	unsigned index;
+
+	(void)owner;
+	for (index = 0; index < TEST_PAGES; index++) {
+		if (resident[index] != NULL && (uint64_t)resident[index]->offset >= offset)
+			return resident[index];
+	}
+	return NULL;
+}
+
+struct vm_object_page *
+vm_object_page_after(
+	const struct vm_object *owner,
+	const struct vm_object_page *page)
+{
+	return vm_object_page_at_or_after(owner, (uint64_t)page->offset + 1U);
+}
+
+void
+vm_object_page_index_remove(
+	struct vm_object *owner,
+	struct vm_object_page *page)
+{
+	(void)owner;
+	CHECK(resident[page->offset / PAGE_SIZE] == page);
+	resident[page->offset / PAGE_SIZE] = NULL;
+}
+
+int
+vm_object_page_overlaps(
+	const struct vm_object_page *page,
+	uint64_t start,
+	uint64_t end)
+{
+	return (uint64_t)page->offset < end && (uint64_t)page->offset + PAGE_SIZE > start;
+}
+
+void
+vm_object_clear_page_dirty_locked(
+	struct vm_object_page *page)
+{
+	CHECK(locks_held > 0);
+	vm_object_page_dirty_unlink(page);
+	page->flags &= ~(VM_OBJECT_PAGE_DIRTY | VM_OBJECT_PAGE_STORED);
+	page->dirty_generation = 0;
+}
+
+int
+vm_object_has_dirty_pages_locked(
+	struct vm_object *owner)
+{
+	return owner->dirty_pages != NULL;
+}
+
+/* Ends a sync of the inode, as far as this file looks at it. */
+void
+vm_object_sync_inode_end(
+	struct vm_object *owner,
+	int error)
+{
+	(void)error;
+	vm_object_operation_end(owner);
+	CHECK(!refcount_put(&owner->refs));
+}
+
+int
+vm_object_operation_begin(
+	struct vm_object *owner)
+{
+	owner->active_operations++;
+	return 0;
+}
+
+void
+vm_object_operation_end(
+	struct vm_object *owner)
+{
+	CHECK(owner->active_operations != 0);
+	owner->active_operations--;
+}
+
+unsigned long
+spin_lock_irqsave(
+	struct spinlock *lock)
+{
+	(void)lock;
+	locks_held++;
+	return 0;
+}
+
+void
+spin_unlock_irqrestore(
+	struct spinlock *lock,
+	unsigned long enabled)
+{
+	(void)lock;
+	(void)enabled;
+	CHECK(locks_held > 0);
+	locks_held--;
+}
+
+void
+mutex_lock(
+	struct mutex *mutex)
+{
+	CHECK(mutex == &inode.i_io_lock);
+	CHECK(io_locks_held == 0);
+	io_locks_held++;
+}
+
+int
+mutex_trylock(
+	struct mutex *mutex)
+{
+	mutex_lock(mutex);
+	return 1;
+}
+
+void
+mutex_unlock(
+	struct mutex *mutex)
+{
+	CHECK(mutex == &inode.i_io_lock);
+	CHECK(io_locks_held == 1);
+	io_locks_held--;
+}
+
+void
+hal_fatal(
+	const char *file,
+	int line,
+	const char *s)
+{
+	printf("FAIL: hal_fatal %s:%d: %s\n", file, line, s);
+	fflush(NULL);
+	abort();
+	for (;;)
+		;
+}
+
+/* The small services the write-back uses. */
+void *hal_pmem_to_kernel(hal_physaddr_t paddr) { return memory + paddr; }
+void *kern_malloc(size_t size) { return malloc(size); }
+void kern_free(void *pointer) { free(pointer); }
+void kern_logf(const char *format, ...) { (void)format; }
+uint64_t clock_ticks(void) { return 1; }
+uint64_t kern_ms_to_ticks(uint64_t milliseconds) { return milliseconds; }
+uint64_t kern_ticks_to_ms(uint64_t ticks) { return ticks; }
+uint64_t vm_object_next_generation(struct vm_object *owner) { return ++owner->generation; }
+unsigned vm_object_hash_index(const struct inode *target) { (void)target; return 0; }
+bool vm_object_registry_lock(void) { return false; }
+void vm_object_registry_unlock(bool enabled) { (void)enabled; }
+int vm_object_wait_resize(struct vm_object *owner) { (void)owner; return 0; }
+int vm_object_inode_unnamed(const struct inode *target) { (void)target; return 0; }
+int vm_object_mount_reserved(const struct vm_object *owner) { (void)owner; return 0; }
+void vm_object_prefetch_retire(struct vm_object_page *page) { (void)page; }
+void vm_object_page_isync_drop(struct vm_object_page *page) { (void)page; }
+int vm_object_range_has_wired_mapping(struct vm_object *owner, uint64_t start, uint64_t end) { (void)owner; (void)start; (void)end; return 0; }
+int vfs_clear_setid_on_writeback(struct inode *target) { (void)target; return 0; }
+void vfs_note_mapped_store(struct inode *target) { (void)target; }
+void vm_metadata_enter(void) { }
+void vm_metadata_leave(void) { }
+void inode_ref(struct inode *target) { (void)target; }
+void inode_release(struct inode *target) { (void)target; }
+void waitq_wake_all(struct wait_queue *queue) { (void)queue; }
+
+/* The page an invalidating sync takes out of the index. */
+void
+vm_object_free_page(
+	struct vm_object_page *page)
+{
+	CHECK((page->flags & VM_OBJECT_PAGE_DIRTY) == 0);
+}
+
+/* Every other function the included file may call. */
+int backing_mutation_begin_inode(struct inode *target, struct backing_mutation_guard *guard) { (void)target; (void)guard; unexpected(__func__); return 0; }
+void backing_mutation_end(struct backing_mutation_guard *guard) { (void)guard; unexpected(__func__); }
+int file_access_writable(int flags) { (void)flags; unexpected(__func__); return 0; }
+int file_close(struct file *file) { (void)file; unexpected(__func__); return 0; }
+int file_open_resolved_class(const struct path *resolved, int flags, struct file **result, int privileged) { (void)resolved; (void)flags; (void)result; (void)privileged; unexpected(__func__); return 0; }
+ssize_t file_pread_internal(struct file *file, void *buffer, size_t length, off_t offset, unsigned flags) { (void)file; (void)buffer; (void)length; (void)offset; (void)flags; unexpected(__func__); return 0; }
+struct inode *file_vm_inode(struct file *file) { (void)file; unexpected(__func__); return NULL; }
+int mutex_owned(struct mutex *mutex) { (void)mutex; unexpected(__func__); return 0; }
+struct vm_object_page *vm_object_alloc_page(struct vm_object *owner, off_t offset, int optional) { (void)owner; (void)offset; (void)optional; unexpected(__func__); return NULL; }
+int vm_object_cache_discard_inode(struct inode *target) { (void)target; unexpected(__func__); return 0; }
+int vm_object_cache_evict_one(struct mount *target) { (void)target; unexpected(__func__); return 0; }
+void vm_object_content_release_pages_locked(struct vm_object *owner, const struct vm_object_content *content) { (void)owner; (void)content; unexpected(__func__); }
+void vm_object_destroy(struct vm_object *owner) { (void)owner; unexpected(__func__); }
+struct vm_object_page *vm_object_find_page(struct vm_object *owner, off_t offset) { (void)owner; (void)offset; unexpected(__func__); return NULL; }
+int vm_object_get_shared_internal(struct file *file, struct vm_object **result, int cache_only) { (void)file; (void)result; (void)cache_only; unexpected(__func__); return 0; }
+void vm_object_page_index_insert(struct vm_object *owner, struct vm_object_page *page) { (void)owner; (void)page; unexpected(__func__); }
+void vm_object_release_page_storage(struct vm_object_page *page) { (void)page; unexpected(__func__); }
+int vm_object_wait_registry_transition(struct vm_object *owner, uint64_t sequence) { (void)owner; (void)sequence; unexpected(__func__); return 0; }
+uint64_t waitq_sequence(const struct wait_queue *queue) { (void)queue; unexpected(__func__); return 0; }
+int waitq_sleep(struct wait_queue *queue, struct spinlock *lock, uint64_t observed, uint64_t deadline, unsigned flags) { (void)queue; (void)lock; (void)observed; (void)deadline; (void)flags; unexpected(__func__); return 0; }
+
+/* Lays the object out again, every page dirty, over a volume that works. */
+static void
+setup(
+	int cache_writes)
+{
+	unsigned index;
+
+	/* The file system. */
+	kern_memset(&volume, 0, sizeof(volume));
+	kern_memset(&inode, 0, sizeof(inode));
+	kern_memset(&writer, 0, sizeof(writer));
+	inode.i_mount = &volume;
+	writer_ops.fsync = writer_fsync;
+	writer.f_ops = &writer_ops;
+
+	/* The object, published and unmapped. */
+	kern_memset(&object, 0, sizeof(object));
+	object.inode = &inode;
+	object.write_file = &writer;
+	object.logical_size = (off_t)TEST_PAGES * PAGE_SIZE;
+	object.registry_generation = 1;
+	object_registry_generation = 1;
+	refcount_init(&object.refs, 1);
+	shared_objects = &object;
+	object_hash[0] = &object;
+
+	/* Its pages, stored into through a mapping that is gone. */
+	for (index = 0; index < TEST_PAGES; index++) {
+		kern_memset(&pages[index], 0, sizeof(pages[index]));
+		pages[index].owner = &object;
+		pages[index].offset = (off_t)index * PAGE_SIZE;
+		pages[index].pmem.paddr = (hal_physaddr_t)index * PAGE_SIZE;
+		pages[index].pmem.size = PAGE_SIZE;
+		resident[index] = &pages[index];
+		vm_object_page_store_mark(&pages[index]);
+		page_written[index] = 0;
+	}
+
+	/* The volume, and what is counted. */
+	write_error = 0;
+	fail_low = 0;
+	fail_high = TEST_PAGES;
+	barrier_error = 0;
+	writes = 0;
+	barriers = 0;
+	file_failures = 0;
+	mount_failures = 0;
+	last_failure = 0;
+	page_io = cache_writes;
+}
+
+/* Counts the dirty pages in a range, and checks that no page is left in use. */
+static unsigned
+dirty_pages(
+	unsigned first,
+	unsigned end)
+{
+	unsigned index;
+	unsigned count;
+
+	CHECK(locks_held == 0);
+	CHECK(io_locks_held == 0);
+	CHECK(object.active_operations == 0);
+	count = 0;
+	for (index = first; index < end; index++) {
+		CHECK((pages[index].flags & (VM_OBJECT_PAGE_BUSY | VM_OBJECT_PAGE_WRITEBACK |
+		    VM_OBJECT_PAGE_WRITE_FAILED)) == 0);
+		if ((pages[index].flags & VM_OBJECT_PAGE_DIRTY) != 0)
+			count++;
+	}
+	return count;
+}
+
+static int
+sync_mount(void)
+{
+	return vm_object_sync_mount_buffer(&volume, staging, sizeof(staging));
+}
+
+/* A volume that stopped: one sync gives every page up and says so, and the next has nothing to fail for. */
+static void
+test_stopped(
+	int cache_writes)
+{
+	setup(cache_writes);
+	write_error = EROFS;
+	barrier_error = EROFS;
+
+	CHECK(sync_mount() == EROFS);
+	CHECK(dirty_pages(0, TEST_PAGES) == 0);
+	CHECK(object.dirty_pages == NULL);
+	CHECK(writes == 1);
+	CHECK(file_failures == 1);
+	CHECK(mount_failures == 1);
+	CHECK(last_failure == EROFS);
+
+	/* The object still carries the failure, and lets it go for the mount. */
+	CHECK(object.writeback_error == EROFS);
+	CHECK(sync_mount() == 0);
+	CHECK(object.writeback_error == 0);
+	CHECK(writes == 1);
+	CHECK(mount_failures == 1);
+
+	/* The next one has nothing to do at all. */
+	barriers = 0;
+	CHECK(sync_mount() == 0);
+	CHECK(barriers == 0);
+}
+
+/* A volume that stops in the middle of a sync: what it took and what it did not are both let go. */
+static void
+test_stops_midway(void)
+{
+	setup(0);
+	write_error = EROFS;
+	fail_low = 2U * BATCH_PAGES;
+	barrier_error = EROFS;
+
+	CHECK(sync_mount() == EROFS);
+	CHECK(writes == 3);
+	CHECK(dirty_pages(0, TEST_PAGES) == 0);
+	CHECK(sync_mount() == 0);
+
+	/* The bytes that got there were written once. */
+	CHECK(page_written[0] == 1);
+	CHECK(page_written[2U * BATCH_PAGES] == 0);
+}
+
+/* A volume that stops after the writes, before the barrier: the sync may not call them durable. */
+static void
+test_stops_at_barrier(void)
+{
+	setup(0);
+	barrier_error = EROFS;
+
+	CHECK(sync_mount() == EROFS);
+	CHECK(mount_failures == 1);
+	CHECK(dirty_pages(0, TEST_PAGES) == 0);
+	CHECK(sync_mount() == 0);
+}
+
+/* The sync of a file goes on reporting that its volume stopped, and does not keep the mount from ending. */
+static void
+test_stopped_file_sync(void)
+{
+	setup(0);
+	write_error = EROFS;
+	barrier_error = EROFS;
+
+	CHECK(vm_object_sync_inode_buffer(&inode, staging, sizeof(staging)) == EROFS);
+	CHECK(dirty_pages(0, TEST_PAGES) == 0);
+	CHECK(vm_object_sync_inode_buffer(&inode, staging, sizeof(staging)) == EROFS);
+	CHECK(vm_object_sync_range(&object, 0, PAGE_SIZE, MS_SYNC) == EROFS);
+	CHECK(object.writeback_error == EROFS);
+	CHECK(sync_mount() == 0);
+	CHECK(object.writeback_error == 0);
+}
+
+/* The sync of a range of a stopped volume gives up the pages of the range only. */
+static void
+test_stopped_range(void)
+{
+	setup(0);
+	write_error = EROFS;
+	barrier_error = EROFS;
+
+	CHECK(vm_object_sync_range(&object, 0, 3U * PAGE_SIZE, MS_SYNC) == EROFS);
+	CHECK(dirty_pages(0, 3) == 0);
+	CHECK(dirty_pages(3, TEST_PAGES) == TEST_PAGES - 3U);
+	CHECK(sync_mount() == EROFS);
+	CHECK(dirty_pages(0, TEST_PAGES) == 0);
+	CHECK(sync_mount() == 0);
+}
+
+/* The background writer gives them up as well, and records it for the next sync to report. */
+static void
+test_stopped_background(void)
+{
+	setup(1);
+	write_error = EROFS;
+	barrier_error = EROFS;
+
+	CHECK(vm_object_writeback_mount(&volume, staging, sizeof(staging)) == EROFS);
+	CHECK(dirty_pages(0, TEST_PAGES) == 0);
+	CHECK(mount_failures == 1);
+	CHECK(file_failures == 1);
+	CHECK(sync_mount() == 0);
+	CHECK(vm_object_writeback_mount(&volume, staging, sizeof(staging)) == 0);
+}
+
+/* A clean page an invalidating sync takes on a stopped volume counts no failure. */
+static void
+test_stopped_clean_page(void)
+{
+	setup(0);
+	locks_held++;
+	vm_object_clear_page_dirty_locked(&pages[5]);
+	locks_held--;
+	write_error = EROFS;
+	barrier_error = EROFS;
+
+	CHECK(vm_object_sync_range(&object, 0, SIZE_MAX, MS_SYNC | MS_INVALIDATE) == EROFS);
+	CHECK(dirty_pages(0, TEST_PAGES) == 0);
+	CHECK(pages[5].write_failures == 0);
+	CHECK(pages[4].write_failures == 0);
+}
+
+/* Any other failure keeps the pages for the tries, and a medium that comes back gets every byte. */
+static void
+test_comes_back(
+	int error)
+{
+	unsigned index;
+
+	setup(0);
+	write_error = error;
+	CHECK(sync_mount() == error);
+	CHECK(dirty_pages(0, TEST_PAGES) == TEST_PAGES);
+	CHECK(sync_mount() == error);
+	CHECK(dirty_pages(0, TEST_PAGES) == TEST_PAGES);
+	CHECK(mount_failures == 2);
+
+	/* The medium works again. */
+	write_error = 0;
+	CHECK(sync_mount() == 0);
+	CHECK(dirty_pages(0, TEST_PAGES) == 0);
+	CHECK(object.writeback_error == 0);
+	for (index = 0; index < TEST_PAGES; index++) {
+		CHECK(page_written[index] == 1);
+		CHECK(pages[index].write_failures == 0);
+	}
+}
+
+/* A run that keeps failing is given up alone, at the third try. */
+static void
+test_bad_run(
+	int error)
+{
+	setup(0);
+	write_error = error;
+	fail_high = 1;
+	CHECK(sync_mount() == error);
+	CHECK(sync_mount() == error);
+	CHECK(dirty_pages(0, TEST_PAGES) == TEST_PAGES);
+	CHECK(sync_mount() == error);
+	CHECK(dirty_pages(0, BATCH_PAGES) == 0);
+	CHECK(dirty_pages(BATCH_PAGES, TEST_PAGES) == TEST_PAGES - BATCH_PAGES);
+	CHECK(sync_mount() == 0);
+	CHECK(dirty_pages(0, TEST_PAGES) == 0);
+	CHECK(page_written[0] == 0);
+	CHECK(page_written[BATCH_PAGES] == 1);
+}
+
+/* A failure that passes gives nothing up, however often it comes. */
+static void
+test_passing(
+	int error)
+{
+	unsigned round;
+
+	setup(0);
+	write_error = error;
+	for (round = 0; round < 8; round++) {
+		CHECK(sync_mount() == error);
+		CHECK(dirty_pages(0, TEST_PAGES) == TEST_PAGES);
+	}
+	write_error = 0;
+	CHECK(sync_mount() == 0);
+	CHECK(dirty_pages(0, TEST_PAGES) == 0);
+}
+
+/* A barrier that fails for another reason keeps the pages, and the failure of what was given up. */
+static void
+test_barrier_fails(void)
+{
+	unsigned index;
+
+	setup(0);
+	barrier_error = EIO;
+	CHECK(sync_mount() == EIO);
+	CHECK(dirty_pages(0, TEST_PAGES) == TEST_PAGES);
+	CHECK(sync_mount() == EIO);
+	barrier_error = 0;
+	CHECK(sync_mount() == 0);
+	CHECK(dirty_pages(0, TEST_PAGES) == 0);
+
+	/* With nothing left to write, a device that does not flush is still told. */
+	setup(0);
+	locks_held++;
+	for (index = 0; index < TEST_PAGES; index++)
+		vm_object_clear_page_dirty_locked(&pages[index]);
+	locks_held--;
+	object.writeback_error = EIO;
+	barrier_error = EIO;
+	CHECK(sync_mount() == EIO);
+	CHECK(object.writeback_error == EIO);
+	barrier_error = 0;
+	CHECK(sync_mount() == 0);
+	CHECK(object.writeback_error == 0);
+}
+
+int
+main(void)
+{
+	/* A volume that takes no writes any more. */
+	test_stopped(0);
+	test_stopped(1);
+	test_stops_midway();
+	test_stops_at_barrier();
+	test_stopped_file_sync();
+	test_stopped_range();
+	test_stopped_background();
+	test_stopped_clean_page();
+
+	/* A medium that may still take them. */
+	test_comes_back(EIO);
+	test_comes_back(ENOSPC);
+	test_bad_run(EIO);
+	test_bad_run(ENOSPC);
+	test_passing(ENXIO);
+	test_passing(ETIMEDOUT);
+	test_passing(ENOMEM);
+	test_barrier_fails();
+
+	printf("vm-object-sync-host-test: PASS\n");
+	return 0;
+}

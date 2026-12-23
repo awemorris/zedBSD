@@ -259,7 +259,7 @@ int vm_object_cache_read_missing(struct vm_object *object, off_t offset, void *b
 /* How many requests one read of object pages keeps in flight at once. */
 #define VM_OBJECT_IO_READ_DEPTH	8U
 
-/* How many write-backs of a dirty page fail in a row before it is let go clean. */
+/* How many write-backs of a dirty page fail in a row before it is let go clean; one is enough on a volume that takes no writes any more. */
 #define VM_OBJECT_WRITE_FAILURES_MAX	3U
 
 /* How many requests one write-back of object pages keeps in flight at once. */

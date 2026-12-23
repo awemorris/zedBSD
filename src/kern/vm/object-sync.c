@@ -59,11 +59,14 @@ extern void cache_memory_get_stats(struct cache_memory_stats *) __attribute__((w
 
 /*
  * Internal sync flags, above the msync() flags: no durability barrier after
- * the writes (a journal that orders the data before its own commit), and
- * no wait for the inode's I/O lock or a transaction (EBUSY instead).
+ * the writes (a journal that orders the data before its own commit), no
+ * wait for the inode's I/O lock or a transaction (EBUSY instead), and a
+ * caller that learns of an earlier failure from the mount's own record (a
+ * mount's sync), so that the object need not hold it back for that caller.
  */
 #define VM_OBJECT_SYNC_NO_BARRIER	0x10000000
 #define VM_OBJECT_SYNC_TRY		0x20000000
+#define VM_OBJECT_SYNC_RECORDED		0x40000000
 
 /* How many pages a pass passes over under one hold of the object lock. */
 #define VM_OBJECT_SYNC_SKIP_RUN		256U
@@ -778,7 +781,7 @@ vm_object_sync_mount_buffer(
 	int error;
 
 	/* Writes every object back, each made durable on its own. */
-	error = sync_mount_pass(mount, scratch, capacity, MS_SYNC, NULL);
+	error = sync_mount_pass(mount, scratch, capacity, MS_SYNC | VM_OBJECT_SYNC_RECORDED, NULL);
 
 	/* Reports whether every captured owner reached its durability boundary. */
 	if (error != 0)
@@ -1250,6 +1253,8 @@ vm_object_sync_range_buffer(
 	int dirty;
 	int barrier;
 	int try_lock;
+	int recorded;
+	int given_up;
 	int lean;
 	int store_mapped;
 	int yield;
@@ -1285,7 +1290,8 @@ vm_object_sync_range_buffer(
 	/* Takes the internal flags off the msync() ones. */
 	barrier = (flags & VM_OBJECT_SYNC_NO_BARRIER) == 0;
 	try_lock = (flags & VM_OBJECT_SYNC_TRY) != 0;
-	flags &= ~(VM_OBJECT_SYNC_NO_BARRIER | VM_OBJECT_SYNC_TRY);
+	recorded = (flags & VM_OBJECT_SYNC_RECORDED) != 0;
+	flags &= ~(VM_OBJECT_SYNC_NO_BARRIER | VM_OBJECT_SYNC_TRY | VM_OBJECT_SYNC_RECORDED);
 
 	/* Rejects a call that names no object to sync. */
 	if (object == NULL)
@@ -1663,10 +1669,17 @@ vm_object_sync_range_buffer(
 						capacity);
 	}
 
-	/* Notes an earlier failure the object is still carrying. */
+	/*
+	 * Notes an earlier failure the object is still carrying, and whether it
+	 * is all that is left: the bytes it was about were given up, and there
+	 * are no others to write.
+	 */
 	irq = spin_lock_irqsave(&object->lock);
 
 	retry_writeback = object->writeback_error != 0;
+	given_up = 0;
+	if (!selected_write && object->dirty_pages == NULL)
+		given_up = 1;
 
 	spin_unlock_irqrestore(&object->lock, irq);
 
@@ -1694,6 +1707,15 @@ vm_object_sync_range_buffer(
 			/* Neither offers one, so the pass is already durable. */
 			error = 0;
 		}
+
+		/*
+		 * A volume that takes no writes any more refuses its barrier
+		 * for good.  An object with nothing left to write lets its old
+		 * failure go here, or its mount could never be unmounted; the
+		 * caller finds the failure in the mount's record.
+		 */
+		if (error == EROFS && recorded && given_up)
+			error = 0;
 
 		if (error != 0)
 			first_error = error;
@@ -1740,6 +1762,19 @@ vm_object_sync_range_buffer(
 		    page->dirty_generation == page->write_dirty_generation) {
 			vm_object_clear_page_dirty_locked(page);
 			page->write_failures = 0;
+		}
+
+		/*
+		 * A volume that stopped taking writes (EROFS) takes none until
+		 * it is mounted again, and that forgets this cache.  Trying
+		 * again cannot save the bytes, and a run given up at a time
+		 * would keep the volume from being unmounted for as many syncs
+		 * as there are runs, so every page of the pass is at its last
+		 * failure.
+		 */
+		if (first_error == EROFS && (page->flags & VM_OBJECT_PAGE_DIRTY) != 0) {
+			page->flags |= VM_OBJECT_PAGE_WRITE_FAILED;
+			page->write_failures = VM_OBJECT_WRITE_FAILURES_MAX;
 		}
 
 		/*
@@ -1855,9 +1890,9 @@ vm_object_sync_range_buffer(
 
 	/* Tells of the bytes given up. */
 	if (dropped != 0)
-		kern_logf("vm: %u dirty pages of inode %llu given up after %u failed writes (error %d)\n",
+		kern_logf("vm: %u dirty pages of inode %llu given up, as they could not be written (error %d)\n",
 		    dropped, object->inode != NULL ? (unsigned long long)object->inode->i_ino : 0ULL,
-		    VM_OBJECT_WRITE_FAILURES_MAX, first_error);
+		    first_error);
 
 	/* Frees the retired pages and releases the inode. */
 	while (retired != NULL) {
