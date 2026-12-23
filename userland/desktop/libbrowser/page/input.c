@@ -2210,6 +2210,7 @@ page_paint_scroll_shown(
 	const struct layout_tree *tree,
 	const struct dom_document *document)
 {
+	const struct layout_box *around[LAYOUT_CLIP_DEPTH];
 	struct page_scroll_state state;
 	const struct layout_box *box;
 	struct dom_node *node;
@@ -2226,6 +2227,9 @@ page_paint_scroll_shown(
 	uint32_t pin;
 	int user_x;
 	int user_y;
+	int index;
+	int clips;
+	int own;
 	int across;
 	int down;
 	int error;
@@ -2236,6 +2240,8 @@ page_paint_scroll_shown(
 		return 0;
 	box = NULL;
 	pin = 0;
+	clips = 0;
+	own = 0;
 	if (node->type == DOM_ELEMENT) {
 		/* An element with a box that the person still scrolls: its padding box. */
 		if (!dom_is_connected(node) || !page_user_scroll_range(tree, (const struct dom_element *)node, &state))
@@ -2248,6 +2254,10 @@ page_paint_scroll_shown(
 		width = layout_from_px((float)state.width);
 		height = layout_from_px((float)state.height);
 		pin = layout_pin_of(tree, box);
+
+		/* Cut as its content is: by the clipping boxes around it that it does not get out of (nearest first), and its own padding box. */
+		clips = layout_layer_clips(box, around, LAYOUT_CLIP_DEPTH);
+		own = layout_clips(box);
 	} else if (node == &document->node && document != page->document) {
 		/* An iframe's document: the viewport, in the document's coordinates the frame's list is in. */
 		memset(&state, 0, sizeof(state));
@@ -2270,6 +2280,16 @@ page_paint_scroll_shown(
 		return 0;
 	}
 
+	/* The clips, the outermost first, each moved as its box is. */
+	error = 0;
+	for (index = clips; error == 0 && index > 0; index--)
+		error = paint_add_box_clip(list, tree, around[index - 1]);
+	if (error == 0 && own)
+		error = paint_add_box_clip(list, tree, box);
+	if (error != 0)
+		return error;
+	clips += own;
+
 	/* Along each axis it scrolls on, a thumb next to the end of the other axis's. */
 	gap = INPUT_SCROLL_SHOWN_GAP * LAYOUT_UNIT;
 	thin = INPUT_SCROLL_SHOWN_THIN * LAYOUT_UNIT;
@@ -2287,11 +2307,13 @@ page_paint_scroll_shown(
 		if (input_scroll_thumb(track, state.width, state.x, state.low_x, state.high_x, &at, &length))
 			error = paint_add_round_rect(list, left + gap + at, top + height - gap - thin, length, thin, thin / 2, INPUT_SCROLL_SHOWN_COLOR);
 	}
+
+	/* The thumbs move as the box of the scroller does, and the clips end. */
+	paint_pin_items(list, first, pin);
+	for (index = 0; error == 0 && index < clips; index++)
+		error = paint_add_unclip(list, pin);
 	if (error != 0)
 		return error;
-
-	/* The thumbs move as the box of the scroller does. */
-	paint_pin_items(list, first, pin);
 
 	/* Succeeded: the place is drawn over the document. */
 	return 0;
