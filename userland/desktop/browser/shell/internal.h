@@ -30,11 +30,11 @@
 /* The code of the diagnostic clock's tick (KL_APP_POST, latency.c): how long the window's thread took to take it. */
 #define SHELL_POST_TICK		2U
 
-/* The code of the event a security key's operation posts to the application (KL_APP_POST): it has an event to take. */
+/* The code of the event a security key's operation posts to the application (KL_APP_POST): it may have ended. */
 #define SHELL_POST_KEY		3U
 
-/* How many requests for a security key wait at once. */
-#define SHELL_KEYS_MAX		8U
+/* How many requests for a security key a window has at once: as many as libkeiland takes. */
+#define SHELL_KEYS_MAX		KL_SECURITY_KEY_OPERATIONS_MAX
 
 /*
  * The code of the window's input (KL_WINDOW_POST) by which the drawing
@@ -756,7 +756,7 @@ void shell_mail_close(struct shell_mail *mail, struct shell_titlebar *titlebar);
 
 /* The requests for a security key (security-key.c). */
 void shell_keys_open(struct shell_keys *keys, struct kl_app *app);
-void shell_keys_start(struct shell_keys *keys, struct browser_view *view, const struct browser_authenticator_request *request);
+void shell_keys_start(struct shell_keys *keys, struct kl_window *window, struct browser_view *view, const struct browser_authenticator_request *request);
 void shell_keys_round(struct shell_keys *keys);
 void shell_keys_close(struct shell_keys *keys);
 enum browser_authenticator_status shell_keys_status(unsigned error);

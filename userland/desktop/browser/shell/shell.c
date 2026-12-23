@@ -511,7 +511,7 @@ shell_window_create(
 	callbacks.context = state;
 
 	/* A page sees WebAuthn only where the system has security keys to offer. */
-	if ((kl_security_key_capabilities() & KL_SECURITY_KEY_USB) != 0U)
+	if ((kl_security_key_capabilities(program->app) & KL_SECURITY_KEY_AVAILABLE) != 0U)
 		callbacks.authenticate = shell_authenticate;
 	memset(&view_options, 0, sizeof(view_options));
 	view_options.version = BROWSER_API_VERSION;
@@ -2768,7 +2768,7 @@ shell_field(
 	shell_show_state(state);
 }
 
-/* The view's callback: a page asks for a security key; the request is carried out by libkeiland and answered in the main loop. */
+/* The view's callback: a page asks for a security key; the system carries the request out over the window, and the main loop answers. */
 static void
 shell_authenticate(
 	void *context,
@@ -2779,7 +2779,7 @@ shell_authenticate(
 
 	/* The request, or the end of one. */
 	state = context;
-	shell_keys_start(&state->keys, view, request);
+	shell_keys_start(&state->keys, state->window.kui, view, request);
 }
 
 /* Reports a string the view published, or "" before it published one. */
