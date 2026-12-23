@@ -43,6 +43,7 @@ static char asked_path[VOLUMED_PATH_MAX];
 static uint64_t now;
 
 static int release(const char *path);
+static int release_first(const char *path);
 static void empty(void);
 static void check_decide(void);
 static void check_busy_then_free(void);
@@ -51,6 +52,8 @@ static void check_same_path(void);
 static void check_full(void);
 static void check_later_path(void);
 static void check_slow(void);
+static void check_new_path(void);
+static void check_gap(void);
 
 /*
  * Runs every check.
@@ -69,6 +72,8 @@ main(
 	check_full();
 	check_later_path();
 	check_slow();
+	check_new_path();
+	check_gap();
 
 	/* A failed check fails the run. */
 	if (failures != 0U) {
@@ -89,6 +94,23 @@ release(
 	asked++;
 	(void)snprintf(asked_path, sizeof(asked_path), "%s", path);
 	return answer;
+}
+
+/* Plays a forced unmount that passes for /media/a only. */
+static int
+release_first(
+	const char *path)
+{
+	int same;
+
+	asked++;
+	(void)snprintf(asked_path, sizeof(asked_path), "%s", path);
+	same = strcmp(path, "/media/a");
+	if (same == 0)
+		return 0;
+
+	/* Every other one is in use. */
+	return EBUSY;
 }
 
 /* Lets every kept path go, so that the next check starts with an empty table. */
@@ -280,5 +302,62 @@ check_slow(void)
 	/* A table that was emptied starts over with the short time. */
 	CHECK(volumed_lost_keep("/media/a", now) == 0);
 	CHECK(volumed_lost_due() == now + 5000U);
+	empty();
+}
+
+/* A new path brings the short time back, within five seconds; a kept one does not. */
+static void
+check_new_path(void)
+{
+	unsigned round;
+
+	/* The one path, tried until the long time is in use. */
+	CHECK(volumed_lost_keep("/media/a", now) == 0);
+	answer = EBUSY;
+	for (round = 0U; round < 12U; round++) {
+		now = volumed_lost_due();
+		volumed_lost_retry(now, release);
+	}
+	CHECK(volumed_lost_due() == now + 60000U);
+
+	/* The same path again changes nothing. */
+	CHECK(volumed_lost_keep("/media/a", now + 1000U) == 0);
+	CHECK(volumed_lost_due() == now + 60000U);
+
+	/* Another path is tried five seconds after it was added. */
+	CHECK(volumed_lost_keep("/media/b", now + 1000U) == 0);
+	CHECK(volumed_lost_due() == now + 6000U);
+
+	/* The short tries are counted again from the start. */
+	for (round = 0U; round < 11U; round++) {
+		now = volumed_lost_due();
+		volumed_lost_retry(now, release);
+		CHECK(volumed_lost_due() == now + 5000U);
+	}
+
+	/* Their twelfth leaves the long time again. */
+	now = volumed_lost_due();
+	volumed_lost_retry(now, release);
+	CHECK(volumed_lost_due() == now + 60000U);
+	empty();
+}
+
+/* One path leaves from the front, and the other is still asked for by its own name. */
+static void
+check_gap(void)
+{
+	CHECK(volumed_lost_keep("/media/a", now) == 0);
+	CHECK(volumed_lost_keep("/media/b", now) == 0);
+	now += 5000U;
+	volumed_lost_retry(now, release_first);
+	CHECK(asked == 2U);
+	CHECK(strcmp(asked_path, "/media/b") == 0);
+
+	/* Only the second is left. */
+	now += 5000U;
+	volumed_lost_retry(now, release_first);
+	CHECK(asked == 3U);
+	CHECK(strcmp(asked_path, "/media/b") == 0);
+	CHECK(volumed_lost_due() != 0U);
 	empty();
 }

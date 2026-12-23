@@ -40,7 +40,7 @@ static unsigned lost_count;
 /* When the next try comes, meaningful while lost_count is not 0. */
 static uint64_t lost_due;
 
-/* The tries made since the table last became non-empty, counted up to the quick ones. */
+/* The tries made since a folder was last added, counted up to the quick ones. */
 static unsigned lost_tries;
 
 /*
@@ -87,6 +87,7 @@ volumed_lost_keep(
 	const char *path,
 	uint64_t now)
 {
+	uint64_t due;
 	unsigned index;
 	int same;
 
@@ -101,11 +102,11 @@ volumed_lost_keep(
 	if (lost_count >= VOLUMED_VOLUMES_MAX)
 		return ENOSPC;
 
-	/* The first one starts the short tries; a later one does not put off the try that is due. */
-	if (lost_count == 0U) {
-		lost_tries = 0U;
-		lost_due = now + VOLUMED_LOST_QUICK_MS;
-	}
+	/* A new one starts the short tries over; it brings the next try forward and never puts it off. */
+	due = now + VOLUMED_LOST_QUICK_MS;
+	if (lost_count == 0U || due < lost_due)
+		lost_due = due;
+	lost_tries = 0U;
 
 	/* Kept. */
 	(void)snprintf(lost_paths[lost_count], sizeof(lost_paths[lost_count]), "%s", path);

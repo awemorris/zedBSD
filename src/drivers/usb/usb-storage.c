@@ -2599,7 +2599,7 @@ storage_detach(
 			force = 0;
 			if ((flags & DRV_USB_DETACH_FORCE) != 0U)
 				force = 1;
-			step = storage_removal_decide(revoked, error, force);
+			step = storage_removal_decide(error, force);
 			if (step == STORAGE_REMOVAL_REVOKE)
 				disk_media_gone(storage->disk);
 			if (step != STORAGE_REMOVAL_DESTROY)

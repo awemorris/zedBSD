@@ -662,6 +662,7 @@ volumed_merge(
 	struct volumed_volume *volume;
 	unsigned index;
 	unsigned changed;
+	unsigned forced;
 	int gone;
 	char line[VOLUMED_LINE_MAX];
 
@@ -698,8 +699,12 @@ volumed_merge(
 			continue;
 		}
 
+		/* A mounted one goes by force; remembered here, for the tidy clears the path. */
+		forced = 0U;
+		if (volume->path[0] != '\0')
+			forced = 1U;
+
 		/* Tidied; one whose mount cannot be taken down yet stays for the next look. */
-		volumed_log("VOLUMED REMOVE id=%s forced=%u\n", volume->id, volume->path[0] != '\0');
 		gone = volumed_tidy(volume);
 		if (gone == 0) {
 			index++;
@@ -707,6 +712,7 @@ volumed_merge(
 		}
 
 		/* Told and taken off the list. */
+		volumed_log("VOLUMED REMOVE id=%s forced=%u\n", volume->id, forced);
 		(void)snprintf(line, sizeof(line), "GONE id=%s", volume->id);
 		volumed_broadcast(line);
 		volumed_volume_count--;
@@ -1045,10 +1051,8 @@ volumed_tidy(
 	if (volume->path[0] == '\0')
 		return 1;
 
-	/* By force: the disk is gone.  A failure is told, for the folder then stays. */
+	/* By force: the disk is gone. */
 	error = volumed_unmount(volume->path);
-	if (error != 0)
-		volumed_log("VOLUMED TIDY path=%s unmount=%d\n", volume->path, error);
 
 	/* EINVAL also means that the kernel has not closed the medium yet; the mount table tells. */
 	mounted = 0;
@@ -1057,8 +1061,14 @@ volumed_tidy(
 	step = volumed_tidy_decide(error, mounted);
 
 	/* The path is kept for the scan that the medium's own going brings. */
-	if (step == VOLUMED_TIDY_KEEP)
+	if (step == VOLUMED_TIDY_KEEP) {
+		volumed_log("VOLUMED TIDY id=%s path=%s still mounted, kept for the next scan unmount=%d\n", volume->id, volume->path, error);
 		return 0;
+	}
+
+	/* A failure is told, for the folder then stays. */
+	if (error != 0)
+		volumed_log("VOLUMED TIDY path=%s unmount=%d\n", volume->path, error);
 
 	/* A mount in use is tried again from the table; a full table forgets it, the folder with it. */
 	if (step == VOLUMED_TIDY_RETRY) {

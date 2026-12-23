@@ -36,13 +36,11 @@ enum storage_removal_step {
 };
 
 /*
- * Decides the next step from whether the medium was already revoked, what
- * removing (or retiring) the disk answered, and whether the device is going
- * away (DRV_USB_DETACH_FORCE).
+ * Decides the next step from what removing (or retiring) the disk answered and
+ * whether the device is going away (DRV_USB_DETACH_FORCE).
  */
 static inline enum storage_removal_step
 storage_removal_decide(
-	int revoked,
 	int error,
 	int force)
 {
@@ -50,10 +48,7 @@ storage_removal_decide(
 	if (error == 0)
 		return STORAGE_REMOVAL_DESTROY;
 
-	/* A medium revoked earlier may not have been told yet, so it does not change the answer. */
-	(void)revoked;
-
-	/* In use and the device gone: revoke the medium and tell it. */
+	/* In use and the device gone: revoke the medium and tell it, also when it was revoked before. */
 	if (error == EBUSY && force)
 		return STORAGE_REMOVAL_REVOKE;
 
