@@ -5066,10 +5066,101 @@ done:
 }
 
 /*
+ * Writes three components of a background's position: two keywords, one of them with its offset after it, the
+ * horizontal keyword and its offset first.  *known is cleared for components that are not so.
+ */
+static int
+shape_write_three(
+	struct wb_units *out,
+	const struct shape_item *items,
+	int *known)
+{
+	const struct shape_item *edge[2];
+	const struct shape_item *offset[2];
+	const struct shape_item *swap;
+	size_t index;
+	size_t pair;
+	int error;
+
+	/* Each keyword, and the offset after it (center takes none). */
+	index = 0;
+	for (pair = 0; pair < 2U; pair++) {
+		if (index >= 3U || (items[index].kind != SHAPE_HORIZONTAL && items[index].kind != SHAPE_VERTICAL &&
+		    items[index].kind != SHAPE_CENTER)) {
+			*known = 0;
+			return 0;
+		}
+		edge[pair] = &items[index++];
+		offset[pair] = NULL;
+		if (index < 3U && items[index].kind == SHAPE_VALUE) {
+			if (edge[pair]->kind == SHAPE_CENTER) {
+				*known = 0;
+				return 0;
+			}
+			offset[pair] = &items[index++];
+		}
+	}
+	if (index != 3U) {
+		*known = 0;
+		return 0;
+	}
+
+	/* The vertical pair goes last: one naming top or bottom, or center before a horizontal one. */
+	if (edge[0]->kind == SHAPE_VERTICAL || (edge[0]->kind == SHAPE_CENTER && edge[1]->kind == SHAPE_HORIZONTAL)) {
+		swap = edge[0];
+		edge[0] = edge[1];
+		edge[1] = swap;
+		swap = offset[0];
+		offset[0] = offset[1];
+		offset[1] = swap;
+	}
+	if (edge[0]->kind == SHAPE_VERTICAL || edge[1]->kind == SHAPE_HORIZONTAL) {
+		*known = 0;
+		return 0;
+	}
+	error = 0;
+	for (pair = 0; pair < 2U && error == 0; pair++) {
+		if (pair != 0)
+			error = shape_put(out, " ");
+		if (error == 0)
+			error = shape_put(out, edge[pair]->text);
+		if (error == 0 && offset[pair] != NULL)
+			error = shape_put(out, " ");
+		if (error == 0 && offset[pair] != NULL)
+			error = shape_put(out, offset[pair]->text);
+	}
+	return error;
+}
+
+/* Writes one layer of a background's or a mask's position: one, two or four components as a shape's, or three. */
+static int
+shape_write_layer(
+	const uint16_t *units,
+	const struct css_token *tokens,
+	size_t start,
+	size_t end,
+	struct wb_units *out,
+	int *known)
+{
+	struct shape_item items[SHAPE_ITEMS];
+	size_t count;
+
+	if (!shape_collect(units, tokens, start, end, 0, items, &count) || count == 0) {
+		*known = 0;
+		return 0;
+	}
+	if (count == 3U)
+		return shape_write_three(out, items, known);
+	return shape_write_position(out, items, count, known);
+}
+
+/*
  * Writes the position the tokens between two indexes make (an offset-position, an offset-anchor, an object-position,
- * a transform-origin or the start of a ray) in the canonical form of a basic shape's center: both parts, the
- * horizontal one first.  With depth, a third component is a transform-origin's depth, written after them.  *known is
- * cleared for a position it does not know, which the caller keeps as written.
+ * a transform-origin, the start of a ray, or a background's or a mask's position) in the canonical form of a basic
+ * shape's center: both parts, the horizontal one first.  third says what three components are: none
+ * (CSS_POSITION_PLAIN), two parts and a transform-origin's depth written after them (CSS_POSITION_DEPTH), or two
+ * keywords and one offset in each layer of a list separated by commas (CSS_POSITION_LAYERS).  *known is cleared for
+ * a position it does not know, which the caller keeps as written.
  */
 int
 css_position_canonical(
@@ -5077,19 +5168,41 @@ css_position_canonical(
 	const struct css_token *tokens,
 	size_t start,
 	size_t end,
-	int depth,
+	int third,
 	struct wb_units *out,
 	int *known)
 {
 	struct shape_item items[SHAPE_ITEMS];
 	size_t count;
+	size_t layer;
+	size_t stop;
 	int error;
+
+	/* A list: each layer in turn, a comma and a space between them (a function's commas are its own). */
+	if (third == CSS_POSITION_LAYERS) {
+		layer = start;
+		for (stop = start; stop < end; stop++) {
+			if (tokens[stop].type == CSS_TOKEN_FUNCTION || tokens[stop].type == CSS_TOKEN_OPEN_PAREN) {
+				stop += values_function_length(&tokens[stop], end - stop) - 1U;
+				continue;
+			}
+			if (tokens[stop].type != CSS_TOKEN_COMMA)
+				continue;
+			error = shape_write_layer(units, tokens, layer, stop, out, known);
+			if (error == 0 && *known)
+				error = shape_put(out, ", ");
+			if (error != 0 || !*known)
+				return error;
+			layer = stop + 1U;
+		}
+		return shape_write_layer(units, tokens, layer, end, out, known);
+	}
 
 	if (!shape_collect(units, tokens, start, end, 0, items, &count) || count == 0) {
 		*known = 0;
 		return 0;
 	}
-	if (!depth || count != 3U)
+	if (third != CSS_POSITION_DEPTH || count != 3U)
 		return shape_write_position(out, items, count, known);
 
 	/* The two parts of the position, then the depth. */
