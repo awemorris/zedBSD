@@ -28,13 +28,24 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include <drivers/mmc/sdhci.h>
 
-/* The disk flag and the statistics kind the driver sets. */
+/* The disk flags and the statistics kind the driver sets. */
 #define DISK_REMOVABLE 0x1U
+#define DISK_PAGE_VECTOR 0x2U
 #define DISK_STATS_KIND_SDMMC 3
+
+/* The page size of a request given as pages, which this test does not send. */
+#define KERN_PAGE_SIZE 4096U
+
+/* The kernel's C functions the driver uses are the host's. */
+#define kern_malloc malloc
+#define kern_free free
+#define kern_memcmp memcmp
+#define kern_memcpy memcpy
 #define LOCK_RANK_DISK 1
 
 /* The fake card's capacity in blocks. */
@@ -47,7 +58,8 @@
 /* The most commands one test records. */
 #define LOG_MAX 512U
 
-/* The interrupt status bit the fake sets for a data time-out. */
+/* The interrupt status bits the fake sets for a command and a data time-out. */
+#define FAKE_COMMAND_TIMEOUT_ERROR 0x00010000U
 #define FAKE_DATA_TIMEOUT_ERROR 0x00100000U
 
 /* The kinds of request the driver serves. */
@@ -82,6 +94,7 @@ struct disk {
 struct bio {
 	enum bio_op b_op;
 	void *b_data;
+	const uint64_t *b_pages;
 	uint32_t b_block_count;
 	uint64_t b_mapped_block;
 	int completed;
@@ -127,6 +140,18 @@ static uint32_t card_csd[CSD_WORDS];
 static uint32_t card_state;
 static int card_app_command;
 
+/*
+ * The card in the slot: whether there is one, the serial number in its
+ * identity, and its address, 0 until CMD3 gives it one.  A card put into
+ * the slot starts without an address and answers no command that needs one.
+ */
+static int card_inserted = 1;
+static uint32_t card_serial = 1U;
+static uint32_t card_address;
+
+/* How many times the driver said that the disk's card is gone. */
+static unsigned gone_count;
+
 /* The data phase under way: direction, position, blocks done, words moved. */
 static int data_active;
 static int data_write;
@@ -167,6 +192,8 @@ bool kern_rtc_read_counter(uint64_t *counter, uint64_t *frequency_hz);
 struct disk *disk_alloc(void);
 int disk_create(struct disk *disk);
 void disk_set_stats_kind(struct disk *disk, int kind);
+void disk_media_gone(struct disk *disk);
+void *kern_pmem_to_kernel(uint64_t address);
 void bio_complete(struct bio *bio, int error, size_t transferred);
 int mutex_init(struct mutex *lock, int rank, const char *name);
 void mutex_lock(struct mutex *lock);
@@ -175,6 +202,9 @@ void kern_logf(const char *format, ...);
 uint32_t kern_mmio_read32(const volatile void *address);
 void kern_mmio_write32(volatile void *address, uint32_t value);
 static void fake_command(uint32_t index, uint32_t argument);
+static int card_answers(uint32_t index, uint32_t argument);
+static void insert_card(uint32_t serial);
+static void leave_card_working(void);
 static void fake_next_block(void);
 static void fake_block_done(void);
 static void fake_buffer_write(uint32_t value);
@@ -193,6 +223,9 @@ static void test_read_fault(void);
 static void test_persistent_fault(void);
 static void test_version_2_divisor(void);
 static void test_csd_sizes(void);
+static void test_same_card(void);
+static void test_other_card(void);
+static void test_no_card(void);
 static void pack_csd(const uint8_t csd[CSD_BYTES], uint32_t response[CSD_WORDS]);
 static void make_csd_v1(uint32_t device_size, uint32_t multiplier, uint32_t block_length, uint32_t response[CSD_WORDS]);
 static void make_csd_v2(uint32_t device_size, uint32_t response[CSD_WORDS]);
@@ -263,6 +296,11 @@ main(
 	test_version_2_divisor();
 	test_csd_sizes();
 
+	/* Runs the tests of a card taken out of the slot. */
+	test_same_card();
+	test_other_card();
+	test_no_card();
+
 	/* Reports the failed checks. */
 	if (failures != 0) {
 		fprintf(stderr, "sdhci-host-test: FAIL (%d)\n", failures);
@@ -326,6 +364,27 @@ disk_set_stats_kind(
 {
 	(void)disk;
 	(void)kind;
+}
+
+/* Counts the disks told as gone; the lock is free and the request not yet completed then. */
+void
+disk_media_gone(
+	struct disk *disk)
+{
+	check(disk == &fake_disk, "the disk told as gone is the card's");
+	check(sdhci_units[0].lock.held == 0, "the disk is told as gone without the unit lock");
+	gone_count++;
+}
+
+/* Finds the kernel's view of a page, which no request of this test needs. */
+void *
+kern_pmem_to_kernel(
+	uint64_t address)
+{
+	(void)address;
+
+	/* Failed: the test hands down no pages. */
+	return NULL;
 }
 
 /* Records how a request ended. */
@@ -498,6 +557,14 @@ fake_command(
 	uint32_t response;
 	uint32_t count;
 	int application;
+	int answered;
+
+	/* A command no card answers ends with a command time-out. */
+	answered = card_answers(index, argument);
+	if (!answered) {
+		fake_status |= INT_ERROR | FAKE_COMMAND_TIMEOUT_ERROR;
+		return;
+	}
 
 	/* The command follows CMD55 when it is an application command. */
 	application = card_app_command;
@@ -517,7 +584,20 @@ fake_command(
 		if (application)
 			response = 0xc0ff8000U;
 		break;
+	case 0U:
+		/* CMD0 takes the card back to the idle state, without an address. */
+		card_address = 0;
+		card_state = 0;
+		break;
+	case 2U:
+		/* CMD2: the identity fills all four response words. */
+		fake_registers[REG_RESPONSE0 / 4U + 1U] = 0x53553034U;
+		fake_registers[REG_RESPONSE0 / 4U + 2U] = 0x03534400U;
+		fake_registers[REG_RESPONSE0 / 4U + 3U] = 0x00000003U;
+		response = card_serial;
+		break;
 	case 3U:
+		card_address = 0x1234U;
 		response = 0x12340000U;
 		break;
 	case 9U:
@@ -571,6 +651,62 @@ fake_command(
 	/* Every other command completes at once with its response. */
 	fake_registers[REG_RESPONSE0 / 4U] = response;
 	fake_status |= INT_CMD_COMPLETE;
+}
+
+/* Reports whether a card in the slot answers a command in the state it is in. */
+static int
+card_answers(
+	uint32_t index,
+	uint32_t argument)
+{
+	/* An empty slot answers only CMD0, which has no response. */
+	if (index == 0U)
+		return 1;
+	if (!card_inserted)
+		return 0;
+
+	/* The commands that name the card need its address. */
+	if (index == 7U || index == 9U || index == 13U || index == 55U) {
+		if ((argument >> 16) != card_address)
+			return 0;
+	}
+
+	/* The data and stop commands need a card that was selected, which CMD7 leaves out of the idle state. */
+	if (index == 12U || index == 17U || index == 18U || index == 24U || index == 25U) {
+		if (card_state == 0)
+			return 0;
+	}
+
+	/* The card answers. */
+	return 1;
+}
+
+/* Puts a card with the given serial number into the slot; it has just been powered up. */
+static void
+insert_card(
+	uint32_t serial)
+{
+	card_inserted = 1;
+	card_serial = serial;
+	card_address = 0;
+	card_state = 0;
+	card_app_command = 0;
+	data_active = 0;
+}
+
+/* Leaves the unit with the card the attach brought up, for the next test. */
+static void
+leave_card_working(
+	void)
+{
+	int error;
+
+	/* Puts the card back and initializes it again. */
+	insert_card(1U);
+	sdhci_units[0].failed = 0;
+	error = controller_init(&sdhci_units[0]);
+	check(error == 0, "the card the attach brought up is initialized again");
+	gone_count = 0;
 }
 
 /* Readies the buffer for the next block of the run, or injects the fault. */
@@ -1005,6 +1141,94 @@ test_persistent_fault(
 	/* The block had its three tries, and the card still takes commands. */
 	check(singles == SD_TRANSFER_ATTEMPTS, "persistent fault: the first block is tried three times");
 	check(sdhci_units[0].failed == 0, "persistent fault: a card that recovers is not marked failed");
+}
+
+/*
+ * A card that lost its power (a glitch, a sleep of the machine) and is the
+ * same one is initialized again, and the write reaches it.
+ */
+static void
+test_same_card(
+	void)
+{
+	static uint8_t data[4U * 512U];
+	struct bio bio;
+	int error;
+
+	/* Takes the card's address away, and writes 4 blocks at block 700. */
+	gone_count = 0;
+	insert_card(1U);
+	fill_pattern(data, 4U, 6U);
+	reset_log();
+	error = submit(BIO_WRITE, 700U, 4U, data, &bio);
+	check(error == 0, "same card: the write succeeds after the card is initialized again");
+	check(memcmp(card_data + 700U * 512U, data, sizeof(data)) == 0,
+	      "same card: the card holds the data");
+	check(gone_count == 0, "same card: the disk is not told as gone");
+	check(sdhci_units[0].failed == 0, "same card: the card is not marked failed");
+}
+
+/*
+ * Another card in the slot gets none of the first card's writes: the
+ * request fails, the disk is told as gone, and later requests send nothing.
+ */
+static void
+test_other_card(
+	void)
+{
+	static uint8_t data[4U * 512U];
+	static uint8_t before[4U * 512U];
+	struct bio bio;
+	unsigned index;
+	int error;
+
+	/* Puts another card into the slot, and writes 4 blocks at block 700. */
+	gone_count = 0;
+	insert_card(2U);
+	memcpy(before, card_data + 700U * 512U, sizeof(before));
+	fill_pattern(data, 4U, 7U);
+	reset_log();
+	error = submit(BIO_WRITE, 700U, 4U, data, &bio);
+	check(error != 0, "other card: the write fails");
+	check(gone_count != 0, "other card: the disk is told as gone");
+	check(memcmp(card_data + 700U * 512U, before, sizeof(before)) == 0,
+	      "other card: the card keeps what it had");
+
+	/* No write command reached a card that answers it. */
+	for (index = 0; index < command_count; index++) {
+		if (command_log[index].index == 24U || command_log[index].index == 25U)
+			check(0, "other card: no write command is answered");
+	}
+
+	/* A later request fails without a command. */
+	reset_log();
+	error = submit(BIO_READ, 700U, 1U, data, &bio);
+	check(error != 0, "other card: a later read fails");
+	check(command_count == 0, "other card: a later read sends no command");
+
+	/* Leaves the unit working. */
+	leave_card_working();
+}
+
+/* An empty slot fails the request and tells the disk as gone. */
+static void
+test_no_card(
+	void)
+{
+	static uint8_t data[512U];
+	struct bio bio;
+	int error;
+
+	/* Takes the card out, and reads one block. */
+	gone_count = 0;
+	card_inserted = 0;
+	reset_log();
+	error = submit(BIO_READ, 700U, 1U, data, &bio);
+	check(error != 0, "no card: the read fails");
+	check(gone_count != 0, "no card: the disk is told as gone");
+
+	/* Leaves the unit working. */
+	leave_card_working();
 }
 
 /*
