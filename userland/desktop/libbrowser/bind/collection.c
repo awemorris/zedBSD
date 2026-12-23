@@ -3237,10 +3237,14 @@ collection_cached(
 	    state->kind != COLLECTION_TAG_NAME &&
 	    state->kind != COLLECTION_CLASS_NAME &&
 	    state->kind != COLLECTION_ELEMENT_NAME &&
-	    state->kind != COLLECTION_ALL)
+	    state->kind != COLLECTION_ALL &&
+	    state->kind != COLLECTION_OPTIONS)
 		return 0;
 
-	/* Children, child nodes, a tag name and every element follow the tree's shape; a class or a name list also follows those attributes. */
+	/*
+	 * Children, child nodes, a tag name, every element and a select's options follow the tree's shape (an option's
+	 * owner is decided by its ancestors' tags alone); a class or a name list also follows those attributes.
+	 */
 	document = state->root->document;
 	if (state->kind == COLLECTION_CLASS_NAME || state->kind == COLLECTION_ELEMENT_NAME)
 		generation = document->listed_generation;
