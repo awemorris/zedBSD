@@ -2527,6 +2527,10 @@ Its alignment is its size when the size is 1, 2, 4, 8 or 16 bytes (so an atomic
 is aligned to 4 and an atomic
 .B long double
 to 16), and otherwise the alignment of the type.
+That is so too when a typedef with the
+.B aligned
+attribute had given the type less; a typedef of the atomic type itself gives it
+the alignment it asks for.
 An atomic object of 1, 2, 4 or 8 bytes is lock-free, which means that it is read and
 written with instructions of the target; any other size, the 16 bytes of a
 .B "long double"
