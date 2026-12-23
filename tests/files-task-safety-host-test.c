@@ -10,7 +10,9 @@
  * task.c, unchanged) never lose a file's contents: after each move, move to
  * the trash, replacement or copy, every content written before is still in
  * some file below the case's directory (the trash is there too, since HOME
- * is), or the task failed and left it where it was.
+ * is), or the task failed and left it where it was.  Two sources that would
+ * go to one place are told before the question, and both arrive under names
+ * of their own.
  *
  * The argument is a directory below build/tmp; each case makes a new one in
  * it and nothing is removed by the check itself.
@@ -51,6 +53,11 @@ static void check_two_moves(void);
 static void check_two_trash(void);
 static void check_two_replace(void);
 static void check_two_copies(void);
+static void check_two_restored(void);
+static void check_pair_asked(void);
+static void check_pair_skipped(void);
+static void check_pair_merged(void);
+static void check_pair_in_place(void);
 static void check_late_target(void);
 static void check_late_trash(void);
 static void check_source_gone(void);
@@ -103,6 +110,11 @@ main(
 	check_two_trash();
 	check_two_replace();
 	check_two_copies();
+	check_two_restored();
+	check_pair_asked();
+	check_pair_skipped();
+	check_pair_merged();
+	check_pair_in_place();
 	check_late_target();
 	check_late_trash();
 	check_source_gone();
@@ -154,8 +166,8 @@ check_two_moves(void)
 	put("b/x", "B");
 	task = make_task(FM_TASK_MOVE, "a/x", "b/x", "dst");
 	run(task);
-	survives("A");
-	survives("B");
+	expect(task->error_count == 0U, "no failure");
+	expect(holds("dst/x", "A") && holds("dst/x 2", "B"), "both arrive");
 	fm_task_free(task);
 }
 
@@ -170,8 +182,8 @@ check_two_trash(void)
 	put("b/x", "B");
 	task = make_task(FM_TASK_TRASH, "a/x", "b/x", "home/.local/share/Trash");
 	run(task);
-	survives("A");
-	survives("B");
+	expect(task->error_count == 0U, "no failure");
+	expect(holds("home/.local/share/Trash/files/x", "A") && holds("home/.local/share/Trash/files/x.2", "B"), "both are in the trash");
 	fm_task_free(task);
 }
 
@@ -189,9 +201,9 @@ check_two_replace(void)
 	task->collisions[0] = FM_COLLISION_REPLACE;
 	task->collisions[1] = FM_COLLISION_REPLACE;
 	run(task);
-	survives("A");
-	survives("B");
-	survives("old");
+	expect(task->error_count == 0U, "no failure");
+	expect(holds("dst/x", "A") && holds("dst/x 2", "B"), "the second keeps both");
+	expect(holds("home/.local/share/Trash/files/x", "old"), "the replaced item is in the trash");
 	fm_task_free(task);
 }
 
@@ -207,7 +219,126 @@ check_two_copies(void)
 	task = make_task(FM_TASK_COPY, "a/x", "b/x", "dst");
 	run(task);
 	expect(holds("a/x", "A") && holds("b/x", "B"), "the originals stay");
-	expect(find_content(at("dst"), "A") != 0, "A is copied");
+	expect(holds("dst/x", "A") && holds("dst/x 2", "B"), "both are copied");
+	fm_task_free(task);
+}
+
+/* Two trashed items of one place put back at once. */
+static void
+check_two_restored(void)
+{
+	struct fm_task *task;
+
+	begin("two-restored");
+	put("a/x", "first");
+	task = make_task(FM_TASK_TRASH, "a/x", NULL, "home/.local/share/Trash");
+	run(task);
+	fm_task_free(task);
+	put("a/x", "second");
+	task = make_task(FM_TASK_TRASH, "a/x", NULL, "home/.local/share/Trash");
+	run(task);
+	fm_task_free(task);
+	task = make_task(FM_TASK_RESTORE, "home/.local/share/Trash/files/x", "home/.local/share/Trash/files/x.2", "home/.local/share/Trash");
+	run(task);
+	expect(task->error_count == 0U, "no failure");
+	expect(holds("a/x", "first") && holds("a/x 2", "second"), "both are back");
+	fm_task_free(task);
+}
+
+/*
+ * Two sources going to one place are told before the question: the second
+ * cannot replace or merge; sources of one folder are not.
+ */
+static void
+check_pair_asked(void)
+{
+	struct fm_task *task;
+
+	/* A free name: the first takes it. */
+	begin("pair-asked");
+	put("a/x", "A");
+	put("b/x", "B");
+	put("a/y", "Y");
+	task = make_task(FM_TASK_MOVE, "a/x", "b/x", "dst");
+	expect(fm_task_collides(task, 0U) == 0 && fm_task_doubled(task, 0U) == 0, "the first is free");
+	expect(fm_task_collides(task, 1U) != 0 && fm_task_doubled(task, 1U) != 0, "the second is asked");
+	task->collisions[0] = FM_COLLISION_SKIP;
+	expect(fm_task_doubled(task, 1U) == 0, "a skipped one takes nothing");
+	fm_task_free(task);
+
+	/* A taken name: replaced by the first, the second cannot replace it too. */
+	put("dst/x", "old");
+	task = make_task(FM_TASK_MOVE, "a/x", "b/x", "dst");
+	expect(fm_task_collides(task, 1U) != 0 && fm_task_doubled(task, 1U) == 0, "the second may replace the old item");
+	task->collisions[0] = FM_COLLISION_REPLACE;
+	expect(fm_task_doubled(task, 1U) != 0, "but not what the first puts there");
+	fm_task_free(task);
+
+	/* One folder's sources never meet. */
+	task = make_task(FM_TASK_MOVE, "a/x", "a/y", "dst");
+	expect(fm_task_doubled(task, 1U) == 0, "one folder");
+	fm_task_free(task);
+}
+
+/* The second of a pair skipped stays. */
+static void
+check_pair_skipped(void)
+{
+	struct fm_task *task;
+
+	begin("pair-skipped");
+	put("a/x", "A");
+	put("b/x", "B");
+	task = make_task(FM_TASK_MOVE, "a/x", "b/x", "dst");
+	task->collisions[1] = FM_COLLISION_SKIP;
+	run(task);
+	expect(task->error_count == 0U && task->skip_count == 1U, "one is skipped");
+	expect(holds("dst/x", "A") && holds("b/x", "B"), "the skipped one stays");
+	fm_task_free(task);
+}
+
+/* A folder merged into one a later source would replace keeps that one from replacing it. */
+static void
+check_pair_merged(void)
+{
+	struct fm_task *task;
+	size_t added;
+	int error;
+
+	begin("pair-merged");
+	mkdir(at("a/d"), 0755);
+	put("a/d/m", "M");
+	mkdir(at("b/d"), 0755);
+	put("b/d/n", "N");
+	mkdir(at("dst/d"), 0755);
+	task = make_task(FM_TASK_MOVE, "a/d", "b/d", "dst");
+	error = fm_task_merge(task, 0U, &added);
+	expect(error == 0 && added == 1U, "the first is merged");
+	expect(fm_task_doubled(task, 1U) != 0 && fm_task_can_merge(task, 1U) == 0, "the second cannot replace or merge");
+	task->collisions[1] = FM_COLLISION_REPLACE;
+	run(task);
+	expect(task->error_count == 0U, "no failure");
+	expect(holds("dst/d/m", "M") && holds("dst/d 2/n", "N"), "both arrive");
+	fm_task_free(task);
+}
+
+/* A source already in the destination keeps the other of its name from replacing it. */
+static void
+check_pair_in_place(void)
+{
+	struct fm_task *task;
+
+	begin("pair-in-place");
+	put("dst/x", "kept");
+	put("a/x", "A");
+	task = make_task(FM_TASK_MOVE, "a/x", "dst/x", "dst");
+	expect(fm_task_doubled(task, 0U) != 0, "the one before it is asked");
+	fm_task_free(task);
+	task = make_task(FM_TASK_MOVE, "dst/x", "a/x", "dst");
+	expect(fm_task_doubled(task, 1U) != 0, "the one after it is asked");
+	run(task);
+	expect(task->error_count == 0U, "no failure");
+	expect(holds("dst/x", "kept") && holds("dst/x 2", "A"), "both are there");
 	fm_task_free(task);
 }
 

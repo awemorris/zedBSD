@@ -200,6 +200,9 @@ struct fm_task {
 	int replacing;
 	unsigned skip_count;
 
+	/* Whether the sources come from more than one folder, so that two of one name can go into one. */
+	int mixed;
+
 	/*
 	 * Where the item each source replaced went in the trash (NULL when it
 	 * replaced nothing), in the sources' order; undo puts these back
@@ -291,6 +294,7 @@ void fm_task_cancel(struct fm_task *task);
 void fm_task_free(struct fm_task *task);
 const char *fm_task_verb(unsigned kind);
 int fm_task_collides(const struct fm_task *task, size_t index);
+int fm_task_doubled(const struct fm_task *task, size_t index);
 int fm_task_can_merge(const struct fm_task *task, size_t index);
 int fm_task_merge(struct fm_task *task, size_t index, size_t *added);
 int fm_task_done(const struct fm_task *task, size_t index);

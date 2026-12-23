@@ -52,6 +52,7 @@ static void check_cancel_record(void);
 static void check_replace_undo(void);
 static void check_stayed(void);
 static void check_failures_told(void);
+static void check_pair_answers(void);
 
 /* The window's and the log's calls, which do nothing here. */
 void
@@ -229,6 +230,7 @@ main(
 	check_replace_undo();
 	check_stayed();
 	check_failures_told();
+	check_pair_answers();
 
 	/* Tells how it went. */
 	if (failures != 0) {
@@ -389,6 +391,41 @@ check_failures_told(void)
 	expect(holds("a/x", "A") && holds("a/y", "B"), "both stay");
 	free(sources[0]);
 	free(sources[1]);
+}
+
+/*
+ * "Replace all" stops at a source that would replace what an earlier one
+ * puts there, and that one keeps both.
+ */
+static void
+check_pair_answers(void)
+{
+	char *sources[3];
+	int index;
+
+	begin("pair-answers");
+	mkdir(at("b"), 0755);
+	put("a/x", "A");
+	put("a/y", "Y");
+	put("b/x", "B");
+	put("dst/x", "old x");
+	put("dst/y", "old y");
+	sources[0] = strdup(at("a/x"));
+	sources[1] = strdup(at("a/y"));
+	sources[2] = strdup(at("b/x"));
+	fm_action_transfer(app, FM_TASK_MOVE, sources, 3U, at("dst"));
+	expect(app->dialog == FM_DIALOG_COLLISION && app->collision_index == 0U, "the first is asked");
+	fm_action_collision_all(app);
+	fm_action_collision(app, FM_COLLISION_REPLACE);
+	expect(app->dialog == FM_DIALOG_COLLISION && app->collision_index == 2U && app->collision_all == 0, "the pair is asked by itself");
+	fm_action_collision(app, FM_COLLISION_REPLACE);
+	expect(app->dialog == FM_DIALOG_NONE && app->task_count == 1U, "the move starts");
+	finish();
+	expect(holds("dst/x", "A") && holds("dst/y", "Y") && holds("dst/x 2", "B"), "each arrives");
+	survives("old x");
+	survives("old y");
+	for (index = 0; index < 3; index++)
+		free(sources[index]);
 }
 
 /* Makes a new directory for a case, with HOME and the folders in it, and a new window. */

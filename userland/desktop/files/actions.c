@@ -1346,6 +1346,7 @@ fm_action_collision(
 	size_t next;
 	int collides;
 	int can_merge;
+	int doubled;
 
 	/* No question about names. */
 	task = app->collision_task;
@@ -1356,6 +1357,13 @@ fm_action_collision(
 	if (answer == FM_COLLISION_MERGE) {
 		can_merge = fm_task_can_merge(task, app->collision_index);
 		if (can_merge == 0)
+			answer = FM_COLLISION_KEEP_BOTH;
+	}
+
+	/* What an earlier item of the operation puts there cannot be replaced (only keep both or skip are offered). */
+	if (answer == FM_COLLISION_REPLACE) {
+		doubled = fm_task_doubled(task, app->collision_index);
+		if (doubled != 0)
 			answer = FM_COLLISION_KEEP_BOTH;
 	}
 
@@ -1375,18 +1383,32 @@ fm_action_collision(
 		return;
 	}
 
-	/* The source asked about, and with "apply to all" every later one whose name is taken. */
+	/*
+	 * The source asked about, and with "apply to all" every later one whose
+	 * name is taken.  Replace stops at one that an earlier item takes the
+	 * place of: that one is asked about by itself.
+	 */
 	task->collisions[app->collision_index] = (unsigned char)answer;
 	next = actions_collision_next(task, app->collision_index + 1U);
 	if (app->collision_all != 0) {
 		for (index = next; index < task->source_count; index++) {
 			collides = fm_task_collides(task, index);
-			if (collides != 0)
-				task->collisions[index] = (unsigned char)answer;
+			if (collides == 0)
+				continue;
+
+			/* One that cannot replace is left to its own question. */
+			doubled = 0;
+			if (answer == FM_COLLISION_REPLACE)
+				doubled = fm_task_doubled(task, index);
+			if (doubled != 0)
+				break;
+
+			/* The same answer for this one. */
+			task->collisions[index] = (unsigned char)answer;
 		}
 
-		/* Nothing is left to ask. */
-		next = task->source_count;
+		/* What is left to ask: the one that stopped it, or nothing. */
+		next = index;
 	}
 
 	/* The next question, or the operation. */
