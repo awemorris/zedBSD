@@ -559,6 +559,19 @@ tree_setup(void)
 	tree_write("sys/sysmac.h", "#define SYSM sysvalue\nsystok\n");
 	tree_write("macro.h", "#define FROM_HEADER 7\n");
 	tree_write("main_file.c", "#define MAINDEF 5\nMAINDEF here\n");
+
+	/* The files of the #include_next tests. */
+	tree_write("inc1/n.h", "N1\n#include_next <n.h>\n");
+	tree_write("inc2/n.h", "N2\n");
+	tree_write("inc1/only.h", "ONLY\n");
+	tree_write("inc1/hn.h", "#if __has_include_next(<n.h>)\nNEXT_YES\n#else\nNEXT_NO\n#endif\n");
+	tree_write("inc1/hno.h", "#if __has_include_next(<only.h>)\nONLY_YES\n#else\nONLY_NO\n#endif\n");
+	tree_write("inc1/chain.h", "C1\n#include_next <chain.h>\n");
+	tree_write("inc2/chain.h", "C2\n#include_next <chain.h>\n");
+	tree_write("sys/chain.h", "CS\n#include_next <chain.h>\n");
+	tree_write("std/chain.h", "CD\n#include_next <chain.h>\n");
+	tree_write("after/chain.h", "CA\n");
+	tree_write("inc2/last.h", "LAST\n#include_next <last.h>\n");
 }
 
 /*
@@ -2383,6 +2396,98 @@ test_system_header_flag(void)
 	CHECK_U64(result.tokens[0].flags & PP_TOKEN_SYSTEM_HEADER, 0);
 }
 
+/* Checks #include_next and __has_include_next. */
+static void
+test_include_next(void)
+{
+	struct run_config config;
+	struct run_result result;
+	char inc1[PATH_MAX_TEST];
+	char inc2[PATH_MAX_TEST];
+	char sys[PATH_MAX_TEST];
+	char std[PATH_MAX_TEST];
+	char after[PATH_MAX_TEST];
+	char main_work[PATH_MAX_TEST];
+	const char *dirs_12[2];
+	const char *sys_dirs[1];
+	const char *after_dirs[1];
+
+	tree_path(inc1, sizeof(inc1), "inc1");
+	tree_path(inc2, sizeof(inc2), "inc2");
+	tree_path(sys, sizeof(sys), "sys");
+	tree_path(std, sizeof(std), "std");
+	tree_path(after, sizeof(after), "after");
+	tree_path(main_work, sizeof(main_work), "work/main.c");
+	dirs_12[0] = inc1;
+	dirs_12[1] = inc2;
+	sys_dirs[0] = sys;
+	after_dirs[0] = after;
+
+	/* A header that is found in -I inc1 goes on to the next directory. */
+	run_config_init(&config, "#include <n.h>\n");
+	config.name = main_work;
+	config.include_dirs = dirs_12;
+	config.include_count = 2;
+	run_text(&config, &result);
+	expect_text(&result, "N1 N2", 0, 0);
+
+	/* The search goes on past -I, -isystem and the standard directory to -idirafter. */
+	run_config_init(&config, "#include <chain.h>\n");
+	config.name = main_work;
+	config.include_dirs = dirs_12;
+	config.include_count = 2;
+	config.system_dirs = sys_dirs;
+	config.system_count = 1;
+	config.standard_dir = std;
+	config.after_dirs = after_dirs;
+	config.after_count = 1;
+	run_text(&config, &result);
+	expect_text(&result, "C1 C2 CS CD CA", 0, 0);
+
+	/* __has_include_next looks only after the directory the file was found in. */
+	run_config_init(&config, "#include <hn.h>\n#include <hno.h>\n");
+	config.name = main_work;
+	config.include_dirs = dirs_12;
+	config.include_count = 2;
+	run_text(&config, &result);
+	expect_text(&result, "NEXT_YES ONLY_NO", 0, 0);
+
+	/* In the main file #include_next searches from the start, with a warning. */
+	run_config_init(&config, "#include_next <a.h>\n");
+	config.name = main_work;
+	config.include_dirs = dirs_12;
+	config.include_count = 2;
+	run_text(&config, &result);
+	expect_text(&result, "INC1", 0, 1);
+
+	/* -pedantic adds a warning that it is an extension. */
+	config.pedantic = 1;
+	run_text(&config, &result);
+	expect_text(&result, "INC1", 0, 2);
+
+	/* A header with nothing after its directory is an error. */
+	run_config_init(&config, "#include <last.h>\n");
+	config.name = main_work;
+	config.include_dirs = dirs_12;
+	config.include_count = 2;
+	run_text(&config, &result);
+	expect_text(&result, "LAST", 1, 0);
+
+	/* The operator is known, and #ifdef sees it. */
+	run_config_init(&config, "#if defined(__has_include_next)\nYES\n#endif\n#ifdef __has_include_next\nYES2\n#endif\n");
+	config.name = main_work;
+	run_text(&config, &result);
+	expect_text(&result, "YES YES2", 0, 0);
+
+	/* In the main file __has_include_next searches from the start, and does not warn. */
+	run_config_init(&config, "#if __has_include_next(<a.h>)\nFOUND\n#endif\n");
+	config.name = main_work;
+	config.include_dirs = dirs_12;
+	config.include_count = 2;
+	run_text(&config, &result);
+	expect_text(&result, "FOUND", 0, 0);
+}
+
 /*
  * Runs every test of this program and reports the counts.
  */
@@ -2400,6 +2505,7 @@ main(void)
 	test_ifdef_ifndef();
 	test_include_search();
 	test_include_extra_options();
+	test_include_next();
 	test_include_macro_form();
 	test_include_errors();
 	test_pragma_once_and_guard();

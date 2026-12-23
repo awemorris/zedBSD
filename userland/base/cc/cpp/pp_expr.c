@@ -453,7 +453,7 @@ pp_eval_if(
 			before = zc_vec_at(&line, line.count - 2);
 			is_open = is_punctuator_token(previous, "(");
 			if (is_open != 0 && before->kind == PP_TOKEN_IDENTIFIER) {
-				if (before->spelling == pp->name_has_include || before->spelling == pp->name_has_embed)
+				if (before->spelling == pp->name_has_include || before->spelling == pp->name_has_include_next || before->spelling == pp->name_has_embed)
 					header_name_allowed = 1;
 			}
 		}
@@ -2315,6 +2315,8 @@ is_has_operator_name(
 		return 1;
 	if (name == pp->name_has_embed)
 		return 1;
+	if (name == pp->name_has_include_next)
+		return 1;
 	if (name == pp->name_has_c_attribute)
 		return 1;
 	if (name == pp->name_has_builtin)
@@ -2543,7 +2545,7 @@ replace_has_operators(
 
 		/* A name that is none of the operators is kept; after the expansion, so are __has_include and __has_embed. */
 		is_operator = is_has_operator_name(pp, token->spelling);
-		if (expanded != 0 && (token->spelling == pp->name_has_include || token->spelling == pp->name_has_embed))
+		if (expanded != 0 && (token->spelling == pp->name_has_include || token->spelling == pp->name_has_include_next || token->spelling == pp->name_has_embed))
 			is_operator = 0;
 		if (is_operator == 0) {
 			slot = zc_vec_push(&replaced);
@@ -2574,9 +2576,9 @@ replace_has_operators(
 		result = *token;
 		result.kind = PP_TOKEN_PP_NUMBER;
 		result.hide_set = 0;
-		if (token->spelling == pp->name_has_include) {
+		if (token->spelling == pp->name_has_include || token->spelling == pp->name_has_include_next) {
 			found = 0;
-			status = pp_has_include(pp, &tokens[index + 2], operand_count, &found);
+			status = pp_has_include(pp, &tokens[index + 2], operand_count, token->spelling == pp->name_has_include_next, &found);
 			if (status < 0) {
 				failed = 1;
 				continue;
@@ -2693,7 +2695,7 @@ pp_expand_has_operator(
 
 	/* __has_include and __has_embed are left as they are, as replace_has_operators leaves them after an expansion. */
 	status = is_has_operator_name(pp, name->spelling);
-	if (status == 0 || name->spelling == pp->name_has_include || name->spelling == pp->name_has_embed)
+	if (status == 0 || name->spelling == pp->name_has_include || name->spelling == pp->name_has_include_next || name->spelling == pp->name_has_embed)
 		return 0;
 
 	/* Gathers the operator and its parenthesized operand as a line of their own; the operand is not expanded. */

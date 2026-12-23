@@ -861,6 +861,7 @@ test_has_operators_in_text(void)
 	expect_standard(PP_STD_C17, "__has_attribute(packed) __has_feature(c_static_assert) __has_extension(c_static_assert)", "1 1 1", 0, 0);
 	expect_standard(PP_STD_C23, "__has_c_attribute(nodiscard)", "202311L", 0, 0);
 	expect_standard(PP_STD_C17, "__has_include(<x.h>) __has_embed(\"x\")", "__has_include ( < x . h > ) __has_embed ( \"x\" )", 0, 0);
+	expect_standard(PP_STD_C17, "__has_include_next(<x.h>)", "__has_include_next ( < x . h > )", 0, 0);
 
 	/* The operand may go over lines, is not expanded, and may come from a macro or end one. */
 	expect_standard(PP_STD_C17, "__has_builtin\n(\n__builtin_trap)", "1", 0, 0);
