@@ -490,7 +490,7 @@
   // CSSNumericValue.parse: the tokens are read into a tree of plain nodes, simplified as it is built (absolute units
   // become their canonical unit, numbers fold, sums add the terms of one unit), then made into values.  A node has its
   // kind, its type, a value and a unit (a leaf) or values, and whether it was written in parentheses; a fault throws
-  // null.
+  // null.  As the other browsers do, a length or other dimension in parentheses is a sum of one term.
   var IDENT = 1;
   var FUNCTION = 2;
   var NUMBER = 3;
@@ -526,25 +526,46 @@
     var list, i;
     if (x.kind === UNIT) return leafNode(x.value * n, x.unit);
     if (x.kind === SUM && allLeaves(x.values)) {
+      if (x.values.length === 1) return scale(x.values[0], n, first);
       list = [];
       for (i = 0; i < x.values.length; i++) append(list, scale(x.values[i], n, first));
       return node(SUM, list, x.type);
     }
+    if (x.kind === PRODUCT && x.values.length === 2) {
+      // A number joins the number beside min, max or clamp.
+      for (i = 0; i < 2; i++) {
+        if (!isNumber(x.values[i]) || !compares(x.values[1 - i], true)) continue;
+        list = joined(x.values, []);
+        list[i] = leafNode(list[i].value * n, 'number');
+        return list[i].value === 1 ? list[1 - i] : node(PRODUCT, list, x.type);
+      }
+    }
     if (x.kind === PRODUCT && !x.paren) {
       list = joined(x.values, []);
-      for (i = 0; i < list.length && !isNumber(list[i]); i++) { }
-      if (i < list.length) list[i] = leafNode(list[i].value * n, 'number');
-      else append(list, leafNode(n, 'number'));
+      append(list, leafNode(n, 'number'));
       return node(PRODUCT, list, x.type);
     }
-    if (x.kind === INVERT && n === 1 && first) return x;
-    list = first && (x.kind === INVERT || x.kind === PRODUCT) ? [leafNode(n, 'number'), x] : [x, leafNode(n, 'number')];
-    return node(PRODUCT, list, x.type);
+    if (n === 1 && x.kind !== PRODUCT) return x;
+    return node(PRODUCT, first ? [leafNode(n, 'number'), x] : [x, leafNode(n, 'number')], x.type);
   }
   function multiply(a, b) {
     if (isNumber(a)) return scale(b, a.value, true);
     if (isNumber(b)) return scale(a, b.value, false);
     return node(PRODUCT, joined(factors(a), factors(b)), multiplyTypes(a.type, b.type));
+  }
+  // Whether a node is min, max or clamp, or a sum with such a term.
+  function compares(x, inside) {
+    var i;
+    if (x.kind === MIN || x.kind === MAX || x.kind === CLAMP) return true;
+    if (x.kind === NEGATE) return compares(x.values[0], false);
+    if (inside && x.kind === SUM) for (i = 0; i < x.values.length; i++) if (compares(x.values[i], false)) return true;
+    return false;
+  }
+  // What parentheses (or calc) hold: a dimension becomes a sum of one term.
+  function grouped(x) {
+    if (x.kind === UNIT && x.unit !== 'number') x = node(SUM, [x], x.type);
+    x.paren = true;
+    return x;
   }
   function invert(x) {
     if (isNumber(x)) return leafNode(1 / x.value, 'number');
@@ -576,12 +597,16 @@
     return list.length === 1 ? list[0] : node(SUM, list, type);
   }
   // min, max and clamp: arguments of one absolute unit (or numbers) fold into a leaf.
+  function inner(x) {
+    return x.kind === SUM && x.values.length === 1 ? x.values[0] : x;
+  }
   function extreme(kind, args) {
-    var type = args[0].type, name = args[0].unit, fold = true, numbers = [], i;
+    var type = args[0].type, name = inner(args[0]).unit, fold = true, numbers = [], item, i;
     for (i = 0; i < args.length; i++) {
+      item = inner(args[i]);
       if (i > 0 && type !== null) type = addTypes(type, args[i].type);
-      if (args[i].kind !== UNIT || args[i].unit !== name) fold = false;
-      append(numbers, args[i].value);
+      if (item.kind !== UNIT || item.unit !== name) fold = false;
+      append(numbers, item.value);
     }
     if (type === null) throw null;
     if (fold && (name === 'number' || name === 'px' || name === 'deg' || name === 's' || name === 'hz' || name === 'dppx'))
@@ -649,8 +674,7 @@
         at += 4;
         result = sum();
         close();
-        result.paren = true;
-        return result;
+        return grouped(result);
       }
       if (k === IDENT) {
         number = constants[host.lower(t[at + 3])];
@@ -671,6 +695,10 @@
         op = delim('*', '/');
         if (op === null) {
           at = mark;
+          // A number goes after min, max, clamp or a sum of them when it is the only other factor.
+          if (result.kind === PRODUCT && !result.paren && result.values.length === 2 && isNumber(result.values[0]) &&
+              compares(result.values[1], true))
+            result = node(PRODUCT, [result.values[1], result.values[0]], result.type);
           return result;
         }
         at += 4;
@@ -702,10 +730,7 @@
         at += 4;
       }
       close();
-      if (name === 'calc' && args.length === 1) {
-        args[0].paren = true;
-        return args[0];
-      }
+      if (name === 'calc' && args.length === 1) return grouped(args[0]);
       if (name === 'min' || name === 'max')
         return args.length === 1 ? args[0] : extreme(name === 'min' ? MIN : MAX, args);
       if (name === 'clamp' && args.length === 3) return extreme(CLAMP, args);

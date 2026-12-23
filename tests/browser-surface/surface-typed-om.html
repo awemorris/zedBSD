@@ -221,6 +221,13 @@ is('parse-min-in-calc', function () { return [text('calc(min(1px, 1em) / 2)'), t
    'calc(1px + (max(1em, 2px) * 2))', 'calc(min(1px, 1em) + 2px)', 'calc(1em - min(1px, 1em) - 2px)']);
 is('parse-clamp', function () { return [text('clamp(1px, 2px, 3px)'), text('clamp(3px, 2px, 1px)'), text('clamp(1px, 2in, 3px)'), text('clamp(1em, 1em, 1em)'), text('CLAMP(1px, 2em, 3px'), text('calc(1px + (2em')]; },
   ['2px', '3px', '3px', 'clamp(1em, 1em, 1em)', 'clamp(1px, 2em, 3px)', 'calc(1px + 2em)']);
+is('parse-parentheses', function () { var p = parse('calc((1px) * 1em)'); return [String(p), p.values[0].constructor.name,
+  text('calc((2em * 3) * 1px)'), text('calc(1px / (1px + 1px))'), text('calc((1px) * 2)'), text('calc(1px * calc(2px))'), text('calc((1px) + 1em)')]; },
+  ['calc((1px) * 1em)', 'CSSMathSum', 'calc((6em) * 1px)', 'calc(1px / (2px))', 'calc(2px)', 'calc(1px * (2px))', 'calc(1px + 1em)']);
+is('parse-number-place', function () { return [text('calc(2 * min(1px, 1em) * 3px)'), text('calc((2 * min(1px, 1em)) * 3)'), text('calc(2 * (1px + min(1px, 1em)))'),
+  text('calc(2 * (1px * 1em + 1px * 1em))'), text('calc(1px * 2em * 0.5 * 2)'), text('calc(1 * min(1px, 1em))'), text('calc(2 * (2 / min(1px, 1em)))')]; },
+  ['calc(2 * min(1px, 1em) * 3px)', 'calc(min(1px, 1em) * 6)', 'calc((1px + min(1px, 1em)) * 2)', 'calc(2 * ((1px * 1em) + (1px * 1em)))',
+   'calc(1px * 2em * 0.5 * 2)', 'min(1px, 1em)', 'calc(2 * (2 / min(1px, 1em)))']);
 var bad = ['foo', '', '  ', '1px 2px', '(1px)', '((1px))', '-min(1px, 1em)', 'calc()', 'calc(1px,)', 'calc(1px) x', 'min()', 'clamp(1px, 2px)',
   'calc(-(1px))', 'calc(- 1px)', 'calc(1px +2px)', 'calc(1px/**/+/**/2px)', 'min(1px, 1s)', 'calc(1px + 1px * 1s)', 'clamp(1px, 1em, 2s)', 'calc(1fr + 1fr)',
   'calc(1 + 1px * 0)', 'calc(1px - 2em * 1px)', 'calc(1px * (2em + 3px) + 1em)', 'calc(1px + 1)', 'calc(2 + 3px)', 'var(--x)', 'calc(var(--x))',
