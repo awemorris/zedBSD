@@ -29,8 +29,8 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* The room of a length's text: "<18446744073709551615>" and its end. */
-#define TYPED_LOG_ROOM	24U
+/* The room of what stands for a text: " bytes=18446744073709551615", the longest, and its end. */
+#define TYPED_LOG_ROOM	32U
 
 /* Tells whether the environment asks for the typed texts themselves (KL_LOG_TEXT=1). */
 static __inline int
@@ -81,6 +81,30 @@ typed_log_text(
 	(void)snprintf(room, TYPED_LOG_ROOM, "<%lu>", (unsigned long)length);
 
 	/* Succeeded: the length's text. */
+	return room;
+}
+
+/*
+ * Gives what a log line says of the length of a copied or dragged text,
+ * which may be a secret's: " bytes=N" written into room (TYPED_LOG_ROOM
+ * bytes) when the environment asks for the texts, else nothing.
+ */
+static __inline const char *
+typed_log_bytes(
+	char *room,
+	size_t length)
+{
+	int shown;
+
+	/* Nothing, unless asked for. */
+	shown = typed_log_shown();
+	if (!shown)
+		return "";
+
+	/* The field, as it stands in the line. */
+	(void)snprintf(room, TYPED_LOG_ROOM, " bytes=%lu", (unsigned long)length);
+
+	/* Succeeded: the field's text. */
 	return room;
 }
 

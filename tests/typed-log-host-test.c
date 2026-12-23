@@ -8,7 +8,8 @@
 /*
  * The host check of what the desktop's log lines say of a typed text
  * (userland/desktop/typed-log.h): its length in bytes, without a byte of
- * it, unless KL_LOG_TEXT is exactly 1, when it is the text itself.
+ * it, unless KL_LOG_TEXT is exactly 1, when it is the text itself; and of
+ * a copied text's length, which is not said at all unless it is.
  *
  * cc -std=gnu11 -Wall -Wextra -Werror -fsanitize=address,undefined \
  *    -I. tests/typed-log-host-test.c -o <out> && <out>
@@ -56,6 +57,19 @@ check_hidden(const char *text, const char *length, const char *what)
 	}
 }
 
+/* Checks what a line says of a copied text's length. */
+static void
+check_bytes(size_t length, const char *expected, const char *what)
+{
+	char room[TYPED_LOG_ROOM];
+	const char *said;
+	int differs;
+
+	said = typed_log_bytes(room, length);
+	differs = strcmp(said, expected);
+	check(differs == 0, what);
+}
+
 /* The values of KL_LOG_TEXT that leave the texts out. */
 static void
 check_values_hiding(const char *value)
@@ -73,6 +87,10 @@ check_values_hiding(const char *value)
 
 	/* Three kana of three bytes each. */
 	check_hidden("\xe3\x81\x82\xe3\x81\x84\xe3\x81\x86", "<9>", "Japanese in bytes");
+
+	/* A copied text's length is not said. */
+	check_bytes(7U, "", "a copied length");
+	check_bytes(0U, "", "a copied length of nothing");
 }
 
 int
@@ -108,6 +126,9 @@ main(void)
 	said = typed_log_text(room, NULL);
 	differs = strcmp(said, "");
 	check(differs == 0, "no text as the empty one");
+	check_bytes(7U, " bytes=7", "a copied length");
+	check_bytes(0U, " bytes=0", "a copied length of nothing");
+	check_bytes(4294967295U, " bytes=4294967295", "a long copied length");
 
 	printf(failures == 0U ? "typed-log-host-test: PASS\n" : "typed-log-host-test: FAIL\n");
 	return failures != 0U;

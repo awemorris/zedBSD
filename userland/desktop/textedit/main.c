@@ -1427,6 +1427,8 @@ main_drag_text(
 	struct te_window *window;
 	uint32_t serial;
 	int error;
+	char length_room[TYPED_LOG_ROOM];
+	const char *said_length;
 
 	/* The drag, from the press. */
 	window = data;
@@ -1439,7 +1441,8 @@ main_drag_text(
 
 	/* The window's own drag is not taken back. */
 	(void)kl_window_accept_drops(window->kui, 0U);
-	te_log("DND drag start bytes=%lu", (unsigned long)length);
+	said_length = typed_log_bytes(length_room, length);
+	te_log("DND drag start%s", said_length);
 
 	/* Succeeded: the drag goes on. */
 	return 0;
@@ -1460,6 +1463,8 @@ main_drop_event(
 	unsigned type;
 	int taken;
 	int error;
+	char length_room[TYPED_LOG_ROOM];
+	const char *said_length;
 
 	/* Each of the drag and drop inputs. */
 	switch (event->kind) {
@@ -1493,7 +1498,8 @@ main_drop_event(
 		te_app_drop_text(&main_app, text, length);
 		free(text);
 		kl_window_finish_drop(main_window.kui, KL_DND_COPY);
-		te_log("DND drop bytes=%lu", (unsigned long)length);
+		said_length = typed_log_bytes(length_room, length);
+		te_log("DND drop%s", said_length);
 		break;
 	case KL_WINDOW_DRAG_DONE:
 		/* The window's own drag ended: it takes drops again. */
@@ -1514,11 +1520,14 @@ main_copy(
 	size_t length)
 {
 	struct te_window *window;
+	char length_room[TYPED_LOG_ROOM];
+	const char *said_length;
 
 	/* The window's clipboard. */
 	window = data;
 	kl_window_copy(window->kui, text, length);
-	te_log("CLIPBOARD set bytes=%lu", (unsigned long)length);
+	said_length = typed_log_bytes(length_room, length);
+	te_log("CLIPBOARD set%s", said_length);
 }
 
 /* Pastes the clipboard's text into a buffer; reports its length. */
@@ -1530,11 +1539,14 @@ main_paste(
 {
 	struct te_window *window;
 	size_t length;
+	char length_room[TYPED_LOG_ROOM];
+	const char *said_length;
 
 	/* The window's clipboard. */
 	window = data;
 	length = kl_window_paste(window->kui, text, size);
-	te_log("CLIPBOARD paste received bytes=%lu", (unsigned long)length);
+	said_length = typed_log_bytes(length_room, length);
+	te_log("CLIPBOARD paste received%s", said_length);
 
 	/* Succeeded: the length received. */
 	return length;
@@ -1548,11 +1560,14 @@ main_select(
 	size_t length)
 {
 	struct te_window *window;
+	char length_room[TYPED_LOG_ROOM];
+	const char *said_length;
 
 	/* The window's primary selection. */
 	window = data;
 	kl_window_select(window->kui, text, length);
-	te_log("PRIMARY set bytes=%lu", (unsigned long)length);
+	said_length = typed_log_bytes(length_room, length);
+	te_log("PRIMARY set%s", said_length);
 }
 
 /* Pastes the primary selection's text into a buffer; reports its length. */
@@ -1564,11 +1579,14 @@ main_paste_primary(
 {
 	struct te_window *window;
 	size_t length;
+	char length_room[TYPED_LOG_ROOM];
+	const char *said_length;
 
 	/* The window's primary selection. */
 	window = data;
 	length = kl_window_paste_primary(window->kui, text, size);
-	te_log("PRIMARY paste bytes=%lu", (unsigned long)length);
+	said_length = typed_log_bytes(length_room, length);
+	te_log("PRIMARY paste%s", said_length);
 
 	/* Succeeded: the length received. */
 	return length;

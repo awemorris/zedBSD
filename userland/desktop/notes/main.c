@@ -5652,6 +5652,8 @@ app_drag_out(
 	unsigned char *png;
 	size_t size;
 	int error;
+	char length_room[TYPED_LOG_ROOM];
+	const char *said_length;
 
 	/* Only an image whose bytes Notes has. */
 	if (app->selected_kind != PDF_EDIT_IMAGE)
@@ -5697,7 +5699,8 @@ app_drag_out(
 	free(png);
 
 	/* The tests' line. */
-	printf("NOTES DND drag start object=%lu bytes=%lu errno=%d\n", (unsigned long)app->dnd_object, (unsigned long)size, error);
+	said_length = typed_log_bytes(length_room, size);
+	printf("NOTES DND drag start object=%lu%s errno=%d\n", (unsigned long)app->dnd_object, said_length, error);
 	fflush(stdout);
 }
 
@@ -5719,6 +5722,8 @@ app_drop_take(
 	unsigned type;
 	int on_page;
 	int error;
+	char length_room[TYPED_LOG_ROOM];
+	const char *said_length;
 
 	/* The point on the page; off it nothing is taken. */
 	app->drop_shown = 0;
@@ -5772,7 +5777,8 @@ app_drop_take(
 
 	/* Succeeded: the image is on the page, the drop finished as a copy. */
 	kl_window_finish_drop(app->window.kui, KL_DND_COPY);
-	printf("NOTES DND drop bytes=%lu x=%.1f y=%.1f\n", (unsigned long)length, page_x, page_y);
+	said_length = typed_log_bytes(length_room, length);
+	printf("NOTES DND drop%s x=%.1f y=%.1f\n", said_length, page_x, page_y);
 	fflush(stdout);
 	app_changed(app);
 }

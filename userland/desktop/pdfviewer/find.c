@@ -788,8 +788,7 @@ pv_select_copy(
 	size_t unreadable;
 	size_t copied_pages;
 	int error;
-	char room[TYPED_LOG_ROOM];
-	const char *said;
+	int shown;
 
 	/* A selection. */
 	if (!app->has_selection || !app->has_document)
@@ -818,9 +817,12 @@ pv_select_copy(
 	app->copy_text = out;
 	app->copy_length = length;
 
-	/* The log line the tests read: the copied text only when asked for. */
-	said = typed_log_text(room, out);
-	pv_log("COPY bytes=%lu text=\"%.40s\" unreadable=%lu", (unsigned long)length, said, (unsigned long)unreadable);
+	/* The log line the tests read: the copied text and its length only when asked for. */
+	shown = typed_log_shown();
+	if (shown)
+		pv_log("COPY bytes=%lu text=\"%.40s\" unreadable=%lu", (unsigned long)length, out, (unsigned long)unreadable);
+	else
+		pv_log("COPY unreadable=%lu", (unsigned long)unreadable);
 
 	/* Told when it was cut short. */
 	if (copied_pages < last_page - first_page + 1U) {

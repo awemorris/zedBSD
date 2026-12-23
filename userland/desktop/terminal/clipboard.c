@@ -21,6 +21,8 @@
 
 #include "terminal.h"
 
+#include "userland/desktop/typed-log.h"
+
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -39,9 +41,13 @@ terminal_clipboard_set(
 	const char *text,
 	size_t length)
 {
+	char length_room[TYPED_LOG_ROOM];
+	const char *said_length;
+
 	/* The selection, from the window's last input. */
 	kl_window_copy(window->kui, text, length);
-	printf("ZTERM CLIPBOARD set bytes=%lu\n", (unsigned long)length);
+	said_length = typed_log_bytes(length_room, length);
+	printf("ZTERM CLIPBOARD set%s\n", said_length);
 	fflush(stdout);
 }
 
@@ -57,6 +63,8 @@ terminal_clipboard_drag(
 	uint32_t serial)
 {
 	int error;
+	char length_room[TYPED_LOG_ROOM];
+	const char *said_length;
 
 	/* Only with the compositor's drag and drop, and one drag at a time. */
 	error = kl_window_drag_text(window->kui, text, length, serial);
@@ -64,7 +72,8 @@ terminal_clipboard_drag(
 		return;
 
 	/* Succeeded: the drag starts from the window. */
-	printf("ZTERM DRAG start bytes=%lu\n", (unsigned long)length);
+	said_length = typed_log_bytes(length_room, length);
+	printf("ZTERM DRAG start%s\n", said_length);
 	fflush(stdout);
 }
 
@@ -109,12 +118,15 @@ terminal_clipboard_receive(
 	size_t size)
 {
 	size_t length;
+	char length_room[TYPED_LOG_ROOM];
+	const char *said_length;
 
 	/* The text, through a pipe from another client. */
 	length = kl_window_paste(window->kui, text, size);
 
 	/* Succeeded: the text received. */
-	printf("ZTERM CLIPBOARD received bytes=%lu\n", (unsigned long)length);
+	said_length = typed_log_bytes(length_room, length);
+	printf("ZTERM CLIPBOARD received%s\n", said_length);
 	fflush(stdout);
 	return length;
 }
@@ -133,6 +145,8 @@ terminal_clipboard_drop(
 	unsigned type;
 	size_t length;
 	int uris;
+	char length_room[TYPED_LOG_ROOM];
+	const char *said_length;
 
 	/* What was dropped; the file names become words. */
 	window->drop_pending = 0;
@@ -144,7 +158,8 @@ terminal_clipboard_drop(
 	}
 
 	/* Succeeded: what to paste. */
-	printf("ZTERM DROP bytes=%lu uris=%d\n", (unsigned long)length, uris);
+	said_length = typed_log_bytes(length_room, length);
+	printf("ZTERM DROP%s uris=%d\n", said_length, uris);
 	fflush(stdout);
 	return length;
 }
