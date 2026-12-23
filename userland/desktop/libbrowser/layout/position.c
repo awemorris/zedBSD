@@ -187,6 +187,10 @@ static void position_lines_next(struct position_lines *lines);
 static void position_lines_end(struct position_lines *lines, size_t last);
 static void position_lines_walk(struct position_lines *lines, const struct layout_box *box, int depth);
 static layout_unit position_line_width(const struct layout_box *box, size_t index);
+static int position_row_width(struct layout_tree *tree, struct layout_box *box, layout_unit *width);
+static int position_row_item(struct layout_tree *tree, const struct layout_box *box, struct layout_box *item, layout_unit *width, int *known);
+static layout_unit position_content_height(const struct layout_tree *tree, const struct layout_box *box);
+static layout_unit position_height(const struct css_length *length, layout_unit basis);
 static void position_min_content_sizes(const struct layout_box *box, struct css_length *sizes);
 static int position_min_content_kept(const struct layout_tree *tree, const struct layout_box *box);
 static uint64_t position_max_content_key(const struct layout_tree *tree, const struct layout_box *box);
@@ -871,10 +875,10 @@ layout_min_content(
 	/* The measurement, for the box's trace. */
 	layout_trace_operation(tree, box, LAYOUT_TRACE_MIN_CONTENT, 0, box->replaced);
 
-	/* A replaced item cannot break inside its own width. */
+	/* A replaced item cannot break inside its own width: that is measured, not the width an earlier layout left. */
 	if (box->replaced) {
-		*width = box->width;
-		return 0;
+		error = layout_max_content(tree, box, width);
+		return error;
 	}
 
 	/* An orthogonal grid item's width is its block size. */
@@ -891,52 +895,206 @@ layout_min_content(
 	if ((box->style->display == CSS_DISPLAY_FLEX || box->style->display == CSS_DISPLAY_INLINE_FLEX) &&
 	    box->style->flex_wrap == CSS_FLEX_NOWRAP && box->style->writing_mode == CSS_WRITING_HORIZONTAL_TB &&
 	    (box->style->flex_direction == CSS_FLEX_ROW || box->style->flex_direction == CSS_FLEX_ROW_REVERSE)) {
-		struct layout_box *item;
-		layout_unit sum;
-		layout_unit least;
-		layout_unit given;
-		layout_unit frame;
-		layout_unit gap;
-		int items;
-
-		sum = 0;
-		items = 0;
-		for (item = box->first_child; item != NULL; item = item->next) {
-			if (item->out_of_flow)
-				continue;
-			if (item->style->writing_mode != CSS_WRITING_HORIZONTAL_TB || item->grid_orthogonal)
-				return 0;
-			frame = item->border[CSS_LEFT] + item->padding[CSS_LEFT] + item->padding[CSS_RIGHT] + item->border[CSS_RIGHT];
-			if (item->style->width.unit == CSS_UNIT_PX) {
-				least = layout_from_px(item->style->width.value);
-				if (item->style->box_sizing == CSS_BOX_SIZING_BORDER)
-					least -= frame;
-			} else if (item->style->width.unit == CSS_UNIT_AUTO) {
-				/* A picture is as wide as it naturally is, or as this layout made it to keep its ratio. */
-				given = item->replaced ? item->width : 0;
-				error = item->replaced ? layout_max_content(tree, item, &least) : layout_min_content(tree, item, &least);
-				if (error != 0)
-					return error;
-				if (least < given)
-					least = given;
-			} else {
-				return 0;
-			}
-			sum += least + frame + item->margin[CSS_LEFT] + item->margin[CSS_RIGHT];
-			items++;
-		}
-		/* A percentage gap is of nothing in a min-content size: what a calculation adds to it remains. */
-		gap = 0;
-		if (box->style->column_gap.unit == CSS_UNIT_PX)
-			gap = layout_from_px(box->style->column_gap.value);
-		if (css_length_relative(&box->style->column_gap))
-			gap = layout_length_percent(0, &box->style->column_gap);
-		if (items > 1 && gap > 0)
-			sum += (layout_unit)(items - 1) * gap;
-		if (sum < *width)
-			*width = sum;
+		error = position_row_width(tree, box, width);
+		if (error != 0)
+			return error;
 	}
+
+	/* Succeeded: the width is measured. */
 	return 0;
+}
+
+/*
+ * Lowers a single-line flex row's min-content width to the sum of its
+ * items' narrowest widths.  The row was laid out already, so the height the
+ * items are measured under is put back: the row's own, not the one the row
+ * is in.  A row with an item this cannot sum keeps its width.
+ */
+static int
+position_row_width(
+	struct layout_tree *tree,
+	struct layout_box *box,
+	layout_unit *width)
+{
+	struct layout_box *item;
+	layout_unit saved_height;
+	layout_unit own_height;
+	layout_unit least;
+	layout_unit sum;
+	layout_unit gap;
+	int saved_definite;
+	int known;
+	int items;
+	int error;
+
+	/* The row's own height, when it is definite. */
+	own_height = position_content_height(tree, box);
+	saved_height = tree->containing_height;
+	saved_definite = tree->containing_height_definite;
+	tree->containing_height = 0;
+	tree->containing_height_definite = 0;
+	if (own_height >= 0) {
+		tree->containing_height = own_height;
+		tree->containing_height_definite = 1;
+	}
+
+	/* The items' narrowest margin boxes, side by side. */
+	sum = 0;
+	items = 0;
+	known = 1;
+	error = 0;
+	for (item = box->first_child; item != NULL && known; item = item->next) {
+		if (item->out_of_flow)
+			continue;
+		error = position_row_item(tree, box, item, &least, &known);
+		if (error != 0)
+			break;
+		sum += least;
+		items++;
+	}
+
+	/* The row is measured under its containing block's height again. */
+	tree->containing_height = saved_height;
+	tree->containing_height_definite = saved_definite;
+	if (error != 0)
+		return error;
+
+	/* Such a row stays as wide as it was laid out. */
+	if (!known)
+		return 0;
+
+	/* A percentage gap is of nothing in a min-content size: what a calculation adds to it remains. */
+	gap = 0;
+	if (box->style->column_gap.unit == CSS_UNIT_PX)
+		gap = layout_from_px(box->style->column_gap.value);
+	if (css_length_relative(&box->style->column_gap))
+		gap = layout_length_percent(0, &box->style->column_gap);
+	if (items > 1 && gap > 0)
+		sum += (layout_unit)(items - 1) * gap;
+
+	/* The row is no wider than that sum. */
+	if (sum < *width)
+		*width = sum;
+
+	/* Succeeded: the row's width is lowered. */
+	return 0;
+}
+
+/*
+ * Measures the narrowest margin box of an item of a flex row.  known is
+ * cleared, with no width, for an item of another writing mode or with a
+ * width that is neither in pixels nor automatic.
+ */
+static int
+position_row_item(
+	struct layout_tree *tree,
+	const struct layout_box *box,
+	struct layout_box *item,
+	layout_unit *width,
+	int *known)
+{
+	layout_unit frame;
+	layout_unit margins;
+	layout_unit least;
+	int error;
+
+	/* An item of another orientation is not summed. */
+	*width = 0;
+	if (item->style->writing_mode != CSS_WRITING_HORIZONTAL_TB || item->grid_orthogonal) {
+		*known = 0;
+		return 0;
+	}
+
+	/* The frame and the margins, their percentages of nothing, whatever width the item was last laid out in. */
+	layout_box_model(item, 0);
+	frame = position_frame(item);
+	margins = item->margin[CSS_LEFT] + item->margin[CSS_RIGHT];
+
+	/* The content: the width it is given, what a picture's ratio gives from the row's height, or the narrowest. */
+	if (item->style->width.unit == CSS_UNIT_PX) {
+		least = layout_from_px(item->style->width.value);
+		if (item->style->box_sizing == CSS_BOX_SIZING_BORDER)
+			least -= frame;
+	} else if (item->style->width.unit == CSS_UNIT_AUTO) {
+		least = -1;
+		if (item->replaced)
+			least = layout_flex_picture_width(tree, box, item);
+		if (least < 0) {
+			error = layout_min_content(tree, item, &least);
+			if (error != 0)
+				return error;
+		}
+	} else {
+		*known = 0;
+		return 0;
+	}
+
+	/* Succeeded: the item's margin box. */
+	*width = least + frame + margins;
+	return 0;
+}
+
+/* Finds the definite height of a box's content, held within its minimum and maximum, or -1. */
+static layout_unit
+position_content_height(
+	const struct layout_tree *tree,
+	const struct layout_box *box)
+{
+	layout_unit basis;
+	layout_unit height;
+	layout_unit limit;
+
+	/* A height that depends on the content is not definite. */
+	if (box->height_indefinite)
+		return -1;
+	basis = -1;
+	if (tree->containing_height_definite)
+		basis = tree->containing_height;
+	height = position_height(&box->style->height, basis);
+	if (height < 0)
+		return -1;
+
+	/* The maximum, then the minimum, which wins. */
+	limit = position_height(&box->style->max_height, basis);
+	if (limit >= 0 && height > limit)
+		height = limit;
+	limit = position_height(&box->style->min_height, basis);
+	if (limit >= 0 && height < limit)
+		height = limit;
+
+	/* A border box's height has the frame in it. */
+	if (box->style->box_sizing == CSS_BOX_SIZING_BORDER)
+		height -= box->border[CSS_TOP] + box->padding[CSS_TOP] + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM];
+	if (height < 0)
+		height = 0;
+
+	/* The content box's height. */
+	return height;
+}
+
+/* Finds a height given in pixels, or as a percentage of a definite one (basis, or -1 when there is none); -1 for any other. */
+static layout_unit
+position_height(
+	const struct css_length *length,
+	layout_unit basis)
+{
+	layout_unit height;
+
+	/* Pixels. */
+	if (length->unit == CSS_UNIT_PX) {
+		height = layout_from_px(length->value);
+		return height;
+	}
+
+	/* Anything but a percentage of a definite height is not definite. */
+	if (!css_length_relative(length) || basis < 0)
+		return -1;
+
+	/* The percentage, not below zero. */
+	height = layout_length_percent(basis, length);
+	if (height < 0)
+		height = 0;
+	return height;
 }
 
 /*

@@ -1846,6 +1846,30 @@ layout_flex_content_width(
 	return width;
 }
 
+/*
+ * Finds the content width that a picture's ratio gives in a flex row from a
+ * definite height, its own or the one it is stretched to in the row; -1 for
+ * any other item.  The caller made the row's content height the tree's
+ * containing height, which holds in a measurement too: the row was laid out
+ * at that height.
+ */
+layout_unit
+layout_flex_picture_width(
+	struct layout_tree *tree,
+	const struct layout_box *container,
+	const struct layout_box *child)
+{
+	layout_unit width;
+	int measuring;
+
+	/* The row's height is known, as it is not in a measurement that has yet to lay the row out. */
+	measuring = tree->measuring;
+	tree->measuring = 0;
+	width = flex_picture_main(tree, container, child, 1);
+	tree->measuring = measuring;
+	return width;
+}
+
 /* Gathers a container's in-flow children, stably sorted by order, into a new array. */
 static int
 flex_collect(
