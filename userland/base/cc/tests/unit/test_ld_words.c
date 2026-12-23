@@ -1785,7 +1785,7 @@ make_versioned_ask(
 /*
  * A reference that is not weak of a shared object to a name it does not define brings the member of an archive that
  * defines the name, unless it asks for a version of the name, and a weak one does not; the executable exports what was
- * brought, unless the definition is hidden.
+ * brought, unless the definition is hidden.  So do the -u names and the entry symbol of the command line.
  */
 static void
 test_archive_wants(void)
@@ -1806,6 +1806,8 @@ test_archive_wants(void)
 		{ "SB.a", ".text\n.globl secret\n.type secret,@function\nsecret:\nCALL bar\n" },
 		{ "P.a", ".text\n.globl secret\n.type secret,@function\nsecret:\nCALL helper\n" },
 		{ "Q.a", ".text\n.globl helper\n.type helper,@function\nhelper:\n" },
+		{ "n.o", ".text\n.globl other\nother:\n" },
+		{ "E.a", ".text\n.globl _start\n_start:\n.globl secret\n.type secret,@function\nsecret:\n" },
 		{ "V.map", "{ local: secret; };\n" },
 		{ "libwant.so", NULL },
 		{ "libmaybe.so", NULL },
@@ -1851,7 +1853,26 @@ test_archive_wants(void)
 		{ "ps", "s.o S.a libasks.so libsecret.so", 0, -1, "libasks.so libsecret.so ", NULL, NULL },
 		{ "ps", "s.o libasks.so Z.a libsecret.so", 0, -1, "libasks.so libsecret.so ", NULL, NULL },
 		{ "ps", "s.o libasks.so S.a libsecret.so d.o", 0, 1, "libasks.so libsecret.so ", NULL, NULL },
-		{ "ps", "s.o libasks.so libwant.so S.a libsecret.so", 0, 1, "libasks.so libwant.so libsecret.so ", NULL, NULL }
+		{ "ps", "s.o libasks.so libwant.so S.a libsecret.so", 0, 1, "libasks.so libwant.so libsecret.so ", NULL, NULL },
+
+		/* A -u name takes a member, keeps an --as-needed library and is no error when nothing defines it. */
+		{ "ps", "-E s.o S.a", 0, -1, "", NULL, NULL },
+		{ "ps", "-E -u secret s.o S.a", 0, 1, "", NULL, NULL },
+		{ "ps", "-E s.o S.a -usecret", 0, 1, "", NULL, NULL },
+		{ "ps", "-E --undefined=secret s.o S.a", 0, 1, "", NULL, NULL },
+		{ "ps", "-E -u secret s.o S.a libsecret.so", 0, 1, "libsecret.so ", NULL, NULL },
+		{ "ps", "-E -u secret s.o libsecret.so S.a", 0, -1, "libsecret.so ", NULL, NULL },
+		{ "ps", "-E -u secret s.o --as-needed libsecret.so", 0, -1, "libsecret.so ", NULL, NULL },
+		{ "ps", "-E -z defs -u secret s.o", 0, -1, "", NULL, NULL },
+		{ "ps", "-E -z defs -u secret w.o", 1, 0, "undefined reference to `secret'", NULL, NULL },
+
+		/* The entry symbol takes a member; a shared object looks for the default one only when -e names it. */
+		{ "p", "-E n.o E.a", 0, 1, "", NULL, "_start" },
+		{ "s", "-E n.o E.a", 0, -1, "", NULL, NULL },
+		{ "ps", "-E -e secret n.o S.a", 0, 1, "", NULL, NULL },
+		{ "ps", "-E --entry=secret n.o S.a libsecret.so", 0, 1, "libsecret.so ", NULL, NULL },
+		{ "p", "-E -e secret n.o libsecret.so S.a", 1, 0, "entry symbol `secret' not defined", NULL, NULL },
+		{ "p", "-E n.o S.a", 1, 0, "entry symbol `_start' not defined", NULL, NULL }
 	};
 	const char *binary;
 	const char *kind;
@@ -1972,6 +1993,40 @@ test_archive_wants(void)
 			/* Frees the output of this link. */
 			release(&result);
 		}
+	}
+
+	/* A relocatable output keeps a -u name that nothing defines as an undefined symbol. */
+	file_name(path, "s.o");
+	sprintf(arguments, "-r -u foo '%s'", path);
+	memset(&result, 0, sizeof(result));
+	result.status = run_ld(binary, arguments, output, result.message);
+	CHECK_I64(result.status, 0);
+	if (result.status == 0) {
+		read_output(&result, output);
+		if (result.bytes != NULL) {
+			info = symbol_info(&result, SECTION_SYMTAB, "foo", &section);
+			CHECK(info != ABSENT);
+			CHECK_U64(section, 0);
+			release(&result);
+		}
+	}
+
+	/* A -u name makes the weak import of a shared object a strong one. */
+	file_name(path, "w.o");
+	for (index = 0; index < 2; index++) {
+		sprintf(arguments, "-shared %s'%s'", index == 0 ? "" : "-u secret ", path);
+		memset(&result, 0, sizeof(result));
+		result.status = run_ld(binary, arguments, output, result.message);
+		CHECK_I64(result.status, 0);
+		if (result.status != 0)
+			continue;
+		read_output(&result, output);
+		if (result.bytes == NULL)
+			continue;
+		info = dynsym_info(&result, "secret", &section);
+		CHECK(info != ABSENT);
+		CHECK_U64(info >> 4, index == 0 ? ZC_STB_WEAK : ZC_STB_GLOBAL);
+		release(&result);
 	}
 
 	/* Removes the files made here; the shared objects of make_shared_objects stay for the other tests. */

@@ -1768,6 +1768,75 @@ test_archive_weak_no_pull(void)
 	temp_release();
 }
 
+/* The names of the command line, and the entry symbol, take members of archives; a relocatable output takes the default entry's only when it was named. */
+static void
+test_archive_option_names(void)
+{
+	static const struct {
+		enum lk_output_kind kind;
+		int entry_given;
+		int start_loaded;	/* whether the member that defines _start is taken */
+	} cases[] = {
+		{ LK_OUTPUT_EXEC, 0, 1 },
+		{ LK_OUTPUT_RELOCATABLE, 0, 0 },
+		{ LK_OUTPUT_RELOCATABLE, 1, 1 },
+		{ LK_OUTPUT_SHARED, 0, 0 }
+	};
+	struct fixture fixture;
+	struct zc_obj *main_object;
+	struct zc_buf archive;
+	struct lk_input inputs[2];
+	struct lk_archive *loaded_archive;
+	const struct lk_symbol *symbol;
+	const char **slot;
+	char path[64];
+	size_t index;
+	int status;
+
+	/* lib.a: a member for u, one for _start and one that nothing asks for. */
+	zc_buf_init(&archive);
+	archive_begin(&archive);
+	archive_object(&archive, "mu.o/", "u", NULL);
+	archive_object(&archive, "ms.o/", "_start", NULL);
+	archive_object(&archive, "mn.o/", "n", NULL);
+	temp_path(0, archive.data, archive.length, path);
+	main_object = new_object();
+	add_definition(main_object, "x", ZC_STB_GLOBAL, 0);
+
+	/* Each kind of output, with the -u name u. */
+	for (index = 0; index < sizeof(cases) / sizeof(cases[0]); index++) {
+		start(&fixture, cases[index].kind);
+		fixture.options.entry_given = cases[index].entry_given;
+		zc_vec_init(&fixture.options.undefined_names, sizeof(const char *));
+		slot = zc_vec_push(&fixture.options.undefined_names);
+		*slot = "u";
+		memset(inputs, 0, sizeof(inputs));
+		inputs[0].object = main_object;
+		inputs[0].name = "main.o";
+		inputs[1].path = path;
+		status = lk_load_inputs(&fixture.ctx, inputs, 2);
+		CHECK_I64(status, 0);
+		status = lk_resolve_archives(&fixture.ctx);
+		CHECK_I64(status, 0);
+
+		/* The member for u is taken, the one for _start as the case says, the last one never. */
+		loaded_archive = archive_at(&fixture, 0);
+		CHECK_U64(loaded_archive->members[0].loaded, 1);
+		CHECK_U64(loaded_archive->members[1].loaded, cases[index].start_loaded);
+		CHECK_U64(loaded_archive->members[2].loaded, 0);
+		symbol = lk_symbol_lookup(&fixture.ctx, "u");
+		CHECK(symbol != NULL);
+		if (symbol != NULL)
+			CHECK_U64(symbol->state, LK_SYM_DEFINED);
+		CHECK_U64(fixture.diag.error_count, 0);
+		zc_vec_free(&fixture.options.undefined_names);
+		stop(&fixture);
+	}
+	free_object(main_object);
+	zc_buf_free(&archive);
+	temp_release();
+}
+
 /* Checks archive first member wins. */
 static void
 test_archive_first_member_wins(void)
@@ -3012,6 +3081,7 @@ main(void)
 	test_archive_group_loop();
 	test_archive_searched_to_end();
 	test_archive_weak_no_pull();
+	test_archive_option_names();
 	test_archive_first_member_wins();
 	test_comdat_dedupe();
 	test_comdat_section_signature();
