@@ -280,6 +280,24 @@ enum computed_property {
 	COMPUTED_SCROLL_PADDING_BOTTOM,
 	COMPUTED_SCROLL_PADDING_LEFT,
 
+	/* The column rule's width, style and color and the shorthand, the intrinsic sizes (the shorthand and the flow-relative ones too), and the SVG geometry (x, y, cx, cy, r, rx, ry). */
+	COMPUTED_COLUMN_RULE_WIDTH,
+	COMPUTED_COLUMN_RULE_STYLE,
+	COMPUTED_COLUMN_RULE_COLOR,
+	COMPUTED_COLUMN_RULE,
+	COMPUTED_CONTAIN_INTRINSIC_WIDTH,
+	COMPUTED_CONTAIN_INTRINSIC_HEIGHT,
+	COMPUTED_CONTAIN_INTRINSIC_SIZE,
+	COMPUTED_CONTAIN_INTRINSIC_INLINE_SIZE,
+	COMPUTED_CONTAIN_INTRINSIC_BLOCK_SIZE,
+	COMPUTED_SVG_X,
+	COMPUTED_SVG_Y,
+	COMPUTED_SVG_CX,
+	COMPUTED_SVG_CY,
+	COMPUTED_SVG_R,
+	COMPUTED_SVG_RX,
+	COMPUTED_SVG_RY,
+
 	/* The flow-relative properties, eight families of four (inline-start, inline-end, block-start, block-end): margin, padding, inset, border width, style and color, scroll-margin and scroll-padding. */
 	COMPUTED_LOGICAL_FIRST,
 	COMPUTED_LOGICAL_LAST = COMPUTED_LOGICAL_FIRST + 31,
@@ -382,12 +400,14 @@ static int computed_control(const struct dom_element *element);
 static int computed_clip(const struct css_style *style, struct wb_units *out);
 static int computed_shape_circle(const struct css_shape *shape, struct wb_units *out);
 static int computed_shape_polygon(const struct css_shape *shape, struct wb_units *out);
+static int computed_shape_path(const struct css_shape *shape, struct wb_units *out);
 static int computed_shape_inset(const struct css_shape *shape, struct wb_units *out);
 static int computed_shape_radius(const struct css_shape *shape, int axis, struct wb_units *out);
 static void computed_shape_center(const struct css_shape *shape, int axis, struct css_length *center);
 static int computed_write_sides(const struct css_length *const *sides, struct wb_units *out);
 static int computed_border_image(const struct css_style *style, int property, struct wb_units *out);
 static int computed_length_same(const struct css_length *one, const struct css_length *other);
+static int computed_intrinsic(const struct css_style *style, int axis, struct wb_units *out);
 static int computed_gradient(const struct css_gradient *gradient, struct wb_units *out);
 static int computed_gradient_geometry(const struct css_gradient *gradient, struct wb_units *out, int *written);
 static int computed_gradient_length(const struct css_gradient_length *length, struct wb_units *out);
@@ -402,7 +422,11 @@ static int computed_write_calc(uint32_t entry, struct wb_units *out);
 static int computed_write_calc_kept(const struct css_calc_kept *calc, struct wb_units *out);
 static int computed_write_calc_mix(uint32_t entry, float share, struct wb_units *out);
 static int computed_calc_function(const struct css_calc_kept *calc, struct wb_units *out);
+static int computed_calc_sum(const struct css_calc_kept *calc, struct wb_units *out);
 static int computed_calc_argument(const struct css_calc_kept *calc, int index, struct wb_units *out);
+static int computed_calc_terms(const struct css_calc_kept *calc, int first_index, int end_index, struct wb_units *out);
+static void computed_calc_gather(const struct css_calc_kept *calc, int index, double *percent, double *px, int *functions);
+static int computed_calc_nested(const struct css_calc_kept *calc, int index, int *first, int alone, struct wb_units *out);
 static int computed_calc_term(int first, double coefficient, struct wb_units *out);
 static int computed_write_url_quoted(const struct vm_string *text, struct wb_units *out);
 static int computed_write_offset(const struct css_style *style, int side, struct wb_units *out);
@@ -585,6 +609,21 @@ static const struct computed_entry computed_entries[] = {
 	{ "scroll-padding-right", COMPUTED_SCROLL_PADDING_RIGHT },
 	{ "scroll-padding-bottom", COMPUTED_SCROLL_PADDING_BOTTOM },
 	{ "scroll-padding-left", COMPUTED_SCROLL_PADDING_LEFT },
+	{ "column-rule-width", COMPUTED_COLUMN_RULE_WIDTH },
+	{ "column-rule-style", COMPUTED_COLUMN_RULE_STYLE },
+	{ "column-rule-color", COMPUTED_COLUMN_RULE_COLOR },
+	{ "contain-intrinsic-width", COMPUTED_CONTAIN_INTRINSIC_WIDTH },
+	{ "contain-intrinsic-height", COMPUTED_CONTAIN_INTRINSIC_HEIGHT },
+	{ "contain-intrinsic-size", COMPUTED_CONTAIN_INTRINSIC_SIZE },
+	{ "contain-intrinsic-inline-size", COMPUTED_CONTAIN_INTRINSIC_INLINE_SIZE },
+	{ "contain-intrinsic-block-size", COMPUTED_CONTAIN_INTRINSIC_BLOCK_SIZE },
+	{ "x", COMPUTED_SVG_X },
+	{ "y", COMPUTED_SVG_Y },
+	{ "cx", COMPUTED_SVG_CX },
+	{ "cy", COMPUTED_SVG_CY },
+	{ "r", COMPUTED_SVG_R },
+	{ "rx", COMPUTED_SVG_RX },
+	{ "ry", COMPUTED_SVG_RY },
 	{ "display", COMPUTED_DISPLAY },
 	{ "position", COMPUTED_POSITION },
 	{ "float", COMPUTED_FLOAT },
@@ -1847,7 +1886,7 @@ static const struct { const char *name; const char *sides[4]; } computed_border_
 #define COMPUTED_SHORTHAND_SLOTS	128U
 #define COMPUTED_GROUP_SLOTS	8U
 #define COMPUTED_SPECIAL_SLOTS	64U
-#define COMPUTED_SPECIAL_COUNT	18U
+#define COMPUTED_SPECIAL_COUNT	19U
 #define COMPUTED_NO_ENTRY	((size_t)-1)
 
 /*
@@ -1875,6 +1914,7 @@ static const struct computed_entry computed_specials[] = {
 	{ "flex-flow", COMPUTED_FLEX_FLOW },
 	{ "position-try", COMPUTED_POSITION_TRY },
 	{ "offset", COMPUTED_OFFSET },
+	{ "column-rule", COMPUTED_COLUMN_RULE },
 	{ NULL, 0 }
 };
 
@@ -4350,6 +4390,56 @@ computed_write_keyword(
 	case COMPUTED_SCROLL_PADDING_LEFT:
 		error = computed_length(&style->scroll_padding[property - COMPUTED_SCROLL_PADDING_TOP], out);
 		break;
+	case COMPUTED_COLUMN_RULE_WIDTH:
+		error = computed_pixels(style->column_rule_width, out);
+		break;
+	case COMPUTED_COLUMN_RULE_STYLE:
+		error = computed_name(computed_border_styles, 10, style->column_rule_style, out);
+		break;
+	case COMPUTED_COLUMN_RULE_COLOR:
+		error = computed_color(style->column_rule_color, out);
+		break;
+	case COMPUTED_COLUMN_RULE:
+		/* The width and the color, with the style between them unless it is none. */
+		error = computed_pixels(style->column_rule_width, out);
+		if (error == 0 && style->column_rule_style != CSS_BORDER_NONE) {
+			error = computed_ascii(" ", out);
+			if (error == 0)
+				error = computed_name(computed_border_styles, 10, style->column_rule_style, out);
+		}
+		if (error == 0)
+			error = computed_ascii(" ", out);
+		if (error == 0)
+			error = computed_color(style->column_rule_color, out);
+		break;
+	case COMPUTED_CONTAIN_INTRINSIC_WIDTH:
+	case COMPUTED_CONTAIN_INTRINSIC_HEIGHT:
+		error = computed_intrinsic(style, property - COMPUTED_CONTAIN_INTRINSIC_WIDTH, out);
+		break;
+	case COMPUTED_CONTAIN_INTRINSIC_INLINE_SIZE:
+	case COMPUTED_CONTAIN_INTRINSIC_BLOCK_SIZE:
+		/* The inline size is the width when the lines are horizontal. */
+		error = computed_intrinsic(style, (property == COMPUTED_CONTAIN_INTRINSIC_BLOCK_SIZE) == (style->writing_mode == CSS_WRITING_HORIZONTAL_TB), out);
+		break;
+	case COMPUTED_CONTAIN_INTRINSIC_SIZE:
+		/* One size when the two are the same, otherwise both. */
+		error = computed_intrinsic(style, 0, out);
+		if (error == 0 && (style->contain_intrinsic_auto[0] != style->contain_intrinsic_auto[1] ||
+		    !computed_length_same(&style->contain_intrinsic[0], &style->contain_intrinsic[1]))) {
+			error = computed_ascii(" ", out);
+			if (error == 0)
+				error = computed_intrinsic(style, 1, out);
+		}
+		break;
+	case COMPUTED_SVG_X:
+	case COMPUTED_SVG_Y:
+	case COMPUTED_SVG_CX:
+	case COMPUTED_SVG_CY:
+	case COMPUTED_SVG_R:
+	case COMPUTED_SVG_RX:
+	case COMPUTED_SVG_RY:
+		error = computed_length(&style->svg_geometry[property - COMPUTED_SVG_X], out);
+		break;
 	case COMPUTED_SHAPE_IMAGE_THRESHOLD:
 		error = computed_number(style->shape_threshold, out);
 		break;
@@ -5571,6 +5661,8 @@ computed_shape_outside(
 		error = computed_shape_circle(shape, out);
 	} else if (shape->kind == CSS_SHAPE_INSET) {
 		error = computed_shape_inset(shape, out);
+	} else if (shape->kind == CSS_SHAPE_PATH) {
+		error = computed_shape_path(shape, out);
 	} else {
 		error = computed_shape_polygon(shape, out);
 	}
@@ -5770,6 +5862,99 @@ computed_shape_polygon(
 
 	/* Succeeded: the function is closed. */
 	return computed_ascii(")", out);
+}
+
+/*
+ * Writes shape(): the fill rule when it is evenodd, "from" and the start, then the commands.  A control point names what
+ * it is from unless that is the default of its command ("origin" after "to", "start" after "by"); an arc's rotation
+ * is in degrees and left out when it is zero.
+ */
+static int
+computed_shape_path(
+	const struct css_shape *shape,
+	struct wb_units *out)
+{
+	static const char *const names[] = {
+		"", "move", "line", "hline", "vline", "curve", "smooth", "arc", "close"
+	};
+	static const char *const anchors[] = {
+		"", "start", "end", "origin"
+	};
+	const struct css_shape_command *command;
+	unsigned index;
+	unsigned control;
+	int standard;
+	int error;
+
+	/* The start. */
+	error = computed_ascii("shape(", out);
+	if (error == 0 && shape->evenodd)
+		error = computed_ascii("evenodd ", out);
+	if (error == 0)
+		error = computed_ascii("from ", out);
+	if (error == 0)
+		error = computed_write_pair(shape->from, out);
+
+	/* Each command after a comma. */
+	for (index = 0; error == 0 && index < shape->command_count; index++) {
+		command = &shape->commands[index];
+		error = computed_ascii(", ", out);
+		if (error == 0)
+			error = computed_ascii(names[command->kind], out);
+		if (error != 0 || command->kind == CSS_SHAPE_CLOSE)
+			continue;
+
+		/* "to" or "by", then the end point (one length for hline and vline). */
+		error = computed_ascii(command->by ? " by " : " to ", out);
+		if (error == 0 && (command->kind == CSS_SHAPE_HLINE || command->kind == CSS_SHAPE_VLINE))
+			error = computed_length(&command->point[0], out);
+		else if (error == 0)
+			error = computed_write_pair(command->point, out);
+
+		/* The control points of a curve or a smooth, after "with", apart by slashes. */
+		if (error == 0 && command->controls > 0U)
+			error = computed_ascii(" with ", out);
+		standard = command->by ? CSS_SHAPE_FROM_START : CSS_SHAPE_FROM_ORIGIN;
+		for (control = 0; error == 0 && control < command->controls; control++) {
+			if (control > 0U)
+				error = computed_ascii(" / ", out);
+			if (error == 0)
+				error = computed_write_pair(command->control[control], out);
+			if (error == 0 && command->anchor[control] != standard) {
+				error = computed_ascii(" from ", out);
+				if (error == 0)
+					error = computed_ascii(anchors[command->anchor[control]], out);
+			}
+		}
+
+		/* An arc: the radii, then the direction, the size and the rotation when they are not the defaults. */
+		if (error == 0 && command->kind == CSS_SHAPE_ARC) {
+			error = computed_ascii(" of ", out);
+			if (error == 0)
+				error = computed_length(&command->radius[0], out);
+			if (error == 0 && command->radii == 2U) {
+				error = computed_ascii(" ", out);
+				if (error == 0)
+					error = computed_length(&command->radius[1], out);
+			}
+			if (error == 0 && command->sweep)
+				error = computed_ascii(" cw", out);
+			if (error == 0 && command->large)
+				error = computed_ascii(" large", out);
+			if (error == 0 && command->rotate != 0.0f) {
+				error = computed_ascii(" rotate ", out);
+				if (error == 0)
+					error = computed_number(command->rotate, out);
+				if (error == 0)
+					error = computed_ascii("deg", out);
+			}
+		}
+	}
+
+	/* The function is closed. */
+	if (error == 0)
+		error = computed_ascii(")", out);
+	return error;
 }
 
 /* Writes circle() or ellipse(): the radii unless both are closest-side, then "at" and the center when the value wrote one. */
@@ -6044,6 +6229,23 @@ computed_length_same(
 	if (one->value != other->value || one->offset != other->offset)
 		return 0;
 	return 1;
+}
+
+/* Writes a contain-intrinsic size of the width (0) or the height (1): auto before it when it came with auto, then the length or none. */
+static int
+computed_intrinsic(
+	const struct css_style *style,
+	int axis,
+	struct wb_units *out)
+{
+	int error;
+
+	error = 0;
+	if (style->contain_intrinsic_auto[axis] != 0U)
+		error = computed_ascii("auto ", out);
+	if (error == 0)
+		error = computed_length(&style->contain_intrinsic[axis], out);
+	return error;
 }
 
 /* Writes a URL as url("...") (background-image); a local file's path, which a local page's URLs resolve to, as its file: URL. */
@@ -6591,8 +6793,8 @@ computed_write_percent(
 }
 
 /*
- * Writes a kept calculation (min(), max() or clamp() with a percentage) as the style sheet wrote it, with the percentages
- * as they are and the pixels as the computed value has them: min(10%, 100px), or calc(min(10%, 100px) + 1px) for a sum.
+ * Writes a kept calculation (min(), max() or clamp() with a percentage) with the percentages as they are and the pixels as
+ * the computed value has them: min(10%, 100px), or calc(10% + 1px + min(10%, 100px)) for a sum.
  */
 static int
 computed_write_calc(
@@ -6631,7 +6833,6 @@ computed_write_calc_kept(
 {
 	struct css_calc_kept calc;
 	int error;
-	int index;
 
 	calc = *kept;
 
@@ -6639,20 +6840,13 @@ computed_write_calc_kept(
 	if (calc.operation != CSS_CALC_KEPT_SUM)
 		return computed_calc_function(&calc, out);
 
-	/* A sum is a calc() of its arguments added. */
+	/* A sum is a calc() of its terms. */
 	error = computed_ascii("calc(", out);
 	if (error != 0)
 		return error;
-	for (index = 0; index < calc.count; index++) {
-		if (index != 0) {
-			error = computed_ascii(" + ", out);
-			if (error != 0)
-				return error;
-		}
-		error = computed_calc_argument(&calc, index, out);
-		if (error != 0)
-			return error;
-	}
+	error = computed_calc_sum(&calc, out);
+	if (error != 0)
+		return error;
 	error = computed_ascii(")", out);
 	if (error != 0)
 		return error;
@@ -6661,36 +6855,41 @@ computed_write_calc_kept(
 	return 0;
 }
 
-/* Writes min(a, b), max(a, b) or clamp(a, b, c) of a kept calculation (a sum nested in another is written in parentheses). */
+/* Writes min(a, b), max(a, b) or clamp(a, b, c) of a kept calculation, or a sum nested in another in parentheses. */
 static int
 computed_calc_function(
 	const struct css_calc_kept *calc,
 	struct wb_units *out)
 {
 	const char *open;
-	const char *separator;
 	int error;
 	int index;
 
-	/* The function's name and what separates its arguments. */
-	open = "(";
-	separator = " + ";
-	if (calc->operation == CSS_CALC_KEPT_MIN)
-		open = "min(";
+	/* A sum is its terms in parentheses. */
+	if (calc->operation == CSS_CALC_KEPT_SUM) {
+		error = computed_ascii("(", out);
+		if (error != 0)
+			return error;
+		error = computed_calc_sum(calc, out);
+		if (error != 0)
+			return error;
+		return computed_ascii(")", out);
+	}
+
+	/* The function's name. */
+	open = "min(";
 	if (calc->operation == CSS_CALC_KEPT_MAX)
 		open = "max(";
 	if (calc->operation == CSS_CALC_KEPT_CLAMP)
 		open = "clamp(";
-	if (calc->operation != CSS_CALC_KEPT_SUM)
-		separator = ", ";
 
-	/* The arguments in order. */
+	/* The arguments in order, each a sum of its own. */
 	error = computed_ascii(open, out);
 	if (error != 0)
 		return error;
 	for (index = 0; index < calc->count; index++) {
 		if (index != 0) {
-			error = computed_ascii(separator, out);
+			error = computed_ascii(", ", out);
 			if (error != 0)
 				return error;
 		}
@@ -6706,53 +6905,62 @@ computed_calc_function(
 	return 0;
 }
 
-/* Writes one argument of a kept calculation: its calculation nested in it, then its percentage and its pixels, added. */
+/* Writes the terms of all the arguments of a kept sum, as one sum. */
+static int
+computed_calc_sum(
+	const struct css_calc_kept *calc,
+	struct wb_units *out)
+{
+	return computed_calc_terms(calc, 0, calc->count, out);
+}
+
+/* Writes one argument of a min(), max() or clamp() as a sum of its terms. */
 static int
 computed_calc_argument(
 	const struct css_calc_kept *calc,
 	int index,
 	struct wb_units *out)
 {
-	struct css_calc_kept inner;
-	double factor;
-	int first;
-	int found;
-	int error;
+	return computed_calc_terms(calc, index, index + 1, out);
+}
 
-	/* An argument with nothing in it is zero pixels. */
-	first = 1;
-	if (calc->nested[index] == 0 && calc->percent[index] == 0.0f && calc->px[index] == 0.0f)
+/*
+ * Writes the arguments from first_index to before end_index of a kept calculation as one sum, in the order of the
+ * specification's sort: the percentages added, the pixels added, then the nested calculations in order; zero pixels when
+ * there is nothing.  A product among other terms is put in parentheses.
+ */
+static int
+computed_calc_terms(
+	const struct css_calc_kept *calc,
+	int first_index,
+	int end_index,
+	struct wb_units *out)
+{
+	double percent;
+	double px;
+	int functions;
+	int terms;
+	int first;
+	int error;
+	int index;
+
+	/* What the terms add up to, through the sums nested times one. */
+	percent = 0.0;
+	px = 0.0;
+	functions = 0;
+	for (index = first_index; index < end_index; index++)
+		computed_calc_gather(calc, index, &percent, &px, &functions);
+	terms = functions + (percent != 0.0) + (px != 0.0);
+	if (terms == 0)
 		return computed_ascii("0px", out);
 
-	/* The calculation nested in it, times its factor. */
-	if (calc->nested[index] != 0) {
-		found = css_calc_kept_get(calc->nested[index], &inner);
-		if (!found)
-			return computed_ascii("0px", out);
-		factor = (double)calc->factor[index];
-		error = computed_calc_term(first, factor, out);
+	/* The percentage. */
+	first = 1;
+	if (percent != 0.0) {
+		error = computed_calc_term(first, percent, out);
 		if (error != 0)
 			return error;
-		error = computed_calc_function(&inner, out);
-		if (error != 0)
-			return error;
-		if (factor != 1.0 && factor != -1.0) {
-			error = computed_ascii(" * ", out);
-			if (error != 0)
-				return error;
-			error = computed_number(factor < 0.0 ? -factor : factor, out);
-			if (error != 0)
-				return error;
-		}
-		first = 0;
-	}
-
-	/* Its percentage. */
-	if (calc->percent[index] != 0.0f) {
-		error = computed_calc_term(first, (double)calc->percent[index], out);
-		if (error != 0)
-			return error;
-		error = computed_number(calc->percent[index] < 0.0f ? -(double)calc->percent[index] : (double)calc->percent[index], out);
+		error = computed_number(percent < 0.0 ? -percent : percent, out);
 		if (error != 0)
 			return error;
 		error = computed_ascii("%", out);
@@ -6761,17 +6969,127 @@ computed_calc_argument(
 		first = 0;
 	}
 
-	/* Its pixels. */
-	if (calc->px[index] != 0.0f) {
-		error = computed_calc_term(first, (double)calc->px[index], out);
+	/* The pixels. */
+	if (px != 0.0) {
+		error = computed_calc_term(first, px, out);
 		if (error != 0)
 			return error;
-		error = computed_pixels(calc->px[index] < 0.0f ? -(double)calc->px[index] : (double)calc->px[index], out);
+		error = computed_pixels(px < 0.0 ? -px : px, out);
+		if (error != 0)
+			return error;
+		first = 0;
+	}
+
+	/* The nested calculations. */
+	for (index = first_index; index < end_index; index++) {
+		error = computed_calc_nested(calc, index, &first, terms == 1, out);
 		if (error != 0)
 			return error;
 	}
 
-	/* Succeeded: the argument is written. */
+	/* Succeeded: the terms are written. */
+	return 0;
+}
+
+/* Adds one argument's percentage and pixels, and counts its nested calculations, going into a sum it nests times one. */
+static void
+computed_calc_gather(
+	const struct css_calc_kept *calc,
+	int index,
+	double *percent,
+	double *px,
+	int *functions)
+{
+	struct css_calc_kept inner;
+	int found;
+	int nested;
+
+	*percent += (double)calc->percent[index];
+	*px += (double)calc->px[index];
+	if (calc->nested[index] == 0)
+		return;
+	found = css_calc_kept_get(calc->nested[index], &inner);
+	if (!found || inner.operation != CSS_CALC_KEPT_SUM || calc->factor[index] != 1.0f) {
+		(*functions)++;
+		return;
+	}
+	for (nested = 0; nested < inner.count; nested++)
+		computed_calc_gather(&inner, nested, percent, px, functions);
+}
+
+/*
+ * Writes the nested calculation of one argument after its sign: a sum nested times one gives its own nested calculations
+ * in its place; another is written times its factor, a factor of -1 after another term as a minus, and any other as a
+ * product with the number first, in parentheses unless it is the only term.
+ */
+static int
+computed_calc_nested(
+	const struct css_calc_kept *calc,
+	int index,
+	int *first,
+	int alone,
+	struct wb_units *out)
+{
+	struct css_calc_kept inner;
+	double factor;
+	int found;
+	int error;
+	int nested;
+
+	/* An argument without one, and one that is not in the table (zero pixels). */
+	if (calc->nested[index] == 0)
+		return 0;
+	found = css_calc_kept_get(calc->nested[index], &inner);
+	factor = (double)calc->factor[index];
+	if (!found) {
+		error = computed_calc_term(*first, 1.0, out);
+		*first = 0;
+		if (error != 0)
+			return error;
+		return computed_ascii("0px", out);
+	}
+
+	/* A sum times one: its nested calculations in its place (its percentages and pixels were added before). */
+	if (inner.operation == CSS_CALC_KEPT_SUM && factor == 1.0) {
+		for (nested = 0; nested < inner.count; nested++) {
+			error = computed_calc_nested(&inner, nested, first, alone, out);
+			if (error != 0)
+				return error;
+		}
+		return 0;
+	}
+
+	/* Times one, or minus one after another term: the calculation after its sign. */
+	if (factor == 1.0 || (factor == -1.0 && !*first)) {
+		error = computed_calc_term(*first, factor, out);
+		*first = 0;
+		if (error != 0)
+			return error;
+		return computed_calc_function(&inner, out);
+	}
+
+	/* Any other factor: a product, the number first. */
+	if (*first)
+		error = computed_ascii(alone ? "" : "(", out);
+	else
+		error = computed_ascii(factor < 0.0 ? " - (" : " + (", out);
+	if (error != 0)
+		return error;
+	error = computed_number(*first ? factor : (factor < 0.0 ? -factor : factor), out);
+	if (error != 0)
+		return error;
+	error = computed_ascii(" * ", out);
+	if (error != 0)
+		return error;
+	error = computed_calc_function(&inner, out);
+	if (error != 0)
+		return error;
+	error = computed_ascii(*first && alone ? "" : ")", out);
+	*first = 0;
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the calculation is written. */
 	return 0;
 }
 

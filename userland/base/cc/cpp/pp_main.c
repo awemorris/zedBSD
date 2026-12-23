@@ -43,6 +43,7 @@ enum option_kind {
 	OPTION_QUOTE,
 	OPTION_AFTER,
 	OPTION_NO_STANDARD_INCLUDES,
+	OPTION_NO_LIBRARY_INCLUDES,
 	OPTION_NO_MARKERS,
 	OPTION_PEDANTIC,
 	OPTION_PEDANTIC_ERRORS,
@@ -64,7 +65,8 @@ enum option_kind {
 	OPTION_MACRO_INCLUDE,
 	OPTION_NO_PREDEFINES,
 	OPTION_KEEP_COMMENTS,
-	OPTION_DUMP_MACROS,
+	OPTION_KEEP_ALL_COMMENTS,
+	OPTION_DUMP,
 	OPTION_FREESTANDING,
 	OPTION_HOSTED,
 	OPTION_OPENMP,
@@ -135,14 +137,18 @@ struct command_line {
 	struct dependency_request dependencies;
 	const char *output;		/* -o, or NULL */
 	int no_system_predefines;
-	int keep_comments;
-	int dump_macros;
+	int keep_comments;		/* 1 for -C, 2 for -CC */
+	int dump_macros;		/* -dM */
+	enum pp_dump dump;		/* -dD, -dN, -dU */
+	int dump_includes;		/* -dI */
 	int freestanding;		/* -ffreestanding, until a later -fhosted */
 	int openmp;			/* -fopenmp, until a later -fno-openmp */
+	int gnu_dialect;		/* the last -std= named a GNU dialect */
 	const struct zc_target *target;
 	enum pp_standard standard;
 	enum input_language language;
 	int no_standard_includes;
+	int no_library_includes;		/* -nostdlibinc */
 	int pedantic;
 	int pedantic_errors;
 	int line_markers;
@@ -164,6 +170,7 @@ static const struct option_entry option_table[] = {
 	{ "-iquote", 0, OPTION_QUOTE },
 	{ "-idirafter", 0, OPTION_AFTER },
 	{ "-nostdinc", 0, OPTION_NO_STANDARD_INCLUDES },
+	{ "-nostdlibinc", 0, OPTION_NO_LIBRARY_INCLUDES },
 	{ "-P", 0, OPTION_NO_MARKERS },
 	{ "-pedantic", 0, OPTION_PEDANTIC },
 	{ "-pedantic-errors", 0, OPTION_PEDANTIC_ERRORS },
@@ -187,7 +194,8 @@ static const struct option_entry option_table[] = {
 	{ "-imacros", 0, OPTION_MACRO_INCLUDE },
 	{ "-undef", 0, OPTION_NO_PREDEFINES },
 	{ "-C", 0, OPTION_KEEP_COMMENTS },
-	{ "-dM", 0, OPTION_DUMP_MACROS },
+	{ "-CC", 0, OPTION_KEEP_ALL_COMMENTS },
+	{ "-d", 1, OPTION_DUMP },
 	{ "-ffreestanding", 0, OPTION_FREESTANDING },
 	{ "-fhosted", 0, OPTION_HOSTED },
 	{ "-fopenmp", 0, OPTION_OPENMP },
@@ -195,9 +203,9 @@ static const struct option_entry option_table[] = {
 };
 
 /*
- * The values of -std=.  The GNU names select the same editions: the
- * preprocessor has no GNU mode of its own.  Constant for the life of the
- * program.
+ * The values of -std=.  The GNU names select the same editions and differ
+ * only in that trigraphs are not replaced, as in gcc and clang.  Constant
+ * for the life of the program.
  */
 static const struct standard_entry standard_table[] = {
 	{ "c89", PP_STD_C89 },
@@ -245,6 +253,7 @@ static const char *option_argument(int argc, char **argv, int *index, size_t pre
 static int read_standard(const char *name, struct command_line *command, struct zc_diag *diag);
 static int read_language(const char *name, struct command_line *command, struct zc_diag *diag);
 static int read_preprocessor_list(char *list, struct command_line *command, struct zc_diag *diag);
+static int read_dump_letters(const char *letters, struct command_line *command, struct zc_diag *diag);
 static int make_rule(const struct dependency_request *dependencies, struct pp_state *pp, const char *input, struct zc_buf *rule);
 static char *rule_file_name(const struct dependency_request *dependencies, const char *input, const char *output);
 static void apply_command_line(struct command_line *command, struct pp_options *options);
@@ -509,7 +518,7 @@ read_option(
 			zc_error(diag, NULL, "option %s needs an argument", word);
 			return -1;
 		}
-	} else if (entry->kind == OPTION_STANDARD || entry->kind == OPTION_PREPROCESSOR_LIST) {
+	} else if (entry->kind == OPTION_STANDARD || entry->kind == OPTION_PREPROCESSOR_LIST || entry->kind == OPTION_DUMP) {
 		argument = word + prefix_length;
 	}
 
@@ -547,6 +556,10 @@ read_option(
 
 	case OPTION_NO_STANDARD_INCLUDES:
 		command->no_standard_includes = 1;
+		break;
+
+	case OPTION_NO_LIBRARY_INCLUDES:
+		command->no_library_includes = 1;
 		break;
 
 	case OPTION_NO_MARKERS:
@@ -648,11 +661,18 @@ read_option(
 		break;
 
 	case OPTION_KEEP_COMMENTS:
-		command->keep_comments = 1;
+		if (command->keep_comments == 0)
+			command->keep_comments = 1;
 		break;
 
-	case OPTION_DUMP_MACROS:
-		command->dump_macros = 1;
+	case OPTION_KEEP_ALL_COMMENTS:
+		command->keep_comments = 2;
+		break;
+
+	case OPTION_DUMP:
+		status = read_dump_letters(argument, command, diag);
+		if (status != 0)
+			return -1;
 		break;
 
 	case OPTION_FREESTANDING:
@@ -669,6 +689,59 @@ read_option(
 	}
 
 	/* Succeeded: the option is recorded. */
+	return 0;
+}
+
+/*
+ * Reads the letters of -d; 0, or -1 after a usage error was reported.
+ *
+ * M, D, N and U choose what is written of the macros, the last of them
+ * counting; I adds the #include lines.  They may be given in one word
+ * (-dDI) or in several.
+ */
+static int
+read_dump_letters(
+	const char *letters,
+	struct command_line *command,
+	struct zc_diag *diag)
+{
+	const char *cursor;
+
+	/* -d alone names nothing to write. */
+	if (letters[0] == '\0') {
+		zc_error(diag, NULL, "option -d needs letters");
+		return -1;
+	}
+
+	/* Takes each letter in turn. */
+	for (cursor = letters; *cursor != '\0'; cursor++) {
+		switch (*cursor) {
+		case 'M':
+			command->dump_macros = 1;
+			command->dump = PP_DUMP_NONE;
+			break;
+		case 'D':
+			command->dump_macros = 0;
+			command->dump = PP_DUMP_DEFINES;
+			break;
+		case 'N':
+			command->dump_macros = 0;
+			command->dump = PP_DUMP_NAMES;
+			break;
+		case 'U':
+			command->dump_macros = 0;
+			command->dump = PP_DUMP_USED;
+			break;
+		case 'I':
+			command->dump_includes = 1;
+			break;
+		default:
+			zc_error(diag, NULL, "unknown option -d%s", letters);
+			return -1;
+		}
+	}
+
+	/* Succeeded: the letters are recorded. */
 	return 0;
 }
 
@@ -757,6 +830,7 @@ read_standard(
 			continue;
 
 		command->standard = entry->standard;
+		command->gnu_dialect = (strncmp(name, "gnu", 3) == 0);
 		return 0;
 	}
 
@@ -976,11 +1050,15 @@ apply_command_line(
 	pp_options_init(options, command->target);
 	options->standard = command->standard;
 	options->no_standard_includes = command->no_standard_includes;
+	options->no_library_includes = command->no_library_includes;
 	options->pedantic = command->pedantic;
 	options->pedantic_errors = command->pedantic_errors;
 	options->no_system_predefines = command->no_system_predefines;
 	options->keep_comments = command->keep_comments;
+	options->dump_directives = command->dump;
+	options->dump_includes = command->dump_includes;
 	options->freestanding = command->freestanding;
+	options->no_trigraphs = (command->gnu_dialect != 0 || command->standard >= PP_STD_C23);
 
 	/* -fopenmp takes effect as it does in cc: not until the compiler translates the OpenMP directives. */
 	if (PP_OPENMP_ENABLED != 0)
@@ -1060,7 +1138,8 @@ usage(void)
 	/* Writes the synopsis, the words the manual page uses. */
 	fputs("usage: cpp [-D name[=value]] [-U name] [-undef] [-I dir] [-isystem dir]\n"
 	      "           [-iquote dir] [-idirafter dir] [-include file] [-imacros file]\n"
-	      "           [-nostdinc] [-P] [-C] [-dM] [-target cpu] [-std=standard]\n"
+	      "           [-nostdinc] [-nostdlibinc] [-P] [-C | -CC]\n"
+	      "           [-dM | -dD | -dN | -dU] [-dI] [-target cpu] [-std=standard]\n"
 	      "           [-ffreestanding] [-fhosted] [-fopenmp] [-fno-openmp]\n"
 	      "           [-pedantic] [-pedantic-errors] [-w]\n"
 	      "           [-M | -MM | -MD | -MMD] [-MP] [-MF file] [-MT target] [-MQ target]\n"

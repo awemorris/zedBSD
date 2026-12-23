@@ -76,7 +76,9 @@ enum style_family {
 	STYLE_FAMILY_POSITION_TRY,
 	STYLE_FAMILY_OFFSET,
 	STYLE_FAMILY_SCROLL_MARGIN,
-	STYLE_FAMILY_SCROLL_PADDING
+	STYLE_FAMILY_SCROLL_PADDING,
+	STYLE_FAMILY_COLUMN_RULE,
+	STYLE_FAMILY_INTRINSIC
 };
 
 /*
@@ -313,7 +315,8 @@ static int style_member_set(struct vm_realm *realm, vm_value this_value, const v
 static int style_css_supports(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int style_number_maybe(const struct vm_string *name, const struct vm_string *value);
 static int style_integer_name(const struct vm_string *name, const char *ascii);
-static int style_canonical_numbers(struct wb_units *units, size_t from, int integers);
+static int style_zero_length_name(const struct vm_string *name, const char *ascii);
+static int style_canonical_numbers(struct wb_units *units, size_t from, int integers, int zero_lengths);
 static int style_name_starts(const struct vm_string *name, const char *prefix);
 static int style_name_ends(const struct vm_string *name, const char *suffix);
 static int style_canonical_factor(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
@@ -2854,19 +2857,81 @@ style_integer_name(
 	return 0;
 }
 
+/*
+ * Tells whether a property's plain zeros outside any function are lengths, which a public view writes as 0px: its
+ * value takes no plain number there.
+ */
+static int
+style_zero_length_name(
+	const struct vm_string *name,
+	const char *ascii)
+{
+	static const char *const prefixes[] = {
+		"margin", "padding", "inset", "scroll-margin", "scroll-padding", "outline", "background", "border",
+		"-webkit-text-stroke",
+	};
+	static const char *const suffixes[] = {
+		"-radius", "gap", "flex-basis", "perspective", "column-width", "shape-margin", "mask-position", "mask-size",
+	};
+	static const char *const names[] = {
+		"width", "height", "min-width", "max-width", "min-height", "max-height", "inline-size", "block-size",
+		"min-inline-size", "max-inline-size", "min-block-size", "max-block-size", "top", "right", "bottom", "left",
+		"font-size", "vertical-align", "letter-spacing", "word-spacing", "text-indent", "text-decoration",
+		"text-decoration-thickness", "text-underline-offset", "translate", "offset-distance",
+		"grid-template-columns", "grid-template-rows", "grid-auto-columns", "grid-auto-rows", "mask", "-webkit-mask",
+	};
+	char text[STYLE_NAME_MAX];
+	size_t length;
+	size_t index;
+
+	/* The name in ASCII; a longer one, or one with another unit, is no such property. */
+	if (name != NULL) {
+		if (name->length >= STYLE_NAME_MAX)
+			return 0;
+		for (index = 0; index < name->length; index++) {
+			if (vm_string_at(name, index) == 0 || vm_string_at(name, index) > 0x7f)
+				return 0;
+			text[index] = (char)vm_string_at(name, index);
+		}
+		text[index] = '\0';
+		ascii = text;
+	}
+	length = strlen(ascii);
+
+	/* A border's image takes numbers. */
+	if (strncmp(ascii, "border-image", 12) == 0)
+		return 0;
+	for (index = 0; index < sizeof(prefixes) / sizeof(prefixes[0]); index++) {
+		if (strncmp(ascii, prefixes[index], strlen(prefixes[index])) == 0)
+			return 1;
+	}
+	for (index = 0; index < sizeof(suffixes) / sizeof(suffixes[0]); index++) {
+		if (length >= strlen(suffixes[index]) && strcmp(ascii + length - strlen(suffixes[index]), suffixes[index]) == 0)
+			return 1;
+	}
+	for (index = 0; index < sizeof(names) / sizeof(names[0]); index++) {
+		if (strcmp(ascii, names[index]) == 0)
+			return 1;
+	}
+
+	/* Its plain zeros are numbers. */
+	return 0;
+}
+
 /* Writes the numbers of the text of units from a place on as a public view shows them. */
 static int
 style_canonical_numbers(
 	struct wb_units *units,
 	size_t from,
-	int integers)
+	int integers,
+	int zero_lengths)
 {
 	struct wb_units canonical;
 	int handled;
 	int status;
 
 	wb_units_init(&canonical);
-	status = css_number_serialize(units->data + from, units->length - from, integers, &canonical, &handled);
+	status = css_number_serialize(units->data + from, units->length - from, integers, zero_lengths, &canonical, &handled);
 	if (status == 0 && handled) {
 		units->length = from;
 		status = wb_units_append(units, canonical.data, canonical.length);
@@ -2931,19 +2996,28 @@ style_canonical_factor(
 {
 	struct wb_units source;
 	struct wb_units canonical;
+	uint32_t index;
+	int zeros;
 	int handled;
 	int status;
 
-	/* A custom property, and a value whose numbers are already so written, keep their representation. */
+	/*
+	 * A custom property, and a value whose numbers are already so written, keep their representation; a zero
+	 * may be a length that is written with its unit.
+	 */
 	*out = value;
-	if (!style_number_maybe(name, value))
+	zeros = 0;
+	for (index = 0; index < value->length && !zeros; index++)
+		zeros = vm_string_at(value, index) == '0';
+	zeros = zeros && style_zero_length_name(name, NULL);
+	if (!zeros && !style_number_maybe(name, value))
 		return 0;
 	wb_units_init(&source);
 	wb_units_init(&canonical);
 	status = vm_string_append_units(value, &source);
 	if (status != 0)
 		goto cleanup;
-	status = css_number_serialize(source.data, source.length, style_integer_name(name, NULL), &canonical, &handled);
+	status = css_number_serialize(source.data, source.length, style_integer_name(name, NULL), zeros, &canonical, &handled);
 	if (status != 0)
 		goto cleanup;
 	if (handled) {
@@ -4087,7 +4161,8 @@ enum style_kind {
 	STYLE_KIND_COLUMNS,	/* width and count */
 	STYLE_KIND_LIST,	/* position and type */
 	STYLE_KIND_POSITION_TRY,	/* order and fallbacks */
-	STYLE_KIND_OFFSET	/* position, path, distance, rotate and anchor */
+	STYLE_KIND_OFFSET,	/* position, path, distance, rotate and anchor */
+	STYLE_KIND_INTRINSIC	/* the width and the height, each of them with auto before it or not */
 };
 
 /* A longhand's name and its length (to tell names apart without reading them). */
@@ -4123,12 +4198,14 @@ static const struct style_expansion style_expansions[] = {
 	{ "margin", 6, STYLE_KIND_FOUR, STYLE_FAMILY_MARGIN, 4, { STYLE_LONGHAND("margin-top"), STYLE_LONGHAND("margin-right"), STYLE_LONGHAND("margin-bottom"), STYLE_LONGHAND("margin-left") } },
 	{ "padding", 7, STYLE_KIND_FOUR, STYLE_FAMILY_PADDING, 4, { STYLE_LONGHAND("padding-top"), STYLE_LONGHAND("padding-right"), STYLE_LONGHAND("padding-bottom"), STYLE_LONGHAND("padding-left") } },
 	{ "inset", 5, STYLE_KIND_FOUR, STYLE_FAMILY_INSET, 4, { STYLE_LONGHAND("top"), STYLE_LONGHAND("right"), STYLE_LONGHAND("bottom"), STYLE_LONGHAND("left") } },
+	{ "contain-intrinsic-size", 22, STYLE_KIND_INTRINSIC, STYLE_FAMILY_INTRINSIC, 2, { STYLE_LONGHAND("contain-intrinsic-width"), STYLE_LONGHAND("contain-intrinsic-height") } },
 	{ "scroll-margin", 13, STYLE_KIND_FOUR, STYLE_FAMILY_SCROLL_MARGIN, 4, { STYLE_LONGHAND("scroll-margin-top"), STYLE_LONGHAND("scroll-margin-right"), STYLE_LONGHAND("scroll-margin-bottom"), STYLE_LONGHAND("scroll-margin-left") } },
 	{ "scroll-padding", 14, STYLE_KIND_FOUR, STYLE_FAMILY_SCROLL_PADDING, 4, { STYLE_LONGHAND("scroll-padding-top"), STYLE_LONGHAND("scroll-padding-right"), STYLE_LONGHAND("scroll-padding-bottom"), STYLE_LONGHAND("scroll-padding-left") } },
 	{ "border-width", 12, STYLE_KIND_FOUR, STYLE_FAMILY_BORDER, 4, { STYLE_LONGHAND("border-top-width"), STYLE_LONGHAND("border-right-width"), STYLE_LONGHAND("border-bottom-width"), STYLE_LONGHAND("border-left-width") } },
 	{ "border-style", 12, STYLE_KIND_FOUR, STYLE_FAMILY_BORDER, 4, { STYLE_LONGHAND("border-top-style"), STYLE_LONGHAND("border-right-style"), STYLE_LONGHAND("border-bottom-style"), STYLE_LONGHAND("border-left-style") } },
 	{ "border-color", 12, STYLE_KIND_FOUR, STYLE_FAMILY_BORDER, 4, { STYLE_LONGHAND("border-top-color"), STYLE_LONGHAND("border-right-color"), STYLE_LONGHAND("border-bottom-color"), STYLE_LONGHAND("border-left-color") } },
 	{ "outline", 7, STYLE_KIND_OUTLINE, STYLE_FAMILY_OUTLINE, 3, { STYLE_LONGHAND("outline-color"), STYLE_LONGHAND("outline-style"), STYLE_LONGHAND("outline-width") } },
+	{ "column-rule", 11, STYLE_KIND_EDGE, STYLE_FAMILY_COLUMN_RULE, 3, { STYLE_LONGHAND("column-rule-width"), STYLE_LONGHAND("column-rule-style"), STYLE_LONGHAND("column-rule-color") } },
 	{ "border-top", 10, STYLE_KIND_EDGE, STYLE_FAMILY_BORDER, 3, { STYLE_LONGHAND("border-top-width"), STYLE_LONGHAND("border-top-style"), STYLE_LONGHAND("border-top-color") } },
 	{ "border-right", 12, STYLE_KIND_EDGE, STYLE_FAMILY_BORDER, 3, { STYLE_LONGHAND("border-right-width"), STYLE_LONGHAND("border-right-style"), STYLE_LONGHAND("border-right-color") } },
 	{ "border-bottom", 13, STYLE_KIND_EDGE, STYLE_FAMILY_BORDER, 3, { STYLE_LONGHAND("border-bottom-width"), STYLE_LONGHAND("border-bottom-style"), STYLE_LONGHAND("border-bottom-color") } },
@@ -4241,7 +4318,7 @@ style_expansion_of(
 	size_t index;
 
 	/* A shorthand's name is not short, and starts like few names. */
-	if (name->length < 3U || name->length > 21U || (name->flags & VM_STRING_WIDE) != 0)
+	if (name->length < 3U || name->length > 22U || (name->flags & VM_STRING_WIDE) != 0)
 		return NULL;
 	bytes = vm_string_latin1(name);
 	if (bytes[0] != 'b' && bytes[0] != 'm' && bytes[0] != 'p' && bytes[0] != 'i' && bytes[0] != 'o' && bytes[0] != 'g' &&
@@ -4304,7 +4381,7 @@ style_name_family(
 	size_t length;
 
 	length = name->length;
-	if (length < 3U || length > 27U || (name->flags & VM_STRING_WIDE) != 0)
+	if (length < 3U || length > 29U || (name->flags & VM_STRING_WIDE) != 0)
 		return STYLE_FAMILY_NONE;
 	bytes = vm_string_latin1(name);
 	switch (bytes[0]) {
@@ -4315,6 +4392,10 @@ style_name_family(
 			return STYLE_FAMILY_BORDER;
 		return STYLE_BYTES_ARE(bytes, length, "bottom") ? STYLE_FAMILY_INSET : STYLE_FAMILY_NONE;
 	case 'c':
+		if (STYLE_BYTES_START(bytes, length, "column-rule-"))
+			return STYLE_FAMILY_COLUMN_RULE;
+		if (STYLE_BYTES_ARE(bytes, length, "contain-intrinsic-width") || STYLE_BYTES_ARE(bytes, length, "contain-intrinsic-height"))
+			return STYLE_FAMILY_INTRINSIC;
 		if (STYLE_BYTES_ARE(bytes, length, "column-gap"))
 			return STYLE_FAMILY_GAP;
 		if (STYLE_BYTES_ARE(bytes, length, "column-width") || STYLE_BYTES_ARE(bytes, length, "column-count"))
@@ -5047,6 +5128,37 @@ style_plan_columns(
 	return 1;
 }
 
+/* Shares out contain-intrinsic-size: one or two sizes, each of them a component or auto and the one after it (one is both). */
+static int
+style_plan_intrinsic(
+	const struct style_piece *part,
+	size_t count,
+	struct style_piece *out)
+{
+	struct style_piece group[2];
+	size_t at;
+	size_t groups;
+
+	groups = 0;
+	for (at = 0; at < count; at++) {
+		if (groups == 2U || style_units_wide(part[at].units, part[at].length))
+			return 0;
+		group[groups] = part[at];
+		if (style_units_is(part[at].units, part[at].length, "auto")) {
+			if (at + 1U >= count)
+				return 0;
+			style_piece_span(&group[groups], &part[at], &part[at + 1U]);
+			at++;
+		}
+		groups++;
+	}
+	if (groups == 0U)
+		return 0;
+	out[0] = group[0];
+	out[1] = groups == 2U ? group[1] : group[0];
+	return 1;
+}
+
 /* Shares out list-style: a position and a type (and no image, which the engine does not have), each of them initial when left out. */
 static int
 style_plan_list(
@@ -5141,6 +5253,8 @@ style_expand_plan(
 		return style_plan_columns(part, count, out);
 	if (expansion->kind == STYLE_KIND_LIST)
 		return style_plan_list(part, count, out);
+	if (expansion->kind == STYLE_KIND_INTRINSIC)
+		return style_plan_intrinsic(part, count, out);
 
 	/* The sides of a box take one to four values. */
 	if (expansion->kind == STYLE_KIND_FOUR) {
@@ -6276,6 +6390,13 @@ style_join_more(
 		break;
 	case STYLE_KIND_OFFSET:
 		return style_join_offset(part, out, base, ok, omitted);
+	case STYLE_KIND_INTRINSIC:
+		/* The height unless it is the width's. */
+		status = style_append_part(out, base, &part[0]);
+		if (status == 0 && !style_view_same(&part[0], &part[1]))
+			status = style_append_part(out, base, &part[1]);
+		*ok = status == 0;
+		break;
 	case STYLE_KIND_POSITION_TRY:
 		/* The order unless it is normal. */
 		if (!style_view_is(&part[0], "normal")) {
@@ -6775,7 +6896,7 @@ style_expansion_get(
 	if (status == 0)
 		status = style_expansion_make(realm, expansion, values, &joined, 0, &ok, &omitted);
 	if (status == 0 && ok)
-		status = style_canonical_numbers(&joined, start, style_integer_name(NULL, expansion->name));
+		status = style_canonical_numbers(&joined, start, style_integer_name(NULL, expansion->name), style_zero_length_name(NULL, expansion->name));
 	if (status == 0 && ok) {
 		text = vm_string_from_units(realm->heap, joined.data + start, joined.length - start);
 		if (text == NULL) {
@@ -7040,7 +7161,7 @@ style_serialize_at(
 		if (status == 0)
 			status = style_expansion_make(realm, expansion, values, units, start, &ok, &omitted);
 		if (status == 0 && ok && canonical)
-			status = style_canonical_numbers(units, value_start, style_integer_name(NULL, expansion->name));
+			status = style_canonical_numbers(units, value_start, style_integer_name(NULL, expansion->name), style_zero_length_name(NULL, expansion->name));
 		if (status != 0)
 			return status;
 

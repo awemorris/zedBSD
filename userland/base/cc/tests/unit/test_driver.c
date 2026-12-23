@@ -665,6 +665,23 @@ test_parse_traditional(void)
 	CHECK_I64(session_operand(&session, 2)->language, CCD_LANG_BY_SUFFIX);
 	session_stop(&session);
 
+	/* c-header names a header; -x none goes back to the suffix, and a .h suffix is a header. */
+	session_start(&session, CCD_UTILITY_CC);
+	status = session_parse(&session, "-x c-header a.h -x none b.h c.c");
+	CHECK_I64(status, 0);
+	CHECK_U64(session.options.operands.count, 3);
+	CHECK_I64(session_operand(&session, 0)->language, CCD_LANG_HEADER);
+	CHECK_I64(session_operand(&session, 1)->language, CCD_LANG_BY_SUFFIX);
+	CHECK_I64(operand_language(session_operand(&session, 1)), CCD_LANG_HEADER);
+	CHECK_I64(operand_language(session_operand(&session, 2)), CCD_LANG_C);
+	CHECK_I64(only_headers(&session.options), 0);
+	session_stop(&session);
+	session_start(&session, CCD_UTILITY_CC);
+	status = session_parse(&session, "-x c-header a.h b.h");
+	CHECK_I64(status, 0);
+	CHECK_I64(only_headers(&session.options), 1);
+	session_stop(&session);
+
 	/* The default of cc is C17; -std=c89 and -ansi alone, and the c89 utility, are C89.  cc alone is not strict; every ISO name and -ansi are. */
 	session_start(&session, CCD_UTILITY_CC);
 	status = session_parse(&session, "a.c");
@@ -808,6 +825,38 @@ test_parse_traditional(void)
 	/* The ABI options: equal to the target's ABI, they do nothing. */
 	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s --target riscv64 -mabi=lp64d a.c");
 	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s -mabi=lp64 --target arm64 a.c");
+}
+
+/* Checks the -f options that change the meaning of the program: taken only when the target already does what they ask. */
+static void
+test_meaning_options(void)
+{
+	/* What the target does differently is refused, by the last word of its group. */
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target x86_64 -funsigned-char a.c", "plain char is signed");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target arm64 -fsigned-char a.c", "plain char is unsigned");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target x86_64 -fsigned-char -funsigned-char a.c", "not supported");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s -fshort-wchar a.c", "not supported");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s -fshort-enums a.c", "not supported");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s -fpack-struct=1 a.c", "packed");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s -funsigned-bitfields a.c", "not supported");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s -fsyntax-only a.c", "not supported");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s -fsanitize=address a.c", "not supported");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s -ftrapv a.c", "not supported");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s -fexec-charset=EBCDIC-US a.c", "not supported");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s -fwide-exec-charset=UTF-16 a.c", "not supported");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target x86_64 -fpcc-struct-return a.c", "not supported");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target i386 -freg-struct-return a.c", "not supported");
+
+	/* What the target does already is taken, as are the words that undo a change. */
+	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s --target x86_64 -fsigned-char a.c");
+	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s --target arm64 -funsigned-char a.c");
+	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s --target x86_64 -funsigned-char -fsigned-char a.c");
+	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s -fno-short-wchar -fno-short-enums -fno-pack-struct -fsigned-bitfields -fcommon -fno-common -fwrapv -fvisibility=hidden -fno-sanitize=address a.c");
+	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s -ftrapv -fwrapv a.c");
+	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s -fexec-charset=utf-8 -finput-charset=UTF8 a.c");
+	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s --target x86_64 -fwide-exec-charset=UTF-32LE a.c");
+	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s --target i386 -fpcc-struct-return a.c");
+	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s -fsanitize-recover=all a.c");
 }
 
 /* Checks the command lines that are refused. */
@@ -2936,6 +2985,56 @@ test_machine_pic_and_link(void)
 	session_stop(&session);
 }
 
+/* Checks that cc takes a C header: it is checked as C and an empty file stands for the precompiled header. */
+static void
+test_header_end_to_end(void)
+{
+	char command[PATH_MAX_TEST];
+	char path[PATH_MAX_TEST];
+	struct zc_buf output;
+	const char *host_bin;
+	int status;
+
+	/* Without the tools there is nothing to run. */
+	host_bin = getenv("ZCC_HOST_BIN");
+	if (host_bin == NULL || host_bin[0] == '\0') {
+		printf("SKIP test_header_end_to_end: ZCC_HOST_BIN is not set\n");
+		return;
+	}
+
+	/* A header with static names nothing in it uses compiles under -Wall -Werror, and leaves an empty file next to it. */
+	write_file_in_run("w.h", "static int unused_function(void) { return 0; }\nstatic int unused_variable;\nint arr[];\n");
+	snprintf(command, sizeof(command), "cd '%s' && '%s/cc' -Wall -Werror -x c-header -c w.h --sysroot /s -nostdinc 2> w.err", run_directory, host_bin);
+	status = run_command(command);
+	CHECK_I64(status, 0);
+	snprintf(path, sizeof(path), "%s/w.h.gch", run_directory);
+	read_binary(path, &output);
+	CHECK_U64(output.length, 0);
+	zc_buf_free(&output);
+
+	/* -o names the file. */
+	snprintf(command, sizeof(command), "cd '%s' && '%s/cc' -x c-header -c w.h -o o.gch --sysroot /s -nostdinc 2> w.err", run_directory, host_bin);
+	status = run_command(command);
+	CHECK_I64(status, 0);
+	snprintf(path, sizeof(path), "%s/o.gch", run_directory);
+	CHECK_I64(file_exists(path), 1);
+
+	/* A header with an error fails and leaves no file. */
+	write_file_in_run("bad.h", "int x = ;\n");
+	snprintf(command, sizeof(command), "cd '%s' && '%s/cc' -x c-header -c bad.h --sysroot /s -nostdinc 2> bad.err", run_directory, host_bin);
+	status = run_command(command);
+	CHECK_I64(status, 1);
+	snprintf(path, sizeof(path), "%s/bad.h.gch", run_directory);
+	CHECK_I64(file_exists(path), 0);
+
+	/* Headers alone make nothing to link. */
+	snprintf(command, sizeof(command), "cd '%s' && '%s/cc' -x c-header w.h --sysroot /s -nostdinc 2> w.err", run_directory, host_bin);
+	status = run_command(command);
+	CHECK_I64(status, 0);
+	snprintf(path, sizeof(path), "%s/a.out", run_directory);
+	CHECK_I64(file_exists(path), 0);
+}
+
 /* Checks that the macros of the features reach the preprocessed text and that the driver's tools take the options. */
 static void
 test_machine_end_to_end(void)
@@ -3923,6 +4022,7 @@ main(void)
 	test_parse_operand_order();
 	test_parse_traditional();
 	test_usage_errors();
+	test_meaning_options();
 	test_cpu_options();
 	test_c89_defaults();
 	test_std_c99_c17_accepted();
@@ -3943,6 +4043,7 @@ main(void)
 	test_atomic_lock_free_macros();
 	test_machine_pic_and_link();
 	test_machine_end_to_end();
+	test_header_end_to_end();
 	test_runtime_lowering_end_to_end();
 	test_overaligned_slots_end_to_end();
 	test_extra_options_end_to_end();

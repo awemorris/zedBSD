@@ -104,6 +104,9 @@ struct page_tree_args {
 	layout_unit scroll_x;
 	layout_unit scroll_y;
 	const struct layout_transition *transition;
+	/* The box whose content alone an unskipped tree is made of (NULL: the whole document), and whether the whole one was made. */
+	const struct layout_box *holder;
+	int whole;
 };
 
 struct page_paint_args {
@@ -136,6 +139,7 @@ static int page_unskip_work(void *argument);
 static int page_layout_whole(struct page *page, const struct page_layout_args *args, struct layout_tree *given, int serial, struct layout_tree *whole, struct css_engine **made);
 static int page_layout_parallel_verify(struct page *page, const struct page_layout_args *args);
 static int page_layout_gate(struct page *page, int width, int height, uint64_t *frames, size_t *iframes);
+static int page_reframe_work(void *argument);
 static int page_gate_verify_work(void *argument);
 static struct layout_tree *page_layout_previous(struct page *page);
 static void page_svg_references_mark(struct page *page);
@@ -393,8 +397,7 @@ page_destroy(
 		layout_release(&page->layout);
 	if (page->previous_laid_out)
 		layout_release(&page->previous_layout);
-	if (page->child_tree_on)
-		layout_release(&page->child_tree);
+	page_child_tree_release(page);
 	page_unskipped_release(page);
 	if (page->transition_on)
 		layout_transition_release(&page->transition);
@@ -1620,6 +1623,12 @@ page_layout_run(
 	}
 
 	/*
+	 * The tree made for what is asked of skipped content goes up into the boxes of the layout, which every way this one
+	 * ends may change (a gate that replaces or patches them, a new tree, or a failure that frees them): it goes now.
+	 */
+	page_unskipped_release(page);
+
+	/*
 	 * The transitions and animations that run are brought to the page's time first, as a frame's tick does (the styles of their
 	 * elements are computed again): a layout made before the tick shows them as they are now, not as they were at the last one.
 	 */
@@ -1717,9 +1726,14 @@ page_layout_run(
 		page->laid_out_transition_frame = page->transition_frame;
 		page->laid_out_visits = page->visits_generation;
 
-		/* The display list was made of the boxes as they were painted before some took new values, or of the documents of the frames as they were. */
+		/*
+		 * The display list was made of the boxes as they were painted before some took new values, or of the documents
+		 * of the frames as they were: a list taken into a scene whose boxes stand keeps the scene but for its frames.
+		 */
 		frames_moved = frames != old_frames;
-		if ((patched || frames_moved) && page->painted) {
+		if (!patched && frames_moved && page->painted && page->paint_taken) {
+			page->paint_frames_stale = 1;
+		} else if ((patched || frames_moved) && page->painted) {
 			paint_release(&page->paint);
 			page->painted = 0;
 		}
@@ -1833,7 +1847,6 @@ page_layout_run(
 	page->laid_out_transition_frame = page->transition_frame;
 	page->laid_out_visits = page->visits_generation;
 	page->layout_serial++;
-	page_unskipped_release(page);
 
 	/* A new layout moves what an observer watches, in this window and in the frames below it (a failure for memory only loses this evaluation). */
 	page_observers_note(page, NULL, PAGE_OBSERVERS_LAYOUT);
@@ -1983,12 +1996,17 @@ page_lend_layout(
  * Lays the document out into a tree of the caller's with the content of the boxes whose content-visibility is hidden made
  * too, at the page's viewport and scroll, with an engine that kept nothing (made apart: page->css stays what it was, and
  * nothing the page's engine calls back on is told of the styles the hidden content gets).  The tree answers what a script
- * asks of a node in skipped content; it is not painted.  Reports 0 or the error (nothing is left then).
+ * asks of a node in skipped content; it is not painted.  With a holder (a box of the page's layout whose content is
+ * skipped), the tree has only holder's content when it can be laid out apart (layout_build_unskipped_within): its root
+ * goes up into the page's layout, which must stay as it is while the tree is kept; *whole tells whether the whole
+ * document was laid out instead.  Reports 0 or the error (nothing is left then).
  */
 int
 page_lend_layout_unskipped(
 	struct page *page,
-	struct layout_tree *tree)
+	struct layout_tree *tree,
+	const struct layout_box *holder,
+	int *whole)
 {
 	struct page_tree_args args;
 	struct css_engine *fresh;
@@ -2011,11 +2029,14 @@ page_lend_layout_unskipped(
 	args.scroll_x = layout_from_px((float)page->scroll_x);
 	args.scroll_y = layout_from_px((float)page->scroll_y);
 	args.transition = page->transition_on ? &page->transition : NULL;
+	args.holder = holder;
+	args.whole = 1;
 	error = page_lend(page, page_unskip_work, &args);
 	page_images_engine_moved(page, fresh, page->css);
 	if (error != 0)
 		layout_release(tree);
 	css_engine_destroy(fresh);
+	*whole = args.whole;
 	return error;
 }
 
@@ -2719,21 +2740,32 @@ page_layout_verify(
 	return 0;
 }
 
-/* Lays a document out into a tree with the content of the boxes with content-visibility hidden made (a work lent by page_lend_layout_unskipped). */
+/*
+ * Lays a document out into a tree with the content of the boxes with content-visibility hidden made (a work lent by
+ * page_lend_layout_unskipped): only the holder's content when it is laid out apart, else the whole document.
+ */
 static int
 page_unskip_work(
 	void *argument)
 {
 	struct page_tree_args *args;
 	struct css_engine *live;
+	int made;
 	int error;
 
 	args = argument;
 	live = args->page->css;
 	args->page->css = args->engine;
 	layout_serial_enter();
-	error = layout_build_unskipped(args->tree, args->engine, &args->page->text, args->document, page_image_of, page_image_by_url, args->page, args->width, args->height,
-	    args->scroll_x, args->scroll_y, args->transition);
+	made = 0;
+	error = 0;
+	if (args->holder != NULL)
+		error = layout_build_unskipped_within(args->tree, args->engine, &args->page->text, args->document, page_image_of, page_image_by_url, args->page,
+		    args->width, args->height, args->scroll_x, args->scroll_y, args->holder, &made);
+	args->whole = !made;
+	if (error == 0 && !made)
+		error = layout_build_unskipped(args->tree, args->engine, &args->page->text, args->document, page_image_of, page_image_by_url, args->page, args->width,
+		    args->height, args->scroll_x, args->scroll_y, args->transition);
 	layout_serial_leave();
 	args->page->css = live;
 	return error;
@@ -4649,6 +4681,118 @@ page_paint(
 	return 0;
 }
 
+/* What page_paint_reframe lends: the page, the scene its list went into, and the scene made again. */
+struct page_reframe_args {
+	struct page *page;
+	const struct paint_scene *old;
+	struct paint_scene *made;
+};
+
+/*
+ * Paints again the frames painted into the scene the page's list went into, the only things that changed since
+ * (page_paint_frames_only): *out is a new scene with their new paintings in place of the old ones, under a new number
+ * of the page's list, or NULL when none was painted differently (the scene stands).  Reports 0, or an error (EAGAIN
+ * when the scene cannot be made so): the page is painted again then.
+ */
+int
+page_paint_reframe(
+	struct page *page,
+	const struct paint_scene *old,
+	struct paint_scene **out)
+{
+	struct page_reframe_args args;
+	int64_t started;
+	int error;
+
+	/* Only a scene of the layout that stands, whose frames alone moved on (the videos of frames' documents are noted by a whole paint). */
+	*out = NULL;
+	if (!page->laid_out || !page_paint_frames_only(page) || page_media_in_frames(page))
+		return EAGAIN;
+
+	/* The frames painted on the style thread, as a paint does. */
+	args.page = page;
+	args.old = old;
+	args.made = NULL;
+	started = wb_stats_now_us();
+	page->painting++;
+	error = page_lend(page, page_reframe_work, &args);
+	page->painting--;
+	wb_stats_add(WB_STAT_PAINT_US, wb_stats_now_us() - started);
+	if (error != 0)
+		return error;
+
+	/* The scene shows the frames as they are now, under a new number when it is new. */
+	page->paint_frames_stale = 0;
+	if (args.made != NULL)
+		page->paint_generation = portable_atomic_add_fetch(&page_paint_next, 1U, PORTABLE_RELAXED);
+	css_engine_sweep_values(page->css);
+	*out = args.made;
+	return 0;
+}
+
+/* Paints each frame of a scene again (from the page's cache when it did not change) and makes the scene with them (a work lent by page_paint_reframe). */
+static int
+page_reframe_work(
+	void *argument)
+{
+	struct page_reframe_args *args;
+	const struct paint_frame_slot *slot;
+	struct paint_frame **frames;
+	struct page *page;
+	size_t count;
+	size_t index;
+	int changed;
+	int error;
+
+	args = argument;
+	page = args->page;
+	count = args->old->list.slots.count;
+	if (count == 0)
+		return EAGAIN;
+	frames = calloc(count, sizeof(*frames));
+	if (frames == NULL)
+		return ENOMEM;
+
+	/* Each frame as the page paints it now, where the list painted it (a frame that now commits apart, or shows nothing, is left to a whole paint). */
+	page->images_variant_clock++;
+	changed = 0;
+	error = 0;
+	for (index = 0; index < count; index++) {
+		slot = wb_vector_at(&args->old->list.slots, index);
+
+		/* An iframe that painted nothing of the page's paints nothing still, or shows the same frame committed apart. */
+		if (slot->frame == NULL) {
+			if (page_frame_remote(page, slot->element, slot->width, slot->height, slot->zoom) != slot->remote) {
+				error = EAGAIN;
+				break;
+			}
+			if (slot->remote != 0)
+				continue;
+		} else if (page_frame_remote(page, slot->element, slot->width, slot->height, slot->zoom) != 0) {
+			error = EAGAIN;
+			break;
+		}
+		error = page_frame_paint(page, slot->element, slot->width, slot->height, slot->zoom, &frames[index]);
+		if (error != 0)
+			break;
+		if (frames[index] != slot->frame) {
+			if (frames[index] == NULL || slot->frame == NULL) {
+				error = EAGAIN;
+				break;
+			}
+			changed = 1;
+		}
+	}
+
+	/* The scene with the new paintings (the scene holds what it keeps). */
+	if (error == 0 && changed)
+		error = paint_scene_reframe(args->old, &page->text, frames, &args->made);
+	for (index = 0; index < count; index++)
+		paint_frame_release(frames[index]);
+	free(frames);
+	return error;
+}
+
 /*
  * Takes the place of page_paint when the display list stood (page_paint_kept):
  * the shared style values no kept style holds any more go all the same.
@@ -4723,6 +4867,7 @@ page_paint_work(
 	page->painted = 1;
 	page->paint_generation = portable_atomic_add_fetch(&page_paint_next, 1U, PORTABLE_RELAXED);
 	page->paint_taken = 0;
+	page->paint_frames_stale = 0;
 	page->painted_media = page->media_generation;
 	page->painted_media_picture = page->media_picture_generation;
 	page->painted_canvas = page->canvas_generation;

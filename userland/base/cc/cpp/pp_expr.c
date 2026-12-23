@@ -2002,6 +2002,8 @@ replace_defined(
 			slot->spelling = pp_intern(pp, "1", 1);
 		slot->length = 1;
 		slot->hide_set = 0;
+		if (slot->spelling[0] == '0' || macro != NULL)
+			pp_echo_use(pp, &tokens[operand].loc, tokens[operand].spelling, macro);
 
 		index = operand + 1;
 		if (parenthesized != 0)

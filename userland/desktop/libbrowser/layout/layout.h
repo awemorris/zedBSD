@@ -369,6 +369,8 @@ struct layout_box {
 	unsigned char node_element;
 	/* Whether the box has content-visibility hidden and its content was made anyway (in a tree built to answer a script's question), laid out as a contained box. */
 	unsigned char unskipped;
+	/* Whether the box is the summary a details with no summary child shows in its place, which opens and closes it when clicked. */
+	unsigned char made_summary;
 	struct dom_node *node;
 	/* The computed style the box was built with, which the layout reads: its own copy (own_style) in the tree's arena. */
 	const struct css_style *style;
@@ -1068,6 +1070,13 @@ struct layout_context {
 int layout_build_reusing(struct layout_tree *tree, struct layout_tree *previous, int cached, struct css_engine *css, struct text_system *text, struct dom_document *document, layout_image_lookup image_lookup, layout_url_lookup url_lookup, void *image_context, int width, int height, layout_unit scroll_x, layout_unit scroll_y, const struct layout_transition *transition);
 /* Lays the document out with the content of the boxes with content-visibility hidden made too, for what a script asks of a node in skipped content (it is not painted). */
 int layout_build_unskipped(struct layout_tree *tree, struct css_engine *css, struct text_system *text, struct dom_document *document, layout_image_lookup image_lookup, layout_url_lookup url_lookup, void *image_context, int width, int height, layout_unit scroll_x, layout_unit scroll_y, const struct layout_transition *transition);
+/*
+ * Lays out only the content of one box of a laid out tree whose content-visibility is hidden (holder: an element's box,
+ * or a details element's ::details-content box), as layout_build_unskipped lays it out: the tree's root stands for
+ * holder and goes up into holder's tree, which must stand as it is while the tree is kept.  *made is 0 when the content
+ * cannot be laid out apart alike (nothing is left: the whole tree is to be made).
+ */
+int layout_build_unskipped_within(struct layout_tree *tree, struct css_engine *css, struct text_system *text, struct dom_document *document, layout_image_lookup image_lookup, layout_url_lookup url_lookup, void *image_context, int width, int height, layout_unit scroll_x, layout_unit scroll_y, const struct layout_box *holder, int *made);
 /* Brings the style of every element a tree would be made of up to date (css_engine_restyle), before the tree is made; ENOENT when the engine keeps no styles (nothing was done). */
 int layout_restyle(struct css_engine *css, struct dom_document *document);
 /* Whether an element is a loaded <object>, whether it has no boxes of its children's (contents: its display is contents), and whether the restyle walk leaves its children alone. */
@@ -1154,22 +1163,43 @@ int layout_contains_absolute(const struct layout_box *box);
 /*
  * The containment of a box: its contain bits and what a container type and content-visibility add (size 1, layout 2,
  * paint 4, style 8, inline-size 16).  content-visibility auto brings layout, paint and style; hidden brings size too.
+ * What applies goes by the box (css-contain-2): only style containment to a non-atomic inline box and to a table's
+ * rows, row groups and columns, and no size containment to a table or a cell (content-visibility hidden still skips
+ * their content and sizes them as empty).  A float, a box out of the flow and an item of a flex or grid container are
+ * blockified: a cell or a row there is a block, an inline table a table.
  */
 static inline unsigned
 layout_containment(
 	const struct layout_box *box)
 {
 	unsigned bits;
+	int display;
+	int above;
 
+	/* The box's display as it is laid out. */
+	display = box->style->display;
+	above = box->parent != NULL ? box->parent->style->display : CSS_DISPLAY_BLOCK;
+	if (box->floating != CSS_FLOAT_NONE || box->out_of_flow || above == CSS_DISPLAY_FLEX || above == CSS_DISPLAY_INLINE_FLEX ||
+	    above == CSS_DISPLAY_GRID || above == CSS_DISPLAY_INLINE_GRID)
+		display = display == CSS_DISPLAY_TABLE || display == CSS_DISPLAY_INLINE_TABLE ? CSS_DISPLAY_TABLE : CSS_DISPLAY_BLOCK;
+
+	/* What the style asks for, without size containment where it does not apply. */
 	bits = box->style->contain;
 	if (box->style->container_type == CSS_CONTAINER_SIZE)
 		bits |= 1U | 2U | 8U;
 	else if (box->style->container_type == CSS_CONTAINER_INLINE_SIZE)
 		bits |= 16U | 2U | 8U;
+	if (display == CSS_DISPLAY_TABLE || display == CSS_DISPLAY_INLINE_TABLE || display == CSS_DISPLAY_TABLE_CELL)
+		bits &= ~(1U | 16U);
 	if (box->style->content_visibility != 0)
 		bits |= 2U | 4U | 8U;
 	if (box->style->content_visibility == 2 || box->unskipped)
 		bits |= 1U | 2U | 4U | 8U;
+
+	/* Only style containment where no other applies. */
+	if (box->kind == LAYOUT_INLINE || display == CSS_DISPLAY_TABLE_ROW || display == CSS_DISPLAY_TABLE_ROW_GROUP ||
+	    display == CSS_DISPLAY_TABLE_COLUMN)
+		bits &= 8U;
 	return bits;
 }
 
@@ -1397,6 +1427,12 @@ int layout_shape_build(struct layout_tree *tree, const struct layout_box *box, l
 int layout_shape_extent(const struct layout_shape *shape, layout_unit top, layout_unit bottom, layout_unit *left, layout_unit *right);
 /* clip-path (shape.c): the rectangle with round corners a box's painting is clipped to; 0 when it is not clipped. */
 int layout_clip_path_shape(const struct layout_tree *tree, const struct layout_box *box, struct layout_clip_shape *out);
+/*
+ * The path a shape() makes in a reference box (its top left and size in pixels), built into an initialized path; 0, or the
+ * error the path met.
+ */
+struct vec_path;
+int layout_shape_path(const struct css_shape *spec, float left, float top, float width, float height, struct vec_path *out);
 /* An inline box of a block's lines as one piece over the union of the spans it has on them (a copy of the box, placed); 0 when it has none. */
 int layout_inline_border_union(const struct layout_box *block, const struct layout_box *box, struct layout_box *placed);
 /* The clip-path rectangle of an inline box over those spans, in the page's pixels. */
@@ -1485,6 +1521,7 @@ int layout_dump_deep(const struct layout_tree *tree, struct wb_buffer *out);
 const struct layout_box *layout_hit(const struct layout_tree *tree, layout_unit x, layout_unit y);
 struct dom_node *layout_hit_node(const struct layout_tree *tree, layout_unit x, layout_unit y);
 int layout_hit_elements(const struct layout_tree *tree, layout_unit x, layout_unit y, int all, struct wb_vector *elements, struct dom_node **target);
+struct dom_node *layout_hit_made_summary(const struct layout_tree *tree, layout_unit x, layout_unit y);
 int layout_point_into(const struct layout_box *box, layout_unit *x, layout_unit *y);
 int layout_node_bounds(const struct layout_tree *tree, const struct dom_node *node, struct layout_rect *rect);
 int layout_node_bounds_from(const struct layout_tree *tree, const struct layout_box *box, const struct dom_node *node, struct layout_rect *rect);

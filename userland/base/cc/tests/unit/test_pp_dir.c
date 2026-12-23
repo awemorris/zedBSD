@@ -1428,6 +1428,34 @@ test_line_directive(void)
 	run_default("#line 50 \"e.c\"\n#error here\n", &result);
 	expect_text(&result, "", 1, 0);
 	CHECK(strstr(result.messages, "e.c:50:") != NULL);
+
+	/* A line marker is taken in C input too: the next line has the number and the name, and __LINE__ follows them. */
+	run_default("a\n# 33 \"x.c\"\nb __LINE__ __FILE__\n", &result);
+	expect_text(&result, "a b 33 \"x.c\"", 0, 0);
+	CHECK_STR(result.tokens[1].file, "x.c");
+	CHECK_U64(result.tokens[1].line, 33);
+
+	/* A marker is not macro-expanded, may end in flags, and may have no name. */
+	run_default("#define N 70\n# 5 \"h.h\" 1 3\nN\n# 9\nz\n", &result);
+	expect_text(&result, "70 z", 0, 0);
+	CHECK_STR(result.tokens[1].file, "h.h");
+	CHECK_U64(result.tokens[1].line, 9);
+	run_default("#define N 70\n# N\nz\n", &result);
+	expect_text(&result, "z", 1, 0);
+
+	/* A marker in a skipped group is skipped; -pedantic warns about one, -pedantic-errors refuses it. */
+	run_default("#if 0\n# 77 \"z.c\"\n#endif\nc __LINE__\n", &result);
+	expect_text(&result, "c 4", 0, 0);
+	run_config_init(&config, "# 33 \"x.c\"\nx\n");
+	config.pedantic = 1;
+	run_text(&config, &result);
+	expect_text(&result, "x", 0, 1);
+	CHECK_U64(result.tokens[0].line, 33);
+	run_config_init(&config, "# 33 \"x.c\"\nx\n");
+	config.pedantic = 1;
+	config.pedantic_errors = 1;
+	run_text(&config, &result);
+	expect_text(&result, "x", 1, 0);
 }
 
 /* Checks error directive. */
@@ -1467,10 +1495,10 @@ test_unknown_directive(void)
 	struct run_config config;
 	struct run_result result;
 
-	/* In a C source an unknown directive is an error, and the line is dropped. */
+	/* In a C source an unknown directive is an error, and the line is dropped; a number after the '#' is a line marker instead. */
 	run_default("#foo bar\nx\n", &result);
 	expect_text(&result, "x", 1, 0);
-	run_default("# 5 \"x\"\ny\n", &result);
+	run_default("# \"x\"\ny\n", &result);
 	expect_text(&result, "y", 1, 0);
 	run_default("#!shebang\ny\n", &result);
 	expect_text(&result, "y", 1, 0);
@@ -1495,6 +1523,33 @@ test_unknown_directive(void)
 
 	/* Without assembler input __ASSEMBLER__ is not defined. */
 	expect_default("#ifdef __ASSEMBLER__\nasm\n#else\nc\n#endif\n", "c", 0, 0);
+}
+
+/* Checks #ident and #sccs. */
+static void
+test_ident_directive(void)
+{
+	struct run_config config;
+	struct run_result result;
+
+	/* A string literal, given or made by a macro, leaves no token; text after it is a warning. */
+	expect_default("#ident \"a\"\n#sccs \"b\"\n#define S \"c\"\n#ident S\nx\n", "x", 0, 0);
+	expect_default("#ident \"a\" b\nx\n", "x", 0, 1);
+
+	/* Anything but a string literal without a prefix is an error. */
+	expect_default("#ident\n#ident a\n#sccs L\"w\"\nx\n", "x", 3, 0);
+
+	/* It is an extension that -pedantic reports. */
+	run_config_init(&config, "#ident \"a\"\nx\n");
+	config.pedantic = 1;
+	run_text(&config, &result);
+	expect_text(&result, "x", 0, 1);
+
+	/* In preprocessed input it is read, and not macro-expanded. */
+	run_config_init(&config, "#ident \"a\"\n#define S \"b\"\n#ident S\nx\n");
+	config.preprocessed = 1;
+	run_text(&config, &result);
+	expect_text(&result, "x", 1, 0);
 }
 
 /* Checks preprocessed mode. */
@@ -2156,12 +2211,47 @@ test_directive_inside_args(void)
 	run_text(&config, &result);
 	expect_text(&result, "1 + 2 5 6", 0, 0);
 
-	/* A macro name at the end of a line, with the directive before the parenthesis, still works (the directive is not between arguments). */
+	/* A directive line between a macro's name and the parenthesis ends the search: the name is not an invocation, as gcc and clang have it. */
 	run_config_init(&config, "f\n#define X 5\n(1, 2)\nX\n");
 	config.options = options;
 	config.option_count = 1;
 	run_text(&config, &result);
-	expect_text(&result, "1 + 2 5", 0, 0);
+	expect_text(&result, "f ( 1 , 2 ) 5", 0, 0);
+}
+
+/* Checks that any directive line between a macro's name and its '(' makes no invocation. */
+static void
+test_directive_before_paren(void)
+{
+	static const char *const options[] = { "-Df(a)=<a>" };
+	static const char *const sources[] = {
+		"f\n#undef X\n(1)\n",
+		"f\n#if 1\n(1)\n#endif\n",
+		"f\n#if 0\nx\n#endif\n(1)\n",
+		"#if 1\nf\n#endif\n(1)\n",
+		"f\n#ifdef f\n(1)\n#endif\n",
+		"f\n#\n(1)\n",
+		"f\n#line 50\n(1)\n",
+		"f\n#pragma x\n(1)\n",
+	};
+	struct run_config config;
+	struct run_result result;
+	size_t index;
+
+	for (index = 0; index < sizeof(sources) / sizeof(sources[0]); index++) {
+		run_config_init(&config, sources[index]);
+		config.options = options;
+		config.option_count = 1;
+		run_text(&config, &result);
+		expect_text(&result, "f ( 1 )", 0, 0);
+	}
+
+	/* Blank lines alone are white space: the invocation is made. */
+	run_config_init(&config, "f\n\n\n(1)\n");
+	config.options = options;
+	config.option_count = 1;
+	run_text(&config, &result);
+	expect_text(&result, "< 1 >", 0, 0);
 }
 
 /* Checks that a macro's name and its '(' in different files make no invocation. */
@@ -2234,20 +2324,20 @@ test_pragma_order_after_lookahead(void)
 	expect_text(&result, "f #pragma x y", 0, 0);
 	CHECK_U64(result.tokens[1].flags & PP_TOKEN_PRAGMA, PP_TOKEN_PRAGMA);
 
-	/* When the '(' comes after the #pragma line, the invocation is made and the pragma follows its replacement. */
+	/* A '(' after the #pragma line does not make an invocation: the order is still unchanged. */
 	run_config_init(&config, "f\n#pragma x\n(1) y\n");
 	config.options = options;
 	config.option_count = 1;
 	config.keep_pragmas = 1;
 	run_text(&config, &result);
-	expect_text(&result, "1 #pragma x y", 0, 0);
+	expect_text(&result, "f #pragma x ( 1 ) y", 0, 0);
 
-	/* Without keeping pragmas the line is dropped entirely. */
+	/* Without keeping pragmas the line is dropped entirely, and still ends the search. */
 	run_config_init(&config, "f\n#pragma x\n(1) y\n");
 	config.options = options;
 	config.option_count = 1;
 	run_text(&config, &result);
-	expect_text(&result, "1 y", 0, 0);
+	expect_text(&result, "f ( 1 ) y", 0, 0);
 }
 
 /*
@@ -2576,9 +2666,11 @@ main(void)
 	test_line_directive();
 	test_error_directive();
 	test_unknown_directive();
+	test_ident_directive();
 	test_preprocessed_mode();
 	test_predefines();
 	test_directive_inside_args();
+	test_directive_before_paren();
 	test_paren_in_other_file();
 	test_pragma_order_after_lookahead();
 	test_ldbl_predefines();

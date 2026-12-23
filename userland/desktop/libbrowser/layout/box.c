@@ -133,6 +133,13 @@ static void box_static_line(const struct layout_box *block, struct layout_box *c
 static int box_static_within(const struct layout_box *box, const struct layout_box *outer, const struct layout_box *block);
 static int box_line_right(const struct layout_line *line, const struct layout_box *block, layout_unit *right);
 static layout_unit box_empty_line_start(const struct layout_box *block, int first, int *end);
+static int box_unskip_relative(const struct css_length *length);
+static int box_unskip_fits(const struct layout_box *holder);
+static struct layout_box *box_unskip_stub(struct layout_tree *tree, const struct css_style *style);
+static int box_unskip_apart(const struct layout_box *box, int depth);
+static int box_unskip_above(struct css_engine *css, struct dom_element *element, struct css_style **out, int *depth);
+static int box_unskip_within(struct layout_tree *tree, struct css_engine *css, const struct layout_box *holder, int *made);
+static void box_tree_open(struct layout_tree *tree, const struct layout_tree *previous, int cached, struct css_engine *css, struct text_system *text, struct dom_document *document, layout_image_lookup image_lookup, layout_url_lookup url_lookup, void *image_context, int width, int height, layout_unit scroll_x, layout_unit scroll_y, const struct layout_transition *transition, int unskip);
 static int box_build_tree(struct layout_tree *tree, const struct layout_tree *previous, int cached, struct css_engine *css, struct text_system *text, struct dom_document *document, layout_image_lookup image_lookup, layout_url_lookup url_lookup, void *image_context, int width, int height, layout_unit scroll_x, layout_unit scroll_y, const struct layout_transition *transition, int unskip);
 
 /* The number the next tree gets (boxes carry the number of the tree that made them). */
@@ -143,6 +150,54 @@ static struct wb_once box_late_abort_once = WB_ONCE_INIT;
 static int box_late_abort;
 
 static void box_late_abort_read(void *argument);
+
+/*
+ * Starts an empty tree for a viewport of width by height pixels, for the boxes of a document (box_build_tree takes the
+ * boxes of previous where nothing changed; unskip makes the content of the boxes with content-visibility hidden too).
+ */
+static void
+box_tree_open(
+	struct layout_tree *tree,
+	const struct layout_tree *previous,
+	int cached,
+	struct css_engine *css,
+	struct text_system *text,
+	struct dom_document *document,
+	layout_image_lookup image_lookup,
+	layout_url_lookup url_lookup,
+	void *image_context,
+	int width,
+	int height,
+	layout_unit scroll_x,
+	layout_unit scroll_y,
+	const struct layout_transition *transition,
+	int unskip)
+{
+	memset(tree, 0, sizeof(*tree));
+	wb_arena_init(&tree->arena, 0);
+	tree->text = text;
+	tree->line_height_quirk = document->quirks != DOM_NO_QUIRKS;
+	tree->font_scope = document->font_scope;
+	tree->font_memo = wb_arena_zalloc(&tree->arena, LAYOUT_FONT_MEMO * sizeof(*tree->font_memo));
+	tree->image_lookup = image_lookup;
+	tree->url_lookup = url_lookup;
+	tree->image_context = image_context;
+	tree->transition = transition;
+	tree->viewport_width = (layout_unit)width * LAYOUT_UNIT;
+	tree->viewport_height = (layout_unit)height * LAYOUT_UNIT;
+	tree->scroll_x = scroll_x;
+	tree->scroll_y = scroll_y;
+	tree->containing_height = tree->viewport_height;
+	tree->containing_height_definite = 1;
+	tree->serial = portable_atomic_add_fetch(&box_serial, 1, PORTABLE_RELAXED);
+	tree->cached = cached || previous != NULL;
+	tree->unskip = (unsigned char)unskip;
+	tree->trace = layout_trace_enabled();
+	tree->construct_profile = layout_profile_on();
+	if (previous != NULL && !css_engine_orders_content(css))
+		(void)layout_reuse_open(tree, previous);
+	css_engine_set_viewport(css, (float)width / css_engine_base_zoom(css), (float)height / css_engine_base_zoom(css));
+}
 
 /*
  * Builds and lays out the box tree of a document for a viewport of width
@@ -181,30 +236,7 @@ box_build_tree(
 	/* Starts an empty tree for the viewport. */
 	begun = layout_profile_now();
 	layout_profile_build_begin();
-	memset(tree, 0, sizeof(*tree));
-	wb_arena_init(&tree->arena, 0);
-	tree->text = text;
-	tree->line_height_quirk = document->quirks != DOM_NO_QUIRKS;
-	tree->font_scope = document->font_scope;
-	tree->font_memo = wb_arena_zalloc(&tree->arena, LAYOUT_FONT_MEMO * sizeof(*tree->font_memo));
-	tree->image_lookup = image_lookup;
-	tree->url_lookup = url_lookup;
-	tree->image_context = image_context;
-	tree->transition = transition;
-	tree->viewport_width = (layout_unit)width * LAYOUT_UNIT;
-	tree->viewport_height = (layout_unit)height * LAYOUT_UNIT;
-	tree->scroll_x = scroll_x;
-	tree->scroll_y = scroll_y;
-	tree->containing_height = tree->viewport_height;
-	tree->containing_height_definite = 1;
-	tree->serial = portable_atomic_add_fetch(&box_serial, 1, PORTABLE_RELAXED);
-	tree->cached = cached || previous != NULL;
-	tree->unskip = (unsigned char)unskip;
-	tree->trace = layout_trace_enabled();
-	tree->construct_profile = layout_profile_on();
-	if (previous != NULL && !css_engine_orders_content(css))
-		(void)layout_reuse_open(tree, previous);
-	css_engine_set_viewport(css, (float)width / css_engine_base_zoom(css), (float)height / css_engine_base_zoom(css));
+	box_tree_open(tree, previous, cached, css, text, document, image_lookup, url_lookup, image_context, width, height, scroll_x, scroll_y, transition, unskip);
 
 	/* The styles may be computed ahead of the walk that builds the boxes; without memory for it the walk computes them itself. */
 	error = layout_ahead_open(css, document, LAYOUT_AHEAD_BUILD, image_lookup != NULL, &tree->ahead);
@@ -412,6 +444,441 @@ layout_build_unskipped(
 	tree->stats_bytes = wb_arena_bytes(&tree->arena);
 	wb_stats_memory_add(WB_MEMORY_LAYOUT, (int64_t)tree->stats_bytes);
 	return error;
+}
+
+/*
+ * Builds and lays out the boxes that layout_build_unskipped would make for the content of one box of a laid out tree
+ * whose content-visibility is hidden (holder: an element's box, or the box of a details element's ::details-content),
+ * and only them: content-visibility hidden contains the content's size, layout and style, so the content is laid out
+ * by holder's size alone.  The box that stands for holder is the tree's root, at holder's size and place, and its
+ * parent is holder's (the one of a details element is a copy that holds only it); so what is asked of a box in it
+ * goes up into the laid out tree, which is only read, and must stand as it is while the tree is kept.  Gives 1 in
+ * *made when the tree has the content; 0 when it cannot be laid out apart from the rest of the document the way the
+ * whole tree lays it out (the whole tree is made then), with nothing left.  Reports 0 or the error (nothing is left
+ * then).
+ */
+int
+layout_build_unskipped_within(
+	struct layout_tree *tree,
+	struct css_engine *css,
+	struct text_system *text,
+	struct dom_document *document,
+	layout_image_lookup image_lookup,
+	layout_url_lookup url_lookup,
+	void *image_context,
+	int width,
+	int height,
+	layout_unit scroll_x,
+	layout_unit scroll_y,
+	const struct layout_box *holder,
+	int *made)
+{
+	int error;
+
+	/* Only a box whose content the tree lays out alike apart from the rest. */
+	*made = 0;
+	memset(tree, 0, sizeof(*tree));
+	if (!box_unskip_fits(holder))
+		return 0;
+
+	/* The tree, then the boxes; the counters are only in scope while they are built. */
+	box_tree_open(tree, NULL, 0, css, text, document, image_lookup, url_lookup, image_context, width, height, scroll_x, scroll_y, NULL, 1);
+	error = box_unskip_within(tree, css, holder, made);
+	free(tree->counters);
+	tree->counters = NULL;
+	tree->counter_count = 0;
+	tree->counter_capacity = 0;
+	tree->quote_depth = 0;
+	if (error != 0 || !*made) {
+		*made = 0;
+		layout_release(tree);
+		memset(tree, 0, sizeof(*tree));
+		return error;
+	}
+
+	/* Succeeded: what the tree holds is counted (layout_release gives it back). */
+	tree->stats_bytes = wb_arena_bytes(&tree->arena);
+	wb_stats_memory_add(WB_MEMORY_LAYOUT, (int64_t)tree->stats_bytes);
+	return 0;
+}
+
+/* Tells whether a length is a percentage, or a calculation with one: what it comes to depends on the containing block. */
+static int
+box_unskip_relative(
+	const struct css_length *length)
+{
+	return length->unit == CSS_UNIT_PERCENT || length->unit == CSS_UNIT_CALC || css_length_relative(length);
+}
+
+/*
+ * Tells whether layout_build_unskipped_within lays out the content of a box: a block of the horizontal writing mode
+ * whose content-visibility is hidden, of an HTML element (or a details element's ::details-content), with a block's
+ * content (no list item's marker, nothing of a table), cut by nothing, with no height its containing block gives, and
+ * in no sticky or fixed box (the scroll moves those in the laid out tree, and holder with them).
+ */
+static int
+box_unskip_fits(
+	const struct layout_box *holder)
+{
+	const struct layout_box *from;
+	const struct layout_box *up;
+	int display;
+	int depth;
+
+	if (holder->kind != LAYOUT_BLOCK || holder->parent == NULL || holder->replaced || holder->split_of != NULL || layout_inline_split(holder) ||
+	    holder->physical_style != NULL || holder->style->content_visibility != 2 || holder->style->writing_mode != CSS_WRITING_HORIZONTAL_TB ||
+	    holder->parent->style->writing_mode != CSS_WRITING_HORIZONTAL_TB)
+		return 0;
+	display = holder->style->display;
+	if (display != CSS_DISPLAY_BLOCK && display != CSS_DISPLAY_INLINE_BLOCK && display != CSS_DISPLAY_FLEX && display != CSS_DISPLAY_INLINE_FLEX &&
+	    display != CSS_DISPLAY_GRID && display != CSS_DISPLAY_INLINE_GRID)
+		return 0;
+	if (box_unskip_relative(&holder->style->height) || box_unskip_relative(&holder->style->min_height) ||
+	    box_unskip_relative(&holder->style->max_height))
+		return 0;
+
+	/* The element built: holder's own, or the details element whose content holder is (a box of its own, under another). */
+	from = holder;
+	if (holder->node == NULL) {
+		from = holder->parent;
+		if (!dom_element_is(from->node, DOM_NS_HTML, DOM_TAG_DETAILS) || from->kind != LAYOUT_BLOCK || from->parent == NULL ||
+		    from->physical_style != NULL)
+			return 0;
+	}
+	if (from->node == NULL || from->node->type != DOM_ELEMENT || ((const struct dom_element *)from->node)->ns != DOM_NS_HTML)
+		return 0;
+	for (up = holder, depth = 0; up != NULL; up = up->parent, depth++) {
+		if (depth > LAYOUT_DEPTH_MAX || up->style->position == CSS_POSITION_STICKY || (up->out_of_flow && up->style->position == CSS_POSITION_FIXED))
+			return 0;
+	}
+
+	/* Succeeded: the content is laid out apart. */
+	return 1;
+}
+
+/*
+ * Makes a box of a tree that stands for a box of another tree above the ones built (box_unskip_within): it has the
+ * other box's style, as a copy of its own, and is not laid out.
+ */
+static struct layout_box *
+box_unskip_stub(
+	struct layout_tree *tree,
+	const struct css_style *style)
+{
+	struct layout_box *stub;
+	struct css_style *own;
+
+	stub = wb_arena_zalloc(&tree->arena, sizeof(*stub));
+	own = wb_arena_alloc(&tree->arena, sizeof(*own));
+	if (stub == NULL || own == NULL)
+		return NULL;
+	*own = *style;
+	stub->kind = LAYOUT_BLOCK;
+	stub->own_style = own;
+	stub->style = own;
+	stub->writable = LAYOUT_WRITABLE_NO;
+	stub->born = tree->serial;
+	return stub;
+}
+
+/*
+ * Tells whether a box and the boxes under it are laid out alike apart from the rest of the document: none is placed by
+ * an anchor or by position-area, none is in the top layer, and none is sticky.
+ */
+static int
+box_unskip_apart(
+	const struct layout_box *box,
+	int depth)
+{
+	const struct layout_box *child;
+
+	if (depth > LAYOUT_DEPTH_MAX)
+		return 0;
+	if (layout_in_top_layer(box) || box->style->position == CSS_POSITION_STICKY)
+		return 0;
+	if (box->out_of_flow && (layout_anchor_wanted(box) || box->style->position_anchor != NULL || box->style->position_area >= 0 ||
+	    box->style->position_try != NULL))
+		return 0;
+	for (child = box->first_child; child != NULL; child = child->next) {
+		if (!box_unskip_apart(child, depth + 1))
+			return 0;
+	}
+	return 1;
+}
+
+/*
+ * Computes the styles of the elements above an element in the flat tree, from the root element down, each inherited by
+ * the next as the build gives them (the change a button makes included): the last in *out (the caller frees it); its
+ * depth (the number of elements above) in *depth.  Gives NULL in *out when one of them is not an HTML element, or
+ * when there are more than the build makes boxes for.  Reports 0 or the error.
+ */
+static int
+box_unskip_above(
+	struct css_engine *css,
+	struct dom_element *element,
+	struct css_style **out,
+	int *depth)
+{
+	struct dom_element **chain;
+	struct css_style *styles[2];
+	const struct css_style *parent;
+	struct dom_node *walk;
+	int count;
+	int index;
+	int error;
+
+	/* The elements above, the root element last. */
+	*out = NULL;
+	*depth = 0;
+	chain = malloc((LAYOUT_DEPTH_MAX + 1) * sizeof(*chain));
+	if (chain == NULL)
+		return ENOMEM;
+	count = 0;
+	for (walk = dom_flat_parent(&element->node); walk != NULL && walk->type == DOM_ELEMENT; walk = dom_flat_parent(walk)) {
+		if (count > LAYOUT_DEPTH_MAX || ((struct dom_element *)walk)->ns != DOM_NS_HTML) {
+			free(chain);
+			return 0;
+		}
+		chain[count++] = (struct dom_element *)walk;
+	}
+	if (walk == NULL || walk->type != DOM_DOCUMENT || count == 0) {
+		free(chain);
+		return 0;
+	}
+
+	/* Their styles, down to the last. */
+	styles[0] = malloc(sizeof(*styles[0]));
+	styles[1] = malloc(sizeof(*styles[1]));
+	error = styles[0] == NULL || styles[1] == NULL ? ENOMEM : 0;
+	parent = NULL;
+	for (index = count - 1; index >= 0 && error == 0; index--) {
+		error = css_engine_compute(css, chain[index], parent, styles[index & 1]);
+		if (error == 0)
+			layout_button_style(chain[index], styles[index & 1]);
+		parent = styles[index & 1];
+	}
+	free(chain);
+	if (error != 0) {
+		free(styles[0]);
+		free(styles[1]);
+		return error;
+	}
+
+	/* Succeeded: the last one is the element's parent's. */
+	*out = styles[0];
+	free(styles[1]);
+	*depth = count;
+	return 0;
+}
+
+/*
+ * Builds and lays out the boxes of layout_build_unskipped_within into an opened tree: the element's (holder's, or the
+ * details element's) under a box that stands for the one above it, then the box that stands for holder, laid out alone
+ * at holder's size and placed where holder is.  Gives 0 in *made when what came out is not what the whole tree would
+ * have (a size the containing block gives, counters or quotes the document before it sets, a writing mode of its
+ * own, an anchor or a sticky box); reports 0 or the error.
+ */
+static int
+box_unskip_within(
+	struct layout_tree *tree,
+	struct css_engine *css,
+	const struct layout_box *holder,
+	int *made)
+{
+	struct css_length saved_width;
+	struct css_length saved_min_width;
+	struct css_length saved_max_width;
+	struct css_length saved_margin[4];
+	struct css_style *above;
+	struct css_style *written;
+	const struct layout_box *from;
+	struct layout_box *stub;
+	struct layout_box *frame;
+	struct layout_box *built;
+	struct layout_box *root;
+	struct layout_box *shadow;
+	struct layout_box *child;
+	struct dom_element *element;
+	layout_unit frame_width;
+	layout_unit dx;
+	layout_unit dy;
+	int saved_position;
+	int saved_float;
+	int out_of_flow;
+	int floating;
+	int atomic;
+	int depth;
+	int side;
+	int error;
+
+	/* The element, and the styles it inherits. */
+	*made = 0;
+	from = holder->node != NULL ? holder : holder->parent;
+	element = (struct dom_element *)from->node;
+	error = box_unskip_above(css, element, &above, &depth);
+	if (error != 0 || above == NULL)
+		return error;
+
+	/* Its boxes, under one that stands for its box's parent (a flex or grid container makes it an item). */
+	stub = box_unskip_stub(tree, from->parent->style);
+	error = stub == NULL ? ENOMEM : box_build_element(tree, css, element, above, stub, depth);
+	free(above);
+	if (error != 0)
+		return error;
+	built = NULL;
+	for (child = stub->first_child; child != NULL; child = child->next) {
+		if (child->node == &element->node)
+			built = child;
+	}
+	if (built == NULL)
+		return 0;
+
+	/* The box that stands for holder: the element's, or the box of its ::details-content. */
+	root = built;
+	if (holder->node == NULL) {
+		root = NULL;
+		for (child = built->first_child; child != NULL; child = child->next) {
+			if (child->node == NULL && child->style->content_visibility == 2)
+				root = child;
+		}
+	}
+	if (root == NULL || root->kind != LAYOUT_BLOCK || root->style->display != holder->style->display)
+		return 0;
+
+	/* What the whole tree lays out otherwise: what counters and quotes before it give, a writing mode, an anchor, a sticky box. */
+	if (tree->ordered_content || tree->vertical_seen || !box_unskip_apart(root, 0))
+		return 0;
+
+	/* It is the root, under a box that stands for holder's parent while it is laid out (nothing the layout writes is outside the tree). */
+	frame = stub;
+	if (root != built) {
+		frame = box_unskip_stub(tree, holder->parent->style);
+		if (frame == NULL)
+			return ENOMEM;
+	}
+	root->parent = frame;
+	root->next = NULL;
+	frame->first_child = root;
+	frame->last_child = root;
+	tree->root = root;
+
+	/* The text text-transform changes, then the fonts, as box_build_tree does. */
+	if (tree->transform_seen) {
+		error = layout_text_transform(tree, root);
+		if (error != 0)
+			return error;
+	}
+	box_fonts_prepare(tree, NULL);
+
+	/*
+	 * Laid out as a block in the flow that fills holder's border box: no margins, an auto width and no limits on it,
+	 * neither out of the flow nor floated nor atomic (what holder's place and size came from in the laid out tree).
+	 */
+	root->writable = LAYOUT_WRITABLE_YES;
+	written = layout_style_w(tree, root);
+	if (written == NULL)
+		return ENOMEM;
+	saved_width = written->width;
+	saved_min_width = written->min_width;
+	saved_max_width = written->max_width;
+	for (side = 0; side < 4; side++)
+		saved_margin[side] = written->margin[side];
+	saved_position = written->position;
+	saved_float = written->float_side;
+	out_of_flow = root->out_of_flow;
+	floating = root->floating;
+	atomic = root->atomic;
+	written->width.value = 0;
+	written->width.unit = CSS_UNIT_AUTO;
+	written->width.offset = 0;
+	written->min_width = written->width;
+	written->max_width = written->width;
+	written->max_width.unit = CSS_UNIT_NONE;
+	for (side = 0; side < 4; side++) {
+		written->margin[side].value = 0;
+		written->margin[side].unit = CSS_UNIT_PX;
+		written->margin[side].offset = 0;
+	}
+	written->position = CSS_POSITION_STATIC;
+	written->float_side = CSS_FLOAT_NONE;
+	root->out_of_flow = 0;
+	root->floating = CSS_FLOAT_NONE;
+	root->atomic = 0;
+	frame_width = holder->border[CSS_LEFT] + holder->padding[CSS_LEFT] + holder->width + holder->padding[CSS_RIGHT] + holder->border[CSS_RIGHT];
+	tree->memo_epoch = tree->serial * 4 + 1;
+	tree->memo_on = 1;
+	error = layout_block(tree, root, frame_width);
+	tree->memo_on = 0;
+	if (error != 0)
+		return error;
+
+	/* The size must be holder's (one a flex or grid container stretched, or a percentage of a padding, is not). */
+	if (root->width != holder->width || root->height != holder->height)
+		return 0;
+	for (side = 0; side < 4; side++) {
+		if (root->border[side] != holder->border[side] || root->padding[side] != holder->padding[side])
+			return 0;
+	}
+
+	/* Where holder is: its relative offset is in holder's place, and its transform's translation moves the root as it moved holder. */
+	dx = 0;
+	dy = 0;
+	box_transform_offset(root, &dx, &dy);
+	root->x = 0;
+	root->y = 0;
+	layout_absolute(root, holder->x - dx, holder->y - dy);
+	tree->document_height = holder->y + holder->border[CSS_TOP] + holder->padding[CSS_TOP] + holder->height + holder->padding[CSS_BOTTOM] +
+	    holder->border[CSS_BOTTOM];
+
+	/* The boxes out of the flow (holder contains them), the scrolled containers, the scales and the sticky boxes (none), as box_build_tree does. */
+	tree->memo_epoch = tree->serial * 4 + 2;
+	tree->memo_on = 1;
+	error = layout_position(tree);
+	tree->memo_on = 0;
+	if (error != 0)
+		return error;
+	error = layout_scroll_apply(tree);
+	if (error != 0)
+		return error;
+	box_apply_scale(tree, root);
+	error = layout_sticky_build(tree);
+	if (error != 0)
+		return error;
+	if (tree->sticky_count != 0)
+		return 0;
+
+	/* The root has holder's style and margins again, and holder's parent: a details element's is a copy that holds only it. */
+	written->width = saved_width;
+	written->min_width = saved_min_width;
+	written->max_width = saved_max_width;
+	for (side = 0; side < 4; side++) {
+		written->margin[side] = saved_margin[side];
+		root->margin[side] = holder->margin[side];
+	}
+	written->position = saved_position;
+	written->float_side = saved_float;
+	root->out_of_flow = out_of_flow;
+	root->floating = floating;
+	root->atomic = atomic;
+	if (root == built) {
+		root->parent = holder->parent;
+	} else {
+		shadow = wb_arena_alloc(&tree->arena, sizeof(*shadow));
+		if (shadow == NULL)
+			return ENOMEM;
+		*shadow = *holder->parent;
+		shadow->next = NULL;
+		shadow->first_child = root;
+		shadow->last_child = root;
+		shadow->lines = NULL;
+		shadow->line_count = 0;
+		shadow->children_inline = 0;
+		root->parent = shadow;
+	}
+
+	/* Succeeded: the tree has holder's content. */
+	*made = 1;
+	return 0;
 }
 
 /*
@@ -728,13 +1195,34 @@ layout_contains_absolute(
 	return layout_is_positioned(box) || layout_contains_fixed(box) || box->svg_foreign;
 }
 
+/*
+ * Tells whether layout and paint containment apply to a box: not to an inline box that is not atomic, nor to a table's
+ * row or row group (one that floats, is out of the flow or is a flex or grid item is made a block).
+ * https://drafts.csswg.org/css-contain-2/#containment-layout
+ */
+static int
+box_containment_applies(
+	const struct layout_box *box)
+{
+	int display;
+
+	if (box->kind == LAYOUT_INLINE)
+		return 0;
+	if (box->style->display != CSS_DISPLAY_TABLE_ROW && box->style->display != CSS_DISPLAY_TABLE_ROW_GROUP)
+		return 1;
+	if (box->out_of_flow || box->floating != CSS_FLOAT_NONE || box->parent == NULL)
+		return 1;
+	display = box->parent->style->display;
+	return display == CSS_DISPLAY_FLEX || display == CSS_DISPLAY_INLINE_FLEX || display == CSS_DISPLAY_GRID || display == CSS_DISPLAY_INLINE_GRID;
+}
+
 /* Tells whether a box is the containing block of the fixed boxes inside it: a block with a transform, a filter, layout or paint containment (css_style_contains_fixed). */
 int
 layout_contains_fixed(
 	const struct layout_box *box)
 {
-	/* A block whose style makes one (the root's filter does not). */
-	return box->kind == LAYOUT_BLOCK && css_style_contains_fixed(box->style, box->parent == NULL);
+	/* A block whose style makes one (the root's filter does not), containment only where it applies. */
+	return box->kind == LAYOUT_BLOCK && css_style_contains_fixed(box->style, box->parent == NULL, box_containment_applies(box));
 }
 
 /* Tells whether a box is fixed to the viewport: a fixed box out of the flow that no ancestor contains (it stays where the viewport is as the page scrolls). */
@@ -985,8 +1473,8 @@ layout_makes_context(
 		    style->position == CSS_POSITION_STICKY || style->mask_image != NULL || style->mask_gradient != NULL;
 	}
 
-	/* What its style makes (the style tells which values do, for the style engine to tell a change of them apart). */
-	return css_style_makes_context(style);
+	/* What its style makes (the style tells which values do, for the style engine to tell a change of them apart), containment only where it applies. */
+	return css_style_makes_context(style, box_containment_applies(box));
 }
 
 /*
@@ -2525,6 +3013,7 @@ box_details_summary(
 	if (error != 0)
 		return error;
 	box_marker(summary, 0);
+	summary->made_summary = 1;
 
 	/* It goes first, after the ::before box. */
 	summary->parent = box;
@@ -2566,7 +3055,7 @@ box_details_content(
 	if (wrapper == NULL)
 		return ENOMEM;
 
-	/* The boxes after the first summary move into it; the ones before it stay. */
+	/* Every box but the ::before box and the first summary's moves into it, the text before that summary too. */
 	seen_summary = 0;
 	child = box->first_child;
 	box->first_child = NULL;
@@ -2578,8 +3067,6 @@ box_details_content(
 		if (!seen_summary && (child->node == NULL || (summary != NULL && summary->ns == DOM_NS_HTML && summary->tag == DOM_TAG_SUMMARY))) {
 			if (summary != NULL || child == made)
 				seen_summary = 1;
-			box_append(box, child);
-		} else if (!seen_summary && child->node != NULL && child->node->type != DOM_ELEMENT) {
 			box_append(box, child);
 		} else {
 			box_append(wrapper, child);
@@ -3927,6 +4414,7 @@ layout_box_paint_patchable(
 	const struct css_style *from)
 {
 	struct css_style style;
+	int contained;
 
 	/* The box of a foreignObject is placed and transformed by its svg's layout, not by its element's style. */
 	if (box->svg_fo != NULL)
@@ -3941,7 +4429,8 @@ layout_box_paint_patchable(
 	/* With the new opacity, the box makes a stacking context when it made one before (its other values are the layout's, which the element's style alone does not tell). */
 	memcpy(&style, box->style, sizeof(style));
 	style.opacity = from->opacity;
-	if (css_style_makes_context(&style) != css_style_makes_context(box->style))
+	contained = box_containment_applies(box);
+	if (css_style_makes_context(&style, contained) != css_style_makes_context(box->style, contained))
 		return 0;
 
 	/* A new transform. */

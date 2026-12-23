@@ -43,12 +43,19 @@
  */
 static const char closed_punctuators[] = "()[]{};,~?";
 
+/*
+ * The value of a name in tested_undefined: its #undef line was recorded.
+ */
+static int echoed_marker;
+
 static int begins_line(const struct pp_state *pp, const struct pp_token *token, const char *file, unsigned long line, unsigned depth, int at_line_start, int after_pragma, int line_markers);
 static int same_name(const char *left, const char *right);
 static void start_line(struct pp_state *pp, struct zc_buf *out, const struct pp_token *token, int line_markers, const char **file, unsigned long *line, unsigned *depth, int *at_line_start, int written);
-static void drain_changes(struct pp_state *pp, size_t count, struct zc_buf *out, const char **file, unsigned long *line, unsigned *depth, int *at_line_start, int *written);
+static void drain_changes(struct pp_state *pp, size_t count, const struct pp_token *next, struct zc_buf *out, int line_markers, const char **file, unsigned long *line, unsigned *depth, int *at_line_start, int *written);
+static void write_predefined(struct pp_state *pp, struct zc_buf *out, int line_markers);
 static void write_marker(struct zc_buf *out, unsigned long line, const char *file, int flag);
 static int needs_separator(struct pp_state *pp, const struct pp_token *previous, const struct pp_token *next);
+static int is_open_literal(struct pp_state *pp, const struct pp_token *token);
 static unsigned long count_newlines(const char *text, size_t length);
 
 /*
@@ -76,6 +83,7 @@ pp_write_text(
 	int after_pragma;
 	int in_pragma;
 	int saved_keep_pragmas;
+	int saved_text_output;
 	int new_line;
 	int separate;
 	int status;
@@ -84,6 +92,9 @@ pp_write_text(
 
 	written = 0;
 	pp->keep_file_changes = line_markers;
+	pp->keep_echoes = 0;
+	if (pp->options->dump_directives != PP_DUMP_NONE || pp->options->dump_includes != 0)
+		pp->keep_echoes = 1;
 
 	/* Starts from an empty output: the main file is the place the output is in, and no text is written yet. */
 	file = pp_presumed_file(pp);
@@ -95,9 +106,17 @@ pp_write_text(
 	result = 0;
 	memset(&previous, 0, sizeof(previous));
 
+	/* -dD and -dN start with the macros defined before the first line: the predefined ones and -D. */
+	if (pp->options->dump_directives == PP_DUMP_DEFINES || pp->options->dump_directives == PP_DUMP_NAMES)
+		write_predefined(pp, out, line_markers);
+
 	/* Asks the reader to hand over #pragma lines, which the text must keep. */
 	saved_keep_pragmas = pp->keep_pragmas;
 	pp->keep_pragmas = 1;
+
+	/* Tells the reader that the text lines are written, not compiled: an open quote in one is only a warning. */
+	saved_text_output = pp->text_output;
+	pp->text_output = 1;
 
 	/* Writes every token of the translation unit. */
 	for (;;) {
@@ -113,8 +132,10 @@ pp_write_text(
 		if (status == 0)
 			break;
 
-		/* Writes the changes of file that come before the token; those a lookahead met after it wait for the next token. */
-		drain_changes(pp, pp->file_changes_before, out, &file, &line, &depth, &at_line_start, &written);
+		/* Writes the changes of file that come before the token; those a lookahead met after it wait for the next token. A line that goes on keeps the -dU lines its macros asked for until it ends. */
+		if (pp->file_changes.count != 0 && in_pragma == 0 &&
+		    begins_line(pp, &token, file, line, depth, at_line_start, after_pragma, line_markers) != 0)
+			drain_changes(pp, pp->file_changes_before, &token, out, line_markers, &file, &line, &depth, &at_line_start, &written);
 
 		/* The end of an OpenMP directive writes nothing; the next token starts a line. */
 		if (token.kind == PP_TOKEN_PRAGMA_END) {
@@ -180,8 +201,9 @@ pp_write_text(
 	}
 
 	if (result == 0)
-		drain_changes(pp, pp->file_changes.count, out, &file, &line, &depth, &at_line_start, &written);
+		drain_changes(pp, pp->file_changes.count, NULL, out, line_markers, &file, &line, &depth, &at_line_start, &written);
 	pp->keep_file_changes = 0;
+	pp->keep_echoes = 0;
 	pp->file_changes.count = 0;
 
 	/* Ends the last line, so that the text is a whole number of lines. */
@@ -190,6 +212,7 @@ pp_write_text(
 
 	/* Gives the reader its own setting back. */
 	pp->keep_pragmas = saved_keep_pragmas;
+	pp->text_output = saved_text_output;
 
 	/* Reports whether the run read to its end (0) or was stopped by an error (-1). */
 	return result;
@@ -415,13 +438,43 @@ write_marker(
 }
 
 /*
+ * Tells whether token is a character constant or string literal whose
+ * quote was left open (it ran to the end of its line), which cannot be
+ * read back even on its own.  Nothing is diagnosed.
+ */
+static int
+is_open_literal(
+	struct pp_state *pp,
+	const struct pp_token *token)
+{
+	struct pp_token tokens[2];
+	unsigned count;
+	int status;
+
+	/* Only a quoted token can be left open. */
+	if (token->kind != PP_TOKEN_CHAR_CONSTANT && token->kind != PP_TOKEN_STRING_LITERAL)
+		return 0;
+
+	/* Reads the spelling alone, quietly: an open quote is a lexical error. */
+	count = 0;
+	status = pp_lex_spelling(pp, token->spelling, token->length, 1, tokens, 2, &count);
+	if (status < 0)
+		return 1;
+
+	/* The quote is closed. */
+	return 0;
+}
+
+/*
  * Tells whether a space must separate two tokens so they do not join.
  *
  * Two tokens written with nothing between them are read back as the
  * tokens of their joined text.  They stay apart only if that text is
  * again exactly two tokens, the first as long as the first of the pair.
  * A text that cannot be read (an unterminated comment, for one) needs the
- * space too.  Nothing is diagnosed.
+ * space too, unless what cannot be read is the next token itself, a literal
+ * left open to the end of its line: the space would not mend it.  Nothing is
+ * diagnosed.
  */
 static int
 needs_separator(
@@ -466,9 +519,12 @@ needs_separator(
 	status = pp_lex_spelling(pp, joined, length, 1, tokens, 3, &count);
 	free(joined);
 
-	/* A text that cannot be read as tokens must be kept apart. */
-	if (status < 0)
+	/* A text that cannot be read as tokens must be kept apart, unless only the open literal after the previous token fails. */
+	if (status < 0) {
+		if (count == 1 && tokens[0].length == previous->length && is_open_literal(pp, next))
+			return 0;
 		return 1;
+	}
 
 	/* A different number of tokens means the two have run together (or split elsewhere). */
 	if (count != 2)
@@ -487,13 +543,16 @@ needs_separator(
  * token, and records the place they leave the output in: a header entered gets the line with the
  * flag 1 and one without a flag, a return gets the line with the flag 2. Output that has not
  * begun first names the main file. The changes after the first count are kept, in order, for a
- * later call.
+ * later call. A -dU line is held, with the changes after it, while next is the token that begins
+ * the line of the use, so that it comes after that line; next is NULL when everything is written.
  */
 static void
 drain_changes(
 	struct pp_state *pp,
 	size_t count,
+	const struct pp_token *next,
 	struct zc_buf *out,
+	int line_markers,
 	const char **file,
 	unsigned long *line,
 	unsigned *depth,
@@ -501,13 +560,45 @@ drain_changes(
 	int *written)
 {
 	const struct pp_file_change *change;
+	struct pp_token place;
 	size_t index;
+	int behind;
 
 	if (count > pp->file_changes.count)
 		count = pp->file_changes.count;
 
 	for (index = 0; index < count; index++) {
 		change = zc_vec_at(&pp->file_changes, index);
+
+		/* A -dU line goes after the line of the use, which the token that starts the output line is still on. */
+		if (change->after_use != 0 && next != NULL && next->depth == change->depth &&
+		    same_name(next->loc.file, change->file) != 0 && next->loc.line == change->line)
+			break;
+
+		/* A directive line goes on a line of its own: at its source line when the output has not passed it, else where the output is. */
+		if (change->text != NULL) {
+			if (*written != 0 && *at_line_start == 0) {
+				zc_buf_putc(out, '\n');
+				*line = *line + 1;
+				*at_line_start = 1;
+			}
+			behind = 0;
+			if (*written != 0 && *depth == change->depth && same_name(*file, change->file) != 0 && change->line < *line)
+				behind = 1;
+			if (behind == 0) {
+				memset(&place, 0, sizeof(place));
+				place.loc.file = change->file;
+				place.loc.line = change->line;
+				place.depth = change->depth;
+				start_line(pp, out, &place, line_markers, file, line, depth, at_line_start, *written);
+			}
+			zc_buf_append(out, change->text, change->length);
+			zc_buf_putc(out, '\n');
+			*line = *line + 1 + count_newlines(change->text, change->length);
+			*written = 1;
+			continue;
+		}
+
 		if (*written == 0)
 			write_marker(out, 1, *file, MARKER_PLAIN);
 		else if (*at_line_start == 0)
@@ -526,9 +617,9 @@ drain_changes(
 	}
 
 	/* Moves the changes not written to the front, to be written before a later token. */
-	if (count > 0 && count < pp->file_changes.count)
-		memmove(pp->file_changes.items, zc_vec_at(&pp->file_changes, count), (pp->file_changes.count - count) * pp->file_changes.item_size);
-	pp->file_changes.count -= count;
+	if (index > 0 && index < pp->file_changes.count)
+		memmove(pp->file_changes.items, zc_vec_at(&pp->file_changes, index), (pp->file_changes.count - index) * pp->file_changes.item_size);
+	pp->file_changes.count -= index;
 }
 
 /*
@@ -640,7 +731,6 @@ pp_write_macros(
 	const struct pp_macro *macro;
 	size_t count;
 	size_t index;
-	unsigned item;
 
 	count = zc_hash_count(&pp->macros);
 	for (index = 0; index < count; index++) {
@@ -651,29 +741,186 @@ pp_write_macros(
 		if (macro == &pp_undefined_marker || macro->builtin != 0)
 			continue;
 
-		/* The name, and the parameters of a function-like macro. */
-		zc_buf_puts(out, "#define ");
-		zc_buf_puts(out, macro->name);
-		if (macro->function_like != 0) {
-			zc_buf_putc(out, '(');
-			for (item = 0; item < macro->param_count; item++) {
-				if (item != 0)
-					zc_buf_putc(out, ',');
-				if (macro->variadic != 0 && item + 1 == macro->param_count)
-					zc_buf_puts(out, "...");
-				else
-					zc_buf_puts(out, macro->params[item]);
-			}
-			zc_buf_putc(out, ')');
-		}
-
-		/* The replacement list after one space, which an empty list also has. */
-		zc_buf_putc(out, ' ');
-		for (item = 0; item < macro->body_count; item++) {
-			if (item != 0 && (macro->body[item].flags & PP_TOKEN_LEADING_SPACE) != 0)
-				zc_buf_putc(out, ' ');
-			zc_buf_append(out, macro->body[item].spelling, macro->body[item].length);
-		}
+		pp_append_definition(out, macro, 0);
 		zc_buf_putc(out, '\n');
 	}
+}
+
+/*
+ * Appends "#define name", the parameters and the replacement list of a macro, or the name alone.
+ *
+ * A function-like macro lists its parameters separated by commas, the
+ * variable ones as "...".  The replacement list follows one space, which
+ * an empty list also has, with one space where the definition had white
+ * space.
+ */
+void
+pp_append_definition(
+	struct zc_buf *out,
+	const struct pp_macro *macro,
+	int names_only)
+{
+	unsigned item;
+
+	/* The name; -dN stops here. */
+	zc_buf_puts(out, "#define ");
+	zc_buf_puts(out, macro->name);
+	if (names_only != 0)
+		return;
+
+	/* The parameters of a function-like macro. */
+	if (macro->function_like != 0) {
+		zc_buf_putc(out, '(');
+		for (item = 0; item < macro->param_count; item++) {
+			if (item != 0)
+				zc_buf_putc(out, ',');
+			if (macro->variadic != 0 && item + 1 == macro->param_count)
+				zc_buf_puts(out, "...");
+			else
+				zc_buf_puts(out, macro->params[item]);
+		}
+		zc_buf_putc(out, ')');
+	}
+
+	/* The replacement list after one space. */
+	zc_buf_putc(out, ' ');
+	for (item = 0; item < macro->body_count; item++) {
+		if (item != 0 && (macro->body[item].flags & PP_TOKEN_LEADING_SPACE) != 0)
+			zc_buf_putc(out, ' ');
+		zc_buf_append(out, macro->body[item].spelling, macro->body[item].length);
+	}
+}
+
+/*
+ * -dD, -dN: writes the macros defined before the first line, in the order they were defined.
+ *
+ * They come under the name <built-in> when markers are written; the first
+ * line of the text then names its file again.
+ */
+static void
+write_predefined(
+	struct pp_state *pp,
+	struct zc_buf *out,
+	int line_markers)
+{
+	const struct zc_hash_entry *entry;
+	const struct pp_macro *macro;
+	size_t count;
+	size_t index;
+
+	if (line_markers != 0)
+		write_marker(out, 1, "<built-in>", MARKER_PLAIN);
+	count = zc_hash_count(&pp->macros);
+	for (index = 0; index < count; index++) {
+		entry = zc_hash_entry_at(&pp->macros, index);
+		macro = entry->value;
+		if (macro == &pp_undefined_marker || macro->builtin != 0)
+			continue;
+		pp_append_definition(out, macro, pp->options->dump_directives == PP_DUMP_NAMES);
+		zc_buf_putc(out, '\n');
+	}
+}
+
+/*
+ * Records a directive line for pp_write_text to write at loc.
+ *
+ * Nothing is recorded unless pp_write_text asked for the lines, nor in a
+ * file whose text is dropped (-imacros).
+ */
+void
+pp_echo_line(
+	struct pp_state *pp,
+	const struct zc_loc *loc,
+	const struct zc_buf *line)
+{
+	struct pp_file_change *change;
+
+	if (pp->keep_echoes == 0)
+		return;
+	if (pp->source != NULL && pp->source->drop_text != 0)
+		return;
+
+	change = zc_vec_push(&pp->file_changes);
+	memset(change, 0, sizeof(*change));
+	change->file = loc->file;
+	change->line = loc->line;
+	if (pp->source != NULL)
+		change->depth = pp->source->depth;
+	change->text = pp_intern(pp, (const char *)line->data, line->length);
+	change->length = line->length;
+}
+
+/*
+ * -dD, -dN: records the #define line of a macro, or the #undef line of a name when macro is NULL.
+ */
+void
+pp_echo_definition(
+	struct pp_state *pp,
+	const struct zc_loc *loc,
+	const char *name,
+	const struct pp_macro *macro)
+{
+	struct zc_buf line;
+	int names_only;
+
+	if (pp->options->dump_directives != PP_DUMP_DEFINES && pp->options->dump_directives != PP_DUMP_NAMES)
+		return;
+
+	names_only = (pp->options->dump_directives == PP_DUMP_NAMES);
+	zc_buf_init(&line);
+	if (macro != NULL) {
+		pp_append_definition(&line, macro, names_only);
+	} else {
+		zc_buf_puts(&line, "#undef ");
+		zc_buf_puts(&line, name);
+	}
+	pp_echo_line(pp, loc, &line);
+	zc_buf_free(&line);
+}
+
+/*
+ * -dU: records the #define line of a macro the first time it is expanded or tested, or the #undef line of a name tested while undefined (macro NULL) the first time.
+ *
+ * Each definition is written once, and each undefined name once.  The
+ * built-in macros have no definition to write.
+ */
+void
+pp_echo_use(
+	struct pp_state *pp,
+	const struct zc_loc *loc,
+	const char *name,
+	struct pp_macro *macro)
+{
+	struct zc_buf line;
+	size_t before;
+
+	if (pp->options->dump_directives != PP_DUMP_USED || pp->keep_echoes == 0)
+		return;
+	if (pp->source != NULL && pp->source->drop_text != 0)
+		return;
+
+	zc_buf_init(&line);
+	if (macro != NULL) {
+		if (macro->dumped != 0 || macro->builtin != 0) {
+			zc_buf_free(&line);
+			return;
+		}
+		macro->dumped = 1;
+		pp_append_definition(&line, macro, 0);
+	} else {
+		if (zc_hash_get(&pp->tested_undefined, name, strlen(name)) != NULL) {
+			zc_buf_free(&line);
+			return;
+		}
+		zc_hash_put(&pp->tested_undefined, name, strlen(name), &echoed_marker);
+		zc_buf_puts(&line, "#undef ");
+		zc_buf_puts(&line, name);
+	}
+	before = pp->file_changes.count;
+	pp_echo_line(pp, loc, &line);
+	zc_buf_free(&line);
+
+	/* The line goes after the line of the use. */
+	if (pp->file_changes.count > before)
+		((struct pp_file_change *)zc_vec_at(&pp->file_changes, before))->after_use = 1;
 }
