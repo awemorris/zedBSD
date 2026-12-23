@@ -2224,6 +2224,8 @@ page_paint_scroll_shown(
 	layout_unit length;
 	size_t first;
 	uint32_t pin;
+	int user_x;
+	int user_y;
 	int across;
 	int down;
 	int error;
@@ -2254,6 +2256,12 @@ page_paint_scroll_shown(
 		page_scroll_limits(tree, state.width, state.height, &state.low_x, &state.high_x, &state.low_y, &state.high_y);
 		state.x = layout_to_px(tree->scroll_x);
 		state.y = layout_to_px(tree->scroll_y);
+		/* An axis the person may not scroll (hidden or clip) has no range to show, as frame_scroller_move keeps it. */
+		page_viewport_user_axes(tree, &user_x, &user_y);
+		if (!user_x)
+			state.low_x = state.high_x = state.x;
+		if (!user_y)
+			state.low_y = state.high_y = state.y;
 		left = tree->scroll_x;
 		top = tree->scroll_y;
 		width = tree->viewport_width;
