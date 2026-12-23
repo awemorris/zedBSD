@@ -194,11 +194,14 @@ requires, and every object marks its stack as not executable.
 **What the linker reads.** `ld` takes relocatable objects, archives and
 shared objects. The linker indexes an archive by the symbols its members
 define: a member is taken when it defines a symbol that is still undefined
-and is referenced strongly (a weak undefined reference takes no member; a
+and is referenced strongly, by an object or by a shared object that does not
+define it (a weak undefined reference takes no member; a
 name of hidden, internal or protected visibility is undefined although a
 shared object defines it, for the loader could not find it there), and
 one archive is searched until it gives nothing more before the next one is,
-and the scan repeats until nothing more is taken. The archives named before a
+and the scan repeats until nothing more is taken. An executable exports a
+name a shared object asked for, so that the object finds it at run time, and
+it is no error when no archive defines such a name. The archives named before a
 shared object are searched in this way before the shared object's symbols are
 read, and all the archives once more when every input has been read. So of an
 archive and a shared object that both define a name, the one named first gives

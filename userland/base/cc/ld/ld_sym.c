@@ -8,9 +8,9 @@
 /*
  * Symbol resolution: strong definitions over weak over common, the first of
  * equals kept, COMDAT groups kept once, archive members pulled for strong
- * undefined references until nothing more is pulled, common symbols
- * allocated, the linker's own symbols defined when referenced, and the
- * undefined and export checks after the relocation scan.
+ * undefined references, those of shared objects too, until nothing more is
+ * pulled, common symbols allocated, the linker's own symbols defined when
+ * referenced, and the undefined and export checks after the relocation scan.
  *
  * The archives named before a shared object are searched before that object's
  * symbols are added, so that of an archive and a shared object that define a
@@ -229,7 +229,7 @@ lk_resolve_archives(
 }
 
 /*
- * Loads, from the archives read so far, the members that define a strongly referenced undefined symbol, again and again until none is loaded (every archive is one group).
+ * Loads, from the archives read so far, the members that define a strongly referenced undefined symbol, or one that a shared input wants, again and again until none is loaded (every archive is one group).
  */
 int
 lk_search_archives(
@@ -1007,9 +1007,16 @@ add_shared_symbols(
 		file->symbols[index] = symbol;
 		symbol->referenced_by_shared = 1;
 
-		/* An undefined entry is the shared object's own need, not a definition. */
-		if (entry->section == ZC_OBJ_UNDEF)
+		/* An undefined entry is the shared object's own need, not a definition; one that is not weak may take an archive member. */
+		if (entry->section == ZC_OBJ_UNDEF) {
+			/* The first such reference makes the archives worth another search. */
+			if (entry->binding == ZC_STB_GLOBAL && symbol->wanted_by_shared == 0) {
+				symbol->wanted_by_shared = 1;
+				ctx->archives_searched = 0;
+			}
+
 			continue;
+		}
 
 		/* A definition fills an undefined name; an object's definition (or an earlier shared one) stays. */
 		if (symbol->state != LK_SYM_UNDEFINED)
@@ -1521,7 +1528,7 @@ section_exists(
 	return 0;
 }
 
-/* Tells whether loading an archive member would define a name that is undefined and strongly referenced: 1 or 0. */
+/* Tells whether loading an archive member would define a name that is undefined and strongly referenced, or wanted by a shared input: 1 or 0. */
 static int
 member_is_needed(
 	const struct lk_ctx *ctx,
@@ -1554,7 +1561,9 @@ member_is_needed(
 		/* A shared object's definition is one, unless the name is not visible outside this output. */
 		if (symbol->state == LK_SYM_SHARED && symbol->visibility == ZC_STV_DEFAULT)
 			continue;
-		if (symbol->referenced_strongly == 0)
+
+		/* Weak references alone take no member, of an object or of a shared input. */
+		if (symbol->referenced_strongly == 0 && symbol->wanted_by_shared == 0)
 			continue;
 
 		/* When two members define the name, the first is the one that is loaded. */

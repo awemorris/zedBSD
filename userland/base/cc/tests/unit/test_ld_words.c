@@ -49,6 +49,10 @@
 #define DYN_SIZE	16U
 #define RELA_SIZE	24U
 
+/* The section types of the two symbol tables. */
+#define SECTION_SYMTAB	2U
+#define SECTION_DYNSYM	11U
+
 /* What dynsym_info answers for a name that is not in the table. */
 #define ABSENT		0xffffffffU
 
@@ -127,12 +131,19 @@ static const struct fixture fixtures[] = {
 	{ "libsecret.so", ".text\n.globl secret\n.type secret,@function\nsecret:\n.globl buried\n.type buried,@function\nburied:\n"
 	    ".globl guarded\n.type guarded,@function\nguarded:\n" },
 	{ "libunique.so", ".data\n.p2align 3\n.globl once\n.type once,@object\n.size once,8\nonce:\t.quad 6\n" },
-	{ "libuse.so", ".text\n.globl u\n.type u,@function\nu:\nCALL b\n" }
+	{ "libuse.so", ".text\n.globl u\n.type u,@function\nu:\nCALL b\n" },
+	{ "libwant.so", ".text\n.globl x\n.type x,@function\nx:\nCALL secret\n" },
+	{ "libmaybe.so", ".text\n.globl y\n.type y,@function\ny:\n.data\n.p2align 3\n.weak secret\n.quad secret\n" },
+	{ "libbar.so", ".text\n.globl bar\n.type bar,@function\nbar:\n" }
 };
 
 /* The directory of the files, and the target of the tests that run now. */
 static char directory[256];
 static const struct zc_target *target;
+
+static unsigned symbol_info(const struct linked *result, unsigned type, const char *name, unsigned *section);
+static void write_input_file(const char *name, const char *text);
+static void test_archive_wants(void);
 
 /* Reads a little-endian number of size bytes. */
 static uint64_t
@@ -441,6 +452,23 @@ dynsym_info(
 	const char *name,
 	unsigned *section)
 {
+	unsigned info;
+
+	/* The table the run-time loader reads. */
+	info = symbol_info(result, SECTION_DYNSYM, name, section);
+
+	/* Reports the name's st_info, or ABSENT. */
+	return info;
+}
+
+/* Returns the st_info of a name in the symbol table of a section type, with its section number, or ABSENT. */
+static unsigned
+symbol_info(
+	const struct linked *result,
+	unsigned type,
+	const char *name,
+	unsigned *section)
+{
 	const unsigned char *header;
 	const unsigned char *string_header;
 	const unsigned char *entry;
@@ -449,14 +477,14 @@ dynsym_info(
 	unsigned count;
 	unsigned index;
 
-	/* e_shoff at 0x28 and e_shnum at 0x3c; the table is the section of type 11 (SHT_DYNSYM). */
+	/* e_shoff at 0x28 and e_shnum at 0x3c; the table is the section of the type asked for. */
 	*section = 0;
 	table = le(result->bytes + 0x28, 8);
 	count = (unsigned)le(result->bytes + 0x3c, 2);
 	header = NULL;
 	for (index = 1; index < count; index++) {
 		header = result->bytes + table + (size_t)index * 64U;
-		if (le(header + 4, 4) == 11U)
+		if (le(header + 4, 4) == type)
 			break;
 	}
 	CHECK(index < count);
@@ -1440,6 +1468,55 @@ test_invisible_archive(void)
 }
 
 /*
+ * Writes a file of the tests in their directory: an archive of one member for a name with ".a", the text itself for a
+ * name with ".map", and an object for any other name.
+ */
+static void
+write_input_file(
+	const char *name,
+	const char *text)
+{
+	struct zc_diag diag;
+	struct zc_obj *object;
+	struct zc_buf image;
+	char path[PATH_MAX_HERE];
+	const char *suffix;
+	int status;
+
+	/* Names the file in the directory of the tests. */
+	file_name(path, name);
+
+	/* An archive has the text's object as its only member. */
+	suffix = strstr(name, ".a");
+	if (suffix != NULL) {
+		write_archive(path, text);
+		return;
+	}
+
+	/* A version script is the text as it is. */
+	suffix = strstr(name, ".map");
+	if (suffix != NULL) {
+		status = zc_file_write(path, text, strlen(text), 0644);
+		CHECK_I64(status, 0);
+		return;
+	}
+
+	/* Writes the object of the text. */
+	object = assemble(text);
+	zc_diag_init(&diag, "as", stderr);
+	zc_buf_init(&image);
+	status = zc_elf_write_rel(object, &image, &diag);
+	CHECK_I64(status, 0);
+	status = zc_file_write(path, image.data, image.length, 0644);
+	CHECK_I64(status, 0);
+
+	/* Frees the object. */
+	zc_buf_free(&image);
+	zc_obj_free(object);
+	free(object);
+}
+
+/*
  * Of an archive and a shared object that both define a name, the one named first gives it: an archive is searched for
  * the strong references there are when a later shared object is read, and a reference that comes after the shared object
  * takes its definition.
@@ -1500,12 +1577,8 @@ test_library_order(void)
 	static const char *const kinds[] = { "-pie", "-shared" };
 	const char *binary;
 	const char *cursor;
-	const char *suffix;
 	const char *found;
 	struct linked result;
-	struct zc_diag diag;
-	struct zc_obj *object;
-	struct zc_buf image;
 	char path[PATH_MAX_HERE];
 	char output[PATH_MAX_HERE];
 	char arguments[2048];
@@ -1524,28 +1597,13 @@ test_library_order(void)
 		return;
 
 	/* Writes the objects and the archives. */
-	zc_diag_init(&diag, "as", stderr);
 	for (file = 0; file < sizeof(files) / sizeof(files[0]); file++) {
 		/* A shared object is there already. */
 		if (files[file].text == NULL)
 			continue;
 
-		/* An archive has the text as its only member. */
-		file_name(path, files[file].name);
-		suffix = strstr(files[file].name, ".a");
-		if (suffix != NULL) {
-			write_archive(path, files[file].text);
-			continue;
-		}
-
-		/* An object. */
-		object = assemble(files[file].text);
-		zc_buf_init(&image);
-		CHECK_I64(zc_elf_write_rel(object, &image, &diag), 0);
-		CHECK_I64(zc_file_write(path, image.data, image.length, 0644), 0);
-		zc_buf_free(&image);
-		zc_obj_free(object);
-		free(object);
+		/* An object, or an archive with the text as its only member. */
+		write_input_file(files[file].name, files[file].text);
 	}
 
 	/* Links each line as an executable and as a shared object, with every name exported and every missing one an error. */
@@ -1606,6 +1664,187 @@ test_library_order(void)
 			differs = strcmp(result.needed, cases[index].expected);
 			if (differs != 0 || defined != cases[index].defined)
 				fprintf(stderr, "%s: %s %s: defined %d, needed `%s'\n", target->name, kinds[kind], cases[index].line, defined, result.needed);
+			release(&result);
+		}
+	}
+
+	/* Removes the files made here; the shared objects stay for the other tests. */
+	for (file = 0; file < sizeof(files) / sizeof(files[0]); file++) {
+		if (files[file].text == NULL)
+			continue;
+		file_name(path, files[file].name);
+		remove(path);
+	}
+}
+
+/*
+ * A reference that is not weak of a shared object to a name it does not define brings the member of an archive that
+ * defines the name, and a weak one does not; the executable exports what was brought.
+ */
+static void
+test_archive_wants(void)
+{
+	/* The files, by the words that name them below. */
+	static const struct {
+		const char *name;
+		const char *text;	/* NULL for a shared object, which make_shared_objects has made */
+	} files[] = {
+		{ "s.o", ".text\n.globl _start\n_start:\n" },
+		{ "w.o", ".text\n.globl _start\n_start:\n.data\n.p2align 3\n.weak secret\n.quad secret\n" },
+		{ "d.o", ".text\n.globl secret\n.type secret,@function\nsecret:\n" },
+		{ "S.a", ".text\n.globl secret\n.type secret,@function\nsecret:\n" },
+		{ "Z.a", ".text\n.globl secret\n.type secret,@function\nsecret:\nCALL lacking\n" },
+		{ "SB.a", ".text\n.globl secret\n.type secret,@function\nsecret:\nCALL bar\n" },
+		{ "P.a", ".text\n.globl secret\n.type secret,@function\nsecret:\nCALL helper\n" },
+		{ "Q.a", ".text\n.globl helper\n.type helper,@function\nhelper:\n" },
+		{ "V.map", "{ local: secret; };\n" },
+		{ "libwant.so", NULL },
+		{ "libmaybe.so", NULL },
+		{ "libsecret.so", NULL },
+		{ "libbar.so", NULL }
+	};
+	static const struct {
+		const char *kinds;	/* "p" for -pie, "s" for -shared, or both */
+		const char *words;
+		int status;		/* the exit status of ld */
+		int defined;		/* 1: .dynsym defines `secret'; 0: it imports it; -1: it does not have the name */
+		const char *expected;	/* the needed objects, or a part of what a failed link says */
+		const char *imported;	/* a name .dynsym has to import, or NULL */
+		const char *linked;	/* a name .symtab has to define, or NULL */
+	} cases[] = {
+		{ "ps", "s.o libwant.so S.a", 0, 1, "libwant.so ", NULL, NULL },
+		{ "ps", "s.o S.a libwant.so", 0, 1, "libwant.so ", NULL, NULL },
+		{ "ps", "s.o libwant.so S.a libsecret.so", 0, 1, "libwant.so libsecret.so ", NULL, NULL },
+		{ "ps", "s.o S.a libwant.so libsecret.so", 0, 1, "libwant.so libsecret.so ", NULL, NULL },
+		{ "ps", "s.o libwant.so libsecret.so S.a", 0, -1, "libwant.so libsecret.so ", NULL, NULL },
+		{ "ps", "s.o libmaybe.so S.a", 0, -1, "libmaybe.so ", NULL, NULL },
+		{ "ps", "w.o libwant.so S.a", 0, 1, "libwant.so ", NULL, NULL },
+		{ "ps", "w.o libmaybe.so S.a", 0, 0, "libmaybe.so ", NULL, NULL },
+		{ "ps", "s.o --as-needed libwant.so S.a", 0, 1, "", NULL, NULL },
+		{ "ps", "s.o --as-needed libsecret.so libwant.so", 0, -1, "", NULL, NULL },
+		{ "ps", "s.o -z defs libwant.so", 0, -1, "libwant.so ", NULL, NULL },
+		{ "ps", "s.o libwant.so S.a d.o", 0, 1, "libwant.so ", NULL, NULL },
+		{ "ps", "s.o libwant.so S.a libsecret.so d.o", 1, 0, "multiple definition of `secret'", NULL, NULL },
+		{ "ps", "s.o -z defs libwant.so Z.a", 1, 0, "undefined reference to `lacking'", NULL, NULL },
+		{ "ps", "s.o libwant.so SB.a --as-needed libbar.so", 0, 1, "libwant.so libbar.so ", "bar", NULL },
+		{ "ps", "s.o P.a libwant.so Q.a", 0, 1, "libwant.so ", NULL, NULL },
+		{ "ps", "s.o libwant.so --whole-archive S.a --no-whole-archive S.a", 0, 1, "libwant.so ", NULL, NULL },
+		{ "s", "s.o --version-script V.map libwant.so S.a", 0, -1, "libwant.so ", NULL, "secret" }
+	};
+	const char *binary;
+	const char *kind;
+	const char *found;
+	struct linked result;
+	char path[PATH_MAX_HERE];
+	char output[PATH_MAX_HERE];
+	char words[TEXT_MAX];
+	char arguments[2048];
+	char *cursor;
+	unsigned section;
+	unsigned info;
+	size_t index;
+	size_t file;
+	int defined;
+	int differs;
+
+	/* The directory of the host programs comes from the test runner. */
+	binary = getenv("ZCC_HOST_BIN");
+	CHECK(binary != NULL);
+	if (binary == NULL)
+		return;
+
+	/* Writes the objects, the archives and the version script. */
+	for (file = 0; file < sizeof(files) / sizeof(files[0]); file++) {
+		/* A shared object is there already. */
+		if (files[file].text == NULL)
+			continue;
+
+		/* The file of its name. */
+		write_input_file(files[file].name, files[file].text);
+	}
+
+	/* Links each line with the ld program, as the kinds of output it names. */
+	file_name(output, "wants-out");
+	for (index = 0; index < sizeof(cases) / sizeof(cases[0]); index++) {
+		for (kind = cases[index].kinds; *kind != '\0'; kind++) {
+			/* The word of the kind stands first. */
+			if (*kind == 'p')
+				strcpy(arguments, "-pie");
+			else
+				strcpy(arguments, "-shared");
+
+			/* Puts each word after it, a file's name as the path of the file. */
+			strcpy(words, cases[index].words);
+			for (cursor = strtok(words, " "); cursor != NULL; cursor = strtok(NULL, " ")) {
+				/* Finds the file the word names, if it names one. */
+				for (file = 0; file < sizeof(files) / sizeof(files[0]); file++) {
+					differs = strcmp(files[file].name, cursor);
+					if (differs == 0)
+						break;
+				}
+
+				/* Any other word is an option or its value. */
+				if (file == sizeof(files) / sizeof(files[0])) {
+					sprintf(arguments + strlen(arguments), " %s", cursor);
+					continue;
+				}
+
+				/* A file is named by its path. */
+				file_name(path, cursor);
+				sprintf(arguments + strlen(arguments), " '%s'", path);
+			}
+
+			/* Links, and keeps what ld says. */
+			memset(&result, 0, sizeof(result));
+			result.status = run_ld(binary, arguments, output, result.message);
+			CHECK_I64(result.status, cases[index].status);
+			if (result.status != cases[index].status) {
+				fprintf(stderr, "%s: %c %s: %s", target->name, *kind, cases[index].words, result.message);
+				continue;
+			}
+
+			/* A link that fails says why. */
+			if (cases[index].status != 0) {
+				found = strstr(result.message, cases[index].expected);
+				CHECK(found != NULL);
+				continue;
+			}
+
+			/* Reads the needed objects and the dynamic symbol of the name from the output. */
+			read_output(&result, output);
+			if (result.bytes == NULL)
+				continue;
+			read_needed(&result);
+			info = dynsym_info(&result, "secret", &section);
+			defined = -1;
+			if (info != ABSENT) {
+				defined = 0;
+				if (section != 0)
+					defined = 1;
+			}
+
+			/* The name is the member's definition, an import or absent, and the output needs the objects expected. */
+			CHECK_I64(defined, cases[index].defined);
+			CHECK_STR(result.needed, cases[index].expected);
+			differs = strcmp(result.needed, cases[index].expected);
+			if (differs != 0 || defined != cases[index].defined)
+				fprintf(stderr, "%s: %c %s: defined %d, needed `%s'\n", target->name, *kind, cases[index].words, defined, result.needed);
+
+			/* A name the brought member refers to is imported. */
+			if (cases[index].imported != NULL) {
+				info = dynsym_info(&result, cases[index].imported, &section);
+				CHECK(info != ABSENT);
+				CHECK_U64(section, 0);
+			}
+
+			/* A member can be in the output although its name is not exported. */
+			if (cases[index].linked != NULL) {
+				info = symbol_info(&result, SECTION_SYMTAB, cases[index].linked, &section);
+				CHECK(info != ABSENT);
+				CHECK(section != 0);
+			}
+
+			/* Frees the output of this link. */
 			release(&result);
 		}
 	}
@@ -2101,6 +2340,7 @@ main(void)
 		test_invisible_strong();
 		test_invisible_archive();
 		test_library_order();
+		test_archive_wants();
 		test_dropped_definition();
 		test_dropped_archive();
 		test_unique();

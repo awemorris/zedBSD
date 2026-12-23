@@ -2257,6 +2257,7 @@ test_shared_satisfies(void)
 		CHECK_U64(symbol->state, LK_SYM_UNDEFINED);
 		CHECK_U64(symbol->referenced_by_shared, 1);
 		CHECK_U64(symbol->referenced_strongly, 0);
+		CHECK_U64(symbol->wanted_by_shared, 1);
 		symbol = lk_symbol_lookup(&fixture.ctx, "wk");
 		CHECK_U64(symbol->state, LK_SYM_SHARED);
 		CHECK_U64(symbol->binding, ZC_STB_WEAK);
