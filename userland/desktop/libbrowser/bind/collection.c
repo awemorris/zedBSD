@@ -36,6 +36,10 @@ enum collection_kind {
 	COLLECTION_ELEMENT_NAME,
 	COLLECTION_DOCUMENT_NAMED,
 	COLLECTION_ALL,
+	COLLECTION_NAMESPACE_NAME,
+	COLLECTION_ANCHORS,
+	COLLECTION_EMBEDS,
+	COLLECTION_APPLETS,
 	COLLECTION_STATIC
 };
 
@@ -326,6 +330,8 @@ const struct bind_interface bind_html_map_element_interface = {
 };
 
 static int collection_create(struct vm_realm *realm, struct dom_node *root, enum collection_kind kind, struct vm_string *name, struct vm_object **out);
+static int collection_this_document(struct vm_realm *realm, vm_value receiver, struct dom_document **document);
+static int collection_document_list(struct vm_realm *realm, struct dom_document *document, struct vm_object **cache, enum collection_kind kind, vm_value *result);
 static int collection_this(struct vm_realm *realm, vm_value receiver, int list, struct collection_state **out);
 static struct dom_node *collection_next(struct collection_state *state, struct dom_node *node);
 static struct dom_node *collection_previous(struct collection_state *state, struct dom_node *node);
@@ -481,6 +487,34 @@ bind_collection_tag_name(
 	vm_heap_barrier(realm->heap, &state->cell, lower);
 
 	/* Succeeded: the wrapper owns both spellings. */
+	*result = vm_value_cell(wrapper);
+	return 0;
+}
+
+/*
+ * Makes a live collection of the descendant elements of a namespace and a local name.
+ */
+int
+bind_collection_namespace_name(
+	struct vm_realm *realm,
+	struct dom_node *root,
+	struct vm_string *local,
+	struct vm_string *space,
+	vm_value *result)
+{
+	struct collection_state *state;
+	struct vm_object *wrapper;
+	int status;
+
+	/* The namespace is stored before any further allocation can collect it. */
+	status = collection_create(realm, root, COLLECTION_NAMESPACE_NAME, local, &wrapper);
+	if (status != 0)
+		return status;
+	state = (struct collection_state *)vm_value_as_cell(wrapper->internal);
+	state->filter = &space->cell;
+	vm_heap_barrier(realm->heap, &state->cell, space);
+
+	/* Succeeded: the wrapper owns both strings. */
 	*result = vm_value_cell(wrapper);
 	return 0;
 }
@@ -776,6 +810,102 @@ bind_document_scripts(
 }
 
 /*
+ * Reports the same live collection of the HTML a elements that have a name
+ * attribute (document.anchors).
+ */
+int
+bind_document_anchors(
+	struct vm_realm *realm,
+	vm_value receiver,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_document *document;
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The Document whose list is asked for. */
+	status = collection_this_document(realm, receiver, &document);
+	if (status != 0)
+		return status;
+
+	/* Its saved list, made the first time. */
+	status = collection_document_list(realm, document, &document->anchors_collection, COLLECTION_ANCHORS, result);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the collection is reported. */
+	return 0;
+}
+
+/*
+ * Reports the same live collection of the HTML embed elements
+ * (document.embeds and document.plugins).
+ */
+int
+bind_document_embeds(
+	struct vm_realm *realm,
+	vm_value receiver,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_document *document;
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The Document whose list is asked for. */
+	status = collection_this_document(realm, receiver, &document);
+	if (status != 0)
+		return status;
+
+	/* Its saved list, made the first time. */
+	status = collection_document_list(realm, document, &document->embeds_collection, COLLECTION_EMBEDS, result);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the collection is reported. */
+	return 0;
+}
+
+/*
+ * Reports the same collection of applets, which is always empty
+ * (document.applets).
+ */
+int
+bind_document_applets(
+	struct vm_realm *realm,
+	vm_value receiver,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_document *document;
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The Document whose list is asked for. */
+	status = collection_this_document(realm, receiver, &document);
+	if (status != 0)
+		return status;
+
+	/* Its saved list, made the first time. */
+	status = collection_document_list(realm, document, &document->applets_collection, COLLECTION_APPLETS, result);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the collection is reported. */
+	return 0;
+}
+
+/*
  * Returns the select's traced SameObject live native options collection.
  */
 int
@@ -1055,7 +1185,7 @@ collection_create(
 	}
 
 	/* A list its root keeps for its own life is made among the old cells; one a script asked for by a name is not. */
-	kept = kind != COLLECTION_TAG_NAME && kind != COLLECTION_CLASS_NAME && kind != COLLECTION_ELEMENT_NAME && kind != COLLECTION_EMPTY_NODE_LIST && kind != COLLECTION_STATIC;
+	kept = kind != COLLECTION_TAG_NAME && kind != COLLECTION_NAMESPACE_NAME && kind != COLLECTION_CLASS_NAME && kind != COLLECTION_ELEMENT_NAME && kind != COLLECTION_EMPTY_NODE_LIST && kind != COLLECTION_STATIC;
 
 	/* Allocate the independent state while its owner and captured name remain rooted. */
 	if (kept)
@@ -1109,6 +1239,57 @@ cleanup:
 		return status;
 
 	/* Succeeded: only the complete wrapper can pass the native collection brand check. */
+	return 0;
+}
+
+/* Finds the Document a Document-only list getter was called on, throwing a TypeError otherwise. */
+static int
+collection_this_document(
+	struct vm_realm *realm,
+	vm_value receiver,
+	struct dom_document **document)
+{
+	struct dom_node *node;
+	int status;
+
+	/* An Element never stands for a Document. */
+	status = bind_this_node(realm, receiver, &node);
+	if (status != 0)
+		return status;
+	if (node->type != DOM_DOCUMENT) {
+		status = bind_throw_illegal(realm);
+		return status;
+	}
+
+	/* Succeeded: the Document is found. */
+	*document = (struct dom_document *)node;
+	return 0;
+}
+
+/* Reports a Document's list of one kind, made the first time and kept in the Document's cache field. */
+static int
+collection_document_list(
+	struct vm_realm *realm,
+	struct dom_document *document,
+	struct vm_object **cache,
+	enum collection_kind kind,
+	vm_value *result)
+{
+	struct vm_object *wrapper;
+	int status;
+
+	/* The Document owns its SameObject cache. */
+	if (*cache == NULL) {
+		status = collection_create(realm, &document->node, kind, NULL, &wrapper);
+		if (status != 0)
+			return status;
+
+		/* Publish only the complete wrapper into the traced cache. */
+		*cache = wrapper;
+	}
+
+	/* Succeeded: the saved wrapper is reported. */
+	*result = vm_value_cell(*cache);
 	return 0;
 }
 
@@ -1215,8 +1396,8 @@ collection_next(
 {
 	struct dom_node *root;
 
-	/* A static empty NodeList never gains members when its owner Document changes. */
-	if (state->kind == COLLECTION_EMPTY_NODE_LIST || state->kind == COLLECTION_STATIC)
+	/* A static empty NodeList and document.applets never gain members when their owner Document changes. */
+	if (state->kind == COLLECTION_EMPTY_NODE_LIST || state->kind == COLLECTION_STATIC || state->kind == COLLECTION_APPLETS)
 		return NULL;
 
 	/* Native options use the same current membership as typed numeric addition. */
@@ -1418,6 +1599,46 @@ collection_matches(
 
 		/* Succeeded: the element has every class of the list. */
 		return 1;
+	}
+	/* The namespace lists take the local name and the namespace exactly, or "*" for any. */
+	if (state->kind == COLLECTION_NAMESPACE_NAME) {
+		element = (struct dom_element *)node;
+		same = vm_string_equal_ascii(state->name, "*");
+		if (!same) {
+			same = vm_string_equal(element->local_name, state->name);
+			if (!same)
+				return 0;
+		}
+
+		/* An empty namespace asked for stands for no namespace. */
+		atom = (struct vm_string *)state->filter;
+		same = vm_string_equal_ascii(atom, "*");
+		if (same)
+			return 1;
+		if (atom->length == 0) {
+			if (element->ns != DOM_NS_NONE || element->namespace_uri != NULL)
+				return 0;
+			return 1;
+		}
+
+		/* Succeeded: the element's namespace is the one asked for, or not. */
+		same = bind_namespace_is(element->ns, element->namespace_uri, atom);
+		return same;
+	}
+
+	/* The anchors are the HTML a elements that have a name attribute, whose value may be empty. */
+	if (state->kind == COLLECTION_ANCHORS) {
+		element = (struct dom_element *)node;
+		if (element->ns != DOM_NS_HTML || element->tag != DOM_TAG_A)
+			return 0;
+		href = dom_attribute_ascii(element, "name");
+		return href != NULL;
+	}
+
+	/* The embeds (document.plugins too) are the HTML embed elements. */
+	if (state->kind == COLLECTION_EMBEDS) {
+		element = (struct dom_element *)node;
+		return element->ns == DOM_NS_HTML && element->tag == DOM_TAG_EMBED;
 	}
 	if (state->kind == COLLECTION_ELEMENT_NAME) {
 		if (((struct dom_element *)node)->ns != DOM_NS_HTML)
@@ -3466,6 +3687,7 @@ collection_cached(
 	case COLLECTION_RADIO:
 	case COLLECTION_RADIO_IMAGES:
 	case COLLECTION_DOCUMENT_NAMED:
+	case COLLECTION_ANCHORS:
 		generation = document->listed_generation;
 		break;
 	case COLLECTION_CHILDREN:
@@ -3481,10 +3703,13 @@ collection_cached(
 	case COLLECTION_TABLE_ROWS:
 	case COLLECTION_SECTION_ROWS:
 	case COLLECTION_ROW_CELLS:
+	case COLLECTION_NAMESPACE_NAME:
+	case COLLECTION_EMBEDS:
 		generation = document->shape_generation;
 		break;
 	case COLLECTION_EMPTY_NODE_LIST:
 	case COLLECTION_STATIC:
+	case COLLECTION_APPLETS:
 		return 0;
 	}
 
