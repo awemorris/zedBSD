@@ -325,7 +325,6 @@ trace_write(
 	const void *source,
 	size_t length)
 {
-	struct vm_region *region;
 	struct vmspace *vmspace;
 	uintptr_t page;
 	size_t span;
@@ -345,15 +344,14 @@ trace_write(
 	page = address & ~(uintptr_t)(KERN_PAGE_SIZE - 1U);
 	span = (address + length - page + KERN_PAGE_SIZE - 1U) &
 	    ~(size_t)(KERN_PAGE_SIZE - 1U);
-	region = vmspace_find_region(vmspace, address, length);
+	error = vmspace_region_protection(vmspace, address, length, &prot,
+	    &max_prot);
 
 	/* Rejects an address the process has nothing mapped at. */
-	if (region == NULL) {
+	if (error != 0) {
 		vmspace_put(vmspace);
-		return EFAULT;
+		return error;
 	}
-	prot = region->prot;
-	max_prot = region->max_prot;
 
 	/*
 	 * Raises the permission only where the mapping allows it.  A page is

@@ -167,7 +167,7 @@ UNUSED_STUB(process_trace_detach);
 UNUSED_STUB(process_trace_self);
 UNUSED_STUB(vmspace_sync_instructions);
 UNUSED_STUB(signal_send_process);
-UNUSED_STUB(vmspace_find_region);
+UNUSED_STUB(vmspace_region_protection);
 UNUSED_STUB(vmspace_protect);
 
 /* The walk over the threads takes the traced process's lock; one CPU runs here. */

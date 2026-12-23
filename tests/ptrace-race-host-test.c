@@ -294,16 +294,16 @@ vmspace_copy_to(struct vmspace *vm, uintptr_t to, const void *from, size_t size)
 	return 0;
 }
 
-struct vm_region *
-vmspace_find_region(struct vmspace *vm, uintptr_t address, size_t size)
+int
+vmspace_region_protection(struct vmspace *vm, uintptr_t address, size_t size,
+    uint32_t *prot, uint32_t *max_prot)
 {
-	static struct vm_region region;
-
 	(void)address;
 	(void)size;
 	CHECK(vm == &old_vm);
-	region.prot = HAL_SPACE_READ | HAL_SPACE_WRITE;
-	return &region;
+	*prot = HAL_SPACE_READ | HAL_SPACE_WRITE;
+	*max_prot = *prot;
+	return 0;
 }
 
 int vmspace_user_range_valid(uintptr_t address, size_t size)

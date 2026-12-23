@@ -498,11 +498,13 @@ vmspace_brk(
 	uintptr_t requested,
 	uintptr_t *result);
 
-struct vm_region *
-vmspace_find_region(
+int
+vmspace_region_protection(
 	struct vmspace *vm,
 	uintptr_t address,
-	size_t size);
+	size_t size,
+	uint32_t *prot,
+	uint32_t *max_prot);
 
 int
 vmspace_shared_mapping_key(

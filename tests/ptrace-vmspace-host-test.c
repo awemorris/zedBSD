@@ -162,13 +162,16 @@ unsigned long spin_lock_irqsave(struct spinlock *lock)
 void spin_unlock_irqrestore(struct spinlock *lock, unsigned long irq)
 { (void)lock; (void)irq; }
 
-struct vm_region *
-vmspace_find_region(struct vmspace *vm, uintptr_t address, size_t size)
+int
+vmspace_region_protection(struct vmspace *vm, uintptr_t address, size_t size,
+    uint32_t *prot, uint32_t *max_prot)
 {
 	check_held(vm);
 	if (address < TARGET_BASE || address + size > TARGET_BASE + TARGET_SIZE)
-		return NULL;
-	return &target_region;
+		return EFAULT;
+	*prot = target_region.prot;
+	*max_prot = target_region.max_prot;
+	return 0;
 }
 
 int
