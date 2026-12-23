@@ -624,6 +624,16 @@ does.
 The option has no effect without
 .BR \-E .
 .TP
+.BR \-traditional ", " \-traditional\-cpp
+Preprocess the lines of text as the preprocessors before C90 did, as
+.BR cpp (1)
+does with the same options, for
+.B \-E
+and for the assembler sources
+.RB ( .S ).
+A C source that is to be compiled is refused, as the compiler reads ISO C.
+A preprocessed source is read as without the options.
+.TP
 .B \-dM
 With
 .BR \-E ,
@@ -690,6 +700,8 @@ Only these words are taken:
 .BR \-undef ,
 .BR \-C ,
 .BR \-CC ,
+.BR \-traditional ,
+.BR \-traditional\-cpp ,
 .B \-v
 (the list of the include directories that the option
 .B \-v

@@ -135,9 +135,10 @@ compile_program() {
 
 # Preprocesses program $1 (named $2) with the extra flags $3 into
 # $work/$2.i with every space and tab removed, and sets diagnostic when
-# the preprocessor fails.
+# the preprocessor fails.  -P leaves out the line markers, which would
+# divide a line at the text that comes from a macro of a system header.
 preprocess_program() {
-	$compiler $flags $3 -E "$1" > "$work/$2.raw" 2> "$work/$2.log"
+	$compiler $flags $3 -E -P "$1" > "$work/$2.raw" 2> "$work/$2.log"
 	status=$?
 	if [ $status -ne 0 ]; then
 		diagnostic=$(grep -i 'error' "$work/$2.log" | head -n 1)

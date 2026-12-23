@@ -140,6 +140,16 @@ that goes to a line of a system header has it, after the flag 1 or 2 if there
 is one.
 A header that is entered gets a marker with flag 1 followed by one without
 the flag 1.
+The tokens that a macro of a system header, or a predefined macro that stands
+for a
+.B long long
+type or constant, put into a line of a user's file are written on lines of
+their own, after a marker with the flag 3 and the user's name and line, and the
+rest of the line after another without it, so that a compiler that reads the
+text gives the warnings it gives for the source.
+In assembler text, where the end of a line ends a statement, and with
+.B \-P
+such a line is not divided.
 The text of the output begins with a marker for the first line it has.
 .PP
 A
@@ -638,11 +648,10 @@ and
 that use
 .B cpp
 on text that is not C.
-The option is for
-.B cpp
-only;
 .BR cc (1)
-does not take it.
+takes the options too, for
+.B \-E
+and for assembler sources.
 .IP
 A text line is read as text and not as tokens.
 White space stays as it was written, tabs included.
@@ -1344,6 +1353,10 @@ name may be followed by flags.
 The flag 1 or 2 comes first, then 3, then 4, each at most once and in this
 order, and 4 only after 3; a flag out of order or any other word is an error,
 and what follows it is warned about.
+The flag 1 says that the file was entered from the one before it, and 2 that
+the line returns to the file it was entered from: the name must be the one that
+file had, or empty, which stands for it; a marker with any other name, or
+without an entry before it in the same file, is ignored with a warning.
 The flag 3 makes the file a system header from this line on, as far as the
 warnings of
 .B \-pedantic
