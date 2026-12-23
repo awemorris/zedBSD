@@ -7846,6 +7846,16 @@ cascade_presentational(
 			error = cascade_hint_length(&units, "border-spacing", value);
 	}
 
+	/* border is the width of the table's border: a pixel when it gives no number. */
+	if (error == 0 && table) {
+		value = dom_attribute_ascii(element, "border");
+		if (value != NULL) {
+			error = cascade_hint_ascii(&units, "border-width:1px;");
+			if (error == 0)
+				error = cascade_hint_length(&units, "border-width", value);
+		}
+	}
+
 	/* A table's align moves the table; the other old align attributes align text. */
 	value = cascade_html_attribute(element, "align");
 	if (error == 0 && table && value != NULL)
@@ -17679,7 +17689,7 @@ cascade_share_hint_named(
 	const struct dom_element *element,
 	const struct dom_attribute *attribute)
 {
-	static const char *const names[] = { "width", "height", "cellspacing", "align", "valign", "bgcolor", "color", "clear", "nowrap" };
+	static const char *const names[] = { "width", "height", "border", "cellspacing", "align", "valign", "bgcolor", "color", "clear", "nowrap" };
 	static const char *const geometry[] = { "x", "y", "cx", "cy", "r", "rx", "ry" };
 	size_t at;
 

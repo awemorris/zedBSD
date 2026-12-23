@@ -81,8 +81,9 @@ static int box_positioned_inline(const struct layout_box *box);
 static int box_makes_context(const struct layout_box *box, const struct css_style *style);
 static void box_mark_below(struct layout_box *top);
 static int box_build_element(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, const struct css_style *parent_style, struct layout_box *parent, int depth);
+static int box_build_contents(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, const struct css_style *style, struct layout_box *parent, int depth);
 static int box_build_backdrop(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, const struct css_style *element_style, struct layout_box *parent);
-static int box_build_pseudo(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, struct layout_box *box, int pseudo, int depth);
+static int box_build_pseudo(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, const struct css_style *from, struct layout_box *box, int pseudo, int depth);
 static void box_counters_apply(struct layout_tree *tree, const struct dom_element *element, const struct css_style *style, int depth);
 static void box_counters_leave(struct layout_tree *tree, int depth);
 static int box_build_children(struct layout_tree *tree, struct css_engine *css, struct dom_node *node, const struct css_style *style, struct layout_box *box, int depth);
@@ -2664,12 +2665,12 @@ box_build_element(
 	box_counters_apply(tree, element, style, depth);
 	list_value = tree->list_value;
 
-	/* display: contents makes no box; ordinary children's boxes go to the parent. */
+	/* display: contents makes no box; those of its ::before, its ordinary children and its ::after go to the parent. */
 	if (style->display == CSS_DISPLAY_CONTENTS && parent != NULL) {
 		/* iframe descendants never represent fallback content, even without an iframe box. */
 		error = 0;
 		if (!is_iframe && !is_loaded_object)
-			error = box_build_children(tree, css, &element->node, style, parent, depth + 1);
+			error = box_build_contents(tree, css, element, style, parent, depth);
 		box_counters_leave(tree, depth);
 		free(style);
 		return error;
@@ -2888,7 +2889,7 @@ box_build_element(
 	started = 0;
 	if (tree->construct_profile)
 		started = layout_profile_construct_start();
-	error = box_build_pseudo(tree, css, element, box, CSS_PSEUDO_ELEMENT_BEFORE, depth);
+	error = box_build_pseudo(tree, css, element, box->style, box, CSS_PSEUDO_ELEMENT_BEFORE, depth);
 	if (tree->construct_profile)
 		layout_profile_construct_add(LAYOUT_CONSTRUCT_PSEUDO, started);
 	if (error == 0)
@@ -2926,7 +2927,7 @@ box_build_element(
 		started = layout_profile_construct_start();
 	error = box_details_content(tree, box, content, summary);
 	if (error == 0)
-		error = box_build_pseudo(tree, css, element, box, CSS_PSEUDO_ELEMENT_AFTER, depth);
+		error = box_build_pseudo(tree, css, element, box->style, box, CSS_PSEUDO_ELEMENT_AFTER, depth);
 	if (error == 0)
 		error = box_first_letter(tree, css, element, box);
 	if (error == 0)
@@ -4076,6 +4077,55 @@ box_quote_append(
 }
 
 /*
+ * Builds the boxes of an element of display: contents, which has none of its own, under the box around it: its ::before's, its
+ * children's and its ::after's.  An element that shows something in place of its children (an <img>, a control, a line break,
+ * a part of a drawing) has no ::before nor ::after.
+ */
+static int
+box_build_contents(
+	struct layout_tree *tree,
+	struct css_engine *css,
+	struct dom_element *element,
+	const struct css_style *style,
+	struct layout_box *parent,
+	int depth)
+{
+	int generates;
+	int childless;
+	int line_break;
+	int error;
+
+	/* Whether it is an element that may have generated content. */
+	generates = 1;
+	childless = layout_element_childless(element, 0);
+	line_break = dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_BR);
+	if (childless || line_break || element->ns == DOM_NS_SVG)
+		generates = 0;
+
+	/* The ::before goes ahead of the children. */
+	if (generates) {
+		error = box_build_pseudo(tree, css, element, style, parent, CSS_PSEUDO_ELEMENT_BEFORE, depth);
+		if (error != 0)
+			return error;
+	}
+
+	/* The children, as those of an element with a box. */
+	error = box_build_children(tree, css, &element->node, style, parent, depth + 1);
+	if (error != 0)
+		return error;
+
+	/* The ::after goes behind them. */
+	if (generates) {
+		error = box_build_pseudo(tree, css, element, style, parent, CSS_PSEUDO_ELEMENT_AFTER, depth);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: the box around the element holds what it shows. */
+	return 0;
+}
+
+/*
  * Builds the ::backdrop box of an element in the top layer (a modal dialog, an open popover, or one a transition keeps
  * there) when some rule names it: an empty block under the element's parent, just before the element's box, so that it
  * is drawn under the element and over the rest of the page.  Like the element, it is in the top layer (its overlay is auto).
@@ -4125,15 +4175,18 @@ box_build_backdrop(
 }
 
 /*
- * Builds an element's ::before or ::after box as the first or
- * last child of the element's box: a box of its display with its content
- * as text, when some rule gives it content.  The boxes belong to no node.
+ * Builds an element's ::before or ::after box as the last child so far of
+ * the element's box (or of the one its children's go to, for an element of
+ * display: contents): a box of its display with its content as text, when
+ * some rule gives it content.  It inherits from the element's style (from).
+ * The boxes belong to no node.
  */
 static int
 box_build_pseudo(
 	struct layout_tree *tree,
 	struct css_engine *css,
 	struct dom_element *element,
+	const struct css_style *from,
 	struct layout_box *box,
 	int pseudo,
 	int depth)
@@ -4160,7 +4213,7 @@ box_build_pseudo(
 	int error;
 
 	/* Only a pseudo-element some rule names is styled (one with none has nothing running). */
-	if ((box->style->pseudo_elements & (1 << pseudo)) == 0) {
+	if ((from->pseudo_elements & (1 << pseudo)) == 0) {
 		css_engine_forget_pseudo(css, element, pseudo);
 		return 0;
 	}
@@ -4169,7 +4222,7 @@ box_build_pseudo(
 	style = malloc(sizeof(*style));
 	if (style == NULL)
 		return ENOMEM;
-	error = css_engine_compute_pseudo(css, element, pseudo, box->style, style);
+	error = css_engine_compute_pseudo(css, element, pseudo, from, style);
 	if (error != 0) {
 		free(style);
 		return error;
@@ -4292,6 +4345,10 @@ box_build_pseudo(
 
 	/* The box goes into the element's. */
 	generated->pseudo = pseudo;
+
+	/* In the box of another element, it is not that element's ::before or ::after. */
+	if (box->node != &element->node)
+		generated->pseudo = LAYOUT_PSEUDO_CONTENTS;
 	box_append(box, generated);
 
 	/* The text as a text box, its characters copied into the tree's arena. */

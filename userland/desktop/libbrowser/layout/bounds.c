@@ -49,6 +49,7 @@ struct bounds_gap {
 };
 
 static void bounds_walk(const struct layout_box *box, const struct dom_node *node, struct layout_rect *rect, int *found, int depth);
+static int bounds_inside(const struct layout_box *box, const struct dom_node *node);
 static void bounds_lines(const struct layout_box *box, const struct dom_node *node, struct layout_rect *rect, int *found);
 static void bounds_add(struct layout_rect *rect, int *found, layout_unit x, layout_unit y, layout_unit width, layout_unit height);
 static layout_unit bounds_hang_pulled(const struct layout_line *line);
@@ -298,6 +299,35 @@ bounds_walk(
 	return;
 }
 
+/*
+ * Tells whether a piece of a line is a node's or a descendant's.  Generated content belongs to no node: it stands for the
+ * element of the box around it, but not when it floats or is positioned (it is then no part of the lines around it).
+ */
+static int
+bounds_inside(
+	const struct layout_box *box,
+	const struct dom_node *node)
+{
+	const struct layout_box *up;
+	int inside;
+
+	/* A piece of no box, or of an anonymous block, is no element's. */
+	if (box == NULL || (box->node == NULL && box->kind == LAYOUT_ANONYMOUS_BLOCK))
+		return 0;
+
+	/* The nearest box around generated content that has a node. */
+	for (up = box; up != NULL && up->node == NULL; up = up->parent) {
+		if (up->out_of_flow || up->floating != CSS_FLOAT_NONE)
+			return 0;
+	}
+	if (up == NULL)
+		return 0;
+
+	/* Whether that box is of the node or of a descendant. */
+	inside = dom_is_inclusive_ancestor(node, up->node);
+	return inside;
+}
+
 /* Adds the fragments of a block's lines that belong to a node or its descendants. */
 static void
 bounds_lines(
@@ -336,9 +366,7 @@ bounds_lines(
 			shift = bounds_hang_step(fragment, &pushed, &pulled);
 
 			/* A fragment of another node's text is passed by. */
-			inside = 0;
-			if (fragment->box != NULL && fragment->box->node != NULL)
-				inside = dom_is_inclusive_ancestor(node, fragment->box->node);
+			inside = bounds_inside(fragment->box, node);
 			if (!inside)
 				continue;
 
@@ -1728,9 +1756,7 @@ bounds_line_walk(
 					at = fragment;
 				}
 
-				inside = 0;
-				if (fragment->box != NULL && fragment->box->node != NULL)
-					inside = dom_is_inclusive_ancestor(node, fragment->box->node);
+				inside = bounds_inside(fragment->box, node);
 				if (!inside)
 					continue;
 

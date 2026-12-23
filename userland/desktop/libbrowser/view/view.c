@@ -5767,7 +5767,30 @@ view_commit_scene(
 	place->overscroll = view->overscroll_y;
 	place->document_height = view->page->layout.document_height;
 	place->user_fixed = !view_user_scrolls(view);
+	place->page_serial = view->page_serial;
 	return 0;
+}
+
+/*
+ * Tells, on the script thread, whether the page shown keeps its last
+ * picture (1): a view transition of its document has the old state and
+ * not the new one yet, so what the update callback changes is not shown
+ * before the transition starts.
+ */
+int
+view_picture_held(
+	const struct browser_view *view)
+{
+	/* No page, or none of a transition, shows what it is now. */
+	if (view->page == NULL)
+		return 0;
+	if (!view->page->transition_on)
+		return 0;
+
+	/* The tree of the transition is shown once the new state is known. */
+	if (view->page->transition.show)
+		return 0;
+	return 1;
 }
 
 /* Tells the page shown that a frame was presented (on the script thread): its animation frames are due now. */
