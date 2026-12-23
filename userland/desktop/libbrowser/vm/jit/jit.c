@@ -226,6 +226,10 @@ vm_jit_config_parse(
 	jit_parse_dump(value, config->dump);
 	value = lookup("BROWSER_JIT_MEASURE", context);
 	jit_parse_choice(value, JIT_SWITCH, &config->measure);
+	value = lookup("BROWSER_JIT_STEP_HIST", context);
+	jit_parse_choice(value, JIT_SWITCH, &config->step_hist);
+	value = lookup("BROWSER_JIT_TIME", context);
+	jit_parse_choice(value, JIT_SWITCH, &config->time);
 
 	/* When written code is sealed, and how often a full region is flushed. */
 	value = lookup("BROWSER_JIT_SEAL_BYTES", context);
@@ -300,6 +304,7 @@ vm_jit_heap_init(
 	heap->jit.unsealed_misses = 0;
 	heap->jit.clock_task = 0;
 	heap->jit.clock_ns = 0;
+	heap->jit.step_hist = NULL;
 	memset(&heap->jit.counts, 0, sizeof(heap->jit.counts));
 	heap->jit.region.base = NULL;
 
@@ -359,8 +364,9 @@ vm_jit_heap_release(
 		}
 	}
 
-	/* What the heap counted since its last exit. */
+	/* What the heap counted since its last exit, and the exits to the step by instruction. */
 	vm_jit_flush_stats(heap);
+	vm_jit_observe_release(heap);
 }
 
 /*

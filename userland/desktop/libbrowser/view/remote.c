@@ -582,6 +582,7 @@ static void remote_leave_page(struct view_remote *remote, int gone);
 static void remote_show(struct view_remote *remote, struct remote_entry *entry);
 static void remote_input(struct view_remote *remote, struct remote_entry *entry);
 static void remote_click(struct view_remote *remote, const struct page_pointer *pointer);
+static void remote_click_captured(struct view_remote *remote, const struct page_pointer *pointer);
 static void remote_key(struct view_remote *remote, const struct remote_entry *entry);
 static void remote_activate(struct view_remote *remote, int space);
 static void remote_focus_set(struct view_remote *remote, const struct remote_entry *entry);
@@ -5603,7 +5604,9 @@ remote_input(
 		(void)page_list_box_release(page, canceled);
 		(void)page_range_release(page);
 	}
-	if (clicked)
+	if (page->pointers[0].click_captured)
+		remote_click_captured(remote, &pointer);
+	else if (clicked)
 		remote_click(remote, &pointer);
 }
 
@@ -5860,6 +5863,36 @@ remote_menu(
 		(void)page_mouse_event(remote->own, "contextmenu", pointer, &canceled);
 }
 
+/* The click of a mouse an element captured, which is that element's wherever the button went up, and what it follows. */
+static void
+remote_click_captured(
+	struct view_remote *remote,
+	const struct page_pointer *pointer)
+{
+	struct wb_buffer href;
+	struct page *page;
+	int canceled;
+	int follow;
+	int error;
+
+	/* The click, which a script may cancel. */
+	page = remote->own;
+	error = page_mouse_click(page, pointer, &canceled);
+	if (error != 0 || canceled) {
+		page->pointers[0].click = NULL;
+		page->pointers[0].link = NULL;
+		return;
+	}
+
+	/* What the element does, and the link the frame follows itself. */
+	wb_buffer_init(&href);
+	follow = 0;
+	error = page_click_activate(page, pointer, &href, &follow);
+	if (error == 0 && follow)
+		(void)remote_navigate_own(remote, wb_buffer_string(&href));
+	wb_buffer_release(&href);
+}
+
 /*
  * The click where a button or a finger went up (the pointer's place in the frame's document), which a script may
  * cancel, and what it follows; any other button's click is auxclick, which follows nothing.
@@ -6084,6 +6117,9 @@ remote_commit(
 	made = NULL;
 	changed = width != remote->laid_width || height != remote->laid_height || zoom != remote->laid_zoom ||
 	    screen_width != remote->laid_screen_width || screen_height != remote->laid_screen_height || page_needs_layout(page);
+	/* A view transition follows a layout a script forced. */
+	if (!changed)
+		changed = page_view_transition_follow(page);
 	if (changed) {
 		/*
 		 * The zoom first: the viewport is given in device pixels, which it counts in CSS pixels.  The screen is told only when it
@@ -6107,6 +6143,10 @@ remote_commit(
 					page_auto_hold(page, &anchor);
 			}
 		}
+
+		/* A box a view transition shows that this layout gave another size or place: laid out once more, for the tree of the transition. */
+		if (error == 0 && page_view_transition_follow(page))
+			error = page_layout(page, width, height);
 		kept = 0;
 		reframed = 0;
 		if (error == 0 && page_paint_kept(page)) {

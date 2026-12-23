@@ -754,6 +754,19 @@ wb_os_processor_count(
 }
 
 /*
+ * Gives the number the system knows this process by.
+ */
+unsigned long
+wb_os_process_id(void)
+{
+	pid_t process;
+
+	/* A process's number is positive. */
+	process = getpid();
+	return (unsigned long)process;
+}
+
+/*
  * Reports the bytes the C library's allocator has handed out and not taken back.
  */
 int

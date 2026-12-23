@@ -2339,7 +2339,8 @@ cleanup:
 
 /*
  * Throws the SyntaxError of a classic script that does not compile (what the engine does not support yet
- * included), from the place the parser found in the script whose metadata is given.
+ * included; a RangeError for one that nests too deeply), from the place the parser found in the script
+ * whose metadata is given.
  */
 static int
 window_throw_syntax(
@@ -2350,7 +2351,7 @@ window_throw_syntax(
 	int status;
 
 	/* The error object. */
-	status = vm_throw_error(realm, VM_ERROR_SYNTAX, syntax->message);
+	status = vm_throw_error(realm, syntax->too_deep ? VM_ERROR_RANGE : VM_ERROR_SYNTAX, syntax->message);
 	if (status != VM_THROWN)
 		return status;
 
@@ -2677,6 +2678,7 @@ bind_window_install(
 
 	/* The global object can find its owning realm during live named lookup. */
 	window->realm->global->internal = vm_value_cell(window->realm);
+	vm_heap_barrier(window->realm->heap, &window->realm->global->cell, window->realm);
 	window->realm->global->native_operations = &window_named_native;
 	/* A string name finds a stored property of the window before it asks the document. */
 	window->realm->global->flags |= VM_OBJECT_STRINGS_ORDINARY_FIRST;

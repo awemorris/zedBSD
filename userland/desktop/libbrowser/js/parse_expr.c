@@ -1028,6 +1028,9 @@ expr_unary(
 	struct js_token *token;
 	int op;
 
+	/* A row of prefix operators, and of ** (each operand of it is read here), recurses without a count. */
+	js_check_stack(parser);
+
 	/* Where an expression starts, a / is a regular expression. */
 	js_next_regexp(parser);
 	token = &parser->lexer.token;
@@ -1175,6 +1178,9 @@ expr_new(
 {
 	struct js_node *node;
 	struct js_node *callee;
+
+	/* A row of new recurses without a count. */
+	js_check_stack(parser);
 
 	/* new.target inside a function. */
 	node = js_node_new(parser, JS_NODE_NEW);
