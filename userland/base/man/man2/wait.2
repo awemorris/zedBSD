@@ -189,11 +189,14 @@ is a BSD extension.
 .B wait3
 is not provided.
 .PP
+.BR wait ,
 .BR waitpid ,
 .B wait4
 and
 .B waitid
-are cancellation points.
+are cancellation points, also while they wait.
+A call that returns the state of a child is not cancelled: the cancellation
+stays pending, and a child that was reaped is not lost.
 .SH SEE ALSO
 .BR fork (2),
 .BR _exit (2),

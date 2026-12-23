@@ -92,14 +92,6 @@ signal_send_process_info(
 	int signo,
 	const struct signal_info *info);
 
-/*
- * Removes every pending instance of the signals in a set from a process.
- */
-void
-signal_discard_process(
-	struct process *process,
-	sigset_t set);
-
 int
 signal_send_thread(
 	struct thread *thread,
