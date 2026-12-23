@@ -149,7 +149,7 @@ static void define_command_line(const struct request *request);
 static void define_defaults(const char *make_path, const struct request *request);
 static void define_makeflags(const struct request *request);
 static struct variable *write_makeflags(const struct request *request);
-static char *makeflags_value(const struct request *request);
+static char *makeflags_value(const struct request *request, const char *added);
 static char *shell_makeflags(void);
 static void write_overrides(const struct request *request);
 static void write_mflags(void);
@@ -1378,7 +1378,7 @@ write_makeflags(
 	char *value;
 
 	/* The value, as a makefile would set it, and a copy to see whether one changes it. */
-	value = makeflags_value(request);
+	value = makeflags_value(request, "");
 	variable = variable_set_value(&make_global_variables,
 				      "MAKEFLAGS",
 				      value,
@@ -1393,12 +1393,15 @@ write_makeflags(
 
 /*
  * Returns a value of MAKEFLAGS, to be freed: the letters of the options
- * without a dash, then the other options, then " -- " and the variables of
- * the request, with blanks and backslashes escaped.
+ * without a dash, then the other options, then what a makefile added to the
+ * value (added, empty for none), then " -- " and the variables of the
+ * request, with blanks and backslashes escaped.  Letters without a dash are
+ * read only in the first word, so what was added goes before the variables.
  */
 static char *
 makeflags_value(
-	const struct request *request)
+	const struct request *request,
+	const char *added)
 {
 	struct buffer flags;
 	char *value;
@@ -1407,6 +1410,13 @@ makeflags_value(
 	/* The options. */
 	memset(&flags, 0, sizeof(flags));
 	add_options(&flags);
+
+	/* What was added, with a blank between it and an option. */
+	if (added[0] != '\0') {
+		if (flags.length > 0 && added[0] != ' ')
+			buffer_add_char(&flags, ' ');
+		buffer_add_string(&flags, added);
+	}
 
 	/* The variables. */
 	if (request->variable_count > 0)
@@ -1434,10 +1444,8 @@ shell_makeflags(
 	struct request taken;
 	struct variable *overrides;
 	struct variable *flags;
-	struct buffer joined;
 	const char *added;
 	char *followed;
-	char *value;
 	size_t length;
 	size_t index;
 	int in_shell;
@@ -1471,42 +1479,29 @@ shell_makeflags(
 	if (taken.variables == reading_request->variables)
 		return NULL;
 
-	/* MAKEFLAGS with them; the list of the copy is done with. */
-	value = makeflags_value(&taken);
+	/* What a makefile added to the value this make wrote stays; a value that was replaced is left as it is. */
+	added = NULL;
+	flags = variable_lookup(&make_global_scope, "MAKEFLAGS", 9);
+	if (flags != NULL && flags->flavor == FLAVOR_SIMPLE) {
+		length = strlen(written_makeflags);
+		compare = strncmp(flags->value, written_makeflags, length);
+		if (compare == 0)
+			added = flags->value + length;
+		if (added != NULL && length > 0 && added[0] != '\0' && added[0] != ' ')
+			added = NULL;
+	}
+
+	/* MAKEFLAGS with the variables of the copy. */
+	followed = NULL;
+	if (added != NULL)
+		followed = makeflags_value(&taken, added);
+
+	/* The list of the copy is done with. */
 	for (index = 0; index < taken.variable_count; index++)
 		free(taken.variables[index]);
 	free(taken.variables);
 
-	/* What a makefile added to the value this make wrote stays after it. */
-	flags = variable_lookup(&make_global_scope, "MAKEFLAGS", 9);
-	if (flags == NULL || flags->flavor != FLAVOR_SIMPLE) {
-		free(value);
-		return NULL;
-	}
-
-	/* A value that was replaced, not added to, is left as it is. */
-	length = strlen(written_makeflags);
-	compare = strncmp(flags->value, written_makeflags, length);
-	if (compare != 0) {
-		free(value);
-		return NULL;
-	}
-	added = flags->value + length;
-	if (length > 0 && added[0] != '\0' && added[0] != ' ') {
-		free(value);
-		return NULL;
-	}
-
-	/* The two, with a blank between words. */
-	memset(&joined, 0, sizeof(joined));
-	buffer_add_string(&joined, value);
-	if (value[0] != '\0' && added[0] != '\0' && added[0] != ' ')
-		buffer_add_char(&joined, ' ');
-	buffer_add_string(&joined, added);
-	free(value);
-
-	/* Succeeded. */
-	followed = buffer_finish(&joined);
+	/* Succeeded: the value, or NULL. */
 	return followed;
 }
 

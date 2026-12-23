@@ -516,6 +516,18 @@ expect "MAKEOVERRIDES: emptied with .POSIX, for \$(shell)" "$D" \
 "[ --no-print-directory -- A=1] command line 1 (undefined: )" \
     --no-print-directory A=1
 
+# Letters without a dash that a makefile adds are still read with them.
+makefile shellletters <<'EOF'
+MAKEFLAGS += rR
+MAKEOVERRIDES += C=3
+$(info $(shell $(MAKE) --no-print-directory -f sub.mk))
+all: ; @$(MAKE) --no-print-directory -f sub.mk
+EOF
+printf 'all: ; @echo "[$(MAKEFLAGS)] ($(CC)) $(C)"\n' >"$D/sub.mk"
+expect "MAKEOVERRIDES: added to, with letters added to MAKEFLAGS" "$D" \
+"[rR --no-print-directory -- C=3] () 3
+[rR --no-print-directory -- C=3] () 3"
+
 # A MAKEOVERRIDES made by a $(shell), or of a variable that one is making.
 makefile shellown <<'EOF'
 MAKEOVERRIDES = $(shell echo C=2)
