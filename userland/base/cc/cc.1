@@ -826,6 +826,27 @@ or
 .BR \-G ,
 thread-local variables are reached by the general-dynamic access model whatever
 the other options say.
+.TP
+.BI \-fvisibility= visibility
+Give the ELF visibility
+.IR visibility ,
+one of
+.BR default ,
+.BR hidden ,
+.B protected
+and
+.BR internal ,
+to every function and object with external linkage that the translation unit
+defines (a tentative definition and an alias included) and whose declarations
+name no visibility of their own with the
+.B visibility
+attribute.
+A name the unit only refers to keeps the default visibility.
+The default is
+.BR default ;
+the last of these options wins, and any other value is an error.
+.B #pragma GCC visibility
+is not carried out.
 .SS Linking
 .TP
 .BI \-l " name"

@@ -473,6 +473,7 @@ compile_to_assembly(
 	fe.warn_all = options->warn_all;
 	fe.openmp = openmp_in_effect(options);
 	fe.freestanding = options->freestanding;
+	fe.default_visibility = options->default_visibility;
 
 	/* Translates the source into IR; the unit stops here when it had an error. */
 	ir_module_init(&module, zc_target_for_features(options->target, options->features), diag);

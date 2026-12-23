@@ -20,6 +20,7 @@
 
 #include "lib/zc.h"
 #include "lib/zc_target.h"
+#include "lib/zc_elf.h"
 #include "cpp/pp.h"
 #include "driver/ccd.h"
 
@@ -109,7 +110,8 @@ enum value_action {
 	VALUE_LINKER_LIST,
 	VALUE_SYSROOT,
 	VALUE_TARGET,
-	VALUE_STANDARD
+	VALUE_STANDARD,
+	VALUE_VISIBILITY
 };
 
 /*
@@ -344,7 +346,8 @@ static const struct value_entry value_table[] = {
 	{ "--target=", FORM_ATTACHED, VALUE_TARGET },
 	{ "--target", FORM_NEXT, VALUE_TARGET },
 	{ "-target", FORM_NEXT, VALUE_TARGET },
-	{ "-std=", FORM_ATTACHED, VALUE_STANDARD }
+	{ "-std=", FORM_ATTACHED, VALUE_STANDARD },
+	{ "-fvisibility=", FORM_ATTACHED, VALUE_VISIBILITY }
 };
 
 static int parse_word(struct ccd_options *options, struct parse_state *state, int argc, char **argv, int *index, struct zc_diag *diag);
@@ -353,6 +356,7 @@ static int apply_value(struct ccd_options *options, struct parse_state *state, e
 static int set_mode(struct ccd_options *options, enum ccd_mode mode, struct zc_diag *diag);
 static void add_dependency_target(struct ccd_options *options, const char *value, int quoted);
 static int parse_target(struct ccd_options *options, const char *value, struct zc_diag *diag);
+static int parse_visibility(struct ccd_options *options, const char *value, struct zc_diag *diag);
 static int parse_optimize_word(struct ccd_options *options, int argc, char **argv, int *index, struct zc_diag *diag);
 static int parse_link_kind_word(struct ccd_options *options, int argc, char **argv, int *index, struct zc_diag *diag);
 static int parse_machine_word(struct parse_state *state, const char *word);
@@ -767,6 +771,37 @@ parse_standard(
 
 	/* A name of no standard, or a GNU dialect given to a utility other than cc. */
 	zc_error(diag, NULL, "unknown language standard `%s'", value);
+	return -1;
+}
+
+/* Reads the value of -fvisibility=, the visibility of the definitions that name none; the last one wins. */
+static int
+parse_visibility(
+	struct ccd_options *options,
+	const char *value,
+	struct zc_diag *diag)
+{
+	static const struct {
+		const char *name;
+		unsigned visibility;
+	} names[] = {
+		{ "default", ZC_STV_DEFAULT },
+		{ "hidden", ZC_STV_HIDDEN },
+		{ "protected", ZC_STV_PROTECTED },
+		{ "internal", ZC_STV_INTERNAL }
+	};
+	size_t index;
+
+	/* The four ELF visibilities are the values. */
+	for (index = 0; index < ZC_COUNTOF(names); index++) {
+		if (strcmp(value, names[index].name) == 0) {
+			options->default_visibility = names[index].visibility;
+			return 0;
+		}
+	}
+
+	/* Any other value is not a visibility. */
+	zc_error(diag, NULL, "unknown visibility `%s' for -fvisibility=", value);
 	return -1;
 }
 
@@ -1724,6 +1759,9 @@ apply_value(
 		return status;
 	case VALUE_STANDARD:
 		status = parse_standard(options, value, diag);
+		return status;
+	case VALUE_VISIBILITY:
+		status = parse_visibility(options, value, diag);
 		return status;
 	}
 

@@ -119,6 +119,7 @@ struct fe_options {
 	void *test_hook_argument;
 	int openmp;		/* -fopenmp: OpenMP directives are parsed, checked and translated (fe_omp.h); 0 by default, when a "#pragma omp" line never reaches the front end */
 	int freestanding;	/* -ffreestanding: a freestanding environment, where main is an ordinary function (C17 5.1.2.1); 0 by default, a hosted one */
+	unsigned default_visibility;	/* -fvisibility=: the ZC_STV_* of every definition with external linkage that names no visibility; ZC_STV_DEFAULT by default */
 };
 
 
