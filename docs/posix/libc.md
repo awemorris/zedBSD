@@ -626,7 +626,7 @@ Depth is `P` (presence) unless a row says `R`: a row marked `R` was read against
 | `realpath` | stdlib.h | Base | supported | P | declared, defined in libc (`src/libc/realpath.c:20`) |
 | `regcomp` | regex.h | Base | supported | R | declared, defined in libc (`src/libc/regex/regcomp.c:3567`); the bracket expression follows the locale: `[.x.]`, `[.ch.]` (a collating element), `[=a=]` (an equivalence class) and `REG_ECOLLATE` for a name that is none, and the positions of the groups follow the rules of the standard, as described in [environment](environment.md) Regular expressions; a range is by code point |
 | `regerror` | regex.h | Base | supported | P | declared, defined in libc (`src/libc/regex/regerror.c:27`) |
-| `regexec` | regex.h | Base | supported | P | declared, defined in libc (`src/libc/regex/regexec.c:1176`) |
+| `regexec` | regex.h | Base | supported | P | declared, defined in libc (`src/libc/regex/regexec.c:1899`) |
 | `regfree` | regex.h | Base | supported | P | declared, defined in libc (`src/libc/regex/regcomp.c:3798`) |
 | `remainder` | math.h | Base | supported | P | declared, defined in libc (`src/libc/math/remainder.c:99`) |
 | `remainderf` | math.h | Base | supported | P | declared, defined in libc (`src/libc/math/float.c:199`) |

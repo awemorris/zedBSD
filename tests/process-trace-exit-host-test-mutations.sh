@@ -3,13 +3,14 @@
 #
 #   sh tests/process-trace-exit-host-test-mutations.sh [WORKDIR]
 #
-# It covers how a change of session or group looks for orphaned process
-# groups.  Each mutation changes one thing in a copy of src/kern/proc/process.c;
-# the test, built against the copy, must FAIL (its log holds a "FAIL" line; a
-# build that fails does not count as killed).  Prints `omN: KILLED` or `omN:
-# SURVIVED` and a last line with the count; exits 1 if any mutation survived,
-# did not apply, or did not build.  The unmutated source must PASS first.  The
-# tree's source is not changed.
+# It covers how a change of session or group, and the end of a tracer, look
+# for orphaned process groups, what counts there as a stopped member, and who
+# takes what a tracer leaves.  Each mutation changes one thing in a copy of
+# src/kern/proc/process.c; the test, built against the copy, must FAIL (its log
+# holds a "FAIL" line; a build that fails does not count as killed).  Prints
+# `omN: KILLED` or `omN: SURVIVED` and a last line with the count; exits 1 if
+# any mutation survived, did not apply, or did not build.  The unmutated source
+# must PASS first.  The tree's source is not changed.
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
 set -u
 ROOT=$(cd "$(dirname -- "$0")/.." && pwd)
@@ -100,7 +101,28 @@ mutate om5 '			    member->pgrp != pgid)
 # om6: the group that is joined is not told what the move changed.
 mutate om6 '		process_group_recheck_locked(target->session, pgid, 1);' '		process_group_recheck_locked(target->session, pgid, 0);'
 # om7: a stop for a tracer counts as a stopped member.
-mutate om7 '		if (member->state == PROCESS_STOPPED && !member->traced)' '		if (member->state == PROCESS_STOPPED)'
+mutate om7 '		if (!member->traced &&
+		    (member->state == PROCESS_STOPPED || stop_begun != 0))' '		if ((member->state == PROCESS_STOPPED || stop_begun != 0))'
+# om8: the group that is left is not told what the move changed.
+mutate om8 '		process_group_recheck_locked(target->session, old_pgrp, 1);' '		process_group_recheck_locked(target->session, old_pgrp, 0);'
+# om9: a stop that has only begun does not count.
+mutate om9 '		    (member->state == PROCESS_STOPPED || stop_begun != 0))' '		    (member->state == PROCESS_STOPPED || (0 && stop_begun != 0)))'
+# om10: the new group of a session is not told that it is orphaned.
+mutate om10 '	process_group_recheck_locked(process->session, process->pgrp, 1);' '	process_group_recheck_locked(process->session, process->pgrp, 0);'
+# om11: what cannot go back to its parent stays a child of the dying tracer.
+mutate om11 '		if (adopter != &process0) {
+			trace_reparent_locked(child, adopter);' '		if (0 && adopter != &process0) {
+			trace_reparent_locked(child, adopter);'
+# om12: what goes to init is not looked at, so that its job is not told.
+mutate om12 '	process_group_recheck_locked(child->session, child->pgrp, 1);
+
+	/* Reports that a process was let go. */' '	process_group_recheck_locked(child->session, child->pgrp, 0);
+
+	/* Reports that a process was let go. */'
+# om13: the kernel process takes a child without the mark that has it reaped.
+mutate om13 '		if (adopter != &process0) {
+			trace_reparent_locked(child, adopter);' '		if (1) {
+			trace_reparent_locked(child, adopter);'
 
 echo "survived: $survived of $n"
 [ "$survived" -eq 0 ]

@@ -96,6 +96,7 @@ static const struct input_scroll_key input_scroll_keys[] = {
 };
 
 static struct dom_node *input_key_target(struct page *page);
+static int input_scrolls_around(struct page *page);
 static struct dom_element *input_focused(struct page *page);
 static struct dom_document *input_focus_document(struct page *page);
 static int input_shown(struct page *page, const struct dom_node *node);
@@ -2447,6 +2448,41 @@ input_scroll_shown_touch(
 }
 
 /*
+ * Tells whether a key's scroll starts at what has the keys, in the scrollers around it: not from an input of any kind, a
+ * textarea or what is edited, whose keys scroll the page (as Chromium does).
+ */
+static int
+input_scrolls_around(
+	struct page *page)
+{
+	struct dom_node *target;
+	int input;
+	int textarea;
+	int edited;
+
+	/* What has the keys: the focused element, or the body. */
+	target = input_key_target(page);
+	if (target == NULL || target->type != DOM_ELEMENT)
+		return 0;
+
+	/* A form field takes its keys, or leaves them to the page. */
+	input = dom_element_is(target, DOM_NS_HTML, DOM_TAG_INPUT);
+	if (input)
+		return 0;
+	textarea = dom_element_is(target, DOM_NS_HTML, DOM_TAG_TEXTAREA);
+	if (textarea)
+		return 0;
+
+	/* So does what is edited. */
+	edited = dom_element_edited((const struct dom_element *)target);
+	if (edited)
+		return 0;
+
+	/* Succeeded: any other element is scrolled around. */
+	return 1;
+}
+
+/*
  * Tells whether a key edits what has the keys (contenteditable, or a document
  * in designMode), so that it does not scroll: not where the person pressed
  * something in it that is not edited, and not Page Up or Page Down, which
@@ -2569,11 +2605,17 @@ page_scroll_step(
 	struct dom_node *scroller;
 	double delta_x;
 	double delta_y;
+	int around;
 	int moved;
+	int way;
 
-	/* What has the keys: the focused element, or the body. */
-	if (node == NULL)
+	/* What has the keys: the focused element, or the body, unless its keys are the page's. */
+	if (node == NULL) {
+		around = input_scrolls_around(page);
+		if (!around)
+			return 0;
 		node = input_key_target(page);
+	}
 	if (node == NULL)
 		return 0;
 
@@ -2583,6 +2625,16 @@ page_scroll_step(
 	if (scroller == NULL)
 		return 0;
 	page_scroll_step_distance(step, state.height, &delta_x, &delta_y);
+
+	/* A scroller that snaps goes to the next position, or for an End or Home past every one. */
+	way = LAYOUT_SNAP_AHEAD;
+	if (step == PAGE_SCROLL_TOP || step == PAGE_SCROLL_BOTTOM)
+		way = LAYOUT_SNAP_END;
+	if (scroller->type == DOM_ELEMENT) {
+		moved = page_snap_key(page, scroller, delta_x, delta_y, way);
+		if (moved)
+			return 1;
+	}
 	moved = page_scroll_move(page, scroller, delta_x, delta_y, NULL);
 	return moved;
 }

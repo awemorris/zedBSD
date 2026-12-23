@@ -1652,6 +1652,65 @@ test_archive_group_loop(void)
 	temp_release();
 }
 
+/* Checks that one archive is searched until it gives nothing more before the next one is. */
+static void
+test_archive_searched_to_end(void)
+{
+	struct fixture fixture;
+	struct zc_obj *main_object;
+	struct zc_buf first_archive;
+	struct zc_buf second_archive;
+	struct lk_input inputs[3];
+	struct lk_archive *later_archive;
+	const struct lk_symbol *symbol;
+	char first_path[64];
+	char second_path[64];
+	int status;
+
+	/* main.o refers to a.  p.a holds P0 (defines f) before P1 (defines a, refers to f); q.a holds Q (defines f). */
+	main_object = new_object();
+	add_definition(main_object, "_start", ZC_STB_GLOBAL, 0);
+	add_reference(main_object, "a", ZC_STB_GLOBAL);
+	zc_buf_init(&first_archive);
+	archive_begin(&first_archive);
+	archive_object(&first_archive, "P0.o/", "f", NULL);
+	archive_object(&first_archive, "P1.o/", "a", "f");
+	zc_buf_init(&second_archive);
+	archive_begin(&second_archive);
+	archive_object(&second_archive, "Q.o/", "f", NULL);
+	temp_path(0, first_archive.data, first_archive.length, first_path);
+	temp_path(1, second_archive.data, second_archive.length, second_path);
+
+	/* Loads main.o and the two archives, in that order. */
+	start(&fixture, LK_OUTPUT_EXEC);
+	memset(inputs, 0, sizeof(inputs));
+	inputs[0].object = main_object;
+	inputs[0].name = "main.o";
+	inputs[1].path = first_path;
+	inputs[2].path = second_path;
+	status = lk_load_inputs(&fixture.ctx, inputs, 3);
+	CHECK_I64(status, 0);
+	status = lk_resolve_archives(&fixture.ctx);
+	CHECK_I64(status, 0);
+
+	/* P1 is loaded for a, then P0 of the same archive for f, although it stands before P1; q.a is not needed. */
+	CHECK_U64(fixture.ctx.files.count, 4);
+	CHECK_STR(file_at(&fixture, 1)->name, "main.o");
+	CHECK(ends_with(file_at(&fixture, 2)->name, "(P1.o)"));
+	CHECK(ends_with(file_at(&fixture, 3)->name, "(P0.o)"));
+	symbol = lk_symbol_lookup(&fixture.ctx, "f");
+	CHECK_U64(symbol->state, LK_SYM_DEFINED);
+	CHECK(ends_with(symbol->file->name, "(P0.o)"));
+	later_archive = archive_at(&fixture, 1);
+	CHECK_U64(later_archive->members[0].loaded, 0);
+	CHECK_U64(fixture.diag.error_count, 0);
+	stop(&fixture);
+	free_object(main_object);
+	zc_buf_free(&first_archive);
+	zc_buf_free(&second_archive);
+	temp_release();
+}
+
 /* Checks archive weak no pull. */
 static void
 test_archive_weak_no_pull(void)
@@ -2198,6 +2257,7 @@ test_shared_satisfies(void)
 		CHECK_U64(symbol->state, LK_SYM_UNDEFINED);
 		CHECK_U64(symbol->referenced_by_shared, 1);
 		CHECK_U64(symbol->referenced_strongly, 0);
+		CHECK_U64(symbol->wanted_by_shared, 1);
 		symbol = lk_symbol_lookup(&fixture.ctx, "wk");
 		CHECK_U64(symbol->state, LK_SYM_SHARED);
 		CHECK_U64(symbol->binding, ZC_STB_WEAK);
@@ -2950,6 +3010,7 @@ main(void)
 	test_visibility_merge();
 	test_archive_pull();
 	test_archive_group_loop();
+	test_archive_searched_to_end();
 	test_archive_weak_no_pull();
 	test_archive_first_member_wins();
 	test_comdat_dedupe();

@@ -65,10 +65,10 @@ mutate tm2 '		if (signal_pending_unblocked(thread_current()))
 
 		/* SIGCONT does not necessarily foreground the group. */' '		/* SIGCONT does not necessarily foreground the group. */'
 # tm3: the check after the stop comes before the stop.
-mutate tm3 '		process_stop_current(signo);
+mutate tm3 '		process_stop_for_signal(signo, sequence, 1);
 ' '		if (signal_pending_unblocked(thread_current()))
 			return EINTR;
-		process_stop_current(signo);
+		process_stop_for_signal(signo, sequence, 1);
 ' '		if (signal_pending_unblocked(thread_current()))
 			return EINTR;
 
@@ -79,10 +79,10 @@ mutate tm4 '		if (signal_pending_unblocked(thread_current()))
 
 		/*
 		 * The default action consumes' '		/*
-		 * The default action consumes' '		process_stop_current(signo);
+		 * The default action consumes' '		process_stop_for_signal(signo, sequence, 1);
 ' '		if (signal_pending_unblocked(thread_current()))
 			return EINTR;
-		process_stop_current(signo);
+		process_stop_for_signal(signo, sequence, 1);
 '
 # tm5: the check after the stop no longer ends the call.
 mutate tm5 '		 * handler and stops anew if the group is still in the background.
@@ -92,6 +92,13 @@ mutate tm5 '		 * handler and stops anew if the group is still in the background.
 		 */
 		if (signal_pending_unblocked(thread_current()))
 			continue;'
+
+# tm6: the SIGCONTs are counted after the foreground group is read.
+mutate tm6 '		sequence = process_continue_sequence(process);
+' '' '		foreground = tty->foreground_pgrp;
+' '		foreground = tty->foreground_pgrp;
+		sequence = process_continue_sequence(process);
+'
 
 echo "survived: $survived of $n"
 [ "$survived" -eq 0 ]

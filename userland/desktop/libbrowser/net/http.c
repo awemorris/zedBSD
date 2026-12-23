@@ -148,6 +148,7 @@ struct http_connection {
 };
 
 static int http_origin_line(const struct net_send *send, const struct net_url *url, struct wb_buffer *request);
+static int http_follow(struct net_cookie_jar *jar, const char *url_text, const struct net_send *send, int (*check)(const char *rules, const struct net_url *next), const char *rules, struct net_response *response);
 static int http_request(struct net_cookie_jar *jar, const struct net_url *url, const struct net_send *send, struct net_response *response, struct wb_buffer *location);
 static int http_decode_body(int encoding, struct net_response *response);
 static int http_connect(const struct net_url *url, wb_os_socket *socket);
@@ -195,7 +196,9 @@ net_http_fetch(
 /*
  * The same with what a script's request adds (send: the method, the header
  * lines and the body; NULL is a plain GET); a 303, or a 301 or 302 of a
- * POST, is asked again with GET and no body.
+ * POST, is asked again with GET and no body.  When the send's rules refuse a
+ * redirect's next URL (EPERM), the response holds only that URL, and the
+ * caller releases it.
  */
 int
 net_http_fetch_send(
@@ -204,109 +207,39 @@ net_http_fetch_send(
 	const struct net_send *send,
 	struct net_response *response)
 {
-	struct net_send again;
-	const struct net_send *current;
-	struct net_url url;
-	struct net_url next;
-	struct wb_buffer location;
-	char *kept_lines;
-	int redirects;
-	int is_web;
-	int redirected;
-	int same;
+	int (*check)(const char *rules, const struct net_url *next);
+	const char *rules;
 	int error;
 
-	/* The URL (and no TLS failure yet: the empty response has no reason). */
-	net_response_init(response);
-	error = net_url_parse(url_text, strlen(url_text), NULL, &url);
-	if (error != 0)
-		return error;
-
-	/* A request that sends no cookies leaves the jar out. */
-	if (send != NULL && send->credentials == NET_CREDENTIALS_OMIT)
-		jar = NULL;
-
-	/* Each request, then the next one a redirect names. */
-	wb_buffer_init(&location);
-	kept_lines = NULL;
-	current = send;
-	for (redirects = 0;; redirects++) {
-		/* Only http and https. */
-		is_web = net_http_is_web(url.scheme);
-		if (!is_web) {
-			error = EPROTONOSUPPORT;
-			break;
-		}
-
-		/* The request and its response. */
-		wb_buffer_clear(&location);
-		error = http_request(jar, &url, current, response, &location);
-		if (error != 0)
-			break;
-
-		/* A redirect with a place to go is followed, unless the request takes it as its response; anything else is the response. */
-		redirected = net_http_is_redirect(response->status);
-		if (!redirected || location.length == 0 || (current != NULL && current->redirect == NET_REDIRECT_MANUAL))
-			break;
-		if (redirects == NET_HTTP_REDIRECTS) {
-			error = ELOOP;
-			break;
-		}
-
-		/* The method after a redirect. */
-		if (current != NULL && (response->status == 303 || ((response->status == 301 || response->status == 302)
-		    && current->method != NULL && strcmp(current->method, "POST") == 0))) {
-			/* The header lines that described the body go with it, from a copy of them. */
-			if (current->headers != NULL && kept_lines == NULL) {
-				kept_lines = strdup(current->headers);
-				if (kept_lines == NULL) {
-					error = ENOMEM;
-					break;
-				}
-				net_http_drop_body_headers(kept_lines);
-			}
-			again = *current;
-			again.method = NULL;
-			again.headers = kept_lines;
-			again.body = NULL;
-			again.body_length = 0;
-			again.once = 0;
-			current = &again;
-		}
-
-		/* The next URL, resolved against this one. */
-		error = net_url_parse(wb_buffer_string(&location), location.length, &url, &next);
-		if (error != 0)
-			break;
-		if (current != NULL && current->credentials == NET_CREDENTIALS_SAME_ORIGIN && !net_url_same_origin(&url, &next))
-			jar = NULL;
-
-		/* Its origin is told to no other origin it is redirected to. */
-		if (current != NULL && current->origin != NULL) {
-			same = net_url_same_origin(&url, &next);
-			if (!same) {
-				again = *current;
-				again.origin = "null";
-				current = &again;
-			}
-		}
-		net_url_release(&url);
-		url = next;
+	/* The send's rules are asked of each redirect. */
+	check = NULL;
+	rules = NULL;
+	if (send != NULL) {
+		check = send->hop_check;
+		rules = send->hop_rules;
 	}
+	error = http_follow(jar, url_text, send, check, rules, response);
+	return error;
+}
 
-	/* The final URL, which relative URLs in the page resolve against. */
-	if (error == 0)
-		error = net_url_serialize(&url, 0, &response->url);
-	net_url_release(&url);
-	wb_buffer_release(&location);
-	free(kept_lines);
-	if (error != 0) {
-		net_response_release(response);
-		return error;
-	}
+/*
+ * The plain GET of net_http_fetch, its header lines as that one's are, with
+ * each redirect's next URL asked of rules before it is followed.  A refused
+ * one is EPERM, and the response holds only that URL, which the caller
+ * releases.
+ */
+int
+net_http_fetch_ruled(
+	struct net_cookie_jar *jar,
+	const char *url_text,
+	int (*check)(const char *rules, const struct net_url *next),
+	const char *rules,
+	struct net_response *response)
+{
+	int error;
 
-	/* Succeeded: the response is there. */
-	return 0;
+	error = http_follow(jar, url_text, NULL, check, rules, response);
+	return error;
 }
 
 /*
@@ -625,7 +558,7 @@ http_hint_lines(
 	if (error == 0 && (mask & HTTP_HINT_BITNESS))
 		error = wb_buffer_printf(request, "sec-ch-ua-bitness: \"%s\"\r\n", bits);
 	if (error == 0 && (mask & HTTP_HINT_FULL_VERSION))
-		error = wb_buffer_append_string(request, "sec-ch-ua-full-version: \"" WB_AGENT_BUILD "\"\r\n");
+		error = wb_buffer_append_string(request, "sec-ch-ua-full-version: \"" WB_AGENT_OWN_FULL "\"\r\n");
 	if (error == 0 && (mask & HTTP_HINT_FULL_VERSION_LIST)) {
 		error = wb_buffer_append_string(request, "sec-ch-ua-full-version-list: ");
 		if (error == 0)
@@ -1579,6 +1512,144 @@ http_hex_digit(
 	return -1;
 }
 
+/* Fetches a URL and follows its redirects, asking check (with rules; NULL for none) of each next one. */
+static int
+http_follow(
+	struct net_cookie_jar *jar,
+	const char *url_text,
+	const struct net_send *send,
+	int (*check)(const char *rules, const struct net_url *next),
+	const char *rules,
+	struct net_response *response)
+{
+	struct net_send again;
+	const struct net_send *current;
+	struct net_url url;
+	struct net_url next;
+	struct wb_buffer location;
+	struct wb_buffer stopped;
+	char *kept_lines;
+	int redirects;
+	int is_web;
+	int redirected;
+	int same;
+	int error;
+
+	/* The URL (and no TLS failure yet: the empty response has no reason). */
+	net_response_init(response);
+	error = net_url_parse(url_text, strlen(url_text), NULL, &url);
+	if (error != 0)
+		return error;
+
+	/* A request that sends no cookies leaves the jar out. */
+	if (send != NULL && send->credentials == NET_CREDENTIALS_OMIT)
+		jar = NULL;
+
+	/* Each request, then the next one a redirect names. */
+	wb_buffer_init(&location);
+	wb_buffer_init(&stopped);
+	kept_lines = NULL;
+	current = send;
+	for (redirects = 0;; redirects++) {
+		/* Only http and https. */
+		is_web = net_http_is_web(url.scheme);
+		if (!is_web) {
+			error = EPROTONOSUPPORT;
+			break;
+		}
+
+		/* The request and its response. */
+		wb_buffer_clear(&location);
+		error = http_request(jar, &url, current, response, &location);
+		if (error != 0)
+			break;
+
+		/* A redirect with a place to go is followed, unless the request takes it as its response; anything else is the response. */
+		redirected = net_http_is_redirect(response->status);
+		if (!redirected || location.length == 0 || (current != NULL && current->redirect == NET_REDIRECT_MANUAL))
+			break;
+		if (redirects == NET_HTTP_REDIRECTS) {
+			error = ELOOP;
+			break;
+		}
+
+		/* The method after a redirect. */
+		if (current != NULL && (response->status == 303 || ((response->status == 301 || response->status == 302)
+		    && current->method != NULL && strcmp(current->method, "POST") == 0))) {
+			/* The header lines that described the body go with it, from a copy of them. */
+			if (current->headers != NULL && kept_lines == NULL) {
+				kept_lines = strdup(current->headers);
+				if (kept_lines == NULL) {
+					error = ENOMEM;
+					break;
+				}
+				net_http_drop_body_headers(kept_lines);
+			}
+			again = *current;
+			again.method = NULL;
+			again.headers = kept_lines;
+			again.body = NULL;
+			again.body_length = 0;
+			again.once = 0;
+			current = &again;
+		}
+
+		/* The next URL, resolved against this one. */
+		error = net_url_parse(wb_buffer_string(&location), location.length, &url, &next);
+		if (error != 0)
+			break;
+
+		/* It is asked of the rules before anything goes to it; a refused one ends the fetch. */
+		if (check != NULL && rules != NULL && check(rules, &next)) {
+			error = net_url_serialize(&next, 0, &stopped);
+			net_url_release(&next);
+			if (error == 0)
+				error = EPERM;
+			break;
+		}
+
+		/* A hop to another origin is counted: a CORS fetch that left its origin stays one. */
+		if (!net_url_same_origin(&url, &next))
+			response->origin_changes++;
+		if (current != NULL && current->credentials == NET_CREDENTIALS_SAME_ORIGIN && !net_url_same_origin(&url, &next))
+			jar = NULL;
+
+		/* Its origin is told to no other origin it is redirected to. */
+		if (current != NULL && current->origin != NULL) {
+			same = net_url_same_origin(&url, &next);
+			if (!same) {
+				again = *current;
+				again.origin = "null";
+				current = &again;
+			}
+		}
+		net_url_release(&url);
+		url = next;
+	}
+
+	/* The final URL, which relative URLs in the page resolve against. */
+	if (error == 0)
+		error = net_url_serialize(&url, 0, &response->url);
+	net_url_release(&url);
+	wb_buffer_release(&location);
+	free(kept_lines);
+	if (error != 0) {
+		net_response_release(response);
+
+		/* A refused redirect leaves only the URL it was going to. */
+		if (error == EPERM && stopped.length != 0) {
+			net_response_init(response);
+			response->url = stopped;
+			wb_buffer_init(&stopped);
+		}
+		wb_buffer_release(&stopped);
+		return error;
+	}
+
+	/* Succeeded: the response is there. */
+	return 0;
+}
+
 /*
  * Sends one GET and reads its response; a redirect's Location goes to
  * location.  When the engine records its exchanges the response's bytes
@@ -1617,7 +1688,7 @@ http_request(
 	wb_buffer_init(&raw);
 	wb_buffer_init(&url_text);
 	kind = http_fetch_kind;
-	if (send != NULL)
+	if (send != NULL && !send->keep_kind)
 		kind = NET_FETCH_SCRIPT_API;
 	error = net_http_request_text_send(jar, url, &request, 0, NULL, kind, send);
 	if (error != 0) {
@@ -2004,9 +2075,17 @@ net_http_parse_response(
 	size_t body_length;
 	int error;
 
-	/* The status line: HTTP/1.x, a space, the three digits. */
+	/* Nothing is left of a response parsed into it before (a redirect's): neither its body nor what its headers said. */
+	wb_buffer_clear(&response->content_type);
+	wb_buffer_clear(&response->body);
+	wb_buffer_clear(&response->etag);
 	wb_buffer_clear(&response->headers);
+	response->max_age = -1;
+	response->no_store = 0;
+	response->no_cache = 0;
 	response->undecoded = 0;
+
+	/* The status line: HTTP/1.x, a space, the three digits. */
 	text = (const char *)raw->data;
 	error = http_status_line(text, raw->length, &response->status, &line);
 	if (error != 0)

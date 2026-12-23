@@ -181,6 +181,7 @@ CONFIG_USERLAND_PROGRAMS          += \
 	nice \
 	nl \
 	nm \
+	noct \
 	readelf \
 	ranlib \
 	objdump \

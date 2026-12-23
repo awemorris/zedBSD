@@ -65,11 +65,18 @@ struct amd64_task {
 
 	/*
 	 * Nonzero while a tracer has asked this task to take one
-	 * instruction.  The trap flag of its live frame then belongs to the
-	 * tracer, so the frames saved by a signal handler and the frame a
-	 * fork copies leave it out.
+	 * instruction.  The live frame then has the trap flag set, while
+	 * the frames saved by a signal handler, the frame a fork copies and
+	 * the registers a debugger reads show only the program's own one.
 	 */
 	int single_step;
+
+	/*
+	 * Nonzero when the program set the trap flag itself.  It has a
+	 * meaning only while a step is asked for; with no step asked for, a
+	 * trap flag in the live frame is the program's own.
+	 */
+	int program_trap;
 };
 
 void asm_task_dispatch(uintptr_t *save, const uintptr_t *load);

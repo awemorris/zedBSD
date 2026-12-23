@@ -1431,7 +1431,11 @@ void vm_object_finalize(struct vm_heap *heap, struct vm_cell *cell);
 struct vm_shape *vm_shape_root(struct vm_heap *heap);
 struct vm_shape *vm_shape_add(struct vm_heap *heap, struct vm_shape *shape, vm_value key, uint32_t attributes);
 int vm_shape_find(struct vm_shape *shape, vm_value key, uint32_t *slot, uint32_t *attributes);
+/* The properties of a shape, and the slots it lays out (more when the path has deleted keys). */
 uint32_t vm_shape_count(const struct vm_shape *shape);
+uint32_t vm_shape_slot_count(const struct vm_shape *shape);
+/* The shape without a key it has; the caller ensures it has the key. */
+struct vm_shape *vm_shape_delete(struct vm_heap *heap, struct vm_shape *shape, vm_value key);
 int vm_shape_keys(const struct vm_shape *shape, vm_value *keys, uint32_t *slots, uint32_t *attributes);
 
 /* Functions (function.c). */

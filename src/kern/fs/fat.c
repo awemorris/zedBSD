@@ -238,6 +238,13 @@ struct fat_file_state {
 	uint32_t cursor_first;
 	uint32_t cursor_last;
 	unsigned cursor_valid;
+
+	/*
+	 * The inode's times, kept for a close that could not write them out and
+	 * whose state no longer refers to the inode.
+	 */
+	time_t pending_atime;
+	time_t pending_mtime;
 	uint8_t directory_dirty;
 	uint8_t pending_close;
 	uint8_t used;
@@ -257,6 +264,9 @@ struct fat_inode_info {
 	uint16_t fi_dirent_offset;
 	uint8_t fi_attributes;
 	uint8_t fi_flags;
+
+	/* The modification time the directory entry holds, as decoded. */
+	time_t fi_stored_mtime;
 };
 
 /*
@@ -509,6 +519,8 @@ static int fat_fsinfo_write(struct fat_mount_state *filesystem);
 static int fat_fsinfo_signed(const uint8_t *sector);
 static uint32_t fat_raw_dotdot_cluster(const struct fat_mount_state *fat, uint32_t parent_cluster);
 static FAT_MUTATION void fat_raw_stamp_record(uint8_t raw[32], int created);
+static FAT_MUTATION void fat_raw_store_times(uint8_t raw[32], time_t atime, time_t mtime);
+static FAT_MUTATION void fat_raw_copy_times(uint8_t *to, const uint8_t *from);
 static int fat_raw_set_cluster_immediate(struct fat_mount_state *filesystem,
 	uint32_t cluster, uint32_t value);
 static uint32_t fat_raw_dir_cluster(const struct fat_mount_state *fat,
@@ -559,6 +571,7 @@ static void fat_file_bind(struct fat_file_state *file,
 static int fat_raw_open(struct fat_mount_state *filesystem, const char *path,
 	struct fat_file_state *file);
 static int fat_raw_flush_file(struct fat_file_state *file);
+static int fat_file_time_due(const struct fat_file_state *file);
 static int fat_raw_advance_cluster(struct fat_file_state *file,
 	uint32_t cluster, int allocate, uint32_t *next);
 static int fat_raw_cluster_at(struct fat_file_state *file,
@@ -586,13 +599,13 @@ static FAT_MUTATION int fat_raw_restore_directory_entry(struct fat_mount_state *
 static FAT_MUTATION int fat32_create_entry(struct fat_mount_state *filesystem,
 	const struct fat_directory *parent,
 	const struct fat_component *component, uint8_t attributes,
-	uint32_t first_cluster, uint32_t size, uint32_t *entry_lba,
-	uint16_t *entry_offset);
+	uint32_t first_cluster, uint32_t size, const uint8_t *times,
+	uint32_t *entry_lba, uint16_t *entry_offset);
 static FAT_MUTATION int fat_raw_insert_entry(struct fat_mount_state *filesystem,
 	const struct fat_directory *parent,
 	const struct fat_component *component, uint8_t attributes,
-	uint32_t first_cluster, uint32_t size, uint32_t *entry_lba,
-	uint16_t *entry_offset);
+	uint32_t first_cluster, uint32_t size, const uint8_t *times,
+	uint32_t *entry_lba, uint16_t *entry_offset);
 static FAT_MUTATION int fat_raw_delete_location(struct fat_mount_state *,
 	const struct fat_directory *, uint32_t, uint16_t);
 static FAT_MUTATION int fat_raw_create(struct fat_mount_state *filesystem,
@@ -4449,6 +4462,53 @@ fat_raw_stamp_record(
 	put16(raw + 24, date);
 }
 
+/*
+ * Stores a file's access and modification times into its record.
+ *
+ * A time the format cannot express leaves its field as it is, and the
+ * creation time is never touched.
+ */
+static FAT_MUTATION void
+fat_raw_store_times(
+	uint8_t raw[32],
+	time_t atime,
+	time_t mtime)
+{
+	uint16_t date;
+	uint16_t time;
+	int error;
+
+	/* Stores the access time, which the record keeps as a date alone. */
+	error = fat_encode_time(atime, &date, &time);
+	if (error == 0)
+		put16(raw + 18, date);
+
+	/* Stores the modification time, kept as a time and a date. */
+	error = fat_encode_time(mtime, &date, &time);
+	if (error == 0) {
+		put16(raw + 22, time);
+		put16(raw + 24, date);
+	}
+}
+
+/*
+ * Copies the creation, access and modification times of one record to another.
+ *
+ * The two bytes between them are the upper half of the first cluster and are
+ * not copied.
+ */
+static FAT_MUTATION void
+fat_raw_copy_times(
+	uint8_t *to,
+	const uint8_t *from)
+{
+	/* Copies the creation time and date, and the access date. */
+	copy_bytes(to + 13, from + 13, 7U);
+
+	/* Copies the modification time and date. */
+	copy_bytes(to + 22, from + 22, 4U);
+}
+
 /* Stores a cluster number into the two halves a record keeps it in. */
 static void
 fat_raw_put_dir_cluster(
@@ -5794,7 +5854,70 @@ fat_raw_open(
 }
 
 /*
- * Writes a file's cached size and first cluster back to its directory entry.
+ * Reports whether an open file's record holds another modification time than
+ * its inode, at the resolution the record keeps.
+ */
+static int
+fat_file_time_due(
+	const struct fat_file_state *file)
+{
+	struct fat_inode_info *info;
+	struct inode *owner;
+	uint16_t date;
+	uint16_t time;
+	time_t kept;
+	int error;
+
+	/* A volume that no longer takes writes owes nothing to them. */
+	if (file->mount->read_only)
+		return 0;
+
+	/*
+	 * A loop mapping's backing file would owe its time on every flush of
+	 * the loop device; it is stored once, by the close after the mapping
+	 * is gone.
+	 */
+	if (file->loop_map != NULL)
+		return 0;
+
+	/* A state no inode owns has no time of its own to store. */
+	owner = file->owner;
+	if (owner == NULL)
+		return 0;
+
+	/* Nor has an unlinked inode, whose record is gone. */
+	if ((owner->i_flags & INODE_DEAD) != 0)
+		return 0;
+
+	/* Only a regular file's record is rewritten with its times. */
+	if (owner->i_type != INODE_REG)
+		return 0;
+
+	/*
+	 * The time the record already holds needs no work.  This also keeps a
+	 * time that saturated on a 32-bit kernel from being encoded again.
+	 */
+	info = fat_inode(owner);
+	if (owner->i_mtime.tv_sec == info->fi_stored_mtime)
+		return 0;
+
+	/* A time the format cannot express leaves the record as it is. */
+	error = fat_encode_time(owner->i_mtime.tv_sec, &date, &time);
+	if (error != 0)
+		return 0;
+
+	/* Two times in one two-second unit are the same in a record. */
+	kept = fat_decode_time(date, time);
+	if (kept == info->fi_stored_mtime)
+		return 0;
+
+	/* Reports that the record owes the inode's time. */
+	return 1;
+}
+
+/*
+ * Writes a file's cached size, first cluster and times back to its directory
+ * entry, when the entry is dirty or holds an older modification time.
  */
 static int
 fat_raw_flush_file(
@@ -5802,18 +5925,26 @@ fat_raw_flush_file(
 {
 	struct fat_file_state *state = file;
 	uint8_t *sector;
+	uint8_t *record;
+	time_t stored_mtime;
+	int due;
 	int error;
 
 	/* Refuses to write to a read-only mount. */
 	if (file->mount->read_only)
 		return EROFS;
 
-	/*
-	 * Nothing more is due once the volume is flushed and the entry clean.
-	 */
+	/* Writes out the sectors the volume still holds. */
 	error = fat_engine_flush(file->mount);
-	if (error != 0 || !state->directory_dirty)
+	if (error != 0)
 		return error;
+
+	/* Asks whether the record owes a newer modification time. */
+	due = fat_file_time_due(file);
+
+	/* Nothing more is due once the entry is clean and its time current. */
+	if (!state->directory_dirty && !due)
+		return 0;
 
 	/*
 	 * An unlinked-but-open inode has no directory entry to update.  Its
@@ -5842,7 +5973,23 @@ fat_raw_flush_file(
 				sector + state->directory_offset,
 				state->first_cluster);
 	put32(sector + state->directory_offset + 28, (uint32_t)file->size);
-	fat_raw_stamp_record(sector + state->directory_offset, 0);
+
+	/*
+	 * An open file's record takes its inode's times, so it keeps the time
+	 * of the change however late it is written; a retried close takes the
+	 * times its inode had.  A temporary state stamps the present.
+	 */
+	record = sector + state->directory_offset;
+	if (state->owner != NULL)
+		fat_raw_store_times(record, state->owner->i_atime.tv_sec, state->owner->i_mtime.tv_sec);
+	else if (state->pending_close)
+		fat_raw_store_times(record, state->pending_atime, state->pending_mtime);
+	else
+		fat_raw_stamp_record(record, 0);
+
+	/* Takes the time the record holds before the sector is given up. */
+	stored_mtime = fat_decode_time(fat_engine_get16(record + 24),
+				       fat_engine_get16(record + 22));
 
 	/* Writes the sector out, and only then calls the entry clean. */
 	error = fat_engine_mark_sector_dirty(file->mount);
@@ -5852,6 +5999,10 @@ fat_raw_flush_file(
 		return error;
 
 	state->directory_dirty = 0;
+
+	/* Remembers the time the record now holds. */
+	if (state->owner != NULL)
+		fat_inode(state->owner)->fi_stored_mtime = stored_mtime;
 
 	/* Succeeded: the entry on disk matches the open file. */
 	return 0;
@@ -6523,7 +6674,6 @@ fat_raw_truncate(
 	uint32_t cluster_bytes;
 	uint32_t allocated_clusters = 0U;
 	int rollback;
-	int cleanup;
 	uint64_t first_offset;
 	uint32_t keep_index;
 	uint32_t keep, tail;
@@ -6547,8 +6697,13 @@ fat_raw_truncate(
 		return EINVAL;
 
 	/* A zero-length file may still own a cluster chain. */
-	if (size == file->size && (size || !state->first_cluster))
+	if (size == file->size && (size || !state->first_cluster)) {
+		/* The length stays, but the truncate still marks the time. */
+		state->directory_dirty = 1;
+
+		/* Succeeded: there is no chain to change. */
 		return 0;
+	}
 
 	/* A file that has a chain is validated before it is changed. */
 	if (state->first_cluster) {
@@ -6686,39 +6841,32 @@ fat_raw_truncate(
 	if (!last && !valid)
 		return EIO;
 
-	/* The kept part of the chain now ends at that cluster. */
-	if (!last) {
-		/* Marks it as the end before the tail is given back. */
-		result = fat_raw_set_cluster(file->mount, keep,
-					     fat_raw_end_of_chain(fat));
-		if (result != 0)
-			return result;
-	}
-
 	file->size = size;
 	state->directory_dirty = 1;
 
-	/* Publishes the shorter record before the tail is freed. */
+	/*
+	 * Publishes the shorter record before the chain is cut, so that no
+	 * failure leaves a size its chain does not hold: a chain longer than
+	 * the size is harmless.  fat_raw_set_cluster() makes what was written
+	 * before it durable before it changes the table, so the shorter record
+	 * reaches the disk first.
+	 */
 	result = fat_raw_flush_file(file);
+
+	/* The kept part of the chain now ends at the last cluster it needs. */
+	if (result == 0 && !last) {
+		result = fat_raw_set_cluster(file->mount, keep,
+					     fat_raw_end_of_chain(fat));
+	}
+
 	if (result != 0) {
-		rollback = 0;
-
-		/* A record that could not be written puts the tail back. */
-		/* Asks whether the entry is the end-of-chain marker. */
-		last = fat_raw_is_end(fat, tail);
-		if (!last) {
-			cleanup = fat_raw_set_cluster(file->mount, keep, tail);
-
-			/* The first failure of the unwind is reported. */
-			if (rollback == 0 && cleanup != 0)
-				rollback = cleanup;
-		}
-
-		/* Puts the record back the way the failed truncate found it. */
-		cleanup = fat_raw_restore_directory(file, old_first, old_size,
+		/*
+		 * Puts the record back over the whole chain.  When the table
+		 * could not be put back either, the volume takes no more
+		 * writes and the shorter record stays.
+		 */
+		rollback = fat_raw_restore_directory(file, old_first, old_size,
 			old_directory_dirty);
-		if (rollback == 0 && cleanup != 0)
-			rollback = cleanup;
 
 		/* A volume that cannot be restored stops being written. */
 		if (rollback != 0) {
@@ -6733,26 +6881,23 @@ fat_raw_truncate(
 	}
 
 	/* A chain that already ends here has no tail to free. */
-	/* Asks whether the entry is the end-of-chain marker. */
-	last = fat_raw_is_end(fat, tail);
 	if (last)
 		return 0;
 
 	/* Gives the tail back to the allocation table. */
 	result = fat_raw_free_chain(file->mount, tail);
 	if (result != 0) {
-		rollback = 0;
-
 		/* Joins the tail back on when it could not be freed. */
-		cleanup = fat_raw_set_cluster(file->mount, keep, tail);
-		if (cleanup != 0)
-			rollback = cleanup;
+		rollback = fat_raw_set_cluster(file->mount, keep, tail);
 
-		/* And puts the record back the way it was. */
-		cleanup = fat_raw_restore_directory(file, old_first, old_size,
-			old_directory_dirty);
-		if (rollback == 0 && cleanup != 0)
-			rollback = cleanup;
+		/*
+		 * And puts the record back the way it was, but not over a
+		 * chain that stays cut, which only the shorter one fits.
+		 */
+		if (rollback == 0) {
+			rollback = fat_raw_restore_directory(file, old_first,
+				old_size, old_directory_dirty);
+		}
 
 		/* A volume that cannot be restored stops being written. */
 		if (rollback != 0) {
@@ -6993,6 +7138,7 @@ fat32_create_entry(
 	uint8_t attributes,
 	uint32_t first_cluster,
 	uint32_t size,
+	const uint8_t *times,
 	uint32_t *entry_lba,
 	uint16_t *entry_offset)
 {
@@ -7081,7 +7227,12 @@ fat32_create_entry(
 	fat_raw_put_dir_cluster(filesystem, entries[lfn_count], first_cluster);
 
 	put32(entries[lfn_count] + 28, size);
-	fat_raw_stamp_record(entries[lfn_count], 1);
+
+	/* A new name is stamped now; a moved one keeps the times it had. */
+	if (times == NULL)
+		fat_raw_stamp_record(entries[lfn_count], 1);
+	else
+		fat_raw_copy_times(entries[lfn_count], times);
 
 	/* Writes every record of the name as one transaction. */
 	result = fat_directory_transaction(filesystem,
@@ -7114,6 +7265,7 @@ fat_raw_insert_entry(
 	uint8_t attributes,
 	uint32_t first_cluster,
 	uint32_t size,
+	const uint8_t *times,
 	uint32_t *entry_lba,
 	uint16_t *entry_offset)
 {
@@ -7163,6 +7315,7 @@ fat_raw_insert_entry(
 					   attributes,
 					   first_cluster,
 					   size,
+					   times,
 					   entry_lba,
 					   entry_offset);
 
@@ -7188,7 +7341,12 @@ fat_raw_insert_entry(
 		first_cluster);
 
 	put32(sector + free_offset + 28, size);
-	fat_raw_stamp_record(sector + free_offset, 1);
+
+	/* A new name is stamped now; a moved one keeps the times it had. */
+	if (times == NULL)
+		fat_raw_stamp_record(sector + free_offset, 1);
+	else
+		fat_raw_copy_times(sector + free_offset, times);
 
 	/* The record reaches the volume once the sector is written. */
 	result = fat_engine_mark_sector_dirty(filesystem);
@@ -7283,6 +7441,7 @@ fat_raw_create(
 				      0x20U,
 				      0,
 				      0,
+				      NULL,
 				      &lba,
 				      &offset);
 	if (result != 0)
@@ -7577,6 +7736,7 @@ fat_raw_mkdir(
 					      0x10U,
 					      cluster,
 					      0,
+					      NULL,
 					      &lba,
 					      &offset);
 	}
@@ -7789,11 +7949,11 @@ fat_raw_update_dotdot(
 }
 
 /*
- * Puts the size and the cluster of an entry back, leaving its name alone.
+ * Puts the payload of an entry back, leaving its name alone.
  *
- * A failed truncate or write undoes only what it changed: the name and the
+ * A failed replacement undoes only what it changed: the name and the
  * long-name run that goes with it were never touched, so the entry on disk is
- * read back and just those two fields are restored into it.
+ * read back and the attributes, cluster, size and times are restored into it.
  */
 static FAT_MUTATION int
 fat_raw_restore_entry_payload(
@@ -7823,6 +7983,9 @@ fat_raw_restore_entry_payload(
 	/* Gives it back the size that went with that chain. */
 	put32(restored + 28, fat_engine_get32(raw + 28));
 
+	/* And the times the file had. */
+	fat_raw_copy_times(restored, raw);
+
 	/* Writes the repaired entry over its own slot. */
 	error = fat_raw_restore_directory_entry(filesystem, lba, offset,
 						restored);
@@ -7833,7 +7996,7 @@ fat_raw_restore_entry_payload(
 	return 0;
 }
 
-/* Takes back the records a rename had written at its destination. */
+/* Takes back what a rename wrote at its destination, or stops the volume. */
 static FAT_MUTATION void
 fat_raw_rename_rollback_destination(
 	struct fat_mount_state *filesystem,
@@ -7843,18 +8006,31 @@ fat_raw_rename_rollback_destination(
 	int replacing,
 	const uint8_t target[32])
 {
+	int error;
+
 	/* A rename that replaced a name puts the old one back. */
 	if (replacing) {
-		(void)fat_raw_restore_entry_payload(filesystem,
-						    lba,
-						    offset,
-						    target);
+		error = fat_raw_restore_entry_payload(filesystem,
+						      lba,
+						      offset,
+						      target);
 	} else {
-		(void)fat_raw_delete_location(filesystem,
-					      parent,
-					      lba,
-					      offset);
+		error = fat_raw_delete_location(filesystem,
+						parent,
+						lba,
+						offset);
 	}
+
+	/* A record put back in the cached sector is written out later. */
+	if (error == 0 || (filesystem->sector_cache_dirty &&
+			   filesystem->sector_cache_lba == lba))
+		return;
+
+	/*
+	 * Two names that are left on one chain must not be changed again:
+	 * removing either would free the clusters the other still points at.
+	 */
+	filesystem->read_only = 1;
 }
 
 /* Reports a path's last component as the volume itself stores it. */
@@ -8047,6 +8223,9 @@ fat_raw_rename(
 		put32(write_sector + new_offset + 28,
 			fat_engine_get32(source + 28));
 
+		/* The name now stands for the moved file and its times. */
+		fat_raw_copy_times(write_sector + new_offset, source);
+
 		/* The change reaches the volume once the sector is written. */
 		result = fat_engine_mark_sector_dirty(filesystem);
 		if (result == 0)
@@ -8081,6 +8260,7 @@ fat_raw_rename(
 					      source[11],
 					      source_cluster,
 					      fat_engine_get32(source + 28),
+					      source,
 					      &new_lba,
 					      &new_offset);
 		if (result != 0)
@@ -8113,12 +8293,15 @@ fat_raw_rename(
 					 old_lba,
 					 old_offset);
 	if (result != 0) {
+		rollback = 0;
+
 		/* Puts the dot-dot record back when the removal failed. */
 		if ((source[11] & 0x10U) != 0 &&
 		    old_parent.first_cluster != new_parent.first_cluster) {
-			(void)fat_raw_update_dotdot(filesystem,
-						    source_cluster,
-						    old_parent.first_cluster);
+			rollback = fat_raw_update_dotdot(
+				filesystem,
+				source_cluster,
+				old_parent.first_cluster);
 		}
 
 		/*
@@ -8131,6 +8314,10 @@ fat_raw_rename(
 						    new_offset,
 						    replacing,
 						    target);
+
+		/* A dot-dot left on the wrong parent stops the volume too. */
+		if (rollback != 0)
+			filesystem->read_only = 1;
 	} else if (renamed != NULL) {
 		renamed->lba = new_lba;
 		renamed->offset = new_offset;
@@ -9352,7 +9539,8 @@ fat_encode_time(
  * Fills an inode's timestamps from its directory entry.
  *
  * FAT keeps no access time of its own beyond a date, so the access time is
- * decoded with a zero time of day.
+ * decoded with a zero time of day.  It keeps no change time, so the later of
+ * the creation and modification times stands for it.
  */
 static void
 fat_load_inode_times(
@@ -9364,6 +9552,8 @@ fat_load_inode_times(
 	struct fat_mount_state *state;
 	const uint8_t *sector;
 	const uint8_t *raw;
+	time_t created;
+	time_t modified;
 	int error;
 
 	/* Leaves the timestamps alone when the mount has gone away. */
@@ -9379,10 +9569,19 @@ fat_load_inode_times(
 	/* Decodes the three timestamps the entry carries. */
 	raw = sector + offset;
 	inode->i_atime.tv_sec = fat_decode_time(fat_engine_get16(raw + 18), 0);
-	inode->i_mtime.tv_sec = fat_decode_time(fat_engine_get16(raw + 24),
-	    fat_engine_get16(raw + 22));
-	inode->i_ctime.tv_sec = fat_decode_time(fat_engine_get16(raw + 16),
-	    fat_engine_get16(raw + 14));
+	modified = fat_decode_time(fat_engine_get16(raw + 24),
+				   fat_engine_get16(raw + 22));
+	created = fat_decode_time(fat_engine_get16(raw + 16),
+				  fat_engine_get16(raw + 14));
+	inode->i_mtime.tv_sec = modified;
+	inode->i_ctime.tv_sec = created;
+
+	/* A file changed after its creation has changed since then. */
+	if (modified > created)
+		inode->i_ctime.tv_sec = modified;
+
+	/* Remembers what the record holds, so a later change is noticed. */
+	fat_inode(inode)->fi_stored_mtime = modified;
 }
 
 /* Builds the kernel inode of one directory record. */
@@ -9756,6 +9955,20 @@ fat_getattr(
 	status->st_atime = inode->i_atime.tv_sec;
 	status->st_mtime = inode->i_mtime.tv_sec;
 	status->st_ctime = inode->i_ctime.tv_sec;
+
+	/*
+	 * A regular file's times are reported as the volume can keep them: two
+	 * seconds for the modification and change times, a day for the access
+	 * time.  A directory's times are not written to the volume, so they are
+	 * reported as they are, which lets a program watching a folder see each
+	 * change.
+	 */
+	if (inode->i_type == INODE_REG) {
+		status->st_atime -= status->st_atime % 86400;
+		status->st_mtime -= status->st_mtime % 2;
+		status->st_ctime -= status->st_ctime % 2;
+	}
+
 	status->st_blksize = 512;
 	/* An empty file occupies no blocks at all. */
 	status->st_blocks = 0;
@@ -9907,6 +10120,23 @@ fat_setattr_unlocked(
 
 	info->fi_attributes = sector[11];
 	(void)atime_time;
+
+	/*
+	 * The inode's times change together with the record's, under the mount
+	 * lock, so a write-back in between does not put the old times back into
+	 * the record.  The generic layer stores the same values again.
+	 */
+	if ((mask & INODE_ATTR_ATIME) != 0) {
+		inode->i_atime.tv_sec = status->st_atim.tv_sec;
+		inode->i_atime.tv_nsec = status->st_atim.tv_nsec;
+	}
+
+	/* And the modification time, which the record now holds. */
+	if ((mask & INODE_ATTR_MTIME) != 0) {
+		inode->i_mtime.tv_sec = status->st_mtim.tv_sec;
+		inode->i_mtime.tv_nsec = status->st_mtim.tv_nsec;
+		info->fi_stored_mtime = fat_decode_time(mtime_date, mtime_time);
+	}
 
 	/* Succeeded. */
 	return 0;
@@ -10623,14 +10853,22 @@ fat_close_file(
 
 		irq = spin_lock_irqsave(&fat_pool_lock);
 
-		/* A record that could not be written is written later. */
+		/*
+		 * A record that could not be written is written later.  A
+		 * close that only owed a time reports its error and frees the
+		 * slot; the time is stored only if the file is opened again
+		 * while its inode is still in core.
+		 */
 		if (error != 0 && state->directory_dirty &&
 		    file->f_inode != NULL &&
 		    (file->f_inode->i_flags & INODE_DEAD) == 0) {
 			/*
 			 * The struct file is closing, but mount sync still
-			 * needs the authoritative directory-entry retry record.
+			 * needs the authoritative directory-entry retry record,
+			 * which takes the inode's times with it.
 			 */
+			state->pending_atime = file->f_inode->i_atime.tv_sec;
+			state->pending_mtime = file->f_inode->i_mtime.tv_sec;
 			state->pending_close = 1;
 			state->owner = NULL;
 		} else {
@@ -12178,6 +12416,8 @@ fat_sync_mount(
 	unsigned long irq;
 	struct fat_mount_state *state = fat_mount_state(mountp);
 	unsigned i;
+	uint8_t dirty;
+	int due;
 	int error;
 
 	/* A mount this driver did not make has no state. */
@@ -12192,17 +12432,16 @@ fat_sync_mount(
 		error = fat_flush_pending_closes(state);
 
 	/*
-	 * A successful filesystem sync includes directory-entry size/cluster
-	 * state held by live open descriptions, not only the sector currently
-	 * resident in the mount cache.
+	 * A successful filesystem sync includes directory-entry size, cluster
+	 * and time state held by live open descriptions, not only the sector
+	 * currently resident in the mount cache.
 	 */
 	for (i = 0; i < FAT_FILE_MAX && error == 0; i++) {
 		file = &fat_files[i];
 
-		/* A slot of another mount, or one with nothing owed. */
+		/* A slot of another mount, or an unused one. */
 		irq = spin_lock_irqsave(&fat_pool_lock);
-		if (!file->used || file->mount != state ||
-		    !file->directory_dirty) {
+		if (!file->used || file->mount != state) {
 			spin_unlock_irqrestore(&fat_pool_lock, irq);
 			continue;
 		}
@@ -12214,9 +12453,19 @@ fat_sync_mount(
 		if (owner == NULL || (owner->i_flags & INODE_DEAD) != 0)
 			continue;
 
+		/* Asks whether the record owes a newer modification time. */
+		due = fat_file_time_due(file);
+
+		/* An open file that owes the volume nothing is left alone. */
+		if (!file->directory_dirty && !due)
+			continue;
+
+		/* A state written only for its time has no size to publish. */
+		dirty = file->directory_dirty;
+
 		/* Writes out what the open file still owed the volume. */
 		error = fat_raw_flush_file(file);
-		if (error == 0)
+		if (error == 0 && dirty)
 			fat_sync_inode_state(owner, file);
 	}
 

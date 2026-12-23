@@ -28,11 +28,20 @@ endif
 
 override ZEDBSD_FIRMWARE_REPOSITORY_URL := $(if $(ZEDBSD_FIRMWARE_REPOSITORY_REVISION),$(ZEDBSD_FIRMWARE_REPOSITORY_BASE_URL)/$(ZEDBSD_FIRMWARE_REPOSITORY_REVISION))
 
-# The command that fetches one file from the repository.  A file the repository
-# lacks answers 404, and the fetch then falls back to the upstream, so unlike
-# the upstream fetch it does not retry on every error: --retry alone repeats
-# only the transient ones (timeouts, 429, 5xx).
-override ZEDBSD_FIRMWARE_REPOSITORY_FETCH := curl --fail --location --silent --show-error --retry 3 --retry-delay 5
+# The commands that fetch one file, each given -o FILE URL: curl, or
+# zedBSD's own fetch on a system without curl.  The recipes have a shell
+# function named fetch, which "command" passes over.
+#
+# The repository has a command of its own: a file the repository lacks
+# answers 404, and the fetch then falls back to the upstream, so unlike the
+# upstream fetch it does not retry on every error: --retry alone repeats only
+# the transient ones (timeouts, 429, 5xx).
+ifndef ZEDBSD_FIRMWARE_CURL_CHECKED
+override ZEDBSD_FIRMWARE_CURL_CHECKED := y
+override ZEDBSD_FIRMWARE_CURL := $(shell command -v curl 2>/dev/null)
+endif
+override ZEDBSD_FIRMWARE_FETCH := $(if $(ZEDBSD_FIRMWARE_CURL),curl --fail --location --silent --show-error --retry 3 --retry-all-errors --retry-delay 5,command fetch -q)
+override ZEDBSD_FIRMWARE_REPOSITORY_FETCH := $(if $(ZEDBSD_FIRMWARE_CURL),curl --fail --location --silent --show-error --retry 3 --retry-delay 5,command fetch -q)
 
 # License acceptance.  The first
 # time a package's firmware is fetched, license-agree.sh shows what it is,

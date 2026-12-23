@@ -1108,13 +1108,20 @@ name no visibility of their own with the
 .B visibility
 attribute.
 A name the unit only refers to keeps the default visibility, unless a
-declaration of it, at file scope or in a block, has the attribute; the
-reference then carries that visibility.
+declaration of it, at file scope or in a block, has the attribute or is
+under
+.BR "#pragma GCC visibility" ;
+the reference then carries that visibility.
 The default is
 .BR default ;
 the last of these options wins, and any other value is an error.
 .B #pragma GCC visibility
-is not carried out.
+.BI push( visibility )
+makes the named visibility apply to the declarations after it, until the
+matching
+.BR "#pragma GCC visibility pop" :
+see the pragmas in
+.BR "Preprocessing directives" .
 .SS Assembling
 .TP
 .BI \-Wa, list
@@ -1172,6 +1179,12 @@ Link the library
 The libraries and the objects are linked in the order of the operands, so a
 .B \-l
 comes after the objects that need it.
+The C library that every link has comes last, so a name such as
+.B malloc
+that both the C library and an archive named with
+.B \-l
+define is taken from the archive when an object of the link refers to it; a
+reference in a shared object alone does not take it.
 Each directory is searched in turn for
 .BI lib name .so
 and then
@@ -2262,9 +2275,14 @@ targets:
 and pointers 8.
 In a constant expression that must be evaluated at translation time an overflow,
 a division by zero and a shift by the width of the type or more are errors.
-Before C23 an enumeration constant must fit an
+An enumeration may name its underlying type,
+.RB \(lq "enum " "tag" " : " "type" \(rq ;
+it then has that type, and its constants have the enumeration type.
+This is part of C23, and an extension in the earlier revisions, with the same
+meaning there.
+Before C23 a constant of any other enumeration must fit an
 .BR int ,
-and an enumeration type is an
+and such an enumeration type is an
 .BR int .
 From C23 on, an enumeration with no underlying type of its own whose values do
 not all fit an
@@ -2277,7 +2295,15 @@ has the first of
 and
 .B "unsigned long long"
 that holds every value as its type, and its constants then have the
-enumeration type; an enumeration may also name its underlying type.
+enumeration type.
+A constant without a value of its own that follows the largest value of a signed
+type takes the next larger signed type, and past the largest signed value
+.B "unsigned long"
+or
+.BR "unsigned long long" ,
+as in GCC, unless the enumeration also has a negative value, which is an error;
+.B \-pedantic
+reports a value past the largest signed one.
 In every standard, an enumeration with the attribute
 .BR packed ,
 written after
@@ -2411,11 +2437,15 @@ changes its alignment; the object of such a parameter still has the alignment
 of the
 .BR typedef .
 On x86_64 and arm64 this is what GCC and clang do.
-On riscv64 it is what clang does; when the alignment of the
+On riscv64 and ppc64 it is what clang does, while GCC goes by the alignment of the
+.BR typedef :
+where one of the two alignments is twice the register size and the other is
+not, GCC and zcc may put an argument of the type in different
+registers, and an argument of the type that goes on the stack at a different
+place.
+On m68k a result is the exception: a structure of 2, 4 or 8 bytes whose
 .B typedef
-is twice the register size, GCC passes a variable argument of the type in an
-aligned pair of registers and places an argument of the type that goes on the
-stack at the boundary of that alignment, and zcc and clang do neither.
+lowers its alignment to 1 is returned in memory, not in registers.
 A union member read through another member of a different type gives the
 stored bytes read as that type.
 .PP
@@ -2581,7 +2611,7 @@ type is converted to that type itself, whatever the width.
 .PP
 Before C23 an enumeration type is
 .BR int
-unless it is packed:
+unless it is packed or names its underlying type:
 its size is 4 and its enumeration constants have the type
 .BR int .
 From C23 on it may be another type, as the section on integers says.
@@ -2876,9 +2906,10 @@ which is not written to the output of
 and which draws a warning in the main file, and on
 .BR "#pragma GCC target" ,
 .BR push_options ,
-.B pop_options
+.BR pop_options ,
+.B reset_options
 and
-.BR reset_options .
+.BR "#pragma GCC visibility" .
 The strings of
 .BR "#pragma GCC target" ,
 in parentheses or not, add to the words of the
@@ -2896,6 +2927,29 @@ force, at the definition or at another declaration of the function, before or
 after it, is an error, for a
 .B static
 function under the same condition as with the attribute.
+.BI "#pragma GCC visibility push(" visibility )
+puts
+.BR default ,
+.BR hidden ,
+.B protected
+or
+.B internal
+on a stack of its own, and
+.B #pragma GCC visibility pop
+takes the last one off.
+The visibility on top applies to every function and object with external
+linkage that is declared after it and for which neither that declaration nor
+an earlier one names a visibility with the
+.B visibility
+attribute or an earlier pragma; a
+.B static
+name takes none.
+A line that is not one of the two forms, and a
+.B pop
+without its
+.BR push ,
+draws a warning and is ignored; words after a form draw a warning and the
+form still takes effect.
 The names in these lines are not expanded as macros.
 A
 .B pop_options
@@ -3143,9 +3197,10 @@ overflow builtins on one and an
 function that returns one are errors (an
 .B ms_abi
 function may take one, which is passed by reference).
-In C23 an enumerator may have a value of these types whose magnitude fits 64
-bits, and the enumeration itself is never wider than that; before C23 the value
-of an enumerator, of these types too, has to fit
+In C23, and in an enumeration that names its underlying type, an enumerator may
+have a value of these types whose magnitude fits 64 bits, and the enumeration
+itself is never wider than that; otherwise before C23 the value of an
+enumerator, of these types too, has to fit
 .BR int .
 A
 .B case
@@ -3241,6 +3296,37 @@ evaluated (the operand of
 .BR sizeof ,
 for one) has no code to jump to, and taking its address is an error.
 .TP
+.B "a case range"
+.RB \(lq "case " "low" " ... " "high" : \(rq
+is a case label for every value from
+.I low
+to
+.IR high ,
+both converted to the promoted type of the controlling expression and ordered as
+that type orders them.
+It is reported under
+.B \-pedantic
+in every revision.
+A range whose upper end is below its lower end holds no value and is warned
+about; its statement is still reached from the code above it.
+Two labels of one
+.B switch
+that share a value are an error.
+The spaces around
+.B ...
+matter:
+.B 1...5
+is one preprocessing number.
+.TP
+.B "an enum type specifier"
+.RB \(lq "enum " "tag" " : " "type" \(rq
+names the underlying type of an enumeration, as in C23, with the same meaning
+in the earlier revisions.
+It is reported under
+.B \-pedantic
+there.
+A colon that no type follows is the colon of a bit-field.
+.TP
 .B __asm__
 .TQ
 .B __asm
@@ -3298,6 +3384,14 @@ On x86_64 the constraint letters are
 .B q
 (a general register, as
 .BR r ),
+.B Q
+.RB ( rax ,
+.BR rbx ,
+.B rcx
+or
+.BR rdx ,
+the registers that have a high byte; a register variable in another register is
+an error),
 .B x
 (an SSE register),
 .B m
@@ -3317,7 +3411,11 @@ and
 .B &
 marks an early output.
 On every target the letters of one constraint are alternatives, of which
-the compiler takes the first register letter, else
+the compiler takes the first register letter (but
+.B r
+rather than a
+.B Q
+beside it, in either order), else
 .BR m ,
 else
 .B i
@@ -3370,7 +3468,24 @@ is operand N, which may carry one of the modifiers
 .B w
 and
 .B b
-(the 32-, 64-, 16- and 8-bit register name) or
+(the 32-, 64-, 16- and 8-bit register name),
+.B h
+(the name of bits 8 to 15:
+.BR %ah ,
+.BR %bh ,
+.B %ch
+or
+.BR %dh ;
+an
+.B r
+operand written with it is put in
+.BR rax ,
+.BR rbx ,
+.B rcx
+or
+.BR rdx ,
+and a constraint or a register variable that names another register is an
+error) or
 .B c
 (a constant without the dollar sign).
 A clobber is a register (the 64-bit names
@@ -3408,6 +3523,8 @@ and
 to
 .BR 9 ;
 there is no
+.B Q
+and no
 .BR x .
 The template modifiers are
 .BR k ,
@@ -3690,6 +3807,7 @@ accepts are
 .BR regparm ,
 .BR constructor ,
 .BR destructor ,
+.BR returns_twice ,
 .B fallthrough
 and
 .BR assume ,
@@ -3703,7 +3821,6 @@ which are carried out, and
 .BR warn_unused_result ,
 .BR cold ,
 .BR hot ,
-.BR returns_twice ,
 .BR sentinel ,
 .BR may_alias ,
 .BR artificial ,
@@ -3726,7 +3843,40 @@ which are accepted and have no effect (but see
 .B target
 below).
 .B alias
-makes the declaration another name of the symbol it gives.
+makes the declaration another name of the symbol it gives; a declaration that
+also defines the name (a function body, an initializer, or an object declared
+without
+.BR extern )
+is an error.
+.PP
+Some attributes mean something only on some declarations; elsewhere they are
+ignored with a warning (none in a system header) or are an error.
+.B section
+is for a function or an object with static storage and is an error on a
+typedef name, a parameter, a label, an enumeration constant, a member or an
+automatic object; on a tag it is ignored.
+.B weak
+needs external linkage: on a static name or a block's object it is an error,
+elsewhere it is ignored.
+.B alias
+is an error on a block's object and is ignored on what has no linkage.
+.B packed
+is for a tag or a member only.
+.BR constructor ,
+.B destructor
+and
+.B returns_twice
+are for functions only.
+.B returns_twice
+has the effect of the names of the
+.B setjmp
+family: a function that calls such a function keeps its local objects in
+memory.
+An enumeration ignores
+.B aligned
+with a warning.
+The declarations of the parameters of an old-style definition are not checked.
+.PP
 When a later declaration of a name gives another
 .B visibility
 than an earlier one, the earlier one is kept, with a warning; two that differ

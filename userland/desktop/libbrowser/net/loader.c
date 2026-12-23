@@ -2915,35 +2915,45 @@ loader_send(
 	size_t length;
 	size_t sent;
 	size_t head;
+	int safe;
 	int error;
 
-	/* What is left to send. */
+	/*
+	 * What is left to send, at most one TLS record of it: TLS tells of a write only when all of it went, so that a larger
+	 * one would neither move the time out nor show that a part had reached the server.
+	 */
 	bytes = request->request.data + request->sent;
 	length = request->request.length - request->sent;
+	if (length > LOADER_CHUNK)
+		length = LOADER_CHUNK;
 	sent = 0;
 
-	/* Over TLS, or the socket. */
+	/* Over TLS (which says what it waits for), or the socket. */
 	if (request->tls != NULL) {
 		error = net_tls_write_some(request->tls, bytes, length, &sent, &request->wants);
-		if (error != 0)
-			return error;
 	} else {
 		error = wb_os_socket_send(request->socket, bytes, length, &sent);
-		if (error == EAGAIN) {
+		if (error == EAGAIN)
 			request->wants = WB_OS_POLL_WRITABLE;
-			return EAGAIN;
-		}
-
-		/* A kept connection the server closed is replaced once. */
-		if (error != 0 && request->reused) {
-			error = loader_retry(request);
-			return error;
-		}
-
-		/* Any other failure ends the request. */
-		if (error != 0)
-			return error;
 	}
+
+	/* The connection takes nothing now. */
+	if (error == EAGAIN)
+		return EAGAIN;
+
+	/*
+	 * A kept connection the server closed is replaced once, while nothing of the request can have reached the server (a
+	 * record cut short cannot be read).  After that only a GET or a HEAD is: the server may have acted on a part.
+	 */
+	safe = loader_method_safe(request);
+	if (error != 0 && request->reused && (request->sent == 0 || safe)) {
+		error = loader_retry(request);
+		return error;
+	}
+
+	/* Any other failure ends the request. */
+	if (error != 0)
+		return error;
 
 	/* The bytes went; all of them means the response comes next. */
 	request->sent += sent;
@@ -2973,32 +2983,39 @@ loader_receive(
 {
 	unsigned char chunk[LOADER_CHUNK];
 	size_t received;
+	int unanswered;
+	int safe;
 	int headed;
 	int error;
 
-	/* Over TLS, or the socket. */
+	/* Over TLS (which says what it waits for), or the socket. */
 	received = 0;
 	if (request->tls != NULL) {
 		error = net_tls_read_some(request->tls, chunk, sizeof(chunk), &received, &request->wants);
-		if (error != 0)
-			return error;
 	} else {
 		error = wb_os_socket_receive(request->socket, chunk, sizeof(chunk), &received);
-		if (error == EAGAIN) {
+		if (error == EAGAIN)
 			request->wants = WB_OS_POLL_READABLE;
-			return EAGAIN;
-		}
-
-		/* Any other failure ends the request. */
-		if (error != 0)
-			return error;
 	}
 
-	/* A kept connection closed before anything of the response came is replaced once. */
-	if (received == 0 && request->reused && request->raw.length == 0 && request->interim_bytes == 0) {
+	/* Nothing has come yet. */
+	if (error == EAGAIN)
+		return EAGAIN;
+
+	/*
+	 * A kept connection closed before anything of the response came is replaced once.  One that was reset is too, for a
+	 * GET or a HEAD: the server may have done what another method asked, and that one is not sent twice.
+	 */
+	safe = loader_method_safe(request);
+	unanswered = request->reused && request->raw.length == 0 && request->interim_bytes == 0;
+	if (unanswered && ((error == 0 && received == 0) || (error == ECONNRESET && safe))) {
 		error = loader_retry(request);
 		return error;
 	}
+
+	/* Any other failure ends the request. */
+	if (error != 0)
+		return error;
 
 	/* The end of the connection is the end of the response. */
 	if (received == 0) {
@@ -3319,6 +3336,10 @@ loader_finish(
 			net_http_drop_body_headers(request->headers);
 		request->once = 0;
 	}
+
+	/* A hop to another origin is counted: a CORS fetch that left its origin stays one. */
+	if (!net_url_same_origin(&request->url, &next))
+		request->response.origin_changes++;
 
 	/* Its origin is told to no other origin it is redirected to. */
 	same = 1;
@@ -4019,6 +4040,18 @@ loader_prepare(
 
 	/* Succeeded: the request can go out. */
 	return 0;
+}
+
+/*
+ * Tells whether a request is a GET or a HEAD (one without a method is a
+ * GET), which may be sent again whatever became of it the first time.
+ */
+int
+loader_method_safe(
+	const struct net_request *request)
+{
+	/* No method is a GET; else the name says. */
+	return request->method == NULL || strcmp(request->method, "GET") == 0 || strcmp(request->method, "HEAD") == 0;
 }
 
 /*

@@ -126,6 +126,11 @@ struct layout_fragment {
 	int edge;
 	/* Its level in a line put in the bidirectional order (odd: right to left; even: left to right, 0 at a left-to-right paragraph's level; 3 and up inside isolating boxes), or 0 when its line was not reordered. */
 	unsigned char level;
+	/*
+	 * Set when the line wraps after the soft hyphen its text ends in: a hyphen is drawn after the text (before it at a
+	 * right-to-left level), in the room the width holds for it.  The text is the text node's, without the hyphen.
+	 */
+	unsigned char hyphen;
 	/* Where the fragment's text starts in its text node's data, and how many units of the data it stands for (a collapsed space: its whole run). */
 	size_t source;
 	size_t source_length;
@@ -385,9 +390,22 @@ struct layout_collapsed {
 };
 
 struct layout_transition_name;
+
+/*
+ * One transform between an svg and a foreignObject in it (the foreignObject's own and those of the groups around it):
+ * the parts of the element's style's transform, and the next one out.  Its percentages and origin are of the svg's
+ * viewport, or of the foreignObject's own rectangle when own_box is set (its transform-box is not the view box), known
+ * only when the svg is laid out, so the matrix is made then.
+ */
+struct layout_svg_fo_step {
+	const struct layout_svg_fo_step *outer;
+	struct css_transform_parts parts;
+	int own_box;
+};
+
 /*
  * What places the box of a foreignObject in its svg: its x, y, width and height as written (value and svg_unit),
- * the font size its em is of (user units), the transform of the groups between the svg and it (a, b, c, d, e, f),
+ * the font size its em is of (user units), the transforms from it out to the svg (innermost first; NULL for none),
  * and the function of transform the box is made with (a pattern: box_new gives the box a copy of it, which the
  * layout of the svg writes).
  */
@@ -395,7 +413,7 @@ struct layout_svg_fo {
 	float value[4];
 	unsigned char unit[4];
 	float font_size;
-	float matrix[6];
+	const struct layout_svg_fo_step *step;
 	struct css_transform_op op;
 };
 
@@ -1072,6 +1090,8 @@ struct layout_tree {
 	layout_unit viewport_width;
 	layout_unit viewport_height;
 	layout_unit document_height;
+	/* The lowest bottom of the boxes out of the flow that document_height leaves out, each lying before the side scrolled from. */
+	layout_unit before_start_bottom;
 	struct wb_vector *floats;
 	layout_unit origin_x;
 	layout_unit origin_y;
@@ -1432,6 +1452,7 @@ int layout_details_closed(struct css_engine *css, struct dom_element *element, c
 int layout_contains_fixed(const struct layout_box *box);
 /* Whether a box is a fixed box that no ancestor contains: it stays where the viewport is as the page scrolls. */
 int layout_fixed_to_viewport(const struct layout_box *box);
+int layout_before_scroll_start(const struct layout_tree *tree, const struct layout_box *box);
 
 /*
  * Records a write to the style of a box that was not found to be written when it was made (box.c): counted
@@ -1616,6 +1637,30 @@ int layout_scroll_apply(struct layout_tree *tree);
 int layout_scroll_offset(const struct layout_box *box, double *x, double *y);
 void layout_scroll_measure(const struct layout_box *box, layout_unit moved_x, layout_unit moved_y, struct layout_scroll_extent *extent);
 const struct layout_box *layout_containing_box(const struct layout_box *box);
+/* Tells which ends of the axes a style's scrolling starts at (flow runs from the right or the bottom). */
+void layout_scroll_flows(const struct css_style *style, int *flip_x, int *flip_y);
+/* CSS Scroll Snap (snap.c): how to choose among the positions of an axis. */
+#define LAYOUT_SNAP_END		0	/* the nearest one */
+#define LAYOUT_SNAP_AHEAD	1	/* the nearest past where the scroll began, not past one that may not be passed */
+/* Where a scroll wants to be and where it began, in the layout's pixels from the scroll origin; axes: 1 across, 2 down. */
+struct layout_snap_query {
+	double x;
+	double y;
+	double from_x;
+	double from_y;
+	unsigned axes;
+	int way;
+};
+/* Where it snaps (an axis that does not keeps the query's place), the axes that did, and the boxes chosen. */
+struct layout_snap_answer {
+	double x;
+	double y;
+	unsigned axes;
+	const struct layout_box *area_x;
+	const struct layout_box *area_y;
+};
+int layout_snap_find(const struct layout_box *container, const struct layout_snap_query *query, struct layout_snap_answer *answer);
+void layout_snap_stops(const struct layout_box *container, double x, double y, double *low_x, double *high_x, double *low_y, double *high_y);
 void layout_try_remember(int remember);
 int layout_try_remembers(void);
 int layout_sticky_build(struct layout_tree *tree);
@@ -1735,11 +1780,18 @@ int layout_ruby_measure(struct layout_tree *tree, struct layout_box *box, layout
 int layout_ruby_text(struct layout_tree *tree, struct layout_box *box, layout_unit room, layout_unit width);
 layout_unit layout_ruby_share(int align, size_t gaps, layout_unit room, layout_unit edge);
 int layout_ruby_em(const struct layout_tree *tree, const struct layout_fragment *fragment, layout_unit *over, layout_unit *under);
-int layout_ruby_line_em(const struct layout_tree *tree, const struct layout_line *line, size_t first, size_t end, int *found, layout_unit *over, layout_unit *under);
+int layout_ruby_line_em(const struct layout_tree *tree, const struct layout_box *first_line_block, const struct layout_line *line, size_t first, size_t end, int *found, layout_unit *over, layout_unit *under);
 int layout_ruby_text_extent(const struct layout_tree *tree, const struct layout_box *box, layout_unit *over, layout_unit *under);
 layout_unit layout_ruby_baseline(const struct layout_box *box);
 int layout_ruby_ends_space(const struct layout_box *box);
 size_t layout_ruby_length(const struct layout_box *box);
+/* Text emphasis marks (emphasis.c). */
+const struct css_style *layout_emphasis_style(const struct layout_box *first_line_block, const struct layout_box *box);
+uint32_t layout_emphasis_code_point(const struct css_style *style, int vertical);
+int layout_emphasis_marked(uint32_t code_point);
+void layout_emphasis_font(const struct text_font *base, struct text_font *font);
+int layout_emphasis_reach(const struct layout_tree *tree, const struct css_style *style, const struct layout_fragment *fragment, layout_unit *over, layout_unit *under);
+int layout_emphasis_line_reach(const struct layout_tree *tree, const struct layout_box *first_line_block, const struct layout_line *line, layout_unit *over, layout_unit *under);
 int layout_vertical_baseline(const struct layout_box *box, int last, layout_unit *offset);
 int layout_logical_central_baseline(const struct layout_box *box, int last, layout_unit *offset);
 int layout_first_baseline(const struct layout_box *box, layout_unit *baseline);

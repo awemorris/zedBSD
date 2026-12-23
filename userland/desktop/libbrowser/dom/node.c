@@ -1741,6 +1741,8 @@ element_trace(
 		vm_heap_mark(heap, &element->child_source->cell);
 	if (element->child_attribute != NULL)
 		vm_heap_mark(heap, &element->child_attribute->cell);
+	if (element->object_data != NULL)
+		vm_heap_mark(heap, &element->object_data->cell);
 	if (element->child_navigation != NULL)
 		vm_heap_mark(heap, &element->child_navigation->cell);
 	if (element->frame_listeners != NULL)
@@ -1778,9 +1780,13 @@ element_trace(
 	if (element->frame_proxy != NULL)
 		vm_heap_mark(heap, element->frame_proxy);
 
-	/* A form alone retains its cached live controls list across collection. */
+	/* A form and a fieldset keep their cached live controls list across collection. */
 	if (element->controls_collection != NULL)
 		vm_heap_mark(heap, &element->controls_collection->cell);
+
+	/* A control keeps the list of its labels a script asked for. */
+	if (element->control != NULL && element->control->labels_collection != NULL)
+		vm_heap_mark(heap, &element->control->labels_collection->cell);
 
 	/* A form's past names keep their names and elements. */
 	if (element->past_names != NULL) {
@@ -1868,6 +1874,7 @@ element_finalize(
 	free(element->child_initiator);
 	free(element->child_referrer);
 	free(element->child_rules);
+	free(element->child_post);
 	free(element->frame_blank);
 	if (element->frame_session_free != NULL)
 		element->frame_session_free(element->frame_session);

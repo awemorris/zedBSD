@@ -2457,6 +2457,174 @@ test_options_words(void)
 	CHECK_U64(index, 0);
 	CHECK_U64(diag.error_count, 19);
 
+	/* A long name of -l or -L alone has lost its value. */
+	words[0] = "--library";
+	CHECK_I64(parse_one(&options, &inputs, &diag, words, 1, &index), -1);
+	words[0] = "--library-path";
+	CHECK_I64(parse_one(&options, &inputs, &diag, words, 1, &index), -1);
+	CHECK_U64(index, 0);
+	CHECK_U64(diag.error_count, 21);
+
+	/* A switch of more than one letter may begin with one hyphen or two, and the groups have the names -( and -) too. */
+	zc_vec_free(&inputs);
+	zc_vec_init(&inputs, sizeof(struct lk_input));
+	options.export_dynamic = 0;
+	options.no_relax = 0;
+	options.symbolic = 0;
+	options.symbolic_functions = 0;
+	words[0] = "-gc-sections";
+	CHECK_I64(parse_one(&options, &inputs, &diag, words, 1, &index), 0);
+	words[0] = "-no-gc-sections";
+	CHECK_I64(parse_one(&options, &inputs, &diag, words, 1, &index), 0);
+	words[0] = "-build-id=none";
+	CHECK_I64(parse_one(&options, &inputs, &diag, words, 1, &index), 0);
+	words[0] = "-allow-shlib-undefined";
+	CHECK_I64(parse_one(&options, &inputs, &diag, words, 1, &index), 0);
+	words[0] = "-no-relax";
+	CHECK_I64(parse_one(&options, &inputs, &diag, words, 1, &index), 0);
+	CHECK_U64(options.no_relax, 1);
+	words[0] = "-export-dynamic";
+	CHECK_I64(parse_one(&options, &inputs, &diag, words, 1, &index), 0);
+	CHECK_U64(options.export_dynamic, 1);
+	words[0] = "--Bsymbolic";
+	CHECK_I64(parse_one(&options, &inputs, &diag, words, 1, &index), 0);
+	CHECK_U64(options.symbolic, 1);
+	words[0] = "--Bsymbolic-functions";
+	CHECK_I64(parse_one(&options, &inputs, &diag, words, 1, &index), 0);
+	CHECK_U64(options.symbolic_functions, 1);
+	CHECK_U64(inputs.count, 0);
+	words[0] = "-whole-archive";
+	CHECK_I64(parse_one(&options, &inputs, &diag, words, 1, &index), 0);
+	words[0] = "-no-whole-archive";
+	CHECK_I64(parse_one(&options, &inputs, &diag, words, 1, &index), 0);
+	words[0] = "-start-group";
+	CHECK_I64(parse_one(&options, &inputs, &diag, words, 1, &index), 0);
+	words[0] = "-end-group";
+	CHECK_I64(parse_one(&options, &inputs, &diag, words, 1, &index), 0);
+	words[0] = "-(";
+	CHECK_I64(parse_one(&options, &inputs, &diag, words, 1, &index), 0);
+	words[0] = "-)";
+	CHECK_I64(parse_one(&options, &inputs, &diag, words, 1, &index), 0);
+	CHECK_U64(inputs.count, 6);
+	if (inputs.count == 6) {
+		marker = zc_vec_at(&inputs, 0);
+		CHECK_U64(marker->whole_archive_start, 1);
+		CHECK_U64(marker->whole_archive_end, 0);
+		marker = zc_vec_at(&inputs, 1);
+		CHECK_U64(marker->whole_archive_start, 0);
+		CHECK_U64(marker->whole_archive_end, 1);
+		marker = zc_vec_at(&inputs, 2);
+		CHECK_U64(marker->group_start, 1);
+		marker = zc_vec_at(&inputs, 3);
+		CHECK_U64(marker->group_end, 1);
+		marker = zc_vec_at(&inputs, 4);
+		CHECK_U64(marker->group_start, 1);
+		CHECK_U64(marker->group_end, 0);
+		marker = zc_vec_at(&inputs, 5);
+		CHECK_U64(marker->group_start, 0);
+		CHECK_U64(marker->group_end, 1);
+	}
+	words[0] = "--(";
+	CHECK_I64(parse_one(&options, &inputs, &diag, words, 1, &index), -1);
+	words[0] = "--)";
+	CHECK_I64(parse_one(&options, &inputs, &diag, words, 1, &index), -1);
+	words[0] = "---gc-sections";
+	CHECK_I64(parse_one(&options, &inputs, &diag, words, 1, &index), -1);
+
+	/* An equals sign after a short name is part of the value, and -h takes no value that way. */
+	free(options.joined_runpath);
+	options.joined_runpath = NULL;
+	options.runpath = NULL;
+	words[0] = "-R=d1";
+	CHECK_I64(parse_one(&options, &inputs, &diag, words, 1, &index), 0);
+	CHECK_STR(options.runpath, "=d1");
+	words[0] = "-R=d2";
+	CHECK_I64(parse_one(&options, &inputs, &diag, words, 1, &index), 0);
+	CHECK_STR(options.runpath, "=d1:=d2");
+	words[0] = "-h=x.so";
+	CHECK_I64(parse_one(&options, &inputs, &diag, words, 1, &index), -1);
+	CHECK_U64(diag.error_count, 25);
+
+	/* Switches and -z keywords that would not change the output are accepted, -z lazy is not. */
+	zc_vec_free(&inputs);
+	zc_vec_init(&inputs, sizeof(struct lk_input));
+	words[0] = "--enable-new-dtags";
+	CHECK_I64(parse_one(&options, &inputs, &diag, words, 1, &index), 0);
+	words[0] = "--sort-common";
+	CHECK_I64(parse_one(&options, &inputs, &diag, words, 1, &index), 0);
+	words[0] = "--eh-frame-hdr";
+	CHECK_I64(parse_one(&options, &inputs, &diag, words, 1, &index), 0);
+	words[0] = "-eh-frame-hdr";
+	CHECK_I64(parse_one(&options, &inputs, &diag, words, 1, &index), 0);
+	words[0] = "--no-copy-dt-needed-entries";
+	CHECK_I64(parse_one(&options, &inputs, &diag, words, 1, &index), 0);
+	words[0] = "--demangle";
+	CHECK_I64(parse_one(&options, &inputs, &diag, words, 1, &index), 0);
+	words[0] = "--no-keep-memory";
+	CHECK_I64(parse_one(&options, &inputs, &diag, words, 1, &index), 0);
+	words[0] = "--compress-debug-sections=none";
+	CHECK_I64(parse_one(&options, &inputs, &diag, words, 1, &index), 0);
+	words[0] = "--warn-common";
+	CHECK_I64(parse_one(&options, &inputs, &diag, words, 1, &index), 0);
+	CHECK_U64(index, 1);
+	words[0] = "-zcombreloc";
+	CHECK_I64(parse_one(&options, &inputs, &diag, words, 1, &index), 0);
+	words[0] = "-ztext";
+	CHECK_I64(parse_one(&options, &inputs, &diag, words, 1, &index), 0);
+	words[0] = "-z";
+	words[1] = "common-page-size=4096";
+	CHECK_I64(parse_one(&options, &inputs, &diag, words, 2, &index), 0);
+	CHECK_U64(index, 2);
+	CHECK_U64(inputs.count, 0);
+	CHECK_U64(diag.error_count, 25);
+	words[0] = "-zlazy";
+	CHECK_I64(parse_one(&options, &inputs, &diag, words, 1, &index), -1);
+	words[0] = "-zcommon-page-size=8192";
+	CHECK_I64(parse_one(&options, &inputs, &diag, words, 1, &index), -1);
+	words[0] = "--compress-debug-sections=zlib";
+	CHECK_I64(parse_one(&options, &inputs, &diag, words, 1, &index), -1);
+	CHECK_U64(diag.error_count, 28);
+
+	/* --no-export-dynamic takes back an earlier export of the executable's names; the last word decides. */
+	words[0] = "-E";
+	CHECK_I64(parse_one(&options, &inputs, &diag, words, 1, &index), 0);
+	words[0] = "--no-export-dynamic";
+	CHECK_I64(parse_one(&options, &inputs, &diag, words, 1, &index), 0);
+	CHECK_U64(index, 1);
+	CHECK_U64(options.export_dynamic, 0);
+	words[0] = "-no-export-dynamic";
+	CHECK_I64(parse_one(&options, &inputs, &diag, words, 1, &index), 0);
+	words[0] = "--export-dynamic";
+	CHECK_I64(parse_one(&options, &inputs, &diag, words, 1, &index), 0);
+	CHECK_U64(options.export_dynamic, 1);
+
+	/* --hash-style takes sysv, gnu or both, and nothing else, not even no value. */
+	words[0] = "--hash-style=sysv";
+	CHECK_I64(parse_one(&options, &inputs, &diag, words, 1, &index), 0);
+	words[0] = "--hash-style=gnu";
+	CHECK_I64(parse_one(&options, &inputs, &diag, words, 1, &index), 0);
+	words[0] = "-hash-style";
+	words[1] = "both";
+	CHECK_I64(parse_one(&options, &inputs, &diag, words, 2, &index), 0);
+	CHECK_U64(index, 2);
+	CHECK_U64(diag.error_count, 28);
+	words[0] = "--hash-style=bogus";
+	CHECK_I64(parse_one(&options, &inputs, &diag, words, 1, &index), -1);
+	words[0] = "--hash-style=";
+	CHECK_I64(parse_one(&options, &inputs, &diag, words, 1, &index), -1);
+	words[0] = "--hash-style";
+	words[1] = "sysvx";
+	CHECK_I64(parse_one(&options, &inputs, &diag, words, 2, &index), -1);
+	CHECK_U64(index, 0);
+	CHECK_U64(diag.error_count, 31);
+
+	/* The short names of a library and of a directory need a value too. */
+	words[0] = "-l";
+	CHECK_I64(parse_one(&options, &inputs, &diag, words, 1, &index), -1);
+	words[0] = "-L";
+	CHECK_I64(parse_one(&options, &inputs, &diag, words, 1, &index), -1);
+	CHECK_U64(diag.error_count, 33);
+
 	/* The messages. */
 	fflush(log);
 	rewind(log);
@@ -2473,6 +2641,19 @@ test_options_words(void)
 	CHECK(contains(text, "unknown linker option `-hello'"));
 	CHECK(contains(text, "option `--dynamic-linker' needs a value"));
 	CHECK(contains(text, "option `-rpath-link' needs a value"));
+	CHECK(contains(text, "option `-l' needs a value"));
+	CHECK(contains(text, "option `-L' needs a value"));
+	CHECK(contains(text, "option `--library' needs a value"));
+	CHECK(contains(text, "option `--library-path' needs a value"));
+	CHECK(contains(text, "unknown linker option `--('"));
+	CHECK(contains(text, "unknown linker option `--)'"));
+	CHECK(contains(text, "unknown linker option `---gc-sections'"));
+	CHECK(contains(text, "unknown linker option `-h=x.so'"));
+	CHECK(contains(text, "unknown -z keyword `lazy'"));
+	CHECK(contains(text, "unknown -z keyword `common-page-size=8192'"));
+	CHECK(contains(text, "unknown linker option `--compress-debug-sections=zlib'"));
+	CHECK(contains(text, "--hash-style: `bogus' is not sysv, gnu or both"));
+	CHECK(contains(text, "--hash-style: `' is not sysv, gnu or both"));
 	lk_options_free(&options);
 	CHECK(options.runpath == NULL);
 	zc_vec_free(&inputs);
@@ -4512,6 +4693,44 @@ test_ld_program_arguments(void)
 	free_program_inputs(&inputs);
 	zc_vec_free(&directories);
 
+	/* The long names of -l and -L, with the value after = or in the next word, search the same directories in the order written. */
+	zc_vec_init(&directories, sizeof(const char *));
+	sprintf(file_a, "--library-path=%s", first);
+	words[1] = file_a;
+	words[2] = "--library=foo";
+	words[3] = "--library";
+	words[4] = ":libbaz.a";
+	words[5] = "--library-path";
+	words[6] = second;
+	zc_vec_init(&inputs, sizeof(struct lk_input));
+	lk_options_init(&options, &zc_target_x86_64);
+	CHECK_I64(parse_arguments(7, words, &options, &inputs, &directories, &diag), 0);
+	CHECK_U64(directories.count, 2);
+	CHECK_U64(inputs.count, 2);
+	if (inputs.count == 2) {
+		input = zc_vec_at(&inputs, 0);
+		sprintf(file_c, "%s/libfoo.so", first);
+		CHECK_STR(input->path, file_c);
+		input = zc_vec_at(&inputs, 1);
+		CHECK_STR(input->path, file_f);
+	}
+	free_program_inputs(&inputs);
+	zc_vec_free(&directories);
+
+	/* The next word of --library-path is its directory, not a word that chooses the kind of output. */
+	zc_vec_init(&directories, sizeof(const char *));
+	words[1] = "--library-path";
+	words[2] = "-shared";
+	words[3] = "x.o";
+	zc_vec_init(&inputs, sizeof(struct lk_input));
+	lk_options_init(&options, &zc_target_x86_64);
+	CHECK_I64(parse_arguments(4, words, &options, &inputs, &directories, &diag), 0);
+	CHECK_U64(options.kind, LK_OUTPUT_PIE);
+	CHECK_U64(directories.count, 1);
+	CHECK_U64(inputs.count, 1);
+	zc_vec_free(&inputs);
+	zc_vec_free(&directories);
+
 	/* An option that needs a value at the end of the words is a usage error (2) and says so. */
 	zc_vec_init(&directories, sizeof(const char *));
 	words[1] = "-o";
@@ -4529,6 +4748,12 @@ test_ld_program_arguments(void)
 	CHECK_I64(parse_arguments(2, words, &options, &inputs, &directories, &diag), 2);
 	words[1] = "-m";
 	CHECK_I64(parse_arguments(2, words, &options, &inputs, &directories, &diag), 2);
+	words[1] = "--library";
+	CHECK_I64(parse_arguments(2, words, &options, &inputs, &directories, &diag), 2);
+	words[1] = "--library-path";
+	CHECK_I64(parse_arguments(2, words, &options, &inputs, &directories, &diag), 2);
+	words[1] = "--library-paths=x";
+	CHECK_I64(parse_arguments(2, words, &options, &inputs, &directories, &diag), 2);
 	CHECK_U64(inputs.count, 0);
 	CHECK_U64(directories.count, 0);
 	fflush(log);
@@ -4541,6 +4766,9 @@ test_ld_program_arguments(void)
 	CHECK(contains(text, "the linker option `-T' is not supported"));
 	CHECK(contains(text, "option -L needs a value"));
 	CHECK(contains(text, "option -m needs a value"));
+	CHECK(contains(text, "option --library needs a value"));
+	CHECK(contains(text, "option --library-path needs a value"));
+	CHECK(contains(text, "unknown linker option `--library-paths=x'"));
 	zc_vec_free(&inputs);
 	zc_vec_free(&directories);
 

@@ -11,6 +11,9 @@
  * interpreter_loop does for the instruction; baseline.h says what every
  * template keeps.
  *
+ * An instruction that gives a boolean which a conditional jump takes next
+ * goes straight where the jump would (jit_bl_result_ways).
+ *
  * Two int32s come first in every template that takes them, for most numbers
  * of a program are.  An int32 that a sum leaves the range of goes on with the
  * doubles, which hold it exactly.  The operands are in T0 and T1 from the
@@ -33,10 +36,16 @@
 #define JIT_BL_BOOLEAN_MASK	(-2)
 #define JIT_BL_BOOLEAN		6
 
-/* The words of a comparison, of the conditional jump that may follow it, and of both. */
-#define JIT_BL_COMPARE_WORDS	4U
+/*
+ * Every constant's bits are below this, and no cell, int32 or double has bits
+ * below it.  A constant added below it needs vm_jit_bl_truth (which takes all
+ * of them but true and the empty value as false) and jit_bl_strict_other
+ * (which compares them by their bits) looked at again.
+ */
+#define JIT_BL_CONSTANT_LIMIT	16
+
+/* The words of a conditional jump: its opcode, the register it reads and the offset it jumps by. */
 #define JIT_BL_JUMP_IF_WORDS	3U
-#define JIT_BL_FUSED_WORDS	(JIT_BL_COMPARE_WORDS + JIT_BL_JUMP_IF_WORDS)
 
 /* The masks tell the constants from every other value only while these are their bits. */
 _Static_assert(((int64_t)VM_VALUE_UNDEFINED & JIT_BL_NULLISH_MASK) == JIT_BL_NULLISH, "undefined is nullish");
@@ -44,11 +53,24 @@ _Static_assert(((int64_t)VM_VALUE_NULL & JIT_BL_NULLISH_MASK) == JIT_BL_NULLISH,
 _Static_assert(((int64_t)VM_VALUE_FALSE & JIT_BL_BOOLEAN_MASK) == JIT_BL_BOOLEAN, "false is a boolean");
 _Static_assert(((int64_t)VM_VALUE_TRUE & JIT_BL_BOOLEAN_MASK) == JIT_BL_BOOLEAN, "true is a boolean");
 
+/* The constants are the only values below the limit, and the empty one is 0, which a subtraction of 1 moves above it. */
+_Static_assert(VM_VALUE_EMPTY == 0 &&
+    VM_VALUE_NULL < JIT_BL_CONSTANT_LIMIT &&
+    VM_VALUE_FALSE < JIT_BL_CONSTANT_LIMIT &&
+    VM_VALUE_TRUE < JIT_BL_CONSTANT_LIMIT &&
+    VM_VALUE_UNDEFINED < JIT_BL_CONSTANT_LIMIT, "the constants are below the limit");
+
+/* A cell's address is not 0 and is a multiple of the cells' alignment, so it is not below the limit. */
+_Static_assert(JIT_BL_CONSTANT_LIMIT <= VM_CELL_ALIGN, "no cell's address is below the limit");
+
+/* The tag is the top bits and nothing else, so a value is an int32 exactly when it is not below the tag. */
+_Static_assert(((~VM_VALUE_INT32_TAG + 1) & ~VM_VALUE_INT32_TAG) == 0, "the int32 tag is the top bits");
+
 /* An operation on two registers or two doubles, and one that branches on an overflow. */
 typedef void (*jit_bl_whole_op)(struct vm_masm *m, enum vm_masm_reg dst, enum vm_masm_reg a, enum vm_masm_reg b);
 typedef void (*jit_bl_double_op)(struct vm_masm *m, enum vm_masm_freg dst, enum vm_masm_freg a, enum vm_masm_freg b);
 
-/* Where a comparison's two results go once the boolean is written (when_false may be VM_MASM_NO_LABEL, which falls through). */
+/* Where the two results of a boolean instruction go once the boolean is written (when_false may be VM_MASM_NO_LABEL, which falls through). */
 struct jit_bl_ways {
 	vm_masm_label when_true;
 	vm_masm_label when_false;
@@ -63,13 +85,15 @@ static void jit_bl_increment(struct vm_jit_bl *bl, uint32_t pc, const uint32_t *
 static void jit_bl_to_number(struct vm_jit_bl *bl, uint32_t pc, const uint32_t *op);
 static void jit_bl_negate(struct vm_jit_bl *bl, uint32_t pc, const uint32_t *op);
 static void jit_bl_complement(struct vm_jit_bl *bl, uint32_t pc, const uint32_t *op);
-static void jit_bl_strict_eq(struct vm_jit_bl *bl, const uint32_t *op);
+static void jit_bl_strict_eq(struct vm_jit_bl *bl, uint32_t pc, const uint32_t *op);
+static void jit_bl_strict_other(struct vm_jit_bl *bl, vm_masm_label is_true, vm_masm_label is_false);
 static void jit_bl_loose_eq(struct vm_jit_bl *bl, uint32_t pc, const uint32_t *op);
-static void jit_bl_not(struct vm_jit_bl *bl, const uint32_t *op);
-static void jit_bl_is_nullish(struct vm_jit_bl *bl, const uint32_t *op);
+static void jit_bl_not(struct vm_jit_bl *bl, uint32_t pc, const uint32_t *op);
+static void jit_bl_is_nullish(struct vm_jit_bl *bl, uint32_t pc, const uint32_t *op);
 static void jit_bl_int32s(struct vm_jit_bl *bl, vm_masm_label others);
 static void jit_bl_to_double(struct vm_jit_bl *bl, enum vm_masm_freg dst, enum vm_masm_reg value, enum vm_masm_reg scratch, vm_masm_label other);
 static void jit_bl_box_number(struct vm_jit_bl *bl, enum vm_masm_reg dst, enum vm_masm_freg src, uint32_t feedback);
+static void jit_bl_result_ways(struct vm_jit_bl *bl, uint32_t pc, const uint32_t *op, vm_masm_label done, struct jit_bl_ways *ways);
 static void jit_bl_booleans(struct vm_jit_bl *bl, uint32_t dst, const struct jit_bl_ways *ways, vm_masm_label is_true, vm_masm_label is_false);
 
 /*
@@ -125,16 +149,16 @@ vm_jit_bl_number(
 		jit_bl_complement(bl, pc, op);
 		break;
 	case VM_OP_STRICT_EQ:
-		jit_bl_strict_eq(bl, op);
+		jit_bl_strict_eq(bl, pc, op);
 		break;
 	case VM_OP_LOOSE_EQ:
 		jit_bl_loose_eq(bl, pc, op);
 		break;
 	case VM_OP_NOT:
-		jit_bl_not(bl, op);
+		jit_bl_not(bl, pc, op);
 		break;
 	case VM_OP_IS_NULLISH:
-		jit_bl_is_nullish(bl, op);
+		jit_bl_is_nullish(bl, pc, op);
 		break;
 	default:
 		return VM_JIT_BL_STEP;
@@ -149,9 +173,10 @@ vm_jit_bl_number(
  * to is_false for a value that is false: every value has one, so there is no
  * other way out.
  *
- * The constants, the int32s and the doubles are told here, as
- * interpreter_truth does it; any other value is asked of vm_to_boolean,
- * which cannot fail and makes nothing.
+ * The constants and the int32s are told here; a double, a cell and the empty
+ * value are asked of vm_to_boolean, which cannot fail and makes nothing.  It
+ * loses T1, and on the way to vm_to_boolean every temporary and every double
+ * register.
  */
 void
 vm_jit_bl_truth(
@@ -161,41 +186,28 @@ vm_jit_bl_truth(
 {
 	struct vm_masm_arg args[1];
 	struct vm_masm *m;
-	vm_masm_label not_int32;
-	vm_masm_label not_number;
+	vm_masm_label others;
 
-	/* The booleans, which most conditions are. */
+	/* true, which most conditions are. */
 	m = &bl->masm;
 	vm_masm_branch_imm(m, VM_MASM_EQ, VM_MASM_T0, (int32_t)VM_VALUE_TRUE, is_true);
-	vm_masm_branch_imm(m, VM_MASM_EQ, VM_MASM_T0, (int32_t)VM_VALUE_FALSE, is_false);
 
-	/* An int32 has every bit of the tag; its number is the low 32 bits. */
-	not_int32 = vm_masm_label_new(m);
-	vm_masm_and(m, VM_MASM_T1, VM_MASM_T0, VM_MASM_TAG);
-	vm_masm_branch(m, VM_MASM_NE, VM_MASM_T1, VM_MASM_TAG, not_int32);
+	/* The other constants are false, undefined and null, which are all false; the empty value goes on to the general conversion. */
+	vm_masm_addi(m, VM_MASM_T1, VM_MASM_T0, -1);
+	vm_masm_branch_imm(m, VM_MASM_LTU, VM_MASM_T1, JIT_BL_CONSTANT_LIMIT - 1, is_false);
+
+	/* Only an int32 is at or above the tag; its number is the low 32 bits. */
+	others = vm_masm_label_new(m);
+	vm_masm_branch(m, VM_MASM_LTU, VM_MASM_T0, VM_MASM_TAG, others);
 	vm_masm_branch32_imm(m, VM_MASM_EQ, VM_MASM_T0, 0, is_false);
 	vm_masm_jump(m, is_true);
 
-	/* A double is false when it is a NaN or one of the zeros, which have no bit but the sign's. */
-	vm_masm_bind(m, not_int32);
-	not_number = vm_masm_label_new(m);
-	vm_masm_branch_imm(m, VM_MASM_EQ, VM_MASM_T1, 0, not_number);
-	vm_jit_bl_unbox_double(bl, VM_MASM_F0, VM_MASM_T0, VM_MASM_T1);
-	vm_masm_fbranch(m, VM_MASM_FUNORD, VM_MASM_F0, VM_MASM_F0, is_false);
-	vm_masm_shli(m, VM_MASM_T1, VM_MASM_T1, 1U);
-	vm_masm_branch_imm(m, VM_MASM_EQ, VM_MASM_T1, 0, is_false);
-	vm_masm_jump(m, is_true);
-
-	/* undefined and null. */
-	vm_masm_bind(m, not_number);
-	vm_masm_andi(m, VM_MASM_T1, VM_MASM_T0, JIT_BL_NULLISH_MASK);
-	vm_masm_branch_imm(m, VM_MASM_EQ, VM_MASM_T1, JIT_BL_NULLISH, is_false);
-
 	/* Any other value by the general conversion. */
+	vm_masm_bind(m, others);
 	args[0].kind = VM_MASM_ARG_REG;
 	args[0].reg = VM_MASM_T0;
 	args[0].value = 0;
-	vm_masm_call(m, VM_JIT_K_H_TRUTH, 1U, args);
+	vm_jit_bl_helper_plain(bl, VM_JIT_K_H_TRUTH, 1U, args);
 	vm_masm_branch32_imm(m, VM_MASM_EQ, VM_MASM_RET, 0, is_false);
 	vm_masm_jump(m, is_true);
 }
@@ -363,12 +375,7 @@ jit_bl_bitwise(
 	vm_jit_bl_store(bl, VM_MASM_T0, op[1]);
 }
 
-/*
- * Writes a relation (<, <=, >, >=) of two numbers.  When a conditional jump
- * on its result comes next, the code goes on where the jump would, with the
- * result written (it may be read later): the jump's own machine code is
- * there for the entries that begin at it.
- */
+/* Writes a relation (<, <=, >, >=) of two numbers. */
 static void
 jit_bl_relation(
 	struct vm_jit_bl *bl,
@@ -382,8 +389,6 @@ jit_bl_relation(
 	vm_masm_label is_true;
 	vm_masm_label is_false;
 	vm_masm_label slow;
-	vm_masm_label taken;
-	vm_masm_label stays;
 	enum vm_masm_cond fails;
 	enum vm_masm_fcond holds;
 
@@ -415,22 +420,8 @@ jit_bl_relation(
 	is_false = vm_masm_label_new(m);
 	slow = vm_jit_bl_slow(bl, pc);
 
-	/* Where both results go: the next instruction, or the ways of a conditional jump on the result. */
-	ways.when_true = done;
-	ways.when_false = done;
-	if (bl->word_count - pc > JIT_BL_FUSED_WORDS &&
-	    op[5] == op[1] &&
-	    (op[4] == VM_OP_JUMP_IF_FALSE ||
-	     op[4] == VM_OP_JUMP_IF_TRUE)) {
-		taken = bl->heads[pc + JIT_BL_COMPARE_WORDS + op[6]];
-		stays = bl->heads[pc + JIT_BL_FUSED_WORDS];
-		ways.when_true = taken;
-		ways.when_false = stays;
-		if (op[4] == VM_OP_JUMP_IF_FALSE) {
-			ways.when_true = stays;
-			ways.when_false = taken;
-		}
-	}
+	/* Where both results go. */
+	jit_bl_result_ways(bl, pc, op, done, &ways);
 
 	/* Two int32s. */
 	vm_jit_bl_load(bl, VM_MASM_T0, op[2]);
@@ -474,8 +465,7 @@ jit_bl_increment(
 	done = vm_masm_label_new(m);
 	slow = vm_jit_bl_slow(bl, pc);
 	vm_jit_bl_load(bl, VM_MASM_T0, op[2]);
-	vm_masm_and(m, VM_MASM_T1, VM_MASM_T0, VM_MASM_TAG);
-	vm_masm_branch(m, VM_MASM_NE, VM_MASM_T1, VM_MASM_TAG, doubles);
+	vm_masm_branch(m, VM_MASM_LTU, VM_MASM_T0, VM_MASM_TAG, doubles);
 	vm_masm_add32i_ovf(m, VM_MASM_T1, VM_MASM_T0, one, doubles);
 	vm_masm_or(m, VM_MASM_T1, VM_MASM_T1, VM_MASM_TAG);
 	vm_jit_bl_store(bl, VM_MASM_T1, op[1]);
@@ -511,8 +501,7 @@ jit_bl_to_number(
 	m = &bl->masm;
 	slow = vm_jit_bl_slow(bl, pc);
 	vm_jit_bl_load(bl, VM_MASM_T0, op[2]);
-	vm_masm_and(m, VM_MASM_T1, VM_MASM_T0, VM_MASM_TAG);
-	vm_masm_branch(m, VM_MASM_NE, VM_MASM_T1, VM_MASM_TAG, slow);
+	vm_masm_branch(m, VM_MASM_LTU, VM_MASM_T0, VM_MASM_TAG, slow);
 	vm_jit_bl_store(bl, VM_MASM_T0, op[1]);
 }
 
@@ -548,20 +537,19 @@ jit_bl_complement(
 	m = &bl->masm;
 	slow = vm_jit_bl_slow(bl, pc);
 	vm_jit_bl_load(bl, VM_MASM_T0, op[2]);
-	vm_masm_and(m, VM_MASM_T1, VM_MASM_T0, VM_MASM_TAG);
-	vm_masm_branch(m, VM_MASM_NE, VM_MASM_T1, VM_MASM_TAG, slow);
+	vm_masm_branch(m, VM_MASM_LTU, VM_MASM_T0, VM_MASM_TAG, slow);
 	vm_masm_not32(m, VM_MASM_T0, VM_MASM_T0);
 	vm_masm_or(m, VM_MASM_T0, VM_MASM_T0, VM_MASM_TAG);
 	vm_jit_bl_store(bl, VM_MASM_T0, op[1]);
 }
 
-/* Writes STRICT_EQ: two int32s by their bits, anything else by vm_strict_equals, which cannot fail and makes nothing. */
+/* Writes STRICT_EQ: two int32s by their bits, any other pair by jit_bl_strict_other. */
 static void
 jit_bl_strict_eq(
 	struct vm_jit_bl *bl,
+	uint32_t pc,
 	const uint32_t *op)
 {
-	struct vm_masm_arg args[2];
 	struct jit_bl_ways ways;
 	struct vm_masm *m;
 	vm_masm_label done;
@@ -575,8 +563,7 @@ jit_bl_strict_eq(
 	others = vm_masm_label_new(m);
 	is_true = vm_masm_label_new(m);
 	is_false = vm_masm_label_new(m);
-	ways.when_true = done;
-	ways.when_false = done;
+	jit_bl_result_ways(bl, pc, op, done, &ways);
 
 	/* Two int32s. */
 	vm_jit_bl_load(bl, VM_MASM_T0, op[2]);
@@ -585,20 +572,55 @@ jit_bl_strict_eq(
 	vm_masm_branch(m, VM_MASM_NE, VM_MASM_T0, VM_MASM_T1, is_false);
 	jit_bl_booleans(bl, op[1], &ways, is_true, is_false);
 
-	/* The general comparison. */
+	/* Any other pair. */
 	vm_masm_bind(m, others);
+	jit_bl_strict_other(bl, is_true, is_false);
+
+	/* The next instruction. */
+	vm_masm_bind(m, done);
+}
+
+/*
+ * Writes the strict equality of the values in T0 and T1, which are not both
+ * int32s, as a jump to is_true or to is_false.
+ *
+ * A constant (the empty value with them) is equal only to its own bits, which
+ * is what vm_strict_equals comes to as well, so it is told here; anything else
+ * is asked of vm_strict_equals, which cannot fail and makes nothing.  Two
+ * cells are never told apart here.
+ */
+static void
+jit_bl_strict_other(
+	struct vm_jit_bl *bl,
+	vm_masm_label is_true,
+	vm_masm_label is_false)
+{
+	struct vm_masm_arg args[2];
+	struct vm_masm *m;
+	vm_masm_label bits;
+	vm_masm_label general;
+
+	/* A constant on either side: the bits decide. */
+	m = &bl->masm;
+	bits = vm_masm_label_new(m);
+	general = vm_masm_label_new(m);
+	vm_masm_branch_imm(m, VM_MASM_LTU, VM_MASM_T1, JIT_BL_CONSTANT_LIMIT, bits);
+	vm_masm_branch_imm(m, VM_MASM_GEU, VM_MASM_T0, JIT_BL_CONSTANT_LIMIT, general);
+	vm_masm_bind(m, bits);
+	vm_masm_branch(m, VM_MASM_EQ, VM_MASM_T0, VM_MASM_T1, is_true);
+	vm_masm_jump(m, is_false);
+
+	/* The general comparison. */
+	vm_masm_bind(m, general);
 	args[0].kind = VM_MASM_ARG_REG;
 	args[0].reg = VM_MASM_T0;
 	args[0].value = 0;
 	args[1].kind = VM_MASM_ARG_REG;
 	args[1].reg = VM_MASM_T1;
 	args[1].value = 0;
-	vm_masm_call(m, VM_JIT_K_H_STRICT_EQ, 2U, args);
+	vm_jit_bl_helper_plain(bl, VM_JIT_K_H_STRICT_EQ, 2U, args);
 	vm_masm_branch32_imm(m, VM_MASM_NE, VM_MASM_RET, 0, is_true);
 	vm_masm_jump(m, is_false);
-
-	/* The next instruction. */
-	vm_masm_bind(m, done);
 }
 
 /*
@@ -636,8 +658,7 @@ jit_bl_loose_eq(
 	is_true = vm_masm_label_new(m);
 	is_false = vm_masm_label_new(m);
 	slow = vm_jit_bl_slow(bl, pc);
-	ways.when_true = done;
-	ways.when_false = done;
+	jit_bl_result_ways(bl, pc, op, done, &ways);
 
 	/* Two int32s by their bits. */
 	vm_jit_bl_load(bl, VM_MASM_T0, op[2]);
@@ -691,6 +712,7 @@ jit_bl_loose_eq(
 static void
 jit_bl_not(
 	struct vm_jit_bl *bl,
+	uint32_t pc,
 	const uint32_t *op)
 {
 	struct jit_bl_ways ways;
@@ -707,9 +729,10 @@ jit_bl_not(
 	vm_jit_bl_load(bl, VM_MASM_T0, op[2]);
 	vm_jit_bl_truth(bl, is_false, is_true);
 
-	/* The other boolean, and the next instruction. */
-	ways.when_true = done;
-	ways.when_false = VM_MASM_NO_LABEL;
+	/* The other boolean; false falls through to the next instruction unless a jump takes it. */
+	jit_bl_result_ways(bl, pc, op, done, &ways);
+	if (ways.when_false == done)
+		ways.when_false = VM_MASM_NO_LABEL;
 	jit_bl_booleans(bl, op[1], &ways, is_true, is_false);
 	vm_masm_bind(m, done);
 }
@@ -718,6 +741,7 @@ jit_bl_not(
 static void
 jit_bl_is_nullish(
 	struct vm_jit_bl *bl,
+	uint32_t pc,
 	const uint32_t *op)
 {
 	struct jit_bl_ways ways;
@@ -736,14 +760,15 @@ jit_bl_is_nullish(
 	vm_masm_andi(m, VM_MASM_T1, VM_MASM_T0, JIT_BL_NULLISH_MASK);
 	vm_masm_branch_imm(m, VM_MASM_NE, VM_MASM_T1, JIT_BL_NULLISH, is_false);
 
-	/* The boolean, and the next instruction. */
-	ways.when_true = done;
-	ways.when_false = VM_MASM_NO_LABEL;
+	/* The boolean; false falls through to the next instruction unless a jump takes it. */
+	jit_bl_result_ways(bl, pc, op, done, &ways);
+	if (ways.when_false == done)
+		ways.when_false = VM_MASM_NO_LABEL;
 	jit_bl_booleans(bl, op[1], &ways, is_true, is_false);
 	vm_masm_bind(m, done);
 }
 
-/* Writes a branch to others unless T0 and T1 are both int32s (vm_value_is_int32: every bit of the tag), losing T2. */
+/* Writes a branch to others unless T0 and T1 are both int32s (vm_value_is_int32: the bits the two share are not below the tag), losing T2. */
 static void
 jit_bl_int32s(
 	struct vm_jit_bl *bl,
@@ -751,8 +776,7 @@ jit_bl_int32s(
 {
 	/* The bits the two have in common. */
 	vm_masm_and(&bl->masm, VM_MASM_T2, VM_MASM_T0, VM_MASM_T1);
-	vm_masm_and(&bl->masm, VM_MASM_T2, VM_MASM_T2, VM_MASM_TAG);
-	vm_masm_branch(&bl->masm, VM_MASM_NE, VM_MASM_T2, VM_MASM_TAG, others);
+	vm_masm_branch(&bl->masm, VM_MASM_LTU, VM_MASM_T2, VM_MASM_TAG, others);
 }
 
 /* Writes the double of a number's value into dst, or a branch to other for a value that is no number, losing scratch. */
@@ -774,7 +798,7 @@ jit_bl_to_double(
 	done = vm_masm_label_new(m);
 	vm_masm_and(m, scratch, value, VM_MASM_TAG);
 	vm_masm_branch_imm(m, VM_MASM_EQ, scratch, 0, other);
-	vm_masm_branch(m, VM_MASM_NE, scratch, VM_MASM_TAG, is_double);
+	vm_masm_branch(m, VM_MASM_LTU, value, VM_MASM_TAG, is_double);
 
 	/* An int32's. */
 	vm_masm_fcvt_from_i32(m, dst, value);
@@ -841,6 +865,50 @@ jit_bl_box_number(
 	vm_masm_fbranch(m, VM_MASM_FUNORD, src, src, not_number);
 	vm_jit_bl_box_double(bl, dst, src);
 	vm_masm_bind(m, done);
+}
+
+/*
+ * Gives where the boolean that the instruction at pc writes into its first
+ * operand's register goes: to done, for the next instruction, or the ways of
+ * a conditional jump on that register when one comes next.  The boolean is
+ * written first (it may be read later), and the jump's own machine code is
+ * there for the entries that begin at it.
+ */
+static void
+jit_bl_result_ways(
+	struct vm_jit_bl *bl,
+	uint32_t pc,
+	const uint32_t *op,
+	vm_masm_label done,
+	struct jit_bl_ways *ways)
+{
+	vm_masm_label taken;
+	vm_masm_label stays;
+	uint32_t words;
+
+	/* The next instruction, unless it is a conditional jump on this result, with something after it. */
+	ways->when_true = done;
+	ways->when_false = done;
+	words = 1U + vm_opcodes[op[0]].operand_count;
+	if (bl->word_count - pc <= words + JIT_BL_JUMP_IF_WORDS)
+		return;
+	if (op[words] != VM_OP_JUMP_IF_FALSE &&
+	    op[words] != VM_OP_JUMP_IF_TRUE)
+		return;
+	if (1U + vm_opcodes[op[words]].operand_count != JIT_BL_JUMP_IF_WORDS)
+		return;
+	if (op[words + 1U] != op[1])
+		return;
+
+	/* The head the jump names, and the one after it. */
+	taken = bl->heads[pc + words + op[words + 2U]];
+	stays = bl->heads[pc + words + JIT_BL_JUMP_IF_WORDS];
+	ways->when_true = taken;
+	ways->when_false = stays;
+	if (op[words] == VM_OP_JUMP_IF_FALSE) {
+		ways->when_true = stays;
+		ways->when_false = taken;
+	}
 }
 
 /*

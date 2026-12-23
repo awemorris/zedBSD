@@ -492,6 +492,9 @@ bind_frame_install(
 		host.child_document_size = parent->host.child_document_size;
 		host.child_containers_sync = parent->host.child_containers_sync;
 		host.child_scroll_to = parent->host.child_scroll_to;
+		host.snap_place = parent->host.snap_place;
+		host.scroll_rest = parent->host.scroll_rest;
+		host.scroll_script = parent->host.scroll_script;
 		host.pointer_capture = parent->host.pointer_capture;
 		host.frame_count = parent->host.frame_count;
 

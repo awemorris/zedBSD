@@ -19,7 +19,6 @@ static struct dom_node *form_root(struct dom_node *node);
 static struct dom_node *form_next(struct dom_node *node, struct dom_node *root);
 static int form_image(const struct dom_element *element);
 static int form_html_node(const struct dom_node *node, int tag);
-static int form_labelable(const struct dom_element *element);
 static void form_past_remove(struct dom_past_names *names, size_t index);
 static int form_edit_state(const struct dom_element *element);
 static int form_equal_folded(const struct vm_string *string, const char *ascii);
@@ -243,6 +242,36 @@ dom_form_owner(
 	return NULL;
 }
 
+/* Tells whether an element is labelable: a button, meter, output, progress, select, textarea, or an input that is not hidden. */
+int
+dom_form_labelable(
+	const struct dom_element *element)
+{
+	struct vm_string *type;
+
+	switch (element->tag) {
+	case DOM_TAG_INPUT:
+		if (!form_html(element, DOM_TAG_INPUT))
+			return 0;
+		type = dom_attribute_ascii(element, "type");
+		if (type != NULL && form_equal_folded(type, "hidden"))
+			return 0;
+		return 1;
+	case DOM_TAG_BUTTON:
+	case DOM_TAG_METER:
+	case DOM_TAG_OUTPUT:
+	case DOM_TAG_PROGRESS:
+	case DOM_TAG_SELECT:
+	case DOM_TAG_TEXTAREA:
+		return form_html(element, element->tag);
+	default:
+		break;
+	}
+
+	/* Succeeded: other elements (and the unimplemented form-associated custom elements) are not labelable. */
+	return 0;
+}
+
 /*
  * Finds a label's labeled control.  With a for attribute it is the first
  * element of the label's tree whose ID is the attribute's value, when that
@@ -267,7 +296,7 @@ dom_label_control(
 	reference = dom_attribute_ascii(label, "for");
 	if (reference == NULL) {
 		for (node = form_next(self, self); node != NULL; node = form_next(node, self)) {
-			if (node->type == DOM_ELEMENT && form_labelable((struct dom_element *)node))
+			if (node->type == DOM_ELEMENT && dom_form_labelable((struct dom_element *)node))
 				return (struct dom_element *)node;
 		}
 		return NULL;
@@ -286,7 +315,7 @@ dom_label_control(
 		candidate = (struct dom_element *)node;
 		id = dom_attribute_ascii(candidate, "id");
 		if (id != NULL && vm_string_equal(id, reference)) {
-			if (!form_labelable(candidate))
+			if (!dom_form_labelable(candidate))
 				return NULL;
 			return candidate;
 		}
@@ -490,35 +519,6 @@ form_html_node(
 	return form_html((const struct dom_element *)node, tag);
 }
 
-/* Tells whether an element is labelable: a button, meter, output, progress, select, textarea, or an input that is not hidden. */
-static int
-form_labelable(
-	const struct dom_element *element)
-{
-	struct vm_string *type;
-
-	switch (element->tag) {
-	case DOM_TAG_INPUT:
-		if (!form_html(element, DOM_TAG_INPUT))
-			return 0;
-		type = dom_attribute_ascii(element, "type");
-		if (type != NULL && form_equal_folded(type, "hidden"))
-			return 0;
-		return 1;
-	case DOM_TAG_BUTTON:
-	case DOM_TAG_METER:
-	case DOM_TAG_OUTPUT:
-	case DOM_TAG_PROGRESS:
-	case DOM_TAG_SELECT:
-	case DOM_TAG_TEXTAREA:
-		return form_html(element, element->tag);
-	default:
-		break;
-	}
-
-	/* Other elements (and the unimplemented form-associated custom elements) are not labelable. */
-	return 0;
-}
 
 /* Finds the root of the element's own tree (a shadow root for a node in a shadow tree). */
 static struct dom_node *

@@ -137,8 +137,9 @@ struct rtld_tlsdesc_chunk {
  * Its dependencies likewise: RTLD_NEEDED_INLINE inside, else a mapping
  * (needed_mapping).  Its TLSDESC arguments: RTLD_TLSDESC_INLINE inside,
  * then pages linked from tlsdesc_chunks.  init_prev and init_next place it
- * in the list of initialized objects, and lookup_mark records the last
- * dlsym() walk that visited it; the loader lock guards both.
+ * in the list of initialized objects.  lookup_mark records the last dlsym()
+ * walk that took it, and lookup_next the object that walk takes after it.  The
+ * loader lock guards all of these.
  */
 struct rtld_object {
 	char path[RTLD_PATH_MAX];
@@ -189,6 +190,9 @@ struct rtld_object {
 	void *needed_mapping;
 	size_t needed_mapping_size;
 	unsigned needed_count;
+
+	/* Set once load_dependencies() has filled in needed. */
+	unsigned needed_loaded;
 	const char *rpath;
 	const char *runpath;
 	struct rtld_object *loader_parent;
@@ -227,6 +231,9 @@ struct rtld_object {
 	 * counts stay too, and its destructors run only at process exit.
 	 */
 	unsigned permanent;
+
+	/* Set for an object loaded at startup: lookup_for_reference() tells what it allows. */
+	unsigned startup;
 	unsigned direct_refs;
 	unsigned dependency_refs;
 	uint32_t generation;
@@ -237,6 +244,7 @@ struct rtld_object {
 	struct rtld_object *init_prev;
 	struct rtld_object *init_next;
 	uint32_t lookup_mark;
+	struct rtld_object *lookup_next;
 };
 
 /* The C library's __cxa_finalize(), which runs one object's exit handlers. */
@@ -284,13 +292,15 @@ struct rtld_tlsdesc {
 
 /*
  * A name being looked up, with its two hashes computed once rather than
- * once for every object the search visits.
+ * once for every object the search visits.  A search for a version leaves
+ * in unversioned the first definition without a version it passed over.
  */
 struct rtld_symbol_name {
 	const char *name;
 	uint32_t gnu_hash;
 	uint32_t elf_hash;
 	unsigned hashed;
+	Elf_Sym *unversioned;
 };
 
 #define RTLD_HANDLE_CHUNK	64U
@@ -761,7 +771,7 @@ static const char *dynamic_string(struct rtld_object *object, uint32_t offset);
 static int bounded_string(const char *string, size_t capacity, size_t *length_out);
 static void validate_verneed(struct rtld_object *object);
 static void register_tls_module(struct rtld_object *object);
-static void load_dependencies(struct rtld_object *object);
+static void load_dependencies(void);
 
 /*
  * Supports the environment lookup operation.
@@ -851,9 +861,10 @@ static int reserved_loader_symbol(const char *name);
 static Elf_Sym *lookup_in_object_version(struct rtld_object *object, const char *name, const char *required_version);
 static Elf_Sym *lookup_in_object_hashed(struct rtld_object *object, struct rtld_symbol_name *symbol_name, const char *required_version);
 static Elf_Sym *lookup_gnu_hash(struct rtld_object *object, struct rtld_symbol_name *symbol_name, const char *required_version);
+static Elf_Sym *lookup_for_reference(struct rtld_object *object, struct rtld_symbol_name *symbol_name, const char *required_version);
 static int relocation_target_writable(struct rtld_object *object, uintptr_t address, size_t size);
 static void hash_symbol_name(struct rtld_symbol_name *symbol_name);
-static Elf_Sym *match_symbol(struct rtld_object *object, uint32_t index, const char *name, const char *required_version);
+static Elf_Sym *match_symbol(struct rtld_object *object, uint32_t index, struct rtld_symbol_name *wanted, const char *required_version);
 static int symbol_version_matches(struct rtld_object *object, uint32_t symbol_index, const char *required_version);
 static const char *defined_version_name(struct rtld_object *object, uint16_t version_index);
 static const char *relocation_version_name(struct rtld_object *object, uint32_t symbol_index);
@@ -1584,6 +1595,9 @@ __rtld_dlopen(
 	} else {
 		object = load_object(name, NULL);
 	}
+
+	/* Maps what it needs, then binds the references of all of them. */
+	load_dependencies();
 	relocate_object(object);
 	debug_map_publish();
 
@@ -2078,7 +2092,7 @@ rtld_main(
 	 * a symbol is found in them before it is found in a dependency.
 	 */
 	load_preload_objects();
-	load_dependencies(main_object);
+	load_dependencies();
 
 	/* Handles the interpreter object condition. */
 	if (interpreter_object->needed_count != 0)
@@ -2104,8 +2118,9 @@ rtld_main(
 
 	/* Process each remaining element. */
 	for (i = 0; i < object_count; i++) {
-		/* Every other object loaded at startup. */
+		/* Marks each object loaded at startup, and lists all but the program. */
 		object = object_at(i);
+		object->startup = 1;
 		if (object->active && object != main_object)
 			debug_map_add(object);
 	}
@@ -3244,7 +3259,7 @@ load_object(
 	if (raw_error(fd))
 		dependency_fatal("cannot open dependency", name, requester);
 
-	/* Maps the file found and its dependencies. */
+	/* Maps the file found. */
 	object = load_object_file(fd, path, requester);
 
 	/* Succeeded: the object of the file. */
@@ -3271,7 +3286,7 @@ load_object_path(
 	if (raw_error(fd))
 		rtld_fatal("cannot open shared object");
 
-	/* Maps the file and its dependencies. */
+	/* Maps the file. */
 	object = load_object_file(fd, path, NULL);
 
 	/* Succeeded: the object of the file. */
@@ -3302,8 +3317,8 @@ preload_ignored(
  * An entry with a slash is the path of the file; any other entry is
  * searched for like a dependency.  An entry that cannot be opened, or is
  * not a shared object, is reported and left out, and the program runs
- * without it.  An object that was loaded makes the libraries it needs
- * load too, and those are fatal when missing, as for any dependency.
+ * without it.  The libraries the objects need are loaded after the whole
+ * list, and those are fatal when missing, as for any dependency.
  */
 static void
 load_preload_objects(void)
@@ -3365,13 +3380,13 @@ load_preload_objects(void)
 			continue;
 		}
 
-		/* Maps it, which closes the descriptor, and its dependencies. */
+		/* Maps it, which closes the descriptor. */
 		object = load_object_file(fd, path, NULL);
 		object->preloaded = 1;
 	}
 }
 
-/* Maps an opened shared object (closing its descriptor), or finds it loaded already; then its dependencies. */
+/* Maps an opened shared object (closing its descriptor), or finds it loaded already; load_dependencies() brings in what it needs. */
 static struct rtld_object *
 load_object_file(
 	intptr_t fd,
@@ -3466,7 +3481,6 @@ load_object_file(
 	}
 	(void)syscall6(KERN_SYS_close, (uintptr_t)fd, 0, 0, 0, 0, 0);
 	parse_dynamic(object);
-	load_dependencies(object);
 
 	/* Returns the computed result. */
 	return object;
@@ -5373,18 +5387,35 @@ register_tls_module(
 	}
 }
 
-/* Supports the load dependencies operation. */
+/*
+ * Loads the dependencies of every object that does not have them yet.
+ *
+ * The objects are taken in the order of their slots, and each one a load maps
+ * takes a slot after those the load mapped before it, so one pass reaches the
+ * dependencies it brings in as well.  A symbol is searched for in the same
+ * order, for which the ELF gABI asks that the libraries an object names come
+ * before the ones those name in turn (breadth first).
+ */
 static void
 load_dependencies(
-	struct rtld_object *object)
+	void)
 {
+	struct rtld_object *object;
+	unsigned index;
 	unsigned i;
 
-	/* Process each remaining element. */
-	for (i = 0; i < object->needed_count; i++) {
-		object->needed[i] = load_object(
-		    object->strtab + object->needed_offset[i], object);
-		object->needed[i]->dependency_refs++;
+	/* Takes each object once, those added by the loop included. */
+	for (index = 0; index < object_count; index++) {
+		object = object_at(index);
+		if (!object->active || object->needed_loaded)
+			continue;
+
+		/* Maps or finds each library it names, in the order it names them. */
+		object->needed_loaded = 1;
+		for (i = 0; i < object->needed_count; i++) {
+			object->needed[i] = load_object(object->strtab + object->needed_offset[i], object);
+			object->needed[i]->dependency_refs++;
+		}
 	}
 }
 
@@ -6177,6 +6208,7 @@ lookup_symbol_version(
 
 	symbol_name.name = name;
 	symbol_name.hashed = 0;
+	symbol_name.unversioned = NULL;
 
 	/* Handles the reserved loader symbol condition. */
 	if (reserved_loader_symbol(name)) {
@@ -6197,8 +6229,7 @@ lookup_symbol_version(
 			return 0;
 		rtld_fatal("missing private loader symbol");
 	}
-	symbol = lookup_in_object_hashed(main_object, &symbol_name,
-					 required_version);
+	symbol = lookup_for_reference(main_object, &symbol_name, required_version);
 
 	/* Handles the symbol availability. */
 	if (symbol != NULL) {
@@ -6217,8 +6248,7 @@ lookup_symbol_version(
 		if (!object->active || object->unloading ||
 		    object == main_object || object == interpreter_object)
 			continue;
-		symbol = lookup_in_object_hashed(object, &symbol_name,
-						 required_version);
+		symbol = lookup_for_reference(object, &symbol_name, required_version);
 
 		/* Handles the symbol availability. */
 		if (symbol != NULL) {
@@ -6299,8 +6329,41 @@ lookup_in_object_version(
 
 	symbol_name.name = name;
 	symbol_name.hashed = 0;
+	symbol_name.unversioned = NULL;
 
 	return lookup_in_object_hashed(object, &symbol_name, required_version);
+}
+
+/*
+ * Looks a name up in one object for a reference that is being bound.
+ *
+ * The version a reference carries tells apart the definitions of an object
+ * that has versions.  A definition without a version serves every reference,
+ * so that a program or a preloaded object replaces a library's function; the
+ * definition of the version itself comes first in the same object.  Only an
+ * object loaded at startup replaces one this way: the names of an object
+ * dlopen() brought in are not meant for the libraries loaded after it.
+ */
+static Elf_Sym *
+lookup_for_reference(
+	struct rtld_object *object,
+	struct rtld_symbol_name *symbol_name,
+	const char *required_version)
+{
+	Elf_Sym *symbol;
+
+	/* Looks for the version, noting a definition without one on the way. */
+	symbol_name->unversioned = NULL;
+	symbol = lookup_in_object_hashed(object, symbol_name, required_version);
+	if (symbol != NULL)
+		return symbol;
+
+	/* Leaves the reference to the objects after this one. */
+	if (!object->startup)
+		return NULL;
+
+	/* Takes the definition without a version, if there was one. */
+	return symbol_name->unversioned;
 }
 
 /*
@@ -6339,8 +6402,7 @@ lookup_in_object_hashed(
 		/* Checks the current index. */
 		if (index >= object->symbol_count)
 			rtld_fatal("corrupt symbol hash chain");
-		symbol = match_symbol(object, index, symbol_name->name,
-				      required_version);
+		symbol = match_symbol(object, index, symbol_name, required_version);
 
 		/* Handles the symbol availability. */
 		if (symbol != NULL)
@@ -6401,8 +6463,7 @@ lookup_gnu_hash(
 
 		/* Handles the chain hash condition. */
 		if ((chain_hash | 1U) == (hash | 1U)) {
-			symbol = match_symbol(object, index, symbol_name->name,
-					      required_version);
+			symbol = match_symbol(object, index, symbol_name, required_version);
 
 			/* Handles the symbol availability. */
 			if (symbol != NULL)
@@ -6447,7 +6508,7 @@ static Elf_Sym *
 match_symbol(
 	struct rtld_object *object,
 	uint32_t index,
-	const char *name,
+	struct rtld_symbol_name *wanted,
 	const char *required_version)
 {
 	Elf_Sym *symbol;
@@ -6466,16 +6527,22 @@ match_symbol(
 	binding = ELF_ST_BIND(symbol->st_info);
 	visibility = ELF_ST_VISIBILITY(symbol->st_other);
 
-	/* Handles a failed rtld strcmp operation. */
-	if (symbol->st_shndx != SHN_UNDEF &&
-	    (binding == STB_GLOBAL || binding == STB_WEAK) &&
-	    visibility != STV_HIDDEN && rtld_strcmp(symbol_name, name) == 0 &&
-	    symbol_version_matches(object, index, required_version))
+	/* Passes over what is not a definition of the name for other objects. */
+	if (symbol->st_shndx == SHN_UNDEF ||
+	    (binding != STB_GLOBAL && binding != STB_WEAK) ||
+	    visibility == STV_HIDDEN || rtld_strcmp(symbol_name, wanted->name) != 0)
+		return NULL;
 
-		/* Returns the computed result. */
+	/* The definition of the version, or the default one when none is asked for. */
+	if (symbol_version_matches(object, index, required_version))
 		return symbol;
 
-	/* Reports that no result is available. */
+	/* Notes the first definition without a version, for lookup_for_reference(). */
+	if (required_version != NULL && wanted->unversioned == NULL &&
+	    (object->versym == NULL || object->versym[index] <= VER_NDX_GLOBAL))
+		wanted->unversioned = symbol;
+
+	/* Not the definition asked for. */
 	return NULL;
 }
 
@@ -6651,6 +6718,7 @@ resolve_tls_symbol(
 	uint32_t index,
 	struct rtld_object **owner)
 {
+	struct rtld_symbol_name symbol_name;
 	struct rtld_object *candidate;
 	Elf_Sym *symbol;
 	const char *name, *version;
@@ -6674,7 +6742,10 @@ resolve_tls_symbol(
 	}
 	name = object->strtab + symbol->st_name;
 	version = relocation_version_name(object, index);
-	symbol = lookup_in_object_version(main_object, name, version);
+	symbol_name.name = name;
+	symbol_name.hashed = 0;
+	symbol_name.unversioned = NULL;
+	symbol = lookup_for_reference(main_object, &symbol_name, version);
 
 	/* Handles the symbol availability. */
 	if (symbol != NULL) {
@@ -6691,7 +6762,7 @@ resolve_tls_symbol(
 		if (!candidate->active || candidate->unloading ||
 		    candidate == main_object || candidate == interpreter_object)
 			continue;
-		symbol = lookup_in_object_version(candidate, name, version);
+		symbol = lookup_for_reference(candidate, &symbol_name, version);
 
 		/* Handles the symbol availability. */
 		if (symbol != NULL) {
@@ -7208,7 +7279,15 @@ lookup_global_optional(
 	return 0;
 }
 
-/* Supports the lookup handle graph operation. */
+/*
+ * Looks a name up in the object of a handle and in the objects it needs.
+ *
+ * POSIX asks dlsym() for dependency order, which is breadth first: the object,
+ * the libraries it names, and then the ones those name in turn.  Each object is
+ * searched when the walk reaches it and then puts what it names at the end, once
+ * however many objects name it.  The caller holds the loader lock and has
+ * started a new walk with lookup_generation_next().
+ */
 static uintptr_t
 lookup_handle_graph(
 	struct rtld_object *object,
@@ -7216,44 +7295,49 @@ lookup_handle_graph(
 	const char *version,
 	int *found)
 {
-	uintptr_t function_result;
-	uintptr_t value;
+	struct rtld_symbol_name symbol_name;
+	struct rtld_object *current;
+	struct rtld_object *needed;
+	struct rtld_object *last;
+	uintptr_t address;
 	Elf_Sym *symbol;
 	unsigned i;
 
-	/* Checks the current object. */
-	if (object == NULL || !object->active || object->unloading)
+	symbol_name.name = name;
+	symbol_name.hashed = 0;
+	symbol_name.unversioned = NULL;
 
-		/* Reports successful completion. */
-		return 0;
-
-	/* Visits each object once in this walk (WS140 D5). */
-	if (object->lookup_mark == lookup_generation)
-		return 0;
+	/* The walk holds the object of the handle alone at first. */
 	object->lookup_mark = lookup_generation;
-	symbol = lookup_in_object_version(object, name, version);
+	object->lookup_next = NULL;
+	last = object;
 
-	/* Handles the symbol availability. */
-	if (symbol != NULL) {
-		*found = 1;
-		/* Obtains the symbol value result. */
-		function_result = symbol_value(object, symbol);
+	/* Takes each object of the walk, those added by the loop included. */
+	for (current = object; current != NULL; current = current->lookup_next) {
+		/* Stops at the first definition. */
+		symbol = lookup_in_object_hashed(current, &symbol_name, version);
+		if (symbol != NULL) {
+			*found = 1;
+			address = symbol_value(current, symbol);
+			return address;
+		}
 
-		/* Returns the computed result. */
-		return function_result;
+		/* Adds the libraries it names, in the order it names them. */
+		for (i = 0; i < current->needed_count; i++) {
+			/* Passes over one that is in the walk already, or on its way out. */
+			needed = current->needed[i];
+			if (!needed->active || needed->unloading || needed->lookup_mark == lookup_generation)
+				continue;
+
+			/* Puts it after the last one. */
+			needed->lookup_mark = lookup_generation;
+			needed->lookup_next = NULL;
+			last->lookup_next = needed;
+			last = needed;
+		}
 	}
 
-	/* Process each remaining element. */
-	for (i = 0; i < object->needed_count; i++) {
-		value = lookup_handle_graph(object->needed[i], name,
-				      version, found);
-
-		/* Handles the found condition. */
-		if (*found)
-			return value;
-	}
-
-	/* Reports successful completion. */
+	/* None of them defines the name. */
 	return 0;
 }
 

@@ -44,7 +44,11 @@ hal_task_get_user_gpregs(
 	registers->ebp = frame->regs.ebp;
 	registers->esp = frame->user_esp;
 	registers->eip = frame->eip;
-	registers->eflags = frame->eflags;
+
+	/* Shows only a trap flag the program set itself, not a tracer's step. */
+	registers->eflags = i386_task_program_flags(task, frame->eflags);
+
+	/* Reports the segment selectors the frame returns with. */
 	registers->cs = frame->cs;
 	registers->ss = frame->user_ss;
 	registers->ds = frame->regs.ds;
@@ -164,6 +168,7 @@ hal_task_set_single_step(
 {
 	struct task_info *task;
 	struct interrupt_frame *frame;
+	uint32_t flags;
 
 	if (handle == NULL)
 		return HAL_ERR_INVALID;
@@ -172,11 +177,19 @@ hal_task_set_single_step(
 	if (frame == NULL)
 		return HAL_ERR_STATE;
 
-	if (enable)
-		frame->eflags |= 0x100U;
-	else
-		frame->eflags &= ~0x100U;
+	/* Takes the program's own trap flag while the old mark still tells it from a step's. */
+	flags = i386_task_program_flags(task, frame->eflags);
 
+	/* Records the request on the task. */
+	if (enable)
+		task->single_step = 1;
+	else
+		task->single_step = 0;
+
+	/* Gives the live frame the trap flag the program or the step asks for. */
+	i386_task_set_program_trap(task, frame, (flags & EFLAGS_TF) != 0U);
+
+	/* Succeeded. */
 	return HAL_OK;
 }
 
@@ -198,8 +211,50 @@ hal_task_get_single_step(
 	if (frame == NULL)
 		return HAL_ERR_STATE;
 
-	*enable = (frame->eflags & 0x100U) != 0;
+	/* Reports what was asked for, not the program's own trap flag. */
+	*enable = task->single_step;
+
+	/* Succeeded. */
 	return HAL_OK;
+}
+
+/*
+ * Gives the flags the program of a task sees, from the flags of its live frame.
+ */
+uint32_t
+i386_task_program_flags(
+	const struct task_info *task,
+	uint32_t flags)
+{
+	/* A trap flag that only a tracer's step set is not the program's. */
+	if (task->single_step != 0 && task->program_trap == 0)
+		return flags & ~(uint32_t)EFLAGS_TF;
+
+	/* Otherwise the flags are the program's own. */
+	return flags;
+}
+
+/*
+ * Records whether the program has the trap flag set, and sets it in the live
+ * frame while either the program or a tracer's step asks for it.
+ */
+void
+i386_task_set_program_trap(
+	struct task_info *task,
+	struct interrupt_frame *frame,
+	int trap)
+{
+	/* Keeps the program's trap flag apart from the one a step adds. */
+	if (trap != 0)
+		task->program_trap = 1;
+	else
+		task->program_trap = 0;
+
+	/* A step asked for by a tracer and the program's own trap flag both need it set. */
+	if (task->single_step != 0 || task->program_trap != 0)
+		frame->eflags |= (uint32_t)EFLAGS_TF;
+	else
+		frame->eflags &= ~(uint32_t)EFLAGS_TF;
 }
 
 /*

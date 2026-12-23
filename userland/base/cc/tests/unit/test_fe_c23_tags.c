@@ -49,6 +49,7 @@ static void test_tag_compatible_across_scopes(void);
 static void test_tag_self_reference(void);
 static void test_enum_regression_c17(void);
 static void test_enum_packed(void);
+static void test_enum_underlying_before_c23(void);
 
 /*
  * Makes the preprocessor and the front end of a unit follow standard.
@@ -425,8 +426,8 @@ test_enum_fixed_forward(void)
 	/* EXAMPLE 5: the declaration with the enum type specifier and a member's colon is an error. */
 	check_errors("struct s1 { int x; enum e : int : 1; int y; };\n", FE_STD_C23, 1);
 
-	/* Before C23 a colon is never an enum type specifier. */
-	check_some_error("enum E : int { A };\n", FE_STD_C17);
+	/* Before C23 a colon and a type are an enum type specifier too, as GCC and Clang read them. */
+	check_errors("enum E : int { A };\n", FE_STD_C17, 0);
 
 	/* An enumeration of an inner scope with the tag of an outer one is a new type, whatever the outer one is. */
 	check_run("enum E { A };\nint main(void) { enum E : int { B = 7 }; return B; }\n", 7);
@@ -476,6 +477,10 @@ test_enum_bool_underlying(void)
 static void
 test_enum_beyond_int(void)
 {
+	struct fe_test_unit unit;
+	unsigned long errors;
+	int status;
+
 	/* 0x80000000 is an unsigned int; every value is non-negative and fits unsigned int. */
 	check_run("enum U { a = 0x80000000 };\nint main(void) { return _Generic((enum U)0, unsigned int: 1, default: 2); }\n", 1);
 	check_run("enum U { a = 0x80000000 };\nint main(void) { return _Generic(a, unsigned int: 1, default: 2); }\n", 1);
@@ -505,6 +510,21 @@ test_enum_beyond_int(void)
 
 	/* The step past the greatest unsigned long long has no type either. */
 	check_errors("enum O { big = 18446744073709551615ull, over };\n", FE_STD_C23, 1);
+
+	/* The step past the largest long takes unsigned long, as GCC does, silently unless -pedantic asks. */
+	check_run("enum W { big = 9223372036854775807L, next };\nint main(void) { return (next == 9223372036854775808ull) * 100 + (int)sizeof(enum W) * 10 + _Generic((enum W)0 + 1, unsigned long: 5, default: 0); }\n", 185);
+	check_warnings("enum W { big = 9223372036854775807L, next };\n", FE_STD_C23, 0, 0);
+	check_errors("enum W { n = -1, big = 9223372036854775807L, next };\n", FE_STD_C23, 1);
+	status = fe_test_open(&unit, "x86_64", "enum W { big = 9223372036854775807L, next };\n", FE_TEST_NO_CODEGEN | FE_TEST_PEDANTIC);
+	CHECK_I64(status, 0);
+	if (status == 0) {
+		use_standard(&unit, FE_STD_C23);
+		fe_test_parse(&unit);
+		errors = fe_test_error_count(&unit);
+		CHECK_U64(errors, 0);
+		CHECK_U64(unit.diag.warning_count, 1);
+		fe_test_close(&unit);
+	}
 
 	/* C17: a value outside int is an error. */
 	check_errors("enum U { a = 0x80000000 };\n", FE_STD_C17, 1);
@@ -800,6 +820,74 @@ test_enum_regression_c17(void)
 }
 
 /*
+ * Checks enumerations with a fixed underlying type in the revisions before C23,
+ * where they are an extension with the meaning of C23.
+ *
+ * Procedure referenced: [C23] 6.7.3.3 and 6.7.3.4p6; GCC 14 and Clang 19 read
+ * the type specifier in every revision.
+ */
+static void
+test_enum_underlying_before_c23(void)
+{
+	static const enum fe_standard standards[3] = { FE_STD_C89, FE_STD_C17, FE_STD_C23 };
+	enum fe_standard standard;
+	struct fe_test_unit unit;
+	unsigned long errors;
+	unsigned index;
+	int status;
+
+	for (index = 0; index < 3; index++) {
+		standard = standards[index];
+
+		/* The enumeration has the size of its underlying type, and its constants have the enumerated type. */
+		check_run_std("enum E : unsigned char { A = 1 };\nint main(void) { return (int)sizeof(A) * 10 + (int)sizeof(enum E); }\n", standard, 11);
+		if (standard != FE_STD_C89)
+			check_run_std("enum E : unsigned char { A = 1 };\nint main(void) { return _Generic(A, enum E: 1, default: 2); }\n", standard, 1);
+		check_run_std("enum E : unsigned int { A = 0xffffffffu };\nint main(void) { return A == 0xffffffffu && A > 0; }\n", standard, 1);
+
+		/* A declaration without a list may precede and follow the definition. */
+		check_run_std("enum E : int;\nenum E : int { A = 7 };\nenum E : int;\nint main(void) { return A; }\n", standard, 7);
+		check_errors("enum E : long long { A = 0x7fffffffffLL };\n", standard, 0);
+
+		/* The values have to be representable, and the type has to be the same every time. */
+		check_errors("enum E : unsigned char { A = 255, B };\n", standard, 1);
+		check_errors("enum E : unsigned char { A = 256 };\n", standard, 1);
+		check_some_error("enum E { A };\nenum E : int;\n", standard);
+		check_some_error("enum E : int;\nenum E { A };\n", standard);
+		check_some_error("enum E : int x;\n", standard);
+
+		/* A colon that no type follows is a bit-field's. */
+		check_errors("struct s { enum { A } : 4; int b; };\n", standard, 0);
+		check_errors("enum E { B = 3 };\nstruct t { enum E : 4; int x; };\n", standard, 0);
+	}
+
+	/* A second list for a fixed enumeration is compared from C23 on; before it, it redefines the tag. */
+	check_errors("enum E : int { A };\nenum E : int { A };\n", FE_STD_C23, 0);
+	check_some_error("enum E : int { A };\nenum E : int { A };\n", FE_STD_C17);
+
+	/* -pedantic reports the type specifier before C23 and not in C23. */
+	for (index = 0; index < 3; index++) {
+		standard = standards[index];
+		status = fe_test_open(&unit, "x86_64", "enum E : int { A };\n", FE_TEST_NO_CODEGEN);
+		CHECK_I64(status, 0);
+		if (status != 0)
+			continue;
+
+		use_standard(&unit, standard);
+		unit.options.pedantic = 1;
+		fe_test_parse(&unit);
+		errors = fe_test_error_count(&unit);
+		CHECK_U64(errors, 0);
+		if (standard == FE_STD_C23)
+			CHECK_U64(unit.diag.warning_count, 0);
+		else
+			CHECK_U64(unit.diag.warning_count, 1);
+
+		fe_test_close(&unit);
+	}
+}
+
+/*
  * Checks the packed attribute on an enumeration, before C23 and in C23.
  *
  * Expectations: the packed attribute of GCC on an enumerated type (the
@@ -879,6 +967,7 @@ main(void)
 	test_tag_self_reference();
 	test_enum_regression_c17();
 	test_enum_packed();
+	test_enum_underlying_before_c23();
 
 	/* Prints the summary line the test runner reads. */
 	status = check_report("test_fe_c23_tags");

@@ -27,6 +27,7 @@
 /* The loader's client of the calling thread when it is not the loader's own (page_set_thread_client): NULL on the thread that made the loader. */
 static PORTABLE_THREAD_LOCAL struct net_loader_client *network_thread_client;
 
+static int network_script_nosniff(struct page *page, struct bind_window *window, int kind, struct net_response *response);
 static void page_resource_describe(struct bind_resource_timing *resource, char *type, size_t type_size, const char *location, int status, const char *mime, size_t mime_length, size_t body_length, const struct net_timing *timing);
 
 /*
@@ -56,16 +57,21 @@ page_fetch_now(
 	struct wb_buffer *content_type,
 	int *status)
 {
-	return page_window_fetch_now(page, NULL, href, kind, bytes, final_url, content_type, status);
+	return page_window_fetch_now(page, NULL, href, kind, NULL, bytes, final_url, content_type, status);
 }
 
-/* The same for the document of window (NULL: the page's own), which makes the request. */
+/*
+ * The same for the document of window (NULL: the page's own), which makes the request.  rules (NULL or empty: none)
+ * are what each redirect of an http or https fetch is asked of; a refused one is EPERM, and final_url gets the URL
+ * it was going to.
+ */
 int
 page_window_fetch_now(
 	struct page *page,
 	struct bind_window *window,
 	const char *href,
 	int kind,
+	const char *rules,
 	struct wb_buffer *bytes,
 	struct wb_buffer *final_url,
 	struct wb_buffer *content_type,
@@ -75,6 +81,8 @@ page_window_fetch_now(
 	struct net_send send;
 	struct wb_buffer location;
 	int remote;
+	int ruled;
+	int failed;
 	int error;
 
 	/* A page with no base resolves nothing. */
@@ -91,11 +99,12 @@ page_window_fetch_now(
 		return error;
 	}
 
-	/* Whether the loader takes the location. */
+	/* Whether the loader takes the location, and whether its redirects are asked of rules. */
 	remote = net_loader_takes(wb_buffer_string(&location));
+	ruled = remote && rules != NULL && rules[0] != '\0';
 
-	/* Without the loader, or a local or data resource: read at once. */
-	if (page->loader == NULL || !remote) {
+	/* Without the loader and no rules, or a local or data resource: read at once. */
+	if (!remote || (page->loader == NULL && !ruled)) {
 		/* As a URL (a path would turn a file: URL of a web page into the web's), read against the document's location for what it may read. */
 		wb_buffer_clear(&location);
 		error = page_resolve_href_url(page, href, &location);
@@ -115,6 +124,8 @@ page_window_fetch_now(
 				}
 				if (error == 0 && status != NULL)
 					*status = response.status;
+				if (error == 0)
+					error = network_script_nosniff(page, window, kind, &response);
 				net_response_release(&response);
 			}
 		} else if (error == 0) {
@@ -128,17 +139,32 @@ page_window_fetch_now(
 		return error;
 	}
 
-	/* Through the loader, waited for. */
+	/* Through the loader, waited for, or at once from this thread for rules without one. */
 	if (page->loader != NULL) {
 		memset(&send, 0, sizeof(send));
 		page_window_cookie_send(page, window, &send);
+		if (ruled) {
+			send.hop_check = bind_csp_hop_refused;
+			send.hop_rules = rules;
+		}
 		error = page_send_response_now(page, wb_buffer_string(&location), kind, &send, &response);
 	} else {
-		error = page_fetch_response_now(page, wb_buffer_string(&location), kind, &response);
+		net_http_set_kind(kind);
+		error = net_http_fetch_ruled(page_cookies(page), wb_buffer_string(&location), bind_csp_hop_refused, rules, &response);
+		net_http_set_kind(NET_FETCH_DOCUMENT);
 	}
 	wb_buffer_release(&location);
-	if (error != 0)
+	if (error != 0) {
+		/* A redirect the rules refused leaves the URL it was going to. */
+		if (error == EPERM && final_url != NULL) {
+			wb_buffer_clear(final_url);
+			failed = wb_buffer_append(final_url, response.url.data, response.url.length);
+			if (failed != 0)
+				error = failed;
+		}
+		net_response_release(&response);
 		return error;
+	}
 
 	/* The body and the final URL, then the response goes. */
 	error = wb_buffer_append(bytes, response.body.data, response.body.length);
@@ -152,6 +178,8 @@ page_window_fetch_now(
 	}
 	if (error == 0 && status != NULL)
 		*status = response.status;
+	if (error == 0)
+		error = network_script_nosniff(page, window, kind, &response);
 
 	/* Gives the response back. */
 	net_response_release(&response);
@@ -185,7 +213,9 @@ page_fetch_response_now(
  * headers and body of send (NULL: a plain GET) and waits for it, filling a
  * response as page_fetch_response_now does.  A page without a loader sends
  * it at once from this thread; a location the loader does not take is read
- * only for a plain GET (ENOTSUP otherwise).  Returns 0 or an errno value.
+ * only for a plain GET (ENOTSUP otherwise).  When the send's rules refused a
+ * redirect (EPERM), the response's URL is the one it was going to.  Returns
+ * 0 or an errno value.
  */
 int
 page_send_response_now(
@@ -197,10 +227,12 @@ page_send_response_now(
 {
 	struct net_request *request;
 	struct net_loader_client *client;
+	const char *stopped;
 	int method_order;
 	int leaving;
 	int plain;
 	int remote;
+	int failed;
 	int error;
 
 	/* A page that is closing, and any page of the agent of one that leaves it for good, makes no synchronous request: it fails at once. */
@@ -249,11 +281,18 @@ page_send_response_now(
 		return error;
 	error = net_request_wait(request);
 
-	/* Its response (or only the reason of its failure), then the request goes. */
-	if (error == 0)
+	/* Its response (or only the reason of its failure, and the URL the rules stopped), then the request goes. */
+	if (error == 0) {
 		net_request_take_response(request, response);
-	else
+	} else {
 		snprintf(response->reason, sizeof(response->reason), "%s", net_request_reason(request));
+		stopped = net_request_stopped(request);
+		if (error == EPERM && stopped != NULL) {
+			failed = wb_buffer_append_string(&response->url, stopped);
+			if (failed != 0)
+				error = failed;
+		}
+	}
 	net_request_release(request);
 	if (error != 0)
 		return error;
@@ -527,6 +566,46 @@ page_net_fetch(
 		return error;
 
 	/* Succeeded: the request runs. */
+	return 0;
+}
+
+/*
+ * Makes send post a form's submission: the method, the body (none for NULL),
+ * its Content-Type (NULL or "": none) as a header line kept in headers, the
+ * origin it was started from, no kept response and one attempt only.  send
+ * points into headers, body and origin, which last until the request is made.
+ * Returns 0 or ENOMEM.
+ */
+int
+page_post_fill(
+	struct net_send *send,
+	struct wb_buffer *headers,
+	const char *content_type,
+	const unsigned char *body,
+	size_t body_length,
+	const char *origin)
+{
+	static const unsigned char none[1] = { 0 };
+	int error;
+
+	send->method = "POST";
+	send->body = body != NULL ? body : none;
+	send->body_length = body != NULL ? body_length : 0U;
+	send->origin = origin;
+
+	/* It goes to the server, never to a kept response, and reaches it at most once: it is not sent again when a connection is lost. */
+	send->cache = NET_CACHE_NO_CACHE;
+	send->once = 1;
+
+	/* The body's type, as a header line. */
+	if (content_type == NULL || content_type[0] == '\0')
+		return 0;
+	error = wb_buffer_printf(headers, "Content-Type: %s\r\n", content_type);
+	if (error != 0)
+		return error;
+	send->headers = wb_buffer_string(headers);
+
+	/* Succeeded: the request posts. */
 	return 0;
 }
 
@@ -1160,4 +1239,33 @@ page_resource_timing_sync(
 	timing.finished_us = wb_stats_now_us();
 	timing.protocol = 1;
 	page_resource_timing(page, initiator, location, final_url, status, headers, headers_length, mime, mime_length, body_length, &timing, blocking);
+}
+
+/*
+ * Refuses (EACCES, said on the console) an ok response of a classic script that forbids sniffing its type and is not a
+ * JavaScript one; any other response passes.  window is the document's that asks (NULL: the page's own).
+ */
+static int
+network_script_nosniff(
+	struct page *page,
+	struct bind_window *window,
+	int kind,
+	struct net_response *response)
+{
+	int refused;
+
+	/* Only an ok response of a classic script is judged. */
+	if (kind != NET_FETCH_SCRIPT || response->status < 200 || response->status > 299)
+		return 0;
+
+	/* The console of the asking document says why. */
+	if (window == NULL)
+		window = page->window;
+	refused = page_nosniff_judge(window, kind, wb_buffer_string(&response->url), wb_buffer_string(&response->content_type),
+	    response->content_type.length, (const char *)response->headers.data, response->headers.length);
+	if (refused)
+		return EACCES;
+
+	/* Succeeded: the response may run. */
+	return 0;
 }

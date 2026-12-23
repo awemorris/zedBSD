@@ -17,6 +17,7 @@
 #include "base/thread.h"
 #include "base/os-time.h"
 #include "base/unicode.h"
+#include "svg/svg-values.h"
 #include "userland/desktop/portable.h"
 
 #include <assert.h>
@@ -1104,15 +1105,20 @@ static const struct cascade_hint_keyword cascade_clear[] = {
 	{ NULL, NULL }
 };
 
-/* An SVG presentation attribute: its name (the property it sets), the name's length, and whether a bare number is in pixels. */
+/* How the bare numbers of an SVG presentation attribute are read: as the CSS parser reads them, as one length in pixels, or as transform-origin's lengths in pixels. */
+#define CASCADE_SVG_VALUE	0
+#define CASCADE_SVG_LENGTH	1
+#define CASCADE_SVG_ORIGIN	2
+
+/* An SVG presentation attribute: its name (the property it sets), the name's length, and how its numbers are read. */
 struct cascade_svg_hint {
 	const char *name;
 	size_t length;
-	int svg_length;
+	int numbers;
 };
 
 /* The SVG presentation attributes, in the order their declarations are made. */
-#define CASCADE_SVG_HINT(name, svg_length) { name, sizeof(name) - 1U, svg_length }
+#define CASCADE_SVG_HINT(name, numbers) { name, sizeof(name) - 1U, numbers }
 static const struct cascade_svg_hint cascade_svg_hints[] = {
 	CASCADE_SVG_HINT("fill", 0), CASCADE_SVG_HINT("stroke", 0), CASCADE_SVG_HINT("color", 0), CASCADE_SVG_HINT("opacity", 0),
 	CASCADE_SVG_HINT("font-size", 1), CASCADE_SVG_HINT("font-weight", 0), CASCADE_SVG_HINT("font-family", 0),
@@ -1121,7 +1127,7 @@ static const struct cascade_svg_hint cascade_svg_hints[] = {
 	CASCADE_SVG_HINT("stroke-miterlimit", 0), CASCADE_SVG_HINT("fill-rule", 0), CASCADE_SVG_HINT("text-anchor", 0),
 	CASCADE_SVG_HINT("dominant-baseline", 0), CASCADE_SVG_HINT("stop-color", 0), CASCADE_SVG_HINT("stop-opacity", 0),
 	CASCADE_SVG_HINT("flood-color", 0), CASCADE_SVG_HINT("flood-opacity", 0), CASCADE_SVG_HINT("lighting-color", 0),
-	CASCADE_SVG_HINT("overflow", 0)
+	CASCADE_SVG_HINT("overflow", 0), CASCADE_SVG_HINT("transform-origin", CASCADE_SVG_ORIGIN)
 };
 #define CASCADE_SVG_HINT_COUNT (sizeof(cascade_svg_hints) / sizeof(cascade_svg_hints[0]))
 
@@ -1148,9 +1154,14 @@ static int cascade_svg_default(struct css_engine *engine, const struct dom_eleme
 static int cascade_presentational(struct css_engine *engine, struct dom_element *element, struct wb_vector *matches, struct wb_arena *scratch);
 static int cascade_hint_ascii(struct wb_units *units, const char *text);
 static int cascade_hint_length(struct wb_units *units, const char *property, const struct vm_string *value);
+static int cascade_hint_svg_transform(struct wb_units *units, const struct vm_string *value);
+static int cascade_svg_transform_has_units(const char *text);
 static int cascade_hint_color(struct wb_units *units, const char *property, const struct vm_string *value);
 static int cascade_hint_value(struct wb_units *units, const char *property, const struct vm_string *value);
 static int cascade_hint_svg_length(struct wb_units *units, const char *property, const struct vm_string *value);
+static int cascade_hint_svg_origin(struct wb_units *units, const struct vm_string *value);
+static int cascade_hint_white(uint16_t unit);
+static int cascade_hint_bare_number(const struct vm_string *value, size_t start, size_t end);
 static int cascade_svg_hint_of(const struct vm_string *name);
 static int cascade_hint_add(struct css_engine *engine, struct wb_arena *scratch, const struct wb_units *units, struct wb_vector *matches);
 static int cascade_hint_parse(struct css_engine *engine, struct wb_arena *scratch, enum cascade_hint_kind kind, const uint16_t *text, size_t length, const struct css_declaration **declarations, size_t *count);
@@ -1250,6 +1261,8 @@ static int cascade_pseudo_boxes(const struct css_style *style, int root);
 static int cascade_pseudo_moves(const struct css_engine *engine, int pseudo);
 static int cascade_style_boxless(const struct dom_element *element, const struct css_style *kept, const struct css_style *style);
 static int cascade_svg_drawn(const struct dom_element *element);
+static int cascade_svg_foreign_moved(const struct dom_element *element, const struct css_style *kept, const struct css_style *style);
+static int cascade_holds_foreign(const struct dom_node *node, unsigned depth);
 static int cascade_img_shown(const struct dom_element *element, const struct css_style *kept, const struct css_style *style, int root, int pseudo_takes);
 static int cascade_svg_use(const struct dom_element *element);
 static unsigned cascade_change_scope(struct css_engine *engine, struct dom_element *element, int kind, const struct vm_string *attribute, struct dom_node *child, const struct vm_string *old_value);
@@ -3528,6 +3541,8 @@ css_engine_commit(
 					paint_only = engine->painted != NULL &&
 					    (css_style_paint_only(cached->style, style, cascade_element_root(element), pseudo_takes) || cascade_svg_drawn(element) ||
 					    cascade_img_shown(element, cached->style, style, cascade_element_root(element), pseudo_takes));
+					if (paint_only && cascade_svg_foreign_moved(element, cached->style, style))
+						paint_only = 0;
 					if (paint_only)
 						outcome = CASCADE_LOG_PAINTED;
 					if (engine->restyling != NULL) {
@@ -4319,6 +4334,8 @@ css_style_paint_only(
 	memcpy(mixed.radius, kept->radius, sizeof(mixed.radius));
 	mixed.text_decoration_color = kept->text_decoration_color;
 	mixed.text_decoration_current_color = kept->text_decoration_current_color;
+	mixed.text_emphasis_color = kept->text_emphasis_color;
+	mixed.text_emphasis_current_color = kept->text_emphasis_current_color;
 	mixed.text_fill_color = kept->text_fill_color;
 	mixed.text_fill_set = kept->text_fill_set;
 	mixed.text_stroke_color = kept->text_stroke_color;
@@ -4579,8 +4596,8 @@ css_style_svg_paint_same(
 
 /*
  * Tells whether two styles have the same transform: the functions of
- * transform (by what they are: each copy has its own), its origin, and the
- * individual transform properties.
+ * transform (by what they are: each copy has its own), its origin and
+ * transform-box, and the individual transform properties.
  */
 int
 css_style_transform_same(
@@ -4595,7 +4612,9 @@ css_style_transform_same(
 	    memcmp(kept->transform_ops, style->transform_ops, (size_t)kept->transform_op_count * sizeof(*kept->transform_ops)) != 0))
 		return 0;
 
-	/* The origin and the individual properties. */
+	/* The reference box, the origin and the individual properties. */
+	if (kept->transform_box != style->transform_box)
+		return 0;
 	if (kept->transform_set != style->transform_set || kept->transform_own != style->transform_own)
 		return 0;
 	if (memcmp(kept->transform_origin, style->transform_origin, sizeof(kept->transform_origin)) != 0 ||
@@ -4671,6 +4690,52 @@ cascade_svg_drawn(
 			return 0;
 		if (node->type == DOM_ELEMENT && ((const struct dom_element *)node)->ns == DOM_NS_SVG)
 			return ((const struct dom_element *)node)->tag != DOM_TAG_FOREIGNOBJECT;
+	}
+	return 0;
+}
+
+/*
+ * Tells whether a new style of an element drawn in an inline svg's picture moves or hides the boxes of the
+ * foreignObjects in it: its transform or its display changed and it holds one.  The svg's box is made again then.
+ */
+static int
+cascade_svg_foreign_moved(
+	const struct dom_element *element,
+	const struct css_style *kept,
+	const struct css_style *style)
+{
+	int same;
+
+	/* Only an SVG element with no box of its own. */
+	if (element->ns != DOM_NS_SVG || !element->node.document->svg_foreign_seen || !cascade_svg_drawn(element))
+		return 0;
+
+	/* What places the boxes below it. */
+	same = css_style_transform_same(kept, style);
+	if (same && kept->display == style->display)
+		return 0;
+	return cascade_holds_foreign(&element->node, 0U);
+}
+
+/* Tells whether a node's subtree has a foreignObject of the SVG namespace (too deep a tree says no). */
+static int
+cascade_holds_foreign(
+	const struct dom_node *node,
+	unsigned depth)
+{
+	const struct dom_node *child;
+	const struct dom_element *element;
+
+	if (depth > CASCADE_BOXLESS_DEPTH)
+		return 0;
+	for (child = node->first_child; child != NULL; child = child->next) {
+		if (child->type != DOM_ELEMENT)
+			continue;
+		element = (const struct dom_element *)child;
+		if (element->ns == DOM_NS_SVG && element->tag == DOM_TAG_FOREIGNOBJECT)
+			return 1;
+		if (cascade_holds_foreign(child, depth + 1U))
+			return 1;
 	}
 	return 0;
 }
@@ -5819,6 +5884,13 @@ cascade_compute(
 		style->ruby_position = parent->ruby_position;
 		style->ruby_align = parent->ruby_align;
 		style->ruby_overhang = parent->ruby_overhang;
+		style->text_emphasis_mark = parent->text_emphasis_mark;
+		style->text_emphasis_open = parent->text_emphasis_open;
+		style->text_emphasis_text = parent->text_emphasis_text;
+		style->text_emphasis_color = parent->text_emphasis_color;
+		style->text_emphasis_current_color = parent->text_emphasis_current_color;
+		style->text_emphasis_under = parent->text_emphasis_under;
+		style->text_emphasis_left = parent->text_emphasis_left;
 		style->white_space = parent->white_space;
 		style->text_transform = parent->text_transform;
 		style->word_break = parent->word_break;
@@ -6738,6 +6810,7 @@ css_initial_style(
 	style->column_rule_style = CSS_BORDER_NONE;
 	style->column_rule_color = CSS_CURRENT_COLOR;
 	style->text_decoration_current_color = 1;
+	style->text_emphasis_current_color = 1;
 }
 
 /*
@@ -7724,12 +7797,13 @@ cascade_directionality(
 }
 
 /*
- * Adds the user agent's declaration for an svg that is not the document's
- * root: its overflow is hidden, so it draws nothing outside its viewport,
- * and as a flex or grid item it has no automatic minimum.
+ * Adds the user agent's declarations of an SVG element: an svg element that
+ * is not the root clips to its viewport, and every SVG element but an
+ * outermost svg (one with no SVG element around it, or in a foreignObject)
+ * has its transform-origin at the origin of its user space.
  *
  * The user agent's sheet holds the rules of the HTML namespace only and is
- * not matched with an SVG element, which gets its rule here.
+ * not matched with an SVG element, which gets its rules here.
  * https://www.w3.org/TR/SVG2/styling.html#UAStyleSheet
  */
 static int
@@ -7740,35 +7814,51 @@ cascade_svg_default(
 	struct wb_arena *scratch)
 {
 	const struct css_declaration *declarations;
+	const struct dom_element *parent;
 	struct wb_units units;
 	size_t count;
+	int outermost;
+	int clips;
 	int error;
 
-	/* Only an svg element, and not the root, whose overflow is the viewport's. */
-	if (element->ns != DOM_NS_SVG || element->tag != DOM_TAG_SVG)
-		return 0;
-	if (element->node.parent != NULL && element->node.parent->type == DOM_DOCUMENT)
+	/* Only an SVG element has these rules. */
+	if (element->ns != DOM_NS_SVG)
 		return 0;
 
-	/* Its declaration, parsed once for the engine. */
+	/* An outermost svg is one no SVG element holds, but a foreignObject's HTML. */
+	parent = NULL;
+	if (element->node.parent != NULL && element->node.parent->type == DOM_ELEMENT)
+		parent = (const struct dom_element *)element->node.parent;
+	outermost = element->tag == DOM_TAG_SVG && (parent == NULL || parent->ns != DOM_NS_SVG || parent->tag == DOM_TAG_FOREIGNOBJECT);
+
+	/* The root's overflow is the viewport's, so it keeps its own. */
+	clips = element->tag == DOM_TAG_SVG && !cascade_element_root(element);
+	if (outermost && !clips)
+		return 0;
+
+	/* Its declarations, parsed once for the engine. */
 	wb_units_init(&units);
-	error = cascade_hint_ascii(&units, "overflow:hidden;");
+	error = 0;
+	if (clips)
+		error = cascade_hint_ascii(&units, "overflow:hidden;");
+	if (error == 0 && !outermost)
+		error = cascade_hint_ascii(&units, "transform-origin:0 0;");
 	if (error == 0)
 		error = cascade_hint_parse(engine, scratch, CASCADE_HINT_PRESENTATIONAL, units.data, units.length, &declarations, &count);
 	wb_units_release(&units);
 	if (error == ENOMEM)
 		return error;
 
-	/* Without the declaration the svg keeps the initial value, as an element does whose hint does not parse. */
+	/* Without the declarations the element keeps the initial values, as an element does whose hint does not parse. */
 	if (error != 0)
 		return 0;
 
-	/* It ranks with the user agent's sheet, under every rule and attribute of the author's. */
+	/* They rank with the user agent's sheet, under every rule and attribute of the author's. */
 	error = cascade_add_declarations(matches, declarations, count, CSS_ORIGIN_USER_AGENT, 0, CASCADE_UNSCOPED, 0, 0, NULL, 1U);
 	if (error != 0)
 		return error;
 
-	/* Succeeded: the svg has its default. */
+	/* Succeeded: the element has its defaults. */
 	return 0;
 }
 
@@ -7890,8 +7980,10 @@ cascade_presentational(
 		for (index = 0; error == 0 && index < CASCADE_SVG_HINT_COUNT; index++) {
 			if (svg_values[index] == NULL)
 				continue;
-			if (cascade_svg_hints[index].svg_length)
+			if (cascade_svg_hints[index].numbers == CASCADE_SVG_LENGTH)
 				error = cascade_hint_svg_length(&units, cascade_svg_hints[index].name, svg_values[index]);
+			else if (cascade_svg_hints[index].numbers == CASCADE_SVG_ORIGIN)
+				error = cascade_hint_svg_origin(&units, svg_values[index]);
 			else
 				error = cascade_hint_value(&units, cascade_svg_hints[index].name, svg_values[index]);
 		}
@@ -7905,6 +7997,13 @@ cascade_presentational(
 		value = dom_attribute_ascii(element, "height");
 		if (error == 0 && value != NULL)
 			error = cascade_hint_svg_length(&units, "height", value);
+	}
+
+	/* The transform attribute is one too, its own syntax written as the transform property's. */
+	if (error == 0 && element->ns == DOM_NS_SVG) {
+		value = dom_attribute_ascii(element, "transform");
+		if (value != NULL)
+			error = cascade_hint_svg_transform(&units, value);
 	}
 
 	/* The geometry attributes of the SVG elements that have them (a bare number is in pixels). */
@@ -8507,6 +8606,121 @@ cascade_hint_value(
 	return error;
 }
 
+/*
+ * Appends the transform declaration an SVG transform attribute gives: the
+ * matrix its functions make (its numbers need no unit, and rotate() takes a
+ * center).  An attribute that is empty or not wholly valid gives none, and
+ * so does one with a unit or a percentage, which browsers do not read.
+ */
+static int
+cascade_hint_svg_transform(
+	struct wb_units *units,
+	const struct vm_string *value)
+{
+	struct wb_buffer text;
+	struct wb_buffer number;
+	struct vec_matrix matrix;
+	float values[6];
+	const char *cursor;
+	int index;
+	int has_units;
+	int error;
+
+	/* The attribute as text; white space alone gives nothing. */
+	wb_buffer_init(&text);
+	wb_buffer_init(&number);
+	error = vm_string_to_utf8(value, &text);
+	if (error != 0)
+		goto done;
+	cursor = wb_buffer_string(&text);
+	while (*cursor == ' ' || *cursor == '\t' || *cursor == '\n' || *cursor == '\r' || *cursor == '\f')
+		cursor++;
+	if (*cursor == '\0')
+		goto done;
+
+	/* A unit or a percentage is not read in the attribute, as browsers do (CSS Transforms 1 would allow units). */
+	has_units = cascade_svg_transform_has_units(cursor);
+	if (has_units)
+		goto done;
+
+	/* The matrix of its functions; a value that is not one is ignored. */
+	if (svg_parse_transform(cursor, &matrix) != 0)
+		goto done;
+	values[0] = matrix.a;
+	values[1] = matrix.b;
+	values[2] = matrix.c;
+	values[3] = matrix.d;
+	values[4] = matrix.e;
+	values[5] = matrix.f;
+
+	/* The declaration, its numbers written as they round trip, whatever the locale. */
+	error = cascade_hint_ascii(units, "transform:matrix(");
+	for (index = 0; index < 6 && error == 0; index++) {
+		wb_buffer_clear(&number);
+		error = vm_number_to_text((double)values[index], 10, &number);
+		if (error == 0)
+			error = cascade_hint_ascii(units, wb_buffer_string(&number));
+		if (error == 0)
+			error = cascade_hint_ascii(units, index < 5 ? "," : ");");
+	}
+
+done:
+	wb_buffer_release(&number);
+	wb_buffer_release(&text);
+	return error;
+}
+
+/*
+ * Tells whether the text of an SVG transform attribute has a percent sign or a unit: a run of letters that is neither a
+ * function's name (followed by its parenthesis) nor the e of a number's exponent.
+ */
+static int
+cascade_svg_transform_has_units(
+	const char *text)
+{
+	const char *at;
+	const char *end;
+	const char *after;
+	int exponent;
+
+	/* Looks at each run of letters. */
+	for (at = text; *at != '\0'; at++) {
+		/* A percent sign is a unit. */
+		if (*at == '%')
+			return 1;
+
+		/* Only letters make a unit or a name. */
+		if (!((*at >= 'a' && *at <= 'z') || (*at >= 'A' && *at <= 'Z')))
+			continue;
+
+		/* Where the run ends, and what follows it after white space. */
+		for (end = at; (*end >= 'a' && *end <= 'z') || (*end >= 'A' && *end <= 'Z'); end++)
+			continue;
+		for (after = end; *after == ' ' || *after == '\t' || *after == '\n' || *after == '\r' || *after == '\f'; after++)
+			continue;
+
+		/* A function's name. */
+		if (*after == '(') {
+			at = end - 1;
+			continue;
+		}
+
+		/* An exponent: a lone e after a digit or a dot, then digits with or without a sign. */
+		exponent = 0;
+		if (end == at + 1 && (*at == 'e' || *at == 'E') && at > text && ((at[-1] >= '0' && at[-1] <= '9') || at[-1] == '.')) {
+			if (*end >= '0' && *end <= '9')
+				exponent = 1;
+			else if ((*end == '+' || *end == '-') && end[1] >= '0' && end[1] <= '9')
+				exponent = 1;
+		}
+		if (!exponent)
+			return 1;
+	}
+
+	/* Succeeded: no unit. */
+	return 0;
+}
+
 /* Appends an SVG length attribute: a bare number is in pixels, anything else is CSS text. */
 static int
 cascade_hint_svg_length(
@@ -8559,6 +8773,104 @@ cascade_hint_svg_length(
 	if (error == 0)
 		error = cascade_hint_ascii(units, "px;");
 	return error;
+}
+
+/*
+ * Appends the transform-origin declaration an SVG transform-origin attribute gives: each word that is a bare number is in
+ * pixels, and the rest (keywords, percentages, lengths with units and calculations) is left as it is.  A value that
+ * could end the declaration or start another or a comment, or with unbalanced parentheses, gives none.
+ */
+static int
+cascade_hint_svg_origin(
+	struct wb_units *units,
+	const struct vm_string *value)
+{
+	size_t index;
+	size_t start;
+	uint16_t unit;
+	int depth;
+	int found;
+	int error;
+
+	/* Only letters, digits and what numbers and calculations are written with are copied. */
+	found = 0;
+	depth = 0;
+	for (index = 0; index < value->length; index++) {
+		unit = vm_string_at(value, index);
+		if (cascade_hint_white(unit))
+			continue;
+		if ((unit < '0' || unit > '9') && (unit < 'a' || unit > 'z') && (unit < 'A' || unit > 'Z') &&
+		    unit != '.' && unit != '+' && unit != '-' && unit != '%' && unit != '(' && unit != ')' && unit != ',' &&
+		    unit != '*' && unit != '/')
+			return 0;
+		if (unit == '/' && index + 1U < value->length && vm_string_at(value, index + 1U) == '*')
+			return 0;
+		if (unit == '(')
+			depth++;
+		if (unit == ')') {
+			depth--;
+			if (depth < 0)
+				return 0;
+		}
+		found = 1;
+	}
+
+	/* White space alone is not a hint. */
+	if (!found || depth != 0)
+		return 0;
+
+	/* The words one by one, a space before each (a function's spaces do not end its word). */
+	error = cascade_hint_ascii(units, "transform-origin:");
+	index = 0;
+	while (index < value->length && error == 0) {
+		if (cascade_hint_white(vm_string_at(value, index))) {
+			index++;
+			continue;
+		}
+		error = cascade_hint_ascii(units, " ");
+		for (start = index; index < value->length && error == 0; index++) {
+			unit = vm_string_at(value, index);
+			if (depth == 0 && cascade_hint_white(unit))
+				break;
+			if (unit == '(')
+				depth++;
+			if (unit == ')')
+				depth--;
+			error = wb_units_append_code_point(units, unit);
+		}
+		if (error == 0 && cascade_hint_bare_number(value, start, index))
+			error = cascade_hint_ascii(units, "px");
+	}
+	if (error == 0)
+		error = cascade_hint_ascii(units, ";");
+	return error;
+}
+
+/* Tells whether a code unit is ASCII white space. */
+static int
+cascade_hint_white(
+	uint16_t unit)
+{
+	return unit == ' ' || unit == '\t' || unit == '\n' || unit == '\r' || unit == '\f';
+}
+
+/* Tells whether a word of a value is a number with no unit (it ends in a digit and has no other letter than an exponent's). */
+static int
+cascade_hint_bare_number(
+	const struct vm_string *value,
+	size_t start,
+	size_t end)
+{
+	size_t index;
+	uint16_t unit;
+
+	for (index = start; index < end; index++) {
+		unit = vm_string_at(value, index);
+		if ((unit < '0' || unit > '9') && unit != '.' && unit != '+' && unit != '-' && unit != 'e' && unit != 'E')
+			return 0;
+	}
+	unit = vm_string_at(value, end - 1U);
+	return unit >= '0' && unit <= '9';
 }
 
 /* Finds the SVG presentation attribute of a name in cascade_svg_hints (-1: the name is none). */
@@ -12184,10 +12496,14 @@ cascade_calc_sum_pixels(
 		axes |= CSS_CONTAINER_AXIS_INLINE;
 	if (sum->cqh != 0)
 		axes |= CSS_CONTAINER_AXIS_BLOCK;
+	if (sum->cqmin != 0 || sum->cqmax != 0)
+		axes |= CSS_CONTAINER_AXIS_INLINE | CSS_CONTAINER_AXIS_BLOCK;
 	if (axes != 0U) {
 		cascade_container(engine, axes, &container_width, &container_height);
 		pixels += cascade_calc_term(sum->cqw, container_width / 100.0f) +
-			  cascade_calc_term(sum->cqh, container_height / 100.0f);
+			  cascade_calc_term(sum->cqh, container_height / 100.0f) +
+			  cascade_calc_term(sum->cqmin, (container_width < container_height ? container_width : container_height) / 100.0f) +
+			  cascade_calc_term(sum->cqmax, (container_width > container_height ? container_width : container_height) / 100.0f);
 	}
 
 	/* The pixels of the sum without its percentage and its nested calculation. */
@@ -17747,6 +18063,8 @@ cascade_share_hint_named(
 			if (vm_string_equal_ascii(attribute->name, geometry[at]))
 				return 1;
 		}
+		if (vm_string_equal_ascii(attribute->name, "transform"))
+			return 1;
 		return cascade_svg_hint_of(attribute->name) >= 0 || (element->tag == DOM_TAG_SVG &&
 		    (vm_string_equal_ascii(attribute->name, "width") || vm_string_equal_ascii(attribute->name, "height")));
 	}
@@ -19189,6 +19507,9 @@ cascade_apply(
 		    property == CSS_PROP_RUBY_POSITION ||
 		    property == CSS_PROP_RUBY_ALIGN ||
 		    property == CSS_PROP_RUBY_OVERHANG ||
+		    property == CSS_PROP_TEXT_EMPHASIS_STYLE ||
+		    property == CSS_PROP_TEXT_EMPHASIS_COLOR ||
+		    property == CSS_PROP_TEXT_EMPHASIS_POSITION ||
 		    property == CSS_PROP_TEXT_SHADOW ||
 		    property == CSS_PROP_TEXT_FILL_COLOR ||
 		    property == CSS_PROP_TEXT_STROKE_WIDTH ||
@@ -19357,6 +19678,9 @@ cascade_apply(
 		break;
 	case CSS_PROP_ISOLATION:
 		style->isolation = value->keyword;
+		break;
+	case CSS_PROP_TRANSFORM_BOX:
+		style->transform_box = value->keyword;
 		break;
 	case CSS_PROP_TRANSITION_PROPERTY:
 		style->transition_property = value->keyword == 2 ? value->ident : NULL;
@@ -19877,6 +20201,19 @@ cascade_apply(
 	case CSS_PROP_RUBY_OVERHANG:
 		style->ruby_overhang = value->keyword;
 		break;
+	case CSS_PROP_TEXT_EMPHASIS_STYLE:
+		style->text_emphasis_mark = value->keyword & ~CSS_EMPHASIS_VALUE_OPEN;
+		style->text_emphasis_open = (value->keyword & CSS_EMPHASIS_VALUE_OPEN) != 0;
+		style->text_emphasis_text = style->text_emphasis_mark == CSS_EMPHASIS_STRING ? value->ident : NULL;
+		break;
+	case CSS_PROP_TEXT_EMPHASIS_COLOR:
+		style->text_emphasis_current_color = value->color == CSS_CURRENT_COLOR;
+		style->text_emphasis_color = value->color;
+		break;
+	case CSS_PROP_TEXT_EMPHASIS_POSITION:
+		style->text_emphasis_under = value->keyword & 1;
+		style->text_emphasis_left = (value->keyword & 2) != 0;
+		break;
 	case CSS_PROP_WHITE_SPACE:
 		style->white_space = value->keyword;
 		break;
@@ -20002,6 +20339,21 @@ cascade_apply(
 		break;
 	case CSS_PROP_CONTAIN:
 		style->contain = value->kind == CSS_VALUE_KEYWORD ? (unsigned)value->keyword : 0U;
+		break;
+	case CSS_PROP_SCROLL_SNAP_TYPE:
+		style->scroll_snap_type = value->kind == CSS_VALUE_KEYWORD ? (unsigned char)value->keyword : 0U;
+		break;
+	case CSS_PROP_SCROLL_SNAP_ALIGN:
+		/* The block keyword in the low four bits, the inline one above. */
+		style->scroll_snap_align[0] = 0U;
+		style->scroll_snap_align[1] = 0U;
+		if (value->kind == CSS_VALUE_KEYWORD) {
+			style->scroll_snap_align[0] = (unsigned char)(value->keyword & 0x0f);
+			style->scroll_snap_align[1] = (unsigned char)(value->keyword >> 4);
+		}
+		break;
+	case CSS_PROP_SCROLL_SNAP_STOP:
+		style->scroll_snap_stop = value->kind == CSS_VALUE_KEYWORD ? (unsigned char)value->keyword : 0U;
 		break;
 	case CSS_PROP_TOUCH_ACTION:
 		style->touch_action = value->kind == CSS_VALUE_KEYWORD ? (unsigned)value->keyword : 0U;
@@ -20700,6 +21052,9 @@ cascade_inherit(
 	case CSS_PROP_ISOLATION:
 		style->isolation = parent->isolation;
 		break;
+	case CSS_PROP_TRANSFORM_BOX:
+		style->transform_box = parent->transform_box;
+		break;
 	case CSS_PROP_BACKDROP_FILTER:
 		error = cascade_inherit_filters(engine, parent->backdrop_filters, parent->backdrop_filter_count, parent->current_backdrops,
 		    &filters);
@@ -21075,6 +21430,19 @@ cascade_inherit(
 	case CSS_PROP_RUBY_OVERHANG:
 		style->ruby_overhang = parent->ruby_overhang;
 		break;
+	case CSS_PROP_TEXT_EMPHASIS_STYLE:
+		style->text_emphasis_mark = parent->text_emphasis_mark;
+		style->text_emphasis_open = parent->text_emphasis_open;
+		style->text_emphasis_text = parent->text_emphasis_text;
+		break;
+	case CSS_PROP_TEXT_EMPHASIS_COLOR:
+		style->text_emphasis_current_color = parent->text_emphasis_current_color;
+		style->text_emphasis_color = parent->text_emphasis_color;
+		break;
+	case CSS_PROP_TEXT_EMPHASIS_POSITION:
+		style->text_emphasis_under = parent->text_emphasis_under;
+		style->text_emphasis_left = parent->text_emphasis_left;
+		break;
 	case CSS_PROP_WHITE_SPACE:
 		style->white_space = parent->white_space;
 		break;
@@ -21107,6 +21475,16 @@ cascade_inherit(
 		break;
 	case CSS_PROP_CONTAIN:
 		style->contain = parent->contain;
+		break;
+	case CSS_PROP_SCROLL_SNAP_TYPE:
+		style->scroll_snap_type = parent->scroll_snap_type;
+		break;
+	case CSS_PROP_SCROLL_SNAP_ALIGN:
+		style->scroll_snap_align[0] = parent->scroll_snap_align[0];
+		style->scroll_snap_align[1] = parent->scroll_snap_align[1];
+		break;
+	case CSS_PROP_SCROLL_SNAP_STOP:
+		style->scroll_snap_stop = parent->scroll_snap_stop;
 		break;
 	case CSS_PROP_TOUCH_ACTION:
 		style->touch_action = parent->touch_action;
@@ -22251,6 +22629,7 @@ static const struct {
 	{ CSS_PROP_COLUMN_GAP, "column-gap" },
 	{ CSS_PROP_Z_INDEX, "z-index" },
 	{ CSS_PROP_TEXT_DECORATION_COLOR, "text-decoration-color" },
+	{ CSS_PROP_TEXT_EMPHASIS_COLOR, "text-emphasis-color" },
 	{ CSS_PROP_COLOR, "color" },
 	{ CSS_PROP_BACKGROUND_COLOR, "background-color" },
 	{ CSS_PROP_STROKE_WIDTH, "stroke-width" },
@@ -22364,6 +22743,7 @@ cascade_animation_painted(
 	case CSS_PROP_OUTLINE_COLOR:
 	case CSS_PROP_OUTLINE_OFFSET:
 	case CSS_PROP_TEXT_DECORATION_COLOR:
+	case CSS_PROP_TEXT_EMPHASIS_COLOR:
 		return 1;
 	default:
 		return 0;
@@ -23408,6 +23788,16 @@ cascade_animation_mix(
 		style->text_decoration_color = cascade_color_mix(from->text_decoration_current_color ? style->color : from->text_decoration_color,
 		    to->text_decoration_current_color ? style->color : to->text_decoration_color, share);
 		style->text_decoration_current_color = 0;
+		return 1;
+	case CSS_PROP_TEXT_EMPHASIS_COLOR:
+		if (from->text_emphasis_current_color && to->text_emphasis_current_color) {
+			style->text_emphasis_color = CSS_CURRENT_COLOR;
+			style->text_emphasis_current_color = 1;
+			return 1;
+		}
+		style->text_emphasis_color = cascade_color_mix(from->text_emphasis_current_color ? style->color : from->text_emphasis_color,
+		    to->text_emphasis_current_color ? style->color : to->text_emphasis_color, share);
+		style->text_emphasis_current_color = 0;
 		return 1;
 	case CSS_PROP_TEXT_FILL_COLOR:
 		if (!from->text_fill_set && !to->text_fill_set)
@@ -26673,9 +27063,14 @@ cascade_anchor_resolve(
 		axes |= CSS_CONTAINER_AXIS_INLINE;
 	if (expr->cqh != 0.0f)
 		axes |= CSS_CONTAINER_AXIS_BLOCK;
+	if (expr->cqmin != 0.0f || expr->cqmax != 0.0f)
+		axes |= CSS_CONTAINER_AXIS_INLINE | CSS_CONTAINER_AXIS_BLOCK;
 	if (axes != 0U) {
 		cascade_container(engine, axes, &container_width, &container_height);
-		resolved.px += (expr->cqw * container_width + expr->cqh * container_height) / 100.0f;
+		resolved.px += (cascade_calc_term(expr->cqw, container_width) +
+				cascade_calc_term(expr->cqh, container_height) +
+				cascade_calc_term(expr->cqmin, container_width < container_height ? container_width : container_height) +
+				cascade_calc_term(expr->cqmax, container_width > container_height ? container_width : container_height)) / 100.0f;
 	}
 	resolved.percent = expr->percent;
 	resolved.has_percent = expr->has_percent;
@@ -27234,6 +27629,14 @@ cascade_length_resolve(
 	case CSS_DUNIT_CQH:
 		cascade_container(engine, CSS_CONTAINER_AXIS_BLOCK, &container_width, &container_height);
 		length.value = value->number * container_height / 100.0f;
+		break;
+	case CSS_DUNIT_CQMIN:
+		cascade_container(engine, CSS_CONTAINER_AXIS_INLINE | CSS_CONTAINER_AXIS_BLOCK, &container_width, &container_height);
+		length.value = value->number * (container_width < container_height ? container_width : container_height) / 100.0f;
+		break;
+	case CSS_DUNIT_CQMAX:
+		cascade_container(engine, CSS_CONTAINER_AXIS_INLINE | CSS_CONTAINER_AXIS_BLOCK, &container_width, &container_height);
+		length.value = value->number * (container_width > container_height ? container_width : container_height) / 100.0f;
 		break;
 	case CSS_DUNIT_VH:
 		length.value = value->number * engine->viewport_height / 100.0f * engine->work.zoom_eff;

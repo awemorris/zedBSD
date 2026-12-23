@@ -8,14 +8,14 @@
 /*
  * Where a line may break: a simplified form of UAX #14 for the first pass.
  *
- * A line may break after a space or a zero width space, and between two
- * characters when either is a CJK ideograph, kana or hangul, except before
- * closing punctuation and small kana and after opening punctuation (the
- * basic Japanese kinsoku rules), and except beside a character that glues
- * its neighbors together (a no-break space, a word joiner); after a hyphen,
- * a dash and the like, and before an em dash; with word-break: keep-all,
- * not between two letters.  The full Line_Break classes would come from the
- * Unicode tables.
+ * A line may break after a space, a zero width space or a soft hyphen (where
+ * the layout then shows a hyphen), and between two characters when either is
+ * a CJK ideograph, kana or hangul, except before closing punctuation and
+ * small kana and after opening punctuation (the basic Japanese kinsoku
+ * rules), and except beside a character that glues its neighbors together (a
+ * no-break space, a word joiner); after a hyphen, a dash and the like, and
+ * before an em dash; with word-break: keep-all, not between two letters.  The
+ * full Line_Break classes would come from the Unicode tables.
  */
 
 #include "text/text.h"
@@ -81,6 +81,11 @@ text_break_between(
 	if (forbidden)
 		return 0;
 
+	/* After a soft hyphen, where the word may be hyphenated, but not before a space or another soft hyphen that follows one. */
+	space = text_is_space(after);
+	if (before == 0x00adU && !space && after != 0x00adU)
+		return 1;
+
 	/* After a hyphen or a dash, and before an em dash. */
 	if (linebreak_beside_dash(before, after))
 		return 1;
@@ -124,8 +129,8 @@ text_break_keep_all(
 	if (!text_break_between(before, after))
 		return 0;
 
-	/* After a space or a zero width space. */
-	if (text_is_space(before) || before == 0x200bU)
+	/* After a space, a zero width space or a soft hyphen. */
+	if (text_is_space(before) || before == 0x200bU || before == 0x00adU)
 		return 1;
 
 	/* Beside a dash or CJK punctuation; the letters of a word stay together. */

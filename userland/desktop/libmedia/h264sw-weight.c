@@ -207,7 +207,7 @@ h264sw_weights_of(
 		factors->weighted = 1;
 		factors->log_wd = WEIGHT_IMPLICIT_LOG_WD;
 		factors->w0 = weights->implicit_w0[ref_idx0][ref_idx1];
-		factors->w1 = WEIGHT_IMPLICIT_TOTAL - factors->w0;
+		factors->w1 = (int16_t)(WEIGHT_IMPLICIT_TOTAL - factors->w0);
 		factors->o0 = 0;
 		factors->o1 = 0;
 
@@ -226,9 +226,9 @@ h264sw_weights_of(
 	/* Takes the denominator of the component (8-288, 8-293). */
 	factors->weighted = 1;
 	if (component == WEIGHT_COMPONENT_LUMA)
-		factors->log_wd = weights->header->luma_log2_denom;
+		factors->log_wd = (uint8_t)weights->header->luma_log2_denom;
 	else
-		factors->log_wd = weights->header->chroma_log2_denom;
+		factors->log_wd = (uint8_t)weights->header->chroma_log2_denom;
 
 	/* Takes the weight and the offset of the list 0 reference (8-289, 8-291, 8-294, 8-296). */
 	if (use0) {
@@ -236,11 +236,11 @@ h264sw_weights_of(
 
 		/* Luma has one weight and offset; each chroma component has its own. */
 		if (component == WEIGHT_COMPONENT_LUMA) {
-			factors->w0 = entry0->luma_weight;
-			factors->o0 = entry0->luma_offset;
+			factors->w0 = (int16_t)entry0->luma_weight;
+			factors->o0 = (int8_t)entry0->luma_offset;
 		} else {
-			factors->w0 = entry0->chroma_weight[component - 1U];
-			factors->o0 = entry0->chroma_offset[component - 1U];
+			factors->w0 = (int16_t)entry0->chroma_weight[component - 1U];
+			factors->o0 = (int8_t)entry0->chroma_offset[component - 1U];
 		}
 	}
 
@@ -250,11 +250,11 @@ h264sw_weights_of(
 
 		/* Luma has one weight and offset; each chroma component has its own. */
 		if (component == WEIGHT_COMPONENT_LUMA) {
-			factors->w1 = entry1->luma_weight;
-			factors->o1 = entry1->luma_offset;
+			factors->w1 = (int16_t)entry1->luma_weight;
+			factors->o1 = (int8_t)entry1->luma_offset;
 		} else {
-			factors->w1 = entry1->chroma_weight[component - 1U];
-			factors->o1 = entry1->chroma_offset[component - 1U];
+			factors->w1 = (int16_t)entry1->chroma_weight[component - 1U];
+			factors->o1 = (int8_t)entry1->chroma_offset[component - 1U];
 		}
 	}
 }

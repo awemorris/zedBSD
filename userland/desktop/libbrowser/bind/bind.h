@@ -818,6 +818,14 @@ struct bind_host {
 	void (*scroll_to)(void *context, double x, double y);
 	/* Has the content a node is in shown where content-visibility auto skips it, before a scroll brings the node into view (may be NULL). */
 	void (*scroll_reveal)(void *context, struct dom_node *node);
+	/* Puts the place (the element's pixels; axes: 1 across, 2 down) a script scrolls an element to on a snap position of it; relative: the script gave a distance (may be NULL). */
+	int (*snap_place)(void *context, struct dom_element *scroller, double *x, double *y, unsigned axes, int relative);
+	/* Brings a scroller that snaps to rest once the person's input has stopped (may be NULL). */
+	int (*scroll_rest)(void *context, struct dom_node *target);
+	/* Takes a script's scroll of an element to a place (the element's pixels): a smooth one moves there by itself and returns 1; otherwise one under way stops and 0 leaves the scroll to be made at once (may be NULL). */
+	int (*scroll_script)(void *context, struct dom_element *scroller, double x, double y, int smooth);
+	/* Brings the scroll that moves by itself to where it is at the time now; returns whether it goes on (may be NULL). */
+	int (*scroll_motion)(void *context, double now);
 	/* The animation frames of a round of timers ran their callbacks: the rendering update after the last of them happens (may be NULL). */
 	void (*rendering)(void *context);
 	/* Whether a round of timers should end now, its rest left for the next round (an input waits; may be NULL: never). */
@@ -1073,8 +1081,9 @@ int bind_remote_deliver(struct bind_window *window, const struct bind_tape *tape
     const struct bind_remote_source *source);
 int bind_frame_foreign(struct bind_window *parent, const char *url, size_t length);
 struct bind_origin;
+struct bind_post;
 int bind_window_request_navigation(struct bind_window *window, const struct bind_origin *initiator, const char *referrer, int referrer_policy,
-    const char *url, int replace, const char *rules);
+    const char *url, int replace, const char *rules, const struct bind_post *post);
 /*
  * Writes the origin a window's requests are made from when it is not the page's own (*given 1): "null" for a document of
  * an opaque origin, or its web origin.  *given is 0 for the page's own window (of a web or file origin) and a document of the file profile.
@@ -1167,6 +1176,9 @@ enum bind_csp_kind {
  * What one check asks about: the kind of action, its URL (absolute, UTF-8; NULL for an inline source and for eval),
  * whether the URL is the end of a redirect (its path is not compared then), the inline text (UTF-16) whose hash a
  * policy may name, and the element that asks (its nonce, whether the parser made it, the target of the event), or NULL.
+ * asked is the URL a redirected request was made for, which a violation's blockedURI shows (NULL: url is).
+ * quiet answers without telling a violation to the console or the page (it is told where the action is first asked).
+ * policies asks only the first so many of the window's policies, the ones it had when the action was judged (0: all).
  */
 struct bind_csp_request {
 	enum bind_csp_kind kind;
@@ -1175,6 +1187,9 @@ struct bind_csp_request {
 	const uint16_t *text;
 	size_t text_length;
 	struct dom_element *element;
+	const char *asked;
+	int quiet;
+	size_t policies;
 };
 
 struct net_url;
@@ -1182,7 +1197,7 @@ int bind_csp_add(struct bind_window *window, const char *text, size_t length, in
 /* Policies read ahead of the document they govern (for what is fetched before it): they tell nothing of what they refuse. */
 struct bind_csp_set;
 int bind_csp_set_add(struct bind_csp_set **set, const char *text, size_t length, int from_meta, const char *self);
-int bind_csp_set_script(const struct bind_csp_set *set, const char *url, const char *nonce, size_t nonce_length, int *allowed);
+int bind_csp_set_script(const struct bind_csp_set *set, const char *url, const char *nonce, size_t nonce_length, int *allowed, struct wb_buffer *rules);
 void bind_csp_set_free(struct bind_csp_set *set);
 int bind_csp_check(struct bind_window *window, const struct bind_csp_request *request, int *allowed, struct wb_buffer *directive);
 int bind_csp_check_script(struct bind_window *window, struct dom_element *element, const char *url, const uint16_t *text, size_t text_length, int redirected, int *allowed, int *trusted);
@@ -1196,6 +1211,10 @@ int bind_csp_list_matches(const char *list, size_t length, const struct net_url 
 int bind_csp_hop_rules(const struct bind_window *window, enum bind_csp_kind kind, struct wb_buffer *out);
 /* Whether rules refuse a redirect's next URL; reads only its arguments, so it may run on the network thread. */
 int bind_csp_hop_refused(const char *rules, const struct net_url *next);
+/* The rules the redirects of a script are asked of; element is the script element (NULL: an import, which no nonce lets in). */
+int bind_csp_script_rules(struct bind_window *window, struct dom_element *element, struct wb_buffer *out);
+/* Judges the URL a script's redirects reached (or were refused at) by the rules it was asked for with, and tells of the violations. */
+int bind_csp_script_redirected(struct bind_window *window, struct dom_element *element, const char *rules, const char *asked, const char *reached, int *refused);
 /* The rules a form's send to a URL carries for its redirects (nothing is added when no policy has a form-action). */
 int bind_csp_form_rules(const struct bind_window *window, const char *url, struct wb_buffer *out);
 /* Writes the console's line of a form's redirect that was not followed when the window that sent the form cannot be told. */
@@ -1226,10 +1245,14 @@ int bind_image_update_waits(const struct dom_element *element);
 /* Fills what a media query of the window is tested against (its viewport, color scheme, resolution, screen and scripting). */
 struct css_media_env;
 void bind_window_media_env(const struct bind_window *window, struct css_media_env *env);
-/* A document's viewport (the document node) or an element was scrolled; user: by the user (its scrollend waits until the scrolls settle). 0 or ENOMEM. */
+/* A document's viewport (the document node) or an element was scrolled; user: by the user (its scrollend waits until the scrolls settle), 2 for a scroller that snaps, which comes to rest then (bind_host.scroll_rest), 3 for a step of a scroll that moves by itself (its last step, not 3, brings the scrollend). 0 or ENOMEM. */
 int bind_note_scroll(struct dom_node *target, int user);
+/* An element's scroll that moves by itself starts: a rendering update takes its steps, and its last one brings the scrollend. */
+void bind_scroll_motion_begin(struct dom_node *target);
 /* The page moved a document's or an element's scroll itself (to keep what it shows in place or within its range): as a script's scroll, but one of the user's under way goes on. 0 or ENOMEM. */
 int bind_note_scroll_kept(struct dom_node *target);
+/* The person's input on a scroller that snaps was held where it is: the wait for it to settle starts again. */
+void bind_note_scroll_held(struct dom_node *target);
 /* Asks for a rendering update when an IntersectionObserver watches something in the window and none runs (the scroll, the layout or the document changed). 0 or ENOMEM. */
 int bind_intersection_note(struct bind_window *window);
 /* Asks for a rendering update when an IntersectionObserver or a ResizeObserver watches something in the window and none runs (the layout or the document changed). 0 or ENOMEM. */

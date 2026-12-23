@@ -39,8 +39,15 @@ CA_CERTIFICATES_SHA256 := 427c064216761a1e72a8b30f0d954d08cb6e4435a82091fb865afd
 CA_CERTIFICATES_DISTDIR := $(abspath $(REPO_ROOT)/build/distfiles)
 CA_CERTIFICATES_DISTFILE := $(CA_CERTIFICATES_DISTDIR)/$(CA_CERTIFICATES_ARCHIVE)
 CA_CERTIFICATES_VERIFIED := $(CA_CERTIFICATES_DISTDIR)/.verified-$(CA_CERTIFICATES_ARCHIVE)
-CA_CERTIFICATES_FETCH ?= curl --fail --location --silent --show-error \
-	--retry 3 --retry-all-errors --retry-delay 5
+
+# The command that fetches it, which is given -o FILE URL and must fail when
+# the server answers with an error: curl, or zedBSD's own fetch on a system
+# without curl.  fetch checks the server against /etc/ssl/cert.pem, which
+# this package puts there, so the system that builds must have it installed.
+CA_CERTIFICATES_FETCH ?= $(if $(shell command -v curl 2>/dev/null),\
+	curl --fail --location --silent --show-error \
+		--retry 3 --retry-all-errors --retry-delay 5,\
+	fetch -q)
 
 # $(1) = the file to check against the recorded size and SHA-256.
 define CA_CERTIFICATES_VERIFY
@@ -59,7 +66,7 @@ endef
 # into place, so a partial or wrong file never has the real name.
 $(CA_CERTIFICATES_DISTFILE):
 	@mkdir -p '$(CA_CERTIFICATES_DISTDIR)'
-	$(CA_CERTIFICATES_FETCH) --output '$@.tmp' '$(CA_CERTIFICATES_URL)'
+	$(CA_CERTIFICATES_FETCH) -o '$@.tmp' '$(CA_CERTIFICATES_URL)'
 	$(call CA_CERTIFICATES_VERIFY,$@.tmp)
 	@mv '$@.tmp' '$@'
 

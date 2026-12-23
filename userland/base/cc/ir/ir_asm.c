@@ -16,8 +16,8 @@
  *
  * Values referenced: GCC 14 manual, Extended-Asm.html: Simple Constraints
  * (r, m, i, n, g and the digits), Machine Constraints (the x86 letters a, b,
- * c, d, S, D, q and x and the constant letters I, J, K, L, M, N, O, e and Z;
- * the RISC-V letter f and the constant letters I, J and K; the AArch64
+ * c, d, S, D, q, Q and x and the constant letters I, J, K, L, M, N, O, e and
+ * Z; the RISC-V letter f and the constant letters I, J and K; the AArch64
  * letter w and the constant letters I, J, K, L, M, N and Z) and Generic
  * Operand Modifiers (the modifier c), AArch64 Operand Modifiers (w, x, b, h,
  * s, d, q); the x86-64 System V psABI, the RISC-V psABI and AAPCS64
@@ -617,12 +617,12 @@ static const struct ir_asm_spelling arm64_spellings[] = {
 
 static const struct ir_asm_target x86_64_target = {
 	ZC_ARCH_X86_64,
-	"rabcdSD",
+	"rabcdSDQ",
 	"x",
 	"abcdSD",
 	x86_64_fixed_names,
 	x86_64_spellings,
-	"kqwb",
+	"kqwbh",
 	"",
 	"c",
 	"q",

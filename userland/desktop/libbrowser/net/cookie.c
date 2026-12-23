@@ -62,8 +62,14 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* The most cookies a jar keeps (the oldest is dropped first). */
-#define COOKIE_MAX		512U
+/* The most cookies a jar keeps, at least the 3000 of RFC 6265 section 6.1 (cookie_least_used is dropped first). */
+#define COOKIE_MAX		3300U
+
+/* The most octets a cookie's name and value have together (RFC 6265bis 5.7): a larger cookie is not kept. */
+#define COOKIE_PAIR_MAX		4096U
+
+/* The most octets the value of an attribute has (RFC 6265bis 5.6): an attribute with a longer one is ignored. */
+#define COOKIE_ATTRIBUTE_MAX	1024U
 
 /* The most collision numbers tried for the key of a cookie's record (storage/records.h). */
 #define COOKIE_COLLISIONS	16U
@@ -101,8 +107,8 @@ struct cookie {
 };
 
 /*
- * An instance's cookie jar: the cookies in the order they were set (the
- * first is the oldest), under the lock, and the storage queue their
+ * An instance's cookie jar: the cookies in the order they were first set
+ * (one set again keeps its place), under the lock, and the storage queue their
  * records go to.  It lives as long as its instance; the instance's views
  * (and their loaders) are gone before it is closed.
  */
@@ -134,6 +140,7 @@ static int cookie_load(struct net_cookie_jar *jar);
 static int cookie_load_one(struct net_cookie_jar *jar, const char *key, int64_t now);
 static int cookie_from_record(const struct wb_storage_cookie *record, const char *key, struct cookie *cookie);
 static void cookie_sort(struct net_cookie_jar *jar);
+static size_t cookie_least_used(const struct net_cookie_jar *jar, int64_t now);
 static int cookie_store(struct net_cookie_jar *jar, const struct net_url *url, int context, const char *header, size_t length, int from_script);
 static int cookie_pairs(struct net_cookie_jar *jar, const struct net_url *url, int context, int for_script, struct wb_buffer *out);
 static int cookie_sent(const struct cookie *cookie, int context, int64_t now);
@@ -555,6 +562,30 @@ cookie_sort(
 	}
 }
 
+/* Finds the cookie a full jar drops: an expired one, or else the one used the longest ago (of equal ones the first set). */
+static size_t
+cookie_least_used(
+	const struct net_cookie_jar *jar,
+	int64_t now)
+{
+	size_t index;
+	size_t least;
+
+	/* Compares each cookie with the least lately used so far. */
+	least = 0;
+	for (index = 0; index < jar->count; index++) {
+		if (jar->cookies[index].expires != COOKIE_SESSION && jar->cookies[index].expires <= now)
+			return index;
+
+		/* One used before it takes its place. */
+		if (jar->cookies[index].used < jar->cookies[least].used)
+			least = index;
+	}
+
+	/* The one to drop. */
+	return least;
+}
+
 /*
  * Keeps the cookie of a Set-Cookie header (or of document.cookie when
  * from_script is set, which leaves HttpOnly cookies alone).
@@ -579,6 +610,7 @@ cookie_store(
 	size_t value_length;
 	size_t name_length;
 	size_t index;
+	size_t dropped;
 	int64_t now;
 	int64_t max_age_expires;
 	int64_t date_expires;
@@ -609,6 +641,12 @@ cookie_store(
 	value_length = (size_t)(pair_end - value);
 	while (value_length > 0 && value[value_length - 1U] == ' ')
 		value_length--;
+
+	/* Too large a cookie is dropped: servers close the connection on a request whose header it would swell. */
+	if (name_length > COOKIE_PAIR_MAX || value_length > COOKIE_PAIR_MAX - name_length)
+		return 0;
+
+	/* Its own copies of them. */
 	cookie.name = cookie_copy(header, name_length);
 	cookie.value = cookie_copy(value, value_length);
 
@@ -810,17 +848,21 @@ cookie_store(
 		return 0;
 	}
 
-	/* A full jar drops its oldest cookie. */
-	if (jar->count == COOKIE_MAX)
-		cookie_remove(jar, 0, 1);
+	/* A full jar drops a cookie; the new one, which replaces none, then goes to the end. */
+	if (jar->count == COOKIE_MAX) {
+		dropped = cookie_least_used(jar, now);
+		cookie_remove(jar, dropped, 1);
+		index = jar->count;
+	}
 
 	/* A persistent cookie without a record yet gets a key that no other record of the jar has. */
 	if (cookie.expires != COOKIE_SESSION && cookie.key[0] == '\0')
 		cookie_choose_key(jar, &cookie);
 
-	/* The jar keeps the cookie. */
-	jar->cookies[jar->count] = cookie;
-	kept = &jar->cookies[jar->count];
+	/* The jar keeps the cookie, in the place of the one it replaces (index; the end when it replaces none). */
+	memmove(&jar->cookies[index + 1U], &jar->cookies[index], (jar->count - index) * sizeof(jar->cookies[0]));
+	jar->cookies[index] = cookie;
+	kept = &jar->cookies[index];
 	jar->count++;
 
 	/* Its record is queued (a failure leaves it in memory only). */
@@ -1736,6 +1778,10 @@ cookie_attribute(
 		*value = text + index;
 		*value_length = end - index;
 	}
+
+	/* One with too long a value is as if it was not there. */
+	if (*value_length > COOKIE_ATTRIBUTE_MAX)
+		return 0;
 
 	/* The attribute. */
 	return 1;

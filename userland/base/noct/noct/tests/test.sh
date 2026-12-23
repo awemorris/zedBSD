@@ -27,6 +27,7 @@ Main suites:
   scoping          Block scope, let and TDZ behavior.
   require          CLI source-module resolution.
   bytecode-require Standalone .nbc require graph and compatibility tests.
+  arg-count [dir]  Bytecode calls with more arguments than allowed.
   thread           Thread API tests.
   thread-stress    Repeat promotion/expansion races (default: 100 times).
   httpserver       HTTP server API tests.
@@ -50,6 +51,9 @@ Toolchain/integration suites:
   jit-slab [dir]   JIT slab allocator and retry tests.
   jit-bool         Static check: no 32-bit EAX test after a JIT helper call (BUG-804).
   jit-branch ...   Long-branch test; arguments are [emulator ...] noct.
+  jit-riscv [dir]  RISC-V JIT in a model on the host, without RISC-V tools.
+  jit-riscv-li [dir] RISC-V JIT constants on the target; see CC and RUNNER.
+  jit-room [dir]   Call arguments at the end of the code, every JIT backend.
   beui [dir]       Independent BeUI platform/core host tests.
   elisp            Emacs Lisp translation tests.
 
@@ -95,6 +99,7 @@ class)           run_script 12-class/run-test.sh "$@" ;;
 scoping)         run_script 13-scoping/run-test.sh "$@" ;;
 require)         run_script 14-require/run-test.sh "$@" ;;
 bytecode-require) run_script 15-bytecode-require/run-test.sh "$@" ;;
+arg-count)       run_script run-bytecode-arg-count.sh "$@" ;;
 thread)          run_script 16-thread/run-test.sh "$@" ;;
 thread-stress)   run_script run-thread-stress.sh "$@" ;;
 httpserver)      run_script 17-httpserver/run-test.sh "$@" ;;
@@ -113,6 +118,9 @@ fma)             run_script run-fma-helper.sh "$@" ;;
 jit-slab)        run_script run-jit-slab.sh "$@" ;;
 jit-bool)        run_script run-jit-bool-check.sh "$@" ;;
 jit-branch)      run_script run-jit-long-branch.sh "$@" ;;
+jit-riscv)       run_script run-riscv64-jit-model.sh "$@" ;;
+jit-riscv-li)    run_script run-riscv-li.sh "$@" ;;
+jit-room)        run_script run-jit-call-room.sh "$@" ;;
 beui)            run_script run-beui.sh "$@" ;;
 elisp)           run_script run-elisp.sh "$@" ;;
 multiarch)       run_script run-multiarch.sh "$@" ;;
