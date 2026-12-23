@@ -11,7 +11,6 @@
 #include "css/css.h"
 
 #include <errno.h>
-#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -293,10 +292,13 @@ input_value_get(
 		return status;
 	}
 
-	/* Text the user typed into a number field is read as a number first; clean default reads use the same value sanitization as owned values. */
+	/* Text the user typed into a number field is read as a number first. */
 	if (element->control != NULL && element->control->dirty && strcmp(type, "number") == 0)
 		input_number_typed(&units);
-	status = input_sanitize(element, type, &units);
+
+	/* A clean value came sanitized, but for a color; the step of a range is not applied twice, as its rounding would show. */
+	if ((element->control != NULL && element->control->dirty) || strcmp(type, "color") == 0)
+		status = input_sanitize(element, type, &units);
 	if (status != 0) {
 		wb_units_release(&units);
 		return status;

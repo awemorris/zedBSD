@@ -1269,7 +1269,7 @@ int dom_control_barred(const struct dom_element *element);
 int dom_control_range(const struct dom_element *element);
 struct dom_element *dom_form_default_button(const struct dom_element *form);
 
-/* The value sanitization of an input by its type (sanitize.c). */
+/* The value sanitization of an input by its type, all but that of a color (sanitize.c). */
 int dom_input_sanitize(const struct dom_element *element, struct wb_units *units);
 
 /* Form controls (control.c). */

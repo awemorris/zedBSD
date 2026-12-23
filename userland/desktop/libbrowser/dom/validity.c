@@ -23,7 +23,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* The most units of a date or a time that is read (a longer one is not one), and of a number that is read without an allocation. */
+/* The most units of an attribute or of a number that is read without an allocation. */
 #define VALIDITY_TEXT_MAX	64U
 
 /* The latest year a date can hold, as a time value of a script: its last day, which is the last time value, is September 13. */
@@ -107,8 +107,8 @@ dom_input_number(
 	double days;
 	int error;
 
-	/* An empty text, and one too long to be a date or a time, is not one. */
-	if (length == 0 || (length > VALIDITY_TEXT_MAX && type != DOM_INPUT_NUMBER && type != DOM_INPUT_RANGE))
+	/* An empty text is not one. */
+	if (length == 0)
 		return EINVAL;
 
 	/* The text by the grammar of its type. */
@@ -125,7 +125,7 @@ dom_input_number(
 		*out = validity_days(year, month, day) * VALIDITY_DAY_MS;
 		return *out > VALIDITY_MS_MAX ? EINVAL : 0;
 	case DOM_INPUT_MONTH:
-		error = validity_digits(units, length, &at, 4U, VALIDITY_TEXT_MAX, &year);
+		error = validity_digits(units, length, &at, 4U, SIZE_MAX, &year);
 		if (error != 0 || at >= length || units[at] != '-')
 			return EINVAL;
 		at++;
@@ -137,7 +137,7 @@ dom_input_number(
 		*out = (double)((year - 1970) * 12 + month - 1);
 		return *out > (double)VALIDITY_MONTH_MAX ? EINVAL : 0;
 	case DOM_INPUT_WEEK:
-		error = validity_digits(units, length, &at, 4U, VALIDITY_TEXT_MAX, &year);
+		error = validity_digits(units, length, &at, 4U, SIZE_MAX, &year);
 		if (error != 0 || at + 1U >= length || units[at] != '-' || units[at + 1U] != 'W')
 			return EINVAL;
 		at += 2U;
@@ -571,7 +571,7 @@ validity_date(
 {
 	int error;
 
-	error = validity_digits(units, length, at, 4U, VALIDITY_TEXT_MAX, year);
+	error = validity_digits(units, length, at, 4U, SIZE_MAX, year);
 	if (error != 0 || *at >= length || units[*at] != '-')
 		return EINVAL;
 	(*at)++;
