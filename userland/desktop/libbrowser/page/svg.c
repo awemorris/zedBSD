@@ -283,6 +283,8 @@ struct svg_run {
 	int computed;
 	/* The fonts text is drawn with (NULL: text draws nothing). */
 	struct text_system *text;
+	/* The page whose SVG documents a use may name by URL (NULL: a use names an element of its own document only). */
+	struct page *page;
 	/*
 	 * A hit test instead of a drawing (hit_mode): the point, in the bitmap's
 	 * pixels; whether the shape being filled covers it; and the element drawn
@@ -507,6 +509,7 @@ static void svg_gradient_at(const struct svg_gradient *gradient, float x, float 
 static void svg_shape_user_bbox(const struct svg_shape *shape, const struct svg_matrix *matrix, float bbox[4]);
 static int svg_paint_fallback(const char *value, uint32_t *color, int *current);
 static const char *svg_href(const struct dom_element *element, struct wb_buffer *buffer);
+static const struct dom_element *svg_use_target(const struct svg_run *run, const struct dom_element *use, int depth);
 static float svg_parse_attribute_number(const struct dom_element *element, const char *name, float font_size, float fallback);
 static float svg_percent_length(const char *text, const char *name, float fallback);
 static int svg_view_box_read(const struct dom_element *element, float box[4]);
@@ -877,6 +880,10 @@ svg_style_start(
 	struct svg_run *run,
 	struct svg_style *style)
 {
+	/* The documents a use may name by URL. */
+	if (paint != NULL)
+		run->page = paint->page;
+
 	/* The SVG elements are styled by the page's engine, from the root's own style. */
 	if (paint != NULL && paint->css != NULL && paint->style != NULL) {
 		run->css = paint->css;
@@ -4743,6 +4750,7 @@ page_svg_style_digest(
 	if (svg_draws_nothing(svg))
 		return 0;
 	memset(&run, 0, sizeof(run));
+	run.page = paint->page;
 	run.css = paint->css;
 	run.root_style = paint->style;
 	run.root = svg;
@@ -4807,6 +4815,14 @@ svg_value_references(
 		return 0;
 	if (reference && value->length > 1U && vm_string_at(value, 0) == '#')
 		return 1;
+
+	/* A reference to an element of another document (url#id), which the page draws once that document comes. */
+	if (reference) {
+		for (index = 1; index + 1U < value->length; index++) {
+			if (vm_string_at(value, index) == '#')
+				return 1;
+		}
+	}
 	for (index = 0; index + 4U < value->length; index++) {
 		if ((vm_string_at(value, index) | 0x20U) != 'u' || (vm_string_at(value, index + 1U) | 0x20U) != 'r' ||
 		    (vm_string_at(value, index + 2U) | 0x20U) != 'l' || vm_string_at(value, index + 3U) != '(')
@@ -5001,28 +5017,15 @@ svg_digest_use(
 	uint64_t *hash,
 	int depth)
 {
-	struct wb_buffer buffer;
 	const struct dom_element *target;
-	const struct dom_node *top;
 	const struct css_style *block;
 	const struct css_style *kept;
 	struct css_style *copy;
-	const char *text;
 	int found;
 
-	/* The target by its id, under the outermost element, as svg_draw_use finds it. */
-	wb_buffer_init(&buffer);
-	text = svg_href(use, &buffer);
-	if (text == NULL || text[0] != '#' || depth > SVG_DEPTH) {
-		wb_buffer_release(&buffer);
-		return 0;
-	}
-	top = &use->node;
-	while (top->parent != NULL && top->parent->type == DOM_ELEMENT)
-		top = top->parent;
-	target = svg_find_id(top, text + 1, 0);
-	wb_buffer_release(&buffer);
-	if (target == NULL || target == use || target->ns != DOM_NS_SVG)
+	/* The target, as svg_draw_use finds it. */
+	target = svg_use_target(run, use, depth);
+	if (target == NULL)
 		return 0;
 	if (run->use_count >= SVG_USE_DEPTH || svg_use_circular(run, use, target))
 		return 0;
@@ -5046,6 +5049,70 @@ svg_digest_use(
 }
 
 /*
+ * Parses the bytes of an SVG document into a new document of the page's
+ * heap, which a root of the heap at *root keeps (the slot stays where it is
+ * until the caller removes the root; *root is NULL when this fails).
+ *
+ * Returns 0, ENOTSUP for bytes that are not SVG, or an errno value.
+ */
+int
+page_svg_parse(
+	struct page *page,
+	const unsigned char *bytes,
+	size_t length,
+	struct vm_cell **root)
+{
+	struct dom_document *document;
+	struct html_parser *parser;
+	struct wb_units units;
+	size_t start;
+	int error;
+
+	*root = NULL;
+
+	/* The text must hold an <svg> start tag near its start (after a BOM, whitespace, an XML declaration or comments). */
+	start = 0;
+	if (length >= 3U && bytes[0] == 0xefU && bytes[1] == 0xbbU && bytes[2] == 0xbfU)
+		start = 3U;
+	if (length - start < 5U || wb_memmem(bytes + start, length - start < 2048U ? length - start : 2048U, "<svg", 4) == NULL)
+		return ENOTSUP;
+
+	/* The text as UTF-16 into the document, which the root keeps while it is parsed. */
+	wb_units_init(&units);
+	error = wb_utf8_to_units(bytes + start, length - start, &units);
+	if (error != 0) {
+		wb_units_release(&units);
+		return error;
+	}
+	document = dom_document_create(page->heap);
+	if (document == NULL) {
+		wb_units_release(&units);
+		return ENOMEM;
+	}
+	*root = &document->node.cell;
+	error = vm_heap_add_root(page->heap, root);
+	if (error != 0) {
+		*root = NULL;
+		wb_units_release(&units);
+		return error;
+	}
+	error = html_parser_create(&parser, document, 0);
+	if (error == 0) {
+		error = html_parser_feed(parser, units.data, units.length);
+		if (error == 0)
+			error = html_parser_finish(parser);
+		html_parser_destroy(parser);
+	}
+	wb_units_release(&units);
+	if (error != 0) {
+		vm_heap_remove_root(page->heap, root);
+		*root = NULL;
+		return error;
+	}
+	return 0;
+}
+
+/*
  * Draws the bytes of an SVG image (an <img>, a CSS url() or a data: URL that
  * names an SVG document) into a bitmap: the text is parsed into a scratch
  * document of the page's heap and its first <svg> is drawn as an inline one.
@@ -5062,51 +5129,18 @@ page_svg_decode(
 	int height)
 {
 	struct dom_document *document;
-	struct html_parser *parser;
 	struct dom_element *svg;
 	struct vm_cell *root;
-	struct wb_units units;
-	size_t start;
 	int error;
 
-	/* The text must hold an <svg> start tag near its start (after a BOM, whitespace, an XML declaration or comments). */
-	start = 0;
-	if (length >= 3U && bytes[0] == 0xefU && bytes[1] == 0xbbU && bytes[2] == 0xbfU)
-		start = 3U;
-	if (length - start < 5U || wb_memmem(bytes + start, length - start < 2048U ? length - start : 2048U, "<svg", 4) == NULL)
-		return ENOTSUP;
-
-	/* The text as UTF-16 into a scratch document, which the heap's roots keep while it is parsed. */
-	wb_units_init(&units);
-	error = wb_utf8_to_units(bytes + start, length - start, &units);
-	if (error != 0) {
-		wb_units_release(&units);
+	/* The text, parsed into a scratch document which the heap's roots keep while it is drawn. */
+	error = page_svg_parse(page, bytes, length, &root);
+	if (error != 0)
 		return error;
-	}
-	document = dom_document_create(page->heap);
-	if (document == NULL) {
-		wb_units_release(&units);
-		return ENOMEM;
-	}
-	root = &document->node.cell;
-	error = vm_heap_add_root(page->heap, &root);
-	if (error != 0) {
-		wb_units_release(&units);
-		return error;
-	}
-	error = html_parser_create(&parser, document, 0);
-	if (error == 0) {
-		error = html_parser_feed(parser, units.data, units.length);
-		if (error == 0)
-			error = html_parser_finish(parser);
-		html_parser_destroy(parser);
-	}
-	wb_units_release(&units);
+	document = (struct dom_document *)root;
 
 	/* The first svg element of the document. */
-	svg = NULL;
-	if (error == 0)
-		svg = svg_find_root(&document->node, 0);
+	svg = svg_find_root(&document->node, 0);
 	if (error == 0 && svg == NULL)
 		error = ENOTSUP;
 
@@ -6619,7 +6653,61 @@ svg_href(
 	return NULL;
 }
 
-/* Draws a <use>: the element its href names (a #id of this svg), moved by x and y, under the use's style. */
+/* Reads an element's href (xlink:href or href) as UTF-8 text in the buffer, for the page; NULL when it has none. */
+const char *
+page_svg_href(
+	const struct dom_element *element,
+	struct wb_buffer *buffer)
+{
+	return svg_href(element, buffer);
+}
+
+/*
+ * Finds the element a <use> names: a #id under the outermost element of its
+ * own tree, or url#id in an SVG document of the page the url names
+ * (page_svg_resource: one of the use's origin, come and parsed).  NULL for
+ * none, one nested too deep, the use itself, or one not of the SVG namespace.
+ */
+static const struct dom_element *
+svg_use_target(
+	const struct svg_run *run,
+	const struct dom_element *use,
+	int depth)
+{
+	struct wb_buffer buffer;
+	const struct dom_document *document;
+	const struct dom_element *target;
+	const struct dom_node *top;
+	const char *text;
+	const char *mark;
+
+	wb_buffer_init(&buffer);
+	text = svg_href(use, &buffer);
+	if (text == NULL || depth > SVG_DEPTH) {
+		wb_buffer_release(&buffer);
+		return NULL;
+	}
+	target = NULL;
+	mark = strchr(text, '#');
+	if (mark == text) {
+		/* An element of the use's own tree. */
+		top = &use->node;
+		while (top->parent != NULL && top->parent->type == DOM_ELEMENT)
+			top = top->parent;
+		target = svg_find_id(top, text + 1, 0);
+	} else if (mark != NULL && mark[1] != '\0' && run->page != NULL) {
+		/* An element of another document, when the page has it. */
+		document = page_svg_resource(run->page, use, text, (size_t)(mark - text));
+		if (document != NULL)
+			target = svg_find_id(&document->node, mark + 1, 0);
+	}
+	wb_buffer_release(&buffer);
+	if (target == NULL || target == use || target->ns != DOM_NS_SVG)
+		return NULL;
+	return target;
+}
+
+/* Draws a <use>: the element its href names (a #id of this svg, or of an SVG document the page has), moved by x and y, under the use's style. */
 static int
 svg_draw_use(
 	struct svg_canvas *canvas,
@@ -6635,7 +6723,6 @@ svg_draw_use(
 	struct svg_style own;
 	struct wb_buffer buffer;
 	const struct dom_element *target;
-	const struct dom_node *top;
 	const struct css_style *computed;
 	struct css_style *copy;
 	const char *text;
@@ -6644,19 +6731,9 @@ svg_draw_use(
 	int hidden;
 	int error;
 
-	/* The target by its id, under the outermost svg. */
-	wb_buffer_init(&buffer);
-	text = svg_href(element, &buffer);
-	if (text == NULL || text[0] != '#' || depth > SVG_DEPTH) {
-		wb_buffer_release(&buffer);
-		return 0;
-	}
-	top = &element->node;
-	while (top->parent != NULL && top->parent->type == DOM_ELEMENT)
-		top = top->parent;
-	target = svg_find_id(top, text + 1, 0);
-	wb_buffer_release(&buffer);
-	if (target == NULL || target == element || target->ns != DOM_NS_SVG)
+	/* The element the use names. */
+	target = svg_use_target(canvas->run, element, depth);
+	if (target == NULL)
 		return 0;
 
 	/* Nested too deep, past the picture's share of elements, or holding itself, draws nothing. */
