@@ -37,6 +37,7 @@
 #include "userland/desktop/portable.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 
@@ -175,6 +176,7 @@ static void overlay_callbacks_take(struct kwl_server *server, struct kwl_object 
 static void overlay_log(struct kwl_server *server, const struct kwl_overlay_change *change, VkResult result);
 static void overlay_sum_account(struct kwl_server *server, uint64_t now);
 static void overlay_sum_change(struct kwl_server *server, const struct kwl_overlay_change *change);
+static void overlay_trace(struct kwl_server *server, const char *path, const struct kwl_object *surface, const struct kwl_object *buffer, uint64_t number);
 static void overlay_sum_report(struct kwl_server *server);
 static void overlay_answer_accept(struct kwl_server *server);
 static void overlay_answer_refused(struct kwl_server *server, VkResult result);
@@ -1662,6 +1664,10 @@ kwl_overlay_replaced(
 		surface->overlay_pictures++;
 	}
 
+	/* A sub-surface's picture taken, or taken away. */
+	if (surface->sub_parent != NULL)
+		overlay_trace(server, "taken", surface, surface->current, 0U);
+
 	/* Only the surface on the plane, whose hole is drawn, loses a picture. */
 	if (!server->overlay_active || surface != server->overlay_surface)
 		return;
@@ -1673,6 +1679,36 @@ kwl_overlay_replaced(
 		return;
 
 	server->perf.overlay_replaced++;
+}
+
+/*
+ * Writes a line of the video's way when the environment has KWL_VIDEO_TRACE:
+ * a sub-surface's picture taken (buffer 0: taken away), a picture given to
+ * the plane alone, or a frame given with the buffer its plane state shows
+ * (0: none); without a hole a frame draws each surface's picture taken last.
+ */
+static void
+overlay_trace(
+	struct kwl_server *server,
+	const char *path,
+	const struct kwl_object *surface,
+	const struct kwl_object *buffer,
+	uint64_t number)
+{
+	static int known;
+	static const char *asked;
+
+	/* The environment, read once by the event loop's thread. */
+	if (!known)
+		asked = getenv("KWL_VIDEO_TRACE");
+	known = 1;
+	if (asked == NULL)
+		return;
+
+	/* The line. */
+	printf("KWL VIDEO t_us=%llu %s frame=%llu surface=%u buffer=%u picture=%u hole=%u state=%s\n",
+	       (unsigned long long)kwl_log_us(), path, (unsigned long long)number, surface != NULL ? surface->id : 0U, buffer != NULL ? buffer->id : 0U,
+	       surface != NULL ? surface->overlay_pictures : 0U, server->overlay_active, kwl_overlay_state_name(server->overlay_machine.state));
 }
 
 /*
@@ -2195,6 +2231,7 @@ overlay_hole_present(
 				return 0;
 			}
 			server->overlay_last_handle = buf->overlay_handle;
+			overlay_trace(server, "alone", cand, buf, 0U);
 		}
 		overlay_hold_buffer(server, buf);
 
@@ -2815,6 +2852,7 @@ kwl_overlay_frame_take(
 	slot->overlay_buffer = NULL;
 	slot->overlay_surface = 0U;
 	slot->overlay_presented = 0U;
+	overlay_trace(server, "frame", NULL, compose->overlay_pending_valid ? compose->overlay_pending_buffer : NULL, compose->ready.number);
 	if (!compose->overlay_pending_valid)
 		return;
 
