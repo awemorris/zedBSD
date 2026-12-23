@@ -3950,10 +3950,12 @@ process_trace_return_dead_locked(
  *
  * The process stops being traced exactly as a detach request would leave
  * it, and goes back to the parent it was taken from while that parent is
- * alive.  One that cannot go back stays where it is for reparent_children()
- * to give to init.  A stop ends in the step that lets the process go: a tracer
- * that attaches next has to stop it anew, and its stop is not ended for this
- * one.  The caller holds the tree lock.
+ * alive.  A process that has ended or is ending is given back by
+ * process_trace_return_dead_locked(), unless the reaper holds its exit.  One
+ * that cannot go back stays where it is for reparent_children() to give to
+ * init.  A stop ends in the step that lets the process go: a tracer that
+ * attaches next has to stop it anew, and its stop is not ended for this one.
+ * The caller holds the tree lock.
  */
 static int
 process_trace_release_locked(
@@ -3965,6 +3967,7 @@ process_trace_release_locked(
 	pid_t session;
 	pid_t pgrp;
 	int back;
+	int returned;
 
 	/* Finds a child this process is tracing. */
 	for (child = process->children; child != NULL; child = child->sibling) {
@@ -3977,9 +3980,20 @@ process_trace_release_locked(
 	original = child->trace_parent;
 
 	/*
+	 * A process that is ending, or has ended, goes back to its parent to
+	 * be reported there.  An exit the reaper holds is not moved.
+	 */
+	returned = 0;
+	if (child->wait_reserved != PROCESS_WAIT_EXITED)
+		returned = process_trace_return_dead_locked(child);
+	if (returned != 0)
+		return 1;
+
+	/*
 	 * A parent that ended, or was this process, has nothing to take the
-	 * child back.  A zombie also stays: it was never reported to that
-	 * parent, so init is the one that reaps it.
+	 * child back.  A process that has ended and was not given back above
+	 * also stays: init is the one that reaps it.  In every case the trace
+	 * ends here, so that the next look does not find this process again.
 	 */
 	back = original != NULL && original != process &&
 	    original != &process0 && process_trace_alive_locked(original) &&
@@ -4011,6 +4025,9 @@ process_trace_release_locked(
 		process_group_recheck_locked(session, pgrp, 0);
 		trace_reparent_locked(child, original);
 		process_group_recheck_locked(session, pgrp, 1);
+		child_waiters_wake(original);
+	} else if (original != NULL && original != process) {
+		/* The parent that does not get it back looks again at what it waits for. */
 		child_waiters_wake(original);
 	}
 

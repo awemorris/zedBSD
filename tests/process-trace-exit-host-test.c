@@ -20,7 +20,8 @@
  * longer traced, its threads are marked to take back the stepping and the
  * debug points (the tracer touches no task), and it is a child of the parent
  * it was taken from, running again when the tracer had stopped it.  Where
- * that parent is gone, or the process is a zombie, init takes it.  The SIGSTOP
+ * that parent is gone, init takes it.  A zombie goes back to its parent, which
+ * is told of it with SIGCHLD.  The SIGSTOP
  * an attach sent, when it is still pending, is dropped before the resume.  For
  * a parent that exits, the one that takes its children takes its place as the
  * parent a traced process goes back to.
@@ -152,6 +153,11 @@ static int state_at_take_back;
 /* Set while a thread the kernel wakes must already be marked. */
 static int wake_expects_mark;
 
+/* The SIGCHLDs sent to a parent, in order. */
+static struct process *chld_parents[8];
+static struct signal_info chld_infos[8];
+static unsigned chld_count;
+
 int
 hal_task_set_single_step(hal_task_t task, int enable)
 {
@@ -242,7 +248,15 @@ int signal_send_process(struct process *process, int signo)
 
 int signal_send_process_info(struct process *process, int signo,
     const struct signal_info *info)
-{ (void)process; (void)signo; (void)info; return 0; }
+{
+	if (signo == SIGCHLD) {
+		CHECK(chld_count < 8);
+		chld_parents[chld_count] = process;
+		chld_infos[chld_count] = *info;
+		chld_count++;
+	}
+	return 0;
+}
 void signal_kill_thread_locked(struct thread *thread) { (void)thread; }
 int signal_cred_may_send(const struct ucred *sender_cred,
     struct process *target)
@@ -393,6 +407,7 @@ world_init(void)
 	ack_at_take_back = 0;
 	state_at_take_back = 0;
 	wake_expects_mark = 0;
+	chld_count = 0;
 }
 
 /* Leaves a SIGSTOP of the kernel pending, as signal.c does. */
@@ -521,7 +536,7 @@ test_tracer_exit_parent_gone(void)
 	CHECK(has_child(&init_fx.process, &tracee_fx.process));
 }
 
-/* A tracee that ended while traced is left to init, not to a parent that never heard of it. */
+/* A tracee that ended while traced goes back to its parent, which hears of it. */
 static void
 test_tracer_exit_zombie_tracee(void)
 {
@@ -533,7 +548,9 @@ test_tracer_exit_zombie_tracee(void)
 	CHECK(!tracee_fx.process.traced);
 	CHECK(tracee_fx.process.trace_parent == NULL);
 	CHECK(tracee_fx.process.state == PROCESS_ZOMBIE);
-	CHECK(tracee_fx.process.parent == &init_fx.process);
+	CHECK(tracee_fx.process.parent == &shell_fx.process);
+	CHECK(has_child(&shell_fx.process, &tracee_fx.process));
+	CHECK(chld_count == 1 && chld_parents[0] == &shell_fx.process);
 	CHECK(woken_count == 0);
 }
 
