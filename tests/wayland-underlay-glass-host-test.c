@@ -30,6 +30,7 @@
  *    userland/desktop/wayland/viewport.c userland/desktop/wayland/theme.c \
  *    userland/desktop/wayland/bridge.c userland/desktop/wayland/overlay.c \
  *    userland/desktop/wayland/overlay-state.c userland/desktop/wayland/objects.c \
+ *    userland/desktop/wayland/system-dialog.c \
  *    -lvulkan -lm -pthread -o <out> && <out>
  */
 

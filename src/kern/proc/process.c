@@ -126,6 +126,7 @@ static PROCESS_EXT void process_wait_vm_commit(struct process *process);
 static void process_reaper_notify(void);
 static PROCESS_EXT void reparent_children(struct process *process);
 static void trace_reparent_locked(struct process *process, struct process *parent);
+static void trace_drop_attach_stop_locked(struct process *process);
 static void process_trace_exit(struct process *process);
 static void process_trace_orphan_locked(struct process *process);
 static int process_reap_threads(struct process *process);
@@ -142,6 +143,7 @@ static void detach_tty_from_list_locked(struct process *list, pid_t session, str
 static uid_t process_real_uid(struct process *process);
 static int wait_selector_matches(const struct process *child, pid_t selector, pid_t caller_pgrp);
 static void notify_parent_job_event_tree_locked(struct process *process, int code, int status);
+static void process_stop_locked(struct process *process, int signo);
 static void process_stop_notify(void *argument);
 static int process_continue_locked(struct process *process, int report_continued);
 static void process_exit_cleanup(int thread_status) __attribute__((noreturn));
@@ -2271,23 +2273,39 @@ process_stop_current(
 	int signo)
 {
 	struct process *process;
-	struct process_stop_notification notification;
-	struct thread *member;
 	unsigned long process_irq;
-	int notify;
 
 	if (curthread != NULL)
 		process = curthread->proc;
 	else
 		process = NULL;
-	notify = 0;
 
 	/* Ignores a missing process or the kernel process. */
 	if (process == NULL || process == &process0)
 		return;
 
-	/* The first arrival starts the generation and counts its targets. */
+	/* Stops, and comes back when the stop has ended. */
 	process_irq = spin_lock_irqsave(&process->lock);
+
+	process_stop_locked(process, signo);
+
+	spin_unlock_irqrestore(&process->lock, process_irq);
+}
+
+/*
+ * Stops the calling thread's process as process_stop_current() says.  The
+ * caller holds the process lock, and holds it again when the stop has ended.
+ */
+static void
+process_stop_locked(
+	struct process *process,
+	int signo)
+{
+	struct process_stop_notification notification;
+	struct thread *member;
+	int notify;
+
+	notify = 0;
 
 	/*
 	 * A thread with a kill pending neither starts nor joins a stop, and
@@ -2296,15 +2314,24 @@ process_stop_current(
 	 */
 	if (signal_kill_pending_locked(curthread)) {
 		(void)process_continue_locked(process, 0);
-		spin_unlock_irqrestore(&process->lock, process_irq);
 		return;
 	}
 
+	/*
+	 * The SIGSTOP of an attach stops the process for its tracer alone.
+	 * When that tracer has let go since the thread took the signal, the
+	 * thread joins a stop under way but starts none.
+	 */
+	if (curthread->trace_attach_taken) {
+		curthread->trace_attach_taken = 0;
+		if (!process->traced)
+			signo = 0;
+	}
+
+	/* The first arrival starts the generation and counts its targets. */
 	if (!process->stop_requested) {
-		if (signo == 0 || process->state != PROCESS_RUNNING) {
-			spin_unlock_irqrestore(&process->lock, process_irq);
+		if (signo == 0 || process->state != PROCESS_RUNNING)
 			return;
-		}
 
 		process->stop_generation++;
 		if (process->stop_generation == 0)
@@ -2422,8 +2449,6 @@ process_stop_current(
 	 */
 	while (process->trace_requests != 0)
 		sched_sleep_locked(0, &process->lock);
-
-	spin_unlock_irqrestore(&process->lock, process_irq);
 }
 
 /*
@@ -3751,7 +3776,7 @@ process_stop_notify(
 	spin_unlock_irqrestore(&process_tree_lock, tree_irq);
 }
 
-/* A process that can still take a child back; the caller holds the tree lock. */
+/* A process that is not ending: it can take a child back, or be traced.  The caller holds the tree lock. */
 static int
 process_trace_alive_locked(
 	const struct process *process)
@@ -3760,22 +3785,23 @@ process_trace_alive_locked(
 	if (process == NULL)
 		return 0;
 
-	/* A process on its way out takes no child. */
+	/* Neither can be asked of a process on its way out. */
 	return process->state != PROCESS_EXITING &&
 	    process->state != PROCESS_ZOMBIE &&
 	    process->state != PROCESS_DEAD;
 }
 
 /*
- * Lets go of one process a dying tracer holds, and reports it for resuming.
+ * Lets go of one process a dying tracer holds, and reports whether it did.
  *
  * The process stops being traced exactly as a detach request would leave
  * it, and goes back to the parent it was taken from while that parent is
  * alive.  One that cannot go back stays where it is for reparent_children()
- * to give to init.  The caller holds the tree lock, and a reference is
- * returned so the process outlives the resume the caller makes without it.
+ * to give to init.  A stop ends in the step that lets the process go: a tracer
+ * that attaches next has to stop it anew, and its stop is not ended for this
+ * one.  The caller holds the tree lock.
  */
-static struct process *
+static int
 process_trace_release_locked(
 	struct process *process)
 {
@@ -3793,7 +3819,7 @@ process_trace_release_locked(
 			break;
 	}
 	if (child == NULL)
-		return NULL;
+		return 0;
 
 	original = child->trace_parent;
 
@@ -3811,16 +3837,29 @@ process_trace_release_locked(
 	/*
 	 * One instruction at a time is a request the processor keeps making
 	 * until told otherwise; left set, it would trap the process to death
-	 * with nobody to catch it.
+	 * with nobody to catch it.  A debug point is the same, but it is held
+	 * in the registers of the CPU the thread runs on, which only that CPU
+	 * can clear, so points are taken back from a stopped process alone.
+	 * An exiting thread is passed over: its task may be destroyed already,
+	 * as a thread is reaped task first, and it runs no more user code.
 	 */
 	process_irq = spin_lock_irqsave(&child->lock);
 	for (thread = child->threads; thread != NULL;
-	     thread = thread->proc_next)
+	     thread = thread->proc_next) {
+		if (thread->exit_committed)
+			continue;
+
+		/* Takes back what the tracer set on the thread. */
 		(void)hal_task_set_single_step(thread->task, 0);
+		if (child->state == PROCESS_STOPPED)
+			(void)hal_task_set_debug_points(thread->task, NULL, 0);
+	}
 	child->traced = 0;
 	child->trace_stopped = 0;
 	child->trace_signal = -1;
 	child->trace_parent = NULL;
+	trace_drop_attach_stop_locked(child);
+	(void)process_continue_locked(child, 0);
 	spin_unlock_irqrestore(&child->lock, process_irq);
 
 	/* Puts the process back, rechecking its group around the move. */
@@ -3833,8 +3872,8 @@ process_trace_release_locked(
 		child_waiters_wake(original);
 	}
 
-	process_ref(child);
-	return child;
+	/* Reports that a process was let go. */
+	return 1;
 }
 
 /*
@@ -3843,33 +3882,23 @@ process_trace_release_locked(
  * Without this a traced process that was stopped for its tracer stays
  * stopped when the tracer ends, now a child of init that nobody can
  * resume.  Each is detached and resumed here, as it would be by a detach
- * request, before reparent_children() moves what remains.  The resume is
- * made outside the tree lock, as process_continue() takes it itself.
+ * request, before reparent_children() moves what remains.
  */
 static void
 process_trace_exit(
 	struct process *process)
 {
-	struct process *child;
 	unsigned long tree_irq;
+	int released;
 
 	/* Releases one traced child at a time until none is left. */
-	for (;;) {
+	do {
 		tree_irq = spin_lock_irqsave(&process_tree_lock);
-		child = process_trace_release_locked(process);
+
+		released = process_trace_release_locked(process);
+
 		spin_unlock_irqrestore(&process_tree_lock, tree_irq);
-
-		/* Reports no more traced children. */
-		if (child == NULL)
-			break;
-
-		/* Drops the attach's SIGSTOP before the resume could take it. */
-		process_trace_drop_attach_stop(child);
-
-		/* Resumes it when it was stopped for this tracer. */
-		(void)process_continue(child, 0);
-		process_release(child);
-	}
+	} while (released);
 }
 
 /*
@@ -4201,6 +4230,51 @@ trace_reparent_locked(
 	process->parent = parent;
 	process->sibling = parent->children;
 	parent->children = process;
+
+	/*
+	 * A wait of the old parent that has picked a stop or a continue but
+	 * not committed it neither commits nor aborts it now, so the event is
+	 * put back for the new parent.  An exit that is being reaped stays
+	 * reserved until the process is freed.
+	 */
+	if (process->wait_reserved == PROCESS_WAIT_STOPPED ||
+	    process->wait_reserved == PROCESS_WAIT_CONTINUED)
+		process->wait_reserved = PROCESS_WAIT_NONE;
+}
+
+/*
+ * Drops the SIGSTOP an attach sent when it is still pending, as it is in a
+ * process stopped by an earlier trap (exec's), so that a process let go does
+ * not stop again for it.  It is told by its code: only an attach sends a
+ * SIGSTOP from the kernel.  The caller holds the process lock from the step
+ * that ends the trace: a tracer that attaches next sends a SIGSTOP of its own,
+ * which has to stay.
+ */
+static void
+trace_drop_attach_stop_locked(
+	struct process *process)
+{
+	sigset_t stop_bit;
+	unsigned index;
+
+	/* None is pending, or one a process sent before the attach, which stays. */
+	if (process->signal_info[SIGSTOP].code != SI_KERNEL)
+		return;
+
+	/* Forgets the record a signal sent by the kernel is kept in. */
+	stop_bit = (sigset_t)1 << ((unsigned)SIGSTOP - 1U);
+	process->signal_unqueued_pending &= ~stop_bit;
+	kern_memset(&process->signal_info[SIGSTOP], 0,
+	    sizeof(process->signal_info[SIGSTOP]));
+
+	/* A SIGSTOP in the queue is someone else's, and stays pending. */
+	for (index = 0; index < process->signal_queue_count; index++) {
+		if (process->signal_queue[index].signo == SIGSTOP)
+			return;
+	}
+
+	/* No other is left. */
+	process->signal_pending &= ~stop_bit;
 }
 
 /*
@@ -4262,6 +4336,10 @@ process_trace_self(
  * marked traced.  Exec reads the mark and publishes the identity it will
  * take under the same lock, so either exec sees the tracer and takes no
  * set-id bits, or the attach sees the identity and is refused.
+ *
+ * A process that is ending is refused too: it never stops for a tracer again,
+ * and taking it from its parent would take from the parent the wait that
+ * reports its end.
  */
 int
 process_trace_attach(
@@ -4273,6 +4351,7 @@ process_trace_attach(
 	unsigned long tree_irq;
 	unsigned set_id;
 	int allowed;
+	int alive;
 	int error;
 
 	/* Rejects a missing process, the kernel process, and tracing self. */
@@ -4289,8 +4368,11 @@ process_trace_attach(
 		set_id = 1;
 	allowed = cred_may_trace(tracer_cred, process->cred, set_id);
 
+	/* A process whose exit is committed, or a zombie, cannot be traced. */
+	alive = process_trace_alive_locked(process);
+
 	/* Rejects also a process that is already traced, or tracing the tracer. */
-	if (!allowed)
+	if (!allowed || !alive)
 		error = EPERM;
 	else if (process->traced)
 		error = EBUSY;
@@ -4305,9 +4387,6 @@ process_trace_attach(
 		process->trace_stop_kind = PTRACE_STOP_SIGNAL;
 		process->trace_thread = 0;
 		trace_reparent_locked(process, tracer);
-
-		/* The SIGSTOP the caller sends next is not taken yet. */
-		process->trace_attach_stop = 1;
 		error = 0;
 	}
 
@@ -4351,6 +4430,7 @@ process_trace_detach(
 		process->trace_stopped = 0;
 		process->trace_signal = -1;
 		process->trace_parent = NULL;
+		trace_drop_attach_stop_locked(process);
 
 		/* Puts the displaced parent back. */
 		if (parent != NULL && parent != tracer)
@@ -4367,31 +4447,6 @@ process_trace_detach(
 
 	/* Reports the outcome. */
 	return error;
-}
-
-/*
- * Drops the SIGSTOP an attach sent when it is still pending.
- */
-void
-process_trace_drop_attach_stop(
-	struct process *process)
-{
-	unsigned long process_irq;
-	unsigned pending;
-
-	/* Ignores a missing process or the kernel process. */
-	if (process == NULL || process == &process0)
-		return;
-
-	process_irq = spin_lock_irqsave(&process->lock);
-	pending = process->trace_attach_stop;
-	process->trace_attach_stop = 0;
-	spin_unlock_irqrestore(&process->lock, process_irq);
-
-	/* The discard runs outside the locks, as its timer completions do. */
-	if (pending)
-		signal_discard_process(process,
-		    (sigset_t)1 << ((unsigned)SIGSTOP - 1U));
 }
 
 /*
@@ -4499,12 +4554,24 @@ process_trace_stop(
 	thread = curthread;
 	process = thread != NULL ? thread->proc : NULL;
 
-	/* Reports that nothing happened for a process nobody is tracing. */
-	if (process == NULL || !process->traced)
+	/* Ignores a missing process. */
+	if (process == NULL)
 		return -1;
 
-	/* Records why the stop happened, for the tracer to ask about. */
+	/*
+	 * The lock is held from the test for a tracer until the stop has
+	 * begun.  A tracer that dies then either is gone here, and nothing
+	 * happens, or finds the stop when it lets the process go and ends it.
+	 */
 	irq = spin_lock_irqsave(&process->lock);
+
+	/* Reports that nothing happened for a process nobody is tracing. */
+	if (!process->traced) {
+		spin_unlock_irqrestore(&process->lock, irq);
+		return -1;
+	}
+
+	/* Records why the stop happened, for the tracer to ask about. */
 	process->trace_stop_kind = kind;
 	process->trace_thread = thread->tid;
 	process->trace_signal = -1;
@@ -4519,7 +4586,6 @@ process_trace_stop(
 		process->trace_siginfo = *info;
 	else
 		process->trace_siginfo.si_signo = signo;
-	spin_unlock_irqrestore(&process->lock, irq);
 
 	/*
 	 * The stop is the ordinary one, so the tracer sees it through the
@@ -4527,13 +4593,13 @@ process_trace_stop(
 	 * that caused the stop, which is what a debugger expects to read
 	 * out of the status.
 	 */
-	process_stop_current(signo);
+	process_stop_locked(process, signo);
 
 	/* Takes what the tracer said to deliver on the way out. */
-	irq = spin_lock_irqsave(&process->lock);
 	delivered = process->trace_signal;
 	process->trace_signal = -1;
 	process->trace_stopped = 0;
+
 	spin_unlock_irqrestore(&process->lock, irq);
 
 	/* Reports the signal to deliver, or zero for none. */

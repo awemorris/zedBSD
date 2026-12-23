@@ -13,7 +13,7 @@
  * and the CTAPHID usage.  The reports go through os-posix.c.  A key that
  * numbers its reports is not taken (FIDO keys do not).
  *
- * A smart card slot (ws161-p005) is /dev/smartcardN with a card in it
+ * A smart card slot is /dev/smartcardN with a card in it
  * (CCID_GET_STATUS); opening it powers the card (CCID_POWER_ON, which
  * claims the slot for the open) and its APDUs go through CCID_TRANSMIT;
  * closing it powers the card off (CCID_POWER_OFF, and the close).
@@ -144,6 +144,58 @@ pk_os_open(
 }
 
 /*
+ * Counts the keys' nodes the caller has no permission to open, in *count.
+ * devfs makes a raw HID node only for a security key, so nothing is read
+ * from the node.  Returns 0, or an errno value when the nodes cannot be
+ * looked at.
+ */
+int
+pk_os_blocked(
+	size_t *count)
+{
+	struct dirent *entry;
+	DIR *directory;
+	char path[PK_OS_PATH_MAX];
+	int descriptor;
+	int compared;
+	int written;
+
+	/* None yet; the nodes' directory. */
+	*count = 0U;
+	directory = opendir(OS_DIRECTORY);
+	if (directory == NULL)
+		return errno;
+
+	/* Each raw node, opened as the listing opens it. */
+	for (;;) {
+		entry = readdir(directory);
+		if (entry == NULL)
+			break;
+		compared = strncmp(entry->d_name, OS_PREFIX, sizeof(OS_PREFIX) - 1U);
+		if (compared != 0)
+			continue;
+		written = snprintf(path, sizeof(path), "%s/%s", OS_DIRECTORY, entry->d_name);
+		if (written < 0 || (size_t)written >= sizeof(path))
+			continue;
+
+		/* One that opens is not held back from the caller. */
+		descriptor = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+		if (descriptor >= 0) {
+			(void)close(descriptor);
+			continue;
+		}
+
+		/* Only a refusal for want of permission counts. */
+		if (errno == EACCES)
+			(*count)++;
+	}
+
+	/* Succeeded: the directory closed. */
+	(void)closedir(directory);
+	return 0;
+}
+
+/*
  * Tells whether a node is a key's, filling device when it is.  Returns 0,
  * ENODEV for another device's node, or an errno value.
  */
@@ -208,7 +260,7 @@ pk_os_list_cards(
 }
 
 /*
- * Lists every smart card slot, with a card or without (ws199-p001: the
+ * Lists every smart card slot, with a card or without (the
  * slots a key may be held to while something waits): at most capacity of
  * them in devices, their number in *count.  Returns 0, or an errno value
  * when the nodes cannot be looked at.
@@ -224,7 +276,7 @@ pk_os_list_slots(
 }
 
 /*
- * Attaches a smart card slot (ws199-p001): its node opened for its card's
+ * Attaches a smart card slot: its node opened for its card's
  * events (without waiting: pk_os_card_event says EAGAIN) and for a later
  * pk_os_card_select, its card not powered and the slot not claimed.
  * Returns 0, or an errno value.

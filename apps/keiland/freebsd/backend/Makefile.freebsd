@@ -34,6 +34,7 @@ KEILAND_FREEBSD_BACKEND_SOURCES := \
 	apps/keiland/freebsd/backend/evdev/input-evdev.c \
 	apps/keiland/freebsd/backend/drm/display-drm.c \
 	userland/desktop/wayland/backend/peer/peer-getpeereid.c \
+	userland/desktop/wayland/backend/peer/peer-program-sysctl.c \
 	apps/keiland/freebsd/backend/peer-freebsd.c \
 	apps/keiland/freebsd/backend/dmabuf/gpu-dmabuf.c \
 	apps/keiland/freebsd/backend/unsupported/overlay-unsupported.c \

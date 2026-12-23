@@ -9,6 +9,10 @@ ln \- link files
 \fBln\fR [\fB\-fins\fR] [\fB\-L\fR|\fB\-P\fR] [\fB\-rv\fR] \fB\-t\fR \fItarget_dir\fR \fIsource_file\fR...
 .SH DESCRIPTION
 Make a link to each \fIsource_file\fR. The second form is used when the last operand is a directory, or a symbolic link to one; each link is then named after its source in that directory. A single operand makes a link of the same name in the current directory.
+.PP
+No link is made under a name that ends in a slash.
+An operand written that way serves only as a directory the links go into; otherwise
+\fBln\fR fails, and \fB\-f\fR does not remove a file or a symbolic link named with the slash.
 .SH OPTIONS
 .TP
 \fB\-s\fR

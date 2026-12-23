@@ -379,8 +379,15 @@ fe_attr_apply(
 			fe_decl_merge_attrs(attrs, attr->gnu);
 			break;
 
+		case FE_ATTR_PREFIXED:
+			/* The words of target count; the others have no effect to record. */
+			if (attr->gnu != NULL)
+				fe_builtin_target_append(&attrs->target, &attr->gnu->target);
+
+			break;
+
 		default:
-			/* fallthrough, unsequenced, reproducible, unknown and prefixed attributes have no effect to record. */
+			/* fallthrough, unsequenced, reproducible and unknown attributes have no effect to record. */
 			break;
 		}
 	}

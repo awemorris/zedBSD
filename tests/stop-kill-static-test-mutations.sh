@@ -64,11 +64,11 @@ make_tree "$WORK/base"
 sh "$TEST" "$WORK/base" >"$WORK/base.log" 2>&1 ||
 	{ echo "unmutated tree fails"; cat "$WORK/base.log"; exit 1; }
 
-# sk1: process_stop_current does not leave the loop for a retired thread.
+# sk1: process_stop_locked does not leave the loop for a retired thread.
 mutate sk1 src/kern/proc/process.c '		if (curthread->terminate_requested)
 			break;
 ' ''
-# sk2: the retire check of process_stop_current comes before the kill check.
+# sk2: the retire check of process_stop_locked comes before the kill check.
 mutate sk2 src/kern/proc/process.c '		if (signal_kill_pending_locked(curthread)) {
 			(void)process_continue_locked(process, 0);
 			break;
@@ -163,7 +163,7 @@ mutate sk11 src/kern/exec/exec.c '	if (process->traced) {
 			process_stop_current(0);
 		(void)process_trace_stop' '		(void)process_trace_stop'
 # sk12: trace_thread has no fallback to a live thread.
-mutate sk12 src/kern/proc/ptrace.c '	if (requested == 0) {' '	if (0) {'
+mutate sk12 src/kern/proc/ptrace.c '	if (found == NULL && requested == 0) {' '	if (0) {'
 # sk13: the trace record of a stop no trace stop joined is not written.
 mutate sk13 src/kern/proc/process.c '			if (process->traced && !process->trace_stopped) {' '			if (0) {'
 

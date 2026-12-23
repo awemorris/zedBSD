@@ -21,6 +21,15 @@ The file is freed when its last name is gone and no process has it open.
 It cannot remove a directory (see
 .BR rmdir (2)).
 .PP
+A slash after the last component says that the name is a directory, so
+.B unlink
+removes nothing through such a path.
+A file, or a symbolic link (one that points to a directory included), fails
+with
+.BR ENOTDIR ,
+and a directory fails with
+.BR EPERM .
+.PP
 .B unlinkat
 resolves a relative
 .I path
@@ -85,12 +94,6 @@ is outside the accessible address space.
 .I flags
 contains a bit other than
 .BR AT_REMOVEDIR .
-The last component of
-.I path
-is empty or is
-.B .
-or
-.BR .. .
 The process has no working directory or credentials.
 .TP
 .B ELOOP
@@ -112,7 +115,9 @@ is empty.
 .B ENOTDIR
 A component of
 .I path
-other than the last is not a directory.
+other than the last is not a directory, or
+.I path
+ends in a slash and its last component is not a directory.
 For
 .BR unlinkat ,
 .I path
@@ -124,7 +129,13 @@ does not refer to a directory.
 The file system does not support removing names.
 .TP
 .B EPERM
-The name refers to a directory, or the parent directory has the sticky bit and
+The name refers to a directory, as
+.B /
+and a path that ends in
+.B .
+or
+.B ..
+do, or the parent directory has the sticky bit and
 the caller may not remove the file.
 .TP
 .B EROFS
