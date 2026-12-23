@@ -64,6 +64,19 @@
 #define RUN_PASTE_MAX		(RUN_CLIPBOARD_MAX + 16U)
 
 /*
+ * What the window's text input was last told (run_text_apply): not known
+ * (the settings' page asks for it itself, and a tab change or the end of the
+ * target display leaves it to be told again), off, or on for ordinary text
+ * or for a secret.
+ */
+enum run_text_state {
+	RUN_TEXT_UNKNOWN,
+	RUN_TEXT_OFF,
+	RUN_TEXT_NORMAL,
+	RUN_TEXT_SECRET
+};
+
+/*
  * How the run is going: the active tab's connection, and what the error
  * line names when something fails.
  */
@@ -265,20 +278,24 @@ static char run_primary[RUN_CLIPBOARD_MAX];
 static size_t run_paste_written;
 
 /*
- * Whether the active connection reads a secret: its echo off
- * on a whole line, as a password prompt has it.  The window's text input is off
- * meanwhile, so the input method composes nothing and the keys go as they are.
+ * Whether the active connection reads a secret: its echo off on a whole
+ * line, as a password prompt has it, and the ID of the tab that told so (a
+ * connection that cannot tell its modes keeps what its own tab told, never
+ * another tab's).  The window's text input is told it is secret meanwhile,
+ * so the input method composes and learns nothing and the keys go as they
+ * are.
  */
 static int run_secret;
+static uint32_t run_secret_tab;
 
 /*
  * Whether the user turned the input method off with Session > Disable
- * Input Method (until the user turns it on again), and whether the
- * window's text input is off now: for a secret, for the user, or both.
- * Both are 0 at the start, when the text input is on.
+ * Input Method (until the user turns it on again), and what the window's
+ * text input was last told.  At the start the user has chosen nothing and
+ * the text input, on as the window opened it, is not known yet.
  */
 static int run_input_method_off;
-static int run_text_off;
+static enum run_text_state run_text_state;
 
 /*
  * Whether the text the pointer selects also goes to the clipboard, as
@@ -419,6 +436,9 @@ static void run_touch_round(void);
 static void run_text_cursor(void);
 static void run_secret_follow(struct terminal_connection *connection);
 static void run_target_display_apply(int active);
+static void run_text_apply(enum run_text_state state);
+static void run_text_secret_set(int secret);
+static void run_text_picture(void);
 static unsigned run_font_pixels(const struct run_state *run, unsigned pixels);
 static unsigned run_padding(const struct run_state *run);
 static void run_touch_queue(unsigned kind, const struct terminal_touch_pointer *made);
@@ -901,7 +921,7 @@ run_loop(
 			return 0;
 		}
 
-		/* A password prompt in the active connection turns the input method off until it is answered. */
+		/* A password prompt in the active connection tells the text input it is secret until it is answered. */
 		run_secret_follow(run->connection);
 
 		/* The deadline, when one was given, ends the terminal. */
@@ -1136,13 +1156,8 @@ run_read_shell(
 }
 
 /*
- * Turns the window's text input off while the active shell reads a secret:
- * sudo, su, ssh and passwd turn the echo off and keep the
- * whole line, so the keys then reach them as they are, with no text
- * composed.  A full-screen program that turns the echo off with the line
- * (an editor, ICANON off) keeps the input method.  The text input is also
- * off while the user keeps it off (Session > Disable Input Method), for a
- * password the connection cannot see being asked.
+ * Follows the DisplaySink target display: while it is on the window takes no
+ * keyboard nor text input, and when it ends they come back.
  */
 static void
 run_target_display_apply(
@@ -1159,17 +1174,19 @@ run_target_display_apply(
 		run_target_saved_fullscreen = run_window.fullscreen;
 #endif
 		kl_window_suppress_keyboard(run_window.kui, 1);
-		kl_window_text_input(run_window.kui, 0);
+		run_text_apply(RUN_TEXT_OFF);
 #ifdef __ANDROID__
 		terminal_window_set_fullscreen(&run_window, 1);
 #endif
 	} else {
 		run_x11_keyboard_follow();
+		/* A picture's or view's tab takes it at once; the grid's is told by run_secret_follow, which comes next. */
 		if (!run_window.page_active) {
-			if (run_window.picture_active || run_window.view_active)
-				kl_window_text_input(run_window.kui, !run_input_method_off);
-			else
-				kl_window_text_input(run_window.kui, !run_text_off);
+			if (run_window.picture_active || run_window.view_active) {
+				run_text_picture();
+			} else {
+				run_text_state = RUN_TEXT_UNKNOWN;
+			}
 		}
 #ifdef __ANDROID__
 		if (!run_target_saved_fullscreen)
@@ -1178,20 +1195,112 @@ run_target_display_apply(
 	}
 }
 
+/*
+ * Tells the window's text input what the grid, or a picture's or view's tab,
+ * takes: nothing, ordinary text, or a secret.  The content type is told
+ * before the text input is turned on, and it is turned on only when it was
+ * not on already (Android would show the soft keyboard again).  The window
+ * keeps whether it is secret too: it shows no text composed there and logs
+ * none of what is typed.
+ */
+static void
+run_text_apply(
+	enum run_text_state state)
+{
+	int secret;
+
+	/* The same as before: nothing to say. */
+	if (state == run_text_state)
+		return;
+
+	/* The window keeps whether what is typed is a secret. */
+	secret = 0;
+	if (state == RUN_TEXT_SECRET)
+		secret = 1;
+	run_text_secret_set(secret);
+
+	/* Off: the keys alone. */
+	if (state == RUN_TEXT_OFF) {
+		kl_window_text_input(run_window.kui, 0);
+		run_text_state = state;
+		return;
+	}
+
+	/* What the field is, before the text input is on. */
+	if (secret) {
+		kl_window_text_context(run_window.kui, NULL, 0U, 0U, KL_TEXT_HINT_HIDDEN | KL_TEXT_HINT_SENSITIVE, KL_TEXT_PURPOSE_PASSWORD);
+	} else {
+		kl_window_text_context(run_window.kui, NULL, 0U, 0U, 0U, KL_TEXT_PURPOSE_NORMAL);
+	}
+
+	/* On, unless it is already. */
+	if (run_text_state == RUN_TEXT_OFF || run_text_state == RUN_TEXT_UNKNOWN)
+		kl_window_text_input(run_window.kui, 1);
+	run_text_state = state;
+}
+
+/*
+ * Keeps whether what is typed in the window is a secret.  Entering one,
+ * nothing composed stays shown; leaving one, what was typed there is
+ * forgotten.
+ */
+static void
+run_text_secret_set(
+	int secret)
+{
+	/* The composition shown goes away. */
+	if (secret && !run_window.text_secret) {
+		run_window.preedit[0] = '\0';
+		run_window.preedit_begin = -1;
+		run_window.preedit_end = -1;
+		run_window.preedit_changed = 1;
+	}
+
+	/* So does the last text committed. */
+	if (!secret && run_window.text_secret)
+		run_window.last_commit[0] = '\0';
+
+	/* The window shows and logs by it. */
+	run_window.text_secret = secret;
+}
+
+/* Tells a picture's or view's tab's text input: off while the user keeps it off, else ordinary (never the grid's secret). */
+static void
+run_text_picture(void)
+{
+	/* The user's choice. */
+	if (run_input_method_off) {
+		run_text_apply(RUN_TEXT_OFF);
+	} else {
+		run_text_apply(RUN_TEXT_NORMAL);
+	}
+}
+
+/*
+ * Tells the window's text input that the active shell reads a secret, so
+ * that the keys reach it as they are and nothing is composed or learned:
+ * sudo, su, ssh and passwd turn the echo off and keep the whole line.  A
+ * full-screen program that turns the echo off with the line (an editor,
+ * ICANON off) keeps the input method.  The text input is off while the user
+ * keeps it off (Session > Disable Input Method), for a password the
+ * connection cannot see being asked.
+ */
 static void
 run_secret_follow(
 	struct terminal_connection *connection)
 {
 	unsigned mode;
+	uint32_t tab;
 	int secret;
 	int changed;
-	int text_off;
 	int target_display;
 	int error;
 
 	/* The settings' page asks for the text input itself while its tab is active. */
 	if (run_window.page_active) {
 		run_target_display_apply(0);
+		run_text_secret_set(0);
+		run_text_state = RUN_TEXT_UNKNOWN;
 		return;
 	}
 
@@ -1208,8 +1317,14 @@ run_secret_follow(
 	if (run_window.picture_active || run_window.view_active)
 		return;
 
-	/* The active connection's modes; one that cannot tell them leaves the secret as it was. */
-	secret = run_secret;
+	/* The active connection's modes; one that cannot tell them keeps what its own tab told before. */
+	tab = 0U;
+	if (run_tab_count > 0U)
+		tab = run_tabs[run_active].id;
+	secret = 0;
+	if (tab == run_secret_tab)
+		secret = run_secret;
+	run_secret_tab = tab;
 
 	/* A secret: no echo, on a whole line. */
 	if (error == 0) {
@@ -1224,16 +1339,13 @@ run_secret_follow(
 		changed = 1;
 	run_secret = secret;
 
-	/* The text input off for the secret or for the user, on again when neither holds. */
-	text_off = 0;
-	if (run_secret || run_input_method_off)
-		text_off = 1;
-	if (text_off != run_text_off) {
-		run_text_off = text_off;
-		if (text_off)
-			kl_window_text_input(run_window.kui, 0);
-		else
-			kl_window_text_input(run_window.kui, 1);
+	/* The text input for what is typed: off for the user, told secret, or ordinary. */
+	if (run_input_method_off) {
+		run_text_apply(RUN_TEXT_OFF);
+	} else if (run_secret) {
+		run_text_apply(RUN_TEXT_SECRET);
+	} else {
+		run_text_apply(RUN_TEXT_NORMAL);
 	}
 
 	/* The log line the tests read when the secret changed. */
@@ -2129,13 +2241,13 @@ run_tab_switch(
 		terminal_page_shown(&run_window);
 	} else if (run_window.page_active) {
 		run_window.page_active = 0;
-		kl_window_text_input(run_window.kui, !run_text_off);
+		run_text_state = RUN_TEXT_UNKNOWN;
 	}
 
 	/* A picture's or view's tab takes the window's input as it comes, and the keyboard when the window has it. */
 	if (run_tabs[index].picture != NULL) {
 		run_window.picture_active = 1;
-		kl_window_text_input(run_window.kui, !run_input_method_off);
+		run_text_picture();
 		if (run_window.focused)
 			run_picture_focus(index, 1);
 	} else if (run_tabs[index].view != NULL) {
@@ -2147,7 +2259,7 @@ run_tab_switch(
 			run_target_display_apply(1);
 		} else {
 			run_target_display_apply(0);
-			kl_window_text_input(run_window.kui, !run_input_method_off);
+			run_text_picture();
 		}
 		if (run_tabs[index].view->shown != NULL) {
 			run_tabs[index].view->shown(run_tabs[index].connection, &run_window, 1);
@@ -2157,7 +2269,7 @@ run_tab_switch(
 			run_view_focus(index, 1);
 	} else if (leaving_picture && !run_tabs[index].settings) {
 		run_target_display_apply(0);
-		kl_window_text_input(run_window.kui, !run_text_off);
+		run_text_state = RUN_TEXT_UNKNOWN;
 	}
 	run_secret_follow(run->connection);
 
