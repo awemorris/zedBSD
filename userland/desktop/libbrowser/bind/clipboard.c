@@ -28,9 +28,10 @@
 
 /*
  * A write of the clipboard a script waits for: its number (0 while the host
- * has not given it), the function that settles the promise (a root of the
- * heap), whether the host is still starting it, and the answer when it came
- * during that (answered, and why it failed in error, 0 when it did not).
+ * has not given it, which it does before any answer), the function that
+ * settles the promise (a root of the heap), whether the host is still
+ * starting it, and the answer when it came during that (answered, and why it
+ * failed in error, 0 when it did not).
  */
 struct bind_clipboard_pending {
 	struct bind_clipboard_pending *next;
@@ -48,7 +49,7 @@ static int clipboard_take(vm_value value, struct wb_units *text, int *written);
 static vm_value clipboard_message(struct vm_realm *realm, const char *text);
 static void clipboard_pending_free(struct bind_window *window, struct bind_clipboard_pending *pending);
 static int clipboard_begin(struct bind_window *window, struct vm_string *text, vm_value settle, int *over, int *failed);
-static int clipboard_framed(const struct bind_window *window);
+static int clipboard_framed(struct bind_window *window);
 static const char *clipboard_refusal(struct bind_window *window);
 static int clipboard_set_hook(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int clipboard_write(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -82,6 +83,9 @@ static const char *const clipboard_before[] = { "beforecopy", "beforecut", NULL 
 #define CLIPBOARD_TEXT		4
 #define CLIPBOARD_ALL		5
 #define CLIPBOARD_SELECTED	6
+
+/* The windows above a frame that are looked at, at most. */
+#define CLIPBOARD_FRAME_DEPTH	64
 
 /* Why a write is refused. */
 static const char clipboard_denied[] = "Write permission denied.";
@@ -249,9 +253,9 @@ bind_clipboard_written(
 	vm_value returned;
 	int status;
 
-	/* The write of that number, which is being started when the answer comes from inside the host's call. */
+	/* The write of that number: it may be one still being started, or an older one answered from inside a later one's start. */
 	pending = window->clipboard_writes;
-	while (pending != NULL && pending->id != id && !pending->starting)
+	while (pending != NULL && pending->id != id)
 		pending = pending->next;
 	if (pending == NULL || window->detached)
 		return 0;
@@ -479,17 +483,38 @@ clipboard_message(
 	return vm_value_cell(message);
 }
 
-/* Tells whether a window is a frame of another origin than its page's: one of another agent, or one sandboxed out of its origin. */
+/*
+ * Tells whether a window is a frame of another origin than its page's, or
+ * within one: of another agent, sandboxed out of its origin, or kept in this
+ * agent with an origin of its own.
+ */
 static int
 clipboard_framed(
-	const struct bind_window *window)
+	struct bind_window *window)
 {
-	/* The outermost window of another agent's frame. */
-	if (window->remote_framed)
+	struct bind_window *current;
+	struct bind_window *parent;
+	int same;
+	int depth;
+
+	/* Every window above it in this agent has its origin. */
+	current = window;
+	for (depth = 0; depth < CLIPBOARD_FRAME_DEPTH; depth++) {
+		parent = bind_window_frame_parent(current);
+		if (parent == NULL)
+			break;
+		same = bind_origin_same(&window->origin, &parent->origin);
+		if (!same)
+			return 1;
+		current = parent;
+	}
+
+	/* The outermost window of another agent's frame is under a page of another origin. */
+	if (current->remote_framed)
 		return 1;
 
-	/* A window in another, whose origin is nobody else's. */
-	if (window->opaque && window->parent_global != NULL && window->parent_global != window->realm->global)
+	/* A frame whose parents are not all reached is taken for one of another origin. */
+	if (current->parent_global != NULL && current->parent_global != current->realm->global)
 		return 1;
 	return 0;
 }
@@ -540,7 +565,6 @@ clipboard_begin(
 {
 	struct bind_clipboard_pending *pending;
 	struct wb_units units;
-	uint64_t id;
 	int error;
 
 	/* The write, on the window's list before the host may answer it. */
@@ -559,12 +583,11 @@ clipboard_begin(
 	pending->next = window->clipboard_writes;
 	window->clipboard_writes = pending;
 
-	/* The host's clipboard. */
-	id = 0;
+	/* The host's clipboard, which puts the write's number in its place before it may answer. */
 	wb_units_init(&units);
 	error = vm_string_append_units(text, &units);
 	if (error == 0)
-		error = window->host.clipboard->write(window->host.context, window, units.data, units.length, &id);
+		error = window->host.clipboard->write(window->host.context, window, units.data, units.length, &pending->id);
 	wb_units_release(&units);
 
 	/* It did not begin, or it is over. */
@@ -576,7 +599,6 @@ clipboard_begin(
 	}
 
 	/* Succeeded: the answer comes later. */
-	pending->id = id;
 	pending->starting = 0;
 	*over = 0;
 	*failed = 0;
@@ -686,7 +708,7 @@ clipboard_command(
 	return 0;
 }
 
-/* clipboardSelected(cut): whether the focused control has a selection a copy (or a cut) takes. */
+/* clipboardSelected(cut): whether the focused control has a selection a copy (or a cut) takes; null when the script may copy nothing from here. */
 static int
 clipboard_selected(
 	struct vm_realm *realm,
@@ -696,13 +718,17 @@ clipboard_selected(
 	vm_value *result)
 {
 	struct bind_window *window;
+	int framed;
 	int cut;
 	int selected;
 
 	UNUSED_PARAMETER(this_value);
 	window = bind_window_of(realm);
-	*result = VM_VALUE_FALSE;
+	*result = VM_VALUE_NULL;
 	if (window->detached || window->host.clipboard == NULL)
+		return 0;
+	framed = clipboard_framed(window);
+	if (framed)
 		return 0;
 	cut = js_argument(args, count, 0) == VM_VALUE_TRUE;
 	selected = window->host.clipboard->selected(window->host.context, window, cut);

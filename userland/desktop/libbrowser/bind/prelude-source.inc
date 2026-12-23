@@ -11671,7 +11671,7 @@ static const char prelude_source_41[] =
 	"      s.types = null;\n"
 	"      if (!list) return;\n"
 	"      for (i = 0; i < s.entries.length; i++) REFLECT_DEFINE_PROPERTY(list, i, { __proto__: null, value: itemOf(s, s.entries[i]), writable: false, enumerable: true, configurable: true });\n"
-	"      for (; i < s.shown; i++) delete list[i];\n"
+	"      for (; i < s.shown; i++) REFLECT_DELETE_PROPERTY(list, i);   // a list the page froze keeps its old items, which answer nothing\n"
 	"      s.shown = s.entries.length;\n"
 	"    }\n"
 	"    function put(s, type, text) {\n"
@@ -11682,13 +11682,13 @@ static const char prelude_source_41[] =
 	"    }\n"
 	"    function create(mode) {\n"
 	"      var dt = OBJECT_CREATE(DataTransfer.prototype);\n"
-	"      WEAK_MAP_SET(TRANSFERS, dt, { mode: mode, entries: [], types: null, list: null, files: null, drop: 'none', allowed: mode === OWN ? 'none' : 'uninitialized' });\n"
+	"      WEAK_MAP_SET(TRANSFERS, dt, { mode: mode, entries: [], types: null, list: null, shown: 0, files: null, drop: 'none', allowed: mode === OWN ? 'none' : 'uninitialized' });\n"
 	"      return dt;\n"
 	"    }\n"
 	"    // The end of the event: the data goes, for whoever kept the object, its list or an item.\n"
 	"    function end(dt) { var s = WEAK_MAP_GET(TRANSFERS, dt); s.mode = GONE; s.entries = []; changed(s); }\n"
 	"\n"
-	"    var DataTransfer = class DataTransfer { constructor() { WEAK_MAP_SET(TRANSFERS, this, { mode: OWN, entries: [], types: null, list: null, files: null, drop: 'none', allowed: 'none' }); } };\n"
+	"    var DataTransfer = class DataTransfer { constructor() { WEAK_MAP_SET(TRANSFERS, this, { mode: OWN, entries: [], types: null, list: null, shown: 0, files: null, drop: 'none', allowed: 'none' }); } };\n"
 	"    function accessor(C, name, get, set) { REFLECT_DEFINE_PROPERTY(C.prototype, name, { __proto__: null, get: get, set: set, enumerable: true, configurable: true }); }\n"
 	"    accessor(DataTransfer, 'dropEffect', function () { return of(TRANSFERS, this).drop; }, function (v) {\n"
 	"      var s = of(TRANSFERS, this);\n"
@@ -11702,7 +11702,7 @@ static const char prelude_source_41[] =
 	"    });\n"
 	"    accessor(DataTransfer, 'items', function () {\n"
 	"      var s = of(TRANSFERS, this);\n"
-	"      if (!s.list) { s.list = OBJECT_CREATE(DataTransferItemList.prototype); s.shown = 0; WEAK_MAP_SET(LISTS, s.list, s); changed(s); }\n"
+	"      if (!s.list) { s.list = OBJECT_CREATE(DataTransferItemList.prototype); WEAK_MAP_SET(LISTS, s.list, s); changed(s); }\n"
 	"      return s.list;\n"
 	"    }, undefined);\n"
 	"    accessor(DataTransfer, 'types', function () {\n"
@@ -11814,12 +11814,12 @@ static const char prelude_source_41[] =
 	"        return dt;\n"
 	"      }\n"
 	"      if (step === EVENT) {\n"
-	"        e = REFLECT_CONSTRUCT(SAFE_EVENT, [value, { __proto__: null, bubbles: true, cancelable: true, composed: true }], ClipboardEvent);\n"
+	"        e = REFLECT_CONSTRUCT(SAFE_EVENT, [value, { __proto__: null, bubbles: true, cancelable: true, composed: true }], ClipboardEvent);\n";
+static const char prelude_source_42[] =
 	"        WEAK_MAP_SET(DATA, e, { data: data });\n"
 	"        return e;\n"
 	"      }\n"
-	"      if (step === END) {\n";
-static const char prelude_source_42[] =
+	"      if (step === END) {\n"
 	"        s = WEAK_MAP_GET(TRANSFERS, value);\n"
 	"        i = s.mode === WRITE ? find(s, 'text/plain') : -1;\n"
 	"        data = i < 0 ? null : s.entries[i].text;\n"
@@ -11879,10 +11879,13 @@ static const char prelude_source_42[] =
 	"    } }.execCommand);\n"
 	"    method('queryCommandSupported', { queryCommandSupported(name) { need(arguments, 1, 'queryCommandSupported', 'Document'); return command(name) !== undefined; } }.queryCommandSupported);\n"
 	"    method('queryCommandEnabled', { queryCommandEnabled(name) {\n"
-	"      var c;\n"
+	"      var c, selected;\n"
 	"      need(arguments, 1, 'queryCommandEnabled', 'Document');\n"
 	"      c = command(name);\n"
-	"      return c !== undefined && this === g.document && (c === SELECT_ALL || native.clipboardSelected(c === CUT) || (c === COPY && SELECTION.text(g.document) !== ''));\n"
+	"      if (c === undefined || this !== g.document) return false;\n"
+	"      if (c === SELECT_ALL) return true;\n"
+	"      selected = native.clipboardSelected(c === CUT);   // null: the script may copy nothing from here\n"
+	"      return selected !== null && (selected || (c === COPY && SELECTION.text(g.document) !== ''));\n"
 	"    } }.queryCommandEnabled);\n"
 	"  })();\n"
 	"  // ---- ReadableStream: the default stream, with its default reader and default controller ; WritableStream, TransformStream, piping and the text and queuing strategy classes follow it\n"
@@ -12118,12 +12121,12 @@ static const char prelude_source_42[] =
 	"    function brandReject() { return rsReject(new TypeError('Illegal invocation')); }\n"
 	"\n"
 	"    // ---- Settled-state promises (a deferred with its state), for the ready and closed promises of a writer and the requests of a writable stream\n"
-	"    function dNew() {\n"
+	"    function dNew() {\n";
+static const char prelude_source_43[] =
 	"      var d = { state: 'pending', promise: undefined, resolve: undefined, reject: undefined };\n"
 	"      d.promise = new SAFE_PROMISE(function (resolve, reject) { d.resolve = resolve; d.reject = reject; });\n"
 	"      return d;\n"
-	"    }\n";
-static const char prelude_source_43[] =
+	"    }\n"
 	"    function dResolve(d, v) { if (d.state === 'pending') { d.state = 'fulfilled'; d.resolve(v); } }\n"
 	"    function dReject(d, e) {\n"
 	"      if (d.state === 'pending') { d.state = 'rejected'; d.reject(e); }\n"
@@ -12431,12 +12434,12 @@ static const char prelude_source_43[] =
 	"      releaseLock() { checkBrand(this, B_WS_WRITER); wrRelease(this); }\n"
 	"      write(chunk = undefined) { return isBrand(this, B_WS_WRITER) ? wrWrite(this, chunk) : brandReject(); }\n"
 	"    }\n"
-	"    tag(WritableStreamDefaultWriter, 'WritableStreamDefaultWriter');\n"
+	"    tag(WritableStreamDefaultWriter, 'WritableStreamDefaultWriter');\n";
+static const char prelude_source_44[] =
 	"    def(g, 'WritableStreamDefaultWriter', WritableStreamDefaultWriter);\n"
 	"\n"
 	"    class WritableStream {\n"
-	"      constructor(underlyingSink = undefined, strategy) {\n";
-static const char prelude_source_44[] =
+	"      constructor(underlyingSink = undefined, strategy) {\n"
 	"        var sink = underlyingSink === undefined || underlyingSink === null ? {} : underlyingSink, c, start, st, by;\n"
 	"        if (typeof sink !== 'object' && typeof sink !== 'function') throw new TypeError(\"Failed to construct 'WritableStream': The underlying sink is not an object\");\n"
 	"        if (sink.type !== undefined) throw new RangeError(\"Failed to construct 'WritableStream': Invalid type is specified\");\n"
@@ -12753,9 +12756,9 @@ static const char prelude_source_44[] =
 	"      return rsPipe(this, destination, o);\n"
 	"    };\n"
 	"    ReadableStream.prototype.pipeThrough = function pipeThrough(transform, options = undefined) {\n"
-	"      var readable, writable, o;\n"
-	"      if (!(this instanceof ReadableStream)) throw new TypeError('Illegal invocation');\n";
+	"      var readable, writable, o;\n";
 static const char prelude_source_45[] =
+	"      if (!(this instanceof ReadableStream)) throw new TypeError('Illegal invocation');\n"
 	"      if (transform === undefined || transform === null || (typeof transform !== 'object' && typeof transform !== 'function')) throw new TypeError(\"Failed to execute 'pipeThrough' on 'ReadableStream': The provided value is not of type 'ReadableWritablePair'\");\n"
 	"      readable = transform.readable;\n"
 	"      writable = transform.writable;\n"
@@ -13070,11 +13073,11 @@ static const char prelude_source_45[] =
 	"          },\n"
 	"          flush: function (controller) {\n"
 	"            var out = native.zlibFlush(z);\n"
-	"            if (out !== undefined) tsEnqueue(controller, out);\n"
+	"            if (out !== undefined) tsEnqueue(controller, out);\n";
+static const char prelude_source_46[] =
 	"          },\n"
 	"          cancel: function () { native.zlibEnd(z); }\n"
-	"        });\n";
-static const char prelude_source_46[] =
+	"        });\n"
 	"        WEAK_MAP_SET(ZLIB_STATES, self, ts);\n"
 	"      }\n"
 	"      function zlibOf(o) {\n"
@@ -13369,10 +13372,10 @@ static const char prelude_source_46[] =
 	"    var parts = text.split(';'), i, at, name, value, items, count;\n"
 	"    for (i = 1; i < parts.length; i++) {\n"
 	"      at = parts[i].indexOf('=');\n"
-	"      if (at < 0) continue;\n"
-	"      name = parts[i].slice(0, at).trim().toLowerCase();\n"
-	"      if (name !== 'codecs') continue;\n";
+	"      if (at < 0) continue;\n";
 static const char prelude_source_47[] =
+	"      name = parts[i].slice(0, at).trim().toLowerCase();\n"
+	"      if (name !== 'codecs') continue;\n"
 	"      value = parts[i].slice(at + 1).trim();\n"
 	"      if (value.charAt(0) === '\"') value = value.slice(1, value.lastIndexOf('\"') > 0 ? value.lastIndexOf('\"') : value.length).replace(/\\\\(.)/g, '$1');\n"
 	"      items = value.split(',');\n"
@@ -13671,11 +13674,11 @@ static const char prelude_source_47[] =
 	"      for (i = 0; i < held.length; i++) mediaPost(held[i]);\n"
 	"      mediaPost(function () {\n"
 	"        if (operation.cancelled) return;\n"
-	"        self._updating = false;\n"
+	"        self._updating = false;\n";
+static const char prelude_source_48[] =
 	"        EVENT_TARGET_DISPATCH(self, new mediaEvent('update'));\n"
 	"      });\n"
-	"      mediaPost(function () {\n";
-static const char prelude_source_48[] =
+	"      mediaPost(function () {\n"
 	"        if (operation.cancelled) return;\n"
 	"        EVENT_TARGET_DISPATCH(self, new mediaEvent('updateend'));\n"
 	"      });\n"
@@ -13971,11 +13974,11 @@ static const char prelude_source_48[] =
 	"  }\n"
 	"  function waFromBase64url(s) {\n"
 	"    var out = [], bits = 0, count = 0, i, v;\n"
-	"    s = String(s);\n"
+	"    s = String(s);\n";
+static const char prelude_source_49[] =
 	"    if (s.length % 4 === 1) throw waError('InvalidCharacterError', 'The string is not correctly base64url encoded.');\n"
 	"    for (i = 0; i < s.length; i++) {\n"
-	"      v = waAlphabet.indexOf(s.charAt(i));\n";
-static const char prelude_source_49[] =
+	"      v = waAlphabet.indexOf(s.charAt(i));\n"
 	"      if (v < 0) throw waError('InvalidCharacterError', 'The string is not correctly base64url encoded.');\n"
 	"      bits = (bits << 6) | v; count += 6;\n"
 	"      if (count >= 8) { count -= 8; out.push((bits >> count) & 255); bits &= (1 << count) - 1; }\n"
@@ -14280,11 +14283,11 @@ static const char prelude_source_49[] =
 	"    static isUserVerifyingPlatformAuthenticatorAvailable() { return PROMISE_RESOLVE(false); }\n"
 	"    static isConditionalMediationAvailable() { return PROMISE_RESOLVE(false); }\n"
 	"    static getClientCapabilities() {\n"
-	"      return PROMISE_RESOLVE({ conditionalCreate: false, conditionalGet: false, hybridTransport: false, passkeyPlatformAuthenticator: false,\n"
+	"      return PROMISE_RESOLVE({ conditionalCreate: false, conditionalGet: false, hybridTransport: false, passkeyPlatformAuthenticator: false,\n";
+static const char prelude_source_50[] =
 	"        userVerifyingPlatformAuthenticator: false, relatedOrigins: false, signalAllAcceptedCredentials: false, signalCurrentUserDetails: false,\n"
 	"        signalUnknownCredential: false, 'extension:appid': true, 'extension:credProps': true });\n"
-	"    }\n";
-static const char prelude_source_50[] =
+	"    }\n"
 	"    static parseCreationOptionsFromJSON(json) {\n"
 	"      var j = waRequire(json, 'PublicKeyCredentialCreationOptionsJSON', ['challenge', 'pubKeyCredParams', 'rp', 'user']);\n"
 	"      var rp = waRequire(j.rp, 'PublicKeyCredentialRpEntity', ['name']), o = { rp: { name: waText(rp.name) } };\n"

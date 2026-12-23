@@ -641,8 +641,8 @@ struct bind_authenticator_calls {
  * What a window asks of the program's clipboard (bind_host.clipboard; NULL: there is none).  There is no call that reads
  * it: what is pasted comes with the person's own command (bind_clipboard_fire).  focused tells whether the window's
  * document, or one of a frame in it, has the focus of the program's window.  write puts a text on the clipboard: 0, with
- * the write's number in *id, or an errno value when it does not begin; bind_clipboard_written gives its answer, maybe
- * before write returns, and forget says that the window waits for it no more.  command carries out a copy, a cut or a
+ * the write's number in *id (put there before any answer of the write), or an errno value when it does not begin;
+ * bind_clipboard_written gives its answer, maybe before write returns, and forget says that the window waits for it no more.  command carries out a copy, a cut or a
  * select-all a script asked for (*done 0: the program did not take the text); selected tells whether the focused control
  * has a selection a copy (or a cut) takes.
  */

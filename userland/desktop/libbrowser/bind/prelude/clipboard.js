@@ -32,7 +32,7 @@
       s.types = null;
       if (!list) return;
       for (i = 0; i < s.entries.length; i++) REFLECT_DEFINE_PROPERTY(list, i, { __proto__: null, value: itemOf(s, s.entries[i]), writable: false, enumerable: true, configurable: true });
-      for (; i < s.shown; i++) delete list[i];
+      for (; i < s.shown; i++) REFLECT_DELETE_PROPERTY(list, i);   // a list the page froze keeps its old items, which answer nothing
       s.shown = s.entries.length;
     }
     function put(s, type, text) {
@@ -43,13 +43,13 @@
     }
     function create(mode) {
       var dt = OBJECT_CREATE(DataTransfer.prototype);
-      WEAK_MAP_SET(TRANSFERS, dt, { mode: mode, entries: [], types: null, list: null, files: null, drop: 'none', allowed: mode === OWN ? 'none' : 'uninitialized' });
+      WEAK_MAP_SET(TRANSFERS, dt, { mode: mode, entries: [], types: null, list: null, shown: 0, files: null, drop: 'none', allowed: mode === OWN ? 'none' : 'uninitialized' });
       return dt;
     }
     // The end of the event: the data goes, for whoever kept the object, its list or an item.
     function end(dt) { var s = WEAK_MAP_GET(TRANSFERS, dt); s.mode = GONE; s.entries = []; changed(s); }
 
-    var DataTransfer = class DataTransfer { constructor() { WEAK_MAP_SET(TRANSFERS, this, { mode: OWN, entries: [], types: null, list: null, files: null, drop: 'none', allowed: 'none' }); } };
+    var DataTransfer = class DataTransfer { constructor() { WEAK_MAP_SET(TRANSFERS, this, { mode: OWN, entries: [], types: null, list: null, shown: 0, files: null, drop: 'none', allowed: 'none' }); } };
     function accessor(C, name, get, set) { REFLECT_DEFINE_PROPERTY(C.prototype, name, { __proto__: null, get: get, set: set, enumerable: true, configurable: true }); }
     accessor(DataTransfer, 'dropEffect', function () { return of(TRANSFERS, this).drop; }, function (v) {
       var s = of(TRANSFERS, this);
@@ -63,7 +63,7 @@
     });
     accessor(DataTransfer, 'items', function () {
       var s = of(TRANSFERS, this);
-      if (!s.list) { s.list = OBJECT_CREATE(DataTransferItemList.prototype); s.shown = 0; WEAK_MAP_SET(LISTS, s.list, s); changed(s); }
+      if (!s.list) { s.list = OBJECT_CREATE(DataTransferItemList.prototype); WEAK_MAP_SET(LISTS, s.list, s); changed(s); }
       return s.list;
     }, undefined);
     accessor(DataTransfer, 'types', function () {
@@ -239,9 +239,12 @@
     } }.execCommand);
     method('queryCommandSupported', { queryCommandSupported(name) { need(arguments, 1, 'queryCommandSupported', 'Document'); return command(name) !== undefined; } }.queryCommandSupported);
     method('queryCommandEnabled', { queryCommandEnabled(name) {
-      var c;
+      var c, selected;
       need(arguments, 1, 'queryCommandEnabled', 'Document');
       c = command(name);
-      return c !== undefined && this === g.document && (c === SELECT_ALL || native.clipboardSelected(c === CUT) || (c === COPY && SELECTION.text(g.document) !== ''));
+      if (c === undefined || this !== g.document) return false;
+      if (c === SELECT_ALL) return true;
+      selected = native.clipboardSelected(c === CUT);   // null: the script may copy nothing from here
+      return selected !== null && (selected || (c === COPY && SELECTION.text(g.document) !== ''));
     } }.queryCommandEnabled);
   })();

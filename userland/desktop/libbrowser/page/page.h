@@ -68,10 +68,11 @@ struct page;
  * The program's clipboard, as the embedder gives it to a page
  * (page_set_clipboard).  write puts a text there for a writer (a
  * PAGE_CLIPBOARD_*; window is whose writeText it is, NULL for the others):
- * 0, with the write's number in *id, or an errno value when it does not
- * begin.  The answer to a cut comes to page_clipboard_cut_finish, and one to
- * a writeText to bind_clipboard_written, maybe before write returns; forget
- * says that a writeText's window is gone.
+ * 0, with the write's number in *id (put there before any answer of the
+ * write), or an errno value when it does not begin.  The answer to a cut
+ * comes to page_clipboard_cut_finish, and one to a writeText to
+ * bind_clipboard_written, maybe before write returns; forget says that a
+ * writeText's window is gone.
  */
 struct page_clipboard_host {
 	int (*write)(void *context, struct page *page, int writer, struct bind_window *window, const uint16_t *text, size_t length, uint64_t *id);
