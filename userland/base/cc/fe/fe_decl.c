@@ -64,6 +64,7 @@ enum fe_spec_word {
 	FE_SPEC_FLOAT, FE_SPEC_DOUBLE, FE_SPEC_SIGNED, FE_SPEC_UNSIGNED, FE_SPEC_BOOL,
 	FE_SPEC_COMPLEX,		/* C99 _Complex */
 	FE_SPEC_BITINT,			/* C23 _BitInt ( N ) */
+	FE_SPEC_INT128,			/* GNU __int128 */
 	FE_SPEC_COUNT
 };
 
@@ -144,23 +145,25 @@ struct fe_declarator {
  * every word may appear with it (C90 6.5.2: the lists of permitted sets).
  *
  * The rows are the head words void, _Bool, char, short, float, double,
- * _BitInt and the integer words (int, long, signed, unsigned alone), in the
- * order of enum spec_head; the columns are the words of enum fe_spec_word.
- * signed and unsigned together are refused separately.
+ * _BitInt, __int128 and the integer words (int, long, signed, unsigned
+ * alone), in the order of enum spec_head; the columns are the words of enum
+ * fe_spec_word.  signed and unsigned together are refused separately.
  *
  * Values referenced: [C90] 6.5.2 Type specifiers, the constraint list; long
  * long and _Bool are the extensions of the dialect, _Complex is C99 6.7.2;
- * [C23] 6.7.3.1p2 (_BitInt stands alone, or with signed or unsigned).
+ * [C23] 6.7.3.1p2 (_BitInt stands alone, or with signed or unsigned); GCC
+ * accepts __int128 only alone, or with signed or unsigned.
  */
-static const unsigned spec_allowed[8][FE_SPEC_COUNT] = {
-	/* void */		{ 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 },
-	/* _Bool */		{ 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0 },
-	/* char */		{ 0, 1, 0, 0, 0, 0, 0, 1, 1, 0, 0, 0 },
-	/* short */		{ 0, 0, 1, 1, 0, 0, 0, 1, 1, 0, 0, 0 },
-	/* float */		{ 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0 },
-	/* double */		{ 0, 0, 0, 0, 1, 0, 1, 0, 0, 0, 1, 0 },
-	/* _BitInt */		{ 0, 0, 0, 0, 0, 0, 0, 1, 1, 0, 0, 1 },
-	/* integers */		{ 0, 0, 0, 1, 2, 0, 0, 1, 1, 0, 0, 0 }
+static const unsigned spec_allowed[9][FE_SPEC_COUNT] = {
+	/* void */		{ 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 },
+	/* _Bool */		{ 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0 },
+	/* char */		{ 0, 1, 0, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0 },
+	/* short */		{ 0, 0, 1, 1, 0, 0, 0, 1, 1, 0, 0, 0, 0 },
+	/* float */		{ 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0 },
+	/* double */		{ 0, 0, 0, 0, 1, 0, 1, 0, 0, 0, 1, 0, 0 },
+	/* _BitInt */		{ 0, 0, 0, 0, 0, 0, 0, 1, 1, 0, 0, 1, 0 },
+	/* __int128 */		{ 0, 0, 0, 0, 0, 0, 0, 1, 1, 0, 0, 0, 1 },
+	/* integers */		{ 0, 0, 0, 1, 2, 0, 0, 1, 1, 0, 0, 0, 0 }
 };
 
 /*
@@ -169,7 +172,8 @@ static const unsigned spec_allowed[8][FE_SPEC_COUNT] = {
  */
 enum spec_head {
 	SPEC_HEAD_VOID, SPEC_HEAD_BOOL, SPEC_HEAD_CHAR, SPEC_HEAD_SHORT,
-	SPEC_HEAD_FLOAT, SPEC_HEAD_DOUBLE, SPEC_HEAD_BITINT, SPEC_HEAD_INTEGER
+	SPEC_HEAD_FLOAT, SPEC_HEAD_DOUBLE, SPEC_HEAD_BITINT, SPEC_HEAD_INT128,
+	SPEC_HEAD_INTEGER
 };
 
 /*
@@ -312,6 +316,7 @@ static void clear_function_attrs(struct fe_attrs *attrs);
 static int skip_operand(struct fe_ctx *ctx);
 static int parse_constant_expression(struct fe_ctx *ctx, const char *what, struct fe_expr **expr);
 static int evaluate_constant(struct fe_ctx *ctx, struct fe_expr *expr, const char *what, uint64_t *value);
+static int evaluate_condition(struct fe_ctx *ctx, struct fe_expr *expr, const char *what, uint64_t *value);
 static void skip_initializer(struct fe_ctx *ctx);
 static void skip_to_close_paren(struct fe_ctx *ctx);
 static int expect_semicolon(struct fe_ctx *ctx);
@@ -1131,6 +1136,16 @@ parse_declspec_nested(
 			fe_advance(&ctx->lexer);
 			break;
 
+		case FE_KW_INT128:
+			/* Counts the word; declspec_type decides whether the combination and the target allow it. */
+			spec->counts[FE_SPEC_INT128]++;
+			spec->has_type_word = 1;
+
+			/* __int128 is in no edition of the standard. */
+			fe_extension(ctx, &loc, from_system, FE_EXT_INT128, "__int128");
+			fe_advance(&ctx->lexer);
+			break;
+
 		case FE_KW_DECIMAL32:
 		case FE_KW_DECIMAL64:
 		case FE_KW_DECIMAL128:
@@ -1467,6 +1482,8 @@ declspec_type(
 		head = SPEC_HEAD_DOUBLE;
 	else if (spec->counts[FE_SPEC_BITINT] != 0)
 		head = SPEC_HEAD_BITINT;
+	else if (spec->counts[FE_SPEC_INT128] != 0)
+		head = SPEC_HEAD_INT128;
 
 	/* Every word must appear no more often than the set allows. */
 	for (word = 0; word < (unsigned)FE_SPEC_COUNT; word++) {
@@ -1509,6 +1526,17 @@ declspec_type(
 			type = fe_type_qualified(ctx, type, spec->quals);
 
 		/* Succeeded: the bit-precise type with its qualifiers. */
+		return type;
+	}
+
+	/* Only some targets have a 128-bit integer. */
+	if (head == SPEC_HEAD_INT128 && ctx->target->has_int128 == 0) {
+		zc_error(ctx->diag, &spec->loc, "__int128 is not supported on this target");
+		type = ctx->basic[FE_TY_INT];
+		if (spec->quals != 0)
+			type = fe_type_qualified(ctx, type, spec->quals);
+
+		/* Reports the replacement. */
 		return type;
 	}
 
@@ -1561,6 +1589,13 @@ declspec_type(
 			if (long_count != 0)
 				kind = FE_TY_COMPLEX_LDOUBLE;
 		}
+
+		break;
+
+	case SPEC_HEAD_INT128:
+		kind = FE_TY_INT128;
+		if (is_unsigned != 0)
+			kind = FE_TY_UINT128;
 
 		break;
 
@@ -2428,6 +2463,14 @@ parse_enum_type_specifier(
 
 		if (integer == 0) {
 			zc_error(ctx->diag, &loc, "the underlying type of an enumeration must be an integer type that is neither an enumeration nor a bit-precise integer type");
+			failed = 1;
+			base = ctx->basic[FE_TY_INT];
+		}
+
+		/* An enumeration has no 128-bit constants. */
+		integer = fe_type_is_int128(base);
+		if (integer != 0) {
+			zc_error(ctx->diag, &loc, "a 128-bit integer is not supported as the underlying type of an enumeration");
 			failed = 1;
 			base = ctx->basic[FE_TY_INT];
 		}
@@ -4073,7 +4116,7 @@ declarator_type(
  * warns and keeps the type.  Two different conventions are an error.  A
  * declaration of the Microsoft convention may not take or return a long
  * double, whose size and passing the compilers of that convention do not
- * agree on.
+ * agree on, and may not return a 128-bit integer.
  */
 static const struct fe_type *
 apply_call_conv(
@@ -4169,7 +4212,15 @@ attach_call_conv(
 	return result;
 }
 
-/* Tells whether a function type of the Microsoft convention would take or return a long double: 1 after an error, else 0. */
+/*
+ * Tells whether a function type of the Microsoft convention would take or
+ * return a long double, or return a 128-bit integer: 1 after an error, else
+ * 0.
+ *
+ * GCC and clang return a 128-bit integer of this convention in xmm0, which
+ * the code generator does not do; the arguments go by reference, as an
+ * aggregate of 16 bytes does.
+ */
 static int
 ms_type_refused(
 	struct fe_ctx *ctx,
@@ -4191,8 +4242,14 @@ ms_type_refused(
 			refused = 1;
 	}
 
-	if (refused != 0)
+	if (refused != 0) {
 		zc_error(ctx->diag, loc, "'long double' cannot be passed to or returned from an ms_abi function");
+		return refused;
+	}
+
+	refused = fe_type_is_int128(function_type->base);
+	if (refused != 0)
+		zc_error(ctx->diag, loc, "a 128-bit integer cannot be returned from an ms_abi function");
 
 	return refused;
 }
@@ -4946,13 +5003,14 @@ declare(
 
 			/*
 			 * A system header may repeat a typedef that means the same thing;
-			 * so may any code from C11 on, unless the type is variably modified.
+			 * so may any code from C11 on, unless the type is variably modified,
+			 * and any code may repeat a typedef the compiler declared.
 			 *
 			 * Procedure referenced: [C17] 6.7p3 and [C23] 6.7.1p4 (a typedef
 			 * name may be redefined to denote the same type as it currently
 			 * does, provided that type is not a variably modified type).
 			 */
-			if (compatible != 0 && from_system != 0)
+			if (compatible != 0 && (from_system != 0 || existing->predeclared != 0))
 				return existing;
 
 			if (compatible != 0 && ctx->options->standard >= FE_STD_C11 && is_vm == 0)
@@ -6107,7 +6165,7 @@ parse_static_assert(
 		return -1;
 	}
 
-	known = evaluate_constant(ctx, expr, "static assertion", &value);
+	known = evaluate_condition(ctx, expr, "static assertion", &value);
 	if (known < 0) {
 		skip_declaration(ctx);
 		return -1;
@@ -6809,6 +6867,9 @@ parse_member_declarator(
 		} else if ((type->quals & FE_QUAL_ATOMIC) != 0) {
 			zc_error(ctx->diag, &loc, "bit-field '%s' has an atomic type", entry.name != NULL ? entry.name : "<unnamed>");
 			bad = 1;
+		} else if (fe_type_is_int128(type) != 0) {
+			zc_error(ctx->diag, &loc, "bit-field '%s' has a 128-bit integer type, which is not supported", entry.name != NULL ? entry.name : "<unnamed>");
+			bad = 1;
 		} else if (type->kind != FE_TY_INT &&
 		    type->kind != FE_TY_UINT &&
 		    type->kind != FE_TY_BOOL &&
@@ -7326,6 +7387,7 @@ specifier_keyword(
 	case FE_KW_TYPEOF:
 	case FE_KW_TYPEOF_UNQUAL:
 	case FE_KW_BITINT:
+	case FE_KW_INT128:
 		return 1;
 
 	case FE_KW_TYPEDEF:
@@ -7953,6 +8015,36 @@ evaluate_constant(
 		return -1;
 
 	/* Succeeded: the value is known. */
+	return 1;
+}
+
+/*
+ * Gets the truth of a condition read by parse_constant_expression: 1 with *value 0 or nonzero, 0 unevaluated, -1 after a
+ * diagnostic.  Only whether it is zero matters, so a 128-bit value needs no narrowing.
+ */
+static int
+evaluate_condition(
+	struct fe_ctx *ctx,
+	struct fe_expr *expr,
+	const char *what,
+	uint64_t *value)
+{
+	int is_true;
+	int status;
+
+	/* The syntax-only mode knows only the literals. */
+	if (ctx->options->syntax_only != 0) {
+		status = evaluate_constant(ctx, expr, what, value);
+		return status;
+	}
+
+	/* Otherwise the whole value decides, in both halves. */
+	status = fe_const_truth(ctx, expr, what, &is_true);
+	if (status == 0)
+		return -1;
+
+	/* Succeeded: the truth is known. */
+	*value = (uint64_t)is_true;
 	return 1;
 }
 
