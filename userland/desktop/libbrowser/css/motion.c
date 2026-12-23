@@ -393,7 +393,10 @@ typedef char motion_channel_bits_fit[MOTION_CHANNELS_ALL <= CSS_MOTION_MASK_WORD
  */
 #define MOTION_SLACK 0.0001
 
-/* The longest rest (seconds) while an animation that asks for no frames waits for its delay: what else begins to turn finds a step no later. */
+/*
+ * The longest rest (seconds) while an animation that asks for no frames waits for its delay or its end: one that goes on turning
+ * meanwhile, after a pause or as it comes in sight, does not end the rest, and is to find a step no later.
+ */
 #define MOTION_WAIT 0.08
 
 /*
@@ -4088,8 +4091,8 @@ css_motions_turn_every_frame(
 /*
  * The milliseconds until css_motions_mark has something to note of the animations that ask for no frames (at least 1): the next step
  * of the ones whose values only turn, or the end of one of them, whichever comes first.  0 when there is none, -1 when the test seen
- * (NULL: all are in sight) says that every element that turns is out of sight.  While one waits for its delay, and for a change of a
- * pseudo-element's (no event of it brings the page to that time), the answer is no longer than MOTION_WAIT.
+ * (NULL: all are in sight) says that every element that turns is out of sight.  While one waits for its delay, or one whose values
+ * stay for its end, the answer is no longer than MOTION_WAIT.
  */
 int
 css_motions_turn_rest(
@@ -4140,8 +4143,8 @@ css_motions_turn_rest(
 				if (wait > motions->turn_at - now)
 					wait = motions->turn_at - now;
 			} else {
-				/* One that waits for its delay, or whose values stay (an element's has an event at that time). */
-				if (clock->change == HUGE_VAL || (!clock->turns && record->pseudo == CSS_PSEUDO_ELEMENT_NONE))
+				/* One that waits for its delay, or whose values stay until its end: not every one has an event then (one of no length has none). */
+				if (clock->change == HUGE_VAL)
 					continue;
 				if (wait > MOTION_WAIT)
 					wait = MOTION_WAIT;
