@@ -1965,6 +1965,7 @@ int bind_event_init_modifiers(struct vm_realm *realm, vm_value init, struct bind
 int bind_mouse_get_modifier_state(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_event_init_keyboard(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_listeners_of(struct bind_window *window, vm_value target, int create, struct bind_listeners **listeners);
+int bind_event_target_init(struct vm_realm *realm, struct vm_object *object);
 int bind_node_listeners(struct dom_node *node, int create, struct bind_listeners **listeners);
 int bind_listeners_add(struct vm_heap *heap, struct bind_listeners *listeners, const struct bind_listener *listener, size_t position);
 void bind_listener_barrier(struct vm_heap *heap, struct bind_listeners *listeners, const struct bind_listener *listener);
