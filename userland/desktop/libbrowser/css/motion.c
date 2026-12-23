@@ -515,7 +515,8 @@ struct motion_scripted {
  * value, or the last computation found a value of a transition changed.  Without them, the style the cascade kept before holds the
  * values the cascade gave last, and moved tells what the last computation found changed (a bit each; known when moved_known).
  * looked is 1 once a computation looked at the element (that style is then taken as it is); idle that the last one showed the
- * cascade's values in every channel (the next one gives the channels back).  document is the document the element was in when a
+ * cascade's values in every channel (the next one gives the channels back).  runs has the channels a transition may run on: every
+ * one that has a run is in it, and one whose run ended may still be.  document is the document the element was in when a
  * script last gave it an animation.
  */
 struct motion_record {
@@ -525,6 +526,7 @@ struct motion_record {
 	uint32_t born;
 	float zoom;
 	struct motion_channel *channel;
+	struct css_motion_mask runs;
 	struct css_motion_mask moved;
 	int moved_known;
 	int looked;
@@ -592,6 +594,33 @@ motion_mask_has(
 	int channel)
 {
 	return (mask->word[channel / 64] & ((uint64_t)1 << (channel % 64))) != 0;
+}
+
+/*
+ * The first channel of a set that is channel or after it; MOTION_CHANNELS_ALL when there is none.  The walks of the running
+ * transitions of every record go by it, as the channels of a record are too large to read them all for the few that run.
+ */
+static int
+motion_mask_next(
+	const struct css_motion_mask *mask,
+	int channel)
+{
+	uint64_t rest;
+
+	while (channel < MOTION_CHANNELS_ALL) {
+		rest = mask->word[channel / 64] >> (channel % 64);
+		if (rest == 0) {
+			/* None in the rest of this word. */
+			channel = (channel / 64 + 1) * 64;
+			continue;
+		}
+		while ((rest & 1U) == 0) {
+			rest >>= 1;
+			channel++;
+		}
+		return channel;
+	}
+	return MOTION_CHANNELS_ALL;
 }
 
 /* Whether two sets have a channel in common (a set with itself: whether it has any). */
@@ -744,6 +773,19 @@ motion_channels_free(
 	}
 	free(record->channel);
 	record->channel = NULL;
+	memset(&record->runs, 0, sizeof(record->runs));
+}
+
+/* Notes in a record's set of running transitions what a computation left on a channel. */
+static void
+motion_runs_note(
+	struct motion_record *record,
+	int channel)
+{
+	if (record->channel[channel].run != NULL)
+		css_motion_mask_add(&record->runs, channel);
+	else
+		record->runs.word[channel / 64] &= ~((uint64_t)1 << (channel % 64));
 }
 
 /* Frees a record. */
@@ -3380,6 +3422,7 @@ css_motions_apply(
 		run = record->channel[MOTION_DISPLAY].run;
 		live = run != NULL && (run->pending || now - run->start - run->delay < run->duration);
 		error = motion_channel_apply(&record->channel[MOTION_DISPLAY], &motions->calc_holder, MOTION_DISPLAY, intern, style, &items[MOTION_DISPLAY], eligible, animated, ticked, now);
+		motion_runs_note(record, MOTION_DISPLAY);
 		if (error != 0)
 			return error;
 		if (live && record->channel[MOTION_DISPLAY].run == NULL)
@@ -3409,6 +3452,7 @@ css_motions_apply(
 		run = record->channel[kind].run;
 		live = run != NULL && (run->pending || now - run->start - run->delay < run->duration);
 		error = motion_channel_apply(&record->channel[kind], &motions->calc_holder, kind, intern, style, &items[kind], eligible, animated, ticked, now);
+		motion_runs_note(record, kind);
 		if (error != 0)
 			return error;
 		if (live && record->channel[kind].run == NULL)
@@ -3582,7 +3626,7 @@ css_motions_mark(
 			continue;
 		touched = 0;
 		shown = -1;
-		for (kind = 0; record->channel != NULL && kind < MOTION_CHANNELS_ALL; kind++) {
+		for (kind = motion_mask_next(&record->runs, 0); kind < MOTION_CHANNELS_ALL; kind = motion_mask_next(&record->runs, kind + 1)) {
 			run = record->channel[kind].run;
 			if (run == NULL)
 				continue;
@@ -3989,7 +4033,7 @@ css_motions_cascade_style(
 	if (record == NULL || record->channel == NULL)
 		return 0;
 	copied = 0;
-	for (kind = 0; kind < MOTION_CHANNELS_ALL; kind++) {
+	for (kind = motion_mask_next(&record->runs, 0); kind < MOTION_CHANNELS_ALL; kind = motion_mask_next(&record->runs, kind + 1)) {
 		if (record->channel[kind].run == NULL)
 			continue;
 		if (!copied)
@@ -4019,7 +4063,7 @@ css_motions_keep_moved(
 	record = motion_find(motions, element);
 	if (record == NULL)
 		return;
-	for (kind = 0; record->channel != NULL && kind < MOTION_CHANNELS_ALL; kind++) {
+	for (kind = motion_mask_next(&record->runs, 0); kind < MOTION_CHANNELS_ALL; kind = motion_mask_next(&record->runs, kind + 1)) {
 		if (record->channel[kind].run == NULL)
 			continue;
 		motion_get(shown, kind, &value);
@@ -4056,29 +4100,31 @@ int
 css_motions_running(
 	const struct css_motions *motions)
 {
+	const struct motion_record *record;
 	size_t index;
 	int kind;
 
 	if (motions == NULL)
 		return 0;
 	for (index = 0; index < motions->capacity; index++) {
-		if (motions->slots[index] == NULL)
+		record = motions->slots[index];
+		if (record == NULL)
 			continue;
-		for (kind = 0; kind < motions->slots[index]->anim_count; kind++) {
-			if (motions->slots[index]->anim[kind].live)
+		for (kind = 0; kind < record->anim_count; kind++) {
+			if (record->anim[kind].live)
 				return 1;
 		}
-		for (kind = 0; kind < motions->slots[index]->scripted_count; kind++) {
-			if (motions->slots[index]->scripted[kind].clock.live)
+		for (kind = 0; kind < record->scripted_count; kind++) {
+			if (record->scripted[kind].clock.live)
 				return 1;
 		}
-		for (kind = 0; motions->slots[index]->channel != NULL && kind < MOTION_CHANNELS_ALL; kind++) {
-			if (motions->slots[index]->channel[kind].run != NULL)
+		for (kind = motion_mask_next(&record->runs, 0); kind < MOTION_CHANNELS_ALL; kind = motion_mask_next(&record->runs, kind + 1)) {
+			if (record->channel[kind].run != NULL)
 				return 1;
 		}
 		/* A change of a property the script moves waits for a frame to start its transition. */
 		for (kind = 0; kind < CSS_MOTION_SCRIPTS; kind++) {
-			if (motions->slots[index]->script[kind].pending)
+			if (record->script[kind].pending)
 				return 1;
 		}
 	}
@@ -4504,7 +4550,7 @@ css_motions_start_pending(
 		record = motions->slots[index];
 		if (record == NULL)
 			continue;
-		for (kind = 0; record->channel != NULL && kind < MOTION_CHANNELS_ALL; kind++) {
+		for (kind = motion_mask_next(&record->runs, 0); kind < MOTION_CHANNELS_ALL; kind = motion_mask_next(&record->runs, kind + 1)) {
 			run = record->channel[kind].run;
 			if (run != NULL && run->pending) {
 				run->pending = 0;
