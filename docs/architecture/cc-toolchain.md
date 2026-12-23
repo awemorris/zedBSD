@@ -325,6 +325,22 @@ there is no `DT_GNU_HASH`. `ld` accepts `--hash-style=`, `-O` with a level,
 `-z now`, `-z relro` and `-z separate-code` and changes nothing because of
 them, since the output has one form and always has those properties.
 
+**Constructors.** The run-time loader runs the init and fini functions
+itself, for the program and for every shared object:
+
+- An object's constructors run after those of the objects it needs, and
+  `dlopen()` returns only once they have ended for the object and for what it
+  needs: it runs those not yet started, and waits for those another thread
+  runs. It does not wait for the calling thread's own constructor, nor when
+  threads would wait for each other, nor, at the start of the program, for a
+  constructor the starting thread runs of an object loaded with the program.
+  The loader lock is not held while a constructor runs or a thread waits; a
+  constructor must not wait for the end of a thread that may open a library.
+- An object joins the initialization order when its constructors start, and
+  `exit()` runs the destructors in the reverse of that order, leaving out an
+  object whose constructors still run. In the child of a `fork()`, what
+  another thread was starting counts as started and is not finalized.
+
 **Thread-local storage.** Thread-local variables are described by one
 `PT_TLS` segment, placed as [executable thread-local
 storage](../specs/executable-tls.md) specifies: variant II on x86_64 and
