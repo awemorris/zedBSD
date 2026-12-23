@@ -3200,20 +3200,27 @@ grid_edge(
 	return box->margin[side] + box->border[side] + box->padding[side];
 }
 
-/* Finds the gap a box lays its tracks of an axis with: its own when it gave a length, else the one of the grid it is in. */
+/*
+ * Finds the gap a subgrid lays its tracks of an axis with: its own when it
+ * gave a length or a percentage, else the one of the grid it is in.  A
+ * percentage is of the subgrid's content size along the axis when that is
+ * definite, and of nothing while the parent's tracks are still being sized.
+ */
 static layout_unit
 grid_gap_of(
 	const struct layout_box *box,
 	int columns,
-	layout_unit parent_gap)
+	layout_unit parent_gap,
+	layout_unit content,
+	int definite)
 {
 	const struct css_length *gap;
 
-	/* A gap in pixels. */
+	/* A normal gap is the parent's. */
 	gap = columns ? &box->style->column_gap : &box->style->row_gap;
-	if (gap->unit == CSS_UNIT_PX)
-		return layout_from_px(gap->value);
-	return parent_gap;
+	if (gap->unit != CSS_UNIT_PX && gap->unit != CSS_UNIT_PERCENT)
+		return parent_gap;
+	return grid_repeat_gap(gap, content, definite);
 }
 
 /* Adds an entry to a list (the tracks it covers are held within the axis). */
@@ -3300,7 +3307,7 @@ grid_flatten(
 	flipped ^= grid_subgrid_flipped(sub, columns);
 	edge_start = grid_edge(sub, columns, flipped ? 0 : 1) + extra_start;
 	edge_end = grid_edge(sub, columns, flipped ? 1 : 0) + extra_end;
-	gap = grid_gap_of(sub, columns, parent_gap);
+	gap = grid_gap_of(sub, columns, parent_gap, 0, 0);
 	half = inherited + (gap - parent_gap) / 2;
 
 	/* Each item of the subgrid. */
@@ -3602,6 +3609,7 @@ grid_subgrid_preset(
 	layout_unit gap)
 {
 	layout_unit *given;
+	layout_unit content;
 	layout_unit own_gap;
 	layout_unit half;
 	layout_unit size;
@@ -3618,9 +3626,14 @@ grid_subgrid_preset(
 	if (given == NULL)
 		return ENOMEM;
 
-	/* Each track as the subgrid has it. */
+	/* Its content size along the axis: the tracks and gaps it spans, less its edges. */
 	layout_box_model(sub, 0);
-	own_gap = grid_gap_of(sub, columns, gap);
+	content = gap * (layout_unit)(count - 1) - grid_edge(sub, columns, 1) - grid_edge(sub, columns, 0);
+	for (index = 0; index < count; index++)
+		content += sizes[first + index];
+
+	/* Each track as the subgrid has it. */
+	own_gap = grid_gap_of(sub, columns, gap, content, 1);
 	half = (gap - own_gap) / 2;
 	for (index = 0; index < count; index++) {
 		size = sizes[first + (grid_subgrid_flipped(sub, columns) ? count - 1 - index : index)];
