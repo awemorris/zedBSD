@@ -30,7 +30,7 @@ static void lazy_record_finalize(struct vm_heap *heap, struct vm_cell *cell);
 
 /* A record's cell: it keeps the record around it, and frees its own arrays. */
 static const struct vm_cell_type lazy_record_type = {
-	"scope-record", lazy_record_trace, lazy_record_finalize, VM_CELL_LAZY_SWEEP
+	"scope-record", lazy_record_trace, lazy_record_finalize, VM_CELL_LAZY_SWEEP | VM_CELL_PRETENURE
 };
 
 /*

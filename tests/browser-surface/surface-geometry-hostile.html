@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<!-- zedBSD -->
+<!-- Copyright (C) 2026 Awe Morris -->
+<!-- SPDX-License-Identifier: Zlib -->
+<!--
+  The geometry types keep working on a page that replaced built-ins before using them first: the
+  methods of WeakMap and arrays, a setter on Array.prototype, RegExp's exec, Math, String, TypeError,
+  a member of Object.prototype and a method of DOMMatrix.  The expected values are worked out by
+  hand.  Prints SURFACE PASS name / SURFACE FAIL name why, and SURFACE DONE at the end.
+-->
+<html><body>
+<script>
+var failed = 0, passed = 0;
+var originals = {
+  get: WeakMap.prototype.get, iterator: Array.prototype[Symbol.iterator], exec: RegExp.prototype.exec, sin: Math.sin,
+  string: String, typeError: TypeError
+};
+function check(name, ok, why) {
+  if (ok) { passed++; console.log('SURFACE PASS ' + name); }
+  else { failed++; console.log('SURFACE FAIL ' + name + ' ' + (why || '')); }
+}
+function thrower() { throw 'replaced'; }
+
+// Everything is replaced before a geometry object is made for the first time.
+DOMMatrix.prototype.multiplySelf = thrower;
+WeakMap.prototype.get = thrower;
+Array.prototype[Symbol.iterator] = thrower;
+Object.defineProperty(Array.prototype, '0', { set: thrower, get: function () { return undefined; }, configurable: true });
+RegExp.prototype.exec = thrower;
+Math.sin = thrower;
+String = thrower;
+TypeError = thrower;
+Object.prototype.get = thrower;
+
+var got = {}, error = null;
+try {
+  var turned = new DOMMatrix('translate(1px) rotate(30deg)');
+  var scaled = turned.multiply(new DOMMatrix('scale(2)'));
+  got.text = scaled.toString();
+  got.floats = turned.toFloat32Array();
+  got.point = new DOMPoint(1, 0).matrixTransform(scaled);
+  got.bounds = new DOMQuad({ x: 1 }, { y: 1 }).getBounds();
+} catch (e) {
+  error = e;
+}
+
+// The page's built-ins come back for the checks.
+delete Object.prototype.get;
+delete Array.prototype['0'];
+WeakMap.prototype.get = originals.get;
+Array.prototype[Symbol.iterator] = originals.iterator;
+RegExp.prototype.exec = originals.exec;
+Math.sin = originals.sin;
+String = originals.string;
+TypeError = originals.typeError;
+
+check('ran', error === null, '' + error);
+if (error === null) {
+  check('text', got.text === 'matrix(1.7320508075688774, 0.9999999999999999, -0.9999999999999999, 1.7320508075688774, 1, 0)', got.text);
+  check('floats', got.floats.length === 16 && got.floats[12] === 1 && Math.abs(got.floats[1] - 0.5) < 1e-6, got.floats.join());
+  check('point', Math.abs(got.point.x - (Math.sqrt(3) + 1)) < 1e-12 && Math.abs(got.point.y - 1) < 1e-12, got.point.x + ' ' + got.point.y);
+  check('bounds', got.bounds.width === 1 && got.bounds.height === 1, got.bounds.width + ' ' + got.bounds.height);
+}
+console.log('SURFACE DONE ' + failed + ' failed ' + passed + ' passed');
+</script>
+</body></html>

@@ -172,6 +172,8 @@ struct environment_timeline {
 	/* performance.timing and performance.navigation (NULL until a page reads them). */
 	struct vm_object *timing_record;
 	struct vm_object *navigation_record;
+	/* performance.eventCounts (NULL until a page reads it). */
+	struct vm_object *event_counts_record;
 };
 
 /* A saved mark independently retains its immutable name, primitive detail and original timestamp. */
@@ -379,6 +381,7 @@ static int environment_performance_now(struct vm_realm *realm, vm_value this_val
 static int environment_performance_time_origin(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int environment_performance_timing(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 static int environment_performance_navigation(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
+static int environment_performance_event_counts(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 static int environment_performance_json(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 static int environment_performance_measure(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 static int environment_performance_clear_measures(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
@@ -719,6 +722,11 @@ static const struct vm_native_operations environment_navigation_record_native = 
 	NULL, NULL, NULL, NULL, NULL
 };
 
+/* performance.eventCounts's brand, whose state is the timeline of its window. */
+static const struct vm_native_operations environment_event_counts_native = {
+	NULL, NULL, NULL, NULL, NULL
+};
+
 /* Getter part order is shared only by native installation and the immutable entry reader. */
 static const char *const environment_entry_parts[] = {
 	"name", "entryType", "startTime", "duration", "detail"
@@ -777,6 +785,29 @@ static const char *const environment_supported_entry_types[] = {
 	"mark", "measure", "navigation", "resource", "visibility-state", NULL
 };
 
+/*
+ * The types performance.eventCounts counts, in the order it lists them: the
+ * events the Event Timing of user input reports.  The table is constant for
+ * the life of the program.
+ */
+static const char *const environment_counted_types[] = {
+	"pointerdown", "touchend", "input", "keydown", "mouseleave", "mouseenter", "drop", "beforeinput",
+	"pointerenter", "dragend", "pointercancel", "compositionupdate", "mousedown", "dragleave", "dragover",
+	"mouseup", "pointerover", "lostpointercapture", "mouseover", "gotpointercapture", "dblclick", "keyup",
+	"keypress", "pointerup", "compositionstart", "auxclick", "dragstart", "touchstart", "compositionend",
+	"pointerout", "dragenter", "touchcancel", "click", "contextmenu", "mouseout", "pointerleave"
+};
+
+/* How many types are counted. */
+#define ENVIRONMENT_COUNTED_TYPES	(sizeof(environment_counted_types) / sizeof(environment_counted_types[0]))
+
+/* What a snapshot of performance.eventCounts holds of each type: its name, its count or both. */
+enum {
+	ENVIRONMENT_COUNT_KEYS,
+	ENVIRONMENT_COUNT_VALUES,
+	ENVIRONMENT_COUNT_ENTRIES
+};
+
 /* The members a navigation entry adds to a resource entry's, in the order toJSON gives them. */
 static const char *const environment_navigation_parts[] = {
 	"unloadEventStart", "unloadEventEnd", "domInteractive", "domContentLoadedEventStart", "domContentLoadedEventEnd",
@@ -826,6 +857,7 @@ static const struct bind_attribute environment_performance_attributes[] = {
 	{ "timeOrigin", environment_performance_time_origin, NULL },
 	{ "timing", environment_performance_timing, NULL },
 	{ "navigation", environment_performance_navigation, NULL },
+	{ "eventCounts", environment_performance_event_counts, NULL },
 	{ NULL, NULL, NULL }
 };
 
@@ -918,6 +950,10 @@ static int environment_install_performance_observer(struct bind_window *window, 
 static int environment_entries_snapshot(struct vm_realm *realm, const struct wb_vector *buffer, const vm_value *args, unsigned count, int mode, vm_value *result);
 static int environment_timeline_of(struct vm_realm *realm, vm_value receiver, struct environment_timeline **timeline);
 static int environment_timeline_branded(struct vm_realm *realm, vm_value receiver, const struct vm_native_operations *brand, struct environment_timeline **timeline);
+static int environment_event_counts_of(struct vm_realm *realm, vm_value receiver, struct bind_window **window);
+static int environment_event_counts_snapshot(struct vm_realm *realm, vm_value receiver, int part, vm_value *result);
+static int environment_counted_type_index(const struct vm_string *type);
+static uint32_t environment_event_count(const struct bind_window *window, size_t index);
 static int environment_mark_of(struct vm_realm *realm, vm_value receiver, int kinds, struct environment_mark **mark);
 static int environment_entry_json(struct vm_realm *realm, const struct environment_mark *mark, vm_value *result);
 static int environment_mark_create(struct vm_realm *realm, const vm_value *args, unsigned count, struct environment_timeline *timeline, int construct, vm_value *result);
@@ -1702,6 +1738,7 @@ environment_install_performance(
 	timeline->visibility_made = 0U;
 	timeline->timing_record = NULL;
 	timeline->navigation_record = NULL;
+	timeline->event_counts_record = NULL;
 	window->performance_timeline = &timeline->cell;
 	performance->kind = VM_KIND_PLATFORM;
 	performance->internal = vm_value_cell(timeline);
@@ -1841,6 +1878,14 @@ static const char environment_structured_clone[] =
 	"      }\n"
 	"      if (tag === '[object DOMRect]' || tag === '[object DOMRectReadOnly]') {\n"
 	"        r = new (tag === '[object DOMRect]' ? DOMRect : DOMRectReadOnly)(x.x, x.y, x.width, x.height); seen.set(x, r); return r;\n"
+	"      }\n"
+	"      if (tag === '[object DOMPoint]' || tag === '[object DOMPointReadOnly]') {\n"
+	"        r = new (tag === '[object DOMPoint]' ? DOMPoint : DOMPointReadOnly)(x.x, x.y, x.z, x.w); seen.set(x, r); return r;\n"
+	"      }\n"
+	"      if (tag === '[object DOMQuad]') { r = new DOMQuad(x.p1, x.p2, x.p3, x.p4); seen.set(x, r); return r; }\n"
+	"      if (tag === '[object DOMMatrix]' || tag === '[object DOMMatrixReadOnly]') {\n"
+	"        r = new (tag === '[object DOMMatrix]' ? DOMMatrix : DOMMatrixReadOnly)(x.is2D ? [x.a, x.b, x.c, x.d, x.e, x.f] : Array.from(x.toFloat64Array()));\n"
+	"        seen.set(x, r); return r;\n"
 	"      }\n"
 	"      if (tag === '[object Blob]') { r = new Blob([x], { type: x.type }); seen.set(x, r); return r; }\n"
 	"      if ((typeof x.addEventListener === 'function' && typeof x.dispatchEvent === 'function') || (typeof x.preventDefault === 'function' && typeof x.stopPropagation === 'function')) throw fail('#<' + (x.constructor && x.constructor.name || 'Object') + '>');\n"
@@ -3030,6 +3075,8 @@ environment_timeline_trace(
 		vm_heap_mark(heap, &timeline->timing_record->cell);
 	if (timeline->navigation_record != NULL)
 		vm_heap_mark(heap, &timeline->navigation_record->cell);
+	if (timeline->event_counts_record != NULL)
+		vm_heap_mark(heap, &timeline->event_counts_record->cell);
 	vm_heap_mark_value(heap, timeline->navigation_entry);
 	vm_heap_mark_value(heap, timeline->dispatch);
 	entries = timeline->entries.items;
@@ -5440,6 +5487,38 @@ environment_performance_navigation(
 	return 0;
 }
 
+/* performance.eventCounts: the one EventCounts of the window, made when it is first read. */
+static int
+environment_performance_event_counts(
+	struct vm_realm *realm,
+	vm_value receiver,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct environment_timeline *timeline;
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* Only a genuine performance has the timeline the object reads. */
+	status = environment_timeline_of(realm, receiver, &timeline);
+	if (status != 0)
+		return status;
+
+	/* The object is made once. */
+	if (timeline->event_counts_record == NULL) {
+		status = environment_record_make(timeline, "EventCounts", &environment_event_counts_native, &timeline->event_counts_record);
+		if (status != 0)
+			return status;
+	}
+	*result = vm_value_cell(timeline->event_counts_record);
+
+	/* Succeeded: every read gives the same object. */
+	return 0;
+}
+
 /* performance.toJSON(): the time origin and the two records, which serialize themselves. */
 static int
 environment_performance_json(
@@ -5717,6 +5796,412 @@ environment_navigation_number(
 
 	/* Any other way is an ordinary navigation. */
 	return 0;
+}
+
+/*
+ * Counts a trusted event the window dispatches, when performance.eventCounts
+ * lists its type.  The counts are made at the first one; without memory the
+ * event is not counted.
+ */
+void
+bind_performance_count_event(
+	struct bind_window *window,
+	const struct vm_string *type)
+{
+	int index;
+
+	/* Only the listed types are counted. */
+	index = environment_counted_type_index(type);
+	if (index < 0)
+		return;
+
+	/* The counts are made at the first counted event. */
+	if (window->event_counts == NULL) {
+		window->event_counts = calloc(ENVIRONMENT_COUNTED_TYPES, sizeof(*window->event_counts));
+		if (window->event_counts == NULL)
+			return;
+	}
+	window->event_counts[index]++;
+
+	/* Succeeded: the event is counted. */
+	return;
+}
+
+/* EventCounts.size: how many types are counted. */
+int
+bind_event_counts_size(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* Only a genuine EventCounts has the size. */
+	status = environment_event_counts_of(realm, this_value, &window);
+	if (status != 0)
+		return status;
+	*result = vm_value_int32((int32_t)ENVIRONMENT_COUNTED_TYPES);
+
+	/* Succeeded: every listed type has a count. */
+	return 0;
+}
+
+/* EventCounts.get(type): the count of a listed type, undefined for any other. */
+int
+bind_event_counts_get(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	struct vm_string *type;
+	int index;
+	int status;
+
+	/* Only a genuine EventCounts has counts, and the type is required. */
+	status = environment_event_counts_of(realm, this_value, &window);
+	if (status != 0)
+		return status;
+	if (count == 0U) {
+		status = vm_throw_type_error(realm, "Failed to execute 'get' on 'EventCounts': 1 argument required, but only 0 present.");
+		return status;
+	}
+	status = vm_to_string(realm, args[0], &type);
+	if (status != 0)
+		return status;
+
+	/* The conversion may have run script that removed the window's frame, so its window is taken again. */
+	status = environment_event_counts_of(realm, this_value, &window);
+	if (status != 0)
+		return status;
+	*result = VM_VALUE_UNDEFINED;
+	index = environment_counted_type_index(type);
+	if (index >= 0)
+		*result = vm_value_number((double)environment_event_count(window, (size_t)index));
+
+	/* Succeeded: the count is reported. */
+	return 0;
+}
+
+/* EventCounts.has(type): whether the type is listed. */
+int
+bind_event_counts_has(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	struct vm_string *type;
+	int index;
+	int status;
+
+	/* Only a genuine EventCounts has types, and the type is required. */
+	status = environment_event_counts_of(realm, this_value, &window);
+	if (status != 0)
+		return status;
+	if (count == 0U) {
+		status = vm_throw_type_error(realm, "Failed to execute 'has' on 'EventCounts': 1 argument required, but only 0 present.");
+		return status;
+	}
+	status = vm_to_string(realm, args[0], &type);
+	if (status != 0)
+		return status;
+
+	/* Listed or not. */
+	*result = VM_VALUE_FALSE;
+	index = environment_counted_type_index(type);
+	if (index >= 0)
+		*result = VM_VALUE_TRUE;
+
+	/* Succeeded: the answer is reported. */
+	return 0;
+}
+
+/* EventCounts.entries(), also its iterator: the [type, count] pairs. */
+int
+bind_event_counts_entries(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* An iterator over the pairs as they are now. */
+	status = environment_event_counts_snapshot(realm, this_value, ENVIRONMENT_COUNT_ENTRIES, result);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the caller has the iterator. */
+	return 0;
+}
+
+/* EventCounts.keys(): the types. */
+int
+bind_event_counts_keys(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* An iterator over the types. */
+	status = environment_event_counts_snapshot(realm, this_value, ENVIRONMENT_COUNT_KEYS, result);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the caller has the iterator. */
+	return 0;
+}
+
+/* EventCounts.values(): the counts. */
+int
+bind_event_counts_values(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* An iterator over the counts as they are now. */
+	status = environment_event_counts_snapshot(realm, this_value, ENVIRONMENT_COUNT_VALUES, result);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the caller has the iterator. */
+	return 0;
+}
+
+/* EventCounts.forEach(callback, thisArg): calls callback(count, type, eventCounts) for each type. */
+int
+bind_event_counts_for_each(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	struct vm_cell *root;
+	vm_value callback;
+	vm_value this_argument;
+	vm_value arguments[3];
+	vm_value ignored;
+	size_t index;
+	int callable;
+	int status;
+
+	/* Only a genuine EventCounts has counts, and the callback must be a function. */
+	status = environment_event_counts_of(realm, this_value, &window);
+	if (status != 0)
+		return status;
+	callback = js_argument(args, count, 0);
+	callable = vm_value_is_callable(callback);
+	if (!callable) {
+		status = vm_throw_type_error(realm, "Failed to execute 'forEach' on 'EventCounts': parameter 1 is not of type 'Function'.");
+		return status;
+	}
+	this_argument = js_argument(args, count, 1);
+
+	/* The name stays rooted while the callback runs. */
+	root = NULL;
+	status = vm_heap_add_root(realm->heap, &root);
+	if (status != 0)
+		return status;
+
+	/* Each type in the list's order, with its count as it is at its turn. */
+	for (index = 0U; index < ENVIRONMENT_COUNTED_TYPES; index++) {
+		status = bind_string(realm, environment_counted_types[index], &arguments[1]);
+		if (status != 0)
+			break;
+		root = vm_value_as_cell(arguments[1]);
+
+		/* The callback may have removed the window's frame, so its window is taken at each turn. */
+		status = environment_event_counts_of(realm, this_value, &window);
+		if (status != 0)
+			break;
+		arguments[0] = vm_value_number((double)environment_event_count(window, index));
+		arguments[2] = this_value;
+		status = vm_call(realm, callback, this_argument, arguments, 3U, &ignored);
+		if (status != 0)
+			break;
+	}
+	vm_heap_remove_root(realm->heap, &root);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the callback saw every type. */
+	*result = VM_VALUE_UNDEFINED;
+	return 0;
+}
+
+/* Gives the window whose counts an EventCounts reads (NULL once it is gone); Illegal invocation for any other receiver. */
+static int
+environment_event_counts_of(
+	struct vm_realm *realm,
+	vm_value receiver,
+	struct bind_window **window)
+{
+	struct environment_timeline *timeline;
+	int status;
+
+	/* Only a genuine EventCounts holds a timeline. */
+	status = environment_timeline_branded(realm, receiver, &environment_event_counts_native, &timeline);
+	if (status != 0)
+		return status;
+	*window = bind_window_of((struct vm_realm *)vm_value_as_cell(timeline->owner_global->internal));
+
+	/* Succeeded: the caller has the window of the counts. */
+	return 0;
+}
+
+/* Gives an iterator over the types, the counts or the pairs of both, taken now. */
+static int
+environment_event_counts_snapshot(
+	struct vm_realm *realm,
+	vm_value receiver,
+	int part,
+	vm_value *result)
+{
+	struct bind_window *window;
+	struct vm_object *list;
+	struct vm_object *pair;
+	struct vm_cell *roots[2];
+	vm_value name;
+	vm_value number;
+	vm_value value;
+	size_t registered;
+	size_t index;
+	int status;
+
+	/* Only a genuine EventCounts has counts. */
+	status = environment_event_counts_of(realm, receiver, &window);
+	if (status != 0)
+		return status;
+
+	/* The list and the pair being built stay rooted. */
+	roots[0] = NULL;
+	roots[1] = NULL;
+	for (registered = 0U; registered < 2U; registered++) {
+		status = vm_heap_add_root(realm->heap, &roots[registered]);
+		if (status != 0)
+			goto cleanup;
+	}
+	list = vm_array_create(realm->heap, realm->array_prototype);
+	if (list == NULL) {
+		status = ENOMEM;
+		goto cleanup;
+	}
+	roots[0] = &list->cell;
+
+	/* One element for each type, in the list's order. */
+	for (index = 0U; index < ENVIRONMENT_COUNTED_TYPES; index++) {
+		number = vm_value_number((double)environment_event_count(window, index));
+		value = number;
+		if (part == ENVIRONMENT_COUNT_KEYS) {
+			status = bind_string(realm, environment_counted_types[index], &value);
+			if (status != 0)
+				goto cleanup;
+		} else if (part == ENVIRONMENT_COUNT_ENTRIES) {
+			pair = vm_array_create(realm->heap, realm->array_prototype);
+			if (pair == NULL) {
+				status = ENOMEM;
+				goto cleanup;
+			}
+			roots[1] = &pair->cell;
+			status = bind_string(realm, environment_counted_types[index], &name);
+			if (status != 0)
+				goto cleanup;
+			status = vm_object_define(realm->heap, pair, vm_value_int32(0), name, VM_PROPERTY_DEFAULT);
+			if (status != 0)
+				goto cleanup;
+			status = vm_object_define(realm->heap, pair, vm_value_int32(1), number, VM_PROPERTY_DEFAULT);
+			if (status != 0)
+				goto cleanup;
+			value = vm_value_cell(pair);
+		}
+		status = vm_object_define(realm->heap, list, vm_value_int32((int32_t)index), value, VM_PROPERTY_DEFAULT);
+		if (status != 0)
+			goto cleanup;
+	}
+
+	/* The iterator over the list, which holds it. */
+	status = js_iterator_create(realm, JS_ITERATOR_ARRAY, vm_value_cell(list), JS_ITERATE_VALUES, result);
+
+cleanup:
+	/* Releases the roots that were registered. */
+	while (registered > 0U) {
+		registered--;
+		vm_heap_remove_root(realm->heap, &roots[registered]);
+	}
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the caller has the iterator. */
+	return 0;
+}
+
+/* Gives the index of a type among the counted ones, or -1; the first letter rules out most without comparing. */
+static int
+environment_counted_type_index(
+	const struct vm_string *type)
+{
+	uint16_t first;
+	size_t index;
+	int equal;
+
+	/* No counted type is empty. */
+	if (type->length == 0U)
+		return -1;
+
+	/* Compares the ones that start as the type does. */
+	first = vm_string_at(type, 0);
+	for (index = 0U; index < ENVIRONMENT_COUNTED_TYPES; index++) {
+		if (first != (unsigned char)environment_counted_types[index][0])
+			continue;
+		equal = vm_string_equal_ascii(type, environment_counted_types[index]);
+		if (equal)
+			return (int)index;
+	}
+
+	/* Not counted. */
+	return -1;
+}
+
+/* Gives the count of a counted type in a window, 0 before anything was counted and for a window that is gone. */
+static uint32_t
+environment_event_count(
+	const struct bind_window *window,
+	size_t index)
+{
+	/* The counts are made only when something was counted. */
+	if (window == NULL || window->event_counts == NULL)
+		return 0U;
+	return window->event_counts[index];
 }
 
 /* Gives a moment of performance.timing (index of environment_timing_names) in whole milliseconds since 1970, 0 for one that has not come. */
@@ -6971,6 +7456,7 @@ bind_environment_release(
 	wb_vector_release(&window->layout_serving);
 	wb_vector_release(&window->scroll_pending);
 	wb_vector_release(&window->frame_callbacks);
+	free(window->event_counts);
 }
 
 /*

@@ -22,6 +22,8 @@
  * and the next value is added at the end.
  * The body and frameset elements' handlers of the window's events (onload
  * and the like) are the window's.
+ * A prototype's accessors are made when first read; the window's, on the
+ * global object, are made with the window.
  */
 
 #include "bind/internal.h"
@@ -92,6 +94,8 @@ static const struct handler_type handler_types[] = {
 	{ "command", HANDLER_GLOBAL }, { "contentvisibilityautostatechange", HANDLER_GLOBAL }, { "contextlost", HANDLER_GLOBAL },
 	{ "contextrestored", HANDLER_GLOBAL }, { "pointerrawupdate", HANDLER_GLOBAL },
 	{ "copy", HANDLER_ELEMENT }, { "cut", HANDLER_ELEMENT }, { "paste", HANDLER_ELEMENT },
+	{ "fullscreenchange", HANDLER_ELEMENT }, { "fullscreenerror", HANDLER_ELEMENT },
+	{ "webkitfullscreenchange", HANDLER_ELEMENT }, { "webkitfullscreenerror", HANDLER_ELEMENT },
 	{ "afterprint", HANDLER_WINDOW }, { "beforeprint", HANDLER_WINDOW }, { "beforeunload", HANDLER_WINDOW },
 	{ "hashchange", HANDLER_WINDOW }, { "languagechange", HANDLER_WINDOW }, { "message", HANDLER_WINDOW },
 	{ "messageerror", HANDLER_WINDOW }, { "offline", HANDLER_WINDOW }, { "online", HANDLER_WINDOW },
@@ -102,9 +106,18 @@ static const struct handler_type handler_types[] = {
 	{ NULL, 0U }
 };
 
+/* The entries of the table before its NULL name. */
+#define HANDLER_TYPE_COUNT	(sizeof(handler_types) / sizeof(handler_types[0]) - 1U)
+
+/* A handler's number keeps its type's index in its low byte (the accessors' functions and the values made later). */
+_Static_assert(HANDLER_TYPE_COUNT <= 256U, "a handler type's index fits a byte");
+
 static int handler_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int handler_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int handler_define(struct bind_window *window, struct vm_object *prototype, int interface, size_t type_index);
+static int handler_make(struct vm_realm *realm, int interface, size_t type_index, vm_value *value);
+static int handler_key(struct vm_heap *heap, void *context, uint32_t index, vm_value *key);
+static int handler_name_key(struct vm_heap *heap, size_t type_index, vm_value *key);
 static unsigned handler_sets_of(const struct vm_string *type);
 static unsigned handler_interface_sets(int interface);
 static int handler_has_attributes(const struct dom_element *element);
@@ -121,7 +134,9 @@ static int handler_scripting(struct bind_window *window, vm_value current);
 
 /*
  * Defines the event handler attributes (onclick and the like) an
- * interface has (a BIND_ index) on its prototype.
+ * interface has (a BIND_ index) on its prototype.  The window's are on the
+ * global object and made at once; the others are made when first read
+ * (bind_handler_lazy_make).
  */
 int
 bind_define_handlers(
@@ -133,8 +148,19 @@ bind_define_handlers(
 	size_t index;
 	int error;
 
-	/* One accessor per type of the interface's sets. */
+	/* A prototype takes its interface's sets' accessors at once. */
 	sets = handler_interface_sets(interface);
+	if (interface != BIND_WINDOW) {
+		error = vm_object_add_lazy_accessors(window->realm->heap, prototype, window->realm, BIND_LAZY_HANDLER + ((uint32_t)interface << 8), (uint32_t)HANDLER_TYPE_COUNT,
+		    handler_key, &sets, VM_PROPERTY_ACCESSOR | VM_PROPERTY_CONFIGURABLE | VM_PROPERTY_ENUMERABLE);
+		if (error != 0)
+			return error;
+
+		/* Succeeded: the handlers are on the prototype. */
+		return 0;
+	}
+
+	/* One accessor per type of the window's sets. */
 	for (index = 0; handler_types[index].name != NULL; index++) {
 		if ((handler_types[index].sets & sets) == 0U)
 			continue;
@@ -144,6 +170,31 @@ bind_define_handlers(
 	}
 
 	/* Succeeded: the handlers are defined. */
+	return 0;
+}
+
+/*
+ * Makes the accessor of one event handler of a prototype when it is first
+ * read: the number holds the interface above the type's index (as
+ * bind_define_handlers gave it).  A number past the table makes none.
+ */
+int
+bind_handler_lazy_make(
+	struct vm_realm *realm,
+	uint32_t number,
+	vm_value *value)
+{
+	int status;
+
+	/* The accessor of the number's interface and type. */
+	*value = VM_VALUE_UNDEFINED;
+	if ((number & 0xFFU) >= HANDLER_TYPE_COUNT)
+		return 0;
+	status = handler_make(realm, (int)(number >> 8), number & 0xFFU, value);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the accessor is made. */
 	return 0;
 }
 
@@ -398,6 +449,7 @@ bind_handler_attribute_pending(
 	const struct vm_string *name)
 {
 	const struct dom_element *element;
+	const struct dom_attribute *attribute;
 	unsigned sets;
 	size_t index;
 
@@ -410,6 +462,11 @@ bind_handler_attribute_pending(
 	if (listeners != NULL && bind_listeners_find_handler(listeners, type, &index))
 		return 0;
 
+	/* The attribute, looked for first: most elements have none, and the types are a long table. */
+	attribute = dom_element_find_attribute(element, DOM_NS_NONE, name);
+	if (attribute == NULL)
+		return 0;
+
 	/* A handler of the element's own (a body's of the window's events is the window's). */
 	sets = handler_sets_of(type);
 	if ((sets & (HANDLER_GLOBAL | HANDLER_ELEMENT)) == 0U)
@@ -417,8 +474,8 @@ bind_handler_attribute_pending(
 	if ((sets & HANDLER_REFLECT) != 0U && handler_is_body(element))
 		return 0;
 
-	/* The attribute. */
-	return dom_element_find_attribute(element, DOM_NS_NONE, name) != NULL;
+	/* The attribute is a handler nothing stands for yet. */
+	return 1;
 }
 
 /* Tells which handler type a content attribute's name is (its index), or -1; nothing is allocated. */
@@ -782,7 +839,7 @@ handler_set(
 	return handler_append(window, target, type, value, NULL, vm_incumbent_realm(realm->heap));
 }
 
-/* Defines the accessor of one event handler (on and the type) whose functions keep the interface and the type's index. */
+/* Defines the accessor of one event handler (on and the type) on a target. */
 static int
 handler_define(
 	struct bind_window *window,
@@ -791,17 +848,45 @@ handler_define(
 	size_t type_index)
 {
 	struct vm_realm *realm;
+	vm_value accessor;
+	vm_value key;
+	int error;
+
+	/* The accessor. */
+	realm = window->realm;
+	accessor = VM_VALUE_UNDEFINED;
+	error = handler_make(realm, interface, type_index, &accessor);
+	if (error != 0)
+		return error;
+
+	/* The accessor property, configurable and enumerable as WebIDL's attributes are. */
+	error = handler_name_key(realm->heap, type_index, &key);
+	if (error != 0)
+		return error;
+	error = vm_object_define(realm->heap, prototype, key, accessor, VM_PROPERTY_ACCESSOR | VM_PROPERTY_CONFIGURABLE | VM_PROPERTY_ENUMERABLE);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the handler's accessor is defined. */
+	return 0;
+}
+
+/* Makes the accessor of one event handler, whose functions keep the interface and the type's index. */
+static int
+handler_make(
+	struct vm_realm *realm,
+	int interface,
+	size_t type_index,
+	vm_value *value)
+{
 	struct vm_function *getter;
 	struct vm_function *setter;
 	struct vm_accessor *accessor;
 	const char *type;
 	char name[64];
 	vm_value data;
-	vm_value key;
-	int error;
 
 	/* The interface and the type's index, which the accessor's functions keep. */
-	realm = window->realm;
 	type = handler_types[type_index].name;
 	if (vm_atom_from_ascii(realm->heap, type) == NULL)
 		return ENOMEM;
@@ -823,21 +908,57 @@ handler_define(
 		return ENOMEM;
 	setter->data = data;
 
-	/* The accessor property, configurable and enumerable as WebIDL's attributes are. */
+	/* The accessor cell of the two. */
 	accessor = vm_accessor_create(realm->heap, vm_value_cell(getter), vm_value_cell(setter));
 	if (accessor == NULL)
 		return ENOMEM;
-	snprintf(name, sizeof(name), "on%s", type);
-	handler_lower(name);
-	key = vm_key_from_ascii(realm->heap, name);
-	if (key == VM_VALUE_EMPTY)
-		return ENOMEM;
-	error = vm_object_define(realm->heap, prototype, key, vm_value_cell(accessor),
-	    VM_PROPERTY_ACCESSOR | VM_PROPERTY_CONFIGURABLE | VM_PROPERTY_ENUMERABLE);
+	*value = vm_value_cell(accessor);
+
+	/* Succeeded: the accessor is made. */
+	return 0;
+}
+
+/* Gives the key of the accessor of the type at an index, when the interface's sets have it (the context points to them). */
+static int
+handler_key(
+	struct vm_heap *heap,
+	void *context,
+	uint32_t index,
+	vm_value *key)
+{
+	const unsigned *sets;
+	int error;
+
+	/* A type of another set has no accessor here. */
+	sets = context;
+	*key = VM_VALUE_EMPTY;
+	if ((handler_types[index].sets & *sets) == 0U)
+		return 0;
+	error = handler_name_key(heap, index, key);
 	if (error != 0)
 		return error;
 
-	/* Succeeded: the handler's accessor is defined. */
+	/* Succeeded: the key. */
+	return 0;
+}
+
+/* Gives the key of a handler's property: on and the type in lower case. */
+static int
+handler_name_key(
+	struct vm_heap *heap,
+	size_t type_index,
+	vm_value *key)
+{
+	char name[64];
+
+	/* The name, as a property key. */
+	snprintf(name, sizeof(name), "on%s", handler_types[type_index].name);
+	handler_lower(name);
+	*key = vm_key_from_ascii(heap, name);
+	if (*key == VM_VALUE_EMPTY)
+		return ENOMEM;
+
+	/* Succeeded: the key. */
 	return 0;
 }
 
@@ -1199,4 +1320,45 @@ handler_lower_unit(
 	if (unit >= 'A' && unit <= 'Z')
 		return (uint16_t)(unit - 'A' + 'a');
 	return unit;
+}
+
+/*
+ * Tells whether a window of a host's list that is live has something that
+ * hears its beforeunload: a listener or a handler of its own, or the
+ * attribute of its body, which no listener may stand for yet.
+ */
+int
+bind_windows_hear_unload(
+	struct bind_window *windows)
+{
+	const struct bind_listeners *listeners;
+	const struct dom_element *body;
+	const struct vm_string *source;
+	struct bind_window *window;
+	size_t index;
+	int heard;
+
+	for (window = windows; window != NULL; window = window->list_next) {
+		if (window->detached || window->document == NULL)
+			continue;
+
+		/* The window's listeners. */
+		listeners = (const struct bind_listeners *)window->listeners;
+		for (index = 0; listeners != NULL && index < listeners->count; index++) {
+			heard = vm_string_equal_ascii(listeners->items[index].type, "beforeunload");
+			if (heard)
+				return 1;
+		}
+
+		/* The body's attribute. */
+		body = handler_body(window);
+		source = NULL;
+		if (body != NULL)
+			source = dom_attribute_ascii(body, "onbeforeunload");
+		if (source != NULL)
+			return 1;
+	}
+
+	/* None hears it. */
+	return 0;
 }

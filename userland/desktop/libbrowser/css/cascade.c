@@ -117,6 +117,17 @@ struct cascade_dir_memo {
 	int direction;
 };
 
+/* The places of the memo of the answers of forms and fieldsets to :valid and :invalid (a power of two). */
+#define CASCADE_VALIDITY_MEMO	64U
+
+/* One remembered answer (cascade_validity) of a form or fieldset in a document's tree, current while the document's generation is the one kept. */
+struct cascade_validity_memo {
+	const struct dom_element *element;
+	const struct dom_document *document;
+	uint32_t generation;
+	int validity;
+};
+
 /* How deep a subtree is searched to drop its styles before every kept style is dropped instead. */
 #define CASCADE_DROP_DEPTH		2000U
 
@@ -128,12 +139,11 @@ struct cascade_dir_memo {
 #define CASCADE_NAME_VISITS		8192U
 
 /*
- * What the marking of the forms and fieldsets for :valid and :invalid carries along (cascade_validity_mark): the engine, the
- * bits they are marked with, and whether the :has() they reach are more than the budget has (every style is computed again).
+ * What the marking of the forms and fieldsets for :valid and :invalid carries along (cascade_validity_mark): the engine, and
+ * whether the :has() they reach are more than the budget has (every style is computed again).
  */
 struct cascade_validity_pass {
 	struct css_engine *engine;
-	unsigned bits;
 	int all;
 };
 
@@ -216,6 +226,9 @@ struct cascade_registration {
 	size_t sheet;
 };
 
+/* The trees whose sheets can reach an element: its own and the eight around it that ::part() goes out to, the one it is the host of, and the one of its slot. */
+#define CASCADE_SHEET_TREES 11U
+
 /* How many places the memo of custom property lookups has (a power of two). */
 #define CASCADE_CUSTOM_MEMO 2048U
 
@@ -292,6 +305,12 @@ struct cascade_ancestor {
 
 /* How many styles an engine computes with no table before it makes one (an engine that styles a few elements needs none). */
 #define CASCADE_SHARE_WARMUP		64U
+
+/* The pseudo-elements the layout computes a box's style of: each is unknown of a style kept new until it is computed (pseudo_takes). */
+#define CASCADE_PSEUDO_UNKNOWN \
+	((1 << CSS_PSEUDO_ELEMENT_BEFORE) | (1 << CSS_PSEUDO_ELEMENT_AFTER) | (1 << CSS_PSEUDO_ELEMENT_FIRST_LETTER) | \
+	    (1 << CSS_PSEUDO_ELEMENT_FIRST_LINE) | (1 << CSS_PSEUDO_ELEMENT_DETAILS_CONTENT) | (1 << CSS_PSEUDO_ELEMENT_BACKDROP) | \
+	    (1 << CSS_PSEUDO_ELEMENT_SLIDER_THUMB) | (1 << CSS_PSEUDO_ELEMENT_SLIDER_TRACK))
 
 /*
  * The most selectors a style is remembered with (the ones that looked at more than the key), the most classes of a key,
@@ -443,6 +462,8 @@ struct cascade_work {
 	/* The pseudo-element being styled (CSS_PSEUDO_ELEMENT_NONE for the element itself), and the bits of those some rule gives the element. */
 	int pseudo_wanted;
 	int pseudo_seen;
+	/* Set while a declaration takes a value of the parent's by an explicit inherit (css_engine_compute_pseudo clears it first and reads it). */
+	int pseudo_took;
 	/* While an element is styled: the sum over the selectors of its pseudo-elements that match it (css_style.pseudo_rules). */
 	uint32_t pseudo_rules_seen;
 	/* The view transition pseudo-element being styled: its name, its classes, and whether selectors' names count. */
@@ -503,6 +524,8 @@ struct cascade_work {
 	uint32_t scope_generation;
 	/* The directionality of the elements :dir() asked of (cascade_directionality; allocated when first used, NULL before). */
 	struct cascade_dir_memo *dir_memo;
+	/* The answers of forms and fieldsets to :valid and :invalid (cascade_validity_kept; allocated when first used, NULL before). */
+	struct cascade_validity_memo *validity_memo;
 	/* Whether the pass of a link's visited color is being made, and whether the cascade looked at a link's :link or :visited (only then can that pass give another color). */
 	int visited_pass;
 	int visited_looked;
@@ -849,6 +872,11 @@ struct cascade_cached {
 	int contained;
 	/* The style took a value of the parent's that only an explicit inherit passes on (css_cascade_record). */
 	int takes;
+	/*
+	 * The element's pseudo-elements (bits of 1 << CSS_PSEUDO_ELEMENT_*) whose styles took such a value of its style, as last
+	 * computed (css_engine_compute_pseudo); CASCADE_PSEUDO_UNKNOWN's are set until each is computed of the kept style.
+	 */
+	int pseudo_takes;
 	/* The element's styles were invalidated: the kept style is the one to compare the new one with. */
 	int stale;
 	/* It was invalidated only because animations or transitions moved (its own, or those of what it inherits from). */
@@ -989,7 +1017,8 @@ static const struct cascade_svg_hint cascade_svg_hints[] = {
 	CASCADE_SVG_HINT("stroke-width", 1), CASCADE_SVG_HINT("stroke-linecap", 0), CASCADE_SVG_HINT("stroke-linejoin", 0),
 	CASCADE_SVG_HINT("stroke-miterlimit", 0), CASCADE_SVG_HINT("fill-rule", 0), CASCADE_SVG_HINT("text-anchor", 0),
 	CASCADE_SVG_HINT("dominant-baseline", 0), CASCADE_SVG_HINT("stop-color", 0), CASCADE_SVG_HINT("stop-opacity", 0),
-	CASCADE_SVG_HINT("flood-color", 0), CASCADE_SVG_HINT("flood-opacity", 0), CASCADE_SVG_HINT("lighting-color", 0)
+	CASCADE_SVG_HINT("flood-color", 0), CASCADE_SVG_HINT("flood-opacity", 0), CASCADE_SVG_HINT("lighting-color", 0),
+	CASCADE_SVG_HINT("overflow", 0)
 };
 #define CASCADE_SVG_HINT_COUNT (sizeof(cascade_svg_hints) / sizeof(cascade_svg_hints[0]))
 
@@ -1012,6 +1041,7 @@ static const struct cascade_svg_geometry cascade_svg_geometries[] = {
 static int cascade_collect(struct css_engine *engine, struct dom_element *element, struct wb_vector *matches, struct wb_arena *scratch);
 static int cascade_resolve_url(struct css_engine *engine, struct dom_element *element, struct vm_string **url);
 static int cascade_resolve_urls(struct css_engine *engine, struct dom_element *element, struct css_declaration *declarations, size_t count);
+static int cascade_svg_default(struct css_engine *engine, const struct dom_element *element, struct wb_vector *matches, struct wb_arena *scratch);
 static int cascade_presentational(struct css_engine *engine, struct dom_element *element, struct wb_vector *matches, struct wb_arena *scratch);
 static int cascade_hint_ascii(struct wb_units *units, const char *text);
 static int cascade_hint_length(struct wb_units *units, const char *property, const struct vm_string *value);
@@ -1109,13 +1139,16 @@ static int cascade_pseudo_boxes(const struct css_style *style, int root);
 static int cascade_pseudo_moves(const struct css_engine *engine, int pseudo);
 static int cascade_style_boxless(const struct dom_element *element, const struct css_style *kept, const struct css_style *style);
 static int cascade_svg_drawn(const struct dom_element *element);
-static int cascade_img_shown(const struct dom_element *element, const struct css_style *kept, const struct css_style *style, int root);
+static int cascade_img_shown(const struct dom_element *element, const struct css_style *kept, const struct css_style *style, int root, int pseudo_takes);
 static int cascade_svg_use(const struct dom_element *element);
 static unsigned cascade_change_scope(struct css_engine *engine, struct dom_element *element, int kind, const struct vm_string *attribute, struct dom_node *child, const struct vm_string *old_value);
 static void cascade_counted_mark(struct dom_element *element, unsigned features);
 static void cascade_form_mark(struct css_engine *engine, struct dom_element *element, int kind, const struct vm_string *attribute, struct dom_node *child, const struct vm_string *old_value);
+static void cascade_form_ids(struct css_engine *engine, struct cascade_validity_pass *validity, struct dom_element *element, int kind, const struct vm_string *attribute, struct dom_node *child, const struct vm_string *old_value);
+static int cascade_form_id_below(struct dom_node *root, const struct vm_string *id);
 static void cascade_form_peers(struct css_engine *engine, struct dom_node *root, const struct dom_element *changed, const struct dom_element *form, int any_form, const struct vm_string *name);
 static void cascade_form_restyle(struct css_engine *engine, struct dom_element *element);
+static void cascade_pseudos_restyle(struct css_engine *engine, struct dom_element *element, uint64_t pseudos);
 static struct dom_node *cascade_form_next(struct dom_node *node, struct dom_node *root);
 static void cascade_validity_mark(struct cascade_validity_pass *pass, struct dom_element *element, int kind, const struct vm_string *attribute, struct dom_node *child, const struct vm_string *old_value);
 static void cascade_validity_restyle(struct cascade_validity_pass *pass, struct dom_element *element);
@@ -1126,6 +1159,7 @@ static void cascade_validity_forms(struct cascade_validity_pass *pass, struct do
 static int cascade_validity_shaped(const struct dom_node *node);
 static int cascade_validity_attribute(const struct vm_string *attribute);
 static int cascade_validity(struct css_engine *engine, struct dom_element *element);
+static struct cascade_validity_memo *cascade_validity_kept(struct css_engine *engine, const struct dom_element *element);
 static int cascade_control_validity(struct css_engine *engine, struct dom_element *element);
 static int cascade_has_index_build(struct css_engine *engine);
 static int cascade_has_mark(struct css_engine *engine, const struct css_has_entry *entry, struct dom_element *start, int children, struct dom_node *child, unsigned bits, size_t *budget);
@@ -1159,6 +1193,7 @@ static int cascade_disabled(const struct dom_element *element, int *disabled);
 static int cascade_compute(struct css_engine *engine, struct dom_element *element, const struct css_style *parent, struct css_style *style, int pseudo);
 static int cascade_compute_painted(struct css_engine *engine, struct dom_element *element, const struct css_style *parent, struct css_style *style, int pseudo);
 static int cascade_decoration_stops(const struct dom_element *element, const struct css_style *style, const struct css_style *parent, int pseudo);
+static size_t cascade_sheet_trees(struct dom_element *element, const struct dom_node **trees);
 static void cascade_sheet_enter(struct css_engine *engine, const struct cascade_sheet *entry);
 static void cascade_sheet_leave(struct css_engine *engine);
 static int cascade_share_hint_named(const struct dom_element *element, const struct dom_attribute *attribute);
@@ -1218,7 +1253,9 @@ static void cascade_name_walks(struct css_engine *engine, struct dom_element *el
 static struct cascade_name_walk *cascade_name_walk_find(struct css_engine *engine, const struct dom_element *element, uint32_t shape);
 static struct cascade_name_walk *cascade_name_walk_make(struct css_engine *engine, const struct dom_element *element, uint32_t shape);
 static int cascade_name_known(const struct cascade_name_subjects *subjects, const struct cascade_name_subjects *walked);
-static int cascade_name_mark_tree(struct css_engine *engine, struct dom_node *node, struct dom_node *host, const struct cascade_name_subjects *subjects, unsigned depth, size_t *visits);
+static int cascade_drop_slotted(struct css_engine *engine, struct dom_node *node, unsigned scope);
+static int cascade_reaches_slot(const struct dom_node *node, unsigned scope);
+static int cascade_name_mark_tree(struct css_engine *engine, struct dom_node *node, int shadow, const struct cascade_name_subjects *subjects, unsigned depth, size_t *visits);
 static int cascade_name_keyed(struct css_engine *engine, struct dom_element *element, const struct cascade_name_subjects *subjects, int deep_only, int *found);
 static int cascade_name_covered(const struct dom_node *node);
 static void cascade_retire_others(struct css_engine *engine, const struct dom_element *element, int ticked);
@@ -1395,9 +1432,11 @@ cascade_work_release(
 	free(work->scope_memo);
 	free(work->custom_memo);
 	free(work->dir_memo);
+	free(work->validity_memo);
 	work->filter = NULL;
 	work->scope_memo = NULL;
 	work->dir_memo = NULL;
+	work->validity_memo = NULL;
 	work->custom_memo = NULL;
 	cascade_hints_release(&work->hints[CASCADE_HINT_PRESENTATIONAL]);
 	cascade_hints_release(&work->hints[CASCADE_HINT_STYLE]);
@@ -2908,6 +2947,7 @@ css_engine_commit(
 	int same;
 	int error;
 	int hidden;
+	int pseudo_takes;
 	size_t at;
 
 	/* Only the thread that holds the lend computes styles. */
@@ -3026,9 +3066,10 @@ css_engine_commit(
 					outcome = CASCADE_LOG_BOXLESS;
 				} else {
 					outcome = CASCADE_LOG_CHANGED;
+					pseudo_takes = (cached->pseudo_takes & style->pseudo_elements) != 0;
 					paint_only = engine->painted != NULL &&
-					    (css_style_paint_only(cached->style, style, cascade_element_root(element)) || cascade_svg_drawn(element) ||
-					    cascade_img_shown(element, cached->style, style, cascade_element_root(element)));
+					    (css_style_paint_only(cached->style, style, cascade_element_root(element), pseudo_takes) || cascade_svg_drawn(element) ||
+					    cascade_img_shown(element, cached->style, style, cascade_element_root(element), pseudo_takes));
 					if (paint_only)
 						outcome = CASCADE_LOG_PAINTED;
 					if (engine->restyling != NULL) {
@@ -3687,10 +3728,13 @@ css_style_makes_context(
  * with them (they reach a box only through the properties that use them);
  * and the transform of an element that has one in both (the transform moves
  * the box and what is in it, and scales a box with nothing inside, after
- * everything is laid out: layout_box_patch_paint does that again).  Not when
- * the element has rules for a pseudo-element that makes a box of it (whose
- * style comes from the element's; root tells whether the element is the
- * document's root, the only one a view transition's are made of), nor when
+ * everything is laid out: layout_box_patch_paint does that again).  An
+ * element with rules for a pseudo-element that makes a box of it (whose
+ * style comes from the element's) takes such a change only when that style
+ * stays as it was: the element is not the document's root (root: the only
+ * one a view transition's are made of), its rules are the same, nothing it
+ * inherits changed, and it took nothing by an explicit inherit
+ * (pseudo_takes).  Not when
  * the shadows come or go, or a background color or an outline of an element
  * that may have an inline box (an inline box's line records the
  * boxes it paints one of them for), nor when the opacity makes
@@ -3712,13 +3756,26 @@ int
 css_style_paint_only(
 	const struct css_style *kept,
 	const struct css_style *style,
-	int root)
+	int root,
+	int pseudo_takes)
 {
 	struct css_style mixed;
+	int boxes;
+	int passes;
 
-	/* Neither has a pseudo-element's rules. */
-	if (cascade_pseudo_boxes(kept, root) != 0 || cascade_pseudo_boxes(style, root) != 0)
-		return 0;
+	/*
+	 * Neither has a pseudo-element's rules, or both have the same ones and their boxes stay as they are: not the root's (a view
+	 * transition's are made of it), nothing they inherit changed (cascade_style_passes_same), and none of them took a value of
+	 * the element's by an explicit inherit (pseudo_takes).
+	 */
+	boxes = cascade_pseudo_boxes(kept, root) != 0 || cascade_pseudo_boxes(style, root) != 0;
+	if (boxes) {
+		if (root != 0 || pseudo_takes != 0 || kept->pseudo_elements != style->pseudo_elements)
+			return 0;
+		passes = cascade_style_passes_same(kept, style);
+		if (!passes)
+			return 0;
+	}
 
 	/* What the layout reads of them: whether there is a background or a shadow, and whether the box makes a stacking context. */
 	if (((kept->background_color >> 24) != 0) != ((style->background_color >> 24) != 0) ||
@@ -3755,6 +3812,8 @@ css_style_paint_only(
 	mixed.text_fill_set = kept->text_fill_set;
 	mixed.text_stroke_color = kept->text_stroke_color;
 	mixed.text_stroke_set = kept->text_stroke_set;
+	mixed.accent_color = kept->accent_color;
+	mixed.accent_set = kept->accent_set;
 	memcpy(mixed.text_shadows, kept->text_shadows, sizeof(mixed.text_shadows));
 	mixed.text_shadow_count = kept->text_shadow_count;
 	mixed.shadows = kept->shadows;
@@ -4047,7 +4106,8 @@ cascade_img_shown(
 	const struct dom_element *element,
 	const struct css_style *kept,
 	const struct css_style *style,
-	int root)
+	int root,
+	int pseudo_takes)
 {
 	struct css_style shown;
 
@@ -4055,7 +4115,7 @@ cascade_img_shown(
 		return 0;
 	memcpy(&shown, style, sizeof(shown));
 	shown.visibility = kept->visibility;
-	return css_style_paint_only(kept, &shown, root);
+	return css_style_paint_only(kept, &shown, root, pseudo_takes);
 }
 
 /* Tells whether an element is an SVG use, whose copy of what it names inherits its custom properties too. */
@@ -4344,15 +4404,26 @@ css_engine_compute_pseudo(
 	const struct css_style *element_style,
 	struct css_style *style)
 {
+	struct cascade_cached *cached;
 	int error;
 
 	/* Only the thread that holds the lend computes styles. */
 	assert(!cascade_compute_forbidden);
 
 	/* The pseudo-element's rules, and its paint color (it inherits its owner's, even if visited). */
+	engine->work.pseudo_took = 0;
 	error = cascade_compute_painted(engine, element, element_style, style, pseudo);
 	if (error != 0)
 		return error;
+
+	/* Whether it took a value of the element's by an explicit inherit, for the element's next change (css_style_paint_only). */
+	cached = engine->style_capacity != 0 ? cascade_style_slot(engine, element) : NULL;
+	if (cached != NULL && cached->element == element) {
+		if (engine->work.pseudo_took)
+			cached->pseudo_takes |= 1 << pseudo;
+		else
+			cached->pseudo_takes &= ~(1 << pseudo);
+	}
 
 	/*
 	 * A ::before's, an ::after's or a ::backdrop's running transitions show their values now in place of the cascade's.  One that
@@ -4786,6 +4857,10 @@ cascade_compute(
 			style->transform_set = 1;
 		}
 	}
+
+	/* The user agent makes a slider's thumb and track border boxes. */
+	if (pseudo == CSS_PSEUDO_ELEMENT_SLIDER_THUMB || pseudo == CSS_PSEUDO_ELEMENT_SLIDER_TRACK)
+		style->box_sizing = CSS_BOX_SIZING_BORDER;
 	if (parent != NULL) {
 		style->color = parent->color;
 		style->color_target = parent->color_target;
@@ -4858,6 +4933,8 @@ cascade_compute(
 		style->text_fill_set = parent->text_fill_set;
 		style->text_stroke_color = parent->text_stroke_color;
 		style->text_stroke_set = parent->text_stroke_set;
+		style->accent_color = parent->accent_color;
+		style->accent_set = parent->accent_set;
 		memcpy(style->text_shadows, parent->text_shadows, sizeof(style->text_shadows));
 		style->text_shadow_count = parent->text_shadow_count;
 		style->custom = parent->custom;
@@ -5823,13 +5900,19 @@ cascade_collect(
 	size_t declaration_count;
 	size_t sheet;
 	size_t index;
+	const struct dom_node *trees[CASCADE_SHEET_TREES];
+	size_t tree_count;
+	size_t tree;
 	struct css_media_env env;
 	uint64_t mark;
 	int holds;
 	int error;
 
-	/* HTML's presentational hints precede the author's sheets at specificity zero. */
+	/* The user agent's rule for an svg, and HTML's presentational hints, which precede the author's sheets at specificity zero. */
 	if (engine->work.pseudo_wanted == CSS_PSEUDO_ELEMENT_NONE) {
+		error = cascade_svg_default(engine, element, matches, scratch);
+		if (error != 0)
+			return error;
 		error = cascade_presentational(engine, element, matches, scratch);
 		if (error != 0)
 			return error;
@@ -5848,7 +5931,17 @@ cascade_collect(
 
 	/* The rules of every sheet whose media hold and whose selectors match, in the order of the sheets. */
 	sheets = engine->sheets.items;
+	tree_count = engine->shadow_scopes ? cascade_sheet_trees(element, trees) : 0;
 	for (sheet = 0; sheet < engine->sheets.count; sheet++) {
+		/* An author's sheet of a tree whose selectors cannot reach the element has none to try (a page has as many as its shadow trees). */
+		if (engine->shadow_scopes && sheets[sheet].sheet->origin == CSS_ORIGIN_AUTHOR) {
+			for (tree = 0; tree < tree_count && trees[tree] != sheets[sheet].scope; tree++)
+				;
+			if (tree == tree_count)
+				continue;
+		}
+
+		/* Its media lists. */
 		holds = 1;
 		cascade_media_env(engine, &env);
 		for (index = 0; index < sheets[sheet].media_count && holds; index++)
@@ -5915,6 +6008,34 @@ cascade_collect(
 
 	/* Succeeded: every applying declaration is gathered. */
 	return 0;
+}
+
+/*
+ * Finds the trees whose sheets can have a selector that matches an element (a shadow root, or NULL for the document's): its
+ * own, the one it is the host of (:host), the one of the slot it may be in (::slotted()), and those of the hosts around it
+ * (::part(), which cascade_part_host follows for as many hosts).  Returns how many of CASCADE_SHEET_TREES it found.
+ */
+static size_t
+cascade_sheet_trees(
+	struct dom_element *element,
+	const struct dom_node **trees)
+{
+	const struct dom_element *host;
+	const struct dom_node *parent;
+	size_t count;
+
+	/* The tree it is the host of, and the one its parent is the host of. */
+	count = 0;
+	if (element->shadow_root != NULL)
+		trees[count++] = element->shadow_root;
+	parent = element->node.parent;
+	if (parent != NULL && parent->type == DOM_ELEMENT && ((const struct dom_element *)parent)->shadow_root != NULL)
+		trees[count++] = ((const struct dom_element *)parent)->shadow_root;
+
+	/* Its own, and outward from host to host as far as the document's. */
+	for (host = element; host != NULL && count < CASCADE_SHEET_TREES; host = trees[count - 1U] != NULL ? dom_shadow_host(trees[count - 1U]) : NULL)
+		trees[count++] = cascade_tree_scope(host);
+	return count;
 }
 
 /* Makes the engine match the selectors of one of its sheets: the element whose sheet it is, and the tree its selectors stay in. */
@@ -6179,6 +6300,55 @@ cascade_directionality(
 }
 
 /*
+ * Adds the user agent's declaration for an svg that is not the document's
+ * root: its overflow is hidden, so it draws nothing outside its viewport,
+ * and as a flex or grid item it has no automatic minimum.
+ *
+ * The user agent's sheet holds the rules of the HTML namespace only and is
+ * not matched with an SVG element, which gets its rule here.
+ * https://www.w3.org/TR/SVG2/styling.html#UAStyleSheet
+ */
+static int
+cascade_svg_default(
+	struct css_engine *engine,
+	const struct dom_element *element,
+	struct wb_vector *matches,
+	struct wb_arena *scratch)
+{
+	const struct css_declaration *declarations;
+	struct wb_units units;
+	size_t count;
+	int error;
+
+	/* Only an svg element, and not the root, whose overflow is the viewport's. */
+	if (element->ns != DOM_NS_SVG || element->tag != DOM_TAG_SVG)
+		return 0;
+	if (element->node.parent != NULL && element->node.parent->type == DOM_DOCUMENT)
+		return 0;
+
+	/* Its declaration, parsed once for the engine. */
+	wb_units_init(&units);
+	error = cascade_hint_ascii(&units, "overflow:hidden;");
+	if (error == 0)
+		error = cascade_hint_parse(engine, scratch, CASCADE_HINT_PRESENTATIONAL, units.data, units.length, &declarations, &count);
+	wb_units_release(&units);
+	if (error == ENOMEM)
+		return error;
+
+	/* Without the declaration the svg keeps the initial value, as an element does whose hint does not parse. */
+	if (error != 0)
+		return 0;
+
+	/* It ranks with the user agent's sheet, under every rule and attribute of the author's. */
+	error = cascade_add_declarations(matches, declarations, count, CSS_ORIGIN_USER_AGENT, 0, CASCADE_UNSCOPED, 0, 0, NULL);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the svg has its default. */
+	return 0;
+}
+
+/*
  * Adds the common HTML presentational hints as author declarations of
  * specificity zero.  They therefore win over the user agent sheet and lose
  * to an author's rule, including a universal selector later in the source.
@@ -6273,7 +6443,7 @@ cascade_presentational(
 	if (error == 0 && font && value != NULL)
 		error = cascade_hint_color(&units, "color", value);
 
-	/* An SVG element's paint, stroke, color, opacity, font, visibility, fill rule, text anchor and stop attributes are presentation attributes: declarations of specificity zero (found in one pass over its attributes, made in the table's order). */
+	/* An SVG element's paint, stroke, color, opacity, font, visibility, fill rule, text anchor, stop and overflow attributes are presentation attributes: declarations of specificity zero (found in one pass over its attributes, made in the table's order). */
 	if (error == 0 && element->ns == DOM_NS_SVG) {
 		memset(svg_values, 0, sizeof(svg_values));
 		for (index = 0; index < element->attribute_count; index++) {
@@ -10990,6 +11160,7 @@ cascade_candidate_matches(
 {
 	int pseudo;
 	int matches;
+	int kind;
 
 	/* A selector for what is being styled is matched as it is. */
 	pseudo = selector->compounds[selector->count - 1U].pseudo_element;
@@ -11002,6 +11173,13 @@ cascade_candidate_matches(
 	if (engine->work.pseudo_wanted != CSS_PSEUDO_ELEMENT_NONE || pseudo == CSS_PSEUDO_ELEMENT_OTHER ||
 	    pseudo == CSS_PSEUDO_ELEMENT_MARKER)
 		return 0;
+
+	/* Only a slider has a thumb and a track: a rule for any element's must not mark the others. */
+	if (pseudo == CSS_PSEUDO_ELEMENT_SLIDER_THUMB || pseudo == CSS_PSEUDO_ELEMENT_SLIDER_TRACK) {
+		kind = dom_control_kind(element);
+		if (kind != DOM_CONTROL_RANGE)
+			return 0;
+	}
 
 	/* A ::before or ::after selector that would match marks the element. */
 	engine->work.pseudo_wanted = pseudo;
@@ -11766,10 +11944,13 @@ cascade_pseudo_class(
 		return element->node.document->target == &element->node;
 	case CSS_PSEUDO_POPOVER_OPEN:
 		/* A popover that is showing (a modal dialog is in the top layer too, but is no popover). */
-		return element->popover_open != 0 && !element->dialog_modal;
+		return element->popover_open != 0 && !element->dialog_modal && !element->fullscreen;
 	case CSS_PSEUDO_MODAL:
 		/* A dialog shown as a modal one. */
 		return element->popover_open != 0 && element->dialog_modal;
+	case CSS_PSEUDO_FULLSCREEN:
+		/* An element its document holds fullscreen. */
+		return element->fullscreen == 1;
 	case CSS_PSEUDO_OPEN:
 		/* A details or dialog element with its open attribute (no picker of a select or an input is shown as open). */
 		if (element->ns != DOM_NS_HTML || (element->tag != DOM_TAG_DETAILS && element->tag != DOM_TAG_DIALOG))
@@ -11841,6 +12022,8 @@ cascade_pseudo_class(
  * neither valid nor invalid, 1 when valid and 2 when invalid.  A control
  * that is validated answers for itself; a form for the controls it owns and
  * a fieldset for the controls below it (whether or not it is validated).
+ * Every element below a form can ask it, so what it answered is remembered
+ * until the document changes.
  */
 static int
 cascade_validity(
@@ -11851,6 +12034,10 @@ cascade_validity(
 	struct dom_node *node;
 	struct dom_element *x;
 	struct dom_element *owner;
+	struct cascade_validity_memo *kept;
+	uint32_t generation;
+	int answer;
+	int known;
 	int validity;
 
 	if (element->ns != DOM_NS_HTML)
@@ -11858,6 +12045,15 @@ cascade_validity(
 
 	/* A form and a fieldset: invalid when a validated control of theirs is. */
 	if (element->tag == DOM_TAG_FORM || element->tag == DOM_TAG_FIELDSET) {
+		/* What it answered since the document last changed (the generation read before the walk). */
+		generation = element->node.document->generation;
+		kept = cascade_validity_kept(engine, element);
+		if (kept != NULL && kept->element == element && kept->document == element->node.document && kept->generation == generation)
+			return kept->validity;
+
+		/* Its controls, up to the first that is invalid; one that could not be checked is taken as valid, and the answer is not kept. */
+		answer = 1;
+		known = 1;
 		root = &element->node;
 		if (element->tag == DOM_TAG_FORM) {
 			while (root->parent != NULL)
@@ -11875,10 +12071,23 @@ cascade_validity(
 					continue;
 			}
 			validity = cascade_control_validity(engine, x);
-			if (validity == 2)
-				return 2;
+			if (validity < 0)
+				known = 0;
+			if (validity == 2) {
+				answer = 2;
+				known = 1;
+				break;
+			}
 		}
-		return 1;
+
+		/* Only an element in a document's tree is remembered: one out of it may be dropped and another made in its place. */
+		if (kept != NULL && known && dom_is_connected(&element->node)) {
+			kept->element = element;
+			kept->document = element->node.document;
+			kept->generation = generation;
+			kept->validity = answer;
+		}
+		return answer;
 	}
 
 	/* A control; a check that failed is taken as valid. */
@@ -11886,6 +12095,30 @@ cascade_validity(
 	if (validity < 0)
 		return 1;
 	return validity;
+}
+
+/*
+ * Finds the place in the memo of a form's or a fieldset's answer to :valid
+ * and :invalid, or NULL when none can be kept: without the memory for it, and
+ * for an engine whose sheets do not ask.  A change of a control's validity
+ * moves the document's generation on only when a sheet asks
+ * (css_engine_control_validity), so a script's query alone is worked out.
+ */
+static struct cascade_validity_memo *
+cascade_validity_kept(
+	struct css_engine *engine,
+	const struct dom_element *element)
+{
+	size_t place;
+
+	if (!engine->features_valid || (engine->features & CASCADE_FEATURE_VALIDITY) == 0U)
+		return NULL;
+	if (engine->work.validity_memo == NULL)
+		engine->work.validity_memo = calloc(CASCADE_VALIDITY_MEMO, sizeof(*engine->work.validity_memo));
+	if (engine->work.validity_memo == NULL)
+		return NULL;
+	place = (((uintptr_t)element >> 4) * 2654435761U) & (CASCADE_VALIDITY_MEMO - 1U);
+	return &engine->work.validity_memo[place];
 }
 
 /*
@@ -12174,9 +12407,8 @@ cascade_nth(
 	else if (element->node.parent != NULL)
 		cascade_children_note_parent(engine, element->node.parent, DOM_NODE_PLACE_FROM_END);
 
-	/* A root, or an element without an element parent, is not counted among siblings. */
-	other = cascade_parent_element(element);
-	if (other == NULL)
+	/* The root element, or an element in no tree, is not counted among siblings; one at the top of a shadow tree or of a fragment is. */
+	if (element->node.parent == NULL || element->node.parent->type == DOM_DOCUMENT)
 		return 0;
 
 	/* An "of" selector list counts only the elements it matches, and the element must be one of them. */
@@ -12827,6 +13059,103 @@ cascade_drop_tree(
 }
 
 /*
+ * Retires the styles kept for the nodes given to the slots of the shadow tree a node is in that are in the node's tree (and, with
+ * CSS_RESTYLE_SIBLINGS in the scope, in its following siblings'), and for what is below them; one that is itself a slot of an outer
+ * shadow tree stands for the nodes given to it.  Returns 1 when a tree is too deep to search.
+ */
+static int
+cascade_drop_slotted(
+	struct css_engine *engine,
+	struct dom_node *node,
+	unsigned scope)
+{
+	const struct dom_node *above;
+	struct dom_element *host;
+	struct dom_element *slot;
+	struct dom_node *child;
+	int failed;
+	int slots;
+
+	/* Only a node of a shadow tree has a host whose children the slots are given. */
+	host = dom_shadow_host(dom_tree_root(node));
+	if (host == NULL)
+		return 0;
+
+	/* Without a slot in reach nothing is given (finding the slot of every child of the host would take far longer than the look). */
+	slots = cascade_reaches_slot(node, scope);
+	if (!slots)
+		return 0;
+
+	/* The children of the host, each by its slot. */
+	for (child = host->node.first_child; child != NULL; child = child->next) {
+		slot = child->type == DOM_ELEMENT ? dom_slot_of(child) : NULL;
+		if (slot == NULL)
+			continue;
+
+		/* The slot is in the node's tree, or in a following sibling's. */
+		for (above = &slot->node; above != NULL && above != node && above->parent != node->parent; above = above->parent)
+			;
+		if (above == NULL)
+			continue;
+		for (; above != NULL && above != node; above = (scope & CSS_RESTYLE_SIBLINGS) != 0U ? above->previous : NULL)
+			;
+		if (above == NULL)
+			continue;
+
+		/* The child with what is below it, and what it stands for. */
+		failed = cascade_drop_tree(engine, child, 0U, 0, 1);
+		if (failed == 0)
+			failed = cascade_drop_slotted(engine, child, CSS_RESTYLE_SUBTREE);
+		if (failed != 0)
+			return 1;
+	}
+	return 0;
+}
+
+/*
+ * Tells whether a node's tree holds a slot or, with CSS_RESTYLE_SIBLINGS in
+ * the scope, whether a following sibling's does.  The shadow trees inside are
+ * not looked at: their slots are given the children of their own hosts.
+ */
+static int
+cascade_reaches_slot(
+	const struct dom_node *node,
+	unsigned scope)
+{
+	const struct dom_node *inside;
+	int slot;
+
+	/* Looks at every node of the tree, in tree order, and then at the following siblings' trees. */
+	inside = node;
+	for (;;) {
+		slot = dom_element_is(inside, DOM_NS_HTML, DOM_TAG_SLOT);
+		if (slot)
+			return 1;
+
+		/* Goes down to the first child, when there is one. */
+		if (inside->first_child != NULL) {
+			inside = inside->first_child;
+			continue;
+		}
+
+		/* Else goes on after the node, or after the nearest one above it that has a next. */
+		while (inside->parent != node->parent && inside->next == NULL)
+			inside = inside->parent;
+
+		/* The climb came back to the node's own level: its tree, or a sibling's, is done. */
+		if (inside->parent == node->parent) {
+			if ((scope & CSS_RESTYLE_SIBLINGS) == 0U || inside->next == NULL)
+				break;
+		}
+
+		inside = inside->next;
+	}
+
+	/* Succeeded: no slot is in reach. */
+	return 0;
+}
+
+/*
  * Retires the styles the engine kept for an element and, as the scope says,
  * for what its change can reach: with CSS_RESTYLE_SUBTREE its descendants
  * (the trees of its shadow roots too), with CSS_RESTYLE_SIBLINGS its
@@ -12891,6 +13220,10 @@ css_engine_invalidate(
 		for (sibling = element->node.next; sibling != NULL && !too_deep; sibling = sibling->next)
 			too_deep = cascade_drop_tree(engine, sibling, 0U, drop, 1);
 	}
+
+	/* In a shadow tree, the nodes given to the slots there too (a ::slotted() styles them by what is above the slot). */
+	if (!too_deep && !drop && (scope & (CSS_RESTYLE_SUBTREE | CSS_RESTYLE_SIBLINGS)) != 0U)
+		too_deep = cascade_drop_slotted(engine, &element->node, scope);
 
 	/* A tree too deep to search: every style is dropped instead. */
 	if (too_deep) {
@@ -13086,17 +13419,17 @@ cascade_change_scope(
 	cascade_counted_mark(element, features);
 
 	/* What the controls of a form tell of each other (the default button, a group of radio buttons) is looked at from the elements in it. */
-	if ((features & CASCADE_FEATURE_FORM) != 0U)
+	if ((features & CASCADE_FEATURE_FORM) != 0U) {
 		cascade_form_mark(engine, element, kind, attribute, child, old_value);
+		cascade_form_ids(engine, NULL, element, kind, attribute, child, old_value);
+	}
 
 	/* What a change can make valid or invalid is looked at from the forms and the fieldsets around it, too. */
 	if ((features & CASCADE_FEATURE_VALIDITY) != 0U) {
 		validity.engine = engine;
-		validity.bits = DOM_CHANGED_STYLE_SUBTREE;
-		if ((features & CASCADE_FEATURE_SIBLING) != 0U)
-			validity.bits |= DOM_CHANGED_STYLE_SIBLINGS;
 		validity.all = 0;
 		cascade_validity_mark(&validity, element, kind, attribute, child, old_value);
+		cascade_form_ids(engine, &validity, element, kind, attribute, child, old_value);
 		if (validity.all)
 			return CSS_RESTYLE_ALL;
 	}
@@ -13186,9 +13519,18 @@ cascade_counted_mark(
 	struct dom_element *element,
 	unsigned features)
 {
-	if ((features & CASCADE_FEATURE_NTH_OF) != 0U && element->node.parent != NULL && element->node.parent->type == DOM_ELEMENT &&
-	    (element->node.parent->flags & DOM_NODE_PLACE_OF) != 0U)
-		dom_changes_mark_style(element->node.parent, DOM_CHANGED_STYLE_SUBTREE);
+	struct dom_node *parent;
+
+	/* Only where the siblings were counted so. */
+	parent = element->node.parent;
+	if ((features & CASCADE_FEATURE_NTH_OF) == 0U || parent == NULL || (parent->flags & DOM_NODE_PLACE_OF) == 0U)
+		return;
+
+	/* The siblings at the top of a shadow tree are marked through its host. */
+	if (dom_shadow_host(parent) != NULL)
+		parent = &dom_shadow_host(parent)->node;
+	if (parent->type == DOM_ELEMENT)
+		dom_changes_mark_style(parent, DOM_CHANGED_STYLE_SUBTREE);
 }
 
 /*
@@ -13323,6 +13665,140 @@ cascade_form_mark(
 }
 
 /*
+ * Marks for a new style what an id that came into a tree, went out of it or
+ * changed can alter: a control that names its form by the id (its form
+ * attribute) can have another form now, as the first element with the id is
+ * the form.  The form it left is not known, so every submit button is looked
+ * at when a submit button names the id, and the radio buttons by their name.
+ * With a pass (validity) it is their :valid and :invalid that are looked at:
+ * every form when any control names the id, and the radio buttons again.
+ */
+static void
+cascade_form_ids(
+	struct css_engine *engine,
+	struct cascade_validity_pass *validity,
+	struct dom_element *element,
+	int kind,
+	const struct vm_string *attribute,
+	struct dom_node *child,
+	const struct vm_string *old_value)
+{
+	struct dom_node *root;
+	struct dom_node *node;
+	struct dom_element *x;
+	struct vm_string *reference;
+	struct vm_string *name;
+	struct vm_string *previous_name;
+	struct vm_string *previous_reference;
+	const struct vm_string *before;
+	const struct vm_string *now;
+	int control;
+	int named;
+	int previous_named;
+	int submits;
+	int controls;
+	int unknown;
+
+	/* No control names its form in most documents. */
+	if (!element->node.document->form_named_seen)
+		return;
+
+	/* The ids: of the subtree that came or went, or the one before and the one now (not known: any id can be one of them). */
+	before = NULL;
+	now = NULL;
+	unknown = 0;
+	if (kind == DOM_CHANGE_CHILDREN) {
+		if (child == NULL)
+			unknown = 1;
+		else if (child->type != DOM_ELEMENT || !cascade_form_id_below(child, NULL))
+			return;
+	} else if (kind == DOM_CHANGE_ATTRIBUTE && (attribute == NULL || vm_string_equal_ascii(attribute, "id"))) {
+		now = dom_attribute_ascii(element, "id");
+		if (old_value == NULL)
+			unknown = 1;
+		else if (old_value != dom_attribute_absent)
+			before = old_value;
+	} else {
+		return;
+	}
+
+	/* The tree the element is in, whose controls that name one of the ids are looked at. */
+	root = &element->node;
+	while (root->parent != NULL)
+		root = root->parent;
+	submits = 0;
+	controls = 0;
+	previous_name = NULL;
+	previous_reference = NULL;
+	previous_named = 0;
+	for (node = root; node != NULL; node = cascade_form_next(node, root)) {
+		if (node->type != DOM_ELEMENT)
+			continue;
+		x = (struct dom_element *)node;
+		if (!dom_form_listed(x))
+			continue;
+		reference = dom_attribute_ascii(x, "form");
+		if (reference == NULL || reference->length == 0)
+			continue;
+		named = unknown;
+
+		/* The subtree is looked through once for a run of controls that name one id. */
+		if (!named && kind == DOM_CHANGE_CHILDREN) {
+			if (previous_reference == NULL || !vm_string_equal(reference, previous_reference)) {
+				previous_named = cascade_form_id_below(child, reference);
+				previous_reference = reference;
+			}
+			named = previous_named;
+		}
+		if (!named && before != NULL)
+			named = vm_string_equal(before, reference);
+		if (!named && now != NULL)
+			named = vm_string_equal(now, reference);
+		if (!named)
+			continue;
+
+		/* A radio button's group, once for a run of buttons of one name. */
+		controls = 1;
+		control = dom_control_kind(x);
+		if (control == DOM_CONTROL_SUBMIT)
+			submits = 1;
+		name = dom_attribute_ascii(x, "name");
+		if (control == DOM_CONTROL_RADIO && name != NULL && (previous_name == NULL || !vm_string_equal(name, previous_name))) {
+			if (validity != NULL)
+				cascade_validity_group(validity, root, name);
+			else
+				cascade_form_peers(engine, root, NULL, NULL, 0, name);
+			previous_name = name;
+		}
+	}
+	if (controls && validity != NULL)
+		cascade_validity_forms(validity, root);
+	if (submits && validity == NULL)
+		cascade_form_peers(engine, root, NULL, NULL, 1, NULL);
+}
+
+/* Tells whether an element of a subtree has an id (NULL: any but the empty one). */
+static int
+cascade_form_id_below(
+	struct dom_node *root,
+	const struct vm_string *id)
+{
+	struct dom_node *node;
+	struct vm_string *own;
+
+	for (node = root; node != NULL; node = cascade_form_next(node, root)) {
+		if (node->type != DOM_ELEMENT)
+			continue;
+		own = dom_attribute_ascii((struct dom_element *)node, "id");
+		if (own == NULL || own->length == 0)
+			continue;
+		if (id == NULL || vm_string_equal(own, id))
+			return 1;
+	}
+	return 0;
+}
+
+/*
  * Marks the elements of a tree for a new style: the submit buttons that a
  * form owns (when it is given; every submit button when any_form says so),
  * and the radio buttons that have a name.  The control that changed itself
@@ -13375,25 +13851,12 @@ cascade_form_restyle(
 	struct dom_element *element)
 {
 	const struct css_has_entry *entry;
-	unsigned features;
-	unsigned scope;
 	unsigned bits;
 	size_t budget;
 	size_t index;
 
-	/* Its siblings, counted by a selector (:nth-child(of S)). */
-	features = cascade_features(engine);
-	cascade_counted_mark(element, features);
-
-	/* What the positions of the two pseudo-classes reach (not told: everything below it and after it). */
-	if (cascade_pseudos_scope(engine, element, ((uint64_t)1 << CSS_PSEUDO_DEFAULT) | ((uint64_t)1 << CSS_PSEUDO_INDETERMINATE), features, &scope) != 0)
-		scope = CSS_RESTYLE_SUBTREE | CSS_RESTYLE_SIBLINGS;
-	bits = DOM_CHANGED_STYLE;
-	if ((scope & CSS_RESTYLE_SUBTREE) != 0U)
-		bits = DOM_CHANGED_STYLE_SUBTREE;
-	if ((scope & CSS_RESTYLE_SIBLINGS) != 0U)
-		bits |= DOM_CHANGED_STYLE_SIBLINGS;
-	dom_changes_mark_style(&element->node, bits);
+	/* What the selectors that ask the two of it reach. */
+	cascade_pseudos_restyle(engine, element, ((uint64_t)1 << CSS_PSEUDO_DEFAULT) | ((uint64_t)1 << CSS_PSEUDO_INDETERMINATE));
 
 	/* The elements a :has() that reads the two is asked of (more than the budget has: every style is computed again). */
 	budget = CASCADE_HAS_BUDGET;
@@ -13412,7 +13875,36 @@ cascade_form_restyle(
 }
 
 /*
- * Marks for a new style, with all below them, the forms and fieldsets whose
+ * Marks for a new style an element whose answer to some pseudo-classes (1 << CSS_PSEUDO_*) a change can alter, with what the
+ * positions of those in the selectors reach from it, and its siblings when they are counted by a selector.
+ */
+static void
+cascade_pseudos_restyle(
+	struct css_engine *engine,
+	struct dom_element *element,
+	uint64_t pseudos)
+{
+	unsigned features;
+	unsigned scope;
+	unsigned bits;
+
+	/* Its siblings, counted by a selector (:nth-child(of S)). */
+	features = cascade_features(engine);
+	cascade_counted_mark(element, features);
+
+	/* What the positions of the pseudo-classes reach (not told: everything below it and after it). */
+	if (cascade_pseudos_scope(engine, element, pseudos, features, &scope) != 0)
+		scope = CSS_RESTYLE_SUBTREE | CSS_RESTYLE_SIBLINGS;
+	bits = DOM_CHANGED_STYLE;
+	if ((scope & CSS_RESTYLE_SUBTREE) != 0U)
+		bits = DOM_CHANGED_STYLE_SUBTREE;
+	if ((scope & CSS_RESTYLE_SIBLINGS) != 0U)
+		bits |= DOM_CHANGED_STYLE_SIBLINGS;
+	dom_changes_mark_style(&element->node, bits);
+}
+
+/*
+ * Marks for a new style, with what the selectors reach from them, the forms and fieldsets whose
  * :valid or :invalid a change can alter, the select whose value it changed
  * and the radio buttons of a group, which share their answer, and what a
  * :has() around them asks.  A form whose controls moved without it being
@@ -13523,12 +14015,8 @@ cascade_validity_mark(
 			return;
 		cascade_validity_named(pass, element);
 		break;
-	case DOM_TAG_FORM:
-		/* A control that names a form by its id may now name another. */
-		if (kind == DOM_CHANGE_ATTRIBUTE && (attribute == NULL || vm_string_equal_ascii(attribute, "id")))
-			cascade_validity_forms(pass, root);
-		return;
 	default:
+		/* The id of a form, which controls name it by, is looked at apart (cascade_form_ids). */
 		return;
 	}
 	cascade_validity_owners(pass, element);
@@ -13556,7 +14044,11 @@ cascade_validity_restyle(
 {
 	int error;
 
-	dom_changes_mark_style(&element->node, pass->bits);
+	/* What the selectors that ask it of the element reach. */
+	cascade_pseudos_restyle(pass->engine, element, ((uint64_t)1 << CSS_PSEUDO_VALID) | ((uint64_t)1 << CSS_PSEUDO_INVALID) |
+	    ((uint64_t)1 << CSS_PSEUDO_USER_VALID) | ((uint64_t)1 << CSS_PSEUDO_USER_INVALID));
+
+	/* The elements a :has() around it is asked of. */
 	if (pass->engine->has_entry_count == 0)
 		return;
 	error = cascade_has_invalidate(pass->engine, element, DOM_CHANGE_STATE, NULL, NULL, NULL);
@@ -14593,8 +15085,10 @@ cascade_has_lead_may_match(
  * child combinators the :has() has reaches; the parent of a child is one
  * level nearer.  When every argument begins with > and joins no siblings, an
  * ancestor is asked only when its child on the way up can match a first
- * compound (but the element that changed, whose attributes were others, and
- * a child that came in when the places among siblings or :empty are read).
+ * compound (but the element that changed, whose attributes were others, a
+ * child that came in when the places among siblings or :empty are read, and
+ * a parent that can have become :empty or stopped being it when an "of S"
+ * counts by that, as the sibling whose place moved is the one that matches).
  * A run of siblings longer than the limit is not looked at one by one: their
  * parent is marked, which restyles them all.  ENOSPC says the change has
  * looked at more elements than the budget has.
@@ -14641,6 +15135,8 @@ cascade_has_mark(
 			path = distance == 0 ? child : below;
 			if ((distance == 1 && !children) || (distance == 0 && (entry->flags & (CSS_HAS_STRUCT | CSS_HAS_TEXT)) != 0U))
 				path = NULL;
+			if (distance == 1 && (entry->flags & CSS_HAS_COUNTED) != 0U && (entry->flags & CSS_HAS_TEXT) != 0U)
+				path = NULL;
 			if (cascade_has_lead_may_match(engine, entry, path)) {
 				error = cascade_has_try(engine, entry, node, bits, budget);
 				if (error != 0)
@@ -14660,6 +15156,10 @@ cascade_has_mark(
 		if (children && distance == 0 && (entry->flags & CSS_HAS_SIBLINGS_ONLY) != 0U &&
 		    (entry->flags & (CSS_HAS_TEXT | CSS_HAS_STRUCT | CSS_HAS_STATE | CSS_HAS_ANYATTR)) == 0U)
 			sibling = NULL;
+
+		/* An element an "of S" counts moves the places of its siblings: any of them, and itself, can be before the one the + or ~ reaches. */
+		if (!children && distance == 0 && (entry->flags & CSS_HAS_COUNTED) != 0U && node->parent != NULL)
+			sibling = node->parent->last_child;
 		for (; sibling != NULL; sibling = sibling->previous) {
 			run++;
 			if (run > CASCADE_HAS_RUN) {
@@ -14934,6 +15434,7 @@ cascade_style_keep(
 	slot->style = copy;
 	slot->contained = contained;
 	slot->takes = takes;
+	slot->pseudo_takes = CASCADE_PSEUDO_UNKNOWN;
 	slot->stale = 0;
 	slot->ticked = 0;
 	slot->share_token = 0;
@@ -15430,9 +15931,12 @@ cascade_share_begin(
 	if (!share->refused && parent->font_size != parent->font_size_target)
 		share->refused = 1;
 
-	/* The parent: its token while it stands for something, else its address. */
+	/*
+	 * The parent: its token while it stands for something, else its address.  A host of a shadow tree is always told by its
+	 * address: the sheets of its tree reach its children (::slotted()), and two hosts of one token have trees of their own.
+	 */
 	slot = cascade_style_slot(engine, above);
-	if (slot->element == above && !slot->stale && slot->share_epoch == engine->share_epoch)
+	if (above->shadow_root == NULL && slot->element == above && !slot->stale && slot->share_epoch == engine->share_epoch)
 		ok = cascade_share_put(&share->key, slot->share_token);
 	else
 		ok = cascade_share_put(&share->key, (uint64_t)(uintptr_t)above | ((uint64_t)1 << 63));
@@ -16723,6 +17227,7 @@ cascade_apply(
 		    property == CSS_PROP_TEXT_FILL_COLOR ||
 		    property == CSS_PROP_TEXT_STROKE_WIDTH ||
 		    property == CSS_PROP_TEXT_STROKE_COLOR ||
+		    property == CSS_PROP_ACCENT_COLOR ||
 		    property == CSS_PROP_TEXT_DECORATION_SKIP_INK ||
 		    property == CSS_PROP_TEXT_UNDERLINE_OFFSET ||
 		    property == CSS_PROP_CURSOR ||
@@ -16758,8 +17263,11 @@ cascade_apply(
 		 * A value only the explicit keyword takes: a change of the parent's reaches this style (cascade_style_passes_same).
 		 * Not box-sizing's, which many sheets inherit everywhere and which is compared with the inherited values there.
 		 */
-		if (!inherited && value->kind == CSS_VALUE_INHERIT && property != CSS_PROP_BOX_SIZING && engine->work.record != NULL)
-			engine->work.record->takes = 1;
+		if (!inherited && value->kind == CSS_VALUE_INHERIT && property != CSS_PROP_BOX_SIZING) {
+			engine->work.pseudo_took = 1;
+			if (engine->work.record != NULL)
+				engine->work.record->takes = 1;
+		}
 
 		/* Explicit inheritance and inherited unset take the parent value. */
 		if (value->kind == CSS_VALUE_INHERIT || inherited) {
@@ -17607,6 +18115,15 @@ cascade_apply(
 		style->text_stroke_set = value->color != CSS_CURRENT_COLOR;
 		style->text_stroke_color = value->color;
 		break;
+	case CSS_PROP_ACCENT_COLOR:
+		/* auto sets no color; currentcolor stays a keyword (inherited as one). */
+		style->accent_set = 0;
+		style->accent_color = 0U;
+		if (value->kind == CSS_VALUE_COLOR) {
+			style->accent_set = 1;
+			style->accent_color = value->color;
+		}
+		break;
 	case CSS_PROP_OUTLINE_STYLE:
 		style->outline_style = value->keyword;
 		break;
@@ -17673,6 +18190,12 @@ cascade_apply(
 	case CSS_PROP_CONTAIN_INTRINSIC_HEIGHT:
 		style->contain_intrinsic[property - CSS_PROP_CONTAIN_INTRINSIC_WIDTH] = cascade_nonnegative(cascade_length(engine, value, style->font_size));
 		style->contain_intrinsic_auto[property - CSS_PROP_CONTAIN_INTRINSIC_WIDTH] = (uint8_t)(value->integer != 0);
+		break;
+	case CSS_PROP_OVERFLOW_CLIP_MARGIN:
+		/* A calculation below 0 is 0. */
+		length = cascade_nonnegative(cascade_length(engine, value, style->font_size));
+		style->clip_margin = length.unit == CSS_UNIT_PX ? length.value : 0.0f;
+		style->clip_margin_box = (uint8_t)value->integer;
 		break;
 	case CSS_PROP_SVG_X:
 	case CSS_PROP_SVG_Y:
@@ -17987,6 +18510,10 @@ cascade_inherit(
 		style->text_fill_color = parent->text_fill_color;
 		style->text_fill_set = parent->text_fill_set;
 		break;
+	case CSS_PROP_ACCENT_COLOR:
+		style->accent_color = parent->accent_color;
+		style->accent_set = parent->accent_set;
+		break;
 	case CSS_PROP_TEXT_STROKE_COLOR:
 		style->text_stroke_color = parent->text_stroke_color;
 		style->text_stroke_set = parent->text_stroke_set;
@@ -18039,6 +18566,10 @@ cascade_inherit(
 	case CSS_PROP_CONTAIN_INTRINSIC_HEIGHT:
 		style->contain_intrinsic[property - CSS_PROP_CONTAIN_INTRINSIC_WIDTH] = parent->contain_intrinsic[property - CSS_PROP_CONTAIN_INTRINSIC_WIDTH];
 		style->contain_intrinsic_auto[property - CSS_PROP_CONTAIN_INTRINSIC_WIDTH] = parent->contain_intrinsic_auto[property - CSS_PROP_CONTAIN_INTRINSIC_WIDTH];
+		break;
+	case CSS_PROP_OVERFLOW_CLIP_MARGIN:
+		style->clip_margin = parent->clip_margin;
+		style->clip_margin_box = parent->clip_margin_box;
 		break;
 	case CSS_PROP_SVG_X:
 	case CSS_PROP_SVG_Y:
@@ -19804,6 +20335,37 @@ cascade_animation_given_mask(
 	}
 }
 
+/* Tells whether an @keyframes rule sets a property that is not the transform (translate, scale, rotate) or the opacity. */
+static int
+cascade_animation_unfollowed(
+	const struct css_keyframes_rule *rule)
+{
+	size_t index;
+	size_t declaration;
+	int property;
+	int channel;
+	int group;
+
+	/* Each declaration of each keyframe. */
+	for (index = 0; index < rule->frame_count; index++) {
+		for (declaration = 0; declaration < rule->frames[index].declaration_count; declaration++) {
+			property = rule->frames[index].declarations[declaration].property;
+			if (property == CSS_PROP_OPACITY || property == CSS_PROP_ANIMATION_TIMING_FUNCTION || property == CSS_PROP_ANIMATION_COMPOSITION)
+				continue;
+			channel = cascade_animation_channel_of(property);
+			if (channel >= 0)
+				continue;
+			group = cascade_animation_group(property);
+			if (group == CSS_PROP_ROTATE_X)
+				continue;
+			return 1;
+		}
+	}
+
+	/* The transform and the opacity alone. */
+	return 0;
+}
+
 /*
  * Applies the opacity and the transform, translate and scale an @keyframes animation (the index of its name) gives by the page's
  * clock (the table of the element's motions keeps when the animation began), and tells the table whether the page is to go on asking
@@ -19830,6 +20392,7 @@ cascade_animation_clocked(
 	struct css_motion_mask mask;
 	int moves;
 	int more;
+	int unfollowed;
 
 	/* The alternate cascade for a visited link is thrown away but its color, so it takes no part in the clock. */
 	*got = 0;
@@ -19854,6 +20417,13 @@ cascade_animation_clocked(
 	if (*got)
 		cascade_animation_given_mask(engine, style, rule, &mask);
 	css_motions_animation_apply(engine->motions, element, pseudo, index, &mask, (moves & 1) != 0 ? 1 : moves);
+
+	/* A pseudo-element's box takes a new transform and opacity without a layout, and nothing else. */
+	if (*got && pseudo != CSS_PSEUDO_ELEMENT_NONE) {
+		unfollowed = cascade_animation_unfollowed(rule);
+		if (unfollowed)
+			css_motions_animation_unfollowed(engine->motions, element, pseudo);
+	}
 	free(work);
 	return 1;
 }
@@ -20807,6 +21377,14 @@ cascade_animation_mix(
 		style->text_fill_color = cascade_color_mix(from->text_fill_set ? from->text_fill_color : style->color,
 		    to->text_fill_set ? to->text_fill_color : style->color, share);
 		style->text_fill_set = 1;
+		return 1;
+	case CSS_PROP_ACCENT_COLOR:
+		/* auto does not interpolate with a color. */
+		if (!from->accent_set || !to->accent_set)
+			return 0;
+		style->accent_color = cascade_color_mix(from->accent_color != CSS_CURRENT_COLOR ? from->accent_color : style->color,
+		    to->accent_color != CSS_CURRENT_COLOR ? to->accent_color : style->color, share);
+		style->accent_set = 1;
 		return 1;
 	case CSS_PROP_TEXT_STROKE_COLOR:
 		if (!from->text_stroke_set && !to->text_stroke_set)
@@ -25260,6 +25838,8 @@ cascade_style_passes_same(
 	mixed.position = kept->position;
 	mixed.overflow_x = kept->overflow_x;
 	mixed.overflow_y = kept->overflow_y;
+	mixed.clip_margin = kept->clip_margin;
+	mixed.clip_margin_box = kept->clip_margin_box;
 	mixed.width = kept->width;
 	mixed.height = kept->height;
 	mixed.min_width = kept->min_width;
@@ -25827,7 +26407,8 @@ cascade_state_scope(
 	uint64_t pseudos;
 
 	/* The states of any element, then those of a control and of an option. */
-	pseudos = ((uint64_t)1 << CSS_PSEUDO_DEFINED) | ((uint64_t)1 << CSS_PSEUDO_POPOVER_OPEN) | ((uint64_t)1 << CSS_PSEUDO_MODAL);
+	pseudos = ((uint64_t)1 << CSS_PSEUDO_DEFINED) | ((uint64_t)1 << CSS_PSEUDO_POPOVER_OPEN) | ((uint64_t)1 << CSS_PSEUDO_MODAL) |
+	    ((uint64_t)1 << CSS_PSEUDO_FULLSCREEN);
 	if (element->ns == DOM_NS_HTML) {
 		if (element->tag == DOM_TAG_SELECT)
 			return 1;
@@ -26178,7 +26759,7 @@ cascade_name_walks(
 			*bits |= CSS_POSITION_SUBTREE;
 		} else if (!known) {
 			/* The first walk from it in this pass (all of it is restyled when the walk is cut short). */
-			failed = cascade_name_mark_tree(engine, &element->node, NULL, below, 0U, &visits);
+			failed = cascade_name_mark_tree(engine, &element->node, 0, below, 0U, &visits);
 			if (failed != 0) {
 				*bits |= CSS_POSITION_SUBTREE;
 			} else {
@@ -26211,7 +26792,7 @@ cascade_name_walks(
 			/* The first walk after it in this pass, sibling by sibling (all of it is restyled when the walk is cut short). */
 			failed = 0;
 			for (sibling = element->node.next; sibling != NULL; sibling = sibling->next) {
-				failed = cascade_name_mark_tree(engine, sibling, NULL, after, 0U, &visits);
+				failed = cascade_name_mark_tree(engine, sibling, 0, after, 0U, &visits);
 				if (failed != 0)
 					break;
 			}
@@ -26319,21 +26900,19 @@ cascade_name_known(
 /*
  * Marks for a new style the elements of a tree (the node, what is below it, and the trees of the shadow roots there) that the rule
  * indexes look up by one of the keys; in a shadow tree, only by a key looked for there (deep), and no shadow tree is walked when there
- * is none.  One in a shadow tree marks the host in the document's tree (host, NULL outside) with all below it instead, as a change
- * inside a shadow tree is recorded.  A node marked with all below it already is passed over.  Returns 1 when the tree is too deep
+ * is none (shadow says that the node is in one).  A node marked with all below it already is passed over.  Returns 1 when the tree is too deep
  * or has too many elements to look at, or memory ran out, which the caller meets by restyling all of it.
  */
 static int
 cascade_name_mark_tree(
 	struct css_engine *engine,
 	struct dom_node *node,
-	struct dom_node *host,
+	int shadow,
 	const struct cascade_name_subjects *subjects,
 	unsigned depth,
 	size_t *visits)
 {
 	struct dom_element *element;
-	struct dom_node *marked;
 	struct dom_node *child;
 	int found;
 	int error;
@@ -26342,10 +26921,8 @@ cascade_name_mark_tree(
 	if (depth > CASCADE_DROP_DEPTH)
 		return 1;
 
-	/* Restyled with all below it already (or the host of its shadow tree is). */
+	/* Restyled with all below it already. */
 	if ((node->change & DOM_CHANGED_STYLE_SUBTREE) != 0U)
-		return 0;
-	if (host != NULL && (host->change & DOM_CHANGED_STYLE_SUBTREE) != 0U)
 		return 0;
 
 	/* An element: looked up by one of the keys or not (too many elements: all of them are restyled). */
@@ -26354,40 +26931,27 @@ cascade_name_mark_tree(
 			return 1;
 		(*visits)--;
 		element = (struct dom_element *)node;
-		error = cascade_name_keyed(engine, element, subjects, host != NULL, &found);
+		error = cascade_name_keyed(engine, element, subjects, shadow, &found);
 		if (error != 0)
 			return 1;
 
-		/* In a shadow tree, the host with all below it (which ends the walk of that tree). */
-		if (found && host != NULL) {
-			dom_changes_mark_style(host, DOM_CHANGED_STYLE_SUBTREE);
-			return 0;
-		}
-
-		/* In the document's tree, the element alone (what inherits from it follows when its style comes out different). */
+		/* The element alone (what inherits from it follows when its style comes out different). */
 		if (found)
 			dom_changes_mark_style(node, DOM_CHANGED_STYLE);
 
-		/* The tree of its shadow root, when a key is looked for there, recorded on the host in the document's tree. */
+		/* The tree of its shadow root, when a key is looked for there. */
 		if (element->shadow_root != NULL && subjects->deep_count != 0) {
-			marked = host;
-			if (marked == NULL)
-				marked = node;
 			for (child = element->shadow_root->first_child; child != NULL; child = child->next) {
-				error = cascade_name_mark_tree(engine, child, marked, subjects, depth + 1U, visits);
+				error = cascade_name_mark_tree(engine, child, 1, subjects, depth + 1U, visits);
 				if (error != 0)
 					return 1;
 			}
-
-			/* The host marked with all below it covers its children too: they are not looked at. */
-			if ((marked->change & DOM_CHANGED_STYLE_SUBTREE) != 0U)
-				return 0;
 		}
 	}
 
 	/* The children. */
 	for (child = node->first_child; child != NULL; child = child->next) {
-		error = cascade_name_mark_tree(engine, child, host, subjects, depth + 1U, visits);
+		error = cascade_name_mark_tree(engine, child, shadow, subjects, depth + 1U, visits);
 		if (error != 0)
 			return 1;
 	}
@@ -26450,16 +27014,20 @@ static int
 cascade_name_covered(
 	const struct dom_node *node)
 {
+	const struct dom_element *host;
 	const struct dom_node *above;
 
 	/* The whole document. */
 	if (node->document != NULL && node->document->change_full_style != 0U)
 		return 1;
 
-	/* The node or a node above it, with all below it. */
-	for (above = node; above != NULL; above = above->parent) {
+	/* The node or a node above it (through the hosts of the shadow trees it is in), with all below it. */
+	above = node;
+	while (above != NULL) {
 		if ((above->change & DOM_CHANGED_STYLE_SUBTREE) != 0U)
 			return 1;
+		host = above->parent == NULL ? dom_shadow_host(above) : NULL;
+		above = host != NULL ? &host->node : above->parent;
 	}
 	return 0;
 }

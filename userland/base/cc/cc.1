@@ -186,11 +186,17 @@ A header (see
 .BR OPERANDS )
 makes no object: it is checked, and an empty file is written in place of the
 precompiled header other compilers make.
-Operands that are not sources (objects, archives, shared objects),
-.B \-l
-options and linker options have no use then, and
+Operands that are not sources (objects, archives, shared objects) have no use
+then, and
 .B cc
 warns about each.
+The options of the link
+.RB ( \-l ,
+.BR \-L ,
+.BR \-Wl, ,
+.B \-r
+and the like) have no use either, and are left alone without a word, so that a
+build can give the same options to every command.
 .TP
 .B \-S
 Stop after compiling, and write the assembly text of each source operand to a
@@ -273,13 +279,54 @@ or
 it is an error to give
 .B \-o
 and more than one file operand.
-Those three options cannot be used together.
+When more than one of the three is given, the one that stops at the earliest
+stage counts, in any order:
+.B \-E
+before
+.BR \-S ,
+and
+.B \-S
+before
+.BR \-c .
 .TP
 .B \-v
 Write to the standard error a line with the name and version of the compiler
 and the target, then a line for each stage as it starts (the preprocessing and
 the compiling of each source, the assembling of each source, and the link
 command with its inputs).
+The link command shows with
+.B \-L
+the directories where a
+.B \-l
+library is looked for, in the order of the search.
+The preprocessing of a source is followed by the list of the directories its
+.B #include
+lines search, in the form of other compilers: the lines
+.RS
+.PP
+.nf
+#include "..." search starts here:
+#include <...> search starts here:
+End of search list.
+.fi
+.PP
+.RE
+.IP
+with the directories of
+.B \-iquote
+after the first, and those of
+.BR \-I ,
+.BR \-isystem ,
+the standard directory and
+.B \-idirafter
+after the second, in the order of the search, one to a line after a space.
+A directory that does not exist is named before the list, in a line
+.B "ignoring nonexistent directory"
+with the name, and is left out of it.
+The standard directory is left out with
+.B \-nostdinc
+and
+.BR \-nostdlibinc .
 With no operands,
 .B \-v
 only writes the version line and succeeds.
@@ -582,6 +629,16 @@ does.
 The option has no effect without
 .BR \-E .
 .TP
+.BR \-traditional ", " \-traditional\-cpp
+Preprocess the lines of text as the preprocessors before C90 did, as
+.BR cpp (1)
+does with the same options, for
+.B \-E
+and for the assembler sources
+.RB ( .S ).
+A C source that is to be compiled is refused, as the compiler reads ISO C.
+A preprocessed source is read as without the options.
+.TP
 .B \-dM
 With
 .BR \-E ,
@@ -648,6 +705,12 @@ Only these words are taken:
 .BR \-undef ,
 .BR \-C ,
 .BR \-CC ,
+.BR \-traditional ,
+.BR \-traditional\-cpp ,
+.B \-v
+(the list of the include directories that the option
+.B \-v
+writes, without the rest of what that option writes),
 the options of
 .BR \-d ,
 .BR \-imacros ,
@@ -757,12 +820,13 @@ The same as
 .TP
 .B \-pedantic
 Warn about each use of an extension of the language that is not in a system
-header.
+header, and about a source or a header (not a system header) whose last line
+does not end in a newline.
 .TP
 .B \-pedantic-errors
 Like
 .BR \-pedantic ,
-but report them as errors.
+but report the extensions as errors.
 .TP
 .B \-w
 Do not show any warning.
@@ -785,7 +849,12 @@ these as errors whether or not
 is given.
 .TP
 .B \-Werror
-Count every warning as an error.
+Count every warning about a source as an error: no output is written for that
+source.
+The warnings of the assembler and of the linker, and the one about a file that
+is not used because nothing is linked, stay warnings; for the assembler there
+is
+.BR \-Wa,\-\-fatal\-warnings .
 .TP
 .B \-Wunknown-pragmas
 Warn about each
@@ -950,12 +1019,63 @@ defines (a tentative definition and an alias included) and whose declarations
 name no visibility of their own with the
 .B visibility
 attribute.
-A name the unit only refers to keeps the default visibility.
+A name the unit only refers to keeps the default visibility, unless a
+declaration of it, at file scope or in a block, has the attribute; the
+reference then carries that visibility.
 The default is
 .BR default ;
 the last of these options wins, and any other value is an error.
 .B #pragma GCC visibility
 is not carried out.
+.SS Assembling
+.TP
+.BI \-Wa, list
+Pass the comma-separated words of
+.I list
+to the assembler, for every source operand that is assembled.
+An empty word between two commas is dropped.
+The argument is attached to the option.
+The words are the switches of
+.BR as (1):
+.BR \-W ,
+.BR \-\-no\-warn ,
+.BR \-\-warn ,
+.BR \-\-fatal\-warnings ,
+.BR \-\-noexecstack ,
+.BR \-g ,
+.BR \-\-64 ,
+.B \-v
+and
+.BR \-\-version .
+Any other word is an error, and nothing is compiled; this includes the name of
+an output, a target or an input, which
+.B cc
+gives itself.
+.IP
+The words say how the assembler's own warnings are counted:
+.B \-\-fatal\-warnings
+does not count the compiler's.
+The word
+.B \-v
+writes the version line of the assembler to the standard error each time it
+runs, and
+.B \-\-version
+writes to the standard output what
+.B as \-\-version
+does and succeeds: nothing is compiled, and the words after it are not read.
+.IP
+A command that assembles nothing (one with
+.BR \-E ,
+.BR \-M ,
+.B \-S
+or
+.BR \-fsyntax\-only ,
+or a link of objects alone) has no use for the words, and leaves them alone.
+.TP
+.BI \-Xassembler " word"
+Pass the next word to the assembler, like a word of
+.BR \-Wa, .
+The argument is always the next word.
 .SS Linking
 .TP
 .BI \-l " name"
@@ -1026,8 +1146,22 @@ No start file is added.
 Link a dynamic, position independent executable.
 This is the default of x86_64, arm64 and riscv64.
 .TP
+.B \-r
+Link the inputs into one relocatable object, which can be an input of a later
+link, instead of a program.
+Neither the start file nor the default libraries are added, as with
+.BR \-nostdlib ,
+and names that no input defines are no error (see
+.B \-r
+in
+.BR ld (1)).
+It cannot be used with
+.B \-shared
+in a command that links.
+.TP
 .B \-no-pie
-Accepted only when the link is static: the last of
+In a command that links a program or a shared object, accepted only when the
+link is static: the last of
 .BR \-static ,
 .BR \-Bstatic ,
 .BR \-pie ,
@@ -1045,6 +1179,9 @@ A dynamic program is always position independent.
 Otherwise
 .B \-no-pie
 is an error on every target, even on one whose default link is static.
+It has no use with
+.BR \-r ,
+which makes no program, or when the link is not done, and is left alone then.
 .TP
 .B \-rdynamic
 Export the symbols of the program in its dynamic symbol table.
@@ -1095,9 +1232,7 @@ The argument is attached to the option.
 The words are read by the linker's own option reader, in the order of the
 operands, and a word the linker does not know is an error (see
 .BR ld (1)).
-They have no use when the link is not done, and
-.B cc
-warns about each.
+They have no use when the link is not done, and are left alone then.
 .IP
 In a command that links, the word
 .B \-\-version
@@ -1330,18 +1465,60 @@ Not supported on riscv64.
 On x86_64, the same as
 .BR \-mgeneral-regs-only .
 .TP
+.B \-msse
+.TQ
+.B \-msse2
+On x86_64, name the units that every such CPU has and that the code uses by
+default.
+A
+.B \-msse2
+after
+.BR \-mno-sse ,
+.B \-mno-sse2
+or
+.B \-mgeneral-regs-only
+takes that word back;
+.B \-msse
+alone does not, since the code needs both units.
+.TP
+.B \-mmmx
+.TQ
+.B \-mfxsr
+.TQ
+.B \-mfpmath=sse
+On x86_64, accepted with no effect: every such CPU has these units, and the
+floating point is that of SSE already.
+.TP
 .B \-mno-mmx
 .TQ
-.B \-mno-3dnow
+.BR \-mno-3dnow ", " \-mno-3dnowa
 .TQ
 .B \-mno-sse3
 .TQ
 .B \-mno-ssse3
 .TQ
-.B \-mno-sse4*
+.BR \-mno-sse4 ", " \-mno-sse4.1 ", " \-mno-sse4.2 ", " \-mno-sse4a
 .TQ
-.B \-mno-avx*
-On x86_64, accepted with no effect: the code uses none of these units.
+.BR \-mno-avx ", " \-mno-avx2
+.TQ
+.BI \-mno-avx512 set
+.TQ
+.BI \-mno-avx other
+On x86_64 and i386, accepted with no effect: the code uses none of these units.
+The
+.I set
+and
+.I other
+are the names that the GCC and Clang compilers have for the later AVX units
+.RB ( \-mno-avx512f ,
+.BR \-mno-avxvnni ,
+.BR \-mno-avx10.1 );
+any other name is an error.
+On i386
+.B \-mno-sse
+and
+.B \-mno-sse2
+are taken the same way.
 .TP
 .B \-mlong-double-64
 .TQ
@@ -1463,7 +1640,7 @@ Every word that begins with
 .B \-f
 or
 .B \-W
-and is not one of the options above (\fB\-Wp,\fR included) or of the options that change the meaning is accepted, and does nothing.
+and is not one of the options above (\fB\-Wp,\fR, \fB\-Wa,\fR and \fB\-Wl,\fR included) or of the options that change the meaning is accepted, and does nothing.
 A misspelled option of these kinds is therefore not reported.
 .B \-fcommon
 is accepted too: a tentative definition is always an ordinary definition, as with
@@ -1509,6 +1686,8 @@ A command with headers alone does not link.
 Assembly source.
 .TP
 .B .S
+.TQ
+.B .sx
 Assembly source that goes through the preprocessor first.
 .PP
 Any other file (an object
@@ -1586,7 +1765,7 @@ written.
 .B 1
 A source or the link failed: an error was diagnosed while the files were
 processed.
-A warning counts as an error under
+A warning about a source counts as an error under
 .BR \-Werror .
 .TP
 .B 2
@@ -2595,7 +2774,15 @@ In every revision.
 .B "a binary constant (0b)"
 .TQ
 .B "a static assertion without a message"
+.TQ
+.B "a declaration after a label"
+.TQ
+.B "a label at the end of a compound statement"
+.TQ
+.B "an attribute in brackets ([[ ]])"
 Before C23.
+In C89 a declaration after a label may stand after statements, and more
+declarations may follow it.
 .TP
 .B "imaginary constants"
 A floating constant with the suffix
@@ -2664,6 +2851,14 @@ overflow builtins on one and an
 function that returns one are errors (an
 .B ms_abi
 function may take one, which is passed by reference).
+In C23 an enumerator may have a value of these types whose magnitude fits 64
+bits, and the enumeration itself is never wider than that; before C23 the value
+of an enumerator, of these types too, has to fit
+.BR int .
+A
+.B case
+label of these types is converted to the type of the controlling expression,
+with a warning when no 64-bit type holds its value.
 Division, remainder and the conversions to and from floating types call the
 functions of
 .I libzedbsd-builtins.a
@@ -2680,8 +2875,9 @@ Its value is that of the last statement of the block when that is an expression
 statement (an array or a function becomes a pointer, and the value is not an
 lvalue); otherwise it has type
 .BR void .
-Null statements after the last statement are not counted, and when the last
-statement has labels, the statement they label is the one that counts.
+Null statements after the last statement are not counted (a fallthrough or an
+assumption written with an attribute is a statement like any other), and when
+the last statement has labels, the statement they label is the one that counts.
 A jump from outside, by
 .B goto
 or by a
@@ -3197,9 +3393,10 @@ accepts are
 .BR sysv_abi ,
 .BR regparm ,
 .BR constructor ,
-.B destructor
+.BR destructor ,
+.B fallthrough
 and
-.BR fallthrough ,
+.BR assume ,
 which are carried out, and
 .BR format ,
 .BR format_arg ,
@@ -3233,10 +3430,16 @@ and
 which are accepted and have no effect.
 .BR alias ,
 .BR cleanup ,
-.B vector_size
-and
+.BR vector_size ,
 .B mode
+and
+.B musttail
 are errors (\(lqnot supported\(rq), and any other name gives a warning and is skipped.
+.B musttail
+asks for a call that reuses the frame of its caller, which this compiler does
+not make; it is an error in
+.B [[clang::musttail]]
+too, so that it never becomes an ordinary call unnoticed.
 .PP
 .B deprecated
 (with a message in parentheses, or none) marks what
@@ -3262,7 +3465,16 @@ or
 label follows it, where
 .B [[fallthrough]];
 is an error.
-Any other attribute in a statement made only of attributes is ignored with a
+.PP
+.BI __attribute__((assume( expression )));
+and
+.BI [[gnu::assume( expression )]];
+are statements that promise that the expression is not zero.
+The expression has to have a scalar value and is never evaluated; nothing is
+derived from the promise.
+.PP
+Any other attribute in a statement made only of attributes, or before a
+semicolon alone at file scope, is ignored with a
 warning.
 Attributes written after the colon of a label that is not
 .B case

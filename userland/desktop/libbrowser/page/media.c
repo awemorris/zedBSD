@@ -868,7 +868,7 @@ page_media_host(
 	int error;
 
 	/* The element's media; a question about the state does not make one. */
-	page = context;
+	page = page_of_document(context, element->node.document);
 	error = 0;
 	media = media_find(page, element);
 	if (media == NULL && request != BIND_MEDIA_STATE) {
@@ -953,7 +953,7 @@ page_media_ranges(
 	int error;
 
 	/* The element's media. */
-	media = media_find(context, element);
+	media = media_find(page_of_document(context, element->node.document), element);
 	if (media == NULL)
 		return 0;
 
@@ -981,7 +981,7 @@ page_media_text(
 	const char *chosen;
 
 	/* The element's media. */
-	media = media_find(context, element);
+	media = media_find(page_of_document(context, element->node.document), element);
 	if (media == NULL)
 		return 0;
 

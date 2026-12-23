@@ -44,6 +44,9 @@
 #define BOX_DISCLOSURE_CLOSED	0x25b8U
 #define BOX_DISCLOSURE_OPEN	0x25beU
 
+/* The farthest an overflow-clip-margin reaches, in pixels. */
+#define BOX_CLIP_MARGIN_MAX	1048576.0f
+
 /*
  * Where the walk over a block's inline content has got to: the forced
  * breaks passed, the last box of the content walked so far, the last one
@@ -87,11 +90,12 @@ static struct layout_box *box_new(struct layout_tree *tree, int kind, struct dom
 static void box_append(struct layout_box *parent, struct layout_box *child);
 static int box_is_inline_level(const struct layout_box *box);
 static int box_is_whitespace(const struct layout_box *box);
-static int box_details_style(struct css_engine *css, struct dom_element *element, const struct layout_box *box, struct css_style **out);
+static int box_details_style(struct css_engine *css, struct dom_element *element, const struct css_style *given, struct css_style **out);
 static int box_details_summary(struct layout_tree *tree, struct dom_element *element, struct layout_box *box, struct layout_box **out);
 static int box_details_content(struct layout_tree *tree, struct layout_box *box, const struct css_style *style, const struct layout_box *made);
 static int box_first_letter(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, struct layout_box *box);
 static int box_first_line(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, struct layout_box *box);
+static int box_range_part(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, const struct css_style *style, const struct css_style *parent, struct layout_box *box, int pseudo, const struct layout_box **out);
 static int box_first_letter_in(struct layout_tree *tree, struct layout_box *parent, const struct css_style *style, int depth, int *done);
 static int box_is_blank(const struct layout_box *box);
 static int box_fix_children(struct layout_tree *tree, struct layout_box *box);
@@ -1878,6 +1882,94 @@ layout_padding_radii(
 }
 
 /*
+ * Finds what a box that clips its overflow leaves of its content: its padding box, or the box overflow-clip-margin says
+ * grown by its length when overflow is clip on both axes (a box that scrolls clips to its padding box, and one that
+ * clips one axis alone does, as in other browsers).  The corners are round only when both axes are clipped.
+ * https://drafts.csswg.org/css-overflow-4/#overflow-clip-margin
+ * Returns the axes clipped (layout_clip_axes): 0 leaves *area alone.
+ */
+unsigned
+layout_clip_area(
+	const struct layout_box *box,
+	struct layout_clip_area *area)
+{
+	const struct css_style *style;
+	layout_unit out[4];
+	layout_unit grown;
+	layout_unit *radius;
+	float ratio;
+	unsigned axes;
+	int margin;
+	int corner;
+	int axis;
+	int side;
+
+	/* A box that does not clip leaves everything. */
+	axes = layout_clip_axes(box);
+	if (axes == 0U)
+		return 0U;
+
+	/* The padding box, and its corners. */
+	memset(area, 0, sizeof(*area));
+	area->axes = axes;
+	area->x = box->x + box->border[CSS_LEFT];
+	area->y = box->y + box->border[CSS_TOP];
+	area->width = box->padding[CSS_LEFT] + box->width + box->padding[CSS_RIGHT];
+	area->height = box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM];
+	if (axes == (LAYOUT_CLIP_X | LAYOUT_CLIP_Y))
+		area->rounded = layout_padding_radii(box, area->radius);
+
+	/* Most boxes have no margin to their clip. */
+	style = box->style;
+	margin = style->clip_margin != 0.0f || style->clip_margin_box != CSS_CLIP_PADDING_BOX;
+	if (!margin || style->overflow_x != CSS_OVERFLOW_CLIP || style->overflow_y != CSS_OVERFLOW_CLIP)
+		return axes;
+
+	/* How far the clip is outside the padding box on each side (inside it below 0); a margin past any screen is held, so that the sums stay within a layout unit. */
+	if (style->clip_margin < BOX_CLIP_MARGIN_MAX)
+		grown = layout_from_px(style->clip_margin);
+	else
+		grown = layout_from_px(BOX_CLIP_MARGIN_MAX);
+	for (side = 0; side < 4; side++) {
+		out[side] = grown;
+		if (style->clip_margin_box == CSS_CLIP_BORDER_BOX)
+			out[side] += box->border[side];
+		else if (style->clip_margin_box == CSS_CLIP_CONTENT_BOX)
+			out[side] -= box->padding[side];
+	}
+	area->x -= out[CSS_LEFT];
+	area->y -= out[CSS_TOP];
+	area->width += out[CSS_LEFT] + out[CSS_RIGHT];
+	area->height += out[CSS_TOP] + out[CSS_BOTTOM];
+
+	/*
+	 * Each round corner grows with it, one smaller than what it grows by by less, so that a small curve stays one
+	 * (css-backgrounds section 6.1.1); a square one stays square.
+	 */
+	area->rounded = 0;
+	for (corner = 0; corner < 4; corner++) {
+		radius = area->radius[corner];
+		for (axis = 0; axis < 2 && radius[axis] > 0; axis++) {
+			if (axis == 0)
+				side = corner == CSS_TOP_LEFT || corner == CSS_BOTTOM_LEFT ? CSS_LEFT : CSS_RIGHT;
+			else
+				side = corner == CSS_TOP_LEFT || corner == CSS_TOP_RIGHT ? CSS_TOP : CSS_BOTTOM;
+			ratio = 0.0f;
+			if (radius[axis] < out[side])
+				ratio = (float)radius[axis] / (float)out[side] - 1.0f;
+			radius[axis] += (layout_unit)((float)out[side] * (1.0f + ratio * ratio * ratio));
+		}
+		if (radius[0] <= 0 || radius[1] <= 0) {
+			radius[0] = 0;
+			radius[1] = 0;
+		} else {
+			area->rounded = 1;
+		}
+	}
+	return axes;
+}
+
+/*
  * Tells whether a rectangle with rounded corners (radii as layout_border_radii
  * gives them) holds a point: inside the rectangle, and, in a corner's square,
  * the pixel at the point (the point and a pixel right and down) reaching
@@ -2288,13 +2380,13 @@ layout_element_restyle_childless(
 	return !(element->ns == DOM_NS_HTML && element->tag == DOM_TAG_SELECT && dom_select_list_rows((struct dom_element *)element) > 0);
 }
 
-/* Makes an HTML button of an inline-level display an inline block (HTML's button layout), in place. */
+/* Makes an HTML button or fieldset of an inline-level display an inline block (HTML's button and fieldset layouts), in place. */
 void
 layout_button_style(
 	const struct dom_element *element,
 	struct css_style *style)
 {
-	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_BUTTON && style->display == CSS_DISPLAY_INLINE)
+	if (element->ns == DOM_NS_HTML && (element->tag == DOM_TAG_BUTTON || element->tag == DOM_TAG_FIELDSET) && style->display == CSS_DISPLAY_INLINE)
 		style->display = CSS_DISPLAY_INLINE_BLOCK;
 }
 
@@ -2432,6 +2524,38 @@ layout_element_skips(
 	return skips;
 }
 
+/*
+ * Tells whether an element is a closed details whose box, when it makes one of a style, has boxes for its first summary
+ * alone.  A page's rule for ::details-content may show the content, so the pseudo-element's style is computed for a
+ * details without the open attribute.  Returns 0, or the error of the computation.
+ */
+int
+layout_details_closed(
+	struct css_engine *css,
+	struct dom_element *element,
+	const struct css_style *style,
+	int *closed)
+{
+	struct css_style *content;
+	int error;
+
+	/* Only a details that is not open, with a box of its own, can be. */
+	*closed = 0;
+	if (element->ns != DOM_NS_HTML || element->tag != DOM_TAG_DETAILS || style->display == CSS_DISPLAY_CONTENTS)
+		return 0;
+	if (dom_attribute_ascii(element, "open") != NULL)
+		return 0;
+
+	/* The rules for its content say whether it is hidden (box_build_element). */
+	error = box_details_style(css, element, style, &content);
+	if (error != 0)
+		return error;
+	if (content != NULL)
+		*closed = content->display == CSS_DISPLAY_NONE || content->content_visibility == 2;
+	free(content);
+	return 0;
+}
+
 /* Builds the box of an element under a box (the build of the children does it for each child; foreign.c, for the elements an svg's walk finds). */
 int
 layout_build_element(
@@ -2466,6 +2590,7 @@ box_build_element(
 	int listable;
 	int skips;
 	struct css_style *own;
+	const struct css_style *thumb_parent;
 	const struct img_bitmap *image;
 	int64_t started;
 	float unused_density;
@@ -2633,6 +2758,21 @@ box_build_element(
 			if (error != 0)
 				goto done;
 		}
+
+		/* A slider's track and thumb that rules name have boxes of their own, which its size needs. */
+		if (style->pseudo_elements != 0) {
+			error = box_range_part(tree, css, element, style, style, box, CSS_PSEUDO_ELEMENT_SLIDER_TRACK, &box->range_track);
+			if (error != 0)
+				goto done;
+
+			/* The thumb is the track's child: it inherits from the track when rules name one, and from the slider when none do. */
+			thumb_parent = style;
+			if (box->range_track != NULL)
+				thumb_parent = box->range_track->style;
+			error = box_range_part(tree, css, element, style, thumb_parent, box, CSS_PSEUDO_ELEMENT_SLIDER_THUMB, &box->range_thumb);
+			if (error != 0)
+				goto done;
+		}
 		error = layout_control_measure(tree, box);
 		if (error != 0)
 			goto done;
@@ -2723,7 +2863,7 @@ box_build_element(
 	if (tree->construct_profile)
 		layout_profile_construct_add(LAYOUT_CONSTRUCT_PSEUDO, started);
 	if (error == 0)
-		error = box_details_style(css, element, box, &content);
+		error = box_details_style(css, element, box->style, &content);
 	if (error != 0)
 		goto done;
 	if (!is_bare && content != NULL && (content->display == CSS_DISPLAY_NONE || (content->content_visibility == 2 && !tree->unskip))) {
@@ -2881,6 +3021,57 @@ box_first_line(
 	return error;
 }
 
+/*
+ * Makes the box of a slider's track or thumb some rule names (pseudo), in *out: it inherits from parent (the slider's
+ * style, or for a thumb the track's), hangs from the slider's box and is in no list of children, as the slider's painting
+ * draws it where the value puts it.
+ */
+static int
+box_range_part(
+	struct layout_tree *tree,
+	struct css_engine *css,
+	struct dom_element *element,
+	const struct css_style *style,
+	const struct css_style *parent,
+	struct layout_box *box,
+	int pseudo,
+	const struct layout_box **out)
+{
+	struct css_style *own;
+	struct layout_box *part;
+	int error;
+
+	/* Only one some rule names (the cascade marks a slider's alone). */
+	if ((style->pseudo_elements & (1 << pseudo)) == 0)
+		return 0;
+
+	/* Its style, inherited from its parent's. */
+	own = malloc(sizeof(*own));
+	if (own == NULL)
+		return ENOMEM;
+	error = css_engine_compute_pseudo(css, element, pseudo, parent, own);
+	if (error != 0) {
+		free(own);
+		return error;
+	}
+
+	/* Both are blocks, unless the rules take them out. */
+	if (own->display != CSS_DISPLAY_NONE)
+		own->display = CSS_DISPLAY_BLOCK;
+
+	/* Its box, with the images its style names. */
+	part = box_new(tree, LAYOUT_BLOCK, &element->node, own, LAYOUT_WRITABLE_NO);
+	free(own);
+	if (part == NULL)
+		return ENOMEM;
+	part->pseudo = pseudo;
+	part->parent = box;
+	*out = part;
+
+	/* Succeeded: the slider's box has the part. */
+	return 0;
+}
+
 /* Tells whether a UTF-16 unit is punctuation that belongs to a first letter (quotes and brackets). */
 static int
 box_letter_punctuation(
@@ -2986,15 +3177,15 @@ box_first_letter_in(
 }
 
 /*
- * Computes the style of a details element's ::details-content pseudo-element into *out (malloc'd), NULL for an
- * element that is not a details or a ::details-content that makes no box of its own (display: contents).  A
- * ::details-content is a block unless the rules say otherwise.
+ * Computes the style of a details element's ::details-content pseudo-element into *out (malloc'd), from the element's
+ * own style (given); NULL for an element that is not a details or a ::details-content that makes no box of its own
+ * (display: contents).  A ::details-content is a block unless the rules say otherwise.
  */
 static int
 box_details_style(
 	struct css_engine *css,
 	struct dom_element *element,
-	const struct layout_box *box,
+	const struct css_style *given,
 	struct css_style **out)
 {
 	struct css_style *style;
@@ -3004,12 +3195,12 @@ box_details_style(
 	*out = NULL;
 	if (element->ns != DOM_NS_HTML || element->tag != DOM_TAG_DETAILS)
 		return 0;
-	if ((box->style->pseudo_elements & (1 << CSS_PSEUDO_ELEMENT_DETAILS_CONTENT)) == 0)
+	if ((given->pseudo_elements & (1 << CSS_PSEUDO_ELEMENT_DETAILS_CONTENT)) == 0)
 		return 0;
 	style = malloc(sizeof(*style));
 	if (style == NULL)
 		return ENOMEM;
-	error = css_engine_compute_pseudo(css, element, CSS_PSEUDO_ELEMENT_DETAILS_CONTENT, box->style, style);
+	error = css_engine_compute_pseudo(css, element, CSS_PSEUDO_ELEMENT_DETAILS_CONTENT, given, style);
 	if (error != 0) {
 		free(style);
 		return error;
@@ -4466,8 +4657,9 @@ box_own_effects(
  * Tells whether a box of an element can take the values a new style of the
  * element has of what is painted of the box, and its transform
  * (layout_box_patch_paint), and stay what a layout would make of it: the
- * element's one box (not cut around blocks, not a part of one cut, nor a
- * later fragment, nor a pseudo-element's or a view transition's), as the
+ * element's one box, or its ::before's or ::after's with their new style (not
+ * cut around blocks, not a part of one cut, nor a later fragment, nor another
+ * pseudo-element's or a view transition's), as the
  * layout left it (its style the physical one, and no position-try fallback's
  * base kept for the next pass), whose new opacity neither makes nor ends a
  * stacking context, and which can be moved to where its new transform puts
@@ -4485,8 +4677,10 @@ layout_box_paint_patchable(
 	if (box->svg_fo != NULL)
 		return 0;
 
-	/* The element's one box, standing as the layout left it. */
-	if (box->pseudo != 0 || box->continuation || box->fragmented || box->vt_tree || box->physical_style != NULL || box->try_base != NULL)
+	/* The element's one box, or its ::before's or ::after's, standing as the layout left it. */
+	if (box->pseudo != 0 && box->pseudo != CSS_PSEUDO_ELEMENT_BEFORE && box->pseudo != CSS_PSEUDO_ELEMENT_AFTER)
+		return 0;
+	if (box->continuation || box->fragmented || box->vt_tree || box->physical_style != NULL || box->try_base != NULL)
 		return 0;
 	if (box->split_of != NULL || box->split_style != NULL || box->split_lead != NULL || box->split_tail != NULL || box->split_part != 0)
 		return 0;
@@ -4523,8 +4717,9 @@ layout_box_transform_differs(
  * it, as the final pass of a layout would (box_transform_place), without
  * anything else of the tree changing: a block with a transform before and
  * after (so it contains the boxes out of the flow inside it, and makes a
- * stacking context either way), not the root, nor an atomic or replaced
- * piece of a line, whose transform scales, turns or skews when it did if
+ * stacking context either way), not the root, nor an atomic piece of a
+ * line (a replaced block with no box inside only where the new transform
+ * leaves it at its place and size), whose transform scales, turns or skews when it did if
  * something is inside it (whether the boxes inside it are painted in their
  * own turns depends on that), that is not a sticky box (whose pin is made of
  * where it and its containing block stand), nor placed by an anchor or in a
@@ -4570,8 +4765,12 @@ box_transform_patchable(
 	int scrolled;
 	int scaled;
 
-	/* A block with a transform before and after, not the root, nor a piece of a line. */
-	if (box->kind != LAYOUT_BLOCK || box->atomic || box->replaced || box->parent == NULL || box->node == NULL || !box->node_element)
+	/* A block with a transform before and after, not the root, nor a piece of a line; an element's, or a ::before's or ::after's. */
+	if (box->kind != LAYOUT_BLOCK || box->atomic || box->parent == NULL)
+		return 0;
+	if (box->replaced && box->first_child != NULL)
+		return 0;
+	if (box->pseudo == 0 && (box->node == NULL || !box->node_element))
 		return 0;
 	if (!(box->style->transform_set || box->style->transform_own != 0) || !(from->transform_set || from->transform_own != 0))
 		return 0;
@@ -4609,6 +4808,14 @@ box_transform_patchable(
 	moved.style = &style;
 	box_transform_place(&moved, &dx, &dy);
 	moved.y += dy;
+
+	/* A replaced box (an svg's picture drawn as a block) is taken only where it stands, at its size: one the transform only turns. */
+	if (box->replaced) {
+		if (dx != 0 || dy != 0 || moved.x != box->x || moved.y != box->y)
+			return 0;
+		if (moved.width != box->width || moved.height != box->height)
+			return 0;
+	}
 
 	/* Nothing inside placed apart from it (the boxes out of the flow it contains stay where they are when nothing inside moves). */
 	if (!box_transform_contained(box, dx == 0 && dy == 0, 0))
@@ -4864,6 +5071,8 @@ box_styles_paint_same(
 	if (style->text_fill_color != with->text_fill_color || style->text_fill_set != with->text_fill_set ||
 	    style->text_stroke_color != with->text_stroke_color || style->text_stroke_set != with->text_stroke_set)
 		return 0;
+	if (style->accent_color != with->accent_color || style->accent_set != with->accent_set)
+		return 0;
 	if (style->text_shadow_count != with->text_shadow_count || memcmp(style->text_shadows, with->text_shadows, sizeof(style->text_shadows)) != 0)
 		return 0;
 
@@ -4926,6 +5135,8 @@ box_patch_colors(
 	style->text_fill_set = from->text_fill_set;
 	style->text_stroke_color = from->text_stroke_color;
 	style->text_stroke_set = from->text_stroke_set;
+	style->accent_color = from->accent_color;
+	style->accent_set = from->accent_set;
 	memcpy(style->text_shadows, from->text_shadows, sizeof(style->text_shadows));
 	style->text_shadow_count = from->text_shadow_count;
 
@@ -6683,6 +6894,21 @@ box_relative_offset(
 {
 	/* Its containing block is its parent. */
 	box_relative_within(box, box->parent, dx, dy);
+}
+
+/*
+ * Tells how far below its parent's content box's top the layout put the top of a block that the final pass has placed: less
+ * the offsets that pass added to it (layout_absolute).
+ */
+layout_unit
+layout_placed_top(
+	const struct layout_box *box)
+{
+	layout_unit dx;
+	layout_unit dy;
+
+	box_relative_offset(box, &dx, &dy);
+	return box->y - box->parent->abs_y - dy - box->transform_dy;
 }
 
 /* Moves the fragments and decorations of a block's lines by the offsets of their relatively positioned inline boxes. */

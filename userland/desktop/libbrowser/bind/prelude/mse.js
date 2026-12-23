@@ -315,7 +315,7 @@
       text = String(type);
       if (text === '') throw new TypeError("Failed to execute 'addSourceBuffer' on 'MediaSource': The type provided is empty.");
       if (native.mediaType(text, 1) !== 2) throw mseDOM("Failed to execute 'addSourceBuffer' on 'MediaSource': The type provided ('" + text + "') is unsupported.", 'NotSupportedError');
-      if (this._sb._items.length >= MSE_BUFFERS_MAX) throw new g.QuotaExceededError("Failed to execute 'addSourceBuffer' on 'MediaSource': This MediaSource has reached the limit of SourceBuffer objects it can handle.");
+      if (this._sb._items.length >= MSE_BUFFERS_MAX) native.mseFull();
       if (this._state !== 'open') throw mseDOM("Failed to execute 'addSourceBuffer' on 'MediaSource': The MediaSource's readyState is not 'open'.", 'InvalidStateError');
       id = native.mseAdd(this._id, text);
       sb = new SourceBuffer(mseBufferToken, this, id);

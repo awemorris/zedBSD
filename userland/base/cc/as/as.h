@@ -154,6 +154,31 @@ int as_assemble(const char *source_name, const char *text, size_t length, const 
 int as_assemble_with_paths(const char *source_name, const char *text, size_t length, const struct zc_target *target, const char *const *include_dirs, size_t include_dir_count, struct zc_obj *obj, struct zc_diag *diag);
 
 /*
+ * The switches of the assembler: the options that name no file and no
+ * target, which the as program and the compiler driver (-Wa, and
+ * -Xassembler) both read.  All zero is the default.
+ */
+struct as_switches {
+	int warnings_suppressed;	/* -W or --no-warn, and no later --warn or --fatal-warnings */
+	int fatal_warnings;		/* --fatal-warnings, and no later --warn */
+	int verbose;			/* -v: write the version line, then assemble */
+	int identity;			/* --version: print the name, the version and the target, and stop */
+	int wants_64;			/* --64: the target must be x86_64 */
+};
+
+/*
+ * Reads one word of the command line as a switch: 1 when it is one, or 0
+ * when it is not, with switches unchanged.
+ */
+int as_read_switch(struct as_switches *switches, const char *word);
+
+/*
+ * Checks the switches against the target (NULL when none is known): 0, or -1
+ * after a diagnostic.
+ */
+int as_check_switches(const struct as_switches *switches, const struct zc_target *target, struct zc_diag *diag);
+
+/*
  * Token kinds of a statement's text.
  */
 enum as_token_kind {

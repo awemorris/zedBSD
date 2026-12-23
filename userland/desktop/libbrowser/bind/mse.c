@@ -54,6 +54,7 @@ static int mse_native_end(struct vm_realm *realm, vm_value this_value, const vm_
 static int mse_native_erase(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int mse_native_reset(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int mse_native_live(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int mse_native_full(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int mse_calls(struct vm_realm *realm, const struct bind_mse_calls **calls);
 static int mse_number_argument(struct vm_realm *realm, const vm_value *args, unsigned count, unsigned index, double *number);
 static int mse_id_argument(struct vm_realm *realm, const vm_value *args, unsigned count, unsigned index, uint32_t *id);
@@ -76,6 +77,7 @@ static const struct mse_native mse_natives[] = {
 	{ "mseErase", 4, mse_native_erase },
 	{ "mseReset", 3, mse_native_reset },
 	{ "mseLive", 4, mse_native_live },
+	{ "mseFull", 0, mse_native_full },
 };
 
 /*
@@ -737,4 +739,30 @@ mse_native_live(
 
 	/* Succeeded: the range is set or cleared. */
 	return 0;
+}
+
+/*
+ * mseFull(): throws the QuotaExceededError of a MediaSource that has as many
+ * SourceBuffers as it may.  The interface is made only when this is thrown,
+ * and a script cannot replace it.
+ */
+static int
+mse_native_full(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The exception, which names the method that refused. */
+	*result = VM_VALUE_UNDEFINED;
+	status = bind_throw_dom(realm, "QuotaExceededError",
+	    "Failed to execute 'addSourceBuffer' on 'MediaSource': This MediaSource has reached the limit of SourceBuffer objects it can handle.");
+	return status;
 }

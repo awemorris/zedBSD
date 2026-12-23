@@ -44,9 +44,11 @@ typedef char bits_builtins_are_in_a_row[(FE_BUILTIN_FFSLL - FE_BUILTIN_CLZ == 14
 /*
  * How an attribute name is treated once its underscores are stripped.
  *
- * The first six change the object or the type, unused marks the declaration
- * as meant to stay unused, deprecated makes each use of the name warn, the
- * next is read and has no effect on the code, and the last is refused.
+ * Most change the object or the type; unused marks the declaration as meant
+ * to stay unused, deprecated makes each use of the name warn, fallthrough
+ * and assume are statements, an ignored one is read and has no effect on the
+ * code, and an unsupported one is refused, since the program would not mean
+ * what it says without it.
  */
 enum attribute_kind {
 	ATTRIBUTE_PACKED,
@@ -67,6 +69,7 @@ enum attribute_kind {
 	ATTRIBUTE_SYSV_ABI,
 	ATTRIBUTE_REGPARM,
 	ATTRIBUTE_FALLTHROUGH,
+	ATTRIBUTE_ASSUME,
 	ATTRIBUTE_IGNORED,
 	ATTRIBUTE_UNSUPPORTED
 };
@@ -131,12 +134,15 @@ static const struct attribute_entry attribute_table[] = {
 	{ "noclone", ATTRIBUTE_IGNORED },
 	{ "no_stack_protector", ATTRIBUTE_IGNORED },
 	{ "fallthrough", ATTRIBUTE_FALLTHROUGH },
+	{ "assume", ATTRIBUTE_ASSUME },
 	{ "alias", ATTRIBUTE_ALIAS },
 	{ "constructor", ATTRIBUTE_CONSTRUCTOR },
 	{ "destructor", ATTRIBUTE_DESTRUCTOR },
 	{ "cleanup", ATTRIBUTE_UNSUPPORTED },
 	{ "vector_size", ATTRIBUTE_UNSUPPORTED },
-	{ "mode", ATTRIBUTE_UNSUPPORTED }
+	{ "mode", ATTRIBUTE_UNSUPPORTED },
+	/* musttail asks for a call that reuses the frame of its caller; no target makes one here, and an ordinary call in its place would let the stack grow where the program relies on it not to. */
+	{ "musttail", ATTRIBUTE_UNSUPPORTED }
 };
 
 /*
@@ -556,6 +562,7 @@ static void apply_priority(struct fe_ctx *ctx, const struct zc_loc *loc, const c
 static void apply_visibility(struct fe_ctx *ctx, const struct zc_loc *loc, const char *name, struct fe_attrs *attrs);
 static void apply_section(struct fe_ctx *ctx, const struct zc_loc *loc, const char *name, struct fe_attrs *attrs);
 static void apply_alias(struct fe_ctx *ctx, const struct zc_loc *loc, const char *name, struct fe_attrs *attrs);
+static void apply_assume(struct fe_ctx *ctx, const struct zc_loc *loc, const char *name, struct fe_attrs *attrs);
 static void apply_deprecated(struct fe_ctx *ctx, const char *name, struct fe_attrs *attrs);
 static int is_failed_operand(const struct fe_ctx *ctx, const struct fe_expr *expr);
 static int type_arguments(struct fe_ctx *ctx, struct fe_expr *call, int as_values);
@@ -1797,6 +1804,10 @@ fe_builtin_parse_named_attribute(
 		skip_attribute_arguments(ctx);
 		return 0;
 
+	case ATTRIBUTE_ASSUME:
+		apply_assume(ctx, &loc, shown, attrs);
+		break;
+
 	case ATTRIBUTE_IGNORED:
 		skip_attribute_arguments(ctx);
 		return 0;
@@ -2109,6 +2120,68 @@ apply_deprecated(
 	/* Succeeded: the reason is part of the warning. */
 	if (attrs->deprecated_message == NULL)
 		attrs->deprecated_message = text;
+}
+
+/*
+ * Reads assume(e): one conditional-expression with a scalar value, which the program
+ * promises is not zero where the statement stands.
+ *
+ * The expression is checked and dropped: it is never evaluated, whatever side
+ * effects it has, and nothing is derived from the promise, which is always
+ * allowed.  A mistake in it is reported and leaves the attribute without an
+ * effect.
+ *
+ * Procedure referenced: [GCC attribute documentation] assume (the statement
+ * attribute takes one expression, which is not evaluated).
+ */
+static void
+apply_assume(
+	struct fe_ctx *ctx,
+	const struct zc_loc *loc,
+	const char *name,
+	struct fe_attrs *attrs)
+{
+	struct fe_expr *expr;
+	const struct fe_token *token;
+	unsigned long errors_before;
+	int is_scalar;
+	int is_complex;
+
+	/* The attribute was written, so the statement it makes has a meaning even when its argument is wrong. */
+	attrs->assume = 1;
+
+	/* The expression is written in parentheses. */
+	token = fe_peek(&ctx->lexer, 0);
+	if (token->kind != FE_T_PUNCT || token->punct != FE_P_LPAREN) {
+		zc_error(ctx->diag, loc, "attribute '%s' takes one argument", name);
+		return;
+	}
+
+	fe_advance(&ctx->lexer);
+
+	/* Reads the expression and requires a value that can be compared with zero; the syntax-only mode has no typing. */
+	errors_before = ctx->diag->error_count;
+	expr = fe_parse_conditional(ctx);
+	if (ctx->options->syntax_only == 0) {
+		expr = fe_sema_full_expr(ctx, expr);
+		expr = fe_sema_rvalue(ctx, expr);
+		is_scalar = fe_type_is_scalar(expr->type);
+		is_complex = fe_type_is_complex(expr->type);
+		if (is_scalar == 0 && is_complex == 0 && ctx->diag->error_count == errors_before)
+			zc_error(ctx->diag, &expr->loc, "the argument of attribute '%s' is not a scalar", name);
+	}
+
+	/* The closing parenthesis ends the argument; when the expression was wrong the rest of it is read past without another word. */
+	token = fe_peek(&ctx->lexer, 0);
+	if (token->kind != FE_T_PUNCT || token->punct != FE_P_RPAREN) {
+		if (ctx->diag->error_count == errors_before)
+			zc_error(ctx->diag, &token->loc, "attribute '%s' takes one argument", name);
+
+		skip_balanced(ctx, 1);
+		return;
+	}
+
+	fe_advance(&ctx->lexer);
 }
 
 /*

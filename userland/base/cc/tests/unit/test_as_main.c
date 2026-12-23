@@ -835,6 +835,40 @@ test_main_error_status_1_no_output(void)
 	CHECK(has_message(&result, "error:"));
 	zc_buf_free(&result.messages);
 	check_still_stale("err.o");
+
+	/* --no-warn is -W, and leaves an earlier --fatal-warnings nothing to count. */
+	words[0] = "--no-warn";
+	run_as(words, 4, NULL, &result);
+	CHECK_I64(result.status, 0);
+	CHECK_U64(result.messages.length, 0);
+	zc_buf_free(&result.messages);
+	words[0] = "--fatal-warnings";
+	words[4] = "--no-warn";
+	run_as(words, 5, NULL, &result);
+	CHECK_I64(result.status, 0);
+	CHECK_U64(result.messages.length, 0);
+	zc_buf_free(&result.messages);
+
+	/* --warn goes back to plain warnings, after either of the two. */
+	words[4] = "--warn";
+	run_as(words, 5, NULL, &result);
+	CHECK_I64(result.status, 0);
+	CHECK(has_message(&result, "warning:"));
+	zc_buf_free(&result.messages);
+	words[0] = "-W";
+	run_as(words, 5, NULL, &result);
+	CHECK_I64(result.status, 0);
+	CHECK(has_message(&result, "warning:"));
+	zc_buf_free(&result.messages);
+
+	/* --fatal-warnings after -W counts the warnings again. */
+	work_write("err.o", STALE_TEXT);
+	words[4] = "--fatal-warnings";
+	run_as(words, 5, NULL, &result);
+	CHECK_I64(result.status, 1);
+	CHECK(has_message(&result, "error:"));
+	zc_buf_free(&result.messages);
+	check_still_stale("err.o");
 }
 
 /* Checks main target option. */
@@ -895,14 +929,15 @@ test_main_target_option(void)
 	CHECK_I64(result.status, 0);
 	zc_buf_free(&result.messages);
 
-	/* -g and --64 are accepted and change nothing for x86_64. */
+	/* -g, --64 and --noexecstack are accepted and change nothing for x86_64. */
 	words[0] = "--target=x86_64";
 	words[1] = "-g";
 	words[2] = "--64";
 	words[3] = "-o";
 	words[4] = output_five;
 	words[5] = input_path;
-	run_as(words, 6, NULL, &result);
+	words[6] = "--noexecstack";
+	run_as(words, 7, NULL, &result);
 	CHECK_I64(result.status, 0);
 	CHECK_U64(result.messages.length, 0);
 	zc_buf_free(&result.messages);

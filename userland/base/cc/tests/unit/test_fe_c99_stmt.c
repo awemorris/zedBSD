@@ -198,9 +198,9 @@ find_symbol(
  * Checks declarations mixed with statements.
  *
  * Values referenced: [C99] 6.8.2 (a block item is a declaration or a
- * statement, in any order), 6.8.1 (a label is followed by a statement, so a
- * declaration after a label is an error), 6.2.1 (a name is visible from the
- * end of its declarator).
+ * statement, in any order), 6.2.1 (a name is visible from the end of its
+ * declarator); [C23] 6.8.3p1 (a label is a block item, so a declaration may
+ * follow it, which the earlier editions have as an extension).
  */
 static void
 test_mixed_declarations(void)
@@ -217,9 +217,22 @@ test_mixed_declarations(void)
 	CHECK_U64(errors, 1);
 	CHECK_I64(found, 1);
 
-	/* A declaration after a label has no statement to label. */
-	CHECK_U64(count_errors("int f(void) { L: int x = 1; return x; }\n", FE_STD_C99), 1);
-	CHECK_U64(count_errors("int f(void) { L: int x = 1; return x; }\n", FE_STD_C17), 1);
+	/* A declaration after a label of a block is an extension; where one statement has to follow the label it stays an error. */
+	CHECK_U64(count_errors("int f(void) { L: int x = 1; return x; }\n", FE_STD_C99), 0);
+	CHECK_U64(count_errors("int f(void) { L: int x = 1; return x; }\n", FE_STD_C17), 0);
+	CHECK_U64(count_errors("int f(int a) { if (a) L: int x = 1; return a; }\n", FE_STD_C89), 1);
+	CHECK_U64(count_errors("int f(int a) { if (a) L: int x = 1; return a; }\n", FE_STD_C17), 1);
+
+	/* In C90 it opens the declarations again, but a statement after the label closes them. */
+	CHECK_U64(count_errors("int f(int a) { a++; L: int x = 1; int y = 2; return x + y; }\n", FE_STD_C89), 0);
+	CHECK_U64(count_errors("int f(int a) { switch (a) { case 1: case 2: int x; x = a; return x; default: int y = 3; return y; } }\n", FE_STD_C89), 0);
+	CHECK_U64(count_errors("int f(int a) { L: ; int x = 1; return x; }\n", FE_STD_C89), 1);
+	CHECK_U64(count_errors("int f(int a) { L: int x = 1; a++; int y = 2; return x + y; }\n", FE_STD_C89), 1);
+
+	/* A label may be the last item of a block. */
+	CHECK_U64(count_errors("void f(int a) { if (a) goto L; a++; L: }\n", FE_STD_C89), 0);
+	CHECK_U64(count_errors("void f(int a) { switch (a) { case 1: a++; default: } }\n", FE_STD_C17), 0);
+	CHECK_U64(count_errors("void f(int a) { if (a) L: }\n", FE_STD_C17), 1);
 
 	/* A label before a statement is fine, and a declaration may follow it. */
 	CHECK_U64(count_errors("int f(void) { L: ; int x = 1; return x; }\n", FE_STD_C99), 0);
@@ -260,6 +273,21 @@ test_mixed_declarations_run(void)
 	status = run_program("int main(void) { int r = 0; goto L; r = 1; L: r += 2; switch (r) { case 1: r = 5; break; case 2: r += 40; break; default: r = 0; } int z = r; return z; }\n", FE_STD_C99, &exit_status);
 	CHECK_I64(status, 0);
 	CHECK_I64(exit_status, 42);
+
+	/* The operand of an assumption is not evaluated: n stays 7. */
+	status = run_program("int main(void) { int n = 7; __attribute__((assume(n++))); __attribute__((assume((n += 5, 1)))); return n; }\n", FE_STD_C17, &exit_status);
+	CHECK_I64(status, 0);
+	CHECK_I64(exit_status, 7);
+
+	/* Declarations after case labels: r = 2 takes case 2, where y = 2 + 3 = 5 and z = 5 * 8 = 40. */
+	status = run_program("int main(void) { int r = 2; switch (r) { case 1: int x = 9; return x; case 2: int y = r + 3; int z = y * 8; return z + r; default: } return 0; }\n", FE_STD_C89, &exit_status);
+	CHECK_I64(status, 0);
+	CHECK_I64(exit_status, 42);
+
+	/* A goto back to a label before a declaration sets the object again: x is 1 each time, and n counts to 3. */
+	status = run_program("int main(void) { int n = 0; again: int x = 0; x++; n++; if (n < 3) goto again; return n * 10 + x; }\n", FE_STD_C17, &exit_status);
+	CHECK_I64(status, 0);
+	CHECK_I64(exit_status, 31);
 
 	/* A block inside the function: x = 12, y = 13, and x = 13 after the block. */
 	status = run_program("int main(void) { int x = 4; { x = x * 3; int y = x + 1; x = y; } return x; }\n", FE_STD_C99, &exit_status);
@@ -368,8 +396,8 @@ test_for_declaration_storage_errors(void)
 		{"void f(void) { for (enum { A } i = A; ;) ; }\n", 1},
 		{"void f(void) { for (int i = 0, g(void); ;) ; }\n", 1},
 		{"void f(void) { for (static int i = 0, j = 1; ;) ; }\n", 1},
-		/* A declaration that declares nothing is refused by the declaration itself, once. */
-		{"void f(void) { for (int; ;) ; }\n", 1}
+		/* A declaration that declares nothing is a warning of the declaration itself, as an empty clause. */
+		{"void f(void) { for (int; ;) ; }\n", 0}
 	};
 	unsigned index;
 
