@@ -339,6 +339,7 @@ static int collection_read_item(struct vm_realm *realm, struct collection_state 
 static int collection_table_html(const struct dom_node *node, int tag);
 static int collection_section_rank(const struct dom_node *node);
 static struct dom_node *collection_table_next(struct collection_state *state, struct dom_node *node);
+static struct dom_node *collection_table_previous(struct collection_state *state, struct dom_node *node);
 static int collection_table_get(struct vm_realm *realm, vm_value receiver, enum collection_kind kind, vm_value *result);
 static int collection_radio(enum collection_kind kind);
 static int collection_node_list(enum collection_kind kind);
@@ -1254,7 +1255,7 @@ collection_next(
 /*
  * Steps back through the members' candidates in the reverse of the order
  * collection_next visits them, from the last one when node is NULL; only the
- * kinds collection_cached remembers, except table rows, are walked this way.
+ * kinds collection_cached remembers are walked this way.
  * The root a form's lists start at is never one of their members (it has no
  * parent to be owned through, and it is not connected), so it is not visited.
  */
@@ -1265,6 +1266,14 @@ collection_previous(
 {
 	struct dom_node *root;
 	struct dom_node *owner;
+
+	/* Table rows step back through their groups' order. */
+	if (state->kind == COLLECTION_TABLE_ROWS) {
+		node = collection_table_previous(state, node);
+
+		/* Succeeded: the pure native walker reports the previous current row or exhaustion. */
+		return node;
+	}
 
 	/* Children, child nodes and the table, section and row lists visit only the root's direct children. */
 	root = collection_root(state);
@@ -1562,7 +1571,6 @@ collection_index(
 	uint32_t position;
 	uint32_t distance;
 	int backward;
-	int reverse;
 	int cached;
 	int matches;
 
@@ -1579,9 +1587,6 @@ collection_index(
 	if (cached && (state->cache_valid & COLLECTION_CACHE_LENGTH) != 0 && index >= state->cache_length)
 		return NULL;
 
-	/* Table rows follow their groups' order, which collection_previous does not walk back: they count forward only. */
-	reverse = cached && state->kind != COLLECTION_TABLE_ROWS;
-
 	/* Count from the nearest known point: the start, the remembered member in either direction, or the end. */
 	from = NULL;
 	position = 0;
@@ -1594,14 +1599,14 @@ collection_index(
 			from = state->cache_node;
 			position = state->cache_index;
 			distance = index - state->cache_index;
-		} else if (reverse && state->cache_index - index < distance) {
+		} else if (cached && state->cache_index - index < distance) {
 			from = state->cache_node;
 			position = state->cache_index;
 			distance = state->cache_index - index;
 			backward = 1;
 		}
 	}
-	if (reverse && (state->cache_valid & COLLECTION_CACHE_LENGTH) != 0 && state->cache_length - index < distance) {
+	if (cached && (state->cache_valid & COLLECTION_CACHE_LENGTH) != 0 && state->cache_length - index < distance) {
 		from = NULL;
 		position = state->cache_length;
 		backward = 1;
@@ -3112,6 +3117,84 @@ collection_table_next(
 	}
 
 	/* Succeeded: all header, body/direct and footer rows in this current table are exhausted. */
+	return NULL;
+}
+
+/* Walks eligible direct rows back from the footer group to the header group, the reverse of collection_table_next. */
+static struct dom_node *
+collection_table_previous(
+	struct collection_state *state,
+	struct dom_node *node)
+{
+	struct dom_node *root;
+	struct dom_node *child;
+	struct dom_node *row;
+	struct dom_node *parent;
+	int rank;
+	int section;
+	int actual;
+
+	/* The first observation begins at the table's current last child in the footer group. */
+	root = state->root;
+	child = root->last_child;
+	rank = 3;
+
+	/* A following eligible row fixes the current group and the previous direct table child. */
+	if (node != NULL) {
+		parent = node->parent;
+		if (parent == root) {
+			/* Direct table rows share the middle group's actual table-child order. */
+			rank = 2;
+			child = node->previous;
+		} else {
+			/* Earlier direct rows in this section follow the previous eligible section in reverse. */
+			for (row = node->previous;
+			     row != NULL;
+			     row = row->previous) {
+				actual = collection_table_html(row, DOM_TAG_TR);
+				if (actual)
+					return row;
+			}
+
+			/* A parent that is no longer a section yields no group, so the caller counts from the start. */
+			rank = collection_section_rank(parent);
+			child = parent->previous;
+		}
+	}
+
+	/* Each group scans only direct table children from the last; nested or wrapped rows never participate. */
+	for (;
+	     rank >= 1;
+	     rank--) {
+		/* In-group table child order interleaves direct tr and tbody rows only for the middle group. */
+		while (child != NULL) {
+			if (rank == 2) {
+				actual = collection_table_html(child, DOM_TAG_TR);
+				if (actual)
+					return child;
+			}
+
+			/* A matching actual section contributes only its direct actual tr children, last first. */
+			section = collection_section_rank(child);
+			if (section == rank) {
+				for (row = child->last_child;
+				     row != NULL;
+				     row = row->previous) {
+					actual = collection_table_html(row, DOM_TAG_TR);
+					if (actual)
+						return row;
+				}
+			}
+
+			/* Empty sections, non-elements and unrelated children consume no row index. */
+			child = child->previous;
+		}
+
+		/* The previous group restarts from the current table child list's last child. */
+		child = root->last_child;
+	}
+
+	/* Succeeded: all footer, body/direct and header rows before the given one are exhausted. */
 	return NULL;
 }
 
