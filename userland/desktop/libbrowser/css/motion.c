@@ -2866,7 +2866,8 @@ static uint32_t
 motion_scale_kept(
 	uint32_t entry,
 	float ratio,
-	uint32_t near)
+	uint32_t near,
+	struct css_calc_holder *holder)
 {
 	struct css_calc_kept calc;
 	struct css_calc_kept other;
@@ -2882,11 +2883,11 @@ motion_scale_kept(
 			motion_snap(&calc.px[index], other.px[index]);
 		if (calc.nested[index] == 0)
 			continue;
-		calc.nested[index] = motion_scale_kept(calc.nested[index], ratio, same ? other.nested[index] : 0);
+		calc.nested[index] = motion_scale_kept(calc.nested[index], ratio, same ? other.nested[index] : 0, holder);
 		if (calc.nested[index] == 0)
 			return 0;
 	}
-	return css_calc_keep(&calc);
+	return css_calc_keep(&calc, holder);
 }
 
 /*
@@ -2897,16 +2898,17 @@ static void
 motion_scale_length(
 	struct css_length *length,
 	float ratio,
-	const struct css_length *near)
+	const struct css_length *near,
+	struct css_calc_holder *holder)
 {
 	uint32_t entry;
 
 	if (length->unit == CSS_UNIT_CALC || length->unit == CSS_UNIT_CALC_MIX) {
 		entry = motion_scale_kept((uint32_t)length->value, ratio,
-		    near != NULL && near->unit == length->unit ? (uint32_t)near->value : 0U);
+		    near != NULL && near->unit == length->unit ? (uint32_t)near->value : 0U, holder);
 		if (entry == 0)
 			return;
-		/* The entry's number is exact in a float: the table has fewer than 65536 entries. */
+		/* The entry's number is exact in a float: it is below 2^24. */
 		length->value = (float)entry;
 		if (length->unit == CSS_UNIT_CALC)
 			length->offset = css_calc_kept_at(entry, 0.0f);
@@ -2989,7 +2991,8 @@ motion_scale(
 	int channel,
 	struct motion_value *value,
 	float ratio,
-	const struct motion_value *near)
+	const struct motion_value *near,
+	struct css_calc_holder *holder)
 {
 	const struct css_transform_op *other;
 	const struct css_track *near_track;
@@ -3009,8 +3012,8 @@ motion_scale(
 			other = near != NULL && near->count == value->count && near->ops[index].kind == ops[index].kind ? &near->ops[index] : NULL;
 			switch (ops[index].kind) {
 			case CSS_TRANSFORM_TRANSLATE:
-				motion_scale_length(&ops[index].length[0], ratio, other != NULL ? &other->length[0] : NULL);
-				motion_scale_length(&ops[index].length[1], ratio, other != NULL ? &other->length[1] : NULL);
+				motion_scale_length(&ops[index].length[0], ratio, other != NULL ? &other->length[0] : NULL, holder);
+				motion_scale_length(&ops[index].length[1], ratio, other != NULL ? &other->length[1] : NULL, holder);
 				ops[index].number[0] *= ratio;
 				if (other != NULL)
 					motion_snap(&ops[index].number[0], other->number[0]);
@@ -3040,8 +3043,8 @@ motion_scale(
 		value->ops = ops;
 		break;
 	case CSS_MOTION_TRANSLATE:
-		motion_scale_length(&value->translate[0], ratio, near != NULL ? &near->translate[0] : NULL);
-		motion_scale_length(&value->translate[1], ratio, near != NULL ? &near->translate[1] : NULL);
+		motion_scale_length(&value->translate[0], ratio, near != NULL ? &near->translate[0] : NULL, holder);
+		motion_scale_length(&value->translate[1], ratio, near != NULL ? &near->translate[1] : NULL, holder);
 		value->translate_z *= ratio;
 		if (near != NULL)
 			motion_snap(&value->translate_z, near->translate_z);
@@ -3056,9 +3059,9 @@ motion_scale(
 		memcpy(tracks, value->tracks, (size_t)value->track_count * sizeof(*tracks));
 		for (index = 0; index < value->track_count; index++) {
 			near_track = near != NULL && near->track_count == value->track_count ? &near->tracks[index] : NULL;
-			motion_scale_length(&tracks[index].size, ratio, near_track != NULL ? &near_track->size : NULL);
-			motion_scale_length(&tracks[index].minimum, ratio, near_track != NULL ? &near_track->minimum : NULL);
-			motion_scale_length(&tracks[index].computed_maximum, ratio, near_track != NULL ? &near_track->computed_maximum : NULL);
+			motion_scale_length(&tracks[index].size, ratio, near_track != NULL ? &near_track->size : NULL, holder);
+			motion_scale_length(&tracks[index].minimum, ratio, near_track != NULL ? &near_track->minimum : NULL, holder);
+			motion_scale_length(&tracks[index].computed_maximum, ratio, near_track != NULL ? &near_track->computed_maximum : NULL, holder);
 		}
 		free((void *)value->tracks);
 		value->tracks = tracks;
@@ -3076,7 +3079,7 @@ motion_scale(
 		}
 		if (motion_field_edges(channel) > 0) {
 			for (index = 0; !value->keyword && index < motion_field_edges(channel); index++)
-				motion_scale_length(&value->edges[index], ratio, near != NULL && !near->keyword ? &near->edges[index] : NULL);
+				motion_scale_length(&value->edges[index], ratio, near != NULL && !near->keyword ? &near->edges[index] : NULL, holder);
 			break;
 		}
 		if (channel >= MOTION_FIELD_FIRST) {
@@ -3087,7 +3090,7 @@ motion_scale(
 			}
 			break;
 		}
-		motion_scale_length(&value->length, ratio, near != NULL ? &near->length : NULL);
+		motion_scale_length(&value->length, ratio, near != NULL ? &near->length : NULL, holder);
 		break;
 	}
 	return 0;
@@ -3125,7 +3128,8 @@ static void
 motion_rezoom(
 	struct motion_record *record,
 	const struct css_style *style,
-	float ratio)
+	float ratio,
+	struct css_calc_holder *holder)
 {
 	struct motion_channel *channel;
 	struct motion_value base;
@@ -3139,11 +3143,11 @@ motion_rezoom(
 			continue;
 		motion_get(style, kind, &base);
 		motion_target(style, kind, &base);
-		error = motion_scale(kind, &channel->last, ratio, &base);
+		error = motion_scale(kind, &channel->last, ratio, &base, holder);
 		if (error == 0 && channel->run != NULL)
-			error = motion_scale(kind, &channel->run->from, ratio, NULL);
+			error = motion_scale(kind, &channel->run->from, ratio, NULL, holder);
 		if (error == 0 && channel->run != NULL)
-			error = motion_scale(kind, &channel->run->to, ratio, &base);
+			error = motion_scale(kind, &channel->run->to, ratio, &base, holder);
 	}
 	if (error == 0)
 		return;
@@ -3310,7 +3314,7 @@ css_motions_apply(
 
 	/* A new zoom of the document scales the values first: one only scaled is no change of it, one changed with it is. */
 	if (record->channel != NULL && record->zoom > 0.0f && style->zoom_base > 0.0f && record->zoom != style->zoom_base)
-		motion_rezoom(record, style, style->zoom_base / record->zoom);
+		motion_rezoom(record, style, style->zoom_base / record->zoom, &motions->calc_holder);
 	idle = record->channel != NULL;
 	for (kind = 0; record->channel != NULL && kind < MOTION_CHANNELS_ALL; kind++) {
 		if (kind == MOTION_DISPLAY) {

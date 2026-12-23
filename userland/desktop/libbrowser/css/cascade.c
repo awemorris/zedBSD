@@ -10566,7 +10566,7 @@ cascade_calc_keep(
 		if (calc->sums[index].nested == NULL)
 			continue;
 
-		/* A nested calculation with a percentage is kept first, so that its number is the lesser. */
+		/* A nested calculation with a percentage is kept first; the entry it gives is then nested by this one. */
 		has_percent = cascade_calc_nested_percent(calc->sums[index].nested);
 		if (has_percent) {
 			nested = cascade_calc_keep(engine, calc->sums[index].nested, font_size, 0);
