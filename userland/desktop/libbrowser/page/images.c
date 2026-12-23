@@ -2439,10 +2439,8 @@ images_free(
 	free(image);
 }
 
-/* How many drawings of a vector picture are kept, and the largest one (in pixels on a side, and in all). */
+/* How many drawings of a vector picture are kept (page_svg_render bounds the pixels of each). */
 #define IMAGES_VARIANTS		8U
-#define IMAGES_VARIANT_SIDE	4096
-#define IMAGES_VARIANT_PIXELS	(2 * 1024 * 1024)
 
 /*
  * Gives the inline svg pictures styled by one engine another one (the first
@@ -2705,9 +2703,7 @@ page_image_variant(
 
 	page = context;
 	image = NULL;
-	if (width < 1 || height < 1 || width > IMAGES_VARIANT_SIDE || height > IMAGES_VARIANT_SIDE ||
-	    (long)width * (long)height > IMAGES_VARIANT_PIXELS ||
-	    (width == base->width && height == base->height)) {
+	if (width < 1 || height < 1 || (width == base->width && height == base->height)) {
 		if (base->pixels == NULL && base->vector)
 			image = images_of_bitmap(page, base);
 		if (image != NULL)

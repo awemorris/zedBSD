@@ -72,6 +72,13 @@
 /* The largest side of the bitmap, in pixels (a larger viewBox is scaled down). */
 #define SVG_SIDE_MAX		512
 
+/*
+ * The longest side, and the most pixels, of the bitmap of a picture drawn at the size it is shown at: one shown larger
+ * is drawn smaller, keeping its ratio, and stretched where it is shown.  Drawing takes sixteen bytes a pixel, the bitmap four.
+ */
+#define SVG_SHOWN_SIDE_MAX	16384.0f
+#define SVG_SHOWN_PIXELS_MAX	(2.0f * 1024.0f * 1024.0f)
+
 /* The size of an svg without width, height and viewBox (CSS's default object size). */
 #define SVG_DEFAULT_WIDTH	300.0f
 #define SVG_DEFAULT_HEIGHT	150.0f
@@ -105,6 +112,9 @@
 
 /* The most pixels of layers one picture allocates, summed over all of them. */
 #define SVG_LAYER_PIXELS_MAX	(1UL << 28)
+
+/* The most layers let go that are kept, clean, for the next ones (a clip takes two at a time). */
+#define SVG_SPARES		2
 
 /* The most opacity layers drawn at once; a deeper one fades its paints instead. */
 #define SVG_FADE_DEPTH		4
@@ -279,6 +289,10 @@ struct svg_run {
 	unsigned long layer_pixels;
 	/* The opacity layers being drawn. */
 	int fades;
+	/* The pixels (all transparent) and the coverage rows of layers let go: the layers of a picture are all of its size. */
+	float *spare_pixels[SVG_SPARES];
+	float *spare_coverage[SVG_SPARES];
+	int spare_count;
 	/* What styles the SVG elements: the page's engine, the root's own style and the root (all NULL when the picture has none). */
 	struct css_engine *css;
 	const struct css_style *root_style;
@@ -471,6 +485,7 @@ static int svg_same_name(const struct vm_string *string, const char *name);
 static int svg_number(const char **cursor, float *value);
 static int svg_lone_number(const char **cursor, float *value);
 static int svg_side(float side);
+static float svg_shown_shrink(float width, float height);
 static void svg_skip(const char **cursor);
 static float svg_length(const char *text, float font_size, int *valid);
 static int svg_unit_size(const char **cursor, float font_size, float *size);
@@ -553,7 +568,7 @@ static void svg_style_start(const struct dom_element *svg, const struct page_svg
 static void svg_coverage_row(void *context, int row, int left, int right, const float *coverage);
 static int svg_scan(int width, int height, float *coverage, const struct svg_shape *shape, enum svg_rule rule, void (*emit)(void *context, int row, int left, int right, const float *coverage), void *context);
 static int svg_edge_order(const void *a, const void *b);
-static int svg_size(const struct dom_element *svg, int out_width, int out_height, int stretch, const struct page_svg_paint *paint, struct svg_frame *frame);
+static int svg_size(const struct dom_element *svg, int out_width, int out_height, int stretch, int bounded, const struct page_svg_paint *paint, struct svg_frame *frame);
 static int svg_visit(struct svg_run *run);
 static int svg_layers_allowed(const struct svg_canvas *canvas, int count);
 static int svg_use_circular(const struct svg_run *run, const struct dom_element *use, const struct dom_element *target);
@@ -627,7 +642,7 @@ page_svg_measure_at(
 	struct svg_frame frame;
 	int error;
 
-	error = svg_size(svg, out_width, out_height, 0, paint, &frame);
+	error = svg_size(svg, out_width, out_height, 0, 1, paint, &frame);
 	if (error != 0)
 		return error;
 	memset(bitmap, 0, sizeof(*bitmap));
@@ -682,6 +697,8 @@ page_svg_hit(
  * Works out an svg's size and its transform from the viewBox to the bitmap:
  * out_width and out_height (not 0) are the size it is shown at, or the
  * attributes' and the viewBox's give it (page_svg_render, svg_render).
+ * bounded is for a bitmap: one shown larger than a bitmap may be is drawn
+ * smaller (svg_shown_shrink); a hit test and a recording have no pixels.
  *
  * Returns 0, or EINVAL for an svg with no area.
  */
@@ -691,6 +708,7 @@ svg_size(
 	int out_width,
 	int out_height,
 	int stretch,
+	int bounded,
 	const struct page_svg_paint *paint,
 	struct svg_frame *frame)
 {
@@ -839,9 +857,11 @@ svg_size(
 		shrink = (float)SVG_SIDE_MAX / width;
 	if (out_width <= 0 && height * shrink > (float)SVG_SIDE_MAX)
 		shrink = (float)SVG_SIDE_MAX / height;
+	if (bounded && out_width > 0 && out_height > 0)
+		shrink = svg_shown_shrink(width, height);
 
 	/* A picture its attributes size, drawn smaller than that, keeps that size as its natural one (a sprite's offsets are in it). */
-	if (shrink < 1.0f && !natural_set && has_width && has_height) {
+	if (out_width <= 0 && shrink < 1.0f && !natural_set && has_width && has_height) {
 		natural_set = 1;
 		natural_width = svg_side(width);
 		natural_height = svg_side(height);
@@ -1013,7 +1033,7 @@ svg_render(
 	float root_opacity;
 
 	/* The size and the transform. */
-	error = svg_size(svg, out_width, out_height, stretch, paint, &frame);
+	error = svg_size(svg, out_width, out_height, stretch, hit == NULL, paint, &frame);
 	if (error != 0)
 		return error;
 	pixel_width = frame.pixel_width;
@@ -1075,6 +1095,11 @@ svg_render(
 	error = root_opacity > 0.0f || hit != NULL ? svg_walk(&canvas, &svg->node, &matrix, &style, 0) : 0;
 	free(run.scratch);
 	run.scratch = NULL;
+	while (run.spare_count > 0) {
+		run.spare_count--;
+		free(run.spare_pixels[run.spare_count]);
+		free(run.spare_coverage[run.spare_count]);
+	}
 	if (hit != NULL) {
 		hit->hit = run.hit;
 		return error;
@@ -2924,6 +2949,24 @@ svg_number(
 	*value = (float)parsed;
 	*cursor = scan;
 	return 1;
+}
+
+/* What a picture's sides are scaled by to be drawn within the bounds of a bitmap (1: they are within them). */
+static float
+svg_shown_shrink(
+	float width,
+	float height)
+{
+	float shrink;
+
+	shrink = 1.0f;
+	if (width > SVG_SHOWN_SIDE_MAX)
+		shrink = SVG_SHOWN_SIDE_MAX / width;
+	if (height * shrink > SVG_SHOWN_SIDE_MAX)
+		shrink = SVG_SHOWN_SIDE_MAX / height;
+	if (width * shrink * (height * shrink) > SVG_SHOWN_PIXELS_MAX)
+		shrink = sqrtf(SVG_SHOWN_PIXELS_MAX / width / height);
+	return shrink;
 }
 
 /* A side in whole pixels: 0 for one not above zero or not a number, the largest int for one an int cannot hold. */
@@ -6253,6 +6296,12 @@ svg_cpu_apart(
 	canvas->bottom = 0;
 	canvas->left = model->width;
 	canvas->right = 0;
+	if (canvas->run->spare_count > 0) {
+		canvas->run->spare_count--;
+		canvas->pixels = canvas->run->spare_pixels[canvas->run->spare_count];
+		canvas->coverage = canvas->run->spare_coverage[canvas->run->spare_count];
+		return 0;
+	}
 	canvas->pixels = calloc((size_t)model->width * (size_t)model->height * 4U, sizeof(float));
 	canvas->coverage = calloc((size_t)model->width + 2U, sizeof(float));
 	if (canvas->pixels == NULL || canvas->coverage == NULL) {
@@ -6263,13 +6312,26 @@ svg_cpu_apart(
 	return 0;
 }
 
-/* The CPU sink's drop: lets a layer's pixels go. */
+/* The CPU sink's drop: lets a layer's pixels go, kept for the next layer (with what was drawn cleared) when there is room. */
 static void
 svg_cpu_drop(
 	struct svg_canvas *layer)
 {
-	free(layer->pixels);
-	free(layer->coverage);
+	struct svg_run *run;
+	int row;
+
+	run = layer->run;
+	if (layer->pixels != NULL && run->spare_count < SVG_SPARES) {
+		for (row = layer->top; row < layer->bottom; row++)
+			memset(&layer->pixels[((size_t)row * (size_t)layer->width + (size_t)layer->left) * 4U], 0,
+			    (size_t)(layer->right - layer->left) * 4U * sizeof(float));
+		run->spare_pixels[run->spare_count] = layer->pixels;
+		run->spare_coverage[run->spare_count] = layer->coverage;
+		run->spare_count++;
+	} else {
+		free(layer->pixels);
+		free(layer->coverage);
+	}
 	layer->pixels = NULL;
 	layer->coverage = NULL;
 }
@@ -6663,7 +6725,7 @@ page_svg_record(
 	int error;
 
 	*picture = NULL;
-	error = svg_size(svg, width, height, 0, paint, &frame);
+	error = svg_size(svg, width, height, 0, 0, paint, &frame);
 	if (error != 0)
 		return error;
 	svg_view_width = frame.view_width;
