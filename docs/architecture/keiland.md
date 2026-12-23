@@ -251,10 +251,14 @@ The calls by type (`KL_VERSION` 123) never wait and never cut; the contract is
 the comment in [keiland_window.h](../../include/libc/keiland/keiland_window.h):
 
 - `kl_window_copy_items` makes items of a type the clipboard and returns
-  whether it did; a copy that fails leaves the last one. Only `text/plain`
-  is offered. `KL_COPY_SECRET` asks the clipboard's history not to keep the
-  copy, where the system can be asked: the Windows layer does; Wayland has no
-  way to, and the Android layer does not yet.
+  whether it did; a copy that fails leaves the last one (on Windows, a failure
+  after the clipboard was emptied leaves it empty). Only `text/plain` is
+  offered. `KL_COPY_SECRET` asks the clipboard's history not to keep the
+  copy, where the system can be asked: on Wayland the source also offers the
+  password managers' type `x-kde-passwordManagerHint` (whose data is the word
+  `secret`, never the text), which Keiland's history honours and other
+  compositors pass over; the Windows layer marks the copy, and fails it where
+  it cannot; the Android layer does not ask yet.
 - `kl_window_paste_start` gives the paste a number. Its end is a
   `KL_WINDOW_PASTE` input (the number and 0 or an `errno` value) that a later
   dispatch queues, never the call itself, and that is kept until the input
@@ -272,9 +276,10 @@ How each system carries them out:
 - **Wayland** (zedBSD and both kinds of Wayland compositor): data offers and
   pipes that do not block, read and written from the dispatch, at most 1 MiB
   of a paste per dispatch. A program that reads the window's copy slowly does
-  not stop the window either: what it does not take at once is copied and
-  written later, and given up after ten seconds (at most eight such copies on
-  their way).
+  not stop the window either: what it does not take at once is written later
+  from a copy. It is given up after ten seconds in which the reader takes
+  none, and at last after a time that grows with its size. At most eight such
+  copies are on their way; a ninth reader is sent nothing.
 - **Windows**: one worker thread for the process reads the clipboard, since
   the owner may make the data only when asked; reads wait their turn in the
   order asked. The primary selection is the

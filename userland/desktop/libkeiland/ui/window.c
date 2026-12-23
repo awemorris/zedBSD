@@ -651,7 +651,7 @@ kl_window_dispatch_fds(
 		return -1;
 
 	/* The pastes and the texts sent move on; a paste that ended queues its input. */
-	keiui_clipboard_step(window, &descriptors[used], carried);
+	keiui_clipboard_step(window);
 
 	/* Succeeded: the events so far have run. */
 	return 0;

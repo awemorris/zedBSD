@@ -89,6 +89,7 @@ static void clipboard_job_unqueue(struct keiui_win32_paste_job *job);
 static DWORD WINAPI clipboard_work(LPVOID unused);
 static void clipboard_job_read(struct keiui_win32_paste_job *job);
 static void clipboard_job_convert(struct keiui_win32_paste_job *job, const uint16_t *units, size_t count);
+static int clipboard_job_done(const struct keiui_win32_paste_job *job);
 static int clipboard_job_take(struct keiui_win32_paste *paste);
 static void clipboard_job_abandon(struct keiui_win32_paste *paste);
 
@@ -153,7 +154,9 @@ kl_window_can_paste(
 /*
  * Puts items on the clipboard and tells whether it did (KL_VERSION 123):
  * the first "text/plain" item, as CF_UNICODETEXT; the others are left out.
- * KL_COPY_SECRET also asks the clipboard's history not to keep it.
+ * KL_COPY_SECRET also asks the clipboard's history not to keep it; where the
+ * mark cannot be made the copy fails, so that a secret is never put without
+ * it.
  *
  * Returns 0, EINVAL, ENOMEM, ENOTSUP without a text item, EBUSY when
  * another program holds the clipboard, or EIO.
@@ -221,23 +224,38 @@ kl_window_copy_items(
 		return error;
 	}
 
+	/* A secret's mark, had before the clipboard is emptied, so that a failure leaves the last copy. */
+	format = 0U;
+	marker = NULL;
+	if ((flags & KL_COPY_SECRET) != 0U) {
+		format = RegisterClipboardFormatW(CLIPBOARD_SECRET_FORMAT);
+		if (format != 0U)
+			marker = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, sizeof(DWORD));
+		if (marker == NULL) {
+			(void)GlobalFree(memory);
+			return ENOMEM;
+		}
+	}
+
 	/* The clipboard, emptied and given the text (it owns the memory then). */
 	opened = clipboard_open(window->frame);
 	if (!opened) {
+		if (marker != NULL)
+			(void)GlobalFree(marker);
 		(void)GlobalFree(memory);
 		return EBUSY;
 	}
 	(void)EmptyClipboard();
 
-	/* A secret is marked first, so that the history never sees the text without the mark; where that fails the text is still copied. */
-	if ((flags & KL_COPY_SECRET) != 0U) {
-		format = RegisterClipboardFormatW(CLIPBOARD_SECRET_FORMAT);
-		marker = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, sizeof(DWORD));
-		given = NULL;
-		if (format != 0U && marker != NULL)
-			given = SetClipboardData(format, marker);
-		if (given == NULL && marker != NULL)
+	/* A secret is marked first, so that the history never sees the text without the mark. */
+	if (marker != NULL) {
+		given = SetClipboardData(format, marker);
+		if (given == NULL) {
+			(void)CloseClipboard();
 			(void)GlobalFree(marker);
+			(void)GlobalFree(memory);
+			return EIO;
+		}
 	}
 
 	/* The text. */
@@ -474,6 +492,7 @@ keiui_win32_pastes_wait(
 	uint64_t now;
 	uint64_t left;
 	unsigned index;
+	int done;
 
 	/* Each window's pastes. */
 	now = kl_clock_us() / 1000U;
@@ -486,8 +505,11 @@ keiui_win32_pastes_wait(
 			if (paste->state != KEIUI_WIN32_PASTE_READING)
 				continue;
 
-			/* Answered already: it ends at this dispatch. */
+			/* Answered already (the worker's message may have gone to another loop, a menu's or a drag's): it ends at this dispatch. */
 			if (paste->job == NULL)
+				return 0U;
+			done = clipboard_job_done(paste->job);
+			if (done)
 				return 0U;
 
 			/* No longer than until it is given up (INFINITE is the longest of all). */
@@ -655,8 +677,8 @@ keiui_win32_clipboard_put(
 		return error;
 	}
 
-	/* The clipboard, emptied and given the text (it owns the memory then). */
-	opened = OpenClipboard(window->frame);
+	/* The clipboard, emptied and given the text (it owns the memory then), waited for a little: the paste's worker may hold it. */
+	opened = clipboard_open(window->frame);
 	if (!opened) {
 		(void)GlobalFree(memory);
 		return EBUSY;
@@ -928,6 +950,7 @@ clipboard_job_convert(
 	size_t size;
 	size_t length;
 	char *data;
+	char *shrunk;
 	int error;
 
 	/* The units up to the NUL that ends CF_UNICODETEXT (the memory may be longer than the text). */
@@ -970,9 +993,32 @@ clipboard_job_convert(
 		return;
 	}
 
+	/* The room for the longest form given back (the paste holds the text until it is let go). */
+	shrunk = realloc(data, length + 1U);
+	if (shrunk != NULL)
+		data = shrunk;
+
 	/* Succeeded: the job's text. */
 	job->data = data;
 	job->length = length;
+}
+
+/* Tells whether the worker is done with a read, as it said under the lock. */
+static int
+clipboard_job_done(
+	const struct keiui_win32_paste_job *job)
+{
+	int done;
+
+	/* The worker's word. */
+	AcquireSRWLockShared(&clipboard_lock);
+
+	done = job->done;
+
+	ReleaseSRWLockShared(&clipboard_lock);
+
+	/* Succeeded: done or not. */
+	return done;
 }
 
 /* Takes a done read into its paste: 1 taken, 0 while the worker reads. */
@@ -985,12 +1031,7 @@ clipboard_job_take(
 
 	/* Done or not, as the worker said. */
 	job = paste->job;
-	AcquireSRWLockShared(&clipboard_lock);
-
-	done = job->done;
-
-	ReleaseSRWLockShared(&clipboard_lock);
-
+	done = clipboard_job_done(job);
 	if (!done)
 		return 0;
 
