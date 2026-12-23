@@ -2838,14 +2838,62 @@ motion_snap(
 		*value = near;
 }
 
-/* Scales the pixels of a length (a percentage's added pixels too), and snaps them to a length of the same unit (NULL for none). */
+/*
+ * Scales the pixels of a kept calculation (each argument's, and those of the calculations it nests) and gives the entry of the
+ * scaled one: its percentages, factors and operation stay, and a mix's share is in the length, so it stays too.  Each argument's
+ * pixels that near those of the same argument of another entry of the same operation and count (near, 0 for none) are taken as
+ * them, so that a calculation only scaled is the entry the cascade gives under the new zoom.  Gives 0 when an entry cannot be
+ * read or kept.
+ */
+static uint32_t
+motion_scale_kept(
+	uint32_t entry,
+	float ratio,
+	uint32_t near)
+{
+	struct css_calc_kept calc;
+	struct css_calc_kept other;
+	int same;
+	int index;
+
+	if (!css_calc_kept_get(entry, &calc))
+		return 0;
+	same = near != 0 && css_calc_kept_get(near, &other) && other.operation == calc.operation && other.count == calc.count;
+	for (index = 0; index < calc.count; index++) {
+		calc.px[index] *= ratio;
+		if (same)
+			motion_snap(&calc.px[index], other.px[index]);
+		if (calc.nested[index] == 0)
+			continue;
+		calc.nested[index] = motion_scale_kept(calc.nested[index], ratio, same ? other.nested[index] : 0);
+		if (calc.nested[index] == 0)
+			return 0;
+	}
+	return css_calc_keep(&calc);
+}
+
+/*
+ * Scales the pixels of a length (a percentage's added pixels too, and those of a kept calculation or mix), and snaps them to a
+ * length of the same unit (NULL for none).  A kept calculation that cannot be scaled (the table is full) is left as it was.
+ */
 static void
 motion_scale_length(
 	struct css_length *length,
 	float ratio,
 	const struct css_length *near)
 {
-	if (length->unit == CSS_UNIT_PX) {
+	uint32_t entry;
+
+	if (length->unit == CSS_UNIT_CALC || length->unit == CSS_UNIT_CALC_MIX) {
+		entry = motion_scale_kept((uint32_t)length->value, ratio,
+		    near != NULL && near->unit == length->unit ? (uint32_t)near->value : 0U);
+		if (entry == 0)
+			return;
+		/* The entry's number is exact in a float: the table has fewer than 65536 entries. */
+		length->value = (float)entry;
+		if (length->unit == CSS_UNIT_CALC)
+			length->offset = css_calc_kept_at(entry, 0.0f);
+	} else if (length->unit == CSS_UNIT_PX) {
 		length->value *= ratio;
 		if (near != NULL && near->unit == CSS_UNIT_PX)
 			motion_snap(&length->value, near->value);
