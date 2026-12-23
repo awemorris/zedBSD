@@ -212,7 +212,7 @@ static int position_measure_bare(struct layout_tree *tree, struct layout_box *bo
 static void position_widths_save(const struct layout_box *box, struct position_widths *saved);
 static void position_widths_restore(struct layout_box *box, struct css_style *own, const struct position_widths *saved);
 static layout_unit position_carry(const struct layout_box *box, layout_unit frame, layout_unit height);
-static layout_unit position_carried_limits(const struct layout_box *box, layout_unit frame, layout_unit width);
+static layout_unit position_carried_limits(const struct layout_box *box, layout_unit frame, layout_unit basis, layout_unit width);
 static void position_edges_save(const struct layout_box *box, struct position_edges *edges);
 static void position_edges_restore(struct layout_box *box, const struct position_edges *edges);
 static int position_row_width(struct layout_tree *tree, struct layout_box *box, layout_unit *width);
@@ -707,25 +707,8 @@ layout_shrink_to_fit(
 			content = most;
 	}
 
-	/* An aspect-ratio carries a pixel minimum (or maximum) height over to the width. */
-	if (!box->replaced && own->aspect_ratio > 0.0f && own->height.unit == CSS_UNIT_AUTO) {
-		layout_unit transferred;
-		layout_unit frame_y;
-
-		frame_y = 0;
-		if (own->box_sizing == CSS_BOX_SIZING_BORDER)
-			frame_y = box->border[CSS_TOP] + box->padding[CSS_TOP] + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM];
-		if (own->min_height.unit == CSS_UNIT_PX) {
-			transferred = (layout_unit)((float)(layout_from_px(own->min_height.value) - frame_y) * own->aspect_ratio);
-			if (content < transferred)
-				content = transferred;
-		}
-		if (own->max_height.unit == CSS_UNIT_PX) {
-			transferred = (layout_unit)((float)(layout_from_px(own->max_height.value) - frame_y) * own->aspect_ratio);
-			if (content > transferred)
-				content = transferred;
-		}
-	}
+	/* An aspect-ratio carries a minimum (or maximum) height over to the width. */
+	content = position_carried_limits(box, position_frame(box), tree->containing_height_definite ? tree->containing_height : -1, content);
 
 	/* Under box-sizing: border-box the width given is the border box's. */
 	if (own->box_sizing == CSS_BOX_SIZING_BORDER)
@@ -1123,9 +1106,9 @@ layout_content_widths(
 		return error;
 
 	/* The ratio carries over a minimum and a maximum height too. */
-	*most = position_carried_limits(box, frame, *most);
+	*most = position_carried_limits(box, frame, tree->containing_height_definite ? tree->containing_height : -1, *most);
 	if (least != NULL)
-		*least = position_carried_limits(box, frame, *least);
+		*least = position_carried_limits(box, frame, tree->containing_height_definite ? tree->containing_height : -1, *least);
 
 	/* Succeeded: the widths are found. */
 	return 0;
@@ -1182,11 +1165,12 @@ position_carry(
 	return width;
 }
 
-/* Holds a content width within what the ratio carries over from the pixel limits of an automatic height. */
+/* Holds a content width within what the ratio carries over from the limits of an automatic height; basis is the containing block's definite height, or -1. */
 static layout_unit
 position_carried_limits(
 	const struct layout_box *box,
 	layout_unit frame,
+	layout_unit basis,
 	layout_unit width)
 {
 	const struct css_style *style;
@@ -1199,14 +1183,14 @@ position_carried_limits(
 		return width;
 
 	/* The maximum, then the minimum, which wins. */
-	if (style->max_height.unit == CSS_UNIT_PX) {
-		height = layout_from_px(style->max_height.value);
+	height = position_height(&style->max_height, basis);
+	if (height >= 0) {
 		limit = position_carry(box, frame, height);
 		if (width > limit)
 			width = limit;
 	}
-	if (style->min_height.unit == CSS_UNIT_PX) {
-		height = layout_from_px(style->min_height.value);
+	height = position_height(&style->min_height, basis);
+	if (height >= 0) {
 		limit = position_carry(box, frame, height);
 		if (width < limit)
 			width = limit;
@@ -2445,7 +2429,7 @@ position_block_width(
 		carried = position_height_carried(child, &width);
 		if (!carried) {
 			width = position_measured_width(child, narrow, before, depth + 1);
-			width = position_carried_limits(child, position_fixed_frame(child), width);
+			width = position_carried_limits(child, position_fixed_frame(child), child->parent != NULL ? position_content_height(child->parent, -1) : -1, width);
 		}
 		width = position_limited_width(child, width);
 	}
