@@ -6862,12 +6862,20 @@ list_range(
 			list_shadows(walk, &range.thumb, 0);
 			list_round_fill(walk, &disc, colors->value[state]);
 		}
+
+		/* A shown thumb's outline goes over it. */
+		if (range.thumb.style->visibility != LIST_VISIBILITY_HIDDEN)
+			list_outline(walk, &range.thumb);
 		list_part_end(walk, &range.thumb, &thumb);
 	}
 
 	/* The track's clip ends around the thumb. */
 	if (clips)
 		list_unclip(walk);
+
+	/* A shown track's outline goes over both, outside its own clip. */
+	if (drawn && range.track.style != NULL && range.track.style->visibility != LIST_VISIBILITY_HIDDEN)
+		list_outline(walk, &range.track);
 
 	/* So does the rest of the track's painting. */
 	if (drawn && range.track.style != NULL)
