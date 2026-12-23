@@ -127,6 +127,7 @@ static layout_unit position_inline_floats(const struct layout_box *box, int dept
 static void position_min_content_sizes(const struct layout_box *box, struct css_length *sizes);
 static int position_min_content_kept(const struct layout_tree *tree, const struct layout_box *box);
 static int position_length_same(const struct css_length *first, const struct css_length *second);
+static layout_unit position_fixed_padding(const struct css_length *length);
 
 /*
  * Places every box out of the flow of a laid out tree (whose normal flow
@@ -761,7 +762,7 @@ layout_min_content(
 		if (box->style->column_gap.unit == CSS_UNIT_PX)
 			gap = layout_from_px(box->style->column_gap.value);
 		if (css_length_relative(&box->style->column_gap))
-			gap = layout_from_px(box->style->column_gap.offset);
+			gap = layout_length_percent(0, &box->style->column_gap);
 		if (items > 1 && gap > 0)
 			sum += (layout_unit)(items - 1) * gap;
 		if (sum < *width)
@@ -900,6 +901,17 @@ position_min_content_kept(
 
 	/* Succeeded: the kept width holds. */
 	return 1;
+}
+
+/* Gives the part of a padding that does not depend on a whole, the percentage taken as zero (not below zero). */
+static layout_unit
+position_fixed_padding(
+	const struct css_length *length)
+{
+	layout_unit fixed;
+
+	fixed = layout_length_percent(0, length);
+	return fixed > 0 ? fixed : 0;
 }
 
 /* Tells whether two lengths are the same: their unit, value and calculated offset. */
@@ -1067,17 +1079,17 @@ layout_content_width(
 			    box->style->display != CSS_DISPLAY_GRID && box->style->display != CSS_DISPLAY_INLINE_GRID)
 				width += child->style->margin[CSS_LEFT].unit == CSS_UNIT_PX ? layout_from_px(child->style->margin[CSS_LEFT].value) : 0;
 			else
-				width += css_length_relative(&child->style->margin[CSS_LEFT]) ? layout_from_px(child->style->margin[CSS_LEFT].offset) : child->margin[CSS_LEFT];
+				width += css_length_relative(&child->style->margin[CSS_LEFT]) ? layout_length_percent(0, &child->style->margin[CSS_LEFT]) : child->margin[CSS_LEFT];
 		}
 		width += position_frame(child);
 
 		/* A percentage padding or margin is cyclic here and counts as zero: only its fixed part adds (a padding not below zero). */
 		if (css_length_relative(&child->style->padding[CSS_LEFT]))
-			width -= child->padding[CSS_LEFT] - (child->style->padding[CSS_LEFT].offset > 0.0f ? layout_from_px(child->style->padding[CSS_LEFT].offset) : 0);
+			width -= child->padding[CSS_LEFT] - position_fixed_padding(&child->style->padding[CSS_LEFT]);
 		if (css_length_relative(&child->style->padding[CSS_RIGHT]))
-			width -= child->padding[CSS_RIGHT] - (child->style->padding[CSS_RIGHT].offset > 0.0f ? layout_from_px(child->style->padding[CSS_RIGHT].offset) : 0);
+			width -= child->padding[CSS_RIGHT] - position_fixed_padding(&child->style->padding[CSS_RIGHT]);
 		if (child->style->margin[CSS_RIGHT].unit != CSS_UNIT_AUTO)
-			width += css_length_relative(&child->style->margin[CSS_RIGHT]) ? layout_from_px(child->style->margin[CSS_RIGHT].offset) : child->margin[CSS_RIGHT];
+			width += css_length_relative(&child->style->margin[CSS_RIGHT]) ? layout_length_percent(0, &child->style->margin[CSS_RIGHT]) : child->margin[CSS_RIGHT];
 
 		/*
 		 * Floats stand side by side (ws074-p074): a right one adds its margin

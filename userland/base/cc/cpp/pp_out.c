@@ -146,6 +146,11 @@ pp_write_text(
 		/* Starts a line, or separates the token from the one before it. */
 		if (new_line != 0) {
 			start_line(pp, out, &token, line_markers, &file, &line, &depth, &at_line_start, written);
+
+			/* A '#' that begins a C line here came from a macro, not a directive: a space keeps the compiler of the text from reading it as one. */
+			if (pp->options->assembler == 0 && token.kind == PP_TOKEN_PUNCTUATOR &&
+			    ((token.length == 1 && token.spelling[0] == '#') || (token.length == 2 && memcmp(token.spelling, "%:", 2) == 0)))
+				zc_buf_putc(out, ' ');
 		} else {
 			/* White space of the source stays one space; a pair that would run together gets one. */
 			separate = 0;

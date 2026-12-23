@@ -8,7 +8,10 @@
 /*
  * The calculations the layout finishes: a min(), max() or clamp() with a percentage is measured against the containing
  * block, which the cascade does not know, so the cascade keeps its arguments here and the length it computes holds only the
- * number of the entry (CSS_UNIT_CALC).  The layout asks for the pixels against the whole it has.
+ * number of the entry (CSS_UNIT_CALC).  The layout asks for the pixels against the whole it has.  A transition or an animation
+ * between two lengths of which one is such a calculation holds the mix as an entry of its two ends and the share the mix is at
+ * (CSS_UNIT_CALC_MIX), so that a moving share makes no entry; only a transition that is turned to a new end freezes the mix it
+ * is at as a sum, and a calculation nests no deeper than CALC_KEPT_DEPTH.
  *
  * The table is the process's, shared by every engine and every lane, and an entry is never changed or removed once made:
  * the same calculation is always the same entry, so the styles that hold it stay equal byte for byte and share.  Entries are
@@ -36,12 +39,15 @@
 #define CALC_KEPT_CHUNKS 64U
 #define CALC_KEPT_ENTRIES (CALC_KEPT_CHUNKS * CALC_KEPT_CHUNK_ENTRIES - 1U)
 
+/* How many entries deep a calculation may nest (an entry that nests none is one deep). */
+#define CALC_KEPT_DEPTH 16
+
 /* How many slots the table of numbers starts with (a power of two). */
 #define CALC_KEPT_FIRST_SLOTS 1024U
 
 /*
  * The lock the additions to the table take.  It is made the first time it is taken and lives as long as the process; it is
- * held only inside css_calc_keep and never together with another lock.
+ * held only inside css_calc_keep.  It is a leaf: nothing is locked under it, so it may be taken under another lock.
  */
 static struct wb_static_mutex calc_kept_mutex = WB_STATIC_MUTEX_INIT;
 
@@ -76,7 +82,10 @@ static int calc_kept_full_reported;
 /* The forward declarations of the static functions. */
 static const struct css_calc_kept *calc_kept_find(uint32_t entry);
 static float calc_kept_term(float coefficient, float scale);
-static float calc_kept_raw(const struct css_calc_kept *calc, float basis_px);
+static float calc_kept_raw(const struct css_calc_kept *calc, float basis_px, float share);
+static float calc_kept_top(const struct css_calc_kept *calc, float basis_px, float share);
+static int calc_kept_argument(const struct css_length *length, struct css_calc_kept *calc, int index, int freeze);
+static int calc_kept_depth(uint32_t entry, int limit);
 static uint32_t calc_kept_hash(const struct css_calc_kept *calc);
 static uint32_t calc_kept_lookup(const struct css_calc_kept *calc, uint32_t hash);
 static int calc_kept_grow(void);
@@ -97,6 +106,8 @@ css_calc_keep(
 	uint32_t hash;
 	uint32_t mask;
 	unsigned int count;
+	int depth;
+	int inner;
 	int index;
 	int error;
 
@@ -105,7 +116,9 @@ css_calc_keep(
 	/* Refuses what no calculation is made of. */
 	if (calc->count < 1 || calc->count > CSS_CALC_ARGUMENTS)
 		return 0;
-	if (calc->operation < CSS_CALC_KEPT_SUM || calc->operation > CSS_CALC_KEPT_CLAMP)
+	if (calc->operation < CSS_CALC_KEPT_SUM || calc->operation > CSS_CALC_KEPT_MIX)
+		return 0;
+	if (calc->operation == CSS_CALC_KEPT_MIX && calc->count != 2)
 		return 0;
 	if (calc->operation == CSS_CALC_KEPT_CLAMP && calc->count != 3)
 		return 0;
@@ -134,6 +147,25 @@ css_calc_keep(
 			wb_static_mutex_unlock(&calc_kept_mutex);
 			return 0;
 		}
+		/* A mix has its share in the length that refers to it, so no calculation nests one. */
+		if (made.nested[index] != 0 && calc_kept_find(made.nested[index])->operation == CSS_CALC_KEPT_MIX) {
+			wb_static_mutex_unlock(&calc_kept_mutex);
+			return 0;
+		}
+	}
+
+	/* A calculation nests only so deep, so that an evaluation stays short however a transition is retargeted. */
+	depth = 0;
+	for (index = 0; index < made.count; index++) {
+		if (made.nested[index] == 0)
+			continue;
+		inner = calc_kept_depth(made.nested[index], CALC_KEPT_DEPTH);
+		if (inner > depth)
+			depth = inner;
+	}
+	if (depth >= CALC_KEPT_DEPTH) {
+		wb_static_mutex_unlock(&calc_kept_mutex);
+		return 0;
 	}
 
 	/* Finds the entry when the calculation was kept before. */
@@ -233,7 +265,6 @@ css_calc_kept_at(
 	float basis_px)
 {
 	const struct css_calc_kept *found;
-	float pixels;
 
 	/* Refuses a number the table has no entry for. */
 	found = calc_kept_find(entry);
@@ -241,7 +272,188 @@ css_calc_kept_at(
 		return 0.0f;
 
 	/* The calculation at the top level. */
-	pixels = calc_kept_raw(found, basis_px);
+	return calc_kept_top(found, basis_px, 0.0f);
+}
+
+/* Gives an entry of a mix at a share against a whole of basis_px pixels, settled as css_calc_kept_at settles. */
+float
+css_calc_kept_mix_at(
+	uint32_t entry,
+	float share,
+	float basis_px)
+{
+	const struct css_calc_kept *found;
+
+	found = calc_kept_find(entry);
+	if (found == NULL || found->operation != CSS_CALC_KEPT_MIX)
+		return 0.0f;
+	return calc_kept_top(found, basis_px, share);
+}
+
+/* Writes the sum a mix is at a share: its first argument times one less the share, and its second times the share. */
+int
+css_calc_kept_mix_sum(
+	uint32_t entry,
+	float share,
+	struct css_calc_kept *out)
+{
+	const struct css_calc_kept *found;
+	float scale[2];
+	int index;
+
+	found = calc_kept_find(entry);
+	if (found == NULL || found->operation != CSS_CALC_KEPT_MIX)
+		return 0;
+	scale[0] = 1.0f - share;
+	scale[1] = share;
+	memset(out, 0, sizeof(*out));
+	out->operation = CSS_CALC_KEPT_SUM;
+	out->count = 2;
+	out->nonnegative = found->nonnegative;
+	for (index = 0; index < 2; index++) {
+		out->px[index] = found->px[index] * scale[index];
+		out->percent[index] = found->percent[index] * scale[index];
+		out->nested[index] = found->nested[index];
+		out->factor[index] = found->factor[index] * scale[index];
+	}
+	return 1;
+}
+
+/* Gives how deep an entry nests, counting the entry, and stops counting past limit. */
+static int
+calc_kept_depth(
+	uint32_t entry,
+	int limit)
+{
+	const struct css_calc_kept *found;
+	int deepest;
+	int index;
+	int depth;
+
+	found = calc_kept_find(entry);
+	if (found == NULL || limit <= 0)
+		return 1;
+	deepest = 0;
+	for (index = 0; index < found->count; index++) {
+		if (found->nested[index] == 0)
+			continue;
+		depth = calc_kept_depth(found->nested[index], limit - 1);
+		if (depth > deepest)
+			deepest = depth;
+	}
+	return deepest + 1;
+}
+
+/*
+ * Puts a length as an argument of a calculation; 0 for one that is not pixels, a percentage or a calculation.  A mix is put only
+ * when freeze is set: it is then frozen as the sum it is at its share, the share rounded to a 256th so that the frozen sums a
+ * moving share makes are few.
+ */
+static int
+calc_kept_argument(
+	const struct css_length *length,
+	struct css_calc_kept *calc,
+	int index,
+	int freeze)
+{
+	struct css_calc_kept sum;
+	uint32_t entry;
+
+	switch (length->unit) {
+	case CSS_UNIT_PX:
+		calc->px[index] = length->value;
+		return 1;
+	case CSS_UNIT_PERCENT:
+		calc->percent[index] = length->value;
+		calc->px[index] = length->offset;
+		return 1;
+	case CSS_UNIT_CALC:
+		calc->nested[index] = (uint32_t)length->value;
+		calc->factor[index] = 1.0f;
+		return 1;
+	case CSS_UNIT_CALC_MIX:
+		if (!freeze)
+			return 0;
+		if (!css_calc_kept_mix_sum((uint32_t)length->value, roundf(length->offset * 256.0f) / 256.0f, &sum))
+			return 0;
+		sum.nonnegative = 0;
+		entry = css_calc_keep(&sum);
+		if (entry == 0)
+			return 0;
+		calc->nested[index] = entry;
+		calc->factor[index] = 1.0f;
+		return 1;
+	default:
+		return 0;
+	}
+}
+
+/* Mixes two lengths, one at least a kept calculation, as the entry of their mix and the share; a mix among them only when freeze is set. */
+int
+css_length_mix_kept(
+	const struct css_length *a,
+	const struct css_length *b,
+	float share,
+	int nonnegative,
+	int freeze,
+	struct css_length *out)
+{
+	struct css_calc_kept mix;
+	uint32_t entry;
+
+	if (a->unit != CSS_UNIT_CALC && a->unit != CSS_UNIT_CALC_MIX && b->unit != CSS_UNIT_CALC && b->unit != CSS_UNIT_CALC_MIX)
+		return 0;
+	memset(&mix, 0, sizeof(mix));
+	mix.operation = CSS_CALC_KEPT_MIX;
+	mix.count = 2;
+	mix.nonnegative = nonnegative != 0;
+	if (!calc_kept_argument(a, &mix, 0, freeze) || !calc_kept_argument(b, &mix, 1, freeze))
+		return 0;
+	entry = css_calc_keep(&mix);
+	if (entry == 0)
+		return 0;
+	out->value = (float)entry;
+	out->unit = CSS_UNIT_CALC_MIX;
+	out->offset = share;
+	return 1;
+}
+
+/* Adds a length under another to it, one at least a kept calculation, as the entry of their sum; a mix among them only when freeze is set. */
+int
+css_length_add_kept(
+	const struct css_length *below,
+	struct css_length *length,
+	int freeze)
+{
+	struct css_calc_kept sum;
+	uint32_t entry;
+
+	if (below->unit != CSS_UNIT_CALC && below->unit != CSS_UNIT_CALC_MIX && length->unit != CSS_UNIT_CALC && length->unit != CSS_UNIT_CALC_MIX)
+		return 0;
+	memset(&sum, 0, sizeof(sum));
+	sum.operation = CSS_CALC_KEPT_SUM;
+	sum.count = 2;
+	if (!calc_kept_argument(below, &sum, 0, freeze) || !calc_kept_argument(length, &sum, 1, freeze))
+		return 0;
+	entry = css_calc_keep(&sum);
+	if (entry == 0)
+		return 0;
+	length->value = (float)entry;
+	length->unit = CSS_UNIT_CALC;
+	length->offset = css_calc_kept_at(entry, 0.0f);
+	return 1;
+}
+
+/* Settles a calculation at the top level. */
+static float
+calc_kept_top(
+	const struct css_calc_kept *found,
+	float basis_px,
+	float share)
+{
+	float pixels;
+
+	pixels = calc_kept_raw(found, basis_px, share);
 	if (isnan(pixels))
 		return 0.0f;
 	if (isinf(pixels))
@@ -265,7 +477,7 @@ css_length_relative(
 		return 1;
 
 	/* So is a kept calculation. */
-	if (length->unit == CSS_UNIT_CALC)
+	if (length->unit == CSS_UNIT_CALC || length->unit == CSS_UNIT_CALC_MIX)
 		return 1;
 
 	/* Nothing else is. */
@@ -289,6 +501,8 @@ css_length_at(
 		return length->value * basis_px / 100.0f + length->offset;
 	if (length->unit == CSS_UNIT_CALC)
 		return css_calc_kept_at((uint32_t)length->value, basis_px);
+	if (length->unit == CSS_UNIT_CALC_MIX)
+		return css_calc_kept_mix_at((uint32_t)length->value, length->offset, basis_px);
 
 	/* Not a length. */
 	return 0.0f;
@@ -336,7 +550,8 @@ calc_kept_term(
 static float
 calc_kept_raw(
 	const struct css_calc_kept *calc,
-	float basis_px)
+	float basis_px,
+	float share)
 {
 	const struct css_calc_kept *inner;
 	float values[CSS_CALC_ARGUMENTS];
@@ -350,9 +565,13 @@ calc_kept_raw(
 		if (calc->nested[index] != 0) {
 			inner = calc_kept_find(calc->nested[index]);
 			if (inner != NULL)
-				values[index] += calc_kept_term(calc->factor[index], calc_kept_raw(inner, basis_px));
+				values[index] += calc_kept_term(calc->factor[index], calc_kept_raw(inner, basis_px, 0.0f));
 		}
 	}
+
+	/* A mix goes the share of the way from its first argument to its second. */
+	if (calc->operation == CSS_CALC_KEPT_MIX)
+		return values[0] + (values[1] - values[0]) * share;
 
 	/* A sum adds its arguments. */
 	if (calc->operation == CSS_CALC_KEPT_SUM) {

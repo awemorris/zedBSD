@@ -4482,6 +4482,9 @@ struct frame_hit {
 	int blank;
 	/* Why making such a context failed (0: it did not). */
 	int error;
+	/* Wanted: the details whose made summary is under the point (layout_hit_made_summary), in summary. */
+	int made_summary;
+	struct dom_node *summary;
 };
 
 /*
@@ -4667,12 +4670,35 @@ frame_hit_node(
 	/* Inside an inline svg, the SVG element drawn at the point. */
 	node = page_hit_svg(tree, node, px, py);
 	node = page_hit_list_box(tree, node, px, py);
+	if (hit->made_summary)
+		hit->summary = layout_hit_made_summary(tree, px, py);
 	if (hit->image_maps)
 		node = page_hit_image_map(tree, node, px, py);
 	*offset_x = (int)layout_to_px(left);
 	*offset_y = (int)layout_to_px(top);
 	*found = tree;
 	return node;
+}
+
+/*
+ * Finds the details whose made summary (the box it shows in place of a summary child it lacks) is under a point of the
+ * page (document coordinates in pixels), in the document of the iframe the point is in: NULL for none.
+ */
+struct dom_node *
+page_hit_made_summary(
+	struct page *page,
+	int x,
+	int y)
+{
+	struct frame_hit hit;
+	const struct layout_tree *found;
+	int offset_x;
+	int offset_y;
+
+	memset(&hit, 0, sizeof(hit));
+	hit.made_summary = 1;
+	(void)frame_hit_node(page, x, y, &offset_x, &offset_y, &found, &hit);
+	return hit.summary;
 }
 
 /*

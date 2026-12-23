@@ -20,6 +20,8 @@
  */
 
 #include "layout/layout.h"
+#include "vector/vec-flatten.h"
+#include "vector/vec-path.h"
 
 #include <errno.h>
 #include <math.h>
@@ -85,6 +87,7 @@ static void shape_build_gradient(struct layout_shape *shape, const struct css_gr
 static void shape_gradient_positions(const struct css_gradient *gradient, float line, float *at);
 static void shape_add_interval(struct layout_shape *shape, float from, float to);
 static int shape_row(const struct layout_shape *shape, float y, float *left, float *right);
+static void shape_path_control(const struct css_shape_command *command, unsigned control, float left, float top, float width, float height, float current_x, float current_y, float end_x, float end_y, float *x, float *y);
 
 /* Computes a length against a reference size (a percentage is of it). */
 static float
@@ -456,6 +459,200 @@ shape_build_gradient(
 		shape_add_interval(shape, at[gradient->count - 1U], infinity);
 }
 
+/* Finds a control point of a curve or a smooth: from the start of its segment, from its end, or from the reference box's top left. */
+static void
+shape_path_control(
+	const struct css_shape_command *command,
+	unsigned control,
+	float left,
+	float top,
+	float width,
+	float height,
+	float current_x,
+	float current_y,
+	float end_x,
+	float end_y,
+	float *x,
+	float *y)
+{
+	float offset_x;
+	float offset_y;
+
+	offset_x = shape_length(&command->control[control][0], width);
+	offset_y = shape_length(&command->control[control][1], height);
+	if (command->anchor[control] == CSS_SHAPE_FROM_START) {
+		*x = current_x + offset_x;
+		*y = current_y + offset_y;
+	} else if (command->anchor[control] == CSS_SHAPE_FROM_END) {
+		*x = end_x + offset_x;
+		*y = end_y + offset_y;
+	} else {
+		*x = left + offset_x;
+		*y = top + offset_y;
+	}
+}
+
+/*
+ * Builds the path of a shape() in a reference box.  A move starts a subpath only when a command draws from it (a move that
+ * nothing follows leaves no trace), and a smooth curve takes its first control point from the curve before it.
+ * https://drafts.csswg.org/css-shapes-2/#shape-function
+ */
+int
+layout_shape_path(
+	const struct css_shape *spec,
+	float left,
+	float top,
+	float width,
+	float height,
+	struct vec_path *out)
+{
+	const struct css_shape_command *command;
+	float start_x;
+	float start_y;
+	float current_x;
+	float current_y;
+	float end_x;
+	float end_y;
+	float first_x;
+	float first_y;
+	float second_x;
+	float second_y;
+	float previous_x;
+	float previous_y;
+	float radius_x;
+	float radius_y;
+	unsigned index;
+	int previous;
+	int pending;
+
+	/* The start of the first subpath; nothing is added to the path until a command draws. */
+	start_x = left + shape_length(&spec->from[0], width);
+	start_y = top + shape_length(&spec->from[1], height);
+	current_x = start_x;
+	current_y = start_y;
+	pending = 1;
+
+	/* What the last command left for a smooth curve: 0 nothing, 1 a quadratic curve's control point, 2 a cubic curve's second one. */
+	previous = 0;
+	previous_x = 0.0f;
+	previous_y = 0.0f;
+	for (index = 0; index < spec->command_count; index++) {
+		command = &spec->commands[index];
+
+		/* close ends the subpath at its start; with nothing drawn there is nothing to close. */
+		if (command->kind == CSS_SHAPE_CLOSE) {
+			if (!pending)
+				vec_path_close(out);
+			current_x = start_x;
+			current_y = start_y;
+			previous = 0;
+			continue;
+		}
+
+		/* The end point: a position from the box's top left, or a distance from the current point. */
+		if (command->kind == CSS_SHAPE_HLINE) {
+			end_x = shape_length(&command->point[0], width);
+			end_x = command->by ? current_x + end_x : left + end_x;
+			end_y = current_y;
+		} else if (command->kind == CSS_SHAPE_VLINE) {
+			end_y = shape_length(&command->point[0], height);
+			end_y = command->by ? current_y + end_y : top + end_y;
+			end_x = current_x;
+		} else {
+			end_x = shape_length(&command->point[0], width);
+			end_y = shape_length(&command->point[1], height);
+			if (command->by) {
+				end_x += current_x;
+				end_y += current_y;
+			} else {
+				end_x += left;
+				end_y += top;
+			}
+		}
+
+		/* move starts the next subpath. */
+		if (command->kind == CSS_SHAPE_MOVE) {
+			start_x = end_x;
+			start_y = end_y;
+			current_x = end_x;
+			current_y = end_y;
+			pending = 1;
+			previous = 0;
+			continue;
+		}
+
+		/* A command that draws begins the subpath that is waiting. */
+		if (pending) {
+			vec_path_move_to(out, current_x, current_y);
+			pending = 0;
+		}
+		switch (command->kind) {
+		case CSS_SHAPE_CURVE:
+			shape_path_control(command, 0, left, top, width, height, current_x, current_y, end_x, end_y, &first_x, &first_y);
+			if (command->controls == 1U) {
+				vec_path_quad_to(out, first_x, first_y, end_x, end_y);
+				previous = 1;
+				previous_x = first_x;
+				previous_y = first_y;
+			} else {
+				shape_path_control(command, 1, left, top, width, height, current_x, current_y, end_x, end_y, &second_x, &second_y);
+				vec_path_cubic_to(out, first_x, first_y, second_x, second_y, end_x, end_y);
+				previous = 2;
+				previous_x = second_x;
+				previous_y = second_y;
+			}
+			break;
+		case CSS_SHAPE_SMOOTH:
+			if (command->controls == 0) {
+				/* A quadratic curve whose control point mirrors the last quadratic one, or is the current point. */
+				first_x = current_x;
+				first_y = current_y;
+				if (previous == 1) {
+					first_x = 2.0f * current_x - previous_x;
+					first_y = 2.0f * current_y - previous_y;
+				}
+				vec_path_quad_to(out, first_x, first_y, end_x, end_y);
+				previous = 1;
+				previous_x = first_x;
+				previous_y = first_y;
+			} else {
+				/* A cubic curve: its first control point mirrors the last cubic curve's second one. */
+				first_x = current_x;
+				first_y = current_y;
+				if (previous == 2) {
+					first_x = 2.0f * current_x - previous_x;
+					first_y = 2.0f * current_y - previous_y;
+				}
+				shape_path_control(command, 0, left, top, width, height, current_x, current_y, end_x, end_y, &second_x, &second_y);
+				vec_path_cubic_to(out, first_x, first_y, second_x, second_y, end_x, end_y);
+				previous = 2;
+				previous_x = second_x;
+				previous_y = second_y;
+			}
+			break;
+		case CSS_SHAPE_ARC:
+			/* One radius is a circle's, as a percentage of the normalized diagonal; two are of the width and of the height. */
+			if (command->radii == 1U) {
+				radius_x = shape_length(&command->radius[0], sqrtf((width * width + height * height) / 2.0f));
+				radius_y = radius_x;
+			} else {
+				radius_x = shape_length(&command->radius[0], width);
+				radius_y = shape_length(&command->radius[1], height);
+			}
+			vec_path_arc_to(out, radius_x, radius_y, command->rotate, command->large, command->sweep, end_x, end_y);
+			previous = 0;
+			break;
+		default:
+			vec_path_line_to(out, end_x, end_y);
+			previous = 0;
+			break;
+		}
+		current_x = end_x;
+		current_y = end_y;
+	}
+	return vec_path_error(out);
+}
+
 /*
  * Makes the shape of a float: NULL (no error) when its shape-outside is none
  * or the float has no area to wrap.  container_width is the containing
@@ -496,9 +693,13 @@ layout_shape_build(
 	float value_y;
 	float mapped_x;
 	float mapped_y;
+	struct vec_path_view view;
+	struct vec_path path;
+	struct vec_lines lines;
 	unsigned index;
 	int mode;
 	int side;
+	int error;
 
 	*result = NULL;
 	style = box->physical_style != NULL ? box->physical_style : box->style;
@@ -653,6 +854,41 @@ layout_shape_build(
 			shape->point_x[index] = mapped_x;
 			shape->point_y[index] = mapped_y;
 		}
+		break;
+	case CSS_SHAPE_PATH:
+		/* The path flattened, its vertices one after another as a polygon's. */
+		vec_path_init(&path);
+		vec_lines_init(&lines);
+		error = layout_shape_path(spec, left, top, reference_width, reference_height, &path);
+		if (error == 0) {
+			vec_path_view_of(&path, &view);
+			error = vec_flatten(&view, NULL, 0.25f, &lines);
+		}
+		if (error == 0 && lines.vertex_count >= 3U) {
+			shape->point_x = wb_arena_alloc(&tree->arena, lines.vertex_count * sizeof(*shape->point_x));
+			shape->point_y = wb_arena_alloc(&tree->arena, lines.vertex_count * sizeof(*shape->point_y));
+			if (shape->point_x == NULL || shape->point_y == NULL)
+				error = ENOMEM;
+		}
+		if (error == 0 && lines.vertex_count >= 3U) {
+			shape->kind = SHAPE_POLYGON;
+			shape->count = (unsigned)lines.vertex_count;
+			for (index = 0; index < shape->count; index++) {
+				shape_point(mode, width, height, lines.vertices[index].x, lines.vertices[index].y, &mapped_x, &mapped_y);
+				shape->point_x[index] = mapped_x;
+				shape->point_y[index] = mapped_y;
+			}
+		}
+		vec_lines_release(&lines);
+		vec_path_release(&path);
+
+		/* A path without an area is no shape. */
+		if (error != 0 && error != ENOMEM)
+			return 0;
+		if (error != 0)
+			return error;
+		if (shape->kind == 0)
+			return 0;
 		break;
 	case CSS_SHAPE_GRADIENT:
 		if (spec->gradient == NULL || spec->gradient->count == 0)
@@ -911,7 +1147,7 @@ layout_shape_extent(
  * its border box's top left: the one url() names (looked up by the tree), the
  * circle or ellipse (its corners round by its radii), inset()'s with its
  * round corners, the reference box alone with the corners its border-radius
- * gives it, or the rectangle around a polygon (a path is kept as one); 0 when
+ * gives it, or the rectangle around a polygon or a shape() (a path() is kept as a polygon); 0 when
  * there is none.
  * https://drafts.fxtf.org/css-masking-1/#the-clip-path
  */
@@ -942,7 +1178,12 @@ layout_clip_path_shape(
 	float max_y;
 	float corner_x[4];
 	float corner_y[4];
+	struct vec_path_view view;
+	struct vec_path path;
+	struct vec_rect bounds;
 	unsigned index;
+	int reference;
+	int error;
 
 	style = box->style;
 	memset(out, 0, sizeof(*out));
@@ -961,27 +1202,35 @@ layout_clip_path_shape(
 		return tree->clip_lookup(tree->image_context, (const struct dom_element *)owner->node, style->clip_url, width, height, style->zoom_eff, out);
 	}
 
-	/* The reference box: the border box, or the margin, padding or content box. */
+	/*
+	 * The reference box: the border box, or the margin, padding or content box (fill-box is the content box, stroke-box
+	 * and view-box the border box).
+	 */
 	spec = style->clip_shape;
+	reference = spec->box;
+	if (reference == CSS_SHAPE_FILL_BOX)
+		reference = CSS_SHAPE_CONTENT_BOX;
+	else if (reference == CSS_SHAPE_STROKE_BOX || reference == CSS_SHAPE_VIEW_BOX)
+		reference = CSS_SHAPE_BORDER_BOX;
 	radius_x = 0.0f;
 	radius_y = 0.0f;
 	left = 0.0f;
 	top = 0.0f;
 	right = width;
 	bottom = height;
-	if (spec->box == CSS_SHAPE_MARGIN_BOX) {
+	if (reference == CSS_SHAPE_MARGIN_BOX) {
 		left -= layout_to_px(box->margin[CSS_LEFT]);
 		top -= layout_to_px(box->margin[CSS_TOP]);
 		right += layout_to_px(box->margin[CSS_RIGHT]);
 		bottom += layout_to_px(box->margin[CSS_BOTTOM]);
 	}
-	if (spec->box == CSS_SHAPE_PADDING_BOX || spec->box == CSS_SHAPE_CONTENT_BOX) {
+	if (reference == CSS_SHAPE_PADDING_BOX || reference == CSS_SHAPE_CONTENT_BOX) {
 		left += layout_to_px(box->border[CSS_LEFT]);
 		top += layout_to_px(box->border[CSS_TOP]);
 		right -= layout_to_px(box->border[CSS_RIGHT]);
 		bottom -= layout_to_px(box->border[CSS_BOTTOM]);
 	}
-	if (spec->box == CSS_SHAPE_CONTENT_BOX) {
+	if (reference == CSS_SHAPE_CONTENT_BOX) {
 		left += layout_to_px(box->padding[CSS_LEFT]);
 		top += layout_to_px(box->padding[CSS_TOP]);
 		right -= layout_to_px(box->padding[CSS_RIGHT]);
@@ -1050,13 +1299,37 @@ layout_clip_path_shape(
 		return 1;
 	case CSS_SHAPE_BOX:
 		/* The reference box, with the border box's corners grown or shrunk to it. */
-		shape_box_radii(style, box->border, box->padding, spec->box, width, height, corner_x, corner_y);
+		shape_box_radii(style, box->border, box->padding, reference, width, height, corner_x, corner_y);
 		shape_clamp_radii(reference_width, reference_height, corner_x, corner_y);
 		out->x = left;
 		out->y = top;
 		out->width = reference_width;
 		out->height = reference_height;
 		shape_clip_corners(out, corner_x, corner_y);
+		return 1;
+	case CSS_SHAPE_PATH:
+		/* The rectangle around the path: what draws counts, a move that nothing follows does not; a path that draws nothing hides all. */
+		vec_path_init(&path);
+		error = layout_shape_path(spec, left, top, reference_width, reference_height, &path);
+		if (error != 0) {
+			vec_path_release(&path);
+			return 0;
+		}
+		vec_path_view_of(&path, &view);
+		if (view.verb_count == 0) {
+			vec_path_release(&path);
+			out->x = left;
+			out->y = top;
+			return 1;
+		}
+		error = vec_path_bounds(&view, &bounds);
+		vec_path_release(&path);
+		if (error != 0)
+			return 0;
+		out->x = bounds.left;
+		out->y = bounds.top;
+		out->width = bounds.right - bounds.left;
+		out->height = bounds.bottom - bounds.top;
 		return 1;
 	case CSS_SHAPE_POLYGON:
 		/* The rectangle around the vertices. */

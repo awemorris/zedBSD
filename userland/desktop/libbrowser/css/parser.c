@@ -130,6 +130,7 @@ static const struct parser_pseudo_name parser_pseudo_functions[] = {
 	{ "where", CSS_PSEUDO_IS },
 	{ "has", CSS_PSEUDO_HAS },
 	{ "lang", CSS_PSEUDO_LANG },
+	{ "dir", CSS_PSEUDO_DIR },
 	{ "host", CSS_PSEUDO_HOST_FN },
 	{ "host-context", CSS_PSEUDO_HOST_CONTEXT },
 	{ "active-view-transition-type", CSS_PSEUDO_ACTIVE_VT_TYPE },
@@ -3344,6 +3345,19 @@ parser_pseudo(
 		/* Language contributes the specificity of a pseudo-class. */
 		*specificity += 1U << 8;
 		return 0;
+	case CSS_PSEUDO_DIR:
+		/* One identifier: ltr or rtl, in any case; another word is valid and matches nothing. */
+		if (arguments.count != 1U || arguments.tokens[0].type != CSS_TOKEN_IDENT)
+			return EINVAL;
+		simple->nth_a = CASCADE_DIR_NONE;
+		if (css_ident_equal(&arguments.tokens[0], "ltr"))
+			simple->nth_a = CASCADE_DIR_LTR;
+		else if (css_ident_equal(&arguments.tokens[0], "rtl"))
+			simple->nth_a = CASCADE_DIR_RTL;
+
+		/* The direction contributes the specificity of a pseudo-class. */
+		*specificity += 1U << 8;
+		return 0;
 	case CSS_PSEUDO_ACTIVE_VT_TYPE:
 		/* Identifiers separated by commas, kept as one space-separated atom. */
 		error = parser_type_list(heap, arguments, simple);
@@ -4133,6 +4147,8 @@ parser_all(
 		if (property == CSS_PROP_DIRECTION || property == CSS_PROP_OVERFLOW_INLINE || property == CSS_PROP_OVERFLOW_BLOCK ||
 		    (property >= CSS_PROP_MARGIN_INLINE_START && property <= CSS_PROP_MARGIN_BLOCK_END) ||
 		    (property >= CSS_PROP_PADDING_INLINE_START && property <= CSS_PROP_MAX_BLOCK_SIZE) ||
+		    (property >= CSS_PROP_SCROLL_MARGIN_INLINE_START && property <= CSS_PROP_SCROLL_PADDING_BLOCK_END) ||
+		    (property >= CSS_PROP_CONTAIN_INTRINSIC_INLINE_SIZE && property <= CSS_PROP_CONTAIN_INTRINSIC_BLOCK_SIZE) ||
 		    (property >= CSS_PROP_RADIUS_START_START_X && property <= CSS_PROP_RADIUS_END_START_Y))
 			continue;
 		declaration.property = property;

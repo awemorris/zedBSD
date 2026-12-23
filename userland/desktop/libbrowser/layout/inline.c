@@ -27,6 +27,7 @@
  */
 
 #include "layout/layout.h"
+#include "base/unicode.h"
 #include "userland/desktop/portable.h"
 
 #include <errno.h>
@@ -247,11 +248,11 @@ struct inline_decoration_list {
 };
 
 /* The bidirectional classes the order of a line tells apart. */
-#define INLINE_BIDI_NEUTRAL	0	/* whitespace, punctuation, symbols, marks */
-#define INLINE_BIDI_LEFT	1	/* L */
-#define INLINE_BIDI_NUMBER	2	/* EN */
-#define INLINE_BIDI_RIGHT	3	/* R and AL, and what only comes with them */
-#define INLINE_BIDI_ARABIC	4	/* AN: the Arabic-Indic digits and their separators */
+#define INLINE_BIDI_NEUTRAL	WB_BIDI_NEUTRAL	/* whitespace, punctuation, symbols, marks */
+#define INLINE_BIDI_LEFT	WB_BIDI_LEFT	/* L */
+#define INLINE_BIDI_NUMBER	WB_BIDI_NUMBER	/* EN */
+#define INLINE_BIDI_RIGHT	WB_BIDI_RIGHT	/* R and AL, and what only comes with them */
+#define INLINE_BIDI_ARABIC	WB_BIDI_ARABIC	/* AN: the Arabic-Indic digits and their separators */
 #define INLINE_CUT_BRACKET	5	/* a paired bracket, while the pieces are cut */
 #define INLINE_ISOLATE_MAX	60	/* the deepest nesting of isolating boxes told apart (levels stop at 125) */
 
@@ -268,13 +269,6 @@ struct inline_bidi_context {
 	int base;
 	/* Whether some inline box isolates its content, so the pieces are not all at the paragraph's level. */
 	int isolates;
-};
-
-/* A range of code points of one class; code points in no range are left-to-right. */
-struct inline_bidi_range {
-	uint32_t first;
-	uint32_t last;
-	unsigned char bidi;
 };
 
 /* The one space a collapsed run of whitespace is drawn as. */
@@ -3158,102 +3152,6 @@ inline_mark_ellipsis(
 	return 0;
 }
 
-/*
- * A compact form of the Unicode bidirectional classes: the strong
- * right-to-left blocks, the European digits, and the neutral blocks; enough to
- * order lines that hold left-to-right text and numbers.  The explicit
- * embedding and isolate controls (U+202A to U+202E, U+2066 to U+2069) are
- * neutral here.  The Arabic-Indic digits are Arabic numbers (AN) and the
- * extended ones European digits, as in the Unicode data; the other characters
- * of the right-to-left blocks, their marks too, are right-to-left.
- */
-static const struct inline_bidi_range inline_bidi_ranges[] = {
-	{ 0x0000U, 0x002FU, INLINE_BIDI_NEUTRAL },
-	{ 0x0030U, 0x0039U, INLINE_BIDI_NUMBER },
-	{ 0x003AU, 0x0040U, INLINE_BIDI_NEUTRAL },
-	{ 0x005BU, 0x0060U, INLINE_BIDI_NEUTRAL },
-	{ 0x007BU, 0x00A9U, INLINE_BIDI_NEUTRAL },
-	{ 0x00ABU, 0x00B1U, INLINE_BIDI_NEUTRAL },
-	{ 0x00B2U, 0x00B3U, INLINE_BIDI_NUMBER },
-	{ 0x00B4U, 0x00B4U, INLINE_BIDI_NEUTRAL },
-	{ 0x00B6U, 0x00B8U, INLINE_BIDI_NEUTRAL },
-	{ 0x00B9U, 0x00B9U, INLINE_BIDI_NUMBER },
-	{ 0x00BBU, 0x00BFU, INLINE_BIDI_NEUTRAL },
-	{ 0x00D7U, 0x00D7U, INLINE_BIDI_NEUTRAL },
-	{ 0x00F7U, 0x00F7U, INLINE_BIDI_NEUTRAL },
-	{ 0x02B9U, 0x036FU, INLINE_BIDI_NEUTRAL },
-	{ 0x0374U, 0x0375U, INLINE_BIDI_NEUTRAL },
-	{ 0x037EU, 0x037EU, INLINE_BIDI_NEUTRAL },
-	{ 0x0384U, 0x0385U, INLINE_BIDI_NEUTRAL },
-	{ 0x0387U, 0x0387U, INLINE_BIDI_NEUTRAL },
-	{ 0x03F6U, 0x03F6U, INLINE_BIDI_NEUTRAL },
-	{ 0x0483U, 0x0489U, INLINE_BIDI_NEUTRAL },
-	{ 0x058AU, 0x058AU, INLINE_BIDI_NEUTRAL },
-	{ 0x058DU, 0x058FU, INLINE_BIDI_NEUTRAL },
-	{ 0x0590U, 0x05FFU, INLINE_BIDI_RIGHT },
-	{ 0x0600U, 0x0605U, INLINE_BIDI_ARABIC },
-	{ 0x0606U, 0x0608U, INLINE_BIDI_RIGHT },
-	{ 0x0609U, 0x060AU, INLINE_BIDI_NEUTRAL },
-	{ 0x060BU, 0x060BU, INLINE_BIDI_RIGHT },
-	{ 0x060CU, 0x060CU, INLINE_BIDI_NEUTRAL },
-	{ 0x060DU, 0x065FU, INLINE_BIDI_RIGHT },
-	{ 0x0660U, 0x0669U, INLINE_BIDI_ARABIC },
-	{ 0x066AU, 0x066AU, INLINE_BIDI_NEUTRAL },
-	{ 0x066BU, 0x066CU, INLINE_BIDI_ARABIC },
-	{ 0x066DU, 0x06DCU, INLINE_BIDI_RIGHT },
-	{ 0x06DDU, 0x06DDU, INLINE_BIDI_ARABIC },
-	{ 0x06DEU, 0x06EFU, INLINE_BIDI_RIGHT },
-	{ 0x06F0U, 0x06F9U, INLINE_BIDI_NUMBER },
-	{ 0x06FAU, 0x08E1U, INLINE_BIDI_RIGHT },
-	{ 0x08E2U, 0x08E2U, INLINE_BIDI_ARABIC },
-	{ 0x08E3U, 0x08FFU, INLINE_BIDI_RIGHT },
-	{ 0x1680U, 0x1680U, INLINE_BIDI_NEUTRAL },
-	{ 0x2000U, 0x200DU, INLINE_BIDI_NEUTRAL },
-	{ 0x200FU, 0x200FU, INLINE_BIDI_RIGHT },
-	{ 0x2010U, 0x206FU, INLINE_BIDI_NEUTRAL },
-	{ 0x2070U, 0x2070U, INLINE_BIDI_NUMBER },
-	{ 0x2072U, 0x2073U, INLINE_BIDI_NEUTRAL },
-	{ 0x2074U, 0x2079U, INLINE_BIDI_NUMBER },
-	{ 0x207AU, 0x207EU, INLINE_BIDI_NEUTRAL },
-	{ 0x2080U, 0x2089U, INLINE_BIDI_NUMBER },
-	{ 0x208AU, 0x208FU, INLINE_BIDI_NEUTRAL },
-	{ 0x209DU, 0x215FU, INLINE_BIDI_NEUTRAL },
-	{ 0x2189U, 0x2487U, INLINE_BIDI_NEUTRAL },
-	{ 0x2488U, 0x249BU, INLINE_BIDI_NUMBER },
-	{ 0x24EAU, 0x27FFU, INLINE_BIDI_NEUTRAL },
-	{ 0x2900U, 0x2BFFU, INLINE_BIDI_NEUTRAL },
-	{ 0x2CE5U, 0x2CEAU, INLINE_BIDI_NEUTRAL },
-	{ 0x2CF9U, 0x2CFFU, INLINE_BIDI_NEUTRAL },
-	{ 0x2E00U, 0x3004U, INLINE_BIDI_NEUTRAL },
-	{ 0x3008U, 0x3020U, INLINE_BIDI_NEUTRAL },
-	{ 0x302AU, 0x3030U, INLINE_BIDI_NEUTRAL },
-	{ 0x3036U, 0x3037U, INLINE_BIDI_NEUTRAL },
-	{ 0x303DU, 0x303FU, INLINE_BIDI_NEUTRAL },
-	{ 0x3099U, 0x309CU, INLINE_BIDI_NEUTRAL },
-	{ 0x30A0U, 0x30A0U, INLINE_BIDI_NEUTRAL },
-	{ 0x30FBU, 0x30FBU, INLINE_BIDI_NEUTRAL },
-	{ 0x31C0U, 0x31EFU, INLINE_BIDI_NEUTRAL },
-	{ 0x4DC0U, 0x4DFFU, INLINE_BIDI_NEUTRAL },
-	{ 0xA490U, 0xA4CFU, INLINE_BIDI_NEUTRAL },
-	{ 0xA700U, 0xA721U, INLINE_BIDI_NEUTRAL },
-	{ 0xA788U, 0xA788U, INLINE_BIDI_NEUTRAL },
-	{ 0xD800U, 0xDFFFU, INLINE_BIDI_NEUTRAL },
-	{ 0xFB1DU, 0xFDFFU, INLINE_BIDI_RIGHT },
-	{ 0xFE00U, 0xFE6FU, INLINE_BIDI_NEUTRAL },
-	{ 0xFE70U, 0xFEFEU, INLINE_BIDI_RIGHT },
-	{ 0xFEFFU, 0xFF0FU, INLINE_BIDI_NEUTRAL },
-	{ 0xFF10U, 0xFF19U, INLINE_BIDI_NUMBER },
-	{ 0xFF1AU, 0xFF20U, INLINE_BIDI_NEUTRAL },
-	{ 0xFF3BU, 0xFF40U, INLINE_BIDI_NEUTRAL },
-	{ 0xFF5BU, 0xFF65U, INLINE_BIDI_NEUTRAL },
-	{ 0xFFE0U, 0xFFFFU, INLINE_BIDI_NEUTRAL },
-	{ 0x10800U, 0x10E5FU, INLINE_BIDI_RIGHT },
-	{ 0x10E60U, 0x10E7EU, INLINE_BIDI_ARABIC },
-	{ 0x10E7FU, 0x10FFFU, INLINE_BIDI_RIGHT },
-	{ 0x1E800U, 0x1EFFFU, INLINE_BIDI_RIGHT },
-	{ 0x1F000U, 0x1FBFFU, INLINE_BIDI_NEUTRAL },
-	{ 0xE0000U, 0xE0FFFU, INLINE_BIDI_NEUTRAL },
-};
 
 /* Whether a block is horizontal and right-to-left: its lines run from the right and are always put in the bidirectional order. */
 static int
@@ -3458,22 +3356,7 @@ inline_arabic_letter(uint32_t code_point)
 static int
 inline_bidi_class(uint32_t code_point)
 {
-	size_t low;
-	size_t high;
-	size_t middle;
-
-	low = 0;
-	high = sizeof(inline_bidi_ranges) / sizeof(inline_bidi_ranges[0]);
-	while (low < high) {
-		middle = low + (high - low) / 2U;
-		if (code_point < inline_bidi_ranges[middle].first)
-			high = middle;
-		else if (code_point > inline_bidi_ranges[middle].last)
-			low = middle + 1U;
-		else
-			return inline_bidi_ranges[middle].bidi;
-	}
-	return INLINE_BIDI_LEFT;
+	return wb_bidi_class(code_point);
 }
 
 /*

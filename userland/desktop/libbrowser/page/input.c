@@ -1785,7 +1785,13 @@ page_click_activate(
 	handled = 0;
 	if (!blank && target != NULL && target->type == DOM_ELEMENT) {
 		input_mouse_place(page, target, pointer, &mouse);
-		error = bind_click_activate(page_input_window(page, target), (struct dom_element *)target, &mouse, &handled);
+		if (page_hit_made_summary(page, pointer->x, pointer->y) == target) {
+			/* The summary a details shows in place of one it lacks, nearer than any label or link around it, opens or closes it. */
+			handled = 1;
+			error = bind_click_made_summary(page_input_window(page, target), (struct dom_element *)target);
+		} else {
+			error = bind_click_activate(page_input_window(page, target), (struct dom_element *)target, &mouse, &handled);
+		}
 	}
 	if (error == 0 && !handled)
 		error = input_click_run(page, target, anchor, blank, pointer->x, pointer->y, href, follow);

@@ -65,7 +65,9 @@ enum option_kind {
 	OPTION_NO_PREDEFINES,
 	OPTION_KEEP_COMMENTS,
 	OPTION_KEEP_ALL_COMMENTS,
-	OPTION_DUMP
+	OPTION_DUMP,
+	OPTION_FREESTANDING,
+	OPTION_HOSTED
 };
 
 /*
@@ -136,6 +138,7 @@ struct command_line {
 	int dump_macros;		/* -dM */
 	enum pp_dump dump;		/* -dD, -dN, -dU */
 	int dump_includes;		/* -dI */
+	int freestanding;		/* -ffreestanding, until a later -fhosted */
 	const struct zc_target *target;
 	enum pp_standard standard;
 	enum input_language language;
@@ -185,7 +188,9 @@ static const struct option_entry option_table[] = {
 	{ "-undef", 0, OPTION_NO_PREDEFINES },
 	{ "-C", 0, OPTION_KEEP_COMMENTS },
 	{ "-CC", 0, OPTION_KEEP_ALL_COMMENTS },
-	{ "-d", 1, OPTION_DUMP }
+	{ "-d", 1, OPTION_DUMP },
+	{ "-ffreestanding", 0, OPTION_FREESTANDING },
+	{ "-fhosted", 0, OPTION_HOSTED }
 };
 
 /*
@@ -656,6 +661,12 @@ read_option(
 		if (status != 0)
 			return -1;
 		break;
+
+	case OPTION_FREESTANDING:
+	case OPTION_HOSTED:
+		/* The last of -ffreestanding and -fhosted wins. */
+		command->freestanding = (entry->kind == OPTION_FREESTANDING);
+		break;
 	}
 
 	/* Succeeded: the option is recorded. */
@@ -1025,6 +1036,7 @@ apply_command_line(
 	options->keep_comments = command->keep_comments;
 	options->dump_directives = command->dump;
 	options->dump_includes = command->dump_includes;
+	options->freestanding = command->freestanding;
 
 	/* Copies the -D and -U options, in the order they were given. */
 	for (index = 0; index < command->defines.count; index++) {
@@ -1102,7 +1114,7 @@ usage(void)
 	      "           [-iquote dir] [-idirafter dir] [-include file] [-imacros file]\n"
 	      "           [-nostdinc] [-P] [-C | -CC] [-dM | -dD | -dN | -dU] [-dI]\n"
 	      "           [-target cpu] [-std=standard]\n"
-	      "           [-pedantic] [-pedantic-errors] [-w]\n"
+	      "           [-ffreestanding] [-fhosted] [-pedantic] [-pedantic-errors] [-w]\n"
 	      "           [-M | -MM | -MD | -MMD] [-MP] [-MF file] [-MT target] [-MQ target]\n"
 	      "           [-Wp,option,...] [-x assembler-with-cpp] [-o output] [input [output]]\n", stderr);
 }

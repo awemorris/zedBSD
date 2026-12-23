@@ -126,7 +126,15 @@ enum values_shorthand {
 	SHORT_BORDER_IMAGE,
 	SHORT_OFFSET_POSITION,
 	SHORT_OFFSET_ANCHOR,
-	SHORT_OFFSET
+	SHORT_OFFSET,
+	SHORT_SCROLL_MARGIN,
+	SHORT_SCROLL_PADDING,
+	SHORT_SCROLL_MARGIN_INLINE,
+	SHORT_SCROLL_MARGIN_BLOCK,
+	SHORT_SCROLL_PADDING_INLINE,
+	SHORT_SCROLL_PADDING_BLOCK,
+	SHORT_COLUMN_RULE,
+	SHORT_CONTAIN_INTRINSIC_SIZE
 };
 
 /*
@@ -533,6 +541,36 @@ static const struct values_name values_names[] = {
 	{ "max-inline-size", CSS_PROP_MAX_INLINE_SIZE },
 	{ "min-block-size", CSS_PROP_MIN_BLOCK_SIZE },
 	{ "max-block-size", CSS_PROP_MAX_BLOCK_SIZE },
+	{ "scroll-margin-top", CSS_PROP_SCROLL_MARGIN_TOP },
+	{ "scroll-margin-right", CSS_PROP_SCROLL_MARGIN_RIGHT },
+	{ "scroll-margin-bottom", CSS_PROP_SCROLL_MARGIN_BOTTOM },
+	{ "scroll-margin-left", CSS_PROP_SCROLL_MARGIN_LEFT },
+	{ "scroll-padding-top", CSS_PROP_SCROLL_PADDING_TOP },
+	{ "scroll-padding-right", CSS_PROP_SCROLL_PADDING_RIGHT },
+	{ "scroll-padding-bottom", CSS_PROP_SCROLL_PADDING_BOTTOM },
+	{ "scroll-padding-left", CSS_PROP_SCROLL_PADDING_LEFT },
+	{ "scroll-margin-inline-start", CSS_PROP_SCROLL_MARGIN_INLINE_START },
+	{ "scroll-margin-inline-end", CSS_PROP_SCROLL_MARGIN_INLINE_END },
+	{ "scroll-margin-block-start", CSS_PROP_SCROLL_MARGIN_BLOCK_START },
+	{ "scroll-margin-block-end", CSS_PROP_SCROLL_MARGIN_BLOCK_END },
+	{ "scroll-padding-inline-start", CSS_PROP_SCROLL_PADDING_INLINE_START },
+	{ "scroll-padding-inline-end", CSS_PROP_SCROLL_PADDING_INLINE_END },
+	{ "scroll-padding-block-start", CSS_PROP_SCROLL_PADDING_BLOCK_START },
+	{ "scroll-padding-block-end", CSS_PROP_SCROLL_PADDING_BLOCK_END },
+	{ "column-rule-width", CSS_PROP_COLUMN_RULE_WIDTH },
+	{ "column-rule-style", CSS_PROP_COLUMN_RULE_STYLE },
+	{ "column-rule-color", CSS_PROP_COLUMN_RULE_COLOR },
+	{ "contain-intrinsic-width", CSS_PROP_CONTAIN_INTRINSIC_WIDTH },
+	{ "contain-intrinsic-height", CSS_PROP_CONTAIN_INTRINSIC_HEIGHT },
+	{ "contain-intrinsic-inline-size", CSS_PROP_CONTAIN_INTRINSIC_INLINE_SIZE },
+	{ "contain-intrinsic-block-size", CSS_PROP_CONTAIN_INTRINSIC_BLOCK_SIZE },
+	{ "x", CSS_PROP_SVG_X },
+	{ "y", CSS_PROP_SVG_Y },
+	{ "cx", CSS_PROP_SVG_CX },
+	{ "cy", CSS_PROP_SVG_CY },
+	{ "r", CSS_PROP_SVG_R },
+	{ "rx", CSS_PROP_SVG_RX },
+	{ "ry", CSS_PROP_SVG_RY },
 	{ "border-inline-start-width", CSS_PROP_BORDER_INLINE_START_WIDTH },
 	{ "border-inline-end-width", CSS_PROP_BORDER_INLINE_END_WIDTH },
 	{ "border-block-start-width", CSS_PROP_BORDER_BLOCK_START_WIDTH },
@@ -564,6 +602,14 @@ static const struct values_name values_names[] = {
 	{ "inset", SHORT_INSET },
 	{ "inset-inline", SHORT_INSET_INLINE },
 	{ "inset-block", SHORT_INSET_BLOCK },
+	{ "scroll-margin", SHORT_SCROLL_MARGIN },
+	{ "scroll-padding", SHORT_SCROLL_PADDING },
+	{ "scroll-margin-inline", SHORT_SCROLL_MARGIN_INLINE },
+	{ "scroll-margin-block", SHORT_SCROLL_MARGIN_BLOCK },
+	{ "scroll-padding-inline", SHORT_SCROLL_PADDING_INLINE },
+	{ "scroll-padding-block", SHORT_SCROLL_PADDING_BLOCK },
+	{ "column-rule", SHORT_COLUMN_RULE },
+	{ "contain-intrinsic-size", SHORT_CONTAIN_INTRINSIC_SIZE },
 	{ NULL, 0 }
 };
 
@@ -1664,11 +1710,17 @@ static int values_corner_radius(struct css_parse *parse, int corner, const struc
 static int values_radii(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_value *radii);
 static int values_shadows(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_value *value, int text);
 static int values_one_shadow(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_declared_shadow *shadow);
+/* The properties of the outline shorthand and of the column rule's: the width, the style and the color. */
+static const int values_outline_properties[3] = { CSS_PROP_OUTLINE_WIDTH, CSS_PROP_OUTLINE_STYLE, CSS_PROP_OUTLINE_COLOR };
+static const int values_column_rule_properties[3] = { CSS_PROP_COLUMN_RULE_WIDTH, CSS_PROP_COLUMN_RULE_STYLE, CSS_PROP_COLUMN_RULE_COLOR };
 static int values_outline(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
+static int values_line(struct css_parse *parse, const int *properties, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
+static int values_intrinsic_size(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
 static int values_clip_path(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_value *value);
 static int values_shape_outside(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_value *value);
 static int values_shape_basic(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_declared_shape *shape);
 static size_t values_shape_items(const struct css_token *tokens, size_t count, const struct css_token **items, size_t *spans, size_t max);
+static int values_shape_function(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_declared_shape *shape);
 static int values_clip_shape(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_value *value);
 static int values_clip_path_data(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_declared_shape *shape);
 static int values_clip(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_value *value);
@@ -2085,6 +2137,18 @@ css_parse_property(
 		return values_pair(parse, CSS_PROP_PADDING_BLOCK_START, CSS_PROP_PADDING_BLOCK_END, tokens, count, out, out_count);
 	case SHORT_INSET:
 		return values_four(parse, CSS_PROP_TOP, tokens, count, out, out_count);
+	case SHORT_SCROLL_MARGIN:
+		return values_four(parse, CSS_PROP_SCROLL_MARGIN_TOP, tokens, count, out, out_count);
+	case SHORT_SCROLL_PADDING:
+		return values_four(parse, CSS_PROP_SCROLL_PADDING_TOP, tokens, count, out, out_count);
+	case SHORT_SCROLL_MARGIN_INLINE:
+		return values_pair(parse, CSS_PROP_SCROLL_MARGIN_INLINE_START, CSS_PROP_SCROLL_MARGIN_INLINE_END, tokens, count, out, out_count);
+	case SHORT_SCROLL_MARGIN_BLOCK:
+		return values_pair(parse, CSS_PROP_SCROLL_MARGIN_BLOCK_START, CSS_PROP_SCROLL_MARGIN_BLOCK_END, tokens, count, out, out_count);
+	case SHORT_SCROLL_PADDING_INLINE:
+		return values_pair(parse, CSS_PROP_SCROLL_PADDING_INLINE_START, CSS_PROP_SCROLL_PADDING_INLINE_END, tokens, count, out, out_count);
+	case SHORT_SCROLL_PADDING_BLOCK:
+		return values_pair(parse, CSS_PROP_SCROLL_PADDING_BLOCK_START, CSS_PROP_SCROLL_PADDING_BLOCK_END, tokens, count, out, out_count);
 	case SHORT_INSET_INLINE:
 		return values_pair(parse, CSS_PROP_INSET_INLINE_START, CSS_PROP_INSET_INLINE_END, tokens, count, out, out_count);
 	case SHORT_INSET_BLOCK:
@@ -2114,6 +2178,10 @@ css_parse_property(
 		return values_corner_radius(parse, 4 + (property - SHORT_RADIUS_START_START), tokens, count, out, out_count);
 	case SHORT_OUTLINE:
 		return values_outline(parse, tokens, count, out, out_count);
+	case SHORT_COLUMN_RULE:
+		return values_line(parse, values_column_rule_properties, tokens, count, out, out_count);
+	case SHORT_CONTAIN_INTRINSIC_SIZE:
+		return values_intrinsic_size(parse, tokens, count, out, out_count);
 	case SHORT_TEXT_STROKE:
 		return values_text_stroke(parse, tokens, count, out, out_count);
 	case SHORT_GRID_COLUMN:
@@ -3882,7 +3950,8 @@ enum {
 	SHAPE_RADIUS,
 	SHAPE_AT,
 	SHAPE_ROUND,
-	SHAPE_SLASH
+	SHAPE_SLASH,
+	SHAPE_WORD
 };
 
 /* One component of a shape's arguments, written in its canonical form. */
@@ -4457,11 +4526,381 @@ shape_write_polygon(
 	return error;
 }
 
+/* The words of shape() that are neither lengths nor the keywords of a position. */
+static const char *const shape_words[] = {
+	"from", "to", "by", "with", "move", "line", "hline", "vline", "curve", "smooth", "arc", "close", "of", "cw", "ccw", "large",
+	"small", "rotate", "start", "end", "origin", "x-start", "x-end", "y-start", "y-end", "nonzero", "evenodd",
+};
+
+/* Tells whether a component is the word a name gives. */
+static int
+shape_is_word(
+	const struct shape_item *item,
+	const char *word)
+{
+	return item->kind == SHAPE_WORD && strcmp(item->text, word) == 0;
+}
+
+/*
+ * Reads the components of shape()'s arguments between two token indexes as shape_collect does (a slash too), and the words of
+ * the commands as well.  Returns 0 when a component is not one it knows or there are too many.
+ */
+static int
+shape_collect_words(
+	const uint16_t *units,
+	const struct css_token *tokens,
+	size_t begin,
+	size_t end,
+	struct shape_item *items,
+	size_t *count)
+{
+	size_t index;
+	size_t used;
+	size_t word;
+
+	*count = 0;
+	index = begin;
+	while (index < end) {
+		if (tokens[index].type == CSS_TOKEN_WHITESPACE) {
+			index++;
+			continue;
+		}
+		if (*count >= SHAPE_ITEMS)
+			return 0;
+		if (tokens[index].type == CSS_TOKEN_DELIM && tokens[index].delim == '/') {
+			memcpy(items[*count].text, "/", 2U);
+			items[*count].kind = SHAPE_SLASH;
+			items[*count].zero = 0;
+			used = 1;
+		} else if (!shape_read_item(units, tokens, end, index, &items[*count], &used)) {
+			/* An identifier that is none of the position's keywords may be a word of a command (its text is in lower case). */
+			if (tokens[index].type != CSS_TOKEN_IDENT)
+				return 0;
+			for (word = 0; word < sizeof(shape_words) / sizeof(shape_words[0]); word++) {
+				if (strcmp(items[*count].text, shape_words[word]) == 0)
+					break;
+			}
+			if (word == sizeof(shape_words) / sizeof(shape_words[0]))
+				return 0;
+			items[*count].kind = SHAPE_WORD;
+		}
+		(*count)++;
+		index += used;
+	}
+	return 1;
+}
+
+/* Writes the end point or a control point of a command: after "to" a position, after "by" two lengths. */
+static int
+shape_write_endpoint(
+	struct wb_units *out,
+	const struct shape_item *items,
+	size_t count,
+	int by,
+	int *known)
+{
+	int error;
+
+	if (!by)
+		return shape_write_position(out, items, count, known);
+	if (count != 2U || items[0].kind != SHAPE_VALUE || items[1].kind != SHAPE_VALUE) {
+		*known = 0;
+		return 0;
+	}
+	error = shape_put(out, items[0].text);
+	if (error == 0)
+		error = shape_put(out, " ");
+	if (error == 0)
+		error = shape_put(out, items[1].text);
+	return error;
+}
+
+/* Writes a control point: two lengths and the point they are from (left out when it is the default of "to" or "by"), or a position. */
+static int
+shape_write_control(
+	struct wb_units *out,
+	const struct shape_item *items,
+	size_t count,
+	int by,
+	int *known)
+{
+	const char *standard;
+	int error;
+
+	/* Not "from": as the end point is written. */
+	if (count < 3U || !shape_is_word(&items[count - 2U], "from"))
+		return shape_write_endpoint(out, items, count, by, known);
+
+	/* Two lengths, then "from" and where, written only when it is not the default. */
+	if (count != 4U || items[0].kind != SHAPE_VALUE || items[1].kind != SHAPE_VALUE ||
+	    (!shape_is_word(&items[3], "start") && !shape_is_word(&items[3], "end") && !shape_is_word(&items[3], "origin"))) {
+		*known = 0;
+		return 0;
+	}
+	error = shape_write_endpoint(out, items, 2U, 1, known);
+	standard = by ? "start" : "origin";
+	if (error == 0 && strcmp(items[3].text, standard) != 0) {
+		error = shape_put(out, " from ");
+		if (error == 0)
+			error = shape_put(out, items[3].text);
+	}
+	return error;
+}
+
+/* Writes what follows the name and "to" or "by" of curve and smooth: the end point, and the control points after "with". */
+static int
+shape_write_curve(
+	struct wb_units *out,
+	const struct shape_item *items,
+	size_t count,
+	int by,
+	int *known)
+{
+	size_t with;
+	size_t start;
+	size_t stop;
+	int error;
+
+	/* The end point, up to "with". */
+	with = count;
+	for (start = 2U; start < count; start++) {
+		if (shape_is_word(&items[start], "with")) {
+			with = start;
+			break;
+		}
+	}
+	error = shape_write_endpoint(out, items + 2, with - 2U, by, known);
+	if (error != 0 || !*known || with == count)
+		return error;
+
+	/* The control points, one for each stretch up to a slash. */
+	error = shape_put(out, " with ");
+	start = with + 1U;
+	for (;;) {
+		stop = start;
+		while (stop < count && items[stop].kind != SHAPE_SLASH)
+			stop++;
+		if (error == 0)
+			error = shape_write_control(out, items + start, stop - start, by, known);
+		if (error != 0 || !*known || stop >= count)
+			return error;
+		error = shape_put(out, " / ");
+		start = stop + 1U;
+	}
+}
+
+/* Writes what follows the name and "to" or "by" of arc: the end point, "of" and the radii, then cw, large and rotate when they say more than the defaults. */
+static int
+shape_write_arc(
+	struct wb_units *out,
+	const struct shape_item *items,
+	size_t count,
+	int by,
+	int *known)
+{
+	const struct shape_item *radius[2];
+	const struct shape_item *rotate;
+	size_t end;
+	size_t index;
+	size_t radii;
+	int sweep;
+	int large;
+	int error;
+
+	/* The end point, up to the first of the words that follow it. */
+	end = 2U;
+	while (end < count && !shape_is_word(&items[end], "of") && !shape_is_word(&items[end], "cw") &&
+	    !shape_is_word(&items[end], "ccw") && !shape_is_word(&items[end], "large") &&
+	    !shape_is_word(&items[end], "small") && !shape_is_word(&items[end], "rotate"))
+		end++;
+	error = shape_write_endpoint(out, items + 2, end - 2U, by, known);
+	if (error != 0 || !*known)
+		return error;
+
+	/* The words, in any order. */
+	radii = 0;
+	sweep = 0;
+	large = 0;
+	rotate = NULL;
+	index = end;
+	while (index < count) {
+		if (shape_is_word(&items[index], "of")) {
+			index++;
+			while (index < count && radii < 2U && items[index].kind == SHAPE_VALUE) {
+				radius[radii] = &items[index];
+				radii++;
+				index++;
+			}
+		} else if (shape_is_word(&items[index], "cw")) {
+			sweep = 1;
+			index++;
+		} else if (shape_is_word(&items[index], "large")) {
+			large = 1;
+			index++;
+		} else if (shape_is_word(&items[index], "ccw") || shape_is_word(&items[index], "small")) {
+			index++;
+		} else if (shape_is_word(&items[index], "rotate") && index + 1U < count) {
+			rotate = &items[index + 1U];
+			index += 2U;
+		} else {
+			*known = 0;
+			return 0;
+		}
+	}
+	if (radii == 0) {
+		*known = 0;
+		return 0;
+	}
+
+	/* The radii as they were written, then the flags that are not the default. */
+	error = shape_put(out, " of ");
+	if (error == 0)
+		error = shape_put(out, radius[0]->text);
+	if (error == 0 && radii == 2U) {
+		error = shape_put(out, " ");
+		if (error == 0)
+			error = shape_put(out, radius[1]->text);
+	}
+	if (error == 0 && sweep)
+		error = shape_put(out, " cw");
+	if (error == 0 && large)
+		error = shape_put(out, " large");
+	if (error == 0 && rotate != NULL && !rotate->zero) {
+		error = shape_put(out, " rotate ");
+		if (error == 0)
+			error = shape_put(out, rotate->text);
+	}
+	return error;
+}
+
+/* Writes one command of shape(): its name, "to" or "by", and what the name takes. */
+static int
+shape_write_command(
+	struct wb_units *out,
+	const struct shape_item *items,
+	size_t count,
+	int *known)
+{
+	int by;
+	int error;
+
+	if (count == 0 || items[0].kind != SHAPE_WORD) {
+		*known = 0;
+		return 0;
+	}
+
+	/* close takes nothing. */
+	if (strcmp(items[0].text, "close") == 0) {
+		if (count != 1U) {
+			*known = 0;
+			return 0;
+		}
+		return shape_put(out, "close");
+	}
+
+	/* The others: the name, "to" or "by". */
+	if (count < 3U || (!shape_is_word(&items[1], "to") && !shape_is_word(&items[1], "by"))) {
+		*known = 0;
+		return 0;
+	}
+	by = shape_is_word(&items[1], "by");
+	error = shape_put(out, items[0].text);
+	if (error == 0)
+		error = shape_put(out, by ? " by " : " to ");
+	if (error != 0)
+		return error;
+	if (strcmp(items[0].text, "move") == 0 || strcmp(items[0].text, "line") == 0)
+		return shape_write_endpoint(out, items + 2, count - 2U, by, known);
+	if (strcmp(items[0].text, "hline") == 0 || strcmp(items[0].text, "vline") == 0) {
+		if (count != 3U) {
+			*known = 0;
+			return 0;
+		}
+		return shape_put(out, items[2].text);
+	}
+	if (strcmp(items[0].text, "curve") == 0 || strcmp(items[0].text, "smooth") == 0)
+		return shape_write_curve(out, items, count, by, known);
+	if (strcmp(items[0].text, "arc") == 0)
+		return shape_write_arc(out, items, count, by, known);
+	*known = 0;
+	return 0;
+}
+
+/*
+ * Writes shape() from the tokens of its arguments: the fill rule (nonzero, the default, left out), "from" and the start,
+ * then each command after a comma (a last comma with nothing after it is left out).
+ */
+static int
+shape_write_function(
+	struct wb_units *out,
+	const uint16_t *units,
+	const struct css_token *tokens,
+	size_t begin,
+	size_t end,
+	int *known)
+{
+	struct shape_item items[SHAPE_ITEMS];
+	size_t count;
+	size_t start;
+	size_t stop;
+	size_t index;
+	size_t section;
+	int error;
+
+	error = shape_put(out, "shape(");
+	start = begin;
+	section = 0;
+	while (error == 0 && *known) {
+		/* The section up to the next comma that is not inside a function. */
+		stop = start;
+		while (stop < end && tokens[stop].type != CSS_TOKEN_COMMA)
+			stop += values_function_length(&tokens[stop], end - stop);
+		if (!shape_collect_words(units, tokens, start, stop, items, &count)) {
+			*known = 0;
+			break;
+		}
+
+		/* Nothing after the last comma is the end of the list. */
+		if (count == 0 && section != 0 && stop >= end)
+			break;
+		if (section == 0) {
+			index = 0;
+			if (count > 0 && shape_is_word(&items[0], "evenodd")) {
+				error = shape_put(out, "evenodd ");
+				index = 1;
+			} else if (count > 0 && shape_is_word(&items[0], "nonzero")) {
+				index = 1;
+			}
+			if (index >= count || !shape_is_word(&items[index], "from")) {
+				*known = 0;
+				break;
+			}
+			if (error == 0)
+				error = shape_put(out, "from ");
+			if (error == 0)
+				error = shape_write_position(out, items + index + 1U, count - index - 1U, known);
+		} else {
+			error = shape_put(out, ", ");
+			if (error == 0)
+				error = shape_write_command(out, items, count, known);
+		}
+		if (stop >= end)
+			break;
+		start = stop + 1U;
+		section++;
+	}
+	if (error == 0 && *known && section == 0)
+		*known = 0;
+	if (error == 0 && *known)
+		error = shape_put(out, ")");
+	return error;
+}
+
 static int shape_canonical(const char *fallback, const struct vm_string *value, const uint16_t *source, size_t source_length, struct wb_units *out, int *handled);
 
 /*
  * Writes a clip-path or shape-outside value in the canonical form its specified value serializes to: a basic shape
- * (circle(), ellipse(), inset(), polygon()) then a reference box (left out when it is the property's default), the
+ * (circle(), ellipse(), inset(), polygon(), shape()) then a reference box (left out when it is the property's default), the
  * keywords and units in lower case, a bare zero as 0px, and the defaults and pairs the grammar allows left out or filled
  * in as the shapes' parts say.  A value it does not know (none, a CSS-wide keyword, url(), path(), a variable, anything
  * unexpected) is not handled, and the caller keeps it as written.
@@ -4581,6 +5020,8 @@ shape_canonical(
 		inner = index + 1U;
 		if (css_ident_equal(&tokens[index], "polygon")) {
 			error = shape_write_polygon(&shape, units.data, tokens, inner, index + used - 1U, &known);
+		} else if (css_ident_equal(&tokens[index], "shape")) {
+			error = shape_write_function(&shape, units.data, tokens, inner, index + used - 1U, &known);
 		} else if (css_ident_equal(&tokens[index], "circle") || css_ident_equal(&tokens[index], "ellipse") ||
 		    css_ident_equal(&tokens[index], "inset")) {
 			if (!shape_collect(units.data, tokens, inner, index + used - 1U,
@@ -4625,9 +5066,10 @@ done:
 }
 
 /*
- * Writes the position the tokens between two indexes make (an offset-position, an offset-anchor or the start of a ray)
- * in the canonical form of a basic shape's center: both parts, the horizontal one first.  *known is cleared for a
- * position it does not know, which the caller keeps as written.
+ * Writes the position the tokens between two indexes make (an offset-position, an offset-anchor, an object-position,
+ * a transform-origin or the start of a ray) in the canonical form of a basic shape's center: both parts, the
+ * horizontal one first.  With depth, a third component is a transform-origin's depth, written after them.  *known is
+ * cleared for a position it does not know, which the caller keeps as written.
  */
 int
 css_position_canonical(
@@ -4635,17 +5077,32 @@ css_position_canonical(
 	const struct css_token *tokens,
 	size_t start,
 	size_t end,
+	int depth,
 	struct wb_units *out,
 	int *known)
 {
 	struct shape_item items[SHAPE_ITEMS];
 	size_t count;
+	int error;
 
 	if (!shape_collect(units, tokens, start, end, 0, items, &count) || count == 0) {
 		*known = 0;
 		return 0;
 	}
-	return shape_write_position(out, items, count, known);
+	if (!depth || count != 3U)
+		return shape_write_position(out, items, count, known);
+
+	/* The two parts of the position, then the depth. */
+	if (items[2].kind != SHAPE_VALUE) {
+		*known = 0;
+		return 0;
+	}
+	error = shape_write_position(out, items, 2U, known);
+	if (error == 0 && *known)
+		error = shape_put(out, " ");
+	if (error == 0 && *known)
+		error = shape_put(out, items[2].text);
+	return error;
 }
 
 /*
@@ -5503,6 +5960,12 @@ values_physical_grammar(
 		return CSS_PROP_PADDING_TOP;
 	if (property >= CSS_PROP_INSET_INLINE_START && property <= CSS_PROP_INSET_BLOCK_END)
 		return CSS_PROP_TOP;
+	if (property >= CSS_PROP_SCROLL_MARGIN_INLINE_START && property <= CSS_PROP_SCROLL_MARGIN_BLOCK_END)
+		return CSS_PROP_SCROLL_MARGIN_TOP;
+	if (property >= CSS_PROP_SCROLL_PADDING_INLINE_START && property <= CSS_PROP_SCROLL_PADDING_BLOCK_END)
+		return CSS_PROP_SCROLL_PADDING_TOP;
+	if (property == CSS_PROP_CONTAIN_INTRINSIC_INLINE_SIZE || property == CSS_PROP_CONTAIN_INTRINSIC_BLOCK_SIZE)
+		return CSS_PROP_CONTAIN_INTRINSIC_WIDTH;
 	if (property >= CSS_PROP_BORDER_INLINE_START_WIDTH && property <= CSS_PROP_BORDER_BLOCK_END_WIDTH)
 		return CSS_PROP_BORDER_TOP_WIDTH;
 	if (property >= CSS_PROP_BORDER_INLINE_START_STYLE && property <= CSS_PROP_BORDER_BLOCK_END_STYLE)
@@ -6609,6 +7072,24 @@ values_single(
 		return 0;
 	}
 
+	/* The column rule's width, style and color are a border's (its style may be hidden). */
+	if (property == CSS_PROP_COLUMN_RULE_WIDTH || property == CSS_PROP_COLUMN_RULE_STYLE ||
+	    property == CSS_PROP_COLUMN_RULE_COLOR) {
+		/* Parse the selected component with its established native grammar. */
+		error = values_single(parse, property == CSS_PROP_COLUMN_RULE_WIDTH ? CSS_PROP_BORDER_TOP_WIDTH :
+		    property == CSS_PROP_COLUMN_RULE_STYLE ? CSS_PROP_BORDER_TOP_STYLE : CSS_PROP_BORDER_TOP_COLOR, tokens, count, value);
+		if (error != 0)
+			return error;
+
+		/* The width is a length: no percentage, and no calculation of one. */
+		if (property == CSS_PROP_COLUMN_RULE_WIDTH && value->kind == CSS_VALUE_LENGTH &&
+		    (value->unit == CSS_DUNIT_PERCENT || (value->unit == CSS_DUNIT_CALC && values_calc_has_percent(value->calc))))
+			return EINVAL;
+
+		/* Succeeded: the selected native scalar component was parsed. */
+		return 0;
+	}
+
 	/* Its color is a border's, and invert the current color. */
 	if (property == CSS_PROP_OUTLINE_COLOR) {
 		is_auto = css_ident_equal(&tokens[0], "invert");
@@ -6703,13 +7184,100 @@ values_single(
 			 * no value of theirs.
 			 */
 			if ((property == CSS_PROP_OUTLINE_OFFSET || property == CSS_PROP_COLUMN_WIDTH ||
-			     property == CSS_PROP_BORDER_SPACING_X || property == CSS_PROP_BORDER_SPACING_Y) &&
+			     property == CSS_PROP_BORDER_SPACING_X || property == CSS_PROP_BORDER_SPACING_Y ||
+			     property == CSS_PROP_CONTAIN_INTRINSIC_WIDTH || property == CSS_PROP_CONTAIN_INTRINSIC_HEIGHT ||
+			     (property >= CSS_PROP_SCROLL_MARGIN_TOP && property <= CSS_PROP_SCROLL_MARGIN_LEFT)) &&
 			    value->unit == CSS_DUNIT_CALC && values_calc_has_percent(value->calc))
 				return EINVAL;
 
 			/* Succeeded: the existing calculation grammar parsed the whole component. */
 			return 0;
 		}
+	}
+
+	/* scroll-margin is a length (no percentage); scroll-padding is auto, a length or a percentage. */
+	if (property >= CSS_PROP_SCROLL_MARGIN_TOP && property <= CSS_PROP_SCROLL_PADDING_LEFT) {
+		if (count != 1U)
+			return EINVAL;
+		if (property >= CSS_PROP_SCROLL_PADDING_TOP && tokens[0].type == CSS_TOKEN_IDENT) {
+			if (!css_ident_equal(&tokens[0], "auto"))
+				return EINVAL;
+			value->kind = CSS_VALUE_KEYWORD;
+			value->keyword = CSS_UNIT_AUTO;
+			return 0;
+		}
+		error = values_length(&tokens[0], 0, value);
+		if (error != 0)
+			return error;
+		if (property <= CSS_PROP_SCROLL_MARGIN_LEFT && value->unit == CSS_DUNIT_PERCENT)
+			return EINVAL;
+		return 0;
+	}
+
+	/*
+	 * contain-intrinsic-width and -height: none or a length (not negative, no percentage), each of them after auto; the
+	 * auto is kept in the value's integer.
+	 */
+	if (property == CSS_PROP_CONTAIN_INTRINSIC_WIDTH || property == CSS_PROP_CONTAIN_INTRINSIC_HEIGHT) {
+		first = 0;
+		is_auto = 0;
+		if (tokens[0].type == CSS_TOKEN_IDENT && css_ident_equal(&tokens[0], "auto")) {
+			is_auto = 1;
+			first = 1;
+			while (first < count && tokens[first].type == CSS_TOKEN_WHITESPACE)
+				first++;
+			if (first >= count)
+				return EINVAL;
+		}
+		if (count - first == 1U && tokens[first].type == CSS_TOKEN_IDENT) {
+			if (!css_ident_equal(&tokens[first], "none"))
+				return EINVAL;
+			value->kind = CSS_VALUE_KEYWORD;
+			value->keyword = CSS_UNIT_NONE;
+		} else if (tokens[first].type == CSS_TOKEN_FUNCTION) {
+			if (values_function_length(tokens + first, count - first) != count - first)
+				return EINVAL;
+			error = values_calc(parse, property, tokens + first, count - first, value);
+			if (error != 0)
+				return error;
+			if (value->unit == CSS_DUNIT_CALC && values_calc_has_percent(value->calc))
+				return EINVAL;
+		} else {
+			if (count - first != 1U || tokens[first].type == CSS_TOKEN_PERCENTAGE)
+				return EINVAL;
+			error = values_length(&tokens[first], 0, value);
+			if (error != 0)
+				return error;
+			if (value->number < 0)
+				return EINVAL;
+		}
+		value->integer = is_auto;
+		return 0;
+	}
+
+	/* x, y, cx and cy: a length or percentage; r, rx and ry are not negative (rx and ry may be auto); a bare number is pixels. */
+	if (property >= CSS_PROP_SVG_X && property <= CSS_PROP_SVG_RY) {
+		if (count != 1U)
+			return EINVAL;
+		if ((property == CSS_PROP_SVG_RX || property == CSS_PROP_SVG_RY) && tokens[0].type == CSS_TOKEN_IDENT) {
+			if (!css_ident_equal(&tokens[0], "auto"))
+				return EINVAL;
+			value->kind = CSS_VALUE_KEYWORD;
+			value->keyword = CSS_UNIT_AUTO;
+			return 0;
+		}
+		if (tokens[0].type == CSS_TOKEN_NUMBER) {
+			value->kind = CSS_VALUE_LENGTH;
+			value->number = (float)tokens[0].number;
+			value->unit = CSS_DUNIT_PX;
+		} else {
+			error = values_length(&tokens[0], 0, value);
+			if (error != 0)
+				return error;
+		}
+		if (property >= CSS_PROP_SVG_R && value->number < 0)
+			return EINVAL;
+		return 0;
 	}
 
 	/* Alignment properties also take "first baseline", "last baseline" and an overflow position. */
@@ -8467,6 +9035,22 @@ values_wide_keyword(
 		values_add(out, made, CSS_PROP_PADDING_INLINE_START, value);
 		values_add(out, made, CSS_PROP_PADDING_INLINE_END, value);
 		return;
+	case SHORT_SCROLL_MARGIN_INLINE:
+		values_add(out, made, CSS_PROP_SCROLL_MARGIN_INLINE_START, value);
+		values_add(out, made, CSS_PROP_SCROLL_MARGIN_INLINE_END, value);
+		return;
+	case SHORT_SCROLL_MARGIN_BLOCK:
+		values_add(out, made, CSS_PROP_SCROLL_MARGIN_BLOCK_START, value);
+		values_add(out, made, CSS_PROP_SCROLL_MARGIN_BLOCK_END, value);
+		return;
+	case SHORT_SCROLL_PADDING_INLINE:
+		values_add(out, made, CSS_PROP_SCROLL_PADDING_INLINE_START, value);
+		values_add(out, made, CSS_PROP_SCROLL_PADDING_INLINE_END, value);
+		return;
+	case SHORT_SCROLL_PADDING_BLOCK:
+		values_add(out, made, CSS_PROP_SCROLL_PADDING_BLOCK_START, value);
+		values_add(out, made, CSS_PROP_SCROLL_PADDING_BLOCK_END, value);
+		return;
 	case SHORT_PADDING_BLOCK:
 		values_add(out, made, CSS_PROP_PADDING_BLOCK_START, value);
 		values_add(out, made, CSS_PROP_PADDING_BLOCK_END, value);
@@ -8492,6 +9076,12 @@ values_wide_keyword(
 		break;
 	case SHORT_INSET:
 		first = CSS_PROP_TOP;
+		break;
+	case SHORT_SCROLL_MARGIN:
+		first = CSS_PROP_SCROLL_MARGIN_TOP;
+		break;
+	case SHORT_SCROLL_PADDING:
+		first = CSS_PROP_SCROLL_PADDING_TOP;
 		break;
 	case SHORT_BORDER_WIDTH:
 		first = CSS_PROP_BORDER_TOP_WIDTH;
@@ -8631,6 +9221,16 @@ values_wide_keyword(
 		values_add(out, made, CSS_PROP_TRANSITION_DELAY, value);
 		values_add(out, made, CSS_PROP_TRANSITION_TIMING_FUNCTION, value);
 		values_add(out, made, CSS_PROP_TRANSITION_BEHAVIOR, value);
+		return;
+	case SHORT_COLUMN_RULE:
+		/* The column rule's width, style and color. */
+		values_add(out, made, CSS_PROP_COLUMN_RULE_WIDTH, value);
+		values_add(out, made, CSS_PROP_COLUMN_RULE_STYLE, value);
+		values_add(out, made, CSS_PROP_COLUMN_RULE_COLOR, value);
+		return;
+	case SHORT_CONTAIN_INTRINSIC_SIZE:
+		values_add(out, made, CSS_PROP_CONTAIN_INTRINSIC_WIDTH, value);
+		values_add(out, made, CSS_PROP_CONTAIN_INTRINSIC_HEIGHT, value);
 		return;
 	case SHORT_OUTLINE:
 		/* The outline's width, style and color. */
@@ -11063,8 +11663,16 @@ values_nonnegative(
 		return 1;
 	if (property >= CSS_PROP_BORDER_TOP_WIDTH && property <= CSS_PROP_BORDER_LEFT_WIDTH)
 		return 1;
+	if (property >= CSS_PROP_SCROLL_PADDING_TOP && property <= CSS_PROP_SCROLL_PADDING_LEFT)
+		return 1;
 	switch (property) {
 	case CSS_PROP_OUTLINE_WIDTH:
+	case CSS_PROP_COLUMN_RULE_WIDTH:
+	case CSS_PROP_CONTAIN_INTRINSIC_WIDTH:
+	case CSS_PROP_CONTAIN_INTRINSIC_HEIGHT:
+	case CSS_PROP_SVG_R:
+	case CSS_PROP_SVG_RX:
+	case CSS_PROP_SVG_RY:
 	case CSS_PROP_TEXT_STROKE_WIDTH:
 	case CSS_PROP_BORDER_SPACING_X:
 	case CSS_PROP_BORDER_SPACING_Y:
@@ -11112,6 +11720,23 @@ values_takes_length(
 	case CSS_PROP_PADDING_RIGHT:
 	case CSS_PROP_PADDING_BOTTOM:
 	case CSS_PROP_PADDING_LEFT:
+	case CSS_PROP_SCROLL_MARGIN_TOP:
+	case CSS_PROP_SCROLL_MARGIN_RIGHT:
+	case CSS_PROP_SCROLL_MARGIN_BOTTOM:
+	case CSS_PROP_SCROLL_MARGIN_LEFT:
+	case CSS_PROP_SCROLL_PADDING_TOP:
+	case CSS_PROP_SCROLL_PADDING_RIGHT:
+	case CSS_PROP_SCROLL_PADDING_BOTTOM:
+	case CSS_PROP_SCROLL_PADDING_LEFT:
+	case CSS_PROP_CONTAIN_INTRINSIC_WIDTH:
+	case CSS_PROP_CONTAIN_INTRINSIC_HEIGHT:
+	case CSS_PROP_SVG_X:
+	case CSS_PROP_SVG_Y:
+	case CSS_PROP_SVG_CX:
+	case CSS_PROP_SVG_CY:
+	case CSS_PROP_SVG_R:
+	case CSS_PROP_SVG_RX:
+	case CSS_PROP_SVG_RY:
 	case CSS_PROP_BORDER_TOP_WIDTH:
 	case CSS_PROP_BORDER_RIGHT_WIDTH:
 	case CSS_PROP_BORDER_BOTTOM_WIDTH:
@@ -11781,7 +12406,7 @@ values_columns(
 	have_count = 0;
 	autos = 0;
 	for (index = 0; index < components; index++) {
-		if (lengths[index] == 1U && css_ident_equal(&tokens[starts[index]], "auto")) {
+		if (lengths[index] == 1U && tokens[starts[index]].type == CSS_TOKEN_IDENT && css_ident_equal(&tokens[starts[index]], "auto")) {
 			autos++;
 			continue;
 		}
@@ -14354,6 +14979,22 @@ values_outline(
 	struct css_declaration *out,
 	size_t *made)
 {
+	return values_line(parse, values_outline_properties, tokens, count, out, made);
+}
+
+/*
+ * Parses a shorthand of a line's width, style and color in any order (medium, none and currentcolor when missing);
+ * properties names the width, style and color longhands.
+ */
+static int
+values_line(
+	struct css_parse *parse,
+	const int *properties,
+	const struct css_token *tokens,
+	size_t count,
+	struct css_declaration *out,
+	size_t *made)
+{
 	struct css_value width;
 	struct css_value style;
 	struct css_value color;
@@ -14381,21 +15022,21 @@ values_outline(
 	if (components == 0 || components > 3)
 		return EINVAL;
 	for (index = 0; index < components; index++) {
-		error = values_single(parse, CSS_PROP_OUTLINE_STYLE, tokens + starts[index], lengths[index], &candidate);
+		error = values_single(parse, properties[1], tokens + starts[index], lengths[index], &candidate);
 		if (error == 0) {
 			style = candidate;
 			continue;
 		}
 
 		/* Or a width. */
-		error = values_single(parse, CSS_PROP_OUTLINE_WIDTH, tokens + starts[index], lengths[index], &candidate);
+		error = values_single(parse, properties[0], tokens + starts[index], lengths[index], &candidate);
 		if (error == 0) {
 			width = candidate;
 			continue;
 		}
 
 		/* Or a color. */
-		error = values_single(parse, CSS_PROP_OUTLINE_COLOR, tokens + starts[index], lengths[index], &candidate);
+		error = values_single(parse, properties[2], tokens + starts[index], lengths[index], &candidate);
 		if (error == 0) {
 			color = candidate;
 			continue;
@@ -14406,11 +15047,61 @@ values_outline(
 	}
 
 	/* The three longhands. */
-	values_add(out, made, CSS_PROP_OUTLINE_WIDTH, &width);
-	values_add(out, made, CSS_PROP_OUTLINE_STYLE, &style);
-	values_add(out, made, CSS_PROP_OUTLINE_COLOR, &color);
+	values_add(out, made, properties[0], &width);
+	values_add(out, made, properties[1], &style);
+	values_add(out, made, properties[2], &color);
 
 	/* Succeeded: the longhands are declared. */
+	return 0;
+}
+
+/* Parses contain-intrinsic-size: one or two of none, a length or auto with one of them; one is both of the sizes. */
+static int
+values_intrinsic_size(
+	struct css_parse *parse,
+	const struct css_token *tokens,
+	size_t count,
+	struct css_declaration *out,
+	size_t *made)
+{
+	struct css_value values[2];
+	size_t starts[6];
+	size_t lengths[6];
+	size_t components;
+	size_t index;
+	size_t groups;
+	size_t last;
+	int error;
+
+	/* Each size is a component, or auto and the component after it. */
+	components = values_components(tokens, count, starts, lengths, 6);
+	if (components == 0 || components > 4)
+		return EINVAL;
+	groups = 0;
+	for (index = 0; index < components; index++) {
+		if (groups >= 2U)
+			return EINVAL;
+		last = index;
+		if (lengths[index] == 1U && tokens[starts[index]].type == CSS_TOKEN_IDENT && css_ident_equal(&tokens[starts[index]], "auto")) {
+			if (index + 1U >= components)
+				return EINVAL;
+			last = index + 1U;
+		}
+		error = values_single(parse, CSS_PROP_CONTAIN_INTRINSIC_WIDTH, tokens + starts[index],
+		    starts[last] + lengths[last] - starts[index], &values[groups]);
+		if (error != 0)
+			return error;
+		groups++;
+		index = last;
+	}
+
+	/* One size is both. */
+	if (groups < 2U)
+		values[1] = values[0];
+	values_add(out, made, CSS_PROP_CONTAIN_INTRINSIC_WIDTH, &values[0]);
+	values_add(out, made, CSS_PROP_CONTAIN_INTRINSIC_HEIGHT, &values[1]);
+
+	/* Succeeded: two longhands. */
 	return 0;
 }
 
@@ -14469,7 +15160,7 @@ values_clip_shape(
 	for (index = 0; index < components; index++) {
 		token = &tokens[starts[index]];
 
-		/* A reference box; for a CSS box, fill-box is the content box and stroke-box and view-box the border box (css-box-4). */
+		/* A reference box, kept as written (layout reads fill-box, stroke-box and view-box as CSS boxes). */
 		if (token->type == CSS_TOKEN_IDENT) {
 			if (have_box)
 				return EINVAL;
@@ -14478,10 +15169,15 @@ values_clip_shape(
 				shape->box = CSS_SHAPE_MARGIN_BOX;
 			else if (css_ident_equal(token, "padding-box"))
 				shape->box = CSS_SHAPE_PADDING_BOX;
-			else if (css_ident_equal(token, "content-box") || css_ident_equal(token, "fill-box"))
+			else if (css_ident_equal(token, "content-box"))
 				shape->box = CSS_SHAPE_CONTENT_BOX;
-			else if (!css_ident_equal(token, "border-box") && !css_ident_equal(token, "stroke-box") &&
-			    !css_ident_equal(token, "view-box"))
+			else if (css_ident_equal(token, "fill-box"))
+				shape->box = CSS_SHAPE_FILL_BOX;
+			else if (css_ident_equal(token, "stroke-box"))
+				shape->box = CSS_SHAPE_STROKE_BOX;
+			else if (css_ident_equal(token, "view-box"))
+				shape->box = CSS_SHAPE_VIEW_BOX;
+			else if (!css_ident_equal(token, "border-box"))
 				return EINVAL;
 			continue;
 		}
@@ -14826,6 +15522,10 @@ values_shape_basic(
 	args = tokens + 1;
 	arg_count = count - 2U;
 
+	/* shape(): a fill rule, a start and the commands of a path. */
+	if (css_ident_equal(&tokens[0], "shape"))
+		return values_shape_function(parse, tokens, count, shape);
+
 	/* circle() and ellipse(): radii, then "at" and a position. */
 	if (css_ident_equal(&tokens[0], "circle") || css_ident_equal(&tokens[0], "ellipse")) {
 		found = values_shape_items(args, arg_count, items, spans, 64);
@@ -14986,6 +15686,452 @@ values_shape_basic(
 
 	/* Anything else is not a basic shape. */
 	return EINVAL;
+}
+
+/* A keyword of hline or vline and the percentage it stands for. */
+struct values_shape_stop {
+	const char *name;
+	float percent;
+};
+
+/* The most components of one command of shape(): a command with two control points, each a position, is the longest. */
+#define VALUES_SHAPE_COMMAND_ITEMS 16U
+
+/* Tells whether a component is the identifier a word names. */
+static int
+values_shape_word(
+	const struct css_token *token,
+	const char *word)
+{
+	return token->type == CSS_TOKEN_IDENT && css_ident_equal(token, word);
+}
+
+/* Reads a position of one to four components into the x and the y of a point. */
+static int
+values_shape_place(
+	struct css_parse *parse,
+	const struct css_token *const *items,
+	const size_t *spans,
+	size_t count,
+	struct css_value *point)
+{
+	struct values_part parts[VALUES_POSITION_PARTS];
+	size_t index;
+
+	/* One to four components make a position; three are not taken. */
+	if (count == 0 || count > VALUES_POSITION_PARTS)
+		return EINVAL;
+	for (index = 0; index < count; index++) {
+		parts[index].tokens = items[index];
+		parts[index].count = spans[index];
+	}
+	return values_position_parts(parse, parts, count, 0, &point[0], &point[1]);
+}
+
+/* Reads the end point of a command: after "to" a position, after "by" two lengths (negative ones too). */
+static int
+values_shape_point(
+	struct css_parse *parse,
+	const struct css_token *const *items,
+	const size_t *spans,
+	size_t count,
+	int by,
+	struct css_value *point)
+{
+	size_t index;
+	int error;
+
+	/* A position. */
+	if (!by)
+		return values_shape_place(parse, items, spans, count, point);
+
+	/* Two lengths. */
+	if (count != 2U)
+		return EINVAL;
+	for (index = 0; index < 2U; index++) {
+		if (items[index]->type == CSS_TOKEN_IDENT)
+			return EINVAL;
+		error = values_shape_length(parse, items[index], spans[index], 1, &point[index]);
+		if (error != 0)
+			return error;
+	}
+	return 0;
+}
+
+/* Reads the one value of hline or vline: after "to" a length or an edge keyword (as a percentage), after "by" a length. */
+static int
+values_shape_axis(
+	struct css_parse *parse,
+	const struct css_token *item,
+	size_t span,
+	int by,
+	int vertical,
+	struct css_value *value)
+{
+	static const struct values_shape_stop horizontal[] = {
+		{"left", 0.0f}, {"center", 50.0f}, {"right", 100.0f}, {"x-start", 0.0f}, {"x-end", 100.0f},
+	};
+	static const struct values_shape_stop vertical_stops[] = {
+		{"top", 0.0f}, {"center", 50.0f}, {"bottom", 100.0f}, {"y-start", 0.0f}, {"y-end", 100.0f},
+	};
+	const struct values_shape_stop *stops;
+	size_t index;
+
+	/* A keyword is a place along the axis. */
+	if (item->type == CSS_TOKEN_IDENT) {
+		if (by)
+			return EINVAL;
+		stops = vertical ? vertical_stops : horizontal;
+		for (index = 0; index < 5U; index++) {
+			if (css_ident_equal(item, stops[index].name)) {
+				values_shape_percent(value, stops[index].percent);
+				return 0;
+			}
+		}
+		return EINVAL;
+	}
+
+	/* A length, negative when it is relative. */
+	return values_shape_length(parse, item, span, 1, value);
+}
+
+/* Reads a control point of curve or smooth: a position or two lengths, with the point they are from when "from" says one. */
+static int
+values_shape_control(
+	struct css_parse *parse,
+	const struct css_token *const *items,
+	const size_t *spans,
+	size_t count,
+	int by,
+	struct css_value *point,
+	int *anchor)
+{
+	size_t index;
+	int error;
+
+	/* Two lengths and "from start", "from end" or "from origin". */
+	if (count >= 3U && values_shape_word(items[count - 2U], "from")) {
+		if (count != 4U)
+			return EINVAL;
+		if (values_shape_word(items[3], "start"))
+			*anchor = CSS_SHAPE_FROM_START;
+		else if (values_shape_word(items[3], "end"))
+			*anchor = CSS_SHAPE_FROM_END;
+		else if (values_shape_word(items[3], "origin"))
+			*anchor = CSS_SHAPE_FROM_ORIGIN;
+		else
+			return EINVAL;
+		for (index = 0; index < 2U; index++) {
+			if (items[index]->type == CSS_TOKEN_IDENT)
+				return EINVAL;
+			error = values_shape_length(parse, items[index], spans[index], 1, &point[index]);
+			if (error != 0)
+				return error;
+		}
+		return 0;
+	}
+
+	/* Without "from", after "by" the start of the segment, after "to" the origin of the reference box. */
+	*anchor = by ? CSS_SHAPE_FROM_START : CSS_SHAPE_FROM_ORIGIN;
+	return values_shape_point(parse, items, spans, count, by, point);
+}
+
+/* Reads the end point and the control points of curve or smooth: "to" or "by", the end point, and after "with" the controls apart by slashes. */
+static int
+values_shape_curve(
+	struct css_parse *parse,
+	const struct css_token *const *items,
+	const size_t *spans,
+	size_t found,
+	struct css_declared_shape_command *command)
+{
+	size_t with;
+	size_t start;
+	size_t index;
+	int error;
+
+	/* The end point, up to "with". */
+	with = found;
+	for (index = 2U; index < found; index++) {
+		if (values_shape_word(items[index], "with")) {
+			with = index;
+			break;
+		}
+	}
+	error = values_shape_point(parse, items + 2, spans + 2, with - 2U, command->by, command->point);
+	if (error != 0)
+		return error;
+
+	/* A smooth may leave its control point out; a curve may not. */
+	if (with == found) {
+		if (command->kind == CSS_SHAPE_CURVE)
+			return EINVAL;
+		return 0;
+	}
+
+	/* The control points: one or two, each the components up to a slash. */
+	command->controls = 0;
+	index = with + 1U;
+	for (;;) {
+		start = index;
+		while (index < found && !(items[index]->type == CSS_TOKEN_DELIM && items[index]->delim == '/'))
+			index++;
+		if (command->controls >= 2U)
+			return EINVAL;
+		error = values_shape_control(parse, items + start, spans + start, index - start, command->by,
+		    command->control[command->controls], &command->anchor[command->controls]);
+		if (error != 0)
+			return error;
+		command->controls++;
+		if (index >= found)
+			break;
+
+		/* Past the slash. */
+		index++;
+	}
+	if (command->kind == CSS_SHAPE_SMOOTH && command->controls != 1U)
+		return EINVAL;
+	return 0;
+}
+
+/* Tells whether a component is one of the words that follow the end point of an arc. */
+static int
+values_shape_arc_word(
+	const struct css_token *token)
+{
+	return values_shape_word(token, "of") || values_shape_word(token, "cw") || values_shape_word(token, "ccw") ||
+	    values_shape_word(token, "large") || values_shape_word(token, "small") || values_shape_word(token, "rotate");
+}
+
+/* Reads the end point of an arc and what follows it, in any order, each at most once: "of" and the radii (required), cw or ccw, large or small, and "rotate" and an angle. */
+static int
+values_shape_arc(
+	struct css_parse *parse,
+	const struct css_token *const *items,
+	const size_t *spans,
+	size_t found,
+	struct css_declared_shape_command *command)
+{
+	float degrees;
+	size_t end;
+	size_t index;
+	size_t radii;
+	int have_radii;
+	int have_sweep;
+	int have_size;
+	int have_rotate;
+	int error;
+
+	/* The end point, up to the first of the words that follow it. */
+	end = 2U;
+	while (end < found && !values_shape_arc_word(items[end]))
+		end++;
+	error = values_shape_point(parse, items + 2, spans + 2, end - 2U, command->by, command->point);
+	if (error != 0)
+		return error;
+
+	/* The words, each with what it takes. */
+	have_radii = 0;
+	have_sweep = 0;
+	have_size = 0;
+	have_rotate = 0;
+	index = end;
+	while (index < found) {
+		if (values_shape_word(items[index], "of")) {
+			if (have_radii)
+				return EINVAL;
+			have_radii = 1;
+			index++;
+
+			/* One or two radii, each a length that is not a keyword. */
+			radii = 0;
+			while (index < found && radii < 2U && items[index]->type != CSS_TOKEN_IDENT) {
+				error = values_shape_length(parse, items[index], spans[index], 1, &command->radius[radii]);
+				if (error != 0)
+					return error;
+				radii++;
+				index++;
+			}
+			if (radii == 0)
+				return EINVAL;
+			command->radii = (unsigned)radii;
+		} else if (values_shape_word(items[index], "cw") || values_shape_word(items[index], "ccw")) {
+			if (have_sweep)
+				return EINVAL;
+			have_sweep = 1;
+			command->sweep = values_shape_word(items[index], "cw");
+			index++;
+		} else if (values_shape_word(items[index], "large") || values_shape_word(items[index], "small")) {
+			if (have_size)
+				return EINVAL;
+			have_size = 1;
+			command->large = values_shape_word(items[index], "large");
+			index++;
+		} else if (values_shape_word(items[index], "rotate")) {
+			if (have_rotate)
+				return EINVAL;
+			have_rotate = 1;
+			index++;
+			if (index >= found || spans[index] != 1U)
+				return EINVAL;
+			error = values_angle(items[index], &degrees);
+			if (error != 0)
+				return error;
+			command->rotate = degrees;
+			index++;
+		} else {
+			return EINVAL;
+		}
+	}
+	if (!have_radii)
+		return EINVAL;
+	return 0;
+}
+
+/* Reads one command of shape() from its components: close, or a name, "to" or "by" and what the name takes. */
+static int
+values_shape_command(
+	struct css_parse *parse,
+	const struct css_token *const *items,
+	const size_t *spans,
+	size_t found,
+	struct css_declared_shape_command *command)
+{
+	if (found == 0 || items[0]->type != CSS_TOKEN_IDENT)
+		return EINVAL;
+
+	/* close takes nothing. */
+	if (values_shape_word(items[0], "close")) {
+		if (found != 1U)
+			return EINVAL;
+		command->kind = CSS_SHAPE_CLOSE;
+		return 0;
+	}
+
+	/* The others take "to" or "by" and at least one component. */
+	if (found < 3U)
+		return EINVAL;
+	if (values_shape_word(items[1], "by"))
+		command->by = 1;
+	else if (!values_shape_word(items[1], "to"))
+		return EINVAL;
+
+	/* move and line: a point. */
+	if (values_shape_word(items[0], "move") || values_shape_word(items[0], "line")) {
+		command->kind = values_shape_word(items[0], "move") ? CSS_SHAPE_MOVE : CSS_SHAPE_LINE;
+		return values_shape_point(parse, items + 2, spans + 2, found - 2U, command->by, command->point);
+	}
+
+	/* hline and vline: one value along an axis. */
+	if (values_shape_word(items[0], "hline") || values_shape_word(items[0], "vline")) {
+		if (found != 3U)
+			return EINVAL;
+		command->kind = values_shape_word(items[0], "hline") ? CSS_SHAPE_HLINE : CSS_SHAPE_VLINE;
+		return values_shape_axis(parse, items[2], spans[2], command->by, command->kind == CSS_SHAPE_VLINE, &command->point[0]);
+	}
+
+	/* curve and smooth. */
+	if (values_shape_word(items[0], "curve") || values_shape_word(items[0], "smooth")) {
+		command->kind = values_shape_word(items[0], "curve") ? CSS_SHAPE_CURVE : CSS_SHAPE_SMOOTH;
+		return values_shape_curve(parse, items, spans, found, command);
+	}
+
+	/* arc. */
+	if (values_shape_word(items[0], "arc")) {
+		command->kind = CSS_SHAPE_ARC;
+		return values_shape_arc(parse, items, spans, found, command);
+	}
+	return EINVAL;
+}
+
+/*
+ * Parses shape(): an optional fill rule, "from" and a position, then the commands, each after a comma (one comma may
+ * end the list).  tokens is the function with its closing parenthesis.
+ */
+static int
+values_shape_function(
+	struct css_parse *parse,
+	const struct css_token *tokens,
+	size_t count,
+	struct css_declared_shape *shape)
+{
+	const struct css_token *items[VALUES_SHAPE_COMMAND_ITEMS + 1U];
+	size_t spans[VALUES_SHAPE_COMMAND_ITEMS + 1U];
+	const struct css_token *args;
+	size_t arg_count;
+	size_t sections;
+	size_t begin;
+	size_t end;
+	size_t found;
+	size_t index;
+	size_t at;
+	size_t made;
+	int blank;
+	int error;
+
+	/* The sections the top-level commas make (a function's own commas are inside it). */
+	args = tokens + 1;
+	arg_count = count - 2U;
+	sections = 1;
+	begin = 0;
+	for (at = 0; at < arg_count; at += values_function_length(&args[at], arg_count - at)) {
+		if (args[at].type == CSS_TOKEN_COMMA) {
+			sections++;
+			begin = at + 1U;
+		}
+	}
+
+	/* A last section of nothing but whitespace is a comma that ends the list. */
+	blank = 1;
+	for (at = begin; at < arg_count; at++) {
+		if (args[at].type != CSS_TOKEN_WHITESPACE)
+			blank = 0;
+	}
+	if (blank && sections > 1U)
+		sections--;
+
+	/* The fill rule and the start, then at least one command. */
+	if (sections < 2U)
+		return EINVAL;
+	shape->kind = CSS_SHAPE_PATH;
+	shape->commands = wb_arena_zalloc(parse->arena, (sections - 1U) * sizeof(*shape->commands));
+	if (shape->commands == NULL)
+		return ENOMEM;
+
+	/* Each section, up to its comma. */
+	begin = 0;
+	made = 0;
+	for (index = 0; index < sections; index++) {
+		end = begin;
+		while (end < arg_count && args[end].type != CSS_TOKEN_COMMA)
+			end += values_function_length(&args[end], arg_count - end);
+		if (index == 0) {
+			/* The fill rule (nonzero is the default), "from" and the position. */
+			found = values_shape_items(args + begin, end - begin, items, spans, 8);
+			at = 0;
+			if (found > 0 && values_shape_word(items[0], "evenodd")) {
+				shape->evenodd = 1;
+				at = 1;
+			} else if (found > 0 && values_shape_word(items[0], "nonzero")) {
+				at = 1;
+			}
+			if (found > 6U || at >= found || !values_shape_word(items[at], "from"))
+				return EINVAL;
+			error = values_shape_place(parse, items + at + 1U, spans + at + 1U, found - at - 1U, shape->from);
+		} else {
+			/* A command; more components than any command has are an error. */
+			found = values_shape_items(args + begin, end - begin, items, spans, VALUES_SHAPE_COMMAND_ITEMS + 1U);
+			if (found > VALUES_SHAPE_COMMAND_ITEMS)
+				return EINVAL;
+			error = values_shape_command(parse, items, spans, found, &shape->commands[made]);
+			made++;
+		}
+		if (error != 0)
+			return error;
+		begin = end + 1U;
+	}
+	shape->command_count = (unsigned)made;
+	return 0;
 }
 
 /*
@@ -18501,7 +19647,7 @@ values_offset_path_like(
 	const struct css_token *tokens)
 {
 	static const char *const functions[] = {
-		"path", "ray", "circle", "ellipse", "inset", "polygon", "rect", "xywh", "url",
+		"path", "ray", "circle", "ellipse", "inset", "polygon", "rect", "xywh", "shape", "url",
 	};
 	size_t index;
 

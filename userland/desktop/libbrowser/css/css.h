@@ -140,7 +140,12 @@ enum css_unit {
 	 * A min(), max() or clamp() with a percentage, kept for the layout to measure: value is the number of its entry in the
 	 * table of kept calculations, and offset what it is with the percentage taken as zero (its value where the whole is not known).
 	 */
-	CSS_UNIT_CALC
+	CSS_UNIT_CALC,
+	/*
+	 * A value between two lengths of which one at least is a kept calculation, as a transition or an animation shows it: value
+	 * is the number of an entry of CSS_CALC_KEPT_MIX, and offset the share of the way from its first argument to its second.
+	 */
+	CSS_UNIT_CALC_MIX
 };
 
 /* The most anchor functions in one value, and names in one anchor-name or anchor-scope. */
@@ -876,7 +881,8 @@ enum css_calc_kept_operation {
 	CSS_CALC_KEPT_SUM,
 	CSS_CALC_KEPT_MIN,
 	CSS_CALC_KEPT_MAX,
-	CSS_CALC_KEPT_CLAMP
+	CSS_CALC_KEPT_CLAMP,
+	CSS_CALC_KEPT_MIX
 };
 
 /*
@@ -907,6 +913,18 @@ float css_length_at(const struct css_length *length, float basis_px);
 
 /* Gives the pixels a kept calculation (CSS_UNIT_CALC, by its entry) comes to against a whole of basis pixels; 0 for an entry there is none of. */
 float css_calc_kept_at(uint32_t entry, float basis_px);
+
+/* Gives the pixels an entry of CSS_CALC_KEPT_MIX comes to at a share against a whole of basis pixels. */
+float css_calc_kept_mix_at(uint32_t entry, float share, float basis_px);
+
+/* Writes the sum an entry of CSS_CALC_KEPT_MIX is at a share (not kept); 0 for another entry. */
+int css_calc_kept_mix_sum(uint32_t entry, float share, struct css_calc_kept *out);
+
+/* Mixes two lengths of which one at least is a kept calculation; 0, writing nothing, when they do not mix or cannot be kept (a mix among them cannot unless freeze is set). */
+int css_length_mix_kept(const struct css_length *a, const struct css_length *b, float share, int nonnegative, int freeze, struct css_length *out);
+
+/* Adds a length under another to it, one at least a kept calculation; 0, leaving the length as it was, when they do not add or cannot be kept (a mix among them cannot unless freeze is set). */
+int css_length_add_kept(const struct css_length *below, struct css_length *length, int freeze);
 
 /* How many functions one transform may hold (more makes the declaration invalid). */
 #define CSS_TRANSFORMS 32
@@ -954,15 +972,58 @@ enum css_shape_kind {
 	CSS_SHAPE_ELLIPSE,
 	CSS_SHAPE_INSET,
 	CSS_SHAPE_POLYGON,
-	CSS_SHAPE_GRADIENT
+	CSS_SHAPE_GRADIENT,
+	CSS_SHAPE_PATH
 };
 
-/* The reference box of a shape; a basic shape without one is in the margin box. */
+/* The commands of shape(). */
+enum css_shape_command_kind {
+	CSS_SHAPE_MOVE = 1,
+	CSS_SHAPE_LINE,
+	CSS_SHAPE_HLINE,
+	CSS_SHAPE_VLINE,
+	CSS_SHAPE_CURVE,
+	CSS_SHAPE_SMOOTH,
+	CSS_SHAPE_ARC,
+	CSS_SHAPE_CLOSE
+};
+
+/* What a control point of shape() is relative to. */
+#define CSS_SHAPE_FROM_START	1
+#define CSS_SHAPE_FROM_END	2
+#define CSS_SHAPE_FROM_ORIGIN	3
+
+/* One command of a computed shape(), zeroed before it is filled (kept copies are compared by their bytes). */
+struct css_shape_command {
+	int kind;
+	/* Relative (by) rather than absolute (to). */
+	int by;
+	/* The end point; hline and vline use the first length alone. */
+	struct css_length point[2];
+	/* The control points of a curve (one or two) or a smooth (none or one), and what each is relative to. */
+	unsigned controls;
+	struct css_length control[2][2];
+	int anchor[2];
+	/* An arc: how many radii were written (one or two), their lengths, the direction, the size and the rotation in degrees. */
+	unsigned radii;
+	struct css_length radius[2];
+	int sweep;
+	int large;
+	float rotate;
+};
+
+/*
+ * The reference box of a shape as written; a basic shape without one is in the margin box.  For a CSS box, fill-box
+ * stands for the content box and stroke-box and view-box for the border box (css-box-4).
+ */
 enum css_shape_box {
 	CSS_SHAPE_MARGIN_BOX,
 	CSS_SHAPE_BORDER_BOX,
 	CSS_SHAPE_PADDING_BOX,
-	CSS_SHAPE_CONTENT_BOX
+	CSS_SHAPE_CONTENT_BOX,
+	CSS_SHAPE_FILL_BOX,
+	CSS_SHAPE_STROKE_BOX,
+	CSS_SHAPE_VIEW_BOX
 };
 
 /* The sizes closest-side and farthest-side name for a radius. */
@@ -988,6 +1049,11 @@ struct css_shape {
 	unsigned point_count;
 	/* A gradient (image): its transparency decides the shape. */
 	const struct css_gradient *gradient;
+	/* shape(): the fill rule, the starting point (x then y) and the commands (command_count of them), kept as the engine keeps the shape. */
+	int evenodd;
+	struct css_length from[2];
+	const struct css_shape_command *commands;
+	unsigned command_count;
 };
 
 /* What an offset-path other than none is. */
@@ -1653,7 +1719,7 @@ struct css_style {
 	/*
 	 * The colors that were currentcolor before the cascade put the color in (a transition compares the keyword, not the color,
 	 * and inherit passes on the keyword): bits 0 to 3 the border sides, bit 4 the background color, bit 5 the outline's color,
-	 * bit 6 the stop color, bit 7 the flood color, bit 8 the lighting color; then bit n of each list, its n-th item's color (the box shadows, the filters' drop shadows, the
+	 * bit 6 the stop color, bit 7 the flood color, bit 8 the lighting color, bit 9 the column rule's color; then bit n of each list, its n-th item's color (the box shadows, the filters' drop shadows, the
 	 * backdrop filters' drop shadows).
 	 */
 	unsigned current_colors;
@@ -1732,6 +1798,31 @@ struct css_style {
 	struct css_length offset_position[2];
 	int offset_anchor_set;
 	struct css_length offset_anchor[2];
+
+	/*
+	 * scroll-margin (pixels; no percentage; top, right, bottom, left) and scroll-padding (not negative; pixels, a
+	 * percentage, CSS_UNIT_CALC or CSS_UNIT_AUTO, the initial value).
+	 */
+	float scroll_margin[4];
+	struct css_length scroll_padding[4];
+
+	/*
+	 * column-rule: the width (pixels with the zoom applied; it stays 3 when the style is none), the style
+	 * (CSS_BORDER_*) and the colour.
+	 */
+	float column_rule_width;
+	int column_rule_style;
+	uint32_t column_rule_color;
+
+	/*
+	 * contain-intrinsic-width and -height (not negative; pixels, CSS_UNIT_CALC or CSS_UNIT_NONE, the initial value)
+	 * and whether auto came with each.
+	 */
+	struct css_length contain_intrinsic[2];
+	uint8_t contain_intrinsic_auto[2];
+
+	/* The SVG geometry properties x, y, cx, cy, r, rx and ry (rx and ry start as CSS_UNIT_AUTO, the others as 0px). */
+	struct css_length svg_geometry[7];
 
 	/* aspect-ratio: the ratio as width over height (zero for none), and whether auto came with it (the initial value is auto alone). */
 	float aspect_ratio;
