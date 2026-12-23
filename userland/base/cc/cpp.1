@@ -113,7 +113,7 @@ by a line marker instead:
 .PP
 .RS
 .nf
-# \fIline\fR "\fIfile\fR" [\fIflag\fR]
+# \fIline\fR "\fIfile\fR" [\fIflag\fR ...]
 .fi
 .RE
 .PP
@@ -125,9 +125,15 @@ the name taken as it was written after
 .B #line
 or opened (a backslash or a double quote in the name is written with a backslash
 before it).
-The flag is 1 when the line is the first of a header that was just entered and
-2 when it is the line of the including file that was returned to; the other
-markers have no flag.
+The flag 1 means that the line is the first of a header that was just entered
+and 2 that it is the line of the including file that was returned to; the other
+markers have neither.
+The flag 3 means that the file is a system header, one found in a directory
+named by
+.B \-isystem
+or in the standard directories, or in the directory of such a file; every marker
+that goes to a line of a system header has it, after the flag 1 or 2 if there
+is one.
 A header that is entered gets a marker with flag 1 followed by one without a
 flag.
 The text of the output begins with a marker for the first line it has.
@@ -1286,7 +1292,15 @@ The text of the line is macro-expanded first.
 A line marker, as the output writes it, does what
 .B #line
 does, except that its text is not macro-expanded, the number may be 0, and the
-flags after the name are ignored.
+name may be followed by flags.
+The flag 1 or 2 comes first, then 3, then 4, each at most once and in this
+order; a flag out of order or any other word is an error, and what follows it
+is warned about.
+The flag 3 makes the file a system header from this line on, as far as the
+warnings of
+.B \-pedantic
+go; a marker with a name and without it makes the file a user's file again.
+The flag 4 is read as 3 and is not written.
 It is an extension, and
 .B \-pedantic
 warns about it; in assembler input the line is a comment.
