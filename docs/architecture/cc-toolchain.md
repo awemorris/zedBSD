@@ -197,7 +197,11 @@ of the objects and of the libraries does not matter for that decision, which
 is taken when every input has been read. Symbol
 resolution prefers strong definitions over weak ones over common symbols,
 keeps one copy of a section group, and gives an undefined weak symbol the
-value zero. A name without a definition is an error in an executable; a
+value zero (when the output is dynamic and a shared object is among the
+inputs, it leaves the name to the loader as a weak import, which is zero when
+no loaded object defines it). An import has the binding of the references to
+it, not of the definition in the shared object: weak when every reference is
+weak, global otherwise. A name without a definition is an error in an executable; a
 shared object may leave it to the run-time loader, unless `--no-undefined`
 (or `-z defs`) asks for every definition.
 
@@ -211,7 +215,10 @@ kinds of output.
 | Shared object | `ET_DYN` | Carries `DT_SONAME` when `-soname` is given. `cc` supplies the name of the output file when there is no `-soname`; `ld` on its own writes no `DT_SONAME` then. |
 
 With `-r` the linker joins its inputs into one relocatable object (a partial
-link), which keeps its relocations and undefined names for a later link.
+link), which keeps its relocations and undefined names for a later link. No
+shared object can be part of it, so `-l` finds archives only then, as in a
+static link. `-s` leaves the debugging sections and the local symbols that no
+relocation names out of it; every name other objects can refer to stays.
 
 The linker does not read linker scripts: the layout is fixed. The one script it
 reads is a version script (`--version-script`), described next.
@@ -299,7 +306,8 @@ the target:
   symbol that the output defines, to initial-exec for a symbol of a shared
   object. An initial-exec sequence is left as it is.
 - riscv64 rewrites nothing. A position independent executable keeps the
-  general-dynamic sequence, and a static executable cannot have one (there
+  general-dynamic sequence and imports `__tls_get_addr`, which the loader
+  defines, and a static executable cannot have one (there
   is no `__tls_get_addr` to call), so the link fails.
 
 The size of the TLS block of an executable is limited by the kernel as that
@@ -373,10 +381,20 @@ written for GCC and clang often use:
   types;
 - `__attribute__` with the attributes the system headers use, some of which
   change the code (`packed`, `aligned`, `weak`, `visibility`, `section`,
-  `used`, `noreturn`, and on i386 `regparm`) and some of which are read and
-  ignored; an attribute that the compiler cannot honor (`alias`, `constructor`,
-  `destructor`, `cleanup`, `vector_size`, `mode`, `musttail`) is an error rather
-  than being dropped; `__attribute__((fallthrough));` and
+  `used`, `noreturn`, `alias`, `constructor`, `destructor`, and on i386
+  `regparm`) and some of which are read and ignored because they only guide the
+  optimizer or a warning. An attribute that changes the code, the layout, the
+  calling convention or the linkage and that the compiler does not carry out
+  (`ifunc`, `naked`, `cleanup`, `vector_size`, `mode`, `musttail`, `weakref`,
+  `transparent_union` and the others that `cc(1)` lists) is an error rather
+  than being dropped, in the `[[gnu::...]]` and `[[clang::...]]` spellings too,
+  and `__has_attribute` is 0 for it. One that names a rule of a single processor
+  (`stdcall`, `vectorcall`, `aarch64_vector_pcs`) is an error on the targets
+  that have the rule and a warning on the others, where it changes nothing;
+  `gnu_inline` is an error only on a function that is not `static`, and `target`
+  only with a word that takes the floating-point registers away from the one
+  function (`general-regs-only`, `no-sse`, `+nofp`). Any other
+  name gives a warning and is skipped. `__attribute__((fallthrough));` and
   `__attribute__((assume(e)));` are statements in every edition (`e` is checked
   and never evaluated), and other attributes may follow a label or stand alone
   as a statement or at file scope without an effect. The standard spelling

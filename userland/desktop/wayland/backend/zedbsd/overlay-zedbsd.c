@@ -62,6 +62,60 @@ kwl_overlay_scanout_nv12(
 }
 
 /*
+ * Names a picture's layout and colour: its tiling and the layout's
+ * parameter (NV12's chroma offset, colour space and range).  0 for a
+ * description that is not the kernel's.
+ */
+uint64_t
+kl_backend_gpu_overlay_layout(
+	const unsigned char *description,
+	size_t size)
+{
+	struct gpu_image_descriptor image;
+
+	/* A description of another size is not the kernel's. */
+	if (description == NULL || size != sizeof(image))
+		return 0U;
+
+	/* The bytes are not aligned for the structure; read a copy. */
+	memcpy(&image, description, sizeof(image));
+
+	/* Succeeded: the layout. */
+	return ((uint64_t)image.tiling << 32) | (uint64_t)image.layout_parameter;
+}
+
+/*
+ * Tells whether the plane shows a picture's colour as the compositor's
+ * shader does: BT.709 limited, which is also what a picture that names no
+ * colour space is shown as.
+ */
+int
+kl_backend_gpu_overlay_colour(
+	const unsigned char *description,
+	size_t size)
+{
+	struct gpu_image_descriptor image;
+	uint32_t colorspace;
+
+	/* A description of another size is not the kernel's. */
+	if (description == NULL || size != sizeof(image))
+		return 0;
+
+	/* The bytes are not aligned for the structure; read a copy. */
+	memcpy(&image, description, sizeof(image));
+	if ((image.layout_parameter & GPU_IMAGE_NV12_FULL_RANGE) != 0U)
+		return 0;
+
+	/* 0 names no colour space in the description (and BT.601 in the kernel's numbers), shown as BT.709. */
+	colorspace = (image.layout_parameter & GPU_IMAGE_NV12_COLORSPACE_MASK) >> GPU_IMAGE_NV12_COLORSPACE_SHIFT;
+	if (colorspace != 0U && colorspace != GPU_IMAGE_NV12_BT709)
+		return 0;
+
+	/* Succeeded: the same colour. */
+	return 1;
+}
+
+/*
  * Reports what the swapchain's output can show on its overlay plane.
  */
 VkResult

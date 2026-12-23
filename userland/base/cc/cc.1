@@ -1129,7 +1129,9 @@ Each directory is searched in turn for
 .BI lib name .so
 and then
 .BI lib name .a
-(only the archive when the link is static): first the
+(only the archive when the link is static or makes a relocatable object with
+.BR \-r ):
+first the
 .B \-L
 directories in the order they are written, then the
 .B usr/lib
@@ -1168,6 +1170,10 @@ A directory with a colon or a dollar sign in its name is an error.
 .TP
 .B \-s
 Strip the symbol table of the output of the link.
+With
+.B \-r
+the output is an input of a later link and keeps the names that link needs: the
+debugging sections and the local symbols that no relocation names are left out.
 .TP
 .B \-static
 Link a static program at a fixed address.
@@ -3499,7 +3505,6 @@ which are carried out, and
 .BR sentinel ,
 .BR may_alias ,
 .BR artificial ,
-.BR gnu_inline ,
 .BR leaf ,
 .BR nothrow ,
 .BR flatten ,
@@ -3515,19 +3520,155 @@ which are carried out, and
 .B noclone
 and
 .BR no_stack_protector ,
-which are accepted and have no effect.
-.BR alias ,
-.BR cleanup ,
-.BR vector_size ,
-.B mode
+which are accepted and have no effect (but see
+.B target
+below).
+.B alias
+makes the declaration another name of the symbol it gives.
+.PP
+An attribute that changes what a program means and that this compiler does not
+carry out is an error (\(lqnot supported\(rq), so that the program is not
+translated into something else.
+On every target these are
+.BR ifunc ,
+.BR naked ,
+.BR patchable_function_entry ,
+.BR target_version ,
+.BR cpu_dispatch ,
+.BR cpu_specific ,
+.BR strub ,
+.B cleanup
 and
 .B musttail
-are errors (\(lqnot supported\(rq), and any other name gives a warning and is skipped.
-.B musttail
-asks for a call that reuses the frame of its caller, which this compiler does
-not make; it is an error in
-.B [[clang::musttail]]
-too, so that it never becomes an ordinary call unnoticed.
+(a call that reuses the frame of its caller) for the code of a function;
+.BR mode ,
+.BR vector_size ,
+.BR ext_vector_type ,
+.BR neon_vector_type ,
+.BR neon_polyvector_type ,
+.BR arm_sve_vector_bits ,
+.BR riscv_rvv_vector_bits ,
+.BR matrix_type ,
+.BR address_space ,
+.BR hardbool ,
+.BR scalar_storage_order ,
+.B ms_struct
+and
+.B transparent_union
+for a type;
+.BR weakref ,
+.BR weak_import ,
+.BR symver ,
+.BR selectany ,
+.BR common ,
+.BR noinit ,
+.BR internal_linkage ,
+.BR overloadable ,
+.BR enable_if ,
+.BR no_reorder ,
+.B pass_object_size
+and
+.B pass_dynamic_object_size
+for a symbol; and
+.BR copy .
+The ones that name a rule of one processor are errors there and give a warning
+on any other target:
+.BR stdcall ,
+.BR fastcall ,
+.BR thiscall ,
+.BR pascal ,
+.B sseregparm
+and
+.B callee_pop_aggregate_return
+on i386;
+.BR vectorcall ,
+.BR regcall ,
+.BR intel_ocl_bicc ,
+.BR force_align_arg_pointer ,
+.BR ms_hook_prologue ,
+.B no_caller_saved_registers
+and
+.B no_callee_saved_registers
+on x86_64 and i386;
+.B preserve_most
+on x86_64, i386 and arm64;
+.B preserve_all
+and
+.B preserve_none
+on x86_64 and arm64;
+.B swiftcall
+and
+.B swiftasynccall
+on x86_64, i386, arm64 and ppc64;
+.B aarch64_vector_pcs
+and
+.B aarch64_sve_pcs
+on arm64;
+.B riscv_vector_cc
+and
+.B riscv_vls_cc
+on riscv64;
+.B altivec
+on ppc32 and ppc64;
+.B interrupt
+on x86_64, i386, riscv64 and m68k; and
+.BR interrupt_handler ,
+.B interrupt_thread
+and
+.B m68k_rtd
+on m68k.
+Any other name gives a warning and is skipped.
+.PP
+Those that clang spells with the prefix
+.B clang
+or
+.B _Clang
+are errors in that spelling too
+.RB ( [[clang::musttail]] ),
+as are the
+.B arm
+attributes of the streaming mode and of the matrix state on arm64
+.RB ( [[arm::streaming]] )
+and
+.B [[riscv::vector_cc]]
+and
+.B [[riscv::vls_cc]]
+on riscv64.
+Any other attribute with a prefix that is not
+.B gnu
+is skipped without a warning.
+.PP
+.B gnu_inline
+gives
+.B inline
+the meaning it had before C99, which is the reverse of the C99 one for a
+function that is not
+.BR static :
+the definition of such a function with it is an error.
+On a
+.B static
+function it changes nothing and is accepted.
+.PP
+.B target
+is an error when its string has the word
+.B general-regs-only
+(on x86_64, i386 and arm64),
+.B no-sse
+or
+.B no-sse2
+(on x86_64, with no
+.B sse2
+after it), or the modifier
+.B +nofp
+or
+.B +nosimd
+(on arm64): the compiler keeps a whole unit out of the floating-point registers,
+with the option
+.BR \-mgeneral-regs-only ,
+and not one function.
+In a unit compiled with that option it is accepted.
+Every other word of the string is ignored: it only chooses instructions the
+code may use, or turns off some that the code never uses.
 .PP
 .B deprecated
 (with a message in parentheses, or none) marks what
@@ -3627,8 +3768,9 @@ to
 .BR xmm15 ;
 the floating arguments of the variable part of a call are also in the integer
 register of their slot.
-The same attributes written in the standard syntax (\fB[[gnu::ms_abi]]\fP) are not
-read; they give a warning.
+The same attributes written in the standard syntax are not read:
+.B [[gnu::ms_abi]]
+is an error on an x86_64 target, and any other use of them there gives a warning.
 .PP
 .B regparm(n)
 names the calling convention of a function type on an i386 target: the first
@@ -3659,7 +3801,9 @@ and two function types of different numbers are not compatible.
 Naming two different numbers for one function type is an error.
 On the other targets the attribute gives a warning and is skipped, whatever its number.
 Written in the standard syntax (\fB[[gnu::regparm(n)]]\fP) it is read where the next paragraph
-reads such an attribute, but after the parameter list of a function type it is ignored with a warning.
+reads such an attribute, but after the parameter list of a function type or after a
+.B *
+it is an error, except for the number 0, which is ignored with a warning.
 .PP
 Any other attribute written as \fB[[gnu::name]]\fP or \fB[[__gnu__::name]]\fP means what
 \fB__attribute__((name))\fP means at the start of a declaration, after the

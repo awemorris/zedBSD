@@ -113,7 +113,16 @@ Once authenticated, `sessiond` launches the user's desktop environment:
    - Initializes environment variables (`HOME`, `USER`, `LOGNAME`, `SHELL`,
      `XDG_RUNTIME_DIR`).
    - Ensures `$XDG_RUNTIME_DIR` exists (`/run/user/<uid>`) with mode `0700` and
-     user ownership.
+     user ownership. `sessiond` and `rdpd` share one rule for it
+     (`userland/desktop/sessiond/runtime-dir.c`): `/run/user` must be root's and
+     writable by no one else, the user's directory is made and opened by its name
+     in it and never through a link, and it is accepted only when it belongs to the
+     user or to root. The owner and the mode are set on the opened directory. When
+     any step fails there is no session, and the system log says which step it was.
+   - Root makes nothing inside `/run/user/<uid>`, because its names are the user's
+     to change. `rdpd` makes the directory of one connection
+     (`/run/user/<uid>/rdp-<pid>.XXXXXX`) after it has become the user, under a name
+     that was not there before.
    - Opens an IPC control descriptor (`control_fd`) to monitor the session's readiness.
 2. **Executing the Session Script**:
    - Switches UID, GID, and supplementary groups to the authenticated user.

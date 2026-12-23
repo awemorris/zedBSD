@@ -3368,6 +3368,25 @@ test_relocatable_end_to_end(void)
 	CHECK_I64(status, 0);
 	CHECK_I64(extra_exists("rr.o"), 1);
 
+	/* A library is taken from its archive, not from its shared object, whether -r is the driver's word or the linker's. */
+	write_file_in_run("extra/lib.c", "int undefined_yet = 7;\n");
+	status = run_in_extra(host_bin, "cc", "-c lib.c -o liblib.a");
+	CHECK_I64(status, 0);
+	status = run_in_extra(host_bin, "cc", "-shared -nostdlib lib.c -o liblib.so");
+	CHECK_I64(status, 0);
+	status = run_in_extra(host_bin, "cc", "-v -r r3.c -L. -llib -o rl.o");
+	CHECK_I64(status, 0);
+	CHECK_I64(extra_has("err.txt", "liblib.a"), 1);
+	CHECK_I64(extra_has("err.txt", "liblib.so"), 0);
+	CHECK_I64(extra_exists("rl.o"), 1);
+	status = run_in_extra(host_bin, "cc", "-v -nostdlib r3.c -L. -llib -Wl,-r -o rw.o");
+	CHECK_I64(status, 0);
+	CHECK_I64(extra_has("err.txt", "liblib.so"), 0);
+	CHECK_I64(extra_exists("rw.o"), 1);
+	status = run_in_extra(host_bin, "cc", "-v -shared -nostdlib r3.c -L. -llib -o rs.so");
+	CHECK_I64(status, 0);
+	CHECK_I64(extra_has("err.txt", "liblib.so"), 1);
+
 	/* -no-pie is about a program: -r and the commands without a link succeed with it. */
 	status = run_in_extra(host_bin, "cc", "-r -no-pie r1.c -o rn.o");
 	CHECK_I64(status, 0);
@@ -3882,6 +3901,14 @@ test_link_words_end_to_end(void)
 	expect_link_reproduced(host_bin, "-shared -R /opt/a -R /opt/b -Wl,-z,stack-size=0x8000 lu.o lf.o", "lg.so", " -rpath /opt/a:/opt/b ");
 	expect_link_reproduced(host_bin, "-rdynamic -s -Wl,-Map,lh.map lu.o lf.o", "lh", " --export-dynamic -Map lh.map lu.o lf.o\n");
 	expect_link_reproduced(host_bin, "-static lu.o -Wl,--gc-sections lf.o", "li", " lu.o --gc-sections lf.o\n");
+
+	/* A relocatable object shows the archive it takes, with the shared object beside it, whether -r is the driver's word or the linker's. */
+	status = run_in_extra(host_bin, "cc", "-c -fPIC lf.c -o liblf.a");
+	CHECK_I64(status, 0);
+	expect_link_reproduced(host_bin, "-r lu.o -L. -llf", "lj.o", " lu.o liblf.a\n");
+	expect_link_reproduced(host_bin, "-r -s lu.o -L. -llf", "lk.o", " -s ");
+	expect_link_reproduced(host_bin, "lu.o -L. -llf -Wl,-r", "ll.o", " lu.o liblf.a -r\n");
+	expect_link_reproduced(host_bin, "-Wl,--relocatable lu.o -L. -llf", "lm.o", " --relocatable lu.o liblf.a\n");
 }
 
 /* Checks the list of the include directories that -v writes: the form other tools read, in the order of the search. */

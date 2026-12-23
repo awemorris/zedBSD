@@ -986,6 +986,7 @@ struct fe_attrs {
 	int constructor;		/* __attribute__((constructor)): the function runs before main */
 	int noinline;			/* __attribute__((noinline)): the function body is never copied into a caller */
 	int always_inline;		/* __attribute__((always_inline)): the function body is copied into every caller */
+	int gnu_inline;			/* __attribute__((gnu_inline)): inline has the meaning it had before C99, which only a static function shares */
 	int destructor;			/* __attribute__((destructor)): the function runs after main */
 	int has_constructor_priority;	/* constructor(N) was written: N is constructor_priority */
 	unsigned constructor_priority;	/* the N of constructor(N), 0 to 65535 */
@@ -1968,10 +1969,17 @@ const char *fe_builtin_sync_name(size_t index);
 
 /*
  * The name of the index-th attribute of the table that __attribute__ reads,
- * or NULL past the last one; *supported is 0 for an attribute that is an
- * error to use.
+ * or NULL past the last one; *supported is 0 for an attribute that is, or may
+ * be, an error to use.
  */
 const char *fe_builtin_attribute_name(size_t index, int *supported);
+
+/*
+ * Tells whether prefix::name, with a prefix other than gnu, is an attribute
+ * that changes the program on the target and that the compiler does not carry
+ * out, so it has to be an error: 1 or 0.
+ */
+int fe_builtin_prefixed_attribute_unsupported(struct fe_ctx *ctx, const char *prefix, const char *name);
 
 /*
  * Types a FE_E_BUILTIN_CALL.
@@ -1988,7 +1996,8 @@ int fe_builtin_irgen(struct fe_irgen *gen, const struct fe_expr *call, struct fe
  * attributes, an unknown attribute without a prefix (a constraint violation
  * of 6.7.13.2p2, diagnosed with a warning and ignored), and an attribute
  * with a prefix (ignored without a diagnostic, 6.7.13.1p2, except gnu::name,
- * which is read as __attribute__((name))).
+ * which is read as __attribute__((name)), and the names of
+ * fe_builtin_prefixed_attribute_unsupported, which are errors).
  */
 enum fe_std_attr {
 	FE_ATTR_DEPRECATED,		/* deprecated, __deprecated__ (6.7.13.5) */
@@ -2084,8 +2093,10 @@ int fe_attr_at_start(struct fe_ctx *ctx);
  * __gnu__::name are read as __attribute__((name)) into FE_ATTR_GNU, except
  * that gnu::fallthrough is the standard attribute and a name that has no
  * effect is FE_ATTR_PREFIXED; another prefixed one is
- * FE_ATTR_PREFIXED and is not diagnosed.  The argument clause of deprecated
- * and nodiscard must be ( string-literal ) and is kept in message; any
+ * FE_ATTR_PREFIXED and is not diagnosed, unless
+ * fe_builtin_prefixed_attribute_unsupported makes it an error.  The
+ * argument clause of deprecated and nodiscard must be ( string-literal )
+ * and is kept in message; any
  * other clause of theirs is an error, and so is any clause of fallthrough,
  * maybe_unused, noreturn, unsequenced and reproducible.  ctx and seq must
  * not be NULL; seq is overwritten.

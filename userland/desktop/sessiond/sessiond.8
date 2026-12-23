@@ -33,6 +33,9 @@ If it exists, it names the account that is logged in by itself at boot; without 
 /var/log/sessiond.log
 The log.
 .TP
+/run/user/\fIuid\fR
+The runtime directory of a user (\fBXDG_RUNTIME_DIR\fR), mode 0700. If it cannot be made, or the one that is there is a link or belongs to someone else, the session is not started, and the log and the system log say why.
+.TP
 /run/desktop\-shown
 The mark that a desktop has taken the display; the late services of \fBinit\fR wait for it.
 .SH EXIT STATUS

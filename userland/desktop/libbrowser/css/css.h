@@ -446,6 +446,43 @@ enum css_display {
  */
 #define CSS_DISPLAY_ROOT 0x100
 
+/*
+ * The flags a parsed display value carries with inline or block when its
+ * inner type is ruby (a ruby container), and with inline for ruby-text (an
+ * annotation).  The cascade gives the rest as the display, so what is not
+ * about ruby sees an inline box or a block, and sets the style's ruby.
+ */
+#define CSS_DISPLAY_RUBY 0x200
+#define CSS_DISPLAY_RUBY_TEXT 0x400
+
+/* What a style's ruby says of its box. */
+enum css_ruby {
+	CSS_RUBY_NONE,
+	CSS_RUBY_CONTAINER,
+	CSS_RUBY_TEXT
+};
+
+/* The values of ruby-position: the side of the base the annotation is on. */
+enum css_ruby_position {
+	CSS_RUBY_POSITION_OVER,
+	CSS_RUBY_POSITION_UNDER
+};
+
+/* The values of ruby-align: where the shorter of a base and its annotation leaves the room it has. */
+enum css_ruby_align {
+	CSS_RUBY_ALIGN_SPACE_AROUND,
+	CSS_RUBY_ALIGN_START,
+	CSS_RUBY_ALIGN_CENTER,
+	CSS_RUBY_ALIGN_SPACE_BETWEEN
+};
+
+/* The values of ruby-overhang: what beside a ruby its annotation may reach over. */
+enum css_ruby_overhang {
+	CSS_RUBY_OVERHANG_AUTO,
+	CSS_RUBY_OVERHANG_NONE,
+	CSS_RUBY_OVERHANG_SPACES
+};
+
 /* The values of position. */
 enum css_position {
 	CSS_POSITION_STATIC,
@@ -1563,6 +1600,8 @@ struct css_style {
 	/* The box; display_root is set when a block or list-item display's inner type is flow-root. */
 	int display;
 	int display_root;
+	/* Whether the display is ruby or ruby-text (enum css_ruby). */
+	int ruby;
 	int position;
 	int float_side;
 	int clear;
@@ -1945,6 +1984,10 @@ struct css_style {
 	float border_spacing[2];
 	int border_collapse;
 	int caption_side;
+	/* ruby-position, ruby-align and ruby-overhang. */
+	int ruby_position;
+	int ruby_align;
+	int ruby_overhang;
 	/* table-layout (css_table_layout; not inherited). */
 	int table_layout;
 	/* Multiple columns: column-count (0 for auto), column-width in pixels (0 for auto), column-fill, column-span, and the breaks (css_break_*). */
@@ -2342,6 +2385,7 @@ size_t css_engine_sweep_values(struct css_engine *engine);
 #define CSS_RESTYLE_SIBLINGS	DOM_RESTYLE_SIBLINGS
 #define CSS_RESTYLE_ALL		DOM_RESTYLE_ALL
 #define CSS_RESTYLE_SELF	DOM_RESTYLE_SELF
+#define CSS_RESTYLE_MARKED	DOM_RESTYLE_MARKED
 /* With the others: the attribute is one an attr() of a sheet reads, so the boxes generated from it are made again. */
 #define CSS_RESTYLE_LAYOUT	DOM_RESTYLE_LAYOUT
 /* With the others: drop the kept styles for good (an element that left the document) instead of keeping them to compare with the new ones. */
@@ -2350,6 +2394,8 @@ size_t css_engine_sweep_values(struct css_engine *engine);
 #define CSS_RESTYLE_RETIRE_ALL	0x20U
 /* With SELF: the element changes only because its animations or transitions moved. */
 #define CSS_RESTYLE_TICK	0x80U
+/* The states of the user's doings (DOM_USER_*) the engine's sheets name. */
+unsigned css_engine_user_states(struct css_engine *engine);
 unsigned css_engine_change_scope(struct css_engine *engine, struct dom_element *element, int kind, const struct vm_string *attribute, struct dom_node *child, const struct vm_string *old_value);
 void css_engine_invalidate(struct css_engine *engine, struct dom_element *element, unsigned scope);
 int css_engine_style_current(struct css_engine *engine, const struct dom_element *element);
@@ -2689,6 +2735,10 @@ int css_engine_restyle_commit(struct css_engine *engine, struct dom_element *ele
  */
 int css_style_equal(const struct css_style *a, const struct css_style *b);
 
+/* Gives and sets a style's display as one number, with the CSS_DISPLAY_* flags a parsed display value carries. */
+int css_style_display(const struct css_style *style);
+void css_style_display_set(struct css_style *style, int display);
+
 /*
  * Starts logging every css_engine_kept and css_engine_commit, level 1 into a hash only, level 2 also a line on
  * standard error per entry.  Level 0 stops; nothing is logged by default.  The count and the hash start from zero.
@@ -2807,7 +2857,7 @@ struct css_cascade_times *css_engine_times(const struct css_engine *engine);
  */
 int css_engine_compute_copy(struct css_engine *engine, struct dom_element *element, const struct dom_element *root, const struct css_style *parent, struct css_style *style);
 int css_engine_compute_pseudo(struct css_engine *engine, struct dom_element *element, int pseudo, const struct css_style *element_style, struct css_style *style);
-/* Tells the engine that the layout made no box of an element's pseudo-element: its transitions and animations end. */
+/* Tells the engine that the layout made no box of an element's pseudo-element: its transitions and animations end, and no box takes a value of the element's through it. */
 void css_engine_forget_pseudo(struct css_engine *engine, const struct dom_element *element, int pseudo);
 /* The mix-blend-mode keywords after normal and plus-lighter, in the order of the style's mix_blend_mode numbers from 2. */
 extern const char *const css_blend_names[];

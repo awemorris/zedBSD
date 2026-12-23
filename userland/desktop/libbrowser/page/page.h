@@ -17,8 +17,8 @@
 #ifndef KEILAND_BROWSER_PAGE_H
 #define KEILAND_BROWSER_PAGE_H
 
-/* The most boxes whose transforms alone may change before the scene of the page's list is made again of their maps. */
-#define PAGE_TURNED_MAX		64U
+/* The most boxes that may change before the scene of the page's list is made again of them. */
+#define PAGE_MOVED_MAX		64U
 
 #include "bind/bind.h"
 #include "css/css.h"
@@ -29,6 +29,16 @@
 #include "net/net.h"
 #include "paint/paint.h"
 #include "text/text.h"
+
+/*
+ * A box of the page's layout that changed since the page's list was made:
+ * whether its transform's map alone did (turned, the box standing where it
+ * was), or it is painted again.
+ */
+struct page_paint_moved {
+	const struct layout_box *box;
+	int turned;
+};
 
 /* The deepest chain of iframes the page goes through. */
 #define PAGE_FRAME_DEPTH	16
@@ -56,6 +66,7 @@ struct view_video;
 struct net_response;
 struct page_box_slot;
 struct page_transition_cache;
+struct js_prepared;
 struct page_sheet_job;
 struct net_url;
 struct page_modules;
@@ -103,6 +114,8 @@ struct page_prefetched {
 	struct net_request **request;
 	/* A style sheet the first part of whose parse was prepared when it arrived (NULL for none). */
 	struct page_sheet_job *sheet_job;
+	/* A script being prepared on a parse thread since it arrived (NULL for none, or once the script that runs it took it). */
+	struct js_prepared *script_job;
 };
 
 struct page_script;
@@ -169,6 +182,9 @@ struct page_cache_counts {
 	/* The layouts compared with one made on one thread (BROWSER_LAYOUT_PARALLEL=verify), and the differences found. */
 	uint64_t parallel_verified;
 	uint64_t parallel_differ;
+	/* The scenes made again compared with the page painted whole (BROWSER_LAYOUT_CACHE=verify), and the groups let through with a larger rectangle (paint_scene_differs). */
+	uint64_t scenes;
+	uint64_t scene_grown;
 };
 
 /*
@@ -266,6 +282,10 @@ struct page_remote_response {
 	/* The URL of the document the request was sent from (NULL: none) and the referrer policy it was sent under (a NET_REFERRER_*; 0: none), which document.referrer reads. */
 	const char *referrer;
 	int referrer_policy;
+	/* The parent's document is not in a secure context, so the frame's is not either. */
+	int insecure;
+	/* The features the permissions policy gives the frame's document (BIND_PERMISSION_*). */
+	unsigned permissions;
 };
 
 /* How long the listeners of beforeunload of a frame of another agent have, in milliseconds (the page asking waits as long). */
@@ -317,6 +337,12 @@ struct page_frame_calls {
 
 /* The most autofocus candidates a page keeps (input.c); the ones inserted past them are not taken. */
 #define PAGE_AUTOFOCUS_MAX 16U
+
+/* Which way a finger that went down on a slider went: not far enough to tell, along the slider (its value follows), or across it (its value stays). */
+#define PAGE_SLIDE_NONE 0
+#define PAGE_SLIDE_ALONG 1
+#define PAGE_SLIDE_ACROSS 2
+
 struct page_pointer_state {
 	/* Whether the slot is a pointer now. */
 	int used;
@@ -357,16 +383,22 @@ struct page_pointer_state {
 	int down_drags;
 	/* The link around that element when the click was fired (NULL for none), which the click follows when its listeners took the element out of the document. */
 	struct dom_node *link;
+	/* The slider a finger went down on, which its moves take along (NULL for none; the mouse's is the page's range_pressed), where it went down, and which way it went (PAGE_SLIDE_*). */
+	struct dom_element *slider;
+	int slider_x;
+	int slider_y;
+	int slider_way;
 	/* Whether that click's activation was done with its dispatch (a checkbox or a radio button, which changes before its listeners), so that nothing else follows it. */
 	int activated;
 };
 
-/* The fingers that were lifted, whose pointerdown's cancelation the tap that follows still asks (touch_prevents). */
+/* The fingers that were lifted, whose pointerdown's cancelation, and whether they had a slider, the tap that follows still asks (touch_prevents). */
 #define PAGE_TOUCH_PREVENTS 8U
 struct page_touch_prevent {
 	uint32_t contact;
 	int32_t id;
 	int prevent;
+	int slid;
 };
 
 /* A link or style element whose sheet arrived (or failed), waiting for its load or error event (a root of the heap while it waits). */
@@ -496,9 +528,9 @@ struct page {
 	int paint_taken;
 	/* Whether the documents of frames painted into the list taken into a scene changed since, and nothing else: the scene stands but for them (page_paint_reframe). */
 	int paint_frames_stale;
-	/* The boxes of the page's layout whose transforms alone changed since that list was made, and nothing else: the scene stands but for the maps of their groups (page_paint_reframe; none: paint_turned_count 0). */
-	const struct layout_box *paint_turned[PAGE_TURNED_MAX];
-	size_t paint_turned_count;
+	/* The boxes of the page's layout that changed since that list was made, and nothing else: the scene stands but for their maps and the runs around them (page_paint_reframe; none: paint_moved_count 0). */
+	struct page_paint_moved paint_moved[PAGE_MOVED_MAX];
+	size_t paint_moved_count;
 	/* Whether the last layout was the previous one again (the gate let it stand), so the display list made of it is still its own. */
 	int layout_gated;
 	/* Set while a gated layout is being verified (the display lists of the verify ask the geometry of the tree that stood; no layout may start then). */
@@ -725,6 +757,8 @@ struct page {
 	struct wb_vector prefetch_coming;
 	/* Whether the parse of the document ended, after which no sheet fetched ahead has its parse begun on the parse thread (page_sheet_jobs_end). */
 	int sheet_jobs_ended;
+	/* Whether the window's load was fired or the document's parse given up, after which no script fetched ahead is prepared on a parse thread (page_script_jobs_end). */
+	int script_jobs_ended;
 	/* Pending child responses own temporary native roots until task completion. */
 	struct wb_vector frame_loads;
 	/* The URLs of the documents of another agent that embed this page's document, fragments excluded, nearest first, each ended by LF (empty for a top-level page). */
@@ -810,6 +844,8 @@ struct page {
 	void *script_time_context;
 	struct dom_document *focus_document;
 	struct dom_element *focused;
+	/* The element page_focus_drop took the focus from, which hears of it later (a root of the heap; NULL: none). */
+	struct dom_element *focus_dropped;
 	/*
 	 * The autofocus candidates (input.c): the elements with autofocus inserted into the document, oldest first, roots
 	 * of the heap; autofocus_done says the document's autofocus is settled (one was focused, or a focus or the URL's
@@ -850,7 +886,7 @@ struct page {
 	int32_t next_pointer_id;
 	struct page_touch_prevent touch_prevents[PAGE_TOUCH_PREVENTS];
 	unsigned touch_prevent_next;
-	/* Whether a box of the page's layout has a touch-action other than auto (set when the layout is built). */
+	/* Whether a box of the page's layout, or of an iframe's it shows, has a touch-action other than auto or is a slider's (set when the layouts are built). */
 	int touch_actions_used;
 	int focus_visible;
 	/* Whether a press of Space armed the focused element, which its release presses (cleared when the focus leaves it). */
@@ -1157,9 +1193,10 @@ int page_prefetch_coming(const struct page *page, const char *location);
 int page_sheet_job_start(const struct wb_buffer *mime, const unsigned char *bytes, size_t length, struct page_sheet_job **job);
 void page_sheet_job_drop(struct page_sheet_job *job);
 void page_sheet_jobs_end(struct page *page);
+void page_script_jobs_end(struct page *page);
 void page_prefetched_fill(struct page_prefetched *entry, char **final_url, int error, int response_status, struct wb_buffer *mime, struct wb_buffer *headers, struct wb_buffer *bytes);
 void page_prefetched_cancel(struct page_prefetched *entry);
-const struct page_prefetched *page_prefetched_find(const struct page *page, const char *location);
+struct page_prefetched *page_prefetched_find(const struct page *page, const char *location);
 const struct page_prefetched *page_prefetched_find_cors(const struct page *page, const char *location, int cors, const char *origin);
 struct page_prefetched *page_preload_take(struct page *page, const char *location, int kind, int cors, const char *origin, int pending);
 
@@ -1237,8 +1274,12 @@ int page_pointer_capture(void *context, struct dom_element *element, int32_t id,
 int page_pointer_touch(struct page *page, int what, uint32_t contact, const struct page_pointer *pointer, unsigned *actions);
 int page_pointer_compat(struct page *page, int what, uint32_t contact, const struct page_pointer *pointer, int *canceled);
 void page_pointer_drag(struct page *page, struct dom_element *slider);
+int page_pointer_slid(const struct page *page, uint32_t contact);
+void page_pointer_put_away(struct page *page);
 void page_pointer_click(const struct page *page, uint32_t contact, struct bind_pointer *pointer);
 unsigned page_touch_action(struct page *page, int x, int y);
+int page_touch_actions_find(const struct layout_tree *tree);
+int page_frames_touch_actions(const struct page *page);
 /* The element under a point (deep: in the document of the iframe it is in); NULL where that document is a blank one whose context is not made yet (nothing in it listens). */
 struct dom_node *page_input_element_at(struct page *page, int x, int y, int deep);
 /*
@@ -1273,6 +1314,10 @@ int page_range_press(struct page *page, const struct page_pointer *pointer);
 int page_range_drag(struct page *page, const struct page_pointer *pointer);
 int page_range_release(struct page *page);
 int page_range_held(struct page *page);
+int page_range_touch_down(struct page *page, struct page_pointer_state *state, const struct page_pointer *pointer);
+int page_range_touch_move(struct page *page, struct page_pointer_state *state, const struct page_pointer *pointer);
+int page_range_touch_up(struct page *page, struct page_pointer_state *state);
+unsigned page_range_pan(struct page *page, const struct dom_element *element, int x, int y);
 int page_range_key(struct page *page, const char *key, unsigned modifiers, int *handled);
 int page_focus_move(struct page *page, int backward, int *left);
 int page_focus_any(struct page *page);
@@ -1281,6 +1326,7 @@ int page_window_focus(struct page *page, int focused);
 int page_focus_frame(struct page *page, struct dom_element *element);
 int page_focus_leave_frame(struct page *page, struct dom_element *element, int backward);
 void page_focus_frame_gone(struct page *page, const struct dom_element *element);
+void page_focus_drop(struct page *page);
 int page_frame_focus(struct page *page, int held, int focused);
 int page_focus_fixup(struct page *page, int *moved);
 void page_autofocus_init(struct page *page);
@@ -1740,6 +1786,10 @@ int page_image_parsed(void *context, struct dom_element *element);
 void page_canvas_changed(void *context, struct dom_element *element, int resized);
 int page_paint_pixels_only(const struct page *page);
 int page_paint_reframable(const struct page *page);
+int page_paint_moves(const struct page *page);
+int page_paint_moved_note(struct page *page, const struct layout_box *box, int turned);
+void page_paint_moved_clear(struct page *page);
+void page_paint_drop(struct page *page);
 int page_paint_reframe(struct page *page, const struct paint_scene *old, struct paint_scene **out);
 void page_paint_pixels_taken(struct page *page);
 int page_paint_pixels_follow(const struct page *page);
