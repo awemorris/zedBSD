@@ -38,8 +38,14 @@
  * gave result to a call that reaches a native function or a script: what it
  * needs later it copies to variables of its own before.
  *
- * vm/vm.h includes this file at its end, after vm/gc.h.  The two makers of
- * bytecode functions and environments are in vm/bytecode.h.
+ * A file that holds its values in slots says so before its first include
+ * (#define VM_SLOT_API 1).  The functions that take or give the same values
+ * outside slots are not declared to it, so it does not compile when it calls
+ * one.
+ *
+ * vm/vm.h includes this file at its end, after vm/gc.h; the bodies are in
+ * vm/core.c.  The two makers of bytecode functions and environments are
+ * declared in vm/bytecode.h.
  */
 
 #ifndef KEILAND_BROWSER_VM_CORE_H
@@ -47,7 +53,6 @@
 
 #include "vm/vm.h"
 
-#include <errno.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -63,467 +68,56 @@ struct vm_text {
 };
 
 /* Reads a property of any value. */
-static __inline int
-vm_property_get(
-	struct vm_realm *realm,
-	const vm_value *base,
-	vm_key key,
-	vm_value *result)
-{
-	int status;
-
-	/* A getter runs with base as its this. */
-	status = vm_get(realm, *base, key, result);
-	if (status != 0)
-		return status;
-
-	/* Succeeded: the caller has the property's value, or undefined. */
-	return 0;
-}
-
+int vm_property_get(struct vm_realm *realm, const vm_value *base, vm_key key, vm_value *result);
 /* Reads a property of base with another value as the this of a getter. */
-static __inline int
-vm_property_get_as(
-	struct vm_realm *realm,
-	const vm_value *base,
-	vm_key key,
-	const vm_value *receiver,
-	vm_value *result)
-{
-	int status;
-
-	/* The property is looked for from base on, and read for receiver. */
-	status = vm_get_receiver(realm, *base, key, *receiver, result);
-	if (status != 0)
-		return status;
-
-	/* Succeeded: the caller has the property's value, or undefined. */
-	return 0;
-}
-
+int vm_property_get_as(struct vm_realm *realm, const vm_value *base, vm_key key, const vm_value *receiver, vm_value *result);
 /* Reads a method of a value: undefined when it is undefined or null, a TypeError when it is anything else that cannot be called. */
-static __inline int
-vm_method_get(
-	struct vm_realm *realm,
-	const vm_value *value,
-	vm_key key,
-	vm_value *method)
-{
-	int status;
-
-	/* Reads the property and checks what it holds. */
-	status = vm_get_method(realm, *value, key, method);
-	if (status != 0)
-		return status;
-
-	/* Succeeded: the caller has a function or undefined. */
-	return 0;
-}
-
+int vm_method_get(struct vm_realm *realm, const vm_value *value, vm_key key, vm_value *method);
 /* Writes a property of any value as a sloppy assignment does. */
-static __inline int
-vm_property_put(
-	struct vm_realm *realm,
-	const vm_value *base,
-	vm_key key,
-	const vm_value *value)
-{
-	int status;
-
-	/* A setter runs with base as its this. */
-	status = vm_put(realm, *base, key, *value);
-	if (status != 0)
-		return status;
-
-	/* Succeeded: the assignment is done, or was refused silently. */
-	return 0;
-}
-
+int vm_property_put(struct vm_realm *realm, const vm_value *base, vm_key key, const vm_value *value);
 /* Writes a property of any value; a refusal is a TypeError when strict is set. */
-static __inline int
-vm_property_set(
-	struct vm_realm *realm,
-	const vm_value *base,
-	vm_key key,
-	const vm_value *value,
-	int strict)
-{
-	int status;
-
-	/* A setter runs with base as its this. */
-	status = vm_set(realm, *base, key, *value, strict);
-	if (status != 0)
-		return status;
-
-	/* Succeeded: the assignment is done, or was refused silently. */
-	return 0;
-}
-
+int vm_property_set(struct vm_realm *realm, const vm_value *base, vm_key key, const vm_value *value, int strict);
 /* Writes a property found from an object on, for receiver; *done tells whether it was not refused. */
-static __inline int
-vm_property_set_as(
-	struct vm_realm *realm,
-	const vm_value *object,
-	vm_key key,
-	const vm_value *value,
-	const vm_value *receiver,
-	int *done)
-{
-	int status;
-
-	/* The property is looked for from object on, and written for receiver. */
-	status = vm_set_receiver(realm, vm_object_of(*object), key, *value, *receiver, done);
-	if (status != 0)
-		return status;
-
-	/* Succeeded: *done has the answer. */
-	return 0;
-}
-
+int vm_property_set_as(struct vm_realm *realm, const vm_value *object, vm_key key, const vm_value *value, const vm_value *receiver, int *done);
 /* Defines a writable, enumerable and configurable data property on an object. */
-static __inline int
-vm_property_define_data(
-	struct vm_realm *realm,
-	const vm_value *object,
-	vm_key key,
-	const vm_value *value)
-{
-	int status;
-
-	/* A refusal is a TypeError. */
-	status = vm_define_data(realm, *object, key, *value);
-	if (status != 0)
-		return status;
-
-	/* Succeeded: the object has the property. */
-	return 0;
-}
-
+int vm_property_define_data(struct vm_realm *realm, const vm_value *object, vm_key key, const vm_value *value);
 /*
  * Defines an object's own property from a descriptor; *done tells whether
  * the object did not refuse it.  The descriptor is the caller's variable,
  * with its three values pinned (vm_pin_descriptor).
  */
-static __inline int
-vm_property_define(
-	struct vm_realm *realm,
-	const vm_value *object,
-	vm_key key,
-	const struct vm_descriptor *descriptor,
-	int *done)
-{
-	int status;
-
-	/* The object's own operation: a Proxy's trap, or the ordinary one. */
-	status = vm_define_own_property(realm, vm_object_of(*object), key, descriptor, done);
-	if (status != 0)
-		return status;
-
-	/* Succeeded: *done has the answer. */
-	return 0;
-}
-
-/* Puts an own property with its attributes (VM_PROPERTY_*) on an object, asking nobody. */
-static __inline int
-vm_property_put_own(
-	struct vm_heap *heap,
-	const vm_value *object,
-	vm_key key,
-	const vm_value *value,
-	uint32_t attributes)
-{
-	int status;
-
-	/* Replaces the property the object has, or adds it. */
-	status = vm_object_define(heap, vm_object_of(*object), key, *value, attributes);
-	if (status != 0)
-		return status;
-
-	/* Succeeded: the object has the property. */
-	return 0;
-}
-
+int vm_property_define(struct vm_realm *realm, const vm_value *object, vm_key key, const struct vm_descriptor *descriptor, int *done);
+/* Puts an own property with its attributes (VM_PROPERTY_*) on an object, which calls nothing of the script's. */
+int vm_property_put_own(struct vm_heap *heap, const vm_value *object, vm_key key, const vm_value *value, uint32_t attributes);
 /* Calls a function; a value that is none is a TypeError. */
-static __inline int
-vm_function_call(
-	struct vm_realm *realm,
-	const vm_value *callee,
-	const vm_value *this_value,
-	const vm_value *args,
-	unsigned count,
-	vm_value *result)
-{
-	int status;
-
-	/* An exception of the callee's comes to this realm. */
-	status = vm_call(realm, *callee, *this_value, args, count, result);
-	if (status != 0)
-		return status;
-
-	/* Succeeded: the caller has what the function returned. */
-	return 0;
-}
-
+int vm_function_call(struct vm_realm *realm, const vm_value *callee, const vm_value *this_value, const vm_value *args, unsigned count, vm_value *result);
 /* Constructs an object, as new does, for new_target (usually the constructor itself). */
-static __inline int
-vm_function_construct(
-	struct vm_realm *realm,
-	const vm_value *constructor,
-	const vm_value *args,
-	unsigned count,
-	const vm_value *new_target,
-	vm_value *result)
-{
-	int status;
-
-	/* An exception of the constructor's comes to this realm. */
-	status = vm_construct(realm, *constructor, args, count, *new_target, result);
-	if (status != 0)
-		return status;
-
-	/* Succeeded: the caller has the new object. */
-	return 0;
-}
-
+int vm_function_construct(struct vm_realm *realm, const vm_value *constructor, const vm_value *args, unsigned count, const vm_value *new_target, vm_value *result);
 /* Calls a function, or constructs with it, with the elements of an array as its arguments. */
-static __inline int
-vm_function_call_array(
-	struct vm_realm *realm,
-	const vm_value *function,
-	const vm_value *this_value,
-	const vm_value *array,
-	int construct,
-	vm_value *result)
-{
-	int status;
-
-	/* The array is one the engine made: its elements are read directly. */
-	status = vm_call_array(realm, *function, *this_value, *array, construct, result);
-	if (status != 0)
-		return status;
-
-	/* Succeeded: the caller has the result or the new object. */
-	return 0;
-}
+int vm_function_call_array(struct vm_realm *realm, const vm_value *function, const vm_value *this_value, const vm_value *array, int construct, vm_value *result);
 
 /* Makes an empty object with a prototype (NULL for none). */
-static __inline int
-vm_object_new(
-	struct vm_heap *heap,
-	struct vm_object *prototype,
-	vm_value *result)
-{
-	struct vm_object *object;
-
-	/* The object, without a property. */
-	object = vm_object_create(heap, prototype);
-	if (object == NULL)
-		return ENOMEM;
-	*result = vm_value_cell(object);
-
-	/* Succeeded: the caller has the object. */
-	return 0;
-}
-
+int vm_object_new(struct vm_heap *heap, struct vm_object *prototype, vm_value *result);
 /* Makes an empty array with a prototype. */
-static __inline int
-vm_array_new(
-	struct vm_heap *heap,
-	struct vm_object *prototype,
-	vm_value *result)
-{
-	struct vm_object *array;
-
-	/* The array, of length 0. */
-	array = vm_array_create(heap, prototype);
-	if (array == NULL)
-		return ENOMEM;
-	*result = vm_value_cell(array);
-
-	/* Succeeded: the caller has the array. */
-	return 0;
-}
-
+int vm_array_new(struct vm_heap *heap, struct vm_object *prototype, vm_value *result);
 /* Makes a pending promise with a prototype (NULL for the realm's own). */
-static __inline int
-vm_promise_new(
-	struct vm_realm *realm,
-	struct vm_object *prototype,
-	vm_value *result)
-{
-	vm_value promise;
-	int status;
-
-	/* The promise is written in the slot once it is whole. */
-	status = vm_promise_create(realm, prototype, &promise);
-	if (status != 0)
-		return status;
-	*result = promise;
-
-	/* Succeeded: the caller has the promise. */
-	return 0;
-}
-
+int vm_promise_new(struct vm_realm *realm, struct vm_object *prototype, vm_value *result);
 /* Makes a Proxy of a target with a handler; either that is no object is a TypeError. */
-static __inline int
-vm_proxy_new(
-	struct vm_realm *realm,
-	vm_value target,
-	vm_value handler,
-	vm_value *result)
-{
-	vm_value proxy;
-	int status;
-
-	/* The proxy is written in the slot once it is whole. */
-	status = vm_proxy_create(realm, target, handler, &proxy);
-	if (status != 0)
-		return status;
-	*result = proxy;
-
-	/* Succeeded: the caller has the proxy. */
-	return 0;
-}
-
+int vm_proxy_new(struct vm_realm *realm, vm_value target, vm_value handler, vm_value *result);
 /* Makes the pair of a getter and a setter an accessor property holds (undefined for a missing one). */
-static __inline int
-vm_accessor_new(
-	struct vm_heap *heap,
-	vm_value getter,
-	vm_value setter,
-	vm_value *result)
-{
-	struct vm_accessor *accessor;
-
-	/* The pair is a cell of its own. */
-	accessor = vm_accessor_create(heap, getter, setter);
-	if (accessor == NULL)
-		return ENOMEM;
-	*result = vm_value_cell(accessor);
-
-	/* Succeeded: the caller has the pair. */
-	return 0;
-}
-
+int vm_accessor_new(struct vm_heap *heap, vm_value getter, vm_value setter, vm_value *result);
 /* Makes the function of a native C function, with its name and its length property. */
-static __inline int
-vm_function_new_native(
-	struct vm_realm *realm,
-	const char *name,
-	unsigned length,
-	vm_native native,
-	vm_value *result)
-{
-	struct vm_function *function;
-
-	/* The function, of this realm. */
-	function = vm_function_create_native(realm, name, length, native);
-	if (function == NULL)
-		return ENOMEM;
-	*result = vm_value_cell(function);
-
-	/* Succeeded: the caller has the function. */
-	return 0;
-}
-
+int vm_function_new_native(struct vm_realm *realm, const char *name, unsigned length, vm_native native, vm_value *result);
 /* Makes a string of Latin-1 bytes, which are in no string that may be moved. */
-static __inline int
-vm_string_new_latin1(
-	struct vm_heap *heap,
-	const unsigned char *bytes,
-	size_t length,
-	vm_value *result)
-{
-	struct vm_string *string;
-
-	/* The string has a copy of the bytes. */
-	string = vm_string_from_latin1(heap, bytes, length);
-	if (string == NULL)
-		return ENOMEM;
-	*result = vm_value_cell(string);
-
-	/* Succeeded: the caller has the string. */
-	return 0;
-}
-
+int vm_string_new_latin1(struct vm_heap *heap, const unsigned char *bytes, size_t length, vm_value *result);
 /* Makes a string of UTF-16 units, which are in no string that may be moved. */
-static __inline int
-vm_string_new_units(
-	struct vm_heap *heap,
-	const uint16_t *units,
-	size_t length,
-	vm_value *result)
-{
-	struct vm_string *string;
-
-	/* The string has a copy of the units, narrowed when they allow it. */
-	string = vm_string_from_units(heap, units, length);
-	if (string == NULL)
-		return ENOMEM;
-	*result = vm_value_cell(string);
-
-	/* Succeeded: the caller has the string. */
-	return 0;
-}
-
+int vm_string_new_units(struct vm_heap *heap, const uint16_t *units, size_t length, vm_value *result);
 /* Makes a string of UTF-8 bytes (a malformed sequence is U+FFFD). */
-static __inline int
-vm_string_new_utf8(
-	struct vm_heap *heap,
-	const char *bytes,
-	size_t length,
-	vm_value *result)
-{
-	struct vm_string *string;
-
-	/* The string has the decoded characters. */
-	string = vm_string_from_utf8(heap, bytes, length);
-	if (string == NULL)
-		return ENOMEM;
-	*result = vm_value_cell(string);
-
-	/* Succeeded: the caller has the string. */
-	return 0;
-}
-
+int vm_string_new_utf8(struct vm_heap *heap, const char *bytes, size_t length, vm_value *result);
 /* Makes the string of one UTF-16 unit. */
-static __inline int
-vm_string_new_unit(
-	struct vm_heap *heap,
-	uint16_t unit,
-	vm_value *result)
-{
-	struct vm_string *string;
-
-	/* A common character's string is one the heap keeps. */
-	string = vm_string_from_unit(heap, unit);
-	if (string == NULL)
-		return ENOMEM;
-	*result = vm_value_cell(string);
-
-	/* Succeeded: the caller has the string. */
-	return 0;
-}
-
+int vm_string_new_unit(struct vm_heap *heap, uint16_t unit, vm_value *result);
 /* Makes the string of one string's characters followed by another's. */
-static __inline int
-vm_string_new_concat(
-	struct vm_heap *heap,
-	vm_value left,
-	vm_value right,
-	vm_value *result)
-{
-	struct vm_string *string;
-
-	/* An empty side gives the other string itself. */
-	string = vm_string_concat(heap, (const struct vm_string *)(void *)vm_value_as_cell(left), (const struct vm_string *)(void *)vm_value_as_cell(right));
-	if (string == NULL)
-		return ENOMEM;
-	*result = vm_value_cell(string);
-
-	/* Succeeded: the caller has the string. */
-	return 0;
-}
+int vm_string_new_concat(struct vm_heap *heap, vm_value left, vm_value right, vm_value *result);
 
 /* Reports the characters of a string's value, good until the next call that may collect. */
 static __inline const struct vm_text *
@@ -685,18 +279,5 @@ vm_text_to_number(
 	/* An empty string is 0. */
 	return vm_string_to_number(&text->string);
 }
-
-/*
- * A file that holds its values in slots says so before its first include
- * (#define VM_SLOT_API 1).  The functions below take or give a value outside
- * a slot, so such a file does not compile when it names one.
- */
-#if defined(VM_SLOT_API) && defined(__GNUC__)
-#pragma GCC poison vm_get vm_get_receiver vm_get_method vm_put vm_set vm_set_receiver
-#pragma GCC poison vm_define_data vm_define_own_property vm_object_define
-#pragma GCC poison vm_call vm_construct vm_call_array
-#pragma GCC poison vm_object_create vm_array_create vm_promise_create vm_proxy_create vm_accessor_create vm_function_create_native
-#pragma GCC poison vm_string_from_latin1 vm_string_from_units vm_string_from_utf8 vm_string_from_unit vm_string_concat
-#endif
 
 #endif
