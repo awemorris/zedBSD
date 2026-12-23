@@ -92,7 +92,9 @@ static char *task_join(const char *folder, const char *name);
 static const char *task_base(const char *path);
 static int task_nameless(const char *path);
 static void task_parent(const char *path, char *parent, size_t size);
-static int task_inside(const char *path, const char *folder);
+static int task_same_folder(const char *left, const char *right);
+static int task_inside(const char *folder, const struct stat *item);
+static int task_holds_source(const struct fm_task *task, const char *target, const struct stat *item);
 static int task_mkdir_parents(const char *path);
 static int task_grow(struct fm_task *task, size_t count);
 static int task_read_names(const char *folder, char ***names, size_t *count);
@@ -356,6 +358,7 @@ fm_task_collides(
 {
 	struct stat status;
 	char path[2 * FM_OPS_PATH_MAX + 32];
+	char parent[FM_OPS_PATH_MAX];
 	int nameless;
 	int written;
 	int taken;
@@ -377,9 +380,10 @@ fm_task_collides(
 	if (written < 0 || (size_t)written >= sizeof(path))
 		return 0;
 
-	/* The source itself (a copy or a move into its own folder) is not in the way. */
-	same = strcmp(path, task->sources[index]);
-	if (same == 0)
+	/* The source itself (a copy or a move into its own folder, however the two paths spell it) is not in the way. */
+	task_parent(task->sources[index], parent, sizeof(parent));
+	same = task_same_folder(parent, fm_task_folder(task, index));
+	if (same != 0)
 		return 0;
 
 	/* Nothing there: the name is free. */
@@ -402,6 +406,7 @@ fm_task_can_merge(
 	size_t index)
 {
 	struct stat status;
+	struct stat target_status;
 	char target[2 * FM_OPS_PATH_MAX + 32];
 	int collides;
 	int written;
@@ -426,18 +431,18 @@ fm_task_can_merge(
 	written = snprintf(target, sizeof(target), "%s/%s", fm_task_folder(task, index), task_base(task->sources[index]));
 	if (written < 0 || (size_t)written >= sizeof(target))
 		return 0;
-	error = lstat(target, &status);
+	error = lstat(target, &target_status);
 	if (error != 0)
 		return 0;
-	folder = S_ISDIR(status.st_mode);
+	folder = S_ISDIR(target_status.st_mode);
 	if (folder == 0)
 		return 0;
 
 	/* A folder that holds the other, either way round, would be merged into itself. */
-	inside = task_inside(target, task->sources[index]);
+	inside = task_inside(target, &status);
 	if (inside != 0)
 		return 0;
-	inside = task_inside(task->sources[index], target);
+	inside = task_inside(task->sources[index], &target_status);
 	if (inside != 0)
 		return 0;
 
@@ -863,7 +868,7 @@ task_plan_source(
 	case FM_TASK_COPY:
 	case FM_TASK_DUPLICATE:
 		/* A folder cannot be copied into itself. */
-		error = task_inside(folder, source);
+		error = task_inside(folder, &status);
 		if (error != 0) {
 			task_fail(task, owner, EINVAL, source);
 			return -1;
@@ -890,14 +895,14 @@ task_plan_source(
 	case FM_TASK_MOVE:
 		/* An item already in the destination stays where it is. */
 		task_parent(source, parent, sizeof(parent));
-		same_folder = strcmp(parent, folder);
-		if (same_folder == 0) {
+		same_folder = task_same_folder(parent, folder);
+		if (same_folder != 0) {
 			task->results[owner] = strdup(source);
 			return 0;
 		}
 
 		/* A folder cannot be moved into itself. */
-		error = task_inside(folder, source);
+		error = task_inside(folder, &status);
 		if (error != 0) {
 			task_fail(task, owner, EINVAL, source);
 			return -1;
@@ -1097,8 +1102,11 @@ task_resolve(
 	if (error != 0)
 		return errno;
 
-	/* An item that holds the source cannot be replaced by it (the source would go with it). */
-	inside = task_inside(source, target);
+	/* An item that is the folder the source goes into, or holds it or any source, cannot be replaced: they would go with it. */
+	inside = task_inside(folder, &status);
+	if (inside != 0)
+		return EINVAL;
+	inside = task_holds_source(task, target, &status);
 	if (inside != 0)
 		return EINVAL;
 
@@ -1388,7 +1396,13 @@ task_plan_trash(
 	char record[2 * FM_OPS_PATH_MAX + 32];
 	char files[FM_OPS_PATH_MAX + 8];
 	int same_device;
+	int inside;
 	int error;
+
+	/* A trash inside the item would go into itself (across file systems, copied into it and then removed). */
+	inside = task_inside(trash, status);
+	if (inside != 0)
+		return EINVAL;
 
 	/* A name in the trash nothing has. */
 	error = fm_trash_name(trash, task_base(source), name, sizeof(name));
@@ -1968,26 +1982,133 @@ task_parent(
 	parent[length] = '\0';
 }
 
-/* Tells whether a path is a folder or inside it. */
+/* Tells whether two paths lead to one folder (through links too); 0 also when one leads nowhere. */
 static int
-task_inside(
-	const char *path,
-	const char *folder)
+task_same_folder(
+	const char *left,
+	const char *right)
 {
-	size_t length;
-	int match;
+	struct stat left_status;
+	struct stat right_status;
+	int error;
 
-	/* The folder must start the path. */
-	length = strlen(folder);
-	match = strncmp(path, folder, length);
-	if (match != 0)
+	/* What each leads to. */
+	error = stat(left, &left_status);
+	if (error != 0)
+		return 0;
+	error = stat(right, &right_status);
+	if (error != 0)
 		return 0;
 
-	/* And end there or at a slash. */
-	if (path[length] == '\0' || path[length] == '/')
-		return 1;
+	/* Two folders are one when their device and number are. */
+	if (left_status.st_dev != right_status.st_dev)
+		return 0;
+	if (left_status.st_ino != right_status.st_ino)
+		return 0;
 
-	/* A longer name that only starts the same. */
+	/* The same folder. */
+	return 1;
+}
+
+/*
+ * Tells whether a folder is an item or inside it, going up from the folder
+ * to the root through the file system, so that a link or another spelling
+ * of the path hides nothing.  1 also when that cannot be told.
+ */
+static int
+task_inside(
+	const char *folder,
+	const struct stat *item)
+{
+	struct stat status;
+	struct stat below;
+	char path[2 * FM_OPS_PATH_MAX + 32];
+	size_t length;
+	int directory;
+	int written;
+	int error;
+
+	/* Only a folder holds anything. */
+	directory = S_ISDIR(item->st_mode);
+	if (directory == 0)
+		return 0;
+
+	/* The folder itself, then each one above it. */
+	written = snprintf(path, sizeof(path), "%s", folder);
+	if (written < 0 || (size_t)written >= sizeof(path))
+		return 1;
+	length = (size_t)written;
+	memset(&below, 0, sizeof(below));
+	for (;;) {
+		error = stat(path, &status);
+		if (error != 0)
+			return 1;
+		if (status.st_dev == item->st_dev && status.st_ino == item->st_ino)
+			return 1;
+
+		/* The root is its own parent: the item was not on the way. */
+		if (status.st_dev == below.st_dev && status.st_ino == below.st_ino)
+			return 0;
+		below = status;
+
+		/* One folder up. */
+		if (length + 4U > sizeof(path))
+			return 1;
+		memcpy(path + length, "/..", 4U);
+		length += 3U;
+	}
+}
+
+/*
+ * Tells whether an item in the way of a source is a source of the task
+ * itself, or holds one: it would go with the item.
+ */
+static int
+task_holds_source(
+	const struct fm_task *task,
+	const char *target,
+	const struct stat *item)
+{
+	struct stat status;
+	char parent[FM_OPS_PATH_MAX];
+	char checked[FM_OPS_PATH_MAX];
+	size_t index;
+	int directory;
+	int differs;
+	int inside;
+	int error;
+
+	/* A source of the same name that is the item itself. */
+	for (index = 0; index < task->source_count; index++) {
+		differs = strcmp(task_base(task->sources[index]), task_base(target));
+		if (differs != 0)
+			continue;
+		error = lstat(task->sources[index], &status);
+		if (error != 0)
+			continue;
+		if (status.st_dev == item->st_dev && status.st_ino == item->st_ino)
+			return 1;
+	}
+
+	/* Only a folder holds anything. */
+	directory = S_ISDIR(item->st_mode);
+	if (directory == 0)
+		return 0;
+
+	/* The folder each source is in (one folder's sources once). */
+	checked[0] = '\0';
+	for (index = 0; index < task->source_count; index++) {
+		task_parent(task->sources[index], parent, sizeof(parent));
+		differs = strcmp(parent, checked);
+		if (differs == 0)
+			continue;
+		inside = task_inside(parent, item);
+		if (inside != 0)
+			return 1;
+		memcpy(checked, parent, sizeof(checked));
+	}
+
+	/* None is inside. */
 	return 0;
 }
 

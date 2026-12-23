@@ -54,6 +54,11 @@ static void check_two_copies(void);
 static void check_late_target(void);
 static void check_late_trash(void);
 static void check_source_gone(void);
+static void check_spelled_self(const char *name, const char *spelled);
+static void check_holding(void);
+static void check_self_target(void);
+static void check_into_itself(void);
+static void check_trash_of_trash(void);
 static int count_entries(const char *name);
 
 /* The log is not read here. */
@@ -100,6 +105,14 @@ main(
 	check_late_target();
 	check_late_trash();
 	check_source_gone();
+	check_spelled_self("spelled-slashes", "dst//x");
+	check_spelled_self("spelled-dot", "dst/./x");
+	check_spelled_self("spelled-dotdot", "dst/../dst/x");
+	check_spelled_self("spelled-link", "l/x");
+	check_holding();
+	check_self_target();
+	check_into_itself();
+	check_trash_of_trash();
 
 	/* Tells how it went. */
 	if (failures != 0) {
@@ -258,6 +271,96 @@ check_source_gone(void)
 	expect(more == 0, "the task ends");
 	expect(task->error_count == 1U, "one failure");
 	expect(holds("dst/x", "old") && holds("a/gone", "A"), "the item in the way stays");
+	fm_task_free(task);
+}
+
+/* An item spelled another way, moved into its own folder with "replace", stays. */
+static void
+check_spelled_self(
+	const char *name,
+	const char *spelled)
+{
+	struct fm_task *task;
+	int collides;
+
+	begin(name);
+	put("dst/x", "X");
+	expect(symlink("dst", at("l")) == 0, "a link to the folder");
+	task = make_task(FM_TASK_MOVE, spelled, NULL, "dst");
+	collides = fm_task_collides(task, 0U);
+	expect(collides == 0, "no question about itself");
+	task->collisions[0] = FM_COLLISION_REPLACE;
+	run(task);
+	expect(task->error_count == 0U && holds("dst/x", "X"), "it stays");
+	expect(count_entries("home/.local/share/Trash/files") == 0, "nothing goes to the trash");
+	fm_task_free(task);
+}
+
+/* A folder in the way that holds another source is not replaced. */
+static void
+check_holding(void)
+{
+	struct fm_task *task;
+
+	begin("holding");
+	mkdir(at("a/sub"), 0755);
+	mkdir(at("dst/sub"), 0755);
+	put("a/sub/n", "N");
+	put("dst/sub/s", "S");
+	task = make_task(FM_TASK_MOVE, "a/sub", "dst/sub/s", "dst");
+	task->collisions[0] = FM_COLLISION_REPLACE;
+	plan(task);
+	expect(task->error_count == 1U && task->error == EINVAL, "the replacement is refused");
+	run(task);
+	survives("N");
+	survives("S");
+	fm_task_free(task);
+}
+
+/* A source is not replaced by another source of its name. */
+static void
+check_self_target(void)
+{
+	struct fm_task *task;
+
+	begin("self-target");
+	put("dst/x", "kept");
+	put("a/x", "A");
+	task = make_task(FM_TASK_MOVE, "dst/x", "a/x", "dst");
+	task->collisions[1] = FM_COLLISION_REPLACE;
+	run(task);
+	expect(task->error_count == 1U && task->error == EINVAL, "the replacement is refused");
+	expect(holds("dst/x", "kept") && holds("a/x", "A"), "both stay");
+	fm_task_free(task);
+}
+
+/* A folder is not copied into itself by way of a link. */
+static void
+check_into_itself(void)
+{
+	struct fm_task *task;
+
+	begin("into-itself");
+	put("a/x", "A");
+	mkdir(at("a/in"), 0755);
+	expect(symlink("a", at("l")) == 0, "a link to the folder");
+	task = make_task(FM_TASK_COPY, "a", NULL, "l/in");
+	plan(task);
+	expect(task->error_count == 1U && task->error == EINVAL && task->step_count == 0U, "refused");
+	fm_task_free(task);
+}
+
+/* A folder that holds the trash does not go into it. */
+static void
+check_trash_of_trash(void)
+{
+	struct fm_task *task;
+
+	begin("trash-of-trash");
+	put("a/x", "A");
+	task = make_task(FM_TASK_TRASH, "home", NULL, "home/.local/share/Trash");
+	plan(task);
+	expect(task->error_count == 1U && task->error == EINVAL && task->step_count == 0U, "refused");
 	fm_task_free(task);
 }
 
