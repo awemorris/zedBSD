@@ -151,7 +151,9 @@ Further targets (i386, ppc32, ppc64 and m68k) are listed in
 `lib/zc_target.c`, which is the single table of their type sizes, alignments,
 ELF values and run-time helper functions. They are 32-bit (except ppc64) and
 big endian where the CPU is (ppc32, ppc64, m68k). Their default link is
-static; m68k has no dynamic link.
+static; m68k has no dynamic link. On i386 a caller keeps `esp` only a multiple
+of 4 at a call, as the system's clang and the program start-up do, so a local
+or an `alloca` block that wants a stronger alignment rounds its address up.
 
 Selecting the target: `--target=` names it by the part before the first
 hyphen, and without it the target is the CPU the tools themselves run on. A
@@ -296,8 +298,9 @@ written for GCC and clang often use:
 - `__attribute__` with the attributes the system headers use, some of which
   change the code (`packed`, `aligned`, `weak`, `visibility`, `section`,
   `used`, `noreturn`, and on i386 `regparm`) and some of which are read and
-  ignored; an attribute that the compiler cannot honor (`alias`, `constructor`, `destructor`,
-  `cleanup`, `vector_size`, `mode`) is an error rather than being dropped;
+  ignored; an attribute that the compiler cannot honor (`alias`, `constructor`,
+  `destructor`, `cleanup`, `vector_size`, `mode`) is an error rather than being
+  dropped;
 - `__extension__`, the `__builtin_va_*` family that implements `<stdarg.h>`,
   `__builtin_offsetof`, the byte-swap, infinity and NaN builtins,
   `__builtin_alloca`, `__builtin_expect` and `__builtin_trap` (the target's

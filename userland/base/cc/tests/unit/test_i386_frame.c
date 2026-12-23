@@ -15,11 +15,12 @@
  * by hand.  The offsets are derived from the frame layout rules: the saved
  * ebp at [ebp], the preserved registers below it in the order of their
  * numbers (ebx, esi, edi), the slots below those from the largest alignment
- * down, and the arguments of calls at esp.  At the entry esp + 4 is a
- * multiple of 16, so ebp is 8 more than a multiple of 16, and the size
- * subtracted from esp is 8 more than a multiple of 16, so that esp is a
- * multiple of 16 at a call; a function that makes no call and holds nothing
- * in its frame subtracts nothing.
+ * down, and the arguments of calls at esp.  A slot is aligned to 4 at most,
+ * since the entry keeps esp only a multiple of 4 and the selection rounds the
+ * address of a slot that wants more.  The size subtracted from esp is 8 more
+ * than a multiple of 16, so that esp is a multiple of 16 at a call when the
+ * entry had esp + 4 a multiple of 16; a function that makes no call and holds
+ * nothing in its frame subtracts nothing.
  */
 
 #include <stdio.h>
@@ -342,19 +343,19 @@ test_frame_leaf_no_slots(void)
 	fixture_close(&fx);
 }
 
-/* Checks the offsets of slots of different alignments, up to 16. */
+/* Checks the offsets of slots of different sizes and alignments, up to 4. */
 static void
 test_frame_slots_alignment(void)
 {
 	static const char *const expected[] = {
 		"0: PUSH %ebp.4",
 		"0: MOV %ebp.4, %esp.4",
-		"0: SUB %esp.4, $40",
+		"0: SUB %esp.4, $56",
 		"0: MOV [%ebp-4].1, %eax.1",
-		"0: MOV [%ebp-24].4, %eax.4",
-		"0: MOV [%ebp-8].4, %eax.4",
+		"0: MOV [%ebp-52].4, %eax.4",
+		"0: MOV [%ebp-44].4, %eax.4",
 		"0: MOV %eax.4, [%ebp-32].4",
-		"0: MOV [%ebp-16].4, %eax.4",
+		"0: MOV [%ebp-12].4, %eax.4",
 		"0: MOV %esp.4, %ebp.4",
 		"0: POP %ebp.4",
 		"0: RET $0",
@@ -369,20 +370,20 @@ test_frame_slots_alignment(void)
 	uint32_t second_quad_slot;
 
 	/*
-	 * Five slots of sizes and alignments 1, 8, 4, 16 and 8.  The largest
-	 * alignment goes lowest, equal alignments in the order of their numbers:
-	 * 16 at 0, 8 at 16, the second 8 at 24, 4 at 32 and 1 at 36, ending at
-	 * 37.  ebp is 8 above a multiple of 16, so a slot aligned to 16 has to sit
-	 * at an offset that is 8 below a multiple of 16: the area starts 40 below
-	 * ebp (the end 37 plus 8 rounded up to 48, less 8), and the offsets become
-	 * -40, -24, -16, -8 and -4.  The frame is 40, which is 8 above 32.
+	 * Five slots of sizes and alignments 1/1, 8/4, 4/4, 28/4 and 8/4 (the
+	 * 28 bytes are what a 16-byte slot aligned to 16 becomes, with room to
+	 * round its address up).  The largest alignment goes lowest, equal
+	 * alignments in the order of their numbers: 8 at 0, 4 at 8, 28 at 12, 8 at
+	 * 40 and the byte at 48, ending at 49.  The area starts 52 below ebp (49
+	 * rounded up to a word), so the offsets are -52, -44, -40, -12 and -4.  The
+	 * frame is 56, which is 8 above 48.
 	 */
 	fixture_open(&fx);
 	byte_slot = cg_slot_new(&fx.func, 1, 1);
-	quad_slot = cg_slot_new(&fx.func, 8, 8);
+	quad_slot = cg_slot_new(&fx.func, 8, 4);
 	word_slot = cg_slot_new(&fx.func, 4, 4);
-	wide_slot = cg_slot_new(&fx.func, 16, 16);
-	second_quad_slot = cg_slot_new(&fx.func, 8, 8);
+	wide_slot = cg_slot_new(&fx.func, 28, 4);
+	second_quad_slot = cg_slot_new(&fx.func, 8, 4);
 	block = cg_block_new(&fx.func);
 	add2(block, I386_MOV, cg_opd_slot(byte_slot, 0, 1), cg_opd_reg(I386_EAX, 1));
 	add2(block, I386_MOV, cg_opd_slot(quad_slot, 0, 4), cg_opd_reg(I386_EAX, 4));
@@ -392,11 +393,11 @@ test_frame_slots_alignment(void)
 	add1(block, I386_RET, cg_opd_imm(0, 4));
 	expect_frame("slots", &fx, expected);
 
-	/* Every slot sits at a multiple of its own alignment from a multiple of 16: ebp less 8. */
+	/* Every slot sits at a multiple of its own alignment from ebp. */
+	CHECK_I64(cg_slot_at(&fx.func, quad_slot)->offset, -52);
+	CHECK_I64(cg_slot_at(&fx.func, word_slot)->offset, -44);
 	CHECK_I64(cg_slot_at(&fx.func, wide_slot)->offset, -40);
-	CHECK_I64(cg_slot_at(&fx.func, quad_slot)->offset, -24);
-	CHECK_I64(cg_slot_at(&fx.func, second_quad_slot)->offset, -16);
-	CHECK_I64(cg_slot_at(&fx.func, word_slot)->offset, -8);
+	CHECK_I64(cg_slot_at(&fx.func, second_quad_slot)->offset, -12);
 	CHECK_I64(cg_slot_at(&fx.func, byte_slot)->offset, -4);
 	fixture_close(&fx);
 }
@@ -453,9 +454,9 @@ test_frame_slots_word_aligned(void)
 	expect_frame("word aligned", &fx, expected);
 	fixture_close(&fx);
 
-	/* One slot of 8 bytes aligned to 8 needs exactly 8, the smallest frame there is. */
+	/* One slot of 8 bytes aligned to 4 needs exactly 8, the smallest frame there is. */
 	fixture_open(&fx);
-	double_slot = cg_slot_new(&fx.func, 8, 8);
+	double_slot = cg_slot_new(&fx.func, 8, 4);
 	block = cg_block_new(&fx.func);
 	add2(block, I386_MOV, cg_opd_slot(double_slot, 0, 4), cg_opd_reg(I386_EAX, 4));
 	add1(block, I386_RET, cg_opd_imm(0, 4));
@@ -472,7 +473,7 @@ test_frame_large(void)
 		"0: PUSH %ebp.4",
 		"0: MOV %ebp.4, %esp.4",
 		"0: SUB %esp.4, $1048584",
-		"0: MOV [%ebp-1048584].4, %eax.4",
+		"0: MOV [%ebp-1048580].4, %eax.4",
 		"0: MOV %esp.4, %ebp.4",
 		"0: POP %ebp.4",
 		"0: RET $0",
@@ -483,12 +484,12 @@ test_frame_large(void)
 	uint32_t slot;
 
 	/*
-	 * A 1048576-byte slot aligned to 8 with a 4-byte one aligned to 4: the area
-	 * ends at 1048580 and the largest alignment is 8, so it starts 1048584 below
-	 * ebp, which is 8 above 1048576 (a multiple of 16), so the frame is the same.
+	 * A 1048576-byte slot aligned to 4 with a 4-byte one aligned to 4: the area
+	 * ends at 1048580, so it starts that far below ebp and the frame is the
+	 * next size that is 8 above a multiple of 16, 1048584.
 	 */
 	fixture_open(&fx);
-	slot = cg_slot_new(&fx.func, 1048576, 8);
+	slot = cg_slot_new(&fx.func, 1048576, 4);
 	cg_slot_new(&fx.func, 4, 4);
 	block = cg_block_new(&fx.func);
 	add2(block, I386_MOV, cg_opd_slot(slot, 0, 4), cg_opd_reg(I386_EAX, 4));
@@ -962,7 +963,7 @@ test_frame_first_instruction(void)
 	fixture_close(&fx);
 }
 
-/* Checks a slot aligned to 16 with a save, which has to sit 8 below a multiple of 16. */
+/* Checks a slot of 16 bytes with a save: the slot clears the save and the frame is a size that is 8 above a multiple of 16. */
 static void
 test_frame_wide_slot_with_save(void)
 {
@@ -971,7 +972,7 @@ test_frame_wide_slot_with_save(void)
 		"0: MOV %ebp.4, %esp.4",
 		"0: SUB %esp.4, $24",
 		"0: MOV [%ebp-4].4, %ebx.4",
-		"0: MOV [%ebp-24].4, %eax.4",
+		"0: MOV [%ebp-20].4, %eax.4",
 		"0: MOV %ebx.4, [%ebp-4].4",
 		"0: MOV %esp.4, %ebp.4",
 		"0: POP %ebp.4",
@@ -983,18 +984,18 @@ test_frame_wide_slot_with_save(void)
 	uint32_t slot;
 
 	/*
-	 * A slot of 16 aligned to 16 and the save of ebx (4): the two need 20, and
-	 * the slot has to start 8 below a multiple of 16, so 24 below ebp, which
-	 * leaves the save at -4 clear of the slot (-24 to -8).  The frame is 24.
+	 * A slot of 16 aligned to 4 and the save of ebx (4): the two need 20, so the
+	 * slot starts 20 below ebp, which leaves the save at -4 clear of it (-20 to
+	 * -4).  The frame is 24.
 	 */
 	fixture_open(&fx);
 	fx.func.used_callee_saved = (uint64_t)1 << I386_EBX;
-	slot = cg_slot_new(&fx.func, 16, 16);
+	slot = cg_slot_new(&fx.func, 16, 4);
 	block = cg_block_new(&fx.func);
 	add2(block, I386_MOV, cg_opd_slot(slot, 0, 4), cg_opd_reg(I386_EAX, 4));
 	add1(block, I386_RET, cg_opd_imm(0, 4));
 	expect_frame("wide slot", &fx, expected);
-	CHECK_I64(cg_slot_at(&fx.func, slot)->offset, -24);
+	CHECK_I64(cg_slot_at(&fx.func, slot)->offset, -20);
 	fixture_close(&fx);
 }
 
