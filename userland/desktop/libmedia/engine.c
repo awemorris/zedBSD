@@ -87,8 +87,9 @@
  * The decoding follows how it keeps up: a picture decoded after its time
  * is late.  Late pictures for ENGINE_LATE_SECONDS in a row take one step
  * cheaper: first the decoder's deblocking filter goes from exact to fast
- * (a decoder that decodes on the CPU; another has no choice), then late
- * packets of pictures no other is predicted from are not decoded.  No late
+ * (a decoder that decodes on the CPU; another has no choice), then, in a
+ * feed's H.264, late packets of pictures no other is predicted from are
+ * not decoded (engine_late_skip; elsewhere there is no such step).  No late
  * picture for the calm time takes it one step back.  The calm time starts
  * at ENGINE_CALM_SECONDS and doubles, up to ENGINE_CALM_MAX_SECONDS, each
  * time the pictures fall late again within ENGINE_RELAPSE_SECONDS of a
@@ -3936,8 +3937,11 @@ engine_deblock_follow(
 	if (engine->deblock == MEDIA_DEBLOCK_EXACT) {
 		engine_deblock_choose(engine, MEDIA_DEBLOCK_FAST, clock);
 	} else if (!engine->skip_late) {
-		engine->skip_late = 1;
-		media_log("MEDIA late skip=1 time_ms=%lld", (long long)(clock * 1000.0));
+		/* Only a feed's H.264 packets can be passed over (engine_late_skip): elsewhere the step would do nothing and delay the way back. */
+		if (engine->feed_mode && engine->nal_length != 0U) {
+			engine->skip_late = 1;
+			media_log("MEDIA late skip=1 time_ms=%lld", (long long)(clock * 1000.0));
+		}
 	}
 	engine->late_since = clock;
 }
