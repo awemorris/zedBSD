@@ -1262,6 +1262,9 @@ struct layout_kind {
  */
 void layout_kind_of(const struct dom_element *element, const struct css_style *style, int root, int imaged, struct layout_kind *kind);
 
+/* The URL of the picture an element of a style shows in place of its content (content: url()), or NULL. */
+const struct vm_string *layout_content_url(const struct dom_element *element, const struct css_style *style);
+
 /* Makes an HTML button of an inline-level display an inline block (HTML's button layout), in place. */
 void layout_button_style(const struct dom_element *element, struct css_style *style);
 int layout_build(struct layout_tree *tree, struct css_engine *css, struct text_system *text, struct dom_document *document, layout_image_lookup image_lookup, layout_url_lookup url_lookup, void *image_context, int width, int height, layout_unit scroll_x, layout_unit scroll_y, const struct layout_transition *transition);
