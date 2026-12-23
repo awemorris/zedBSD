@@ -3884,14 +3884,28 @@ cascade_painted_reads_same(
 	const struct css_style *kept,
 	const struct css_style *style)
 {
+	int compared;
+
+	/* An inline box is decorated or not by its background color and its outline. */
 	if (((kept->background_color >> 24) != 0) != ((style->background_color >> 24) != 0) ||
 	    (kept->outline_width > 0.0f) != (style->outline_width > 0.0f)) {
 		if (style->display == CSS_DISPLAY_INLINE || style->display == CSS_DISPLAY_CONTENTS)
 			return 0;
 	}
+
+	/* Whether there is a shadow. */
 	if ((kept->shadow_count != 0) != (style->shadow_count != 0))
 		return 0;
-	return style->shape_outside == NULL || memcmp(kept->radius, style->radius, sizeof(style->radius)) == 0;
+
+	/* The radii, where a shape may be made of them. */
+	if (style->shape_outside == NULL)
+		return 1;
+	compared = memcmp(kept->radius, style->radius, sizeof(style->radius));
+	if (compared != 0)
+		return 0;
+
+	/* All of it is the same. */
+	return 1;
 }
 
 /*
@@ -3906,11 +3920,17 @@ css_style_paint_fits(
 	const struct css_style *kept,
 	const struct css_style *style)
 {
-	if (!cascade_painted_reads_same(kept, style))
+	int same;
+
+	/* What the layout reads of the painted values. */
+	same = cascade_painted_reads_same(kept, style);
+	if (!same)
 		return 0;
 
-	/* The first layer: its image, and how it is drawn. */
+	/* The first layer: its image with the resolution it is shown at, and how it is drawn. */
 	if (kept->background_image != style->background_image || (kept->background_gradient != NULL) != (style->background_gradient != NULL))
+		return 0;
+	if (kept->background_density != style->background_density)
 		return 0;
 	if (kept->background_repeat != style->background_repeat || kept->background_clip != style->background_clip ||
 	    kept->background_attachment != style->background_attachment)
@@ -3919,7 +3939,8 @@ css_style_paint_fits(
 	/* The lists of the layers. */
 	if (kept->background_more == NULL || style->background_more == NULL)
 		return kept->background_more == style->background_more;
-	return cascade_background_places_only(kept->background_more, style->background_more);
+	same = cascade_background_places_only(kept->background_more, style->background_more);
+	return same;
 }
 
 /*
