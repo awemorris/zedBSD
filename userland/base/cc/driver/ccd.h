@@ -73,7 +73,7 @@ enum ccd_language {
  */
 enum ccd_operand_kind {
 	CCD_OPERAND_FILE,		/* a path operand */
-	CCD_OPERAND_LIBRARY,		/* -l name, or -l:file */
+	CCD_OPERAND_LIBRARY,		/* -l name, or -l:file, of the driver or in -Wl or -Xlinker */
 	CCD_OPERAND_LINKER_ARGUMENT	/* one word of -Wl,a,b or -Xlinker a */
 };
 
@@ -142,6 +142,7 @@ struct ccd_options {
 	int trigraphs;			/* 1 after the last of -trigraphs, -ftrigraphs and -fno-trigraphs was one of the first two, 0 after -fno-trigraphs; -1 by default and after a later -std= or -ansi: then trigraphs are replaced only in ISO C as named (strict_ansi) before C23 */
 	unsigned default_visibility;	/* the last -fvisibility=: the ZC_STV_* of the definitions with external linkage that name no visibility; ZC_STV_DEFAULT by default */
 	int no_inline;			/* -fno-inline last (not cancelled by a later -finline): no function body is copied into a caller; 0 by default */
+	const char *lto_word;		/* the last -flto or -flto=, which the command cannot do and warns about; NULL when none was given or a later -fno-lto took it back */
 	int debug;			/* -g: accepted; symbols are kept, no debugging sections are made */
 	int strip;			/* -s */
 	int no_standard_includes;	/* -nostdinc */
@@ -174,6 +175,7 @@ struct ccd_options {
 	int link_kind_given;		/* 1 when -static, -shared, -pie or -B chose link_kind; 0 when it is the default */
 	const char *default_flags;	/* the platform's default target options (words separated by spaces), read before the command line; "" for none */
 	int openmp;			/* 1 after the last of -fopenmp and -fno-openmp was -fopenmp; 0 by default.  Passed on to the preprocessor, the front end, the module and the link only when the driver's OpenMP switch is on */
+	int warn_newline_eof;		/* 2 after -Werror=newline-eof, 1 after -Wnewline-eof, -1 after -Wno-newline-eof, the last one winning; 0 when none was given: -pedantic decides */
 	int warn_unknown_pragmas;	/* -1 when neither -Wunknown-pragmas nor -Wno-unknown-pragmas was given (no warning; -Wall does not imply it), 0 after -Wno-unknown-pragmas, 1 after -Wunknown-pragmas, the last one winning; -1 from ccd_options_init once the option is read (until then ccd_options_init leaves it 0 and nothing reads it) */
 };
 
@@ -246,6 +248,12 @@ int ccd_parse_options(struct ccd_options *options, int argc, char **argv, struct
  * combinations: 0, or -1 after a usage error.
  */
 int ccd_finish_options(struct ccd_options *options, struct zc_diag *diag);
+
+/*
+ * Returns how an operand of the kind CCD_OPERAND_FILE is treated: by its -x,
+ * or else by its suffix (never CCD_LANG_BY_SUFFIX).
+ */
+enum ccd_language ccd_operand_language(const struct ccd_operand *operand);
 
 /*
  * Fills the target's include directory, library directories, start files,

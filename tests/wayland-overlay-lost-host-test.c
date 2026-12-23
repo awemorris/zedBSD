@@ -29,7 +29,8 @@
  * A buffer the plane still reads is asked again by a timer until it comes
  * back, and pictures replaced while the output is busy are never held.
  *
- * And how the compositor's menus and popups over a video keep it composed:
+ * And how the compositor's menus, the popups and what is drawn at the
+ * pointer over a video keep it composed:
  * on the plane above the desktop every one that overlaps the video, on the
  * plane below it only the arrangement menu's glass within the reach of its
  * blur; and that the box of a rectangle and its shadow is added up.  A video
@@ -97,6 +98,7 @@ enum test_ui {
 	TEST_UI_SUGGESTIONS,
 	TEST_UI_IME,
 	TEST_UI_POPUP,
+	TEST_UI_CURSOR,
 	TEST_UI_COUNT
 };
 
@@ -1853,6 +1855,15 @@ kwl_popup_box(
 	return test_ui_box(TEST_UI_POPUP, box);
 }
 
+int
+kwl_compose_cursor_box(
+	struct kwl_server *owner,
+	struct kwl_overlay_box *box)
+{
+	(void)owner;
+	return test_ui_box(TEST_UI_CURSOR, box);
+}
+
 /* Nothing covers the video. */
 int
 kwl_shot_waiting(
@@ -1873,7 +1884,7 @@ kwl_screenshot_waiting(
 
 /* Nothing covers the video. */
 int
-kwl_admin_ask_showing(
+kwl_system_dialog_showing(
 	void)
 {
 	/* Not shown. */
@@ -1939,7 +1950,7 @@ case_ui_above(
 		KWL_OVERLAY_WHY_MENU, KWL_OVERLAY_WHY_MENU, KWL_OVERLAY_WHY_MENU,
 		KWL_OVERLAY_WHY_MENU, KWL_OVERLAY_WHY_MENU, KWL_OVERLAY_WHY_MENU,
 		KWL_OVERLAY_WHY_MENU, KWL_OVERLAY_WHY_MENU, KWL_OVERLAY_WHY_MENU,
-		KWL_OVERLAY_WHY_IME, KWL_OVERLAY_WHY_POPUP
+		KWL_OVERLAY_WHY_IME, KWL_OVERLAY_WHY_POPUP, KWL_OVERLAY_WHY_CURSOR
 	};
 	unsigned which;
 	unsigned round;
@@ -1981,6 +1992,19 @@ case_ui_above(
 	test_show(TEST_UI_POPUP, 0, 0, 0U, 0U);
 	test_passes(8U);
 	check(server->overlay_machine.state == KWL_OVERLAY_PLANE, "above: back on the plane");
+
+	/* A pointer moved beside it keeps the plane, over it composes, and off it gives the plane back. */
+	for (round = 0U; round < 6U; round++) {
+		test_show(TEST_UI_CURSOR, 740, 200 + 8 * (int32_t)round, 24U, 24U);
+		test_passes(1U);
+		check(server->overlay_machine.state == KWL_OVERLAY_PLANE, "above: the pointer beside keeps the plane");
+	}
+	test_show(TEST_UI_CURSOR, 716, 240, 25U, 24U);
+	test_passes(1U);
+	check(server->overlay_machine.state == KWL_OVERLAY_COMPOSED, "above: the pointer over it composes");
+	test_show(TEST_UI_CURSOR, 740, 240, 24U, 24U);
+	test_passes(8U);
+	check(server->overlay_machine.state == KWL_OVERLAY_PLANE, "above: the pointer gone, back on the plane");
 }
 
 /* A video below the desktop is composed only while glass that reads it reaches it. */

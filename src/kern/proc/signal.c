@@ -1900,16 +1900,12 @@ signal_take_process_locked(
 		process->signal_unqueued_pending &= ~SIGNAL_BIT(signo);
 
 		/*
-		 * The SIGSTOP an attach sent is taken now, so it is no longer
-		 * owed.  Only an attach sends one from the kernel; one from a
+		 * Only a tracer's attach sends a SIGSTOP from the kernel, and
+		 * it stops the process for the tracer alone; one from a
 		 * process is taken for itself.
 		 */
-		if (signo == SIGSTOP &&
-		    process->trace_attach_stop &&
-		    info->code == SI_KERNEL) {
-			process->trace_attach_stop = 0;
+		if (signo == SIGSTOP && info->code == SI_KERNEL)
 			curthread->trace_attach_taken = 1;
-		}
 	}
 
 	/* Clears the last instance. */
@@ -1941,9 +1937,7 @@ signal_discard_locked(
 	process->signal_pending &= ~set;
 	process->signal_unqueued_pending &= ~set;
 
-	/* The SIGSTOP an attach sent is gone with the others. */
-	if ((set & SIGNAL_BIT(SIGSTOP)) != 0)
-		process->trace_attach_stop = 0;
+	/* Forgets the records, remembering the timer notifications. */
 	for (signo = 1; signo < NSIG; signo++) {
 		if ((set & SIGNAL_BIT(signo)) != 0) {
 			signal_timer_completion_add(completions, completion_count,

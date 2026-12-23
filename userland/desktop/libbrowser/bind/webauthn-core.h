@@ -7,15 +7,18 @@
 
 /*
  * The parts of WebAuthn that need neither the script engine nor the host
- * (webauthn-core.c): base64url, the client data, the checks of a relying
- * party's ID and of an iframe's permission, the authenticator data of a
- * U2F answer, the attestation object, and the records that carry a request
- * and an answer between the prelude and the natives.  Each is a function
- * of its arguments, tested with fixed vectors.
+ * (webauthn-core.c): base64url, the client data, the check of an iframe's
+ * permission, the authenticator data of a U2F answer, the attestation
+ * object, and the records that carry a request and an answer between the
+ * prelude and the natives (the checks of a relying party's ID and of an
+ * appid are in website/webauthn-rules.h, included here).  Each is a
+ * function of its arguments, tested with fixed vectors.
  */
 
 #ifndef KEILAND_BROWSER_BIND_WEBAUTHN_CORE_H
 #define KEILAND_BROWSER_BIND_WEBAUTHN_CORE_H
+
+#include "userland/desktop/website/webauthn-rules.h"
 
 #include <stddef.h>
 #include <stdint.h>
@@ -49,31 +52,6 @@ void webauthn_base64url_encode(const unsigned char *data, size_t length, char *t
  */
 size_t webauthn_client_data_json(char *out, size_t size, const char *type, const unsigned char *challenge, size_t challenge_length,
     const char *origin, int cross_origin, const char *top_origin);
-
-/*
- * Tells whether a relying party's ID may be used by a page of the host: the
- * host is a domain (not an IP address), and the ID is the host or a
- * registrable domain suffix of it (net/psl.h).  Both are ASCII; the ID
- * must be in lower case.  Returns 1 or 0.
- */
-int webauthn_rp_id_valid(const char *rp_id, const char *host);
-
-/*
- * The registrable domain of a host (the public suffix and the label before it): a pointer into host, or NULL when the
- * host is a public suffix itself.
- */
-const char *webauthn_registrable_domain(const char *host);
-
-/*
- * Tells whether the page of an origin may use an appid (a URL): it is an https URL of a host of the origin host's
- * registrable domain, or the list of origins Google serves at https://www.gstatic.com/securitykey/origins.json for a
- * relying party google.com (the exception Chrome makes).  origin_host is the page's host, rp_id the relying party's ID.
- * Returns 1 or 0.
- */
-int webauthn_appid_allowed(const char *appid, const char *origin_host, const char *rp_id);
-
-/* Tells whether a host is a domain: not empty, not an IP address (an IPv4 address, or an IPv6 one in brackets), only the characters of a host. */
-int webauthn_host_is_domain(const char *host);
 
 /* Tells whether a scheme and a host make a secure context: https, or http for the machine itself (localhost, its subdomains, 127.x.x.x, [::1]), or a file. */
 int webauthn_secure_context(const char *scheme, const char *host);

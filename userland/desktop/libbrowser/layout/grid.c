@@ -2568,10 +2568,11 @@ grid_static_position(
 			content_height += row_gap * (layout_unit)(grid->row_count - 1);
 	}
 	for (child = box->first_child; child != NULL; child = child->next) {
-		if (child->style->position != CSS_POSITION_ABSOLUTE &&
-		    !(child->style->position == CSS_POSITION_FIXED && layout_containing_box(child) == box))
+		if (child->style->position != CSS_POSITION_ABSOLUTE && child->style->position != CSS_POSITION_FIXED)
 			continue;
-		if (!own_block)
+
+		/* A fixed child of a grid that does not contain it is aligned in the content box, as an absolute one is. */
+		if (!own_block || (child->style->position == CSS_POSITION_FIXED && layout_containing_box(child) != box))
 			grid_static_content_box(box, child, content_height);
 		else
 			grid_static_child(box, child, grid, column_gap, row_gap, shift, row_shift);

@@ -69,7 +69,7 @@ LIBKEILAND_SOURCES := userland/desktop/libkeiland/version.c userland/desktop/lib
 	userland/desktop/picture/color-glyph.c
 
 # The security keys (kl_security_key_*): libkeiland's own files, and the files of libpasskey they speak CTAP2 and U2F with.  They are not in
-# LIBKEILAND_SOURCES: a build adds the files of the system its keys are on (zedBSD's raw nodes or Linux's), and a build with no shared
+# LIBKEILAND_SOURCES: a build adds the files of the system its keys are on (zedBSD's raw nodes, Linux's or FreeBSD's), and a build with no shared
 # libcrypto of its own (the Linux builds) adds libcrypto's sources too, for crypto-openssl.c.  The Windows and Android layers have none
 # of these and stub the calls (apps/libkeiland/*/unsupported.c).
 LIBKEILAND_SECURITY_KEY_SOURCES := userland/desktop/libkeiland/security-key/security-key.c \
@@ -86,4 +86,7 @@ LIBKEILAND_SECURITY_KEY_SOURCES := userland/desktop/libkeiland/security-key/secu
 	userland/base/libpasskey/verify.c
 LIBKEILAND_SECURITY_KEY_ZEDBSD_SOURCES := userland/base/libpasskey/os-zedbsd.c \
 	userland/base/libpasskey/transport-nfc.c
-LIBKEILAND_SECURITY_KEY_LINUX_SOURCES := userland/base/libpasskey/os-linux.c
+LIBKEILAND_SECURITY_KEY_LINUX_SOURCES := userland/base/libpasskey/os-linux.c \
+	userland/base/libpasskey/os-no-card.c
+LIBKEILAND_SECURITY_KEY_FREEBSD_SOURCES := userland/base/libpasskey/os-freebsd.c \
+	userland/base/libpasskey/os-no-card.c

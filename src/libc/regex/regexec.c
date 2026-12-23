@@ -95,6 +95,12 @@ static void tre_fill_pmatch(size_t nmatch, regmatch_t pmatch[], int cflags,
 	  tre_neg_char_classes_match(trans_i->neg_classes, (tre_cint_t)prev_c, \
 				     tnfa->cflags & REG_ICASE)))
 
+/* One path of the parallel matcher: the state it is in and its tags. */
+typedef struct {
+	tre_tnfa_transition_t *state;
+	regoff_t *tags;
+} tre_tnfa_reach_t;
+
 /* Returns 1 if `t1' wins `t2', 0 otherwise. */
 static int
 tre_tag_order(int num_tags, tre_tag_direction_t *tag_directions, regoff_t *t1,
@@ -116,6 +122,185 @@ tre_tag_order(int num_tags, tre_tag_direction_t *tag_directions, regoff_t *t1,
 	}
 	/*  assert(0);*/
 	return 0;
+}
+
+/*
+ * A round tag as the parallel matcher keeps it.
+ *
+ * The high bits rank the ends of all rounds of the path so far among the
+ * paths alive: a path whose first different round is longer has the higher
+ * rank.  The low bits tell how many rounds start at the current position; the
+ * fewer, the longer the round that ends here or later.  Every step moves the
+ * low bits into the rank, so the ranks are numbered again from time to time.
+ */
+#define ROUND_MASK ((1 << ROUND_BITS) - 1)
+
+/* A round tag as the backtracking matcher keeps it: the end of the first round, or this while the first round goes on. */
+#define ROUND_FIRST ((regoff_t)(((size_t)-1) >> 1))
+
+/*
+ * The number of value bits of a round tag.  A test defines fewer, so that the
+ * ranks are numbered again more often, and then checks that they are enough.
+ */
+#ifndef ROUND_VALUE_BITS
+#define ROUND_VALUE_BITS ((int)(sizeof(regoff_t) * CHAR_BIT) - 1)
+#define CHECK_ROUND(value) ((void)0)
+#else
+#define CHECK_ROUND(value) ((value) >> ROUND_VALUE_BITS != 0 ? abort() : (void)0)
+#endif
+
+/* The subexpressions a back reference can name: \1 to \9, and the whole match. */
+#define REF_SUBMATCHES 10
+
+/*
+ * Keeps the strings of the subexpressions inside a round that another one
+ * follows at pos.  A back reference takes the last string its subexpression
+ * matched, also when that was in an earlier round.  The backtracking matcher
+ * alone does this; it has their starts and ends after the tags.
+ */
+static void
+tre_keep_submatches(const tre_tnfa_t *tnfa, regoff_t *tags, int tag, regoff_t pos)
+{
+	regoff_t *kept = tags + tnfa->num_tags;
+	int i, so, eo;
+
+	for (i = 1; i < REF_SUBMATCHES && i < (int)tnfa->num_submatches; i++) {
+		so = tnfa->submatch_data[i].so_tag;
+		eo = tnfa->submatch_data[i].eo_tag;
+		if (so <= tag || so >= tnfa->round_ends[tag] || tags[so] < 0)
+			continue;
+
+		/* An end that has no value inside the round is the end of the round. */
+		kept[2 * i] = tags[so];
+		kept[2 * i + 1] = pos;
+		if (eo > tag && eo < tnfa->round_ends[tag] && tags[eo] >= 0)
+			kept[2 * i + 1] = tags[eo];
+	}
+}
+
+/* Starts a round: counts it in the round tag and unsets every tag inside, unless they are known to be unset (clear 0). */
+static void
+tre_start_round(const tre_tnfa_t *tnfa, regoff_t *tags, int tag, regoff_t pos, int ranked, int clear)
+{
+	int i;
+
+	if (tags[tag] < 0) {
+		/* The first round has nothing before it. */
+		tags[tag] = ranked ? ROUND_MASK : ROUND_FIRST;
+	} else if (ranked) {
+		/*
+		 * More rounds than the bits count are all empty but the last,
+		 * and an equally good path has the empty ones at the end.  An
+		 * assertion can need the empty ones first; then (^|a|ab|b){5}
+		 * can report another round than the longest.
+		 */
+		if ((tags[tag] & ROUND_MASK) != 0)
+			tags[tag]--;
+	} else if (tags[tag] == ROUND_FIRST) {
+		tags[tag] = pos;
+	}
+
+	if (clear) {
+		if (!ranked)
+			tre_keep_submatches(tnfa, tags, tag, pos);
+		for (i = tag + 1; i < tnfa->round_ends[tag]; i++)
+			tags[i] = -1;
+	}
+}
+
+/* Sets the tags of a transition, in the order of its list, at the position pos. */
+static void
+tre_set_tags(const tre_tnfa_t *tnfa, const int *list, regoff_t *tags, int num_tags, regoff_t pos, int ranked)
+{
+	int i, tag, inside;
+	int low = 0, high = 0;	/* The round of the list that unset the tags inside it last. */
+
+	if (list == NULL)
+		return;
+
+	for (i = 0; list[i] >= 0; i++) {
+		tag = list[i];
+		if (tag >= num_tags)
+			continue;
+		if (num_tags == 1 || tnfa->round_ends[tag] == 0) {
+			tags[tag] = pos;
+			continue;
+		}
+
+		/* The list has nothing between a round and a round around it that would set a tag of the inner one, except for the backtracking matcher. */
+		inside = ranked && tag >= low && tag < high;
+		tre_start_round(tnfa, tags, tag, pos, ranked, !inside);
+		if (!inside) {
+			low = tag;
+			high = tnfa->round_ends[tag];
+		}
+	}
+}
+
+/* Begins a step for the round tags of a path: no round has started at the new position yet. */
+static void
+tre_step_rounds(const tre_tnfa_t *tnfa, regoff_t *tags)
+{
+	int i, tag;
+
+	for (i = 0; i < tnfa->num_rounds; i++) {
+		tag = tnfa->rounds[i];
+		if (tags[tag] < 0)
+			continue;
+
+		tags[tag] = tags[tag] * (ROUND_MASK + 1) + ROUND_MASK;
+		CHECK_ROUND(tags[tag]);
+	}
+}
+
+/* Orders two round tags for qsort and bsearch. */
+static int
+tre_compare_rank(const void *left, const void *right)
+{
+	const regoff_t *l = left;
+	const regoff_t *r = right;
+
+	if (*l < *r)
+		return -1;
+
+	return *l > *r;
+}
+
+/* Numbers the ranks of the rounds again from 0, in the same order.  scratch has room for every path. */
+static void
+tre_renumber_rounds(const tre_tnfa_t *tnfa, tre_tnfa_reach_t *reach, regoff_t *scratch)
+{
+	tre_tnfa_reach_t *path;
+	regoff_t *found;
+	size_t count, kept, j;
+	int i, tag;
+
+	for (i = 0; i < tnfa->num_rounds; i++) {
+		/* Collects the ranks in use, each once, in ascending order. */
+		tag = tnfa->rounds[i];
+		count = 0;
+		for (path = reach; path->state != NULL; path++) {
+			if (path->tags[tag] >= 0)
+				scratch[count++] = path->tags[tag];
+		}
+		if (count == 0)
+			continue;
+		if (count > 1)
+			qsort(scratch, count, sizeof(*scratch), tre_compare_rank);
+		kept = 1;
+		for (j = 1; j < count; j++) {
+			if (scratch[j] != scratch[kept - 1])
+				scratch[kept++] = scratch[j];
+		}
+
+		/* The place in that order is the new rank. */
+		for (path = reach; path->state != NULL; path++) {
+			if (path->tags[tag] < 0)
+				continue;
+			found = bsearch(&path->tags[tag], scratch, kept, sizeof(*scratch), tre_compare_rank);
+			path->tags[tag] = found - scratch;
+		}
+	}
 }
 
 static int
@@ -152,18 +337,14 @@ tre_neg_char_classes_match(tre_ctype_t *classes, tre_cint_t wc, int icase)
 */
 
 typedef struct {
-	tre_tnfa_transition_t *state;
-	regoff_t *tags;
-} tre_tnfa_reach_t;
-
-typedef struct {
 	regoff_t pos;
 	regoff_t **tags;
 } tre_reach_pos_t;
 
 static reg_errcode_t
 tre_tnfa_run_parallel(const tre_tnfa_t *tnfa, const void *string,
-		      regoff_t *match_tags, int eflags, regoff_t *match_end_ofs)
+		      regoff_t *match_tags, int num_tags, int eflags,
+		      regoff_t *match_end_ofs)
 {
 	/* State variables required by GET_NEXT_WCHAR. */
 	tre_char_t prev_c = 0, next_c = 0;
@@ -182,8 +363,12 @@ tre_tnfa_run_parallel(const tre_tnfa_t *tnfa, const void *string,
 	tre_tnfa_transition_t *trans_i;
 	tre_tnfa_reach_t *reach, *reach_next, *reach_i, *reach_next_i;
 	tre_reach_pos_t *reach_pos;
-	int *tag_i;
-	int num_tags, i;
+	int i;
+	/* Whether the round tags are kept, the steps their values have room for
+	   between two numberings, and the steps left. */
+	int ranked = 0;
+	int rank_steps = 0, rank_left = 0;
+	regoff_t *scratch = NULL;
 
 	regoff_t match_eo =
 	    -1; /* end offset of match (-1 if no match found yet) */
@@ -197,14 +382,22 @@ tre_tnfa_run_parallel(const tre_tnfa_t *tnfa, const void *string,
 
 	if (!match_tags)
 		num_tags = 0;
-	else
-		num_tags = tnfa->num_tags;
+	if (num_tags == tnfa->num_tags && tnfa->num_rounds > 0) {
+		ranked = 1;
+
+		/* A rank is less than the number of states. */
+		rank_steps = ROUND_VALUE_BITS;
+		for (i = tnfa->num_states; i > 0; i >>= 1)
+			rank_steps--;
+		rank_steps /= ROUND_BITS;
+		rank_left = rank_steps;
+	}
 
 	/* Allocate memory for temporary data required for matching.	This
 	   needs to be done for every matching operation to be thread safe. This
 	   allocates everything in a single large block with calloc(). */
 	{
-		size_t tbytes, rbytes, pbytes, xbytes, total_bytes;
+		size_t tbytes, rbytes, pbytes, xbytes, sbytes, total_bytes;
 		char *tmp_buf;
 
 		/* Ensure that tbytes and xbytes*num_states cannot overflow, and
@@ -227,10 +420,11 @@ tre_tnfa_run_parallel(const tre_tnfa_t *tnfa, const void *string,
 		rbytes = sizeof(*reach_next) * (tnfa->num_states + 1);
 		pbytes = sizeof(*reach_pos) * tnfa->num_states;
 		xbytes = sizeof(regoff_t) * num_tags;
+		sbytes = ranked ? sizeof(regoff_t) * tnfa->num_states : 0;
 		total_bytes =
 		    (sizeof(long) - 1) * 4 /* for alignment paddings */
 		    + (rbytes + xbytes * tnfa->num_states) * 2 + tbytes +
-		    pbytes;
+		    pbytes + sbytes;
 
 		/* Allocate the memory. */
 		buf = calloc(total_bytes, 1);
@@ -257,6 +451,7 @@ tre_tnfa_run_parallel(const tre_tnfa_t *tnfa, const void *string,
 			reach_next[i].tags = (void *)tmp_buf;
 			tmp_buf += xbytes;
 		}
+		scratch = (void *)tmp_buf;
 	}
 
 	for (i = 0; i < tnfa->num_states; i++)
@@ -283,15 +478,11 @@ tre_tnfa_run_parallel(const tre_tnfa_t *tnfa, const void *string,
 					reach_next_i->state = trans_i->state;
 					for (i = 0; i < num_tags; i++)
 						reach_next_i->tags[i] = -1;
-					tag_i = trans_i->tags;
-					if (tag_i)
-						while (*tag_i >= 0) {
-							if (*tag_i < num_tags)
-								reach_next_i->tags
-								    [*tag_i] =
-								    pos;
-							tag_i++;
-						}
+					if (num_tags > 0)
+						tre_set_tags(tnfa, trans_i->tags,
+							     reach_next_i->tags,
+							     num_tags, pos,
+							     ranked);
 					if (reach_next_i->state ==
 					    tnfa->final) {
 						match_eo = pos;
@@ -370,6 +561,9 @@ tre_tnfa_run_parallel(const tre_tnfa_t *tnfa, const void *string,
 		 */
 		reach_next_i = reach_next;
 		for (reach_i = reach; reach_i->state; reach_i++) {
+			if (ranked)
+				tre_step_rounds(tnfa, reach_i->tags);
+
 			for (trans_i = reach_i->state; trans_i->state;
 			     trans_i++) {
 				/* Does this transition match the input symbol?
@@ -388,15 +582,10 @@ tre_tnfa_run_parallel(const tre_tnfa_t *tnfa, const void *string,
 					 * transition. */
 					for (i = 0; i < num_tags; i++)
 						tmp_tags[i] = reach_i->tags[i];
-					tag_i = trans_i->tags;
-					if (tag_i != NULL)
-						while (*tag_i >= 0) {
-							if (*tag_i < num_tags)
-								tmp_tags
-								    [*tag_i] =
-									pos;
-							tag_i++;
-						}
+					if (num_tags > 0)
+						tre_set_tags(tnfa, trans_i->tags,
+							     tmp_tags, num_tags,
+							     pos, ranked);
 
 					if (reach_pos[trans_i->state_id].pos <
 					    pos) {
@@ -453,8 +642,14 @@ tre_tnfa_run_parallel(const tre_tnfa_t *tnfa, const void *string,
 							     [trans_i->state_id]
 								 .tags =
 							    tmp_tags;
+							/* A match that starts later
+							   than the one found does not
+							   replace it, as above. */
 							if (trans_i->state ==
-							    tnfa->final) {
+								tnfa->final &&
+							    (match_eo == -1 ||
+							     tmp_tags[0] <=
+								 match_tags[0])) {
 								match_eo = pos;
 								new_match = 1;
 								for (i = 0;
@@ -472,6 +667,12 @@ tre_tnfa_run_parallel(const tre_tnfa_t *tnfa, const void *string,
 			}
 		}
 		reach_next_i->state = NULL;
+
+		/* Makes room for the next steps in the round tags. */
+		if (ranked && --rank_left == 0) {
+			tre_renumber_rounds(tnfa, reach_next, scratch);
+			rank_left = rank_steps;
+		}
 	}
 
 	*match_end_ofs = match_eo;
@@ -511,8 +712,10 @@ error_exit:
 typedef struct {
 	regoff_t pos;
 	const char *str_byte;
+	/* The state to go on from, or for a mark the back reference that matched an empty string at pos. */
 	tre_tnfa_transition_t *state;
-	int state_id;
+	int is_mark;
+	int prev_c;
 	int next_c;
 	regoff_t *tags;
 #ifdef TRE_MBSTATE
@@ -538,7 +741,7 @@ typedef struct tre_backtrack_struct {
 #define tre_bt_mem_alloc tre_mem_alloc
 #define tre_bt_mem_destroy tre_mem_destroy
 
-#define BT_STACK_PUSH(_pos, _str_byte, _str_wide, _state, _state_id, _next_c,  \
+#define BT_STACK_PUSH(_pos, _str_byte, _str_wide, _state, _is_mark, _next_c,   \
 		      _tags, _mbstate)                                         \
 	do {                                                                   \
 		int i;                                                         \
@@ -551,22 +754,18 @@ typedef struct tre_backtrack_struct {
 					xfree(tags);                           \
 				if (pmatch)                                    \
 					xfree(pmatch);                         \
-				if (states_seen)                               \
-					xfree(states_seen);                    \
 				return REG_ESPACE;                             \
 			}                                                      \
 			s->prev = stack;                                       \
 			s->next = NULL;                                        \
 			s->item.tags = tre_bt_mem_alloc(                       \
-			    mem, sizeof(*tags) * tnfa->num_tags);              \
+			    mem, sizeof(*tags) * num_values);                  \
 			if (!s->item.tags) {                                   \
 				tre_bt_mem_destroy(mem);                       \
 				if (tags)                                      \
 					xfree(tags);                           \
 				if (pmatch)                                    \
 					xfree(pmatch);                         \
-				if (states_seen)                               \
-					xfree(states_seen);                    \
 				return REG_ESPACE;                             \
 			}                                                      \
 			stack->next = s;                                       \
@@ -576,9 +775,10 @@ typedef struct tre_backtrack_struct {
 		stack->item.pos = (_pos);                                      \
 		stack->item.str_byte = (_str_byte);                            \
 		stack->item.state = (_state);                                  \
-		stack->item.state_id = (_state_id);                            \
+		stack->item.is_mark = (_is_mark);                              \
+		stack->item.prev_c = prev_c;                                   \
 		stack->item.next_c = (_next_c);                                \
-		for (i = 0; i < tnfa->num_tags; i++)                           \
+		for (i = 0; i < num_values; i++)                               \
 			stack->item.tags[i] = (_tags)[i];                      \
 		BT_STACK_MBSTATE_IN;                                           \
 	} while (0)
@@ -590,8 +790,10 @@ typedef struct tre_backtrack_struct {
 		pos = stack->item.pos;                                         \
 		str_byte = stack->item.str_byte;                               \
 		state = stack->item.state;                                     \
+		prev_c = stack->item.prev_c;                                   \
 		next_c = stack->item.next_c;                                   \
-		for (i = 0; i < tnfa->num_tags; i++)                           \
+		pos_add_next = str_byte - (const char *)string - pos;          \
+		for (i = 0; i < num_values; i++)                               \
 			tags[i] = stack->item.tags[i];                         \
 		BT_STACK_MBSTATE_OUT;                                          \
 		stack = stack->prev;                                           \
@@ -632,9 +834,10 @@ tre_tnfa_run_backtrack(const tre_tnfa_t *tnfa, const void *string,
 	/* Tag arrays. */
 	int *next_tags;
 	regoff_t *tags = NULL;
+	/* The tags of a path, and the start and the end kept of each subexpression. */
+	int num_values = tnfa->num_tags + 2 * MIN(REF_SUBMATCHES, (int)tnfa->num_submatches);
 	/* Current TNFA state. */
 	tre_tnfa_transition_t *state;
-	int *states_seen = NULL;
 
 	/* Memory allocator to for allocating the backtracking stack. */
 	tre_mem_t mem = tre_bt_mem_new();
@@ -660,8 +863,8 @@ tre_tnfa_run_backtrack(const tre_tnfa_t *tnfa, const void *string,
 	stack->prev = NULL;
 	stack->next = NULL;
 
-	if (tnfa->num_tags) {
-		tags = xmalloc(sizeof(*tags) * tnfa->num_tags);
+	if (num_values) {
+		tags = xmalloc(sizeof(*tags) * num_values);
 		if (!tags) {
 			ret = REG_ESPACE;
 			goto error_exit;
@@ -674,23 +877,14 @@ tre_tnfa_run_backtrack(const tre_tnfa_t *tnfa, const void *string,
 			goto error_exit;
 		}
 	}
-	if (tnfa->num_states) {
-		states_seen = xmalloc(sizeof(*states_seen) * tnfa->num_states);
-		if (!states_seen) {
-			ret = REG_ESPACE;
-			goto error_exit;
-		}
-	}
 
 retry: {
 	int i;
-	for (i = 0; i < tnfa->num_tags; i++) {
+	for (i = 0; i < num_values; i++) {
 		tags[i] = -1;
-		if (match_tags)
+		if (match_tags && i < tnfa->num_tags)
 			match_tags[i] = -1;
 	}
-	for (i = 0; i < tnfa->num_states; i++)
-		states_seen[i] = 0;
 }
 
 	state = NULL;
@@ -717,26 +911,19 @@ retry: {
 		} else {
 			/* Backtrack to this state. */
 			BT_STACK_PUSH(pos, str_byte, 0, trans_i->state,
-				      trans_i->state_id, next_c, tags, mbstate);
-			{
-				int *tmp = trans_i->tags;
-				if (tmp)
-					while (*tmp >= 0)
-						stack->item.tags[*tmp++] = pos;
-			}
+				      0, next_c, tags, mbstate);
+			tre_set_tags(tnfa, trans_i->tags, stack->item.tags,
+				     tnfa->num_tags, pos, 0);
 		}
 	}
 
-	if (next_tags)
-		for (; *next_tags >= 0; next_tags++)
-			tags[*next_tags] = pos;
+	tre_set_tags(tnfa, next_tags, tags, tnfa->num_tags, pos, 0);
 
 	if (state == NULL)
 		goto backtrack;
 
 	while (1) {
 		tre_tnfa_transition_t *next_state;
-		int empty_br_match;
 
 		if (state == tnfa->final) {
 			if (match_eo < pos ||
@@ -756,7 +943,6 @@ retry: {
 		}
 
 		/* Go to the next character in the input string. */
-		empty_br_match = 0;
 		trans_i = state;
 		if (trans_i->state && trans_i->assertions & ASSERT_BACKREF) {
 			/* This is a back reference state.  All transitions
@@ -765,8 +951,9 @@ retry: {
 			   we match the back reference. */
 			regoff_t so, eo;
 			int bt = trans_i->u.backref;
-			regoff_t bt_len;
-			int result;
+			tre_backtrack_t seen;
+			const char *ref, *ref_end;
+			wchar_t ref_c;
 
 			/* Get the substring we need to match against.  Remember
 			   to turn off REG_NOSUB temporarily. */
@@ -775,30 +962,42 @@ retry: {
 					pos);
 			so = pmatch[bt].rm_so;
 			eo = pmatch[bt].rm_eo;
-			bt_len = eo - so;
 
-			result = strncmp((const char *)string + so,
-					 str_byte - 1, (size_t)bt_len);
+			/* The last string can be from an earlier round. */
+			if (so < 0) {
+				so = tags[tnfa->num_tags + 2 * bt];
+				eo = tags[tnfa->num_tags + 2 * bt + 1];
+			}
 
-			if (result == 0) {
-				/* Back reference matched.  Check for infinite
-				 * loop. */
-				if (bt_len == 0)
-					empty_br_match = 1;
-				if (empty_br_match &&
-				    states_seen[trans_i->state_id]) {
-					goto backtrack;
-				}
-
-				states_seen[trans_i->state_id] = empty_br_match;
-
-				/* Advance in input string and resync `prev_c',
-				   `next_c' and pos. */
-				str_byte += bt_len - 1;
-				pos += bt_len - 1;
-				GET_NEXT_WCHAR();
-			} else {
+			/* A subexpression that took no part has no string to match. */
+			if (so < 0)
 				goto backtrack;
+
+			/* An empty string leaves the position as it is.  The
+			   same back reference again at this position would go
+			   on for ever.  The items of the stack are all of this
+			   path, and those at one position are together. */
+			if (so == eo) {
+				for (seen = stack; seen->prev && seen->item.pos == pos; seen = seen->prev) {
+					if (seen->item.is_mark && seen->item.state == state)
+						goto backtrack;
+				}
+				BT_STACK_PUSH(pos, str_byte, 0, state, 1, next_c,
+					      tags, mbstate);
+			}
+
+			/* Match its characters one by one, which keeps `prev_c',
+			   `next_c' and pos right. */
+			ref = (const char *)string + so;
+			ref_end = (const char *)string + eo;
+			while (ref < ref_end) {
+				ref += mbtowc(&ref_c, ref, MB_LEN_MAX);
+				if (ref_c != (wchar_t)next_c &&
+				    (!(tnfa->cflags & REG_ICASE) ||
+				     (tre_toupper(ref_c) != (tre_cint_t)next_c &&
+				      tre_tolower(ref_c) != (tre_cint_t)next_c)))
+					goto backtrack;
+				GET_NEXT_WCHAR();
 			}
 		} else {
 			/* Check for end of string. */
@@ -833,15 +1032,11 @@ retry: {
 					   back here if needed. */
 					BT_STACK_PUSH(pos, str_byte, 0,
 						      trans_i->state,
-						      trans_i->state_id, next_c,
+						      0, next_c,
 						      tags, mbstate);
-					{
-						int *tmp;
-						for (tmp = trans_i->tags;
-						     tmp && *tmp >= 0; tmp++)
-							stack->item.tags[*tmp] =
-							    pos;
-					}
+					tre_set_tags(tnfa, trans_i->tags,
+						     stack->item.tags,
+						     tnfa->num_tags, pos, 0);
 #if 0 /* XXX - it's important not to look at all transitions here to keep      \
 	 the stack small! */
 		  break;
@@ -856,25 +1051,21 @@ retry: {
 			state = next_state;
 
 			/* Update the tag values. */
-			if (next_tags)
-				while (*next_tags >= 0)
-					tags[*next_tags++] = pos;
+			tre_set_tags(tnfa, next_tags, tags, tnfa->num_tags,
+				     pos, 0);
 		} else {
 		backtrack:
 			/* A matching transition was not found.  Try to
 			 * backtrack. */
+			while (stack->prev && stack->item.is_mark)
+				stack = stack->prev;
 			if (stack->prev) {
-				if (stack->item.state->assertions &
-				    ASSERT_BACKREF) {
-					states_seen[stack->item.state_id] = 0;
-				}
-
 				BT_STACK_POP();
 			} else if (match_eo < 0) {
 				/* Try starting from a later position in the
 				 * input string. */
 				/* Check for end of string. */
-				if (next_c == L'\0') {
+				if (next_c_start == L'\0') {
 					break;
 				}
 				next_c = next_c_start;
@@ -882,6 +1073,7 @@ retry: {
 				mbstate = mbstate_start;
 #endif /* TRE_MBSTATE */
 				str_byte = str_byte_start;
+				pos_add_next = str_byte - (const char *)string - pos_start;
 				goto retry;
 			} else {
 				break;
@@ -899,8 +1091,6 @@ error_exit:
 		xfree(tags);
 	if (pmatch)
 		xfree(pmatch);
-	if (states_seen)
-		xfree(states_seen);
 #endif /* !TRE_USE_ALLOCA */
 
 	return ret;
@@ -925,6 +1115,13 @@ tre_fill_pmatch(size_t nmatch, regmatch_t pmatch[], int cflags,
 		/* Construct submatch offsets from the tags. */
 		submatch_data = tnfa->submatch_data;
 		while (i < tnfa->num_submatches && i < nmatch) {
+			/* A subexpression no path can take has no tags. */
+			if (submatch_data[i].so_tag < 0) {
+				pmatch[i].rm_so = pmatch[i].rm_eo = -1;
+				i++;
+				continue;
+			}
+
 			if (submatch_data[i].so_tag == tnfa->end_tag)
 				pmatch[i].rm_so = match_eo;
 			else
@@ -982,6 +1179,7 @@ regexec(const regex_t *restrict preg, const char *restrict string,
 	tre_tnfa_t *tnfa = (void *)preg->TRE_REGEX_T_FIELD;
 	reg_errcode_t status;
 	regoff_t *tags = NULL, eo;
+	int num_tags;
 	char *bounded = NULL;
 	regoff_t base = 0;
 	if (eflags & REG_STARTEND) {
@@ -1004,8 +1202,10 @@ regexec(const regex_t *restrict preg, const char *restrict string,
 		nmatch = 0;
 	if (tnfa->num_tags > 0 && nmatch > 0) {
 		tags = xmalloc(sizeof(*tags) * tnfa->num_tags);
-		if (tags == NULL)
+		if (tags == NULL) {
+			free(bounded);
 			return REG_ESPACE;
+		}
 	}
 
 	/* Dispatch to the appropriate matcher. */
@@ -1017,7 +1217,15 @@ regexec(const regex_t *restrict preg, const char *restrict string,
 	} else {
 		/* Exact matching, no back references, use the parallel matcher.
 		 */
-		status = tre_tnfa_run_parallel(tnfa, string, tags, eflags, &eo);
+		num_tags = tnfa->num_tags;
+
+		/* The whole match alone needs its start, which is the first
+		   tag; the other tags only choose between the paths inside. */
+		if (nmatch == 1 && !(tnfa->cflags & REG_MINIMAL) && num_tags > 1)
+			num_tags = 1;
+
+		status = tre_tnfa_run_parallel(tnfa, string, tags, num_tags,
+					       eflags, &eo);
 	}
 
 	if (status == REG_OK) {

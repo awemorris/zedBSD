@@ -270,8 +270,11 @@ struct cascade_registration {
 	size_t sheet;
 };
 
-/* The trees whose sheets can reach an element: its own and the eight around it that ::part() goes out to, the one it is the host of, and the one of its slot. */
-#define CASCADE_SHEET_TREES 11U
+/* The trees whose sheets can reach an element: its own and the eight around it that ::part() goes out to, the one it is the host of, and those of its slot and of the slots that one goes through. */
+#define CASCADE_SHEET_TREES 18U
+
+/* How many slots an element is followed through, each assigned to the next (<slot> elements in the hosts of inner trees). */
+#define CASCADE_SLOT_TREES 8U
 
 /* How many places the memo of custom property lookups has (a power of two). */
 #define CASCADE_CUSTOM_MEMO 2048U
@@ -558,6 +561,8 @@ struct cascade_work {
 	 */
 	struct dom_node *sheet_scope;
 	int scope_any;
+	/* The place of the tree of the sheet being matched among those that reach the element (cascade_match.context). */
+	uint32_t sheet_context;
 	/* The top of the copy being styled (css_engine_compute_copy): the selectors see no parent and no sibling of it (NULL: none). */
 	const struct dom_element *copy_root;
 	/*
@@ -1041,10 +1046,11 @@ struct cascade_match {
 	/* The cascade layer's weight (a later layer is more; no layer is the most; the reverse for !important). */
 	uint32_t layer;
 	uint64_t order;
-	/* The declaration comes from a shadow tree (its sheet's, or its element's own style): that tree's root. */
-	int scoped;
+	/* The place of the declaration's tree among those that reach the element, from the innermost (1); 0 for a presentational hint. */
+	uint32_t context;
 	/* The number from 1 of the match before it in the list that sets the same property, 0 for none (cascade_link_properties). */
 	uint32_t earlier;
+	/* The root of the shadow tree the declaration comes from (its sheet's, or its element's own style), NULL for the document's. */
 	const struct dom_node *tree;
 };
 
@@ -1168,7 +1174,7 @@ static uint64_t cascade_entry_key(const struct css_index_entry *entry);
 static int cascade_add_bucket(struct css_engine *engine, const struct css_rule_index *index, const struct css_index_bucket *bucket);
 static int cascade_collect_sheet(struct css_engine *engine, struct dom_element *element, const struct css_sheet *sheet, const int *ranks, uint64_t sheet_number, struct vm_string *id, struct vm_string *type, struct wb_vector *matches);
 static int cascade_entry_compare(const void *left, const void *right);
-static int cascade_add_declarations(struct wb_vector *matches, const struct css_declaration *declarations, size_t count, int origin, uint32_t specificity, uint32_t proximity, int layer, uint64_t order, const struct dom_node *tree);
+static int cascade_add_declarations(struct wb_vector *matches, const struct css_declaration *declarations, size_t count, int origin, uint32_t specificity, uint32_t proximity, int layer, uint64_t order, const struct dom_node *tree, uint32_t context);
 static struct dom_element *cascade_scope_parent(const struct css_engine *engine, struct dom_element *element);
 static int cascade_scoped_matches(struct css_engine *engine, struct dom_element *element, const struct css_scope *scope, const struct css_selector *selector, uint32_t *proximity);
 static int cascade_scope_root(struct css_engine *engine, struct dom_element *root, const struct css_scope *scope);
@@ -1294,6 +1300,7 @@ static void cascade_gauge_size(const struct dom_element *element, struct css_sty
 static int cascade_decorates(int property);
 static int cascade_author_decorates(const struct css_style *style, const struct cascade_match *matches, size_t count);
 static int cascade_compute_painted(struct css_engine *engine, struct dom_element *element, const struct css_style *parent, struct css_style *style, int pseudo);
+static void cascade_blockify_part(struct css_style *style);
 static void cascade_inlinify(struct css_style *style);
 static int cascade_decoration_stops(const struct dom_element *element, const struct css_style *style, const struct css_style *parent, int pseudo);
 static size_t cascade_sheet_trees(struct dom_element *element, const struct dom_node **trees);
@@ -1364,6 +1371,7 @@ static int cascade_name_mark_tree(struct css_engine *engine, struct dom_node *no
 static int cascade_name_keyed(struct css_engine *engine, struct dom_element *element, const struct cascade_name_subjects *subjects, int deep_only, int *found);
 static int cascade_name_covered(const struct dom_node *node);
 static void cascade_retire_others(struct css_engine *engine, const struct dom_element *element, int ticked);
+static void cascade_retire_contained(struct css_engine *engine, const struct dom_element *element);
 static unsigned cascade_features(struct css_engine *engine);
 static int cascade_layers_run(struct css_engine *engine, size_t number, size_t end);
 static int cascade_layers_take(struct css_engine *engine, const struct css_sheet *sheet, const struct css_media *const *media, size_t media_count, size_t *number);
@@ -2691,7 +2699,7 @@ css_engine_containers_retire(
 
 		/* The container it measures against now: its nearest ancestor whose kept style is one, as cascade_container finds it. */
 		ancestor = NULL;
-		for (node = kept->element->node.parent; node != NULL && node->type == DOM_ELEMENT; node = node->parent) {
+		for (node = dom_flat_parent(&kept->element->node); node != NULL && node->type == DOM_ELEMENT; node = dom_flat_parent(node)) {
 			ancestor = cascade_style_slot(engine, (struct dom_element *)node);
 			if (ancestor->element != NULL && ancestor->style->container_type != CSS_CONTAINER_NORMAL)
 				break;
@@ -3428,6 +3436,10 @@ css_engine_commit(
 				 * children that take such a value by an explicit inherit are.
 				 */
 				cascade_children_retire(engine, element, ticked, cascade_style_passes_same(cached->style, style));
+
+				/* The styles below that measure against their query container have another one, or none, whether a layout follows or not. */
+				if (cached->style->container_type != style->container_type)
+					cascade_retire_contained(engine, element);
 
 				/*
 				 * A style that differs only in its custom properties changes nothing a box is made of (they reach
@@ -5333,8 +5345,8 @@ cascade_reverts_to(
 		return 0;
 
 	/* An inner tree's layers are below the outer one's. */
-	if (below->scoped != match->scoped)
-		return below->scoped;
+	if (below->context != match->context)
+		return below->context < match->context;
 	return cascade_match_layer(below) < cascade_match_layer(match);
 }
 
@@ -6059,9 +6071,9 @@ cascade_compute(
 		engine->work.apply_tree = NULL;
 
 		/* View transition names and classes belong to the tree they are declared in: a shadow tree's are not the document's. */
-		if (applied->scoped && applied->declaration->property == CSS_PROP_VIEW_TRANSITION_NAME)
+		if (applied->tree != NULL && applied->declaration->property == CSS_PROP_VIEW_TRANSITION_NAME)
 			style->view_transition_name = NULL;
-		if (applied->scoped && applied->declaration->property == CSS_PROP_VIEW_TRANSITION_CLASS)
+		if (applied->tree != NULL && applied->declaration->property == CSS_PROP_VIEW_TRANSITION_CLASS)
 			style->view_transition_class = NULL;
 	}
 
@@ -6200,6 +6212,11 @@ cascade_compute(
 	 */
 	cascade_effects_color(engine, style);
 
+	/* A part of a table that floats or is out of the flow is a block, no part of the table (it goes into an anonymous cell, or stays out of the flow). */
+	if (parent != NULL && (style->float_side != CSS_FLOAT_NONE || style->position == CSS_POSITION_ABSOLUTE ||
+	    style->position == CSS_POSITION_FIXED))
+		cascade_blockify_part(style);
+
 	/* The writing mode of a table's row groups, rows and columns is the table's (and so is their direction in a vertical table, whose columns the table orders). */
 	if (parent != NULL && (style->display == CSS_DISPLAY_TABLE_ROW || style->display == CSS_DISPLAY_TABLE_ROW_GROUP ||
 	    style->display == CSS_DISPLAY_TABLE_COLUMN)) {
@@ -6303,6 +6320,29 @@ cascade_compute(
 
 	/* Succeeded: the style is computed. */
 	return 0;
+}
+
+/*
+ * Turns the display of a part of a table into block, as that of a float or a box out of the flow is; the inline-level
+ * kinds are left to the layout, which makes such a box a block itself.
+ * https://drafts.csswg.org/css2/#dis-pos-flo
+ */
+static void
+cascade_blockify_part(
+	struct css_style *style)
+{
+	/* The kinds only a table, a row group or a row holds. */
+	switch (style->display) {
+	case CSS_DISPLAY_TABLE_ROW_GROUP:
+	case CSS_DISPLAY_TABLE_ROW:
+	case CSS_DISPLAY_TABLE_CELL:
+	case CSS_DISPLAY_TABLE_CAPTION:
+	case CSS_DISPLAY_TABLE_COLUMN:
+		style->display = CSS_DISPLAY_BLOCK;
+		break;
+	default:
+		break;
+	}
 }
 
 /* Turns a block-level display into the inline-level one of its kind (CSS Display 3; the parts of a table stay as they are). */
@@ -7190,6 +7230,7 @@ cascade_collect(
 	size_t sheet;
 	size_t index;
 	const struct dom_node *trees[CASCADE_SHEET_TREES];
+	const struct dom_node *scope;
 	size_t tree_count;
 	size_t tree;
 	struct css_media_env env;
@@ -7222,12 +7263,15 @@ cascade_collect(
 	sheets = engine->sheets.items;
 	tree_count = engine->shadow_scopes ? cascade_sheet_trees(element, trees) : 0;
 	for (sheet = 0; sheet < engine->sheets.count; sheet++) {
+		engine->work.sheet_context = 1U;
+
 		/* An author's sheet of a tree whose selectors cannot reach the element has none to try (a page has as many as its shadow trees). */
 		if (engine->shadow_scopes && sheets[sheet].sheet->origin == CSS_ORIGIN_AUTHOR) {
 			for (tree = 0; tree < tree_count && trees[tree] != sheets[sheet].scope; tree++)
 				;
 			if (tree == tree_count)
 				continue;
+			engine->work.sheet_context = (uint32_t)tree + 1U;
 		}
 
 		/* Its media lists. */
@@ -7288,9 +7332,14 @@ cascade_collect(
 	if (error != 0)
 		return 0;
 
+	/* Its tree is the element's own. */
+	scope = engine->shadow_scopes ? cascade_tree_scope(element) : NULL;
+	for (tree = 0; tree < tree_count && trees[tree] != scope; tree++)
+		;
+
 	/* They come after every sheet's rules. */
-	error = cascade_add_declarations(matches, parsed, declaration_count, CSS_ORIGIN_AUTHOR, 0xffffffffU, CASCADE_UNSCOPED, 0, (uint64_t)engine->sheets.count << 44,
-	    engine->shadow_scopes ? cascade_tree_scope(element) : NULL);
+	error = cascade_add_declarations(matches, parsed, declaration_count, CSS_ORIGIN_AUTHOR, 0xffffffffU, CASCADE_UNSCOPED, (int)CASCADE_LAYER_ATTRIBUTE, (uint64_t)engine->sheets.count << 44,
+	    scope, (uint32_t)tree + 1U);
 	if (engine->work.times != NULL)
 		engine->work.times->inline_ns += cascade_clock(engine) - mark;
 	if (error != 0)
@@ -7302,25 +7351,40 @@ cascade_collect(
 
 /*
  * Finds the trees whose sheets can have a selector that matches an element (a shadow root, or NULL for the document's): its
- * own, the one it is the host of (:host), the one of the slot it may be in (::slotted()), and those of the hosts around it
- * (::part(), which cascade_part_host follows for as many hosts).  Returns how many of CASCADE_SHEET_TREES it found.
+ * own, the one it is the host of (:host), those of the slots it may go through (::slotted()), and those of the hosts around it
+ * (::part(), which cascade_part_host follows for as many hosts).  They come from the innermost to the outermost, which is the
+ * order the cascade weighs their declarations in (cascade_match.context).  Returns how many of CASCADE_SHEET_TREES it found.
  */
 static size_t
 cascade_sheet_trees(
 	struct dom_element *element,
 	const struct dom_node **trees)
 {
+	const struct dom_node *slots[CASCADE_SLOT_TREES];
 	const struct dom_element *host;
+	const struct dom_node *node;
 	const struct dom_node *parent;
+	size_t slot_count;
 	size_t count;
 
-	/* The tree it is the host of, and the one its parent is the host of. */
+	/* The tree it is the host of. */
 	count = 0;
 	if (element->shadow_root != NULL)
 		trees[count++] = element->shadow_root;
-	parent = element->node.parent;
-	if (parent != NULL && parent->type == DOM_ELEMENT && ((const struct dom_element *)parent)->shadow_root != NULL)
-		trees[count++] = ((const struct dom_element *)parent)->shadow_root;
+
+	/* The tree its parent is the host of, then the one of each slot its slot is assigned to in turn, further in. */
+	slot_count = 0;
+	node = &element->node;
+	while (node != NULL && slot_count < CASCADE_SLOT_TREES) {
+		parent = node->parent;
+		if (parent == NULL || parent->type != DOM_ELEMENT || ((const struct dom_element *)parent)->shadow_root == NULL)
+			break;
+		slots[slot_count++] = ((const struct dom_element *)parent)->shadow_root;
+		host = dom_slot_of(node);
+		node = host != NULL ? &host->node : NULL;
+	}
+	while (slot_count != 0)
+		trees[count++] = slots[--slot_count];
 
 	/* Its own, and outward from host to host as far as the document's. */
 	for (host = element; host != NULL && count < CASCADE_SHEET_TREES; host = trees[count - 1U] != NULL ? dom_shadow_host(trees[count - 1U]) : NULL)
@@ -7630,7 +7694,7 @@ cascade_svg_default(
 		return 0;
 
 	/* It ranks with the user agent's sheet, under every rule and attribute of the author's. */
-	error = cascade_add_declarations(matches, declarations, count, CSS_ORIGIN_USER_AGENT, 0, CASCADE_UNSCOPED, 0, 0, NULL);
+	error = cascade_add_declarations(matches, declarations, count, CSS_ORIGIN_USER_AGENT, 0, CASCADE_UNSCOPED, 0, 0, NULL, 1U);
 	if (error != 0)
 		return error;
 
@@ -7865,7 +7929,7 @@ cascade_hint_add(
 			return error;
 		if (error != 0)
 			continue;
-		error = cascade_add_declarations(matches, declarations, count, CSS_ORIGIN_AUTHOR, 0, CASCADE_UNSCOPED, CASCADE_LAYER_HINT, order, NULL);
+		error = cascade_add_declarations(matches, declarations, count, CSS_ORIGIN_AUTHOR, 0, CASCADE_UNSCOPED, CASCADE_LAYER_HINT, order, NULL, 0U);
 		if (error != 0)
 			return error;
 		order += count;
@@ -9001,7 +9065,7 @@ cascade_collect_sheet(
 			if (ranks != NULL)
 				layer = ranks[rule->layer];
 			error = cascade_add_declarations(matches, rule->declarations, rule->declaration_count, sheet->origin, best, proximity, layer, order,
-			    engine->work.scope_any ? NULL : engine->work.sheet_scope);
+			    engine->work.scope_any ? NULL : engine->work.sheet_scope, engine->work.sheet_context);
 			if (error != 0)
 				return error;
 		}
@@ -9379,7 +9443,8 @@ cascade_add_declarations(
 	uint32_t proximity,
 	int layer,
 	uint64_t order,
-	const struct dom_node *tree)
+	const struct dom_node *tree,
+	uint32_t context)
 {
 	struct cascade_match match;
 	size_t index;
@@ -9387,7 +9452,7 @@ cascade_add_declarations(
 
 	/* Each declaration with its rank. */
 	for (index = 0; index < count; index++) {
-		match.scoped = tree != NULL;
+		match.context = context;
 		match.earlier = 0U;
 		match.tree = tree;
 		match.declaration = &declarations[index];
@@ -9397,11 +9462,13 @@ cascade_add_declarations(
 		if (declarations[index].important)
 			match.layer = layer != 0 ? 0x40000000U - (uint32_t)layer : 0U;
 
-		/* A hint is below all the page's rules, those of the inner trees too. */
-		if (layer == CASCADE_LAYER_HINT) {
-			match.scoped = 1;
+		/* The style attribute is above every layer, whatever the importance. */
+		if (layer == (int)CASCADE_LAYER_ATTRIBUTE)
+			match.layer = CASCADE_LAYER_ATTRIBUTE;
+
+		/* A hint is below all the page's rules (its context is below those of the trees). */
+		if (layer == CASCADE_LAYER_HINT)
 			match.layer = 0U;
-		}
 		match.order = order + (uint64_t)index;
 		if (origin == CSS_ORIGIN_USER_AGENT) {
 			match.rank = RANK_USER_AGENT;
@@ -12216,7 +12283,7 @@ cascade_kept_length(
 /*
  * Finds the size the container-relative units of the element being styled
  * are measured against: the content box of its nearest
- * ancestor whose style (kept by the engine) makes it a query container, as
+ * flat tree ancestor whose style (kept by the engine) makes it a query container, as
  * the page's lookup knows it; the height only for a container of both
  * sizes.  Without a container, or its size, the viewport's (a container
  * the lookup does not know is counted as missed).
@@ -12251,8 +12318,8 @@ cascade_container(
 	if (engine->work.current == NULL || engine->style_capacity == 0)
 		return;
 
-	/* The element's ancestors, nearest first. */
-	for (node = engine->work.current->node.parent; node != NULL && node->type == DOM_ELEMENT; node = node->parent) {
+	/* The element's ancestors in the flat tree (the host above a shadow tree, the slot above what it shows), nearest first. */
+	for (node = dom_flat_parent(&engine->work.current->node); node != NULL && node->type == DOM_ELEMENT; node = dom_flat_parent(node)) {
 		cached = cascade_style_slot(engine, (struct dom_element *)node);
 		if (cached->element == NULL || cached->style->container_type == CSS_CONTAINER_NORMAL)
 			continue;
@@ -12315,7 +12382,7 @@ cascade_container(
 
 /*
  * Tells whether the @container conditions of a rule hold for the element being styled: they test the size of
- * its nearest query container (the width only for a container of the inline size), and fail without one.
+ * its nearest query container in the flat tree (the width only for a container of the inline size), and fail without one.
  */
 static int
 cascade_container_holds(
@@ -12340,7 +12407,7 @@ cascade_container_holds(
 	}
 	if (engine->work.current == NULL || engine->style_capacity == 0)
 		return 0;
-	for (node = engine->work.current->node.parent; node != NULL && node->type == DOM_ELEMENT; node = node->parent) {
+	for (node = dom_flat_parent(&engine->work.current->node); node != NULL && node->type == DOM_ELEMENT; node = dom_flat_parent(node)) {
 		cached = cascade_style_slot(engine, (struct dom_element *)node);
 		if (cached->element == NULL || cached->style->container_type == CSS_CONTAINER_NORMAL)
 			continue;
@@ -12452,10 +12519,10 @@ cascade_compare(
 		return 1;
 
 	/* Then the context: an outer tree's normal declarations win over an inner tree's, and the reverse for !important. */
-	if (a->scoped != b->scoped) {
+	if (a->context != b->context) {
 		if (a->declaration->important)
-			return a->scoped ? 1 : -1;
-		return a->scoped ? -1 : 1;
+			return a->context < b->context ? 1 : -1;
+		return a->context < b->context ? -1 : 1;
 	}
 	if (a->layer < b->layer)
 		return -1;
@@ -18372,9 +18439,12 @@ cascade_shadow_matches(
 	if (simple->kind == CSS_SIMPLE_PART) {
 		host = cascade_part_host(engine, element, simple->value);
 	} else {
-		host = dom_slot_of(&element->node);
-		if (host != NULL && !engine->work.scope_any && cascade_tree_scope(host) != engine->work.sheet_scope)
-			host = NULL;
+		/* A slot of a shadow tree gives its place to the nodes assigned to it, which go on to the slot it is assigned to. */
+		host = NULL;
+		if (!dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_SLOT) || cascade_tree_scope(element) == NULL)
+			host = dom_slot_of(&element->node);
+		while (host != NULL && !engine->work.scope_any && cascade_tree_scope(host) != engine->work.sheet_scope)
+			host = dom_slot_of(&host->node);
 		saved_scope = engine->work.sheet_scope;
 		for (item = 0; host != NULL && item < simple->argument_count; item++) {
 			engine->work.sheet_scope = cascade_tree_scope(element);
@@ -27534,6 +27604,31 @@ cascade_style_passes_color(
 	mixed.paint_color = kept->paint_color;
 	same = cascade_style_passes_same(kept, &mixed);
 	return same;
+}
+
+/* Retires the kept styles that met a query container, or looked for one, of the elements below an element in the flat tree. */
+static void
+cascade_retire_contained(
+	struct css_engine *engine,
+	const struct dom_element *element)
+{
+	const struct dom_node *node;
+	struct cascade_cached *kept;
+	size_t index;
+
+	/* Looks at each kept style that depends on a container (a stale one is computed again anyway). */
+	for (index = 0; index < engine->style_capacity; index++) {
+		kept = &engine->style_table[index];
+		if (kept->element == NULL || !kept->contained || kept->stale)
+			continue;
+
+		/* Climbs from its element to the one given. */
+		node = dom_flat_parent(&kept->element->node);
+		while (node != NULL && node != &element->node)
+			node = dom_flat_parent(node);
+		if (node != NULL)
+			cascade_style_retire(engine, kept->element, 0, 0);
+	}
 }
 
 /*

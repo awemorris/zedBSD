@@ -24,6 +24,7 @@
 #include "base/os-system.h"
 #include "base/stats.h"
 #include "base/thread.h"
+#include "userland/desktop/portable.h"
 
 #include <errno.h>
 #include <stdint.h>
@@ -79,6 +80,9 @@ _Static_assert(WB_STAT_JS_JIT_M_HOT_N1024K1000_COUNT - WB_STAT_JS_JIT_M_HOT_N2K1
 /* The process's configuration, made once (vm_jit_config_process). */
 static struct vm_jit_config jit_process_config;
 static struct wb_once jit_process_once = WB_ONCE_INIT;
+
+/* The number of the next heap (heap->jit.number). */
+static uint32_t jit_heap_next;
 
 static void jit_process_make(void *argument);
 static const char *jit_getenv(const char *name, void *context);
@@ -304,6 +308,7 @@ vm_jit_heap_init(
 	heap->jit.unsealed_misses = 0;
 	heap->jit.clock_task = 0;
 	heap->jit.clock_ns = 0;
+	heap->jit.number = portable_atomic_fetch_add(&jit_heap_next, 1U, PORTABLE_RELAXED);
 	heap->jit.step_hist = NULL;
 	memset(&heap->jit.counts, 0, sizeof(heap->jit.counts));
 	heap->jit.region.base = NULL;

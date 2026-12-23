@@ -4244,10 +4244,12 @@ trace_reparent_locked(
 }
 
 /*
- * Drops the SIGSTOP an attach sent when it is still pending, so that a process
- * let go does not stop again for it.  The caller holds the process lock from
- * the step that ends the trace: a tracer that attaches next sends a SIGSTOP of
- * its own, which has to stay.
+ * Drops the SIGSTOP an attach sent when it is still pending, as it is in a
+ * process stopped by an earlier trap (exec's), so that a process let go does
+ * not stop again for it.  It is told by its code: only an attach sends a
+ * SIGSTOP from the kernel.  The caller holds the process lock from the step
+ * that ends the trace: a tracer that attaches next sends a SIGSTOP of its own,
+ * which has to stay.
  */
 static void
 trace_drop_attach_stop_locked(
@@ -4256,13 +4258,7 @@ trace_drop_attach_stop_locked(
 	sigset_t stop_bit;
 	unsigned index;
 
-	/* The process took it already, or no attach sent one. */
-	if (!process->trace_attach_stop)
-		return;
-
-	process->trace_attach_stop = 0;
-
-	/* One a process sent before the attach is the one pending, and stays. */
+	/* None is pending, or one a process sent before the attach, which stays. */
 	if (process->signal_info[SIGSTOP].code != SI_KERNEL)
 		return;
 
@@ -4454,9 +4450,6 @@ process_trace_attach(
 		process->trace_stop_kind = PTRACE_STOP_SIGNAL;
 		process->trace_thread = 0;
 		trace_reparent_locked(process, tracer);
-
-		/* The SIGSTOP the caller sends next is not taken yet. */
-		process->trace_attach_stop = 1;
 		error = 0;
 	}
 

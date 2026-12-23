@@ -19,8 +19,14 @@
 #include <limits.h>
 
 #include "lib/zc.h"
+#include "lib/zc_args.h"
 #include "lib/zc_target.h"
 #include "cpp/pp.h"
+
+/*
+ * The size of the message of a response file that cannot be used.
+ */
+#define ARGUMENT_MESSAGE_SIZE	1024U
 
 /*
  * Which language an input is taken to be: by its name's suffix, or as
@@ -47,7 +53,12 @@ enum option_kind {
 	OPTION_NO_MARKERS,
 	OPTION_PEDANTIC,
 	OPTION_PEDANTIC_ERRORS,
+	OPTION_NO_PEDANTIC,
 	OPTION_NO_WARNINGS,
+	OPTION_WARN_NEWLINE_EOF,
+	OPTION_NO_WARN_NEWLINE_EOF,
+	OPTION_NEWLINE_EOF_IS_ERROR,
+	OPTION_NEWLINE_EOF_IS_NO_ERROR,
 	OPTION_TARGET,
 	OPTION_STANDARD,
 	OPTION_LANGUAGE,
@@ -75,6 +86,7 @@ enum option_kind {
 	OPTION_NO_TRIGRAPHS,
 	OPTION_ANSI,
 	OPTION_WARNINGS_ARE_ERRORS,
+	OPTION_WARNINGS_ARE_NOT_ERRORS,
 	OPTION_TRADITIONAL,
 	OPTION_VERBOSE,
 	OPTION_IDENTITY,
@@ -162,6 +174,7 @@ struct command_line {
 	int no_library_includes;		/* -nostdlibinc */
 	int pedantic;
 	int pedantic_errors;
+	int warn_newline_eof;		/* 2 after -Werror=newline-eof, 1 after -Wnewline-eof, -1 after -Wno-newline-eof, 0 when none was given */
 	int line_markers;
 	int verbose;			/* -v: write the version line and the include directories, then preprocess */
 	int identity;			/* --version: print the name, the version and the target, and stop */
@@ -187,6 +200,8 @@ static const struct option_entry option_table[] = {
 	{ "-P", 0, OPTION_NO_MARKERS },
 	{ "-pedantic", 0, OPTION_PEDANTIC },
 	{ "-pedantic-errors", 0, OPTION_PEDANTIC_ERRORS },
+	{ "-Wpedantic", 0, OPTION_PEDANTIC },
+	{ "-Wno-pedantic", 0, OPTION_NO_PEDANTIC },
 	{ "-w", 0, OPTION_NO_WARNINGS },
 	{ "-target", 0, OPTION_TARGET },
 	{ "--target", 0, OPTION_TARGET },
@@ -218,6 +233,11 @@ static const struct option_entry option_table[] = {
 	{ "-fno-trigraphs", 0, OPTION_NO_TRIGRAPHS },
 	{ "-ansi", 0, OPTION_ANSI },
 	{ "-Werror", 0, OPTION_WARNINGS_ARE_ERRORS },
+	{ "-Wno-error", 0, OPTION_WARNINGS_ARE_NOT_ERRORS },
+	{ "-Wnewline-eof", 0, OPTION_WARN_NEWLINE_EOF },
+	{ "-Wno-newline-eof", 0, OPTION_NO_WARN_NEWLINE_EOF },
+	{ "-Werror=newline-eof", 0, OPTION_NEWLINE_EOF_IS_ERROR },
+	{ "-Wno-error=newline-eof", 0, OPTION_NEWLINE_EOF_IS_NO_ERROR },
 	{ "-traditional", 0, OPTION_TRADITIONAL },
 	{ "-traditional-cpp", 0, OPTION_TRADITIONAL },
 	{ "-v", 0, OPTION_VERBOSE },
@@ -267,6 +287,7 @@ static const struct language_entry language_table[] = {
 	{ "none", LANGUAGE_BY_SUFFIX }
 };
 
+static int run_program(int argc, char **argv);
 static int parse_arguments(int argc, char **argv, struct pp_options *options, const char **input, const char **output, int *line_markers, int *dump_macros, int *verbose, int *identity, struct dependency_request *dependencies, struct zc_diag *diag);
 static void usage(void);
 static int read_source_epoch(struct pp_options *options, struct zc_diag *diag);
@@ -284,14 +305,44 @@ static void apply_command_line(struct command_line *command, struct pp_options *
 static int is_assembler_name(const char *path);
 
 /*
- * Preprocesses the input named on the command line.
+ * Runs the cpp program on its arguments, with the @file ones read: the exit status.
+ */
+int
+main(
+	int argc,
+	char **argv)
+{
+	struct zc_args args;
+	struct zc_diag diag;
+	char message[ARGUMENT_MESSAGE_SIZE];
+	int status;
+
+	/* The @file arguments are read before anything is made of the words. */
+	status = zc_args_expand(&args, argc, argv, message, sizeof(message));
+	if (status != 0) {
+		zc_diag_init(&diag, "cpp", NULL);
+		zc_error(&diag, NULL, "%s", message);
+		usage();
+		return 2;
+	}
+
+	/* Preprocesses; the options and the file names point into the arguments, so these are freed behind it. */
+	status = run_program(args.count, args.values);
+	zc_args_free(&args);
+
+	/* Reports the exit status of the run. */
+	return status;
+}
+
+/*
+ * Preprocesses the input named on the command line: the exit status.
  *
  * The text goes to the output (the standard output unless a second operand
  * names a file).  It is written even when the input had errors; the exit
  * status says whether it did.
  */
-int
-main(
+static int
+run_program(
 	int argc,
 	char **argv)
 {
@@ -623,12 +674,37 @@ read_option(
 		command->pedantic_errors = 1;
 		break;
 
+	case OPTION_NO_PEDANTIC:
+		command->pedantic = 0;
+		command->pedantic_errors = 0;
+		break;
+
 	case OPTION_NO_WARNINGS:
 		diag->warnings_suppressed = 1;
 		break;
 
+	case OPTION_WARN_NEWLINE_EOF:
+		/* The warning that -Werror=newline-eof made an error stays one. */
+		if (command->warn_newline_eof != 2)
+			command->warn_newline_eof = 1;
+		break;
+
+	case OPTION_NO_WARN_NEWLINE_EOF:
+		command->warn_newline_eof = -1;
+		break;
+
+	case OPTION_NEWLINE_EOF_IS_ERROR:
+		command->warn_newline_eof = 2;
+		break;
+
+	case OPTION_NEWLINE_EOF_IS_NO_ERROR:
+		/* It takes back -Werror=newline-eof and asks for no warning itself. */
+		if (command->warn_newline_eof == 2)
+			command->warn_newline_eof = 1;
+		break;
+
 	case OPTION_TARGET:
-		command->target = zc_target_find(argument);
+		command->target = zc_target_find_triple(argument);
 		if (command->target == NULL) {
 			zc_error(diag, NULL, "unknown target '%s'", argument);
 			return -1;
@@ -751,6 +827,11 @@ read_option(
 
 	case OPTION_WARNINGS_ARE_ERRORS:
 		diag->warnings_are_errors = 1;
+		break;
+
+	case OPTION_WARNINGS_ARE_NOT_ERRORS:
+		/* The last of -Werror and -Wno-error wins; the errors of -pedantic-errors and of -Werror=newline-eof stay. */
+		diag->warnings_are_errors = 0;
 		break;
 
 	case OPTION_TRADITIONAL:
@@ -1165,6 +1246,7 @@ apply_command_line(
 	options->no_library_includes = command->no_library_includes;
 	options->pedantic = command->pedantic;
 	options->pedantic_errors = command->pedantic_errors;
+	options->warn_newline_eof = command->warn_newline_eof;
 	options->no_system_predefines = command->no_system_predefines;
 	options->keep_comments = command->keep_comments;
 	options->dump_directives = command->dump;
@@ -1270,7 +1352,10 @@ usage(void)
 	      "           [-std=standard]\n", stderr);
 	fputs("           [-ansi] [-ffreestanding] [-fhosted] [-fopenmp] [-fno-openmp]\n"
 	      "           [-trigraphs | -fno-trigraphs] [-pedantic] [-pedantic-errors]\n"
-	      "           [-w] [-Werror] [-v] [--version]\n"
+	      "           [-Wpedantic | -Wno-pedantic] [-w] [-Werror | -Wno-error]\n"
+	      "           [-Wnewline-eof | -Wno-newline-eof]\n"
+	      "           [-Werror=newline-eof | -Wno-error=newline-eof]\n"
+	      "           [-v] [--version]\n"
 	      "           [-M | -MM | -MD | -MMD] [-MP] [-MF file] [-MT target] [-MQ target]\n"
 	      "           [-Wp,option,...] [-x assembler-with-cpp] [-o output] [input [output]]\n", stderr);
 }

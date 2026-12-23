@@ -113,3 +113,7 @@ $(ALL_PROGRAM_STAMPS) $(ALL_PROGRAM_DIRS) $(patsubst %/,%,$(ALL_PROGRAM_DIRS)): 
 # A change to an installed header makes each package's own make run, which
 # rebuilds only the objects that include it.
 $(ALL_PROGRAM_STAMPS): $(HEADERS_INSTALLED_STAMP)
+
+# So does a new C library, start file or compiler runtime in the sysroot,
+# which links again the programs and libraries that are linked with it.
+$(ALL_PROGRAM_STAMPS): $(SYSROOT_COMPLETE_STAMP)

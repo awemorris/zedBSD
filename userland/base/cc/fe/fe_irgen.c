@@ -165,7 +165,6 @@ static int gen_sizeof_vla(struct fe_irgen *gen, const struct fe_expr *expr, stru
 static void gen_vla_restore_to(struct fe_irgen *gen, unsigned depth);
 static const struct fe_type *atomic_type_of(const struct fe_type *type);
 static const struct fe_type *lvalue_atomic_type(const struct fe_expr *expr);
-static int atomic_is_lock_free(uint64_t size);
 static struct ir_call *atomic_call_new(struct fe_irgen *gen, const char *name, unsigned arg_count);
 static void atomic_call_arg(struct ir_call *call, unsigned index, struct ir_operand value, enum ir_type type, enum ir_ext ext);
 static struct ir_operand atomic_call_emit(struct fe_irgen *gen, struct ir_call *call, int returns_bool);
@@ -777,6 +776,27 @@ fe_irgen_rvalue(
 
 	/* Succeeded: the value, a scalar or the address of an aggregate. */
 	return 0;
+}
+
+/*
+ * Brings a scalar to the canonical form of a bit-precise type.
+ *
+ * The builtins that read an object by themselves use it: what the memory of
+ * the object holds outside the width of its type is unspecified.
+ */
+struct ir_operand
+fe_irgen_bitint_canonical(
+	struct fe_irgen *gen,
+	struct ir_operand operand,
+	const struct fe_type *type)
+{
+	struct ir_operand canonical;
+
+	/* Clears or signs the bits outside the width. */
+	canonical = bitint_normalize_operand(gen, operand, type);
+
+	/* Succeeded: the value of the type. */
+	return canonical;
 }
 
 /*
@@ -2689,7 +2709,7 @@ gen_unary(
 		return 0;
 	}
 
-	/* The sign operators of a complex operand work on its two parts. */
+	/* The sign operators and the conjugate of a complex operand work on its two parts. */
 	is_complex = fe_type_is_complex(expr->type);
 	if (is_complex != 0) {
 		status = gen_complex_arith(gen, expr, value);
@@ -6262,25 +6282,6 @@ lvalue_atomic_type(
 	return NULL;
 }
 
-/*
- * Tells whether an atomic object of the size is accessed by one instruction: 1 or 0.
- *
- * Values referenced: [C17] 7.17.5 and the sizes of the integer types of the
- * three targets (a lock-free access is one of 1, 2, 4 or 8 bytes; any other
- * size goes through the generic functions of the library).
- */
-static int
-atomic_is_lock_free(
-	uint64_t size)
-{
-	/* The sizes of the integer types. */
-	if (size == 1 || size == 2 || size == 4 || size == 8)
-		return 1;
-
-	/* Anything else is not lock-free. */
-	return 0;
-}
-
 /* Starts a call to a generic atomic function of the library: a direct call of a function declared by its name. */
 static struct ir_call *
 atomic_call_new(
@@ -6434,14 +6435,15 @@ gen_atomic_load(
 		is_block = 1;
 
 	is_float = is_float_type(atomic_type);
-	is_lock_free = atomic_is_lock_free(size);
+	is_lock_free = fe_type_atomic_is_inline(gen->ctx, atomic_type, size);
 	object = address_operand(gen, address);
 
 	/* A lock-free integer or pointer is read by one instruction. */
 	if (is_lock_free != 0 && is_float == 0 && is_block == 0) {
 		current_block(gen);
 		vreg = ir_emit_atomic_load(&gen->builder, ir_type, object, IR_ORDER_SEQ_CST);
-		set_scalar(value, ir_type, ir_opd_vreg(vreg));
+		loaded = bitint_normalize_operand(gen, ir_opd_vreg(vreg), atomic_type);
+		set_scalar(value, ir_type, loaded);
 		return 0;
 	}
 
@@ -6471,8 +6473,9 @@ gen_atomic_load(
 		return 0;
 	}
 
-	/* A floating value is read from the temporary as the type it has. */
+	/* A floating value, or an integer of 16 bytes, is read from the temporary as the type it has. */
 	loaded = atomic_slot_load(gen, slot_address, align, ir_type);
+	loaded = bitint_normalize_operand(gen, loaded, atomic_type);
 	set_scalar(value, ir_type, loaded);
 
 	/* Succeeded: the value the object held. */
@@ -6517,7 +6520,7 @@ gen_atomic_store(
 		is_block = 1;
 
 	is_float = is_float_type(atomic_type);
-	is_lock_free = atomic_is_lock_free(size);
+	is_lock_free = fe_type_atomic_is_inline(gen->ctx, atomic_type, size);
 	object = address_operand(gen, address);
 
 	/* A lock-free integer or pointer is written by one instruction. */
@@ -6607,8 +6610,8 @@ atomic_rmw_operation(
 }
 
 /*
- * Steps a value of an atomic object by one for ++ and -- and returns the new value: a floating value, a _Bool, or an integer of a
- * size that is not lock-free (a 128-bit one).
+ * Steps a value of an atomic object by one for ++ and -- and returns the new value: a floating value, a _Bool, an integer of a
+ * size that is not lock-free (a 128-bit one), or a bit-precise integer that does not fill its container.
  */
 static struct ir_operand
 atomic_step_value(
@@ -6646,6 +6649,7 @@ atomic_step_value(
 			op = IR_ADD;
 
 		updated = emit_binary(gen, op, ir_type, old, ir_opd_imm(1));
+		updated = bitint_normalize_operand(gen, updated, type);
 		return updated;
 	}
 
@@ -6671,7 +6675,9 @@ atomic_step_value(
  * on a floating or _Bool object or one of a size that is not lock-free, loops
  * on a compare-exchange: read the old value, compute the new one, replace the
  * old by the new if nothing changed in between, else try again with the
- * value the failed exchange saw.  The value of the expression is the new
+ * value the failed exchange saw.  So do + - ++ -- on a bit-precise object
+ * that does not fill its container, since the sum of the instruction would
+ * not wrap at the width of the type.  The value of the expression is the new
  * value, except for the postfix forms, whose value is the old one.
  *
  * Procedure referenced: [C17] 6.5.16.2p3 (a compound assignment of an
@@ -6721,6 +6727,7 @@ gen_atomic_compound(
 	int is_float;
 	int is_pointer;
 	int is_integer;
+	int is_bitint;
 	int is_rmw;
 	int status;
 
@@ -6739,7 +6746,7 @@ gen_atomic_compound(
 	if (type->kind == FE_TY_POINTER)
 		is_pointer = 1;
 
-	is_lock_free = atomic_is_lock_free(size);
+	is_lock_free = fe_type_atomic_is_inline(gen->ctx, atomic_type, size);
 	object = address_operand(gen, &left);
 
 	/* The form of the expression: ++ and -- step by one, and a postfix form yields the old value. */
@@ -6781,6 +6788,11 @@ gen_atomic_compound(
 		} else if (is_pointer != 0 || is_integer != 0) {
 			is_rmw = atomic_rmw_operation(expr->op, &rmw, &op);
 		}
+
+		/* A sum that has to wrap below the width of the container is not what the instruction computes. */
+		is_bitint = fe_type_is_bitint(type);
+		if (is_bitint != 0 && type->bit_width < size * 8 && (op == IR_ADD || op == IR_SUB))
+			is_rmw = 0;
 	}
 
 	/* The instruction takes the operand as a value of the object's type. */
@@ -6802,7 +6814,7 @@ gen_atomic_compound(
 
 		current_block(gen);
 		vreg = ir_emit_atomic_rmw(&gen->builder, rmw, ir_type, object, delta, IR_ORDER_SEQ_CST);
-		old = ir_opd_vreg(vreg);
+		old = bitint_normalize_operand(gen, ir_opd_vreg(vreg), type);
 
 		/* The new value is the old one with the operation done again. */
 		updated = emit_binary(gen, op, ir_type, old, delta);
@@ -6850,6 +6862,7 @@ gen_atomic_compound(
 
 	/* Each round computes the new value from the old one the temporary holds. */
 	old = atomic_slot_load(gen, old_address, align, ir_type);
+	old = bitint_normalize_operand(gen, old, type);
 	if (is_incdec != 0) {
 		updated = atomic_step_value(gen, type, is_increment, old);
 	} else {
@@ -7323,7 +7336,7 @@ gen_complex_compound(
 }
 
 /*
- * Generates + - * / and the unary + - of complex operands.
+ * Generates + - * / and the unary + - and ~ (the conjugate) of complex operands.
  *
  * The result is a temporary that holds the two parts, and the value is the
  * address of the temporary.
@@ -7357,17 +7370,18 @@ gen_complex_arith(
 	part_ir = fe_type_ir(gen->ctx, part);
 
 	/* The unary operators work on the parts of the one operand. */
-	if (expr->kind == FE_E_NEG || expr->kind == FE_E_POS) {
+	if (expr->kind == FE_E_NEG || expr->kind == FE_E_POS || expr->kind == FE_E_BITNOT) {
 		status = complex_operand(gen, expr->left, &a, &b);
 		if (status != 0)
 			return -1;
 
+		/* The negation changes the sign of both parts, the conjugate that of the imaginary part alone. */
 		real = a;
 		imag = b;
-		if (expr->kind == FE_E_NEG) {
+		if (expr->kind == FE_E_NEG)
 			real = emit_unary_op(gen, IR_FNEG, part_ir, a);
+		if (expr->kind != FE_E_POS)
 			imag = emit_unary_op(gen, IR_FNEG, part_ir, b);
-		}
 	} else {
 		/* The left operand is evaluated first. */
 		status = complex_operand(gen, expr->left, &a, &b);

@@ -718,8 +718,8 @@ window_text_commit(
 	/* Kept for a deletion that replaces it. */
 	(void)snprintf(window->last_commit, sizeof(window->last_commit), "%s", text);
 
-	/* The log line the tests read. */
-	printf("ZTERM IME commit bytes=%u text=%s\n", (unsigned)length, text);
+	/* The log line the tests read: only the length, for the text may be a password asked at the far end of a connection. */
+	printf("ZTERM IME commit bytes=%u text=<%u>\n", (unsigned)length, (unsigned)length);
 	fflush(stdout);
 }
 
@@ -898,14 +898,17 @@ window_text_preedit(
 	struct terminal_window *window,
 	const struct kl_window_event *event)
 {
+	size_t length;
+
 	/* The text and its segment; the main loop draws them. */
 	(void)snprintf(window->preedit, sizeof(window->preedit), "%s", event->text);
 	window->preedit_begin = event->begin;
 	window->preedit_end = event->end;
 	window->preedit_changed = 1;
 
-	/* The log line the tests read. */
-	printf("ZTERM IME preedit=%s begin=%d end=%d\n", window->preedit, (int)event->begin, (int)event->end);
+	/* The log line the tests read: only the text's length. */
+	length = strlen(window->preedit);
+	printf("ZTERM IME preedit=<%lu> begin=%d end=%d\n", (unsigned long)length, (int)event->begin, (int)event->end);
 	fflush(stdout);
 }
 

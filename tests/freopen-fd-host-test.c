@@ -11,7 +11,7 @@
  * The freopen of src/libc/posix.c is cut out of that file and compiled here
  * over the zedBSD stream structure (src/libc/stdio-internal.h), with the
  * stream registry and fopen, fclose and fflush replaced by small stand-ins
- * and open, close, dup2 and pipe taken from the host.  It checks what
+ * and open, close, dup3 and pipe taken from the host.  It checks what
  * apache's apr_proc_detach relies on: after freopen of stdin, stdout and
  * stderr, in that order, the streams are still on descriptors 0, 1 and 2,
  * a pipe made later takes numbers above them, and the stream still works.
@@ -24,6 +24,8 @@
  *   cc -Wall -Wextra -DFREOPEN_BODY='"freopen-body.inc"' -Isrc/libc \
  *      tests/freopen-fd-host-test.c -o freopen-fd-host-test
  */
+
+#define _GNU_SOURCE
 
 #include <errno.h>
 #include <fcntl.h>

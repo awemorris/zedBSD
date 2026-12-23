@@ -50,9 +50,11 @@ enum flag_action {
 	FLAG_ANSI,
 	FLAG_PEDANTIC,
 	FLAG_PEDANTIC_ERRORS,
+	FLAG_NO_PEDANTIC,
 	FLAG_NO_WARNINGS,
 	FLAG_WARN_ALL,
 	FLAG_WARNINGS_ARE_ERRORS,
+	FLAG_WARNINGS_ARE_NOT_ERRORS,
 	FLAG_VERBOSE,
 	FLAG_SHOW_INCLUDE_DIRS,
 	FLAG_PRINT_MACHINE,
@@ -77,6 +79,10 @@ enum flag_action {
 	FLAG_HOSTED,
 	FLAG_TRIGRAPHS,
 	FLAG_NO_TRIGRAPHS,
+	FLAG_WARN_NEWLINE_EOF,
+	FLAG_NO_WARN_NEWLINE_EOF,
+	FLAG_NEWLINE_EOF_IS_ERROR,
+	FLAG_NEWLINE_EOF_IS_NO_ERROR,
 	FLAG_WARN_UNKNOWN_PRAGMAS,
 	FLAG_NO_WARN_UNKNOWN_PRAGMAS,
 	FLAG_SYNTAX_ONLY,
@@ -153,7 +159,8 @@ struct machine_word {
 /*
  * The -f options that change the meaning of the program or its ABI, grouped by
  * what they choose. The target fixes each of these, so an option is taken only
- * when it asks for what the target does.
+ * when it asks for what the target does.  MG_LTO, link-time optimization, is
+ * no such choice: it is here because its last word wins too.
  */
 enum meaning_group {
 	MG_CHAR,
@@ -174,6 +181,7 @@ enum meaning_group {
 	MG_EXEC_CHARSET,
 	MG_WIDE_EXEC_CHARSET,
 	MG_INPUT_CHARSET,
+	MG_LTO,
 	MG_COUNT
 };
 
@@ -242,14 +250,15 @@ static const char *const arm64_cpus[] = {
 };
 
 /*
- * The words that turn off the x86 vector units that the code never uses.
+ * The words that turn off the x86 units and instructions that the code never
+ * uses: the vector units, and the saving of their state (FXSAVE).
  *
  * Values referenced: the x86 options of the GCC and Clang manuals (the
  * MMX, 3DNow!, SSE and AVX families).  The names are whole words, so that a
  * misspelt one is refused.
  */
 static const char *const x86_unused_off[] = {
-	"-mno-mmx", "-mno-3dnow", "-mno-3dnowa",
+	"-mno-mmx", "-mno-3dnow", "-mno-3dnowa", "-mno-fxsr",
 	"-mno-sse3", "-mno-ssse3", "-mno-sse4", "-mno-sse4.1", "-mno-sse4.2", "-mno-sse4a",
 	"-mno-avx", "-mno-avx2",
 	"-mno-avx512f", "-mno-avx512cd", "-mno-avx512bw", "-mno-avx512dq", "-mno-avx512vl",
@@ -317,9 +326,12 @@ static const struct flag_entry flag_table[] = {
 	{ "-ansi", FLAG_ANSI },
 	{ "-pedantic", FLAG_PEDANTIC },
 	{ "-pedantic-errors", FLAG_PEDANTIC_ERRORS },
+	{ "-Wpedantic", FLAG_PEDANTIC },
+	{ "-Wno-pedantic", FLAG_NO_PEDANTIC },
 	{ "-w", FLAG_NO_WARNINGS },
 	{ "-Wall", FLAG_WARN_ALL },
 	{ "-Werror", FLAG_WARNINGS_ARE_ERRORS },
+	{ "-Wno-error", FLAG_WARNINGS_ARE_NOT_ERRORS },
 	{ "-v", FLAG_VERBOSE },
 	{ "-dumpmachine", FLAG_PRINT_MACHINE },
 	{ "-dumpversion", FLAG_PRINT_VERSION },
@@ -346,6 +358,10 @@ static const struct flag_entry flag_table[] = {
 	{ "-trigraphs", FLAG_TRIGRAPHS },
 	{ "-ftrigraphs", FLAG_TRIGRAPHS },
 	{ "-fno-trigraphs", FLAG_NO_TRIGRAPHS },
+	{ "-Wnewline-eof", FLAG_WARN_NEWLINE_EOF },
+	{ "-Wno-newline-eof", FLAG_NO_WARN_NEWLINE_EOF },
+	{ "-Werror=newline-eof", FLAG_NEWLINE_EOF_IS_ERROR },
+	{ "-Wno-error=newline-eof", FLAG_NEWLINE_EOF_IS_NO_ERROR },
 	{ "-Wunknown-pragmas", FLAG_WARN_UNKNOWN_PRAGMAS },
 	{ "-Wno-unknown-pragmas", FLAG_NO_WARN_UNKNOWN_PRAGMAS },
 	{ "-fsyntax-only", FLAG_SYNTAX_ONLY }
@@ -432,6 +448,7 @@ static int parse_optimize(struct ccd_options *options, const char *value, struct
 static int parse_language(struct ccd_options *options, const char *value, enum ccd_language *language, struct zc_diag *diag);
 static void split_list(struct ccd_options *options, const char *list, struct zc_vec *words);
 static void split_linker_words(struct ccd_options *options, const char *list);
+static void add_linker_word(struct ccd_options *options, const char *word);
 static int apply_preprocessor_list(struct ccd_options *options, struct parse_state *state, const char *list, struct zc_diag *diag);
 static int accepted_and_ignored(const char *word);
 static void add_operand(struct ccd_options *options, enum ccd_operand_kind kind, const char *text, enum ccd_language language);
@@ -588,6 +605,13 @@ ccd_parse_options(
 
 	/* The -f words that ask for another meaning are judged against the target too. */
 	check_meaning_words(options, &state, diag);
+
+	/* Link-time optimization, which changes no meaning, is not refused: the work says that there is none. */
+	options->lto_word = NULL;
+	if (state.meaning[MG_LTO] == 1)
+		options->lto_word = state.meaning_word[MG_LTO];
+
+	/* The kept words are judged. */
 	zc_vec_free(&state.abis);
 	zc_vec_free(&state.machine);
 
@@ -609,7 +633,9 @@ ccd_finish_options(
 {
 	const struct ccd_operand *operand;
 	unsigned long errors_before;
+	enum ccd_language language;
 	size_t file_count;
+	size_t source_count;
 	size_t index;
 	int has_dynamic;
 	int makes_dynamic;
@@ -668,13 +694,17 @@ ccd_finish_options(
 #endif
 	}
 
-	/* Counts the file operands.  The libraries and the linker's words are no matter when the link is not done: builds give the same options to every command. */
+	/* Counts the file operands, and among them the sources, each of which has an output of its own without a link.  The libraries and the linker's words are no matter when the link is not done: builds give the same options to every command. */
 	file_count = 0;
+	source_count = 0;
 	for (index = 0; index < options->operands.count; index++) {
 		operand = zc_vec_at(&options->operands, index);
 		if (operand->kind != CCD_OPERAND_FILE)
 			continue;
 		file_count++;
+		language = ccd_operand_language(operand);
+		if (language != CCD_LANG_LINKER_INPUT)
+			source_count++;
 
 		/* The standard input has no suffix to tell its language: only -E (which reads it as C) or -x can. */
 		if (strcmp(operand->text, "-") == 0 && operand->language == CCD_LANG_BY_SUFFIX && options->mode != CCD_MODE_PREPROCESS)
@@ -687,9 +717,9 @@ ccd_finish_options(
 			zc_error(diag, NULL, "no input files");
 	}
 
-	/* One output name cannot stand for several outputs, and the old file would be overwritten; -fsyntax-only writes none. */
-	if (options->mode != CCD_MODE_LINK && options->mode != CCD_MODE_SYNTAX && options->output != NULL && file_count > 1)
-		zc_error(diag, NULL, "-o cannot be used with -c, -S or -E and more than one input file");
+	/* One output name cannot stand for several outputs, and the old file would be overwritten; -fsyntax-only writes none, and neither does a file for the linker. */
+	if (options->mode != CCD_MODE_LINK && options->mode != CCD_MODE_SYNTAX && options->output != NULL && source_count > 1)
+		zc_error(diag, NULL, "-o cannot be used with -c, -S or -E and more than one source file");
 
 	/* One link makes one kind of output: an object or a shared object. */
 	if (options->mode == CCD_MODE_LINK && options->link_kind == CCD_LINK_SHARED && options->relocatable != 0)
@@ -710,6 +740,40 @@ ccd_finish_options(
 
 	/* Succeeded: the options are consistent. */
 	return 0;
+}
+
+/*
+ * Returns how an operand is treated: its -x, or its suffix.
+ */
+enum ccd_language
+ccd_operand_language(
+	const struct ccd_operand *operand)
+{
+	const char *suffix;
+
+	/* A language chosen with -x wins over the name. */
+	if (operand->language != CCD_LANG_BY_SUFFIX)
+		return operand->language;
+
+	/* The standard input without -x comes only with -E, which reads it as C. */
+	if (strcmp(operand->text, "-") == 0)
+		return CCD_LANG_C;
+
+	/* The suffixes of the sources; every other file goes to the linker. */
+	suffix = zc_path_suffix(operand->text);
+	if (strcmp(suffix, ".c") == 0)
+		return CCD_LANG_C;
+	if (strcmp(suffix, ".i") == 0)
+		return CCD_LANG_PREPROCESSED;
+	if (strcmp(suffix, ".h") == 0)
+		return CCD_LANG_HEADER;
+	if (strcmp(suffix, ".s") == 0)
+		return CCD_LANG_ASM;
+	if (strcmp(suffix, ".S") == 0 || strcmp(suffix, ".sx") == 0)
+		return CCD_LANG_ASM_CPP;
+
+	/* An object, an archive, a shared object, or any other name. */
+	return CCD_LANG_LINKER_INPUT;
 }
 
 /* Reads the argument of an option: attached (-Idir) or the next word (-I dir). */
@@ -963,9 +1027,54 @@ split_linker_words(
 	split_list(options, list, &words);
 	for (index = 0; index < words.count; index++) {
 		word = *(const char *const *)zc_vec_at(&words, index);
-		add_operand(options, CCD_OPERAND_LINKER_ARGUMENT, word, CCD_LANG_BY_SUFFIX);
+		add_linker_word(options, word);
 	}
 	zc_vec_free(&words);
+}
+
+/*
+ * Adds one word of -Wl or -Xlinker to the operands.
+ *
+ * A -l (its name attached, or in the next word) is a library operand like the
+ * driver's own -l, so that the same search finds it.  -static is -Bstatic to a
+ * linker, about the libraries after it; it is passed on in that spelling,
+ * since the ld program takes -static for the kind of its output.
+ */
+static void
+add_linker_word(
+	struct ccd_options *options,
+	const char *word)
+{
+	struct ccd_operand *last;
+	int differs;
+
+	/* Gives the word to a -l that stood alone just before, as its name. */
+	if (options->operands.count > 0) {
+		last = zc_vec_at(&options->operands, options->operands.count - 1);
+		differs = strcmp(last->text, "-l");
+		if (last->kind == CCD_OPERAND_LINKER_ARGUMENT && differs == 0) {
+			last->kind = CCD_OPERAND_LIBRARY;
+			last->text = word;
+			return;
+		}
+	}
+
+	/* Takes a -l with its name as a library. */
+	differs = strncmp(word, "-l", 2);
+	if (differs == 0 && word[2] != '\0') {
+		add_operand(options, CCD_OPERAND_LIBRARY, word + 2, CCD_LANG_BY_SUFFIX);
+		return;
+	}
+
+	/* Spells the choice of archives in the way that has no other meaning. */
+	differs = strcmp(word, "-static");
+	if (differs != 0)
+		differs = strcmp(word, "--static");
+	if (differs == 0)
+		word = "-Bstatic";
+
+	/* Any other word is for the linker's own reader. */
+	add_operand(options, CCD_OPERAND_LINKER_ARGUMENT, word, CCD_LANG_BY_SUFFIX);
 }
 
 /*
@@ -1224,7 +1333,10 @@ static const struct meaning_entry meaning_table[] = {
 	{ "-fno-profile-instr-generate", 0, MG_PROFILE_INSTR_GENERATE, 2 },
 	{ "-fexec-charset=", 1, MG_EXEC_CHARSET, 1 },
 	{ "-fwide-exec-charset=", 1, MG_WIDE_EXEC_CHARSET, 1 },
-	{ "-finput-charset=", 1, MG_INPUT_CHARSET, 1 }
+	{ "-finput-charset=", 1, MG_INPUT_CHARSET, 1 },
+	{ "-flto", 0, MG_LTO, 1 },
+	{ "-flto=", 1, MG_LTO, 1 },
+	{ "-fno-lto", 0, MG_LTO, 2 }
 };
 
 /* Records word when it is one of the -f options of meaning_table: 1, or 0 when it is not one. */
@@ -1707,6 +1819,10 @@ apply_flag(
 		options->pedantic = 1;
 		options->pedantic_errors = 1;
 		break;
+	case FLAG_NO_PEDANTIC:
+		options->pedantic = 0;
+		options->pedantic_errors = 0;
+		break;
 	case FLAG_NO_WARNINGS:
 		options->no_warnings = 1;
 		break;
@@ -1715,6 +1831,10 @@ apply_flag(
 		break;
 	case FLAG_WARNINGS_ARE_ERRORS:
 		options->warnings_are_errors = 1;
+		break;
+	case FLAG_WARNINGS_ARE_NOT_ERRORS:
+		/* The last of -Werror and -Wno-error wins; the errors of -pedantic-errors and of -Werror=newline-eof stay. */
+		options->warnings_are_errors = 0;
 		break;
 	case FLAG_VERBOSE:
 		options->verbose = 1;
@@ -1795,6 +1915,22 @@ apply_flag(
 		break;
 	case FLAG_NO_TRIGRAPHS:
 		options->trigraphs = 0;
+		break;
+	case FLAG_WARN_NEWLINE_EOF:
+		/* The warning that -Werror=newline-eof made an error stays one. */
+		if (options->warn_newline_eof != 2)
+			options->warn_newline_eof = 1;
+		break;
+	case FLAG_NO_WARN_NEWLINE_EOF:
+		options->warn_newline_eof = -1;
+		break;
+	case FLAG_NEWLINE_EOF_IS_ERROR:
+		options->warn_newline_eof = 2;
+		break;
+	case FLAG_NEWLINE_EOF_IS_NO_ERROR:
+		/* It takes back -Werror=newline-eof and asks for no warning itself. */
+		if (options->warn_newline_eof == 2)
+			options->warn_newline_eof = 1;
 		break;
 	case FLAG_WARN_UNKNOWN_PRAGMAS:
 		options->warn_unknown_pragmas = 1;
@@ -1908,7 +2044,7 @@ apply_value(
 		split_list(options, value, &options->assembler_words);
 		break;
 	case VALUE_LINKER_WORD:
-		add_operand(options, CCD_OPERAND_LINKER_ARGUMENT, value, CCD_LANG_BY_SUFFIX);
+		add_linker_word(options, value);
 		break;
 	case VALUE_LINKER_LIST:
 		split_linker_words(options, value);
@@ -1982,25 +2118,10 @@ parse_target(
 	const char *value,
 	struct zc_diag *diag)
 {
-	char name[32];
 	const struct zc_target *target;
-	const char *dash;
-	size_t length;
-
-	/* The CPU is what comes before the first '-' of a triple such as x86_64-unknown-zedbsd. */
-	dash = strchr(value, '-');
-	length = strlen(value);
-	if (dash != NULL)
-		length = (size_t)(dash - value);
-	if (length >= sizeof(name)) {
-		zc_error(diag, NULL, "unknown target `%s'", value);
-		return -1;
-	}
-	memcpy(name, value, length);
-	name[length] = '\0';
 
 	/* Looks the CPU up. */
-	target = zc_target_find(name);
+	target = zc_target_find_triple(value);
 	if (target == NULL) {
 		zc_error(diag, NULL, "unknown target `%s'", value);
 		return -1;

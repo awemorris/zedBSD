@@ -11,9 +11,10 @@
  *
  * Each window has one Storage object per area, made when a script first
  * asks for it; its methods ask the host, which keeps the items of the
- * document's origin (page/storage.c).  The engine has no exotic objects, so
- * the items are reached through the methods only: a property of the
- * object (localStorage.name) is an ordinary property, not an item.
+ * document's origin (page/storage.c).  The items are also read, listed,
+ * set and deleted as named properties of the object (localStorage.name),
+ * except where an ordinary property of the object or of its prototype
+ * chain has the name: that one stays an ordinary property.
  */
 
 #include "bind/internal.h"
@@ -33,6 +34,30 @@ static int storage_get_item(struct vm_realm *realm, vm_value this_value, const v
 static int storage_set_item(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int storage_remove_item(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int storage_clear(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static struct bind_window *storage_owner(const struct vm_object *object);
+static struct bind_window *storage_window(const struct vm_object *object);
+static int storage_named(struct vm_object *object, vm_value key);
+static int storage_key_units(vm_value key, struct wb_units *units);
+static int storage_key_string(struct vm_heap *heap, vm_value key, struct vm_string **name);
+static int storage_tell(struct bind_window *window, int area, struct vm_string *name, vm_value old_value, vm_value new_value);
+static int storage_native_get_own(struct vm_object *object, vm_value key, struct vm_property *property);
+static int storage_native_own_keys(struct vm_heap *heap, struct vm_object *object, struct wb_vector *keys);
+static int storage_native_define(struct vm_realm *realm, struct vm_object *object, vm_value key, const struct vm_descriptor *descriptor, int *handled, int *done);
+static int storage_native_delete(struct vm_heap *heap, struct vm_object *object, vm_value key, int *handled, int *deleted);
+static int storage_native_prevent_extensions(struct vm_object *object, int *allowed);
+
+/*
+ * The policy of a Storage object's names: each item of the area is a named
+ * property, unless an ordinary property of the object or of its prototype
+ * chain hides it.  The table is constant for the life of the program.
+ */
+static const struct vm_native_operations storage_native = {
+	storage_native_get_own,
+	storage_native_own_keys,
+	storage_native_define,
+	storage_native_delete,
+	storage_native_prevent_extensions
+};
 
 /*
  * The attributes of Storage.  The table is constant for the life of the
@@ -187,12 +212,15 @@ storage_object(
 		return 0;
 	}
 
-	/* A new one that knows its area; the window keeps it. */
+	/* A new one that knows its area and its window's realm; the window keeps it. */
 	object = vm_object_create(window->realm->heap, window->prototypes[BIND_STORAGE]);
 	if (object == NULL)
 		return ENOMEM;
 	object->kind = VM_KIND_PLATFORM;
-	object->internal = vm_value_int32(area);
+	object->internal = vm_value_cell(window->realm);
+	vm_heap_barrier(window->realm->heap, &object->cell, window->realm);
+	object->reserved = (uint32_t)area;
+	object->native_operations = &storage_native;
 	*slot = object;
 
 	/* Succeeded: the object. */
@@ -228,7 +256,7 @@ storage_area_of(
 	}
 
 	/* Succeeded: its area. */
-	*area = vm_value_as_int32(object->internal);
+	*area = (int)object->reserved;
 	return 0;
 }
 
@@ -559,5 +587,522 @@ storage_clear(
 		return status;
 
 	/* Succeeded: the area is empty. */
+	return 0;
+}
+
+/* Finds the window a Storage object was made for, or NULL once that window is gone. */
+static struct bind_window *
+storage_owner(
+	const struct vm_object *object)
+{
+	const struct vm_realm *realm;
+
+	/* The object keeps its window's realm, which keeps the window while it lives. */
+	realm = (const struct vm_realm *)vm_value_as_cell(object->internal);
+	return realm->host;
+}
+
+/*
+ * Finds the window whose items a Storage object's named properties show, or
+ * NULL when it shows none: the window is gone, left its frame or has an
+ * opaque origin, or the host keeps no storage.
+ */
+static struct bind_window *
+storage_window(
+	const struct vm_object *object)
+{
+	struct bind_window *window;
+
+	/* A window that is gone has no items. */
+	window = storage_owner(object);
+	if (window == NULL || window->detached || window->host.storage == NULL)
+		return NULL;
+
+	/* Nor has one of an opaque origin. */
+	if (bind_window_origin(window)->kind == BIND_ORIGIN_OPAQUE)
+		return NULL;
+
+	/* Succeeded: the window. */
+	return window;
+}
+
+/*
+ * Tells whether a key is a named property of a Storage object: 1 for a
+ * string or index key no ordinary property hides, 0 otherwise (a symbol
+ * among them), or a negative errno.
+ */
+static int
+storage_named(
+	struct vm_object *object,
+	vm_value key)
+{
+	uint32_t index;
+	int is_index;
+	int is_string;
+
+	/* Only strings and indices name items. */
+	is_index = vm_value_is_array_index(key, &index);
+	is_string = vm_value_is_string(key);
+	if (!is_index && !is_string)
+		return 0;
+
+	/* Succeeded: whether nothing ordinary hides the name. */
+	return bind_legacy_name_visible(object, key);
+}
+
+/* Appends the UTF-16 units of a string or index key (an index is its decimal digits). */
+static int
+storage_key_units(
+	vm_value key,
+	struct wb_units *units)
+{
+	const struct vm_string *string;
+	char text[11];
+	uint32_t number;
+	uint16_t unit;
+	size_t index;
+	int status;
+
+	/* A string key's own units. */
+	if (!vm_value_is_array_index(key, &number)) {
+		string = (const struct vm_string *)vm_value_as_cell(key);
+		status = vm_string_append_units(string, units);
+		if (status != 0)
+			return status;
+		return 0;
+	}
+
+	/* An index key's digits. */
+	snprintf(text, sizeof(text), "%u", (unsigned)number);
+	for (index = 0; text[index] != '\0'; index++) {
+		unit = (uint16_t)(unsigned char)text[index];
+		status = wb_units_append(units, &unit, 1);
+		if (status != 0)
+			return status;
+	}
+
+	/* Succeeded: the digits are appended. */
+	return 0;
+}
+
+/* Makes the string of a string or index key. */
+static int
+storage_key_string(
+	struct vm_heap *heap,
+	vm_value key,
+	struct vm_string **name)
+{
+	struct wb_units units;
+	int status;
+
+	/* The key's units as a string. */
+	wb_units_init(&units);
+	status = storage_key_units(key, &units);
+	if (status != 0) {
+		wb_units_release(&units);
+		return status;
+	}
+	*name = vm_string_from_units(heap, units.data, units.length);
+	wb_units_release(&units);
+	if (*name == NULL)
+		return ENOMEM;
+
+	/* Succeeded: the string. */
+	return 0;
+}
+
+/*
+ * Tells the other windows of a change made through a named property: the
+ * window's storage event hook is called with the area, the name and the old
+ * and new values.  Nothing is told when the value did not change.
+ */
+static int
+storage_tell(
+	struct bind_window *window,
+	int area,
+	struct vm_string *name,
+	vm_value old_value,
+	vm_value new_value)
+{
+	vm_value args[4];
+	vm_value ignored;
+	int same;
+	int status;
+
+	/* The same value is no change, and a window without the hook tells none. */
+	same = vm_same_value(old_value, new_value);
+	if (same || window->storage_hook == NULL)
+		return 0;
+
+	/* The hook, with no URL: that tells it the change was this window's. */
+	args[0] = vm_value_boolean(area == BIND_STORAGE_LOCAL);
+	args[1] = vm_value_cell(name);
+	args[2] = old_value;
+	args[3] = new_value;
+	status = vm_call(window->realm, vm_value_cell(window->storage_hook), VM_VALUE_UNDEFINED, args, 4U, &ignored);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the change is told. */
+	return 0;
+}
+
+/* Supplies an item's value as the named property of its key. */
+static int
+storage_native_get_own(
+	struct vm_object *object,
+	vm_value key,
+	struct vm_property *property)
+{
+	struct bind_window *window;
+	struct wb_units name;
+	struct wb_units value;
+	int named;
+	int found;
+	int status;
+
+	/* A key an ordinary property hides, or no storage, falls through to the ordinary storage. */
+	window = storage_window(object);
+	if (window == NULL)
+		return 0;
+	named = storage_named(object, key);
+	if (named <= 0)
+		return named;
+
+	/* The area's value for the key. */
+	found = 0;
+	wb_units_init(&name);
+	wb_units_init(&value);
+	status = storage_key_units(key, &name);
+	if (status == 0)
+		status = window->host.storage->get(window->host.context, bind_window_origin(window), (int)object->reserved, name.data, name.length, &value, &found);
+	if (status == 0 && found)
+		status = bind_units(window->realm, value.data, value.length, &property->temporary);
+	wb_units_release(&name);
+	wb_units_release(&value);
+	if (status != 0)
+		return -status;
+	if (!found)
+		return 0;
+
+	/* Succeeded: its value, as a writable entry. */
+	property->holder = object;
+	property->value = &property->temporary;
+	property->attributes = VM_PROPERTY_WRITABLE | VM_PROPERTY_ENUMERABLE | VM_PROPERTY_CONFIGURABLE;
+	return 1;
+}
+
+/* Lists the keys of the area's items that no ordinary property hides. */
+static int
+storage_native_own_keys(
+	struct vm_heap *heap,
+	struct vm_object *object,
+	struct wb_vector *keys)
+{
+	struct bind_window *window;
+	const struct bind_origin *origin;
+	struct wb_units units;
+	struct vm_string *name;
+	struct vm_cell *root;
+	vm_value key;
+	size_t items;
+	size_t index;
+	int found;
+	int named;
+	int status;
+
+	/* No names without storage. */
+	window = storage_window(object);
+	if (window == NULL)
+		return 0;
+	origin = bind_window_origin(window);
+
+	/* How many items there are. */
+	items = 0;
+	status = window->host.storage->length(window->host.context, origin, (int)object->reserved, &items);
+	if (status != 0)
+		return status;
+
+	/* Each item's key. */
+	for (index = 0; index < items; index++) {
+		found = 0;
+		wb_units_init(&units);
+		status = window->host.storage->key(window->host.context, origin, (int)object->reserved, index, &units, &found);
+		if (status != 0 || !found) {
+			wb_units_release(&units);
+			if (status != 0)
+				return status;
+			continue;
+		}
+
+		/* The key is made while the name is kept alive. */
+		name = vm_string_from_units(heap, units.data, units.length);
+		wb_units_release(&units);
+		if (name == NULL)
+			return ENOMEM;
+		root = &name->cell;
+		status = vm_heap_add_root(heap, &root);
+		if (status != 0)
+			return status;
+		status = vm_key_from_string(heap, name, &key);
+		vm_heap_remove_root(heap, &root);
+		if (status != 0)
+			return status;
+
+		/* A name an ordinary property has is not listed as an item. */
+		named = storage_named(object, key);
+		if (named < 0)
+			return -named;
+		if (!named)
+			continue;
+		status = wb_vector_push(keys, &key);
+		if (status != 0)
+			return status;
+	}
+
+	/* Succeeded: the ordinary keys are appended by the VM afterward. */
+	return 0;
+}
+
+/* Sets the item a key names to a value's string (the named setter); other keys are ordinary. */
+static int
+storage_native_define(
+	struct vm_realm *realm,
+	struct vm_object *object,
+	vm_value key,
+	const struct vm_descriptor *descriptor,
+	int *handled,
+	int *done)
+{
+	struct bind_window *window;
+	const struct bind_origin *origin;
+	struct vm_heap *heap;
+	struct vm_string *name;
+	struct vm_string *text;
+	struct wb_units name_units;
+	struct wb_units text_units;
+	struct wb_units old_units;
+	struct wb_buffer quoted;
+	struct vm_cell *roots[3];
+	vm_value given;
+	vm_value old_value;
+	char message[256];
+	unsigned registered;
+	int is_cell;
+	int usable;
+	int found;
+	int named;
+	int status;
+
+	/* A hidden name, a symbol, or a window that is gone, is ordinary. */
+	*handled = 0;
+	*done = 0;
+	window = storage_owner(object);
+	if (window == NULL)
+		return 0;
+	named = storage_named(object, key);
+	if (named < 0)
+		return -named;
+	if (!named)
+		return 0;
+	*handled = 1;
+
+	/* The heap-level assignment has no realm to throw in: it is refused where the area is not there. */
+	if (realm == NULL && storage_window(object) == NULL)
+		return 0;
+
+	/* The name and the values' strings stay rooted until the change is told. */
+	heap = window->realm->heap;
+	status = storage_key_string(heap, key, &name);
+	if (status != 0)
+		return status;
+	wb_units_init(&name_units);
+	wb_units_init(&text_units);
+	wb_units_init(&old_units);
+	roots[0] = &name->cell;
+	roots[1] = NULL;
+	roots[2] = NULL;
+	for (registered = 0; registered < 3U; registered++) {
+		status = vm_heap_add_root(heap, &roots[registered]);
+		if (status != 0)
+			goto cleanup;
+	}
+
+	/* An accessor cannot be an item. */
+	if ((descriptor->has & (VM_HAS_GET | VM_HAS_SET)) != 0U) {
+		if (realm == NULL)
+			goto cleanup;
+		wb_buffer_init(&quoted);
+		status = vm_string_to_utf8(name, &quoted);
+		if (status == 0) {
+			snprintf(message, sizeof(message), "Failed to set a named property '%s' on 'Storage': Accessor properties are not allowed.", wb_buffer_string(&quoted));
+			status = vm_throw_type_error(realm, message);
+		}
+		wb_buffer_release(&quoted);
+		goto cleanup;
+	}
+
+	/* The value's string; without a realm only a string converts. */
+	given = VM_VALUE_UNDEFINED;
+	if ((descriptor->has & VM_HAS_VALUE) != 0U)
+		given = descriptor->value;
+	if (realm != NULL) {
+		status = bind_to_string(realm, given, &text);
+		if (status != 0)
+			goto cleanup;
+	} else if (vm_value_is_string(given)) {
+		text = (struct vm_string *)vm_value_as_cell(given);
+	} else {
+		goto cleanup;
+	}
+	roots[1] = &text->cell;
+
+	/* The area, after the conversion (which may have removed the frame); its errors are the caller's. */
+	usable = 0;
+	origin = NULL;
+	if (realm != NULL)
+		status = storage_where(realm, window, &origin, &usable);
+	else
+		status = storage_where(window->realm, window, &origin, &usable);
+	if (status != 0)
+		goto cleanup;
+
+	/* A host without storage drops the item. */
+	if (!usable) {
+		*done = 1;
+		goto cleanup;
+	}
+
+	/* The units the area keeps. */
+	status = storage_key_units(key, &name_units);
+	if (status == 0)
+		status = vm_string_append_units(text, &text_units);
+	if (status != 0)
+		goto cleanup;
+
+	/* The item's old value, or null for a new one. */
+	found = 0;
+	old_value = VM_VALUE_NULL;
+	status = window->host.storage->get(window->host.context, origin, (int)object->reserved, name_units.data, name_units.length, &old_units, &found);
+	if (status == 0 && found)
+		status = bind_units(window->realm, old_units.data, old_units.length, &old_value);
+	if (status != 0)
+		goto cleanup;
+	is_cell = vm_value_is_cell(old_value);
+	if (is_cell)
+		roots[2] = vm_value_as_cell(old_value);
+
+	/* The host keeps the new value; one past the quota throws. */
+	status = window->host.storage->set(window->host.context, origin, (int)object->reserved, name_units.data, name_units.length, text_units.data, text_units.length);
+	if (status == ENOSPC) {
+		status = 0;
+		if (realm != NULL)
+			status = bind_throw_dom(realm, "QuotaExceededError", "Setting the value exceeded the quota.");
+		goto cleanup;
+	}
+	if (status != 0)
+		goto cleanup;
+	*done = 1;
+
+	/* The other windows hear of it; the heap-level assignment may run no script. */
+	if (realm != NULL)
+		status = storage_tell(window, (int)object->reserved, name, old_value, vm_value_cell(text));
+
+cleanup:
+	/* The roots go in the opposite order, then the units. */
+	while (registered > 0U) {
+		registered--;
+		vm_heap_remove_root(heap, &roots[registered]);
+	}
+	wb_units_release(&name_units);
+	wb_units_release(&text_units);
+	wb_units_release(&old_units);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: done says whether the item was set. */
+	return 0;
+}
+
+/* Removes the item a key names (the named deleter); a key without an item is ordinary. */
+static int
+storage_native_delete(
+	struct vm_heap *heap,
+	struct vm_object *object,
+	vm_value key,
+	int *handled,
+	int *deleted)
+{
+	struct bind_window *window;
+	struct vm_string *name;
+	struct vm_cell *roots[2];
+	vm_value args[1];
+	vm_value old_value;
+	vm_value ignored;
+	int is_cell;
+	int named;
+	int status;
+
+	/* A hidden name, a symbol, or no storage, is ordinary. */
+	*handled = 0;
+	*deleted = 1;
+	window = storage_window(object);
+	if (window == NULL)
+		return 0;
+	named = storage_named(object, key);
+	if (named < 0)
+		return -named;
+	if (!named)
+		return 0;
+
+	/* The name and the old value stay rooted until the change is told. */
+	status = storage_key_string(heap, key, &name);
+	if (status != 0)
+		return status;
+	roots[0] = &name->cell;
+	roots[1] = NULL;
+	status = vm_heap_add_root(heap, &roots[0]);
+	if (status != 0)
+		return status;
+	status = vm_heap_add_root(heap, &roots[1]);
+	if (status != 0) {
+		vm_heap_remove_root(heap, &roots[0]);
+		return status;
+	}
+
+	/* A name with no item is ordinary. */
+	args[0] = vm_value_cell(name);
+	old_value = VM_VALUE_NULL;
+	status = storage_get_item(window->realm, vm_value_cell(object), args, 1U, &old_value);
+	if (status == 0 && old_value != VM_VALUE_NULL) {
+		is_cell = vm_value_is_cell(old_value);
+		if (is_cell)
+			roots[1] = vm_value_as_cell(old_value);
+
+		/* The item goes, and the other windows hear of it. */
+		*handled = 1;
+		status = storage_remove_item(window->realm, vm_value_cell(object), args, 1U, &ignored);
+		if (status == 0)
+			status = storage_tell(window, (int)object->reserved, name, old_value, VM_VALUE_NULL);
+	}
+	vm_heap_remove_root(heap, &roots[1]);
+	vm_heap_remove_root(heap, &roots[0]);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the item is gone, or the ordinary property is left to be deleted. */
+	return 0;
+}
+
+/* Refuses to seal a Storage object, whose names follow its items. */
+static int
+storage_native_prevent_extensions(
+	struct vm_object *object,
+	int *allowed)
+{
+	UNUSED_PARAMETER(object);
+
+	/* Refused before any state changes. */
+	*allowed = 0;
 	return 0;
 }

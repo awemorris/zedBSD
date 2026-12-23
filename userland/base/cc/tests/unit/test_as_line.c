@@ -237,7 +237,7 @@ test_comments_per_target(void)
 	    ".macro note url, tail\n.ascii \"\\url\"\n\\tail\n.endm\nnote http://e.org/x, t.nop\nt.nop\n";
 	static const struct zc_target *const x86_targets[] = { &zc_target_x86_64, &zc_target_i386 };
 	static const char *const x86_errors[] = {
-		"t.nop // c\n", "t.nop / c\n", ".byte 8 // 2\n", "/* c */ t.nop\n", "t.nop; /* c */ t.nop\n", "a:/* c */ t.nop\n"
+		"t.nop // c\n", "t.nop / c\n", ".byte 8 // 2\n"
 	};
 	const struct zc_obj_section *section;
 	const struct zc_target *target;
@@ -303,7 +303,7 @@ test_comments_per_target(void)
 		CHECK(section != NULL);
 		run_free(&result);
 
-		/* After an instruction or an operand it ends the statement badly, and so does a C comment. */
+		/* After an instruction or an operand it ends the statement badly. */
 		for (text = 0;
 		     text < sizeof(x86_errors) / sizeof(x86_errors[0]);
 		     text++) {
@@ -312,6 +312,66 @@ test_comments_per_target(void)
 			run_free(&result);
 		}
 	}
+}
+
+/* Checks the C comments, which are blanks on every target. */
+static void
+test_block_comments(void)
+{
+	static const struct {
+		const struct zc_target *target;
+		const char *comment;
+	} cpus[] = {
+		{ &zc_target_x86_64, "#" }, { &zc_target_i386, "#" }, { &zc_target_arm64, "//" },
+		{ &zc_target_riscv64, "#" }, { &zc_target_ppc32, "#" }, { &zc_target_m68k, "|" }
+	};
+	static const struct {
+		const char *text;
+		const unsigned char *bytes;
+		size_t length;
+	} rows[] = {
+		/* Around a statement, and around the ';' and the ':' beside it. */
+		{ "/* c */ t.nop\n", (const unsigned char *)"\0", 1 },
+		{ "/**/t.nop/**/\n/***/t.nop/*/ */\n", (const unsigned char *)"\0\0", 2 },
+		{ "t.nop; /* c ; t.nop */ t.nop\n", (const unsigned char *)"\0\0", 2 },
+		{ "a:/* c */ t.nop\nb /* c */ : t.nop\n", (const unsigned char *)"\0\0", 2 },
+		{ "/* a */ /* b */ t.nop /* c */ /* d */\n", (const unsigned char *)"\0", 1 },
+
+		/* Between the tokens of an expression. */
+		{ ".byte 1/**/+2, 6 /* c */ /2\n", (const unsigned char *)"\3\3", 2 },
+
+		/* The other comment characters and the quotes mean nothing inside. */
+		{ "/* # // | it's \" */ t.nop\n", (const unsigned char *)"\0", 1 },
+
+		/* Over lines, which count as one: the text after the comment continues the statement before it. */
+		{ "t.nop /* a\n b\r\n c */\nt.nop\n", (const unsigned char *)"\0\0", 2 },
+		{ ".byte 1 /* a\n b */ , 2\n", (const unsigned char *)"\1\2", 2 },
+		{ ".if 0\n/*\n.endif */\nt.nop\n.endif\n.byte 7\n", (const unsigned char *)"\7", 1 },
+
+		/* Not in a string, nor in a comment to the end of the line; a line marker keeps its name. */
+		{ ".ascii \"/*\"\n.ascii \"*/\"\n", (const unsigned char *)"/**/", 4 },
+		{ "# /* c\nt.nop\n# */\n", (const unsigned char *)"\0", 1 },
+		{ "# 7 \"a/*b.c\"\nt.nop\n", (const unsigned char *)"\0", 1 }
+	};
+	size_t cpu;
+	size_t row;
+
+	/* Every text means the same on every target. */
+	for (cpu = 0;
+	     cpu < sizeof(cpus) / sizeof(cpus[0]);
+	     cpu++) {
+		for (row = 0;
+		     row < sizeof(rows) / sizeof(rows[0]);
+		     row++)
+			expect_text_bytes(cpus[cpu].target, cpus[cpu].comment, rows[row].text, rows[row].bytes, rows[row].length);
+	}
+
+	/* The lines of a comment are counted, a comment separates words, and one that never ends is an error where it begins. */
+	expect_error_at("t.nop /* a\n\n*/\nt.bad\n", "t.s:4");
+	expect_error_at("t.nop\nt./**/nop\n", "t.s:2");
+	expect_error_at("t.nop\nt.nop /* a\nt.nop\n", "t.s:2");
+	expect_error_at("t.nop /*", "t.s:1");
+	expect_error_at("t.nop /* *", "t.s:1");
 }
 
 /* Checks statement separator. */
@@ -396,6 +456,7 @@ main(void)
 	/* Runs the tests in the order they are written. */
 	test_line_markers();
 	test_comments_per_target();
+	test_block_comments();
 	test_statement_separator();
 	test_multiple_labels();
 

@@ -11,7 +11,6 @@
  */
 
 #include "bind/webauthn-core.h"
-#include "net/psl.h"
 
 #include <errno.h>
 #include <stdio.h>
@@ -224,117 +223,6 @@ webauthn_ends_with(
 	text_length = strlen(text);
 	suffix_length = strlen(suffix);
 	return text_length >= suffix_length && memcmp(text + text_length - suffix_length, suffix, suffix_length) == 0;
-}
-
-/* Tells whether a host is a domain. */
-int
-webauthn_host_is_domain(
-	const char *host)
-{
-	const char *last;
-	size_t index;
-	int numeric;
-
-	/* Some text of the characters of a host. */
-	if (host[0] == '\0' || host[0] == '.' || host[strlen(host) - 1U] == '.')
-		return 0;
-	for (index = 0; host[index] != '\0'; index++) {
-		if (!((host[index] >= 'a' && host[index] <= 'z') || (host[index] >= '0' && host[index] <= '9') || host[index] == '-' ||
-		    host[index] == '.' || host[index] == '_'))
-			return 0;
-		if (host[index] == '.' && host[index + 1U] == '.')
-			return 0;
-	}
-
-	/* A last label of digits only makes an IPv4 address (the URL standard's "ends in a number"). */
-	last = strrchr(host, '.');
-	last = last == NULL ? host : last + 1;
-	numeric = 1;
-	for (index = 0; last[index] != '\0'; index++) {
-		if (last[index] < '0' || last[index] > '9')
-			numeric = 0;
-	}
-	return !numeric;
-}
-
-/* The registrable domain of a host. */
-const char *
-webauthn_registrable_domain(
-	const char *host)
-{
-	size_t public_labels;
-	size_t labels;
-	size_t index;
-	const char *cursor;
-
-	/* The labels of the host, and how many of them the public suffix and one more make. */
-	public_labels = net_psl_suffix_labels(host);
-	if (public_labels == 0)
-		return NULL;
-	labels = 1;
-	for (index = 0; host[index] != '\0'; index++) {
-		if (host[index] == '.')
-			labels++;
-	}
-	if (labels <= public_labels)
-		return NULL;
-
-	/* The place where the last public_labels + 1 labels start. */
-	cursor = host;
-	for (index = labels - (public_labels + 1U); index > 0; index--)
-		cursor = strchr(cursor, '.') + 1;
-	return cursor;
-}
-
-/* Tells whether an appid is allowed for a page. */
-int
-webauthn_appid_allowed(
-	const char *appid,
-	const char *origin_host,
-	const char *rp_id)
-{
-	static const char prefix[] = "https://";
-	const char *host;
-	const char *end;
-	const char *own;
-	const char *other;
-	char name[256];
-	size_t length;
-
-	/* An https URL of a host with a port or a path. */
-	if (strncmp(appid, prefix, sizeof(prefix) - 1U) != 0)
-		return 0;
-	if (strcmp(appid, "https://www.gstatic.com/securitykey/origins.json") == 0 && strcmp(rp_id, "google.com") == 0)
-		return 1;
-	host = appid + sizeof(prefix) - 1U;
-	end = host;
-	while (*end != '\0' && *end != '/' && *end != ':' && *end != '?' && *end != '#')
-		end++;
-	length = (size_t)(end - host);
-	if (length == 0 || length >= sizeof(name))
-		return 0;
-	memcpy(name, host, length);
-	name[length] = '\0';
-	if (!webauthn_host_is_domain(name) || !webauthn_host_is_domain(origin_host))
-		return 0;
-
-	/* The page's own host, or the same registrable domain as the page. */
-	if (strcmp(name, origin_host) == 0)
-		return 1;
-	own = webauthn_registrable_domain(origin_host);
-	other = webauthn_registrable_domain(name);
-	return own != NULL && other != NULL && strcmp(own, other) == 0;
-}
-
-/* Tells whether a relying party's ID is usable by a host. */
-int
-webauthn_rp_id_valid(
-	const char *rp_id,
-	const char *host)
-{
-	if (!webauthn_host_is_domain(host) || !webauthn_host_is_domain(rp_id))
-		return 0;
-	return net_psl_registrable_suffix(rp_id, host);
 }
 
 /* Tells whether a scheme and a host make a secure context. */

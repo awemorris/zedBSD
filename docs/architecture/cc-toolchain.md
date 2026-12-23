@@ -32,7 +32,12 @@ One package builds nine programs, all installed in `/usr/bin`.
 The `c17` program is the POSIX utility of that name; the others for later and
 earlier revisions are conveniences with the same shape. The six driver
 programs differ only in their `main`, which names the defaults to apply
-(`driver/ccd_c89.c` and its siblings).
+(`driver/ccd_c89.c` and its siblings). An argument `@file` of a driver
+program, and of `cpp` and `ar`, is replaced by the arguments written in the
+file, by the rules of GCC's response files; `as` and `ld` take no such
+arguments. When the file cannot be opened the argument stays an operand, and an
+operand that names no file is an error even in a command that would not use it
+(`cc -c @missing`), so that a build notices a response file that was not made.
 
 `cc` does not start `cpp`, `as` or `ld`. It calls their code as libraries in
 its own process, and the text and the objects it passes between the stages
@@ -49,6 +54,18 @@ The separate `cpp`, `as` and `ld` are thin `main` functions over the same
 code, so that the preprocessor, the assembler and the linker can be used and
 tested by themselves, and so that a build system that expects them finds
 them.
+
+`cc -v` writes the link as a command line of `ld`. The driver builds that line
+together with the options and the inputs it hands to the linker, word by word,
+so the line is the link that is done: the words of `-Wl,` and `-Xlinker` stand
+in it where they stood among the operands, and `ld` makes the same output from
+it. The driver looks up `-l` names itself, so it asks the linker's code, at each
+`-l`, whether the words before it (`-Bstatic`, `-Bdynamic`, `--push-state`,
+`--pop-state`) leave only an archive. Those words are about the libraries of
+the command: when `-Bstatic` is still in force after the last operand, the
+driver puts a `-Bdynamic` of its own in the link before the OpenMP runtime and
+the default libraries. Only an object that was compiled in the same command has
+no file to name; it is written `<memory:name>`.
 
 ## Structure
 
@@ -67,7 +84,7 @@ them.
 
 | Directory | Responsibility |
 | --- | --- |
-| `lib/` | Shared by every part: memory and string buffers, diagnostics with source positions, file access, multi-precision integers and the software floating-point formats used to fold constants, the table of targets (`zc_target.c`), the ELF definitions, and the object model that the assembler writes and the linker reads (sections, symbols, relocations) with its ELF reader and writer. |
+| `lib/` | Shared by every part: memory and string buffers, diagnostics with source positions, file access, the response files of a command line (`@file` arguments, `zc_args.c`, which uses nothing else of the library so that the `ar` command builds it too), multi-precision integers and the software floating-point formats used to fold constants, the table of targets (`zc_target.c`), the ELF definitions, and the object model that the assembler writes and the linker reads (sections, symbols, relocations) with its ELF reader and writer. |
 | `cpp/` | The preprocessor: translation phases 1 to 4 of the C standard (lexing, directives, macro expansion, `#if` expressions). The front end pulls one preprocessed token at a time; `cc -E` and `cpp` write the same tokens as text. |
 | `fe/` | The front end: tokens, types and their layout, scopes, the syntax tree, type checking, constant expressions, initializers and the translation of each function to IR. It reads the sizes and alignments of the types from the target table, and it reports extensions and warnings. |
 | `ir/` | The intermediate representation, its verifier, a text form, an interpreter and the optimization passes. It does not depend on the target, except for the properties the target table gives. |
@@ -184,14 +201,18 @@ dynamic symbol table, and it records the object as a needed library; a shared
 object that stands after `--as-needed` is recorded only when an object of the
 link refers to one of its names with a reference that is not weak. The order
 of the objects and of the libraries does not matter for that decision, which
-is taken when every input has been read. Symbol
+is taken when every input has been read. `-Bstatic` and `-Bdynamic` say
+whether the libraries after them may be shared objects, and `--push-state` and
+`--pop-state` keep and bring back this choice with the ones of `--as-needed`
+and `--whole-archive`; `-static` is about the whole output. Symbol
 resolution prefers strong definitions over weak ones over common symbols,
 keeps one copy of a section group, and gives an undefined weak symbol the
 value zero (when the output is dynamic and a shared object is among the
 inputs, it leaves the name to the loader as a weak import, which is zero when
-no loaded object defines it). An import has the binding of the references to
-it, not of the definition in the shared object: weak when every reference is
-weak, global otherwise. A name without a definition is an error in an executable; a
+no loaded object defines it; a weak name of hidden, internal or protected
+visibility is always zero in an executable or a shared object). An import has
+the binding of the references to it, not of the definition in the shared
+object: weak when every reference is weak, global otherwise. A name without a definition is an error in an executable; a
 shared object may leave it to the run-time loader, unless `--no-undefined`
 (or `-z defs`) asks for every definition.
 
@@ -366,6 +387,9 @@ written for GCC and clang often use:
   whose magnitude fits 64 bits (before C23 every enumerator has to fit `int`),
   and a `case` label is converted to the type of the controlling expression,
   with a warning when no 64-bit type holds it;
+- `__real__` and `__imag__`, the imaginary constants (`2.0i`), and `~` on a
+  complex number, which gives its conjugate. There are no complex integer
+  types;
 - `__attribute__` with the attributes the system headers use, some of which
   change the code (`packed`, `aligned`, `weak`, `visibility`, `section`,
   `used`, `noreturn`, `alias`, `constructor`, `destructor`, and on i386
@@ -380,7 +404,14 @@ written for GCC and clang often use:
   that have the rule and a warning on the others, where it changes nothing;
   `gnu_inline` is an error only on a function that is not `static`, and `target`
   only with a word that takes the floating-point registers away from the one
-  function (`general-regs-only`, `no-sse`, `+nofp`). Any other
+  function (`general-regs-only`, `no-sse`, `+nofp`) and that no later word
+  takes back. `#pragma GCC target`, `push_options`, `pop_options` and
+  `reset_options` go from the preprocessor to the front end, which reads their
+  words with the same function and refuses the definition of a function under
+  such a word. Both are judged for a `static` function when the unit is
+  complete, and only when something reaches it (`mark_reached` in `fe_main.c`
+  follows the references of the function bodies), so a header may hold such
+  functions for units that do not call them. Any other
   name gives a warning and is skipped. `__attribute__((fallthrough));` and
   `__attribute__((assume(e)));` are statements in every edition (`e` is checked
   and never evaluated), and other attributes may follow a label or stand alone
@@ -445,13 +476,28 @@ written for GCC and clang often use:
   value of another pointer type or an integer mixed with a pointer with a
   warning, and take any scalar as the weak argument (one that is not an integer
   constant selects the strong exchange). Every operation calls the library for
-  an object no instruction accesses: a size other than 1, 2, 4 and 8 bytes, or
-  a structure, union or array less aligned than its size. An undeclared
+  an object no instruction accesses: a size other than 1, 2, 4 and 8 bytes, a
+  structure, union, array or complex object less aligned than its size, or a
+  type that a typedef's `aligned` attribute lowers below its natural
+  alignment. The `__sync_*` operations are the exception: they are instructions
+  whatever the alignment, as in GCC and clang, since code of both kinds on one
+  object would not exclude each other. One function,
+  `fe_type_atomic_is_inline`, decides this for the other
+  operations, for the operators on `_Atomic` objects and for
+  `__atomic_always_lock_free` and `__atomic_is_lock_free`, which look at the
+  type of their pointer (a null pointer asks about the size alone). Under every name
+  a compare-exchange reads and writes an expected value that is volatile, or
+  less aligned than the object, through a temporary, and writes it back only
+  when the exchange fails. The GNU fetch
+  operations and the `__sync_*` operations without a size in the name refuse a
+  `_BitInt` that does not fill its bytes. An undeclared
   `__sync_` name that is none of them is an ordinary function;
 - the builtins that the library headers use for `<stdatomic.h>`,
   `<complex.h>` and `<stddef.h>`: the `__zcc_atomic_*` operations (load, store, exchange,
   compare-exchange, the fetch operations, the fences and the lock-free
-  query), `__zcc_complex` and `__zcc_unreachable`. These names belong to this
+  query; an add or a subtract on a `_BitInt` that does not fill its bytes, and
+  every fetch operation on a 128-bit integer, is a compare-exchange loop, so
+  that the value wraps at the width of the type), `__zcc_complex` and `__zcc_unreachable`. These names belong to this
   compiler and are for those headers, not for programs.
 
 Each use is an extension only in the revisions whose standard does not have
@@ -498,7 +544,7 @@ the arithmetic helpers and of `memcpy` and `memset` are fixed per target, in
 | `__atomic_load`, `__atomic_store`, `__atomic_compare_exchange` and the other generic atomic functions | An atomic object that no instruction of the target can access in one operation (the size or the CPU level does not allow it). | The C library |
 | `__tls_get_addr` | A general-dynamic thread-local access. | The run-time loader |
 | `__addtf3`, `__multf3`, `__fixtfdi` and the rest of the binary128 helpers | `long double` arithmetic, comparison and conversion on arm64 and riscv64. | `libzedbsd-compiler-rt.a` (static link) or `libc.so` (dynamic link) |
-| `__divdi3`, `__muldi3`, `__addsf3`, `__fixdfsi` and their kin | 64-bit integer operations of the 32-bit targets, and floating point where the CPU has none (soft float). | `libzedbsd-compiler-rt.a` |
+| `__divdi3`, `__muldi3`, `__addsf3`, `__fixdfsi` and their kin | 64-bit integer operations of the 32-bit targets, and floating point where the CPU has none (soft float). The C library has the ten functions of 64-bit multiplication, division, remainder and shift as well (`src/libc/int64.c`), and they give the same values, also for a division by zero. | `libzedbsd-compiler-rt.a` |
 | `__divti3`, `__udivti3`, `__modti3`, `__umodti3`, `__floattidf`, `__fixdfti` and the other conversions of 128-bit integers | Division, remainder and floating conversions of `__int128` on the 64-bit targets. | `libzedbsd-builtins.a` |
 
 Otherwise x86_64 code calls no arithmetic helper: integer division of up to
@@ -589,6 +635,11 @@ for the points that concern a user of the compiler.
 - There is one level of optimization, and the options that name more
   (`-O2`, `-O3`, `-Os`) select that level. `-fopenmp` has no effect on the
   code, and the OpenMP directives are not translated.
+- There is no link-time optimization. `-flto` gives a warning and ordinary
+  objects, which link as they are: a program that asks for it can be built,
+  while a build system that tries the option (CMake reads the text of the
+  warning, others add `-Werror` or test with it) is told that it is not there.
+  `-fno-lto` is accepted silently.
 - The words that begin with `-f` or `-W` and are not options of `cc` are
   accepted without being checked, so that a misspelled one is not reported.
 - `-march=`, `-mcpu=` and `-mtune=` do not change the code of the 64-bit

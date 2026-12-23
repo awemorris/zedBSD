@@ -122,6 +122,8 @@ static void box_marker(struct layout_box *box, int number);
 static void box_list_end_take(struct layout_tree *tree, const struct dom_element *element, struct layout_box *box, int depth);
 static void box_list_end_give(struct layout_tree *tree, const struct dom_element *element, const struct layout_box *box, int depth);
 static struct layout_box *box_marker_target(struct layout_box *item);
+static void box_marker_drop(struct layout_box *box);
+static void box_marker_changed(struct layout_box *target, struct layout_box *top);
 static void box_relative_offset(const struct layout_box *box, layout_unit *dx, layout_unit *dy);
 static void box_relative_within(const struct layout_box *box, const struct layout_box *containing, layout_unit *dx, layout_unit *dy);
 static void box_inline_relative(struct layout_box *block);
@@ -2617,6 +2619,9 @@ box_build_element(
 			box_counters_apply(tree, element, box->style, depth);
 			box_list_end_give(tree, element, box, depth);
 			box_counters_leave(tree, depth);
+
+			/* The marker it carried is that of the list item it was in, which may have none now, or give it to another block. */
+			box_marker_drop(box);
 			box_append(parent, box);
 			return 0;
 		}
@@ -4562,36 +4567,29 @@ box_build_child(
 	uint16_t saved[8];
 	size_t saved_length;
 	int64_t started;
-	int taken;
 	int error;
 
 	/* Elements build their own boxes; list items number themselves. */
-	saved_length = 0;
 	if (child->type == DOM_ELEMENT) {
 		error = box_build_element(tree, css, (struct dom_element *)child, style, box, depth);
 		if (error != 0)
 			return error;
 		if (box->last_child != NULL && box->last_child->node == child && box->last_child->style->display == CSS_DISPLAY_LIST_ITEM) {
-			taken = box->last_child->born != tree->serial;
-			target = box->last_child;
-			if (taken) {
-				target = box_marker_target(box->last_child);
-				saved_length = target->marker_length;
-				memcpy(saved, target->marker, sizeof(saved));
-			}
+			target = box_marker_target(box->last_child);
+			saved_length = target->marker_length;
+			memcpy(saved, target->marker, sizeof(saved));
 			box_marker(box->last_child, tree->list_value);
 
 			/*
-			 * A list item taken from the previous tree whose marker is another one is laid out again, with what is
-			 * between it and the box of the marker, and has the fonts of its new marker picked (box_fonts_prepare).
+			 * A box taken from the previous tree (with the list item, or alone) whose marker is another one is laid out
+			 * again, with what is between it and the item, and has the fonts of its new marker picked: box_fonts_prepare
+			 * reaches the children of an item the build made, and further down only when told.
 			 */
-			if (taken && (saved_length != target->marker_length || memcmp(saved, target->marker, sizeof(saved)) != 0)) {
-				tree->marker_taken = 1;
-				for (; target != NULL; target = target->parent) {
-					target->reuse_recorded = 0;
-					if (target == box->last_child)
-						break;
-				}
+			if (target->born != tree->serial &&
+			    (saved_length != target->marker_length || memcmp(saved, target->marker, sizeof(saved)) != 0)) {
+				if (box->last_child->born != tree->serial || target->parent != box->last_child)
+					tree->marker_taken = 1;
+				box_marker_changed(target, box->last_child);
 			}
 		}
 		return 0;
@@ -6756,6 +6754,45 @@ box_marker_target(
 	if (!box->children_inline)
 		box = item;
 	return box;
+}
+
+/*
+ * Takes away the marker a box taken from the previous tree carries for a list item that was above it: the item the box
+ * goes under gives it one again when it still holds its first line.
+ */
+static void
+box_marker_drop(
+	struct layout_box *box)
+{
+	struct layout_box *target;
+
+	/* A list item's marker is its own, wherever it is in the item. */
+	if (box->style->display == CSS_DISPLAY_LIST_ITEM)
+		return;
+	target = box_marker_target(box);
+	if (target->marker_length == 0)
+		return;
+
+	/* The marker, and the layouts it was in. */
+	target->marker_length = 0;
+	box_marker_changed(target, box);
+}
+
+/* Has the box whose marker changed laid out and measured again, with the boxes above it up to top. */
+static void
+box_marker_changed(
+	struct layout_box *target,
+	struct layout_box *top)
+{
+	struct layout_box *box;
+
+	/* What was kept of each. */
+	for (box = target; box != NULL; box = box->parent) {
+		box->reuse_recorded = 0;
+		layout_forget_widths(box);
+		if (box == top)
+			break;
+	}
 }
 
 /* Gives a list item its marker: a bullet, or its number (with its sign) and a period. */

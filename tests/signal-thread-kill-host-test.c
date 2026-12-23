@@ -92,6 +92,7 @@ UNUSED_STUB(hal_task_signal_discard);
 UNUSED_STUB(hal_task_signal_enter);
 UNUSED_STUB(kern_freeze_user_return);
 UNUSED_STUB(kern_logf);
+UNUSED_STUB(kern_thread_sleep_signal_locked);
 UNUSED_STUB(process0);
 UNUSED_STUB(process_find_next_ref);
 UNUSED_STUB(process_release);
