@@ -121,6 +121,7 @@ static int module_fetch_blob(struct page_modules *m, const char *url, struct net
 static int module_fetch_ahead(struct page_modules *m, const char *url, const char *origin, int credentials, int own, struct net_response *response);
 static int module_preload_wait(struct page_modules *m, struct page_prefetched *preload, struct net_response *response);
 static int module_refused(struct page_modules *m, const char *url, const char *origin);
+static int module_json_policy(struct page_modules *m, const char *url, const char *reached);
 static int module_redirect_check(struct page_modules *m, const char *url, int json, const struct net_response *response);
 static int module_left_readable(struct page_modules *m, const char *origin, const char *final_url, int origin_changes, int json, const char *headers, size_t length, int credentials);
 static int module_response_at(const char *url, const struct net_response *response, int *same);
@@ -1461,7 +1462,7 @@ module_url_string(
 	return text;
 }
 
-/* Fetches the text of a JSON module: a same-origin response with a JSON type. */
+/* Fetches the text of a JSON module: a response with a JSON type that connect-src allows and the page may read. */
 static int
 module_fetch_json(
 	void *context,
@@ -1470,13 +1471,36 @@ module_fetch_json(
 {
 	struct net_response response;
 	struct page_modules *m;
+	struct bind_window *window;
+	struct wb_buffer rules;
 	const unsigned char *bytes;
 	size_t length;
+	int reached;
 	int status;
 
-	/* A successful response of a JSON type, read as a module is. */
+	/* A JSON module is a fetch that connect-src governs: its URL is asked first, and its redirects as they come. */
 	m = context;
-	status = module_fetch_response(m, url, NULL, &response);
+	status = module_json_policy(m, url, NULL);
+	if (status != 0)
+		return status;
+	window = modules_window(m);
+	wb_buffer_init(&rules);
+	if (window != NULL)
+		status = bind_csp_hop_rules(window, BIND_CSP_CONNECT, &rules);
+
+	/* A successful response of a JSON type, read as a module is. */
+	if (status == 0)
+		status = module_fetch_response(m, url, wb_buffer_string(&rules), &response);
+	wb_buffer_release(&rules);
+
+	/* A redirect is told of where it reached, and refused when a policy that enforces does not allow it. */
+	reached = 0;
+	if ((status == 0 || status == EPERM) && net_loader_takes(url) && response.url.length != 0)
+		reached = module_json_policy(m, url, wb_buffer_string(&response.url));
+	if (status == EPERM || reached != 0) {
+		net_response_release(&response);
+		return reached != 0 ? reached : EINVAL;
+	}
 	if (status != 0)
 		return status;
 	status = module_redirect_check(m, url, 1, &response);
@@ -1758,6 +1782,63 @@ module_refused(
 		bind_console(modules_window(m), BIND_CONSOLE_ERROR, wb_buffer_string(&message));
 	wb_buffer_release(&message);
 	return EACCES;
+}
+
+/*
+ * Asks connect-src of a JSON module's URL, or, with reached not NULL, of the
+ * URL its redirects reached; a violation is told, and EINVAL returned when a
+ * policy that enforces refuses it.  Returns 0, EINVAL, or an errno value.
+ */
+static int
+module_json_policy(
+	struct page_modules *m,
+	const char *url,
+	const char *reached)
+{
+	struct bind_csp_request request;
+	struct bind_window *window;
+	struct wb_buffer from_path;
+	int allowed;
+	int differs;
+	int status;
+
+	/* A window under no policy lets every module load; only a URL other than the one asked for is a redirect's. */
+	window = modules_window(m);
+	if (window == NULL || window->csp_count == 0)
+		return 0;
+	if (reached != NULL) {
+		differs = strcmp(url, reached);
+		if (differs == 0)
+			return 0;
+	}
+
+	/* A local file's path is named by its file: URL, as for a script. */
+	wb_buffer_init(&from_path);
+	memset(&request, 0, sizeof(request));
+	request.kind = BIND_CSP_CONNECT;
+	request.url = url;
+	status = 0;
+	if (wb_os_path_is_absolute(url)) {
+		status = net_url_from_file_path(url, &from_path);
+		if (status == 0)
+			request.url = wb_buffer_string(&from_path);
+	}
+
+	/* After a redirect the URL reached is judged, and an event shows the one asked for. */
+	if (reached != NULL) {
+		request.url = reached;
+		request.asked = url;
+		request.redirected = 1;
+	}
+	allowed = 1;
+	if (status == 0)
+		status = bind_csp_check(window, &request, &allowed, NULL);
+	wb_buffer_release(&from_path);
+	if (status != 0)
+		return status;
+	if (!allowed)
+		return EINVAL;
+	return 0;
 }
 
 /*
@@ -2315,12 +2396,12 @@ module_ahead_run(
 
 /*
  * Puts a module into the table and starts its fetch, unless the graph or the table has it (*made is the table's entry,
- * NULL for none), the page cannot fetch it through its loader, or a policy that has not let its root in could refuse it
- * (that is judged, and reported, once, when the graph loads it).  What the view fetched ahead is read where it is, and a
- * preload of the view on its way is waited for by the page's own graph (not a frame's).  A root whose fetch by the view
- * has not come while the page's document is parsed is left until it comes (or the end of the parse); one the view does not
- * fetch is fetched at once.  A request that cannot be made leaves
- * the module to the graph.
+ * NULL for none), the page cannot fetch it through its loader, a policy that has not let its root in could refuse it, or
+ * it is a JSON module and the window has a policy (each is judged, and reported, once, when the graph loads it).  What the
+ * view fetched ahead is read where it is, and a preload of the view on its way is waited for by the page's own graph (not
+ * a frame's).  A root whose fetch by the view has not come while the page's document is parsed is left until it comes (or
+ * the end of the parse); one the view does not fetch is fetched at once.  A request that cannot be made leaves the module
+ * to the graph.
  */
 static int
 module_ahead_start(
@@ -2356,7 +2437,7 @@ module_ahead_start(
 	if (!module_ahead_ready(m) || !net_loader_takes(url))
 		return 0;
 	window = modules_window(m);
-	if (window != NULL && window->csp_count != 0 && !trusted && !root)
+	if (window != NULL && window->csp_count != 0 && (json || (!trusted && !root)))
 		return 0;
 	credentials = module_root_credentials(m, url);
 	cors = credentials ? PAGE_CORS_CREDENTIALS : PAGE_CORS_ANONYMOUS;
