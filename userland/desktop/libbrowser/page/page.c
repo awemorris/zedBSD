@@ -2801,6 +2801,7 @@ struct page_transition_plan {
 	struct page_transition_entry *entries;
 	int script_mask;
 	double script_span[CSS_MOTION_SCRIPTS];
+	int flow;
 };
 
 /*
@@ -3194,6 +3195,14 @@ page_transition_entry_compare(
 	return strcmp(((const struct page_transition_entry *)one)->name, ((const struct page_transition_entry *)other)->name);
 }
 
+/* The flow of a style that the flow-relative names of its transitions name sides by (its writing mode, direction and sideways). */
+static int
+page_transition_flow(
+	const struct css_style *style)
+{
+	return (style->writing_mode * 2 + style->direction) * 3 + style->writing_sideways;
+}
+
 /* Reads the four lists of a style into a plan: the properties with a duration and a delay that make a positive time.  Gives ENOMEM when it cannot keep them. */
 static int
 page_transition_read(
@@ -3205,6 +3214,8 @@ page_transition_read(
 	char durations[PAGE_TRANSITION_ITEMS][PAGE_TRANSITION_NAME];
 	char delays[PAGE_TRANSITION_ITEMS][PAGE_TRANSITION_NAME];
 	char behaviors[PAGE_TRANSITION_ITEMS][PAGE_TRANSITION_NAME];
+	char physical[CSS_TRANSITION_PHYSICAL][CSS_TRANSITION_NAME];
+	const char *names[CSS_TRANSITION_PHYSICAL];
 	struct page_transition_build build;
 	size_t property_count;
 	size_t duration_count;
@@ -3214,6 +3225,9 @@ page_transition_read(
 	size_t index;
 	int discrete;
 	int script;
+	int name_count;
+	int name;
+	int named;
 	double duration;
 	double delay;
 
@@ -3232,9 +3246,20 @@ page_transition_read(
 		duration = duration_count == 0U ? 0.0 : page_transition_time(durations[index % duration_count], 0.0);
 		delay = delay_count == 0U ? 0.0 : page_transition_time(delays[index % delay_count], 0.0);
 
+		/* The properties the item stands for (an alias and a flow-relative name stand for physical ones). */
+		names[0] = style->transition_property == NULL ? "all" : properties[index];
+		name_count = css_transition_physical(style, names[0], physical);
+		for (name = 0; name < name_count; name++)
+			names[name] = physical[name];
+		if (name_count == 0)
+			name_count = 1;
+
 		/* The properties the prelude moves: the last item that names one decides (one of no time takes it out). */
 		for (script = 0; script < CSS_MOTION_SCRIPTS; script++) {
-			if (style->transition_property != NULL && !page_transition_names(properties[index], page_script_names[script]))
+			named = style->transition_property == NULL;
+			for (name = 0; name < name_count && !named; name++)
+				named = page_transition_names(names[name], page_script_names[script]);
+			if (!named)
 				continue;
 			if (css_motion_channel(page_script_names[script]) >= 0)
 				continue;
@@ -3248,7 +3273,8 @@ page_transition_read(
 		if (duration_count == 0U)
 			continue;
 		discrete = behavior_count != 0U && strcmp(behaviors[index % behavior_count], "allow-discrete") == 0;
-		page_transition_expand(&build, style->transition_property == NULL ? "all" : properties[index], delay, duration, discrete);
+		for (name = 0; name < name_count; name++)
+			page_transition_expand(&build, names[name], delay, duration, discrete);
 	}
 	if (build.error != 0 || build.count == 0U) {
 		free(build.entries);
@@ -3265,6 +3291,7 @@ page_transition_read(
 	plan->durations = style->transition_duration;
 	plan->delays = style->transition_delay;
 	plan->behaviors = style->transition_behavior;
+	plan->flow = page_transition_flow(style);
 	plan->used = 1;
 	return 0;
 }
@@ -3306,7 +3333,7 @@ page_transition_plan(
 			continue;
 		}
 		if (plan->properties == style->transition_property && plan->durations == style->transition_duration &&
-		    plan->delays == style->transition_delay && plan->behaviors == style->transition_behavior) {
+		    plan->delays == style->transition_delay && plan->behaviors == style->transition_behavior && plan->flow == page_transition_flow(style)) {
 			*found = plan;
 			return 0;
 		}

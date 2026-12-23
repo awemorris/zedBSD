@@ -2106,6 +2106,11 @@ void css_motions_layout_begin(struct css_motions *motions);
 void css_motions_layout_retry(struct css_motions *motions);
 /* The channel of a property's name the table moves (transform, translate, scale, opacity or a length); -1 for any other. */
 int css_motion_channel(const char *name);
+/* The most physical longhands css_transition_physical gives for an item (border-inline: the width, style and color of two sides), and the room of each name. */
+#define CSS_TRANSITION_PHYSICAL 6
+#define CSS_TRANSITION_NAME 40
+/* The properties an item of transition-property stands for in a style's flow: an alias its standard name, a flow-relative one the physical longhands; 0 for an item that names itself. */
+int css_transition_physical(const struct css_style *style, const char *item, char names[CSS_TRANSITION_PHYSICAL][CSS_TRANSITION_NAME]);
 /* What the last computation of an element's style found of a channel's value from the cascade: 1 changed, 0 the same, -1 not known. */
 int css_motions_moved(const struct css_motions *motions, const struct dom_element *element, int channel);
 /* Whether a transition runs on a channel of an element (the styles show its value in place of the cascade's). */

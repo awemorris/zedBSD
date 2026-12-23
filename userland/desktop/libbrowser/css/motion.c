@@ -2238,6 +2238,8 @@ motion_items(
 	char durations[MOTION_ITEMS][MOTION_TEXT];
 	char delays[MOTION_ITEMS][MOTION_TEXT];
 	char timings[MOTION_ITEMS][MOTION_TEXT];
+	char physical[MOTION_ITEMS][CSS_TRANSITION_PHYSICAL][CSS_TRANSITION_NAME];
+	int physical_count[MOTION_ITEMS];
 	int property_count;
 	int duration_count;
 	int delay_count;
@@ -2245,6 +2247,7 @@ motion_items(
 	int match;
 	int channel;
 	int index;
+	int name;
 
 	memset(items, 0, MOTION_CHANNELS_ALL * sizeof(*items));
 	if (style->transition_duration == NULL && style->transition_delay == NULL)
@@ -2255,14 +2258,20 @@ motion_items(
 	duration_count = motion_split(style->transition_duration, durations);
 	delay_count = motion_split(style->transition_delay, delays);
 	timing_count = motion_split(style->transition_timing, timings);
+	for (index = 0; index < property_count; index++)
+		physical_count[index] = css_transition_physical(style, properties[index], physical[index]);
 	for (channel = 0; channel < MOTION_CHANNELS_ALL; channel++) {
 		match = -1;
 		if (style->transition_property == NULL) {
 			match = 0;
 		} else {
 			for (index = 0; index < property_count; index++) {
-				if (motion_item_names(properties[index], channel))
+				if (physical_count[index] == 0 && motion_item_names(properties[index], channel))
 					match = index;
+				for (name = 0; name < physical_count[index]; name++) {
+					if (motion_item_names(physical[index][name], channel))
+						match = index;
+				}
 			}
 		}
 		if (match < 0)
@@ -3364,6 +3373,167 @@ css_motions_layout_retry(
 	for (index = 0; index < count; index++)
 		motion_remove_slot(motions, motion_find_slot(motions, found[index]));
 	free(found);
+}
+
+/*
+ * The physical side a flow-relative one is in a style: the block start is the top, the left (vertical-lr) or the right
+ * (vertical-rl); the inline start is the left or the top, the right or the bottom for rtl (sideways-lr turns it); an end is the
+ * side across from its start.
+ */
+static int
+motion_flow_side(
+	const struct css_style *style,
+	int block,
+	int end)
+{
+	int vertical;
+	int side;
+
+	vertical = style->writing_mode != CSS_WRITING_HORIZONTAL_TB;
+	if (block) {
+		side = CSS_TOP;
+		if (style->writing_mode == CSS_WRITING_VERTICAL_LR)
+			side = CSS_LEFT;
+		if (style->writing_mode == CSS_WRITING_VERTICAL_RL)
+			side = CSS_RIGHT;
+	} else {
+		side = vertical ? CSS_TOP : CSS_LEFT;
+		if ((style->direction == CSS_DIRECTION_RTL) != (vertical && style->writing_sideways == 1))
+			side = vertical ? CSS_BOTTOM : CSS_RIGHT;
+	}
+	return end ? (side + 2) % 4 : side;
+}
+
+/*
+ * Writes the properties an item of transition-property stands for in a style's flow, as other browsers start a transition by them:
+ * an alias (-webkit-transform, grid-row-gap) its standard name, and a flow-relative longhand or shorthand (margin-inline-start,
+ * border-inline, inline-size, border-start-end-radius) the physical longhands of the sides it names.  Gives how many it wrote; 0
+ * for an item that names itself.
+ */
+int
+css_transition_physical(
+	const struct css_style *style,
+	const char *item,
+	char names[CSS_TRANSITION_PHYSICAL][CSS_TRANSITION_NAME])
+{
+	static const char *const sides[4] = { "top", "right", "bottom", "left" };
+	static const char *const corners[4] = { "top-left", "top-right", "bottom-right", "bottom-left" };
+	static const char *const families[4] = { "margin-", "padding-", "inset-", "border-" };
+	static const char *const parts[3] = { "-width", "-style", "-color" };
+	uint16_t units[CSS_TRANSITION_NAME];
+	const char *standard;
+	const char *rest;
+	size_t length;
+	size_t family;
+	int block_side;
+	int inline_side;
+	int vertical;
+	int block;
+	int first;
+	int last;
+	int part;
+	int parts_last;
+	int edge;
+	int side;
+	int count;
+
+	/* An alias. */
+	length = strlen(item);
+	if (length >= CSS_TRANSITION_NAME)
+		return 0;
+	for (count = 0; count < (int)length; count++)
+		units[count] = (uint16_t)(unsigned char)item[count];
+	standard = css_property_standard_name(units, length);
+	if (standard != NULL) {
+		snprintf(names[0], CSS_TRANSITION_NAME, "%s", standard);
+		return 1;
+	}
+
+	/* The sizes: the inline size is the width when the lines are horizontal. */
+	vertical = style->writing_mode != CSS_WRITING_HORIZONTAL_TB;
+	rest = item;
+	if (strncmp(rest, "min-", 4) == 0 || strncmp(rest, "max-", 4) == 0)
+		rest += 4;
+	if (strcmp(rest, "inline-size") == 0 || strcmp(rest, "block-size") == 0) {
+		snprintf(names[0], CSS_TRANSITION_NAME, "%.*s%s", (int)(rest - item), item, (rest[0] == 'i') != vertical ? "width" : "height");
+		return 1;
+	}
+
+	/* The corners: the block side's (the first word) and the inline side's, one of them top or bottom. */
+	if (strncmp(item, "border-", 7) == 0) {
+		rest = item + 7;
+		first = strncmp(rest, "end-", 4) == 0;
+		if (first || strncmp(rest, "start-", 6) == 0) {
+			rest += first ? 4 : 6;
+			last = strncmp(rest, "end-", 4) == 0;
+			if (!last && strncmp(rest, "start-", 6) != 0)
+				return 0;
+			rest += last ? 4 : 6;
+			if (strcmp(rest, "radius") != 0)
+				return 0;
+			block_side = motion_flow_side(style, 1, first);
+			inline_side = motion_flow_side(style, 0, last);
+			if (block_side == CSS_LEFT || block_side == CSS_RIGHT) {
+				side = block_side;
+				block_side = inline_side;
+				inline_side = side;
+			}
+			if (block_side == CSS_TOP)
+				side = inline_side == CSS_LEFT ? CSS_TOP_LEFT : CSS_TOP_RIGHT;
+			else
+				side = inline_side == CSS_LEFT ? CSS_BOTTOM_LEFT : CSS_BOTTOM_RIGHT;
+			snprintf(names[0], CSS_TRANSITION_NAME, "border-%s-radius", corners[side]);
+			return 1;
+		}
+	}
+
+	/* The sides of margin, padding, inset and the border: the axis, the edges (both when it names none), then the border's parts. */
+	for (family = 0; family < sizeof(families) / sizeof(families[0]); family++) {
+		if (strncmp(item, families[family], strlen(families[family])) == 0)
+			break;
+	}
+	if (family == sizeof(families) / sizeof(families[0]))
+		return 0;
+	rest = item + strlen(families[family]);
+	block = strncmp(rest, "block", 5) == 0;
+	if (!block && strncmp(rest, "inline", 6) != 0)
+		return 0;
+	rest += block ? 5 : 6;
+	first = 0;
+	last = 1;
+	if (strncmp(rest, "-start", 6) == 0) {
+		last = 0;
+		rest += 6;
+	} else if (strncmp(rest, "-end", 4) == 0) {
+		first = 1;
+		rest += 4;
+	}
+	part = 0;
+	parts_last = 0;
+	if (family == 3 && *rest == '\0') {
+		parts_last = 2;
+	} else if (family == 3) {
+		for (part = 0; part < 3 && strcmp(rest, parts[part]) != 0; part++)
+			continue;
+		if (part == 3)
+			return 0;
+		parts_last = part;
+	} else if (*rest != '\0') {
+		return 0;
+	}
+	count = 0;
+	for (; part <= parts_last; part++) {
+		for (edge = first; edge <= last; edge++) {
+			side = motion_flow_side(style, block, edge);
+			if (family == 3)
+				snprintf(names[count++], CSS_TRANSITION_NAME, "border-%s%s", sides[side], parts[part]);
+			else if (family == 2)
+				snprintf(names[count++], CSS_TRANSITION_NAME, "%s", sides[side]);
+			else
+				snprintf(names[count++], CSS_TRANSITION_NAME, "%s%s", families[family], sides[side]);
+		}
+	}
+	return count;
 }
 
 /*
