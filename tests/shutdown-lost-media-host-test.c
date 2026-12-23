@@ -29,6 +29,12 @@
  *   lost-and-failing a lost stick, and a volume that is there and fails
  *   failing          a volume that is there and fails
  *   closed           the file is closed later, and the forced unmount passes
+ *   lost-in-sync     the medium goes while its volume is being written out
+ *   lost-silent      a lost volume whose sync answers success
+ *   failing-drain    the writer's last drain fails once on a volume that is there
+ *   kept-dirty       a volume that is there keeps dirty pages: the kernel stops
+ *   disposed         the writer of a healthy volume is retired
+ *   disposed-lost    the writer of a lost volume is kept, a healthy one retired
  *
  * Build and run it with tests/shutdown-lost-media-host-test.sh.  The last
  * line of a scenario that passes is "NAME: PASS".
@@ -61,6 +67,8 @@
 #include <stdio.h>
 
 void abort(void);
+void _Exit(int);
+char *strstr(const char *, const char *);
 void *calloc(size_t, size_t);
 void free(void *);
 
@@ -109,6 +117,22 @@ static struct writeback_budget *charged[TEST_DISKS];
 static unsigned open_files;
 static int with_writer;
 
+/*
+ * The faults a scenario arms: the disk whose medium goes while its volume is
+ * being written out (-1 for none), the disk whose volume answers a sync with
+ * success although its medium is gone, how often the writer's drain fails,
+ * a drain that says it wrote and did not, and whether the kernel's stop for
+ * dirty pages left behind is the expected end.
+ */
+static int pull_in_sync = -1;
+static int silent_disk = -1;
+static unsigned drain_failures;
+static int drain_lies;
+static int fatal_expected;
+
+/* How often the kernel said in the log that a medium is gone. */
+static unsigned gone_logged;
+
 /* The path buffer the mount code borrows. */
 static char path_buffer[KERN_PATH_BUFFER_BYTES];
 
@@ -122,6 +146,13 @@ static void scenario_lost_root(void);
 static void scenario_lost_and_failing(void);
 static void scenario_failing(void);
 static void scenario_closed(void);
+static void scenario_lost_in_sync(void);
+static void scenario_lost_silent(void);
+static void scenario_failing_drain(void);
+static void scenario_kept_dirty(void);
+static void scenario_disposed(void);
+static void scenario_disposed_lost(void);
+static unsigned devices(void);
 static void setup(void);
 static void add(enum test_disk disk, const char *name);
 static void store(enum test_disk disk);
@@ -158,7 +189,13 @@ static const struct scenario scenarios[] = {
 	{ "lost-root", scenario_lost_root },
 	{ "lost-and-failing", scenario_lost_and_failing },
 	{ "failing", scenario_failing },
-	{ "closed", scenario_closed }
+	{ "closed", scenario_closed },
+	{ "lost-in-sync", scenario_lost_in_sync },
+	{ "lost-silent", scenario_lost_silent },
+	{ "failing-drain", scenario_failing_drain },
+	{ "kept-dirty", scenario_kept_dirty },
+	{ "disposed", scenario_disposed },
+	{ "disposed-lost", scenario_disposed_lost }
 };
 
 /* The kernel's own test of a medium. */
@@ -324,6 +361,96 @@ scenario_closed(void)
 	CHECK(shut_down() == 1);
 }
 
+/* A medium that goes during the last sync does not hold the machine. */
+static void
+scenario_lost_in_sync(void)
+{
+	add(TEST_STICK, "stick");
+	pull_in_sync = TEST_STICK;
+	CHECK(system_shutdown_prepare() == 0);
+}
+
+/* A volume that answers success for a lost medium is still named in the log. */
+static void
+scenario_lost_silent(void)
+{
+	add(TEST_STICK, "stick");
+	silent_disk = TEST_STICK;
+	pull(TEST_STICK);
+
+	/* The ordinary sync says nothing about the medium. */
+	CHECK(mount_sync_all() == 0);
+	CHECK(gone_logged == 0);
+
+	/* The last one does. */
+	CHECK(system_shutdown_prepare() == 0);
+	CHECK(gone_logged != 0);
+}
+
+/* A drain that fails once on a volume that is there is retried, and writes it. */
+static void
+scenario_failing_drain(void)
+{
+	with_writer = 1;
+	add(TEST_OTHER, "other");
+	store(TEST_OTHER);
+	drain_failures = 1;
+	CHECK(system_shutdown_prepare() == EIO);
+	CHECK(system_shutdown_prepare() == 0);
+	CHECK(dirty[TEST_OTHER] == 0);
+}
+
+/* Dirty pages left on a volume that is there stop the shutdown dead. */
+static void
+scenario_kept_dirty(void)
+{
+	with_writer = 1;
+	add(TEST_OTHER, "other");
+	store(TEST_OTHER);
+	drain_lies = 1;
+	fatal_expected = 1;
+	(void)system_shutdown_prepare();
+	CHECK(!"a volume that is there kept dirty pages and nothing stopped the shutdown");
+}
+
+/* The writer of a healthy volume gives its budget back. */
+static void
+scenario_disposed(void)
+{
+	with_writer = 1;
+	add(TEST_OTHER, "other");
+	store(TEST_OTHER);
+	CHECK(devices() == 1);
+	CHECK(system_shutdown_prepare() == 0);
+	CHECK(devices() == 0);
+}
+
+/* Only the writer of the lost medium keeps its budget. */
+static void
+scenario_disposed_lost(void)
+{
+	with_writer = 1;
+	add(TEST_OTHER, "other");
+	add(TEST_STICK, "stick");
+	store(TEST_OTHER);
+	store(TEST_STICK);
+	pull(TEST_STICK);
+	CHECK(devices() == 2);
+	CHECK(system_shutdown_prepare() == 0);
+	CHECK(devices() == 1);
+	CHECK(dirty[TEST_OTHER] == 0);
+}
+
+/* The devices the writer's budgets are charged to now. */
+static unsigned
+devices(void)
+{
+	struct writeback_budget_stats stats;
+
+	writeback_budget_snapshot(&stats);
+	return (unsigned)stats.devices;
+}
+
 /* Lays the disks out and mounts the root. */
 static void
 setup(void)
@@ -463,6 +590,10 @@ volume_sync(
 
 	/* A flush meets the medium first. */
 	number = disk_number(mountp);
+	if (pull_in_sync == (int)number)
+		disks[number].d_media_revoked = 1;
+	if (silent_disk == (int)number)
+		return 0;
 	error = disk_media_status(mountp->m_disk);
 	if (error == 0)
 		error = sync_error[number];
@@ -522,7 +653,7 @@ vm_object_sync_mount_buffer(
 	(void)scratch;
 	(void)capacity;
 	number = disk_number(mountp);
-	if (!dirty[number])
+	if (!dirty[number] || drain_lies)
 		return 0;
 	error = disk_media_status(mountp->m_disk);
 	if (error != 0)
@@ -537,6 +668,11 @@ vm_object_writeback_mount(
 	void *scratch,
 	size_t capacity)
 {
+	/* A drain that a scenario makes fail keeps the page. */
+	if (drain_failures != 0 && dirty[disk_number(mountp)]) {
+		drain_failures--;
+		return EIO;
+	}
 	return vm_object_sync_mount_buffer(mountp, scratch, capacity);
 }
 
@@ -663,6 +799,12 @@ hal_fatal(
 	int line,
 	const char *text)
 {
+	/* The stop one scenario waits for is its success. */
+	if (fatal_expected && kern_strcmp(text, "writeback disposal retained dirty owners") == 0) {
+		printf("kept-dirty: PASS\n");
+		fflush(NULL);
+		_Exit(0);
+	}
 	printf("FAIL: hal_fatal %s:%d: %s\n", file, line, text);
 	fflush(NULL);
 	abort();
@@ -676,6 +818,10 @@ kern_logf(
 	...)
 {
 	__builtin_va_list arguments;
+
+	/* A lost medium is what some scenarios wait to read in the log. */
+	if (strstr(format, "is gone") != NULL)
+		gone_logged++;
 
 	__builtin_va_start(arguments, format);
 	(void)vprintf(format, arguments);
