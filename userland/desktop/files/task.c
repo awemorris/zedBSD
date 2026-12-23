@@ -88,6 +88,7 @@ static void task_copy_close(struct fm_task *task, int keep);
 static void task_fail(struct fm_task *task, size_t owner, int error, const char *path);
 static char *task_join(const char *folder, const char *name);
 static const char *task_base(const char *path);
+static int task_nameless(const char *path);
 static void task_parent(const char *path, char *parent, size_t size);
 static int task_inside(const char *path, const char *folder);
 static int task_mkdir_parents(const char *path);
@@ -320,6 +321,7 @@ fm_task_collides(
 {
 	struct stat status;
 	char path[2 * FM_OPS_PATH_MAX + 32];
+	int nameless;
 	int written;
 	int taken;
 	int same;
@@ -328,6 +330,11 @@ fm_task_collides(
 	if (task->kind != FM_TASK_COPY && task->kind != FM_TASK_MOVE)
 		return 0;
 	if (index >= task->source_count)
+		return 0;
+
+	/* A path without a name of its own would name the destination itself; the plan refuses it. */
+	nameless = task_nameless(task->sources[index]);
+	if (nameless != 0)
 		return 0;
 
 	/* The path the source would take under its own name. */
@@ -741,13 +748,23 @@ task_plan_source(
 	unsigned outcome;
 	int same_device;
 	int same_folder;
+	int nameless;
 	int error;
 
-	/* The source, the folder it goes into (a copy's or a move's), and what it is; its steps are its own. */
+	/* The source and the folder it goes into (a copy's or a move's); its steps are its own. */
 	owner = task->source_index;
 	task->owner = owner;
 	source = task->sources[owner];
 	folder = fm_task_folder(task, owner);
+
+	/* Refuses a path that does not end in an item's name: joined to a folder it is the folder itself, or the one above. */
+	nameless = task_nameless(source);
+	if (nameless != 0) {
+		task_fail(task, owner, EINVAL, source);
+		return -1;
+	}
+
+	/* What the source is. */
 	error = lstat(source, &status);
 	if (error != 0) {
 		task_fail(task, owner, errno, source);
@@ -1755,6 +1772,33 @@ task_base(
 
 	/* Reports the part after it. */
 	return slash + 1;
+}
+
+/* Tells whether a path ends in no item's name: in a slash, or in "." or "..". */
+static int
+task_nameless(
+	const char *path)
+{
+	const char *name;
+	int match;
+
+	/* Nothing after the last slash. */
+	name = task_base(path);
+	if (name[0] == '\0')
+		return 1;
+
+	/* The folder itself. */
+	match = strcmp(name, ".");
+	if (match == 0)
+		return 1;
+
+	/* The folder above. */
+	match = strcmp(name, "..");
+	if (match == 0)
+		return 1;
+
+	/* The path ends in a name. */
+	return 0;
 }
 
 /* Writes the folder a path is in ("/" for the root's items). */
