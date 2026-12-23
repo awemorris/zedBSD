@@ -48,7 +48,7 @@ struct block_room {
 };
 
 static layout_unit block_resolve(const struct css_length *length, layout_unit containing_width);
-static void block_width(const struct layout_tree *tree, struct layout_box *box, layout_unit containing_width, layout_unit room, int unlimited);
+static void block_width(const struct layout_tree *tree, struct layout_box *box, layout_unit containing_width, layout_unit room, int unlimited, layout_unit least);
 static int block_max_width_free(const struct layout_tree *tree, const struct layout_box *box);
 static struct layout_box *block_rendered_legend(const struct layout_box *box);
 static int block_layout_legend(struct layout_tree *tree, struct layout_box *box, struct layout_box *legend);
@@ -60,9 +60,11 @@ static layout_unit block_outer_height(const struct layout_box *box);
 static int block_content(struct layout_tree *tree, struct layout_box *box);
 static int block_columns(struct layout_tree *tree, struct layout_box *box);
 static int block_ratio_floor(const struct layout_tree *tree, const struct layout_box *box);
+static int block_ratio_minimum(struct layout_tree *tree, struct layout_box *box, layout_unit containing_width, layout_unit *least);
 static int block_intrinsic(struct layout_tree *tree, struct layout_box *box, layout_unit containing_width, layout_unit beside);
 static int block_limit_intrinsic(struct layout_tree *tree, struct layout_box *box, layout_unit containing_width, layout_unit beside, int maximum);
 static int block_is_button(const struct layout_box *box);
+static int block_in_flow_of_block(const struct layout_box *box);
 static int block_keyword_needs(struct layout_tree *tree, struct layout_box *box, layout_unit containing_width, layout_unit *needed);
 static int block_needs(struct layout_tree *tree, struct layout_box *box, layout_unit containing_width, layout_unit *needed);
 static int block_width_known(const struct layout_tree *tree, const struct layout_box *box);
@@ -120,7 +122,9 @@ layout_block_beside(
 	struct css_style *written;
 	struct layout_box *legend;
 	layout_unit ratio_height;
+	layout_unit ratio_least;
 	int ratio_floor;
+	int ratio_flow;
 	size_t floats_before;
 	int own_context;
 	int intrinsic;
@@ -159,6 +163,18 @@ layout_block_beside(
 		if (grafted)
 			return 0;
 	}
+	/*
+	 * A width an aspect-ratio carries over from the height is no narrower than the content's narrowest, for a block in a
+	 * block's flow (a container gives its items theirs), measured before anything of the box is written.
+	 */
+	ratio_least = -1;
+	ratio_flow = block_in_flow_of_block(box);
+	if (ratio_flow && !box->replaced && box->style->width.unit == CSS_UNIT_AUTO && box->style->aspect_ratio > 0.0f && !block_is_intrinsic(&box->style->max_width)) {
+		error = block_ratio_minimum(tree, box, containing_width, &ratio_least);
+		if (error != 0)
+			return error;
+	}
+
 	box->born = tree->serial;
 	box->reuse_float_entry = layout_floats_reach(tree);
 	box->rise = 0;
@@ -210,7 +226,7 @@ layout_block_beside(
 	}
 
 	/* The content width. */
-	block_width(tree, box, containing_width, room, block_max_width_free(tree, box));
+	block_width(tree, box, containing_width, room, block_max_width_free(tree, box), ratio_least);
 
 	/* Under border-box sizing an explicit height includes this vertical frame. */
 	sizing = 0;
@@ -578,6 +594,57 @@ block_ratio_floor(
 		return 0;
 	measures = layout_measures_widths(tree);
 	return measures;
+}
+
+/* Tells whether a box is a block in the flow of a box that lays its children as blocks (not out of flow, floated, inline, or a flex or grid item). */
+static int
+block_in_flow_of_block(
+	const struct layout_box *box)
+{
+	int display;
+
+	/* A box in the flow of a block container. */
+	if (box->out_of_flow || box->floating != CSS_FLOAT_NONE || box->atomic)
+		return 0;
+	if (box->parent == NULL || box->parent->kind != LAYOUT_BLOCK)
+		return 0;
+
+	/* Not an item of a flex or grid container. */
+	display = box->parent->style->display;
+	if (display == CSS_DISPLAY_FLEX || display == CSS_DISPLAY_INLINE_FLEX ||
+	    display == CSS_DISPLAY_GRID || display == CSS_DISPLAY_INLINE_GRID)
+		return 0;
+
+	/* Succeeded: a block in a block's flow. */
+	return 1;
+}
+
+/*
+ * Finds the narrowest width a box may take from the ratio and its definite
+ * height: the content's narrowest where that is the automatic minimum (-1
+ * when the ratio gives no width).  It lays the box out to measure it, so it
+ * is asked before the layout of the box writes anything.
+ */
+static int
+block_ratio_minimum(
+	struct layout_tree *tree,
+	struct layout_box *box,
+	layout_unit containing_width,
+	layout_unit *least)
+{
+	int carried;
+	int error;
+
+	/* The width the ratio carries over, the frame resolved for it. */
+	*least = -1;
+	layout_box_model(box, containing_width);
+	carried = layout_carried_width(tree, box, least);
+	if (!carried)
+		return 0;
+
+	/* Raised to the content's narrowest. */
+	error = layout_ratio_floor(tree, box, least);
+	return error;
 }
 
 /*
@@ -1253,7 +1320,9 @@ block_max_width_free(
 /*
  * Computes a block's content width and its horizontal margins (auto margins
  * center a sized box).  An auto width and auto margins take the room, what
- * the floats beside the box leave of the containing block's width.
+ * the floats beside the box leave of the containing block's width.  A width
+ * an aspect-ratio gives is no narrower than least (-1: nothing), within the
+ * limits as any width is.
  */
 static void
 block_width(
@@ -1261,7 +1330,8 @@ block_width(
 	struct layout_box *box,
 	layout_unit containing_width,
 	layout_unit room,
-	int unlimited)
+	int unlimited,
+	layout_unit least)
 {
 	layout_unit frame;
 	layout_unit limit;
@@ -1289,7 +1359,9 @@ block_width(
 	if (box->style->width.unit == CSS_UNIT_AUTO || (cyclic && css_length_relative(&box->style->width)))
 		carried = layout_carried_width(tree, box, &width);
 	if (carried) {
-		/* The ratio's width of the content. */
+		/* The ratio's width of the content, raised to the content's narrowest. */
+		if (width < least)
+			width = least;
 	} else if (box->style->width.unit == CSS_UNIT_AUTO && box->style->aspect_ratio > 0.0f && box->style->height.unit == CSS_UNIT_PX) {
 		width = (layout_unit)((float)layout_from_px(box->style->height.value) * box->style->aspect_ratio) - sizing;
 	} else if (box->style->width.unit == CSS_UNIT_AUTO || (cyclic && css_length_relative(&box->style->width))) {
@@ -1341,6 +1413,10 @@ block_width_known(
 	if (style->display == CSS_DISPLAY_TABLE || style->display == CSS_DISPLAY_INLINE_TABLE)
 		return 0;
 	if (block_is_intrinsic(&style->width) || block_is_intrinsic(&style->min_width) || block_is_intrinsic(&style->max_width))
+		return 0;
+
+	/* An aspect-ratio's width may be raised to the content's narrowest, which only a layout measures. */
+	if (style->width.unit == CSS_UNIT_AUTO && style->aspect_ratio > 0.0f)
 		return 0;
 	if (style->width.unit == CSS_UNIT_AUTO && block_is_button(box))
 		return 0;
@@ -1569,7 +1645,7 @@ block_beside_floats(
 		width = room.width;
 		if (known) {
 			layout_box_model(box, containing_width);
-			block_width(tree, box, containing_width, room.width, unlimited);
+			block_width(tree, box, containing_width, room.width, unlimited, -1);
 			width = box->width;
 			needed = width + block_frame(box);
 		}
