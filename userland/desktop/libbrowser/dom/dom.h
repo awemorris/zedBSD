@@ -1138,6 +1138,10 @@ void dom_lookup_release(struct dom_document *document);
 /* The HTML serialization of nodes (serialize.c). */
 int dom_serialize_children(const struct dom_node *node, int scripting, struct wb_units *out);
 int dom_serialize_node(const struct dom_node *node, int scripting, struct wb_units *out);
+int dom_element_is_void(const struct dom_element *element);
+
+/* The XML serialization of a node, or with self 0 of its children (serialize-xml.c). */
+int dom_serialize_xml(const struct dom_node *node, int self, struct wb_units *out);
 
 /* Documents and nodes (node.c). */
 struct dom_document *dom_document_create(struct vm_heap *heap);
@@ -1495,6 +1499,8 @@ int dom_input_clone_checked(struct dom_element *destination, const struct dom_el
 int dom_control_checked(const struct dom_element *element);
 void dom_control_free(struct dom_element *element);
 struct vm_string *dom_attribute_ascii(const struct dom_element *element, const char *name);
+/* The file a script element names: an HTML one's src, an SVG one's href (or xlink:href); NULL for none. */
+struct vm_string *dom_script_source(const struct dom_element *script);
 
 /* Owned selection and current ordinary select option membership (select.c). */
 void dom_select_reset(struct dom_node *select);

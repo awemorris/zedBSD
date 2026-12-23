@@ -17,8 +17,9 @@
     var COMPARE_POINT = UNCURRY(R.comparePoint), INTERSECTS = UNCURRY(R.intersectsNode), DELETE_CONTENTS = UNCURRY(R.deleteContents),
         NODE_TYPE = getter(g.Node.prototype, 'nodeType'), PARENT_NODE = getter(g.Node.prototype, 'parentNode'),
         PREVIOUS_SIBLING = getter(g.Node.prototype, 'previousSibling'), DATA_LENGTH = getter(g.CharacterData.prototype, 'length');
-    // The state of each window's document: range (null when empty), backward, whether a selectionchange is queued, and the
-    // column the last move by lines or paragraphs kept (null, or its x and the selection it left).
+    // The state of each window's document: range (null when empty), backward, whether a selectionchange is queued, the
+    // column the last move by lines or paragraphs kept (null, or its x and the selection it left), and the ends and the
+    // visibility it was last set with (a script may move the range itself, which these keep apart).
     var states = new SAFE_WEAK_MAP();
     function state(sel) {
       var st = WEAK_MAP_GET(states, sel);
@@ -48,13 +49,29 @@
       return backward ? [end[0], end[1], start[0], start[1]] : [start[0], start[1], end[0], end[1]];
     }
     function sameEnds(a, b) { return a[0] === b[0] && a[1] === b[1] && a[2] === b[2] && a[3] === b[3]; }
-    function set(st, range, backward) {
+    // Whether a selection is painted: a range of text, or a caret in the host that has the focus.
+    function seen(st, r, backward) {
       var host;
+      if (!r) return false;
+      if (!COLLAPSED(r)) return true;
+      host = hostOf(backward ? START_NODE(r) : END_NODE(r));
+      return !!host && hostOf(st.doc.activeElement) === host;
+    }
+    function set(st, range, backward) {
+      var host, next, held, same, paint;
       // A selection that changes forgets the column (one set where it already is does not).
       if (st.column && (!range || !sameEnds(st.column.ends, ends(range, !!backward)))) st.column = null;
+      // A selection set where it already is (as it was last set, and as its range is now) changes nothing: no event, no paint.
+      next = range ? ends(range, !!backward) : null;
+      held = live(st);
+      same = range ? !!held && !!st.at && sameEnds(st.at, next) && sameEnds(ends(held, st.backward), next) : !held;
+      paint = !same && (st.shown || seen(st, held, st.backward) || seen(st, range, !!backward));
       st.range = range;
       st.backward = !!backward;
-      changed(st);
+      st.at = next;
+      if (!same) st.shown = seen(st, range, st.backward);
+      native.selectionChanged(range, st.backward, paint);
+      if (!same) changed(st);
       host = range ? hostOf(backward ? START_NODE(range) : END_NODE(range)) : null;
       if (host && ELEMENT_FOCUS && st.doc.activeElement !== host) ELEMENT_FOCUS(host);
     }
@@ -84,7 +101,7 @@
     function isNode(v) { try { NODE_TYPE(v); } catch (e) { return false; } return true; }
     function Selection(token = undefined, doc) {
       if (token !== TOKEN) throw new TypeError('Illegal constructor');
-      WEAK_MAP_SET(states, this, { doc: doc, range: null, backward: false, queued: false, column: null });
+      WEAK_MAP_SET(states, this, { doc: doc, range: null, backward: false, queued: false, column: null, at: null, shown: false });
     }
     tag(Selection, 'Selection');
     function accessor(name, f) {
@@ -225,6 +242,14 @@
     }
     def(g, 'getSelection', function getSelection() { return selectionOf(g.document); });
     def(g.Document.prototype, 'getSelection', function getSelection() { return selectionOf(this); });
+    // What the engine asks of the window's selection: put the caret where a press landed (0, a null node empties it), or give
+    // its text (1).
+    native.setSelectionHook(function (what, node, off) {
+      var s = selectionOf(g.document);
+      if (!s) return '';
+      if (what === 0) { collapse.call(s, node, off); return ''; }
+      return rendered(live(state(s)));
+    });
     SELECTION.focus = function (doc) { var s = selectionOf(doc), st = s && state(s), r = st && live(st); return !r ? null : st.backward ? START_NODE(r) : END_NODE(r); };
     SELECTION.text = function (doc) { var s = selectionOf(doc), r = s && live(state(s)); return rendered(r); };
     SELECTION.all = function (doc) {

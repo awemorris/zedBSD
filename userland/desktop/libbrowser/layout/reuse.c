@@ -21,6 +21,10 @@
  * again it keeps what it has, and the final pass, which makes the positions
  * absolute, moves its content to where the block is now.
  *
+ * A tree with scrolled or stuck content is taken from as well: what a scroll
+ * or a sticky box moves, its content box (abs) moves with it, so the content
+ * is put again by the difference and the old moves drop out.
+ *
  * Only blocks whose whole content is plain flow are shared: blocks, inline
  * boxes, text, line breaks, images, floats and inline blocks, none of them
  * positioned, transformed, scrolled, in columns or with a first line of its
@@ -119,10 +123,6 @@ layout_reuse_open(
 		return 0;
 	bytes = wb_arena_bytes(&previous->arena);
 	if (previous->reuse_age >= REUSE_AGE_MAX || bytes > REUSE_BYTES_MAX)
-		return 0;
-
-	/* The final positions of a tree with scrolled content have the scrolls in them, which the final pass of a tree that takes boxes from it would add again. */
-	if (previous->scrolled)
 		return 0;
 
 	/* A subtree taken does not pass through the counters and quotes of the walk, which would then number what follows wrongly. */

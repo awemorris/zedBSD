@@ -383,6 +383,45 @@ pdf_document_open_memory_password(
 }
 
 /*
+ * Opens a PDF from bytes the document takes over (see <pdf.h>).
+ *
+ * The bytes are the library's from the call on: every failure frees them.
+ */
+int
+pdf_document_open_owned(
+	void *data,
+	size_t size,
+	const char *password,
+	struct pdf_document **document)
+{
+	int error;
+
+	/* Refuses bytes that are missing while a size is claimed; there are none to free. */
+	if (data == NULL && size != 0)
+		return EINVAL;
+
+	/* Refuses a missing result, after freeing the bytes that are now the library's. */
+	if (document == NULL) {
+		free(data);
+		return EINVAL;
+	}
+
+	/* Refuses more than the reader opens, after freeing the bytes. */
+	if (size > PDF_READER_FILE_MAX) {
+		free(data);
+		return EFBIG;
+	}
+
+	/* Reads the document from the bytes, which it now owns (and frees when it fails). */
+	error = open_owned(data, size, password, document);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the caller owns the open document. */
+	return 0;
+}
+
+/*
  * Closes a document and frees every object read from it.
  */
 void

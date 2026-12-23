@@ -179,6 +179,8 @@ static void a64_to_label(struct vm_masm *m, uint32_t opcode, uint32_t kind, vm_m
 static void a64_jcc(struct vm_masm *m, enum vm_masm_cond cond, vm_masm_label label);
 static void a64_farith(struct vm_masm *m, uint32_t opcode, enum vm_masm_freg dst, enum vm_masm_freg a, enum vm_masm_freg b);
 static void a64_arguments_move(struct vm_masm *m, uint32_t count, const struct vm_masm_arg *args);
+static int a64_reaches(uint64_t from, uint64_t to);
+static int a64_call_reaches(const struct vm_masm *m, uint64_t address);
 
 /*
  * Gives the most machine code of one unit.
@@ -1537,20 +1539,24 @@ vm_masm_fbranch(
 }
 
 /*
- * Calls the constant table's entry index with the arguments in the ABI's
- * argument registers.
+ * Calls the C function at address, number callee, with the arguments in the
+ * ABI's argument registers: straight with bl where that reaches, else through
+ * x16.
  */
 void
 vm_masm_call(
 	struct vm_masm *m,
-	uint32_t index,
+	uint32_t callee,
+	uint64_t address,
 	uint32_t count,
 	const struct vm_masm_arg *args)
 {
 	uint32_t i;
+	uint32_t at;
+	int reaches;
 
-	/* More arguments than the call takes, or an entry past a 32-bit displacement. */
-	if (count > VM_MASM_ARGS_MAX || index > (uint32_t)(INT32_MAX / 8)) {
+	/* More arguments than the call takes, or no function. */
+	if (count > VM_MASM_ARGS_MAX || address == 0U) {
 		vm_masm_fail(m, EINVAL);
 		return;
 	}
@@ -1582,13 +1588,183 @@ vm_masm_call(
 	}
 
 	/*
-	 * ldr x16, [CONSTS, 8 * index]; blr x16: the function's address in the
-	 * constant table.
+	 * bl where the function is near enough, the offset left for the linking;
+	 * else movz and movk into x16, and blr x16.
 	 * Values referenced: Arm Architecture Reference Manual for A-profile
-	 * architecture (DDI 0487; BLR, 0xd63f0000 with Rn at bit 5).
+	 * architecture (DDI 0487; BL, 0x94000000 with imm26 at bits 0-25; BLR,
+	 * 0xd63f0000 with Rn at bit 5).
 	 */
-	a64_mem(m, A64_LDUR_X, 3U, A64_X16, A64_X21, (int64_t)index * 8);
+	reaches = a64_call_reaches(m, address);
+	if (reaches) {
+		at = (uint32_t)vm_masm_offset(m);
+		a64_emit(m, 0x94000000U);
+		vm_masm_put_site(m, at, callee, address);
+		return;
+	}
+	a64_mov_imm(m, A64_X, A64_X16, address);
 	a64_emit(m, 0xd63f0000U | (A64_X16 << 5));
+	m->far_calls++;
+}
+
+/*
+ * Goes on in another unit's code: REGS from scratch slot 0, CONSTS from slot
+ * 1, then a branch to the address in RET.
+ * Values referenced: Arm Architecture Reference Manual for A-profile
+ * architecture (DDI 0487; LDR (immediate), 64-bit unsigned offset; BR,
+ * 0xd61f0000 with Rn at bit 5).
+ */
+void
+vm_masm_enter_unit(
+	struct vm_masm *m)
+{
+	unsigned registers;
+	unsigned consts;
+	unsigned target;
+
+	/* The other unit's frame and table, then its code. */
+	registers = a64_reg(m, VM_MASM_REGS);
+	consts = a64_reg(m, VM_MASM_CONSTS);
+	target = a64_reg(m, VM_MASM_RET);
+	a64_mem(m, A64_LDUR_X, 3U, registers, A64_SP, 0);
+	a64_mem(m, A64_LDUR_X, 3U, consts, A64_SP, 8);
+	a64_emit(m, 0xd61f0000U | (target << 5));
+}
+
+/* Gives how far a bl reaches. */
+uint64_t
+vm_masm_call_reach(void)
+{
+	return UINT64_C(0x8000000);
+}
+
+/* A call reaches the whole of the region, or goes through x16: no relay. */
+size_t
+vm_masm_relay_size(
+	uint32_t count,
+	int use_far)
+{
+	(void)count;
+	(void)use_far;
+	return 0;
+}
+
+/* No relay to be near. */
+uint32_t
+vm_masm_relay_reach(void)
+{
+	return 0;
+}
+
+/* No relay has a far form. */
+int
+vm_masm_relay_far(
+	const uint64_t *addresses,
+	uint32_t count,
+	uint64_t low,
+	uint64_t high)
+{
+	(void)addresses;
+	(void)count;
+	(void)low;
+	(void)high;
+	return 0;
+}
+
+/* No relay: nothing is written. */
+int
+vm_masm_relay(
+	unsigned char *bytes,
+	uint64_t place,
+	const uint64_t *addresses,
+	uint32_t count,
+	int use_far)
+{
+	(void)bytes;
+	(void)place;
+	(void)addresses;
+	(void)count;
+	(void)use_far;
+	return 0;
+}
+
+/*
+ * Writes the offset of every bl into the code's copy at bytes, which runs at
+ * place: EINVAL for one that does not reach.
+ */
+int
+vm_masm_link(
+	const struct vm_masm_site *sites,
+	uint32_t count,
+	unsigned char *bytes,
+	uint64_t place,
+	uint64_t relay,
+	int use_far)
+{
+	uint64_t from;
+	uint32_t word;
+	uint32_t at;
+	uint32_t i;
+	int reaches;
+
+	/* No relay is used. */
+	(void)relay;
+	(void)use_far;
+
+	/* Each call: the offset counts in instructions from the bl itself. */
+	for (i = 0; i < count; i++) {
+		at = sites[i].at;
+		word = (uint32_t)bytes[at] | ((uint32_t)bytes[at + 1U] << 8) | ((uint32_t)bytes[at + 2U] << 16) |
+		    ((uint32_t)bytes[at + 3U] << 24);
+		if ((word & 0xfc000000U) != 0x94000000U)
+			return EINVAL;
+		from = place + at;
+		reaches = a64_reaches(from, sites[i].address);
+		if (!reaches)
+			return EINVAL;
+		word = 0x94000000U | ((uint32_t)((sites[i].address - from) >> 2) & 0x3ffffffU);
+		bytes[at] = (unsigned char)(word & 0xffU);
+		bytes[at + 1U] = (unsigned char)((word >> 8) & 0xffU);
+		bytes[at + 2U] = (unsigned char)((word >> 16) & 0xffU);
+		bytes[at + 3U] = (unsigned char)((word >> 24) & 0xffU);
+	}
+
+	/* Succeeded. */
+	return 0;
+}
+
+/* Tells whether a bl at from reaches to: a whole number of instructions within 128 MiB. */
+static int
+a64_reaches(
+	uint64_t from,
+	uint64_t to)
+{
+	/* Not a whole number of instructions apart. */
+	if (((to - from) & 3U) != 0U)
+		return 0;
+
+	/* Forward up to the largest positive offset, backward to the largest negative one. */
+	if (to >= from)
+		return to - from <= UINT64_C(0x7fffffc);
+	return from - to <= UINT64_C(0x8000000);
+}
+
+/* Tells whether a bl at any place of the range reaches address. */
+static int
+a64_call_reaches(
+	const struct vm_masm *m,
+	uint64_t address)
+{
+	int low;
+	int high;
+
+	/* A range with room for no instruction reaches nothing. */
+	if (m->place_high < m->place_low || m->place_high - m->place_low < 4U)
+		return 0;
+
+	/* The farthest places of an instruction, which is on a 4-byte boundary. */
+	low = a64_reaches((m->place_low + 3U) & ~UINT64_C(3), address);
+	high = a64_reaches((m->place_high - 4U) & ~UINT64_C(3), address);
+	return low && high;
 }
 
 /*
