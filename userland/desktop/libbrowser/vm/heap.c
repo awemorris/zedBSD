@@ -30,7 +30,13 @@
  * (the phases of struct vm_heap_head).  The test of moving
  * (vm_heap_set_move_stress) moves every such cell at every collection.
  *
- * Cells that may move are made young, in every heap: in Eden, the blocks of
+ * A heap makes every cell old unless the environment asks for young cells
+ * (VM_GC_YOUNG, see heap_parse_young): then there is no minor collection, the
+ * write barrier rests, and what is only about young cells (VM_GC_TENURE,
+ * VM_GC_MINOR_EVERY, VM_GC_PIN, VM_GC_FAIL_PROMOTE and their functions) has no
+ * effect; VM_GC_VERIFY and VM_GC_MOVE work on the major collections.
+ *
+ * With young cells, those that may move are made young: in Eden, the blocks of
  * a pool taken at the first young cell (VM_ROLE_*).  When Eden has no block left, a
  * minor collection marks the young cells the roots, every tracer, the
  * cells traced whole and the old cells in dirty cards (the write barrier's)
@@ -287,6 +293,8 @@ vm_heap_create(
 	wb_vector_init(&created->promoted, sizeof(struct vm_cell *));
 	created->eden_budget = VM_YOUNG_EDEN_SMALL;
 	created->survivor_budget = VM_YOUNG_SURVIVOR_SMALL;
+	created->young_none = 1;
+	created->young_off = 1;
 	created->tenure_max = VM_AGE_MAX;
 	created->young_wait = HEAP_TRIAL_WAIT;
 	created->pin_seed = 0x9E3779B9U;
@@ -335,12 +343,12 @@ vm_heap_create(
 		vm_heap_set_move_stress(created, 1, every);
 	}
 
-	/* The young cells as the environment asks, over what the embedder sets (vm_heap_set_young): none (0), or the blocks of Eden and of each survivor space ("eden,survivor"). */
+	/* The young cells, which only the environment turns on, over the sizes the embedder sets (vm_heap_set_young): none (not set, or 0), or the blocks of Eden and of each survivor space ("eden,survivor"). */
 	verify = getenv("VM_GC_YOUNG");
 	if (verify != NULL && verify[0] != '\0')
 		heap_parse_young(created, verify);
 
-	/* The tests of the young cells: a minor collection every so many young cells, copies to the old cells that fail, blocks taken as pinned, the oldest age. */
+	/* The tests of the young cells: a minor collection every so many young cells, copies to the old cells that fail, blocks taken as pinned, the oldest age.  Without young cells (VM_GC_YOUNG not set) none has an effect. */
 	verify = getenv("VM_GC_MINOR_EVERY");
 	if (verify != NULL)
 		created->minor_every = (size_t)strtoul(verify, NULL, 10);
@@ -4370,7 +4378,13 @@ heap_clean_cards(
 	heap->dirty_large = NULL;
 }
 
-/* Reads VM_GC_YOUNG: "0" makes no young cells, "eden,survivor" sets the pool's blocks, "eden,survivor,MiB" also the live cells from which the young ones start. */
+/*
+ * Reads VM_GC_YOUNG: "0" makes no young cells, as without it; "eden,survivor"
+ * makes them in a pool of so many blocks (a page's sizes are 64,16 on a
+ * machine with much memory and 32,8 on another; "1" is an Eden of one block,
+ * which collects very often); "eden,survivor,MiB" makes them only from so many
+ * MiB of live cells on.
+ */
 static void
 heap_parse_young(
 	struct vm_heap *heap,
@@ -4401,6 +4415,8 @@ heap_parse_young(
 		survivor = 1024UL;
 	heap->eden_budget = (uint32_t)eden;
 	heap->survivor_budget = (uint32_t)survivor;
+	heap->young_none = 0;
+	heap->young_off = 0;
 
 	/* The MiB of live cells from which the young cells start, after another comma (at once when left out). */
 	from = 0UL;
@@ -4533,8 +4549,8 @@ heap_young_judge(
 /*
  * Sets the size of the young pool in blocks: eden_blocks where young cells
  * are made and survivor_blocks for each survivor space (0 Eden blocks: the
- * heap makes no young cells).  It takes effect only before the first young
- * cell is made.
+ * heap makes no young cells).  It does not turn the young cells on, which only
+ * the environment does (VM_GC_YOUNG, whose sizes then hold instead of these).
  */
 void
 vm_heap_set_young(

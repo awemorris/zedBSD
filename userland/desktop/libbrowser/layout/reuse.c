@@ -747,8 +747,6 @@ reuse_sealed_local(
 		return 0;
 	if (box->style->writing_mode != CSS_WRITING_HORIZONTAL_TB || box->style->shape_outside != NULL)
 		return 0;
-	if (box->style->container_type != 0)
-		return 0;
 	if (box->control != 0)
 		return 0;
 	if (layout_scroll_offset(box, &x, &y))
