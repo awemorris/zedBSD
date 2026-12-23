@@ -449,6 +449,18 @@ select the same editions as the names they replace: this command has no mode
 of its own for the GNU dialects.
 Any other value is an unknown standard, an error.
 .TP
+.B \-ffreestanding
+Preprocess for a freestanding implementation:
+.B __STDC_HOSTED__
+is 0 in place of 1.
+Nothing else changes; the directories that are searched are those without
+the option.
+.TP
+.B \-fhosted
+Cancel an earlier
+.BR \-ffreestanding .
+The last of the two options wins.
+.TP
 .B \-M
 .TQ
 .B \-MM
@@ -611,7 +623,8 @@ selects it:
 not defined for C90.
 .TP
 .B __STDC_HOSTED__
-1, in every edition, C90 included.
+1, in every edition, C90 included; 0 with
+.BR \-ffreestanding .
 .TP
 .B __STDC_UTF_16__ , __STDC_UTF_32__
 1, from C11 on.
