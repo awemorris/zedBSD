@@ -63,6 +63,12 @@ equal('timing-prototype-json', thrown(function () { PerformanceTiming.prototype.
 equal('timing-receiver-performance', thrown(function () { getOwn(PerformanceTiming.prototype, 'fetchStart').get.call(performance); }), 'TypeError');
 equal('timing-receiver-navigation', thrown(function () { getOwn(PerformanceTiming.prototype, 'fetchStart').get.call(performance.navigation); }), 'TypeError');
 
+// performance.toJSON() has the origin and the two records, which serialize themselves.
+var whole = JSON.parse(JSON.stringify(performance));
+equal('performance-json-keys', Object.keys(whole), ['timeOrigin', 'timing', 'navigation']);
+equal('performance-json-values', [whole.timeOrigin, whole.timing.navigationStart, whole.navigation],
+  [performance.timeOrigin, timing.navigationStart, { type: 0, redirectCount: 0 }]);
+
 // performance.navigation: an ordinary navigation with no redirect.
 var legacy = performance.navigation;
 check('navigation-interface', legacy instanceof PerformanceNavigation && tag(legacy) === '[object PerformanceNavigation]', tag(legacy));

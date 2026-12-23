@@ -379,6 +379,7 @@ static int environment_performance_now(struct vm_realm *realm, vm_value this_val
 static int environment_performance_time_origin(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int environment_performance_timing(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 static int environment_performance_navigation(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
+static int environment_performance_json(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 static int environment_performance_measure(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 static int environment_performance_clear_measures(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 static int environment_performance_clear_resources(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
@@ -843,6 +844,7 @@ static const struct bind_operation environment_performance_operations[] = {
 	{ "clearMeasures", 0, environment_performance_clear_measures },
 	{ "clearResourceTimings", 0, environment_performance_clear_resources },
 	{ "setResourceTimingBufferSize", 1, environment_performance_set_resource_limit },
+	{ "toJSON", 0, environment_performance_json },
 	{ NULL, 0, NULL }
 };
 
@@ -4708,14 +4710,14 @@ bind_performance_resource(
 	mark->duration = end - times[ENVIRONMENT_TIME_FETCH_START];
 	mark->initiator = resource->initiator;
 	mark->content_type = type;
-	mark->cached = resource->protocol == 0;
 	mark->blocking = resource->render_blocking;
 	mark->times[ENVIRONMENT_TIME_FETCH_START] = times[ENVIRONMENT_TIME_FETCH_START];
 	mark->times[ENVIRONMENT_TIME_RESPONSE_END] = times[ENVIRONMENT_TIME_RESPONSE_END];
 	roots[2] = &mark->cell;
 
-	/* What the origin shows: the other moments, the sizes and the status. */
+	/* What the origin shows: the other moments, the sizes, the status and whether the cache had it. */
 	if (resource->timing_allowed) {
+		mark->cached = resource->protocol == 0;
 		for (index = 0; index < (size_t)ENVIRONMENT_RESOURCE_TIMES; index++) {
 			mark->times[index] = times[index];
 		}
@@ -5438,6 +5440,68 @@ environment_performance_navigation(
 	return 0;
 }
 
+/* performance.toJSON(): the time origin and the two records, which serialize themselves. */
+static int
+environment_performance_json(
+	struct vm_realm *realm,
+	vm_value receiver,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct environment_timeline *timeline;
+	const struct bind_window *window;
+	struct vm_object *object;
+	struct vm_cell *root;
+	vm_value timing;
+	vm_value navigation;
+	double origin;
+	int status;
+
+	/* The records, which the timeline of the receiver keeps. */
+	status = environment_performance_timing(realm, receiver, args, count, &timing);
+	if (status != 0)
+		return status;
+	status = environment_performance_navigation(realm, receiver, args, count, &navigation);
+	if (status != 0)
+		return status;
+
+	/* The time origin of the receiver's own window. */
+	status = environment_timeline_of(realm, receiver, &timeline);
+	if (status != 0)
+		return status;
+	origin = 0.0;
+	window = bind_window_of((struct vm_realm *)vm_value_as_cell(timeline->owner_global->internal));
+	if (window != NULL)
+		origin = window->time_origin;
+
+	/* The dictionary stays rooted while its properties are defined. */
+	root = NULL;
+	status = vm_heap_add_root(realm->heap, &root);
+	if (status != 0)
+		return status;
+	object = vm_object_create(realm->heap, realm->object_prototype);
+	if (object == NULL) {
+		vm_heap_remove_root(realm->heap, &root);
+		return ENOMEM;
+	}
+	root = &object->cell;
+
+	/* The three members, in the order browsers give them. */
+	status = js_builtin_value(realm, object, "timeOrigin", vm_value_number(origin), VM_PROPERTY_DEFAULT);
+	if (status == 0)
+		status = js_builtin_value(realm, object, "timing", timing, VM_PROPERTY_DEFAULT);
+	if (status == 0)
+		status = js_builtin_value(realm, object, "navigation", navigation, VM_PROPERTY_DEFAULT);
+	vm_heap_remove_root(realm->heap, &root);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the caller has the dictionary. */
+	*result = vm_value_cell(object);
+	return 0;
+}
+
 /* Makes an object of an interface that reads a timeline, and keeps it in a field of the timeline. */
 static int
 environment_record_make(
@@ -5446,14 +5510,18 @@ environment_record_make(
 	const struct vm_native_operations *brand,
 	struct vm_object **record)
 {
+	struct bind_window *window;
 	struct vm_realm *realm;
 	struct vm_object *prototype;
 	struct vm_object *object;
 	int status;
 
-	/* The object belongs to the window of the timeline, whichever realm's getter was called. */
+	/* The object belongs to the window of the timeline, whichever realm's getter was called; one that is gone has no interfaces. */
 	realm = (struct vm_realm *)vm_value_as_cell(timeline->owner_global->internal);
-	status = environment_interface_prototype(bind_window_of(realm), name, &prototype);
+	window = bind_window_of(realm);
+	if (window == NULL)
+		return EINVAL;
+	status = environment_interface_prototype(window, name, &prototype);
 	if (status != 0)
 		return status;
 

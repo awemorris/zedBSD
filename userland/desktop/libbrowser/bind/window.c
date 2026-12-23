@@ -845,12 +845,10 @@ bind_window_set_hidden(
 	 * cancelable).  A document is hidden only as it is unloaded, after its
 	 * pagehide, so it opens no new stream (document.open, or a write that
 	 * would open one) while it hears that.  Its performance entry is made
-	 * before the event.
+	 * before the event, which comes even when the entry cannot be made.
 	 */
 	window->hidden = hidden;
-	status = bind_performance_visibility(window, hidden);
-	if (status != 0)
-		return status;
+	(void)bind_performance_visibility(window, hidden);
 	if (hidden)
 		window->unload_depth++;
 	status = bind_fire_event(window, &window->document->node, "visibilitychange", BIND_EVENT_BUBBLES, &canceled);
