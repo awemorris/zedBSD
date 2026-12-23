@@ -677,7 +677,7 @@ scanout_lendable(
  * Tells whether anything is drawn over a fullscreen window: the edges'
  * gestures and what they show (App Home, Wiseview, the keyboard, the
  * corner's hint), the switcher, a menu, the network's and the volume's
- * popups, the power dialog, the admin dialog, the lock, the system bar, an
+ * popups, the power dialog, a system dialog, the lock, the system bar, an
  * animation or a transition, and any popup or sub-surface shown.
  */
 static int
@@ -721,8 +721,8 @@ scanout_overlay(
 	if (showing)
 		return 1;
 
-	/* The admin dialog, which nothing a client draws may bypass (admin-ask.c). */
-	showing = kwl_admin_ask_showing();
+	/* A system dialog, which nothing a client draws may bypass (system-dialog.c). */
+	showing = kwl_system_dialog_showing();
 	if (showing)
 		return 1;
 
@@ -1156,6 +1156,7 @@ scanout_present_done(
 	struct kwl_object *buffer;
 	struct kwl_server *server;
 	uint32_t index;
+	int secret;
 
 	/* A job of the game chain shown now, else only freed. */
 	server = context;
@@ -1199,7 +1200,9 @@ scanout_present_done(
 	/* A present's frame: counted, and the windows draw their next one (the hidden ones are not kept waiting). */
 	if (job->present) {
 		chain->shown++;
-		server->scanout_frames++;
+		secret = kwl_input_secret(server);
+		if (!secret)
+			server->scanout_frames++;
 		scanout_callbacks(server, server->scanout_surface);
 	}
 

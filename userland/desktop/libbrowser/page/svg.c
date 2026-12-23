@@ -5793,7 +5793,7 @@ svg_image_sheets(
 			error = css_sheet_create(&sheet, page->heap, units.data, units.length);
 		wb_units_release(&units);
 		if (error == 0)
-			error = css_engine_add_owned(*engine, sheet, &media, 1U);
+			error = css_engine_add_owned(*engine, sheet, &media, 1U, 0);
 		if (error == 0)
 			return 0;
 		css_sheet_destroy(sheet);

@@ -88,6 +88,9 @@ int kwl_rdp_encode_and_send(struct kwl_rdp *rdp, pthread_mutex_t *queue_lock, co
 /* Polls rdp_fd for RESIZE / FORCE_KEY control messages from rdpd. */
 void kwl_rdp_poll(struct kwl_server *server);
 
+/* Drops the sent frames' counts without saying them (a secret's typing, input-secret.c). */
+void kwl_rdp_forget(struct kwl_server *server);
+
 /* Returns ms until the idle high-quality refinement frame, or -1 if none pending. */
 int kwl_rdp_idle_timeout(const struct kwl_server *server);
 

@@ -1958,8 +1958,8 @@ heads_shows(
 	    !server->screen_off)
 		shows |= 8U;
 
-	/* The admin dialog's darkening, which opens frame by frame (admin-ask.c). */
-	showing = kwl_admin_ask_showing();
+	/* A system dialog's darkening, which opens frame by frame (system-dialog.c). */
+	showing = kwl_system_dialog_showing();
 	if (showing)
 		shows |= 16U;
 
@@ -2554,6 +2554,9 @@ heads_evacuate(
 	struct kwl_server *server,
 	unsigned slot)
 {
+	char place[KWL_SECRET_PLACE];
+	const char *at;
+	int hidden;
 	struct kwl_plane_rect outputs[KWL_PLANE_SLOTS];
 	struct kwl_plane_rect now[KWL_PLANE_SLOTS];
 	struct heads_pointer_carry carry;
@@ -2610,7 +2613,11 @@ heads_evacuate(
 	if (!carried)
 		return;
 	server->dirty = 1;
-	printf("KWL POINTER output=0 x=%d y=%d why=retreat\n", server->pointer_x, server->pointer_y);
+
+	/* Where it went, unsaid while it is a place set as a secret was typed (input-secret.c). */
+	hidden = kwl_pointer_hidden(server);
+	at = kwl_secret_place(place, hidden, server->pointer_x, server->pointer_y);
+	printf("KWL POINTER output=0%s why=retreat\n", at);
 }
 
 /*

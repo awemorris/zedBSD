@@ -10,6 +10,7 @@
 #include "page/page.h"
 #include "base/encoding.h"
 #include "bind/internal.h"
+#include "bind/webauthn-core.h"
 #include "html/encoding.h"
 #include "net/net.h"
 #include "xml/dom.h"
@@ -181,6 +182,7 @@ static int frame_window_origin(struct bind_window *window, struct wb_buffer *out
 static int frame_ancestor_origins(struct page *page, struct dom_element *element, struct wb_buffer *out);
 static int frame_load_embedding(struct frame_load *load);
 static int frame_load_refuse(struct frame_load *load);
+static int frame_load_mixed(struct page *page, struct dom_element *element, const struct wb_buffer *location, int *allowed);
 static int frame_load_csp(struct dom_element *element, const char *url, int redirected, int *allowed);
 static int frame_load_url_key(const char *text, size_t length, struct wb_buffer *out, int *valid);
 static int frame_load_current(struct frame_load *load);
@@ -1568,6 +1570,13 @@ frame_load_start(
 			if (error != 0)
 				goto release_urls;
 		}
+
+		/* Nor is a page sent in the clear fetched into one that came over https: the frame keeps the document it has. */
+		if (allowed && permitted) {
+			error = frame_load_mixed(page, element, &location, &allowed);
+			if (error != 0)
+				goto release_urls;
+		}
 	}
 
 release_urls:
@@ -2163,6 +2172,63 @@ frame_load_csp(
 	return bind_csp_check(parent, &request, allowed, NULL);
 }
 
+/*
+ * Refuses (allowed is 0) a page sent in the clear for a frame of the element when a document that embeds it came over
+ * https, and tells the embedding document's console.  A page of the machine itself never crosses a network, so it may load.
+ */
+static int
+frame_load_mixed(
+	struct page *page,
+	struct dom_element *element,
+	const struct wb_buffer *location,
+	int *allowed)
+{
+	struct wb_buffer above;
+	struct wb_buffer message;
+	struct net_url url;
+	const char *secure;
+	int guarded;
+	int error;
+
+	/* Only an http page of another machine is at stake. */
+	memset(&url, 0, sizeof(url));
+	error = net_url_parse(wb_buffer_string(location), location->length, NULL, &url);
+	if (error != 0)
+		return error;
+	guarded = strcmp(url.scheme, "http");
+	if (guarded == 0)
+		guarded = webauthn_secure_context(url.scheme, url.host != NULL ? url.host : "");
+	net_url_release(&url);
+	if (guarded)
+		return 0;
+
+	/* The documents above it, a line each: their URLs, and their origins (one made of no response has another's). */
+	wb_buffer_init(&above);
+	wb_buffer_init(&message);
+	error = wb_buffer_append_string(&above, "\n");
+	if (error == 0)
+		error = frame_ancestor_urls(page, element, &above);
+	if (error == 0)
+		error = frame_ancestor_origins(page, element, &above);
+
+	/* The nearest one that came over https refuses the page. */
+	secure = strstr(wb_buffer_string(&above), "\nhttps://");
+	if (error == 0 && secure != NULL) {
+		*allowed = 0;
+		secure++;
+		error = wb_buffer_printf(&message, "Mixed Content: The page at '%.*s' was loaded over HTTPS, but requested an insecure frame '%s'. This request has been blocked; the content must be served over HTTPS.", (int)strcspn(secure, "\n"), secure, wb_buffer_string(location));
+		if (error == 0 && element->node.document->view != NULL)
+			bind_console(element->node.document->view, BIND_CONSOLE_ERROR, wb_buffer_string(&message));
+	}
+	wb_buffer_release(&above);
+	wb_buffer_release(&message);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: allowed tells whether the page may load. */
+	return 0;
+}
+
 /* Validates generation, actual source, active owner and connection without running script. */
 static int
 frame_load_current(
@@ -2264,6 +2330,8 @@ frame_load_activate(
 	policy = 0;
 	if (!load->blank && !load->srcdoc && !load->blocked) {
 		error = frame_load_allowed(load->element->node.document, &load->response.url, load->element->tag == DOM_TAG_IFRAME, &allowed);
+		if (error == 0 && allowed)
+			error = frame_load_mixed(load->page, load->element, &load->response.url, &allowed);
 		if (error != 0)
 			return error;
 		if (!allowed) {
@@ -5232,6 +5300,10 @@ frame_scroller_move(
 	state->x = document->scroll_x * zoom;
 	state->y = document->scroll_y * zoom;
 	page_viewport_user_axes(tree, &user_x, &user_y);
+	if (dom_iframe_still(frame)) {
+		user_x = 0;
+		user_y = 0;
+	}
 	if (!user_x)
 		state->low_x = state->high_x = state->x;
 	if (!user_y)

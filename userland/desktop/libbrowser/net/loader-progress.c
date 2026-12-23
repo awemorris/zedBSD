@@ -138,6 +138,7 @@ loader_progress(
 			request->given_url = url;
 			wb_buffer_init(&url);
 			request->given_status = head.status;
+			request->given_timing = request->timing;
 			request->given_head = 1;
 		}
 		if (fresh.length != 0)
@@ -288,6 +289,7 @@ net_request_take_progress(
 	if (request->given_head == 1) {
 		progress->head = 1;
 		progress->status = request->given_status;
+		progress->timing = request->given_timing;
 		request->given_head = 2;
 		wb_buffer_release(&progress->headers);
 		progress->headers = request->given_headers;

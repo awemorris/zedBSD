@@ -103,6 +103,7 @@ static enum zc_ctype bitint_container_ctype(unsigned width);
 static unsigned type_precision(struct fe_ctx *ctx, const struct fe_type *type);
 static unsigned rank_standard_order(enum fe_type_kind kind);
 static int type_size_status(struct fe_ctx *ctx, const struct fe_type *type, uint64_t *size);
+static unsigned type_natural_align(struct fe_ctx *ctx, const struct fe_type *type);
 static unsigned member_alignment(struct fe_ctx *ctx, const struct fe_member *member, int packed);
 static int member_packed(const struct fe_record *record, const struct fe_member *member);
 static const struct fe_record *record_holding(const struct fe_record *record, const struct fe_member *member);
@@ -803,11 +804,85 @@ fe_type_size(
 /*
  * Returns the alignment of type in bytes.
  *
- * A type of unknown size has the alignment 1; an alignment requested on the
- * type itself raises the result.
+ * A type of unknown size has the alignment 1.
  */
 unsigned
 fe_type_align(
+	struct fe_ctx *ctx,
+	const struct fe_type *type)
+{
+	unsigned align;
+
+	/* The alignment of a typedef's aligned attribute replaces the natural one, lower or higher. */
+	if (type->forced_align != 0)
+		return type->forced_align;
+
+	align = type_natural_align(ctx, type);
+
+	/* Succeeded: the alignment. */
+	return align;
+}
+
+/*
+ * Tells whether an atomic operation of size bytes on the object a pointer to type names is done by one instruction: 1 or 0.
+ *
+ * An instruction needs an object aligned to its size, and the type is all
+ * that is known of it.  An integer, a pointer or a floating object of that
+ * size is accepted with the alignment the ABI gives its type, which on i386
+ * is 4 for an 8 byte one; a typedef that lowers the alignment leaves it out,
+ * as a structure, a union, an array or a complex object less aligned than its
+ * size is left out.
+ *
+ * Values referenced: the GCC user documentation of __atomic_always_lock_free
+ * (the type of the pointer tells the alignment of the object), and what GCC
+ * 14 and clang 19 answer for such types on x86_64.
+ */
+int
+fe_type_atomic_is_inline(
+	struct fe_ctx *ctx,
+	const struct fe_type *type,
+	uint64_t size)
+{
+	uint64_t type_size;
+	unsigned align;
+	unsigned natural_align;
+	int is_single;
+	int status;
+
+	/* The instructions have the sizes of the integer types. */
+	if (size != 1 && size != 2 && size != 4 && size != 8)
+		return 0;
+
+	/* An object aligned to the size is accessed by one whatever it is. */
+	align = fe_type_align(ctx, type);
+	if (align >= size)
+		return 1;
+
+	/* A less aligned one has to be a single value of the size. */
+	is_single = fe_type_is_integer(type);
+	if (type->kind == FE_TY_POINTER || type->kind == FE_TY_NULLPTR ||
+	    type->kind == FE_TY_FLOAT || type->kind == FE_TY_DOUBLE || type->kind == FE_TY_LDOUBLE)
+		is_single = 1;
+
+	if (is_single == 0)
+		return 0;
+
+	status = type_size_status(ctx, type, &type_size);
+	if (status != SIZE_OK || type_size != size)
+		return 0;
+
+	/* The alignment of such a value is lower than the size only by the ABI, not by an attribute. */
+	natural_align = type_natural_align(ctx, type);
+	if (align < natural_align)
+		return 0;
+
+	/* Succeeded: an instruction does the operation. */
+	return 1;
+}
+
+/* Returns the alignment a type has by its kind and by _Atomic, without the aligned attribute of a typedef. */
+static unsigned
+type_natural_align(
 	struct fe_ctx *ctx,
 	const struct fe_type *type)
 {
@@ -871,11 +946,7 @@ fe_type_align(
 			align = (unsigned)size;
 	}
 
-	/* The alignment of a typedef's aligned attribute replaces the natural one, lower or higher. */
-	if (type->forced_align != 0)
-		align = type->forced_align;
-
-	/* Succeeded: the alignment. */
+	/* Succeeded: the natural alignment. */
 	return align;
 }
 

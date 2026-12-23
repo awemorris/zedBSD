@@ -14,12 +14,26 @@
  * cell, reads the unit's cells only while the unit is compiled, and stops
  * without a word when a file or memory is not to be had: what it observes
  * goes on as if it were not observed.
+ *
+ * The process dumps into one directory, the first heap's.  In it are
+ *
+ *   jit-PID/N.bin, jit-PID/N.txt   the N-th code's bytes, and its
+ *                                  instructions' offsets
+ *   perf-PID.map                   a line for each code, in perf's form
+ *
+ * The directory jit-PID and the map are new, or nothing is dumped: a
+ * directory that others may write, such as /tmp, where perf looks for the
+ * map, holds nothing the files could be led astray by.  A dump ends for the
+ * whole process at its first failure and after JIT_OBSERVE_CODES_MAX codes.
  */
 
 #include "vm/jit/baseline.h"
 #include "vm/bytecode.h"
 #include "vm/internal.h"
+#include "base/base.h"
+#include "base/os-file.h"
 #include "base/os-system.h"
+#include "base/thread.h"
 #include "userland/desktop/portable.h"
 
 #include <inttypes.h>
@@ -35,18 +49,43 @@
 /* The room of a function's name in the files; a longer one is cut. */
 #define JIT_OBSERVE_NAME_MAX	128U
 
-/* The number of the next code dumped, the process's (every heap's codes are in one directory). */
-static uint32_t jit_observe_next;
+/* The most codes a process dumps, two files each: a long run's compiles after flushes would go on for ever. */
+#define JIT_OBSERVE_CODES_MAX	16384U
 
-static int jit_observe_bytes(const char *directory, unsigned long process, uint32_t number, const struct vm_jit_baseline *baseline);
-static int jit_observe_text(const char *directory, unsigned long process, uint32_t number, const struct vm_code *code, const struct vm_jit_baseline *baseline, const char *name);
-static int jit_observe_map(const char *directory, unsigned long process, const struct vm_jit_baseline *baseline, const char *name);
+/* What the process's dump is at. */
+#define JIT_OBSERVE_NEW		0U	/* no heap dumped yet */
+#define JIT_OBSERVE_OPEN	1U	/* the directory and the map are there */
+#define JIT_OBSERVE_ENDED	2U	/* nothing more is dumped */
+
+/*
+ * The process's dump.  Every field is read and written with
+ * jit_observe_lock held.  The map stays open until the dump ends, or the
+ * process.
+ */
+struct jit_observe_dump {
+	uint32_t state;				/* JIT_OBSERVE_NEW, _OPEN, _ENDED */
+	uint32_t next;				/* the next code's number: the codes dumped */
+	FILE *map;
+	char asked[VM_JIT_DUMP_MAX];		/* the first heap's directory */
+	char codes[VM_JIT_DUMP_MAX + 32U];	/* the codes' directory in it */
+};
+
+static struct wb_static_mutex jit_observe_lock = WB_STATIC_MUTEX_INIT;
+static struct jit_observe_dump jit_observe_dump;
+
+static int jit_observe_begin(const char *directory);
+static void jit_observe_end(void);
+static int jit_observe_code(const char *directory, const struct vm_code *code, const struct vm_jit_baseline *baseline);
+static int jit_observe_bytes(uint32_t number, const struct vm_jit_baseline *baseline);
+static int jit_observe_text(uint32_t number, const struct vm_code *code, const struct vm_jit_baseline *baseline, const char *name);
+static int jit_observe_map(const struct vm_jit_baseline *baseline, const char *name);
 static void jit_observe_name(const struct vm_code *code, char *name);
 
 /*
- * Writes a unit's machine code, just placed, to the heap's dump directory:
- * the bytes, where each instruction's begin, and a line of the process's map
- * for perf.  The heap dumps nothing more after a failure.
+ * Writes a unit's machine code, just placed, to the process's dump, which
+ * the first heap that has a directory begins: the bytes, where each
+ * instruction's begin, and a line of the map for perf.  The heap dumps
+ * nothing more after a failure.
  */
 void
 vm_jit_observe_placed(
@@ -54,10 +93,7 @@ vm_jit_observe_placed(
 	const struct vm_code *code,
 	const struct vm_jit_baseline *baseline)
 {
-	char name[JIT_OBSERVE_NAME_MAX];
 	char *directory;
-	unsigned long process;
-	uint32_t number;
 	int error;
 
 	/* No directory to dump into. */
@@ -65,19 +101,14 @@ vm_jit_observe_placed(
 	if (directory[0] == '\0')
 		return;
 
-	/* The code's name in the files. */
-	process = wb_os_process_id();
-	number = portable_atomic_fetch_add(&jit_observe_next, 1U, PORTABLE_RELAXED);
-	jit_observe_name(code, name);
+	/* The files, one heap's at a time. */
+	error = wb_static_mutex_lock(&jit_observe_lock);
+	if (error == 0) {
+		error = jit_observe_code(directory, code, baseline);
+		wb_static_mutex_unlock(&jit_observe_lock);
+	}
 
-	/* The files, one after the other. */
-	error = jit_observe_bytes(directory, process, number, baseline);
-	if (error == 0)
-		error = jit_observe_text(directory, process, number, code, baseline, name);
-	if (error == 0)
-		error = jit_observe_map(directory, process, baseline, name);
-
-	/* A directory that does not take them is not tried again. */
+	/* A dump that ended is not looked at again. */
 	if (error != 0)
 		directory[0] = '\0';
 }
@@ -106,7 +137,11 @@ vm_jit_observe_step(
 		heap->jit.step_hist[opcode]++;
 }
 
-/* Writes the exits to the step a heap counted to standard error, a line for each instruction that had one, and frees them. */
+/*
+ * Writes the exits to the step a heap counted to standard error, a line for
+ * each instruction that had one, and frees them.  A line begins with the
+ * heap's number, for a page's workers have heaps of their own.
+ */
 void
 vm_jit_observe_release(
 	struct vm_heap *heap)
@@ -121,7 +156,7 @@ vm_jit_observe_release(
 	for (opcode = 0; opcode < (uint32_t)VM_OPCODE_COUNT; opcode++) {
 		if (heap->jit.step_hist[opcode] == 0U)
 			continue;
-		fprintf(stderr, "jit-step %s %" PRIu64 "\n", vm_opcodes[opcode].name, heap->jit.step_hist[opcode]);
+		fprintf(stderr, "jit-step %" PRIu32 " %s %" PRIu64 "\n", heap->jit.number, vm_opcodes[opcode].name, heap->jit.step_hist[opcode]);
 	}
 
 	/* The counts go. */
@@ -129,11 +164,106 @@ vm_jit_observe_release(
 	heap->jit.step_hist = NULL;
 }
 
+/*
+ * Begins the process's dump in a directory: makes the codes' directory and
+ * the map, neither of which may be there already.  Returns 0, or -1 with the
+ * dump ended.
+ */
+static int
+jit_observe_begin(
+	const char *directory)
+{
+	char path[JIT_OBSERVE_PATH_MAX];
+	struct jit_observe_dump *dump;
+	unsigned long process;
+	int error;
+
+	/* Ended until both are there. */
+	dump = &jit_observe_dump;
+	dump->state = JIT_OBSERVE_ENDED;
+	snprintf(dump->asked, sizeof(dump->asked), "%s", directory);
+
+	/* The codes' directory, whose files need no such care then. */
+	process = wb_os_process_id();
+	snprintf(dump->codes, sizeof(dump->codes), "%s/jit-%lu", directory, process);
+	error = wb_os_make_private_directory(dump->codes);
+	if (error != 0)
+		return -1;
+
+	/* The map: perf looks for it by this name in /tmp, not in a directory below it. */
+	snprintf(path, sizeof(path), "%s/perf-%lu.map", directory, process);
+	error = wb_os_file_create(path, &dump->map);
+	if (error != 0)
+		return -1;
+
+	/* The codes may come. */
+	dump->state = JIT_OBSERVE_OPEN;
+	return 0;
+}
+
+/* Ends the process's dump: the files written stay. */
+static void
+jit_observe_end(void)
+{
+	/* The map is complete. */
+	(void)fclose(jit_observe_dump.map);
+	jit_observe_dump.map = NULL;
+	jit_observe_dump.state = JIT_OBSERVE_ENDED;
+}
+
+/* Writes one code to the process's dump, begun in directory if it is not yet: 0, or -1 when the heap's dump is over. */
+static int
+jit_observe_code(
+	const char *directory,
+	const struct vm_code *code,
+	const struct vm_jit_baseline *baseline)
+{
+	char name[JIT_OBSERVE_NAME_MAX];
+	struct jit_observe_dump *dump;
+	uint32_t number;
+	int error;
+
+	/* The first code of the process. */
+	dump = &jit_observe_dump;
+	if (dump->state == JIT_OBSERVE_NEW) {
+		error = jit_observe_begin(directory);
+		if (error != 0)
+			return -1;
+	}
+
+	/* A dump that ended, or one in another directory than this heap's. */
+	if (dump->state != JIT_OBSERVE_OPEN || strcmp(dump->asked, directory) != 0)
+		return -1;
+
+	/* Enough. */
+	if (dump->next == JIT_OBSERVE_CODES_MAX) {
+		jit_observe_end();
+		return -1;
+	}
+
+	/* The files, one after the other. */
+	number = dump->next;
+	dump->next++;
+	jit_observe_name(code, name);
+	error = jit_observe_bytes(number, baseline);
+	if (error == 0)
+		error = jit_observe_text(number, code, baseline, name);
+	if (error == 0)
+		error = jit_observe_map(baseline, name);
+
+	/* A directory that does not take them is not tried again. */
+	if (error != 0) {
+		jit_observe_end();
+		return -1;
+	}
+
+	/* Succeeded: the code is in the files. */
+	return 0;
+}
+
 /* Writes the machine code's bytes to a file of its own: 0, or -1. */
 static int
 jit_observe_bytes(
-	const char *directory,
-	unsigned long process,
 	uint32_t number,
 	const struct vm_jit_baseline *baseline)
 {
@@ -143,9 +273,9 @@ jit_observe_bytes(
 	int error;
 
 	/* The file. */
-	snprintf(path, sizeof(path), "%s/jit-%lu-%" PRIu32 ".bin", directory, process, number);
-	file = fopen(path, "wb");
-	if (file == NULL)
+	snprintf(path, sizeof(path), "%s/%" PRIu32 ".bin", jit_observe_dump.codes, number);
+	error = wb_os_file_create(path, &file);
+	if (error != 0)
 		return -1;
 
 	/* The bytes, as they are in the region. */
@@ -161,8 +291,6 @@ jit_observe_bytes(
 /* Writes where the machine code of each instruction begins to a file beside the bytes': 0, or -1. */
 static int
 jit_observe_text(
-	const char *directory,
-	unsigned long process,
 	uint32_t number,
 	const struct vm_code *code,
 	const struct vm_jit_baseline *baseline,
@@ -177,9 +305,9 @@ jit_observe_text(
 	int error;
 
 	/* The file. */
-	snprintf(path, sizeof(path), "%s/jit-%lu-%" PRIu32 ".txt", directory, process, number);
-	file = fopen(path, "w");
-	if (file == NULL)
+	snprintf(path, sizeof(path), "%s/%" PRIu32 ".txt", jit_observe_dump.codes, number);
+	error = wb_os_file_create(path, &file);
+	if (error != 0)
 		return -1;
 
 	/* The unit, and the names of the columns. */
@@ -211,26 +339,18 @@ jit_observe_text(
 /* Adds the machine code's line to the process's map, in the form perf reads: 0, or -1. */
 static int
 jit_observe_map(
-	const char *directory,
-	unsigned long process,
 	const struct vm_jit_baseline *baseline,
 	const char *name)
 {
-	char path[JIT_OBSERVE_PATH_MAX];
-	FILE *file;
+	FILE *map;
 	int failed;
 	int error;
 
-	/* The file, added to by every heap (a line at a time, so that lines do not mix). */
-	snprintf(path, sizeof(path), "%s/perf-%lu.map", directory, process);
-	file = fopen(path, "a");
-	if (file == NULL)
-		return -1;
-
-	/* The address and the size without a prefix, then the name. */
-	fprintf(file, "%" PRIxPTR " %zx js:%s\n", (uintptr_t)baseline->code, baseline->size, name);
-	failed = ferror(file);
-	error = fclose(file);
+	/* The address and the size without a prefix, then the name; out at once, for the process may end by a signal. */
+	map = jit_observe_dump.map;
+	fprintf(map, "%" PRIxPTR " %zx js:%s\n", (uintptr_t)baseline->code, baseline->size, name);
+	error = fflush(map);
+	failed = ferror(map);
 	if (failed != 0 || error != 0)
 		return -1;
 

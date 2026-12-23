@@ -12,9 +12,11 @@
  * to the user; a single step loses its trap flag; an exception that neither
  * explains is only counted.  When control goes back to the user, the
  * control word comes back for a task with points and is zero for one
- * without.  An exception that lands inside the debug stack is a nesting
- * the stack cannot hold, except at the first instruction of the system-call
- * entry, where the stack pointer is the user's.
+ * without.  A switch of tasks writes the debug registers when this CPU
+ * still holds a task's points or the arriving task has some.  An exception
+ * that lands inside the debug stack is a nesting the stack cannot hold,
+ * except at the first instruction of the system-call entry, where the stack
+ * pointer is the user's.
  *
  * Build and run:
  *   cc -std=gnu11 -O1 -Wall -Wextra -Werror -I. -Iinclude \
@@ -46,6 +48,7 @@ static void test_status_keeps_other_bits(void);
 static void test_spurious(void);
 static void test_not_spurious(void);
 static void test_user_control(void);
+static void test_switch_loads(void);
 static void test_nested_inside(void);
 static void test_nested_bounds(void);
 static void test_nested_outside(void);
@@ -77,6 +80,7 @@ main(
 	test_spurious();
 	test_not_spurious();
 	test_user_control();
+	test_switch_loads();
 	test_nested_inside();
 	test_nested_bounds();
 	test_nested_outside();
@@ -277,6 +281,25 @@ test_user_control(void)
 	    "one point gets its control word back");
 	expect(amd64_debug_user_control(4U, 0x000000007777ff55ULL) == 0x000000007777ff55ULL,
 	    "four points get their control word back");
+}
+
+/*
+ * A switch writes the registers when the CPU holds points or the task has some.
+ */
+static void
+test_switch_loads(void)
+{
+	/* Nothing loaded, and the arriving task has no points. */
+	expect(amd64_debug_switch_loads(0U, 0U) == 0, "no load without points");
+
+	/* Points left in the registers are taken off. */
+	expect(amd64_debug_switch_loads(1U, 0U) == 1, "loaded points are taken off");
+
+	/* The arriving task brings points. */
+	expect(amd64_debug_switch_loads(0U, 1U) == 1, "arriving points are loaded");
+
+	/* Both. */
+	expect(amd64_debug_switch_loads(1U, 1U) == 1, "loaded and arriving points are loaded");
 }
 
 /*

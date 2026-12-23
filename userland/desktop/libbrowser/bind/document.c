@@ -73,6 +73,8 @@ static int document_referrer(struct vm_realm *realm, vm_value this_value, const 
 static int document_hidden(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int document_visibility_state(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int document_compat_mode(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int document_design_mode_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int document_design_mode_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int document_content_type(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int document_current_script(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int document_character_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -104,6 +106,7 @@ static const struct bind_attribute document_attributes[] = {
 	{ "hidden", document_hidden, NULL },
 	{ "visibilityState", document_visibility_state, NULL },
 	{ "compatMode", document_compat_mode, NULL },
+	{ "designMode", document_design_mode_get, document_design_mode_set },
 	{ "characterSet", document_character_set, NULL },
 	{ "charset", document_character_set, NULL },
 	{ "inputEncoding", document_character_set, NULL },
@@ -2206,6 +2209,87 @@ document_visibility_state(
 		return status;
 
 	/* Succeeded: the state is reported. */
+	return 0;
+}
+
+/* Reports whether the whole document is edited: on or off (designMode). */
+static int
+document_design_mode_get(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_document *document;
+	const char *mode;
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The document. */
+	status = document_this(realm, this_value, &document);
+	if (status != 0)
+		return status;
+
+	/* Its mode. */
+	mode = "off";
+	if (document->design_mode)
+		mode = "on";
+	status = bind_string(realm, mode, result);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the mode is told. */
+	return 0;
+}
+
+/* Sets whether the whole document is edited, by "on" or "off" in any ASCII case; another value does nothing (designMode). */
+static int
+document_design_mode_set(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_document *document;
+	struct vm_string *value;
+	char text[4];
+	size_t index;
+	uint16_t unit;
+	int status;
+
+	/* The document and the value. */
+	*result = VM_VALUE_UNDEFINED;
+	status = document_this(realm, this_value, &document);
+	if (status != 0)
+		return status;
+	status = bind_to_string(realm, js_argument(args, count, 0), &value);
+	if (status != 0)
+		return status;
+
+	/* The value's letters in lower case, when it is as short as the two words. */
+	if (value->length >= sizeof(text))
+		return 0;
+	for (index = 0; index < value->length; index++) {
+		unit = vm_string_at(value, index);
+		if (unit >= 'A' && unit <= 'Z')
+			unit = (uint16_t)(unit + ('a' - 'A'));
+		if (unit > 0x7FU)
+			return 0;
+		text[index] = (char)unit;
+	}
+	text[index] = '\0';
+
+	/* One of the two words sets the mode. */
+	if (strcmp(text, "on") == 0)
+		document->design_mode = 1;
+	else if (strcmp(text, "off") == 0)
+		document->design_mode = 0;
+
+	/* Succeeded: the value is taken, or let go. */
 	return 0;
 }
 

@@ -32,6 +32,9 @@
 #define COMPONENT_DOT		0x0002U
 #define COMPONENT_DOTDOT	0x0004U
 
+/* A slash follows the last name, which can then only be a directory. */
+#define COMPONENT_DIRECTORY	0x0008U
+
 #define NAMEI_NOFOLLOW_FINAL	0x0001U
 #define KERN_SYMLOOP_MAX	40U
 

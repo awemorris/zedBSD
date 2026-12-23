@@ -777,6 +777,7 @@ surface_upload(
 	struct kwl_server *server,
 	struct kwl_object *surface)
 {
+	int logged;
 	const struct kwl_shm_buffer *shm;
 	struct kwl_object *buffer;
 	struct kwl_import *image;
@@ -868,7 +869,8 @@ surface_upload(
 	surface->committed_damaged = 0;
 
 	/* The commit that brought the image marked what is drawn again (damage.c); the log follows. */
-	if (server->log_frames) {
+	logged = kwl_log_frames(server);
+	if (logged) {
 		/* With the sum of every sixteenth row copied, so that changing pictures can be told from still ones. */
 		sum = 2166136261U;
 		for (y = first; y < last; y += 16)
@@ -1025,6 +1027,11 @@ image_create(
 	view.subresourceRange.levelCount = 1U;
 	view.subresourceRange.layerCount = 1U;
 	result = vkCreateImageView(compose->device, &view, NULL, &import->view);
+	if (result != VK_SUCCESS)
+		return result;
+
+	/* What its view for drawing it opaque is made from, when it is. */
+	result = kwl_compose_opaque_prepare(import, view.format, sampler);
 	if (result != VK_SUCCESS)
 		return result;
 
@@ -1213,6 +1220,7 @@ image_release(
 		kwl_compose_set_put(compose, import->set);
 	if (import->linear_set != VK_NULL_HANDLE)
 		kwl_compose_set_put(compose, import->linear_set);
+	kwl_compose_opaque_release(compose, import);
 	if (import->view != VK_NULL_HANDLE)
 		vkDestroyImageView(compose->device, import->view, NULL);
 	if (import->image != VK_NULL_HANDLE)

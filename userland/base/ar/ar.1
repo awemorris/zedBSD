@@ -9,6 +9,8 @@ ar \- create and maintain archives
 Create and maintain an archive of files, such as a library of object files. The options come first: either as one word that gives the operation and its modifiers (the leading \fB\-\fR may be left out), or, when the first word starts with \fB\-\fR, as any number of words that start with \fB\-\fR, so that \fBar \-r \-c\fR means \fBar \-rc\fR. A word \fB\-\-\fR ends the options. The \fIposition\fR, when a modifier needs one, is the first operand.
 .PP
 A member is named by the last component of its file's path, so an archive can hold several members of one name (\fBar \-rc t.a a/x.o b/x.o\fR keeps both). Each named file then stands for one member: \fB\-r\fR replaces the first member of the name that no earlier file of the same command replaced, in its place, and adds the file when there is none; \fB\-d\fR, \fB\-p\fR, \fB\-t\fR and \fB\-x\fR take the first member of the name not taken by an earlier file, so naming \fIx.o\fR twice takes both.
+.PP
+An argument \fB@\fIfile\fR, wherever it stands, is replaced by the arguments written in the file, which are separated by white space. A quote (\fB'\fR or \fB"\fR) keeps the white space up to the next one like it in the argument, and a backslash takes the character after it as it is, in quotes too. The arguments in the file may name other files in the same way, up to 2000 files and 64 MiB for one command; a name is relative to the working directory. An argument whose file cannot be opened is taken as it is written, and a file that cannot be read or that has a NUL character is an error.
 .SH OPTIONS
 .TP
 \fB\-d\fR
@@ -62,6 +64,13 @@ Make a library:
 .RS
 .EX
 ar \-rc libx.a a.o b.o
+.EE
+.RE
+.PP
+Make it from a list of objects:
+.RS
+.EX
+ar \-rc libx.a @objects.txt
 .EE
 .RE
 .PP

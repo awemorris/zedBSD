@@ -393,6 +393,27 @@ struct layout_svg_fo {
 	struct css_transform_op op;
 };
 
+/*
+ * How many max-content widths a box keeps.  A box is measured in turn with
+ * its maximum width and with that set aside, and with its height automatic,
+ * as it is and flexed, before its parent settles; were fewer kept, each
+ * would measure another's away, at every level of a nest.
+ */
+#define LAYOUT_KEPT_WIDTHS	4
+
+/*
+ * A max-content width a box was measured to have, with a hash of what it was
+ * measured under: the box's own sizes and the containing block's height,
+ * but not the room, which it does not depend on.  rest is the hash without
+ * the heights, which the content of many boxes does not read.
+ */
+struct layout_kept_width {
+	layout_unit width;
+	int known;
+	uint64_t key;
+	uint64_t rest;
+};
+
 struct layout_box {
 	int kind;
 	/* Whether the layout writes the box's style, as found when it was made (LAYOUT_WRITABLE_*). */
@@ -453,6 +474,8 @@ struct layout_box {
 	/* The alignment written safe: an overflowing box starts at the area's start instead. */
 	int static_x_safe;
 	int static_y_safe;
+	/* The static position is aligned in the content box of its Grid or Flex parent, whose final size is known only once the parent is placed. */
+	int static_fills_parent;
 	/* Definite Grid area supplies the containing block for explicit insets. */
 	int static_grid_area;
 	/*
@@ -660,13 +683,8 @@ struct layout_box {
 	const layout_unit *grid_row_hint;
 	int grid_row_hint_count;
 
-	/*
-	 * The width the box's content takes laid out without a limit (its
-	 * max-content width), once it has been measured for shrinking to fit;
-	 * the measurement does not depend on the room, so it is made once.
-	 */
-	layout_unit max_content;
-	int max_content_known;
+	/* The widths the box's content takes laid out without a limit (its max-content width), once measured: the last used first. */
+	struct layout_kept_width max_content[LAYOUT_KEPT_WIDTHS];
 
 	/*
 	 * The width of the box's content laid out in no room (its min-content
@@ -749,6 +767,8 @@ struct layout_box {
 	int logical_root;
 	/* Set while a flex container lays the item out: its main size is not definite for its children's percentages. */
 	int height_indefinite;
+	/* Set while a column measures its width with a picture at the picture's own height: the picture's height limits count, which its flex container applies otherwise. */
+	int own_limits;
 
 	/*
 	 * What a block's layout was last made with (layout_block records it): the containing block's width, the room the
@@ -773,8 +793,12 @@ struct layout_box {
 	int reuse_escape;
 	/* Whether a box out of the flow is below it (set with the record). */
 	int reuse_oof;
-	/* Set while the block is laid out when a float of its parent's context reached below its top as it started. */
-	int reuse_float_entry;
+	/* How far below its top the floats before it in its parent's context reached as its layout started (layout_floats_reach). */
+	layout_unit reuse_float_entry;
+	/* How far above its top its content in its parent's context was placed (negative margins; 0: not above). */
+	layout_unit rise;
+	/* The floats the block's content left in its parent's formatting context (set with the record; NULL: none). */
+	struct layout_kept_floats *kept_floats;
 	/* How high the box was where it was too tall beside a float (NULL: it never was). */
 	struct layout_tall *tall;
 	/* The build that made the box (layout_tree.serial), and where the box's content box started after the final pass. */
@@ -1575,6 +1599,10 @@ void layout_context_begin(struct layout_tree *tree, struct layout_context *conte
 void layout_context_end(struct layout_tree *tree, const struct layout_context *context);
 int layout_place_float(struct layout_tree *tree, struct layout_box *box, layout_unit y_min, layout_unit width);
 int layout_floats_shaped(const struct layout_tree *tree);
+layout_unit layout_floats_reach(const struct layout_tree *tree);
+size_t layout_floats_count(const struct layout_tree *tree);
+int layout_floats_keep(struct layout_tree *tree, struct layout_box *box, const struct layout_box *replaced, size_t before);
+int layout_floats_return(struct layout_tree *tree, const struct layout_box *box);
 /* shape-outside (shape.c): the shape of a float in the coordinates of the tree's writing mode, and the extent it takes in a band. */
 struct layout_shape;
 int layout_shape_build(struct layout_tree *tree, const struct layout_box *box, layout_unit container_width, struct layout_shape **shape);
@@ -1600,7 +1628,13 @@ layout_unit layout_clearance(const struct layout_tree *tree, int clear);
 layout_unit layout_float_floor(const struct layout_tree *tree, int clear);
 layout_unit layout_floats_bottom(const struct layout_tree *tree);
 int layout_shrink_to_fit(struct layout_tree *tree, struct layout_box *box, layout_unit room);
+void layout_forget_widths(struct layout_box *box);
 int layout_max_content(struct layout_tree *tree, struct layout_box *box, layout_unit *width);
+int layout_content_widths(struct layout_tree *tree, struct layout_box *box, layout_unit *most, layout_unit *least);
+int layout_carried_width(const struct layout_tree *tree, const struct layout_box *box, layout_unit *width);
+int layout_ratio_floor(struct layout_tree *tree, struct layout_box *box, layout_unit *width);
+int layout_length_keyword(const struct css_length *length);
+int layout_measures_widths(const struct layout_tree *tree);
 int layout_max_content_unlimited(struct layout_tree *tree, struct layout_box *box, layout_unit *width);
 int layout_min_content(struct layout_tree *tree, struct layout_box *box, layout_unit *width);
 int layout_narrowest(struct layout_tree *tree, struct layout_box *box, layout_unit *width);
@@ -1644,7 +1678,7 @@ void layout_reuse_store(struct layout_tree *tree, struct layout_box *box);
 size_t layout_reuse_spares_left(const struct layout_tree *tree, const struct layout_box *box);
 const struct layout_list_rows *layout_reuse_list_rows(struct layout_tree *tree, struct css_engine *css, const struct dom_element *select, const struct css_style *style);
 int layout_reuse_graft(struct layout_tree *tree, struct layout_box *box, layout_unit containing_width, layout_unit room, int own_context, int *grafted);
-void layout_reuse_record(struct layout_tree *tree, struct layout_box *box, layout_unit containing_width, layout_unit room, int own_context);
+void layout_reuse_record(struct layout_tree *tree, struct layout_box *box, layout_unit containing_width, layout_unit room, int own_context, size_t floats_before);
 void layout_reuse_shift(struct layout_box *box, layout_unit x, layout_unit y);
 int layout_reuse_adopt(struct layout_tree *tree, struct layout_tree *previous);
 int layout_reuse_frozen(const struct layout_tree *tree, const struct layout_box *box);
@@ -1674,6 +1708,7 @@ int layout_grid(struct layout_tree *tree, struct layout_box *box);
 /* Resolves the lines of a grid container's children.  Returns 0 or ENOMEM. */
 int layout_grid_names(struct layout_tree *tree, struct layout_box *box);
 int layout_physical_mode(const struct layout_box *box);
+int layout_logical_across(const struct layout_box *box);
 /* Reorders four sides (top, right, bottom, left) of a box laid out in a writing mode's coordinates into physical ones. */
 void layout_sides_physical(const layout_unit logical[4], int mode, layout_unit physical[4]);
 /* A style's writing mode as position-area reads it (sideways-lr is the mode 3). */
@@ -1684,6 +1719,7 @@ int layout_table(struct layout_tree *tree, struct layout_box *box);
 int layout_table_fixed(const struct layout_box *box);
 int layout_table_collapse(struct layout_tree *tree, struct layout_box *box);
 layout_unit layout_flex_content_width(const struct layout_box *box);
+int layout_flex_picture_width(struct layout_tree *tree, const struct layout_box *container, struct layout_box *child, layout_unit *width);
 void layout_font_of(const struct layout_tree *tree, const struct css_style *style, struct text_font *font);
 void layout_font_language(const struct css_style *style, struct text_font *font);
 int layout_dump(const struct layout_tree *tree, struct wb_buffer *out);

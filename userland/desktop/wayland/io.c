@@ -243,6 +243,26 @@ kwl_io_file_finish(
 }
 
 /*
+ * Drops the devices' thread's count of its wakes, said when it stops: each
+ * is an input report, and those of a secret's typing are left out of the log
+ * (input-secret.c).
+ */
+void
+kwl_io_forget_wakes(
+	struct kwl_server *server)
+{
+	/* No thread, nothing counted. */
+	if (!server->devices_started)
+		return;
+
+	pthread_mutex_lock(&server->devices_lock);
+
+	server->devices_wakes = 0U;
+
+	pthread_mutex_unlock(&server->devices_lock);
+}
+
+/*
  * Stops the device I/O thread at the end of the session, after the seat
  * let go of its devices: the job running ends, the nodes found and not
  * taken are closed, and so are the descriptors waiting to be closed.

@@ -17,8 +17,9 @@
  * The kernel has no use for such a hit.  The policy answers, without
  * touching hardware, what to do with the status of a debug exception taken
  * in ring 0, what to write back to the control register when control goes
- * back to the user, and whether a debug exception interrupted the debug
- * stack itself.
+ * back to the user, whether a switch of tasks has to write the debug
+ * registers, and whether a debug exception interrupted the debug stack
+ * itself.
  */
 
 #ifndef KERN_HAL_AMD64_DEBUG_POLICY_H
@@ -64,6 +65,13 @@ void amd64_debug_kernel_decide(uint64_t status, struct amd64_debug_kernel_action
  * with none.
  */
 uint64_t amd64_debug_user_control(unsigned point_count, uint64_t control);
+
+/*
+ * Tells whether a switch of tasks has to write the debug registers: when
+ * this CPU still holds the points of a task (loaded), or the task that
+ * arrives has points of its own.
+ */
+int amd64_debug_switch_loads(unsigned loaded, unsigned point_count);
 
 /*
  * Tells whether a debug exception interrupted the debug stack itself.

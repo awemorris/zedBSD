@@ -4499,7 +4499,6 @@ x64_emit_immediate(
 	unsigned next;
 	uint32_t type;
 	int symbolic;
-	int different;
 
 	/* Takes the operand and the size of the field from the form. */
 	operand = &inst->op[form->imm_operand];
@@ -4510,15 +4509,14 @@ x64_emit_immediate(
 	/*
 	 * A branch target is always a PC-relative field with a fixup.  A call, a jump and a conditional jump may all go to
 	 * a function of another object, so each has the type that may go through the PLT, with @PLT written or not.  A
-	 * conditional jump to a place at a distance from a symbol is no jump to a function: the same distance from the PLT
-	 * entry would be another place, so the type is one that the linker cannot send there.
+	 * branch to a place at a distance from a symbol goes to no function: the same distance from the PLT entry would be
+	 * another place, so the type is one that the linker cannot send there.
 	 */
 	if (form_operand == X64F_REL32) {
 		if (operand->expr.modifier != 0 && operand->expr.modifier != X64_MODIFIER_PLT)
 			return X64_ERR_MODIFIER;
 		type = ZC_R_X86_64_PLT32;
-		different = strcmp(form->mnemonic, "j<cc>");
-		if (different == 0 && operand->expr.modifier == 0 && operand->expr.value != 0)
+		if (operand->expr.modifier == 0 && operand->expr.value != 0)
 			type = ZC_R_X86_64_PC32;
 		x64_add_fixup(body, body->length, size, 1, type, &operand->expr);
 		x64_put_bytes(body, 0, size);

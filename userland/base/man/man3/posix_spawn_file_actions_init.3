@@ -48,6 +48,9 @@ onto
 .I newfd
 with
 .BR dup2 (2).
+When the two are the same descriptor,
+.B FD_CLOEXEC
+is cleared on it, so that the new program has it.
 .TP
 .B posix_spawn_file_actions_addopen
 Open

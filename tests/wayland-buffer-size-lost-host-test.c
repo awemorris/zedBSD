@@ -121,6 +121,26 @@ kwl_compose_linear_set(
 	return VK_SUCCESS;
 }
 
+VkResult
+kwl_compose_opaque_prepare(
+	struct kwl_import *import,
+	VkFormat format,
+	VkSampler sampler)
+{
+	(void)import;
+	(void)format;
+	(void)sampler;
+	return VK_SUCCESS;
+}
+
+/* The presses' log is not under test: the option alone decides a frame's line. */
+int
+kwl_log_frames(
+	struct kwl_server *server)
+{
+	return server->log_frames != 0U;
+}
+
 /*
  * Runs every case and reports the count.
  */

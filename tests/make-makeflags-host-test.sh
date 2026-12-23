@@ -2,8 +2,9 @@
 # Host test of the options a makefile adds to MAKEFLAGS (MAKEFLAGS += -r),
 # which work in the make that reads it too, and of those of the command line
 # that a recursive make inherits through it, whatever the makefile sets it to;
-# and of its two parts, MFLAGS and MAKEOVERRIDES.  Also of which variables
-# the environment of a recipe has, and of -B.
+# and of its two parts, MFLAGS and MAKEOVERRIDES, for the recipes and for
+# $(shell).  Also of which variables the environment of a recipe has, and of
+# -B.
 #
 #   sh tests/make-makeflags-host-test.sh [WORKDIR]
 #
@@ -44,6 +45,15 @@ $CC -std=c11 -D_DEFAULT_SOURCE -D_GNU_SOURCE -O1 -g -Wall -Wextra -Werror \
 	exit 1
 }
 MAKE=$WORK/make
+# A build without the sanitizers, optimized: its allocator hands out an
+# address that was freed again, which the sanitizers' does not.
+$CC -std=c11 -D_DEFAULT_SOURCE -D_GNU_SOURCE -O2 -Wall -Wextra -Werror \
+    -Wno-incompatible-pointer-types \
+    "$ROOT"/userland/base/make/*.c -o "$WORK/make-plain" >"$WORK/build-plain.log" 2>&1 || {
+	echo "BUILD FAILED"
+	cat "$WORK/build-plain.log"
+	exit 1
+}
 # The makefiles below have the CC that is built in, not the one of this test.
 unset CC
 
@@ -372,6 +382,46 @@ all: ; @echo "[$(MFLAGS)]"
 EOF
 expect "MFLAGS: empty" "$D" "[]" A=1
 
+# MAKEFILE_LIST has the makefiles this make read, not those of the make above
+# whose list an export without a name put into the environment.
+makefile list <<'EOF'
+export
+$(info $(MAKELEVEL) [$(MAKEFILE_LIST)] [$(firstword $(MAKEFILE_LIST))])
+include part.mk
+all: ; @echo "[$$MAKEFILE_LIST]"; $(if $(filter 2,$(MAKELEVEL)),:,$(MAKE) -f sub.mk)
+EOF
+: >"$D/part.mk"
+cat >"$D/sub.mk" <<'EOF'
+$(info $(MAKELEVEL) [$(MAKEFILE_LIST)])
+include part.mk
+all: ; @echo "[$$MAKEFILE_LIST]"; $(if $(filter 2,$(MAKELEVEL)),:,$(MAKE) -f sub.mk)
+EOF
+expect "MAKEFILE_LIST: in recursive makes" "$D" \
+"0 [Makefile] [Makefile]
+[Makefile part.mk]
+1 [sub.mk]
+[sub.mk part.mk]
+2 [sub.mk]
+[sub.mk part.mk]" --no-print-directory
+expect_with "MAKEFILE_LIST: of the environment" "$D" \
+"2 [sub.mk]
+[sub.mk part.mk]" MAKELEVEL=2 MAKEFILE_LIST=above.mk "$MAKE" --no-print-directory -f sub.mk
+expect_with "MAKEFILE_LIST: of the environment, with -e" "$D" \
+"2 [sub.mk]
+[sub.mk part.mk]" MAKELEVEL=2 MAKEFILE_LIST=above.mk "$MAKE" --no-print-directory -e -f sub.mk
+
+# What an export without a name hands on of the variables make itself sets.
+makefile exportall <<'EOF'
+export
+MINE = 1
+all: ; @for n in CURDIR MAKEFILE_LIST MAKEOVERRIDES MFLAGS MINE MAKE MAKECMDGOALS CC; do env | grep "^$$n=" | sed 's/=.*//'; done
+EOF
+expect "export: without a name" "$D" "CURDIR
+MAKEFILE_LIST
+MAKEOVERRIDES
+MFLAGS
+MINE" --no-print-directory
+
 # A blank, a backslash, a quote and a $ in a value: MAKEOVERRIDES is a text
 # that the shell can have in quotes, and a recursive make reads it back.
 makefile words <<'EOF'
@@ -423,6 +473,124 @@ all: ; @$(MAKE) -f sub.mk
 EOF
 expect "MAKEOVERRIDES: emptied with .POSIX" "$D" \
 "[ --no-print-directory -- A=1] 1 file file" --no-print-directory A=1
+
+# A $(shell) or a != run while the makefiles are read gets the variables of
+# MAKEOVERRIDES as it is then, as a recipe's recursive make does later;
+# MAKEFLAGS itself is not changed by it.
+shelloverrides() {
+	makefile "$1"
+	printf 'all: ; @echo "[$(MAKEFLAGS)] $(origin A) $(A) ($(origin C): $(C))"\n' \
+	    >"$D/sub.mk"
+}
+shelloverrides shellempty <<'EOF'
+MAKEOVERRIDES =
+$(info $(shell $(MAKE) -f sub.mk))
+B != $(MAKE) -f sub.mk
+$(info $(B))
+$(info [$(MAKEFLAGS)])
+all: ; @$(MAKE) -f sub.mk
+EOF
+expect "MAKEOVERRIDES: emptied, for \$(shell) and !=" "$D" \
+"[ --no-print-directory] environment 1 (undefined: )
+[ --no-print-directory] environment 1 (undefined: )
+[ --no-print-directory -- A=1]
+[ --no-print-directory] environment 1 (undefined: )" --no-print-directory A=1
+shelloverrides shelladded <<'EOF'
+MAKEOVERRIDES += C=3
+$(info $(shell $(MAKE) -f sub.mk))
+all: ; @$(MAKE) -f sub.mk
+EOF
+expect "MAKEOVERRIDES: added to, for \$(shell)" "$D" \
+"[ --no-print-directory -- A=1 C=3] command line 1 (command line: 3)
+[ --no-print-directory -- A=1 C=3] command line 1 (command line: 3)" \
+    --no-print-directory A=1
+shelloverrides shelloptions <<'EOF'
+MAKEFLAGS += -k
+MAKEOVERRIDES =
+$(info $(shell $(MAKE) -f sub.mk))
+$(info [$(MAKEFLAGS)])
+all: ; @$(MAKE) -f sub.mk
+EOF
+expect "MAKEOVERRIDES: emptied, with an option added to MAKEFLAGS" "$D" \
+"[k --no-print-directory] environment 1 (undefined: )
+[ --no-print-directory -- A=1 -k]
+[k --no-print-directory] environment 1 (undefined: )" --no-print-directory A=1
+shelloverrides shellposix <<'EOF'
+.POSIX:
+MAKEOVERRIDES =
+$(info $(shell $(MAKE) -f sub.mk))
+all: ; @:
+EOF
+expect "MAKEOVERRIDES: emptied with .POSIX, for \$(shell)" "$D" \
+"[ --no-print-directory -- A=1] command line 1 (undefined: )" \
+    --no-print-directory A=1
+
+# Letters without a dash that a makefile adds are still read with them.
+makefile shellletters <<'EOF'
+MAKEFLAGS += rR
+MAKEOVERRIDES += C=3
+$(info $(shell $(MAKE) --no-print-directory -f sub.mk))
+all: ; @$(MAKE) --no-print-directory -f sub.mk
+EOF
+printf 'all: ; @echo "[$(MAKEFLAGS)] ($(CC)) $(C)"\n' >"$D/sub.mk"
+expect "MAKEOVERRIDES: added to, with letters added to MAKEFLAGS" "$D" \
+"[rR --no-print-directory -- C=3] () 3
+[rR --no-print-directory -- C=3] () 3"
+
+# An assignment to MAKEFLAGS while the environment of such a $(shell) is
+# being built stays.
+makefile shellassign <<'EOF'
+MAKEOVERRIDES =
+export E = $(eval MAKEFLAGS := k --no-print-directory -- LONGER_NAME=abcdefghijklmnopqrstuvwx)e
+$(info before [$(MAKEFLAGS)])
+R := $(shell echo run)
+$(info after [$(MAKEFLAGS)])
+all: ; @:
+EOF
+assigned="before [ --no-print-directory -- A=1]
+after [k --no-print-directory -- LONGER_NAME=abcdefghijklmnopqrstuvwx]"
+expect "MAKEFLAGS: assigned while a \$(shell) is run" "$D" "$assigned" \
+    --no-print-directory A=1
+expect_with "MAKEFLAGS: assigned while a \$(shell) is run, optimized" "$D" \
+    "$assigned" "$WORK/make-plain" --no-print-directory A=1
+
+# A MAKEOVERRIDES made by a $(shell), or of a variable that one is making.
+makefile shellown <<'EOF'
+MAKEOVERRIDES = $(shell echo C=2)
+$(info [$(MAKEOVERRIDES)])
+all: ; @:
+EOF
+expect "MAKEOVERRIDES: of a \$(shell)" "$D" "[C=2]" --no-print-directory A=1
+makefile shellloop <<'EOF'
+X = $(shell echo 1)
+MAKEOVERRIDES = B=$(X)
+$(info [$(X)])
+all: ; @:
+EOF
+expect "MAKEOVERRIDES: of a variable being made by a \$(shell)" "$D" "[1]" \
+    --no-print-directory A=1
+
+# A MAKEFLAGS that a makefile replaced is what the $(shell) has, as it is.
+makefile shellreplaced <<'EOF'
+MAKEFLAGS := k
+MAKEOVERRIDES =
+$(info $(shell $(MAKE) --no-print-directory -f sub.mk))
+all: ; @:
+EOF
+printf 'all: ; @echo "[$(MAKEFLAGS)] $(origin A) $(A)"\n' >"$D/sub.mk"
+expect "MAKEFLAGS: replaced, with MAKEOVERRIDES emptied" "$D" \
+    "[k --no-print-directory] environment 1" --no-print-directory A=1
+
+# While MAKEOVERRIDES itself is being made by a $(shell) it has no value yet,
+# and that one has MAKEFLAGS as it was.
+makefile shellinside <<'EOF'
+MAKEOVERRIDES = $(shell $(MAKE) --no-print-directory -f sub.mk)
+$(info $(MAKEOVERRIDES))
+all: ; @:
+EOF
+printf 'all: ; @echo "[$(MAKEFLAGS)] $(origin A) $(A)"\n' >"$D/sub.mk"
+expect "MAKEOVERRIDES: the \$(shell) that makes it" "$D" \
+    "[ --no-print-directory -- A=1] command line 1" --no-print-directory A=1
 
 # What a make above exported of the two is not this make's.
 makefile overenvironment <<'EOF'
@@ -482,6 +650,40 @@ expect "MAKEOVERRIDES: a file of it, another value" "$D" "package [2]" X=2
 expect "MAKEOVERRIDES: a file of it, the other again" "$D" "" X=2
 sleep 0.1
 expect "MAKEOVERRIDES: a file of it, no variable" "$D" "package []"
+
+# A private variable of a makefile is not seen by a recipe, but what make was
+# started with stays in its environment, as it was.
+makefile privatepath <<'EOF'
+private PATH := $(PATH):/x
+$(info $(shell echo $$PATH))
+all: ; @echo "$$PATH [$(PATH)] $(shell echo $$PATH)"
+EOF
+expect_with "environment: a private one, as make was started with it" "$D" \
+    "/usr/bin:/bin:/x
+/usr/bin:/bin [] /usr/bin:/bin" PATH=/usr/bin:/bin "$MAKE"
+makefile privatetarget <<'EOF'
+private X = 2
+private Y = 3
+unexport Y
+all: X = t
+all: ; @echo "[$$X] [$(X)] [$${Y-unset}]"
+EOF
+expect_with "environment: a private one, under a target's and unexport" "$D" \
+    "[t] [t] [unset]" X=e Y=f "$MAKE"
+makefile privateexport <<'EOF'
+export private X = 1
+all: X = t
+all: ; @echo "[$${X-unset}] [$(X)]"
+EOF
+expect_with "environment: a private one's export stays with it" "$D" \
+    "[unset] [t]" -u X "$MAKE"
+makefile privateown <<'EOF'
+private MAKEFLAGS += -k
+private CURDIR := elsewhere
+all: ; @echo "[$${MAKEFLAGS-unset}] [$${CURDIR-unset}]"
+EOF
+expect_with "environment: a private one that make writes is not as it was" "$D" \
+    "[unset] [unset]" MAKEFLAGS=r CURDIR=/nowhere "$MAKE"
 
 # A variable of the environment goes to the recipes with the value that a
 # makefile gave it, whatever the operator; unexport stops it.

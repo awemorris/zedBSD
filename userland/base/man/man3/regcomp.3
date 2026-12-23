@@ -66,6 +66,20 @@ A subexpression that did not take part in the match has both
 and
 .I rm_eo
 set to \-1.
+.PP
+The whole match is the leftmost one, and the longest of those that start
+there.
+Within it the subpatterns are matched from left to right, each as long as
+the ones before it allow.
+A subexpression that is repeated is reported as its last repetition matched
+it; what is inside it and took no part in that repetition is \-1, even if an
+earlier repetition matched it.
+A repetition matches the empty string only if that is needed to reach the
+minimum count, or if the repeated expression matched nothing else: with
+.B REG_EXTENDED
+.B (a*)*
+reports (0,1) for subexpression 1 in "a", and (0,0) in "b".
+.PP
 .I eflags
 is the bitwise OR of:
 .TP
@@ -98,6 +112,13 @@ NUL-terminated string, so a NUL byte inside the range ends it.
 .PP
 An expression that contains a back-reference is matched by a backtracking
 matcher; otherwise a parallel matcher is used.
+The backtracking matcher compares only the first and the last repetition of
+a repeated subexpression, so that when there are three or more the
+subexpressions can be reported at other positions than the rules above give.
+A back-reference matches the last string that its subexpression matched, also
+when a later repetition around the subexpression left it out and it is
+reported as \-1.
+It matches nothing when its subexpression took no part in the match so far.
 .PP
 .B regerror
 converts an error code returned by
@@ -198,13 +219,6 @@ The BSD extension flags such as
 and
 .B REG_PEND
 are not provided.
-.PP
-.B regfree
-does not reset the compiled data in
-.IR preg ,
-so calling it twice on the same
-.I preg
-frees the memory twice.
 .SH SEE ALSO
 .BR fnmatch (3),
 .BR glob (3)

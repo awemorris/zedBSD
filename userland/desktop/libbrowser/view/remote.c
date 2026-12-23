@@ -120,6 +120,7 @@ enum remote_entry_kind {
 	REMOTE_ENTRY_BEFOREUNLOAD,
 	REMOTE_ENTRY_TRAVERSE,
 	REMOTE_ENTRY_TOUCH,
+	REMOTE_ENTRY_SCROLL,
 	REMOTE_ENTRY_AUTHENTICATOR,
 	REMOTE_ENTRY_FOCUS
 };
@@ -131,7 +132,8 @@ enum remote_entry_kind {
  * (source_via BIND_REMOTE_PARENT) or its top (BIND_REMOTE_TOP)), a message for a message port at home in the
  * frame (its tape, the end's number and the message's number), a pointer's input (type, pointer)
  * or a key's (type, key, code, text, repeat, modifiers, history, navigation), or a finger's (touch, contact, pointer; the
- * serial of a press whose answer the view waits for, 0: it waits for none), or a beforeunload asked
+ * serial of a press whose answer the view waits for, 0: it waits for none), or a step of the program's scroll gesture
+ * (touch, a REMOTE_SCROLL_; contact, the gesture's number; pointer), or a beforeunload asked
  * for (its serial), or a traversal to an entry of the frame's history (its handle), or whether the frame has the focus
  * of the view's page and the view its program's (held, focused), and whether Tab goes into the frame (enter: 1 forward,
  * -1 backward), or an authenticator's answer (the request's number in serial).
@@ -184,12 +186,14 @@ struct remote_entry {
 	int64_t navigation;
 	int repeat;
 	unsigned modifiers;
+	/* A wheel's, a key's or a scroll gesture's: whether the iframe's scrolling attribute keeps the frame's document where it is. */
+	int still;
 	/* The focus, which a response that moves the frame to another agent (moved) gives its document to begin with. */
 	int moved;
 	int held;
 	int focused;
 	int enter;
-	/* A finger's input: what it did (PAGE_TOUCH_*, VIEW_REMOTE_TAP_*) and the finger's number. */
+	/* A finger's input: what it did (PAGE_TOUCH_*, VIEW_REMOTE_TAP_*) and the finger's number; or a scroll gesture's step and number. */
 	int touch;
 	uint32_t contact;
 };
@@ -205,7 +209,16 @@ enum remote_up_kind {
 	REMOTE_UP_JOINT,
 	REMOTE_UP_FOCUS,
 	REMOTE_UP_LEAVE,
-	REMOTE_UP_HISTORY
+	REMOTE_UP_HISTORY,
+	REMOTE_UP_SCROLL,
+	REMOTE_UP_GESTURE
+};
+
+/* A step of the program's scroll gesture (REMOTE_ENTRY_SCROLL): its beginning, a move or its end. */
+enum remote_scroll_step {
+	REMOTE_SCROLL_BEGIN,
+	REMOTE_SCROLL_BY,
+	REMOTE_SCROLL_END
 };
 
 /* What a frame says of the focus (REMOTE_UP_FOCUS): a press in it took the focus, or did not, or its script took it. */
@@ -226,11 +239,14 @@ enum remote_focus_op {
  * at home in a window of the view's agent has no frame (remote is NULL): its
  * tape, the end's number and the message's number.  A step of the page's joint
  * session history goes to the top (target BIND_REMOTE_TOP): its kind of step
- * (a BIND_REMOTE_HISTORY_) and its two numbers.  Three more go to the page's
+ * (a BIND_REMOTE_HISTORY_) and its two numbers.  Five more go to the page's
  * own thread (target BIND_REMOTE_TOP): what the frame says of the focus (op, a
- * REMOTE_FOCUS_), that Tab went past an end of the frame (op: backward), and
+ * REMOTE_FOCUS_), that Tab went past an end of the frame (op: backward),
  * that a key the frame's page left alone asks for an action of the view's (op,
- * a VIEW_HISTORY_).  They say nothing of the key or of what has the focus in the
+ * a VIEW_HISTORY_), that nothing in the frame could scroll by a wheel or a
+ * key (op, a PAGE_SCROLL_; the wheel's distance as the view gave it, delta_x and
+ * delta_y), and whether something in it scrolls for the program's scroll gesture
+ * (op; the gesture's number, a).  They say nothing of the key or of what has the focus in the
  * frame, which the parent's page may not know.  cluster is the number of the one
  * whose document said so (one the frame has left is not heard), serial the
  * press answered, and navigation the count of the view's navigations when it
@@ -252,6 +268,8 @@ struct remote_up {
 	char *url;
 	int replace;
 	int op;
+	double delta_x;
+	double delta_y;
 	uint32_t a;
 	uint32_t b;
 	int32_t delta;
@@ -487,6 +505,10 @@ struct view_remotes {
 	int screen_height;
 	/* The requests for an authenticator the frames made and the program has not answered (under lock). */
 	struct remote_authentication *authentications;
+	/* The program's scroll gesture that is a frame's (under lock): the frame (0: none is), its number, and the scroller as the program is given it. */
+	uint64_t gesture_frame;
+	uint32_t gesture;
+	struct browser_scroll_target gesture_target;
 	/*
 	 * The focus, the holder of the view's agent's: the frame that was told that it has it (0: none), whether the view had its
 	 * program's then, and the frame a press went into that has not said yet whether it took the focus (0: none).  The presses
@@ -503,7 +525,7 @@ struct view_remotes {
 	uint64_t press_first;
 	int press_back;
 	uint64_t key_owner;
-	int64_t key_since_us;
+	int64_t moved_us;
 	int focused;
 };
 
@@ -601,6 +623,15 @@ static void remote_click(struct view_remote *remote, const struct page_pointer *
 static void remote_click_captured(struct view_remote *remote, const struct page_pointer *pointer);
 static void remote_key(struct view_remote *remote, const struct remote_entry *entry);
 static void remote_activate(struct view_remote *remote, int space);
+static void remote_wheel(struct view_remote *remote, const struct page_pointer *pointer, int still);
+static void remote_scroll_unused(struct view_remote *remote, int step, double delta_x, double delta_y);
+static int remote_scroll_queue(struct view_remotes *remotes, uint64_t frame, int step, uint32_t gesture, const struct page_pointer *pointer);
+static int remote_scroll_join(struct view_remote *remote, const struct remote_entry *entry);
+static void remote_gesture(struct view_remote *remote, const struct remote_entry *entry, const struct page_pointer *pointer);
+static void remote_gesture_begin(struct view_remote *remote, const struct remote_entry *entry, const struct page_pointer *pointer);
+static void remote_gesture_stopped(struct view_remote *remote, uint32_t gesture, double delta_x, double delta_y);
+static int remote_gesture_move(struct page *page, double delta_x, double delta_y);
+static void remote_target_end(struct browser_scroll_target *target, double delta_x, double delta_y);
 static void remote_focus_set(struct view_remote *remote, const struct remote_entry *entry);
 static void remote_focus_move(struct view_remote *remote, int backward);
 static void remote_focus_take(struct view_remote *remote, int op, uint64_t serial);
@@ -1727,6 +1758,14 @@ view_remotes_deliver(
 			if (up->cluster == remote->cluster->number && up->navigation == remote_navigations(remotes))
 				action = up->op;
 			break;
+		case REMOTE_UP_SCROLL:
+			if (up->cluster == remote->cluster->number)
+				view_scroll_around(remotes->view, element, up->op, up->delta_x, up->delta_y);
+			break;
+		case REMOTE_UP_GESTURE:
+			if (up->cluster == remote->cluster->number)
+				view_scroll_answered(remotes->view, up->a, up->op);
+			break;
 		default:
 			break;
 		}
@@ -1829,8 +1868,10 @@ view_remotes_pointer(
 	wb_mutex_lock(&remotes->lock);
 
 	remote = remote_find(remotes, frame);
-	if (remote != NULL)
+	if (remote != NULL) {
+		entry.still = remote->element != NULL && dom_iframe_still(remote->element);
 		error = remote_queue(remote, &entry, 1);
+	}
 
 	wb_mutex_unlock(&remotes->lock);
 	if (press && error != ENOENT) {
@@ -1923,6 +1964,199 @@ view_remotes_touch(
 	return error;
 }
 
+/* Asks a frame whether something at a place in it moves for the program's scroll gesture (the page's own thread). */
+int
+view_remotes_scroll_ask(
+	struct view_remotes *remotes,
+	uint64_t frame,
+	uint32_t gesture,
+	const struct page_pointer *pointer)
+{
+	int error;
+
+	wb_mutex_lock(&remotes->lock);
+
+	error = remote_scroll_queue(remotes, frame, REMOTE_SCROLL_BEGIN, gesture, pointer);
+
+	wb_mutex_unlock(&remotes->lock);
+	return error;
+}
+
+/* Makes the program's scroll gesture a frame's, with the scroller as the program is given it (the page's own thread). */
+void
+view_remotes_scroll_hold(
+	struct view_remotes *remotes,
+	uint64_t frame,
+	uint32_t gesture,
+	const struct browser_scroll_target *target)
+{
+	wb_mutex_lock(&remotes->lock);
+
+	remotes->gesture_frame = frame;
+	remotes->gesture = gesture;
+	remotes->gesture_target = *target;
+
+	wb_mutex_unlock(&remotes->lock);
+}
+
+/* Lets go of what a frame chose for a gesture of the program's, or of the gesture that is a frame's (frame 0), on the page's own thread. */
+void
+view_remotes_scroll_drop(
+	struct view_remotes *remotes,
+	uint64_t frame,
+	uint32_t gesture)
+{
+	struct page_pointer pointer;
+
+	/* The frame hears that it is over. */
+	memset(&pointer, 0, sizeof(pointer));
+	wb_mutex_lock(&remotes->lock);
+
+	if (frame == 0) {
+		frame = remotes->gesture_frame;
+		gesture = remotes->gesture;
+		remotes->gesture_frame = 0;
+	}
+	if (frame != 0)
+		(void)remote_scroll_queue(remotes, frame, REMOTE_SCROLL_END, gesture, &pointer);
+
+	wb_mutex_unlock(&remotes->lock);
+}
+
+/* Moves the scroller of the program's scroll gesture that is a frame's, or ends that gesture (any thread): 1, or 0 when the gesture is no frame's. */
+int
+view_remotes_scroll_step(
+	struct view_remotes *remotes,
+	uint32_t gesture,
+	int end,
+	double delta_x,
+	double delta_y)
+{
+	struct browser_scroll_target *target;
+	struct page_pointer pointer;
+	int error;
+	int held;
+
+	/* Under the frames' lock. */
+	memset(&pointer, 0, sizeof(pointer));
+	pointer.delta_x = delta_x;
+	pointer.delta_y = delta_y;
+	wb_mutex_lock(&remotes->lock);
+
+	held = remotes->gesture_frame != 0 && remotes->gesture == gesture;
+	if (held && end) {
+		(void)remote_scroll_queue(remotes, remotes->gesture_frame, REMOTE_SCROLL_END, gesture, &pointer);
+		remotes->gesture_frame = 0;
+	} else if (held) {
+		/* The place the program put it, and a range that goes on again on the sides it leaves. */
+		error = remote_scroll_queue(remotes, remotes->gesture_frame, REMOTE_SCROLL_BY, gesture, &pointer);
+		target = &remotes->gesture_target;
+		target->x += delta_x;
+		target->y += delta_y;
+		if (delta_x > 0.0)
+			target->low_x = -VIEW_REMOTE_SCROLL_RANGE;
+		if (delta_x < 0.0)
+			target->high_x = VIEW_REMOTE_SCROLL_RANGE;
+		if (delta_y > 0.0)
+			target->low_y = -VIEW_REMOTE_SCROLL_RANGE;
+		if (delta_y < 0.0)
+			target->high_y = VIEW_REMOTE_SCROLL_RANGE;
+
+		/* A frame that is gone moves nothing and says nothing: the range ends here. */
+		if (error == ENOENT)
+			remote_target_end(target, delta_x, delta_y);
+	}
+
+	wb_mutex_unlock(&remotes->lock);
+	return held;
+}
+
+/* Tells the scroller of the program's scroll gesture that is a frame's, as the program is given it (any thread): 1, or 0 when the gesture is no frame's. */
+int
+view_remotes_scroll_target(
+	struct view_remotes *remotes,
+	uint32_t gesture,
+	struct browser_scroll_target *target)
+{
+	int held;
+
+	wb_mutex_lock(&remotes->lock);
+
+	held = remotes->gesture_frame != 0 && remotes->gesture == gesture;
+	if (held)
+		*target = remotes->gesture_target;
+
+	wb_mutex_unlock(&remotes->lock);
+	return held;
+}
+
+/* Queues a step of the program's scroll gesture for a frame (the frames' lock held): a move joins the one that waits last, and an end is never dropped. */
+static int
+remote_scroll_queue(
+	struct view_remotes *remotes,
+	uint64_t frame,
+	int step,
+	uint32_t gesture,
+	const struct page_pointer *pointer)
+{
+	struct view_remote *remote;
+	struct remote_entry entry;
+	int joined;
+	int error;
+
+	/* The frame, if it is there. */
+	remote = remote_find(remotes, frame);
+	if (remote == NULL)
+		return ENOENT;
+
+	/* The entry; the beginning, on the page's own thread, reads the iframe's scrolling attribute. */
+	memset(&entry, 0, sizeof(entry));
+	entry.kind = REMOTE_ENTRY_SCROLL;
+	entry.touch = step;
+	entry.contact = gesture;
+	entry.pointer = *pointer;
+	bind_tape_init(&entry.tape);
+	if (step == REMOTE_SCROLL_BEGIN)
+		entry.still = remote->element != NULL && dom_iframe_still(remote->element);
+
+	/* Into its inbox. */
+	joined = remote_scroll_join(remote, &entry);
+	if (joined)
+		return 0;
+	error = remote_queue(remote, &entry, step != REMOTE_SCROLL_END);
+	return error;
+}
+
+/* Adds a move of the program's scroll gesture to the move of it that waits last in the frame's inbox: 1, or 0 when none waits there. */
+static int
+remote_scroll_join(
+	struct view_remote *remote,
+	const struct remote_entry *entry)
+{
+	struct remote_entry *last;
+	int joined;
+
+	/* Only a move. */
+	if (entry->touch != REMOTE_SCROLL_BY)
+		return 0;
+
+	/* The inbox's last entry, under the frame's lock (the frame's thread was woken for it). */
+	joined = 0;
+	wb_mutex_lock(&remote->lock);
+
+	if (remote->inbox.count > 0) {
+		last = wb_vector_at(&remote->inbox, remote->inbox.count - 1U);
+		if (last->kind == REMOTE_ENTRY_SCROLL && last->touch == REMOTE_SCROLL_BY && last->contact == entry->contact) {
+			last->pointer.delta_x += entry->pointer.delta_x;
+			last->pointer.delta_y += entry->pointer.delta_y;
+			joined = 1;
+		}
+	}
+
+	wb_mutex_unlock(&remote->lock);
+	return joined;
+}
+
 /* Hands a key's input to a frame (the page's own thread). */
 int
 view_remotes_key(
@@ -1979,8 +2213,10 @@ view_remotes_key(
 	wb_mutex_lock(&remotes->lock);
 
 	remote = remote_find(remotes, frame);
-	if (remote != NULL)
+	if (remote != NULL) {
+		entry.still = remote->element != NULL && dom_iframe_still(remote->element);
 		error = remote_queue(remote, &entry, 1);
+	}
 
 	wb_mutex_unlock(&remotes->lock);
 	if (error != 0)
@@ -2047,11 +2283,8 @@ view_remotes_focus(
 	if (remotes->pressed_frame != 0)
 		owner = remotes->pressed_frame;
 
-	/* Another document has the keys from now on (a change the person made says when: view_remotes_chosen). */
-	if (owner != remotes->key_owner) {
-		remotes->key_owner = owner;
-		remotes->key_since_us = wb_stats_now_us();
-	}
+	/* The frame that has the keys now (remote_focus_moved compares it). */
+	remotes->key_owner = owner;
 	return owner;
 }
 
@@ -2065,31 +2298,19 @@ view_remotes_page_pressed(
 }
 
 /*
- * The person chose at a time (on the clock of the program's inputs) the
- * document that has the keys now (view_remotes_focus, the view's agent held):
- * what was typed since is its, however long the choice waited to be carried out.
+ * Reports, once, when the frame that has the keys was given another agent's
+ * document since the last call (the view's agent held), 0 when it was not.
  */
-void
-view_remotes_chosen(
-	struct view_remotes *remotes,
-	int64_t input_us)
+int64_t
+view_remotes_moved(
+	struct view_remotes *remotes)
 {
-	remotes->key_since_us = input_us;
-}
+	int64_t moved_us;
 
-/*
- * Tells whether what the person typed at a time (on the clock of the program's
- * inputs) was meant for the document that has the keys now (view_remotes_focus,
- * the view's agent held): not when another one had them then.
- */
-int
-view_remotes_meant(
-	const struct view_remotes *remotes,
-	int64_t input_us)
-{
-	if (input_us < remotes->key_since_us)
-		return 0;
-	return 1;
+	/* The time is told once. */
+	moved_us = remotes->moved_us;
+	remotes->moved_us = 0;
+	return moved_us;
 }
 
 /* The serial of a press about to go into a frame (the view's agent held), or 0 when the frame has the focus already and no answer is waited for. */
@@ -2257,7 +2478,7 @@ remote_focus_moved(
 
 	/* The keys are another document's from now on. */
 	if (remotes->key_owner == remote->number)
-		remotes->key_since_us = wb_stats_now_us();
+		remotes->moved_us = wb_stats_now_us();
 
 	/* What the frame was told last. */
 	entry->moved = 1;
@@ -4969,6 +5190,10 @@ cluster_publish(
 		remote = *(struct view_remote **)wb_vector_at(&cluster->members, index);
 		if (remote->frame_waits && remotes->presents != remote->presents_seen)
 			cluster->rung = 1;
+
+		/* A script that came and is being prepared is waited for as its request was. */
+		if (remote->own != NULL && page_scripts_preparing(remote->own))
+			requests++;
 	}
 	cluster->due_ns = settle_ns;
 	cluster->requests = requests;
@@ -5381,6 +5606,7 @@ remote_round_page(
 		cluster_ring(cluster);
 	} else {
 		/* Brings the page's time up to the frame's. */
+		paint_scene_spare_sweep(remote->scene);
 		error = page_set_time(remote->own, remote_time(remote));
 		if (error == 0)
 			error = page_images_checkpoint(remote->own);
@@ -5586,7 +5812,7 @@ remote_unload_answer(
 	wb_mutex_unlock(&remote->lock);
 }
 
-/* A pointer's, a finger's or a key's input for a frame's page (its task begun). */
+/* A pointer's, a finger's or a key's input, or the program's scroll gesture, for a frame's page (its task begun). */
 static void
 remote_input(
 	struct view_remote *remote,
@@ -5609,6 +5835,12 @@ remote_input(
 	/* A key goes to the focused element. */
 	if (entry->kind == REMOTE_ENTRY_KEY) {
 		remote_key(remote, entry);
+		return;
+	}
+
+	/* The program's scroll gesture. */
+	if (entry->kind == REMOTE_ENTRY_SCROLL) {
+		remote_gesture(remote, entry, &pointer);
 		return;
 	}
 
@@ -5647,10 +5879,15 @@ remote_input(
 		return;
 	}
 
-	/* A wheel goes to the element under it. */
+	/* A wheel goes to the element under it, and scrolls; one the program has scrolled the view's page for is only told. */
 	order = strcmp(entry->type, "wheel");
 	if (order == 0) {
-		(void)page_wheel_event(page, &pointer, 1, &canceled);
+		remote_wheel(remote, &pointer, entry->still);
+		return;
+	}
+	order = strcmp(entry->type, "wheeltold");
+	if (order == 0) {
+		(void)page_wheel_event(page, &pointer, 0, &canceled);
 		return;
 	}
 
@@ -5732,11 +5969,14 @@ remote_key(
 	struct page *page;
 	unsigned held;
 	int pressed;
+	double delta_x;
+	double delta_y;
 	int space;
 	int enter;
 	int canceled;
 	int handled;
 	int armed;
+	int step;
 
 	/* The key as the page sees it. */
 	page = remote->own;
@@ -5800,10 +6040,220 @@ remote_key(
 	/* The focus and the activation, with neither Alt nor Meta (Ctrl+Tab belongs to the program around the view). */
 	if ((held & ~BIND_MOD_CTRL) != 0U)
 		return;
-	if (enter)
+	if (enter) {
 		remote_activate(remote, 0);
-	else if (strcmp(entry->key, "Tab") == 0 && held == 0U)
-		remote_focus_move(remote, (entry->modifiers & BIND_MOD_SHIFT) != 0U);
+		return;
+	}
+	if (strcmp(entry->key, "Tab") == 0) {
+		if (held == 0U)
+			remote_focus_move(remote, (entry->modifiers & BIND_MOD_SHIFT) != 0U);
+		return;
+	}
+
+	/* The scroll: the innermost scroller around what has the keys, the frame's document, or what is around the frame. */
+	step = page_scroll_key_step(page, entry->key, (entry->modifiers & BIND_MOD_SHIFT) != 0U);
+	if (step == PAGE_SCROLL_NONE)
+		return;
+	(void)page_layout_current(page);
+	if (page_scroll_step(page, NULL, step))
+		return;
+	page_scroll_step_distance(step, (double)page->viewport_height, &delta_x, &delta_y);
+	if (entry->still || !page_scroll_own(page, 1, delta_x, delta_y))
+		remote_scroll_unused(remote, step, 0.0, 0.0);
+}
+
+/*
+ * A wheel over a frame's page (its task begun): the wheel event, and unless a
+ * listener canceled it the innermost scroller under it that can move takes the
+ * distance, then the frame's document (not when the iframe keeps it still);
+ * when neither can, what is around the frame may.
+ */
+static void
+remote_wheel(
+	struct view_remote *remote,
+	const struct page_pointer *pointer,
+	int still)
+{
+	struct page *page;
+	int canceled;
+	int scrolled;
+	int error;
+
+	/* The event, on the page as it is laid out now, and the scrollers inside. */
+	page = remote->own;
+	(void)page_layout_current(page);
+	error = page_wheel_turn(page, pointer, &canceled, &scrolled);
+	if (error != 0 || canceled || scrolled)
+		return;
+
+	/* The frame's document, then what is around the frame. */
+	scrolled = !still && page_scroll_own(page, 1, pointer->delta_x, pointer->delta_y);
+	if (!scrolled)
+		remote_scroll_unused(remote, PAGE_SCROLL_NONE, pointer->delta_x, pointer->delta_y);
+}
+
+/* Tells the view's agent that nothing in a frame could scroll by a key's step, or a wheel's distance: only that, and what the view itself gave the frame. */
+static void
+remote_scroll_unused(
+	struct view_remote *remote,
+	int step,
+	double delta_x,
+	double delta_y)
+{
+	struct remote_up up;
+
+	/* The entry (without memory for it, the wheel or the key scrolls nothing). */
+	memset(&up, 0, sizeof(up));
+	up.kind = REMOTE_UP_SCROLL;
+	up.target = BIND_REMOTE_TOP;
+	up.op = step;
+	up.cluster = remote->home->number;
+	up.delta_x = delta_x;
+	up.delta_y = delta_y;
+	bind_tape_init(&up.tape);
+	(void)remote_up(remote, &up);
+}
+
+/*
+ * A step of the program's scroll gesture in a frame's page (its task begun): its
+ * beginning finds the scroller it moves and keeps it, a move moves that one and
+ * nothing else, inside its range, and its end lets it go.  The program can read on
+ * which axis a move moved nothing, so that a glide past the scroller's end is over.  A
+ * scroller kept is gone with the page, and nothing moves for the gesture any more.
+ */
+static void
+remote_gesture(
+	struct view_remote *remote,
+	const struct remote_entry *entry,
+	const struct page_pointer *pointer)
+{
+	struct page *page;
+	int moved_x;
+	int moved_y;
+
+	/* The beginning. */
+	page = remote->own;
+	if (entry->touch == REMOTE_SCROLL_BEGIN) {
+		remote_gesture_begin(remote, entry, pointer);
+		return;
+	}
+
+	/* The rest is of the gesture that has a scroller here; without one, a move is at its end. */
+	if (page->scroll_gesture != entry->contact || page->scroll_latch == NULL) {
+		if (entry->touch == REMOTE_SCROLL_BY)
+			remote_gesture_stopped(remote, entry->contact, pointer->delta_x, pointer->delta_y);
+		return;
+	}
+	if (entry->touch == REMOTE_SCROLL_END) {
+		page->scroll_latch = NULL;
+		page->scroll_gesture = 0U;
+		return;
+	}
+
+	/* Each axis by itself: one it does not move on is at its end, also while it moves on the other. */
+	(void)page_layout_current(page);
+	moved_x = remote_gesture_move(page, pointer->delta_x, 0.0);
+	moved_y = remote_gesture_move(page, 0.0, pointer->delta_y);
+	if (!moved_x || !moved_y)
+		remote_gesture_stopped(remote, entry->contact, moved_x ? 0.0 : pointer->delta_x, moved_y ? 0.0 : pointer->delta_y);
+}
+
+/* Moves the scroller the gesture keeps, the frame's document or a scroller inside: whether it moved. */
+static int
+remote_gesture_move(
+	struct page *page,
+	double delta_x,
+	double delta_y)
+{
+	if (page->scroll_latch == &page->document->node)
+		return page_scroll_own(page, 1, delta_x, delta_y);
+	return page_scroll_move(page, page->scroll_latch, delta_x, delta_y, NULL);
+}
+
+/*
+ * The program's scroll gesture begins over a frame's page: the innermost scroller
+ * under the place that can move toward its distance is the gesture's, or the
+ * frame's document (not when the iframe keeps it still).  The view's agent is told
+ * only whether there is one.
+ */
+static void
+remote_gesture_begin(
+	struct view_remote *remote,
+	const struct remote_entry *entry,
+	const struct page_pointer *pointer)
+{
+	struct page_scroll_state state;
+	struct remote_up up;
+	struct page *page;
+	struct dom_node *target;
+	struct dom_node *scroller;
+	int offset_x;
+	int offset_y;
+	int blank;
+	int error;
+
+	/* The scroller around the element under the place, on the page as it is laid out now (an image map's area is looked for by its point: its map may be outside the img's ancestors). */
+	page = remote->own;
+	scroller = NULL;
+	(void)page_layout_current(page);
+	error = page_input_target_at(page, pointer->x, pointer->y, 0, &target, &blank);
+	if (error == 0) {
+		if (target != NULL && dom_element_is(target, DOM_NS_HTML, DOM_TAG_AREA))
+			target = page_hit_node(page, pointer->x, pointer->y, &offset_x, &offset_y);
+		if (target != NULL)
+			scroller = page_scroll_find(page, target, pointer->delta_x, pointer->delta_y, &state);
+		if (scroller == NULL && !entry->still && page_scroll_own(page, 0, pointer->delta_x, pointer->delta_y))
+			scroller = &page->document->node;
+	}
+	page->scroll_latch = scroller;
+	page->scroll_gesture = scroller != NULL ? entry->contact : 0U;
+
+	/* The answer (without memory for it, the view stops waiting by itself). */
+	memset(&up, 0, sizeof(up));
+	up.kind = REMOTE_UP_GESTURE;
+	up.target = BIND_REMOTE_TOP;
+	up.op = scroller != NULL;
+	up.a = entry->contact;
+	up.cluster = remote->home->number;
+	bind_tape_init(&up.tape);
+	(void)remote_up(remote, &up);
+}
+
+/* Ends the range the program is given for the frame's scroller where the gesture put it, on the sides a move (its distance) could not move it to. */
+static void
+remote_gesture_stopped(
+	struct view_remote *remote,
+	uint32_t gesture,
+	double delta_x,
+	double delta_y)
+{
+	struct view_remotes *remotes;
+
+	/* Only the gesture held, under the frames' lock. */
+	remotes = remote->remotes;
+	wb_mutex_lock(&remotes->lock);
+
+	if (remotes->gesture_frame == remote->number && remotes->gesture == gesture)
+		remote_target_end(&remotes->gesture_target, delta_x, delta_y);
+
+	wb_mutex_unlock(&remotes->lock);
+}
+
+/* Ends a scroller's range at its place on the sides a move (its distance) goes to. */
+static void
+remote_target_end(
+	struct browser_scroll_target *target,
+	double delta_x,
+	double delta_y)
+{
+	if (delta_x > 0.0)
+		target->high_x = target->x;
+	if (delta_x < 0.0)
+		target->low_x = target->x;
+	if (delta_y > 0.0)
+		target->high_y = target->y;
+	if (delta_y < 0.0)
+		target->low_y = target->y;
 }
 
 /* Activates the focused element of a frame's page (Enter, or Space let go): its click, and its link is followed unless the click was canceled. */
@@ -6074,6 +6524,7 @@ remote_script_navigation(
 {
 	struct bind_origin initiator;
 	struct wb_buffer referrer;
+	struct bind_post *post;
 	char *location;
 	int foreign;
 	int given;
@@ -6084,8 +6535,12 @@ remote_script_navigation(
 	foreign = bind_navigation_initiator(remote->own->window, &initiator);
 	wb_buffer_init(&referrer);
 	given = bind_navigation_referrer(remote->own->window, &referrer);
-	location = bind_take_navigation(remote->own->window, &replace, &policy);
-	if (location == NULL) {
+	location = bind_take_navigation(remote->own->window, &replace, &policy, &post);
+
+	/* Nothing asked; a POST is not carried to the other agents, and does not go as a GET in its place. */
+	if (location == NULL || post != NULL) {
+		free(post);
+		free(location);
 		wb_buffer_release(&referrer);
 		return;
 	}
@@ -6183,6 +6638,8 @@ remote_commit(
 	struct paint_scene *old;
 	struct page *page;
 	uint64_t committed;
+	layout_unit scroll_x;
+	layout_unit scroll_y;
 	float zoom;
 	int width;
 	int height;
@@ -6190,6 +6647,7 @@ remote_commit(
 	int screen_height;
 	int changed;
 	int needs_paint;
+	int stuck;
 	int kept;
 	int reframed;
 	struct page_anchor anchor;
@@ -6252,15 +6710,23 @@ remote_commit(
 		/* A box a view transition shows that this layout gave another size or place: laid out once more, for the tree of the transition. */
 		if (error == 0 && page_view_transition_follow(page))
 			error = page_layout(page, width, height);
+
+		/* The scroll stays inside the new document, and the boxes that stay with the viewport sit for it. */
+		stuck = 0;
+		if (error == 0) {
+			page_scroll_keep(page);
+			stuck = page_sticky_sync(page, layout_from_px((float)page->scroll_y));
+		}
 		kept = 0;
 		reframed = 0;
-		if (error == 0 && page_paint_kept(page)) {
+		if (error == 0 && !stuck && page_paint_kept(page)) {
 			/* The layout stood as it was: the list, or the scene made of it, is the page's still. */
 			page_paint_skip(page);
 			kept = page->paint_taken && remote->scene != NULL && remote->scene_generation == page->paint_generation;
 		} else if (error == 0) {
 			/* Only boxes that turned, or frames inside, moved on: the scene is made again with them; else the list is painted. */
-			reframed = remote_reframe_scene(remote, &made);
+			if (!stuck)
+				reframed = remote_reframe_scene(remote, &made);
 			if (!reframed)
 				error = page_paint(page);
 		}
@@ -6274,8 +6740,10 @@ remote_commit(
 		if (kept || (reframed && made == NULL))
 			changed = 0;
 	} else {
+		/* The boxes that stay with the viewport move with the scroll, and the list is painted again with them. */
+		stuck = page_sticky_sync(page, layout_from_px((float)page->scroll_y));
 		needs_paint = page_needs_paint(page);
-		if (needs_paint) {
+		if (needs_paint && !stuck) {
 			/* Only boxes that turned, or frames inside, moved on: the scene is made again with them. */
 			reframed = remote_reframe_scene(remote, &made);
 			if (reframed) {
@@ -6284,7 +6752,7 @@ remote_commit(
 					changed = 1;
 			}
 		}
-		if (needs_paint && remote->scene != NULL && remote->scene_generation == page->paint_generation && page_paint_pixels_only(page) &&
+		if (needs_paint && !stuck && remote->scene != NULL && remote->scene_generation == page->paint_generation && page_paint_pixels_only(page) &&
 		    paint_scene_renew(remote->scene, &page->text, &made) == 0) {
 			/* A renewal that found no picture changed keeps the scene as it is. */
 			needs_paint = 0;
@@ -6295,12 +6763,29 @@ remote_commit(
 				page_paint_pixels_same(page);
 			}
 		}
-		if (needs_paint) {
+		if (needs_paint || stuck) {
 			error = page_paint(page);
 			if (error != 0)
 				return;
 			changed = 1;
 		}
+	}
+
+	/* A scroll alone moves the scene the frame has: nothing is laid out or painted for it. */
+	scroll_x = layout_from_px((float)page->scroll_x);
+	scroll_y = layout_from_px((float)page->scroll_y);
+	if (!changed && remote->scene != NULL && (scroll_x != remote->scroll_x || scroll_y != remote->scroll_y)) {
+		wb_mutex_lock(&remotes->lock);
+
+		remote->presents_committed = remotes->presents;
+		remote->scroll_x = scroll_x;
+		remote->scroll_y = scroll_y;
+
+		wb_mutex_unlock(&remotes->lock);
+
+		/* The drawing shows it there. */
+		view_front_wake_drawing(view_front_of(remotes->view));
+		return;
 	}
 
 	/* Keeps the scene the last paint made while nothing changed; an animation frame that waits then has its chance a frame's time later (no present comes for it). */
@@ -6331,8 +6816,8 @@ remote_commit(
 	remote->scene = made;
 	remote->scene_generation = page->paint_generation;
 	remote->presents_committed = remotes->presents;
-	remote->scroll_x = layout_from_px((float)page->scroll_x);
-	remote->scroll_y = layout_from_px((float)page->scroll_y);
+	remote->scroll_x = scroll_x;
+	remote->scroll_y = scroll_y;
 
 	wb_mutex_unlock(&remotes->lock);
 	paint_scene_release(old);
@@ -6386,7 +6871,7 @@ remote_reframe_scene(
 	return 1;
 }
 
-/* When a frame's next timer, image, picture or media is due on the monotonic clock (UINT64_MAX: none). */
+/* When a frame's next timer, image, script that was prepared, picture or media is due on the monotonic clock (UINT64_MAX: none). */
 static uint64_t
 remote_deadline(
 	struct view_remote *remote)
@@ -6407,6 +6892,9 @@ remote_deadline(
 	ready = page_images_ready(remote->own);
 	if (ready)
 		return now;
+	ready = page_scripts_prepared_ready(remote->own);
+	if (ready)
+		return now;
 	ready = bind_navigation_pending(remote->own->window);
 	if (ready)
 		return now;
@@ -6419,6 +6907,11 @@ remote_deadline(
 
 	/* A canvas's spare that may go. */
 	media = page_canvas_timeout(remote->own);
+	if (media >= 0 && now + (uint64_t)media * 1000000ULL < media_ns)
+		media_ns = now + (uint64_t)media * 1000000ULL;
+
+	/* The rooms kept for the next scenes, once nothing moves. */
+	media = paint_scene_spare_timeout(remote->scene);
 	if (media >= 0 && now + (uint64_t)media * 1000000ULL < media_ns)
 		media_ns = now + (uint64_t)media * 1000000ULL;
 

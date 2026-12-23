@@ -51,7 +51,10 @@ KEILAND_SOURCES := \
 	userland/desktop/wayland/dnd-state.c \
 	userland/desktop/wayland/lock-swipe.c \
 	userland/desktop/wayland/lock-key.c \
+	userland/desktop/wayland/secret-log.c \
+	userland/desktop/wayland/input-secret.c \
 	userland/desktop/wayland/lock-keypad.c \
+	userland/desktop/wayland/lock-keypad-draw.c \
 	userland/desktop/wayland/power-dialog.c \
 	userland/desktop/wayland/title-tap.c \
 	userland/desktop/wayland/lid.c \
@@ -152,6 +155,7 @@ KEILAND_SOURCES := \
 	userland/desktop/wayland/audio-stream.c \
 	userland/desktop/wayland/bluetooth-ask.c \
 	userland/desktop/wayland/admin-ask.c \
+	userland/desktop/wayland/system-dialog.c \
 	userland/desktop/wayland/bluetooth-bar.c \
 	userland/desktop/wayland/status-panel.c \
 	userland/desktop/wayland/power-menu.c \

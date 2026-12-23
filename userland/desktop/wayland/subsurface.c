@@ -27,6 +27,7 @@
 #include "extras.h"
 
 #include <errno.h>
+#include <math.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -63,6 +64,7 @@ static void unlink_child(struct kwl_object *surface);
 static void insert_child(struct kwl_object *parent, struct kwl_object *surface, struct kwl_object *before, unsigned above);
 static void draw_tree(struct kwl_server *server, struct kwl_list *command, struct kwl_object *surface, float x, float y, float scale_x, float scale_y, unsigned depth);
 static void draw_image(struct kwl_server *server, struct kwl_list *command, struct kwl_object *surface, const struct kwl_import *image, float x, float y, float scale_x, float scale_y);
+static int video_plane_place(struct kwl_server *server, struct kwl_object *surface, const struct kwl_import *image, float x, float y, float width, float height, float *place, float *uv);
 static void draw_group(struct kwl_server *server, struct kwl_list *command, struct kwl_object *parent, float x, float y, float scale_x, float scale_y, unsigned above, unsigned depth);
 static struct kwl_object *tree_at(struct kwl_object *surface, int32_t x, int32_t y, unsigned depth);
 static struct kwl_object *group_at(struct kwl_object *parent, int32_t x, int32_t y, unsigned above, unsigned depth);
@@ -760,6 +762,71 @@ draw_group(
 }
 
 /*
+ * Gives the place (left, top, width, height in units) and the part of the
+ * picture a composed video drawn at (x, y, width, height) in its window on
+ * the output is drawn at: the plane's pixels and even source (overlay.c),
+ * so that the video does not move when the plane takes it or gives it back.
+ * Returns 0, leaving place and uv alone, for a head's pass, a window in an
+ * animation, or a drawing elsewhere than the video's place in its window
+ * (a window drawn small or moved away from it).
+ */
+static int
+video_plane_place(
+	struct kwl_server *server,
+	struct kwl_object *surface,
+	const struct kwl_import *image,
+	float x,
+	float y,
+	float width,
+	float height,
+	float *place,
+	float *uv)
+{
+	struct kwl_object *top;
+	struct kwl_overlay_box source;
+	struct kwl_overlay_box destination;
+	struct kwl_scale_rect pixels;
+	float plane[4];
+	int boxed;
+
+	/* A head draws at its own scale. */
+	if (server->view_width != 0U)
+		return 0;
+
+	/* The window the video lies in, unless it is in an animation. */
+	top = tree_root(surface);
+	if (top == NULL || server->anim == top)
+		return 0;
+
+	/* Where the plane would show it. */
+	boxed = kwl_overlay_video_boxes(server, top, surface, &source, &destination);
+	if (!boxed)
+		return 0;
+
+	/* The plane's pixels in the desktop's units. */
+	pixels.x = destination.x;
+	pixels.y = destination.y;
+	pixels.width = destination.width;
+	pixels.height = destination.height;
+	kwl_scale_unsnap_rect(&pixels, server->scale120, plane);
+
+	/* The drawing is at that place, apart from the rounding of at most a unit. */
+	if (fabsf(x - plane[0]) > 1.0f || fabsf(y - plane[1]) > 1.0f ||
+	    fabsf(width - plane[2]) > 1.0f || fabsf(height - plane[3]) > 1.0f)
+		return 0;
+
+	/* The place, and the part of the picture the plane takes. */
+	memcpy(place, plane, sizeof(plane));
+	uv[0] = (float)source.x / (float)image->width;
+	uv[1] = (float)source.y / (float)image->height;
+	uv[2] = (float)((uint32_t)source.x + source.width) / (float)image->width;
+	uv[3] = (float)((uint32_t)source.y + source.height) / (float)image->height;
+
+	/* Succeeded: the drawing takes the plane's. */
+	return 1;
+}
+
+/*
  * Draws one sub-surface's image, its viewport's source at its size
  * (viewport.c): in the glass look as a shape scaled with its window,
  * otherwise as a plain quad.
@@ -788,6 +855,8 @@ draw_image(
 	if (image->nv12) {
 		uint32_t dst_w;
 		uint32_t dst_h;
+		float place[4];
+		int resting;
 
 		kwl_surface_size(surface, &width, &height);
 		if (width == 0U || height == 0U) {
@@ -800,6 +869,13 @@ draw_image(
 			dst_w = width;
 		if (dst_h == 0U)
 			dst_h = height;
+		/* At its place in the window, the pixels and the part of the picture the plane would take. */
+		resting = video_plane_place(server, surface, image, x, y, (float)width * scale_x, (float)height * scale_y, place, uv);
+		if (resting) {
+			kwl_compose_image_quad_place(server, command, image, place, uv);
+			return;
+		}
+
 		kwl_viewport_source(surface, uv);
 		kwl_compose_image_quad(server, command, image, (int32_t)x, (int32_t)y, dst_w, dst_h, uv);
 		return;

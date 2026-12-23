@@ -50,7 +50,7 @@ those files disagree, the files are right.
 
 | Name | MIB | Type | Access | Default | Values | Meaning | Manual |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| `kern.msgbuf` | `{CTL_KERN, KERN_MSGBUF}` = `{2, 1}` | text | Read-only | — | — | The kernel message buffer as it is now (what `dmesg(8)` shows). | `sysctl(7)` |
+| `kern.msgbuf` | `{CTL_KERN, KERN_MSGBUF}` = `{2, 1}` | text | Read by the superuser only | — | — | The kernel message buffer as it is now (what `dmesg(8)` shows). | `sysctl(7)` |
 | `kern.msgbuf_size` | `{CTL_KERN, KERN_MSGBUF_SIZE}` = `{2, 2}` | uint64 | Read-only | The buffer's capacity | — | The capacity of the message buffer in bytes. | `sysctl(7)` |
 | `kern.msgbuf_dropped` | `{CTL_KERN, KERN_MSGBUF_DROPPED}` = `{2, 3}` | uint64 | Read-only | 0 | — | The bytes of messages lost because the buffer was full. | `sysctl(7)` |
 | `kern.hostname` | `{CTL_KERN, KERN_HOSTNAME}` = `{2, 4}` | string | Read; write by the superuser | `zedbsd` | 1 to 64 bytes, with no NUL, slash, space, tab or newline | The name of the host. | `sysctl(7)` |
@@ -65,6 +65,7 @@ those files disagree, the files are right.
 | `kern.boot.login` | `{CTL_KERN, KERN_BOOT_LOGIN}` = `{2, 9}` | string | Read-only | Empty when the boot did not give `login=` | — | The value of the `login=` boot parameter. | `sysctl(7)` |
 | `kern.boot.kmsg` | `{CTL_KERN, KERN_BOOT_KMSG}` = `{2, 10}` | string | Read-only | Empty when the boot did not give `kmsg=` | — | The value of the `kmsg=` boot parameter. | `sysctl(7)` |
 | `kern.desktop_balancer` | `{CTL_KERN, KERN_DESKTOP_BALANCER}` = `{2, 11}` | struct desktop_balancer_info | Read-only | — | — | What the desktop thread balancer saw and did. Only in a kernel built with `CONFIG_KERN_DESKTOP_BALANCER` (off by default). | `sysctl(7)` |
+| None | `{CTL_KERN, KERN_PROC, KERN_PROC_PATHNAME, pid}` = `{2, 12, 12, pid}` | string | Read-only | — | — | The path of a process's executable: the caller's (pid -1 or its own), one of the caller's effective user, or any for the superuser; `ESRCH` otherwise. | `sysctl(7)` |
 
 ## net
 

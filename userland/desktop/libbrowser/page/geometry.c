@@ -165,6 +165,7 @@ static int geometry_anchor_find(const struct layout_box *box, const double view[
 static void geometry_scroll_place(struct page *page, double x, double y, int laid_out);
 static void geometry_auto_set(struct page *page, struct dom_element *element, unsigned state);
 static int geometry_auto_held(struct page *page, const struct dom_element *element);
+static int geometry_auto_top(struct dom_node *node, int depth);
 static int geometry_own_place(const struct layout_box *box);
 static const struct layout_box *geometry_turn_nearest(struct page *page, const struct dom_element *element, const struct layout_box *first);
 static const struct layout_box *geometry_turn_around(const struct layout_box *nearest);
@@ -1597,8 +1598,8 @@ geometry_scroll_place(
 }
 
 /*
- * Judges which elements with content-visibility auto are near the viewport (css-contain-2, "relevant to the user"), in the
- * layout as it is; new_only leaves the ones judged before as they are.  Returns 1 when the page is to be laid out again.
+ * Judges which elements with content-visibility auto are near the viewport (css-contain-2, "relevant to the user": the
+ * focus or an element of the top layer in one counts too), in the layout as it is; new_only leaves the ones judged before as they are.  Returns 1 when the page is to be laid out again.
  */
 int
 page_auto_judge(
@@ -1662,13 +1663,19 @@ page_auto_judge(
 			count = 0;
 	}
 
-	/* Shows each that is near the viewport or holds the focus, skips the rest. */
+	/* Shows each that is near the viewport or holds the focus or an element of the top layer, skips the rest. */
 	before = page->auto_generation;
 	for (index = 0; index < count; index++) {
 		element = (struct dom_element *)items[index].target;
 
 		/* Tells whether the focus is in it. */
 		held = geometry_auto_held(page, element);
+
+		/* Or an element of the top layer (what opens in skipped content has it shown, page_auto_reveal: one skipped has none). */
+		if (!held &&
+		    element->auto_state != DOM_AUTO_SKIPPED &&
+		    (!items[index].found || !items[index].intersects))
+			held = geometry_auto_top(&element->node, 0);
 
 		/* Marks it where its state changed. */
 		state = DOM_AUTO_SKIPPED;
@@ -1761,7 +1768,7 @@ page_auto_shown(
 }
 
 /*
- * Has the content a node is in shown where content-visibility auto skips it (the focus goes there).
+ * Has the content a node is in shown where content-visibility auto skips it (the focus goes there, or the node enters the top layer).
  *
  * The elements between the node and its nearest ancestor with a box are all marked as shown, whatever their
  * content-visibility is (they have no boxes, so which of them skip content is not known); only one with content-visibility
@@ -2093,8 +2100,10 @@ page_cascaded_style(
 /*
  * Computes an element's style for bind_host.custom_style: the engine's own,
  * which a style's custom properties live as long as (a box's copy of it is
- * not changed when only a custom property is).  ENOENT for an element
- * outside the document.
+ * not changed when only a custom property is).  A page whose layout is out
+ * of date is laid out first when the layout would change or decide the style
+ * (bound, as for page_cascaded_style: a query container's size is the
+ * layout's).  ENOENT for an element outside the document.
  */
 int
 page_custom_style(
@@ -2104,6 +2113,9 @@ page_custom_style(
 {
 	const struct dom_node *walk;
 	struct page *page;
+	int changed;
+	int laid_out;
+	int bound;
 	int error;
 
 	/* An element outside the document, or out of its flat tree, has no style. */
@@ -2114,9 +2126,20 @@ page_custom_style(
 		return ENOENT;
 
 	/* The cascade's. */
-	error = geometry_cascade(page, element, style, NULL);
+	changed = page_needs_layout_boxes(page);
+	bound = 0;
+	error = geometry_cascade(page, element, style, &bound);
 	if (error != 0)
 		return error;
+
+	/* One that the layout decides is computed again once the page is laid out as it is now. */
+	if (bound && changed) {
+		laid_out = geometry_layout(page);
+		if (laid_out)
+			error = geometry_cascade(page, element, style, NULL);
+		if (error != 0)
+			return error;
+	}
 
 	/* Succeeded: the style. */
 	return 0;
@@ -2349,6 +2372,76 @@ page_viewport_user_axes(
 	}
 	*user_x = from->style->overflow_x != CSS_OVERFLOW_HIDDEN && from->style->overflow_x != CSS_OVERFLOW_CLIP;
 	*user_y = from->style->overflow_y != CSS_OVERFLOW_HIDDEN && from->style->overflow_y != CSS_OVERFLOW_CLIP;
+}
+
+/*
+ * Moves the scroll of the page's own document by a distance (device pixels, down and right positive) as the person
+ * does, inside the document, on the axes its overflow lets the person scroll, or only tells whether it would (apply 0);
+ * for a page no view keeps the scroll of.  Its scroll event is due.  Returns whether it moves.
+ */
+int
+page_scroll_own(
+	struct page *page,
+	int apply,
+	double delta_x,
+	double delta_y)
+{
+	double low_x;
+	double high_x;
+	double low_y;
+	double high_y;
+	double x;
+	double y;
+	int user_x;
+	int user_y;
+	int laid_out;
+
+	/* The document's range, as it is laid out now. */
+	laid_out = page_layout_current(page);
+	if (!laid_out)
+		return 0;
+	page_scroll_limits(&page->layout, page->viewport_width, page->viewport_height, &low_x, &high_x, &low_y, &high_y);
+	page_viewport_user_axes(&page->layout, &user_x, &user_y);
+
+	/* The place, on each axis the person may scroll. */
+	x = page->scroll_x;
+	y = page->scroll_y;
+	if (user_x) {
+		x += delta_x;
+		page_scroll_clamp(&x, low_x, high_x);
+	}
+	if (user_y) {
+		y += delta_y;
+		page_scroll_clamp(&y, low_y, high_y);
+	}
+	if (x == page->scroll_x && y == page->scroll_y)
+		return 0;
+
+	/* The page is there now. */
+	if (apply)
+		page_set_scroll(page, x, y, 1);
+	return 1;
+}
+
+/* Keeps the scroll of the page's own document inside the document as it is laid out now, for a page no view keeps the scroll of. */
+void
+page_scroll_keep(
+	struct page *page)
+{
+	double low_x;
+	double high_x;
+	double low_y;
+	double high_y;
+	double x;
+	double y;
+
+	page_scroll_limits(&page->layout, page->viewport_width, page->viewport_height, &low_x, &high_x, &low_y, &high_y);
+	x = page->scroll_x;
+	y = page->scroll_y;
+	page_scroll_clamp(&x, low_x, high_x);
+	page_scroll_clamp(&y, low_y, high_y);
+	if (x != page->scroll_x || y != page->scroll_y)
+		page_set_scroll(page, x, y, 0);
 }
 
 /* Tells whether an axis's overflow lets the person scroll it (auto or scroll; visible counts as auto when the other axis is not visible or clip). */
@@ -4050,6 +4143,41 @@ geometry_auto_held(
 	return 0;
 }
 
+/* Tells whether a node is an element of the top layer, or has one in it (in the flat tree, to a depth past which there are no boxes). */
+static int
+geometry_auto_top(
+	struct dom_node *node,
+	int depth)
+{
+	struct dom_element *element;
+	struct dom_node *child;
+	int found;
+
+	/* Only an element is in the top layer or has anything in it. */
+	if (node->type != DOM_ELEMENT || depth > LAYOUT_DEPTH_MAX)
+		return 0;
+	element = (struct dom_element *)node;
+	if (element->popover_open != 0)
+		return 1;
+
+	/* The nodes a slot was given stand in the slot. */
+	found = 0;
+	child = NULL;
+	if (dom_element_is(node, DOM_NS_HTML, DOM_TAG_SLOT))
+		child = dom_slot_next_assigned(element, NULL);
+	if (child != NULL) {
+		for (; child != NULL && !found; child = dom_slot_next_assigned(element, child))
+			found = geometry_auto_top(child, depth + 1);
+		return found;
+	}
+
+	/* Otherwise its shadow tree's nodes, or its children. */
+	child = element->shadow_root != NULL ? element->shadow_root->first_child : node->first_child;
+	for (; child != NULL && !found; child = child->next)
+		found = geometry_auto_top(child, depth + 1);
+	return found;
+}
+
 /*
  * Tells whether a node has no box because it is in skipped content: its nearest ancestor with a box has content-visibility
  * hidden, or is a details element whose content (the box of its ::details-content, which has no node) is; *holder is
@@ -4168,6 +4296,25 @@ page_node_has_box(
 	const struct dom_node *node)
 {
 	return geometry_first_box(page, node) != NULL;
+}
+
+/* Tells whether the box a node of the page's own document has in the layout shows a picture at a density (0 when no layout stands to tell). */
+int
+page_node_shows(
+	struct page *page,
+	const struct dom_node *node,
+	const struct img_bitmap *image,
+	float density)
+{
+	const struct layout_box *box;
+
+	/* A layout under way, or none. */
+	if (!page->laid_out || page->laying_out || page->gate_verifying || page->painting != 0)
+		return 0;
+
+	/* The node's box, and the picture it was made with. */
+	box = geometry_first_box(page, node);
+	return box != NULL && box->image == image && !(box->image_density < density) && !(box->image_density > density);
 }
 
 /* Tells whether a box and the boxes below it are all visibility: hidden (a box past the budget counts as shown). */

@@ -115,6 +115,15 @@ extern const struct zc_target zc_target_x86_64_ld64;
 const struct zc_target *zc_target_find(const char *name);
 
 /*
+ * Looks up a target by a CPU name or by a triple, such as
+ * "x86_64-unknown-zedbsd": NULL when unknown.
+ *
+ * Only the part before the first hyphen is read, as zc_target_find reads a
+ * name.
+ */
+const struct zc_target *zc_target_find_triple(const char *triple);
+
+/*
  * Returns the target this build of the tools runs on.
  *
  * Decided by the predefined macros of the compiler that built the tools

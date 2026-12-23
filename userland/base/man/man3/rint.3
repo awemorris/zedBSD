@@ -138,8 +138,8 @@ always round a halfway value to the even integer.
 .PP
 The float functions widen the argument to double and call the double
 function.
-The long double functions convert the argument to double and call the
-double function, so they have the precision of double.
+The long double functions round the long double value itself.
+On i386 and PowerPC, long double has the same format as double.
 .SH SEE ALSO
 .BR floor (3),
 .BR fegetround (3),

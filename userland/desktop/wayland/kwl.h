@@ -63,6 +63,7 @@
 #include "title-tap.h"
 #include "overlay-state.h"
 #include "cursor-box.h"
+#include "secret-log.h"
 #include "lane.h"
 #include "input-thread.h"
 #include "seat-answer.h"
@@ -1191,7 +1192,9 @@ struct kwl_perf {
 	 * The overlay plane (overlay.c, KWL PERF overlay): the passes' time and
 	 * longest, the pictures offered, the commits of the video alone with
 	 * their time and longest, those the output could not take at once and
-	 * the time they took, the pictures replaced before the plane took them, and the longest import.
+	 * the time they took, the passes that held the video back for a frame
+	 * not presented yet, the pictures replaced before the plane took them,
+	 * and the longest import.
 	 */
 	uint64_t overlay_pass_cycles;
 	uint64_t overlay_pass_max_cycles;
@@ -1201,6 +1204,7 @@ struct kwl_perf {
 	uint64_t overlay_commit_max_cycles;
 	uint32_t overlay_not_ready;
 	uint64_t overlay_not_ready_cycles;
+	uint32_t overlay_held;
 	uint32_t overlay_replaced;
 	uint64_t overlay_import_max_cycles;
 	/*
@@ -1298,6 +1302,11 @@ struct kwl_perf {
 	uint64_t pass_vk_outside_cycles;
 	uint64_t pass_walk_cycles;
 	uint32_t slow_pass_lines;
+	/*
+	 * A secret was typed in a pass of this window (input-secret.c): the
+	 * window is not reported, and nothing of it is carried on.
+	 */
+	unsigned secret;
 };
 
 uint64_t kwl_cycles(void);
@@ -1691,6 +1700,16 @@ struct kwl_server {
 	struct kwl_object *focus;
 	int32_t pointer_x;
 	int32_t pointer_y;
+	/*
+	 * What the log leaves out (input-secret.c): the keys pressed while a
+	 * secret was typed, and whether the pointer's place was set while one
+	 * was (it stays unsaid until the pointer moves after it).
+	 */
+	struct kwl_secret_keys secret_keys;
+	unsigned pointer_secret;
+	/* The frames given and the drawings handed to the render thread while a secret was typed, left out of the numbers the log says. */
+	uint64_t secret_frames;
+	uint64_t secret_drawings;
 	/*
 	 * The pointer's place between units, in 256ths (0 to 255, added to
 	 * pointer_x and pointer_y): a mouse's motion and an absolute pointer
@@ -2878,6 +2897,8 @@ void kwl_scanout_client_gone(struct kwl_server *server, struct kwl_client *clien
 int kwl_scanout_cursor_hidden(struct kwl_server *server);
 /* Hardware NV12 overlay routing (overlay.c). */
 int kwl_overlay_pass(struct kwl_server *server, struct kwl_object *top, unsigned had_other_dirty);
+int kwl_overlay_video_boxes(struct kwl_server *server, struct kwl_object *top, struct kwl_object *surface, struct kwl_overlay_box *source, struct kwl_overlay_box *destination);
+void kwl_overlay_box_add_shadowed(struct kwl_overlay_box *box, int32_t x, int32_t y, uint32_t width, uint32_t height, int32_t drop, int32_t margin);
 void kwl_overlay_init_buffer(struct kwl_object *object);
 void kwl_overlay_buffer_gone(struct kwl_server *server, struct kwl_object *buffer);
 void kwl_overlay_buffer_release(struct kwl_server *server, struct kwl_object *buffer);
@@ -2895,6 +2916,7 @@ int kwl_overlay_quiesce(struct kwl_server *server, enum kwl_overlay_why why, uin
 void kwl_overlay_caps_bind(struct kwl_server *server, struct kwl_object *factory);
 void kwl_glass_body_rect(struct kwl_server *server, const struct kwl_object *surface, int32_t *x, int32_t *y, uint32_t *width, uint32_t *height);
 int kwl_ime_popup_showing(const struct kwl_server *server);
+int kwl_ime_popup_box(struct kwl_server *server, struct kwl_overlay_box *box);
 void kwl_shot_open(struct kwl_server *server);
 void kwl_shot_close(struct kwl_server *server);
 void kwl_shot_tick(struct kwl_server *server);
@@ -3165,6 +3187,20 @@ int kwl_admin_ask_motion(struct kwl_server *server);
 int kwl_admin_ask_holds(struct kwl_server *server);
 void kwl_admin_ask_power(struct kwl_server *server);
 
+/* The system dialogs, which take every input: whether one shows, and whether it holds the input (system-dialog.c). */
+int kwl_system_dialog_showing(void);
+int kwl_system_dialog_holds(struct kwl_server *server);
+
+/* What the log leaves out while a secret is typed (input-secret.c). */
+int kwl_input_secret(struct kwl_server *server);
+int kwl_input_unknown(struct kwl_server *server);
+int kwl_place_unknown(struct kwl_server *server, int32_t x, int32_t y);
+void kwl_count_frame(struct kwl_server *server);
+uint64_t kwl_log_count(uint64_t count, uint64_t secret);
+int kwl_log_frames(struct kwl_server *server);
+int kwl_input_key_hidden(struct kwl_server *server, uint32_t key);
+int kwl_pointer_hidden(struct kwl_server *server);
+
 /* The pairing's window (bluetooth-ask.c, ws143-p006). */
 void kwl_bluetooth_ask_take(struct kwl_server *server, const struct kl_backend_bluetooth_question *question);
 void kwl_bluetooth_ask_tick(struct kwl_server *server, unsigned reachable);
@@ -3179,6 +3215,7 @@ int kwl_bluetooth_button(struct kwl_server *server, uint32_t button, uint32_t st
 int kwl_bluetooth_key(struct kwl_server *server, uint32_t key, uint32_t state);
 int kwl_bluetooth_motion(struct kwl_server *server);
 int kwl_bluetooth_is_open(void);
+int kwl_bluetooth_box(struct kwl_server *server, struct kwl_overlay_box *box);
 void kwl_bluetooth_dismiss(struct kwl_server *server, const char *via);
 unsigned kwl_bluetooth_open_output(void);
 void kwl_bluetooth_panel_state(unsigned *usable, unsigned *on, char *text, size_t size);
@@ -3376,6 +3413,8 @@ int kwl_network_button(struct kwl_server *server, uint32_t button, uint32_t stat
 int kwl_network_key(struct kwl_server *server, uint32_t key, uint32_t state);
 int kwl_network_motion(struct kwl_server *server);
 int kwl_network_is_open(void);
+int kwl_network_secret(void);
+int kwl_network_box(struct kwl_server *server, struct kwl_overlay_box *box);
 struct kl_backend_network *kwl_network_watch(void);
 void kwl_network_close(void);
 void kwl_network_state(struct kl_backend_network_state *state);
@@ -3405,6 +3444,7 @@ int kwl_volume_media_key(struct kwl_server *server, uint32_t key, uint32_t state
 int kwl_volume_motion(struct kwl_server *server);
 int kwl_volume_axis(struct kwl_server *server, int32_t vertical, int32_t horizontal);
 int kwl_volume_is_open(void);
+int kwl_volume_box(struct kwl_server *server, struct kwl_overlay_box *box);
 void kwl_volume_dismiss(struct kwl_server *server, const char *via);
 unsigned kwl_volume_open_output(void);
 void kwl_volume_panel_state(unsigned *value, unsigned *muted, int *sound);
@@ -3434,6 +3474,7 @@ int kwl_status_panel_button(struct kwl_server *server, uint32_t button, uint32_t
 int kwl_status_panel_motion(struct kwl_server *server);
 int kwl_status_panel_key(struct kwl_server *server, uint32_t key, uint32_t state);
 int kwl_status_panel_is_open(void);
+int kwl_status_panel_box(struct kwl_server *server, struct kwl_overlay_box *box);
 void kwl_status_panel_dismiss(struct kwl_server *server, const char *via);
 unsigned kwl_status_panel_open_output(void);
 void kwl_power_menu_init(struct kwl_server *server);
@@ -3444,6 +3485,7 @@ void kwl_power_menu_open(struct kwl_server *server, unsigned slot);
 void kwl_power_menu_dismiss(struct kwl_server *server, const char *via);
 void kwl_power_menu_close(void);
 int kwl_power_menu_is_open(void);
+int kwl_power_menu_box(struct kwl_server *server, struct kwl_overlay_box *box);
 unsigned kwl_power_menu_open_output(void);
 int kwl_power_menu_button(struct kwl_server *server, uint32_t button, uint32_t state);
 int kwl_power_menu_key(struct kwl_server *server, uint32_t key, uint32_t state);
@@ -3505,6 +3547,7 @@ void kwl_input_scan(struct kwl_server *server);
 void kwl_io_start(struct kwl_server *server);
 void kwl_io_take(struct kwl_server *server);
 void kwl_io_stop(struct kwl_server *server);
+void kwl_io_forget_wakes(struct kwl_server *server);
 int kwl_io_input_find(struct kwl_server *server);
 int kwl_io_file_submit(struct kwl_server *server, struct kwl_lane_job *job, const struct kwl_lane_ops *ops, uint64_t key);
 int kwl_io_device_submit(struct kwl_server *server, struct kwl_lane_job *job, const struct kwl_lane_ops *ops, uint64_t key);

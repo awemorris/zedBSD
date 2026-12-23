@@ -2299,7 +2299,19 @@ int css_engine_add_sheet(struct css_engine *engine, const uint16_t *units, size_
 int css_engine_orders_content(const struct css_engine *engine);
 int css_engine_add_sheet_origin(struct css_engine *engine, const uint16_t *units, size_t length, int origin);
 int css_engine_add_parsed(struct css_engine *engine, const struct css_sheet *sheet, const struct css_media *const *media, size_t media_count);
-int css_engine_add_owned(struct css_engine *engine, struct css_sheet *sheet, const struct css_media *const *media, size_t media_count);
+int css_engine_add_owned(struct css_engine *engine, struct css_sheet *sheet, const struct css_media *const *media, size_t media_count, size_t number);
+
+/*
+ * The cascade layers of a sheet with @import rules, which are ordered before and among those of the sheets it imports.  Before the
+ * imported sheets are added, css_engine_layers_begin notes the sheet (imported itself by the import-th @import of the sheet
+ * noted as within; 0 for none) and gives its number, 0 when it has no layers to note.  css_engine_layers_import then names
+ * the layers that come before each @import's sheet, and css_engine_add_layered adds the sheet with the rest of its layers.
+ * When one of these fails after the sheet was noted, css_engine_layers_drop forgets it before the sheet is freed.
+ */
+int css_engine_layers_begin(struct css_engine *engine, const struct css_sheet *sheet, const struct css_media *const *media, size_t media_count, size_t within, size_t import, size_t *number);
+int css_engine_layers_import(struct css_engine *engine, size_t number, size_t import);
+int css_engine_add_layered(struct css_engine *engine, const struct css_sheet *sheet, const struct css_media *const *media, size_t media_count, size_t number);
+void css_engine_layers_drop(struct css_engine *engine, size_t number);
 void css_engine_set_owner(struct css_engine *engine, struct dom_element *owner);
 
 /* Tells the engine that a page has shadow trees, so its selectors stay in their own tree. */
@@ -2371,6 +2383,23 @@ void css_engine_container_lookups_clear(struct css_engine *engine);
 int css_engine_computed_contained(const struct css_engine *engine);
 void css_engine_container_use(const struct css_engine *engine, size_t index, const struct dom_element **container, float *width, float *height);
 void css_engine_forget_styles(struct css_engine *engine);
+
+/*
+ * Retires every kept style that asked for a query container whose size the lookup
+ * now gives differently from the one the style was made with (a height only
+ * counts for a container of both sizes; no container and an unknown size count
+ * as none), and forgets the misses and the sizes used.  A retired style is
+ * computed again and compared with the kept one.  Returns how many were retired.
+ */
+size_t css_engine_containers_retire(struct css_engine *engine, css_container_lookup lookup, void *context);
+
+/*
+ * Tells whether some style that met a query container since the styles were
+ * last forgotten is not kept for its element (a pseudo-element's, a copy's,
+ * or one there was no memory to keep), so css_engine_containers_retire cannot
+ * reach it.
+ */
+int css_engine_container_unkept(const struct css_engine *engine);
 
 /*
  * Frees the shared values (css/intern.h) no kept style holds any more, when
@@ -2640,7 +2669,10 @@ struct css_record_flag {
  *  - anchor_clear: a lane would have set the element's anchor_last to 0
  *  - takes: an explicit inherit took a value of the parent's that is not inherited otherwise (but box-sizing's): the style
  *    follows such a value of the parent's, which a style without it does not
- *  - contained, container_missed: a query container's size went into the style / was not known (never set by a lane)
+ *  - contained, container_missed: the style asked for a query container's size (and there may have been no container) /
+ *    a container's size was not known (never set by a lane)
+ *  - contained_width, contained_height: the size of the query container the style was made with (below 0: none, or none
+ *    that was known; a height only for a container of both sizes)
  *  - stop: CSS_STOP_*; anything but CSS_STOP_NONE means the style is not to be used
  *  - em_size: the font size the lengths in font-relative units were measured from (0: the style's own, as a style given
  *    from another element's is)
@@ -2655,6 +2687,8 @@ struct css_cascade_record {
 	int anchor_clear;
 	int takes;
 	int contained;
+	float contained_width;
+	float contained_height;
 	int container_missed;
 	int stop;
 	float em_size;

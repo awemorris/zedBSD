@@ -524,8 +524,8 @@ factory_alpha(
 
 /*
  * Imports a copy of the buffer fd and gives its image to the compositor.
- * ENOMEM or ENOSPC: the compositor's host or device memory could not take
- * it; EINVAL: the buffer cannot be imported.
+ * ENOMEM or ENOSPC: the compositor's host or device memory, or its
+ * descriptor sets, could not take it; EINVAL: the buffer cannot be imported.
  */
 static int
 buffer_import(
@@ -579,8 +579,8 @@ buffer_import(
 
 /*
  * Tells why an import failed, as an errno: a shortage of the compositor's
- * host or device memory, which may pass, or a buffer that cannot be
- * imported.
+ * host or device memory or of its descriptor sets, which may pass, or a
+ * buffer that cannot be imported.
  */
 static int
 buffer_refusal(
@@ -590,8 +590,8 @@ buffer_refusal(
 	if (status == VK_ERROR_OUT_OF_HOST_MEMORY)
 		return ENOMEM;
 
-	/* The device's memory or address space. */
-	if (status == VK_ERROR_OUT_OF_DEVICE_MEMORY)
+	/* The device's memory or address space, or a descriptor pool with no set left. */
+	if (status == VK_ERROR_OUT_OF_DEVICE_MEMORY || status == VK_ERROR_OUT_OF_POOL_MEMORY)
 		return ENOSPC;
 
 	/* Succeeded: any other failure is the buffer's. */

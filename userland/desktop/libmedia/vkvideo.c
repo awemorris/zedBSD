@@ -74,6 +74,8 @@ struct vkvideo_decoder {
 	int64_t packet_time;
 	int decode_order_times;
 	unsigned skipped;
+	/* The pictures no one was to see, left uncopied since the engine last asked. */
+	unsigned passed;
 	struct media_picture *current;
 	uint32_t aspect_num;
 	uint32_t aspect_den;
@@ -103,6 +105,7 @@ static int vkvideo_h265(const void *state);
 static int vkvideo_gpu_hold(void *state, unsigned hold);
 static int vkvideo_room(const void *state);
 static void vkvideo_gpu_info(const void *state, unsigned *hold, int *gpu);
+static int vkvideo_unseen(void *state, int64_t before_us, unsigned *passed);
 
 /* The native library's video operation table owns no software-codec loader or vendor-specific pixel layout. */
 const struct media_decoder_ops media_vkvideo_ops = {
@@ -110,7 +113,7 @@ const struct media_decoder_ops media_vkvideo_ops = {
 	vkvideo_send, vkvideo_receive, vkvideo_picture, vkvideo_sound,
 	vkvideo_flush, vkvideo_close, media_picture_unref, media_picture_size,
 	media_picture_scale, media_picture_scaler_free, NULL, NULL, media_picture_aspect,
-	media_picture_gpu, NULL, vkvideo_gpu_hold, vkvideo_room, vkvideo_gpu_info};
+	media_picture_gpu, NULL, vkvideo_gpu_hold, vkvideo_room, vkvideo_gpu_info, vkvideo_unseen};
 
 /* Built-in dispatch is available; device/profile admission belongs to opening the selected track. */
 static int
@@ -645,7 +648,8 @@ vkvideo_pop(
  * Completes a pending picture still in flight.  A picture whose decode
  * reported a failure is dropped (its clock position stays, as a missing
  * picture's) where failed pictures are skipped, unless too many fail in a
- * row; elsewhere, and past that, it is an error.
+ * row; elsewhere, and past that, it is an error.  A picture that was not
+ * copied out, since no one is to see it, is dropped the same way.
  */
 static int
 vkvideo_settle(
@@ -662,6 +666,15 @@ vkvideo_settle(
 	/* Its submission completes, with those before it. */
 	error = media_vkvideo_runtime_finish(decoder->runtime, output->ticket);
 	output->ticket = 0U;
+
+	/* A picture no one was to see has no pixels: its clock position is consumed as a missing picture's. */
+	if (error == ECANCELED) {
+		decoder->skipped = 0;
+		decoder->passed++;
+		media_picture_unref(output->picture);
+		output->picture = NULL;
+		return 0;
+	}
 
 	/*
 	 * A picture whose decode reported a failure (the Raspberry Pi 4's
@@ -700,6 +713,7 @@ vkvideo_decode(
 	struct media_picture *output;
 	uint32_t ticket;
 	unsigned index;
+	int64_t shown_us;
 	int32_t poc;
 	int error;
 
@@ -748,7 +762,14 @@ vkvideo_decode(
 	output = media_picture_pool_get(decoder->pool);
 	if (output == NULL)
 		return ENOMEM;
-	error = media_vkvideo_runtime_submit(decoder->runtime, &decoder->stream, &decoder->picture, &plan, output, &ticket);
+
+	/* A time that is only the decoding order's is never taken as too old to be seen. */
+	shown_us = decoder->packet_time;
+	if (decoder->decode_order_times)
+		shown_us = INT64_MAX;
+
+	/* Submits the picture's decode. */
+	error = media_vkvideo_runtime_submit(decoder->runtime, &decoder->stream, &decoder->picture, &plan, shown_us, output, &ticket);
 	if (error != 0) {
 		media_picture_unref(output);
 		return error;
@@ -966,6 +987,32 @@ vkvideo_gpu_info(
 		return;
 	*gpu = media_vkvideo_runtime_gpu(decoder->runtime);
 	*hold = media_vkvideo_runtime_hold(decoder->runtime);
+}
+
+/* Sets the time before which no picture is looked at (media-private.h). */
+static int
+vkvideo_unseen(
+	void *state,
+	int64_t before_us,
+	unsigned *passed)
+{
+	struct vkvideo_decoder *decoder;
+
+	/* An H.265 decoder gives every picture. */
+	if (vkvideo_h265(state))
+		return ENOTSUP;
+
+	/* The pictures completed from now on; a flush forgets it. */
+	decoder = state;
+	if (decoder->runtime != NULL)
+		media_vkvideo_runtime_unseen(decoder->runtime, before_us);
+
+	/* What was left uncopied since the last call. */
+	*passed = decoder->passed;
+	decoder->passed = 0U;
+
+	/* Succeeded: the decoder knows. */
+	return 0;
 }
 
 /* Reports whether a decoder is vkvideo-h265.c's (its first member names its codec). */

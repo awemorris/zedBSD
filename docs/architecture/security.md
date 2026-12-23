@@ -26,6 +26,10 @@ of the graphical login. Later sections will cover the other privileged paths.
   from the desktop.
 - **Every privileged request is logged** to syslog's `auth` facility with the
   caller, the operation and the result. Passwords and hashes are never logged.
+- **The kernel log is for the superuser.** A fault record holds words of the
+  failing program's stack, and drivers log kernel addresses. So
+  `kern.msgbuf`, which `dmesg` reads, answers only the superuser, and
+  syslogd creates its copies of the log with mode 0640.
 - **System files are replaced atomically.** A reader sees the old file or the
   new one, never a part (see [Shared account core](#shared-account-core)).
 

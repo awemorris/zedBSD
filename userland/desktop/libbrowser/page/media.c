@@ -2602,11 +2602,13 @@ media_resolve(
 
 /*
  * Draws an engine's picture: when it opened, the video's picture of its
- * size is made (and made again when the pictures come in another size);
- * then the picture whose time has come is scaled into it.
+ * size is made and the video's box laid out at that size (both again when
+ * the pictures come in another size); then the picture whose time has come
+ * is scaled into it.
  * The engine's state (before: the round before's) is read already.  A video
  * whose pictures are taken as they are (a layer asked for, or shown) takes
- * them instead (media_follow_take).  Returns 1 when the bitmap was drawn.
+ * them instead (media_follow_take).  Returns 1 when the page is to be
+ * painted again.
  */
 static int
 media_follow(
@@ -2619,19 +2621,21 @@ media_follow(
 	int drawn;
 	int error;
 
-	/* Opened: the video's picture of its size, which the video's layer's number marks for the list. */
+	/* Opened: the video's picture of its size, which the video's layer's number marks for the list, and its box at that size. */
+	resized = 0;
 	if (before == MEDIA_OPENING && media->status.state == MEDIA_PAUSED) {
 		if (media->status.width > 0 && media->status.height > 0 && media->bitmap.pixels == NULL) {
 			error = img_bitmap_create(&media->bitmap, media->status.width, media->status.height);
 			if (error == 0) {
 				media->bitmap.layer = media->layer_id;
-				media->sized = 1;
+				media_sized_layout(media);
+				resized = 1;
 			}
 		}
 	}
 
 	/* The pictures come in another size: the picture follows it. */
-	resized = media_size_follow(media);
+	resized |= media_size_follow(media);
 
 	/* A video that does not play draws seldom: the spares' memory goes. */
 	if (media->status.state != MEDIA_PLAYING)
@@ -2654,7 +2658,7 @@ media_follow(
 		return resized;
 	media->pictures++;
 
-	/* The drawn pixels are the bitmap's; the new serial, and the first picture's layout. */
+	/* The drawn pixels are the bitmap's, with a new serial. */
 	media_target_done(media, pixels);
 	return media_picture_done(media);
 }
@@ -2699,15 +2703,15 @@ media_size_follow(
 	media->bitmap = made;
 	media_spares_release(media);
 
-	/* The last picture into it (the engine's), then the serial and the layout. */
+	/* The last picture into it (the engine's), then the layout and the serial. */
 	if (media->route == PAGE_MEDIA_BITMAP)
 		(void)media_engine_redraw(media->engine, media->bitmap.pixels, (size_t)width, width, height);
-	media->sized = 1;
+	media_sized_layout(media);
 	return media_picture_done(media);
 }
 
 /*
- * Lays out again, for a video's first picture or a change of its size,
+ * Lays out again, when a video's size is known or changes,
  * what its size changes: the video's box alone, for one of the page's own document that had a box in
  * the last layout (the other boxes are taken from it as they were).  One
  * not in its document's tree, or one that had no box (not displayed), is
@@ -2744,23 +2748,13 @@ media_sized_layout(
 	dom_note_change(&element->node, DOM_CHANGE_RESOURCE, NULL, NULL);
 }
 
-/*
- * Finishes a picture drawn into the bitmap: a serial the GPU takes it anew
- * by, and for the first picture (or the first of another size) the video's
- * box laid out again at its size.  Returns 1 (drawn).
- */
+/* Finishes a picture drawn into the bitmap: a serial the GPU takes it anew by.  Returns 1 (drawn). */
 static int
 media_picture_done(
 	struct page_media *media)
 {
 	/* The new serial. */
 	img_bitmap_renew(&media->bitmap);
-
-	/* The first picture, or the first of another size: the video's box is laid out again at its size. */
-	if (media->sized) {
-		media->sized = 0;
-		media_sized_layout(media);
-	}
 
 	/* Drawn. */
 	return 1;
@@ -2994,7 +2988,7 @@ media_take_cpu(
 		media->route = PAGE_MEDIA_TAKE_CPU;
 	}
 
-	/* The serial, and the layout. */
+	/* The serial. */
 	return media_picture_done(media);
 }
 
@@ -3115,9 +3109,9 @@ media_present_events(
  * The video's picture for the page whose engine's pictures the presenter
  * takes: the bitmap is the stand-in the page's list paints a video item
  * for (the video's size, no pixels), made when the engine has told its
- * size.  The first picture lays the video's box out again at its size,
- * and a change of the size the pictures come in is told to the item and
- * lays the box out again.  The pictures themselves do not touch the page.
+ * size, which lays the video's box out at that size.  A change of the size
+ * the pictures come in is told to the item and lays the box out again.
+ * The pictures themselves do not touch the page.
  * Returns 1 when the page is to be painted again.
  */
 static int
@@ -3126,24 +3120,18 @@ media_present(
 {
 	int changed;
 
-	/* The stand-in, at the size the video came with. */
+	/* The stand-in, and the video's box, at the size the video came with. */
 	changed = 0;
 	if (media->bitmap.width == 0 && media->status.width > 0 && media->status.height > 0) {
 		media->bitmap.width = media->status.width;
 		media->bitmap.height = media->status.height;
 		media->bitmap.layer = media->layer_id;
 		img_bitmap_renew(&media->bitmap);
-		media->sized = 1;
-	}
-	if (media->bitmap.layer == 0U || media->status.picture == 0U)
-		return 0;
-
-	/* The first picture: the video's box is laid out again at its size. */
-	if (media->sized) {
-		media->sized = 0;
 		media_sized_layout(media);
 		changed = 1;
 	}
+	if (media->bitmap.layer == 0U || media->status.picture == 0U)
+		return changed;
 
 	/* The pictures come in another size: the item is painted with it, and the video's box laid out again. */
 	changed |= media_size_follow(media);

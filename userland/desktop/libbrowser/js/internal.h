@@ -264,6 +264,11 @@ struct js_parser {
 	uint32_t depth;
 	/* Where a function expression or an arrow that starts is likely called at once (right after a parenthesis or a !): 0 for none. */
 	uint32_t eager_hint;
+	/* Asked now and then whether the parse is to stop, with its context (NULL: it never is), how many stack checks passed since it was last asked, and whether it said so. */
+	int (*stop)(void *context);
+	void *stop_context;
+	uint32_t stop_steps;
+	int stopped;
 };
 
 /*

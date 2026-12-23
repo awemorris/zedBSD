@@ -28,6 +28,7 @@
 #include "rdp-headless.h"
 #include "bridge.h"
 #include "netdisp.h"
+#include "userland/desktop/portable.h"
 
 #include <errno.h>
 #include <stdio.h>
@@ -73,6 +74,7 @@ static void compose_limits(struct kwl_server *server);
 static VkResult compose_refresh(struct kwl_server *server, VkDisplayKHR display, uint32_t width, uint32_t height, uint32_t *refresh);
 static VkResult compose_objects(struct kwl_compose *compose);
 static VkResult compose_pass(struct kwl_compose *compose);
+static void compose_nv12_pipeline(struct kwl_compose *compose);
 static VkResult compose_pipeline(struct kwl_compose *compose, enum kwl_draw draw, VkShaderModule vertex, VkShaderModule fragment, VkPipelineLayout layout, const VkPipelineVertexInputStateCreateInfo *custom, VkPipeline *pipeline);
 static VkResult compose_panel_pipeline(struct kwl_compose *compose);
 static void compose_pipelines_destroy(struct kwl_compose *compose);
@@ -86,7 +88,11 @@ static void compose_lists_log(struct kwl_server *server, struct kwl_object **win
 static void compose_quad_part(struct kwl_server *server, struct kwl_list *command, const struct kwl_import *import, int32_t x, int32_t y, uint32_t quad_width, uint32_t quad_height, const float *uv);
 static void compose_quad_place(struct kwl_server *server, struct kwl_list *command, const struct kwl_import *import, const float *place, const float *uv);
 static void compose_cursor_quad(struct kwl_server *server, struct kwl_list *command, const struct kwl_import *image, const struct kwl_object *surface, int32_t x, int32_t y);
+static VkDescriptorSet compose_opaque_set(struct kwl_compose *compose, const struct kwl_import *import, int linear, VkDescriptorSet fallback);
 static const struct kwl_import *surface_image(const struct kwl_object *surface);
+static void compose_cursor_size(const struct kwl_import *image, const struct kwl_object *surface, unsigned scale, float *width, float *height);
+static int compose_cursor_choose(struct kwl_server *server, const struct kwl_import **image, struct kwl_object **surface, int32_t *hotspot_x, int32_t *hotspot_y);
+static void compose_cursor_box_add(const struct kwl_server *server, struct kwl_overlay_box *box, const struct kwl_import *image, const struct kwl_object *surface, int32_t x, int32_t y);
 static void compose_cursor(struct kwl_server *server, struct kwl_list *command);
 static void compose_cursor_note(struct kwl_server *server, unsigned reason, unsigned drawn);
 static void compose_background(struct kwl_list *command, const VkRect2D *rects, unsigned count);
@@ -829,6 +835,10 @@ int
 kwl_compose_draw(
 	struct kwl_server *server)
 {
+	char place[KWL_SECRET_PLACE];
+	const char *at;
+	int hidden;
+	int logged;
 	struct kwl_object *windows[KWL_FRAME_WINDOWS];
 	struct kwl_render_job job;
 	struct kwl_compose *compose;
@@ -853,6 +863,7 @@ kwl_compose_draw(
 	unsigned cursor_id;
 	VkResult result;
 	int lost;
+	int secret;
 
 	/* Only with an output not being changed, and while another frame may be drawn now (compose_may_draw). */
 	compose = server->compose;
@@ -870,10 +881,11 @@ kwl_compose_draw(
 		return 0;
 
 	/* How long the frame pacing waited for the windows since the last frame was shown. */
-	if (server->log_frames) {
+	logged = kwl_log_frames(server);
+	if (logged) {
 		printf(
 			"KWL LAT pace frame=%llu awaiting=%u waited_ms=%llu wait_ms=%llu\n",
-			(unsigned long long)server->frame + 1U,
+			(unsigned long long)kwl_log_count(server->frame + 1U, server->secret_frames),
 			server->awaiting,
 			(unsigned long long)(kwl_milliseconds() - server->frame_done_ms),
 			(unsigned long long)server->frame_wait_ms);
@@ -910,18 +922,22 @@ kwl_compose_draw(
 	subsurfaces = kwl_subsurface_collect(server, windows + all + popups, KWL_FRAME_WINDOWS - all - popups);
 
 	/* The frame's start, when the per-frame lines were asked for (the parts of a frame). */
-	if (server->log_frames) {
+	logged = kwl_log_frames(server);
+	if (logged) {
 		/* Identify a client cursor surface and whole-output invalidation in this frame. */
 		cursor_id = 0U;
 		if (server->cursor_surface != NULL)
 			cursor_id = server->cursor_surface->id;
 
+		/* The pointer's place, unsaid while it is one set as a secret was typed (input-secret.c). */
+		hidden = kwl_pointer_hidden(server);
+		at = kwl_secret_place(place, hidden, server->pointer_x, server->pointer_y);
+
 		/* One frame line carries the latest coalesced input instead of flooding the file. */
 		printf(
-			"KWL LAT draw frame=%llu x=%d y=%d input_us=%llu dirty=%u damage=%u cursor=%u opacity=%.3f at_us=%llu\n",
-			(unsigned long long)server->frame + 1U,
-			server->pointer_x,
-			server->pointer_y,
+			"KWL LAT draw frame=%llu%s input_us=%llu dirty=%u damage=%u cursor=%u opacity=%.3f at_us=%llu\n",
+			(unsigned long long)kwl_log_count(server->frame + 1U, server->secret_frames),
+			at,
 			(unsigned long long)server->pointer_accepted_us,
 			(unsigned)server->dirty,
 			(unsigned)server->damaged,
@@ -1014,6 +1030,9 @@ kwl_compose_draw(
 	compose->walk_cycles = kwl_cycles() - compose->walk_start_cycles;
 	compose->in_flight++;
 	compose->drawings_given++;
+	secret = kwl_input_secret(server);
+	if (secret)
+		server->secret_drawings++;
 	compose->drawing_open = 0U;
 	compose->flight_ms = kwl_milliseconds();
 	compose->ready_valid = 0U;
@@ -1044,7 +1063,7 @@ kwl_compose_draw(
 	server->dirty = 0;
 	server->damaged = 0;
 	compose->scene.changed = 0U;
-	server->frame++;
+	kwl_count_frame(server);
 	compose->frame_number = server->frame;
 
 	/*
@@ -1063,7 +1082,8 @@ kwl_compose_draw(
 	}
 
 	/* The frame's lines, while its counts are this frame's (--log-frames). */
-	if (server->log_frames) {
+	logged = kwl_log_frames(server);
+	if (logged) {
 		compose_log_draws(server);
 		compose_log_passes(server);
 		compose_log_kinds(server);
@@ -1075,14 +1095,15 @@ kwl_compose_draw(
 	/* The first frame after App Home or Wiseview was asked to open or close, logged once (C5, also without --log-frames). */
 	if (server->transition != NULL) {
 		now = kwl_milliseconds();
-		printf("KWL FIRST_FRAME what=%s frame=%llu request_ms=%llu ms=%llu\n", server->transition, (unsigned long long)server->frame,
+		printf("KWL FIRST_FRAME what=%s frame=%llu request_ms=%llu ms=%llu\n", server->transition, (unsigned long long)kwl_log_count(server->frame, server->secret_frames),
 		       (unsigned long long)server->transition_ms, (unsigned long long)(now - server->transition_ms));
 		server->transition = NULL;
 	}
 
 	/* The frame given. */
-	if (server->log_frames)
-		printf("KWL COMPOSE frame=%llu image=%u windows=%u at_ms=%llu\n", (unsigned long long)server->frame, image, count, (unsigned long long)kwl_milliseconds());
+	logged = kwl_log_frames(server);
+	if (logged)
+		printf("KWL COMPOSE frame=%llu image=%u windows=%u at_ms=%llu\n", (unsigned long long)kwl_log_count(server->frame, server->secret_frames), image, count, (unsigned long long)kwl_milliseconds());
 
 	/* Succeeded: one frame is in flight. */
 	return 0;
@@ -1126,6 +1147,7 @@ void
 kwl_compose_poll(
 	struct kwl_server *server)
 {
+	int logged;
 	struct kwl_render_message *messages;
 	struct kwl_render_message *message;
 	struct kwl_compose *compose;
@@ -1171,7 +1193,8 @@ kwl_compose_poll(
 
 	/* The images let go that nothing given uses any more, told with the frames' lines (--log-frames). */
 	destroyed = compose_graves(compose, 0U);
-	if (destroyed != 0U && server->log_frames)
+	logged = kwl_log_frames(server);
+	if (destroyed != 0U && logged)
 		printf("KWL GRAVE destroyed=%u\n", destroyed);
 
 	/* A wait for the thread that lasts is told. */
@@ -2621,6 +2644,9 @@ compose_objects(
 	if (result != VK_SUCCESS)
 		return result;
 	layout.pSetLayouts = &compose->nv12_set_layout;
+
+	/* NV12's vertices also take how far right chroma is sampled. */
+	range.size = 9U * sizeof(float);
 	result = vkCreatePipelineLayout(compose->device, &layout, NULL, &compose->nv12_layout);
 	if (result != VK_SUCCESS)
 		return result;
@@ -2862,25 +2888,63 @@ compose_pass(
 	if (result == VK_SUCCESS)
 		result = compose_pipeline(compose, KWL_DRAW_ALPHA, vertex, fragment, compose->layout, NULL, &compose->pipelines[KWL_DRAW_ALPHA]);
 	vkDestroyShaderModule(compose->device, fragment, NULL);
-	if (result == VK_SUCCESS) {
-		VkShaderModule nv12_fragment;
-
-		nv12_fragment = VK_NULL_HANDLE;
-		module.codeSize = sizeof(kwl_quad_nv12_frag);
-		module.pCode = kwl_quad_nv12_frag;
-		result = vkCreateShaderModule(compose->device, &module, NULL, &nv12_fragment);
-		if (result == VK_SUCCESS) {
-			result = compose_pipeline(compose, KWL_DRAW_OPAQUE, vertex, nv12_fragment, compose->nv12_layout, NULL, &compose->nv12_pipeline);
-			vkDestroyShaderModule(compose->device, nv12_fragment, NULL);
-		}
-	}
 	vkDestroyShaderModule(compose->device, vertex, NULL);
 	if (result != VK_SUCCESS)
 		return result;
 
+	/* NV12's pipeline; without it NV12 pictures are not composed. */
+	compose_nv12_pipeline(compose);
+
 	/* The glass look's pipeline. */
 	result = compose_panel_pipeline(compose);
 	return result;
+}
+
+/*
+ * Creates the pipeline of NV12 pictures.  A driver's compiler that refuses
+ * it leaves compose->nv12_pipeline VK_NULL_HANDLE and says so: the desktop
+ * still starts, and only NV12 pictures are left out when composing.
+ */
+static void
+compose_nv12_pipeline(
+	struct kwl_compose *compose)
+{
+	VkShaderModuleCreateInfo module;
+	VkShaderModule vertex;
+	VkShaderModule fragment;
+	VkResult result;
+
+	/* Its own vertex shader, which also places the chroma sample. */
+	memset(&module, 0, sizeof(module));
+	module.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
+	module.codeSize = sizeof(kwl_quad_nv12_vert);
+	module.pCode = kwl_quad_nv12_vert;
+	vertex = VK_NULL_HANDLE;
+	result = vkCreateShaderModule(compose->device, &module, NULL, &vertex);
+
+	/* The fragment shader, which converts the two planes' samples. */
+	fragment = VK_NULL_HANDLE;
+	if (result == VK_SUCCESS) {
+		module.codeSize = sizeof(kwl_quad_nv12_frag);
+		module.pCode = kwl_quad_nv12_frag;
+		result = vkCreateShaderModule(compose->device, &module, NULL, &fragment);
+	}
+
+	/* The pipeline, drawn opaque. */
+	if (result == VK_SUCCESS)
+		result = compose_pipeline(compose, KWL_DRAW_OPAQUE, vertex, fragment, compose->nv12_layout, NULL, &compose->nv12_pipeline);
+
+	/* The shaders are needed no more. */
+	if (fragment != VK_NULL_HANDLE)
+		vkDestroyShaderModule(compose->device, fragment, NULL);
+	if (vertex != VK_NULL_HANDLE)
+		vkDestroyShaderModule(compose->device, vertex, NULL);
+
+	/* A failure leaves no pipeline, and is reported. */
+	if (result != VK_SUCCESS) {
+		compose->nv12_pipeline = VK_NULL_HANDLE;
+		printf("KWL VULKAN_ERROR operation=nv12-pipeline result=%d\n", (int)result);
+	}
 }
 
 /* Creates premultiplied panel pipelines without computing unused shape modes. */
@@ -3934,6 +3998,139 @@ kwl_compose_linear_set(
 }
 
 /*
+ * Gives an image its record for drawing it opaque: its view's format and the
+ * sampler of its nearest set.  Nothing of Vulkan's is made yet.
+ */
+VkResult
+kwl_compose_opaque_prepare(
+	struct kwl_import *import,
+	VkFormat format,
+	VkSampler sampler)
+{
+	struct kwl_opaque_view *opaque;
+
+	/* The record, with no view and no sets. */
+	opaque = calloc(1, sizeof(*opaque));
+	if (opaque == NULL)
+		return VK_ERROR_OUT_OF_HOST_MEMORY;
+	opaque->format = format;
+	opaque->sampler = sampler;
+	import->opaque = opaque;
+
+	/* Succeeded. */
+	return VK_SUCCESS;
+}
+
+/*
+ * Lets go of an image's record for drawing it opaque, with whatever of its
+ * view and sets was made: called when the image's own objects are destroyed,
+ * once nothing given uses them.
+ */
+void
+kwl_compose_opaque_release(
+	struct kwl_compose *compose,
+	struct kwl_import *import)
+{
+	struct kwl_opaque_view *opaque;
+
+	/* An image that has none. */
+	opaque = import->opaque;
+	if (opaque == NULL)
+		return;
+
+	/* The sets go back for the next images; the view goes before the image. */
+	if (opaque->set != VK_NULL_HANDLE)
+		kwl_compose_set_put(compose, opaque->set);
+	if (opaque->linear_set != VK_NULL_HANDLE)
+		kwl_compose_set_put(compose, opaque->linear_set);
+	if (opaque->view != VK_NULL_HANDLE)
+		vkDestroyImageView(compose->device, opaque->view, NULL);
+	free(opaque);
+	import->opaque = NULL;
+}
+
+/*
+ * The descriptor set that samples an image with its alpha read as one, with
+ * the linear sampler or the nearest one, made the first time it is asked
+ * for.  Returns fallback (the image's own set) where the image has no record
+ * or the view or set cannot be made: a view that cannot be made is not tried
+ * again, a set the pool had none of is asked again at a later draw.  A set
+ * is written once, when it is made, and never again, so no set the GPU reads
+ * is rewritten.
+ */
+static VkDescriptorSet
+compose_opaque_set(
+	struct kwl_compose *compose,
+	const struct kwl_import *import,
+	int linear,
+	VkDescriptorSet fallback)
+{
+	struct kwl_opaque_view *opaque;
+	VkImageViewCreateInfo view;
+	VkDescriptorImageInfo image_info;
+	VkWriteDescriptorSet write;
+	VkDescriptorSet *set;
+	VkResult result;
+
+	/* No record, or one whose view already failed. */
+	opaque = import->opaque;
+	if (opaque == NULL || opaque->failed)
+		return fallback;
+
+	/* The set of the sampler asked for, once made. */
+	set = linear ? &opaque->linear_set : &opaque->set;
+	if (*set != VK_NULL_HANDLE)
+		return *set;
+
+	/* The view whose alpha reads as one (the colours as they are). */
+	if (opaque->view == VK_NULL_HANDLE) {
+		memset(&view, 0, sizeof(view));
+		view.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+		view.image = import->image;
+		view.viewType = VK_IMAGE_VIEW_TYPE_2D;
+		view.format = opaque->format;
+		view.components.a = VK_COMPONENT_SWIZZLE_ONE;
+		view.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+		view.subresourceRange.levelCount = 1U;
+		view.subresourceRange.layerCount = 1U;
+		result = vkCreateImageView(compose->device, &view, NULL, &opaque->view);
+		if (result != VK_SUCCESS) {
+			opaque->view = VK_NULL_HANDLE;
+			opaque->failed = 1U;
+			printf("KWL VULKAN_ERROR operation=opaque-view result=%d\n", (int)result);
+			return fallback;
+		}
+	}
+
+	/* A set of its own for it. */
+	result = kwl_compose_set_get(compose, set);
+	if (result != VK_SUCCESS) {
+		*set = VK_NULL_HANDLE;
+		if (!opaque->set_reported)
+			printf("KWL VULKAN_ERROR operation=opaque-set result=%d\n", (int)result);
+		opaque->set_reported = 1U;
+		return fallback;
+	}
+
+	/* The view with the sampler. */
+	memset(&image_info, 0, sizeof(image_info));
+	image_info.sampler = linear ? compose->linear_sampler : opaque->sampler;
+	image_info.imageView = opaque->view;
+	image_info.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+	memset(&write, 0, sizeof(write));
+	write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+	write.dstSet = *set;
+	write.dstBinding = 0U;
+	write.descriptorCount = 1U;
+	write.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+	write.pImageInfo = &image_info;
+	vkUpdateDescriptorSets(compose->device, 1U, &write, 0U, NULL);
+
+	/* Succeeded. */
+	return *set;
+}
+
+/*
  * Returns the image window mode samples for a surface, for the glass look.
  */
 const struct kwl_import *
@@ -3996,6 +4193,23 @@ kwl_compose_image_quad(
 {
 	/* The quad. */
 	compose_quad_part(server, command, import, x, y, width, height, uv);
+}
+
+/*
+ * Draws a part of an image (uv: left, top, right, bottom as fractions) as a
+ * quad at a place and size of the desktop given in floats (left, top,
+ * width, height), which may lie between units, in the frame being recorded.
+ */
+void
+kwl_compose_image_quad_place(
+	struct kwl_server *server,
+	struct kwl_list *command,
+	const struct kwl_import *import,
+	const float *place,
+	const float *uv)
+{
+	/* The quad. */
+	compose_quad_place(server, command, import, place, uv);
 }
 
 /*
@@ -4130,7 +4344,17 @@ compose_quad_part(
 
 static void compose_quad_place(struct kwl_server *server, struct kwl_list *command, const struct kwl_import *import, const float *place, const float *uv);
 static void compose_quad_place_mode(struct kwl_server *server, struct kwl_list *command, const struct kwl_import *import, const float *place, const float *uv, int force_opaque);
+static void underlay_punch_row(const float *area, const float *box, float radius, int32_t row, int32_t *left, int32_t *right);
 
+/*
+ * Writes a window's own picture, its alpha and all, over what was composed
+ * where a video plane below the desktop shows: the window's place (x, y,
+ * width, height) of the part of its image (uv) within the video's place.
+ * The window's image was drawn in a rounded box (radius, reaching raise
+ * above the place for a sheet, whose top corners are square): only the
+ * pixels that box covers wholly are written, so no pixel outside a rounded
+ * corner, nor one of its antialiased rim, loses what was composed there.
+ */
 void
 kwl_compose_underlay_punch(
 	struct kwl_server *server,
@@ -4140,18 +4364,34 @@ kwl_compose_underlay_punch(
 	int32_t y,
 	uint32_t width,
 	uint32_t height,
-	const float *uv)
+	const float *uv,
+	float radius,
+	float raise)
 {
 	static const float full_uv[4] = { 0.0f, 0.0f, 1.0f, 1.0f };
 	const float *src_uv;
+	struct kwl_scale_rect pixels;
+	float plane[4];
+	float image[4];
+	float box[4];
+	float area[4];
 	float place[4];
 	float sub_uv[4];
+	float view_x;
+	float view_y;
+	float factor;
 	int32_t x0;
 	int32_t y0;
 	int32_t x1;
 	int32_t y1;
-	float fw;
-	float fh;
+	int32_t row;
+	int32_t first_row;
+	int32_t end_row;
+	int32_t run_row;
+	int32_t run_left;
+	int32_t run_right;
+	int32_t left;
+	int32_t right;
 
 	if (import == NULL || import->nv12 || width == 0U || height == 0U ||
 	    !server->overlay_active || !server->overlay_below)
@@ -4166,18 +4406,126 @@ kwl_compose_underlay_punch(
 	if (x1 <= x0 || y1 <= y0)
 		return;
 
+	/* The image, its rounded box and the video's place, in the pass's pixels as the image's drawing snaps them. */
+	view_x = 0.0f;
+	view_y = 0.0f;
+	if (server->view_width != 0U) {
+		view_x = (float)server->view_x;
+		view_y = (float)server->view_y;
+	}
+
+	factor = (float)kwl_compose_pass_scale(server) / (float)KWL_SCALE_ONE;
+	plane[0] = (float)x - view_x;
+	plane[1] = (float)y - view_y;
+	plane[2] = (float)width;
+	plane[3] = (float)height;
+	kwl_compose_pass_rect(server, plane, image);
+	plane[1] -= raise;
+	plane[3] += raise;
+	kwl_compose_pass_rect(server, plane, box);
+	plane[0] = (float)x0 - view_x;
+	plane[1] = (float)y0 - view_y;
+	plane[2] = (float)(x1 - x0);
+	plane[3] = (float)(y1 - y0);
+	kwl_compose_pass_rect(server, plane, area);
+	radius *= factor;
+
+	/* One quad for each run of rows with the same columns: the straight sides in one, the rounded rows each. */
 	src_uv = uv != NULL ? uv : full_uv;
-	fw = (float)width;
-	fh = (float)height;
-	place[0] = (float)x0;
-	place[1] = (float)y0;
-	place[2] = (float)(x1 - x0);
-	place[3] = (float)(y1 - y0);
-	sub_uv[0] = src_uv[0] + (src_uv[2] - src_uv[0]) * ((float)(x0 - x) / fw);
-	sub_uv[1] = src_uv[1] + (src_uv[3] - src_uv[1]) * ((float)(y0 - y) / fh);
-	sub_uv[2] = src_uv[0] + (src_uv[2] - src_uv[0]) * ((float)(x1 - x) / fw);
-	sub_uv[3] = src_uv[1] + (src_uv[3] - src_uv[1]) * ((float)(y1 - y) / fh);
-	compose_quad_place_mode(server, command, import, place, sub_uv, 1);
+	first_row = (int32_t)ceilf(area[1] - 0.5f);
+	end_row = (int32_t)ceilf(area[1] + area[3] - 0.5f);
+	run_row = first_row;
+	run_left = 0;
+	run_right = 0;
+	for (row = first_row; row <= end_row; row++) {
+		left = 0;
+		right = 0;
+		if (row < end_row)
+			underlay_punch_row(area, box, radius, row, &left, &right);
+
+		/* The run goes on while the columns are the same. */
+		if (left == run_left && right == run_right && row < end_row)
+			continue;
+
+		/* The run before ends here. */
+		if (run_right > run_left) {
+			pixels.x = run_left;
+			pixels.y = run_row;
+			pixels.width = (uint32_t)(run_right - run_left);
+			pixels.height = (uint32_t)(row - run_row);
+			kwl_scale_unsnap_rect(&pixels, kwl_compose_pass_scale(server), place);
+			place[0] += view_x;
+			place[1] += view_y;
+			sub_uv[0] = src_uv[0] + (src_uv[2] - src_uv[0]) * (((float)run_left - image[0]) / image[2]);
+			sub_uv[1] = src_uv[1] + (src_uv[3] - src_uv[1]) * (((float)run_row - image[1]) / image[3]);
+			sub_uv[2] = src_uv[0] + (src_uv[2] - src_uv[0]) * (((float)run_right - image[0]) / image[2]);
+			sub_uv[3] = src_uv[1] + (src_uv[3] - src_uv[1]) * (((float)row - image[1]) / image[3]);
+			compose_quad_place_mode(server, command, import, place, sub_uv, 1);
+		}
+
+		run_row = row;
+		run_left = left;
+		run_right = right;
+	}
+}
+
+/*
+ * Reports the columns (from left, up to right) of one row of the pass's
+ * pixels that the punch writes: those whose centres lie in the area and
+ * that the rounded box covers wholly (its signed distance to them -0.5 or
+ * less, as the image's shader covers them).  None: both 0.
+ */
+static void
+underlay_punch_row(
+	const float *area,
+	const float *box,
+	float radius,
+	int32_t row,
+	int32_t *left,
+	int32_t *right)
+{
+	float centre;
+	float depth;
+	float inset;
+	float reach;
+	float from;
+	float to;
+	int32_t first;
+	int32_t end;
+
+	/* How far the row's centre lies within the box from its nearer top or bottom edge. */
+	centre = (float)row + 0.5f;
+	depth = centre - box[1];
+	if (box[1] + box[3] - centre < depth)
+		depth = box[1] + box[3] - centre;
+
+	/* In the corners' rows, the columns the rounding leaves out at each side. */
+	inset = 0.0f;
+	if (depth < radius) {
+		reach = (radius - 0.5f) * (radius - 0.5f) - (radius - depth) * (radius - depth);
+		if (reach < 0.0f)
+			reach = 0.0f;
+		inset = radius - sqrtf(reach);
+	}
+
+	/* The columns whose centres lie in both. */
+	from = box[0] + inset;
+	if (area[0] > from)
+		from = area[0];
+	first = (int32_t)ceilf(from - 0.5f);
+	end = (int32_t)ceilf(area[0] + area[2] - 0.5f);
+	to = box[0] + box[2] - inset;
+	if ((int32_t)floorf(to - 0.5f) + 1 < end)
+		end = (int32_t)floorf(to - 0.5f) + 1;
+
+	/* None in the row. */
+	*left = 0;
+	*right = 0;
+	if (depth < 0.0f || end <= first)
+		return;
+
+	*left = first;
+	*right = end;
 }
 
 /*
@@ -4208,7 +4556,8 @@ compose_quad_place_mode(
 	VkDescriptorSet set;
 	VkPipeline pipeline;
 	VkPipelineLayout layout;
-	float constants[8];
+	float constants[9];
+	uint32_t constants_size;
 	float plane[4];
 	float quad[4];
 	float width;
@@ -4216,6 +4565,10 @@ compose_quad_place_mode(
 	uint64_t pixels;
 	int visible;
 	unsigned alpha;
+
+	/* NV12 has no pipeline where the driver refused its shaders. */
+	if (import->nv12 && server->compose->nv12_pipeline == VK_NULL_HANDLE)
+		return;
 
 	/* The output drawn: the anchor, or a head's part of the plane. */
 	memcpy(plane, place, sizeof(plane));
@@ -4239,6 +4592,7 @@ compose_quad_place_mode(
 	constants[2] = 2.0f * (quad[0] + quad[2]) / width - 1.0f;
 	constants[3] = 2.0f * (quad[1] + quad[3]) / height - 1.0f;
 	memcpy(&constants[4], uv, 4U * sizeof(float));
+	constants_size = 8U * sizeof(float);
 
 	/* NV12 imports use the two-plane YUV shader; RGBA/BGRA imports choose nearest or linear sampling. */
 	if (import->nv12) {
@@ -4246,6 +4600,10 @@ compose_quad_place_mode(
 		layout = server->compose->nv12_layout;
 		set = import->set;
 		alpha = 0U;
+
+		/* A quarter of a pixel of the UV plane, which is half as wide as the picture, rounded up. */
+		constants[8] = 0.25f / (float)((import->width + 1U) / 2U);
+		constants_size = 9U * sizeof(float);
 	} else {
 		enum kwl_draw draw_mode;
 
@@ -4254,6 +4612,14 @@ compose_quad_place_mode(
 		layout = server->compose->layout;
 		set = kwl_compose_image_set(server, import, plane[2], plane[3], uv);
 		alpha = (draw_mode == KWL_DRAW_ALPHA);
+
+		/*
+		 * An image drawn opaque (XRGB) may hold anything in its alpha, which
+		 * the opaque pipeline would write as it is: its view reads it as one.
+		 * The punch keeps the image's own view, as it writes the window's alpha.
+		 */
+		if (!force_opaque && import->draw == KWL_DRAW_OPAQUE)
+			set = compose_opaque_set(server->compose, import, set == import->linear_set, set);
 	}
 
 	/* The pipeline for the window's way of drawing, its image, and the strip. */
@@ -4262,7 +4628,7 @@ compose_quad_place_mode(
 	kwl_compose_count_kind(server, KWL_COUNT_QUAD, pixels);
 	kwl_batch_flush(server, command);
 	kwl_compose_bind(server, command, pipeline, layout, set);
-	kwl_list_push_constants(command, layout, VK_SHADER_STAGE_VERTEX_BIT, 0U, sizeof(constants), constants);
+	kwl_list_push_constants(command, layout, VK_SHADER_STAGE_VERTEX_BIT, 0U, constants_size, constants);
 	kwl_compose_clip_draw(server, command, quad[0], quad[1], quad[2], quad[3], KWL_QUAD_VERTICES);
 	kwl_compose_count_commands(server, 1U, 1U);
 }
@@ -4335,6 +4701,8 @@ compose_turn_regions(
 	const VkRect2D *rects,
 	unsigned count)
 {
+	int hidden;
+	int logged;
 	struct kwl_compose *compose;
 	int32_t box[4];
 	int32_t turned[4];
@@ -4377,9 +4745,11 @@ compose_turn_regions(
 		}
 	}
 
-	/* The turn pass's part, for the tests (physical). */
-	if (server->log_frames) {
-		printf("KWL DAMAGE turn frame=%llu rotation=%u rects=%u", (unsigned long long)server->frame + 1U, compose->turn.rotation, drawn->present_count);
+	/* The turn pass's part, for the tests (physical); not where the pointer's place is unsaid. */
+	logged = kwl_log_frames(server);
+	hidden = kwl_pointer_hidden(server);
+	if (logged && !hidden) {
+		printf("KWL DAMAGE turn frame=%llu rotation=%u rects=%u", (unsigned long long)kwl_log_count(server->frame + 1U, server->secret_frames), compose->turn.rotation, drawn->present_count);
 		for (index = 0U; index < drawn->present_count; index++) {
 			printf(" %d,%d,%u,%u", drawn->present_rects[index].offset.x, drawn->present_rects[index].offset.y, drawn->present_rects[index].extent.width,
 			    drawn->present_rects[index].extent.height);
@@ -4449,6 +4819,8 @@ compose_region_since(
 	VkRect2D *rects,
 	unsigned *rect_count)
 {
+	int hidden;
+	int logged;
 	struct kwl_compose *compose;
 	int32_t list[KWL_DAMAGE_RECTS][4];
 	int32_t box[4];
@@ -4536,11 +4908,15 @@ compose_region_since(
 	region->extent.width = (uint32_t)(box[2] - box[0]);
 	region->extent.height = (uint32_t)(box[3] - box[1]);
 	*rect_count = kept;
-	if (server->log_frames) {
+
+	/* The part drawn, when frames are logged and the pointer's place may be said. */
+	logged = kwl_log_frames(server);
+	hidden = kwl_pointer_hidden(server);
+	if (logged && !hidden) {
 		if (image >= KWL_SWAPCHAIN_MAX)
-			printf("KWL DAMAGE turn-scene frame=%llu x=%d y=%d width=%u height=%u rects=%u", (unsigned long long)frame, box[0], box[1], region->extent.width, region->extent.height, kept);
+			printf("KWL DAMAGE turn-scene frame=%llu x=%d y=%d width=%u height=%u rects=%u", (unsigned long long)kwl_log_count(frame, server->secret_frames), box[0], box[1], region->extent.width, region->extent.height, kept);
 		else
-			printf("KWL DAMAGE frame=%llu image=%u x=%d y=%d width=%u height=%u rects=%u", (unsigned long long)frame, image, box[0], box[1], region->extent.width, region->extent.height, kept);
+			printf("KWL DAMAGE frame=%llu image=%u x=%d y=%d width=%u height=%u rects=%u", (unsigned long long)kwl_log_count(frame, server->secret_frames), image, box[0], box[1], region->extent.width, region->extent.height, kept);
 		for (rect = 0U; rect < kept; rect++)
 			printf(" %d,%d,%u,%u", rects[rect].offset.x, rects[rect].offset.y, rects[rect].extent.width, rects[rect].extent.height);
 		printf("\n");
@@ -4562,6 +4938,7 @@ compose_record(
 	unsigned count,
 	const struct kwl_frame_region *drawn)
 {
+	int logged;
 	struct kwl_compose *compose;
 	struct kwl_list *command;
 	VkRenderPassBeginInfo pass;
@@ -4577,6 +4954,7 @@ compose_record(
 	unsigned index;
 	unsigned reuse;
 	unsigned capture;
+	uint64_t log_frame;
 
 	/* The part of the image the scene is drawn in, and the image and framebuffer it is drawn into (the turn image's). */
 	region = drawn->region;
@@ -4642,10 +5020,11 @@ compose_record(
 	}
 
 	/* Log the actual reuse decision only through the supported frame diagnostic. */
-	if (server->log_frames) {
+	logged = kwl_log_frames(server);
+	if (logged) {
 		printf(
 			"KWL SCENE frame=%llu reuse=%u changed=%u valid=%u capture=%u\n",
-			(unsigned long long)server->frame + 1U,
+			(unsigned long long)kwl_log_count(server->frame + 1U, server->secret_frames),
 			reuse,
 			compose->scene.changed,
 			compose->scene.valid,
@@ -4790,7 +5169,7 @@ compose_record(
 								wh = win_img->height;
 							}
 							kwl_viewport_source(windows[index], wuv);
-							kwl_compose_underlay_punch(server, command, win_img, windows[index]->x, windows[index]->y, ww, wh, wuv);
+							kwl_compose_underlay_punch(server, command, win_img, windows[index]->x, windows[index]->y, ww, wh, wuv, 0.0f, 0.0f);
 						}
 					}
 					kwl_subsurface_draw(server, command, windows[index], (float)windows[index]->x, (float)windows[index]->y, 1.0f, 1.0f, 1U);
@@ -4852,7 +5231,12 @@ compose_record(
 		kwl_hover_end(server);
 
 	/* The host images written up to now, the drawing's own included (a glyph first drawn), are copied first. */
-	kwl_host_images_take(compose, command, server->log_frames ? server->frame + 1U : 0U);
+	/* The copies' lines only when the frame's lines may be written (--log-frames, and no secret typed). */
+	logged = kwl_log_frames(server);
+	log_frame = 0U;
+	if (logged)
+		log_frame = kwl_log_count(server->frame + 1U, server->secret_frames);
+	kwl_host_images_take(compose, command, log_frame);
 
 	/* A list that could not grow is not replayed. */
 	if (command->failed)
@@ -4918,12 +5302,12 @@ compose_cursor(
 	int shown;
 
 	/*
-	 * While the admin dialog shows (admin-ask.c), the cursor is the
+	 * While a system dialog shows (system-dialog.c), the cursor is the
 	 * compositor's arrow, its tip at the pointer, and nothing of a client's:
 	 * no drag's icon, no cursor of a client's, no hidden cursor.  The cursor
 	 * plane shows the same arrow (kwl_compose_cursor_source).
 	 */
-	showing = kwl_admin_ask_showing();
+	showing = kwl_system_dialog_showing();
 	if (showing) {
 		/* The bridge lays the arrow over the frame; the dialog's draws none of its own. */
 		if (kwl_bridge_cursor_takes(server)) {
@@ -5069,6 +5453,13 @@ compose_cursor_note(
 {
 	static const char *const names[] = { "none", "admin", "unmoved", "game", "plane", "client_hidden", "client_noimage", "arrow", "client", "bridge" };
 	unsigned key;
+	int secret;
+
+	/* The pointer put away by a finger is that finger's time: not said while a secret is typed (input-secret.c). */
+	secret = kwl_input_secret(server);
+	if (secret && reason == 2U)
+		return;
+
 	key = reason | (drawn << 8);
 	if (server->cursor_reason_logged == key)
 		return;
@@ -5096,8 +5487,6 @@ compose_cursor_quad(
 	const struct kwl_import *scaled;
 	float place[4];
 	float uv[4];
-	uint32_t width;
-	uint32_t height;
 	unsigned scale;
 	unsigned pass;
 
@@ -5124,8 +5513,7 @@ compose_cursor_quad(
 		}
 
 		/* Its size on the plane, and all of it. */
-		place[2] = (float)image->width * (float)KWL_SCALE_ONE / (float)scale;
-		place[3] = (float)image->height * (float)KWL_SCALE_ONE / (float)scale;
+		compose_cursor_size(image, NULL, scale, &place[2], &place[3]);
 		uv[0] = 0.0f;
 		uv[1] = 0.0f;
 		uv[2] = 1.0f;
@@ -5134,16 +5522,43 @@ compose_cursor_quad(
 		return;
 	}
 
-	/* A client's: the surface's size (the image's own without one), the part of its buffer shown. */
-	kwl_surface_size(surface, &width, &height);
-	if (width == 0U || height == 0U) {
-		width = image->width;
-		height = image->height;
-	}
-	place[2] = (float)width;
-	place[3] = (float)height;
+	/* A client's: the surface's size, the part of its buffer shown. */
+	compose_cursor_size(image, surface, KWL_SCALE_ONE, &place[2], &place[3]);
 	kwl_viewport_source(surface, uv);
 	compose_quad_place(server, command, image, place, uv);
+}
+
+/*
+ * Gives the size on the plane a cursor's image is drawn at: the
+ * compositor's own image (no surface) its pixels over the scale it was made
+ * at, a client's its surface's size (the image's own without one).
+ */
+static void
+compose_cursor_size(
+	const struct kwl_import *image,
+	const struct kwl_object *surface,
+	unsigned scale,
+	float *width,
+	float *height)
+{
+	uint32_t surface_width;
+	uint32_t surface_height;
+
+	/* The compositor's own. */
+	if (surface == NULL) {
+		*width = (float)image->width * (float)KWL_SCALE_ONE / (float)scale;
+		*height = (float)image->height * (float)KWL_SCALE_ONE / (float)scale;
+		return;
+	}
+
+	/* A client's. */
+	kwl_surface_size(surface, &surface_width, &surface_height);
+	if (surface_width == 0U || surface_height == 0U) {
+		surface_width = image->width;
+		surface_height = image->height;
+	}
+	*width = (float)surface_width;
+	*height = (float)surface_height;
 }
 
 /*
@@ -5160,29 +5575,142 @@ kwl_compose_cursor_source(
 	int32_t *hotspot_x,
 	int32_t *hotspot_y)
 {
-	const struct kwl_import *found;
 	struct kwl_object *surface;
+	int showing;
+	int chosen;
+
+	/* A drag's icon and marks are composed with the cursor, but not while the admin dialog shows (admin-ask.c). */
+	showing = kwl_admin_ask_showing();
+	if (!showing && server->dnd_active) {
+		*image = NULL;
+		*hotspot_x = 0;
+		*hotspot_y = 0;
+		return -1;
+	}
+
+	/* Succeeded: the cursor's image, or none. */
+	chosen = compose_cursor_choose(server, image, &surface, hotspot_x, hotspot_y);
+	return chosen;
+}
+
+/*
+ * Gives the place on the desktop of what the frames draw at the pointer, as
+ * compose_cursor draws it: a drag's icon or badge and its mark, and the
+ * cursor while neither the cursor plane nor the bridge shows it.  Returns 0
+ * when the frames draw nothing there.
+ */
+int
+kwl_compose_cursor_box(
+	struct kwl_server *server,
+	struct kwl_overlay_box *box)
+{
+	const struct kwl_import *image;
+	struct kwl_object *surface;
+	int32_t hotspot_x;
+	int32_t hotspot_y;
+	int showing;
+	int taken;
+	int chosen;
+
+	/* Nothing yet. */
+	memset(box, 0, sizeof(*box));
+
+	/* The drag's icon, or the glass look's badge; the admin dialog shows neither. */
+	showing = kwl_admin_ask_showing();
+	if (!showing && server->dnd_active) {
+		surface = server->dnd_icon;
+		image = NULL;
+		if (surface != NULL && !surface->dead)
+			image = surface_image(surface);
+		if (image != NULL) {
+			compose_cursor_box_add(server, box, image, surface, server->pointer_x + surface->offset_x, server->pointer_y + surface->offset_y);
+		} else if (server->glass) {
+			kwl_glass_drag_badge_box(server, box);
+		}
+
+		/* The mark over it. */
+		if (server->glass)
+			kwl_glass_drag_mark_box(server, server->dnd_state, box);
+	}
+
+	/* The cursor, unless the bridge or the cursor plane shows it. */
+	taken = kwl_bridge_cursor_takes(server);
+	if (!taken && !server->compose->cursor_plane.shown) {
+		chosen = compose_cursor_choose(server, &image, &surface, &hotspot_x, &hotspot_y);
+		if (chosen)
+			compose_cursor_box_add(server, box, image, surface, server->pointer_x - hotspot_x, server->pointer_y - hotspot_y);
+	}
+
+	/* Nothing is drawn at the pointer. */
+	if (box->width == 0U)
+		return 0;
+
+	/* Succeeded: the place of it all. */
+	return 1;
+}
+
+/*
+ * Grows a box of the desktop to hold a cursor's image where
+ * compose_cursor_quad draws it: whole units around the place, which the
+ * pointer's place between units moves right and down by less than one.
+ */
+static void
+compose_cursor_box_add(
+	const struct kwl_server *server,
+	struct kwl_overlay_box *box,
+	const struct kwl_import *image,
+	const struct kwl_object *surface,
+	int32_t x,
+	int32_t y)
+{
+	unsigned scale;
+	float width;
+	float height;
+
+	/* The size it is drawn at. */
+	scale = server->cursor_scale120;
+	if (scale == 0U)
+		scale = KWL_SCALE_ONE;
+	compose_cursor_size(image, surface, scale, &width, &height);
+
+	/* The part between units, and the whole units that hold it all. */
+	width = ceilf(width + (float)server->pointer_fraction_x / 256.0f);
+	height = ceilf(height + (float)server->pointer_fraction_y / 256.0f);
+	kwl_overlay_box_add_shadowed(box, x, y, (uint32_t)width, (uint32_t)height, 0, 0);
+}
+
+/*
+ * Chooses the cursor compose_cursor draws, a drag's icon and marks apart:
+ * its image, the client's surface it is of (NULL for the compositor's own
+ * images) and its hotspot.  Returns 1 with an image, 0 when no cursor shows.
+ */
+static int
+compose_cursor_choose(
+	struct kwl_server *server,
+	const struct kwl_import **image,
+	struct kwl_object **surface,
+	int32_t *hotspot_x,
+	int32_t *hotspot_y)
+{
+	const struct kwl_import *found;
 	int showing;
 	int hidden;
 	int shown;
 
 	/* Nothing found yet. */
 	*image = NULL;
+	*surface = NULL;
 	*hotspot_x = 0;
 	*hotspot_y = 0;
 
-	/* The compositor's arrow alone while the admin dialog shows (admin-ask.c). */
-	showing = kwl_admin_ask_showing();
+	/* The compositor's arrow alone while a system dialog shows (system-dialog.c). */
+	showing = kwl_system_dialog_showing();
 	if (showing) {
 		if (server->pointer_unmoved)
 			return 0;
 		*image = server->arrow;
 		return server->arrow != NULL ? 1 : 0;
 	}
-
-	/* A drag's icon and marks are composed with the cursor. */
-	if (server->dnd_active)
-		return -1;
 
 	/* A cursor that has not moved since the start shows nothing. */
 	if (server->pointer_unmoved)
@@ -5223,9 +5751,9 @@ kwl_compose_cursor_source(
 	}
 
 	/* The client's surface, when it has an image. */
-	surface = server->cursor_surface;
-	if (surface != NULL && !surface->dead) {
-		*image = surface_image(surface);
+	if (server->cursor_surface != NULL && !server->cursor_surface->dead) {
+		*surface = server->cursor_surface;
+		*image = surface_image(*surface);
 		*hotspot_x = server->cursor_hotspot_x;
 		*hotspot_y = server->cursor_hotspot_y;
 		return *image != NULL ? 1 : 0;
@@ -5293,7 +5821,7 @@ compose_log_draws(
 	counts = &server->draw_counts;
 	printf(
 		"KWL DRAWS frame=%llu draws=%u shapes=%u quads=%u home=%u layer=%u bar=%u other=%u pipelines=%u sets=%u capture=%u copies=%u cmds draw=%u pipeline=%u set=%u push=%u pixels opaque=%llu blended=%llu area=%ux%u\n",
-		(unsigned long long)server->frame,
+		(unsigned long long)kwl_log_count(server->frame, server->secret_frames),
 		counts->shapes + counts->quads,
 		counts->shapes,
 		counts->quads,
@@ -5351,7 +5879,7 @@ compose_log_passes(
 	passes = &server->compose->frame_passes;
 	printf(
 		"KWL PASSES frame=%llu passes=%u jobs=%u draws=%u loading=%u area_px=%llu load_px=%llu copies=%u copy_px=%llu",
-		(unsigned long long)server->frame,
+		(unsigned long long)kwl_log_count(server->frame, server->secret_frames),
 		passes->passes,
 		passes->jobs,
 		passes->draws,
@@ -5394,7 +5922,7 @@ compose_log_kinds(
 
 	/* The frame, then each kind drawn as draws/pixels. */
 	counts = &server->draw_counts;
-	printf("KWL MODES frame=%llu", (unsigned long long)server->frame);
+	printf("KWL MODES frame=%llu", (unsigned long long)kwl_log_count(server->frame, server->secret_frames));
 	for (kind = 0U; kind < KWL_COUNT_KINDS; kind++) {
 		if (counts->kind_draws[kind] != 0U)
 			printf(" %s=%u/%llu", names[kind], counts->kind_draws[kind], (unsigned long long)counts->kind_pixels[kind]);
@@ -5419,6 +5947,7 @@ kwl_compose_submit_quiet(
 	struct kwl_render_job job;
 	struct kwl_compose *compose;
 	struct kwl_frame_slot *slot;
+	int secret;
 
 	/* The host images the drawing wrote, given to the list. */
 	compose = server->compose;
@@ -5457,6 +5986,9 @@ kwl_compose_submit_quiet(
 	compose->walk_cycles = kwl_cycles() - compose->walk_start_cycles;
 	compose->in_flight++;
 	compose->drawings_given++;
+	secret = kwl_input_secret(server);
+	if (secret)
+		server->secret_drawings++;
 	compose->drawing_open = 0U;
 	compose->flight_ms = kwl_milliseconds();
 	compose->ready_valid = 0U;
@@ -5821,6 +6353,7 @@ compose_message(
 	struct kwl_server *server,
 	const struct kwl_render_message *message)
 {
+	int logged;
 	struct kwl_compose *compose;
 	VkResult result;
 	int lost;
@@ -5840,8 +6373,9 @@ compose_message(
 		compose->ready.next = NULL;
 		compose->ready_valid = 1U;
 		server->perf.compose_acquire_cycles += message->acquire_cycles;
-		if (server->log_frames && message->want_kind == KWL_RENDER_FRAME)
-			printf("KWL LAT acquired frame=%llu at_us=%llu\n", (unsigned long long)server->frame + 1U, (unsigned long long)message->acquired_us);
+		logged = kwl_log_frames(server);
+		if (logged && message->want_kind == KWL_RENDER_FRAME)
+			printf("KWL LAT acquired frame=%llu at_us=%llu\n", (unsigned long long)kwl_log_count(server->frame + 1U, server->secret_frames), (unsigned long long)message->acquired_us);
 
 		/* The loop draws at its next look. */
 		break;
@@ -5935,6 +6469,7 @@ compose_task_done(
 	struct kwl_server *server,
 	const struct kwl_render_message *message)
 {
+	int logged;
 	struct kwl_compose *compose;
 	int lost;
 
@@ -5948,7 +6483,8 @@ compose_task_done(
 		compose->task_done = message->number;
 
 	/* Told with the frames' lines (--log-frames). */
-	if (server->log_frames)
+	logged = kwl_log_frames(server);
+	if (logged)
 		printf("KWL TASK done number=%llu result=%d\n", (unsigned long long)message->number, (int)message->result);
 
 	/* The GPU lost is answered by letting go of it (gpu-lost.c); any other failure is the compositor's. */
@@ -5977,6 +6513,7 @@ compose_completed(
 	struct kwl_server *server,
 	const struct kwl_render_message *message)
 {
+	int logged;
 	const struct kwl_render_outcome *outcome;
 	struct kwl_compose *compose;
 	struct kwl_frame_slot *slot;
@@ -6051,8 +6588,9 @@ compose_completed(
 	/* A test image's capture sends the frame it copied (shot.c). */
 	kwl_shot_complete(server);
 	kwl_screenshot_complete(server);
-	if (server->log_frames) {
-		printf("KWL LAT reaped frame=%llu drawing=%llu at_us=%llu\n", (unsigned long long)slot->number, (unsigned long long)compose->drawings_done,
+	logged = kwl_log_frames(server);
+	if (logged) {
+		printf("KWL LAT reaped frame=%llu drawing=%llu at_us=%llu\n", (unsigned long long)kwl_log_count(slot->number, server->secret_frames), (unsigned long long)kwl_log_count(compose->drawings_done, server->secret_drawings),
 		       (unsigned long long)kwl_log_us());
 	}
 
@@ -6082,6 +6620,7 @@ compose_shown(
 	struct kwl_server *server,
 	const struct kwl_render_message *message)
 {
+	int logged;
 	struct kwl_compose *compose;
 	struct kwl_frame_told **link;
 	struct kwl_frame_told *told;
@@ -6118,8 +6657,9 @@ compose_shown(
 			compose->showing--;
 		kwl_callbacks_done(&told->callbacks);
 		server->frame_done_ms = kwl_milliseconds();
-		if (server->log_frames) {
-			printf("KWL LAT shown frame=%llu result=%d at_us=%llu\n", (unsigned long long)told->frame, (int)message->result,
+		logged = kwl_log_frames(server);
+		if (logged) {
+			printf("KWL LAT shown frame=%llu result=%d at_us=%llu\n", (unsigned long long)kwl_log_count(told->frame, server->secret_frames), (int)message->result,
 			       (unsigned long long)kwl_log_us());
 		}
 	}
@@ -6384,17 +6924,19 @@ compose_frame_presented(
 	const struct kwl_render_outcome *outcome,
 	uint64_t number)
 {
+	int logged;
 	struct kwl_compose *compose;
 	VkResult result;
 	int lost;
 
 	/* The render thread's times of the frame (KWL LAT). */
 	compose = server->compose;
-	if (server->log_frames) {
-		printf("KWL LAT recorded frame=%llu at_us=%llu\n", (unsigned long long)number, (unsigned long long)outcome->recorded_us);
-		printf("KWL LAT queued frame=%llu at_us=%llu\n", (unsigned long long)number, (unsigned long long)outcome->queued_us);
-		printf("KWL LAT submit frame=%llu at_us=%llu\n", (unsigned long long)number, (unsigned long long)outcome->presented_us);
-		printf("KWL LAT completed frame=%llu at_us=%llu\n", (unsigned long long)number, (unsigned long long)outcome->completed_us);
+	logged = kwl_log_frames(server);
+	if (logged) {
+		printf("KWL LAT recorded frame=%llu at_us=%llu\n", (unsigned long long)kwl_log_count(number, server->secret_frames), (unsigned long long)outcome->recorded_us);
+		printf("KWL LAT queued frame=%llu at_us=%llu\n", (unsigned long long)kwl_log_count(number, server->secret_frames), (unsigned long long)outcome->queued_us);
+		printf("KWL LAT submit frame=%llu at_us=%llu\n", (unsigned long long)kwl_log_count(number, server->secret_frames), (unsigned long long)outcome->presented_us);
+		printf("KWL LAT completed frame=%llu at_us=%llu\n", (unsigned long long)kwl_log_count(number, server->secret_frames), (unsigned long long)outcome->completed_us);
 	}
 
 	/*
@@ -6744,6 +7286,9 @@ compose_op_run(
 	if (slot->overlay_valid)
 		outcome->overlay_result = kl_backend_gpu_overlay_schedule(compose->output.swapchain, &slot->overlay);
 	outcome->present_result = vkQueuePresentKHR(compose->queue, &present);
+
+	/* Made or failed, the present is over: a commit of the video alone may follow the state now (overlay.c). */
+	portable_atomic_store(&slot->overlay_presented, 1U, PORTABLE_RELEASE);
 
 	/* Each head's image to its display after the commands. */
 	for (index = 0U; index < KWL_HEADS; index++) {

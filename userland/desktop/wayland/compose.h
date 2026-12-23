@@ -76,7 +76,7 @@
 #define KWL_PANEL_INSIDES		7U
 
 /* Bound the buffers that hold a descriptor set at once. */
-#define KWL_DESCRIPTOR_MAX	512U
+#define KWL_DESCRIPTOR_MAX	1024U
 #define KWL_NV12_DESCRIPTOR_MAX	64U
 
 /* The window-mode background, a dark blue-grey (0x20, 0x30, 0x40). */
@@ -150,6 +150,30 @@ struct kwl_import {
 	 * staging again once that drawing has completed.  0 for none.
 	 */
 	uint64_t copy_drawing;
+	/* How the image is sampled when it is drawn opaque (kwl_compose_opaque_prepare); NULL where it never is (NV12). */
+	struct kwl_opaque_view *opaque;
+};
+
+/*
+ * A view of an image whose alpha reads as one, and the descriptor sets of
+ * it, for drawing the image opaque: the fourth byte of an image drawn
+ * opaque (XRGB's) is not alpha, and what an opaque draw writes there must
+ * still be one.  Made the first time the image is drawn so, and each set
+ * the first time its sampler is used.  The record belongs to the image and
+ * is let go with it; copies of the image's record share it.
+ */
+struct kwl_opaque_view {
+	/* The format and the nearest set's sampler, as the image's own view and set have them. */
+	VkFormat format;
+	VkSampler sampler;
+	/* The view, and its sets with the nearest set's sampler and the linear one; VK_NULL_HANDLE until made. */
+	VkImageView view;
+	VkDescriptorSet set;
+	VkDescriptorSet linear_set;
+	/* Set when the view could not be made: the image's own view draws it, and no more is tried. */
+	unsigned failed;
+	/* Set when a set could not be had and that was said; a later draw tries again. */
+	unsigned set_reported;
 };
 
 /* The glass look's images and glyphs (glass.c). */
@@ -625,6 +649,13 @@ struct kwl_frame_slot {
 	struct kl_backend_gpu_overlay_state overlay;
 	struct kwl_object *overlay_buffer;
 	uint32_t overlay_surface;	/* the video shown (overlay_serial), 0 for a hiding */
+
+	/*
+	 * Set by the render thread (release) once it made the frame's present,
+	 * after which the state is libvulkan's; cleared by the main thread
+	 * before the frame is given and read by it (acquire).
+	 */
+	uint32_t overlay_presented;
 };
 
 /*
@@ -1228,6 +1259,11 @@ void kwl_glass_close(struct kwl_server *server);
 void kwl_glass_draw(struct kwl_server *server, struct kwl_list *command, struct kwl_object **windows, unsigned count);
 void kwl_glass_draw_drag_badge(struct kwl_server *server, struct kwl_list *command);
 void kwl_glass_draw_drag_mark(struct kwl_server *server, struct kwl_list *command, unsigned state);
+
+/* Grow a box of the desktop to hold the badge, and the mark of a state, as the two above draw them (shell.c). */
+void kwl_glass_drag_badge_box(const struct kwl_server *server, struct kwl_overlay_box *box);
+void kwl_glass_drag_mark_box(const struct kwl_server *server, unsigned state, struct kwl_overlay_box *box);
+
 void kwl_glass_draw_head(struct kwl_server *server, struct kwl_list *command, struct kwl_object **windows, unsigned count);
 
 /* The admin action's dialog over everything on the output, and the darkening of a head of the extended desktop meanwhile (admin-ask.c). */
@@ -1332,6 +1368,10 @@ VkResult kwl_compose_display_read(struct kwl_server *server, VkDisplayKHR displa
 /* Gives an image a second, linearly sampled descriptor set (compose.c). */
 VkResult kwl_compose_linear_set(struct kwl_compose *compose, struct kwl_import *import);
 
+/* Gives an image its record for drawing it opaque, and lets that record go with the image (compose.c). */
+VkResult kwl_compose_opaque_prepare(struct kwl_import *import, VkFormat format, VkSampler sampler);
+void kwl_compose_opaque_release(struct kwl_compose *compose, struct kwl_import *import);
+
 /* The turn pass of a turned output (turn.c, WS217). */
 VkResult kwl_turn_open(struct kwl_compose *compose, uint32_t width, uint32_t height, unsigned rotation, struct kwl_turn *turn);
 void kwl_turn_close(struct kwl_compose *compose, struct kwl_turn *turn);
@@ -1348,6 +1388,7 @@ VkResult kwl_compose_load_pass(struct kwl_compose *compose);
 
 /* The backdrop of the glass (backdrop.c). */
 int kwl_backdrop_begin(struct kwl_server *server, struct kwl_list *command);
+uint32_t kwl_backdrop_reach(void);
 void kwl_backdrop_end(struct kwl_server *server, struct kwl_list *command);
 void kwl_backdrop_reset(struct kwl_server *server);
 void kwl_backdrop_destroy(struct kwl_compose *compose);
@@ -1369,6 +1410,9 @@ const struct kwl_import *kwl_compose_surface_image(const struct kwl_object *surf
 
 /* The cursor's image and hotspot: 1 with an image, 0 when nothing shows, -1 when only composing can show it (compose.c). */
 int kwl_compose_cursor_source(struct kwl_server *server, const struct kwl_import **image, int32_t *hotspot_x, int32_t *hotspot_y);
+
+/* The place on the desktop of what the frames draw at the pointer: a drag's icon and mark, and the cursor; 0 when nothing (compose.c). */
+int kwl_compose_cursor_box(struct kwl_server *server, struct kwl_overlay_box *box);
 
 /* The cursor plane's swapchain, made after the output's and destroyed before it (cursor-plane.c). */
 void kwl_cursor_plane_close(struct kwl_server *server);
@@ -1424,7 +1468,9 @@ void kwl_screenshot_record(struct kwl_server *server, struct kwl_list *command, 
 
 /* A part of an image drawn as a quad (uv: left, top, right, bottom) at a place and size of the desktop (compose.c). */
 void kwl_compose_image_quad(struct kwl_server *server, struct kwl_list *command, const struct kwl_import *import, int32_t x, int32_t y, uint32_t width, uint32_t height, const float *uv);
-void kwl_compose_underlay_punch(struct kwl_server *server, struct kwl_list *command, const struct kwl_import *import, int32_t x, int32_t y, uint32_t width, uint32_t height, const float *uv);
+/* The same at a place given in floats (left, top, width, height), which may lie between units. */
+void kwl_compose_image_quad_place(struct kwl_server *server, struct kwl_list *command, const struct kwl_import *import, const float *place, const float *uv);
+void kwl_compose_underlay_punch(struct kwl_server *server, struct kwl_list *command, const struct kwl_import *import, int32_t x, int32_t y, uint32_t width, uint32_t height, const float *uv, float radius, float raise);
 
 /* The glass look's wallpaper at the desktop's size, or NULL (glass.c). */
 const struct kwl_import *kwl_glass_wallpaper(struct kwl_server *server);
