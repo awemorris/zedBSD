@@ -3349,7 +3349,7 @@ x64_immediate_fits(
 
 	case X64F_IMM8L:
 		/* The values from 0xffffff80 to 0xffffffff are the negative ones written unsigned. */
-		if (expr->value >= 4294967168 && expr->value <= 4294967295)
+		if (expr->value >= 0xFFFFFF80 && expr->value <= 0xFFFFFFFF)
 			return 1;
 		minimum = -128;
 		maximum = 127;
@@ -3763,7 +3763,9 @@ x64_resolve_move(
 		return -1;
 	letter[0] = rest[length - 1];
 	letter[1] = '\0';
-	if (letter[0] != 'w' && letter[0] != 'l' && letter[0] != 'q')
+	if (letter[0] != 'w' &&
+	    letter[0] != 'l' &&
+	    letter[0] != 'q')
 		return -1;
 
 	/* What stands before the letter is the condition. */
@@ -4034,7 +4036,9 @@ x64_form_matches(
 
 		/* A star is written exactly when the form is the indirect form of a branch. */
 		wants_indirect = 0;
-		if (index == 0 && is_branch && form->operands[0] != X64F_REL32)
+		if (index == 0 &&
+		    is_branch &&
+		    form->operands[0] != X64F_REL32)
 			wants_indirect = 1;
 		if (inst->op[index].indirect != wants_indirect)
 			return 0;
@@ -4498,6 +4502,7 @@ x64_parse_address_registers(
 	unsigned base_size;
 	int accepted;
 	int is_general;
+	int is_index;
 	int is_base;
 	int status;
 
@@ -4533,7 +4538,12 @@ x64_parse_address_registers(
 		if (status != 0)
 			return -1;
 		is_general = x64_is_gpr(entry->reg);
-		if (!is_general || (entry->size != 8 && entry->size != 4) || entry->reg == X64_RSP) {
+		is_index = is_general;
+		if (entry->size != 8 && entry->size != 4)
+			is_index = 0;
+		if (entry->reg == X64_RSP)
+			is_index = 0;
+		if (!is_index) {
 			zc_error(as_diag(ctx), as_location(ctx), "the index of a memory operand must be a 64-bit or 32-bit register other than %%rsp and %%esp");
 			return -1;
 		}

@@ -1538,6 +1538,7 @@ random_memory(
 	uint32_t shape;
 	uint32_t pick;
 	int64_t value;
+	int has_register;
 
 	/* Starts a memory operand with the scale of one the parser gives when there is no index. */
 	memset(operand, 0, sizeof(*operand));
@@ -1587,7 +1588,10 @@ random_memory(
 
 	/* Now and then the registers of the address are the 32-bit ones; an address without a register does not show its size. */
 	pick = random_below(6);
-	if (pick == 0 && (operand->base != CG_REG_NONE || operand->index != CG_REG_NONE))
+	has_register = 0;
+	if (operand->base != CG_REG_NONE || operand->index != CG_REG_NONE)
+		has_register = 1;
+	if (pick == 0 && has_register)
 		operand->address_size = 4;
 
 	/* One of the six segments now and then. */

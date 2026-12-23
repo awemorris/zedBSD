@@ -1605,6 +1605,7 @@ x64dec_entry_decode(
 	int digit;
 	int found;
 	int status;
+	int is_register;
 	int wants_modrm;
 
 	/* The digit the ModRM byte would select, peeked without reading; -2 when the bytes end here, which no group row matches. */
@@ -1672,7 +1673,12 @@ x64dec_entry_decode(
 	}
 
 	/* The segment and address-size prefixes need a memory operand to apply to. */
-	if ((state->segment != 0 || state->address_size_prefix) && (!wants_modrm || state->mod == 3))
+	is_register = 0;
+	if (!wants_modrm || state->mod == 3)
+		is_register = 1;
+	if (is_register && state->segment != 0)
+		return -1;
+	if (is_register && state->address_size_prefix)
 		return -1;
 
 	/* The lock prefix needs a row that takes it and a memory destination. */
@@ -1760,7 +1766,13 @@ x64dec_two_byte(
 
 	/* MFENCE is Group 15 with the ModRM byte F0 exactly (mod 11, /6, rm 0), with no prefix; the other members of the group are outside the subset. */
 	if (opcode == 0xAE) {
-		if (state->lock || state->segment != 0 || state->address_size_prefix || state->operand_size_prefix || state->rep || state->repne || state->rex_w)
+		if (state->lock ||
+		    state->segment != 0 ||
+		    state->address_size_prefix ||
+		    state->operand_size_prefix ||
+		    state->rep ||
+		    state->repne ||
+		    state->rex_w)
 			return -1;
 		status = x64dec_take(state, 1, &byte);
 		if (status != 0)
@@ -1826,7 +1838,9 @@ x64dec_x87(
 		return -1;
 
 	/* The segment and address-size prefixes apply to a memory form only. */
-	if ((state->segment != 0 || state->address_size_prefix) && is_register)
+	if (is_register && state->segment != 0)
+		return -1;
+	if (is_register && state->address_size_prefix)
 		return -1;
 
 	/* A memory form has the memory operand. */

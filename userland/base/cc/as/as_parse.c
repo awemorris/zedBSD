@@ -851,6 +851,8 @@ as_line_marker(
  *
  * On x86_64 and i386 a '/', and so "//" too, is a comment where a statement may
  * begin: at the start of the line, after a ';' and after the ':' of a label.
+ * A label is one word, so the ':' in "note http://x", the argument of a macro,
+ * begins no statement.
  * Anywhere else it is the division of an expression.  A C comment is none of
  * these: it may end on the line, so what follows it would be lost.
  */
@@ -867,6 +869,7 @@ as_strip_comment(
 	int at_start;
 	int at_statement;
 	int only_labels;
+	int after_word;
 	int is_arm64;
 	int is_x86;
 	int hash_starts_comment;
@@ -889,6 +892,7 @@ as_strip_comment(
 	at_start = 1;
 	at_statement = 1;
 	only_labels = 1;
+	after_word = 0;
 	for (index = 0;
 	     index < length;
 	     index++) {
@@ -903,9 +907,12 @@ as_strip_comment(
 			continue;
 		}
 
-		/* Blank space does not end the start of the line. */
-		if (c == ' ' || c == '\t')
+		/* Blank space does not end the start of the line, but it ends a word of the statement. */
+		if (c == ' ' || c == '\t') {
+			if (!at_statement)
+				after_word = 1;
 			continue;
+		}
 
 		/* A quote opens a string. */
 		if (c == '"') {
@@ -927,11 +934,16 @@ as_strip_comment(
 		next_c = 0;
 		if (index + 1 < length)
 			next_c = (unsigned char)line[index + 1];
-		if (is_arm64 && c == '/' && next_c == '/')
+		if (is_arm64 &&
+		    c == '/' &&
+		    next_c == '/')
 			return index;
 
 		/* x86_64 and i386 accept '/' in place of a statement. */
-		if (is_x86 && c == '/' && at_statement && next_c != '*')
+		if (is_x86 &&
+		    c == '/' &&
+		    at_statement &&
+		    next_c != '*')
 			return index;
 
 		/* A '#' that begins the line is a comment (elsewhere '#' marks an immediate). */
@@ -943,13 +955,19 @@ as_strip_comment(
 		if (c == ';') {
 			at_statement = 1;
 			only_labels = 1;
+			after_word = 0;
 			continue;
 		}
 		if (c == ':' && only_labels) {
 			at_statement = 1;
+			after_word = 0;
 			continue;
 		}
+
+		/* A second word, or a character that no label has, means that this is not a label. */
 		at_statement = 0;
+		if (after_word)
+			only_labels = 0;
 		if (only_labels)
 			only_labels = as_label_char(c);
 	}
@@ -964,11 +982,19 @@ as_label_char(
 	int c)
 {
 	/* The letters, and the bytes of a name written in UTF-8. */
-	if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c >= 0x80)
+	if (c >= 'a' && c <= 'z')
+		return 1;
+	if (c >= 'A' && c <= 'Z')
+		return 1;
+	if (c >= 0x80)
 		return 1;
 
 	/* The digits, and the other characters of a name. */
-	if ((c >= '0' && c <= '9') || c == '_' || c == '.' || c == '$')
+	if (c >= '0' && c <= '9')
+		return 1;
+	if (c == '_' ||
+	    c == '.' ||
+	    c == '$')
 		return 1;
 
 	/* No label has any other character. */

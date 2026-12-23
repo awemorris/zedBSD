@@ -446,18 +446,36 @@ Mnemonics that have no size, such as
 .B jmp
 and the conditional jumps, are written bare.
 .PP
-An instruction with its suffix does not use the shorter forms that exist for
-the accumulator
-.RB ( "addl $1000, %eax" )
+Shorter forms exist for the accumulator
+.RB ( "add $1000, %eax" )
 and for a shift by one.
-The same instruction without the suffix, or with an address of 32-bit
+.BR add ,
+.BR or ,
+.BR and ,
+.BR sub ,
+.BR xor ,
+.BR cmp ,
+.BR test ,
+.BR shl ,
+.BR shr ,
+.B sar
+and
+.B xchg
+written with their suffix
+.RB ( "addl $1000, %eax" , "shlq $1, %rax" )
+do not use them.
+The same instructions without the suffix, or with an address of 32-bit
 registers or an override of
 .BR %es ,
 .BR %cs ,
 .B %ss
 or
 .BR %ds ,
-uses them, as the GNU assembler and LLVM do.
+use them, as the GNU assembler and LLVM do.
+.BR adc ,
+.BR sbb ,
+.B sal
+and the rotates use them with and without the suffix.
 .PP
 A memory operand is
 .IB disp ( base , index , scale )
