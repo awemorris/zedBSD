@@ -3549,12 +3549,16 @@ geometry_child_settle(
 	double x;
 	double y;
 	size_t index;
+	uint32_t before;
 	int moved;
 	int status;
 
 	/* A frame of no size shows nothing to scroll over: its places wait for it to have one. */
 	if (width == 0 || height == 0)
 		return 0;
+
+	/* The generation before the writes of this settle. */
+	before = document->generation;
 
 	/* The document's scroll held within the range of the layout. */
 	page_scroll_limits(&lease->own, (double)width, (double)height, &low_x, &high_x, &low_y, &high_y);
@@ -3588,8 +3592,8 @@ geometry_child_settle(
 	if (lease->own.anchor_followed && lease->own.scroll_clamp_count != 0)
 		return 0;
 
-	/* What was written back is part of what this layout was made from. */
-	if (moved || lease->own.scroll_clamp_count != 0)
+	/* What was written back is part of what this layout was made from, unless something else changed the document while it was laid out. */
+	if ((moved || lease->own.scroll_clamp_count != 0) && before == *generation)
 		*generation = document->generation;
 
 	/* Succeeded: the scrolls are held. */
