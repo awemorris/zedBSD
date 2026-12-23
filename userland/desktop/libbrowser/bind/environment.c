@@ -26,6 +26,7 @@
 #include "base/browser-agent.h"
 #include "base/os-system.h"
 #include "base/os-time.h"
+#include "base/stats.h"
 #include "js/builtin.h"
 #include "net/net.h"
 
@@ -86,25 +87,12 @@ struct environment_reveal_entry {
 	int hidden;
 };
 
-/* A performance wrapper owns this managed buffer; its entries retain no native Window pointer. */
-struct environment_timeline {
-	struct vm_cell cell;
-	struct wb_vector entries;
-	struct vm_object *owner_global;
-	struct vm_object *mark_prototype;
-	struct vm_object *list_prototype;
-	struct vm_object *resource_prototype;
-	struct wb_vector observers;
-	vm_value dispatch;
-	int queued;
-	size_t resource_count;
-	size_t resource_limit;
-};
-
 /* The kinds of entry a timeline holds; a kind is also a bit of an observer's types. */
 enum {
 	ENVIRONMENT_ENTRY_MARK,
-	ENVIRONMENT_ENTRY_RESOURCE
+	ENVIRONMENT_ENTRY_RESOURCE,
+	ENVIRONMENT_ENTRY_NAVIGATION,
+	ENVIRONMENT_ENTRY_MEASURE
 };
 
 /* The default size of the resource timing buffer. */
@@ -124,13 +112,64 @@ enum {
 	ENVIRONMENT_RESOURCE_TIMES
 };
 
+/*
+ * The navigation of a window's document: what the loader knew of its fetch
+ * (given is 0 for a document no fetch told of, such as a blank one) and the
+ * moments of the document's life, 0 for one that has not come.  It lives in
+ * the window's timeline, and the navigation entry reads it.
+ */
+struct environment_navigation {
+	int given;
+	char *name;
+	const char *type;
+	const char *protocol;
+	char content_type[128];
+	int status;
+	int cached;
+	double transfer;
+	double encoded;
+	double decoded;
+	double times[ENVIRONMENT_RESOURCE_TIMES];
+	double moments[BIND_MOMENT_COUNT];
+};
+
+/* Where a legacy timing name's moment is kept (environment_timing_sources): an ENVIRONMENT_TIME_* or a BIND_MOMENT_*, -1 for none. */
+struct environment_timing_source {
+	int time;
+	int moment;
+};
+
+/* A performance wrapper owns this managed buffer; its entries retain no native Window pointer. */
+struct environment_timeline {
+	struct vm_cell cell;
+	struct wb_vector entries;
+	struct vm_object *owner_global;
+	struct vm_object *mark_prototype;
+	struct vm_object *list_prototype;
+	struct vm_object *resource_prototype;
+	struct wb_vector observers;
+	vm_value dispatch;
+	int queued;
+	size_t resource_count;
+	size_t resource_limit;
+	/* The navigation, its entry's wrapper (undefined until something asks for it) and the entry's prototype. */
+	struct environment_navigation navigation;
+	vm_value navigation_entry;
+	struct vm_object *navigation_prototype;
+	/* The prototype of the measures (NULL until the first one). */
+	struct vm_object *measure_prototype;
+};
+
 /* A saved mark independently retains its immutable name, primitive detail and original timestamp. */
 struct environment_mark {
 	struct vm_cell cell;
 	struct vm_string *name;
 	vm_value detail;
 	double start;
-	/* An ENVIRONMENT_ENTRY_*; the rest is of a resource entry only. */
+	double duration;
+	/* The timeline whose moments a navigation entry reads (NULL for any other entry). */
+	struct environment_timeline *timeline;
+	/* An ENVIRONMENT_ENTRY_*; the rest is of a resource or navigation entry only. */
 	int kind;
 	double times[ENVIRONMENT_RESOURCE_TIMES];
 	const char *initiator;
@@ -324,7 +363,8 @@ static int environment_navigator_constant(struct vm_realm *realm, vm_value this_
 static int environment_navigator_check(struct vm_realm *realm, vm_value this_value);
 static int environment_performance_now(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int environment_performance_time_origin(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
-static int environment_performance_nothing(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int environment_performance_measure(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
+static int environment_performance_clear_measures(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 static int environment_performance_clear_resources(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 static int environment_performance_set_resource_limit(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 static int environment_location_to_string(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -414,6 +454,36 @@ static const char *const environment_timing_names[] = {
 	"domainLookupStart", "domainLookupEnd", "connectStart", "connectEnd", "secureConnectionStart", "requestStart",
 	"responseStart", "responseEnd", "domLoading", "domInteractive", "domContentLoadedEventStart",
 	"domContentLoadedEventEnd", "domComplete", "loadEventStart", "loadEventEnd", NULL
+};
+
+/*
+ * Where the moment of each name of environment_timing_names is kept, in the
+ * same order: a time of the navigation's fetch or a moment of the document,
+ * -1 for none (navigationStart is time 0, the unload and redirect moments
+ * never come).  The table is constant for the life of the program.
+ */
+static const struct environment_timing_source environment_timing_sources[] = {
+	{ -1, -1 },
+	{ -1, -1 },
+	{ -1, -1 },
+	{ -1, -1 },
+	{ -1, -1 },
+	{ ENVIRONMENT_TIME_FETCH_START, -1 },
+	{ ENVIRONMENT_TIME_DOMAIN_LOOKUP_START, -1 },
+	{ ENVIRONMENT_TIME_DOMAIN_LOOKUP_END, -1 },
+	{ ENVIRONMENT_TIME_CONNECT_START, -1 },
+	{ ENVIRONMENT_TIME_CONNECT_END, -1 },
+	{ ENVIRONMENT_TIME_SECURE_CONNECTION_START, -1 },
+	{ ENVIRONMENT_TIME_REQUEST_START, -1 },
+	{ ENVIRONMENT_TIME_RESPONSE_START, -1 },
+	{ ENVIRONMENT_TIME_RESPONSE_END, -1 },
+	{ -1, BIND_MOMENT_DOM_LOADING },
+	{ -1, BIND_MOMENT_DOM_INTERACTIVE },
+	{ -1, BIND_MOMENT_CONTENT_LOADED_START },
+	{ -1, BIND_MOMENT_CONTENT_LOADED_END },
+	{ -1, BIND_MOMENT_DOM_COMPLETE },
+	{ -1, BIND_MOMENT_LOAD_START },
+	{ -1, BIND_MOMENT_LOAD_END }
 };
 
 /*
@@ -671,6 +741,41 @@ enum {
 	ENVIRONMENT_PART_WORKER_FINAL_SOURCE_TYPE
 };
 
+/* The entryType of each kind of entry, by its ENVIRONMENT_ENTRY_*.  The table is constant for the life of the program. */
+static const char *const environment_entry_types[] = {
+	"mark", "resource", "navigation", "measure", NULL
+};
+
+/* What PerformanceObserver.supportedEntryTypes lists, in its order.  The table is constant for the life of the program. */
+static const char *const environment_supported_entry_types[] = {
+	"mark", "measure", "navigation", "resource", NULL
+};
+
+/* The members a navigation entry adds to a resource entry's, by the index its getter's function data holds. */
+static const char *const environment_navigation_parts[] = {
+	"unloadEventStart", "unloadEventEnd", "domInteractive", "domContentLoadedEventStart", "domContentLoadedEventEnd",
+	"domComplete", "loadEventStart", "loadEventEnd", "type", "redirectCount", "activationStart",
+	"criticalCHRestart", "notRestoredReasons", "confidence", NULL
+};
+
+/* The indexes of environment_navigation_parts. */
+enum {
+	ENVIRONMENT_PART_UNLOAD_EVENT_START,
+	ENVIRONMENT_PART_UNLOAD_EVENT_END,
+	ENVIRONMENT_PART_DOM_INTERACTIVE,
+	ENVIRONMENT_PART_DOM_CONTENT_LOADED_EVENT_START,
+	ENVIRONMENT_PART_DOM_CONTENT_LOADED_EVENT_END,
+	ENVIRONMENT_PART_DOM_COMPLETE,
+	ENVIRONMENT_PART_LOAD_EVENT_START,
+	ENVIRONMENT_PART_LOAD_EVENT_END,
+	ENVIRONMENT_PART_NAVIGATION_TYPE,
+	ENVIRONMENT_PART_REDIRECT_COUNT,
+	ENVIRONMENT_PART_ACTIVATION_START,
+	ENVIRONMENT_PART_CRITICAL_CH_RESTART,
+	ENVIRONMENT_PART_NOT_RESTORED_REASONS,
+	ENVIRONMENT_PART_CONFIDENCE
+};
+
 /* Entry serialization reports common fields without exposing mark detail or mutable native storage. */
 static const struct bind_operation environment_entry_operations[] = {
 	{ "toJSON", 0, environment_mark_json },
@@ -706,9 +811,9 @@ static const struct bind_operation environment_performance_operations[] = {
 	{ "getEntriesByType", 1, environment_performance_by_type },
 	{ "getEntriesByName", 1, environment_performance_by_name },
 	{ "mark", 1, environment_performance_mark },
-	{ "measure", 1, environment_performance_nothing },
+	{ "measure", 1, environment_performance_measure },
 	{ "clearMarks", 0, environment_performance_clear_marks },
-	{ "clearMeasures", 0, environment_performance_nothing },
+	{ "clearMeasures", 0, environment_performance_clear_measures },
 	{ "clearResourceTimings", 0, environment_performance_clear_resources },
 	{ "setResourceTimingBufferSize", 1, environment_performance_set_resource_limit },
 	{ NULL, 0, NULL }
@@ -747,6 +852,26 @@ static int environment_performance_queue_entry(struct vm_heap *heap, struct envi
 static int environment_timeline_insert(struct vm_heap *heap, struct environment_timeline *timeline, vm_value value);
 static int environment_resource_part(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 static int environment_resource_value(struct vm_realm *realm, const struct environment_mark *mark, int part, vm_value *value);
+static void environment_resource_times(const struct bind_resource_timing *resource, double end, int64_t end_us, double *times);
+static double environment_resource_moment(double end, int64_t finished_us, int64_t step_us);
+static double environment_resource_after(double moment, double before);
+static struct environment_mark *environment_entry_alloc(struct vm_heap *heap, struct vm_string *name, int kind);
+static struct vm_object *environment_entry_wrap(struct vm_heap *heap, struct vm_object *prototype, struct environment_mark *mark);
+static int environment_entry_kind(const struct vm_string *name);
+static double environment_entry_duration(const struct environment_mark *mark);
+static int environment_navigation_ensure(struct environment_timeline *timeline);
+static int environment_install_navigation_fields(struct bind_window *window, struct environment_timeline *timeline);
+static int environment_navigation_part(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
+static int environment_navigation_value(struct vm_realm *realm, const struct environment_mark *mark, int part, vm_value *value);
+static int environment_navigation_observed(const struct environment_timeline *timeline);
+static int environment_timeline_clear(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, int kind, vm_value *result);
+static int environment_detail_clone(struct vm_realm *realm, const struct bind_window *window, vm_value detail, vm_value *result);
+static int environment_measure_options(struct vm_realm *realm, vm_value options, struct vm_cell **roots, vm_value *detail, int *has_duration, double *duration, vm_value *end, vm_value *start);
+static int environment_measure_mark(struct vm_realm *realm, vm_value value, struct vm_cell **root, vm_value *mark);
+static int environment_measure_time(struct vm_realm *realm, const struct environment_timeline *timeline, const struct vm_string *measure, vm_value value, double *time);
+static int environment_measure_legacy(struct vm_realm *realm, const struct environment_timeline *timeline, size_t index, double *time);
+static int environment_measure_throw(struct vm_realm *realm, const char *exception, const char *before, const struct vm_string *name, const char *after);
+static int environment_install_measure_fields(struct bind_window *window, struct environment_timeline *timeline);
 static const char *environment_entry_type_name(int kind);
 static void environment_performance_list_sort(struct wb_vector *buffer);
 static int environment_performance_list_create(struct vm_realm *realm, struct environment_timeline *timeline, struct wb_vector *records, vm_value *result);
@@ -803,6 +928,7 @@ bind_environment_trace(
 
 	/* The performance buffer, which resource entries are added to without the performance object. */
 	VM_HEAP_VISIT_FIELD(heap, window->performance_timeline);
+	VM_HEAP_VISIT_FIELD(heap, window->structured_clone);
 
 	/* The layout observers that wait for a rendering update or for their task, and the task's function. */
 	pending = window->layout_pending.items;
@@ -1298,6 +1424,8 @@ bind_scroll_to_fragment(
 
 	/* Reveals the target, then scrolls to it when it is still in the document and has a box. */
 	error = environment_reveal_target(window, target);
+	if (error == 0 && window->host.scroll_reveal != NULL)
+		window->host.scroll_reveal(window->host.context, target);
 	if (error == 0 &&
 	    dom_is_inclusive_ancestor(&window->document->node, target) &&
 	    window->host.node_box != NULL &&
@@ -1535,6 +1663,12 @@ environment_install_performance(
 	timeline->resource_prototype = NULL;
 	timeline->resource_count = 0U;
 	timeline->resource_limit = ENVIRONMENT_RESOURCE_LIMIT;
+	memset(&timeline->navigation, 0, sizeof(timeline->navigation));
+	timeline->navigation.type = "navigate";
+	timeline->navigation.protocol = "";
+	timeline->navigation_entry = VM_VALUE_UNDEFINED;
+	timeline->navigation_prototype = NULL;
+	timeline->measure_prototype = NULL;
 	window->performance_timeline = &timeline->cell;
 	performance->kind = VM_KIND_PLATFORM;
 	performance->internal = vm_value_cell(timeline);
@@ -1895,8 +2029,9 @@ environment_install_crypto(
 /* Defines structuredClone on the global object. */
 static int
 environment_install_structured_clone(
-	struct vm_realm *realm)
+	struct bind_window *window)
 {
+	struct vm_realm *realm;
 	struct vm_function *detach;
 	struct vm_function *detached;
 	vm_value maker;
@@ -1905,6 +2040,7 @@ environment_install_structured_clone(
 	int status;
 
 	/* The maker made by running its source. */
+	realm = window->realm;
 	status = js_builtin_evaluate_static(realm, environment_structured_clone, environment_structured_clone, sizeof(environment_structured_clone) - 1U, 0, &maker);
 	if (status != 0) {
 		/* A failure to build it leaves the global without it. */
@@ -1929,6 +2065,8 @@ environment_install_structured_clone(
 	}
 	if (status != 0)
 		return status;
+	/* The window keeps it for the detail of its marks and measures. */
+	window->structured_clone = vm_value_as_cell(function);
 	status = js_builtin_value(realm, realm->global, "structuredClone", function, VM_PROPERTY_DEFAULT);
 	return status;
 }
@@ -1958,7 +2096,7 @@ environment_install_window(
 	if (error == 0)
 		error = bind_define_operation(realm, global, "btoa", 1, environment_btoa);
 	if (error == 0)
-		error = environment_install_structured_clone(realm);
+		error = environment_install_structured_clone(window);
 	if (error == 0)
 		error = environment_install_crypto(window);
 	if (error != 0)
@@ -2951,6 +3089,11 @@ environment_timeline_trace(
 	vm_heap_mark(heap, &timeline->list_prototype->cell);
 	if (timeline->resource_prototype != NULL)
 		vm_heap_mark(heap, &timeline->resource_prototype->cell);
+	if (timeline->navigation_prototype != NULL)
+		vm_heap_mark(heap, &timeline->navigation_prototype->cell);
+	if (timeline->measure_prototype != NULL)
+		vm_heap_mark(heap, &timeline->measure_prototype->cell);
+	vm_heap_mark_value(heap, timeline->navigation_entry);
 	vm_heap_mark_value(heap, timeline->dispatch);
 	entries = timeline->entries.items;
 	for (index = 0; index < timeline->entries.count; index++) {
@@ -2981,6 +3124,7 @@ environment_timeline_finalize(
 	timeline = (struct environment_timeline *)cell;
 	wb_vector_release(&timeline->entries);
 	wb_vector_release(&timeline->observers);
+	free(timeline->navigation.name);
 
 	/* Succeeded: no native vector allocation survives the dead timeline. */
 	return;
@@ -3000,6 +3144,8 @@ environment_mark_trace(
 	vm_heap_mark_value(heap, mark->detail);
 	if (mark->content_type != NULL)
 		vm_heap_mark(heap, &mark->content_type->cell);
+	if (mark->timeline != NULL)
+		vm_heap_mark(heap, &mark->timeline->cell);
 
 	/* Succeeded: a saved entry retains its immutable primitive payload. */
 	return;
@@ -3115,6 +3261,7 @@ environment_mark_create(
 	struct vm_cell *roots[5];
 	vm_value options;
 	vm_value detail;
+	vm_value copy;
 	vm_value timestamp;
 	double start;
 	size_t index;
@@ -3219,18 +3366,14 @@ environment_mark_create(
 		}
 	}
 
-	/* This increment supports clone-free primitives; complex cloning remains explicit residual work. */
-	is_object = vm_value_is_object(detail);
-	if (is_object) {
-		status = bind_throw_dom(realm, "DataCloneError", "Complex mark detail cloning is not supported yet");
+	/* The entry keeps a structured clone of the detail, which may run the detail's getters. */
+	status = environment_detail_clone(realm, window, detail, &copy);
+	if (status != 0)
 		goto cleanup;
-	}
-
-	/* Symbols are not structured-cloneable even though they are primitive values. */
-	if (is_cell && roots[1]->type == &vm_symbol_type) {
-		status = bind_throw_dom(realm, "DataCloneError", "Symbol mark detail cannot be cloned");
-		goto cleanup;
-	}
+	detail = copy;
+	is_cell = vm_value_is_cell(detail);
+	if (is_cell)
+		roots[1] = vm_value_as_cell(detail);
 
 	/* Only construction consults new.target; performance.mark uses the relevant realm prototype. */
 	prototype = window->prototypes[BIND_PERFORMANCE_MARK];
@@ -3246,43 +3389,26 @@ environment_mark_create(
 
 	/* A custom prototype survives the following state and wrapper allocations. */
 	roots[2] = &prototype->cell;
-	mark = vm_heap_alloc(realm->heap, &environment_mark_type, sizeof(*mark));
+	mark = environment_entry_alloc(realm->heap, name, ENVIRONMENT_ENTRY_MARK);
 	if (mark == NULL) {
 		status = ENOMEM;
 		goto cleanup;
 	}
 
 	/* Initialize the complete traceable payload before another allocation can occur. */
-	mark->name = name;
 	mark->detail = detail;
 	mark->start = start;
-	mark->kind = ENVIRONMENT_ENTRY_MARK;
-	for (index = 0; index < (size_t)ENVIRONMENT_RESOURCE_TIMES; index++) {
-		mark->times[index] = 0.0;
-	}
-	mark->initiator = "";
-	mark->protocol = "";
-	mark->content_type = NULL;
-	mark->transfer = 0.0;
-	mark->encoded = 0.0;
-	mark->decoded = 0.0;
-	mark->status = 0;
-	mark->cached = 0;
-	mark->blocking = 0;
 	roots[3] = &mark->cell;
 
 	/* A separately saved wrapper owns its state rather than borrowing a Window pointer. */
-	object = vm_object_create(realm->heap, prototype);
+	object = environment_entry_wrap(realm->heap, prototype, mark);
 	if (object == NULL) {
 		status = ENOMEM;
 		goto cleanup;
 	}
 
-	/* Native branding remains private while ordinary own-property semantics remain available. */
+	/* The wrapper is rooted until the caller has it. */
 	roots[4] = &object->cell;
-	object->kind = VM_KIND_PLATFORM;
-	object->internal = vm_value_cell(mark);
-	object->native_operations = &environment_mark_native;
 	*result = vm_value_cell(object);
 	status = 0;
 
@@ -3390,9 +3516,13 @@ environment_timeline_insert(
 		object = (struct vm_object *)vm_value_as_cell(entries[index - 1U]);
 		previous = (struct environment_mark *)vm_value_as_cell(object->internal);
 
-		/* An equal or earlier timestamp already belongs before the new entry. */
-		if (previous->start <= mark->start)
+		/* The navigation entry goes before every other entry of its moment; any other goes after them. */
+		if (mark->kind == ENVIRONMENT_ENTRY_NAVIGATION) {
+			if (previous->start < mark->start)
+				break;
+		} else if (previous->start <= mark->start) {
 			break;
+		}
 
 		/* Shift only references; entry payloads and their JS identities remain unchanged. */
 		entries[index] = entries[index - 1U];
@@ -3420,6 +3550,7 @@ environment_mark_part(
 	struct environment_mark *mark;
 	struct vm_function *callee;
 	int part;
+	int kind;
 	int status;
 
 	UNUSED_PARAMETER(args);
@@ -3444,10 +3575,16 @@ environment_mark_part(
 	} else if (part == 2) {
 		*result = vm_value_number(mark->start);
 	} else if (part == 3) {
-		*result = vm_value_int32(0);
-		if (mark->kind == ENVIRONMENT_ENTRY_RESOURCE)
-			*result = vm_value_number(mark->times[ENVIRONMENT_TIME_RESPONSE_END] - mark->start);
+		*result = vm_value_number(environment_entry_duration(mark));
 	} else {
+		/* The mark's detail getter reads marks only, the measure's measures only. */
+		kind = ENVIRONMENT_ENTRY_MARK;
+		if (part == 5)
+			kind = ENVIRONMENT_ENTRY_MEASURE;
+		if (mark->kind != kind) {
+			status = bind_throw_illegal(realm);
+			return status;
+		}
 		*result = mark->detail;
 	}
 
@@ -3529,16 +3666,14 @@ environment_mark_json(
 	if (status != 0)
 		goto cleanup;
 
-	/* A mark's duration is always zero, independently of subsequent clock changes. */
-	value = vm_value_int32(0);
-	if (mark->kind == ENVIRONMENT_ENTRY_RESOURCE)
-		value = vm_value_number(mark->times[ENVIRONMENT_TIME_RESPONSE_END] - mark->start);
+	/* The duration as the getter reports it. */
+	value = vm_value_number(environment_entry_duration(mark));
 	status = js_builtin_value(realm, object, "duration", value, VM_PROPERTY_DEFAULT);
 	if (status != 0)
 		goto cleanup;
 
-	/* A resource entry also serializes the members its interface adds. */
-	if (mark->kind == ENVIRONMENT_ENTRY_RESOURCE) {
+	/* A resource or navigation entry also serializes the members its interface adds. */
+	if (mark->kind == ENVIRONMENT_ENTRY_RESOURCE || mark->kind == ENVIRONMENT_ENTRY_NAVIGATION) {
 		for (part = 0; environment_resource_parts[part] != NULL; part++) {
 			status = environment_resource_value(realm, mark, part, &value);
 			if (status != 0)
@@ -3549,6 +3684,23 @@ environment_mark_json(
 			if (vm_value_is_cell(value))
 				roots[1] = vm_value_as_cell(value);
 			status = js_builtin_value(realm, object, environment_resource_parts[part], value, VM_PROPERTY_DEFAULT);
+			if (status != 0)
+				goto cleanup;
+		}
+	}
+
+	/* A navigation entry's own members come after the resource ones. */
+	if (mark->kind == ENVIRONMENT_ENTRY_NAVIGATION) {
+		for (part = 0; environment_navigation_parts[part] != NULL; part++) {
+			status = environment_navigation_value(realm, mark, part, &value);
+			if (status != 0)
+				goto cleanup;
+
+			/* The value stays rooted while its property is defined. */
+			roots[1] = NULL;
+			if (vm_value_is_cell(value))
+				roots[1] = vm_value_as_cell(value);
+			status = js_builtin_value(realm, object, environment_navigation_parts[part], value, VM_PROPERTY_DEFAULT);
 			if (status != 0)
 				goto cleanup;
 		}
@@ -3731,6 +3883,11 @@ environment_performance_snapshot(
 	if (status != 0)
 		return status;
 
+	/* The navigation entry is made when something first reads the buffer. */
+	status = environment_navigation_ensure(timeline);
+	if (status != 0)
+		return status;
+
 	/* Common conversion and snapshot logic still observes the latest buffer after reentrant getters. */
 	status = environment_entries_snapshot(realm, &timeline->entries, args, count, mode, result);
 	if (status != 0)
@@ -3805,9 +3962,101 @@ static const char *
 environment_entry_type_name(
 	int kind)
 {
-	if (kind == ENVIRONMENT_ENTRY_RESOURCE)
-		return "resource";
-	return "mark";
+	return environment_entry_types[kind];
+}
+
+/* Finds the kind of entry an entryType names, or -1 when no producer makes it. */
+static int
+environment_entry_kind(
+	const struct vm_string *name)
+{
+	int kind;
+	int equal;
+
+	/* The names are in the order of the kinds. */
+	for (kind = 0; environment_entry_types[kind] != NULL; kind++) {
+		equal = vm_string_equal_ascii(name, environment_entry_types[kind]);
+		if (equal)
+			return kind;
+	}
+
+	/* Failed: no entry of that type. */
+	return -1;
+}
+
+/* Gives an entry's duration: the navigation's ends with its load event, whenever that is. */
+static double
+environment_entry_duration(
+	const struct environment_mark *mark)
+{
+	/* A navigation entry reads its document's moments as they are now. */
+	if (mark->kind == ENVIRONMENT_ENTRY_NAVIGATION)
+		return mark->timeline->navigation.moments[BIND_MOMENT_LOAD_END];
+
+	/* Every other entry's duration was set when it was made. */
+	return mark->duration;
+}
+
+/* Makes an entry's payload of a kind, with no detail, start or timing; the caller keeps the name alive. */
+static struct environment_mark *
+environment_entry_alloc(
+	struct vm_heap *heap,
+	struct vm_string *name,
+	int kind)
+{
+	struct environment_mark *mark;
+	size_t index;
+
+	/* The managed payload. */
+	mark = vm_heap_alloc(heap, &environment_mark_type, sizeof(*mark));
+	if (mark == NULL)
+		return NULL;
+
+	/* Every field is complete before another allocation can trace it. */
+	mark->name = name;
+	mark->detail = VM_VALUE_NULL;
+	mark->start = 0.0;
+	mark->duration = 0.0;
+	mark->timeline = NULL;
+	mark->kind = kind;
+	for (index = 0; index < (size_t)ENVIRONMENT_RESOURCE_TIMES; index++) {
+		mark->times[index] = 0.0;
+	}
+	mark->initiator = "";
+	mark->protocol = "";
+	mark->content_type = NULL;
+	mark->transfer = 0.0;
+	mark->encoded = 0.0;
+	mark->decoded = 0.0;
+	mark->status = 0;
+	mark->cached = 0;
+	mark->blocking = 0;
+
+	/* Succeeded: the payload waits for its wrapper. */
+	return mark;
+}
+
+/* Makes the wrapper of an entry's payload; the caller keeps the payload and the prototype alive. */
+static struct vm_object *
+environment_entry_wrap(
+	struct vm_heap *heap,
+	struct vm_object *prototype,
+	struct environment_mark *mark)
+{
+	struct vm_object *object;
+
+	/* The wrapper owns its state rather than borrowing a Window pointer. */
+	object = vm_object_create(heap, prototype);
+	if (object == NULL)
+		return NULL;
+
+	/* Native branding remains private while ordinary own-property semantics remain available. */
+	object->kind = VM_KIND_PLATFORM;
+	object->internal = vm_value_cell(mark);
+	object->native_operations = &environment_mark_native;
+
+	/* Succeeded: the entry is whole. */
+	return object;
 }
 
 /*
@@ -3861,19 +4110,60 @@ environment_performance_clear_marks(
 	unsigned count,
 	vm_value *result)
 {
+	int status;
+
+	/* The marks, or those of a name. */
+	status = environment_timeline_clear(realm, receiver, args, count, ENVIRONMENT_ENTRY_MARK, result);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: they are out of the buffer. */
+	return 0;
+}
+
+/* Removes the buffered measures as clearMarks removes the marks. */
+static int
+environment_performance_clear_measures(
+	struct vm_realm *realm,
+	vm_value receiver,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	int status;
+
+	/* The measures, or those of a name. */
+	status = environment_timeline_clear(realm, receiver, args, count, ENVIRONMENT_ENTRY_MEASURE, result);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: they are out of the buffer. */
+	return 0;
+}
+
+/* Takes the entries of a kind out of the receiver's buffer, all or those of the name in the first argument. */
+static int
+environment_timeline_clear(
+	struct vm_realm *realm,
+	vm_value receiver,
+	const vm_value *args,
+	unsigned count,
+	int kind,
+	vm_value *result)
+{
 	struct environment_timeline *timeline;
 	struct vm_string *name;
 	int status;
 
-	/* clearMarks requires the actual performance receiver even with no name. */
+	/* The actual performance receiver is required even with no name. */
 	*result = VM_VALUE_UNDEFINED;
 	status = environment_timeline_of(realm, receiver, &timeline);
 	if (status != 0)
 		return status;
 
-	/* An absent or undefined optional argument clears all buffered marks. */
+	/* An absent or undefined optional argument clears every entry of the kind. */
 	if (count == 0U || args[0] == VM_VALUE_UNDEFINED) {
-		environment_timeline_remove(timeline, ENVIRONMENT_ENTRY_MARK, NULL);
+		environment_timeline_remove(timeline, kind, NULL);
 		return 0;
 	}
 
@@ -3882,8 +4172,8 @@ environment_performance_clear_marks(
 	if (status != 0)
 		return status;
 
-	/* Succeeded: matching marks no longer belong to the timeline buffer. */
-	environment_timeline_remove(timeline, ENVIRONMENT_ENTRY_MARK, name);
+	/* Succeeded: matching entries no longer belong to the timeline buffer. */
+	environment_timeline_remove(timeline, kind, name);
 	return 0;
 }
 
@@ -4203,11 +4493,11 @@ environment_resource_part(
 	UNUSED_PARAMETER(args);
 	UNUSED_PARAMETER(count);
 
-	/* Only a genuine entry has the members, and only a resource entry: a mark is no resource. */
+	/* Only a genuine entry has the members, and only a resource or navigation entry: a mark is no resource. */
 	status = environment_mark_of(realm, receiver, &mark);
 	if (status != 0)
 		return status;
-	if (mark->kind != ENVIRONMENT_ENTRY_RESOURCE) {
+	if (mark->kind != ENVIRONMENT_ENTRY_RESOURCE && mark->kind != ENVIRONMENT_ENTRY_NAVIGATION) {
 		status = bind_throw_illegal(realm);
 		return status;
 	}
@@ -4304,13 +4594,8 @@ bind_performance_resource(
 	struct vm_string *type;
 	struct vm_cell *roots[4];
 	unsigned registered;
+	double times[ENVIRONMENT_RESOURCE_TIMES];
 	double end;
-	double fetch;
-	double lookup_end;
-	double connect_end;
-	double secure;
-	double sent;
-	double first;
 	size_t index;
 	int status;
 
@@ -4329,28 +4614,7 @@ bind_performance_resource(
 
 	/* The moments, from the end of the fetch (now) back by what the loader measured. */
 	end = bind_window_current_time(window);
-	fetch = end;
-	if (resource->begun_us != 0)
-		fetch = environment_resource_moment(end, resource->finished_us, resource->begun_us);
-	lookup_end = fetch;
-	if (resource->resolved_us != 0)
-		lookup_end = environment_resource_after(environment_resource_moment(end, resource->finished_us, resource->resolved_us), fetch);
-	connect_end = lookup_end;
-	secure = 0.0;
-	if (resource->connected_us != 0)
-		connect_end = environment_resource_after(environment_resource_moment(end, resource->finished_us, resource->connected_us), lookup_end);
-	if (resource->secured_us != 0) {
-		secure = connect_end;
-		connect_end = environment_resource_after(environment_resource_moment(end, resource->finished_us, resource->secured_us), connect_end);
-	}
-	sent = connect_end;
-	if (resource->sent_us != 0)
-		sent = environment_resource_after(environment_resource_moment(end, resource->finished_us, resource->sent_us), connect_end);
-	first = end;
-	if (resource->first_byte_us != 0)
-		first = environment_resource_after(environment_resource_moment(end, resource->finished_us, resource->first_byte_us), sent);
-	if (first < sent)
-		first = sent;
+	environment_resource_times(resource, end, resource->finished_us, times);
 
 	/* Newborn cells stay rooted until the entry is whole. */
 	for (index = 0; index < 4U; index++) {
@@ -4382,40 +4646,26 @@ bind_performance_resource(
 	}
 
 	/* The entry, with the state of a mark that has no detail. */
-	mark = vm_heap_alloc(realm->heap, &environment_mark_type, sizeof(*mark));
+	mark = environment_entry_alloc(realm->heap, name, ENVIRONMENT_ENTRY_RESOURCE);
 	if (mark == NULL) {
 		status = ENOMEM;
 		goto cleanup;
 	}
-	mark->name = name;
-	mark->detail = VM_VALUE_NULL;
-	mark->start = fetch;
-	mark->kind = ENVIRONMENT_ENTRY_RESOURCE;
-	for (index = 0; index < (size_t)ENVIRONMENT_RESOURCE_TIMES; index++) {
-		mark->times[index] = 0.0;
-	}
+	mark->start = times[ENVIRONMENT_TIME_FETCH_START];
+	mark->duration = end - times[ENVIRONMENT_TIME_FETCH_START];
 	mark->initiator = resource->initiator;
-	mark->protocol = "";
 	mark->content_type = type;
-	mark->transfer = 0.0;
-	mark->encoded = 0.0;
-	mark->decoded = 0.0;
-	mark->status = 0;
 	mark->cached = resource->protocol == 0;
 	mark->blocking = resource->render_blocking;
-	mark->times[ENVIRONMENT_TIME_FETCH_START] = fetch;
-	mark->times[ENVIRONMENT_TIME_RESPONSE_END] = end;
+	mark->times[ENVIRONMENT_TIME_FETCH_START] = times[ENVIRONMENT_TIME_FETCH_START];
+	mark->times[ENVIRONMENT_TIME_RESPONSE_END] = times[ENVIRONMENT_TIME_RESPONSE_END];
 	roots[2] = &mark->cell;
 
 	/* What the origin shows: the other moments, the sizes and the status. */
 	if (resource->timing_allowed) {
-		mark->times[ENVIRONMENT_TIME_DOMAIN_LOOKUP_START] = fetch;
-		mark->times[ENVIRONMENT_TIME_DOMAIN_LOOKUP_END] = lookup_end;
-		mark->times[ENVIRONMENT_TIME_CONNECT_START] = lookup_end;
-		mark->times[ENVIRONMENT_TIME_SECURE_CONNECTION_START] = secure;
-		mark->times[ENVIRONMENT_TIME_CONNECT_END] = connect_end;
-		mark->times[ENVIRONMENT_TIME_REQUEST_START] = sent;
-		mark->times[ENVIRONMENT_TIME_RESPONSE_START] = first;
+		for (index = 0; index < (size_t)ENVIRONMENT_RESOURCE_TIMES; index++) {
+			mark->times[index] = times[index];
+		}
 		mark->encoded = (double)resource->body_size;
 		mark->decoded = (double)resource->body_size;
 		if (resource->protocol != 0)
@@ -4428,15 +4678,12 @@ bind_performance_resource(
 	}
 
 	/* The wrapper. */
-	object = vm_object_create(realm->heap, timeline->resource_prototype);
+	object = environment_entry_wrap(realm->heap, timeline->resource_prototype, mark);
 	if (object == NULL) {
 		status = ENOMEM;
 		goto cleanup;
 	}
 	roots[3] = &object->cell;
-	object->kind = VM_KIND_PLATFORM;
-	object->internal = vm_value_cell(mark);
-	object->native_operations = &environment_mark_native;
 
 	/* The buffer takes it unless it is full, and the observers of resources are told either way. */
 	if (timeline->resource_count < timeline->resource_limit) {
@@ -4457,22 +4704,1039 @@ cleanup:
 	return status;
 }
 
-/* Takes a performance method that records something: nothing is recorded in this pass. */
+/*
+ * Keeps the moment of a step of the window's document (a BIND_MOMENT_*) for
+ * its navigation entry.  Only the first time counts, and a moment is never
+ * 0, which means that the step has not come.
+ */
+void
+bind_performance_moment(
+	struct bind_window *window,
+	int moment)
+{
+	struct environment_timeline *timeline;
+	double now;
+
+	/* A window that is gone or has no buffer keeps nothing. */
+	if (window == NULL || window->detached || window->performance_timeline == NULL)
+		return;
+	timeline = (struct environment_timeline *)window->performance_timeline;
+
+	/* Only a known moment that has not come is kept. */
+	if (moment < 0 || moment >= BIND_MOMENT_COUNT)
+		return;
+	if (timeline->navigation.moments[moment] != 0.0)
+		return;
+
+	/* The window's time now. */
+	now = bind_window_current_time(window);
+	if (now < 0.1)
+		now = 0.1;
+	timeline->navigation.moments[moment] = now;
+}
+
+/*
+ * Records what the loader knew of the fetch of the window's document, before
+ * its first script runs, for its navigation entry.  type is how the document
+ * was reached ("navigate", "reload" or "back_forward"; NULL is "navigate").
+ * Returns 0 or an errno value.
+ */
+int
+bind_performance_navigation(
+	struct bind_window *window,
+	const struct bind_resource_timing *resource,
+	const char *type)
+{
+	struct environment_timeline *timeline;
+	struct environment_navigation *navigation;
+	const char *content_type;
+	char *name;
+	double end;
+	int64_t end_us;
+	size_t index;
+	int secure;
+
+	/* A window that is gone or has no buffer records nothing. */
+	if (window == NULL || window->detached || window->performance_timeline == NULL)
+		return 0;
+	timeline = (struct environment_timeline *)window->performance_timeline;
+	navigation = &timeline->navigation;
+
+	/* The URL the document came from is kept, whatever becomes of its URL later. */
+	name = strdup(resource->name);
+	if (name == NULL)
+		return ENOMEM;
+
+	/* The moments of the fetch, back from the window's time now; a step taken is never 0. */
+	end = bind_window_current_time(window);
+	end_us = wb_stats_now_us();
+	environment_resource_times(resource, end, end_us, navigation->times);
+	for (index = 0; index < (size_t)ENVIRONMENT_RESOURCE_TIMES; index++) {
+		secure = index == (size_t)ENVIRONMENT_TIME_SECURE_CONNECTION_START;
+		if (secure && resource->secured_us == 0)
+			continue;
+		if (navigation->times[index] < 0.1)
+			navigation->times[index] = 0.1;
+	}
+
+	/* What the fetch was. */
+	free(navigation->name);
+	navigation->name = name;
+	navigation->type = "navigate";
+	if (type != NULL)
+		navigation->type = type;
+	navigation->protocol = "";
+	if (resource->protocol == 1)
+		navigation->protocol = "http/1.1";
+	else if (resource->protocol == 2)
+		navigation->protocol = "h2";
+	content_type = "";
+	if (resource->content_type != NULL)
+		content_type = resource->content_type;
+	snprintf(navigation->content_type, sizeof(navigation->content_type), "%s", content_type);
+	navigation->status = resource->status;
+	navigation->cached = resource->protocol == 0;
+	navigation->encoded = (double)resource->body_size;
+	navigation->decoded = (double)resource->body_size;
+	navigation->transfer = 0.0;
+	if (resource->protocol != 0)
+		navigation->transfer = navigation->encoded + 300.0;
+	navigation->given = 1;
+
+	/* The document is being parsed from now on. */
+	bind_performance_moment(window, BIND_MOMENT_DOM_LOADING);
+
+	/* Succeeded: the entry can be made when something asks for it. */
+	return 0;
+}
+
+/*
+ * Ends the window's load event for its navigation entry, and tells the
+ * observers of navigations.  Returns 0 or an errno value.
+ */
+int
+bind_performance_loaded(
+	struct bind_window *window)
+{
+	struct environment_timeline *timeline;
+	int first;
+	int observed;
+	int status;
+
+	/* A window that is gone or has no buffer has no one to tell. */
+	if (window == NULL || window->detached || window->performance_timeline == NULL)
+		return 0;
+	timeline = (struct environment_timeline *)window->performance_timeline;
+
+	/* The load event ends once. */
+	first = timeline->navigation.moments[BIND_MOMENT_LOAD_END] == 0.0;
+	bind_performance_moment(window, BIND_MOMENT_LOAD_END);
+	if (!first)
+		return 0;
+
+	/* The entry is made only for an observer that waits for it. */
+	observed = environment_navigation_observed(timeline);
+	if (!observed)
+		return 0;
+	status = environment_navigation_ensure(timeline);
+	if (status != 0)
+		return status;
+	if (timeline->navigation_entry == VM_VALUE_UNDEFINED)
+		return 0;
+
+	/* The observers get the finished entry. */
+	status = environment_performance_queue_entry(window->realm->heap, timeline, timeline->navigation_entry, ENVIRONMENT_ENTRY_NAVIGATION);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the entry waits in the observers' queues. */
+	return 0;
+}
+
+/* Fills the moments of a fetch (by ENVIRONMENT_TIME_*) in the window's clock: end is its time at end_us of the loader's clock. */
+static void
+environment_resource_times(
+	const struct bind_resource_timing *resource,
+	double end,
+	int64_t end_us,
+	double *times)
+{
+	double response_end;
+	double fetch;
+	double lookup_end;
+	double connect_end;
+	double secure;
+	double sent;
+	double first;
+
+	/* The end of the response, which is the end itself when the fetch ended then. */
+	response_end = end;
+	if (resource->finished_us != end_us)
+		response_end = environment_resource_moment(end, end_us, resource->finished_us);
+
+	/* Each step the loader measured, never before the one before it. */
+	fetch = response_end;
+	if (resource->begun_us != 0)
+		fetch = environment_resource_moment(end, end_us, resource->begun_us);
+	lookup_end = fetch;
+	if (resource->resolved_us != 0)
+		lookup_end = environment_resource_after(environment_resource_moment(end, end_us, resource->resolved_us), fetch);
+	connect_end = lookup_end;
+	secure = 0.0;
+	if (resource->connected_us != 0)
+		connect_end = environment_resource_after(environment_resource_moment(end, end_us, resource->connected_us), lookup_end);
+	if (resource->secured_us != 0) {
+		secure = connect_end;
+		connect_end = environment_resource_after(environment_resource_moment(end, end_us, resource->secured_us), connect_end);
+	}
+	sent = connect_end;
+	if (resource->sent_us != 0)
+		sent = environment_resource_after(environment_resource_moment(end, end_us, resource->sent_us), connect_end);
+	first = response_end;
+	if (resource->first_byte_us != 0)
+		first = environment_resource_after(environment_resource_moment(end, end_us, resource->first_byte_us), sent);
+	if (first < sent)
+		first = sent;
+
+	/* The moments by their index. */
+	times[ENVIRONMENT_TIME_FETCH_START] = fetch;
+	times[ENVIRONMENT_TIME_DOMAIN_LOOKUP_START] = fetch;
+	times[ENVIRONMENT_TIME_DOMAIN_LOOKUP_END] = lookup_end;
+	times[ENVIRONMENT_TIME_CONNECT_START] = lookup_end;
+	times[ENVIRONMENT_TIME_SECURE_CONNECTION_START] = secure;
+	times[ENVIRONMENT_TIME_CONNECT_END] = connect_end;
+	times[ENVIRONMENT_TIME_REQUEST_START] = sent;
+	times[ENVIRONMENT_TIME_RESPONSE_START] = first;
+	times[ENVIRONMENT_TIME_RESPONSE_END] = response_end;
+}
+
+/* Tells whether an observer of the timeline waits for navigation entries. */
 static int
-environment_performance_nothing(
+environment_navigation_observed(
+	const struct environment_timeline *timeline)
+{
+	const struct environment_performance_observer *observer;
+	const struct vm_object *object;
+	const vm_value *items;
+	size_t index;
+
+	/* Only the active observers are listed. */
+	items = timeline->observers.items;
+	for (index = 0; index < timeline->observers.count; index++) {
+		object = (const struct vm_object *)vm_value_as_cell(items[index]);
+		observer = (const struct environment_performance_observer *)vm_value_as_cell(object->internal);
+		if ((observer->types & (1 << ENVIRONMENT_ENTRY_NAVIGATION)) != 0)
+			return 1;
+	}
+
+	/* None waits for it. */
+	return 0;
+}
+
+/*
+ * Makes the navigation entry, the first time something asks for it, and puts
+ * it in the buffer.  A page that asks nothing pays nothing for it.
+ */
+static int
+environment_navigation_ensure(
+	struct environment_timeline *timeline)
+{
+	struct environment_navigation *navigation;
+	struct environment_mark *mark;
+	struct bind_window *window;
+	struct vm_realm *realm;
+	struct vm_object *object;
+	struct vm_string *name;
+	struct vm_string *type;
+	struct vm_cell *roots[4];
+	vm_value location;
+	vm_value entry;
+	unsigned registered;
+	size_t index;
+	int status;
+
+	/* The entry is made once. */
+	if (timeline->navigation_entry != VM_VALUE_UNDEFINED)
+		return 0;
+
+	/* A window that is gone makes none. */
+	realm = (struct vm_realm *)vm_value_as_cell(timeline->owner_global->internal);
+	window = bind_window_of(realm);
+	if (window == NULL || window->detached)
+		return 0;
+	navigation = &timeline->navigation;
+
+	/* The members become real the first time: the resource ones, which the navigation interface inherits, and its own. */
+	if (timeline->resource_prototype == NULL) {
+		status = environment_install_resource_fields(window, timeline);
+		if (status != 0)
+			return status;
+	}
+	if (timeline->navigation_prototype == NULL) {
+		status = environment_install_navigation_fields(window, timeline);
+		if (status != 0)
+			return status;
+	}
+
+	/* Newborn cells stay rooted until the entry is whole. */
+	for (index = 0; index < 4U; index++) {
+		roots[index] = NULL;
+	}
+	registered = 0U;
+	for (index = 0; index < 4U; index++) {
+		status = vm_heap_add_root(realm->heap, &roots[index]);
+		if (status != 0)
+			goto cleanup;
+		registered++;
+	}
+
+	/* The URL the fetch told of, or else the document's. */
+	if (navigation->given) {
+		name = vm_string_from_utf8(realm->heap, navigation->name, strlen(navigation->name));
+		if (name == NULL) {
+			status = ENOMEM;
+			goto cleanup;
+		}
+	} else {
+		status = bind_location_part(window, BIND_LOCATION_HREF, &location);
+		if (status != 0)
+			goto cleanup;
+		name = (struct vm_string *)vm_value_as_cell(location);
+	}
+	roots[0] = &name->cell;
+
+	/* The content type, when the response told one. */
+	type = NULL;
+	if (navigation->content_type[0] != '\0') {
+		type = vm_string_from_latin1(realm->heap, (const unsigned char *)navigation->content_type, strlen(navigation->content_type));
+		if (type == NULL) {
+			status = ENOMEM;
+			goto cleanup;
+		}
+		roots[1] = &type->cell;
+	}
+
+	/* The entry, which starts at the window's time 0. */
+	mark = environment_entry_alloc(realm->heap, name, ENVIRONMENT_ENTRY_NAVIGATION);
+	if (mark == NULL) {
+		status = ENOMEM;
+		goto cleanup;
+	}
+	mark->timeline = timeline;
+	mark->initiator = "navigation";
+	mark->protocol = navigation->protocol;
+	mark->content_type = type;
+	mark->transfer = navigation->transfer;
+	mark->encoded = navigation->encoded;
+	mark->decoded = navigation->decoded;
+	mark->status = navigation->status;
+	mark->cached = navigation->cached;
+	for (index = 0; index < (size_t)ENVIRONMENT_RESOURCE_TIMES; index++) {
+		mark->times[index] = navigation->times[index];
+		if (!navigation->given && index != (size_t)ENVIRONMENT_TIME_SECURE_CONNECTION_START)
+			mark->times[index] = 0.1;
+	}
+	roots[2] = &mark->cell;
+
+	/* The wrapper. */
+	object = environment_entry_wrap(realm->heap, timeline->navigation_prototype, mark);
+	if (object == NULL) {
+		status = ENOMEM;
+		goto cleanup;
+	}
+	roots[3] = &object->cell;
+	entry = vm_value_cell(object);
+
+	/* The buffer takes it, and the timeline keeps the one entry. */
+	status = environment_timeline_insert(realm->heap, timeline, entry);
+	if (status != 0)
+		goto cleanup;
+	timeline->navigation_entry = entry;
+	vm_heap_barrier_value(realm->heap, &timeline->cell, entry);
+
+cleanup:
+	/* The roots go in reverse order. */
+	while (registered > 0U) {
+		registered--;
+		vm_heap_remove_root(realm->heap, &roots[registered]);
+	}
+
+	/* Failed: no entry. */
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the entry is in the buffer. */
+	return 0;
+}
+
+/* Reads one member a navigation entry adds (the getter's data: an index of environment_navigation_parts). */
+static int
+environment_navigation_part(
 	struct vm_realm *realm,
-	vm_value this_value,
+	vm_value receiver,
 	const vm_value *args,
 	unsigned count,
 	vm_value *result)
 {
-	UNUSED_PARAMETER(realm);
-	UNUSED_PARAMETER(this_value);
+	struct environment_mark *mark;
+	struct vm_function *callee;
+	int status;
+
 	UNUSED_PARAMETER(args);
 	UNUSED_PARAMETER(count);
 
-	/* Succeeded: undefined. */
+	/* Only a genuine navigation entry has the members. */
+	status = environment_mark_of(realm, receiver, &mark);
+	if (status != 0)
+		return status;
+	if (mark->kind != ENVIRONMENT_ENTRY_NAVIGATION) {
+		status = bind_throw_illegal(realm);
+		return status;
+	}
+
+	/* The member this getter was made for. */
+	callee = js_builtin_callee(realm);
+	status = environment_navigation_value(realm, mark, vm_value_as_int32(callee->data), result);
+
+	/* Succeeded: the member's value. */
+	return status;
+}
+
+/* Gives the value of a navigation entry's member, the document's moments as they are now. */
+static int
+environment_navigation_value(
+	struct vm_realm *realm,
+	const struct environment_mark *mark,
+	int part,
+	vm_value *value)
+{
+	const struct environment_navigation *navigation;
+	int status;
+
+	/* No document is unloaded for it, no redirect is counted, and it is not prerendered. */
+	navigation = &mark->timeline->navigation;
+	*value = vm_value_int32(0);
+
+	/* The members by their index. */
+	switch (part) {
+	case ENVIRONMENT_PART_DOM_INTERACTIVE:
+		*value = vm_value_number(navigation->moments[BIND_MOMENT_DOM_INTERACTIVE]);
+		break;
+	case ENVIRONMENT_PART_DOM_CONTENT_LOADED_EVENT_START:
+		*value = vm_value_number(navigation->moments[BIND_MOMENT_CONTENT_LOADED_START]);
+		break;
+	case ENVIRONMENT_PART_DOM_CONTENT_LOADED_EVENT_END:
+		*value = vm_value_number(navigation->moments[BIND_MOMENT_CONTENT_LOADED_END]);
+		break;
+	case ENVIRONMENT_PART_DOM_COMPLETE:
+		*value = vm_value_number(navigation->moments[BIND_MOMENT_DOM_COMPLETE]);
+		break;
+	case ENVIRONMENT_PART_LOAD_EVENT_START:
+		*value = vm_value_number(navigation->moments[BIND_MOMENT_LOAD_START]);
+		break;
+	case ENVIRONMENT_PART_LOAD_EVENT_END:
+		*value = vm_value_number(navigation->moments[BIND_MOMENT_LOAD_END]);
+		break;
+	case ENVIRONMENT_PART_NAVIGATION_TYPE:
+		status = bind_string(realm, navigation->type, value);
+		return status;
+	case ENVIRONMENT_PART_NOT_RESTORED_REASONS:
+	case ENVIRONMENT_PART_CONFIDENCE:
+		*value = VM_VALUE_NULL;
+		break;
+	default:
+		break;
+	}
+
+	/* Succeeded: the member's value. */
+	return 0;
+}
+
+/*
+ * Replaces the stubs of PerformanceNavigationTiming's members with the real ones, the first time a navigation
+ * entry is made, and makes toJSON the entry's own.
+ */
+static int
+environment_install_navigation_fields(
+	struct bind_window *window,
+	struct environment_timeline *timeline)
+{
+	struct vm_realm *realm;
+	struct vm_object *prototype;
+	uint32_t number;
+	int part;
+	int status;
+
+	/* The interface's prototype. */
+	realm = window->realm;
+	status = bind_surface_number("PerformanceNavigationTiming", &number);
+	if (status != 0)
+		return status;
+	status = bind_surface_prototype(window, number, &prototype);
+	if (status != 0)
+		return status;
+
+	/* Each member's getter, in place of the one that throws. */
+	for (part = 0; environment_navigation_parts[part] != NULL; part++) {
+		status = environment_part_accessor(realm, prototype, environment_navigation_parts[part], environment_navigation_part, NULL, part);
+		if (status != 0)
+			return status;
+	}
+
+	/* The serializer of the entry, or the interface's stub would hide the common one. */
+	status = bind_define_operation(realm, prototype, "toJSON", 0, environment_mark_json);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the timeline keeps the prototype for the entry it makes. */
+	timeline->navigation_prototype = prototype;
+	vm_heap_barrier(realm->heap, &timeline->cell, prototype);
+	return 0;
+}
+
+/*
+ * performance.measure(name, startOrOptions, endMark): records the time
+ * between two moments (marks, legacy timing names or times) as a measure
+ * entry, with a clone of the detail its options give.
+ */
+static int
+environment_performance_measure(
+	struct vm_realm *realm,
+	vm_value receiver,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct environment_timeline *timeline;
+	struct environment_mark *mark;
+	struct bind_window *window;
+	struct vm_object *object;
+	struct vm_string *name;
+	struct vm_cell *roots[8];
+	vm_value second;
+	vm_value third;
+	vm_value detail;
+	vm_value copy;
+	vm_value end_value;
+	vm_value start_value;
+	vm_value start_mark;
+	vm_value end_mark;
+	vm_value entry;
+	double duration;
+	double start;
+	double end;
+	size_t index;
+	unsigned registered;
+	int has_duration;
+	int given;
+	int is_object;
+	int status;
+
+	/* The receiver is checked before any argument is converted. */
 	*result = VM_VALUE_UNDEFINED;
+	status = environment_timeline_of(realm, receiver, &timeline);
+	if (status != 0)
+		return status;
+	if (count == 0U) {
+		status = vm_throw_type_error(realm, "Failed to execute 'measure' on 'Performance': 1 argument required, but only 0 present.");
+		return status;
+	}
+	window = bind_window_of((struct vm_realm *)vm_value_as_cell(timeline->owner_global->internal));
+
+	/* Every value read or converted stays rooted while later ones run script. */
+	for (index = 0; index < 8U; index++) {
+		roots[index] = NULL;
+	}
+	registered = 0U;
+	for (index = 0; index < 8U; index++) {
+		status = vm_heap_add_root(realm->heap, &roots[index]);
+		if (status != 0)
+			goto cleanup;
+		registered++;
+	}
+
+	/* The name. */
+	status = vm_to_string(realm, args[0], &name);
+	if (status != 0)
+		goto cleanup;
+	roots[0] = &name->cell;
+
+	/* The second argument is the options of a dictionary or the name of the start mark. */
+	detail = VM_VALUE_UNDEFINED;
+	end_value = VM_VALUE_UNDEFINED;
+	start_value = VM_VALUE_UNDEFINED;
+	start_mark = VM_VALUE_UNDEFINED;
+	end_mark = VM_VALUE_UNDEFINED;
+	duration = 0.0;
+	has_duration = 0;
+	second = js_argument(args, count, 1);
+	is_object = vm_value_is_object(second);
+	if (is_object) {
+		status = environment_measure_options(realm, second, &roots[1], &detail, &has_duration, &duration, &end_value, &start_value);
+		if (status != 0)
+			goto cleanup;
+	} else if (second != VM_VALUE_UNDEFINED && second != VM_VALUE_NULL) {
+		status = environment_measure_mark(realm, second, &roots[4], &start_mark);
+		if (status != 0)
+			goto cleanup;
+	}
+
+	/* The end mark's name, when given. */
+	third = js_argument(args, count, 2);
+	if (third != VM_VALUE_UNDEFINED) {
+		status = environment_measure_mark(realm, third, &roots[5], &end_mark);
+		if (status != 0)
+			goto cleanup;
+	}
+
+	/* Options that say anything take no end mark, need a start or an end, and not all of start, duration and end. */
+	given = 0;
+	if (detail != VM_VALUE_UNDEFINED || has_duration || end_value != VM_VALUE_UNDEFINED || start_value != VM_VALUE_UNDEFINED)
+		given = 1;
+	if (given && end_mark != VM_VALUE_UNDEFINED) {
+		status = vm_throw_type_error(realm, "Failed to execute 'measure' on 'Performance': If a non-empty PerformanceMeasureOptions object was passed, |end_mark| must not be passed.");
+		goto cleanup;
+	}
+	if (given && start_value == VM_VALUE_UNDEFINED && end_value == VM_VALUE_UNDEFINED) {
+		status = vm_throw_type_error(realm, "Failed to execute 'measure' on 'Performance': If a non-empty PerformanceMeasureOptions object was passed, at least one of its 'start' or 'end' properties must be present.");
+		goto cleanup;
+	}
+	if (start_value != VM_VALUE_UNDEFINED && has_duration && end_value != VM_VALUE_UNDEFINED) {
+		status = vm_throw_type_error(realm, "Failed to execute 'measure' on 'Performance': If a non-empty PerformanceMeasureOptions object was passed, it must not have all of its 'start', 'duration', and 'end' properties defined");
+		goto cleanup;
+	}
+
+	/* The end: the end mark, the end option, the start and the duration, or now. */
+	if (end_mark != VM_VALUE_UNDEFINED) {
+		status = environment_measure_time(realm, timeline, name, end_mark, &end);
+	} else if (end_value != VM_VALUE_UNDEFINED) {
+		status = environment_measure_time(realm, timeline, name, end_value, &end);
+	} else if (start_value != VM_VALUE_UNDEFINED && has_duration) {
+		status = environment_measure_time(realm, timeline, name, start_value, &end);
+		if (status == 0)
+			end += duration;
+	} else {
+		end = bind_window_current_time(window);
+	}
+	if (status != 0)
+		goto cleanup;
+
+	/* The start: the start option, the end less the duration, the start mark, or 0. */
+	start = 0.0;
+	if (start_value != VM_VALUE_UNDEFINED) {
+		status = environment_measure_time(realm, timeline, name, start_value, &start);
+	} else if (has_duration && end_value != VM_VALUE_UNDEFINED) {
+		status = environment_measure_time(realm, timeline, name, end_value, &start);
+		start -= duration;
+	} else if (start_mark != VM_VALUE_UNDEFINED) {
+		status = environment_measure_time(realm, timeline, name, start_mark, &start);
+	}
+	if (status != 0)
+		goto cleanup;
+
+	/* The entry's detail is a structured clone, null when none is given. */
+	copy = VM_VALUE_NULL;
+	if (detail != VM_VALUE_UNDEFINED) {
+		status = environment_detail_clone(realm, window, detail, &copy);
+		if (status != 0)
+			goto cleanup;
+		roots[6] = NULL;
+		if (vm_value_is_cell(copy))
+			roots[6] = vm_value_as_cell(copy);
+	}
+
+	/* The measures' own prototype, made real the first time. */
+	if (timeline->measure_prototype == NULL) {
+		status = environment_install_measure_fields(window, timeline);
+		if (status != 0)
+			goto cleanup;
+	}
+
+	/* The entry. */
+	mark = environment_entry_alloc(realm->heap, name, ENVIRONMENT_ENTRY_MEASURE);
+	if (mark == NULL) {
+		status = ENOMEM;
+		goto cleanup;
+	}
+	mark->detail = copy;
+	mark->start = start;
+	mark->duration = end - start;
+	roots[7] = &mark->cell;
+	object = environment_entry_wrap(realm->heap, timeline->measure_prototype, mark);
+	if (object == NULL) {
+		status = ENOMEM;
+		goto cleanup;
+	}
+	roots[7] = &object->cell;
+	entry = vm_value_cell(object);
+
+	/* The buffer takes it, and the observers of measures are told. */
+	status = environment_timeline_insert(realm->heap, timeline, entry);
+	if (status != 0)
+		goto cleanup;
+	status = environment_performance_queue_entry(realm->heap, timeline, entry, ENVIRONMENT_ENTRY_MEASURE);
+	if (status != 0)
+		goto cleanup;
+	*result = entry;
+
+cleanup:
+	/* The roots go in reverse order. */
+	while (registered > 0U) {
+		registered--;
+		vm_heap_remove_root(realm->heap, &roots[registered]);
+	}
+
+	/* Failed: the conversion, the clone or memory. */
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the measure is recorded. */
+	return 0;
+}
+
+/*
+ * Reads a PerformanceMeasureOptions in the order WebIDL converts it (detail,
+ * duration, end, start), keeping what it reads in roots[0] to roots[2].  end
+ * and start are a number or the name of a mark; a member that is not given
+ * stays undefined.
+ */
+static int
+environment_measure_options(
+	struct vm_realm *realm,
+	vm_value options,
+	struct vm_cell **roots,
+	vm_value *detail,
+	int *has_duration,
+	double *duration,
+	vm_value *end,
+	vm_value *start)
+{
+	static const char *const moments[2] = { "end", "start" };
+	static const char *const non_finite[2] = {
+		"Failed to execute 'measure' on 'Performance': Failed to read the 'end' property from 'PerformanceMeasureOptions': The provided double value is non-finite.",
+		"Failed to execute 'measure' on 'Performance': Failed to read the 'start' property from 'PerformanceMeasureOptions': The provided double value is non-finite."
+	};
+	vm_value value;
+	vm_value *member;
+	double number;
+	size_t index;
+	int present;
+	int is_number;
+	int status;
+
+	/* The detail, cloned later. */
+	status = bind_get_option(realm, options, "detail", &present, detail);
+	if (status != 0)
+		return status;
+	if (vm_value_is_cell(*detail))
+		roots[0] = vm_value_as_cell(*detail);
+
+	/* The duration, a finite number. */
+	status = bind_get_option(realm, options, "duration", &present, &value);
+	if (status != 0)
+		return status;
+	if (present) {
+		if (vm_value_is_cell(value))
+			roots[1] = vm_value_as_cell(value);
+		status = vm_to_number(realm, value, duration);
+		if (status != 0)
+			return status;
+		if (*duration != *duration || *duration > DBL_MAX || *duration < -DBL_MAX) {
+			status = vm_throw_type_error(realm, "Failed to execute 'measure' on 'Performance': Failed to read the 'duration' property from 'PerformanceMeasureOptions': The provided double value is non-finite.");
+			return status;
+		}
+		*has_duration = 1;
+	}
+
+	/* The end and the start: a finite number as it is, anything else the name of a mark. */
+	for (index = 0; index < 2U; index++) {
+		member = end;
+		if (index == 1U)
+			member = start;
+		status = bind_get_option(realm, options, moments[index], &present, &value);
+		if (status != 0)
+			return status;
+		if (!present)
+			continue;
+		is_number = vm_value_is_number(value);
+		if (is_number) {
+			number = vm_value_as_number(value);
+			if (number != number || number > DBL_MAX || number < -DBL_MAX) {
+				status = vm_throw_type_error(realm, non_finite[index]);
+				return status;
+			}
+			*member = value;
+			continue;
+		}
+		if (vm_value_is_cell(value))
+			roots[1U + index] = vm_value_as_cell(value);
+		status = environment_measure_mark(realm, value, &roots[1U + index], member);
+		if (status != 0)
+			return status;
+	}
+
+	/* Succeeded: the options are read. */
+	return 0;
+}
+
+/* Converts a value to the name of a mark, kept in the root. */
+static int
+environment_measure_mark(
+	struct vm_realm *realm,
+	vm_value value,
+	struct vm_cell **root,
+	vm_value *mark)
+{
+	struct vm_string *name;
+	int status;
+
+	/* The DOMString. */
+	status = vm_to_string(realm, value, &name);
+	if (status != 0)
+		return status;
+	*root = &name->cell;
+	*mark = vm_value_cell(name);
+
+	/* Succeeded: the name stands for the moment. */
+	return 0;
+}
+
+/*
+ * Gives the time a measure's end or start names: a time as it is (never
+ * negative), a legacy timing name's moment, or the latest start of the
+ * buffered marks of the name.
+ */
+static int
+environment_measure_time(
+	struct vm_realm *realm,
+	const struct environment_timeline *timeline,
+	const struct vm_string *measure,
+	vm_value value,
+	double *time)
+{
+	const struct environment_mark *mark;
+	const struct vm_object *object;
+	const struct vm_string *name;
+	const vm_value *entries;
+	double number;
+	size_t index;
+	int is_number;
+	int equal;
+	int status;
+
+	/* A time. */
+	is_number = vm_value_is_number(value);
+	if (is_number) {
+		number = vm_value_as_number(value);
+		if (number < 0.0) {
+			status = environment_measure_throw(realm, NULL, "'", measure, "' cannot have a negative time stamp.");
+			return status;
+		}
+		*time = number;
+		return 0;
+	}
+
+	/* A legacy timing name. */
+	name = (const struct vm_string *)vm_value_as_cell(value);
+	for (index = 0; environment_timing_names[index] != NULL; index++) {
+		equal = vm_string_equal_ascii(name, environment_timing_names[index]);
+		if (equal) {
+			status = environment_measure_legacy(realm, timeline, index, time);
+			return status;
+		}
+	}
+
+	/* The mark of the name that starts last (the buffer is in the order of the starts). */
+	entries = timeline->entries.items;
+	for (index = timeline->entries.count; index > 0U; index--) {
+		object = (const struct vm_object *)vm_value_as_cell(entries[index - 1U]);
+		mark = (const struct environment_mark *)vm_value_as_cell(object->internal);
+		if (mark->kind != ENVIRONMENT_ENTRY_MARK)
+			continue;
+		equal = vm_string_equal(name, mark->name);
+		if (equal) {
+			*time = mark->start;
+			return 0;
+		}
+	}
+
+	/* Failed: no mark of that name. */
+	status = environment_measure_throw(realm, "SyntaxError", "The mark '", name, "' does not exist.");
+	return status;
+}
+
+/* Gives the time of a legacy timing name (index of environment_timing_names) as performance.timing would tell it. */
+static int
+environment_measure_legacy(
+	struct vm_realm *realm,
+	const struct environment_timeline *timeline,
+	size_t index,
+	double *time)
+{
+	const struct environment_timing_source *source;
+	const struct environment_navigation *navigation;
+	const struct bind_window *window;
+	struct wb_buffer message;
+	double moment;
+	int status;
+	int error;
+
+	/* navigationStart is time 0. */
+	if (index == 0U) {
+		*time = 0.0;
+		return 0;
+	}
+
+	/* The moment kept for the name, as a fetch no one told of has it when none did. */
+	source = &environment_timing_sources[index];
+	navigation = &timeline->navigation;
+	moment = 0.0;
+	if (source->moment >= 0)
+		moment = navigation->moments[source->moment];
+	if (source->time >= 0) {
+		moment = navigation->times[source->time];
+		if (!navigation->given) {
+			moment = 0.1;
+			if (source->time == ENVIRONMENT_TIME_SECURE_CONNECTION_START)
+				moment = 0.0;
+		}
+	}
+
+	/* A moment that has not come cannot be measured from. */
+	if (moment == 0.0) {
+		wb_buffer_init(&message);
+		error = wb_buffer_printf(&message, "Failed to execute 'measure' on 'Performance': '%s' is empty: either the event hasn't happened yet, or it would provide cross-origin timing information.",
+		    environment_timing_names[index]);
+		if (error != 0) {
+			wb_buffer_release(&message);
+			return error;
+		}
+		status = bind_throw_dom(realm, "InvalidAccessError", wb_buffer_string(&message));
+		wb_buffer_release(&message);
+		return status;
+	}
+
+	/* The whole milliseconds from the origin's, as the legacy record counts. */
+	window = bind_window_of((struct vm_realm *)vm_value_as_cell(timeline->owner_global->internal));
+	*time = floor(window->time_origin + moment) - floor(window->time_origin);
+
+	/* Succeeded: the moment's time. */
+	return 0;
+}
+
+/* Throws measure's exception (a DOMException of the name, NULL for a TypeError) naming a mark or measure between two texts. */
+static int
+environment_measure_throw(
+	struct vm_realm *realm,
+	const char *exception,
+	const char *before,
+	const struct vm_string *name,
+	const char *after)
+{
+	struct wb_buffer message;
+	int status;
+	int error;
+
+	/* The message. */
+	wb_buffer_init(&message);
+	error = wb_buffer_append_string(&message, "Failed to execute 'measure' on 'Performance': ");
+	if (error == 0)
+		error = wb_buffer_append_string(&message, before);
+	if (error == 0)
+		error = vm_string_to_utf8(name, &message);
+	if (error == 0)
+		error = wb_buffer_append_string(&message, after);
+	if (error != 0) {
+		wb_buffer_release(&message);
+		return error;
+	}
+
+	/* The exception of its kind. */
+	if (exception == NULL)
+		status = vm_throw_type_error(realm, wb_buffer_string(&message));
+	else
+		status = bind_throw_dom(realm, exception, wb_buffer_string(&message));
+	wb_buffer_release(&message);
+
+	/* The throw's status. */
+	return status;
+}
+
+/*
+ * Copies the detail of a mark or measure with the window's own
+ * structuredClone, whatever the page put in its place; a primitive other than
+ * a symbol is its own copy.
+ */
+static int
+environment_detail_clone(
+	struct vm_realm *realm,
+	const struct bind_window *window,
+	vm_value detail,
+	vm_value *result)
+{
+	struct vm_cell *cell;
+	int is_object;
+	int is_cell;
+	int status;
+
+	/* A primitive is its own clone; a symbol has none. */
+	*result = detail;
+	is_object = vm_value_is_object(detail);
+	if (!is_object) {
+		is_cell = vm_value_is_cell(detail);
+		if (!is_cell)
+			return 0;
+		cell = vm_value_as_cell(detail);
+		if (cell->type != &vm_symbol_type)
+			return 0;
+		status = bind_throw_dom(realm, "DataCloneError", "Symbol detail cannot be cloned");
+		return status;
+	}
+
+	/* An object is cloned by the window's structuredClone. */
+	if (window->structured_clone == NULL) {
+		status = bind_throw_dom(realm, "DataCloneError", "The detail cannot be cloned");
+		return status;
+	}
+	status = vm_call(realm, vm_value_cell(window->structured_clone), VM_VALUE_UNDEFINED, &detail, 1U, result);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the clone. */
+	return 0;
+}
+
+/*
+ * Replaces the stub of PerformanceMeasure's detail with the real getter, the
+ * first time a measure is made.
+ */
+static int
+environment_install_measure_fields(
+	struct bind_window *window,
+	struct environment_timeline *timeline)
+{
+	struct vm_realm *realm;
+	struct vm_object *prototype;
+	uint32_t number;
+	int status;
+
+	/* The interface's prototype. */
+	realm = window->realm;
+	status = bind_surface_number("PerformanceMeasure", &number);
+	if (status != 0)
+		return status;
+	status = bind_surface_prototype(window, number, &prototype);
+	if (status != 0)
+		return status;
+
+	/* The detail's getter, in place of the one that throws. */
+	status = environment_part_accessor(realm, prototype, "detail", environment_mark_part, NULL, 5);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the timeline keeps the prototype for the measures it makes. */
+	timeline->measure_prototype = prototype;
+	vm_heap_barrier(realm->heap, &timeline->cell, prototype);
 	return 0;
 }
 
@@ -8079,7 +9343,7 @@ environment_performance_entry_types(
 	int is_object;
 	int is_cell;
 	int done;
-	int equal;
+	int kind;
 	int status;
 
 	/* WebIDL sequences require an object, even though primitive JS strings are iterable. */
@@ -8134,12 +9398,9 @@ environment_performance_entry_types(
 		}
 
 		/* Unsupported types are filtered without being advertised or silently manufactured. */
-		equal = vm_string_equal_ascii(name, "mark");
-		if (equal)
-			*types |= 1 << ENVIRONMENT_ENTRY_MARK;
-		equal = vm_string_equal_ascii(name, "resource");
-		if (equal)
-			*types |= 1 << ENVIRONMENT_ENTRY_RESOURCE;
+		kind = environment_entry_kind(name);
+		if (kind >= 0)
+			*types |= 1 << kind;
 	}
 
 	/* Every iterator element and side effect completed successfully. */
@@ -8191,6 +9452,7 @@ environment_performance_observe(
 	int added;
 	int supported;
 	int mode;
+	int kind;
 	int status;
 
 	/* Receiver validation precedes any user option getters. */
@@ -8265,10 +9527,9 @@ environment_performance_observe(
 			goto cleanup;
 
 		/* No later user conversion borrows the returned string. */
-		if (vm_string_equal_ascii(type, "mark"))
-			added = 1 << ENVIRONMENT_ENTRY_MARK;
-		if (vm_string_equal_ascii(type, "resource"))
-			added = 1 << ENVIRONMENT_ENTRY_RESOURCE;
+		kind = environment_entry_kind(type);
+		if (kind >= 0)
+			added = 1 << kind;
 	}
 
 	/* One registration cannot combine the multiple and single-type forms. */
@@ -8328,6 +9589,13 @@ environment_performance_observe(
 
 	/* Fixed-target and Chrome compatibility ignores buffered with entryTypes for every caller. */
 	if (mode == 2 && buffered) {
+		/* A buffered navigation entry is made now if nothing asked for it before. */
+		if ((added & (1 << ENVIRONMENT_ENTRY_NAVIGATION)) != 0) {
+			status = environment_navigation_ensure(timeline);
+			if (status != 0)
+				goto cleanup;
+		}
+
 		entries = timeline->entries.items;
 		for (position = 0; position < timeline->entries.count; position++) {
 			object = (struct vm_object *)vm_value_as_cell(entries[position]);
@@ -8959,6 +10227,7 @@ environment_install_performance_observer(
 	vm_value value;
 	unsigned index;
 	unsigned registered;
+	unsigned types;
 	int found;
 	int done;
 	int status;
@@ -9005,24 +10274,18 @@ environment_install_performance_observer(
 		goto cleanup;
 	}
 
-	/* Array ownership precedes allocating its sole supported-type string. */
+	/* Array ownership precedes allocating its supported-type strings. */
 	roots[0] = &array->cell;
-	status = bind_string(realm, "mark", &value);
-	if (status != 0)
-		goto cleanup;
+	for (types = 0U; environment_supported_entry_types[types] != NULL; types++) {
+		status = bind_string(realm, environment_supported_entry_types[types], &value);
+		if (status != 0)
+			goto cleanup;
 
-	/* Define an immutable enumerable own index without invoking inherited setters. */
-	status = vm_object_define(realm->heap, array, vm_value_int32(0), value, VM_PROPERTY_ENUMERABLE);
-	if (status != 0)
-		goto cleanup;
-
-	/* The second supported type follows the first. */
-	status = bind_string(realm, "resource", &value);
-	if (status != 0)
-		goto cleanup;
-	status = vm_object_define(realm->heap, array, vm_value_int32(1), value, VM_PROPERTY_ENUMERABLE);
-	if (status != 0)
-		goto cleanup;
+		/* Define an immutable enumerable own index without invoking inherited setters. */
+		status = vm_object_define(realm->heap, array, vm_value_int32((int32_t)types), value, VM_PROPERTY_ENUMERABLE);
+		if (status != 0)
+			goto cleanup;
+	}
 
 	/* FrozenArray length is also immutable and nonconfigurable. */
 	key = vm_key_from_ascii(realm->heap, "length");
@@ -9031,8 +10294,8 @@ environment_install_performance_observer(
 		goto cleanup;
 	}
 
-	/* Preserve the actual two-element array while making its native length readonly. */
-	status = vm_object_define(realm->heap, array, key, vm_value_int32(2), 0U);
+	/* Preserve the actual array while making its native length readonly. */
+	status = vm_object_define(realm->heap, array, key, vm_value_int32((int32_t)types), 0U);
 	if (status != 0)
 		goto cleanup;
 

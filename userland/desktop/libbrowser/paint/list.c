@@ -6436,9 +6436,9 @@ list_control_native(
 }
 
 /*
- * Draws a checkbox or a radio button in its border box: a white square
- * with a gray frame, filled with blue and marked in white when it is
- * checked, as Chromium's look.
+ * Draws a checkbox or a radio button in the middle of its border box, as
+ * large as the shorter side: a white square with a gray frame, filled with
+ * blue and marked in white when it is checked, as Chromium's look.
  */
 static void
 list_check(
@@ -6450,7 +6450,10 @@ list_check(
 	const struct list_control_colors *colors;
 	const struct dom_element *element;
 	layout_unit pixel;
+	layout_unit side;
 	layout_unit mark;
+	layout_unit x;
+	layout_unit y;
 	int checked;
 
 	/* The colors of the control's color scheme. */
@@ -6463,19 +6466,24 @@ list_check(
 		checked = dom_control_checked(element);
 	}
 
+	/* The square, however the box was stretched. */
+	side = width < height ? width : height;
+	x = box->x + (width - side) / 2;
+	y = box->y + (height - side) / 2;
+
 	/* The frame and the inside: gray around white, or blue all over when checked. */
 	pixel = LAYOUT_UNIT;
 	if (checked) {
-		list_rect(walk, box->x, box->y, width, height, colors->checked);
+		list_rect(walk, x, y, side, side, colors->checked);
 	} else {
-		list_rect(walk, box->x, box->y, width, height, colors->frame);
-		list_rect(walk, box->x + pixel, box->y + pixel, width - 2 * pixel, height - 2 * pixel, colors->field);
+		list_rect(walk, x, y, side, side, colors->frame);
+		list_rect(walk, x + pixel, y + pixel, side - 2 * pixel, side - 2 * pixel, colors->field);
 	}
 
 	/* A checked control's white mark in its middle, a third of its size. */
 	if (checked) {
-		mark = width / 3;
-		list_rect(walk, box->x + (width - mark) / 2, box->y + (height - mark) / 2, mark, mark, colors->mark);
+		mark = side / 3;
+		list_rect(walk, x + (side - mark) / 2, y + (side - mark) / 2, mark, mark, colors->mark);
 	}
 }
 

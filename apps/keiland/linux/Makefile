@@ -51,7 +51,6 @@ KEILAND_LINUX_BUILD ?= build/keiland-linux
 KEILAND_PREFIX ?= /opt/keiland
 DESTDIR ?=
 KEILAND_LINUX_OPT ?= -O2 -g
-KEILAND_LINUX_PYTHON ?= /usr/bin/python3
 # The Debian multiarch name of the host (clang has no -print-multiarch on Debian 19).
 KEILAND_LINUX_MULTIARCH ?= $(shell gcc -print-multiarch 2>/dev/null || dpkg-architecture -qDEB_HOST_MULTIARCH 2>/dev/null)
 KEILAND_LINUX_EXTRA_CPPFLAGS ?=
@@ -111,12 +110,14 @@ $(KEILAND_LINUX_BUILD)/bin/keiland-desktop: userland/desktop/wayland/keiland-des
 KEILAND_LINUX_ALL += $(KEILAND_LINUX_BUILD)/bin/keiland-desktop
 KEILAND_LINUX_INSTALL += bin/keiland-desktop
 
-# Bundled gradients are generated outside git (PNG); the default picture is the generated Dawn; the tree's Birch-Lake.png is in the catalogue.
+# The bundled gradients are PNGs of the tree (userland/desktop/wallpapers/generate.py draws them, on a host); the
+# default picture is Dawn, and Birch-Lake.png is in the catalogue.
 KEILAND_LINUX_WALLPAPER_NAMES := Aurora Dawn Lagoon Meadow Tokyo Twilight
 KEILAND_LINUX_WALLPAPERS := $(addprefix $(KEILAND_LINUX_BUILD)/share/keiland/wallpapers/,$(addsuffix .png,$(KEILAND_LINUX_WALLPAPER_NAMES)))
-$(KEILAND_LINUX_WALLPAPERS) &: userland/desktop/wallpapers/generate.py userland/desktop/wallpapers/Tokyo-skyline.png
-	$(KEILAND_LINUX_PYTHON) $< $(KEILAND_LINUX_BUILD)/share/keiland/wallpapers
-KEILAND_LINUX_WALLPAPER ?= $(KEILAND_LINUX_BUILD)/share/keiland/wallpapers/Dawn.png
+$(KEILAND_LINUX_WALLPAPERS): $(KEILAND_LINUX_BUILD)/share/keiland/wallpapers/%.png: userland/desktop/wallpapers/%.png
+	@mkdir -p $(dir $@)
+	cp $< $@
+KEILAND_LINUX_WALLPAPER ?= userland/desktop/wallpapers/Dawn.png
 $(eval $(call KEILAND_LINUX_DATA,share/keiland/wallpaper.png,$(KEILAND_LINUX_WALLPAPER)))
 $(eval $(call KEILAND_LINUX_DATA,share/keiland/wallpapers/Birch-Lake.png,userland/desktop/wallpapers/Birch-Lake.png))
 # The compositor's own landscape is offered in the catalogue too.

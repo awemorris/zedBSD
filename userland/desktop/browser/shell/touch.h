@@ -237,7 +237,9 @@ struct shell_touch_finger {
  *
  * token is the page the scroll belongs to (another page is taken over as a
  * scroll set elsewhere), largest how far it scrolls and height the view's
- * (bounds_* as the scroller last got them).  scroll is where the fingers
+ * (bounds_* as the scroller last got them).  origin is the scroll the
+ * scroller counts from (0, until the page moves its scroll with the
+ * content while the scroller owns it, shell_touch_held).  scroll is where the fingers
  * last put the page (pixels, within the document) and overscroll how far
  * past an end they stretch it (pixels, positive down: the content moved
  * down past the top); changed says the main loop has not taken them.
@@ -268,6 +270,8 @@ struct shell_touch {
 	double height;
 	double bounds_largest;
 	double bounds_height;
+	double bounds_origin;
+	double origin;
 
 	/* What the fingers set, not yet taken. */
 	double scroll;
@@ -422,6 +426,7 @@ struct shell_touch {
 /* The touch screen (touch.c). */
 int shell_touch_open(struct shell_touch *touch);
 void shell_touch_close(struct shell_touch *touch);
+void shell_touch_held(struct shell_touch *touch, unsigned long token, double shift);
 void shell_touch_layout(struct shell_touch *touch, unsigned long token, double scroll, double largest, double height, int pending);
 void shell_touch_event(struct shell_touch *touch, const struct shell_touch_event *event);
 int shell_touch_tick(struct shell_touch *touch, uint64_t now);

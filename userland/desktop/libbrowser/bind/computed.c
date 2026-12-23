@@ -445,7 +445,7 @@ static int computed_align(int value, int flex, struct wb_units *out);
 static void computed_pseudo_display(struct css_style *style, int pseudo);
 static void computed_blockify(struct bind_window *window, struct dom_element *element, struct css_style *style, int pseudo);
 static int computed_cascaded_style(struct bind_window *window, struct dom_element *element, struct css_style *style);
-static int computed_shown(struct bind_window *window, struct dom_node *node, int opacity, int visibility, struct css_style *style, int *shown);
+static int computed_shown(struct bind_window *window, struct dom_node *node, int opacity, int visibility, int automatic, struct css_style *style, int *shown);
 static int computed_length(const struct css_length *length, struct wb_units *out);
 static int computed_pixels(double value, struct wb_units *out);
 static int computed_number(double value, struct wb_units *out);
@@ -1265,7 +1265,8 @@ bind_computed_value(
 
 /*
  * Tells whether an element has a box that no ancestor in the flat tree skips the content of, and whether it is neither
- * transparent, itself or by an ancestor (opacity nonzero), nor hidden (visibility nonzero).  style is room for one.
+ * transparent, itself or by an ancestor (opacity nonzero), nor hidden (visibility nonzero).  The content an ancestor
+ * with content-visibility auto skips now counts as skipped only when asked for (automatic nonzero).  style is room for one.
  */
 static int
 computed_shown(
@@ -1273,12 +1274,14 @@ computed_shown(
 	struct dom_node *node,
 	int opacity,
 	int visibility,
+	int automatic,
 	struct css_style *style,
 	int *shown)
 {
 	struct dom_element *current;
 	struct dom_node *child;
 	struct dom_node *summary;
+	int kind;
 	int error;
 
 	/* The element, then each ancestor (child is the node the walk came from). */
@@ -1300,9 +1303,10 @@ computed_shown(
 		/* An ancestor whose box takes no boxes of its children's, or whose content content-visibility skips. */
 		if (layout_element_restyle_childless(current, style->display == CSS_DISPLAY_CONTENTS))
 			return 0;
-		if (style->content_visibility != 0) {
+		if (style->content_visibility == 2 || (automatic && style->content_visibility == 1)) {
 			computed_blockify(window, current, style, 0);
-			if (layout_skips_content(style->display == CSS_DISPLAY_INLINE ? LAYOUT_INLINE : LAYOUT_BLOCK, style, 0))
+			kind = style->display == CSS_DISPLAY_INLINE ? LAYOUT_INLINE : LAYOUT_BLOCK;
+			if (layout_skips_content(current, kind, style, 0))
 				return 0;
 		}
 
@@ -1340,7 +1344,7 @@ bind_check_visibility(
 	int shown;
 	int error;
 
-	/* The element and the options; no content is skipped by content-visibility: auto, so contentVisibilityAuto is only read. */
+	/* The element and the options. */
 	node = bind_node_of(this_value);
 	if (node == NULL || node->type != DOM_ELEMENT)
 		return bind_throw_illegal(realm);
@@ -1358,7 +1362,7 @@ bind_check_visibility(
 	style = malloc(sizeof(*style));
 	if (style == NULL)
 		return ENOMEM;
-	error = computed_shown(node->document->view != NULL ? node->document->view : bind_window_of(realm), node, options[0] || options[3], options[1] || options[4], style, &shown);
+	error = computed_shown(node->document->view != NULL ? node->document->view : bind_window_of(realm), node, options[0] || options[3], options[1] || options[4], options[2], style, &shown);
 	free(style);
 	if (error != 0)
 		return error;
@@ -5160,8 +5164,8 @@ computed_write_offset(
 
 /*
  * Writes font-family: each family as the style names it, a name with a
- * character other than a letter, a digit or a hyphen in double quotes,
- * separated by ", ".
+ * character other than a letter, a digit or a hyphen, or that would read as
+ * a generic family, in double quotes, separated by ", ".
  */
 static int
 computed_write_font_family(
@@ -5186,6 +5190,8 @@ computed_write_font_family(
 
 		/* The name, in quotes when it needs them. */
 		quoted = computed_needs_quotes(family);
+		if (((style->family_generics >> index) & 1U) == 0 && css_family_generic(family) != NULL)
+			quoted = 1;
 		if (quoted) {
 			error = computed_write_url_quoted(family, out);
 		} else {

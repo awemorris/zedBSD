@@ -15,6 +15,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <string.h>
 
 #include "lib/zc.h"
@@ -199,7 +200,7 @@ const struct zc_target zc_target_x86_64 = {
 	ZC_EM_X86_64, 0, 4096, 0x400000, "/lib/ld.so",
 	zc_x86_64_runtime,
 	ZC_ELFCLASS64, 0, 0, ZC_CT_LONG, 0, ZC_FEAT_GENERAL_REGS_ONLY | ZC_FEAT_LONG_DOUBLE_64,
-	1
+	1, 1
 };
 
 /*
@@ -215,7 +216,7 @@ const struct zc_target zc_target_x86_64_ld64 = {
 	ZC_EM_X86_64, 0, 4096, 0x400000, "/lib/ld.so",
 	zc_x86_64_runtime,
 	ZC_ELFCLASS64, 0, 0, ZC_CT_LONG, 0, ZC_FEAT_GENERAL_REGS_ONLY | ZC_FEAT_LONG_DOUBLE_64,
-	1
+	1, 1
 };
 
 /*
@@ -232,7 +233,7 @@ const struct zc_target zc_target_arm64 = {
 	ZC_EM_AARCH64, 0, 4096, 0x400000, "/lib/ld.so",
 	zc_binary128_runtime,
 	ZC_ELFCLASS64, 0, 0, ZC_CT_LONG, 0, ZC_FEAT_GENERAL_REGS_ONLY,
-	1
+	1, 1
 };
 
 /*
@@ -249,7 +250,7 @@ const struct zc_target zc_target_riscv64 = {
 	ZC_EM_RISCV, ZC_EF_RISCV_FLOAT_ABI_DOUBLE, 4096, 0x400000, "/lib/ld.so",
 	zc_binary128_runtime,
 	ZC_ELFCLASS64, 0, 0, ZC_CT_LONG, 0, 0,
-	1
+	1, 1
 };
 
 /*
@@ -270,7 +271,7 @@ const struct zc_target zc_target_i386 = {
 	zc_soft32_runtime,
 	ZC_ELFCLASS32, 0, 1, ZC_CT_INT, 0,
 	ZC_FEAT_SOFT_FLOAT | ZC_FEAT_X86_486 | ZC_FEAT_X86_586 | ZC_FEAT_X86_686 | ZC_FEAT_GENERAL_REGS_ONLY,
-	1
+	1, 0
 };
 
 /*
@@ -290,7 +291,7 @@ const struct zc_target zc_target_ppc32 = {
 	ZC_EM_PPC, 0, 4096, 0x40400000, "/lib/ld.so",
 	zc_ppc32_runtime,
 	ZC_ELFCLASS32, 1, 0, ZC_CT_INT, 0, 0,
-	1
+	1, 0
 };
 
 /*
@@ -311,7 +312,7 @@ const struct zc_target zc_target_ppc64 = {
 	ZC_EM_PPC64, ZC_EF_PPC64_ABI_V2, 4096, ((uint64_t)0x1UL << 32) | 0x00400000UL, "/lib/ld.so",
 	zc_ppc64_runtime,
 	ZC_ELFCLASS64, 1, 0, ZC_CT_LONG, 0, ZC_FEAT_PPC_FSQRT,
-	1
+	1, 0
 };
 
 /*
@@ -335,7 +336,7 @@ const struct zc_target zc_target_m68k = {
 	zc_soft32_runtime,
 	ZC_ELFCLASS32, 1, 0, ZC_CT_INT, ZC_FEAT_M68K_881,
 	ZC_FEAT_SOFT_FLOAT | ZC_FEAT_M68K_040 | ZC_FEAT_M68K_881,
-	0
+	0, 0
 };
 
 /*
@@ -417,6 +418,61 @@ zc_target_default(void)
 #else
 	return NULL;
 #endif
+}
+
+/*
+ * Returns the CPU of target in the spelling of a triple.
+ */
+const char *
+zc_target_triple_cpu(
+	const struct zc_target *target)
+{
+	const char *cpu;
+
+	/* The toolchains spell some CPUs otherwise than the targets are named. */
+	cpu = target->name;
+	if (target->arch == ZC_ARCH_ARM64)
+		cpu = "aarch64";
+	if (target->arch == ZC_ARCH_PPC32)
+		cpu = "powerpc";
+	if (target->arch == ZC_ARCH_PPC64)
+		cpu = "powerpc64";
+
+	/* Succeeded: the name is a string that lives as long as the program. */
+	return cpu;
+}
+
+/*
+ * Writes what --version prints: the name and the version, then the target triple when there is a target.
+ */
+void
+zc_print_identity(
+	FILE *stream,
+	const char *program,
+	const struct zc_target *target)
+{
+	/* The name and the version, known on every CPU. */
+	fprintf(stream, "zedBSD %s %s\n", program, ZC_VERSION);
+
+	/* Every target makes code for the one operating system. */
+	if (target != NULL)
+		fprintf(stream, "Target: %s-unknown-zedbsd\n", zc_target_triple_cpu(target));
+}
+
+/*
+ * Writes the line -v prints.
+ */
+void
+zc_print_version_line(
+	FILE *stream,
+	const char *program,
+	const struct zc_target *target)
+{
+	/* One line, so that it can come before the messages of the run. */
+	fprintf(stream, "zedBSD %s %s", program, ZC_VERSION);
+	if (target != NULL)
+		fprintf(stream, " (target %s)", target->name);
+	fputc('\n', stream);
 }
 
 /*

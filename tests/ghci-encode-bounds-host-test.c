@@ -15,8 +15,7 @@
  * 32-bit addresses it records.  An encoder that cannot carry a value
  * writes nothing (0 dwords) instead of a cut-down packet.
  *
- * cc -std=c11 -Wall -Wextra -Werror -Iinclude -Isrc tests/ghci-encode-bounds-host-test.c \
- *    src/drivers/gpu/ghci/cmd.c src/drivers/gpu/ghci/range.c -o <out> && <out>
+ * Build and run it with tests/ghci-encode-bounds-host-test.sh.
  */
 
 #include <stdint.h>

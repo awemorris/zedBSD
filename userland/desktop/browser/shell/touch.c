@@ -41,6 +41,7 @@ static void touch_pad(struct shell_touch *touch, const struct shell_touch_event 
 static void touch_pad_stop(struct shell_touch *touch, const struct shell_touch_event *event, uint64_t time);
 static void touch_pad_answered(struct shell_touch *touch);
 static void touch_bounds(struct shell_touch *touch);
+static void touch_own_page(struct shell_touch *touch);
 static void touch_press(struct shell_touch *touch, uint64_t now);
 static void touch_place(struct shell_touch *touch, double x, double y);
 static void touch_ask(struct shell_touch *touch, int pad, float x, float y, double dx, double dy, uint64_t now);
@@ -204,7 +205,7 @@ shell_touch_layout(
 	}
 
 	/* The scroller is there from now on. */
-	kl_scroller_set_position(touch->scroller, 0.0, scroll);
+	touch_own_page(touch);
 
 	/* A glide stops. */
 	if (touch->moving && !touch->pressed) {
@@ -216,6 +217,31 @@ shell_touch_layout(
 	/* A finger down drags on from it, pressed again at the next tick's time. */
 	if (touch->pressed)
 		touch->repress = 1;
+}
+
+/*
+ * Takes how far the page (token) moved its own scroll since the last round
+ * to keep the content it shows in its place (pixels): what the fingers and
+ * a glide do goes on from there, as they do not see it move.
+ */
+void
+shell_touch_held(
+	struct shell_touch *touch,
+	unsigned long token,
+	double shift)
+{
+	/* Another page is taken over whole. */
+	if (token != touch->token)
+		return;
+
+	/* The page's scroll, and the one a scroll moved for the time being goes back to. */
+	touch->scroll += shift;
+	if (touch->guessed)
+		touch->guess_scroll += shift;
+
+	/* The scroller counts from as much further down, unless it is an inner scroller's now. */
+	if (!touch->inner_bounds)
+		touch->origin += shift;
 }
 
 /*
@@ -629,13 +655,26 @@ touch_bounds(
 
 	/* Unchanged bounds leave the scroller alone. */
 	if (touch->largest == touch->bounds_largest &&
+	    touch->origin == touch->bounds_origin &&
 	    height == touch->bounds_height)
 		return;
 
 	/* The new bounds; only down scrolls. */
-	(void)kl_scroller_set_bounds(touch->scroller, 0.0, 0.0, 0.0, touch->largest, 1.0, height);
+	(void)kl_scroller_set_bounds(touch->scroller, 0.0, 0.0, -touch->origin, touch->largest - touch->origin, 1.0, height);
 	touch->bounds_largest = touch->largest;
+	touch->bounds_origin = touch->origin;
 	touch->bounds_height = height;
+}
+
+/* Puts the scroller, at rest, where the page is, counting from the top of the document again. */
+static void
+touch_own_page(
+	struct shell_touch *touch)
+{
+	/* The page's range from its top, then its place in it. */
+	touch->origin = 0.0;
+	touch_bounds(touch);
+	kl_scroller_set_position(touch->scroller, 0.0, touch->scroll);
 }
 
 /*
@@ -657,7 +696,7 @@ touch_press(
 	if (!touch->moving && touch->inner_bounds)
 		kl_scroller_set_position(touch->scroller, touch->inner_x, touch->inner_y);
 	else if (!touch->moving)
-		kl_scroller_set_position(touch->scroller, 0.0, touch->scroll);
+		touch_own_page(touch);
 
 	/* The press; the first press on a glide catches it. */
 	caught = kl_scroller_press(touch->scroller, now);
@@ -715,7 +754,8 @@ touch_place(
 		return;
 	}
 
-	/* The scroll within the document. */
+	/* The scroll within the document, from where the scroller counts. */
+	y += touch->origin;
 	scroll = y;
 	if (scroll < 0.0)
 		scroll = 0.0;
@@ -1303,7 +1343,7 @@ touch_pad(
 	holding = kl_scroller_axis_holding(touch->scroller);
 	if (!holding && !touch->moving && touch->pad_down && (touch->target == SHELL_TOUCH_TARGET_PAGE || touch->guessed)) {
 		/* A scroll taken over under the fingers: the same gesture drags on from it, with nothing asked. */
-		kl_scroller_set_position(touch->scroller, 0.0, touch->scroll);
+		touch_own_page(touch);
 	} else if (!holding && !touch->moving) {
 		if (!touch->pad_waiting) {
 			touch_ask(touch, 1, 0.0f, 0.0f, (double)event->x, (double)event->y, event->arrival);
@@ -1348,7 +1388,7 @@ touch_pad_answered(
 	if (touch->inner_bounds)
 		kl_scroller_set_position(touch->scroller, touch->inner_x, touch->inner_y);
 	else
-		kl_scroller_set_position(touch->scroller, 0.0, touch->scroll);
+		touch_own_page(touch);
 }
 
 /* The touch pad's fingers lift: the page flies on at their velocity, as libkeiland's scroller throws it (ws090-p019). */
@@ -1785,8 +1825,7 @@ touch_use_target(
 	if (touch->inner_bounds) {
 		touch->inner_bounds = 0;
 		touch->bounds_largest = -1.0;
-		touch_bounds(touch);
-		kl_scroller_set_position(touch->scroller, 0.0, touch->scroll);
+		touch_own_page(touch);
 	}
 }
 
@@ -2183,7 +2222,7 @@ touch_wheel_take_back(
 	touch->scroll = scroll;
 	touch->overscroll = 0.0;
 	touch->changed = 1;
-	kl_scroller_set_position(touch->scroller, 0.0, scroll);
+	touch_own_page(touch);
 	printf("ZBROWSER TOUCH wheel back=%.0f scroll=%.0f\n", touch->wheel_moved, scroll);
 	fflush(stdout);
 
@@ -2228,7 +2267,7 @@ touch_wheel_flush(
 		touch->scroll = scroll;
 		touch->overscroll = 0.0;
 		touch->changed = 1;
-		kl_scroller_set_position(touch->scroller, 0.0, scroll);
+		touch_own_page(touch);
 
 		/* The page is told of the turns afterwards (once the view's answer is in). */
 		if (touch_wheel_open(touch)) {

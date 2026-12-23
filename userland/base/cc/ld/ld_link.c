@@ -188,6 +188,13 @@ lk_options_parse_word(
 		return 0;
 	}
 
+	/* The version line, which the caller writes. */
+	if (strcmp(word, "-v") == 0) {
+		options->verbose = 1;
+		*index = position + 1;
+		return 0;
+	}
+
 	/* Identical functions are never merged, so every mode of the choice is accepted and ignored. */
 	if (strcmp(word, "--icf=none") == 0 || strcmp(word, "--icf=safe") == 0 || strcmp(word, "--icf=all") == 0) {
 		*index = position + 1;

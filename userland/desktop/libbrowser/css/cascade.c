@@ -128,6 +128,16 @@ struct cascade_dir_memo {
 #define CASCADE_NAME_VISITS		8192U
 
 /*
+ * What the marking of the forms and fieldsets for :valid and :invalid carries along (cascade_validity_mark): the engine, the
+ * bits they are marked with, and whether the :has() they reach are more than the budget has (every style is computed again).
+ */
+struct cascade_validity_pass {
+	struct css_engine *engine;
+	unsigned bits;
+	int all;
+};
+
+/*
  * The keys of the subjects that a change of a class or an id reaches below the element, or after it (cascade_name_scope), and
  * which of them a sheet whose selectors reach the shadow trees gave (deep, and how many): only those are looked for there.
  */
@@ -731,6 +741,9 @@ struct css_engine {
 	int compute_contained;
 	int (*visited_lookup)(void *, struct dom_element *);
 	void *visited_context;
+	/* Who judges the validity of a control that the DOM alone cannot (css_engine_set_control_check; NULL: nobody). */
+	int (*control_check)(void *, struct dom_element *, unsigned *);
+	void *control_context;
 	/* The log of the styles given and committed (css_engine_style_log_begin): its level (0: none), how many entries and their hash. */
 	int log_level;
 	uint64_t log_entries;
@@ -1102,6 +1115,16 @@ static unsigned cascade_change_scope(struct css_engine *engine, struct dom_eleme
 static void cascade_form_mark(struct dom_element *element, int kind, const struct vm_string *attribute, struct dom_node *child, const struct vm_string *old_value);
 static void cascade_form_peers(struct dom_node *root, const struct dom_element *form, int any_form, const struct vm_string *name);
 static struct dom_node *cascade_form_next(struct dom_node *node, struct dom_node *root);
+static void cascade_validity_mark(struct cascade_validity_pass *pass, struct dom_element *element, int kind, const struct vm_string *attribute, struct dom_node *child, const struct vm_string *old_value);
+static void cascade_validity_restyle(struct cascade_validity_pass *pass, struct dom_element *element);
+static void cascade_validity_owners(struct cascade_validity_pass *pass, struct dom_element *element);
+static void cascade_validity_named(struct cascade_validity_pass *pass, struct dom_element *fieldset);
+static void cascade_validity_group(struct cascade_validity_pass *pass, struct dom_node *root, const struct vm_string *name);
+static void cascade_validity_forms(struct cascade_validity_pass *pass, struct dom_node *root);
+static int cascade_validity_shaped(const struct dom_node *node);
+static int cascade_validity_attribute(const struct vm_string *attribute);
+static int cascade_validity(struct css_engine *engine, struct dom_element *element);
+static int cascade_control_validity(struct css_engine *engine, struct dom_element *element);
 static int cascade_has_index_build(struct css_engine *engine);
 static int cascade_has_invalidate(struct css_engine *engine, struct dom_element *element, int kind, const struct vm_string *attribute, struct dom_node *child, const struct vm_string *old_value);
 static int cascade_children_mark(struct dom_element *element, struct dom_node *child, unsigned features);
@@ -4217,6 +4240,42 @@ css_engine_set_visited_lookup(
 	cascade_style_forget(engine);
 }
 
+/*
+ * Sets who judges the validity of a control that the DOM alone cannot (a
+ * pattern or a URL), for :valid and :invalid.
+ */
+void
+css_engine_set_control_check(
+	struct css_engine *engine,
+	int (*check)(void *, struct dom_element *, unsigned *),
+	void *context)
+{
+	/* A changed check invalidates any previously computed styles. */
+	engine->control_check = check;
+	engine->control_context = context;
+	cascade_style_forget(engine);
+}
+
+/*
+ * Tells how a control stands to the :valid and :invalid of the engine's
+ * sheets: 0 when it is not validated or no selector asks, 1 when it is
+ * valid, 2 when it is invalid, and -1 when that could not be found out.
+ * It is what a change of the control is compared by, so nothing is checked
+ * for a document whose sheets do not ask.
+ */
+int
+css_engine_control_validity(
+	struct css_engine *engine,
+	struct dom_element *element)
+{
+	unsigned features;
+
+	features = cascade_features(engine);
+	if ((features & CASCADE_FEATURE_VALIDITY) == 0U)
+		return 0;
+	return cascade_control_validity(engine, element);
+}
+
 /* Tells whether an element is an HTML hyperlink with an href (what :link and :visited can match). */
 static int
 cascade_is_link(
@@ -4755,6 +4814,7 @@ cascade_compute(
 		style->generic_family = parent->generic_family;
 		memcpy(style->families, parent->families, sizeof(style->families));
 		style->family_count = parent->family_count;
+		style->family_generics = parent->family_generics;
 		style->language = parent->language;
 		style->line_height = parent->line_height;
 		style->text_align = parent->text_align;
@@ -11738,6 +11798,13 @@ cascade_pseudo_class(
 		if (kind == DOM_CONTROL_RADIO)
 			return dom_input_checked_radio(element) == NULL;
 		return 0;
+	case CSS_PSEUDO_VALID:
+	case CSS_PSEUDO_INVALID:
+		/* A control that is validated, or a form or a fieldset by the controls of it. */
+		matches = cascade_validity(engine, element);
+		if (simple->pseudo == CSS_PSEUDO_VALID)
+			return matches == 1;
+		return matches == 2;
 	case CSS_PSEUDO_IN_RANGE:
 	case CSS_PSEUDO_OUT_OF_RANGE:
 		/* The value of a control that has a range, being within it or not. */
@@ -11748,6 +11815,101 @@ cascade_pseudo_class(
 	default:
 		return 0;
 	}
+}
+
+/*
+ * Tells how an element stands to constraint validation: 0 when it is
+ * neither valid nor invalid, 1 when valid and 2 when invalid.  A control
+ * that is validated answers for itself; a form for the controls it owns and
+ * a fieldset for the controls below it (whether or not it is validated).
+ */
+static int
+cascade_validity(
+	struct css_engine *engine,
+	struct dom_element *element)
+{
+	struct dom_node *root;
+	struct dom_node *node;
+	struct dom_element *x;
+	struct dom_element *owner;
+	int validity;
+
+	if (element->ns != DOM_NS_HTML)
+		return 0;
+
+	/* A form and a fieldset: invalid when a validated control of theirs is. */
+	if (element->tag == DOM_TAG_FORM || element->tag == DOM_TAG_FIELDSET) {
+		root = &element->node;
+		if (element->tag == DOM_TAG_FORM) {
+			while (root->parent != NULL)
+				root = root->parent;
+		}
+		for (node = root; node != NULL; node = cascade_form_next(node, root)) {
+			if (node->type != DOM_ELEMENT)
+				continue;
+			x = (struct dom_element *)node;
+			if (!dom_form_listed(x))
+				continue;
+			if (element->tag == DOM_TAG_FORM) {
+				owner = dom_form_owner(x);
+				if (owner != element)
+					continue;
+			}
+			validity = cascade_control_validity(engine, x);
+			if (validity == 2)
+				return 2;
+		}
+		return 1;
+	}
+
+	/* A control; a check that failed is taken as valid. */
+	validity = cascade_control_validity(engine, element);
+	if (validity < 0)
+		return 1;
+	return validity;
+}
+
+/*
+ * Tells whether a control is validated and valid: 0 when it is not
+ * validated, 1 when it is valid, 2 when it is invalid, and -1 when that is
+ * not known: memory ran out, or a lane asked.  What the DOM alone cannot say
+ * (a pattern or a URL) the page is asked, which keeps what it computed with
+ * the control, so a lane gives the style up instead.
+ */
+static int
+cascade_control_validity(
+	struct css_engine *engine,
+	struct dom_element *element)
+{
+	unsigned flags;
+	unsigned unknown;
+	int barred;
+	int error;
+
+	/* What the document alone tells. */
+	barred = dom_control_barred(element);
+	if (barred)
+		return 0;
+	error = dom_control_validity(element, &flags, &unknown);
+	if (error != 0)
+		return -1;
+	if (flags != 0U)
+		return 2;
+	if (unknown == 0U || engine->control_check == NULL)
+		return 1;
+
+	/* What only the page tells, on the thread that keeps the styles. */
+	if (engine->work.ahead) {
+		cascade_stop(engine, CSS_STOP_FORM);
+		return -1;
+	}
+	flags = unknown;
+	error = engine->control_check(engine->control_context, element, &flags);
+	if (error != 0)
+		return -1;
+	if (flags != 0U)
+		return 2;
+	return 1;
 }
 
 /* Tells whether an element matches any selector of an :is() or :not() argument list. */
@@ -12884,6 +13046,7 @@ cascade_change_scope(
 	const struct vm_string *old_value)
 {
 	static const char *const prefixes[] = { "aria-", "data-" };
+	struct cascade_validity_pass validity;
 	const struct dom_document *document;
 	const struct dom_node *text;
 	unsigned features;
@@ -12912,6 +13075,18 @@ cascade_change_scope(
 	/* What the controls of a form tell of each other (the default button, a group of radio buttons) is looked at from the elements in it. */
 	if ((features & CASCADE_FEATURE_FORM) != 0U)
 		cascade_form_mark(element, kind, attribute, child, old_value);
+
+	/* What a change can make valid or invalid is looked at from the forms and the fieldsets around it, too. */
+	if ((features & CASCADE_FEATURE_VALIDITY) != 0U) {
+		validity.engine = engine;
+		validity.bits = DOM_CHANGED_STYLE_SUBTREE;
+		if ((features & CASCADE_FEATURE_SIBLING) != 0U)
+			validity.bits |= DOM_CHANGED_STYLE_SIBLINGS;
+		validity.all = 0;
+		cascade_validity_mark(&validity, element, kind, attribute, child, old_value);
+		if (validity.all)
+			return CSS_RESTYLE_ALL;
+	}
 
 	/* The elements a :has() is asked of that this change reaches are marked for a new style (more than the budget has: all of them are). */
 	if (engine->has_entry_count != 0 && cascade_has_invalidate(engine, element, kind, attribute, child, old_value) != 0)
@@ -13153,6 +13328,297 @@ cascade_form_peers(
 		if (marked)
 			dom_changes_mark_style(node, DOM_CHANGED_STYLE);
 	}
+}
+
+/*
+ * Marks for a new style, with all below them, the forms and fieldsets whose
+ * :valid or :invalid a change can alter, the select whose value it changed
+ * and the radio buttons of a group, which share their answer, and what a
+ * :has() around them asks.  A form whose controls moved without it being
+ * known which form they left has every form of the tree marked.  An element
+ * whose own attribute or state changed is restyled by what the change says;
+ * a select and a textarea, whose value their children make, are marked here
+ * for those (without a selector that counts children a change of them
+ * restyles nothing).
+ */
+static void
+cascade_validity_mark(
+	struct cascade_validity_pass *pass,
+	struct dom_element *element,
+	int kind,
+	const struct vm_string *attribute,
+	struct dom_node *child,
+	const struct vm_string *old_value)
+{
+	struct dom_node *root;
+	struct dom_node *node;
+	struct dom_element *x;
+	struct dom_element *owner;
+	struct vm_string *name;
+	int relevant;
+	int inserted;
+	int any;
+	int listed;
+	int radio;
+	int legend;
+
+	root = &element->node;
+	while (root->parent != NULL)
+		root = root->parent;
+
+	/* A child that came or went: the controls in it, and the select or textarea whose value it was part of. */
+	if (kind == DOM_CHANGE_CHILDREN || kind == DOM_CHANGE_TEXT) {
+		relevant = cascade_validity_shaped(&element->node);
+		any = 0;
+		if (kind == DOM_CHANGE_CHILDREN && child != NULL && child->type == DOM_ELEMENT) {
+			inserted = child->parent == &element->node;
+			for (node = child; node != NULL; node = cascade_form_next(node, child)) {
+				if (node->type != DOM_ELEMENT)
+					continue;
+				x = (struct dom_element *)node;
+				listed = dom_form_listed(x);
+				if (!listed)
+					continue;
+				relevant = 1;
+
+				/* A control that names its form went in there, or left one that is not known now. */
+				if (dom_attribute_ascii(x, "form") != NULL) {
+					if (!inserted) {
+						any = 1;
+					} else {
+						owner = dom_form_owner(x);
+						if (owner != NULL)
+							cascade_validity_restyle(pass, owner);
+					}
+				}
+				radio = dom_input_is_radio(x);
+				name = dom_attribute_ascii(x, "name");
+				if (radio && name != NULL)
+					cascade_validity_group(pass, root, name);
+			}
+		}
+
+		/* A legend that comes into or goes out of a disabled fieldset can change its first legend, whose controls are the ones not disabled. */
+		legend = kind == DOM_CHANGE_CHILDREN && element->ns == DOM_NS_HTML && element->tag == DOM_TAG_FIELDSET &&
+		    dom_attribute_ascii(element, "disabled") != NULL && (child == NULL || dom_element_is(child, DOM_NS_HTML, DOM_TAG_LEGEND));
+		if (legend) {
+			relevant = 1;
+			cascade_validity_named(pass, element);
+		}
+		if (!relevant)
+			return;
+		if (element->ns == DOM_NS_HTML && (element->tag == DOM_TAG_SELECT || element->tag == DOM_TAG_TEXTAREA))
+			cascade_validity_restyle(pass, element);
+		cascade_validity_owners(pass, element);
+		if (any)
+			cascade_validity_forms(pass, root);
+		return;
+	}
+	if (kind != DOM_CHANGE_ATTRIBUTE && kind != DOM_CHANGE_STATE)
+		return;
+	if (element->ns != DOM_NS_HTML)
+		return;
+
+	/* Only the elements and the attributes that a validity is read from. */
+	relevant = kind == DOM_CHANGE_STATE || cascade_validity_attribute(attribute);
+	switch (element->tag) {
+	case DOM_TAG_INPUT:
+	case DOM_TAG_BUTTON:
+	case DOM_TAG_SELECT:
+	case DOM_TAG_TEXTAREA:
+		if (!relevant)
+			return;
+		break;
+	case DOM_TAG_OPTION:
+	case DOM_TAG_OPTGROUP:
+		relevant = kind == DOM_CHANGE_STATE || attribute == NULL || vm_string_equal_ascii(attribute, "value") ||
+		    vm_string_equal_ascii(attribute, "selected");
+		if (!relevant)
+			return;
+		break;
+	case DOM_TAG_FIELDSET:
+		/* A fieldset's disabled keeps the controls in it out; its other attributes and states change nothing. */
+		if (kind != DOM_CHANGE_ATTRIBUTE || (attribute != NULL && !vm_string_equal_ascii(attribute, "disabled")))
+			return;
+		cascade_validity_named(pass, element);
+		break;
+	case DOM_TAG_FORM:
+		/* A control that names a form by its id may now name another. */
+		if (kind == DOM_CHANGE_ATTRIBUTE && (attribute == NULL || vm_string_equal_ascii(attribute, "id")))
+			cascade_validity_forms(pass, root);
+		return;
+	default:
+		return;
+	}
+	cascade_validity_owners(pass, element);
+
+	/* A control that names another form now has left one that is not known. */
+	if (kind == DOM_CHANGE_ATTRIBUTE && (attribute == NULL || vm_string_equal_ascii(attribute, "form")))
+		cascade_validity_forms(pass, root);
+
+	/* The radio buttons of the group, and those of the group the button left. */
+	name = dom_attribute_ascii(element, "name");
+	radio = dom_input_is_radio(element) ||
+	    (kind == DOM_CHANGE_ATTRIBUTE && element->tag == DOM_TAG_INPUT && (attribute == NULL || vm_string_equal_ascii(attribute, "type")));
+	if (radio && name != NULL)
+		cascade_validity_group(pass, root, name);
+	if (kind == DOM_CHANGE_ATTRIBUTE && element->tag == DOM_TAG_INPUT && old_value != NULL && old_value != dom_attribute_absent &&
+	    (attribute == NULL || vm_string_equal_ascii(attribute, "name")))
+		cascade_validity_group(pass, root, old_value);
+}
+
+/* Marks an element whose validity, or that of what it holds, a change can alter, and what a :has() around it asks. */
+static void
+cascade_validity_restyle(
+	struct cascade_validity_pass *pass,
+	struct dom_element *element)
+{
+	int error;
+
+	dom_changes_mark_style(&element->node, pass->bits);
+	if (pass->engine->has_entry_count == 0)
+		return;
+	error = cascade_has_invalidate(pass->engine, element, DOM_CHANGE_STATE, NULL, NULL, NULL);
+	if (error != 0)
+		pass->all = 1;
+}
+
+/* Marks the forms and fieldsets an element is in, the form that owns it, and a select or textarea it is part of the value of. */
+static void
+cascade_validity_owners(
+	struct cascade_validity_pass *pass,
+	struct dom_element *element)
+{
+	struct dom_node *node;
+	struct dom_element *x;
+	struct dom_element *owner;
+	int listed;
+
+	listed = dom_form_listed(element);
+	if (listed) {
+		owner = dom_form_owner(element);
+		if (owner != NULL)
+			cascade_validity_restyle(pass, owner);
+	}
+	for (node = &element->node; node != NULL; node = node->parent) {
+		if (node->type != DOM_ELEMENT)
+			continue;
+		x = (struct dom_element *)node;
+		if (x->ns != DOM_NS_HTML)
+			continue;
+		if (x->tag == DOM_TAG_FORM || x->tag == DOM_TAG_FIELDSET)
+			cascade_validity_restyle(pass, x);
+		if (x != element && (x->tag == DOM_TAG_SELECT || x->tag == DOM_TAG_TEXTAREA)) {
+			cascade_validity_restyle(pass, x);
+			owner = dom_form_owner(x);
+			if (owner != NULL)
+				cascade_validity_restyle(pass, owner);
+		}
+	}
+}
+
+/* Marks the forms that the controls in a fieldset name by their form attribute (they need not be around the fieldset). */
+static void
+cascade_validity_named(
+	struct cascade_validity_pass *pass,
+	struct dom_element *fieldset)
+{
+	struct dom_node *node;
+	struct dom_element *x;
+	struct dom_element *owner;
+	int listed;
+
+	for (node = fieldset->node.first_child; node != NULL; node = cascade_form_next(node, &fieldset->node)) {
+		if (node->type != DOM_ELEMENT)
+			continue;
+		x = (struct dom_element *)node;
+		listed = dom_form_listed(x);
+		if (!listed || dom_attribute_ascii(x, "form") == NULL)
+			continue;
+		owner = dom_form_owner(x);
+		if (owner != NULL)
+			cascade_validity_restyle(pass, owner);
+	}
+}
+
+/* Marks the radio buttons of a tree that have the name given (whatever their form is), and the forms and fieldsets they are in. */
+static void
+cascade_validity_group(
+	struct cascade_validity_pass *pass,
+	struct dom_node *root,
+	const struct vm_string *name)
+{
+	struct dom_node *node;
+	struct dom_element *x;
+	struct vm_string *other;
+	int radio;
+
+	for (node = root; node != NULL; node = cascade_form_next(node, root)) {
+		if (node->type != DOM_ELEMENT)
+			continue;
+		x = (struct dom_element *)node;
+		radio = dom_input_is_radio(x);
+		if (!radio)
+			continue;
+		other = dom_attribute_ascii(x, "name");
+		if (other == NULL || !vm_string_equal(other, name))
+			continue;
+		cascade_validity_restyle(pass, x);
+		cascade_validity_owners(pass, x);
+	}
+}
+
+/* Marks every form of a tree. */
+static void
+cascade_validity_forms(
+	struct cascade_validity_pass *pass,
+	struct dom_node *root)
+{
+	struct dom_node *node;
+	struct dom_element *x;
+
+	for (node = root; node != NULL; node = cascade_form_next(node, root)) {
+		if (node->type != DOM_ELEMENT)
+			continue;
+		x = (struct dom_element *)node;
+		if (x->ns == DOM_NS_HTML && x->tag == DOM_TAG_FORM)
+			cascade_validity_restyle(pass, x);
+	}
+}
+
+/* Tells whether a node is in a select or a textarea, whose value its children make. */
+static int
+cascade_validity_shaped(
+	const struct dom_node *node)
+{
+	const struct dom_element *element;
+
+	for (; node != NULL; node = node->parent) {
+		if (node->type != DOM_ELEMENT)
+			continue;
+		element = (const struct dom_element *)node;
+		if (element->ns == DOM_NS_HTML && (element->tag == DOM_TAG_SELECT || element->tag == DOM_TAG_TEXTAREA))
+			return 1;
+	}
+	return 0;
+}
+
+/* Tells whether a control's validity is read from an attribute (NULL: one that is not known). */
+static int
+cascade_validity_attribute(
+	const struct vm_string *attribute)
+{
+	static const char *const names[] = { "type", "value", "required", "pattern", "minlength", "maxlength", "min", "max", "step",
+	    "readonly", "disabled", "checked", "selected", "multiple", "size", "name", "form" };
+	size_t at;
+
+	if (attribute == NULL)
+		return 1;
+	for (at = 0; at < sizeof(names) / sizeof(names[0]); at++) {
+		if (vm_string_equal_ascii(attribute, names[at]))
+			return 1;
+	}
+	return 0;
 }
 
 /* The node after one in tree order, within the tree below a root (NULL after the last). */
@@ -16257,6 +16723,7 @@ cascade_apply(
 		if (property == CSS_PROP_FONT_FAMILY) {
 			style->families[0] = engine->atom_serif;
 			style->family_count = 1;
+			style->family_generics = 1U;
 			style->generic_family = CSS_FAMILY_SERIF;
 		}
 		return;
@@ -17782,6 +18249,7 @@ cascade_inherit(
 		style->generic_family = parent->generic_family;
 		memcpy(style->families, parent->families, sizeof(style->families));
 		style->family_count = parent->family_count;
+		style->family_generics = parent->family_generics;
 		break;
 	case CSS_PROP_LINE_HEIGHT:
 		style->line_height = parent->line_height;
@@ -24229,32 +24697,23 @@ cascade_root_font_size(
 	return size;
 }
 
-/* Records a font-family list: the names, and the generic family the list ends in. */
+/*
+ * Records a font-family list: the names, and the generic family whose face
+ * the system draws the list with (the initial one, not the parent's, for a
+ * list that names no family the system has).
+ */
 static void
 cascade_families(
 	struct css_style *style,
 	const struct css_value *value)
 {
 	int index;
-	int monospace;
-	int sans_serif;
-	int serif;
 
-	/* Keeps the names; the last generic name in the list picks the generic family. */
 	style->family_count = value->family_count;
-	for (index = 0; index < value->family_count; index++) {
+	style->family_generics = value->family_generics;
+	style->generic_family = value->family_face;
+	for (index = 0; index < value->family_count; index++)
 		style->families[index] = value->families[index];
-		monospace = cascade_generic_is(value->families[index], "monospace");
-		sans_serif = cascade_generic_is(value->families[index], "sans-serif");
-		serif = cascade_generic_is(value->families[index], "serif");
-		if (monospace) {
-			style->generic_family = CSS_FAMILY_MONOSPACE;
-		} else if (sans_serif) {
-			style->generic_family = CSS_FAMILY_SANS_SERIF;
-		} else if (serif) {
-			style->generic_family = CSS_FAMILY_SERIF;
-		}
-	}
 }
 
 /* Tells whether a declared font size keeps a size on the keyword scale. */
@@ -24340,8 +24799,8 @@ cascade_monospace_only(
 {
 	int monospace;
 
-	/* Only a list of one name can be monospace alone. */
-	if (style->family_count != 1)
+	/* Only a list of one generic family can be monospace alone (a quoted name is not one). */
+	if (style->family_count != 1 || (style->family_generics & 1U) == 0)
 		return 0;
 
 	/* That name must be the generic monospace. */
@@ -24381,8 +24840,8 @@ cascade_generic_is(
 	return 1;
 }
 
-/* Tells whether a font-family name is a generic family's keyword, which matches in any ASCII case. */
-int
+/* Finds the generic family's keyword a font-family name is, which matches in any ASCII case: the keyword in small letters, or NULL. */
+const char *
 css_family_generic(
 	const struct vm_string *family)
 {
@@ -24391,9 +24850,55 @@ css_family_generic(
 
 	for (index = 0; index < sizeof(generics) / sizeof(generics[0]); index++) {
 		if (cascade_generic_is(family, generics[index]))
-			return 1;
+			return generics[index];
 	}
-	return 0;
+	return NULL;
+}
+
+/*
+ * Tells which generic family's face (css_generic_family) the system draws a
+ * family name with, or -1 for a name it has no face for.  Besides the generic
+ * families, these are the common fonts of the other systems and the free fonts
+ * made to their widths, which Chromium draws with one another too.
+ */
+int
+css_family_face(
+	const uint16_t *units,
+	size_t length)
+{
+	static const struct {
+		const char *name;
+		int family;
+	} faces[] = {
+		{ "sans-serif", CSS_FAMILY_SANS_SERIF },
+		{ "monospace", CSS_FAMILY_MONOSPACE },
+		{ "serif", CSS_FAMILY_SERIF },
+		{ "system-ui", CSS_FAMILY_SANS_SERIF },
+		{ "cursive", CSS_FAMILY_SANS_SERIF },
+		{ "fantasy", CSS_FAMILY_SANS_SERIF },
+		{ "arial", CSS_FAMILY_SANS_SERIF },
+		{ "helvetica", CSS_FAMILY_SANS_SERIF },
+		{ "arimo", CSS_FAMILY_SANS_SERIF },
+		{ "liberation sans", CSS_FAMILY_SANS_SERIF },
+		{ "times", CSS_FAMILY_SERIF },
+		{ "times new roman", CSS_FAMILY_SERIF },
+		{ "tinos", CSS_FAMILY_SERIF },
+		{ "liberation serif", CSS_FAMILY_SERIF },
+		{ "courier", CSS_FAMILY_MONOSPACE },
+		{ "courier new", CSS_FAMILY_MONOSPACE },
+		{ "cousine", CSS_FAMILY_MONOSPACE },
+		{ "liberation mono", CSS_FAMILY_MONOSPACE }
+	};
+	size_t index;
+
+	/* The name, in any ASCII case. */
+	for (index = 0; index < sizeof(faces) / sizeof(faces[0]); index++) {
+		if (css_units_equal_ascii(units, length, faces[index].name))
+			return faces[index].family;
+	}
+
+	/* No face goes by the name. */
+	return -1;
 }
 
 /*
@@ -25226,10 +25731,10 @@ cascade_attribute_scope(
 
 /*
  * What a change of an element's state restyles (whether it is defined or shown in the top layer, the checkedness, the value or
- * the indeterminate state of an input or a textarea): 0 with the scope, or 1 when it cannot be told so.  The element itself
- * always, and the positions of the pseudo-classes that read such a state, as for an attribute (cascade_attribute_scope).  Which of
- * the states changed is not known, so each one the element has counts.  A select's stands for the selectedness of its options,
- * which are below it, and so it is not told so.
+ * the indeterminate state of an input or a textarea, whether a control is valid): 0 with the scope, or 1 when it cannot be told
+ * so.  The element itself always, and the positions of the pseudo-classes that read such a state, as for an attribute
+ * (cascade_attribute_scope).  Which of the states changed is not known, so each one the element has counts.  A select's stands
+ * for the selectedness of its options, which are below it, and so it is not told so.
  */
 static int
 cascade_state_scope(
@@ -25260,6 +25765,8 @@ cascade_state_scope(
 			    ((uint64_t)1 << CSS_PSEUDO_IN_RANGE) | ((uint64_t)1 << CSS_PSEUDO_OUT_OF_RANGE);
 		if (element->tag == DOM_TAG_OPTION)
 			pseudos |= (uint64_t)1 << CSS_PSEUDO_CHECKED;
+		if (element->tag == DOM_TAG_BUTTON)
+			pseudos |= ((uint64_t)1 << CSS_PSEUDO_VALID) | ((uint64_t)1 << CSS_PSEUDO_INVALID);
 	}
 
 	/* The element itself, and the positions each sheet has them at. */
@@ -25345,9 +25852,12 @@ cascade_attribute_pseudos(
 		{ "href", ((uint64_t)1 << CSS_PSEUDO_LINK) | ((uint64_t)1 << CSS_PSEUDO_VISITED) | ((uint64_t)1 << CSS_PSEUDO_ANY_LINK) },
 		{ "disabled", ((uint64_t)1 << CSS_PSEUDO_DISABLED) | ((uint64_t)1 << CSS_PSEUDO_ENABLED) |
 		    ((uint64_t)1 << CSS_PSEUDO_READ_WRITE) | ((uint64_t)1 << CSS_PSEUDO_READ_ONLY) |
-		    ((uint64_t)1 << CSS_PSEUDO_IN_RANGE) | ((uint64_t)1 << CSS_PSEUDO_OUT_OF_RANGE) },
-		{ "selected", ((uint64_t)1 << CSS_PSEUDO_CHECKED) | ((uint64_t)1 << CSS_PSEUDO_DEFAULT) },
-		{ "checked", ((uint64_t)1 << CSS_PSEUDO_CHECKED) | ((uint64_t)1 << CSS_PSEUDO_DEFAULT) },
+		    ((uint64_t)1 << CSS_PSEUDO_IN_RANGE) | ((uint64_t)1 << CSS_PSEUDO_OUT_OF_RANGE) |
+		    ((uint64_t)1 << CSS_PSEUDO_VALID) | ((uint64_t)1 << CSS_PSEUDO_INVALID) },
+		{ "selected", ((uint64_t)1 << CSS_PSEUDO_CHECKED) | ((uint64_t)1 << CSS_PSEUDO_DEFAULT) |
+		    ((uint64_t)1 << CSS_PSEUDO_VALID) | ((uint64_t)1 << CSS_PSEUDO_INVALID) },
+		{ "checked", ((uint64_t)1 << CSS_PSEUDO_CHECKED) | ((uint64_t)1 << CSS_PSEUDO_DEFAULT) |
+		    ((uint64_t)1 << CSS_PSEUDO_VALID) | ((uint64_t)1 << CSS_PSEUDO_INVALID) },
 		{ "type", ((uint64_t)1 << CSS_PSEUDO_CHECKED) | ((uint64_t)1 << CSS_PSEUDO_PLACEHOLDER_SHOWN) |
 		    ((uint64_t)1 << CSS_PSEUDO_REQUIRED) | ((uint64_t)1 << CSS_PSEUDO_OPTIONAL) |
 		    ((uint64_t)1 << CSS_PSEUDO_READ_WRITE) | ((uint64_t)1 << CSS_PSEUDO_READ_ONLY) | ((uint64_t)1 << CSS_PSEUDO_DIR) |
@@ -25356,15 +25866,27 @@ cascade_attribute_pseudos(
 		    ((uint64_t)1 << CSS_PSEUDO_IN_RANGE) | ((uint64_t)1 << CSS_PSEUDO_OUT_OF_RANGE) },
 		{ "placeholder", (uint64_t)1 << CSS_PSEUDO_PLACEHOLDER_SHOWN },
 		{ "value", ((uint64_t)1 << CSS_PSEUDO_PLACEHOLDER_SHOWN) | ((uint64_t)1 << CSS_PSEUDO_INDETERMINATE) |
-		    ((uint64_t)1 << CSS_PSEUDO_IN_RANGE) | ((uint64_t)1 << CSS_PSEUDO_OUT_OF_RANGE) },
-		{ "min", ((uint64_t)1 << CSS_PSEUDO_IN_RANGE) | ((uint64_t)1 << CSS_PSEUDO_OUT_OF_RANGE) },
-		{ "max", ((uint64_t)1 << CSS_PSEUDO_IN_RANGE) | ((uint64_t)1 << CSS_PSEUDO_OUT_OF_RANGE) },
-		{ "step", ((uint64_t)1 << CSS_PSEUDO_IN_RANGE) | ((uint64_t)1 << CSS_PSEUDO_OUT_OF_RANGE) },
-		{ "name", ((uint64_t)1 << CSS_PSEUDO_DEFAULT) | ((uint64_t)1 << CSS_PSEUDO_INDETERMINATE) },
-		{ "form", ((uint64_t)1 << CSS_PSEUDO_DEFAULT) | ((uint64_t)1 << CSS_PSEUDO_INDETERMINATE) },
-		{ "required", ((uint64_t)1 << CSS_PSEUDO_REQUIRED) | ((uint64_t)1 << CSS_PSEUDO_OPTIONAL) },
+		    ((uint64_t)1 << CSS_PSEUDO_IN_RANGE) | ((uint64_t)1 << CSS_PSEUDO_OUT_OF_RANGE) |
+		    ((uint64_t)1 << CSS_PSEUDO_VALID) | ((uint64_t)1 << CSS_PSEUDO_INVALID) },
+		{ "min", ((uint64_t)1 << CSS_PSEUDO_IN_RANGE) | ((uint64_t)1 << CSS_PSEUDO_OUT_OF_RANGE) |
+		    ((uint64_t)1 << CSS_PSEUDO_VALID) | ((uint64_t)1 << CSS_PSEUDO_INVALID) },
+		{ "max", ((uint64_t)1 << CSS_PSEUDO_IN_RANGE) | ((uint64_t)1 << CSS_PSEUDO_OUT_OF_RANGE) |
+		    ((uint64_t)1 << CSS_PSEUDO_VALID) | ((uint64_t)1 << CSS_PSEUDO_INVALID) },
+		{ "step", ((uint64_t)1 << CSS_PSEUDO_IN_RANGE) | ((uint64_t)1 << CSS_PSEUDO_OUT_OF_RANGE) |
+		    ((uint64_t)1 << CSS_PSEUDO_VALID) | ((uint64_t)1 << CSS_PSEUDO_INVALID) },
+		{ "pattern", ((uint64_t)1 << CSS_PSEUDO_VALID) | ((uint64_t)1 << CSS_PSEUDO_INVALID) },
+		{ "minlength", ((uint64_t)1 << CSS_PSEUDO_VALID) | ((uint64_t)1 << CSS_PSEUDO_INVALID) },
+		{ "maxlength", ((uint64_t)1 << CSS_PSEUDO_VALID) | ((uint64_t)1 << CSS_PSEUDO_INVALID) },
+		{ "multiple", ((uint64_t)1 << CSS_PSEUDO_VALID) | ((uint64_t)1 << CSS_PSEUDO_INVALID) },
+		{ "name", ((uint64_t)1 << CSS_PSEUDO_DEFAULT) | ((uint64_t)1 << CSS_PSEUDO_INDETERMINATE) |
+		    ((uint64_t)1 << CSS_PSEUDO_VALID) | ((uint64_t)1 << CSS_PSEUDO_INVALID) },
+		{ "form", ((uint64_t)1 << CSS_PSEUDO_DEFAULT) | ((uint64_t)1 << CSS_PSEUDO_INDETERMINATE) |
+		    ((uint64_t)1 << CSS_PSEUDO_VALID) | ((uint64_t)1 << CSS_PSEUDO_INVALID) },
+		{ "required", ((uint64_t)1 << CSS_PSEUDO_REQUIRED) | ((uint64_t)1 << CSS_PSEUDO_OPTIONAL) |
+		    ((uint64_t)1 << CSS_PSEUDO_VALID) | ((uint64_t)1 << CSS_PSEUDO_INVALID) },
 		{ "readonly", ((uint64_t)1 << CSS_PSEUDO_READ_WRITE) | ((uint64_t)1 << CSS_PSEUDO_READ_ONLY) |
-		    ((uint64_t)1 << CSS_PSEUDO_IN_RANGE) | ((uint64_t)1 << CSS_PSEUDO_OUT_OF_RANGE) },
+		    ((uint64_t)1 << CSS_PSEUDO_IN_RANGE) | ((uint64_t)1 << CSS_PSEUDO_OUT_OF_RANGE) |
+		    ((uint64_t)1 << CSS_PSEUDO_VALID) | ((uint64_t)1 << CSS_PSEUDO_INVALID) },
 		{ "open", (uint64_t)1 << CSS_PSEUDO_OPEN }
 	};
 	size_t at;
