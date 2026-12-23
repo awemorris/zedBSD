@@ -780,8 +780,8 @@ test_label_before_declaration(void)
 	check_errors("void f(void) { L: int x = 1; (void)x; goto L; }\n", FE_STD_C23, 0);
 	check_compiles("void f(void) { L: int x = 1; (void)x; goto L; }\n", FE_STD_C23);
 
-	/* Before C23 a label has to be followed by a statement. */
-	check_errors("void f(void) { L: int x = 1; (void)x; goto L; }\n", FE_STD_C17, 1);
+	/* Before C23 it is an extension. */
+	check_errors("void f(void) { L: int x = 1; (void)x; goto L; }\n", FE_STD_C17, 0);
 
 	/* A case label may precede a declaration, which a jump to the next label skips: f(1) is 2 and f(5) is 7. */
 	check_run("int f(int n)\n"
@@ -792,7 +792,7 @@ test_label_before_declaration(void)
 	    "\t}\n"
 	    "}\n"
 	    "int main(void) { return f(1) * 10 + f(5); }\n", 27);
-	check_errors("int f(int n) { switch (n) { case 1: int y = 2; return y; } return 0; }\n", FE_STD_C17, 1);
+	check_errors("int f(int n) { switch (n) { case 1: int y = 2; return y; } return 0; }\n", FE_STD_C17, 0);
 
 	/* A jump forward to the label runs the declaration after it: r stays 0 and x is 4. */
 	check_run("int main(void) { int r = 0; goto L; r = 9; L: int x = 4; return r + x; }\n", 4);
@@ -806,18 +806,19 @@ test_label_before_declaration(void)
 	/* The same holds for a case label that is the body of a switch. */
 	check_errors("void f(int n) { switch (n) case 1: int y = 1; }\n", FE_STD_C23, 1);
 
-	/* A label has a name space of its own, so a typedef name may be a label in C23; before it the name starts a declaration. */
+	/* A label has a name space of its own, so a typedef name may be a label in every edition (C90 6.1.2.3). */
 	check_errors("typedef int T; void f(void) { T: ; goto T; }\n", FE_STD_C23, 0);
-	CHECK(count_errors("typedef int T; void f(void) { T: ; goto T; }\n", FE_STD_C17) != 0);
+	check_errors("typedef int T; void f(void) { T: ; goto T; }\n", FE_STD_C17, 0);
+	check_errors("typedef int T; void f(void) { T: ; goto T; }\n", FE_STD_C89, 0);
 }
 
 /* Checks a label at the end of a compound statement. */
 static void
 test_label_at_end(void)
 {
-	/* [C23] 6.8.3p2: a label at the end of a compound statement labels a null statement. */
+	/* [C23] 6.8.3p2: a label at the end of a compound statement labels a null statement, which is an extension before C23. */
 	check_errors("void f(void) { goto E; E: }\n", FE_STD_C23, 0);
-	check_errors("void f(void) { goto E; E: }\n", FE_STD_C17, 1);
+	check_errors("void f(void) { goto E; E: }\n", FE_STD_C17, 0);
 
 	/* The same at the end of a switch body and of a nested block. */
 	check_errors("int f(int n) { switch (n) { case 1: } return n; }\n", FE_STD_C23, 0);

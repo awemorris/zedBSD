@@ -545,9 +545,10 @@ void cg_emit_function_end(const struct ir_module *module, uint32_t symbol, struc
 void cg_emit_data(const struct ir_module *module, uint32_t symbol, struct zc_buf *out);
 
 /*
- * Writes the .weak line of an undefined weak symbol.  symbol is the 0-based index in the module.
+ * Writes what the module says of an undefined symbol: a .weak line when it is weak, and the line of its visibility
+ * when that is not the default.  Any other undefined symbol writes nothing.  symbol is the 0-based index in the module.
  */
-void cg_emit_weak_reference(const struct ir_module *module, uint32_t symbol, struct zc_buf *out);
+void cg_emit_reference(const struct ir_module *module, uint32_t symbol, struct zc_buf *out);
 
 /*
  * Writes an alias: its linkage, visibility and type, and the line that

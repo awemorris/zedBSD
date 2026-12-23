@@ -25,11 +25,15 @@
 
 #include <errno.h>
 #include <math.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 /* The most nodes an event's path holds (the parser caps nesting well below this). */
 #define EVENT_PATH_MAX		4096U
+
+/* The room for the longest type bind_event_skip is asked about, and its NUL. */
+#define EVENT_TYPE_MAX		32U
 
 /* The closed-tree bits of an item of a path: a closed shadow root, and a slot of a closed tree that an assigned node reached. */
 #define EVENT_PATH_CLOSED_ROOT	0x1
@@ -125,7 +129,7 @@ static int event_message_ports(struct vm_realm *realm, vm_value this_value, cons
 static const struct vm_cell_type event_type_cell = { "event", event_trace, NULL, 0 };
 
 /* The listeners of a target, which refer to their types and callbacks and own their array. */
-static const struct vm_cell_type listeners_type = { "event-listeners", listeners_trace, listeners_finalize, 0 };
+static const struct vm_cell_type listeners_type = { "event-listeners", listeners_trace, listeners_finalize, VM_CELL_PRETENURE };
 
 /*
  * The operations of EventTarget.  The table is constant for the life of
@@ -342,6 +346,8 @@ static const struct event_legacy event_legacy_types[] = {
 static int event_this(struct vm_realm *realm, vm_value this_value, struct bind_event **event);
 static int event_listener_options(struct vm_realm *realm, vm_value options, int *capture, int *once, int *passive);
 static void event_forget_listener(struct bind_listeners *listeners, size_t index);
+static int event_hears(const struct bind_listeners *listeners, const struct vm_string *type);
+static int event_heard(struct bind_window *window, struct dom_node *target, struct vm_string *type, struct vm_string *handler);
 static int event_error_this(struct vm_realm *realm, vm_value receiver, struct bind_event **event);
 static int event_is_ui(int interface);
 static int event_ui_this(struct vm_realm *realm, vm_value this_value, struct bind_event **event);
@@ -540,8 +546,14 @@ bind_dispatch(
 	vm_value event_value,
 	int *canceled)
 {
+	const struct bind_event *event;
 	void *unit;
 	int status;
+
+	/* performance.eventCounts counts what the browser fires. */
+	event = bind_event_of(event_value);
+	if (event != NULL && event->trusted)
+		bind_performance_count_event(window, event->type);
 
 	/* The dispatch is a unit of work of its own, unless it runs inside one. */
 	unit = bind_unit_begin(window, 0);
@@ -1019,6 +1031,122 @@ bind_wheel_held(
 
 	/* Nothing can cancel it. */
 	return 0;
+}
+
+/* Tells whether a list of listeners has a live one of a type (a handler set to null is none). */
+static int
+event_hears(
+	const struct bind_listeners *listeners,
+	const struct vm_string *type)
+{
+	const struct bind_listener *listener;
+	size_t index;
+	int same;
+
+	/* Each listener that is alive. */
+	for (index = 0; index < listeners->count; index++) {
+		listener = &listeners->items[index];
+		if (listener->inactive)
+			continue;
+		if (listener->callback == VM_VALUE_NULL && !(listener->handler && listener->source != NULL))
+			continue;
+		same = vm_string_equal(listener->type, type);
+		if (same)
+			return 1;
+	}
+
+	/* None hears it. */
+	return 0;
+}
+
+/*
+ * Tells whether an event of a type fired at a node would be heard: by a
+ * listener on its path (a shadow tree's host is on it) or the window's, or
+ * by a handler content attribute (handler is its name) on the path that is
+ * no listener yet.  A path that cannot be read is taken as hearing it.
+ */
+static int
+event_heard(
+	struct bind_window *window,
+	struct dom_node *target,
+	struct vm_string *type,
+	struct vm_string *handler)
+{
+	struct bind_listeners *listeners;
+	struct dom_node *node;
+	struct dom_node *parent;
+	uint32_t length;
+	int pending;
+	int heard;
+	int status;
+
+	/* The node and its ancestors, nearest first, up to the document. */
+	node = target;
+	for (length = 0; node != NULL && length < EVENT_PATH_MAX; length++) {
+		listeners = NULL;
+		status = bind_node_listeners(node, 0, &listeners);
+		if (status != 0)
+			return 1;
+		if (listeners != NULL) {
+			heard = event_hears(listeners, type);
+			if (heard)
+				return 1;
+		}
+		pending = bind_handler_attribute_pending(node, listeners, type, handler);
+		if (pending)
+			return 1;
+		parent = dom_event_parent(node, target, 1);
+		if (parent == NULL)
+			break;
+		node = parent;
+	}
+
+	/* Above the document is the window. */
+	if (node != NULL && node->type == DOM_DOCUMENT && window->listeners != NULL) {
+		heard = event_hears((const struct bind_listeners *)window->listeners, type);
+		if (heard)
+			return 1;
+	}
+
+	/* Nobody hears it. */
+	return 0;
+}
+
+/*
+ * Tells whether an event the browser is about to fire at a node can be left
+ * unmade because nobody would hear it.  An event left out is counted in
+ * performance.eventCounts, as one that is dispatched is.
+ *
+ * It does not see a handler attribute of the body whose handler is the
+ * window's (onblur, onscroll, ...) and is no listener yet, so it is not for
+ * the types of those: it is asked about the events of an edit only.
+ */
+int
+bind_event_skip(
+	struct bind_window *window,
+	struct dom_node *target,
+	const char *type)
+{
+	struct vm_string *name;
+	struct vm_string *handler;
+	char attribute[EVENT_TYPE_MAX + 2U];
+	int heard;
+
+	/* The type and its handler attribute's name; without them the event is made to be safe. */
+	snprintf(attribute, sizeof(attribute), "on%s", type);
+	name = vm_atom_from_ascii(window->realm->heap, type);
+	handler = vm_atom_from_ascii(window->realm->heap, attribute);
+	if (name == NULL || handler == NULL)
+		return 0;
+
+	/* One somebody hears is made. */
+	heard = event_heard(window, target, name, handler);
+	if (heard)
+		return 0;
+
+	/* It counts as fired. */
+	bind_performance_count_event(window, name);
+	return 1;
 }
 
 /*
@@ -1728,6 +1856,7 @@ static const struct {
 } create_event_surface_names[] = {
 	{ "beforeunloadevent", "BeforeUnloadEvent" },
 	{ "compositionevent", "CompositionEvent" },
+	{ "textevent", "TextEvent" },
 	{ NULL, NULL }
 };
 
@@ -1898,11 +2027,11 @@ listeners_trace(
 	struct bind_listeners *listeners;
 	size_t index;
 
-	/* Each listener's type and callback. */
+	/* Each listener's type and callback (a callback is kept nowhere else by its address, so it may move). */
 	listeners = (struct bind_listeners *)cell;
 	for (index = 0; index < listeners->count; index++) {
 		vm_heap_mark(heap, &listeners->items[index].type->cell);
-		vm_heap_mark_value(heap, listeners->items[index].callback);
+		vm_heap_visit_value(heap, &listeners->items[index].callback);
 		if (listeners->items[index].source != NULL)
 			vm_heap_mark(heap, &listeners->items[index].source->cell);
 		if (listeners->items[index].incumbent != NULL && listeners->items[index].incumbent->managed)

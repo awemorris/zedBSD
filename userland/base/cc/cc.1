@@ -294,6 +294,11 @@ Write to the standard error a line with the name and version of the compiler
 and the target, then a line for each stage as it starts (the preprocessing and
 the compiling of each source, the assembling of each source, and the link
 command with its inputs).
+The link command shows with
+.B \-L
+the directories where a
+.B \-l
+library is looked for, in the order of the search.
 The preprocessing of a source is followed by the list of the directories its
 .B #include
 lines search, in the form of other compilers: the lines
@@ -624,6 +629,16 @@ does.
 The option has no effect without
 .BR \-E .
 .TP
+.BR \-traditional ", " \-traditional\-cpp
+Preprocess the lines of text as the preprocessors before C90 did, as
+.BR cpp (1)
+does with the same options, for
+.B \-E
+and for the assembler sources
+.RB ( .S ).
+A C source that is to be compiled is refused, as the compiler reads ISO C.
+A preprocessed source is read as without the options.
+.TP
 .B \-dM
 With
 .BR \-E ,
@@ -690,6 +705,8 @@ Only these words are taken:
 .BR \-undef ,
 .BR \-C ,
 .BR \-CC ,
+.BR \-traditional ,
+.BR \-traditional\-cpp ,
 .B \-v
 (the list of the include directories that the option
 .B \-v
@@ -832,7 +849,12 @@ these as errors whether or not
 is given.
 .TP
 .B \-Werror
-Count every warning as an error, those of the assembler included.
+Count every warning about a source as an error: no output is written for that
+source.
+The warnings of the assembler and of the linker, and the one about a file that
+is not used because nothing is linked, stay warnings; for the assembler there
+is
+.BR \-Wa,\-\-fatal\-warnings .
 .TP
 .B \-Wunknown-pragmas
 Warn about each
@@ -997,7 +1019,9 @@ defines (a tentative definition and an alias included) and whose declarations
 name no visibility of their own with the
 .B visibility
 attribute.
-A name the unit only refers to keeps the default visibility.
+A name the unit only refers to keeps the default visibility, unless a
+declaration of it, at file scope or in a block, has the attribute; the
+reference then carries that visibility.
 The default is
 .BR default ;
 the last of these options wins, and any other value is an error.
@@ -1457,18 +1481,44 @@ takes that word back;
 .B \-msse
 alone does not, since the code needs both units.
 .TP
+.B \-mmmx
+.TQ
+.B \-mfxsr
+.TQ
+.B \-mfpmath=sse
+On x86_64, accepted with no effect: every such CPU has these units, and the
+floating point is that of SSE already.
+.TP
 .B \-mno-mmx
 .TQ
-.B \-mno-3dnow
+.BR \-mno-3dnow ", " \-mno-3dnowa
 .TQ
 .B \-mno-sse3
 .TQ
 .B \-mno-ssse3
 .TQ
-.B \-mno-sse4*
+.BR \-mno-sse4 ", " \-mno-sse4.1 ", " \-mno-sse4.2 ", " \-mno-sse4a
 .TQ
-.B \-mno-avx*
-On x86_64, accepted with no effect: the code uses none of these units.
+.BR \-mno-avx ", " \-mno-avx2
+.TQ
+.BI \-mno-avx512 set
+.TQ
+.BI \-mno-avx other
+On x86_64 and i386, accepted with no effect: the code uses none of these units.
+The
+.I set
+and
+.I other
+are the names that the GCC and Clang compilers have for the later AVX units
+.RB ( \-mno-avx512f ,
+.BR \-mno-avxvnni ,
+.BR \-mno-avx10.1 );
+any other name is an error.
+On i386
+.B \-mno-sse
+and
+.B \-mno-sse2
+are taken the same way.
 .TP
 .B \-mlong-double-64
 .TQ
@@ -1715,7 +1765,7 @@ written.
 .B 1
 A source or the link failed: an error was diagnosed while the files were
 processed.
-A warning counts as an error under
+A warning about a source counts as an error under
 .BR \-Werror .
 .TP
 .B 2
@@ -2724,7 +2774,15 @@ In every revision.
 .B "a binary constant (0b)"
 .TQ
 .B "a static assertion without a message"
+.TQ
+.B "a declaration after a label"
+.TQ
+.B "a label at the end of a compound statement"
+.TQ
+.B "an attribute in brackets ([[ ]])"
 Before C23.
+In C89 a declaration after a label may stand after statements, and more
+declarations may follow it.
 .TP
 .B "imaginary constants"
 A floating constant with the suffix
@@ -2793,6 +2851,14 @@ overflow builtins on one and an
 function that returns one are errors (an
 .B ms_abi
 function may take one, which is passed by reference).
+In C23 an enumerator may have a value of these types whose magnitude fits 64
+bits, and the enumeration itself is never wider than that; before C23 the value
+of an enumerator, of these types too, has to fit
+.BR int .
+A
+.B case
+label of these types is converted to the type of the controlling expression,
+with a warning when no 64-bit type holds its value.
 Division, remainder and the conversions to and from floating types call the
 functions of
 .I libzedbsd-builtins.a
@@ -2809,8 +2875,9 @@ Its value is that of the last statement of the block when that is an expression
 statement (an array or a function becomes a pointer, and the value is not an
 lvalue); otherwise it has type
 .BR void .
-Null statements after the last statement are not counted, and when the last
-statement has labels, the statement they label is the one that counts.
+Null statements after the last statement are not counted (a fallthrough or an
+assumption written with an attribute is a statement like any other), and when
+the last statement has labels, the statement they label is the one that counts.
 A jump from outside, by
 .B goto
 or by a
@@ -3326,9 +3393,10 @@ accepts are
 .BR sysv_abi ,
 .BR regparm ,
 .BR constructor ,
-.B destructor
+.BR destructor ,
+.B fallthrough
 and
-.BR fallthrough ,
+.BR assume ,
 which are carried out, and
 .BR format ,
 .BR format_arg ,
@@ -3362,10 +3430,16 @@ and
 which are accepted and have no effect.
 .BR alias ,
 .BR cleanup ,
-.B vector_size
-and
+.BR vector_size ,
 .B mode
+and
+.B musttail
 are errors (\(lqnot supported\(rq), and any other name gives a warning and is skipped.
+.B musttail
+asks for a call that reuses the frame of its caller, which this compiler does
+not make; it is an error in
+.B [[clang::musttail]]
+too, so that it never becomes an ordinary call unnoticed.
 .PP
 .B deprecated
 (with a message in parentheses, or none) marks what
@@ -3391,7 +3465,16 @@ or
 label follows it, where
 .B [[fallthrough]];
 is an error.
-Any other attribute in a statement made only of attributes is ignored with a
+.PP
+.BI __attribute__((assume( expression )));
+and
+.BI [[gnu::assume( expression )]];
+are statements that promise that the expression is not zero.
+The expression has to have a scalar value and is never evaluated; nothing is
+derived from the promise.
+.PP
+Any other attribute in a statement made only of attributes, or before a
+semicolon alone at file scope, is ignored with a
 warning.
 Attributes written after the colon of a label that is not
 .B case

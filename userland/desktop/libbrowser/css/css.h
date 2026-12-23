@@ -113,6 +113,9 @@ struct css_filter {
 #define CSS_PSEUDO_ELEMENT_MARKER 12
 /* The box drawn behind an element in the top layer (a modal dialog, an open popover), over the rest of the page. */
 #define CSS_PSEUDO_ELEMENT_BACKDROP 13
+/* The thumb and the track of a slider (<input type=range>): their styles are the slider's box's, and other elements have neither. */
+#define CSS_PSEUDO_ELEMENT_SLIDER_THUMB 14
+#define CSS_PSEUDO_ELEMENT_SLIDER_TRACK 15
 /* The translation a view transition group's style starts with until its rectangle is known (an author's transform replaces it). */
 /* The places a view transition pseudo-element can have among its siblings (for :first-child, :last-child and :only-child). */
 #define CSS_VT_FIRST 1
@@ -1177,6 +1180,13 @@ struct css_font_face {
 	size_t source_count;
 };
 
+/* The box overflow-clip-margin grows (its visual-box): the padding box unless the value names another. */
+enum css_clip_box {
+	CSS_CLIP_PADDING_BOX,
+	CSS_CLIP_BORDER_BOX,
+	CSS_CLIP_CONTENT_BOX
+};
+
 /*
  * One box shadow: its offset, blur radius and spread in
  * pixels, its color, and whether it is drawn inside the box.
@@ -1702,6 +1712,9 @@ struct css_style {
 	/* -webkit-text-fill-color, the color glyphs are filled with when set (not set: currentcolor, the color). */
 	uint32_t text_fill_color;
 	int text_fill_set;
+	/* accent-color, what a checked checkbox or radio button and a slider's value are filled with when set (CSS_CURRENT_COLOR: the color; not set: auto, the control's own). */
+	uint32_t accent_color;
+	int accent_set;
 	int outline_style;
 	uint32_t outline_color;
 	float outline_offset;
@@ -1838,6 +1851,10 @@ struct css_style {
 	 */
 	struct css_length contain_intrinsic[2];
 	uint8_t contain_intrinsic_auto[2];
+
+	/* overflow-clip-margin: the box the clip of overflow: clip starts from (enum css_clip_box), and how far outside it the clip is, in pixels (not negative). */
+	uint8_t clip_margin_box;
+	float clip_margin;
 
 	/* The SVG geometry properties x, y, cx, cy, r, rx and ry (rx and ry start as CSS_UNIT_AUTO, the others as 0px). */
 	struct css_length svg_geometry[7];
@@ -2469,6 +2486,8 @@ int css_transition_physical(const struct css_style *style, const char *item, cha
 int css_motions_moved(const struct css_motions *motions, const struct dom_element *element, int channel);
 /* Whether a transition runs on a channel of an element (the styles show its value in place of the cascade's). */
 int css_motions_channel_runs(const struct css_motions *motions, const struct dom_element *element, int channel);
+/* The part of its time a transition that runs on a channel takes: below 1 for one that goes back the way another had gone. */
+double css_motions_channel_shorten(const struct css_motions *motions, const struct dom_element *element, int channel);
 /* Copies a style with the cascade's values in place of the element's running transitions'; gives 0, copying nothing, when none runs. */
 int css_motions_cascade_style(const struct css_motions *motions, const struct dom_element *element, const struct css_style *shown, struct css_style *out);
 /* Forgets the elements a test says are not shown, the transitions and animations they have ended. */

@@ -56,3 +56,6 @@ wh_obj:
 	.zero 4
 	.size wh_obj, 4
 	.weak ext_weak
+	.hidden ext_hidden
+	.weak ext_protected
+	.protected ext_protected

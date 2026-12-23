@@ -128,7 +128,7 @@ struct ccd_options {
 	struct zc_vec library_dirs;	/* const char *, -L */
 	struct zc_vec runpath_dirs;	/* const char *, -R */
 	struct zc_vec assembler_words;	/* const char *, the words of -Wa, and -Xassembler in order; read only by a command that assembles */
-	struct as_switches assembler;	/* what assembler_words, -w and -Werror say to the assembler; set by ccd_main before the work */
+	struct as_switches assembler;	/* what assembler_words and -w say to the assembler; set by ccd_main before the work */
 	struct zc_vec defines;		/* struct pp_define, -D and -U */
 	enum pp_standard standard;	/* -std= */
 	int strict_ansi;		/* 1 for ISO C as named: -std= with an ISO name, -ansi, and every utility but cc; the driver then predefines __STRICT_ANSI__.  0 for cc without -std= and for -std=gnuNN */
@@ -162,6 +162,7 @@ struct ccd_options {
 	int no_line_markers;		/* -P: the preprocessed text has no line markers */
 	int no_system_predefines;	/* -undef: the target's and the compiler's macros are not predefined */
 	int keep_comments;		/* -C (1): the preprocessed text (-E) keeps the comments of its lines of text; -CC (2): also those of the #define lines; no effect without -E */
+	int traditional;		/* -traditional, -traditional-cpp: the preprocessor reads text lines as text, for -E and for a .S; a C source that is compiled is refused, as the compiler reads tokens */
 	int dump_macros;		/* -dM: -E writes the macros defined at the end in place of the text */
 	enum pp_dump dump_directives;	/* -dD, -dN, -dU: -E also writes #define and #undef lines; no effect without -E */
 	int dump_includes;		/* -dI: -E also writes the #include lines; no effect without -E */

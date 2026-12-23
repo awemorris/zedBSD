@@ -88,7 +88,7 @@ enum bind_location_part_index {
 	BIND_LOCATION_HASH
 };
 
-struct canvas_surface;
+struct canvas_spares;
 struct css_animation;
 struct css_canvas_font;
 struct css_engine;
@@ -551,7 +551,10 @@ struct bind_remote_source {
  * a window of another agent named by its number (BIND_REMOTE_WINDOW: the
  * number slot gives for the index-th frame of the parent or of the top; 0
  * for a frame that shows no window, ENOENT when there is none) and, of a
- * window, what it is itself (self).
+ * window, what it is itself (self).  A number may name a window of the
+ * caller's own agent, the top-level one of another frame that shares it:
+ * local gives that window (NULL when it is another agent's), which a script
+ * sees itself, not through a proxy.
  * post takes a message's tape (it is the callee's then, released on either
  * outcome) with the origin it may go to ("*", or one serialized: "null"
  * goes to no window) and the sender's; navigate points the window at a URL (resolved already); name tells
@@ -600,6 +603,7 @@ struct bind_remote_calls {
 	void (*port_forget)(void *context, struct bind_window *window);
 	int (*slot)(void *context, int kind, uint64_t frame, size_t index, uint64_t *number);
 	uint64_t (*self)(void *context, int which);
+	struct bind_window *(*local)(void *context, uint64_t number);
 	int (*history)(void *context, struct bind_window *from, int op, uint64_t frame, uint32_t a, uint32_t b);
 };
 
@@ -708,6 +712,8 @@ struct bind_host {
 	struct css_engine *(*selector_engine)(void *context);
 	/* Whether the program opens new windows for the page's requests (context is the page's; NULL: it does not). */
 	int (*window_opener)(void *context);
+	/* Whether the program can make its window fullscreen for the page's requests (context is the page's; NULL: it cannot). */
+	int (*program_fullscreen)(void *context);
 	/* May copy no_generated_box proof even when the ordinary bounds query returns zero. */
 	int (*node_box)(void *context, struct dom_node *node, struct bind_box *box);
 	/* The same with what a block scrolls over (scroll_width, scroll_height, scroll_flip_x and _y, scroll_vertical), which node_box leaves zero: it walks the boxes inside the block. */
@@ -836,7 +842,7 @@ struct bind_host {
 	/* A canvas's picture changed: resized 1 when its bitmap came, went or changed size (the page is laid out again), 0 when it was only drawn on (painted again; may be NULL). */
 	void (*canvas_changed)(void *context, struct dom_element *element, int resized);
 	/* The list a canvas is put on while it keeps a spare picture, which the page sweeps (NULL: none). */
-	struct canvas_surface **canvas_spares;
+	struct canvas_spares *canvas_spares;
 	/*
 	 * The picture an element gives a canvas to draw (an <img>): its decoded bitmap, or NULL when it has none to draw now
 	 * (not loaded yet, or no source).  *flags is set to BIND_PICTURE_BROKEN for an image that failed to load, and
@@ -906,6 +912,11 @@ struct bind_host {
 	int (*focus)(void *context, struct dom_element *element, int how);
 	/* The frame element of a child window, known from its creation (its scripts may read it at once). */
 	struct dom_element *frame;
+	/*
+	 * The list the window is put on until it is freed (NULL: none), which its frames' windows are put on too: a host
+	 * that goes while the heap stays ends them all with it (bind_windows_retire).
+	 */
+	struct bind_window **windows;
 	/*
 	 * Gives an iframe's browsing context a thread of its own, before its
 	 * first document (0, or why not: it then has none, and its parent goes
@@ -979,6 +990,8 @@ struct bind_key {
 	const char *key;
 	const char *code;
 	int repeat;
+	/* Whether an input method composes text in the element the key goes to. */
+	int composing;
 	unsigned modifiers;
 };
 
@@ -1040,6 +1053,11 @@ int bind_document_fonts_settle(struct dom_document *document);
 void bind_window_destroy(struct bind_window *window);
 /* Cancels detached context tasks while saved script references remain valid. */
 void bind_window_detach(struct bind_window *window);
+/* Ends a host's own window and every other on its list (bind_host.windows), as it goes before their heap: they stay as detached windows that ask no host. */
+void bind_windows_retire(struct bind_window *own, struct bind_window **windows);
+
+/* Whether a live window of a host's list (bind_host.windows) has a listener, a handler or its body's attribute for beforeunload (handler.c). */
+int bind_windows_hear_unload(struct bind_window *windows);
 /* Adds sandboxing flags (those a document's response sets) to a window's, before its document's first script runs. */
 void bind_window_sandbox_add(struct bind_window *window, unsigned flags);
 
@@ -1257,6 +1275,17 @@ struct bind_open_request {
 	int referrer_policy;
 };
 int bind_take_open(struct bind_window *window, struct bind_open_request *request);
+/*
+ * A top-level window's script and its full screen (prelude.c).  The script asks the program to go fullscreen or leave
+ * it: the view takes the request (whether there was one; *enter 1 to go fullscreen).  The program's states (enum
+ * browser_fullscreen) are given to the window, which the next rendering update takes.  fullscreen_pending: a request
+ * waits for the view.  fullscreen_left: the window's document is left, so its script's fullscreen elements and requests
+ * are put away with no event; whether it held or had asked for the program's full screen.
+ */
+int bind_take_fullscreen(struct bind_window *window, int *enter);
+int bind_window_fullscreen_pending(const struct bind_window *window);
+void bind_window_set_fullscreen(struct bind_window *window, int state);
+int bind_window_fullscreen_left(struct bind_window *window);
 void bind_open_request_release(struct bind_open_request *request);
 int bind_window_request_open(struct bind_window *window, const struct bind_open_request *request);
 /* Fills the fields of request that come from the window asking: its document's locations (source and base), its origin and the sandboxing flags it passes on (the caller frees source, base and opener_origin). */
@@ -1297,8 +1326,24 @@ int bind_run_presented_frame(struct bind_window *window, int *ran);
 /* Events (event.c). */
 int bind_fire_event(struct bind_window *window, struct dom_node *target, const char *type, unsigned flags, int *canceled);
 int bind_fire_page_transition(struct bind_window *window, const char *type, int persisted);
-/* The input event of a text control the user edited, an InputEvent with its inputType and the text put in (NULL for none) (surface-event.c). */
-int bind_fire_input_event(struct bind_window *window, struct dom_node *target, const char *input_type, const uint16_t *data, size_t length);
+/*
+ * An edit of the user's for bind_fire_input_event: beforeinput or input, its inputType, the text put in (UTF-16; NULL
+ * for none), whether an input method composes it, and whether a listener can cancel it (a beforeinput only).
+ */
+struct bind_input {
+	const char *type;
+	const char *input_type;
+	const uint16_t *data;
+	size_t length;
+	int composing;
+	int cancelable;
+};
+/* The events of a text control the user edits: beforeinput and input, textInput, and an input method's composition events (surface-event.c). */
+int bind_fire_input_event(struct bind_window *window, struct dom_node *target, const struct bind_input *input, int *canceled);
+int bind_fire_text_event(struct bind_window *window, struct dom_node *target, const uint16_t *data, size_t length, int *canceled);
+int bind_fire_composition_event(struct bind_window *window, struct dom_node *target, const char *type, const uint16_t *data, size_t length);
+/* Whether an event the browser is about to fire at a node is left unmade, as nothing on its path or its window hears its type; it is counted all the same (event.c). */
+int bind_event_skip(struct bind_window *window, struct dom_node *target, const char *type);
 int bind_fire_mouse_event(struct bind_window *window, struct dom_node *target, const char *type, const struct bind_mouse *mouse, int *canceled);
 int bind_fire_mouse_event_ex(struct bind_window *window, struct dom_node *target, const char *type, unsigned flags, const struct bind_mouse *mouse, struct dom_node *related, int *canceled);
 int bind_click_follow(struct bind_window *window, struct dom_element *element, int user);

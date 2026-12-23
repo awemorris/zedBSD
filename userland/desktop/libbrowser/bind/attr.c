@@ -150,7 +150,9 @@ bind_named_node_map(
 	}
 
 	/* The object stands for the element's attributes, and the element keeps it. */
+	vm_heap_pretenure_begin(heap);
 	wrapper = vm_object_create(heap, prototype);
+	vm_heap_pretenure_end(heap);
 	if (wrapper == NULL) {
 		vm_heap_remove_root(heap, &root);
 		return ENOMEM;

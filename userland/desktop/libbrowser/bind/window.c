@@ -336,6 +336,7 @@ static void window_report_exception(struct bind_window *window, vm_value excepti
 static void window_report_stop(struct bind_window *window, int status);
 static void window_trace(struct vm_heap *heap, void *context);
 static void window_release(void *context);
+static void window_unlist(struct bind_window *window);
 
 /*
  * Makes a realm's global object the window of a document: the interfaces,
@@ -451,13 +452,23 @@ bind_window_create(
 		return error;
 	}
 
-	/* Transfers permanent tracing to the collectible realm only after install. */
+	/* Transfers permanent tracing to the collectible realm only after install; the page's own window stays the page's until it retires it. */
 	if (realm->managed) {
-		made->owned = 1;
+		if (host->frame != NULL)
+			made->owned = 1;
 		realm->host_trace = window_trace;
 		realm->host_release = window_release;
 		document->context = &realm->cell;
 		vm_heap_remove_tracer(realm->heap, window_trace, made);
+	}
+
+	/* Puts the window on the host's list, from which it goes as it is freed. */
+	if (host->windows != NULL) {
+		made->list_next = *host->windows;
+		made->list_link = host->windows;
+		if (made->list_next != NULL)
+			made->list_next->list_link = &made->list_next;
+		*host->windows = made;
 	}
 
 	/* Installs opaque Document view/removal hooks after complete construction. */
@@ -614,6 +625,65 @@ bind_window_detach(
 
 	/* Succeeded: saved Window/Document/function references retain quiet state. */
 	return;
+}
+
+/*
+ * Ends the windows on a host's list, the host's own and every window of a
+ * frame of its documents that a script may still hold, before the host's
+ * memory goes while their heap stays (another page of the agent lives in
+ * it).  Each is detached and left as a frame's retired window is: its saved
+ * objects answer, nothing of it asks the host.
+ */
+void
+bind_windows_retire(
+	struct bind_window *own,
+	struct bind_window **windows)
+{
+	struct bind_window *window;
+	const char *user_agent;
+
+	/* Detaches the host's own window while the host still answers (its requests, its ports end through it), and with it the windows of its frames. */
+	bind_window_detach(own);
+
+	/* Then lets go of the host, which each window's natives take as one that has nothing. */
+	while (*windows != NULL) {
+		window = *windows;
+		window_unlist(window);
+		bind_window_detach(window);
+
+		/* The parser of a document.write, and the styles kept for its queries. */
+		html_parser_destroy(window->document_parser);
+		window->document_parser = NULL;
+		window->document_parser_close = 0;
+		bind_style_context_release(window);
+		bind_style_memo_release(window);
+
+		/* The host's calls, and what else of the embedder's the window points at. */
+		user_agent = window->host.user_agent;
+		memset(&window->host, 0, sizeof(window->host));
+		window->host.user_agent = user_agent;
+		window->remote_session = NULL;
+
+		/* From now on its realm alone owns it. */
+		window->owned = 1;
+	}
+}
+
+/* Takes a window off its host's list, when it is on one. */
+static void
+window_unlist(
+	struct bind_window *window)
+{
+	/* On no list. */
+	if (window->list_link == NULL)
+		return;
+
+	/* The neighbours join. */
+	*window->list_link = window->list_next;
+	if (window->list_next != NULL)
+		window->list_next->list_link = window->list_link;
+	window->list_next = NULL;
+	window->list_link = NULL;
 }
 
 /*
@@ -2571,6 +2641,9 @@ bind_window_install(
 	int index;
 	int error;
 
+	/* The interfaces' prototypes take values made later, so the realm has their maker first. */
+	bind_surface_begin(window->realm);
+
 	/* The interfaces, parents first. */
 	for (index = 0; index < BIND_INTERFACES; index++) {
 		error = window_make_interface(window, index, constructors);
@@ -3967,6 +4040,7 @@ window_release(
 
 	/* Removes registrations while the C realm and heap tables still exist. */
 	window = context;
+	window_unlist(window);
 	html_parser_destroy(window->document_parser);
 	bind_environment_release(window);
 	bind_surface_release(window);
@@ -4074,6 +4148,8 @@ window_trace(
 		vm_heap_mark(heap, window->media_query_hook);
 	if (window->viewport_hook != NULL)
 		vm_heap_mark(heap, window->viewport_hook);
+	if (window->fullscreen_hook != NULL)
+		vm_heap_mark(heap, window->fullscreen_hook);
 	if (window->window_wrapper != NULL)
 		vm_heap_mark(heap, window->window_wrapper);
 	if (window->frame_proxy_maker != NULL)

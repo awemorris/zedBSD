@@ -142,9 +142,9 @@
 #define CAL_NEW_START		(9 * 60)
 #define CAL_NEW_END		(10 * 60)
 
-/* The colors: the ground, the cards, Sunday's and Saturday's, the text of their numbers. */
-#define CAL_COLOR_GROUND_TOP	kl_theme_choose(KL_RGB(0xeef4fd), KL_RGB(0x1b1f26))
-#define CAL_COLOR_GROUND_BOTTOM	kl_theme_choose(KL_RGB(0xdde8f8), KL_RGB(0x16191f))
+/* The colors: the ground (the dark appearance's is the theme's), the cards, Sunday's and Saturday's, the text of their numbers. */
+#define CAL_COLOR_GROUND_TOP	kl_theme_choose(KL_RGB(0xeef4fd), kl_theme_default()->ground_top)
+#define CAL_COLOR_GROUND_BOTTOM	kl_theme_choose(KL_RGB(0xdde8f8), kl_theme_default()->ground_bottom)
 #define CAL_COLOR_CARD		kl_theme_choose(KL_RGBA(0xffffff, 238), KL_RGBA(0x262b34, 238))
 #define CAL_COLOR_KIND_GLASS	kl_theme_choose(KL_RGBA(0xffffff, 110), KL_RGBA(0x2a2f38, 110))
 #define CAL_COLOR_MEMO		KL_RGB(0xf59e0b)

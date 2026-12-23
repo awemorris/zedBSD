@@ -400,6 +400,8 @@ page_key_event(
 	int *canceled)
 {
 	struct dom_node *target;
+	struct dom_element *focused;
+	struct bind_key told;
 	int error;
 
 	/* The focused element, or the body, or the root element. */
@@ -414,8 +416,14 @@ page_key_event(
 	    input_summary_of(target) == NULL)
 		return 0;
 
+	/* Whether the key comes while an input method composes in the focused control. */
+	told = *key;
+	focused = input_focused(page);
+	if (focused != NULL && focused->control != NULL)
+		told.composing = focused->control->composing;
+
 	/* The event, in the window of the target's document. */
-	error = bind_fire_key_event(page_input_window(page, target), target, type, key, canceled);
+	error = bind_fire_key_event(page_input_window(page, target), target, type, &told, canceled);
 	if (error != 0)
 		return error;
 
@@ -985,6 +993,16 @@ page_window_focus(
 	/* No change is nothing to do. */
 	if (page->window_focused == focused)
 		return 0;
+
+	/* What an input method was composing goes into the value while the view still has the focus; a listener may move the focus in the page meanwhile. */
+	if (!focused) {
+		element = input_focused(page);
+		error = page_compose_commit(page, element);
+		if (error != 0)
+			return error;
+	}
+
+	/* The view has the focus, or not, from now on. */
 	page->window_focused = focused;
 	page->focus_generation++;
 
@@ -1044,6 +1062,14 @@ page_focus_fixup(
 	if (element == NULL)
 		return 0;
 
+	/* A composition in it that cannot go on ends, which may move the focus. */
+	error = page_compose_settle(page);
+	if (error != 0)
+		return error;
+	element = input_focused(page);
+	if (element == NULL)
+		return 0;
+
 	/* An element that can still be focused keeps the focus. */
 	focusable = input_focusable(page, element, &order);
 
@@ -1083,7 +1109,7 @@ page_focused_host(
 	int depth;
 
 	/* From the focused element and its document up the iframes, to the document asked about. */
-	page = context;
+	page = page_of_document(context, document);
 	active = input_focused(page);
 	walk = input_focus_document(page);
 	for (depth = 0; walk != document && depth < INPUT_DEPTH; depth++) {
@@ -1168,7 +1194,7 @@ page_focus_host(
 	int error;
 
 	/* Whether the scroll stays (preventScroll), apart from what is asked. */
-	page = context;
+	page = page_of_document(context, element->node.document);
 	keep = (how & BIND_FOCUS_KEEP_SCROLL) != 0;
 	how &= ~BIND_FOCUS_KEEP_SCROLL;
 
@@ -1266,30 +1292,17 @@ page_focus_host(
 }
 
 /*
- * Starts the page's autofocus: the candidates' slots are roots of the heap
- * (none yet), and the document tells of each node inserted into it
+ * Starts the page's autofocus, with no candidate yet (page_trace keeps them
+ * alive): the document tells of each node inserted into it
  * (input_autofocus_inserted).
  */
-int
+void
 page_autofocus_init(
 	struct page *page)
 {
-	size_t index;
-	int error;
-
-	/* The slots. */
-	for (index = 0; index < PAGE_AUTOFOCUS_MAX; index++) {
-		error = vm_heap_add_root(page->heap, (struct vm_cell **)&page->autofocus[index]);
-		if (error != 0)
-			return error;
-	}
-
 	/* The insertions. */
 	page->document->inserted = input_autofocus_inserted;
 	page->document->inserted_context = page;
-
-	/* Succeeded: the page takes the candidates its document is given. */
-	return 0;
 }
 
 /* Ends the page's autofocus: the document no longer tells the page of its insertions. */
@@ -2823,12 +2836,18 @@ input_set_focus_in(
 
 	/*
 	 * What an input method was composing in the old element goes into its
-	 * value before the focus leaves it, as a click in it would put it
-	 * (input fires; ws177-p019).
+	 * value before the focus leaves it, as a click in it would put it (the
+	 * page hears of the edit).  A listener may move the focus itself: it is
+	 * the element that has it then that loses it, and a move to where the
+	 * focus is already is over.
 	 */
 	error = page_compose_commit(page, old);
 	if (error != 0)
 		return error;
+	old = input_focused(page);
+	old_document = input_focus_document(page);
+	if (old == element && old_document == document)
+		return 0;
 
 	/*
 	 * Nothing has the focus while the old element hears that it lost it (a
