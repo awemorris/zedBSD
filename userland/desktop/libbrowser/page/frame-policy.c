@@ -611,16 +611,15 @@ page_policy_install(
  * Gives a scan of a document the Content-Security-Policies its response's headers enforce, before the page that will
  * check them is made, and what 'self' stands for in a <meta> one.
  *
- * url is the response's URL and headers its header lines; opaque, whether they sandbox it into an opaque origin, does
- * not change what 'self' stands for.  'self' is decided as the document's own policies decide it.  Returns 0, or ENOMEM.
+ * url is the response's URL and headers its header lines.  'self' is decided as the document's own policies decide
+ * it (a sandbox does not change it).  Returns 0, or ENOMEM.
  */
 int
 page_scan_policy(
 	struct page_scan *scan,
 	const char *headers,
 	size_t headers_length,
-	const char *url,
-	int opaque)
+	const char *url)
 {
 	struct bind_origin origin;
 	struct net_url parsed;
@@ -633,8 +632,6 @@ page_scan_policy(
 	size_t value_length;
 	int same;
 	int error;
-
-	UNUSED_PARAMETER(opaque);
 
 	/* 'self' of a meta policy: the origin of the response's URL, or the URL of a local file. */
 	memset(&parsed, 0, sizeof(parsed));

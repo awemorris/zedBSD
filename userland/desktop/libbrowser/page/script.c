@@ -347,7 +347,7 @@ static int script_scan_type_runs(const struct wb_buffer *type);
 static int script_scan_add(const char *base, const struct wb_buffer *src, int kind, int policy, struct wb_vector *locations, struct wb_vector *kinds, struct wb_vector *policies, size_t *known);
 static int script_scan_policy(const unsigned char *bytes, size_t length, size_t start, int meta, struct wb_buffer *scratch);
 static int script_scan_value_is(const struct wb_buffer *value, const char *lower);
-static int script_scan_note(size_t count, size_t known, size_t tag, int deferred, int cors, const struct wb_vector *locations, struct wb_vector *offsets, struct wb_vector *late, struct wb_vector *modes, struct wb_vector *refused);
+static int script_scan_note(size_t count, size_t known, size_t tag, int deferred, int cors, const struct wb_vector *locations, struct wb_vector *offsets, struct wb_vector *late, struct wb_vector *modes, struct wb_vector *refused, struct wb_vector *rules);
 static int script_scan_refuse(struct page_scan *scan, const unsigned char *bytes, size_t length, size_t attributes, size_t count, size_t known, int cors, int kind);
 static int script_scan_meta_csp(struct page_scan *scan, const unsigned char *bytes, size_t length, size_t at);
 static struct page_prefetched *script_prefetched_find(const struct page *page, const char *location, int cors);
@@ -538,6 +538,7 @@ page_scan_init(
 	wb_vector_init(&scan->policies, sizeof(int));
 	wb_vector_init(&scan->modes, sizeof(int));
 	wb_vector_init(&scan->refused, sizeof(int));
+	wb_vector_init(&scan->rules, sizeof(char *));
 }
 
 /*
@@ -727,7 +728,7 @@ page_scan_feed(
 					error = script_scan_add(use, &src, NET_FETCH_SCRIPT, policy != 0 ? policy : meta, locations, kinds, policies, &known);
 				}
 				if (error == 0)
-					error = script_scan_note(count, known, tag_at, PAGE_SCAN_PRELOAD, cors, locations, offsets, late, modes, &scan->refused);
+					error = script_scan_note(count, known, tag_at, PAGE_SCAN_PRELOAD, cors, locations, offsets, late, modes, &scan->refused, &scan->rules);
 				if (error == 0)
 					error = script_scan_refuse(scan, bytes, length, attributes, count, known, cors, NET_FETCH_SCRIPT);
 				if (error != 0)
@@ -769,7 +770,7 @@ page_scan_feed(
 					policy = script_scan_policy(bytes, length, attributes, 0, &src_unused);
 					error = script_scan_add(use, &src, kind, policy != 0 ? policy : meta, locations, kinds, policies, &known);
 					if (error == 0)
-						error = script_scan_note(count, known, tag_at, PAGE_SCAN_PRELOAD, cors, locations, offsets, late, modes, &scan->refused);
+						error = script_scan_note(count, known, tag_at, PAGE_SCAN_PRELOAD, cors, locations, offsets, late, modes, &scan->refused, &scan->rules);
 					if (error == 0)
 						error = script_scan_refuse(scan, bytes, length, attributes, count, known, cors, kind);
 					if (error == 0 && locations->count != count)
@@ -803,7 +804,7 @@ page_scan_feed(
 				policy = script_scan_policy(bytes, length, attributes, 0, &src_unused);
 				error = script_scan_add(use, &src, NET_FETCH_STYLE, policy != 0 ? policy : meta, locations, kinds, policies, &known);
 				if (error == 0)
-					error = script_scan_note(count, known, tag_at, 0, cors, locations, offsets, late, modes, &scan->refused);
+					error = script_scan_note(count, known, tag_at, 0, cors, locations, offsets, late, modes, &scan->refused, &scan->rules);
 			}
 			if (error != 0)
 				break;
@@ -938,7 +939,7 @@ page_scan_feed(
 			policy = script_scan_policy(bytes, length, attributes, 0, &src_unused);
 			error = script_scan_add(use, &src, NET_FETCH_SCRIPT, policy != 0 ? policy : meta, locations, kinds, policies, &known);
 			if (error == 0)
-				error = script_scan_note(count, known, tag_at, deferred, cors, locations, offsets, late, modes, &scan->refused);
+				error = script_scan_note(count, known, tag_at, deferred, cors, locations, offsets, late, modes, &scan->refused, &scan->rules);
 			if (error == 0)
 				error = script_scan_refuse(scan, bytes, length, attributes, count, known, cors, NET_FETCH_SCRIPT);
 			if (error != 0)
@@ -983,9 +984,11 @@ page_scan_release(
 {
 	size_t index;
 
-	/* The copies of the locations are the scan's. */
+	/* The copies of the locations are the scan's, and the rules of their redirects. */
 	for (index = 0; index < scan->locations.count; index++)
 		free(*(char **)wb_vector_at(&scan->locations, index));
+	for (index = 0; index < scan->rules.count; index++)
+		free(*(char **)wb_vector_at(&scan->rules, index));
 
 	/* The base and the lists. */
 	wb_buffer_release(&scan->scan_base);
@@ -996,6 +999,7 @@ page_scan_release(
 	wb_vector_release(&scan->policies);
 	wb_vector_release(&scan->modes);
 	wb_vector_release(&scan->refused);
+	wb_vector_release(&scan->rules);
 
 	/* The policy read ahead. */
 	bind_csp_set_free(scan->csp);
@@ -1121,8 +1125,10 @@ script_scan_note(
 	struct wb_vector *offsets,
 	struct wb_vector *late,
 	struct wb_vector *modes,
-	struct wb_vector *refused)
+	struct wb_vector *refused,
+	struct wb_vector *rules)
 {
+	const char *none;
 	int refuse;
 	int error;
 
@@ -1144,16 +1150,19 @@ script_scan_note(
 		return 0;
 	}
 
-	/* Its place, when it is needed, its mode and whether it is refused, at the same index as its location. */
+	/* Its place, when it is needed, its mode, whether it is refused and the rules of its redirects (none yet), at the same index as its location. */
 	refuse = 0;
+	none = NULL;
 	error = wb_vector_push(offsets, &tag);
 	if (error == 0)
 		error = wb_vector_push(late, &deferred);
 	if (error == 0)
 		error = wb_vector_push(modes, &cors);
+	if (error == 0)
+		error = wb_vector_push(refused, &refuse);
 	if (error != 0)
 		return error;
-	return wb_vector_push(refused, &refuse);
+	return wb_vector_push(rules, &none);
 }
 
 /*
@@ -1173,7 +1182,10 @@ script_scan_refuse(
 {
 	struct wb_buffer nonce;
 	struct wb_buffer unused;
+	struct wb_buffer rules;
 	const char *location;
+	char **slot;
+	char *text;
 	size_t index;
 	size_t at;
 	int has_nonce;
@@ -1196,19 +1208,32 @@ script_scan_refuse(
 	/* The tag's nonce, and what the policy says of the script with it. */
 	wb_buffer_init(&nonce);
 	wb_buffer_init(&unused);
+	wb_buffer_init(&rules);
 	at = attributes;
 	error = script_scan_tag(bytes, length, &at, "nonce", &nonce, &has_nonce, "nonce", &unused, &has_unused);
 	location = *(const char *const *)wb_vector_at(&scan->locations, index);
 	allowed = 1;
 	if (error == 0)
-		error = bind_csp_set_script(scan->csp, location, wb_buffer_string(&nonce), nonce.length, &allowed);
+		error = bind_csp_set_script(scan->csp, location, wb_buffer_string(&nonce), nonce.length, &allowed, &rules);
 	wb_buffer_release(&nonce);
 	wb_buffer_release(&unused);
+
+	/* The mark says whether it is fetched ahead, and the rules what its fetch's redirects are asked of. */
+	text = NULL;
+	if (error == 0 && rules.length != 0) {
+		text = strdup(wb_buffer_string(&rules));
+		if (text == NULL)
+			error = ENOMEM;
+	}
+	wb_buffer_release(&rules);
 	if (error != 0)
 		return error;
 	*(int *)wb_vector_at(&scan->refused, index) = !allowed;
+	slot = (char **)wb_vector_at(&scan->rules, index);
+	free(*slot);
+	*slot = text;
 
-	/* Succeeded: the mark says whether it is fetched ahead. */
+	/* Succeeded: the marks say how it is fetched ahead. */
 	return 0;
 }
 

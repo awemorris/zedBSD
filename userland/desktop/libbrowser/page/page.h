@@ -190,12 +190,14 @@ struct page_scan {
 	struct wb_vector modes;
 	/*
 	 * The document's enforced CSP as far as it is read (its response's headers, then each <meta> the scan passes; NULL:
-	 * none), the URL 'self' stands for in a meta one (NULL: an opaque origin), and at each index whether it refuses the
-	 * script there (an int), which is then not fetched ahead.
+	 * none), the URL 'self' stands for in a meta one (NULL: an opaque origin), at each index whether it refuses the
+	 * script there (an int), which is then not fetched ahead, and what the redirects of an allowed one's fetch are asked
+	 * of (a char *, NULL for none).
 	 */
 	struct bind_csp_set *csp;
 	char *csp_self;
 	struct wb_vector refused;
+	struct wb_vector rules;
 };
 
 /* How the cache of style and layout works (BROWSER_LAYOUT_CACHE, read once for the process). */
@@ -1302,7 +1304,7 @@ void page_scan_init(struct page_scan *scan);
 int page_scan_feed(struct page_scan *scan, const char *base, const unsigned char *bytes, size_t length, int final);
 void page_scan_release(struct page_scan *scan);
 /* The CSP of the response a scan reads the document of (frame-policy.c): before the first page_scan_feed. */
-int page_scan_policy(struct page_scan *scan, const char *headers, size_t headers_length, const char *url, int opaque);
+int page_scan_policy(struct page_scan *scan, const char *headers, size_t headers_length, const char *url);
 int page_add_prefetched(struct page *page, const char *location, char **final_url, int error, int response_status, struct wb_buffer *mime, struct wb_buffer *headers, struct wb_buffer *bytes, int preload, int kind, int cors, const char *cors_origin);
 int page_add_prefetched_pending(struct page *page, const char *location, int kind, int cors, const char *cors_origin, struct page_prefetched **owner, struct net_request **request);
 int page_add_prefetch_coming(struct page *page, const char *location);

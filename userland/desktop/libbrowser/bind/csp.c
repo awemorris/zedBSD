@@ -357,7 +357,9 @@ bind_csp_set_add(
  * as can be told from the tag alone.
  *
  * allowed is 0 only when some policy surely refuses it: a hash in the list may name the script's text, which is not
- * there yet, so it allows; so does a URL that cannot be read.  Nothing is told of the answer.  Returns 0, or ENOMEM.
+ * there yet, so it allows; so does a URL that cannot be read.  Nothing is told of the answer.  When rules is given,
+ * an allowed script gets in it what the redirects of its fetch are asked of (empty for one that no policy asks, and
+ * for a refused one).  Returns 0, or ENOMEM.
  */
 int
 bind_csp_set_script(
@@ -365,7 +367,8 @@ bind_csp_set_script(
 	const char *url,
 	const char *nonce,
 	size_t nonce_length,
-	int *allowed)
+	int *allowed,
+	struct wb_buffer *rules)
 {
 	const struct bind_csp_policy *policy;
 	const struct csp_kind *kind;
@@ -425,8 +428,17 @@ bind_csp_set_script(
 			break;
 		*allowed = bind_csp_list_matches(list, length, &parsed, &self, 0);
 		net_url_release(&self);
+
+		/* The hosts that let it in are what a redirect of it is asked of. */
+		if (*allowed && rules != NULL) {
+			error = csp_hop_lines(policy, entry, rules);
+			if (error != 0)
+				break;
+		}
 	}
 	net_url_release(&parsed);
+	if (!*allowed && rules != NULL)
+		wb_buffer_clear(rules);
 
 	/* Reports a failure (memory). */
 	if (error != 0)
