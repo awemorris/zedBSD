@@ -62,6 +62,8 @@
 /* Whether the code the macro assembler writes runs on the machine this build is for. */
 #if VM_MASM_ARCH == VM_MASM_ARCH_X86_64_SYSV && defined(__x86_64__) && !defined(_WIN32)
 #define MASM_CHECK_NATIVE	1
+#elif VM_MASM_ARCH == VM_MASM_ARCH_RISCV64 && defined(__riscv) && __riscv_xlen == 64
+#define MASM_CHECK_NATIVE	1
 #else
 #define MASM_CHECK_NATIVE	0
 #endif
@@ -170,6 +172,10 @@
 #if VM_MASM_ARCH == VM_MASM_ARCH_X86_64_SYSV
 #define CHECK_KEPT		6U
 #define CHECK_MODES		3U
+#endif
+#if VM_MASM_ARCH == VM_MASM_ARCH_RISCV64
+#define CHECK_KEPT		26U
+#define CHECK_MODES		1U
 #endif
 #define CHECK_KEPT_ALL		(CHECK_KEPT + 1U)
 #define CHECK_KEPT_MARKS	CHECK_KEPT_ALL
@@ -579,6 +585,10 @@ static struct masm_check_seen check_seen;
 
 static int check_put_guard(struct masm_check *check);
 static void check_write_guard(struct vm_masm *m, uint64_t *words);
+#if VM_MASM_ARCH == VM_MASM_ARCH_RISCV64
+static void check_write_i_type(struct vm_masm *m, uint32_t opcode, unsigned rd, unsigned base, int32_t offset);
+static void check_write_s_type(struct vm_masm *m, uint32_t opcode, unsigned rs, unsigned base, int32_t offset);
+#endif
 static int check_find_result(struct masm_check *check);
 static int check_moves(struct masm_check *check);
 static int check_wide_moves(struct masm_check *check);
@@ -940,6 +950,176 @@ check_write_guard(
 	vm_masm_put32(m, 8U * (CHECK_KEPT_MODES + 2U));
 	vm_masm_emit_bytes(m, flags_load, sizeof(flags_load));
 	vm_masm_emit_bytes(m, leave, sizeof(leave));
+}
+
+#endif
+
+#if VM_MASM_ARCH == VM_MASM_ARCH_RISCV64
+
+/*
+ * Writes the guard for riscv64 and the LP64D ABI.
+ *
+ * It is entered as a C function of a unit's four arguments and, fifth, the
+ * unit's code.  Its words are found by their address in the code, which t0
+ * holds before and after the call, so that they are found after the unit's
+ * code whatever that did to the registers.
+ */
+static void
+check_write_guard(
+	struct vm_masm *m,
+	uint64_t *words)
+{
+	/*
+	 * The integer registers of the caller's that hold marks: s0, s1 and s2
+	 * to s11; and the doubles' registers the same way, fs0, fs1 and fs2 to
+	 * fs11.  After them in the list come gp and tp, which no code may
+	 * change and which the C code around this needs: they are not given
+	 * marks, but their own values stand as their marks.
+	 * Values referenced: RISC-V ELF psABI Specification (version 1.0), the
+	 * integer and floating-point register conventions (s0 to s11 are x8, x9
+	 * and x18 to x27, fs0 to fs11 f8, f9 and f18 to f27, sp is x2 and, like
+	 * them, the caller's; gp x3 and tp x4 are not allocatable; the fifth
+	 * argument in a4; the stack aligned to 16 at a call; the rounding mode
+	 * in fcsr is the caller's).  The RISC-V Instruction Set Manual, Volume I
+	 * (version 20240411) (LD, SD, FLD, FSD, ADDI, JALR, CSRRS and CSRRW;
+	 * fcsr is CSR 0x003).
+	 */
+	static const unsigned char numbers[] = { 8U, 9U, 18U, 19U, 20U, 21U, 22U, 23U, 24U, 25U, 26U, 27U };
+	static const unsigned char unallocatable[2] = { 3U, 4U };
+	const unsigned count = CHECK_COUNT(numbers);
+	const unsigned ra = 1U;
+	const unsigned sp = 2U;
+	const unsigned t0 = 5U;
+	const unsigned t1 = 6U;
+	const unsigned a4 = 14U;
+	int32_t offset;
+	unsigned i;
+
+	/* A frame of the guard's own, which keeps the address it goes back to. */
+	check_write_i_type(m, 0x13U, sp, sp, -16);
+	check_write_s_type(m, 0x23U, ra, sp, 8);
+
+	/* The caller's registers and the stack pointer. */
+	vm_masm_mov_imm(m, VM_MASM_T0, (int64_t)(uintptr_t)words);
+	for (i = 0; i < count; i++) {
+		offset = (int32_t)(8U * i);
+		check_write_s_type(m, 0x23U, numbers[i], t0, offset);
+		offset = (int32_t)(8U * (count + i));
+		check_write_s_type(m, 0x27U, numbers[i], t0, offset);
+	}
+	for (i = 0; i < 2U; i++) {
+		offset = (int32_t)(8U * (2U * count + i));
+		check_write_s_type(m, 0x23U, unallocatable[i], t0, offset);
+		offset = (int32_t)(8U * (CHECK_KEPT_MARKS + 2U * count + i));
+		check_write_s_type(m, 0x23U, unallocatable[i], t0, offset);
+	}
+	check_write_s_type(m, 0x23U, sp, t0, (int32_t)(8U * CHECK_KEPT));
+
+	/* The modes: csrr t1, fcsr. */
+	vm_masm_put32(m, 0x00302373U);
+	check_write_s_type(m, 0x23U, t1, t0, (int32_t)(8U * CHECK_KEPT_MODES));
+
+	/* The marks. */
+	for (i = 0; i < count; i++) {
+		offset = (int32_t)(8U * (CHECK_KEPT_MARKS + i));
+		check_write_i_type(m, 0x03U, numbers[i], t0, offset);
+		offset = (int32_t)(8U * (CHECK_KEPT_MARKS + count + i));
+		check_write_i_type(m, 0x07U, numbers[i], t0, offset);
+	}
+
+	/* The unit's code: mv t1, a4; jalr ra, 0(t1). */
+	check_write_i_type(m, 0x13U, t1, a4, 0);
+	vm_masm_put32(m, 0x000300e7U);
+
+	/* What the registers hold. */
+	vm_masm_mov_imm(m, VM_MASM_T0, (int64_t)(uintptr_t)words);
+	for (i = 0; i < count; i++) {
+		offset = (int32_t)(8U * (CHECK_KEPT_SEEN + i));
+		check_write_s_type(m, 0x23U, numbers[i], t0, offset);
+		offset = (int32_t)(8U * (CHECK_KEPT_SEEN + count + i));
+		check_write_s_type(m, 0x27U, numbers[i], t0, offset);
+	}
+	for (i = 0; i < 2U; i++) {
+		offset = (int32_t)(8U * (CHECK_KEPT_SEEN + 2U * count + i));
+		check_write_s_type(m, 0x23U, unallocatable[i], t0, offset);
+	}
+	check_write_s_type(m, 0x23U, sp, t0, (int32_t)(8U * (CHECK_KEPT_SEEN + CHECK_KEPT)));
+
+	/* The modes the code left. */
+	vm_masm_put32(m, 0x00302373U);
+	check_write_s_type(m, 0x23U, t1, t0, (int32_t)(8U * CHECK_KEPT_MODES_SEEN));
+
+	/* The caller's again; the unit's status is in a0 still. */
+	for (i = 0; i < count; i++) {
+		offset = (int32_t)(8U * i);
+		check_write_i_type(m, 0x03U, numbers[i], t0, offset);
+		offset = (int32_t)(8U * (count + i));
+		check_write_i_type(m, 0x07U, numbers[i], t0, offset);
+	}
+	for (i = 0; i < 2U; i++) {
+		offset = (int32_t)(8U * (2U * count + i));
+		check_write_i_type(m, 0x03U, unallocatable[i], t0, offset);
+	}
+
+	/* The caller's modes (csrw fcsr, t1), its stack and its address: ret. */
+	check_write_i_type(m, 0x03U, t1, t0, (int32_t)(8U * CHECK_KEPT_MODES));
+	vm_masm_put32(m, 0x00331073U);
+	check_write_i_type(m, 0x03U, sp, t0, (int32_t)(8U * CHECK_KEPT));
+	check_write_i_type(m, 0x03U, ra, sp, 8);
+	check_write_i_type(m, 0x13U, sp, sp, 16);
+	vm_masm_put32(m, 0x00008067U);
+}
+
+/*
+ * Writes an instruction of the I-type whose funct3 the opcode fixes here: LD
+ * (03) and FLD (07) from an offset of a base, and ADDI (13) of an immediate.
+ */
+static void
+check_write_i_type(
+	struct vm_masm *m,
+	uint32_t opcode,
+	unsigned rd,
+	unsigned base,
+	int32_t offset)
+{
+	uint32_t funct3;
+	uint32_t word;
+
+	/* LD and FLD move 64 bits (3); ADDI is 0. */
+	funct3 = 3U;
+	if (opcode == 0x13U)
+		funct3 = 0U;
+
+	/* imm[11:0] rs1 funct3 rd opcode. */
+	word = ((uint32_t)offset & 0xfffU) << 20;
+	word |= (uint32_t)base << 15;
+	word |= funct3 << 12;
+	word |= (uint32_t)rd << 7;
+	word |= opcode;
+	vm_masm_put32(m, word);
+}
+
+/* Writes SD (23) or FSD (27) of a register to an offset of a base. */
+static void
+check_write_s_type(
+	struct vm_masm *m,
+	uint32_t opcode,
+	unsigned rs,
+	unsigned base,
+	int32_t offset)
+{
+	uint32_t bits;
+	uint32_t word;
+
+	/* imm[11:5] rs2 rs1 funct3 imm[4:0] opcode, funct3 3 for 64 bits. */
+	bits = (uint32_t)offset & 0xfffU;
+	word = (bits >> 5) << 25;
+	word |= (uint32_t)rs << 20;
+	word |= (uint32_t)base << 15;
+	word |= 3U << 12;
+	word |= (bits & 0x1fU) << 7;
+	word |= opcode;
+	vm_masm_put32(m, word);
 }
 
 #endif
@@ -2640,12 +2820,19 @@ check_lost(
 	 * The bits of each mode that a function leaves as they are.
 	 * Values referenced: Intel 64 and IA-32 Architectures Software Developer's
 	 * Manual (325462-093US), Volume 1 (MXCSR: bits 0 to 5 are the exceptions
-	 * seen, the rest the controls; EFLAGS: DF is bit 10).
+	 * seen, the rest the controls; EFLAGS: DF is bit 10).  The RISC-V
+	 * Instruction Set Manual, Volume I (version 20240411) (fcsr: bits 0 to 4
+	 * are the exceptions seen, bits 5 to 7 the rounding mode).
 	 */
 	static const uint64_t masks[CHECK_MODES] = {
+#if VM_MASM_ARCH == VM_MASM_ARCH_X86_64_SYSV
 		UINT64_C(0xffffffc0),
 		UINT64_C(0xffff),
 		UINT64_C(0x400)
+#endif
+#if VM_MASM_ARCH == VM_MASM_ARCH_RISCV64
+		UINT64_C(0xe0)
+#endif
 	};
 	uint64_t changed;
 	unsigned i;
