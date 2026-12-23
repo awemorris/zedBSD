@@ -389,7 +389,8 @@ rule_group(
  * Gives the recipe of a rule that has ended to the targets that receive
  * it.  An empty recipe (no lines and no ;) changes nothing.  A later
  * recipe replaces an earlier one, with a warning unless the earlier was
- * built in.
+ * built in.  A target named twice in the rule is reported at the rule's
+ * line instead.
  */
 void
 rule_set_recipe(
@@ -410,6 +411,13 @@ rule_set_recipe(
 
 	/* Each target takes it. */
 	for (index = 0; index < count; index++) {
+		/* Named twice in the rule: it has this recipe already; GNU make only says so. */
+		if (targets[index]->recipe == recipe) {
+			fflush(stdout);
+			fprintf(stderr, "%s:%ld: target '%s' given more than once in the same rule\n", recipe->file, recipe->line, targets[index]->name);
+			continue;
+		}
+
 		old_present = target_has_recipe(targets[index]);
 		if (old_present && !targets[index]->builtin && !targets[index]->is_double_colon) {
 			make_message("warning: overriding recipe for target '%s'", targets[index]->name);
