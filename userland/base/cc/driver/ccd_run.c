@@ -68,6 +68,7 @@ struct link_command {
 };
 
 static int only_headers(const struct ccd_options *options);
+static int warn_no_lto(const struct ccd_options *options, struct zc_diag *diag);
 static void warn_unused_operand(const struct ccd_operand *operand, const char *reason, struct zc_diag *diag);
 static int process_operand(const struct ccd_options *options, const struct ccd_target_paths *paths, const struct ccd_operand *operand, int single_file, struct zc_vec *link_objects, struct zc_diag *diag);
 static struct pp_state *open_preprocessor(const struct ccd_options *options, const struct ccd_target_paths *paths, const char *path, enum ccd_language language, struct pp_options *pp_options, struct zc_diag *diag);
@@ -156,6 +157,11 @@ ccd_run(
 	/* -v alone has nothing else to do. */
 	if (file_count == 0)
 		return 0;
+
+	/* -flto asks for what no stage does; under -Werror the command stops there. */
+	status = warn_no_lto(options, diag);
+	if (status != 0)
+		return 1;
 
 	/* Processes the operands in order, whatever happens to one of them. */
 	zc_vec_init(&link_objects, sizeof(struct memory_object));
@@ -298,6 +304,40 @@ only_headers(
 
 	/* Headers alone. */
 	return 1;
+}
+
+/*
+ * Warns about -flto in a command that makes code; 0, or -1 when -Werror makes
+ * an error of it.
+ *
+ * The objects are ordinary ones, so a build that asks for link-time
+ * optimization still gets its program.  The words "option" and "not
+ * supported" are what CMake looks for in the output of a compiler to tell
+ * that it does not know the option it was tried with.
+ */
+static int
+warn_no_lto(
+	const struct ccd_options *options,
+	struct zc_diag *diag)
+{
+	unsigned long errors_before;
+
+	/* Nothing asks for it, or a later -fno-lto took it back. */
+	if (options->lto_word == NULL)
+		return 0;
+
+	/* A command that makes no code loses nothing. */
+	if (options->mode == CCD_MODE_PREPROCESS || options->mode == CCD_MODE_SYNTAX)
+		return 0;
+
+	/* Says what is made in its place. */
+	errors_before = diag->error_count;
+	zc_warning(diag, NULL, "option `%s' is not supported: the objects are ordinary ones, without link-time optimization", options->lto_word);
+	if (diag->error_count != errors_before)
+		return -1;
+
+	/* Succeeded: the work goes on. */
+	return 0;
 }
 
 /* Warns that the command has no use for an operand.  That is no fault of a source, so -Werror makes no error of it. */

@@ -3277,6 +3277,20 @@ run_in_extra(
 	return status;
 }
 
+/* Runs a command of the shell in the run's directory "extra": the exit status. */
+static int
+run_command_in_extra(
+	const char *words)
+{
+	char command[PATH_MAX_TEST];
+	int status;
+
+	/* The command follows the change of the directory. */
+	snprintf(command, sizeof(command), "cd '%s/extra' && %s", run_directory, words);
+	status = run_command(command);
+	return status;
+}
+
 /* Tells whether a file in the run's directory "extra" has text: 1 or 0. */
 static int
 extra_has(
@@ -3620,6 +3634,62 @@ test_warnings_as_errors_end_to_end(void)
 	CHECK_I64(status, 0);
 	CHECK_I64(extra_has("err.txt", "warning: lc.s: common symbol `lc' is larger"), 1);
 	CHECK_I64(extra_exists("lw.o"), 1);
+}
+
+/* Checks -flto: a warning that build systems understand and an ordinary object, an error with -Werror, and nothing after -fno-lto or where no code is made. */
+static void
+test_lto_end_to_end(void)
+{
+	static const char *const silent[] = {
+		"-Werror -fno-lto -c lt.c",
+		"-Werror -flto=auto -fno-lto -c lt.c",
+		"-Werror -flto -E lt.c",
+		"-Werror -flto -fsyntax-only lt.c",
+		"-Werror -flto -M lt.c",
+		"-w -flto -c lt.c"
+	};
+	const char *host_bin;
+	size_t index;
+	int status;
+
+	/* Without the tools there is nothing to run. */
+	host_bin = getenv("ZCC_HOST_BIN");
+	if (host_bin == NULL || host_bin[0] == '\0') {
+		printf("SKIP test_lto_end_to_end: ZCC_HOST_BIN is not set\n");
+		return;
+	}
+	make_directory_in_run("extra");
+	write_file_in_run("extra/lt.c", "int lt(void) { return 1; }\n");
+
+	/* The object is the one that is made without the option. */
+	status = run_in_extra(host_bin, "cc", "-c lt.c -o lt0.o");
+	CHECK_I64(status, 0);
+	status = run_in_extra(host_bin, "cc", "-flto -c lt.c -o lt0.o.lto");
+	CHECK_I64(status, 0);
+	CHECK_I64(extra_has("err.txt", "warning: option `-flto' is not supported"), 1);
+	status = run_command_in_extra("cmp lt0.o lt0.o.lto");
+	CHECK_I64(status, 0);
+
+	/* The form with a value, the later of two, and a link. */
+	status = run_in_extra(host_bin, "cc", "-fno-lto -flto=thin -r lt0.o -o lt1.o");
+	CHECK_I64(status, 0);
+	CHECK_I64(extra_has("err.txt", "warning: option `-flto=thin' is not supported"), 1);
+	CHECK_I64(extra_exists("lt1.o"), 1);
+
+	/* -Werror makes an error of it, and nothing is made. */
+	status = run_in_extra(host_bin, "cc", "-Werror -flto -c lt.c -o lt2.o");
+	CHECK_I64(status, 1);
+	CHECK_I64(extra_has("err.txt", "error: option `-flto' is not supported"), 1);
+	CHECK_I64(extra_exists("lt2.o"), 0);
+
+	/* Nothing is said where nothing is lost. */
+	for (index = 0; index < ZC_COUNTOF(silent); index++) {
+		status = run_in_extra(host_bin, "cc", silent[index]);
+		if (status != 0)
+			printf("  refused: %s\n", silent[index]);
+		CHECK_I64(status, 0);
+		CHECK_I64(extra_has("err.txt", "lto"), 0);
+	}
 }
 
 /*
@@ -5180,6 +5250,7 @@ main(void)
 	test_assembler_words_end_to_end();
 	test_warnings_as_errors_end_to_end();
 	test_link_words_end_to_end();
+	test_lto_end_to_end();
 	test_assembler_suffixes();
 	test_include_list_end_to_end();
 	test_end_to_end();

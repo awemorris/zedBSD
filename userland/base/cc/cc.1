@@ -861,6 +861,9 @@ is given.
 .B \-Werror
 Count every warning about a source as an error: no output is written for that
 source.
+The warning about
+.B \-flto
+is an error of the whole command.
 The warnings of the assembler and of the linker, and the one about a file that
 is not used because nothing is linked, stay warnings; for the assembler there
 is
@@ -889,6 +892,20 @@ sequential code.
 Cancel an earlier
 .BR \-fopenmp .
 The last of the two options wins.
+.TP
+.B \-flto
+.TQ
+.BI \-flto= name
+There is no link-time optimization: a command that compiles or links warns, and
+makes ordinary objects and programs.
+With
+.B \-Werror
+the warning is an error.
+.TP
+.B \-fno-lto
+Cancel an earlier
+.BR \-flto .
+The last of the options wins.
 .TP
 .B \-ffreestanding
 Compile for a freestanding implementation:

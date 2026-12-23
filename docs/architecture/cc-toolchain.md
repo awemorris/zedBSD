@@ -571,6 +571,11 @@ for the points that concern a user of the compiler.
 - There is one level of optimization, and the options that name more
   (`-O2`, `-O3`, `-Os`) select that level. `-fopenmp` has no effect on the
   code, and the OpenMP directives are not translated.
+- There is no link-time optimization. `-flto` gives a warning and ordinary
+  objects, which link as they are: a program that asks for it can be built,
+  while a build system that tries the option (CMake reads the text of the
+  warning, others add `-Werror` or test with it) is told that it is not there.
+  `-fno-lto` is accepted silently.
 - The words that begin with `-f` or `-W` and are not options of `cc` are
   accepted without being checked, so that a misspelled one is not reported.
 - `-march=`, `-mcpu=` and `-mtune=` do not change the code of the 64-bit

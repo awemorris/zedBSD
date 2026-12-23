@@ -142,6 +142,7 @@ struct ccd_options {
 	int trigraphs;			/* 1 after the last of -trigraphs, -ftrigraphs and -fno-trigraphs was one of the first two, 0 after -fno-trigraphs; -1 by default and after a later -std= or -ansi: then trigraphs are replaced only in ISO C as named (strict_ansi) before C23 */
 	unsigned default_visibility;	/* the last -fvisibility=: the ZC_STV_* of the definitions with external linkage that name no visibility; ZC_STV_DEFAULT by default */
 	int no_inline;			/* -fno-inline last (not cancelled by a later -finline): no function body is copied into a caller; 0 by default */
+	const char *lto_word;		/* the last -flto or -flto=, which the command cannot do and warns about; NULL when none was given or a later -fno-lto took it back */
 	int debug;			/* -g: accepted; symbols are kept, no debugging sections are made */
 	int strip;			/* -s */
 	int no_standard_includes;	/* -nostdinc */

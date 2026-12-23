@@ -153,7 +153,8 @@ struct machine_word {
 /*
  * The -f options that change the meaning of the program or its ABI, grouped by
  * what they choose. The target fixes each of these, so an option is taken only
- * when it asks for what the target does.
+ * when it asks for what the target does.  MG_LTO, link-time optimization, is
+ * no such choice: it is here because its last word wins too.
  */
 enum meaning_group {
 	MG_CHAR,
@@ -174,6 +175,7 @@ enum meaning_group {
 	MG_EXEC_CHARSET,
 	MG_WIDE_EXEC_CHARSET,
 	MG_INPUT_CHARSET,
+	MG_LTO,
 	MG_COUNT
 };
 
@@ -589,6 +591,13 @@ ccd_parse_options(
 
 	/* The -f words that ask for another meaning are judged against the target too. */
 	check_meaning_words(options, &state, diag);
+
+	/* Link-time optimization, which changes no meaning, is not refused: the work says that there is none. */
+	options->lto_word = NULL;
+	if (state.meaning[MG_LTO] == 1)
+		options->lto_word = state.meaning_word[MG_LTO];
+
+	/* The kept words are judged. */
 	zc_vec_free(&state.abis);
 	zc_vec_free(&state.machine);
 
@@ -1265,7 +1274,10 @@ static const struct meaning_entry meaning_table[] = {
 	{ "-fno-profile-instr-generate", 0, MG_PROFILE_INSTR_GENERATE, 2 },
 	{ "-fexec-charset=", 1, MG_EXEC_CHARSET, 1 },
 	{ "-fwide-exec-charset=", 1, MG_WIDE_EXEC_CHARSET, 1 },
-	{ "-finput-charset=", 1, MG_INPUT_CHARSET, 1 }
+	{ "-finput-charset=", 1, MG_INPUT_CHARSET, 1 },
+	{ "-flto", 0, MG_LTO, 1 },
+	{ "-flto=", 1, MG_LTO, 1 },
+	{ "-fno-lto", 0, MG_LTO, 2 }
 };
 
 /* Records word when it is one of the -f options of meaning_table: 1, or 0 when it is not one. */
