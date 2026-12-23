@@ -2794,7 +2794,7 @@ struct css_cascade_times *css_engine_times(const struct css_engine *engine);
  */
 int css_engine_compute_copy(struct css_engine *engine, struct dom_element *element, const struct dom_element *root, const struct css_style *parent, struct css_style *style);
 int css_engine_compute_pseudo(struct css_engine *engine, struct dom_element *element, int pseudo, const struct css_style *element_style, struct css_style *style);
-/* Tells the engine that the layout made no box of an element's pseudo-element: its transitions and animations end. */
+/* Tells the engine that the layout made no box of an element's pseudo-element: its transitions and animations end, and no box takes a value of the element's through it. */
 void css_engine_forget_pseudo(struct css_engine *engine, const struct dom_element *element, int pseudo);
 /* The mix-blend-mode keywords after normal and plus-lighter, in the order of the style's mix_blend_mode numbers from 2. */
 extern const char *const css_blend_names[];

@@ -2761,6 +2761,9 @@ box_build_element(
 
 	/* A loaded object or iframe keeps fallback children only in the DOM; an svg's picture has boxes only for the HTML in its foreignObject elements. */
 	if (replaced || is_iframe || is_loaded_object) {
+		/* Nor has it the boxes of a ::before and an ::after, which rules may name. */
+		css_engine_forget_pseudo(css, element, CSS_PSEUDO_ELEMENT_BEFORE);
+		css_engine_forget_pseudo(css, element, CSS_PSEUDO_ELEMENT_AFTER);
 		error = 0;
 		if (replaced && box->image != NULL && element->ns == DOM_NS_SVG && element->tag == DOM_TAG_SVG) {
 			error = layout_svg_foreign_build(tree, css, element, style, box, depth);

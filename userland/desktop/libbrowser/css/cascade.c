@@ -1275,6 +1275,7 @@ static int cascade_folded_atom(struct css_engine *engine, const struct vm_string
 static void cascade_children_retire(struct css_engine *engine, struct dom_element *element, int ticked, int takers);
 static void cascade_siblings_retire(struct css_engine *engine, struct dom_node *parent, int ticked, int takers);
 static int cascade_style_passes_same(const struct css_style *kept, const struct css_style *style);
+static int cascade_style_passes_color(const struct css_style *kept, const struct css_style *style);
 static void cascade_name_note(unsigned *bits, unsigned position, struct vm_string *subject, int deep, struct cascade_name_subjects *below, struct cascade_name_subjects *after);
 static void cascade_name_walks(struct css_engine *engine, struct dom_element *element, unsigned *bits, const struct cascade_name_subjects *below, const struct cascade_name_subjects *after);
 static struct cascade_name_walk *cascade_name_walk_find(struct css_engine *engine, const struct dom_element *element, uint32_t shape);
@@ -3762,7 +3763,8 @@ css_style_makes_context(
  * stays as it was: the element is not the document's root (root: the only
  * one a view transition's are made of), its rules are the same, nothing it
  * inherits changed, and it took nothing by an explicit inherit
- * (pseudo_takes).  Not when
+ * (pseudo_takes).  When the color alone of what it inherits changed, the boxes of a ::before and an ::after take it too
+ * (cascade_style_passes_color): the page computes their styles again.  Not when
  * the shadows come or go, or a background color or an outline of an element
  * that may have an inline box (an inline box's line records the
  * boxes it paints one of them for), nor when the opacity makes
@@ -3801,6 +3803,8 @@ css_style_paint_only(
 		if (root != 0 || pseudo_takes != 0 || kept->pseudo_elements != style->pseudo_elements)
 			return 0;
 		passes = cascade_style_passes_same(kept, style);
+		if (!passes)
+			passes = cascade_style_passes_color(kept, style);
 		if (!passes)
 			return 0;
 	}
@@ -4535,13 +4539,23 @@ css_engine_compute_pseudo(
 	return 0;
 }
 
-/* Tells the engine that the layout made no box of an element's pseudo-element: its transitions and animations end. */
+/* Tells the engine that the layout made no box of an element's pseudo-element: its transitions and animations end, and no box takes a value of the element's through it. */
 void
 css_engine_forget_pseudo(
 	struct css_engine *engine,
 	const struct dom_element *element,
 	int pseudo)
 {
+	struct cascade_cached *cached;
+
+	/* The element's next change is not one of the pseudo-element's (css_style_paint_only). */
+	cached = NULL;
+	if (engine->style_capacity != 0)
+		cached = cascade_style_slot(engine, element);
+	if (cached != NULL && cached->element == element)
+		cached->pseudo_takes &= ~(1 << pseudo);
+
+	/* What ran of it. */
 	if (engine->motions != NULL)
 		css_motions_forget_pseudo(engine->motions, element, pseudo);
 }
@@ -20663,6 +20677,7 @@ cascade_animation_painted(
 	/* The others. */
 	switch (property) {
 	case CSS_PROP_OPACITY:
+	case CSS_PROP_COLOR:
 	case CSS_PROP_BACKGROUND_COLOR:
 	case CSS_PROP_BORDER_TOP_COLOR:
 	case CSS_PROP_BORDER_RIGHT_COLOR:
@@ -26216,6 +26231,7 @@ cascade_style_passes_same(
 	mixed.outline_color = kept->outline_color;
 	mixed.outline_offset = kept->outline_offset;
 	mixed.outline_style_declared = kept->outline_style_declared;
+	mixed.column_rule_color = kept->column_rule_color;
 
 	/* The background, and which colors were currentcolor. */
 	mixed.background_color = kept->background_color;
@@ -26272,6 +26288,36 @@ cascade_style_passes_same(
 	mixed.animation_fill_mode = kept->animation_fill_mode;
 	memcpy(mixed.animation_held, kept->animation_held, sizeof(mixed.animation_held));
 	return memcmp(&mixed, kept, sizeof(mixed)) == 0;
+}
+
+/*
+ * Tells whether two styles of an element pass the same values on to its pseudo-elements but for the color, and those that make a
+ * box of it are at most its ::before and ::after: the page finds the boxes of those two under the element's and gives them the
+ * color (page_paint_patch_pseudos).  An element of display: contents has no box to find them under.
+ */
+static int
+cascade_style_passes_color(
+	const struct css_style *kept,
+	const struct css_style *style)
+{
+	struct css_style mixed;
+	int boxes;
+	int same;
+
+	/* A ::before and an ::after alone, of an element with a box. */
+	boxes = cascade_pseudo_boxes(style, 0);
+	if ((boxes & ~((1 << CSS_PSEUDO_ELEMENT_BEFORE) | (1 << CSS_PSEUDO_ELEMENT_AFTER))) != 0)
+		return 0;
+	if (style->display == CSS_DISPLAY_CONTENTS)
+		return 0;
+
+	/* The new style with the kept one's color passes on what the kept one does. */
+	memcpy(&mixed, style, sizeof(mixed));
+	mixed.color = kept->color;
+	mixed.color_target = kept->color_target;
+	mixed.paint_color = kept->paint_color;
+	same = cascade_style_passes_same(kept, &mixed);
+	return same;
 }
 
 /*

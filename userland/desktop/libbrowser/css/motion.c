@@ -3746,8 +3746,9 @@ motion_painted(
 	if (channel == CSS_MOTION_TRANSFORM || channel == CSS_MOTION_TRANSLATE || channel == CSS_MOTION_SCALE || channel == MOTION_OPACITY)
 		return 1;
 
-	/* The background, the border, the outline, the corners and the shadows (not the color, which the lines of the text record). */
+	/* The color, the background, the border, the outline, the corners and the shadows. */
 	switch (motion_field_kind(channel)) {
+	case MOTION_FIELD_COLOR:
 	case MOTION_FIELD_BACKGROUND_COLOR:
 	case MOTION_FIELD_BORDER_COLOR:
 	case MOTION_FIELD_OUTLINE_WIDTH:
