@@ -1291,6 +1291,7 @@ static const struct values_keyword values_units[] = {
 	{ "in", CSS_DUNIT_IN },
 	{ "cm", CSS_DUNIT_CM },
 	{ "mm", CSS_DUNIT_MM },
+	{ "q", CSS_DUNIT_Q },
 	{ "vw", CSS_DUNIT_VW },
 	{ "vh", CSS_DUNIT_VH },
 	{ "vmin", CSS_DUNIT_VMIN },
@@ -8903,6 +8904,9 @@ css_calc_unit(
 	case CSS_DUNIT_MM:
 		sum->px += number * 96.0f / 25.4f;
 		break;
+	case CSS_DUNIT_Q:
+		sum->px += number * 96.0f / 101.6f;
+		break;
 	case CSS_DUNIT_EM:
 		sum->em += number;
 		break;
@@ -14791,6 +14795,9 @@ values_computed_unit(
 	case CSS_DUNIT_MM:
 		*px = number * 96.0 / 25.4;
 		return 1;
+	case CSS_DUNIT_Q:
+		*px = number * 96.0 / 101.6;
+		return 1;
 	default:
 		break;
 	}
@@ -15065,8 +15072,6 @@ values_computed_length(
 		} else if (in[0].type == CSS_TOKEN_PERCENTAGE && syntax == CSS_SYNTAX_LENGTH_PERCENTAGE) {
 			percent = in[0].number;
 			has_percent = 1;
-		} else if (in[0].type == CSS_TOKEN_DIMENSION && css_ident_equal(&in[0], "q")) {
-			px = in[0].number * 96.0 / 101.6;
 		} else if (!values_unit(&in[0], &unit) || !values_computed_unit(unit, in[0].number, metrics, &px)) {
 			return 0;
 		}
