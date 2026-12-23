@@ -6,9 +6,8 @@
  */
 
 /*
- * libpasskey's operating system layer (ws161-p004; plan/ws161/phase001
- * section 9.4): the security keys' raw HID nodes found, opened, and given
- * to the CTAPHID layer as report functions.
+ * libpasskey's operating system layer: the security keys' raw HID nodes
+ * found, opened, and given to the CTAPHID layer as report functions.
  *
  *   zedBSD  /dev/input/hidrawN, a node whose HIDRAW_GET_INFO says FIDO's
  *           usage page (0xF1D0) and usage 1 (CTAPHID); HIDRAW_GRAB takes it
@@ -21,18 +20,17 @@
  * The report functions on an open node are the same on all three
  * (os-posix.c), except that FreeBSD writes a report without its ID's byte.
  *
- * The smart card slots (ws161-p005): on zedBSD /dev/smartcardN, a reader's
- * slot (an NFC reader's contactless one, where a key is held) whose card
- * is present; opened, its card powered and its APDUs exchanged through
- * CCID_TRANSMIT for the NFC transport (nfc.h).  Linux and FreeBSD list
- * none (NFC there is later, plan/ws161/phase001 section 9.4).
+ * The smart card slots: on zedBSD /dev/smartcardN, a reader's slot (an NFC
+ * reader's contactless one, where a key is held) whose card is present;
+ * opened, its card powered and its APDUs exchanged through CCID_TRANSMIT for
+ * the NFC transport (nfc.h).  Linux and FreeBSD list none (os-no-card.c).
  *
- * For a key held to the reader while something waits (ws199-p001 section
- * 5, BUG-286), a slot is attached first, with or without a card: its
- * node open, the card not powered; its card's comings and goings are read
- * from it (pk_os_card_event, and poll on the descriptor), and a card is
- * then powered and its FIDO applet selected (pk_os_card_select), or
- * powered off again with the slot kept (pk_os_card_power_off).
+ * For a key held to the reader while something waits, a slot is attached
+ * first, with or without a card: its node open, the card not powered; its
+ * card's comings and goings are read from it (pk_os_card_event, and poll on
+ * the descriptor), and a card is then powered and its FIDO applet selected
+ * (pk_os_card_select), or powered off again with the slot kept
+ * (pk_os_card_power_off).
  * The report descriptor's reading is a pure function (descriptor.c), so the
  * host tests try it alone.  Each system's file is built only for its own
  * system.

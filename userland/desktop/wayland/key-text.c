@@ -30,22 +30,38 @@ struct text_range {
 };
 
 /*
- * The characters left out of a text: the C0 and C1 controls (and DEL), the
- * Arabic letter mark, the zero width characters and directional marks, the
+ * The characters left out of a text, in their order: the C0 and C1 controls
+ * (and DEL), the soft hyphen, the combining grapheme joiner, the Arabic
+ * letter mark, the Hangul fillers, the Khmer inherent vowels, the Mongolian
+ * variation selectors, the zero width characters and directional marks, the
  * line and paragraph separators and directional embeddings and overrides,
- * the invisible operators and isolates, the byte order mark, the
- * interlinear annotation marks and the tags.  Read only.
+ * the invisible operators and isolates, the blank Braille pattern, the
+ * Hangul filler, the variation selectors, the byte order mark, the halfwidth
+ * Hangul filler, the unassigned specials and the interlinear annotation
+ * marks, the shorthand and musical format controls, and the plane of tags
+ * and further variation selectors.  Read only.
  */
 static const struct text_range text_hidden[] = {
 	{ 0x0000U, 0x001fU },
 	{ 0x007fU, 0x009fU },
+	{ 0x00adU, 0x00adU },
+	{ 0x034fU, 0x034fU },
 	{ 0x061cU, 0x061cU },
+	{ 0x115fU, 0x1160U },
+	{ 0x17b4U, 0x17b5U },
+	{ 0x180bU, 0x180fU },
 	{ 0x200bU, 0x200fU },
 	{ 0x2028U, 0x202eU },
 	{ 0x2060U, 0x206fU },
+	{ 0x2800U, 0x2800U },
+	{ 0x3164U, 0x3164U },
+	{ 0xfe00U, 0xfe0fU },
 	{ 0xfeffU, 0xfeffU },
-	{ 0xfff9U, 0xfffbU },
-	{ 0xe0000U, 0xe007fU },
+	{ 0xffa0U, 0xffa0U },
+	{ 0xfff0U, 0xfffbU },
+	{ 0x1bca0U, 0x1bca3U },
+	{ 0x1d173U, 0x1d17aU },
+	{ 0xe0000U, 0xe0fffU },
 };
 
 static size_t text_decode(const uint8_t *bytes, size_t length, uint32_t *character);

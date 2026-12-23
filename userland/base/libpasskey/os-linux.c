@@ -6,7 +6,7 @@
  */
 
 /*
- * libpasskey's operating system layer on Linux (ws161-p004; os.h): the raw
+ * libpasskey's operating system layer on Linux (os.h): the raw
  * HID nodes /dev/hidrawN.
  *
  * A node is a security key's when its report descriptor's first

@@ -13,7 +13,7 @@
  * and the CTAPHID usage.  The reports go through os-posix.c.  A key that
  * numbers its reports is not taken (FIDO keys do not).
  *
- * A smart card slot (ws161-p005) is /dev/smartcardN with a card in it
+ * A smart card slot is /dev/smartcardN with a card in it
  * (CCID_GET_STATUS); opening it powers the card (CCID_POWER_ON, which
  * claims the slot for the open) and its APDUs go through CCID_TRANSMIT;
  * closing it powers the card off (CCID_POWER_OFF, and the close).
@@ -260,7 +260,7 @@ pk_os_list_cards(
 }
 
 /*
- * Lists every smart card slot, with a card or without (ws199-p001: the
+ * Lists every smart card slot, with a card or without (the
  * slots a key may be held to while something waits): at most capacity of
  * them in devices, their number in *count.  Returns 0, or an errno value
  * when the nodes cannot be looked at.
@@ -276,7 +276,7 @@ pk_os_list_slots(
 }
 
 /*
- * Attaches a smart card slot (ws199-p001): its node opened for its card's
+ * Attaches a smart card slot: its node opened for its card's
  * events (without waiting: pk_os_card_event says EAGAIN) and for a later
  * pk_os_card_select, its card not powered and the slot not claimed.
  * Returns 0, or an errno value.
