@@ -890,7 +890,10 @@ and
 of its complement in the register width.
 A conditional branch is written with the condition after a dot
 .RB ( b.eq ,
-.BR b.ne ).
+.BR b.ne )
+or without the dot
+.RB ( beq ,
+.BR bne ).
 The condition codes, the options of the barrier instructions
 .RB ( sy ,
 .BR ish ,
@@ -1960,6 +1963,11 @@ with or without extensions after a plus sign (such as
 .BR armv8\-a+fp+simd );
 the extensions have no effect.
 Any other architecture is an error.
+.TP
+.BI .inst " value\fR, ..."
+(arm64) Write each value as an instruction word, for an instruction the
+assembler does not know.
+A value is a constant of 32 bits; a symbol and a larger number are errors.
 .TP
 .BI .option " name"
 (riscv64) The names
