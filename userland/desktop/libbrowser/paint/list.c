@@ -9330,7 +9330,8 @@ list_group_turned_bounds(
 
 /*
  * Grows a group's rectangle (the box's border box) to cover the items in it (from start to end, not counted), so that what is
- * painted outside the box is not cut away.
+ * painted outside the box is not cut away.  An empty rectangle covers nothing: its corner does not count, and the group is
+ * just as large as the items (0 by 0 where it holds none).
  */
 static void
 list_group_fit(
@@ -9350,6 +9351,7 @@ list_group_fit(
 	layout_unit size;
 	layout_unit pad;
 	size_t index;
+	int empty;
 
 	if (walk->error != 0 || start >= walk->list->items.count)
 		return;
@@ -9360,6 +9362,16 @@ list_group_fit(
 	top = item->y;
 	right = item->x + item->width;
 	bottom = item->y + item->height;
+
+	/* Whether nothing is covered yet. */
+	empty = 0;
+	if (item->width <= 0 || item->height <= 0) {
+		right = left;
+		bottom = top;
+		empty = 1;
+	}
+
+	/* Each item inside. */
 	for (index = start + 1; index < end && index < walk->list->items.count; index++) {
 		item = wb_vector_at(&walk->list->items, index);
 		if (item->kind == PAINT_CLIP || item->kind == PAINT_UNCLIP || item->kind == PAINT_GROUP_END)
@@ -9391,14 +9403,15 @@ list_group_fit(
 		}
 		if (width <= 0 || height <= 0)
 			continue;
-		if (x < left)
+		if (empty || x < left)
 			left = x;
-		if (y < top)
+		if (empty || y < top)
 			top = y;
-		if (x + width > right)
+		if (empty || x + width > right)
 			right = x + width;
-		if (y + height > bottom)
+		if (empty || y + height > bottom)
 			bottom = y + height;
+		empty = 0;
 	}
 	item = wb_vector_at(&walk->list->items, start);
 	item->x = left;
@@ -9483,6 +9496,13 @@ list_filter_items(
 	item.y = box->y;
 	item.width = box->border[CSS_LEFT] + box->padding[CSS_LEFT] + box->width + box->padding[CSS_RIGHT] + box->border[CSS_RIGHT];
 	item.height = box->border[CSS_TOP] + box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM];
+
+	/* A box of a line has no place of its own (its line puts it): its group starts empty, and is fitted to what the line paints of it. */
+	if (kind == PAINT_GROUP && (box->kind == LAYOUT_INLINE || box->kind == LAYOUT_REPLACED)) {
+		item.width = 0;
+		item.height = 0;
+	}
+
 	/* A group is added even for an empty box: its end is always added, and the group is fitted to what it holds (list_group_fit). */
 	if ((item.width <= 0 || item.height <= 0) && kind != PAINT_GROUP)
 		return;
