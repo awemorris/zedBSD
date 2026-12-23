@@ -24,6 +24,9 @@ $(ZCC_SYSROOT_TARGETS): AR      := $(ZCC_AR)
 $(ZCC_SYSROOT_TARGETS): NM      := $(ZCC_NM)
 $(ZCC_SYSROOT_TARGETS): READELF := $(ZCC_READELF)
 
+# zcc is brought up to date before libc and the sysroot are made with it; a newer zcc alone does not make them again.
+$(ZCC_SYSROOT_TARGETS): | $(ZCC_DIR)/.cc-stamp
+
 # The linker of zcc has one fixed layout and reads no linker script.
 SYSROOT_SMOKE_LDFLAGS :=
 
