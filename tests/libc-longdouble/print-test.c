@@ -15,7 +15,6 @@
  */
 
 #include <limits.h>
-#include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -48,9 +47,8 @@
 /* The significant bits MPFR keeps while reading a hexadecimal text. */
 #define READ_PRECISION 256
 
-/* The public function under test, and the one vsprintf of libc calls. */
+/* The public function under test. */
 int zed_snprintf(char *buffer, size_t size, const char *format, ...);
-int zed___libc_vsnprintf_unchecked(char *buffer, size_t size, const char *format, va_list arguments);
 
 /*
  * One row of the hand table: a directive, a value as text, and the text in the
@@ -230,7 +228,6 @@ static void check_huge_long_exact(const struct zfp_format *format, struct zfp_bi
 static void check_huge_long_head(const struct zfp_format *format, struct zfp_bits bits, char conversion);
 static void check_huge_sum(void);
 static void check_huge_size(void);
-static int print_unchecked(char *buffer, const char *format, ...);
 static struct zfp_bits from_extended(long double value);
 static double to_double(struct zfp_bits bits);
 static long double to_extended(struct zfp_bits bits);
@@ -1309,62 +1306,27 @@ check_huge_sum(void)
 }
 
 /*
- * Checks the sizes snprintf accepts, and the entry vsprintf uses.
+ * Checks that any size is taken: ISO C refuses none, and a short text is
+ * written as usual however large the size is said to be.
  */
 static void
 check_huge_size(void)
 {
+	static const size_t sizes[] = { (size_t)INT_MAX, (size_t)INT_MAX + 1U, (size_t)-1 };
 	char buffer[HEAD_SIZE];
+	unsigned int index;
 	int length;
 	int differs;
 
-	/* A size no int can count fails and writes nothing. */
-	(void)snprintf(buffer, sizeof(buffer), "kept");
-	zed_reset();
-	length = zed_snprintf(buffer, (size_t)INT_MAX + 1U, "x");
-	differs = strcmp(buffer, "kept");
-	check(length == -1 && differs == 0, "a size of INT_MAX + 1 returns %d and holds %s", length, buffer);
-	check_report(0U, ZED_EOVERFLOW, "a size of INT_MAX + 1 reports");
-
-	zed_reset();
-	length = zed_snprintf(NULL, (size_t)-1, "x");
-	check(length == -1, "the largest size returns %d", length);
-	check_report(0U, ZED_EOVERFLOW, "the largest size reports");
-
-	/* INT_MAX itself is a size like any other. */
-	zed_reset();
-	length = zed_snprintf(buffer, (size_t)INT_MAX, "x");
-	differs = strcmp(buffer, "x");
-	check(length == 1 && differs == 0, "a size of INT_MAX returns %d and holds %s", length, buffer);
-	check_report(0U, 0, "a size of INT_MAX reports");
-
-	/* vsprintf has no size to give. */
-	zed_reset();
-	length = print_unchecked(buffer, "x%d", 1);
-	differs = strcmp(buffer, "x1");
-	check(length == 2 && differs == 0, "the unchecked entry returns %d and holds %s", length, buffer);
-	check_report(0U, 0, "the unchecked entry reports");
-}
-
-/*
- * Writes as vsprintf of libc does.
- */
-static int
-print_unchecked(
-	char *buffer,
-	const char *format,
-	...)
-{
-	va_list arguments;
-	int length;
-
-	/* The largest size, which vsprintf gives. */
-	va_start(arguments, format);
-	length = zed___libc_vsnprintf_unchecked(buffer, (size_t)-1, format, arguments);
-	va_end(arguments);
-
-	/* Succeeded: what the library returned. */
-	return length;
+	/* Each size, with a text the buffer holds. */
+	for (index = 0U; index < sizeof(sizes) / sizeof(sizes[0]); index++) {
+		(void)snprintf(buffer, sizeof(buffer), "kept");
+		zed_reset();
+		length = zed_snprintf(buffer, sizes[index], "x%d", 1);
+		differs = strcmp(buffer, "x1");
+		check(length == 2 && differs == 0, "size %u returns %d and holds %s", index, length, buffer);
+		check_report(0U, 0, "size %u reports", index);
+	}
 }
 
 /*

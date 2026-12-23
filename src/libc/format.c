@@ -4249,10 +4249,10 @@ format_core(char *buffer, size_t size, const char *format, va_list arguments,
 	if (status != 0)
 		return -1;
 
-	/* The terminating null, inside the buffer. */
-	if (size != 0) {
-		terminator = size - 1U;
-		if (output.length < size)
+	/* The terminating null, inside the buffer and no further than INT_MAX. */
+	if (output.size != 0) {
+		terminator = output.size - 1U;
+		if (output.length < output.size)
 			terminator = output.length;
 		buffer[terminator] = '\0';
 	}
@@ -4273,19 +4273,6 @@ format_core(char *buffer, size_t size, const char *format, va_list arguments,
 
 int
 vsnprintf(char *buffer, size_t size, const char *format, va_list arguments)
-{
-	/* POSIX: a size that no int can count fails, and nothing is written. */
-	if (size > (size_t)INT_MAX) {
-		errno = EOVERFLOW;
-		return -1;
-	}
-
-	return format_core(buffer, size, format, arguments, 0, NULL);
-}
-
-int
-__libc_vsnprintf_unchecked(char *buffer, size_t size, const char *format,
-			   va_list arguments)
 {
 	return format_core(buffer, size, format, arguments, 0, NULL);
 }

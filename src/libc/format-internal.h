@@ -6,7 +6,7 @@
  */
 
 /*
- * The printf core's entries for the rest of libc.
+ * The printf core's entry for the wide-character printf functions.
  */
 
 #ifndef ZEDBSD_LIBC_FORMAT_INTERNAL_H
@@ -15,15 +15,6 @@
 #include <stdarg.h>
 #include <stddef.h>
 #include <stdio.h>
-
-/*
- * vsnprintf without its refusal of a size above INT_MAX, for vsprintf, which
- * has no size to give, and for the second pass of the functions that measure a
- * text and then write it into a buffer one byte longer.  Like every printf it
- * fails with EOVERFLOW when the text is longer than INT_MAX.
- */
-int __libc_vsnprintf_unchecked(char *buffer, size_t size, const char *format,
-			       va_list arguments);
 
 /*
  * vsnprintf, except that %n stores the number of characters written so far

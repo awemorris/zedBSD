@@ -364,17 +364,32 @@ when the text is longer than
 bytes, a length that an
 .I int
 cannot hold.
+.BR printf ,
+.BR fprintf ,
+.BR dprintf ,
+.B asprintf
+and their
+.B v
+forms have then written nothing.
 .B snprintf
 and
 .B vsnprintf
-have then written the part of the text that fits, with its null byte.
-They also fail with
-.B EOVERFLOW
-when
+have written the part of the text that fits in
 .I size
-is larger than
-.BR INT_MAX ,
-and then write nothing.
+bytes, but no more than
+.B INT_MAX
+bytes of it, with a null byte, and
+.B sprintf
+and
+.B vsprintf
+have written its first
+.B INT_MAX
+bytes and a null byte.
+A
+.I size
+larger than
+.B INT_MAX
+is not an error.
 .PP
 .BR printf ,
 .BR fprintf ,
@@ -428,15 +443,7 @@ has no multibyte form.
 .B EOVERFLOW
 The text is longer than
 .B INT_MAX
-bytes, or the
-.I size
-given to
-.BR snprintf ,
-.B vsnprintf
-or
-.B snprintf_l
-is larger than
-.BR INT_MAX .
+bytes.
 .TP
 .B ENOMEM
 Memory for the text could not be allocated; this applies to

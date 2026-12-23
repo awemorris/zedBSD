@@ -13,7 +13,6 @@
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
-#include "src/libc/format-internal.h"
 #include "src/libc/stdio-internal.h"
 
 extern uintptr_t __stdio_thread_token(void) __attribute__((weak));
@@ -140,7 +139,7 @@ printf(const char *format, ...)
 			goto failed;
 		}
 		va_start(arguments, format);
-		(void)__libc_vsnprintf_unchecked(buffer, (size_t)length + 1U, format, arguments);
+		(void)vsnprintf(buffer, (size_t)length + 1U, format, arguments);
 		va_end(arguments);
 	}
 	written = fwrite(buffer, 1, (size_t)length, stdout);
@@ -298,7 +297,7 @@ fprintf(FILE *stream, const char *format, ...)
 			goto failed;
 		}
 		va_start(arguments, format);
-		(void)__libc_vsnprintf_unchecked(buffer, (size_t)length + 1U, format, arguments);
+		(void)vsnprintf(buffer, (size_t)length + 1U, format, arguments);
 		va_end(arguments);
 	}
 	written = fwrite(buffer, 1, (size_t)length, stream);
