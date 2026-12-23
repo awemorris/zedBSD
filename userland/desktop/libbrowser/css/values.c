@@ -14833,11 +14833,11 @@ values_transform_angle(
 		return values_angle(&part->tokens[0], degrees);
 	}
 
-	/* A calculation of an angle (or of a zero). */
+	/* A calculation of an angle: only the bare token may be a unitless zero, so calc(0) is a number and not an angle. */
 	error = values_fixed_calc(part->tokens, part->count, &fixed);
 	if (error != 0)
 		return error;
-	if (fixed.type == VALUES_FIXED_ANGLE || (fixed.type == VALUES_FIXED_NUMBER && fixed.value == 0.0f))
+	if (fixed.type == VALUES_FIXED_ANGLE)
 		*degrees = fixed.value;
 	else
 		return EINVAL;
