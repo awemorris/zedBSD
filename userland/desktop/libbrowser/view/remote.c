@@ -4612,6 +4612,7 @@ remote_round_inbox(
 	struct wb_vector taken;
 	struct vm_agent *agent;
 	size_t index;
+	int shown;
 	int stays;
 
 	/* Takes the entries, unless the frame moved to another cluster, whose they are then. */
@@ -4627,13 +4628,16 @@ remote_round_inbox(
 	wb_mutex_unlock(&remote->lock);
 
 	/* The entries in turn (each response makes the page anew; the others go to the page shown then). */
+	shown = 0;
 	for (index = 0; index < taken.count; index++) {
 		entry = wb_vector_at(&taken, index);
 
 		/* Shows a response, unless it is for a cluster the frame did not stay in. */
 		stays = remote_stays(remote);
-		if (stays && entry->kind == REMOTE_ENTRY_LOAD && entry->cluster == cluster->number)
+		if (stays && entry->kind == REMOTE_ENTRY_LOAD && entry->cluster == cluster->number) {
 			remote_show(remote, entry);
+			shown = 1;
+		}
 
 		/* Drops an entry of a frame that ended or is to move, or without a document, and the response that was just shown. */
 		if (!stays || remote->own == NULL || entry->kind == REMOTE_ENTRY_LOAD) {
@@ -4672,6 +4676,13 @@ remote_round_inbox(
 
 	/* Releases the table of the entries taken. */
 	wb_vector_release(&taken);
+	if (!shown)
+		return;
+
+	/* The end of the load of a document just shown is told before the turns of the others, which may be long. */
+	stays = remote_stays(remote);
+	if (stays && remote->own != NULL)
+		remote_loaded_check(remote);
 }
 
 /* Tells, on a frame's thread, whether the frame is to go on in the cluster that has it: it did not end, and shows no document of another cluster's next. */
