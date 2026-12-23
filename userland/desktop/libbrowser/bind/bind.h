@@ -774,6 +774,8 @@ struct bind_host {
 	/* Computes the style the engine keeps for an element, whose custom properties are good until the engine is made anew (ENOENT: not in the document; may be NULL). */
 	int (*custom_style)(void *context, struct dom_element *element, struct css_style *style);
 	void (*scroll_to)(void *context, double x, double y);
+	/* Has the content a node is in shown where content-visibility auto skips it, before a scroll brings the node into view (may be NULL). */
+	void (*scroll_reveal)(void *context, struct dom_node *node);
 	/* The animation frames of a round of timers ran their callbacks: the rendering update after the last of them happens (may be NULL). */
 	void (*rendering)(void *context);
 	/* Whether a round of timers should end now, its rest left for the next round (an input waits; may be NULL: never). */
@@ -1147,6 +1149,8 @@ struct css_media_env;
 void bind_window_media_env(const struct bind_window *window, struct css_media_env *env);
 /* A document's viewport (the document node) or an element was scrolled; user: by the user (its scrollend waits until the scrolls settle). 0 or ENOMEM. */
 int bind_note_scroll(struct dom_node *target, int user);
+/* The page moved a document's scroll itself to keep what it shows in its place: as a script's scroll, but one of the user's under way goes on. 0 or ENOMEM. */
+int bind_note_scroll_kept(struct dom_node *target);
 /* Asks for a rendering update when an IntersectionObserver watches something in the window and none runs (the scroll, the layout or the document changed). 0 or ENOMEM. */
 int bind_intersection_note(struct bind_window *window);
 /* Asks for a rendering update when an IntersectionObserver or a ResizeObserver watches something in the window and none runs (the layout or the document changed). 0 or ENOMEM. */
@@ -1315,6 +1319,8 @@ int bind_click_pre_activate(struct bind_click_state *state, struct dom_element *
 int bind_click_post_activate(struct bind_window *window, struct bind_click_state *state, int canceled);
 int bind_submit_form(struct bind_window *window, struct dom_element *form, struct dom_element *submitter, int user, int *canceled);
 int bind_input_sanitize(const struct dom_element *element, struct wb_units *units);
+/* Judges the pattern and the URL of a control for the style engine's :valid and :invalid (control-check.c; css_engine_set_control_check). */
+int bind_control_check(void *context, struct dom_element *element, unsigned *flags);
 int bind_reset_form(struct bind_window *window, struct dom_element *form, int *canceled);
 int bind_element_disabled(struct dom_element *element);
 
@@ -1374,5 +1380,7 @@ void bind_performance_moment(struct bind_window *window, int moment);
 int bind_performance_navigation(struct bind_window *window, const struct bind_resource_timing *resource, const char *type);
 /* Ends the load event for the navigation entry and tells its observers.  Returns 0 or an errno value. */
 int bind_performance_loaded(struct bind_window *window);
+/* Records a change of the document's visibility, before its event, and tells the observers of it.  Returns 0 or an errno value. */
+int bind_performance_visibility(struct bind_window *window, int hidden);
 
 #endif

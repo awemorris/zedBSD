@@ -32,6 +32,9 @@ $(HEADERS_INSTALLED_STAMP): $(PUBLIC_HEADERS)
 	done
 	@touch $@
 
+# The layout of the program that checks the sysroot.
+SYSROOT_SMOKE_LDFLAGS := -Wl,-T,$(SYSROOT_LIB)/zedbsd/riscv64/user.ld
+
 # Complete sysroot by copying libraries from libc build and verifying with smoke link
 $(SYSROOT_COMPLETE_STAMP): $(HEADERS_INSTALLED_STAMP) $(LIBC_ALL_TARGETS)
 	@mkdir -p $(SYSROOT_LIB)/zedbsd/riscv64 $(SYSROOT_LIB)/zedbsd/vf2 $(BUILD)/dynamic
@@ -51,7 +54,7 @@ $(SYSROOT_COMPLETE_STAMP): $(HEADERS_INSTALLED_STAMP) $(LIBC_ALL_TARGETS)
 	cp -f mk/platform-vf2/user.ld mk/platform-vf2/vmunix.ld $(SYSROOT_LIB)/zedbsd/vf2/
 	@printf '%s\n' '#include <stdint.h>' 'volatile __int128 smoke_i = 3; volatile unsigned __int128 smoke_u = 3; volatile long double smoke_x = 3.0L;' 'int main(void) { long double a = (long double)smoke_i + (long double)smoke_u; __int128 b = (__int128)smoke_x; unsigned __int128 c = (unsigned __int128)smoke_x; return (int)sizeof(uintptr_t) + (int)(a - 6.0L) + (int)(b - 3) + (int)(c - 3); }' > $(SYSROOT)/smoke.c
 	$(CC) --target=riscv64-unknown-zedbsd --sysroot=$(SYSROOT) -march=rv64gc -mabi=lp64d -mno-relax -DHAL_ARCH_RISCV64 -DKERN_USER_ABI_RISCV64 -DKERN_USER_ABI_LP64 -nostdinc -isystem $(SYSROOT_INC) -ffreestanding -fno-pic -fno-pie -fno-stack-protector -c $(SYSROOT)/smoke.c -o $(SYSROOT)/smoke.o
-	$(CC) --target=riscv64-unknown-zedbsd --sysroot=$(SYSROOT) -nostdlib -static -Wl,--build-id=none -Wl,-T,$(SYSROOT_LIB)/zedbsd/riscv64/user.ld $(SYSROOT_LIB)/crt0.o $(SYSROOT)/smoke.o -Wl,--start-group $(SYSROOT_LIB)/libc.a $(SYSROOT_LIB)/libzedbsd-compiler-rt.a $(SYSROOT_LIB)/libzedbsd-builtins.a -Wl,--end-group -o $(SYSROOT)/smoke.elf
+	$(CC) --target=riscv64-unknown-zedbsd --sysroot=$(SYSROOT) -nostdlib -static -Wl,--build-id=none $(SYSROOT_SMOKE_LDFLAGS) $(SYSROOT_LIB)/crt0.o $(SYSROOT)/smoke.o -Wl,--start-group $(SYSROOT_LIB)/libc.a $(SYSROOT_LIB)/libzedbsd-compiler-rt.a $(SYSROOT_LIB)/libzedbsd-builtins.a -Wl,--end-group -o $(SYSROOT)/smoke.elf
 	@$(READELF) -h $(SYSROOT)/smoke.elf | grep -F 'RISC-V' >/dev/null
 	@if $(NM) -u $(SYSROOT)/smoke.elf | grep .; then \
 		echo "sysroot: smoke link retained undefined symbols" >&2; exit 1; \

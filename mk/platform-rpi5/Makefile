@@ -9,7 +9,14 @@ include $(ZEDBSD_CONFIGMK)
 
 include mk/toolchain-llvm/llvm.mk
 .PHONY: toolchain-platform toolchain-cached-platform
+
+# The toolchain that libc, the sysroot and the userland are built with.
+ifeq ($(USERLAND_TOOLCHAIN),zcc)
+toolchain-platform: toolchain-zcc
+else
 toolchain-platform: toolchain-llvm
+endif
+
 toolchain-cached-platform: toolchain-llvm-cached
 
 include mk/toolchain-zcc/zcc.mk
@@ -18,6 +25,7 @@ toolchain-platform-zcc: toolchain-zcc
 
 include mk/platform-rpi5/libc.mk
 include mk/platform-rpi5/sysroot.mk
+include mk/toolchain-zcc/sysroot.mk
 include mk/platform-rpi5/vmunix.mk
 include mk/platform-rpi5/firmware.mk
 include mk/platform-rpi5/bootloader.mk

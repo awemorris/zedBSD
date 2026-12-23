@@ -4115,6 +4115,8 @@ remote_commit(
 	int needs_paint;
 	int kept;
 	int reframed;
+	struct page_anchor anchor;
+	int judged;
 	int error;
 
 	/* The size its parent gives. */
@@ -4155,6 +4157,17 @@ remote_commit(
 		error = page_open_fonts(page, page->font_paths);
 		if (error == 0)
 			error = page_layout(page, width, height);
+		if (error == 0) {
+			/* Judges the elements with content-visibility auto not judged yet, and lays out again with the content of the near ones. */
+			page_auto_anchor(page, &anchor);
+			judged = page_auto_judge(page, 1);
+			if (judged) {
+				/* The scroll stays where it was in the content. */
+				error = page_layout(page, width, height);
+				if (error == 0)
+					page_auto_hold(page, &anchor);
+			}
+		}
 		kept = 0;
 		reframed = 0;
 		if (error == 0 && page_paint_kept(page)) {

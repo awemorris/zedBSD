@@ -156,6 +156,7 @@ static void page_svg_references_mark(struct page *page);
 static void page_layout_count(struct page *page);
 static unsigned page_change_scope(void *context, struct dom_element *element, int kind, const struct vm_string *attribute, struct dom_node *child, const struct vm_string *old_value);
 static void page_change_removed(void *context, struct dom_node *node);
+static int page_control_validity(void *context, struct dom_element *element);
 static int page_style_visit(void *context, struct dom_node *node, unsigned bits);
 static int page_style_covered(const struct page_style_pass *pass, const struct dom_node *node);
 static int page_styles_reusable(const struct page *page);
@@ -295,6 +296,9 @@ page_create(
 		return ENOMEM;
 	}
 
+	/* The page judges which elements with content-visibility auto are near the viewport: until it has, their content is skipped. */
+	created->document->auto_judged = 1;
+
 	/* The document asks the page whether a style sheet names a data-* attribute it changes. */
 	created->document->attribute_styled = page_attribute_styled;
 	created->document->attribute_styled_context = created;
@@ -430,6 +434,7 @@ page_destroy(
 	if (page->document != NULL) {
 		page->document->change_scope = NULL;
 		page->document->change_removed = NULL;
+		page->document->control_validity = NULL;
 	}
 	css_engine_destroy(page->css);
 	css_engine_destroy(page->retired_css);
@@ -1235,6 +1240,8 @@ page_set_device_scale(
 	/* The scroll counts device pixels: it keeps the place it shows.  Every box is measured again, and none of the old layout is reused. */
 	page->scroll_x *= scale / old;
 	page->scroll_y *= scale / old;
+	page->scroll_held *= scale / old;
+	page->fragment_y *= scale / old;
 	page->reuse_valid = 0;
 	if (page->document != NULL)
 		dom_note_change(&page->document->node, DOM_CHANGE_DOCUMENT, NULL, NULL);
@@ -1624,19 +1631,22 @@ page_layout_run(
 	int replaced;
 	int error;
 	uint32_t old_laid_out_images;
+	uint32_t old_laid_out_auto;
 	uint32_t old_gathered;
 	uint32_t old_generation;
 	uint64_t old_frames;
 	size_t old_iframes;
 	uint32_t old_transition;
 	uint32_t old_visits;
+	const struct layout_auto *listed;
 	struct page_paint_patch patch;
 	int patched;
 	int gated;
 	int frames_moved;
 
-	/* A failed rebuild must leave the prior complete layout's image generation intact. */
+	/* A failed rebuild must leave the generations of the prior complete layout's images and judged elements intact. */
 	old_laid_out_images = page->laid_out_images;
+	old_laid_out_auto = page->laid_out_auto;
 
 	/* No layout is the last one again until the gate says so. */
 	page->layout_gated = 0;
@@ -1751,6 +1761,7 @@ page_layout_run(
 
 		/* What the layout was made with is what it was before. */
 		page->laid_out_images = page->images_generation;
+		page->laid_out_auto = page->auto_generation;
 		page->laid_out_gathered = page->gathered;
 		page->laid_out_generation = page_generation(page);
 		page->laid_out_frames = frames;
@@ -1789,6 +1800,7 @@ page_layout_run(
 			if (error != 0) {
 				/* As before: the layout did not advance (the next question lays the page out again), and the tree the gate let stand stays. */
 				page->laid_out_images = old_laid_out_images;
+				page->laid_out_auto = old_laid_out_auto;
 				page->laid_out_gathered = old_gathered;
 				page->laid_out_generation = old_generation;
 				page->laid_out_frames = old_frames;
@@ -1887,6 +1899,12 @@ page_layout_run(
 	page->laid_out_visits = page->visits_generation;
 	page->layout_serial++;
 
+	/* The elements with content-visibility auto it has: a scroll and a layout ask for an update that judges them. */
+	page->auto_count = 0;
+	for (listed = page->layout.auto_first; listed != NULL; listed = listed->next)
+		page->auto_count++;
+	page_publish_waiting(page);
+
 	/* A new layout moves what an observer watches, in this window and in the frames below it (a failure for memory only loses this evaluation). */
 	page_observers_note(page, NULL, PAGE_OBSERVERS_LAYOUT);
 
@@ -1938,8 +1956,9 @@ cleanup:
 		memset(&page->previous_layout, 0, sizeof(page->previous_layout));
 	}
 
-	/* Failed layout attempts do not consume a new image generation. */
+	/* Failed layout attempts consume neither a new image generation nor the judgements of content-visibility auto. */
 	page->laid_out_images = old_laid_out_images;
+	page->laid_out_auto = old_laid_out_auto;
 	return error;
 }
 
@@ -2133,6 +2152,7 @@ page_layout_work(
 	previous = page_layout_previous(page);
 	page->laid_out_images = page->images_generation;
 	page->laid_out_images_whole = page->images_whole_generation;
+	page->laid_out_auto = page->auto_generation;
 	page->laid_out_gathered = page->gathered;
 	css_engine_set_container_lookup(page->css, page_container_size, page);
 	css_engine_container_lookups_clear(page->css);
@@ -2464,6 +2484,7 @@ page_engine_fresh(
 	if (error == 0) {
 		if (page->visited_urls.count != 0)
 			css_engine_set_visited_lookup(page->css, page_link_visited, page);
+		css_engine_set_control_check(page->css, bind_control_check, NULL);
 		css_engine_set_view_transition(page->css, page->vt_active, page->vt_types, page->vt_type_count);
 		css_engine_set_color_scheme(page->css, page->dark);
 		page_update_color_scheme(page);
@@ -6679,6 +6700,26 @@ page_change_removed(
 }
 
 /*
+ * Tells how a control of the document stands to the :valid and :invalid of
+ * the sheets, for a change of it to be told only when that changes.  A
+ * sheet that came or changed since the engine was made has every style
+ * computed again by a new one, so what this one is not asked is not missed.
+ */
+static int
+page_control_validity(
+	void *context,
+	struct dom_element *element)
+{
+	struct page *page;
+
+	/* Without an engine nothing is known. */
+	page = context;
+	if (page->css == NULL)
+		return -1;
+	return css_engine_control_validity(page->css, element);
+}
+
+/*
  * Records a successful same-origin child navigation observed by this page.
  * The caller verifies current ownership and origin before recording the URL.
  */
@@ -7043,6 +7084,7 @@ page_gather_styles(
 	page->cache.engines++;
 	if (page->visited_urls.count != 0)
 		css_engine_set_visited_lookup(page->css, page_link_visited, page);
+	css_engine_set_control_check(page->css, bind_control_check, NULL);
 	css_engine_set_view_transition(page->css, page->vt_active, page->vt_types, page->vt_type_count);
 	css_engine_set_color_scheme(page->css, page->dark);
 	page_update_color_scheme(page);
@@ -7075,6 +7117,8 @@ page_gather_styles(
 	/* The changes recorded so far are in this engine's styles (it computed them whole); a subtree that leaves is dropped from them, and with the cache on the later changes tell what else to drop. */
 	(void)dom_changes_take_style(page->document, NULL, NULL);
 	page->document->change_removed = page_change_removed;
+	page->document->control_validity = page_control_validity;
+	page->document->control_validity_context = page;
 	page->document->change_scope_context = page;
 	if (page_cache_mode() != PAGE_CACHE_OFF) {
 		page->document->change_scope = page_change_scope;

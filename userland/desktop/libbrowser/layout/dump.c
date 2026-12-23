@@ -52,7 +52,8 @@ static const char *const dump_control_names[] = {
 	"radio",
 	"hidden",
 	"textarea",
-	"select"
+	"select",
+	"range"
 };
 
 /*

@@ -11,8 +11,10 @@
  * status, event, styleMedia, crossOriginIsolated, originAgentCluster,
  * offscreenBuffering, the dialogs (alert, confirm, prompt, print), the
  * window geometry requests (moveBy, moveTo, resizeBy, resizeTo), the
- * legacy event capture methods and reportError.  The tables that list
- * them are in window.c.
+ * legacy event capture methods and reportError; and the BarProp objects
+ * (locationbar, menubar, personalbar, scrollbars, statusbar, toolbar) and
+ * external, which are made when they are first read.  The tables that list
+ * most of them are in window.c.
  */
 
 #include "bind/internal.h"
@@ -20,6 +22,24 @@
 
 #include <errno.h>
 #include <stdio.h>
+
+/* How many [Replaceable] attributes this file defines with one getter and setter: the BarProps, then external. */
+#define LEGACY_OBJECTS		(BIND_BAR_PROPS + 1)
+
+/* The names of those attributes, a number of which the getter and the setter keep in their data. */
+static const char *const legacy_object_names[LEGACY_OBJECTS] = {
+	"locationbar", "menubar", "personalbar", "scrollbars", "statusbar", "toolbar", "external"
+};
+
+/* What a BarProp object and an External object wrap, which holds nothing: it says which interface an object is. */
+static const struct vm_cell_type legacy_bar_prop_type = { "bar-prop", NULL, NULL, 0 };
+static const struct vm_cell_type legacy_external_type = { "external", NULL, NULL, 0 };
+
+static int legacy_object_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int legacy_object_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int legacy_object_make(struct bind_window *window, int number, struct vm_object **object);
+static int legacy_object_is(vm_value value, const struct vm_cell_type *type);
+static int legacy_define_objects(struct vm_realm *realm);
 
 /*
  * Checks the receiver of a Window member: the window (also undefined and null, which stand for it) or
@@ -684,6 +704,211 @@ bind_window_legacy_install(
 	if (error != 0)
 		return error;
 
-	/* Succeeded: the member is defined. */
+	/* The BarProps and external. */
+	error = legacy_define_objects(realm);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the members are defined. */
 	return 0;
+}
+
+/* Reports whether a bar is shown (BarProp.visible): every window this browser opens has its bars. */
+int
+bind_window_bar_prop_visible(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The receiver must be a BarProp. */
+	if (!legacy_object_is(this_value, &legacy_bar_prop_type))
+		return bind_throw_illegal(realm);
+
+	/* Succeeded: the bar is shown. */
+	*result = VM_VALUE_TRUE;
+	return 0;
+}
+
+/* External.AddSearchProvider and IsSearchProviderInstalled, which HTML has do nothing. */
+int
+bind_window_external_ignore(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The receiver must be the External object. */
+	if (!legacy_object_is(this_value, &legacy_external_type))
+		return bind_throw_illegal(realm);
+
+	/* Succeeded: nothing is done. */
+	*result = VM_VALUE_UNDEFINED;
+	return 0;
+}
+
+/* Defines the [Replaceable] attributes of the BarProps and external on the global object: enumerable, configurable accessors. */
+static int
+legacy_define_objects(
+	struct vm_realm *realm)
+{
+	struct vm_function *getter;
+	struct vm_function *setter;
+	struct vm_accessor *accessor;
+	char function_name[24];
+	vm_value key;
+	int number;
+	int error;
+
+	/* Each attribute, whose getter and setter keep its number. */
+	for (number = 0; number < LEGACY_OBJECTS; number++) {
+		(void)snprintf(function_name, sizeof(function_name), "get %s", legacy_object_names[number]);
+		error = js_builtin_function(realm, function_name, 0, legacy_object_get, NULL, &getter);
+		if (error != 0)
+			return error;
+		getter->data = vm_value_int32(number);
+		(void)snprintf(function_name, sizeof(function_name), "set %s", legacy_object_names[number]);
+		error = js_builtin_function(realm, function_name, 1, legacy_object_set, NULL, &setter);
+		if (error != 0)
+			return error;
+		setter->data = vm_value_int32(number);
+
+		/* The accessor on the global object. */
+		accessor = vm_accessor_create(realm->heap, vm_value_cell(getter), vm_value_cell(setter));
+		if (accessor == NULL)
+			return ENOMEM;
+		key = vm_key_from_ascii(realm->heap, legacy_object_names[number]);
+		if (key == VM_VALUE_EMPTY)
+			return ENOMEM;
+		error = vm_object_define(realm->heap, realm->global, key, vm_value_cell(accessor),
+		    VM_PROPERTY_ACCESSOR | VM_PROPERTY_ENUMERABLE | VM_PROPERTY_CONFIGURABLE);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: the attributes are defined. */
+	return 0;
+}
+
+/* The getter of a BarProp attribute or of external: the receiver window's object, made at its first read. */
+static int
+legacy_object_get(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	struct vm_object **slot;
+	struct vm_object *object;
+	int number;
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The receiver and the attribute. */
+	status = legacy_receiver_window(realm, this_value, &window);
+	if (status != 0)
+		return status;
+	number = vm_value_as_int32(js_builtin_callee(realm)->data);
+
+	/* The window keeps the object it makes, so that every read gives the same one. */
+	slot = number < BIND_BAR_PROPS ? &window->bar_props[number] : &window->external;
+	if (*slot == NULL) {
+		status = legacy_object_make(window, number, &object);
+		if (status != 0)
+			return status;
+		*slot = object;
+	}
+
+	/* Succeeded: the object is reported. */
+	*result = vm_value_cell(*slot);
+	return 0;
+}
+
+/* The setter of those attributes, which replaces the attribute with the value given. */
+static int
+legacy_object_set(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	int number;
+	int status;
+
+	/* Replaces the attribute of the number the setter keeps. */
+	number = vm_value_as_int32(js_builtin_callee(realm)->data);
+	status = legacy_replace(realm, this_value, legacy_object_names[number], args, count, result);
+	if (status != 0)
+		return status;
+	return 0;
+}
+
+/* Makes a window's BarProp object, or its External object, with the interface's prototype. */
+static int
+legacy_object_make(
+	struct bind_window *window,
+	int number,
+	struct vm_object **object)
+{
+	const struct vm_cell_type *type;
+	struct vm_object *prototype;
+	struct vm_object *made;
+	struct vm_cell *state;
+	const char *name;
+	uint32_t surface;
+	int error;
+
+	/* The interface's prototype. */
+	name = number < BIND_BAR_PROPS ? "BarProp" : "External";
+	type = number < BIND_BAR_PROPS ? &legacy_bar_prop_type : &legacy_external_type;
+	error = bind_surface_number(name, &surface);
+	if (error != 0)
+		return error;
+	error = bind_surface_prototype(window, surface, &prototype);
+	if (error != 0)
+		return error;
+
+	/* The cell that says which interface the object is, then the object. */
+	state = vm_heap_alloc(window->realm->heap, type, sizeof(*state));
+	if (state == NULL)
+		return ENOMEM;
+	made = vm_object_create(window->realm->heap, prototype);
+	if (made == NULL)
+		return ENOMEM;
+	made->kind = VM_KIND_PLATFORM;
+	made->internal = vm_value_cell(state);
+
+	/* Succeeded: the object is made. */
+	*object = made;
+	return 0;
+}
+
+/* Whether a value is an object of the interface whose cell type is given. */
+static int
+legacy_object_is(
+	vm_value value,
+	const struct vm_cell_type *type)
+{
+	const struct vm_object *object;
+
+	/* A platform object that wraps a cell of the type. */
+	if (!vm_value_is_object(value))
+		return 0;
+	object = (const struct vm_object *)vm_value_as_cell(value);
+	if (object->kind != VM_KIND_PLATFORM || !vm_value_is_cell(object->internal))
+		return 0;
+	return vm_value_as_cell(object->internal)->type == type;
 }
