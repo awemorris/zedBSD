@@ -810,6 +810,38 @@ test_parse_traditional(void)
 	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s -mabi=lp64 --target arm64 a.c");
 }
 
+/* Checks the -f options that change the meaning of the program: taken only when the target already does what they ask. */
+static void
+test_meaning_options(void)
+{
+	/* What the target does differently is refused, by the last word of its group. */
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target x86_64 -funsigned-char a.c", "plain char is signed");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target arm64 -fsigned-char a.c", "plain char is unsigned");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target x86_64 -fsigned-char -funsigned-char a.c", "not supported");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s -fshort-wchar a.c", "not supported");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s -fshort-enums a.c", "not supported");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s -fpack-struct=1 a.c", "packed");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s -funsigned-bitfields a.c", "not supported");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s -fsyntax-only a.c", "not supported");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s -fsanitize=address a.c", "not supported");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s -ftrapv a.c", "not supported");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s -fexec-charset=EBCDIC-US a.c", "not supported");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s -fwide-exec-charset=UTF-16 a.c", "not supported");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target x86_64 -fpcc-struct-return a.c", "not supported");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target i386 -freg-struct-return a.c", "not supported");
+
+	/* What the target does already is taken, as are the words that undo a change. */
+	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s --target x86_64 -fsigned-char a.c");
+	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s --target arm64 -funsigned-char a.c");
+	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s --target x86_64 -funsigned-char -fsigned-char a.c");
+	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s -fno-short-wchar -fno-short-enums -fno-pack-struct -fsigned-bitfields -fcommon -fno-common -fwrapv -fvisibility=hidden -fno-sanitize=address a.c");
+	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s -ftrapv -fwrapv a.c");
+	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s -fexec-charset=utf-8 -finput-charset=UTF8 a.c");
+	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s --target x86_64 -fwide-exec-charset=UTF-32LE a.c");
+	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s --target i386 -fpcc-struct-return a.c");
+	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s -fsanitize-recover=all a.c");
+}
+
 /* Checks the command lines that are refused. */
 static void
 test_usage_errors(void)
@@ -3923,6 +3955,7 @@ main(void)
 	test_parse_operand_order();
 	test_parse_traditional();
 	test_usage_errors();
+	test_meaning_options();
 	test_cpu_options();
 	test_c89_defaults();
 	test_std_c99_c17_accepted();
