@@ -2363,8 +2363,8 @@ static const struct values_keyword values_mix_spaces[] = {
 	{ "a98-rgb", CSS_COLOR_SPACE_A98_RGB },
 	{ "prophoto-rgb", CSS_COLOR_SPACE_PROPHOTO_RGB },
 	{ "rec2020", CSS_COLOR_SPACE_REC2020 },
-	{ "xyz", CSS_COLOR_SPACE_XYZ_D65 },
 	{ "xyz-d65", CSS_COLOR_SPACE_XYZ_D65 },
+	{ "xyz", CSS_COLOR_SPACE_XYZ_D65 },
 	{ "xyz-d50", CSS_COLOR_SPACE_XYZ_D50 },
 	{ "lab", CSS_COLOR_SPACE_LAB },
 	{ "lch", CSS_COLOR_SPACE_LCH },
@@ -2374,17 +2374,85 @@ static const struct values_keyword values_mix_spaces[] = {
 	{ "hwb", CSS_COLOR_SPACE_HWB },
 	{ NULL, 0 }
 };
-#define VALUES_HUE_SHORTER 0
-#define VALUES_HUE_LONGER 1
-#define VALUES_HUE_INCREASING 2
-#define VALUES_HUE_DECREASING 3
 static const struct values_keyword values_mix_hues[] = {
-	{ "shorter", VALUES_HUE_SHORTER },
-	{ "longer", VALUES_HUE_LONGER },
-	{ "increasing", VALUES_HUE_INCREASING },
-	{ "decreasing", VALUES_HUE_DECREASING },
+	{ "shorter", CSS_HUE_SHORTER },
+	{ "longer", CSS_HUE_LONGER },
+	{ "increasing", CSS_HUE_INCREASING },
+	{ "decreasing", CSS_HUE_DECREASING },
 	{ NULL, 0 }
 };
+
+/*
+ * Reads a color interpolation method from the token at *index ("in", a space, and for a polar space a hue
+ * interpolation method and "hue") to before count, and moves *index past it; EINVAL when it is not one.
+ */
+int
+css_color_method(
+	const struct css_token *tokens,
+	size_t count,
+	size_t *index,
+	int *space,
+	int *hue)
+{
+	size_t at;
+	int found_space;
+	int found_hue;
+
+	/* "in" and the space. */
+	at = values_skip_space(tokens, count, *index);
+	if (at >= count || tokens[at].type != CSS_TOKEN_IDENT || !css_ident_equal(&tokens[at], "in"))
+		return EINVAL;
+	at = values_skip_space(tokens, count, at + 1U);
+	if (at >= count || !values_keyword(values_mix_spaces, &tokens[at], &found_space))
+		return EINVAL;
+	at++;
+
+	/* A polar space's hue interpolation method, followed by "hue". */
+	found_hue = CSS_HUE_SHORTER;
+	*index = at;
+	at = values_skip_space(tokens, count, at);
+	if (at < count && values_keyword(values_mix_hues, &tokens[at], &found_hue)) {
+		if (css_color_hue_index(found_space) < 0)
+			return EINVAL;
+		at = values_skip_space(tokens, count, at + 1U);
+		if (at >= count || tokens[at].type != CSS_TOKEN_IDENT || !css_ident_equal(&tokens[at], "hue"))
+			return EINVAL;
+		*index = at + 1U;
+	}
+
+	/* Succeeded: the method. */
+	*space = found_space;
+	*hue = found_hue;
+	return 0;
+}
+
+/* Gives the name of a color space, the first in the table (xyz-d65 rather than xyz). */
+const char *
+css_color_space_name(
+	int space)
+{
+	size_t index;
+
+	for (index = 0; values_mix_spaces[index].name != NULL; index++) {
+		if (values_mix_spaces[index].value == space)
+			return values_mix_spaces[index].name;
+	}
+	return "srgb";
+}
+
+/* Gives the word of a hue interpolation method. */
+const char *
+css_hue_method_name(
+	int hue)
+{
+	size_t index;
+
+	for (index = 0; values_mix_hues[index].name != NULL; index++) {
+		if (values_mix_hues[index].value == hue)
+			return values_mix_hues[index].name;
+	}
+	return "shorter";
+}
 
 /*
  * Reads one color of color-mix(): a color and an optional percentage (from 0 to 100, as a number or a calculation) in
@@ -2461,14 +2529,13 @@ values_color_mix_function(
 	size_t count,
 	struct css_color *color)
 {
-	const struct css_token *word;
 	struct css_color colors[2];
 	double channels[2][4];
+	double mixed[4];
 	double percents[2];
 	double weights[2];
 	double alpha;
 	double scale;
-	double delta;
 	size_t starts[3];
 	size_t ends[3];
 	size_t parts;
@@ -2477,7 +2544,6 @@ values_color_mix_function(
 	int depth;
 	int space;
 	int hue;
-	int hue_index;
 	int side;
 	int error;
 
@@ -2501,26 +2567,14 @@ values_color_mix_function(
 
 	/* The method: in, the space, and for a polar space the hue interpolation method and hue. */
 	space = CSS_COLOR_SPACE_OKLAB;
-	hue = VALUES_HUE_SHORTER;
+	hue = CSS_HUE_SHORTER;
 	at = values_skip_space(tokens, ends[0], starts[0]);
 	if (parts == 3U) {
-		if (at >= ends[0] || !css_ident_equal(&tokens[at], "in"))
+		error = css_color_method(tokens, ends[0], &at, &space, &hue);
+		if (error != 0)
+			return error;
+		if (values_skip_space(tokens, ends[0], at) != ends[0])
 			return EINVAL;
-		at = values_skip_space(tokens, ends[0], at + 1U);
-		if (at >= ends[0] || !values_keyword(values_mix_spaces, &tokens[at], &space))
-			return EINVAL;
-		at = values_skip_space(tokens, ends[0], at + 1U);
-		if (at < ends[0]) {
-			if (css_color_hue_index(space) < 0)
-				return EINVAL;
-			if (!values_keyword(values_mix_hues, &tokens[at], &hue))
-				return EINVAL;
-			at = values_skip_space(tokens, ends[0], at + 1U);
-			word = at < ends[0] ? &tokens[at] : NULL;
-			if (word == NULL || word->type != CSS_TOKEN_IDENT || !css_ident_equal(word, "hue") ||
-			    values_skip_space(tokens, ends[0], at + 1U) != ends[0])
-				return EINVAL;
-		}
 	} else if (parts != 2U || (at < ends[0] && css_ident_equal(&tokens[at], "in"))) {
 		return EINVAL;
 	}
@@ -2553,46 +2607,17 @@ values_color_mix_function(
 	if (scale > 1.0)
 		scale = 1.0;
 
-	/* Both colors in the space; a hue missing on one side takes the other's. */
-	hue_index = css_color_hue_index(space);
+	/* The two colors mixed in the space, then the alpha scaled. */
 	for (side = 0; side < 2; side++) {
 		memcpy(channels[side], colors[side].c, sizeof(colors[side].c));
 		channels[side][3] = colors[side].alpha;
-		css_color_from_srgb(space, channels[side]);
 	}
-	if (hue_index >= 0) {
-		for (side = 0; side < 2; side++) {
-			if (isnan(channels[side][hue_index]))
-				channels[side][hue_index] = isnan(channels[1 - side][hue_index]) ? 0.0 : channels[1 - side][hue_index];
-		}
+	css_color_interpolate(space, hue, channels[0], channels[1], weights[1], mixed);
+	alpha = mixed[3] * scale;
 
-		/* The hue interpolation method moves one of the hues by a turn. */
-		delta = channels[1][hue_index] - channels[0][hue_index];
-		if ((hue == VALUES_HUE_SHORTER && delta > 180.0) || (hue == VALUES_HUE_LONGER && delta > 0.0 && delta < 180.0) ||
-		    (hue == VALUES_HUE_DECREASING && delta > 0.0))
-			channels[0][hue_index] += 360.0;
-		else if ((hue == VALUES_HUE_SHORTER && delta < -180.0) || (hue == VALUES_HUE_LONGER && delta > -180.0 && delta <= 0.0) ||
-		    (hue == VALUES_HUE_INCREASING && delta < 0.0))
-			channels[1][hue_index] += 360.0;
-	}
-
-	/* The mix of the premultiplied channels (the hue is not premultiplied), then the alpha divided out and scaled. */
-	alpha = channels[0][3] * weights[0] + channels[1][3] * weights[1];
-	for (index = 0; index < 3; index++) {
-		if ((int)index == hue_index) {
-			channels[0][index] = channels[0][index] * weights[0] + channels[1][index] * weights[1];
-			continue;
-		}
-		channels[0][index] = channels[0][index] * channels[0][3] * weights[0] + channels[1][index] * channels[1][3] * weights[1];
-		if (alpha > 0.0)
-			channels[0][index] /= alpha;
-	}
-	alpha *= scale;
-
-	/* Back to sRGB, clipped to its gamut. */
-	css_color_to_srgb(space, channels[0]);
+	/* Back in sRGB, clipped to its gamut when it is packed. */
 	memset(color, 0, sizeof(*color));
-	memcpy(color->c, channels[0], sizeof(color->c));
+	memcpy(color->c, mixed, sizeof(color->c));
 	color->alpha = fmin(fmax(alpha, 0.0), 1.0);
 	return 0;
 }

@@ -22,6 +22,7 @@
 #include "css/internal.h"
 
 #include <errno.h>
+#include <stdio.h>
 #include <string.h>
 
 /* The ratio of degrees to the half turn's radians, to convert rad. */
@@ -80,6 +81,7 @@ static unsigned gradient_opposite(unsigned side);
 static int gradient_legacy_direction(const struct css_token *tokens, size_t count, struct css_gradient *made);
 static int gradient_legacy_shape(const struct css_token *tokens, size_t count, struct css_gradient *made);
 static int gradient_legacy_radial(const struct css_token *tokens, size_t count, struct css_gradient *made, int *first);
+static int gradient_geometry(const struct css_token *tokens, size_t count, struct css_gradient *made);
 
 /*
  * Tells whether a token is the function token of one of the gradient functions.
@@ -181,12 +183,8 @@ css_gradient_parse(
 				first = 0;
 				if (made->legacy && made->kind == CSS_GRADIENT_LINEAR)
 					error = gradient_legacy_direction(tokens + start, span, made);
-				if (!made->legacy && made->kind == CSS_GRADIENT_LINEAR)
-					error = gradient_direction(tokens + start, span, made);
-				if (!made->legacy && made->kind == CSS_GRADIENT_RADIAL)
-					error = gradient_radial(tokens + start, span, made);
-				if (made->kind == CSS_GRADIENT_CONIC)
-					error = gradient_conic(tokens + start, span, made);
+				if (!made->legacy)
+					error = gradient_geometry(tokens + start, span, made);
 			}
 			if (error == 0) {
 				start = index + 1U;
@@ -242,6 +240,149 @@ css_gradient_color_stops(
 
 	/* Succeeded: the number of color stops. */
 	return stripped->count;
+}
+
+/*
+ * The colors between each two adjacent stops of a gradient (without hints) mixed in its space when that is not sRGB:
+ * CSS_GRADIENT_RAMP colors from one stop to the next for each pair, in the arena.
+ */
+int
+css_gradient_ramp(
+	const struct css_gradient *gradient,
+	struct wb_arena *arena,
+	const uint32_t **ramp)
+{
+	struct css_color ends[2];
+	struct css_color mixed;
+	double from[4];
+	double to[4];
+	double out[4];
+	uint32_t *colors;
+	unsigned pair;
+	unsigned step;
+
+	/* sRGB mixes the 8-bit channels as they are drawn, and one stop has nothing between. */
+	*ramp = NULL;
+	if (gradient->space == CSS_COLOR_SPACE_SRGB || gradient->count < 2U)
+		return 0;
+	colors = wb_arena_alloc(arena, (size_t)(gradient->count - 1U) * CSS_GRADIENT_RAMP * sizeof(uint32_t));
+	if (colors == NULL)
+		return ENOMEM;
+
+	/* Each pair of stops: the colors from the first to the second. */
+	memset(&mixed, 0, sizeof(mixed));
+	for (pair = 0; pair + 1U < gradient->count; pair++) {
+		css_color_unpack(gradient->stops[pair].color, &ends[0]);
+		css_color_unpack(gradient->stops[pair + 1U].color, &ends[1]);
+		memcpy(from, ends[0].c, sizeof(ends[0].c));
+		from[3] = ends[0].alpha;
+		memcpy(to, ends[1].c, sizeof(ends[1].c));
+		to[3] = ends[1].alpha;
+		for (step = 0; step < CSS_GRADIENT_RAMP; step++) {
+			css_color_interpolate(gradient->space, gradient->hue, from, to, (double)step / (double)(CSS_GRADIENT_RAMP - 1U), out);
+			memcpy(mixed.c, out, sizeof(mixed.c));
+			mixed.alpha = out[3];
+			colors[(size_t)pair * CSS_GRADIENT_RAMP + step] = css_color_pack(&mixed);
+		}
+	}
+
+	/* Succeeded: the ramp. */
+	*ramp = colors;
+	return 0;
+}
+
+/* Writes a gradient's color interpolation method; empty when it is sRGB and shorter, the defaults. */
+void
+css_gradient_method_text(
+	const struct css_gradient *gradient,
+	char *text,
+	size_t size)
+{
+	if (size == 0)
+		return;
+	text[0] = '\0';
+	if (gradient->space == CSS_COLOR_SPACE_SRGB)
+		return;
+	if (gradient->hue == CSS_HUE_SHORTER || css_color_hue_index(gradient->space) < 0)
+		snprintf(text, size, "in %s", css_color_space_name(gradient->space));
+	else
+		snprintf(text, size, "in %s %s hue", css_color_space_name(gradient->space), css_hue_method_name(gradient->hue));
+}
+
+/*
+ * Reads the first argument of a standard gradient: its geometry, and its color interpolation method before or after
+ * it, either of them alone; EINVAL when it is not one.
+ */
+static int
+gradient_geometry(
+	const struct css_token *tokens,
+	size_t count,
+	struct css_gradient *made)
+{
+	size_t first;
+	size_t last;
+	size_t index;
+	size_t after;
+	size_t from;
+	size_t to;
+	int space;
+	int hue;
+	int depth;
+	int error;
+
+	/* The method starts at "in", the first word or one that ends the argument. */
+	gradient_trim(tokens, &first, &count);
+	last = count;
+	space = CSS_COLOR_SPACE_SRGB;
+	hue = CSS_HUE_SHORTER;
+	from = first;
+	to = last;
+	depth = 0;
+	for (index = first; index < last; index++) {
+		/* Only a word outside any function or parenthesis can be the method's "in". */
+		if (tokens[index].type == CSS_TOKEN_FUNCTION || tokens[index].type == CSS_TOKEN_OPEN_PAREN)
+			depth++;
+		if (tokens[index].type == CSS_TOKEN_CLOSE_PAREN && depth > 0)
+			depth--;
+		if (depth != 0 || tokens[index].type != CSS_TOKEN_IDENT || !css_ident_equal(&tokens[index], "in"))
+			continue;
+		after = index;
+		error = css_color_method(tokens, last, &after, &space, &hue);
+		if (error != 0)
+			return error;
+		if (index == first) {
+			from = after;
+		} else {
+			while (after < last && tokens[after].type == CSS_TOKEN_WHITESPACE)
+				after++;
+			if (after != last)
+				return EINVAL;
+			to = index;
+		}
+		break;
+	}
+
+	/* The geometry of the gradient's kind, when there is one besides the method. */
+	while (from < to && tokens[from].type == CSS_TOKEN_WHITESPACE)
+		from++;
+	if (from < to) {
+		error = EINVAL;
+		if (made->kind == CSS_GRADIENT_LINEAR)
+			error = gradient_direction(tokens + from, to - from, made);
+		if (made->kind == CSS_GRADIENT_RADIAL)
+			error = gradient_radial(tokens + from, to - from, made);
+		if (made->kind == CSS_GRADIENT_CONIC)
+			error = gradient_conic(tokens + from, to - from, made);
+		if (error != 0)
+			return error;
+	} else if (index >= last) {
+		return EINVAL;
+	}
+
+	/* Succeeded: the method, sRGB when it is not given. */
+	made->space = space;
+	made->hue = hue;
+	return 0;
 }
 
 /* Looks a function token up in the table of gradient functions; NULL when it names none. */

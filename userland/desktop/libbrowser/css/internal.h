@@ -1282,6 +1282,30 @@ void css_color_to_srgb(int space, double c[3]);
 /* Returns which component of a space is its hue (0 or 2), or -1 when it has none. */
 int css_color_hue_index(int space);
 
+/* How a polar space's hue goes round between two colors (the hue interpolation methods); shorter is the default. */
+enum css_hue_method {
+	CSS_HUE_SHORTER,
+	CSS_HUE_LONGER,
+	CSS_HUE_INCREASING,
+	CSS_HUE_DECREASING
+};
+
+/*
+ * Mixes two colors (each its encoded sRGB channels and its alpha) at a share of the way from the first to the second, in
+ * a space with the alpha premultiplied (a hue is not), and gives the mix in encoded sRGB, not clipped.
+ */
+void css_color_interpolate(int space, int hue, const double from[4], const double to[4], double share, double out[4]);
+
+/*
+ * Reads a color interpolation method from the token at *index ("in", a space, and for a polar space a hue
+ * interpolation method and "hue") to before count, and moves *index past it; EINVAL when it is not one.
+ */
+int css_color_method(const struct css_token *tokens, size_t count, size_t *index, int *space, int *hue);
+
+/* The names of a color space ("xyz-d65" for xyz) and of a hue interpolation method. */
+const char *css_color_space_name(int space);
+const char *css_hue_method_name(int hue);
+
 /*
  * A color before it is packed: its channels in encoded sRGB, not clipped to
  * the gamut (a color of a wider space keeps its place outside it), its alpha
