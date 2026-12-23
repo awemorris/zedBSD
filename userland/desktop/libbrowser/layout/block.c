@@ -54,6 +54,7 @@ static struct layout_box *block_rendered_legend(const struct layout_box *box);
 static int block_layout_legend(struct layout_tree *tree, struct layout_box *box, struct layout_box *legend);
 static void block_place_legend(struct layout_box *box, struct layout_box *legend);
 static int block_children(struct layout_tree *tree, struct layout_box *box);
+static void block_rises(struct layout_box *box, layout_unit top);
 static layout_unit block_collapse(layout_unit first, layout_unit second);
 static layout_unit block_outer_height(const struct layout_box *box);
 static int block_content(struct layout_tree *tree, struct layout_box *box);
@@ -120,6 +121,7 @@ layout_block_beside(
 	struct layout_box *legend;
 	layout_unit ratio_height;
 	int ratio_floor;
+	size_t floats_before;
 	int own_context;
 	int intrinsic;
 	int height_definite;
@@ -158,7 +160,9 @@ layout_block_beside(
 			return 0;
 	}
 	box->born = tree->serial;
-	box->reuse_float_entry = tree->floats != NULL && layout_floats_bottom(tree) > 0;
+	box->reuse_float_entry = layout_floats_reach(tree);
+	box->rise = 0;
+	floats_before = layout_floats_count(tree);
 
 	/* A width of max-content, min-content or fit-content is measured first (ws074-p074). */
 	intrinsic = block_is_intrinsic(&box->style->width);
@@ -201,7 +205,7 @@ layout_block_beside(
 		box->collapsed_bottom = box->margin[CSS_BOTTOM];
 
 		/* Recorded too: a later tree may take the box (and the picture it shows) while nothing changed under its element, and size it again. */
-		layout_reuse_record(tree, box, containing_width, room, layout_owns_context(box));
+		layout_reuse_record(tree, box, containing_width, room, layout_owns_context(box), floats_before);
 		return 0;
 	}
 
@@ -401,7 +405,7 @@ layout_block_beside(
 	layout_center_button(box, content_height);
 
 	/* What the layout was made with, for a later tree to take the content as it is. */
-	layout_reuse_record(tree, box, containing_width, room, own_context);
+	layout_reuse_record(tree, box, containing_width, room, own_context, floats_before);
 
 	/* Succeeded: the box has its size. */
 	return 0;
@@ -1701,6 +1705,7 @@ block_children(
 			estimate = cursor + pending;
 			if (first && collapse_top)
 				estimate = cursor;
+			block_rises(box, estimate);
 			tree->origin_x = origin_x;
 			tree->origin_y = origin_y + estimate;
 			error = layout_shrink_to_fit(tree, child, box->width);
@@ -1717,6 +1722,7 @@ block_children(
 		estimate = cursor + block_collapse(pending, block_resolve(&child->style->margin[CSS_TOP], box->width));
 		if (first && collapse_top)
 			estimate = 0;
+		block_rises(box, estimate);
 		clearance = layout_clearance(tree, child->style->clear);
 		if (estimate < clearance)
 			estimate = clearance;
@@ -1737,6 +1743,7 @@ block_children(
 			tree->origin_x = origin_x;
 			tree->origin_y = origin_y;
 			child->x = child->margin[CSS_LEFT];
+			block_rises(box, estimate - child->rise);
 		}
 		if (error != 0)
 			return error;
@@ -1755,6 +1762,7 @@ block_children(
 
 		/* An empty block that clears floats is pushed below them, and its margins no longer collapse through (a clearfix). */
 		collapsed_y = cursor + block_collapse(pending, child_top);
+		block_rises(box, collapsed_y);
 		if (empty && collapsed_y < clearance)
 			empty = 0;
 		if (empty) {
@@ -1813,6 +1821,19 @@ block_children(
 
 	/* Succeeded: the children are placed. */
 	return 0;
+}
+
+/* Notes that something in a block's content met the floats at a top in its content box, which may be above the box's own. */
+static void
+block_rises(
+	struct layout_box *box,
+	layout_unit top)
+{
+	layout_unit rise;
+
+	rise = -(box->border[CSS_TOP] + box->padding[CSS_TOP] + top);
+	if (rise > box->rise)
+		box->rise = rise;
 }
 
 /* Collapses two margins: the largest positive plus the most negative. */
