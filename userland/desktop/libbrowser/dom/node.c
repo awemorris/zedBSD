@@ -771,6 +771,9 @@ dom_element_add_attribute(
 		element->attribute_capacity = capacity;
 	}
 
+	/* The element keeps the value for long, so an old string serves it. */
+	value = vm_string_tenure(element->node.document->heap, value);
+
 	/* Fills the next place. */
 	attribute = &element->attributes[element->attribute_count];
 	attribute->name = name;
@@ -1082,6 +1085,9 @@ dom_element_change_attribute(
 	struct vm_string *old_value;
 	int ns;
 	int error;
+
+	/* The element keeps the value for long, so an old string serves it. */
+	value = vm_string_tenure(element->node.document->heap, value);
 
 	/* These native value, select-state and generation updates allocate no VM cells. */
 	name = record->name;
@@ -2213,6 +2219,9 @@ node_set_attribute(
 	old_value = NULL;
 	attribute = dom_element_find_attribute(element, DOM_NS_NONE, name);
 	if (attribute != NULL) {
+		/* The element keeps the value for long, so an old string serves it. */
+		value = vm_string_tenure(element->node.document->heap, value);
+
 		/* These native value, select-state and generation updates allocate no VM cells. */
 		old_value = attribute->value;
 		name = attribute->name;

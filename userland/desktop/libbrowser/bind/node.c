@@ -253,8 +253,10 @@ bind_wrap(
 		return status;
 	}
 
-	/* Allocates in the shared owning heap without a raw Window lifetime dependency. */
+	/* Allocates in the shared owning heap without a raw Window lifetime dependency, among the old cells (the node keeps it for its own life). */
+	vm_heap_pretenure_begin(heap);
 	wrapper = vm_object_create(heap, prototype);
+	vm_heap_pretenure_end(heap);
 	if (wrapper == NULL) {
 		vm_heap_remove_root(heap, &node_root);
 		return ENOMEM;
