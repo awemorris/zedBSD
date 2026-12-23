@@ -1908,67 +1908,6 @@ process_free_mem(
 }
 
 /*
- * Waits for one child process to exit and reaps it.
- */
-int
-process_wait(
-	struct process *process,
-	int *status)
-{
-	struct thread *thread;
-	unsigned long irq;
-	int error;
-	int thread_status;
-	uint64_t sequence;
-
-	/* Only the parent may wait. */
-	if (process == NULL || process == &process0 || curthread == NULL)
-		return ECHILD;
-	irq = spin_lock_irqsave(&process_tree_lock);
-
-	if (process->parent != curthread->proc) {
-		spin_unlock_irqrestore(&process_tree_lock, irq);
-		return ECHILD;
-	}
-
-	/* Sleeps until the child is a zombie. */
-	while (process->state != PROCESS_ZOMBIE) {
-		sequence = waitq_sequence(&process->parent->child_waitq);
-		error = waitq_sleep(&process->parent->child_waitq,
-		    &process_tree_lock, sequence, 0, WAITQ_INTERRUPTIBLE);
-		if (error == EINTR) {
-			spin_unlock_irqrestore(&process_tree_lock, irq);
-			return EINTR;
-		}
-	}
-
-	thread = process->threads;
-	if (thread != NULL)
-		thread_ref(thread);
-
-	spin_unlock_irqrestore(&process_tree_lock, irq);
-
-	if (thread == NULL)
-		return ECHILD;
-
-	/* Joins the last thread and frees the process. */
-	error = thread_wait(thread, &thread_status);
-	thread_release(thread);
-	if (error != 0)
-		return error;
-	(void)thread_status;
-	if (status != NULL)
-		*status = process->exit_status;
-
-	/* The child's memory is given back before its wait reports it. */
-	process_wait_vm_commit(process);
-	process_free_mem(process);
-
-	/* Reports the reaped child. */
-	return 0;
-}
-
-/*
  * Selects a child with a pending wait event and reserves it.
  *
  * The selector is a PID, -1 for any child, 0 for the caller's group, or

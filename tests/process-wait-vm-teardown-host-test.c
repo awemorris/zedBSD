@@ -33,11 +33,10 @@
  *     sleeps while it is pending with its lock held and a kill ends the
  *     sleep, says so once after ten seconds, and goes on sleeping after a
  *     wakeup that left it pending;
- *   - process_wait_commit() and process_wait() return only after the hook
- *     ran, after the child's own queued space was taken in their own
- *     context; a kill of the waiter ends the wait with the child reaped;
- *     a space destroyed by a synchronous put before the wait looks costs
- *     the wait nothing;
+ *   - process_wait_commit() returns only after the hook ran, after the
+ *     child's own queued space was taken in their own context; a kill of
+ *     the waiter ends the wait with the child reaped; a space destroyed by
+ *     a synchronous put before the wait looks costs the wait nothing;
  *   - the reaping reports the CPU time of the child and of the children it
  *     waited for, and charges the same to the parent's children counters;
  *   - a wait that was asked not to block (WNOHANG) reaps the child without
@@ -374,9 +373,6 @@ void sched_interrupt(struct thread *thread) { (void)thread; }
 void sandbox_free(struct sandbox *sandbox) { (void)sandbox; }
 int signal_send_process(struct process *process, int signo)
 { (void)process; (void)signo; return 0; }
-void
-signal_discard_process(struct process *process, sigset_t set)
-{ (void)process; (void)set; }
 static unsigned sigchld_count;
 static int sigchld_zombie;
 static unsigned sigchld_pending;
@@ -1097,28 +1093,6 @@ test_commit_blocking_flag_clear(void)
 	current_thread = NULL;
 }
 
-/* process_wait() gives the same guarantee. */
-static void
-test_process_wait_waits_for_teardown(void)
-{
-	int status;
-
-	world_init();
-	retire_child();
-	child_fx.process.exit_status = 0;
-	current_thread = &parent_fx.thread;
-	CHECK(process_wait(&child_fx.process, &status) == 0);
-	CHECK(!locks_held());
-	CHECK(join_calls == 1);
-	CHECK(reap_calls == 1);
-	CHECK(hook_calls == 1);
-	CHECK(hook_at > reap_at);
-	CHECK(sleep_count == 1);
-	CHECK(atomic_load_acquire(&child_fx.process.vm_teardown_pending) == 0U);
-	CHECK(!has_child(&parent_fx.process, &child_fx.process));
-	current_thread = NULL;
-}
-
 int
 main(void)
 {
@@ -1144,7 +1118,6 @@ main(void)
 	test_commit_space_destroyed_by_sync_put();
 	test_commit_nohang_does_not_wait();
 	test_commit_blocking_flag_clear();
-	test_process_wait_waits_for_teardown();
 	printf("process-wait-vm-teardown-host-test: PASS\n");
 	return 0;
 }

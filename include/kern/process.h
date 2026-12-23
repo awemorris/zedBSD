@@ -462,11 +462,6 @@ void
 process_free_mem(
 	struct process *process);
 
-int
-process_wait(
-	struct process *process,
-	int *status);
-
 pid_t
 process_waitpid(
 	struct process *parent,
