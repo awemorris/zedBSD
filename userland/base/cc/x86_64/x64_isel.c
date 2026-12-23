@@ -158,6 +158,15 @@ static const cg_reg x64_gpr_allocatable[] = {
 	CG_REG_NONE
 };
 
+/*
+ * The general registers that have a high byte (%bh, %dh, %ch, %ah), in the
+ * order an inline assembly operand that needs one takes them: rbx, which the
+ * other operands want last, comes first, and rax, which they want first, last.
+ */
+static const cg_reg x64_gpr_high_byte[] = {
+	X64_RBX, X64_RDX, X64_RCX, X64_RAX, CG_REG_NONE
+};
+
 /* The two general registers reserved for spill reloads. */
 static const cg_reg x64_gpr_scratch[] = {
 	X64_R10, X64_R11, CG_REG_NONE
@@ -4617,6 +4626,7 @@ x64_asm_high_byte_of(
 	unsigned long value;
 	char modifier;
 
+	/* Walks the text; a percent sign starts a reference to an operand. */
 	position = 0;
 	while (text[position] != '\0') {
 		/* Any character but '%' names nothing. */
@@ -4645,6 +4655,7 @@ x64_asm_high_byte_of(
 			position++;
 		}
 
+		/* This reference writes the high byte of the operand. */
 		if (modifier == 'h' && value == number)
 			return 1;
 	}
@@ -4654,8 +4665,13 @@ x64_asm_high_byte_of(
 }
 
 /*
- * Tells whether the register of operand number has to have a high byte: the
- * template writes it, or an input matching it, with the modifier h.  1 or 0.
+ * Tells whether the register of operand number has to have a high byte: its
+ * letter is Q, or the template writes it, or an input matching it, with the
+ * modifier h.  1 or 0.
+ *
+ * Values referenced: GCC 14 manual, gcc.gnu.org/onlinedocs/gcc-14.2.0/gcc/
+ * Machine-Constraints.html (the public user documentation, not code), x86
+ * family (Q: any register accessible as rh: a, b, c, and d).
  */
 static int
 x64_asm_needs_high(
@@ -4669,6 +4685,11 @@ x64_asm_needs_high(
 	if ((description->flags & IR_ASM_BASIC) != 0 || description->operands[number].letter == 'm')
 		return 0;
 
+	/* The letter Q asks for such a register whatever the template writes. */
+	if (description->operands[number].letter == 'Q')
+		return 1;
+
+	/* The template may write the operand itself with %h. */
 	written = x64_asm_high_byte_of(description->text, number);
 	if (written != 0)
 		return 1;
@@ -4680,9 +4701,11 @@ x64_asm_needs_high(
 	for (other = description->output_count;
 	     other < description->operand_count;
 	     other++) {
+		/* An input that matches another output, or none, is in another register. */
 		if (description->operands[other].letter != (char)('0' + number))
 			continue;
 
+		/* The template may write the matching input with %h. */
 		written = x64_asm_high_byte_of(description->text, other);
 		if (written != 0)
 			return 1;
@@ -4695,12 +4718,12 @@ x64_asm_needs_high(
 /*
  * Chooses the physical register of every operand of an inline assembly
  * statement into place, in the order the design fixes: the registers of
- * the clobbers and the lettered operands are taken first, then the outputs,
- * the matching inputs and the other inputs take the first allocatable
- * register that no operand and no clobber uses.  A register whose high byte
- * the template writes is one of rax, rbx, rcx and rdx.  Returns 0, or -1
- * after a diagnostic: no register is left, or a high byte is asked of a
- * register that has none.
+ * the clobbers and the lettered operands are taken first, then the operands
+ * of the letter Q and those whose high byte the template writes take one of
+ * the four registers that have one, then the outputs, the matching inputs and
+ * the other inputs take the first allocatable register that no operand and no
+ * clobber uses.  Returns 0, or -1 after a diagnostic: no register is left, or
+ * a high byte is asked of a register that has none.
  */
 static int
 x64_asm_choose_registers(
@@ -4715,16 +4738,12 @@ x64_asm_choose_registers(
 	uint64_t output_set;
 	uint64_t input_set;
 	uint64_t chosen_set;
-	uint64_t high_set;
-	uint64_t avoid;
 	cg_reg reg;
 	unsigned number;
 	int needs_high;
+	int has_high;
 
 	description = inst->inline_asm;
-
-	/* The registers that have a high byte: ah, ch, dh and bh. */
-	high_set = (uint64_t)1 << X64_RAX | (uint64_t)1 << X64_RCX | (uint64_t)1 << X64_RDX | (uint64_t)1 << X64_RBX;
 
 	/* The registers the statement destroys. */
 	clobber_set = 0;
@@ -4769,6 +4788,32 @@ x64_asm_choose_registers(
 			input_set |= (uint64_t)1 << place[number];
 	}
 
+	/* The operands of the letter Q and those written with %h choose before the others, which could take all four registers that have a high byte. */
+	chosen_set = 0;
+	for (number = 0;
+	     number < description->operand_count;
+	     number++) {
+		operand = &description->operands[number];
+		if (operand->letter != 'r' && operand->letter != 'Q')
+			continue;
+
+		if (place[number] != CG_REG_NONE)
+			continue;
+
+		needs_high = x64_asm_needs_high(description, number);
+		if (needs_high == 0)
+			continue;
+
+		reg = x64_asm_first_free(x64_gpr_high_byte, clobber_set | output_set | input_set | chosen_set);
+		if (reg == CG_REG_NONE) {
+			zc_error(isel->diag, &inst->loc, "%s: no register is left for asm operand %u", isel->out->name, number);
+			return -1;
+		}
+
+		place[number] = reg;
+		chosen_set |= (uint64_t)1 << reg;
+	}
+
 	/* The outputs that may be in any register take one that nothing else is using. */
 	for (number = 0;
 	     number < description->output_count;
@@ -4784,13 +4829,7 @@ x64_asm_choose_registers(
 		if (operand->letter == 'x')
 			table = x64_xmm_allocatable;
 
-		/* A register written with %h is one that has a high byte. */
-		avoid = clobber_set | output_set | input_set;
-		needs_high = x64_asm_needs_high(description, number);
-		if (operand->letter == 'r' && needs_high != 0)
-			avoid |= ~high_set;
-
-		reg = x64_asm_first_free(table, avoid);
+		reg = x64_asm_first_free(table, clobber_set | output_set | input_set | chosen_set);
 		if (reg == CG_REG_NONE) {
 			zc_error(isel->diag, &inst->loc, "%s: no register is left for asm operand %u", isel->out->name, number);
 			return -1;
@@ -4813,7 +4852,6 @@ x64_asm_choose_registers(
 	}
 
 	/* The other inputs and the memory operands take a register that no output, no fixed or matching input and no clobber uses. */
-	chosen_set = 0;
 	for (number = 0;
 	     number < description->operand_count;
 	     number++) {
@@ -4828,13 +4866,7 @@ x64_asm_choose_registers(
 		if (operand->letter == 'x')
 			table = x64_xmm_allocatable;
 
-		/* A register written with %h is one that has a high byte. */
-		avoid = clobber_set | output_set | input_set | chosen_set;
-		needs_high = x64_asm_needs_high(description, number);
-		if (operand->letter == 'r' && needs_high != 0)
-			avoid |= ~high_set;
-
-		reg = x64_asm_first_free(table, avoid);
+		reg = x64_asm_first_free(table, clobber_set | output_set | input_set | chosen_set);
 		if (reg == CG_REG_NONE) {
 			zc_error(isel->diag, &inst->loc, "%s: no register is left for asm operand %u", isel->out->name, number);
 			return -1;
@@ -4852,10 +4884,18 @@ x64_asm_choose_registers(
 			continue;
 
 		needs_high = x64_asm_needs_high(description, number);
-		if (needs_high != 0 && ((high_set >> place[number]) & 1U) == 0) {
-			zc_error(isel->diag, &inst->loc, "%s: asm operand %u is written with the modifier h, but %s has no high byte", isel->out->name, number, x64_register_name(place[number], 8));
+		has_high = x64_asm_list_has(x64_gpr_high_byte, place[number]);
+		if (needs_high == 0 || has_high != 0)
+			continue;
+
+		/* Only a register variable puts an operand of the letter Q elsewhere. */
+		if (description->operands[number].letter == 'Q') {
+			zc_error(isel->diag, &inst->loc, "%s: asm operand %u is in %s, but its constraint Q asks for rax, rbx, rcx or rdx", isel->out->name, number, x64_register_name(place[number], 8));
 			return -1;
 		}
+
+		zc_error(isel->diag, &inst->loc, "%s: asm operand %u is written with the modifier h, but %s has no high byte", isel->out->name, number, x64_register_name(place[number], 8));
+		return -1;
 	}
 
 	/* Succeeded: every operand that needs a register has one. */

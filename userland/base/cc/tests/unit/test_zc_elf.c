@@ -56,6 +56,10 @@ struct test_section {
 /* The sizes and alignments of the C types of every target, in enum zc_ctype order, as the psABIs give them. */
 static const unsigned expected_type_size[ZC_CT_COUNT] = { 1, 2, 4, 8, 8, 8, 4, 8, 16 };
 
+static size_t make_version_image(unsigned char *image, int wide, int big, unsigned machine, size_t *version_header);
+static int count_versioned(const unsigned char *image, size_t size, const struct zc_target *target);
+static void test_read_versions(void);
+
 /* Starts the generator from its fixed seed. */
 static void
 random_seed(void)
@@ -3368,6 +3372,230 @@ test_read_shared32(void)
 	expect_reject(image, 404, NULL, "outside the string table");
 }
 
+/*
+ * Builds a shared object image with a table of version numbers, of either class and byte order, and returns its size.
+ * .dynsym holds the null symbol, `a' (defined, number 2) and the undefined `b' to `g' (numbers 2, 1, 0, 0x8002, 0x8001
+ * and 3); then come .dynstr, .gnu.version (2 bytes a symbol), .shstrtab and the header table.  *version_header is where
+ * the header of .gnu.version starts.
+ */
+static size_t
+make_version_image(unsigned char *image, int wide, int big, unsigned machine, size_t *version_header)
+{
+	static const unsigned char dynstr[15] = { 0, 'a', 0, 'b', 0, 'c', 0, 'd', 0, 'e', 0, 'f', 0, 'g', 0 };
+	static const unsigned numbers[8] = { 0, 2, 2, 1, 0, 0x8002, 0x8001, 3 };
+	static const char section_names[] = "\0.dynsym\0.dynstr\0.gnu.version\0.shstrtab";
+	static const uint32_t types[5] = { ZC_SHT_NULL, ZC_SHT_DYNSYM, ZC_SHT_STRTAB, ZC_SHT_GNU_VERSYM, ZC_SHT_STRTAB };
+	static const uint32_t names[5] = { 0, 1, 9, 17, 30 };
+	static const uint32_t links[5] = { 0, 2, 0, 1, 0 };
+	uint64_t offsets[5];
+	uint64_t sizes[5];
+	uint64_t entry_sizes[5];
+	unsigned char *entry;
+	unsigned char *header;
+	size_t symbol_size;
+	size_t header_size;
+	size_t table;
+	unsigned index;
+	unsigned shndx;
+
+	/* The layout: the contents one after another from 64, then the header table on an 8-byte boundary. */
+	symbol_size = wide != 0 ? 24U : 16U;
+	header_size = wide != 0 ? 64U : 40U;
+	offsets[0] = 0;
+	sizes[0] = 0;
+	offsets[1] = 64;
+	sizes[1] = 8U * symbol_size;
+	offsets[2] = offsets[1] + sizes[1];
+	sizes[2] = sizeof(dynstr);
+	offsets[3] = (offsets[2] + sizes[2] + 1U) & ~(uint64_t)1U;
+	sizes[3] = 16;
+	offsets[4] = offsets[3] + sizes[3];
+	sizes[4] = sizeof(section_names);
+	table = (size_t)((offsets[4] + sizes[4] + 7U) & ~(uint64_t)7U);
+	memset(entry_sizes, 0, sizeof(entry_sizes));
+	entry_sizes[1] = symbol_size;
+	entry_sizes[3] = 2;
+
+	/* The identification, the type, the machine, the version and where the section header table is. */
+	memset(image, 0, TEST_IMAGE_MAX);
+	image[0] = 0x7f;
+	image[1] = 'E';
+	image[2] = 'L';
+	image[3] = 'F';
+	image[4] = (unsigned char)(wide != 0 ? 2 : 1);
+	image[5] = (unsigned char)(big != 0 ? 2 : 1);
+	image[6] = 1;
+	t_putx(image + 16, ZC_ET_DYN, 2, big);
+	t_putx(image + 18, machine, 2, big);
+	t_putx(image + 20, 1, 4, big);
+	if (wide != 0) {
+		t_putx(image + 40, table, 8, big);
+		t_putx(image + 58, 64, 2, big);
+		t_putx(image + 60, 5, 2, big);
+		t_putx(image + 62, 4, 2, big);
+	} else {
+		t_putx(image + 32, table, 4, big);
+		t_putx(image + 46, 40, 2, big);
+		t_putx(image + 48, 5, 2, big);
+		t_putx(image + 50, 4, 2, big);
+	}
+
+	/* The dynamic symbols, `a' in the absolute section and the others undefined, and their version numbers. */
+	memcpy(image + offsets[2], dynstr, sizeof(dynstr));
+	for (index = 1; index < 8; index++) {
+		entry = image + offsets[1] + index * symbol_size;
+		shndx = index == 1 ? ZC_SHN_ABS : ZC_SHN_UNDEF;
+		if (wide != 0) {
+			t_putx(entry + 0, 2U * index - 1U, 4, big);
+			entry[4] = 0x10;
+			t_putx(entry + 6, shndx, 2, big);
+		} else {
+			put_sym32(entry, big, 2U * index - 1U, 0, 0, 0x10, shndx);
+		}
+	}
+	for (index = 0; index < 8; index++)
+		t_putx(image + offsets[3] + 2U * index, numbers[index], 2, big);
+	memcpy(image + offsets[4], section_names, sizeof(section_names));
+
+	/* The section headers: .dynsym (link .dynstr), .dynstr, .gnu.version (link .dynsym) and .shstrtab. */
+	for (index = 1; index < 5; index++) {
+		header = image + table + index * header_size;
+		if (wide != 0) {
+			t_putx(header + 0, names[index], 4, big);
+			t_putx(header + 4, types[index], 4, big);
+			t_putx(header + 24, offsets[index], 8, big);
+			t_putx(header + 32, sizes[index], 8, big);
+			t_putx(header + 40, links[index], 4, big);
+			t_putx(header + 56, entry_sizes[index], 8, big);
+		} else {
+			put_shdr32(header, big, names[index], types[index], 0, (uint32_t)offsets[index], (uint32_t)sizes[index], links[index], 0, 1, (uint32_t)entry_sizes[index]);
+		}
+	}
+
+	/* Succeeded: the size of the image. */
+	*version_header = table + 3U * header_size;
+	return table + 5U * header_size;
+}
+
+/* Returns how many symbols of the image of version numbers are marked as asking for one, or -1 when it cannot be read. */
+static int
+count_versioned(const unsigned char *image, size_t size, const struct zc_target *target)
+{
+	struct zc_diag diag;
+	struct zc_obj obj;
+	const struct zc_obj_symbol *symbol;
+	uint32_t index;
+	int marked;
+	int status;
+
+	/* Reads the image. */
+	zc_diag_init(&diag, "test", stderr);
+	zc_obj_init(&obj, NULL);
+	status = zc_elf_read(image, size, "libv.so", target, &obj, &diag);
+	CHECK(status == 0);
+	marked = -1;
+	if (status == 0) {
+		/* Counts the marks of the eight symbols. */
+		CHECK_U64(obj.symbols.count, 8);
+		marked = 0;
+		for (index = 0; index < (uint32_t)obj.symbols.count; index++) {
+			symbol = zc_obj_symbol_at(&obj, index);
+			marked += symbol->versioned;
+		}
+	}
+	zc_obj_free(&obj);
+
+	/* Succeeded: the count. */
+	return marked;
+}
+
+/*
+ * Checks that an undefined name of a shared object that asks for a version is marked, in either class and byte order,
+ * and that a table of version numbers that cannot be used marks nothing.
+ */
+static void
+test_read_versions(void)
+{
+	static const struct {
+		const struct zc_target *target;
+		int wide;
+		int big;
+		unsigned machine;
+	} forms[] = {
+		{ &zc_target_x86_64, 1, 0, ZC_EM_X86_64 },
+		{ &zc_target_i386, 0, 0, ZC_EM_386 },
+		{ &zc_target_ppc64, 1, 1, ZC_EM_PPC64 },
+		{ &zc_target_ppc32, 0, 1, ZC_EM_PPC },
+		{ &zc_target_m68k, 0, 1, ZC_EM_68K }
+	};
+	/* The null symbol, the defined `a', then `b' to `g': only the numbers past global mark an undefined name. */
+	static const int expected[8] = { 0, 0, 1, 0, 0, 1, 0, 1 };
+	unsigned char image[TEST_IMAGE_MAX];
+	struct zc_diag diag;
+	struct zc_obj obj;
+	const struct zc_obj_symbol *symbol;
+	size_t version_header;
+	size_t size;
+	unsigned form;
+	unsigned index;
+	unsigned size_at;
+	unsigned offset_at;
+	unsigned link_at;
+	unsigned width;
+	int marked;
+	int status;
+
+	for (form = 0; form < sizeof(forms) / sizeof(forms[0]); form++) {
+		/* A whole table marks b, e and g. */
+		size = make_version_image(image, forms[form].wide, forms[form].big, forms[form].machine, &version_header);
+		zc_diag_init(&diag, "test", stderr);
+		zc_obj_init(&obj, NULL);
+		status = zc_elf_read(image, size, "libv.so", forms[form].target, &obj, &diag);
+		CHECK(status == 0);
+		CHECK_U64(diag.error_count, 0);
+		CHECK_U64(obj.symbols.count, 8);
+		for (index = 0; status == 0 && index < 8; index++) {
+			symbol = zc_obj_symbol_at(&obj, index);
+			CHECK_I64(symbol->versioned, expected[index]);
+		}
+		zc_obj_free(&obj);
+
+		/* Where the fields of the header of .gnu.version are, and how wide the offset and the size are. */
+		offset_at = forms[form].wide != 0 ? 24U : 16U;
+		size_at = forms[form].wide != 0 ? 32U : 20U;
+		link_at = forms[form].wide != 0 ? 40U : 24U;
+		width = forms[form].wide != 0 ? 8U : 4U;
+
+		/* A table one entry short, or a byte short, marks nothing, and nothing past it is read. */
+		t_putx(image + version_header + size_at, 14, width, forms[form].big);
+		marked = count_versioned(image, size, forms[form].target);
+		CHECK_I64(marked, 0);
+		t_putx(image + version_header + size_at, 15, width, forms[form].big);
+		marked = count_versioned(image, size, forms[form].target);
+		CHECK_I64(marked, 0);
+
+		/* A table of another section, or of no section, is not this symbol table's. */
+		size = make_version_image(image, forms[form].wide, forms[form].big, forms[form].machine, &version_header);
+		t_putx(image + version_header + link_at, 2, 4, forms[form].big);
+		marked = count_versioned(image, size, forms[form].target);
+		CHECK_I64(marked, 0);
+		t_putx(image + version_header + link_at, 999, 4, forms[form].big);
+		marked = count_versioned(image, size, forms[form].target);
+		CHECK_I64(marked, 0);
+
+		/* A section of another type is not a table of version numbers. */
+		size = make_version_image(image, forms[form].wide, forms[form].big, forms[form].machine, &version_header);
+		t_putx(image + version_header + 4, ZC_SHT_PROGBITS, 4, forms[form].big);
+		marked = count_versioned(image, size, forms[form].target);
+		CHECK_I64(marked, 0);
+
+		/* A table outside the file is refused, as any section is. */
+		size = make_version_image(image, forms[form].wide, forms[form].big, forms[form].machine, &version_header);
+		t_putx(image + version_header + offset_at, 100000, width, forms[form].big);
+		expect_reject(image, size, forms[form].target, "outside the file");
+	}
+}
+
 /* Makes a ppc32 image with a group, for the fuzz test. */
 static size_t
 make_group_image_ppc32(unsigned char *image)
@@ -3443,6 +3671,7 @@ main(void)
 	test_read_elf32();
 	test_roundtrip_rel();
 	test_read_shared32();
+	test_read_versions();
 	test_read_fuzz_elf32();
 
 	/* Prints the summary line the test runner reads. */
