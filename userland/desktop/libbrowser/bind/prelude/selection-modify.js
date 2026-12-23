@@ -18,8 +18,12 @@
     var CLUSTER = /\r\n|[^](?:[\p{M}\u200C\uFE00-\uFE0F\u{1F3FB}-\u{1F3FF}\u{E0020}-\u{E007F}\u{E0100}-\u{E01EF}]|\u200D[^])*/gu;
     // A word: a line break, letters and digits (with an apostrophe or a dot between them), or a run of other marks.
     var WORD = /\n|[\p{L}\p{N}\p{M}_]+(?:['’.](?=[\p{L}\p{N}])[\p{L}\p{N}\p{M}_]+)*|[^\s\p{L}\p{N}_]+/gu;
-    // The end of a sentence: its stop, what closes after it, and the white space.
+    // What may end a sentence: its stop, what closes after it, and the white space.
     var STOP = /[.!?。！？]+["'”’)\]]*\s*/g;
+    // What tells that it does not (Unicode's sentence boundaries): the sentence goes on with a comma and the like or another
+    // stop; and after a period with a digit, with a capital right after a letter (U.S), or with a lower-case word.
+    var GOES_ON = /^[,;:\-–—、，：；.!?。！？]/, PERIOD = /\.$/, CLOSED_PERIOD = /\.["'”’)\]]*\s*$/;
+    var DIGIT = /^\p{Nd}/u, CAPITAL = /^\p{Lu}/u, CASED = /[\p{Lu}\p{Ll}]$/u, LOWER_WORD = /^[^\p{L}\n.!?。！？]*\p{Ll}/u;
     var SPACE = /^[ \t\n\r\f]$/, BLANK = /^[ \t\n\r\f]*$/, BREAKS = /[\r\n]/g, KEPT = /^pre|^break/;
     var RTL = /[\u0590-\u08FF\uFB1D-\uFDFF\uFE70-\uFEFF]/, LETTER = /\p{L}/u;
 
@@ -276,17 +280,28 @@
       if (!r) return null;
       return forward ? runStart(v, r) : runEnd(v, r);
     }
-    // Where the sentences of a paragraph after its first start.
+    // Whether the stop found at a place of a paragraph's text ends a sentence.
+    function ending(text, at, found) {
+      var rest = STRING_SLICE(text, at + found.length);
+      if (STRING_INDEX_OF(found, '\n') >= 0) return true;
+      if (REGEXP_TEST(GOES_ON, rest)) return false;
+      if (REGEXP_TEST(PERIOD, found) && (REGEXP_TEST(DIGIT, rest) ||
+          (REGEXP_TEST(CAPITAL, rest) && REGEXP_TEST(CASED, STRING_SLICE(text, at < 2 ? 0 : at - 2, at))))) return false;
+      return !(REGEXP_TEST(CLOSED_PERIOD, found) && REGEXP_TEST(LOWER_WORD, rest));
+    }
+    // Where the sentences of a paragraph start.
     function stops(text) {
-      var out = [0];
+      var out = [0], m;
       STOP.lastIndex = 0;
-      while (REGEXP_EXEC(STOP, text) !== null) if (STOP.lastIndex < text.length) out[out.length] = STOP.lastIndex;
+      while ((m = REGEXP_EXEC(STOP, text)) !== null) if (STOP.lastIndex < text.length && ending(text, m.index, m[0])) out[out.length] = STOP.lastIndex;
       return out;
     }
     // The next or previous start of a sentence; bounded to the paragraph for the sentence's own edge.
     function sentence(v, p, forward, bounded) {
       var r = run(v, p.n), index = indexIn(r, p), list, i;
-      for (; r; r = nextRun(v, r, forward), index = forward ? 0 : Infinity) {
+      for (; r; r = nextRun(v, r, forward), index = forward ? -1 : Infinity) {
+        // The next paragraph's first sentence starts where its text does.
+        if (index === -1) return runStart(v, r);
         list = stops(r.text);
         if (forward) {
           for (i = 0; i < list.length; i++) if (list[i] > index) return before(r, list[i]);
