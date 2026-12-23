@@ -42,6 +42,9 @@
 #include <unistd.h>
 #include <wordexp.h>
 
+/* The wait of posix.c which is not a cancellation point. */
+extern pid_t __waitpid_nocancel(pid_t pid, int *status, int options);
+
 /* How many nested quotes, braces and parentheses the check of the text follows. */
 #define WORDEXP_STACK_MAX 128
 
@@ -808,9 +811,11 @@ wordexp_run(
 	/*
 	 * Waits for the child.  When the caller ignores SIGCHLD the wait fails
 	 * with ECHILD after the child is gone, and its status is not known.
+	 * A cancellation here would leak the output read and the child, so the
+	 * wait is not a cancellation point.
 	 */
 	for (;;) {
-		reaped = waitpid(pid, status, 0);
+		reaped = __waitpid_nocancel(pid, status, 0);
 		if (reaped >= 0) {
 			*status_known = 1;
 			break;
