@@ -251,9 +251,9 @@ layout_ruby_em(
 /*
  * Measures how far the em boxes of fragments [first, end) of a line reach over and under its baseline.
  *
- * The edges are left out, and a fragment's vertical shift counts.  found
- * says whether there was any fragment; when there was none, both reaches
- * are 0.
+ * The edges are left out, a fragment's emphasis marks reach with it, and
+ * its vertical shift counts.  found says whether there was any fragment;
+ * when there was none, both reaches are 0.
  */
 int
 layout_ruby_line_em(
@@ -268,6 +268,8 @@ layout_ruby_line_em(
 	const struct layout_fragment *fragment;
 	layout_unit up;
 	layout_unit down;
+	layout_unit mark_up;
+	layout_unit mark_down;
 	size_t index;
 	int error;
 
@@ -286,6 +288,15 @@ layout_ruby_line_em(
 		error = layout_ruby_em(tree, fragment, &up, &down);
 		if (error != 0)
 			return error;
+
+		/* Its emphasis marks, past which an annotation or another line stands. */
+		error = layout_emphasis_reach(tree, fragment->box->style, fragment, &mark_up, &mark_down);
+		if (error != 0)
+			return error;
+		if (mark_up > up)
+			up = mark_up;
+		if (mark_down > down)
+			down = mark_down;
 		if (!*found || up - fragment->shift > *over)
 			*over = up - fragment->shift;
 		if (!*found || down + fragment->shift > *under)

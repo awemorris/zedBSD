@@ -100,7 +100,7 @@ const char css_user_agent_sheet[] =
 	"sup { vertical-align: super; }\n"
 	"ruby, rt { text-indent: 0; }\n"
 	"ruby { display: ruby; }\n"
-	"rt { line-height: normal; }\n"
+	"rt { line-height: normal; text-emphasis: none; }\n"
 	"ruby > rt { display: ruby-text; font-size: 50%; text-align: start; }\n"
 	"a:link { color: LinkText; text-decoration: underline; }\n"
 	"u, ins { text-decoration: underline; }\n"

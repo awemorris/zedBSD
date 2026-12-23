@@ -501,6 +501,7 @@ static void list_inline_decoration_vertical(struct list_walk *walk, const struct
 static int list_push_text(struct list_walk *walk, const struct paint_item *item);
 static float list_larger_size(struct list_walk *walk, const struct text_font *font, int face);
 static void list_fragment(struct list_walk *walk, const struct layout_fragment *fragment, layout_unit x, layout_unit baseline, int vertical);
+static int list_emphasis(struct list_walk *walk, const struct layout_fragment *fragment, const struct paint_item *text, float opacity, struct paint_item *marks);
 static const struct css_style *list_shadow_style(const struct list_walk *walk, const struct layout_fragment *fragment);
 static int list_upright(struct list_walk *walk, const struct layout_fragment *fragment, uint32_t code_point, const struct text_glyph *measured);
 static void list_rect(struct list_walk *walk, layout_unit x, layout_unit y, layout_unit width, layout_unit height, uint32_t color);
@@ -5222,6 +5223,8 @@ list_fragment(
 	float opacity;
 	float width;
 	uint32_t decoration;
+	struct paint_item marks;
+	int marked;
 	int joined;
 	int inside;
 	int hidden;
@@ -5369,9 +5372,30 @@ list_fragment(
 		joined = 1;
 	}
 
+	/* The emphasis marks of the glyphs, their shadows under the text with the text's. */
+	marked = 0;
+	if (!hidden)
+		marked = list_emphasis(walk, fragment, &item, opacity, &marks);
+	if (walk->error != 0)
+		return;
+	if (marked && list_shadow_style(walk, fragment)->text_shadow_count > 0) {
+		if (joined)
+			walk->blur_tail = walk->list->items.count;
+		joined = list_text_shadows(walk, fragment, &marks, baseline, vertical, opacity);
+		if (walk->error != 0)
+			return;
+	}
+
 	/* Glyphs without alpha are not drawn. */
 	if ((item.color >> 24) != 0U && !hidden) {
 		error = list_push_text(walk, &item);
+		if (error != 0) {
+			walk->error = error;
+			return;
+		}
+	}
+	if (marked && (marks.color >> 24) != 0U) {
+		error = list_push_text(walk, &marks);
 		if (error != 0) {
 			walk->error = error;
 			return;
@@ -5412,6 +5436,137 @@ list_fragment(
 	/* Where the box's next fragment on the line may join the layers of the shadows. */
 	if (joined)
 		walk->blur_tail = walk->list->items.count;
+}
+
+/*
+ * Makes the item of a text item's emphasis marks: one mark beside each
+ * character that is marked, its middle beside the middle of the
+ * character's advance, past the ascent or the descent of the fragment's
+ * font.  Tells whether there is one; sets the walk's error when out of
+ * memory or when a glyph cannot be measured.
+ */
+static int
+list_emphasis(
+	struct list_walk *walk,
+	const struct layout_fragment *fragment,
+	const struct paint_item *text,
+	float opacity,
+	struct paint_item *marks)
+{
+	const struct css_style *style;
+	struct paint_glyph *glyphs;
+	struct text_metrics metrics;
+	struct text_font font;
+	struct text_glyph mark;
+	struct text_glyph glyph;
+	struct text_cluster cluster;
+	layout_unit distance;
+	layout_unit half;
+	uint32_t code_point;
+	uint32_t original;
+	uint32_t color;
+	size_t count;
+	size_t index;
+	int ascender;
+	int joins;
+	int error;
+
+	/* Most text has no marks. */
+	style = layout_emphasis_style(walk->first_line, fragment->box);
+	if (style->text_emphasis_mark == CSS_EMPHASIS_NONE || text->glyph_count == 0 || text->font.size == 0.0f)
+		return 0;
+	code_point = layout_emphasis_code_point(style, text->vertical != 0);
+	if (code_point == 0U)
+		return 0;
+
+	/* The marks' font, its mark and its height. */
+	layout_emphasis_font(&text->font, &font);
+	error = text_font_metrics(walk->text, &font, &metrics);
+	if (error == 0)
+		error = text_glyph(walk->text, &font, code_point, 0, &mark);
+	if (error != 0) {
+		walk->error = error;
+		return 0;
+	}
+
+	/* At most one mark a glyph. */
+	glyphs = wb_arena_alloc(&walk->list->arena, text->glyph_count * sizeof(struct paint_glyph));
+	if (glyphs == NULL) {
+		walk->error = ENOMEM;
+		return 0;
+	}
+
+	/* A mark beside the first character of each cluster that is marked, a ligature's glyph taking one. */
+	memset(&cluster, 0, sizeof(cluster));
+	count = 0;
+	for (index = 0; index < text->glyph_count; index++) {
+		original = text->glyphs[index].code_point;
+		if (TEXT_GLYPH_IS_UPRIGHT(original))
+			original -= TEXT_GLYPH_UPRIGHT;
+		if (original < TEXT_GLYPH_NUMBERED) {
+			joins = text_cluster_add(&cluster, original);
+			if ((joins && index != 0) || !layout_emphasis_marked(original))
+				continue;
+		}
+
+		/* The middles of the two advances meet. */
+		error = text_glyph(walk->text, &text->font, text->glyphs[index].code_point, 0, &glyph);
+		if (error != 0) {
+			walk->error = error;
+			return 0;
+		}
+		glyphs[count].code_point = code_point;
+		if (text->vertical == 1 && code_point < TEXT_UPRIGHT_LIMIT)
+			glyphs[count].code_point = TEXT_GLYPH_UPRIGHT + code_point;
+		glyphs[count].x = text->glyphs[index].x + ((layout_unit)glyph.advance_units - (layout_unit)mark.advance_units) / 2;
+		count++;
+	}
+	if (count == 0)
+		return 0;
+
+	/*
+	 * The side of the font the marks stand on: the ascender's is the top of
+	 * a horizontal line, the right of a clockwise vertical one and the left
+	 * of a counterclockwise one.
+	 */
+	if (text->vertical == 0)
+		ascender = !style->text_emphasis_under;
+	else if (text->vertical == 1)
+		ascender = !style->text_emphasis_left;
+	else
+		ascender = style->text_emphasis_left;
+
+	/* How far the marks' baseline is from the text's on that side. */
+	if (ascender)
+		distance = fragment->ascent + (layout_unit)metrics.descent * LAYOUT_UNIT;
+	else
+		distance = fragment->descent + (layout_unit)metrics.ascent * LAYOUT_UNIT;
+
+	/* The item: the text's place, moved across the line to the marks' baseline. */
+	*marks = *text;
+	marks->font = font;
+	marks->glyphs = glyphs;
+	marks->glyph_count = count;
+	if (text->vertical == 0) {
+		marks->y += ascender ? -distance : distance;
+	} else if (text->vertical == 2) {
+		marks->x += ascender ? -distance : distance;
+	} else {
+		/* Upright marks stand about their middle, half their em past the text. */
+		half = layout_from_px(font.size / 2.0f);
+		marks->middle = ascender ? fragment->ascent + half : -(fragment->descent + half);
+	}
+
+	/* The marks take the text's color or their own, faded as the text is. */
+	color = style->text_emphasis_color;
+	if (style->text_emphasis_current_color)
+		color = fragment->color;
+	if (opacity < 1.0f)
+		color = (color & 0x00ffffffU) | ((uint32_t)((float)(color >> 24) * opacity + 0.5f) << 24);
+	marks->color = color;
+
+	/* Succeeded: there are marks to draw. */
+	return 1;
 }
 
 /* Tells whether a run of glyphs draws no ink: none, or only spaces. */

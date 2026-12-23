@@ -3655,6 +3655,17 @@ inline_finish_pieces(
 		}
 	}
 
+	/* Emphasis marks reach past the text too, and are given the room annotations are. */
+	if (!box->vertical_inline) {
+		error = layout_emphasis_line_reach(tree, first_line ? box : NULL, &line, &ruby_over, &ruby_under);
+		if (error != 0) {
+			if (nodes != node_room)
+				free(nodes);
+			free(columns);
+			return error;
+		}
+	}
+
 	/* The pieces of a line with a bidirectional context stand in the order the algorithm gives them, and each box's edges at their sides. */
 	if (bidi != NULL)
 		inline_reorder(&line, piece_count, bidi, bidi_start, bidi_end);
