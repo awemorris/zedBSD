@@ -591,7 +591,7 @@ geometry_clip_up(
 		escape = 1;
 	*reached = root_box == NULL;
 	ok = 1;
-	for (up = first->parent; up != NULL && ok; up = up->parent) {
+	for (up = layout_above(first); up != NULL && ok; up = layout_above(up)) {
 		if ((escape == 1 && layout_contains_absolute(up)) || (escape == 3 && layout_contains_fixed(up)))
 			escape = 0;
 		if (up == root_box) {
@@ -2730,7 +2730,7 @@ geometry_tree_box_layout(
 	box->drawn.height = layout_to_px(rect.height);
 
 	/* How far the transforms of it and its ancestors moved it. */
-	for (up = first; up != NULL; up = up->parent) {
+	for (up = first; up != NULL; up = layout_above(up)) {
 		box->moved_x += layout_to_px(up->transform_dx);
 		box->moved_y += layout_to_px(up->transform_dy);
 	}
@@ -2783,7 +2783,7 @@ geometry_tree_box_layout(
 		/* Fixed to the viewport: the outermost fixed box out of the flow around it has no box above it that contains it. */
 		fixed = 0;
 		held = 0;
-		for (up = first; up != NULL; up = up->parent) {
+		for (up = first; up != NULL; up = layout_above(up)) {
 			if (up->out_of_flow && up->style->position == CSS_POSITION_FIXED) {
 				fixed = 1;
 				held = 0;
@@ -3056,7 +3056,7 @@ geometry_placed_inside(
 	up = layout_containing_box(box);
 	if (up == NULL)
 		return root->parent == NULL && !layout_fixed_to_viewport(box);
-	for (; up != NULL; up = up->parent) {
+	for (; up != NULL; up = layout_above(up)) {
 		if (up == root)
 			return 1;
 	}
@@ -4289,7 +4289,7 @@ geometry_scale_rect(
 
 	/* The box, then each ancestor that maps what is inside it. */
 	mapped = 0;
-	for (up = box; up != NULL; up = up->parent) {
+	for (up = box; up != NULL; up = layout_above(up)) {
 		if (!layout_paint_map(up, &map))
 			continue;
 		mapped = 1;

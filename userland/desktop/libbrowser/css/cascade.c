@@ -2935,7 +2935,17 @@ cascade_top_layer_held(
 	const struct dom_element *element,
 	struct css_style *style)
 {
-	if (!dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_DIALOG) || style->position != CSS_POSITION_ABSOLUTE)
+	int dialog;
+
+	/* What the author's style leaves in the flow is out of it, as any element of the top layer is. */
+	if (style->position != CSS_POSITION_ABSOLUTE && style->position != CSS_POSITION_FIXED) {
+		style->position = CSS_POSITION_ABSOLUTE;
+		return;
+	}
+
+	/* Only a dialog left absolute is shown fixed, as a modal one is. */
+	dialog = dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_DIALOG);
+	if (!dialog || style->position != CSS_POSITION_ABSOLUTE)
 		return;
 	style->position = CSS_POSITION_FIXED;
 	if (style->offset[CSS_TOP].unit == CSS_UNIT_AUTO && style->offset[CSS_BOTTOM].unit == CSS_UNIT_AUTO) {
@@ -4696,6 +4706,10 @@ cascade_compute_painted(
 	/* overlay is the user agent's: auto in the top layer, none elsewhere (only a transition holds auto after the element left it). */
 	if (error == 0)
 		style->overlay = pseudo == CSS_PSEUDO_ELEMENT_NONE && element->popover_open != 0;
+
+	/* One in the top layer is out of the flow: absolutely positioned unless it is fixed. */
+	if (error == 0 && style->overlay != 0 && style->position != CSS_POSITION_FIXED)
+		style->position = CSS_POSITION_ABSOLUTE;
 
 	/* Inert below an inert element, and from an HTML element's own inert attribute. */
 	if (error == 0)
