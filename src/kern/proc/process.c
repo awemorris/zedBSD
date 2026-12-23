@@ -2132,11 +2132,15 @@ process_wait_commit_usage(
 
 	/* A stop or continue is consumed; an exit is reaped below. */
 	if (event->kind == PROCESS_WAIT_STOPPED) {
-		if (taken == 0)
+		if (taken == 0) {
 			child->wait_stopped = 0;
+			child->wait_reserved = PROCESS_WAIT_NONE;
+		}
 	} else if (event->kind == PROCESS_WAIT_CONTINUED) {
-		if (taken == 0)
+		if (taken == 0) {
 			child->wait_continued = 0;
+			child->wait_reserved = PROCESS_WAIT_NONE;
+		}
 	} else {
 		/*
 		 * Detached threads may self-reap immediately after scheduler
@@ -2160,10 +2164,8 @@ process_wait_commit_usage(
 	}
 
 	/* The other waiters of the caller look again, at what they can still wait for. */
-	if (taken == 0) {
-		child->wait_reserved = PROCESS_WAIT_NONE;
+	if (taken == 0)
 		child_waiters_wake(event->parent);
-	}
 
 	/* A child that is not reaped here reports what it spent so far. */
 	child_user_ticks =
