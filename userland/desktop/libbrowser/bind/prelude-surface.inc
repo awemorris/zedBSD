@@ -292,8 +292,9 @@ static const char prelude_group_geometry_0[] =
 	"    var c5 = m[10] * m[15] - m[14] * m[11], c4 = m[9] * m[15] - m[13] * m[11], c3 = m[9] * m[14] - m[13] * m[10];\n"
 	"    var c2 = m[8] * m[15] - m[12] * m[11], c1 = m[8] * m[14] - m[12] * m[10], c0 = m[8] * m[13] - m[12] * m[9];\n"
 	"    var det = s0 * c5 - s1 * c4 + s2 * c3 + s3 * c2 - s4 * c1 + s5 * c0, out, i;\n"
-	"    // No inverse when the determinant is zero, a subnormal number, an infinity or NaN.\n"
-	"    if ((det < 2.2250738585072014e-308 && det > -2.2250738585072014e-308) || det - det !== 0) return null;\n"
+	"    // No inverse when the determinant is an infinity or NaN, or has no finite reciprocal (zero, or a subnormal number\n"
+	"    // too small to divide by).\n"
+	"    if (det - det !== 0 || 1 / det - 1 / det !== 0) return null;\n"
 	"    out = [\n"
 	"      m[5] * c5 - m[6] * c4 + m[7] * c3, -m[1] * c5 + m[2] * c4 - m[3] * c3, m[13] * s5 - m[14] * s4 + m[15] * s3,\n"
 	"      -m[9] * s5 + m[10] * s4 - m[11] * s3,\n"
@@ -340,9 +341,15 @@ static const char prelude_group_geometry_0[] =
 	"  // The product of two matrices; when both are 2D ones only their six numbers take part, so that a NaN or an infinity\n"
 	"  // does not spread to the others, which stay those of a 2D matrix.\n"
 	"  function multiplied(a, b, flat) {\n"
+	"    var out, i;\n"
 	"    if (!flat) return product(a, b);\n"
-	"    return from2D(a[0] * b[0] + a[4] * b[1], a[1] * b[0] + a[5] * b[1], a[0] * b[4] + a[4] * b[5], a[1] * b[4] + a[5] * b[5],\n"
-	"      a[0] * b[12] + a[4] * b[13] + a[12], a[1] * b[12] + a[5] * b[13] + a[13]);\n"
+	"    out = identity();\n"
+	"    for (i = 0; i < 2; i++) {\n"
+	"      out[i] = a[i] * b[0] + a[4 + i] * b[1];\n"
+	"      out[4 + i] = a[i] * b[4] + a[4 + i] * b[5];\n"
+	"      out[12 + i] = a[i] * b[12] + a[4 + i] * b[13] + a[12 + i];\n"
+	"    }\n"
+	"    return out;\n"
 	"  }\n"
 	"\n"
 	"  function postMultiply(record, values, flat) {\n"
@@ -387,9 +394,9 @@ static const char prelude_group_geometry_0[] =
 	"    var values, i;\n"
 	"    if (count === 6) return { __proto__: null, m: from2D(list[0], list[1], list[2], list[3], list[4], list[5]), is2D: true };\n"
 	"    if (count !== 16)\n"
-	"      throw new TypeError(`${prefix(method, type)}The sequence must contain 6 elements for a 2D matrix or 16 elements for a 3D matrix.`);\n"
-	"    values = zeros();\n";
+	"      throw new TypeError(`${prefix(method, type)}The sequence must contain 6 elements for a 2D matrix or 16 elements for a 3D matrix.`);\n";
 static const char prelude_group_geometry_1[] =
+	"    values = zeros();\n"
 	"    for (i = 0; i < 16; i++) values[i] = list[i];\n"
 	"    return { __proto__: null, m: values, is2D: false };\n"
 	"  }\n"
@@ -782,9 +789,9 @@ static const char prelude_group_geometry_1[] =
 	"        record.m = multiplied(b.m, record.m, record.is2D);\n"
 	"        return receiver;\n"
 	"      },\n"
-	"      setMatrixValue(receiver, value) {\n"
-	"        var record = need(receiver, MATRIX, true), parsed;\n";
+	"      setMatrixValue(receiver, value) {\n";
 static const char prelude_group_geometry_2[] =
+	"        var record = need(receiver, MATRIX, true), parsed;\n"
 	"        if (arguments.length < 2) throw new TypeError(`${prefix('setMatrixValue', 'DOMMatrix')}1 argument required, but only 0 present.`);\n"
 	"        parsed = fromText(value, 'setMatrixValue', 'DOMMatrix');\n"
 	"        record.m = parsed.m;\n"
