@@ -37,7 +37,10 @@ static void expr_typeof(struct js_function_compiler *fc, struct js_node *operand
 static void expr_delete(struct js_function_compiler *fc, struct js_node *operand, uint32_t target);
 static void expr_update(struct js_function_compiler *fc, struct js_node *node, uint32_t target, uint32_t before_line, uint32_t before_column);
 static uint32_t expr_binary_opcode(int op, int *negate);
+static void expr_operators(struct js_function_compiler *fc, struct js_node *node, uint32_t target);
+static void expr_operator(struct js_function_compiler *fc, struct js_node *node, uint32_t target);
 static void expr_binary(struct js_function_compiler *fc, struct js_node *node, uint32_t target);
+static void expr_private_in(struct js_function_compiler *fc, struct js_node *node, uint32_t target);
 static void expr_logical(struct js_function_compiler *fc, struct js_node *node, uint32_t target);
 static void expr_nullish_jump(struct js_function_compiler *fc, uint32_t value, uint32_t label);
 static void expr_conditional(struct js_function_compiler *fc, struct js_node *node, uint32_t target);
@@ -115,6 +118,9 @@ js_compile_expression_named(
 	uint32_t saved_column;
 	uint32_t constant;
 
+	/* A source that nests too deeply is refused rather than run out of stack. */
+	js_compile_check_stack(fc->compiler, node);
+
 	/* The expression's instructions carry its source position. */
 	js_emit_at(fc, node, &saved_line, &saved_column);
 
@@ -178,10 +184,8 @@ js_compile_expression_named(
 		expr_update(fc, node, target, saved_line, saved_column);
 		break;
 	case JS_NODE_BINARY:
-		expr_binary(fc, node, target);
-		break;
 	case JS_NODE_LOGICAL:
-		expr_logical(fc, node, target);
+		expr_operators(fc, node, target);
 		break;
 	case JS_NODE_CONDITIONAL:
 		expr_conditional(fc, node, target);
@@ -2431,7 +2435,79 @@ expr_binary_opcode(
 	return VM_OPCODE_COUNT;
 }
 
-/* Compiles a binary operator: the left, then the right, then the operator. */
+/*
+ * Compiles a binary or logical operator.  A long row of them is compiled
+ * from the left in a loop: the value so far is always in the target, and
+ * the parser gives every operator of the row the place of its first operand.
+ */
+static void
+expr_operators(
+	struct js_function_compiler *fc,
+	struct js_node *node,
+	uint32_t target)
+{
+	struct js_node **chain;
+	size_t count;
+	size_t index;
+
+	/* A long row: the deepest operator with its two operands, then each other one with its right operand. */
+	chain = js_operator_chain(fc->compiler->arena, node, &count);
+	if (chain != NULL) {
+		js_compile_expression(fc, chain[count - 1U], target);
+
+		/* The others, from the deepest back to the node. */
+		for (index = count - 1U; index != 0U; index--)
+			expr_operator(fc, chain[index - 1U], target);
+		return;
+	}
+
+	/* #x in o has no left value. */
+	if (node->first->kind == JS_NODE_PRIVATE_NAME) {
+		expr_private_in(fc, node, target);
+		return;
+	}
+
+	/* A short row: the left operand, then the operator. */
+	js_compile_expression(fc, node->first, target);
+	expr_operator(fc, node, target);
+}
+
+/* Compiles an operator whose left operand's value is in the target: its right operand, then the operator. */
+static void
+expr_operator(
+	struct js_function_compiler *fc,
+	struct js_node *node,
+	uint32_t target)
+{
+	/* &&, || and ?? skip the right operand when the left decides; the others do not. */
+	if (node->kind == JS_NODE_LOGICAL)
+		expr_logical(fc, node, target);
+	else
+		expr_binary(fc, node, target);
+}
+
+/* Compiles #x in o: whether the object has the private member. */
+static void
+expr_private_in(
+	struct js_function_compiler *fc,
+	struct js_node *node,
+	uint32_t target)
+{
+	uint32_t mark;
+	uint32_t right;
+
+	/* The private name's key in the target, the object in a temporary. */
+	mark = fc->temp_top;
+	right = js_temp(fc);
+	expr_private_key(fc, node->first, target);
+	js_compile_expression(fc, node->second, right);
+
+	/* The test, then the temporary is given back. */
+	js_emit3(fc, VM_OP_PRIVATE_IN, target, target, right);
+	fc->temp_top = mark;
+}
+
+/* Compiles a binary operator whose left operand is in the target: the right, then the operator. */
 static void
 expr_binary(
 	struct js_function_compiler *fc,
@@ -2443,25 +2519,13 @@ expr_binary(
 	uint32_t opcode;
 	int negate;
 
-	/* #x in o: whether the object has the private member. */
-	if (node->first->kind == JS_NODE_PRIVATE_NAME) {
-		mark = fc->temp_top;
-		right = js_temp(fc);
-		expr_private_key(fc, node->first, target);
-		js_compile_expression(fc, node->second, right);
-		js_emit3(fc, VM_OP_PRIVATE_IN, target, target, right);
-		fc->temp_top = mark;
-		return;
-	}
-
 	/* The operator. */
 	opcode = expr_binary_opcode(node->op, &negate);
 	if (opcode == VM_OPCODE_COUNT)
 		expr_unsupported(fc, node);
 
-	/* The operands in order. */
+	/* The right operand. */
 	mark = fc->temp_top;
-	js_compile_expression(fc, node->first, target);
 	right = js_temp(fc);
 	js_compile_expression(fc, node->second, right);
 
@@ -2472,7 +2536,7 @@ expr_binary(
 	fc->temp_top = mark;
 }
 
-/* Compiles &&, || and ??: the right side runs only when the left does not decide. */
+/* Compiles &&, || or ?? whose left side is in the target: the right side runs only when the left does not decide. */
 static void
 expr_logical(
 	struct js_function_compiler *fc,
@@ -2481,8 +2545,7 @@ expr_logical(
 {
 	uint32_t end;
 
-	/* The left side decides first. */
-	js_compile_expression(fc, node->first, target);
+	/* The left side, in the target, decides first. */
 	end = js_label_new(fc);
 	if (node->op == JS_P_AND) {
 		js_emit_jump(fc, VM_OP_JUMP_IF_FALSE, target, end);

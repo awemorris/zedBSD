@@ -1104,7 +1104,7 @@ page_import_module(
 	if (status == 0 || status == VM_THROWN || status == ENOMEM)
 		return status;
 	if (status == EINVAL && syntax.message[0] != '\0')
-		return vm_throw_error(modules_realm(m), VM_ERROR_SYNTAX, syntax.message);
+		return vm_throw_error(modules_realm(m), syntax.too_deep ? VM_ERROR_RANGE : VM_ERROR_SYNTAX, syntax.message);
 	return vm_throw_error(modules_realm(m), VM_ERROR_TYPE, "Failed to fetch dynamically imported module");
 }
 
@@ -1793,8 +1793,8 @@ module_report(
 	}
 	wb_buffer_init(&message);
 	if (status == EINVAL && syntax->message[0] != '\0') {
-		/* A SyntaxError the window reports, with an error event. */
-		(void)vm_throw_error(realm, VM_ERROR_SYNTAX, syntax->message);
+		/* A SyntaxError the window reports, with an error event (a RangeError for too deep a source). */
+		(void)vm_throw_error(realm, syntax->too_deep ? VM_ERROR_RANGE : VM_ERROR_SYNTAX, syntax->message);
 		bind_report_exception_at(window, realm->exception, (unsigned)syntax->line, (unsigned)syntax->column);
 		realm->exception = VM_VALUE_UNDEFINED;
 		wb_buffer_release(&message);

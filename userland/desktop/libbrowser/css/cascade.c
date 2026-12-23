@@ -1367,6 +1367,7 @@ static int cascade_length_add(struct css_calc_holder *holder, const struct css_l
 static const struct css_shape *cascade_animation_shape(struct css_engine *engine, const struct css_shape *a, const struct css_shape *b, float share, int add);
 static int cascade_background_places_only(const struct css_background_more *kept, const struct css_background_more *more);
 static int cascade_border_image_gradient_only(const struct css_border_image *kept, const struct css_border_image *image);
+static int cascade_painted_reads_same(const struct css_style *kept, const struct css_style *style);
 
 /*
  * Whether a script reads a style without the animation filters and tracks
@@ -3804,17 +3805,10 @@ css_style_paint_only(
 			return 0;
 	}
 
-	/* What the layout reads of them: whether there is a background or a shadow, and whether the box makes a stacking context. */
-	if (((kept->background_color >> 24) != 0) != ((style->background_color >> 24) != 0) ||
-	    (kept->outline_width > 0.0f) != (style->outline_width > 0.0f)) {
-		if (style->display == CSS_DISPLAY_INLINE || style->display == CSS_DISPLAY_CONTENTS)
-			return 0;
-	}
-	if ((kept->shadow_count != 0) != (style->shadow_count != 0))
+	/* What the layout reads of them, and whether the box makes a stacking context. */
+	if (!cascade_painted_reads_same(kept, style))
 		return 0;
 	if (css_style_makes_context(kept, 1) != css_style_makes_context(style, 1))
-		return 0;
-	if (style->shape_outside != NULL && memcmp(kept->radius, style->radius, sizeof(style->radius)) != 0)
 		return 0;
 
 	/* The new style with the kept one's values of those properties is the kept one (copied whole, so that what the fields leave between them is compared as it is). */
@@ -3879,6 +3873,74 @@ css_style_paint_only(
 		mixed.transform_own = kept->transform_own;
 	}
 	return memcmp(&mixed, kept, sizeof(mixed)) == 0;
+}
+
+/*
+ * Tells whether the layout reads the same of what is only painted in two styles: whether an inline box has a background color
+ * and an outline, whether there is a shadow, and the radii a shape-outside may be made of.
+ */
+static int
+cascade_painted_reads_same(
+	const struct css_style *kept,
+	const struct css_style *style)
+{
+	int compared;
+
+	/* An inline box is decorated or not by its background color and its outline. */
+	if (((kept->background_color >> 24) != 0) != ((style->background_color >> 24) != 0) ||
+	    (kept->outline_width > 0.0f) != (style->outline_width > 0.0f)) {
+		if (style->display == CSS_DISPLAY_INLINE || style->display == CSS_DISPLAY_CONTENTS)
+			return 0;
+	}
+
+	/* Whether there is a shadow. */
+	if ((kept->shadow_count != 0) != (style->shadow_count != 0))
+		return 0;
+
+	/* The radii, where a shape may be made of them. */
+	if (style->shape_outside == NULL)
+		return 1;
+	compared = memcmp(kept->radius, style->radius, sizeof(style->radius));
+	if (compared != 0)
+		return 0;
+
+	/* All of it is the same. */
+	return 1;
+}
+
+/*
+ * Tells whether the box of a pseudo-element, made of the style kept, can take a new style of it without a layout when its motions
+ * move only properties that are only painted (css_motions_pseudo_moves tells it, and the values that are not painted are then the
+ * same): what the layout reads of those is the same, and the background differs only in its color, in the places and sizes of its
+ * layers and in the gradients of the layers that have one in both, as css_style_paint_only lets an element's.  The stacking
+ * context is told of the box (layout_box_paint_patchable), as kept is a style the layout may have written.
+ */
+int
+css_style_paint_fits(
+	const struct css_style *kept,
+	const struct css_style *style)
+{
+	int same;
+
+	/* What the layout reads of the painted values. */
+	same = cascade_painted_reads_same(kept, style);
+	if (!same)
+		return 0;
+
+	/* The first layer: its image with the resolution it is shown at, and how it is drawn. */
+	if (kept->background_image != style->background_image || (kept->background_gradient != NULL) != (style->background_gradient != NULL))
+		return 0;
+	if (kept->background_density != style->background_density)
+		return 0;
+	if (kept->background_repeat != style->background_repeat || kept->background_clip != style->background_clip ||
+	    kept->background_attachment != style->background_attachment)
+		return 0;
+
+	/* The lists of the layers. */
+	if (kept->background_more == NULL || style->background_more == NULL)
+		return kept->background_more == style->background_more;
+	same = cascade_background_places_only(kept->background_more, style->background_more);
+	return same;
 }
 
 /*
@@ -20586,7 +20648,43 @@ cascade_animation_given_mask(
 	}
 }
 
-/* Tells whether an @keyframes rule sets a property that is not the transform (translate, scale, rotate) or the opacity. */
+/* Tells whether a property a keyframe gives is one that is only painted, which a pseudo-element's box can take (css_style_paint_fits tells of the values). */
+static int
+cascade_animation_painted(
+	int property)
+{
+	/* The background's layers and the corners' radii, by their places in the list of the properties. */
+	if (property >= CSS_PROP_BACKGROUND_IMAGE && property <= CSS_PROP_BACKGROUND_SIZE_HEIGHT)
+		return 1;
+	if (property >= CSS_PROP_RADIUS_TOP_LEFT_X && property <= CSS_PROP_RADIUS_END_START_Y)
+		return 1;
+
+	/* The others. */
+	switch (property) {
+	case CSS_PROP_OPACITY:
+	case CSS_PROP_BACKGROUND_COLOR:
+	case CSS_PROP_BORDER_TOP_COLOR:
+	case CSS_PROP_BORDER_RIGHT_COLOR:
+	case CSS_PROP_BORDER_BOTTOM_COLOR:
+	case CSS_PROP_BORDER_LEFT_COLOR:
+	case CSS_PROP_BORDER_INLINE_START_COLOR:
+	case CSS_PROP_BORDER_INLINE_END_COLOR:
+	case CSS_PROP_BORDER_BLOCK_START_COLOR:
+	case CSS_PROP_BORDER_BLOCK_END_COLOR:
+	case CSS_PROP_BOX_SHADOW:
+	case CSS_PROP_TEXT_SHADOW:
+	case CSS_PROP_OUTLINE_WIDTH:
+	case CSS_PROP_OUTLINE_STYLE:
+	case CSS_PROP_OUTLINE_COLOR:
+	case CSS_PROP_OUTLINE_OFFSET:
+	case CSS_PROP_TEXT_DECORATION_COLOR:
+		return 1;
+	default:
+		return 0;
+	}
+}
+
+/* Tells whether an @keyframes rule sets a property that is not the transform (translate, scale, rotate) nor one that is only painted. */
 static int
 cascade_animation_unfollowed(
 	const struct css_keyframes_rule *rule)
@@ -20596,12 +20694,14 @@ cascade_animation_unfollowed(
 	int property;
 	int channel;
 	int group;
+	int painted;
 
 	/* Each declaration of each keyframe. */
 	for (index = 0; index < rule->frame_count; index++) {
 		for (declaration = 0; declaration < rule->frames[index].declaration_count; declaration++) {
 			property = rule->frames[index].declarations[declaration].property;
-			if (property == CSS_PROP_OPACITY || property == CSS_PROP_ANIMATION_TIMING_FUNCTION || property == CSS_PROP_ANIMATION_COMPOSITION)
+			painted = cascade_animation_painted(property);
+			if (painted || property == CSS_PROP_ANIMATION_TIMING_FUNCTION || property == CSS_PROP_ANIMATION_COMPOSITION)
 				continue;
 			channel = cascade_animation_channel_of(property);
 			if (channel >= 0)
@@ -20613,7 +20713,7 @@ cascade_animation_unfollowed(
 		}
 	}
 
-	/* The transform and the opacity alone. */
+	/* The transform and what is only painted alone. */
 	return 0;
 }
 
@@ -20669,7 +20769,7 @@ cascade_animation_clocked(
 		cascade_animation_given_mask(engine, style, rule, &mask);
 	css_motions_animation_apply(engine->motions, element, pseudo, index, &mask, (moves & 1) != 0 ? 1 : moves);
 
-	/* A pseudo-element's box takes a new transform and opacity without a layout, and nothing else. */
+	/* A pseudo-element's box takes a new transform and what is only painted without a layout, and nothing else. */
 	if (*got && pseudo != CSS_PSEUDO_ELEMENT_NONE) {
 		unfollowed = cascade_animation_unfollowed(rule);
 		if (unfollowed)

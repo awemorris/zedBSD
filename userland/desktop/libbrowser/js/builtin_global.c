@@ -302,7 +302,7 @@ global_evaluate_keep(
 	struct js_program program;
 	struct js_syntax_error error;
 	struct vm_function *function;
-	char message[200];
+	int kind;
 	int status;
 
 	/* The source's characters. */
@@ -322,12 +322,10 @@ global_evaluate_keep(
 	}
 	wb_units_release(&units);
 
-	/* A syntax error is a SyntaxError; what is not supported yet an Error. */
-	if (status == EINVAL && error.unsupported)
-		return vm_throw_error(realm, VM_ERROR_PLAIN, error.message);
+	/* A syntax error is a SyntaxError, too deep a source a RangeError; what is not supported yet an Error. */
 	if (status == EINVAL) {
-		snprintf(message, sizeof(message), "%s", error.message);
-		return vm_throw_error(realm, VM_ERROR_SYNTAX, message);
+		kind = js_syntax_error_kind(&error);
+		return vm_throw_error(realm, kind, error.message);
 	}
 	if (status != 0)
 		return status;
@@ -377,7 +375,7 @@ global_evaluate(
 {
 	struct wb_units units;
 	struct js_syntax_error error;
-	char message[200];
+	int kind;
 	int status;
 
 	/* The source's characters. */
@@ -406,16 +404,10 @@ global_evaluate(
 	status = js_run_script_source(realm, units.data, units.length, how, metadata, result, &error);
 	wb_units_release(&units);
 
-	/* A syntax error is a SyntaxError; what is not supported yet an Error. */
-	if (status == EINVAL && error.unsupported) {
-		status = vm_throw_error(realm, VM_ERROR_PLAIN, error.message);
-		return status;
-	}
-
-	/* A syntax error. */
+	/* A syntax error is a SyntaxError, too deep a source a RangeError; what is not supported yet an Error. */
 	if (status == EINVAL) {
-		snprintf(message, sizeof(message), "%s", error.message);
-		status = vm_throw_error(realm, VM_ERROR_SYNTAX, message);
+		kind = js_syntax_error_kind(&error);
+		status = vm_throw_error(realm, kind, error.message);
 		return status;
 	}
 
@@ -742,9 +734,9 @@ global_run_eval(
 	const struct vm_script_source *parent;
 	struct vm_script_source *made;
 	struct vm_cell *root;
-	char message[200];
 	unsigned how;
 	uint16_t flags;
+	int kind;
 	int status;
 
 	/* The host may refuse to make code out of a string (a Content-Security-Policy without 'unsafe-eval'). */
@@ -789,12 +781,10 @@ global_run_eval(
 	}
 	wb_units_release(&units);
 
-	/* A syntax error is a SyntaxError; what is not supported yet an Error. */
-	if (status == EINVAL && error.unsupported)
-		return vm_throw_error(realm, VM_ERROR_PLAIN, error.message);
+	/* A syntax error is a SyntaxError, too deep a source a RangeError; what is not supported yet an Error. */
 	if (status == EINVAL) {
-		snprintf(message, sizeof(message), "%s", error.message);
-		return vm_throw_error(realm, VM_ERROR_SYNTAX, message);
+		kind = js_syntax_error_kind(&error);
+		return vm_throw_error(realm, kind, error.message);
 	}
 	if (status != 0)
 		return status;

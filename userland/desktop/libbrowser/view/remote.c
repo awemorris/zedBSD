@@ -520,6 +520,7 @@ static void remote_leave_page(struct view_remote *remote, int gone);
 static void remote_show(struct view_remote *remote, struct remote_entry *entry);
 static void remote_input(struct view_remote *remote, struct remote_entry *entry);
 static void remote_click(struct view_remote *remote, const struct page_pointer *pointer);
+static void remote_click_captured(struct view_remote *remote, const struct page_pointer *pointer);
 static void remote_menu(struct view_remote *remote, const struct page_pointer *pointer);
 static void remote_loaded_check(struct view_remote *remote);
 static void remote_script_navigation(struct view_remote *remote);
@@ -5064,7 +5065,9 @@ remote_input(
 		(void)page_list_box_release(page, canceled);
 		(void)page_range_release(page);
 	}
-	if (clicked)
+	if (page->pointers[0].click_captured)
+		remote_click_captured(remote, &pointer);
+	else if (clicked)
 		remote_click(remote, &pointer);
 }
 
@@ -5078,6 +5081,36 @@ remote_menu(
 
 	if (pointer->button == BROWSER_BUTTON_SECONDARY)
 		(void)page_mouse_event(remote->own, "contextmenu", pointer, &canceled);
+}
+
+/* The click of a mouse an element captured, which is that element's wherever the button went up, and what it follows. */
+static void
+remote_click_captured(
+	struct view_remote *remote,
+	const struct page_pointer *pointer)
+{
+	struct wb_buffer href;
+	struct page *page;
+	int canceled;
+	int follow;
+	int error;
+
+	/* The click, which a script may cancel. */
+	page = remote->own;
+	error = page_mouse_click(page, pointer, &canceled);
+	if (error != 0 || canceled) {
+		page->pointers[0].click = NULL;
+		page->pointers[0].link = NULL;
+		return;
+	}
+
+	/* What the element does, and the link the frame follows itself. */
+	wb_buffer_init(&href);
+	follow = 0;
+	error = page_click_activate(page, pointer, &href, &follow);
+	if (error == 0 && follow)
+		(void)remote_navigate_own(remote, wb_buffer_string(&href));
+	wb_buffer_release(&href);
 }
 
 /*
