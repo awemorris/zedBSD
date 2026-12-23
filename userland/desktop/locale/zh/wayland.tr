@@ -312,6 +312,26 @@ msg	Battery critically low	电量严重不足
 msg	Battery low	电量不足
 # userland/desktop/wayland/power-dialog.c:541
 msg	Power Off	关机
+# userland/desktop/wayland/screenshot.c:365
+msg	{1} A copy is in {2}.	{1}副本位于 {2}。
+# userland/desktop/wayland/screenshot.c:447
+msg	Screenshot saved	截图已保存
+# userland/desktop/wayland/screenshot.c:457
+msg	Screenshot not saved	截图未保存
+# userland/desktop/wayland/screenshot.c:477, userland/desktop/wayland/screenshot.c:693, userland/desktop/wayland/screenshot.c:804
+msg	There is not enough memory.	内存不足。
+# userland/desktop/wayland/screenshot.c:481
+msg	The disk is full.	磁盘已满。
+# userland/desktop/wayland/screenshot.c:484
+msg	The disk is read-only.	磁盘为只读。
+# userland/desktop/wayland/screenshot.c:489
+msg	The Pictures folder cannot be written to.	无法写入图片文件夹。
+# userland/desktop/wayland/screenshot.c:495
+msg	Could not write the file ({1}).	无法写入文件（{1}）。
+# userland/desktop/wayland/screenshot.c:674, userland/desktop/wayland/screenshot.c:695, userland/desktop/wayland/screenshot.c:790
+msg	The screen could not be read.	无法读取屏幕内容。
+# userland/desktop/wayland/screenshot.c:681, userland/desktop/wayland/screenshot.c:782
+msg	This display cannot be captured.	无法截取此显示器的画面。
 # userland/desktop/wayland/shell.c:4624
 msg	Window	窗口
 # userland/desktop/wayland/shell.c:4628

@@ -220,10 +220,16 @@ create_render_pass(
 		return 0;
 	}
 
-	/* The attachment each subpass resolves its depth and stencil into (VK_ATTACHMENT_UNUSED for none). */
+	/* The attachment each subpass resolves its depth and stencil into (VK_ATTACHMENT_UNUSED for none), which the subpass uses. */
 	for (index = 0U; index < info.subpassCount; index++) {
 		(void)i915_vkc_depth_resolve(&info, resolves, index, &resolve);
 		pass->references[index].depth_resolve = resolve.target;
+		if (resolve.target == VK_ATTACHMENT_UNUSED)
+			continue;
+		if (pass->attachments[resolve.target].first > index)
+			pass->attachments[resolve.target].first = index;
+		if (pass->attachments[resolve.target].last < index)
+			pass->attachments[resolve.target].last = index;
 	}
 
 	/* The object. */

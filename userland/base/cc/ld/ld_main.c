@@ -7,7 +7,7 @@
 
 /*
  * The ld program: the traditional linker options, -l and -L searches,
- * and one link.  Exit status: 0, 1 for a link error, 2 for a usage error.
+ * one link, and the version (-v, --version).  Exit status: 0, 1 for a link error, 2 for a usage error.
  */
 
 #include <stdio.h>
@@ -48,6 +48,7 @@ main(
 	size_t index;
 	int status;
 	int explicit_target;
+	int identity;
 
 	/* Diagnostics go to the standard error under the program's name. */
 	zc_diag_init(&diag, "ld", stderr);
@@ -58,11 +59,14 @@ main(
 		return 2;
 	}
 
-	/* The target comes from the words --target= and -m, else from the first input (below), else the CPU this tool runs on; it decides the defaults of the other options. */
+	/* The target comes from the words --target= and -m, else from the first input (below), else the CPU this tool runs on; it decides the defaults of the other options.  The word --version is looked for on the way. */
 	target = NULL;
+	identity = 0;
 	for (index = 1; (int)index < argc; index++) {
 		word = argv[index];
-		if (strncmp(word, "--target=", 9) == 0) {
+		if (strcmp(word, "--version") == 0) {
+			identity = 1;
+		} else if (strncmp(word, "--target=", 9) == 0) {
 			target = zc_target_find(word + 9);
 			if (target == NULL) {
 				zc_error(&diag, NULL, "unknown target `%s'", word + 9);
@@ -85,6 +89,12 @@ main(
 	explicit_target = target != NULL;
 	if (target == NULL)
 		target = zc_target_default();
+
+	/* --version prints and stops, whatever else the line holds, even when no target is known. */
+	if (identity != 0) {
+		zc_print_identity(stdout, zc_path_basename(argv[0]), target);
+		return 0;
+	}
 	if (target == NULL) {
 		zc_error(&diag, NULL, "no default target; use --target");
 		return 2;
@@ -95,7 +105,7 @@ main(
 	zc_vec_init(&inputs, sizeof(struct lk_input));
 	zc_vec_init(&library_dirs, sizeof(const char *));
 	status = parse_arguments(argc, argv, &options, &inputs, &library_dirs, &diag);
-	if (status == 0 && inputs.count == 0) {
+	if (status == 0 && inputs.count == 0 && options.verbose == 0) {
 		usage();
 		status = 2;
 	}
@@ -110,8 +120,12 @@ main(
 		}
 	}
 
+	/* The version line comes before the link; without an input it is all that -v does. */
+	if (status != 2 && options.verbose != 0)
+		zc_print_version_line(stdout, zc_path_basename(argv[0]), options.target);
+
 	/* Links; the exit status says whether it worked. */
-	if (status == 0) {
+	if (status == 0 && inputs.count != 0) {
 		status = lk_link(&options, inputs.items, inputs.count, &diag);
 		if (status != 0)
 			status = 1;
@@ -366,6 +380,7 @@ usage(void)
 	fprintf(stderr, "          [-R dir | -rpath dir]... [-s] [-E] [--dynamic-linker path] [-m emulation] [--target=cpu]\n");
 	fprintf(stderr, "          [-z keyword]... [--start-group] [--end-group] file... [-l name | -lname | -l:file]...\n");
 	fprintf(stderr, "          [-r] [--whole-archive] [--no-whole-archive] [-Map file] [--export-dynamic-symbol-list file]\n");
+	fprintf(stderr, "          [-v] [--version]\n");
 }
 
 /* Tells whether a word only chooses the kind of output (read before the options): 1 or 0. */

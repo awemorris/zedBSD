@@ -127,6 +127,7 @@ static int box_patch_colors(struct layout_tree *tree, struct layout_box *box, co
 static int box_transform_patchable(const struct layout_tree *tree, const struct layout_box *box, const struct css_style *from);
 static int box_transform_contained(const struct layout_box *box, int still, int depth);
 static void box_transform_place(struct layout_box *box, layout_unit *moved_x, layout_unit *moved_y);
+static int box_styles_paint_same(const struct css_style *style, const struct css_style *with);
 static void box_transform_take(struct css_style *style, const struct css_style *from, struct css_transform_op *ops);
 static layout_unit box_transform_reach(const struct layout_box *box);
 static void box_transform_translation(const struct layout_box *box, const struct css_style *style, layout_unit *dx, layout_unit *dy);
@@ -1967,7 +1968,7 @@ box_font_memo_holds(
 {
 	int index;
 
-	if (memo->serial != serial || memo->family_count != style->family_count || memo->weight != (int)style->font_weight ||
+	if (memo->serial != serial || memo->family_count != style->family_count || memo->family_generics != style->family_generics || memo->weight != (int)style->font_weight ||
 	    memo->italic != style->font_italic || memo->default_face != default_face)
 		return 0;
 	for (index = 0; index < style->family_count; index++) {
@@ -2022,7 +2023,7 @@ layout_font_of(
 	}
 	for (index = 0; index < style->family_count; index++) {
 		families[index] = style->families[index];
-		if (css_family_generic(style->families[index]))
+		if (((style->family_generics >> index) & 1U) != 0)
 			families[index] = NULL;
 	}
 	failed = text_select_families(tree->text, tree->font_scope, families, (size_t)style->family_count, style->font_weight, style->font_italic, font, &serial);
@@ -2033,6 +2034,7 @@ layout_font_of(
 		for (index = 0; index < style->family_count; index++)
 			memo->families[index] = style->families[index];
 		memo->family_count = style->family_count;
+		memo->family_generics = style->family_generics;
 		memo->weight = (int)style->font_weight;
 		memo->italic = style->font_italic;
 		memo->default_face = font->default_face;
@@ -4778,12 +4780,16 @@ layout_box_paint_same(
 	const struct layout_box *box,
 	const struct layout_box *other)
 {
-	const struct css_style *style;
-	const struct css_style *with;
+	return box_styles_paint_same(box->style, other->style);
+}
 
+/* Tells whether two styles have the same values of what box_patch_colors gives a box, but whether it is shown and what an svg is drawn of. */
+static int
+box_styles_paint_same(
+	const struct css_style *style,
+	const struct css_style *with)
+{
 	/* The colors and the opacity. */
-	style = box->style;
-	with = other->style;
 	if (style->background_color != with->background_color || style->outline_color != with->outline_color || style->opacity != with->opacity)
 		return 0;
 	if (style->color != with->color || style->paint_color != with->paint_color)
@@ -4803,7 +4809,10 @@ layout_box_paint_same(
 	    (style->background_more != NULL && memcmp(style->background_more, with->background_more, sizeof(*style->background_more)) != 0))
 		return 0;
 
-	/* The outline's offset, the corners, and the colors and the shadow of the text and its decoration. */
+	/* The outline, the corners, and the colors and the shadow of the text and its decoration. */
+	if (style->outline_width != with->outline_width || style->outline_style != with->outline_style ||
+	    style->outline_style_declared != with->outline_style_declared)
+		return 0;
 	if (style->outline_offset != with->outline_offset || memcmp(style->radius, with->radius, sizeof(style->radius)) != 0)
 		return 0;
 	if (style->text_decoration_color != with->text_decoration_color || style->text_decoration_current_color != with->text_decoration_current_color)
@@ -4859,8 +4868,13 @@ box_patch_colors(
 	if (style->background_more != NULL && from->background_more != NULL)
 		memcpy((struct css_background_more *)style->background_more, from->background_more, sizeof(*style->background_more));
 
-	/* The outline's offset, the corners, and the colors and the shadow of the text and its decoration. */
+	/* The outline, which colors were currentcolor, the corners, and the colors and the shadow of the text and its decoration. */
+	style->outline_width = from->outline_width;
+	style->outline_width_cascaded = from->outline_width_cascaded;
+	style->outline_style = from->outline_style;
+	style->outline_style_declared = from->outline_style_declared;
 	style->outline_offset = from->outline_offset;
+	style->current_colors = from->current_colors;
 	memcpy(style->radius, from->radius, sizeof(style->radius));
 	style->text_decoration_color = from->text_decoration_color;
 	style->text_decoration_current_color = from->text_decoration_current_color;
@@ -4912,6 +4926,18 @@ box_patch_colors(
 
 	/* Succeeded: the box paints the style's values. */
 	return 0;
+}
+
+/*
+ * Tells whether a box has the values a style of its element has of what is
+ * painted of it, but for its transform: those box_patch_colors gives.
+ */
+int
+layout_box_paint_alike(
+	const struct layout_box *box,
+	const struct css_style *from)
+{
+	return box_styles_paint_same(box->style, from) && box->style->visibility == from->visibility && css_style_svg_paint_same(box->style, from);
 }
 
 /* What of a box's style decides whether it is a layer, and whether the boxes inside it can be (layout_is_layered). */
@@ -6293,6 +6319,7 @@ box_anonymous_style(
 	style->generic_family = parent->generic_family;
 	memcpy(style->families, parent->families, sizeof(style->families));
 	style->family_count = parent->family_count;
+	style->family_generics = parent->family_generics;
 	style->language = parent->language;
 	style->line_height = parent->line_height;
 	style->text_align = parent->text_align;

@@ -7,7 +7,8 @@
 #
 # SRC is the directory of the sh sources (default userland/base/sh), WORKDIR is
 # where the shim headers, objects and the shell binary go (default
-# build/tmp/sh-job-reap).  Needs cc, libreadline, python3 and ps.
+# build/tmp/sh-job-reap).  Needs cc, libreadline, python3 (PYTHON, or
+# /usr/bin/python3) and ps.
 # The last line is `sh-job-reap-host-test: PASS` or `FAIL`.
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
 set -u
@@ -123,7 +124,7 @@ rc=0
 rc=5" "$out"
 
 # T10: job control on a terminal (a pseudo terminal), the same words as before.
-out=$(timeout 60 python3 -I "$ROOT/tests/sh-job-reap-host-test.py" "$SH" 2>&1)
+out=$(timeout 60 "${PYTHON:-/usr/bin/python3}" -I "$ROOT/tests/sh-job-reap-host-test.py" "$SH" 2>&1)
 check "T10 job control on a terminal" "done-reported
 stopped-reported
 terminated-reported

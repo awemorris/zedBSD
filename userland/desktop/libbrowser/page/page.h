@@ -17,6 +17,9 @@
 #ifndef KEILAND_BROWSER_PAGE_H
 #define KEILAND_BROWSER_PAGE_H
 
+/* The most boxes whose transforms alone may change before the scene of the page's list is made again of their maps. */
+#define PAGE_TURNED_MAX		64U
+
 #include "bind/bind.h"
 #include "css/css.h"
 #include "dom/dom.h"
@@ -453,6 +456,9 @@ struct page {
 	int paint_taken;
 	/* Whether the documents of frames painted into the list taken into a scene changed since, and nothing else: the scene stands but for them (page_paint_reframe). */
 	int paint_frames_stale;
+	/* The boxes of the page's layout whose transforms alone changed since that list was made, and nothing else: the scene stands but for the maps of their groups (page_paint_reframe; none: paint_turned_count 0). */
+	const struct layout_box *paint_turned[PAGE_TURNED_MAX];
+	size_t paint_turned_count;
 	/* Whether the last layout was the previous one again (the gate let it stand), so the display list made of it is still its own. */
 	int layout_gated;
 	/* Set while a gated layout is being verified (the display lists of the verify ask the geometry of the tree that stood; no layout may start then). */
@@ -493,6 +499,9 @@ struct page {
 	unsigned long base_marks_epoch;
 	int base_marks_valid;
 	double now;
+
+	/* What the clock read when a view made the page: the time its load had taken by then, which a settle's budget begins after. */
+	double made_now;
 	/* The page's time page_layout_run last brought the running transitions and animations to. */
 	double motions_now;
 	/* The time of the last frame's update of the animations (page_animation_tick): the clock the transitions and animations run by. */
@@ -693,6 +702,8 @@ struct page {
 	unsigned remote_loads;
 	/* The document came with Cache-Control: no-store (the view keeps no copy of it for Back and Forward). */
 	int no_store;
+	/* How the document being loaded at once was reached, for its navigation entry (NULL: "navigate"). */
+	const char *navigation_type;
 	/* The page is being closed for good (page_close): its synchronous requests fail at once. */
 	int closing;
 	/* The document's page is showing: set by its pageshow, cleared by its pagehide (HTML's page showing). */
@@ -1611,7 +1622,7 @@ int page_images_inserted(struct page *page, struct dom_node *node);
 int page_image_parsed(void *context, struct dom_element *element);
 void page_canvas_changed(void *context, struct dom_element *element, int resized);
 int page_paint_pixels_only(const struct page *page);
-int page_paint_frames_only(const struct page *page);
+int page_paint_reframable(const struct page *page);
 int page_paint_reframe(struct page *page, const struct paint_scene *old, struct paint_scene **out);
 void page_paint_pixels_taken(struct page *page);
 int page_paint_pixels_follow(const struct page *page);
@@ -1638,6 +1649,7 @@ struct net_timing;
 struct net_request;
 void page_resource_timing(struct page *page, const char *initiator, const char *location, const char *final_url, int status, const char *headers, size_t headers_length, const char *mime, size_t mime_length, size_t body_length, const struct net_timing *timing, int blocking);
 void page_resource_timing_request(struct page *page, const char *initiator, const char *location, struct net_request *request, int blocking);
+void page_navigation_timing(struct bind_window *window, const char *location, int status, const char *mime, size_t mime_length, size_t body_length, const struct net_timing *timing, const char *type);
 void page_resource_timing_sync(struct page *page, const char *initiator, const char *location, const char *final_url, int status, const char *headers, size_t headers_length, const char *mime, size_t mime_length, size_t body_length, int64_t begun_us, int blocking);
 int page_origin_text(const struct page *page, struct wb_buffer *origin);
 int page_cors_allows(const struct page *page, const char *headers, size_t length, int credentials);

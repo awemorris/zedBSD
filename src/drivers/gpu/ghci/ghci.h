@@ -75,11 +75,12 @@
 
 /*
  * The buffer CMD_QUERY_CAPS writes the capability block to: a page, read
- * once at the start, of which the command is asked to write the 768
- * bytes of the block (GHCI_CAPS_BLOCK_BYTES, the most it may be asked).
+ * once at the start.  The command is asked to write the block's
+ * GHCI_CAPS_BLOCK_BYTES at the start of it, and only those dwords are
+ * copied and decoded.
  */
 #define GHCI_CAPS_ANSWER_BYTES		GHCI_PAGE_BYTES
-#define GHCI_CAPS_ANSWER_DWORDS		(GHCI_CAPS_ANSWER_BYTES / 4U)
+#define GHCI_CAPS_ANSWER_DWORDS		(GHCI_CAPS_BLOCK_BYTES / 4U)
 
 /*
  * How long the driver waits for the hardware: the memory to become ready
@@ -780,9 +781,13 @@ struct ghci_display {
 	 * The driver's idle frame (the largest mode), which is scanned out
 	 * when a sink is connected and no lease holds the display;
 	 * idle_generation is the output's generation it was last lit for.
+	 * idle_format is the GhciFormat it is scanned out in, one the display
+	 * scans, chosen at the start; 0 when the display scans neither BGRA8
+	 * nor RGBA8, and there is then no idle frame.
 	 */
 	struct ghci_allocation *idle_frame;
 	uint64_t idle_generation;
+	uint32_t idle_format;
 
 	/* The boot display. */
 	int boot_scanning;
@@ -959,8 +964,9 @@ struct ghci_device {
 
 	/*
 	 * The local window (irq_lock): window_users counts what uses it (the
-	 * kept boot framebuffer, which the boot console may write through it;
-	 * the driver itself never reaches local memory through the window),
+	 * kept framebuffer of a boot display that runs, which the boot console
+	 * may write through it; the driver itself never reaches local memory
+	 * through the window),
 	 * and window_open is what the driver last wrote to WINDOW_CTRL.ENABLE:
 	 * open while window_users is not 0, closed otherwise.
 	 */

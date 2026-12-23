@@ -180,7 +180,6 @@ const struct drv_gpu_scanout_ops ghci_scanout_ops = {
 
 static int lease_check(struct ghci_display *display, void *opaque, uint64_t lease, uint64_t generation);
 static int find_mode(const struct ghci_display *display, uint32_t width, uint32_t height, unsigned *mode);
-static uint32_t display_formats(const struct ghci_device *device);
 static int copy_route(struct ghci_device *device, enum copy_engine *engine);
 static int buffer_take(struct ghci_device *device, struct ghci_allocation **slot, uint64_t bytes, int local);
 static int buffers_take(struct ghci_device *device);
@@ -270,7 +269,7 @@ display_query(
 	if (display->cursor)
 		request->flags |= GPU_DISPLAY_HAS_CURSOR;
 	request->plane_count = 1U;
-	request->formats = display_formats(device);
+	request->formats = ghci_scan_formats(device);
 	request->max_frame_bytes = ghci_scan_frame_bytes(display);
 	request->current_width = current->width;
 	request->current_height = current->height;
@@ -496,7 +495,7 @@ display_present(
 	storage = object;
 
 	/* The packed formats the controller scans. */
-	formats = display_formats(device);
+	formats = ghci_scan_formats(device);
 	if (request->format == GPU_PIXEL_BGRA8888 && (formats & GPU_DISPLAY_FORMAT_BGRA8888) != 0U) {
 		format = GHCI_FORMAT_B8G8R8A8_UNORM;
 	} else if (request->format == GPU_PIXEL_RGBA8888 && (formats & GPU_DISPLAY_FORMAT_RGBA8888) != 0U) {
@@ -911,7 +910,7 @@ scanout_constraints(
 	request->flags = GPU_SCANOUT_SHARED;
 	if (engine != COPY_NONE)
 		request->flags |= GPU_SCANOUT_COPY;
-	request->formats = display_formats(device);
+	request->formats = ghci_scan_formats(device);
 	request->stride_alignment = GHCI_DISPLAY_LINE_BYTES;
 	request->offset_alignment = GHCI_DISPLAY_LINE_BYTES;
 	request->placement = 0U;
@@ -966,33 +965,6 @@ find_mode(
 
 	/* No mode has the size. */
 	return EINVAL;
-}
-
-/*
- * Reports the packed formats the display scans: BGRA8 and RGBA8 where
- * their words of the capability block's format table say FMT_SCANOUT.
- *
- * Values referenced: lumiere-gpu 875e54b3 ghci.md (section 3.2.5, the
- * format word's [22] FMT_SCANOUT; section 7.3, CMD_FLIP's scanout_format
- * needs it).
- */
-static uint32_t
-display_formats(
-	const struct ghci_device *device)
-{
-	const struct ghci_caps *caps;
-	uint32_t formats;
-
-	/* BGRA8 and RGBA8, as the format table names them. */
-	caps = &device->caps;
-	formats = 0U;
-	if (GHCI_FORMAT_B8G8R8A8_UNORM < caps->format_count && (caps->formats[GHCI_FORMAT_B8G8R8A8_UNORM] & GHCI_FMT_SCANOUT) != 0U)
-		formats |= GPU_DISPLAY_FORMAT_BGRA8888;
-	if (GHCI_FORMAT_R8G8B8A8_UNORM < caps->format_count && (caps->formats[GHCI_FORMAT_R8G8B8A8_UNORM] & GHCI_FMT_SCANOUT) != 0U)
-		formats |= GPU_DISPLAY_FORMAT_RGBA8888;
-
-	/* Succeeded: the formats. */
-	return formats;
 }
 
 /*
