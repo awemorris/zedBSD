@@ -205,6 +205,8 @@ static unsigned char *heap_block_cell(struct vm_block *block, uint32_t index);
 static void heap_card_dirty_new(struct vm_heap *heap, struct vm_cell *cell);
 static void heap_verify(struct vm_heap *heap);
 static int heap_verify_skips(const struct vm_heap *heap, const struct vm_cell *cell);
+static void heap_verify_marked(const struct vm_heap *heap, const struct vm_block *block, const struct vm_cell *cell);
+static void heap_poison_free(struct vm_block *block);
 static void heap_verify_target(struct vm_heap *heap, const struct vm_cell *target, int allocated);
 static void heap_clean_cards(struct vm_heap *heap);
 static void heap_mark_cell(struct vm_heap *heap, struct vm_cell *cell, unsigned reach);
@@ -217,12 +219,16 @@ static void heap_fix_roots(struct vm_heap *heap);
 static void heap_fix_live(struct vm_heap *heap);
 static void heap_poison_moved(struct vm_heap *heap);
 static int heap_clear_pins(struct vm_heap *heap);
+static int heap_alloc_pins(struct vm_block *block);
+static void heap_free_pins(struct vm_block *block);
 PORTABLE_NORETURN static void heap_report_stale(const struct vm_heap *heap, const struct vm_cell *cell, const char *what);
 static struct vm_block *heap_pool_block(const struct vm_heap *heap, uint32_t index);
 static struct vm_block *heap_pool_of(const struct vm_heap *heap, uintptr_t word);
 static void heap_reach_all(struct vm_heap *heap);
 static void heap_remember(struct vm_heap *heap, const struct vm_cell *owner);
+static void heap_barrier_range(struct vm_heap *heap);
 static void heap_young_start(struct vm_heap *heap);
+static void heap_young_stop(struct vm_heap *heap);
 static void heap_young_judge(struct vm_heap *heap, size_t made, int64_t elapsed);
 static void heap_parse_young(struct vm_heap *heap, const char *text);
 static int heap_pool_create(struct vm_heap *heap);
@@ -412,7 +418,7 @@ vm_heap_destroy(
 		}
 
 		/* Returns the block to the system. */
-		free(block->pinned);
+		heap_free_pins(block);
 		wb_os_aligned_free(block);
 		wb_stats_memory_add(WB_MEMORY_JS, -(int64_t)VM_BLOCK_SIZE);
 		block = next;
@@ -1054,6 +1060,8 @@ heap_fix_cell(
 			return cell;
 		if (block->role == VM_ROLE_FREE || cell->type == &heap_moved_type)
 			heap_report_stale(heap, cell, "a reference to the old place of a moved cell");
+		if (heap->verify != VM_GC_VERIFY_OFF || heap->move_stress)
+			heap_verify_marked(heap, block, cell);
 		if (cell->type == &vm_forwarded_type) {
 			cell = ((struct vm_forwarded *)cell)->to;
 			block = heap_pool_of(heap, (uintptr_t)cell);
@@ -1814,16 +1822,12 @@ vm_heap_set_verify(
 	int mode,
 	size_t every)
 {
-	/* The end: the barrier's ranges are empty again (no young cells), and the threshold the usual one. */
+	/* The end: the barrier's ranges are what they are without the check (empty with no young cells), and the threshold the usual one. */
 	if (mode == VM_GC_VERIFY_OFF) {
 		memset(&heap->head, 0, sizeof(heap->head));
 		heap_reach_all(heap);
-		if (heap->pool_count != 0U) {
-			heap->head.target_base = heap->young_base;
-			heap->head.target_size = heap->young_size;
-			heap->head.owner_base = heap->young_base;
-			heap->head.owner_size = heap->young_size;
-		}
+		if (heap->pool_count != 0U)
+			heap_barrier_range(heap);
 		heap->verify = VM_GC_VERIFY_OFF;
 		heap->verify_armed = 0;
 		heap->verify_every = 0;
@@ -2487,17 +2491,17 @@ heap_add_block(
 
 	/* The pins, which only the collections that move old cells read. */
 	if (heap->move_stress) {
-		block->pinned = calloc(1, VM_BLOCK_CELLS_MAX / 8U);
-		if (block->pinned == NULL) {
+		error = heap_alloc_pins(block);
+		if (error != 0) {
 			wb_os_aligned_free(block);
-			return ENOMEM;
+			return error;
 		}
 	}
 
 	/* Makes the block findable from a stack word. */
 	error = heap_block_set_insert(heap, block);
 	if (error != 0) {
-		free(block->pinned);
+		heap_free_pins(block);
 		wb_os_aligned_free(block);
 		return error;
 	}
@@ -3267,7 +3271,7 @@ heap_sweep_blocks(
 		if (block->used == 0) {
 			*link = block->next;
 			heap->block_count--;
-			free(block->pinned);
+			heap_free_pins(block);
 			wb_os_aligned_free(block);
 			wb_stats_memory_add(WB_MEMORY_JS, -(int64_t)VM_BLOCK_SIZE);
 			freed_block = 1;
@@ -3407,7 +3411,7 @@ heap_release_empty(
 		}
 		*link = block->next;
 		heap->block_count--;
-		free(block->pinned);
+		heap_free_pins(block);
 		wb_os_aligned_free(block);
 		wb_stats_memory_add(WB_MEMORY_JS, -(int64_t)VM_BLOCK_SIZE);
 	}
@@ -3699,6 +3703,7 @@ heap_clear_pins(
 	struct vm_heap *heap)
 {
 	struct vm_block *block;
+	int error;
 
 	/* The pins of the last such collection are stale. */
 	for (block = heap->blocks; block != NULL; block = block->next) {
@@ -3706,13 +3711,41 @@ heap_clear_pins(
 			memset(block->pinned, 0, VM_BLOCK_CELLS_MAX / 8U);
 			continue;
 		}
-		block->pinned = calloc(1, VM_BLOCK_CELLS_MAX / 8U);
-		if (block->pinned == NULL)
-			return ENOMEM;
+		error = heap_alloc_pins(block);
+		if (error != 0)
+			return error;
 	}
 
 	/* Succeeded: every block has its pins, all clear. */
 	return 0;
+}
+
+/* Gives an old block its pins, all clear. */
+static int
+heap_alloc_pins(
+	struct vm_block *block)
+{
+	/* The bits, one for each cell. */
+	block->pinned = calloc(1, VM_BLOCK_CELLS_MAX / 8U);
+	if (block->pinned == NULL)
+		return ENOMEM;
+	wb_stats_memory_add(WB_MEMORY_JS, (int64_t)(VM_BLOCK_CELLS_MAX / 8U));
+
+	/* Succeeded: the block has its pins. */
+	return 0;
+}
+
+/* Frees the pins of an old block, when it was given any. */
+static void
+heap_free_pins(
+	struct vm_block *block)
+{
+	/* Only a collection that moves old cells gives them. */
+	if (block->pinned == NULL)
+		return;
+	free(block->pinned);
+	block->pinned = NULL;
+	wb_stats_memory_add(WB_MEMORY_JS, -(int64_t)(VM_BLOCK_CELLS_MAX / 8U));
 }
 
 /*
@@ -4204,10 +4237,32 @@ heap_parse_young(
 	from = 0UL;
 	if (*end == ',')
 		from = strtoul(end + 1, NULL, 10);
+	if (from > (unsigned long)(SIZE_MAX >> 20))
+		from = (unsigned long)(SIZE_MAX >> 20);
 	if (from != 0UL) {
 		heap->young_from = (size_t)from << 20;
 		heap->young_off = 1;
 	}
+}
+
+/*
+ * Gives the barrier the pool's range, which it remembers the old cells for,
+ * or an empty one while the heap makes no young cells (the barrier rests).
+ */
+static void
+heap_barrier_range(
+	struct vm_heap *heap)
+{
+	uintptr_t size;
+
+	/* The size alone makes a range empty: the bases are the pool's from its start on. */
+	size = heap->young_size;
+	if (heap->young_off)
+		size = 0;
+	heap->head.target_base = heap->young_base;
+	heap->head.target_size = size;
+	heap->head.owner_base = heap->young_base;
+	heap->head.owner_size = size;
 }
 
 /*
@@ -4231,14 +4286,28 @@ heap_young_start(
 
 	wb_stats_add(WB_STAT_JS_GC_YOUNG_STARTS, 1);
 
-	/* A new trial, with the barrier at work again (the pool's first young cell starts it otherwise). */
-	heap->head.target_size = heap->young_size;
-	heap->head.owner_size = heap->young_size;
+	/* A new trial, with the barrier at work again (without a pool the first young cell starts it). */
 	heap->young_off = 0;
+	if (heap->pool_count != 0U)
+		heap_barrier_range(heap);
 	heap->trial_minors = 0;
 	heap->trial_made = 0;
 	heap->trial_promoted = 0;
 	heap->trial_us = 0;
+}
+
+/* Stops the young cells until a wait is over, which is twice as long the next time. */
+static void
+heap_young_stop(
+	struct vm_heap *heap)
+{
+	/* No young cells, and the time from which they may start again (heap_young_start, only in a heap that chooses). */
+	wb_stats_add(WB_STAT_JS_GC_YOUNG_STOPS, 1);
+	heap->young_off = 1;
+	heap->young_retry = wb_stats_now_us() + heap->young_wait;
+	heap->young_wait *= 2;
+	if (heap->young_wait > HEAP_TRIAL_WAIT_MAX)
+		heap->young_wait = HEAP_TRIAL_WAIT_MAX;
 }
 
 /*
@@ -4270,7 +4339,7 @@ heap_young_judge(
 	if (heap->trial_minors < HEAP_TRIAL_MINORS)
 		return;
 
-	/* The time of the major collections for the bytes that did not become old. */
+	/* The time of the major collections for the bytes that did not become old: what a script waited for, so without the sweeps done while the thread waited (vm_heap_idle_sweep). */
 	spared = 0.0;
 	if (heap->trial_made > heap->trial_promoted)
 		spared = (double)(heap->last_collect_us + heap->last_sweep_us) * (double)(heap->trial_made - heap->trial_promoted) / (double)heap->threshold;
@@ -4279,14 +4348,8 @@ heap_young_judge(
 	if ((double)heap->trial_us <= spared) {
 		heap->young_wait = HEAP_TRIAL_WAIT;
 	} else {
-		wb_stats_add(WB_STAT_JS_GC_YOUNG_STOPS, 1);
-		heap->young_off = 1;
-		heap->head.target_size = 0;
-		heap->head.owner_size = 0;
-		heap->young_retry = wb_stats_now_us() + heap->young_wait;
-		heap->young_wait *= 2;
-		if (heap->young_wait > HEAP_TRIAL_WAIT_MAX)
-			heap->young_wait = HEAP_TRIAL_WAIT_MAX;
+		heap_young_stop(heap);
+		heap_barrier_range(heap);
 	}
 
 	/* The next trial counts anew. */
@@ -4445,7 +4508,7 @@ heap_pool_create(
 	count = (size_t)heap->eden_budget + 2U * (size_t)heap->survivor_budget;
 	error = wb_os_aligned_alloc(VM_BLOCK_SIZE, count * VM_BLOCK_SIZE, &memory);
 	if (error != 0) {
-		heap->young_off = 1;
+		heap_young_stop(heap);
 		return ENOMEM;
 	}
 
@@ -4463,10 +4526,7 @@ heap_pool_create(
 	wb_stats_memory_add(WB_MEMORY_JS, (int64_t)heap->young_size);
 
 	/* The barrier remembers the old cells that may refer to young ones: every target and owner in the pool is young to it. */
-	heap->head.target_base = heap->young_base;
-	heap->head.target_size = heap->young_size;
-	heap->head.owner_base = heap->young_base;
-	heap->head.owner_size = heap->young_size;
+	heap_barrier_range(heap);
 	return 0;
 }
 
@@ -5075,6 +5135,54 @@ heap_minor_fix_to(
 }
 
 /*
+ * The check of the marks while a minor collection fixes the slots: a young
+ * cell a slot refers to was copied, or stays in a block of the survivors.
+ * One that is neither, or that was freed, is a cell the marks missed, whose
+ * place the next cell would take.
+ */
+static void
+heap_verify_marked(
+	const struct vm_heap *heap,
+	const struct vm_block *block,
+	const struct vm_cell *cell)
+{
+	uint32_t index;
+	int live;
+
+	/* Freed as a dead cell. */
+	index = vm_block_cell_index(block, (uint32_t)((const unsigned char *)cell - (const unsigned char *)block - block->first_offset));
+	live = heap_bit(block->allocated, index);
+	if (!live)
+		heap_report_stale(heap, cell, "a young cell the marks missed");
+
+	/* Left behind in a block that is about to be freed. */
+	if (block->role == VM_ROLE_YOUNG && cell->type != &vm_forwarded_type)
+		heap_report_stale(heap, cell, "a young cell the marks missed");
+}
+
+/* Poisons the free places of a block that keeps cells, where a stale reference then finds no cell; one a cell moved from keeps that cell's type for the report. */
+static void
+heap_poison_free(
+	struct vm_block *block)
+{
+	struct heap_moved *moved;
+	uint32_t index;
+	int live;
+
+	/* Each place without a cell. */
+	for (index = 0; index < block->cell_count; index++) {
+		live = heap_bit(block->allocated, index);
+		if (live)
+			continue;
+		moved = (struct heap_moved *)(void *)heap_block_cell(block, index);
+		if (moved->cell.type != &heap_moved_type)
+			moved->was = NULL;
+		moved->cell.type = &heap_moved_type;
+		memset((unsigned char *)moved + sizeof(*moved), HEAP_POISON, block->cell_size - sizeof(*moved));
+	}
+}
+
+/*
  * Ends a minor collection's copies: the places the copies left are free
  * cells again (a stale reference to one finds its type), the blocks of the
  * survivors take new cells, and the others are free.  Counts the young
@@ -5111,6 +5219,10 @@ heap_minor_finish(
 			cell->type = &heap_moved_type;
 			heap_clear_bit(block->allocated, index);
 		}
+
+		/* New cells are made in the room, so under the checks a stale reference finds the poison until then. */
+		if (heap->verify != VM_GC_VERIFY_OFF || heap->move_stress)
+			heap_poison_free(block);
 	}
 	heap->to_count = 0;
 	memset(heap->to_current, 0, sizeof(heap->to_current));

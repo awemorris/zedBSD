@@ -490,7 +490,7 @@ struct vm_heap {
 	/* The live bytes the last collection left, as added to the process's counter. */
 	size_t stats_live_bytes;
 
-	/* How long the last collection took and the sweeps the allocations made since, and those between the last two without young cells, in microseconds, and 1 while a collection runs because the heap's thread waits (vm_heap_idle_collect). */
+	/* How long the last collection took and the sweeps the allocations made since, and those between the last two without young cells (a sweep of the waiting thread is in neither, for it held up nothing), in microseconds, and 1 while a collection runs because the heap's thread waits (vm_heap_idle_collect). */
 	int64_t last_collect_us;
 	int64_t sweep_us;
 	int64_t last_sweep_us;
