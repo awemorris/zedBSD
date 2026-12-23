@@ -804,9 +804,10 @@ struct css_engine {
 	/* The :has() of the sheets that can be traced (css_has_entry), found with the features. */
 	const struct css_has_entry **has_entries;
 	size_t has_entry_count;
-	/* The states of the user's doings (DOM_USER_*) the sheets' selectors name, and those named inside a :has(), found with the features. */
+	/* The states of the user's doings (DOM_USER_*) the sheets' selectors name, those named inside a :has() and those named in the S of an :nth-child(of S), found with the features. */
 	unsigned user_states;
 	unsigned has_user_states;
+	unsigned nth_user_states;
 	/* What the :has() mention, by name: a table of slots, each with the run of has_refs (numbers in has_entries) of the :has() that mention it, and which kinds of name there are at all (1 << CSS_HAS_*). */
 	struct cascade_has_slot *has_slots;
 	size_t has_slot_capacity;
@@ -14494,6 +14495,7 @@ cascade_features(
 	engine->has_kinds = 0U;
 	engine->user_states = 0U;
 	engine->has_user_states = 0U;
+	engine->nth_user_states = 0U;
 	total = 0;
 
 	/* Counts the :has() the sheets have. */
@@ -14516,6 +14518,7 @@ cascade_features(
 		/* The states of the user's doings it names. */
 		engine->user_states |= entry->sheet->user_states;
 		engine->has_user_states |= entry->sheet->has_user_states;
+		engine->nth_user_states |= entry->sheet->nth_user_states;
 	}
 
 	/* Too many to trace one by one, or no room to list them: any change is a change of every :has(). */
@@ -14793,8 +14796,9 @@ cascade_counted_mark(
 
 /*
  * What a change of the states of the user's doings in the document's user_changing restyles: the siblings an element counted by
- * them moves, the elements a :has() that reads them is asked of, and what the selectors that name them reach.  No form, validity
- * or direction reads them.  With CSS_RESTYLE_MARKED in the answer, elements other than this one were marked.
+ * them moves (when the S of an :nth-child(of S) names one of them), the elements a :has() that reads them is asked of, and what
+ * the selectors that name them reach.  No form, validity or direction reads them.  With CSS_RESTYLE_MARKED in the answer,
+ * elements other than this one were marked.
  */
 static unsigned
 cascade_user_change(
@@ -14812,9 +14816,11 @@ cascade_user_change(
 	if ((features & CASCADE_FEATURE_HAS_NESTED) != 0U && (engine->has_user_states & changing) != 0U)
 		return CSS_RESTYLE_ALL;
 
-	/* The siblings of the element, when they were counted by a selector (:nth-child(of S)). */
+	/* The siblings of the element, when they were counted by a selector (:nth-child(of S)) that reads one of them. */
 	scope = CSS_RESTYLE_NONE;
-	marked = cascade_counted_mark(element, features);
+	marked = 0;
+	if ((engine->nth_user_states & changing) != 0U)
+		marked = cascade_counted_mark(element, features);
 	if (marked)
 		scope |= CSS_RESTYLE_MARKED;
 

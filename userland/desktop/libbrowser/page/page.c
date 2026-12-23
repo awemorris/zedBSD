@@ -516,6 +516,10 @@ page_trace(
 	page_trace_slot(heap, (struct vm_cell **)&page->list_anchor);
 	page_trace_slot(heap, (struct vm_cell **)&page->range_pressed);
 
+	/* The elements the mouse's :hover was given to. */
+	for (chain = 0; chain < PAGE_POINTER_CHAIN_MAX; chain++)
+		page_trace_slot(heap, (struct vm_cell **)&page->hover.items[chain]);
+
 	/* Each pointer's elements. */
 	for (index = 0; index < PAGE_POINTERS_MAX; index++) {
 		pointer = &page->pointers[index];
@@ -584,6 +588,9 @@ page_destroy(
 	/* A document that stays in a shared heap keeps its URL as its own record. */
 	if (page->shared != NULL)
 		page_record_url(page);
+
+	/* The document a paste was for is no root of a heap that lasts. */
+	page_clipboard_drop(page);
 
 	/* A parse that was not ended goes first (its parser reads the document the heap frees). */
 	page_load_abort(page);
@@ -1877,8 +1884,10 @@ page_load_waiting(
 	if (page_images_ready(page))
 		return 1;
 
-	/* The parser-inserted async scripts. */
+	/* The parser-inserted async scripts, and any script that came and is being prepared: it would have run already where it came. */
 	if (page_scripts_pending(page))
+		return 1;
+	if (page_scripts_preparing(page))
 		return 1;
 
 	/* None. */
@@ -3130,6 +3139,7 @@ page_layout_verify(
 		css_engine_set_changed(page->css, page_style_changed, page);
 		css_engine_set_painted(page->css, page_style_painted, page);
 		css_engine_set_marks(page->css, 1);
+		page->document->user_states = css_engine_user_states(page->css);
 		if (replaced != NULL)
 			*replaced = 1;
 	} else {
@@ -6124,6 +6134,9 @@ page_update_styles(
 	int everything;
 	int error;
 
+	/* What left the page loses the states of the user's doings before anything reads them. */
+	page_user_sweep(page);
+
 	/* The base URL the elements' URLs are resolved against, noted before anything reads it. */
 	error = page_base_note(page);
 	if (error != 0)
@@ -7525,6 +7538,10 @@ page_change_removed(
 	struct page *page;
 
 	page = context;
+
+	/* What left with a state of the user's doings loses it (the elements around one have it too, so its root tells). */
+	if (node->type == DOM_ELEMENT && ((struct dom_element *)node)->user_state != 0U)
+		page_user_sweep(page);
 	if (page->motions != NULL)
 		css_motions_drop_tree(page->motions, node);
 	page_transitions_drop_tree(node, 0U);
@@ -7953,6 +7970,9 @@ page_gather_styles(
 	page->document->control_validity = page_control_validity;
 	page->document->control_validity_context = page;
 	page->document->change_scope_context = page;
+
+	/* The states of the user's doings the sheets name, which a change of one is told for. */
+	page->document->user_states = css_engine_user_states(page->css);
 	if (page_cache_mode() != PAGE_CACHE_OFF) {
 		page->document->change_scope = page_change_scope;
 		css_engine_set_changed(page->css, page_style_changed, page);

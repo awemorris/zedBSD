@@ -63,7 +63,7 @@ static int index_pseudo_reads_state(int pseudo);
 static int index_test_compare(const void *left, const void *right);
 static size_t index_test_names(const struct css_name_test *tests, size_t start, size_t end);
 static int index_positions_selector(struct wb_vector *list, struct wb_vector *tests, const struct css_selector *selector, unsigned outer, const struct css_compound *outer_compound, struct vm_string *subject);
-static unsigned index_user_names(const struct css_selector *selector, int in_has, unsigned *has_states);
+static unsigned index_user_names(const struct css_selector *selector, int in_has, unsigned *has_states, unsigned *nth_states);
 static void index_user_build(struct css_sheet *sheet);
 static struct vm_string *index_compound_key(const struct css_compound *compound);
 static struct vm_string *index_subject_key(const struct css_selector *selector);
@@ -814,6 +814,7 @@ index_has_make(
 	const struct css_selector *selector;
 	unsigned flags;
 	unsigned depth;
+	unsigned counted;
 	size_t index;
 	size_t at;
 	int all_child;
@@ -879,8 +880,9 @@ index_has_make(
 
 	/* The states of the user's doings the arguments name. */
 	entry.user_states = 0U;
+	counted = 0U;
 	for (index = 0; index < has->argument_count; index++)
-		(void)index_user_names(&has->arguments[index], 1, &entry.user_states);
+		(void)index_user_names(&has->arguments[index], 1, &entry.user_states, &counted);
 
 	/* The entry, its names in the arena. */
 	entry.anchor = anchor;
@@ -1663,18 +1665,21 @@ index_positions_build(
 
 /*
  * The DOM_USER_* bits a selector names, in its arguments too; those named inside a :has() (in_has nonzero: the selector is inside
- * one) are added to *has_states as well.
+ * one) are added to *has_states as well, and those named in the selector of an :nth-child(of S) or :nth-last-child(of S) to
+ * *nth_states.
  */
 static unsigned
 index_user_names(
 	const struct css_selector *selector,
 	int in_has,
-	unsigned *has_states)
+	unsigned *has_states,
+	unsigned *nth_states)
 {
 	const struct css_compound *compound;
 	const struct css_simple *simple;
 	unsigned states;
 	unsigned state;
+	unsigned part;
 	size_t index;
 	size_t at;
 	size_t argument;
@@ -1699,8 +1704,15 @@ index_user_names(
 			}
 
 			/* The states its arguments name. */
+			part = 0U;
 			for (argument = 0; argument < simple->argument_count; argument++)
-				states |= index_user_names(&simple->arguments[argument], inside, has_states);
+				part |= index_user_names(&simple->arguments[argument], inside, has_states, nth_states);
+			states |= part;
+
+			/* Those in the S of an :nth-child(of S) move the places of siblings. */
+			if (simple->kind == CSS_SIMPLE_PSEUDO_CLASS &&
+			    (simple->pseudo == CSS_PSEUDO_NTH_CHILD || simple->pseudo == CSS_PSEUDO_NTH_LAST_CHILD))
+				*nth_states |= part;
 		}
 	}
 
@@ -1721,19 +1733,20 @@ index_user_build(
 	/* None until found. */
 	sheet->user_states = 0U;
 	sheet->has_user_states = 0U;
+	sheet->nth_user_states = 0U;
 
 	/* The selectors of every rule, and those of each @scope it is in. */
 	for (index = 0; index < sheet->rule_count; index++) {
 		rule = &sheet->rules[index];
 		for (at = 0; at < rule->selector_count; at++)
-			sheet->user_states |= index_user_names(&rule->selectors[at], 0, &sheet->has_user_states);
+			sheet->user_states |= index_user_names(&rule->selectors[at], 0, &sheet->has_user_states, &sheet->nth_user_states);
 
 		/* The roots and limits of the scopes, the innermost first. */
 		for (scope = rule->scope; scope != NULL; scope = scope->parent) {
 			for (at = 0; at < scope->root_count; at++)
-				sheet->user_states |= index_user_names(&scope->roots[at], 0, &sheet->has_user_states);
+				sheet->user_states |= index_user_names(&scope->roots[at], 0, &sheet->has_user_states, &sheet->nth_user_states);
 			for (at = 0; at < scope->limit_count; at++)
-				sheet->user_states |= index_user_names(&scope->limits[at], 0, &sheet->has_user_states);
+				sheet->user_states |= index_user_names(&scope->limits[at], 0, &sheet->has_user_states, &sheet->nth_user_states);
 		}
 	}
 }

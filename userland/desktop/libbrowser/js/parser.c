@@ -27,12 +27,16 @@
 /* The deepest nesting of expressions and statements parsed (deeper is an error, not a crash). */
 #define PARSER_DEPTH_MAX	1000U
 
+/* How many stack checks (about one for each operand) a parse that may be stopped goes on between two times it asks. */
+#define PARSER_STOP_STEPS	2048U
+
 /* The block size of a program's arena. */
 #define PARSER_ARENA_BLOCK	(64U * 1024U)
 
 static struct js_node *parser_program(struct js_parser *parser);
 static void parser_fail_deep(struct js_parser *parser);
-static int parser_run(const uint16_t *source, size_t length, unsigned how, uint32_t line, uint32_t column, struct js_program *program, struct js_syntax_error *error);
+static void parser_check_stop(struct js_parser *parser);
+static int parser_run(const uint16_t *source, size_t length, unsigned how, uint32_t line, uint32_t column, int (*stop)(void *context), void *stop_context, struct js_program *program, struct js_syntax_error *error);
 static int parser_run_lazy(const uint16_t *units, size_t length, uint32_t origin, uint32_t line, uint32_t column, uint32_t state, struct js_program *program, struct js_syntax_error *error);
 static struct js_node *parser_lazy_nameless(struct js_parser *parser, uint32_t line, uint32_t column);
 
@@ -78,7 +82,36 @@ js_parse_at(
 
 	/* Parses, and counts what it took (the source's size in bytes of its UTF-16 units). */
 	started = wb_stats_now_us();
-	status = parser_run(source, length, how, line, column, program, error);
+	status = parser_run(source, length, how, line, column, NULL, NULL, program, error);
+	wb_stats_add(WB_STAT_JS_PARSE_US, wb_stats_now_us() - started);
+	wb_stats_add(WB_STAT_JS_PARSE_BYTES, (int64_t)length * 2);
+
+	/* Succeeded or not: the parse's own result. */
+	return status;
+}
+
+/*
+ * Parses a script as js_parse does, and asks stop now and then (with
+ * stop_context) whether the tree is still wanted: once it returns non-zero
+ * the parse ends.  Returns as js_parse does, or ECANCELED for a parse that
+ * was stopped.
+ */
+int
+js_parse_until(
+	const uint16_t *source,
+	size_t length,
+	unsigned how,
+	int (*stop)(void *context),
+	void *stop_context,
+	struct js_program *program,
+	struct js_syntax_error *error)
+{
+	int64_t started;
+	int status;
+
+	/* Parses, and counts what it took, a parse that was stopped too. */
+	started = wb_stats_now_us();
+	status = parser_run(source, length, how, 1U, 1U, stop, stop_context, program, error);
 	wb_stats_add(WB_STAT_JS_PARSE_US, wb_stats_now_us() - started);
 	wb_stats_add(WB_STAT_JS_PARSE_BYTES, (int64_t)length * 2);
 
@@ -94,10 +127,13 @@ parser_run(
 	unsigned how,
 	uint32_t line,
 	uint32_t column,
+	int (*stop)(void *context),
+	void *stop_context,
 	struct js_program *program,
 	struct js_syntax_error *error)
 {
 	struct js_parser *parser;
+	int stopped;
 	int jumped;
 
 	/* An empty tree and no error yet. */
@@ -116,6 +152,8 @@ parser_run(
 	parser->arena = &program->arena;
 	parser->error = error;
 	parser->stack_start = PORTABLE_FRAME_ADDRESS();
+	parser->stop = stop;
+	parser->stop_context = stop_context;
 	program->scoped = (how & JS_PARSE_SCOPED) != 0U;
 	program->browser = (how & JS_PARSE_NO_SOURCE) != 0U;
 	program->builtin = program->browser && (how & JS_PARSE_BUILTIN) != 0U;
@@ -144,9 +182,12 @@ parser_run(
 	/* A syntax error, or memory that ran out, comes back here. */
 	jumped = setjmp(parser->failure);
 	if (jumped) {
+		stopped = parser->stopped;
 		js_lexer_release(&parser->lexer);
 		wb_arena_release(&program->arena);
 		memset(&program->arena, 0, sizeof(program->arena));
+		if (stopped)
+			return ECANCELED;
 		if (error->out_of_memory)
 			return ENOMEM;
 		return EINVAL;
@@ -741,6 +782,8 @@ js_enter(
 /*
  * Fails the parse when it has used the C stack it may use: for the
  * recursions that are not counted as nesting (a row of prefix operators).
+ * Every statement and every operand of an expression passes here, so a parse
+ * that may be stopped is asked about here too.
  */
 void
 js_check_stack(
@@ -752,6 +795,31 @@ js_check_stack(
 	deep = js_stack_is_deep(parser->stack_start);
 	if (deep)
 		parser_fail_deep(parser);
+
+	/* A parse that may be stopped is asked about at every so many. */
+	if (parser->stop != NULL) {
+		parser->stop_steps++;
+		if (parser->stop_steps >= PARSER_STOP_STEPS)
+			parser_check_stop(parser);
+	}
+}
+
+/* Ends the parse when what may stop it says so (js_parse_until); it is asked again after as many steps. */
+static void
+parser_check_stop(
+	struct js_parser *parser)
+{
+	int stop;
+
+	/* Asks. */
+	parser->stop_steps = 0;
+	stop = parser->stop(parser->stop_context);
+	if (!stop)
+		return;
+
+	/* The entry tells a parse that was stopped from one that failed. */
+	parser->stopped = 1;
+	longjmp(parser->failure, 1);
 }
 
 /*
