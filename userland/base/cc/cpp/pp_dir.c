@@ -3625,8 +3625,8 @@ push_condition(
  * Reads the rest of a directive line and warns when it holds a token.
  *
  * Text after the directive's operands is a syntax error that a program can
- * live with; a warning says so, outside a system header, and the line is
- * used up.
+ * live with; a warning (an error under -pedantic-errors) says so, outside a
+ * system header, and the line is used up.
  */
 static void
 warn_extra_tokens(
@@ -3651,6 +3651,8 @@ warn_extra_tokens(
  * directive is what follows the '#' of the directive ("endif", "pragma
  * once"), or NULL for a line marker.  A system header is not the program's
  * to mend, so nothing is said when system tells that the line is in one.
+ * The syntax of a directive (C90 6.8) ends with its operands, so the text is
+ * an error under -pedantic-errors and a warning otherwise.
  */
 static void
 report_extra_tokens(
@@ -3663,11 +3665,20 @@ report_extra_tokens(
 	if (system != 0)
 		return;
 
-	/* Names the directive, or the line marker, which has no name. */
-	if (directive != NULL)
-		zc_warning(pp->diag, loc, "extra tokens at end of #%s directive", directive);
+	/* A line marker has no name to give. */
+	if (directive == NULL) {
+		if (pp->options->pedantic_errors != 0)
+			zc_error(pp->diag, loc, "extra tokens at end of line marker");
+		else
+			zc_warning(pp->diag, loc, "extra tokens at end of line marker");
+		return;
+	}
+
+	/* Names the directive. */
+	if (pp->options->pedantic_errors != 0)
+		zc_error(pp->diag, loc, "extra tokens at end of #%s directive", directive);
 	else
-		zc_warning(pp->diag, loc, "extra tokens at end of line marker");
+		zc_warning(pp->diag, loc, "extra tokens at end of #%s directive", directive);
 }
 
 /* Appends tokens to text, each after one space where it had white space before it (the first token too). */

@@ -1571,11 +1571,31 @@ test_extra_tokens(void)
 	CHECK(strstr(result.messages, "extra tokens at end of #ident directive") != NULL);
 	CHECK(strstr(result.messages, "extra tokens at end of #line directive") != NULL);
 
+	/* -pedantic-errors makes an error of each; #ident is one more, an extension itself. */
+	config.pedantic = 1;
+	config.pedantic_errors = 1;
+	run_text(&config, &result);
+	expect_text(&result, "EXTRA", 9, 0);
+	CHECK(strstr(result.messages, "error: extra tokens at end of #line directive") != NULL);
+	CHECK(strstr(result.messages, "error: extra tokens at end of #endif directive") != NULL);
+
+	/* So does a line marker's text, besides the marker itself. */
+	run_config_init(&config, "# 5 \"a.c\" 1 3 4 5\nx\n");
+	config.pedantic = 1;
+	config.pedantic_errors = 1;
+	run_text(&config, &result);
+	expect_text(&result, "x", 2, 0);
+	CHECK(strstr(result.messages, "t.c:1:17: error: extra tokens at end of line marker") != NULL);
+
 	/* The same text in a system header is the system's own business. */
 	run_config_init(&config, "#include <extra.h>\n");
 	config.name = main_c;
 	config.system_dirs = sys_dirs;
 	config.system_count = 1;
+	run_text(&config, &result);
+	expect_text(&result, "EXTRA", 0, 0);
+	config.pedantic = 1;
+	config.pedantic_errors = 1;
 	run_text(&config, &result);
 	expect_text(&result, "EXTRA", 0, 0);
 
