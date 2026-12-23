@@ -558,6 +558,9 @@ ccd_finish_options(
 		operand = zc_vec_at(&options->operands, index);
 		if (operand->kind == CCD_OPERAND_FILE) {
 			file_count++;
+			/* The standard input has no suffix to tell its language: only -E (which reads it as C) or -x can. */
+			if (strcmp(operand->text, "-") == 0 && operand->language == CCD_LANG_BY_SUFFIX && options->mode != CCD_MODE_PREPROCESS)
+				zc_error(diag, NULL, "-E or -x is required when the input is the standard input");
 			continue;
 		}
 		if (options->mode == CCD_MODE_LINK)
@@ -1020,8 +1023,12 @@ parse_word(
 		return 0;
 	}
 
-	/* A lone "-" would be the standard input, which the C compiler utility does not take. */
+	/* A lone "-" is the standard input: cc reads it as other compilers do, the POSIX utilities do not take it. */
 	if (word[1] == '\0') {
+		if (options->utility == CCD_UTILITY_CC) {
+			add_operand(options, CCD_OPERAND_FILE, word, state->language);
+			return 0;
+		}
 		zc_error(diag, NULL, "the standard input is not accepted as an input file");
 		return -1;
 	}

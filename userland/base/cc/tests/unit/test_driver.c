@@ -832,8 +832,15 @@ test_usage_errors(void)
 	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s -v");
 	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s -v -lm", "no input files");
 
-	/* The standard input is not an operand. */
-	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s -", "standard input");
+	/* cc reads the standard input with -E or -x; the POSIX utilities do not take it. */
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s -", "-E or -x");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s -c -", "-E or -x");
+	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s -E -");
+	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s - -E");
+	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s -x c -c -");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s -x none -c -", "-E or -x");
+	expect_usage_error(CCD_UTILITY_C17, "--sysroot=/s -E -", "standard input");
+	expect_usage_error(CCD_UTILITY_C89, "--sysroot=/s -E -", "standard input");
 
 	/* One output name cannot name several outputs. */
 	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s -c -o x a.c b.c", "-o cannot be used");
@@ -3282,6 +3289,30 @@ test_extra_options_end_to_end(void)
 	CHECK(plain.length > 0 && strstr((const char *)plain.data, "int dm") != NULL);
 	CHECK(plain.length > 0 && strstr((const char *)plain.data, "# ") == NULL);
 	zc_buf_free(&plain);
+
+	/* The standard input: -E reads it as C, -x c -c names the object after "-", and its rule lists no source. */
+	snprintf(command, sizeof(command), "cd '%s' && printf 'int si = X;\\n' | '%s/cc' --target x86_64 --sysroot /nonexistent -E -DX=7 - > out.txt 2> err.txt", path, host_bin);
+	status = run_command(command);
+	CHECK_I64(status, 0);
+	snprintf(command, sizeof(command), "%s/out.txt", path);
+	read_text(command, &plain);
+	CHECK(plain.length > 0 && strstr((const char *)plain.data, "int si = 7;") != NULL);
+	zc_buf_free(&plain);
+	snprintf(command, sizeof(command), "cd '%s' && printf '#include \"h.h\"\\n' | '%s/cc' --target x86_64 --sysroot /nonexistent -M - > out.txt 2> err.txt", path, host_bin);
+	status = run_command(command);
+	CHECK_I64(status, 0);
+	snprintf(command, sizeof(command), "%s/out.txt", path);
+	read_text(command, &plain);
+	CHECK(plain.length > 0 && strncmp((const char *)plain.data, "-.o: \\\n h.h", 11) == 0);
+	zc_buf_free(&plain);
+	snprintf(command, sizeof(command), "cd '%s' && printf 'int so;\\n' | '%s/cc' --target x86_64 --sysroot /nonexistent -x c -c - > out.txt 2> err.txt", path, host_bin);
+	status = run_command(command);
+	CHECK_I64(status, 0);
+	snprintf(command, sizeof(command), "%s/-.o", path);
+	CHECK_I64(file_exists(command), 1);
+	snprintf(command, sizeof(command), "cd '%s' && printf 'int so;\\n' | '%s/cc' --target x86_64 --sysroot /nonexistent -c - > out.txt 2> err.txt", path, host_bin);
+	status = run_command(command);
+	CHECK_I64(status, 2);
 
 	/* A source with an error in an include makes no dependency file. */
 	write_file_in_run("extra/bad.c", "#include \"missing.h\"\n");
