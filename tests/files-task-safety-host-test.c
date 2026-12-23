@@ -59,6 +59,7 @@ static void check_holding(void);
 static void check_self_target(void);
 static void check_into_itself(void);
 static void check_trash_of_trash(void);
+static void check_no_trash(void);
 static int count_entries(const char *name);
 
 /* The log is not read here. */
@@ -113,6 +114,7 @@ main(
 	check_self_target();
 	check_into_itself();
 	check_trash_of_trash();
+	check_no_trash();
 
 	/* Tells how it went. */
 	if (failures != 0) {
@@ -361,6 +363,43 @@ check_trash_of_trash(void)
 	task = make_task(FM_TASK_TRASH, "home", NULL, "home/.local/share/Trash");
 	plan(task);
 	expect(task->error_count == 1U && task->error == EINVAL && task->step_count == 0U, "refused");
+	fm_task_free(task);
+}
+
+/* Without a trash a replacement is refused, and nothing is removed. */
+static void
+check_no_trash(void)
+{
+	struct fm_task *task;
+	size_t index;
+	int removals;
+
+	begin("no-trash");
+	mkdir(at("dst/d"), 0755);
+	put("dst/d/old", "old");
+	put("dst/x", "old x");
+	mkdir(at("a/d"), 0755);
+	put("a/d/new", "new");
+	put("a/x", "A");
+	setenv("HOME", "", 1);
+	task = make_task(FM_TASK_MOVE, "a/x", "a/d", "dst");
+	task->collisions[0] = FM_COLLISION_REPLACE;
+	task->collisions[1] = FM_COLLISION_REPLACE;
+	plan(task);
+	removals = 0;
+	for (index = 0; index < task->step_count; index++) {
+		if (task->steps[index].kind == FM_STEP_UNLINK || task->steps[index].kind == FM_STEP_RMDIR)
+			removals++;
+	}
+
+	/* A plan that would remove is not carried out. */
+	expect(removals == 0, "no removal is planned");
+	expect(task->error_count == 2U, "both are refused");
+	if (removals == 0)
+		run(task);
+	expect(holds("dst/x", "old x") && holds("dst/d/old", "old"), "the items in the way stay");
+	expect(holds("a/x", "A") && holds("a/d/new", "new"), "the sources stay");
+	setenv("HOME", at("home"), 1);
 	fm_task_free(task);
 }
 

@@ -173,8 +173,8 @@ struct fm_task {
 
 	/*
 	 * Where the item each source replaced went in the trash (NULL when it
-	 * replaced nothing, or there was no trash and it was removed), in the
-	 * sources' order; undo puts these back (ws035-p110).
+	 * replaced nothing), in the sources' order; undo puts these back
+	 * (ws035-p110).
 	 */
 	char **replaced;
 

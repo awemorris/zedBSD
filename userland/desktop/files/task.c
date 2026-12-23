@@ -24,8 +24,8 @@
  * copy.pdf" for a duplicate).  A copy or a move may instead replace the
  * item there or skip the source, as its collisions table says (ws035-p106,
  * F-041).  A replaced item goes to the trash first, by steps planned before
- * the source's, so that undo can put it back (ws035-p110, F-050); only
- * when there is no trash is it removed.  A folder whose name a folder has
+ * the source's, so that undo can put it back (ws035-p110, F-050); when there
+ * is no trash the source is not moved or copied and nothing is removed.  A folder whose name a folder has
  * may be merged into it (ws035-p115, F-050): the source is replaced in the
  * task by its contents, each going into that folder and asked about again
  * when its own name is taken; a move removes the emptied folder at the end.
@@ -1112,22 +1112,18 @@ task_resolve(
 
 	/*
 	 * It goes to its trash first (its volume's, ws127-p003), where undo
-	 * finds it again; without a trash it is removed.  The source is
-	 * planned again after it.
+	 * finds it again.  Without a trash it is not replaced: what the question
+	 * offers is not a removal that cannot be undone.
 	 */
 	error = fm_trash_for(target, trash, sizeof(trash));
-	if (error == 0) {
-		error = task_plan_trash(task, trash, target, &status, trashed, sizeof(trashed));
-		if (error != 0)
-			return error;
+	if (error != 0)
+		return error;
+	error = task_plan_trash(task, trash, target, &status, trashed, sizeof(trashed));
+	if (error != 0)
+		return error;
 
-		/* Where the replaced item waits, for undo. */
-		task->replaced[owner] = strdup(trashed);
-	} else {
-		error = task_plan_delete(task, target, &status);
-		if (error != 0)
-			return error;
-	}
+	/* Where the replaced item waits, for undo. */
+	task->replaced[owner] = strdup(trashed);
 
 	/*
 	 * The next planning of this source is its own: replacing tells
