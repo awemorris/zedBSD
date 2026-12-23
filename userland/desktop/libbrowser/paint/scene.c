@@ -75,6 +75,7 @@ static int scene_images(struct paint_scene *scene, size_t first, size_t end);
 static int scene_damage_reframed(const struct paint_scene *drawn, const struct paint_scene *scene, const struct paint_scroll *scroll, int width, int height, struct paint_clip *damage);
 static int scene_damage_part(const struct paint_scene *scene, const struct paint_scroll *scroll, int left, int top, int right, int bottom, struct paint_clip *damage);
 static int scene_items_apart(const struct paint_item *items, size_t count);
+static int scene_live_moved(const struct paint_scene_live *live, const struct paint_item *item);
 static int scene_live_keep(struct paint_scene *scene, const struct paint_scene *old, size_t *next, size_t end, size_t old_at, size_t new_at);
 static void scene_items_copy(struct wb_vector *items, const struct wb_vector *from, size_t first, size_t end);
 static void scene_spans(struct paint_list *list);
@@ -821,8 +822,9 @@ paint_scene_reframe(
 	struct paint_scene **out)
 {
 	const struct paint_frame_slot *slot;
-	const struct paint_frame_slot *made_slot;
+	const struct paint_scene_live *live;
 	const struct paint_scene *root;
+	struct paint_frame_slot *made_slot;
 	struct paint_frame_slot made;
 	struct paint_scene *scene;
 	struct paint_frame *frame;
@@ -961,8 +963,14 @@ paint_scene_reframe(
 		made_slot = wb_vector_at(&scene->list.slots, index);
 		error = scene_live_keep(scene, old, &next, slot->first, slot->first, made_slot->first);
 		if (error == 0 && made_slot->plain) {
-			while (next < old->live.count && ((const struct paint_scene_live *)wb_vector_at(&old->live, next))->index < slot->first + slot->count)
-				next++;
+			/* A frame that is the same but for the pixels of its live pictures (a canvas drawn on) is drawn anew too. */
+			for (; next < old->live.count; next++) {
+				live = wb_vector_at(&old->live, next);
+				if (live->index >= slot->first + slot->count)
+					break;
+				if (made_slot->frame == slot->frame && scene_live_moved(live, wb_vector_at(&old->list.items, live->index)))
+					made_slot->changed = scene->step;
+			}
 			error = scene_images(scene, made_slot->first, made_slot->first + made_slot->count);
 		} else if (error == 0) {
 			error = scene_live_keep(scene, old, &next, slot->first + slot->count, slot->first, made_slot->first);
@@ -987,6 +995,15 @@ paint_scene_reframe(
 	/* Succeeded. */
 	*out = scene;
 	return 0;
+}
+
+/* Tells whether the record of a live item has other pixels now than the picture the item shows. */
+static int
+scene_live_moved(
+	const struct paint_scene_live *live,
+	const struct paint_item *item)
+{
+	return live->source->serial != item->image->serial || live->source->pixels != item->image->pixels || live->source->waiting != item->image->waiting;
 }
 
 /*
@@ -1025,7 +1042,7 @@ scene_live_keep(
 		if (live->pending ? source->waiting != item->image->waiting || source->pixels != item->image->pixels :
 		    (source->pixels == NULL) != (item->image->pixels == NULL))
 			return EAGAIN;
-		if (source->serial != item->image->serial || source->pixels != item->image->pixels)
+		if (scene_live_moved(live, item))
 			scene->pictured = scene->step;
 		copy = wb_arena_alloc(&scene->list.arena, sizeof(*copy));
 		if (copy == NULL)
