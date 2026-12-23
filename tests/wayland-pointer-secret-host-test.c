@@ -29,6 +29,7 @@
 #include "userland/desktop/wayland/cursor-thread.c"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -180,7 +181,11 @@ case_mouse(void)
 	check(hidden == 1, "a place on a key is unsaid while nothing tells the field");
 	test_enabled = 1;
 	hidden = kwl_pointer_hidden(&test_server);
-	check(hidden == 0, "a place on a key is said in an ordinary field");
+	check(hidden == 1, "a place on a key is unsaid while the typed texts are not asked for");
+	(void)setenv("KL_LOG_TEXT", "1", 1);
+	hidden = kwl_pointer_hidden(&test_server);
+	check(hidden == 0, "a place on a key is said in an ordinary field when they are");
+	(void)unsetenv("KL_LOG_TEXT");
 }
 
 /* The events the input thread counted under a secret are left out. */
@@ -256,6 +261,15 @@ case_pen(void)
 	test_server.log_frames = 0U;
 	log = pen_down(TEST_KEYS_TOP + 10);
 	check(strstr(log, "KWL TABLET down") != NULL && strstr(log, "x=") == NULL, "in an ordinary field a key's place only with --log-frames");
+
+	test_server.log_frames = 1U;
+	log = pen_down(TEST_KEYS_TOP + 10);
+	check(strstr(log, "KWL TABLET down") != NULL && strstr(log, "x=") == NULL, "a key's place is unsaid with --log-frames alone");
+	(void)setenv("KL_LOG_TEXT", "1", 1);
+	log = pen_down(TEST_KEYS_TOP + 10);
+	check(strstr(log, "x=200 y=") != NULL, "a key's place is said when the typed texts are asked for too");
+	(void)unsetenv("KL_LOG_TEXT");
+	test_server.log_frames = 0U;
 }
 
 /* The cursor thread's present, its snapshot taken as the main thread marked it. */
@@ -315,6 +329,9 @@ main(void)
 	}
 	test_server.width = 1280U;
 	test_server.height = 800U;
+
+	/* The cases set the variable themselves. */
+	(void)unsetenv("KL_LOG_TEXT");
 
 	/* The cases. */
 	case_mouse();

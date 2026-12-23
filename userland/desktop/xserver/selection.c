@@ -31,6 +31,7 @@
  */
 
 #include "userland/desktop/xserver/internal.h"
+#include "userland/desktop/typed-log.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -874,6 +875,8 @@ selection_bridge_piece(
 	uint8_t *grown;
 	uint8_t *text;
 	size_t length;
+	char length_room[TYPED_LOG_ROOM];
+	const char *said_length;
 
 	/* The piece (a change the server made itself, by deleting, is not one). */
 	property = x11_property_find(server->root, bridge->property);
@@ -896,7 +899,8 @@ selection_bridge_piece(
 			text = calloc(1U, 1U);
 		if (text == NULL)
 			return;
-		x11_log(server, "X11 SELECTION incr done selection=%s bytes=%lu", selection_bridge_name(server, bridge), (unsigned long)length);
+		said_length = typed_log_bytes(length_room, length);
+		x11_log(server, "X11 SELECTION incr done selection=%s%s", selection_bridge_name(server, bridge), said_length);
 		selection_bridge_offer(server, bridge, text, length);
 		return;
 	}
@@ -940,6 +944,8 @@ selection_bridge_offer(
 {
 	unsigned selection;
 	int error;
+	char length_room[TYPED_LOG_ROOM];
+	const char *said_length;
 
 	/* The copy. */
 	free(bridge->kept);
@@ -949,7 +955,8 @@ selection_bridge_offer(
 	/* Succeeded: offered. */
 	selection = (unsigned)(bridge - server->bridges);
 	error = server->ops->clipboard_offer(server->backend, selection, text, length);
-	x11_log(server, "X11 SELECTION offer selection=%s bytes=%lu error=%d", selection_bridge_name(server, bridge), (unsigned long)length, error);
+	said_length = typed_log_bytes(length_room, length);
+	x11_log(server, "X11 SELECTION offer selection=%s%s error=%d", selection_bridge_name(server, bridge), said_length, error);
 }
 
 /*
@@ -1002,6 +1009,8 @@ selection_bridge_convert(
 	size_t length;
 	uint8_t *text;
 	unsigned code;
+	char length_room[TYPED_LOG_ROOM];
+	const char *said_length;
 
 	/* The requestor's window. */
 	window = x11_window_find(server, requestor);
@@ -1045,7 +1054,8 @@ selection_bridge_convert(
 		return 0U;
 
 	/* Succeeded: the property holds it. */
-	x11_log(server, "X11 SELECTION convert requestor=0x%x bytes=%lu", requestor, (unsigned long)length);
+	said_length = typed_log_bytes(length_room, length);
+	x11_log(server, "X11 SELECTION convert requestor=0x%x%s", requestor, said_length);
 	return property;
 }
 
@@ -1107,6 +1117,8 @@ selection_transfer_start(
 	uint8_t size[4];
 	unsigned slot;
 	unsigned code;
+	char length_room[TYPED_LOG_ROOM];
+	const char *said_length;
 
 	/* A transfer to the same property is replaced; else a free one. */
 	transfer = NULL;
@@ -1145,7 +1157,8 @@ selection_transfer_start(
 	transfer->length = length;
 	transfer->offset = 0U;
 	transfer->done = 0;
-	x11_log(server, "X11 SELECTION incr requestor=0x%x bytes=%lu", window->id, (unsigned long)length);
+	said_length = typed_log_bytes(length_room, length);
+	x11_log(server, "X11 SELECTION incr requestor=0x%x%s", window->id, said_length);
 	return property;
 }
 
@@ -1162,10 +1175,13 @@ selection_transfer_next(
 {
 	size_t piece;
 	unsigned code;
+	char length_room[TYPED_LOG_ROOM];
+	const char *said_length;
 
 	/* The empty piece was taken: the end. */
 	if (transfer->done) {
-		x11_log(server, "X11 SELECTION incr sent requestor=0x%x bytes=%lu", transfer->window, (unsigned long)transfer->length);
+		said_length = typed_log_bytes(length_room, transfer->length);
+		x11_log(server, "X11 SELECTION incr sent requestor=0x%x%s", transfer->window, said_length);
 		selection_transfer_end(transfer);
 		return;
 	}

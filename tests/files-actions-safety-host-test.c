@@ -52,6 +52,8 @@ static void check_cancel_record(void);
 static void check_replace_undo(void);
 static void check_stayed(void);
 static void check_failures_told(void);
+static void check_pair_answers(void);
+static void check_release_replace(void);
 
 /* The window's and the log's calls, which do nothing here. */
 void
@@ -69,6 +71,17 @@ fm_ui_message(
 {
 	(void)window;
 	snprintf(message, sizeof(message), "%s", text);
+}
+
+void
+fm_ui_message_typed(
+	struct fm_app *window,
+	const char *before,
+	const char *typed,
+	const char *after)
+{
+	(void)window;
+	snprintf(message, sizeof(message), "%s%s%s", before, typed, after);
 }
 
 void
@@ -229,6 +242,8 @@ main(
 	check_replace_undo();
 	check_stayed();
 	check_failures_told();
+	check_pair_answers();
+	check_release_replace();
 
 	/* Tells how it went. */
 	if (failures != 0) {
@@ -383,12 +398,83 @@ check_failures_told(void)
 	put("dst/x", "late x");
 	put("dst/y", "late y");
 	finish();
-	differs = strncmp(message, "Couldn't move 2 items, they stay", 32U);
+	differs = strncmp(message, "Couldn't finish: 2 problems, first", 34U);
 	expect(differs == 0, "the count is told");
 	expect(app->undo.undo_count == 0, "nothing is recorded");
 	expect(holds("a/x", "A") && holds("a/y", "B"), "both stay");
 	free(sources[0]);
 	free(sources[1]);
+}
+
+/*
+ * "Replace all" stops at a source that would replace what an earlier one
+ * puts there, and that one keeps both.
+ */
+static void
+check_pair_answers(void)
+{
+	char *sources[3];
+	int index;
+
+	begin("pair-answers");
+	mkdir(at("b"), 0755);
+	put("a/x", "A");
+	put("a/y", "Y");
+	put("b/x", "B");
+	put("dst/x", "old x");
+	put("dst/y", "old y");
+	sources[0] = strdup(at("a/x"));
+	sources[1] = strdup(at("a/y"));
+	sources[2] = strdup(at("b/x"));
+	fm_action_transfer(app, FM_TASK_MOVE, sources, 3U, at("dst"));
+	expect(app->dialog == FM_DIALOG_COLLISION && app->collision_index == 0U, "the first is asked");
+	fm_action_collision_all(app);
+	fm_action_collision(app, FM_COLLISION_REPLACE);
+	expect(app->dialog == FM_DIALOG_COLLISION && app->collision_index == 2U && app->collision_all == 0, "the pair is asked by itself");
+	fm_action_collision(app, FM_COLLISION_REPLACE);
+	expect(app->dialog == FM_DIALOG_NONE && app->task_count == 1U, "the move starts");
+	finish();
+	expect(holds("dst/x", "A") && holds("dst/y", "Y") && holds("dst/x 2", "B"), "each arrives");
+	survives("old x");
+	survives("old y");
+	for (index = 0; index < 3; index++)
+		free(sources[index]);
+}
+
+/* The window closed while a replacing copy is under way puts the item back. */
+static void
+check_release_replace(void)
+{
+	char *sources[1];
+	char block[4096];
+	FILE *file;
+	int index;
+
+	begin("release-replace");
+	put("dst/big", "old");
+	file = fopen(at("a/big"), "w");
+	if (file == NULL) {
+		printf("FAIL cannot write a large file\n");
+		exit(1);
+	}
+
+	/* A few chunks of it. */
+	memset(block, 'B', sizeof(block));
+	for (index = 0; index < 256; index++)
+		fwrite(block, 1U, sizeof(block), file);
+	fclose(file);
+	sources[0] = strdup(at("a/big"));
+	fm_action_transfer(app, FM_TASK_COPY, sources, 1U, at("dst"));
+	fm_action_collision(app, FM_COLLISION_REPLACE);
+	expect(app->task_count == 1, "the copy waits in the queue");
+	while (app->tasks[0]->copy_in < 0 && fm_task_step(app->tasks[0], 0U) != 0)
+		continue;
+	expect(app->tasks[0]->copy_in >= 0, "the copy is under way");
+	fm_actions_release(app);
+	expect(holds("dst/big", "old"), "the item is back");
+	free(sources[0]);
+	free(app);
+	app = NULL;
 }
 
 /* Makes a new directory for a case, with HOME and the folders in it, and a new window. */

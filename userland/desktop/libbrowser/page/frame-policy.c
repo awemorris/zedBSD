@@ -513,7 +513,8 @@ page_policy_attachment(
 
 /*
  * Gives a document's window the Content-Security-Policies its response's headers carry, the referrer policy its
- * Referrer-Policy headers give (the last known token of all of them) and what its Permissions-Policy headers declare.
+ * Referrer-Policy headers give (the last known token of all of them), what its Permissions-Policy headers declare,
+ * and the declarative refresh of its first Refresh header.
  *
  * Every Content-Security-Policy header is enforced and every Content-Security-Policy-Report-Only header only reports;
  * self is the response's URL, which 'self' stands for.  It is called before the document's first script runs.
@@ -537,7 +538,10 @@ page_policy_install(
 	int report_only;
 	struct wb_buffer declared;
 	int referrer;
+	int refreshed;
 	int found;
+	int64_t modified;
+	int dated;
 	int error;
 
 	/* The status code of an HTTP response (another scheme's answer has none, though the loader may say 200). */
@@ -551,6 +555,7 @@ page_policy_install(
 
 	/* Goes header by header. */
 	referrer = 0;
+	refreshed = 0;
 	wb_buffer_init(&declared);
 	error = 0;
 	cursor = headers;
@@ -562,12 +567,28 @@ page_policy_install(
 				referrer = found;
 			continue;
 		}
+
+		/* Of the Refresh headers only the first one is read. */
+		if (policy_equal(name, name_length, "refresh")) {
+			if (!refreshed) {
+				refreshed = 1;
+				error = bind_refresh(window, value, value_length);
+			}
+			continue;
+		}
 		if (policy_equal(name, name_length, "permissions-policy")) {
 			/* The headers' values are one dictionary. */
 			if (declared.length != 0)
 				error = wb_buffer_append_string(&declared, ", ");
 			if (error == 0)
 				error = wb_buffer_append(&declared, value, value_length);
+			continue;
+		}
+		if (policy_equal(name, name_length, "last-modified")) {
+			/* A date of another form leaves the document without one. */
+			dated = page_http_date(value, value_length, &modified);
+			if (dated)
+				bind_document_set_last_modified(window, modified);
 			continue;
 		}
 		report_only = 0;

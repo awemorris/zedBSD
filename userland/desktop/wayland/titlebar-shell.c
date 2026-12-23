@@ -56,6 +56,8 @@
 #include "titlebar-policy.h"
 #include "ime.h"
 
+#include "userland/desktop/typed-log.h"
+
 #include <stdio.h>
 #include <string.h>
 
@@ -1228,8 +1230,13 @@ kwl_titlebar_field_input(
 {
 	struct shell_field *field;
 	struct kwl_object *surface;
+	char commit_room[TYPED_LOG_ROOM];
+	char preedit_room[TYPED_LOG_ROOM];
+	char text_room[TYPED_LOG_ROOM];
+	const char *said_commit;
+	const char *said_preedit;
+	const char *said_text;
 	size_t length;
-	size_t preedit_length;
 	unsigned changed;
 
 	/* Only the field with the keyboard. */
@@ -1252,7 +1259,6 @@ kwl_titlebar_field_input(
 	}
 
 	/* The committed text in place of the selection. */
-	length = 0U;
 	if (commit != NULL && commit[0] != '\0') {
 		length = strlen(commit);
 		shell_field_insert(commit, length);
@@ -1265,9 +1271,11 @@ kwl_titlebar_field_input(
 		(void)snprintf(field->preedit, sizeof(field->preedit), "%s", preedit);
 	server->dirty = 1;
 
-	/* Logged for the tests: only the texts' lengths, never what is typed. */
-	preedit_length = strlen(field->preedit);
-	printf("KWL TITLEBAR ime commit=<%zu> preedit=<%zu> text=<%zu>\n", length, preedit_length, field->length);
+	/* Logged for the tests: the texts only when asked for, else their lengths. */
+	said_commit = typed_log_text(commit_room, commit);
+	said_preedit = typed_log_text(preedit_room, field->preedit);
+	said_text = typed_log_text(text_room, field->text);
+	printf("KWL TITLEBAR ime commit=%s preedit=%s text=%s\n", said_commit, said_preedit, said_text);
 
 	/* The client and the input method hear a changed text. */
 	if (changed)
@@ -3754,13 +3762,20 @@ shell_repeat_fired(
 static void
 shell_repeat_stop(void)
 {
+	int shown;
+
 	/* Nothing repeats. */
 	if (shell_titlebar.repeat_key == 0U)
 		return;
 
-	/* The log line of a hold that was pressed again. */
-	if (shell_titlebar.repeat_count != 0U)
-		printf("KWL TITLEBAR repeat key=%u count=%u\n", shell_titlebar.repeat_key, shell_titlebar.repeat_count);
+	/* The log line of a hold that was pressed again; the key, which tells what was typed, only when asked for. */
+	if (shell_titlebar.repeat_count != 0U) {
+		shown = typed_log_shown();
+		if (shown)
+			printf("KWL TITLEBAR repeat key=%u count=%u\n", shell_titlebar.repeat_key, shell_titlebar.repeat_count);
+		else
+			printf("KWL TITLEBAR repeat count=%u\n", shell_titlebar.repeat_count);
+	}
 
 	/* No key repeats any more. */
 	shell_titlebar.repeat_key = 0;
@@ -4163,6 +4178,8 @@ shell_suggest_apply(
 {
 	struct shell_field *field;
 	size_t length;
+	char room[TYPED_LOG_ROOM];
+	const char *said;
 
 	/* The text, as much as a field holds. */
 	field = &shell_titlebar.field;
@@ -4174,7 +4191,10 @@ shell_suggest_apply(
 	field->length = length;
 	field->cursor = length;
 	field->anchor = length;
-	printf("KWL TITLEBAR suggestion chosen index=%d text=<%zu>\n", index, field->length);
+
+	/* Logged for the tests: the text only when asked for. */
+	said = typed_log_text(room, field->text);
+	printf("KWL TITLEBAR suggestion chosen index=%d text=%s\n", index, said);
 
 	/* The client hears it as typing (and the list goes with the old text). */
 	shell_field_changed(server);

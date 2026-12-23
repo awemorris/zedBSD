@@ -648,7 +648,6 @@ te_edit_find(
 	int forward,
 	int from_selection)
 {
-	char message[TE_FIND_MAX + 48];
 	size_t start;
 	size_t end;
 	size_t from;
@@ -669,8 +668,7 @@ te_edit_find(
 	/* The next place, going round. */
 	matched = te_find(&app->buffer, app->find, app->find_length, from, forward, &found, &wrapped);
 	if (!matched) {
-		snprintf(message, sizeof(message), "No matches for \"%s\"", app->find);
-		te_app_message(app, message);
+		te_app_message_typed(app, "No matches for \"", app->find, "\"");
 		return;
 	}
 

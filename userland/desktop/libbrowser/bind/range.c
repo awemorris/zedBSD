@@ -11,6 +11,7 @@
 
 #include <errno.h>
 #include <stdint.h>
+#include <stdio.h>
 
 /* Shared mutation actions keep typed argument conversion and root cleanup in one implementation. */
 enum range_action {
@@ -139,6 +140,14 @@ static int range_detach(struct vm_realm *realm, vm_value receiver, const vm_valu
 static int range_clone(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 static int range_compare_boundaries(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 static int range_stringify(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
+static int range_require(struct vm_realm *realm, const char *operation, unsigned required, unsigned count);
+static int range_node_argument(struct vm_realm *realm, const char *operation, vm_value value, struct dom_node **node);
+static int range_point_argument(struct vm_realm *realm, const char *operation, struct range_state *state, const vm_value *args, unsigned count, int *side, int *same_tree);
+static int range_refuse_node(struct vm_realm *realm, const char *operation, const struct vm_string *name);
+static int range_compare_point(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
+static int range_point_in_range(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
+static int range_intersects_node(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
+static int range_contextual_fragment(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 static int range_append_text(struct range_state *state, struct dom_character_data *text, struct wb_units *units);
 static struct dom_node *range_next_node(struct dom_node *root, struct dom_node *node);
 
@@ -182,6 +191,10 @@ static const struct bind_operation range_operations[] = {
 	{ "deleteContents", 0, range_delete_contents },
 	{ "extractContents", 0, range_extract_contents },
 	{ "surroundContents", 1, range_surround },
+	{ "comparePoint", 2, range_compare_point },
+	{ "isPointInRange", 2, range_point_in_range },
+	{ "intersectsNode", 1, range_intersects_node },
+	{ "createContextualFragment", 1, range_contextual_fragment },
 	{ NULL, 0, NULL }
 };
 
@@ -2434,6 +2447,382 @@ range_compare_boundaries(
 	range_unroot(realm->heap, roots, 3);
 
 	/* Succeeded: negative, equal or positive order was reported without changing either range. */
+	return 0;
+}
+
+/* Throws the TypeError of an operation of Range called with too few arguments. */
+static int
+range_require(
+	struct vm_realm *realm,
+	const char *operation,
+	unsigned required,
+	unsigned count)
+{
+	const char *plural;
+	char message[160];
+	int status;
+
+	/* Enough arguments. */
+	if (count >= required)
+		return 0;
+
+	/* One argument, or several. */
+	plural = "arguments";
+	if (required == 1U)
+		plural = "argument";
+	snprintf(message, sizeof(message), "Failed to execute '%s' on 'Range': %u %s required, but only %u present.",
+		 operation, required, plural, count);
+	status = vm_throw_type_error(realm, message);
+	return status;
+}
+
+/* Takes the node argument of an operation of Range, a TypeError for a value that is no node. */
+static int
+range_node_argument(
+	struct vm_realm *realm,
+	const char *operation,
+	vm_value value,
+	struct dom_node **node)
+{
+	char message[160];
+	int status;
+
+	/* A node, or the error of another kind of value. */
+	*node = bind_node_of(value);
+	if (*node == NULL) {
+		snprintf(message, sizeof(message), "Failed to execute '%s' on 'Range': parameter 1 is not of type 'Node'.", operation);
+		status = vm_throw_type_error(realm, message);
+		return status;
+	}
+
+	/* Cells from another collector cannot be compared with this range's. */
+	if ((*node)->document->heap != realm->heap)
+		return EINVAL;
+
+	/* Succeeded: the node is found. */
+	return 0;
+}
+
+/*
+ * Takes the (node, offset) point of comparePoint and isPointInRange and tells
+ * whether its tree is the range's (same_tree) and, when it is, where it is
+ * beside the range (side -1, 0 or 1).  A point of the range's tree must be a
+ * valid boundary, or the operation throws.
+ */
+static int
+range_point_argument(
+	struct vm_realm *realm,
+	const char *operation,
+	struct range_state *state,
+	const vm_value *args,
+	unsigned count,
+	int *side,
+	int *same_tree)
+{
+	struct dom_node *node;
+	struct dom_node *root;
+	struct dom_node *range_tree;
+	struct range_point point;
+	struct vm_cell *roots[3];
+	uint32_t offset;
+	unsigned index;
+	size_t length;
+	char message[160];
+	int from_start;
+	int from_end;
+	int cell;
+	int status;
+
+	/* Both arguments, and the node first. */
+	status = range_require(realm, operation, 2U, count);
+	if (status != 0)
+		return status;
+	status = range_node_argument(realm, operation, args[0], &node);
+	if (status != 0)
+		return status;
+
+	/* The range, the node and the offset stay rooted while the offset's conversion runs script. */
+	roots[0] = &state->cell;
+	roots[1] = &node->cell;
+	roots[2] = NULL;
+	cell = vm_value_is_cell(args[1]);
+	if (cell)
+		roots[2] = vm_value_as_cell(args[1]);
+	for (index = 0; index < 3U; index++) {
+		status = vm_heap_add_root(realm->heap, &roots[index]);
+		if (status != 0) {
+			range_unroot(realm->heap, roots, index);
+			return status;
+		}
+	}
+	status = vm_to_uint32(realm, args[1], &offset);
+	range_unroot(realm->heap, roots, 3);
+	if (status != 0)
+		return status;
+
+	/* A point of another tree is neither before nor after the range. */
+	*side = 0;
+	*same_tree = 0;
+	root = range_root(node);
+	range_tree = range_root(state->start.node);
+	if (root != range_tree)
+		return 0;
+	*same_tree = 1;
+
+	/* A doctype holds no boundary, and an offset must be within the node. */
+	if (node->type == DOM_DOCUMENT_TYPE) {
+		status = range_refuse_node(realm, operation, ((struct dom_doctype *)node)->name);
+		return status;
+	}
+	length = range_length(node);
+	if ((size_t)offset > length) {
+		snprintf(message, sizeof(message), "Failed to execute '%s' on 'Range': There is no child at offset %u.", operation, (unsigned)offset);
+		status = bind_throw_dom(realm, "IndexSizeError", message);
+		return status;
+	}
+
+	/* Before the start, after the end, or between them. */
+	point.node = node;
+	point.offset = offset;
+	point.child = NULL;
+	from_start = range_compare(point, state->start);
+	from_end = range_compare(point, state->end);
+	if (from_start < 0)
+		*side = -1;
+	else if (from_end > 0)
+		*side = 1;
+
+	/* Succeeded: the point is placed. */
+	return 0;
+}
+
+/* Throws the InvalidNodeTypeError that names the doctype an operation was given. */
+static int
+range_refuse_node(
+	struct vm_realm *realm,
+	const char *operation,
+	const struct vm_string *name)
+{
+	struct wb_buffer message;
+	int status;
+
+	/* The message quotes the doctype's name. */
+	wb_buffer_init(&message);
+	status = wb_buffer_printf(&message, "Failed to execute '%s' on 'Range': The node provided is of type '", operation);
+	if (status != 0) {
+		wb_buffer_release(&message);
+		return status;
+	}
+	status = vm_string_to_utf8(name, &message);
+	if (status != 0) {
+		wb_buffer_release(&message);
+		return status;
+	}
+	status = wb_buffer_append_string(&message, "'.");
+	if (status != 0) {
+		wb_buffer_release(&message);
+		return status;
+	}
+
+	/* The exception. */
+	status = bind_throw_dom(realm, "InvalidNodeTypeError", wb_buffer_string(&message));
+	wb_buffer_release(&message);
+	return status;
+}
+
+/* Reports whether a point is before, within or after the range (comparePoint: -1, 0, 1). */
+static int
+range_compare_point(
+	struct vm_realm *realm,
+	vm_value receiver,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct range_state *state;
+	int side;
+	int same_tree;
+	int status;
+
+	/* The range and the point. */
+	*result = VM_VALUE_UNDEFINED;
+	status = range_this(realm, receiver, &state);
+	if (status != 0)
+		return status;
+	status = range_point_argument(realm, "comparePoint", state, args, count, &side, &same_tree);
+	if (status != 0)
+		return status;
+
+	/* A point of another tree cannot be compared. */
+	if (!same_tree) {
+		status = bind_throw_dom(realm, "WrongDocumentError",
+		    "Failed to execute 'comparePoint' on 'Range': The node provided and the Range are not in the same tree.");
+		return status;
+	}
+
+	/* Succeeded: the side is reported. */
+	*result = vm_value_int32(side);
+	return 0;
+}
+
+/* Reports whether a point is within the range (isPointInRange). */
+static int
+range_point_in_range(
+	struct vm_realm *realm,
+	vm_value receiver,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct range_state *state;
+	int side;
+	int same_tree;
+	int inside;
+	int status;
+
+	/* The range and the point. */
+	*result = VM_VALUE_UNDEFINED;
+	status = range_this(realm, receiver, &state);
+	if (status != 0)
+		return status;
+	status = range_point_argument(realm, "isPointInRange", state, args, count, &side, &same_tree);
+	if (status != 0)
+		return status;
+
+	/* Within: in the same tree and neither before nor after. */
+	inside = 0;
+	if (same_tree && side == 0)
+		inside = 1;
+
+	/* Succeeded: the answer is reported. */
+	*result = vm_value_boolean(inside);
+	return 0;
+}
+
+/* Reports whether any of a node is within the range (intersectsNode). */
+static int
+range_intersects_node(
+	struct vm_realm *realm,
+	vm_value receiver,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct range_state *state;
+	struct dom_node *node;
+	struct dom_node *root;
+	struct dom_node *range_tree;
+	struct range_point before;
+	struct range_point after;
+	size_t index;
+	int from_start;
+	int from_end;
+	int intersects;
+	int status;
+
+	/* The range and the node. */
+	*result = VM_VALUE_UNDEFINED;
+	status = range_this(realm, receiver, &state);
+	if (status != 0)
+		return status;
+	status = range_require(realm, "intersectsNode", 1U, count);
+	if (status != 0)
+		return status;
+	status = range_node_argument(realm, "intersectsNode", args[0], &node);
+	if (status != 0)
+		return status;
+
+	/* A node of another tree does not intersect, and the root of the range's tree does. */
+	root = range_root(node);
+	range_tree = range_root(state->start.node);
+	intersects = 0;
+	if (root == range_tree) {
+		if (node->parent == NULL) {
+			intersects = 1;
+		} else {
+			/* Its start in its parent before the end, and its end after the start. */
+			index = range_index(node);
+			before.node = node->parent;
+			before.offset = (uint32_t)index;
+			before.child = NULL;
+			after = before;
+			after.offset++;
+			from_end = range_compare(before, state->end);
+			from_start = range_compare(after, state->start);
+			if (from_end < 0 && from_start > 0)
+				intersects = 1;
+		}
+	}
+
+	/* Succeeded: the answer is reported. */
+	*result = vm_value_boolean(intersects);
+	return 0;
+}
+
+/* Parses a fragment in the context of the range's start (createContextualFragment). */
+static int
+range_contextual_fragment(
+	struct vm_realm *realm,
+	vm_value receiver,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct range_state *state;
+	struct vm_string *string;
+	struct dom_node *node;
+	struct dom_node *fragment;
+	struct vm_cell *roots[3];
+	unsigned index;
+	int cell;
+	int status;
+
+	/* The range, and the one argument. */
+	*result = VM_VALUE_UNDEFINED;
+	status = range_this(realm, receiver, &state);
+	if (status != 0)
+		return status;
+	status = range_require(realm, "createContextualFragment", 1U, count);
+	if (status != 0)
+		return status;
+
+	/* The range and the argument stay rooted while the conversion and the parser run. */
+	roots[0] = &state->cell;
+	roots[1] = NULL;
+	roots[2] = NULL;
+	cell = vm_value_is_cell(args[0]);
+	if (cell)
+		roots[1] = vm_value_as_cell(args[0]);
+	for (index = 0; index < 3U; index++) {
+		status = vm_heap_add_root(realm->heap, &roots[index]);
+		if (status != 0) {
+			range_unroot(realm->heap, roots, index);
+			return status;
+		}
+	}
+	status = bind_to_string(realm, args[0], &string);
+	if (status != 0)
+		goto cleanup;
+	roots[1] = &string->cell;
+
+	/* The context is the start as it is now, after the conversion's script. */
+	node = state->start.node;
+	roots[2] = &node->cell;
+	status = bind_markup_contextual_fragment(realm, node, vm_value_cell(string), &fragment);
+	if (status != 0)
+		goto cleanup;
+	roots[2] = &fragment->cell;
+
+	/* The fragment's object. */
+	status = bind_wrap(bind_window_of(realm), fragment, result);
+
+cleanup:
+	/* No root outlives the call. */
+	range_unroot(realm->heap, roots, 3);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the fragment is reported. */
 	return 0;
 }
 

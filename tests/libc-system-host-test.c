@@ -18,14 +18,15 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <linux/futex.h>
 #include <pthread.h>
-#include <sched.h>
 #include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/resource.h>
+#include <sys/syscall.h>
 #include <sys/time.h>
 #include <sys/types.h>
 #include <sys/wait.h>
@@ -258,21 +259,33 @@ loader_hook(
 {
 }
 
-/* Takes a lock of the threads library, giving the processor away while another holds it. */
+/*
+ * Takes a lock of the threads library as the library does: 1 is held, 2 is
+ * held with a thread that may sleep on it.
+ */
 static void
 word_lock(
 	volatile uint32_t *word)
 {
-	while (__atomic_exchange_n(word, 1U, __ATOMIC_ACQUIRE) != 0)
-		sched_yield();
+	uint32_t expected;
+
+	/* Takes a free lock at once. */
+	expected = 0;
+	if (__atomic_compare_exchange_n(word, &expected, 1U, 0, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED))
+		return;
+
+	/* Sleeps until the holder wakes it, and takes the lock as one others may sleep on. */
+	while (__atomic_exchange_n(word, 2U, __ATOMIC_ACQUIRE) != 0)
+		(void)syscall(SYS_futex, word, FUTEX_WAIT_PRIVATE, 2U, NULL, NULL, 0);
 }
 
-/* Releases a lock of the threads library. */
+/* Releases a lock of the threads library, waking a thread that may sleep on it. */
 static void
 word_unlock(
 	volatile uint32_t *word)
 {
-	__atomic_store_n(word, 0U, __ATOMIC_RELEASE);
+	if (__atomic_exchange_n(word, 0U, __ATOMIC_RELEASE) == 2U)
+		(void)syscall(SYS_futex, word, FUTEX_WAKE_PRIVATE, 1, NULL, NULL, 0);
 }
 
 /* The fork() system() calls: the real one between the hooks.  One case makes it fail. */

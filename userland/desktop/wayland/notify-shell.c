@@ -45,6 +45,7 @@
 
 #include "userland/desktop/libkeiland/system/kl-system-protocol.h"
 #include "userland/desktop/wayland/backend/keiland-backend.h"
+#include "userland/desktop/typed-log.h"
 
 #include <errno.h>
 #include <stdio.h>
@@ -228,6 +229,8 @@ kwl_notify_post_as(
 	size_t closed_count;
 	uint32_t id;
 	int error;
+	char room[TYPED_LOG_ROOM];
+	const char *said;
 
 	/* Kept as the application's. */
 	notify_open();
@@ -244,7 +247,8 @@ kwl_notify_post_as(
 	/* An oldest pushed out of the log is told to its client; the log the tests read. */
 	if (closed_count > 0U)
 		notify_tell_closed(server, &closed[0]);
-	printf("KWL NOTIFY post client=0 id=%u flags=%u title=\"%.40s\" waiting=%lu\n", id, flags, title, (unsigned long)kwl_notify_waiting(&notify_model));
+	said = typed_log_text(room, title);
+	printf("KWL NOTIFY post client=0 id=%u flags=%u title=\"%.40s\" waiting=%lu\n", id, flags, said, (unsigned long)kwl_notify_waiting(&notify_model));
 	return id;
 }
 
@@ -462,6 +466,8 @@ notify_post(
 	uint32_t id;
 	int allowed;
 	int error;
+	char room[TYPED_LOG_ROOM];
+	const char *said;
 
 	/* The arguments. */
 	if (size < 8U)
@@ -529,8 +535,11 @@ notify_post(
 	words[0] = request;
 	words[1] = id;
 	(void)kwl_emit(object->client, object->id, KL_SYSTEM_NOTIFY_EVENT_POSTED, words, sizeof(words));
+
+	/* The log line the tests read: the title, as a message's text, only when asked for. */
+	said = typed_log_text(room, title);
 	printf("KWL NOTIFY post client=%llu id=%u replaces=%u flags=%u app=\"%.40s\" title=\"%.40s\" waiting=%lu\n",
-	       (unsigned long long)object->client->number, id, replaces, flags, app, title, (unsigned long)kwl_notify_waiting(&notify_model));
+	       (unsigned long long)object->client->number, id, replaces, flags, app, said, (unsigned long)kwl_notify_waiting(&notify_model));
 	return 0;
 }
 
@@ -644,6 +653,8 @@ notify_bus_posted(
 	uint32_t id;
 	int allowed;
 	int status;
+	char room[TYPED_LOG_ROOM];
+	const char *said;
 
 	/* The sender as a client of its own. */
 	server = data;
@@ -705,9 +716,10 @@ notify_bus_posted(
 	if (closed_count > 0U)
 		notify_tell_closed(server, &closed[0]);
 
-	/* Succeeded: its number (the log the tests read). */
+	/* Succeeded: its number (the log the tests read, the title only when asked for). */
+	said = typed_log_text(room, title);
 	printf("KWL NOTIFY post bus sender=%u id=%u replaces=%u flags=%u app=\"%.40s\" title=\"%.40s\" waiting=%lu\n",
-	       sender, id, replaces, kept_flags, app, title, (unsigned long)kwl_notify_waiting(&notify_model));
+	       sender, id, replaces, kept_flags, app, said, (unsigned long)kwl_notify_waiting(&notify_model));
 	return id;
 }
 

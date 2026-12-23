@@ -43,6 +43,12 @@ A pipe holds up to 16384 bytes.
 Writes of at most 512 bytes
 .RB ( PIPE_BUF )
 are atomic.
+.BR poll (2)
+reports the write end ready while at least that many bytes fit, so with no
+other writer a write made then with
+.B O_NONBLOCK
+set does not fail with
+.BR EAGAIN .
 Writing to a pipe whose read end is closed sends
 .B SIGPIPE
 and fails with

@@ -46,7 +46,6 @@ static int node_compare_position(struct vm_realm *realm, vm_value this_value, co
 static int node_before(const struct dom_node *first, const struct dom_node *second);
 static int node_clone(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int node_link(struct vm_realm *realm, vm_value this_value, struct dom_node *linked, vm_value *result);
-static int node_prototype_index(const struct dom_node *node);
 static int node_attr_value_set(struct vm_realm *realm, struct dom_node *node, vm_value value);
 static int node_details_inserted(struct dom_node *node);
 
@@ -86,6 +85,11 @@ static const struct bind_operation node_operations[] = {
 	{ "cloneNode", 0, node_clone },
 	{ "getRootNode", 0, bind_get_root_node },
 	{ "normalize", 0, node_normalize },
+	{ "isEqualNode", 1, bind_node_is_equal },
+	{ "isSameNode", 1, bind_node_is_same },
+	{ "lookupPrefix", 1, bind_node_lookup_prefix },
+	{ "lookupNamespaceURI", 1, bind_node_lookup_namespace_uri },
+	{ "isDefaultNamespace", 1, bind_node_is_default_namespace },
 	{ NULL, 0, NULL }
 };
 
@@ -98,11 +102,14 @@ static const struct bind_constant node_constants[] = {
 	{ "ATTRIBUTE_NODE", 2 },
 	{ "TEXT_NODE", 3 },
 	{ "CDATA_SECTION_NODE", 4 },
+	{ "ENTITY_REFERENCE_NODE", 5 },
+	{ "ENTITY_NODE", 6 },
 	{ "PROCESSING_INSTRUCTION_NODE", 7 },
 	{ "COMMENT_NODE", 8 },
 	{ "DOCUMENT_NODE", 9 },
 	{ "DOCUMENT_TYPE_NODE", 10 },
 	{ "DOCUMENT_FRAGMENT_NODE", 11 },
+	{ "NOTATION_NODE", 12 },
 	{ "DOCUMENT_POSITION_DISCONNECTED", 0x01 },
 	{ "DOCUMENT_POSITION_PRECEDING", 0x02 },
 	{ "DOCUMENT_POSITION_FOLLOWING", 0x04 },
@@ -246,7 +253,7 @@ bind_wrap(
 		return status;
 
 	/* The object, with the prototype of the node's most specific interface. */
-	index = node_prototype_index(node);
+	index = bind_node_interface_index(node);
 	status = bind_interface_prototype(window, node->document, index, &prototype);
 	if (status != 0) {
 		vm_heap_remove_root(heap, &node_root);
@@ -2280,9 +2287,12 @@ node_attr_value_set(
 	return 0;
 }
 
-/* Reports the interface whose prototype a node's object gets. */
-static int
-node_prototype_index(
+/*
+ * Reports the interface whose prototype a node's object gets: a BIND_ index,
+ * or past them a surface table's (an SVG element's by its local name).
+ */
+int
+bind_node_interface_index(
 	const struct dom_node *node)
 {
 	const struct dom_element *element;

@@ -224,6 +224,12 @@ struct layout_line_store {
  * is a block among its parent's inline content: the line it is on places
  * it (x and y relative to that block's content box, like a float).
  */
+/*
+ * What layout_box.pseudo holds for the box of a ::before or ::after of an element of display: contents.  Such a box stands
+ * among the children of a box of another element, so it must not read as that element's own ::before or ::after.
+ */
+#define LAYOUT_PSEUDO_CONTENTS	(-1)
+
 /* What was found of whether the layout writes a box's style (layout_box.writable). */
 #define LAYOUT_WRITABLE_NO	0	/* not found to be written when it was made */
 #define LAYOUT_WRITABLE_YES	1	/* found to be written when it was made, or marked so before the layout */
@@ -726,7 +732,7 @@ struct layout_box {
 	const struct layout_box *anchor_box;
 	/* A multicol container's flow cut the box between columns (it has more than one fragment). */
 	int fragmented;
-	/* The box of a ::before or ::after pseudo-element (CSS_PSEUDO_ELEMENT_BEFORE or _AFTER), in the element's box. */
+	/* The box of a ::before or ::after pseudo-element (CSS_PSEUDO_ELEMENT_BEFORE or _AFTER), in the element's box; LAYOUT_PSEUDO_CONTENTS for one of an element that has no box. */
 	int pseudo;
 	/* A copy of a box that stands for a later part of it (in the next column), with nothing inside it. */
 	int continuation;
@@ -1753,6 +1759,7 @@ int layout_logical(struct layout_tree *tree, struct layout_box *box, layout_unit
 int layout_table(struct layout_tree *tree, struct layout_box *box);
 int layout_table_fixed(const struct layout_box *box);
 int layout_table_collapse(struct layout_tree *tree, struct layout_box *box);
+int layout_item_scrolls(const struct layout_box *child);
 layout_unit layout_flex_content_width(const struct layout_box *box);
 int layout_flex_picture_width(struct layout_tree *tree, const struct layout_box *container, struct layout_box *child, layout_unit *width);
 void layout_font_of(const struct layout_tree *tree, const struct css_style *style, struct text_font *font);
