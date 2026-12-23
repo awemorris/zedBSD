@@ -7276,7 +7276,8 @@ drv_gpu_spirv_lower_load_block(
 /*
  * Emits the load of one word of push constants or of a uniform block and
  * returns its value, widening what the shader reads of it.  A word that is
- * not four-byte aligned latches EINVAL.
+ * not four-byte aligned, or whose end does not fit in 32 bits, latches
+ * EINVAL.
  */
 static uint32_t
 drv_gpu_spirv_load_word(
@@ -7291,6 +7292,12 @@ drv_gpu_spirv_load_word(
 
 	/* A word starts on a four-byte boundary. */
 	if ((byte & 3U) != 0U) {
+		parser->error = EINVAL;
+		return 0U;
+	}
+
+	/* The range the shader reads ends after the word, at a place 32 bits hold. */
+	if (byte > UINT32_MAX - 4U) {
 		parser->error = EINVAL;
 		return 0U;
 	}
@@ -16606,6 +16613,7 @@ drv_gpu_spirv_lower_switch(
 	uint32_t header;
 	uint32_t index;
 	uint32_t later;
+	int in_loop;
 	int seen;
 
 	/*
@@ -16673,13 +16681,19 @@ drv_gpu_spirv_lower_switch(
 
 	/*
 	 * No target may be the innermost loop's header: a back edge from a
-	 * switch is not lowered.
+	 * switch is not lowered.  Outside a loop no target is a header,
+	 * whatever its id.
 	 */
 	header = NO_VALUE;
-	if (parser->loop_depth != 0U)
+	in_loop = 0;
+	if (parser->loop_depth != 0U) {
 		header = parser->loops[parser->loop_depth - 1U].header;
+		in_loop = 1;
+	}
+
+	/* Refuses the first target that is the header. */
 	for (index = 2U; index < count; index += 2U) {
-		if (word[index] == header) {
+		if (in_loop != 0 && word[index] == header) {
 			/*
 			 * Records the unsupported instruction in the caller's
 			 * diagnostic.

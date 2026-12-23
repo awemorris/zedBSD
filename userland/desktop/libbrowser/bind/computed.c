@@ -5160,8 +5160,8 @@ computed_write_offset(
 
 /*
  * Writes font-family: each family as the style names it, a name with a
- * character other than a letter, a digit or a hyphen in double quotes,
- * separated by ", ".
+ * character other than a letter, a digit or a hyphen, or that would read as
+ * a generic family, in double quotes, separated by ", ".
  */
 static int
 computed_write_font_family(
@@ -5186,6 +5186,8 @@ computed_write_font_family(
 
 		/* The name, in quotes when it needs them. */
 		quoted = computed_needs_quotes(family);
+		if (((style->family_generics >> index) & 1U) == 0 && css_family_generic(family) != NULL)
+			quoted = 1;
 		if (quoted) {
 			error = computed_write_url_quoted(family, out);
 		} else {

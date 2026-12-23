@@ -32,9 +32,17 @@
 /* The most arguments a timer passes on to its callback. */
 #define TIMER_ARGUMENTS_MAX 16U
 
+/* The buckets of the timers' numbers a window begins with (a power of two). */
+#define TIMER_BUCKETS_MIN 16U
+
 /* How long a round of timers runs before it ends for a waiting input or frame, in microseconds. */
 #define TIMER_ROUND_BUDGET_US 16000
 
+static uint32_t *timer_bucket(const struct bind_window *window, uint32_t id, int own, int animation);
+static uint32_t *timer_link(struct bind_window *window, size_t index);
+static void timer_index(struct bind_window *window);
+static int timer_push(struct bind_window *window, const struct bind_timer *timer);
+static void timer_remove(struct bind_window *window, size_t index);
 static int timer_string_allowed(struct bind_window *window, struct vm_string *code, int *allowed);
 static int timer_add(struct vm_realm *realm, const vm_value *args, unsigned count, int repeat, int own, vm_value *result);
 static int timer_clear(struct vm_realm *realm, const vm_value *args, unsigned count, int own, int animation);
@@ -362,6 +370,126 @@ bind_run_timers(
 	return 0;
 }
 
+/* The bucket of a timer's number: the numbers of a kind come one after the other, so each kind has its own first bucket. */
+static uint32_t *
+timer_bucket(
+	const struct bind_window *window,
+	uint32_t id,
+	int own,
+	int animation)
+{
+	size_t kind;
+
+	kind = (own ? 2U : 0U) + (animation ? 1U : 0U);
+	return &window->timer_buckets[(id + kind * (window->timer_bucket_count / 4U)) & (window->timer_bucket_count - 1U)];
+}
+
+/* What names the place of a numbered timer in its bucket: the bucket, or the next of the timer before it. */
+static uint32_t *
+timer_link(
+	struct bind_window *window,
+	size_t index)
+{
+	struct bind_timer *timer;
+	uint32_t *link;
+
+	timer = wb_vector_at(&window->timers, index);
+	link = timer_bucket(window, timer->id, timer->own, timer->animation);
+	while (*link != index + 1U) {
+		timer = wb_vector_at(&window->timers, *link - 1U);
+		link = &timer->next;
+	}
+	return link;
+}
+
+/* Puts every numbered timer in its bucket again, after the buckets changed (none, with no timers). */
+static void
+timer_index(
+	struct bind_window *window)
+{
+	struct bind_timer *timer;
+	uint32_t *bucket;
+	size_t index;
+
+	if (window->timer_bucket_count == 0U)
+		return;
+	memset(window->timer_buckets, 0, window->timer_bucket_count * sizeof(*window->timer_buckets));
+	for (index = 0; index < window->timers.count; index++) {
+		timer = wb_vector_at(&window->timers, index);
+		if (timer->id == 0U)
+			continue;
+		bucket = timer_bucket(window, timer->id, timer->own, timer->animation);
+		timer->next = *bucket;
+		*bucket = (uint32_t)(index + 1U);
+	}
+}
+
+/* Adds a numbered timer to the queue and to its bucket, the buckets growing with the timers.  Returns 0, or ENOMEM (nothing is added). */
+static int
+timer_push(
+	struct bind_window *window,
+	const struct bind_timer *timer)
+{
+	struct bind_timer *queued;
+	uint32_t *buckets;
+	uint32_t *bucket;
+	size_t count;
+	int status;
+
+	/* The buckets are as many as the timers, or more. */
+	if (window->timers.count >= window->timer_bucket_count) {
+		count = window->timer_bucket_count != 0U ? window->timer_bucket_count : TIMER_BUCKETS_MIN;
+		while (count <= window->timers.count)
+			count *= 2U;
+		buckets = realloc(window->timer_buckets, count * sizeof(*buckets));
+		if (buckets == NULL)
+			return ENOMEM;
+		window->timer_buckets = buckets;
+		window->timer_bucket_count = count;
+		timer_index(window);
+	}
+
+	/* The timer, the first of its bucket. */
+	status = wb_vector_push(&window->timers, timer);
+	if (status != 0)
+		return status;
+	queued = wb_vector_at(&window->timers, window->timers.count - 1U);
+	bucket = timer_bucket(window, queued->id, queued->own, queued->animation);
+	queued->next = *bucket;
+	*bucket = (uint32_t)window->timers.count;
+	return 0;
+}
+
+/* Takes the timer at a place off the queue and its bucket; the last timer takes its place. */
+static void
+timer_remove(
+	struct bind_window *window,
+	size_t index)
+{
+	struct bind_timer *timer;
+	struct bind_timer *last;
+
+	timer = wb_vector_at(&window->timers, index);
+	if (timer->id != 0U)
+		*timer_link(window, index) = timer->next;
+	last = wb_vector_at(&window->timers, window->timers.count - 1U);
+	if (last != timer) {
+		if (last->id != 0U)
+			*timer_link(window, window->timers.count - 1U) = (uint32_t)(index + 1U);
+		*timer = *last;
+	}
+	wb_vector_pop(&window->timers);
+}
+
+/* Drops every timer of a window (none runs any more). */
+void
+bind_timers_drop(
+	struct bind_window *window)
+{
+	window->timers.count = 0;
+	timer_index(window);
+}
+
 /*
  * Marks the callbacks and arguments of a window's timers.
  */
@@ -509,8 +637,8 @@ timer_clear(
 {
 	struct bind_window *window;
 	struct bind_timer *timer;
-	struct bind_timer *last;
 	uint32_t id;
+	uint32_t place;
 	size_t index;
 	int status;
 
@@ -535,18 +663,15 @@ timer_clear(
 			timer->callback = VM_VALUE_EMPTY;
 	}
 
-	/* The timer with it goes (the last one takes its place). */
-	for (index = 0; index < window->timers.count; index++) {
-		/* Skips each unrelated timer without modifying the queue. */
-		timer = wb_vector_at(&window->timers, index);
-		if (timer->id != id || timer->own != own || timer->animation != animation)
-			continue;
-
-		/* The last stored timer occupies the canceled timer's former slot. */
-		last = wb_vector_at(&window->timers, window->timers.count - 1U);
-		*timer = *last;
-		wb_vector_pop(&window->timers);
-		break;
+	/* The timer with it goes: the one of the number and the kind among those of its bucket. */
+	place = window->timer_bucket_count != 0U ? *timer_bucket(window, id, own, animation) : 0U;
+	while (place != 0U) {
+		timer = wb_vector_at(&window->timers, place - 1U);
+		if (timer->id == id && timer->own == own && timer->animation == animation) {
+			timer_remove(window, place - 1U);
+			break;
+		}
+		place = timer->next;
 	}
 
 	/* Succeeded: no timer has the number. */
@@ -628,7 +753,7 @@ timer_frame_add(
 	timer.incumbent = vm_incumbent_realm(realm->heap);
 
 	/* Registers the completed animation timer before consuming its sequence numbers. */
-	status = wb_vector_push(&window->timers, &timer);
+	status = timer_push(window, &timer);
 	if (status != 0)
 		return status;
 
@@ -907,7 +1032,7 @@ timer_add(
 	timer.incumbent = vm_incumbent_realm(realm->heap);
 
 	/* Publishes the completed timer before consuming its identifiers. */
-	status = wb_vector_push(&window->timers, &timer);
+	status = timer_push(window, &timer);
 	if (status != 0)
 		return status;
 
@@ -931,7 +1056,6 @@ timer_run_due(
 	struct bind_window *window)
 {
 	struct bind_timer *queued;
-	struct bind_timer *last;
 	struct bind_timer timer;
 	uint64_t limit;
 	int64_t started;
@@ -942,7 +1066,7 @@ timer_run_due(
 
 	/* Detached contexts cannot deliver callbacks, including newly queued timers. */
 	if (window->detached) {
-		window->timers.count = 0;
+		bind_timers_drop(window);
 		return 0;
 	}
 
@@ -963,10 +1087,7 @@ timer_run_due(
 			queued->sequence = window->next_sequence;
 			window->next_sequence++;
 		} else {
-			/* The last timer occupies the completed timeout's former slot. */
-			last = wb_vector_at(&window->timers, window->timers.count - 1U);
-			*queued = *last;
-			wb_vector_pop(&window->timers);
+			timer_remove(window, index);
 		}
 
 		/* An animation frame starts the rendering update (the timer was taken off the queue as the update's first). */
@@ -1008,7 +1129,6 @@ bind_run_presented_frame(
 	int *ran)
 {
 	struct bind_timer *queued;
-	struct bind_timer *last;
 	struct bind_timer timer;
 	const struct bind_timer *best;
 	size_t index;
@@ -1035,13 +1155,11 @@ bind_run_presented_frame(
 		found = index;
 	}
 
-	/* Taken off the queue (an animation frame does not repeat), the last timer in its slot, then the update it starts. */
+	/* Taken off the queue (an animation frame does not repeat), then the update it starts. */
 	if (best != NULL) {
 		queued = wb_vector_at(&window->timers, found);
 		timer = *queued;
-		last = wb_vector_at(&window->timers, window->timers.count - 1U);
-		*queued = *last;
-		wb_vector_pop(&window->timers);
+		timer_remove(window, found);
 		*ran = 1;
 		status = timer_run_frame(window, window->next_sequence, &timer);
 		if (status != 0 || window->detached)
@@ -1091,7 +1209,6 @@ timer_run_frame(
 	uint64_t steps_to;
 	uint64_t presented;
 	size_t index;
-	size_t kept;
 	void *unit;
 	int internal;
 	int eligible;
@@ -1172,18 +1289,16 @@ timer_run_frame(
 		(void)window->host.animation_tick(window->host.context, &rest);
 
 	/* They leave the queue, and run in the order they were made. */
-	kept = 0;
-	for (index = 0; index < window->timers.count; index++) {
+	index = 0;
+	while (index < window->timers.count) {
 		queued = wb_vector_at(&window->timers, index);
 		eligible = queued->animation && ((queued->due <= window->now && queued->sequence < limit && !timer_waits_frame(window, queued)) ||
 		    (queued->id != 0U && queued->sequence >= steps_from && queued->sequence < steps_to));
 		if (eligible)
-			continue;
-		if (kept != index)
-			*(struct bind_timer *)wb_vector_at(&window->timers, kept) = *queued;
-		kept++;
+			timer_remove(window, index);
+		else
+			index++;
 	}
-	window->timers.count = kept;
 	window->prompted = 0;
 	qsort(window->frame_callbacks.items, window->frame_callbacks.count, sizeof(struct bind_timer), timer_compare_sequence);
 
@@ -1264,7 +1379,7 @@ timer_frame_keep(
 	}
 
 	/* The callback, due as it was, keeping its sequence. */
-	status = wb_vector_push(&window->timers, timer);
+	status = timer_push(window, timer);
 	if (status != 0)
 		return 0;
 	return 1;

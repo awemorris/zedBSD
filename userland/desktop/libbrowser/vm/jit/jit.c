@@ -18,6 +18,7 @@
  */
 
 #include "vm/jit/jit.h"
+#include "vm/jit/masm.h"
 #include "vm/bytecode.h"
 #include "vm/internal.h"
 #include "base/os-system.h"
@@ -67,6 +68,9 @@
 /* The calls and the loop weights of the measurement's points (VM_JIT_MEASURE_CALLS_COUNT, VM_JIT_MEASURE_WEIGHTS_COUNT). */
 static const uint64_t jit_measure_calls[VM_JIT_MEASURE_CALLS_COUNT] = { 2U, 8U, 32U, 128U, 1024U };
 static const uint64_t jit_measure_weights[VM_JIT_MEASURE_WEIGHTS_COUNT] = { 10U, 100U, 1000U };
+
+/* The macro assembler's entry keeps the engine's tag of the int32 values in a register. */
+_Static_assert(VM_MASM_TAG_VALUE == VM_VALUE_INT32_TAG, "the macro assembler's tag is the int32 values' tag");
 
 /* The counters of the measurement's points follow one another in the order of the points. */
 _Static_assert(WB_STAT_JS_JIT_M_HOT_N1024K1000_COUNT - WB_STAT_JS_JIT_M_HOT_N2K10_COUNT + 1 == VM_JIT_MEASURE_POINTS,
@@ -826,8 +830,14 @@ jit_heap_configure(
 	/* The heap's copy. */
 	memcpy(&jit->config, config, sizeof(jit->config));
 
-	/* The mode in effect: none where the machine code cannot run, and none while measuring. */
+	/* Whether machine code can run here at all. */
 	supported = vm_jit_supported();
+
+	/* No compiler where the macro assembler writes for no machine, though the code memory works. */
+	if (supported)
+		supported = vm_masm_supported();
+
+	/* The mode in effect: none where the compilers' code cannot run or be made, and none while measuring. */
 	jit->mode = VM_JIT_MODE_OFF;
 	if (supported && config->measure == 0U)
 		jit->mode = config->mode;

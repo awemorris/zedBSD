@@ -59,6 +59,9 @@ unsigned ghci_scan_largest_mode(const struct ghci_display *display);
 /* Reports the index of the mode the display is in when nobody has chosen one, and which a client is told to prefer. */
 unsigned ghci_scan_default_mode(const struct ghci_display *display);
 
+/* Reports the packed formats the display scans (GPU_DISPLAY_FORMAT_BGRA8888, GPU_DISPLAY_FORMAT_RGBA8888). */
+uint32_t ghci_scan_formats(const struct ghci_device *device);
+
 /* Reports the bytes a frame of every mode fits in, its rows on the memory line. */
 uint64_t ghci_scan_frame_bytes(const struct ghci_display *display);
 

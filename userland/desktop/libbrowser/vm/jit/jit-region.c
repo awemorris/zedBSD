@@ -34,10 +34,11 @@
  * region of its own, seals it, calls it, writes other code at the same
  * addresses after flushes, and checks that a flush gives the commit charge
  * back; two of its modes make the heap's own region fail, for good or for a
- * while.
+ * while, and one runs the macro assembler's code (vm_masm_check).
  */
 
 #include "vm/jit/jit.h"
+#include "vm/jit/masm.h"
 #include "vm/internal.h"
 #include "base/base.h"
 #include "base/os-system.h"
@@ -77,6 +78,7 @@
 #define JIT_SELFTEST_LASTING	2U	/* the heap's reservation refused: the heap's compilers go off */
 #define JIT_SELFTEST_TRANSIENT	3U	/* the heap's commit short: the region blocked, then lifted */
 #define JIT_SELFTEST_COMMIT	4U	/* commits and flushes in a loop: a flush gives the commit charge back */
+#define JIT_SELFTEST_MASM	5U	/* the macro assembler's code run and compared with C */
 
 /* The function the self-test's code is. */
 typedef int (*jit_selftest_function)(void);
@@ -102,6 +104,7 @@ static int jit_selftest_commit(int64_t *detail);
 static int jit_selftest_premise(const struct vm_heap *heap);
 static int jit_selftest_lasting(struct vm_heap *heap);
 static int jit_selftest_transient(struct vm_heap *heap);
+static int jit_selftest_masm(int64_t *detail);
 
 /*
  * Puts code into a region and gives where it went.
@@ -918,6 +921,10 @@ vm_jit_idle(
  * refused, which turns the heap's compilers off; mode 3 has a commit fall
  * short, which blocks the region until two stamps lift the block, and then
  * places code.
+ *
+ * Mode 5 runs the macro assembler's code in a region of its own and compares
+ * what it does with C (detail: the calls made, or which case failed; see
+ * vm_masm_check).  It gives -1 in a build with no macro assembler.
  */
 int
 vm_jit_selftest(
@@ -955,6 +962,9 @@ vm_jit_selftest(
 		break;
 	case JIT_SELFTEST_COMMIT:
 		failed = jit_selftest_commit(detail);
+		break;
+	case JIT_SELFTEST_MASM:
+		failed = jit_selftest_masm(detail);
 		break;
 	default:
 		/* A mode this build does not know. */
@@ -1191,8 +1201,8 @@ jit_selftest_code(
 #if defined(__x86_64__) || defined(_M_X64)
 	/*
 	 * mov eax, constant; ret.
-	 * Values referenced: Intel 64 and IA-32 Architectures Software
-	 * Developer's Manual, Volume 2 (MOV, the opcode B8+rd with an imm32;
+	 * Values referenced: Intel 64 and IA-32 Architectures Software Developer's
+	 * Manual (325462-093US), Volume 2 (MOV, the opcode B8+rd with an imm32;
 	 * RET, the near return C3).
 	 */
 	bytes[0] = 0xb8U;
@@ -1210,8 +1220,8 @@ jit_selftest_code(
 	/*
 	 * movz w0, constant; ret.
 	 * Values referenced: Arm Architecture Reference Manual for A-profile
-	 * architecture (MOVZ, 32-bit, the base 0x52800000 with imm16 at bit 5;
-	 * RET, 0xd65f03c0 with Rn x30).
+	 * architecture (DDI 0487; MOVZ, 32-bit, the base 0x52800000 with imm16 at
+	 * bit 5; RET, 0xd65f03c0 with Rn x30).
 	 */
 	words[0] = 0x52800000U | ((uint32_t)constant << 5);
 	words[1] = 0xd65f03c0U;
@@ -1219,9 +1229,9 @@ jit_selftest_code(
 	/*
 	 * addi a0, zero, constant; jalr zero, 0(ra).
 	 * Values referenced: The RISC-V Instruction Set Manual, Volume I:
-	 * Unprivileged ISA (the I-type of ADDI, opcode 0x13 with funct3 0, and
-	 * of JALR, opcode 0x67; rd at bit 7, rs1 at bit 15, imm[11:0] at bit
-	 * 20).
+	 * Unprivileged ISA (20240411; the I-type of ADDI, opcode 0x13 with funct3
+	 * 0, and of JALR, opcode 0x67; rd at bit 7, rs1 at bit 15, imm[11:0] at
+	 * bit 20).
 	 */
 	words[0] = ((uint32_t)constant << 20) | 0x00000513U;
 	words[1] = 0x00008067U;
@@ -1688,5 +1698,30 @@ jit_selftest_transient(
 		return stage;
 
 	/* Succeeded: a shortage blocked the region for a while. */
+	return 0;
+}
+
+/*
+ * Runs the macro assembler's code and compares it with C: 0, the number of
+ * the group that failed, or -1 in a build with no macro assembler.
+ */
+static int
+jit_selftest_masm(
+	int64_t *detail)
+{
+	int supported;
+	int group;
+
+	/* Nothing to run where the macro assembler writes for no machine. */
+	supported = vm_masm_supported();
+	if (supported == 0)
+		return -1;
+
+	/* Every operation's code. */
+	group = vm_masm_check(detail);
+	if (group != 0)
+		return group;
+
+	/* Succeeded: the code does what C does. */
 	return 0;
 }

@@ -25,9 +25,13 @@ ld \- the linker
 .IR keyword ]...
 .RB [ \-Map
 .IR file ]
+.RB [ \-v ]
 .IR file ...
 .RB [ \-l
 .IR name ]...
+.br
+.B ld
+.B \-\-version
 .SH DESCRIPTION
 .B ld
 joins relocatable objects, archives and shared objects into one output file:
@@ -474,6 +478,17 @@ the target is the CPU of the first input that names one (an object, a shared
 object, or the first ELF member of an archive), and the CPU the tool was built
 for when no input does; if both are given the last one decides.
 The inputs must be for the target.
+.TP
+.B \-\-version
+Write to the standard output a line with the name the command was called by and
+the version, then a line
+.B "Target:"
+with the triple of the target that
+.B \-\-target=
+or
+.B \-m
+names, or else of the CPU the tool was built for, and succeed.
+Nothing is linked and the other words of the line are not read.
 .SH "LINK OPTIONS"
 These options are read by the link's own option reader; the compiler
 driver passes them on with
@@ -737,6 +752,13 @@ The file is written with mode 0644.
 The option cannot be used with
 .BR \-r :
 a relocatable output has no addresses to map, and the combination is an error.
+.TP
+.B \-v
+Write to the standard output a line with the name the command was called by, the
+version and the target, before the link.
+Without an input
+.B ld \-v
+only writes the line and succeeds.
 .SH "LINKER-DEFINED SYMBOLS"
 The linker defines these names when an input refers to one and no object
 defines it; its own definition replaces that of a shared object, since each

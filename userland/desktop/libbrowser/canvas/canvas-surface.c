@@ -66,6 +66,7 @@ canvas_state_reset(
 	state->font.size = 10.0f;
 	state->font.weight = 400;
 	state->font.family_count = 1U;
+	state->font.family_generics = 1U;
 	state->font.family_length[0] = 10U;
 	for (index = 0; index < 10U; index++)
 		state->font.family[0][index] = (uint16_t)"sans-serif"[index];
