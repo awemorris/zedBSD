@@ -680,8 +680,17 @@ test_create_through_links(void)
 	one_open("to-file", create, 0, "/work", "file", 0);
 	one_open("to-file", create | O_TRUNC, 0, "/work", "file", 0);
 	CHECK(truncate_calls == 1U);
-	one_open("to-dir", O_RDONLY | O_CREAT, 0, "/work", "dir", 0);
+
+	/* O_CREAT makes only regular files, so a directory there is refused. */
+	one_open("dir", O_RDONLY | O_CREAT, EISDIR, NULL, NULL, 0);
+	one_open("dir/", O_RDONLY | O_CREAT, EISDIR, NULL, NULL, 0);
+	one_open(".", O_RDONLY | O_CREAT, EISDIR, NULL, NULL, 0);
+	one_open("to-dir", O_RDONLY | O_CREAT, EISDIR, NULL, NULL, 0);
 	one_open("to-dir", create, EISDIR, NULL, NULL, 0);
+
+	/* Without it a directory opens for reading, as before. */
+	one_open("dir", O_RDONLY, 0, "/work", "dir", 0);
+	one_open("to-dir", O_RDONLY | O_DIRECTORY, 0, "/work", "dir", 0);
 }
 
 /* The checks and the creation are those of the mount the link leads to. */

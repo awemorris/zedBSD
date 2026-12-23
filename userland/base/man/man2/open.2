@@ -182,7 +182,11 @@ or
 was used to create a file or on a file that does not support it.
 .TP
 .B EISDIR
-A directory was opened for writing.
+A directory was opened for writing, or
+.B O_CREAT
+was given and
+.I path
+names an existing directory.
 .TP
 .B ELOOP
 Too many symbolic links were met, or

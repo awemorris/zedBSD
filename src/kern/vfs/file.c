@@ -547,8 +547,12 @@ file_openat_common(
 		goto fail_file;
 	}
 
-	/* A directory is only ever opened for reading, execution or search. */
-	if (inode->i_type == INODE_DIR && file_access_writable(flags)) {
+	/*
+	 * A directory is only ever opened for reading, execution or search,
+	 * and never by an open that would create a regular file in its place.
+	 */
+	if (inode->i_type == INODE_DIR &&
+	    (file_access_writable(flags) || (flags & O_CREAT) != 0)) {
 		path_release(&found);
 		error = EISDIR;
 		goto fail_file;
