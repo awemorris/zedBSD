@@ -195,6 +195,7 @@ static layout_unit position_columns_width(const struct layout_box *box, int dept
 static layout_unit position_block_width(const struct layout_box *child, int narrow, const struct position_floats *before, int depth);
 static layout_unit position_limited_width(const struct layout_box *box, layout_unit width);
 static layout_unit position_fixed_frame(const struct layout_box *box);
+static layout_unit position_multicol_width(const struct layout_box *box, int narrow, layout_unit flow, layout_unit spanning);
 static layout_unit position_sum(layout_unit first, layout_unit second);
 static int position_floats_only(const struct layout_box *box);
 static layout_unit position_beside(layout_unit margin, layout_unit floats);
@@ -2100,16 +2101,23 @@ position_measured_width(
 	layout_unit right;
 	layout_unit floats_left;
 	layout_unit floats_right;
+	layout_unit spanning;
 	int floats_only;
 	int own_context;
+	int columns;
 
 	/* Stops at the depth the layout stops at. */
 	if (depth > LAYOUT_DEPTH_MAX)
 		return 0;
 
 	/* Size containment (or inline-size containment) gives the box the intrinsic width contain-intrinsic-width says, not its content's. */
-	if (!box->replaced && (layout_containment(box) & 17U) != 0)
-		return layout_contained_size(box, 0);
+	columns = layout_multicol_wanted(box);
+	if (!box->replaced && (layout_containment(box) & 17U) != 0) {
+		width = layout_contained_size(box, 0);
+		if (columns)
+			width = position_multicol_width(box, narrow, width, 0);
+		return width;
+	}
 
 	/*
 	 * A replaced box's content is as wide as it was sized; one sized by a
@@ -2155,6 +2163,8 @@ position_measured_width(
 		floats_only = position_floats_only(box);
 		if (!floats_only) {
 			width = position_lines_width(box, narrow, before, depth);
+			if (columns)
+				width = position_multicol_width(box, narrow, width, 0);
 			return width;
 		}
 	}
@@ -2167,6 +2177,7 @@ position_measured_width(
 	 * As narrow as it goes, each float stands alone.
 	 */
 	widest = 0;
+	spanning = 0;
 	floats_left = 0;
 	floats_right = 0;
 	around.width = 0;
@@ -2218,10 +2229,14 @@ position_measured_width(
 			}
 		}
 
-		/* The widest child. */
+		/* The widest child, and the widest of those that go across all the columns. */
 		width = position_sum(width, position_sum(left, right));
-		if (width > widest)
+		if (columns && child->style->multicol_span == 1) {
+			if (width > spanning)
+				spanning = width;
+		} else if (width > widest) {
 			widest = width;
+		}
 
 		/* The floats after it start a row of their own. */
 		floats_left = 0;
@@ -2229,8 +2244,54 @@ position_measured_width(
 		around.side = CSS_FLOAT_NONE;
 	}
 
+	/* The flow of a box with columns is one column wide. */
+	if (columns)
+		widest = position_multicol_width(box, narrow, widest, spanning);
+
 	/* The widest block, or the most floats side by side. */
 	return widest;
+}
+
+/*
+ * Turns the width of the flow of a box with columns into the box's own: the
+ * columns side by side with their gaps, and no less than what spans them all.
+ *
+ * As narrow as it goes, a column-width lets a column be narrower than its
+ * content and only one column is counted; without a limit it is the least
+ * width of a column (what Chromium does; css-multicol leaves it open).
+ */
+static layout_unit
+position_multicol_width(
+	const struct layout_box *box,
+	int narrow,
+	layout_unit flow,
+	layout_unit spanning)
+{
+	layout_unit column;
+	layout_unit gap;
+	layout_unit width;
+	int count;
+	int index;
+
+	/* The gap between the columns (a percentage is of the width being measured, and is nothing). */
+	layout_multicol_geometry(box, 0, &count, &column, &gap);
+
+	/* The width of one column. */
+	column = layout_from_px(box->style->multicol_width);
+	width = flow;
+	if (column > 0 && (narrow ? column < width : column > width))
+		width = column;
+
+	/* The other columns, each after a gap. */
+	flow = width;
+	count = column > 0 && narrow ? 1 : box->style->multicol_count;
+	for (index = 1; index < count; index++)
+		width = position_sum(width, position_sum(gap, flow));
+
+	/* What spans the columns is as wide as they are together. */
+	if (width < spanning)
+		width = spanning;
+	return width;
 }
 
 /*
