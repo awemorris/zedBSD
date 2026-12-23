@@ -18,7 +18,7 @@
 extern "C" {
 #endif
 
-#if defined(__ZEDBSD_CC__)
+#if defined(__ZCC__)
 
 /*
  * The zedBSD C compiler does the atomic operations on an object of 1, 2, 4
