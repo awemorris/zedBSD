@@ -1942,14 +1942,14 @@ view_remotes_stop(
 		current = 0U;
 		if (cluster->agent != NULL)
 			current = vm_agent_task_current(cluster->agent);
-		if (current == task)
-			vm_agent_request_termination(cluster->agent, task);
-
-		wb_mutex_unlock(&cluster->lock);
 		if (current == task) {
+			/* The task, and its waits before another task can begin and wait for a request. */
+			vm_agent_request_termination(cluster->agent, task);
 			net_loader_client_abort_waited(cluster->client);
 			error = 0;
 		}
+
+		wb_mutex_unlock(&cluster->lock);
 	}
 
 	wb_mutex_unlock(&remotes->lock);
@@ -4438,7 +4438,8 @@ cluster_drop_heap(
  * shows, and at the pages of the frames inside it, as the page is left (on
  * its thread), with PAGE_UNLOAD_MS for the listeners, after which they
  * are stopped; a page whose script was stopped hears nothing.  When the
- * frame leaves its cluster too (gone), its synchronous requests fail at once.
+ * frame leaves its cluster too (gone), the synchronous requests of its page
+ * and of the others its listeners reach fail at once.
  */
 static void
 remote_unload(
@@ -4456,12 +4457,14 @@ remote_unload(
 	if (stopped)
 		return;
 
-	/* A frame that goes is not waited for: no synchronous request. */
-	if (gone)
+	/* A frame that goes is not waited for: no synchronous request, of its page or through another of the agent. */
+	shared = remote->own->shared;
+	if (gone) {
 		remote->own->closing = 1;
+		shared->leaving = 1;
+	}
 
 	/* One task, its deadline set inside it (the task's beginning clears one set before), which no other page's script runs in. */
-	shared = remote->own->shared;
 	agent = vm_heap_agent(remote->own->heap);
 	vm_agent_task_begin(agent);
 	cluster_advance_time(remote->home);
@@ -4471,6 +4474,9 @@ remote_unload(
 	vm_agent_clear_deadline(agent);
 	shared->held = 0;
 	vm_agent_task_end(agent);
+
+	/* The pages that stay make their requests again. */
+	shared->leaving = 0;
 }
 
 /*

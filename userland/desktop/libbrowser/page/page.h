@@ -430,13 +430,16 @@ struct page_child_tree {
  * script's checkpoint starts what it left ready in any of the pages, unless
  * held is set (a task with a deadline of one page's runs, which must not end
  * another's script): then owed is set, and the holder has
- * page_heap_checkpoint start it later.
+ * page_heap_checkpoint start it later.  leaving is set while a page that
+ * leaves the agent for good fires its unload: a synchronous request of any
+ * of the pages, which its listeners reach, fails at once.
  */
 struct page_heap {
 	struct vm_heap *heap;
 	struct wb_vector pages;
 	int held;
 	int owed;
+	int leaving;
 };
 
 struct page {
