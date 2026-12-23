@@ -10,8 +10,10 @@ as \- the assembler
 .RB [ \-o
 .IR output ]
 .RB [ \-\-target=\fIname\fP ]
-.RB [ \-W ]
+.RB [ \-W " | " \-\-no\-warn ]
+.RB [ \-\-warn ]
 .RB [ \-\-fatal\-warnings ]
+.RB [ \-\-noexecstack ]
 .RB [ \-g ]
 .RB [ \-\-64 ]
 .RB [ \-v ]
@@ -126,11 +128,30 @@ Without the option the target is the CPU the tool was built for; a build
 for a CPU that has no assembler needs the option.
 .TP
 .B \-W
+.TQ
+.B \-\-no\-warn
 Do not print warnings.
+.TP
+.B \-\-warn
+Print warnings, which is the default: it takes back an earlier
+.BR \-W ,
+.B \-\-no\-warn
+or
+.BR \-\-fatal\-warnings .
 .TP
 .B \-\-fatal\-warnings
 Count every warning as an error.
 The object is then not written, and the status is 1.
+It takes back an earlier
+.B \-W
+or
+.BR \-\-no\-warn .
+.TP
+.B \-\-noexecstack
+Accepted with no effect: the object always has a
+.B .note.GNU\-stack
+section, which says that the code needs no executable stack unless the text
+made the section and said otherwise.
 .TP
 .B \-g
 Accepted and ignored.
