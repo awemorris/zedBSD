@@ -480,23 +480,28 @@ page_paint_editing(
 	struct dom_node *end;
 	uint32_t start_offset;
 	uint32_t end_offset;
+	size_t first;
 	int backward;
 	int found;
 	int error;
+
+	/* The window of the document, which keeps what this paint draws of its selection (nothing until it does). */
+	window = page->window;
+	if (document != page->document)
+		window = document->view;
+	bind_selection_drawn(window, NULL, 0, NULL, 0);
 
 	/* Only while the view has the focus. */
 	if (!page->window_focused)
 		return 0;
 
 	/* The selection of the document. */
-	window = page->window;
-	if (document != page->document)
-		window = document->view;
 	found = bind_selection_points(window, &start, &start_offset, &end, &end_offset, &backward);
 	if (!found)
 		return 0;
 
 	/* A caret, or a highlight. */
+	first = list->items.count;
 	if (start == end && start_offset == end_offset) {
 		error = editing_paint_caret(page, list, tree, start, start_offset);
 	} else {
@@ -504,6 +509,10 @@ page_paint_editing(
 	}
 	if (error != 0)
 		return error;
+
+	/* What was drawn, when anything was. */
+	if (list->items.count != first)
+		bind_selection_drawn(window, start, start_offset, end, end_offset);
 
 	/* Succeeded: the selection is shown. */
 	return 0;
@@ -651,8 +660,8 @@ editing_shown(
 	if (box->style->visibility != 0)
 		return 0;
 
-	/* Nor what is inside a box of no opacity. */
-	for (up = box; up != NULL; up = up->parent) {
+	/* Nor what is inside a box of no opacity (one in the top layer has none above it, as the painting has). */
+	for (up = box; up != NULL; up = layout_above(up)) {
 		if (up->style->opacity <= EDITING_OPACITY_NONE)
 			return 0;
 	}

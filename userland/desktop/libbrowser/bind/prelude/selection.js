@@ -18,8 +18,8 @@
         NODE_TYPE = getter(g.Node.prototype, 'nodeType'), PARENT_NODE = getter(g.Node.prototype, 'parentNode'),
         PREVIOUS_SIBLING = getter(g.Node.prototype, 'previousSibling'), DATA_LENGTH = getter(g.CharacterData.prototype, 'length');
     // The state of each window's document: range (null when empty), backward, whether a selectionchange is queued, the
-    // column the last move by lines or paragraphs kept (null, or its x and the selection it left), and the ends and the
-    // visibility it was last set with (a script may move the range itself, which these keep apart).
+    // column the last move by lines or paragraphs kept (null, or its x and the selection it left), and the ends it was last
+    // set with (a script may move the range itself, which these keep apart).
     var states = new SAFE_WEAK_MAP();
     function state(sel) {
       var st = WEAK_MAP_GET(states, sel);
@@ -65,11 +65,10 @@
       next = range ? ends(range, !!backward) : null;
       held = live(st);
       same = range ? !!held && !!st.at && sameEnds(st.at, next) && sameEnds(ends(held, st.backward), next) : !held;
-      paint = !same && (st.shown || seen(st, held, st.backward) || seen(st, range, !!backward));
+      paint = !same && (seen(st, held, st.backward) || seen(st, range, !!backward));
       st.range = range;
       st.backward = !!backward;
       st.at = next;
-      if (!same) st.shown = seen(st, range, st.backward);
       native.selectionChanged(range, st.backward, paint);
       if (!same) changed(st);
       host = range ? hostOf(backward ? START_NODE(range) : END_NODE(range)) : null;
@@ -101,7 +100,7 @@
     function isNode(v) { try { NODE_TYPE(v); } catch (e) { return false; } return true; }
     function Selection(token = undefined, doc) {
       if (token !== TOKEN) throw new TypeError('Illegal constructor');
-      WEAK_MAP_SET(states, this, { doc: doc, range: null, backward: false, queued: false, column: null, at: null, shown: false });
+      WEAK_MAP_SET(states, this, { doc: doc, range: null, backward: false, queued: false, column: null, at: null });
     }
     tag(Selection, 'Selection');
     function accessor(name, f) {

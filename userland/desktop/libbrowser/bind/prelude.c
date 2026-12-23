@@ -5924,7 +5924,8 @@ prelude_set_animation_hook(
 /*
  * selectionChanged(range, backward, paint): the Range the document's
  * selection holds now (null when it is empty), and whether what is painted
- * of it changes.
+ * of it changes.  The page paints again too when the last paint drew the
+ * selection somewhere else than it is now (bind_selection_drawn).
  */
 static int
 prelude_selection_changed(
@@ -5935,8 +5936,14 @@ prelude_selection_changed(
 	vm_value *result)
 {
 	struct bind_window *window;
+	struct dom_node *start;
+	struct dom_node *end;
+	uint32_t start_offset;
+	uint32_t end_offset;
 	vm_value range;
+	int backward;
 	int paint;
+	int found;
 
 	/* The range the selection holds, kept for the engine to read its points. */
 	UNUSED_PARAMETER(this_value);
@@ -5950,6 +5957,19 @@ prelude_selection_changed(
 
 	/* The page paints it again when what it shows of it changes. */
 	paint = vm_to_boolean(js_argument(args, count, 2));
+
+	/* And when what was drawn is not where the selection now is (a script may have moved its Range with no word). */
+	if (!paint && window->selection_drawn) {
+		found = bind_selection_points(window, &start, &start_offset, &end, &end_offset, &backward);
+		if (!found) {
+			paint = 1;
+		} else if (start != window->selection_drawn_start ||
+			   end != window->selection_drawn_end ||
+			   start_offset != window->selection_drawn_start_offset ||
+			   end_offset != window->selection_drawn_end_offset) {
+			paint = 1;
+		}
+	}
 	if (paint && window->host.selection_changed != NULL)
 		window->host.selection_changed(window->host.context);
 	return 0;
@@ -6019,6 +6039,30 @@ bind_selection_points(
 
 	/* Succeeded: the selection's ends. */
 	return 1;
+}
+
+/*
+ * Keeps what a paint of the window's document drew of its selection: the
+ * ends drawn, or nothing (start NULL).
+ */
+void
+bind_selection_drawn(
+	struct bind_window *window,
+	const struct dom_node *start,
+	uint32_t start_offset,
+	const struct dom_node *end,
+	uint32_t end_offset)
+{
+	/* A window without one keeps nothing. */
+	if (window == NULL)
+		return;
+
+	/* The ends, compared later and never followed. */
+	window->selection_drawn = start != NULL;
+	window->selection_drawn_start = start;
+	window->selection_drawn_end = end;
+	window->selection_drawn_start_offset = start_offset;
+	window->selection_drawn_end_offset = end_offset;
 }
 
 /*

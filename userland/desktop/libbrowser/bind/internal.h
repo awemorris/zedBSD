@@ -691,6 +691,16 @@ struct bind_window {
 	/* The Range object the document's selection holds (NULL when it is empty), and whether its focus is the start. */
 	struct vm_cell *selection_range;
 	int selection_backward;
+	/*
+	 * What the last paint of the window's document drew of the selection: whether it drew anything, and the ends it drew
+	 * (compared only, never followed).  A script can move the selection's Range with no word to the engine, so a change of
+	 * the selection that paints nothing itself still repaints when what was drawn is not where the Range is now.
+	 */
+	int selection_drawn;
+	const struct dom_node *selection_drawn_start;
+	const struct dom_node *selection_drawn_end;
+	uint32_t selection_drawn_start_offset;
+	uint32_t selection_drawn_end_offset;
 	/* The prelude's function that places the selection's caret and reads its text (NULL until the prelude sets it). */
 	struct vm_cell *selection_hook;
 	/* The writes of the clipboard the window's scripts wait for (clipboard.c). */
