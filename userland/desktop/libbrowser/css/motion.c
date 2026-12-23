@@ -242,6 +242,7 @@ static const struct motion_field motion_fields[] = {
 #define MOTION_STOP_CURRENT 6
 #define MOTION_FLOOD_CURRENT 7
 #define MOTION_LIGHTING_CURRENT 8
+#define MOTION_COLUMN_RULE_CURRENT 9
 
 /* Whether a channel of a field is a color. */
 static int
@@ -1325,6 +1326,8 @@ motion_put(
 					style->flood_color = value->color;
 				if ((style->current_colors & (1U << MOTION_LIGHTING_CURRENT)) != 0U)
 					style->lighting_color = value->color;
+				if ((style->current_colors & (1U << MOTION_COLUMN_RULE_CURRENT)) != 0U)
+					style->column_rule_color = value->color;
 				if (style->paint_color == style->color)
 					style->paint_color = value->color;
 				style->color = value->color;

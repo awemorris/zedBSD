@@ -3283,6 +3283,7 @@ box_first_letter_in(
 		letter = box_new(tree, LAYOUT_TEXT, child->node, style, LAYOUT_WRITABLE_NO);
 		if (letter == NULL)
 			return ENOMEM;
+		letter->first_letter = 1;
 		letter->text = child->text;
 		letter->text_length = end;
 		letter->text_source = child->text_source;
@@ -5103,7 +5104,7 @@ box_styles_paint_same(
 	/* The colors and the opacity. */
 	if (style->background_color != with->background_color || style->outline_color != with->outline_color || style->opacity != with->opacity)
 		return 0;
-	if (style->color != with->color || style->paint_color != with->paint_color)
+	if (style->color != with->color || style->paint_color != with->paint_color || style->column_rule_color != with->column_rule_color)
 		return 0;
 	if (style->background_gradient != with->background_gradient || style->mask_gradient != with->mask_gradient || style->border_image != with->border_image)
 		return 0;
@@ -5168,6 +5169,7 @@ box_patch_colors(
 	style->background_color = from->background_color;
 	memcpy(style->border_color, from->border_color, sizeof(style->border_color));
 	style->outline_color = from->outline_color;
+	style->column_rule_color = from->column_rule_color;
 	style->opacity = from->opacity;
 	style->visibility = from->visibility;
 

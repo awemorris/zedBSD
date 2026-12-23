@@ -3750,7 +3750,7 @@ css_style_makes_context(
  * and not in what any box is made of: the background color, the places and
  * sizes of the background's layers, the gradients of the layers, of the mask
  * and of the border image that have one in both (the layout reads only
- * whether there is one; they are drawn of the style each time), the border colors, the outline,
+ * whether there is one; they are drawn of the style each time), the border colors, the columns' rule's color, the outline,
  * the corner radii, the box shadows and the opacity, the place
  * of a replaced element's content, the text decoration's color, and the custom properties
  * with them (they reach a box only through the properties that use them);
@@ -3825,6 +3825,7 @@ css_style_paint_only(
 	mixed.outline_style_declared = kept->outline_style_declared;
 	mixed.outline_color = kept->outline_color;
 	mixed.outline_offset = kept->outline_offset;
+	mixed.column_rule_color = kept->column_rule_color;
 	mixed.current_colors = kept->current_colors;
 	memcpy(mixed.radius, kept->radius, sizeof(mixed.radius));
 	mixed.text_decoration_color = kept->text_decoration_color;

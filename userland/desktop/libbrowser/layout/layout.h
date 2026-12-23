@@ -377,6 +377,8 @@ struct layout_box {
 	unsigned char auto_skipped;
 	/* Whether the box is the summary a details with no summary child shows in its place, which opens and closes it when clicked. */
 	unsigned char made_summary;
+	/* Whether a text box is the letter split off for a ::first-letter, whose style is the pseudo-element's and not its text's element's. */
+	unsigned char first_letter;
 	struct dom_node *node;
 	/* The computed style the box was built with, which the layout reads: its own copy (own_style) in the tree's arena. */
 	const struct css_style *style;

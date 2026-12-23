@@ -6504,13 +6504,16 @@ page_paint_patch_box(
 			return error;
 	}
 
-	/* The box itself, and the marker and the ellipses of its lines, which have its color. */
+	/* The box itself, and the marker and the ellipses of its lines and an inline box's own fragments (its edges), which have its color. */
 	recolored = box->style->paint_color != from->paint_color;
 	error = layout_box_patch_paint(tree, box, from);
 	if (error != 0)
 		return error;
-	if (recolored)
+	if (recolored) {
 		page_paint_patch_own_lines(box);
+		if (box->kind == LAYOUT_INLINE)
+			page_paint_patch_fragments(box, from->paint_color);
+	}
 
 	/*
 	 * An inline svg's picture, drawn again of the styles and the markup of what is inside it (the table draws it again in
@@ -6652,7 +6655,8 @@ page_paint_patch_texts(
 				return error;
 			continue;
 		}
-		if (child->kind != LAYOUT_TEXT || child->pseudo != 0)
+		/* The letter a ::first-letter took has that one's style, not the element's. */
+		if (child->kind != LAYOUT_TEXT || child->pseudo != 0 || child->first_letter)
 			continue;
 		if (element_box->pseudo == 0 && (child->node == NULL || child->node->parent != element_box->node))
 			continue;
