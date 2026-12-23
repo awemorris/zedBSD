@@ -916,6 +916,10 @@ layout_min_content(
 					return error;
 				if (least < given)
 					least = given;
+
+				/* An item laid out for its measurement is no longer as the container's layout left it. */
+				if (!item->reuse_recorded)
+					box->reuse_recorded = 0;
 			} else {
 				return 0;
 			}

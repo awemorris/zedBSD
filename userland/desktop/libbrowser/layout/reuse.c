@@ -609,7 +609,7 @@ reuse_inputs(
 
 /*
  * Records what a block's layout was made with, for a later tree to compare:
- * the width of its containing block, the height the tree held (and whether
+ * the width of its containing block and the room in it, the height the tree held (and whether
  * it was definite) and the flags of reuse_inputs; and whether the box and all
  * below it is plain flow, which a later tree may then use as it is.
  */
@@ -618,11 +618,13 @@ layout_reuse_record(
 	struct layout_tree *tree,
 	struct layout_box *box,
 	layout_unit containing_width,
+	layout_unit room,
 	int own_context)
 {
 	if (!tree->cached || tree->measuring != 0)
 		return;
 	box->reuse_width = containing_width;
+	box->reuse_room = room;
 	box->reuse_height = tree->containing_height;
 	box->reuse_inputs = reuse_inputs(tree, box, own_context, 1);
 	box->reuse_recorded = 1;
@@ -941,6 +943,7 @@ layout_reuse_graft(
 	struct layout_tree *tree,
 	struct layout_box *box,
 	layout_unit containing_width,
+	layout_unit room,
 	int own_context,
 	int *grafted)
 {
@@ -962,7 +965,7 @@ layout_reuse_graft(
 		return 0;
 
 	/* The same box laid out with the same things given. */
-	if (box->reuse_width != containing_width || box->reuse_height != tree->containing_height ||
+	if (box->reuse_width != containing_width || box->reuse_room != room || box->reuse_height != tree->containing_height ||
 	    box->reuse_inputs != reuse_inputs(tree, box, own_context, 0))
 		return 0;
 
@@ -971,7 +974,7 @@ layout_reuse_graft(
 	 * those of this containing block, as a layout would make them.
 	 */
 	layout_box_model(box, containing_width);
-	layout_auto_margins(box, containing_width);
+	layout_auto_margins(box, room);
 	box->reuse_skipped = 1;
 	tree->reuse_grafts++;
 	*grafted = 1;

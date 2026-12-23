@@ -758,6 +758,7 @@ flex_pack_box(
 
 	/* What a layout at another height records for another tree to compare (a tree takes the block as it is only when the same is given again, and lays it out as it would otherwise). */
 	copy.reuse_width = 0;
+	copy.reuse_room = 0;
 	copy.reuse_height = 0;
 	copy.reuse_inputs = 0U;
 	if (unrecorded) {
@@ -3381,7 +3382,7 @@ flex_min_content(
 			given = own->width;
 			own->width.unit = CSS_UNIT_AUTO;
 			layout_box_model(box, container->width);
-			layout_replaced_size(box, container->width, tree->containing_height, tree->containing_height_definite);
+			layout_replaced_size(box, container->width, container->width, tree->containing_height, tree->containing_height_definite);
 			own->width = given;
 			*width = box->width;
 		}

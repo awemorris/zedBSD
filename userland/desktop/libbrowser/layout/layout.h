@@ -713,11 +713,12 @@ struct layout_box {
 	int height_indefinite;
 
 	/*
-	 * What a block's layout was last made with (layout_block records it): the containing block's width and
-	 * height, and the flags layout_reuse_inputs makes; a later tree takes the block as it is when its
+	 * What a block's layout was last made with (layout_block records it): the containing block's width, the room the
+	 * floats beside the box left of it, the containing block's height, and the flags layout_reuse_inputs makes; a later tree takes the block as it is when its
 	 * element and what is below it did not change and the same things are given again (reuse.c).
 	 */
 	layout_unit reuse_width;
+	layout_unit reuse_room;
 	layout_unit reuse_height;
 	unsigned reuse_inputs;
 	int reuse_recorded;
@@ -1155,7 +1156,7 @@ int layout_svg_foreign_build(struct layout_tree *tree, struct css_engine *css, s
 void layout_svg_foreign_style(struct css_style *style, struct layout_svg_fo *fo);
 /* Places a foreignObject's box in its svg's content box, by the svg's viewBox and the transforms between them; svg is laid out (its size is known). */
 int layout_svg_foreign_fit(struct layout_tree *tree, const struct layout_box *svg, struct layout_box *box);
-void layout_replaced_size(struct layout_box *box, layout_unit containing_width, layout_unit containing_height, int height_definite);
+void layout_replaced_size(struct layout_box *box, layout_unit containing_width, layout_unit room, layout_unit containing_height, int height_definite);
 void layout_absolute(struct layout_box *box, layout_unit x, layout_unit y);
 layout_unit layout_placed_top(const struct layout_box *box);
 int layout_is_positioned(const struct layout_box *box);
@@ -1545,6 +1546,9 @@ int layout_inline_border_union(const struct layout_box *block, const struct layo
 /* The clip-path rectangle of an inline box over those spans, in the page's pixels. */
 int layout_inline_clip_shape(const struct layout_tree *tree, const struct layout_box *block, const struct layout_box *box, struct layout_clip_shape *out);
 void layout_line_room(const struct layout_tree *tree, layout_unit top, layout_unit bottom, layout_unit width, layout_unit *left, layout_unit *right);
+/* The bottom of a band below which no float starts. */
+#define LAYOUT_BAND_ENDLESS	((layout_unit)1 << 30)
+void layout_band_room(const struct layout_tree *tree, layout_unit top, layout_unit bottom, layout_unit width, layout_unit *left, layout_unit *right, layout_unit *until);
 layout_unit layout_below_float(const struct layout_tree *tree, layout_unit top);
 layout_unit layout_clearance(const struct layout_tree *tree, int clear);
 layout_unit layout_float_floor(const struct layout_tree *tree, int clear);
@@ -1583,6 +1587,7 @@ size_t layout_box_count(const struct layout_tree *tree);
 /* Tells whether a box paints a background image or gradient in any layer (a background color is not asked). */
 int layout_box_has_background(const struct layout_box *box);
 int layout_block(struct layout_tree *tree, struct layout_box *box, layout_unit containing_width);
+int layout_block_beside(struct layout_tree *tree, struct layout_box *box, layout_unit containing_width, layout_unit room);
 /* Taking boxes of the previous tree as they are, and recording what the blocks were laid out with (reuse.c). */
 int layout_reuse_open(struct layout_tree *tree, const struct layout_tree *previous);
 void layout_reuse_close(struct layout_tree *tree);
@@ -1592,8 +1597,8 @@ void layout_reuse_store(struct layout_tree *tree, struct layout_box *box);
 /* How many line stores of the previous tree the box of a box's element still has to give to anonymous blocks (0: none). */
 size_t layout_reuse_spares_left(const struct layout_tree *tree, const struct layout_box *box);
 const struct layout_list_rows *layout_reuse_list_rows(struct layout_tree *tree, struct css_engine *css, const struct dom_element *select, const struct css_style *style);
-int layout_reuse_graft(struct layout_tree *tree, struct layout_box *box, layout_unit containing_width, int own_context, int *grafted);
-void layout_reuse_record(struct layout_tree *tree, struct layout_box *box, layout_unit containing_width, int own_context);
+int layout_reuse_graft(struct layout_tree *tree, struct layout_box *box, layout_unit containing_width, layout_unit room, int own_context, int *grafted);
+void layout_reuse_record(struct layout_tree *tree, struct layout_box *box, layout_unit containing_width, layout_unit room, int own_context);
 void layout_reuse_shift(struct layout_box *box, layout_unit x, layout_unit y);
 int layout_reuse_adopt(struct layout_tree *tree, struct layout_tree *previous);
 int layout_reuse_frozen(const struct layout_tree *tree, const struct layout_box *box);
@@ -1618,7 +1623,7 @@ void layout_sides_physical(const layout_unit logical[4], int mode, layout_unit p
 /* A style's writing mode as position-area reads it (sideways-lr is the mode 3). */
 int position_area_mode(const struct css_style *style);
 int layout_logical_wanted(const struct layout_tree *tree, const struct layout_box *box);
-int layout_logical(struct layout_tree *tree, struct layout_box *box, layout_unit containing_width);
+int layout_logical(struct layout_tree *tree, struct layout_box *box, layout_unit containing_width, layout_unit room);
 int layout_table(struct layout_tree *tree, struct layout_box *box);
 int layout_table_fixed(const struct layout_box *box);
 int layout_table_collapse(struct layout_tree *tree, struct layout_box *box);
