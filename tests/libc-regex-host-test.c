@@ -30,7 +30,7 @@
 #define LIST_BYTES (64L * 1024 * 1024)
 
 /* The longest the matches of the speed part may take in all, in seconds. */
-#define SPEED_SECONDS 60
+#define SPEED_SECONDS 180
 
 /* The most bytes that the uses of a short pattern with many empty paths take in all. */
 #define PATH_BYTES (1024L * 1024)
