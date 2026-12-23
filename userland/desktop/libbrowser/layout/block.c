@@ -31,6 +31,7 @@ static int block_columns(struct layout_tree *tree, struct layout_box *box);
 static int block_intrinsic(struct layout_tree *tree, struct layout_box *box, layout_unit containing_width);
 static int block_limit_intrinsic(struct layout_tree *tree, struct layout_box *box, layout_unit containing_width, int maximum);
 static int block_is_button(const struct layout_box *box);
+static int block_button_needs(struct layout_tree *tree, struct layout_box *button, layout_unit containing_width, layout_unit *needed);
 static int block_is_fieldset(const struct layout_box *box);
 static int block_is_legend(const struct layout_box *box);
 static int block_is_rendered_legend(const struct layout_box *box);
@@ -656,6 +657,67 @@ block_is_button(
 	return element->ns == DOM_NS_HTML && element->tag == DOM_TAG_BUTTON;
 }
 
+/*
+ * Measures the least room a block-level button needs when no length gives
+ * its width: its margin box at its content's min-content width (or its
+ * max-content one when its width is that), within its min-width and
+ * max-width.  An auto margin takes none.
+ */
+static int
+block_button_needs(
+	struct layout_tree *tree,
+	struct layout_box *button,
+	layout_unit containing_width,
+	layout_unit *needed)
+{
+	struct css_style *style;
+	struct css_length width;
+	layout_unit least;
+	layout_unit limit;
+	layout_unit frame;
+	int error;
+
+	/* The content measured with an auto width, in the button's own copy of the style. */
+	style = layout_style_w(tree, button);
+	if (style == NULL)
+		return ENOMEM;
+	width = style->width;
+	style->width.unit = CSS_UNIT_AUTO;
+	if (width.unit == CSS_UNIT_MAX_CONTENT) {
+		error = layout_max_content(tree, button, &least);
+	} else {
+		error = layout_min_content(tree, button, &least);
+	}
+	style->width = width;
+	if (error != 0)
+		return error;
+
+	/* The button's frame and margins in its containing block. */
+	layout_box_model(button, containing_width);
+	frame = button->border[CSS_LEFT] + button->padding[CSS_LEFT] + button->padding[CSS_RIGHT] + button->border[CSS_RIGHT];
+
+	/* The border box, no wider than the max-width and no narrower than the min-width. */
+	least += frame;
+	if (style->max_width.unit == CSS_UNIT_PX || css_length_relative(&style->max_width)) {
+		limit = block_resolve(&style->max_width, containing_width);
+		if (style->box_sizing != CSS_BOX_SIZING_BORDER)
+			limit += frame;
+		if (least > limit)
+			least = limit;
+	}
+	if (style->min_width.unit == CSS_UNIT_PX || css_length_relative(&style->min_width)) {
+		limit = block_resolve(&style->min_width, containing_width);
+		if (style->box_sizing != CSS_BOX_SIZING_BORDER)
+			limit += frame;
+		if (least < limit)
+			least = limit;
+	}
+
+	/* Succeeded: the margin box's width. */
+	*needed = least + button->margin[CSS_LEFT] + button->margin[CSS_RIGHT];
+	return 0;
+}
+
 /* Tells whether a box is an HTML fieldset's. */
 static int
 block_is_fieldset(
@@ -1117,10 +1179,13 @@ block_children(
 	layout_unit origin_y;
 	layout_unit estimate;
 	layout_unit clearance;
+	layout_unit below;
 	layout_unit room_left;
 	layout_unit room_right;
 	layout_unit room_width;
+	layout_unit needed;
 	int own_context;
+	int keyword;
 	int collapse_top;
 	int collapse_bottom;
 	int first;
@@ -1204,26 +1269,37 @@ block_children(
 			if (room_width < 0)
 				room_width = 0;
 
-			/* A box with a width of its own that does not fit beside the floats goes below them. */
-			if (room_width < box->width && child->style->width.unit != CSS_UNIT_AUTO && child->style->width.unit != CSS_UNIT_MAX_CONTENT &&
-			    child->style->width.unit != CSS_UNIT_MIN_CONTENT && child->style->width.unit != CSS_UNIT_FIT_CONTENT &&
+			/* The room a button fitting its content needs, or a box with a width of its own. */
+			needed = 0;
+			keyword = block_is_intrinsic(&child->style->width);
+			if (child->style->width.unit == CSS_UNIT_AUTO)
+				keyword = 1;
+			if (room_width < box->width && keyword && !child->replaced && block_is_button(child)) {
+				error = block_button_needs(tree, child, box->width, &needed);
+				if (error != 0)
+					return error;
+			} else if (room_width < box->width && !keyword &&
 			    child->style->margin[CSS_LEFT].unit != CSS_UNIT_AUTO && child->style->margin[CSS_RIGHT].unit != CSS_UNIT_AUTO) {
-				layout_unit needed;
-
 				layout_box_model(child, box->width);
 				needed = block_resolve(&child->style->width, box->width);
 				if (child->style->box_sizing != CSS_BOX_SIZING_BORDER)
 					needed += child->border[CSS_LEFT] + child->padding[CSS_LEFT] + child->padding[CSS_RIGHT] + child->border[CSS_RIGHT];
 				needed += child->margin[CSS_LEFT] + child->margin[CSS_RIGHT];
-				if (needed > room_width) {
-					clearance = layout_clearance(tree, CSS_CLEAR_BOTH);
-					if (estimate < clearance)
-						estimate = clearance;
-					layout_line_room(tree, estimate, estimate + 1, box->width, &room_left, &room_right);
-					room_width = room_right - room_left;
-					if (room_width < 0)
-						room_width = 0;
-				}
+			}
+
+			/* One that does not fit beside the floats goes below the next one to end, until it fits. */
+			while (needed > room_width && room_width < box->width) {
+				below = layout_below_float(tree, estimate);
+				if (below <= estimate)
+					break;
+
+				/* The room there; the box clears the floats above it. */
+				estimate = below;
+				clearance = below;
+				layout_line_room(tree, estimate, estimate + 1, box->width, &room_left, &room_right);
+				room_width = room_right - room_left;
+				if (room_width < 0)
+					room_width = 0;
 			}
 		}
 

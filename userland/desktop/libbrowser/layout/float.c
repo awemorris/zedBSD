@@ -203,7 +203,7 @@ layout_line_room(
 	layout_unit *right)
 {
 	/* A block laid out without a limit is measured: its lines are as long as their content, whatever floats are beside them. */
-	if (width >= LAYOUT_MEASURE_ROOM) {
+	if (tree->measuring != 0 && width >= LAYOUT_MEASURE_ROOM) {
 		*left = 0;
 		*right = width;
 		return;
