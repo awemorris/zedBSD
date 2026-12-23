@@ -2394,6 +2394,7 @@ test_machine_i386(void)
 		{ "--sysroot=/s --target i386 -m32 a.c", 0 },
 		{ "--sysroot=/s --target i386 -mno-red-zone a.c", 0 },
 		{ "--sysroot=/s --target i386 -mno-sse -mno-mmx -mno-3dnow -mno-avx a.c", 0 },
+		{ "--sysroot=/s --target i386 -mno-sse2 -mno-sse4.1 -mno-ssse3 -mno-avx2 -mno-avx512f a.c", 0 },
 		{ "--sysroot=/s --target i386 -m32 -march=i386 -msoft-float -mno-red-zone a.c", ZC_FEAT_SOFT_FLOAT },
 		{ "--sysroot=/s --target i386 -m32 -march=i486 -mno-red-zone a.c", ZC_FEAT_X86_486 },
 		{ "--sysroot=/s --target i386 -mno-outline-atomics -mno-relax a.c", 0 },
@@ -2428,6 +2429,8 @@ test_machine_i386(void)
 	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target i386 -m3dnow a.c", "SSE");
 	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target i386 -mavx2 a.c", "SSE");
 	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target i386 -mfoo a.c", "unknown option");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target i386 -mno-avxbar a.c", "unknown option");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target i386 -mno-ssefoo a.c", "unknown option");
 	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target i386 -mabi=sysv a.c", "ABI");
 
 	/* The 64-bit targets refuse the i386 words, with the way to ask for 32-bit code. */
@@ -2468,6 +2471,13 @@ test_machine_i386(void)
 	expect_features("--sysroot=/s --target x86_64 -mno-mmx -mno-3dnow -mno-avx -mno-sse4.2 a.c", &zc_target_x86_64, 0);
 	expect_features("--sysroot=/s --target x86_64 -mno-sse3 -mno-ssse3 -mno-sse4.1 -mno-avx2 -mno-avx512f a.c", &zc_target_x86_64, 0);
 	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s --target x86_64 -mno-sse -mno-mmx -mno-3dnow -mno-avx -mno-sse4.2 a.c");
+
+	/* The names of the units are whole words: a misspelt one is refused. */
+	expect_features("--sysroot=/s --target x86_64 -mno-3dnowa -mno-sse4 -mno-sse4a -mno-avx512bw -mno-avx512vp2intersect -mno-avx5124fmaps -mno-avxvnni -mno-avx10.1-256 a.c", &zc_target_x86_64, 0);
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target x86_64 -mno-avxbar a.c", "unknown option `-mno-avxbar'");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target x86_64 -mno-avx512 a.c", "unknown option");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target x86_64 -mno-sse4.3 a.c", "unknown option");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target x86_64 -mno-mmxx a.c", "unknown option");
 
 	/* x86_64: -msse and -msse2 name what the code uses already; a later -msse2 takes back the words that keep out of the vector registers, and -msse alone does not. */
 	expect_features("--sysroot=/s --target x86_64 -msse -msse2 a.c", &zc_target_x86_64, 0);
@@ -3470,14 +3480,25 @@ test_assembler_words_end_to_end(void)
 	CHECK_I64(extra_has("err.txt", "warning: #warning: note"), 1);
 	CHECK_I64(extra_has("err.txt", "error"), 0);
 
-	/* The command's own -w and -Werror hold for the assembler too. */
+	/* The command's own -w holds for the assembler too; -Werror is about the compiler's warnings, in a C source with an asm statement as well. */
 	status = run_in_extra(host_bin, "cc", "-w -c ww.s");
 	CHECK_I64(status, 0);
 	CHECK_I64(extra_has("err.txt", "careful"), 0);
 	status = run_in_extra(host_bin, "cc", "-Werror -c ww.s -o w3.o");
+	CHECK_I64(status, 0);
+	CHECK_I64(extra_has("err.txt", "warning: careful"), 1);
+	CHECK_I64(extra_exists("w3.o"), 1);
+	write_file_in_run("extra/wi.c", "__asm__(\".warning \\\"careful\\\"\");\nint wi;\n");
+	status = run_in_extra(host_bin, "cc", "-Werror -c wi.c -o w4.o");
+	CHECK_I64(status, 0);
+	CHECK_I64(extra_has("err.txt", "warning: careful"), 1);
+	CHECK_I64(extra_exists("w4.o"), 1);
+
+	/* With -Werror the assembler's own word still makes errors of its warnings. */
+	status = run_in_extra(host_bin, "cc", "-Werror -Wa,--fatal-warnings -c ww.s -o w5.o");
 	CHECK_I64(status, 1);
-	CHECK_I64(extra_has("err.txt", "careful"), 1);
-	CHECK_I64(extra_exists("w3.o"), 0);
+	CHECK_I64(extra_has("err.txt", "error: careful"), 1);
+	CHECK_I64(extra_exists("w5.o"), 0);
 
 	/* --version prints the assembler's identity in place of the work; a word before it is judged first. */
 	status = run_in_extra(host_bin, "cc", "-c -Wa,--version,--bogus wa.c -o wv.o");
@@ -3495,7 +3516,7 @@ test_assembler_words_end_to_end(void)
 	CHECK_I64(extra_exists("wv.o"), 1);
 }
 
-/* Checks what -Werror does: a warning of any stage of the compiler leaves no output, and the linker's own warnings stay warnings. */
+/* Checks what -Werror does: a warning of any stage of the compiler leaves no output, and the driver's and the linker's own warnings stay warnings. */
 static void
 test_warnings_as_errors_end_to_end(void)
 {
@@ -3511,6 +3532,7 @@ test_warnings_as_errors_end_to_end(void)
 	make_directory_in_run("extra");
 	write_file_in_run("extra/en.c", "int en;");
 	write_file_in_run("extra/eo.c", "int eo;\n");
+	write_file_in_run("extra/ew.c", "#warning note\nint ew;\n");
 
 	/* A warning made while the source is opened (its last line has no new-line) leaves no object, no assembly text and no dependency rule. */
 	status = run_in_extra(host_bin, "cc", "-pedantic -Werror -c en.c -o en1.o -MD -MF en1.d");
@@ -3536,6 +3558,17 @@ test_warnings_as_errors_end_to_end(void)
 	CHECK_I64(status, 0);
 	CHECK_I64(extra_has("err.txt", "warning: no newline at end of file"), 1);
 	CHECK_I64(extra_exists("en3.o"), 1);
+
+	/* A file for the linker that no link takes is not a fault of the source; the sources after it have their errors as before. */
+	status = run_in_extra(host_bin, "cc", "-c -Werror en.c en3.o");
+	CHECK_I64(status, 0);
+	CHECK_I64(extra_has("err.txt", "warning: en3.o: the file is unused"), 1);
+	CHECK_I64(extra_exists("en.o"), 1);
+	status = run_in_extra(host_bin, "cc", "-c -Werror en3.o ew.c");
+	CHECK_I64(status, 1);
+	CHECK_I64(extra_has("err.txt", "warning: en3.o: the file is unused"), 1);
+	CHECK_I64(extra_has("err.txt", "error: #warning: note"), 1);
+	CHECK_I64(extra_exists("ew.o"), 0);
 
 	/* A warning of the linker: a common symbol larger than the definition that replaces it. */
 	write_file_in_run("extra/lc.s", "\t.comm lc,16,4\n");

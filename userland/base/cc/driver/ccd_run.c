@@ -235,9 +235,8 @@ ccd_main(
 		return status;
 	}
 
-	/* The words for the assembler are judged before the work, by a command that assembles; another command has no use for them. */
+	/* The words for the assembler are judged before the work, by a command that assembles; another command has no use for them.  Only they make errors of its warnings: -Werror is about the compiler's. */
 	options.assembler.warnings_suppressed = options.no_warnings;
-	options.assembler.fatal_warnings = options.warnings_are_errors;
 	assembles = makes_objects(&options);
 	if (assembles != 0) {
 		status = read_assembler_words(&options, &diag);
@@ -324,15 +323,20 @@ process_operand(
 	struct zc_diag *diag)
 {
 	enum ccd_language language;
+	int warnings_are_errors;
 	int status;
 
 	/* The operand's language decides the stages. */
 	language = operand_language(operand);
 
-	/* A file for the linker has no stage before the link; it is unused when there is no link. */
+	/* A file for the linker has no stage before the link; it is unused when there is no link.  That is no fault of a source, so -Werror makes no error of it. */
 	if (language == CCD_LANG_LINKER_INPUT) {
-		if (options->mode != CCD_MODE_LINK)
+		if (options->mode != CCD_MODE_LINK) {
+			warnings_are_errors = diag->warnings_are_errors;
+			diag->warnings_are_errors = 0;
 			zc_warning(diag, NULL, "%s: the file is unused because the link is not done", operand->text);
+			diag->warnings_are_errors = warnings_are_errors;
+		}
 		return 0;
 	}
 

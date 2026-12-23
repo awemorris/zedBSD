@@ -241,6 +241,25 @@ static const char *const arm64_cpus[] = {
 };
 
 /*
+ * The words that turn off the x86 vector units that the code never uses.
+ *
+ * Values referenced: the x86 options of the GCC and Clang manuals (the
+ * MMX, 3DNow!, SSE and AVX families).  The names are whole words, so that a
+ * misspelt one is refused.
+ */
+static const char *const x86_unused_off[] = {
+	"-mno-mmx", "-mno-3dnow", "-mno-3dnowa",
+	"-mno-sse3", "-mno-ssse3", "-mno-sse4", "-mno-sse4.1", "-mno-sse4.2", "-mno-sse4a",
+	"-mno-avx", "-mno-avx2",
+	"-mno-avx512f", "-mno-avx512cd", "-mno-avx512bw", "-mno-avx512dq", "-mno-avx512vl",
+	"-mno-avx512er", "-mno-avx512pf", "-mno-avx512ifma", "-mno-avx512vbmi", "-mno-avx512vbmi2",
+	"-mno-avx512vnni", "-mno-avx512bitalg", "-mno-avx512vpopcntdq", "-mno-avx512vp2intersect",
+	"-mno-avx512bf16", "-mno-avx512fp16", "-mno-avx5124fmaps", "-mno-avx5124vnniw",
+	"-mno-avxvnni", "-mno-avxvnniint8", "-mno-avxvnniint16", "-mno-avxifma", "-mno-avxneconvert",
+	"-mno-avx10.1", "-mno-avx10.1-256", "-mno-avx10.1-512"
+};
+
+/*
  * The CPU names a riscv64 -mcpu= value may be.
  *
  * Values referenced: the SiFive U-series 54 and 74 and the P550 core
@@ -2276,9 +2295,6 @@ apply_lp64_word(
 	static const char *const x86_64_no_vector[] = {
 		"-mno-sse", "-mno-sse2"
 	};
-	static const char *const x86_64_unused_off[] = {
-		"-mno-mmx", "-mno-3dnow", "-mno-sse3", "-mno-ssse3", "-mno-sse4", "-mno-avx"
-	};
 	static const char *const x86_64_models[] = {
 		"-mcmodel=small", "-mcmodel=kernel"
 	};
@@ -2291,7 +2307,6 @@ apply_lp64_word(
 	const char *const *models;
 	const char *model_names;
 	size_t model_count;
-	size_t index;
 	int found;
 	int matched;
 	int different;
@@ -2315,12 +2330,10 @@ apply_lp64_word(
 	if (different == 0 && target->arch == ZC_ARCH_X86_64)
 		return 0;
 
-	/* Turning off x86_64 units that the code never uses changes nothing (-mno-sse4 covers -mno-sse4.1 and -mno-sse4.2, -mno-avx every AVX word). */
-	for (index = 0; index < ZC_COUNTOF(x86_64_unused_off) && target->arch == ZC_ARCH_X86_64; index++) {
-		matched = has_prefix(word, x86_64_unused_off[index]);
-		if (matched != 0)
-			return 0;
-	}
+	/* Turning off x86_64 units that the code never uses changes nothing. */
+	found = name_in_list(word, x86_unused_off, ZC_COUNTOF(x86_unused_off));
+	if (found != 0 && target->arch == ZC_ARCH_X86_64)
+		return 0;
 
 	/* The CPU selection of these targets is checked by check_cpu_options; -mtune= takes any value. */
 	matched = has_prefix(word, "-march=");
@@ -2439,8 +2452,8 @@ apply_i386_word(
 	static const char *const refused_sse[] = {
 		"-msse", "-mmmx", "-m3dnow", "-mavx"
 	};
-	static const char *const accepted_off[] = {
-		"-mno-sse", "-mno-mmx", "-mno-3dnow", "-mno-avx"
+	static const char *const sse_off[] = {
+		"-mno-sse", "-mno-sse2"
 	};
 	const char *value;
 	unsigned level;
@@ -2537,12 +2550,15 @@ apply_i386_word(
 		return -1;
 	}
 
-	/* Turning the vector units off changes nothing here; turning them on is refused. */
-	for (index = 0; index < ZC_COUNTOF(accepted_off); index++) {
-		matched = has_prefix(word, accepted_off[index]);
-		if (matched != 0)
-			return 0;
-	}
+	/* Turning the vector units off changes nothing here. */
+	found = name_in_list(word, sse_off, ZC_COUNTOF(sse_off));
+	if (found != 0)
+		return 0;
+	found = name_in_list(word, x86_unused_off, ZC_COUNTOF(x86_unused_off));
+	if (found != 0)
+		return 0;
+
+	/* Turning them on is refused. */
 	for (index = 0; index < ZC_COUNTOF(refused_sse); index++) {
 		matched = has_prefix(word, refused_sse[index]);
 		if (matched != 0) {
