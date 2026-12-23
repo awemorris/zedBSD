@@ -204,7 +204,51 @@ struct cascade_sheet {
 	struct dom_element *owner;
 	/* The shadow root whose tree the sheet's selectors stay in (NULL for the document's). */
 	struct dom_node *scope;
+	/* The number from 1 of its layers' entry (struct cascade_layered); 0 for a sheet whose rules are in no layer. */
+	size_t layered;
 };
+
+/*
+ * A sheet of the engine that names cascade layers, or that an @import of such a sheet names: the sheet and the media lists it
+ * applies under, the place in the engine's list of the first sheet added since (the sheet itself or one it imports, of the
+ * same tree), the entry (from 1; 0 for none) and the layer in it that an @import puts the sheet in, how many of the places
+ * that name its layers are in the runs, and where its ranks start in layer_ranks: that of its rules in no layer of its own,
+ * then those of its layers.
+ */
+struct cascade_layered {
+	const struct css_sheet *sheet;
+	const struct css_media *media[CSS_MEDIA_CHAIN_MAX];
+	size_t media_count;
+	size_t place;
+	size_t within;
+	int within_layer;
+	size_t taken;
+	size_t ranks;
+};
+
+/* A run of the places where a sheet names its layers (struct css_layer_use), the entry its sheet has; the runs are in cascade order. */
+struct cascade_layer_run {
+	size_t layered;
+	size_t first;
+	size_t end;
+};
+
+/*
+ * A layer of a tree while the layers are ordered, by its number: its name (NULL for an anonymous one), the layer it is in,
+ * the first and the last in it and the one after it there (CASCADE_LAYER_NOWHERE for none), and its rank.  The rules of a
+ * tree in no layer are the tree's own entry, which is in none and has the tree.
+ */
+struct cascade_layer_node {
+	const struct vm_string *name;
+	const struct dom_node *tree;
+	size_t parent;
+	size_t first;
+	size_t last;
+	size_t next;
+	int rank;
+};
+
+#define CASCADE_LAYER_NOWHERE	((size_t)-1)
 
 /* A value copied into the engine's arena: where it is and how many bytes it has. */
 struct cascade_kept {
@@ -831,6 +875,15 @@ struct css_engine {
 	struct wb_mutex *lanes_mutex;
 	/* How many styles had been dropped or invalidated (stat_dropped) when css_engine_drops_since last set the mark. */
 	uint64_t drops_mark;
+	/*
+	 * The sheets that name cascade layers (struct cascade_layered) and the places that name them (struct cascade_layer_run), and
+	 * the ranks those give the layers of each sheet, found when first asked (layers_valid) and again after a sheet is added or
+	 * the media queries are tested in another environment: 1 for the weakest of a tree, 0 for the rules in no layer.
+	 */
+	struct wb_vector layered;
+	struct wb_vector layer_runs;
+	struct wb_vector layer_ranks;
+	int layers_valid;
 	/* The @property rules of the sheets, in the order of the sheets (struct cascade_registration; the last that holds of a name wins). */
 	struct wb_vector registry;
 	/* What the layout's computing ahead learned of this engine's styles (css_engine_ahead_memo), and how many styles the engine's own cascade took from style sharing. */
@@ -1104,7 +1157,7 @@ static int cascade_filter_passes(const struct css_engine *engine, const struct c
 static int cascade_merge_runs(struct css_engine *engine, const struct css_index_entry **list, size_t *count);
 static uint64_t cascade_entry_key(const struct css_index_entry *entry);
 static int cascade_add_bucket(struct css_engine *engine, const struct css_rule_index *index, const struct css_index_bucket *bucket);
-static int cascade_collect_sheet(struct css_engine *engine, struct dom_element *element, const struct css_sheet *sheet, uint64_t sheet_number, struct vm_string *id, struct vm_string *type, struct wb_vector *matches);
+static int cascade_collect_sheet(struct css_engine *engine, struct dom_element *element, const struct css_sheet *sheet, const int *ranks, uint64_t sheet_number, struct vm_string *id, struct vm_string *type, struct wb_vector *matches);
 static int cascade_entry_compare(const void *left, const void *right);
 static int cascade_add_declarations(struct wb_vector *matches, const struct css_declaration *declarations, size_t count, int origin, uint32_t specificity, uint32_t proximity, int layer, uint64_t order, const struct dom_node *tree);
 static struct dom_element *cascade_scope_parent(const struct css_engine *engine, struct dom_element *element);
@@ -1303,6 +1356,15 @@ static int cascade_name_keyed(struct css_engine *engine, struct dom_element *ele
 static int cascade_name_covered(const struct dom_node *node);
 static void cascade_retire_others(struct css_engine *engine, const struct dom_element *element, int ticked);
 static unsigned cascade_features(struct css_engine *engine);
+static int cascade_layers_run(struct css_engine *engine, size_t number, size_t end);
+static int cascade_layers_take(struct css_engine *engine, const struct css_sheet *sheet, const struct css_media *const *media, size_t media_count, size_t *number);
+static int cascade_layer_find(struct wb_vector *nodes, size_t *top, size_t parent, const struct vm_string *name, const struct dom_node *tree, size_t *found);
+static void cascade_layers_rank(struct cascade_layer_node *nodes, size_t tree);
+static int cascade_layer_holds(const struct css_media_env *env, const struct cascade_layered *entry, const struct css_media *media);
+static int cascade_layers_name(struct css_engine *engine, struct wb_vector *nodes, size_t *top, size_t *map);
+static int cascade_layers_keep(struct css_engine *engine, const struct cascade_layer_node *nodes, const size_t *map);
+static int cascade_layers_order(struct css_engine *engine);
+static const int *cascade_layer_ranks(const struct css_engine *engine, const struct cascade_sheet *entry);
 static struct dom_element *cascade_parent_element(struct dom_element *element);
 static struct dom_element *cascade_selector_parent(const struct css_engine *engine, struct dom_element *element);
 static struct dom_node *cascade_tree_scope(const struct dom_element *element);
@@ -1592,6 +1654,9 @@ css_engine_create(
 	created->viewport_height = CASCADE_DEFAULT_VIEWPORT_HEIGHT;
 	wb_vector_init(&created->sheets, sizeof(struct cascade_sheet));
 	wb_vector_init(&created->registry, sizeof(struct cascade_registration));
+	wb_vector_init(&created->layered, sizeof(struct cascade_layered));
+	wb_vector_init(&created->layer_runs, sizeof(struct cascade_layer_run));
+	wb_vector_init(&created->layer_ranks, sizeof(int));
 	cascade_work_init(&created->work);
 	wb_vector_init(&created->class_atoms, sizeof(struct vm_string *));
 	wb_buffer_init(&created->class_text);
@@ -1661,6 +1726,9 @@ css_engine_destroy(
 	/* Frees the lists, the buffers and the engine. */
 	wb_vector_release(&engine->sheets);
 	wb_vector_release(&engine->registry);
+	wb_vector_release(&engine->layered);
+	wb_vector_release(&engine->layer_runs);
+	wb_vector_release(&engine->layer_ranks);
 	cascade_work_release(&engine->work);
 	wb_vector_release(&engine->home->class_atoms);
 	wb_buffer_release(&engine->home->class_text);
@@ -1812,17 +1880,25 @@ css_engine_add_sheet_origin(
 	memset(&entry, 0, sizeof(entry));
 	entry.sheet = sheet;
 	entry.owned = sheet;
+	error = cascade_layers_take(engine, sheet, NULL, 0, &entry.layered);
+	if (error != 0) {
+		css_engine_layers_drop(engine, entry.layered);
+		css_sheet_destroy(sheet);
+		return error;
+	}
 	engine->features_valid = 0;
 	engine->share_names_valid = 0;
 	engine->share_epoch++;
 	error = wb_vector_push(&engine->sheets, &entry);
 	if (error != 0) {
+		css_engine_layers_drop(engine, entry.layered);
 		css_sheet_destroy(sheet);
 		return error;
 	}
 	error = cascade_registry_add(engine);
 	if (error != 0) {
 		wb_vector_pop(&engine->sheets);
+		css_engine_layers_drop(engine, entry.layered);
 		css_sheet_destroy(sheet);
 		return error;
 	}
@@ -1843,6 +1919,22 @@ css_engine_add_parsed(
 	const struct css_media *const *media,
 	size_t media_count)
 {
+	/* A sheet with no @import whose layers are noted. */
+	return css_engine_add_layered(engine, sheet, media, media_count, 0);
+}
+
+/*
+ * The same for a sheet whose layers css_engine_layers_begin noted (number; 0 for one that is not), once the sheets its @import
+ * rules name are added.
+ */
+int
+css_engine_add_layered(
+	struct css_engine *engine,
+	const struct css_sheet *sheet,
+	const struct css_media *const *media,
+	size_t media_count,
+	size_t number)
+{
 	struct cascade_sheet entry;
 	size_t index;
 	int error;
@@ -1860,16 +1952,27 @@ css_engine_add_parsed(
 		entry.media_count++;
 	}
 
+	/* The layers it names that are not noted yet. */
+	entry.layered = number;
+	error = cascade_layers_take(engine, sheet, entry.media, entry.media_count, &entry.layered);
+
 	/* Appends it. */
-	engine->features_valid = 0;
-	engine->share_names_valid = 0;
-	engine->share_epoch++;
-	error = wb_vector_push(&engine->sheets, &entry);
-	if (error != 0)
-		return error;
-	error = cascade_registry_add(engine);
+	if (error == 0) {
+		engine->features_valid = 0;
+		engine->share_names_valid = 0;
+		engine->share_epoch++;
+		error = wb_vector_push(&engine->sheets, &entry);
+	}
+	if (error == 0) {
+		error = cascade_registry_add(engine);
+		if (error != 0)
+			wb_vector_pop(&engine->sheets);
+	}
+
+	/* A sheet not taken may be freed: what was noted here is forgotten (the caller forgets what it noted). */
 	if (error != 0) {
-		wb_vector_pop(&engine->sheets);
+		if (number == 0)
+			css_engine_layers_drop(engine, entry.layered);
 		return error;
 	}
 
@@ -1888,13 +1991,14 @@ css_engine_add_owned(
 	struct css_engine *engine,
 	struct css_sheet *sheet,
 	const struct css_media *const *media,
-	size_t media_count)
+	size_t media_count,
+	size_t number)
 {
 	struct cascade_sheet *sheets;
 	int error;
 
 	/* Appends it as a lent sheet. */
-	error = css_engine_add_parsed(engine, sheet, media, media_count);
+	error = css_engine_add_layered(engine, sheet, media, media_count, number);
 	if (error != 0)
 		return error;
 
@@ -1904,6 +2008,142 @@ css_engine_add_owned(
 
 	/* Succeeded: the sheet is the engine's. */
 	return 0;
+}
+
+/*
+ * Notes a sheet whose @import rules are about to be added, for its cascade layers: number is its entry, 0 when it names none
+ * and is in none.  within is the entry of the sheet whose import-th @import names it (0 for none).
+ */
+int
+css_engine_layers_begin(
+	struct css_engine *engine,
+	const struct css_sheet *sheet,
+	const struct css_media *const *media,
+	size_t media_count,
+	size_t within,
+	size_t import,
+	size_t *number)
+{
+	const struct cascade_layered *around;
+	struct cascade_layered entry;
+	size_t index;
+	int error;
+
+	/* Most sheets have nothing to do with layers. */
+	*number = 0;
+	if (sheet->layer_count == 0 && within == 0)
+		return 0;
+
+	/* The sheet, and the place of the first sheet added from here on. */
+	memset(&entry, 0, sizeof(entry));
+	entry.sheet = sheet;
+	entry.place = engine->sheets.count;
+
+	/* The media lists it applies under (NULL ones hold). */
+	for (index = 0; index < media_count; index++) {
+		if (media[index] == NULL)
+			continue;
+		if (entry.media_count == CSS_MEDIA_CHAIN_MAX)
+			return E2BIG;
+		entry.media[entry.media_count] = media[index];
+		entry.media_count++;
+	}
+
+	/* The layer the @import that names it puts it in. */
+	if (within != 0) {
+		around = wb_vector_at(&engine->layered, within - 1U);
+		entry.within = within;
+		if (around->sheet->import_layers != NULL)
+			entry.within_layer = around->sheet->import_layers[import];
+	}
+
+	/* Appends it. */
+	engine->layers_valid = 0;
+	error = wb_vector_push(&engine->layered, &entry);
+	if (error != 0)
+		return error;
+	*number = engine->layered.count;
+
+	/* A run of none of its places puts the sheet itself in the order, before the sheets it imports. */
+	error = cascade_layers_run(engine, *number, 0);
+	if (error != 0) {
+		css_engine_layers_drop(engine, *number);
+		*number = 0;
+		return error;
+	}
+
+	/* Succeeded: the sheet is noted. */
+	return 0;
+}
+
+/* Names the layers a noted sheet (number; 0 names none) names up to one of its @import rules, that rule's own too. */
+int
+css_engine_layers_import(
+	struct css_engine *engine,
+	size_t number,
+	size_t import)
+{
+	const struct cascade_layered *entry;
+	size_t uses;
+	int error;
+
+	/* A sheet that is not noted names no layer. */
+	if (number == 0)
+		return 0;
+
+	/* A sheet that is only in a layer names none before its @import rules. */
+	entry = wb_vector_at(&engine->layered, number - 1U);
+	if (entry->sheet->import_layer_uses == NULL)
+		return 0;
+	uses = entry->sheet->import_layer_uses[import];
+	if (uses == 0)
+		return 0;
+
+	/* The places up to the rule's. */
+	error = cascade_layers_run(engine, number, uses);
+	return error;
+}
+
+/*
+ * Forgets what css_engine_layers_begin noted of a sheet that could not be added: its entry and those made since (for the
+ * sheets its @import rules name), so that nothing of the sheet is looked at once it is freed (number; 0 forgets nothing).
+ */
+void
+css_engine_layers_drop(
+	struct css_engine *engine,
+	size_t number)
+{
+	struct cascade_sheet *sheets;
+	struct cascade_layer_run *runs;
+	size_t index;
+	size_t kept;
+
+	/* Nothing was noted. */
+	if (number == 0)
+		return;
+
+	/* The sheets added with those entries are in no layer. */
+	sheets = engine->sheets.items;
+	for (index = 0; index < engine->sheets.count; index++) {
+		if (sheets[index].layered >= number)
+			sheets[index].layered = 0;
+	}
+
+	/* The runs of those entries go, the others stay in order. */
+	runs = engine->layer_runs.items;
+	kept = 0;
+	for (index = 0; index < engine->layer_runs.count; index++) {
+		if (runs[index].layered >= number)
+			continue;
+		runs[kept] = runs[index];
+		kept++;
+	}
+	engine->layer_runs.count = kept;
+
+	/* The entries themselves, and the order with them. */
+	engine->layered.count = number - 1U;
+	engine->layers_valid = 0;
+	engine->share_epoch++;
 }
 
 /*
@@ -3481,6 +3721,12 @@ css_lane_open(
 	struct css_lane **lane)
 {
 	struct css_lane *opened;
+	int error;
+
+	/* The order of the layers, which the lanes only read. */
+	error = cascade_layers_order(engine);
+	if (error != 0)
+		return error;
 
 	/* Allocates the lane. */
 	opened = calloc(1, sizeof(*opened));
@@ -5445,7 +5691,10 @@ cascade_compute(
 	engine->work.pseudo_wanted = pseudo;
 	engine->work.pseudo_seen = 0;
 	engine->work.pseudo_rules_seen = 0U;
-	error = cascade_collect(engine, element, &list, &scratch);
+	/* The order of the layers comes first: the matching rules are weighed by it. */
+	error = cascade_layers_order(engine);
+	if (error == 0)
+		error = cascade_collect(engine, element, &list, &scratch);
 	if (engine->work.times != NULL) {
 		now = cascade_clock(engine);
 		engine->work.times->collect_ns += now - mark;
@@ -6462,6 +6711,375 @@ cascade_names_urls(
 	return 0;
 }
 
+/* Adds the places where a noted sheet names its layers, from those added before up to an end, as the next in the order. */
+static int
+cascade_layers_run(
+	struct css_engine *engine,
+	size_t number,
+	size_t end)
+{
+	struct cascade_layered *entry;
+	struct cascade_layer_run run;
+	int error;
+
+	/* None is left before the end (a sheet's first run has none: an end of 0). */
+	entry = wb_vector_at(&engine->layered, number - 1U);
+	if (end != 0 && entry->taken >= end)
+		return 0;
+
+	/* The run. */
+	run.layered = number;
+	run.first = entry->taken;
+	run.end = end;
+	engine->layers_valid = 0;
+	error = wb_vector_push(&engine->layer_runs, &run);
+	if (error != 0)
+		return error;
+	entry->taken = end;
+
+	/* Succeeded: the layers are in the order. */
+	return 0;
+}
+
+/* Notes a sheet that is being added, unless it is noted already (number nonzero) or names no layer, and names the rest of its layers. */
+static int
+cascade_layers_take(
+	struct css_engine *engine,
+	const struct css_sheet *sheet,
+	const struct css_media *const *media,
+	size_t media_count,
+	size_t *number)
+{
+	int error;
+
+	/* Notes it, when nothing did before. */
+	if (*number == 0) {
+		error = css_engine_layers_begin(engine, sheet, media, media_count, 0, 0, number);
+		if (error != 0)
+			return error;
+	}
+
+	/* A sheet of a page without layers stops here, as does one that is only in a layer. */
+	if (*number == 0 || sheet->layer_use_count == 0)
+		return 0;
+
+	/* The places its @import rules did not reach. */
+	error = cascade_layers_run(engine, *number, sheet->layer_use_count);
+	return error;
+}
+
+/* Finds a layer by its name in another (or, in none, the entry of a tree), or adds it as the last there; an anonymous one is always added. */
+static int
+cascade_layer_find(
+	struct wb_vector *nodes,
+	size_t *top,
+	size_t parent,
+	const struct vm_string *name,
+	const struct dom_node *tree,
+	size_t *found)
+{
+	struct cascade_layer_node *items;
+	struct cascade_layer_node node;
+	size_t index;
+	int error;
+
+	/* Among the trees' entries, the one of the tree (top is the one made last). */
+	items = nodes->items;
+	if (parent == CASCADE_LAYER_NOWHERE) {
+		for (index = *top; index != CASCADE_LAYER_NOWHERE; index = items[index].next) {
+			if (items[index].tree == tree) {
+				*found = index;
+				return 0;
+			}
+		}
+	}
+
+	/* In a layer, the one of the name (an anonymous layer is never found again). */
+	if (parent != CASCADE_LAYER_NOWHERE && name != NULL) {
+		for (index = items[parent].first; index != CASCADE_LAYER_NOWHERE; index = items[index].next) {
+			if (items[index].name == name) {
+				*found = index;
+				return 0;
+			}
+		}
+	}
+
+	/* A new one; the entries of the trees are listed from the one made last. */
+	node.name = name;
+	node.tree = tree;
+	node.parent = parent;
+	node.first = CASCADE_LAYER_NOWHERE;
+	node.last = CASCADE_LAYER_NOWHERE;
+	node.next = CASCADE_LAYER_NOWHERE;
+	if (parent == CASCADE_LAYER_NOWHERE)
+		node.next = *top;
+	node.rank = 0;
+	error = wb_vector_push(nodes, &node);
+	if (error != 0)
+		return error;
+	*found = nodes->count - 1U;
+
+	/* A tree's entry is the new head of the trees. */
+	if (parent == CASCADE_LAYER_NOWHERE) {
+		*top = *found;
+		return 0;
+	}
+
+	/* The layers in one are listed in the order they are named. */
+	items = nodes->items;
+	if (items[parent].last == CASCADE_LAYER_NOWHERE)
+		items[parent].first = *found;
+	else
+		items[items[parent].last].next = *found;
+	items[parent].last = *found;
+
+	/* Succeeded: the layer is there. */
+	return 0;
+}
+
+/* Ranks the layers of a tree from 1, the weakest first: each after all the layers in it, those in one layer in the order they were named first. */
+static void
+cascade_layers_rank(
+	struct cascade_layer_node *nodes,
+	size_t tree)
+{
+	size_t at;
+	int rank;
+
+	/* Starts at the innermost first layer. */
+	rank = 0;
+	at = tree;
+	while (nodes[at].first != CASCADE_LAYER_NOWHERE)
+		at = nodes[at].first;
+
+	/* A layer's rank, then the innermost first of the next one's, or the layer around both. */
+	while (at != tree) {
+		rank++;
+		nodes[at].rank = rank;
+
+		/* The last in a layer is followed by that layer. */
+		if (nodes[at].next == CASCADE_LAYER_NOWHERE) {
+			at = nodes[at].parent;
+			continue;
+		}
+
+		/* The next one, from its innermost. */
+		at = nodes[at].next;
+		while (nodes[at].first != CASCADE_LAYER_NOWHERE)
+			at = nodes[at].first;
+	}
+}
+
+/* Tells whether a sheet's media lists and the one a layer is named under hold. */
+static int
+cascade_layer_holds(
+	const struct css_media_env *env,
+	const struct cascade_layered *entry,
+	const struct css_media *media)
+{
+	size_t index;
+	int holds;
+
+	/* The sheet's lists. */
+	for (index = 0; index < entry->media_count; index++) {
+		holds = css_media_matches(entry->media[index], env);
+		if (!holds)
+			return 0;
+	}
+
+	/* Then the place's. */
+	holds = css_media_matches(media, env);
+	return holds;
+}
+
+/*
+ * Puts the layers the runs name into a tree of layers for each tree of the document: map gets, at each sheet's ranks
+ * place, the node of the layer the sheet is in and then those of its layers (CASCADE_LAYER_NOWHERE for one that is not
+ * named where its media lists hold); top is the list of the trees' nodes.
+ */
+static int
+cascade_layers_name(
+	struct css_engine *engine,
+	struct wb_vector *nodes,
+	size_t *top,
+	size_t *map)
+{
+	const struct cascade_sheet *sheets;
+	const struct cascade_layer_run *runs;
+	const struct cascade_layered *entries;
+	const struct cascade_layered *entry;
+	const struct css_layer_use *use;
+	const struct css_layer *layer;
+	const struct dom_node *tree;
+	struct css_media_env env;
+	size_t outer;
+	size_t run;
+	size_t at;
+	int holds;
+	int error;
+
+	/* Each run in order: its sheet's place among the layers, then the layers it names. */
+	cascade_media_env(engine, &env);
+	sheets = engine->sheets.items;
+	runs = engine->layer_runs.items;
+	entries = engine->layered.items;
+	for (run = 0; run < engine->layer_runs.count; run++) {
+		entry = &entries[runs[run].layered - 1U];
+
+		/* An imported sheet is in the layer its @import puts it in. */
+		if (map[entry->ranks] == CASCADE_LAYER_NOWHERE && entry->within != 0)
+			map[entry->ranks] = map[entries[entry->within - 1U].ranks + (size_t)entry->within_layer];
+
+		/* Any other is in the layers of its tree. */
+		if (map[entry->ranks] == CASCADE_LAYER_NOWHERE) {
+			tree = NULL;
+			if (entry->place < engine->sheets.count)
+				tree = sheets[entry->place].scope;
+			error = cascade_layer_find(nodes, top, CASCADE_LAYER_NOWHERE, NULL, tree, &map[entry->ranks]);
+			if (error != 0)
+				return error;
+		}
+
+		/* The layers named at the run's places, each in the one around it (before it in the list). */
+		for (at = runs[run].first; at < runs[run].end; at++) {
+			use = &entry->sheet->layer_uses[at];
+			layer = &entry->sheet->layers[use->layer - 1];
+			if (map[entry->ranks + (size_t)use->layer] != CASCADE_LAYER_NOWHERE)
+				continue;
+			outer = map[entry->ranks + (size_t)layer->parent];
+			if (outer == CASCADE_LAYER_NOWHERE)
+				continue;
+			holds = cascade_layer_holds(&env, entry, use->media);
+			if (!holds)
+				continue;
+			error = cascade_layer_find(nodes, top, outer, layer->name, NULL, &map[entry->ranks + (size_t)use->layer]);
+			if (error != 0)
+				return error;
+		}
+	}
+
+	/* Succeeded: the layers are named. */
+	return 0;
+}
+
+/* Keeps the ranks of each noted sheet's layers, those map names (0 for the rules in no layer). */
+static int
+cascade_layers_keep(
+	struct css_engine *engine,
+	const struct cascade_layer_node *nodes,
+	const size_t *map)
+{
+	const struct cascade_layered *entries;
+	const struct cascade_layered *entry;
+	size_t index;
+	size_t at;
+	size_t node;
+	int rank;
+	int error;
+
+	/* Each sheet's in the order of its places in layer_ranks. */
+	wb_vector_clear(&engine->layer_ranks);
+	entries = engine->layered.items;
+	for (index = 0; index < engine->layered.count; index++) {
+		entry = &entries[index];
+		for (at = 0; at <= entry->sheet->layer_count; at++) {
+			node = map[entry->ranks + at];
+			rank = 0;
+			if (node != CASCADE_LAYER_NOWHERE)
+				rank = nodes[node].rank;
+			error = wb_vector_push(&engine->layer_ranks, &rank);
+			if (error != 0)
+				return error;
+		}
+	}
+
+	/* Succeeded: the ranks are kept. */
+	return 0;
+}
+
+/*
+ * Orders the cascade layers the sheets name, when asked after a sheet came or the media queries' environment changed.  The
+ * layers of a tree (the document's, or a shadow tree's) are one order whatever sheets name them: a layer comes where a place
+ * whose media lists hold names it first, and is stronger than the layers in it.
+ * https://drafts.csswg.org/css-cascade-5/#layer-ordering
+ */
+static int
+cascade_layers_order(
+	struct css_engine *engine)
+{
+	const struct cascade_layer_node *nodes;
+	struct cascade_layered *entries;
+	struct wb_vector list;
+	size_t *map;
+	size_t top;
+	size_t total;
+	size_t index;
+	int error;
+
+	/* Found already. */
+	if (engine->layers_valid)
+		return 0;
+
+	/* A page without layers has none to order. */
+	if (engine->layered.count == 0) {
+		engine->layers_valid = 1;
+		return 0;
+	}
+
+	/* Where each sheet's ranks are: one for the layer it is in, then one for each of its layers. */
+	entries = engine->layered.items;
+	total = 0;
+	for (index = 0; index < engine->layered.count; index++) {
+		entries[index].ranks = total;
+		total += entries[index].sheet->layer_count + 1U;
+	}
+
+	/* The node of each while they are found. */
+	map = malloc(total * sizeof(*map));
+	if (map == NULL)
+		return ENOMEM;
+	for (index = 0; index < total; index++)
+		map[index] = CASCADE_LAYER_NOWHERE;
+
+	/* The layers of each tree, then their ranks, then those of each sheet's. */
+	wb_vector_init(&list, sizeof(struct cascade_layer_node));
+	top = CASCADE_LAYER_NOWHERE;
+	error = cascade_layers_name(engine, &list, &top, map);
+	if (error == 0) {
+		nodes = list.items;
+		for (index = top; index != CASCADE_LAYER_NOWHERE; index = nodes[index].next)
+			cascade_layers_rank(list.items, index);
+		error = cascade_layers_keep(engine, list.items, map);
+	}
+	free(map);
+	wb_vector_release(&list);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the layers are ordered. */
+	engine->layers_valid = 1;
+	return 0;
+}
+
+/* The ranks of a sheet's layers, by their places in the sheet's list; NULL for a sheet whose rules are in none. */
+static const int *
+cascade_layer_ranks(
+	const struct css_engine *engine,
+	const struct cascade_sheet *entry)
+{
+	const struct cascade_layered *layered;
+	const int *ranks;
+
+	/* Most sheets have no layer. */
+	if (entry->layered == 0)
+		return NULL;
+
+	/* Its place in the ranks. */
+	layered = wb_vector_at(&engine->layered, entry->layered - 1U);
+	ranks = engine->layer_ranks.items;
+	return ranks + layered->ranks;
+}
+
 /* Gathers every declaration that applies to an element: the matching rules' and the style attribute's. */
 static int
 cascade_collect(
@@ -6472,6 +7090,7 @@ cascade_collect(
 {
 	const struct cascade_sheet *sheets;
 	const struct css_declaration *parsed;
+	const int *ranks;
 	struct css_declaration *declarations;
 	struct dom_attribute *attribute;
 	struct vm_string *inline_source;
@@ -6536,7 +7155,8 @@ cascade_collect(
 
 		/* The sheet's matching rules. */
 		cascade_sheet_enter(engine, &sheets[sheet]);
-		error = cascade_collect_sheet(engine, element, sheets[sheet].sheet, (uint64_t)sheet, id, type, matches);
+		ranks = cascade_layer_ranks(engine, &sheets[sheet]);
+		error = cascade_collect_sheet(engine, element, sheets[sheet].sheet, ranks, (uint64_t)sheet, id, type, matches);
 		cascade_sheet_leave(engine);
 		if (error != 0)
 			return error;
@@ -8146,13 +8766,15 @@ cascade_add_bucket(
  * Gathers the declarations of one sheet's rules that match an element:
  * the selectors its index files under the element's id, classes and type
  * and the universal ones, tried in rule order, each rule once with the
- * most specific of its selectors that match.
+ * most specific of its selectors that match.  ranks are those of the
+ * sheet's layers (cascade_layer_ranks).
  */
 static int
 cascade_collect_sheet(
 	struct css_engine *engine,
 	struct dom_element *element,
 	const struct css_sheet *sheet,
+	const int *ranks,
 	uint64_t sheet_number,
 	struct vm_string *id,
 	struct vm_string *type,
@@ -8182,6 +8804,7 @@ cascade_collect_sheet(
 	int holds;
 	int rule_seen;
 	int selector_matched;
+	int layer;
 	int error;
 
 	/* The candidates: the runs of the id, each class, the type, and the universal run. */
@@ -8285,7 +8908,10 @@ cascade_collect_sheet(
 			if (rule->starting)
 				engine->work.starting_matched = 1;
 			order = (sheet_number << 44) | ((uint64_t)candidates[position].rule << 16);
-			error = cascade_add_declarations(matches, rule->declarations, rule->declaration_count, sheet->origin, best, proximity, rule->layer, order,
+			layer = 0;
+			if (ranks != NULL)
+				layer = ranks[rule->layer];
+			error = cascade_add_declarations(matches, rule->declarations, rule->declaration_count, sheet->origin, best, proximity, layer, order,
 			    engine->work.scope_any ? NULL : engine->work.sheet_scope);
 			if (error != 0)
 				return error;
@@ -16240,6 +16866,9 @@ cascade_style_forget(
 	/* The styles the entries of the shared styles stand for, and the tokens, go with them. */
 	engine->share_epoch++;
 
+	/* The environment the media queries are tested in may be another, and with it the layers that are named. */
+	engine->layers_valid = 0;
+
 	/* Nothing is kept for any element: the walk that brings styles current visits them all. */
 	engine->restyle_whole = 1;
 	engine->svg_epoch++;
@@ -23707,6 +24336,7 @@ cascade_try_rule(
 	size_t rule;
 	size_t media;
 	struct css_media_env env;
+	const int *ranks;
 	int holds;
 	int rank;
 	int best;
@@ -23714,6 +24344,7 @@ cascade_try_rule(
 	/* Each sheet's rules in order: the last of the name wins. */
 	found = NULL;
 	found_sheet = 0;
+	best = 0;
 	sheets = engine->sheets.items;
 	for (index = 0; index < engine->sheets.count; index++) {
 		if (sheets[index].sheet == NULL)
@@ -23746,19 +24377,24 @@ cascade_try_rule(
 			holds = css_media_matches(sheets[index].media[media], &env);
 		if (!holds)
 			continue;
+		ranks = cascade_layer_ranks(engine, &sheets[index]);
 		for (rule = 0; rule < sheets[index].sheet->try_rule_count; rule++) {
 			if (!vm_string_equal(sheets[index].sheet->try_rules[rule].name, name))
 				continue;
 
-			/* A rule in a later layer outranks one in an earlier layer of the same sheet, and the unlayered outrank all. */
-			if (found != NULL && found_sheet == index) {
-				rank = sheets[index].sheet->try_rules[rule].layer == 0 ? INT_MAX : sheets[index].sheet->try_rules[rule].layer;
-				best = found->layer == 0 ? INT_MAX : found->layer;
-				if (rank < best)
-					continue;
-			}
+			/* A rule in a later layer outranks one in an earlier layer of the same tree, and the unlayered outrank all. */
+			rank = 0;
+			if (ranks != NULL)
+				rank = ranks[sheets[index].sheet->try_rules[rule].layer];
+			if (rank == 0)
+				rank = INT_MAX;
+			if (found != NULL &&
+			    sheets[found_sheet].scope == sheets[index].scope &&
+			    rank < best)
+				continue;
 			found = &sheets[index].sheet->try_rules[rule];
 			found_sheet = index;
+			best = rank;
 		}
 	}
 	return found;
