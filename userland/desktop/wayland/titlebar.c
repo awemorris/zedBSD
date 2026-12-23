@@ -303,8 +303,8 @@ kwl_titlebar_send_activated(
 	titlebar_emit(titlebar, EVENT_CONTROL_ACTIVATED, words, sizeof(words));
 
 	/* The log line the tests read. */
-	printf("KWL TITLEBAR activate client=%llu id=%u detail=%u serial=%u via=%s\n",
-	       (unsigned long long)titlebar->client->number, id, detail, words[3], via);
+	printf("KWL TITLEBAR activate client=%llu id=%u detail=%u via=%s\n",
+	       (unsigned long long)titlebar->client->number, id, detail, via);
 }
 
 /*

@@ -59,6 +59,8 @@ LIBBROWSER_SCRIPT_SOURCES := $(LIBBROWSER_OS_SOURCES) \
 	$(LIBBROWSER_DIR)/vm/jit/jit-observe.c \
 	$(LIBBROWSER_DIR)/vm/jit/masm.c \
 	$(LIBBROWSER_DIR)/vm/jit/masm-x86_64.c \
+	$(LIBBROWSER_DIR)/vm/jit/masm-arm64.c \
+	$(LIBBROWSER_DIR)/vm/jit/masm-riscv64.c \
 	$(LIBBROWSER_DIR)/vm/jit/masm-check.c \
 	$(LIBBROWSER_DIR)/vm/jit/baseline.c \
 	$(LIBBROWSER_DIR)/vm/jit/baseline-control.c \
@@ -158,6 +160,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/css/motion.c \
 	$(LIBBROWSER_DIR)/css/turn-pace.c \
 	$(LIBBROWSER_DIR)/css/index.c \
+	$(LIBBROWSER_DIR)/css/condition.c \
 	$(LIBBROWSER_DIR)/css/media.c \
 	$(LIBBROWSER_DIR)/css/ua.c \
 	$(LIBBROWSER_DIR)/bind/window.c \
@@ -169,6 +172,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/bind/frame.c \
 	$(LIBBROWSER_DIR)/bind/frame-resource.c \
 	$(LIBBROWSER_DIR)/bind/csp.c \
+	$(LIBBROWSER_DIR)/bind/refresh.c \
 	$(LIBBROWSER_DIR)/bind/remote.c \
 	$(LIBBROWSER_DIR)/bind/session.c \
 	$(LIBBROWSER_DIR)/bind/svg-text.c \
@@ -212,6 +216,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/bind/control-check.c \
 	$(LIBBROWSER_DIR)/bind/submit.c \
 	$(LIBBROWSER_DIR)/bind/html-reflection.c \
+	$(LIBBROWSER_DIR)/bind/reflect-table.c \
 	$(LIBBROWSER_DIR)/bind/html-input.c \
 	$(LIBBROWSER_DIR)/bind/html-textarea.c \
 	$(LIBBROWSER_DIR)/bind/text.c \

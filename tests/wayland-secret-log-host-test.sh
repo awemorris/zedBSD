@@ -57,3 +57,8 @@ $CC $FLAGS -no-pie -Wl,--unresolved-symbols=ignore-all \
     userland/desktop/wayland/input-secret.c userland/desktop/wayland/secret-log.c \
     -o "$WORK/pointer-secret" -pthread -lm
 "$WORK/pointer-secret"
+
+# The drawing threads' last lines and the stalled wait's line.
+$CC $FLAGS -no-pie -Wl,--unresolved-symbols=ignore-all \
+    tests/wayland-exit-lines-secret-host-test.c -o "$WORK/exit-lines" -pthread
+"$WORK/exit-lines"

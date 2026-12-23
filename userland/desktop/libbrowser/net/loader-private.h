@@ -306,9 +306,8 @@ struct loader_entry {
  * coming (loader_progress): whether the head went (head), whether the rest
  * is left to the callback of the request's end (off: the response is of a
  * kind that is not handed over in parts, or something in it could not be
- * decoded), how its body is cut (chunked, with chunk_state of the walk
- * through the chunks and chunk_left of the size line or chunk being read;
- * left, of a body cut by its length, how many bytes are still taken), the
+ * decoded), how its body is cut (chunked, with chunks the walk through
+ * them; left, of a body cut by its length, how many bytes are still taken), the
  * content coding (a NET_HTTP_CODING_*, with the inflater in inflater until
  * z_end says it saw the end of its stream; a gzip body's header waits in
  * pending until it is whole), how far of the raw bytes the
@@ -321,8 +320,7 @@ struct loader_decode {
 	int head;
 	int off;
 	int chunked;
-	int chunk_state;
-	size_t chunk_left;
+	struct net_http_chunks chunks;
 	size_t left;
 	int coding;
 	void *inflater;
@@ -463,6 +461,8 @@ struct net_request {
 	size_t sent;
 	struct wb_buffer raw;
 	struct net_http_framing framing;
+	/* The bytes of interim responses taken out of raw so far. */
+	size_t interim_bytes;
 	struct loader_entry *validating;
 	int revalidated;
 	uint64_t deadline;
@@ -494,6 +494,9 @@ struct net_request {
 	/* Whether an image waits for a place behind the other images (net_send; the network thread clears it once urged). */
 	int background;
 	int asked_urge;
+	/* The time on the loader's clock by which it ends (0: none): as asked (under lock), and the network thread's copy (net_request_expire). */
+	uint64_t asked_expiry;
+	uint64_t expiry;
 	/* The urgency its HTTP/2 stream was last given (RFC 9218; the network thread's). */
 	unsigned urgency;
 	unsigned char *body;
@@ -610,7 +613,7 @@ struct net_loader_client {
  * Under lock, the clients' threads and the network thread meet: the
  * requests started and not yet taken by the network thread (incoming),
  * whether a cancel was asked of a running request (cancel_asked) and
- * whether an urge was (urge_asked), the
+ * whether an urge was (urge_asked), whether a time to end by was set (expiry_asked), the
  * clients (clients, the loader's own first; each with its requests ended
  * and not yet taken), whether net_loader_ring was called since the network
  * thread last looked (rung), and whether the network thread is to stop.
@@ -661,6 +664,7 @@ struct net_loader {
 	size_t client_count;
 	int cancel_asked;
 	int urge_asked;
+	int expiry_asked;
 	int rung;
 	int stopping;
 	struct wb_os_waker *control;

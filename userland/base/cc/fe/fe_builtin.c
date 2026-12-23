@@ -994,8 +994,8 @@ fe_builtin_apply_record_attrs(
  * Applies weak, visibility, section, used, noinline, always_inline, aligned and noreturn attributes to a symbol.
  *
  * The attributes of a later declaration are added to what the symbol has: a
- * weak or used symbol stays so, the larger alignment wins, and the later
- * visibility and section replace the earlier ones.
+ * weak or used symbol stays so, the larger alignment wins, the visibility
+ * named first is kept, and the later section replaces the earlier one.
  */
 void
 fe_builtin_apply_symbol_attrs(
@@ -1009,8 +1009,8 @@ fe_builtin_apply_symbol_attrs(
 	if (attrs->weak != 0)
 		symbol->attrs.weak = 1;
 
-	/* The visibility goes into the symbol's st_other. */
-	if (attrs->has_visibility != 0) {
+	/* The visibility goes into the symbol's st_other; the first one named is kept. */
+	if (attrs->has_visibility != 0 && symbol->attrs.has_visibility == 0) {
 		symbol->attrs.has_visibility = 1;
 		symbol->attrs.visibility = attrs->visibility;
 	}
@@ -2389,8 +2389,13 @@ apply_visibility(
 	for (index = 0; index < count; index++) {
 		different = strcmp(text, visibility_table[index].name);
 		if (different == 0) {
+			/* The first visibility is kept; one that differs is reported where the name is declared. */
+			if (attrs->has_visibility == 0)
+				attrs->visibility = visibility_table[index].value;
+			else if (attrs->visibility != visibility_table[index].value)
+				attrs->visibility_conflict = 1;
+
 			attrs->has_visibility = 1;
-			attrs->visibility = visibility_table[index].value;
 			return;
 		}
 	}

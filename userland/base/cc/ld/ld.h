@@ -223,6 +223,7 @@ struct lk_symbol {
 	int version_local;			/* a global made local by the version script's local: patterns */
 	uint16_t version;			/* the index of the version the script gives a global, 0 for none */
 	int referenced_strongly;		/* some input has a non-weak undefined reference */
+	int dropped_strongly;			/* a COMDAT group that was dropped had a non-weak definition */
 	int referenced_by_shared;		/* the name is in some shared input's .dynsym, defined or undefined (PIE export rule) */
 	uint32_t live_references;		/* relocations to it that scan passed to ops->scan (not consumed) */
 	struct lk_file *file;			/* defining file, or the first referencing file for UNDEFINED */
@@ -687,7 +688,8 @@ int lk_symbols_add_file(struct lk_ctx *ctx, struct lk_file *file);
 /*
  * Loads archive members that define a strongly referenced undefined
  * symbol, again and again until none is loaded (every archive is one
- * group).
+ * group).  A name whose strong definition went with a dropped COMDAT group,
+ * and that still has no definition then, counts as strongly referenced.
  */
 int lk_resolve_archives(struct lk_ctx *ctx);
 

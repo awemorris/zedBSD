@@ -144,6 +144,10 @@ which a process may have only once, is read as a strong one and written as a
 global name, in a relocatable object too: the run-time loader finds the
 definitions with the global and the weak binding.
 A group of sections of the COMDAT kind is kept once.
+Two groups are the same when their signatures have one name, which for the
+symbol of a section is the name of the section.
+A strong name that only a copy that was left out defines is then a name without
+a definition, as if the object that lost the copy only referred to it.
 Common symbols get their room in the zero-filled data.
 A name with a reference that is not weak and with no definition is an error
 in an executable, reported for each object that refers to it; in a shared
@@ -168,6 +172,13 @@ Such a name of hidden, internal or protected visibility is zero at the link in
 an executable and in a shared object, even when a shared object among the inputs
 defines it, and so is a thread-local variable in a position-independent
 executable.
+.PP
+A shared object among the inputs does not define a name of hidden, internal or
+protected visibility for the output, since the definition could only be found by
+the run-time loader, which does not see the name.
+With a reference that is not weak, an archive member that defines the name is
+taken, as if the shared object did not have it, and without one the name is
+missing.
 .SS "Sections and layout"
 The input sections are put into output sections by their kind, in this order
 in the file and in memory:
@@ -286,6 +297,12 @@ A section that is ordered by the section it links to (the flag
 .BR SHF_LINK_ORDER )
 is not joined: it stays a section of its own, and its link names the output
 section of the section it linked to.
+A compressed section, as compilers make of debugging information on request, has
+to be the only one of its kind and without relocations; otherwise it is an error,
+because the linker does not take the compression back.
+With
+.B \-s
+the debugging information is left out before that.
 The attributes sections of the processor (RISC-V and Arm) and of the GNU
 tools are not joined: the first input's one is kept.
 .PP
@@ -791,6 +808,9 @@ Accepted and ignored; the only hash table that is made is the System V one.
 Accepted and ignored: sections that nothing refers to are kept, no build
 identifier is made, and the shared objects among the inputs may leave names to
 the loader.
+A reference from a section that another linker would leave out with
+.B \-\-gc\-sections
+therefore needs a definition too, and a missing one is an error.
 .TP
 .BI \-O level
 .TQ
@@ -854,9 +874,10 @@ and
 .B \-r
 is given,
 .B \-Bstatic
-is in force at the end of the command line, and no
+is in force at the end of the command line, and neither
 .B \-l
-stands where shared objects are allowed, the output is a static executable.
+nor the name of a shared object stands where shared objects are allowed, the
+output is a static executable.
 .TP
 .B \-\-push\-state
 .TQ

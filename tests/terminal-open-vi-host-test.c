@@ -276,7 +276,14 @@ int kl_window_set_configure_deferred(struct kl_window *w, int d) { (void)w; (voi
 void kl_window_copy(struct kl_window *w, const char *t, size_t l) { (void)w; (void)t; (void)l; }
 size_t kl_window_paste(struct kl_window *w, char *t, size_t s) { (void)w; (void)t; (void)s; return 0U; }
 int kl_window_can_paste(const struct kl_window *w) { (void)w; return 0; }
+void kl_window_suppress_keyboard(struct kl_window *w, int e) { (void)w; (void)e; }
+unsigned terminal_page_wants(void) { return 0U; }
+int terminal_window_frame_wait(const struct terminal_window *w, uint64_t n) { (void)w; (void)n; return 0; }
+int terminal_window_frame_ask(struct terminal_window *w, uint64_t n) { (void)w; (void)n; return 0; }
+void terminal_window_frame_shown(struct terminal_window *w, int a, int e) { (void)w; (void)a; (void)e; }
+void terminal_window_frame_forget(struct terminal_window *w) { (void)w; }
 void kl_window_text_input(struct kl_window *w, int e) { (void)w; (void)e; }
+void kl_window_text_context(struct kl_window *w, const char *t, size_t c, size_t a, unsigned h, unsigned p) { (void)w; (void)t; (void)c; (void)a; (void)h; (void)p; }
 void kl_window_text_cursor(struct kl_window *w, int x, int y, int width, int height) { (void)w; (void)x; (void)y; (void)width; (void)height; }
 void kl_window_select(struct kl_window *w, const char *t, size_t l) { (void)w; (void)t; (void)l; }
 int kl_window_selecting(const struct kl_window *w) { (void)w; return 0; }
@@ -344,7 +351,7 @@ int terminal_display_draw(struct terminal_display *d, struct terminal_screen *s,
 	(void)d; (void)s; (void)f; (void)w;
 	return 0;
 }
-int terminal_display_page(struct terminal_display *d, const uint32_t *px, uint32_t w, uint32_t h) { (void)d; (void)px; (void)w; (void)h; return 0; }
+int terminal_display_page(struct terminal_display *d, const uint32_t *px, uint32_t w, uint32_t h, const struct kl_rect *parts, unsigned count) { (void)parts; (void)count; (void)d; (void)px; (void)w; (void)h; return 0; }
 int terminal_display_idle(struct terminal_display *d) { (void)d; return 1; }
 void terminal_display_size(const struct terminal_display *d, uint32_t *w, uint32_t *h) { (void)d; *w = 800U; *h = 600U; }
 const char *terminal_display_operation(const struct terminal_display *d, int *r) { (void)d; if (r != NULL) *r = 0; return "ok"; }
@@ -358,7 +365,7 @@ void terminal_page_shown(struct terminal_window *w) { (void)w; }
 void terminal_page_paste(const char *t, size_t l) { (void)t; (void)l; }
 size_t terminal_page_copy_text(char *t, size_t s) { (void)t; (void)s; return 0U; }
 int terminal_page_copy_emptied(void) { return 0; }
-int terminal_page_draw(struct terminal_window *w, const struct terminal_page_state *st, uint32_t width, uint32_t height, const uint32_t **px)
+int terminal_page_draw(struct terminal_window *w, const struct terminal_page_state *st, uint32_t width, uint32_t height, const uint32_t **px, struct terminal_page_parts *parts)
 {
 	/* Updates the recorded mock terminal dimensions. */
 	(void)w; (void)st; (void)width; (void)height; (void)px;

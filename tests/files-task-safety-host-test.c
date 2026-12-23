@@ -10,7 +10,10 @@
  * task.c, unchanged) never lose a file's contents: after each move, move to
  * the trash, replacement or copy, every content written before is still in
  * some file below the case's directory (the trash is there too, since HOME
- * is), or the task failed and left it where it was.
+ * is), or the task failed and left it where it was.  Two sources that would
+ * go to one place are told before the question, and both arrive under names
+ * of their own.  An item replaced by a source that does not arrive goes back
+ * to its name, or stays in the trash and is counted when the name is taken.
  *
  * The argument is a directory below build/tmp; each case makes a new one in
  * it and nothing is removed by the check itself.
@@ -38,6 +41,7 @@ static char root[PATH_SIZE];
 
 static void begin(const char *name);
 static void put(const char *name, const char *content);
+static void put_large(const char *name);
 static const char *at(const char *name);
 static void expect(int condition, const char *what);
 static void survives(const char *content);
@@ -51,6 +55,18 @@ static void check_two_moves(void);
 static void check_two_trash(void);
 static void check_two_replace(void);
 static void check_two_copies(void);
+static void check_two_restored(void);
+static void check_pair_asked(void);
+static void check_pair_skipped(void);
+static void check_pair_merged(void);
+static void check_pair_in_place(void);
+static void check_long_name(const char *name, const char *piece, size_t count);
+static void check_not_copied(void);
+static void check_gone_after_plan(void);
+static void check_cancelled_replace(void);
+static void check_part_replace(void);
+static void check_other_at_half_copy(void);
+static void check_place_taken(void);
 static void check_late_target(void);
 static void check_late_trash(void);
 static void check_source_gone(void);
@@ -103,6 +119,19 @@ main(
 	check_two_trash();
 	check_two_replace();
 	check_two_copies();
+	check_two_restored();
+	check_pair_asked();
+	check_pair_skipped();
+	check_pair_merged();
+	check_pair_in_place();
+	check_long_name("long-name", "n", 250U);
+	check_long_name("long-wide-name", "\xe3\x81\x82", 84U);
+	check_not_copied();
+	check_gone_after_plan();
+	check_cancelled_replace();
+	check_part_replace();
+	check_other_at_half_copy();
+	check_place_taken();
 	check_late_target();
 	check_late_trash();
 	check_source_gone();
@@ -154,8 +183,8 @@ check_two_moves(void)
 	put("b/x", "B");
 	task = make_task(FM_TASK_MOVE, "a/x", "b/x", "dst");
 	run(task);
-	survives("A");
-	survives("B");
+	expect(task->error_count == 0U, "no failure");
+	expect(holds("dst/x", "A") && holds("dst/x 2", "B"), "both arrive");
 	fm_task_free(task);
 }
 
@@ -170,8 +199,8 @@ check_two_trash(void)
 	put("b/x", "B");
 	task = make_task(FM_TASK_TRASH, "a/x", "b/x", "home/.local/share/Trash");
 	run(task);
-	survives("A");
-	survives("B");
+	expect(task->error_count == 0U, "no failure");
+	expect(holds("home/.local/share/Trash/files/x", "A") && holds("home/.local/share/Trash/files/x.2", "B"), "both are in the trash");
 	fm_task_free(task);
 }
 
@@ -189,9 +218,9 @@ check_two_replace(void)
 	task->collisions[0] = FM_COLLISION_REPLACE;
 	task->collisions[1] = FM_COLLISION_REPLACE;
 	run(task);
-	survives("A");
-	survives("B");
-	survives("old");
+	expect(task->error_count == 0U, "no failure");
+	expect(holds("dst/x", "A") && holds("dst/x 2", "B"), "the second keeps both");
+	expect(holds("home/.local/share/Trash/files/x", "old"), "the replaced item is in the trash");
 	fm_task_free(task);
 }
 
@@ -207,7 +236,299 @@ check_two_copies(void)
 	task = make_task(FM_TASK_COPY, "a/x", "b/x", "dst");
 	run(task);
 	expect(holds("a/x", "A") && holds("b/x", "B"), "the originals stay");
-	expect(find_content(at("dst"), "A") != 0, "A is copied");
+	expect(holds("dst/x", "A") && holds("dst/x 2", "B"), "both are copied");
+	fm_task_free(task);
+}
+
+/* Two trashed items of one place put back at once. */
+static void
+check_two_restored(void)
+{
+	struct fm_task *task;
+
+	begin("two-restored");
+	put("a/x", "first");
+	task = make_task(FM_TASK_TRASH, "a/x", NULL, "home/.local/share/Trash");
+	run(task);
+	fm_task_free(task);
+	put("a/x", "second");
+	task = make_task(FM_TASK_TRASH, "a/x", NULL, "home/.local/share/Trash");
+	run(task);
+	fm_task_free(task);
+	task = make_task(FM_TASK_RESTORE, "home/.local/share/Trash/files/x", "home/.local/share/Trash/files/x.2", "home/.local/share/Trash");
+	run(task);
+	expect(task->error_count == 0U, "no failure");
+	expect(holds("a/x", "first") && holds("a/x 2", "second"), "both are back");
+	fm_task_free(task);
+}
+
+/*
+ * Two sources going to one place are told before the question: the second
+ * cannot replace or merge; sources of one folder are not.
+ */
+static void
+check_pair_asked(void)
+{
+	struct fm_task *task;
+
+	/* A free name: the first takes it. */
+	begin("pair-asked");
+	put("a/x", "A");
+	put("b/x", "B");
+	put("a/y", "Y");
+	task = make_task(FM_TASK_MOVE, "a/x", "b/x", "dst");
+	expect(fm_task_collides(task, 0U) == 0 && fm_task_doubled(task, 0U) == 0, "the first is free");
+	expect(fm_task_collides(task, 1U) != 0 && fm_task_doubled(task, 1U) != 0, "the second is asked");
+	task->collisions[0] = FM_COLLISION_SKIP;
+	expect(fm_task_doubled(task, 1U) == 0, "a skipped one takes nothing");
+	fm_task_free(task);
+
+	/* A taken name: replaced by the first, the second cannot replace it too. */
+	put("dst/x", "old");
+	task = make_task(FM_TASK_MOVE, "a/x", "b/x", "dst");
+	expect(fm_task_collides(task, 1U) != 0 && fm_task_doubled(task, 1U) == 0, "the second may replace the old item");
+	task->collisions[0] = FM_COLLISION_REPLACE;
+	expect(fm_task_doubled(task, 1U) != 0, "but not what the first puts there");
+	fm_task_free(task);
+
+	/* One folder's sources never meet. */
+	task = make_task(FM_TASK_MOVE, "a/x", "a/y", "dst");
+	expect(fm_task_doubled(task, 1U) == 0, "one folder");
+	fm_task_free(task);
+}
+
+/* The second of a pair skipped stays. */
+static void
+check_pair_skipped(void)
+{
+	struct fm_task *task;
+
+	begin("pair-skipped");
+	put("a/x", "A");
+	put("b/x", "B");
+	task = make_task(FM_TASK_MOVE, "a/x", "b/x", "dst");
+	task->collisions[1] = FM_COLLISION_SKIP;
+	run(task);
+	expect(task->error_count == 0U && task->skip_count == 1U, "one is skipped");
+	expect(holds("dst/x", "A") && holds("b/x", "B"), "the skipped one stays");
+	fm_task_free(task);
+}
+
+/* A folder merged into one a later source would replace keeps that one from replacing it. */
+static void
+check_pair_merged(void)
+{
+	struct fm_task *task;
+	size_t added;
+	int error;
+
+	begin("pair-merged");
+	mkdir(at("a/d"), 0755);
+	put("a/d/m", "M");
+	mkdir(at("b/d"), 0755);
+	put("b/d/n", "N");
+	mkdir(at("dst/d"), 0755);
+	task = make_task(FM_TASK_MOVE, "a/d", "b/d", "dst");
+	error = fm_task_merge(task, 0U, &added);
+	expect(error == 0 && added == 1U, "the first is merged");
+	expect(fm_task_doubled(task, 1U) != 0 && fm_task_can_merge(task, 1U) == 0, "the second cannot replace or merge");
+	task->collisions[1] = FM_COLLISION_REPLACE;
+	run(task);
+	expect(task->error_count == 0U, "no failure");
+	expect(holds("dst/d/m", "M") && holds("dst/d 2/n", "N"), "both arrive");
+	fm_task_free(task);
+}
+
+/* A name too long for a record still goes to the trash and comes back whole, also when replaced. */
+static void
+check_long_name(
+	const char *name,
+	const char *piece,
+	size_t count)
+{
+	struct fm_task *task;
+	char item[PATH_SIZE];
+	char source[PATH_SIZE + 8];
+	char target[PATH_SIZE + 8];
+	char trashed[PATH_SIZE + 512];
+	size_t at_byte;
+	size_t index;
+
+	/* The name, a piece repeated. */
+	begin(name);
+	at_byte = 0U;
+	for (index = 0; index < count; index++) {
+		snprintf(item + at_byte, sizeof(item) - at_byte, "%s", piece);
+		at_byte += strlen(piece);
+	}
+
+	/* To the trash and back. */
+	snprintf(source, sizeof(source), "a/%s", item);
+	put(source, "long");
+	task = make_task(FM_TASK_TRASH, source, NULL, "home/.local/share/Trash");
+	run(task);
+	expect(task->error_count == 0U && task->results[0] != NULL, "it is trashed");
+	snprintf(trashed, sizeof(trashed), "%s", task->results[0] + strlen(root) + 1U);
+	fm_task_free(task);
+	task = make_task(FM_TASK_RESTORE, trashed, NULL, "home/.local/share/Trash");
+	run(task);
+	expect(task->error_count == 0U && holds(source, "long"), "it comes back under its whole name");
+	fm_task_free(task);
+
+	/* Replaced by another of the name. */
+	snprintf(target, sizeof(target), "dst/%s", item);
+	put(target, "old");
+	task = make_task(FM_TASK_MOVE, source, NULL, "dst");
+	task->collisions[0] = FM_COLLISION_REPLACE;
+	run(task);
+	expect(task->error_count == 0U && holds(target, "long"), "it replaces");
+	survives("old");
+	fm_task_free(task);
+}
+
+/* A replacement by what cannot be copied leaves the item as it was. */
+static void
+check_not_copied(void)
+{
+	struct fm_task *task;
+
+	begin("not-copied");
+	put("dst/x", "old");
+	expect(mkfifo(at("a/x"), 0644) == 0, "a pipe");
+	task = make_task(FM_TASK_COPY, "a/x", NULL, "dst");
+	task->collisions[0] = FM_COLLISION_REPLACE;
+	run(task);
+	expect(task->error_count == 1U && task->stranded == 0U, "the copy fails");
+	expect(holds("dst/x", "old"), "the item is back");
+	expect(count_entries("home/.local/share/Trash/info") == 0, "no record stays");
+	fm_task_free(task);
+}
+
+/* A source that goes after the plan leaves the replaced item as it was. */
+static void
+check_gone_after_plan(void)
+{
+	struct fm_task *task;
+
+	begin("gone-after-plan");
+	put("dst/x", "old");
+	put("a/x", "A");
+	task = make_task(FM_TASK_COPY, "a/x", NULL, "dst");
+	task->collisions[0] = FM_COLLISION_REPLACE;
+	plan(task);
+	expect(rename(at("a/x"), at("a/moved")) == 0, "the source goes");
+	run(task);
+	expect(task->error_count == 1U, "the copy fails");
+	expect(holds("dst/x", "old") && holds("a/moved", "A"), "the item is back");
+	fm_task_free(task);
+}
+
+/* A replacement cancelled part way leaves the replaced item as it was. */
+static void
+check_cancelled_replace(void)
+{
+	struct fm_task *task;
+
+	begin("cancelled-replace");
+	put("dst/big", "old");
+	put_large("a/big");
+	task = make_task(FM_TASK_COPY, "a/big", NULL, "dst");
+	task->collisions[0] = FM_COLLISION_REPLACE;
+	plan(task);
+	while (task->copy_in < 0 && fm_task_step(task, 0U) != 0)
+		continue;
+	expect(task->copy_in >= 0, "the copy is under way");
+	fm_task_cancel(task);
+	expect(holds("dst/big", "old"), "the item is back");
+	fm_task_free(task);
+}
+
+/* A folder that only partly arrives keeps the replaced one in the trash, counted. */
+static void
+check_part_replace(void)
+{
+	struct fm_task *task;
+
+	begin("part-replace");
+	mkdir(at("dst/d"), 0755);
+	put("dst/d/old", "old");
+	mkdir(at("a/d"), 0755);
+	put("a/d/f", "F");
+	put("a/d/g", "G");
+	task = make_task(FM_TASK_COPY, "a/d", NULL, "dst");
+	task->collisions[0] = FM_COLLISION_REPLACE;
+	plan(task);
+	expect(rename(at("a/d/f"), at("a/f")) == 0, "a file goes");
+	run(task);
+	expect(task->error_count == 1U && task->stranded == 1U, "it stays in the trash, counted");
+	expect(holds("home/.local/share/Trash/files/d/old", "old") && holds("dst/d/g", "G"), "both are there");
+	fm_task_free(task);
+}
+
+/* A cancel leaves another program's file that took the half copy's name. */
+static void
+check_other_at_half_copy(void)
+{
+	struct fm_task *task;
+
+	begin("other-at-half-copy");
+	put("dst/big", "old");
+	put_large("a/big");
+	task = make_task(FM_TASK_COPY, "a/big", NULL, "dst");
+	task->collisions[0] = FM_COLLISION_REPLACE;
+	plan(task);
+	while (task->copy_in < 0 && fm_task_step(task, 0U) != 0)
+		continue;
+	expect(task->copy_in >= 0, "the copy is under way");
+	expect(unlink(at("dst/big")) == 0, "another program removes the half copy");
+	put("dst/big", "other");
+	fm_task_cancel(task);
+	expect(holds("dst/big", "other"), "its file stays");
+	expect(task->stranded == 1U, "the replaced item stays in the trash, counted");
+	expect(holds("home/.local/share/Trash/files/big", "old"), "it is there");
+	fm_task_free(task);
+}
+
+/* A replacement that fails does not put the item back over a file made at its place. */
+static void
+check_place_taken(void)
+{
+	struct fm_task *task;
+
+	begin("place-taken");
+	put("dst/x", "old");
+	put("a/x", "A");
+	task = make_task(FM_TASK_COPY, "a/x", NULL, "dst");
+	task->collisions[0] = FM_COLLISION_REPLACE;
+	plan(task);
+	while (access(at("dst/x"), F_OK) == 0 && fm_task_step(task, 0U) != 0)
+		continue;
+	expect(access(at("dst/x"), F_OK) != 0 && task->copy_in < 0, "the item is in the trash, the copy not started");
+	put("dst/x", "late");
+	run(task);
+	expect(task->error_count == 1U && task->error == EEXIST, "the copy fails");
+	expect(holds("dst/x", "late"), "the late file stays");
+	expect(task->stranded == 1U && holds("home/.local/share/Trash/files/x", "old"), "the item stays in the trash, counted");
+	fm_task_free(task);
+}
+
+/* A source already in the destination keeps the other of its name from replacing it. */
+static void
+check_pair_in_place(void)
+{
+	struct fm_task *task;
+
+	begin("pair-in-place");
+	put("dst/x", "kept");
+	put("a/x", "A");
+	task = make_task(FM_TASK_MOVE, "a/x", "dst/x", "dst");
+	expect(fm_task_doubled(task, 0U) != 0, "the one before it is asked");
+	fm_task_free(task);
+	task = make_task(FM_TASK_MOVE, "dst/x", "a/x", "dst");
+	expect(fm_task_doubled(task, 1U) != 0, "the one after it is asked");
+	run(task);
+	expect(task->error_count == 0U, "no failure");
+	expect(holds("dst/x", "kept") && holds("dst/x 2", "A"), "both are there");
 	fm_task_free(task);
 }
 
@@ -472,6 +793,29 @@ put(
 
 	/* The content goes in it. */
 	fputs(content, file);
+	fclose(file);
+}
+
+/* Writes a file of the case too large to be copied in one slice. */
+static void
+put_large(
+	const char *name)
+{
+	char block[4096];
+	FILE *file;
+	int index;
+
+	/* The file, a few chunks long. */
+	file = fopen(at(name), "w");
+	if (file == NULL) {
+		printf("FAIL cannot write %s\n", at(name));
+		exit(1);
+	}
+
+	/* The blocks go in it. */
+	memset(block, 'B', sizeof(block));
+	for (index = 0; index < 256; index++)
+		fwrite(block, 1U, sizeof(block), file);
 	fclose(file);
 }
 

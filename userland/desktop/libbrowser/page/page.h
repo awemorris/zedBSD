@@ -79,6 +79,15 @@ struct page_clipboard_host {
 	void (*forget)(void *context, uint64_t id);
 };
 
+/*
+ * The requests kept alive that the pages of one thread left behind (Fetch's keepalive): each goes on with no page,
+ * and is freed when it ends, or by page_script_left_release once the loader, or the thread's client of it, is gone.
+ */
+struct page_fetch_request;
+struct script_left {
+	struct page_fetch_request *first;
+};
+
 /* The network's loader and its requests (net/net.h), which the embedder runs through page_net_*. */
 struct net_loader;
 struct net_request;
@@ -540,21 +549,6 @@ struct page_child_tree {
 #define PAGE_CHILD_TREES	4
 
 /*
- * One query container of the page's last layout and the size of its content
- * box, which the container-relative units and the @container rules measure.
- * element is only compared (the layout is gone by the time it is asked, and
- * the element may be too); a width below 0 says the element went out of the
- * document, so none is known.  order is the box's place in tree order, by
- * which the first box of an element is kept.
- */
-struct page_container {
-	const struct dom_element *element;
-	float width;
-	float height;
-	uint32_t order;
-};
-
-/*
  * The heap of the pages of one agent: the documents of frames of one origin
  * live in it, so that their scripts reach each other's objects.  A page that
  * lives in a heap of its own has none of these.  pages lists the pages in it
@@ -606,7 +600,7 @@ struct page {
 	struct layout_tree previous_layout;
 	int previous_laid_out;
 	/*
-	 * The query containers of the last layout (struct page_container), ordered
+	 * The query containers of the last layout (struct css_container_size), ordered
 	 * by the element's address.  It is filled after each tree the layout
 	 * builds, stands until the next one, and is emptied when a layout fails or
 	 * the page goes.
@@ -789,6 +783,8 @@ struct page {
 	double images_view_height;
 	double images_view_scale;
 	struct net_loader *loader;
+	/* Where the requests kept alive go when this page or a window of it goes (NULL: they are cancelled with it). */
+	struct script_left *left;
 	/* Wakes the page's thread when a thread of its own work (a decode) is done with something for it (NULL: the loader's own client is rung), with its context. */
 	void (*wake)(void *context);
 	void *wake_context;
@@ -1192,7 +1188,7 @@ int page_layout(struct page *page, int width, int height);
 int page_lend(struct page *page, vm_lend_work work, void *argument);
 int page_lend_layout_unskipped(struct page *page, struct layout_tree *tree, const struct layout_box *holder, int *whole);
 int page_lend_layout(struct page *page, struct layout_tree *tree, struct css_engine *engine, struct dom_document *document, int width, int height,
-    layout_unit scroll_x, layout_unit scroll_y, const struct layout_transition *transition);
+    layout_unit scroll_x, layout_unit scroll_y, const struct layout_transition *transition, uint64_t *epoch);
 int page_lend_paint(struct page *page, struct paint_list *list, const struct layout_tree *tree);
 int page_update_styles(struct page *page);
 uint32_t page_generation(const struct page *page);
@@ -1247,6 +1243,8 @@ int page_before_unload(struct page *page);
 /* Dynamic scripts (script.c). */
 void page_scripts_init(struct page *page);
 void page_scripts_release(struct page *page);
+void page_set_script_left(struct page *page, struct script_left *left);
+void page_script_left_release(struct script_left *left);
 
 /* Parser-inserted inline modules (module.c). */
 void page_modules_init(struct page *page);
@@ -1492,6 +1490,7 @@ int page_paint_frame_focus(struct page *page, struct paint_list *list, const str
 void page_scroll_shown_note(struct page *page, struct dom_node *scroller);
 void page_scroll_shown_expire(struct page *page);
 int page_paint_scroll_shown(struct page *page, struct paint_list *list, const struct layout_tree *tree, const struct dom_document *document);
+struct dom_element *page_text_element(struct page *page);
 struct dom_element *page_compose_element(struct page *page);
 int page_compose(struct page *page, const char *text, int begin, int cursor);
 
@@ -1502,6 +1501,10 @@ int page_compose(struct page *page, const char *text, int begin, int cursor);
 #define PAGE_PURPOSE_PHONE	4
 #define PAGE_PURPOSE_URL	5
 #define PAGE_PURPOSE_EMAIL	6
+#define PAGE_PURPOSE_PASSWORD	8
+#define PAGE_PURPOSE_PIN	9
+#define PAGE_HINT_HIDDEN	0x40U
+#define PAGE_HINT_SENSITIVE	0x80U
 #define PAGE_HINT_MULTILINE	0x200U
 int page_compose_context(struct page *page, struct wb_buffer *text, size_t *caret, int *purpose, unsigned *hints);
 int page_commit_text(struct page *page, const char *text, uint32_t before, uint32_t after);
@@ -1696,6 +1699,8 @@ int page_layout_current(struct page *page);
 int page_elements_at(void *context, double x, double y, int all, struct wb_vector *elements, struct dom_node **target);
 int page_child_elements_at(void *context, struct bind_window *window, double x, double y, int all, struct wb_vector *elements, struct dom_node **target);
 void page_child_document_size(void *context, struct bind_window *window, double *width, double *height);
+void page_child_containers_sync(void *context, struct bind_window *window);
+int page_child_containers_note(struct css_engine *engine, const struct layout_tree *tree);
 void page_child_scroll_to(void *context, struct bind_window *window, double x, double y);
 void page_scroll_limits(const struct layout_tree *tree, double width, double height, double *low_x, double *high_x, double *low_y, double *high_y);
 void page_scroll_clamp(double *value, double low, double high);

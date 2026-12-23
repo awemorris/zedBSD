@@ -104,7 +104,9 @@ nor an open descriptor.
 .TP
 .B EEXIST
 .I path
-is covered by a mounted file system, or ends in a slash and exists.
+exists, whatever its type, or is covered by a mounted file system.
+This is the error also when the caller may not write the parent directory and
+when the file system is mounted read-only.
 .I path
 is
 .B /
@@ -180,9 +182,7 @@ and the caller is not the superuser.
 .B EROFS
 The file system is mounted read-only.
 .PP
-The file system can return further errors, among them the error for a
-.I path
-that already exists.
+The file system can return further errors.
 .SH STANDARDS
 POSIX.1-2008.
 .SH NOTES

@@ -55,6 +55,9 @@ extern int extract_to_stdout;
 /* Whether a pattern also selects the member whose name it is, whatever special characters it holds (tar). */
 extern int pattern_is_name;
 
+/* Whether a directory is taken as its own entry only, without what lies under it (pax -d, tar --no-recursion). */
+extern int write_no_descent;
+
 /* How many leading components of each member's name are dropped on reading. */
 extern unsigned strip_components;
 
@@ -64,7 +67,7 @@ int tar_main(int argc, char **argv);
 /* Archives a file, and everything under it when it is a directory, under a stored name. */
 int write_tree(const char *filesystem_name, const char *stored_name);
 
-/* Reports the name a path is stored under: without its leading slashes and ./ parts. */
+/* Reports the name a path is stored under: without what is up to its last .. part, and its leading slashes and ./ parts. */
 const char *portable_name(const char *name);
 
 /* Ends an archive with its two zero blocks. */
@@ -78,6 +81,9 @@ int position_for_append(FILE *file);
 
 /* Reports an operation on a path that failed, from errno, and records the failure. */
 void warn_path(const char *operation, const char *path);
+
+/* Reports names or data written to standard output that did not reach it, and records the failure. */
+void check_standard_output(void);
 
 /* The size of one block of an archive. */
 #define BLOCK_SIZE 512U
@@ -263,6 +269,9 @@ int read_all(FILE *file, void *buffer, size_t length);
 
 /* Copies length bytes from one stream to another; returns 0, or -1. */
 int copy_stream(FILE *input, FILE *output, uint64_t length);
+
+/* Writes the length bytes a file has to the archive, zeros for what cannot be read; returns 0, or -1. */
+int copy_file_contents(FILE *input, const char *name, uint64_t length);
 
 /* Tells whether 76 bytes are the header of a cpio archive's member. */
 int cpio_header_is_valid(const unsigned char *bytes);
