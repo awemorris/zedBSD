@@ -227,6 +227,7 @@ static void page_turn_measure_check(struct page *page);
 static void page_turn_measure_ends(struct page *page, int64_t spent);
 static void page_transition_cache_release(struct page *page);
 static int page_load_xml(struct page *page, const unsigned char *bytes, size_t length, const struct page_document_choice *choice);
+static int page_svg_fallback(struct page *page, const uint16_t *units, size_t length, struct dom_document **parsed);
 static int page_xhtml_inline_scripts(struct page *page);
 static int page_xhtml_eligible(const struct dom_node *node, const struct dom_document *document);
 static int page_load_document(struct page *page, const unsigned char *bytes, size_t length, const char *mime, size_t mime_length);
@@ -8154,7 +8155,8 @@ page_record_visited(
 /*
  * Parses a complete XML resource (choice says which kind, and its declared type may name its encoding) before adding any of its
  * nodes to the active Document.  One that is not well-formed is shown as the document that says so, with none of its
- * nodes, as in a frame; one that the parser has no support for, or is too large for it, is shown as the text it is.
+ * nodes, as in a frame; one that the parser has no support for, or is too large for it, is shown as the text it is,
+ * but an SVG is drawn with no script.
  */
 static int
 page_load_xml(
@@ -8173,6 +8175,7 @@ page_load_xml(
 	struct page_document_choice source;
 	enum dom_document_content content;
 	int encoding;
+	int unreadable;
 	int error;
 
 	/* The text, in the encoding that the response or the XML declaration names. */
@@ -8189,13 +8192,36 @@ page_load_xml(
 	memset(&failure, 0, sizeof(failure));
 	if (error == 0)
 		error = xml_document_parse_flags(&model, text.data, text.length, XML_PARSE_DECODED, &failure);
-	wb_units_release(&units);
 	wb_buffer_release(&text);
-	if (error == ENOMEM)
+	if (error == ENOMEM) {
+		wb_units_release(&units);
 		return error;
+	}
 
-	/* What the parser cannot read may be well-formed: its source is shown, in the encoding and type it declares. */
-	if (error == ENOTSUP || error == EOVERFLOW) {
+	/* What the parser cannot read may be well-formed. */
+	unreadable = 0;
+	if (error == ENOTSUP || error == EOVERFLOW)
+		unreadable = 1;
+
+	/*
+	 * An SVG is then read as HTML reads it, with no script: the sandbox is set first, as it governs every handler and
+	 * script that the document holds or gets later.
+	 */
+	parsed = NULL;
+	if (unreadable && content == DOM_CONTENT_SVG) {
+		page_sandbox_add(page, BIND_SANDBOX_SCRIPTS);
+		error = page_svg_fallback(page, units.data, units.length, &parsed);
+		if (error != 0) {
+			wb_units_release(&units);
+			return error;
+		}
+		if (parsed != NULL)
+			unreadable = 0;
+	}
+	wb_units_release(&units);
+
+	/* The source of what cannot be drawn is shown, in the encoding and type it declares. */
+	if (unreadable) {
 		source = *choice;
 		source.kind = PAGE_DOCUMENT_TEXT;
 		source.content = DOM_CONTENT_HTML;
@@ -8207,12 +8233,11 @@ page_load_xml(
 		return 0;
 	}
 
-	/* The existing XML projection retains all namespaces and self-closing tags. */
-	parsed = NULL;
-	if (error == 0) {
+	/* The existing XML projection retains all namespaces and self-closing tags (an SVG read as HTML has its document). */
+	if (parsed == NULL && error == 0) {
 		error = xml_document_project(page->heap, model, content, &parsed);
 		xml_document_destroy(model);
-	} else {
+	} else if (parsed == NULL) {
 		/* What is wrong with it, in place of what it holds. */
 		content = DOM_CONTENT_XML;
 		error = xml_document_error(page->heap, &failure, "urn:zedbsd:xml-parser-error", content, &parsed);
@@ -8263,6 +8288,65 @@ page_load_xml(
 		return error;
 
 	/* Succeeded: the validated XML graph and supported inline lifecycle are installed. */
+	return 0;
+}
+
+/*
+ * Reads the text of an SVG that the XML parser cannot read as HTML reads it, and makes a new document that holds its
+ * svg element alone; *parsed is NULL when there is none.  The caller's sandbox keeps anything in it from running.
+ */
+static int
+page_svg_fallback(
+	struct page *page,
+	const uint16_t *units,
+	size_t length,
+	struct dom_document **parsed)
+{
+	struct dom_document *document;
+	struct dom_element *svg;
+	struct vm_cell *scratch;
+	struct vm_cell *made;
+	int error;
+
+	/* Nothing is made until the element is found and moved. */
+	*parsed = NULL;
+
+	/* The whole text, into a scratch document which the heap's roots keep until its svg element is moved. */
+	error = page_svg_parse_units(page, units, length, &scratch);
+	if (error != 0)
+		return error;
+
+	/* A text without one is not an SVG to draw. */
+	svg = page_svg_first((struct dom_document *)scratch);
+	if (svg == NULL) {
+		vm_heap_remove_root(page->heap, &scratch);
+		return 0;
+	}
+
+	/* The new document, rooted before the element is moved into it. */
+	document = dom_document_create(page->heap);
+	if (document == NULL) {
+		vm_heap_remove_root(page->heap, &scratch);
+		return ENOMEM;
+	}
+	made = &document->node.cell;
+	error = vm_heap_add_root(page->heap, &made);
+	if (error != 0) {
+		vm_heap_remove_root(page->heap, &scratch);
+		return error;
+	}
+
+	/* The element alone goes into it. */
+	error = dom_adopt(document, &svg->node);
+	if (error == 0)
+		dom_append_child(&document->node, &svg->node);
+	vm_heap_remove_root(page->heap, &made);
+	vm_heap_remove_root(page->heap, &scratch);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the new document holds the svg element. */
+	*parsed = document;
 	return 0;
 }
 

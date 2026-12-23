@@ -15,7 +15,9 @@
 
 #define XML_BYTES_MAX		(16U * 1024U * 1024U)
 #define XML_DEPTH_MAX		256U
-#define XML_RECORDS_MAX		65536U
+#define XML_RECORDS_MAX		1048576U
+/* An element's attributes are checked against each other for a repeated name, so their number is bounded. */
+#define XML_ATTRIBUTES_MAX	1024U
 
 /* A synchronous parser owns only its model and current native tree position; no VM cells participate. */
 struct xml_parser {
@@ -899,6 +901,7 @@ xml_attribute_read(
 {
 	struct xml_attribute *made;
 	struct xml_attribute *previous;
+	size_t count;
 	int same;
 	int status;
 
@@ -914,11 +917,17 @@ xml_attribute_read(
 		return status;
 
 	/* Equal qualified names are invalid even before namespace expansion can detect alias duplicates. */
+	count = 0;
 	for (previous = node->attributes; previous != NULL; previous = previous->next) {
 		same = xml_equal(previous->name, made->name);
 		if (same)
 			return EINVAL;
+		count++;
 	}
+
+	/* The check of each attribute reads those before it: an element with more than these is not read. */
+	if (count >= XML_ATTRIBUTES_MAX)
+		return EOVERFLOW;
 
 	/* XML permits whitespace around the attribute assignment operator. */
 	xml_skip_space(parser);

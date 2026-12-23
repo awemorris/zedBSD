@@ -1975,6 +1975,9 @@ struct dom_node *page_hit_image_map(const struct layout_tree *tree, struct dom_n
 const struct dom_element *page_area_image(const struct dom_element *area);
 int page_svg_decode(struct page *page, const unsigned char *bytes, size_t length, struct img_bitmap *bitmap, int width, int height);
 int page_svg_parse(struct page *page, const unsigned char *bytes, size_t length, struct vm_cell **root);
+/* The same from the text, and the first svg element of a document (NULL when none). */
+int page_svg_parse_units(struct page *page, const uint16_t *units, size_t length, struct vm_cell **root);
+struct dom_element *page_svg_first(struct dom_document *document);
 const char *page_svg_href(const struct dom_element *element, struct wb_buffer *buffer);
 const struct dom_document *page_svg_resource(struct page *page, const struct dom_element *use, const char *href, size_t length);
 const struct img_bitmap *page_image_variant(void *context, const struct layout_box *box, const struct img_bitmap *image, int width, int height, float magnify);
