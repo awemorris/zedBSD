@@ -1,6 +1,6 @@
 #!/bin/sh
-# Host test of make's static pattern rules (targets: pattern: prerequisites)
-# and grouped targets (targets &: prerequisites).
+# Host test of make's static pattern rules (targets: pattern: prerequisites),
+# grouped targets (targets &: prerequisites) and .WAIT in pattern rules.
 #
 #   sh tests/make-static-grouped-host-test.sh [WORKDIR]
 #
@@ -185,6 +185,44 @@ expect "grouped: &:: is not grouped" "$D" \
 "Makefile:2: warning: &:: is read as ::; its targets are not grouped
 gen a
 gen b"
+
+# .WAIT among the prerequisites of a pattern rule, order-only ones too, is
+# not a prerequisite, does not become $<, and with -j holds the ones after it.
+D=$WORK/wait
+mkdir -p "$D"
+cat >"$D/Makefile" <<'EOF'
+%.one: .WAIT a .WAIT b | c .WAIT d
+	@echo "$@ [$<] [$^] [$|]"
+%.two: a .WAIT b
+	@echo "$@ [$<] [$^]"
+%.three: | a .WAIT b
+	@echo "$@ [$<] [$^] [$|]"
+%.none: a .WAIT nosuch
+	@echo "$@"
+a b c d:
+	@echo "start $@"; sleep 0.2; echo "end $@"
+EOF
+expect "wait: automatic variables" "$D" "start a
+end a
+start b
+end b
+start c
+end c
+start d
+end d
+x.one [a] [a b] [c d]" x.one
+expect "wait: -j4" "$D" "start a
+end a
+start b
+end b
+x.two [a] [a b]" -j4 x.two
+expect "wait: -j4, order-only" "$D" "start a
+end a
+start b
+end b
+x.three [] [] [a b]" -j4 x.three
+expect "wait: a prerequisite that cannot be made" "$D" \
+"make: *** No rule to make target 'x.none'.  Stop." x.none
 
 if [ "$FAILED" -ne 0 ]; then
 	echo FAIL

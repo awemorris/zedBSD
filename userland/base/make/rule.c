@@ -74,13 +74,14 @@ static void define_special(const char *name, char **prerequisites, size_t prereq
 static struct target *new_rule_target(const char *name);
 static void add_prerequisites(struct target *target, char **names, size_t count, int order_only);
 static void define_pattern(struct target *holder, const char *pattern, char **prerequisites, size_t count, char **order_only, size_t order_only_count, int double_colon);
+static size_t add_pattern_prerequisites(struct pattern_rule *rule, size_t at, char **names, size_t count);
 static int try_pattern_rules(struct target *target);
 static int pattern_stem(const char *pattern, const char *name, char **stem, char **directory);
 static int static_stem(const char *pattern, const char *name, char **stem);
 static char *apply_stem(const char *pattern, const char *stem, const char *directory);
 static int try_suffix_rules(struct target *target);
 static int use_rule(struct target *target, struct target *rule, const char *prerequisite, const char *stem);
-static void prepend_dependency(struct target *target, struct target *prerequisite, int order_only);
+static void prepend_dependency(struct target *target, struct target *prerequisite, int order_only, int wait);
 static int ought_to_exist(const char *name);
 static int ends_with(const char *name, const char *suffix);
 static struct target *suffix_rule(const char *first, const char *second);
@@ -936,25 +937,59 @@ define_pattern(
 	int double_colon)
 {
 	struct pattern_rule *rule;
-	size_t index;
 
-	/* The patterns, copied. */
+	/* The patterns, copied, and which of them .WAIT stood before. */
 	rule = make_malloc(sizeof(*rule));
 	memset(rule, 0, sizeof(*rule));
 	rule->target_pattern = make_strdup(pattern);
 	rule->prerequisites = make_malloc((count + order_only_count + 1U) * sizeof(*rule->prerequisites));
-	for (index = 0; index < count; index++)
-		rule->prerequisites[index] = make_strdup(prerequisites[index]);
-	for (index = 0; index < order_only_count; index++)
-		rule->prerequisites[count + index] = make_strdup(order_only[index]);
-	rule->prerequisite_count = count;
-	rule->order_only_count = order_only_count;
+	rule->waits = make_malloc((count + order_only_count + 1U) * sizeof(*rule->waits));
+	rule->prerequisite_count = add_pattern_prerequisites(rule, 0, prerequisites, count);
+	rule->order_only_count = add_pattern_prerequisites(rule, rule->prerequisite_count, order_only, order_only_count);
 	rule->holder = holder;
 	rule->terminal = double_colon;
 
 	/* The rule joins the list. */
 	*pattern_tail = rule;
 	pattern_tail = &rule->next;
+}
+
+/*
+ * Copies prerequisite patterns into a pattern rule from an index on, and
+ * returns how many they are.  As in add_prerequisites(), .WAIT among them
+ * is not one: it marks the next to wait for those before it.
+ */
+static size_t
+add_pattern_prerequisites(
+	struct pattern_rule *rule,
+	size_t at,
+	char **names,
+	size_t count)
+{
+	size_t index;
+	size_t added;
+	int wait;
+	int compare;
+
+	/* Each name, in order. */
+	added = 0;
+	wait = 0;
+	for (index = 0; index < count; index++) {
+		compare = strcmp(names[index], ".WAIT");
+		if (compare == 0) {
+			wait = 1;
+			continue;
+		}
+
+		/* The pattern, carrying a .WAIT that came before it. */
+		rule->prerequisites[at + added] = make_strdup(names[index]);
+		rule->waits[at + added] = wait;
+		wait = 0;
+		added++;
+	}
+
+	/* Succeeded: the patterns without .WAIT. */
+	return added;
 }
 
 /*
@@ -1008,7 +1043,7 @@ try_pattern_rules(
 			for (index = total; index > 0; index--) {
 				prerequisite = target_enter(names[index - 1U]);
 				order_only = index > rule->prerequisite_count;
-				prepend_dependency(target, prerequisite, order_only);
+				prepend_dependency(target, prerequisite, order_only, rule->waits[index - 1U]);
 			}
 
 			/* The first of them is $<. */
@@ -1230,19 +1265,20 @@ use_rule(
 
 	/* The prerequisite, first among the target's. */
 	source = target_enter(prerequisite);
-	prepend_dependency(target, source, 0);
+	prepend_dependency(target, source, 0, 0);
 	target->implicit_first = source;
 
 	/* Succeeded. */
 	return 1;
 }
 
-/* Puts a prerequisite, order-only or not, at the head of a target's list. */
+/* Puts a prerequisite, order-only or not, waiting for those before it or not, at the head of a target's list. */
 static void
 prepend_dependency(
 	struct target *target,
 	struct target *prerequisite,
-	int order_only)
+	int order_only,
+	int wait)
 {
 	struct dependency *dependency;
 
@@ -1250,7 +1286,7 @@ prepend_dependency(
 	dependency = make_malloc(sizeof(*dependency));
 	dependency->target = prerequisite;
 	dependency->order_only = order_only;
-	dependency->wait = 0;
+	dependency->wait = wait;
 	dependency->dropped = 0;
 	dependency->next = target->dependencies;
 	if (target->dependencies == NULL)

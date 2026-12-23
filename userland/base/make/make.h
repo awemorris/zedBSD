@@ -219,7 +219,8 @@ struct target {
 struct pattern_rule {
 	struct pattern_rule *next;
 	char *target_pattern;
-	char **prerequisites;		/* the ordinary ones, then the order-only ones */
+	char **prerequisites;		/* the ordinary ones, then the order-only ones; no .WAIT */
+	int *waits;			/* for each of them, whether .WAIT stood before it */
 	size_t prerequisite_count;	/* the ordinary ones */
 	size_t order_only_count;	/* the order-only ones after them */
 	struct target *holder;		/* receives the rule's recipe while it is read */
