@@ -2407,18 +2407,45 @@ test_sync_names(void)
 }
 
 /*
- * Checks that the expected value of a generic compare-exchange is written on the failure path only.
+ * Checks that the expected value of a compare-exchange is written on the failure path only, and read as it is aligned.
  *
  * Expected values: the operation writes the expected value only when it fails,
  * so the store to a volatile expected value comes after the branch on the
- * outcome; a volatile expected value and one of alignment 1 take the
- * temporary.
+ * outcome; a volatile expected value and one less aligned than the object
+ * take the temporary, under every name of the operation.
  */
 static void
 test_generic_cmpxchg_write_back(void)
 {
+	static const char *const unaligned[] = {
+		"struct p { int a, b; }; _Atomic struct p x; int f(struct p *e, struct p d) { return __zcc_atomic_compare_exchange_strong(&x, e, d, 5, 5); }",
+		"struct p { int a, b; }; _Atomic struct p x; int f(struct p *e, struct p d) { return __zcc_atomic_compare_exchange_weak(&x, e, d, 5, 5); }",
+		"typedef long long __attribute__((aligned(1))) u; long long x; int f(u *e) { return __atomic_compare_exchange_n(&x, e, 1, 0, 5, 5); }",
+		"typedef long long __attribute__((aligned(4))) u; _Atomic long long x; int f(u *e) { return __zcc_atomic_compare_exchange_strong(&x, e, 1, 5, 5); }"
+	};
+	unsigned index;
+
 	expect_write_back_on_failure("int x, d; volatile int e; int f(void) { return __atomic_compare_exchange(&x, &e, &d, 0, 5, 5); }");
 	expect_text("long long x, d; struct p { char c[8]; } e; int f(void) { return __atomic_compare_exchange(&x, &e, &d, 0, 5, 5); }", "f", "cbr ", 1);
+	expect_write_back_on_failure("int x; volatile int e; int f(void) { return __atomic_compare_exchange_n(&x, &e, 1, 0, 5, 5); }");
+	expect_write_back_on_failure("_Atomic int x; volatile int e; int f(void) { return __zcc_atomic_compare_exchange_strong(&x, &e, 1, 5, 5); }");
+
+	/* An atomic structure of two int is aligned to 8, and the plain one the expected value is in to 4. */
+	for (index = 0;
+	     index < sizeof(unaligned) / sizeof(unaligned[0]);
+	     index++) {
+		expect_text(unaligned[index], "f", "cmpxchg.i64", 1);
+		expect_text(unaligned[index], "f", "cbr ", 1);
+	}
+
+	/* The instruction uses an aligned expected value in place. */
+	expect_text("_Atomic long long x; int f(long long *e) { return __zcc_atomic_compare_exchange_strong(&x, e, 1, 5, 5); }", "f", "cbr ", 0);
+	expect_text("long long x; int f(long long *e) { return __atomic_compare_exchange_n(&x, e, 1, 0, 5, 5); }", "f", "cbr ", 0);
+
+	/* The value is right on both paths: the first exchange fails and brings 3 and 4 back, and the second one exchanges. */
+	expect_run_everywhere("struct p { int a, b; }; int main(void) { _Atomic struct p x; struct p v = { 3, 4 }, e = { 0, 0 }, d = { 5, 6 }; int n; "
+	    "__zcc_atomic_store(&x, v, 5); n = __zcc_atomic_compare_exchange_strong(&x, &e, d, 5, 5); n = n * 10 + e.a; n = n * 10 + e.b; "
+	    "n += __zcc_atomic_compare_exchange_strong(&x, &e, d, 5, 5) * 100; v = __zcc_atomic_load(&x, 5); return n + v.a + v.b; }", 145);
 }
 
 /*

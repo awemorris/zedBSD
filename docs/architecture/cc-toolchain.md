@@ -438,7 +438,10 @@ written for GCC and clang often use:
   warning, and take any scalar as the weak argument (one that is not an integer
   constant selects the strong exchange). Every operation calls the library for
   an object no instruction accesses: a size other than 1, 2, 4 and 8 bytes, or
-  a structure, union or array less aligned than its size. The GNU fetch
+  a structure, union or array less aligned than its size. Under every name
+  a compare-exchange reads and writes an expected value that is volatile, or
+  less aligned than the object, through a temporary, and writes it back only
+  when the exchange fails. The GNU fetch
   operations and the `__sync_*` operations without a size in the name refuse a
   `_BitInt` that does not fill its bytes. An undeclared
   `__sync_` name that is none of them is an ordinary function;

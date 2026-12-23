@@ -841,6 +841,7 @@ static int irgen_sync_compare_and_swap(struct fe_irgen *gen, const struct fe_exp
 static int irgen_atomic_flag(struct fe_irgen *gen, const struct fe_expr *call, struct fe_value *value);
 static int irgen_atomic_memory(struct fe_irgen *gen, const struct fe_expr *call, struct fe_value *value);
 static void irgen_atomic_memory_inline(struct fe_irgen *gen, const struct fe_expr *call, const struct atomic_shape *shape, const struct fe_value *pointers, const enum ir_memory_order *orders, struct fe_value *value);
+static struct ir_operand atomic_exchange_expected(struct fe_irgen *gen, const struct atomic_shape *shape, const struct fe_expr *argument, struct ir_operand object, struct ir_operand expected, struct ir_operand desired, enum ir_memory_order success, enum ir_memory_order failure);
 static void irgen_atomic_memory_call(struct fe_irgen *gen, const struct fe_expr *call, const struct atomic_shape *shape, const struct fe_value *pointers, const enum ir_memory_order *orders, struct fe_value *value);
 static void atomic_memory_access(struct fe_irgen *gen, const struct fe_expr *argument, unsigned *align, unsigned *flags);
 static struct ir_operand atomic_memory_load(struct fe_irgen *gen, const struct atomic_shape *shape, const struct fe_expr *argument, struct ir_operand address);
@@ -7705,8 +7706,6 @@ irgen_atomic_compare_exchange(
 	struct ir_operand outcome;
 	unsigned success_raw;
 	unsigned failure_raw;
-	ir_vreg exchanged;
-	ir_vreg truth;
 	int status;
 
 	/* The pointer, the expected value's pointer, the value and the two orders. */
@@ -7745,9 +7744,8 @@ irgen_atomic_compare_exchange(
 	/* A size with an instruction exchanges by it, as an integer. */
 	if (shape.is_lock_free != 0) {
 		integer = atomic_to_integer(gen, &shape, &desired);
-		exchanged = ir_emit_cmpxchg(&gen->builder, shape.integer_type, pointer.operand, expected.operand, integer, success, failure);
-		truth = ir_emit_convert(&gen->builder, IR_TRUNC, IR_I8, IR_I32, ir_opd_vreg(exchanged));
-		atomic_set_scalar(value, IR_I8, ir_opd_vreg(truth));
+		outcome = atomic_exchange_expected(gen, &shape, call->args[1], pointer.operand, expected.operand, integer, success, failure);
+		atomic_set_scalar(value, IR_I8, outcome);
 		return 0;
 	}
 
@@ -8379,11 +8377,6 @@ irgen_atomic_memory(
 
 /*
  * Moves the values of a generic form by an atomic instruction, as integers of the object's width.
- *
- * The expected value of a compare-exchange is passed where it is, unless it
- * is volatile or less aligned than its size, in which case it goes through a
- * temporary that is written back only when the exchange fails: a successful
- * one writes nothing to the expected value.
  */
 static void
 irgen_atomic_memory_inline(
@@ -8396,17 +8389,9 @@ irgen_atomic_memory_inline(
 {
 	struct ir_operand object;
 	struct ir_operand integer;
-	struct ir_operand expected;
-	struct ir_operand observed;
-	unsigned align;
-	unsigned flags;
-	struct ir_block *failed;
-	struct ir_block *done;
-	int is_copied;
+	struct ir_operand outcome;
 	ir_vreg loaded;
 	ir_vreg old;
-	ir_vreg exchanged;
-	ir_vreg truth;
 
 	/* The object is named by the first pointer. */
 	object = pointers[0].operand;
@@ -8432,38 +8417,77 @@ irgen_atomic_memory_inline(
 	default:
 		/* compare-exchange reads the new value and hands the expected one over. */
 		integer = atomic_memory_load(gen, shape, call->args[2], pointers[2].operand);
-		atomic_memory_access(gen, call->args[1], &align, &flags);
-		is_copied = 0;
-		if (align < shape->size)
-			is_copied = 1;
-		else if (flags != 0)
-			is_copied = 1;
-
-		expected = pointers[1].operand;
-		if (is_copied != 0) {
-			expected = atomic_temporary(gen, shape);
-			observed = atomic_memory_load(gen, shape, call->args[1], pointers[1].operand);
-			ir_emit_store(&gen->builder, shape->integer_type, expected, 0, observed, (unsigned)shape->size, 0);
-		}
-
-		exchanged = ir_emit_cmpxchg(&gen->builder, shape->integer_type, object, expected, integer, orders[0], orders[1]);
-
-		/* The value a failed exchange saw goes back to the program's memory, which a successful one leaves alone. */
-		if (is_copied != 0) {
-			failed = ir_block_new(gen->func);
-			done = ir_block_new(gen->func);
-			ir_emit_cbr(&gen->builder, ir_opd_vreg(exchanged), done, failed);
-			ir_builder_set_block(&gen->builder, failed);
-			loaded = ir_emit_load(&gen->builder, shape->integer_type, expected, 0, (unsigned)shape->size, 0);
-			atomic_memory_store(gen, shape, call->args[1], pointers[1].operand, ir_opd_vreg(loaded));
-			ir_emit_br(&gen->builder, done);
-			ir_builder_set_block(&gen->builder, done);
-		}
-
-		truth = ir_emit_convert(&gen->builder, IR_TRUNC, IR_I8, IR_I32, ir_opd_vreg(exchanged));
-		atomic_set_scalar(value, IR_I8, ir_opd_vreg(truth));
+		outcome = atomic_exchange_expected(gen, shape, call->args[1], object, pointers[1].operand, integer, orders[0], orders[1]);
+		atomic_set_scalar(value, IR_I8, outcome);
 		break;
 	}
+}
+
+/*
+ * Generates a compare-exchange by an instruction and returns the _Bool of whether it exchanged.
+ *
+ * argument is the pointer to the expected value as the program wrote it, and
+ * expected its address.  The instruction reads and writes the expected value
+ * as one integer of the object's size, so it is passed where it is only when
+ * it is as aligned as that and not volatile.  Any other goes through a
+ * temporary that is written back only when the exchange fails: a successful
+ * one writes nothing to the expected value.
+ */
+static struct ir_operand
+atomic_exchange_expected(
+	struct fe_irgen *gen,
+	const struct atomic_shape *shape,
+	const struct fe_expr *argument,
+	struct ir_operand object,
+	struct ir_operand expected,
+	struct ir_operand desired,
+	enum ir_memory_order success,
+	enum ir_memory_order failure)
+{
+	struct ir_block *failed;
+	struct ir_block *done;
+	struct ir_operand place;
+	struct ir_operand observed;
+	unsigned align;
+	unsigned flags;
+	int is_copied;
+	ir_vreg loaded;
+	ir_vreg exchanged;
+	ir_vreg truth;
+
+	/* What is known of the memory decides whether the instruction may use it. */
+	atomic_memory_access(gen, argument, &align, &flags);
+	is_copied = 0;
+	if (align < shape->size)
+		is_copied = 1;
+	else if (flags != 0)
+		is_copied = 1;
+
+	place = expected;
+	if (is_copied != 0) {
+		place = atomic_temporary(gen, shape);
+		observed = atomic_memory_load(gen, shape, argument, expected);
+		ir_emit_store(&gen->builder, shape->integer_type, place, 0, observed, (unsigned)shape->size, 0);
+	}
+
+	exchanged = ir_emit_cmpxchg(&gen->builder, shape->integer_type, object, place, desired, success, failure);
+
+	/* The value a failed exchange saw goes back to the program's memory, which a successful one leaves alone. */
+	if (is_copied != 0) {
+		failed = ir_block_new(gen->func);
+		done = ir_block_new(gen->func);
+		ir_emit_cbr(&gen->builder, ir_opd_vreg(exchanged), done, failed);
+		ir_builder_set_block(&gen->builder, failed);
+		loaded = ir_emit_load(&gen->builder, shape->integer_type, place, 0, (unsigned)shape->size, 0);
+		atomic_memory_store(gen, shape, argument, expected, ir_opd_vreg(loaded));
+		ir_emit_br(&gen->builder, done);
+		ir_builder_set_block(&gen->builder, done);
+	}
+
+	truth = ir_emit_convert(&gen->builder, IR_TRUNC, IR_I8, IR_I32, ir_opd_vreg(exchanged));
+
+	/* Succeeded: whether the object was replaced. */
+	return ir_opd_vreg(truth);
 }
 
 /*
