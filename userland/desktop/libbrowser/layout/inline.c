@@ -4361,7 +4361,7 @@ inline_shift(
 			shift = -layout_from_px(style->vertical_offset.value);
 		} else if (style->vertical_offset.unit == CSS_UNIT_PERCENT) {
 			inline_line_height(tree, style, &line_above, &line_below);
-			shift = -(layout_unit)((float)(line_above + line_below) * style->vertical_offset.value / 100.0f);
+			shift = -layout_percent((line_above + line_below), style->vertical_offset.value, 0.0f);
 		}
 
 		/* The shift is found. */
@@ -4835,7 +4835,7 @@ layout_text_indent(
 		return layout_from_px(length->value);
 	if (!percent)
 		return 0;
-	return (layout_unit)((float)box->width * length->value / 100.0f) + layout_from_px(length->offset);
+	return layout_percent(box->width, length->value, length->offset);
 }
 
 /*

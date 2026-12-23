@@ -587,7 +587,7 @@ sticky_edge(
 		return 1;
 	}
 	if (length->unit == CSS_UNIT_PERCENT) {
-		*result = (layout_unit)((float)size * length->value / 100.0f) + layout_from_px(length->offset);
+		*result = layout_percent(size, length->value, length->offset);
 		return 1;
 	}
 	return 0;
