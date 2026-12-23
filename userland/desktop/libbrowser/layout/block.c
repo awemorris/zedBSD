@@ -21,6 +21,13 @@
 #define BLOCK_FLOAT_STEPS 64
 
 /*
+ * How many boxes tried beside floats may hold one another before a height
+ * found too tall counts at any width (each may be laid out twice in every
+ * layout of the one it is in, which doubles with each).
+ */
+#define BLOCK_FLOAT_DEPTH 4
+
+/*
  * The room for a box with a formatting context of its own on a band of its
  * containing block, between the floats beside it.
  */
@@ -32,7 +39,7 @@ struct block_room {
 	int open;
 	/* The widest border box that keeps out of the floats, with the margin at its start edge. */
 	layout_unit widest;
-	/* How far below the band no other float starts. */
+	/* Where the next float below the band starts, in the containing block (LAYOUT_BAND_ENDLESS without one). */
 	layout_unit until;
 	/* Where the box's left margin starts, and the width its margin box has. */
 	layout_unit offset;
@@ -1331,6 +1338,55 @@ block_band(
 }
 
 /*
+ * Reports how high a box is at least at a width, when an earlier try in this
+ * pass found it too tall beside a float: its content is no lower at a width
+ * no greater.  Zero when nothing tells.
+ */
+static layout_unit
+block_least_height(
+	const struct layout_tree *tree,
+	const struct layout_box *box,
+	layout_unit width)
+{
+	/* Only what this pass found, in a layout as this one is (a measurement has other rules), with the same height for its percentages. */
+	if (box->tall_measured != (tree->measuring != 0))
+		return 0;
+	if (box->tall_epoch != tree->memo_epoch || box->tall_definite != tree->containing_height_definite)
+		return 0;
+	if (tree->containing_height_definite && box->tall_containing != tree->containing_height)
+		return 0;
+
+	/* At a greater width it may be lower, which only a box deep among such boxes gives up. */
+	if (width > box->tall_width && tree->beside_depth <= BLOCK_FLOAT_DEPTH)
+		return 0;
+
+	/* As high as it was. */
+	return box->tall_height;
+}
+
+/* Keeps the height of a box found too tall beside a float, for its later tries in this pass (block_least_height). */
+static void
+block_note_height(
+	const struct layout_tree *tree,
+	struct layout_box *box,
+	layout_unit width,
+	layout_unit height)
+{
+	layout_unit known;
+
+	/* The height at the greatest width tells the most; deep among such boxes, the greatest height does. */
+	known = block_least_height(tree, box, 0);
+	if (known > 0 && width < box->tall_width && (tree->beside_depth <= BLOCK_FLOAT_DEPTH || height <= known))
+		return;
+	box->tall_epoch = tree->memo_epoch;
+	box->tall_measured = tree->measuring != 0;
+	box->tall_definite = tree->containing_height_definite;
+	box->tall_containing = tree->containing_height;
+	box->tall_width = width;
+	box->tall_height = height;
+}
+
+/*
  * Lays out a box with a formatting context of its own where it fits beside
  * the floats, as high as it does: from *top down, on a band as tall as the
  * box, at the width it has there.  Sets the box's x, and *top to the top of
@@ -1344,69 +1400,85 @@ block_beside_floats(
 	layout_unit *top)
 {
 	struct block_room room;
+	layout_unit start;
 	layout_unit bottom;
+	layout_unit below;
 	layout_unit needed;
+	layout_unit width;
 	layout_unit laid_width;
-	layout_unit laid_room;
 	layout_unit outer;
 	layout_unit height;
+	layout_unit least;
+	layout_unit skipped;
 	int unlimited;
 	int measured;
 	int known;
 	int laid;
 	int same;
 	int fits;
+	int exact;
 	int steps;
 	int error;
 
 	/* Without a float beside it or below, the box has the containing block's width where it is. */
-	bottom = *top + 1;
-	block_band(tree, box, *top, bottom, containing_width, &room);
+	start = *top;
+	block_band(tree, box, start, start + 1, containing_width, &room);
 	if (room.open && room.until == LAYOUT_BAND_ENDLESS) {
 		error = layout_block(tree, box, containing_width);
 		box->x = box->margin[CSS_LEFT];
 		return error;
 	}
 
+	/* One measured without any width goes nowhere. */
+	measured = tree->measuring != 0 && containing_width == 0;
+
 	/* The least width of a box that takes its width from its content. */
 	known = block_width_known(tree, box);
 	needed = 0;
-	if (!known && !room.open && !box->replaced) {
+	if (!known && !room.open && !measured && !box->replaced) {
 		error = block_needs(tree, box, containing_width, &needed);
 		if (error != 0)
 			return error;
 	}
 
-	/* Every band and height the box is tried on (one measured without any width goes nowhere). */
-	measured = tree->measuring != 0 && containing_width == 0;
+	/* Every band and height the box is tried on. */
 	unlimited = block_max_width_free(tree, box);
 	laid = 0;
 	laid_width = 0;
-	laid_room = 0;
+	skipped = -1;
+	exact = 0;
 	for (steps = 0;; steps++) {
-		/* The width it has there, and whether it was laid out as wide already. */
+		/* The width it has there (the room that makes it, when only its layout tells), and whether it was laid out as wide already. */
+		width = room.width;
 		if (known) {
 			layout_box_model(box, containing_width);
 			block_width(box, containing_width, room.width, unlimited);
-			needed = box->width + block_frame(box);
-			same = laid && box->width == laid_width;
-		} else {
-			same = laid && room.width == laid_room;
+			width = box->width;
+			needed = width + block_frame(box);
 		}
+		same = laid && width == laid_width;
 		fits = room.open || measured || needed <= room.widest;
 
-		/* Its layout there, unless it is the one it has. */
+		/* Its layout there, unless it is the one it has, or it is known to be too tall already. */
+		least = 0;
 		if (fits && !same) {
-			error = layout_block_beside(tree, box, containing_width, room.width);
-			if (error != 0)
-				return error;
-			laid = 1;
-			laid_width = box->width;
-			laid_room = room.width;
+			if (!exact)
+				least = block_least_height(tree, box, width);
+			if (*top + least <= room.until)
+				least = 0;
+			if (least == 0) {
+				tree->beside_depth++;
+				error = layout_block_beside(tree, box, containing_width, room.width);
+				tree->beside_depth--;
+				if (error != 0)
+					return error;
+				laid = 1;
+				laid_width = width;
+			}
 		}
 
 		/* One laid out wider than the room is as narrow as it gets. */
-		if (fits) {
+		if (fits && least == 0) {
 			outer = box->width + block_frame(box);
 			if (!room.open && !measured && outer > room.widest) {
 				needed = outer;
@@ -1416,12 +1488,26 @@ block_beside_floats(
 
 		/* It stays when no other float is beside its whole height; otherwise it is tried on a band as tall (past many tries, on all there is below). */
 		if (fits) {
-			height = block_outer_height(box);
-			if (*top + height <= room.until)
-				break;
+			height = least;
+			if (least == 0) {
+				height = block_outer_height(box);
+				if (*top + height <= room.until) {
+					/* One lower than a try left out had room for may have fit there after all: every try is made. */
+					if (exact || height > skipped || tree->beside_depth > BLOCK_FLOAT_DEPTH)
+						break;
+					exact = 1;
+					*top = start;
+					block_band(tree, box, start, start + 1, containing_width, &room);
+					continue;
+				}
+				block_note_height(tree, box, width, height);
+			} else if (room.until - *top > skipped) {
+				skipped = room.until - *top;
+			}
 			bottom = *top + height;
-			if (steps > BLOCK_FLOAT_STEPS)
-				bottom = layout_clearance(tree, CSS_CLEAR_BOTH);
+			below = layout_clearance(tree, CSS_CLEAR_BOTH);
+			if (steps > BLOCK_FLOAT_STEPS && bottom < below)
+				bottom = below;
 			block_band(tree, box, *top, bottom, containing_width, &room);
 			continue;
 		}
@@ -1610,16 +1696,18 @@ block_children(
 		pending = child_bottom;
 	}
 
-	/* The last margin joins the box's own bottom margin, or stays inside the box. */
+	/* The last margin joins the box's own bottom margin, or stays inside the box unless it is the top one's (below). */
 	if (collapse_bottom) {
 		box->collapsed_bottom = block_collapse(box->collapsed_bottom, pending);
+		box->height = cursor;
+	} else if (first && collapse_top) {
 		box->height = cursor;
 	} else {
 		box->height = cursor + pending;
 	}
 
-	/* A box whose children were all empty collapses its own margins too. */
-	if (first && collapse_top && collapse_bottom)
+	/* The margins of a box's children that were all empty are its own top margin's. */
+	if (first && collapse_top)
 		box->collapsed_top = block_collapse(box->collapsed_top, pending);
 	box->margins_apart = (unsigned char)!first;
 

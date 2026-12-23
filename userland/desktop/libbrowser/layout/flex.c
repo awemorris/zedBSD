@@ -304,6 +304,12 @@ flex_memo_state(
 	copy.transform_dy = 0;
 	copy.reuse_skipped = 0;
 	copy.replayed = 0;
+	copy.tall_epoch = 0;
+	copy.tall_width = 0;
+	copy.tall_height = 0;
+	copy.tall_containing = 0;
+	copy.tall_definite = 0;
+	copy.tall_measured = 0;
 	flex_memo_unrecord(&copy);
 	copy.memo = NULL;
 	copy.trace = 0;
@@ -769,6 +775,14 @@ flex_pack_box(
 		copy.reuse_oof = 0;
 		copy.reuse_skipped = 0;
 	}
+
+	/* What its tries beside floats found is not of the layout it ended with. */
+	copy.tall_epoch = 0;
+	copy.tall_width = 0;
+	copy.tall_height = 0;
+	copy.tall_containing = 0;
+	copy.tall_definite = 0;
+	copy.tall_measured = 0;
 
 	/* A run of text is placed by the fragments of its lines; the origin its own box keeps is moved along with what holds it and is read by nothing. */
 	if (box->kind == LAYOUT_TEXT) {

@@ -219,8 +219,8 @@ layout_line_room(
  * Reports the room a box with a formatting context of its own has between
  * the floats beside a band of the current block's content box, as
  * layout_line_room does for a line: such a box keeps out of the margin box
- * of a float, whatever its shape is.  until is how far below the band the
- * next float starts (LAYOUT_BAND_ENDLESS when none does).
+ * of a float, whatever its shape is.  until is where the next float below
+ * the band starts, in the content box (LAYOUT_BAND_ENDLESS when none does).
  */
 void
 layout_band_room(

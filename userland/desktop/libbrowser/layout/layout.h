@@ -714,8 +714,9 @@ struct layout_box {
 
 	/*
 	 * What a block's layout was last made with (layout_block records it): the containing block's width, the room the
-	 * floats beside the box left of it, the containing block's height, and the flags layout_reuse_inputs makes; a later tree takes the block as it is when its
-	 * element and what is below it did not change and the same things are given again (reuse.c).
+	 * floats beside the box left of it, the containing block's height, and the flags layout_reuse_inputs makes; a later
+	 * tree takes the block as it is when its element and what is below it did not change and the same things are given
+	 * again (reuse.c).
 	 */
 	layout_unit reuse_width;
 	layout_unit reuse_room;
@@ -736,6 +737,17 @@ struct layout_box {
 	int reuse_oof;
 	/* Set while the block is laid out when a float of its parent's context reached below its top as it started. */
 	int reuse_float_entry;
+	/*
+	 * What the box was found to be too tall with beside a float: its width and height, the containing block's height (and
+	 * whether percentages have it), whether it was in a measurement, and the pass that found it (layout_tree.memo_epoch); its
+	 * next tries go by it (block.c).
+	 */
+	uint64_t tall_epoch;
+	layout_unit tall_width;
+	layout_unit tall_height;
+	layout_unit tall_containing;
+	int tall_definite;
+	int tall_measured;
 	/* The build that made the box (layout_tree.serial), and where the box's content box started after the final pass. */
 	uint64_t born;
 	layout_unit abs_x;
@@ -1061,6 +1073,8 @@ struct layout_tree {
 	/* Set around the layout of a row item at its width (it is the lead one), and while a record may not stand in for a layout. */
 	int replay_lead;
 	int replay_off;
+	/* How many of the boxes being laid out are tried beside floats, one in another. */
+	int beside_depth;
 	/* Whether the boxes fold the operations laid on them into their trace (set when the tree is built; layout_trace_enable). */
 	int trace;
 	/* The build's state of its parallel layout (NULL: it is serial), and the task this copy of the tree is run by (NULL: it is the tree itself). */
