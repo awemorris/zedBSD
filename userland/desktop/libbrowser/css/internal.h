@@ -513,6 +513,8 @@ enum css_property {
 	CSS_PROP_PERSPECTIVE,
 	/* offset-rotate: auto or reverse and an angle, or an angle alone. */
 	CSS_PROP_OFFSET_ROTATE,
+	/* text-underline-offset: auto, or a length or percentage (of the font size), a negative one too. */
+	CSS_PROP_TEXT_UNDERLINE_OFFSET,
 	CSS_PROP_COUNT
 };
 
