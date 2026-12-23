@@ -3,8 +3,8 @@
 # which work in the make that reads it too, and of those of the command line
 # that a recursive make inherits through it, whatever the makefile sets it to;
 # and of its two parts, MFLAGS and MAKEOVERRIDES, for the recipes and for
-# $(shell).  Also of which variables the environment of a recipe has, and of
-# -B.
+# $(shell).  Also of which variables the environment of a recipe has, of -B,
+# and of the goals of the command line, which -j makes at the same time.
 #
 #   sh tests/make-makeflags-host-test.sh [WORKDIR]
 #
@@ -233,8 +233,8 @@ printf 'all: ; @echo "$(filter -j%%,$(MAKEFLAGS))"; $(MAKE) -f sub2.mk\n' \
 printf 'all: ; @echo "$(filter -j%%,$(MAKEFLAGS))"; $(MAKE) -f par.mk\n' \
     >"$D/sub2.mk"
 mkdir -p "$D/run" "$D/done"
-expect "-j: the number in recursive makes" "$D" "-j5
--j5" --no-print-directory -j5
+expect "-j: the number in recursive makes" "$D" "-j3
+-j3" --no-print-directory -j3
 most "-j: the number holds for them together" "$D" 4 --no-print-directory -j4
 
 # A wrong count, an option without its value, and a -C and a -f are
@@ -1149,6 +1149,133 @@ all 1 1 []" -B
 expect "-B: a makefile that is there" "$D" "gen
 all 1 1 []" -B
 expect "-B: without it, the makefile stays" "$D" "all 1  []"
+
+# The goals of the command line are made at the same time as far as jobs are
+# free, and one after another when only one recipe may run.
+
+# ends NAME DIR STATUS EXPECTED ARGS...: as expect, and make ends with STATUS.
+ends() {
+	name=$1
+	dir=$2
+	status=$3
+	want=$4
+	shift 4
+	got=$(cd "$dir" && "$MAKE" "$@" 2>&1)
+	ended=$?
+	if [ "$got" = "$want" ] && [ "$ended" = "$status" ]; then
+		echo "PASS: $name"
+	else
+		echo "FAIL: $name (status $ended, $status expected)"
+		echo "  expected:"
+		printf '%s\n' "$want" | sed 's/^/    /'
+		echo "  got:"
+		printf '%s\n' "$got" | sed 's/^/    /'
+		FAILED=1
+	fi
+}
+
+makefile goals <<'EOF'
+include par.mk
+.NOTPARALLEL:
+EOF
+parallel
+most "goals: -j3" "$D" 3 -f par.mk -j3 1 2 3
+most "goals: -j2" "$D" 2 -f par.mk -j2 1 2 3
+most "goals: without -j" "$D" 1 -f par.mk 1 2 3
+most "goals: -j3 with .NOTPARALLEL" "$D" 1 -j3 1 2 3
+
+# A make run for a goal shares the jobs with the others.
+makefile goalsmake <<'EOF'
+x y: ; @$(MAKE) --no-print-directory -f one.mk S=$@
+EOF
+cat >"$D/one.mk" <<'EOF'
+all:
+	@mkdir run/$(S); ls run | wc -l | tr -d ' ' >>count; sleep 0.4; mv run/$(S) done/$(S).$$$$
+EOF
+most "goals: a make for each" "$D" 2 -j2 x y
+makefile goalsshare <<'EOF'
+all: a b
+a b: ; @$(MAKE) -f par.mk S=$@ 1 2 3
+EOF
+parallel
+most "goals: recursive makes share the jobs" "$D" 3 --no-print-directory -j3
+most "goals: recursive makes without -j" "$D" 1 --no-print-directory
+
+makefile goalsorder <<'EOF'
+a: ; @sleep 0.4; echo a
+b: ; @echo b
+EOF
+expect "goals: the quick one ends first" "$D" "b
+a" -j2 a b
+expect "goals: in order without -j" "$D" "a
+b" a b
+
+# A goal that fails: the running ones end, and without -k no other starts.
+makefile goalsfail <<'EOF'
+bad: ; @sleep 0.2; false
+ok1: ; @sleep 0.6; echo ok1
+ok2: ; @echo ok2
+EOF
+ends "goals: a failure waits for the running ones" "$D" 2 \
+"make: *** [Makefile:1: bad] Error 1
+make: *** Waiting for unfinished jobs....
+ok1" -j2 bad ok1 ok2
+ends "goals: -k makes the others" "$D" 2 \
+"make: *** [Makefile:1: bad] Error 1
+make: Target 'bad' not remade because of errors.
+ok2
+ok1" -k -j2 bad ok1 ok2
+ends "goals: no rule while a recipe runs" "$D" 2 \
+"make: *** No rule to make target 'nosuch'.  Stop.
+make: *** Waiting for unfinished jobs....
+ok1" -j2 ok1 nosuch
+
+# Nothing is started once a recipe failed, among the prerequisites either.
+makefile goalsstop <<'EOF'
+left: a2 a3 a4
+a2 a3 a4: a0 ; @sleep 0.6; echo $@
+a0: ; @sleep 0.3; echo a0
+bad: ; @sleep 0.6; false
+EOF
+ends "goals: nothing starts after a failure" "$D" 2 \
+"a0
+make: *** [Makefile:4: bad] Error 1
+make: *** Waiting for unfinished jobs....
+a2" -j2 left bad
+
+# What is said of a goal that needs nothing run is said of that goal.
+makefile goalsdone <<'EOF'
+slow: ; @sleep 0.4; echo slow
+x: ; @echo made
+EOF
+: >"$D/x"
+expect "goals: an up to date one does not wait" "$D" "make: 'x' is up to date.
+slow" -j4 slow x
+expect "goals: the same one twice runs once" "$D" "slow
+make: 'slow' is up to date." -j4 slow slow
+makefile goalsshared <<'EOF'
+.PHONY: p q s
+p q: s
+s: ; @echo s
+EOF
+expect "goals: a shared prerequisite, -j4" "$D" "s
+make: Nothing to be done for 'q'." -j4 p q
+expect "goals: a shared prerequisite" "$D" "s
+make: Nothing to be done for 'q'." p q
+makefile goalsgrouped <<'EOF'
+g1 g2 &: ; @sleep 0.4; echo group
+EOF
+expect "goals: a grouped rule runs once" "$D" "group
+make: 'g2' is up to date." -j4 g1 g2
+
+# -n shows the goals in their order, and -q runs nothing.
+makefile goalsdry <<'EOF'
+a: ; sleep 0.2; echo a
+b: ; echo b
+EOF
+expect "goals: -n shows them in order" "$D" "sleep 0.2; echo a
+echo b" -n -j4 a b
+ends "goals: -q runs nothing" "$D" 1 "" -q -j4 a b
 
 if [ "$FAILED" -ne 0 ]; then
 	echo FAIL

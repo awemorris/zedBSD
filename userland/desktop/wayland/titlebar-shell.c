@@ -387,6 +387,7 @@ static const struct shell_hit *shell_hit_at(int32_t x, int32_t y);
 static void shell_act(struct kwl_server *server, const struct shell_hit *hit);
 static void shell_focus(struct kwl_server *server, struct kwl_object *surface, const struct kwl_titlebar_control *control, unsigned edit, unsigned raise);
 static void shell_field_done(struct kwl_server *server, uint32_t how);
+static void shell_field_drop(struct kwl_server *server, const char *why);
 static int shell_field_press(struct kwl_server *server, uint32_t key);
 static void shell_repeat_start(struct kwl_server *server, uint32_t key);
 static void shell_repeat_stop(void);
@@ -821,6 +822,36 @@ kwl_titlebar_key_released(
 
 	/* The hold is over. */
 	shell_repeat_stop();
+}
+
+/*
+ * Stops editing the field with the keyboard when its control has been
+ * removed or disabled (the client committed a change, titlebar.c): neither
+ * takes typing.
+ */
+void
+kwl_titlebar_field_check(
+	struct kwl_server *server)
+{
+	const struct kwl_titlebar_control *control;
+	struct kwl_titlebar_model *model;
+	struct kwl_object *titlebar;
+	unsigned mode;
+
+	/* Only a field with the keyboard; a window with no controls ends it when drawn. */
+	if (shell_titlebar.field.surface == NULL)
+		return;
+	mode = shell_mode(shell_titlebar.field.surface, &model, &titlebar);
+	if (mode != KWL_TITLEBAR_CONTROLS)
+		return;
+
+	/* Its control, as the window shows it now. */
+	control = kwl_titlebar_control(&model->shown, shell_titlebar.field.id);
+	if (control != NULL && control->enabled != 0U)
+		return;
+
+	/* Succeeded: the editing is over. */
+	shell_field_drop(server, control != NULL ? "disabled" : "removed");
 }
 
 /*
@@ -3471,8 +3502,8 @@ shell_focus(
 	struct shell_field *field;
 	size_t length;
 
-	/* No control, nothing to focus; another field's editing ends first. */
-	if (control == NULL)
+	/* No control or a disabled one, nothing to focus; another field's editing ends first. */
+	if (control == NULL || control->enabled == 0U)
 		return;
 	if (shell_titlebar.field.surface != NULL)
 		shell_field_done(server, KWL_TEXT_LEFT);
@@ -3852,6 +3883,42 @@ shell_field_done(
 	(void)shell_mode(surface, &model, &titlebar);
 	if (titlebar != NULL)
 		kwl_titlebar_send_text(titlebar, shell_titlebar.field.id, shell_titlebar.field.text, 1, how);
+}
+
+/*
+ * Ends the field's editing without telling the client, its text thrown
+ * away: what was typed into a field that no longer takes it goes nowhere.
+ * The keys go to the window again, the input method stops serving the
+ * field (dropping what it composes) and a key the field took keeps its
+ * release.  why ("disabled" or "removed") goes into the log line.
+ */
+static void
+shell_field_drop(
+	struct kwl_server *server,
+	const char *why)
+{
+	struct shell_field *field;
+	struct kwl_object *surface;
+	uint32_t id;
+
+	/* The field, its suggestions and a key it repeats go. */
+	field = &shell_titlebar.field;
+	shell_repeat_stop();
+	surface = field->surface;
+	id = field->id;
+	field->surface = NULL;
+	memset(field->text, 0, sizeof(field->text));
+	field->length = 0;
+	field->anchor = 0;
+	field->cursor = 0;
+	field->preedit[0] = '\0';
+	shell_titlebar.selecting = 0;
+	shell_suggest_clear(server);
+	server->dirty = 1;
+	kwl_ime_field_changed(server);
+
+	/* The log line the tests read. */
+	printf("KWL TITLEBAR field %s client=%llu surface=%u id=%u\n", why, (unsigned long long)surface->client->number, surface->id, id);
 }
 
 /* Tells the client the field's text changed. */

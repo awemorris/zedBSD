@@ -160,6 +160,8 @@ struct paint_item {
 	struct text_font font;
 	const struct paint_glyph *glyphs;
 	size_t glyph_count;
+	/* A text item's size-adjusted size when a face makes its glyphs larger than the font's (0: none does): they reach that much further. */
+	float reach;
 	const struct img_bitmap *image;
 	/* The texels of an image item's image stretched over its rectangle, no others sampled (texel_width 0: the whole image). */
 	int texel_x;
@@ -229,6 +231,20 @@ paint_item_texels(
 {
 	return item->texel_width > 0 && item->texel_height > 0 && item->texel_x >= 0 && item->texel_y >= 0 &&
 	    item->texel_x <= item->image->width - item->texel_width && item->texel_y <= item->image->height - item->texel_height;
+}
+
+/* The whole pixel size a text item's glyphs are within twice of, from the baseline: the font's, or the larger one a size-adjusted face draws them at. */
+static inline int
+paint_item_glyph_pixels(
+	const struct paint_item *item)
+{
+	int pixels;
+
+	/* The larger of the two, rounded up. */
+	pixels = (int)item->font.pixels;
+	if (item->reach > (float)pixels)
+		pixels = (int)item->reach + 1;
+	return pixels;
 }
 
 /*
@@ -447,6 +463,8 @@ struct paint_scene {
 	 */
 	struct wb_vector live_holds;
 	struct text_bytes *faces[TEXT_FACES];
+	/* The measures each face's @font-face rule overrides, which the drawing thread opens it with. */
+	struct text_adjust adjust[TEXT_FACES];
 	/* The scene a renewed one shares its arena, frames and pins with (held; NULL: none, the scene is made of a list). */
 	struct paint_scene *base;
 	/*
@@ -538,6 +556,7 @@ struct paint_drawing {
 	struct paint_list list;
 	struct wb_vector held;
 	struct text_bytes *faces[TEXT_FACES];
+	struct text_adjust adjust[TEXT_FACES];
 };
 
 /*

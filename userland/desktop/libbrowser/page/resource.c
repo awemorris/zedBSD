@@ -22,7 +22,7 @@
 /* How a row of the sniffing table compares its bytes. */
 #define RESOURCE_SNIFF_SPACED	0x01U	/* leading white space is passed over */
 #define RESOURCE_SNIFF_FOLD	0x02U	/* ASCII case is not compared (the row's bytes are lowercase) */
-#define RESOURCE_SNIFF_TAG	0x04U	/* the byte after must end a tag's name: white space or '>' */
+#define RESOURCE_SNIFF_TAG	0x04U	/* the byte after must be a space or '>' (no other white space) */
 #define RESOURCE_SNIFF_MARKUP	0x08U	/* not looked for when the response forbids sniffing */
 #define RESOURCE_SNIFF_SIZED	0x10U	/* bytes 4 to 7 are a chunk's size, not compared */
 
@@ -457,8 +457,7 @@ resource_matches(
 		if (position >= length)
 			return 0;
 		character = bytes[position];
-		space = resource_sniff_space(character);
-		if (!space && character != '>')
+		if (character != ' ' && character != '>')
 			return 0;
 	}
 

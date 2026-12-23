@@ -41,6 +41,8 @@
 
 /* How long the user's scrolls stop before the scrollend event follows (milliseconds). */
 #define GEOMETRY_SCROLL_SETTLE_MS 100.0
+/* A scroller that snaps waits longer before it comes to rest, so that a short pause of a finger on a pad does not pull it. */
+#define GEOMETRY_SNAP_SETTLE_MS 200.0
 
 /* How many parts a rectangle has: the members of geometry_rect_members, without its end. */
 #define GEOMETRY_RECT_PARTS	8U
@@ -115,7 +117,7 @@ static int geometry_line_rects(struct bind_window *window, struct dom_element *e
 static void geometry_rects_union(const struct bind_rect *parts, size_t lines, struct bind_rect *rect);
 static int geometry_target(struct bind_window *window, struct dom_element *anchor, const double *part, struct bind_box *box);
 static void geometry_reveal(struct bind_window *window, struct dom_element *element, int block_align, int inline_align);
-static void geometry_element_scroll(struct bind_window *window, struct dom_element *element, double x, int given_x, double y, int given_y);
+static void geometry_element_scroll(struct bind_window *window, struct dom_element *element, double x, int given_x, double y, int given_y, int relative);
 static double geometry_element_zoom(struct bind_window *window, struct dom_element *element);
 static int geometry_is_root(const struct bind_window *window, const struct dom_element *element);
 static void geometry_scroll_current(struct bind_window *window, double *x, double *y);
@@ -880,7 +882,7 @@ bind_scroll_position_set(
 		geometry_scroll_move(window, geometry_finite(position), scroll_y);
 		return 0;
 	}
-	geometry_element_scroll(window, element, position * geometry_element_zoom(window, element), 1, 0.0, 0);
+	geometry_element_scroll(window, element, position * geometry_element_zoom(window, element), 1, 0.0, 0, 0);
 
 	/* Succeeded: the content is scrolled. */
 	return 0;
@@ -965,7 +967,7 @@ bind_scroll_top_set(
 	/* The root scrolls with the document; another element's content scrolls where it can. */
 	root = geometry_is_root(window, element);
 	if (!root) {
-		geometry_element_scroll(window, element, 0.0, 0, position * geometry_element_zoom(window, element), 1);
+		geometry_element_scroll(window, element, 0.0, 0, position * geometry_element_zoom(window, element), 1, 0);
 		return 0;
 	}
 
@@ -1061,6 +1063,44 @@ bind_offset_left(
 
 	/* Succeeded: the distance. */
 	return 0;
+}
+
+/*
+ * Reports how far an element's border box is from the left (or, with top,
+ * the top) of its document, in whole CSS pixels rounded down; 0 for an
+ * element that has no box.
+ */
+double
+bind_geometry_document_position(
+	struct dom_element *element,
+	int top)
+{
+	struct bind_window *window;
+	struct bind_box box;
+	double place;
+	int connected;
+	int found;
+
+	/* Only a connected element of a live document has a box. */
+	window = element->node.document->view;
+	if (window == NULL || window->detached)
+		return 0.0;
+	connected = dom_is_connected(&element->node);
+	if (!connected)
+		return 0.0;
+	found = geometry_box(window, element, &box);
+	if (!found)
+		return 0.0;
+
+	/* A position past what a script's long holds is held at its end. */
+	place = floor(top ? box.y : box.x);
+	if (place > 2147483647.0)
+		place = 2147483647.0;
+	if (place < -2147483648.0)
+		place = -2147483648.0;
+
+	/* Succeeded: the whole pixels. */
+	return place;
 }
 
 /*
@@ -1179,7 +1219,7 @@ bind_element_scroll_to(
 	root = geometry_is_root(window, element);
 	if (!root) {
 		zoom = geometry_element_zoom(window, element);
-		geometry_element_scroll(window, element, x * zoom, given_x, y * zoom, given_y);
+		geometry_element_scroll(window, element, x * zoom, given_x, y * zoom, given_y, 0);
 		return 0;
 	}
 
@@ -1224,7 +1264,7 @@ bind_element_scroll_by(
 	root = geometry_is_root(window, element);
 	if (!root) {
 		zoom = geometry_element_zoom(window, element);
-		geometry_element_scroll(window, element, element->scroll_x + x * zoom, given_x, element->scroll_y + y * zoom, given_y);
+		geometry_element_scroll(window, element, element->scroll_x + x * zoom, given_x, element->scroll_y + y * zoom, given_y, 1);
 		return 0;
 	}
 
@@ -1463,7 +1503,7 @@ geometry_reveal(
 			    port.x + port.border_left, port.x + port.width - port.border_right);
 			dy = geometry_align_distance(port.scroll_vertical ? inline_align : block_align, port.scroll_flip_y, box.y, box.y + box.height,
 			    port.y + port.border_top, port.y + port.height - port.border_bottom);
-			geometry_element_scroll(window, scroller, scroller->scroll_x + dx, 1, scroller->scroll_y + dy, 1);
+			geometry_element_scroll(window, scroller, scroller->scroll_x + dx, 1, scroller->scroll_y + dy, 1, 0);
 		}
 
 		/* The document scrolls down to the block edge (not for a target fixed to the viewport, which its scroll does not move). */
@@ -1936,13 +1976,15 @@ geometry_element_scroll(
 	double x,
 	int given_x,
 	double y,
-	int given_y)
+	int given_y,
+	int relative)
 {
 	struct bind_box box;
 	double next_x;
 	double next_y;
 	double range_x;
 	double range_y;
+	unsigned axes;
 
 	/* Only a block that clips its overflow scrolls. */
 	if (!geometry_scroll_box(window, element, &box) || !box.block || !box.scrolls)
@@ -1962,6 +2004,16 @@ geometry_element_scroll(
 	/* The range runs from the scroll origin: nonpositive when the origin is at the right or bottom edge. */
 	geometry_clamp(&next_x, box.scroll_flip_x ? -range_x : 0.0, box.scroll_flip_x ? 0.0 : range_x);
 	geometry_clamp(&next_y, box.scroll_flip_y ? -range_y : 0.0, box.scroll_flip_y ? 0.0 : range_y);
+
+	/* A scroller that snaps puts the script's place on one of its positions. */
+	if (window->host.snap_place != NULL) {
+		axes = 0U;
+		if (given_x)
+			axes |= 1U;
+		if (given_y)
+			axes |= 2U;
+		(void)window->host.snap_place(window->host.context, element, &next_x, &next_y, axes, relative);
+	}
 	if (next_x == element->scroll_x && next_y == element->scroll_y)
 		return;
 	element->scroll_x = next_x;
@@ -3087,6 +3139,7 @@ geometry_scroll_add(
 		return 0;
 	item.target = target;
 	item.kind = kind;
+	item.snaps = 0;
 	status = wb_vector_push(&window->scroll_pending, &item);
 	if (status != 0)
 		return status;
@@ -3185,6 +3238,10 @@ bind_note_scroll(
 	if (status == 0 && user) {
 		status = geometry_scroll_add(window, target, BIND_SCROLL_SETTLING);
 		window->scroll_settle_due = window->now + GEOMETRY_SCROLL_SETTLE_MS;
+		if (status == 0 && user == 2 && geometry_scroll_find(window, target, BIND_SCROLL_SETTLING, &index)) {
+			((struct bind_scroll_pending *)wb_vector_at(&window->scroll_pending, index))->snaps = 1;
+			window->scroll_snap_due = window->now + GEOMETRY_SNAP_SETTLE_MS;
+		}
 	}
 	if (status != 0)
 		return status;
@@ -3228,12 +3285,33 @@ bind_note_scroll_kept(
 	return bind_note_scroll(target, user);
 }
 
+/* The person's input on a scroller that snaps was held where it is: the wait for it to settle starts again. */
+void
+bind_note_scroll_held(
+	struct dom_node *target)
+{
+	struct bind_window *window;
+	size_t index;
+	int settling;
+
+	/* Only a scroll that is settling. */
+	window = target->document != NULL ? target->document->view : NULL;
+	if (window == NULL || window->detached)
+		return;
+	settling = geometry_scroll_find(window, target, BIND_SCROLL_SETTLING, &index);
+	if (settling) {
+		window->scroll_settle_due = window->now + GEOMETRY_SCROLL_SETTLE_MS;
+		window->scroll_snap_due = window->now + GEOMETRY_SNAP_SETTLE_MS;
+	}
+}
+
 /* The user's scrolls that settled get their scrollend in the next rendering update. */
 int
 bind_scroll_settle(
 	struct bind_window *window)
 {
 	struct bind_scroll_pending *item;
+	struct dom_node *target;
 	size_t index;
 	size_t other;
 	int moved;
@@ -3245,8 +3323,18 @@ bind_scroll_settle(
 	index = 0;
 	while (index < window->scroll_pending.count) {
 		item = wb_vector_at(&window->scroll_pending, index);
-		if (item->kind != BIND_SCROLL_SETTLING) {
+		if (item->kind != BIND_SCROLL_SETTLING || (item->snaps && window->scroll_snap_due > window->now)) {
 			index++;
+			continue;
+		}
+
+		/* A scroller that snaps comes to rest first; that may change the list, which is looked at again from the start. */
+		if (item->snaps) {
+			item->snaps = 0;
+			target = item->target;
+			if (window->host.scroll_rest != NULL)
+				(void)window->host.scroll_rest(window->host.context, target);
+			index = 0;
 			continue;
 		}
 		if (geometry_scroll_find(window, item->target, BIND_SCROLL_END, &other)) {
@@ -3342,7 +3430,7 @@ geometry_list_reveal(
 	if (port.zoom > 0.0)
 		dy /= port.zoom;
 	if (dy != 0.0)
-		geometry_element_scroll(window, select, select->scroll_x, 0, select->scroll_y + dy, 1);
+		geometry_element_scroll(window, select, select->scroll_x, 0, select->scroll_y + dy, 1, 0);
 }
 
 /* Marks the targets of the scroll events that wait. */
@@ -3464,16 +3552,26 @@ bind_scroll_settle_due(
 	double *due)
 {
 	const struct bind_scroll_pending *item;
+	double settles;
 	size_t index;
+	int found;
 
+	/* The earliest of the settling ones: one that snaps waits for its rest, another for its scrollend. */
+	found = 0;
 	for (index = 0; index < window->scroll_pending.count; index++) {
 		item = wb_vector_at(&window->scroll_pending, index);
-		if (item->kind == BIND_SCROLL_SETTLING && geometry_scroll_wanted(window, item->target)) {
-			*due = window->scroll_settle_due;
-			return 1;
-		}
+		if (item->kind != BIND_SCROLL_SETTLING || (!item->snaps && !geometry_scroll_wanted(window, item->target)))
+			continue;
+		settles = window->scroll_settle_due;
+		if (item->snaps)
+			settles = window->scroll_snap_due;
+		if (!found || settles < *due)
+			*due = settles;
+		found = 1;
 	}
-	return 0;
+
+	/* Succeeded: whether one waits. */
+	return found;
 }
 
 /* Finds the DOMRectList a method's this value is, throwing a TypeError otherwise. */

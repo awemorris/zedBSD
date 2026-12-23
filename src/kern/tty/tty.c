@@ -5414,6 +5414,7 @@ tty_background(
 	pid_t foreground;
 	unsigned lflag;
 	unsigned long irq;
+	unsigned sequence;
 	int decision;
 	int signo;
 
@@ -5423,6 +5424,12 @@ tty_background(
 
 	/* Stops the process until it is in the foreground or must fail. */
 	for (;;) {
+		/*
+		 * Notes the SIGCONTs sent so far before the foreground group is
+		 * read: a shell's fg that comes after that ends the stop.
+		 */
+		sequence = process_continue_sequence(process);
+
 		irq = spin_lock_irqsave(&tty->lock);
 		session = tty->session;
 		foreground = tty->foreground_pgrp;
@@ -5468,7 +5475,7 @@ tty_background(
 		 */
 		(void)process_signal_pgrp_except(process->session, process->pgrp,
 		    signo, process);
-		process_stop_current(signo);
+		process_stop_for_signal(signo, sequence, 1);
 
 		/*
 		 * The kill or the retirement that ended the stop wins over an

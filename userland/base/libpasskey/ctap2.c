@@ -1108,6 +1108,62 @@ pk_ctap2_selection(
 }
 
 /*
+ * Asks the user to touch this key among several before its PIN is asked:
+ * authenticatorMakeCredential with a pinUvAuthParam of no bytes (CTAP 2.0
+ * and 2.1, the first steps of authenticatorMakeCredential).  A key that
+ * takes it waits for the touch and answers PIN_INVALID, PIN_AUTH_INVALID or
+ * PIN_NOT_SET; nothing of a real request goes into it.  Returns 0 for an
+ * answer without a status, EPROTO with the status in last_status, or
+ * another errno value.
+ */
+int
+pk_ctap2_select_by_pin(
+	struct pk_device *device,
+	unsigned protocol)
+{
+	struct pk_cbor_writer writer;
+	struct pk_cbor_reader answer;
+	uint8_t buffer[128];
+	uint8_t reply[PK_MESSAGE_MAX];
+	uint8_t hash[PK_SHA256_SIZE];
+	uint8_t user;
+	int error;
+
+	/* {1: a hash of zeros, 2: rp, 3: user, 4: ES256, 8: no bytes, 9: protocol}. */
+	memset(hash, 0, sizeof(hash));
+	user = 0U;
+	pk_cbor_writer_init(&writer, buffer, sizeof(buffer));
+	pk_cbor_put_map(&writer, 6U);
+	pk_cbor_put_unsigned(&writer, 0x01U);
+	pk_cbor_put_bytes(&writer, hash, sizeof(hash));
+	pk_cbor_put_unsigned(&writer, 0x02U);
+	pk_cbor_put_map(&writer, 1U);
+	pk_cbor_put_text(&writer, "id", 2U);
+	pk_cbor_put_text(&writer, ".dummy", 6U);
+	pk_cbor_put_unsigned(&writer, 0x03U);
+	pk_cbor_put_map(&writer, 2U);
+	pk_cbor_put_text(&writer, "id", 2U);
+	pk_cbor_put_bytes(&writer, &user, sizeof(user));
+	pk_cbor_put_text(&writer, "name", 4U);
+	pk_cbor_put_text(&writer, "dummy", 5U);
+	pk_cbor_put_unsigned(&writer, 0x04U);
+	pk_cbor_put_array(&writer, 1U);
+	ctap2_put_algorithm(&writer, PK_COSE_ES256);
+	pk_cbor_put_unsigned(&writer, 0x08U);
+	pk_cbor_put_bytes(&writer, &user, 0U);
+	pk_cbor_put_unsigned(&writer, 0x09U);
+	pk_cbor_put_unsigned(&writer, protocol);
+
+	/* The touch. */
+	error = pk_ctap2_call(device, PK_CTAP2_MAKE_CREDENTIAL, &writer, reply, sizeof(reply), &answer);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: an answer without a status. */
+	return 0;
+}
+
+/*
  * Sends one command and reads its status: 0 with a reader on the answer's
  * CBOR (empty when the key sent only the status), EPROTO with the status in
  * last_status, EBADMSG for an answer that is not well-formed CBOR.

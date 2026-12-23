@@ -99,7 +99,8 @@ enum style_family {
 	STYLE_FAMILY_SCROLL_MARGIN,
 	STYLE_FAMILY_SCROLL_PADDING,
 	STYLE_FAMILY_COLUMN_RULE,
-	STYLE_FAMILY_INTRINSIC
+	STYLE_FAMILY_INTRINSIC,
+	STYLE_FAMILY_EMPHASIS
 };
 
 /*
@@ -4461,7 +4462,8 @@ enum style_kind {
 	STYLE_KIND_LIST,	/* position and type */
 	STYLE_KIND_POSITION_TRY,	/* order and fallbacks */
 	STYLE_KIND_OFFSET,	/* position, path, distance, rotate and anchor */
-	STYLE_KIND_INTRINSIC	/* the width and the height, each of them with auto before it or not */
+	STYLE_KIND_INTRINSIC,	/* the width and the height, each of them with auto before it or not */
+	STYLE_KIND_EMPHASIS	/* the style of text-emphasis and its color */
 };
 
 /* A longhand's name and its length (to tell names apart without reading them). */
@@ -4546,6 +4548,8 @@ static const struct style_expansion style_expansions[] = {
 	{ "text-decoration", 15, STYLE_KIND_DECORATION, STYLE_FAMILY_DECORATION, 4, {
 	    STYLE_LONGHAND("text-decoration-line"), STYLE_LONGHAND("text-decoration-thickness"),
 	    STYLE_LONGHAND("text-decoration-style"), STYLE_LONGHAND("text-decoration-color") } },
+	{ "text-emphasis", 13, STYLE_KIND_EMPHASIS, STYLE_FAMILY_EMPHASIS, 2, {
+	    STYLE_LONGHAND("text-emphasis-style"), STYLE_LONGHAND("text-emphasis-color") } },
 	{ "flex", 4, STYLE_KIND_FLEX, STYLE_FAMILY_FLEX, 3, { STYLE_LONGHAND("flex-grow"), STYLE_LONGHAND("flex-shrink"), STYLE_LONGHAND("flex-basis") } },
 	{ "flex-flow", 9, STYLE_KIND_FLEX_FLOW, STYLE_FAMILY_FLEX, 2, { STYLE_LONGHAND("flex-direction"), STYLE_LONGHAND("flex-wrap") } },
 	{ "place-content", 13, STYLE_KIND_PLACE_CONTENT, STYLE_FAMILY_ALIGN, 2, { STYLE_LONGHAND("align-content"), STYLE_LONGHAND("justify-content") } },
@@ -4575,6 +4579,12 @@ struct style_split {
 	struct vm_cell *roots[STYLE_SPLIT_MAX * 2U];
 	unsigned rooted;
 };
+
+struct style_view;
+
+/* The sharing out and the putting together of text-emphasis. */
+static int style_plan_emphasis(const struct style_piece *part, size_t count, struct style_piece *out);
+static int style_join_emphasis(const struct style_view *part, struct wb_units *out, size_t base, int *ok, int *omitted);
 
 /* A name's characters, to tell quickly which longhand it is (a name of wide characters is none). */
 struct style_probe {
@@ -4735,6 +4745,8 @@ style_name_family(
 	case 't':
 		if (STYLE_BYTES_ARE(bytes, length, "top"))
 			return STYLE_FAMILY_INSET;
+		if (STYLE_BYTES_ARE(bytes, length, "text-emphasis-style") || STYLE_BYTES_ARE(bytes, length, "text-emphasis-color"))
+			return STYLE_FAMILY_EMPHASIS;
 		return STYLE_BYTES_START(bytes, length, "text-decoration-") ? STYLE_FAMILY_DECORATION : STYLE_FAMILY_NONE;
 	default:
 		return STYLE_FAMILY_NONE;
@@ -5281,6 +5293,53 @@ style_plan_decoration(
 	return 1;
 }
 
+/* Shares out text-emphasis: a style (a string, or its words in a row) and a color, each at most once and in either order. */
+static int
+style_plan_emphasis(
+	const struct style_piece *part,
+	size_t count,
+	struct style_piece *out)
+{
+	static const char *const words[] = {
+		"none", "filled", "open", "dot", "circle", "double-circle", "triangle", "sesame", NULL
+	};
+	size_t first;
+	size_t last;
+	size_t at;
+	size_t word;
+	int style;
+	int color;
+
+	first = count;
+	last = count;
+	color = 0;
+	style_piece_word(&out[0], "initial");
+	style_piece_word(&out[1], "initial");
+	for (at = 0; at < count; at++) {
+		/* A component of the style: a string or one of its words. */
+		style = part[at].units[0] == '"' || part[at].units[0] == '\'';
+		for (word = 0; !style && words[word] != NULL; word++)
+			style = style_units_is(part[at].units, part[at].length, words[word]);
+		if (style) {
+			if (first != count && last + 1U != at)
+				return 0;
+			if (first == count)
+				first = at;
+			last = at;
+			continue;
+		}
+
+		/* Anything else is the color. */
+		if (color)
+			return 0;
+		color = 1;
+		out[1] = part[at];
+	}
+	if (first != count)
+		style_piece_span(&out[0], &part[first], &part[last]);
+	return 1;
+}
+
 /* Tells how many components a value of place-* starts with that are one position (two when it has a keyword before). */
 static size_t
 style_place_words(
@@ -5567,6 +5626,8 @@ style_expand_plan(
 	/* The shorthands that have a way of their own to share the value out. */
 	if (expansion->kind == STYLE_KIND_DECORATION)
 		return style_plan_decoration(part, count, out);
+	if (expansion->kind == STYLE_KIND_EMPHASIS)
+		return style_plan_emphasis(part, count, out);
 	if (expansion->kind == STYLE_KIND_PLACE_CONTENT || expansion->kind == STYLE_KIND_PLACE)
 		return style_plan_place(expansion->kind, part, count, out);
 	if (expansion->kind == STYLE_KIND_RADIUS)
@@ -6499,6 +6560,46 @@ style_join_decoration(
 	return status;
 }
 
+/* Puts the longhands of text-emphasis together (an initial color is left out, and so is a style of none beside a color). */
+static int
+style_join_emphasis(
+	const struct style_view *part,
+	struct wb_units *out,
+	size_t base,
+	int *ok,
+	int *omitted)
+{
+	const struct style_view *style;
+	const struct style_view *color;
+	int write_style;
+	int write_color;
+	int status;
+
+	style = &part[0];
+	color = &part[1];
+	write_color = !style_view_is(color, "currentcolor") && !style_view_is(color, "initial");
+	write_style = !write_color || (!style_view_is(style, "none") && !style_view_is(style, "initial"));
+
+	/* The style, none standing for the initial one when nothing else is written. */
+	status = 0;
+	if (write_style && style_view_is(style, "initial")) {
+		status = style_append_part(out, base, &style_none_view);
+		*omitted = 1;
+	} else if (write_style) {
+		status = style_append_part(out, base, style);
+	} else if (!style_view_is_exactly(style, "initial")) {
+		*omitted = 1;
+	}
+
+	/* The color. */
+	if (status == 0 && write_color)
+		status = style_append_part(out, base, color);
+	else if (!write_color && !style_view_is_exactly(color, "initial"))
+		*omitted = 1;
+	*ok = status == 0 && out->length != base;
+	return status;
+}
+
 /* Puts the longhands of border-radius together: the horizontal radii, then the vertical ones after a slash when they are not the same. */
 static int
 style_join_radius(
@@ -6648,6 +6749,8 @@ style_join_more(
 		break;
 	case STYLE_KIND_DECORATION:
 		return style_join_decoration(part, out, base, ok, omitted);
+	case STYLE_KIND_EMPHASIS:
+		return style_join_emphasis(part, out, base, ok, omitted);
 	case STYLE_KIND_GRID_LINE:
 		/* The end is left out when it is what the start implies. */
 		status = style_append_part(out, base, &part[0]);
@@ -6852,7 +6955,8 @@ style_expansion_join(
 			*ok = status == 0;
 			goto cleanup;
 		}
-		if (expansion->kind != STYLE_KIND_OUTLINE && expansion->kind != STYLE_KIND_DECORATION && expansion->kind != STYLE_KIND_LIST)
+		if (expansion->kind != STYLE_KIND_OUTLINE && expansion->kind != STYLE_KIND_DECORATION && expansion->kind != STYLE_KIND_LIST &&
+		    expansion->kind != STYLE_KIND_EMPHASIS)
 			goto cleanup;
 		for (at = 0; at < count; at++) {
 			if (style_units_wide(part[at].data, part[at].length) && !style_units_is(part[at].data, part[at].length, "initial"))

@@ -182,6 +182,11 @@
     accessor(T, 'textLength', function () { return this.value.length; });
     accessor(T, 'autocomplete', autofill, function (v) { this.setAttribute('autocomplete', String(v)); });
     accessor(S, 'autocomplete', autofill, function (v) { this.setAttribute('autocomplete', String(v)); });
+    // An input's too; a hidden one's on and off alone read as ''.
+    accessor(g.HTMLInputElement && g.HTMLInputElement.prototype, 'autocomplete', function () {
+      var v = autofill.call(this);
+      return (v === 'on' || v === 'off') && /^hidden$/i.test(this.getAttribute('type')) ? '' : v;
+    }, function (v) { this.setAttribute('autocomplete', String(v)); });
     bool(O, 'disabled', 'disabled'); bool(G, 'disabled', 'disabled'); str(G, 'label', 'label');
     accessor(O, 'label', function () { var v = this.getAttribute('label'); return v === null ? this.text : v; }, function (v) { this.setAttribute('label', String(v)); });
     // progress's value, max and position: the numbers its attributes begin with (the value from 0 to max, 0 when there is none; max
