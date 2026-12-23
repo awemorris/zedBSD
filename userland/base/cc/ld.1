@@ -119,14 +119,15 @@ undefined and referenced by a strong reference (but see
 .BR \-\-whole\-archive );
 the archive's own table of symbols is not used.
 The members are chosen again and again, over all archives, until no member is
-wanted, so that the order of the archives does not matter, and
+wanted, so that an archive may stand before another one that needs it, and
 .B \-\-start\-group
 and
 .B \-\-end\-group
 change nothing.
 An archive is searched until it gives nothing more before the next one is, so
-a name that a member of an archive asks for comes from that archive when it
-defines the name.
+of two archives that define a name the first one gives it, except that a name
+that a member asks for, and that has no definition yet, comes from the
+member's own archive when that defines it.
 .IP
 The archives named before a shared object are searched in this way before the
 shared object is read.
