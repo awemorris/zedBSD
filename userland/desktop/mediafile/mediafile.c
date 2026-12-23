@@ -433,6 +433,7 @@ format_of(
 	int transport;
 	int ogg;
 	int avi;
+	int wav;
 	int compared;
 
 	/* Too short for either header. */
@@ -462,6 +463,11 @@ format_of(
 	avi = mf_avi_detect(head, length);
 	if (avi)
 		return &mf_avi_format;
+
+	/* A WAVE file: RIFF and 'WAVE'. */
+	wav = mf_wav_detect(head, length);
+	if (wav)
+		return &mf_wav_format;
 
 	/* An Ogg file: its first page begins a stream (ws177-p029). */
 	ogg = mf_ogg_detect(head, length);

@@ -616,7 +616,7 @@ static void view_follow_link(struct browser_view *view, const char *href, const 
 static int view_refuses_top_data(struct browser_view *view, const char *href);
 static int view_link_runs_script(const char *href);
 static void view_before_unload(struct browser_view *view);
-static int view_key_default(struct browser_view *view, const char *key, uint32_t modifiers);
+static int view_key_default(struct browser_view *view, const char *key, const char *text, uint32_t modifiers);
 static int view_key_named(const char *key);
 static int view_move_focus(struct browser_view *view, int backward);
 static int view_activate(struct browser_view *view, int space);
@@ -3089,7 +3089,7 @@ browser_view_key(
 	}
 
 	/* The key's default action. */
-	error = view_key_default(view, event.key, modifiers);
+	error = view_key_default(view, event.key, text, modifiers);
 	if (error != 0)
 		return error;
 
@@ -8924,6 +8924,7 @@ static int
 view_key_default(
 	struct browser_view *view,
 	const char *key,
+	const char *text,
 	uint32_t modifiers)
 {
 	int named;
@@ -8932,6 +8933,7 @@ view_key_default(
 	int meta;
 	int shift;
 	int pressable;
+	int handled;
 	int error;
 
 	/* The key among the ones with an action, and the modifiers held. */
@@ -8948,6 +8950,18 @@ view_key_default(
 	shift = 0;
 	if ((modifiers & BROWSER_MOD_SHIFT) != 0U)
 		shift = 1;
+
+	/* A closed select at the focus takes the keys that move its selection (and Alt+Left, Alt+Right stay with the history). */
+	if (view->page != NULL) {
+		handled = 0;
+		error = page_select_key(view->page, key, text, view_bind_modifiers(modifiers), &handled);
+		if (error != 0)
+			return error;
+		if (handled) {
+			view_changed(view);
+			return 0;
+		}
+	}
 
 	/* The history, reloading and stopping, with or without a page (a failure goes to the load callback). */
 	switch (named) {

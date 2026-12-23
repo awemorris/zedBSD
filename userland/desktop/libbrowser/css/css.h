@@ -724,6 +724,18 @@ enum css_font_weight_relative {
 };
 
 /*
+ * The forms of font-style, as the declared value's keyword carries them (an angle in its number for
+ * CSS_FONT_STYLE_OBLIQUE_ANGLE) and as the style keeps them.
+ */
+enum css_font_style {
+	CSS_FONT_STYLE_NORMAL = 0,
+	CSS_FONT_STYLE_ITALIC = 1,
+	/* oblique without an angle. */
+	CSS_FONT_STYLE_OBLIQUE = 2,
+	CSS_FONT_STYLE_OBLIQUE_ANGLE = 3
+};
+
+/*
  * How many layers of a multiple background are kept; the layers past it
  * are dropped, as a style with that many is far beyond what a page writes.
  */
@@ -1332,6 +1344,8 @@ struct css_style {
 	int overflow_x;
 	int overflow_y;
 	int visibility;
+	/* overlay: 1 (auto) while the element is in the top layer (an open popover, a modal dialog) or a transition keeps it there, else 0 (none). */
+	int overlay;
 	struct css_length width;
 	struct css_length height;
 	struct css_length min_width;
@@ -1626,7 +1640,11 @@ struct css_style {
 	float font_size_target;
 	int font_size_keyword;
 	float font_weight;
+	/* Whether the text is slanted (any font_style but normal), which picks the face. */
 	int font_italic;
+	/* The form of font-style (css_font_style), and for an oblique angle the angle in degrees (not zero). */
+	int font_style;
+	float font_oblique;
 	int generic_family;
 	struct vm_string *families[CSS_FAMILIES_MAX];
 	int family_count;
@@ -1691,6 +1709,8 @@ struct css_style {
 	int text_decoration_line;
 	int text_decoration_thickness_kind;
 	struct css_length text_decoration_thickness;
+	/* text-underline-offset: CSS_UNIT_AUTO, or the distance of an underline below the baseline (a percentage is of the font size). */
+	struct css_length text_underline_offset;
 	int text_decoration_style;
 	int text_decoration_skip_ink;
 	uint32_t text_decoration_color;
@@ -1875,6 +1895,7 @@ const char *css_property_name(size_t index);
 const char *css_property_standard_name(const uint16_t *name, size_t length);
 int css_number_serialize(const uint16_t *units, size_t length, int integers, struct wb_units *out, int *handled);
 int css_case_serialize(const uint16_t *name, size_t name_length, const uint16_t *units, size_t length, struct wb_units *out, int *handled);
+int css_color_url_serialize(const uint16_t *units, size_t length, struct wb_units *out, int *handled);
 int css_decoration_line_parse(const uint16_t *units, size_t length, int *lines);
 int css_serialize_ident(const struct vm_string *name, struct wb_units *out);
 int css_line_names_serialize(const struct css_line_names *names, struct wb_units *out);

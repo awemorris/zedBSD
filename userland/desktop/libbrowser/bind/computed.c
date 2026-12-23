@@ -181,6 +181,7 @@ enum computed_property {
 	COMPUTED_ANIMATION_ITERATION_COUNT,
 	COMPUTED_ANIMATION_DIRECTION,
 	COMPUTED_ISOLATION,
+	COMPUTED_OVERLAY,
 	COMPUTED_ANIMATION_TIMING_FUNCTION,
 	COMPUTED_TRANSITION_PROPERTY,
 	COMPUTED_TRANSITION_DURATION,
@@ -256,6 +257,7 @@ enum computed_property {
 	COMPUTED_STROKE_LINEJOIN,
 	COMPUTED_TEXT_ANCHOR,
 	COMPUTED_TEXT_DECORATION_THICKNESS,
+	COMPUTED_TEXT_UNDERLINE_OFFSET,
 	COMPUTED_WILL_CHANGE,
 	COMPUTED_ORPHANS,
 	COMPUTED_WIDOWS,
@@ -429,7 +431,6 @@ static const struct computed_fallback computed_fallbacks[] = {
 	{ "line-break", "auto" },
 	{ "unicode-bidi", "normal" },
 	{ "text-align-last", "auto" },
-	{ "text-underline-offset", "auto" },
 	{ "white-space-collapse", "collapse" },
 	{ "-webkit-line-clamp", "none" },
 	{ "text-size-adjust", "auto" },
@@ -697,6 +698,7 @@ static const struct computed_entry computed_entries[] = {
 	{ "animation-iteration-count", COMPUTED_ANIMATION_ITERATION_COUNT },
 	{ "animation-direction", COMPUTED_ANIMATION_DIRECTION },
 	{ "isolation", COMPUTED_ISOLATION },
+	{ "overlay", COMPUTED_OVERLAY },
 	{ "animation-timing-function", COMPUTED_ANIMATION_TIMING_FUNCTION },
 	{ "transition-property", COMPUTED_TRANSITION_PROPERTY },
 	{ "transition-duration", COMPUTED_TRANSITION_DURATION },
@@ -729,6 +731,7 @@ static const struct computed_entry computed_entries[] = {
 	{ "stroke-linejoin", COMPUTED_STROKE_LINEJOIN },
 	{ "text-anchor", COMPUTED_TEXT_ANCHOR },
 	{ "text-decoration-thickness", COMPUTED_TEXT_DECORATION_THICKNESS },
+	{ "text-underline-offset", COMPUTED_TEXT_UNDERLINE_OFFSET },
 	{ "will-change", COMPUTED_WILL_CHANGE },
 	{ NULL, 0 }
 };
@@ -4280,8 +4283,16 @@ computed_write_keyword(
 		error = computed_number(style->font_weight, out);
 		break;
 	case COMPUTED_FONT_STYLE:
-		/* Italic, or normal. */
-		if (style->font_italic) {
+		/* The keyword, and for oblique the angle when one was given. */
+		if (style->font_style == CSS_FONT_STYLE_OBLIQUE_ANGLE) {
+			error = computed_ascii("oblique ", out);
+			if (error == 0)
+				error = computed_number(style->font_oblique, out);
+			if (error == 0)
+				error = computed_ascii("deg", out);
+		} else if (style->font_style == CSS_FONT_STYLE_OBLIQUE) {
+			error = computed_ascii("oblique", out);
+		} else if (style->font_style == CSS_FONT_STYLE_ITALIC) {
 			error = computed_ascii("italic", out);
 		} else {
 			error = computed_ascii("normal", out);
@@ -4518,6 +4529,9 @@ computed_write_keyword(
 	case COMPUTED_ISOLATION:
 		error = computed_ascii(style->isolation == 1 ? "isolate" : "auto", out);
 		break;
+	case COMPUTED_OVERLAY:
+		error = computed_ascii(style->overlay != 0 ? "auto" : "none", out);
+		break;
 	case COMPUTED_ANIMATION_TIMING_FUNCTION:
 		error = computed_animation_list(style, property, out);
 		break;
@@ -4744,6 +4758,10 @@ computed_write_keyword(
 			error = computed_length(&style->text_decoration_thickness, out);
 		else
 			error = computed_ascii(style->text_decoration_thickness_kind == 1 ? "from-font" : "auto", out);
+		break;
+	case COMPUTED_TEXT_UNDERLINE_OFFSET:
+		/* auto, or a length (a percentage kept as it is). */
+		error = computed_length(&style->text_underline_offset, out);
 		break;
 	case COMPUTED_WILL_CHANGE:
 		if (style->will_change_names == NULL)

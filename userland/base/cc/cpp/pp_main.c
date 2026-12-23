@@ -59,7 +59,12 @@ enum option_kind {
 	OPTION_DEPENDENCY_FILE,
 	OPTION_DEPENDENCY_TARGET,
 	OPTION_DEPENDENCY_QUOTED_TARGET,
-	OPTION_PREPROCESSOR_LIST
+	OPTION_PREPROCESSOR_LIST,
+	OPTION_OUTPUT,
+	OPTION_MACRO_INCLUDE,
+	OPTION_NO_PREDEFINES,
+	OPTION_KEEP_COMMENTS,
+	OPTION_DUMP_MACROS
 };
 
 /*
@@ -122,7 +127,12 @@ struct command_line {
 	struct zc_vec quote_dirs;	/* const char * */
 	struct zc_vec after_dirs;	/* const char * */
 	struct zc_vec forced_includes;	/* const char * */
+	struct zc_vec macro_includes;	/* const char * */
 	struct dependency_request dependencies;
+	const char *output;		/* -o, or NULL */
+	int no_system_predefines;
+	int keep_comments;
+	int dump_macros;
 	const struct zc_target *target;
 	enum pp_standard standard;
 	enum input_language language;
@@ -166,7 +176,12 @@ static const struct option_entry option_table[] = {
 	{ "-MF", 1, OPTION_DEPENDENCY_FILE },
 	{ "-MT", 1, OPTION_DEPENDENCY_TARGET },
 	{ "-MQ", 1, OPTION_DEPENDENCY_QUOTED_TARGET },
-	{ "-Wp,", 1, OPTION_PREPROCESSOR_LIST }
+	{ "-Wp,", 1, OPTION_PREPROCESSOR_LIST },
+	{ "-o", 1, OPTION_OUTPUT },
+	{ "-imacros", 0, OPTION_MACRO_INCLUDE },
+	{ "-undef", 0, OPTION_NO_PREDEFINES },
+	{ "-C", 0, OPTION_KEEP_COMMENTS },
+	{ "-dM", 0, OPTION_DUMP_MACROS }
 };
 
 /*
@@ -211,7 +226,7 @@ static const struct language_entry language_table[] = {
 	{ "none", LANGUAGE_BY_SUFFIX }
 };
 
-static int parse_arguments(int argc, char **argv, struct pp_options *options, const char **input, const char **output, int *line_markers, struct dependency_request *dependencies, struct zc_diag *diag);
+static int parse_arguments(int argc, char **argv, struct pp_options *options, const char **input, const char **output, int *line_markers, int *dump_macros, struct dependency_request *dependencies, struct zc_diag *diag);
 static void usage(void);
 static int read_source_epoch(struct pp_options *options, struct zc_diag *diag);
 static int read_option(int argc, char **argv, int *index, struct command_line *command, struct zc_diag *diag);
@@ -247,6 +262,7 @@ main(
 	const char *input;
 	const char *output;
 	int line_markers;
+	int dump_macros;
 	int status;
 	int write_error;
 	int exit_status;
@@ -255,7 +271,7 @@ main(
 	zc_diag_init(&diag, "cpp", NULL);
 
 	/* Reads the command line; a bad one is reported with the usage text. */
-	status = parse_arguments(argc, argv, &options, &input, &output, &line_markers, &dependencies, &diag);
+	status = parse_arguments(argc, argv, &options, &input, &output, &line_markers, &dump_macros, &dependencies, &diag);
 	if (status != 0) {
 		usage();
 		pp_options_free(&options);
@@ -279,6 +295,12 @@ main(
 	zc_buf_init(&rule);
 	status = pp_write_text(pp, line_markers, &text);
 	make_rule(&dependencies, pp, input, &rule);
+
+	/* -dM writes the macros defined at the end in place of the text. */
+	if (dump_macros != 0) {
+		text.length = 0;
+		pp_write_macros(pp, &text);
+	}
 	pp_close(pp);
 
 	/* Writes the text even if there were errors, unless the rule takes its place (-M, -MM). */
@@ -327,6 +349,7 @@ parse_arguments(
 	const char **input,
 	const char **output,
 	int *line_markers,
+	int *dump_macros,
 	struct dependency_request *dependencies,
 	struct zc_diag *diag)
 {
@@ -346,6 +369,7 @@ parse_arguments(
 	zc_vec_init(&command.quote_dirs, sizeof(const char *));
 	zc_vec_init(&command.after_dirs, sizeof(const char *));
 	zc_vec_init(&command.forced_includes, sizeof(const char *));
+	zc_vec_init(&command.macro_includes, sizeof(const char *));
 	zc_buf_init(&command.dependencies.targets);
 	command.target = zc_target_default();
 	command.standard = PP_STD_C89;
@@ -384,6 +408,12 @@ parse_arguments(
 			failed = 1;
 	}
 
+	/* -o and an output operand would name the output twice. */
+	if (failed == 0 && command.output != NULL && command.operand_count >= 2) {
+		zc_error(diag, NULL, "the output is named by both -o and an operand");
+		failed = 1;
+	}
+
 	/* Initializes the options for the target, then adds what was collected. */
 	apply_command_line(&command, options);
 
@@ -394,7 +424,10 @@ parse_arguments(
 		*input = command.operands[0];
 	if (command.operand_count >= 2)
 		*output = command.operands[1];
+	if (command.output != NULL)
+		*output = command.output;
 	*line_markers = command.line_markers;
+	*dump_macros = command.dump_macros;
 	*dependencies = command.dependencies;
 
 	/* Treats the input as assembler text when asked, or by its .S suffix unless C was asked for. */
@@ -410,6 +443,7 @@ parse_arguments(
 	zc_vec_free(&command.quote_dirs);
 	zc_vec_free(&command.after_dirs);
 	zc_vec_free(&command.forced_includes);
+	zc_vec_free(&command.macro_includes);
 
 	/* Reports the usage error already described. */
 	if (failed != 0)
@@ -458,7 +492,8 @@ read_option(
 	    entry->kind == OPTION_QUOTE || entry->kind == OPTION_AFTER ||
 	    entry->kind == OPTION_TARGET || entry->kind == OPTION_LANGUAGE ||
 	    entry->kind == OPTION_FORCED_INCLUDE || entry->kind == OPTION_DEPENDENCY_FILE ||
-	    entry->kind == OPTION_DEPENDENCY_TARGET || entry->kind == OPTION_DEPENDENCY_QUOTED_TARGET) {
+	    entry->kind == OPTION_DEPENDENCY_TARGET || entry->kind == OPTION_DEPENDENCY_QUOTED_TARGET ||
+	    entry->kind == OPTION_OUTPUT || entry->kind == OPTION_MACRO_INCLUDE) {
 		argument = option_argument(argc, argv, index, prefix_length);
 		if (argument == NULL) {
 			zc_error(diag, NULL, "option %s needs an argument", word);
@@ -587,6 +622,27 @@ read_option(
 		status = read_preprocessor_list(argv[*index] + prefix_length, command, diag);
 		if (status != 0)
 			return -1;
+		break;
+
+	case OPTION_OUTPUT:
+		command->output = argument;
+		break;
+
+	case OPTION_MACRO_INCLUDE:
+		directory = zc_vec_push(&command->macro_includes);
+		*directory = argument;
+		break;
+
+	case OPTION_NO_PREDEFINES:
+		command->no_system_predefines = 1;
+		break;
+
+	case OPTION_KEEP_COMMENTS:
+		command->keep_comments = 1;
+		break;
+
+	case OPTION_DUMP_MACROS:
+		command->dump_macros = 1;
 		break;
 	}
 
@@ -900,6 +956,8 @@ apply_command_line(
 	options->no_standard_includes = command->no_standard_includes;
 	options->pedantic = command->pedantic;
 	options->pedantic_errors = command->pedantic_errors;
+	options->no_system_predefines = command->no_system_predefines;
+	options->keep_comments = command->keep_comments;
 
 	/* Copies the -D and -U options, in the order they were given. */
 	for (index = 0; index < command->defines.count; index++) {
@@ -929,6 +987,12 @@ apply_command_line(
 	for (index = 0; index < command->after_dirs.count; index++) {
 		directory = zc_vec_push(&options->after_dirs);
 		*directory = *(const char *const *)zc_vec_at(&command->after_dirs, index);
+	}
+
+	/* Copies the -imacros files, in order. */
+	for (index = 0; index < command->macro_includes.count; index++) {
+		directory = zc_vec_push(&options->macro_includes);
+		*directory = *(const char *const *)zc_vec_at(&command->macro_includes, index);
 	}
 
 	/* Copies the -include files, in order. */
@@ -967,11 +1031,12 @@ static void
 usage(void)
 {
 	/* Writes the synopsis, the words the manual page uses. */
-	fputs("usage: cpp [-D name[=value]] [-U name] [-I dir] [-isystem dir] [-iquote dir]\n"
-	      "           [-idirafter dir] [-include file] [-nostdinc] [-P] [-target cpu]\n"
-	      "           [-std=standard] [-pedantic] [-pedantic-errors] [-w]\n"
+	fputs("usage: cpp [-D name[=value]] [-U name] [-undef] [-I dir] [-isystem dir]\n"
+	      "           [-iquote dir] [-idirafter dir] [-include file] [-imacros file]\n"
+	      "           [-nostdinc] [-P] [-C] [-dM] [-target cpu] [-std=standard]\n"
+	      "           [-pedantic] [-pedantic-errors] [-w]\n"
 	      "           [-M | -MM | -MD | -MMD] [-MP] [-MF file] [-MT target] [-MQ target]\n"
-	      "           [-Wp,option,...] [-x assembler-with-cpp] [input [output]]\n", stderr);
+	      "           [-Wp,option,...] [-x assembler-with-cpp] [-o output] [input [output]]\n", stderr);
 }
 
 /*

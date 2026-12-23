@@ -247,6 +247,7 @@ static int script_settle_rounds(struct page *page, double budget);
 static int script_requests_waiting(const struct page *page);
 static int page_fire_load_events(struct page *page);
 static void script_layout_fonts(struct page *page);
+static int script_needs_layout(struct page *page, int frames_too);
 static int script_prefetched_same_sheet(const struct page *page, const struct page_prefetched *entry);
 static void script_console(void *context, int level, const char *text, size_t length);
 static void script_time(void *context, const char *name, int known_inline, int64_t microseconds);
@@ -5721,11 +5722,14 @@ script_requests_waiting(
 }
 
 /*
- * Tells whether the document changed since the page was laid out.
+ * Tells whether the document changed since the page was laid out, and with frames_too set, whether the document of a
+ * frame changed since then (the page's boxes stay what they are for that change: an iframe's box is not made of its
+ * document, but the page is laid out again to show it).
  */
-int
-page_needs_layout(
-	struct page *page)
+static int
+script_needs_layout(
+	struct page *page,
+	int frames_too)
 {
 	uint64_t frames;
 	int pending;
@@ -5741,7 +5745,7 @@ page_needs_layout(
 		return 1;
 
 	/* A frame's document that changed (a document of no iframe, unchanged since the layout, still has none to walk). */
-	if (page->laid_out_iframes != 0 || page->frame_cache.count != 0) {
+	if (frames_too && (page->laid_out_iframes != 0 || page->frame_cache.count != 0)) {
 		frames = page_frames_generation(page);
 		if (page->laid_out_frames != frames)
 			return 1;
@@ -5772,6 +5776,22 @@ page_needs_layout(
 
 	/* The layout is up to date. */
 	return 0;
+}
+
+/* Tells whether the page is to be laid out again, for its own document or for that of a frame. */
+int
+page_needs_layout(
+	struct page *page)
+{
+	return script_needs_layout(page, 1);
+}
+
+/* Tells whether the boxes of the page's own document may have changed since the page was laid out (a frame's document aside). */
+int
+page_needs_layout_boxes(
+	struct page *page)
+{
+	return script_needs_layout(page, 0);
 }
 
 /* Writes a console line to the embedder's console, or to standard error. */

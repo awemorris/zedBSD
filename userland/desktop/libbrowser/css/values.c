@@ -246,6 +246,7 @@ static const struct values_name values_names[] = {
 	{ "text-decoration-skip-ink", CSS_PROP_TEXT_DECORATION_SKIP_INK },
 	{ "text-decoration-color", CSS_PROP_TEXT_DECORATION_COLOR },
 	{ "text-decoration-thickness", CSS_PROP_TEXT_DECORATION_THICKNESS },
+	{ "text-underline-offset", CSS_PROP_TEXT_UNDERLINE_OFFSET },
 	{ "list-style-type", CSS_PROP_LIST_STYLE_TYPE },
 	{ "list-style-position", CSS_PROP_LIST_STYLE_POSITION },
 	{ "top", CSS_PROP_TOP },
@@ -1012,7 +1013,7 @@ static const struct values_keyword values_font_weight[] = {
 static const struct values_keyword values_font_style[] = {
 	{ "normal", 0 },
 	{ "italic", 1 },
-	{ "oblique", 1 },
+	{ "oblique", CSS_FONT_STYLE_OBLIQUE },
 	{ NULL, 0 }
 };
 
@@ -1524,6 +1525,7 @@ static int values_hex_digit(uint16_t unit);
 static int values_rgb_function(const struct css_token *tokens, size_t count, uint32_t *color);
 static int values_hsl_function(const struct css_token *tokens, size_t count, uint32_t *color);
 static int values_light_dark_function(const struct css_token *tokens, size_t count, uint32_t *color);
+static int values_color_mix_function(const struct css_token *tokens, size_t count, uint32_t *color);
 static void values_wide_keyword(int property, const struct css_value *value, struct css_declaration *out, size_t *made);
 static int values_background(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
 static int values_background_layer(struct css_parse *parse, const struct css_token *tokens, size_t count, int last, struct values_bg_layer *layer);
@@ -1600,6 +1602,7 @@ static int values_calc_has_percent(const struct css_calc *calc);
 #define VALUES_FIXED_PERCENT 1
 #define VALUES_FIXED_ANGLE 2
 #define VALUES_FIXED_TIME 3
+#define VALUES_FIXED_LENGTH 4
 /*
  * The value of such a calculation: its type, and its number (a percentage as its percent, an angle in degrees, a time in
  * seconds).  The number is a double, so that an integer above 2^24 (a z-index or an order) is not rounded.
@@ -1613,8 +1616,20 @@ static int values_fixed_arguments(const struct css_token *tokens, size_t count, 
 static int values_fixed_sum(const struct css_token *tokens, size_t count, size_t *index, struct values_fixed *out);
 static int values_fixed_product(const struct css_token *tokens, size_t count, size_t *index, struct values_fixed *out);
 static int values_fixed_value(const struct css_token *tokens, size_t count, size_t *index, struct values_fixed *out);
+static int values_fixed_evaluate(const struct css_token *tokens, size_t count, struct values_fixed *out);
+static int values_fixed_math(const struct css_token *tokens, size_t count, struct values_fixed *out);
+static double values_fixed_round(int strategy, double value, double step);
+static int values_fixed_length(const struct css_token *token, double *pixels);
+static int values_math_extended(const struct css_token *token);
+static int values_math_function(const struct css_token *token);
+static int values_math_fold(struct css_parse *parse, const struct css_token *tokens, size_t count, const struct css_token **folded, size_t *folded_count);
+static size_t values_math_fold_span(const struct css_token *tokens, size_t count, int nested, struct css_token *out, size_t made);
+static int values_math_needs(const struct css_token *tokens, size_t count);
+static size_t values_math_term_end(const struct css_token *tokens, size_t limit, size_t index);
+static size_t values_math_put(const struct css_token *span, size_t used, const struct values_fixed *fixed, int nested, struct css_token *out, size_t made);
 static int values_angle(const struct css_token *token, float *degrees);
-static int values_oblique_angle(const struct css_token *tokens, size_t count, int *keyword);
+static int values_oblique_angle(const struct css_token *tokens, size_t count, int *keyword, float *degrees);
+static int values_oblique_degrees(const struct css_token *tokens, size_t count, float *degrees);
 static int values_rotate_part(const struct values_part *part, int *kind, float *number);
 static size_t values_skip_space(const struct css_token *tokens, size_t count, size_t index);
 static int values_calc_constant(const struct css_token *token, float *number);
@@ -1883,6 +1898,11 @@ css_parse_property(
 	if (count == 0)
 		return EINVAL;
 
+	/* The math functions whose arguments are all known now become the calc() of their result. */
+	error = values_math_fold(parse, tokens, count, &tokens, &count);
+	if (error != 0)
+		return error;
+
 	/* The CSS-wide keywords apply to every longhand a shorthand stands for. */
 	memset(&value, 0, sizeof(value));
 	wide = values_keyword(values_wide, &tokens[0], &value.kind);
@@ -2144,7 +2164,7 @@ css_parse_font(
 			if (css_ident_equal(&tokens[index - 1U], "oblique")) {
 				first = values_skip_space(tokens, count, index);
 				end = first + values_split_at(tokens + first, count - first, CSS_TOKEN_WHITESPACE, 0);
-				if (first < count && values_oblique_angle(tokens + first, end - first, &keyword) == 0)
+				if (first < count && values_oblique_angle(tokens + first, end - first, &keyword, &value.number) == 0)
 					index = end;
 			}
 			value.kind = CSS_VALUE_KEYWORD;
@@ -2290,6 +2310,251 @@ values_color_text(
 	    (unsigned)(color & 0xffU), rounded);
 }
 
+/* The names of the color spaces, and the words of the hue interpolation methods. */
+static const struct values_keyword values_mix_spaces[] = {
+	{ "srgb", CSS_COLOR_SPACE_SRGB },
+	{ "srgb-linear", CSS_COLOR_SPACE_SRGB_LINEAR },
+	{ "display-p3", CSS_COLOR_SPACE_DISPLAY_P3 },
+	{ "display-p3-linear", CSS_COLOR_SPACE_DISPLAY_P3_LINEAR },
+	{ "a98-rgb", CSS_COLOR_SPACE_A98_RGB },
+	{ "prophoto-rgb", CSS_COLOR_SPACE_PROPHOTO_RGB },
+	{ "rec2020", CSS_COLOR_SPACE_REC2020 },
+	{ "xyz", CSS_COLOR_SPACE_XYZ_D65 },
+	{ "xyz-d65", CSS_COLOR_SPACE_XYZ_D65 },
+	{ "xyz-d50", CSS_COLOR_SPACE_XYZ_D50 },
+	{ "lab", CSS_COLOR_SPACE_LAB },
+	{ "lch", CSS_COLOR_SPACE_LCH },
+	{ "oklab", CSS_COLOR_SPACE_OKLAB },
+	{ "oklch", CSS_COLOR_SPACE_OKLCH },
+	{ "hsl", CSS_COLOR_SPACE_HSL },
+	{ "hwb", CSS_COLOR_SPACE_HWB },
+	{ NULL, 0 }
+};
+#define VALUES_HUE_SHORTER 0
+#define VALUES_HUE_LONGER 1
+#define VALUES_HUE_INCREASING 2
+#define VALUES_HUE_DECREASING 3
+static const struct values_keyword values_mix_hues[] = {
+	{ "shorter", VALUES_HUE_SHORTER },
+	{ "longer", VALUES_HUE_LONGER },
+	{ "increasing", VALUES_HUE_INCREASING },
+	{ "decreasing", VALUES_HUE_DECREASING },
+	{ NULL, 0 }
+};
+
+/*
+ * Reads one color of color-mix(): a color and an optional percentage (from 0 to 100, as a number or a calculation) in
+ * either order.  The percentage is -1 when it is absent.
+ */
+static int
+values_mix_part(
+	const struct css_token *tokens,
+	size_t count,
+	uint32_t *color,
+	double *percent)
+{
+	struct values_fixed fixed;
+	size_t first;
+	size_t length;
+	size_t rest;
+	int error;
+
+	/* The first component: a percentage, or the color. */
+	*percent = -1.0;
+	first = values_skip_space(tokens, count, 0);
+	if (first >= count)
+		return EINVAL;
+	length = values_function_length(tokens + first, count - first);
+	if (tokens[first].type == CSS_TOKEN_PERCENTAGE) {
+		*percent = tokens[first].number;
+	} else if (values_fixed_calc(tokens + first, length, &fixed) == 0 && fixed.type == VALUES_FIXED_PERCENT) {
+		/* A calculation is clamped to the range, where a literal out of it is an error. */
+		*percent = fmin(fmax(fixed.value, 0.0), 100.0);
+	} else {
+		/* The color first, and the percentage, if any, after it. */
+		rest = first + length;
+		error = css_parse_color(tokens + first, rest - first, color);
+		if (error != 0)
+			return error;
+		rest = values_skip_space(tokens, count, rest);
+		if (rest >= count)
+			return *color == CSS_CURRENT_COLOR ? EINVAL : 0;
+		length = values_function_length(tokens + rest, count - rest);
+		if (values_skip_space(tokens, count, rest + length) != count)
+			return EINVAL;
+		if (tokens[rest].type == CSS_TOKEN_PERCENTAGE)
+			*percent = tokens[rest].number;
+		else if (values_fixed_calc(tokens + rest, length, &fixed) == 0 && fixed.type == VALUES_FIXED_PERCENT)
+			*percent = fmin(fmax(fixed.value, 0.0), 100.0);
+		else
+			return EINVAL;
+		if (*percent < 0.0 || *percent > 100.0)
+			return EINVAL;
+		return *color == CSS_CURRENT_COLOR ? EINVAL : 0;
+	}
+
+	/* The percentage first, and the color after it. */
+	if (*percent < 0.0 || *percent > 100.0)
+		return EINVAL;
+	rest = values_skip_space(tokens, count, first + length);
+	if (rest >= count)
+		return EINVAL;
+	error = css_parse_color(tokens + rest, count - rest, color);
+	if (error != 0)
+		return error;
+	return *color == CSS_CURRENT_COLOR ? EINVAL : 0;
+}
+
+/*
+ * Parses color-mix([in <space> [<hue> hue]?,]? <color> <percentage>?, <color> <percentage>?): the two colors mixed in
+ * the space with their alpha premultiplied, the percentages normalized to sum to 100% (a sum below it scales the
+ * alpha).  The space is oklab when it is not named.  A color that is currentcolor is not supported: the mix of it is
+ * known only when the style is computed.
+ */
+static int
+values_color_mix_function(
+	const struct css_token *tokens,
+	size_t count,
+	uint32_t *color)
+{
+	const struct css_token *word;
+	uint32_t colors[2];
+	double channels[2][4];
+	double percents[2];
+	double weights[2];
+	double alpha;
+	double scale;
+	double delta;
+	size_t starts[3];
+	size_t ends[3];
+	size_t parts;
+	size_t index;
+	size_t at;
+	int depth;
+	int space;
+	int hue;
+	int hue_index;
+	int side;
+	int error;
+
+	/* The arguments between the commas outside nested functions: two colors, after a method or not. */
+	parts = 0;
+	depth = 0;
+	starts[0] = 1;
+	for (index = 1; index + 1U < count; index++) {
+		if (tokens[index].type == CSS_TOKEN_FUNCTION || tokens[index].type == CSS_TOKEN_OPEN_PAREN)
+			depth++;
+		else if (tokens[index].type == CSS_TOKEN_CLOSE_PAREN)
+			depth--;
+		else if (tokens[index].type == CSS_TOKEN_COMMA && depth == 0) {
+			if (parts >= 2U)
+				return EINVAL;
+			ends[parts++] = index;
+			starts[parts] = index + 1U;
+		}
+	}
+	ends[parts++] = count - 1U;
+
+	/* The method: in, the space, and for a polar space the hue interpolation method and hue. */
+	space = CSS_COLOR_SPACE_OKLAB;
+	hue = VALUES_HUE_SHORTER;
+	at = values_skip_space(tokens, ends[0], starts[0]);
+	if (parts == 3U) {
+		if (at >= ends[0] || !css_ident_equal(&tokens[at], "in"))
+			return EINVAL;
+		at = values_skip_space(tokens, ends[0], at + 1U);
+		if (at >= ends[0] || !values_keyword(values_mix_spaces, &tokens[at], &space))
+			return EINVAL;
+		at = values_skip_space(tokens, ends[0], at + 1U);
+		if (at < ends[0]) {
+			if (css_color_hue_index(space) < 0)
+				return EINVAL;
+			if (!values_keyword(values_mix_hues, &tokens[at], &hue))
+				return EINVAL;
+			at = values_skip_space(tokens, ends[0], at + 1U);
+			word = at < ends[0] ? &tokens[at] : NULL;
+			if (word == NULL || word->type != CSS_TOKEN_IDENT || !css_ident_equal(word, "hue") ||
+			    values_skip_space(tokens, ends[0], at + 1U) != ends[0])
+				return EINVAL;
+		}
+	} else if (parts != 2U || (at < ends[0] && css_ident_equal(&tokens[at], "in"))) {
+		return EINVAL;
+	}
+
+	/* The two colors with their percentages. */
+	for (side = 0; side < 2; side++) {
+		index = parts - 2U + (size_t)side;
+		error = values_mix_part(tokens + starts[index], ends[index] - starts[index], &colors[side], &percents[side]);
+		if (error != 0)
+			return error;
+	}
+
+	/* The percentages: one absent is the rest of the other, both absent are halves; a sum below 100% scales the alpha. */
+	if (percents[0] < 0.0 && percents[1] < 0.0) {
+		percents[0] = 50.0;
+		percents[1] = 50.0;
+	} else if (percents[0] < 0.0) {
+		percents[0] = 100.0 - percents[1];
+	} else if (percents[1] < 0.0) {
+		percents[1] = 100.0 - percents[0];
+	}
+	scale = (percents[0] + percents[1]) / 100.0;
+	if (scale <= 0.0) {
+		weights[0] = 0.5;
+		weights[1] = 0.5;
+	} else {
+		weights[0] = percents[0] / (scale * 100.0);
+		weights[1] = percents[1] / (scale * 100.0);
+	}
+	if (scale > 1.0)
+		scale = 1.0;
+
+	/* Both colors in the space; a hue missing on one side takes the other's. */
+	hue_index = css_color_hue_index(space);
+	for (side = 0; side < 2; side++) {
+		channels[side][0] = (double)((colors[side] >> 16) & 0xffU) / 255.0;
+		channels[side][1] = (double)((colors[side] >> 8) & 0xffU) / 255.0;
+		channels[side][2] = (double)(colors[side] & 0xffU) / 255.0;
+		channels[side][3] = (double)(colors[side] >> 24) / 255.0;
+		css_color_from_srgb(space, channels[side]);
+	}
+	if (hue_index >= 0) {
+		for (side = 0; side < 2; side++) {
+			if (isnan(channels[side][hue_index]))
+				channels[side][hue_index] = isnan(channels[1 - side][hue_index]) ? 0.0 : channels[1 - side][hue_index];
+		}
+
+		/* The hue interpolation method moves one of the hues by a turn. */
+		delta = channels[1][hue_index] - channels[0][hue_index];
+		if ((hue == VALUES_HUE_SHORTER && delta > 180.0) || (hue == VALUES_HUE_LONGER && delta > 0.0 && delta < 180.0) ||
+		    (hue == VALUES_HUE_DECREASING && delta > 0.0))
+			channels[0][hue_index] += 360.0;
+		else if ((hue == VALUES_HUE_SHORTER && delta < -180.0) || (hue == VALUES_HUE_LONGER && delta > -180.0 && delta <= 0.0) ||
+		    (hue == VALUES_HUE_INCREASING && delta < 0.0))
+			channels[1][hue_index] += 360.0;
+	}
+
+	/* The mix of the premultiplied channels (the hue is not premultiplied), then the alpha divided out and scaled. */
+	alpha = channels[0][3] * weights[0] + channels[1][3] * weights[1];
+	for (index = 0; index < 3; index++) {
+		if ((int)index == hue_index) {
+			channels[0][index] = channels[0][index] * weights[0] + channels[1][index] * weights[1];
+			continue;
+		}
+		channels[0][index] = channels[0][index] * channels[0][3] * weights[0] + channels[1][index] * channels[1][3] * weights[1];
+		if (alpha > 0.0)
+			channels[0][index] /= alpha;
+	}
+	alpha *= scale;
+
+	/* Back to sRGB, clipped to its gamut. */
+	css_color_to_srgb(space, channels[0]);
+	*color = (uint32_t)(fmin(fmax(alpha, 0.0), 1.0) * 255.0 + 0.5) << 24;
+	for (index = 0; index < 3; index++)
+		*color |= (uint32_t)(fmin(fmax(channels[0][index], 0.0), 1.0) * 255.0 + 0.5) << (16 - 8 * index);
+	return 0;
+}
+
 /*
  * Parses light-dark(a, b) into its first color.  Neither the color-scheme
  * property nor the color-scheme meta is supported, so every element's used
@@ -2329,7 +2594,7 @@ values_light_dark_function(
 
 /*
  * Parses a color: a named color, transparent, currentcolor, #rgb, #rgba,
- * #rrggbb, #rrggbbaa, rgb(), rgba(), hsl(), hsla() or light-dark().
+ * #rrggbb, #rrggbbaa, rgb(), rgba(), hsl(), hsla(), light-dark() or color-mix().
  *
  * currentcolor is reported as 0x00000001, a value no real color has with
  * zero alpha, which the cascade replaces with the color property.
@@ -2347,6 +2612,7 @@ css_parse_color(
 	int same;
 	int hsl;
 	int scheme;
+	int mix;
 
 	/* Skips leading whitespace. */
 	while (count > 0 && tokens[0].type == CSS_TOKEN_WHITESPACE) {
@@ -2398,7 +2664,8 @@ css_parse_color(
 			same = css_ident_equal(token, "rgba");
 		hsl = css_ident_equal(token, "hsl") || css_ident_equal(token, "hsla");
 		scheme = css_ident_equal(token, "light-dark");
-		if (!same && !hsl && !scheme)
+		mix = css_ident_equal(token, "color-mix");
+		if (!same && !hsl && !scheme && !mix)
 			return EINVAL;
 		if (count < 2U || tokens[count - 1U].type != CSS_TOKEN_CLOSE_PAREN)
 			return EINVAL;
@@ -2407,6 +2674,8 @@ css_parse_color(
 			return EINVAL;
 		if (scheme)
 			return values_light_dark_function(tokens, count, color);
+		if (mix)
+			return values_color_mix_function(tokens, count, color);
 		if (hsl)
 			return values_hsl_function(tokens + 1, count - 1U, color);
 		return values_rgb_function(tokens + 1, count - 1U, color);
@@ -2770,7 +3039,7 @@ css_shadow_canonical(
 			} else if (token->type == CSS_TOKEN_FUNCTION) {
 				used = values_function_length(token, count - index);
 				if (used == 0 || css_ident_equal(token, "var") || css_ident_equal(token, "env") ||
-				    css_ident_equal(token, "attr"))
+				    css_ident_equal(token, "attr") || css_ident_equal(token, "if"))
 					known = 0;
 				is_length = css_ident_equal(token, "calc") || css_ident_equal(token, "min") ||
 				    css_ident_equal(token, "max") || css_ident_equal(token, "clamp");
@@ -3483,7 +3752,7 @@ css_shape_canonical(
 	for (index = 0; index < count; index++) {
 		if (tokens[index].type == CSS_TOKEN_FUNCTION &&
 		    (css_ident_equal(&tokens[index], "var") || css_ident_equal(&tokens[index], "env") ||
-		    css_ident_equal(&tokens[index], "attr")))
+		    css_ident_equal(&tokens[index], "attr") || css_ident_equal(&tokens[index], "if")))
 			goto done;
 	}
 
@@ -3661,7 +3930,8 @@ css_number_serialize(
 	for (index = 0; index < count; index++) {
 		token = &tokens[index];
 		if (token->type == CSS_TOKEN_FUNCTION &&
-		    (css_ident_equal(token, "var") || css_ident_equal(token, "env") || css_ident_equal(token, "attr")))
+		    (css_ident_equal(token, "var") || css_ident_equal(token, "env") || css_ident_equal(token, "attr") ||
+		    css_ident_equal(token, "if")))
 			goto cleanup;
 	}
 
@@ -3979,7 +4249,8 @@ css_case_serialize(
 	for (index = 0; index < count; index++) {
 		token = &tokens[index];
 		if (token->type == CSS_TOKEN_FUNCTION &&
-		    (css_ident_equal(token, "var") || css_ident_equal(token, "env") || css_ident_equal(token, "attr")))
+		    (css_ident_equal(token, "var") || css_ident_equal(token, "env") || css_ident_equal(token, "attr") ||
+		    css_ident_equal(token, "if")))
 			goto cleanup;
 	}
 
@@ -4093,6 +4364,203 @@ css_case_serialize(
 		}
 	}
 	if (memcmp(text, units, length * sizeof(uint16_t)) != 0)
+		*handled = 1;
+	else
+		out->length = first;
+
+cleanup:
+	/* No tokenizer source slice survives its arena. */
+	wb_arena_release(&arena);
+	return status;
+}
+
+/* Appends text as a quoted CSS string: the quote and the backslash escaped, a control as its code point. */
+static int
+values_quoted_append(
+	struct wb_units *out,
+	const uint16_t *text,
+	size_t length)
+{
+	char escape[16];
+	uint16_t unit;
+	size_t index;
+	int error;
+
+	error = filter_append(out, "\"", 1);
+	for (index = 0; index < length && error == 0; index++) {
+		unit = text[index];
+		if (unit == 0) {
+			unit = 0xfffdU;
+			error = wb_units_append(out, &unit, 1U);
+		} else if ((unit >= 0x01U && unit <= 0x1fU) || unit == 0x7fU) {
+			snprintf(escape, sizeof(escape), "\\%x ", (unsigned)unit);
+			error = filter_append(out, escape, strlen(escape));
+		} else {
+			if (unit == '"' || unit == '\\')
+				error = filter_append(out, "\\", 1);
+			if (error == 0)
+				error = wb_units_append(out, &unit, 1U);
+		}
+	}
+	if (error == 0)
+		error = filter_append(out, "\"", 1);
+	return error;
+}
+
+/*
+ * Writes a declared value with its colors and addresses as other browsers
+ * serialize them: a hex color, rgb(), rgba(), hsl() and hsla() as rgb(r, g, b)
+ * or rgba(r, g, b, a) (inside light-dark() too), and an address (url(a.png), url('a.png'), and a bare
+ * string an image-set() offers) as url("a.png").  A named color is kept, and so
+ * is a value that substitutes var(), env() or attr(), which is not parsed until
+ * it is used.  *handled is 1 only when the text changed.
+ */
+int
+css_color_url_serialize(
+	const uint16_t *units,
+	size_t length,
+	struct wb_units *out,
+	int *handled)
+{
+	enum { VALUES_URL_DEPTH = 16 };
+	const struct css_token *token;
+	struct css_token *tokens;
+	struct wb_arena arena;
+	char color_text[48];
+	uint32_t color;
+	size_t count;
+	size_t index;
+	size_t used;
+	size_t inner;
+	size_t first;
+	size_t copied;
+	size_t start;
+	size_t end;
+	size_t depth;
+	int images[VALUES_URL_DEPTH];
+	int option;
+	int status;
+
+	*handled = 0;
+	wb_arena_init(&arena, 0);
+	status = css_tokenize(&arena, units, length, &tokens, &count);
+	if (status != 0)
+		goto cleanup;
+
+	/* A substitution keeps the whole value as written. */
+	for (index = 0; index < count; index++) {
+		token = &tokens[index];
+		if (token->type == CSS_TOKEN_FUNCTION &&
+		    (css_ident_equal(token, "var") || css_ident_equal(token, "env") || css_ident_equal(token, "attr")))
+			goto cleanup;
+	}
+
+	/* The source between the pieces written anew is copied as it is. */
+	first = out->length;
+	copied = 0;
+	depth = 0;
+	option = 0;
+	for (index = 0; index < count && status == 0; index++) {
+		token = &tokens[index];
+		if (token->source_start < copied || token->source_end > length || token->source_end < token->source_start)
+			continue;
+		start = token->source_start;
+		end = 0;
+		color_text[0] = '\0';
+		used = 1;
+		switch (token->type) {
+		case CSS_TOKEN_HASH:
+			if (values_hex_color(token->text, token->length, &color) == 0) {
+				values_color_text(color, color_text, sizeof(color_text));
+				end = token->source_end;
+			}
+			break;
+		case CSS_TOKEN_URL:
+			end = token->source_end;
+			break;
+		case CSS_TOKEN_STRING:
+			/* A string that starts one of an image-set()'s options is its address. */
+			if (option && depth != 0 && depth <= VALUES_URL_DEPTH && images[depth - 1U])
+				end = token->source_end;
+			break;
+		case CSS_TOKEN_FUNCTION:
+			used = values_function_length(tokens + index, count - index);
+			/* light-dark() stays a function; the colors inside it are written. */
+			if (used >= 2U && !css_ident_equal(token, "light-dark") &&
+			    tokens[index + used - 1U].type == CSS_TOKEN_CLOSE_PAREN &&
+			    css_parse_color(tokens + index, used, &color) == 0) {
+				values_color_text(color, color_text, sizeof(color_text));
+				end = tokens[index + used - 1U].source_end;
+				break;
+			}
+			if (css_ident_equal(token, "url")) {
+				/* url("a.png"): the string alone, between optional whitespace. */
+				inner = index + 1U;
+				while (inner < index + used && tokens[inner].type == CSS_TOKEN_WHITESPACE)
+					inner++;
+				if (inner < index + used && tokens[inner].type == CSS_TOKEN_STRING) {
+					token = &tokens[inner];
+					inner++;
+					while (inner < index + used && tokens[inner].type == CSS_TOKEN_WHITESPACE)
+						inner++;
+					if (inner + 1U == index + used && tokens[inner].type == CSS_TOKEN_CLOSE_PAREN) {
+						end = tokens[inner].source_end;
+						break;
+					}
+				}
+				token = &tokens[index];
+			}
+			used = 1;
+			break;
+		default:
+			break;
+		}
+
+		/* The nesting, and whether the next argument starts an option. */
+		if (end == 0) {
+			if (token->type == CSS_TOKEN_FUNCTION || token->type == CSS_TOKEN_OPEN_PAREN ||
+			    token->type == CSS_TOKEN_OPEN_SQUARE || token->type == CSS_TOKEN_OPEN_CURLY) {
+				if (depth < VALUES_URL_DEPTH)
+					images[depth] = token->type == CSS_TOKEN_FUNCTION &&
+					    (css_ident_equal(token, "image-set") || css_ident_equal(token, "-webkit-image-set"));
+				depth++;
+				option = 1;
+			} else if (token->type == CSS_TOKEN_CLOSE_PAREN || token->type == CSS_TOKEN_CLOSE_SQUARE ||
+			    token->type == CSS_TOKEN_CLOSE_CURLY) {
+				if (depth != 0)
+					depth--;
+				option = 0;
+			} else if (token->type == CSS_TOKEN_COMMA) {
+				option = 1;
+			} else if (token->type != CSS_TOKEN_WHITESPACE) {
+				option = 0;
+			}
+			continue;
+		}
+		option = 0;
+
+		/* The source before the piece, then the piece in its new form. */
+		status = wb_units_append(out, units + copied, start - copied);
+		if (status != 0)
+			break;
+		if (color_text[0] != '\0') {
+			status = filter_append(out, color_text, strlen(color_text));
+		} else {
+			status = filter_append(out, "url(", 4);
+			if (status == 0)
+				status = values_quoted_append(out, token->text, token->length);
+			if (status == 0)
+				status = filter_append(out, ")", 1);
+		}
+		copied = end;
+		index += used - 1U;
+	}
+	if (status == 0 && out->length != first)
+		status = wb_units_append(out, units + copied, length - copied);
+	if (status != 0)
+		goto cleanup;
+	if (out->length != first && (out->length - first != length ||
+	    memcmp(out->data + first, units, length * sizeof(uint16_t)) != 0))
 		*handled = 1;
 	else
 		out->length = first;
@@ -4748,6 +5216,20 @@ values_single(
 		}
 
 		/* A remaining thickness component must be a supported length; painting keeps it to a pixel at least. */
+		return values_length(&tokens[0], 0, value);
+	}
+
+	/* The underline's offset: auto, or one length or percentage, a negative one or a calculation too. */
+	if (property == CSS_PROP_TEXT_UNDERLINE_OFFSET) {
+		if (tokens[0].type == CSS_TOKEN_FUNCTION && values_function_length(tokens, count) == count)
+			return values_calc(parse, property, tokens, count, value);
+		if (count != 1U)
+			return EINVAL;
+		if (css_ident_equal(&tokens[0], "auto")) {
+			value->kind = CSS_VALUE_KEYWORD;
+			value->keyword = 0;
+			return 0;
+		}
 		return values_length(&tokens[0], 0, value);
 	}
 
@@ -5465,7 +5947,7 @@ values_single(
 	/* font-style also takes oblique with an angle after it. */
 	if (property == CSS_PROP_FONT_STYLE && count > 1U && css_ident_equal(&tokens[0], "oblique")) {
 		first = values_skip_space(tokens, count, 1U);
-		error = values_oblique_angle(tokens + first, count - first, &keyword);
+		error = values_oblique_angle(tokens + first, count - first, &keyword, &value->number);
 		if (error != 0)
 			return error;
 		value->kind = CSS_VALUE_KEYWORD;
@@ -6707,23 +7189,41 @@ values_rgb_function(
 	size_t count,
 	uint32_t *color)
 {
+	struct values_fixed fixed;
 	double channels[4];
 	size_t index;
+	size_t used;
 	int made;
+	int type;
 	double value;
 
 	/* Reads up to four numeric arguments, separated by commas, spaces or a slash. */
 	made = 0;
 	channels[3] = 1.0;
 	for (index = 0; index < count && tokens[index].type != CSS_TOKEN_CLOSE_PAREN; index++) {
-		if (tokens[index].type == CSS_TOKEN_NUMBER || tokens[index].type == CSS_TOKEN_PERCENTAGE) {
+		/* A math function stands for the number or the percentage it makes. */
+		type = tokens[index].type;
+		value = tokens[index].number;
+		if (values_math_function(&tokens[index])) {
+			used = values_function_length(tokens + index, count - index);
+			if (values_fixed_calc(tokens + index, used, &fixed) != 0)
+				return EINVAL;
+			if (fixed.type == VALUES_FIXED_NUMBER)
+				type = CSS_TOKEN_NUMBER;
+			else if (fixed.type == VALUES_FIXED_PERCENT)
+				type = CSS_TOKEN_PERCENTAGE;
+			else
+				return EINVAL;
+			value = fixed.value;
+			index += used - 1U;
+		}
+		if (type == CSS_TOKEN_NUMBER || type == CSS_TOKEN_PERCENTAGE) {
 			if (made >= 4)
 				return EINVAL;
-			value = tokens[index].number;
-			if (tokens[index].type == CSS_TOKEN_PERCENTAGE && made == 3) {
+			if (type == CSS_TOKEN_PERCENTAGE && made == 3) {
 				/* An alpha percentage is a fraction of one. */
 				value = value / 100.0;
-			} else if (tokens[index].type == CSS_TOKEN_PERCENTAGE) {
+			} else if (type == CSS_TOKEN_PERCENTAGE) {
 				/* A channel percentage is a fraction of 255. */
 				value = value * 255.0 / 100.0;
 			}
@@ -6775,7 +7275,10 @@ values_hsl_function(
 	size_t count,
 	uint32_t *color)
 {
-	const struct css_token *parts[4];
+	static const uint16_t deg[] = { 'd', 'e', 'g' };
+	struct values_fixed fixed;
+	struct css_token parts[4];
+	size_t used;
 	double hue;
 	double saturation;
 	double lightness;
@@ -6811,11 +7314,37 @@ values_hsl_function(
 			awaiting = 1;
 			continue;
 		}
-		if (made >= 4 || (tokens[index].type != CSS_TOKEN_NUMBER &&
-		    tokens[index].type != CSS_TOKEN_PERCENTAGE &&
-		    tokens[index].type != CSS_TOKEN_DIMENSION))
+		if (made >= 4)
 			return EINVAL;
-		parts[made++] = &tokens[index];
+
+		/* A math function stands for the number, the percentage or the angle (in degrees) it makes. */
+		if (values_math_function(&tokens[index])) {
+			used = values_function_length(tokens + index, count - index);
+			if (values_fixed_calc(tokens + index, used, &fixed) != 0)
+				return EINVAL;
+			memset(&parts[made], 0, sizeof(parts[made]));
+			parts[made].number = fixed.value;
+			if (fixed.type == VALUES_FIXED_NUMBER) {
+				parts[made].type = CSS_TOKEN_NUMBER;
+			} else if (fixed.type == VALUES_FIXED_PERCENT) {
+				parts[made].type = CSS_TOKEN_PERCENTAGE;
+			} else if (fixed.type == VALUES_FIXED_ANGLE) {
+				parts[made].type = CSS_TOKEN_DIMENSION;
+				parts[made].text = deg;
+				parts[made].length = 3;
+			} else {
+				return EINVAL;
+			}
+			made++;
+			index += used - 1U;
+			awaiting = 0;
+			continue;
+		}
+		if (tokens[index].type != CSS_TOKEN_NUMBER &&
+		    tokens[index].type != CSS_TOKEN_PERCENTAGE &&
+		    tokens[index].type != CSS_TOKEN_DIMENSION)
+			return EINVAL;
+		parts[made++] = tokens[index];
 		awaiting = 0;
 	}
 	if (made < 3 || awaiting || (commas != 0 && (slashes != 0 || commas != made - 1)) ||
@@ -6823,33 +7352,33 @@ values_hsl_function(
 		return EINVAL;
 
 	/* Hue accepts degrees or the three other CSS angle units. */
-	if (parts[0]->type == CSS_TOKEN_NUMBER)
-		hue = parts[0]->number;
-	else if (parts[0]->type == CSS_TOKEN_DIMENSION) {
-		hue = parts[0]->number;
-		if (css_units_equal_ascii(parts[0]->text, parts[0]->length, "turn"))
+	if (parts[0].type == CSS_TOKEN_NUMBER)
+		hue = parts[0].number;
+	else if (parts[0].type == CSS_TOKEN_DIMENSION) {
+		hue = parts[0].number;
+		if (css_units_equal_ascii(parts[0].text, parts[0].length, "turn"))
 			hue *= 360.0;
-		else if (css_units_equal_ascii(parts[0]->text, parts[0]->length, "grad"))
+		else if (css_units_equal_ascii(parts[0].text, parts[0].length, "grad"))
 			hue *= 0.9;
-		else if (css_units_equal_ascii(parts[0]->text, parts[0]->length, "rad"))
+		else if (css_units_equal_ascii(parts[0].text, parts[0].length, "rad"))
 			hue *= 180.0 / 3.14159265358979323846;
-		else if (!css_units_equal_ascii(parts[0]->text, parts[0]->length, "deg"))
+		else if (!css_units_equal_ascii(parts[0].text, parts[0].length, "deg"))
 			return EINVAL;
 	} else
 		return EINVAL;
-	if ((parts[1]->type != CSS_TOKEN_PERCENTAGE &&
-	    (commas != 0 || parts[1]->type != CSS_TOKEN_NUMBER)) ||
-	    (parts[2]->type != CSS_TOKEN_PERCENTAGE &&
-	    (commas != 0 || parts[2]->type != CSS_TOKEN_NUMBER)))
+	if ((parts[1].type != CSS_TOKEN_PERCENTAGE &&
+	    (commas != 0 || parts[1].type != CSS_TOKEN_NUMBER)) ||
+	    (parts[2].type != CSS_TOKEN_PERCENTAGE &&
+	    (commas != 0 || parts[2].type != CSS_TOKEN_NUMBER)))
 		return EINVAL;
-	saturation = parts[1]->number / 100.0;
-	lightness = parts[2]->number / 100.0;
+	saturation = parts[1].number / 100.0;
+	lightness = parts[2].number / 100.0;
 	alpha = 1.0;
 	if (made == 4) {
-		if (parts[3]->type != CSS_TOKEN_NUMBER && parts[3]->type != CSS_TOKEN_PERCENTAGE)
+		if (parts[3].type != CSS_TOKEN_NUMBER && parts[3].type != CSS_TOKEN_PERCENTAGE)
 			return EINVAL;
-		alpha = parts[3]->number;
-		if (parts[3]->type == CSS_TOKEN_PERCENTAGE)
+		alpha = parts[3].number;
+		if (parts[3].type == CSS_TOKEN_PERCENTAGE)
 			alpha /= 100.0;
 	}
 	if (!isfinite(hue) || !isfinite(saturation) || !isfinite(lightness) || !isfinite(alpha))
@@ -9697,6 +10226,7 @@ values_takes_length(
 	case CSS_PROP_OUTLINE_OFFSET:
 	case CSS_PROP_COLUMN_WIDTH:
 	case CSS_PROP_STROKE_WIDTH:
+	case CSS_PROP_VERTICAL_ALIGN:
 		return 1;
 	default:
 		return 0;
@@ -10463,33 +10993,12 @@ values_fixed_calc(
 	size_t count,
 	struct values_fixed *out)
 {
-	int operation;
-	int same;
 	int error;
 
-	/* The function's name picks what it does. */
+	/* A whole math function. */
 	if (count < 2U || tokens[0].type != CSS_TOKEN_FUNCTION || tokens[count - 1U].type != CSS_TOKEN_CLOSE_PAREN)
 		return EINVAL;
-	operation = -1;
-	same = css_ident_equal(&tokens[0], "calc");
-	if (!same)
-		same = css_ident_equal(&tokens[0], "-webkit-calc");
-	if (same)
-		operation = CSS_CALC_SUM;
-	same = css_ident_equal(&tokens[0], "min");
-	if (same)
-		operation = CSS_CALC_MIN;
-	same = css_ident_equal(&tokens[0], "max");
-	if (same)
-		operation = CSS_CALC_MAX;
-	same = css_ident_equal(&tokens[0], "clamp");
-	if (same)
-		operation = CSS_CALC_CLAMP;
-	if (operation < 0)
-		return EINVAL;
-
-	/* The arguments inside the parentheses. */
-	error = values_fixed_arguments(tokens + 1, count - 2U, operation, out);
+	error = values_fixed_evaluate(tokens, count, out);
 	if (error != 0)
 		return error;
 
@@ -10659,10 +11168,15 @@ values_fixed_product(
 		if (error != 0)
 			return error;
 
-		/* Division is by a number; by zero it gives an infinity of the signs' sign, or NaN for zero by zero. */
+		/*
+		 * Division is by a number, or by a value of the same type, which leaves a number; by zero it gives an
+		 * infinity of the signs' sign, or NaN for zero by zero.
+		 */
 		if (divide) {
-			if (right.type != VALUES_FIXED_NUMBER)
+			if (right.type != VALUES_FIXED_NUMBER && right.type != out->type)
 				return EINVAL;
+			if (right.type != VALUES_FIXED_NUMBER)
+				out->type = VALUES_FIXED_NUMBER;
 			if (right.value != 0.0f)
 				out->value /= right.value;
 			else if (out->value == 0.0f || isnan(out->value))
@@ -10745,11 +11259,15 @@ values_fixed_value(
 			(*index)++;
 			return 0;
 		}
-		error = values_angle(token, &number);
-		if (error != 0)
-			return error;
-		out->type = VALUES_FIXED_ANGLE;
-		out->value = number;
+		if (values_angle(token, &number) == 0) {
+			out->type = VALUES_FIXED_ANGLE;
+			out->value = number;
+			(*index)++;
+			return 0;
+		}
+		if (!values_fixed_length(token, &out->value))
+			return EINVAL;
+		out->type = VALUES_FIXED_LENGTH;
 		(*index)++;
 		return 0;
 	}
@@ -10777,6 +11295,18 @@ values_fixed_value(
 			return 0;
 		}
 
+		/* round(), mod(), sin() and the other math functions. */
+		if (values_math_extended(token)) {
+			used = values_function_length(tokens + *index, count - *index);
+			if (used < 2U || tokens[*index + used - 1U].type != CSS_TOKEN_CLOSE_PAREN)
+				return EINVAL;
+			error = values_fixed_math(tokens + *index, used, out);
+			if (error != 0)
+				return error;
+			*index += used;
+			return 0;
+		}
+
 		/* Only calc() is left. */
 		named = css_ident_equal(token, "calc");
 		if (!named)
@@ -10798,6 +11328,734 @@ values_fixed_value(
 	(*index)++;
 
 	/* Succeeded: the value is read. */
+	return 0;
+}
+
+/*
+ * Evaluates a whole math function or parenthesized sum (from its first token to its closing parenthesis) of
+ * numbers, percentages, angles, times and absolute lengths into one value, keeping a NaN or an infinity.
+ */
+static int
+values_fixed_evaluate(
+	const struct css_token *tokens,
+	size_t count,
+	struct values_fixed *out)
+{
+	size_t index;
+	int error;
+
+	/* One sum that takes every token. */
+	index = 0;
+	error = values_fixed_sum(tokens, count, &index, out);
+	if (error != 0)
+		return error;
+	index = values_skip_space(tokens, count, index);
+	if (index != count)
+		return EINVAL;
+	return 0;
+}
+
+/* Reads a length in an absolute unit into pixels, and tells whether it is one. */
+static int
+values_fixed_length(
+	const struct css_token *token,
+	double *pixels)
+{
+	int unit;
+
+	if (!values_unit(token, &unit))
+		return 0;
+	switch (unit) {
+	case CSS_DUNIT_PX:
+		*pixels = token->number;
+		return 1;
+	case CSS_DUNIT_PT:
+		*pixels = token->number * 96.0 / 72.0;
+		return 1;
+	case CSS_DUNIT_PC:
+		*pixels = token->number * 16.0;
+		return 1;
+	case CSS_DUNIT_IN:
+		*pixels = token->number * 96.0;
+		return 1;
+	case CSS_DUNIT_CM:
+		*pixels = token->number * 96.0 / 2.54;
+		return 1;
+	case CSS_DUNIT_MM:
+		*pixels = token->number * 96.0 / 25.4;
+		return 1;
+	case CSS_DUNIT_Q:
+		*pixels = token->number * 96.0 / 101.6;
+		return 1;
+	default:
+		return 0;
+	}
+}
+
+/* The math functions other than calc(), min(), max() and clamp(). */
+static const char *const values_math_names[] = {
+	"round", "mod", "rem", "abs", "sign", "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "pow", "sqrt",
+	"hypot", "log", "exp", NULL
+};
+
+/* Tells whether a token is the name of round(), mod(), sin() or another math function past calc()'s four. */
+static int
+values_math_extended(
+	const struct css_token *token)
+{
+	size_t index;
+
+	if (token->type != CSS_TOKEN_FUNCTION)
+		return 0;
+	for (index = 0; values_math_names[index] != NULL; index++) {
+		if (css_ident_equal(token, values_math_names[index]))
+			return 1;
+	}
+	return 0;
+}
+
+/* Tells whether a token is the name of any math function. */
+static int
+values_math_function(
+	const struct css_token *token)
+{
+	if (token->type != CSS_TOKEN_FUNCTION)
+		return 0;
+	return values_math_extended(token) || css_ident_equal(token, "calc") || css_ident_equal(token, "-webkit-calc") ||
+	    css_ident_equal(token, "min") || css_ident_equal(token, "max") || css_ident_equal(token, "clamp");
+}
+
+/* The rounding strategies of round(). */
+#define VALUES_ROUND_NEAREST 0
+#define VALUES_ROUND_UP 1
+#define VALUES_ROUND_DOWN 2
+#define VALUES_ROUND_TO_ZERO 3
+
+/* The value of pi, for the trigonometric functions. */
+#define VALUES_PI 3.14159265358979323846
+
+/* The zero of a value's sign. */
+static double
+values_signed_zero(
+	double value)
+{
+	if (signbit(value) != 0)
+		return -0.0;
+	return 0.0;
+}
+
+/* Rounds a value to a multiple of a step as round() does, with its rules for zero, infinities and NaN. */
+static double
+values_fixed_round(
+	int strategy,
+	double value,
+	double step)
+{
+	double lower;
+	double upper;
+
+	if (step == 0.0 || isnan(value) || isnan(step) || (isinf(value) && isinf(step)))
+		return NAN;
+	if (isinf(value))
+		return value;
+
+	/* An infinite step: the multiples are zero and the infinity of the direction. */
+	if (isinf(step)) {
+		if (strategy == VALUES_ROUND_UP && value > 0.0)
+			return INFINITY;
+		if (strategy == VALUES_ROUND_DOWN && value < 0.0)
+			return -INFINITY;
+		return values_signed_zero(value);
+	}
+	step = fabs(step);
+	lower = floor(value / step) * step;
+	upper = ceil(value / step) * step;
+	if (lower == upper)
+		return lower;
+	if (strategy == VALUES_ROUND_UP)
+		return upper;
+	if (strategy == VALUES_ROUND_DOWN)
+		return lower;
+	if (strategy == VALUES_ROUND_TO_ZERO) {
+		if (fabs(lower) < fabs(upper))
+			return lower;
+		return upper;
+	}
+	if (value - lower < upper - value)
+		return lower;
+	return upper;
+}
+
+/*
+ * Reads what round() may name first (its strategy and a comma) and the arguments of a math function, separated by
+ * commas, from after its name to its closing parenthesis.  Returns the number of arguments in made.
+ */
+static int
+values_fixed_math_arguments(
+	const struct css_token *tokens,
+	size_t count,
+	int *strategy,
+	struct values_fixed *argument,
+	size_t *made)
+{
+	size_t index;
+	size_t end;
+
+	/* round() may name its strategy first. */
+	end = count - 1U;
+	index = values_skip_space(tokens, end, 1);
+	*strategy = -1;
+	if (css_ident_equal(&tokens[0], "round") && index < end && tokens[index].type == CSS_TOKEN_IDENT) {
+		if (css_ident_equal(&tokens[index], "nearest"))
+			*strategy = VALUES_ROUND_NEAREST;
+		else if (css_ident_equal(&tokens[index], "up"))
+			*strategy = VALUES_ROUND_UP;
+		else if (css_ident_equal(&tokens[index], "down"))
+			*strategy = VALUES_ROUND_DOWN;
+		else if (css_ident_equal(&tokens[index], "to-zero"))
+			*strategy = VALUES_ROUND_TO_ZERO;
+		if (*strategy >= 0) {
+			index = values_skip_space(tokens, end, index + 1U);
+			if (index >= end || tokens[index].type != CSS_TOKEN_COMMA)
+				return EINVAL;
+			index++;
+		}
+	}
+	if (*strategy < 0)
+		*strategy = VALUES_ROUND_NEAREST;
+
+	/* The arguments, separated by commas. */
+	*made = 0;
+	for (;;) {
+		if (*made >= CSS_CALC_ARGUMENTS)
+			return EINVAL;
+		if (values_fixed_sum(tokens, end, &index, &argument[*made]) != 0)
+			return EINVAL;
+		(*made)++;
+		index = values_skip_space(tokens, end, index);
+		if (index >= end)
+			break;
+		if (tokens[index].type != CSS_TOKEN_COMMA)
+			return EINVAL;
+		index++;
+	}
+	return 0;
+}
+
+/* Evaluates mod() and rem(): two values of one type. */
+static int
+values_fixed_modulo(
+	const struct css_token *name,
+	const struct values_fixed *argument,
+	size_t made,
+	struct values_fixed *out)
+{
+	double first;
+	double second;
+	int modulo;
+
+	if (made != 2U || argument[1].type != argument[0].type)
+		return EINVAL;
+	first = argument[0].value;
+	second = argument[1].value;
+	modulo = css_ident_equal(name, "mod");
+	out->type = argument[0].type;
+	if (second == 0.0 || isinf(first) || isnan(first) || isnan(second)) {
+		out->value = NAN;
+	} else if (isinf(second)) {
+		/* An infinite divisor leaves the dividend, except that mod() needs the signs to agree. */
+		out->value = first;
+		if (modulo && (signbit(first) != 0) != (signbit(second) != 0))
+			out->value = NAN;
+	} else {
+		out->value = fmod(first, second);
+		if (modulo && out->value != 0.0 && (out->value < 0.0) != (second < 0.0))
+			out->value += second;
+	}
+	return 0;
+}
+
+/* Evaluates abs(), sign() and hypot(): abs() and hypot() keep the type, sign() makes a number. */
+static int
+values_fixed_magnitude(
+	const struct css_token *name,
+	const struct values_fixed *argument,
+	size_t made,
+	struct values_fixed *out)
+{
+	size_t each;
+	double first;
+
+	first = argument[0].value;
+	out->type = argument[0].type;
+	if (css_ident_equal(name, "hypot")) {
+		/* Values of one type. */
+		out->value = 0.0;
+		for (each = 0; each < made; each++) {
+			if (argument[each].type != argument[0].type)
+				return EINVAL;
+			out->value = hypot(out->value, argument[each].value);
+		}
+		return 0;
+	}
+	if (made != 1U)
+		return EINVAL;
+	if (css_ident_equal(name, "abs")) {
+		out->value = fabs(first);
+		return 0;
+	}
+
+	/* sign() is one, minus one, or the zero or NaN it was given. */
+	out->type = VALUES_FIXED_NUMBER;
+	if (first > 0.0)
+		out->value = 1.0;
+	else if (first < 0.0)
+		out->value = -1.0;
+	else
+		out->value = first;
+	return 0;
+}
+
+/* Evaluates sin(), cos(), tan(), asin(), acos(), atan() and atan2(). */
+static int
+values_fixed_trigonometric(
+	const struct css_token *name,
+	const struct values_fixed *argument,
+	size_t made,
+	struct values_fixed *out)
+{
+	double first;
+
+	first = argument[0].value;
+
+	/* atan2(): two values of one type make an angle. */
+	if (css_ident_equal(name, "atan2")) {
+		if (made != 2U || argument[1].type != argument[0].type)
+			return EINVAL;
+		out->type = VALUES_FIXED_ANGLE;
+		out->value = atan2(first, argument[1].value) * 180.0 / VALUES_PI;
+		return 0;
+	}
+	if (made != 1U)
+		return EINVAL;
+
+	/* sin(), cos() and tan() of a number of radians or an angle make a number. */
+	if (css_ident_equal(name, "sin") || css_ident_equal(name, "cos") || css_ident_equal(name, "tan")) {
+		if (argument[0].type != VALUES_FIXED_NUMBER && argument[0].type != VALUES_FIXED_ANGLE)
+			return EINVAL;
+		if (argument[0].type == VALUES_FIXED_ANGLE)
+			first = first * VALUES_PI / 180.0;
+		out->type = VALUES_FIXED_NUMBER;
+		if (css_ident_equal(name, "sin"))
+			out->value = sin(first);
+		else if (css_ident_equal(name, "cos"))
+			out->value = cos(first);
+		else
+			out->value = tan(first);
+		return 0;
+	}
+
+	/* asin(), acos() and atan() of a number make an angle. */
+	if (argument[0].type != VALUES_FIXED_NUMBER)
+		return EINVAL;
+	out->type = VALUES_FIXED_ANGLE;
+	if (css_ident_equal(name, "asin"))
+		out->value = asin(first) * 180.0 / VALUES_PI;
+	else if (css_ident_equal(name, "acos"))
+		out->value = acos(first) * 180.0 / VALUES_PI;
+	else
+		out->value = atan(first) * 180.0 / VALUES_PI;
+	return 0;
+}
+
+/* Evaluates pow(), sqrt(), log() and exp(): numbers alone. */
+static int
+values_fixed_exponential(
+	const struct css_token *name,
+	const struct values_fixed *argument,
+	size_t made,
+	struct values_fixed *out)
+{
+	size_t each;
+	double first;
+
+	for (each = 0; each < made; each++) {
+		if (argument[each].type != VALUES_FIXED_NUMBER)
+			return EINVAL;
+	}
+	first = argument[0].value;
+	out->type = VALUES_FIXED_NUMBER;
+	if (css_ident_equal(name, "pow")) {
+		if (made != 2U)
+			return EINVAL;
+		out->value = pow(first, argument[1].value);
+		return 0;
+	}
+	if (css_ident_equal(name, "log")) {
+		if (made > 2U)
+			return EINVAL;
+		if (made == 2U)
+			out->value = log(first) / log(argument[1].value);
+		else
+			out->value = log(first);
+		return 0;
+	}
+	if (made != 1U)
+		return EINVAL;
+	if (css_ident_equal(name, "sqrt"))
+		out->value = sqrt(first);
+	else
+		out->value = exp(first);
+	return 0;
+}
+
+/*
+ * Evaluates round(), mod(), rem(), abs(), sign(), the trigonometric functions, pow(), sqrt(), hypot(), log() or
+ * exp() (from its name to its closing parenthesis).
+ */
+static int
+values_fixed_math(
+	const struct css_token *tokens,
+	size_t count,
+	struct values_fixed *out)
+{
+	struct values_fixed argument[CSS_CALC_ARGUMENTS];
+	const struct css_token *name;
+	size_t made;
+	int strategy;
+
+	name = &tokens[0];
+	if (values_fixed_math_arguments(tokens, count, &strategy, argument, &made) != 0)
+		return EINVAL;
+
+	/* round(): a step of the value's type, which a number may leave out (one). */
+	if (css_ident_equal(name, "round")) {
+		out->type = argument[0].type;
+		if (made == 1U && argument[0].type == VALUES_FIXED_NUMBER)
+			out->value = values_fixed_round(strategy, argument[0].value, 1.0);
+		else if (made == 2U && argument[1].type == argument[0].type)
+			out->value = values_fixed_round(strategy, argument[0].value, argument[1].value);
+		else
+			return EINVAL;
+		return 0;
+	}
+	if (css_ident_equal(name, "mod") || css_ident_equal(name, "rem"))
+		return values_fixed_modulo(name, argument, made, out);
+	if (css_ident_equal(name, "abs") || css_ident_equal(name, "sign") || css_ident_equal(name, "hypot"))
+		return values_fixed_magnitude(name, argument, made, out);
+	if (css_ident_equal(name, "sin") || css_ident_equal(name, "cos") || css_ident_equal(name, "tan") ||
+	    css_ident_equal(name, "asin") || css_ident_equal(name, "acos") || css_ident_equal(name, "atan") ||
+	    css_ident_equal(name, "atan2"))
+		return values_fixed_trigonometric(name, argument, made, out);
+	return values_fixed_exponential(name, argument, made, out);
+}
+
+/*
+ * Tells whether a math function's tokens hold what only the evaluation of its whole calculation reads: round() or
+ * another function past calc()'s four, or a division by something that may have a unit.
+ */
+static int
+values_math_needs(
+	const struct css_token *tokens,
+	size_t count)
+{
+	size_t index;
+	size_t next;
+
+	for (index = 0; index < count; index++) {
+		if (values_math_extended(&tokens[index]))
+			return 1;
+		if (tokens[index].type == CSS_TOKEN_DELIM && tokens[index].delim == '/') {
+			next = values_skip_space(tokens, count, index + 1U);
+			if (next < count && (tokens[next].type == CSS_TOKEN_DIMENSION || tokens[next].type == CSS_TOKEN_PERCENTAGE ||
+			    tokens[next].type == CSS_TOKEN_OPEN_PAREN || tokens[next].type == CSS_TOKEN_FUNCTION))
+				return 1;
+		}
+	}
+	return 0;
+}
+
+/*
+ * Writes the tokens of a value that is not finite: the constant, times one of the unit when it has one.
+ * Returns the new count of tokens written.
+ */
+static size_t
+values_math_put_constant(
+	const struct css_token *base,
+	const struct values_fixed *fixed,
+	struct css_token *out,
+	size_t made)
+{
+	static const uint16_t infinity[] = { 'i', 'n', 'f', 'i', 'n', 'i', 't', 'y' };
+	static const uint16_t negative_infinity[] = { '-', 'i', 'n', 'f', 'i', 'n', 'i', 't', 'y' };
+	static const uint16_t not_number[] = { 'N', 'a', 'N' };
+	static const uint16_t px[] = { 'p', 'x' };
+	static const uint16_t deg[] = { 'd', 'e', 'g' };
+	static const uint16_t seconds[] = { 's' };
+	struct css_token token;
+
+	token = *base;
+	token.type = CSS_TOKEN_IDENT;
+	if (isnan(fixed->value)) {
+		token.text = not_number;
+		token.length = 3;
+	} else if (fixed->value > 0.0) {
+		token.text = infinity;
+		token.length = 8;
+	} else {
+		token.text = negative_infinity;
+		token.length = 9;
+	}
+	out[made++] = token;
+	if (fixed->type == VALUES_FIXED_NUMBER)
+		return made;
+
+	/* Times one of the unit. */
+	token = *base;
+	token.type = CSS_TOKEN_DELIM;
+	token.delim = '*';
+	out[made++] = token;
+	token = *base;
+	token.number = 1.0;
+	token.integer = 1;
+	if (fixed->type == VALUES_FIXED_PERCENT) {
+		token.type = CSS_TOKEN_PERCENTAGE;
+	} else if (fixed->type == VALUES_FIXED_LENGTH) {
+		token.type = CSS_TOKEN_DIMENSION;
+		token.text = px;
+		token.length = 2;
+	} else if (fixed->type == VALUES_FIXED_ANGLE) {
+		token.type = CSS_TOKEN_DIMENSION;
+		token.text = deg;
+		token.length = 3;
+	} else {
+		token.type = CSS_TOKEN_DIMENSION;
+		token.text = seconds;
+		token.length = 1;
+	}
+	out[made++] = token;
+	return made;
+}
+
+/*
+ * Writes the tokens a calculated value stands for in place of a math function: calc() of it at the top, the value
+ * alone inside another calculation (in parentheses when it is not finite, as a constant times one of its unit).
+ * Returns the new count of tokens written.
+ */
+static size_t
+values_math_put(
+	const struct css_token *span,
+	size_t used,
+	const struct values_fixed *fixed,
+	int nested,
+	struct css_token *out,
+	size_t made)
+{
+	static const uint16_t calc_name[] = { 'c', 'a', 'l', 'c' };
+	static const uint16_t px[] = { 'p', 'x' };
+	static const uint16_t deg[] = { 'd', 'e', 'g' };
+	static const uint16_t seconds[] = { 's' };
+	struct css_token base;
+	struct css_token token;
+	int finite;
+	int wrap;
+
+	/* The tokens stand where the function was written. */
+	memset(&base, 0, sizeof(base));
+	base.source_start = span[0].source_start;
+	base.source_end = span[used - 1U].source_end;
+	finite = isfinite(fixed->value);
+	wrap = !nested || !finite;
+	if (wrap) {
+		token = base;
+		if (nested) {
+			token.type = CSS_TOKEN_OPEN_PAREN;
+		} else {
+			token.type = CSS_TOKEN_FUNCTION;
+			token.text = calc_name;
+			token.length = 4;
+		}
+		out[made++] = token;
+	}
+
+	if (finite) {
+		/* A finite value is one number, percentage or dimension. */
+		token = base;
+		token.number = fixed->value;
+		token.integer = token.number == floor(token.number);
+		if (fixed->type == VALUES_FIXED_NUMBER) {
+			token.type = CSS_TOKEN_NUMBER;
+		} else if (fixed->type == VALUES_FIXED_PERCENT) {
+			token.type = CSS_TOKEN_PERCENTAGE;
+		} else if (fixed->type == VALUES_FIXED_LENGTH) {
+			token.type = CSS_TOKEN_DIMENSION;
+			token.text = px;
+			token.length = 2;
+		} else if (fixed->type == VALUES_FIXED_ANGLE) {
+			token.type = CSS_TOKEN_DIMENSION;
+			token.text = deg;
+			token.length = 3;
+		} else {
+			token.type = CSS_TOKEN_DIMENSION;
+			token.text = seconds;
+			token.length = 1;
+		}
+		out[made++] = token;
+	} else {
+		made = values_math_put_constant(&base, fixed, out, made);
+	}
+	if (wrap) {
+		token = base;
+		token.type = CSS_TOKEN_CLOSE_PAREN;
+		out[made++] = token;
+	}
+	return made;
+}
+
+/*
+ * Copies a math function or a parenthesized sum (from its first token to its closing parenthesis) to the folded
+ * tokens: its value when the whole calculation can be evaluated now, else its tokens with the math functions inside
+ * folded in turn.  Returns the new count of tokens written.
+ */
+static size_t
+values_math_fold_span(
+	const struct css_token *span,
+	size_t used,
+	int nested,
+	struct css_token *out,
+	size_t made)
+{
+	struct values_fixed fixed;
+	size_t index;
+	size_t inner;
+	size_t end;
+
+	/* Nothing to fold. */
+	if (!values_math_needs(span, used)) {
+		memcpy(out + made, span, used * sizeof(*span));
+		return made + used;
+	}
+
+	/* The value of the whole calculation. */
+	if (values_fixed_evaluate(span, used, &fixed) == 0)
+		return values_math_put(span, used, &fixed, nested, out, made);
+
+	/* Else each term of its sums by itself (its separators and spaces kept), or the calculations inside it. */
+	out[made++] = span[0];
+	index = 1;
+	while (index + 1U < used) {
+		/* Spaces and the +, - or comma between terms. */
+		if (span[index].type == CSS_TOKEN_WHITESPACE || span[index].type == CSS_TOKEN_COMMA ||
+		    (span[index].type == CSS_TOKEN_DELIM && (span[index].delim == '+' || span[index].delim == '-'))) {
+			out[made++] = span[index++];
+			continue;
+		}
+
+		/* The term, to the next of them outside parentheses (without the spaces before it). */
+		end = values_math_term_end(span, used - 1U, index);
+		if (values_math_needs(span + index, end - index) && values_fixed_evaluate(span + index, end - index, &fixed) == 0) {
+			made = values_math_put(span + index, end - index, &fixed, 1, out, made);
+			index = end;
+			continue;
+		}
+		while (index < end) {
+			if (values_math_function(&span[index]) || span[index].type == CSS_TOKEN_OPEN_PAREN) {
+				inner = values_function_length(span + index, end - index);
+				if (inner >= 2U && span[index + inner - 1U].type == CSS_TOKEN_CLOSE_PAREN) {
+					made = values_math_fold_span(span + index, inner, 1, out, made);
+					index += inner;
+					continue;
+				}
+			}
+			out[made++] = span[index++];
+		}
+	}
+	out[made++] = span[used - 1U];
+	return made;
+}
+
+/*
+ * Finds the end of the term of a calculation that starts at an index: the index of the next +, - or comma outside
+ * parentheses, less the spaces before it (or the limit).
+ */
+static size_t
+values_math_term_end(
+	const struct css_token *tokens,
+	size_t limit,
+	size_t index)
+{
+	size_t end;
+	int depth;
+
+	depth = 0;
+	for (end = index; end < limit; end++) {
+		if (tokens[end].type == CSS_TOKEN_FUNCTION || tokens[end].type == CSS_TOKEN_OPEN_PAREN)
+			depth++;
+		else if (tokens[end].type == CSS_TOKEN_CLOSE_PAREN)
+			depth--;
+		else if (depth == 0 && (tokens[end].type == CSS_TOKEN_COMMA ||
+		    (tokens[end].type == CSS_TOKEN_DELIM && (tokens[end].delim == '+' || tokens[end].delim == '-'))))
+			break;
+	}
+	while (end > index && tokens[end - 1U].type == CSS_TOKEN_WHITESPACE)
+		end--;
+	return end;
+}
+
+/*
+ * Replaces each math function of a value that round(), a typed division or the like makes the parsers refuse, and
+ * whose arguments are all known now (numbers, percentages, angles, times and absolute lengths), by calc() of its
+ * value; the tokens are made in the parse's arena.  A value with none is left as it is.
+ */
+static int
+values_math_fold(
+	struct css_parse *parse,
+	const struct css_token *tokens,
+	size_t count,
+	const struct css_token **folded,
+	size_t *folded_count)
+{
+	struct css_token *out;
+	size_t index;
+	size_t used;
+	size_t made;
+	int need;
+
+	/* Only a value with such a function is copied. */
+	*folded = tokens;
+	*folded_count = count;
+	need = 0;
+	for (index = 0; index < count && !need; index += used) {
+		used = values_function_length(tokens + index, count - index);
+		if (values_math_function(&tokens[index]))
+			need = values_math_needs(tokens + index, used);
+		else
+			used = 1;
+	}
+	if (!need)
+		return 0;
+
+	/* A folded function takes at most five tokens, and it was at least three. */
+	out = wb_arena_alloc(parse->arena, (count * 2U + 8U) * sizeof(*out));
+	if (out == NULL)
+		return ENOMEM;
+	made = 0;
+	index = 0;
+	while (index < count) {
+		if (values_math_function(&tokens[index])) {
+			used = values_function_length(tokens + index, count - index);
+			if (used >= 2U && tokens[index + used - 1U].type == CSS_TOKEN_CLOSE_PAREN) {
+				made = values_math_fold_span(tokens + index, used, 0, out, made);
+				index += used;
+				continue;
+			}
+		}
+		out[made++] = tokens[index++];
+	}
+
+	/* Succeeded: the folded tokens. */
+	*folded = out;
+	*folded_count = made;
 	return 0;
 }
 
@@ -15653,27 +16911,43 @@ values_angle(
 }
 
 /*
- * Reads the angle after oblique in font-style: an angle from -90deg to 90deg, or a calculation of an angle (held in
- * that range).  The keyword is 1 (slanted), or 0 (normal) for an angle of zero.
+ * Reads the angle after oblique in font-style: an angle from -90deg to 90deg, or a calculation of an angle (which the
+ * cascade holds in that range).  The keyword is CSS_FONT_STYLE_OBLIQUE_ANGLE, with the angle in degrees.
  */
 static int
 values_oblique_angle(
 	const struct css_token *tokens,
 	size_t count,
-	int *keyword)
+	int *keyword,
+	float *degrees)
+{
+	int error;
+
+	/* The angle, which the cascade makes upright when it is zero. */
+	error = values_oblique_degrees(tokens, count, degrees);
+	if (error != 0)
+		return error;
+	*keyword = CSS_FONT_STYLE_OBLIQUE_ANGLE;
+	return 0;
+}
+
+/* Reads the angle after oblique in font-style, as values_oblique_angle does, in degrees. */
+static int
+values_oblique_degrees(
+	const struct css_token *tokens,
+	size_t count,
+	float *degrees)
 {
 	struct values_fixed fixed;
-	float degrees;
 	int error;
 
 	/* One angle token, which must be in range. */
 	if (count == 1U) {
-		error = values_angle(&tokens[0], &degrees);
+		error = values_angle(&tokens[0], degrees);
 		if (error != 0)
 			return error;
-		if (degrees < -90.0f || degrees > 90.0f)
+		if (*degrees < -90.0f || *degrees > 90.0f)
 			return EINVAL;
-		*keyword = degrees != 0.0f;
 		return 0;
 	}
 
@@ -15683,7 +16957,35 @@ values_oblique_angle(
 		return error;
 	if (fixed.type != VALUES_FIXED_ANGLE)
 		return EINVAL;
-	*keyword = fixed.value != 0.0;
+	*degrees = (float)fixed.value;
+	return 0;
+}
+
+/*
+ * Reads the angle that may follow oblique in a font shorthand: after any white space, the tokens up to the next white
+ * space outside brackets, read as font-style reads them.  Returns 0 with used past the angle and the angle in degrees,
+ * or EINVAL when those tokens are not such an angle.
+ */
+int
+css_font_oblique_angle(
+	const struct css_token *tokens,
+	size_t count,
+	size_t *used,
+	float *degrees)
+{
+	size_t first;
+	size_t end;
+	int error;
+
+	/* The run of tokens that would be the angle. */
+	first = values_skip_space(tokens, count, 0);
+	if (first >= count)
+		return EINVAL;
+	end = first + values_split_at(tokens + first, count - first, CSS_TOKEN_WHITESPACE, 0);
+	error = values_oblique_degrees(tokens + first, end - first, degrees);
+	if (error != 0)
+		return error;
+	*used = end;
 	return 0;
 }
 

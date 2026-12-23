@@ -227,6 +227,21 @@ struct page_image {
 	size_t held_length;
 	/* An inline svg's own picture's drawing, when it waits. */
 	struct images_wait base_wait;
+	/*
+	 * Whether a <use> of the page names an element of this SVG document, and the document parsed from its bytes (kept by
+	 * the heap's root at svg_root; NULL: not come, not SVG, or not of the page's origin).
+	 */
+	int svg_resource;
+	struct vm_cell *svg_root;
+	/* Whether the URL the document ended at is of the page's origin: 0 not looked at yet, 1 it is (a use draws its elements), -1 it is not. */
+	int svg_origin;
+};
+
+/* What an href of a <use> names before its fragment (page->svg_resources). */
+struct page_svg_resource {
+	char *href;
+	unsigned long url_epoch;
+	struct page_image *image;
 };
 
 /*
@@ -307,7 +322,7 @@ static const struct img_bitmap *images_svg(struct page *page, struct css_engine 
 static int images_fetch(struct page *page, const char *location, int mode, const struct bind_origin *requester, int policy, struct bind_window *window, const char *initiator, struct page_image **loaded);
 static void images_origin_record(struct page_image *image, const char *final_url, const char *headers, size_t headers_length);
 static int images_origin_text(const char *url, int *web, struct wb_buffer *origin);
-static void images_svg_paint(struct text_system *text, struct css_engine *css, const struct css_style *style, struct page_svg_paint *paint);
+static void images_svg_paint(struct page *page, struct text_system *text, struct css_engine *css, const struct css_style *style, struct page_svg_paint *paint);
 static const char *images_header_value(const char *headers, size_t length, const char *name, size_t *value_length);
 static int images_clean(const struct page_image *image, const struct bind_origin *origin);
 static void images_cors_check(struct page *page, struct page_image *image);
@@ -344,6 +359,10 @@ static void images_free(struct page_image *image);
 static struct page_image *images_of_bitmap(struct page *page, const struct img_bitmap *bitmap);
 static int images_svg_base_draw(struct page *page, struct page_image *image, const struct layout_box *box);
 static int images_watch(struct page *page, struct dom_element *element, const char *location, int mode, const struct bind_origin *requester);
+static int images_fetch_as(struct page *page, const char *location, int mode, const struct bind_origin *requester, int policy, struct bind_window *window, int resource, struct page_image **loaded);
+static int images_svg_resource(struct page *page, const struct dom_element *use);
+static void images_svg_document(struct page *page, struct page_image *image, const unsigned char *bytes, size_t length);
+static void images_svg_usable(struct page *page, struct page_image *image);
 static void images_unwatch(struct page *page, struct page_image_watch *watch);
 
 /*
@@ -374,6 +393,7 @@ page_images_init(
 	wb_vector_init(&page->image_watches, sizeof(struct page_image_watch *));
 	wb_vector_init(&page->images_deferred, sizeof(struct images_deferred));
 	wb_vector_init(&page->images_list, sizeof(struct dom_element *));
+	wb_vector_init(&page->svg_resources, sizeof(struct page_svg_resource *));
 	page->images_list_valid = 0;
 	page->images_responsive = 0;
 }
@@ -698,6 +718,7 @@ void
 page_images_release(
 	struct page *page)
 {
+	struct page_svg_resource *resource;
 	struct page_image *image;
 	struct images_deferred *deferred;
 	size_t index;
@@ -722,6 +743,14 @@ page_images_release(
 		net_request_cancel(image->request);
 		images_free(image);
 	}
+
+	/* What the uses named. */
+	for (index = 0; index < page->svg_resources.count; index++) {
+		resource = *(struct page_svg_resource **)wb_vector_at(&page->svg_resources, index);
+		free(resource->href);
+		free(resource);
+	}
+	wb_vector_release(&page->svg_resources);
 
 	/* The list of the elements that show them. */
 	wb_vector_release(&page->images_list);
@@ -786,8 +815,9 @@ images_collect(
 	/* The node, when it is one of those elements of HTML. */
 	if (node->type == DOM_ELEMENT) {
 		element = (const struct dom_element *)node;
-		if (element->ns == DOM_NS_HTML &&
-		    (element->tag == DOM_TAG_IMG || element->tag == DOM_TAG_OBJECT || element->tag == DOM_TAG_IFRAME)) {
+		if ((element->ns == DOM_NS_HTML &&
+		    (element->tag == DOM_TAG_IMG || element->tag == DOM_TAG_OBJECT || element->tag == DOM_TAG_IFRAME)) ||
+		    (element->ns == DOM_NS_SVG && vm_string_equal_ascii(element->local_name, "use"))) {
 			error = wb_vector_push(&page->images_list, &element);
 			if (error != 0)
 				return error;
@@ -847,6 +877,13 @@ images_element(
 	/* An object tries its data as an image independently of an image before it. */
 	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_OBJECT) {
 		error = images_load(page, element);
+		if (error != 0)
+			return error;
+	}
+
+	/* An SVG use loads the SVG document its href names by URL. */
+	if (element->ns == DOM_NS_SVG && vm_string_equal_ascii(element->local_name, "use")) {
+		error = images_svg_resource(page, element);
 		if (error != 0)
 			return error;
 	}
@@ -1855,6 +1892,21 @@ images_fetch(
 	const char *initiator,
 	struct page_image **loaded)
 {
+	return images_fetch_as(page, location, mode, requester, policy, window, 0, loaded);
+}
+
+/* Does images_fetch's work; resource tells that a <use> names an element of the document (svg_resource). */
+static int
+images_fetch_as(
+	struct page *page,
+	const char *location,
+	int mode,
+	const struct bind_origin *requester,
+	int policy,
+	struct bind_window *window,
+	int resource,
+	struct page_image **loaded)
+{
 	struct page_image *image;
 	struct page_image *known;
 	struct wb_buffer bytes;
@@ -1902,6 +1954,7 @@ images_fetch(
 	/* An http or https image with a loader is fetched without blocking; it waits in the table meanwhile. */
 	image->page = page;
 	image->mode = mode;
+	image->svg_resource = resource;
 	image->requester = *requester;
 	image->initiator = initiator;
 	image->timing_own = window == NULL || window == page->window;
@@ -2045,6 +2098,174 @@ images_defer(
 	return 0;
 }
 
+/* Parses the bytes of an image a <use> names into its document (once; bytes that are not SVG give none). */
+static void
+images_svg_document(
+	struct page *page,
+	struct page_image *image,
+	const unsigned char *bytes,
+	size_t length)
+{
+	if (image->svg_root != NULL)
+		return;
+	(void)page_svg_parse(page, bytes, length, &image->svg_root);
+}
+
+/*
+ * Lets the uses draw the elements of an image's parsed document once the URL
+ * it ended at (after redirects) is known to be of the page's origin, and
+ * tells the page's inline svg pictures that name elements by id that they
+ * may draw otherwise now (svg_reference_generation).
+ */
+static void
+images_svg_usable(
+	struct page *page,
+	struct page_image *image)
+{
+	if (image == NULL || image->svg_root == NULL || image->svg_origin != 0 || image->final_url == NULL)
+		return;
+	image->svg_origin = bind_origin_owns_url(&page->origin, image->final_url) ? 1 : -1;
+	if (image->svg_origin == 1)
+		page->document->svg_reference_generation++;
+}
+
+/*
+ * Loads the SVG document an SVG <use> of the page's document names by URL
+ * (an href of url#id, the url of the use's origin, resolved against the
+ * document's base), and remembers what the href's text before the fragment
+ * names for the pictures (page_svg_resource).  An href of #id, or one
+ * without an id, loads nothing; nor does a use of a frame's document.
+ */
+static int
+images_svg_resource(
+	struct page *page,
+	const struct dom_element *use)
+{
+	struct page_svg_resource *resource;
+	struct page_svg_resource *known;
+	struct page_image *image;
+	struct wb_buffer buffer;
+	struct wb_buffer location;
+	const char *text;
+	const char *mark;
+	char *href;
+	size_t length;
+	size_t index;
+	int found;
+	int error;
+
+	if (use->node.document != page->document || page->document == NULL)
+		return 0;
+
+	/* The href's text before the fragment; an id of the use's own tree is none of this. */
+	wb_buffer_init(&buffer);
+	text = page_svg_href(use, &buffer);
+	mark = text != NULL ? strchr(text, '#') : NULL;
+	if (mark == NULL || mark == text || mark[1] == '\0') {
+		wb_buffer_release(&buffer);
+		return 0;
+	}
+	length = (size_t)(mark - text);
+
+	/* Known already, against the base of now. */
+	known = NULL;
+	for (index = 0; index < page->svg_resources.count; index++) {
+		resource = *(struct page_svg_resource **)wb_vector_at(&page->svg_resources, index);
+		if (strlen(resource->href) == length && memcmp(resource->href, text, length) == 0) {
+			known = resource;
+			break;
+		}
+	}
+	if (known != NULL && known->url_epoch == page->document->url_epoch) {
+		wb_buffer_release(&buffer);
+		images_svg_usable(page, known->image);
+		return 0;
+	}
+	href = malloc(length + 1U);
+	if (href == NULL) {
+		wb_buffer_release(&buffer);
+		return ENOMEM;
+	}
+	memcpy(href, text, length);
+	href[length] = '\0';
+	wb_buffer_release(&buffer);
+
+	/* Its location; one of another origin is not fetched (a use names no element of it). */
+	wb_buffer_init(&location);
+	error = images_source_text(page, use, href, &location, &found);
+	image = NULL;
+	if (error == 0 && found && bind_origin_owns_url(&page->origin, wb_buffer_string(&location))) {
+		error = images_fetch_as(page, wb_buffer_string(&location), IMAGES_MODE_NONE, &page->origin, 0, NULL, 1, &image);
+		if (error == 0 && !image->svg_resource) {
+			/* A picture known before: its markup, when it was an SVG document, is the document's. */
+			image->svg_resource = 1;
+			if (image->markup != NULL)
+				images_svg_document(page, image, image->markup, image->markup_length);
+		}
+		if (error == 0) {
+			image->unwatched_use = 1;
+			images_svg_usable(page, image);
+		}
+	}
+	wb_buffer_release(&location);
+	if (error != 0) {
+		free(href);
+		return error;
+	}
+
+	/* Remembered under the href's text. */
+	if (known != NULL) {
+		free(href);
+		known->url_epoch = page->document->url_epoch;
+		known->image = image;
+		return 0;
+	}
+	resource = malloc(sizeof(*resource));
+	if (resource == NULL) {
+		free(href);
+		return ENOMEM;
+	}
+	resource->href = href;
+	resource->url_epoch = page->document->url_epoch;
+	resource->image = image;
+	error = wb_vector_push(&page->svg_resources, &resource);
+	if (error != 0) {
+		free(href);
+		free(resource);
+		return error;
+	}
+	return 0;
+}
+
+/*
+ * Finds the SVG document an href of a <use> names before its fragment (the
+ * length bytes of href), when the page has it parsed: NULL for a use of
+ * another document than the page's, one not loaded, not come yet or that
+ * failed.  It reads what the last layout's load pass left (images_svg_resource).
+ */
+const struct dom_document *
+page_svg_resource(
+	struct page *page,
+	const struct dom_element *use,
+	const char *href,
+	size_t length)
+{
+	const struct page_svg_resource *resource;
+	size_t index;
+
+	if (page == NULL || use->node.document != page->document)
+		return NULL;
+	for (index = 0; index < page->svg_resources.count; index++) {
+		resource = *(const struct page_svg_resource **)wb_vector_at(&page->svg_resources, index);
+		if (strlen(resource->href) != length || memcmp(resource->href, href, length) != 0)
+			continue;
+		if (resource->image == NULL || resource->image->svg_root == NULL || resource->image->svg_origin != 1)
+			return NULL;
+		return (const struct dom_document *)resource->image->svg_root;
+	}
+	return NULL;
+}
+
 /* Decodes an image's bytes: a raster format, or an SVG document drawn at its own size. */
 static int
 images_decode(
@@ -2054,6 +2275,10 @@ images_decode(
 	size_t length)
 {
 	int error;
+
+	/* The document a use names, parsed whether or not it draws as a picture. */
+	if (image->svg_resource)
+		images_svg_document(page, image, bytes, length);
 
 	error = img_decode(bytes, length, &image->bitmap);
 	if (error == ENOTSUP) {
@@ -2088,6 +2313,8 @@ images_free(
 		image->page->images_held--;
 		images_publish_waiting(image->page);
 	}
+	if (image->svg_root != NULL)
+		vm_heap_remove_root(image->page->heap, &image->svg_root);
 	free(image->arrived);
 	free(image->markup);
 	free(image->final_url);
@@ -2171,7 +2398,7 @@ images_svg_base_draw(
 	if (element->ns != DOM_NS_SVG || element->tag != DOM_TAG_SVG)
 		return EINVAL;
 	memset(&drawn, 0, sizeof(drawn));
-	images_svg_paint(&page->text, image->svg_css, box->style, &paint);
+	images_svg_paint(page, &page->text, image->svg_css, box->style, &paint);
 	error = page_svg_render(element, &drawn, 0, 0, &paint);
 	if (error != 0)
 		return error;
@@ -2241,7 +2468,7 @@ images_svg_wait_start(
 	struct page_svg_paint paint;
 	int error;
 
-	images_svg_paint(&page->text, image->svg_css, box->style, &paint);
+	images_svg_paint(page, &page->text, image->svg_css, box->style, &paint);
 	error = page_svg_measure_at((const struct dom_element *)box->node, width, height, &paint, &sized);
 	if (error != 0)
 		return error;
@@ -2316,7 +2543,7 @@ images_variant_redraw(
 		error = images_svg_wait_start(page, image, box, &variant->bitmap, &variant->wait, width, height);
 	else {
 		if (element != NULL) {
-			images_svg_paint(&page->text, image->svg_css, box->style, &paint);
+			images_svg_paint(page, &page->text, image->svg_css, box->style, &paint);
 			error = page_svg_render(element, &drawn, width, height, &paint);
 		} else
 			error = page_svg_decode(page, image->markup, image->markup_length, &drawn, width, height);
@@ -2408,7 +2635,7 @@ page_image_variant(
 		}
 		if (image->variants[index]->stale) {
 			memset(&drawn, 0, sizeof(drawn));
-			images_svg_paint(&page->text, image->svg_css, box->style, &paint);
+			images_svg_paint(page, &page->text, image->svg_css, box->style, &paint);
 			if (page_svg_render(element, &drawn, width, height, &paint) == 0) {
 				img_bitmap_release(&image->variants[index]->bitmap);
 				image->variants[index]->bitmap = drawn;
@@ -2446,7 +2673,7 @@ page_image_variant(
 		return &made->bitmap;
 	}
 	if (element != NULL) {
-		images_svg_paint(&page->text, image->svg_css, box->style, &paint);
+		images_svg_paint(page, &page->text, image->svg_css, box->style, &paint);
 		error = page_svg_render(element, &drawn, width, height, &paint);
 	} else
 		error = page_svg_decode(page, image->markup, image->markup_length, &drawn, width, height);
@@ -2745,12 +2972,14 @@ images_note_settled(
 /* Finds the paint the page's style gives an inline svg: black fill, no stroke when it has no style. */
 static void
 images_svg_paint(
+	struct page *page,
 	struct text_system *text,
 	struct css_engine *css,
 	const struct css_style *style,
 	struct page_svg_paint *paint)
 {
 	memset(paint, 0, sizeof(*paint));
+	paint->page = page;
 	paint->color = 0xff000000U;
 	paint->fill = 0xff000000U;
 	paint->fill_kind = CSS_PAINT_COLOR;
@@ -2829,7 +3058,7 @@ page_hit_svg(
 			break;
 		}
 	}
-	images_svg_paint(tree->text, css, box->style, &paint);
+	images_svg_paint(page, tree->text, css, box->style, &paint);
 	hit = page_svg_hit(element, &paint, (int)(layout_to_px(box->width) + 0.5f), (int)(layout_to_px(box->height) + 0.5f), picture_x, picture_y);
 	if (hit == NULL)
 		return node;
@@ -2865,7 +3094,7 @@ images_svg(
 	int error;
 
 	/* The paint the page's style gives the svg. */
-	images_svg_paint(&page->text, css, style, &paint);
+	images_svg_paint(page, &page->text, css, style, &paint);
 
 	/* The key starts with a space, which no resolved URL does, so a URL lookup never finds an inline svg. */
 	snprintf(location, sizeof(location), " svg:%p:%08x:%08x:%08x:%d:%d:%g:%d:%d:%g", (const void *)element, (unsigned)paint.color,
@@ -5264,7 +5493,7 @@ images_svg_wait_draw(
 	memset(&drawn, 0, sizeof(drawn));
 	error = EINVAL;
 	if (element != NULL) {
-		images_svg_paint(&page->text, image->svg_css, box->style, &paint);
+		images_svg_paint(page, &page->text, image->svg_css, box->style, &paint);
 		error = page_svg_render(element, &drawn, variant != NULL ? variant->width : 0, variant != NULL ? variant->height : 0, &paint);
 	}
 	if (error != 0) {

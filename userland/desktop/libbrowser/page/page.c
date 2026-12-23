@@ -334,6 +334,8 @@ page_create(
 		error = vm_heap_add_root(created->heap, (struct vm_cell **)&created->list_pressed);
 	if (error == 0)
 		error = vm_heap_add_root(created->heap, (struct vm_cell **)&created->list_anchor);
+	if (error == 0)
+		error = vm_heap_add_root(created->heap, (struct vm_cell **)&created->child_tree_document);
 	if (error != 0) {
 		vm_heap_destroy(created->heap);
 		free(created);
@@ -389,6 +391,8 @@ page_destroy(
 		layout_release(&page->layout);
 	if (page->previous_laid_out)
 		layout_release(&page->previous_layout);
+	if (page->child_tree_on)
+		layout_release(&page->child_tree);
 	if (page->transition_on)
 		layout_transition_release(&page->transition);
 	if (page->text_open)
@@ -1807,6 +1811,7 @@ page_layout_run(
 
 	/* The painted frames of iframes the new layout no longer shows go, before the frames' generations are taken. */
 	page_frames_prune(page);
+	page_child_tree_settle(page);
 
 	/* Only a complete layout advances observable generation and geometry caches. */
 	page->laid_out_generation = page_generation(page);
@@ -2776,7 +2781,7 @@ page_animations_walk(
 #define PAGE_TRANSITION_ENTRIES	8U
 #define PAGE_TRANSITION_SLOTS	64U
 #define PAGE_TRANSITION_PROBES	4U
-#define PAGE_TRANSITION_ALL	78U
+#define PAGE_TRANSITION_ALL	85U
 
 /*
  * One property of a transition: its name (the engine's table has it), its number (bind_computed_property's), the channel of the
@@ -2909,7 +2914,8 @@ page_transition_cache_of(
 		"filter", "text-decoration-color",
 		"fill", "stroke", "stroke-width", "stroke-miterlimit", "fill-opacity", "stroke-opacity", "stop-color", "stop-opacity",
 		"flood-color", "flood-opacity", "lighting-color", "column-count", "flex-grow", "flex-shrink", "flex-basis", "order", "orphans",
-		"widows", "shape-margin", "clip", "backdrop-filter", "column-width"
+		"widows", "shape-margin", "clip", "backdrop-filter", "column-width", "display", "float", "clear", "position", "overflow-x",
+		"overflow-y", "overlay"
 	};
 	struct page_transition_cache *cache;
 	const char *name;
@@ -3791,7 +3797,7 @@ page_transition_report(
 		 * which (while one runs) can hold items the value before lacks, so that the new one cannot be reached from it, or can be
 		 * the new one already.  The value jumps (or stays) then, and the transition that ran is cancelled.
 		 */
-		if (changed && shown && entry->motion >= 0 && entry->duration > 0.0 && pass->page->motions != NULL &&
+		if (changed && shown && entry->motion >= 0 && pass->page->motions != NULL &&
 		    !css_motions_channel_runs(pass->page->motions, element, entry->motion))
 			record->born = pass->number;
 
@@ -5938,7 +5944,7 @@ page_change_scope(
 /*
  * Forgets what the layouts reported of the transitions of a subtree that went out of the document (the trees of its shadow roots
  * too): an element put back has no value to change from, as one made new (no layout has shown it), and its animation starts anew
- * when a layout names it.
+ * when a layout names it.  A link or style element put back processes its sheet again, and has its load or error event once more.
  */
 static void
 page_transitions_drop_tree(
@@ -5958,6 +5964,7 @@ page_transitions_drop_tree(
 			element->transition_capacity = 0U;
 			element->transition_box_pass = 0U;
 			element->animation_left = 1U;
+			element->node.flags &= ~(uint32_t)DOM_NODE_LINK_LOADED;
 			if (element->shadow_root != NULL && depth < PAGE_SHADOW_DEPTH_MAX)
 				page_transitions_drop_tree(element->shadow_root, depth + 1U);
 		}

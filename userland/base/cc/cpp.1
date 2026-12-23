@@ -94,7 +94,9 @@ C text.
 .SS Output
 The output has one line for each line of the input that holds a token, with
 the tokens of a line separated by one space where the input had white space
-(a comment counts as white space) and by the one space that keeps two tokens
+(a comment counts as white space unless
+.B \-C
+is given) and by the one space that keeps two tokens
 from running together into a different token.
 A gap of up to 8 lines of the input that hold no token is kept as that many
 empty lines, so that the lines of the output keep their numbers.
@@ -142,14 +144,16 @@ and
 take their argument either attached to the option (\fB\-Idir\fR) or as the
 next word (\fB\-I\fR \fIdir\fR);
 .BR \-MF ,
-.B \-MT
-and
+.BR \-MT ,
 .B \-MQ
+and
+.B \-o
 take it in either way as well;
 .BR \-isystem ,
 .BR \-iquote ,
 .BR \-idirafter ,
 .BR \-include ,
+.BR \-imacros ,
 .BR \-x ,
 .B \-target
 and
@@ -257,6 +261,79 @@ name in double quotes (see
 Its macros are defined for the input, and what it writes goes before the
 text of the input.
 The files of several options are read in the order of the options.
+.TP
+.BI \-imacros " file"
+Read
+.I file
+before the input and before the files of
+.BR \-include ,
+looked for as for
+.BR \-include ,
+and keep only its macros: the text that it and the files it includes would
+write, and their
+.B #pragma
+lines, are left out of the output.
+The files of several options are read in the order of the options.
+.TP
+.B \-undef
+Do not define the macros of the target and of the compiler (see
+.BR "PREDEFINED MACROS" ).
+.BR __STDC__ ,
+the macros that
+.B \-std=
+selects (such as
+.BR __STDC_VERSION__ )
+and
+.B __ASSEMBLER__
+are still defined.
+.TP
+.B \-C
+Keep the comments of the lines of text in the output; a comment in a line of a
+directive is still dropped.
+A comment is then a token of its own: one between the name of a function-like
+macro and its
+.B (
+keeps the name from being a call, and one in the arguments of a call is part of
+the argument (and of its
+.BR # ).
+A
+.B //
+comment in the arguments of a call is written as a
+.B /* */
+comment, since the arguments may end up on one line with text after them.
+A
+.B #
+that follows a comment at the start of a line still begins a directive.
+.TP
+.B \-dM
+Write, in place of the text, a
+.B #define
+line for every macro that is defined at the end of the run, in the order the
+names were first defined.
+A function-like macro lists its parameters separated by commas, a variable
+one as
+.BR ... ;
+the replacement list follows one space, which an empty list also has.
+.BR __FILE__ ,
+.BR __LINE__ ,
+.B __DATE__
+and
+.B __TIME__
+are not listed.
+With
+.BR \-M
+or
+.BR \-MM
+the make rule is written, as without
+.BR \-dM .
+.TP
+.BI \-o " output"
+Write the text to
+.IR output ,
+as the second operand does.
+Naming the output with both
+.B \-o
+and an operand is a usage error.
 .TP
 .B \-nostdinc
 Do not search the standard directory
@@ -485,6 +562,14 @@ The preprocessor defines these macros for every target and every input:
 1.
 This is the mark of the preprocessor that the C library headers of the system
 test for.
+It is not defined with
+.BR \-undef ,
+which leaves only
+.BR __STDC__ ,
+the macros of
+.B \-std=
+and
+.BR __ASSEMBLER__ .
 .TP
 .B __FILE__
 The name of the file being read, as a string literal; it follows
@@ -1034,7 +1119,9 @@ A usage error: an unknown option, an option without its argument, a value of
 .B \-std=
 or
 .B \-target
-that is not accepted, or more than two operands.
+that is not accepted, more than two operands, or the output named by both
+.B \-o
+and an operand.
 The usage is printed, and nothing is read.
 .SH EXAMPLES
 Preprocess a file with a macro and a header directory, and write the text to
@@ -1062,6 +1149,15 @@ make rule of its dependencies to
 .RS
 .nf
 cpp \-MD \-MF main.d \-include config.h main.c main.i
+.fi
+.RE
+.PP
+List the macros that a file leaves defined, without those of the target and of
+the compiler:
+.PP
+.RS
+.nf
+cpp \-undef \-dM /dev/null
 .fi
 .RE
 .SH "SEE ALSO"

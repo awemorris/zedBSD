@@ -326,6 +326,7 @@ const struct bind_interface bind_html_map_element_interface = {
 static int collection_create(struct vm_realm *realm, struct dom_node *root, enum collection_kind kind, struct vm_string *name, struct vm_object **out);
 static int collection_this(struct vm_realm *realm, vm_value receiver, int list, struct collection_state **out);
 static struct dom_node *collection_next(struct collection_state *state, struct dom_node *node);
+static struct dom_node *collection_previous(struct collection_state *state, struct dom_node *node);
 static int collection_matches(struct collection_state *state, struct dom_node *node);
 static struct dom_node *collection_index(struct collection_state *state, uint32_t index);
 static struct dom_node *collection_named(struct collection_state *state, struct vm_string *name);
@@ -1250,6 +1251,54 @@ collection_next(
 	return NULL;
 }
 
+/*
+ * Steps back through the members' candidates in the reverse of the order
+ * collection_next visits them, from the last one when node is NULL; only the
+ * kinds collection_cached remembers are walked this way.
+ */
+static struct dom_node *
+collection_previous(
+	struct collection_state *state,
+	struct dom_node *node)
+{
+	struct dom_node *root;
+	struct dom_node *owner;
+
+	/* Children and child nodes visit only the root's direct children. */
+	root = state->root;
+	if (state->kind == COLLECTION_CHILDREN || state->kind == COLLECTION_CHILD_NODES) {
+		if (node == NULL)
+			return root->last_child;
+		return node->previous;
+	}
+
+	/* The other kinds visit the root's descendants, so the step back ends at a preceding subtree's last descendant. */
+	for (;;) {
+		if (node == NULL) {
+			node = root->last_child;
+			if (node == NULL)
+				return NULL;
+			while (node->last_child != NULL)
+				node = node->last_child;
+		} else if (node->previous != NULL) {
+			node = node->previous;
+			while (node->last_child != NULL)
+				node = node->last_child;
+		} else {
+			node = node->parent;
+			if (node == root)
+				return NULL;
+		}
+
+		/* Options keep only the descendants the select currently owns, as its forward iterator does. */
+		if (state->kind != COLLECTION_OPTIONS)
+			return node;
+		owner = dom_option_select(node);
+		if (owner == root)
+			return node;
+	}
+}
+
 /* Classifies all canonical uint32 indices even when the VM stores larger ones as strings. */
 int
 bind_legacy_index_key(
@@ -1502,8 +1551,11 @@ collection_index(
 	uint32_t index)
 {
 	struct dom_node *node;
+	struct dom_node *from;
 	struct collection_nodes *list;
 	uint32_t position;
+	uint32_t distance;
+	int backward;
 	int cached;
 	int matches;
 
@@ -1520,12 +1572,55 @@ collection_index(
 	if (cached && (state->cache_valid & COLLECTION_CACHE_LENGTH) != 0 && index >= state->cache_length)
 		return NULL;
 
-	/* Count only current members in their actual tree order, from the remembered one when it is not past the index. */
-	if (cached && (state->cache_valid & COLLECTION_CACHE_NODE) != 0 && index >= state->cache_index) {
+	/* Count from the nearest known point: the start, the remembered member in either direction, or the end. */
+	from = NULL;
+	position = 0;
+	distance = index;
+	backward = 0;
+	if (cached && (state->cache_valid & COLLECTION_CACHE_NODE) != 0) {
 		if (index == state->cache_index)
 			return state->cache_node;
-		node = collection_next(state, state->cache_node);
-		position = state->cache_index + 1U;
+		if (index > state->cache_index) {
+			from = state->cache_node;
+			position = state->cache_index;
+			distance = index - state->cache_index;
+		} else if (state->cache_index - index < distance) {
+			from = state->cache_node;
+			position = state->cache_index;
+			distance = state->cache_index - index;
+			backward = 1;
+		}
+	}
+	if (cached && (state->cache_valid & COLLECTION_CACHE_LENGTH) != 0 && state->cache_length - index < distance) {
+		from = NULL;
+		position = state->cache_length;
+		backward = 1;
+	}
+
+	/* Count current members back in reverse tree order from the remembered one or the end. */
+	if (backward) {
+		node = collection_previous(state, from);
+		while (node != NULL) {
+			matches = collection_matches(state, node);
+			if (matches) {
+				position--;
+				if (index == position)
+					goto found;
+			}
+
+			/* Continue through the current rooted links before this candidate. */
+			node = collection_previous(state, node);
+		}
+
+		/* A remembered point that no longer agrees with the tree falls back to a count from the start. */
+		from = NULL;
+		position = 0;
+	}
+
+	/* Count only current members in their actual tree order, from the start or after the remembered one. */
+	if (from != NULL) {
+		node = collection_next(state, from);
+		position++;
 	} else {
 		node = collection_next(state, NULL);
 		position = 0;
@@ -1533,14 +1628,8 @@ collection_index(
 	while (node != NULL) {
 		matches = collection_matches(state, node);
 		if (matches) {
-			if (index == position) {
-				if (cached) {
-					state->cache_node = node;
-					state->cache_index = index;
-					state->cache_valid |= COLLECTION_CACHE_NODE;
-				}
-				return node;
-			}
+			if (index == position)
+				goto found;
 			position++;
 		}
 
@@ -1556,6 +1645,17 @@ collection_index(
 
 	/* Succeeded: no indexed member exists, permitting ordinary property fallback. */
 	return NULL;
+
+found:
+	/* Remember the member so that a nearby index starts its count here. */
+	if (cached) {
+		state->cache_node = node;
+		state->cache_index = index;
+		state->cache_valid |= COLLECTION_CACHE_NODE;
+	}
+
+	/* Succeeded: the indexed current member was counted. */
+	return node;
 }
 
 /* Chooses the first id or HTML name match in tree order, without global id priority. */

@@ -513,6 +513,8 @@ enum css_property {
 	CSS_PROP_PERSPECTIVE,
 	/* offset-rotate: auto or reverse and an angle, or an angle alone. */
 	CSS_PROP_OFFSET_ROTATE,
+	/* text-underline-offset: auto, or a length or percentage (of the font size), a negative one too. */
+	CSS_PROP_TEXT_UNDERLINE_OFFSET,
 	CSS_PROP_COUNT
 };
 
@@ -1197,6 +1199,7 @@ int css_tokenize_loose(struct wb_arena *arena, const uint16_t *units, size_t len
 /* The parser (parser.c). */
 int css_parse_sheet(struct vm_heap *heap, const uint16_t *units, size_t length, int origin, struct css_sheet *sheet);
 int css_parse_declarations(struct vm_heap *heap, struct wb_arena *arena, const uint16_t *units, size_t length, struct css_declaration **declarations, size_t *count);
+int css_supports_tokens(struct vm_heap *heap, const struct css_token *tokens, size_t count, int *holds);
 void css_sheet_release(struct css_sheet *sheet);
 int css_ident_equal(const struct css_token *token, const char *ascii);
 
@@ -1250,10 +1253,38 @@ struct css_custom_metrics {
 
 int css_custom_computed(int syntax, const struct css_token *in, size_t count, const struct css_custom_metrics *metrics, struct wb_arena *arena,
     struct css_token *out, size_t *out_count);
+
+/* The color spaces a color converts to and from (color-space.c); the rgb ones come first. */
+enum css_color_space {
+	CSS_COLOR_SPACE_SRGB,
+	CSS_COLOR_SPACE_SRGB_LINEAR,
+	CSS_COLOR_SPACE_DISPLAY_P3,
+	CSS_COLOR_SPACE_DISPLAY_P3_LINEAR,
+	CSS_COLOR_SPACE_A98_RGB,
+	CSS_COLOR_SPACE_PROPHOTO_RGB,
+	CSS_COLOR_SPACE_REC2020,
+	CSS_COLOR_SPACE_XYZ_D65,
+	CSS_COLOR_SPACE_XYZ_D50,
+	CSS_COLOR_SPACE_LAB,
+	CSS_COLOR_SPACE_LCH,
+	CSS_COLOR_SPACE_OKLAB,
+	CSS_COLOR_SPACE_OKLCH,
+	CSS_COLOR_SPACE_HSL,
+	CSS_COLOR_SPACE_HWB
+};
+
+/* Converts a color between sRGB (encoded, 0 to 1) and a space; a hue that means nothing is NaN, and the way back does not clip. */
+void css_color_from_srgb(int space, double c[3]);
+void css_color_to_srgb(int space, double c[3]);
+
+/* Returns which component of a space is its hue (0 or 2), or -1 when it has none. */
+int css_color_hue_index(int space);
+
 int css_gradient_function(const struct css_token *token);
 int css_gradient_parse(struct css_parse *parse, const struct css_token *tokens, size_t count, const struct css_gradient **gradient);
 int css_parse_value_as(struct css_parse *parse, int property, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *out_count);
 int css_parse_font(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *out_count);
+int css_font_oblique_angle(const struct css_token *tokens, size_t count, size_t *used, float *degrees);
 
 /*
  * The atoms of the heap as the CSS module makes and finds them.  While an engine is shared (css_engine_concurrent_begin)
