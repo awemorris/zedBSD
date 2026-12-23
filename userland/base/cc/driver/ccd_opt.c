@@ -57,6 +57,9 @@ enum flag_action {
 	FLAG_DEPENDENCY_RULE_ALL,
 	FLAG_DEPENDENCY_RULE_USER,
 	FLAG_NO_LINE_MARKERS,
+	FLAG_NO_SYSTEM_PREDEFINES,
+	FLAG_KEEP_COMMENTS,
+	FLAG_DUMP_MACROS,
 	FLAG_EXPORT_DYNAMIC,
 	FLAG_OPENMP,
 	FLAG_NO_OPENMP,
@@ -87,6 +90,7 @@ enum value_action {
 	VALUE_QUOTE_DIR,
 	VALUE_AFTER_DIR,
 	VALUE_FORCED_INCLUDE,
+	VALUE_MACRO_INCLUDE,
 	VALUE_PREPROCESSOR_LIST,
 	VALUE_LIBRARY_DIR,
 	VALUE_LIBRARY,
@@ -257,6 +261,9 @@ static const struct flag_entry flag_table[] = {
 	{ "-M", FLAG_DEPENDENCY_RULE_ALL },
 	{ "-MM", FLAG_DEPENDENCY_RULE_USER },
 	{ "-P", FLAG_NO_LINE_MARKERS },
+	{ "-undef", FLAG_NO_SYSTEM_PREDEFINES },
+	{ "-C", FLAG_KEEP_COMMENTS },
+	{ "-dM", FLAG_DUMP_MACROS },
 	{ "-rdynamic", FLAG_EXPORT_DYNAMIC },
 	{ "-fopenmp", FLAG_OPENMP },
 	{ "-fno-openmp", FLAG_NO_OPENMP },
@@ -280,6 +287,7 @@ static const struct value_entry value_table[] = {
 	{ "-iquote", FORM_EITHER, VALUE_QUOTE_DIR },
 	{ "-idirafter", FORM_EITHER, VALUE_AFTER_DIR },
 	{ "-include", FORM_NEXT, VALUE_FORCED_INCLUDE },
+	{ "-imacros", FORM_NEXT, VALUE_MACRO_INCLUDE },
 	{ "-L", FORM_EITHER, VALUE_LIBRARY_DIR },
 	{ "-l", FORM_EITHER, VALUE_LIBRARY },
 	{ "-o", FORM_EITHER, VALUE_OUTPUT },
@@ -393,6 +401,7 @@ ccd_options_init(
 	zc_vec_init(&options->quote_dirs, sizeof(const char *));
 	zc_vec_init(&options->after_dirs, sizeof(const char *));
 	zc_vec_init(&options->forced_includes, sizeof(const char *));
+	zc_vec_init(&options->macro_includes, sizeof(const char *));
 	zc_vec_init(&options->library_dirs, sizeof(const char *));
 	zc_vec_init(&options->runpath_dirs, sizeof(const char *));
 	zc_vec_init(&options->defines, sizeof(struct pp_define));
@@ -413,6 +422,7 @@ ccd_options_free(
 	zc_vec_free(&options->quote_dirs);
 	zc_vec_free(&options->after_dirs);
 	zc_vec_free(&options->forced_includes);
+	zc_vec_free(&options->macro_includes);
 	zc_vec_free(&options->library_dirs);
 	zc_vec_free(&options->runpath_dirs);
 	zc_vec_free(&options->defines);
@@ -558,6 +568,9 @@ ccd_finish_options(
 		operand = zc_vec_at(&options->operands, index);
 		if (operand->kind == CCD_OPERAND_FILE) {
 			file_count++;
+			/* The standard input has no suffix to tell its language: only -E (which reads it as C) or -x can. */
+			if (strcmp(operand->text, "-") == 0 && operand->language == CCD_LANG_BY_SUFFIX && options->mode != CCD_MODE_PREPROCESS)
+				zc_error(diag, NULL, "-E or -x is required when the input is the standard input");
 			continue;
 		}
 		if (options->mode == CCD_MODE_LINK)
@@ -802,8 +815,9 @@ split_linker_words(
  *
  * Only the options the driver reads itself are taken: -MD and -MMD (a word
  * after them that is not an option names the dependency file, as -MF does),
- * -MF, -MT, -MQ and -MP, and -D, -U and -I with the argument attached or in
- * the next word.  Any other word is a usage error.  Returns 0, or -1 after
+ * -MF, -MT, -MQ and -MP, -undef, -C and -dM, -D, -U and -I with the argument
+ * attached or in the next word, and -imacros with the argument in the next
+ * word.  Any other word is a usage error.  Returns 0, or -1 after
  * a usage error.
  */
 static int
@@ -823,6 +837,12 @@ apply_preprocessor_list(
 		{ "-D", VALUE_DEFINE },
 		{ "-U", VALUE_UNDEFINE },
 		{ "-I", VALUE_INCLUDE_DIR }
+	};
+	static const struct flag_entry alone[] = {
+		{ "-MP", FLAG_DEPENDENCIES_PHONY },
+		{ "-undef", FLAG_NO_SYSTEM_PREDEFINES },
+		{ "-C", FLAG_KEEP_COMMENTS },
+		{ "-dM", FLAG_DUMP_MACROS }
 	};
 	struct zc_vec words;
 	const char *start;
@@ -875,8 +895,33 @@ apply_preprocessor_list(
 			}
 			continue;
 		}
-		if (strcmp(word, "-MP") == 0) {
-			options->dependency_phony = 1;
+
+		/* The options that stand alone. */
+		taken = 0;
+		for (entry = 0; entry < ZC_COUNTOF(alone); entry++) {
+			if (strcmp(word, alone[entry].text) != 0)
+				continue;
+			status = apply_flag(options, state, alone[entry].action, diag);
+			if (status != 0)
+				result = -1;
+			taken = 1;
+			break;
+		}
+		if (taken != 0)
+			continue;
+
+		/* -imacros, with its file in the next word. */
+		if (strcmp(word, "-imacros") == 0) {
+			if (index + 1 < words.count) {
+				index++;
+				argument = *(const char *const *)zc_vec_at(&words, index);
+				status = apply_value(options, state, VALUE_MACRO_INCLUDE, argument, diag);
+				if (status != 0)
+					result = -1;
+			} else {
+				zc_error(diag, NULL, "option -imacros of -Wp needs an argument");
+				result = -1;
+			}
 			continue;
 		}
 
@@ -1020,8 +1065,12 @@ parse_word(
 		return 0;
 	}
 
-	/* A lone "-" would be the standard input, which the C compiler utility does not take. */
+	/* A lone "-" is the standard input: cc reads it as other compilers do, the POSIX utilities do not take it. */
 	if (word[1] == '\0') {
+		if (options->utility == CCD_UTILITY_CC) {
+			add_operand(options, CCD_OPERAND_FILE, word, state->language);
+			return 0;
+		}
 		zc_error(diag, NULL, "the standard input is not accepted as an input file");
 		return -1;
 	}
@@ -1243,6 +1292,15 @@ apply_flag(
 	case FLAG_NO_LINE_MARKERS:
 		options->no_line_markers = 1;
 		break;
+	case FLAG_NO_SYSTEM_PREDEFINES:
+		options->no_system_predefines = 1;
+		break;
+	case FLAG_KEEP_COMMENTS:
+		options->keep_comments = 1;
+		break;
+	case FLAG_DUMP_MACROS:
+		options->dump_macros = 1;
+		break;
 	case FLAG_EXPORT_DYNAMIC:
 		add_operand(options, CCD_OPERAND_LINKER_ARGUMENT, "--export-dynamic", CCD_LANG_BY_SUFFIX);
 		break;
@@ -1315,6 +1373,10 @@ apply_value(
 		break;
 	case VALUE_FORCED_INCLUDE:
 		directory = zc_vec_push(&options->forced_includes);
+		*directory = value;
+		break;
+	case VALUE_MACRO_INCLUDE:
+		directory = zc_vec_push(&options->macro_includes);
 		*directory = value;
 		break;
 	case VALUE_PREPROCESSOR_LIST:

@@ -934,6 +934,7 @@ index_has_arguments(
 				case CSS_PSEUDO_DEFINED:
 				case CSS_PSEUDO_LANG:
 				case CSS_PSEUDO_POPOVER_OPEN:
+				case CSS_PSEUDO_MODAL:
 					/* Attributes and states of the element (and its ancestors) decide them. */
 					*flags |= CSS_HAS_ANYATTR | CSS_HAS_STATE;
 					break;
@@ -1197,6 +1198,7 @@ index_pseudo_reads_state(
 	case CSS_PSEUDO_LANG:
 	case CSS_PSEUDO_TARGET:
 	case CSS_PSEUDO_POPOVER_OPEN:
+	case CSS_PSEUDO_MODAL:
 		return 1;
 	default:
 		return 0;

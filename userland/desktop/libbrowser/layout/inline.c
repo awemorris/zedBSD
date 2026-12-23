@@ -247,7 +247,8 @@ struct inline_decoration_list {
 #define INLINE_BIDI_LEFT	1	/* L */
 #define INLINE_BIDI_NUMBER	2	/* EN */
 #define INLINE_BIDI_RIGHT	3	/* R and AL, and what only comes with them */
-#define INLINE_CUT_BRACKET	4	/* a paired bracket, while the pieces are cut */
+#define INLINE_BIDI_ARABIC	4	/* AN: the Arabic-Indic digits and their separators */
+#define INLINE_CUT_BRACKET	5	/* a paired bracket, while the pieces are cut */
 
 /*
  * For each piece of a block whose lines are put in the bidirectional order,
@@ -3128,7 +3129,9 @@ inline_mark_ellipsis(
  * right-to-left blocks, the European digits, and the neutral blocks; enough to
  * order lines that hold left-to-right text and numbers.  The explicit
  * embedding and isolate controls (U+202A to U+202E, U+2066 to U+2069) are
- * neutral here, and the Arabic digits are in the right-to-left blocks.
+ * neutral here.  The Arabic-Indic digits are Arabic numbers (AN) and the
+ * extended ones European digits, as in the Unicode data; the other characters
+ * of the right-to-left blocks, their marks too, are right-to-left.
  */
 static const struct inline_bidi_range inline_bidi_ranges[] = {
 	{ 0x0000U, 0x002FU, INLINE_BIDI_NEUTRAL },
@@ -3153,7 +3156,23 @@ static const struct inline_bidi_range inline_bidi_ranges[] = {
 	{ 0x0483U, 0x0489U, INLINE_BIDI_NEUTRAL },
 	{ 0x058AU, 0x058AU, INLINE_BIDI_NEUTRAL },
 	{ 0x058DU, 0x058FU, INLINE_BIDI_NEUTRAL },
-	{ 0x0590U, 0x08FFU, INLINE_BIDI_RIGHT },
+	{ 0x0590U, 0x05FFU, INLINE_BIDI_RIGHT },
+	{ 0x0600U, 0x0605U, INLINE_BIDI_ARABIC },
+	{ 0x0606U, 0x0608U, INLINE_BIDI_RIGHT },
+	{ 0x0609U, 0x060AU, INLINE_BIDI_NEUTRAL },
+	{ 0x060BU, 0x060BU, INLINE_BIDI_RIGHT },
+	{ 0x060CU, 0x060CU, INLINE_BIDI_NEUTRAL },
+	{ 0x060DU, 0x065FU, INLINE_BIDI_RIGHT },
+	{ 0x0660U, 0x0669U, INLINE_BIDI_ARABIC },
+	{ 0x066AU, 0x066AU, INLINE_BIDI_NEUTRAL },
+	{ 0x066BU, 0x066CU, INLINE_BIDI_ARABIC },
+	{ 0x066DU, 0x06DCU, INLINE_BIDI_RIGHT },
+	{ 0x06DDU, 0x06DDU, INLINE_BIDI_ARABIC },
+	{ 0x06DEU, 0x06EFU, INLINE_BIDI_RIGHT },
+	{ 0x06F0U, 0x06F9U, INLINE_BIDI_NUMBER },
+	{ 0x06FAU, 0x08E1U, INLINE_BIDI_RIGHT },
+	{ 0x08E2U, 0x08E2U, INLINE_BIDI_ARABIC },
+	{ 0x08E3U, 0x08FFU, INLINE_BIDI_RIGHT },
 	{ 0x1680U, 0x1680U, INLINE_BIDI_NEUTRAL },
 	{ 0x2000U, 0x200DU, INLINE_BIDI_NEUTRAL },
 	{ 0x200FU, 0x200FU, INLINE_BIDI_RIGHT },
@@ -3194,7 +3213,9 @@ static const struct inline_bidi_range inline_bidi_ranges[] = {
 	{ 0xFF3BU, 0xFF40U, INLINE_BIDI_NEUTRAL },
 	{ 0xFF5BU, 0xFF65U, INLINE_BIDI_NEUTRAL },
 	{ 0xFFE0U, 0xFFFFU, INLINE_BIDI_NEUTRAL },
-	{ 0x10800U, 0x10FFFU, INLINE_BIDI_RIGHT },
+	{ 0x10800U, 0x10E5FU, INLINE_BIDI_RIGHT },
+	{ 0x10E60U, 0x10E7EU, INLINE_BIDI_ARABIC },
+	{ 0x10E7FU, 0x10FFFU, INLINE_BIDI_RIGHT },
 	{ 0x1E800U, 0x1EFFFU, INLINE_BIDI_RIGHT },
 	{ 0x1F000U, 0x1FBFFU, INLINE_BIDI_NEUTRAL },
 	{ 0xE0000U, 0xE0FFFU, INLINE_BIDI_NEUTRAL },
@@ -3411,7 +3432,8 @@ inline_bidi_class(uint32_t code_point)
  * Reads the classes of a text: the first one that is not neutral, the last
  * strong one (left or right, or neutral when there is none) and the text's
  * class as a whole (right if any code point is right, else left if any is left,
- * else number if any is a digit, else neutral).
+ * else an Arabic number if any is an Arabic digit, else number if any is a
+ * digit, else neutral).
  */
 static void
 inline_bidi_scan(
@@ -3425,12 +3447,14 @@ inline_bidi_scan(
 	size_t offset;
 	size_t used;
 	int class;
+	int arabic;
 	int left;
 	int number;
 	int right;
 
 	*first = INLINE_BIDI_NEUTRAL;
 	*last_strong = INLINE_BIDI_NEUTRAL;
+	arabic = 0;
 	left = 0;
 	number = 0;
 	right = 0;
@@ -3447,6 +3471,8 @@ inline_bidi_scan(
 		} else if (class == INLINE_BIDI_RIGHT) {
 			right = 1;
 			*last_strong = class;
+		} else if (class == INLINE_BIDI_ARABIC) {
+			arabic = 1;
 		} else {
 			number = 1;
 		}
@@ -3455,13 +3481,15 @@ inline_bidi_scan(
 		*kind = INLINE_BIDI_RIGHT;
 	else if (left)
 		*kind = INLINE_BIDI_LEFT;
+	else if (arabic)
+		*kind = INLINE_BIDI_ARABIC;
 	else if (number)
 		*kind = INLINE_BIDI_NUMBER;
 	else
 		*kind = INLINE_BIDI_NEUTRAL;
 }
 
-/* Whether the text of a block's own inline content (not that of atomic boxes in it) holds right-to-left text. */
+/* Whether the text of a block's own inline content (not that of atomic boxes in it) holds right-to-left text or Arabic numbers. */
 static int
 inline_holds_right(
 	const struct layout_box *block)
@@ -3470,6 +3498,7 @@ inline_holds_right(
 	uint32_t code_point;
 	size_t offset;
 	size_t used;
+	int class;
 
 	box = block->first_child;
 	while (box != NULL) {
@@ -3479,7 +3508,8 @@ inline_holds_right(
 				if (box->text[offset] < 0x0590U)
 					continue;
 				used = wb_utf16_decode(box->text + offset, box->text_length - offset, &code_point);
-				if (inline_bidi_class(code_point) == INLINE_BIDI_RIGHT)
+				class = inline_bidi_class(code_point);
+				if (class == INLINE_BIDI_RIGHT || class == INLINE_BIDI_ARABIC)
 					return 1;
 			}
 		}
@@ -3499,8 +3529,9 @@ inline_holds_right(
 
 /*
  * The class a character of a text box cuts a word at where lines are reordered: its own, but a paired bracket's
- * own, a separator between two digits (rule W4) or a currency or percent sign beside a digit (W5) a digit's.
- * before is the class of the character before it in the word.
+ * own, a separator between two digits (rule W4; between two Arabic digits only a common one, not a plus or minus)
+ * the digits', or a currency or percent sign beside a European digit (W5) a digit's.  before is the class of the
+ * character before it in the word.
  */
 static int
 inline_cut_class(
@@ -3521,7 +3552,7 @@ inline_cut_class(
 	if (class != INLINE_BIDI_NEUTRAL)
 		return class;
 	separator = code_point == ',' || code_point == '.' || code_point == ':' || code_point == '/' || code_point == '+' ||
-	    code_point == '-';
+	    code_point == '-' || code_point == 0x060CU;
 	terminator = code_point == '#' || code_point == '$' || code_point == '%' || code_point == 0xB0U || code_point == 0xA2U ||
 	    code_point == 0xA3U || code_point == 0xA5U || (code_point >= 0x2030U && code_point <= 0x2034U) ||
 	    (code_point >= 0x20A0U && code_point <= 0x20CFU);
@@ -3532,6 +3563,9 @@ inline_cut_class(
 	next = 0;
 	if (offset + used < box->text_length)
 		wb_utf16_decode(box->text + offset + used, box->text_length - offset - used, &next);
+	if (separator && code_point != '+' && code_point != '-' && before == INLINE_BIDI_ARABIC &&
+	    inline_bidi_class(next) == INLINE_BIDI_ARABIC)
+		return INLINE_BIDI_ARABIC;
 	if (inline_bidi_class(next) != INLINE_BIDI_NUMBER)
 		return class;
 	if (terminator || before == INLINE_BIDI_NUMBER)
@@ -3620,8 +3654,9 @@ inline_bidi_fill(
  * class (rule N0, for the pairs on the line): taken in the order they open, a
  * pair around a strong class of the paragraph's direction (base) takes it; one
  * around only the other direction takes that when the last strong class before
- * the pair is that too (before when the line has none), else base.  A number
- * counts as right-to-left.  kind holds the pieces' classes after rule W7.
+ * the pair is that too (before when the line has none), else base.  A number,
+ * European or Arabic, counts as right-to-left.  kind holds the pieces' classes
+ * after rule W7.
  */
 static void
 inline_reorder_pairs(
@@ -3673,7 +3708,7 @@ inline_reorder_pairs(
 		same = 0;
 		other = 0;
 		for (at = index + 1U; at < partner[index]; at++) {
-			class = kind[at] == INLINE_BIDI_NUMBER ? INLINE_BIDI_RIGHT : kind[at];
+			class = kind[at] == INLINE_BIDI_NUMBER || kind[at] == INLINE_BIDI_ARABIC ? INLINE_BIDI_RIGHT : kind[at];
 			if (class == base)
 				same = 1;
 			else if (class != INLINE_BIDI_NEUTRAL)
@@ -3682,10 +3717,11 @@ inline_reorder_pairs(
 		if (same) {
 			class = base;
 		} else if (other) {
-			class = before == INLINE_BIDI_NUMBER ? INLINE_BIDI_RIGHT : before;
+			class = before == INLINE_BIDI_NUMBER || before == INLINE_BIDI_ARABIC ? INLINE_BIDI_RIGHT : before;
 			for (at = index; at > 0; at--) {
 				if (kind[at - 1U] != INLINE_BIDI_NEUTRAL) {
-					class = kind[at - 1U] == INLINE_BIDI_NUMBER ? INLINE_BIDI_RIGHT : kind[at - 1U];
+					class = kind[at - 1U] == INLINE_BIDI_NUMBER || kind[at - 1U] == INLINE_BIDI_ARABIC ? INLINE_BIDI_RIGHT :
+					    kind[at - 1U];
 					break;
 				}
 			}
@@ -3706,15 +3742,15 @@ inline_reorder_pairs(
  * whole runs of text or atomic boxes, each of one class except a run of
  * neutrals; the paired brackets of the line are solved by rule N0 first, the
  * ones whose pair is on another line are neutral).  The context beside the line, up to the
- * paragraph's ends, and the paragraph's direction come from bidi: a number
- * after left-to-right text is left-to-right text; what is neutral between two
- * left-to-right pieces is left-to-right, between two right-to-left ones (a
- * number counts as one) right-to-left, and the rest takes the paragraph's
- * direction.  Right-to-left text is at level 1, so its pieces run from the
- * right (the painting turns the characters of a piece at that level);
- * left-to-right text is at 2 in a right-to-left paragraph and 0 in a
- * left-to-right one, and a number that stayed one at 2.  piece_start and
- * piece_end bound the line's pieces.
+ * paragraph's ends, and the paragraph's direction come from bidi: a European
+ * number after left-to-right text is left-to-right text (an Arabic one stays a
+ * number); what is neutral between two left-to-right pieces is left-to-right,
+ * between two right-to-left ones (a number counts as one) right-to-left, and
+ * the rest takes the paragraph's direction.  Right-to-left text is at level 1,
+ * so its pieces run from the right (the painting turns the characters of a
+ * piece at that level); left-to-right text is at 2 in a right-to-left
+ * paragraph and 0 in a left-to-right one, and a number that stayed one at 2.
+ * piece_start and piece_end bound the line's pieces.
  */
 static void
 inline_reorder(
@@ -3756,7 +3792,7 @@ inline_reorder(
 	order = NULL;
 	copy = NULL;
 
-	/* Each piece's class: right-to-left text, left-to-right text, a number, or neutral (a piece cut where its class changes has one). */
+	/* Each piece's class: right-to-left text, left-to-right text, a European or Arabic number, or neutral (a piece cut where its class changes has one). */
 	for (index = 0; index < count; index++) {
 		kind[index] = INLINE_BIDI_NEUTRAL;
 		if (line->fragments[index].edge != 0 || line->fragments[index].text == NULL)
@@ -3770,7 +3806,7 @@ inline_reorder(
 	low = base == INLINE_BIDI_RIGHT ? 1 : 0;
 	ltr = low == 1 ? 2 : 0;
 
-	/* A number after left-to-right text in its paragraph is left-to-right text, one after right-to-left text stays a number. */
+	/* A European number after left-to-right text in its paragraph is left-to-right text; one after right-to-left text, and an Arabic one, stay numbers. */
 	before = bidi != NULL ? bidi->before[piece_start] : base;
 	strong = before;
 	for (index = 0; index < count; index++) {
@@ -3783,9 +3819,14 @@ inline_reorder(
 	/* The paired brackets on the line take a strong class from what they hold (rule N0). */
 	inline_reorder_pairs(line, count, kind, before, base);
 
-	/* What follows the line in its paragraph: a number there is read with the last strong class of this line; the paragraph's end counts as its direction. */
+	/*
+	 * What follows the line in its paragraph: a European number there is read with the last strong class of this line,
+	 * an Arabic one as right-to-left; the paragraph's end counts as its direction.
+	 */
 	after = bidi != NULL ? bidi->after[piece_end] : INLINE_BIDI_NEUTRAL;
-	if (after == INLINE_BIDI_NUMBER)
+	if (after == INLINE_BIDI_ARABIC)
+		after = INLINE_BIDI_RIGHT;
+	else if (after == INLINE_BIDI_NUMBER)
 		after = strong == INLINE_BIDI_LEFT ? INLINE_BIDI_LEFT : INLINE_BIDI_RIGHT;
 	else if (after == INLINE_BIDI_NEUTRAL)
 		after = base;
@@ -4609,7 +4650,7 @@ inline_shift(
 			shift = -layout_from_px(style->vertical_offset.value);
 		} else if (style->vertical_offset.unit == CSS_UNIT_PERCENT) {
 			inline_line_height(tree, style, &line_above, &line_below);
-			shift = -layout_percent((line_above + line_below), style->vertical_offset.value, 0.0f);
+			shift = -layout_percent((line_above + line_below), style->vertical_offset.value, style->vertical_offset.offset);
 		}
 
 		/* The shift is found. */

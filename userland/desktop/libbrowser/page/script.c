@@ -140,9 +140,11 @@ struct script_access {
  * NULL is GET, lines NULL is none, body NULL with has_body an empty one), the redirects followed, whether a hop has
  * left the request's origin (tainted: the response is checked as CORS, or opaque for no-cors), whether a redirect
  * crossed origins away from the request's (origin_null: its origin goes out as "null"), and whether the last hop's
- * redirect is the response (opaque_redirect: the request's redirect mode is manual).
+ * redirect is the response (opaque_redirect: the request's redirect mode is manual).  first is the location the request began with (location
+ * is where its latest hop goes).
  */
 struct script_hop {
+	char *first;
 	char *location;
 	char *method;
 	char *lines;
@@ -170,6 +172,9 @@ struct page_fetch_request {
 	void *done_context;
 	struct script_access access;
 	struct script_hop hop;
+
+	/* Whether the page's own document asked (a frame's request is its frame's, and not the page's resource timeline's). */
+	int timing_own;
 
 	/*
 	 * What tells the script of a response as it comes (NULL when it asked for none), whether it was told of the
@@ -244,6 +249,7 @@ static int script_settle_rounds(struct page *page, double budget);
 static int script_requests_waiting(const struct page *page);
 static int page_fire_load_events(struct page *page);
 static void script_layout_fonts(struct page *page);
+static int script_needs_layout(struct page *page, int frames_too);
 static int script_prefetched_same_sheet(const struct page *page, const struct page_prefetched *entry);
 static void script_console(void *context, int level, const char *text, size_t length);
 static void script_time(void *context, const char *name, int known_inline, int64_t microseconds);
@@ -2616,6 +2622,7 @@ script_hop_init(
 	const struct bind_request *request)
 {
 	memset(hop, 0, sizeof(*hop));
+	hop->first = strdup(location);
 	hop->location = strdup(location);
 	if (request->method != NULL)
 		hop->method = strdup(request->method);
@@ -2629,7 +2636,7 @@ script_hop_init(
 			hop->body_length = request->body_length;
 		}
 	}
-	if (hop->location == NULL || (request->method != NULL && hop->method == NULL) || (request->headers != NULL && request->headers[0] != '\0' && hop->lines == NULL) ||
+	if (hop->first == NULL || hop->location == NULL || (request->method != NULL && hop->method == NULL) || (request->headers != NULL && request->headers[0] != '\0' && hop->lines == NULL) ||
 	    (request->body != NULL && request->body_length != 0 && hop->body == NULL)) {
 		script_hop_release(hop);
 		return ENOMEM;
@@ -2642,6 +2649,7 @@ static void
 script_hop_release(
 	struct script_hop *hop)
 {
+	free(hop->first);
 	free(hop->location);
 	free(hop->method);
 	free(hop->lines);
@@ -3106,6 +3114,7 @@ script_request(
 			entry->chunk = request->chunk;
 			entry->sent = request->sent;
 			entry->access = access;
+			entry->timing_own = request->window == NULL || request->window == page->window;
 			error = script_hop_init(&entry->hop, wb_buffer_string(&location), request);
 			if (error == 0)
 				error = wb_vector_push(&page->fetches, &entry);
@@ -3252,6 +3261,10 @@ script_fetch_arrived(
 		if (error == 0)
 			return;
 	}
+
+	/* The last response of the request is a resource of the page's own document. */
+	if (entry->timing_own)
+		page_resource_timing_request(entry->page, "fetch", entry->hop.first, request, 0);
 	response_status = 0;
 	response_url = NULL;
 	headers = "";
@@ -4397,6 +4410,7 @@ script_prepare_external(
 	struct net_url base;
 	struct net_url parsed;
 	char *location_final;
+	int64_t begun;
 	int remote;
 	int blank;
 	int unresolved;
@@ -4529,10 +4543,15 @@ script_prepare_external(
 	} else {
 		wb_buffer_init(&final);
 		wb_buffer_init(&content_type);
+		begun = wb_stats_now_us();
 		if (cors != PAGE_CORS_NONE && remote)
 			error = page_script_fetch_cors_now(page, window, script, cors, entry->location, &bytes, &final, &content_type, &status);
 		else
 			error = page_fetch_now(page, entry->location, NET_FETCH_SCRIPT, &bytes, &final, &content_type, &status);
+		if (error == 0 && remote && window == page->window)
+			page_resource_timing_sync(page, "script", entry->location, wb_buffer_string(&final), status, NULL, 0,
+			    (const char *)content_type.data, content_type.length, bytes.length, begun,
+			    dom_attribute_ascii(script, "async") == NULL && dom_attribute_ascii(script, "defer") == NULL);
 		if (error == 0 && (status < 200 || status > 299))
 			error = EINVAL;
 		if (error == 0)
@@ -4898,6 +4917,11 @@ script_arrived(
 	entry->request = NULL;
 	error = net_request_error(request);
 	response = net_request_response(request);
+
+	/* A script of the page's own document is a resource of it; one the parser waits for blocks rendering. */
+	if (script_entry_window(entry) == entry->page->window)
+		page_resource_timing_request(entry->page, "script", entry->location, request,
+		    !entry->delays_load && dom_attribute_ascii(entry->element, "async") == NULL && dom_attribute_ascii(entry->element, "defer") == NULL);
 	if (error == 0 && (response->status < 200 || response->status > 299))
 		error = EINVAL;
 
@@ -5395,6 +5419,7 @@ page_set_time(
 
 	/* The spares of the canvases no longer drawn go. */
 	canvas_spares_sweep(&page->canvas_spares, page->now);
+	page_child_tree_settle(page);
 
 	/* The web fonts read while a script ran come before the timers. */
 	page_fonts_release_held(page);
@@ -5702,11 +5727,14 @@ script_requests_waiting(
 }
 
 /*
- * Tells whether the document changed since the page was laid out.
+ * Tells whether the document changed since the page was laid out, and with frames_too set, whether the document of a
+ * frame changed since then (the page's boxes stay what they are for that change: an iframe's box is not made of its
+ * document, but the page is laid out again to show it).
  */
-int
-page_needs_layout(
-	struct page *page)
+static int
+script_needs_layout(
+	struct page *page,
+	int frames_too)
 {
 	uint64_t frames;
 	int pending;
@@ -5722,7 +5750,7 @@ page_needs_layout(
 		return 1;
 
 	/* A frame's document that changed (a document of no iframe, unchanged since the layout, still has none to walk). */
-	if (page->laid_out_iframes != 0 || page->frame_cache.count != 0) {
+	if (frames_too && (page->laid_out_iframes != 0 || page->frame_cache.count != 0)) {
 		frames = page_frames_generation(page);
 		if (page->laid_out_frames != frames)
 			return 1;
@@ -5753,6 +5781,22 @@ page_needs_layout(
 
 	/* The layout is up to date. */
 	return 0;
+}
+
+/* Tells whether the page is to be laid out again, for its own document or for that of a frame. */
+int
+page_needs_layout(
+	struct page *page)
+{
+	return script_needs_layout(page, 1);
+}
+
+/* Tells whether the boxes of the page's own document may have changed since the page was laid out (a frame's document aside). */
+int
+page_needs_layout_boxes(
+	struct page *page)
+{
+	return script_needs_layout(page, 0);
 }
 
 /* Writes a console line to the embedder's console, or to standard error. */

@@ -111,6 +111,8 @@ struct css_filter {
 #define CSS_PSEUDO_ELEMENT_FIRST_LINE 11
 /* A list item's marker, whose style only scripts ask for (it makes no box of its own here). */
 #define CSS_PSEUDO_ELEMENT_MARKER 12
+/* The box drawn behind an element in the top layer (a modal dialog, an open popover), over the rest of the page. */
+#define CSS_PSEUDO_ELEMENT_BACKDROP 13
 /* The translation a view transition group's style starts with until its rectangle is known (an author's transform replaces it). */
 /* The places a view transition pseudo-element can have among its siblings (for :first-child, :last-child and :only-child). */
 #define CSS_VT_FIRST 1
@@ -726,6 +728,18 @@ enum css_background_size {
 enum css_font_weight_relative {
 	CSS_FONT_WEIGHT_BOLDER = -1,
 	CSS_FONT_WEIGHT_LIGHTER = -2
+};
+
+/*
+ * The forms of font-style, as the declared value's keyword carries them (an angle in its number for
+ * CSS_FONT_STYLE_OBLIQUE_ANGLE) and as the style keeps them.
+ */
+enum css_font_style {
+	CSS_FONT_STYLE_NORMAL = 0,
+	CSS_FONT_STYLE_ITALIC = 1,
+	/* oblique without an angle. */
+	CSS_FONT_STYLE_OBLIQUE = 2,
+	CSS_FONT_STYLE_OBLIQUE_ANGLE = 3
 };
 
 /*
@@ -1377,6 +1391,8 @@ struct css_style {
 	int overflow_x;
 	int overflow_y;
 	int visibility;
+	/* overlay: 1 (auto) while the element is in the top layer (an open popover, a modal dialog) or a transition keeps it there, else 0 (none). */
+	int overlay;
 	struct css_length width;
 	struct css_length height;
 	struct css_length min_width;
@@ -1671,7 +1687,11 @@ struct css_style {
 	float font_size_target;
 	int font_size_keyword;
 	float font_weight;
+	/* Whether the text is slanted (any font_style but normal), which picks the face. */
 	int font_italic;
+	/* The form of font-style (css_font_style), and for an oblique angle the angle in degrees (not zero). */
+	int font_style;
+	float font_oblique;
 	int generic_family;
 	struct vm_string *families[CSS_FAMILIES_MAX];
 	int family_count;
@@ -1736,6 +1756,8 @@ struct css_style {
 	int text_decoration_line;
 	int text_decoration_thickness_kind;
 	struct css_length text_decoration_thickness;
+	/* text-underline-offset: CSS_UNIT_AUTO, or the distance of an underline below the baseline (a percentage is of the font size). */
+	struct css_length text_underline_offset;
 	int text_decoration_style;
 	int text_decoration_skip_ink;
 	uint32_t text_decoration_color;

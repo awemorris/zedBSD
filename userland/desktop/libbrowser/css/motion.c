@@ -223,8 +223,12 @@ static const struct motion_field motion_fields[] = {
 	{ "overflow-x", "overflow", MOTION_FIELD_KEYWORD, (int)offsetof(struct css_style, overflow_x) },
 	{ "overflow-y", "overflow", MOTION_FIELD_KEYWORD, (int)offsetof(struct css_style, overflow_y) },
 	{ "visibility", "", MOTION_FIELD_VISIBILITY, (int)offsetof(struct css_style, visibility) },
+	{ "overlay", "", MOTION_FIELD_KEYWORD, (int)offsetof(struct css_style, overlay) },
 	{ "display", "", MOTION_FIELD_DISPLAY, 0 }
 };
+
+/* The channel of overlay, just before display's: like display, it shows auto for the whole of a transition between auto and none. */
+#define MOTION_OVERLAY (MOTION_CHANNELS_ALL - 2)
 
 /* The channel of display, the last one: it applies before the others, as a held display decides whether the style is one of display: none. */
 #define MOTION_DISPLAY (MOTION_CHANNELS_ALL - 1)
@@ -2543,6 +2547,11 @@ motion_current(
 			*out = eased > 0.0f ? run->to : run->from;
 		else if (motion_field_kind(channel) == MOTION_FIELD_DISPLAY && (int)run->to.whole == CSS_DISPLAY_NONE)
 			*out = eased < 1.0f ? run->from : run->to;
+		/* So does overlay with auto (https://drafts.csswg.org/css-position-4/#overlay). */
+		else if (channel == MOTION_OVERLAY && (int)run->from.whole == 0)
+			*out = eased > 0.0f ? run->to : run->from;
+		else if (channel == MOTION_OVERLAY && (int)run->to.whole == 0)
+			*out = eased < 1.0f ? run->from : run->to;
 		else
 			*out = eased < 0.5f ? run->from : run->to;
 		return;
@@ -3148,14 +3157,19 @@ css_motions_apply(
 
 	/*
 	 * display comes first: while its transition runs to none, the style shows the value before, and is no style of display: none
-	 * for the checks below (the other transitions run on until it ends).
+	 * for the checks below (the other transitions run on until it ends).  One that goes before its end is counted as the others are:
+	 * going back to the value it holds changes no box, and the count is what tells the page to cancel its events.
 	 */
 	if (record->channel != NULL) {
 		eligible = items[MOTION_DISPLAY].found && items[MOTION_DISPLAY].duration + items[MOTION_DISPLAY].delay > 0.0;
 		animated = record->anim_seen && motion_mask_has(&record->anim_mask, MOTION_DISPLAY);
+		run = record->channel[MOTION_DISPLAY].run;
+		live = run != NULL && (run->pending || now - run->start - run->delay < run->duration);
 		error = motion_channel_apply(&record->channel[MOTION_DISPLAY], MOTION_DISPLAY, intern, style, &items[MOTION_DISPLAY], eligible, animated, ticked, now);
 		if (error != 0)
 			return error;
+		if (live && record->channel[MOTION_DISPLAY].run == NULL)
+			motions->cancels++;
 	}
 
 	/*

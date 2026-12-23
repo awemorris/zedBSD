@@ -610,6 +610,8 @@ struct dom_element {
 	double scroll_y;
 	/* Whether a popover is showing (in the top layer). */
 	int popover_open;
+	/* Whether the element is in the top layer as a modal dialog (showModal), not as a popover. */
+	int dialog_modal;
 	/* What a custom element definition made of the element (DOM_CUSTOM_*); :defined reads it. */
 	int custom_state;
 	/* The last position-try fallback that fit (1-based, 0 for the base position) and the list it was found in. */
@@ -781,7 +783,7 @@ struct dom_document {
 	 * shape_generation grows with every change that may change which nodes a tree holds or in what order (a node
 	 * going in or out, the whole document, the adopted sheets, a subtree adopted away), in or out of the document,
 	 * but not with an attribute, characters, a state, a scroll, a resource or an animation.  listed_generation grows
-	 * with it and with every change of an attribute named class or name (or one not known).  The live lists remember
+	 * with it and with every change of an attribute named class, name or href (or one not known).  The live lists remember
 	 * a position as of the one their members follow (collection.c).
 	 */
 	uint32_t shape_generation;
@@ -826,6 +828,13 @@ struct dom_document {
 	void *template_view;
 	/* Grows only when what the document's base URL is made of may change: a subtree that goes in or out holds an HTML base element, an HTML base element's attribute changes, or the whole document changes.  It stays 0 while no HTML base was ever in the document. */
 	unsigned long base_generation;
+	/*
+	 * The first HTML base element of the tree that has an href (NULL: none), as of base_element_generation (a base_generation; 0: not
+	 * found yet).  It is found again when base_generation grows, which every change that could make another element the first one, or
+	 * take this one out of the tree, does.
+	 */
+	struct dom_element *base_element;
+	unsigned long base_element_generation;
 	/* Grows whenever the document's base URL may change: with base_generation, and when the page's own URL changes (pushState and replaceState). */
 	unsigned long url_epoch;
 	/* The HTML iframe and object elements of the tree, in shadow-including tree order, as of embedders_generation (an embed_generation, lookup.c). */

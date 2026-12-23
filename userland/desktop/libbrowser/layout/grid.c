@@ -85,6 +85,8 @@ struct grid_sizes {
 
 static int grid_fixed_rows_height(const struct layout_box *box, const struct grid_item *item, layout_unit gap, layout_unit *height);
 static int grid_normal_starts(const struct layout_box *box, const struct layout_box *grid, int inline_axis, int height_known);
+static int grid_ratio_stretched(const struct layout_box *box, const struct layout_box *grid, int *fit);
+static int grid_ratio_outgrows(struct layout_box *box, const struct grid_state *grid, const struct grid_item *item, layout_unit column_gap, layout_unit row_gap);
 static int grid_fixed_area_height(const struct layout_box *box, const struct grid_item *item, layout_unit gap, layout_unit *height);
 static int grid_save_used_tracks(struct layout_tree *tree, struct layout_box *box, const struct grid_state *grid);
 static int grid_copy_used_axis(struct layout_tree *tree, const layout_unit *sizes, int count, double **copy);
@@ -113,6 +115,7 @@ static void grid_size_rows(struct layout_tree *tree, struct layout_box *box, str
 static int grid_subgrid_axis(const struct layout_box *box, int columns);
 static int grid_percent_below(const struct layout_box *box, int depth);
 static int grid_hint_rows_height(const struct layout_box *box, const struct grid_item *item, layout_unit gap, layout_unit *height);
+static int grid_given_rows_height(const struct layout_box *box, const struct grid_item *item, layout_unit gap, layout_unit *height);
 static int grid_subgrid_flipped(const struct layout_box *sub, int columns);
 static int grid_subgrid_prepare(struct layout_tree *tree, struct layout_box *sub, const struct layout_box *parent, int column_first, int row_first);
 static int grid_subgrid_preset(struct layout_tree *tree, struct layout_box *sub, int columns, const layout_unit *sizes, int first, int tracks, layout_unit gap);
@@ -706,6 +709,7 @@ grid_layout(
 	int auto_top;
 	int auto_bottom;
 	int auto_block_margin;
+	int ratio_fit;
 	int saved_definite;
 	int handled;
 	int error;
@@ -969,7 +973,8 @@ grid_layout(
 			item = &grid.items[again];
 			if (item->box->style->width.unit == CSS_UNIT_AUTO && !grid_fixed_rows_height(box, item, row_gap, &area_height) &&
 			    (css_length_relative(&item->box->style->height) ||
-			    (item->box->style->height.unit == CSS_UNIT_AUTO && grid_percent_below(item->box, 0))))
+			    (item->box->style->height.unit == CSS_UNIT_AUTO && grid_percent_below(item->box, 0)) ||
+			    grid_ratio_outgrows(box, &grid, item, column_gap, row_gap)))
 				break;
 		}
 		if (again < grid.item_count && grid.row_count > 0) {
@@ -1143,7 +1148,8 @@ grid_layout(
 
 		/* A stretching item without a height of its own fills the area's height. */
 		frame = child->border[CSS_TOP] + child->padding[CSS_TOP] + child->padding[CSS_BOTTOM] + child->border[CSS_BOTTOM];
-		if (align == CSS_ALIGN_STRETCH && child->style->height.unit == CSS_UNIT_AUTO) {
+		if (align == CSS_ALIGN_STRETCH && child->style->height.unit == CSS_UNIT_AUTO &&
+		    (!grid_ratio_stretched(child, box, &ratio_fit) || !ratio_fit)) {
 			child->height = area_height - child->margin[CSS_TOP] - child->margin[CSS_BOTTOM] - frame;
 			if (child->height < 0)
 				child->height = 0;
@@ -3829,10 +3835,12 @@ grid_column_item_contribution(
 		own->height.unit = CSS_UNIT_PX;
 	}
 
-	/* An item that stretches to rows the first pass sized has their height, which its percentages resolve against. */
-	if (own->height.unit == CSS_UNIT_AUTO && item->parent != NULL && item->parent->grid_row_hint != NULL &&
+	/* An item that stretches to rows the first pass sized (or a subgrid was given) has their height, which its percentages resolve against. */
+	if (own->height.unit == CSS_UNIT_AUTO && item->parent != NULL &&
+	    (item->parent->grid_row_hint != NULL || item->parent->subgrid_rows != NULL) &&
 	    own->margin[CSS_TOP].unit != CSS_UNIT_AUTO && own->margin[CSS_BOTTOM].unit != CSS_UNIT_AUTO &&
-	    grid_hint_rows_height(item->parent, grid_item, grid_fixed_row_gap(tree, item->parent), &rows)) {
+	    (grid_given_rows_height(item->parent, grid_item, grid_fixed_row_gap(tree, item->parent), &rows) ||
+	    grid_hint_rows_height(item->parent, grid_item, grid_fixed_row_gap(tree, item->parent), &rows))) {
 		int align;
 
 		align = grid_in_flow_align(own->align_self);
@@ -4082,6 +4090,10 @@ grid_fixed_row_gap(
 {
 	layout_unit content;
 
+	/* A subgrid in rows lays them with the gap it was given. */
+	if (box->subgrid_rows != NULL)
+		return box->subgrid_row_gap;
+
 	/* An indefinite height. */
 	if (box->style->height.unit != CSS_UNIT_PX)
 		return grid_repeat_gap(&box->style->row_gap, 0, 0);
@@ -4106,14 +4118,12 @@ grid_ratio_width(
 	layout_unit gap,
 	layout_unit *width)
 {
-	const struct css_track *track;
 	struct layout_box *child;
 	layout_unit rows;
 	layout_unit height;
 	layout_unit frame_x;
 	layout_unit frame_y;
 	float ratio;
-	int row;
 
 	/* An auto width and a ratio: the style's for a box that is not replaced, the picture's for one that is. */
 	child = item->box;
@@ -4129,25 +4139,19 @@ grid_ratio_width(
 	if (child->style->height.unit == CSS_UNIT_PX) {
 		height = layout_from_px(child->style->height.value);
 	} else if (css_length_relative(&child->style->height)) {
-		rows = gap * (layout_unit)(item->row_span - 1);
-		for (row = item->row; row < item->row + item->row_span; row++) {
-			track = grid_row_track(box->style, row);
-			if (track->kind != CSS_TRACK_LENGTH || track->size.unit != CSS_UNIT_PX) {
-				if (!grid_hint_rows_height(box, item, gap, &rows))
-					return 0;
-				break;
-			}
-			rows += layout_from_px(track->size.value);
-		}
+		if (!grid_fixed_rows_height(box, item, gap, &rows))
+			return 0;
 		height = layout_length_percent(rows, &child->style->height);
 	} else if (child->style->height.unit == CSS_UNIT_AUTO && child->style->margin[CSS_TOP].unit != CSS_UNIT_AUTO &&
 	    child->style->margin[CSS_BOTTOM].unit != CSS_UNIT_AUTO) {
 		int align;
 
-		/* An item stretched in fixed rows is as tall as they are (less its margins). */
+		/* An item stretched in fixed rows is as tall as they are (less its margins); a normal alignment stretches a box that is not replaced. */
 		align = child->style->align_self;
 		if (align == CSS_ALIGN_AUTO)
 			align = box->style->align_items;
+		if (align == CSS_ALIGN_NORMAL && !child->replaced)
+			align = CSS_ALIGN_STRETCH;
 		if (align != CSS_ALIGN_STRETCH)
 			return 0;
 		if (!grid_fixed_rows_height(box, item, gap, &rows))
@@ -4168,20 +4172,20 @@ grid_ratio_width(
 	frame_y = child->border[CSS_TOP] + child->padding[CSS_TOP] + child->padding[CSS_BOTTOM] + child->border[CSS_BOTTOM];
 
 	/* The height keeps within its pixel limits first, and the width within its own after. */
-	if (child->replaced && child->style->max_height.unit == CSS_UNIT_PX &&
+	if (child->style->max_height.unit == CSS_UNIT_PX &&
 	    height > layout_from_px(child->style->max_height.value) - (child->style->box_sizing == CSS_BOX_SIZING_BORDER ? frame_y : 0))
 		height = layout_from_px(child->style->max_height.value) - (child->style->box_sizing == CSS_BOX_SIZING_BORDER ? frame_y : 0);
-	if (child->replaced && child->style->min_height.unit == CSS_UNIT_PX &&
+	if (child->style->min_height.unit == CSS_UNIT_PX &&
 	    height < layout_from_px(child->style->min_height.value) - (child->style->box_sizing == CSS_BOX_SIZING_BORDER ? frame_y : 0))
 		height = layout_from_px(child->style->min_height.value) - (child->style->box_sizing == CSS_BOX_SIZING_BORDER ? frame_y : 0);
 	if (child->style->box_sizing == CSS_BOX_SIZING_BORDER)
 		*width = (layout_unit)((float)height * ratio);
 	else
 		*width = (layout_unit)((float)height * ratio) + frame_x;
-	if (child->replaced && child->style->max_width.unit == CSS_UNIT_PX &&
+	if (child->style->max_width.unit == CSS_UNIT_PX &&
 	    *width > layout_from_px(child->style->max_width.value) + (child->style->box_sizing == CSS_BOX_SIZING_BORDER ? 0 : frame_x))
 		*width = layout_from_px(child->style->max_width.value) + (child->style->box_sizing == CSS_BOX_SIZING_BORDER ? 0 : frame_x);
-	if (child->replaced && child->style->min_width.unit == CSS_UNIT_PX &&
+	if (child->style->min_width.unit == CSS_UNIT_PX &&
 	    *width < layout_from_px(child->style->min_width.value) + (child->style->box_sizing == CSS_BOX_SIZING_BORDER ? 0 : frame_x))
 		*width = layout_from_px(child->style->min_width.value) + (child->style->box_sizing == CSS_BOX_SIZING_BORDER ? 0 : frame_x);
 	(void)frame_y;
@@ -4687,7 +4691,13 @@ grid_relay_item(
 	layout_unit content;
 	layout_unit ratio_width;
 	layout_unit ratio_height;
+	layout_unit minimum;
+	layout_unit side;
+	layout_unit sizing;
+	layout_unit bound;
+	int stretched;
 	int justify;
+	int fit;
 	int error;
 
 	/* The target content height: the whole area for a subgrid in rows, else from the percentage or the area's stretch. */
@@ -4712,6 +4722,16 @@ grid_relay_item(
 	/* The definite height keeps within the item's own maximum and minimum heights (a subgrid in rows fills the area). */
 	if (item->subgrid_row_span == 0)
 		content = grid_clamp_height(item, content, height, frame);
+
+	/* A box with a ratio that its area stretches is no narrower than its content's least width while it shows its overflow. */
+	stretched = align == CSS_ALIGN_STRETCH && item->subgrid_row_span == 0 && grid_ratio_stretched(item, item->parent, &fit);
+	minimum = 0;
+	if (stretched && item->style->min_width.unit == CSS_UNIT_AUTO && item->style->overflow_x == CSS_OVERFLOW_VISIBLE &&
+	    item->style->overflow_y == CSS_OVERFLOW_VISIBLE) {
+		error = layout_min_content(tree, item, &minimum);
+		if (error != 0)
+			return error;
+	}
 
 	own = layout_style_w(tree, item);
 	if (own == NULL)
@@ -4748,6 +4768,51 @@ grid_relay_item(
 		/* A stretched replaced item keeps its aspect ratio in the other axis. */
 		own->width.value = layout_to_px(
 		    (layout_unit)((float)content * (float)ratio_width / (float)ratio_height));
+	}
+	if (stretched) {
+		/* A box with a ratio takes its width from the stretched height (border boxes under border-box), within its limits. */
+		side = item->border[CSS_LEFT] + item->padding[CSS_LEFT] + item->padding[CSS_RIGHT] + item->border[CSS_RIGHT];
+		sizing = saved.box_sizing == CSS_BOX_SIZING_BORDER ? side : 0;
+		if (sizing != 0)
+			ratio_width = (layout_unit)((float)(content + frame) * own->aspect_ratio) - side;
+		else
+			ratio_width = (layout_unit)((float)content * own->aspect_ratio);
+		bound = grid_item_bound(&saved.max_width, width);
+		if (bound >= 0 && ratio_width > bound - sizing)
+			ratio_width = bound - sizing;
+		bound = grid_item_bound(&saved.min_width, width);
+		if (bound >= 0 && ratio_width < bound - sizing)
+			ratio_width = bound - sizing;
+		if (ratio_width < minimum)
+			ratio_width = minimum;
+		if (ratio_width < 0)
+			ratio_width = 0;
+		own->width.value = layout_to_px(ratio_width);
+
+		/* Auto margins share what the area leaves beside that width. */
+		bound = width - ratio_width - side - (saved.margin[CSS_LEFT].unit == CSS_UNIT_AUTO ? 0 : item->margin[CSS_LEFT]) -
+		    (saved.margin[CSS_RIGHT].unit == CSS_UNIT_AUTO ? 0 : item->margin[CSS_RIGHT]);
+		if (bound < 0)
+			bound = 0;
+		if (saved.margin[CSS_LEFT].unit == CSS_UNIT_AUTO && saved.margin[CSS_RIGHT].unit == CSS_UNIT_AUTO) {
+			item->margin[CSS_LEFT] = bound / 2;
+			item->margin[CSS_RIGHT] = bound - bound / 2;
+		} else if (saved.margin[CSS_LEFT].unit == CSS_UNIT_AUTO) {
+			item->margin[CSS_LEFT] = bound;
+		} else if (saved.margin[CSS_RIGHT].unit == CSS_UNIT_AUTO) {
+			item->margin[CSS_RIGHT] = bound;
+		}
+
+		/* A normal alignment's height comes back from that width through the ratio. */
+		if (fit) {
+			if (sizing != 0)
+				content = (layout_unit)((float)(ratio_width + side) / own->aspect_ratio) - frame;
+			else
+				content = (layout_unit)((float)ratio_width / own->aspect_ratio);
+			if (content < 0)
+				content = 0;
+			content = grid_clamp_height(item, content, height, frame);
+		}
 	}
 	own->width.offset = 0;
 	own->min_width.unit = CSS_UNIT_PX;
@@ -5229,7 +5294,9 @@ grid_fixed_area_height(
 	const struct css_track *track;
 	int row;
 
-	/* Each row the item spans. */
+	/* The rows a subgrid was given, or each row the item spans. */
+	if (grid_given_rows_height(box, item, gap, height))
+		return 1;
 	*height = gap * (layout_unit)(item->row_span - 1);
 	for (row = item->row; row < item->row + item->row_span; row++) {
 		track = grid_row_track(box->style, row);
@@ -5302,6 +5369,7 @@ grid_normal_starts(
 	int height_known)
 {
 	int justify;
+	int align;
 
 	/* A replaced item. */
 	if (box->replaced)
@@ -5311,9 +5379,16 @@ grid_normal_starts(
 	if (box->style->aspect_ratio <= 0.0f)
 		return 0;
 
-	/* The inline axis: a set height gives the width. */
+	/* The inline axis: a set height gives the width, and so does the area's height once known under an explicit stretch. */
+	if (inline_axis && box->style->height.unit == CSS_UNIT_AUTO) {
+		align = grid_in_flow_align(box->style->align_self);
+		if (align == CSS_ALIGN_AUTO && grid != NULL)
+			align = grid->style->align_items;
+		return height_known && align == CSS_ALIGN_STRETCH && box->style->margin[CSS_TOP].unit != CSS_UNIT_AUTO &&
+		    box->style->margin[CSS_BOTTOM].unit != CSS_UNIT_AUTO;
+	}
 	if (inline_axis)
-		return box->style->height.unit != CSS_UNIT_AUTO && (!css_length_relative(&box->style->height) || height_known);
+		return !css_length_relative(&box->style->height) || height_known;
 
 	/* The block axis: a width that fills the area gives the height. */
 	if (box->style->width.unit != CSS_UNIT_AUTO)
@@ -5324,6 +5399,91 @@ grid_normal_starts(
 	if (justify == CSS_ALIGN_AUTO && grid != NULL)
 		justify = grid->style->justify_items;
 	return justify == CSS_ALIGN_NORMAL || justify == CSS_ALIGN_AUTO || justify == CSS_ALIGN_STRETCH;
+}
+
+/*
+ * Tells whether an item with an aspect-ratio and an auto width and height
+ * takes its width from the height its area stretches it to, its inline axis
+ * not being stretched; *fit tells that the stretch came from a normal
+ * alignment, so that its height follows that width back through the ratio.
+ */
+static int
+grid_ratio_stretched(
+	const struct layout_box *box,
+	const struct layout_box *grid,
+	int *fit)
+{
+	int align;
+	int justify;
+
+	/* A box that is not replaced, with a ratio of its own and auto sizes, in a horizontal grid. */
+	*fit = 0;
+	if (box->replaced || box->style->aspect_ratio <= 0.0f || box->style->width.unit != CSS_UNIT_AUTO ||
+	    box->style->height.unit != CSS_UNIT_AUTO || box->style->writing_mode != CSS_WRITING_HORIZONTAL_TB ||
+	    grid == NULL || grid->style->writing_mode != CSS_WRITING_HORIZONTAL_TB)
+		return 0;
+
+	/* Stretched in the block axis, explicitly or by a normal alignment. */
+	if (box->style->margin[CSS_TOP].unit == CSS_UNIT_AUTO || box->style->margin[CSS_BOTTOM].unit == CSS_UNIT_AUTO)
+		return 0;
+	align = grid_in_flow_align(box->style->align_self);
+	if (align == CSS_ALIGN_AUTO)
+		align = grid->style->align_items;
+	if (align == CSS_ALIGN_NORMAL) {
+		if (grid_normal_starts(box, grid, 0, 1))
+			return 0;
+		*fit = 1;
+	} else if (align != CSS_ALIGN_STRETCH) {
+		return 0;
+	}
+
+	/* Not stretched in the inline axis. */
+	if (box->style->margin[CSS_LEFT].unit == CSS_UNIT_AUTO || box->style->margin[CSS_RIGHT].unit == CSS_UNIT_AUTO)
+		return 1;
+	justify = box->style->justify_self;
+	if (justify == CSS_ALIGN_AUTO)
+		justify = grid->style->justify_items;
+	if (justify == CSS_ALIGN_NORMAL)
+		return grid_normal_starts(box, grid, 1, 1);
+	return justify != CSS_ALIGN_STRETCH;
+}
+
+/*
+ * Tells whether an item with an aspect-ratio and an auto height, stretched
+ * in rows that were not fixed, would through their height from the first
+ * pass contribute more width than its columns have.
+ */
+static int
+grid_ratio_outgrows(
+	struct layout_box *box,
+	const struct grid_state *grid,
+	const struct grid_item *item,
+	layout_unit column_gap,
+	layout_unit row_gap)
+{
+	layout_unit width;
+	layout_unit area;
+	int position;
+	int known;
+
+	/* A box that is not replaced, with a ratio of its own and an auto height. */
+	if (item->box->replaced || item->box->style->aspect_ratio <= 0.0f || item->box->style->height.unit != CSS_UNIT_AUTO)
+		return 0;
+
+	/* Its contribution with the first pass's rows. */
+	box->grid_row_hint = grid->rows;
+	box->grid_row_hint_count = grid->row_count;
+	known = grid_ratio_width(box, item, row_gap, &width);
+	box->grid_row_hint = NULL;
+	box->grid_row_hint_count = 0;
+	if (!known)
+		return 0;
+
+	/* More than the columns it spans. */
+	area = column_gap * (layout_unit)(item->column_span - 1);
+	for (position = item->column; position < item->column + item->column_span; position++)
+		area += grid->columns[position];
+	return width > area;
 }
 
 /* Tells whether a box has a descendant (a few levels down) whose height is a percentage. */
@@ -5366,6 +5526,27 @@ grid_hint_rows_height(
 	return 1;
 }
 
+/* Adds up the rows a subgrid was given that an item spans (and the gaps between them); tells whether it has them. */
+static int
+grid_given_rows_height(
+	const struct layout_box *box,
+	const struct grid_item *item,
+	layout_unit gap,
+	layout_unit *height)
+{
+	layout_unit rows;
+	int row;
+
+	/* Only a subgrid in rows, once its parent has sized them. */
+	if (box->subgrid_rows == NULL || item->row < 0 || item->row + item->row_span > box->subgrid_row_span)
+		return 0;
+	rows = gap * (layout_unit)(item->row_span - 1);
+	for (row = item->row; row < item->row + item->row_span; row++)
+		rows += box->subgrid_rows[row];
+	*height = rows;
+	return 1;
+}
+
 /* Adds up the fixed (pixel) rows an item spans and the gaps between them; tells whether every one of them is fixed. */
 static int
 grid_fixed_rows_height(
@@ -5378,6 +5559,9 @@ grid_fixed_rows_height(
 	layout_unit rows;
 	int row;
 
+	/* The rows a subgrid was given are as fixed. */
+	if (grid_given_rows_height(box, item, gap, height))
+		return 1;
 	rows = gap * (layout_unit)(item->row_span - 1);
 	for (row = item->row; row < item->row + item->row_span; row++) {
 		track = grid_row_track(box->style, row);

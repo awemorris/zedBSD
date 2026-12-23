@@ -21,6 +21,7 @@
 #include "userland/desktop/portable.h"
 
 #include <errno.h>
+#include <limits.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -75,15 +76,18 @@ static int box_fonts_inline_level(const struct layout_box *box);
 static int box_positioned_inline(const struct layout_box *box);
 static void box_mark_below(struct layout_box *top);
 static int box_build_element(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, const struct css_style *parent_style, struct layout_box *parent, int depth);
+static int box_build_backdrop(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, const struct css_style *element_style, struct layout_box *parent);
 static int box_build_pseudo(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, struct layout_box *box, int pseudo, int depth);
 static void box_counters_apply(struct layout_tree *tree, const struct dom_element *element, const struct css_style *style, int depth);
 static void box_counters_leave(struct layout_tree *tree, int depth);
 static int box_build_children(struct layout_tree *tree, struct css_engine *css, struct dom_node *node, const struct css_style *style, struct layout_box *box, int depth);
+static int box_build_child(struct layout_tree *tree, struct css_engine *css, struct dom_node *child, const struct css_style *style, struct layout_box *box, int depth);
 static struct layout_box *box_new(struct layout_tree *tree, int kind, struct dom_node *node, const struct css_style *style, int writable);
 static void box_append(struct layout_box *parent, struct layout_box *child);
 static int box_is_inline_level(const struct layout_box *box);
 static int box_is_whitespace(const struct layout_box *box);
-static int box_details_content(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, struct layout_box *box);
+static int box_details_style(struct css_engine *css, struct dom_element *element, const struct layout_box *box, struct css_style **out);
+static int box_details_content(struct layout_tree *tree, struct layout_box *box, const struct css_style *style);
 static int box_first_letter(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, struct layout_box *box);
 static int box_first_line(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, struct layout_box *box);
 static int box_first_letter_in(struct layout_tree *tree, struct layout_box *parent, const struct css_style *style, int depth, int *done);
@@ -1872,6 +1876,8 @@ box_build_element(
 	int depth)
 {
 	struct css_style *style;
+	struct css_style *content;
+	struct dom_node *child;
 	struct layout_box *box;
 	struct layout_kind kinds;
 	struct layout_svg_fo *foreign;
@@ -1894,6 +1900,7 @@ box_build_element(
 	/* What an svg's walk handed this element (whatever way the build goes on): taken at once, so that no other element gets it. */
 	foreign = tree->foreign_next;
 	tree->foreign_next = NULL;
+	content = NULL;
 
 	/* Boxes past the depth limit are dropped. */
 	if (depth > LAYOUT_DEPTH_MAX)
@@ -2053,10 +2060,13 @@ box_build_element(
 		box->has_baseline = 0;
 	}
 
-	/* The box goes under its parent, or is the root. */
+	/* The box goes under its parent (after the ::backdrop of an element in the top layer), or is the root. */
 	if (parent == NULL) {
 		tree->root = box;
 	} else {
+		error = box_build_backdrop(tree, css, element, style, parent);
+		if (error != 0)
+			goto done;
 		box_append(parent, box);
 	}
 
@@ -2103,9 +2113,21 @@ box_build_element(
 	error = box_build_pseudo(tree, css, element, box, CSS_PSEUDO_ELEMENT_BEFORE, depth);
 	if (tree->construct_profile)
 		layout_profile_construct_add(LAYOUT_CONSTRUCT_PSEUDO, started);
+	if (error == 0)
+		error = box_details_style(css, element, box, &content);
 	if (error != 0)
 		goto done;
-	if (!is_bare) {
+	if (!is_bare && content != NULL && (content->display == CSS_DISPLAY_NONE || content->content_visibility == 2)) {
+		/* A details element whose ::details-content hides its content (a closed one, by the user agent's sheet) has boxes only for its first summary. */
+		for (child = element->node.first_child; child != NULL; child = child->next) {
+			if (dom_element_is(child, DOM_NS_HTML, DOM_TAG_SUMMARY)) {
+				error = box_build_child(tree, css, child, style, box, depth + 1);
+				break;
+			}
+		}
+		if (error != 0)
+			goto done;
+	} else if (!is_bare) {
 		error = box_build_children(tree, css, &element->node, style, box, depth + 1);
 		if (error != 0)
 			goto done;
@@ -2113,7 +2135,7 @@ box_build_element(
 	started = 0;
 	if (tree->construct_profile)
 		started = layout_profile_construct_start();
-	error = box_details_content(tree, css, element, box);
+	error = box_details_content(tree, box, content);
 	if (error == 0)
 		error = box_build_pseudo(tree, css, element, box, CSS_PSEUDO_ELEMENT_AFTER, depth);
 	if (error == 0)
@@ -2148,7 +2170,8 @@ done:
 	if (style->display == CSS_DISPLAY_LIST_ITEM)
 		tree->list_value = list_value;
 
-	/* The computed style is not needed once the children are built. */
+	/* The computed styles are not needed once the children are built. */
+	free(content);
 	free(style);
 
 	/* Reports whether the element's boxes were built. */
@@ -2348,25 +2371,22 @@ box_first_letter_in(
 }
 
 /*
- * Wraps a details element's content (every child box but its first summary's and the ::before box) in the box of its
- * ::details-content pseudo-element, when some rule names that.
+ * Computes the style of a details element's ::details-content pseudo-element into *out (malloc'd), NULL for an
+ * element that is not a details or a ::details-content that makes no box of its own (display: contents).  A
+ * ::details-content is a block unless the rules say otherwise.
  */
 static int
-box_details_content(
-	struct layout_tree *tree,
+box_details_style(
 	struct css_engine *css,
 	struct dom_element *element,
-	struct layout_box *box)
+	const struct layout_box *box,
+	struct css_style **out)
 {
 	struct css_style *style;
-	struct layout_box *wrapper;
-	struct layout_box *child;
-	struct layout_box *next;
-	const struct dom_element *summary;
-	int seen_summary;
 	int error;
 
-	/* Only a details element some rule gives a ::details-content. */
+	/* Only a details element some rule (the user agent's sheet's, for any) gives a ::details-content. */
+	*out = NULL;
 	if (element->ns != DOM_NS_HTML || element->tag != DOM_TAG_DETAILS)
 		return 0;
 	if ((box->style->pseudo_elements & (1 << CSS_PSEUDO_ELEMENT_DETAILS_CONTENT)) == 0)
@@ -2379,16 +2399,36 @@ box_details_content(
 		free(style);
 		return error;
 	}
-
-	/* It is a block unless the rules say otherwise; display: contents leaves the children where they are. */
 	if (style->display == CSS_DISPLAY_INLINE)
 		style->display = CSS_DISPLAY_BLOCK;
-	if (style->display == CSS_DISPLAY_NONE || style->display == CSS_DISPLAY_CONTENTS) {
+	if (style->display == CSS_DISPLAY_CONTENTS) {
 		free(style);
 		return 0;
 	}
+	*out = style;
+	return 0;
+}
+
+/*
+ * Wraps a details element's content (every child box but its first summary's and the ::before box) in the box of its
+ * ::details-content pseudo-element, of the style box_details_style computed (none for NULL or display: none).
+ */
+static int
+box_details_content(
+	struct layout_tree *tree,
+	struct layout_box *box,
+	const struct css_style *style)
+{
+	struct layout_box *wrapper;
+	struct layout_box *child;
+	struct layout_box *next;
+	const struct dom_element *summary;
+	int seen_summary;
+	int error;
+
+	if (style == NULL || style->display == CSS_DISPLAY_NONE)
+		return 0;
 	wrapper = box_new(tree, LAYOUT_BLOCK, NULL, style, box_writable(style, NULL, box, 0, 0, CSS_FLOAT_NONE, 0));
-	free(style);
 	if (wrapper == NULL)
 		return ENOMEM;
 
@@ -2958,6 +2998,54 @@ box_quote_append(
 	for (index = 0; error == 0 && index < quotes->strings[pair * 2U + (open ? 0U : 1U)]->length; index++)
 		error = wb_units_append_code_point(text, vm_string_at(quotes->strings[pair * 2U + (open ? 0U : 1U)], index));
 	return error;
+}
+
+/*
+ * Builds the ::backdrop box of an element in the top layer (a modal dialog, an open popover, or one a transition keeps
+ * there) when some rule names it: an empty block under the element's parent, just before the element's box, so that it
+ * is drawn under the element and over the rest of the page.  Like the element, it is above every z-index.
+ */
+static int
+box_build_backdrop(
+	struct layout_tree *tree,
+	struct css_engine *css,
+	struct dom_element *element,
+	const struct css_style *element_style,
+	struct layout_box *parent)
+{
+	struct css_style *style;
+	struct layout_box *generated;
+	int error;
+
+	/* Only an element in the top layer has one, and only when some rule names it. */
+	if ((element_style->pseudo_elements & (1 << CSS_PSEUDO_ELEMENT_BACKDROP)) == 0 ||
+	    (element->popover_open == 0 && element_style->overlay == 0))
+		return 0;
+
+	/* Its style, inherited from the element's. */
+	style = malloc(sizeof(*style));
+	if (style == NULL)
+		return ENOMEM;
+	error = css_engine_compute_pseudo(css, element, CSS_PSEUDO_ELEMENT_BACKDROP, element_style, style);
+	if (error != 0 || style->display == CSS_DISPLAY_NONE) {
+		free(style);
+		return error;
+	}
+
+	/* A block out of the flow, in the top layer. */
+	style->display = CSS_DISPLAY_BLOCK;
+	if (style->position != CSS_POSITION_ABSOLUTE)
+		style->position = CSS_POSITION_FIXED;
+	style->z_index = INT_MAX;
+	style->z_index_auto = 0;
+	generated = box_new(tree, LAYOUT_BLOCK, NULL, style, box_writable(style, NULL, parent, 0, 1, CSS_FLOAT_NONE, 0));
+	free(style);
+	if (generated == NULL)
+		return ENOMEM;
+	generated->out_of_flow = 1;
+	generated->pseudo = CSS_PSEUDO_ELEMENT_BACKDROP;
+	box_append(parent, generated);
+	return 0;
 }
 
 /*
@@ -5544,6 +5632,8 @@ box_anonymous_style(
 	style->font_size_keyword = parent->font_size_keyword;
 	style->font_weight = parent->font_weight;
 	style->font_italic = parent->font_italic;
+	style->font_style = parent->font_style;
+	style->font_oblique = parent->font_oblique;
 	style->generic_family = parent->generic_family;
 	memcpy(style->families, parent->families, sizeof(style->families));
 	style->family_count = parent->family_count;

@@ -49,6 +49,12 @@
 /* The largest font size, in pixels before the zoom (other browsers hold a font size to this). */
 #define CASCADE_FONT_SIZE_MAX		10000.0f
 
+/*
+ * The largest computed length, in pixels in the zoom: 2^25, the range of the
+ * layout's fixed point (other browsers hold an absolute length to it).
+ */
+#define CASCADE_LENGTH_MAX		33554432.0f
+
 /* The viewport the vw and vh units measure until the layout sets one. */
 #define CASCADE_DEFAULT_VIEWPORT_WIDTH	1024.0f
 #define CASCADE_DEFAULT_VIEWPORT_HEIGHT	768.0f
@@ -1141,6 +1147,9 @@ static void cascade_svg_target(struct css_style *style, const struct css_style *
 static struct css_length cascade_flex_basis(struct css_engine *engine, const struct css_value *value, float font_size);
 static struct css_length cascade_length(struct css_engine *engine, const struct css_value *value, float font_size);
 static struct css_length cascade_length_on(struct css_engine *engine, const struct css_value *value, float font_size, float basis);
+static struct css_length cascade_length_unheld(struct css_engine *engine, const struct css_value *value, float font_size);
+static struct css_length cascade_length_resolve(struct css_engine *engine, const struct css_value *value, float font_size, float basis);
+static struct css_length cascade_length_limit(struct css_length length);
 static struct css_length cascade_nonnegative(struct css_length length);
 static struct css_length cascade_zero_length(void);
 static void cascade_shape_far(const struct css_length *a, const struct css_length *b, struct css_length *side);
@@ -1238,6 +1247,7 @@ static float cascade_font_size_limit(float size, float zoom);
 static int cascade_font_size_keyword(const struct css_value *value, int parent_keyword);
 static struct css_length *cascade_text_target_length(struct css_style *style, int group);
 static float cascade_relative_weight(float parent, int bolder);
+static void cascade_font_style(struct css_style *style, const struct css_value *value);
 static void cascade_families(struct css_style *style, const struct css_value *value);
 static int cascade_monospace_only(const struct css_style *style);
 static int cascade_generic_is(const struct vm_string *family, const char *generic);
@@ -2656,6 +2666,32 @@ cascade_font_shown(
 }
 
 /*
+ * Shows an element that a transition of overlay keeps in the top layer as the user agent's sheet shows one there: above the page
+ * (the z-index the sheet gives the top layer), and a modal dialog fixed in the viewport, with the offsets and the overflow of one,
+ * where the author's style left the dialog's own.
+ */
+static void
+cascade_top_layer_held(
+	const struct dom_element *element,
+	struct css_style *style)
+{
+	style->z_index = INT_MAX;
+	style->z_index_auto = 0;
+	if (!dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_DIALOG) || style->position != CSS_POSITION_ABSOLUTE)
+		return;
+	style->position = CSS_POSITION_FIXED;
+	if (style->offset[CSS_TOP].unit == CSS_UNIT_AUTO && style->offset[CSS_BOTTOM].unit == CSS_UNIT_AUTO) {
+		style->offset[CSS_TOP].value = 0.0f;
+		style->offset[CSS_TOP].unit = CSS_UNIT_PX;
+		style->offset[CSS_BOTTOM] = style->offset[CSS_TOP];
+	}
+	if (style->overflow_x == CSS_OVERFLOW_VISIBLE && style->overflow_y == CSS_OVERFLOW_VISIBLE) {
+		style->overflow_x = CSS_OVERFLOW_AUTO;
+		style->overflow_y = CSS_OVERFLOW_AUTO;
+	}
+}
+
+/*
  * Makes a computed style the engine's: applies what the cascade noted (the marks on nodes, the element's anchor
  * option), lets the page's running transitions change it, keeps it or compares it with the one kept (retiring what
  * inherits from it when it differs) and tells the layout.
@@ -2731,6 +2767,10 @@ css_engine_commit(
 		}
 	}
 	engine->work.root_kept = NULL;
+
+	/* One a transition of overlay keeps in the top layer after it left it is shown as it was there. */
+	if (style->overlay != 0 && element->popover_open == 0)
+		cascade_top_layer_held(element, style);
 
 	/* Whether a query container's size went into it. */
 	engine->compute_contained = record->contained;
@@ -4239,6 +4279,10 @@ cascade_compute_painted(
 	looked = engine->work.visited_looked;
 	engine->work.visited_looked = outer | looked;
 
+	/* overlay is the user agent's: auto in the top layer, none elsewhere (only a transition holds auto after the element left it). */
+	if (error == 0)
+		style->overlay = pseudo == CSS_PSEUDO_ELEMENT_NONE && element->popover_open != 0;
+
 	/* The color it paints with, from the same custom properties of the animations as the style. */
 	if (error == 0)
 		error = cascade_paint_color(engine, element, parent, style, pseudo, looked);
@@ -4448,6 +4492,8 @@ cascade_compute(
 		style->font_size_keyword = parent->font_size_keyword;
 		style->font_weight = parent->font_weight;
 		style->font_italic = parent->font_italic;
+		style->font_style = parent->font_style;
+		style->font_oblique = parent->font_oblique;
 		style->generic_family = parent->generic_family;
 		memcpy(style->families, parent->families, sizeof(style->families));
 		style->family_count = parent->family_count;
@@ -4483,6 +4529,7 @@ cascade_compute(
 		style->list_style_inside = parent->list_style_inside;
 		style->quotes = parent->quotes;
 		style->text_decoration_skip_ink = parent->text_decoration_skip_ink;
+		style->text_underline_offset = parent->text_underline_offset;
 		style->text_stroke_width = parent->text_stroke_width;
 		style->text_fill_color = parent->text_fill_color;
 		style->text_fill_set = parent->text_fill_set;
@@ -4568,6 +4615,8 @@ cascade_compute(
 			style->letter_spacing.value *= engine->work.zoom_rel;
 		if (style->word_spacing.unit == CSS_UNIT_PX)
 			style->word_spacing.value *= engine->work.zoom_rel;
+		if (style->text_underline_offset.unit == CSS_UNIT_PX)
+			style->text_underline_offset.value *= engine->work.zoom_rel;
 		if (style->text_target.line_height.unit == CSS_UNIT_PX)
 			style->text_target.line_height.value *= engine->work.zoom_rel;
 		if (style->text_target.text_indent.unit == CSS_UNIT_PX)
@@ -4622,9 +4671,9 @@ cascade_compute(
 		    matches[index].declaration->property == CSS_PROP_TRANSITION_DELAY)
 			font_compared = 1;
 		if (matches[index].declaration->property == CSS_PROP_FONT_SIZE)
-			font_size = matches[index].declaration;
+			font_size = cascade_reverted(matches, index);
 		if (matches[index].declaration->property == CSS_PROP_FONT_FAMILY)
-			font_family = matches[index].declaration;
+			font_family = cascade_reverted(matches, index);
 		if (matches[index].declaration->property == CSS_PROP_LINE_HEIGHT)
 			line_height = cascade_reverted(matches, index);
 	}
@@ -5122,6 +5171,7 @@ css_initial_style(
 	style->min_height.unit = CSS_UNIT_AUTO;
 	style->max_height.unit = CSS_UNIT_NONE;
 	style->perspective.unit = CSS_UNIT_NONE;
+	style->text_underline_offset.unit = CSS_UNIT_AUTO;
 	for (side = 0; side < 4; side++) {
 		style->margin[side].unit = CSS_UNIT_PX;
 		style->padding[side].unit = CSS_UNIT_PX;
@@ -5537,6 +5587,25 @@ cascade_sheet_leave(
 	engine->work.scope_any = 1;
 }
 
+/* Tells whether an element is an option of an optgroup of a list box, which its hint indents below the group's label. */
+static int
+cascade_option_indented(
+	const struct dom_element *element)
+{
+	const struct dom_node *above;
+
+	/* An HTML option whose parent is an optgroup whose parent is a select that shows rows. */
+	if (!dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_OPTION))
+		return 0;
+	above = element->node.parent;
+	if (above == NULL || !dom_element_is(above, DOM_NS_HTML, DOM_TAG_OPTGROUP))
+		return 0;
+	above = above->parent;
+	if (above == NULL || !dom_element_is(above, DOM_NS_HTML, DOM_TAG_SELECT))
+		return 0;
+	return dom_select_list_rows((struct dom_element *)above) > 0;
+}
+
 /*
  * Adds the common HTML presentational hints as author declarations of
  * specificity zero.  They therefore win over the user agent sheet and lose
@@ -5550,7 +5619,6 @@ cascade_presentational(
 	struct wb_arena *scratch)
 {
 	const struct vm_string *value;
-	struct dom_node *above;
 	struct wb_units units;
 	int table;
 	int cell;
@@ -5685,10 +5753,7 @@ cascade_presentational(
 		error = cascade_hint_ascii(&units, "overflow-x:hidden;overflow-y:scroll;vertical-align:text-bottom;white-space:nowrap;");
 
 	/* An option of an optgroup of a list box is drawn indented below the group's label. */
-	above = element->node.parent;
-	if (error == 0 && dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_OPTION) && above != NULL &&
-	    dom_element_is(above, DOM_NS_HTML, DOM_TAG_OPTGROUP) && above->parent != NULL &&
-	    dom_element_is(above->parent, DOM_NS_HTML, DOM_TAG_SELECT) && dom_select_list_rows((struct dom_element *)above->parent) > 0)
+	if (error == 0 && cascade_option_indented(element))
 		error = cascade_hint_ascii(&units, "padding-inline-start:20px;");
 	if (error != 0) {
 		wb_units_release(&units);
@@ -10877,8 +10942,11 @@ cascade_pseudo_class(
 		/* The element the document's URL fragment names. */
 		return element->node.document->target == &element->node;
 	case CSS_PSEUDO_POPOVER_OPEN:
-		/* A popover that is showing. */
-		return element->popover_open;
+		/* A popover that is showing (a modal dialog is in the top layer too, but is no popover). */
+		return element->popover_open != 0 && !element->dialog_modal;
+	case CSS_PSEUDO_MODAL:
+		/* A dialog shown as a modal one. */
+		return element->popover_open != 0 && element->dialog_modal;
 	default:
 		return 0;
 	}
@@ -13656,8 +13724,9 @@ cascade_share_inline(
  * of this key reads of the others: the places of elements, their states and what is below them (the selectors that read them
  * are asked again, cascade_share_find), and what is on the parent's style (compared).  Its style attribute is in the key
  * by the declarations it gives (cascade_share_inline).  The attributes that make its presentational hints are in the key
- * (cascade_share_hint_named).  An element whose style reads more than that is refused: its language, the state of a
- * control, a shadow tree it hosts.
+ * (cascade_share_hint_named), and so is whether its hint indents it as an option of a group of a list box, which is told
+ * two elements above it.  An element whose style reads more than that is refused: its language, the state of a control,
+ * a shadow tree it hosts.
  */
 static void
 cascade_share_begin(
@@ -13713,7 +13782,7 @@ cascade_share_begin(
 	if (element->shadow_root != NULL || element->control != NULL || element->animation_scripted)
 		share->refused = 1;
 	if (element->ns == DOM_NS_HTML && (element->tag == DOM_TAG_INPUT || element->tag == DOM_TAG_TEXTAREA || element->tag == DOM_TAG_SELECT ||
-	    element->tag == DOM_TAG_BUTTON || element->tag == DOM_TAG_OPTION || element->tag == DOM_TAG_OPTGROUP))
+	    element->tag == DOM_TAG_BUTTON))
 		share->refused = 1;
 
 	/* Its own language. */
@@ -13743,6 +13812,10 @@ cascade_share_begin(
 		ok = 0;
 	if (ok)
 		ok = cascade_share_put(&share->key, (uint64_t)(uintptr_t)id);
+
+	/* Whether it is an option its hint indents below a group of a list box (what tells it is two elements above). */
+	if (ok)
+		ok = cascade_share_put(&share->key, (uint64_t)cascade_option_indented(element));
 
 	/* The declarations of its style attribute, by their count and address (an empty set by its count alone: its address tells nothing). */
 	if (ok)
@@ -15007,6 +15080,7 @@ cascade_apply(
 		    property == CSS_PROP_TEXT_STROKE_WIDTH ||
 		    property == CSS_PROP_TEXT_STROKE_COLOR ||
 		    property == CSS_PROP_TEXT_DECORATION_SKIP_INK ||
+		    property == CSS_PROP_TEXT_UNDERLINE_OFFSET ||
 		    property == CSS_PROP_CURSOR ||
 		    property == CSS_PROP_POINTER_EVENTS ||
 		    property == CSS_PROP_IMAGE_RENDERING ||
@@ -15354,7 +15428,7 @@ cascade_apply(
 			style->text_target.font_weight = cascade_relative_weight(parent->text_target.font_weight, value->keyword == CSS_FONT_WEIGHT_BOLDER);
 		break;
 	case CSS_PROP_FONT_STYLE:
-		style->font_italic = value->keyword;
+		cascade_font_style(style, value);
 		break;
 	case CSS_PROP_FONT_FAMILY:
 		cascade_families(style, value);
@@ -15407,7 +15481,7 @@ cascade_apply(
 			style->tab_size.value = value->number;
 			style->tab_size.offset = 0;
 		} else {
-			style->tab_size = cascade_length(engine, value, style->font_size);
+			style->tab_size = cascade_length_unheld(engine, value, style->font_size);
 			if (style->tab_size.unit != CSS_UNIT_PX)
 				style->tab_size.value = 0;
 			style->tab_size.unit = CSS_UNIT_PX;
@@ -15486,7 +15560,7 @@ cascade_apply(
 		/* Only a length in pixels moves in depth. */
 		style->translate_own_z = 0.0f;
 		if (value->kind != CSS_VALUE_KEYWORD) {
-			length = cascade_length(engine, value, style->font_size);
+			length = cascade_length_unheld(engine, value, style->font_size);
 			if (length.unit == CSS_UNIT_PX)
 				style->translate_own_z = length.value;
 		}
@@ -15536,7 +15610,7 @@ cascade_apply(
 		{
 			struct css_length width;
 
-			width = cascade_length(engine, value, style->font_size);
+			width = cascade_length_unheld(engine, value, style->font_size);
 			style->multicol_width = width.unit == CSS_UNIT_PX ? width.value : 0.0f;
 		}
 		break;
@@ -15667,6 +15741,14 @@ cascade_apply(
 		break;
 	case CSS_PROP_TEXT_DECORATION_SKIP_INK:
 		style->text_decoration_skip_ink = value->keyword;
+		break;
+	case CSS_PROP_TEXT_UNDERLINE_OFFSET:
+		if (value->kind == CSS_VALUE_LENGTH) {
+			style->text_underline_offset = cascade_length_on(engine, value, style->font_size, style->font_size);
+		} else {
+			memset(&style->text_underline_offset, 0, sizeof(style->text_underline_offset));
+			style->text_underline_offset.unit = CSS_UNIT_AUTO;
+		}
 		break;
 	case CSS_PROP_TEXT_DECORATION_COLOR:
 		style->text_decoration_current_color = value->color == CSS_CURRENT_COLOR;
@@ -15846,7 +15928,7 @@ cascade_apply(
 		style->outline_width = cascade_nonnegative(cascade_length(engine, value, style->font_size)).value;
 		break;
 	case CSS_PROP_TEXT_STROKE_WIDTH:
-		style->text_stroke_width = cascade_nonnegative(cascade_length(engine, value, style->font_size)).value;
+		style->text_stroke_width = cascade_nonnegative(cascade_length_unheld(engine, value, style->font_size)).value;
 		break;
 	case CSS_PROP_TEXT_FILL_COLOR:
 		/* currentcolor stays a keyword (inherited as one): the glyphs then take the color. */
@@ -15895,7 +15977,7 @@ cascade_apply(
 		style->shape_margin = cascade_length(engine, value, style->font_size);
 		break;
 	case CSS_PROP_PERSPECTIVE:
-		style->perspective = cascade_nonnegative(cascade_length(engine, value, style->font_size));
+		style->perspective = cascade_nonnegative(cascade_length_unheld(engine, value, style->font_size));
 		break;
 	case CSS_PROP_OFFSET_ROTATE:
 		/* reverse is auto turned half round. */
@@ -15911,7 +15993,8 @@ cascade_apply(
 			style->vertical_align = value->keyword;
 		} else {
 			style->vertical_align = CSS_VALIGN_LENGTH;
-			style->vertical_offset = cascade_length(engine, value, style->font_size);
+			/* The percentages are of the element's own line height, which min(), max() and clamp() compare too. */
+			style->vertical_offset = cascade_length_on(engine, value, style->font_size, engine->work.line_px);
 		}
 
 		/* The alignment is set. */
@@ -16450,6 +16533,8 @@ cascade_inherit(
 		break;
 	case CSS_PROP_FONT_STYLE:
 		style->font_italic = parent->font_italic;
+		style->font_style = parent->font_style;
+		style->font_oblique = parent->font_oblique;
 		break;
 	case CSS_PROP_FONT_FAMILY:
 		style->generic_family = parent->generic_family;
@@ -16684,6 +16769,9 @@ cascade_inherit(
 		break;
 	case CSS_PROP_TEXT_DECORATION_SKIP_INK:
 		style->text_decoration_skip_ink = parent->text_decoration_skip_ink;
+		break;
+	case CSS_PROP_TEXT_UNDERLINE_OFFSET:
+		style->text_underline_offset = parent->text_underline_offset;
 		break;
 	case CSS_PROP_TEXT_DECORATION_COLOR:
 		style->text_decoration_current_color = parent->text_decoration_current_color;
@@ -22295,7 +22383,7 @@ cascade_shadows(
 	for (index = 0; value->kind == CSS_VALUE_SHADOWS && value->shadows != NULL && index < value->shadows->count && index < CSS_SHADOWS; index++) {
 		declared = &value->shadows->shadows[index];
 		for (part = 0; part < 4U; part++) {
-			length = cascade_length(engine, &declared->lengths[part], style->font_size);
+			length = cascade_length_unheld(engine, &declared->lengths[part], style->font_size);
 			lengths[part] = 0;
 			if (length.unit == CSS_UNIT_PX)
 				lengths[part] = length.value;
@@ -22352,11 +22440,11 @@ cascade_filters(
 		built[index].color = 0;
 		built[index].url = declared->url;
 		if (declared->kind == CSS_FILTER_DROP_SHADOW) {
-			length = cascade_length(engine, &declared->shadow.lengths[0], style->font_size);
+			length = cascade_length_unheld(engine, &declared->shadow.lengths[0], style->font_size);
 			built[index].dx = length.unit == CSS_UNIT_PX ? length.value : 0.0f;
-			length = cascade_length(engine, &declared->shadow.lengths[1], style->font_size);
+			length = cascade_length_unheld(engine, &declared->shadow.lengths[1], style->font_size);
 			built[index].dy = length.unit == CSS_UNIT_PX ? length.value : 0.0f;
-			length = cascade_length(engine, &declared->shadow.lengths[2], style->font_size);
+			length = cascade_length_unheld(engine, &declared->shadow.lengths[2], style->font_size);
 			built[index].blur = length.unit == CSS_UNIT_PX ? length.value : 0.0f;
 			built[index].color = declared->shadow.color;
 		}
@@ -22392,11 +22480,11 @@ cascade_text_shadow(
 	for (index = 0; value->kind == CSS_VALUE_SHADOWS && value->shadows != NULL && index < value->shadows->count && index < CSS_SHADOWS; index++) {
 		declared = &value->shadows->shadows[index];
 		shadow = &style->text_shadows[index];
-		length = cascade_length(engine, &declared->lengths[0], style->font_size);
+		length = cascade_length_unheld(engine, &declared->lengths[0], style->font_size);
 		shadow->x = length.unit == CSS_UNIT_PX ? length.value : 0.0f;
-		length = cascade_length(engine, &declared->lengths[1], style->font_size);
+		length = cascade_length_unheld(engine, &declared->lengths[1], style->font_size);
 		shadow->y = length.unit == CSS_UNIT_PX ? length.value : 0.0f;
-		length = cascade_length(engine, &declared->lengths[2], style->font_size);
+		length = cascade_length_unheld(engine, &declared->lengths[2], style->font_size);
 		shadow->blur = length.unit == CSS_UNIT_PX ? length.value : 0.0f;
 		shadow->color = declared->color;
 		style->text_shadow_count++;
@@ -22497,6 +22585,44 @@ cascade_length(
  */
 static struct css_length
 cascade_length_on(
+	struct css_engine *engine,
+	const struct css_value *value,
+	float font_size,
+	float basis)
+{
+	return cascade_length_limit(cascade_length_resolve(engine, value, font_size, basis));
+}
+
+/*
+ * Converts a declared length to a computed one, as cascade_length does, without holding pixels to the range of a
+ * length: other browsers keep a shadow's, a depth's and a few other plain numbers as they are.
+ */
+static struct css_length
+cascade_length_unheld(
+	struct css_engine *engine,
+	const struct css_value *value,
+	float font_size)
+{
+	return cascade_length_resolve(engine, value, font_size, -1.0f);
+}
+
+/* Holds a computed length in pixels to the range of a length (a percentage, and pixels with one, are the layout's). */
+static struct css_length
+cascade_length_limit(
+	struct css_length length)
+{
+	if (length.unit != CSS_UNIT_PX)
+		return length;
+	if (length.value > CASCADE_LENGTH_MAX)
+		length.value = CASCADE_LENGTH_MAX;
+	else if (length.value < -CASCADE_LENGTH_MAX)
+		length.value = -CASCADE_LENGTH_MAX;
+	return length;
+}
+
+/* Converts a declared length to pixels, a percentage or a keyword, at any size. */
+static struct css_length
+cascade_length_resolve(
 	struct css_engine *engine,
 	const struct css_value *value,
 	float font_size,
@@ -22636,13 +22762,13 @@ cascade_transforms(
 		case CSS_TRANSFORM_TRANSLATE:
 			built[index].length[0] = cascade_length(engine, &declared->length[0], style->font_size);
 			built[index].length[1] = cascade_length(engine, &declared->length[1], style->font_size);
-			length = cascade_length(engine, &declared->length[2], style->font_size);
+			length = cascade_length_unheld(engine, &declared->length[2], style->font_size);
 			built[index].number[0] = length.unit == CSS_UNIT_PX ? length.value : 0.0f;
 			break;
 		case CSS_TRANSFORM_PERSPECTIVE:
 			built[index].number[0] = 0.0f;
 			if (declared->length[0].kind != CSS_VALUE_KEYWORD) {
-				length = cascade_length(engine, &declared->length[0], style->font_size);
+				length = cascade_length_unheld(engine, &declared->length[0], style->font_size);
 				built[index].number[0] = length.unit == CSS_UNIT_PX ? length.value : 0.0f;
 			}
 			break;
@@ -22793,6 +22919,35 @@ cascade_font_size_keyword(
 
 	/* Any other length is absolute. */
 	return 0;
+}
+
+/*
+ * Sets font-style: its form, and an oblique angle held from -90deg to 90deg and cut toward zero to a quarter of a
+ * degree, as Chromium keeps it.  An angle that comes to zero (or is not a number) is normal.
+ */
+static void
+cascade_font_style(
+	struct css_style *style,
+	const struct css_value *value)
+{
+	float degrees;
+
+	style->font_style = value->keyword;
+	style->font_oblique = 0.0f;
+	if (value->keyword == CSS_FONT_STYLE_OBLIQUE_ANGLE) {
+		degrees = isnan(value->number) ? 0.0f : value->number;
+		if (degrees < -90.0f)
+			degrees = -90.0f;
+		if (degrees > 90.0f)
+			degrees = 90.0f;
+		degrees = truncf(degrees * 4.0f) / 4.0f;
+		if (degrees == 0.0f)
+			style->font_style = CSS_FONT_STYLE_NORMAL;
+		else
+			style->font_oblique = degrees;
+	}
+	style->font_italic = style->font_style == CSS_FONT_STYLE_ITALIC || style->font_style == CSS_FONT_STYLE_OBLIQUE ||
+	    (style->font_style == CSS_FONT_STYLE_OBLIQUE_ANGLE && style->font_oblique > 0.0f);
 }
 
 /* The weight bolder or lighter makes of the parent's weight, by the table of CSS Fonts. */

@@ -110,6 +110,7 @@ struct ccd_options {
 	struct zc_vec quote_dirs;	/* const char *, -iquote in order: searched for "..." only, before include_dirs */
 	struct zc_vec after_dirs;	/* const char *, -idirafter in order: searched after the standard directory */
 	struct zc_vec forced_includes;	/* const char *, -include files in order, read before the main file */
+	struct zc_vec macro_includes;	/* const char *, -imacros files in order, read before the -include files; only their macros are kept */
 	struct zc_vec library_dirs;	/* const char *, -L */
 	struct zc_vec runpath_dirs;	/* const char *, -R */
 	struct zc_vec defines;		/* struct pp_define, -D and -U */
@@ -137,6 +138,9 @@ struct ccd_options {
 	const char *dependency_target;	/* the rule's targets as make reads them: each -MT as written and each -MQ quoted, in order and separated by spaces (in the arena); NULL when neither was given */
 	int dependency_only;		/* -M or -MM: the rule is written in place of the preprocessed text */
 	int no_line_markers;		/* -P: the preprocessed text has no line markers */
+	int no_system_predefines;	/* -undef: the target's and the compiler's macros are not predefined */
+	int keep_comments;		/* -C: the preprocessed text (-E) keeps the comments of its lines of text; no effect without -E */
+	int dump_macros;		/* -dM: -E writes the macros defined at the end in place of the text */
 	int has_source_epoch;		/* SOURCE_DATE_EPOCH */
 	long source_epoch;
 	struct zc_arena arena;		/* strings the parser builds (split -Wl words) */

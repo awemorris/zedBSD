@@ -190,7 +190,8 @@ change_note(
 
 	/* What the live lists hold: the shape of a tree (in the document or not), and the attributes they select by. */
 	if (kind == DOM_CHANGE_ATTRIBUTE) {
-		if (attribute == NULL || change_name_is(attribute, "class") || change_name_is(attribute, "name"))
+		if (attribute == NULL || change_name_is(attribute, "class") || change_name_is(attribute, "name") ||
+		    change_name_is(attribute, "href"))
 			document->listed_generation++;
 	} else if (kind != DOM_CHANGE_RESOURCE && kind != DOM_CHANGE_TEXT && kind != DOM_CHANGE_STATE &&
 	    kind != DOM_CHANGE_SCROLL && kind != DOM_CHANGE_ANIMATION) {

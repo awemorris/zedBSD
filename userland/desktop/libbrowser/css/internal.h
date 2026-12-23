@@ -140,6 +140,7 @@ enum css_pseudo_class {
 	CSS_PSEUDO_SCOPE_NEST,
 	CSS_PSEUDO_TARGET,
 	CSS_PSEUDO_POPOVER_OPEN,
+	CSS_PSEUDO_MODAL,
 	CSS_PSEUDO_HOST,
 	CSS_PSEUDO_HOST_FN,
 	CSS_PSEUDO_HOST_CONTEXT
@@ -510,6 +511,8 @@ enum css_property {
 	CSS_PROP_PERSPECTIVE,
 	/* offset-rotate: auto or reverse and an angle, or an angle alone. */
 	CSS_PROP_OFFSET_ROTATE,
+	/* text-underline-offset: auto, or a length or percentage (of the font size), a negative one too. */
+	CSS_PROP_TEXT_UNDERLINE_OFFSET,
 	CSS_PROP_COUNT
 };
 
@@ -1225,6 +1228,7 @@ int css_media_matches(const struct css_media *media, const struct css_media_env 
 /* Values (values.c). */
 int css_property_lookup(const struct css_token *name);
 int css_property_first_longhand(int property);
+int css_wide_keyword(const struct css_token *token, struct css_value *value);
 int css_parse_value(struct css_parse *parse, const struct css_token *tokens, size_t count, const struct css_token *name, struct css_declaration *out, size_t *out_count, size_t out_capacity);
 int css_parse_property(struct css_parse *parse, int property, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *out_count);
 int css_parse_color(const struct css_token *tokens, size_t count, uint32_t *color);
@@ -1248,6 +1252,48 @@ struct css_custom_metrics {
 
 int css_custom_computed(int syntax, const struct css_token *in, size_t count, const struct css_custom_metrics *metrics, struct wb_arena *arena,
     struct css_token *out, size_t *out_count);
+
+/* The color spaces a color converts to and from (color-space.c); the rgb ones come first. */
+enum css_color_space {
+	CSS_COLOR_SPACE_SRGB,
+	CSS_COLOR_SPACE_SRGB_LINEAR,
+	CSS_COLOR_SPACE_DISPLAY_P3,
+	CSS_COLOR_SPACE_DISPLAY_P3_LINEAR,
+	CSS_COLOR_SPACE_A98_RGB,
+	CSS_COLOR_SPACE_PROPHOTO_RGB,
+	CSS_COLOR_SPACE_REC2020,
+	CSS_COLOR_SPACE_XYZ_D65,
+	CSS_COLOR_SPACE_XYZ_D50,
+	CSS_COLOR_SPACE_LAB,
+	CSS_COLOR_SPACE_LCH,
+	CSS_COLOR_SPACE_OKLAB,
+	CSS_COLOR_SPACE_OKLCH,
+	CSS_COLOR_SPACE_HSL,
+	CSS_COLOR_SPACE_HWB
+};
+
+/* Converts a color between sRGB (encoded, 0 to 1) and a space; a hue that means nothing is NaN, and the way back does not clip. */
+void css_color_from_srgb(int space, double c[3]);
+void css_color_to_srgb(int space, double c[3]);
+
+/* Returns which component of a space is its hue (0 or 2), or -1 when it has none. */
+int css_color_hue_index(int space);
+
+/*
+ * A color before it is packed: its channels in encoded sRGB, not clipped to
+ * the gamut (a color of a wider space keeps its place outside it), its alpha
+ * from 0 to 1, and whether it is currentcolor (whose channels mean nothing).
+ */
+struct css_color {
+	double c[3];
+	double alpha;
+	int current;
+};
+
+/* Packs a color to 8-bit sRGB (0xAARRGGBB, each channel clipped to the gamut) and unpacks it; CSS_CURRENT_COLOR is currentcolor. */
+uint32_t css_color_pack(const struct css_color *color);
+void css_color_unpack(uint32_t packed, struct css_color *color);
+
 int css_gradient_function(const struct css_token *token);
 int css_gradient_parse(struct css_parse *parse, const struct css_token *tokens, size_t count, const struct css_gradient **gradient);
 int css_parse_value_as(struct css_parse *parse, int property, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *out_count);

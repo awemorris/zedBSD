@@ -729,6 +729,10 @@ struct page {
 	int list_x;
 	int list_y;
 	double list_scroll_due;
+	/* The type-ahead of a closed select: the text typed, its length, and when the last character came (the page's time). */
+	uint16_t select_typed[32];
+	size_t select_typed_length;
+	double select_typed_at;
 	int32_t next_pointer_id;
 	struct page_touch_prevent touch_prevents[PAGE_TOUCH_PREVENTS];
 	unsigned touch_prevent_next;
@@ -795,6 +799,25 @@ struct page {
 	int settle_based;
 	double settle_base;
 	uint32_t layout_serial;
+	/*
+	 * The last layout geometry made of a frame's document (geometry.c), read again while nothing it was made from
+	 * changed: the document (a root while kept), its generation, the epoch of the engine it was styled with, the size and
+	 * scroll it was laid out at, and the page's images and fonts.  child_tree_readers counts the readers of it on the
+	 * stack: no other is kept while one reads it.
+	 */
+	struct dom_document *child_tree_document;
+	struct layout_tree child_tree;
+	int child_tree_on;
+	unsigned child_tree_readers;
+	uint32_t child_tree_generation;
+	uint64_t child_tree_epoch;
+	int child_tree_width;
+	int child_tree_height;
+	layout_unit child_tree_scroll_x;
+	layout_unit child_tree_scroll_y;
+	uint32_t child_tree_images;
+	uint32_t child_tree_images_whole;
+	uint32_t child_tree_fonts;
 	struct page_box_slot *box_index;
 	size_t box_index_capacity;
 	uint32_t box_index_serial;
@@ -1053,6 +1076,8 @@ int page_canvas_timeout(const struct page *page);
 int page_settle(struct page *page, double budget);
 double page_settle_limit(struct page *page, double budget);
 int page_needs_layout(struct page *page);
+int page_needs_layout_boxes(struct page *page);
+void page_child_tree_settle(struct page *page);
 
 /* The user's input and the focus (input.c). */
 int page_mouse_event(struct page *page, const char *type, const struct page_pointer *pointer, int *canceled);
@@ -1081,6 +1106,17 @@ int page_focus_at(struct page *page, int x, int y);
 int page_focus_pressed(struct page *page, int x, int y);
 int page_list_box_press(struct page *page, const struct page_pointer *pointer);
 int page_list_box_release(struct page *page, int canceled);
+int page_select_changed(struct page *page, struct dom_element *select);
+int page_option_shown(const struct dom_node *row);
+int page_option_choosable(const struct dom_node *row);
+#define PAGE_SELECT_NEXT	0
+#define PAGE_SELECT_PREVIOUS	1
+#define PAGE_SELECT_FIRST	2
+#define PAGE_SELECT_LAST	3
+struct dom_element *page_select_step(struct dom_element *select, struct dom_element *from, int how);
+struct dom_element *page_select_skip(struct dom_element *select, struct dom_element *from, int direction, long rows);
+struct dom_element *page_select_typeahead(struct page *page, struct dom_element *select, struct dom_element *from, const char *text);
+int page_select_key(struct page *page, const char *key, const char *text, unsigned modifiers, int *handled);
 int page_list_box_drag(struct page *page, const struct page_pointer *pointer);
 int page_list_box_scroll(struct page *page);
 int page_focus_move(struct page *page, int backward);
@@ -1526,6 +1562,12 @@ const struct img_bitmap *page_media_bitmap(const struct page *page, const struct
 size_t page_media_overlay(void *context, const struct dom_element *element, int width, int height, struct layout_overlay_rect *rects, size_t capacity);
 const struct img_bitmap *page_media_picture(struct page *page, const struct dom_element *element, unsigned *flags);
 int page_url_own_origin(const struct page *page, const char *url);
+/* Records a fetch the page's own document made in its window's resource timeline (network.c). */
+struct net_timing;
+struct net_request;
+void page_resource_timing(struct page *page, const char *initiator, const char *location, const char *final_url, int status, const char *headers, size_t headers_length, const char *mime, size_t mime_length, size_t body_length, const struct net_timing *timing, int blocking);
+void page_resource_timing_request(struct page *page, const char *initiator, const char *location, struct net_request *request, int blocking);
+void page_resource_timing_sync(struct page *page, const char *initiator, const char *location, const char *final_url, int status, const char *headers, size_t headers_length, const char *mime, size_t mime_length, size_t body_length, int64_t begun_us, int blocking);
 int page_origin_text(const struct page *page, struct wb_buffer *origin);
 int page_cors_allows(const struct page *page, const char *headers, size_t length, int credentials);
 int page_cors_allows_origin(const char *origin, const char *headers, size_t length, int credentials);
@@ -1541,6 +1583,7 @@ int page_origin_owns(const char *origin, const char *url);
 int page_cors_mode(const struct dom_element *element);
 int page_media_timeout(const struct page *page);
 int page_media_opening(const struct page *page);
+int page_media_in_frames(const struct page *page);
 void page_media_process(struct page *page);
 int page_media_play(struct page *page, const struct dom_element *element, int play);
 int page_media_host(void *context, struct dom_element *element, int request, double value, struct bind_media *state);

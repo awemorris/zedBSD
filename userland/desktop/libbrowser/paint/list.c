@@ -5766,7 +5766,9 @@ list_deco_skipping(
  * the colour and the thickness of the box that set the line.  The thickness
  * is the length given (a percentage is of the font size), else a tenth of the
  * font size, at least a pixel.  An underline keeps a gap of half of it (at
- * least a pixel) below the baseline, an overline stands on the font's ascent,
+ * least a pixel) below the baseline, or the box's text-underline-offset (a
+ * percentage is of the font size) when that is not auto; an overline stands
+ * on the font's ascent,
  * and a line-through is a third of the ascent up from the baseline.  An
  * underline and an overline are cut where the fragment's glyphs cross them
  * (list_deco_skipping) unless text-decoration-skip-ink is none.
@@ -5793,7 +5795,9 @@ list_text_decoration(
 	layout_unit start;
 	layout_unit line;
 	layout_unit half;
+	layout_unit below;
 	float thickness;
+	float offset;
 	int upright;
 	int index;
 	int away;
@@ -5853,9 +5857,26 @@ list_text_decoration(
 		deco.amplitude = thickness < 1.5f ? 1.5f : thickness;
 		deco.turn = vertical;
 
+		/* How far below the baseline an underline's top is: the offset given, rounded to a pixel, else half the thickness. */
+		below = (layout_unit)ceilf(thickness / 2.0f) * LAYOUT_UNIT;
+		if (style->text_underline_offset.unit != CSS_UNIT_AUTO) {
+			length = &style->text_underline_offset;
+			offset = length->value + length->offset;
+			if (length->unit == CSS_UNIT_PERCENT)
+				offset = length->value * fragment->font.size / 100.0f + length->offset;
+			/* A NaN is none, and no more than a size the layout units can hold either way. */
+			if (isnan(offset))
+				offset = 0.0f;
+			if (offset > 4096.0f)
+				offset = 4096.0f;
+			if (offset < -4096.0f)
+				offset = -4096.0f;
+			below = (layout_unit)roundf(offset) * LAYOUT_UNIT;
+		}
+
 		/* Where the line keeps to the text. */
 		if (upright && lines[index] == CSS_DECORATION_UNDERLINE) {
-			edge = line - middle + half + (layout_unit)ceilf(thickness / 2.0f) * LAYOUT_UNIT;
+			edge = line - middle + half + below;
 			away = 1;
 		} else if (upright && lines[index] == CSS_DECORATION_OVERLINE) {
 			edge = line - middle - half;
@@ -5864,7 +5885,7 @@ list_text_decoration(
 			edge = line - middle;
 			away = 0;
 		} else if (lines[index] == CSS_DECORATION_UNDERLINE) {
-			edge = line + (layout_unit)ceilf(thickness / 2.0f) * LAYOUT_UNIT;
+			edge = line + below;
 			away = 1;
 		} else if (lines[index] == CSS_DECORATION_OVERLINE) {
 			edge = line - fragment->ascent;

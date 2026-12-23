@@ -15,6 +15,7 @@
 
 #include "page/page.h"
 #include "net/net.h"
+#include "base/stats.h"
 #include "storage/instance.h"
 #include "userland/desktop/portable.h"
 
@@ -860,4 +861,199 @@ page_cookie_initiator(
 	memset(&send, 0, sizeof(send));
 	page_cookie_send(page, NULL, &send);
 	return send.cookie_initiator;
+}
+
+/* Tells whether a header line of the response names the page's origin, or any origin, in a Timing-Allow-Origin. */
+static int
+page_timing_allowed_by(
+	const struct page *page,
+	const char *headers,
+	size_t length)
+{
+	static const char name[] = "timing-allow-origin";
+	const size_t name_length = sizeof(name) - 1U;
+	const char *line;
+	const char *end;
+	const char *item;
+	const char *stop;
+	const char *finish;
+	size_t origin_length;
+	size_t index;
+
+	/* Each line: the name (in any case), a colon and a comma-separated list. */
+	if (headers == NULL)
+		return 0;
+	origin_length = strlen(page->origin.text);
+	line = headers;
+	while (line < headers + length) {
+		end = memchr(line, '\n', (size_t)(headers + length - line));
+		if (end == NULL)
+			end = headers + length;
+		if ((size_t)(end - line) > name_length && line[name_length] == ':') {
+			for (index = 0; index < name_length; index++) {
+				if ((char)(line[index] | 0x20) != name[index])
+					break;
+			}
+			if (index == name_length) {
+				item = line + name_length + 1U;
+				while (item <= end) {
+					stop = memchr(item, ',', (size_t)(end - item));
+					if (stop == NULL)
+						stop = end;
+
+					/* The item without the white space around it (and a CR). */
+					finish = stop;
+					while (item < finish && (*item == ' ' || *item == '\t'))
+						item++;
+					while (finish > item && (finish[-1] == ' ' || finish[-1] == '\t' || finish[-1] == '\r'))
+						finish--;
+					if (finish - item == 1 && item[0] == '*')
+						return 1;
+					if (origin_length != 0U && (size_t)(finish - item) == origin_length && memcmp(item, page->origin.text, origin_length) == 0)
+						return 1;
+					item = stop + 1U;
+				}
+			}
+		}
+		line = end + 1U;
+	}
+	return 0;
+}
+
+/*
+ * Records a fetch of the page's own document in its window's resource timeline: initiator is the kind of
+ * element or script that asked ("link", "script", "img", "css", "fetch", ...), location the URL asked for,
+ * final_url the one the response came from, headers the response's header lines, mime its content type, and
+ * timing when the loader's steps happened.  The moments past the start and the end go to the page only when
+ * it is the same origin or the response allows it with Timing-Allow-Origin.
+ */
+void
+page_resource_timing(
+	struct page *page,
+	const char *initiator,
+	const char *location,
+	const char *final_url,
+	int status,
+	const char *headers,
+	size_t headers_length,
+	const char *mime,
+	size_t mime_length,
+	size_t body_length,
+	const struct net_timing *timing,
+	int blocking)
+{
+	struct bind_resource_timing resource;
+	char type[128];
+	size_t length;
+	size_t index;
+
+	/* A page with no window, or a fetch with no location, has no timeline to record in. */
+	if (page == NULL || page->window == NULL || location == NULL || timing == NULL)
+		return;
+
+	/* What the fetch was. */
+	memset(&resource, 0, sizeof(resource));
+	resource.name = location;
+	resource.initiator = initiator;
+	resource.status = status;
+	resource.body_size = (uint64_t)body_length;
+	resource.protocol = timing->protocol;
+	resource.render_blocking = blocking;
+	resource.begun_us = timing->begun_us;
+	resource.resolved_us = timing->resolved_us;
+	resource.connected_us = timing->connected_us;
+	resource.secured_us = timing->secured_us;
+	resource.sent_us = timing->sent_us;
+	resource.first_byte_us = timing->first_byte_us;
+	resource.finished_us = timing->finished_us;
+
+	/* The page's own origin sees all; another's only what its response lets it. */
+	resource.timing_allowed = page_url_own_origin(page, location);
+	if (resource.timing_allowed && final_url != NULL && final_url[0] != '\0')
+		resource.timing_allowed = page_url_own_origin(page, final_url);
+	if (!resource.timing_allowed)
+		resource.timing_allowed = page_timing_allowed_by(page, headers, headers_length);
+
+	/* The content type is the essence only: what is before the first semicolon, trimmed, in lower case. */
+	type[0] = '\0';
+	if (mime != NULL && mime_length != 0U) {
+		length = 0U;
+		while (length < mime_length && mime[length] != ';')
+			length++;
+		while (length > 0U && (mime[length - 1U] == ' ' || mime[length - 1U] == '\t'))
+			length--;
+		index = 0U;
+		while (index < length && (mime[index] == ' ' || mime[index] == '\t'))
+			index++;
+		length -= index;
+		if (length >= sizeof(type))
+			length = sizeof(type) - 1U;
+		memcpy(type, mime + index, length);
+		type[length] = '\0';
+		for (index = 0; index < length; index++) {
+			if (type[index] >= 'A' && type[index] <= 'Z')
+				type[index] = (char)(type[index] + ('a' - 'A'));
+		}
+		resource.content_type = type;
+	}
+
+	/* Succeeded: the window's buffer takes it (or not, when it is full or gone). */
+	(void)bind_performance_resource(page->window, &resource);
+}
+
+/*
+ * Records a request of the loader that ended without an error (a failed fetch makes no entry), reading what
+ * the response and the loader's times hold.
+ */
+void
+page_resource_timing_request(
+	struct page *page,
+	const char *initiator,
+	const char *location,
+	struct net_request *request,
+	int blocking)
+{
+	const struct net_response *response;
+	struct net_timing timing;
+
+	/* Only a response is recorded. */
+	if (request == NULL || net_request_error(request) != 0)
+		return;
+	response = net_request_response(request);
+	if (response == NULL)
+		return;
+	net_request_timing(request, &timing);
+	page_resource_timing(page, initiator, location, wb_buffer_string(&response->url), response->status,
+	    (const char *)response->headers.data, response->headers.length,
+	    (const char *)response->content_type.data, response->content_type.length,
+	    response->body.length, &timing, blocking);
+}
+
+/*
+ * Records a fetch that was made at once (the loader was not asked, so there are no steps measured): it began at
+ * begun_us (of wb_stats_now_us), ended now, and came over the network.
+ */
+void
+page_resource_timing_sync(
+	struct page *page,
+	const char *initiator,
+	const char *location,
+	const char *final_url,
+	int status,
+	const char *headers,
+	size_t headers_length,
+	const char *mime,
+	size_t mime_length,
+	size_t body_length,
+	int64_t begun_us,
+	int blocking)
+{
+	struct net_timing timing;
+
+	/* Only the beginning and the end are known. */
+	memset(&timing, 0, sizeof(timing));
+	timing.begun_us = begun_us;
+	timing.finished_us = wb_stats_now_us();
+	timing.protocol = 1;
+	page_resource_timing(page, initiator, location, final_url, status, headers, headers_length, mime, mime_length, body_length, &timing, blocking);
 }

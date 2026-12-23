@@ -233,6 +233,8 @@ struct view_prefetch_script {
 	struct wb_buffer mime;
 	struct wb_buffer headers;
 	struct wb_buffer bytes;
+	/* When the steps of the fetch happened, for the page's resource timeline. */
+	struct net_timing timing;
 };
 
 /*
@@ -540,6 +542,7 @@ static int view_prefetch_start(struct browser_view *view, const unsigned char *b
 static size_t view_prefetch_pass(int late, int kind);
 static void view_prefetch_arrived(void *context, struct net_request *request);
 static void view_prefetch_hand(struct page *page, struct view_prefetch_script *script);
+static void view_prefetch_record(struct page *page, const struct view_prefetch_script *script);
 static void view_prefetch_clear(struct browser_view *view);
 static int view_prefetch_unkeep(struct browser_view *view, struct view_prefetch_script *script);
 static void view_prefetch_free(struct wb_vector *scripts);
@@ -613,7 +616,7 @@ static void view_follow_link(struct browser_view *view, const char *href, const 
 static int view_refuses_top_data(struct browser_view *view, const char *href);
 static int view_link_runs_script(const char *href);
 static void view_before_unload(struct browser_view *view);
-static int view_key_default(struct browser_view *view, const char *key, uint32_t modifiers);
+static int view_key_default(struct browser_view *view, const char *key, const char *text, uint32_t modifiers);
 static int view_key_named(const char *key);
 static int view_move_focus(struct browser_view *view, int backward);
 static int view_activate(struct browser_view *view, int space);
@@ -3086,7 +3089,7 @@ browser_view_key(
 	}
 
 	/* The key's default action. */
-	error = view_key_default(view, event.key, modifiers);
+	error = view_key_default(view, event.key, text, modifiers);
 	if (error != 0)
 		return error;
 
@@ -7009,6 +7012,7 @@ view_prefetch_arrived(
 	/* The request is over: its error, or its body (of any status, as reading it at once gives) with the status and the type a sheet is checked by. */
 	script = context;
 	script->request = NULL;
+	net_request_timing(request, &script->timing);
 	error = page_net_result(request, &bytes, &length, &url);
 	if (error == 0) {
 		response = net_request_response(request);
@@ -7041,6 +7045,7 @@ view_prefetch_arrived(
 	if (script->pending != NULL) {
 		pending = script->pending;
 		kept = view_prefetch_unkeep(script->view, script);
+		view_prefetch_record(pending->page, script);
 		page_prefetched_fill(pending, &script->final_url, error, script->status, &script->mime, &script->headers, &script->bytes);
 		if (kept)
 			view_prefetch_free_one(script);
@@ -7052,12 +7057,33 @@ view_prefetch_arrived(
 		view_prefetch_hand(script->view->parsing, script);
 }
 
+/* Records a resource fetched ahead that came without an error in the resource timeline of the page that takes it (NULL: none yet). */
+static void
+view_prefetch_record(
+	struct page *page,
+	const struct view_prefetch_script *script)
+{
+	const char *initiator;
+
+	/* A failed fetch makes no entry. */
+	if (page == NULL || script->error != 0)
+		return;
+
+	/* A preload or a sheet is a link; a script the parse waits for is a script. */
+	initiator = "link";
+	if (script->late != PAGE_SCAN_PRELOAD && script->kind == NET_FETCH_SCRIPT)
+		initiator = "script";
+	page_resource_timing(page, initiator, script->location, script->final_url, script->status, (const char *)script->headers.data,
+	    script->headers.length, (const char *)script->mime.data, script->mime.length, script->bytes.length, &script->timing, script->late == 0);
+}
+
 /* Gives the page the result of a resource fetched ahead (without memory for that the parser reads it at once), and lets the entry's copy go. */
 static void
 view_prefetch_hand(
 	struct page *page,
 	struct view_prefetch_script *script)
 {
+	view_prefetch_record(page, script);
 	(void)page_add_prefetched(page, script->location, &script->final_url, script->error, script->status, &script->mime, &script->headers, &script->bytes,
 	    script->late == PAGE_SCAN_PRELOAD, script->kind, script->cors, script->cors_origin);
 	wb_buffer_release(&script->mime);
@@ -8898,6 +8924,7 @@ static int
 view_key_default(
 	struct browser_view *view,
 	const char *key,
+	const char *text,
 	uint32_t modifiers)
 {
 	int named;
@@ -8906,6 +8933,7 @@ view_key_default(
 	int meta;
 	int shift;
 	int pressable;
+	int handled;
 	int error;
 
 	/* The key among the ones with an action, and the modifiers held. */
@@ -8922,6 +8950,18 @@ view_key_default(
 	shift = 0;
 	if ((modifiers & BROWSER_MOD_SHIFT) != 0U)
 		shift = 1;
+
+	/* A closed select at the focus takes the keys that move its selection (and Alt+Left, Alt+Right stay with the history). */
+	if (view->page != NULL) {
+		handled = 0;
+		error = page_select_key(view->page, key, text, view_bind_modifiers(modifiers), &handled);
+		if (error != 0)
+			return error;
+		if (handled) {
+			view_changed(view);
+			return 0;
+		}
+	}
 
 	/* The history, reloading and stopping, with or without a page (a failure goes to the load callback). */
 	switch (named) {

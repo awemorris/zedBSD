@@ -93,9 +93,35 @@ struct environment_timeline {
 	struct vm_object *owner_global;
 	struct vm_object *mark_prototype;
 	struct vm_object *list_prototype;
+	struct vm_object *resource_prototype;
 	struct wb_vector observers;
 	vm_value dispatch;
 	int queued;
+	size_t resource_count;
+	size_t resource_limit;
+};
+
+/* The kinds of entry a timeline holds; a kind is also a bit of an observer's types. */
+enum {
+	ENVIRONMENT_ENTRY_MARK,
+	ENVIRONMENT_ENTRY_RESOURCE
+};
+
+/* The default size of the resource timing buffer. */
+#define ENVIRONMENT_RESOURCE_LIMIT 250U
+
+/* The moments a resource entry keeps (milliseconds of the window's clock), by index. */
+enum {
+	ENVIRONMENT_TIME_FETCH_START,
+	ENVIRONMENT_TIME_DOMAIN_LOOKUP_START,
+	ENVIRONMENT_TIME_DOMAIN_LOOKUP_END,
+	ENVIRONMENT_TIME_CONNECT_START,
+	ENVIRONMENT_TIME_SECURE_CONNECTION_START,
+	ENVIRONMENT_TIME_CONNECT_END,
+	ENVIRONMENT_TIME_REQUEST_START,
+	ENVIRONMENT_TIME_RESPONSE_START,
+	ENVIRONMENT_TIME_RESPONSE_END,
+	ENVIRONMENT_RESOURCE_TIMES
 };
 
 /* A saved mark independently retains its immutable name, primitive detail and original timestamp. */
@@ -104,6 +130,18 @@ struct environment_mark {
 	struct vm_string *name;
 	vm_value detail;
 	double start;
+	/* An ENVIRONMENT_ENTRY_*; the rest is of a resource entry only. */
+	int kind;
+	double times[ENVIRONMENT_RESOURCE_TIMES];
+	const char *initiator;
+	const char *protocol;
+	struct vm_string *content_type;
+	double transfer;
+	double encoded;
+	double decoded;
+	int status;
+	int cached;
+	int blocking;
 };
 
 /*
@@ -119,6 +157,8 @@ struct environment_performance_observer {
 	int mode;
 	int active;
 	int dropped_required;
+	/* The kinds of entry it observes, a bit (1 << ENVIRONMENT_ENTRY_*) each. */
+	int types;
 	struct vm_realm *incumbent;
 };
 
@@ -285,6 +325,8 @@ static int environment_navigator_check(struct vm_realm *realm, vm_value this_val
 static int environment_performance_now(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int environment_performance_time_origin(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int environment_performance_nothing(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int environment_performance_clear_resources(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
+static int environment_performance_set_resource_limit(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 static int environment_location_to_string(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 
 /*
@@ -586,6 +628,49 @@ static const char *const environment_entry_parts[] = {
 	"name", "entryType", "startTime", "duration", "detail"
 };
 
+/* The members a resource entry adds, by the index its getter's function data holds. */
+static const char *const environment_resource_parts[] = {
+	"initiatorType", "nextHopProtocol", "deliveryType", "workerStart", "redirectStart", "redirectEnd",
+	"fetchStart", "domainLookupStart", "domainLookupEnd", "connectStart", "connectEnd", "secureConnectionStart",
+	"requestStart", "responseStart", "responseEnd", "transferSize", "encodedBodySize", "decodedBodySize",
+	"serverTiming", "renderBlockingStatus", "responseStatus", "contentType", "contentEncoding",
+	"finalResponseHeadersStart", "firstInterimResponseStart", "workerRouterEvaluationStart",
+	"workerCacheLookupStart", "workerMatchedSourceType", "workerFinalSourceType", NULL
+};
+
+/* The indexes of environment_resource_parts. */
+enum {
+	ENVIRONMENT_PART_INITIATOR_TYPE,
+	ENVIRONMENT_PART_NEXT_HOP_PROTOCOL,
+	ENVIRONMENT_PART_DELIVERY_TYPE,
+	ENVIRONMENT_PART_WORKER_START,
+	ENVIRONMENT_PART_REDIRECT_START,
+	ENVIRONMENT_PART_REDIRECT_END,
+	ENVIRONMENT_PART_FETCH_START,
+	ENVIRONMENT_PART_DOMAIN_LOOKUP_START,
+	ENVIRONMENT_PART_DOMAIN_LOOKUP_END,
+	ENVIRONMENT_PART_CONNECT_START,
+	ENVIRONMENT_PART_CONNECT_END,
+	ENVIRONMENT_PART_SECURE_CONNECTION_START,
+	ENVIRONMENT_PART_REQUEST_START,
+	ENVIRONMENT_PART_RESPONSE_START,
+	ENVIRONMENT_PART_RESPONSE_END,
+	ENVIRONMENT_PART_TRANSFER_SIZE,
+	ENVIRONMENT_PART_ENCODED_BODY_SIZE,
+	ENVIRONMENT_PART_DECODED_BODY_SIZE,
+	ENVIRONMENT_PART_SERVER_TIMING,
+	ENVIRONMENT_PART_RENDER_BLOCKING_STATUS,
+	ENVIRONMENT_PART_RESPONSE_STATUS,
+	ENVIRONMENT_PART_CONTENT_TYPE,
+	ENVIRONMENT_PART_CONTENT_ENCODING,
+	ENVIRONMENT_PART_FINAL_RESPONSE_HEADERS_START,
+	ENVIRONMENT_PART_FIRST_INTERIM_RESPONSE_START,
+	ENVIRONMENT_PART_WORKER_ROUTER_EVALUATION_START,
+	ENVIRONMENT_PART_WORKER_CACHE_LOOKUP_START,
+	ENVIRONMENT_PART_WORKER_MATCHED_SOURCE_TYPE,
+	ENVIRONMENT_PART_WORKER_FINAL_SOURCE_TYPE
+};
+
 /* Entry serialization reports common fields without exposing mark detail or mutable native storage. */
 static const struct bind_operation environment_entry_operations[] = {
 	{ "toJSON", 0, environment_mark_json },
@@ -612,8 +697,7 @@ static const struct bind_attribute environment_performance_attributes[] = {
 };
 
 /*
- * Native mark production, selection and clearing share the real timeline.
- * Other entry producers remain outside this implementation increment.
+ * Native mark and resource production, selection and clearing share the real timeline.
  * The table is constant for the life of the program.
  */
 static const struct bind_operation environment_performance_operations[] = {
@@ -625,8 +709,8 @@ static const struct bind_operation environment_performance_operations[] = {
 	{ "measure", 1, environment_performance_nothing },
 	{ "clearMarks", 0, environment_performance_clear_marks },
 	{ "clearMeasures", 0, environment_performance_nothing },
-	{ "clearResourceTimings", 0, environment_performance_nothing },
-	{ "setResourceTimingBufferSize", 1, environment_performance_nothing },
+	{ "clearResourceTimings", 0, environment_performance_clear_resources },
+	{ "setResourceTimingBufferSize", 1, environment_performance_set_resource_limit },
 	{ NULL, 0, NULL }
 };
 
@@ -657,9 +741,13 @@ const struct bind_interface bind_location_interface = {
 /* Helpers not referenced by constant initializers follow the file-scope tables. */
 static int environment_performance_observer_of(struct vm_realm *realm, vm_value receiver, struct environment_performance_observer **observer);
 static int environment_performance_list_of(struct vm_realm *realm, vm_value receiver, struct environment_performance_list **list);
-static int environment_performance_entry_types(struct vm_realm *realm, vm_value sequence, int *has_mark);
+static int environment_performance_entry_types(struct vm_realm *realm, vm_value sequence, int *types);
 static int environment_performance_schedule(struct environment_timeline *timeline);
-static int environment_performance_queue_mark(struct vm_heap *heap, struct environment_timeline *timeline, vm_value mark);
+static int environment_performance_queue_entry(struct vm_heap *heap, struct environment_timeline *timeline, vm_value entry, int kind);
+static int environment_timeline_insert(struct vm_heap *heap, struct environment_timeline *timeline, vm_value value);
+static int environment_resource_part(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
+static int environment_resource_value(struct vm_realm *realm, const struct environment_mark *mark, int part, vm_value *value);
+static const char *environment_entry_type_name(int kind);
 static void environment_performance_list_sort(struct wb_vector *buffer);
 static int environment_performance_list_create(struct vm_realm *realm, struct environment_timeline *timeline, struct wb_vector *records, vm_value *result);
 static int environment_performance_dispatch(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
@@ -712,6 +800,9 @@ bind_environment_trace(
 
 	/* Observers with records or transient registrations to settle belong to the window until the checkpoint. */
 	bind_mutation_trace(heap, window);
+
+	/* The performance buffer, which resource entries are added to without the performance object. */
+	VM_HEAP_VISIT_FIELD(heap, window->performance_timeline);
 
 	/* The layout observers that wait for a rendering update or for their task, and the task's function. */
 	pending = window->layout_pending.items;
@@ -1441,6 +1532,10 @@ environment_install_performance(
 	wb_vector_init(&timeline->observers, sizeof(vm_value));
 	timeline->dispatch = VM_VALUE_UNDEFINED;
 	timeline->queued = 0;
+	timeline->resource_prototype = NULL;
+	timeline->resource_count = 0U;
+	timeline->resource_limit = ENVIRONMENT_RESOURCE_LIMIT;
+	window->performance_timeline = &timeline->cell;
 	performance->kind = VM_KIND_PLATFORM;
 	performance->internal = vm_value_cell(timeline);
 	vm_heap_barrier(realm->heap, &performance->cell, timeline);
@@ -1495,7 +1590,7 @@ environment_install_performance(
 	if (error != 0)
 		goto cleanup;
 
-	/* No navigation entry producer or resource timing feature is implied. */
+	/* No navigation entry producer is implied. */
 	error = js_builtin_value(realm, navigation, "redirectCount", vm_value_int32(0), VM_PROPERTY_DEFAULT);
 	if (error != 0)
 		goto cleanup;
@@ -2854,6 +2949,8 @@ environment_timeline_trace(
 	vm_heap_mark(heap, &timeline->owner_global->cell);
 	vm_heap_mark(heap, &timeline->mark_prototype->cell);
 	vm_heap_mark(heap, &timeline->list_prototype->cell);
+	if (timeline->resource_prototype != NULL)
+		vm_heap_mark(heap, &timeline->resource_prototype->cell);
 	vm_heap_mark_value(heap, timeline->dispatch);
 	entries = timeline->entries.items;
 	for (index = 0; index < timeline->entries.count; index++) {
@@ -2901,6 +2998,8 @@ environment_mark_trace(
 	mark = (struct environment_mark *)cell;
 	vm_heap_mark(heap, &mark->name->cell);
 	vm_heap_mark_value(heap, mark->detail);
+	if (mark->content_type != NULL)
+		vm_heap_mark(heap, &mark->content_type->cell);
 
 	/* Succeeded: a saved entry retains its immutable primitive payload. */
 	return;
@@ -3157,6 +3256,19 @@ environment_mark_create(
 	mark->name = name;
 	mark->detail = detail;
 	mark->start = start;
+	mark->kind = ENVIRONMENT_ENTRY_MARK;
+	for (index = 0; index < (size_t)ENVIRONMENT_RESOURCE_TIMES; index++) {
+		mark->times[index] = 0.0;
+	}
+	mark->initiator = "";
+	mark->protocol = "";
+	mark->content_type = NULL;
+	mark->transfer = 0.0;
+	mark->encoded = 0.0;
+	mark->decoded = 0.0;
+	mark->status = 0;
+	mark->cached = 0;
+	mark->blocking = 0;
 	roots[3] = &mark->cell;
 
 	/* A separately saved wrapper owns its state rather than borrowing a Window pointer. */
@@ -3221,12 +3333,7 @@ environment_performance_mark(
 	vm_value *result)
 {
 	struct environment_timeline *timeline;
-	struct environment_mark *mark;
-	struct environment_mark *previous;
-	struct vm_object *object;
-	vm_value *entries;
 	vm_value value;
-	size_t index;
 	int status;
 
 	/* Validate the receiver before invoking user argument conversions. */
@@ -3241,8 +3348,36 @@ environment_performance_mark(
 
 	/* Native vector growth cannot invoke script or collect the freshly returned wrapper. */
 	value = *result;
+	status = environment_timeline_insert(realm->heap, timeline, value);
+	if (status != 0)
+		return status;
+
+	/* Queue this exact producer entry through the actual relevant timeline's observers. */
+	status = environment_performance_queue_entry(realm->heap, timeline, value, ENVIRONMENT_ENTRY_MARK);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the returned mark is the actual buffered object. */
+	return 0;
+}
+
+/* Adds an entry to a timeline's buffer, keeping the order of the timestamps and, among equal ones, of insertion. */
+static int
+environment_timeline_insert(
+	struct vm_heap *heap,
+	struct environment_timeline *timeline,
+	vm_value value)
+{
+	struct environment_mark *mark;
+	struct environment_mark *previous;
+	struct vm_object *object;
+	vm_value *entries;
+	size_t index;
+	int status;
+
+	/* Native vector growth cannot invoke script or collect the entry. */
 	status = wb_vector_push(&timeline->entries, &value);
-	vm_heap_barrier_value(realm->heap, &timeline->cell, value);
+	vm_heap_barrier_value(heap, &timeline->cell, value);
 	if (status != 0)
 		return status;
 
@@ -3266,13 +3401,10 @@ environment_performance_mark(
 
 	/* Publish the entry after every older timestamp and every equal-time predecessor. */
 	entries[index] = value;
+	if (mark->kind == ENVIRONMENT_ENTRY_RESOURCE)
+		timeline->resource_count++;
 
-	/* Queue this exact producer entry through the actual relevant timeline's observers. */
-	status = environment_performance_queue_mark(realm->heap, timeline, value);
-	if (status != 0)
-		return status;
-
-	/* Succeeded: the returned mark is the actual buffered object. */
+	/* Succeeded: the entry is in its place. */
 	return 0;
 }
 
@@ -3306,13 +3438,15 @@ environment_mark_part(
 	if (part == 0) {
 		*result = vm_value_cell(mark->name);
 	} else if (part == 1) {
-		status = bind_string(realm, "mark", result);
+		status = bind_string(realm, environment_entry_type_name(mark->kind), result);
 		if (status != 0)
 			return status;
 	} else if (part == 2) {
 		*result = vm_value_number(mark->start);
 	} else if (part == 3) {
 		*result = vm_value_int32(0);
+		if (mark->kind == ENVIRONMENT_ENTRY_RESOURCE)
+			*result = vm_value_number(mark->times[ENVIRONMENT_TIME_RESPONSE_END] - mark->start);
 	} else {
 		*result = mark->detail;
 	}
@@ -3335,6 +3469,8 @@ environment_mark_json(
 	struct vm_cell *roots[2];
 	unsigned registered;
 	vm_value type;
+	vm_value value;
+	int part;
 	int status;
 
 	UNUSED_PARAMETER(args);
@@ -3376,7 +3512,7 @@ environment_mark_json(
 		goto cleanup;
 
 	/* Construct the fixed entry type before immediately publishing its value. */
-	status = bind_string(realm, "mark", &type);
+	status = bind_string(realm, environment_entry_type_name(mark->kind), &type);
 	if (status != 0)
 		goto cleanup;
 
@@ -3394,9 +3530,29 @@ environment_mark_json(
 		goto cleanup;
 
 	/* A mark's duration is always zero, independently of subsequent clock changes. */
-	status = js_builtin_value(realm, object, "duration", vm_value_int32(0), VM_PROPERTY_DEFAULT);
+	value = vm_value_int32(0);
+	if (mark->kind == ENVIRONMENT_ENTRY_RESOURCE)
+		value = vm_value_number(mark->times[ENVIRONMENT_TIME_RESPONSE_END] - mark->start);
+	status = js_builtin_value(realm, object, "duration", value, VM_PROPERTY_DEFAULT);
 	if (status != 0)
 		goto cleanup;
+
+	/* A resource entry also serializes the members its interface adds. */
+	if (mark->kind == ENVIRONMENT_ENTRY_RESOURCE) {
+		for (part = 0; environment_resource_parts[part] != NULL; part++) {
+			status = environment_resource_value(realm, mark, part, &value);
+			if (status != 0)
+				goto cleanup;
+
+			/* The value stays rooted while its property is defined. */
+			roots[1] = NULL;
+			if (vm_value_is_cell(value))
+				roots[1] = vm_value_as_cell(value);
+			status = js_builtin_value(realm, object, environment_resource_parts[part], value, VM_PROPERTY_DEFAULT);
+			if (status != 0)
+				goto cleanup;
+		}
+	}
 
 	/* Publish the complete dictionary before releasing its construction root. */
 	*result = vm_value_cell(object);
@@ -3515,9 +3671,9 @@ environment_entries_snapshot(
 		entry = (struct vm_object *)vm_value_as_cell(value);
 		mark = (struct environment_mark *)vm_value_as_cell(entry->internal);
 
-		/* Only marks have a producer in this increment. */
+		/* A type filter selects the entries of that kind. */
 		if (type != NULL) {
-			matches = vm_string_equal_ascii(type, "mark");
+			matches = vm_string_equal_ascii(type, environment_entry_type_name(mark->kind));
 			if (!matches)
 				continue;
 		}
@@ -3644,6 +3800,58 @@ environment_performance_by_name(
 	return 0;
 }
 
+/* Gives the entryType a kind of entry reports. */
+static const char *
+environment_entry_type_name(
+	int kind)
+{
+	if (kind == ENVIRONMENT_ENTRY_RESOURCE)
+		return "resource";
+	return "mark";
+}
+
+/*
+ * Takes the entries of a kind out of a timeline's buffer, those of a name only when one is given, and keeps the
+ * others in their order.  A taken entry stays whole for whoever holds it.
+ */
+static void
+environment_timeline_remove(
+	struct environment_timeline *timeline,
+	int kind,
+	const struct vm_string *name)
+{
+	struct environment_mark *mark;
+	struct vm_object *object;
+	vm_value *entries;
+	size_t input;
+	size_t output;
+	int matches;
+
+	/* Compaction allocates nothing and cannot collect the name. */
+	entries = timeline->entries.items;
+	output = 0U;
+	for (input = 0; input < timeline->entries.count; input++) {
+		object = (struct vm_object *)vm_value_as_cell(entries[input]);
+		mark = (struct environment_mark *)vm_value_as_cell(object->internal);
+		matches = mark->kind == kind;
+		if (matches && name != NULL)
+			matches = vm_string_equal(name, mark->name);
+		if (matches) {
+			if (kind == ENVIRONMENT_ENTRY_RESOURCE && timeline->resource_count > 0U)
+				timeline->resource_count--;
+			continue;
+		}
+
+		/* Keep unmatched entries in their existing stable order. */
+		entries[output] = entries[input];
+		output++;
+	}
+
+	/* The collector traces only the compacted live portion of the vector. */
+	timeline->entries.count = output;
+	return;
+}
+
 /* Removes buffered references without invalidating separately saved entries. */
 static int
 environment_performance_clear_marks(
@@ -3654,13 +3862,7 @@ environment_performance_clear_marks(
 	vm_value *result)
 {
 	struct environment_timeline *timeline;
-	struct environment_mark *mark;
-	struct vm_object *object;
 	struct vm_string *name;
-	vm_value *entries;
-	size_t input;
-	size_t output;
-	int matches;
 	int status;
 
 	/* clearMarks requires the actual performance receiver even with no name. */
@@ -3671,7 +3873,7 @@ environment_performance_clear_marks(
 
 	/* An absent or undefined optional argument clears all buffered marks. */
 	if (count == 0U || args[0] == VM_VALUE_UNDEFINED) {
-		wb_vector_clear(&timeline->entries);
+		environment_timeline_remove(timeline, ENVIRONMENT_ENTRY_MARK, NULL);
 		return 0;
 	}
 
@@ -3680,25 +3882,76 @@ environment_performance_clear_marks(
 	if (status != 0)
 		return status;
 
-	/* Compaction allocates nothing and cannot collect the converted name. */
-	entries = timeline->entries.items;
-	output = 0U;
-	for (input = 0; input < timeline->entries.count; input++) {
-		object = (struct vm_object *)vm_value_as_cell(entries[input]);
-		mark = (struct environment_mark *)vm_value_as_cell(object->internal);
-		matches = vm_string_equal(name, mark->name);
-		if (matches)
-			continue;
+	/* Succeeded: matching marks no longer belong to the timeline buffer. */
+	environment_timeline_remove(timeline, ENVIRONMENT_ENTRY_MARK, name);
+	return 0;
+}
 
-		/* Keep unmatched entries in their existing stable order. */
-		entries[output] = entries[input];
-		output++;
+/* Removes the buffered resource entries; the ones scripts hold stay whole. */
+static int
+environment_performance_clear_resources(
+	struct vm_realm *realm,
+	vm_value receiver,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct environment_timeline *timeline;
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* Only an actual performance receiver has a buffer. */
+	*result = VM_VALUE_UNDEFINED;
+	status = environment_timeline_of(realm, receiver, &timeline);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the buffer holds no resource entry. */
+	environment_timeline_remove(timeline, ENVIRONMENT_ENTRY_RESOURCE, NULL);
+	return 0;
+}
+
+/* Sets how many resource entries the buffer takes; later entries beyond it are dropped. */
+static int
+environment_performance_set_resource_limit(
+	struct vm_realm *realm,
+	vm_value receiver,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct environment_timeline *timeline;
+	double number;
+	int status;
+
+	/* Only an actual performance receiver has a buffer. */
+	*result = VM_VALUE_UNDEFINED;
+	status = environment_timeline_of(realm, receiver, &timeline);
+	if (status != 0)
+		return status;
+
+	/* The size is required. */
+	if (count == 0U) {
+		status = vm_throw_type_error(realm, "A buffer size is required");
+		return status;
 	}
 
-	/* The collector traces only the compacted live portion of the vector. */
-	timeline->entries.count = output;
+	/* An unsigned long: the integer part, modulo 2 to the 32nd power (non-finite numbers are 0). */
+	status = vm_to_number(realm, args[0], &number);
+	if (status != 0)
+		return status;
+	if (number != number || number > DBL_MAX || number < -DBL_MAX) {
+		number = 0.0;
+	} else {
+		number = fmod(trunc(number), 4294967296.0);
+		if (number < 0.0)
+			number += 4294967296.0;
+	}
 
-	/* Succeeded: matching marks no longer belong to the timeline buffer. */
+	/* Succeeded: the limit is the converted size. */
+	timeline->resource_limit = (size_t)number;
 	return 0;
 }
 
@@ -3822,6 +4075,386 @@ environment_install_mark_fields(
 
 	/* Succeeded: genuine entry prototypes expose their readonly native data. */
 	return 0;
+}
+
+/* Makes the value of one member of a resource entry (an index of environment_resource_parts). */
+static int
+environment_resource_value(
+	struct vm_realm *realm,
+	const struct environment_mark *mark,
+	int part,
+	vm_value *value)
+{
+	const char *text;
+	int status;
+
+	/* Strings, from a fixed text or the entry's own. */
+	text = NULL;
+	*value = vm_value_int32(0);
+	switch (part) {
+	case ENVIRONMENT_PART_INITIATOR_TYPE:
+		text = mark->initiator;
+		break;
+	case ENVIRONMENT_PART_NEXT_HOP_PROTOCOL:
+		text = mark->protocol;
+		break;
+	case ENVIRONMENT_PART_DELIVERY_TYPE:
+		text = "";
+		if (mark->cached)
+			text = "cache";
+		break;
+	case ENVIRONMENT_PART_RENDER_BLOCKING_STATUS:
+		text = "non-blocking";
+		if (mark->blocking)
+			text = "blocking";
+		break;
+	case ENVIRONMENT_PART_CONTENT_ENCODING:
+	case ENVIRONMENT_PART_WORKER_MATCHED_SOURCE_TYPE:
+	case ENVIRONMENT_PART_WORKER_FINAL_SOURCE_TYPE:
+		text = "";
+		break;
+	default:
+		break;
+	}
+	if (text != NULL) {
+		status = bind_string(realm, text, value);
+		return status;
+	}
+
+	/* The content type is kept as a string of its own. */
+	if (part == ENVIRONMENT_PART_CONTENT_TYPE) {
+		if (mark->content_type == NULL) {
+			status = bind_string(realm, "", value);
+			return status;
+		}
+		*value = vm_value_cell(mark->content_type);
+		return 0;
+	}
+
+	/* A list of server timings, which no response gives. */
+	if (part == ENVIRONMENT_PART_SERVER_TIMING) {
+		status = environment_empty_array(realm, value);
+		return status;
+	}
+
+	/* Numbers. */
+	switch (part) {
+	case ENVIRONMENT_PART_FETCH_START:
+		*value = vm_value_number(mark->times[ENVIRONMENT_TIME_FETCH_START]);
+		break;
+	case ENVIRONMENT_PART_DOMAIN_LOOKUP_START:
+		*value = vm_value_number(mark->times[ENVIRONMENT_TIME_DOMAIN_LOOKUP_START]);
+		break;
+	case ENVIRONMENT_PART_DOMAIN_LOOKUP_END:
+		*value = vm_value_number(mark->times[ENVIRONMENT_TIME_DOMAIN_LOOKUP_END]);
+		break;
+	case ENVIRONMENT_PART_CONNECT_START:
+		*value = vm_value_number(mark->times[ENVIRONMENT_TIME_CONNECT_START]);
+		break;
+	case ENVIRONMENT_PART_CONNECT_END:
+		*value = vm_value_number(mark->times[ENVIRONMENT_TIME_CONNECT_END]);
+		break;
+	case ENVIRONMENT_PART_SECURE_CONNECTION_START:
+		*value = vm_value_number(mark->times[ENVIRONMENT_TIME_SECURE_CONNECTION_START]);
+		break;
+	case ENVIRONMENT_PART_REQUEST_START:
+		*value = vm_value_number(mark->times[ENVIRONMENT_TIME_REQUEST_START]);
+		break;
+	case ENVIRONMENT_PART_RESPONSE_START:
+	case ENVIRONMENT_PART_FINAL_RESPONSE_HEADERS_START:
+		*value = vm_value_number(mark->times[ENVIRONMENT_TIME_RESPONSE_START]);
+		break;
+	case ENVIRONMENT_PART_RESPONSE_END:
+		*value = vm_value_number(mark->times[ENVIRONMENT_TIME_RESPONSE_END]);
+		break;
+	case ENVIRONMENT_PART_TRANSFER_SIZE:
+		*value = vm_value_number(mark->transfer);
+		break;
+	case ENVIRONMENT_PART_ENCODED_BODY_SIZE:
+		*value = vm_value_number(mark->encoded);
+		break;
+	case ENVIRONMENT_PART_DECODED_BODY_SIZE:
+		*value = vm_value_number(mark->decoded);
+		break;
+	case ENVIRONMENT_PART_RESPONSE_STATUS:
+		*value = vm_value_int32(mark->status);
+		break;
+	default:
+		break;
+	}
+
+	/* Succeeded: the redirect, worker and interim moments are 0. */
+	return 0;
+}
+
+/* Reads one member a resource entry adds (the getter's data: an index of environment_resource_parts). */
+static int
+environment_resource_part(
+	struct vm_realm *realm,
+	vm_value receiver,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct environment_mark *mark;
+	struct vm_function *callee;
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* Only a genuine entry has the members, and only a resource entry: a mark is no resource. */
+	status = environment_mark_of(realm, receiver, &mark);
+	if (status != 0)
+		return status;
+	if (mark->kind != ENVIRONMENT_ENTRY_RESOURCE) {
+		status = bind_throw_illegal(realm);
+		return status;
+	}
+
+	/* The member this getter was made for. */
+	callee = js_builtin_callee(realm);
+	status = environment_resource_value(realm, mark, vm_value_as_int32(callee->data), result);
+
+	/* Succeeded: the member's value. */
+	return status;
+}
+
+/*
+ * Replaces the stubs of PerformanceResourceTiming's members with the real ones, the first time a resource entry
+ * is made (its prototype is made when something first needs it), and makes toJSON the entry's own.
+ */
+static int
+environment_install_resource_fields(
+	struct bind_window *window,
+	struct environment_timeline *timeline)
+{
+	struct vm_realm *realm;
+	struct vm_object *prototype;
+	uint32_t number;
+	int part;
+	int status;
+
+	/* The interface's prototype. */
+	realm = window->realm;
+	status = bind_surface_number("PerformanceResourceTiming", &number);
+	if (status != 0)
+		return status;
+	status = bind_surface_prototype(window, number, &prototype);
+	if (status != 0)
+		return status;
+
+	/* Each member's getter, in place of the one that throws. */
+	for (part = 0; environment_resource_parts[part] != NULL; part++) {
+		status = environment_part_accessor(realm, prototype, environment_resource_parts[part], environment_resource_part, NULL, part);
+		if (status != 0)
+			return status;
+	}
+
+	/* The serializer of the entry, or the interface's stub would hide the common one. */
+	status = bind_define_operation(realm, prototype, "toJSON", 0, environment_mark_json);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the timeline keeps the prototype for the entries it makes. */
+	timeline->resource_prototype = prototype;
+	vm_heap_barrier(realm->heap, &timeline->cell, prototype);
+	return 0;
+}
+
+/* Gives a moment of a resource: the time of the end less what passed since the step, in the window's clock, to a tenth of a millisecond. */
+static double
+environment_resource_moment(
+	double end,
+	int64_t finished_us,
+	int64_t step_us)
+{
+	double moment;
+
+	/* The step happened before the end of the fetch, and not after the end of the window's time. */
+	moment = end - (double)(finished_us - step_us) / 1000.0;
+	if (moment > end)
+		moment = end;
+	if (moment < 0.0)
+		moment = 0.0;
+	return (double)(int64_t)(moment * 10.0) / 10.0;
+}
+
+/* Raises a moment to the one before it, so the moments never go back. */
+static double
+environment_resource_after(
+	double moment,
+	double before)
+{
+	if (moment < before)
+		return before;
+	return moment;
+}
+
+int
+bind_performance_resource(
+	struct bind_window *window,
+	const struct bind_resource_timing *resource)
+{
+	struct environment_timeline *timeline;
+	struct environment_mark *mark;
+	struct vm_realm *realm;
+	struct vm_object *object;
+	struct vm_string *name;
+	struct vm_string *type;
+	struct vm_cell *roots[4];
+	unsigned registered;
+	double end;
+	double fetch;
+	double lookup_end;
+	double connect_end;
+	double secure;
+	double sent;
+	double first;
+	size_t index;
+	int status;
+
+	/* A window that is gone or has no buffer records nothing. */
+	if (window == NULL || window->detached || window->performance_timeline == NULL)
+		return 0;
+	timeline = (struct environment_timeline *)window->performance_timeline;
+	realm = window->realm;
+
+	/* The members become real the first time. */
+	if (timeline->resource_prototype == NULL) {
+		status = environment_install_resource_fields(window, timeline);
+		if (status != 0)
+			return status;
+	}
+
+	/* The moments, from the end of the fetch (now) back by what the loader measured. */
+	end = bind_window_current_time(window);
+	fetch = end;
+	if (resource->begun_us != 0)
+		fetch = environment_resource_moment(end, resource->finished_us, resource->begun_us);
+	lookup_end = fetch;
+	if (resource->resolved_us != 0)
+		lookup_end = environment_resource_after(environment_resource_moment(end, resource->finished_us, resource->resolved_us), fetch);
+	connect_end = lookup_end;
+	secure = 0.0;
+	if (resource->connected_us != 0)
+		connect_end = environment_resource_after(environment_resource_moment(end, resource->finished_us, resource->connected_us), lookup_end);
+	if (resource->secured_us != 0) {
+		secure = connect_end;
+		connect_end = environment_resource_after(environment_resource_moment(end, resource->finished_us, resource->secured_us), connect_end);
+	}
+	sent = connect_end;
+	if (resource->sent_us != 0)
+		sent = environment_resource_after(environment_resource_moment(end, resource->finished_us, resource->sent_us), connect_end);
+	first = end;
+	if (resource->first_byte_us != 0)
+		first = environment_resource_after(environment_resource_moment(end, resource->finished_us, resource->first_byte_us), sent);
+	if (first < sent)
+		first = sent;
+
+	/* Newborn cells stay rooted until the entry is whole. */
+	for (index = 0; index < 4U; index++) {
+		roots[index] = NULL;
+	}
+	registered = 0U;
+	for (index = 0; index < 4U; index++) {
+		status = vm_heap_add_root(realm->heap, &roots[index]);
+		if (status != 0)
+			goto cleanup;
+		registered++;
+	}
+
+	/* The URL, and the content type when the origin lets the page see it. */
+	name = vm_string_from_utf8(realm->heap, resource->name, strlen(resource->name));
+	if (name == NULL) {
+		status = ENOMEM;
+		goto cleanup;
+	}
+	roots[0] = &name->cell;
+	type = NULL;
+	if (resource->timing_allowed && resource->content_type != NULL && resource->content_type[0] != '\0') {
+		type = vm_string_from_latin1(realm->heap, (const unsigned char *)resource->content_type, strlen(resource->content_type));
+		if (type == NULL) {
+			status = ENOMEM;
+			goto cleanup;
+		}
+		roots[1] = &type->cell;
+	}
+
+	/* The entry, with the state of a mark that has no detail. */
+	mark = vm_heap_alloc(realm->heap, &environment_mark_type, sizeof(*mark));
+	if (mark == NULL) {
+		status = ENOMEM;
+		goto cleanup;
+	}
+	mark->name = name;
+	mark->detail = VM_VALUE_NULL;
+	mark->start = fetch;
+	mark->kind = ENVIRONMENT_ENTRY_RESOURCE;
+	for (index = 0; index < (size_t)ENVIRONMENT_RESOURCE_TIMES; index++) {
+		mark->times[index] = 0.0;
+	}
+	mark->initiator = resource->initiator;
+	mark->protocol = "";
+	mark->content_type = type;
+	mark->transfer = 0.0;
+	mark->encoded = 0.0;
+	mark->decoded = 0.0;
+	mark->status = 0;
+	mark->cached = resource->protocol == 0;
+	mark->blocking = resource->render_blocking;
+	mark->times[ENVIRONMENT_TIME_FETCH_START] = fetch;
+	mark->times[ENVIRONMENT_TIME_RESPONSE_END] = end;
+	roots[2] = &mark->cell;
+
+	/* What the origin shows: the other moments, the sizes and the status. */
+	if (resource->timing_allowed) {
+		mark->times[ENVIRONMENT_TIME_DOMAIN_LOOKUP_START] = fetch;
+		mark->times[ENVIRONMENT_TIME_DOMAIN_LOOKUP_END] = lookup_end;
+		mark->times[ENVIRONMENT_TIME_CONNECT_START] = lookup_end;
+		mark->times[ENVIRONMENT_TIME_SECURE_CONNECTION_START] = secure;
+		mark->times[ENVIRONMENT_TIME_CONNECT_END] = connect_end;
+		mark->times[ENVIRONMENT_TIME_REQUEST_START] = sent;
+		mark->times[ENVIRONMENT_TIME_RESPONSE_START] = first;
+		mark->encoded = (double)resource->body_size;
+		mark->decoded = (double)resource->body_size;
+		if (resource->protocol != 0)
+			mark->transfer = mark->encoded + 300.0;
+		mark->status = resource->status;
+		if (resource->protocol == 1)
+			mark->protocol = "http/1.1";
+		else if (resource->protocol == 2)
+			mark->protocol = "h2";
+	}
+
+	/* The wrapper. */
+	object = vm_object_create(realm->heap, timeline->resource_prototype);
+	if (object == NULL) {
+		status = ENOMEM;
+		goto cleanup;
+	}
+	roots[3] = &object->cell;
+	object->kind = VM_KIND_PLATFORM;
+	object->internal = vm_value_cell(mark);
+	object->native_operations = &environment_mark_native;
+
+	/* The buffer takes it unless it is full, and the observers of resources are told either way. */
+	if (timeline->resource_count < timeline->resource_limit) {
+		status = environment_timeline_insert(realm->heap, timeline, vm_value_cell(object));
+		if (status != 0)
+			goto cleanup;
+	}
+	status = environment_performance_queue_entry(realm->heap, timeline, vm_value_cell(object), ENVIRONMENT_ENTRY_RESOURCE);
+
+cleanup:
+	/* The roots go in reverse order. */
+	while (registered > 0U) {
+		registered--;
+		vm_heap_remove_root(realm->heap, &roots[registered]);
+	}
+
+	/* Succeeded when the entry is in the buffer. */
+	return status;
 }
 
 /* Takes a performance method that records something: nothing is recorded in this pass. */
@@ -7394,6 +8027,7 @@ environment_performance_observer_construct(
 	observer->mode = 0;
 	observer->active = 0;
 	observer->dropped_required = 0;
+	observer->types = 0;
 	wb_vector_init(&observer->records, sizeof(vm_value));
 	roots[2] = &observer->cell;
 
@@ -7434,7 +8068,7 @@ static int
 environment_performance_entry_types(
 	struct vm_realm *realm,
 	vm_value sequence,
-	int *has_mark)
+	int *types)
 {
 	struct vm_cell *roots[3];
 	struct vm_string *name;
@@ -7449,7 +8083,7 @@ environment_performance_entry_types(
 	int status;
 
 	/* WebIDL sequences require an object, even though primitive JS strings are iterable. */
-	*has_mark = 0;
+	*types = 0;
 	is_object = vm_value_is_object(sequence);
 	if (!is_object) {
 		status = vm_throw_type_error(realm, "entryTypes must be an iterable object");
@@ -7502,7 +8136,10 @@ environment_performance_entry_types(
 		/* Unsupported types are filtered without being advertised or silently manufactured. */
 		equal = vm_string_equal_ascii(name, "mark");
 		if (equal)
-			*has_mark = 1;
+			*types |= 1 << ENVIRONMENT_ENTRY_MARK;
+		equal = vm_string_equal_ascii(name, "resource");
+		if (equal)
+			*types |= 1 << ENVIRONMENT_ENTRY_RESOURCE;
 	}
 
 	/* Every iterator element and side effect completed successfully. */
@@ -7534,6 +8171,8 @@ environment_performance_observe(
 {
 	struct environment_performance_observer *observer;
 	struct environment_timeline *timeline;
+	struct environment_mark *mark;
+	struct vm_object *object;
 	struct vm_cell *roots[2];
 	struct vm_string *type;
 	vm_value options;
@@ -7548,7 +8187,8 @@ environment_performance_observe(
 	int is_object;
 	int is_cell;
 	int buffered;
-	int has_mark;
+	int types;
+	int added;
 	int supported;
 	int mode;
 	int status;
@@ -7595,14 +8235,14 @@ environment_performance_observe(
 		goto cleanup;
 
 	/* An iterable object's complete element conversion precedes reading the type member. */
-	has_mark = 0;
+	types = 0;
 	if (types_present) {
 		is_cell = vm_value_is_cell(value);
 		if (is_cell)
 			roots[0] = vm_value_as_cell(value);
 
 		/* Use the native sequence converter, including custom iterators and abrupt completion. */
-		status = environment_performance_entry_types(realm, value, &has_mark);
+		status = environment_performance_entry_types(realm, value, &types);
 		if (status != 0)
 			goto cleanup;
 	}
@@ -7612,8 +8252,8 @@ environment_performance_observe(
 	if (status != 0)
 		goto cleanup;
 
-	/* Only a real mark producer can be selected by a single-type registration. */
-	supported = 0;
+	/* Only a real producer can be selected by a single-type registration. */
+	added = 0;
 	if (type_present) {
 		is_cell = vm_value_is_cell(value);
 		if (is_cell)
@@ -7625,7 +8265,10 @@ environment_performance_observe(
 			goto cleanup;
 
 		/* No later user conversion borrows the returned string. */
-		supported = vm_string_equal_ascii(type, "mark");
+		if (vm_string_equal_ascii(type, "mark"))
+			added = 1 << ENVIRONMENT_ENTRY_MARK;
+		if (vm_string_equal_ascii(type, "resource"))
+			added = 1 << ENVIRONMENT_ENTRY_RESOURCE;
 	}
 
 	/* One registration cannot combine the multiple and single-type forms. */
@@ -7655,13 +8298,20 @@ environment_performance_observe(
 	observer->mode = mode;
 	observer->dropped_required = 1;
 	if (types_present)
-		supported = has_mark;
+		added = types;
 
 	/* An empty supported set leaves an existing registration unchanged. */
+	supported = added != 0;
 	if (!supported) {
 		status = 0;
 		goto cleanup;
 	}
+
+	/* A list of types replaces what the observer watched; a single type adds to it. */
+	if (types_present)
+		observer->types = added;
+	else
+		observer->types |= added;
 
 	/* Publish the actual observer identity only after all dictionary and mode checks succeeded. */
 	timeline = observer->timeline;
@@ -7680,6 +8330,10 @@ environment_performance_observe(
 	if (mode == 2 && buffered) {
 		entries = timeline->entries.items;
 		for (position = 0; position < timeline->entries.count; position++) {
+			object = (struct vm_object *)vm_value_as_cell(entries[position]);
+			mark = (struct environment_mark *)vm_value_as_cell(object->internal);
+			if ((added & (1 << mark->kind)) == 0)
+				continue;
 			status = wb_vector_push(&observer->records, &entries[position]);
 			if (status != 0)
 				goto cleanup;
@@ -7756,6 +8410,7 @@ environment_performance_disconnect(
 	/* Pending task dispatch may remain queued, but it no longer retains this registration. */
 	timeline->observers.count = output;
 	observer->active = 0;
+	observer->types = 0;
 	wb_vector_clear(&observer->records);
 
 	/* Succeeded: future marks no longer queue records for this observer. */
@@ -7803,12 +8458,13 @@ environment_performance_schedule(
 	return 0;
 }
 
-/* Appends a real mark to every active interested observer before scheduling asynchronous delivery. */
+/* Appends a real entry to every active observer of its kind before scheduling asynchronous delivery. */
 static int
-environment_performance_queue_mark(
+environment_performance_queue_entry(
 	struct vm_heap *heap,
 	struct environment_timeline *timeline,
-	vm_value mark)
+	vm_value mark,
+	int kind)
 {
 	struct environment_performance_observer *observer;
 	struct vm_object *object;
@@ -7821,6 +8477,8 @@ environment_performance_queue_mark(
 	for (index = 0; index < timeline->observers.count; index++) {
 		object = (struct vm_object *)vm_value_as_cell(items[index]);
 		observer = (struct environment_performance_observer *)vm_value_as_cell(object->internal);
+		if ((observer->types & (1 << kind)) == 0)
+			continue;
 		status = wb_vector_push(&observer->records, &mark);
 		if (status != 0)
 			return status;
@@ -8358,6 +9016,14 @@ environment_install_performance_observer(
 	if (status != 0)
 		goto cleanup;
 
+	/* The second supported type follows the first. */
+	status = bind_string(realm, "resource", &value);
+	if (status != 0)
+		goto cleanup;
+	status = vm_object_define(realm->heap, array, vm_value_int32(1), value, VM_PROPERTY_ENUMERABLE);
+	if (status != 0)
+		goto cleanup;
+
 	/* FrozenArray length is also immutable and nonconfigurable. */
 	key = vm_key_from_ascii(realm->heap, "length");
 	if (key == VM_VALUE_EMPTY) {
@@ -8365,8 +9031,8 @@ environment_install_performance_observer(
 		goto cleanup;
 	}
 
-	/* Preserve the actual single-element array while making its native length readonly. */
-	status = vm_object_define(realm->heap, array, key, vm_value_int32(1), 0U);
+	/* Preserve the actual two-element array while making its native length readonly. */
+	status = vm_object_define(realm->heap, array, key, vm_value_int32(2), 0U);
 	if (status != 0)
 		goto cleanup;
 
