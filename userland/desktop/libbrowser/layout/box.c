@@ -721,8 +721,20 @@ layout_fixed_to_viewport(
 }
 
 /*
+ * Tells whether a box is in the top layer (an open popover, a modal dialog, one a transition of overlay keeps there, or the
+ * ::backdrop of one): it is stacked above everything in the page, whatever its z-index.
+ * https://drafts.csswg.org/css-position-4/#top-layer
+ */
+int
+layout_in_top_layer(
+	const struct layout_box *box)
+{
+	return box->style->overlay != 0;
+}
+
+/*
  * Tells whether an integer z-index applies to a box: it is positioned, or
- * it is an in-flow flex or grid item.
+ * it is an in-flow flex or grid item.  One in the top layer stacks as if it had one, whatever its z-index.
  * https://drafts.csswg.org/css-flexbox-1/#painting
  * https://drafts.csswg.org/css-grid-2/#z-order
  */
@@ -732,8 +744,8 @@ layout_z_index_applies(
 {
 	int display;
 
-	/* An automatic z-index applies to nothing. */
-	if (box->style->z_index_auto)
+	/* An automatic z-index applies to nothing (but the top layer's boxes make stacking contexts). */
+	if (box->style->z_index_auto && !layout_in_top_layer(box))
 		return 0;
 
 	/* Positioned boxes, an inline replaced box and a relatively or stickily positioned inline box among them. */
@@ -3003,7 +3015,7 @@ box_quote_append(
 /*
  * Builds the ::backdrop box of an element in the top layer (a modal dialog, an open popover, or one a transition keeps
  * there) when some rule names it: an empty block under the element's parent, just before the element's box, so that it
- * is drawn under the element and over the rest of the page.  Like the element, it is above every z-index.
+ * is drawn under the element and over the rest of the page.  Like the element, it is in the top layer (its overlay is auto).
  */
 static int
 box_build_backdrop(
@@ -3036,8 +3048,7 @@ box_build_backdrop(
 	style->display = CSS_DISPLAY_BLOCK;
 	if (style->position != CSS_POSITION_ABSOLUTE)
 		style->position = CSS_POSITION_FIXED;
-	style->z_index = INT_MAX;
-	style->z_index_auto = 0;
+	style->overlay = 1;
 	generated = box_new(tree, LAYOUT_BLOCK, NULL, style, box_writable(style, NULL, parent, 0, 1, CSS_FLOAT_NONE, 0));
 	free(style);
 	if (generated == NULL)

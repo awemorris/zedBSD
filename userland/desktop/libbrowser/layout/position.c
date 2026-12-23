@@ -93,6 +93,8 @@ struct position_block {
 struct position_entry {
 	const struct layout_box *box;
 	int z;
+	/* Whether the box is in the top layer: above every z-index of the context, in tree order. */
+	int top;
 	/* Whether the box makes a stacking context of its own (an integer z-index, or what layout_makes_context names). */
 	int context;
 	/* The depth to search the box's descendants at. */
@@ -119,7 +121,7 @@ static layout_unit position_frame(const struct layout_box *box);
 static layout_unit position_outer_height(const struct layout_box *box);
 static int position_collect(const struct layout_box *box, struct wb_vector *entries, int depth);
 static int position_emit(const struct layout_box *root, int depth, struct wb_vector *boxes, size_t *flow_index);
-static int position_level(const struct layout_box *box, int *context);
+static int position_level(const struct layout_box *box, int *context, int *top);
 static int position_splits(const struct layout_box *box);
 static layout_unit position_inline_floats(const struct layout_box *box, int depth);
 static void position_min_content_sizes(const struct layout_box *box, struct css_length *sizes);
@@ -313,7 +315,7 @@ position_emit(
 		moved = *entry;
 		for (place = index; place > 0; place--) {
 			entry = wb_vector_at(&entries, place - 1U);
-			if (entry->z <= moved.z)
+			if (entry->top < moved.top || (entry->top == moved.top && entry->z <= moved.z))
 				break;
 			*(struct position_entry *)wb_vector_at(&entries, place) = *entry;
 		}
@@ -2255,7 +2257,7 @@ position_collect(
 		if (child->anchor_hidden)
 			continue;
 		if (layout_is_layered(child)) {
-			child_z = position_level(child, &entry.context);
+			child_z = position_level(child, &entry.context, &entry.top);
 			entry.box = child;
 			entry.z = child_z;
 			entry.depth = depth + 1;
@@ -2289,13 +2291,23 @@ position_collect(
  * flex or grid item in the flow), else 0.  context tells whether the box
  * makes a stacking context of its own: an integer z-index that applies, or
  * what layout_makes_context names (an opacity, a transform, a fixed
- * position...).
+ * position...).  top tells whether the box is in the top layer: a context
+ * of its own at level 0 whatever its z-index, which position_emit puts
+ * above the others.
  */
 static int
 position_level(
 	const struct layout_box *box,
-	int *context)
+	int *context,
+	int *top)
 {
+	/* One in the top layer. */
+	*top = layout_in_top_layer(box) && layout_z_index_applies(box);
+	if (*top) {
+		*context = 1;
+		return 0;
+	}
+
 	/* An integer z-index applies to a positioned box and to a flex or grid item. */
 	if (layout_z_index_applies(box)) {
 		*context = 1;
