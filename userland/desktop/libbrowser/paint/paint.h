@@ -534,6 +534,7 @@ const struct paint_list *paint_drawing_list(const struct paint_scene *scene, con
 void paint_drawing_release(struct paint_drawing *drawing);
 int paint_add_ring(struct paint_list *list, layout_unit x, layout_unit y, layout_unit width, layout_unit height, layout_unit thickness, uint32_t color);
 int paint_add_rect(struct paint_list *list, layout_unit x, layout_unit y, layout_unit width, layout_unit height, uint32_t color);
+int paint_add_round_rect(struct paint_list *list, layout_unit x, layout_unit y, layout_unit width, layout_unit height, layout_unit radius, uint32_t color);
 int paint_gradient_render(struct wb_arena *arena, const struct css_gradient *gradient, int width, int height, struct img_bitmap *bitmap);
 int paint_gradient_axis(const struct css_gradient *gradient);
 int paint_dump(const struct paint_list *list, struct wb_buffer *out);

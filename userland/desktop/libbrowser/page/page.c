@@ -325,6 +325,8 @@ page_create(
 	if (error == 0)
 		error = vm_heap_add_root(created->heap, (struct vm_cell **)&created->scroll_latch);
 	if (error == 0)
+		error = vm_heap_add_root(created->heap, (struct vm_cell **)&created->scroll_shown);
+	if (error == 0)
 		error = vm_heap_add_root(created->heap, (struct vm_cell **)&created->list_pressed);
 	if (error == 0)
 		error = vm_heap_add_root(created->heap, (struct vm_cell **)&created->list_anchor);
@@ -4543,6 +4545,11 @@ page_paint_work(
 
 	/* The caret of a focused text control. */
 	error = page_paint_caret(page);
+	if (error != 0)
+		return error;
+
+	/* The place of the scroller the person moved last, over everything. */
+	error = page_paint_scroll_shown(page, &page->paint, &page->layout, page->document);
 	if (error != 0)
 		return error;
 

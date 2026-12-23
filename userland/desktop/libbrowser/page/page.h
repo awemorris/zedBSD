@@ -299,6 +299,9 @@ struct page_frame_calls {
 /* How often a list box scrolls while a drag from a press in it holds the pointer near or past its top or bottom (ms, about a frame). */
 #define PAGE_LIST_SCROLL_MS 16.0
 
+/* How long the position of a scroller the person moved stays shown over it after the last move, in milliseconds. */
+#define PAGE_SCROLL_SHOWN_MS 1000.0
+
 /* The most ancestors a pointer's boundary events walk, and the most of the element it is over that it keeps. */
 #define PAGE_POINTER_CHAIN_MAX 256U
 
@@ -696,6 +699,9 @@ struct page {
 	/* The scroller the program's scroll gesture moves (an element or a frame's document, a root of the heap; NULL: the page's own scroll) and the gesture's number (0: none). */
 	struct dom_node *scroll_latch;
 	uint32_t scroll_gesture;
+	/* The scroller the person moved last (an element or a frame's document, a root of the heap; NULL: none), whose position the painting shows over it until scroll_shown_due (the page's time; 0: none). */
+	struct dom_node *scroll_shown;
+	double scroll_shown_due;
 	size_t autofocus_count;
 	int autofocus_done;
 	struct page_pointer_state pointers[PAGE_POINTERS_MAX];
@@ -1108,6 +1114,9 @@ int page_caret_to_end(struct page *page);
 int page_paint_caret(struct page *page);
 int page_paint_caret_in(struct page *page, struct paint_list *list, const struct layout_tree *tree, const struct dom_document *document);
 int page_paint_frame_focus(struct page *page, struct paint_list *list, const struct layout_tree *tree, const struct dom_document *document);
+void page_scroll_shown_note(struct page *page, struct dom_node *scroller);
+void page_scroll_shown_expire(struct page *page);
+int page_paint_scroll_shown(struct page *page, struct paint_list *list, const struct layout_tree *tree, const struct dom_document *document);
 struct dom_element *page_compose_element(struct page *page);
 int page_compose(struct page *page, const char *text, int begin, int cursor);
 
