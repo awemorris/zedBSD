@@ -138,7 +138,8 @@ const struct media_decoder_ops media_h264sw_ops = {
 	h264sw_backend_deblock,
 	h264sw_backend_gpu_hold,
 	h264sw_backend_room,
-	h264sw_backend_gpu_info
+	h264sw_backend_gpu_info,
+	NULL
 };
 
 /*

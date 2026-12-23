@@ -436,6 +436,7 @@ static int engine_place(struct media_engine *engine);
 static int engine_picture_put(struct media_engine *engine, struct media_frame *picture, double time, int sought);
 static int engine_kept_put(struct media_engine *engine);
 static int engine_late_due(struct media_engine *engine);
+static void engine_unseen_tell(struct media_engine *engine);
 static unsigned engine_nal_length(const struct media_track *track);
 static int engine_late_skip(struct media_engine *engine, const struct media_packet *packet);
 static int engine_disposable(const struct media_packet *packet, unsigned nal_length);
@@ -3205,6 +3206,49 @@ engine_late_due(
 }
 
 /*
+ * Tells the video decoder the time before which its pictures are not
+ * looked at: those engine_picture_put would drop as late (none while a
+ * seek looks for its picture, the engine does not play, or a late picture
+ * is due to be shown).  The pictures it left uncopied since the last time
+ * are counted as decoded and dropped.
+ */
+static void
+engine_unseen_tell(
+	struct media_engine *engine)
+{
+	double length;
+	double clock;
+	int64_t before_us;
+	unsigned passed;
+	int due;
+	int status;
+
+	/* The pictures that would be dropped as late, by the same test. */
+	before_us = INT64_MIN;
+	due = engine_late_due(engine);
+	if (!due && !engine->seek_keeping) {
+		length = (double)engine_frame_us(engine) / 1000000.0;
+		media_os_mutex_lock(&engine->lock);
+		if (engine->state == MEDIA_PLAYING && !engine->seek_wanted) {
+			clock = engine_clock(engine);
+			before_us = (int64_t)((clock - length) * 1000000.0);
+		}
+		media_os_mutex_unlock(&engine->lock);
+	}
+
+	/* A decoder that does not tell them apart gives every picture. */
+	status = media_decoder_unseen(engine->video, before_us, &passed);
+	if (status != 0 || passed == 0U)
+		return;
+
+	/* Those it left uncopied. */
+	media_os_mutex_lock(&engine->lock);
+	engine->decoded += passed;
+	engine->dropped += passed;
+	media_os_mutex_unlock(&engine->lock);
+}
+
+/*
  * Puts the picture held back into the ring when it has room.  Returns 0
  * (put in, or none held), ENGINE_FULL when the ring is still full, or 1
  * when a seek or the end came (the held picture then goes with the seek or
@@ -3306,6 +3350,9 @@ engine_video_pump_run(
 			return 0;
 		if (status != 0)
 			return status;
+
+		/* The decoder is told which of its pictures are too old to be seen. */
+		engine_unseen_tell(engine);
 
 		/* What the decoder has ready, until the ring is full again. */
 		status = engine_drain(engine, engine->video);
