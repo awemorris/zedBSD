@@ -142,6 +142,8 @@ struct page_font {
 	 */
 	uint32_t script_id;
 	int dropped;
+	/* Whether document.fonts.load asked for it (a text of the page uses it too: drawn, or the text system's word). */
+	int asked;
 };
 
 /*
@@ -317,8 +319,9 @@ page_fonts_add_sheet(
  * Declares one face a script made for a document, from the text of an
  * @font-face rule.  *id is the number that drops it again.  The face waits
  * for a character to need it, or takes the file of another script face of
- * the same sources that has it already.  Returns 0, EINVAL when the text
- * names no face to fetch, or ENOMEM.
+ * the same sources that has it already.  With quiet, no page text names the
+ * face, so the page is not laid out again for it.  Returns 0, EINVAL when
+ * the text names no face to fetch, or ENOMEM.
  */
 int
 page_fonts_declare(
@@ -326,6 +329,7 @@ page_fonts_declare(
 	struct dom_document *document,
 	const uint16_t *units,
 	size_t length,
+	int quiet,
 	uint32_t *id)
 {
 	struct page *page;
@@ -377,8 +381,9 @@ page_fonts_declare(
 			fonts_share(other, font);
 	}
 
-	/* The page is laid out again with it, and the script gets its number. */
-	page->fonts_generation++;
+	/* The page is laid out again with it (not for a face no text names), and the script gets its number. */
+	if (!quiet)
+		page->fonts_generation++;
 	*id = font->script_id;
 
 	/* Succeeded: the face is declared. */
@@ -451,6 +456,43 @@ page_fonts_drop(
 
 	/* The next layout picks the family again. */
 	page->fonts_generation++;
+}
+
+/*
+ * Tells where the face a script declared with a number is, as an enum
+ * bind_fonts_state: unasked also for a number the document has no face for,
+ * and for a face whose file is in (another face's) that nothing asked for
+ * and no text was looked up in.
+ */
+int
+page_fonts_state(
+	void *context,
+	struct dom_document *document,
+	uint32_t id)
+{
+	struct page *page;
+	struct page_font *font;
+	size_t index;
+
+	/* The entry of the number, not one taken away. */
+	page = page_of_document(context, document);
+	for (index = 0; index < page->fonts.count; index++) {
+		font = *(struct page_font **)wb_vector_at(&page->fonts, index);
+		if (font->script_id != id || font->scope != document->font_scope || font->dropped)
+			continue;
+		if (font->held || font->state == FONTS_WANTED || font->state == FONTS_FETCHING || font->state == FONTS_DECODING)
+			return BIND_FONTS_COMING;
+		if (font->state == FONTS_DECLARED)
+			return BIND_FONTS_UNASKED;
+		if (font->state == FONTS_FAILED)
+			return BIND_FONTS_FAILED;
+		if (font->state == FONTS_UNUSED || font->asked || font->drawn || (page->text_open && text_face_used(&page->text, font->entry)))
+			return BIND_FONTS_IN;
+		return BIND_FONTS_UNASKED;
+	}
+
+	/* No face has the number. */
+	return BIND_FONTS_UNASKED;
 }
 
 /*
@@ -553,6 +595,8 @@ fonts_open_arrived(
 			} else {
 				declared = 1;
 				(void)text_adjust_face(&page->text, font->entry, &font->adjust);
+				if (font->script_id != 0)
+					text_script_face(&page->text, font->entry);
 				font->hidden = fonts_period(font, page->now) == FONTS_BLOCK;
 				(void)text_hide_face(&page->text, font->entry, font->hidden);
 			}
@@ -699,6 +743,7 @@ fonts_scan(
 				continue;
 			if (start) {
 				/* A face nothing asked for yet is fetched now (the text system no longer waits to ask). */
+				face->asked = 1;
 				if (face->state == FONTS_DECLARED) {
 					if (page->text_open && face->entry >= 0)
 						(void)text_take_wanted(&page->text, face->entry);
@@ -1190,6 +1235,10 @@ fonts_share_allowed(
 	/* One document's faces share. */
 	if (left->scope == right->scope)
 		return 1;
+
+	/* A frame whose document was gone when it declared a face has no origin to share by. */
+	if ((left->framed && left->initiator == NULL) || (right->framed && right->initiator == NULL))
+		return 0;
 
 	/* The origins of the documents that fetch them: a frame's own, the page's otherwise. */
 	one = left->page->origin.text;

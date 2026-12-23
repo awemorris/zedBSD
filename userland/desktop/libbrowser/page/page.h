@@ -1425,7 +1425,8 @@ int page_fonts_loading_scope(const struct page *page, uint32_t scope);
 int page_fonts_decoding(const struct page *page);
 void page_fonts_take(struct page *page);
 void page_fonts_wanted(void *owner, int entry);
-int page_fonts_declare(void *context, struct dom_document *document, const uint16_t *units, size_t length, uint32_t *id);
+int page_fonts_declare(void *context, struct dom_document *document, const uint16_t *units, size_t length, int quiet, uint32_t *id);
+int page_fonts_state(void *context, struct dom_document *document, uint32_t id);
 void page_fonts_drop(void *context, struct dom_document *document, uint32_t id);
 void page_fonts_release(struct page *page);
 

@@ -4,13 +4,14 @@
 
   // ---- FontFace (its source is read into an @font-face rule the native side declares) and document.fonts: load() fetches the
   // document's web faces a font names for a text (it rejects when one fails), check() tells whether they are in (native.fontsLoad),
-  // and add(), delete() and clear() declare and take away the faces a script made (native.fontsDeclare, fontsDrop).  A face a
-  // script made is loaded under a family of its own that no page text names, then declared under its family when it is added.
-  // The set lists the faces scripts added, not those of the sheets.
+  // and add(), delete() and clear() declare and take away the faces a script made (native.fontsDeclare, fontsDrop; fontsState
+  // tells where one is).  A face a script made is loaded under a family of its own that no page text names, then declared under
+  // its family when it is added.  The set lists the faces scripts added, not those of the sheets.  A face of the set that is on
+  // its way (loaded by its load(), or used by the page) keeps the set loading.
   (function () {
     var desc = typeof g.Document === 'function' ? Object.getOwnPropertyDescriptor(g.Document.prototype, 'fonts') : null;
     if (!desc || !desc.get) return;
-    var fontsLoad = native.fontsLoad, fontsDeclare = native.fontsDeclare, fontsDrop = native.fontsDrop;
+    var fontsLoad = native.fontsLoad, fontsDeclare = native.fontsDeclare, fontsDrop = native.fontsDrop, fontsState = native.fontsState;
     var BASE_URI = UNCURRY(REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(g.Node.prototype, 'baseURI').get), BTOA = g.btoa;
     var FROM_CHAR_CODE = String.fromCharCode, CHAR_CODE_AT = UNCURRY(String.prototype.charCodeAt), TRIM = UNCURRY(String.prototype.trim);
     var FROM_CODE_POINT = String.fromCodePoint, TO_UPPER_CASE = UNCURRY(String.prototype.toUpperCase);
@@ -186,32 +187,90 @@
     function notFont(font) { return new SAFE_DOM_EXCEPTION("Could not resolve '" + font + "' as a font.", 'SyntaxError'); }
     function netError() { return new SAFE_DOM_EXCEPTION('A network error occurred.', 'NetworkError'); }
     function syntaxError(message) { return new SAFE_DOM_EXCEPTION(message, 'SyntaxError'); }
+    // The faces and set.load() calls on their way: one list of steps (a step says whether it is over) and one timer, whose
+    // interval grows from 16 to 100 ms while no step ends.
+    var steps = [], timer = 0, delay = 16;
+    function watch(step) {
+      steps[steps.length] = step;
+      if (timer !== 0) {
+        if (delay === 16) return;
+        CLEAR_TIMEOUT(timer);
+      }
+      delay = 16;
+      timer = SET_TIMEOUT(tick, delay);
+    }
+    function tick() {
+      var list = steps, i, over = false;
+      steps = [];
+      timer = 0;
+      for (i = 0; i < list.length; i++) {
+        if (list[i]()) over = true;
+        else steps[steps.length] = list[i];
+      }
+      if (steps.length === 0 || timer !== 0) return;
+      delay = over ? 16 : delay >= 50 ? 100 : delay * 2;
+      timer = SET_TIMEOUT(tick, delay);
+    }
+    // A face on its way counts in every set that has it.
+    function countFace(s, on) {
+      var i;
+      s.pending = on;
+      for (i = 0; i < s.sets.length; i++) {
+        if (on) s.sets[i].begin();
+        else s.sets[i].end();
+      }
+    }
     function fail(s, error) {
       s.status = 'error';
       s.reject(error);
+      if (s.pending) countFace(s, false);
     }
     // Loads a face under a family of its own, so that it can be loaded before it is added and changes no page text.
     function start(s) {
       var family = '-zb-face-' + (++count), font = '16px ' + cssString(family), text, state, id;
       s.status = 'loading';
       text = FROM_CODE_POINT(PARSE_INT(STRING_SLICE(REGEXP_EXEC(/^U\+[0-9A-F]+/, s.values.unicodeRange)[0], 2), 16));
+      // Settles the face by where its declared face is; false while it is still on its way.
       function settled(state) {
-        if (state === 1) { SET_TIMEOUT(poll, 16); return; }
-        if (state === 3) { fail(s, s.buffer ? syntaxError('Invalid font data in ArrayBuffer.') : netError()); return; }
+        if (state === 1) return false;
+        if (state === 3) {
+          fail(s, s.buffer ? syntaxError('Invalid font data in ArrayBuffer.') : netError());
+          return true;
+        }
         s.status = 'loaded';
         s.resolve(s.face);
-      }
-      function poll() {
-        var state;
-        try { state = fontsLoad(s.doc, font, text, 0); } catch (e) { fail(s, e); return; }
-        settled(state);
+        if (s.pending) countFace(s, false);
+        return true;
       }
       try {
         // A text with no face to fetch (only local() sources, or formats this browser does not read) declares none.
-        id = fontsDeclare(s.doc, cssText(s, family, 'swap'));
+        id = fontsDeclare(s.doc, cssText(s, family, 'swap'), true);
         state = id === 0 ? 3 : fontsLoad(s.doc, font, text, 1);
       } catch (e) { fail(s, e); return; }
-      settled(state);
+      if (settled(state)) return;
+      countFace(s, true);
+      watch(function () { return settled(fontsState(s.doc, id)); });
+    }
+    // A face only added is loaded once the page's use of it makes its declared face fetch it: it is loaded too then, so its
+    // status and promise move.
+    function refresh(s) {
+      var i, state;
+      for (i = 0; i < s.sets.length && s.status === 'unloaded'; i++) {
+        if (s.sets[i].id === 0) continue;
+        state = fontsState(s.sets[i].doc, s.sets[i].id);
+        if (state === 3) fail(s, netError());
+        else if (state !== 2) start(s);
+      }
+    }
+    // Once a face's promise was read, the face is watched until the page uses it or it leaves the sets.
+    function follow(s) {
+      if (s.watching || !s.observed || s.status !== 'unloaded' || s.sets.length === 0) return;
+      s.watching = true;
+      watch(function () {
+        refresh(s);
+        s.watching = s.status === 'unloaded' && s.sets.length !== 0;
+        return !s.watching;
+      });
     }
     class FontFace {
       constructor(family, source, descriptors = undefined) {
@@ -221,7 +280,7 @@
         if (descriptors !== undefined && descriptors !== null && typeof descriptors !== 'object' && typeof descriptors !== 'function')
           throw contextTypeError("Failed to construct 'FontFace': ", "The provided value is not of type 'FontFaceDescriptors'.");
         s = { __proto__: null, face: this, doc: g.document, status: 'unloaded', family: '' + family, shown: '', values: { __proto__: null }, src: '',
-          buffer: false, loaded: null, resolve: null, reject: null };
+          buffer: false, loaded: null, resolve: null, reject: null, sets: [], pending: false, observed: false, watching: false };
         s.shown = familyName(s.family);
         for (i = 0; i < NAMES.length; i++) {
           name = NAMES[i];
@@ -279,13 +338,19 @@
       });
     }
     for (var n = 0; n < NAMES.length; n++) descriptor(NAMES[n]);
-    faceAttribute('status', function (s) { return s.status; });
-    faceAttribute('loaded', function (s) { return s.loaded; });
+    faceAttribute('status', function (s) { refresh(s); return s.status; });
+    faceAttribute('loaded', function (s) {
+      s.observed = true;
+      refresh(s);
+      follow(s);
+      return s.loaded;
+    });
     tag(FontFace, 'FontFace');
     def(g, 'FontFace', FontFace);
-    // The members of a set that hold its faces (the ones scripts added), declared in the set's document while they are in it.
-    function faceMembers(set, doc) {
-      var members = new SAFE_SET(), ids = new SAFE_WEAK_MAP();
+    // The members of a set that hold its faces (the ones scripts added), declared in the set's document while they are in it;
+    // begin and end count one of them on its way in the set.
+    function faceMembers(set, doc, begin, end) {
+      var members = new SAFE_SET(), records = new SAFE_WEAK_MAP();
       function need(length, op) {
         if (length < 1)
           throw contextTypeError("Failed to execute '" + op + "' on 'FontFaceSet': ", '1 argument required, but only 0 present.');
@@ -296,22 +361,27 @@
         return s;
       }
       function remove(face) {
-        var id = WEAK_MAP_GET(ids, face);
-        if (id !== undefined) fontsDrop(doc, id);
-        WEAK_MAP_DELETE(ids, face);
+        var record = WEAK_MAP_GET(records, face), s = faceState(face), left = [], i;
+        if (record.id !== 0) fontsDrop(doc, record.id);
+        for (i = 0; i < s.sets.length; i++) if (s.sets[i] !== record) left[left.length] = s.sets[i];
+        s.sets = left;
+        WEAK_MAP_DELETE(records, face);
         SET_DELETE(members, face);
+        if (s.pending) end();
       }
       def(set, 'add', function add(face) {
-        var s, id;
+        var s, record;
         need(arguments.length, 'add');
         s = state(face, 'add');
         if (SET_HAS(members, face)) return set;
         // A face that failed has no source to declare; it is still a member.
-        if (s.status !== 'error') {
-          id = fontsDeclare(doc, cssText(s, s.family, s.values.display));
-          if (id !== 0) WEAK_MAP_SET(ids, face, id);
-        }
+        record = { __proto__: null, doc: doc, id: 0, begin: begin, end: end };
+        if (s.status !== 'error') record.id = fontsDeclare(doc, cssText(s, s.family, s.values.display), false);
+        WEAK_MAP_SET(records, face, record);
+        s.sets[s.sets.length] = record;
         SET_ADD(members, face);
+        if (s.pending) begin();
+        follow(s);
         return set;
       });
       def(set, 'delete', { delete(face) {
@@ -348,11 +418,11 @@
       get: function () {
         var doc = this, set = REFLECT_APPLY(desc.get, this, []);
         if (set && typeof set.load !== 'function') {
-          faceMembers(set, doc);
-          // The set's loading state: the load() calls not settled yet, whether one fetched a face since ready was last released,
+          // The set's loading state: the load() calls and faces not settled yet, whether one fetched a face since ready was last released,
           // and the ready promise the set shows. The first ready is released when the page is done (the native ready) and its
-          // load() calls are settled; once it is, a load() that fetches a face makes the set loading again, with a new ready
-          // released when the last load() call settles. The status is "loading" until the ready is released.
+          // load() calls and faces are settled; once it is, a load() that fetches a face (or a face of the set that is loaded)
+          // makes the set loading again, with a new ready released when the last of them settles. The status is "loading" until
+          // the ready is released.
           var waiting = [], pending = 0, loading = false, ready, release = null;
           ready = new SAFE_PROMISE(function (resolve) {
             release = resolve;
@@ -375,6 +445,18 @@
               r(set);
             });
           };
+          // A load() call or a face on its way counts, and the set is loading until the last of them ends.
+          var begin = function () {
+            if (!waiting && release === null) ready = new SAFE_PROMISE(function (r) { release = r; });
+            pending++;
+            loading = true;
+          };
+          var end = function () {
+            pending--;
+            // The set is loaded once the last one settles (its own reactions run first).
+            if (pending === 0 && waiting === null) loaded();
+          };
+          faceMembers(set, doc, begin, end);
           OBJECT_DEFINE_PROPERTY(set, 'ready', { __proto__: null, get: function () { return ready; }, enumerable: true, configurable: true });
           OBJECT_DEFINE_PROPERTY(set, 'status', { __proto__: null, get: function () { return loading ? 'loading' : 'loaded'; }, enumerable: false, configurable: true });
           // Whether a load() call is settled now (its faces in, or one failed); false while one is still on its way.
@@ -383,10 +465,8 @@
             try { now = fontsLoad(doc, w.f, w.t, 0); } catch (e) { error = e; failed = true; }
             if (!failed && now === 1) return false;
             w.done = true;
-            pending--;
             if (failed) w.reject(error); else if (now === 3) w.reject(netError()); else w.resolve([]);
-            // The set is loaded once the last call settles (its own reactions run first).
-            if (pending === 0 && waiting === null) loaded();
+            end();
             return true;
           };
           def(set, 'load', function load(font, text) {
@@ -405,14 +485,9 @@
             if (state !== 1) return PROMISE_RESOLVE([]);
             return new SAFE_PROMISE(function (resolve, reject) {
               var w = { f: f, t: t, resolve: resolve, reject: reject, done: false };
-              function poll() {
-                if (!w.done && !settle(w)) SET_TIMEOUT(poll, 16);
-              }
               if (waiting) waiting[waiting.length] = w;
-              else if (release === null) ready = new SAFE_PROMISE(function (r) { release = r; });
-              pending++;
-              loading = true;
-              SET_TIMEOUT(poll, 16);
+              begin();
+              watch(function () { return w.done || settle(w); });
             });
           });
           def(set, 'check', function check(font, text) {

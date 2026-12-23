@@ -5679,8 +5679,9 @@ parser_font_family(
 
 /*
  * Reads src: a comma-separated list of url() sources, each optionally
- * followed by format(); local() sources are passed by.  A src with a url()
- * source replaces the sources of an earlier one (a rule may give a plain
+ * followed by format(); local() sources are passed by, and so are those
+ * whose format this browser does not read.  A src with a source that is
+ * kept replaces the sources of an earlier one (a rule may give a plain
  * url() first for old browsers and the full list after it).
  */
 static int
@@ -5709,7 +5710,7 @@ parser_font_sources(
 	while (index <= count) {
 		/* A comma, or the end, ends the source: a URL is kept with its format. */
 		if (index == count || tokens[index].type == CSS_TOKEN_COMMA) {
-			if (url != NULL && used < CSS_FONT_SOURCES) {
+			if (url != NULL && format_kind != CSS_FONT_FORMAT_OTHER && used < CSS_FONT_SOURCES) {
 				sources[used] = url;
 				formats[used] = format_kind;
 				used++;
@@ -5737,14 +5738,14 @@ parser_font_sources(
 			continue;
 		}
 
-		/* A function: url("...") or format("..."), and its string argument. */
+		/* A function: url("..."), or format("...") or format(name), and its argument. */
 		is_url = css_ident_equal(&tokens[index], "url");
 		is_format = css_ident_equal(&tokens[index], "format");
 		inner = index + 1U;
 		while (inner < count && tokens[inner].type == CSS_TOKEN_WHITESPACE)
 			inner++;
 		format = NULL;
-		if (inner < count && tokens[inner].type == CSS_TOKEN_STRING)
+		if (inner < count && (tokens[inner].type == CSS_TOKEN_STRING || (is_format && tokens[inner].type == CSS_TOKEN_IDENT)))
 			format = &tokens[inner];
 		if (is_url && format != NULL) {
 			url = css_atom_from_units(state->heap, format->text, format->length);
@@ -5775,7 +5776,7 @@ parser_font_sources(
 	return 0;
 }
 
-/* Names the format a format() string declares. */
+/* Names the format a format() string or identifier declares. */
 static int
 parser_font_format(
 	const struct css_token *format)
