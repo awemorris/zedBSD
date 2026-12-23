@@ -2246,22 +2246,18 @@ page_list_box_scroll(
 	return 0;
 }
 
-/* The main button's release after a press chose in a list box: input and change when the selection differs from the one before the press, unless mouseup was canceled. */
+/*
+ * Fires input, then change if the select is still connected, for a selection the person made (a release in a list box,
+ * or a key on a closed select); the caller has checked that it differs from the one before.
+ */
 int
-page_list_box_release(
+page_select_changed(
 	struct page *page,
-	int canceled)
+	struct dom_element *select)
 {
-	struct dom_element *select;
 	int ignored;
 	int error;
 
-	select = page->list_pressed;
-	page->list_pressed = NULL;
-	page->list_scrolling = 0;
-	page->list_scroll_due = 0.0;
-	if (select == NULL || canceled || !dom_is_connected(&select->node) || !dom_select_changed_since(select))
-		return 0;
 	error = vm_heap_add_root(page->heap, (struct vm_cell **)&select);
 	if (error != 0)
 		return error;
@@ -2271,4 +2267,357 @@ page_list_box_release(
 		error = bind_fire_event(page_input_window(page, &select->node), &select->node, "change", BIND_EVENT_BUBBLES, &ignored);
 	vm_heap_remove_root(page->heap, (struct vm_cell **)&select);
 	return error;
+}
+
+/* The main button's release after a press chose in a list box: input and change when the selection differs from the one before the press, unless mouseup was canceled. */
+int
+page_list_box_release(
+	struct page *page,
+	int canceled)
+{
+	struct dom_element *select;
+
+	select = page->list_pressed;
+	page->list_pressed = NULL;
+	page->list_scrolling = 0;
+	page->list_scroll_due = 0.0;
+	if (select == NULL || canceled || !dom_is_connected(&select->node) || !dom_select_changed_since(select))
+		return 0;
+	return page_select_changed(page, select);
+}
+
+/* Tells whether a row of a select (its option or optgroup) is one a drop-down menu lists: a hidden option is not. */
+int
+page_option_shown(
+	const struct dom_node *row)
+{
+	if (!dom_element_is(row, DOM_NS_HTML, DOM_TAG_OPTION))
+		return 1;
+	return dom_attribute_ascii((const struct dom_element *)row, "hidden") == NULL;
+}
+
+/* Tells whether a row is an option a person can choose: listed, not disabled, and not in a disabled optgroup. */
+int
+page_option_choosable(
+	const struct dom_node *row)
+{
+	if (row == NULL || !dom_element_is(row, DOM_NS_HTML, DOM_TAG_OPTION) || !page_option_shown(row))
+		return 0;
+	if (dom_element_disabled((const struct dom_element *)row))
+		return 0;
+	if (row->parent != NULL && dom_element_is(row->parent, DOM_NS_HTML, DOM_TAG_OPTGROUP) &&
+	    dom_element_disabled((const struct dom_element *)row->parent))
+		return 0;
+	return 1;
+}
+
+/*
+ * Finds the option a key moves to from an option of a select: the next or previous one a person can choose (from NULL:
+ * the first for next, none for previous), or the first or the last one.  Returns NULL when there is none.
+ */
+struct dom_element *
+page_select_step(
+	struct dom_element *select,
+	struct dom_element *from,
+	int how)
+{
+	struct dom_node *row;
+	struct dom_node *last;
+	int nested;
+	int passed;
+	int here;
+
+	/* Nothing is before nothing. */
+	if (how == PAGE_SELECT_PREVIOUS && from == NULL)
+		return NULL;
+
+	/* The rows in order: the first one after from (next), the last one before it (previous), or the first or last of all. */
+	last = NULL;
+	passed = from == NULL;
+	for (row = dom_select_row_next(&select->node, NULL, &nested); row != NULL; row = dom_select_row_next(&select->node, row, &nested)) {
+		here = from != NULL && row == &from->node;
+		if (how == PAGE_SELECT_PREVIOUS && here)
+			return (struct dom_element *)last;
+		if (page_option_choosable(row)) {
+			if (how == PAGE_SELECT_FIRST || (how == PAGE_SELECT_NEXT && passed))
+				return (struct dom_element *)row;
+			last = row;
+		}
+		if (here)
+			passed = 1;
+	}
+	if (how == PAGE_SELECT_LAST)
+		return (struct dom_element *)last;
+	return NULL;
+}
+
+/*
+ * Finds the option a key moves to by a number of rows from an option of a select (Page Down and Page Up): every row
+ * passed counts, an optgroup's label and an option left out as well; the first option a person can choose once that
+ * many rows are passed is it, and at the end of the rows the last one seen.  direction is PAGE_SELECT_NEXT or
+ * PAGE_SELECT_PREVIOUS; from NULL is before the first row (nothing for previous).  Returns NULL when there is none.
+ */
+struct dom_element *
+page_select_skip(
+	struct dom_element *select,
+	struct dom_element *from,
+	int direction,
+	long rows)
+{
+	struct dom_node *row;
+	struct dom_node *seen;
+	struct dom_node *found;
+	long index;
+	long at;
+	int nested;
+
+	/* Where from is among the rows (-1 before the first). */
+	at = -1;
+	index = 0;
+	for (row = dom_select_row_next(&select->node, NULL, &nested); row != NULL; row = dom_select_row_next(&select->node, row, &nested)) {
+		if (from != NULL && row == &from->node)
+			at = index;
+		index++;
+	}
+	if (from != NULL && at < 0)
+		return NULL;
+	if (direction == PAGE_SELECT_PREVIOUS && from == NULL)
+		return NULL;
+
+	/* Next: the first one that is rows away or more, else the last one.  Previous: the nearest one that is rows away or more, else the farthest one. */
+	seen = NULL;
+	found = NULL;
+	index = 0;
+	for (row = dom_select_row_next(&select->node, NULL, &nested); row != NULL; row = dom_select_row_next(&select->node, row, &nested)) {
+		if (direction == PAGE_SELECT_NEXT && index > at && page_option_choosable(row)) {
+			seen = row;
+			if (index - at >= rows)
+				return (struct dom_element *)row;
+		}
+		if (direction == PAGE_SELECT_PREVIOUS && index < at && page_option_choosable(row)) {
+			if (seen == NULL)
+				seen = row;
+			if (at - index >= rows)
+				found = row;
+		}
+		index++;
+	}
+	if (direction == PAGE_SELECT_PREVIOUS && found != NULL)
+		return (struct dom_element *)found;
+	return (struct dom_element *)seen;
+}
+
+/* Tells whether the label of an option begins with the typed units: an ASCII letter in either case, any other unit the same. */
+static int
+form_label_begins(
+	const struct dom_element *option,
+	const uint16_t *typed,
+	size_t length)
+{
+	struct wb_units label;
+	size_t index;
+	uint16_t a;
+	uint16_t b;
+	int same;
+
+	wb_units_init(&label);
+	if (dom_option_text(option, &label) != 0 || label.length < length) {
+		wb_units_release(&label);
+		return 0;
+	}
+	same = 1;
+	for (index = 0; index < length && same; index++) {
+		a = label.data[index];
+		b = typed[index];
+		if (a >= 'A' && a <= 'Z')
+			a = (uint16_t)(a - 'A' + 'a');
+		if (b >= 'A' && b <= 'Z')
+			b = (uint16_t)(b - 'A' + 'a');
+		same = a == b;
+	}
+	wb_units_release(&label);
+	return same;
+}
+
+/*
+ * Finds the option that typing a character at a select takes to: the text typed (the characters typed within a second
+ * of one another) is the start of its label, searched from the option the selection is at, round to the ones before it.
+ * When the same character was typed over again, it is searched from the option after that one, so that the options
+ * beginning with it come in turn.  Returns NULL when the text is not one printable character, or no option a person
+ * can choose matches.
+ */
+struct dom_element *
+page_select_typeahead(
+	struct page *page,
+	struct dom_element *select,
+	struct dom_element *from,
+	const char *text)
+{
+	struct dom_node *row;
+	uint32_t code_point;
+	size_t capacity;
+	size_t index;
+	size_t count;
+	size_t start;
+	size_t number;
+	size_t length;
+	unsigned pass;
+	int nested;
+	int repeated;
+
+	/* One printable character is typed (a control character is not text). */
+	if (text == NULL || text[0] == '\0')
+		return NULL;
+	if (wb_utf8_decode((const unsigned char *)text, strlen(text), &code_point) == 0U || code_point < 0x20U || code_point == 0x7fU)
+		return NULL;
+
+	/* A pause ends the text typed so far; the character joins it as UTF-16 units (what does not fit is dropped). */
+	capacity = sizeof(page->select_typed) / sizeof(page->select_typed[0]);
+	if (page->now - page->select_typed_at > 1000.0)
+		page->select_typed_length = 0;
+	if (code_point >= 0x10000U) {
+		if (page->select_typed_length + 2U <= capacity) {
+			page->select_typed[page->select_typed_length++] = (uint16_t)(0xd800U + ((code_point - 0x10000U) >> 10));
+			page->select_typed[page->select_typed_length++] = (uint16_t)(0xdc00U + ((code_point - 0x10000U) & 0x3ffU));
+		}
+	} else if (page->select_typed_length < capacity) {
+		page->select_typed[page->select_typed_length++] = (uint16_t)code_point;
+	}
+	page->select_typed_at = page->now;
+
+	/* The same character typed over again is one character of text, searched from the next option. */
+	length = page->select_typed_length;
+	repeated = length > 0U;
+	for (index = 1; index < length; index++) {
+		if (page->select_typed[index] != page->select_typed[0])
+			repeated = 0;
+	}
+	if (repeated)
+		length = 1;
+	if (length == 0U)
+		return NULL;
+
+	/* How many options can be chosen, and how many of them come before from. */
+	count = 0;
+	start = 0;
+	for (row = dom_select_row_next(&select->node, NULL, &nested); row != NULL; row = dom_select_row_next(&select->node, row, &nested)) {
+		if (from != NULL && row == &from->node)
+			start = count;
+		if (page_option_choosable(row))
+			count++;
+	}
+	if (count == 0U)
+		return NULL;
+	if (repeated && from != NULL && page_option_choosable(&from->node))
+		start++;
+	if (start >= count)
+		start = 0;
+
+	/* From start to the last option, then from the first up to start. */
+	for (pass = 0; pass < 2U; pass++) {
+		number = 0;
+		for (row = dom_select_row_next(&select->node, NULL, &nested); row != NULL; row = dom_select_row_next(&select->node, row, &nested)) {
+			if (!page_option_choosable(row))
+				continue;
+			if (((pass == 0U && number >= start) || (pass == 1U && number < start)) &&
+			    form_label_begins((const struct dom_element *)row, page->select_typed, length))
+				return (struct dom_element *)row;
+			number++;
+		}
+	}
+	return NULL;
+}
+
+/*
+ * The default action of a key at a closed select (a drop-down menu): the arrows, Page Up and Down, Home and End move
+ * the selection, and a typed character takes it to the option whose label begins with the text typed; each change the
+ * person makes fires input and change.  Enter, Space (when it is not typing) and Alt with Down or Up do nothing here,
+ * and do not reach the page's scrolling or activation either.  *handled says the key was the select's.
+ */
+int
+page_select_key(
+	struct page *page,
+	const char *key,
+	const char *text,
+	unsigned modifiers,
+	int *handled)
+{
+	struct dom_element *select;
+	struct dom_element *chosen;
+	struct dom_element *target;
+	uint32_t code_point;
+	long rows;
+	int how;
+	int typing;
+
+	*handled = 0;
+	select = page_focused_element(page);
+	if (select == NULL || !dom_element_is(&select->node, DOM_NS_HTML, DOM_TAG_SELECT) || dom_select_list_rows(select) != 0 ||
+	    bind_element_disabled(select))
+		return 0;
+
+	/* Alt with Down or Up is the menu's opening (it does nothing yet); any other key with Ctrl, Alt or Meta is the program's. */
+	if ((modifiers & BIND_MOD_ALT) != 0U && (modifiers & (BIND_MOD_CTRL | BIND_MOD_META)) == 0U &&
+	    (strcmp(key, "ArrowDown") == 0 || strcmp(key, "ArrowUp") == 0)) {
+		*handled = 1;
+		return 0;
+	}
+	if ((modifiers & (BIND_MOD_CTRL | BIND_MOD_ALT | BIND_MOD_META)) != 0U)
+		return 0;
+
+	/* The key: where it moves the selection, nothing, or a character typed. */
+	how = PAGE_SELECT_NEXT;
+	rows = 1;
+	typing = 0;
+	if (strcmp(key, "ArrowDown") == 0 || strcmp(key, "ArrowRight") == 0 || strcmp(key, "PageDown") == 0) {
+		how = PAGE_SELECT_NEXT;
+		if (key[0] == 'P')
+			rows = 3;
+	} else if (strcmp(key, "ArrowUp") == 0 || strcmp(key, "ArrowLeft") == 0 || strcmp(key, "PageUp") == 0) {
+		how = PAGE_SELECT_PREVIOUS;
+		if (key[0] == 'P')
+			rows = 3;
+	} else if (strcmp(key, "Home") == 0) {
+		how = PAGE_SELECT_FIRST;
+	} else if (strcmp(key, "End") == 0) {
+		how = PAGE_SELECT_LAST;
+	} else if (strcmp(key, "Enter") == 0) {
+		*handled = 1;
+		return 0;
+	} else if (strcmp(key, " ") == 0) {
+		/* Space is a character of the text typed while one is being typed, and nothing otherwise (it must not scroll the page). */
+		if (page->select_typed_length == 0U || page->now - page->select_typed_at > 1000.0) {
+			*handled = 1;
+			return 0;
+		}
+		typing = 1;
+	} else if (text != NULL && text[0] != '\0' &&
+	    wb_utf8_decode((const unsigned char *)text, strlen(text), &code_point) != 0U && code_point >= 0x20U && code_point != 0x7fU) {
+		typing = 1;
+	} else {
+		return 0;
+	}
+
+	/* A key with a name moves the selection without Shift (a typed character may have it). */
+	if (!typing && (modifiers & BIND_MOD_SHIFT) != 0U)
+		return 0;
+	*handled = 1;
+
+	/* Where the selection goes from the option it is at. */
+	chosen = dom_select_chosen(select);
+	if (typing)
+		target = page_select_typeahead(page, select, chosen, text);
+	else if (rows > 1)
+		target = page_select_skip(select, chosen, how, rows);
+	else
+		target = page_select_step(select, chosen, how);
+	if (target == NULL || target == chosen)
+		return 0;
+
+	/* The person chose it: input and change. */
+	dom_select_remember(select);
+	(void)dom_select_choose(select, target, NULL, DOM_SELECT_ONLY);
+	if (!dom_select_changed_since(select))
+		return 0;
+	return page_select_changed(page, select);
 }
