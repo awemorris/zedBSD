@@ -7804,6 +7804,12 @@ list_background_size(
 	if (!height_auto)
 		*height = list_background_length(&sizes[1], area->height);
 
+	/* A calculation can make a side negative: it is held at zero. */
+	if (*width < 0)
+		*width = 0;
+	if (*height < 0)
+		*height = 0;
+
 	/* An auto side follows the other through the ratio. */
 	if (width_auto && !height_auto)
 		*width = (layout_unit)((float)*height * natural_width / natural_height);
@@ -7819,9 +7825,9 @@ list_background_length(
 {
 	layout_unit value;
 
-	/* A percentage of the whole. */
+	/* A percentage of the whole, with the pixels a calculation adds to it. */
 	if (length->unit == CSS_UNIT_PERCENT) {
-		value = (layout_unit)((float)whole * length->value / 100.0f);
+		value = (layout_unit)((float)whole * length->value / 100.0f) + layout_from_px(length->offset);
 		return value;
 	}
 

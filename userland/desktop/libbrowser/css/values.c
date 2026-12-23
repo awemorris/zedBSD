@@ -1559,7 +1559,8 @@ static int values_position_parts(struct css_parse *parse, const struct values_pa
 static int values_position_function(const struct css_token *token);
 static int values_position_one(struct css_parse *parse, const struct values_part *part, struct css_value *value);
 static int values_object_position(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
-static int values_size_parts(const struct css_token *const *parts, size_t count, struct css_value *width, struct css_value *height);
+static int values_size_side(struct css_parse *parse, const struct values_part *part, struct css_value *value);
+static int values_size_parts(struct css_parse *parse, const struct values_part *parts, size_t count, struct css_value *width, struct css_value *height);
 static int values_background_position(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
 static int values_background_size(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
 static int values_mask_pair(struct css_parse *parse, const struct css_token *tokens, size_t count, int size, struct css_declaration *out, size_t *made);
@@ -3439,6 +3440,9 @@ values_single(
 
 	/* Thickness accepts one automatic, font-derived or nonnegative length component. */
 	if (property == CSS_PROP_TEXT_DECORATION_THICKNESS) {
+		/* A calculation is kept as it is, a negative one too. */
+		if (tokens[0].type == CSS_TOKEN_FUNCTION && values_function_length(tokens, count) == count)
+			return values_calc(parse, property, tokens, count, value);
 		if (count != 1U)
 			return EINVAL;
 		is_auto = css_ident_equal(&tokens[0], "auto");
@@ -4012,6 +4016,11 @@ values_single(
 			error = values_calc(parse, property, tokens, count, value);
 			if (error != 0)
 				return error;
+
+			/* outline-offset and column-width are lengths alone: a calculation with a percentage is no value of theirs. */
+			if ((property == CSS_PROP_OUTLINE_OFFSET || property == CSS_PROP_COLUMN_WIDTH) &&
+			    value->unit == CSS_DUNIT_CALC && values_calc_has_percent(value->calc))
+				return EINVAL;
 
 			/* Succeeded: the existing calculation grammar parsed the whole component. */
 			return 0;
@@ -6046,7 +6055,7 @@ values_layer_of(
 	struct values_bg_layer *layer)
 {
 	struct values_part positions[VALUES_POSITION_PARTS];
-	const struct css_token *sizes[2];
+	struct values_part sizes[2];
 	const struct css_token *repeats[2];
 	size_t position_count;
 	size_t position_end;
@@ -6226,7 +6235,8 @@ values_layer_of(
 
 		/* After the slash, a part of the size. */
 		if (after_slash && size_count < 2) {
-			sizes[size_count] = &tokens[index];
+			sizes[size_count].tokens = &tokens[index];
+			sizes[size_count].count = rest;
 			size_count++;
 			index += rest;
 			continue;
@@ -6275,7 +6285,7 @@ values_layer_of(
 	error = values_position_parts(parse, positions, position_count, 1, &layer->x, &layer->y);
 	if (error != 0)
 		return error;
-	error = values_size_parts(sizes, size_count, &layer->width, &layer->height);
+	error = values_size_parts(parse, sizes, size_count, &layer->width, &layer->height);
 	if (error != 0)
 		return error;
 
@@ -7890,6 +7900,31 @@ values_object_position(
 	return 0;
 }
 
+/* Reads one side of a background's size: a length, a percentage or auto, not negative when written out, or a calculation. */
+static int
+values_size_side(
+	struct css_parse *parse,
+	const struct values_part *part,
+	struct css_value *value)
+{
+	int error;
+
+	/* A calculation is kept, and held at zero when it is used. */
+	if (part->count != 1U) {
+		if (!values_position_function(&part->tokens[0]))
+			return EINVAL;
+		return values_calc(parse, CSS_PROP_BACKGROUND_SIZE_WIDTH, part->tokens, part->count, value);
+	}
+
+	/* A single token. */
+	error = values_length(&part->tokens[0], 1, value);
+	if (error != 0)
+		return error;
+	if (value->kind == CSS_VALUE_LENGTH && value->number < 0)
+		return EINVAL;
+	return 0;
+}
+
 /*
  * Makes background-size's width and height from one or two parts:
  * contain or cover, or a width (and a height; auto when there is none),
@@ -7897,7 +7932,8 @@ values_object_position(
  */
 static int
 values_size_parts(
-	const struct css_token *const *parts,
+	struct css_parse *parse,
+	const struct values_part *parts,
 	size_t count,
 	struct css_value *width,
 	struct css_value *height)
@@ -7914,10 +7950,10 @@ values_size_parts(
 		return 0;
 
 	/* contain and cover size both sides. */
-	named = css_ident_equal(parts[0], "contain");
+	named = parts[0].count == 1U && css_ident_equal(parts[0].tokens, "contain");
 	if (named)
 		width->keyword = CSS_BACKGROUND_SIZE_CONTAIN;
-	named = css_ident_equal(parts[0], "cover");
+	named = parts[0].count == 1U && css_ident_equal(parts[0].tokens, "cover");
 	if (named)
 		width->keyword = CSS_BACKGROUND_SIZE_COVER;
 	if (width->keyword != CSS_UNIT_AUTO && count != 1)
@@ -7925,24 +7961,11 @@ values_size_parts(
 	if (width->keyword != CSS_UNIT_AUTO)
 		return 0;
 
-	/* The width: a length, a percentage or auto, not negative. */
-	error = values_length(parts[0], 1, width);
-	if (error != 0)
+	/* The width, then the height likewise. */
+	error = values_size_side(parse, &parts[0], width);
+	if (error != 0 || count == 1)
 		return error;
-	if (width->kind == CSS_VALUE_LENGTH && width->number < 0)
-		return EINVAL;
-	if (count == 1)
-		return 0;
-
-	/* The height likewise. */
-	error = values_length(parts[1], 1, height);
-	if (error != 0)
-		return error;
-	if (height->kind == CSS_VALUE_LENGTH && height->number < 0)
-		return EINVAL;
-
-	/* Succeeded: both sides. */
-	return 0;
+	return values_size_side(parse, &parts[1], height);
 }
 
 /*
@@ -7959,10 +7982,8 @@ values_background_pair_entry(
 	struct css_value *first,
 	struct css_value *second)
 {
-	const struct css_token *parts[2];
 	struct values_part places[VALUES_POSITION_PARTS];
 	size_t found;
-	size_t index;
 	int error;
 
 	/* A position has its own parts. */
@@ -7975,21 +7996,15 @@ values_background_pair_entry(
 		return values_position_parts(parse, places, found, 1, first, second);
 	}
 
-	/* The size's parts: at most two tokens. */
-	found = 0;
-	for (index = 0; index < count; index++) {
-		if (tokens[index].type == CSS_TOKEN_WHITESPACE)
-			continue;
-		if (found == 2)
-			return EINVAL;
-		parts[found] = &tokens[index];
-		found++;
-	}
-	if (found == 0)
+	/* The size's parts: one or two, each a token or a calculation. */
+	error = values_position_split(tokens, count, places, &found);
+	if (error != 0)
+		return error;
+	if (found == 0 || found > 2)
 		return EINVAL;
 
 	/* The two sides. */
-	error = values_size_parts(parts, found, first, second);
+	error = values_size_parts(parse, places, found, first, second);
 	return error;
 }
 
@@ -8350,6 +8365,9 @@ values_takes_length(
 	case CSS_PROP_FLEX_BASIS:
 	case CSS_PROP_BACKGROUND_SIZE_WIDTH:
 	case CSS_PROP_BACKGROUND_SIZE_HEIGHT:
+	case CSS_PROP_OUTLINE_OFFSET:
+	case CSS_PROP_COLUMN_WIDTH:
+	case CSS_PROP_STROKE_WIDTH:
 		return 1;
 	default:
 		return 0;
