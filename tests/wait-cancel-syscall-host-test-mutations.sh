@@ -86,5 +86,43 @@ mutate wm3 '		if (syscall_runs_once(dispatch_number))
 		    !thread->stop_interrupted)
 			break;'
 
+# wm4: a call told of a signal that is gone does not run again.
+mutate wm4 '			    thread->signal_interrupted) {' '			    0) {'
+# wm5: a run keeps what the run before it was told.
+mutate wm5 '			thread->signal_interrupted = 0;
+' ''
+# wm6: a redispatched nanosleep computes its deadline again.
+mutate wm6 '	error = syscall_restart_deadline_after(ticks, &deadline);
+	if (error != 0)
+		return -error;
+
+	/* Sleeps until the deadline, a signal' '	error = syscall_restart_deadline_rearm(ticks, &deadline);
+	if (error != 0)
+		return -error;
+
+	/* Sleeps until the deadline, a signal'
+# wm7: nanosleep ends unless a stop was all that woke it.
+mutate wm7 '		/* Sleeps on unless a signal is this thread'"'"'s to take. */
+		if (signal_stop_before_return(curthread) !=
+		    SIGNAL_STOP_RETURN_INTERRUPT) {' '		/* Sleeps on unless a signal is this thread'"'"'s to take. */
+		if (signal_stop_before_return(curthread) ==
+		    SIGNAL_STOP_RETURN_REDISPATCH) {'
+# wm8: nanosleep does not note that it was told of a signal.
+mutate wm8 '		curthread->signal_interrupted = 1;
+
+		/* Sleeps on' '
+		/* Sleeps on'
+# wm9: sigsuspend ends unless a stop was all that woke it.
+mutate wm9 '			/* Waits on for a stop, or for a signal that has gone. */
+			if (signal_stop_before_return(curthread) !=
+			    SIGNAL_STOP_RETURN_INTERRUPT) {' '			/* Waits on for a stop, or for a signal that has gone. */
+			if (signal_stop_before_return(curthread) ==
+			    SIGNAL_STOP_RETURN_REDISPATCH) {'
+# wm10: sigsuspend does not note that it was told of a signal.
+mutate wm10 '			curthread->signal_interrupted = 1;
+
+			/* Waits on' '
+			/* Waits on'
+
 echo "survived: $survived of $n"
 [ "$survived" -eq 0 ]

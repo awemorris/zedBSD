@@ -10,11 +10,12 @@
  *
  * kernel_syscall_handler() is the entry the HAL calls for every system call.
  * It copies the arguments, runs one sys_*_call() handler, and applies the
- * restart policy: a handler interrupted by a transparent stop is
- * redispatched with its original arguments, an interruptible handler
- * that returned EINTR is restarted after a handler with SA_RESTART, and
- * a wait deadline survives the redispatch.  Handlers reach user memory
- * only through copyin/copyout and pinned uaccess windows.
+ * restart policy: a handler interrupted by a transparent stop, or by a
+ * signal of the process that another thread took, is redispatched with its
+ * original arguments, an interruptible handler that returned EINTR is
+ * restarted after a handler with SA_RESTART, and a wait deadline survives
+ * the redispatch.  sigreturn and close are never run twice.  Handlers reach
+ * user memory only through copyin/copyout and pinned uaccess windows.
  */
 
 #include "kern/io-pool.h"
@@ -415,8 +416,8 @@ syscall_restart_deadline_rearm(
 }
 
 /*
- * Reports the wait deadline of a system call, reusing the one recorded
- * before a transparent stop.
+ * Reports the wait deadline of a system call, reusing the one of its first run
+ * when it is redispatched.
  */
 int
 syscall_restart_deadline_after(
@@ -431,7 +432,7 @@ syscall_restart_deadline_after(
 	if (deadline == NULL)
 		return EINVAL;
 
-	/* Reuses the deadline of the call a stop interrupted. */
+	/* Reuses the deadline of the call that is redispatched. */
 	if (thread != NULL &&
 	    thread->syscall_stop_redispatch &&
 	    thread->syscall_wait_deadline_valid) {
@@ -449,8 +450,8 @@ syscall_restart_deadline_after(
 }
 
 /*
- * Prepares a thread to redispatch its system call after a transparent
- * stop.
+ * Prepares a thread to redispatch its system call, after a transparent stop or
+ * for a signal that another thread took.
  */
 void
 syscall_restart_prepare_stop(
@@ -464,8 +465,8 @@ syscall_restart_prepare_stop(
 
 	/*
 	 * ppoll()/pselect() defer restoration for an ordinary caught
-	 * signal.  A transparent stop does not cross a user-handler
-	 * boundary, so restore now before re-entering the syscall.
+	 * signal.  A redispatch does not cross a user-handler boundary, so
+	 * restore now before re-entering the syscall.
 	 */
 	process = thread->proc;
 	if (process != NULL) {
@@ -712,7 +713,7 @@ syscall_stop_should_redispatch(
 }
 #endif
 
-/* Converts a user timeout into a deadline, reusing one saved across a stop. */
+/* Converts a user timeout into a deadline, reusing one saved for a redispatch. */
 static int
 poll_timeout(
 	uintptr_t address,
@@ -5000,11 +5001,13 @@ sys_nanosleep_call(
 	unsigned long irq;
 	int error;
 	uint64_t now;
-	uint64_t now_ceil;
 
 	process = current_process();
 
-	/* Converts the request into a deadline, from the time rounded up so that the sleep never ends early. */
+	/*
+	 * Converts the request into a deadline, from the time rounded up so that
+	 * the sleep never ends early; a redispatched call keeps the first one.
+	 */
 	error = copyin(args[0], &request, sizeof(request));
 	if (process == NULL || curthread == NULL)
 		return -EINVAL;
@@ -5015,8 +5018,7 @@ sys_nanosleep_call(
 		return -error;
 	if (ticks == 0)
 		return 0;
-	now_ceil = clock_ticks_ceil();
-	error = kern_deadline_after(now_ceil, ticks, &deadline);
+	error = syscall_restart_deadline_after(ticks, &deadline);
 	if (error != 0)
 		return -error;
 
@@ -5050,10 +5052,17 @@ sys_nanosleep_call(
 			continue;
 		}
 
-		/* Redispatches when a transparent stop interrupted the wait. */
 		spin_unlock_irqrestore(&process->lock, irq);
-		if (signal_stop_before_return(curthread) ==
-		    SIGNAL_STOP_RETURN_REDISPATCH) {
+
+		/*
+		 * The call was told of a signal: it runs again if the signal
+		 * goes to another thread.
+		 */
+		curthread->signal_interrupted = 1;
+
+		/* Sleeps on unless a signal is this thread's to take. */
+		if (signal_stop_before_return(curthread) !=
+		    SIGNAL_STOP_RETURN_INTERRUPT) {
 			irq = spin_lock_irqsave(&process->lock);
 			continue;
 		}
@@ -8938,11 +8947,19 @@ sys_sigsuspend_call(
 			continue;
 		}
 
-		/* Ends the wait on a deliverable signal, redispatching after a stop. */
+		/* Ends the wait when a deliverable signal is this thread's. */
 		if (signal_pending_unblocked_locked(curthread)) {
 			spin_unlock_irqrestore(&process->lock, irq);
-			if (signal_stop_before_return(curthread) ==
-			    SIGNAL_STOP_RETURN_REDISPATCH) {
+
+			/*
+			 * The call was told of a signal: it runs again if the
+			 * signal goes to another thread.
+			 */
+			curthread->signal_interrupted = 1;
+
+			/* Waits on for a stop, or for a signal that has gone. */
+			if (signal_stop_before_return(curthread) !=
+			    SIGNAL_STOP_RETURN_INTERRUPT) {
 				irq = spin_lock_irqsave(&process->lock);
 				continue;
 			}
@@ -11366,7 +11383,10 @@ kernel_syscall_handler(
 	syscall_restart_state_begin(thread);
 	process_cred_sync(thread);
 
-	/* Runs the handler, redispatching after a sigreturn or a transparent stop. */
+	/*
+	 * Runs the handler, redispatching after a sigreturn, a transparent stop,
+	 * or a signal that another thread took.
+	 */
 	for (;;) {
 		if (thread != NULL && dispatch_number != KERN_SYS_sigreturn) {
 			thread->syscall_restart_number = dispatch_number;
@@ -11375,6 +11395,7 @@ kernel_syscall_handler(
 			thread->syscall_restart_valid = 0;
 			thread->syscall_redispatch_valid = 0;
 			thread->stop_interrupted = 0;
+			thread->signal_interrupted = 0;
 		}
 
 		/* Runs the handler, and leaves for good if the thread was told to end. */
@@ -11426,7 +11447,13 @@ kernel_syscall_handler(
 			    signal_stop_before_return(thread);
 			if (stop_result == SIGNAL_STOP_RETURN_INTERRUPT)
 				break;
-			if (stop_result == SIGNAL_STOP_RETURN_REDISPATCH) {
+
+			/*
+			 * Runs the call again when a stop was all that ended it,
+			 * or the signal it was told of went to another thread.
+			 */
+			if (stop_result == SIGNAL_STOP_RETURN_REDISPATCH ||
+			    thread->signal_interrupted) {
 				syscall_restart_prepare_stop(thread);
 				process_cred_sync(thread);
 				continue;

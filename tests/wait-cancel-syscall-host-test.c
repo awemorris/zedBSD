@@ -25,9 +25,14 @@
  * covered.
  *
  * It also checks that a sigreturn and a close that end with EINTR are not
- * run again, whether or not a stop of another thread ended them: the frame
- * a sigreturn restores is gone, and the number a close gave up may name
- * another file by then.
+ * run again, whether or not a stop of another thread ended them or the thread
+ * was told of a signal: the frame a sigreturn restores is gone, and the number
+ * a close gave up may name another file by then.
+ *
+ * A call that was told of a signal (signal_interrupted) and for which none is
+ * left, because another thread took it, runs again, once for each time it was
+ * told; one whose signal is left for it ends with EINTR.  nanosleep keeps its
+ * deadline when it runs again, and sigsuspend the caller's signal mask.
  *
  * Build and run from the top of the tree:
  *   clang -std=gnu11 -O1 -g -Wall -Wextra -Werror -ffreestanding -nostdinc \
@@ -102,6 +107,23 @@ static unsigned close_calls;
 static unsigned return_calls;
 static unsigned stop_until;
 
+/*
+ * Until which selection, or close, the thread is told of a signal that another
+ * thread then takes.
+ */
+static unsigned told_until;
+
+/*
+ * The clock of the sleeping cases: the tick it stands at, the deadline of the
+ * last sleep, how many sleeps and questions for a signal were made, and until
+ * which question a signal is deliverable.
+ */
+static uint64_t clock_now;
+static uint64_t slept_until;
+static unsigned sleep_count;
+static unsigned question_count;
+static unsigned deliverable_until;
+
 /* The descriptor table of the caller of a close; only its address is used. */
 static char close_table;
 
@@ -121,8 +143,12 @@ static void test_handler_restart(void);
 static void test_stopped_by_another(void);
 static void check_handler_restart(uint32_t number, const uintptr_t args[6], unsigned flag_index);
 static void test_sigreturn_once(void);
-static void check_sigreturn_once(unsigned stopped);
+static void check_sigreturn_once(unsigned stopped, unsigned told);
 static void test_close_once(void);
+static void test_told_of_gone(void);
+static void sleep_world_init(void);
+static void test_nanosleep_told(void);
+static void test_sigsuspend_told(void);
 
 /*
  * Runs every case; a check that does not hold ends the run.
@@ -138,6 +164,9 @@ main(void)
 	test_stopped_by_another();
 	test_sigreturn_once();
 	test_close_once();
+	test_told_of_gone();
+	test_nanosleep_told();
+	test_sigsuspend_told();
 
 	/* Succeeded: every check held. */
 	printf("wait-cancel-syscall-host-test: PASS\n");
@@ -287,6 +316,10 @@ filedesc_close(
 	if (close_calls <= stop_until)
 		caller_thread.stop_interrupted = 1;
 
+	/* A signal for the process is told, and taken by another thread. */
+	if (close_calls <= told_until)
+		caller_thread.signal_interrupted = 1;
+
 	/* Reports what the case scripted. */
 	return close_result;
 }
@@ -319,6 +352,89 @@ hal_task_signal_return(
 	return 0;
 }
 
+/* The tick the clock stands at, rounded up. */
+uint64_t
+clock_ticks_ceil(void)
+{
+	return clock_now;
+}
+
+/* The tick the clock stands at. */
+uint64_t
+sched_ticks(void)
+{
+	return clock_now;
+}
+
+/* Adds a wait to a time. */
+int
+kern_deadline_after(
+	uint64_t now,
+	uint64_t delta,
+	uint64_t *deadline)
+{
+	*deadline = now + delta;
+
+	/* Succeeded: the tick range is far wider than the case's. */
+	return 0;
+}
+
+/* The ticks left until a deadline. */
+uint64_t
+kern_deadline_remaining(
+	uint64_t now,
+	uint64_t deadline)
+{
+	return deadline - now;
+}
+
+/* Every request of the case is a sleep of 100 ticks. */
+int
+kern_duration_to_ticks_ceil(
+	const struct timespec *duration,
+	uint64_t *ticks)
+{
+	(void)duration;
+	*ticks = 100U;
+
+	/* Succeeded: the request is one the case made. */
+	return 0;
+}
+
+/*
+ * Reports a deliverable signal up to the question the case names.  Each
+ * question takes ten ticks, so that a deadline computed anew differs.
+ */
+int
+signal_pending_unblocked_locked(
+	const struct thread *thread)
+{
+	CHECK(thread == &caller_thread);
+	CHECK(question_count < CALL_LIMIT);
+	question_count++;
+	clock_now += 10U;
+	if (question_count <= deliverable_until)
+		return 1;
+
+	/* Nothing is deliverable any more. */
+	return 0;
+}
+
+/* Sleeps to the deadline, which the case records. */
+void
+kern_thread_sleep_signal_locked(
+	uint64_t deadline,
+	struct spinlock *lock,
+	const char *name)
+{
+	(void)lock;
+	(void)name;
+	CHECK(sleep_count < CALL_LIMIT);
+	sleep_count++;
+	slept_until = deadline;
+	clock_now = deadline;
+}
+
 /* Records a selection and answers what the case says. */
 static pid_t
 record_selection(
@@ -331,6 +447,10 @@ record_selection(
 	/* Another thread starting a stop ends the first sleep. */
 	if (stop_on_first_selection != 0 && select_count == 1)
 		caller_thread.stop_interrupted = 1;
+
+	/* A signal for the process is told, and taken by another thread. */
+	if (select_count <= told_until)
+		caller_thread.signal_interrupted = 1;
 
 	/* Reports what the case scripted. */
 	return select_result;
@@ -399,6 +519,7 @@ world_init(
 	close_calls = 0;
 	return_calls = 0;
 	stop_until = 0;
+	told_until = 0;
 	for (index = 0; index < RECORD_SLOTS; index++) {
 		selected_options[index] = 0;
 		stop_answers[index] = SIGNAL_STOP_RETURN_NONE;
@@ -675,17 +796,21 @@ static void
 test_sigreturn_once(
 	void)
 {
-	check_sigreturn_once(0);
-	check_sigreturn_once(1);
+	check_sigreturn_once(0, 0);
+	check_sigreturn_once(1, 0);
+	check_sigreturn_once(0, 1);
+	check_sigreturn_once(1, 1);
 }
 
 /*
  * Runs one sigreturn whose interrupted call ended with EINTR; stopped says
- * whether a stop of another thread ended it too.
+ * whether a stop of another thread ended it too, and told whether the thread
+ * was told of a signal.
  */
 static void
 check_sigreturn_once(
-	unsigned stopped)
+	unsigned stopped,
+	unsigned told)
 {
 	uintptr_t args[6];
 
@@ -699,6 +824,7 @@ check_sigreturn_once(
 	caller_thread.signal_levels[0].token = SIGRETURN_TOKEN;
 	caller_thread.signal_levels[0].user_ucontext = args[1];
 	caller_thread.stop_interrupted = stopped;
+	caller_thread.signal_interrupted = told;
 
 	/* Returns once, and takes no stop of its own. */
 	CHECK(kernel_syscall_handler(KERN_SYS_sigreturn, args) == -EINTR);
@@ -713,18 +839,150 @@ test_close_once(
 {
 	uintptr_t args[6];
 	unsigned stopped;
+	unsigned told;
 
-	/* Closes once with no stop of another thread, and once with one. */
+	/* Closes with and without a stop of another thread and a signal told. */
 	kern_memset(args, 0, sizeof(args));
 	args[0] = 3;
 	for (stopped = 0; stopped <= 1; stopped++) {
-		world_init();
-		caller_process.fd = (struct filedesc *)&close_table;
-		close_result = EINTR;
-		stop_until = stopped;
-		stop_answers[0] = SIGNAL_STOP_RETURN_REDISPATCH;
-		CHECK(kernel_syscall_handler(KERN_SYS_close, args) == -EINTR);
-		CHECK(close_calls == 1);
-		CHECK(stop_count == 0);
+		for (told = 0; told <= 1; told++) {
+			world_init();
+			caller_process.fd = (struct filedesc *)&close_table;
+			close_result = EINTR;
+			stop_until = stopped;
+			told_until = told;
+			stop_answers[0] = SIGNAL_STOP_RETURN_REDISPATCH;
+			CHECK(kernel_syscall_handler(KERN_SYS_close, args) == -EINTR);
+			CHECK(close_calls == 1);
+			CHECK(stop_count == 0);
+		}
 	}
+}
+
+/*
+ * A call told of a signal that another thread took runs again, once for each
+ * time it was told; one with a signal left for it does not.
+ */
+static void
+test_told_of_gone(
+	void)
+{
+	/* Told at the first selection only. */
+	world_init();
+	select_result = -EINTR;
+	told_until = 1;
+	CHECK(call_waitpid(0, 0, 0, 0) == -EINTR);
+	CHECK(select_count == 2);
+	CHECK(stop_count == 2);
+
+	/* Told at each of the first three selections. */
+	world_init();
+	select_result = -EINTR;
+	told_until = 3;
+	CHECK(call_waitpid(0, 0, 0, 0) == -EINTR);
+	CHECK(select_count == 4);
+
+	/* Never told. */
+	world_init();
+	select_result = -EINTR;
+	CHECK(call_waitpid(0, 0, 0, 0) == -EINTR);
+	CHECK(select_count == 1);
+
+	/* Told, and the signal is left for this thread. */
+	world_init();
+	select_result = -EINTR;
+	told_until = 1;
+	stop_answers[0] = SIGNAL_STOP_RETURN_INTERRUPT;
+	CHECK(call_waitpid(0, 0, 0, 0) == -EINTR);
+	CHECK(select_count == 1);
+}
+
+/* Lays out the caller of a sleeping call, whose clock stands at tick 1000. */
+static void
+sleep_world_init(
+	void)
+{
+	world_init();
+	clock_now = 1000U;
+	slept_until = 0;
+	sleep_count = 0;
+	question_count = 0;
+	deliverable_until = 0;
+}
+
+/* nanosleep told of a signal that is gone sleeps on to its deadline. */
+static void
+test_nanosleep_told(
+	void)
+{
+	static struct timespec request;
+	uintptr_t args[6];
+
+	kern_memset(args, 0, sizeof(args));
+	args[0] = (uintptr_t)&request;
+
+	/* The end of the call finds nothing to take: the sleep goes on. */
+	sleep_world_init();
+	deliverable_until = 1;
+	CHECK(kernel_syscall_handler(KERN_SYS_nanosleep, args) == 0);
+	CHECK(stop_count == 1);
+	CHECK(sleep_count == 1);
+	CHECK(slept_until == 1100U);
+
+	/*
+	 * nanosleep ends for a signal that is gone at the end of the call: the
+	 * call runs again and sleeps to the first deadline, not to one computed
+	 * from the clock that has moved on.
+	 */
+	sleep_world_init();
+	deliverable_until = 1;
+	stop_answers[0] = SIGNAL_STOP_RETURN_INTERRUPT;
+	CHECK(kernel_syscall_handler(KERN_SYS_nanosleep, args) == 0);
+	CHECK(stop_count == 2);
+	CHECK(sleep_count == 1);
+	CHECK(slept_until == 1100U);
+
+	/* A signal left for the thread ends the sleep with EINTR. */
+	sleep_world_init();
+	deliverable_until = 1;
+	stop_answers[0] = SIGNAL_STOP_RETURN_INTERRUPT;
+	stop_answers[1] = SIGNAL_STOP_RETURN_INTERRUPT;
+	CHECK(kernel_syscall_handler(KERN_SYS_nanosleep, args) == -EINTR);
+	CHECK(stop_count == 2);
+	CHECK(sleep_count == 0);
+}
+
+/* sigsuspend told of a signal that is gone waits on under its mask. */
+static void
+test_sigsuspend_told(
+	void)
+{
+	static sigset_t mask;
+	uintptr_t args[6];
+
+	kern_memset(args, 0, sizeof(args));
+	args[0] = (uintptr_t)&mask;
+
+	/* Nothing to take at first: the wait goes on to the next signal. */
+	sleep_world_init();
+	deliverable_until = CALL_LIMIT;
+	stop_answers[1] = SIGNAL_STOP_RETURN_INTERRUPT;
+	stop_answers[2] = SIGNAL_STOP_RETURN_INTERRUPT;
+	CHECK(kernel_syscall_handler(KERN_SYS_sigsuspend, args) == -EINTR);
+	CHECK(stop_count == 3);
+
+	/*
+	 * The signal that ended the wait is gone at the end of the call: the
+	 * call runs again, from the mask the caller had before it.
+	 */
+	sleep_world_init();
+	deliverable_until = CALL_LIMIT;
+	caller_thread.signal_mask = 4U;
+	stop_answers[0] = SIGNAL_STOP_RETURN_INTERRUPT;
+	stop_answers[2] = SIGNAL_STOP_RETURN_INTERRUPT;
+	stop_answers[3] = SIGNAL_STOP_RETURN_INTERRUPT;
+	CHECK(kernel_syscall_handler(KERN_SYS_sigsuspend, args) == -EINTR);
+	CHECK(stop_count == 4);
+	CHECK(caller_thread.signal_suspended == 1);
+	CHECK(caller_thread.signal_suspend_mask == 4U);
 }
