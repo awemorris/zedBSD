@@ -1673,6 +1673,7 @@ static int values_background_size(struct css_parse *parse, const struct css_toke
 static int values_mask_pair(struct css_parse *parse, const struct css_token *tokens, size_t count, int size, struct css_declaration *out, size_t *made);
 static int values_mask(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
 static int values_image_named(const struct css_token *token);
+static int values_container_named(const struct css_token *tokens, size_t count);
 static int values_takes_length(int property);
 static int values_nonnegative(int property);
 static int values_flex(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
@@ -2249,14 +2250,19 @@ css_parse_property(
 		/* One length for both directions, or across then down. */
 		return values_pair(parse, CSS_PROP_BORDER_SPACING_X, CSS_PROP_BORDER_SPACING_Y, tokens, count, out, out_count);
 	case SHORT_CONTAINER:
-		/* container: a name, then a slash and the type (the name is not kept in this pass). */
+		/* container: the names (none, or one or more, which are not kept), then a slash and the type. */
 		first = (int)values_split_at(tokens, count, CSS_TOKEN_DELIM, '/');
+		if (!values_container_named(tokens, (size_t)first))
+			return EINVAL;
 		if ((size_t)first < count) {
 			first = (int)values_skip_space(tokens, count, (size_t)first + 1U);
 			return css_parse_value_as(parse, CSS_PROP_CONTAINER_TYPE, tokens + first, count - (size_t)first, out, out_count);
 		}
 
-		/* A name alone makes a container of no type. */
+		/* The names alone make a container of no type. */
+		value.kind = CSS_VALUE_KEYWORD;
+		value.keyword = CSS_CONTAINER_NORMAL;
+		values_add(out, out_count, CSS_PROP_CONTAINER_TYPE, &value);
 		return 0;
 	case SHORT_PLACE_ITEMS:
 		return values_place(parse, tokens, count, CSS_PROP_ALIGN_ITEMS, CSS_PROP_JUSTIFY_ITEMS, out, out_count);
@@ -10553,6 +10559,12 @@ values_animation_single(
 		return value->ident == NULL ? ENOMEM : 0;
 	}
 	if (property == CSS_PROP_ANIMATION_DURATION || property == CSS_PROP_ANIMATION_DELAY) {
+		/* A duration of auto is no time, as an animation runs along the document's time. */
+		if (property == CSS_PROP_ANIMATION_DURATION && count == 1 && tokens[0].type == CSS_TOKEN_IDENT && css_ident_equal(&tokens[0], "auto")) {
+			value->kind = CSS_VALUE_NUMBER;
+			value->number = 0.0f;
+			return 0;
+		}
 		if (values_time(tokens, count, &seconds) != count)
 			return EINVAL;
 		/* A calculated duration below zero is zero; a written one is wrong. */
@@ -10909,6 +10921,12 @@ values_animation_one(
 		any = 1;
 		if (tokens[index].type == CSS_TOKEN_COMMA)
 			return EINVAL;
+
+		/* The first time can be auto, which is no time; after one, auto is a name. */
+		if (times == 0 && tokens[index].type == CSS_TOKEN_IDENT && css_ident_equal(&tokens[index], "auto")) {
+			times = 1;
+			continue;
+		}
 		used = values_time(tokens + index, count - index, &seconds);
 		if (used != 0) {
 			if (times == 0)
@@ -14514,6 +14532,32 @@ values_content_is_reserved(
 			return 1;
 	}
 	return 0;
+}
+
+/* Tells whether tokens are the value of container-name: none alone, or names with white space between them. */
+static int
+values_container_named(
+	const struct css_token *tokens,
+	size_t count)
+{
+	size_t index;
+	size_t names;
+	int none;
+
+	names = 0;
+	none = 0;
+	for (index = 0; index < count; index++) {
+		if (tokens[index].type == CSS_TOKEN_WHITESPACE)
+			continue;
+		if (tokens[index].type != CSS_TOKEN_IDENT || values_content_is_reserved(&tokens[index]))
+			return 0;
+		if (css_ident_equal(&tokens[index], "and") || css_ident_equal(&tokens[index], "or") || css_ident_equal(&tokens[index], "not"))
+			return 0;
+		if (css_ident_equal(&tokens[index], "none"))
+			none = 1;
+		names++;
+	}
+	return names != 0 && (!none || names == 1U);
 }
 
 /*
