@@ -119,6 +119,7 @@ struct lk_options {
 	int symbolic_functions;		/* -Bsymbolic-functions: a shared object's functions bind to themselves */
 	int symbolic;			/* -Bsymbolic: every symbol of a shared object binds to itself */
 	int no_relax;			/* --no-relax: keep every GOT load */
+	int verbose;			/* -v: the caller writes the version line */
 	const char *version_script;	/* --version-script FILE, or NULL */
 	const char *map_file;		/* -Map FILE, or NULL */
 	struct zc_vec export_dynamic_lists;	/* const char *, each a --export-dynamic-symbol-list FILE; freed by lk_options_free */
@@ -148,9 +149,10 @@ void lk_options_free(struct lk_options *options);
  * --whole-archive and --no-whole-archive append markers that make the
  * archives after them be read whole or as needed.  --export-dynamic-symbol-list
  * FILE adds a file of names to export.  -Map FILE is kept in map_file.
- * -z max-page-size=N is accepted when N is the target's page size and an
- * error otherwise.  -T is refused as unsupported; other unknown words are
- * "unknown linker option".  Returns 0, or -1 with *index unchanged.
+ * -v is kept in verbose.  -z max-page-size=N is accepted when N is the
+ * target's page size and an error otherwise.  -T is refused as unsupported;
+ * other unknown words are "unknown linker option".  Returns 0, or -1 with
+ * *index unchanged.
  */
 int lk_options_parse_word(struct lk_options *options, struct zc_vec *inputs, char **words, size_t count, size_t *index, struct zc_diag *diag);
 
