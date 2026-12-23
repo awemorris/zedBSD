@@ -532,6 +532,16 @@ struct page {
 	/* The time of the last frame's update of the animations (page_animation_tick): the clock the transitions and animations run by. */
 	double motion_time;
 	/*
+	 * The update of the last step the animations that only turn took, while it is measured (turn_measured): what its styles, layout
+	 * and painting took so far in microseconds, and the document's generation and the scroll it is made for, by which an update that
+	 * has other work in it is told (page_turn_measure_ends).
+	 */
+	int turn_measured;
+	uint32_t turn_generation;
+	double turn_scroll_x;
+	double turn_scroll_y;
+	int64_t turn_cost_us;
+	/*
 	 * When the document's bytes were in hand for the page to read (a
 	 * document read at once, as the loader's response is for a fetched
 	 * one), when it finished parsing, when DOMContentLoaded was

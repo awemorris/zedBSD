@@ -1,0 +1,345 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * The host check of the time between the steps of the animations that only
+ * turn (userland/desktop/libbrowser/css/turn-pace.c).  The expected times are
+ * worked out from the rule (an update may take a quarter of the time between
+ * two steps, which is one, two or three frames of 60 Hz or 80 ms), not read
+ * from the code's output.
+ */
+
+#include "css/turn-pace.h"
+
+#include <math.h>
+#include <stdio.h>
+
+/* A time may differ from the expected one by this much (seconds). */
+#define SLACK 1e-9
+
+/* The checks that failed so far. */
+static int failures;
+
+static void check_step(const struct css_turn_pace *pace, double expected, const char *what);
+static double feed(struct css_turn_pace *pace, double now, double cost, int count);
+static void test_start(void);
+static void test_machines(void);
+static void test_outliers(void);
+static void test_margin(void);
+static void test_slowed(void);
+static void test_grid(void);
+static int steps_at(double rate, double uneven);
+static void test_displays(void);
+
+/*
+ * Runs every check and prints PASS or FAIL.
+ */
+int
+main(void)
+{
+	/* The checks, each with a pace of its own. */
+	test_start();
+	test_machines();
+	test_outliers();
+	test_margin();
+	test_slowed();
+	test_grid();
+	test_displays();
+
+	/* Tells how many failed. */
+	if (failures != 0) {
+		printf("FAIL (%d)\n", failures);
+		return 1;
+	}
+
+	/* Succeeded: every check held. */
+	printf("PASS\n");
+	return 0;
+}
+
+/* Checks the time from a step taken when it was due to the next one, in milliseconds. */
+static void
+check_step(
+	const struct css_turn_pace *pace,
+	double expected,
+	const char *what)
+{
+	double next;
+
+	/* A step at 100 s, on time. */
+	next = css_turn_pace_next(pace, 100.0, 100.0);
+	if (fabs((next - 100.0) * 1000.0 - expected) > SLACK * 1000.0) {
+		printf("%s: the next step after %.3f ms, not %.3f\n", what, (next - 100.0) * 1000.0, expected);
+		failures++;
+	}
+}
+
+/* Notes count updates of a cost (milliseconds), a tenth of a second apart from now; gives the time after them. */
+static double
+feed(
+	struct css_turn_pace *pace,
+	double now,
+	double cost,
+	int count)
+{
+	int index;
+
+	/* Each update. */
+	for (index = 0; index < count; index++) {
+		css_turn_pace_note(pace, now, cost / 1000.0);
+		now += 0.1;
+	}
+
+	return now;
+}
+
+/* A pace starts at 80 ms, and stays there until enough updates were seen. */
+static void
+test_start(void)
+{
+	struct css_turn_pace pace;
+
+	css_turn_pace_start(&pace);
+	check_step(&pace, 80.0, "start");
+	(void)feed(&pace, 1.0, 1.0, CSS_TURN_COSTS - 1);
+	check_step(&pace, 80.0, "too few updates");
+}
+
+/* The time each machine comes to. */
+static void
+test_machines(void)
+{
+	static const struct {
+		double cost;
+		double step;
+		int every;
+	} machines[] = {
+		/* Every frame. */
+		{ 1.0, 50.0 / 3.0, 1 },
+		{ 4.1, 50.0 / 3.0, 1 },
+		/* Two frames. */
+		{ 4.3, 100.0 / 3.0, 0 },
+		{ 7.4, 100.0 / 3.0, 0 },
+		/* Three frames. */
+		{ 8.5, 50.0, 0 },
+		{ 12.4, 50.0, 0 },
+		/* The longest. */
+		{ 12.6, 80.0, 0 },
+		{ 20.0, 80.0, 0 },
+		{ 48.0, 80.0, 0 },
+		{ 500.0, 80.0, 0 }
+	};
+	struct css_turn_pace pace;
+	size_t index;
+	int every;
+
+	/* Each machine's updates, for a while. */
+	for (index = 0; index < sizeof(machines) / sizeof(machines[0]); index++) {
+		css_turn_pace_start(&pace);
+		(void)feed(&pace, 1.0, machines[index].cost, 40);
+		check_step(&pace, machines[index].step, "machine");
+		every = css_turn_pace_every_frame(&pace);
+		if (every != machines[index].every) {
+			printf("machine of %.1f ms: every frame %d\n", machines[index].cost, every);
+			failures++;
+		}
+	}
+}
+
+/* One or two updates that stand out change nothing, on a fast machine and on a slow one. */
+static void
+test_outliers(void)
+{
+	struct css_turn_pace pace;
+	double now;
+	int round;
+
+	/* A fast machine with a long update now and then. */
+	css_turn_pace_start(&pace);
+	now = feed(&pace, 1.0, 7.4, 10);
+	for (round = 0; round < 20; round++) {
+		now = feed(&pace, now, 200.0, 1);
+		check_step(&pace, 100.0 / 3.0, "a long update");
+		now = feed(&pace, now, 7.4, 4);
+		check_step(&pace, 100.0 / 3.0, "after a long update");
+	}
+
+	/* Two in a row. */
+	now = feed(&pace, now, 200.0, 2);
+	check_step(&pace, 100.0 / 3.0, "two long updates");
+
+	/* A slow machine with a short one now and then. */
+	css_turn_pace_start(&pace);
+	now = 1.0;
+	for (round = 0; round < 20; round++) {
+		now = feed(&pace, now, 1.0, 2);
+		now = feed(&pace, now, 48.0, 3);
+		check_step(&pace, 80.0, "short updates of a slow machine");
+	}
+}
+
+/* A cost that wavers about the most a time takes does not move it to and fro. */
+static void
+test_margin(void)
+{
+	struct css_turn_pace pace;
+	double now;
+	int round;
+	int changes;
+	int level;
+
+	/* Taken at 8.2 ms (a quarter of 33.3 is 8.33), it stays up to 10 ms (three tenths). */
+	css_turn_pace_start(&pace);
+	now = feed(&pace, 1.0, 8.2, 10);
+	check_step(&pace, 100.0 / 3.0, "taken");
+	changes = 0;
+	for (round = 0; round < 100; round++) {
+		level = pace.level;
+		now = feed(&pace, now, round % 2 == 0 ? 8.1 : 9.9, 5);
+		if (pace.level != level)
+			changes++;
+	}
+
+	/* No change in the whole time. */
+	if (changes != 0) {
+		printf("margin: %d changes\n", changes);
+		failures++;
+	}
+
+	/* Past the margin it is given up. */
+	(void)feed(&pace, now, 10.2, 10);
+	check_step(&pace, 50.0, "given up");
+}
+
+/* A machine that becomes slow goes back to 80 ms, a time at each few updates, and to the short time only after a while. */
+static void
+test_slowed(void)
+{
+	struct css_turn_pace pace;
+	double now;
+
+	/* Fast, then slow: three of the last five updates tell it, then five at each time. */
+	css_turn_pace_start(&pace);
+	now = feed(&pace, 1.0, 2.0, 10);
+	check_step(&pace, 50.0 / 3.0, "fast");
+	now = feed(&pace, now, 48.0, 3);
+	check_step(&pace, 100.0 / 3.0, "slowed once");
+	now = feed(&pace, now, 48.0, CSS_TURN_COSTS);
+	check_step(&pace, 50.0, "slowed twice");
+	now = feed(&pace, now, 48.0, CSS_TURN_COSTS);
+	check_step(&pace, 80.0, "slowed");
+
+	/* Fast again: not for five seconds (an update each 0.1 s, the last slow one 0.1 s ago). */
+	now = feed(&pace, now, 2.0, 40);
+	check_step(&pace, 80.0, "held");
+	now = feed(&pace, now, 2.0, 15);
+	check_step(&pace, 50.0 / 3.0, "quick again");
+
+	/* Three slow ones alone take one time away. */
+	now = feed(&pace, now, 48.0, 3);
+	(void)feed(&pace, now, 2.0, 40);
+	check_step(&pace, 100.0 / 3.0, "a busy moment");
+}
+
+/* The steps of a rest follow the time they were due at, but for one that came too late or from no known time. */
+static void
+test_grid(void)
+{
+	struct css_turn_pace pace;
+	double next;
+	double step;
+
+	/* Two frames. */
+	step = 2.0 / 60.0;
+	css_turn_pace_start(&pace);
+	(void)feed(&pace, 1.0, 7.4, 10);
+
+	/* A little late: as if it had come on time. */
+	next = css_turn_pace_next(&pace, 100.0, 100.003);
+	if (fabs(next - (100.0 + step)) > SLACK) {
+		printf("grid: %.6f\n", next);
+		failures++;
+	}
+
+	/* Very late: anew. */
+	next = css_turn_pace_next(&pace, 100.0, 100.4);
+	if (fabs(next - (100.4 + step)) > SLACK) {
+		printf("grid, late: %.6f\n", next);
+		failures++;
+	}
+
+	/* The longest time is counted from the step that came. */
+	css_turn_pace_start(&pace);
+	next = css_turn_pace_next(&pace, 100.0, 100.003);
+	if (fabs(next - 100.083) > SLACK) {
+		printf("grid, longest: %.6f\n", next);
+		failures++;
+	}
+}
+
+/* Counts the steps of ten seconds of a fast machine's frames, on a display of a rate whose frames come early and late in turn. */
+static int
+steps_at(
+	double rate,
+	double uneven)
+{
+	struct css_turn_pace pace;
+	double due;
+	double now;
+	int frame;
+	int steps;
+
+	/* A pace at every frame. */
+	css_turn_pace_start(&pace);
+	(void)feed(&pace, 1.0, 1.0, 10);
+
+	/* Each frame takes a step when one is due. */
+	due = 100.0;
+	steps = 0;
+	for (frame = 0; frame < (int)(rate * 10.0); frame++) {
+		now = 100.0 + frame / rate;
+		if (frame % 2 != 0)
+			now += uneven;
+		if (now < due)
+			continue;
+		due = css_turn_pace_next(&pace, due, now);
+		steps++;
+	}
+
+	return steps;
+}
+
+/* A pace of every frame takes each frame of a display of 60 Hz or less, however uneven, and about sixty in a second of a faster one. */
+static void
+test_displays(void)
+{
+	static const struct {
+		double rate;
+		double uneven;
+		int least;
+		int most;
+	} displays[] = {
+		{ 37.0, 0.0, 369, 370 },
+		{ 37.0, -0.018, 369, 370 },
+		{ 60.0, 0.0, 599, 600 },
+		{ 60.0, 0.006, 599, 600 },
+		{ 60.0, -0.006, 599, 600 },
+		{ 120.0, 0.0, 598, 602 },
+		{ 144.0, 0.0, 575, 602 }
+	};
+	size_t index;
+	int steps;
+
+	/* Each display (the first step may pass the frame after it over). */
+	for (index = 0; index < sizeof(displays) / sizeof(displays[0]); index++) {
+		steps = steps_at(displays[index].rate, displays[index].uneven);
+		if (steps < displays[index].least || steps > displays[index].most) {
+			printf("display of %.0f Hz, uneven by %.3f: %d steps\n", displays[index].rate, displays[index].uneven, steps);
+			failures++;
+		}
+	}
+}

@@ -1,0 +1,46 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * How often the animations whose values only turn (spinners) take a step.
+ *
+ * A step costs the page an update (its styles, its layout and its painting),
+ * so the time between two steps follows what the last few updates took: a
+ * fast machine turns them at every frame or every second one, a slow one
+ * keeps the longest time, at which a spinner leaves the machine to the page.
+ * The table of the motions (motion.c) owns one pace for all that turn; it is
+ * used on the page's thread.  Times are in seconds.
+ */
+
+#ifndef KEILAND_BROWSER_CSS_TURN_PACE_H
+#define KEILAND_BROWSER_CSS_TURN_PACE_H
+
+/* How many updates the pace is judged by: the middle one of an odd number, so that two that stand out change nothing. */
+#define CSS_TURN_COSTS 5
+
+/*
+ * The pace of the animations that turn: which of the times between steps
+ * they take now (level, the shortest first), and what the updates since the
+ * level changed took (a ring: count kept, the next one goes to place).
+ * After the pace was slowed (slowed), it is not made quicker for a while
+ * from slowed_at.
+ */
+struct css_turn_pace {
+	int level;
+	double costs[CSS_TURN_COSTS];
+	int count;
+	int place;
+	int slowed;
+	double slowed_at;
+};
+
+void css_turn_pace_start(struct css_turn_pace *pace);
+void css_turn_pace_note(struct css_turn_pace *pace, double now, double cost);
+double css_turn_pace_next(const struct css_turn_pace *pace, double due, double now);
+int css_turn_pace_every_frame(const struct css_turn_pace *pace);
+
+#endif
