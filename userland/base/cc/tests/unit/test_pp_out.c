@@ -300,6 +300,7 @@ tree_setup(void)
 	tree_write("e.h", "#define E 1\n");
 	tree_write("rec.h", "#ifndef R\n#define R\nx\n#include \"rec.h\"\ny\n#else\nz\n#endif\n");
 	tree_write("self.h", "x\n#include \"self.h\"\n");
+	tree_write("tail.h", "int t;\nF\n");
 
 	/* The inputs of the cpp program tests. */
 	tree_write("in.c", "int x;\n#define A 5\nA\n");
@@ -433,6 +434,7 @@ test_line_markers(void)
 	char root_lead[PATH_MAX_TEST];
 	char root_rec[PATH_MAX_TEST];
 	char root_e[PATH_MAX_TEST];
+	char root_tail[PATH_MAX_TEST];
 
 	tree_path(root_a, sizeof(root_a), "a.h");
 	tree_path(root_b, sizeof(root_b), "b.h");
@@ -476,7 +478,21 @@ test_line_markers(void)
 	sprintf(expected, "# 1 \"main.c\"\n# 1 \"%s\" 1\n# 1 \"%s\"\nint h;\n# 2 \"main.c\" 2\n# 1 \"%s\" 1\n# 1 \"%s\"\n# 3 \"main.c\" 2\n# 1 \"%s\" 1\n# 1 \"%s\"\n\n\nint lead;\n# 4 \"main.c\" 2\n", root_a, root_a, root_e, root_e, root_lead, root_lead);
 	expect_output(&test, expected);
 
+	/* A function-like macro name before an #include: the look for its parenthesis enters the header, but the name is written first and the header entered once. */
+	case_init(&test, "#define F(x) x\nF\n#include \"a.h\"\nint w;\n");
+	test.include_dir = tree_root;
+	sprintf(expected, "# 2 \"main.c\"\nF\n# 1 \"%s\" 1\n# 1 \"%s\"\nint h;\n# 4 \"main.c\" 2\nint w;\n", root_a, root_a);
+	expect_output(&test, expected);
+
+	/* The same name last in a header: the look leaves the header, but the name is written in it and the header left once. */
+	tree_path(root_tail, sizeof(root_tail), "tail.h");
+	case_init(&test, "#define F(x) x\n#include \"tail.h\"\nint w;\n");
+	test.include_dir = tree_root;
+	sprintf(expected, "# 1 \"main.c\"\n# 1 \"%s\" 1\n# 1 \"%s\"\nint t;\nF\n# 3 \"main.c\" 2\nint w;\n", root_tail, root_tail);
+	expect_output(&test, expected);
+
 	/* The text read back as preprocessed input gives each token its file and line again. */
+	check_round_trip("#define F(x) x\nF\n#include \"a.h\"\nint w;\n#include \"tail.h\"\nint v;\n");
 	check_round_trip("#include \"a.h\"\n#include \"e.h\"\nint m;\n#include \"b.h\"\n#include \"lead.h\"\nint n;\n");
 	check_round_trip("#include \"rec.h\"\nint o;\n");
 	check_round_trip("#define F(x) x\n#include \"e.h\"\nint p;\n");

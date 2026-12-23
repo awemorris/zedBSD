@@ -458,6 +458,7 @@ struct pp_state {
 	unsigned pragma_depth;		/* nesting of _Pragma operators being read, bounded by PP_PRAGMA_DEPTH_MAX */
 	int stopped;			/* a fatal error happened: pp_next returns 0 from now on */
 	struct zc_vec file_changes;	/* struct pp_file_change: changes of file not yet written by pp_write_text */
+	size_t file_changes_before;	/* how many of file_changes came before the token pp_next last returned; the rest a lookahead past it met */
 	int keep_file_changes;		/* pp_write_text is reading with line markers: open_include and pop_source record file_changes */
 	int keep_pragmas;		/* pp_write_text is reading: #pragma lines are returned as PP_TOKEN_PRAGMA tokens */
 	int collecting_arguments;	/* a function-like macro's arguments are being read: a directive line there is an error */

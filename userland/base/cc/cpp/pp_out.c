@@ -46,7 +46,7 @@ static const char closed_punctuators[] = "()[]{};,~?";
 static int begins_line(const struct pp_state *pp, const struct pp_token *token, const char *file, unsigned long line, unsigned depth, int at_line_start, int after_pragma);
 static int same_name(const char *left, const char *right);
 static void start_line(struct pp_state *pp, struct zc_buf *out, const struct pp_token *token, int line_markers, const char **file, unsigned long *line, unsigned *depth, int *at_line_start, int written);
-static void drain_changes(struct pp_state *pp, struct zc_buf *out, const char **file, unsigned long *line, unsigned *depth, int *at_line_start, int *written);
+static void drain_changes(struct pp_state *pp, size_t count, struct zc_buf *out, const char **file, unsigned long *line, unsigned *depth, int *at_line_start, int *written);
 static void write_marker(struct zc_buf *out, unsigned long line, const char *file, int flag);
 static int needs_separator(struct pp_state *pp, const struct pp_token *previous, const struct pp_token *next);
 static unsigned long count_newlines(const char *text, size_t length);
@@ -113,7 +113,8 @@ pp_write_text(
 		if (status == 0)
 			break;
 
-		drain_changes(pp, out, &file, &line, &depth, &at_line_start, &written);
+		/* Writes the changes of file that come before the token; those a lookahead met after it wait for the next token. */
+		drain_changes(pp, pp->file_changes_before, out, &file, &line, &depth, &at_line_start, &written);
 
 		/* The end of an OpenMP directive writes nothing; the next token starts a line. */
 		if (token.kind == PP_TOKEN_PRAGMA_END) {
@@ -174,7 +175,7 @@ pp_write_text(
 	}
 
 	if (result == 0)
-		drain_changes(pp, out, &file, &line, &depth, &at_line_start, &written);
+		drain_changes(pp, pp->file_changes.count, out, &file, &line, &depth, &at_line_start, &written);
 	pp->keep_file_changes = 0;
 	pp->file_changes.count = 0;
 
@@ -314,7 +315,7 @@ start_line(
 
 			write_marker(out, wanted, token->loc.file, flag);
 
-			/* A header entered here (a lookahead went past its #include) still gets the line without a flag that the include asks for. */
+			/* A header entered here, with no change of file recorded for it, still gets the line without a flag that the include asks for. */
 			if (flag == MARKER_ENTER)
 				write_marker(out, wanted, token->loc.file, MARKER_PLAIN);
 		}
@@ -474,14 +475,16 @@ needs_separator(
 }
 
 /*
- * Writes the markers for the changes of file that the run recorded since the last token, and
- * records the place they leave the output in: a header entered gets the line with the flag 1 and
- * one without a flag, a return gets the line with the flag 2. Output that has not begun first
- * names the main file.
+ * Writes the markers for the first count changes of file that the run recorded since the last
+ * token, and records the place they leave the output in: a header entered gets the line with the
+ * flag 1 and one without a flag, a return gets the line with the flag 2. Output that has not
+ * begun first names the main file. The changes after the first count are kept, in order, for a
+ * later call.
  */
 static void
 drain_changes(
 	struct pp_state *pp,
+	size_t count,
 	struct zc_buf *out,
 	const char **file,
 	unsigned long *line,
@@ -492,7 +495,10 @@ drain_changes(
 	const struct pp_file_change *change;
 	size_t index;
 
-	for (index = 0; index < pp->file_changes.count; index++) {
+	if (count > pp->file_changes.count)
+		count = pp->file_changes.count;
+
+	for (index = 0; index < count; index++) {
 		change = zc_vec_at(&pp->file_changes, index);
 		if (*written == 0)
 			write_marker(out, 1, *file, MARKER_PLAIN);
@@ -510,7 +516,11 @@ drain_changes(
 		*depth = change->depth;
 		*at_line_start = 1;
 	}
-	pp->file_changes.count = 0;
+
+	/* Moves the changes not written to the front, to be written before a later token. */
+	if (count > 0 && count < pp->file_changes.count)
+		memmove(pp->file_changes.items, zc_vec_at(&pp->file_changes, count), (pp->file_changes.count - count) * pp->file_changes.item_size);
+	pp->file_changes.count -= count;
 }
 
 /*
