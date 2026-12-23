@@ -421,6 +421,8 @@ struct page {
 	uint64_t paint_generation;
 	/* Whether the display list painted last was taken into a scene (the page's list is empty until it paints again). */
 	int paint_taken;
+	/* Whether the documents of frames painted into the list taken into a scene changed since, and nothing else: the scene stands but for them (page_paint_reframe). */
+	int paint_frames_stale;
 	/* Whether the last layout was the previous one again (the gate let it stand), so the display list made of it is still its own. */
 	int layout_gated;
 	/* Set while a gated layout is being verified (the display lists of the verify ask the geometry of the tree that stood; no layout may start then). */
@@ -1580,6 +1582,8 @@ int page_images_inserted(struct page *page, struct dom_node *node);
 int page_image_parsed(void *context, struct dom_element *element);
 void page_canvas_changed(void *context, struct dom_element *element, int resized);
 int page_paint_pixels_only(const struct page *page);
+int page_paint_frames_only(const struct page *page);
+int page_paint_reframe(struct page *page, const struct paint_scene *old, struct paint_scene **out);
 void page_paint_pixels_taken(struct page *page);
 int page_paint_pixels_follow(const struct page *page);
 void page_paint_pixels_same(struct page *page);

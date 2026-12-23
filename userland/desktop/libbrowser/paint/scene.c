@@ -71,7 +71,9 @@ static uint64_t scene_next_lineage = 1U;
 #define SCENE_SPAN_ITEMS	64U
 #define SCENE_SPAN_DEPTH	16
 
-static int scene_images(struct paint_scene *scene);
+static int scene_images(struct paint_scene *scene, size_t first, size_t end);
+static int scene_items_apart(const struct paint_item *items, size_t count);
+static void scene_items_copy(struct wb_vector *items, const struct wb_vector *from, size_t first, size_t end);
 static void scene_spans(struct paint_list *list);
 static int scene_clip_far(const struct paint_list *list, size_t index);
 static int scene_reach(const struct paint_item *item, int64_t *top, int64_t *bottom);
@@ -125,7 +127,7 @@ paint_scene_make(
 	scene->partial = 1;
 
 	/* The images its items draw, held and copied. */
-	error = scene_images(scene);
+	error = scene_images(scene, 0, scene->list.items.count);
 	if (error != 0) {
 		paint_scene_release(scene);
 		return error;
@@ -194,7 +196,7 @@ paint_scene_release(
 		scene->list.stats_bytes -= bytes;
 		items = scene->list.items.items;
 		wb_vector_init(&scene->list.items, sizeof(struct paint_item));
-		if (scene->base != NULL && items != NULL)
+		if (scene->base != NULL && !scene->reframed && items != NULL)
 			items = portable_atomic_exchange(&scene->base->spare, items, PORTABLE_ACQ_REL);
 		if (items != NULL)
 			wb_stats_memory_add(WB_MEMORY_LIST, -(int64_t)bytes);
@@ -715,13 +717,203 @@ scene_damage_meets(
 }
 
 /*
+ * Makes a scene of old with other paintings of the frames painted into it: frames holds, for each of old's slots in
+ * order, the frame the page paints there now (the same as the slot's when it did not change).  The items of each
+ * plain slot are made of its frame again (its pictures the new scene's own), those of the others are old's, and so
+ * are all the items around them, which point into the scene old shares or is (the new one holds it).  The scene
+ * holds the frames itself.  Called on the thread of the page, whose layout the slots were painted of still stands.
+ * Reports 0, EAGAIN when a frame that changed is not in a plain slot, or it or the items it leaves show a frame
+ * committed apart or a video's layer, or a view transition is shown (the page paints its list again), or ENOMEM.
+ */
+int
+paint_scene_reframe(
+	const struct paint_scene *old,
+	const struct text_system *text,
+	struct paint_frame *const *frames,
+	struct paint_scene **out)
+{
+	const struct paint_frame_slot *slot;
+	struct paint_frame_slot made;
+	struct paint_scene *scene;
+	struct paint_frame *frame;
+	size_t cursor;
+	size_t index;
+	size_t total;
+	int face;
+	int error;
+
+	/*
+	 * Only a scene made of a list or made so before (a renewed one holds pictures its base does not), and frames that changed
+	 * in plain slots, nothing in them or in the frames' lists that a drawing resolves or a layer shows.
+	 */
+	*out = NULL;
+	if (old->list.slots.count == 0 || (old->list.pin_flags & PAINT_PIN_TRANSITION) != 0U || (old->base != NULL && !old->reframed))
+		return EAGAIN;
+	cursor = 0;
+	for (index = 0; index < old->list.slots.count; index++) {
+		slot = wb_vector_at(&old->list.slots, index);
+		if (slot->first < cursor || slot->first > old->list.items.count || slot->count > old->list.items.count - slot->first)
+			return EAGAIN;
+		cursor = slot->first + slot->count;
+		if (frames[index] == slot->frame)
+			continue;
+		if (!slot->plain || frames[index] == NULL)
+			return EAGAIN;
+		if (slot->count != 0 && scene_items_apart(wb_vector_at(&old->list.items, slot->first), slot->count))
+			return EAGAIN;
+		if (frames[index]->list.items.count != 0 && scene_items_apart(frames[index]->list.items.items, frames[index]->list.items.count))
+			return EAGAIN;
+	}
+
+	/* The scene, sharing the scene old was made of (or old itself) for the items around the frames. */
+	scene = calloc(1, sizeof(*scene));
+	if (scene == NULL)
+		return ENOMEM;
+	scene->refs = 1U;
+	scene->users = 1U;
+	paint_list_init(&scene->list);
+	wb_vector_init(&scene->holds, sizeof(struct img_hold *));
+	wb_vector_init(&scene->live_holds, sizeof(struct img_hold *));
+	wb_vector_init(&scene->live, sizeof(struct paint_scene_live));
+	wb_vector_init(&scene->pictures, sizeof(struct paint_scene_picture *));
+	scene->renewable = 0;
+	scene->partial = 0;
+	scene->reframed = 1;
+	scene->backdrops = old->backdrops;
+	scene->framed = old->framed;
+	scene->base = old->base != NULL ? old->base : (struct paint_scene *)old;
+	portable_atomic_fetch_add(&scene->base->refs, 1U, PORTABLE_RELAXED);
+	scene->list.canvas_color = old->list.canvas_color;
+	scene->list.width = old->list.width;
+	scene->list.height = old->list.height;
+	scene->list.canvas_set = old->list.canvas_set;
+	scene->list.pin_flags = old->list.pin_flags;
+	scene->list.pins = old->list.pins;
+	scene->list.pin_count = old->list.pin_count;
+	for (face = 0; face < TEXT_FACES; face++)
+		scene->faces[face] = text_face_bytes(text, face);
+
+	/* The room for the items: old's, less those of the plain slots, with those of their frames. */
+	total = old->list.items.count;
+	for (index = 0; index < old->list.slots.count; index++) {
+		slot = wb_vector_at(&old->list.slots, index);
+		if (slot->plain)
+			total = total - slot->count + paint_frame_count(slot, frames[index]);
+	}
+	if (total != 0) {
+		if (total > SIZE_MAX / sizeof(struct paint_item)) {
+			paint_scene_release(scene);
+			return ENOMEM;
+		}
+		scene->list.items.items = malloc(total * sizeof(struct paint_item));
+		if (scene->list.items.items == NULL) {
+			paint_scene_release(scene);
+			return ENOMEM;
+		}
+		scene->list.items.capacity = total;
+	}
+
+	/* The items: old's up to each slot, the slot's (made again when plain), and old's after the last. */
+	error = 0;
+	cursor = 0;
+	for (index = 0; index < old->list.slots.count && error == 0; index++) {
+		slot = wb_vector_at(&old->list.slots, index);
+		scene_items_copy(&scene->list.items, &old->list.items, cursor, slot->first);
+		frame = frames[index];
+		made = *slot;
+		made.frame = frame;
+		made.first = scene->list.items.count;
+		if (slot->plain)
+			error = paint_frame_items(&scene->list.items, &made, frame);
+		else
+			scene_items_copy(&scene->list.items, &old->list.items, slot->first, slot->first + slot->count);
+		if (error != 0)
+			break;
+		made.count = scene->list.items.count - made.first;
+		if (frame != NULL) {
+			portable_atomic_fetch_add(&frame->refs, 1U, PORTABLE_RELAXED);
+			error = wb_vector_push(&scene->list.frames, &frame);
+			if (error != 0) {
+				paint_frame_release(frame);
+				break;
+			}
+		}
+		error = wb_vector_push(&scene->list.slots, &made);
+		cursor = slot->first + slot->count;
+	}
+	if (error == 0)
+		scene_items_copy(&scene->list.items, &old->list.items, cursor, old->list.items.count);
+	if (error != 0) {
+		paint_scene_release(scene);
+		return error;
+	}
+	scene->count = scene->list.items.count;
+	scene->list.stats_bytes = scene->list.items.capacity * scene->list.items.item_size;
+	wb_stats_memory_add(WB_MEMORY_LIST, (int64_t)scene->list.stats_bytes);
+
+	/* The pictures of the items made again, held and copied by the scene (those around them are the shared scene's). */
+	for (index = 0; index < scene->list.slots.count && error == 0; index++) {
+		slot = wb_vector_at(&scene->list.slots, index);
+		if (slot->plain)
+			error = scene_images(scene, slot->first, slot->first + slot->count);
+	}
+	if (error != 0) {
+		paint_scene_release(scene);
+		return error;
+	}
+
+	/* The runs of its items a drawing may pass over, in its own arena. */
+	scene_spans(&scene->list);
+	scene->list.live = scene->live.items;
+	scene->list.live_count = scene->live.count;
+
+	/* Succeeded. */
+	*out = scene;
+	return 0;
+}
+
+/* Appends the items of a list from first to end to a vector that has the room for them. */
+static void
+scene_items_copy(
+	struct wb_vector *items,
+	const struct wb_vector *from,
+	size_t first,
+	size_t end)
+{
+	if (end <= first)
+		return;
+	memcpy((unsigned char *)items->items + items->count * items->item_size, (const unsigned char *)from->items + first * from->item_size,
+	    (end - first) * from->item_size);
+	items->count += end - first;
+}
+
+/* Tells whether items hold a frame committed apart, a video, or a picture a layer shows (a scene made again of a frame's items leaves them to a whole paint). */
+static int
+scene_items_apart(
+	const struct paint_item *items,
+	size_t count)
+{
+	size_t index;
+
+	for (index = 0; index < count; index++) {
+		if (items[index].kind == PAINT_FRAME || items[index].kind == PAINT_VIDEO)
+			return 1;
+		if (items[index].image != NULL && items[index].image->layer != 0)
+			return 1;
+	}
+	return 0;
+}
+
+/*
  * Makes the scene's items point at copies of the records of the images
  * the page keeps (in the list's arena), whose pixels it holds; an image
  * of an arena (a gradient's) already lives as long as the list.
  */
 static int
 scene_images(
-	struct paint_scene *scene)
+	struct paint_scene *scene,
+	size_t first,
+	size_t end)
 {
 	struct scene_image *table;
 	struct scene_image *slot;
@@ -737,7 +929,7 @@ scene_images(
 
 	/* The table, at least twice as large as the items, a power of two. */
 	capacity = SCENE_IMAGES_MIN;
-	while (capacity < scene->list.items.count * 2U)
+	while (capacity < (end - first) * 2U)
 		capacity *= 2U;
 	table = calloc(capacity, sizeof(*table));
 	if (table == NULL)
@@ -746,7 +938,7 @@ scene_images(
 	/* Each image item, its bitmap copied once. */
 	error = 0;
 	groups = 0;
-	for (index = 0; index < scene->list.items.count; index++) {
+	for (index = first; index < end; index++) {
 		item = wb_vector_at(&scene->list.items, index);
 		if (item->kind == PAINT_FRAME)
 			scene->framed = 1;
