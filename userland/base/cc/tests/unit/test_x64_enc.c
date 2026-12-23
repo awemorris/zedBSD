@@ -13,9 +13,7 @@
  * bytes, Tables 2-2 and 2-3) and the relocation table of the System V
  * x86_64 ABI.  Each row of a table of vectors says how its bytes follow.  The
  * host assembler was used afterwards only to compare: where it chooses another
- * valid encoding for the add, or, and, sub, xor, cmp, test, shift and exchange
- * mnemonics with a size letter (the accumulator short forms, D0/D1 for a shift
- * by one) or for a jump (rel8), the table keeps the form this encoder is
+ * valid encoding for a jump (rel8), the table keeps the form this encoder is
  * designed to write.
  *
  * Most tests assemble a line of text and compare the bytes and relocations of
@@ -136,7 +134,7 @@ static const struct x64_vector crt_vectors[] = {
 	{ "pause", "F3 90", "PAUSE = F3 90" },
 	{ "nop", "90", "NOP = 90" },
 	{ "int $0xc2", "CD C2", "INT imm8 = CD ib" },
-	{ "cmpq $-4095, %rax", "48 81 F8 01 F0 FF FF", "CMP r/m64,imm32 = REX.W 81 /7 id (-4095 is not an imm8): ModRM 11 111 000; imm32 0xFFFFF001 little endian" },
+	{ "cmpq $-4095, %rax", "48 3D 01 F0 FF FF", "CMP RAX,imm32 = REX.W 3D id (-4095 is not an imm8): imm32 0xFFFFF001 little endian" },
 	{ "movq $169, %rax", "48 C7 C0 A9 00 00 00", "MOV r/m64,imm32 = REX.W C7 /0 id: ModRM 11 000 000" },
 	{ "movq $1, %rax", "48 C7 C0 01 00 00 00", "same" },
 	{ "movq $127, %rbx", "48 C7 C3 7F 00 00 00", "ModRM 11 000 011" },
@@ -241,16 +239,16 @@ static const struct x64_vector modrm_memory_vectors[] = {
  */
 static const struct x64_vector immediate_vectors[] = {
 	{ "addq $127, %rax", "48 83 C0 7F", "ADD r/m64,imm8 = REX.W 83 /0 ib; 127 is the largest imm8" },
-	{ "addq $128, %rax", "48 81 C0 80 00 00 00", "128 is not an imm8: REX.W 81 /0 id" },
+	{ "addq $128, %rax", "48 05 80 00 00 00", "128 is not an imm8: ADD RAX,imm32 = REX.W 05 id" },
 	{ "addq $-128, %rax", "48 83 C0 80", "smallest imm8" },
-	{ "addq $-129, %rax", "48 81 C0 7F FF FF FF", "not an imm8: imm32 0xFFFFFF7F" },
-	{ "addq $0x7fffffff, %rax", "48 81 C0 FF FF FF 7F", "largest sign-extended imm32" },
-	{ "addq $-0x80000000, %rax", "48 81 C0 00 00 00 80", "smallest imm32" },
+	{ "addq $-129, %rax", "48 05 7F FF FF FF", "not an imm8: REX.W 05 id, imm32 0xFFFFFF7F" },
+	{ "addq $0x7fffffff, %rax", "48 05 FF FF FF 7F", "largest sign-extended imm32" },
+	{ "addq $-0x80000000, %rax", "48 05 00 00 00 80", "smallest imm32" },
 	{ "addq $0xfffffffffffffff0, %rsp", "48 83 C4 F0", "the same value as -16 (the number wraps to 64 bits): imm8 F0, ModRM 11 000 100" },
-	{ "xorl $0x80000000, %eax", "81 F0 00 00 00 80", "a 32-bit operation takes 0..2^32-1: XOR r/m32,imm32 = 81 /6 id" },
+	{ "xorl $0x80000000, %eax", "35 00 00 00 80", "a 32-bit operation takes 0..2^32-1: XOR EAX,imm32 = 35 id" },
 	{ "andl $0xffffffff, %eax", "83 E0 FF", "2^32-1 is -1 in 32 bits: 83 /4 ib" },
 	{ "addl $0xffffff80, (%rdi)", "83 07 80", "83 /0 ib: the same value as -128 in 32 bits" },
-	{ "addl $0xffffff7f, %eax", "81 C0 7F FF FF FF", "81 /0 id: -129 in 32 bits does not fit in 8" },
+	{ "addl $0xffffff7f, %eax", "05 7F FF FF FF", "05 id: -129 in 32 bits does not fit in 8" },
 	{ "movl $-1, %eax", "B8 FF FF FF FF", "MOV r32,imm32 = B8+rd id" },
 	{ "movl $0xffffffff, %eax", "B8 FF FF FF FF", "the same 32 bits" },
 	{ "movl $0x12345678, %r9d", "41 B9 78 56 34 12", "B8+1 with REX.B" },
@@ -274,8 +272,8 @@ static const struct x64_vector immediate_vectors[] = {
 	{ "imull $0xffffff7f, %ecx, %edx", "69 D1 7F FF FF FF", "69 /r id" },
 	{ "testl $0xffffffff, %ecx", "F7 C1 FF FF FF FF", "TEST has no form with an imm8 of a wider operation" },
 	{ "addw $-1, %ax", "66 83 C0 FF", "66 83 /0 ib" },
-	{ "andb $0xFF, %al", "80 E0 FF", "AND r/m8,imm8 = 80 /4 ib; 255 accepted for an 8-bit operation" },
-	{ "addb $-128, %al", "80 C0 80", "80 /0 ib" },
+	{ "andb $0xFF, %al", "24 FF", "AND AL,imm8 = 24 ib; 255 accepted for an 8-bit operation" },
+	{ "addb $-128, %al", "04 80", "ADD AL,imm8 = 04 ib" },
 	{ "movb $255, %cl", "B1 FF", "MOV r8,imm8 = B0+rb; cl=1" },
 	{ "movb $7, (%rax)", "C6 00 07", "MOV r/m8,imm8 = C6 /0 ib" },
 	{ "movabsq $0x123456789abcdef0, %rax", "48 B8 F0 DE BC 9A 78 56 34 12", "MOV r64,imm64 = REX.W B8+rd io" },
@@ -286,8 +284,8 @@ static const struct x64_vector immediate_vectors[] = {
 	{ "shlq $63, %rax", "48 C1 E0 3F", "SHL r/m64,imm8 = REX.W C1 /4 ib" },
 	{ "shlq $255, %rax", "48 C1 E0 FF", "the count byte is taken as written" },
 	{ "testl $0xFF, (%rax)", "F7 00 FF 00 00 00", "TEST r/m32,imm32 = F7 /0 id" },
-	{ "testb $1, %al", "F6 C0 01", "TEST r/m8,imm8 = F6 /0 ib" },
-	{ "testq $-1, %rax", "48 F7 C0 FF FF FF FF", "REX.W F7 /0 id" },
+	{ "testb $1, %al", "A8 01", "TEST AL,imm8 = A8 ib" },
+	{ "testq $-1, %rax", "48 A9 FF FF FF FF", "TEST RAX,imm32 = REX.W A9 id" },
 	{ "imulq $5, %rbx, %rax", "48 6B C3 05", "IMUL r64,r/m64,imm8 = REX.W 6B /r ib; reg=rax rm=rbx" },
 	{ "imulq $1000, %rbx, %rax", "48 69 C3 E8 03 00 00", "REX.W 69 /r id" },
 	{ "imulw $1000, %bx, %ax", "66 69 C3 E8 03", "66 69 /r iw" },
@@ -327,7 +325,7 @@ static const struct x64_vector alu_vectors[] = {
 	{ "testl %eax, %eax", "85 C0", "TEST r/m32,r32 = 85 /r" },
 	{ "testb %al, %al", "84 C0", "TEST r/m8,r8 = 84 /r" },
 	{ "testw %ax, %ax", "66 85 C0", "66 85 /r" },
-	{ "subb $1, %al", "80 E8 01", "SUB r/m8,imm8 = 80 /5 ib; ModRM 11 101 000" },
+	{ "subb $1, %al", "2C 01", "SUB AL,imm8 = 2C ib" },
 	{ "andw $1, %ax", "66 83 E0 01", "66 83 /4 ib; ModRM 11 100 000" },
 	{ "orw %cx, %dx", "66 09 CA", "66 09 /r; reg=cx(1) rm=dx(2)" },
 	{ "xorw $1, %ax", "66 83 F0 01", "66 83 /6 ib; ModRM 11 110 000" },
@@ -338,21 +336,21 @@ static const struct x64_vector alu_vectors[] = {
  * Shifts, multiplication, division and the one-operand arithmetic instructions.
  */
 static const struct x64_vector shift_vectors[] = {
-	{ "shrb $1, %al", "C0 E8 01", "SHR r/m8,imm8 = C0 /5 ib; ModRM 11 101 000" },
-	{ "shrw $1, %ax", "66 C1 E8 01", "66 C1 /5 ib" },
-	{ "sarw $1, %ax", "66 C1 F8 01", "66 C1 /7 ib" },
-	{ "sarl $1, %eax", "C1 F8 01", "C1 /7 ib; ModRM 11 111 000" },
+	{ "shrb $1, %al", "D0 E8", "SHR r/m8,1 = D0 /5; ModRM 11 101 000" },
+	{ "shrw $1, %ax", "66 D1 E8", "66 D1 /5" },
+	{ "sarw $1, %ax", "66 D1 F8", "66 D1 /7" },
+	{ "sarl $1, %eax", "D1 F8", "D1 /7; ModRM 11 111 000" },
 	{ "shlq $3, %rax", "48 C1 E0 03", "SHL r/m64,imm8 = REX.W C1 /4 ib; ModRM 11 100 000" },
 	{ "shrq $3, %rax", "48 C1 E8 03", "SHR = /5: ModRM 11 101 000" },
 	{ "sarq $3, %rax", "48 C1 F8 03", "SAR = /7: ModRM 11 111 000" },
-	{ "shlq $1, %rax", "48 C1 E0 01", "a count of 1 uses C1 /4 ib as well" },
+	{ "shlq $1, %rax", "48 D1 E0", "a shift by one has its own opcode: REX.W D1 /4" },
 	{ "shlq %cl, %rax", "48 D3 E0", "SHL r/m64,CL = REX.W D3 /4" },
 	{ "shrq %cl, %rdx", "48 D3 EA", "/5, rm=rdx(2): ModRM 11 101 010" },
 	{ "sarq %cl, (%rsp)", "48 D3 3C 24", "/7 with rsp base: ModRM 00 111 100, SIB 24" },
 	{ "shll $5, %eax", "C1 E0 05", "no REX" },
 	{ "shrl %cl, %r9d", "41 D3 E9", "REX.B; ModRM 11 101 001" },
 	{ "shlw $2, %ax", "66 C1 E0 02", "operand size prefix" },
-	{ "sarb $1, %al", "C0 F8 01", "SAR r/m8,imm8 = C0 /7 ib" },
+	{ "sarb $1, %al", "D0 F8", "SAR r/m8,1 = D0 /7" },
 	{ "shlb %cl, (%rax)", "D2 20", "SHL r/m8,CL = D2 /4: ModRM 00 100 000" },
 	{ "imulq %rbx, %rax", "48 0F AF C3", "IMUL r64,r/m64 = REX.W 0F AF /r; reg=rax rm=rbx" },
 	{ "imulq (%rcx), %r8", "4C 0F AF 01", "REX.W+R; reg=r8(000) rm=(rcx): ModRM 00 000 001" },
@@ -565,11 +563,11 @@ static const struct x64_vector atomic_vectors[] = {
 	{ "lock xaddl %eax, (%rdi)", "F0 0F C1 07", "LOCK = F0; XADD r/m32,r32 = 0F C1 /r; reg=eax rm=(rdi): ModRM 00 000 111" },
 	{ "lock xaddq %rcx, (%rdi)", "F0 48 0F C1 0F", "F0 first, then REX.W; ModRM 00 001 111" },
 	{ "lock xaddb %al, (%rdi)", "F0 0F C0 07", "XADD r/m8,r8 = 0F C0 /r" },
-	{ "lock xaddw %ax, (%rdi)", "F0 66 0F C1 07", "operand-size prefix after LOCK" },
+	{ "lock xaddw %ax, (%rdi)", "66 F0 0F C1 07", "the operand-size prefix before LOCK" },
 	{ "lock cmpxchgl %ecx, (%rdi)", "F0 0F B1 0F", "CMPXCHG r/m32,r32 = 0F B1 /r" },
 	{ "lock cmpxchgq %rcx, (%rdi)", "F0 48 0F B1 0F", "REX.W 0F B1 /r" },
 	{ "lock cmpxchgb %cl, (%rdi)", "F0 0F B0 0F", "CMPXCHG r/m8,r8 = 0F B0 /r" },
-	{ "lock cmpxchgw %cx, (%rdi)", "F0 66 0F B1 0F", "66 after LOCK" },
+	{ "lock cmpxchgw %cx, (%rdi)", "66 F0 0F B1 0F", "66 before LOCK" },
 	{ "xchgl %eax, (%rdi)", "87 07", "XCHG r/m32,r32 = 87 /r (locked by the processor itself)" },
 	{ "xchgq %rax, (%rdi)", "48 87 07", "REX.W 87 /r" },
 	{ "xchgb %al, (%rdi)", "86 07", "XCHG r/m8,r8 = 86 /r" },
@@ -836,7 +834,7 @@ static const struct x64_vector system_vectors[] = {
 	{ "decq (%rax)", "48 FF 08", "ModRM 00 001 000" },
 	{ "decq 8(%rbp)", "48 FF 4D 08", "ModRM 01 001 101, disp8 08" },
 	{ "lock incl (%rdi)", "F0 FF 07", "LOCK is allowed on INC with a memory destination" },
-	{ "lock incw (%rdi)", "F0 66 FF 07", "LOCK, then 66" },
+	{ "lock incw (%rdi)", "66 F0 FF 07", "66, then LOCK" },
 	{ "lock decq (%rdi)", "F0 48 FF 0F", "F0 REX.W FF /1" },
 	{ "lock decb (%rdi)", "F0 FE 0F", "F0 FE /1" },
 	{ "cli\nsti\nhlt", "FA FB F4", "three one-byte instructions in a row" },
@@ -1301,6 +1299,7 @@ static const struct x64_vector bare_vectors[] = {
 	{ "xchg %dx, %ax", "66 92", "66, 90+rw, the accumulator last" },
 	{ "xchg %r9, %rax", "49 91", "REX.W and REX.B, 90+rd" },
 	{ "xchg %eax, %eax", "87 C0", "87 /r: 90 would leave the upper half of rax" },
+	{ "xchgl %eax, %eax", "87 C0", "87 /r with the size letter too: it clears the upper half of rax, 90 does not" },
 	{ "xchg %rax, %rax", "90", "90" },
 	{ "xchg %cl, %dl", "86 CA", "86 /r: reg = cl" },
 	{ "xchg (%rax), %ecx", "87 08", "87 /r" },
@@ -1350,7 +1349,7 @@ static const struct x64_vector address_vectors[] = {
 };
 
 /*
- * LOCK on the instructions that are not in the compiler's atomics: it stands after the other prefixes.
+ * LOCK on further instructions: it stands after the other legacy prefixes and before REX.
  *
  * Values referenced: [SDM2] Vol.2 LOCK page, and 2.1.1 Instruction Prefixes, by which the order is free.
  */
@@ -1366,8 +1365,8 @@ static const struct x64_vector lock_vectors[] = {
 	{ "lock cmpxchg8b (%rax)", "F0 0F C7 08", "F0, 0F C7 /1" },
 	{ "lock cmpxchg16b %gs:(%rsi)", "65 F0 48 0F C7 0E", "65 F0" },
 	{ "lock xchgl (%rax), %ecx", "F0 87 08", "F0, 87 /r" },
-	{ "lock xchgw (%rax), %cx", "66 F0 87 08", "66 F0: the memory first is not what the compiler writes" },
-	{ "lock xchgw %cx, (%rax)", "F0 66 87 08", "F0 66: the memory last is" },
+	{ "lock xchgw (%rax), %cx", "66 F0 87 08", "66 F0 with the memory first" },
+	{ "lock xchgw %cx, (%rax)", "66 F0 87 08", "66 F0 with the memory last" },
 	{ "lock cmpxchg %rcx, (%rdx)", "F0 48 0F B1 0A", "the size from the register" },
 	{ "lock add %ax, (%rdx)", "66 F0 01 02", "66 F0" },
 	{ "lock incl %cs:(%rax)", "2E F0 FF 00", "2E F0" },
@@ -1493,7 +1492,7 @@ static const struct x64_vector prefix_vectors[] = {
 	{ "repz bsfw %ax, %cx", "F3 66 0F BC C8", "F3 66 0F BC /r: the repeat prefix first" },
 	{ "data16 nop", "66 90", "66 90" },
 	{ "data16 pushq $1", "66 6A 01", "66 6A ib: an immediate of a byte keeps its size" },
-	{ "data16 addq $1000, %rax", "66 48 81 C0 E8 03 00 00", "66 means nothing beside REX.W: 81 /0 id" },
+	{ "data16 addq $1000, %rax", "66 48 05 E8 03 00 00", "66 means nothing beside REX.W: ADD RAX,imm32 = REX.W 05 id" },
 	{ "data16 rex64 addl $1000, %ecx", "66 48 81 C1 E8 03 00 00", "the same with the W bit of rex64" },
 	{ "cs data16 lock addq $0x12345678, 0x12345678(%r8,%r9,4)", "2E 66 F0 4B 81 84 88 78 56 34 12 78 56 34 12", "15 bytes, the most there are" },
 	{ "rex64 addw $1, %cx", "66 48 83 C1 01", "an immediate of a byte keeps its size" },
@@ -1575,12 +1574,12 @@ static const struct x64_reloc_vector reloc_vectors[] = {
 	{ "movq $foo+4, %rax", "48 C7 C0 00 00 00 00", 1, { { 11, 3, +4, "foo" }, { 0, 0, 0, NULL } }, "addend 4" },
 	{ "movl $foo, %eax", "B8 00 00 00 00", 1, { { 10, 1, +0, "foo" }, { 0, 0, 0, NULL } }, "MOV r32,imm32 is zero extended: R_X86_64_32 (10)" },
 	{ "movl $foo, (%rax)", "C7 00 00 00 00 00", 1, { { 10, 2, +0, "foo" }, { 0, 0, 0, NULL } }, "C7 /0 id: the operand is 32 bits wide, so the immediate is not sign-extended: R_X86_64_32 (10)" },
-	{ "addl $foo, %eax", "81 C0 00 00 00 00", 1, { { 10, 2, +0, "foo" }, { 0, 0, 0, NULL } }, "81 /0 id on a 32-bit operand: R_X86_64_32 (10)" },
+	{ "addl $foo, %eax", "05 00 00 00 00", 1, { { 10, 1, +0, "foo" }, { 0, 0, 0, NULL } }, "05 id on a 32-bit operand: R_X86_64_32 (10)" },
 	{ "cmpl $foo+4, 8(%rbx)", "81 7B 08 00 00 00 00", 1, { { 10, 3, +4, "foo" }, { 0, 0, 0, NULL } }, "81 /7 id, disp8 before the immediate: R_X86_64_32 (10), addend 4" },
-	{ "addq $foo, %rax", "48 81 C0 00 00 00 00", 1, { { 11, 3, +0, "foo" }, { 0, 0, 0, NULL } }, "the 64-bit form sign-extends: R_X86_64_32S (11)" },
+	{ "addq $foo, %rax", "48 05 00 00 00 00", 1, { { 11, 2, +0, "foo" }, { 0, 0, 0, NULL } }, "the 64-bit form sign-extends: R_X86_64_32S (11)" },
 	{ "movabsq $foo+8, %rax", "48 B8 00 00 00 00 00 00 00 00", 1, { { 1, 2, +8, "foo" }, { 0, 0, 0, NULL } }, "R_X86_64_64 (1)" },
 	{ "movabs $foo, %rcx", "48 B9 00 00 00 00 00 00 00 00", 1, { { 1, 2, +0, "foo" }, { 0, 0, 0, NULL } }, "movabs without the suffix is movabsq: REX.W B8+r, R_X86_64_64 (1)" },
-	{ "addq $foo, %rax", "48 81 C0 00 00 00 00", 1, { { 11, 3, +0, "foo" }, { 0, 0, 0, NULL } }, "81 /0 id with a symbol" },
+	{ "addq $foo, %rax", "48 05 00 00 00 00", 1, { { 11, 2, +0, "foo" }, { 0, 0, 0, NULL } }, "05 id with a symbol" },
 	{ "pushq $foo", "68 00 00 00 00", 1, { { 11, 1, +0, "foo" }, { 0, 0, 0, NULL } }, "PUSH imm32 sign-extends to 64 bits: R_X86_64_32S (11)" },
 	{ "movl foo, %eax", "8B 04 25 00 00 00 00", 1, { { 11, 3, +0, "foo" }, { 0, 0, 0, NULL } }, "absolute: mod 00 rm 100, SIB 00 100 101, disp32: R_X86_64_32S" },
 	{ "movl foo+4(,%rax,4), %ebx", "8B 1C 85 00 00 00 00", 1, { { 11, 3, +4, "foo" }, { 0, 0, 0, NULL } }, "no base: mod 00 rm 100, SIB 10 000 101" },
@@ -1604,7 +1603,7 @@ static const struct x64_reloc_vector tls_vectors[] = {
 	{ "leaq foo@tlsgd(%rip), %rdi", "48 8D 3D 00 00 00 00", 1, { { 19, 3, -4, "foo" }, { 0, 0, 0, NULL } }, "TLSGD (19)" },
 	{ "leaq foo@tlsld(%rip), %rdi", "48 8D 3D 00 00 00 00", 1, { { 20, 3, -4, "foo" }, { 0, 0, 0, NULL } }, "TLSLD (20)" },
 	{ "movl $foo@tpoff, %eax", "C7 C0 00 00 00 00", 1, { { 23, 2, +0, "foo" }, { 0, 0, 0, NULL } }, "an immediate of an offset: TPOFF32 (23)" },
-	{ "addq $foo@tpoff, %rax", "48 81 C0 00 00 00 00", 1, { { 23, 3, +0, "foo" }, { 0, 0, 0, NULL } }, "TPOFF32" },
+	{ "addq $foo@tpoff, %rax", "48 05 00 00 00 00", 1, { { 23, 2, +0, "foo" }, { 0, 0, 0, NULL } }, "TPOFF32" },
 	{ "movq %fs:foo@dtpoff, %rax", "64 48 8B 04 25 00 00 00 00", 1, { { 21, 5, +0, "foo" }, { 0, 0, 0, NULL } }, "DTPOFF32 (21)" },
 	{ ".long foo@dtpoff", "00 00 00 00", 1, { { 21, 0, +0, "foo" }, { 0, 0, 0, NULL } }, "data: DTPOFF32" },
 	{ ".quad foo@dtpoff", "00 00 00 00 00 00 00 00", 1, { { 17, 0, +0, "foo" }, { 0, 0, 0, NULL } }, "data: DTPOFF64 (17)" },
@@ -1616,7 +1615,7 @@ static const struct x64_reloc_vector tls_vectors[] = {
  */
 static const struct x64_reloc_vector program_vectors[] = {
 	{ "1:\npause\njmp 1b", "F3 90 E9 F9 FF FF FF", 0, { { 0, 0, 0, NULL }, { 0, 0, 0, NULL } }, "_start's loop: PAUSE 2 bytes, then JMP rel32 at offset 2 back to offset 0: 0 - (2+5) = -7 = F9 FF FF FF" },
-	{ "popq %rdx\nmovq $169, %rax\nsyscall\npushq %rdx\ncmpq $-4095, %rax\njae 1f\nret\n1: movq %rax, %rdi\njmp __vfork_error", "5A 48 C7 C0 A9 00 00 00 0F 05 52 48 81 F8 01 F0 FF FF 0F 83 01 00 00 00 C3 48 89 C7 E9 00 00 00 00", 1, { { 4, 29, -4, "__vfork_error" }, { 0, 0, 0, NULL } }, "vfork: JAE at 18 is 6 bytes, RET at 24, the label at 25: rel32 = 25 - 24 = 1; JMP's PLT32 at 25+3+1" },
+	{ "popq %rdx\nmovq $169, %rax\nsyscall\npushq %rdx\ncmpq $-4095, %rax\njae 1f\nret\n1: movq %rax, %rdi\njmp __vfork_error", "5A 48 C7 C0 A9 00 00 00 0F 05 52 48 3D 01 F0 FF FF 0F 83 01 00 00 00 C3 48 89 C7 E9 00 00 00 00", 1, { { 4, 28, -4, "__vfork_error" }, { 0, 0, 0, NULL } }, "vfork: JAE at 17 is 6 bytes, RET at 23, the label at 24: rel32 = 24 - 23 = 1; JMP's PLT32 at 24+3+1" },
 	{ "jmp 1f\nnop\n1: nop", "E9 01 00 00 00 90 90", 0, { { 0, 0, 0, NULL }, { 0, 0, 0, NULL } }, "forward: the label at 6 is after JMP (5 bytes) and a NOP: rel32 = 6 - 5 = 1" },
 	{ "call 1f\n1: ret", "E8 00 00 00 00 C3", 0, { { 0, 0, 0, NULL }, { 0, 0, 0, NULL } }, "CALL to the next instruction: rel32 0" },
 	{ "foo: nop\nmovq foo@GOTPCREL(%rip), %rax", "90 48 8B 05 00 00 00 00", 1, { { 42, 4, -4, NULL }, { 0, 0, 0, NULL } }, "a local symbol still needs the GOT entry: the relocation stays (against the section symbol, addend S+k-4 with S=0)" },
