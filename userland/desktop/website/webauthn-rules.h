@@ -8,19 +8,19 @@
 /*
  * The rules of which relying party's ID and appid a page of a host may use
  * (webauthn-rules.c).  They need the C library and the Public Suffix List
- * (net/psl.h) alone, so that the web engine and the system's security key
+ * (psl.h) alone, so that the web engine and the system's security key
  * dialog check with the same code.  Hosts and IDs are ASCII, in lower case,
  * as the URL parser gives a host.  Each is a function of its arguments: no
  * state is kept and no memory is taken.
  */
 
-#ifndef KEILAND_WEBAUTHN_RULES_H
-#define KEILAND_WEBAUTHN_RULES_H
+#ifndef KEILAND_WEBSITE_WEBAUTHN_RULES_H
+#define KEILAND_WEBSITE_WEBAUTHN_RULES_H
 
 /*
  * Tells whether a relying party's ID may be used by a page of the host: the
  * host is a domain (not an IP address), and the ID is the host or a
- * registrable domain suffix of it (net/psl.h).  Both are ASCII; the ID
+ * registrable domain suffix of it (psl.h).  Both are ASCII; the ID
  * must be in lower case.  Returns 1 or 0.
  */
 int webauthn_rp_id_valid(const char *rp_id, const char *host);

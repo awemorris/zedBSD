@@ -9,12 +9,12 @@
  * The checks of a security key request before its dialog shows
  * (key-rules.h).  The origin's form is read here; whether its host may use
  * the relying party's ID and the appid is decided by the rules the web
- * engine uses too (webauthn-rules.c), over the Public Suffix List.  The
- * texts come from a client and are not trusted.
+ * engine uses too (website/webauthn-rules.c), over the Public Suffix
+ * List.  The texts come from a client and are not trusted.
  */
 
 #include "userland/desktop/wayland/key-rules.h"
-#include "userland/desktop/libbrowser/bind/webauthn-rules.h"
+#include "userland/desktop/website/webauthn-rules.h"
 
 #include <errno.h>
 #include <string.h>

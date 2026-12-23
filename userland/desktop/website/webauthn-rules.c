@@ -7,12 +7,12 @@
 
 /*
  * The rules of which relying party's ID and appid a page of a host may use
- * (bind/webauthn-rules.h).  The web engine and the system's security key
+ * (webauthn-rules.h).  The web engine and the system's security key
  * dialog both build this file, so it depends on nothing of the engine's.
  */
 
-#include "bind/webauthn-rules.h"
-#include "net/psl.h"
+#include "webauthn-rules.h"
+#include "psl.h"
 
 #include <string.h>
 

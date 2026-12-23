@@ -8,9 +8,9 @@
 /*
  * The checks of a security key request that come before its dialog shows
  * (key-rules.c): the origin's form, and whether the relying party's ID and
- * the appid are ones its host may use (libbrowser's webauthn-rules.h, the
- * web engine's own rules).  A request that does not pass ends as invalid,
- * with nothing shown.
+ * the appid are ones its host may use (website/webauthn-rules.h, which
+ * the web engine checks with too).  A request that does not pass ends as
+ * invalid, with nothing shown.
  */
 
 #ifndef KWL_KEY_RULES_H

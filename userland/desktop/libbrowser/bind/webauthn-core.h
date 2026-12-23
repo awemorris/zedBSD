@@ -11,14 +11,14 @@
  * permission, the authenticator data of a U2F answer, the attestation
  * object, and the records that carry a request and an answer between the
  * prelude and the natives (the checks of a relying party's ID and of an
- * appid are in webauthn-rules.h, included here).  Each is a function of its
- * arguments, tested with fixed vectors.
+ * appid are in website/webauthn-rules.h, included here).  Each is a
+ * function of its arguments, tested with fixed vectors.
  */
 
 #ifndef KEILAND_BROWSER_BIND_WEBAUTHN_CORE_H
 #define KEILAND_BROWSER_BIND_WEBAUTHN_CORE_H
 
-#include "bind/webauthn-rules.h"
+#include "userland/desktop/website/webauthn-rules.h"
 
 #include <stddef.h>
 #include <stdint.h>
