@@ -1318,9 +1318,9 @@ void bind_window_leave_script(struct bind_window *window, struct bind_script_sco
 int bind_media_notify(struct bind_window *window, struct dom_element *element, int what, const char *text, int *answer);
 /*
  * Appends the bytes of the Blob an object URL (blob:...) names to *out: the
- * window's own table is asked first, then those of the in-process frames
- * below its document (parents before children).  Returns 0; ENOENT when the URL names no Blob (revoked, never made, or a
- * MediaSource); ENOMEM; or EIO when the script side threw.  Runs script:
+ * window's own table is asked first, then those of the in-process frames of
+ * the window's origin below its document (parents before children).  Returns 0; ENOENT when the URL names no Blob (revoked,
+ * never made, a MediaSource's or another origin's); ENOMEM; or EIO when the script side threw.  Runs script:
  * call it from the page's thread only.
  */
 int bind_object_url_bytes(struct bind_window *window, const char *url, struct wb_buffer *out);
