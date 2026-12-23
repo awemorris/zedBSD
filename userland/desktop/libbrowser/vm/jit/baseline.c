@@ -1033,6 +1033,11 @@ jit_bl_flush_slows(
 	/* Each cold path in the order its template asked for it. */
 	for (index = 0; index < bl->slow_count; index++) {
 		slow = bl->slows[index];
+
+		/* One kind of cold path is written here; any other fails the unit. */
+		if (slow.kind != VM_JIT_BL_SLOW_STEP)
+			vm_masm_fail(&bl->masm, EINVAL);
+
 		if ((uint64_t)bl->masm.size - slow.at > bl->island_reach)
 			vm_masm_fail(&bl->masm, E2BIG);
 		vm_masm_bind(&bl->masm, slow.label);

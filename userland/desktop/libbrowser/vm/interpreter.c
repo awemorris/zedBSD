@@ -1140,8 +1140,10 @@ interpreter_run(
  *
  * A frame whose code unit the just-in-time compilers hold a state of is
  * offered to its machine code first (vm_jit_run), each time the locals are
- * read: after a call, a return, an exception's handler and every step.  An
- * instruction that code does not finish comes back as INTERPRETER_STEP and
+ * read: after a call, a return, an exception's handler and every step.  The
+ * code runs what it has templates for and has vm_jit_helper_step run most of
+ * the rest; an instruction it leaves (one that changes the frame or ends the
+ * run, and one the helper will not run) comes back as INTERPRETER_STEP and
  * runs by the same call of interpreter_step as the loop's own.  That call is
  * the only one, so the compiler can keep the step inside the loop.  The
  * dispatcher reports into a variable of its own (jit_status): its address
@@ -1960,6 +1962,7 @@ interpreter_quick(
 	int plain;
 	int status;
 
+	/* The realm of the run. */
 	realm = run->realm;
 
 	/* The instruction. */
@@ -2588,7 +2591,11 @@ vm_jit_step_leaves(
 	return 0;
 }
 
-/* Runs one JavaScript instruction on boxed values; the pc is moved by the caller. */
+/*
+ * Runs one JavaScript instruction on boxed values; run->pc is not moved.  The
+ * step moves it after; vm_jit_helper_step leaves it, and the machine code
+ * goes on at the next instruction by itself.
+ */
 static int
 interpreter_step_js(
 	struct interpreter *run,
@@ -5195,6 +5202,8 @@ vm_jit_helper_step(
 	default:
 		break;
 	}
+
+	/* An instruction run above has its status; one left for the step goes on below. */
 	if (status != INTERPRETER_SLOW)
 		return status;
 
