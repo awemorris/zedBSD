@@ -1,0 +1,188 @@
+<!DOCTYPE html>
+<!-- zedBSD -->
+<!-- Copyright (C) 2026 Awe Morris -->
+<!-- SPDX-License-Identifier: Zlib -->
+<!--
+  The geometry types (DOMRectReadOnly, DOMRect, DOMPoint, DOMQuad), the Window's BarProps and
+  external, the other names of interfaces, the CustomElementRegistry, DOMError and QuotaExceededError, and
+  the interfaces that have no objects.  The expected values are those of WebIDL, the Geometry Interfaces,
+  and HTML, worked out by hand.  Prints SURFACE PASS name / SURFACE FAIL name why, and
+  SURFACE DONE at the end.
+-->
+<html><body>
+<div id="box" style="width: 40px; height: 20px"></div>
+<script>
+var failed = 0, passed = 0;
+function check(name, run) {
+  var why = '';
+  try { var r = run(); if (r !== true) why = String(r); } catch (e) { why = 'threw ' + e; }
+  if (why === '') { passed++; console.log('SURFACE PASS ' + name); }
+  else { failed++; console.log('SURFACE FAIL ' + name + ' ' + why); }
+}
+function throwsA(run, type, name) {
+  try { run(); } catch (e) {
+    if (type && !(e instanceof type)) return 'threw ' + e;
+    if (name && e.name !== name) return 'threw ' + e.name;
+    return true;
+  }
+  return 'did not throw';
+}
+function same(a, b) { return JSON.stringify(a) === JSON.stringify(b) ? true : JSON.stringify(a) + ' is not ' + JSON.stringify(b); }
+function near(a, b) { return a.length === b.length && a.every(function (v, i) { return Math.abs(v - b[i]) < 1e-9; }) ? true : a + ' is not ' + b; }
+function values(m) { return [m.a, m.b, m.c, m.d, m.e, m.f]; }
+function own(o) { return Object.getOwnPropertyNames(o); }
+var getOwn = Object.getOwnPropertyDescriptor, parentOf = Object.getPrototypeOf;
+
+check('crypto', function () { return crypto instanceof Crypto; });
+check('option', function () { return Option.prototype === HTMLOptionElement.prototype; });
+
+check('rect-chain', function () {
+  return parentOf(DOMRect.prototype) === DOMRectReadOnly.prototype && parentOf(DOMRect) === DOMRectReadOnly &&
+    parentOf(DOMRectReadOnly.prototype) === Object.prototype && parentOf(DOMRectReadOnly) === Function.prototype;
+});
+check('rect-readonly-members', function () {
+  return same(own(DOMRectReadOnly.prototype), ['x', 'y', 'width', 'height', 'top', 'right', 'bottom', 'left', 'toJSON', 'constructor']);
+});
+check('rect-own-members', function () { return same(own(DOMRect.prototype).sort(), ['constructor', 'height', 'width', 'x', 'y']); });
+check('rect-descriptor', function () {
+  var d = getOwn(window, 'DOMRectReadOnly'), x = getOwn(DOMRectReadOnly.prototype, 'x');
+  return d.writable && !d.enumerable && d.configurable && x.enumerable && x.configurable && x.set === undefined && x.get.name === 'get x';
+});
+check('rect-values', function () {
+  var r = new DOMRectReadOnly(10, 20, -5, -6);
+  return same([r.x, r.y, r.width, r.height, r.top, r.right, r.bottom, r.left], [10, 20, -5, -6, 14, 10, 20, 5]);
+});
+check('rect-nan', function () {
+  var r = new DOMRectReadOnly(NaN, 0, 1, 1), d = new DOMRect(undefined, 1);
+  return isNaN(r.left) && isNaN(r.right) && r.top === 0 && d.x === 0 && d.y === 1 && d.width === 0;
+});
+check('rect-from-rect', function () {
+  var r = DOMRect.fromRect({ x: 1, y: 2, width: 3, height: 4 }), o = DOMRectReadOnly.fromRect();
+  return r instanceof DOMRect && r instanceof DOMRectReadOnly && o instanceof DOMRectReadOnly && !(o instanceof DOMRect) &&
+    same([r.top, r.right, r.bottom, r.left, o.width], [2, 4, 6, 1, 0]);
+});
+check('rect-from-rect-type', function () { return throwsA(function () { DOMRect.fromRect(1); }, TypeError); });
+check('rect-brand', function () {
+  var o = new DOMRectReadOnly(), x = getOwn(DOMRect.prototype, 'x');
+  var a = throwsA(function () { x.get.call(o); }, TypeError), b = throwsA(function () { x.set.call(o, 1); }, TypeError);
+  var c = throwsA(function () { 'use strict'; o.x = 1; }, TypeError);
+  return a === true && b === true && o.x === 0 && getOwn(DOMRectReadOnly.prototype, 'x').get.call(new DOMRect(7)) === 7;
+});
+check('rect-set', function () { var r = new DOMRect(); r.x = 3; r.width = 2; return r.left === 3 && r.right === 5; });
+check('rect-to-json', function () {
+  return same(new DOMRect(1, 2, 3, 4).toJSON(), { x: 1, y: 2, width: 3, height: 4, top: 2, right: 4, bottom: 6, left: 1 });
+});
+check('rect-subclass', function () {
+  class R extends DOMRectReadOnly { } class S extends DOMRect { }
+  var r = new R(1), s = new S(2);
+  return r instanceof R && r.x === 1 && s instanceof S && s.x === 2;
+});
+check('rect-of-element', function () {
+  var r = document.getElementById('box').getBoundingClientRect();
+  return r instanceof DOMRect && r instanceof DOMRectReadOnly && r.width === 40 && r.bottom - r.top === 20;
+});
+check('rect-clone', function () {
+  var c = structuredClone(new DOMRectReadOnly(1, 2, 3, 4));
+  return c instanceof DOMRectReadOnly && !(c instanceof DOMRect) && c.bottom === 6;
+});
+
+check('point-from-point', function () {
+  var p = DOMPoint.fromPoint({ x: 1, y: 2 }), r = DOMPointReadOnly.fromPoint({ z: 3, w: 4 });
+  return getOwn(DOMPoint, 'fromPoint') !== undefined && p instanceof DOMPoint && same([p.x, p.y, p.z, p.w], [1, 2, 0, 1]) &&
+    r instanceof DOMPointReadOnly && !(r instanceof DOMPoint) && same([r.x, r.z, r.w], [0, 3, 4]) && isNaN(new DOMPoint(NaN).x);
+});
+
+check('quad', function () {
+  var q = DOMQuad.fromRect({ x: 1, y: 2, width: 3, height: 4 }), b = q.getBounds();
+  return q instanceof DOMQuad && q.p1 === q.p1 && q.p3 instanceof DOMPoint && same([q.p3.x, q.p3.y], [4, 6]) &&
+    same([b.x, b.y, b.width, b.height], [1, 2, 3, 4]) && b instanceof DOMRect && same(Object.keys(q.toJSON()), ['p1', 'p2', 'p3', 'p4']);
+});
+check('quad-from-quad', function () {
+  var q = DOMQuad.fromQuad({ p1: { x: -1 }, p3: { x: 5, y: 6 } }), b = q.getBounds();
+  return same([b.left, b.top, b.right, b.bottom], [-1, 0, 5, 6]) && new DOMQuad().p4.w === 1 &&
+    throwsA(function () { getOwn(DOMQuad.prototype, 'p1').get.call({}); }, TypeError);
+});
+
+check('aliases', function () {
+  var d = getOwn(window, 'webkitURL');
+  return webkitURL === URL && WebKitMutationObserver === MutationObserver &&
+    d.writable && !d.enumerable && d.configurable && new WebKitMutationObserver(function () { }) instanceof MutationObserver;
+});
+
+check('bar-props', function () {
+  var names = ['locationbar', 'menubar', 'personalbar', 'scrollbars', 'statusbar', 'toolbar'];
+  return names.every(function (n) {
+    var d = getOwn(window, n);
+    return window[n] instanceof BarProp && window[n] === window[n] && window[n].visible === true && d.enumerable && d.configurable &&
+      typeof d.get === 'function' && typeof d.set === 'function' && d.get.name === 'get ' + n &&
+      Object.prototype.toString.call(window[n]) === '[object BarProp]';
+  }) && locationbar !== menubar;
+});
+check('bar-prop-brand', function () {
+  var get = getOwn(BarProp.prototype, 'visible').get;
+  return throwsA(function () { get.call(external); }, TypeError) === true && throwsA(function () { new BarProp(); }, TypeError) === true;
+});
+check('external', function () {
+  return external instanceof External && external === window.external && external.AddSearchProvider() === undefined &&
+    external.IsSearchProviderInstalled() === undefined && throwsA(function () { External.prototype.AddSearchProvider.call(locationbar); }, TypeError) === true;
+});
+check('replaceable', function () { window.statusbar = 5; window.external = 'e'; return window.statusbar === 5 && window.external === 'e'; });
+check('frame-bar-prop', function () {
+  var frame = document.createElement('iframe');
+  document.body.appendChild(frame);
+  var w = frame.contentWindow;
+  return w.locationbar instanceof w.BarProp && !(w.locationbar instanceof BarProp) && w.DOMRect.prototype.__proto__ === w.DOMRectReadOnly.prototype;
+});
+
+check('interfaces-only', function () {
+  return [StorageManager, ScreenOrientation, NetworkInformation].every(function (C) {
+    return typeof C === 'function' && throwsA(function () { new C(); }, TypeError) === true;
+  }) && parentOf(ScreenOrientation.prototype) === EventTarget.prototype && parentOf(NetworkInformation) === EventTarget &&
+    navigator.storage === undefined;
+});
+
+check('registry', function () {
+  return customElements instanceof CustomElementRegistry && Object.prototype.toString.call(customElements) === '[object CustomElementRegistry]' &&
+    own(customElements).length === 0 && throwsA(function () { new CustomElementRegistry(); }, TypeError) === true;
+});
+check('registry-members', function () {
+  var p = CustomElementRegistry.prototype;
+  return ['define', 'get', 'getName', 'upgrade', 'whenDefined'].every(function (n) { return getOwn(p, n).enumerable && p[n].name === n; }) &&
+    p.define.length === 2 && p.get.length === 1 && throwsA(function () { p.get.call({}, 'a-b'); }, TypeError) === true;
+});
+check('registry-works', function () {
+  class X extends HTMLElement { }
+  customElements.define('x-one', X);
+  return document.createElement('x-one') instanceof X && customElements.get('x-one') === X && customElements.getName(X) === 'x-one';
+});
+check('registry-other-window', function () {
+  var w = document.querySelector('iframe').contentWindow;
+  return w.CustomElementRegistry.prototype.getName.call(customElements, HTMLElement) === null && w.customElements !== customElements;
+});
+
+check('dom-error', function () {
+  var e = new DOMError('a');
+  return e.name === 'a' && e.message === '' && new DOMError('a', 'b').message === 'b' && DOMError.length === 1 &&
+    throwsA(function () { new DOMError(); }, TypeError) === true;
+});
+check('quota-error', function () {
+  var e = new QuotaExceededError('full'), f = new QuotaExceededError('', { quota: 5, requested: 7 });
+  return e instanceof QuotaExceededError && e instanceof DOMException && e instanceof Error && e.name === 'QuotaExceededError' &&
+    e.message === 'full' && e.code === 22 && e.quota === null && e.requested === null && f.quota === 5 && f.requested === 7 &&
+    parentOf(QuotaExceededError) === DOMException && QuotaExceededError.length === 0;
+});
+check('quota-error-options', function () {
+  return throwsA(function () { new QuotaExceededError('', { quota: -1 }); }, RangeError) === true &&
+    throwsA(function () { new QuotaExceededError('', { quota: 5, requested: 4 }); }, RangeError) === true &&
+    throwsA(function () { new QuotaExceededError('', { quota: NaN }); }, TypeError) === true;
+});
+check('exception-subclass', function () {
+  class E extends DOMException { }
+  var e = new E('m', 'AbortError');
+  return e instanceof E && e instanceof DOMException && e.name === 'AbortError' && e.code === 20 && new DOMException().constructor === DOMException;
+});
+
+check('done', function () { return true; });
+console.log('SURFACE DONE ' + failed + ' failed ' + passed + ' passed');
+</script>
+</body></html>

@@ -313,6 +313,9 @@ exception_construct(
 	unsigned count,
 	vm_value *result)
 {
+	struct bind_window *window;
+	struct vm_object *prototype;
+	struct vm_object *made;
 	struct vm_string *message;
 	struct vm_string *name;
 	vm_value given;
@@ -342,10 +345,19 @@ exception_construct(
 			return status;
 	}
 
-	/* Succeeded: the exception. */
-	status = exception_create(bind_window_of(realm), name, message, result);
+	/* The prototype a class that extends DOMException gives. */
+	window = bind_window_of(realm);
+	status = vm_construct_prototype(realm, realm->new_target, window->prototypes[BIND_DOM_EXCEPTION], &prototype);
 	if (status != 0)
 		return status;
+
+	/* Succeeded: the exception, a new object whose prototype nothing has seen yet. */
+	status = exception_create(window, name, message, result);
+	if (status != 0)
+		return status;
+	made = (struct vm_object *)vm_value_as_cell(*result);
+	made->prototype = prototype;
+	vm_heap_barrier(realm->heap, &made->cell, prototype);
 	return 0;
 }
 

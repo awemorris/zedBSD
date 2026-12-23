@@ -313,6 +313,9 @@ struct bind_scroll_pending {
 	int kind;
 };
 
+/* How many BarProp attributes a Window has: locationbar, menubar, personalbar, scrollbars, statusbar and toolbar. */
+#define BIND_BAR_PROPS	6
+
 /*
  * The window of a page: the realm whose global object it is, the
  * document, the host, the prototypes of the interfaces, the window's own
@@ -501,6 +504,9 @@ struct bind_window {
 	struct vm_string *status_text;
 	/* window.styleMedia, made when it is first read (NULL until then). */
 	struct vm_object *style_media;
+	/* The BarProp objects of window.locationbar and the others, and window.external, each made at its first read. */
+	struct vm_object *bar_props[BIND_BAR_PROPS];
+	struct vm_object *external;
 	/* The event whose listener runs now, which window.event reads (NULL: none). */
 	struct vm_cell *current_event;
 	struct bind_request_pending *requests;
@@ -1394,6 +1400,16 @@ int bind_split_classes(struct vm_realm *realm, const struct vm_string *classes, 
 
 /* The geometry of elements and the window's scrolling (geometry.c). */
 int bind_geometry_install(struct bind_window *window);
+/* Makes DOMRect inherit from DOMRectReadOnly, which the table has made (geometry.c). */
+int bind_geometry_inherit(struct bind_window *window, struct vm_function *const *constructors);
+/* The members of DOMRectReadOnly the table gives it (geometry.c). */
+int bind_dom_rect_readonly_construct(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_dom_rect_readonly_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_dom_rect_to_json(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_dom_rect_readonly_from_rect(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+/* BarProp's visible and External's two operations (window-legacy.c). */
+int bind_window_bar_prop_visible(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_window_external_ignore(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_element_padding_origin(struct bind_window *window, struct dom_element *element, double *x, double *y);
 int bind_element_layer_origin(struct bind_window *window, struct dom_element *element, int *found, double *x, double *y);
 void bind_window_scroll(const struct bind_window *window, double *x, double *y);

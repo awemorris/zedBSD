@@ -56,11 +56,13 @@ LIBBROWSER = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file
 
 # The constructors that the prelude defines and that the table may name as a parent (R: global:) or as the
 # target of an alias.
-GLOBAL_PARENTS = ("Animation", "CSSRule", "Credential", "URL")
+GLOBAL_PARENTS = ("Animation", "CSSRule", "Credential", "MutationObserver", "URL")
 
-# The interfaces that a browser can make with new but whose objects this one never has: the engine sends no touch
-# events, so only the interfaces are given (a page that looks for them finds them), and new is refused.
-NEW_REFUSED = ("TouchEvent", "Touch")
+# The interfaces that a browser can make with new but that this one refuses new of.  TouchEvent and Touch: the engine
+# sends no touch events, so only the interfaces are given (a page that looks for them finds them).  CustomElementRegistry:
+# a registry of a scope of its own is not supported, and one a page could make would mislead a page that tests for it
+# (the prelude, which makes that interface, refuses new itself; a row of the table would have to as well).
+NEW_REFUSED = ("TouchEvent", "Touch", "CustomElementRegistry")
 
 # The interfaces of the binding an event of the table may be built on: the ones the generic constructor makes.
 EVENT_ROOTS = ("BIND_EVENT", "BIND_UI_EVENT")

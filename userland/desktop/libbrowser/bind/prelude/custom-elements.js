@@ -281,7 +281,22 @@
       for (i = 0; i < found.length; i++) upgrade(found[i]);
       if (waiting.has(name)) { waiting.get(name).resolve(ctor); waiting.delete(name); }
     }
-    var registry = {
+    // The registry is the window's one instance of CustomElementRegistry, which a page cannot make (a registry of a scope of its own
+    // is not supported).  An operation works on the registry it is called on, of this window or of another, and refuses another value.
+    class CustomElementRegistry {
+      constructor() { throw illegalConstructor('CustomElementRegistry', new.target); }
+    }
+    function operationsOf(value) {
+      var state = WEAK_MAP_GET(REGISTRY, value);
+      return state === undefined || !OBJECT_HAS_OWN(state, 'customElements') ? null : state.customElements;
+    }
+    function registryOf(value) {
+      var operations = operationsOf(value);
+      if (operations === null) throw new SAFE_TYPE_ERROR('Illegal invocation');
+      return operations;
+    }
+    var operations = {
+      __proto__: null,
       define: define,
       get: function (name) { var d = byName.get(String(name)); return d ? d.ctor : undefined; },
       getName: function (ctor) { var d = byCtor.get(ctor); return d ? d.name : null; },
@@ -301,7 +316,20 @@
       },
       upgrade: function (root) { if (root && root.nodeType) upgradeTree(root); }
     };
-    OBJECT_DEFINE_PROPERTY(registry, Symbol.toStringTag, { value: 'CustomElementRegistry', configurable: true });
+    def(CustomElementRegistry.prototype, 'define', { define(name, constructor) { registryOf(this).define(name, constructor); } }.define);
+    def(CustomElementRegistry.prototype, 'get', { get(name) { return registryOf(this).get(name); } }.get);
+    def(CustomElementRegistry.prototype, 'getName', { getName(constructor) { return registryOf(this).getName(constructor); } }.getName);
+    def(CustomElementRegistry.prototype, 'upgrade', { upgrade(root) { registryOf(this).upgrade(root); } }.upgrade);
+    def(CustomElementRegistry.prototype, 'whenDefined', { whenDefined(name) {
+      // An operation that gives a promise rejects it rather than throws.
+      var operations = operationsOf(this);
+      if (operations === null) return PROMISE_REJECT(new SAFE_TYPE_ERROR('Illegal invocation'));
+      return operations.whenDefined(name);
+    } }.whenDefined);
+    tag(CustomElementRegistry, 'CustomElementRegistry');
+    def(g, 'CustomElementRegistry', CustomElementRegistry);
+    var registry = OBJECT_CREATE(CustomElementRegistry.prototype);
+    WEAK_MAP_SET(REGISTRY, registry, { __proto__: null, customElements: operations });
     windowValue('customElements', registry);
     // createElement and createElementNS of this document build a defined custom element as they make it.  They stay operations of
     // Document.prototype, as the platform's are, and not members of the document itself.
