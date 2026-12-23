@@ -395,7 +395,7 @@ scroll_clamp(
 		return 0;
 
 	/*
-	 * A place past an end by no more than the script's measure of the range
+	 * A place past an end by less than the script's measure of the range
 	 * and the layout's differ by is the end: the element keeps it, or it and
 	 * the layout would write each other's end for ever, and the content moves
 	 * no further than the layout's.
@@ -470,7 +470,7 @@ scroll_within(
 	return at;
 }
 
-/* Tells whether a distance is past the end it is held at by more than the two measures of a range differ. */
+/* Tells whether a distance is past the end it is held at by as much as a pixel, more than the two measures of a range differ. */
 static int
 scroll_beyond(
 	layout_unit at,
@@ -490,8 +490,8 @@ scroll_beyond(
 	if (allowed < LAYOUT_UNIT)
 		allowed = LAYOUT_UNIT;
 
-	/* Succeeded: whether the distance is further past than that. */
-	return past > allowed;
+	/* Succeeded: whether the distance is that far past. */
+	return past >= allowed;
 }
 
 /* Tells whether a box is a box or inside it. */
