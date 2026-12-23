@@ -137,12 +137,13 @@ enum motion_field_kind {
 	MOTION_FIELD_TEXT_SHADOWS,
 	MOTION_FIELD_FILTERS,
 	MOTION_FIELD_COLUMN_COUNT,
-	MOTION_FIELD_CLIP
+	MOTION_FIELD_CLIP,
+	MOTION_FIELD_COLUMN_WIDTH
 };
 
 /*
  * A property of a style's own field a transition moves (a width, an offset or a color of the border or the outline, z-index, the
- * color of the text decoration, an SVG paint, color, opacity or the miter limit, the font's size or weight, orphans, widows, column-count,
+ * color of the text decoration, an SVG paint, color, opacity or the miter limit, the font's size or weight, orphans, widows, column-count, column-width,
  * the box shadows, the text shadows or the filter functions): its name, the
  * shorthands that name it too (separated by a space), what it is and, for the border, the side (for an SVG property, which one; 0 for orphans, 1 for widows).
  */
@@ -200,7 +201,8 @@ static const struct motion_field motion_fields[] = {
 	{ "text-shadow", "", MOTION_FIELD_TEXT_SHADOWS, 0 },
 	{ "filter", "", MOTION_FIELD_FILTERS, 0 },
 	{ "column-count", "columns", MOTION_FIELD_COLUMN_COUNT, 0 },
-	{ "clip", "", MOTION_FIELD_CLIP, 0 }
+	{ "clip", "", MOTION_FIELD_CLIP, 0 },
+	{ "column-width", "columns", MOTION_FIELD_COLUMN_WIDTH, 0 }
 };
 
 /* The bit of an outline color in a style's current_colors (the borders' are their sides). */
@@ -224,7 +226,7 @@ motion_field_color(
 	    kind == MOTION_FIELD_COLOR || kind == MOTION_FIELD_BACKGROUND_COLOR || kind == MOTION_FIELD_PAINT || kind == MOTION_FIELD_SVG_COLOR;
 }
 
-/* Whether a channel of a field is of pixels, which a new zoom scales (a width or an offset of the border or the outline, the font size). */
+/* Whether a channel of a field is of pixels, which a new zoom scales (a width or an offset of the border or the outline, the font size, column-width). */
 static int
 motion_field_pixels(
 	int channel)
@@ -235,7 +237,7 @@ motion_field_pixels(
 		return 0;
 	kind = motion_fields[channel - MOTION_FIELD_FIRST].kind;
 	return kind == MOTION_FIELD_BORDER_WIDTH || kind == MOTION_FIELD_OUTLINE_WIDTH || kind == MOTION_FIELD_OUTLINE_OFFSET ||
-	    kind == MOTION_FIELD_FONT_SIZE;
+	    kind == MOTION_FIELD_FONT_SIZE || kind == MOTION_FIELD_COLUMN_WIDTH;
 }
 
 /* The kind of a channel of a field (-1 for a channel that is not one). */
@@ -872,6 +874,11 @@ motion_get(
 				if (style->clip_rect)
 					memcpy(value->edges, style->clip_edges, sizeof(value->edges));
 				break;
+			case MOTION_FIELD_COLUMN_WIDTH:
+				/* auto (0) does not move (a keyword). */
+				value->number = style->multicol_width;
+				value->keyword = style->multicol_width <= 0.0f;
+				break;
 			default:
 				value->color = style->outline_color;
 				value->current = (int)((style->current_colors >> MOTION_OUTLINE_CURRENT) & 1U);
@@ -1154,6 +1161,9 @@ motion_put(
 				style->clip_rect = !value->keyword;
 				if (!value->keyword)
 					memcpy(style->clip_edges, value->edges, sizeof(style->clip_edges));
+				break;
+			case MOTION_FIELD_COLUMN_WIDTH:
+				style->multicol_width = value->keyword ? 0.0f : value->number;
 				break;
 			default:
 				style->outline_color = value->color;

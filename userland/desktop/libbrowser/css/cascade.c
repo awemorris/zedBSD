@@ -16913,7 +16913,8 @@ static const struct {
 	{ CSS_PROP_FILTER, "filter" },
 	{ CSS_PROP_COLUMN_COUNT, "column-count" },
 	{ CSS_PROP_SHAPE_MARGIN, "shape-margin" },
-	{ CSS_PROP_CLIP, "clip" }
+	{ CSS_PROP_CLIP, "clip" },
+	{ CSS_PROP_COLUMN_WIDTH, "column-width" }
 };
 
 /*
@@ -17607,6 +17608,11 @@ cascade_animation_compose(
 		if (under->multicol_count != 0 && value->multicol_count != 0)
 			value->multicol_count = cascade_column_count_round((double)value->multicol_count + (double)under->multicol_count);
 		return;
+	case CSS_PROP_COLUMN_WIDTH:
+		/* auto (0) is not added to. */
+		if (under->multicol_width > 0.0f && value->multicol_width > 0.0f)
+			value->multicol_width += under->multicol_width;
+		return;
 	case CSS_PROP_BACKGROUND_COLOR:
 		value->background_color = cascade_color_add(cascade_color_resolved(under->background_color, under),
 		    cascade_color_resolved(value->background_color, value));
@@ -17891,6 +17897,12 @@ cascade_animation_mix(
 			return 0;
 		style->multicol_count = cascade_column_count_round((double)from->multicol_count +
 		    ((double)to->multicol_count - (double)from->multicol_count) * share);
+		return 1;
+	case CSS_PROP_COLUMN_WIDTH:
+		/* Pixels, never negative; auto (0) does not mix. */
+		if (from->multicol_width <= 0.0f || to->multicol_width <= 0.0f)
+			return 0;
+		style->multicol_width = fmaxf(0.0f, from->multicol_width + (to->multicol_width - from->multicol_width) * share);
 		return 1;
 	case CSS_PROP_STOP_COLOR:
 		style->stop_color = cascade_color_mix_current(from->stop_color, to->stop_color, share, style);
