@@ -236,21 +236,23 @@ gawk_gensub(
 	position = 0;
 	count = 0;
 	while (position <= target.length) {
-		/* The next match and its groups. */
-		flags = 0;
+		/* The next match and its groups; the regex sees the character before position. */
+		flags = REG_STARTEND;
 		if (position > 0)
-			flags = REG_NOTBOL;
-		result = regexec(regex, target.text + position, MATCH_GROUPS, matches, flags);
+			flags |= REG_NOTBOL;
+		matches[0].rm_so = (regoff_t)position;
+		matches[0].rm_eo = (regoff_t)target.length;
+		result = regexec(regex, target.text, MATCH_GROUPS, matches, flags);
 		if (result != 0)
 			break;
-		match_start = position + (size_t)matches[0].rm_so;
-		match_end = position + (size_t)matches[0].rm_eo;
+		match_start = (size_t)matches[0].rm_so;
+		match_end = (size_t)matches[0].rm_eo;
 		count++;
 
 		/* The text before it, then the replacement or the match. */
 		buffer_append(&buffer, target.text + position, match_start - position);
 		if (global || count == (size_t)which)
-			add_gensub_replacement(&buffer, &replacement, target.text + position, matches);
+			add_gensub_replacement(&buffer, &replacement, target.text, matches);
 		else
 			buffer_append(&buffer, target.text + match_start, match_end - match_start);
 
