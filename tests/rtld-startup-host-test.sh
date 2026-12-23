@@ -131,7 +131,8 @@ result() {
 }
 
 # opener NAME: a constructor that hands the library's name to hook(), which opens
-# it and closes it again.  It runs before the constructor that writes the letter.
+# it and closes it again, or with an empty name writes the foo of the global
+# scope.  It runs before the constructor that writes the letter.
 opener() {
 	printf '\t.text\ncall_hook:\tsubq $8, %%rsp\n\tleaq hook_name(%%rip), %%rdi\n\tcall hook@PLT\n\taddq $8, %%rsp\n\tret\n\t.section .init_array,"aw",@init_array\n\t.quad call_hook\n\t.section .rodata\nhook_name:\t.asciz "%s"\n' "$1"
 }
@@ -248,6 +249,8 @@ thread_value 60 | library h
 { value 5; opener libf.so; } | library f
 { value 5; opener libd.so; } | library o
 { :; } | library d "$D/libo.so"
+# 6 looks foo up in the global scope while its constructor runs.
+{ value 80; opener ""; } | library 6
 
 # For the scopes: e reads foo through a weak reference and has none; j's foo has
 # no version and j needs v; l has a foo of the version V1.
@@ -360,6 +363,12 @@ run "looked up after a close" empty - "open open closed 61" surtqQTRUS "o$D/libr
 # object it runs in stays mapped until the program closes it.
 run "a constructor that opens and closes its own library" empty - "+open 5 closed " fF "o$D/libf.so" f0 c0 list
 run "a constructor that opens and closes a library that needs it" empty - "+open 5 closed " dDoO "o$D/libo.so" f0 c0 list
+
+# RTLD_GLOBAL puts an object in the global scope before its constructor runs.
+# The host's glibc does so only after the constructor, so it is not compared.
+got=$(TEST_LIBRARY_PATH=$D timeout 60 "$WORK/startup" "$WORK/interpreter.so" "$WORK/empty" "O$D/lib6.so" 2>&1 3>/dev/null)
+result "a constructor of a global library finds its own name there" "80open" "$got"
+run "a constructor of a local library does not" empty - "noneopen" 66 "o$D/lib6.so"
 
 # The first object opened takes the place of one that was closed, before an older
 # object; its dependencies come after both.  The host's loader has no such places.

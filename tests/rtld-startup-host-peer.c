@@ -59,7 +59,8 @@ main(
 }
 
 /*
- * Opens a library and closes it again; a constructor of a library calls this.
+ * Opens a library and closes it again, or with an empty name writes the foo of
+ * the global scope; a constructor of a library calls this.
  */
 void
 hook(
@@ -67,6 +68,12 @@ hook(
 {
 	void *handle;
 	int closed;
+
+	/* The global scope as the constructor sees it. */
+	if (name[0] == '\0') {
+		peer_foo(dlopen(NULL, RTLD_NOW));
+		return;
+	}
 
 	/* Opens the library the constructor names. */
 	handle = dlopen(name, RTLD_NOW);

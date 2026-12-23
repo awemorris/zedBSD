@@ -100,7 +100,7 @@ mutate M23 's/loaded:\n(.*?)global_scope_add_group\(object\);/loaded:\n$1(void)0
 # M24: RTLD_GLOBAL promotes the object and not what it needs.
 mutate M24 's/member != NULL; member = member->lookup_next\)\n\t\tglobal_scope_add\(member\);/member == object; member = member->lookup_next)\n\t\tglobal_scope_add(member);/'
 # M25: an object that is unloaded stays in the global scope.
-mutate M25 's/\tglobal_scope_remove\(object\);\n//'
+mutate M25 's/\tglobal_scope_remove\(object\);\n/\t(void)global_scope_remove;\n/'
 # M26: an object joins the global scope at its front.
 mutate M26 's/\tobject->global_next = NULL;\n\tif \(global_last != NULL\)\n.*?global_last = object;/\tobject->global_next = global_first;\n\tglobal_first = object;\n\tif (global_last == NULL)\n\t\tglobal_last = object;/s'
 # M27: the group of a dlopen() is not searched.
@@ -114,7 +114,7 @@ mutate M30 's/\tif \(object->versym != NULL\)\n\t\treturn NULL;\n//'
 # M31: dlvsym() never takes a definition without a version.
 mutate M31 's/return symbol_name->unversioned;(\n\}\n\n\/\*\n \* Looks a name up in one object, computing)/return NULL;$1/'
 # M32: RTLD_DEFAULT does not look at who calls.
-mutate M32 's/group = caller_group\(caller\);/group = NULL;/'
+mutate M32 's/return object->group;/return NULL;/'
 # M33: RTLD_DEFAULT searches the group of the caller before the global scope.
 mutate M33 's/\t\tresult = lookup_global_optional\(name, version, &found\);\n(\n\t\t\/\* Then the group.*?\n\t\t\}\n)/\t\tfound = 0;\n$1\t\tif (!found)\n\t\t\tresult = lookup_global_optional(name, version, &found);\n/s'
 # M34: a group keeps naming an object that was unloaded.

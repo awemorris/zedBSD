@@ -39,7 +39,8 @@
  *             ask() hands RTLD_DEFAULT to dlsym() from inside its library
  *
  * A constructor of some objects calls hook(), which opens a library by name and
- * closes it; "+" is written when both worked, "?" when one did not.
+ * closes it; "+" is written when both worked, "?" when one did not.  Given an
+ * empty name, hook() writes the foo of the global scope instead, as p does.
  *
  * The destructors run at the end, as at the end of a process.  An object's
  * letter is the character after "lib" in its file name.  The objects themselves
@@ -389,7 +390,15 @@ test_hook(
 	const char *name)
 {
 	void *handle;
+	void *program;
 	int closed;
+
+	/* The global scope as the constructor sees it. */
+	if (name[0] == '\0') {
+		program = __rtld_dlopen(NULL, RTLD_NOW);
+		test_foo(program);
+		return;
+	}
 
 	/* Opens the library the constructor names. */
 	handle = __rtld_dlopen(name, RTLD_NOW);
