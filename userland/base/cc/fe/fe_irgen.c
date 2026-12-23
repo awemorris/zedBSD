@@ -472,6 +472,8 @@ fe_irgen_function(
 	gen.func->calls_returns_twice = function->calls_returns_twice;
 	if (FE_FUNC_IS_MS(info))
 		gen.func->call_conv = IR_CC_MS_X64;
+	if (FE_FUNC_REGPARM(info) != 0 && variadic == 0)
+		gen.func->call_conv = (enum ir_call_conv)(IR_CC_REGPARM1 + FE_FUNC_REGPARM(info) - 1U);
 
 	/* The inlining attributes may sit on any declaration of the function; noinline wins over always_inline, and inline asks for a larger size. */
 	entity = symbol->entity;
@@ -3544,6 +3546,9 @@ gen_call(
 			call->fixed_count = info->param_count;
 		}
 	}
+
+	if (FE_FUNC_REGPARM(info) != 0 && call->variadic == 0)
+		call->call_conv = (enum ir_call_conv)(IR_CC_REGPARM1 + FE_FUNC_REGPARM(info) - 1U);
 
 	/* The result: a register, the address of a temporary for an aggregate, or nothing. */
 	return_ir = fe_type_ir(gen->ctx, return_type);

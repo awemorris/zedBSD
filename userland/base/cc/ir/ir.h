@@ -338,13 +338,22 @@ struct ir_call_arg {
  * the Microsoft x64 convention, which only a module for x86_64 may use: the
  * first four arguments in RCX, RDX, R8 and R9 (XMM0 to XMM3 for floating
  * point), a 32 byte shadow area above the return address, and RSI, RDI and
- * XMM6 to XMM15 kept by the callee.  The interpreter ignores the convention,
- * and a copy of a call or of a body keeps it.
+ * XMM6 to XMM15 kept by the callee.  IR_CC_REGPARM1 to IR_CC_REGPARM3 are the
+ * i386 regparm convention: the first one to three integer arguments travel
+ * in EAX, EDX and ECX; a module for i386 only, and never a variadic function
+ * or call.  The interpreter ignores the convention, and a copy of a call or
+ * of a body keeps it.
  */
 enum ir_call_conv {
 	IR_CC_DEFAULT = 0,
-	IR_CC_MS_X64 = 1
+	IR_CC_MS_X64 = 1,
+	IR_CC_REGPARM1 = 2,
+	IR_CC_REGPARM2 = 3,
+	IR_CC_REGPARM3 = 4
 };
+
+/* The number of argument registers an IR_CC_REGPARM convention names: 1 to 3, else 0. */
+#define IR_CC_REGPARM_COUNT(cc)	((cc) >= IR_CC_REGPARM1 && (cc) <= IR_CC_REGPARM3 ? (unsigned)((cc) - IR_CC_REGPARM1) + 1U : 0U)
 
 /*
  * The description of one call: callee, arguments and result (module arena).

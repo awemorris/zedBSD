@@ -2108,6 +2108,8 @@ func_compatible(
 	/* Functions of different calling conventions are not the same type. */
 	if (FE_FUNC_IS_MS(left_info) != FE_FUNC_IS_MS(right_info))
 		return 0;
+	if (FE_FUNC_REGPARM(left_info) != FE_FUNC_REGPARM(right_info))
+		return 0;
 
 	left_prototyped = 0;
 	right_prototyped = 0;
@@ -3061,6 +3063,12 @@ print_type(
 		zc_buf_puts(out, ")");
 		if (FE_FUNC_IS_MS(info))
 			zc_buf_puts(out, " __attribute__((ms_abi))");
+
+		if (FE_FUNC_REGPARM(info) != 0) {
+			zc_buf_puts(out, " __attribute__((regparm(");
+			zc_buf_putc(out, (char)('0' + (int)FE_FUNC_REGPARM(info)));
+			zc_buf_puts(out, ")))");
+		}
 
 		zc_buf_puts(out, " returning ");
 		print_type(type->base, out, bool_name);

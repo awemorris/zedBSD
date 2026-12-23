@@ -481,13 +481,21 @@ enum fe_type_kind {
  * FE_CC_NONE is no attribute: the convention of the target.  On x86_64 the
  * convention of a function is the Microsoft one when FE_CC_MS is named, and
  * the System V one otherwise (FE_CC_SYSV only records that it was written).
+ * FE_CC_REGPARM1 to FE_CC_REGPARM3 are the i386 regparm(n): the first n
+ * integer arguments travel in eax, edx and ecx.
  */
 #define FE_CC_NONE	0U
 #define FE_CC_MS	1U
 #define FE_CC_SYSV	2U
+#define FE_CC_REGPARM1	3U
+#define FE_CC_REGPARM2	4U
+#define FE_CC_REGPARM3	5U
 
 /* Tells whether a function's parameter part names the Microsoft x64 convention (NULL names none). */
 #define FE_FUNC_IS_MS(info)	((info) != NULL && (info)->call_conv == FE_CC_MS)
+
+/* The number of arguments a function's parameter part passes in registers by regparm: 0 to 3 (NULL names none). */
+#define FE_FUNC_REGPARM(info)	((info) != NULL && (info)->call_conv >= FE_CC_REGPARM1 && (info)->call_conv <= FE_CC_REGPARM3 ? (info)->call_conv - FE_CC_REGPARM1 + 1U : 0U)
 
 /*
  * One parameter of a function type.

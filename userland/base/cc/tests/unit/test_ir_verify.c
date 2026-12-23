@@ -1661,6 +1661,75 @@ test_v26_call_conv(void)
 	fixture_close(&f);
 }
 
+/*
+ * Checks v29: the regparm convention belongs to a module for i386, and not to
+ * a variadic function or call.
+ */
+static void
+test_v29_regparm(void)
+{
+	struct fixture f;
+	struct ir_call *call;
+	uint32_t callee;
+
+	/* A function and a call of regparm in an i386 module pass. */
+	fixture_open(&f, &zc_target_i386, IR_I32, 0);
+	f.func->call_conv = IR_CC_REGPARM2;
+	callee = ir_symbol_get(&f.module, "callee", IR_SYM_FUNCTION);
+	call = ir_call_new(&f.module, 0);
+	call->callee = ir_opd_global(callee, 0);
+	call->ret_type = IR_VOID;
+	call->call_conv = IR_CC_REGPARM3;
+	ir_emit_call(&f.builder, call);
+	finish(&f);
+	CHECK(is_clean(&f));
+	fixture_close(&f);
+
+	/* The same function in an x86_64 module breaks V29. */
+	fixture_open_default(&f);
+	f.func->call_conv = IR_CC_REGPARM1;
+	finish(&f);
+	CHECK(has_rule(&f, "V29"));
+	fixture_close(&f);
+
+	/* And so does a call. */
+	fixture_open(&f, &zc_target_arm64, IR_I32, 0);
+	callee = ir_symbol_get(&f.module, "callee", IR_SYM_FUNCTION);
+	call = ir_call_new(&f.module, 0);
+	call->callee = ir_opd_global(callee, 0);
+	call->ret_type = IR_VOID;
+	ir_emit_call(&f.builder, call);
+	finish(&f);
+	CHECK(is_clean(&f));
+	call->call_conv = IR_CC_REGPARM1;
+	CHECK(has_rule(&f, "V29"));
+	fixture_close(&f);
+
+	/* A variadic function of regparm breaks V29. */
+	fixture_open(&f, &zc_target_i386, IR_I32, 1);
+	f.func->call_conv = IR_CC_REGPARM1;
+	finish(&f);
+	CHECK(has_rule(&f, "V29"));
+	fixture_close(&f);
+
+	/* A variadic call of regparm breaks V29. */
+	fixture_open(&f, &zc_target_i386, IR_I32, 0);
+	callee = ir_symbol_get(&f.module, "printf", IR_SYM_FUNCTION);
+	call = ir_call_new(&f.module, 1);
+	call->callee = ir_opd_global(callee, 0);
+	call->args[0].value = ir_opd_vreg(1);
+	call->args[0].type = IR_I32;
+	call->fixed_count = 1;
+	call->variadic = 1;
+	call->ret_type = IR_I32;
+	ir_emit_call(&f.builder, call);
+	finish(&f);
+	CHECK(is_clean(&f));
+	call->call_conv = IR_CC_REGPARM1;
+	CHECK(has_rule(&f, "V29"));
+	fixture_close(&f);
+}
+
 /* Checks v28 alias. */
 static void
 test_v28_alias(void)
@@ -2743,6 +2812,7 @@ main(void)
 	test_v25_inline_asm_arm64();
 	test_v25_register_variable();
 	test_v26_call_conv();
+	test_v29_regparm();
 	test_pointer_type();
 
 	/* Prints the summary line the test runner reads. */

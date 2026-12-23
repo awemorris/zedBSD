@@ -116,6 +116,64 @@ i386_layout_call(
 }
 
 /*
+ * Moves the first arguments of a stack layout into eax, edx and ecx by regparm(count).
+ */
+void
+i386_layout_regparm(
+	struct i386_call_layout *layout,
+	const enum ir_type *types,
+	const struct ir_agg *const *aggs,
+	unsigned count)
+{
+	struct i386_arg_loc *loc;
+	const struct ir_agg *agg;
+	uint64_t offset;
+	unsigned free_regs;
+	unsigned words;
+	unsigned arg_number;
+
+	free_regs = count;
+	offset = 0;
+	if (layout->ret.by_hidden_pointer) {
+		if (free_regs > 0) {
+			layout->hidden_in_register = 1;
+			layout->callee_pops = 0;
+			layout->regs_used = 1;
+			free_regs--;
+		} else {
+			offset = I386_HIDDEN_POINTER_SIZE;
+		}
+	}
+
+	for (arg_number = 0;
+	     arg_number < layout->arg_count;
+	     arg_number++) {
+		loc = &layout->args[arg_number];
+		agg = NULL;
+		if (aggs != NULL)
+			agg = aggs[arg_number];
+		words = (unsigned)(cg_align_up(i386_value_size(types[arg_number], agg), I386_WORD_SIZE) / I386_WORD_SIZE);
+		if (free_regs > 0 && types[arg_number] != IR_F32 && types[arg_number] != IR_F64 && words > 0) {
+			if (words <= free_regs) {
+				loc->reg_count = words;
+				loc->reg_index = layout->regs_used;
+				loc->stack_offset = 0;
+				loc->stack_size = 0;
+				layout->regs_used += words;
+				free_regs -= words;
+				continue;
+			}
+			free_regs = 0;
+		}
+
+		loc->stack_offset = offset;
+		offset += loc->stack_size;
+	}
+
+	layout->stack_bytes = cg_align_up(offset, I386_ARGUMENT_AREA_ALIGN);
+}
+
+/*
  * Returns the offset from ebp of the first variadic argument.
  *
  * It is the end of the named arguments, counting the hidden pointer of an
@@ -202,6 +260,8 @@ i386_layout_params(
 
 	/* The placement is the caller's. */
 	i386_layout_call(count, types, (const struct ir_agg *const *)aggs, func->ret_type, func->ret_agg, soft_float, arena, layout);
+	if (IR_CC_REGPARM_COUNT(func->call_conv) != 0 && !func->variadic)
+		i386_layout_regparm(layout, types, (const struct ir_agg *const *)aggs, IR_CC_REGPARM_COUNT(func->call_conv));
 }
 
 /*
