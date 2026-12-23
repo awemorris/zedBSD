@@ -3592,33 +3592,271 @@ cleanup:
 	return status;
 }
 
+/* The words a value writes in lower case where its other identifiers are names (NULL-ended lists). */
+static const char *const values_case_wide[] = { "initial", "inherit", "unset", "revert", "revert-layer", NULL };
+static const char *const values_case_none[] = { "none", NULL };
+static const char *const values_case_auto[] = { "auto", NULL };
+static const char *const values_case_grid_line[] = { "auto", "span", NULL };
+static const char *const values_case_will_change[] = { "auto", "scroll-position", "contents", NULL };
+static const char *const values_case_view_transition[] = { "none", "auto", "match-element", NULL };
+static const char *const values_case_transition_property[] = { "all", "none", NULL };
+static const char *const values_case_list_style[] = { "inside", "outside", "none", NULL };
+static const char *const values_case_animation[] = {
+	"none", "auto", "infinite", "normal", "reverse", "alternate", "alternate-reverse", "forwards", "backwards",
+	"both", "running", "paused", "ease", "ease-in", "ease-out", "ease-in-out", "linear", "step-start", "step-end",
+	NULL
+};
+static const char *const values_case_transition[] = {
+	"all", "none", "normal", "allow-discrete", "ease", "ease-in", "ease-out", "ease-in-out", "linear",
+	"step-start", "step-end", NULL
+};
+static const char *const values_case_families[] = {
+	"serif", "sans-serif", "cursive", "fantasy", "monospace", "system-ui", "math", "emoji", "fangsong",
+	"ui-serif", "ui-sans-serif", "ui-monospace", "ui-rounded", NULL
+};
+static const char *const values_case_font_sizes[] = {
+	"xx-small", "x-small", "small", "medium", "large", "x-large", "xx-large", "xxx-large", "larger", "smaller", NULL
+};
+static const char *const values_case_counter_styles[] = {
+	"decimal", "decimal-leading-zero", "arabic-indic", "armenian", "upper-armenian", "lower-armenian",
+	"bengali", "cambodian", "khmer", "cjk-decimal", "devanagari", "georgian", "gujarati", "gurmukhi", "hebrew",
+	"kannada", "lao", "malayalam", "mongolian", "myanmar", "oriya", "persian", "lower-roman", "upper-roman",
+	"tamil", "telugu", "thai", "tibetan", "lower-alpha", "lower-latin", "upper-alpha", "upper-latin",
+	"lower-greek", "hiragana", "hiragana-iroha", "katakana", "katakana-iroha", "disc", "circle", "square",
+	"disclosure-open", "disclosure-closed", "cjk-earthly-branch", "cjk-heavenly-stem", "cjk-ideographic",
+	"japanese-informal", "japanese-formal", "korean-hangul-formal", "korean-hanja-informal",
+	"korean-hanja-formal", "simp-chinese-informal", "simp-chinese-formal", "trad-chinese-informal",
+	"trad-chinese-formal", "ethiopic-numeric", "none", NULL
+};
+/* The transform functions other browsers write with an upper-case axis. */
+static const char *const values_case_axis_functions[] = {
+	"translatex", "translatey", "translatez", "scalex", "scaley", "scalez", "rotatex", "rotatey", "rotatez",
+	"skewx", "skewy", NULL
+};
+/* The functions whose identifiers are all names. */
+static const char *const values_case_name_functions[] = {
+	"stylistic", "styleset", "character-variant", "swash", "ornaments", "annotation", NULL
+};
+
+/* What the top-level identifiers of a property's value are. */
+enum values_case_kind {
+	VALUES_CASE_KEYWORDS,	/* all keywords */
+	VALUES_CASE_LISTED,	/* the listed words are keywords, other identifiers names */
+	VALUES_CASE_PROPERTIES,	/* the listed words and the names of properties are keywords */
+	VALUES_CASE_STYLES,	/* the listed words and the predefined counter styles are keywords */
+	VALUES_CASE_FAMILIES,	/* a listed word alone in a comma-separated item is a keyword */
+	VALUES_CASE_FONT,	/* keywords up to the size and line height, then families */
+	VALUES_CASE_CONTAINER	/* the listed words up to a slash, then keywords */
+};
+
+/* What the identifiers in a function's or a block's arguments are. */
+enum values_case_args {
+	VALUES_CASE_ARGS_KEYWORDS,	/* all keywords */
+	VALUES_CASE_ARGS_NAMES,		/* all names */
+	VALUES_CASE_ARGS_FIRST,		/* the first argument a name, then keywords */
+	VALUES_CASE_ARGS_COUNTER	/* the first argument a name, then predefined counter styles */
+};
+
+struct values_case_policy {
+	const char *name;
+	int kind;
+	const char *const *words;
+};
+
+/* The properties whose values may name things; every other property's identifiers are keywords.
+ * When a property that takes a name (an animation, a counter, a container, a font feature and so on) is added, add it here too:
+ * a name left out of this table is written in lower case. */
+static const struct values_case_policy values_case_policies[] = {
+	{ "font-family", VALUES_CASE_FAMILIES, values_case_families },
+	{ "font", VALUES_CASE_FONT, values_case_families },
+	{ "animation-name", VALUES_CASE_LISTED, values_case_none },
+	{ "animation", VALUES_CASE_LISTED, values_case_animation },
+	{ "transition-property", VALUES_CASE_PROPERTIES, values_case_transition_property },
+	{ "transition", VALUES_CASE_PROPERTIES, values_case_transition },
+	{ "will-change", VALUES_CASE_LISTED, values_case_will_change },
+	{ "counter-reset", VALUES_CASE_LISTED, values_case_none },
+	{ "counter-increment", VALUES_CASE_LISTED, values_case_none },
+	{ "counter-set", VALUES_CASE_LISTED, values_case_none },
+	{ "list-style-type", VALUES_CASE_STYLES, values_case_none },
+	{ "list-style", VALUES_CASE_STYLES, values_case_list_style },
+	{ "container-name", VALUES_CASE_LISTED, values_case_none },
+	{ "container", VALUES_CASE_CONTAINER, values_case_none },
+	{ "view-transition-name", VALUES_CASE_LISTED, values_case_view_transition },
+	{ "view-transition-class", VALUES_CASE_LISTED, values_case_none },
+	{ "page", VALUES_CASE_LISTED, values_case_auto },
+	{ "grid-row-start", VALUES_CASE_LISTED, values_case_grid_line },
+	{ "grid-row-end", VALUES_CASE_LISTED, values_case_grid_line },
+	{ "grid-column-start", VALUES_CASE_LISTED, values_case_grid_line },
+	{ "grid-column-end", VALUES_CASE_LISTED, values_case_grid_line },
+	{ "grid-row", VALUES_CASE_LISTED, values_case_grid_line },
+	{ "grid-column", VALUES_CASE_LISTED, values_case_grid_line },
+	{ "grid-area", VALUES_CASE_LISTED, values_case_grid_line },
+	{ NULL, VALUES_CASE_KEYWORDS, NULL }
+};
+
+/* Whether an identifier token is one of the words (a NULL-ended list). */
+static int
+values_case_word(
+	const struct css_token *token,
+	const char *const *words)
+{
+	size_t index;
+
+	for (index = 0; words[index] != NULL; index++) {
+		if (css_ident_equal(token, words[index]))
+			return 1;
+	}
+	return 0;
+}
+
+/* Whether an identifier names a property, under its own name or an alias. */
+static int
+values_case_property(
+	const struct css_token *token)
+{
+	uint16_t lower[64];
+	size_t index;
+
+	if (css_property_lookup(token) >= 0)
+		return 1;
+	if (token->length > sizeof(lower) / sizeof(lower[0]))
+		return 0;
+	for (index = 0; index < token->length; index++) {
+		lower[index] = token->text[index];
+		if (lower[index] >= 'A' && lower[index] <= 'Z')
+			lower[index] = (uint16_t)(lower[index] + 0x20U);
+	}
+	return css_property_standard_name(lower, token->length) != NULL;
+}
+
+/* The index after the component that starts at a token: a whole function or block, or the token. */
+static size_t
+values_case_skip(
+	const struct css_token *tokens,
+	size_t count,
+	size_t index)
+{
+	size_t depth;
+
+	depth = 0;
+	do {
+		if (tokens[index].type == CSS_TOKEN_FUNCTION || tokens[index].type == CSS_TOKEN_OPEN_PAREN ||
+		    tokens[index].type == CSS_TOKEN_OPEN_SQUARE || tokens[index].type == CSS_TOKEN_OPEN_CURLY)
+			depth++;
+		else if (depth != 0 && (tokens[index].type == CSS_TOKEN_CLOSE_PAREN ||
+		    tokens[index].type == CSS_TOKEN_CLOSE_SQUARE || tokens[index].type == CSS_TOKEN_CLOSE_CURLY))
+			depth--;
+		index++;
+	} while (depth != 0 && index < count);
+	return index;
+}
+
+/* The first token of a font shorthand's families: after its size and line height (count when it has none). */
+static size_t
+values_case_font_families(
+	const struct css_token *tokens,
+	size_t count)
+{
+	const struct css_token *token;
+	size_t index;
+
+	index = 0;
+	while (index < count) {
+		token = &tokens[index];
+		if (token->type == CSS_TOKEN_PERCENTAGE || token->type == CSS_TOKEN_FUNCTION ||
+		    (token->type == CSS_TOKEN_DIMENSION && !css_ident_equal(token, "deg") &&
+		    !css_ident_equal(token, "grad") && !css_ident_equal(token, "rad") && !css_ident_equal(token, "turn")) ||
+		    (token->type == CSS_TOKEN_IDENT && values_case_word(token, values_case_font_sizes))) {
+			index = values_case_skip(tokens, count, index);
+			while (index < count && tokens[index].type == CSS_TOKEN_WHITESPACE)
+				index++;
+			if (index < count && tokens[index].type == CSS_TOKEN_DELIM && tokens[index].delim == '/') {
+				index++;
+				while (index < count && tokens[index].type == CSS_TOKEN_WHITESPACE)
+					index++;
+				if (index < count)
+					index = values_case_skip(tokens, count, index);
+			}
+			return index;
+		}
+		index = values_case_skip(tokens, count, index);
+	}
+	return count;
+}
+
+/* Whether the top-level identifier at a token is alone in its comma-separated item (which starts at first at the earliest). */
+static int
+values_case_alone(
+	const struct css_token *tokens,
+	size_t count,
+	size_t first,
+	size_t index)
+{
+	size_t at;
+
+	for (at = index; at > first && tokens[at - 1U].type == CSS_TOKEN_WHITESPACE; at--)
+		continue;
+	if (at > first && tokens[at - 1U].type != CSS_TOKEN_COMMA)
+		return 0;
+	for (at = index + 1U; at < count && tokens[at].type == CSS_TOKEN_WHITESPACE; at++)
+		continue;
+	return at >= count || tokens[at].type == CSS_TOKEN_COMMA || tokens[at].type == CSS_TOKEN_EOF;
+}
+
+/* Lowers the ASCII capitals of a span of units. */
+static void
+values_case_lower(
+	uint16_t *units,
+	size_t length)
+{
+	size_t index;
+
+	for (index = 0; index < length; index++) {
+		if (units[index] >= 'A' && units[index] <= 'Z')
+			units[index] = (uint16_t)(units[index] + 0x20U);
+	}
+}
+
 /*
- * Writes a declared value with the units of its dimensions in lower case,
- * as other browsers serialize them (40Q as 40q).  A unit written with an
- * escape keeps its spelling, and a value that substitutes var(), env() or
- * attr() is kept as written, as it is not parsed until it is used.
- * *handled is 1 only when a unit changed.
+ * Writes a declared value in the letter case other browsers serialize it
+ * in: the units of its dimensions (40Q as 40q), the names of its functions
+ * (RGB( as rgb(, a transform's axis in upper case as translateX() has it)
+ * and its keywords (AUTO as auto) in lower case.  The identifiers that name
+ * something (a font family, an animation, a counter, a grid line, a
+ * property that does not exist) keep their case, and so do custom
+ * identifiers (starting with --), anything written with an escape, and a
+ * value that substitutes var(), env() or attr(), which is not parsed until
+ * it is used.  *handled is 1 only when a letter changed.
  */
 int
-css_unit_case_serialize(
+css_case_serialize(
+	const uint16_t *name,
+	size_t name_length,
 	const uint16_t *units,
 	size_t length,
 	struct wb_units *out,
 	int *handled)
 {
-	struct wb_arena arena;
-	struct css_token *tokens;
+	enum { VALUES_CASE_DEPTH = 16 };
+	const struct values_case_policy *policy;
 	const struct css_token *token;
+	struct css_token *tokens;
+	struct wb_arena arena;
+	const char *standard;
+	uint16_t *text;
 	size_t count;
 	size_t index;
-	size_t at;
 	size_t first;
-	size_t base;
-	size_t changed;
+	size_t families;
+	size_t depth;
+	size_t args[VALUES_CASE_DEPTH];
+	int modes[VALUES_CASE_DEPTH];
+	int slash;
+	int lower;
+	int mode;
 	int status;
 
 	*handled = 0;
-	base = out->length;
 	wb_arena_init(&arena, 0);
 	status = css_tokenize(&arena, units, length, &tokens, &count);
 	if (status != 0)
@@ -3632,32 +3870,122 @@ css_unit_case_serialize(
 			goto cleanup;
 	}
 
-	/* The source, then each plainly written unit with an upper-case letter lowered in place. */
+	/* The property's rule for its top-level identifiers. */
+	standard = css_property_standard_name(name, name_length);
+	for (policy = values_case_policies; policy->name != NULL; policy++) {
+		if (standard != NULL ? strcmp(standard, policy->name) == 0 :
+		    css_units_equal_ascii(name, name_length, policy->name))
+			break;
+	}
+	families = policy->kind == VALUES_CASE_FONT ? values_case_font_families(tokens, count) : 0;
+
+	/* The source, then each plainly written unit, function name and keyword lowered in place. */
+	first = out->length;
 	status = wb_units_append(out, units, length);
 	if (status != 0)
 		goto cleanup;
-	changed = 0;
+	text = out->data + first;
+	depth = 0;
+	slash = 0;
 	for (index = 0; index < count; index++) {
 		token = &tokens[index];
-		if (token->type != CSS_TOKEN_DIMENSION || token->length == 0U ||
-		    token->source_end > length || token->source_end - token->source_start <= token->length)
+		if (token->source_end > length || token->source_end < token->source_start)
 			continue;
-		first = token->source_end - token->length;
-		if (memcmp(units + first, token->text, token->length * sizeof(uint16_t)) != 0)
-			continue;
-		for (at = first; at < token->source_end; at++) {
-			if (out->data[base + at] >= 'A' && out->data[base + at] <= 'Z') {
-				out->data[base + at] = (uint16_t)(out->data[base + at] + 0x20U);
-				changed++;
+		switch (token->type) {
+		case CSS_TOKEN_DIMENSION:
+			if (token->length != 0U && token->source_end - token->source_start > token->length &&
+			    memcmp(units + token->source_end - token->length, token->text, token->length * sizeof(uint16_t)) == 0)
+				values_case_lower(text + token->source_end - token->length, token->length);
+			break;
+		case CSS_TOKEN_URL:
+			if (token->source_end - token->source_start >= 4U && units[token->source_start + 3U] == '(' &&
+			    css_units_equal_ascii(units + token->source_start, 3, "url"))
+				values_case_lower(text + token->source_start, 3);
+			break;
+		case CSS_TOKEN_FUNCTION:
+			mode = values_case_word(token, values_case_name_functions) ? VALUES_CASE_ARGS_NAMES :
+			    css_ident_equal(token, "counter") || css_ident_equal(token, "counters") ? VALUES_CASE_ARGS_COUNTER :
+			    css_ident_equal(token, "reversed") || css_ident_equal(token, "paint") ? VALUES_CASE_ARGS_FIRST :
+			    VALUES_CASE_ARGS_KEYWORDS;
+			if (depth != 0 && depth <= VALUES_CASE_DEPTH && modes[depth - 1U] == VALUES_CASE_ARGS_NAMES)
+				mode = VALUES_CASE_ARGS_NAMES;
+			if (depth < VALUES_CASE_DEPTH) {
+				modes[depth] = mode;
+				args[depth] = 0;
 			}
+			depth++;
+			if ((token->length < 2U || token->text[0] != '-' || token->text[1] != '-') &&
+			    token->source_end - token->source_start == token->length + 1U &&
+			    memcmp(units + token->source_start, token->text, token->length * sizeof(uint16_t)) == 0) {
+				values_case_lower(text + token->source_start, token->length);
+				if (values_case_word(token, values_case_axis_functions))
+					text[token->source_start + token->length - 1U] =
+					    (uint16_t)(text[token->source_start + token->length - 1U] - 0x20U);
+			}
+			break;
+		case CSS_TOKEN_OPEN_PAREN:
+		case CSS_TOKEN_OPEN_SQUARE:
+		case CSS_TOKEN_OPEN_CURLY:
+			if (depth < VALUES_CASE_DEPTH) {
+				modes[depth] = token->type != CSS_TOKEN_OPEN_PAREN ||
+				    (depth != 0 && modes[depth - 1U] == VALUES_CASE_ARGS_NAMES) ? VALUES_CASE_ARGS_NAMES : VALUES_CASE_ARGS_KEYWORDS;
+				args[depth] = 0;
+			}
+			depth++;
+			break;
+		case CSS_TOKEN_CLOSE_PAREN:
+		case CSS_TOKEN_CLOSE_SQUARE:
+		case CSS_TOKEN_CLOSE_CURLY:
+			if (depth != 0)
+				depth--;
+			break;
+		case CSS_TOKEN_COMMA:
+			if (depth != 0 && depth <= VALUES_CASE_DEPTH)
+				args[depth - 1U]++;
+			break;
+		case CSS_TOKEN_DELIM:
+			if (depth == 0 && token->delim == '/')
+				slash = 1;
+			break;
+		case CSS_TOKEN_IDENT:
+			/* A custom identifier, and one written with an escape, keep their case. */
+			if ((token->length >= 2U && token->text[0] == '-' && token->text[1] == '-') ||
+			    token->source_end - token->source_start != token->length ||
+			    memcmp(units + token->source_start, token->text, token->length * sizeof(uint16_t)) != 0)
+				break;
+			if (depth > VALUES_CASE_DEPTH) {
+				lower = 0;
+			} else if (depth != 0) {
+				mode = modes[depth - 1U];
+				lower = mode == VALUES_CASE_ARGS_KEYWORDS ||
+				    (mode == VALUES_CASE_ARGS_FIRST && args[depth - 1U] != 0) ||
+				    (mode == VALUES_CASE_ARGS_COUNTER && args[depth - 1U] != 0 &&
+				    values_case_word(token, values_case_counter_styles));
+			} else if (policy->kind == VALUES_CASE_FAMILIES ||
+			    (policy->kind == VALUES_CASE_FONT && index >= families)) {
+				lower = values_case_alone(tokens, count, families, index) &&
+				    (values_case_word(token, policy->words) || values_case_word(token, values_case_wide));
+			} else {
+				lower = policy->kind == VALUES_CASE_KEYWORDS || policy->kind == VALUES_CASE_FONT ||
+				    (policy->kind == VALUES_CASE_CONTAINER && slash) ||
+				    values_case_word(token, values_case_wide) || values_case_word(token, policy->words) ||
+				    (policy->kind == VALUES_CASE_PROPERTIES && values_case_property(token)) ||
+				    (policy->kind == VALUES_CASE_STYLES && values_case_word(token, values_case_counter_styles));
+			}
+			if (lower)
+				values_case_lower(text + token->source_start, token->length);
+			break;
+		default:
+			break;
 		}
 	}
-	if (changed != 0U)
+	if (memcmp(text, units, length * sizeof(uint16_t)) != 0)
 		*handled = 1;
 	else
-		out->length = base;
+		out->length = first;
 
 cleanup:
+	/* No tokenizer source slice survives its arena. */
 	wb_arena_release(&arena);
 	return status;
 }
