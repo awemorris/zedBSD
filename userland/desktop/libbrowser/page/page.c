@@ -3744,9 +3744,10 @@ page_transition_report(
 		 * CSS pixel changed) is only taken again: the lengths were scaled, not changed, and start no transition.
 		 *
 		 * A value an animation covers starts none (its frames, and a change of its base under it); the record keeps the base then,
-		 * so that a change of the base after the animation ended by its time is compared with the base before.  Until the value the
-		 * layout gave is the base again, the base is what is compared and kept.  An animation that went from the style (a change of
-		 * the style) ends as a change of the base at that time does: they start none, nor does a value whose base was not had.
+		 * so that the value after the animation ended by its time is compared with the base before.  Until the value the layout gave
+		 * is the base again, the base is what is compared and kept, and a change of it starts none: the value before was the
+		 * animation's, which the motions start no transition from either.  An animation that went from the style (a change of the
+		 * style) ends as a change of the base at that time does: they start none, nor does a value whose base was not had.
 		 */
 		compared = style;
 		compared_key = key;
@@ -3766,7 +3767,7 @@ page_transition_report(
 		} else if (record->animated == PAGE_KEY_BASE && have_base) {
 			compared = base;
 			compared_key = base_key;
-			changed = 1;
+			changed = 0;
 			if (key != base_key) {
 				taken = base;
 				taken_key = base_key;

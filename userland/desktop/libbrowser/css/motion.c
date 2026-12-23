@@ -404,7 +404,8 @@ struct motion_buffer {
 
 /*
  * A transition that runs: its values, when it started (seconds of the clock) and its length, delay and timing function; one made
- * since the last frame is pending (its start follows the clock until the next frame fixes it).
+ * since the last frame is pending (its start follows the clock until the next frame fixes it).  One between values that cannot be
+ * moved (its transition allows the discrete values) is discrete: it shows the first value until the half of its progress, then the second.
  */
 struct motion_run {
 	struct motion_value from;
@@ -413,6 +414,7 @@ struct motion_run {
 	double duration;
 	double delay;
 	int pending;
+	int discrete;
 	char timing[MOTION_TIMING];
 };
 
@@ -528,11 +530,12 @@ struct css_motions {
 	uint32_t serial;
 };
 
-/* The transition a style asks of a property: the item of its lists that belongs to it. */
+/* The transition a style asks of a property: the item of its lists that belongs to it, and whether it allows the discrete values. */
 struct motion_item {
 	int found;
 	double duration;
 	double delay;
+	int discrete;
 	char timing[MOTION_TIMING];
 };
 
@@ -2238,12 +2241,14 @@ motion_items(
 	char durations[MOTION_ITEMS][MOTION_TEXT];
 	char delays[MOTION_ITEMS][MOTION_TEXT];
 	char timings[MOTION_ITEMS][MOTION_TEXT];
+	char behaviors[MOTION_ITEMS][MOTION_TEXT];
 	char physical[MOTION_ITEMS][CSS_TRANSITION_PHYSICAL][CSS_TRANSITION_NAME];
 	int physical_count[MOTION_ITEMS];
 	int property_count;
 	int duration_count;
 	int delay_count;
 	int timing_count;
+	int behavior_count;
 	int match;
 	int channel;
 	int index;
@@ -2258,6 +2263,7 @@ motion_items(
 	duration_count = motion_split(style->transition_duration, durations);
 	delay_count = motion_split(style->transition_delay, delays);
 	timing_count = motion_split(style->transition_timing, timings);
+	behavior_count = motion_split(style->transition_behavior, behaviors);
 	for (index = 0; index < property_count; index++)
 		physical_count[index] = css_transition_physical(style, properties[index], physical[index]);
 	for (channel = 0; channel < MOTION_CHANNELS_ALL; channel++) {
@@ -2279,6 +2285,7 @@ motion_items(
 		items[channel].found = 1;
 		items[channel].duration = duration_count != 0 ? motion_time(durations[match % duration_count]) : 0.0;
 		items[channel].delay = delay_count != 0 ? motion_time(delays[match % delay_count]) : 0.0;
+		items[channel].discrete = behavior_count != 0 && strcmp(behaviors[match % behavior_count], "allow-discrete") == 0;
 		snprintf(items[channel].timing, sizeof(items[channel].timing), "%s", timing_count != 0 ? timings[match % timing_count] : "ease");
 	}
 }
@@ -2451,7 +2458,10 @@ css_motions_destroy(
 	free(motions);
 }
 
-/* The value a transition has at a time: the values mixed by the timing function's progress (the lists in buffer; color is the element's). */
+/*
+ * The value a transition has at a time: the values mixed by the timing function's progress (the lists in buffer; color is the
+ * element's).  A discrete one gives one of its values as it is (borrowing the run's lists): the first before the half of that progress.
+ */
 static void
 motion_current(
 	int channel,
@@ -2462,13 +2472,19 @@ motion_current(
 	struct motion_buffer *buffer)
 {
 	double progress;
+	float eased;
 
 	progress = (now - run->start - run->delay) / run->duration;
 	if (progress < 0.0)
 		progress = 0.0;
 	if (progress > 1.0)
 		progress = 1.0;
-	motion_mix(channel, &run->from, &run->to, css_timing_ease((float)progress, run->timing), color, out, buffer);
+	eased = css_timing_ease((float)progress, run->timing);
+	if (run->discrete) {
+		*out = eased < 0.5f ? run->from : run->to;
+		return;
+	}
+	motion_mix(channel, &run->from, &run->to, eased, color, out, buffer);
 }
 
 /*
@@ -2546,6 +2562,7 @@ motion_channel_apply(
 	struct motion_value from;
 	struct motion_run *fresh;
 	struct motion_run *run;
+	int smooth;
 	int error;
 
 	motion_get(style, kind, &base);
@@ -2616,13 +2633,15 @@ motion_channel_apply(
 	if (run == NULL || !motion_equal(kind, &run->to, &base)) {
 		/*
 		 * A new transition starts from what is shown now, or the last value when nothing runs, and only when that value can move
-		 * to the new one (what is shown can hold items of the old start that the old end lacks).
+		 * to the new one (what is shown can hold items of the old start that the old end lacks), or the transition allows the
+		 * discrete values (it switches at its half then).
 		 */
 		if (run != NULL)
 			motion_current(kind, run, now, style->color, &from, &buffer);
 		else
 			from = channel->last;
-		if (eligible && !ticked && item->duration > 0.0 && channel->moved && motion_interpolable(kind, &from, &base)) {
+		smooth = motion_interpolable(kind, &from, &base);
+		if (eligible && !ticked && item->duration > 0.0 && channel->moved && (smooth || item->discrete)) {
 			fresh = calloc(1U, sizeof(*fresh));
 			if (fresh == NULL)
 				return ENOMEM;
@@ -2637,10 +2656,11 @@ motion_channel_apply(
 			fresh->pending = 1;
 			fresh->duration = item->duration;
 			fresh->delay = item->delay;
+			fresh->discrete = !smooth;
 			snprintf(fresh->timing, sizeof(fresh->timing), "%s", item->timing);
 			motion_run_free(run);
 			channel->run = fresh;
-		} else if (run != NULL && ticked && motion_interpolable(kind, &run->from, &base)) {
+		} else if (run != NULL && ticked && (run->discrete || motion_interpolable(kind, &run->from, &base))) {
 			/*
 			 * A value that only follows an animation's step (an ancestor's font-size, say) starts no transition: the one that
 			 * runs keeps its time and runs on to the new value.
