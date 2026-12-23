@@ -58,4 +58,12 @@ write("size-empty.tar", records((b"size", b"")), member("sized", body=b"body\n")
 write("size-good.tar", records((b"size", b"5")), member("sized", body=b"body\n", size=b"%011o\0" % 0), after)
 write("long.tar", records((b"path", b"l" * 150), (b"mtime", b"77")), member("short", body=b"body\n"), after)
 write("gnulong.tar", member("././@LongLink", b"L", body=b"l" * 150 + b"\0"), member("short", body=b"body\n"), after)
+# Directories that are gone, with a link in their place or above it, before
+# their metadata is given.
+inner = member("a/b", b"5")
+aside = member("a", b"2", "../outside")
+write("gone-symlink.tar", member("a", b"5"), inner, member("a/b", b"2"), aside, after)
+write("gone-link.tar", member("t", b"5"), member("a", b"5"), inner, member("a/b", b"1", "t"), aside, after)
+write("gone-slash.tar", member("a/", b"5"), aside, after)
+write("directory.tar", member("t", b"5"), member("old", b"1", "t"), after)
 write("newdir.tar", member("old", b"1", "new/x"), after)

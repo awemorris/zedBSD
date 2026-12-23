@@ -3912,7 +3912,8 @@ defer_directory(
 /*
  * Gives each directory extracted its metadata, now that no member will be
  * created in it.  A name that is no longer a directory (a later member
- * replaced it) is left alone.
+ * replaced it), or that a link leads to by now, is left alone without a word:
+ * what is there is not what was extracted, and may be outside the destination.
  */
 static void
 apply_deferred_directories(
@@ -3927,7 +3928,9 @@ apply_deferred_directories(
 	while (deferred_directories != NULL) {
 		entry = deferred_directories;
 		deferred_directories = entry->next;
-		error = lstat(entry->name, &status);
+		error = check_parents(entry->name, 0);
+		if (error == 0)
+			error = lstat(entry->name, &status);
 		is_directory = 0;
 		if (error == 0)
 			is_directory = S_ISDIR(status.st_mode);

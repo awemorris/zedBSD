@@ -42,6 +42,7 @@ $CC -std=c11 -D_DEFAULT_SOURCE -D_GNU_SOURCE -O1 -g -Wall -Wextra -Werror \
 $CC -std=c11 -D_DEFAULT_SOURCE -D_GNU_SOURCE -O1 -g -Wall -Wextra -Werror \
     -fsanitize=address,undefined -fno-sanitize-recover=all -I"$ROOT" \
     -Dfread=pax_test_fread -Dferror=pax_test_ferror -Dfflush=pax_test_fflush \
+    -Dfchownat=pax_test_fchownat \
     "$SOURCE"/*.c "$WORK/failing/stdio.o" -o "$WORK/failing/pax" >>"$WORK/build.log" 2>&1 || {
 	echo "BUILD FAILED"
 	cat "$WORK/build.log"
@@ -254,6 +255,28 @@ report "nothing outside was linked" "1" "$(stat -c %h outside/s)"
 mkdir -p link-last
 report "a hard link to a symbolic link is of the link itself" "0: ../outside/s 1" \
     "$(run "$TAR" -x -f made/last.tar -C link-last)$(readlink link-last/hard) $(stat -c %h outside/s)"
+
+# The metadata a directory gets at the end does not go through a link that has
+# taken its place, or that of one above it, since then.
+for kind in gone-symlink gone-link gone-slash; do
+	for program in tar pax; do
+		mkdir -p "$kind-$program/outside/b" "$kind-$program/in"
+		chmod 700 "$kind-$program/outside" "$kind-$program/outside/b"
+		touch -d @1000 "$kind-$program/outside/b" "$kind-$program/outside"
+		status=2
+		[ "$program" = pax ] && status=1
+		[ "$kind" = gone-slash ] && status=0
+		report "$program: $kind: the status" "$status after" \
+		    "$(cd "$kind-$program/in" && if [ "$program" = tar ]; then "$TAR" -x -p -f ../../made/$kind.tar; else "$PAX" -r -p p -f ../../made/$kind.tar; fi 2>../err; echo $? $(cat after))"
+		report "$program: $kind: outside" "700 1000 700 1000 ../outside" \
+		    "$(echo $(stat -c '%a %Y' "$kind-$program/outside" "$kind-$program/outside/b") $(readlink "$kind-$program/in/a"))"
+	done
+	mkdir -p "$kind-owner/outside/b" "$kind-owner/in"
+	report "pax -p e: $kind: no owner outside" "" \
+	    "$(cd "$kind-owner/in" && "$FAILING/pax" -r -p e -f ../../made/$kind.tar 2>&1 | grep '^owner a/')"
+done
+report "pax -p e: the owner of a directory" "owner t 0 0" \
+    "$(mkdir -p owned && cd owned && "$FAILING/pax" -r -p e -f ../made/directory.tar t 2>&1)"
 
 # A size no file can have ends the archive, as there is no next member to be
 # found; an empty one is that of the header.
