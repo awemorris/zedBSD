@@ -630,6 +630,43 @@ motion_value_clear(
 	memset(value, 0, sizeof(*value));
 }
 
+/* Makes a holder hold the chunk of a length's kept calculation or mix (a length of another unit holds none). */
+static void
+motion_length_hold(
+	const struct css_length *length,
+	struct css_calc_holder *holder)
+{
+	if (length->unit == CSS_UNIT_CALC || length->unit == CSS_UNIT_CALC_MIX)
+		css_calc_kept_hold((uint32_t)length->value, holder);
+}
+
+/*
+ * Makes a holder hold the chunks of every kept calculation or mix a value has: its length, its translation, its edges, the
+ * lengths of its functions and of its tracks.  An entry that nests others keeps them living itself.
+ */
+static void
+motion_value_hold(
+	const struct motion_value *value,
+	struct css_calc_holder *holder)
+{
+	int index;
+
+	motion_length_hold(&value->length, holder);
+	motion_length_hold(&value->translate[0], holder);
+	motion_length_hold(&value->translate[1], holder);
+	for (index = 0; index < 4; index++)
+		motion_length_hold(&value->edges[index], holder);
+	for (index = 0; index < value->count; index++) {
+		motion_length_hold(&value->ops[index].length[0], holder);
+		motion_length_hold(&value->ops[index].length[1], holder);
+	}
+	for (index = 0; index < value->track_count; index++) {
+		motion_length_hold(&value->tracks[index].size, holder);
+		motion_length_hold(&value->tracks[index].minimum, holder);
+		motion_length_hold(&value->tracks[index].computed_maximum, holder);
+	}
+}
+
 /* Makes a value of its own (the functions copied) from another, which may borrow; ENOMEM leaves it as it was. */
 static int
 motion_keep(
@@ -641,9 +678,8 @@ motion_keep(
 	struct css_track *tracks;
 	void *items;
 
-	/* A kept calculation the value holds lives while the table does. */
-	if (from->length.unit == CSS_UNIT_CALC || from->length.unit == CSS_UNIT_CALC_MIX)
-		css_calc_kept_hold((uint32_t)from->length.value, holder);
+	/* The kept calculations the value holds live while the table keeps it (css_motions_rehold holds them again). */
+	motion_value_hold(from, holder);
 
 	copy = NULL;
 	if (from->count > 0) {
@@ -2576,6 +2612,51 @@ css_motions_destroy(
 	free(motions->slots);
 	css_calc_kept_release(&motions->calc_holder);
 	free(motions);
+}
+
+/*
+ * Holds again only the kept calculations the table's values have now: the values the cascade gave last and the ends of the
+ * transitions that run.  The chunks that only the values it let go held are free once nothing else holds them.
+ */
+void
+css_motions_rehold(
+	struct css_motions *motions)
+{
+	struct css_calc_holder fresh;
+	struct motion_record *record;
+	struct motion_channel *channel;
+	size_t index;
+	int kind;
+
+	if (motions == NULL)
+		return;
+
+	/* The new holder holds what the values have before the old one lets go, so that none of them is free between. */
+	memset(&fresh, 0, sizeof(fresh));
+	for (index = 0; index < motions->capacity; index++) {
+		record = motions->slots[index];
+		if (record == NULL || record->channel == NULL)
+			continue;
+		for (kind = 0; kind < MOTION_CHANNELS_ALL; kind++) {
+			channel = &record->channel[kind];
+			if (channel->has_last)
+				motion_value_hold(&channel->last, &fresh);
+			if (channel->run != NULL) {
+				motion_value_hold(&channel->run->from, &fresh);
+				motion_value_hold(&channel->run->to, &fresh);
+			}
+		}
+	}
+	css_calc_kept_release(&motions->calc_holder);
+	motions->calc_holder = fresh;
+}
+
+/* Tells whether the table is to hold its kept calculations again: it made many entries while the table of them has few free chunks. */
+int
+css_motions_calc_crowded(
+	const struct css_motions *motions)
+{
+	return motions != NULL && css_calc_kept_crowded(&motions->calc_holder);
 }
 
 /*

@@ -196,17 +196,19 @@ dom_control_value(
 
 	/* An input's default value is its value attribute. */
 	attribute = dom_attribute_ascii(element, "value");
-	if (attribute == NULL)
-		return 0;
 
 	/* The attribute's units. */
-	for (index = 0; index < attribute->length; index++) {
+	for (index = 0; attribute != NULL && index < attribute->length; index++) {
 		/* Copies each actual attribute unit without changing its owning atom. */
 		unit = vm_string_at(attribute, index);
 		error = wb_units_append(out, &unit, 1);
 		if (error != 0)
 			return error;
 	}
+
+	/* An input shows it as its type's sanitization makes it (a value of the control's own was when it was set, or is what the user is typing). */
+	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_INPUT)
+		return dom_input_sanitize(element, out);
 
 	/* Succeeded: the attribute's value is written. */
 	return 0;

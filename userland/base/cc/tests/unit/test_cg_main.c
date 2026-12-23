@@ -122,6 +122,10 @@ has_line(
 	size_t line_length;
 	size_t length;
 
+	/* An empty text has no line, and its buffer may not be there at all. */
+	if (text->length == 0)
+		return 0;
+
 	/* Looks at each line of the text. */
 	line_length = strlen(line);
 	start = (const char *)text->data;

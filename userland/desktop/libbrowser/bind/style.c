@@ -314,6 +314,7 @@ static int style_is_space(uint16_t unit);
 static int style_member_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int style_member_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int style_css_supports(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int style_css_escape(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int style_number_maybe(const struct vm_string *name, const struct vm_string *value);
 static int style_integer_name(const struct vm_string *name, const char *ascii);
 static int style_zero_length_name(const struct vm_string *name, const char *ascii);
@@ -470,6 +471,14 @@ bind_style_install(
 	status = bind_define_operation(window->realm, css, "supports", 1, style_css_supports);
 	if (status != 0)
 		return status;
+	status = bind_define_operation(window->realm, css, "escape", 1, style_css_escape);
+	if (status != 0)
+		return status;
+
+	/* The namespace names itself to Object.prototype.toString. */
+	status = bind_define_tag(window->realm, css, "CSS");
+	if (status != 0)
+		return status;
 
 	/* Succeeded: the prototype has the accessors. */
 	return 0;
@@ -598,6 +607,45 @@ style_css_supports(
 
 	/* Unsupported declarations and conditions are false. */
 	*result = vm_value_boolean(valid);
+	return 0;
+}
+
+/* Answers CSS.escape: an identifier written as CSSOM serializes one. */
+static int
+style_css_escape(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct vm_string *name;
+	struct wb_units units;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* The identifier is required. */
+	if (count == 0U) {
+		status = vm_throw_type_error(realm, "Failed to execute 'escape' on 'CSS': 1 argument required, but only 0 present.");
+		return status;
+	}
+
+	/* The identifier as a string. */
+	status = bind_to_string(realm, args[0], &name);
+	if (status != 0)
+		return status;
+
+	/* Its serialization, collected apart and then made a string. */
+	wb_units_init(&units);
+	status = css_serialize_ident(name, &units);
+	if (status == 0)
+		status = bind_units(realm, units.data, units.length, result);
+	wb_units_release(&units);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the escaped identifier. */
 	return 0;
 }
 
@@ -2253,6 +2301,7 @@ style_remove(
 	struct vm_string *value;
 	struct vm_cell *name_root;
 	struct vm_string *written;
+	const struct vm_string *other;
 	uint32_t index;
 	vm_value key;
 	vm_value joined;
@@ -2302,6 +2351,20 @@ style_remove(
 		status = style_remove_covered(realm, &list, expansion, 1, 1, &removed);
 		if (status != 0)
 			goto cleanup;
+	}
+
+	/* A shorthand kept whole goes with the declarations of the properties it sets. */
+	index = 0;
+	while (expansion == NULL && style_whole_of(name) != NULL && index < list.names->length) {
+		other = (const struct vm_string *)vm_value_as_cell(list.names->elements[index]);
+		if (!style_whole_covers(name, other)) {
+			index++;
+			continue;
+		}
+		status = style_list_remove_at(realm, &list, index);
+		if (status != 0)
+			goto cleanup;
+		removed = 1;
 	}
 
 	/* Each declaration of the property, the last one's value reported. */
