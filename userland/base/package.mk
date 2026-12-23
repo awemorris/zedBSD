@@ -270,9 +270,15 @@ STANDALONE_SHLIB_LDFLAGS = \
 	-Wl,--hash-style=both -Bsymbolic-functions \
 	-Wl,-z,now,-z,relro,-z,separate-code,-z,stack-size=0x100000
 
+#
 # A static library's objects take the caller's flags (the top-level build's).
+# Its -Iinclude and -Isrc name the tree's directories, but the package is
+# compiled in its own directory, so they are taken from the top of the tree
+# instead (-I. stays the package's directory, as for the other types).
+#
+standalone_caller_cppflags = $(patsubst -Iinclude,-I"$(REPO_ROOT)/include",$(patsubst -Isrc,-I"$(REPO_ROOT)/src",$(CPPFLAGS)))
 STANDALONE_LIB_CFLAGS = \
-	$(CPPFLAGS) $(CFLAGS) -std=c11 -D_DEFAULT_SOURCE $(STANDALONE_OPT_CFLAGS) -Wall -Wextra -Werror \
+	$(standalone_caller_cppflags) $(CFLAGS) -std=c11 -D_DEFAULT_SOURCE $(STANDALONE_OPT_CFLAGS) -Wall -Wextra -Werror \
 	-I"$(REPO_ROOT)"
 
 ################################################
