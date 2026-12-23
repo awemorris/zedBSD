@@ -240,6 +240,8 @@ struct css_anchor_expr {
 	float vmax;
 	float cqw;
 	float cqh;
+	float cqmin;
+	float cqmax;
 	float percent;
 	int has_percent;
 	int count;
@@ -468,6 +470,21 @@ enum css_ruby_position {
 	CSS_RUBY_POSITION_UNDER
 };
 
+/*
+ * The marks of text-emphasis-style (none first).  AUTO is filled or open
+ * with no shape named: a dot in horizontal writing, a sesame in vertical.
+ */
+enum css_emphasis_mark {
+	CSS_EMPHASIS_NONE,
+	CSS_EMPHASIS_AUTO,
+	CSS_EMPHASIS_DOT,
+	CSS_EMPHASIS_CIRCLE,
+	CSS_EMPHASIS_DOUBLE_CIRCLE,
+	CSS_EMPHASIS_TRIANGLE,
+	CSS_EMPHASIS_SESAME,
+	CSS_EMPHASIS_STRING
+};
+
 /* The values of ruby-align: where the shorter of a base and its annotation leaves the room it has. */
 enum css_ruby_align {
 	CSS_RUBY_ALIGN_SPACE_AROUND,
@@ -646,6 +663,18 @@ enum css_cursor {
 	CSS_CURSOR_GRABBING,
 	CSS_CURSOR_ZOOM_IN,
 	CSS_CURSOR_ZOOM_OUT
+};
+
+/*
+ * The keywords of transform-box: the box an SVG element's transform-origin and percentages are measured in.  Any but the
+ * view box is taken as the element's bounding box.
+ */
+enum css_transform_box {
+	CSS_TRANSFORM_BOX_VIEW,
+	CSS_TRANSFORM_BOX_CONTENT,
+	CSS_TRANSFORM_BOX_BORDER,
+	CSS_TRANSFORM_BOX_FILL,
+	CSS_TRANSFORM_BOX_STROKE
 };
 
 /* The keywords of object-fit. */
@@ -1027,6 +1056,18 @@ struct css_matrix {
 	float a, b, c, d, e, f;
 };
 
+/* What a style's own transform is made of, with its origin and the zoom its lengths are under. */
+struct css_transform_parts {
+	const struct css_transform_op *ops;
+	int op_count;
+	int own;
+	struct css_length translate[2];
+	float rotate[4];
+	float scale[3];
+	struct css_length origin[2];
+	float zoom;
+};
+
 /*
  * The shape of a float's shape-outside: a basic shape or a gradient, with
  * the reference box its coordinates are in.  Lengths are computed (pixels or
@@ -1208,7 +1249,10 @@ enum css_font_display {
  * range of weights it covers, whether it is italic (or oblique), its
  * unicode-range (sorted, with the touching ranges joined, in the sheet's
  * arena; none for every code point), its font-display (a
- * css_font_display), and its
+ * css_font_display), the measures it overrides (ascent-override,
+ * descent-override and line-gap-override as a share of the font size, 1.0
+ * for 100%, below zero for normal or none given) and the share its glyphs
+ * are scaled by (size-adjust, 1.0 for none), and its
  * sources in order of preference (URLs as atoms, resolved against the
  * sheet once the page resolves the sheet's URLs, each with its format;
  * local() sources are not kept).
@@ -1221,6 +1265,10 @@ struct css_font_face {
 	const struct css_unicode_range *ranges;
 	size_t range_count;
 	int display;
+	float ascent_override;
+	float descent_override;
+	float line_gap_override;
+	float size_adjust;
 	struct vm_string *sources[CSS_FONT_SOURCES];
 	int formats[CSS_FONT_SOURCES];
 	size_t source_count;
@@ -1562,7 +1610,7 @@ enum css_table_layout {
 #define CSS_COLOR_SCHEME_ONLY 4
 
 /* The bytes of a style's bits of the properties an !important declaration sets (css_style.animation_held). */
-#define CSS_STYLE_HELD_BYTES 40
+#define CSS_STYLE_HELD_BYTES 48
 
 /*
  * The inherited SVG properties a transition moves, without the values running transitions show: what an element's own
@@ -1843,6 +1891,9 @@ struct css_style {
 	struct css_length transform_origin[2];
 	float transform_origin_z;
 
+	/* transform-box (enum css_transform_box); only an SVG element's transform reads it, as a box's reference box is its border box. */
+	int transform_box;
+
 	/* Whether transform is anything but none (the box then contains its descendants out of the flow). */
 	int transform_set;
 
@@ -1884,6 +1935,15 @@ struct css_style {
 	 */
 	float scroll_margin[4];
 	struct css_length scroll_padding[4];
+
+	/*
+	 * CSS Scroll Snap, none of them inherited: scroll-snap-type (CSS_SNAP_* axis and mandatory bit; 0 is none),
+	 * scroll-snap-align (CSS_SNAP_ALIGN_* for the block and then the inline axis; the keywords name logical sides,
+	 * resolved against the scroll container's writing mode) and scroll-snap-stop (CSS_SNAP_STOP_*).
+	 */
+	unsigned char scroll_snap_type;
+	unsigned char scroll_snap_align[2];
+	unsigned char scroll_snap_stop;
 
 	/*
 	 * column-rule: the width (pixels with the zoom applied; it stays 3 when the style is none), the style
@@ -1979,6 +2039,8 @@ struct css_style {
 	int writing_sideways;
 	int text_orientation;
 	int container_type;
+	/* container-name: none (NULL) or the names joined by spaces (an atom). */
+	struct vm_string *container_name;
 
 	/* Tables: the spacing between the cells (across, then down, in pixels), and whether the borders collapse. */
 	float border_spacing[2];
@@ -1988,6 +2050,19 @@ struct css_style {
 	int ruby_position;
 	int ruby_align;
 	int ruby_overhang;
+	/*
+	 * text-emphasis (inherited): the mark (css_emphasis_mark), whether it is
+	 * the open one, the string drawn when the mark is one, the color (or
+	 * currentcolor), and text-emphasis-position: under, and left (else over
+	 * and right).
+	 */
+	int text_emphasis_mark;
+	int text_emphasis_open;
+	struct vm_string *text_emphasis_text;
+	uint32_t text_emphasis_color;
+	int text_emphasis_current_color;
+	int text_emphasis_under;
+	int text_emphasis_left;
 	/* table-layout (css_table_layout; not inherited). */
 	int table_layout;
 	/* Multiple columns: column-count (0 for auto), column-width in pixels (0 for auto), column-fill, column-span, and the breaks (css_break_*). */
@@ -2167,6 +2242,21 @@ typedef int (*css_element_url_resolver)(void *context, const struct dom_element 
  */
 typedef int (*css_container_lookup)(void *context, const struct dom_element *container, float *width, float *height);
 
+/*
+ * One query container and the size of its content box, which the container-
+ * relative units and the @container rules measure.  element is only compared
+ * (the layout is gone by the time it is asked, and the element may be too); a
+ * width below 0 says the element went out of the document, so none is known.
+ * order is the box's place in tree order, by which the first box of an element
+ * is kept.
+ */
+struct css_container_size {
+	const struct dom_element *element;
+	float width;
+	float height;
+	uint32_t order;
+};
+
 /* A native ordered top-level source list owns immutable entries until its final release. */
 struct css_rule_model;
 
@@ -2220,6 +2310,7 @@ int css_case_serialize(const uint16_t *name, size_t name_length, const uint16_t 
 int css_color_url_serialize(const uint16_t *units, size_t length, struct wb_units *out, int *handled);
 int css_decoration_line_parse(const uint16_t *units, size_t length, int *lines);
 int css_serialize_ident(const struct vm_string *name, struct wb_units *out);
+int css_serialize_ident_units(const uint16_t *units, size_t length, struct wb_units *out);
 int css_line_names_serialize(const struct css_line_names *names, struct wb_units *out);
 void css_subgrid_lines(const struct css_subgrid_names *declared, int count, struct css_line_names *lines);
 int css_grid_line_serialize(const struct css_grid_place *place, int end, struct wb_units *out);
@@ -2342,6 +2433,9 @@ void css_engine_set_scope(struct css_engine *engine, struct dom_node *scope);
 int css_engine_parse_media(struct css_engine *engine, const uint16_t *units, size_t length, const struct css_media **media);
 /* Tells whether a media list (with its parents; NULL for none) holds in the engine's environment now. */
 int css_engine_media_holds(const struct css_engine *engine, const struct css_media *media);
+/* The pixels an em is worth where no element has one (the initial font size), as in a media query. */
+#define CSS_MEDIA_EM_PIXELS 16.0f
+
 /* What a media query is tested against: the viewport (CSS pixels), the color scheme, the resolution (dppx) and the screen (CSS pixels; 0 or less: the viewport stands for it). */
 struct css_media_env {
 	float width;
@@ -2352,8 +2446,30 @@ struct css_media_env {
 	float device_height;
 	/* Nonzero when scripting is enabled for the document (the scripting media feature). */
 	int scripting;
+	/* The font sizes em (ex, ch, cap, ic) and rem (rch) are measured against: the initial one for @media. */
+	float em;
+	float rem;
+	/* The line heights lh and rlh are measured against, or 0 for a normal one of em or rem (@media). */
+	float lh;
+	float rlh;
+	/* The viewport the viewport units are measured against: width and height themselves for @media. */
+	float viewport_width;
+	float viewport_height;
 };
 int css_media_text_matches(const uint16_t *units, size_t length, const struct css_media_env *env, int *matches);
+/*
+ * Writes a media query list written as text as CSSOM serializes it into out
+ * (the queries joined by ", "); ends (of size_t) gets where each query ends.
+ * Returns 0, or ENOMEM.
+ */
+int css_media_text_canonical(const uint16_t *units, size_t length, struct wb_units *out, struct wb_vector *ends);
+/*
+ * Writes an @container prelude as CSSOM serializes it: for each query its
+ * name and then its condition (either may be empty), ", " after each part;
+ * ends (of size_t) gets where each part ends.  *valid is 0 for a prelude
+ * that drops its rule.  Returns 0, or ENOMEM.
+ */
+int css_container_text_canonical(const uint16_t *units, size_t length, struct wb_units *out, struct wb_vector *ends, int *valid);
 /* Reads a sizes attribute written as text and gives the width in pixels of the source size it names for the environment (0, or ENOMEM). */
 int css_sizes_text_width(const uint16_t *units, size_t length, const struct css_media_env *env, float *width);
 void css_engine_set_viewport(struct css_engine *engine, float width, float height);
@@ -2376,6 +2492,14 @@ int css_engine_has_starting(const struct css_engine *engine);
 void css_engine_set_base_zoom(struct css_engine *engine, float zoom);
 float css_engine_base_zoom(const struct css_engine *engine);
 void css_engine_set_container_lookup(struct css_engine *engine, css_container_lookup lookup, void *context);
+/*
+ * Keeps the sizes of a document's query containers, ordered by the elements'
+ * addresses, for css_engine_container_size; the ones kept before go.  Without
+ * memory none is kept and ENOMEM is reported.
+ */
+int css_engine_set_container_sizes(struct css_engine *engine, const struct css_container_size *sizes, size_t count);
+/* A css_container_lookup over the sizes an engine keeps (context: the engine). */
+int css_engine_container_size(void *context, const struct dom_element *container, float *width, float *height);
 int css_engine_container_missed(const struct css_engine *engine);
 size_t css_engine_container_uses(const struct css_engine *engine);
 uint32_t css_engine_container_lookups(const struct css_engine *engine);
@@ -2385,11 +2509,13 @@ void css_engine_container_use(const struct css_engine *engine, size_t index, con
 void css_engine_forget_styles(struct css_engine *engine);
 
 /*
- * Retires every kept style that asked for a query container whose size the lookup
- * now gives differently from the one the style was made with (a height only
- * counts for a container of both sizes; no container and an unknown size count
- * as none), and forgets the misses and the sizes used.  A retired style is
- * computed again and compared with the kept one.  Returns how many were retired.
+ * Retires every kept style that asked for a query container when a container
+ * among the ancestors it looked at differs now from what the style was made
+ * with (its type, its name, its size as the lookup gives it, or the font size,
+ * line height or zoom of one of a size; a height only counts for a container of
+ * both sizes, and an unknown size counts as none),
+ * and forgets the misses and the sizes used.  A retired style is computed
+ * again and compared with the kept one.  Returns how many were retired.
  */
 size_t css_engine_containers_retire(struct css_engine *engine, css_container_lookup lookup, void *context);
 
@@ -2671,8 +2797,9 @@ struct css_record_flag {
  *    follows such a value of the parent's, which a style without it does not
  *  - contained, container_missed: the style asked for a query container's size (and there may have been no container) /
  *    a container's size was not known (never set by a lane)
- *  - contained_width, contained_height: the size of the query container the style was made with (below 0: none, or none
- *    that was known; a height only for a container of both sizes)
+ *  - contained_reach, contained_key: how many of the element's ancestors the style's container questions looked at
+ *    (UINT32_MAX: all of them), and a hash of the containers among those as they were (their types, names, known sizes and,
+ *    for one of a size, font size, line height and zoom)
  *  - stop: CSS_STOP_*; anything but CSS_STOP_NONE means the style is not to be used
  *  - em_size: the font size the lengths in font-relative units were measured from (0: the style's own, as a style given
  *    from another element's is)
@@ -2687,8 +2814,8 @@ struct css_cascade_record {
 	int anchor_clear;
 	int takes;
 	int contained;
-	float contained_width;
-	float contained_height;
+	uint32_t contained_reach;
+	uint64_t contained_key;
 	int container_missed;
 	int stop;
 	float em_size;
@@ -2914,6 +3041,13 @@ void css_transform_list_matrix(const struct css_transform_op *ops, int count, fl
 void css_transform_list_matrix3d(const struct css_transform_op *ops, int count, float width, float height, double *out);
 /* The matrix of a style's own transform: translate, rotate, scale, then the functions of transform; with no origin. */
 void css_transform_own_matrix(const struct css_style *style, float width, float height, struct css_matrix *out);
+/* Takes a style's transform apart (the list of functions stays the style's). */
+void css_transform_parts_of(const struct css_style *style, struct css_transform_parts *parts);
+/*
+ * The matrix of parts about their origin, as an SVG element's is: box is the reference box (x, y, width, height) without the
+ * zoom, the origin measured from its corner, and so is the matrix.  Gives 0 when there is no transform (out is then not written).
+ */
+int css_transform_parts_matrix(const struct css_transform_parts *parts, const float box[4], struct css_matrix *out);
 /* Whether a box of a style is the containing block of the fixed boxes inside it (root: the box is the document's root; contained: layout and paint containment apply to it). */
 int css_style_contains_fixed(const struct css_style *style, int root, int contained);
 /* How many layers a style's background has (the length of its background-image list; at least one). */
@@ -2946,6 +3080,24 @@ int css_custom_value(const struct css_style *style, const struct vm_string *name
 #define CSS_WILL_CHANGE_INLINE 0x04
 #define CSS_WILL_CHANGE_CONTEXT 0x08
 #define CSS_WILL_CHANGE_ABSOLUTE 0x10
+
+/* scroll-snap-type (css_style.scroll_snap_type): the axis in the low three bits, mandatory added to it; 0 is none. */
+#define CSS_SNAP_NONE 0
+#define CSS_SNAP_X 1
+#define CSS_SNAP_Y 2
+#define CSS_SNAP_BLOCK 3
+#define CSS_SNAP_INLINE 4
+#define CSS_SNAP_BOTH 5
+#define CSS_SNAP_AXIS 0x07
+#define CSS_SNAP_MANDATORY 0x08
+
+/* scroll-snap-align (css_style.scroll_snap_align) and scroll-snap-stop (css_style.scroll_snap_stop). */
+#define CSS_SNAP_ALIGN_NONE 0
+#define CSS_SNAP_ALIGN_START 1
+#define CSS_SNAP_ALIGN_END 2
+#define CSS_SNAP_ALIGN_CENTER 3
+#define CSS_SNAP_STOP_NORMAL 0
+#define CSS_SNAP_STOP_ALWAYS 1
 
 /* The keywords a touch-action declaration names, as the bits of css_style.touch_action (0 is auto). */
 #define CSS_TOUCH_ACTION_NONE 0x001U

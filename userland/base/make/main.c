@@ -131,7 +131,9 @@ static int makefiles_read;
 static void add_string(char ***list, size_t *count, const char *text);
 static void read_makeflags(struct request *request, const char *flags);
 static void reread_makeflags(struct request *request);
+static const char *added_makeflags(const char *flags);
 static void take_makefile_variables(struct request *request, const struct request *added);
+static int has_variable(const struct request *request, size_t count, const char *assignment);
 static void drop_repeated_variables(struct request *request);
 static size_t variable_name_length(const char *assignment);
 static void take_overrides(struct request *request, size_t started);
@@ -396,16 +398,20 @@ reread_makeflags(
 	struct request added;
 	struct make_options before;
 	struct variable *variable;
+	const char *text;
 	char *flags;
 	size_t started;
 
 	/* Its value now, which may hold the options make was started with too; after undefine there is none. */
 	flags = value_now("MAKEFLAGS");
 
-	/* The options and the variables. */
+	/* The options and the variables: of what was added alone, whose first word may be letters, or of a new value. */
 	before = make_options;
 	memset(&added, 0, sizeof(added));
-	read_makeflags(&added, flags);
+	text = added_makeflags(flags);
+	if (text == NULL)
+		text = flags;
+	read_makeflags(&added, text);
 
 	/* -S does not take away a -k that make was started with. */
 	if (before.keep_going)
@@ -442,6 +448,37 @@ reread_makeflags(
 }
 
 /*
+ * Returns what a makefile added to a value of MAKEFLAGS (or NULL) after the
+ * one that this make wrote, or NULL when it did more to it than add.
+ */
+static const char *
+added_makeflags(
+	const char *flags)
+{
+	const char *added;
+	size_t length;
+	int compare;
+
+	/* No value has nothing of this make's. */
+	if (flags == NULL)
+		return NULL;
+
+	/* The value starts with the one that was written. */
+	length = strlen(written_makeflags);
+	compare = strncmp(flags, written_makeflags, length);
+	if (compare != 0)
+		return NULL;
+
+	/* Another word comes after it, or nothing. */
+	added = flags + length;
+	if (length > 0 && added[0] != '\0' && added[0] != ' ')
+		return NULL;
+
+	/* Succeeded: what is after it. */
+	return added;
+}
+
+/*
  * Adds the variables that a makefile put into MAKEFLAGS to those make was
  * started with, for a recursive make.  One of the same name as one of
  * those is that one, or yields to it.
@@ -451,34 +488,44 @@ take_makefile_variables(
 	struct request *request,
 	const struct request *added)
 {
-	const char *assignment;
 	size_t started;
 	size_t index;
-	size_t other;
+	int known;
+
+	/* Each one, against those make was started with: a new name joins them. */
+	started = request->variable_count;
+	for (index = 0; index < added->variable_count; index++) {
+		known = has_variable(request, started, added->variables[index]);
+		if (!known)
+			add_string(&request->variables, &request->variable_count, added->variables[index]);
+	}
+}
+
+/* Tests whether one of the first count variables of a request has the name of an assignment. */
+static int
+has_variable(
+	const struct request *request,
+	size_t count,
+	const char *assignment)
+{
+	size_t index;
 	size_t length;
 	size_t other_length;
 	int compare;
-	int known;
 
-	/* Each one, against those make was started with. */
-	started = request->variable_count;
-	for (index = 0; index < added->variable_count; index++) {
-		assignment = added->variables[index];
-		length = variable_name_length(assignment);
-		known = 0;
-		for (other = 0; other < started; other++) {
-			other_length = variable_name_length(request->variables[other]);
-			if (other_length != length)
-				continue;
-			compare = strncmp(assignment, request->variables[other], length);
-			if (compare == 0)
-				known = 1;
-		}
-
-		/* A new name joins them. */
-		if (!known)
-			add_string(&request->variables, &request->variable_count, assignment);
+	/* Each of them. */
+	length = variable_name_length(assignment);
+	for (index = 0; index < count; index++) {
+		other_length = variable_name_length(request->variables[index]);
+		if (other_length != length)
+			continue;
+		compare = strncmp(assignment, request->variables[index], length);
+		if (compare == 0)
+			return 1;
 	}
+
+	/* None has it. */
+	return 0;
 }
 
 /*
@@ -1379,10 +1426,9 @@ write_makeflags(
 
 /*
  * Returns a value of MAKEFLAGS, to be freed: the letters of the options
- * without a dash, then the other options, then what a makefile added to the
- * value (added, empty for none), then " -- " and the variables of the
- * request, with blanks and backslashes escaped.  Letters without a dash are
- * read only in the first word, so what was added goes before the variables.
+ * without a dash, then the other options, then " -- " and the variables of
+ * the request, with blanks and backslashes escaped, then what a makefile
+ * added to the value (added, empty for none), where a += leaves it.
  */
 static char *
 makeflags_value(
@@ -1390,19 +1436,15 @@ makeflags_value(
 	const char *added)
 {
 	struct buffer flags;
+	const char *equals;
 	char *value;
+	size_t length;
 	size_t index;
+	int known;
 
 	/* The options. */
 	memset(&flags, 0, sizeof(flags));
 	add_options(&flags);
-
-	/* What was added, with a blank between it and an option. */
-	if (added[0] != '\0') {
-		if (flags.length > 0 && added[0] != ' ')
-			buffer_add_char(&flags, ' ');
-		buffer_add_string(&flags, added);
-	}
 
 	/* The variables. */
 	if (request->variable_count > 0)
@@ -1412,6 +1454,25 @@ makeflags_value(
 		add_escaped(&flags, request->variables[index]);
 	}
 
+	/* What was added, after a blank.  Letters that start it get a dash, as they are no first word here. */
+	added += strspn(added, " ");
+	length = strcspn(added, " =");
+	if (added[0] != '\0')
+		buffer_add_char(&flags, ' ');
+	if (length > 0 && added[0] != '-' && added[length] != '=')
+		buffer_add_char(&flags, '-');
+	buffer_add_string(&flags, added);
+
+	/* An added variable does not count when make was started with one of its name: that comes again. */
+	equals = strchr(added, '=');
+	for (index = 0; equals != NULL && index < request->variable_count; index++) {
+		known = has_variable(reading_request, reading_request->variable_count, request->variables[index]);
+		if (known) {
+			buffer_add_string(&flags, " -- ");
+			add_escaped(&flags, request->variables[index]);
+		}
+	}
+
 	/* Succeeded: the text, empty without either. */
 	value = buffer_finish(&flags);
 	return value;
@@ -1419,9 +1480,8 @@ makeflags_value(
 
 /*
  * Returns what MAKEFLAGS is to be, to be freed, in the environment of a
- * $(shell) run while the makefiles are read, or NULL for what it is: when
- * MAKEOVERRIDES was not changed, with .POSIX, or when a makefile did more to
- * MAKEFLAGS than add to it.
+ * $(shell) run while the makefiles are read, or NULL for what it is: when a
+ * makefile did more to MAKEFLAGS than add to it.
  */
 static char *
 shell_makeflags(
@@ -1432,13 +1492,11 @@ shell_makeflags(
 	struct variable *flags;
 	const char *added;
 	char *followed;
-	size_t length;
 	size_t index;
 	int in_shell;
-	int compare;
 
-	/* Only while the makefiles are read; POSIX has no MAKEOVERRIDES. */
-	if (reading_request == NULL || make_posix)
+	/* Only while the makefiles are read. */
+	if (reading_request == NULL)
 		return NULL;
 
 	/* What is expanded for an environment already has what that one has. */
@@ -1461,28 +1519,20 @@ shell_makeflags(
 	take_overrides(&taken, taken.variable_count);
 	variable_shell_need_end();
 
-	/* The copy still has the request's own list: nothing changed. */
-	if (taken.variables == reading_request->variables)
-		return NULL;
-
 	/* What a makefile added to the value this make wrote stays; a value that was replaced is left as it is. */
 	added = NULL;
 	flags = variable_lookup(&make_global_scope, "MAKEFLAGS", 9);
-	if (flags != NULL && flags->flavor == FLAVOR_SIMPLE) {
-		length = strlen(written_makeflags);
-		compare = strncmp(flags->value, written_makeflags, length);
-		if (compare == 0)
-			added = flags->value + length;
-		if (added != NULL && length > 0 && added[0] != '\0' && added[0] != ' ')
-			added = NULL;
-	}
+	if (flags != NULL && flags->flavor == FLAVOR_SIMPLE)
+		added = added_makeflags(flags->value);
 
-	/* MAKEFLAGS with the variables of the copy. */
+	/* MAKEFLAGS with the variables of the copy, then what was added, where a += leaves it. */
 	followed = NULL;
 	if (added != NULL)
 		followed = makeflags_value(&taken, added);
 
-	/* The list of the copy is done with. */
+	/* The list of the copy is done with, unless it is still the request's own. */
+	if (taken.variables == reading_request->variables)
+		return followed;
 	for (index = 0; index < taken.variable_count; index++)
 		free(taken.variables[index]);
 	free(taken.variables);
@@ -1658,6 +1708,7 @@ remake_one(
 	int missing)
 {
 	struct target *target;
+	struct goal goal;
 	long long seconds;
 	long nanoseconds;
 	int existed;
@@ -1693,7 +1744,9 @@ remake_one(
 	existed = target->exists;
 	seconds = target->seconds;
 	nanoseconds = target->nanoseconds;
-	failed = update_goal(target, 0);
+	memset(&goal, 0, sizeof(goal));
+	goal.target = target;
+	failed = update_goals(&goal, 1, 0);
 	if (failed)
 		exit(2);
 	update_time_of(target);
@@ -1775,7 +1828,9 @@ static int
 make_goals(
 	const struct request *request)
 {
-	struct target *goal;
+	struct goal *goals;
+	struct goal single;
+	struct target *target;
 	const char *name;
 	const char *cursor;
 	const char *word;
@@ -1784,31 +1839,27 @@ make_goals(
 	size_t index;
 	size_t read;
 	int failed;
-	int any_failed;
 	int different;
 
-	/* The command line's goals, in order. */
-	any_failed = 0;
+	/* The command line's goals, in order, made together. */
 	if (request->goal_count > 0) {
+		/* One entry for each goal. */
+		goals = make_malloc(request->goal_count * sizeof(*goals));
+		memset(goals, 0, request->goal_count * sizeof(*goals));
+
 		/* The file of a goal stays, also when a chain of implicit rules for another goal makes it. */
 		for (index = 0; index < request->goal_count; index++) {
-			goal = target_enter(request->goals[index]);
-			goal->kept = 1;
+			target = target_enter(request->goals[index]);
+			target->kept = 1;
+			goals[index].target = target;
 		}
 
-		/* Each goal. */
-		for (index = 0; index < request->goal_count; index++) {
-			goal = target_enter(request->goals[index]);
-			failed = update_goal(goal, 1);
-			if (!failed)
-				continue;
-			any_failed = 1;
-			if (!make_options.keep_going)
-				break;
-		}
+		/* Makes them, at the same time as far as jobs are free. */
+		failed = update_goals(goals, request->goal_count, 1);
+		free(goals);
 
 		/* Reports whether any goal failed. */
-		return any_failed;
+		return failed;
 	}
 
 	/* The first target, unless .DEFAULT_GOAL has another name now. */
@@ -1842,7 +1893,8 @@ make_goals(
 	}
 
 	/* Succeeded or not: the one goal. */
-	goal = target_enter(name);
-	failed = update_goal(goal, 1);
+	memset(&single, 0, sizeof(single));
+	single.target = target_enter(name);
+	failed = update_goals(&single, 1, 1);
 	return failed;
 }

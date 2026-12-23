@@ -470,7 +470,7 @@ kwl_ping_pong(
 
 	/* No ping is out any more. */
 	client->ping_serial = 0;
-	printf("KWL PING pong client=%llu serial=%u\n", (unsigned long long)client->number, serial);
+	printf("KWL PING pong client=%llu\n", (unsigned long long)client->number);
 
 	/* A client that was not responding is again, and its title bars are drawn so. */
 	if (client->unresponsive) {

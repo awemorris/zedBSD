@@ -17,6 +17,7 @@
 #include "textedit.h"
 
 #include "include/kern/os-name.h"
+#include "userland/desktop/typed-log.h"
 
 #include <errno.h>
 #include <limits.h>
@@ -90,6 +91,7 @@ static int app_dialog_buttons(const struct te_app *app);
 static void app_choose(struct te_app *app, int saving);
 static void app_chosen(struct te_app *app, const struct te_event *event);
 static int app_inside(const struct te_rect *rect, int x, int y);
+static void app_message_show(struct te_app *app, const char *message);
 static void app_error_message(struct te_app *app, const char *what, const char *name, int error);
 
 /*
@@ -586,11 +588,34 @@ te_app_message(
 	struct te_app *app,
 	const char *message)
 {
-	/* The message and its end. */
-	snprintf(app->message, sizeof(app->message), "%s", message);
-	app->message_until = app->now + APP_MESSAGE_MS;
-	app->dirty = 1;
+	/* The message on the frame, and the log line the tests read. */
+	app_message_show(app, message);
 	te_log("MESSAGE %s", message);
+}
+
+/*
+ * Shows a message that quotes what the user typed, made of before, typed
+ * and after.  The frame shows the whole message; the log line says the
+ * typed part only by its length unless it was asked for.
+ */
+void
+te_app_message_typed(
+	struct te_app *app,
+	const char *before,
+	const char *typed,
+	const char *after)
+{
+	char message[TE_FIND_MAX + 64];
+	char room[TYPED_LOG_ROOM];
+	const char *said;
+
+	/* The message on the frame. */
+	snprintf(message, sizeof(message), "%s%s%s", before, typed, after);
+	app_message_show(app, message);
+
+	/* The log line the tests read. */
+	said = typed_log_text(room, typed);
+	te_log("MESSAGE %s%s%s", before, said, after);
 }
 
 /*
@@ -1765,9 +1790,14 @@ te_app_replace(
 	if (all) {
 		count = te_edit_replace_all(app, app->replace_with, with_length);
 		te_log("REPLACE all count=%lu", (unsigned long)count);
+		/* Nothing replaced: the message quotes the text looked for. */
 		if (count == 0U) {
-			snprintf(message, sizeof(message), "No matches for \"%s\"", app->find);
-		} else if (count == 1U) {
+			te_app_message_typed(app, "No matches for \"", app->find, "\"");
+			return;
+		}
+
+		/* How many places were replaced. */
+		if (count == 1U) {
 			snprintf(message, sizeof(message), "Replaced 1 place");
 		} else {
 			snprintf(message, sizeof(message), "Replaced %lu places", (unsigned long)count);
@@ -1992,6 +2022,18 @@ app_inside(
 	return 1;
 }
 
+/* Puts a message at the bottom of the frame for a while. */
+static void
+app_message_show(
+	struct te_app *app,
+	const char *message)
+{
+	/* The message and its end. */
+	snprintf(app->message, sizeof(app->message), "%s", message);
+	app->message_until = app->now + APP_MESSAGE_MS;
+	app->dirty = 1;
+}
+
 /* Shows why a file could not be opened, saved or listed. */
 static void
 app_error_message(
@@ -2159,6 +2201,8 @@ app_text(
 	size_t end;
 	size_t total;
 	int error;
+	char room[TYPED_LOG_ROOM];
+	const char *said;
 
 	/* Not while a dialog or the chooser asks. */
 	if (app->dialog != TE_DIALOG_NONE || app->choosing)
@@ -2190,5 +2234,8 @@ app_text(
 		te_app_message(app, "Not enough memory.");
 	te_edit_reveal(app);
 	app->dirty = 1;
-	te_log("TEXT commit bytes=%lu text=%s", (unsigned long)length, event->text);
+
+	/* The log line the tests read: the text only when asked for. */
+	said = typed_log_text(room, event->text);
+	te_log("TEXT commit bytes=%lu text=%s", (unsigned long)length, said);
 }

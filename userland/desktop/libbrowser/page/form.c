@@ -851,6 +851,23 @@ page_paint_caret_in(
 }
 
 /*
+ * Finds the focused control that takes an input method's text: a text
+ * field, a password field or a textarea that takes typing; NULL otherwise.
+ * A password field takes committed text but none composed in it
+ * (page_compose_element).
+ */
+struct dom_element *
+page_text_element(
+	struct page *page)
+{
+	struct dom_element *element;
+
+	/* The focused control that takes typing, if any. */
+	element = form_editable(page);
+	return element;
+}
+
+/*
  * Finds the focused control an input method composes in: a text field or a
  * textarea that takes typing (a password field takes none); NULL otherwise.
  */
@@ -879,9 +896,10 @@ page_compose_element(
  * Gives what an input method reads around the focused control's caret
  * (ws177-p019): its value as UTF-8 into text, the caret's byte offset in
  * it, and what the control is for (PAGE_PURPOSE_*: by its inputmode, else
- * by its type) with its hints (a textarea is PAGE_HINT_MULTILINE).
- * Returns 1 with them, 0 when the focus takes no input method's text, or
- * a negative errno value.
+ * by its type) with its hints (a textarea is PAGE_HINT_MULTILINE).  A
+ * password field is told as one (a PIN with inputmode numeric), hidden and
+ * sensitive, and its value is not read.  Returns 1 with them, 0 when the
+ * focus takes no input method's text, or a negative errno value.
  */
 int
 page_compose_context(
@@ -906,16 +924,31 @@ page_compose_context(
 	int same;
 	int error;
 
-	/* The control an input method composes in. */
+	/* The control that takes an input method's text. */
 	*caret = 0;
 	*purpose = PAGE_PURPOSE_NORMAL;
 	*hints = 0U;
-	element = page_compose_element(page);
+	element = page_text_element(page);
 	if (element == NULL)
 		return 0;
 	control = element->control;
 	if (control == NULL)
 		return 0;
+
+	/* A password field is told by what it is alone: its value never leaves the control. */
+	kind = dom_control_kind(element);
+	if (kind == DOM_CONTROL_PASSWORD) {
+		*purpose = PAGE_PURPOSE_PASSWORD;
+		mode = dom_attribute_ascii(element, "inputmode");
+		if (mode != NULL) {
+			same = form_equal_folded(mode, "numeric");
+			if (same)
+				*purpose = PAGE_PURPOSE_PIN;
+		}
+
+		*hints = PAGE_HINT_HIDDEN | PAGE_HINT_SENSITIVE;
+		return 1;
+	}
 
 	/* Its value (its own, or its default before it was changed). */
 	wb_units_init(&value);
@@ -941,7 +974,6 @@ page_compose_context(
 		return -error;
 
 	/* A textarea is of several lines. */
-	kind = dom_control_kind(element);
 	if (kind == DOM_CONTROL_TEXTAREA)
 		*hints |= PAGE_HINT_MULTILINE;
 
@@ -1038,8 +1070,8 @@ page_commit_text(
 	if (error != 0)
 		return error;
 
-	/* Only a control an input method composes in takes it. */
-	element = page_compose_element(page);
+	/* Only a control that takes an input method's text takes it. */
+	element = page_text_element(page);
 	if (element == NULL)
 		return 0;
 
@@ -1525,7 +1557,7 @@ form_commit(
 
 	/* The bytes around the caret it asks to delete, unless a listener took the control away. */
 	if (before != 0U || after != 0U) {
-		composes = page_compose_element(page);
+		composes = page_text_element(page);
 		if (composes == element)
 			error = form_remove_around(page, element, before, after, 0);
 		else
@@ -1539,7 +1571,7 @@ form_commit(
 		return 0;
 
 	/* A control a listener took away, or that takes no more text, gets none. */
-	composes = page_compose_element(page);
+	composes = page_text_element(page);
 	if (composes != element) {
 		error = form_compose_over(page, element);
 		return error;
@@ -1552,7 +1584,7 @@ form_commit(
 		error = form_compose_told(page, element, &committed);
 
 	/* It goes in like typing, into the control that has the focus still. */
-	composes = page_compose_element(page);
+	composes = page_text_element(page);
 	if (error == 0 && composes == element)
 		error = form_type(page, element, &committed, composing);
 	wb_units_release(&committed);
@@ -1599,7 +1631,7 @@ form_remove_around(
 	error = form_before(page, element, kind, NULL, composing, &canceled);
 	if (error != 0)
 		return error;
-	composes = page_compose_element(page);
+	composes = page_text_element(page);
 	if (canceled || composes != element)
 		return 0;
 

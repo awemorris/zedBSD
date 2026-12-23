@@ -162,7 +162,7 @@ static size_t output_bound(struct word_list *arguments);
 static struct sh_node *parse_quietly(const char *text, struct sh_arena *arena);
 static int subshell_unset_trial(struct sh_node *node, int *status);
 static int unset_trial(struct word_list *arguments, struct sh_node *subshell, int *status, int depth);
-static void pipeline_child(struct sh_node **commands, size_t index, int previous, int *descriptors, int output, int output_other, int background, int flags) __attribute__((noreturn));
+static void pipeline_child(struct sh_node **commands, size_t index, int previous, int *descriptors, int output, int output_other, int null_input, int flags) __attribute__((noreturn));
 static int eval_background(struct sh_node *node);
 static int eval_subshell(struct sh_node *node, int flags);
 static int eval_redirected(struct sh_node *node, int flags, int *failed);
@@ -1060,7 +1060,17 @@ pipeline_start(
 	int piped;
 	int inline_output;
 	int last_output;
+	int job_control;
+	int null_input;
 	void *job;
+
+	/*
+	 * A background pipeline reads nothing without job control; with it, one
+	 * that reads the terminal is stopped.  It is asked here, as the forked
+	 * child no longer controls jobs.
+	 */
+	job_control = sh_job_control_active();
+	null_input = background && !job_control;
 
 	/* Starts each command with the pipe before it as its input. */
 	commands = node->u.pipeline.commands;
@@ -1117,7 +1127,7 @@ pipeline_start(
 					       descriptors,
 					       output,
 					       output_other,
-					       background,
+					       null_input,
 					       flags);
 			}
 		}
@@ -2095,19 +2105,15 @@ pipeline_child(
 	int *descriptors,
 	int output,
 	int output_other,
-	int background,
+	int null_input,
 	int flags)
 {
-	int job_control;
-
-	/* The pipe before it is its input; a background start reads nothing. */
+	/* The pipe before it is its input; the first may have to read nothing. */
 	if (previous >= 0) {
 		(void)dup2(previous, 0);
 		(void)close(previous);
-	} else if (background) {
-		job_control = sh_job_control_active();
-		if (!job_control)
-			sh_redirect_stdin_null(commands[0]);
+	} else if (null_input) {
+		sh_redirect_stdin_null(commands[0]);
 	}
 
 	/* The pipe after it is its output; the last writes to the given output. */
@@ -2147,6 +2153,9 @@ eval_background(
 		return status;
 	}
 
+	/* Whether this shell controls jobs; the forked child no longer does. */
+	job_control = sh_job_control_active();
+
 	/* A program with its redirections and assignments starts without a copy of the shell. */
 	job = sh_job_new(1);
 	sh_job_set_text(job, body);
@@ -2158,7 +2167,7 @@ eval_background(
 	if (child < 0)
 		child = sh_fork(SH_FORK_BACKGROUND, job);
 	if (child == 0) {
-		job_control = sh_job_control_active();
+		/* Without job control the terminal does not stop a reader: it reads nothing. */
 		if (!job_control)
 			sh_redirect_stdin_null(body);
 		(void)sh_eval(body, SH_EV_EXIT);

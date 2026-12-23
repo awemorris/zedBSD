@@ -93,6 +93,21 @@ for programs that drive the terminal:
 on a normal end, and
 .B ZTERM FAILED
 naming what failed otherwise.
+.SH ENVIRONMENT
+.TP
+.B KL_LOG_TEXT
+The log lines of the desktop's programs go into the session's log, which every
+program of the same user can read, so a line says a typed text (an input
+method's text, a search, a tab's title, what a message of the settings quotes)
+only by its length in bytes, as
+.BR <6> ,
+and says nothing of the length of what is copied, pasted, selected or dragged.
+Set to exactly
+.BR 1 ,
+the texts and the lengths are written, for diagnosis.
+What is typed while the shell reads without echo is still not written, but a
+password asked by a program at the far end of a connection cannot be told from
+other text, and is written then.
 .SH FILES
 .TP
 .B ~/.ssh/config

@@ -3849,7 +3849,7 @@ a64_lower_call(
 			continue;
 
 		/* The copy is aligned as its layout asks, from 8 up to the 16 the stack keeps. */
-		align = aggs[number]->align;
+		align = aggs[number]->abi_align;
 		if (align < 8)
 			align = 8;
 

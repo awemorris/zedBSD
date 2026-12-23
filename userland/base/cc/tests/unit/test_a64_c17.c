@@ -1027,7 +1027,7 @@ static void
 test_a64_complex_float_hfa(void)
 {
 	static const struct ir_agg_leaf leaves[] = { {0, IR_F32, 0}, {4, IR_F32, 0} };
-	static const struct ir_agg complex_float = { 8, 4, 2, leaves, IR_AGG_COMPLEX };
+	static const struct ir_agg complex_float = { 8, 4, 2, leaves, IR_AGG_COMPLEX, 4 };
 	struct a64_classification cls;
 	struct a64_call_layout layout;
 	struct zc_arena arena;
@@ -1080,8 +1080,8 @@ test_a64_complex_long_double(void)
 {
 	static const struct ir_agg_leaf quad_leaves[] = { {0, IR_F128, 0}, {16, IR_F128, 0} };
 	static const struct ir_agg_leaf double_leaves[] = { {0, IR_F64, 0}, {8, IR_F64, 0} };
-	static const struct ir_agg complex_quad = { 32, 16, 2, quad_leaves, IR_AGG_COMPLEX };
-	static const struct ir_agg complex_double = { 16, 8, 2, double_leaves, IR_AGG_COMPLEX };
+	static const struct ir_agg complex_quad = { 32, 16, 2, quad_leaves, IR_AGG_COMPLEX, 16 };
+	static const struct ir_agg complex_double = { 16, 8, 2, double_leaves, IR_AGG_COMPLEX, 8 };
 	struct a64_classification cls;
 	struct a64_call_layout layout;
 	struct zc_arena arena;

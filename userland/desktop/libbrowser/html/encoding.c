@@ -83,6 +83,7 @@ static void prescan_meta_attribute(struct prescan_meta *meta, const unsigned cha
 static int prescan_meta(struct prescan_cursor *cursor, int *encoding);
 static int prescan_run(const unsigned char *bytes, size_t length, size_t limit, int head);
 static int prescan_head_continues(const unsigned char *bytes, size_t length, size_t start);
+static int detect_guess(const unsigned char *bytes, size_t length);
 static int detect_scan(const unsigned char *bytes, size_t length, int *valid_utf8);
 static int detect_japanese(const unsigned char *bytes, size_t length);
 
@@ -134,10 +135,7 @@ html_encoding_determine(
 	int parent)
 {
 	size_t skip;
-	int valid_utf8;
-	int nonascii;
 	int encoding;
-	size_t index;
 
 	/* A byte order mark decides. */
 	encoding = wb_encoding_bom(bytes, length, &skip);
@@ -161,6 +159,82 @@ html_encoding_determine(
 	if (parent != WB_ENCODING_NONE && parent != WB_ENCODING_UTF_16BE && parent != WB_ENCODING_UTF_16LE)
 		return parent;
 
+	/* Succeeded: the encoding the bytes themselves suggest. */
+	return detect_guess(bytes, length);
+}
+
+/*
+ * Determines the encoding of a text that is not markup: its byte order mark, then the Content-Type's charset, then a
+ * guess from the bytes (no element in it names one).
+ */
+int
+html_encoding_determine_text(
+	const unsigned char *bytes,
+	size_t length,
+	const char *content_type,
+	size_t content_type_length)
+{
+	size_t skip;
+	int encoding;
+
+	/* A byte order mark decides. */
+	encoding = wb_encoding_bom(bytes, length, &skip);
+	if (encoding != WB_ENCODING_NONE)
+		return encoding;
+
+	/* The transport layer's charset, UTF-16 as it says. */
+	encoding = wb_encoding_from_content_type(content_type, content_type_length);
+	if (encoding != WB_ENCODING_NONE)
+		return encoding;
+
+	/* Succeeded: the encoding the bytes themselves suggest. */
+	return detect_guess(bytes, length);
+}
+
+/*
+ * Determines the encoding of an XML document: its byte order mark, then the Content-Type's charset, then the encoding
+ * its XML declaration names, then a guess from the bytes (a meta element says nothing in XML).
+ */
+int
+html_encoding_determine_xml(
+	const unsigned char *bytes,
+	size_t length,
+	const char *content_type,
+	size_t content_type_length)
+{
+	size_t skip;
+	int encoding;
+
+	/* A byte order mark decides. */
+	encoding = wb_encoding_bom(bytes, length, &skip);
+	if (encoding != WB_ENCODING_NONE)
+		return encoding;
+
+	/* The transport layer's charset, UTF-16 as it says. */
+	encoding = wb_encoding_from_content_type(content_type, content_type_length);
+	if (encoding != WB_ENCODING_NONE)
+		return encoding;
+
+	/* The declaration at the start of the document. */
+	encoding = wb_encoding_xml_declared(bytes, length);
+	if (encoding != WB_ENCODING_NONE)
+		return encoding;
+
+	/* Succeeded: the encoding the bytes themselves suggest. */
+	return detect_guess(bytes, length);
+}
+
+/* Guesses the encoding of bytes that declare none. */
+static int
+detect_guess(
+	const unsigned char *bytes,
+	size_t length)
+{
+	int valid_utf8;
+	int nonascii;
+	size_t index;
+	int encoding;
+
 	/* The guess: bytes that are valid UTF-8 and not all ASCII are UTF-8. */
 	nonascii = detect_scan(bytes, length, &valid_utf8);
 	if (nonascii && valid_utf8)
@@ -181,7 +255,10 @@ html_encoding_determine(
 	}
 
 	/* Non-ASCII bytes that are not UTF-8: Shift_JIS, EUC-JP or a single-byte text. */
-	return detect_japanese(bytes, length);
+	encoding = detect_japanese(bytes, length);
+
+	/* Succeeded: the guess of the two Japanese decoders. */
+	return encoding;
 }
 
 /*

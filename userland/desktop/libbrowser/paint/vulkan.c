@@ -245,7 +245,6 @@ static void gpu_instances_free(struct paint_gpu *gpu);
 static VkResult gpu_pipeline(struct paint_gpu *gpu);
 static VkResult gpu_prepare(struct paint_gpu *gpu, const struct paint_list *list, struct text_system *text, const struct paint_scroll *scroll, VkExtent2D extent, struct paint_video_state *video);
 static int gpu_stage_group(struct paint_gpu *gpu, struct gpu_level *level, const struct paint_list *list, struct text_system *text, const struct paint_scroll *scroll, size_t start, size_t end, VkExtent2D extent, const struct paint_clip *clip, const struct paint_video_state *video, int *skipped);
-static int gpu_group_shows_layer(const struct paint_list *list, size_t start, size_t end, const struct paint_video_state *video);
 static int gpu_stage_picture(struct paint_gpu *gpu, struct gpu_level *level, const struct img_bitmap *image, int x, int y, layout_unit group_scroll, VkExtent2D extent, const struct paint_clip *clip);
 static uint64_t gpu_group_hash(const uint32_t *pixels, size_t count);
 static uint64_t gpu_group_key(const struct paint_list *list, size_t start, size_t end, const struct paint_scroll *scroll, VkExtent2D extent, const struct paint_clip *clip, struct paint_group_picture *place);
@@ -3331,7 +3330,8 @@ paint_scene_alike(
 	int side;
 
 	/* The same canvas and font files. */
-	if (left->list.canvas_color != right->list.canvas_color || memcmp(left->faces, right->faces, sizeof(left->faces)) != 0)
+	if (left->list.canvas_color != right->list.canvas_color || memcmp(left->faces, right->faces, sizeof(left->faces)) != 0 ||
+	    memcmp(left->adjust, right->adjust, sizeof(left->adjust)) != 0)
 		return 0;
 
 	/* Each list from the item that covers the target, at the scroll of its own pins. */
@@ -3545,7 +3545,7 @@ gpu_stage(
 			/* A group that is not closed holds the items up to the list's last: the last one is not its end. */
 			if (!apart && ((const struct paint_item *)wb_vector_at(&list->items, end))->kind != PAINT_GROUP_END)
 				end = list->items.count;
-			if (gpu_group_shows_layer(list, index, end, level->video))
+			if (paint_group_shows_layer(list, index, end, level->video))
 				continue;
 			if (!apart) {
 				status = gpu_stage_layer(&stager, index, end, used, item_scroll, &outcome);
@@ -3572,11 +3572,11 @@ gpu_stage(
 		/*
 		 * A backdrop filter works on pixels already drawn: the page's frame is divided there, the pixels are copied out,
 		 * filtered in pictures and drawn over themselves.  When that cannot be (the target cannot be copied out of, or no
-		 * picture is to be had) the CPU renderer draws the rectangle again, staged as one image.  Inside a picture it is not
-		 * drawn.
+		 * picture is to be had) the CPU renderer draws the rectangle again, staged as one image.  Inside a picture, and over a
+		 * layer's hole, it is not drawn.
 		 */
 		if (item->kind == PAINT_BACKDROP) {
-			if (!paint_group_draws(used) || gpu->draw_mode == PAINT_DRAW_NO_BACKDROP)
+			if (!paint_group_draws(used) || gpu->draw_mode == PAINT_DRAW_NO_BACKDROP || paint_video_hole_meets(used, item_scroll, level->video))
 				continue;
 			if (stager.depth > 0) {
 				wb_stats_add(WB_STAT_GPU_GROUP_DROPPED_COUNT, 1);
@@ -4081,32 +4081,6 @@ gpu_group_held(
 	return 0;
 }
 
-/* Reports whether a group holds a video that a layer shows. */
-static int
-gpu_group_shows_layer(
-	const struct paint_list *list,
-	size_t start,
-	size_t end,
-	const struct paint_video_state *video)
-{
-	const struct paint_item *item;
-	size_t index;
-	size_t layer;
-
-	if (video == NULL)
-		return 0;
-	for (index = start + 1; index < end; index++) {
-		item = wb_vector_at(&list->items, index);
-		if (item->kind != PAINT_VIDEO || !item->layer_ok)
-			continue;
-		for (layer = 0; layer < video->ready_count; layer++) {
-			if (video->ready[layer] == item->layer)
-				return 1;
-		}
-	}
-	return 0;
-}
-
 /*
  * Stages a group of the page that holds a backdrop filter: drawn apart by the CPU renderer (the backdrop works on the
  * pixels drawn before it) and put on the page as an image over the group's rectangle.  A backdrop item (start is end) is staged the same way: the page up to it drawn
@@ -4341,13 +4315,13 @@ gpu_stage_video(
 		return gpu_stage_rect(gpu, &black, scroll_y, extent, clip);
 	}
 
-	/* The hole: its whole pixels, an opaque rectangle cut by the clip's rounded corners that clears what it covers. */
+	/* The hole: its whole pixels, a rectangle of the video's opacity cut by the clip's rounded corners that clears what it covers. */
 	memset(&instance, 0, sizeof(instance));
 	instance.rect[0] = (float)first_x;
 	instance.rect[1] = (float)first_y;
 	instance.rect[2] = (float)last_x;
 	instance.rect[3] = (float)last_y;
-	instance.color[3] = 1.0f;
+	instance.color[3] = (float)(item->color >> 24) / 255.0f;
 	instance.atlas[2] = GPU_KIND_RECT;
 	gpu_round(&instance, clip);
 	index = gpu->staged.count;
@@ -4593,9 +4567,9 @@ gpu_stage_text(
 	baseline = (int)floorf(layout_to_px(item->y - scroll_y) + 0.5f);
 
 	/* A run whose line is far outside the target draws nothing. */
-	if (!item->vertical && baseline + (int)item->font.pixels * 2 < 0)
+	if (!item->vertical && baseline + paint_item_glyph_pixels(item) * 2 < 0)
 		return 0;
-	if (!item->vertical && baseline - (int)item->font.pixels * 2 > (int)extent.height)
+	if (!item->vertical && baseline - paint_item_glyph_pixels(item) * 2 > (int)extent.height)
 		return 0;
 
 	/* Each glyph with ink, filled with the color or the image (which the atlas has to hold first). */
@@ -4626,7 +4600,7 @@ gpu_stage_text(
 		if (item->vertical == 1 && !turned) {
 			origin_x = (int)floorf(layout_to_px(item->x + item->middle - glyph.advance_units / 2) + 0.5f) + glyph.left;
 			origin_y = (int)floorf(layout_to_px(item->y - scroll_y + item->glyphs[index].x +
-			    (glyph.advance_units - (layout_unit)(item->font.size * 64.0f + 0.5f)) / 2 +
+			    (glyph.advance_units - (layout_unit)(text_face_size(text, glyph.face, &item->font) * 64.0f + 0.5f)) / 2 +
 			    text_upright_top(text, &item->font, glyph.face)) + 0.5f) - glyph.top;
 		} else if (item->vertical == 2) {
 			origin_x = (int)floorf(layout_to_px(item->x) + 0.5f) - glyph.top;

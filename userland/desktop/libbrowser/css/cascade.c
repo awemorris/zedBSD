@@ -17,6 +17,7 @@
 #include "base/thread.h"
 #include "base/os-time.h"
 #include "base/unicode.h"
+#include "svg/svg-values.h"
 #include "userland/desktop/portable.h"
 
 #include <assert.h>
@@ -532,6 +533,8 @@ struct cascade_work {
 	int anim_pending;
 	/* The pseudo-element being styled (CSS_PSEUDO_ELEMENT_NONE for the element itself), and the bits of those some rule gives the element. */
 	int pseudo_wanted;
+	/* The pseudo-element whose style is being computed, through its values too (its query containers start at its element). */
+	int pseudo_styled;
 	/* Whether the box inside a meter that is being styled has the theme's look, which :-internal-native-look asks. */
 	int native_look;
 	int pseudo_seen;
@@ -839,6 +842,8 @@ struct css_engine {
 	 */
 	int container_unkept;
 	struct wb_vector container_uses;
+	/* The sizes of the query containers an owner without a lookup of its own gave (struct css_container_size, css_engine_set_container_sizes). */
+	struct wb_vector container_sizes;
 	/*
 	 * How many times a style computed met a query container (it counts
 	 * on until the page clears it), and whether the style css_engine_compute
@@ -963,9 +968,9 @@ struct cascade_cached {
 	struct dom_element *element;
 	struct css_style *style;
 	int contained;
-	/* The size of the query container it was made with (css_cascade_record; below 0: none, or none that was known). */
-	float contained_width;
-	float contained_height;
+	/* How far its container questions looked and the containers they passed (css_cascade_record). */
+	uint32_t contained_reach;
+	uint64_t contained_key;
 	/* The style took a value of the parent's that only an explicit inherit passes on (css_cascade_record). */
 	int takes;
 	/*
@@ -1100,15 +1105,20 @@ static const struct cascade_hint_keyword cascade_clear[] = {
 	{ NULL, NULL }
 };
 
-/* An SVG presentation attribute: its name (the property it sets), the name's length, and whether a bare number is in pixels. */
+/* How the bare numbers of an SVG presentation attribute are read: as the CSS parser reads them, as one length in pixels, or as transform-origin's lengths in pixels. */
+#define CASCADE_SVG_VALUE	0
+#define CASCADE_SVG_LENGTH	1
+#define CASCADE_SVG_ORIGIN	2
+
+/* An SVG presentation attribute: its name (the property it sets), the name's length, and how its numbers are read. */
 struct cascade_svg_hint {
 	const char *name;
 	size_t length;
-	int svg_length;
+	int numbers;
 };
 
 /* The SVG presentation attributes, in the order their declarations are made. */
-#define CASCADE_SVG_HINT(name, svg_length) { name, sizeof(name) - 1U, svg_length }
+#define CASCADE_SVG_HINT(name, numbers) { name, sizeof(name) - 1U, numbers }
 static const struct cascade_svg_hint cascade_svg_hints[] = {
 	CASCADE_SVG_HINT("fill", 0), CASCADE_SVG_HINT("stroke", 0), CASCADE_SVG_HINT("color", 0), CASCADE_SVG_HINT("opacity", 0),
 	CASCADE_SVG_HINT("font-size", 1), CASCADE_SVG_HINT("font-weight", 0), CASCADE_SVG_HINT("font-family", 0),
@@ -1117,7 +1127,7 @@ static const struct cascade_svg_hint cascade_svg_hints[] = {
 	CASCADE_SVG_HINT("stroke-miterlimit", 0), CASCADE_SVG_HINT("fill-rule", 0), CASCADE_SVG_HINT("text-anchor", 0),
 	CASCADE_SVG_HINT("dominant-baseline", 0), CASCADE_SVG_HINT("stop-color", 0), CASCADE_SVG_HINT("stop-opacity", 0),
 	CASCADE_SVG_HINT("flood-color", 0), CASCADE_SVG_HINT("flood-opacity", 0), CASCADE_SVG_HINT("lighting-color", 0),
-	CASCADE_SVG_HINT("overflow", 0)
+	CASCADE_SVG_HINT("overflow", 0), CASCADE_SVG_HINT("transform-origin", CASCADE_SVG_ORIGIN)
 };
 #define CASCADE_SVG_HINT_COUNT (sizeof(cascade_svg_hints) / sizeof(cascade_svg_hints[0]))
 
@@ -1144,9 +1154,14 @@ static int cascade_svg_default(struct css_engine *engine, const struct dom_eleme
 static int cascade_presentational(struct css_engine *engine, struct dom_element *element, struct wb_vector *matches, struct wb_arena *scratch);
 static int cascade_hint_ascii(struct wb_units *units, const char *text);
 static int cascade_hint_length(struct wb_units *units, const char *property, const struct vm_string *value);
+static int cascade_hint_svg_transform(struct wb_units *units, const struct vm_string *value);
+static int cascade_svg_transform_has_units(const char *text);
 static int cascade_hint_color(struct wb_units *units, const char *property, const struct vm_string *value);
 static int cascade_hint_value(struct wb_units *units, const char *property, const struct vm_string *value);
 static int cascade_hint_svg_length(struct wb_units *units, const char *property, const struct vm_string *value);
+static int cascade_hint_svg_origin(struct wb_units *units, const struct vm_string *value);
+static int cascade_hint_white(uint16_t unit);
+static int cascade_hint_bare_number(const struct vm_string *value, size_t start, size_t end);
 static int cascade_svg_hint_of(const struct vm_string *name);
 static int cascade_hint_add(struct css_engine *engine, struct wb_arena *scratch, const struct wb_units *units, struct wb_vector *matches);
 static int cascade_hint_parse(struct css_engine *engine, struct wb_arena *scratch, enum cascade_hint_kind kind, const uint16_t *text, size_t length, const struct css_declaration **declarations, size_t *count);
@@ -1229,8 +1244,16 @@ static int cascade_calc_nested_percent(const struct css_calc *calc);
 static uint32_t cascade_calc_keep(struct css_engine *engine, const struct css_calc *calc, float font_size, int nonnegative);
 static struct css_length cascade_kept_length(uint32_t entry);
 static struct css_length cascade_calc_top(struct css_engine *engine, const struct css_calc *calc, float font_size, float basis);
-static void cascade_container(struct css_engine *engine, float *width, float *height);
-static int cascade_container_holds(struct css_engine *engine, const struct css_media *conditions);
+static void cascade_container(struct css_engine *engine, unsigned axes, float *width, float *height);
+static struct cascade_cached *cascade_container_seek(struct css_engine *engine, const struct vm_string *name, unsigned axes, int sized, struct dom_element **container);
+static int cascade_container_sized(struct css_engine *engine, struct dom_node *node, const struct css_style *style);
+static int cascade_container_named(const struct vm_string *names, const struct vm_string *name);
+static void cascade_container_note(struct css_engine *engine, int found);
+static int cascade_container_size(struct css_engine *engine, const struct cascade_cached *cached, struct dom_element *container, float *width, float *height);
+static int cascade_container_holds(struct css_engine *engine, const struct css_container *conditions);
+static int cascade_container_layer_holds(struct css_engine *engine, const struct css_container *layer);
+static uint64_t cascade_container_key(struct css_engine *engine, struct dom_element *element, uint32_t reach, css_container_lookup lookup, void *context);
+static uint64_t cascade_container_mix(uint64_t hash, uint64_t value);
 static int cascade_candidate_matches(struct css_engine *engine, struct dom_element *element, const struct css_selector *selector);
 static int cascade_style_same_but_custom(const struct css_style *kept, const struct css_style *style);
 static int cascade_element_root(const struct dom_element *element);
@@ -1238,6 +1261,8 @@ static int cascade_pseudo_boxes(const struct css_style *style, int root);
 static int cascade_pseudo_moves(const struct css_engine *engine, int pseudo);
 static int cascade_style_boxless(const struct dom_element *element, const struct css_style *kept, const struct css_style *style);
 static int cascade_svg_drawn(const struct dom_element *element);
+static int cascade_svg_foreign_moved(const struct dom_element *element, const struct css_style *kept, const struct css_style *style);
+static int cascade_holds_foreign(const struct dom_node *node, unsigned depth);
 static int cascade_img_shown(const struct dom_element *element, const struct css_style *kept, const struct css_style *style, int root, int pseudo_takes);
 static int cascade_svg_use(const struct dom_element *element);
 static unsigned cascade_change_scope(struct css_engine *engine, struct dom_element *element, int kind, const struct vm_string *attribute, struct dom_node *child, const struct vm_string *old_value);
@@ -1332,7 +1357,7 @@ static size_t cascade_class_home(size_t capacity, uint32_t hash);
 static const void *cascade_class_text(const struct vm_string *classes, size_t *bytes);
 static uint32_t cascade_class_flags(const struct vm_string *classes);
 static struct cascade_cached *cascade_style_slot(struct css_engine *engine, const struct dom_element *element);
-static void cascade_style_keep(struct css_engine *engine, struct dom_element *element, const struct css_style *style, int contained, float contained_width, float contained_height, int takes);
+static void cascade_style_keep(struct css_engine *engine, struct dom_element *element, const struct css_style *style, int contained, uint32_t contained_reach, uint64_t contained_key, int takes);
 static int cascade_style_grow(struct css_engine *engine);
 static void cascade_style_forget(struct css_engine *engine);
 static void cascade_table_free(struct cascade_cached *table, size_t capacity);
@@ -1674,6 +1699,7 @@ css_engine_create(
 	wb_vector_init(&created->layered, sizeof(struct cascade_layered));
 	wb_vector_init(&created->layer_runs, sizeof(struct cascade_layer_run));
 	wb_vector_init(&created->layer_ranks, sizeof(int));
+	wb_vector_init(&created->container_sizes, sizeof(struct css_container_size));
 	cascade_work_init(&created->work);
 	wb_vector_init(&created->class_atoms, sizeof(struct vm_string *));
 	wb_buffer_init(&created->class_text);
@@ -1746,6 +1772,7 @@ css_engine_destroy(
 	wb_vector_release(&engine->layered);
 	wb_vector_release(&engine->layer_runs);
 	wb_vector_release(&engine->layer_ranks);
+	wb_vector_release(&engine->container_sizes);
 	cascade_work_release(&engine->work);
 	wb_vector_release(&engine->home->class_atoms);
 	wb_buffer_release(&engine->home->class_text);
@@ -2380,7 +2407,7 @@ css_engine_parse_media(
 		count--;
 
 	/* The list. */
-	error = css_media_parse(&engine->home->arena, tokens, count, NULL, &parsed);
+	error = css_media_parse(&engine->home->arena, tokens, count, NULL, CSS_MEDIA_FEATURES_PAGE, &parsed);
 	if (error != 0)
 		return error;
 
@@ -2535,11 +2562,17 @@ cascade_media_env(
 {
 	env->width = engine->viewport_width;
 	env->height = engine->viewport_height;
+	env->viewport_width = engine->viewport_width;
+	env->viewport_height = engine->viewport_height;
 	env->dark = engine->dark;
 	env->resolution = engine->base_zoom;
 	env->device_width = engine->screen_width;
 	env->device_height = engine->screen_height;
 	env->scripting = engine->scripting;
+	env->em = CSS_MEDIA_EM_PIXELS;
+	env->rem = CSS_MEDIA_EM_PIXELS;
+	env->lh = 0.0f;
+	env->rlh = 0.0f;
 }
 
 /*
@@ -2681,14 +2714,10 @@ css_engine_containers_retire(
 	css_container_lookup lookup,
 	void *context)
 {
-	const struct cascade_cached *ancestor;
 	struct cascade_cached *kept;
-	struct dom_node *node;
-	float width;
-	float height;
 	size_t retired;
 	size_t index;
-	int known;
+	uint64_t key;
 
 	/* Looks at each element whose kept style met a query container (a stale one is computed again anyway). */
 	retired = 0;
@@ -2697,30 +2726,9 @@ css_engine_containers_retire(
 		if (kept->element == NULL || !kept->contained || kept->stale)
 			continue;
 
-		/* The container it measures against now: its nearest ancestor whose kept style is one, as cascade_container finds it. */
-		ancestor = NULL;
-		for (node = dom_flat_parent(&kept->element->node); node != NULL && node->type == DOM_ELEMENT; node = dom_flat_parent(node)) {
-			ancestor = cascade_style_slot(engine, (struct dom_element *)node);
-			if (ancestor->element != NULL && ancestor->style->container_type != CSS_CONTAINER_NORMAL)
-				break;
-			ancestor = NULL;
-		}
-
-		/* Its size now, or none (below 0, as the record of a computation holds it). */
-		width = -1.0f;
-		height = -1.0f;
-		if (ancestor != NULL) {
-			known = lookup(context, (struct dom_element *)node, &width, &height);
-			if (!known) {
-				width = -1.0f;
-				height = -1.0f;
-			} else if (ancestor->style->container_type != CSS_CONTAINER_SIZE) {
-				height = -1.0f;
-			}
-		}
-
-		/* The style stays when it was made with that size (sizes are whole layout units, so an equal one is exactly equal). */
-		if (width == kept->contained_width && height == kept->contained_height)
+		/* The containers it looked at, as they are now: the style stays when they are as it was made with them. */
+		key = cascade_container_key(engine, kept->element, kept->contained_reach, lookup, context);
+		if (key == kept->contained_key)
 			continue;
 		cascade_style_retire(engine, kept->element, 0, 0);
 		retired++;
@@ -2967,6 +2975,72 @@ css_engine_container_use(
 }
 
 /*
+ * Keeps the sizes of a document's query containers, ordered by the elements'
+ * addresses, for css_engine_container_size; the ones kept before go.  Without
+ * memory none is kept and ENOMEM is reported.
+ */
+int
+css_engine_set_container_sizes(
+	struct css_engine *engine,
+	const struct css_container_size *sizes,
+	size_t count)
+{
+	size_t index;
+	int error;
+
+	/* The new ones take the place of the old. */
+	wb_vector_clear(&engine->container_sizes);
+	for (index = 0; index < count; index++) {
+		error = wb_vector_push(&engine->container_sizes, &sizes[index]);
+		if (error != 0) {
+			wb_vector_clear(&engine->container_sizes);
+			return error;
+		}
+	}
+
+	/* Succeeded: the sizes are kept. */
+	return 0;
+}
+
+/* A css_container_lookup over the sizes an engine keeps (context: the engine). */
+int
+css_engine_container_size(
+	void *context,
+	const struct dom_element *container,
+	float *width,
+	float *height)
+{
+	const struct css_container_size *size;
+	const struct css_engine *engine;
+	size_t low;
+	size_t high;
+	size_t middle;
+
+	/* Halves the run of entries ordered by address. */
+	engine = context;
+	low = 0;
+	high = engine->container_sizes.count;
+	while (low < high) {
+		middle = low + (high - low) / 2U;
+		size = wb_vector_at(&engine->container_sizes, middle);
+		if (size->element == container) {
+			if (size->width < 0.0f)
+				return 0;
+			*width = size->width;
+			*height = size->height;
+			return 1;
+		}
+		if ((uintptr_t)size->element < (uintptr_t)container)
+			low = middle + 1U;
+		else
+			high = middle;
+	}
+
+	/* The container has no size kept. */
+	return 0;
+}
+
+/*
  * Tells how many times a style the engine computed met a query container,
  * whose size it then depends on, since the count was last cleared.
  */
@@ -3044,8 +3118,8 @@ cascade_record_start(
 	record->anchor_clear = 0;
 	record->takes = 0;
 	record->contained = 0;
-	record->contained_width = -1.0f;
-	record->contained_height = -1.0f;
+	record->contained_reach = 0U;
+	record->contained_key = 0U;
 	record->container_missed = 0;
 	record->stop = CSS_STOP_NONE;
 	record->em_size = 0.0f;
@@ -3083,6 +3157,10 @@ cascade_run(
 	/* Whether a query container's size went into it, and whether one was not known. */
 	record->contained = engine->container_lookups != lookups;
 	record->container_missed = engine->container_missed != missed;
+
+	/* The containers it looked at, as they were, which tell when the style is to be computed again. */
+	if (record->contained)
+		record->contained_key = cascade_container_key(engine, element, record->contained_reach, engine->container_lookup, engine->container_context);
 
 	/* Reports the cascade's own result. */
 	return error;
@@ -3438,7 +3516,7 @@ css_engine_commit(
 				cascade_children_retire(engine, element, ticked, cascade_style_passes_same(cached->style, style));
 
 				/* The styles below that measure against their query container have another one, or none, whether a layout follows or not. */
-				if (cached->style->container_type != style->container_type)
+				if (cached->style->container_type != style->container_type || cached->style->container_name != style->container_name)
 					cascade_retire_contained(engine, element);
 
 				/*
@@ -3463,6 +3541,8 @@ css_engine_commit(
 					paint_only = engine->painted != NULL &&
 					    (css_style_paint_only(cached->style, style, cascade_element_root(element), pseudo_takes) || cascade_svg_drawn(element) ||
 					    cascade_img_shown(element, cached->style, style, cascade_element_root(element), pseudo_takes));
+					if (paint_only && cascade_svg_foreign_moved(element, cached->style, style))
+						paint_only = 0;
 					if (paint_only)
 						outcome = CASCADE_LOG_PAINTED;
 					if (engine->restyling != NULL) {
@@ -3473,8 +3553,8 @@ css_engine_commit(
 				*cached->style = *style;
 			}
 			cached->contained = engine->compute_contained;
-			cached->contained_width = record->contained_width;
-			cached->contained_height = record->contained_height;
+			cached->contained_reach = record->contained_reach;
+			cached->contained_key = record->contained_key;
 			cached->takes = record->takes;
 			cached->stale = 0;
 			cached->ticked = 0;
@@ -3496,7 +3576,7 @@ css_engine_commit(
 			 * A style kept new leaves svg_epoch as it is: no style kept before changes, and one an element had and lost
 			 * moved it then (an inline svg's picture, worked out from kept styles alone, keeps its own new ones).
 			 */
-			cascade_style_keep(engine, element, style, engine->compute_contained, record->contained_width, record->contained_height, record->takes);
+			cascade_style_keep(engine, element, style, engine->compute_contained, record->contained_reach, record->contained_key, record->takes);
 			cascade_children_retire(engine, element, 0, 0);
 			same = 0;
 		}
@@ -4254,6 +4334,8 @@ css_style_paint_only(
 	memcpy(mixed.radius, kept->radius, sizeof(mixed.radius));
 	mixed.text_decoration_color = kept->text_decoration_color;
 	mixed.text_decoration_current_color = kept->text_decoration_current_color;
+	mixed.text_emphasis_color = kept->text_emphasis_color;
+	mixed.text_emphasis_current_color = kept->text_emphasis_current_color;
 	mixed.text_fill_color = kept->text_fill_color;
 	mixed.text_fill_set = kept->text_fill_set;
 	mixed.text_stroke_color = kept->text_stroke_color;
@@ -4514,8 +4596,8 @@ css_style_svg_paint_same(
 
 /*
  * Tells whether two styles have the same transform: the functions of
- * transform (by what they are: each copy has its own), its origin, and the
- * individual transform properties.
+ * transform (by what they are: each copy has its own), its origin and
+ * transform-box, and the individual transform properties.
  */
 int
 css_style_transform_same(
@@ -4530,7 +4612,9 @@ css_style_transform_same(
 	    memcmp(kept->transform_ops, style->transform_ops, (size_t)kept->transform_op_count * sizeof(*kept->transform_ops)) != 0))
 		return 0;
 
-	/* The origin and the individual properties. */
+	/* The reference box, the origin and the individual properties. */
+	if (kept->transform_box != style->transform_box)
+		return 0;
 	if (kept->transform_set != style->transform_set || kept->transform_own != style->transform_own)
 		return 0;
 	if (memcmp(kept->transform_origin, style->transform_origin, sizeof(kept->transform_origin)) != 0 ||
@@ -4606,6 +4690,52 @@ cascade_svg_drawn(
 			return 0;
 		if (node->type == DOM_ELEMENT && ((const struct dom_element *)node)->ns == DOM_NS_SVG)
 			return ((const struct dom_element *)node)->tag != DOM_TAG_FOREIGNOBJECT;
+	}
+	return 0;
+}
+
+/*
+ * Tells whether a new style of an element drawn in an inline svg's picture moves or hides the boxes of the
+ * foreignObjects in it: its transform or its display changed and it holds one.  The svg's box is made again then.
+ */
+static int
+cascade_svg_foreign_moved(
+	const struct dom_element *element,
+	const struct css_style *kept,
+	const struct css_style *style)
+{
+	int same;
+
+	/* Only an SVG element with no box of its own. */
+	if (element->ns != DOM_NS_SVG || !element->node.document->svg_foreign_seen || !cascade_svg_drawn(element))
+		return 0;
+
+	/* What places the boxes below it. */
+	same = css_style_transform_same(kept, style);
+	if (same && kept->display == style->display)
+		return 0;
+	return cascade_holds_foreign(&element->node, 0U);
+}
+
+/* Tells whether a node's subtree has a foreignObject of the SVG namespace (too deep a tree says no). */
+static int
+cascade_holds_foreign(
+	const struct dom_node *node,
+	unsigned depth)
+{
+	const struct dom_node *child;
+	const struct dom_element *element;
+
+	if (depth > CASCADE_BOXLESS_DEPTH)
+		return 0;
+	for (child = node->first_child; child != NULL; child = child->next) {
+		if (child->type != DOM_ELEMENT)
+			continue;
+		element = (const struct dom_element *)child;
+		if (element->ns == DOM_NS_SVG && element->tag == DOM_TAG_FOREIGNOBJECT)
+			return 1;
+		if (cascade_holds_foreign(child, depth + 1U))
+			return 1;
 	}
 	return 0;
 }
@@ -5145,6 +5275,7 @@ cascade_compute_painted(
 	int root_moved;
 	int animated;
 	int outer;
+	int outer_pseudo;
 	int looked;
 	int error;
 
@@ -5160,6 +5291,8 @@ cascade_compute_painted(
 	root_line_px = engine->root_line_px;
 	root_vertical = engine->root_vertical;
 	root_moved = engine->root_moved;
+	outer_pseudo = engine->work.pseudo_styled;
+	engine->work.pseudo_styled = pseudo;
 	error = cascade_compute(engine, element, parent, style, pseudo);
 
 	/*
@@ -5198,15 +5331,17 @@ cascade_compute_painted(
 	if (error == 0 && style->overlay != 0 && style->position != CSS_POSITION_FIXED)
 		style->position = CSS_POSITION_ABSOLUTE;
 
-	/* Inert below an inert element, and from an HTML element's own inert attribute. */
+	/* Inert below an inert element, and from an HTML element's own inert attribute; a modal dialog or a fullscreen element takes none from above it. */
 	if (error == 0)
-		style->inert = (parent != NULL && parent->inert != 0) ||
+		style->inert = (parent != NULL && parent->inert != 0 &&
+		    (pseudo != CSS_PSEUDO_ELEMENT_NONE || !dom_element_top_modal(element))) ||
 		    (pseudo == CSS_PSEUDO_ELEMENT_NONE && element->ns == DOM_NS_HTML && dom_attribute_ascii(element, "inert") != NULL);
 
 	/* The color it paints with, from the same custom properties of the animations as the style. */
 	if (error == 0)
 		error = cascade_paint_color(engine, element, parent, style, pseudo, looked);
 	engine->work.anim_custom_count = 0;
+	engine->work.pseudo_styled = outer_pseudo;
 	return error;
 }
 
@@ -5749,6 +5884,13 @@ cascade_compute(
 		style->ruby_position = parent->ruby_position;
 		style->ruby_align = parent->ruby_align;
 		style->ruby_overhang = parent->ruby_overhang;
+		style->text_emphasis_mark = parent->text_emphasis_mark;
+		style->text_emphasis_open = parent->text_emphasis_open;
+		style->text_emphasis_text = parent->text_emphasis_text;
+		style->text_emphasis_color = parent->text_emphasis_color;
+		style->text_emphasis_current_color = parent->text_emphasis_current_color;
+		style->text_emphasis_under = parent->text_emphasis_under;
+		style->text_emphasis_left = parent->text_emphasis_left;
 		style->white_space = parent->white_space;
 		style->text_transform = parent->text_transform;
 		style->word_break = parent->word_break;
@@ -6668,6 +6810,7 @@ css_initial_style(
 	style->column_rule_style = CSS_BORDER_NONE;
 	style->column_rule_color = CSS_CURRENT_COLOR;
 	style->text_decoration_current_color = 1;
+	style->text_emphasis_current_color = 1;
 }
 
 /*
@@ -7654,12 +7797,13 @@ cascade_directionality(
 }
 
 /*
- * Adds the user agent's declaration for an svg that is not the document's
- * root: its overflow is hidden, so it draws nothing outside its viewport,
- * and as a flex or grid item it has no automatic minimum.
+ * Adds the user agent's declarations of an SVG element: an svg element that
+ * is not the root clips to its viewport, and every SVG element but an
+ * outermost svg (one with no SVG element around it, or in a foreignObject)
+ * has its transform-origin at the origin of its user space.
  *
  * The user agent's sheet holds the rules of the HTML namespace only and is
- * not matched with an SVG element, which gets its rule here.
+ * not matched with an SVG element, which gets its rules here.
  * https://www.w3.org/TR/SVG2/styling.html#UAStyleSheet
  */
 static int
@@ -7670,35 +7814,51 @@ cascade_svg_default(
 	struct wb_arena *scratch)
 {
 	const struct css_declaration *declarations;
+	const struct dom_element *parent;
 	struct wb_units units;
 	size_t count;
+	int outermost;
+	int clips;
 	int error;
 
-	/* Only an svg element, and not the root, whose overflow is the viewport's. */
-	if (element->ns != DOM_NS_SVG || element->tag != DOM_TAG_SVG)
-		return 0;
-	if (element->node.parent != NULL && element->node.parent->type == DOM_DOCUMENT)
+	/* Only an SVG element has these rules. */
+	if (element->ns != DOM_NS_SVG)
 		return 0;
 
-	/* Its declaration, parsed once for the engine. */
+	/* An outermost svg is one no SVG element holds, but a foreignObject's HTML. */
+	parent = NULL;
+	if (element->node.parent != NULL && element->node.parent->type == DOM_ELEMENT)
+		parent = (const struct dom_element *)element->node.parent;
+	outermost = element->tag == DOM_TAG_SVG && (parent == NULL || parent->ns != DOM_NS_SVG || parent->tag == DOM_TAG_FOREIGNOBJECT);
+
+	/* The root's overflow is the viewport's, so it keeps its own. */
+	clips = element->tag == DOM_TAG_SVG && !cascade_element_root(element);
+	if (outermost && !clips)
+		return 0;
+
+	/* Its declarations, parsed once for the engine. */
 	wb_units_init(&units);
-	error = cascade_hint_ascii(&units, "overflow:hidden;");
+	error = 0;
+	if (clips)
+		error = cascade_hint_ascii(&units, "overflow:hidden;");
+	if (error == 0 && !outermost)
+		error = cascade_hint_ascii(&units, "transform-origin:0 0;");
 	if (error == 0)
 		error = cascade_hint_parse(engine, scratch, CASCADE_HINT_PRESENTATIONAL, units.data, units.length, &declarations, &count);
 	wb_units_release(&units);
 	if (error == ENOMEM)
 		return error;
 
-	/* Without the declaration the svg keeps the initial value, as an element does whose hint does not parse. */
+	/* Without the declarations the element keeps the initial values, as an element does whose hint does not parse. */
 	if (error != 0)
 		return 0;
 
-	/* It ranks with the user agent's sheet, under every rule and attribute of the author's. */
+	/* They rank with the user agent's sheet, under every rule and attribute of the author's. */
 	error = cascade_add_declarations(matches, declarations, count, CSS_ORIGIN_USER_AGENT, 0, CASCADE_UNSCOPED, 0, 0, NULL, 1U);
 	if (error != 0)
 		return error;
 
-	/* Succeeded: the svg has its default. */
+	/* Succeeded: the element has its defaults. */
 	return 0;
 }
 
@@ -7777,6 +7937,16 @@ cascade_presentational(
 			error = cascade_hint_length(&units, "border-spacing", value);
 	}
 
+	/* border is the width of the table's border: a pixel when it gives no number. */
+	if (error == 0 && table) {
+		value = dom_attribute_ascii(element, "border");
+		if (value != NULL) {
+			error = cascade_hint_ascii(&units, "border-width:1px;");
+			if (error == 0)
+				error = cascade_hint_length(&units, "border-width", value);
+		}
+	}
+
 	/* A table's align moves the table; the other old align attributes align text. */
 	value = cascade_html_attribute(element, "align");
 	if (error == 0 && table && value != NULL)
@@ -7810,8 +7980,10 @@ cascade_presentational(
 		for (index = 0; error == 0 && index < CASCADE_SVG_HINT_COUNT; index++) {
 			if (svg_values[index] == NULL)
 				continue;
-			if (cascade_svg_hints[index].svg_length)
+			if (cascade_svg_hints[index].numbers == CASCADE_SVG_LENGTH)
 				error = cascade_hint_svg_length(&units, cascade_svg_hints[index].name, svg_values[index]);
+			else if (cascade_svg_hints[index].numbers == CASCADE_SVG_ORIGIN)
+				error = cascade_hint_svg_origin(&units, svg_values[index]);
 			else
 				error = cascade_hint_value(&units, cascade_svg_hints[index].name, svg_values[index]);
 		}
@@ -7825,6 +7997,13 @@ cascade_presentational(
 		value = dom_attribute_ascii(element, "height");
 		if (error == 0 && value != NULL)
 			error = cascade_hint_svg_length(&units, "height", value);
+	}
+
+	/* The transform attribute is one too, its own syntax written as the transform property's. */
+	if (error == 0 && element->ns == DOM_NS_SVG) {
+		value = dom_attribute_ascii(element, "transform");
+		if (value != NULL)
+			error = cascade_hint_svg_transform(&units, value);
 	}
 
 	/* The geometry attributes of the SVG elements that have them (a bare number is in pixels). */
@@ -8427,6 +8606,121 @@ cascade_hint_value(
 	return error;
 }
 
+/*
+ * Appends the transform declaration an SVG transform attribute gives: the
+ * matrix its functions make (its numbers need no unit, and rotate() takes a
+ * center).  An attribute that is empty or not wholly valid gives none, and
+ * so does one with a unit or a percentage, which browsers do not read.
+ */
+static int
+cascade_hint_svg_transform(
+	struct wb_units *units,
+	const struct vm_string *value)
+{
+	struct wb_buffer text;
+	struct wb_buffer number;
+	struct vec_matrix matrix;
+	float values[6];
+	const char *cursor;
+	int index;
+	int has_units;
+	int error;
+
+	/* The attribute as text; white space alone gives nothing. */
+	wb_buffer_init(&text);
+	wb_buffer_init(&number);
+	error = vm_string_to_utf8(value, &text);
+	if (error != 0)
+		goto done;
+	cursor = wb_buffer_string(&text);
+	while (*cursor == ' ' || *cursor == '\t' || *cursor == '\n' || *cursor == '\r' || *cursor == '\f')
+		cursor++;
+	if (*cursor == '\0')
+		goto done;
+
+	/* A unit or a percentage is not read in the attribute, as browsers do (CSS Transforms 1 would allow units). */
+	has_units = cascade_svg_transform_has_units(cursor);
+	if (has_units)
+		goto done;
+
+	/* The matrix of its functions; a value that is not one is ignored. */
+	if (svg_parse_transform(cursor, &matrix) != 0)
+		goto done;
+	values[0] = matrix.a;
+	values[1] = matrix.b;
+	values[2] = matrix.c;
+	values[3] = matrix.d;
+	values[4] = matrix.e;
+	values[5] = matrix.f;
+
+	/* The declaration, its numbers written as they round trip, whatever the locale. */
+	error = cascade_hint_ascii(units, "transform:matrix(");
+	for (index = 0; index < 6 && error == 0; index++) {
+		wb_buffer_clear(&number);
+		error = vm_number_to_text((double)values[index], 10, &number);
+		if (error == 0)
+			error = cascade_hint_ascii(units, wb_buffer_string(&number));
+		if (error == 0)
+			error = cascade_hint_ascii(units, index < 5 ? "," : ");");
+	}
+
+done:
+	wb_buffer_release(&number);
+	wb_buffer_release(&text);
+	return error;
+}
+
+/*
+ * Tells whether the text of an SVG transform attribute has a percent sign or a unit: a run of letters that is neither a
+ * function's name (followed by its parenthesis) nor the e of a number's exponent.
+ */
+static int
+cascade_svg_transform_has_units(
+	const char *text)
+{
+	const char *at;
+	const char *end;
+	const char *after;
+	int exponent;
+
+	/* Looks at each run of letters. */
+	for (at = text; *at != '\0'; at++) {
+		/* A percent sign is a unit. */
+		if (*at == '%')
+			return 1;
+
+		/* Only letters make a unit or a name. */
+		if (!((*at >= 'a' && *at <= 'z') || (*at >= 'A' && *at <= 'Z')))
+			continue;
+
+		/* Where the run ends, and what follows it after white space. */
+		for (end = at; (*end >= 'a' && *end <= 'z') || (*end >= 'A' && *end <= 'Z'); end++)
+			continue;
+		for (after = end; *after == ' ' || *after == '\t' || *after == '\n' || *after == '\r' || *after == '\f'; after++)
+			continue;
+
+		/* A function's name. */
+		if (*after == '(') {
+			at = end - 1;
+			continue;
+		}
+
+		/* An exponent: a lone e after a digit or a dot, then digits with or without a sign. */
+		exponent = 0;
+		if (end == at + 1 && (*at == 'e' || *at == 'E') && at > text && ((at[-1] >= '0' && at[-1] <= '9') || at[-1] == '.')) {
+			if (*end >= '0' && *end <= '9')
+				exponent = 1;
+			else if ((*end == '+' || *end == '-') && end[1] >= '0' && end[1] <= '9')
+				exponent = 1;
+		}
+		if (!exponent)
+			return 1;
+	}
+
+	/* Succeeded: no unit. */
+	return 0;
+}
+
 /* Appends an SVG length attribute: a bare number is in pixels, anything else is CSS text. */
 static int
 cascade_hint_svg_length(
@@ -8479,6 +8773,104 @@ cascade_hint_svg_length(
 	if (error == 0)
 		error = cascade_hint_ascii(units, "px;");
 	return error;
+}
+
+/*
+ * Appends the transform-origin declaration an SVG transform-origin attribute gives: each word that is a bare number is in
+ * pixels, and the rest (keywords, percentages, lengths with units and calculations) is left as it is.  A value that
+ * could end the declaration or start another or a comment, or with unbalanced parentheses, gives none.
+ */
+static int
+cascade_hint_svg_origin(
+	struct wb_units *units,
+	const struct vm_string *value)
+{
+	size_t index;
+	size_t start;
+	uint16_t unit;
+	int depth;
+	int found;
+	int error;
+
+	/* Only letters, digits and what numbers and calculations are written with are copied. */
+	found = 0;
+	depth = 0;
+	for (index = 0; index < value->length; index++) {
+		unit = vm_string_at(value, index);
+		if (cascade_hint_white(unit))
+			continue;
+		if ((unit < '0' || unit > '9') && (unit < 'a' || unit > 'z') && (unit < 'A' || unit > 'Z') &&
+		    unit != '.' && unit != '+' && unit != '-' && unit != '%' && unit != '(' && unit != ')' && unit != ',' &&
+		    unit != '*' && unit != '/')
+			return 0;
+		if (unit == '/' && index + 1U < value->length && vm_string_at(value, index + 1U) == '*')
+			return 0;
+		if (unit == '(')
+			depth++;
+		if (unit == ')') {
+			depth--;
+			if (depth < 0)
+				return 0;
+		}
+		found = 1;
+	}
+
+	/* White space alone is not a hint. */
+	if (!found || depth != 0)
+		return 0;
+
+	/* The words one by one, a space before each (a function's spaces do not end its word). */
+	error = cascade_hint_ascii(units, "transform-origin:");
+	index = 0;
+	while (index < value->length && error == 0) {
+		if (cascade_hint_white(vm_string_at(value, index))) {
+			index++;
+			continue;
+		}
+		error = cascade_hint_ascii(units, " ");
+		for (start = index; index < value->length && error == 0; index++) {
+			unit = vm_string_at(value, index);
+			if (depth == 0 && cascade_hint_white(unit))
+				break;
+			if (unit == '(')
+				depth++;
+			if (unit == ')')
+				depth--;
+			error = wb_units_append_code_point(units, unit);
+		}
+		if (error == 0 && cascade_hint_bare_number(value, start, index))
+			error = cascade_hint_ascii(units, "px");
+	}
+	if (error == 0)
+		error = cascade_hint_ascii(units, ";");
+	return error;
+}
+
+/* Tells whether a code unit is ASCII white space. */
+static int
+cascade_hint_white(
+	uint16_t unit)
+{
+	return unit == ' ' || unit == '\t' || unit == '\n' || unit == '\r' || unit == '\f';
+}
+
+/* Tells whether a word of a value is a number with no unit (it ends in a digit and has no other letter than an exponent's). */
+static int
+cascade_hint_bare_number(
+	const struct vm_string *value,
+	size_t start,
+	size_t end)
+{
+	size_t index;
+	uint16_t unit;
+
+	for (index = start; index < end; index++) {
+		unit = vm_string_at(value, index);
+		if ((unit < '0' || unit > '9') && unit != '.' && unit != '+' && unit != '-' && unit != 'e' && unit != 'E')
+			return 0;
+	}
+	unit = vm_string_at(value, end - 1U);
+	return unit >= '0' && unit <= '9';
 }
 
 /* Finds the SVG presentation attribute of a name in cascade_svg_hints (-1: the name is none). */
@@ -8945,7 +9337,6 @@ cascade_collect_sheet(
 	uint32_t scoped;
 	uint32_t touched;
 	uint32_t rules_seen;
-	uint32_t rule_rules_seen;
 	uint64_t order;
 	size_t position;
 	size_t group;
@@ -8955,7 +9346,6 @@ cascade_collect_sheet(
 	struct css_media_env env;
 	uint64_t mark;
 	int holds;
-	int rule_seen;
 	int selector_matched;
 	int layer;
 	int error;
@@ -9021,8 +9411,6 @@ cascade_collect_sheet(
 
 		/* Every candidate selector of the rule (in @scope, from the nearest root that it matches from). */
 		proximity = CASCADE_UNSCOPED;
-		rule_seen = engine->work.pseudo_seen;
-		rule_rules_seen = engine->work.pseudo_rules_seen;
 		for (item = position; item < group && holds; item++) {
 			selector = &rule->selectors[candidates[item].selector];
 			touched = engine->work.share_touch;
@@ -9046,14 +9434,14 @@ cascade_collect_sheet(
 		}
 
 		/*
-		 * A rule inside @container applies only while its conditions hold, asked once a selector matched (for the element or
-		 * for a pseudo-element of it: only then does the style depend on the container).  Its pseudo-elements are then not seen.
+		 * A rule inside @container applies only while its conditions hold, asked once a selector matched.  A pseudo-element's
+		 * question starts at its element, not at the element's parent, so the pseudo-elements the rule gives stay seen here
+		 * and are asked when their own styles are computed.
 		 */
-		if (holds && rule->container != NULL && (matched || engine->work.pseudo_rules_seen != rule_rules_seen) &&
-		    !cascade_container_holds(engine, rule->container)) {
-			matched = 0;
-			engine->work.pseudo_seen = rule_seen;
-			engine->work.pseudo_rules_seen = rule_rules_seen;
+		if (holds && matched && rule->container != NULL) {
+			holds = cascade_container_holds(engine, rule->container);
+			if (!holds)
+				matched = 0;
 		}
 
 		/* A rule whose selectors all failed does not apply. */
@@ -10469,7 +10857,7 @@ cascade_if_media(
 
 	/* A list without a query that reads is false here (an empty @media list would hold). */
 	media = NULL;
-	status = css_media_parse(texts, tokens, count, NULL, &media);
+	status = css_media_parse(texts, tokens, count, NULL, CSS_MEDIA_FEATURES_PAGE, &media);
 	if (status == ENOMEM) {
 		*error = ENOMEM;
 		return -1;
@@ -12077,6 +12465,7 @@ cascade_calc_sum_pixels(
 	float vmin;
 	float vmax;
 	float pixels;
+	unsigned axes;
 
 	/* Chooses viewport axes for the relative length components. */
 	vmin = engine->viewport_width;
@@ -12102,10 +12491,19 @@ cascade_calc_sum_pixels(
 		 cascade_calc_term(viewport, engine->work.zoom_eff);
 
 	/* Resolves container-relative terms only when the expression needs them. */
-	if (sum->cqw != 0 || sum->cqh != 0) {
-		cascade_container(engine, &container_width, &container_height);
+	axes = 0U;
+	if (sum->cqw != 0)
+		axes |= CSS_CONTAINER_AXIS_INLINE;
+	if (sum->cqh != 0)
+		axes |= CSS_CONTAINER_AXIS_BLOCK;
+	if (sum->cqmin != 0 || sum->cqmax != 0)
+		axes |= CSS_CONTAINER_AXIS_INLINE | CSS_CONTAINER_AXIS_BLOCK;
+	if (axes != 0U) {
+		cascade_container(engine, axes, &container_width, &container_height);
 		pixels += cascade_calc_term(sum->cqw, container_width / 100.0f) +
-			  cascade_calc_term(sum->cqh, container_height / 100.0f);
+			  cascade_calc_term(sum->cqh, container_height / 100.0f) +
+			  cascade_calc_term(sum->cqmin, (container_width < container_height ? container_width : container_height) / 100.0f) +
+			  cascade_calc_term(sum->cqmax, (container_width > container_height ? container_width : container_height) / 100.0f);
 	}
 
 	/* The pixels of the sum without its percentage and its nested calculation. */
@@ -12282,26 +12680,25 @@ cascade_kept_length(
 
 /*
  * Finds the size the container-relative units of the element being styled
- * are measured against: the content box of its nearest
- * flat tree ancestor whose style (kept by the engine) makes it a query container, as
- * the page's lookup knows it; the height only for a container of both
- * sizes.  Without a container, or its size, the viewport's (a container
- * the lookup does not know is counted as missed).
+ * are measured against, each axis asked (CSS_CONTAINER_AXIS_*) from the
+ * nearest query container that has it (cascade_container_seek), as the
+ * page's lookup knows the container's content box.  An axis without a
+ * container, or whose container's size is not known, is the viewport's (a
+ * size not known is counted as missed).
  */
 static void
 cascade_container(
 	struct css_engine *engine,
+	unsigned axes,
 	float *width,
 	float *height)
 {
 	struct cascade_cached *cached;
-	struct cascade_container_use use;
-	struct cascade_container_use *last;
-	struct dom_node *node;
+	struct dom_element *container;
 	float found_width;
 	float found_height;
+	unsigned axis;
 	int known;
-	int error;
 
 	/* Whether an ancestor is a container, and its size, are not what a key tells: the style is its own. */
 	engine->work.share_taint |= CASCADE_SHARE_CONTAINER;
@@ -12318,62 +12715,146 @@ cascade_container(
 	if (engine->work.current == NULL || engine->style_capacity == 0)
 		return;
 
-	/* The element's ancestors in the flat tree (the host above a shadow tree, the slot above what it shows), nearest first. */
-	for (node = dom_flat_parent(&engine->work.current->node); node != NULL && node->type == DOM_ELEMENT; node = dom_flat_parent(node)) {
+	/* Each axis asked of its own container. */
+	for (axis = CSS_CONTAINER_AXIS_INLINE; axis <= CSS_CONTAINER_AXIS_BLOCK; axis <<= 1) {
+		if ((axes & axis) == 0U)
+			continue;
+		cached = cascade_container_seek(engine, NULL, axis, 1, &container);
+		cascade_container_note(engine, cached != NULL);
+		if (cached == NULL)
+			continue;
+		known = cascade_container_size(engine, cached, container, &found_width, &found_height);
+		if (!known)
+			continue;
+		if (axis == CSS_CONTAINER_AXIS_INLINE)
+			*width = found_width;
+		else
+			*height = found_height;
+	}
+}
+
+/*
+ * Finds the query container a question of the element being styled is asked
+ * of: the nearest ancestor in the flat tree (the element itself first for a
+ * pseudo-element's) whose kept style is a container of the axes and has the
+ * name (NULL for any name; no axes for any type), and when sized is set has
+ * a size of its own (cascade_container_sized).  The record gets how many
+ * elements were looked at (all of them when none is found).
+ */
+static struct cascade_cached *
+cascade_container_seek(
+	struct css_engine *engine,
+	const struct vm_string *name,
+	unsigned axes,
+	int sized,
+	struct dom_element **container)
+{
+	struct cascade_cached *cached;
+	struct cascade_cached *found;
+	struct dom_node *node;
+	uint32_t passed;
+	int matches;
+
+	/* A pseudo-element's container may be its element; the element's is above it. */
+	node = &engine->work.current->node;
+	if (engine->work.pseudo_styled == CSS_PSEUDO_ELEMENT_NONE)
+		node = dom_flat_parent(node);
+
+	/* The elements in the flat tree (the host above a shadow tree, the slot above what it shows), nearest first. */
+	passed = 0U;
+	found = NULL;
+	for (; node != NULL && node->type == DOM_ELEMENT; node = dom_flat_parent(node)) {
+		passed++;
 		cached = cascade_style_slot(engine, (struct dom_element *)node);
-		if (cached->element == NULL || cached->style->container_type == CSS_CONTAINER_NORMAL)
+		if (cached->element == NULL)
 			continue;
 
-		/* The container: its size as the page knows it (the style now depends on it). */
-		engine->container_lookups++;
+		/* The type the axes need: any size for the inline axis, both sizes for the block axis. */
+		if ((axes & CSS_CONTAINER_AXIS_BLOCK) != 0U && cached->style->container_type != CSS_CONTAINER_SIZE)
+			continue;
+		if (axes != 0U && cached->style->container_type == CSS_CONTAINER_NORMAL)
+			continue;
+		if (sized && !cascade_container_sized(engine, node, cached->style))
+			continue;
 
-		/* A cascade with no record is not the element's own kept style: css_engine_containers_retire cannot reach what it makes. */
-		if (engine->work.record == NULL)
-			engine->container_unkept = 1;
-		known = 0;
-		if (engine->container_lookup != NULL)
-			known = engine->container_lookup(engine->container_context, (struct dom_element *)node, &found_width, &found_height);
-		if (!known) {
-			engine->container_missed++;
-			return;
-		}
-
-		/* The height is one of its own only for a container of both sizes. */
-		if (cached->style->container_type != CSS_CONTAINER_SIZE)
-			found_height = -1.0f;
-
-		/* The size the element's style is made with is kept with it. */
-		if (engine->work.record != NULL) {
-			engine->work.record->contained_width = found_width;
-			engine->work.record->contained_height = found_height;
-		}
-
-		/* Its width, and its height when it contains both. */
-		*width = found_width;
-		if (cached->style->container_type == CSS_CONTAINER_SIZE)
-			*height = found_height;
-
-		/* The size used is remembered (once for a container used again in a row). */
-		use.element = (struct dom_element *)node;
-		use.width = found_width;
-		use.height = found_height;
-		last = NULL;
-		if (engine->container_uses.count != 0)
-			last = wb_vector_at(&engine->container_uses, engine->container_uses.count - 1U);
-		if (last == NULL || last->element != use.element) {
-			error = wb_vector_push(&engine->container_uses, &use);
-			if (error != 0)
-				engine->container_missed++;
-		}
-
-		/* The container is found. */
-		return;
+		/* The name asked for. */
+		matches = 1;
+		if (name != NULL)
+			matches = cascade_container_named(cached->style->container_name, name);
+		if (!matches)
+			continue;
+		found = cached;
+		*container = (struct dom_element *)node;
+		break;
 	}
 
+	/* The record looks as far as the furthest question. */
+	if (found == NULL)
+		passed = UINT32_MAX;
+	if (engine->work.record != NULL && passed > engine->work.record->contained_reach)
+		engine->work.record->contained_reach = passed;
+
+	/* Reports the container, or none. */
+	return found;
+}
+
+/* Tells whether a container-name (names joined by spaces, or NULL for none) has a name. */
+static int
+cascade_container_named(
+	const struct vm_string *names,
+	const struct vm_string *name)
+{
+	size_t start;
+	size_t index;
+	size_t at;
+	uint16_t unit;
+	uint16_t wanted;
+
+	/* No names. */
+	if (names == NULL)
+		return 0;
+
+	/* Each word between the spaces, compared case and all. */
+	start = 0;
+	for (index = 0; index <= names->length; index++) {
+		unit = ' ';
+		if (index < names->length)
+			unit = vm_string_at(names, index);
+		if (unit != ' ')
+			continue;
+		if (index - start == name->length) {
+			for (at = 0; at < name->length; at++) {
+				unit = vm_string_at(names, start + at);
+				wanted = vm_string_at(name, at);
+				if (unit != wanted)
+					break;
+			}
+			if (at == name->length)
+				return 1;
+		}
+		start = index + 1U;
+	}
+
+	/* No word of it is the name. */
+	return 0;
+}
+
+/* Notes that the style depends on a query container, one found or none. */
+static void
+cascade_container_note(
+	struct css_engine *engine,
+	int found)
+{
 	/*
-	 * None now: the style still depends on it, as an ancestor may become one (and one with no record, a
-	 * pseudo-element's, cannot be retired then).
+	 * A cascade with no record (a pseudo-element's) is not the element's own kept style, which css_engine_containers_retire
+	 * cannot reach.  One with none still depends on the ancestors, as one may become a container.
 	 */
+	if (found) {
+		engine->container_lookups++;
+		if (engine->work.record == NULL)
+			engine->container_unkept = 1;
+		return;
+	}
 	if (engine->work.record != NULL)
 		engine->container_lookups++;
 	else
@@ -12381,61 +12862,281 @@ cascade_container(
 }
 
 /*
- * Tells whether the @container conditions of a rule hold for the element being styled: they test the size of
- * its nearest query container in the flat tree (the width only for a container of the inline size), and fail without one.
+ * Tells whether size containment applies to an element's box, whose size its
+ * content then does not make: not to a table, nor to an inline box or a part
+ * of a table that nothing made a block.
+ */
+static int
+cascade_container_sized(
+	struct css_engine *engine,
+	struct dom_node *node,
+	const struct css_style *style)
+{
+	const struct cascade_cached *above;
+	int display;
+
+	/* The displays that decide by themselves. */
+	display = style->display;
+	if (display == CSS_DISPLAY_TABLE || display == CSS_DISPLAY_INLINE_TABLE || display == CSS_DISPLAY_CONTENTS)
+		return 0;
+	if (display != CSS_DISPLAY_INLINE && display != CSS_DISPLAY_TABLE_ROW && display != CSS_DISPLAY_TABLE_CELL &&
+	    display != CSS_DISPLAY_TABLE_ROW_GROUP && display != CSS_DISPLAY_TABLE_COLUMN)
+		return 1;
+
+	/* A float, a box out of the flow, and an item of a flex or grid container (whatever makes no box between them) are blocks. */
+	if (style->float_side != CSS_FLOAT_NONE || style->position == CSS_POSITION_ABSOLUTE || style->position == CSS_POSITION_FIXED)
+		return 1;
+	display = CSS_DISPLAY_CONTENTS;
+	while (display == CSS_DISPLAY_CONTENTS) {
+		node = dom_flat_parent(node);
+		if (node == NULL || node->type != DOM_ELEMENT)
+			return 1;
+		above = cascade_style_slot(engine, (struct dom_element *)node);
+		if (above->element == NULL)
+			return 0;
+		display = above->style->display;
+	}
+	return display == CSS_DISPLAY_FLEX || display == CSS_DISPLAY_INLINE_FLEX || display == CSS_DISPLAY_GRID || display == CSS_DISPLAY_INLINE_GRID;
+}
+
+/*
+ * Gives a query container's content box as the page's lookup knows it (the
+ * height -1 for a container of the inline size only), and remembers it for
+ * the page.  Returns 0, counting a miss, when the lookup does not know it.
+ */
+static int
+cascade_container_size(
+	struct css_engine *engine,
+	const struct cascade_cached *cached,
+	struct dom_element *container,
+	float *width,
+	float *height)
+{
+	struct cascade_container_use use;
+	struct cascade_container_use *last;
+	int known;
+	int error;
+
+	/* The size as the page knows it. */
+	known = 0;
+	if (engine->container_lookup != NULL)
+		known = engine->container_lookup(engine->container_context, container, width, height);
+	if (!known) {
+		engine->container_missed++;
+		return 0;
+	}
+
+	/* The height is one of its own only for a container of both sizes. */
+	if (cached->style->container_type != CSS_CONTAINER_SIZE)
+		*height = -1.0f;
+
+	/* The size used is remembered (once for a container used again in a row). */
+	use.element = container;
+	use.width = *width;
+	use.height = *height;
+	last = NULL;
+	if (engine->container_uses.count != 0)
+		last = wb_vector_at(&engine->container_uses, engine->container_uses.count - 1U);
+	if (last == NULL || last->element != use.element) {
+		error = wb_vector_push(&engine->container_uses, &use);
+		if (error != 0)
+			engine->container_missed++;
+	}
+
+	/* Succeeded: the size is known. */
+	return 1;
+}
+
+/*
+ * Tells whether the @container preludes of a rule hold for the element being
+ * styled: each of the nested preludes needs one of its queries to hold.
  */
 static int
 cascade_container_holds(
 	struct css_engine *engine,
-	const struct css_media *conditions)
+	const struct css_container *conditions)
 {
-	struct cascade_cached *cached;
-	struct dom_node *node;
-	struct css_media_env env;
-	float width;
-	float height;
-	float zoom;
-	int missed;
+	const struct css_container *layer;
+	int holds;
 
-	/* What the nearest container holds is not what a key tells: the style is its own. */
+	/* What the containers hold is not what a key tells: the style is its own. */
 	engine->work.share_taint |= CASCADE_SHARE_CONTAINER;
 
-	/* The container's size is the page's: a lane gives the style up before it looks at anything. */
+	/* The containers' sizes are the page's: a lane gives the style up before it looks at anything. */
 	if (engine->work.ahead) {
 		cascade_stop(engine, CSS_STOP_CONTAINER);
 		return 0;
 	}
 	if (engine->work.current == NULL || engine->style_capacity == 0)
 		return 0;
-	for (node = dom_flat_parent(&engine->work.current->node); node != NULL && node->type == DOM_ELEMENT; node = dom_flat_parent(node)) {
-		cached = cascade_style_slot(engine, (struct dom_element *)node);
-		if (cached->element == NULL || cached->style->container_type == CSS_CONTAINER_NORMAL)
-			continue;
 
-		/* The container's size, as the layout (the page) knows it. */
-		missed = engine->container_missed;
-		cascade_container(engine, &width, &height);
-		if (engine->container_missed != missed)
+	/* Each prelude, the innermost first. */
+	for (layer = conditions; layer != NULL; layer = layer->parent) {
+		holds = cascade_container_layer_holds(engine, layer);
+		if (!holds)
 			return 0;
-		if (cached->style->container_type != CSS_CONTAINER_SIZE)
-			height = -1.0f;
-		zoom = cached->style->zoom_eff > 0.0f ? cached->style->zoom_eff : 1.0f;
-		env.width = width / zoom;
-		env.height = height >= 0.0f ? height / zoom : height;
-		env.dark = engine->dark;
-		env.resolution = engine->base_zoom;
-		env.device_width = 0.0f;
-		env.device_height = 0.0f;
-		env.scripting = engine->scripting;
-		return css_media_matches(conditions, &env);
 	}
 
-	/* No container now: the style still depends on it, as above. */
-	if (engine->work.record != NULL)
-		engine->container_lookups++;
-	else
-		engine->container_unkept = 1;
+	/* Every one holds. */
+	return 1;
+}
+
+/* Tells whether one of a prelude's queries holds, each asked of a container of its own. */
+static int
+cascade_container_layer_holds(
+	struct css_engine *engine,
+	const struct css_container *layer)
+{
+	const struct css_container_query *query;
+	struct cascade_cached *cached;
+	struct dom_element *container;
+	struct css_media_env env;
+	float width;
+	float height;
+	float zoom;
+	size_t index;
+	int known;
+	int holds;
+
+	/* The queries in order, the first that holds is enough. */
+	for (index = 0; index < layer->count; index++) {
+		query = &layer->queries[index];
+		if (query->condition != NULL && query->condition->unknown)
+			continue;
+		cached = cascade_container_seek(engine, query->name, query->axes, 0, &container);
+		cascade_container_note(engine, cached != NULL);
+		if (cached == NULL)
+			continue;
+
+		/* A name alone is true of the container that has it; a size is unknown of one that has none of its own. */
+		if (query->condition == NULL)
+			return 1;
+		if (query->axes != 0U && !cascade_container_sized(engine, &container->node, cached->style))
+			continue;
+		known = cascade_container_size(engine, cached, container, &width, &height);
+		if (!known)
+			return 0;
+
+		/* The condition is tested on the container's content box, in its own pixels and font. */
+		zoom = 1.0f;
+		if (cached->style->zoom_eff > 0.0f)
+			zoom = cached->style->zoom_eff;
+		memset(&env, 0, sizeof(env));
+		env.width = width / zoom;
+		env.height = height;
+		if (height >= 0.0f)
+			env.height = height / zoom;
+		env.viewport_width = engine->viewport_width;
+		env.viewport_height = engine->viewport_height;
+		env.dark = engine->dark;
+		env.resolution = engine->base_zoom;
+		env.scripting = engine->scripting;
+		env.em = cached->style->font_size / zoom;
+		env.rem = engine->root_font_size / engine->root_zoom;
+		env.lh = cascade_line_pixels(cached->style) / zoom;
+		env.rlh = engine->root_line_px / engine->root_zoom;
+		holds = css_container_condition_holds(query->condition, &env);
+		if (holds)
+			return 1;
+	}
+
+	/* None of them holds. */
 	return 0;
+}
+
+/*
+ * Folds the query containers among an element's ancestors into a key, as far
+ * as its style's questions looked (reach elements; UINT32_MAX for all):
+ * each one's type, names and, for a container of a size, the size the lookup
+ * gives, and the font size, line height and zoom its font units are measured
+ * from.  A style is computed again when the key differs.
+ */
+static uint64_t
+cascade_container_key(
+	struct css_engine *engine,
+	struct dom_element *element,
+	uint32_t reach,
+	css_container_lookup lookup,
+	void *context)
+{
+	const struct cascade_cached *cached;
+	struct dom_node *node;
+	uint64_t hash;
+	uint32_t passed;
+	uint32_t width_bits;
+	uint32_t height_bits;
+	uint32_t font_bits;
+	uint32_t line_bits;
+	uint32_t zoom_bits;
+	float width;
+	float height;
+	float line;
+	int known;
+
+	/* The FNV-1a offset. */
+	hash = 0xcbf29ce484222325ULL;
+	passed = 0U;
+	for (node = dom_flat_parent(&element->node); node != NULL && node->type == DOM_ELEMENT && passed < reach; node = dom_flat_parent(node)) {
+		passed++;
+		cached = cascade_style_slot(engine, (struct dom_element *)node);
+		if (cached->element == NULL)
+			continue;
+		if (cached->style->container_type == CSS_CONTAINER_NORMAL && cached->style->container_name == NULL)
+			continue;
+
+		/* The size of one that has one, or none. */
+		width = -1.0f;
+		height = -1.0f;
+		if (cached->style->container_type != CSS_CONTAINER_NORMAL && lookup != NULL && cascade_container_sized(engine, node, cached->style)) {
+			known = lookup(context, (struct dom_element *)node, &width, &height);
+			if (!known) {
+				width = -1.0f;
+				height = -1.0f;
+			}
+		}
+		if (cached->style->container_type != CSS_CONTAINER_SIZE)
+			height = -1.0f;
+
+		/* The font units of a condition on one that has a size are measured in its font, which is not part of its size. */
+		font_bits = 0U;
+		line_bits = 0U;
+		zoom_bits = 0U;
+		if (cached->style->container_type != CSS_CONTAINER_NORMAL) {
+			line = cascade_line_pixels(cached->style);
+			memcpy(&font_bits, &cached->style->font_size, sizeof(font_bits));
+			memcpy(&line_bits, &line, sizeof(line_bits));
+			memcpy(&zoom_bits, &cached->style->zoom_eff, sizeof(zoom_bits));
+		}
+
+		/* Which element it is, what it is and how large (sizes are whole layout units, so an equal one is exactly equal). */
+		memcpy(&width_bits, &width, sizeof(width_bits));
+		memcpy(&height_bits, &height, sizeof(height_bits));
+		hash = cascade_container_mix(hash, (uint64_t)(uintptr_t)node);
+		hash = cascade_container_mix(hash, (uint64_t)cached->style->container_type);
+		hash = cascade_container_mix(hash, (uint64_t)(uintptr_t)cached->style->container_name);
+		hash = cascade_container_mix(hash, ((uint64_t)width_bits << 32) | height_bits);
+		hash = cascade_container_mix(hash, ((uint64_t)font_bits << 32) | line_bits);
+		hash = cascade_container_mix(hash, (uint64_t)zoom_bits);
+	}
+
+	/* Reports the key. */
+	return hash;
+}
+
+/* Folds the eight bytes of a value into an FNV-1a hash. */
+static uint64_t
+cascade_container_mix(
+	uint64_t hash,
+	uint64_t value)
+{
+	unsigned byte;
+
+	/* A byte at a time, the lowest first. */
+	for (byte = 0; byte < 8U; byte++) {
+		hash ^= (value >> (byte * 8U)) & 0xffU;
+		hash *= 0x100000001b3ULL;
+	}
+	return hash;
 }
 
 /*
@@ -16963,8 +17664,8 @@ cascade_style_keep(
 	struct dom_element *element,
 	const struct css_style *style,
 	int contained,
-	float contained_width,
-	float contained_height,
+	uint32_t contained_reach,
+	uint64_t contained_key,
 	int takes)
 {
 	struct cascade_cached *slot;
@@ -17003,8 +17704,8 @@ cascade_style_keep(
 	slot->element = element;
 	slot->style = copy;
 	slot->contained = contained;
-	slot->contained_width = contained_width;
-	slot->contained_height = contained_height;
+	slot->contained_reach = contained_reach;
+	slot->contained_key = contained_key;
 	slot->takes = takes;
 	slot->pseudo_takes = CASCADE_PSEUDO_UNKNOWN;
 	slot->stale = 0;
@@ -17349,7 +18050,7 @@ cascade_share_hint_named(
 	const struct dom_element *element,
 	const struct dom_attribute *attribute)
 {
-	static const char *const names[] = { "width", "height", "cellspacing", "align", "valign", "bgcolor", "color", "clear", "nowrap" };
+	static const char *const names[] = { "width", "height", "border", "cellspacing", "align", "valign", "bgcolor", "color", "clear", "nowrap" };
 	static const char *const geometry[] = { "x", "y", "cx", "cy", "r", "rx", "ry" };
 	size_t at;
 
@@ -17362,6 +18063,8 @@ cascade_share_hint_named(
 			if (vm_string_equal_ascii(attribute->name, geometry[at]))
 				return 1;
 		}
+		if (vm_string_equal_ascii(attribute->name, "transform"))
+			return 1;
 		return cascade_svg_hint_of(attribute->name) >= 0 || (element->tag == DOM_TAG_SVG &&
 		    (vm_string_equal_ascii(attribute->name, "width") || vm_string_equal_ascii(attribute->name, "height")));
 	}
@@ -18804,6 +19507,9 @@ cascade_apply(
 		    property == CSS_PROP_RUBY_POSITION ||
 		    property == CSS_PROP_RUBY_ALIGN ||
 		    property == CSS_PROP_RUBY_OVERHANG ||
+		    property == CSS_PROP_TEXT_EMPHASIS_STYLE ||
+		    property == CSS_PROP_TEXT_EMPHASIS_COLOR ||
+		    property == CSS_PROP_TEXT_EMPHASIS_POSITION ||
 		    property == CSS_PROP_TEXT_SHADOW ||
 		    property == CSS_PROP_TEXT_FILL_COLOR ||
 		    property == CSS_PROP_TEXT_STROKE_WIDTH ||
@@ -18972,6 +19678,9 @@ cascade_apply(
 		break;
 	case CSS_PROP_ISOLATION:
 		style->isolation = value->keyword;
+		break;
+	case CSS_PROP_TRANSFORM_BOX:
+		style->transform_box = value->keyword;
 		break;
 	case CSS_PROP_TRANSITION_PROPERTY:
 		style->transition_property = value->keyword == 2 ? value->ident : NULL;
@@ -19266,6 +19975,9 @@ cascade_apply(
 	case CSS_PROP_CONTAINER_TYPE:
 		style->container_type = value->keyword;
 		break;
+	case CSS_PROP_CONTAINER_NAME:
+		style->container_name = value->keyword == 2 ? value->ident : NULL;
+		break;
 	case CSS_PROP_BORDER_SPACING_X:
 	case CSS_PROP_BORDER_SPACING_Y:
 		style->border_spacing[property - CSS_PROP_BORDER_SPACING_X] = cascade_nonnegative(cascade_length(engine, value, style->font_size)).value;
@@ -19489,6 +20201,19 @@ cascade_apply(
 	case CSS_PROP_RUBY_OVERHANG:
 		style->ruby_overhang = value->keyword;
 		break;
+	case CSS_PROP_TEXT_EMPHASIS_STYLE:
+		style->text_emphasis_mark = value->keyword & ~CSS_EMPHASIS_VALUE_OPEN;
+		style->text_emphasis_open = (value->keyword & CSS_EMPHASIS_VALUE_OPEN) != 0;
+		style->text_emphasis_text = style->text_emphasis_mark == CSS_EMPHASIS_STRING ? value->ident : NULL;
+		break;
+	case CSS_PROP_TEXT_EMPHASIS_COLOR:
+		style->text_emphasis_current_color = value->color == CSS_CURRENT_COLOR;
+		style->text_emphasis_color = value->color;
+		break;
+	case CSS_PROP_TEXT_EMPHASIS_POSITION:
+		style->text_emphasis_under = value->keyword & 1;
+		style->text_emphasis_left = (value->keyword & 2) != 0;
+		break;
 	case CSS_PROP_WHITE_SPACE:
 		style->white_space = value->keyword;
 		break;
@@ -19614,6 +20339,21 @@ cascade_apply(
 		break;
 	case CSS_PROP_CONTAIN:
 		style->contain = value->kind == CSS_VALUE_KEYWORD ? (unsigned)value->keyword : 0U;
+		break;
+	case CSS_PROP_SCROLL_SNAP_TYPE:
+		style->scroll_snap_type = value->kind == CSS_VALUE_KEYWORD ? (unsigned char)value->keyword : 0U;
+		break;
+	case CSS_PROP_SCROLL_SNAP_ALIGN:
+		/* The block keyword in the low four bits, the inline one above. */
+		style->scroll_snap_align[0] = 0U;
+		style->scroll_snap_align[1] = 0U;
+		if (value->kind == CSS_VALUE_KEYWORD) {
+			style->scroll_snap_align[0] = (unsigned char)(value->keyword & 0x0f);
+			style->scroll_snap_align[1] = (unsigned char)(value->keyword >> 4);
+		}
+		break;
+	case CSS_PROP_SCROLL_SNAP_STOP:
+		style->scroll_snap_stop = value->kind == CSS_VALUE_KEYWORD ? (unsigned char)value->keyword : 0U;
 		break;
 	case CSS_PROP_TOUCH_ACTION:
 		style->touch_action = value->kind == CSS_VALUE_KEYWORD ? (unsigned)value->keyword : 0U;
@@ -20312,6 +21052,9 @@ cascade_inherit(
 	case CSS_PROP_ISOLATION:
 		style->isolation = parent->isolation;
 		break;
+	case CSS_PROP_TRANSFORM_BOX:
+		style->transform_box = parent->transform_box;
+		break;
 	case CSS_PROP_BACKDROP_FILTER:
 		error = cascade_inherit_filters(engine, parent->backdrop_filters, parent->backdrop_filter_count, parent->current_backdrops,
 		    &filters);
@@ -20494,6 +21237,9 @@ cascade_inherit(
 		break;
 	case CSS_PROP_CONTAINER_TYPE:
 		style->container_type = parent->container_type;
+		break;
+	case CSS_PROP_CONTAINER_NAME:
+		style->container_name = parent->container_name;
 		break;
 	case CSS_PROP_TRANSFORM_LIST:
 		error = cascade_intern_transforms(engine, parent->transform_ops, parent->transform_op_count, &transforms);
@@ -20684,6 +21430,19 @@ cascade_inherit(
 	case CSS_PROP_RUBY_OVERHANG:
 		style->ruby_overhang = parent->ruby_overhang;
 		break;
+	case CSS_PROP_TEXT_EMPHASIS_STYLE:
+		style->text_emphasis_mark = parent->text_emphasis_mark;
+		style->text_emphasis_open = parent->text_emphasis_open;
+		style->text_emphasis_text = parent->text_emphasis_text;
+		break;
+	case CSS_PROP_TEXT_EMPHASIS_COLOR:
+		style->text_emphasis_current_color = parent->text_emphasis_current_color;
+		style->text_emphasis_color = parent->text_emphasis_color;
+		break;
+	case CSS_PROP_TEXT_EMPHASIS_POSITION:
+		style->text_emphasis_under = parent->text_emphasis_under;
+		style->text_emphasis_left = parent->text_emphasis_left;
+		break;
 	case CSS_PROP_WHITE_SPACE:
 		style->white_space = parent->white_space;
 		break;
@@ -20716,6 +21475,16 @@ cascade_inherit(
 		break;
 	case CSS_PROP_CONTAIN:
 		style->contain = parent->contain;
+		break;
+	case CSS_PROP_SCROLL_SNAP_TYPE:
+		style->scroll_snap_type = parent->scroll_snap_type;
+		break;
+	case CSS_PROP_SCROLL_SNAP_ALIGN:
+		style->scroll_snap_align[0] = parent->scroll_snap_align[0];
+		style->scroll_snap_align[1] = parent->scroll_snap_align[1];
+		break;
+	case CSS_PROP_SCROLL_SNAP_STOP:
+		style->scroll_snap_stop = parent->scroll_snap_stop;
 		break;
 	case CSS_PROP_TOUCH_ACTION:
 		style->touch_action = parent->touch_action;
@@ -21860,6 +22629,7 @@ static const struct {
 	{ CSS_PROP_COLUMN_GAP, "column-gap" },
 	{ CSS_PROP_Z_INDEX, "z-index" },
 	{ CSS_PROP_TEXT_DECORATION_COLOR, "text-decoration-color" },
+	{ CSS_PROP_TEXT_EMPHASIS_COLOR, "text-emphasis-color" },
 	{ CSS_PROP_COLOR, "color" },
 	{ CSS_PROP_BACKGROUND_COLOR, "background-color" },
 	{ CSS_PROP_STROKE_WIDTH, "stroke-width" },
@@ -21973,6 +22743,7 @@ cascade_animation_painted(
 	case CSS_PROP_OUTLINE_COLOR:
 	case CSS_PROP_OUTLINE_OFFSET:
 	case CSS_PROP_TEXT_DECORATION_COLOR:
+	case CSS_PROP_TEXT_EMPHASIS_COLOR:
 		return 1;
 	default:
 		return 0;
@@ -22233,6 +23004,7 @@ cascade_animation_group(
 	case CSS_PROP_ZOOM:
 	case CSS_PROP_VIEW_TRANSITION_NAME:
 	case CSS_PROP_VIEW_TRANSITION_CLASS:
+	case CSS_PROP_CONTAINER_NAME:
 	case CSS_PROP_ANIMATION_NAME:
 	case CSS_PROP_ANIMATION_DURATION:
 	case CSS_PROP_ANIMATION_DELAY:
@@ -23016,6 +23788,16 @@ cascade_animation_mix(
 		style->text_decoration_color = cascade_color_mix(from->text_decoration_current_color ? style->color : from->text_decoration_color,
 		    to->text_decoration_current_color ? style->color : to->text_decoration_color, share);
 		style->text_decoration_current_color = 0;
+		return 1;
+	case CSS_PROP_TEXT_EMPHASIS_COLOR:
+		if (from->text_emphasis_current_color && to->text_emphasis_current_color) {
+			style->text_emphasis_color = CSS_CURRENT_COLOR;
+			style->text_emphasis_current_color = 1;
+			return 1;
+		}
+		style->text_emphasis_color = cascade_color_mix(from->text_emphasis_current_color ? style->color : from->text_emphasis_color,
+		    to->text_emphasis_current_color ? style->color : to->text_emphasis_color, share);
+		style->text_emphasis_current_color = 0;
 		return 1;
 	case CSS_PROP_TEXT_FILL_COLOR:
 		if (!from->text_fill_set && !to->text_fill_set)
@@ -26262,6 +27044,7 @@ cascade_anchor_resolve(
 	float rem;
 	float vmin;
 	float vmax;
+	unsigned axes;
 	int index;
 
 	/* Pixels and rems scale with the zoom as other lengths do; ems are of the font size, already zoomed. */
@@ -26275,9 +27058,19 @@ cascade_anchor_resolve(
 	resolved.px = expr->px * zoom + expr->em * style->font_size + expr->ex * style->font_size * 0.5f + expr->rem * rem +
 	    expr->lh * engine->work.line_px + expr->rlh * engine->root_line_px / engine->root_zoom * zoom +
 	    (expr->vw * engine->viewport_width + expr->vh * engine->viewport_height + expr->vmin * vmin + expr->vmax * vmax) / 100.0f * zoom;
-	if (expr->cqw != 0.0f || expr->cqh != 0.0f) {
-		cascade_container(engine, &container_width, &container_height);
-		resolved.px += (expr->cqw * container_width + expr->cqh * container_height) / 100.0f;
+	axes = 0U;
+	if (expr->cqw != 0.0f)
+		axes |= CSS_CONTAINER_AXIS_INLINE;
+	if (expr->cqh != 0.0f)
+		axes |= CSS_CONTAINER_AXIS_BLOCK;
+	if (expr->cqmin != 0.0f || expr->cqmax != 0.0f)
+		axes |= CSS_CONTAINER_AXIS_INLINE | CSS_CONTAINER_AXIS_BLOCK;
+	if (axes != 0U) {
+		cascade_container(engine, axes, &container_width, &container_height);
+		resolved.px += (cascade_calc_term(expr->cqw, container_width) +
+				cascade_calc_term(expr->cqh, container_height) +
+				cascade_calc_term(expr->cqmin, container_width < container_height ? container_width : container_height) +
+				cascade_calc_term(expr->cqmax, container_width > container_height ? container_width : container_height)) / 100.0f;
 	}
 	resolved.percent = expr->percent;
 	resolved.has_percent = expr->has_percent;
@@ -26830,12 +27623,20 @@ cascade_length_resolve(
 		length.value = value->number * engine->viewport_width / 100.0f * engine->work.zoom_eff;
 		break;
 	case CSS_DUNIT_CQW:
-		cascade_container(engine, &container_width, &container_height);
+		cascade_container(engine, CSS_CONTAINER_AXIS_INLINE, &container_width, &container_height);
 		length.value = value->number * container_width / 100.0f;
 		break;
 	case CSS_DUNIT_CQH:
-		cascade_container(engine, &container_width, &container_height);
+		cascade_container(engine, CSS_CONTAINER_AXIS_BLOCK, &container_width, &container_height);
 		length.value = value->number * container_height / 100.0f;
+		break;
+	case CSS_DUNIT_CQMIN:
+		cascade_container(engine, CSS_CONTAINER_AXIS_INLINE | CSS_CONTAINER_AXIS_BLOCK, &container_width, &container_height);
+		length.value = value->number * (container_width < container_height ? container_width : container_height) / 100.0f;
+		break;
+	case CSS_DUNIT_CQMAX:
+		cascade_container(engine, CSS_CONTAINER_AXIS_INLINE | CSS_CONTAINER_AXIS_BLOCK, &container_width, &container_height);
+		length.value = value->number * (container_width > container_height ? container_width : container_height) / 100.0f;
 		break;
 	case CSS_DUNIT_VH:
 		length.value = value->number * engine->viewport_height / 100.0f * engine->work.zoom_eff;

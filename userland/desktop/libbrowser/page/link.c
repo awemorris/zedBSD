@@ -33,7 +33,6 @@ static int link_resolve(const char *base, const char *href, struct net_url *targ
 static int link_named(const char *scheme, const char *name);
 static int link_base_local(const char *base);
 static int link_drive_path(const char *href);
-static const char *link_file_mime(const char *path);
 static const struct layout_box *link_image_box(const struct layout_tree *tree, const struct layout_box *box, layout_unit x, layout_unit y, int depth);
 static int link_icon_location(struct page *page, struct wb_buffer *out);
 static void link_icon_arrived(void *context, struct net_request *request);
@@ -583,7 +582,7 @@ page_fetch_response(
 			goto cleanup;
 
 		/* Publishes only generic metadata belonging to the real decoded extension. */
-		mime = link_file_mime(wb_buffer_string(&path));
+		mime = page_file_mime(wb_buffer_string(&path));
 		status = wb_buffer_append_string(&response->content_type, mime);
 		if (status != 0)
 			goto cleanup;
@@ -763,9 +762,12 @@ link_named(
 	return 1;
 }
 
-/* Supplies generic local document metadata from a real decoded path extension. */
-static const char *
-link_file_mime(
+/*
+ * Names the type that a local file's extension declares, from a real decoded path: what a fetch of it says and how it
+ * is read as a document.  An extension it does not know gives application/octet-stream.
+ */
+const char *
+page_file_mime(
 	const char *path)
 {
 	const char *extension;
@@ -845,6 +847,30 @@ link_file_mime(
 	same = strcmp(lower, "xml");
 	if (same == 0)
 		return "application/xml";
+
+	/* The plain text suffixes declare a text, in which no script runs. */
+	same = strcmp(lower, "txt");
+	if (same == 0)
+		return "text/plain";
+	same = strcmp(lower, "text");
+	if (same == 0)
+		return "text/plain";
+	same = strcmp(lower, "log");
+	if (same == 0)
+		return "text/plain";
+	same = strcmp(lower, "md");
+	if (same == 0)
+		return "text/plain";
+
+	/* A table of values is a text of its own type. */
+	same = strcmp(lower, "csv");
+	if (same == 0)
+		return "text/csv";
+
+	/* A style sheet declares the type that the sheets of a page are. */
+	same = strcmp(lower, "css");
+	if (same == 0)
+		return "text/css";
 
 	/* Unrecognized local formats cannot silently become HTML or XML documents. */
 	return "application/octet-stream";

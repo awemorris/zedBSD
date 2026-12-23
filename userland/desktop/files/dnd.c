@@ -28,6 +28,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <unistd.h>
 
 /* The most names tried for a dropped picture's or text's new file ("Image", "Image 2", ...). */
@@ -41,6 +42,7 @@ static int dnd_uris(char *const *paths, size_t count, char **text, size_t *lengt
 static int dnd_parse(const char *text, size_t length, char ***paths, size_t *count);
 static int dnd_lines(char *const *paths, size_t count, char **text, size_t *length);
 static int dnd_hex(int character);
+static int dnd_local_host(const char *host, size_t length);
 static int dnd_write_new(const char *folder, const char *stem, const char *extension, const char *data, size_t length, char *path, size_t size);
 
 /*
@@ -90,7 +92,7 @@ fm_dnd_start(
 
 	/* Succeeded: the compositor carries it from the window's surface, with its own badge. */
 	window->dragging = 1;
-	fm_log("DND start items=%lu bytes=%lu serial=%u", (unsigned long)count, (unsigned long)uris_length, window->button_serial);
+	fm_log("DND start items=%lu bytes=%lu", (unsigned long)count, (unsigned long)uris_length);
 	return 0;
 }
 
@@ -311,9 +313,11 @@ dnd_uris(
 }
 
 /*
- * Reads a "text/uri-list" into paths: each file:// line (comments and other
- * schemes left out), its %XX bytes decoded and the slashes a folder's URI may
- * end in taken off.  Returns 0 with the paths, or ENOMEM.
+ * Reads a "text/uri-list" into paths: each file:// line of this machine
+ * (comments, other schemes and other hosts left out), its %XX bytes decoded
+ * and the slashes a folder's URI may end in taken off.  A line with a NUL or
+ * an encoded slash is left out: its path would not be the one it names.
+ * Returns 0 with the paths, or ENOMEM.
  */
 static int
 dnd_parse(
@@ -329,6 +333,8 @@ dnd_parse(
 	char *path;
 	size_t used;
 	int scheme;
+	int local;
+	int refused;
 	int high;
 	int low;
 
@@ -349,6 +355,11 @@ dnd_parse(
 			from = line + 7;
 			while (from < end && *from != '/')
 				from++;
+
+			/* A path on another machine is not one here. */
+			local = dnd_local_host(line + 7, (size_t)(from - (line + 7)));
+			if (local == 0)
+				from = NULL;
 		}
 
 		/* The path, decoded. */
@@ -357,6 +368,7 @@ dnd_parse(
 			if (path == NULL)
 				return ENOMEM;
 			used = 0;
+			refused = 0;
 			while (from < end && *from != '\r') {
 				/* A %XX byte's two digits, when there are. */
 				high = -1;
@@ -364,6 +376,12 @@ dnd_parse(
 				if (*from == '%' && from + 2 < end) {
 					high = dnd_hex(from[1]);
 					low = dnd_hex(from[2]);
+				}
+
+				/* A NUL would cut the path short, and an encoded slash would split a name. */
+				if (*from == '\0' || (high >= 0 && low >= 0 && (high * 16 + low == 0 || high * 16 + low == '/'))) {
+					refused = 1;
+					break;
 				}
 
 				/* The byte it stands for, or the character as it is. */
@@ -374,6 +392,13 @@ dnd_parse(
 					path[used++] = *from;
 					from++;
 				}
+			}
+
+			/* A refused line gives no path. */
+			if (refused != 0) {
+				free(path);
+				line = end + 1;
+				continue;
 			}
 
 			/* The end of the path. */
@@ -463,6 +488,44 @@ dnd_hex(
 
 	/* Not a digit. */
 	return -1;
+}
+
+/* Tells whether a URI's host is this machine: none, "localhost" or its own name. */
+static int
+dnd_local_host(
+	const char *host,
+	size_t length)
+{
+	char name[256];
+	size_t size;
+	int status;
+	int differs;
+
+	/* No host is here. */
+	if (length == 0U)
+		return 1;
+
+	/* "localhost" is too. */
+	if (length == 9U) {
+		differs = strncasecmp(host, "localhost", 9U);
+		if (differs == 0)
+			return 1;
+	}
+
+	/* The machine's own name. */
+	status = gethostname(name, sizeof(name));
+	if (status != 0)
+		return 0;
+	name[sizeof(name) - 1U] = '\0';
+	size = strlen(name);
+	if (size != length)
+		return 0;
+	differs = strncasecmp(host, name, length);
+	if (differs != 0)
+		return 0;
+
+	/* It is this one. */
+	return 1;
 }
 
 /*

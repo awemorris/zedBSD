@@ -14,6 +14,7 @@ BUG-206（https の頁で URL を編集すると https:// の前に file:// が�
 
 ## 準備
 AAT の image。`/tmp/aat-work/b206.html` を helper が書く。https は guest に network がある時だけ、無ければ `data:` の URL で同じ経路を見る。
+session は `KL_LOG_TEXT=1` で起こす（下の確認が log の本文を読むため。無いと本文は `<byte 数>` になる）。
 
 ## 操作と確認
 1. 操作: Browser で file の頁を開き、URL の欄を click、End、Enter。

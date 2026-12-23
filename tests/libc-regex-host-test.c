@@ -11,11 +11,6 @@
  * implementation of it.  A table holds cases worked out by hand from XBD 9
  * and from the text of regexec; a random part compares with an oracle; the
  * last part makes each allocation fail once.
- *
- * One known defect of the matcher is not a failure here.  It keeps one empty
- * path through each item, the first, and its assertions are then always asked
- * for: a(^|$) does not match "a", nor (^)*b "ab".  How such a pattern is told
- * is at empty_path(); its match must still be one that the pattern has.
  */
 
 #include "libc-regex-oracle.h"
@@ -26,6 +21,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 /* The most positions a case compares. */
 #define POSITIONS 10
@@ -33,18 +29,15 @@
 /* The most bytes that the uses of a long list in brackets take in all. */
 #define LIST_BYTES (64L * 1024 * 1024)
 
+/* The longest the matches of the speed part may take in all, in seconds. */
+#define SPEED_SECONDS 180
+
+/* The most bytes that the uses of a short pattern with many empty paths take in all. */
+#define PATH_BYTES (1024L * 1024)
+
 /* The compilation flags of the table, by short names. */
 #define ERE REG_EXTENDED
 #define BRE 0
-
-/* What the empty path through an item is like. */
-#define EMPTY_NONE 0	/* The item takes a character. */
-#define EMPTY_FREE 1	/* It asks for nothing. */
-#define EMPTY_ASSERTS 2	/* It has an assertion. */
-
-/* What of a pattern the known defect can reach. */
-#define REACHES_POSITIONS 1	/* The positions of the subexpressions. */
-#define REACHES_MATCH 2		/* The whole match. */
 
 /* One case of the table: "none" when nothing matches, or the positions of the whole match and of each subexpression. */
 struct regex_case {
@@ -116,6 +109,26 @@ static const struct regex_case cases[] = {
 	{"(a|$){0,3}b", ERE, "aab", 0, "(0,3)(1,2)"},
 	{"(^|a){2}", ERE, "a", 0, "(0,1)(0,1)"},
 
+	/* An empty path asks only for the assertions of the branches and rounds it takes. */
+	{"a(^|$)", ERE, "a", 0, "(0,1)(1,1)"},
+	{"(^)*b", ERE, "ab", 0, "(1,2)(-1,-1)"},
+	{"$|a*", ERE, "ba", 0, "(0,0)"},
+	{"($)?a", ERE, "ba", 0, "(1,2)(-1,-1)"},
+	{"(^){0,2}", ERE, "b", 0, "(0,0)(0,0)"},
+	{"(^|$){2}", ERE, "a", 0, "(0,0)(0,0)"},
+	{"(($)|(^))a", ERE, "a", 0, "(0,1)(0,0)(-1,-1)(0,0)"},
+	{"a(($)|(^)|())b", ERE, "ab", 0, "(0,2)(1,1)(-1,-1)(-1,-1)(1,1)"},
+	{"(^){0,2}\\1", ERE, "b", 0, "(0,0)(0,0)"},
+	{"(^| *)foo", ERE, "xfoo", 0, "(1,4)(1,1)"},
+	{"foo($| *)bar", ERE, "foobar", 0, "(0,6)(3,3)"},
+	{"[ac](^|$)", ERE, "c", 0, "(0,1)(1,1)"},
+
+	/* An empty round of a question mark is preferred over none, also where another path has none. */
+	{"a($)?", ERE, "a", 0, "(0,1)(1,1)"},
+	{"a($|b)?", ERE, "a", 0, "(0,1)(1,1)"},
+	{".($)?|.", ERE, "a", 0, "(0,1)(1,1)"},
+	{"(a?)(\\1)?", ERE, "b", 0, "(0,0)(0,0)(0,0)"},
+
 	/* Bounds, nested and with unused positions. */
 	{"(ab){2}", ERE, "ababab", 0, "(0,4)(2,4)"},
 	{"\\(ab\\)\\{1,2\\}", BRE, "ababab", 0, "(0,4)(2,4)"},
@@ -138,6 +151,7 @@ static const struct regex_case cases[] = {
 	/* The characters of a back reference, without regard to case, and what stands next to it. */
 	{"(a)\\1", ERE, "aA", 0, "none"},
 	{"(a)\\1", ERE | REG_ICASE, "xaA", 0, "(1,3)(1,2)"},
+	{"(K)\\1", ERE | REG_ICASE, "Kk", 0, "(0,2)(0,1)"},
 	{"\\(ab*\\)-\\1$", BRE | REG_ICASE, "aBb-Abb", 0, "(0,7)(0,3)"},
 	{"(b\n?)\\1^c", ERE | REG_NEWLINE, "b\nb\nc", 0, "(0,5)(0,2)"},
 	{"(.b)\\1\\>", ERE, "-b-b", 0, "(0,4)(0,2)"},
@@ -149,6 +163,21 @@ static const struct regex_case cases[] = {
 	{"(b*)(\\1a)*", ERE, "aa", 0, "(0,2)(0,0)(1,2)"},
 	{"(a?)(\\1)*b", ERE, "b", 0, "(0,1)(0,0)(0,0)"},
 	{"((b*)\\2)*a", ERE, "bbbba", 0, "(0,5)(0,4)(0,2)"},
+	{"()\\1\\1", ERE, "", 0, "(0,0)(0,0)"},
+
+	/*
+	 * Paths that meet at one place of the subject.  A later one adds nothing
+	 * when an earlier one there had the same strings for the back references
+	 * and had passed no empty back reference that it has not passed too.
+	 */
+	{"\\(.* \\)*\\(-L[^ ]*\\) \\(.* \\)*\\2 ", BRE, "a -Lx b -Lx c", 0, "(0,12)(0,2)(2,5)(6,8)"},
+	{"\\(/[^/]*\\)\\(/.*\\)*\\1$", BRE, "/a/b/c/a", 0, "(0,8)(0,2)(2,6)"},
+	{"()((a|)\\1(\\3b)?|a)*c", ERE, "abc", 0, "(0,3)(0,0)(1,2)(1,1)(1,2)"},
+	{"()(a|(a|)\\1(\\3b)?)*c", ERE, "abc", 0, "(0,3)(0,0)(1,2)(1,1)(1,2)"},
+	{"()(a|(|a)\\1(\\3b)?)*c", ERE, "ababbc", 0, "(0,6)(0,0)(4,5)(4,4)(4,5)"},
+
+	/* What stands next to the start of a later attempt. */
+	{"ba|()(\\1\\>)", ERE, "ab", 0, "(2,2)(2,2)(2,2)"},
 
 	/* Every start is tried, also after a path that went on to the end. */
 	{"(.+)\\1", ERE, "baa", 0, "(1,3)(1,2)"},
@@ -200,14 +229,24 @@ static const struct regex_case cases[] = {
 	/* With REG_MINIMAL a repetition takes the shortest string. */
 	{"a.*b", ERE | REG_MINIMAL, "abab", 0, "(0,2)"},
 	{"a*", ERE | REG_MINIMAL, "aaa", 0, "(0,0)"},
-	{"b|.?a?(bb)", ERE | REG_MINIMAL, "aabba", 0, "(0,4)(2,4)"}
+	{"b|.?a?(bb)", ERE | REG_MINIMAL, "aabba", 0, "(0,4)(2,4)"},
+	{"(b*)[ab]", ERE | REG_MINIMAL, "bbx", 0, "(0,1)(0,0)"},
+	{"(a*).", ERE | REG_MINIMAL, "aab", 0, "(0,1)(0,0)"},
+	{"([ab]{1,2}).", ERE | REG_MINIMAL, "abab", 0, "(0,2)(0,1)"},
+	{".?(a|ab)", ERE | REG_MINIMAL, "xab", 0, "(0,3)(1,3)"},
+
+	/* The leftmost match wins with it too, also where a later one ends first. */
+	{"(b|.+ab)", ERE | REG_MINIMAL, "abaaba", 0, "(0,5)(0,5)"},
+	{"\\(b\\|.\\{1,\\}ab\\)", BRE | REG_MINIMAL, "abaaba", 0, "(0,5)(0,5)"},
+	{"a{2,3}b", ERE | REG_MINIMAL, "aaab", 0, "(0,4)"},
+	{"b*(a|x)c|x", ERE | REG_MINIMAL, "bbxc", 0, "(0,4)(2,3)"}
 };
 
 /* How many cases differed so far. */
 static int failures;
 
 int test_use_utf8(void);
-void test_fail_after(long count);
+long test_fail_after(long count);
 void test_limit_bytes(long bytes);
 int __zed_collate_symbol(void *locale, const char *name, size_t length, uint32_t *sequence, size_t *count);
 int __zed_collate_equiv(void *locale, uint32_t character, uint32_t *out, size_t capacity);
@@ -216,10 +255,14 @@ int __zed_collate_equiv(void *locale, uint32_t character, uint32_t *out, size_t 
 static void check_case(const char *pattern, int cflags, const char *subject, int eflags, const char *wanted);
 static void find(const char *pattern, int cflags, const char *subject, int eflags, size_t count, char *text);
 static void check_random(int patterns, int length, unsigned long seed);
-static void check_reached(const struct regex_oracle_pattern *pattern, const char *text, const char *subject, const char *wanted, int reaches);
-static int empty_path(const struct regex_oracle_pattern *pattern, int number, int *reaches, int *asserts);
 static void check_long(void);
 static void check_lists(void);
+static void check_paths(void);
+static void check_assertions(int first, int copies);
+static void repeat(char *subject, const char *unit, size_t length);
+static void check_positions(const char *pattern, int cflags, const char *subject, const char *wanted);
+static void check_alternatives(int count);
+static void check_speed(void);
 static void check_memory(const char *pattern, int cflags, const char *subject, int eflags, const char *wanted);
 
 /* The collation lookups a bracket expression makes; no case uses them. */
@@ -251,6 +294,7 @@ int
 main(int argc, char **argv)
 {
 	size_t i;
+	char wanted[32];
 	int selected;
 	int divisor;
 
@@ -280,15 +324,26 @@ main(int argc, char **argv)
 
 	/* Long lists in brackets. */
 	check_lists();
+	check_paths();
+
+	/* Back references that take exponential time unless paths are dropped. */
+	check_speed();
 
 	/* Memory that runs out is reported, and nothing is lost. */
 	check_memory("((a|ab)(c|bcd)(d*)){1,3}", ERE, "abcdabcd", 0, "(0,8)(4,8)(4,6)(6,7)(7,8)");
 	check_memory("\\(a*\\)\\(b*\\)\\1", BRE, "aabaa", 0, "(0,5)(0,2)(2,3)");
 	check_memory("(a*)b", ERE, "aab", REG_STARTEND, "(0,3)(0,2)");
+	check_memory("a(($)|(^)|())b", ERE, "ab", 0, "(0,2)(1,1)(-1,-1)(-1,-1)(1,1)");
 
 	/* With another length in front, another allocation is the one that needs a new block. */
 	for (i = 0; i < 8; i++)
 		check_memory(&"xxxxxxxa|b"[i], ERE, "-b", 0, "(1,2)");
+
+	/* The same with a chain of characters, where it can be the node of a catenation. */
+	for (i = 0; i < 24; i++) {
+		sprintf(wanted, "(%d,%d)", (int)(i % 2), (int)(i % 2 + 24 - i));
+		check_memory(&"abababababababababababab"[i], ERE, "abababababababababababab", 0, wanted);
+	}
 
 	if (failures != 0) {
 		printf("libc-regex-host-test: FAIL (%d)\n", failures);
@@ -406,30 +461,18 @@ check_random(
 	char wanted[512];
 	int written;
 	int matched;
-	int reaches;
-	int asserts;
-	int reached[3];
 	int count;
 	int i;
 	int j;
 	int k;
 
 	/* Tries each pattern on three subjects. */
-	memset(reached, 0, sizeof(reached));
 	state = seed * 2654435761UL;
 	for (i = 0; i < patterns; i++) {
 		regex_oracle_random(&pattern, &state, 1 + i % 4);
 		written = regex_oracle_write(&pattern, text, sizeof(text));
 		if (written != 0)
 			continue;
-
-		/* Counts the patterns the known defect can reach. */
-		reaches = 0;
-		asserts = 0;
-		(void)empty_path(&pattern, pattern.root, &reaches, &asserts);
-		if ((reaches & REACHES_MATCH) != 0)
-			reaches = REACHES_MATCH;
-		reached[reaches]++;
 
 		for (j = 0; j < 3; j++) {
 			/* Makes a subject of the characters of the patterns. */
@@ -446,10 +489,7 @@ check_random(
 				for (k = 0; k <= pattern.group_count; k++)
 					sprintf(wanted + strlen(wanted), "(%d,%d)", match.start[k], match.end[k]);
 			}
-			if (reaches == 0)
-				check_case(text, REG_EXTENDED, subject, 0, wanted);
-			else
-				check_reached(&pattern, text, subject, wanted, reaches);
+			check_case(text, REG_EXTENDED, subject, 0, wanted);
 
 			/* A wrong matcher fails often enough without the rest. */
 			if (failures > 20) {
@@ -458,149 +498,7 @@ check_random(
 			}
 		}
 	}
-	printf("random: %d patterns, subjects of up to %d characters; %d compared in full, %d in the whole match alone, %d only as possible\n", patterns, length, reached[0], reached[REACHES_POSITIONS], reached[REACHES_MATCH]);
-}
-
-/* Checks a pattern the known defect can reach, as far as that goes. */
-static void
-check_reached(
-	const struct regex_oracle_pattern *pattern,
-	const char *text,
-	const char *subject,
-	const char *wanted,
-	int reaches)
-{
-	char found[512];
-	char other[512];
-	const char *result;
-	size_t length;
-	int possible;
-	int none;
-	int start;
-	int end;
-
-	/* The same whole match with every position, with one, and with none asked for. */
-	find(text, REG_EXTENDED, subject, 0, POSITIONS, found);
-	find(text, REG_EXTENDED, subject, 0, 1, other);
-	length = strcspn(found, ")");
-	if (strncmp(found, other, length) != 0) {
-		printf("FAIL: %s on \"%s\": found %s, the whole match alone is %s\n", text, subject, found, other);
-		failures++;
-	}
-	none = strcmp(found, "none");
-	result = none == 0 ? "none" : "";
-	find(text, REG_EXTENDED | REG_NOSUB, subject, 0, 0, other);
-	if (strcmp(other, result) != 0) {
-		printf("FAIL: %s on \"%s\": found %s, with REG_NOSUB %s\n", text, subject, found, other);
-		failures++;
-	}
-
-	/* Where only positions are reached, the whole match is the right one. */
-	if (reaches == REACHES_POSITIONS) {
-		length = strcspn(wanted, ")");
-		if (strncmp(found, wanted, length) != 0) {
-			printf("FAIL: %s on \"%s\": found %s, wanted the whole match of %s\n", text, subject, found, wanted);
-			failures++;
-		}
-
-		return;
-	}
-
-	/* Otherwise a match can be missed, but what is found is a match. */
-	if (none == 0)
-		return;
-	possible = 0;
-	if (sscanf(found, "(%d,%d)", &start, &end) == 2)
-		possible = regex_oracle_possible(pattern, subject, start, end);
-	if (!possible) {
-		printf("FAIL: %s on \"%s\": found %s, which is no match\n", text, subject, found);
-		failures++;
-	}
-}
-
-/*
- * Tells what the empty path is like that the matcher keeps of an item, and
- * adds to *reaches what is wrong when another path than that one is right:
- *
- *  - The whole match, where the path has an assertion and an empty path
- *    without it exists: no round at all of a star or of a question mark, or a
- *    later branch of an alternation.
- *  - The positions, for {0,n} with n above 1 and an assertion anywhere in the
- *    operand.  Its kept path is no round at all, so the match is right, but
- *    one empty round is reported as none.
- *
- * *asserts is set when there is an assertion anywhere in the item.
- */
-static int
-empty_path(
-	const struct regex_oracle_pattern *pattern,
-	int number,
-	int *reaches,
-	int *asserts)
-{
-	const struct regex_oracle_node *node;
-	int inside;
-	int path;
-	int item;
-	int i;
-
-	node = &pattern->node[number];
-	switch (node->kind) {
-	case REGEX_ORACLE_START:
-	case REGEX_ORACLE_END:
-		*asserts = 1;
-		return EMPTY_ASSERTS;
-	case REGEX_ORACLE_GROUP:
-		path = empty_path(pattern, node->item[0], reaches, asserts);
-		return path;
-	case REGEX_ORACLE_CAT:
-		/* Every item has to be empty. */
-		path = EMPTY_FREE;
-		for (i = 0; i < node->item_count; i++) {
-			item = empty_path(pattern, node->item[i], reaches, asserts);
-			if (item == EMPTY_NONE || path == EMPTY_NONE)
-				path = EMPTY_NONE;
-			else if (item == EMPTY_ASSERTS)
-				path = EMPTY_ASSERTS;
-		}
-
-		return path;
-	case REGEX_ORACLE_ALT:
-		/* The first branch that can be empty is kept. */
-		path = EMPTY_NONE;
-		for (i = 0; i < node->item_count; i++) {
-			item = empty_path(pattern, node->item[i], reaches, asserts);
-			if (path == EMPTY_NONE)
-				path = item;
-			else if (path == EMPTY_ASSERTS && item != EMPTY_NONE)
-				*reaches |= REACHES_MATCH;
-		}
-
-		return path;
-	case REGEX_ORACLE_REPEAT:
-		inside = 0;
-		path = empty_path(pattern, node->item[0], reaches, &inside);
-		if (inside)
-			*asserts = 1;
-		if (node->low > 0)
-			return path;
-
-		/* No round at all is the other empty path. */
-		if (node->high > 1 && inside) {
-			if (path != EMPTY_NONE)
-				*reaches |= REACHES_POSITIONS;
-
-			return EMPTY_FREE;
-		}
-		if (path == EMPTY_ASSERTS) {
-			*reaches |= REACHES_MATCH;
-			return path;
-		}
-
-		return EMPTY_FREE;
-	default:
-		return EMPTY_NONE;
-	}
+	printf("random: %d patterns, subjects of up to %d characters\n", patterns, length);
 }
 
 /* Matches many rounds, more than any counter of rounds can hold. */
@@ -644,7 +542,169 @@ check_lists(void)
 	test_limit_bytes(-1);
 }
 
-/* Makes each allocation of a case fail in turn; the answer is REG_ESPACE, until none is left to fail. */
+/* Uses patterns whose items have two empty paths each; the paths through all of them must not be kept one by one. */
+static void
+check_paths(void)
+{
+	/* Copies on the left, copies on the right, and a chain. */
+	test_limit_bytes(PATH_BYTES);
+	check_case("($|a*){20}", ERE, "aa", 0, "(0,2)(2,2)");
+	test_limit_bytes(PATH_BYTES);
+	check_case("((^)?x?){0,20}", ERE, "xx", 0, "(0,2)(1,2)(-1,-1)");
+	test_limit_bytes(PATH_BYTES);
+	check_case("x(^|a*)(^|a*)(^|a*)(^|a*)(^|a*)(^|a*)(^|a*)(^|a*)(^|a*)(^|a*)(^|a*)(^|a*)(^|a*)(^|a*)(^|a*)(^|a*)", ERE | REG_NOSUB, "xa", 0, "");
+
+	/* The branch that asks for nothing comes first, so those after it are of no use. */
+	test_limit_bytes(PATH_BYTES);
+	check_assertions(0, 8);
+	test_limit_bytes(-1);
+}
+
+/*
+ * Matches a repetition of an alternation that has a branch for each set of the
+ * six assertions: from the set first (0 for none of them, 63 for all) on to the
+ * other end, up to so many copies of it.
+ */
+static void
+check_assertions(
+	int first,
+	int copies)
+{
+	static const char *const assertions[] = {"^", "$", "\\<", "\\>", "\\b", "\\B"};
+	char pattern[1024];
+	size_t used;
+	int set;
+	int i;
+	int bit;
+
+	/* Writes the branches; a set always comes on the same side of those it holds. */
+	strcpy(pattern, "(a?(");
+	used = strlen(pattern);
+	for (i = 0; i < 64; i++) {
+		set = first ^ i;
+
+		/* Separates the branch from the one before. */
+		if (i != 0)
+			pattern[used++] = '|';
+
+		/* Writes the assertions of the set. */
+		for (bit = 0; bit < 6; bit++) {
+			if ((set >> bit & 1) == 0)
+				continue;
+			strcpy(pattern + used, assertions[bit]);
+			used += strlen(assertions[bit]);
+		}
+	}
+	sprintf(pattern + used, ")b?){0,%d}", copies);
+
+	/* The first round takes both characters. */
+	check_positions(pattern, ERE, "ab ab", "(0,2)(0,2)(1,1)");
+}
+
+/* Writes a subject of so many characters that repeats unit. */
+static void
+repeat(
+	char *subject,
+	const char *unit,
+	size_t length)
+{
+	size_t size;
+	size_t i;
+
+	size = strlen(unit);
+	for (i = 0; i < length; i++)
+		subject[i] = unit[i % size];
+	subject[length] = '\0';
+}
+
+/* Compares the positions of one match, with all of them asked for. */
+static void
+check_positions(
+	const char *pattern,
+	int cflags,
+	const char *subject,
+	const char *wanted)
+{
+	char found[512];
+
+	find(pattern, cflags, subject, 0, POSITIONS, found);
+	if (strcmp(found, wanted) != 0) {
+		printf("FAIL: %.40s on \"%.40s\": found %s, wanted %s\n", pattern, subject, found, wanted);
+		failures++;
+	}
+}
+
+/* Matches a line of repeated words with many branches that have a back reference. */
+static void
+check_alternatives(
+	int count)
+{
+	static char pattern[65536];
+	static char subject[7000];
+	size_t used;
+	int i;
+
+	strcpy(pattern, "()(");
+	used = strlen(pattern);
+	for (i = 0; i < count; i++) {
+		sprintf(pattern + used, "%sw%dx*\\1", i == 0 ? "" : "|", i);
+		used += strlen(pattern + used);
+	}
+	strcpy(pattern + used, ")Z");
+
+	repeat(subject, "w1xxxx ", 900 * 7);
+	check_positions(pattern, ERE, subject, "none");
+}
+
+/*
+ * Matches that end only when the matcher drops the paths that add nothing, and
+ * one that needs many transitions: each takes far longer than the time allowed
+ * otherwise.  Only the answers are judged, not the times.
+ */
+static void
+check_speed(void)
+{
+	static const char link[] =
+	    "-L/usr/lib/x86_64 -L/opt/foo/lib -lfoo -lbar -L/usr/local/lib -Wl,-rpath,/usr/lib ";
+	static const char words[] = "\\(.* \\)*\\(-L[^ ]*\\) \\(.* \\)*\\2 ";
+	static const char path[] = "\\(/[^/]*\\)\\(/.*\\)*\\1$";
+	static char subject[1001];
+
+	alarm(SPEED_SECONDS);
+
+	/* A link line of a build, where the same directory comes twice. */
+	repeat(subject, link, 1000);
+	check_positions(words, BRE, subject, "(0,964)(0,865)(865,881)(882,947)");
+	check_positions("\\(.* \\)*\\(-L[^ ]*\\) \\(.* \\)*\\2 x", BRE, subject, "none");
+
+	/* A path that ends as it has a part before. */
+	repeat(subject, "/usr/lib/a/b/../c", 80);
+	check_positions(path, BRE, subject, "(10,80)(10,12)(12,78)");
+	repeat(subject, "/usr/lib/a/b/../c", 1000);
+	check_positions(path, BRE, subject, "none");
+
+	/* Patterns made to leave many ways to one place. */
+	check_positions("(a?)*(a?b|\\1?\\1a*|\\1.\\1*)*a*", ERE, "abababab", "(0,8)(0,1)(6,8)");
+	check_positions("()\\1{0,2}{2}{0,2}{0,2}{0,2}", ERE, "a", "(0,0)(0,0)");
+	check_positions("((\\<|\\b|^)[a-z]*(\\>|\\b|$)[ ,]?)*\\1Z", ERE, "ab ab ab ab ab ab ab ab ab ab ", "none");
+	check_positions("(\\B)\\1{2,3}{2,3}{0,2}{2,3}\\B?*(([1aA]))", ERE, "aA", "(1,2)(1,1)(1,2)(1,2)");
+	check_positions("()\\1\\1?{2}{2}{2}{2,3}|", ERE, "bb", "(0,0)(0,0)");
+
+	/* The branch that asks for the most comes first, so each of the 64 is of use. */
+	check_assertions(63, 24);
+
+	/* Many branches, each with a back reference. */
+	check_alternatives(400);
+	check_alternatives(4000);
+
+	alarm(0);
+}
+
+/*
+ * Makes each allocation of a case fail in turn, until none is left to fail.
+ * The answer is REG_ESPACE, or the right one where the matcher can do without
+ * what it asked for.
+ */
 static void
 check_memory(
 	const char *pattern,
@@ -657,6 +717,8 @@ check_memory(
 	char espace_match[32];
 	char found[512];
 	int differs;
+	long left;
+	long without;
 	long i;
 
 	/* The two forms of the error. */
@@ -664,19 +726,24 @@ check_memory(
 	sprintf(espace_match, "regexec error %d", REG_ESPACE);
 
 	/* Lets one more allocation succeed each time. */
+	without = 0;
 	for (i = 0; i < 100000; i++) {
 		test_fail_after(i);
 		find(pattern, cflags, subject, eflags, POSITIONS, found);
-		test_fail_after(-1);
+		left = test_fail_after(-1);
 
 		differs = strcmp(found, wanted);
-		if (differs == 0)
-			break;
-		if (strcmp(found, espace_compile) != 0 && strcmp(found, espace_match) != 0) {
+		if (differs != 0 && (left >= 0 || (strcmp(found, espace_compile) != 0 && strcmp(found, espace_match) != 0))) {
 			printf("FAIL: %s with allocation %ld failing: %s\n", pattern, i, found);
 			failures++;
 			return;
 		}
+
+		/* No allocation was left to fail. */
+		if (left >= 0)
+			break;
+		if (differs == 0)
+			without++;
 	}
-	printf("memory: %s, %ld allocations\n", pattern, i);
+	printf("memory: %s, %ld allocations, %ld done without\n", pattern, i, without);
 }

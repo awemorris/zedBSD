@@ -422,8 +422,10 @@ static const struct environment_part environment_location_parts[] = {
  * attribute is an enumerable accessor that throws for anything but a
  * navigator, and each operation an enumerable method.  The values that never
  * change: cookies are kept, the network is taken to be there, nothing drives
- * the browser, there are no touch points and the PDF viewer is there.  The
- * table is constant for the life of the program.
+ * the browser, there are no touch points and no PDF is shown in a page
+ * (pdfViewerEnabled, which the prelude reads to decide whether navigator.plugins
+ * and navigator.mimeTypes list the PDF viewer).  The table is constant for the
+ * life of the program.
  */
 static const struct environment_navigator_member environment_navigator_members[] = {
 	{ "vendorSub", ENVIRONMENT_NAVIGATOR_TEXT, "", 0.0, NULL },
@@ -445,7 +447,7 @@ static const struct environment_navigator_member environment_navigator_members[]
 	{ "webdriver", ENVIRONMENT_NAVIGATOR_FLAG, NULL, 0.0, NULL },
 	{ "plugins", ENVIRONMENT_NAVIGATOR_HOST, NULL, 0.0, environment_navigator_list },
 	{ "mimeTypes", ENVIRONMENT_NAVIGATOR_HOST, NULL, 0.0, environment_navigator_list },
-	{ "pdfViewerEnabled", ENVIRONMENT_NAVIGATOR_FLAG, NULL, 1.0, NULL },
+	{ "pdfViewerEnabled", ENVIRONMENT_NAVIGATOR_FLAG, NULL, 0.0, NULL },
 	{ "javaEnabled", ENVIRONMENT_NAVIGATOR_METHOD, NULL, 0.0, environment_navigator_java_enabled },
 	{ NULL, 0, NULL, 0.0, NULL }
 };
@@ -2477,7 +2479,7 @@ environment_navigator_app_version(
 /*
  * Reports what navigator.userAgentData is made of, in one string the
  * prelude splits at the bars: the major version and the full version of the
- * engine, the processor's family, the width of its words in bits, the
+ * browser, the processor's family, the width of its words in bits, the
  * operating system's version and its name, the number of brands, and each
  * brand's name, major version and full version.
  */
@@ -2510,7 +2512,7 @@ environment_navigator_agent_data(
 	net_agent_platform_version(version, sizeof(version));
 
 	/* The fields, one string. */
-	length = (size_t)snprintf(text, sizeof(text), "%s|%s|%s|%s|%s|%s", WB_AGENT_MAJOR, WB_AGENT_BUILD, family, bits, version, WB_AGENT_PLATFORM);
+	length = (size_t)snprintf(text, sizeof(text), "%s|%s|%s|%s|%s|%s", WB_AGENT_OWN_MAJOR, WB_AGENT_OWN_FULL, family, bits, version, WB_AGENT_PLATFORM);
 	number = net_agent_brands(brands);
 	length += (size_t)snprintf(text + length, sizeof(text) - length, "|%u", (unsigned)number);
 	for (index = 0; index < number && length < sizeof(text); index++)
@@ -2676,7 +2678,8 @@ cleanup:
 /*
  * Reports navigator.plugins and navigator.mimeTypes before the prelude runs:
  * none.  The prelude puts its own getters in their places (the members keep
- * Chrome's order), which report the PDF viewer's plugins and types.
+ * Chrome's order), which report the PDF viewer's plugins and types when
+ * pdfViewerEnabled says a page can show a PDF, and empty lists when not.
  */
 static int
 environment_navigator_list(

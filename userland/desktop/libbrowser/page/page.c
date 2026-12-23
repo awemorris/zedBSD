@@ -122,6 +122,8 @@ struct page_tree_args {
 	/* The box whose content alone an unskipped tree is made of (NULL: the whole document), and whether the whole one was made. */
 	const struct layout_box *holder;
 	int whole;
+	/* How far the engine's svg epoch moved while a frame's tree was made (page_tree_work). */
+	uint64_t epoch_moved;
 };
 
 struct page_paint_args {
@@ -170,6 +172,7 @@ static int page_gate_verify_work(void *argument);
 static struct layout_tree *page_layout_previous(struct page *page);
 static void page_svg_references_mark(struct page *page);
 static void page_layout_count(struct page *page);
+static int page_family_drawn(const void *family);
 static unsigned page_change_scope(void *context, struct dom_element *element, int kind, const struct vm_string *attribute, struct dom_node *child, const struct vm_string *old_value);
 static void page_change_removed(void *context, struct dom_node *node);
 static int page_control_validity(void *context, struct dom_element *element);
@@ -223,24 +226,30 @@ static void page_turn_measure_begin(struct page *page, int alone, int64_t spent)
 static void page_turn_measure_check(struct page *page);
 static void page_turn_measure_ends(struct page *page, int64_t spent);
 static void page_transition_cache_release(struct page *page);
-static int page_load_xhtml(struct page *page, const unsigned char *bytes, size_t length);
+static int page_load_xml(struct page *page, const unsigned char *bytes, size_t length, const struct page_document_choice *choice);
+static int page_svg_fallback(struct page *page, const uint16_t *units, size_t length, struct dom_document **parsed);
 static int page_xhtml_inline_scripts(struct page *page);
-static int page_xhtml_script_eligible(const struct dom_node *node, const struct dom_document *document);
+static int page_xhtml_eligible(const struct dom_node *node, const struct dom_document *document);
 static int page_load_document(struct page *page, const unsigned char *bytes, size_t length, const char *mime, size_t mime_length);
-static int page_parse_html(struct page *page, const unsigned char *bytes, size_t length, const char *mime, size_t mime_length);
-static int page_parse_start(struct page *page, const unsigned char *bytes, size_t length, const char *mime, size_t mime_length, int *pieces);
+static void page_file_choose(const char *mime, const unsigned char *bytes, size_t length, struct page_document_choice *choice);
+static int page_load_chosen(struct page *page, const unsigned char *bytes, size_t length, const struct page_document_choice *choice);
+static int page_parse_html(struct page *page, const unsigned char *bytes, size_t length, const struct page_document_choice *choice);
+static int page_parse_start(struct page *page, const unsigned char *bytes, size_t length, const struct page_document_choice *choice, int *pieces);
+static int page_parse_text(struct page *page, const struct page_document_choice *choice);
+static int page_json_type(const char *type);
 static int page_encoding_pieces(int encoding);
 static int page_parse_feed(struct page *page, const unsigned char *bytes, size_t end);
 static int page_parse_end(struct page *page, const unsigned char *bytes, size_t length);
 
-static int page_load_html_typed(struct page *page, const unsigned char *bytes, size_t length, const char *mime, size_t mime_length);
+static int page_load_html_typed(struct page *page, const unsigned char *bytes, size_t length, const struct page_document_choice *choice);
 static int page_finish_html(struct page *page, int started);
-static int page_file_xhtml(const char *path);
 static int page_link_visited(void *context, struct dom_element *element);
-static int page_containers_note(struct page *page, const struct layout_tree *tree);
-static int page_containers_walk(struct page *page, const struct layout_box *box, int depth);
+static int page_tree_settle(struct page_tree_args *args, struct wb_vector *sizes);
+static int page_containers_note(struct wb_vector *sizes, const struct layout_tree *tree);
+static int page_containers_same(const struct wb_vector *first, const struct wb_vector *second);
+static int page_containers_walk(struct wb_vector *sizes, const struct layout_box *box, int depth);
 static int page_containers_order(const void *left, const void *right);
-static struct page_container *page_containers_find(struct page *page, const struct dom_element *element);
+static struct css_container_size *page_containers_find(struct page *page, const struct dom_element *element);
 static void page_containers_drop(struct page *page, const struct dom_node *node);
 static int page_container_size(void *context, const struct dom_element *container, float *width, float *height);
 static int page_container_size_in(void *context, const struct dom_element *container, float *width, float *height);
@@ -414,7 +423,7 @@ page_create_in(
 	page_modules_init(created);
 	page_frames_init(created);
 	wb_vector_init(&created->visited_urls, sizeof(char *));
-	wb_vector_init(&created->containers, sizeof(struct page_container));
+	wb_vector_init(&created->containers, sizeof(struct css_container_size));
 	wb_vector_init(&created->base_marks, sizeof(struct page_base_mark));
 
 	/* Keeps the cells the page's own fields refer to alive (none yet). */
@@ -518,6 +527,8 @@ page_trace(
 
 	/* What the input scrolls and presses. */
 	page_trace_slot(heap, (struct vm_cell **)&page->scroll_latch);
+	page_trace_slot(heap, (struct vm_cell **)&page->snap.scroller);
+	page_trace_slot(heap, (struct vm_cell **)&page->motion.scroller);
 	page_trace_slot(heap, (struct vm_cell **)&page->scroll_shown);
 	page_trace_slot(heap, (struct vm_cell **)&page->list_pressed);
 	page_trace_slot(heap, (struct vm_cell **)&page->list_anchor);
@@ -746,23 +757,33 @@ page_load_html(
 	const unsigned char *bytes,
 	size_t length)
 {
-	/* A document with no Content-Type of its own. */
-	return page_load_html_typed(page, bytes, length, NULL, 0);
+	struct page_document_choice choice;
+	int error;
+
+	/* A document with no response of its own is HTML. */
+	page_document_choose(NULL, 0, 0, bytes, length, &choice);
+
+	/* The parse, the styles. */
+	error = page_load_html_typed(page, bytes, length, &choice);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the page holds the document and its styles. */
+	return 0;
 }
 
-/* Loads an HTML document whose Content-Type may name its encoding, and gathers its style sheets. */
+/* Loads an HTML document, or a text shown as one, as its response was decided to be, and gathers its style sheets. */
 static int
 page_load_html_typed(
 	struct page *page,
 	const unsigned char *bytes,
 	size_t length,
-	const char *mime,
-	size_t mime_length)
+	const struct page_document_choice *choice)
 {
 	int error;
 
 	/* The parse, then what follows it once the sheets came. */
-	error = page_parse_html(page, bytes, length, mime, mime_length);
+	error = page_parse_html(page, bytes, length, choice);
 	if (error != 0)
 		return error;
 	error = page_finish_html(page, 0);
@@ -779,14 +800,13 @@ page_parse_html(
 	struct page *page,
 	const unsigned char *bytes,
 	size_t length,
-	const char *mime,
-	size_t mime_length)
+	const struct page_document_choice *choice)
 {
 	int pieces;
 	int error;
 
 	/* The parse in one piece: it starts, takes all the bytes and ends. */
-	error = page_parse_start(page, bytes, length, mime, mime_length, &pieces);
+	error = page_parse_start(page, bytes, length, choice, &pieces);
 	if (error == 0)
 		error = page_parse_end(page, bytes, length);
 	if (error != 0)
@@ -810,21 +830,32 @@ page_parse_start(
 	struct page *page,
 	const unsigned char *bytes,
 	size_t length,
-	const char *mime,
-	size_t mime_length,
+	const struct page_document_choice *choice,
 	int *pieces)
 {
 	struct html_parser *parser;
 	size_t skip;
 	int encoding;
+	int charset;
 	int marked;
+	int json;
 	int error;
 
 	/* The document's bytes are in hand, which a document read at once reports as its first bytes. */
 	page->fetched_us = wb_stats_now_us();
 
-	/* The encoding the document is in; a byte order mark wins (the decoder drops it). */
-	encoding = html_encoding_determine(bytes, length, mime, mime_length, WB_ENCODING_NONE);
+	/* The encoding the document is in: a text reads no meta element, and a JSON one that declares none is UTF-8. */
+	if (choice->kind == PAGE_DOCUMENT_TEXT) {
+		encoding = html_encoding_determine_text(bytes, length, choice->declared, choice->declared_length);
+		charset = wb_encoding_from_content_type(choice->declared, choice->declared_length);
+		json = page_json_type(choice->type);
+		if (json && charset == WB_ENCODING_NONE)
+			encoding = WB_ENCODING_UTF_8;
+	} else {
+		encoding = html_encoding_determine(bytes, length, choice->declared, choice->declared_length, WB_ENCODING_NONE);
+	}
+
+	/* A byte order mark wins (the decoder drops it). */
 	marked = wb_encoding_bom(bytes, length, &skip);
 	if (marked != WB_ENCODING_NONE)
 		encoding = marked;
@@ -848,7 +879,67 @@ page_parse_start(
 	html_parser_set_meta_hook(parser, bind_csp_meta_parsed, page->window);
 	page->parser = parser;
 
+	/* No tag is read in a response that is not markup. */
+	error = page_parse_text(page, choice);
+	if (error != 0)
+		return error;
+
 	/* Succeeded: the parser waits for the text. */
+	return 0;
+}
+
+/* Makes the document about to be parsed a plain text one when its response was decided to be a text. */
+static int
+page_parse_text(
+	struct page *page,
+	const struct page_document_choice *choice)
+{
+	int error;
+
+	/* Markup is parsed as such. */
+	if (choice->kind != PAGE_DOCUMENT_TEXT)
+		return 0;
+
+	/* The type decided is the document's contentType. */
+	page->document->resource_mime = vm_string_from_utf8(page->heap, choice->type, strlen(choice->type));
+	if (page->document->resource_mime == NULL)
+		return ENOMEM;
+	dom_node_barrier(&page->document->node, page->document->resource_mime);
+
+	/* Its text goes into one element. */
+	error = html_parser_begin_text(page->parser);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the parser takes the text as it comes. */
+	return 0;
+}
+
+/* Tells whether a type, lowercase and with no parameter, is one of JSON. */
+static int
+page_json_type(
+	const char *type)
+{
+	size_t length;
+	int differs;
+
+	/* The two names of JSON itself. */
+	differs = strcmp(type, "application/json");
+	if (differs == 0)
+		return 1;
+	differs = strcmp(type, "text/json");
+	if (differs == 0)
+		return 1;
+
+	/* A type with the JSON suffix. */
+	length = strlen(type);
+	if (length < 5)
+		return 0;
+	differs = strcmp(type + length - 5, "+json");
+	if (differs == 0)
+		return 1;
+
+	/* Succeeded: it is not JSON. */
 	return 0;
 }
 
@@ -974,7 +1065,7 @@ page_parse_end(
  * text to the parser as the caller asks (page_load_feed), so that the
  * parse can go as far as the resources it has by now and wait for the
  * others.  The location, the bytes (copied) and the Content-Type are as
- * page_load_begin takes them; an XHTML document is not loaded this way
+ * page_load_begin takes them; an XML document is not loaded this way
  * (EINVAL).  *pieces says whether the bytes may be fed in pieces cut before
  * a "<"; when not, the whole of them is fed at once.  The parse ends with
  * page_load_end; a page destroyed before is aborted.
@@ -989,16 +1080,14 @@ page_load_start(
 	size_t mime_length,
 	int *pieces)
 {
-	enum dom_document_content content;
+	struct page_document_choice choice;
 	int error;
 
-	/* An XHTML document is loaded whole. */
+	/* An XML document is loaded whole. */
 	*pieces = 0;
-	if (mime != NULL) {
-		error = page_document_content(mime, mime_length, &content);
-		if (error == 0 && content == DOM_CONTENT_XHTML)
-			return EINVAL;
-	}
+	page_document_choose(mime, mime_length, page->window->nosniff, bytes, length, &choice);
+	if (choice.kind == PAGE_DOCUMENT_XML)
+		return EINVAL;
 
 	/* The location. */
 	error = page_note_location(page, location);
@@ -1006,7 +1095,7 @@ page_load_start(
 		return error;
 
 	/* The parser, and the bytes it will be given from. */
-	error = page_parse_start(page, bytes, length, mime, mime_length, pieces);
+	error = page_parse_start(page, bytes, length, &choice, pieces);
 	if (error != 0)
 		return error;
 	error = wb_buffer_append(&page->parse_source, bytes, length);
@@ -1312,7 +1401,7 @@ page_load_begin(
 	size_t mime_length,
 	int *finish)
 {
-	enum dom_document_content content;
+	struct page_document_choice choice;
 	int error;
 
 	/* The location. */
@@ -1321,15 +1410,19 @@ page_load_begin(
 	if (error != 0)
 		return error;
 
-	/* An XHTML document is loaded at once. */
-	if (mime != NULL) {
-		error = page_document_content(mime, mime_length, &content);
-		if (error == 0 && content == DOM_CONTENT_XHTML)
-			return page_load_xhtml(page, bytes, length);
+	/* An XML document is loaded at once. */
+	page_document_choose(mime, mime_length, page->window->nosniff, bytes, length, &choice);
+	if (choice.kind == PAGE_DOCUMENT_XML) {
+		error = page_load_xml(page, bytes, length, &choice);
+		if (error != 0)
+			return error;
+
+		/* Succeeded: the document is loaded. */
+		return 0;
 	}
 
 	/* An HTML document is parsed, and the sheets it links so far start loading; the rest waits for them. */
-	error = page_parse_html(page, bytes, length, mime, mime_length);
+	error = page_parse_html(page, bytes, length, &choice);
 	if (error == 0)
 		error = page_update_styles(page);
 	if (error != 0)
@@ -1341,7 +1434,9 @@ page_load_begin(
 }
 
 /*
- * Loads an HTML document from a file.
+ * Loads the document of a local file.  The extension of its name says what it is, as a Content-Type would; a file with
+ * no extension, or one that is not known, is read by its first bytes, and only one that starts as HTML is a document:
+ * any other, one that starts as XML too, is a text.
  */
 int
 page_load_file(
@@ -1351,6 +1446,8 @@ page_load_file(
 	struct wb_buffer buffer;
 	struct wb_buffer full;
 	struct net_timing timing;
+	struct page_document_choice choice;
+	const char *mime;
 	int error;
 
 	/* The page's scripts and images find their files from the page's, by its absolute path. */
@@ -1385,13 +1482,14 @@ page_load_file(
 
 	/* The read of the document, for its navigation entry. */
 	timing.finished_us = wb_stats_now_us();
-	page_navigation_timing(page->window, page->base, 200, "text/html", strlen("text/html"), buffer.length, &timing, page->navigation_type);
+
+	/* What the file is as a document. */
+	mime = page_file_mime(path);
+	page_file_choose(mime, buffer.data, buffer.length, &choice);
+	page_navigation_timing(page->window, page->base, 200, choice.type, strlen(choice.type), buffer.length, &timing, page->navigation_type);
 
 	/* Loads its bytes. */
-	if (page_file_xhtml(path))
-		error = page_load_xhtml(page, buffer.data, buffer.length);
-	else
-		error = page_load_html(page, buffer.data, buffer.length);
+	error = page_load_chosen(page, buffer.data, buffer.length, &choice);
 	wb_buffer_release(&buffer);
 	if (error != 0)
 		return error;
@@ -1415,7 +1513,9 @@ page_load_location(
 	struct net_response response;
 	struct net_timing timing;
 	struct wb_buffer where;
+	struct page_document_choice choice;
 	int local;
+	int differs;
 	int error;
 
 	/* An absolute path of the system's is a file's (a drive's path, C:\x, would parse as a URL). */
@@ -1471,9 +1571,17 @@ page_load_location(
 		page_navigation_timing(page->window, page->base, response.status, wb_buffer_string(&response.content_type), response.content_type.length,
 		    response.body.length, &timing, page->navigation_type);
 	}
-	if (error == 0)
-		error = page_load_document(page, response.body.data, response.body.length,
-		wb_buffer_string(&response.content_type), response.content_type.length);
+	if (error == 0) {
+		/* A file: URL with a query or a fragment comes this way: its file is read by the rules of a path's. */
+		differs = strncmp(wb_buffer_string(&response.url), "file:", 5);
+		if (differs == 0) {
+			page_file_choose(wb_buffer_string(&response.content_type), response.body.data, response.body.length, &choice);
+			error = page_load_chosen(page, response.body.data, response.body.length, &choice);
+		} else {
+			error = page_load_document(page, response.body.data, response.body.length,
+			    wb_buffer_string(&response.content_type), response.content_type.length);
+		}
+	}
 	net_response_release(&response);
 	wb_buffer_release(&where);
 	if (error != 0)
@@ -1924,6 +2032,7 @@ page_open_fonts(
 	if (error != 0)
 		return error;
 	page->text.family_same = page_fonts_family_same;
+	page->text.family_drawn = page_family_drawn;
 	page->text.face_wanted = page_fonts_wanted;
 	page->text.owner = page;
 
@@ -1967,6 +2076,10 @@ page_layout(
 	/* The inline svg pictures no box or item points at any more go (a layout the gate let stand made none). */
 	if (error == 0 && !page->layout_gated)
 		page_images_sweep(page);
+
+	/* The scrolls the new layout held at an end are the elements' now. */
+	if (error == 0 && !page->layout_gated && page->laid_out)
+		page_scroll_settle(page, &page->layout);
 	page->laying_out = 0;
 	return error;
 }
@@ -2332,6 +2445,7 @@ page_lend(
 		(void)page_images_fetch_deferred(page);
 		page_fonts_fetch_wanted(page);
 		page_sheets_fetch_deferred(page);
+		page_frame_scrolls_note(page);
 	}
 	if (error != 0)
 		return error;
@@ -2356,7 +2470,8 @@ page_lend_layout(
 	int height,
 	layout_unit scroll_x,
 	layout_unit scroll_y,
-	const struct layout_transition *transition)
+	const struct layout_transition *transition,
+	uint64_t *epoch)
 {
 	struct page_tree_args args;
 	int error;
@@ -2378,9 +2493,14 @@ page_lend_layout(
 	args.scroll_x = scroll_x;
 	args.scroll_y = scroll_y;
 	args.transition = transition;
+	args.epoch_moved = 0U;
 	error = page_lend(page, page_tree_work, &args);
 	if (error != 0)
 		return error;
+
+	/* The engine's epoch moved by the containers' sizes settling: what the caller keeps the tree by moves with it. */
+	if (epoch != NULL)
+		*epoch += args.epoch_moved;
 
 	/* A frame's document laid out: its document.fonts.ready may be resolved at the page's next turn. */
 	if (document != page->document && !document->fonts_settled) {
@@ -2481,11 +2601,13 @@ page_layout_work(
 	struct page_layout_args *args;
 	struct layout_tree *previous;
 	struct layout_tree *again;
+	struct wb_vector before;
 	struct page *page;
 	size_t retired;
 	int aimable;
 	int aimed;
 	int missed;
+	int settled;
 	int pass;
 	int error;
 
@@ -2517,7 +2639,7 @@ page_layout_work(
 		return error;
 
 	/* The sizes of this layout's query containers, for the styles that ask for them. */
-	error = page_containers_note(page, &page->layout);
+	error = page_containers_note(&page->containers, &page->layout);
 	if (error != 0)
 		return error;
 
@@ -2535,6 +2657,7 @@ page_layout_work(
 	aimable = 0;
 	if (page->restyled && previous != NULL)
 		aimable = 1;
+	settled = 0;
 	for (pass = 0; pass < PAGE_CONTAINER_PASSES; pass++) {
 		aimed = 0;
 		if (aimable && !css_engine_container_unkept(page->css))
@@ -2548,10 +2671,15 @@ page_layout_work(
 				missed = page_containers_moved(page->css, &page->layout);
 		}
 
-		/* The kept styles made with another size than this layout gives. */
+		/*
+		 * The kept styles made with another size than this layout gives.  With none of them, a tree whose containers are
+		 * sized as the one before would come out the same again (a container with no box stays unknown).
+		 */
 		retired = css_engine_containers_retire(page->css, page_container_size, page);
 		if (retired != 0)
 			missed = 1;
+		else if (settled)
+			missed = 0;
 		if (!missed)
 			break;
 		wb_stats_add(WB_STAT_LAYOUT_CONTAINER_PASS_COUNT, 1);
@@ -2591,8 +2719,14 @@ page_layout_work(
 		if (error != 0)
 			return error;
 
-		/* The sizes of the new tree's query containers. */
-		error = page_containers_note(page, &page->layout);
+		/* The sizes of the new tree's query containers, and whether they are the ones its styles were made with. */
+		before = page->containers;
+		wb_vector_init(&page->containers, sizeof(struct css_container_size));
+		error = page_containers_note(&page->containers, &page->layout);
+		settled = 0;
+		if (error == 0)
+			settled = page_containers_same(&before, &page->containers);
+		wb_vector_release(&before);
 		if (error != 0)
 			return error;
 	}
@@ -3210,7 +3344,7 @@ page_layout_verify(
 			*replaced = 1;
 
 		/* The containers' sizes are the whole tree's now. */
-		error = page_containers_note(page, ours);
+		error = page_containers_note(&page->containers, ours);
 		if (error != 0)
 			return error;
 	} else {
@@ -3260,19 +3394,99 @@ page_tree_work(
 	void *argument)
 {
 	struct page_tree_args *args;
+	struct wb_vector sizes;
+	uint64_t epoch;
 	int error;
 
 	/* The tree, with the page's text, images and frames: on one thread, as the verify of the parallel layout leaves the trees of frames and of geometry out. */
 	args = argument;
+	wb_vector_init(&sizes, sizeof(struct css_container_size));
+	epoch = css_engine_svg_epoch(args->engine);
 	layout_serial_enter();
 	error = layout_build(args->tree, args->engine, &args->page->text, args->document, page_image_of, page_image_by_url, args->page, args->width, args->height,
 	    args->scroll_x, args->scroll_y, args->transition);
+	if (error == 0)
+		error = page_tree_settle(args, &sizes);
 	layout_serial_leave();
+	wb_vector_release(&sizes);
 	if (error != 0)
 		return error;
 
 	/* Succeeded: the tree is laid out. */
+	args->epoch_moved = css_engine_svg_epoch(args->engine) - epoch;
 	return 0;
+}
+
+/*
+ * Lays a frame's tree out again while its query containers' sizes are other
+ * than the ones its styles were made with (PAGE_CONTAINER_PASSES times more at
+ * most).  The sizes stay with the engine, for the styles asked of it later.
+ */
+static int
+page_tree_settle(
+	struct page_tree_args *args,
+	struct wb_vector *sizes)
+{
+	struct layout_tree old;
+	struct wb_vector before;
+	uint32_t lookups;
+	size_t retired;
+	int pass;
+	int same;
+	int unkept;
+	int missed;
+	int error;
+
+	/* Until the sizes stand. */
+	for (pass = 0; ; pass++) {
+		/* A frame none of whose styles ever asked for a query container stands as it is. */
+		lookups = css_engine_container_lookups(args->engine);
+		if (lookups == 0U)
+			return 0;
+
+		/* The sizes of this tree's containers, and whether they are the ones its styles were made with. */
+		before = *sizes;
+		wb_vector_init(sizes, sizeof(struct css_container_size));
+		error = page_containers_note(sizes, args->tree);
+		same = 0;
+		if (error == 0 && pass != 0)
+			same = page_containers_same(&before, sizes);
+		wb_vector_release(&before);
+		if (error != 0)
+			return error;
+		error = css_engine_set_container_sizes(args->engine, sizes->items, sizes->count);
+		if (error != 0)
+			return error;
+		if (pass == PAGE_CONTAINER_PASSES)
+			return 0;
+
+		/* What the styles that are not kept were made with is read before the retiring below forgets it. */
+		unkept = css_engine_container_unkept(args->engine);
+		missed = 0;
+		if (unkept) {
+			missed = css_engine_container_missed(args->engine);
+			if (!missed)
+				missed = page_containers_moved(args->engine, args->tree);
+		}
+		retired = css_engine_containers_retire(args->engine, css_engine_container_size, args->engine);
+		if (retired == 0U && (!missed || same))
+			return 0;
+
+		/* The tree is made again, with every style forgotten when one not kept met a container (the old tree goes after). */
+		memset(&old, 0, sizeof(old));
+		if (unkept) {
+			old = *args->tree;
+			css_engine_forget_styles(args->engine);
+		} else {
+			layout_release(args->tree);
+		}
+		memset(args->tree, 0, sizeof(*args->tree));
+		error = layout_build(args->tree, args->engine, &args->page->text, args->document, page_image_of, page_image_by_url, args->page, args->width, args->height,
+		    args->scroll_x, args->scroll_y, args->transition);
+		layout_release(&old);
+		if (error != 0)
+			return error;
+	}
 }
 
 /* Paints a tree into a list (a work lent by page_lend_paint). */
@@ -3396,7 +3610,7 @@ page_animations_walk(
 #define PAGE_TRANSITION_ENTRIES	8U
 #define PAGE_TRANSITION_SLOTS	64U
 #define PAGE_TRANSITION_PROBES	4U
-#define PAGE_TRANSITION_ALL	85U
+#define PAGE_TRANSITION_ALL	86U
 
 /*
  * One property of a transition: its name (the engine's table has it), its number (bind_computed_property's), the channel of the
@@ -3526,7 +3740,7 @@ page_transition_cache_of(
 		"border-top-left-radius", "border-top-right-radius", "border-bottom-right-radius", "border-bottom-left-radius",
 		"outline-width", "outline-offset", "z-index", "row-gap", "column-gap", "grid-template-columns", "grid-template-rows",
 		"border-top-color", "border-right-color", "border-bottom-color", "border-left-color", "outline-color", "box-shadow", "text-shadow",
-		"filter", "text-decoration-color",
+		"filter", "text-decoration-color", "text-emphasis-color",
 		"fill", "stroke", "stroke-width", "stroke-miterlimit", "fill-opacity", "stroke-opacity", "stop-color", "stop-opacity",
 		"flood-color", "flood-opacity", "lighting-color", "column-count", "flex-grow", "flex-shrink", "flex-basis", "order", "orphans",
 		"widows", "shape-margin", "clip", "backdrop-filter", "column-width", "display", "float", "clear", "position", "overflow-x",
@@ -3718,6 +3932,7 @@ static const char *const page_transition_shorthands[][2] = {
 	{ "background-position", "background-position-x background-position-y" },
 	{ "font", "font-style font-weight font-size line-height font-family" },
 	{ "text-decoration", "text-decoration-line text-decoration-style text-decoration-color text-decoration-thickness" },
+	{ "text-emphasis", "text-emphasis-style text-emphasis-color" },
 	{ "-webkit-text-stroke", "-webkit-text-stroke-width -webkit-text-stroke-color" },
 	{ "columns", "column-width column-count" },
 	{ "overflow", "overflow-x overflow-y" },
@@ -5950,63 +6165,118 @@ page_containers_moved(
 }
 
 /*
- * Notes the sizes of the query containers of a layout's tree in
- * page->containers, ordered by the element's address.  The first box of an
+ * Gives a frame's cascade the sizes of the query containers of a tree of its
+ * document, and retires the styles it keeps that were made with others.
+ * Reports 0, or ENOMEM (the cascade has none then).
+ */
+int
+page_child_containers_note(
+	struct css_engine *engine,
+	const struct layout_tree *tree)
+{
+	struct wb_vector sizes;
+	int error;
+
+	/* The tree's sizes, kept by the engine. */
+	wb_vector_init(&sizes, sizeof(struct css_container_size));
+	error = page_containers_note(&sizes, tree);
+	if (error == 0)
+		error = css_engine_set_container_sizes(engine, sizes.items, sizes.count);
+	wb_vector_release(&sizes);
+	if (error != 0)
+		return error;
+
+	/* The styles made with other sizes, or none, are computed again when asked. */
+	(void)css_engine_containers_retire(engine, css_engine_container_size, engine);
+
+	/* Succeeded: the cascade measures the tree's containers. */
+	return 0;
+}
+
+/* Tells whether two tables of containers' sizes, ordered by element, name the same elements at the same sizes. */
+static int
+page_containers_same(
+	const struct wb_vector *first,
+	const struct wb_vector *second)
+{
+	const struct css_container_size *one;
+	const struct css_container_size *other;
+	size_t index;
+
+	/* As many of them. */
+	if (first->count != second->count)
+		return 0;
+
+	/* Each the same element at the same size. */
+	for (index = 0; index < first->count; index++) {
+		one = wb_vector_at(first, index);
+		other = wb_vector_at(second, index);
+		if (one->element != other->element || one->width != other->width || one->height != other->height)
+			return 0;
+	}
+
+	/* Succeeded: they are the same. */
+	return 1;
+}
+
+/*
+ * Notes the sizes of the query containers of a layout's tree in sizes (struct
+ * css_container_size), ordered by the element's address.  The first box of an
  * element in tree order gives its size, as layout_box_of takes it.  Without
  * memory none is noted and ENOMEM is reported.
  */
 static int
 page_containers_note(
-	struct page *page,
+	struct wb_vector *sizes,
 	const struct layout_tree *tree)
 {
-	struct page_container *noted;
-	struct page_container *kept;
+	struct css_container_size *noted;
+	struct css_container_size *kept;
 	size_t index;
 	size_t count;
 	int error;
 
 	/* The sizes of the last tree go. */
-	wb_vector_clear(&page->containers);
+	wb_vector_clear(sizes);
 	if (tree->root == NULL)
 		return 0;
 
 	/* Every container's box, in tree order. */
-	error = page_containers_walk(page, tree->root, 0);
+	error = page_containers_walk(sizes, tree->root, 0);
 	if (error != 0) {
-		wb_vector_clear(&page->containers);
+		wb_vector_clear(sizes);
 		return error;
 	}
 
 	/* Nothing to order. */
-	if (page->containers.count == 0)
+	if (sizes->count == 0)
 		return 0;
 
 	/* Orders them by element, then drops all but the first box of each. */
-	noted = wb_vector_at(&page->containers, 0);
-	qsort(noted, page->containers.count, sizeof(*noted), page_containers_order);
+	noted = wb_vector_at(sizes, 0);
+	qsort(noted, sizes->count, sizeof(*noted), page_containers_order);
 	count = 1;
-	for (index = 1; index < page->containers.count; index++) {
+	for (index = 1; index < sizes->count; index++) {
 		kept = &noted[count - 1U];
 		if (noted[index].element == kept->element)
 			continue;
 		noted[count] = noted[index];
 		count++;
 	}
-	page->containers.count = count;
+	sizes->count = count;
 
 	/* Succeeded: the table is the tree's. */
 	return 0;
 }
 
-/* Appends the query containers of a box and its descendants to page->containers, down to the depth layout_box_of looks. */
+/* Appends the query containers of a box and its descendants to sizes, down to the depth layout_box_of looks. */
 static int
 page_containers_walk(
-	struct page *page,
+	struct wb_vector *sizes,
 	const struct layout_box *box,
 	int depth)
 {
-	struct page_container size;
+	struct css_container_size size;
 	const struct layout_box *whole;
 	const struct layout_box *child;
 	int error;
@@ -6023,15 +6293,15 @@ page_containers_walk(
 		size.element = (const struct dom_element *)box->node;
 		size.width = layout_to_px(whole->width);
 		size.height = layout_to_px(whole->height);
-		size.order = (uint32_t)page->containers.count;
-		error = wb_vector_push(&page->containers, &size);
+		size.order = (uint32_t)sizes->count;
+		error = wb_vector_push(sizes, &size);
 		if (error != 0)
 			return error;
 	}
 
 	/* Its children in order. */
 	for (child = box->first_child; child != NULL; child = child->next) {
-		error = page_containers_walk(page, child, depth + 1);
+		error = page_containers_walk(sizes, child, depth + 1);
 		if (error != 0)
 			return error;
 	}
@@ -6046,8 +6316,8 @@ page_containers_order(
 	const void *left,
 	const void *right)
 {
-	const struct page_container *first;
-	const struct page_container *second;
+	const struct css_container_size *first;
+	const struct css_container_size *second;
 
 	/* Different elements go by address. */
 	first = left;
@@ -6068,12 +6338,12 @@ page_containers_order(
 }
 
 /* Finds an element's entry in page->containers, or NULL. */
-static struct page_container *
+static struct css_container_size *
 page_containers_find(
 	struct page *page,
 	const struct dom_element *element)
 {
-	struct page_container *noted;
+	struct css_container_size *noted;
 	size_t low;
 	size_t high;
 	size_t middle;
@@ -6106,7 +6376,7 @@ page_containers_drop(
 	const struct dom_node *node)
 {
 	const struct dom_node *walk;
-	struct page_container *size;
+	struct css_container_size *size;
 
 	/* A page without containers has nothing to forget. */
 	if (page->containers.count == 0)
@@ -6134,7 +6404,7 @@ page_container_size(
 	float *width,
 	float *height)
 {
-	const struct page_container *size;
+	const struct css_container_size *size;
 	struct page *page;
 
 	/* The last layout's entry of the container. */
@@ -7710,6 +7980,30 @@ page_paint_patch_fragments(
 	}
 }
 
+/* Tells whether the system has a face of its own for a family (an atom, the text system's key of it), such as Arial. */
+static int
+page_family_drawn(
+	const void *family)
+{
+	const struct vm_string *name;
+	uint16_t units[32];
+	size_t index;
+	int face;
+
+	/* The name's units; none the system knows is as long as the room. */
+	name = family;
+	if (name->length > sizeof(units) / sizeof(units[0]))
+		return 0;
+	for (index = 0; index < name->length; index++)
+		units[index] = vm_string_at(name, index);
+
+	/* Whether a face goes by the name. */
+	face = css_family_face(units, name->length);
+	if (face < 0)
+		return 0;
+	return 1;
+}
+
 /* Tells the document's recorder what a change of an element's attribute or state restyles, by the engine's selectors. */
 static unsigned
 page_change_scope(
@@ -7872,31 +8166,98 @@ page_record_visited(
 	return 0;
 }
 
-/* Parses a complete XHTML resource before adding any of its nodes to the active Document. */
+/*
+ * Parses a complete XML resource (choice says which kind, and its declared type may name its encoding) before adding any of its
+ * nodes to the active Document.  One that is not well-formed is shown as the document that says so, with none of its
+ * nodes, as in a frame; one that the parser has no support for, or is too large for it, is shown as the text it is,
+ * but an SVG is drawn with no script.
+ */
 static int
-page_load_xhtml(
+page_load_xml(
 	struct page *page,
 	const unsigned char *bytes,
-	size_t length)
+	size_t length,
+	const struct page_document_choice *choice)
 {
 	struct xml_document *model;
 	struct dom_document *parsed;
 	struct dom_node *child;
 	struct vm_cell *root;
 	struct xml_error failure;
+	struct wb_units units;
+	struct wb_buffer text;
+	struct page_document_choice source;
+	enum dom_document_content content;
+	int encoding;
+	int unreadable;
 	int error;
+
+	/* The text, in the encoding that the response or the XML declaration names. */
+	content = choice->content;
+	wb_units_init(&units);
+	wb_buffer_init(&text);
+	encoding = html_encoding_determine_xml(bytes, length, choice->declared, choice->declared_length);
+	error = wb_encoding_decode(encoding, bytes, length, &units, &page->document->character_set);
+	if (error == 0)
+		error = wb_units_to_utf8(units.data, units.length, &text);
 
 	/* Strict parsing cannot publish a partial source tree. */
 	model = NULL;
 	memset(&failure, 0, sizeof(failure));
-	error = xml_document_parse(&model, bytes, length, &failure);
-	if (error != 0)
+	if (error == 0)
+		error = xml_document_parse_flags(&model, text.data, text.length, XML_PARSE_DECODED, &failure);
+	wb_buffer_release(&text);
+	if (error == ENOMEM) {
+		wb_units_release(&units);
 		return error;
+	}
 
-	/* The existing XML projection retains all namespaces and self-closing tags. */
+	/* What the parser cannot read may be well-formed. */
+	unreadable = 0;
+	if (error == ENOTSUP || error == EOVERFLOW)
+		unreadable = 1;
+
+	/*
+	 * An SVG is then read as HTML reads it, with no script: the sandbox is set first, as it governs every handler and
+	 * script that the document holds or gets later.
+	 */
 	parsed = NULL;
-	error = xml_document_project(page->heap, model, DOM_CONTENT_XHTML, &parsed);
-	xml_document_destroy(model);
+	if (unreadable && content == DOM_CONTENT_SVG) {
+		page_sandbox_add(page, BIND_SANDBOX_SCRIPTS);
+		error = page_svg_fallback(page, units.data, units.length, &parsed);
+		if (error != 0) {
+			wb_units_release(&units);
+			return error;
+		}
+		if (parsed != NULL)
+			unreadable = 0;
+	}
+	wb_units_release(&units);
+
+	/* The source of what cannot be drawn is shown, in the encoding and type it declares. */
+	if (unreadable) {
+		source = *choice;
+		source.kind = PAGE_DOCUMENT_TEXT;
+		source.content = DOM_CONTENT_HTML;
+		error = page_load_html_typed(page, bytes, length, &source);
+		if (error != 0)
+			return error;
+
+		/* Succeeded: the source is what the page shows. */
+		return 0;
+	}
+
+	/* The existing XML projection retains all namespaces and self-closing tags (an SVG read as HTML has its document). */
+	if (parsed == NULL && error == 0) {
+		error = xml_document_project(page->heap, model, content, &parsed);
+		xml_document_destroy(model);
+	} else if (parsed == NULL) {
+		/* What is wrong with it, in place of what it holds. */
+		content = DOM_CONTENT_XML;
+		error = xml_document_error(page->heap, &failure, "urn:zedbsd:xml-parser-error", content, &parsed);
+	}
+
+	/* Without a tree there is nothing to show. */
 	if (error != 0)
 		return error;
 
@@ -7907,7 +8268,7 @@ page_load_xhtml(
 		return error;
 
 	/* Preserve the original Window and Document identity already installed on this Page. */
-	page->document->content = DOM_CONTENT_XHTML;
+	page->document->content = content;
 	while (parsed->node.first_child != NULL) {
 		child = parsed->node.first_child;
 		error = dom_adopt(page->document, child);
@@ -7940,11 +8301,74 @@ page_load_xhtml(
 	if (error != 0)
 		return error;
 
-	/* Succeeded: the validated XHTML graph and supported inline lifecycle are installed. */
+	/* Succeeded: the validated XML graph and supported inline lifecycle are installed. */
 	return 0;
 }
 
-/* Run a stable snapshot so self-removal, later removal and collection cannot corrupt traversal. */
+/*
+ * Reads the text of an SVG that the XML parser cannot read as HTML reads it, and makes a new document that holds its
+ * svg element alone; *parsed is NULL when there is none.  The caller's sandbox keeps anything in it from running.
+ */
+static int
+page_svg_fallback(
+	struct page *page,
+	const uint16_t *units,
+	size_t length,
+	struct dom_document **parsed)
+{
+	struct dom_document *document;
+	struct dom_element *svg;
+	struct vm_cell *scratch;
+	struct vm_cell *made;
+	int error;
+
+	/* Nothing is made until the element is found and moved. */
+	*parsed = NULL;
+
+	/* The whole text, into a scratch document which the heap's roots keep until its svg element is moved. */
+	error = page_svg_parse_units(page, units, length, &scratch);
+	if (error != 0)
+		return error;
+
+	/* A text without one is not an SVG to draw. */
+	svg = page_svg_first((struct dom_document *)scratch);
+	if (svg == NULL) {
+		vm_heap_remove_root(page->heap, &scratch);
+		return 0;
+	}
+
+	/* The new document, rooted before the element is moved into it. */
+	document = dom_document_create(page->heap);
+	if (document == NULL) {
+		vm_heap_remove_root(page->heap, &scratch);
+		return ENOMEM;
+	}
+	made = &document->node.cell;
+	error = vm_heap_add_root(page->heap, &made);
+	if (error != 0) {
+		vm_heap_remove_root(page->heap, &scratch);
+		return error;
+	}
+
+	/* The element alone goes into it. */
+	error = dom_adopt(document, &svg->node);
+	if (error == 0)
+		dom_append_child(&document->node, &svg->node);
+	vm_heap_remove_root(page->heap, &made);
+	vm_heap_remove_root(page->heap, &scratch);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the new document holds the svg element. */
+	*parsed = document;
+	return 0;
+}
+
+/*
+ * Runs the inline scripts and gives the window the pragmas of the meta elements, in the document's order as a parser
+ * would: a policy governs the scripts after it.  Goes by a stable snapshot, so that self-removal, later removal and
+ * collection cannot corrupt the traversal.
+ */
 static int
 page_xhtml_inline_scripts(
 	struct page *page)
@@ -7958,6 +8382,7 @@ page_xhtml_inline_scripts(
 	size_t registered;
 	size_t total;
 	int eligible;
+	int meta;
 	int error;
 
 	/* Snapshot collection uses only native allocation while the active Document owns its tree. */
@@ -7965,7 +8390,7 @@ page_xhtml_inline_scripts(
 	walk = page->document->node.first_child;
 	error = 0;
 	while (walk != NULL) {
-		eligible = page_xhtml_script_eligible(walk, page->document);
+		eligible = page_xhtml_eligible(walk, page->document);
 		if (eligible) {
 			error = wb_vector_push(&scripts, &walk);
 			if (error != 0)
@@ -8021,9 +8446,18 @@ page_xhtml_inline_scripts(
 
 			/* Prior callbacks may remove, adopt or dynamically prepare a saved candidate. */
 			entry = wb_vector_at(&scripts, index);
-			eligible = page_xhtml_script_eligible(*entry, page->document);
+			eligible = page_xhtml_eligible(*entry, page->document);
 			if (!eligible)
 				continue;
+
+			/* A meta gives its pragma, if it has one. */
+			meta = dom_element_is(*entry, DOM_NS_HTML, DOM_TAG_META);
+			if (meta) {
+				error = bind_csp_meta(window, (struct dom_element *)*entry);
+				if (error != 0)
+					break;
+				continue;
+			}
 
 			/* The shared inline backend excludes external/module/data source and accepts text or CDATA. */
 			error = bind_run_inline_script(window, (struct dom_element *)*entry);
@@ -8048,9 +8482,9 @@ page_xhtml_inline_scripts(
 	return 0;
 }
 
-/* Recognize exact XHTML script names while rejecting inert, detached and already prepared nodes. */
+/* Recognize exact XHTML script and meta names while rejecting inert, detached and already prepared nodes. */
 static int
-page_xhtml_script_eligible(
+page_xhtml_eligible(
 	const struct dom_node *node,
 	const struct dom_document *document)
 {
@@ -8072,8 +8506,10 @@ page_xhtml_script_eligible(
 	if (element->ns != DOM_NS_HTML)
 		return 0;
 
-	/* Uppercase or foreign script-looking tags are not HTML script elements. */
+	/* Uppercase or foreign script-looking tags are not HTML script elements, nor are such metas. */
 	same = vm_string_equal_ascii(element->local_name, "script");
+	if (!same)
+		same = vm_string_equal_ascii(element->local_name, "meta");
 	if (!same)
 		return 0;
 
@@ -8105,11 +8541,11 @@ page_xhtml_script_eligible(
 	if (!connected)
 		return 0;
 
-	/* Succeeded: this exact unprepared HTML script remains connected outside inert templates. */
+	/* Succeeded: this exact unprepared HTML script or meta remains connected outside inert templates. */
 	return 1;
 }
 
-/* Selects the actual declared top-level XHTML resource without body sniffing. */
+/* Loads the top-level document of a response, as its type and first bytes decide. */
 static int
 page_load_document(
 	struct page *page,
@@ -8118,33 +8554,59 @@ page_load_document(
 	const char *mime,
 	size_t mime_length)
 {
-	enum dom_document_content content;
+	struct page_document_choice choice;
 	int error;
 
-	if (mime != NULL) {
-		error = page_document_content(mime, mime_length, &content);
-		if (error == 0 && content == DOM_CONTENT_XHTML)
-			return page_load_xhtml(page, bytes, length);
-	}
-	return page_load_html_typed(page, bytes, length, mime, mime_length);
+	/* Picks the parser and loads the document with it. */
+	page_document_choose(mime, mime_length, page->window->nosniff, bytes, length, &choice);
+	error = page_load_chosen(page, bytes, length, &choice);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the document is loaded. */
+	return 0;
 }
 
-/* Local top-level XHTML has extension-derived MIME just as file URL fetches do. */
-static int
-page_file_xhtml(
-	const char *path)
+/* Decides what a local file is as a document, from the type its extension declares (or none, which its bytes tell). */
+static void
+page_file_choose(
+	const char *mime,
+	const unsigned char *bytes,
+	size_t length,
+	struct page_document_choice *choice)
 {
-	const char *dot;
-	const char *slash;
+	int differs;
 
-	dot = strrchr(path, '.');
-	if (dot == NULL)
-		return 0;
-	slash = strrchr(path, '/');
-	if (slash != NULL && dot < slash)
-		return 0;
-	if (strcmp(dot, ".xhtml") == 0 || strcmp(dot, ".xht") == 0)
-		return 1;
+	/* The type the extensions do not name says nothing. */
+	differs = strcmp(mime, "application/octet-stream");
+	if (differs == 0)
+		mime = "unknown/unknown";
+	page_document_choose(mime, strlen(mime), 0, bytes, length, choice);
+
+	/* Such a name does not make a file XML, whose scripts would run: it is a text then. */
+	if (differs == 0 && choice->kind == PAGE_DOCUMENT_XML)
+		page_document_choose("text/plain", strlen("text/plain"), 0, bytes, length, choice);
+}
+
+/* Loads the top-level document as the choice says, with the XML parser or with the HTML one. */
+static int
+page_load_chosen(
+	struct page *page,
+	const unsigned char *bytes,
+	size_t length,
+	const struct page_document_choice *choice)
+{
+	int error;
+
+	/* An XML document is loaded whole; HTML and a text go through the HTML parser. */
+	if (choice->kind == PAGE_DOCUMENT_XML)
+		error = page_load_xml(page, bytes, length, choice);
+	else
+		error = page_load_html_typed(page, bytes, length, choice);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the document is loaded. */
 	return 0;
 }
 

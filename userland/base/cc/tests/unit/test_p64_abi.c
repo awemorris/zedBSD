@@ -134,49 +134,49 @@ static const struct ir_agg_leaf leaves_two_ints[] = { {0, IR_I32, 0}, {4, IR_I32
 
 /* The layouts: size, alignment, leaf count, leaves, flags. */
 
-static const struct ir_agg agg_two_doubles = { 16, 8, 2, leaves_two_doubles, 0 };
-static const struct ir_agg agg_two_doubles_aligned16 = { 16, 16, 2, leaves_two_doubles, 0 };
-static const struct ir_agg agg_two_floats = { 8, 4, 2, leaves_two_floats, 0 };
-static const struct ir_agg agg_one_float = { 4, 4, 1, leaves_one_float, 0 };
-static const struct ir_agg agg_one_float_padded16 = { 16, 16, 1, leaves_one_float, 0 };
-static const struct ir_agg agg_three_floats = { 12, 4, 3, leaves_three_floats, 0 };
-static const struct ir_agg agg_eight_floats = { 32, 4, 8, leaves_eight_floats, 0 };
-static const struct ir_agg agg_nine_floats = { 36, 4, 9, leaves_nine_floats, 0 };
-static const struct ir_agg agg_four_doubles = { 32, 8, 4, leaves_four_doubles, 0 };
-static const struct ir_agg agg_eight_doubles = { 64, 8, 8, leaves_eight_doubles, 0 };
-static const struct ir_agg agg_nine_doubles = { 72, 8, 0, NULL, 0 };
-static const struct ir_agg agg_int_double = { 16, 8, 2, leaves_int_double, 0 };
-static const struct ir_agg agg_float_double = { 16, 8, 2, leaves_float_double, 0 };
-static const struct ir_agg agg_two_longs = { 16, 8, 2, leaves_two_longs, 0 };
-static const struct ir_agg agg_two_longs_aligned16 = { 16, 16, 2, leaves_two_longs, 0 };
-static const struct ir_agg agg_three_longs = { 24, 8, 3, leaves_three_longs, 0 };
-static const struct ir_agg agg_three_chars = { 3, 1, 3, leaves_three_chars, 0 };
-static const struct ir_agg agg_twelve_bytes = { 12, 1, 0, NULL, 0 };
-static const struct ir_agg agg_seventeen_bytes = { 17, 1, 0, NULL, 0 };
-static const struct ir_agg agg_hundred_bytes = { 100, 4, 0, NULL, 0 };
-static const struct ir_agg agg_union_doubles = { 16, 8, 3, leaves_union_doubles, IR_AGG_UNION };
-static const struct ir_agg agg_union_float_double = { 8, 8, 2, leaves_union_float_double, IR_AGG_UNION };
-static const struct ir_agg agg_union_floats = { 12, 4, 4, leaves_union_floats, IR_AGG_UNION };
-static const struct ir_agg agg_float_gap_float = { 12, 4, 2, leaves_float_gap_float, 0 };
-static const struct ir_agg agg_two_extended = { 32, 16, 2, leaves_two_extended, 0 };
-static const struct ir_agg agg_misplaced_floats = { 8, 4, 2, leaves_misplaced_floats, 0 };
-static const struct ir_agg agg_overlapping_floats = { 8, 4, 2, leaves_overlapping_floats, 0 };
-static const struct ir_agg agg_outside_floats = { 8, 4, 2, leaves_outside_floats, 0 };
-static const struct ir_agg agg_complex_float = { 8, 4, 2, leaves_two_floats, IR_AGG_COMPLEX };
-static const struct ir_agg agg_complex_double = { 16, 8, 2, leaves_two_doubles, IR_AGG_COMPLEX };
-static const struct ir_agg agg_complex_ints = { 8, 4, 2, leaves_two_ints, IR_AGG_COMPLEX };
-static const struct ir_agg agg_empty = { 0, 1, 0, NULL, 0 };
-static const struct ir_agg agg_one_byte = { 1, 1, 0, NULL, 0 };
-static const struct ir_agg agg_nine_bytes = { 9, 1, 0, NULL, 0 };
-static const struct ir_agg agg_leaves_missing = { 8, 4, 2, NULL, 0 };
-static const struct ir_agg agg_size_zero_with_leaf = { 0, 4, 1, leaves_one_float, 0 };
-static const struct ir_agg agg_odd_size_float = { 6, 2, 1, leaves_one_float, 0 };
-static const struct ir_agg agg_one_float_too_many = { 8, 4, 3, leaves_one_float_too_many, 0 };
-static const struct ir_agg agg_overlap_covered = { 8, 4, 3, leaves_overlap_covered, 0 };
-static const struct ir_agg agg_second_float_only = { 8, 4, 1, leaves_second_float_only, 0 };
-static const struct ir_agg agg_complex_three = { 12, 4, 3, leaves_three_floats, IR_AGG_COMPLEX };
-static const struct ir_agg agg_limit = { (uint64_t)1 << 40, 8, 0, NULL, 0 };
-static const struct ir_agg agg_huge = { (uint64_t)1 << 41, 8, 0, NULL, 0 };
+static const struct ir_agg agg_two_doubles = { 16, 8, 2, leaves_two_doubles, 0, 8 };
+static const struct ir_agg agg_two_doubles_aligned16 = { 16, 16, 2, leaves_two_doubles, 0, 16 };
+static const struct ir_agg agg_two_floats = { 8, 4, 2, leaves_two_floats, 0, 4 };
+static const struct ir_agg agg_one_float = { 4, 4, 1, leaves_one_float, 0, 4 };
+static const struct ir_agg agg_one_float_padded16 = { 16, 16, 1, leaves_one_float, 0, 16 };
+static const struct ir_agg agg_three_floats = { 12, 4, 3, leaves_three_floats, 0, 4 };
+static const struct ir_agg agg_eight_floats = { 32, 4, 8, leaves_eight_floats, 0, 4 };
+static const struct ir_agg agg_nine_floats = { 36, 4, 9, leaves_nine_floats, 0, 4 };
+static const struct ir_agg agg_four_doubles = { 32, 8, 4, leaves_four_doubles, 0, 8 };
+static const struct ir_agg agg_eight_doubles = { 64, 8, 8, leaves_eight_doubles, 0, 8 };
+static const struct ir_agg agg_nine_doubles = { 72, 8, 0, NULL, 0, 8 };
+static const struct ir_agg agg_int_double = { 16, 8, 2, leaves_int_double, 0, 8 };
+static const struct ir_agg agg_float_double = { 16, 8, 2, leaves_float_double, 0, 8 };
+static const struct ir_agg agg_two_longs = { 16, 8, 2, leaves_two_longs, 0, 8 };
+static const struct ir_agg agg_two_longs_aligned16 = { 16, 16, 2, leaves_two_longs, 0, 16 };
+static const struct ir_agg agg_three_longs = { 24, 8, 3, leaves_three_longs, 0, 8 };
+static const struct ir_agg agg_three_chars = { 3, 1, 3, leaves_three_chars, 0, 1 };
+static const struct ir_agg agg_twelve_bytes = { 12, 1, 0, NULL, 0, 1 };
+static const struct ir_agg agg_seventeen_bytes = { 17, 1, 0, NULL, 0, 1 };
+static const struct ir_agg agg_hundred_bytes = { 100, 4, 0, NULL, 0, 4 };
+static const struct ir_agg agg_union_doubles = { 16, 8, 3, leaves_union_doubles, IR_AGG_UNION, 8 };
+static const struct ir_agg agg_union_float_double = { 8, 8, 2, leaves_union_float_double, IR_AGG_UNION, 8 };
+static const struct ir_agg agg_union_floats = { 12, 4, 4, leaves_union_floats, IR_AGG_UNION, 4 };
+static const struct ir_agg agg_float_gap_float = { 12, 4, 2, leaves_float_gap_float, 0, 4 };
+static const struct ir_agg agg_two_extended = { 32, 16, 2, leaves_two_extended, 0, 16 };
+static const struct ir_agg agg_misplaced_floats = { 8, 4, 2, leaves_misplaced_floats, 0, 4 };
+static const struct ir_agg agg_overlapping_floats = { 8, 4, 2, leaves_overlapping_floats, 0, 4 };
+static const struct ir_agg agg_outside_floats = { 8, 4, 2, leaves_outside_floats, 0, 4 };
+static const struct ir_agg agg_complex_float = { 8, 4, 2, leaves_two_floats, IR_AGG_COMPLEX, 4 };
+static const struct ir_agg agg_complex_double = { 16, 8, 2, leaves_two_doubles, IR_AGG_COMPLEX, 8 };
+static const struct ir_agg agg_complex_ints = { 8, 4, 2, leaves_two_ints, IR_AGG_COMPLEX, 4 };
+static const struct ir_agg agg_empty = { 0, 1, 0, NULL, 0, 1 };
+static const struct ir_agg agg_one_byte = { 1, 1, 0, NULL, 0, 1 };
+static const struct ir_agg agg_nine_bytes = { 9, 1, 0, NULL, 0, 1 };
+static const struct ir_agg agg_leaves_missing = { 8, 4, 2, NULL, 0, 4 };
+static const struct ir_agg agg_size_zero_with_leaf = { 0, 4, 1, leaves_one_float, 0, 4 };
+static const struct ir_agg agg_odd_size_float = { 6, 2, 1, leaves_one_float, 0, 2 };
+static const struct ir_agg agg_one_float_too_many = { 8, 4, 3, leaves_one_float_too_many, 0, 4 };
+static const struct ir_agg agg_overlap_covered = { 8, 4, 3, leaves_overlap_covered, 0, 4 };
+static const struct ir_agg agg_second_float_only = { 8, 4, 1, leaves_second_float_only, 0, 4 };
+static const struct ir_agg agg_complex_three = { 12, 4, 3, leaves_three_floats, IR_AGG_COMPLEX, 4 };
+static const struct ir_agg agg_limit = { (uint64_t)1 << 40, 8, 0, NULL, 0, 8 };
+static const struct ir_agg agg_huge = { (uint64_t)1 << 41, 8, 0, NULL, 0, 8 };
 
 /* One register piece as the cases write it. */
 struct want_part {
@@ -1656,6 +1656,55 @@ test_unprototyped_doubles(void)
 	zc_arena_free(&arena);
 }
 
+/*
+ * A struct of two longs that a typedef lowered to alignment 1 keeps the 16 of
+ * its tag for the calling convention: after an int it skips r4 and takes r5
+ * and r6, and past the eight registers it skips the odd doubleword 9 and lies
+ * at offset 80 of the save area.
+ */
+static void
+test_lowered_typedef(void)
+{
+	static const struct ir_agg lowered = { 16, 1, 2, leaves_two_longs, 0, 16 };
+	struct zc_arena arena;
+	struct p64_call_layout layout;
+	enum ir_type types[10];
+	const struct ir_agg *aggs[10];
+	unsigned arg_number;
+
+	/* An int and the struct. */
+	for (arg_number = 0;
+	     arg_number < 10;
+	     arg_number++) {
+		types[arg_number] = IR_I64;
+		aggs[arg_number] = NULL;
+	}
+
+	types[1] = IR_BLK;
+	aggs[1] = &lowered;
+	zc_arena_init(&arena, 0);
+	p64_layout_call(2, types, aggs, 2, 0, IR_VOID, NULL, &arena, &layout);
+	CHECK_U64(layout.args[1].part_count, 2);
+	CHECK_U64(layout.args[1].parts[0].reg, 5);
+	CHECK_U64(layout.args[1].parts[0].value_offset, 0);
+	CHECK_U64(layout.args[1].parts[1].reg, 6);
+	CHECK_U64(layout.args[1].parts[1].value_offset, 8);
+	CHECK_U64(layout.gpr_used, 4);
+
+	/* Eight longs, an int in doubleword 8 and the struct in doublewords 10 and 11. */
+	types[1] = IR_I64;
+	aggs[1] = NULL;
+	types[9] = IR_BLK;
+	aggs[9] = &lowered;
+	p64_layout_call(10, types, aggs, 10, 0, IR_VOID, NULL, &arena, &layout);
+	CHECK_U64(layout.args[9].part_count, 0);
+	CHECK_I64(layout.args[9].in_psa, 1);
+	CHECK_U64(layout.args[9].psa_offset, 80);
+	CHECK_U64(layout.args[9].psa_size, 16);
+	CHECK_U64(layout.psa_bytes, 96);
+	zc_arena_free(&arena);
+}
+
 /* Checks that a call with no arguments has no argument array and no save area. */
 static void
 test_zero_arguments(void)
@@ -1848,6 +1897,7 @@ main(void)
 	test_hfa();
 	test_floats_run_out();
 	test_unprototyped_doubles();
+	test_lowered_typedef();
 	test_zero_arguments();
 	test_internal_errors();
 

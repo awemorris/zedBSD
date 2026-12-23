@@ -2072,6 +2072,7 @@ static const struct macro_expect common_macros[] = {
 	{ "__ELF__", "1" },
 	{ "__unix__", "1" },
 	{ "__unix", "1" },
+	{ "__USER_LABEL_PREFIX__", "" },
 	{ "__CHAR_BIT__", "8" },
 	{ "__SIZEOF_SHORT__", "2" },
 	{ "__SIZEOF_INT__", "4" },
@@ -2318,6 +2319,14 @@ static const struct macro_expect ppc64_macros[] = {
 };
 
 /*
+ * The register names of every target but m68k are written bare.
+ */
+static const struct macro_expect bare_register_macros[] = {
+	{ "__REGISTER_PREFIX__", "" },
+	{ NULL, NULL }
+};
+
+/*
  * The macros of m68k alone: the 68020 instructions are marked, the 68030,
  * 68040 and the coprocessor, which the driver adds, are not.
  */
@@ -2325,6 +2334,7 @@ static const struct macro_expect m68k_macros[] = {
 	{ "__m68k__", "1" },
 	{ "__mc68000__", "1" },
 	{ "__mc68020__", "1" },
+	{ "__REGISTER_PREFIX__", "%" },
 	{ "__mc68030__", "__mc68030__" },
 	{ "__mc68040__", "__mc68040__" },
 	{ "__HAVE_68881__", "__HAVE_68881__" },
@@ -2444,6 +2454,10 @@ test_new_target_predefines(void)
 	/* What every target defines. */
 	for (index = 0; index < 7; index++)
 		check_macro_table(all_targets[index], common_macros);
+
+	/* The prefix of register names is empty on all of them but m68k, the last of the list. */
+	for (index = 0; index < 6; index++)
+		check_macro_table(all_targets[index], bare_register_macros);
 
 	/* The width of long and pointers: LP64 for the 64-bit targets, ILP32 for the others. */
 	for (index = 0; index < 4; index++)

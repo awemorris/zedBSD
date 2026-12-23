@@ -148,6 +148,10 @@ enum computed_property {
 	COMPUTED_TEXT_DECORATION_STYLE,
 	COMPUTED_TEXT_DECORATION_SKIP_INK,
 	COMPUTED_TEXT_DECORATION_COLOR,
+	COMPUTED_TEXT_EMPHASIS,
+	COMPUTED_TEXT_EMPHASIS_STYLE,
+	COMPUTED_TEXT_EMPHASIS_COLOR,
+	COMPUTED_TEXT_EMPHASIS_POSITION,
 	COMPUTED_WRITING_MODE,
 	COMPUTED_TEXT_ORIENTATION,
 	COMPUTED_UNICODE_BIDI,
@@ -182,6 +186,7 @@ enum computed_property {
 	COMPUTED_ANIMATION_PLAY_STATE,
 	COMPUTED_ANIMATION_ITERATION_COUNT,
 	COMPUTED_ANIMATION_DIRECTION,
+	COMPUTED_TRANSFORM_BOX,
 	COMPUTED_ISOLATION,
 	COMPUTED_OVERLAY,
 	COMPUTED_ANIMATION_TIMING_FUNCTION,
@@ -262,6 +267,8 @@ enum computed_property {
 	COMPUTED_CLIP_PATH,
 	COMPUTED_CONTAIN,
 	COMPUTED_CONTAINER_TYPE,
+	COMPUTED_CONTAINER_NAME,
+	COMPUTED_CONTAINER,
 	COMPUTED_DOMINANT_BASELINE,
 	COMPUTED_FILL_RULE,
 	COMPUTED_OBJECT_FIT,
@@ -303,6 +310,11 @@ enum computed_property {
 	COMPUTED_SVG_R,
 	COMPUTED_SVG_RX,
 	COMPUTED_SVG_RY,
+
+	/* CSS Scroll Snap: scroll-snap-type, -align and -stop. */
+	COMPUTED_SCROLL_SNAP_TYPE,
+	COMPUTED_SCROLL_SNAP_ALIGN,
+	COMPUTED_SCROLL_SNAP_STOP,
 
 	/* The flow-relative properties, eight families of four (inline-start, inline-end, block-start, block-end): margin, padding, inset, border width, style and color, scroll-margin and scroll-padding. */
 	COMPUTED_LOGICAL_FIRST,
@@ -462,7 +474,10 @@ static int computed_ascii(const char *ascii, struct wb_units *out);
 static int computed_animation_list(const struct css_style *style, int property, struct wb_units *out);
 static int computed_decoration_append(struct wb_units *out, const struct wb_units *part);
 static int computed_decoration(const struct css_style *style, struct wb_units *out);
+static int computed_emphasis_style(const struct css_style *style, struct wb_units *out);
 static int computed_touch_action(const struct css_style *style, struct wb_units *out);
+static int computed_scroll_snap_type(const struct css_style *style, struct wb_units *out);
+static int computed_scroll_snap_align(const struct css_style *style, struct wb_units *out);
 static int computed_color_scheme(int bits, struct wb_units *out);
 static int computed_animation(const struct css_style *style, struct wb_units *out);
 static int computed_transition(const struct css_style *style, struct wb_units *out);
@@ -633,6 +648,9 @@ static const struct computed_entry computed_entries[] = {
 	{ "r", COMPUTED_SVG_R },
 	{ "rx", COMPUTED_SVG_RX },
 	{ "ry", COMPUTED_SVG_RY },
+	{ "scroll-snap-type", COMPUTED_SCROLL_SNAP_TYPE },
+	{ "scroll-snap-align", COMPUTED_SCROLL_SNAP_ALIGN },
+	{ "scroll-snap-stop", COMPUTED_SCROLL_SNAP_STOP },
 	{ "display", COMPUTED_DISPLAY },
 	{ "position", COMPUTED_POSITION },
 	{ "float", COMPUTED_FLOAT },
@@ -760,6 +778,7 @@ static const struct computed_entry computed_entries[] = {
 	{ "outline-offset", COMPUTED_OUTLINE_OFFSET },
 	{ "transform", COMPUTED_TRANSFORM },
 	{ "transform-origin", COMPUTED_TRANSFORM_ORIGIN },
+	{ "transform-box", COMPUTED_TRANSFORM_BOX },
 	{ "perspective", COMPUTED_PERSPECTIVE },
 	{ "offset-rotate", COMPUTED_OFFSET_ROTATE },
 	{ "offset-path", COMPUTED_OFFSET_PATH },
@@ -811,6 +830,9 @@ static const struct computed_entry computed_entries[] = {
 	{ "text-decoration-style", COMPUTED_TEXT_DECORATION_STYLE },
 	{ "text-decoration-skip-ink", COMPUTED_TEXT_DECORATION_SKIP_INK },
 	{ "text-decoration-color", COMPUTED_TEXT_DECORATION_COLOR },
+	{ "text-emphasis-color", COMPUTED_TEXT_EMPHASIS_COLOR },
+	{ "text-emphasis-position", COMPUTED_TEXT_EMPHASIS_POSITION },
+	{ "text-emphasis-style", COMPUTED_TEXT_EMPHASIS_STYLE },
 	{ "shape-margin", COMPUTED_SHAPE_MARGIN },
 	{ "shape-image-threshold", COMPUTED_SHAPE_IMAGE_THRESHOLD },
 	{ "shape-outside", COMPUTED_SHAPE_OUTSIDE },
@@ -820,6 +842,7 @@ static const struct computed_entry computed_entries[] = {
 	{ "clip", COMPUTED_CLIP },
 	{ "clip-path", COMPUTED_CLIP_PATH },
 	{ "contain", COMPUTED_CONTAIN },
+	{ "container-name", COMPUTED_CONTAINER_NAME },
 	{ "container-type", COMPUTED_CONTAINER_TYPE },
 	{ "dominant-baseline", COMPUTED_DOMINANT_BASELINE },
 	{ "fill-rule", COMPUTED_FILL_RULE },
@@ -849,6 +872,9 @@ static const char *const computed_shape_boxes[] = {
 
 /* The names of object-fit, by enum css_object_fit. */
 static const char *const computed_object_fits[] = { "fill", "contain", "cover", "none", "scale-down" };
+
+/* The names of transform-box, by enum css_transform_box. */
+static const char *const computed_transform_boxes[] = { "view-box", "content-box", "border-box", "fill-box", "stroke-box" };
 
 /* The names of container-type, by enum css_container_type. */
 static const char *const computed_container_types[] = { "normal", "inline-size", "size" };
@@ -1633,6 +1659,8 @@ computed_custom_value(
 	/* The style the engine keeps: a box's copy does not follow a change of a custom property alone. */
 	if (computed_pseudo != 0 && window->host.vt_pseudo_style != NULL)
 		error = window->host.vt_pseudo_style(window->host.context, element, computed_pseudo, computed_pseudo_name, style);
+	else if (computed_pseudo != 0 && window->host.computed_style == NULL)
+		error = bind_style_context_compute_pseudo(window, element, computed_pseudo, computed_pseudo_name, style);
 	else if (window->host.custom_style != NULL)
 		error = window->host.custom_style(window->host.context, element, style);
 	else if (window->host.computed_style != NULL)
@@ -2080,7 +2108,7 @@ static const struct { const char *name; const char *sides[4]; } computed_border_
 #define COMPUTED_SHORTHAND_SLOTS	128U
 #define COMPUTED_GROUP_SLOTS	8U
 #define COMPUTED_SPECIAL_SLOTS	64U
-#define COMPUTED_SPECIAL_COUNT	19U
+#define COMPUTED_SPECIAL_COUNT	21U
 #define COMPUTED_NO_ENTRY	((size_t)-1)
 
 /*
@@ -2109,6 +2137,8 @@ static const struct computed_entry computed_specials[] = {
 	{ "position-try", COMPUTED_POSITION_TRY },
 	{ "offset", COMPUTED_OFFSET },
 	{ "column-rule", COMPUTED_COLUMN_RULE },
+	{ "container", COMPUTED_CONTAINER },
+	{ "text-emphasis", COMPUTED_TEXT_EMPHASIS },
 	{ NULL, 0 }
 };
 
@@ -2817,6 +2847,8 @@ computed_write(
 	}
 	if (computed_pseudo != 0 && window->host.vt_pseudo_style != NULL) {
 		error = window->host.vt_pseudo_style(window->host.context, element, computed_pseudo, computed_pseudo_name, style);
+	} else if (computed_pseudo != 0 && window->host.computed_style == NULL) {
+		error = bind_style_context_compute_pseudo(window, element, computed_pseudo, computed_pseudo_name, style);
 	} else if (computed_pseudo == 0 && window->host.cascaded_style != NULL && !layout_bound) {
 		/* A value the layout does not decide needs no new layout. */
 		error = window->host.cascaded_style(window->host.context, element, style);
@@ -2891,13 +2923,14 @@ computed_write(
 	/* Its box, for the used values (a value the layout does not give needs none). */
 	memset(&box, 0, sizeof(box));
 	found = 0;
-	if (layout_bound &&
-	    (computed_pseudo == CSS_PSEUDO_ELEMENT_BEFORE || computed_pseudo == CSS_PSEUDO_ELEMENT_AFTER) &&
-	    window->host.pseudo_box != NULL)
-		found = window->host.pseudo_box(window->host.context, &element->node, computed_pseudo, &box);
-	else if (layout_bound && computed_pseudo != CSS_PSEUDO_ELEMENT_FIRST_LETTER && computed_pseudo != CSS_PSEUDO_ELEMENT_FIRST_LINE &&
-	    computed_pseudo != CSS_PSEUDO_ELEMENT_MARKER && window->host.node_box != NULL)
+	if (layout_bound && (computed_pseudo == CSS_PSEUDO_ELEMENT_BEFORE || computed_pseudo == CSS_PSEUDO_ELEMENT_AFTER)) {
+		/* A ::before's or ::after's box is its own: with no way to read it, there is none. */
+		if (window->host.pseudo_box != NULL)
+			found = window->host.pseudo_box(window->host.context, &element->node, computed_pseudo, &box);
+	} else if (layout_bound && computed_pseudo != CSS_PSEUDO_ELEMENT_FIRST_LETTER && computed_pseudo != CSS_PSEUDO_ELEMENT_FIRST_LINE &&
+	    computed_pseudo != CSS_PSEUDO_ELEMENT_MARKER && window->host.node_box != NULL) {
 		found = window->host.node_box(window->host.context, &element->node, &box);
+	}
 
 	/*
 	 * An automatic minimum size stays auto only on a flex or grid item; with no box (a pseudo-element's is known only by
@@ -3832,6 +3865,9 @@ computed_hash_fields(
 	case COMPUTED_TEXT_DECORATION_COLOR:
 		*hash = computed_hash_color(value, style->text_decoration_color, style->text_decoration_current_color);
 		return 1;
+	case COMPUTED_TEXT_EMPHASIS_COLOR:
+		*hash = computed_hash_color(value, style->text_emphasis_color, style->text_emphasis_current_color);
+		return 1;
 	case COMPUTED_TEXT_STROKE_COLOR:
 		*hash = computed_hash_color(value, style->text_stroke_color, !style->text_stroke_set);
 		return 1;
@@ -4417,6 +4453,15 @@ computed_write_keyword(
 	case COMPUTED_TOUCH_ACTION:
 		error = computed_touch_action(style, out);
 		break;
+	case COMPUTED_SCROLL_SNAP_TYPE:
+		error = computed_scroll_snap_type(style, out);
+		break;
+	case COMPUTED_SCROLL_SNAP_ALIGN:
+		error = computed_scroll_snap_align(style, out);
+		break;
+	case COMPUTED_SCROLL_SNAP_STOP:
+		error = computed_ascii(style->scroll_snap_stop == CSS_SNAP_STOP_ALWAYS ? "always" : "normal", out);
+		break;
 	case COMPUTED_FILL:
 		error = computed_paint(style->fill_url, style->fill_url_fallback, style->fill_kind, style->fill_color, style->color, out);
 		break;
@@ -4850,6 +4895,26 @@ computed_write_keyword(
 		else
 			error = computed_color(style->text_decoration_color, out);
 		break;
+	case COMPUTED_TEXT_EMPHASIS:
+		/* The style and the color, both always written. */
+		error = computed_emphasis_style(style, out);
+		if (error == 0)
+			error = computed_ascii(" ", out);
+		if (error == 0)
+			error = computed_color(style->text_emphasis_current_color ? style->color : style->text_emphasis_color, out);
+		break;
+	case COMPUTED_TEXT_EMPHASIS_STYLE:
+		error = computed_emphasis_style(style, out);
+		break;
+	case COMPUTED_TEXT_EMPHASIS_COLOR:
+		error = computed_color(style->text_emphasis_current_color ? style->color : style->text_emphasis_color, out);
+		break;
+	case COMPUTED_TEXT_EMPHASIS_POSITION:
+		/* right is the default and left out. */
+		error = computed_ascii(style->text_emphasis_under ? "under" : "over", out);
+		if (error == 0 && style->text_emphasis_left)
+			error = computed_ascii(" left", out);
+		break;
 	case COMPUTED_WHITE_SPACE:
 		error = computed_name(computed_white_spaces, 6, style->white_space, out);
 		break;
@@ -4998,6 +5063,9 @@ computed_write_keyword(
 	case COMPUTED_ANIMATION_ITERATION_COUNT:
 	case COMPUTED_ANIMATION_DIRECTION:
 		error = computed_animation_list(style, property, out);
+		break;
+	case COMPUTED_TRANSFORM_BOX:
+		error = computed_name(computed_transform_boxes, 5, style->transform_box, out);
 		break;
 	case COMPUTED_ISOLATION:
 		error = computed_ascii(style->isolation == 1 ? "isolate" : "auto", out);
@@ -5206,6 +5274,19 @@ computed_write_keyword(
 		break;
 	case COMPUTED_CONTAINER_TYPE:
 		error = computed_name(computed_container_types, 3, style->container_type, out);
+		break;
+	case COMPUTED_CONTAINER_NAME:
+	case COMPUTED_CONTAINER:
+		/* The names, and for the shorthand the type after a slash unless it is normal. */
+		if (style->container_name == NULL)
+			error = computed_ascii("none", out);
+		else
+			error = vm_string_append_units(style->container_name, out);
+		if (error == 0 && property == COMPUTED_CONTAINER && style->container_type != CSS_CONTAINER_NORMAL) {
+			error = computed_ascii(" / ", out);
+			if (error == 0)
+				error = computed_name(computed_container_types, 3, style->container_type, out);
+		}
 		break;
 	case COMPUTED_DOMINANT_BASELINE:
 		error = computed_name(computed_baselines, 9, style->dominant_baseline, out);
@@ -7756,6 +7837,61 @@ computed_color_scheme(
 	return computed_ascii(text, out);
 }
 
+/* Writes scroll-snap-type: none, or the axis and then mandatory (proximity, the default, is left out). */
+static int
+computed_scroll_snap_type(
+	const struct css_style *style,
+	struct wb_units *out)
+{
+	static const char *const axes[] = { "none", "x", "y", "block", "inline", "both" };
+	int error;
+
+	/* The axis, none without one. */
+	error = computed_ascii(axes[style->scroll_snap_type & CSS_SNAP_AXIS], out);
+	if (error != 0)
+		return error;
+	if ((style->scroll_snap_type & CSS_SNAP_MANDATORY) == 0)
+		return 0;
+
+	/* The strictness that is not the default. */
+	error = computed_ascii(" mandatory", out);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the type is written. */
+	return 0;
+}
+
+/* Writes scroll-snap-align: the block keyword, then the inline one when it differs. */
+static int
+computed_scroll_snap_align(
+	const struct css_style *style,
+	struct wb_units *out)
+{
+	static const char *const names[] = { "none", "start", "end", "center" };
+	uint16_t space;
+	int error;
+
+	/* The block keyword. */
+	error = computed_ascii(names[style->scroll_snap_align[0]], out);
+	if (error != 0)
+		return error;
+	if (style->scroll_snap_align[0] == style->scroll_snap_align[1])
+		return 0;
+
+	/* The inline one after a space. */
+	space = (uint16_t)' ';
+	error = wb_units_append(out, &space, 1);
+	if (error != 0)
+		return error;
+	error = computed_ascii(names[style->scroll_snap_align[1]], out);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: both are written. */
+	return 0;
+}
+
 /* Writes touch-action: auto, none or manipulation alone, else the pan-x group, the pan-y group, then pinch-zoom, separated by spaces. */
 static int
 computed_touch_action(
@@ -8093,6 +8229,40 @@ cleanup:
 	for (index = 0U; index < 4U; index++)
 		wb_units_release(&parts[index]);
 	return error;
+}
+
+/* Writes text-emphasis-style: none, the string in quotes, or the shape, open before it (filled is not written). */
+static int
+computed_emphasis_style(
+	const struct css_style *style,
+	struct wb_units *out)
+{
+	static const char *const shapes[] = { "dot", "circle", "double-circle", "triangle", "sesame" };
+	int mark;
+	int error;
+
+	/* None, or the string. */
+	mark = style->text_emphasis_mark;
+	if (mark == CSS_EMPHASIS_NONE)
+		return computed_ascii("none", out);
+	if (mark == CSS_EMPHASIS_STRING) {
+		error = computed_ascii("\"", out);
+		if (error == 0)
+			error = computed_write_string_body(style->text_emphasis_text, out);
+		if (error == 0)
+			error = computed_ascii("\"", out);
+		return error;
+	}
+
+	/* A shape; one not named is the writing mode's. */
+	if (mark == CSS_EMPHASIS_AUTO)
+		mark = style->writing_mode == CSS_WRITING_HORIZONTAL_TB ? CSS_EMPHASIS_DOT : CSS_EMPHASIS_SESAME;
+	if (style->text_emphasis_open) {
+		error = computed_ascii("open ", out);
+		if (error != 0)
+			return error;
+	}
+	return computed_ascii(shapes[mark - CSS_EMPHASIS_DOT], out);
 }
 
 /* Writes a number of pixels ("12px", "12.5px"). */

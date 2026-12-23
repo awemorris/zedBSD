@@ -63,6 +63,7 @@
 /*
  * What machine code reports when it leaves the instruction at run->pc to
  * interpreter_step: the loop runs it there and goes on as after any step.
+ * vm_jit_helper_step reports it too, for an instruction it will not run.
  */
 #define INTERPRETER_STEP	(-5)
 
@@ -71,7 +72,8 @@ _Static_assert(INTERPRETER_SLOW != VM_THROWN && INTERPRETER_SLOW != VM_TERMINATE
     INTERPRETER_STEP != VM_THROWN && INTERPRETER_STEP != VM_TERMINATED &&
     INTERPRETER_DONE != VM_THROWN && INTERPRETER_DONE != VM_TERMINATED &&
     INTERPRETER_SLOW != INTERPRETER_STEP && INTERPRETER_SLOW != INTERPRETER_DONE &&
-    INTERPRETER_STEP != INTERPRETER_DONE,
+    INTERPRETER_STEP != INTERPRETER_DONE &&
+    INTERPRETER_SLOW < 0 && INTERPRETER_STEP < 0,
     "the interpreter's own values are no statuses and are each their own");
 
 /*

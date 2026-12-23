@@ -3,8 +3,8 @@
 # which work in the make that reads it too, and of those of the command line
 # that a recursive make inherits through it, whatever the makefile sets it to;
 # and of its two parts, MFLAGS and MAKEOVERRIDES, for the recipes and for
-# $(shell).  Also of which variables the environment of a recipe has, and of
-# -B.
+# $(shell).  Also of which variables the environment of a recipe has, of -B,
+# and of the goals of the command line, which -j makes at the same time.
 #
 #   sh tests/make-makeflags-host-test.sh [WORKDIR]
 #
@@ -233,8 +233,8 @@ printf 'all: ; @echo "$(filter -j%%,$(MAKEFLAGS))"; $(MAKE) -f sub2.mk\n' \
 printf 'all: ; @echo "$(filter -j%%,$(MAKEFLAGS))"; $(MAKE) -f par.mk\n' \
     >"$D/sub2.mk"
 mkdir -p "$D/run" "$D/done"
-expect "-j: the number in recursive makes" "$D" "-j5
--j5" --no-print-directory -j5
+expect "-j: the number in recursive makes" "$D" "-j3
+-j3" --no-print-directory -j3
 most "-j: the number holds for them together" "$D" 4 --no-print-directory -j4
 
 # A wrong count, an option without its value, and a -C and a -f are
@@ -298,6 +298,79 @@ MAKEFLAGS=-Oline-target
 expect "letters: a value" "$D" "ran"
 unset MAKEFLAGS
 
+# Letters that a makefile adds come after the options and the variables of the
+# command line, and count as they do without one: here, for a recipe and for
+# $(shell).
+makefile lettersadded <<'EOF'
+MAKEFLAGS += rR
+$(info $(shell $(MAKE) --no-print-directory -f sub.mk))
+all: ; @echo "[$(CC)]"; $(MAKE) --no-print-directory -f sub.mk
+EOF
+echo 'all: ; @echo "sub [$(MAKEFLAGS)] ($(CC)) <$(A)>"' >"$D/sub.mk"
+expect "letters: added" "$D" "sub [rR --no-print-directory] () <>
+[]
+sub [rR --no-print-directory] () <>"
+expect "letters: added, with a variable on the command line" "$D" \
+"sub [rR --no-print-directory -- A=1] () <1>
+[]
+sub [rR --no-print-directory -- A=1] () <1>" A=1
+expect "letters: added, after an option and a variable" "$D" \
+"sub [krR --no-print-directory -- A=1] () <1>
+[]
+sub [krR --no-print-directory -- A=1] () <1>" -k A=1
+makefile lettersposix <<'EOF'
+.POSIX:
+MAKEFLAGS += rR
+$(info $(shell $(MAKE) --no-print-directory -f sub.mk))
+all: ; @$(MAKE) --no-print-directory -f sub.mk
+EOF
+echo 'all: ; @echo "sub ($(CC)) <$(A)>"' >"$D/sub.mk"
+expect "letters: added, with .POSIX" "$D" "sub () <1>
+sub () <1>" A=1
+makefile lettersjobs <<'EOF'
+MAKEFLAGS += rR
+all: ; @echo "[$(CC)] $(filter -j%,$(MAKEFLAGS))"
+EOF
+expect "letters: added, after -j" "$D" "[] -j2" -j2
+makefile letterscount <<'EOF'
+MAKEFLAGS += j 3
+$(info $(shell $(MAKE) --no-print-directory -f sub.mk))
+all: ; @:
+EOF
+echo 'all: ; @echo "$(filter -j%,$(MAKEFLAGS))"' >"$D/sub.mk"
+expect "letters: a count in the next word" "$D" "-j3" A=1
+
+# Any other word is skipped, like the rest of a value whose blank has no
+# backslash: the recipe still runs, and is still shown.
+makefile lettersplain <<'EOF'
+all:
+	echo ran
+EOF
+for words in "C=hello test" "C=run in" "C=run tests"; do
+	expect_with "letters: none in the environment's $words" \
+	    "$WORK/lettersplain" "echo ran
+ran" MAKEFLAGS="$words" "$MAKE"
+	makefile "word$(echo "$words" | tr -d ' =')" <<EOF
+MAKEFLAGS += $words
+\$(info \$(shell \$(MAKE) --no-print-directory -f sub.mk))
+all:
+	echo ran
+	@\$(MAKE) --no-print-directory -f sub.mk
+EOF
+	echo 'all: ; @echo "[$(firstword -$(MAKEFLAGS))] $(C)"' >"$D/sub.mk"
+	value=${words%% *}
+	expect "letters: none in $words" "$D" "[-] ${value#C=}
+echo ran
+ran
+[-] ${value#C=}"
+	expect "letters: none in $words, with a variable" "$D" "[-] ${value#C=}
+echo ran
+ran
+[-] ${value#C=}" A=1
+done
+expect_with "letters: after an option and its value" "$WORK/letters" \
+    "ran" MAKEFLAGS="-I d=1 n" "$MAKE"
+
 # Options of other makes are skipped, here and in a recursive make, and a
 # variable is only for the latter.
 makefile unknown <<'EOF'
@@ -308,6 +381,17 @@ EOF
 printf 'all: ; @echo "sub [$(B)]"\n' >"$D/sub.mk"
 expect "options make does not have" "$D" "[]
 sub [2]"
+
+# A value that goes on in the last word of the one make wrote, without a
+# blank, is a new one: the make that $(shell) runs gets the longer word.
+makefile glued <<'EOF'
+MAKEFLAGS := $(MAKEFLAGS)2
+$(info $(shell $(MAKE) -f sub.mk))
+all: ; @:
+EOF
+echo 'all: ; @echo "$(A)"' >"$D/sub.mk"
+expect "a value added to without a blank, for \$(shell)" "$D" "12" \
+    --no-print-directory A=1
 
 # -I, -w and --no-print-directory reach a recursive make, also one more
 # level down.
@@ -536,6 +620,51 @@ printf 'all: ; @echo "[$(MAKEFLAGS)] ($(CC)) $(C)"\n' >"$D/sub.mk"
 expect "MAKEOVERRIDES: added to, with letters added to MAKEFLAGS" "$D" \
 "[rR --no-print-directory -- C=3] () 3
 [rR --no-print-directory -- C=3] () 3"
+expect "MAKEOVERRIDES: the same, with a variable on the command line" "$D" \
+"[rR --no-print-directory -- A=1 C=3] () 3
+[rR --no-print-directory -- A=1 C=3] () 3" A=1
+
+# A variable that a makefile adds to both has its value of MAKEFLAGS, unless
+# make was started with one of that name: then what MAKEFLAGS adds does not
+# count.  The value of an option is no variable, and one without its value
+# at the end takes none away.  The order of the variables may differ.
+bothflags() {
+	makefile "$1"
+	echo 'all: ; @echo "[$(sort $(MAKEFLAGS))] <$(A)> <$(C)> <$(d)>"' >"$D/sub.mk"
+}
+bothflags bothadded <<'EOF'
+MAKEFLAGS += C=9 -k
+MAKEOVERRIDES += C=3
+$(info $(shell $(MAKE) --no-print-directory -f sub.mk))
+all: ; @$(MAKE) --no-print-directory -f sub.mk
+EOF
+expect "added to both" "$D" \
+"[-- --no-print-directory C=9 k] <> <9> <>
+[-- --no-print-directory C=9 k] <> <9> <>"
+expect "added to both: with a variable on the command line" "$D" \
+"[-- --no-print-directory A=1 C=9 k] <1> <9> <>
+[-- --no-print-directory A=1 C=9 k] <1> <9> <>" A=1
+expect "added to both: on the command line too" "$D" \
+"[-- --no-print-directory C=3 k] <> <3> <>
+[-- --no-print-directory C=3 k] <> <3> <>" C=1
+bothflags bothstarted <<'EOF'
+MAKEFLAGS += A=5 C=9 -I
+MAKEOVERRIDES += C=3
+$(info $(shell $(MAKE) --no-print-directory -f sub.mk | sed 's/\[.*\]//'))
+all: ; @$(MAKE) --no-print-directory -f sub.mk | sed 's/\[.*\]//'
+EOF
+expect "added to both: one of the command line in MAKEFLAGS" "$D" \
+" <1> <9> <>
+ <1> <9> <>" A=1
+bothflags bothvalue <<'EOF'
+MAKEFLAGS += -I d=1
+MAKEOVERRIDES += C=3
+$(info $(shell $(MAKE) --no-print-directory -f sub.mk))
+all: ; @$(MAKE) --no-print-directory -f sub.mk
+EOF
+expect "added to both: the value of an option" "$D" \
+"[-- --no-print-directory -Id=1 A=1 C=3] <1> <3> <>
+[-- --no-print-directory -Id=1 A=1 C=3] <1> <3> <>" A=1
 
 # An assignment to MAKEFLAGS while the environment of such a $(shell) is
 # being built stays.
@@ -1020,6 +1149,133 @@ all 1 1 []" -B
 expect "-B: a makefile that is there" "$D" "gen
 all 1 1 []" -B
 expect "-B: without it, the makefile stays" "$D" "all 1  []"
+
+# The goals of the command line are made at the same time as far as jobs are
+# free, and one after another when only one recipe may run.
+
+# ends NAME DIR STATUS EXPECTED ARGS...: as expect, and make ends with STATUS.
+ends() {
+	name=$1
+	dir=$2
+	status=$3
+	want=$4
+	shift 4
+	got=$(cd "$dir" && "$MAKE" "$@" 2>&1)
+	ended=$?
+	if [ "$got" = "$want" ] && [ "$ended" = "$status" ]; then
+		echo "PASS: $name"
+	else
+		echo "FAIL: $name (status $ended, $status expected)"
+		echo "  expected:"
+		printf '%s\n' "$want" | sed 's/^/    /'
+		echo "  got:"
+		printf '%s\n' "$got" | sed 's/^/    /'
+		FAILED=1
+	fi
+}
+
+makefile goals <<'EOF'
+include par.mk
+.NOTPARALLEL:
+EOF
+parallel
+most "goals: -j3" "$D" 3 -f par.mk -j3 1 2 3
+most "goals: -j2" "$D" 2 -f par.mk -j2 1 2 3
+most "goals: without -j" "$D" 1 -f par.mk 1 2 3
+most "goals: -j3 with .NOTPARALLEL" "$D" 1 -j3 1 2 3
+
+# A make run for a goal shares the jobs with the others.
+makefile goalsmake <<'EOF'
+x y: ; @$(MAKE) --no-print-directory -f one.mk S=$@
+EOF
+cat >"$D/one.mk" <<'EOF'
+all:
+	@mkdir run/$(S); ls run | wc -l | tr -d ' ' >>count; sleep 0.4; mv run/$(S) done/$(S).$$$$
+EOF
+most "goals: a make for each" "$D" 2 -j2 x y
+makefile goalsshare <<'EOF'
+all: a b
+a b: ; @$(MAKE) -f par.mk S=$@ 1 2 3
+EOF
+parallel
+most "goals: recursive makes share the jobs" "$D" 3 --no-print-directory -j3
+most "goals: recursive makes without -j" "$D" 1 --no-print-directory
+
+makefile goalsorder <<'EOF'
+a: ; @sleep 0.4; echo a
+b: ; @echo b
+EOF
+expect "goals: the quick one ends first" "$D" "b
+a" -j2 a b
+expect "goals: in order without -j" "$D" "a
+b" a b
+
+# A goal that fails: the running ones end, and without -k no other starts.
+makefile goalsfail <<'EOF'
+bad: ; @sleep 0.2; false
+ok1: ; @sleep 0.6; echo ok1
+ok2: ; @echo ok2
+EOF
+ends "goals: a failure waits for the running ones" "$D" 2 \
+"make: *** [Makefile:1: bad] Error 1
+make: *** Waiting for unfinished jobs....
+ok1" -j2 bad ok1 ok2
+ends "goals: -k makes the others" "$D" 2 \
+"make: *** [Makefile:1: bad] Error 1
+make: Target 'bad' not remade because of errors.
+ok2
+ok1" -k -j2 bad ok1 ok2
+ends "goals: no rule while a recipe runs" "$D" 2 \
+"make: *** No rule to make target 'nosuch'.  Stop.
+make: *** Waiting for unfinished jobs....
+ok1" -j2 ok1 nosuch
+
+# Nothing is started once a recipe failed, among the prerequisites either.
+makefile goalsstop <<'EOF'
+left: a2 a3 a4
+a2 a3 a4: a0 ; @sleep 0.6; echo $@
+a0: ; @sleep 0.3; echo a0
+bad: ; @sleep 0.6; false
+EOF
+ends "goals: nothing starts after a failure" "$D" 2 \
+"a0
+make: *** [Makefile:4: bad] Error 1
+make: *** Waiting for unfinished jobs....
+a2" -j2 left bad
+
+# What is said of a goal that needs nothing run is said of that goal.
+makefile goalsdone <<'EOF'
+slow: ; @sleep 0.4; echo slow
+x: ; @echo made
+EOF
+: >"$D/x"
+expect "goals: an up to date one does not wait" "$D" "make: 'x' is up to date.
+slow" -j4 slow x
+expect "goals: the same one twice runs once" "$D" "slow
+make: 'slow' is up to date." -j4 slow slow
+makefile goalsshared <<'EOF'
+.PHONY: p q s
+p q: s
+s: ; @echo s
+EOF
+expect "goals: a shared prerequisite, -j4" "$D" "s
+make: Nothing to be done for 'q'." -j4 p q
+expect "goals: a shared prerequisite" "$D" "s
+make: Nothing to be done for 'q'." p q
+makefile goalsgrouped <<'EOF'
+g1 g2 &: ; @sleep 0.4; echo group
+EOF
+expect "goals: a grouped rule runs once" "$D" "group
+make: 'g2' is up to date." -j4 g1 g2
+
+# -n shows the goals in their order, and -q runs nothing.
+makefile goalsdry <<'EOF'
+a: ; sleep 0.2; echo a
+b: ; echo b
+EOF
+expect "goals: -n shows them in order" "$D" "sleep 0.2; echo a
+echo b" -n -j4 a b
+ends "goals: -q runs nothing" "$D" 1 "" -q -j4 a b
 
 if [ "$FAILED" -ne 0 ]; then
 	echo FAIL

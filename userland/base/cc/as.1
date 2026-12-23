@@ -276,7 +276,13 @@ or
 .BR llu ,
 in either case), as the C preprocessor leaves it in a constant of a header,
 is skipped and does not change the value.
-There are no character constants and no floating-point constants.
+There are no character constants, and expressions have no floating-point constants; the operands of
+.BR .float ,
+.B .single
+and
+.B .double
+are read on their own (see
+.BR "Core directives" ).
 .PP
 A string is written between double quotes and must end on its line.
 In a string a backslash begins an escape:
@@ -467,36 +473,11 @@ Mnemonics that have no size, such as
 .B jmp
 and the conditional jumps, are written bare.
 .PP
-Shorter forms exist for the accumulator
-.RB ( "add $1000, %eax" )
-and for a shift by one.
-.BR add ,
-.BR or ,
-.BR and ,
-.BR sub ,
-.BR xor ,
-.BR cmp ,
-.BR test ,
-.BR shl ,
-.BR shr ,
-.B sar
-and
-.B xchg
-written with their suffix
-.RB ( "addl $1000, %eax" ", " "shlq $1, %rax" )
-do not use them.
-The same instructions without the suffix, or with an address of 32-bit
-registers or an override of
-.BR %es ,
-.BR %cs ,
-.B %ss
-or
-.BR %ds ,
-use them, as the GNU assembler and LLVM do.
-.BR adc ,
-.BR sbb ,
-.B sal
-and the rotates use them with and without the suffix.
+An instruction is written in its shortest encoding, with or without the size
+letter: the forms of the accumulator
+.RB ( "addl $1000, %eax" ),
+of a shift by one and of an exchange with the accumulator are used where they
+apply.
 .PP
 A memory operand is
 .IB disp ( base , index , scale )
@@ -641,6 +622,30 @@ is
 A letter that the instruction does not have, or that a register contradicts, is
 an error.
 .PP
+.BR movzx ,
+.B movsx
+and
+.B movsxd
+are the manual's names of the extending moves, which take both sizes from
+the registers.
+.B movzx
+and
+.B movsx
+widen a byte or a word register, and
+.B movsx
+also a doubleword register into a 64-bit one;
+.B movsxd
+is
+.BR movslq .
+A memory source gives no size, so
+.B movzx
+and
+.B movsx
+take one only for a 16-bit destination, where it is a byte; write
+.BR movzbl ,
+.B movswq
+and the like for the others.
+.PP
 A name followed by
 .B @
 and a modifier asks for the relocation of that kind (the modifier is read
@@ -698,7 +703,26 @@ the rotates,
 and
 .BR cmc ),
 the x87 instructions, and the
-scalar SSE and SSE2 floating-point instructions, and a few instructions of
+scalar SSE and SSE2 floating-point instructions, the SSE and SSE2 moves of an
+XMM register
+.RB ( movd ,
+.BR movq ,
+.BR movups ,
+.BR movupd ,
+.BR movaps ,
+.BR movapd ,
+.BR movdqa ,
+.BR movdqu )
+and the bitwise operations on one
+.RB ( andps ,
+.BR andpd ,
+.BR andnps ,
+.BR andnpd ,
+.BR orps ,
+.BR orpd ,
+.BR xorps ,
+.BR xorpd ),
+and a few instructions of
 system programs:
 .BR cli ,
 .BR sti ,
@@ -890,7 +914,10 @@ and
 of its complement in the register width.
 A conditional branch is written with the condition after a dot
 .RB ( b.eq ,
-.BR b.ne ).
+.BR b.ne )
+or without the dot
+.RB ( beq ,
+.BR bne ).
 The condition codes, the options of the barrier instructions
 .RB ( sy ,
 .BR ish ,
@@ -1447,6 +1474,29 @@ where the target has one: 1, 2, 4 and 8 bytes on x86_64, 2, 4 and 8 on
 arm64, and 4 and 8 on riscv64.
 .RE
 .TP
+.BI .float " constant" ", ..."
+.TQ
+.BI .single " constant" ", ..."
+.TQ
+.BI .double " constant" ", ..."
+Write each floating-point constant in IEEE 754 binary32 (four bytes,
+.B .float
+and
+.BR .single )
+or binary64 (eight bytes,
+.BR .double ),
+rounded to nearest, in the byte order of the target.
+A constant is an optional sign followed by a decimal number (with an
+optional point and exponent), a hexadecimal number with a binary exponent
+.RB ( 0x1.8p1 ),
+.BR nan ,
+.B inf
+or
+.BR infinity ,
+in either case; it takes no suffix and no operators.
+A value past the largest of the format is an error.
+An empty list writes nothing.
+.TP
 .BI .zero " count" ", \fIfill\fP"
 .TQ
 .BI .skip " count" ", \fIfill\fP"
@@ -1836,7 +1886,12 @@ the size of its address, with the operand-size or address-size prefix
 in 16-bit code takes a 32-bit address); a word of the size of the mode, a
 size that a suffix or a register of the instruction contradicts, and the same
 kind of word twice are errors.
-Alone in a statement the prefix words are their bytes, in the order written.
+Alone in a statement the prefix words, a repeat prefix and
+.B lock
+.RB ( "lock; cmpxchgl %ecx, (%edx)" )
+are their bytes, in the order written, for the statement that follows;
+.B lock
+is the last of them and does not go with a repeat prefix.
 A label that the linker may replace, a label of another section and a name
 that is not defined are left to the linker with an
 .B R_386_PC8
@@ -1873,7 +1928,14 @@ The port register of
 and
 .B outs
 may be written
-.BR (%dx) .
+.BR (%dx) ,
+and the accumulator of
+.B in
+and
+.B out
+may be left out
+.RB ( "inb %dx" ,
+.BR "outl $0x80" ).
 A move to
 .B %cs
 is an error.
@@ -1899,7 +1961,9 @@ The prefixes of an instruction are written in this order: a repeat prefix
 .BR repne
 or
 .BR repnz ,
-alone on a line or before the instruction), a segment override
+before a string instruction, a near return or
+.BR nop ),
+a segment override
 .RB ( %es: ,
 .BR %cs: ,
 .BR %ss: ,
@@ -1924,7 +1988,7 @@ reference to the global offset table are errors there.
 A branch or a call to a label takes its 32-bit field, as on x86_64.
 .TP
 .B .att_syntax
-(i386) Accepted, alone or with the word
+(x86_64 and i386) Accepted, alone or with the word
 .BR prefix ,
 as the only syntax; the Intel syntax and
 .B noprefix
@@ -1937,6 +2001,11 @@ with or without extensions after a plus sign (such as
 .BR armv8\-a+fp+simd );
 the extensions have no effect.
 Any other architecture is an error.
+.TP
+.BI .inst " value\fR, ..."
+(arm64) Write each value as an instruction word, for an instruction the
+assembler does not know.
+A value is a constant of 32 bits; a symbol and a larger number are errors.
 .TP
 .BI .option " name"
 (riscv64) The names
@@ -2032,11 +2101,9 @@ as \-\-target=arm64 \-o start.o start.s
 .IP \(bu 2
 Subsections are not supported.
 .IP \(bu 2
-There is no conditional assembly (use
-.BR cpp (1)),
-no
+There is no
 .B .include
-and no directives for floating-point data.
+and no directives for floating-point formats other than binary32 and binary64.
 A directive that is not listed above is an error.
 .IP \(bu 2
 A name used before its first value, or used while its value has a symbol in

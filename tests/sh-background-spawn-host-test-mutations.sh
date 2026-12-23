@@ -82,6 +82,14 @@ mutate M18 exec.c 's/return errno == EACCES;/return 0;/'
 mutate M19 exec.c 's/\(error == ENOMEM \|\| error == E2BIG\)/(error == E2BIG)/'
 # M20: that job ends with success.
 mutate M20 exec.c 's/sh_exit\(126\);/sh_exit(0);/'
+# M21: a forked background command asks after job control in the child, which has none.
+mutate M21 exec.c 's/(terminal does not stop a reader: it reads nothing\. \*\/\n)/$1\t\tjob_control = sh_job_control_active();\n/'
+# M22: a background pipeline reads /dev/null with job control too.
+mutate M22 exec.c 's/null_input = background && !job_control;/null_input = background;/'
+# M23: a background pipeline without job control reads the shell's input.
+mutate M23 exec.c 's/null_input = background && !job_control;/null_input = 0;/'
+# M24: a forked background command without job control reads the shell's input.
+mutate M24 exec.c 's/\t\tif \(!job_control\)\n\t\t\tsh_redirect_stdin_null\(body\);\n//'
 
 if [ "$survived" -eq 0 ]; then
 	echo "mutations: all killed"

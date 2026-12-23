@@ -66,6 +66,8 @@ struct inline_piece {
 	int hangs;
 	/* A preserved tab, as wide as the line makes it to reach the next tab stop. */
 	int tab;
+	/* For a word that ends in a soft hyphen, the width of the hyphen a line that ends after it shows (0 for any other piece). */
+	layout_unit hyphen;
 	/* The state of the walk over grapheme clusters before the piece's first character, when that character continues a cluster begun before the piece (zeroed otherwise). */
 	struct text_cluster cluster;
 	/*
@@ -400,6 +402,8 @@ static const struct layout_box *inline_common_ancestor(const struct layout_box *
 static void inline_run_tabs(struct layout_tree *tree, const struct layout_box *box, struct inline_piece *pieces, size_t index, size_t count, layout_unit line_left, layout_unit line_width, layout_unit x);
 static layout_unit inline_run_width(const struct inline_piece *pieces, size_t index, size_t count, layout_unit limit);
 static size_t inline_run_end(const struct inline_piece *pieces, size_t index, size_t count, layout_unit limit);
+static size_t inline_hyphen_piece(const struct inline_piece *pieces, size_t start, size_t end);
+static layout_unit inline_run_hyphenated(struct layout_tree *tree, const struct inline_piece *pieces, size_t index, size_t count, layout_unit limit);
 static int inline_run_splits(struct layout_tree *tree, const struct inline_piece *pieces, size_t index, size_t count, layout_unit limit);
 static int inline_run_fills(const struct layout_tree *tree, const struct inline_piece *pieces, size_t index, size_t count, layout_unit limit);
 static int inline_breaks_all(const struct layout_tree *tree, const struct inline_piece *piece);
@@ -436,15 +440,15 @@ static void inline_ruby_spread(struct inline_cutter *cutter, struct layout_box *
 static void inline_ruby_overhang(struct inline_piece *pieces, size_t count);
 static layout_unit inline_ruby_reach(const struct inline_piece *beside, const struct layout_box *ruby, const struct layout_box *text, layout_unit room);
 static void inline_ruby_widths(struct inline_piece *pieces, size_t start, size_t index, size_t count, int line_content, layout_unit line_width, layout_unit *x);
-static int inline_ruby_stack(struct layout_tree *tree, struct layout_box *box, const struct inline_piece *pieces, size_t start, size_t end, const struct layout_line *line, struct inline_ruby_column **columns, size_t *count, layout_unit *over, layout_unit *under);
+static int inline_ruby_stack(struct layout_tree *tree, struct layout_box *box, const struct inline_piece *pieces, size_t start, size_t end, int first_line, const struct layout_line *line, struct inline_ruby_column **columns, size_t *count, layout_unit *over, layout_unit *under);
 static int inline_ruby_columns(struct layout_tree *tree, struct layout_box *box, const struct inline_piece *pieces, size_t start, size_t end, const struct layout_line *line, struct inline_ruby_column **columns, size_t *count);
 static void inline_ruby_column(const struct inline_piece *pieces, const struct layout_line *line, size_t gap, size_t gap_piece, size_t slot, size_t slot_piece, struct inline_ruby_column *column);
-static int inline_ruby_levels(struct layout_tree *tree, const struct layout_line *line, struct inline_ruby_column *columns, size_t count, layout_unit *over, layout_unit *under);
-static int inline_ruby_bases(struct layout_tree *tree, const struct layout_line *line, struct inline_ruby_column *columns, size_t count, size_t *levels);
+static int inline_ruby_levels(struct layout_tree *tree, const struct layout_box *first_line_block, const struct layout_line *line, struct inline_ruby_column *columns, size_t count, layout_unit *over, layout_unit *under);
+static int inline_ruby_bases(struct layout_tree *tree, const struct layout_box *first_line_block, const struct layout_line *line, struct inline_ruby_column *columns, size_t count, size_t *levels);
 static int inline_ruby_level(struct layout_tree *tree, struct inline_ruby_column *columns, size_t count, size_t level, int side, layout_unit *over, layout_unit *under);
 static void inline_ruby_grow(struct inline_ruby_column *columns, size_t index, int side, layout_unit *over, layout_unit *under);
-static int inline_ruby_push(const struct layout_tree *tree, const struct layout_box *box, const struct layout_line *line, const struct layout_line *above, layout_unit cursor, layout_unit over, layout_unit *push);
-static int inline_ruby_room_under(const struct layout_tree *tree, const struct layout_box *box, const struct layout_line *above, layout_unit cursor, layout_unit *room);
+static int inline_ruby_push(const struct layout_tree *tree, const struct layout_box *box, const struct layout_line *line, const struct layout_line *above, const struct layout_box *above_first_line, layout_unit cursor, layout_unit over, layout_unit *push);
+static int inline_ruby_room_under(const struct layout_tree *tree, const struct layout_box *box, const struct layout_line *above, const struct layout_box *above_first_line, layout_unit cursor, layout_unit *room);
 static void inline_ruby_place(const struct layout_line *line, const struct inline_ruby_column *columns, size_t count);
 static int inline_vertical_simple(const struct layout_box *box, int depth, int mode, int direction);
 static layout_unit inline_vertical_room(const struct layout_box *box);
@@ -897,6 +901,7 @@ inline_collect(
 		inline_add_piece(cutter, NULL, 0, 0, 0, 1);
 		inline_add_lone(cutter, box, 1);
 		cutter->after_space = 1;
+		cutter->previous = 0;
 		cutter->previous_box = NULL;
 		cutter->space_box = NULL;
 		cutter->soft_break = 0;
@@ -909,6 +914,7 @@ inline_collect(
 	if (inline_is_wbr(box)) {
 		inline_flush_word(cutter);
 		cutter->soft_break = 1;
+		cutter->previous = 0;
 		cutter->open_edge = SIZE_MAX;
 		/* A break opportunity given by the element ends the cluster. */
 		memset(&cutter->cluster, 0, sizeof(cutter->cluster));
@@ -1715,7 +1721,7 @@ inline_cut_text(
 
 		/* The next character follows a character that is not collapsed whitespace. */
 		cutter->after_space = 0;
-		cutter->previous = code_point;
+		cutter->previous = text_break_previous(cutter->previous, code_point);
 		offset += used;
 
 		/* A tab ends its piece. */
@@ -2058,6 +2064,10 @@ inline_flush_word(
 		piece->cluster = cutter->word_cluster;
 		piece->hangs = cutter->word_blank && cutter->box->style->white_space == CSS_WHITE_SPACE_PRE_WRAP;
 		piece->tab = cutter->word_tab;
+
+		/* A soft hyphen at the word's end is where the word may be cut, with a hyphen shown. */
+		if (cutter->word[cutter->word_length - 1U] == 0x00adU)
+			piece->hyphen = inline_advance(cutter, '-');
 	}
 	inline_mark_wrap(cutter, cutter->word_wrap);
 	cutter->previous_atomic = 0;
@@ -2362,6 +2372,111 @@ inline_run_end(
 		sum += pieces[k].width;
 	}
 	return k - 1U;
+}
+
+/*
+ * Finds the piece of [start, end) whose hyphen a line that ends at end shows:
+ * the last one that is not a space, a box's edge or a forced break, when it
+ * ends in a soft hyphen (end when no hyphen shows).
+ */
+static size_t
+inline_hyphen_piece(
+	const struct inline_piece *pieces,
+	size_t start,
+	size_t end)
+{
+	size_t k;
+
+	/* Looks back past what has no text of its own. */
+	for (k = end; k > start; k--) {
+		if (pieces[k - 1U].space || pieces[k - 1U].hangs || pieces[k - 1U].forced_break || pieces[k - 1U].edge != 0)
+			continue;
+
+		/* The last word ends the line: its soft hyphen shows, a word without one shows none. */
+		if (pieces[k - 1U].hyphen != 0)
+			return k - 1U;
+		break;
+	}
+
+	/* No hyphen. */
+	return end;
+}
+
+/*
+ * Measures the run inline_run_width measures as a line would hold it: with
+ * the hyphen of its soft hyphen where the line would end after the run, which
+ * is where what follows it does not fit on the line either.
+ */
+static layout_unit
+inline_run_hyphenated(
+	struct layout_tree *tree,
+	const struct inline_piece *pieces,
+	size_t index,
+	size_t count,
+	layout_unit limit)
+{
+	layout_unit width;
+	layout_unit follow;
+	layout_unit hyphen;
+	size_t end;
+	size_t mark;
+	layout_unit room;
+	layout_unit head;
+	size_t next;
+	size_t last;
+	size_t word;
+	size_t units;
+	int fills;
+	int error;
+
+	/* A run too wide without a hyphen is too wide. */
+	width = inline_run_width(pieces, index, count, limit);
+	if (width > limit)
+		return width;
+
+	/* A run that shows no hyphen, or has room for it, is as it is. */
+	end = inline_run_end(pieces, index, count, limit);
+	mark = inline_hyphen_piece(pieces, index, end + 1U);
+	if (mark > end)
+		return width;
+	hyphen = pieces[mark].hyphen;
+	if (width + hyphen <= limit)
+		return width;
+
+	/* The spaces after it stay on its line; a line that ends there anyway, by a break or the content's end, shows no hyphen. */
+	follow = width;
+	for (next = end + 1U; next < count && (pieces[next].space || pieces[next].hangs); next++)
+		follow += pieces[next].width;
+	if (next >= count || pieces[next].forced_break)
+		return width;
+
+	/* The line goes on past the run into a next one that break-all cuts to fill it, where a letter of it fits. */
+	fills = inline_run_fills(tree, pieces, next, count, limit - follow);
+	if (fills) {
+		/* The first text of the next run, after the edges of the boxes it starts in. */
+		room = limit - follow;
+		for (word = next; word + 1U < count && pieces[word].edge != 0; word++)
+			room -= pieces[word].width;
+
+		/* A letter of it that the line takes leaves the soft hyphen inside the line. */
+		if (inline_breaks_all(tree, &pieces[word])) {
+			error = inline_split_point(tree, &pieces[word], room, 0, &units, &head);
+			if (error == 0 && units != 0)
+				return width;
+		}
+	}
+
+	/* The line goes on past the run when the next one fits, with its own hyphen. */
+	follow += inline_run_width(pieces, next, count, limit - follow);
+	last = inline_run_end(pieces, next, count, limit);
+	mark = inline_hyphen_piece(pieces, next, last + 1U);
+	if (mark <= last)
+		follow += pieces[mark].hyphen;
+	if (follow <= limit)
+		return width;
+
+	/* The line would end after the run, with the hyphen. */
+	return width + hyphen;
 }
 
 /*
@@ -2888,6 +3003,7 @@ inline_build_lines(
 				} else {
 					pieces[index].length = units;
 					pieces[index].width = head;
+					pieces[index].hyphen = 0;
 					if (whole.unit != SIZE_MAX)
 						pieces[index].source_length = layout_text_source(whole.box, whole.unit + units, 1) - whole.source;
 					error = inline_finish_line(tree, box, pieces, begin, start, index + 1U, rest | INLINE_LINE_CUT, lone, bidi, &cursor, &lines, lines.count == 0, line_left, line_width, clones, 1);
@@ -3018,7 +3134,7 @@ inline_build_lines(
 			wraps = pieces[index].wrap_before;
 		if (wraps && !pieces[index].space && clones)
 			close = inline_clone_width(pieces, inline_run_end(pieces, index, count, line_width - x), 2);
-		if (wraps && !pieces[index].space && x + inline_run_width(pieces, index, count, line_width - x) + close > line_width &&
+		if (wraps && !pieces[index].space && x + inline_run_hyphenated(tree, pieces, index, count, line_width - x - close) + close > line_width &&
 		    !inline_run_fills(tree, pieces, index, count, line_width - x - close)) {
 			before = cursor;
 			error = inline_finish_line(tree, box, pieces, begin, start, index, rest, lone, bidi, &cursor, &lines, lines.count == 0, line_left, line_width, clones, 1);
@@ -3339,6 +3455,7 @@ inline_finish_pieces(
 	size_t gaps;
 	size_t hang_piece;
 	size_t hang_fragment;
+	size_t hyphenated;
 	layout_unit share;
 	layout_unit grow;
 	layout_unit shift;
@@ -3396,6 +3513,11 @@ inline_finish_pieces(
 	ruby_count = 0;
 	hang_piece = end;
 	hang_fragment = SIZE_MAX;
+
+	/* A line that wraps after a soft hyphen shows a hyphen at the end of that word. */
+	hyphenated = end;
+	if (wrapped)
+		hyphenated = inline_hyphen_piece(pieces, start, end);
 	for (index = start; index < end; index++) {
 		/* A forced break has no fragment. */
 		if (pieces[index].forced_break)
@@ -3429,6 +3551,11 @@ inline_finish_pieces(
 		fragment->unit = pieces[index].unit;
 		fragment->x = x;
 		fragment->width = pieces[index].width;
+		if (index == hyphenated) {
+			/* The hyphen follows the word's text, so what comes after moves along with it. */
+			fragment->width += pieces[index].hyphen;
+			fragment->hyphen = 1;
+		}
 
 		/*
 		 * A replaced box stands on the baseline: all of its margin box is above
@@ -3494,7 +3621,7 @@ inline_finish_pieces(
 		}
 
 		/* The next piece starts where this one ends. */
-		x += pieces[index].width;
+		x += fragment->width;
 	}
 
 	/* The pieces' fragments come before the marker's. */
@@ -3645,10 +3772,21 @@ inline_finish_pieces(
 	ruby_over = 0;
 	ruby_under = 0;
 	if (ruby_count != 0 && !box->vertical_inline) {
-		error = inline_ruby_stack(tree, box, pieces, start, end, &line, &columns, &column_count, &ruby_over, &ruby_under);
+		error = inline_ruby_stack(tree, box, pieces, start, end, first_line, &line, &columns, &column_count, &ruby_over, &ruby_under);
 		if (error != 0) {
 			if (nodes != node_room)
 				free(nodes);
+			return error;
+		}
+	}
+
+	/* Emphasis marks reach past the text too, and are given the room annotations are. */
+	if (!box->vertical_inline) {
+		error = layout_emphasis_line_reach(tree, first_line ? box : NULL, &line, &ruby_over, &ruby_under);
+		if (error != 0) {
+			if (nodes != node_room)
+				free(nodes);
+			free(columns);
 			return error;
 		}
 	}
@@ -3713,7 +3851,8 @@ inline_finish_pieces(
 	if (lines->count != 0)
 		line_above = wb_vector_at(lines, lines->count - 1U);
 	if (!box->vertical_inline && !box->ruby_text) {
-		error = inline_ruby_push(tree, box, &line, line_above, *cursor, ruby_over, &push);
+		/* The line above is measured by the ::first-line style when it is the block's first. */
+		error = inline_ruby_push(tree, box, &line, line_above, lines->count == 1 ? box : NULL, *cursor, ruby_over, &push);
 		if (error != 0) {
 			free(columns);
 			return error;
@@ -3752,6 +3891,7 @@ inline_ruby_stack(
 	const struct inline_piece *pieces,
 	size_t start,
 	size_t end,
+	int first_line,
 	const struct layout_line *line,
 	struct inline_ruby_column **columns,
 	size_t *count,
@@ -3769,7 +3909,7 @@ inline_ruby_stack(
 	}
 
 	/* Their baselines. */
-	error = inline_ruby_levels(tree, line, *columns, *count, over, under);
+	error = inline_ruby_levels(tree, first_line ? box : NULL, line, *columns, *count, over, under);
 	if (error != 0) {
 		free(*columns);
 		*columns = NULL;
@@ -3895,6 +4035,7 @@ inline_ruby_column(
 static int
 inline_ruby_levels(
 	struct layout_tree *tree,
+	const struct layout_box *first_line_block,
 	const struct layout_line *line,
 	struct inline_ruby_column *columns,
 	size_t count,
@@ -3907,7 +4048,7 @@ inline_ruby_levels(
 	int error;
 
 	/* What each base holds, and how deep it is. */
-	error = inline_ruby_bases(tree, line, columns, count, &levels);
+	error = inline_ruby_bases(tree, first_line_block, line, columns, count, &levels);
 	if (error != 0)
 		return error;
 
@@ -3931,6 +4072,7 @@ inline_ruby_levels(
 static int
 inline_ruby_bases(
 	struct layout_tree *tree,
+	const struct layout_box *first_line_block,
 	const struct layout_line *line,
 	struct inline_ruby_column *columns,
 	size_t count,
@@ -3948,7 +4090,7 @@ inline_ruby_bases(
 		column = &columns[index];
 
 		/* The em boxes of what is in its base. */
-		error = layout_ruby_line_em(tree, line, column->gap + 1U, column->slot, &found, &column->base_over, &column->base_under);
+		error = layout_ruby_line_em(tree, first_line_block, line, column->gap + 1U, column->slot, &found, &column->base_over, &column->base_under);
 		if (error != 0)
 			return error;
 
@@ -4094,6 +4236,7 @@ inline_ruby_push(
 	const struct layout_box *box,
 	const struct layout_line *line,
 	const struct layout_line *above,
+	const struct layout_box *above_first_line,
 	layout_unit cursor,
 	layout_unit over,
 	layout_unit *push)
@@ -4119,7 +4262,7 @@ inline_ruby_push(
 	if (box->border[CSS_TOP] == 0 && box->margin[CSS_TOP] > 0 && !owns)
 		room += box->margin[CSS_TOP];
 	if (above != NULL) {
-		error = inline_ruby_room_under(tree, box, above, cursor, &room);
+		error = inline_ruby_room_under(tree, box, above, above_first_line, cursor, &room);
 		if (error != 0)
 			return error;
 	}
@@ -4133,7 +4276,7 @@ inline_ruby_push(
 	/* The room this line leaves over its text, for the annotations under the line above. */
 	if (above == NULL || above->ruby_under <= 0)
 		return 0;
-	error = layout_ruby_line_em(tree, line, 0, line->fragment_count, &found, &reach, &bottom);
+	error = layout_ruby_line_em(tree, NULL, line, 0, line->fragment_count, &found, &reach, &bottom);
 	if (error != 0)
 		return error;
 	top = over;
@@ -4155,6 +4298,7 @@ inline_ruby_room_under(
 	const struct layout_tree *tree,
 	const struct layout_box *box,
 	const struct layout_line *above,
+	const struct layout_box *above_first_line,
 	layout_unit cursor,
 	layout_unit *room)
 {
@@ -4165,7 +4309,7 @@ inline_ruby_room_under(
 	int error;
 
 	/* How far the line above's text reaches under its baseline. */
-	error = layout_ruby_line_em(tree, above, 0, above->fragment_count, &found, &up, &bottom);
+	error = layout_ruby_line_em(tree, above_first_line, above, 0, above->fragment_count, &found, &up, &bottom);
 	if (error != 0)
 		return error;
 

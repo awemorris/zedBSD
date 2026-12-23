@@ -72,8 +72,8 @@ struct parser_state {
 	struct wb_vector import_layer_uses;
 	/* What was read that an @import may follow: nothing but @layer statements, @import rules too, or else it may not (PARSER_IMPORTS_*). */
 	int imports_state;
-	/* The @container conditions of the block being read (NULL outside one). */
-	const struct css_media *container;
+	/* The @container preludes of the block being read (NULL outside one). */
+	const struct css_container *container;
 	/* The style rule whose nested at-rule is being read (NULL outside one). */
 	const struct parser_style *style;
 	/* How deep the list of rules right in the block of an @scope nested in a style rule is (rules_depth; 0 outside one). */
@@ -344,6 +344,7 @@ static int parser_font_weight(const struct css_token *token, int *weight);
 static int parser_font_style(const struct css_token *tokens, size_t count, int *italic);
 static int parser_font_ranges(struct parser_state *state, const struct css_token *tokens, size_t count, struct css_font_face *face);
 static int parser_font_format(const struct css_token *format);
+static int parser_font_percentage(const struct css_token *tokens, size_t count, int normal_allowed, float *share);
 static int parser_keep_font_faces(struct parser_state *state);
 static int parser_add_rule(struct parser_state *state, struct token_range prelude, struct token_range block, const struct css_media *media);
 static int parser_selectors(struct vm_heap *heap, struct wb_arena *arena, struct token_range prelude, struct css_selector **selectors, size_t *count);
@@ -1886,7 +1887,7 @@ parser_at_rule(
 
 	/* An @media block's rules hold under its list and the ones it is nested in. */
 	if (is_media) {
-		error = css_media_parse(&state->sheet->arena, tokens + 1, open - 1U, media, &nested);
+		error = css_media_parse(&state->sheet->arena, tokens + 1, open - 1U, media, CSS_MEDIA_FEATURES_PAGE, &nested);
 		if (error != 0)
 			return error;
 		error = parser_group(state, tokens + open + 1U, body_count, nested);
@@ -2815,7 +2816,7 @@ parser_import(
 	/* The media list after them, when there is one. */
 	media = NULL;
 	if (index < count) {
-		error = css_media_parse(&state->sheet->arena, tokens + index, count - index, NULL, &media);
+		error = css_media_parse(&state->sheet->arena, tokens + index, count - index, NULL, CSS_MEDIA_FEATURES_PAGE, &media);
 		if (error != 0)
 			return error;
 	}
@@ -2880,8 +2881,9 @@ parser_add_rule(
 }
 
 /*
- * Reads an @container block: an optional container name, then the condition (read like a media query list of
- * size features), and the rules under it.
+ * Reads an @container block: its prelude (queries of a container name, a
+ * condition on its size, or both), and the rules under it.  A prelude that
+ * does not read drops the block.
  */
 static int
 parser_container(
@@ -2892,19 +2894,15 @@ parser_container(
 	size_t body_count,
 	const struct css_media *media)
 {
-	struct css_media *condition;
-	const struct css_media *saved;
-	size_t start;
+	struct css_container *condition;
+	const struct css_container *saved;
+	struct css_parse parse;
 	int error;
 
-	/* A leading name (an identifier that is not a condition keyword) is skipped: the nearest container answers. */
-	start = 0;
-	while (start < prelude_count && prelude[start].type == CSS_TOKEN_WHITESPACE)
-		start++;
-	if (start < prelude_count && prelude[start].type == CSS_TOKEN_IDENT && !css_ident_equal(&prelude[start], "not") &&
-	    !css_ident_equal(&prelude[start], "and") && !css_ident_equal(&prelude[start], "or") && !css_ident_equal(&prelude[start], "only"))
-		start++;
-	error = css_media_parse(&state->sheet->arena, prelude + start, prelude_count - start, state->container, &condition);
+	/* The names are the heap's atoms, and the conditions are kept in the sheet's arena. */
+	parse.heap = state->heap;
+	parse.arena = &state->sheet->arena;
+	error = css_container_parse(&parse, prelude, prelude_count, state->container, &condition);
 	if (error == ENOMEM)
 		return error;
 	if (error != 0)
@@ -5254,7 +5252,8 @@ parser_trim(
 
 /*
  * Reads an @font-face rule's descriptors: font-family,
- * font-weight (a weight or a range), font-style, unicode-range, font-display and src.  A face without a
+ * font-weight (a weight or a range), font-style, unicode-range, font-display,
+ * src, the three metric overrides and size-adjust.  A face without a
  * family or a source is not kept.
  */
 static int
@@ -5274,6 +5273,12 @@ parser_font_face(
 	memset(&face, 0, sizeof(face));
 	face.weight_min = 400;
 	face.weight_max = 400;
+
+	/* Its measures are its file's, and its glyphs are not scaled, until a descriptor says otherwise. */
+	face.ascent_override = -1.0f;
+	face.descent_override = -1.0f;
+	face.line_gap_override = -1.0f;
+	face.size_adjust = 1.0f;
 
 	/* Each descriptor runs to a semicolon. */
 	start = 0;
@@ -5327,6 +5332,10 @@ parser_font_descriptor(
 	int is_style;
 	int is_src;
 	int is_range;
+	int is_ascent;
+	int is_descent;
+	int is_line_gap;
+	int is_size;
 	int italic;
 	int error;
 
@@ -5404,7 +5413,71 @@ parser_font_descriptor(
 		return 0;
 	}
 
+	/* The metric overrides: a percentage or normal (a value that does not read is passed by). */
+	is_ascent = css_ident_equal(name, "ascent-override");
+	if (is_ascent) {
+		(void)parser_font_percentage(tokens, count, 1, &face->ascent_override);
+		return 0;
+	}
+	is_descent = css_ident_equal(name, "descent-override");
+	if (is_descent) {
+		(void)parser_font_percentage(tokens, count, 1, &face->descent_override);
+		return 0;
+	}
+	is_line_gap = css_ident_equal(name, "line-gap-override");
+	if (is_line_gap) {
+		(void)parser_font_percentage(tokens, count, 1, &face->line_gap_override);
+		return 0;
+	}
+
+	/* size-adjust: a percentage. */
+	is_size = css_ident_equal(name, "size-adjust");
+	if (is_size) {
+		(void)parser_font_percentage(tokens, count, 0, &face->size_adjust);
+		return 0;
+	}
+
 	/* A descriptor this pass does not use. */
+	return 0;
+}
+
+/*
+ * Reads a descriptor's percentage that is not below zero as a share (1.0 for
+ * 100%, held to 100.0, past any a page needs), or normal, when it is allowed,
+ * as a share below zero.  EINVAL, with *share as it was, for another value.
+ */
+static int
+parser_font_percentage(
+	const struct css_token *tokens,
+	size_t count,
+	int normal_allowed,
+	float *share)
+{
+	double number;
+	int normal;
+
+	/* One token is the value. */
+	if (count != 1U)
+		return EINVAL;
+
+	/* normal: the face's own. */
+	if (tokens[0].type == CSS_TOKEN_IDENT) {
+		normal = css_ident_equal(&tokens[0], "normal");
+		if (!normal || !normal_allowed)
+			return EINVAL;
+		*share = -1.0f;
+		return 0;
+	}
+
+	/* A percentage from zero up. */
+	if (tokens[0].type != CSS_TOKEN_PERCENTAGE || !(tokens[0].number >= 0.0))
+		return EINVAL;
+	number = tokens[0].number / 100.0;
+	if (number > 100.0)
+		number = 100.0;
+	*share = (float)number;
+
+	/* Succeeded: the share is read. */
 	return 0;
 }
 

@@ -151,7 +151,7 @@ void lk_options_free(struct lk_options *options);
  * Reads one linker option at words[*index], with its argument word, and
  * advances *index past what it read.
  *
- * --start-group and --end-group append marker inputs.  A second -rpath is
+ * --start-group (-() and --end-group (-)) append marker inputs.  A second -rpath is
  * joined to the first with ':' in a new string that lk_options_free frees.
  * --version-script FILE is kept in version_script (a second one is
  * an error); --icf=none, --icf=safe and --icf=all are accepted and change
@@ -161,6 +161,8 @@ void lk_options_free(struct lk_options *options);
  * --no-as-needed, --push-state and --pop-state append markers too, and so do
  * -Bstatic (-dn, -non_shared) and -Bdynamic (-dy, -call_shared), after which a
  * caller that looks for libraries asks lk_inputs_archives_only.
+ * --no-export-dynamic clears export_dynamic; switches that would not change
+ * the output are accepted, and so is --hash-style with sysv, gnu or both.
  * --no-undefined and -z defs set no_undefined, -z undefs clears it; -O with a
  * number is accepted and changes nothing.  --export-dynamic-symbol-list
  * FILE adds a file of names to export.  -Map FILE is kept in map_file.
@@ -411,6 +413,7 @@ struct lk_ctx {
 	struct zc_vec export_patterns;		/* const char *, ctx arena: the names (globs) of the export lists */
 	const struct lk_version_script *versions;	/* the version script when it has named nodes and the output is shared, else NULL */
 	uint32_t tls_ld_index;			/* LK_NONE */
+	int archives_searched;			/* 1: no object and no archive was added since the archives were last searched */
 	int has_shared;				/* a shared object is among the inputs, needed or not */
 	int got_referenced;			/* _GLOBAL_OFFSET_TABLE_ or a GOT-relative relocation seen */
 	struct lk_output_section *s_interp, *s_dynsym, *s_dynstr, *s_hash, *s_rela_dyn, *s_rela_plt;
@@ -655,7 +658,8 @@ void lk_ctx_free(struct lk_ctx *ctx);
 /*
  * Reads the inputs in command order: in-memory objects (borrowed), object
  * files, archives (indexed, members loaded later) and shared objects, and
- * adds each object and shared object's symbols to the table.
+ * adds each object and shared object's symbols to the table.  The archives
+ * read before a shared object are searched before its symbols are added.
  */
 int lk_load_inputs(struct lk_ctx *ctx, const struct lk_input *inputs, size_t count);
 
@@ -688,10 +692,18 @@ int lk_symbols_add_file(struct lk_ctx *ctx, struct lk_file *file);
 /*
  * Loads archive members that define a strongly referenced undefined
  * symbol, again and again until none is loaded (every archive is one
- * group).  A name whose strong definition went with a dropped COMDAT group,
- * and that still has no definition then, counts as strongly referenced.
+ * group), after every input has been read.  A name whose strong definition
+ * went with a dropped COMDAT group, and that still has no definition then,
+ * counts as strongly referenced.
  */
 int lk_resolve_archives(struct lk_ctx *ctx);
+
+/*
+ * Loads, from the archives read so far, the members that define a strongly
+ * referenced undefined symbol, until none is wanted.  Returns 0, or -1 after
+ * an error.
+ */
+int lk_search_archives(struct lk_ctx *ctx);
 
 /*
  * Allocates COMMON symbols, defines the linker's symbols that are referenced,

@@ -23,6 +23,7 @@
 
 #include "userland/desktop/xserver/win32/internal.h"
 #include "userland/desktop/xserver/win32/text.h"
+#include "userland/desktop/typed-log.h"
 
 #include <errno.h>
 #include <stdlib.h>
@@ -165,6 +166,8 @@ win32_clipboard_read(
 	size_t count;
 	size_t needed;
 	uint8_t *bytes;
+	char room[TYPED_LOG_ROOM];
+	const char *said;
 	int allowed;
 	int error;
 
@@ -218,7 +221,8 @@ win32_clipboard_read(
 	CloseClipboard();
 
 	/* Succeeded: the text is the core's. */
-	win32_log(backend, "X11 WIN32 clipboard read bytes=%lu", (unsigned long)needed);
+	said = typed_log_bytes(room, needed);
+	win32_log(backend, "X11 WIN32 clipboard read%s", said);
 	*text = bytes;
 	*size = needed;
 	return 0;
@@ -244,6 +248,8 @@ win32_clipboard_offer(
 	uint16_t *units;
 	size_t needed;
 	HANDLE set;
+	char room[TYPED_LOG_ROOM];
+	const char *said;
 	int allowed;
 	int error;
 
@@ -293,7 +299,8 @@ win32_clipboard_offer(
 
 	/* Succeeded: the change is the backend's own, not told back to the core. */
 	backend->clipboard_sequence = GetClipboardSequenceNumber();
-	win32_log(backend, "X11 WIN32 clipboard set bytes=%lu", (unsigned long)size);
+	said = typed_log_bytes(room, size);
+	win32_log(backend, "X11 WIN32 clipboard set%s", said);
 	return 0;
 }
 

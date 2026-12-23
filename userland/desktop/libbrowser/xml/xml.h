@@ -36,6 +36,8 @@ struct xml_attribute {
 	struct xml_units local;
 	struct xml_units uri;
 	struct xml_units value;
+	/* The next namespace declaration of the same element (only a declaration is in that list). */
+	struct xml_attribute *next_declaration;
 };
 
 /* Each stable arena record is one actual tree node; parent and child edges never cross model lifetimes. */
@@ -52,6 +54,9 @@ struct xml_node {
 	struct xml_units value;
 	struct xml_attribute *attributes;
 	struct xml_attribute *last_attribute;
+	/* The element's namespace declarations, and how many are in scope at it. */
+	struct xml_attribute *declarations;
+	unsigned declared;
 };
 
 /* One parse owns normalized input, every immutable record and all decoded entity values. */
@@ -80,5 +85,8 @@ struct xml_error {
 int xml_document_parse(struct xml_document **document, const unsigned char *bytes, size_t length, struct xml_error *error);
 int xml_document_parse_flags(struct xml_document **document, const unsigned char *bytes, size_t length, unsigned flags, struct xml_error *error);
 void xml_document_destroy(struct xml_document *document);
+
+/* Tells whether the units spell an XML Name (a name start character and then name characters, colons anywhere). */
+int xml_name_is_valid(const uint16_t *units, size_t length);
 
 #endif

@@ -37,6 +37,20 @@ When several threads call
 .B system
 at once, the two signals stay ignored until the last call returns, which
 puts back the actions they had before the first one.
+A process that another thread creates with
+.BR fork (2)
+meanwhile starts with the actions the two signals had before the command, as
+no command runs in it.
+A program that another thread starts meanwhile with
+.BR posix_spawn (3),
+or with
+.BR vfork (2)
+where that is not a
+.BR fork (2),
+can start with the two signals ignored, as an ignored signal stays ignored in a
+new program; with \fBposix_spawn\fP, put them in the default signal set of
+.B POSIX_SPAWN_SETSIGDEF
+to start it with their default actions.
 .PP
 A cancellation of the calling thread takes effect when the shell ends,
 or when a signal caught without
@@ -74,6 +88,8 @@ are left in
 C89, POSIX.1-2008.
 .SH SEE ALSO
 .BR popen (3),
+.BR posix_spawn (3),
+.BR posix_spawnattr_init (3),
 .BR fork (2),
 .BR waitpid (2),
 .BR execve (2)

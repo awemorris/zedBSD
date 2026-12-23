@@ -77,6 +77,7 @@ enum values_shorthand {
 	SHORT_BACKGROUND_SIZE,
 	SHORT_FONT,
 	SHORT_TEXT_DECORATION,
+	SHORT_TEXT_EMPHASIS,
 	SHORT_LIST_STYLE,
 	SHORT_MARGIN_INLINE,
 	SHORT_MARGIN_BLOCK,
@@ -273,6 +274,14 @@ static const struct values_name values_names[] = {
 	{ "text-decoration-skip-ink", CSS_PROP_TEXT_DECORATION_SKIP_INK },
 	{ "text-decoration-color", CSS_PROP_TEXT_DECORATION_COLOR },
 	{ "text-decoration-thickness", CSS_PROP_TEXT_DECORATION_THICKNESS },
+	{ "text-emphasis", SHORT_TEXT_EMPHASIS },
+	{ "text-emphasis-style", CSS_PROP_TEXT_EMPHASIS_STYLE },
+	{ "text-emphasis-color", CSS_PROP_TEXT_EMPHASIS_COLOR },
+	{ "text-emphasis-position", CSS_PROP_TEXT_EMPHASIS_POSITION },
+	{ "-webkit-text-emphasis", SHORT_TEXT_EMPHASIS },
+	{ "-webkit-text-emphasis-style", CSS_PROP_TEXT_EMPHASIS_STYLE },
+	{ "-webkit-text-emphasis-color", CSS_PROP_TEXT_EMPHASIS_COLOR },
+	{ "-webkit-text-emphasis-position", CSS_PROP_TEXT_EMPHASIS_POSITION },
 	{ "text-underline-offset", CSS_PROP_TEXT_UNDERLINE_OFFSET },
 	{ "color-scheme", CSS_PROP_COLOR_SCHEME },
 	{ "list-style-type", CSS_PROP_LIST_STYLE_TYPE },
@@ -304,6 +313,7 @@ static const struct values_name values_names[] = {
 	{ "object-position", SHORT_OBJECT_POSITION },
 	{ "transform-origin", SHORT_TRANSFORM_ORIGIN },
 	{ "-webkit-transform-origin", SHORT_TRANSFORM_ORIGIN },
+	{ "transform-box", CSS_PROP_TRANSFORM_BOX },
 	{ "overflow-x", CSS_PROP_OVERFLOW_X },
 	{ "overflow-y", CSS_PROP_OVERFLOW_Y },
 	{ "overflow-inline", CSS_PROP_OVERFLOW_INLINE },
@@ -384,6 +394,7 @@ static const struct values_name values_names[] = {
 	{ "grid-row-start", CSS_PROP_GRID_ROW_START },
 	{ "grid-row-end", CSS_PROP_GRID_ROW_END },
 	{ "container-type", CSS_PROP_CONTAINER_TYPE },
+	{ "container-name", CSS_PROP_CONTAINER_NAME },
 	{ "border-collapse", CSS_PROP_BORDER_COLLAPSE },
 	{ "caption-side", CSS_PROP_CAPTION_SIDE },
 	{ "table-layout", CSS_PROP_TABLE_LAYOUT },
@@ -417,6 +428,9 @@ static const struct values_name values_names[] = {
 	{ "will-change", CSS_PROP_WILL_CHANGE },
 	{ "contain", CSS_PROP_CONTAIN },
 	{ "touch-action", CSS_PROP_TOUCH_ACTION },
+	{ "scroll-snap-type", CSS_PROP_SCROLL_SNAP_TYPE },
+	{ "scroll-snap-align", CSS_PROP_SCROLL_SNAP_ALIGN },
+	{ "scroll-snap-stop", CSS_PROP_SCROLL_SNAP_STOP },
 	{ "fill", CSS_PROP_FILL },
 	{ "stroke", CSS_PROP_STROKE },
 	{ "fill-opacity", CSS_PROP_FILL_OPACITY },
@@ -662,6 +676,10 @@ static const struct values_alias values_aliases[] = {
 	{ "grid-row-gap", "row-gap" },
 	{ "grid-column-gap", "column-gap" },
 	{ "-webkit-box-shadow", "box-shadow" },
+	{ "-webkit-text-emphasis", "text-emphasis" },
+	{ "-webkit-text-emphasis-style", "text-emphasis-style" },
+	{ "-webkit-text-emphasis-color", "text-emphasis-color" },
+	{ "-webkit-text-emphasis-position", "text-emphasis-position" },
 	{ "-moz-box-shadow", "box-shadow" },
 	{ "-webkit-appearance", "appearance" },
 	{ "word-wrap", "overflow-wrap" },
@@ -756,6 +774,38 @@ static const struct {
 	{ "grid", CSS_DISPLAY_GRID, CSS_DISPLAY_INLINE_GRID },
 	{ "ruby", CSS_DISPLAY_BLOCK | CSS_DISPLAY_RUBY, CSS_DISPLAY_INLINE | CSS_DISPLAY_RUBY },
 	{ NULL, 0, 0 }
+};
+
+/* The keywords of scroll-snap-type: the axis, and then whether a place must be a snap position. */
+static const struct values_keyword values_snap_axis[] = {
+	{ "x", CSS_SNAP_X },
+	{ "y", CSS_SNAP_Y },
+	{ "block", CSS_SNAP_BLOCK },
+	{ "inline", CSS_SNAP_INLINE },
+	{ "both", CSS_SNAP_BOTH },
+	{ NULL, 0 }
+};
+
+static const struct values_keyword values_snap_strictness[] = {
+	{ "proximity", 0 },
+	{ "mandatory", CSS_SNAP_MANDATORY },
+	{ NULL, 0 }
+};
+
+/* The keywords of scroll-snap-align. */
+static const struct values_keyword values_snap_align[] = {
+	{ "none", CSS_SNAP_ALIGN_NONE },
+	{ "start", CSS_SNAP_ALIGN_START },
+	{ "end", CSS_SNAP_ALIGN_END },
+	{ "center", CSS_SNAP_ALIGN_CENTER },
+	{ NULL, 0 }
+};
+
+/* The keywords of scroll-snap-stop. */
+static const struct values_keyword values_snap_stop[] = {
+	{ "normal", CSS_SNAP_STOP_NORMAL },
+	{ "always", CSS_SNAP_STOP_ALWAYS },
+	{ NULL, 0 }
 };
 
 /* The keywords of border-collapse. */
@@ -978,6 +1028,16 @@ static const struct values_keyword values_visibility[] = {
 	{ "visible", 0 },
 	{ "hidden", 1 },
 	{ "collapse", 1 },
+	{ NULL, 0 }
+};
+
+/* The keywords of transform-box, by enum css_transform_box. */
+static const struct values_keyword values_transform_box[] = {
+	{ "view-box", CSS_TRANSFORM_BOX_VIEW },
+	{ "content-box", CSS_TRANSFORM_BOX_CONTENT },
+	{ "border-box", CSS_TRANSFORM_BOX_BORDER },
+	{ "fill-box", CSS_TRANSFORM_BOX_FILL },
+	{ "stroke-box", CSS_TRANSFORM_BOX_STROKE },
 	{ NULL, 0 }
 };
 
@@ -1278,6 +1338,16 @@ static const struct values_keyword values_decoration_styles[] = {
 	{ NULL, 0 }
 };
 
+/* The shapes of text-emphasis-style. */
+static const struct values_keyword values_emphasis_shapes[] = {
+	{ "dot", CSS_EMPHASIS_DOT },
+	{ "circle", CSS_EMPHASIS_CIRCLE },
+	{ "double-circle", CSS_EMPHASIS_DOUBLE_CIRCLE },
+	{ "triangle", CSS_EMPHASIS_TRIANGLE },
+	{ "sesame", CSS_EMPHASIS_SESAME },
+	{ NULL, 0 }
+};
+
 /* The keywords of text-decoration-skip-ink. */
 static const struct values_keyword values_decoration_skip_inks[] = {
 	{ "auto", CSS_DECORATION_SKIP_AUTO },
@@ -1397,6 +1467,9 @@ static const struct values_keyword values_units[] = {
 	{ "rem", CSS_DUNIT_REM },
 	{ "ex", CSS_DUNIT_EX },
 	{ "ch", CSS_DUNIT_EX },
+	/* The advance of an ideograph is taken as an em, as when a font does not have one. */
+	{ "ic", CSS_DUNIT_EM },
+	{ "ric", CSS_DUNIT_REM },
 	{ "lh", CSS_DUNIT_LH },
 	{ "rlh", CSS_DUNIT_RLH },
 	{ "pt", CSS_DUNIT_PT },
@@ -1425,8 +1498,8 @@ static const struct values_keyword values_units[] = {
 	{ "dvh", CSS_DUNIT_VH },
 	{ "cqw", CSS_DUNIT_CQW },
 	{ "cqi", CSS_DUNIT_CQW },
-	{ "cqmin", CSS_DUNIT_CQW },
-	{ "cqmax", CSS_DUNIT_CQW },
+	{ "cqmin", CSS_DUNIT_CQMIN },
+	{ "cqmax", CSS_DUNIT_CQMAX },
 	{ "cqh", CSS_DUNIT_CQH },
 	{ "cqb", CSS_DUNIT_CQH },
 	{ NULL, 0 }
@@ -1629,6 +1702,7 @@ static const struct values_color values_colors[] = {
 static uint32_t values_name_step(uint32_t hash, uint32_t c);
 static void values_name_index(void *argument);
 static int values_keyword(const struct values_keyword *table, const struct css_token *token, int *value);
+static int values_scroll_snap(int property, const struct css_token *tokens, size_t count, struct css_value *value);
 static int values_display_words(const struct css_token *tokens, size_t count, struct css_value *value);
 static int values_unit(const struct css_token *token, int *unit);
 static int values_length(const struct css_token *token, int allow_keywords, struct css_value *value);
@@ -1711,6 +1785,7 @@ static int values_mask_pair(struct css_parse *parse, const struct css_token *tok
 static int values_mask(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
 static int values_image_named(const struct css_token *token);
 static int values_container_named(const struct css_token *tokens, size_t count);
+static int values_container_name(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_value *value);
 static int values_takes_length(int property);
 static int values_clip_margin(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_value *value);
 static int values_nonnegative(int property);
@@ -1822,6 +1897,9 @@ static int values_grid(struct css_parse *parse, const struct css_token *tokens, 
 static int values_grid_side(struct css_parse *parse, int property, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
 static int values_decoration_line(const struct css_token *tokens, size_t count, struct css_value *value);
 static int values_text_decoration(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
+static int values_emphasis_style(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_value *value);
+static int values_emphasis_position(const struct css_token *tokens, size_t count, struct css_value *value);
+static int values_text_emphasis(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
 
 
 /*
@@ -2184,6 +2262,8 @@ css_parse_property(
 		return values_mask_pair(parse, tokens, count, property == SHORT_MASK_SIZE, out, out_count);
 	case SHORT_TEXT_DECORATION:
 		return values_text_decoration(parse, tokens, count, out, out_count);
+	case SHORT_TEXT_EMPHASIS:
+		return values_text_emphasis(parse, tokens, count, out, out_count);
 	case SHORT_LIST_STYLE:
 		position = 0;
 		for (first = 0; first < (int)count; first++) {
@@ -2301,10 +2381,12 @@ css_parse_property(
 		/* One length for both directions, or across then down. */
 		return values_pair(parse, CSS_PROP_BORDER_SPACING_X, CSS_PROP_BORDER_SPACING_Y, tokens, count, out, out_count);
 	case SHORT_CONTAINER:
-		/* container: the names (none, or one or more, which are not kept), then a slash and the type. */
+		/* container: the names (none, or one or more), then a slash and the type. */
 		first = (int)values_split_at(tokens, count, CSS_TOKEN_DELIM, '/');
-		if (!values_container_named(tokens, (size_t)first))
-			return EINVAL;
+		error = values_container_name(parse, tokens, (size_t)first, &value);
+		if (error != 0)
+			return error;
+		values_add(out, out_count, CSS_PROP_CONTAINER_NAME, &value);
 		if ((size_t)first < count) {
 			first = (int)values_skip_space(tokens, count, (size_t)first + 1U);
 			return css_parse_value_as(parse, CSS_PROP_CONTAINER_TYPE, tokens + first, count - (size_t)first, out, out_count);
@@ -6720,6 +6802,84 @@ values_physical_grammar(
 	return property;
 }
 
+/*
+ * Reads a value of CSS Scroll Snap: scroll-snap-type as none or an axis then optionally mandatory or proximity (the
+ * axis bits with the mandatory bit), scroll-snap-align as one or two of its keywords (the block one in the low four
+ * bits, the inline one above; one stands for both) and scroll-snap-stop as normal or always.
+ */
+static int
+values_scroll_snap(
+	int property,
+	const struct css_token *tokens,
+	size_t count,
+	struct css_value *value)
+{
+	const struct css_token *words[2];
+	size_t at;
+	size_t found;
+	int first;
+	int second;
+	int known;
+
+	/* The words of the value, at most two. */
+	found = 0;
+	for (at = 0; at < count; at++) {
+		if (tokens[at].type == CSS_TOKEN_WHITESPACE)
+			continue;
+		if (found == 2U)
+			return EINVAL;
+		words[found] = &tokens[at];
+		found++;
+	}
+	if (found == 0U)
+		return EINVAL;
+	value->kind = CSS_VALUE_KEYWORD;
+	value->keyword = 0;
+
+	/* scroll-snap-stop takes one keyword. */
+	if (property == CSS_PROP_SCROLL_SNAP_STOP) {
+		if (found != 1U)
+			return EINVAL;
+		known = values_keyword(values_snap_stop, words[0], &first);
+		if (!known)
+			return EINVAL;
+		value->keyword = first;
+		return 0;
+	}
+
+	/* scroll-snap-align takes the block keyword, then the inline one (the same when it is left out). */
+	if (property == CSS_PROP_SCROLL_SNAP_ALIGN) {
+		known = values_keyword(values_snap_align, words[0], &first);
+		if (!known)
+			return EINVAL;
+		second = first;
+		if (found == 2U) {
+			known = values_keyword(values_snap_align, words[1], &second);
+			if (!known)
+				return EINVAL;
+		}
+		value->keyword = first | (second << 4);
+		return 0;
+	}
+
+	/* scroll-snap-type: none alone, else an axis and, after it, the strictness. */
+	if (found == 1U && css_ident_equal(words[0], "none"))
+		return 0;
+	known = values_keyword(values_snap_axis, words[0], &first);
+	if (!known)
+		return EINVAL;
+	second = 0;
+	if (found == 2U) {
+		known = values_keyword(values_snap_strictness, words[1], &second);
+		if (!known)
+			return EINVAL;
+	}
+	value->keyword = first | second;
+
+	/* Succeeded: the axis and the strictness are kept. */
+	return 0;
+}
+
 /* Looks a keyword up in a table; returns 1 and its value when it is there. */
 static int
 values_keyword(
@@ -7190,6 +7350,14 @@ values_single(
 		return 0;
 	}
 
+	/* container-name: none, or one or more names. */
+	if (property == CSS_PROP_CONTAINER_NAME) {
+		error = values_container_name(parse, tokens, count, value);
+		if (error != 0)
+			return error;
+		return 0;
+	}
+
 	/* position-anchor: auto or a name. */
 	if (property == CSS_PROP_POSITION_ANCHOR) {
 		if (count != 1)
@@ -7213,6 +7381,12 @@ values_single(
 		value->keyword = 1;
 		return 0;
 	}
+
+	/* text-emphasis-style is a mark's words or a string, text-emphasis-position its sides. */
+	if (property == CSS_PROP_TEXT_EMPHASIS_STYLE)
+		return values_emphasis_style(parse, tokens, count, value);
+	if (property == CSS_PROP_TEXT_EMPHASIS_POSITION)
+		return values_emphasis_position(tokens, count, value);
 
 	/* Decoration lines form an unordered list of distinct keywords. */
 	if (property == CSS_PROP_TEXT_DECORATION_LINE) {
@@ -7338,6 +7512,7 @@ values_single(
 	if (property == CSS_PROP_COLOR ||
 	    property == CSS_PROP_BACKGROUND_COLOR ||
 	    property == CSS_PROP_TEXT_DECORATION_COLOR ||
+	    property == CSS_PROP_TEXT_EMPHASIS_COLOR ||
 	    property == CSS_PROP_TEXT_FILL_COLOR ||
 	    property == CSS_PROP_TEXT_STROKE_COLOR ||
 	    property == CSS_PROP_ACCENT_COLOR ||
@@ -7592,6 +7767,16 @@ values_single(
 		/* A keyword that stands alone takes no company. */
 		if (words_seen == 0U || (alone != 0U && words_seen != 1U))
 			return EINVAL;
+		return 0;
+	}
+
+	/* scroll-snap-type, scroll-snap-align and scroll-snap-stop: one or two keywords of their own tables. */
+	if (property == CSS_PROP_SCROLL_SNAP_TYPE || property == CSS_PROP_SCROLL_SNAP_ALIGN || property == CSS_PROP_SCROLL_SNAP_STOP) {
+		error = values_scroll_snap(property, tokens, count, value);
+		if (error != 0)
+			return error;
+
+		/* Succeeded: the keywords are kept. */
 		return 0;
 	}
 
@@ -8255,6 +8440,9 @@ values_single(
 		break;
 	case CSS_PROP_IMAGE_RENDERING:
 		table = values_image_rendering;
+		break;
+	case CSS_PROP_TRANSFORM_BOX:
+		table = values_transform_box;
 		break;
 	case CSS_PROP_STROKE_LINECAP:
 		table = values_stroke_linecap;
@@ -9770,6 +9958,7 @@ values_wide_keyword(
 		values_add(out, made, CSS_PROP_TEXT_STROKE_COLOR, value);
 		return;
 	case SHORT_CONTAINER:
+		values_add(out, made, CSS_PROP_CONTAINER_NAME, value);
 		values_add(out, made, CSS_PROP_CONTAINER_TYPE, value);
 		return;
 	case SHORT_BORDER_SPACING:
@@ -9975,6 +10164,10 @@ values_wide_keyword(
 		values_add(out, made, CSS_PROP_TEXT_DECORATION_THICKNESS, value);
 		values_add(out, made, CSS_PROP_TEXT_DECORATION_STYLE, value);
 		values_add(out, made, CSS_PROP_TEXT_DECORATION_COLOR, value);
+		return;
+	case SHORT_TEXT_EMPHASIS:
+		values_add(out, made, CSS_PROP_TEXT_EMPHASIS_STYLE, value);
+		values_add(out, made, CSS_PROP_TEXT_EMPHASIS_COLOR, value);
 		return;
 	case SHORT_BORDER_RADIUS:
 		/* The eight radii. */
@@ -13278,6 +13471,12 @@ css_calc_unit(
 	case CSS_DUNIT_CQH:
 		sum->cqh += number;
 		break;
+	case CSS_DUNIT_CQMIN:
+		sum->cqmin += number;
+		break;
+	case CSS_DUNIT_CQMAX:
+		sum->cqmax += number;
+		break;
 	default:
 		return EINVAL;
 	}
@@ -13316,6 +13515,8 @@ values_calc_scale(
 	sum->vmax = values_calc_times(sum->vmax, factor, &held);
 	sum->cqw = values_calc_times(sum->cqw, factor, &held);
 	sum->cqh = values_calc_times(sum->cqh, factor, &held);
+	sum->cqmin = values_calc_times(sum->cqmin, factor, &held);
+	sum->cqmax = values_calc_times(sum->cqmax, factor, &held);
 	if (!held)
 		sum->px = 0 * factor;
 
@@ -13445,6 +13646,8 @@ values_calc_add(
 	sum->vmax += sign * other->vmax;
 	sum->cqw += sign * other->cqw;
 	sum->cqh += sign * other->cqh;
+	sum->cqmin += sign * other->cqmin;
+	sum->cqmax += sign * other->cqmax;
 
 	/* Zero coefficients do not erase a percentage's contribution to the linear type. */
 	if (other->has_percent)
@@ -14801,6 +15004,69 @@ values_container_named(
 		names++;
 	}
 	return names != 0 && (!none || names == 1U);
+}
+
+/* Tells whether a token names a query container in an @container prelude: a word of container-name's other than none. */
+int
+css_container_name_word(
+	const struct css_token *token)
+{
+	int named;
+	int none;
+
+	/* The words container-name takes, without none. */
+	named = values_container_named(token, 1U);
+	none = css_ident_equal(token, "none");
+	return named && !none;
+}
+
+/* Parses the names of container-name: none, or one or more names, kept as one atom of them joined by spaces. */
+static int
+values_container_name(
+	struct css_parse *parse,
+	const struct css_token *tokens,
+	size_t count,
+	struct css_value *value)
+{
+	struct wb_units joined;
+	uint16_t space;
+	size_t index;
+	int named;
+	int none;
+	int error;
+
+	/* The words must be names, or none alone. */
+	named = values_container_named(tokens, count);
+	if (!named)
+		return EINVAL;
+
+	/* The names, one space between them; none leaves the list empty. */
+	memset(value, 0, sizeof(*value));
+	value->kind = CSS_VALUE_KEYWORD;
+	wb_units_init(&joined);
+	space = ' ';
+	error = 0;
+	for (index = 0; index < count && error == 0; index++) {
+		if (tokens[index].type == CSS_TOKEN_WHITESPACE)
+			continue;
+		none = css_ident_equal(&tokens[index], "none");
+		if (none)
+			continue;
+		if (joined.length != 0)
+			error = wb_units_append(&joined, &space, 1U);
+		if (error == 0)
+			error = wb_units_append(&joined, tokens[index].text, tokens[index].length);
+	}
+
+	/* A list of names is kept as its atom. */
+	if (error == 0 && joined.length != 0) {
+		value->keyword = 2;
+		value->ident = css_atom_from_units(parse->heap, joined.data, joined.length);
+		if (value->ident == NULL)
+			error = ENOMEM;
+	}
+	wb_units_release(&joined);
+	return error;
 }
 
 /*
@@ -19454,6 +19720,196 @@ values_text_decoration(
 	return 0;
 }
 
+/* Parses text-emphasis-style: none, a string, or filled or open and a shape, each at most once and in either order. */
+static int
+values_emphasis_style(
+	struct css_parse *parse,
+	const struct css_token *tokens,
+	size_t count,
+	struct css_value *value)
+{
+	size_t starts[3];
+	size_t lengths[3];
+	size_t components;
+	size_t index;
+	const struct css_token *part;
+	int fill_seen;
+	int open;
+	int shape;
+	int keyword;
+	int is_open;
+	int is_filled;
+
+	/* One or two words, or a string. */
+	components = values_components(tokens, count, starts, lengths, 3);
+	if (components == 0 || components > 2U)
+		return EINVAL;
+	value->kind = CSS_VALUE_KEYWORD;
+	part = &tokens[starts[0]];
+	if (components == 1U && part->type == CSS_TOKEN_STRING) {
+		value->keyword = CSS_EMPHASIS_STRING;
+		value->ident = css_atom_from_units(parse->heap, part->text, part->length);
+		if (value->ident == NULL)
+			return ENOMEM;
+		return 0;
+	}
+	if (components == 1U && part->type == CSS_TOKEN_IDENT && css_ident_equal(part, "none")) {
+		value->keyword = CSS_EMPHASIS_NONE;
+		return 0;
+	}
+
+	/* The fill and the shape. */
+	fill_seen = 0;
+	open = 0;
+	shape = CSS_EMPHASIS_AUTO;
+	for (index = 0; index < components; index++) {
+		part = &tokens[starts[index]];
+		if (lengths[index] != 1U || part->type != CSS_TOKEN_IDENT)
+			return EINVAL;
+		is_open = css_ident_equal(part, "open");
+		is_filled = css_ident_equal(part, "filled");
+		if (is_open || is_filled) {
+			if (fill_seen)
+				return EINVAL;
+			fill_seen = 1;
+			open = is_open;
+			continue;
+		}
+		if (shape != CSS_EMPHASIS_AUTO || !values_keyword(values_emphasis_shapes, part, &keyword))
+			return EINVAL;
+		shape = keyword;
+	}
+
+	/* Succeeded: the mark, open or not. */
+	value->keyword = shape;
+	if (open)
+		value->keyword |= CSS_EMPHASIS_VALUE_OPEN;
+	return 0;
+}
+
+/* Parses text-emphasis-position: over or under, and right or left at most once, in either order (the keyword's bit 0 under, bit 1 left). */
+static int
+values_emphasis_position(
+	const struct css_token *tokens,
+	size_t count,
+	struct css_value *value)
+{
+	size_t starts[3];
+	size_t lengths[3];
+	size_t components;
+	size_t index;
+	const struct css_token *part;
+	int vertical;
+	int sideways;
+	int under;
+	int left;
+
+	/* One or two words. */
+	components = values_components(tokens, count, starts, lengths, 3);
+	if (components == 0 || components > 2U)
+		return EINVAL;
+	vertical = -1;
+	sideways = -1;
+	for (index = 0; index < components; index++) {
+		part = &tokens[starts[index]];
+		if (lengths[index] != 1U || part->type != CSS_TOKEN_IDENT)
+			return EINVAL;
+		under = css_ident_equal(part, "under");
+		left = css_ident_equal(part, "left");
+		if (under || css_ident_equal(part, "over")) {
+			if (vertical >= 0)
+				return EINVAL;
+			vertical = under;
+		} else if (left || css_ident_equal(part, "right")) {
+			if (sideways >= 0)
+				return EINVAL;
+			sideways = left;
+		} else {
+			return EINVAL;
+		}
+	}
+
+	/* over or under is not left out. */
+	if (vertical < 0)
+		return EINVAL;
+	value->kind = CSS_VALUE_KEYWORD;
+	value->keyword = vertical;
+	if (sideways > 0)
+		value->keyword |= 2;
+	return 0;
+}
+
+/* Parses the text-emphasis shorthand: a style and a color, each at most once and in either order (an omitted one is its initial). */
+static int
+values_text_emphasis(
+	struct css_parse *parse,
+	const struct css_token *tokens,
+	size_t count,
+	struct css_declaration *out,
+	size_t *made)
+{
+	struct css_value style_value;
+	struct css_value color_value;
+	const struct css_token *part;
+	size_t starts[4];
+	size_t lengths[4];
+	size_t components;
+	size_t index;
+	size_t first;
+	size_t last;
+	size_t end;
+	int color_seen;
+	int style_word;
+	int keyword;
+	int error;
+
+	/* At most two words of a style and a color. */
+	components = values_components(tokens, count, starts, lengths, 4);
+	if (components == 0 || components > 3U)
+		return EINVAL;
+	memset(&style_value, 0, sizeof(style_value));
+	memset(&color_value, 0, sizeof(color_value));
+	style_value.kind = CSS_VALUE_KEYWORD;
+	color_value.kind = CSS_VALUE_COLOR;
+	color_value.color = CSS_CURRENT_COLOR;
+
+	/* The style's words are in a row; any other component is the color. */
+	first = components;
+	last = components;
+	color_seen = 0;
+	for (index = 0; index < components; index++) {
+		part = &tokens[starts[index]];
+		style_word = lengths[index] == 1U && (part->type == CSS_TOKEN_STRING ||
+		    (part->type == CSS_TOKEN_IDENT && (css_ident_equal(part, "none") || css_ident_equal(part, "filled") ||
+		    css_ident_equal(part, "open") || values_keyword(values_emphasis_shapes, part, &keyword))));
+		if (style_word) {
+			if (first != components && last + 1U != index)
+				return EINVAL;
+			if (first == components)
+				first = index;
+			last = index;
+			continue;
+		}
+		if (color_seen)
+			return EINVAL;
+		error = css_parse_color(part, lengths[index], &color_value.color);
+		if (error != 0)
+			return EINVAL;
+		color_seen = 1;
+	}
+	if (first != components) {
+		end = starts[last] + lengths[last];
+		error = values_emphasis_style(parse, tokens + starts[first], end - starts[first], &style_value);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: both longhands. */
+	values_add(out, made, CSS_PROP_TEXT_EMPHASIS_STYLE, &style_value);
+	values_add(out, made, CSS_PROP_TEXT_EMPHASIS_COLOR, &color_value);
+	return 0;
+}
+
 /* Appends a nonempty shorthand component with the CSS separator. */
 static int
 values_decoration_append(struct wb_units *out, const struct wb_units *part)
@@ -21249,7 +21705,7 @@ values_computed_sum(
 	double small;
 	double large;
 
-	if (sum->cqw != 0.0f || sum->cqh != 0.0f)
+	if (sum->cqw != 0.0f || sum->cqh != 0.0f || sum->cqmin != 0.0f || sum->cqmax != 0.0f)
 		return 0;
 	*px = sum->px;
 	if (sum->em != 0.0f || sum->ex != 0.0f || sum->rem != 0.0f || sum->vw != 0.0f || sum->vh != 0.0f || sum->vmin != 0.0f ||

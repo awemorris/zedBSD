@@ -1036,9 +1036,10 @@ split_linker_words(
  * Adds one word of -Wl or -Xlinker to the operands.
  *
  * A -l (its name attached, or in the next word) is a library operand like the
- * driver's own -l, so that the same search finds it.  -static is -Bstatic to a
- * linker, about the libraries after it; it is passed on in that spelling,
- * since the ld program takes -static for the kind of its output.
+ * driver's own -l, and a -L is a directory like the driver's own, so that the
+ * same search finds the library.  -static is -Bstatic to a linker, about the
+ * libraries after it; it is passed on in that spelling, since the ld program
+ * takes -static for the kind of its output.
  */
 static void
 add_linker_word(
@@ -1046,15 +1047,29 @@ add_linker_word(
 	const char *word)
 {
 	struct ccd_operand *last;
+	const char **directory;
 	int differs;
 
-	/* Gives the word to a -l that stood alone just before, as its name. */
+	/* Gives the word to a -l or -L, or their long names, that stood alone just before, as its name or directory. */
 	if (options->operands.count > 0) {
 		last = zc_vec_at(&options->operands, options->operands.count - 1);
 		differs = strcmp(last->text, "-l");
+		if (differs != 0)
+			differs = strcmp(last->text, "--library");
 		if (last->kind == CCD_OPERAND_LINKER_ARGUMENT && differs == 0) {
 			last->kind = CCD_OPERAND_LIBRARY;
 			last->text = word;
+			return;
+		}
+
+		/* A directory has no place among the operands, so the waiting -L leaves them. */
+		differs = strcmp(last->text, "-L");
+		if (differs != 0)
+			differs = strcmp(last->text, "--library-path");
+		if (last->kind == CCD_OPERAND_LINKER_ARGUMENT && differs == 0) {
+			options->operands.count--;
+			directory = zc_vec_push(&options->library_dirs);
+			*directory = word;
 			return;
 		}
 	}
@@ -1063,6 +1078,25 @@ add_linker_word(
 	differs = strncmp(word, "-l", 2);
 	if (differs == 0 && word[2] != '\0') {
 		add_operand(options, CCD_OPERAND_LIBRARY, word + 2, CCD_LANG_BY_SUFFIX);
+		return;
+	}
+	differs = strncmp(word, "--library=", 10);
+	if (differs == 0) {
+		add_operand(options, CCD_OPERAND_LIBRARY, word + 10, CCD_LANG_BY_SUFFIX);
+		return;
+	}
+
+	/* Takes a -L with its directory as one to search. */
+	differs = strncmp(word, "-L", 2);
+	if (differs == 0 && word[2] != '\0') {
+		directory = zc_vec_push(&options->library_dirs);
+		*directory = word + 2;
+		return;
+	}
+	differs = strncmp(word, "--library-path=", 15);
+	if (differs == 0) {
+		directory = zc_vec_push(&options->library_dirs);
+		*directory = word + 15;
 		return;
 	}
 

@@ -551,6 +551,8 @@ test_parse_operand_order(void)
 {
 	struct session session;
 	const struct ccd_operand *operand;
+	char directory[2] = "";
+	size_t index;
 	int status;
 
 	/* The line has files, libraries and the words of -Wl, in one order, which is the order of the link. */
@@ -610,6 +612,24 @@ test_parse_operand_order(void)
 	CHECK_STR(session_operand(&session, 5)->text, "s");
 	CHECK_I64(session_operand(&session, 5)->kind, CCD_OPERAND_LIBRARY);
 	CHECK_I64(session.options.link_kind, CCD_LINK_DYNAMIC);
+	session_stop(&session);
+
+	/* The long name of the linker's -l, and its -L by both names: the directories are searched as the driver's own are, and leave no operand. */
+	session_start(&session, CCD_UTILITY_CC);
+	status = session_parse(&session, "-La a.c -Wl,-L,b -Wl,--library=q,--library,-r -Wl,-Lc -Xlinker --library-path=d -Xlinker -L -Xlinker e -Wl,--library-path -Wl,f -Lg -Wl,--library-paths");
+	CHECK_I64(status, 0);
+	CHECK_U64(session.options.operands.count, 4);
+	CHECK_STR(session_operand(&session, 1)->text, "q");
+	CHECK_I64(session_operand(&session, 1)->kind, CCD_OPERAND_LIBRARY);
+	CHECK_STR(session_operand(&session, 2)->text, "-r");
+	CHECK_I64(session_operand(&session, 2)->kind, CCD_OPERAND_LIBRARY);
+	CHECK_STR(session_operand(&session, 3)->text, "--library-paths");
+	CHECK_I64(session_operand(&session, 3)->kind, CCD_OPERAND_LINKER_ARGUMENT);
+	CHECK_U64(session.options.library_dirs.count, 7);
+	for (index = 0; index < session.options.library_dirs.count && index < 7; index++) {
+		directory[0] = (char)('a' + (int)index);
+		CHECK_STR(*(const char *const *)zc_vec_at(&session.options.library_dirs, index), directory);
+	}
 	session_stop(&session);
 }
 
@@ -3923,6 +3943,31 @@ test_response_files_end_to_end(void)
 	CHECK_I64(extra_has("err.txt", "cc: error: response file `.': "), 1);
 }
 
+/* Checks that cc keeps the comma of ", ## a" for a macro with only a variable parameter in ISO C as named, and drops it otherwise. */
+static void
+test_named_variadic_end_to_end(void)
+{
+	const char *host_bin;
+	int status;
+
+	/* Without the tools there is nothing to run. */
+	host_bin = getenv("ZCC_HOST_BIN");
+	if (host_bin == NULL || host_bin[0] == '\0') {
+		printf("SKIP test_named_variadic_end_to_end: ZCC_HOST_BIN is not set\n");
+		return;
+	}
+	make_directory_in_run("extra");
+	write_file_in_run("extra/nv.c", "#define P(a...) p(0, ## a)\nP()\n");
+
+	/* -std=c17 names ISO C, so the comma stays; without it, it goes. */
+	status = run_in_extra(host_bin, "cc", "-std=c17 -E -P nv.c");
+	CHECK_I64(status, 0);
+	CHECK_I64(extra_has("out.txt", "p(0,)"), 1);
+	status = run_in_extra(host_bin, "cc", "-E -P nv.c");
+	CHECK_I64(status, 0);
+	CHECK_I64(extra_has("out.txt", "p(0)"), 1);
+}
+
 /* Checks -flto: a warning that build systems understand and an ordinary object, an error with -Werror, and nothing after -fno-lto or where no code is made. */
 static void
 test_lto_end_to_end(void)
@@ -4024,7 +4069,10 @@ expect_link_reproduced(
 static void
 test_link_words_end_to_end(void)
 {
+	static const char *const targets[] = { "x86_64", "aarch64-unknown-zedbsd", "riscv64-unknown-zedbsd" };
 	const char *host_bin;
+	char words[256];
+	size_t index;
 	int status;
 
 	/* Without the tools there is nothing to run. */
@@ -4086,6 +4134,33 @@ test_link_words_end_to_end(void)
 	status = run_in_extra(host_bin, "cc", "-nostdlib -shared lu.o -L. -Wl,-lnone -o lq.so");
 	CHECK_I64(status, 1);
 	CHECK_I64(extra_has("err.txt", "cannot find -lnone"), 1);
+	expect_link_reproduced(host_bin, "-shared lu.o -Wl,-L,.,--library=lf", "lr.so", " lu.o liblf.so -soname lr.so\n");
+	expect_link_reproduced(host_bin, "-shared lu.o -Wl,--library,lf -Wl,--library-path=.", "ls.so", " lu.o liblf.so -soname ls.so\n");
+
+	/* A long name without its value is named as it was written. */
+	status = run_in_extra(host_bin, "cc", "-nostdlib -shared lu.o -Wl,--library -o lt.so");
+	CHECK_I64(status, 1);
+	CHECK_I64(extra_has("err.txt", "option `--library' needs a value"), 1);
+	status = run_in_extra(host_bin, "cc", "-nostdlib -shared lu.o -Wl,--library-path -o lt.so");
+	CHECK_I64(status, 1);
+	CHECK_I64(extra_has("err.txt", "option `--library-path' needs a value"), 1);
+
+	/* A hash style the linker does not know is refused. */
+	status = run_in_extra(host_bin, "cc", "-nostdlib -shared lu.o lf.o -Wl,--hash-style=bogus -o lu.so");
+	CHECK_I64(status, 1);
+	CHECK_I64(extra_has("err.txt", "--hash-style: `bogus' is not sysv, gnu or both"), 1);
+
+	/* -z text asks for what the linker does anyway: on every target a dynamic relocation in a read-only section is an error of a shared object. */
+	write_file_in_run("extra/ro.s", "\t.text\n\t.globl f\nf:\n\t.section .rodata\n\t.p2align 3\n\t.quad f\n");
+	for (index = 0; index < 3; index++) {
+		snprintf(words, sizeof(words), "--target=%s -c ro.s -o ro.o", targets[index]);
+		status = run_in_extra(host_bin, "cc", words);
+		CHECK_I64(status, 0);
+		snprintf(words, sizeof(words), "--target=%s -nostdlib -shared -Wl,-z,text ro.o -o ro.so", targets[index]);
+		status = run_in_extra(host_bin, "cc", words);
+		CHECK_I64(status, 1);
+		CHECK_I64(extra_has("err.txt", "would need a text relocation"), 1);
+	}
 }
 
 /* Links with cc and the target's sysroot in the run's directory "extra", with -v, and reads the output's dynamic section into dynamic.txt: cc's exit status. */
@@ -4575,6 +4650,160 @@ test_overaligned_slots_end_to_end(void)
 		status = run_command(command);
 		if (status != 0)
 			printf("  %s failed with status %d\n", targets[index], status);
+		CHECK_I64(status, 0);
+	}
+}
+
+/*
+ * Checks that the cc program makes an object of range cases, short and long,
+ * for every target, and that -pedantic-errors refuses them.
+ */
+static void
+test_case_range_end_to_end(void)
+{
+	static const char source[] =
+		"int f(int x) { switch (x) { case -3 ... -1: return 1; case 10 ... 20: return 2; case 1000 ... 5000: return 3; default: return 4; } }\n"
+		"int g(unsigned long long x) { switch (x) { case 0x100000000ull ... 0x200000000ull: return 1; } return 0; }\n"
+		"int h(void) { switch (3) { case 0 ... 1000: return 1; } return 0; }\n";
+	static const char *const targets[] = {
+		"x86_64", "arm64", "riscv64", "i386", "ppc32", "ppc64", "m68k"
+	};
+	char command[PATH_MAX_TEST];
+	const char *host_bin;
+	size_t index;
+	int status;
+
+	/* Without the tools there is nothing to run. */
+	host_bin = getenv("ZCC_HOST_BIN");
+	if (host_bin == NULL || host_bin[0] == '\0') {
+		printf("SKIP test_case_range_end_to_end: ZCC_HOST_BIN is not set\n");
+		return;
+	}
+
+	/* Each target makes an optimized object, with no diagnostic. */
+	write_file_in_run("cr.c", source);
+	for (index = 0; index < ZC_COUNTOF(targets); index++) {
+		snprintf(command, sizeof(command), "cd '%s' && '%s/cc' -c -O2 --target %s --sysroot /s -nostdinc -o cr.o cr.c > cr.out 2> cr.err && test ! -s cr.err", run_directory, host_bin, targets[index]);
+		status = run_command(command);
+		if (status != 0)
+			printf("  %s failed with status %d\n", targets[index], status);
+		CHECK_I64(status, 0);
+	}
+
+	/* The extension is refused when the strict revision is asked for. */
+	snprintf(command, sizeof(command), "cd '%s' && '%s/cc' -c -std=c99 -pedantic-errors --target x86_64 --sysroot /s -nostdinc -o cr.o cr.c > cr.out 2> cr.err", run_directory, host_bin);
+	status = run_command(command);
+	CHECK_I64(status, 1);
+}
+
+/*
+ * Checks where the cc program passes a struct whose alignment a typedef
+ * lowered: the calling conventions place it by the natural alignment of the
+ * struct (16 here, 64 in the Microsoft convention cases), both at a call and
+ * in the function that takes it.
+ */
+static void
+test_lowered_typedef_passing_end_to_end(void)
+{
+	static const char types[] =
+		"struct Q { _Alignas(16) long a; long b; };\n"
+		"typedef struct Q Q1 __attribute__((aligned(1)));\n";
+	static const char registers[] =
+		"void g(int, Q1); void t(Q1 *p) { g(1, *p); }\n";
+	static const char variadic[] =
+		"void v(int, ...); void t(Q1 *p) { v(1, *p); }\n";
+	static const char stack[] =
+		"void k(long, long, long, long, long, long, long, long, int, Q1);\n"
+		"void t(Q1 *p) { k(1, 2, 3, 4, 5, 6, 7, 8, 9, *p); }\n";
+	static const char callee[] =
+		"long c(long a, long b, long c, long d, long e, long f, long g, long h, int i, Q1 q) { return q.b; }\n";
+	static const char list[] =
+		"long c(int i, ...) { __builtin_va_list ap; Q1 q; __builtin_va_start(ap, i);\n"
+		"q = __builtin_va_arg(ap, Q1); __builtin_va_end(ap); return q.b; }\n";
+	static const char microsoft_lowered[] =
+		"struct W { _Alignas(64) long a; long b; }; typedef struct W W1 __attribute__((aligned(1)));\n"
+		"void __attribute__((ms_abi)) g(int, W1); void t(W1 *p) { g(1, *p); }\n";
+	static const char microsoft_stack[] =
+		"struct W { _Alignas(64) long a; long b; }; typedef struct W W1 __attribute__((aligned(1)));\n"
+		"void __attribute__((ms_abi)) g(int, int, int, int, W1); void t(W1 *p) { g(1, 2, 3, 4, *p); }\n";
+	static const char microsoft_natural[] =
+		"struct W { _Alignas(64) long a; long b; };\n"
+		"void __attribute__((ms_abi)) g(int, struct W); void t(struct W *p) { g(1, *p); }\n";
+	static const char microsoft_plain[] =
+		"struct V { long a, b, c; };\n"
+		"void __attribute__((ms_abi)) g(int, struct V); void t(struct V *p) { g(1, *p); }\n";
+	static const char microsoft_raised[] =
+		"struct W { _Alignas(64) long a; long b; }; typedef struct W WR __attribute__((aligned(128)));\n"
+		"void __attribute__((ms_abi)) g(int, WR); void t(WR *p) { g(1, *p); }\n";
+	static const char copy[] =
+		"struct B { _Alignas(16) char a[48]; }; typedef struct B B1 __attribute__((aligned(1)));\n"
+		"void g(B1); void t(B1 *p) { g(*p); }\n";
+	static const char copy_after_local[] =
+		"struct B { _Alignas(16) char a[48]; }; typedef struct B B1 __attribute__((aligned(1)));\n"
+		"void g(B1); void h(char *); void t(B1 *p) { char c[8]; h(c); g(*p); h(c); }\n";
+	static const struct {
+		const char *target;
+		const char *body;
+		const char *check;
+	} cases[] = {
+		/* x86_64: the stack argument starts at 32, and va_arg rounds to 16. */
+		{ "x86_64", stack, "grep -q ', 40(%rsp)' lt.s && ! grep -q ', 24(%rsp)' lt.s" },
+		{ "x86_64", callee, "grep -q '56(%rbp)' lt.s" },
+		{ "x86_64", list, "grep -q 'andq.\\$-16,' lt.s" },
+
+		/* x86_64 Microsoft convention: the copy a call passes by address is aligned to 64, as for the natural type. */
+		{ "x86_64", microsoft_lowered, "grep -q 'andq.\\$-64,' lt.s" },
+		{ "x86_64", microsoft_stack, "grep -q 'andq.\\$-64,' lt.s" },
+		{ "x86_64", microsoft_natural, "grep -q 'andq.\\$-64,' lt.s" },
+
+		/* A struct aligned to 8 needs no rounding, and a typedef that raises the alignment passes the value as its tag. */
+		{ "x86_64", microsoft_plain, "! grep -q 'andq.\\$-' lt.s" },
+		{ "x86_64", microsoft_raised, "grep -q 'andq.\\$-64,' lt.s" },
+
+		/* arm64: an even pair of registers, a 16-byte boundary on the stack and in the list. */
+		{ "arm64", registers, "grep -q 'ldr.x3, ' lt.s && ! grep -q 'ldr.x1, ' lt.s" },
+		{ "arm64", variadic, "grep -q 'ldr.x3, ' lt.s && ! grep -q 'ldr.x1, ' lt.s" },
+		{ "arm64", stack, "grep -q '\\[sp, #24\\]' lt.s" },
+		{ "arm64", list, "grep -q '#-16$' lt.s" },
+
+		/* riscv64: a1 and a2 when named, a2 and a3 when variadic, and 16(sp). */
+		{ "riscv64", registers, "grep -q 'lbu.a2, ' lt.s && ! grep -q 'lbu.a3, ' lt.s" },
+		{ "riscv64", variadic, "grep -q 'lbu.a3, ' lt.s && ! grep -q 'lbu.a1, ' lt.s" },
+		{ "riscv64", stack, "grep -q ', 31(sp)' lt.s" },
+		{ "riscv64", list, "grep -q 'andi.*, -16$' lt.s" },
+
+		/* ppc64: an even doubleword, r5 and r6 after an int. */
+		{ "ppc64", registers, "grep -q 'ld.%r6, ' lt.s && ! grep -q 'ld.%r4, ' lt.s" },
+
+		/* The copy passed by address lies at a multiple of 16 from an aligned frame base, with a local before it too. */
+		{ "arm64", copy, "awk '/add.x0, x29, #/ { sub(/.*#/, \"\"); n = $0 } /bl.g$/ { f = 1; exit } END { exit !(f && n != \"\" && n % 16 == 0) }' lt.s" },
+		{ "arm64", copy_after_local, "awk '/add.x0, x29, #/ { sub(/.*#/, \"\"); n = $0 } /bl.g$/ { f = 1; exit } END { exit !(f && n != \"\" && n % 16 == 0) }' lt.s" },
+		{ "riscv64", copy, "awk '/addi.a0, s0, -/ { sub(/.*-/, \"\"); n = $0 } /call.g@plt$/ { f = 1; exit } END { exit !(f && n != \"\" && n % 16 == 0) }' lt.s" },
+		{ "riscv64", copy_after_local, "awk '/addi.a0, s0, -/ { sub(/.*-/, \"\"); n = $0 } /call.g@plt$/ { f = 1; exit } END { exit !(f && n != \"\" && n % 16 == 0) }' lt.s" },
+		{ "ppc32", copy, "awk '/addi.%r3, %r1, / { sub(/.*, /, \"\"); n = $0 } /bl.g$/ { f = 1; exit } END { exit !(f && n != \"\" && n % 16 == 0) }' lt.s" },
+		{ "ppc32", copy_after_local, "awk '/addi.%r3, %r1, / { sub(/.*, /, \"\"); n = $0 } /bl.g$/ { f = 1; exit } END { exit !(f && n != \"\" && n % 16 == 0) }' lt.s" }
+	};
+	char source[PATH_MAX_TEST];
+	char command[PATH_MAX_TEST];
+	const char *host_bin;
+	size_t index;
+	int status;
+
+	/* Without the tools there is nothing to run. */
+	host_bin = getenv("ZCC_HOST_BIN");
+	if (host_bin == NULL || host_bin[0] == '\0') {
+		printf("SKIP test_lowered_typedef_passing_end_to_end: ZCC_HOST_BIN is not set\n");
+		return;
+	}
+
+	/* Each case compiles alone to optimized assembly, whose places are looked for. */
+	for (index = 0; index < ZC_COUNTOF(cases); index++) {
+		snprintf(source, sizeof(source), "%s%s", types, cases[index].body);
+		write_file_in_run("lt.c", source);
+		snprintf(command, sizeof(command), "cd '%s' && '%s/cc' -S -O2 --target %s --sysroot /s -nostdinc -o lt.s lt.c > lt.out 2> lt.err && test ! -s lt.err && %s", run_directory, host_bin, cases[index].target, cases[index].check);
+		status = run_command(command);
+		if (status != 0)
+			printf("  %s case %u failed with status %d\n", cases[index].target, (unsigned)index, status);
 		CHECK_I64(status, 0);
 	}
 }
@@ -5710,6 +5939,8 @@ main(void)
 	test_header_end_to_end();
 	test_runtime_lowering_end_to_end();
 	test_overaligned_slots_end_to_end();
+	test_case_range_end_to_end();
+	test_lowered_typedef_passing_end_to_end();
 	test_extra_options_end_to_end();
 	test_relocatable_end_to_end();
 	test_assembler_words_end_to_end();
@@ -5720,6 +5951,7 @@ main(void)
 	test_lto_end_to_end();
 	test_newline_eof_end_to_end();
 	test_response_files_end_to_end();
+	test_named_variadic_end_to_end();
 	test_assembler_suffixes();
 	test_include_list_end_to_end();
 	test_end_to_end();

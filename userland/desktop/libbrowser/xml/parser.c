@@ -15,7 +15,11 @@
 
 #define XML_BYTES_MAX		(16U * 1024U * 1024U)
 #define XML_DEPTH_MAX		256U
-#define XML_RECORDS_MAX		65536U
+#define XML_RECORDS_MAX		1048576U
+/* An element's attributes are checked against each other for a repeated name, so their number is bounded. */
+#define XML_ATTRIBUTES_MAX	1024U
+/* A prefix is looked for in the declarations in scope, so their number is bounded too. */
+#define XML_DECLARATIONS_MAX	256U
 
 /* A synchronous parser owns only its model and current native tree position; no VM cells participate. */
 struct xml_parser {
@@ -162,6 +166,51 @@ xml_document_destroy(
 
 	/* Succeeded: no native XML storage or borrowed VM edge remains. */
 	return;
+}
+
+/*
+ * Tells whether the units spell an XML Name: a NameStartChar and then
+ * NameChars (XML 1.0, Fifth Edition), with colons anywhere.
+ */
+int
+xml_name_is_valid(
+	const uint16_t *units,
+	size_t length)
+{
+	size_t offset;
+	size_t width;
+	uint32_t point;
+	int legal;
+
+	/* An empty string names nothing. */
+	if (length == 0)
+		return 0;
+
+	/* Each scalar must belong to its place; a surrogate without its pair belongs nowhere. */
+	offset = 0;
+	while (offset < length) {
+		point = units[offset];
+		width = 1;
+		if (point >= 0xd800U && point <= 0xdbffU) {
+			if (offset + 1U >= length)
+				return 0;
+			if (units[offset + 1U] < 0xdc00U || units[offset + 1U] > 0xdfffU)
+				return 0;
+			point = xml_scalar(units + offset, length - offset, &width);
+		}
+
+		/* The first scalar needs a name start character. */
+		if (offset == 0)
+			legal = xml_name_start(point);
+		else
+			legal = xml_name_char(point);
+		if (!legal)
+			return 0;
+		offset += width;
+	}
+
+	/* Succeeded: the whole string is a name. */
+	return 1;
 }
 
 /* Decodes only well-formed UTF8 scalar sequences and normalizes XML literal line endings. */
@@ -854,6 +903,7 @@ xml_attribute_read(
 {
 	struct xml_attribute *made;
 	struct xml_attribute *previous;
+	size_t count;
 	int same;
 	int status;
 
@@ -869,11 +919,17 @@ xml_attribute_read(
 		return status;
 
 	/* Equal qualified names are invalid even before namespace expansion can detect alias duplicates. */
+	count = 0;
 	for (previous = node->attributes; previous != NULL; previous = previous->next) {
 		same = xml_equal(previous->name, made->name);
 		if (same)
 			return EINVAL;
+		count++;
 	}
+
+	/* The check of each attribute reads those before it: an element with more than these is not read. */
+	if (count >= XML_ATTRIBUTES_MAX)
+		return EOVERFLOW;
 
 	/* XML permits whitespace around the attribute assignment operator. */
 	xml_skip_space(parser);
@@ -932,7 +988,7 @@ xml_namespace_lookup(
 
 	/* A declaration on this actual element takes precedence over every ancestor's binding. */
 	while (node != NULL && node->type == XML_ELEMENT) {
-		for (attribute = node->attributes; attribute != NULL; attribute = attribute->next) {
+		for (attribute = node->declarations; attribute != NULL; attribute = attribute->next_declaration) {
 			if (prefix.length == 0) {
 				declaration = 0;
 				if (attribute->prefix.length == 0)
@@ -981,6 +1037,9 @@ xml_namespaces(
 	int same;
 	int status;
 
+	/* The declarations around the element are in scope at it. */
+	node->declared = node->parent->declared;
+
 	/* Validate every declaration before any namespace lookup can use an invalid binding. */
 	for (attribute = node->attributes; attribute != NULL; attribute = attribute->next) {
 		declaration = xml_ascii(attribute->prefix, "xmlns", 0);
@@ -1008,6 +1067,13 @@ xml_namespaces(
 			return EINVAL;
 		if (declared.length != 0 && attribute->value.length == 0)
 			return EINVAL;
+
+		/* The lookups read only the declarations, and only so many. */
+		if (node->declared >= XML_DECLARATIONS_MAX)
+			return EOVERFLOW;
+		node->declared++;
+		attribute->next_declaration = node->declarations;
+		node->declarations = attribute;
 	}
 
 	/* Element prefix xmlns is reserved for declarations, never ordinary element identity. */

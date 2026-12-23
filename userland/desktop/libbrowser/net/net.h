@@ -96,6 +96,8 @@ struct net_response {
 	struct wb_buffer headers;
 	/* Set when the body is in a content coding it could not be decoded from (it stays as it came). */
 	int undecoded;
+	/* The redirects of the fetch that went to another origin than the URL they came from, wherever it ended. */
+	int origin_changes;
 	char reason[NET_TLS_REASON_MAX];
 };
 
@@ -151,6 +153,8 @@ struct net_send {
 	 */
 	int (*hop_check)(const char *rules, const struct net_url *next);
 	const char *hop_rules;
+	/* Set for a blocking fetch that stays of the kind set for this thread (net_http_set_kind), with that kind's header lines, not a script request's. */
+	int keep_kind;
 };
 
 /* The modes of a request (net_send). */
@@ -231,20 +235,61 @@ enum net_referrer_policy {
 #define NET_CACHE_FORCE_CACHE	4
 #define NET_CACHE_ONLY_IF_CACHED 5
 
+/* The steps of a walk through a chunked body (net_http_chunks' state). */
+#define NET_HTTP_CHUNK_SIZE		0	/* the hexadecimal digits of a size line */
+#define NET_HTTP_CHUNK_LINE		1	/* the rest of the size line: spaces, or an extension after ; */
+#define NET_HTTP_CHUNK_DATA		2	/* the chunk's bytes */
+#define NET_HTTP_CHUNK_TAIL		3	/* the CR LF after the chunk's bytes */
+#define NET_HTTP_CHUNK_TRAILER		4	/* the lines after the zero chunk, up to the empty one */
+#define NET_HTTP_CHUNK_DONE		5	/* the empty line that ends the response has been read */
+#define NET_HTTP_CHUNK_MALFORMED	6	/* the bytes are no chunked body */
+
+/*
+ * A walk through a chunked body's bytes, from where it stopped
+ * (net_http_chunks_walk): the step it is at, whether the size line had a
+ * digit and whether its extension began, the size being read or the chunk's
+ * bytes still to come, the bytes of the size line or of all the trailers so
+ * far, and whether the trailer line being read is empty so far.  All zero is
+ * a walk not begun.
+ */
+struct net_http_chunks {
+	int state;
+	int digits;
+	int extension;
+	size_t left;
+	size_t line;
+	int blank;
+};
+
+/* How a response ended (net_http_framing_ended). */
+#define NET_HTTP_ENDED_WHOLE	0	/* all of it came, or nothing tells that it did not */
+#define NET_HTTP_ENDED_SHORT	1	/* its body was cut short, or its chunks are malformed */
+#define NET_HTTP_ENDED_REFUSED	2	/* its header lines never ended, or they contradict each other */
+
 /*
  * How far the bytes of a response read so far go (net_http_framing_update):
  * whether the headers are complete and where the body starts, how the body
- * ends (its length, its chunks, or the end of the connection), how far the
- * chunks have been walked, whether the connection may carry another request
- * after it, and whether the response is complete.
+ * ends (its length, its chunks, or the end of the connection), the walk
+ * through the chunks and the next byte it reads (position), whether its
+ * header lines give lengths that differ (conflict), how far the empty line
+ * that ends them has been looked for (scanned), whether any byte was walked
+ * (walked: an HTTP/2 response's is not, and nothing is checked of it),
+ * whether the header lines are of an interim response (interim: body_start
+ * is their end), whether the connection may carry another request after it,
+ * and whether the response is complete.
  */
 struct net_http_framing {
+	int walked;
 	int headers_done;
+	int interim;
 	size_t body_start;
 	int chunked;
 	int until_close;
 	size_t body_end;
 	size_t position;
+	struct net_http_chunks chunks;
+	size_t scanned;
+	int conflict;
 	int keep_alive;
 	int done;
 };
@@ -378,6 +423,8 @@ int net_host_parse(const char *input, size_t length, int opaque, struct wb_buffe
 /* The cookies of a request go to and come from a jar (NULL for none). */
 int net_http_fetch(struct net_cookie_jar *jar, const char *url, struct net_response *response);
 int net_http_fetch_send(struct net_cookie_jar *jar, const char *url, const struct net_send *send, struct net_response *response);
+/* net_http_fetch whose redirects are asked of rules (net_send's hop_check and hop_rules) before they are followed. */
+int net_http_fetch_ruled(struct net_cookie_jar *jar, const char *url, int (*check)(const char *rules, const struct net_url *next), const char *rules, struct net_response *response);
 void net_http_set_kind(int kind);
 int net_http_request_text(struct net_cookie_jar *jar, const struct net_url *url, struct wb_buffer *request, int keep_alive, const char *extra);
 int net_http_request_text_kind(struct net_cookie_jar *jar, const struct net_url *url, struct wb_buffer *request, int keep_alive, const char *extra, int kind);
@@ -412,6 +459,11 @@ void net_response_init(struct net_response *response);
 int net_http_parse_head(const struct net_url *url, const unsigned char *raw, size_t length, struct net_http_head *head, struct wb_buffer *headers);
 void net_http_framing_init(struct net_http_framing *framing);
 void net_http_framing_update(struct net_http_framing *framing, const unsigned char *raw, size_t length);
+void net_http_framing_headless(struct net_http_framing *framing);
+int net_http_framing_ended(const struct net_http_framing *framing);
+int net_http_frame(struct net_http_framing *framing, struct wb_buffer *raw, size_t *interim_bytes, int headless);
+void net_http_chunks_init(struct net_http_chunks *chunks);
+int net_http_chunks_walk(struct net_http_chunks *chunks, const unsigned char *raw, size_t length, size_t *at, struct wb_buffer *out);
 int net_http_peek_caching(const unsigned char *raw, size_t length, struct net_http_caching *caching);
 int net_http_parse_response(struct net_cookie_jar *jar, const struct net_url *url, int cookie_context, const struct wb_buffer *raw, struct net_response *response, struct wb_buffer *location);
 int net_http_is_redirect(int status);
@@ -471,6 +523,12 @@ int net_request_cancelled(const struct net_request *request);
 int net_request_ended(const struct net_request *request);
 /* Lets a speculative request, or an image sent in the background, that something now needs wait for a place as the others do; from its client's thread, before its callback. */
 void net_request_urge(struct net_request *request);
+/*
+ * Has a request end with ETIMEDOUT if it has not ended by a time of wb_os_monotonic_ns, whatever it is doing then
+ * (waiting for its place too); its callback is called as at any end.  From its client's thread, or one that cannot
+ * run beside it, before its callback.
+ */
+void net_request_expire(struct net_request *request, uint64_t when_ns);
 /* Leaves a request out of its client's pending count (one nothing waits for), from its client's thread. */
 void net_request_uncount(struct net_request *request);
 /* Tells whether the request that brought a response was a POST, after its redirects. */

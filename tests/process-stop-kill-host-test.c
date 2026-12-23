@@ -311,9 +311,6 @@ void sched_notify_task(hal_task_t task) { (void)task; }
 void sandbox_free(struct sandbox *sandbox) { (void)sandbox; }
 int signal_send_process(struct process *process, int signo)
 { (void)process; (void)signo; return 0; }
-void
-signal_discard_process(struct process *process, sigset_t set)
-{ (void)process; (void)set; }
 void signal_kill_thread_locked(struct thread *thread) { (void)thread; }
 int signal_cred_may_send(const struct ucred *sender_cred,
     struct process *target)
@@ -559,6 +556,9 @@ hook_continue(
 {
 	CHECK(sleeps == 1);
 	CHECK(!locks_held());
+
+	/* The sender of a SIGCONT counts it before it ends the stop. */
+	proc.continue_sequence++;
 	CHECK(process_continue(&proc, 1) == 1);
 }
 
@@ -825,6 +825,9 @@ hook_complete_stop(
 	CHECK(proc.wait_status == ((SIGSTOP << 8) | 0x7f));
 	CHECK(stopped_reports == 1);
 	CHECK(stopped_generation == 5);
+
+	/* The sender of a SIGCONT counts it before it ends the stop. */
+	proc.continue_sequence++;
 	CHECK(process_continue(&proc, 1) == 1);
 }
 

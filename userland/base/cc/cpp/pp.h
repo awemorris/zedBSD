@@ -152,6 +152,7 @@ struct pp_options {
 	int preprocessed;		/* input is already preprocessed (.i): only line markers and #pragma are read, no macro is expanded */
 	int pedantic;			/* -pedantic: warn on extensions (LL in #if in C90, empty arguments) */
 	int pedantic_errors;		/* -pedantic-errors: those warnings are errors */
+	int strict_iso;			/* ISO C named by -std= or -ansi (-std=c17 and the like): a macro whose only parameter is variable, called with no argument, keeps the comma of ", ## a"; 0 by default */
 	int has_source_epoch;		/* SOURCE_DATE_EPOCH given */
 	long source_epoch;		/* seconds since 1970-01-01 UTC */
 	int openmp;			/* -fopenmp: #pragma omp lines go to the front end as PRAGMA_BEGIN ... PRAGMA_END with their macros expanded, and _OPENMP is predefined as 200505 ([OMP52] 3.1, 3.2); 0 by default */
@@ -387,7 +388,7 @@ struct pp_macro {
 	unsigned body_count;
 	int builtin;			/* PP_BUILTIN_* for __FILE__, __LINE__, __DATE__, __TIME__; 0 for ordinary macros */
 	int system;			/* defined in a system header: its replacement tokens get PP_TOKEN_SYSTEM_HEADER */
-	int variadic;			/* C99 6.10.3: the parameter list ends in "..."; params[param_count - 1] is the interned "__VA_ARGS__" and the last argument collects the rest of the arguments with their commas */
+	int variadic;			/* C99 6.10.3: the last parameter takes the variable arguments, and the last argument collects the rest of the arguments with their commas; params[param_count - 1] is the interned "__VA_ARGS__" for "...", and "a" for the named form "a..." */
 	struct zc_loc loc;		/* where it was defined; command line has file NULL */
 	const char *text;		/* traditional: the replacement list as written (comments kept, outer white space trimmed), arena, NUL-terminated; NULL otherwise and for the built-in macros */
 	size_t text_length;
@@ -543,10 +544,11 @@ struct pp_state {
 	const char *name_novector;	/* interned "novector" */
 	const char *name_simd;		/* interned "simd" */
 	const char *name_unroll;	/* interned "unroll" */
-	const char *name_target;	/* interned "target": options pragmas "GCC target", "GCC push_options", "GCC pop_options", "GCC reset_options" */
+	const char *name_target;	/* interned "target": options pragmas "GCC target", "GCC push_options", "GCC pop_options", "GCC reset_options", "GCC visibility" */
 	const char *name_push_options;	/* interned "push_options" */
 	const char *name_pop_options;	/* interned "pop_options" */
 	const char *name_reset_options;	/* interned "reset_options" */
+	const char *name_visibility;	/* interned "visibility" */
 };
 
 /*

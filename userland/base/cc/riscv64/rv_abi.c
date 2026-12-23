@@ -1061,7 +1061,7 @@ rv_place_value(
 			loc->parts[0].type = IR_I64;
 		} else {
 			/* Up to 2*XLEN: the bytes travel in one or two integer registers, as they are in memory. */
-			rv_place_integer(layout, loc, agg->size, agg->align, variadic, next_gp, stack_cursor, stack_only);
+			rv_place_integer(layout, loc, agg->size, agg->abi_align, variadic, next_gp, stack_cursor, stack_only);
 		}
 		break;
 

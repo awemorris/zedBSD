@@ -1,0 +1,1187 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * Host test for shortening a file on a FAT volume (src/kern/fs/fat.c).
+ *
+ * The driver is compiled as it is and works on a volume in memory.  The disk,
+ * the inode cache, the locks and the clock are stubs; the part of the file
+ * layer that sets an inode's size after a truncate is modelled here.
+ *
+ * Each case shortens a file so that the clusters past its new end are given
+ * back, and looks at the size, the bytes, the free clusters in both copies of
+ * the table and the bytes a later growth fills in, also through a second
+ * mount of the same bytes, which is what the next mount of the volume shows.
+ * A chain with a link that names no cluster has to stop the truncate.
+ *
+ * Truncates are also run with writes and flushes of the disk that fail, at
+ * every place where a run of them can start.  Whatever fails, the next mount
+ * has to show one of the two lengths, with a chain that holds all of it, and
+ * the clusters of the file must not have been given to another one.
+ *
+ * Renames are run with any two accesses of the disk that fail.  After a rename
+ * that fails, a volume that still takes writes has the old name with all of its
+ * file, and the new name as it was.  A volume that stopped taking writes shows
+ * the file under one of the names, or under both, and refuses to remove one.
+ *
+ * tests/fat-truncate-host-test.sh builds and runs it on FAT16 and FAT32.
+ * The last line is "fat-truncate-host-test: ok".
+ */
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "kern/clock.h"
+#include "kern/disk.h"
+#include "kern/fat.h"
+#include "kern/file.h"
+#include "kern/inode.h"
+#include "kern/io-stats.h"
+#include "kern/kmem.h"
+#include "kern/lock.h"
+#include "kern/mount.h"
+#include "kern/namecache.h"
+#include "kern/namei.h"
+#include "kern/panic.h"
+#include <uapi/errno.h>
+#include <uapi/fcntl.h>
+#include <uapi/stat.h>
+
+/* The most inodes the cases have in memory at once. */
+#define INODES_MAX 32U
+
+/* The time the clock shows throughout. */
+#define NOW 1750000000L
+
+/* One inode the driver made, and how many hold it. */
+struct held_inode {
+	struct inode *inode;
+	unsigned references;
+};
+
+/* The layout of a volume the test formats. */
+struct layout {
+	const char *name;
+	uint32_t sectors;
+	uint32_t reserved;
+	uint32_t fat_sectors;
+	uint32_t root_entries;
+	uint32_t sectors_per_cluster;
+	int fat32;
+};
+
+/* The two widths tested; each has the cluster count its width needs. */
+static const struct layout layouts[] = {
+	{ "FAT16", 32768U, 1U, 32U, 512U, 4U, 0 },
+	{ "FAT32", 70000U, 32U, 547U, 0U, 1U, 1 },
+};
+
+/* The volume's bytes and the disk that holds them. */
+static uint8_t *image;
+static struct disk volume;
+
+/* The mount the cases work on. */
+static struct mount *mounted;
+
+/* The inodes in memory. */
+static struct held_inode inodes[INODES_MAX];
+
+/*
+ * A run of writes and flushes of the disk can be made to fail: how many there
+ * were, the first one that fails (0 when none), how many fail from there on,
+ * whether a write that fails has reached the volume all the same, and how many
+ * were failed.  One more, later step can be made to fail, and reads can be
+ * counted as steps too.
+ */
+static unsigned steps;
+static unsigned fail_from;
+static unsigned fail_count;
+static int fail_lands;
+static unsigned injected;
+static unsigned fail_later;
+static int count_reads;
+
+/* What is tested now, and how many checks did not hold. */
+static const char *width;
+static unsigned failures;
+
+/* Compares a number with the one it should be. */
+static void
+check_number(const char *what, uint64_t got, uint64_t wanted)
+{
+	if (got == wanted)
+		return;
+	printf("FAIL %s: %s is %llu, not %llu\n", width, what,
+	    (unsigned long long)got, (unsigned long long)wanted);
+	failures++;
+}
+
+/* Ends the test when a step the cases stand on fails. */
+static void
+must(const char *what, int error)
+{
+	if (error == 0)
+		return;
+	printf("FAIL %s: %s failed with %d\n", width, what, error);
+	exit(1);
+}
+
+/* The kernel functions the driver calls. */
+void clock_realtime(time_t *seconds, long *nanoseconds) { *seconds = NOW; *nanoseconds = 0; }
+int disk_media_status(const struct disk *disk) { (void)disk; return 0; }
+int disk_sector_supported(const struct disk *disk) { (void)disk; return 0; }
+void io_stats_record(unsigned kind, uint64_t bytes) { (void)kind; (void)bytes; }
+void *kern_malloc(size_t size) { return malloc(size); }
+void kern_free(void *memory) { free(memory); }
+int mutex_init(struct mutex *mutex, enum lock_rank rank, const char *name) { (void)mutex; (void)rank; (void)name; return 0; }
+void mutex_lock(struct mutex *mutex) { (void)mutex; }
+void mutex_unlock(struct mutex *mutex) { (void)mutex; }
+unsigned long spin_lock_irqsave(struct spinlock *lock) { (void)lock; return 0; }
+void spin_unlock_irqrestore(struct spinlock *lock, unsigned long irq) { (void)lock; (void)irq; }
+void namecache_purge_inode(struct inode *inode) { (void)inode; }
+void namecache_remove(struct inode *directory, const struct componentname *name) { (void)directory; (void)name; }
+int file_access_writable(int flags) { return (flags & O_ACCMODE) != O_RDONLY; }
+void inode_set_number(struct inode *inode, ino_t number) { inode->i_ino = number; }
+
+/* Counts a step of the disk, and tells whether it fails. */
+static int
+step_fails(void)
+{
+	steps++;
+	if (steps != fail_later &&
+	    (fail_from == 0 || steps < fail_from || steps - fail_from >= fail_count))
+		return 0;
+	injected++;
+	return 1;
+}
+
+int
+disk_sync(struct disk *disk)
+{
+	(void)disk;
+	if (step_fails())
+		return EIO;
+	return 0;
+}
+
+/* Moves sectors between the driver and the volume in memory. */
+int
+disk_sector_transfer(struct disk *disk, uint64_t sector, uint32_t count,
+    void *data, int write, int direct, const struct io_context *context)
+{
+	int fails;
+
+	(void)direct;
+	(void)context;
+	if (sector >= disk->d_block_count || count > disk->d_block_count - sector)
+		return EIO;
+	if (!write) {
+		if (count_reads && step_fails())
+			return EIO;
+		memcpy(data, image + sector * 512U, (size_t)count * 512U);
+		return 0;
+	}
+	fails = step_fails();
+	if (!fails || fail_lands)
+		memcpy(image + sector * 512U, data, (size_t)count * 512U);
+	if (fails)
+		return EIO;
+	return 0;
+}
+
+int
+disk_read(struct disk *disk, uint64_t block, uint32_t count, void *data)
+{
+	return disk_sector_transfer(disk, block, count, data, 0, 0, NULL);
+}
+
+int
+disk_write_filesystem_context(struct disk *disk, uint64_t block, uint32_t count,
+    const void *data, const struct io_context *context)
+{
+	return disk_sector_transfer(disk, block, count, (void *)data, 1, 0, context);
+}
+
+int
+disk_resolve_range(struct disk *disk, uint64_t block, uint32_t count,
+    struct disk **leaf_out, uint64_t *mapped_out)
+{
+	(void)count;
+	*leaf_out = disk;
+	*mapped_out = block;
+	return 0;
+}
+
+/* Finds the entry of an inode in memory, or a free one for NULL. */
+static struct held_inode *
+held(struct inode *inode)
+{
+	unsigned i;
+
+	for (i = 0; i < INODES_MAX; i++) {
+		if (inodes[i].inode == inode)
+			return &inodes[i];
+	}
+	printf("FAIL %s: no room for an inode\n", width);
+	exit(1);
+}
+
+int
+inode_alloc(struct mount *mount, struct inode **result)
+{
+	struct held_inode *entry;
+	int error;
+
+	entry = held(NULL);
+	error = fat_filesystem_type.alloc_inode(mount, result);
+	if (error != 0)
+		return error;
+	(*result)->i_mount = mount;
+	entry->inode = *result;
+	entry->references = 1;
+	return 0;
+}
+
+int
+inode_get(struct mount *mount, ino_t number, struct inode **result)
+{
+	unsigned i;
+
+	for (i = 0; i < INODES_MAX; i++) {
+		if (inodes[i].inode == NULL || inodes[i].inode->i_mount != mount ||
+		    inodes[i].inode->i_ino != number ||
+		    (inodes[i].inode->i_flags & INODE_DEAD) != 0)
+			continue;
+		inodes[i].references++;
+		*result = inodes[i].inode;
+		return 0;
+	}
+	return ENOENT;
+}
+
+/* An inode nobody holds stays in memory, as in the kernel's cache. */
+void inode_ref(struct inode *inode) { held(inode)->references++; }
+void inode_release(struct inode *inode) { held(inode)->references--; }
+
+/* The cases do not look at times. */
+void
+inode_touch(struct inode *inode, unsigned mask)
+{
+	(void)inode;
+	(void)mask;
+}
+
+int
+inode_creation_prepare(struct inode *parent, struct inode *child,
+    const struct inode_creation_request *request)
+{
+	(void)parent;
+	child->i_mode = S_IFREG | (request->mode & 07777U);
+	return 0;
+}
+
+void
+kern_fatal(const char *file, int line, const char *message)
+{
+	printf("FAIL %s: fatal %s:%d: %s\n", width, file, line, message);
+	exit(1);
+}
+
+/* Writes a little-endian number of the given width. */
+static void
+put(uint8_t *bytes, uint32_t value, unsigned length)
+{
+	while (length-- != 0) {
+		*bytes++ = (uint8_t)value;
+		value >>= 8;
+	}
+}
+
+/* Makes an empty volume of a width. */
+static void
+format(const struct layout *layout)
+{
+	uint8_t *fat;
+	unsigned copy;
+
+	free(image);
+	image = calloc(layout->sectors, 512U);
+	if (image == NULL)
+		must("the volume's memory", ENOMEM);
+	memset(&volume, 0, sizeof(volume));
+	volume.d_block_size = 512U;
+	volume.d_block_count = layout->sectors;
+
+	/* The boot sector says how the volume is laid out. */
+	put(image, 0x9058ebU, 3);
+	memcpy(image + 3, "ZEDBSD  ", 8);
+	put(image + 11, 512U, 2);
+	image[13] = (uint8_t)layout->sectors_per_cluster;
+	put(image + 14, layout->reserved, 2);
+	image[16] = 2;
+	put(image + 17, layout->root_entries, 2);
+	image[21] = 0xf8;
+	if (layout->fat32) {
+		put(image + 32, layout->sectors, 4);
+		put(image + 36, layout->fat_sectors, 4);
+		put(image + 44, 2U, 4);
+		put(image + 48, 1U, 2);
+		put(image + 50, 6U, 2);
+		memcpy(image + 82, "FAT32   ", 8);
+
+		/* The free count is not known. */
+		put(image + 512, 0x41615252U, 4);
+		put(image + 512 + 484, 0x61417272U, 4);
+		put(image + 512 + 488, 0xffffffffU, 4);
+		put(image + 512 + 492, 0xffffffffU, 4);
+		put(image + 512 + 508, 0xaa550000U, 4);
+	} else {
+		put(image + 19, layout->sectors, 2);
+		put(image + 22, layout->fat_sectors, 2);
+		memcpy(image + 54, "FAT16   ", 8);
+	}
+	put(image + 510, 0xaa55U, 2);
+
+	/* The table's first entries are reserved; FAT32's root is cluster 2. */
+	for (copy = 0; copy < 2; copy++) {
+		fat = image + (layout->reserved + copy * layout->fat_sectors) * 512U;
+		if (layout->fat32) {
+			put(fat, 0x0ffffff8U, 4);
+			put(fat + 4, 0x0fffffffU, 4);
+			put(fat + 8, 0x0fffffffU, 4);
+		} else {
+			put(fat, 0xfffffff8U, 4);
+		}
+	}
+}
+
+/* Mounts the volume once more. */
+static struct mount *
+mount_volume(void)
+{
+	struct mount *mount;
+
+	mount = calloc(1, sizeof(*mount));
+	if (mount == NULL)
+		must("a mount's memory", ENOMEM);
+	mount->m_disk = &volume;
+	mount->m_type = &fat_filesystem_type;
+	must("mount", fat_filesystem_type.mount(mount));
+	return mount;
+}
+
+/* Takes a mount down with every inode of it. */
+static void
+unmount_volume(struct mount *mount)
+{
+	unsigned i;
+
+	for (i = 0; i < INODES_MAX; i++) {
+		if (inodes[i].inode == NULL || inodes[i].inode->i_mount != mount)
+			continue;
+		fat_filesystem_type.free_inode(inodes[i].inode);
+		inodes[i].inode = NULL;
+	}
+	fat_filesystem_type.unmount(mount);
+	free(mount);
+}
+
+/* Takes the mount in use down and mounts the volume again. */
+static void
+remount_volume(void)
+{
+	unmount_volume(mounted);
+	mounted = mount_volume();
+}
+
+/* Makes a name the driver's operations take. */
+static struct componentname
+component(const char *name)
+{
+	struct componentname result;
+
+	memset(&result, 0, sizeof(result));
+	result.cn_nameptr = name;
+	result.cn_namelen = strlen(name);
+	result.cn_flags = COMPONENT_LAST;
+	return result;
+}
+
+/* Finds a file in the root of a mount. */
+static struct inode *
+find(struct mount *mount, const char *name)
+{
+	struct componentname wanted;
+	struct inode *inode;
+
+	wanted = component(name);
+	inode = NULL;
+	must("lookup", mount->m_root->i_op->lookup(mount->m_root, &wanted, &inode));
+	return inode;
+}
+
+/* Opens a file of the root, making it first when asked. */
+static struct file *
+open_file(const char *name, int make)
+{
+	struct inode_creation_request request;
+	struct componentname wanted;
+	struct inode *inode;
+	struct file *file;
+
+	if (make) {
+		memset(&request, 0, sizeof(request));
+		request.origin = INODE_CREATION_USER;
+		request.type = INODE_REG;
+		request.mode = 0755;
+		wanted = component(name);
+		must("create", mounted->m_root->i_op->create(mounted->m_root, &wanted, &request, &inode));
+	} else {
+		inode = find(mounted, name);
+	}
+
+	file = calloc(1, sizeof(*file));
+	if (file == NULL)
+		must("a file's memory", ENOMEM);
+	file->f_inode = inode;
+	file->f_ops = inode->i_fop;
+	file->f_flags.value = O_RDWR;
+	must("open", file->f_ops->open(file));
+	return file;
+}
+
+/* Closes a file. */
+static void
+close_file(struct file *file)
+{
+	must("close", file->f_ops->close(file));
+	inode_release(file->f_inode);
+	free(file);
+}
+
+/* Reports what fstat says of a file's size. */
+static uint64_t
+size_of(struct inode *inode)
+{
+	struct stat status;
+
+	must("getattr", inode->i_op->getattr(inode, &status));
+	return (uint64_t)status.st_size;
+}
+
+/* Reports the size the next mount of the volume will say of a file. */
+static uint64_t
+stored_size(const char *name)
+{
+	struct mount *second;
+	uint64_t size;
+
+	second = mount_volume();
+	size = size_of(find(second, name));
+	unmount_volume(second);
+	return size;
+}
+
+/* Sets the length of a file, as ftruncate does. */
+static int
+truncate_file(struct file *file, off_t size)
+{
+	int error;
+
+	error = file->f_inode->i_op->truncate(file->f_inode, size);
+	if (error == 0)
+		file->f_inode->i_size = size;
+	return error;
+}
+
+/* The bytes of one cluster of a volume. */
+static size_t
+cluster_size(const struct layout *layout)
+{
+	return (size_t)layout->sectors_per_cluster * 512U;
+}
+
+/* The byte the cases write at an offset. */
+static uint8_t
+pattern(size_t offset)
+{
+	return (uint8_t)(offset * 7U + 3U);
+}
+
+/* Reports the first marker a volume's table uses for the end of a chain. */
+static uint32_t
+end_marker(const struct layout *layout)
+{
+	if (layout->fat32)
+		return 0x0ffffff8U;
+	return 0xfff8U;
+}
+
+/* Locates the entry of a cluster in one copy of the table. */
+static uint8_t *
+table_bytes(const struct layout *layout, unsigned copy, uint32_t cluster)
+{
+	uint8_t *table;
+
+	table = image + (layout->reserved + copy * layout->fat_sectors) * 512U;
+	if (layout->fat32)
+		return table + cluster * 4U;
+	return table + cluster * 2U;
+}
+
+/* Reads the entry of a cluster in one copy of the table. */
+static uint32_t
+table_entry(const struct layout *layout, unsigned copy, uint32_t cluster)
+{
+	const uint8_t *bytes;
+	uint32_t value;
+
+	bytes = table_bytes(layout, copy, cluster);
+	value = (uint32_t)bytes[0] | ((uint32_t)bytes[1] << 8);
+	if (layout->fat32) {
+		value |= ((uint32_t)bytes[2] << 16) | ((uint32_t)bytes[3] << 24);
+		value &= 0x0fffffffU;
+	}
+	return value;
+}
+
+/* The clusters a volume has. */
+static uint32_t
+cluster_total(const struct layout *layout)
+{
+	uint32_t data;
+
+	data = layout->sectors - layout->reserved - 2U * layout->fat_sectors;
+	data -= layout->root_entries * 32U / 512U;
+	return data / layout->sectors_per_cluster;
+}
+
+/* Counts the clusters a copy of the table calls free. */
+static uint32_t
+free_clusters(const struct layout *layout, unsigned copy)
+{
+	uint32_t cluster;
+	uint32_t count;
+
+	count = 0;
+	for (cluster = 2; cluster < cluster_total(layout) + 2U; cluster++) {
+		if (table_entry(layout, copy, cluster) == 0)
+			count++;
+	}
+	return count;
+}
+
+/* Writes the pattern from the start of a file up to a length. */
+static void
+write_pattern(struct file *file, size_t length)
+{
+	static uint8_t bytes[4096];
+	struct io_context context;
+	size_t offset;
+	size_t piece;
+	size_t i;
+	ssize_t count;
+
+	memset(&context, 0, sizeof(context));
+	for (offset = 0; offset < length; offset += piece) {
+		piece = length - offset;
+		if (piece > sizeof(bytes))
+			piece = sizeof(bytes);
+		for (i = 0; i < piece; i++)
+			bytes[i] = pattern(offset + i);
+		count = file->f_ops->pwrite_internal(file, bytes, piece, (off_t)offset, 0, NULL, &context);
+		if (count != (ssize_t)piece)
+			must("write the pattern", EIO);
+	}
+}
+
+/* Reads a file: the pattern up to the data's end, zeroes from there on. */
+static void
+check_content(const char *what, struct file *file, size_t data, size_t length)
+{
+	static uint8_t bytes[4096];
+	size_t offset;
+	size_t piece;
+	size_t i;
+	ssize_t count;
+	uint8_t wanted;
+
+	for (offset = 0; offset < length; offset += piece) {
+		piece = length - offset;
+		if (piece > sizeof(bytes))
+			piece = sizeof(bytes);
+		memset(bytes, 0xee, sizeof(bytes));
+		count = file->f_ops->pread(file, bytes, piece, (off_t)offset);
+		if (count != (ssize_t)piece) {
+			check_number(what, (uint64_t)count, piece);
+			return;
+		}
+		for (i = 0; i < piece; i++) {
+			wanted = 0;
+			if (offset + i < data)
+				wanted = pattern(offset + i);
+			if (bytes[i] != wanted) {
+				printf("FAIL %s: %s: byte %zu is %u, not %u\n", width, what,
+				    offset + i, bytes[i], wanted);
+				failures++;
+				return;
+			}
+		}
+	}
+}
+
+/* Makes a file holding the pattern and mounts the volume afresh. */
+static void
+prepare(const struct layout *layout, const char *name, size_t length)
+{
+	struct file *file;
+
+	if (mounted == NULL) {
+		format(layout);
+		mounted = mount_volume();
+	}
+	file = open_file(name, 1);
+	write_pattern(file, length);
+	close_file(file);
+	must("sync", fat_filesystem_type.sync(mounted));
+	remount_volume();
+}
+
+/*
+ * Shortens a file of old_size bytes to new_size, which gives back the
+ * clusters past new_size, and grows it back again.
+ */
+static void
+shrink_case(const struct layout *layout, const char *name, size_t old_size, size_t new_size)
+{
+	struct file *file;
+	uint32_t free_before[2];
+	uint32_t released;
+	size_t unit;
+	unsigned copy;
+	int error;
+
+	/* The clusters the old length held and the new one does not. */
+	unit = cluster_size(layout);
+	released = (uint32_t)((old_size + unit - 1U) / unit - (new_size + unit - 1U) / unit);
+
+	prepare(layout, name, old_size);
+	for (copy = 0; copy < 2; copy++)
+		free_before[copy] = free_clusters(layout, copy);
+
+	file = open_file(name, 0);
+	error = truncate_file(file, (off_t)new_size);
+	if (error != 0) {
+		printf("FAIL %s: shrink %zu to %zu failed with %d\n", width, old_size, new_size, error);
+		failures++;
+		close_file(file);
+		return;
+	}
+
+	check_number("shrink: size", size_of(file->f_inode), new_size);
+	check_content("shrink: content", file, new_size, new_size);
+	for (copy = 0; copy < 2; copy++)
+		check_number("shrink: free clusters", free_clusters(layout, copy), free_before[copy] + released);
+	check_number("shrink: stored size", stored_size(name), new_size);
+
+	/* The clusters taken back again read as zeroes past the kept bytes. */
+	must("grow", truncate_file(file, (off_t)old_size));
+	check_content("shrink: grown again", file, new_size, old_size);
+	for (copy = 0; copy < 2; copy++)
+		check_number("shrink: free after growth", free_clusters(layout, copy), free_before[copy]);
+	close_file(file);
+
+	/* The next mount of the volume reads the same bytes. */
+	must("sync", fat_filesystem_type.sync(mounted));
+	remount_volume();
+	file = open_file(name, 0);
+	check_number("shrink: grown size, next mount", size_of(file->f_inode), old_size);
+	check_content("shrink: content, next mount", file, new_size, old_size);
+	close_file(file);
+}
+
+/* Shortens files within a cluster, to its boundary and by several. */
+static void
+test_shrink(const struct layout *layout)
+{
+	size_t unit;
+
+	unit = cluster_size(layout);
+	shrink_case(layout, "s1.bin", 1000, 10);
+	shrink_case(layout, "s2.bin", 3U * unit, unit);
+	shrink_case(layout, "s3.bin", 2U * unit + 1U, 2U * unit);
+	shrink_case(layout, "s4.bin", 4U * unit, unit + 1U);
+	shrink_case(layout, "s5.bin", 5U * unit, 10);
+}
+
+/* A chain with a link that names no cluster stops a truncate. */
+static void
+broken_chain(const struct layout *layout, uint32_t link)
+{
+	struct file *file;
+	uint32_t cluster;
+	uint32_t value;
+	unsigned copy;
+	size_t unit;
+
+	unit = cluster_size(layout);
+	prepare(layout, "bad.bin", 3U * unit);
+
+	/* The first link of the chain is made to name no cluster. */
+	for (cluster = 2; cluster < cluster_total(layout) + 2U; cluster++) {
+		value = table_entry(layout, 0, cluster);
+		if (value >= 2 && value < end_marker(layout))
+			break;
+	}
+	if (cluster == cluster_total(layout) + 2U)
+		must("find a link of the chain", ENOENT);
+	for (copy = 0; copy < 2; copy++)
+		put(table_bytes(layout, copy, cluster), link, layout->fat32 ? 4U : 2U);
+	remount_volume();
+
+	file = open_file("bad.bin", 0);
+	check_number("broken chain: truncate", (uint64_t)truncate_file(file, 10), EIO);
+	check_number("broken chain: size", size_of(file->f_inode), 3U * unit);
+	close_file(file);
+	check_number("broken chain: stored size", stored_size("bad.bin"), 3U * unit);
+}
+
+/* A link to a free cluster is corrupt. */
+static void
+test_broken_chain_free(const struct layout *layout)
+{
+	broken_chain(layout, 0);
+}
+
+/* So is a link to a reserved one. */
+static void
+test_broken_chain_reserved(const struct layout *layout)
+{
+	broken_chain(layout, 1);
+}
+
+/* Makes the disk fail from its given write or flush on; 0 makes it whole. */
+static void
+fail_steps(unsigned from, unsigned count, int lands)
+{
+	steps = 0;
+	fail_from = from;
+	fail_count = count;
+	fail_lands = lands;
+	injected = 0;
+	fail_later = 0;
+	count_reads = 0;
+}
+
+/*
+ * Reads a file through a second mount of the volume.  It has one of two
+ * lengths, holds the pattern as far as the old one and zeroes past it.
+ */
+static void
+check_stored(const char *what, const char *name, size_t old_size, size_t new_size)
+{
+	struct mount *kept;
+	struct file *file;
+	size_t size;
+
+	kept = mounted;
+	mounted = mount_volume();
+	file = open_file(name, 0);
+	size = (size_t)size_of(file->f_inode);
+	if (size != old_size && size != new_size)
+		check_number(what, size, new_size);
+	check_content(what, file, old_size, size);
+	close_file(file);
+	unmount_volume(mounted);
+	mounted = kept;
+}
+
+/*
+ * Truncates a file while the disk fails, looks at what the volume holds then
+ * and after the disk works again, and lets another file take clusters.
+ */
+static void
+failing_truncate(const struct layout *layout, size_t old_size, size_t new_size)
+{
+	static const unsigned counts[] = { 1, 2, 3, 4, 6, 9, 100000 };
+	struct io_context context;
+	struct file *file;
+	struct file *other;
+	uint8_t *kept;
+	size_t kept_length;
+	size_t unit;
+	unsigned before;
+	unsigned from;
+	unsigned count;
+	unsigned done;
+	ssize_t written;
+	int error;
+	int lands;
+
+	unit = cluster_size(layout);
+	memset(&context, 0, sizeof(context));
+
+	/* Keeps the volume's tables and first clusters, which each run starts from. */
+	prepare(layout, "cut.bin", old_size);
+	other = open_file("other.bin", 1);
+	close_file(other);
+	unmount_volume(mounted);
+	kept_length = (size_t)(layout->reserved + 2U * layout->fat_sectors + layout->root_entries * 32U / 512U) * 512U + 64U * unit;
+	kept = malloc(kept_length);
+	if (kept == NULL)
+		must("the volume's copy", ENOMEM);
+	memcpy(kept, image, kept_length);
+
+	/* Every length of a run of failures starts at every step, until none is hit. */
+	for (count = 0; count < sizeof(counts) / sizeof(counts[0]); count++) {
+		for (lands = 0; lands < 2; lands++) {
+			done = 0;
+			for (from = 1; !done; from++) {
+				before = failures;
+				memcpy(image, kept, kept_length);
+				mounted = mount_volume();
+				file = open_file("cut.bin", 0);
+				other = open_file("other.bin", 0);
+				fail_steps(from, counts[count], lands);
+				error = truncate_file(file, (off_t)new_size);
+				if (injected == 0)
+					done = 1;
+				else
+					check_number("failing disk: truncate fails", error != 0, 1);
+
+				/* What a mount after a power failure would find. */
+				fail_steps(0, 0, 0);
+				check_stored("failing disk: stored", "cut.bin", old_size, new_size);
+
+				/* A file that one failure kept from being made shorter is as it was. */
+				if (error != 0 && counts[count] == 1 && new_size < old_size)
+					check_number("failing disk: put back", stored_size("cut.bin"), old_size);
+
+				/* Another file takes clusters, if the volume still takes writes. */
+				written = other->f_ops->pwrite_internal(other, kept, 4U * unit, 0, 0, NULL, &context);
+				(void)other->f_ops->close(other);
+				inode_release(other->f_inode);
+				free(other);
+
+				/* A volume that does has equal tables, and the open file is whole. */
+				if (written != -EROFS) {
+					check_number("failing disk: other file", (uint64_t)written, 4U * unit);
+					check_number("failing disk: tables differ", memcmp(table_bytes(layout, 0, 0), table_bytes(layout, 1, 0), layout->fat_sectors * 512U) != 0, 0);
+					check_content("failing disk: open file", file, old_size, (size_t)size_of(file->f_inode));
+				}
+				(void)file->f_ops->close(file);
+				inode_release(file->f_inode);
+				free(file);
+				(void)fat_filesystem_type.sync(mounted);
+				check_stored("failing disk: stored later", "cut.bin", old_size, new_size);
+				unmount_volume(mounted);
+				if (failures != before)
+					printf("  %zu to %zu, step %u, %u failing, landing %d\n", old_size, new_size, from, counts[count], lands);
+			}
+		}
+	}
+	free(kept);
+	mounted = NULL;
+}
+
+/* Truncates on a disk that fails: shorter, to nothing and longer. */
+static void
+test_failing_disk(const struct layout *layout)
+{
+	size_t unit;
+
+	unit = cluster_size(layout);
+	failing_truncate(layout, 5U * unit, unit + 1U);
+	failing_truncate(layout, 5U * unit, 0);
+	failing_truncate(layout, unit + 1U, 4U * unit);
+	failing_truncate(layout, 0, 3U * unit);
+
+	/* More clusters are given back than one change of the table takes. */
+	failing_truncate(layout, 40U * unit, unit + 1U);
+
+	/* The caller takes a mount down. */
+	format(layout);
+	mounted = mount_volume();
+}
+
+/* The renames that are run on a failing disk. */
+enum rename_kind {
+	RENAME_NEW,
+	RENAME_OVER,
+	RENAME_DIRECTORY,
+};
+
+/* Makes a directory in the root. */
+static void
+make_directory(const char *name)
+{
+	struct inode_creation_request request;
+	struct componentname wanted;
+	struct inode *inode;
+
+	memset(&request, 0, sizeof(request));
+	request.origin = INODE_CREATION_USER;
+	request.type = INODE_DIR;
+	request.mode = 0755;
+	wanted = component(name);
+	must("mkdir", mounted->m_root->i_op->mkdir(mounted->m_root, &wanted, &request, &inode));
+	inode_release(inode);
+}
+
+/* Counts the directories whose dot-dot record does not name the root. */
+static unsigned
+moved_directories(const uint8_t *bytes, size_t length)
+{
+	size_t offset;
+	unsigned count;
+
+	count = 0;
+	for (offset = 0; offset < length; offset += 512U) {
+		if (memcmp(bytes + offset, ".          ", 11) != 0 ||
+		    memcmp(bytes + offset + 32, "..         ", 11) != 0)
+			continue;
+		if (bytes[offset + 32 + 26] != 0 || bytes[offset + 32 + 27] != 0)
+			count++;
+	}
+	return count;
+}
+
+/* Tells whether the next mount of the volume shows a name in its root. */
+static int
+stored_name(const char *name)
+{
+	struct componentname wanted;
+	struct mount *second;
+	struct inode *inode;
+	int error;
+
+	second = mount_volume();
+	wanted = component(name);
+	error = second->m_root->i_op->lookup(second->m_root, &wanted, &inode);
+	unmount_volume(second);
+	return error == 0;
+}
+
+/*
+ * Renames something while two accesses of the disk fail, and looks at what is
+ * left of the old name and of the new one.
+ */
+static void
+failing_rename(const struct layout *layout, enum rename_kind kind)
+{
+	struct inode_creation_request request;
+	struct componentname from;
+	struct componentname to;
+	struct componentname probe;
+	struct inode *source;
+	struct inode *target;
+	struct inode *made;
+	struct file *file;
+	uint8_t *kept;
+	const char *held_name;
+	size_t kept_length;
+	size_t unit;
+	unsigned before;
+	unsigned first;
+	unsigned second;
+	unsigned refused;
+	int done;
+	int error;
+	int stopped;
+
+	unit = cluster_size(layout);
+
+	/* Keeps the volume's tables and first clusters, which each run starts from. */
+	prepare(layout, "old.bin", unit + 1U);
+	if (kind == RENAME_OVER) {
+		file = open_file("new.bin", 1);
+		write_pattern(file, 2U * unit + 1U);
+		close_file(file);
+	}
+	make_directory("olddir");
+	make_directory("sub");
+	must("sync", fat_filesystem_type.sync(mounted));
+	unmount_volume(mounted);
+	kept_length = (size_t)(layout->reserved + 2U * layout->fat_sectors + layout->root_entries * 32U / 512U) * 512U + 32U * unit;
+	kept = malloc(kept_length);
+	if (kept == NULL)
+		must("the volume's copy", ENOMEM);
+	memcpy(kept, image, kept_length);
+
+	from = component(kind == RENAME_DIRECTORY ? "olddir" : "old.bin");
+	to = component(kind == RENAME_DIRECTORY ? "newdir" : "new.bin");
+	probe = component("probe.bin");
+	memset(&request, 0, sizeof(request));
+	request.origin = INODE_CREATION_USER;
+	request.type = INODE_REG;
+	request.mode = 0755;
+	refused = 0;
+
+	/* The first failure is at every access in turn, and the second at every later one. */
+	done = 0;
+	for (first = 1; !done; first++) {
+		injected = 2;
+		for (second = first + 1U; injected == 2; second++) {
+			before = failures;
+			memcpy(image, kept, kept_length);
+			mounted = mount_volume();
+			target = mounted->m_root;
+			if (kind == RENAME_DIRECTORY)
+				target = find(mounted, "sub");
+			source = find(mounted, from.cn_nameptr);
+			fail_steps(first, 1, 0);
+			fail_later = second;
+			count_reads = 1;
+			error = mounted->m_root->i_op->rename(mounted->m_root, &from, target, &to, 0);
+			count_reads = 0;
+			fail_from = 0;
+			fail_later = 0;
+			if (injected == 0)
+				done = 1;
+			else
+				check_number("failing rename: rename fails", error != 0, 1);
+			inode_release(source);
+
+			/* The old name has kept its file, and so it stays. */
+			if (error != 0) {
+				error = fat_filesystem_type.sync(mounted);
+				made = NULL;
+				stopped = mounted->m_root->i_op->create(mounted->m_root, &probe, &request, &made) == EROFS;
+				if (made != NULL)
+					inode_release(made);
+				if (!stopped)
+					check_number("failing rename: sync", (uint64_t)error, 0);
+				if (injected == 1)
+					check_number("failing rename: stopped by one failure", (uint64_t)stopped, 0);
+
+				/* The new name is gone, or is the file it was. */
+				if (kind == RENAME_OVER && !stopped)
+					check_number("failing rename: target", stored_size("new.bin"), 2U * unit + 1U);
+				error = 0;
+				if (kind != RENAME_DIRECTORY)
+					error = mounted->m_root->i_op->unlink(mounted->m_root, &to);
+				if (stopped) {
+					refused++;
+					if (kind != RENAME_DIRECTORY)
+						check_number("failing rename: unlink is refused", error != 0, 1);
+				} else if (kind == RENAME_NEW) {
+					check_number("failing rename: no new name", (uint64_t)error, ENOENT);
+				} else if (kind == RENAME_OVER) {
+					check_number("failing rename: unlink of the target", (uint64_t)error, 0);
+				} else {
+					check_number("failing rename: dot-dot", moved_directories(image, kept_length), 0);
+				}
+				error = fat_filesystem_type.sync(mounted);
+				if (!stopped)
+					check_number("failing rename: second sync", (uint64_t)error, 0);
+				held_name = from.cn_nameptr;
+				if (stopped && !stored_name(held_name))
+					held_name = kind == RENAME_DIRECTORY ? "sub" : to.cn_nameptr;
+				check_stored("failing rename: file", kind == RENAME_DIRECTORY ? "old.bin" : held_name, unit + 1U, unit + 1U);
+				(void)stored_size(held_name);
+			}
+			if (target != mounted->m_root)
+				inode_release(target);
+			unmount_volume(mounted);
+			if (failures != before)
+				printf("  kind %u, accesses %u and %u failing\n", (unsigned)kind, first, second);
+		}
+	}
+
+	/* Some of the failures leave a rename that cannot be taken back. */
+	check_number("failing rename: some stop the volume", refused != 0, 1);
+	free(kept);
+	mounted = NULL;
+}
+
+/* Renames on a disk that fails: to a new name, over a file, to another directory. */
+static void
+test_failing_rename(const struct layout *layout)
+{
+	failing_rename(layout, RENAME_NEW);
+	failing_rename(layout, RENAME_OVER);
+	failing_rename(layout, RENAME_DIRECTORY);
+
+	/* The caller takes a mount down. */
+	format(layout);
+	mounted = mount_volume();
+}
+
+/*
+ * A rename over a file whose target was put back in memory, but could not be
+ * written, does not stop the volume: the next sync writes the target.
+ */
+static void
+test_rename_put_back_later(const struct layout *layout)
+{
+	struct componentname from;
+	struct componentname to;
+	struct inode *root;
+	struct file *file;
+	size_t unit;
+	int error;
+
+	unit = cluster_size(layout);
+	prepare(layout, "old.bin", unit + 1U);
+	file = open_file("new.bin", 1);
+	write_pattern(file, 2U * unit + 1U);
+	close_file(file);
+	must("sync", fat_filesystem_type.sync(mounted));
+
+	/*
+	 * The steps are the target's write, a flush, the old name's removal,
+	 * its undoing and a flush, and the write that puts the target back.
+	 */
+	from = component("old.bin");
+	to = component("new.bin");
+	root = mounted->m_root;
+	fail_steps(3, 1, 0);
+	fail_later = 6;
+	error = root->i_op->rename(root, &from, root, &to, 0);
+	check_number("put back later: rename", (uint64_t)error, EIO);
+	check_number("put back later: steps", steps, 6);
+	check_number("put back later: injected", injected, 2);
+	fail_steps(0, 0, 0);
+
+	check_number("put back later: sync", (uint64_t)fat_filesystem_type.sync(mounted), 0);
+	check_number("put back later: old name", stored_size("old.bin"), unit + 1U);
+	check_number("put back later: target", stored_size("new.bin"), 2U * unit + 1U);
+}
+
+int
+main(void)
+{
+	static void (*const cases[])(const struct layout *) = {
+		test_shrink,
+		test_broken_chain_free,
+		test_broken_chain_reserved,
+		test_failing_disk,
+		test_failing_rename,
+		test_rename_put_back_later,
+	};
+	size_t i;
+	size_t n;
+
+	/* Runs every case on a new volume of each width. */
+	for (i = 0; i < sizeof(layouts) / sizeof(layouts[0]); i++) {
+		width = layouts[i].name;
+		for (n = 0; n < sizeof(cases) / sizeof(cases[0]); n++) {
+			cases[n](&layouts[i]);
+			unmount_volume(mounted);
+			mounted = NULL;
+		}
+	}
+	free(image);
+
+	if (failures != 0) {
+		printf("fat-truncate-host-test: %u failure(s)\n", failures);
+		return 1;
+	}
+	printf("fat-truncate-host-test: ok\n");
+	return 0;
+}

@@ -453,6 +453,14 @@ surface_lazy_make(
 	}
 
 	/* The accessors of bind's other tables, the higher range first. */
+	if (number >= BIND_LAZY_REFLECT) {
+		error = bind_reflect_lazy_make(realm, number - BIND_LAZY_REFLECT, value);
+		if (error != 0)
+			return error;
+
+		/* Succeeded: the reflected member's accessor is made. */
+		return 0;
+	}
 	if (number >= BIND_LAZY_HANDLER) {
 		error = bind_handler_lazy_make(realm, number - BIND_LAZY_HANDLER, value);
 		if (error != 0)

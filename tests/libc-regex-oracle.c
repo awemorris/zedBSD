@@ -152,26 +152,6 @@ regex_oracle_match(
 	return 0;
 }
 
-/*
- * Tells whether the pattern can match exactly from start to end.
- */
-int
-regex_oracle_possible(
-	const struct regex_oracle_pattern *pattern,
-	const char *subject,
-	int start,
-	int end)
-{
-	static struct search search;
-	unsigned long ends;
-
-	/* Looks for the end among all the ends. */
-	begin(&search, pattern, subject);
-	ends = node_ends(&search, pattern->root, start);
-
-	return (ends & (1UL << end)) != 0;
-}
-
 /* Makes one to three branches. */
 static int
 random_branches(
