@@ -786,11 +786,15 @@ static void
 test_separator(void)
 {
 	struct text_case test;
+	char result[OUTPUT_MAX];
+	unsigned long errors;
+	int status;
 	static const char *const plus[] = { "-Dp=+" };
 	static const char *const minus[] = { "-Dm=-" };
 	static const char *const empty[] = { "-DE=" };
 	static const char *const number[] = { "-DA=1e" };
 	static const char *const call[] = { "-DI(x)=x" };
+	static const char *const quote[] = { "-DQ(x)=#x" };
 	static const char *const identity[] = { "-DJ(a)=a" };
 	static const char *const constants[] = { "-DS=\"a\"", "-DC='c'" };
 
@@ -868,6 +872,26 @@ test_separator(void)
 	test.option_count = 1;
 	test.line_markers = 0;
 	expect_output(&test, "don't\nx it's here\nsay \"hi\n");
+
+	/* So is one in a definition: the replacement is written as it stands, with nothing put between the open literal and what follows the macro. */
+	case_init(&test, "#define X don't\nX+y\n");
+	test.line_markers = 0;
+	expect_output(&test, "don't+y\n");
+
+	/* A directive that takes a literal refuses an open one, from a macro too: the #if is an error and its group is skipped. */
+	case_init(&test, "#define C 'ab\n#if C == 'a'\nyes\n#endif\n");
+	test.line_markers = 0;
+	status = run_case(&test, result, sizeof(result), &errors);
+	CHECK_I64(status, 0);
+	CHECK_U64(errors, 1);
+	CHECK_STR(result, "");
+
+	/* The # operator escapes an open literal as it does a closed one. */
+	case_init(&test, "Q(say \"hi\n)\n");
+	test.options = quote;
+	test.option_count = 1;
+	test.line_markers = 0;
+	expect_output(&test, "\"say \\\"hi\"\n");
 
 	/* Each run of white space becomes one space, and a line's indentation is dropped. */
 	case_init(&test, "   a   +   b  /* c */  d\n");

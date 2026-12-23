@@ -1394,11 +1394,13 @@ stringize(
 		if (index > 0 && (token->flags & PP_TOKEN_LEADING_SPACE) != 0)
 			zc_buf_putc(&text, ' ');
 
-		/* Only a string literal or a character constant has its " and \ escaped. */
+		/* Only a string literal or a character constant has its " and \ escaped, one left open to the end of its line too. */
 		escape = 0;
 		if (token->kind == PP_TOKEN_STRING_LITERAL)
 			escape = 1;
 		else if (token->kind == PP_TOKEN_CHAR_CONSTANT)
+			escape = 1;
+		else if (pp_lex_open_literal(pp, token))
 			escape = 1;
 		append_escaped(&text, token->spelling, escape);
 	}

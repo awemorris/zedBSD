@@ -55,7 +55,6 @@ static void drain_changes(struct pp_state *pp, size_t count, const struct pp_tok
 static void write_predefined(struct pp_state *pp, struct zc_buf *out, int line_markers);
 static void write_marker(struct zc_buf *out, unsigned long line, const char *file, int flag);
 static int needs_separator(struct pp_state *pp, const struct pp_token *previous, const struct pp_token *next);
-static int is_open_literal(struct pp_state *pp, const struct pp_token *token);
 static unsigned long count_newlines(const char *text, size_t length);
 
 /*
@@ -440,34 +439,6 @@ write_marker(
 }
 
 /*
- * Tells whether token is a character constant or string literal whose
- * quote was left open (it ran to the end of its line), which cannot be
- * read back even on its own.  Nothing is diagnosed.
- */
-static int
-is_open_literal(
-	struct pp_state *pp,
-	const struct pp_token *token)
-{
-	struct pp_token tokens[2];
-	unsigned count;
-	int status;
-
-	/* Only a quoted token can be left open. */
-	if (token->kind != PP_TOKEN_CHAR_CONSTANT && token->kind != PP_TOKEN_STRING_LITERAL)
-		return 0;
-
-	/* Reads the spelling alone, quietly: an open quote is a lexical error. */
-	count = 0;
-	status = pp_lex_spelling(pp, token->spelling, token->length, 1, tokens, 2, &count);
-	if (status < 0)
-		return 1;
-
-	/* The quote is closed. */
-	return 0;
-}
-
-/*
  * Tells whether a space must separate two tokens so they do not join.
  *
  * Two tokens written with nothing between them are read back as the
@@ -501,6 +472,10 @@ needs_separator(
 	if (previous->kind == PP_TOKEN_STRING_LITERAL || previous->kind == PP_TOKEN_CHAR_CONSTANT)
 		return 0;
 
+	/* So is a literal left open: it ran to the end of its line, and only a macro's next token can follow it. */
+	if (pp_lex_open_literal(pp, previous))
+		return 0;
+
 	/* A bracket, a semicolon or a comma is a whole token that no other token continues. */
 	if (previous->length == 1) {
 		found = strchr(closed_punctuators, previous->spelling[0]);
@@ -523,7 +498,7 @@ needs_separator(
 
 	/* A text that cannot be read as tokens must be kept apart, unless only the open literal after the previous token fails. */
 	if (status < 0) {
-		if (count == 1 && tokens[0].length == previous->length && is_open_literal(pp, next))
+		if (count == 1 && tokens[0].length == previous->length && pp_lex_open_literal(pp, next))
 			return 0;
 		return 1;
 	}
