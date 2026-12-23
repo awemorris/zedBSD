@@ -1201,6 +1201,21 @@ int bind_reflection_base(struct dom_document *document, struct net_url *base);
 int bind_csp_compile_strings(struct vm_realm *realm, const struct vm_string *source);
 int bind_reflect_url_get(struct vm_realm *realm, vm_value receiver, int tag, const char *name, vm_value *result);
 int bind_reflect_url_set(struct vm_realm *realm, vm_value receiver, int tag, const char *name, const vm_value *args, unsigned count, vm_value *result);
+/*
+ * The reflection of content attributes (html-reflection.c).  The tag is the
+ * receiver's brand, an HTML element of that tag; write and store take an
+ * element the caller has branded.
+ */
+int bind_reflection_get(struct vm_realm *realm, vm_value receiver, int tag, const char *name, vm_value *result);
+int bind_reflection_set(struct vm_realm *realm, vm_value receiver, int tag, const char *name, const vm_value *args, unsigned count);
+int bind_reflection_write(struct vm_realm *realm, struct dom_element *element, const char *name, vm_value value);
+int bind_reflection_equal_folded(const struct vm_string *text, const char *keyword);
+int bind_reflection_bool_get(struct vm_realm *realm, vm_value receiver, int tag, const char *name, vm_value *result);
+int bind_reflection_bool_set(struct vm_realm *realm, vm_value receiver, int tag, const char *name, const vm_value *args, unsigned count);
+int bind_reflection_ulong_get(struct vm_realm *realm, vm_value receiver, int tag, const char *name, uint32_t fallback, vm_value *result);
+int bind_reflection_ulong_set(struct vm_realm *realm, vm_value receiver, int tag, const char *name, uint32_t fallback, const vm_value *args, unsigned count);
+int bind_reflection_store(struct vm_realm *realm, struct dom_element *element, const char *name, const char *text);
+int bind_reflection_parse_integer(const struct vm_string *text, int *negative, uint32_t *magnitude);
 int bind_object_document(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 int bind_object_svg_document(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 void bind_frames_attach(struct bind_window *window);
@@ -1378,15 +1393,20 @@ int bind_surface_install(struct bind_window *window, struct vm_function *const *
 /*
  * The numbers of the values made later of the accessors of bind's tables,
  * above the surface table's: a style property's by its place in the list,
- * an event handler's by its interface above its type's index.  The realm's
- * maker (bind_surface_begin) passes each to the file whose table it is.
+ * an event handler's by its interface above its type's index, a reflected
+ * member's by its place in its table.  The realm's maker
+ * (bind_surface_begin) passes each to the file whose table it is.
  */
 #define BIND_LAZY_STYLE		0x100000U
 #define BIND_LAZY_HANDLER	0x200000U
+#define BIND_LAZY_REFLECT	0x300000U
 /* Gives the realm the maker of its window's values made later, before any object takes one. */
 void bind_surface_begin(struct vm_realm *realm);
 int bind_style_lazy_make(struct vm_realm *realm, uint32_t index, vm_value *value);
 int bind_handler_lazy_make(struct vm_realm *realm, uint32_t number, vm_value *value);
+int bind_reflect_lazy_make(struct vm_realm *realm, uint32_t number, vm_value *value);
+/* Defines the members of an interface (a BIND_ index) that only reflect a content attribute on its prototype (reflect-table.c). */
+int bind_define_reflections(struct bind_window *window, struct vm_object *prototype, int interface);
 /* Gives a surface number's interface object, making it and its parents when needed (0, EINVAL or ENOMEM). */
 int bind_surface_object(struct bind_window *window, uint32_t number, struct vm_object **object);
 /* Gives a surface number's interface prototype; a namespace has none (0, EINVAL or ENOMEM). */
@@ -1693,6 +1713,8 @@ int bind_wrap(struct bind_window *window, struct dom_node *node, vm_value *value
 int bind_elements_from_point(struct vm_realm *realm, struct dom_node *scope, const char *method, const char *interface, const vm_value *args, unsigned count, int all, vm_value *result);
 int bind_wrap_or_null(struct bind_window *window, struct dom_node *node, vm_value *value);
 struct dom_node *bind_node_of(vm_value value);
+/* The interface (a BIND_ index, or past them a surface table's) a node's wrapper has. */
+int bind_node_interface_index(const struct dom_node *node);
 struct bind_window *bind_document_window(struct dom_document *document);
 int bind_interface_prototype(struct bind_window *window, struct dom_document *document, int index, struct vm_object **prototype);
 int bind_this_node(struct vm_realm *realm, vm_value this_value, struct dom_node **node);
