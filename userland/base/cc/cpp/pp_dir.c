@@ -884,6 +884,9 @@ pp_next(
 	for (;;) {
 		found = pp_read_raw(pp, token);
 
+		/* The changes of file met so far come before this token; a lookahead for a macro's parenthesis may meet more after it. */
+		pp->file_changes_before = pp->file_changes.count;
+
 		/* Reports an error that stopped the run while the token was read. */
 		if (pp->stopped)
 			return -1;
