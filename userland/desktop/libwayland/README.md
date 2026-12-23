@@ -43,7 +43,10 @@ permissions are checked by the compositor/GPU layers. Revision two adds
 and its payload generation that the surface's next commit waits for.
 Revision three adds `set_alpha`, and revision four the factory's event
 `overlay_caps(formats, flags, max_src_width, max_src_height, max_dst_width,
-max_dst_height)`: what the compositor's overlay plane can show for the client
+max_dst_height)`: what the compositor's overlay plane can show, told at the
+binding and whenever it changes. It tells the output's capability alone, not
+whether the client's video can be shown now: a video the overlay will not carry
+for now is composed without a change of what is told
 (`kl_gpu_buffer_v1_add_listener`).
 
 [API-PROVENANCE.md](API-PROVENANCE.md) records pinned
