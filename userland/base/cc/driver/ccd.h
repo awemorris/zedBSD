@@ -86,12 +86,14 @@ struct ccd_operand {
 };
 
 /*
- * What the command prints in place of any work (-dumpmachine, -dumpversion).
+ * What the command prints in place of any work (-dumpmachine, -dumpversion,
+ * --version).
  */
 enum ccd_print {
 	CCD_PRINT_NONE,			/* the default: process the operands */
 	CCD_PRINT_MACHINE,		/* -dumpmachine: the target triple */
-	CCD_PRINT_VERSION		/* -dumpversion, -dumpfullversion: the version */
+	CCD_PRINT_VERSION,		/* -dumpversion, -dumpfullversion: the version */
+	CCD_PRINT_IDENTITY		/* --version: the name and version, then the target triple */
 };
 
 /*
@@ -146,7 +148,7 @@ struct ccd_options {
 	int allow_bool;			/* _Bool accepted as an extension in C89 mode; 1 by default */
 	int shared_code;		/* -fPIC or -fpic last (not cancelled by a later -fno-pic or -fno-PIC), or -G or -shared: the objects may go into a shared object, so a _Thread_local access uses the general-dynamic model (ir_module.may_be_shared); 0 by default */
 	int verbose;			/* -v */
-	enum ccd_print print;		/* the first of -dumpmachine, -dumpversion and -dumpfullversion: print it and do nothing else */
+	enum ccd_print print;		/* the first of -dumpmachine, -dumpversion, -dumpfullversion and --version: print it and do nothing else */
 	enum ccd_dependencies dependencies;
 	int dependency_phony;		/* -MP */
 	const char *dependency_file;	/* -MF, or NULL */
