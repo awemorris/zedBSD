@@ -997,6 +997,7 @@ page_load_file(
 {
 	struct wb_buffer buffer;
 	struct wb_buffer full;
+	struct net_timing timing;
 	int error;
 
 	/* The page's scripts and images find their files from the page's, by its absolute path. */
@@ -1019,12 +1020,19 @@ page_load_file(
 		return error;
 
 	/* Reads the file. */
+	memset(&timing, 0, sizeof(timing));
+	timing.begun_us = wb_stats_now_us();
+	timing.protocol = 1;
 	wb_buffer_init(&buffer);
 	error = wb_file_read(path, &buffer);
 	if (error != 0) {
 		wb_buffer_release(&buffer);
 		return error;
 	}
+
+	/* The read of the document, for its navigation entry. */
+	timing.finished_us = wb_stats_now_us();
+	page_navigation_timing(page->window, page->base, 200, "text/html", strlen("text/html"), buffer.length, &timing, page->navigation_type);
 
 	/* Loads its bytes. */
 	if (page_file_xhtml(path))
@@ -1052,6 +1060,7 @@ page_load_location(
 {
 	struct net_url url;
 	struct net_response response;
+	struct net_timing timing;
 	struct wb_buffer where;
 	int local;
 	int error;
@@ -1075,9 +1084,13 @@ page_load_location(
 		return error;
 	net_url_release(&url);
 
-	/* The document's bytes and its final URL. */
+	/* The document's bytes and its final URL, and when the fetch began and ended (the only steps a fetch at once tells). */
+	memset(&timing, 0, sizeof(timing));
+	timing.begun_us = wb_stats_now_us();
+	timing.protocol = 1;
 	wb_buffer_init(&where);
 	error = page_fetch_response_now(page, location, NET_FETCH_DOCUMENT, &response);
+	timing.finished_us = wb_stats_now_us();
 
 	/* The page's location: a file's path, or the final URL. */
 	if (error == 0)
@@ -1101,6 +1114,10 @@ page_load_location(
 		page_sandbox_add(page, page_policy_sandbox((const char *)response.headers.data, response.headers.length));
 	if (error == 0)
 		error = page_policy_install(page->window, response.status, (const char *)response.headers.data, response.headers.length, page->base);
+	if (error == 0) {
+		page_navigation_timing(page->window, page->base, response.status, wb_buffer_string(&response.content_type), response.content_type.length,
+		    response.body.length, &timing, page->navigation_type);
+	}
 	if (error == 0)
 		error = page_load_document(page, response.body.data, response.body.length,
 		wb_buffer_string(&response.content_type), response.content_type.length);

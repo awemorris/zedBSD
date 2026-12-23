@@ -324,6 +324,10 @@ struct browser_view {
 	struct net_loader *loader;
 	struct net_request *pending;
 	char *pending_path;
+	/* When (wb_stats_now_us) the load in flight was asked for: the new page's time 0. */
+	int64_t pending_began_us;
+	/* What the loader noted of the arrived document's fetch, for its navigation entry. */
+	struct net_timing arrived_timing;
 	/* The URL of the document the load in flight was started from (NULL: none); its page reads it for document.referrer. */
 	char *pending_referrer;
 	/* The referrer policy that load's request is made with (a NET_REFERRER_*), for document.referrer too. */
@@ -531,8 +535,9 @@ static void view_finish_check(struct browser_view *view);
 static void view_keep(struct browser_view *view, struct page *page, size_t index);
 static void view_kept_remove(struct browser_view *view, size_t slot, int destroy);
 static int view_restore(struct browser_view *view, size_t index);
-static int view_make_page(struct browser_view *view, struct page **page);
-static int view_open_page(struct browser_view *view, const char *path, struct page **page);
+static int view_make_page(struct browser_view *view, int64_t began_us, struct page **page);
+static int view_open_page(struct browser_view *view, const char *path, const char *navigation_type, struct page **page);
+static const char *view_navigation_type(const struct browser_view *view, int step, size_t history_index);
 static int view_show_page(struct browser_view *view, struct page *page, const char *path, int step, size_t history_index);
 static void view_page_adopt(struct browser_view *view, struct page *page);
 static int view_start_load(struct browser_view *view, const char *path, int step, size_t history_index, const char *referrer, int policy, const char *initiator);
@@ -5113,6 +5118,8 @@ view_rendering_checkpoint(
  * waiting, or a timer due by then), nor a frame of another agent (an entry
  * in its inbox or news, a round under way, a request, or a timer due by
  * then; an entry on its way to the view's agent).
+ * The budget counts from the time the page was made, not from the start of
+ * its load, where its clock begins.
  * Work under way keeps it from rest up to VIEW_SETTLE_NETWORK_MS past
  * budget.  Reports 0 with *done, and *wait, the most milliseconds before
  * looking again (-1: until news); ENOENT when no page is shown, ETIMEDOUT
@@ -5125,6 +5132,7 @@ view_settle_state(
 	int *done,
 	int *wait)
 {
+	double limit;
 	double now;
 	double due;
 	double left;
@@ -5151,7 +5159,8 @@ view_settle_state(
 		return ENOENT;
 	}
 
-	/* The page's clock, and the work under way. */
+	/* The page's clock, what it reads at budget, and the work under way. */
+	limit = budget + view->page->made_now;
 	now = view_since(view->page_epoch);
 	busy = fetching || view->page->frame_loads.count != 0;
 	requests = 0;
@@ -5161,7 +5170,7 @@ view_settle_state(
 		busy = 1;
 
 	/* Past the bound, work under way did not end. */
-	if (now >= budget + VIEW_SETTLE_NETWORK_MS) {
+	if (now >= limit + VIEW_SETTLE_NETWORK_MS) {
 		*done = 1;
 		if (busy)
 			return ETIMEDOUT;
@@ -5169,20 +5178,20 @@ view_settle_state(
 	}
 
 	/* At budget the timers have run; only work under way is waited for. */
-	if (now >= budget) {
+	if (now >= limit) {
 		if (!busy) {
 			*done = 1;
 			return 0;
 		}
 
 		/* Waits only for the work under way, and then a little more. */
-		left = budget + VIEW_SETTLE_NETWORK_MS - now;
+		left = limit + VIEW_SETTLE_NETWORK_MS - now;
 		*wait = (int)left + 1;
 		return 0;
 	}
 
 	/* Before it: looked at again at budget at the latest. */
-	left = budget - now;
+	left = limit - now;
 	*wait = (int)left + 1;
 	if (busy)
 		return 0;
@@ -5199,9 +5208,9 @@ view_settle_state(
 		return 0;
 	frames_busy = 0;
 	if (view->front != NULL) {
-		frames_busy = view_frames_busy(view_front_frames(view->front), budget);
+		frames_busy = view_frames_busy(view_front_frames(view->front), limit);
 		if (!frames_busy) {
-			by_ns = (view->page_epoch + (uint64_t)budget) * 1000000U;
+			by_ns = (view->page_epoch + (uint64_t)limit) * 1000000U;
 			frames_busy = view_remotes_working(view_frames_remotes(view_front_frames(view->front)), by_ns);
 		}
 	}
@@ -5210,7 +5219,7 @@ view_settle_state(
 
 	/* A timer due by budget runs first. */
 	found = page_next_timer(view->page, &due);
-	if (found && due <= budget)
+	if (found && due <= limit)
 		return 0;
 
 	/* Succeeded: at rest. */
@@ -5889,7 +5898,7 @@ view_navigate(
 
 	/* Any other page is read at once, and shown. */
 	view_stop_load(view, 0);
-	error = view_open_page(view, path, &page);
+	error = view_open_page(view, path, view_navigation_type(view, step, history_index), &page);
 	if (error != 0)
 		return error;
 	error = view_show_page(view, page, path, step, history_index);
@@ -5905,11 +5914,13 @@ view_navigate(
 /*
  * Makes an empty page: its heap scanning the stack up to the view's frame,
  * the view's size for its scripts, its console through the view, its
- * clock starting now, and the loader for its images.
+ * clock starting when its load was asked for (began_us of wb_stats_now_us;
+ * 0: now), and the loader for its images.
  */
 static int
 view_make_page(
 	struct browser_view *view,
+	int64_t began_us,
 	struct page **page)
 {
 	struct page *made;
@@ -5948,9 +5959,12 @@ view_make_page(
 	if (view->open_name != NULL)
 		(void)page_set_window_name(made, view->open_name);
 	view->open_epoch = view_clock();
+	if (began_us != 0)
+		view->open_epoch = (uint64_t)(began_us / 1000);
 
 	/* Its scripts' time counts from here. */
 	page_advance_time(made, view_since(view->open_epoch));
+	made->made_now = made->now;
 
 	/* A view of the caller's thread that waits in each load (a headless one) reads its clock by steps, as a settle does, so that its pages run alike on every run. */
 	if (view->fetch == BROWSER_FETCH_AT_ONCE && view->front == NULL)
@@ -6027,6 +6041,7 @@ static int
 view_open_page(
 	struct browser_view *view,
 	const char *path,
+	const char *navigation_type,
 	struct page **page)
 {
 	struct page *loaded;
@@ -6034,13 +6049,14 @@ view_open_page(
 
 	/* The page. */
 	*page = NULL;
-	error = view_make_page(view, &loaded);
+	error = view_make_page(view, 0, &loaded);
 	if (error != 0) {
 		view_failed(view, path, error, "");
 		return error;
 	}
 
 	/* The location. */
+	loaded->navigation_type = navigation_type;
 	error = page_load_location(loaded, path);
 	if (error != 0) {
 		view_failed(view, path, error, page_failure_reason(loaded));
@@ -6051,6 +6067,24 @@ view_open_page(
 	/* Succeeded: the page is loaded. */
 	*page = loaded;
 	return 0;
+}
+
+/* How a load joining the history at history_index by step reaches its document, for its navigation entry. */
+static const char *
+view_navigation_type(
+	const struct browser_view *view,
+	int step,
+	size_t history_index)
+{
+	/* A step already in the history is shown again, or gone back or forward to. */
+	if (step == VIEW_STEP_KEEP) {
+		if (history_index == view->history_index)
+			return "reload";
+		return "back_forward";
+	}
+
+	/* Any other load is a navigation. */
+	return "navigate";
 }
 
 /*
@@ -6272,6 +6306,9 @@ view_start_request(
 	/* One load at a time. */
 	view_stop_load(view, 0);
 
+	/* The new page's time starts here, before any redirect. */
+	view->pending_began_us = wb_stats_now_us();
+
 	/* The location, kept for the arrival, whose no-store is not known yet. */
 	copy = strdup(path);
 	if (copy == NULL)
@@ -6363,6 +6400,7 @@ view_document_arrived(
 
 	/* The document's response is in; the loader noted when its first bytes came (the time the request ended stands for it when it did not). */
 	net_request_timing(request, &timing);
+	view->arrived_timing = timing;
 	first_byte_us = timing.first_byte_us;
 	if (first_byte_us == 0)
 		first_byte_us = wb_stats_now_us();
@@ -6439,13 +6477,17 @@ view_commit_document(
 	view->pending_path = NULL;
 
 	/* A new page, which knows whether its document may be kept, in the sandbox the document's headers set. */
-	error = view_make_page(view, &page);
+	error = view_make_page(view, view->pending_began_us, &page);
 	if (error == 0) {
 		page->no_store = view->arrived_no_store;
 		page_sandbox_add(page, view->arrived_sandbox);
 
 		/* The Content-Security-Policies its response's headers carry, read before its first script runs. */
 		error = page_policy_install(page->window, view->arrived_status, view->arrived_headers, view->arrived_headers_length, url);
+		if (error == 0) {
+			page_navigation_timing(page->window, url, view->arrived_status, mime, mime_length, length, &view->arrived_timing,
+			    view_navigation_type(view, step, history_index));
+		}
 		if (error == 0)
 			error = page_set_referrer(page, view->pending_referrer, view->pending_referrer_policy, url);
 		if (error != 0)
@@ -6915,13 +6957,17 @@ view_prefetch_start(
 	page = NULL;
 	copy = NULL;
 	pieces = 0;
-	error = view_make_page(view, &page);
+	error = view_make_page(view, view->pending_began_us, &page);
 	if (error == 0) {
 		page->no_store = view->arrived_no_store;
 		page_sandbox_add(page, view->arrived_sandbox);
 
 		/* The Content-Security-Policies its response's headers carry and its referrer, before its first script runs. */
 		error = page_policy_install(page->window, view->arrived_status, view->arrived_headers, view->arrived_headers_length, url);
+		if (error == 0) {
+			page_navigation_timing(page->window, url, view->arrived_status, mime, mime_length, length, &view->arrived_timing,
+			    view_navigation_type(view, view->pending_step, view->pending_index));
+		}
 		if (error == 0)
 			error = page_set_referrer(page, view->pending_referrer, view->pending_referrer_policy, url);
 		if (error == 0)
