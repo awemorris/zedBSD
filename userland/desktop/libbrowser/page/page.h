@@ -826,9 +826,15 @@ struct page {
 	 * The layout geometry made with the content of the boxes with content-visibility hidden made too (geometry.c), to
 	 * answer what a script asks of a node in skipped content, kept while the page's layout, the document and the scroll are as
 	 * they were, and the index of its boxes (unskipped_index_capacity slots, as box_index), made when a script first asks.
+	 * unskipped_holder is the box of the page's layout whose content alone the tree has (its root stands for the box, and
+	 * goes up into the page's layout: the tree goes whenever the page's layout may change), NULL when the tree is of the
+	 * whole document.  unskipped_failed tells that the last one could not be made, for what the fields say (unskipped_on is
+	 * 0 then): it is not made again for them.
 	 */
 	struct layout_tree unskipped_tree;
 	int unskipped_on;
+	int unskipped_failed;
+	const struct layout_box *unskipped_holder;
 	uint32_t unskipped_serial;
 	uint32_t unskipped_generation;
 	struct dom_document *unskipped_document;
@@ -927,7 +933,7 @@ int page_dump_style(struct page *page, struct wb_buffer *out);
 int page_open_fonts(struct page *page, const struct text_font_paths *paths);
 int page_layout(struct page *page, int width, int height);
 int page_lend(struct page *page, vm_lend_work work, void *argument);
-int page_lend_layout_unskipped(struct page *page, struct layout_tree *tree);
+int page_lend_layout_unskipped(struct page *page, struct layout_tree *tree, const struct layout_box *holder, int *whole);
 int page_lend_layout(struct page *page, struct layout_tree *tree, struct css_engine *engine, struct dom_document *document, int width, int height,
     layout_unit scroll_x, layout_unit scroll_y, const struct layout_transition *transition);
 int page_lend_paint(struct page *page, struct paint_list *list, const struct layout_tree *tree);
