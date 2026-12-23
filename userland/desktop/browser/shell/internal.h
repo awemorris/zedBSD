@@ -577,6 +577,7 @@ struct shell_autopilot;
 #define SHELL_AUTOPILOT_STATS	0x1U
 #define SHELL_AUTOPILOT_QUIT	0x2U
 #define SHELL_AUTOPILOT_CLOSE	0x4U
+#define SHELL_AUTOPILOT_SHOT	0x8U
 
 /* The titlebar's controls. */
 #define SHELL_CONTROL_BACK	1U
@@ -797,6 +798,7 @@ int shell_autopilot_open(struct shell_autopilot **autopilot);
 int shell_autopilot_round(struct shell_autopilot *autopilot, struct shell_window *window, struct browser_view *view, uint64_t now_us, unsigned opened,
     unsigned *requests);
 unsigned shell_autopilot_target(const struct shell_autopilot *autopilot);
+void shell_autopilot_shot(const struct shell_autopilot *autopilot, const uint32_t *pixels, uint32_t width, uint32_t height, const char *from, int error);
 void shell_autopilot_load(struct shell_autopilot *autopilot, enum browser_load_state load);
 void shell_autopilot_committed(struct shell_autopilot *autopilot);
 void shell_autopilot_rect(struct shell_autopilot *autopilot, const char *text, size_t length);
