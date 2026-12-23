@@ -64,8 +64,8 @@
   unit('fr', 'flex', 'fr', 1);
   unit('px', 'length', 'px', 1);
   unit('cm', 'length', 'px', 96 / 2.54);
-  unit('mm', 'length', 'px', 9.6 / 2.54);
-  unit('q', 'length', 'px', 2.4 / 2.54);
+  unit('mm', 'length', 'px', 96 / 2.54 / 10);
+  unit('q', 'length', 'px', 96 / 2.54 / 40);
   unit('in', 'length', 'px', 96);
   unit('pc', 'length', 'px', 16);
   unit('pt', 'length', 'px', 96 / 72);

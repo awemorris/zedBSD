@@ -1,0 +1,100 @@
+<!DOCTYPE html>
+<!-- zedBSD -->
+<!-- Copyright (C) 2026 Awe Morris -->
+<!-- SPDX-License-Identifier: Zlib -->
+<!--
+  The numeric values of CSS Typed OM keep working on a page that replaced built-ins before using them
+  first: the methods of arrays, WeakMap, strings and regular expressions, a setter on Array.prototype,
+  String, TypeError, Proxy, Reflect and members of Object.prototype a descriptor or a handler has.
+  The expected values are worked out by hand.  Prints SURFACE PASS name / SURFACE FAIL name why, and
+  SURFACE DONE at the end.
+-->
+<html><body>
+<script>
+var failed = 0, passed = 0;
+var originals = {
+  get: WeakMap.prototype.get, iterator: Array.prototype[Symbol.iterator], push: Array.prototype.push, map: Array.prototype.map,
+  join: Array.prototype.join, exec: RegExp.prototype.exec, lower: String.prototype.toLowerCase, string: String, typeError: TypeError,
+  proxy: Proxy, reflectGet: Reflect.get, reflectOwnKeys: Reflect.ownKeys, getOwn: Object.getOwnPropertyDescriptor
+};
+function check(name, ok, why) {
+  if (ok) { passed++; console.log('SURFACE PASS ' + name); }
+  else { failed++; console.log('SURFACE FAIL ' + name + ' ' + (why || '')); }
+}
+function thrower() { throw 'replaced'; }
+
+// Everything is replaced before a typed value is made for the first time.
+Array.prototype.push = thrower;
+Array.prototype.map = thrower;
+Array.prototype.join = thrower;
+Array.prototype[Symbol.iterator] = thrower;
+Object.defineProperty(Array.prototype, '0', { set: thrower, get: function () { return undefined; }, configurable: true });
+Object.defineProperty(Array.prototype, '1', { set: thrower, get: function () { return undefined; }, configurable: true });
+WeakMap.prototype.get = thrower;
+RegExp.prototype.exec = thrower;
+String.prototype.toLowerCase = thrower;
+String = thrower;
+TypeError = thrower;
+Proxy = thrower;
+Reflect.get = thrower;
+Reflect.ownKeys = thrower;
+Object.getOwnPropertyDescriptor = thrower;
+Object.prototype.get = thrower;
+Object.prototype.set = thrower;
+Object.prototype.has = thrower;
+Object.prototype.isExtensible = thrower;
+Object.prototype.getPrototypeOf = thrower;
+
+var got = {}, error = null;
+try {
+  var sum = new CSSUnitValue(1, 'PX').add(new CSSUnitValue(1, 'em'));
+  got.text = '' + sum;
+  got.first = sum.values[0].unit;
+  got.keys = Object.keys(sum.values);
+  got.length = sum.values.length;
+  got.has = '1' in sum.values;
+  got.descriptor = originals.getOwn(sum.values, '1');
+  got.parsed = '' + CSSNumericValue.parse('calc(1px * 2 + 3em - 1cm * 0)');
+  got.toSum = '' + sum.toSum('px', 'em');
+  got.to = '' + new CSSUnitValue(1, 'in').to('PX');
+  got.type = sum.type().length;
+} catch (e) {
+  error = e;
+}
+
+// The page's built-ins come back for the checks.
+delete Object.prototype.get;
+delete Object.prototype.set;
+delete Object.prototype.has;
+delete Object.prototype.isExtensible;
+delete Object.prototype.getPrototypeOf;
+delete Array.prototype['0'];
+delete Array.prototype['1'];
+Array.prototype.push = originals.push;
+Array.prototype.map = originals.map;
+Array.prototype.join = originals.join;
+Array.prototype[Symbol.iterator] = originals.iterator;
+WeakMap.prototype.get = originals.get;
+RegExp.prototype.exec = originals.exec;
+String.prototype.toLowerCase = originals.lower;
+String = originals.string;
+TypeError = originals.typeError;
+Proxy = originals.proxy;
+Reflect.get = originals.reflectGet;
+Reflect.ownKeys = originals.reflectOwnKeys;
+Object.getOwnPropertyDescriptor = originals.getOwn;
+
+check('ran', error === null, '' + error);
+if (error === null) {
+  check('text', got.text === 'calc(1px + 1em)', got.text);
+  check('values', got.first === 'px' && got.length === 2 && got.has === true, got.first + ' ' + got.length + ' ' + got.has);
+  check('keys', got.keys.join() === '0,1', got.keys.join());
+  check('descriptor', got.descriptor.value.unit === 'em' && got.descriptor.writable === false && got.descriptor.enumerable === true,
+    JSON.stringify(got.descriptor));
+  check('parse', got.parsed === 'calc(2px + 3em)', got.parsed);
+  check('to-sum', got.toSum === 'calc(1px + 1em)', got.toSum);
+  check('to', got.to === '96px', got.to);
+}
+console.log('SURFACE DONE ' + failed + ' failed ' + passed + ' passed');
+</script>
+</body></html>

@@ -283,6 +283,18 @@ def main():
 	check('"style", SURFACE_ATTRIBUTE_FORWARD, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, "cssText", get_style, NULL' in inc,
 	      "a forwarding attribute is not written with its getter and the name it forwards to")
 	refuses("a forwarding attribute that has no setter in the observation", CHROME.replace("style\tattr-rw", "style\tattr"), EXPOSE, "forwards")
+	# A value iterable (an interface with a length attribute) takes the realm's Array.prototype methods.
+	iterable_chrome = CHROME.replace("P\tDot\tconstructor\top\t0\t-", "P\tDot\tconstructor\top\t0\t-\nP\tDot\tlength\tattr\t-\tunsigned long\n"
+	                                 "P\tDot\tentries\top\t0\t-\nP\tDot\t@@iterator\top\t0\t-")
+	iterable = EXPOSE + "M\tDot\tlength\tnative:dot_length\nM\tDot\tentries\tarray\nM\tDot\t@@iterator\tarray\n"
+	inc = accepts("a value iterable's array members", iterable_chrome, iterable)
+	check('{ "entries", SURFACE_OPERATION, SURFACE_ARRAY, SURFACE_SYMBOL_NONE,' in inc and
+	      '{ "@@iterator", SURFACE_OPERATION, SURFACE_ARRAY, SURFACE_SYMBOL_ITERATOR,' in inc, "an array member is not written as one")
+	refuses("array for an interface with no length", iterable_chrome.replace("P\tDot\tlength\tattr\t-\tunsigned long\n", ""),
+	        iterable.replace("M\tDot\tlength\tnative:dot_length\n", ""), "value iterable")
+	refuses("array for a member that is no operation", iterable_chrome, iterable.replace("native:dot_length", "array"), "array is for the operations")
+	refuses("rule 2: a value iterable's @@iterator has no M row", iterable_chrome, iterable.replace("M\tDot\t@@iterator\tarray\n", ""), "rule 2")
+
 	# Other inputs that are wrong.
 	refuses("an X row of a name that is not observed", CHROME, EXPOSE + "X\tNowhere\tlazy\tillegal\tnone\nR\tNowhere\tobject\n", "not a G row")
 	refuses("an interface with no R row", CHROME, EXPOSE.replace("R\tPlain\tobject\n", ""), "no R row")
