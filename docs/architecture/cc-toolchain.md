@@ -271,9 +271,12 @@ version it was linked against, and a library refers with a version to the names
 it defines itself with one. The run-time loader binds such a reference as
 follows:
 
-- It looks through the objects in the usual order: the program, the preloaded
-  objects, then the libraries. Within one object a definition of the version
-  comes first; a definition of another version never serves.
+- It looks through the objects in the order of every search for a symbol: the
+  program, the preloaded objects, the libraries the program names, and then the
+  ones that the preloaded objects and those libraries name in turn (breadth
+  first). An object that `dlopen()` brings in and its dependencies are ordered
+  among themselves in the same way. Within one object a definition of the
+  version comes first; a definition of another version never serves.
 - A definition without a version serves every reference. The program or an
   `LD_PRELOAD` object therefore replaces a function of a library that has
   versions (`operator new`, for example) without naming the version. A library

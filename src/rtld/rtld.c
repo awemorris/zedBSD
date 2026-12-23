@@ -189,6 +189,9 @@ struct rtld_object {
 	void *needed_mapping;
 	size_t needed_mapping_size;
 	unsigned needed_count;
+
+	/* Set once load_dependencies() has filled in needed. */
+	unsigned needed_loaded;
 	const char *rpath;
 	const char *runpath;
 	struct rtld_object *loader_parent;
@@ -766,7 +769,7 @@ static const char *dynamic_string(struct rtld_object *object, uint32_t offset);
 static int bounded_string(const char *string, size_t capacity, size_t *length_out);
 static void validate_verneed(struct rtld_object *object);
 static void register_tls_module(struct rtld_object *object);
-static void load_dependencies(struct rtld_object *object);
+static void load_dependencies(void);
 
 /*
  * Supports the environment lookup operation.
@@ -1590,6 +1593,9 @@ __rtld_dlopen(
 	} else {
 		object = load_object(name, NULL);
 	}
+
+	/* Maps what it needs, then binds the references of all of them. */
+	load_dependencies();
 	relocate_object(object);
 	debug_map_publish();
 
@@ -2084,7 +2090,7 @@ rtld_main(
 	 * a symbol is found in them before it is found in a dependency.
 	 */
 	load_preload_objects();
-	load_dependencies(main_object);
+	load_dependencies();
 
 	/* Handles the interpreter object condition. */
 	if (interpreter_object->needed_count != 0)
@@ -3251,7 +3257,7 @@ load_object(
 	if (raw_error(fd))
 		dependency_fatal("cannot open dependency", name, requester);
 
-	/* Maps the file found and its dependencies. */
+	/* Maps the file found. */
 	object = load_object_file(fd, path, requester);
 
 	/* Succeeded: the object of the file. */
@@ -3278,7 +3284,7 @@ load_object_path(
 	if (raw_error(fd))
 		rtld_fatal("cannot open shared object");
 
-	/* Maps the file and its dependencies. */
+	/* Maps the file. */
 	object = load_object_file(fd, path, NULL);
 
 	/* Succeeded: the object of the file. */
@@ -3309,8 +3315,8 @@ preload_ignored(
  * An entry with a slash is the path of the file; any other entry is
  * searched for like a dependency.  An entry that cannot be opened, or is
  * not a shared object, is reported and left out, and the program runs
- * without it.  An object that was loaded makes the libraries it needs
- * load too, and those are fatal when missing, as for any dependency.
+ * without it.  The libraries the objects need are loaded after the whole
+ * list, and those are fatal when missing, as for any dependency.
  */
 static void
 load_preload_objects(void)
@@ -3372,13 +3378,13 @@ load_preload_objects(void)
 			continue;
 		}
 
-		/* Maps it, which closes the descriptor, and its dependencies. */
+		/* Maps it, which closes the descriptor. */
 		object = load_object_file(fd, path, NULL);
 		object->preloaded = 1;
 	}
 }
 
-/* Maps an opened shared object (closing its descriptor), or finds it loaded already; then its dependencies. */
+/* Maps an opened shared object (closing its descriptor), or finds it loaded already; load_dependencies() brings in what it needs. */
 static struct rtld_object *
 load_object_file(
 	intptr_t fd,
@@ -3473,7 +3479,6 @@ load_object_file(
 	}
 	(void)syscall6(KERN_SYS_close, (uintptr_t)fd, 0, 0, 0, 0, 0);
 	parse_dynamic(object);
-	load_dependencies(object);
 
 	/* Returns the computed result. */
 	return object;
@@ -5380,18 +5385,35 @@ register_tls_module(
 	}
 }
 
-/* Supports the load dependencies operation. */
+/*
+ * Loads the dependencies of every object that does not have them yet.
+ *
+ * The objects are taken in the order of their slots, and each one a load maps
+ * takes a slot after those the load mapped before it, so one pass reaches the
+ * dependencies it brings in as well.  A symbol is searched for in the same
+ * order, for which the ELF gABI asks that the libraries an object names come
+ * before the ones those name in turn (breadth first).
+ */
 static void
 load_dependencies(
-	struct rtld_object *object)
+	void)
 {
+	struct rtld_object *object;
+	unsigned index;
 	unsigned i;
 
-	/* Process each remaining element. */
-	for (i = 0; i < object->needed_count; i++) {
-		object->needed[i] = load_object(
-		    object->strtab + object->needed_offset[i], object);
-		object->needed[i]->dependency_refs++;
+	/* Takes each object once, those added by the loop included. */
+	for (index = 0; index < object_count; index++) {
+		object = object_at(index);
+		if (!object->active || object->needed_loaded)
+			continue;
+
+		/* Maps or finds each library it names, in the order it names them. */
+		object->needed_loaded = 1;
+		for (i = 0; i < object->needed_count; i++) {
+			object->needed[i] = load_object(object->strtab + object->needed_offset[i], object);
+			object->needed[i]->dependency_refs++;
+		}
 	}
 }
 
