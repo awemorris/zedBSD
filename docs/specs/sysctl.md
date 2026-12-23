@@ -65,6 +65,7 @@ those files disagree, the files are right.
 | `kern.boot.login` | `{CTL_KERN, KERN_BOOT_LOGIN}` = `{2, 9}` | string | Read-only | Empty when the boot did not give `login=` | — | The value of the `login=` boot parameter. | `sysctl(7)` |
 | `kern.boot.kmsg` | `{CTL_KERN, KERN_BOOT_KMSG}` = `{2, 10}` | string | Read-only | Empty when the boot did not give `kmsg=` | — | The value of the `kmsg=` boot parameter. | `sysctl(7)` |
 | `kern.desktop_balancer` | `{CTL_KERN, KERN_DESKTOP_BALANCER}` = `{2, 11}` | struct desktop_balancer_info | Read-only | — | — | What the desktop thread balancer saw and did. Only in a kernel built with `CONFIG_KERN_DESKTOP_BALANCER` (off by default). | `sysctl(7)` |
+| None | `{CTL_KERN, KERN_PROC, KERN_PROC_PATHNAME, pid}` = `{2, 12, 12, pid}` | string | Read-only | — | — | The path of a process's executable: the caller's (pid -1 or its own), one of the caller's effective user, or any for the superuser; `ESRCH` otherwise. | `sysctl(7)` |
 
 ## net
 
