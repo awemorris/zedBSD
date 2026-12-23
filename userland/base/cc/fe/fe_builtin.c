@@ -171,8 +171,8 @@ struct builtin_entry {
 /*
  * The function-like builtins that are typed here.
  *
- * A name is looked up only when it begins with __builtin_, __zcc_atomic_ or
- * __atomic_, or is __zcc_complex, the builtin that builds a complex value from its two
+ * A name is looked up only when it begins with __builtin_, __zcc_atomic_,
+ * __atomic_ or __sync_, or is __zcc_complex, the builtin that builds a complex value from its two
  * parts, or is __zcc_unreachable, the builtin the unreachable macro of
  * <stddef.h> expands to.  The __zcc_atomic_ names are the operations of <stdatomic.h>, and the
  * __atomic_ names are the GNU spellings of the same operations.  The
@@ -303,6 +303,49 @@ static const struct builtin_entry builtin_table[] = {
 	{ "__builtin_copysignf", FE_BUILTIN_COPYSIGNF, 2 },
 	{ "__builtin_copysignl", FE_BUILTIN_COPYSIGNL, 2 },
 	{ "__builtin_choose_expr", FE_BUILTIN_CHOOSE_EXPR, 3 }
+};
+
+/*
+ * One operation of the __sync_ family: the name after __sync_, the atomic
+ * builtin that does it, how many values follow the object, and its memory
+ * order.
+ */
+struct sync_entry {
+	const char *name;
+	enum fe_builtin operation;
+	unsigned value_count;
+	enum ir_memory_order order;
+};
+
+/*
+ * The operations of the __sync_ family, which __sync_ names are looked up in.
+ *
+ * Each orders as seq_cst but the two of a lock: lock_test_and_set acquires
+ * and lock_release releases.  A name may end in _1, _2, _4, _8 or _16, the
+ * number of bytes of the object, except synchronize, which has no object.
+ * The table is read-only and lives for the whole run.
+ *
+ * Values referenced: the GCC user documentation "Legacy __sync Built-in
+ * Functions for Atomic Memory Access".
+ */
+static const struct sync_entry sync_table[] = {
+	{ "fetch_and_add", FE_BUILTIN_ATOMIC_FETCH_ADD, 1, IR_ORDER_SEQ_CST },
+	{ "fetch_and_sub", FE_BUILTIN_ATOMIC_FETCH_SUB, 1, IR_ORDER_SEQ_CST },
+	{ "fetch_and_or", FE_BUILTIN_ATOMIC_FETCH_OR, 1, IR_ORDER_SEQ_CST },
+	{ "fetch_and_and", FE_BUILTIN_ATOMIC_FETCH_AND, 1, IR_ORDER_SEQ_CST },
+	{ "fetch_and_xor", FE_BUILTIN_ATOMIC_FETCH_XOR, 1, IR_ORDER_SEQ_CST },
+	{ "fetch_and_nand", FE_BUILTIN_ATOMIC_FETCH_NAND, 1, IR_ORDER_SEQ_CST },
+	{ "add_and_fetch", FE_BUILTIN_ATOMIC_ADD_FETCH, 1, IR_ORDER_SEQ_CST },
+	{ "sub_and_fetch", FE_BUILTIN_ATOMIC_SUB_FETCH, 1, IR_ORDER_SEQ_CST },
+	{ "or_and_fetch", FE_BUILTIN_ATOMIC_OR_FETCH, 1, IR_ORDER_SEQ_CST },
+	{ "and_and_fetch", FE_BUILTIN_ATOMIC_AND_FETCH, 1, IR_ORDER_SEQ_CST },
+	{ "xor_and_fetch", FE_BUILTIN_ATOMIC_XOR_FETCH, 1, IR_ORDER_SEQ_CST },
+	{ "nand_and_fetch", FE_BUILTIN_ATOMIC_NAND_FETCH, 1, IR_ORDER_SEQ_CST },
+	{ "bool_compare_and_swap", FE_BUILTIN_SYNC_BOOL_CAS, 2, IR_ORDER_SEQ_CST },
+	{ "val_compare_and_swap", FE_BUILTIN_SYNC_VAL_CAS, 2, IR_ORDER_SEQ_CST },
+	{ "lock_test_and_set", FE_BUILTIN_ATOMIC_EXCHANGE, 1, IR_ORDER_ACQUIRE },
+	{ "lock_release", FE_BUILTIN_ATOMIC_STORE, 0, IR_ORDER_RELEASE },
+	{ "synchronize", FE_BUILTIN_ATOMIC_THREAD_FENCE, 0, IR_ORDER_SEQ_CST }
 };
 
 /*
@@ -588,6 +631,8 @@ static struct fe_expr *builtin_atomic_fetch(struct fe_ctx *ctx, struct fe_expr *
 static struct fe_expr *builtin_atomic(struct fe_ctx *ctx, struct fe_expr *call);
 static int atomic_is_gnu_name(const char *name);
 static int builtin_atomic_select_cmpxchg(struct fe_ctx *ctx, struct fe_expr *call);
+static const struct sync_entry *sync_find(const char *name, unsigned *size);
+static unsigned sync_suffix_size(const char *suffix);
 
 /*
  * Reads zero or more __attribute__((...)) lists into attrs: 0, or -1 after a diagnostic.
@@ -740,9 +785,11 @@ fe_builtin_lookup(
 	struct fe_ctx *ctx,
 	const char *name)
 {
+	const struct sync_entry *sync;
 	enum fe_type_kind form;
 	size_t count;
 	size_t index;
+	unsigned size;
 	int different;
 
 	ZC_UNUSED_PARAMETER(ctx);
@@ -760,6 +807,11 @@ fe_builtin_lookup(
 		if (libm_find(name, &form) != NULL)
 			return FE_BUILTIN_LIBM;
 	}
+
+	/* An operation of the __sync_ family, which sema turns into an atomic one. */
+	sync = sync_find(name, &size);
+	if (sync != NULL)
+		return FE_BUILTIN_SYNC;
 
 	/* The name is not a builtin of this compiler. */
 	return FE_BUILTIN_NONE;
@@ -782,6 +834,25 @@ fe_builtin_libm_name(
 
 	/* Succeeded: the name of that entry. */
 	return libm_table[index].base;
+}
+
+/*
+ * The name after __sync_ of the operation at index of the sync table, in
+ * table order; NULL when index is past the last one.
+ */
+const char *
+fe_builtin_sync_name(
+	size_t index)
+{
+	size_t count;
+
+	/* An index past the table has no name. */
+	count = sizeof(sync_table) / sizeof(sync_table[0]);
+	if (index >= count)
+		return NULL;
+
+	/* Succeeded: the name of that entry. */
+	return sync_table[index].name;
 }
 
 /*
@@ -6612,5 +6683,95 @@ irgen_atomic(
 		return -1;
 
 	/* Succeeded: the value of the builtin. */
+	return 0;
+}
+
+/*
+ * Finds the operation a __sync_ name stands for: the entry, or NULL for any other name.
+ *
+ * *size is the number of bytes a suffix _1, _2, _4, _8 or _16 names, and 0
+ * for the plain name.  Every other name, such as a function of the
+ * runtime that begins with __sync_, is not one of the family.
+ */
+static const struct sync_entry *
+sync_find(
+	const char *name,
+	unsigned *size)
+{
+	const char *rest;
+	const char *suffix;
+	size_t count;
+	size_t index;
+	size_t length;
+	unsigned number;
+	int different;
+
+	*size = 0;
+
+	/* Only a name that begins with __sync_ belongs to the family. */
+	different = strncmp(name, "__sync_", 7);
+	if (different != 0)
+		return NULL;
+
+	/* Compares what follows with each operation, plain or with a size. */
+	rest = name + 7;
+	count = sizeof(sync_table) / sizeof(sync_table[0]);
+	for (index = 0;
+	     index < count;
+	     index++) {
+		length = strlen(sync_table[index].name);
+		different = strncmp(rest, sync_table[index].name, length);
+		if (different != 0)
+			continue;
+
+		/* The plain name. */
+		suffix = rest + length;
+		if (*suffix == '\0')
+			return &sync_table[index];
+
+		/* The fence has no object whose size a suffix could name. */
+		if (sync_table[index].operation == FE_BUILTIN_ATOMIC_THREAD_FENCE)
+			continue;
+
+		/* The name with a size. */
+		number = sync_suffix_size(suffix);
+		if (number != 0) {
+			*size = number;
+			return &sync_table[index];
+		}
+	}
+
+	/* The name is none of the family. */
+	return NULL;
+}
+
+/* Gives the number of bytes a suffix of a __sync_ name stands for: 1, 2, 4, 8 or 16, or 0 for any other suffix. */
+static unsigned
+sync_suffix_size(
+	const char *suffix)
+{
+	int different;
+
+	different = strcmp(suffix, "_1");
+	if (different == 0)
+		return 1;
+
+	different = strcmp(suffix, "_2");
+	if (different == 0)
+		return 2;
+
+	different = strcmp(suffix, "_4");
+	if (different == 0)
+		return 4;
+
+	different = strcmp(suffix, "_8");
+	if (different == 0)
+		return 8;
+
+	different = strcmp(suffix, "_16");
+	if (different == 0)
+		return 16;
+
+	/* The suffix names no size. */
 	return 0;
 }
