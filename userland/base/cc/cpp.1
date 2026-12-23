@@ -555,6 +555,18 @@ select the same editions as the names they replace, except that trigraphs are
 not replaced; C23 has no trigraphs either.
 Any other value is an unknown standard, an error.
 .TP
+.B \-trigraphs
+.TQ
+.B \-ftrigraphs
+Replace trigraphs whatever the edition and dialect.
+.TP
+.B \-fno-trigraphs
+Leave trigraphs as they are whatever the edition.
+The last of the three options wins, and a later
+.B \-std=
+takes back the choice: trigraphs are then replaced or not as that edition
+and dialect say.
+.TP
 .B \-ffreestanding
 Preprocess for a freestanding implementation:
 .B __STDC_HOSTED__

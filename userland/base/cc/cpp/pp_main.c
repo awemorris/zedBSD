@@ -68,7 +68,9 @@ enum option_kind {
 	OPTION_KEEP_ALL_COMMENTS,
 	OPTION_DUMP,
 	OPTION_FREESTANDING,
-	OPTION_HOSTED
+	OPTION_HOSTED,
+	OPTION_TRIGRAPHS,
+	OPTION_NO_TRIGRAPHS
 };
 
 /*
@@ -141,6 +143,7 @@ struct command_line {
 	int dump_includes;		/* -dI */
 	int freestanding;		/* -ffreestanding, until a later -fhosted */
 	int gnu_dialect;		/* the last -std= named a GNU dialect */
+	int trigraphs;			/* 1 after -trigraphs or -ftrigraphs, 0 after -fno-trigraphs, the last of them and -std= counting; -1 when none was given after the last -std= */
 	const struct zc_target *target;
 	enum pp_standard standard;
 	enum input_language language;
@@ -194,7 +197,10 @@ static const struct option_entry option_table[] = {
 	{ "-CC", 0, OPTION_KEEP_ALL_COMMENTS },
 	{ "-d", 1, OPTION_DUMP },
 	{ "-ffreestanding", 0, OPTION_FREESTANDING },
-	{ "-fhosted", 0, OPTION_HOSTED }
+	{ "-fhosted", 0, OPTION_HOSTED },
+	{ "-trigraphs", 0, OPTION_TRIGRAPHS },
+	{ "-ftrigraphs", 0, OPTION_TRIGRAPHS },
+	{ "-fno-trigraphs", 0, OPTION_NO_TRIGRAPHS }
 };
 
 /*
@@ -389,6 +395,7 @@ parse_arguments(
 	command.standard = PP_STD_C89;
 	command.language = LANGUAGE_BY_SUFFIX;
 	command.line_markers = 1;
+	command.trigraphs = -1;
 	only_operands = 0;
 	failed = 0;
 
@@ -675,6 +682,12 @@ read_option(
 		/* The last of -ffreestanding and -fhosted wins. */
 		command->freestanding = (entry->kind == OPTION_FREESTANDING);
 		break;
+
+	case OPTION_TRIGRAPHS:
+	case OPTION_NO_TRIGRAPHS:
+		/* The last of -trigraphs, -ftrigraphs and -fno-trigraphs wins over the edition of an earlier -std=. */
+		command->trigraphs = (entry->kind == OPTION_TRIGRAPHS);
+		break;
 	}
 
 	/* Succeeded: the option is recorded. */
@@ -820,6 +833,9 @@ read_standard(
 
 		command->standard = entry->standard;
 		command->gnu_dialect = (strncmp(name, "gnu", 3) == 0);
+
+		/* As in gcc and clang, a later -std= takes back an earlier -trigraphs or -fno-trigraphs. */
+		command->trigraphs = -1;
 		return 0;
 	}
 
@@ -1047,7 +1063,10 @@ apply_command_line(
 	options->dump_directives = command->dump;
 	options->dump_includes = command->dump_includes;
 	options->freestanding = command->freestanding;
-	options->no_trigraphs = (command->gnu_dialect != 0 || command->standard >= PP_STD_C23);
+	if (command->trigraphs >= 0)
+		options->no_trigraphs = (command->trigraphs == 0);
+	else
+		options->no_trigraphs = (command->gnu_dialect != 0 || command->standard >= PP_STD_C23);
 
 	/* Copies the -D and -U options, in the order they were given. */
 	for (index = 0; index < command->defines.count; index++) {
@@ -1124,8 +1143,9 @@ usage(void)
 	fputs("usage: cpp [-D name[=value]] [-U name] [-undef] [-I dir] [-isystem dir]\n"
 	      "           [-iquote dir] [-idirafter dir] [-include file] [-imacros file]\n"
 	      "           [-nostdinc] [-nostdlibinc] [-P] [-C | -CC]\n"
-	      "           [-dM | -dD | -dN | -dU] [-dI] [-target cpu] [-std=standard]\n"
-	      "           [-ffreestanding] [-fhosted] [-pedantic] [-pedantic-errors] [-w]\n"
+	      "           [-dM | -dD | -dN | -dU] [-dI] [-target cpu] [-std=standard]\n", stderr);
+	fputs("           [-ffreestanding] [-fhosted] [-trigraphs | -fno-trigraphs]\n"
+	      "           [-pedantic] [-pedantic-errors] [-w]\n"
 	      "           [-M | -MM | -MD | -MMD] [-MP] [-MF file] [-MT target] [-MQ target]\n"
 	      "           [-Wp,option,...] [-x assembler-with-cpp] [-o output] [input [output]]\n", stderr);
 }
