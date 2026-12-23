@@ -11210,6 +11210,9 @@ view_key_default(
 	int action;
 	int pressable;
 	int handled;
+	int around;
+	int step;
+	int moved;
 	int error;
 
 	/* The key among the ones with an action, and the modifiers held. */
@@ -11267,6 +11270,23 @@ view_key_default(
 	/* The keys that scroll are the editing's where they edit. */
 	if (named != VIEW_KEY_TAB && named != VIEW_KEY_ENTER && page_key_edits(view->page, key, shift))
 		return 0;
+
+	/* A scroller around what has the keys takes a key's scroll before the page does (not from a form field). */
+	step = PAGE_SCROLL_NONE;
+	around = page_focus_scrolls_around(view->page);
+	if (around)
+		step = page_scroll_key_step(view->page, key, shift);
+	if (step != PAGE_SCROLL_NONE) {
+		/* It is found on the page as it is laid out now. */
+		error = view_update(view);
+		if (error != 0)
+			return error;
+		moved = page_scroll_step(view->page, NULL, step);
+		if (moved) {
+			view_changed(view);
+			return 0;
+		}
+	}
 
 	/* The focus, the activation and scrolling. */
 	error = 0;

@@ -1524,6 +1524,7 @@ int page_click_follow(struct page *page, int x, int y, int frames_only, int *han
 int page_click_activate(struct page *page, const struct page_pointer *pointer, struct wb_buffer *href, int *follow);
 int page_mouse_click(struct page *page, const struct page_pointer *pointer, int *canceled);
 int page_focus_pressable(struct page *page);
+int page_focus_scrolls_around(struct page *page);
 int page_focus_rect(struct page *page, struct layout_rect *rect);
 int page_needs_paint(const struct page *page);
 int page_paint_kept(const struct page *page);

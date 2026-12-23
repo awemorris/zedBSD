@@ -516,7 +516,7 @@ run threads-fling-rest feed.html --threads --fling=200,300,0,20 --key=q
 expect threads-fling-rest "AT 0"
 
 # The keys: an arrow or a page key goes to the next card, End and Home past every one.  The column is in a
-# frame of another origin, where keys scroll a box (a key of the document itself scrolls the page only).
+# frame of another origin.
 run down keys.html --threads --click=200,300 --key=ArrowDown,q
 expect down "AT 576"
 run pagedown keys.html --threads --click=200,300 --key=PageDown,q
@@ -531,6 +531,14 @@ expect ends "AT 4584" "AT 0"
 # A held key repeats while the column moves: it goes on to the next card and from there to the one after.
 run held keys.html --threads --click=200,300 --key=hold+ArrowDown,q
 expect held "AT 1152"
+
+# The keys of the document itself reach a box around the focus before the page.
+run own-down feed.html --key=ArrowDown,q
+expect own-down "AT 576"
+run own-pagedown feed.html --threads --key=PageDown,q
+expect own-pagedown "AT 576"
+run own-ends feed.html --threads --key=End,q,Home,q
+expect own-ends "AT 4584" "AT 0"
 
 # The events of one wheel: scroll, the frames of the way to the position, and one scrollend at the end.
 run events "feed.html?events" --wheel=200,300,100 --key=q

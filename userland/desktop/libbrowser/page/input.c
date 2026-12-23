@@ -2447,6 +2447,41 @@ input_scroll_shown_touch(
 }
 
 /*
+ * Tells whether a key's scroll starts at what has the keys, in the scrollers around it: not from an input of any kind, a
+ * textarea or what is edited, whose keys scroll the page (as Chromium does).
+ */
+int
+page_focus_scrolls_around(
+	struct page *page)
+{
+	struct dom_node *target;
+	int input;
+	int textarea;
+	int edited;
+
+	/* What has the keys: the focused element, or the body. */
+	target = input_key_target(page);
+	if (target == NULL || target->type != DOM_ELEMENT)
+		return 0;
+
+	/* A form field takes its keys, or leaves them to the page. */
+	input = dom_element_is(target, DOM_NS_HTML, DOM_TAG_INPUT);
+	if (input)
+		return 0;
+	textarea = dom_element_is(target, DOM_NS_HTML, DOM_TAG_TEXTAREA);
+	if (textarea)
+		return 0;
+
+	/* So does what is edited. */
+	edited = dom_element_edited((const struct dom_element *)target);
+	if (edited)
+		return 0;
+
+	/* Succeeded: any other element is scrolled around. */
+	return 1;
+}
+
+/*
  * Tells whether a key edits what has the keys (contenteditable, or a document
  * in designMode), so that it does not scroll: not where the person pressed
  * something in it that is not edited, and not Page Up or Page Down, which
