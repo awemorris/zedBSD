@@ -1038,7 +1038,8 @@ struct page {
 	struct page_user_chain hover;
 	/*
 	 * The list box the main button's press chose in (its drag goes on choosing, its release fires input and change when
-	 * the selection differs from the press's), and the option a shift press or the drag extends from (roots of the heap;
+	 * the selection differs from the press's), the option a shift press, a shift key or the drag extends from, and the
+	 * one the last press, drag or key ended at, which the keys move from in a multiple list box (roots of the heap;
 	 * NULL: none); the selectedness the drag gives the options from that one to the one under the pointer, and whether
 	 * the others keep what they had at the press (a press with Ctrl) or lose it.  Once the drag reached the list box
 	 * (list_scrolling), the list box scrolls every PAGE_LIST_SCROLL_MS (list_scroll_due, the page's time; 0: none)
@@ -1046,6 +1047,7 @@ struct page {
 	 */
 	struct dom_element *list_pressed;
 	struct dom_element *list_anchor;
+	struct dom_element *list_end;
 	int list_state;
 	int list_keep;
 	int list_scrolling;
@@ -2220,6 +2222,8 @@ int page_send_response_now(struct page *page, const char *location, int kind, co
 int page_script_cors_fill(const char *origin, int cors, const char *location, struct wb_buffer *header, struct net_send *send);
 /* A CORS classic script (its element's crossorigin attribute asked for it) fetched and waited for from a web URL, its response judged against the origin of window: the bytes, the URL they came from, the Content-Type and the status. */
 int page_script_fetch_cors_now(struct page *page, struct bind_window *window, struct dom_element *element, int cors, const char *location, struct wb_buffer *bytes, struct wb_buffer *final_url, struct wb_buffer *mime, int *status);
+/* The Blob of an object URL (blob:...) as a classic script's response: its bytes, the URL, its type and the status. */
+int page_script_fetch_blob(struct page *page, struct bind_window *window, const char *url, struct wb_buffer *bytes, struct wb_buffer *final_url, struct wb_buffer *mime, int *status);
 /* Declared MIME essence selects a supported native document kind; failures preserve content. */
 int page_document_content(const char *mime, size_t length, enum dom_document_content *content);
 /* Finds the essence of a declared Content-Type within it; EINVAL when it names no type (resource.c). */
