@@ -1602,8 +1602,8 @@ struct anchor_term {
 	int numeric;		/* 1: a number with a unit, 0: an anchor function or a product written as it is */
 	double value;
 	char unit[8];		/* "" is a number, "%" a percentage, else a lowercase unit (a unit with a fixed ratio to another is that one, as px) */
-	int negative;		/* the sign of an anchor function */
-	size_t start;		/* the source range of an anchor function */
+	int negative;		/* the sign of an anchor function or a product */
+	size_t start;		/* the source range of an anchor function, min(), max() or clamp() */
 	size_t end;
 	int product;		/* 1: coef times the source range [inner_start, inner_end) */
 	double coef;
@@ -1624,6 +1624,7 @@ static int anchor_sum_product(const struct wb_units *source, size_t start, size_
 static int anchor_term_add(struct anchor_term *terms, size_t *count, double value, const char *unit);
 static int anchor_sum_scaled(const struct wb_units *source, size_t start, size_t end, int negate, struct anchor_term *terms, size_t *count, int depth, int *matched);
 static int anchor_sum_write(const struct wb_units *source, const struct anchor_term *terms, size_t count, struct wb_units *out);
+static int anchor_function_write(const struct wb_units *source, size_t start, size_t end, struct wb_units *out, struct anchor_term *single);
 static int anchor_sum_rewrite(const struct wb_units *source, size_t start, size_t end, struct wb_units *out, int *found, struct anchor_term *single);
 static int anchor_math_all(const struct wb_units *source, struct wb_units *out, int *handled);
 static int anchor_math_canonical(const struct wb_units *source, struct wb_units *out, int *handled);
@@ -1850,6 +1851,8 @@ anchor_sum_term(
 	int depth)
 {
 	struct anchor_term *term;
+	struct anchor_term single;
+	struct wb_units text;
 	size_t inner_start;
 	size_t inner_end;
 	size_t index;
@@ -1893,18 +1896,27 @@ anchor_sum_term(
 		}
 	}
 
-	/* An anchor function is written as it is. */
-	if (anchor_units_call(source, start, end)) {
-		if (*count >= ANCHOR_SUM_TERMS)
-			return EINVAL;
-		term = &terms[(*count)++];
-		memset(term, 0, sizeof(*term));
-		term->negative = negate;
-		term->start = start;
-		term->end = end;
-		return 0;
-	}
-	return EINVAL;
+	/* min(), max() or clamp() of one number is that number. */
+	if (anchor_units_math(source, start, &index) >= 0 && anchor_units_close(source, index) == end - 1U) {
+		wb_units_init(&text);
+		error = anchor_function_write(source, start, end, &text, &single);
+		wb_units_release(&text);
+		if (error != 0)
+			return error;
+		if (single.numeric)
+			return anchor_term_add(terms, count, negate ? -single.value : single.value, single.unit);
+	} else if (!anchor_units_call(source, start, end))
+		return EINVAL;
+
+	/* An anchor function, min(), max() or clamp() is written as it is. */
+	if (*count >= ANCHOR_SUM_TERMS)
+		return EINVAL;
+	term = &terms[(*count)++];
+	memset(term, 0, sizeof(*term));
+	term->negative = negate;
+	term->start = start;
+	term->end = end;
+	return 0;
 }
 
 /* Adds a number with a unit to the term of the same unit, or as a new term. */
@@ -2027,7 +2039,7 @@ anchor_sum_scaled(
 	return 0;
 }
 
-/* Reads a term that is a number times, or divided into, an anchor function or a parenthesized sum. */
+/* Reads a term that is a number times, or divided into, an anchor function, min(), max(), clamp() or a parenthesized sum. */
 static int
 anchor_sum_product(
 	const struct wb_units *source,
@@ -2089,11 +2101,10 @@ anchor_sum_product(
 			return EINVAL;
 		value = 1.0 / number;
 	}
-	if (negate)
-		value = -value;
 
 	/* The factor. */
-	if (anchor_units_call(source, factor_start, factor_end))
+	if (anchor_units_call(source, factor_start, factor_end) ||
+	    (anchor_units_math(source, factor_start, &inner_start) >= 0 && anchor_units_close(source, inner_start) == factor_end - 1U))
 		term->inner_sum = 0;
 	else if (anchor_units_wrapped(source, factor_start, factor_end, &inner_start, &inner_end)) {
 		inner_count = 0;
@@ -2105,6 +2116,7 @@ anchor_sum_product(
 	} else
 		return EINVAL;
 	term->product = 1;
+	term->negative = negate;
 	term->coef = value;
 	term->inner_start = factor_start;
 	term->inner_end = factor_end;
@@ -2174,25 +2186,31 @@ anchor_sum_write(
 		if (terms[index].numeric)
 			continue;
 		if (terms[index].product) {
+			/* A product taken away keeps its factor's sign (calc(1px - (2 * a))). */
 			if (!first)
-				error = anchor_append_text(out, " + ");
+				error = anchor_append_text(out, terms[index].negative ? " - " : " + ");
 			if (error == 0 && !alone)
 				error = anchor_append_text(out, "(");
 			if (error == 0)
-				error = anchor_append_number(out, terms[index].coef);
+				error = anchor_append_number(out, first && terms[index].negative ? -terms[index].coef : terms[index].coef);
 			if (error == 0)
 				error = anchor_append_text(out, " * ");
-			if (error == 0 && terms[index].inner_sum) {
-				inner_count = 0;
+			inner_count = 0;
+			if (error == 0 && terms[index].inner_sum &&
+			    anchor_sum_collect(source, terms[index].inner_start, terms[index].inner_end, 0, inner, &inner_count, 0) != 0)
+				return EINVAL;
+
+			/* A parenthesized sum, or one function alone without its parenthesis. */
+			if (error == 0 && terms[index].inner_sum && (inner_count != 1U || inner[0].numeric || inner[0].product)) {
 				error = anchor_append_text(out, "(");
-				if (error == 0 && anchor_sum_collect(source, terms[index].inner_start, terms[index].inner_end, 0, inner, &inner_count, 0) != 0)
-					return EINVAL;
 				if (error == 0)
 					error = anchor_sum_write(source, inner, inner_count, out);
 				if (error == 0)
 					error = anchor_append_text(out, ")");
-			} else if (error == 0)
-				error = wb_units_append(out, source->data + terms[index].inner_start, terms[index].inner_end - terms[index].inner_start);
+			} else if (error == 0 && terms[index].inner_sum)
+				error = anchor_function_write(source, inner[0].start, inner[0].end, out, NULL);
+			else if (error == 0)
+				error = anchor_function_write(source, terms[index].inner_start, terms[index].inner_end, out, NULL);
 			if (error == 0 && !alone)
 				error = anchor_append_text(out, ")");
 		} else {
@@ -2201,10 +2219,63 @@ anchor_sum_write(
 			if (!first)
 				error = anchor_append_text(out, terms[index].negative ? " - " : " + ");
 			if (error == 0)
-				error = wb_units_append(out, source->data + terms[index].start, terms[index].end - terms[index].start);
+				error = anchor_function_write(source, terms[index].start, terms[index].end, out, NULL);
 		}
 		first = 0;
 	}
+	return error;
+}
+
+/*
+ * Writes a function of a sum: min(), max() and clamp() as
+ * anchor_math_canonical writes them (as they are when they nest deeper
+ * than a sum is followed), another as it is.  When one is a number alone,
+ * that number is also stored in *single (numeric 0 otherwise; single may
+ * be NULL).
+ */
+static int
+anchor_function_write(
+	const struct wb_units *source,
+	size_t start,
+	size_t end,
+	struct wb_units *out,
+	struct anchor_term *single)
+{
+	struct wb_units text;
+	struct wb_units written;
+	size_t index;
+	int level;
+	int deepest;
+	int handled;
+	int error;
+
+	if (single != NULL)
+		single->numeric = 0;
+	level = 0;
+	deepest = 0;
+	for (index = start; index < end; index++) {
+		level += source->data[index] == '(' ? 1 : source->data[index] == ')' ? -1 : 0;
+		deepest = level > deepest ? level : deepest;
+	}
+	if (deepest > ANCHOR_SUM_DEPTH || anchor_units_math(source, start, &index) < 0)
+		return wb_units_append(out, source->data + start, end - start);
+	wb_units_init(&text);
+	wb_units_init(&written);
+	handled = 0;
+	error = wb_units_append(&text, source->data + start, end - start);
+	if (error == 0)
+		error = anchor_math_canonical(&text, &written, &handled);
+	if (error == 0 && !handled)
+		error = wb_units_append(&written, text.data, text.length);
+
+	/* One number is written by anchor_math_canonical as calc() of it. */
+	if (error == 0 && single != NULL && anchor_units_match(&written, 0, "calc(") &&
+	    anchor_number_unit(&written, 5U, written.length - 1U, &single->value, single->unit))
+		single->numeric = 1;
+	if (error == 0)
+		error = wb_units_append(out, written.data, written.length);
+	wb_units_release(&written);
+	wb_units_release(&text);
 	return error;
 }
 
