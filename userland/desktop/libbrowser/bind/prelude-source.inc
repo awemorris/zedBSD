@@ -5197,8 +5197,8 @@ static const char prelude_source_18[] =
 	"      if (native.controlDisabled(el) || inDatalist(el)) return false;\n"
 	"      if (name === 'input') {\n"
 	"        type = el.type;\n"
-	"        if (type === 'hidden' || type === 'reset' || type === 'button') return false;\n"
-	"        if (READONLY_TYPES.test(type) && el.hasAttribute('readonly')) return false;\n"
+	"        if (type === 'hidden' || type === 'reset' || type === 'button' || type === 'image') return false;\n"
+	"        if (el.hasAttribute('readonly')) return false;\n"
 	"      }\n"
 	"      if (name === 'textarea' && el.hasAttribute('readonly')) return false;\n"
 	"      if (name === 'button' && el.type !== 'submit') return false;\n"
@@ -5209,7 +5209,7 @@ static const char prelude_source_18[] =
 	"    }\n"
 	"    function radioGroupMissing(el) {\n"
 	"      var name = el.name, root, list, i, r, required = false;\n"
-	"      if (name === '') return el.hasAttribute('required') && !el.checked;\n"
+	"      if (name === '') return false;\n"
 	"      root = el.getRootNode();\n"
 	"      list = typeof root.querySelectorAll === 'function' ? Array.from(root.querySelectorAll('input')) : [];\n"
 	"      if (root !== el && root.nodeType === 1 && local(root) === 'input') list.unshift(root);\n"
@@ -5217,10 +5217,10 @@ static const char prelude_source_18[] =
 	"      for (i = 0; i < list.length; i++) {\n"
 	"        r = list[i];\n"
 	"        if (r.type !== 'radio' || r.name !== name || r.form !== el.form) continue;\n"
-	"        if (r.checked) return false;\n";
-static const char prelude_source_19[] =
+	"        if (r.checked) return false;\n"
 	"        if (r.hasAttribute('required')) required = true;\n"
-	"      }\n"
+	"      }\n";
+static const char prelude_source_19[] =
 	"      return required;\n"
 	"    }\n"
 	"    function selectMissing(el) {\n"
@@ -5502,9 +5502,9 @@ static const char prelude_source_19[] =
 	"      'origin-when-cross-origin', 'strict-origin-when-cross-origin', 'unsafe-url'];\n"
 	"    [g.HTMLImageElement, g.HTMLLinkElement, g.HTMLIFrameElement].forEach(function (C) {\n"
 	"      if (typeof C !== 'function' || 'referrerPolicy' in C.prototype) return;\n"
-	"      OBJECT_DEFINE_PROPERTY(C.prototype, 'referrerPolicy', {\n";
+	"      OBJECT_DEFINE_PROPERTY(C.prototype, 'referrerPolicy', {\n"
+	"        get: function () {\n";
 static const char prelude_source_20[] =
-	"        get: function () {\n"
 	"          var v = this.getAttribute('referrerpolicy'), i;\n"
 	"          if (v === null) return '';\n"
 	"          i = REFERRER.indexOf(v.replace(/[A-Z]/g, function (c) { return String.fromCharCode(c.charCodeAt(0) + 32); }));\n"
@@ -5789,9 +5789,9 @@ static const char prelude_source_20[] =
 	"      function length(name, fallback) { var v = parseFloat(element.getAttribute(name)); return isFinite(v) ? v : fallback; }\n"
 	"      var x = box[0] + length('x', 0), y = box[1] + length('y', 0);\n"
 	"      var w = length('width', source.naturalWidth), h = length('height', source.naturalHeight);\n"
-	"      var x1 = Math.min(x + w, box[0] + box[2]), y1 = Math.min(y + h, box[1] + box[3]);\n";
+	"      var x1 = Math.min(x + w, box[0] + box[2]), y1 = Math.min(y + h, box[1] + box[3]);\n"
+	"      x = Math.max(x, box[0]); y = Math.max(y, box[1]);\n";
 static const char prelude_source_21[] =
-	"      x = Math.max(x, box[0]); y = Math.max(y, box[1]);\n"
 	"      return x1 > x && y1 > y ? [x, y, x1 - x, y1 - y] : null;\n"
 	"    }\n"
 	"    function clip(r) {\n"
@@ -6038,9 +6038,9 @@ static const char prelude_source_21[] =
 	"        var made = new definition.ctor();\n"
 	"        if (made !== element) throw new TypeError('custom element constructors must call super() first and must not return a different object');\n"
 	"      } catch (e) {\n"
-	"        stack.length = stack.length - 1;\n";
+	"        stack.length = stack.length - 1;\n"
+	"        hidden(element, '_ce', FAILED);\n";
 static const char prelude_source_22[] =
-	"        hidden(element, '_ce', FAILED);\n"
 	"        native.setCustomState(element, false);\n"
 	"        report(e);\n"
 	"        return;\n"

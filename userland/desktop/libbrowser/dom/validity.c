@@ -238,8 +238,9 @@ dom_input_attribute_number(
 /*
  * Tells whether an element is kept out of constraint validation: one that
  * is not a control that is validated, a disabled one, one in a datalist,
- * a hidden input and a button that does not submit, and a field that is
- * read-only.
+ * a hidden input, an image and a button that does not submit, a textarea
+ * that is read-only, and an input with a readonly attribute, whatever its
+ * type is (a checkbox too).
  */
 int
 dom_control_barred(
@@ -260,14 +261,12 @@ dom_control_barred(
 	if (validity_in_datalist(element))
 		return 1;
 
-	/* An input that holds no value of the user's, and a field the user cannot change. */
+	/* An input that holds no value of the user's, and a read-only one. */
 	if (element->tag == DOM_TAG_INPUT) {
 		type = dom_input_type(element);
-		if (type == DOM_INPUT_HIDDEN || type == DOM_INPUT_RESET || type == DOM_INPUT_BUTTON)
+		if (type == DOM_INPUT_HIDDEN || type == DOM_INPUT_RESET || type == DOM_INPUT_BUTTON || type == DOM_INPUT_IMAGE)
 			return 1;
-		if (validity_read_only_type(type) && dom_attribute_ascii(element, "readonly") != NULL)
-			return 1;
-		return 0;
+		return dom_attribute_ascii(element, "readonly") != NULL;
 	}
 	if (element->tag == DOM_TAG_TEXTAREA)
 		return dom_attribute_ascii(element, "readonly") != NULL;
@@ -751,10 +750,10 @@ validity_radio_missing(
 	int required;
 	int member;
 
-	/* A button without a name is a group of its own. */
+	/* A button without a name is in no group, and misses nothing. */
 	name = dom_attribute_ascii(element, "name");
 	if (name == NULL || name->length == 0)
-		return dom_attribute_ascii(element, "required") != NULL && !dom_control_checked(element);
+		return 0;
 
 	/* The buttons of the group, in the tree the button is in. */
 	target = (struct dom_element *)element;
