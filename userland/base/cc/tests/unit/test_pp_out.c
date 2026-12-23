@@ -310,6 +310,7 @@ tree_setup(void)
 	tree_write("in_date.c", "__DATE__ __TIME__\n");
 	tree_write("in_std.c", "__STDC__\n");
 	tree_write("in_stdver.c", "__STDC_VERSION__\n");
+	tree_write("in_hosted.c", "__STDC_HOSTED__\n");
 	tree_write("force.h", "#define FORCED 7\n");
 	tree_write("in_forced.c", "FORCED\n");
 	tree_write("in_empty.c", "");
@@ -1085,7 +1086,7 @@ check_program_basics(void)
 }
 
 /*
- * Checks the cpp program's -D, -U, -I, -isystem, -iquote, -idirafter, -include, -nostdinc, -target, -std and SOURCE_DATE_EPOCH.
+ * Checks the cpp program's -D, -U, -I, -isystem, -iquote, -idirafter, -include, -nostdinc, -target, -std, -ffreestanding, -fhosted and SOURCE_DATE_EPOCH.
  */
 static void
 check_program_options(void)
@@ -1148,6 +1149,14 @@ check_program_options(void)
 	expect_program("", "-P -std=gnu99 in_stdver.c out_s8.i", 0, "out_s8.i", "199901L\n");
 	expect_program("", "-P -std=gnu17 in_stdver.c out_s9.i", 0, "out_s9.i", "201710L\n");
 	expect_program("", "-P -std=gnu89 in_std.c out_s10.i", 0, "out_s10.i", "1\n");
+
+	/* -ffreestanding makes __STDC_HOSTED__ 0 in every edition; the last of it and -fhosted wins. */
+	expect_program("", "-P in_hosted.c out_h1.i", 0, "out_h1.i", "1\n");
+	expect_program("", "-P -ffreestanding in_hosted.c out_h2.i", 0, "out_h2.i", "0\n");
+	expect_program("", "-P -std=c17 -ffreestanding in_hosted.c out_h3.i", 0, "out_h3.i", "0\n");
+	expect_program("", "-P -ffreestanding -fhosted in_hosted.c out_h4.i", 0, "out_h4.i", "1\n");
+	expect_program("", "-P -fhosted -ffreestanding in_hosted.c out_h5.i", 0, "out_h5.i", "0\n");
+	expect_program("", "-P -Wp,-ffreestanding in_hosted.c out_h6.i", 0, "out_h6.i", "0\n");
 
 	/* SOURCE_DATE_EPOCH gives the translation time in UTC: 0 is the first second of 1970, a year of days later is 1971. */
 	expect_program("SOURCE_DATE_EPOCH=0", "-P in_date.c out_e1.i", 0, "out_e1.i", "\"Jan  1 1970\" \"00:00:00\"\n");

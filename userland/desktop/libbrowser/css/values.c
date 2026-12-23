@@ -126,7 +126,13 @@ enum values_shorthand {
 	SHORT_BORDER_IMAGE,
 	SHORT_OFFSET_POSITION,
 	SHORT_OFFSET_ANCHOR,
-	SHORT_OFFSET
+	SHORT_OFFSET,
+	SHORT_SCROLL_MARGIN,
+	SHORT_SCROLL_PADDING,
+	SHORT_SCROLL_MARGIN_INLINE,
+	SHORT_SCROLL_MARGIN_BLOCK,
+	SHORT_SCROLL_PADDING_INLINE,
+	SHORT_SCROLL_PADDING_BLOCK
 };
 
 /*
@@ -533,6 +539,22 @@ static const struct values_name values_names[] = {
 	{ "max-inline-size", CSS_PROP_MAX_INLINE_SIZE },
 	{ "min-block-size", CSS_PROP_MIN_BLOCK_SIZE },
 	{ "max-block-size", CSS_PROP_MAX_BLOCK_SIZE },
+	{ "scroll-margin-top", CSS_PROP_SCROLL_MARGIN_TOP },
+	{ "scroll-margin-right", CSS_PROP_SCROLL_MARGIN_RIGHT },
+	{ "scroll-margin-bottom", CSS_PROP_SCROLL_MARGIN_BOTTOM },
+	{ "scroll-margin-left", CSS_PROP_SCROLL_MARGIN_LEFT },
+	{ "scroll-padding-top", CSS_PROP_SCROLL_PADDING_TOP },
+	{ "scroll-padding-right", CSS_PROP_SCROLL_PADDING_RIGHT },
+	{ "scroll-padding-bottom", CSS_PROP_SCROLL_PADDING_BOTTOM },
+	{ "scroll-padding-left", CSS_PROP_SCROLL_PADDING_LEFT },
+	{ "scroll-margin-inline-start", CSS_PROP_SCROLL_MARGIN_INLINE_START },
+	{ "scroll-margin-inline-end", CSS_PROP_SCROLL_MARGIN_INLINE_END },
+	{ "scroll-margin-block-start", CSS_PROP_SCROLL_MARGIN_BLOCK_START },
+	{ "scroll-margin-block-end", CSS_PROP_SCROLL_MARGIN_BLOCK_END },
+	{ "scroll-padding-inline-start", CSS_PROP_SCROLL_PADDING_INLINE_START },
+	{ "scroll-padding-inline-end", CSS_PROP_SCROLL_PADDING_INLINE_END },
+	{ "scroll-padding-block-start", CSS_PROP_SCROLL_PADDING_BLOCK_START },
+	{ "scroll-padding-block-end", CSS_PROP_SCROLL_PADDING_BLOCK_END },
 	{ "border-inline-start-width", CSS_PROP_BORDER_INLINE_START_WIDTH },
 	{ "border-inline-end-width", CSS_PROP_BORDER_INLINE_END_WIDTH },
 	{ "border-block-start-width", CSS_PROP_BORDER_BLOCK_START_WIDTH },
@@ -564,6 +586,12 @@ static const struct values_name values_names[] = {
 	{ "inset", SHORT_INSET },
 	{ "inset-inline", SHORT_INSET_INLINE },
 	{ "inset-block", SHORT_INSET_BLOCK },
+	{ "scroll-margin", SHORT_SCROLL_MARGIN },
+	{ "scroll-padding", SHORT_SCROLL_PADDING },
+	{ "scroll-margin-inline", SHORT_SCROLL_MARGIN_INLINE },
+	{ "scroll-margin-block", SHORT_SCROLL_MARGIN_BLOCK },
+	{ "scroll-padding-inline", SHORT_SCROLL_PADDING_INLINE },
+	{ "scroll-padding-block", SHORT_SCROLL_PADDING_BLOCK },
 	{ NULL, 0 }
 };
 
@@ -2086,6 +2114,18 @@ css_parse_property(
 		return values_pair(parse, CSS_PROP_PADDING_BLOCK_START, CSS_PROP_PADDING_BLOCK_END, tokens, count, out, out_count);
 	case SHORT_INSET:
 		return values_four(parse, CSS_PROP_TOP, tokens, count, out, out_count);
+	case SHORT_SCROLL_MARGIN:
+		return values_four(parse, CSS_PROP_SCROLL_MARGIN_TOP, tokens, count, out, out_count);
+	case SHORT_SCROLL_PADDING:
+		return values_four(parse, CSS_PROP_SCROLL_PADDING_TOP, tokens, count, out, out_count);
+	case SHORT_SCROLL_MARGIN_INLINE:
+		return values_pair(parse, CSS_PROP_SCROLL_MARGIN_INLINE_START, CSS_PROP_SCROLL_MARGIN_INLINE_END, tokens, count, out, out_count);
+	case SHORT_SCROLL_MARGIN_BLOCK:
+		return values_pair(parse, CSS_PROP_SCROLL_MARGIN_BLOCK_START, CSS_PROP_SCROLL_MARGIN_BLOCK_END, tokens, count, out, out_count);
+	case SHORT_SCROLL_PADDING_INLINE:
+		return values_pair(parse, CSS_PROP_SCROLL_PADDING_INLINE_START, CSS_PROP_SCROLL_PADDING_INLINE_END, tokens, count, out, out_count);
+	case SHORT_SCROLL_PADDING_BLOCK:
+		return values_pair(parse, CSS_PROP_SCROLL_PADDING_BLOCK_START, CSS_PROP_SCROLL_PADDING_BLOCK_END, tokens, count, out, out_count);
 	case SHORT_INSET_INLINE:
 		return values_pair(parse, CSS_PROP_INSET_INLINE_START, CSS_PROP_INSET_INLINE_END, tokens, count, out, out_count);
 	case SHORT_INSET_BLOCK:
@@ -5877,6 +5917,10 @@ values_physical_grammar(
 		return CSS_PROP_PADDING_TOP;
 	if (property >= CSS_PROP_INSET_INLINE_START && property <= CSS_PROP_INSET_BLOCK_END)
 		return CSS_PROP_TOP;
+	if (property >= CSS_PROP_SCROLL_MARGIN_INLINE_START && property <= CSS_PROP_SCROLL_MARGIN_BLOCK_END)
+		return CSS_PROP_SCROLL_MARGIN_TOP;
+	if (property >= CSS_PROP_SCROLL_PADDING_INLINE_START && property <= CSS_PROP_SCROLL_PADDING_BLOCK_END)
+		return CSS_PROP_SCROLL_PADDING_TOP;
 	if (property >= CSS_PROP_BORDER_INLINE_START_WIDTH && property <= CSS_PROP_BORDER_BLOCK_END_WIDTH)
 		return CSS_PROP_BORDER_TOP_WIDTH;
 	if (property >= CSS_PROP_BORDER_INLINE_START_STYLE && property <= CSS_PROP_BORDER_BLOCK_END_STYLE)
@@ -7077,13 +7121,33 @@ values_single(
 			 * no value of theirs.
 			 */
 			if ((property == CSS_PROP_OUTLINE_OFFSET || property == CSS_PROP_COLUMN_WIDTH ||
-			     property == CSS_PROP_BORDER_SPACING_X || property == CSS_PROP_BORDER_SPACING_Y) &&
+			     property == CSS_PROP_BORDER_SPACING_X || property == CSS_PROP_BORDER_SPACING_Y ||
+			     (property >= CSS_PROP_SCROLL_MARGIN_TOP && property <= CSS_PROP_SCROLL_MARGIN_LEFT)) &&
 			    value->unit == CSS_DUNIT_CALC && values_calc_has_percent(value->calc))
 				return EINVAL;
 
 			/* Succeeded: the existing calculation grammar parsed the whole component. */
 			return 0;
 		}
+	}
+
+	/* scroll-margin is a length (no percentage); scroll-padding is auto, a length or a percentage. */
+	if (property >= CSS_PROP_SCROLL_MARGIN_TOP && property <= CSS_PROP_SCROLL_PADDING_LEFT) {
+		if (count != 1U)
+			return EINVAL;
+		if (property >= CSS_PROP_SCROLL_PADDING_TOP && tokens[0].type == CSS_TOKEN_IDENT) {
+			if (!css_ident_equal(&tokens[0], "auto"))
+				return EINVAL;
+			value->kind = CSS_VALUE_KEYWORD;
+			value->keyword = CSS_UNIT_AUTO;
+			return 0;
+		}
+		error = values_length(&tokens[0], 0, value);
+		if (error != 0)
+			return error;
+		if (property <= CSS_PROP_SCROLL_MARGIN_LEFT && value->unit == CSS_DUNIT_PERCENT)
+			return EINVAL;
+		return 0;
 	}
 
 	/* Alignment properties also take "first baseline", "last baseline" and an overflow position. */
@@ -8841,6 +8905,22 @@ values_wide_keyword(
 		values_add(out, made, CSS_PROP_PADDING_INLINE_START, value);
 		values_add(out, made, CSS_PROP_PADDING_INLINE_END, value);
 		return;
+	case SHORT_SCROLL_MARGIN_INLINE:
+		values_add(out, made, CSS_PROP_SCROLL_MARGIN_INLINE_START, value);
+		values_add(out, made, CSS_PROP_SCROLL_MARGIN_INLINE_END, value);
+		return;
+	case SHORT_SCROLL_MARGIN_BLOCK:
+		values_add(out, made, CSS_PROP_SCROLL_MARGIN_BLOCK_START, value);
+		values_add(out, made, CSS_PROP_SCROLL_MARGIN_BLOCK_END, value);
+		return;
+	case SHORT_SCROLL_PADDING_INLINE:
+		values_add(out, made, CSS_PROP_SCROLL_PADDING_INLINE_START, value);
+		values_add(out, made, CSS_PROP_SCROLL_PADDING_INLINE_END, value);
+		return;
+	case SHORT_SCROLL_PADDING_BLOCK:
+		values_add(out, made, CSS_PROP_SCROLL_PADDING_BLOCK_START, value);
+		values_add(out, made, CSS_PROP_SCROLL_PADDING_BLOCK_END, value);
+		return;
 	case SHORT_PADDING_BLOCK:
 		values_add(out, made, CSS_PROP_PADDING_BLOCK_START, value);
 		values_add(out, made, CSS_PROP_PADDING_BLOCK_END, value);
@@ -8866,6 +8946,12 @@ values_wide_keyword(
 		break;
 	case SHORT_INSET:
 		first = CSS_PROP_TOP;
+		break;
+	case SHORT_SCROLL_MARGIN:
+		first = CSS_PROP_SCROLL_MARGIN_TOP;
+		break;
+	case SHORT_SCROLL_PADDING:
+		first = CSS_PROP_SCROLL_PADDING_TOP;
 		break;
 	case SHORT_BORDER_WIDTH:
 		first = CSS_PROP_BORDER_TOP_WIDTH;
@@ -11437,6 +11523,8 @@ values_nonnegative(
 		return 1;
 	if (property >= CSS_PROP_BORDER_TOP_WIDTH && property <= CSS_PROP_BORDER_LEFT_WIDTH)
 		return 1;
+	if (property >= CSS_PROP_SCROLL_PADDING_TOP && property <= CSS_PROP_SCROLL_PADDING_LEFT)
+		return 1;
 	switch (property) {
 	case CSS_PROP_OUTLINE_WIDTH:
 	case CSS_PROP_TEXT_STROKE_WIDTH:
@@ -11486,6 +11574,14 @@ values_takes_length(
 	case CSS_PROP_PADDING_RIGHT:
 	case CSS_PROP_PADDING_BOTTOM:
 	case CSS_PROP_PADDING_LEFT:
+	case CSS_PROP_SCROLL_MARGIN_TOP:
+	case CSS_PROP_SCROLL_MARGIN_RIGHT:
+	case CSS_PROP_SCROLL_MARGIN_BOTTOM:
+	case CSS_PROP_SCROLL_MARGIN_LEFT:
+	case CSS_PROP_SCROLL_PADDING_TOP:
+	case CSS_PROP_SCROLL_PADDING_RIGHT:
+	case CSS_PROP_SCROLL_PADDING_BOTTOM:
+	case CSS_PROP_SCROLL_PADDING_LEFT:
 	case CSS_PROP_BORDER_TOP_WIDTH:
 	case CSS_PROP_BORDER_RIGHT_WIDTH:
 	case CSS_PROP_BORDER_BOTTOM_WIDTH:
@@ -14843,7 +14939,7 @@ values_clip_shape(
 	for (index = 0; index < components; index++) {
 		token = &tokens[starts[index]];
 
-		/* A reference box; for a CSS box, fill-box is the content box and stroke-box and view-box the border box (css-box-4). */
+		/* A reference box, kept as written (layout reads fill-box, stroke-box and view-box as CSS boxes). */
 		if (token->type == CSS_TOKEN_IDENT) {
 			if (have_box)
 				return EINVAL;
@@ -14852,10 +14948,15 @@ values_clip_shape(
 				shape->box = CSS_SHAPE_MARGIN_BOX;
 			else if (css_ident_equal(token, "padding-box"))
 				shape->box = CSS_SHAPE_PADDING_BOX;
-			else if (css_ident_equal(token, "content-box") || css_ident_equal(token, "fill-box"))
+			else if (css_ident_equal(token, "content-box"))
 				shape->box = CSS_SHAPE_CONTENT_BOX;
-			else if (!css_ident_equal(token, "border-box") && !css_ident_equal(token, "stroke-box") &&
-			    !css_ident_equal(token, "view-box"))
+			else if (css_ident_equal(token, "fill-box"))
+				shape->box = CSS_SHAPE_FILL_BOX;
+			else if (css_ident_equal(token, "stroke-box"))
+				shape->box = CSS_SHAPE_STROKE_BOX;
+			else if (css_ident_equal(token, "view-box"))
+				shape->box = CSS_SHAPE_VIEW_BOX;
+			else if (!css_ident_equal(token, "border-box"))
 				return EINVAL;
 			continue;
 		}

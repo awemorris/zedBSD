@@ -270,9 +270,19 @@ enum computed_property {
 	COMPUTED_WIDOWS,
 	COMPUTED_TAB_SIZE,
 
-	/* The flow-relative properties, six families of four (inline-start, inline-end, block-start, block-end): margin, padding, inset, border width, style and color. */
+	/* The physical scroll-margin and scroll-padding, four sides each (top, right, bottom, left). */
+	COMPUTED_SCROLL_MARGIN_TOP,
+	COMPUTED_SCROLL_MARGIN_RIGHT,
+	COMPUTED_SCROLL_MARGIN_BOTTOM,
+	COMPUTED_SCROLL_MARGIN_LEFT,
+	COMPUTED_SCROLL_PADDING_TOP,
+	COMPUTED_SCROLL_PADDING_RIGHT,
+	COMPUTED_SCROLL_PADDING_BOTTOM,
+	COMPUTED_SCROLL_PADDING_LEFT,
+
+	/* The flow-relative properties, eight families of four (inline-start, inline-end, block-start, block-end): margin, padding, inset, border width, style and color, scroll-margin and scroll-padding. */
 	COMPUTED_LOGICAL_FIRST,
-	COMPUTED_LOGICAL_LAST = COMPUTED_LOGICAL_FIRST + 23,
+	COMPUTED_LOGICAL_LAST = COMPUTED_LOGICAL_FIRST + 31,
 
 	/* The flow-relative sizes: inline-size, block-size, then their minimums and maximums. */
 	COMPUTED_SIZE_FIRST,
@@ -558,6 +568,22 @@ static const struct computed_entry computed_entries[] = {
 	{ "border-inline-end-color", COMPUTED_LOGICAL_FIRST + 21 },
 	{ "border-block-start-color", COMPUTED_LOGICAL_FIRST + 22 },
 	{ "border-block-end-color", COMPUTED_LOGICAL_FIRST + 23 },
+	{ "scroll-margin-inline-start", COMPUTED_LOGICAL_FIRST + 24 },
+	{ "scroll-margin-inline-end", COMPUTED_LOGICAL_FIRST + 25 },
+	{ "scroll-margin-block-start", COMPUTED_LOGICAL_FIRST + 26 },
+	{ "scroll-margin-block-end", COMPUTED_LOGICAL_FIRST + 27 },
+	{ "scroll-padding-inline-start", COMPUTED_LOGICAL_FIRST + 28 },
+	{ "scroll-padding-inline-end", COMPUTED_LOGICAL_FIRST + 29 },
+	{ "scroll-padding-block-start", COMPUTED_LOGICAL_FIRST + 30 },
+	{ "scroll-padding-block-end", COMPUTED_LOGICAL_FIRST + 31 },
+	{ "scroll-margin-top", COMPUTED_SCROLL_MARGIN_TOP },
+	{ "scroll-margin-right", COMPUTED_SCROLL_MARGIN_RIGHT },
+	{ "scroll-margin-bottom", COMPUTED_SCROLL_MARGIN_BOTTOM },
+	{ "scroll-margin-left", COMPUTED_SCROLL_MARGIN_LEFT },
+	{ "scroll-padding-top", COMPUTED_SCROLL_PADDING_TOP },
+	{ "scroll-padding-right", COMPUTED_SCROLL_PADDING_RIGHT },
+	{ "scroll-padding-bottom", COMPUTED_SCROLL_PADDING_BOTTOM },
+	{ "scroll-padding-left", COMPUTED_SCROLL_PADDING_LEFT },
 	{ "display", COMPUTED_DISPLAY },
 	{ "position", COMPUTED_POSITION },
 	{ "float", COMPUTED_FLOAT },
@@ -764,8 +790,10 @@ static const char *const computed_attachments[] = { "scroll", "fixed" };
 /* The names of background-clip, by the style's number for it. */
 static const char *const computed_clips[] = { "border-box", "padding-box", "content-box", "text" };
 
-/* The names of the reference boxes of shape-outside, by enum css_shape_box. */
-static const char *const computed_shape_boxes[] = { "margin-box", "border-box", "padding-box", "content-box" };
+/* The names of the reference boxes of shape-outside and clip-path, by enum css_shape_box. */
+static const char *const computed_shape_boxes[] = {
+	"margin-box", "border-box", "padding-box", "content-box", "fill-box", "stroke-box", "view-box"
+};
 
 /* The names of object-fit, by enum css_object_fit. */
 static const char *const computed_object_fits[] = { "fill", "contain", "cover", "none", "scale-down" };
@@ -1771,6 +1799,12 @@ static const struct computed_box_shorthand computed_box_shorthands[] = {
 	{ "padding-block", 2, { "padding-block-start", "padding-block-end" } },
 	{ "inset-inline", 2, { "inset-inline-start", "inset-inline-end" } },
 	{ "inset-block", 2, { "inset-block-start", "inset-block-end" } },
+	{ "scroll-margin", 4, { "scroll-margin-top", "scroll-margin-right", "scroll-margin-bottom", "scroll-margin-left" } },
+	{ "scroll-padding", 4, { "scroll-padding-top", "scroll-padding-right", "scroll-padding-bottom", "scroll-padding-left" } },
+	{ "scroll-margin-inline", 2, { "scroll-margin-inline-start", "scroll-margin-inline-end" } },
+	{ "scroll-margin-block", 2, { "scroll-margin-block-start", "scroll-margin-block-end" } },
+	{ "scroll-padding-inline", 2, { "scroll-padding-inline-start", "scroll-padding-inline-end" } },
+	{ "scroll-padding-block", 2, { "scroll-padding-block-start", "scroll-padding-block-end" } },
 	{ "border-inline-width", 2, { "border-inline-start-width", "border-inline-end-width" } },
 	{ "border-block-width", 2, { "border-block-start-width", "border-block-end-width" } },
 	{ "border-inline-style", 2, { "border-inline-start-style", "border-inline-end-style" } },
@@ -1809,7 +1843,7 @@ static const struct { const char *name; const char *sides[4]; } computed_border_
 #define COMPUTED_INDEX_READY	2U
 #define COMPUTED_INDEX_FAILED	3U
 #define COMPUTED_FIND_SLOTS	1024U
-#define COMPUTED_SHORTHAND_SLOTS	64U
+#define COMPUTED_SHORTHAND_SLOTS	128U
 #define COMPUTED_GROUP_SLOTS	8U
 #define COMPUTED_SPECIAL_SLOTS	64U
 #define COMPUTED_SPECIAL_COUNT	18U
@@ -4303,6 +4337,18 @@ computed_write_keyword(
 	case COMPUTED_SHAPE_MARGIN:
 		error = computed_length(&style->shape_margin, out);
 		break;
+	case COMPUTED_SCROLL_MARGIN_TOP:
+	case COMPUTED_SCROLL_MARGIN_RIGHT:
+	case COMPUTED_SCROLL_MARGIN_BOTTOM:
+	case COMPUTED_SCROLL_MARGIN_LEFT:
+		error = computed_pixels(style->scroll_margin[property - COMPUTED_SCROLL_MARGIN_TOP], out);
+		break;
+	case COMPUTED_SCROLL_PADDING_TOP:
+	case COMPUTED_SCROLL_PADDING_RIGHT:
+	case COMPUTED_SCROLL_PADDING_BOTTOM:
+	case COMPUTED_SCROLL_PADDING_LEFT:
+		error = computed_length(&style->scroll_padding[property - COMPUTED_SCROLL_PADDING_TOP], out);
+		break;
 	case COMPUTED_SHAPE_IMAGE_THRESHOLD:
 		error = computed_number(style->shape_threshold, out);
 		break;
@@ -5273,9 +5319,10 @@ computed_logical_property(
 	const struct css_style *style,
 	int property)
 {
-	static const int bases[6] = {
+	static const int bases[8] = {
 		COMPUTED_MARGIN_TOP, COMPUTED_PADDING_TOP, COMPUTED_TOP,
-		COMPUTED_BORDER_TOP_WIDTH, COMPUTED_BORDER_TOP_STYLE, COMPUTED_BORDER_TOP_COLOR
+		COMPUTED_BORDER_TOP_WIDTH, COMPUTED_BORDER_TOP_STYLE, COMPUTED_BORDER_TOP_COLOR,
+		COMPUTED_SCROLL_MARGIN_TOP, COMPUTED_SCROLL_PADDING_TOP
 	};
 	int index;
 	int family;
@@ -5511,7 +5558,7 @@ computed_shape_outside(
 	if (shape == NULL)
 		return computed_ascii("none", out);
 	if (shape->kind == CSS_SHAPE_BOX)
-		return computed_name(computed_shape_boxes, 4, shape->box, out);
+		return computed_name(computed_shape_boxes, 7, shape->box, out);
 	if (shape->kind == CSS_SHAPE_GRADIENT) {
 		if (shape->gradient == NULL)
 			return computed_ascii("none", out);
@@ -5537,7 +5584,7 @@ computed_shape_outside(
 	error = computed_ascii(" ", out);
 	if (error != 0)
 		return error;
-	return computed_name(computed_shape_boxes, 4, shape->box, out);
+	return computed_name(computed_shape_boxes, 7, shape->box, out);
 }
 
 /* Writes offset-rotate: auto with its angle (reverse is written as auto 180deg), or the angle alone, as Chromium writes it. */

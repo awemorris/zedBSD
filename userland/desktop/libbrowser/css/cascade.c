@@ -5340,6 +5340,7 @@ css_initial_style(
 	for (side = 0; side < 4; side++) {
 		style->margin[side].unit = CSS_UNIT_PX;
 		style->padding[side].unit = CSS_UNIT_PX;
+		style->scroll_padding[side].unit = CSS_UNIT_AUTO;
 		style->offset[side].unit = CSS_UNIT_AUTO;
 		style->border_width[side] = 3;
 		style->border_width_cascaded[side] = 3;
@@ -15243,6 +15244,8 @@ cascade_margin_property(
 	static const int groups[][2] = {
 		{ CSS_PROP_MARGIN_INLINE_START, CSS_PROP_MARGIN_TOP },
 		{ CSS_PROP_PADDING_INLINE_START, CSS_PROP_PADDING_TOP },
+		{ CSS_PROP_SCROLL_MARGIN_INLINE_START, CSS_PROP_SCROLL_MARGIN_TOP },
+		{ CSS_PROP_SCROLL_PADDING_INLINE_START, CSS_PROP_SCROLL_PADDING_TOP },
 		{ CSS_PROP_INSET_INLINE_START, CSS_PROP_TOP },
 		{ CSS_PROP_BORDER_INLINE_START_WIDTH, CSS_PROP_BORDER_TOP_WIDTH },
 		{ CSS_PROP_BORDER_INLINE_START_STYLE, CSS_PROP_BORDER_TOP_STYLE },
@@ -16354,6 +16357,19 @@ cascade_apply(
 	case CSS_PROP_SHAPE_MARGIN:
 		style->shape_margin = cascade_length(engine, value, style->font_size);
 		break;
+	case CSS_PROP_SCROLL_MARGIN_TOP:
+	case CSS_PROP_SCROLL_MARGIN_RIGHT:
+	case CSS_PROP_SCROLL_MARGIN_BOTTOM:
+	case CSS_PROP_SCROLL_MARGIN_LEFT:
+		/* Kept as it is written: other browsers do not hold it to the range of a length. */
+		style->scroll_margin[property - CSS_PROP_SCROLL_MARGIN_TOP] = cascade_length_unheld(engine, value, style->font_size).value;
+		break;
+	case CSS_PROP_SCROLL_PADDING_TOP:
+	case CSS_PROP_SCROLL_PADDING_RIGHT:
+	case CSS_PROP_SCROLL_PADDING_BOTTOM:
+	case CSS_PROP_SCROLL_PADDING_LEFT:
+		style->scroll_padding[property - CSS_PROP_SCROLL_PADDING_TOP] = cascade_nonnegative(cascade_length(engine, value, style->font_size));
+		break;
 	case CSS_PROP_PERSPECTIVE:
 		style->perspective = cascade_nonnegative(cascade_length_unheld(engine, value, style->font_size));
 		break;
@@ -16682,6 +16698,18 @@ cascade_inherit(
 		break;
 	case CSS_PROP_SHAPE_MARGIN:
 		style->shape_margin = parent->shape_margin;
+		break;
+	case CSS_PROP_SCROLL_MARGIN_TOP:
+	case CSS_PROP_SCROLL_MARGIN_RIGHT:
+	case CSS_PROP_SCROLL_MARGIN_BOTTOM:
+	case CSS_PROP_SCROLL_MARGIN_LEFT:
+		style->scroll_margin[property - CSS_PROP_SCROLL_MARGIN_TOP] = parent->scroll_margin[property - CSS_PROP_SCROLL_MARGIN_TOP];
+		break;
+	case CSS_PROP_SCROLL_PADDING_TOP:
+	case CSS_PROP_SCROLL_PADDING_RIGHT:
+	case CSS_PROP_SCROLL_PADDING_BOTTOM:
+	case CSS_PROP_SCROLL_PADDING_LEFT:
+		style->scroll_padding[property - CSS_PROP_SCROLL_PADDING_TOP] = parent->scroll_padding[property - CSS_PROP_SCROLL_PADDING_TOP];
 		break;
 	case CSS_PROP_PERSPECTIVE:
 		style->perspective = parent->perspective;

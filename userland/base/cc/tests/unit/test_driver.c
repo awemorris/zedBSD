@@ -655,6 +655,16 @@ test_parse_traditional(void)
 	CHECK_I64(session_operand(&session, 4)->language, CCD_LANG_PREPROCESSED);
 	session_stop(&session);
 
+	/* cpp-output is the name gcc and clang use for a preprocessed source; c-cpp-output is the same. */
+	session_start(&session, CCD_UTILITY_CC);
+	status = session_parse(&session, "-x cpp-output a.i -x c-cpp-output b.i -x none c.i");
+	CHECK_I64(status, 0);
+	CHECK_U64(session.options.operands.count, 3);
+	CHECK_I64(session_operand(&session, 0)->language, CCD_LANG_PREPROCESSED);
+	CHECK_I64(session_operand(&session, 1)->language, CCD_LANG_PREPROCESSED);
+	CHECK_I64(session_operand(&session, 2)->language, CCD_LANG_BY_SUFFIX);
+	session_stop(&session);
+
 	/* The default of cc is C17; -std=c89 and -ansi alone, and the c89 utility, are C89.  cc alone is not strict; every ISO name and -ansi are. */
 	session_start(&session, CCD_UTILITY_CC);
 	status = session_parse(&session, "a.c");

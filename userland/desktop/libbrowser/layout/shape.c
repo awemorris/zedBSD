@@ -943,6 +943,7 @@ layout_clip_path_shape(
 	float corner_x[4];
 	float corner_y[4];
 	unsigned index;
+	int reference;
 
 	style = box->style;
 	memset(out, 0, sizeof(*out));
@@ -961,27 +962,35 @@ layout_clip_path_shape(
 		return tree->clip_lookup(tree->image_context, (const struct dom_element *)owner->node, style->clip_url, width, height, style->zoom_eff, out);
 	}
 
-	/* The reference box: the border box, or the margin, padding or content box. */
+	/*
+	 * The reference box: the border box, or the margin, padding or content box (fill-box is the content box, stroke-box
+	 * and view-box the border box).
+	 */
 	spec = style->clip_shape;
+	reference = spec->box;
+	if (reference == CSS_SHAPE_FILL_BOX)
+		reference = CSS_SHAPE_CONTENT_BOX;
+	else if (reference == CSS_SHAPE_STROKE_BOX || reference == CSS_SHAPE_VIEW_BOX)
+		reference = CSS_SHAPE_BORDER_BOX;
 	radius_x = 0.0f;
 	radius_y = 0.0f;
 	left = 0.0f;
 	top = 0.0f;
 	right = width;
 	bottom = height;
-	if (spec->box == CSS_SHAPE_MARGIN_BOX) {
+	if (reference == CSS_SHAPE_MARGIN_BOX) {
 		left -= layout_to_px(box->margin[CSS_LEFT]);
 		top -= layout_to_px(box->margin[CSS_TOP]);
 		right += layout_to_px(box->margin[CSS_RIGHT]);
 		bottom += layout_to_px(box->margin[CSS_BOTTOM]);
 	}
-	if (spec->box == CSS_SHAPE_PADDING_BOX || spec->box == CSS_SHAPE_CONTENT_BOX) {
+	if (reference == CSS_SHAPE_PADDING_BOX || reference == CSS_SHAPE_CONTENT_BOX) {
 		left += layout_to_px(box->border[CSS_LEFT]);
 		top += layout_to_px(box->border[CSS_TOP]);
 		right -= layout_to_px(box->border[CSS_RIGHT]);
 		bottom -= layout_to_px(box->border[CSS_BOTTOM]);
 	}
-	if (spec->box == CSS_SHAPE_CONTENT_BOX) {
+	if (reference == CSS_SHAPE_CONTENT_BOX) {
 		left += layout_to_px(box->padding[CSS_LEFT]);
 		top += layout_to_px(box->padding[CSS_TOP]);
 		right -= layout_to_px(box->padding[CSS_RIGHT]);
@@ -1050,7 +1059,7 @@ layout_clip_path_shape(
 		return 1;
 	case CSS_SHAPE_BOX:
 		/* The reference box, with the border box's corners grown or shrunk to it. */
-		shape_box_radii(style, box->border, box->padding, spec->box, width, height, corner_x, corner_y);
+		shape_box_radii(style, box->border, box->padding, reference, width, height, corner_x, corner_y);
 		shape_clamp_radii(reference_width, reference_height, corner_x, corner_y);
 		out->x = left;
 		out->y = top;
