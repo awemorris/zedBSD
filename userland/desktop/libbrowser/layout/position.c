@@ -447,6 +447,7 @@ layout_stacking_kept(
 	own->stack_count = order.count;
 	own->stack_flow = flow;
 	own->stack_kept = 1;
+	own->stack_serial++;
 	wb_vector_release(&order);
 	*turns = own->stack_count != 0 ? own->stack_turns : NULL;
 	*count = own->stack_count;
@@ -1401,6 +1402,10 @@ position_row_width(
 		error = position_row_item(tree, box, item, &least, &known);
 		if (error != 0)
 			break;
+
+		/* An item laid out for its measurement is no longer as the container's layout left it. */
+		if (!item->reuse_recorded)
+			box->reuse_recorded = 0;
 		sum += least;
 		items++;
 	}

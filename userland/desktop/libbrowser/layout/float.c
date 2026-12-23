@@ -40,7 +40,7 @@ struct float_rect {
 };
 
 static int float_overlaps(const struct float_rect *rect, layout_unit top, layout_unit bottom);
-static void float_room(const struct layout_tree *tree, layout_unit top, layout_unit bottom, layout_unit width, int shaped, layout_unit *left, layout_unit *right);
+static void float_room(const struct layout_tree *tree, layout_unit top, layout_unit bottom, layout_unit width, int shaped, layout_unit *left, layout_unit *right, layout_unit *until);
 static layout_unit float_next_bottom(const struct layout_tree *tree, layout_unit top);
 
 /*
@@ -124,7 +124,7 @@ layout_place_float(
 
 	/* Moves down past floats until the box fits between the others (or is alone on its band). */
 	for (tries = 0; tries < 1000; tries++) {
-		float_room(tree, top, top + outer_height, width, 0, &left, &right);
+		float_room(tree, top, top + outer_height, width, 0, &left, &right, &next);
 		if (right - left >= outer_width)
 			break;
 		next = float_next_bottom(tree, top);
@@ -202,6 +202,8 @@ layout_line_room(
 	layout_unit *left,
 	layout_unit *right)
 {
+	layout_unit until;
+
 	/* A block laid out without a limit is measured: its lines are as long as their content, whatever floats are beside them. */
 	if (tree->measuring != 0 && width >= LAYOUT_MEASURE_ROOM) {
 		*left = 0;
@@ -210,7 +212,36 @@ layout_line_room(
 	}
 
 	/* The room a float would have, except that a float's shape takes the place of its margin box. */
-	float_room(tree, top, bottom, width, 1, left, right);
+	float_room(tree, top, bottom, width, 1, left, right, &until);
+}
+
+/*
+ * Reports the room a box with a formatting context of its own has between
+ * the floats beside a band of the current block's content box, as
+ * layout_line_room does for a line: such a box keeps out of the margin box
+ * of a float, whatever its shape is.  until is where the next float below
+ * the band starts, in the content box (LAYOUT_BAND_ENDLESS when none does).
+ */
+void
+layout_band_room(
+	const struct layout_tree *tree,
+	layout_unit top,
+	layout_unit bottom,
+	layout_unit width,
+	layout_unit *left,
+	layout_unit *right,
+	layout_unit *until)
+{
+	/* A block laid out without a limit is measured, and its content is as wide as it is without floats. */
+	if (tree->measuring != 0 && width >= LAYOUT_MEASURE_ROOM) {
+		*until = LAYOUT_BAND_ENDLESS;
+		*left = 0;
+		*right = width;
+		return;
+	}
+
+	/* The room a float would have. */
+	float_room(tree, top, bottom, width, 0, left, right, until);
 }
 
 /* Tells whether a float of the current context has a shape of its own. */
@@ -325,7 +356,7 @@ float_overlaps(
 	return 1;
 }
 
-/* Finds the room between the floats beside a band of the current content box (edges in the content box). */
+/* Finds the room between the floats beside a band of the current content box (edges in the content box), and where the next float below the band starts. */
 static void
 float_room(
 	const struct layout_tree *tree,
@@ -334,7 +365,8 @@ float_room(
 	layout_unit width,
 	int shaped,
 	layout_unit *left,
-	layout_unit *right)
+	layout_unit *right,
+	layout_unit *until)
 {
 	const struct float_rect *rect;
 	layout_unit edge;
@@ -346,6 +378,7 @@ float_room(
 	/* The whole width when no float is beside the band. */
 	*left = 0;
 	*right = width;
+	*until = LAYOUT_BAND_ENDLESS;
 	if (tree->floats == NULL)
 		return;
 
@@ -354,9 +387,18 @@ float_room(
 		bottom = top + 1;
 	for (index = 0; index < tree->floats->count; index++) {
 		rect = wb_vector_at(tree->floats, index);
-		overlaps = float_overlaps(rect, tree->origin_y + top, tree->origin_y + bottom);
-		if (!overlaps)
+
+		/* One of no width takes no room. */
+		if (rect->width <= 0)
 			continue;
+		overlaps = float_overlaps(rect, tree->origin_y + top, tree->origin_y + bottom);
+		if (!overlaps) {
+			/* One that starts below the band may be beside a taller one. */
+			edge = rect->y - tree->origin_y;
+			if (edge >= bottom && edge < *until)
+				*until = edge;
+			continue;
+		}
 
 		/* Beside a shape, a band takes only what the shape reaches in it. */
 		if (shaped && rect->shape != NULL) {

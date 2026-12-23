@@ -1143,6 +1143,7 @@ index_positions_selector(
 {
 	const struct css_compound *compound;
 	const struct css_compound *around;
+	const struct css_compound *holder;
 	const struct css_simple *simple;
 	struct css_name_test test;
 	unsigned position;
@@ -1155,6 +1156,7 @@ index_positions_selector(
 	int last;
 	int sibling;
 	int part;
+	int slotted;
 
 	/* Lists the names of each compound of the selector. */
 	for (index = 0; index < selector->count; index++) {
@@ -1194,6 +1196,7 @@ index_positions_selector(
 
 		/* Lists each class and id of the compound, and each attribute selector on class or id, then the names of its arguments. */
 		part = 0;
+		slotted = 0;
 		for (at = 0; at < compound->count; at++) {
 			/* Tells the simple selector apart by what it names. */
 			simple = &compound->simples[at];
@@ -1228,6 +1231,10 @@ index_positions_selector(
 				/* What follows the ::part() in the compound is asked of the part element. */
 				part = 1;
 				break;
+			case CSS_SIMPLE_SLOTTED:
+				/* What follows the ::slotted() in the compound is asked of the slotted element. */
+				slotted = 1;
+				break;
 			case CSS_SIMPLE_PSEUDO_CLASS:
 				/* Only one that reads the element's attributes or states is listed. */
 				if (!index_pseudo_reads_state(simple->pseudo))
@@ -1246,8 +1253,8 @@ index_positions_selector(
 				state = css_index_user_state(simple->pseudo);
 				if (state != 0U) {
 					test.kind = CSS_NAME_TEST_USER;
-					if (part) {
-						/* A state after ::part() is the part element's own. */
+					if (part || slotted) {
+						/* A state after ::part() or ::slotted() is that element's own. */
 						test.position = CSS_POSITION_SELF;
 					} else {
 						test.compound = compound;
@@ -1273,16 +1280,20 @@ index_positions_selector(
 			 * Lists the names of each argument: one of :host-context() at an ancestor of the host, one of :is() or :not()
 			 * at the compound's own position (its last compound matched against the same element), and any other at the
 			 * compound's position.  One after a ::part() in the compound is matched against the part element, at its own position.
+			 * One after a ::slotted() is matched against the slotted element, which the compound around it is not about.
 			 */
 			for (argument = 0; argument < simple->argument_count; argument++) {
+				holder = compound;
+				if (slotted)
+					holder = NULL;
 				if (part)
 					error = index_positions_selector(list, tests, &simple->arguments[argument], CSS_POSITION_SELF, NULL, subject);
 				else if (simple->kind == CSS_SIMPLE_PSEUDO_CLASS && simple->pseudo == CSS_PSEUDO_HOST_CONTEXT)
 					error = index_positions_selector(list, tests, &simple->arguments[argument], index_position_combine(position, CSS_POSITION_SUBTREE), NULL, subject);
 				else if (simple->kind == CSS_SIMPLE_PSEUDO_CLASS && simple->pseudo == CSS_PSEUDO_IS)
-					error = index_positions_selector(list, tests, &simple->arguments[argument], position, compound, subject);
+					error = index_positions_selector(list, tests, &simple->arguments[argument], position, holder, subject);
 				else if (simple->kind == CSS_SIMPLE_PSEUDO_CLASS && simple->pseudo == CSS_PSEUDO_NOT)
-					error = index_positions_selector(list, tests, &simple->arguments[argument], position, compound, subject);
+					error = index_positions_selector(list, tests, &simple->arguments[argument], position, holder, subject);
 				else
 					error = index_positions_selector(list, tests, &simple->arguments[argument], position, NULL, subject);
 				if (error != 0)
@@ -1481,8 +1492,6 @@ index_positions_build(
 			kind = index_kind_of(&rule->selectors[at], &subject);
 			if (kind == INDEX_KIND_UNIVERSAL)
 				subject = index_subject_key(&rule->selectors[at]);
-			else if (kind == INDEX_KIND_NONE)
-				subject = NULL;
 			error = index_positions_selector(&list, &tests, &rule->selectors[at], CSS_POSITION_SELF, NULL, subject);
 		}
 
@@ -1755,6 +1764,10 @@ index_compound_key(
 	for (at = 0; at < compound->count; at++) {
 		/* Only an :is() with one argument says what the element must have. */
 		simple = &compound->simples[at];
+
+		/* What follows a ::part() or ::slotted() is asked of another element. */
+		if (simple->kind == CSS_SIMPLE_PART || simple->kind == CSS_SIMPLE_SLOTTED)
+			break;
 		if (simple->kind != CSS_SIMPLE_PSEUDO_CLASS || simple->pseudo != CSS_PSEUDO_IS)
 			continue;
 		if (simple->argument_count != 1U)

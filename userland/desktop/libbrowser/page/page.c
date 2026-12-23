@@ -100,9 +100,9 @@ struct page_paint_patch {
 	size_t moving;
 	size_t moved;
 	size_t shown;
-	/* The boxes that took a new transform alone and stand where they were (turned, turned_count), and whether any box took other values or moved (other). */
-	const struct layout_box *turned[PAGE_TURNED_MAX];
-	size_t turned_count;
+	/* The boxes that took new values (changed, changed_count), each turned or painted again, and whether a change was made that no box of them tells (other). */
+	struct page_paint_moved changed[PAGE_MOVED_MAX];
+	size_t changed_count;
 	int other;
 	/* The styles of the moving pseudo-elements (struct page_pseudo_style), in the order the look met their boxes, which is the order the patch takes them in: pseudo_next is the one it takes next (freed by page_paint_patch_work). */
 	struct wb_vector pseudos;
@@ -161,6 +161,11 @@ static int page_layout_whole(struct page *page, const struct page_layout_args *a
 static int page_layout_parallel_verify(struct page *page, const struct page_layout_args *args);
 static int page_layout_gate(struct page *page, int width, int height, uint64_t *frames, size_t *iframes);
 static int page_reframe_work(void *argument);
+static int page_reframe_verify(struct page *page, const struct paint_scene *scene);
+static int page_reframe_regions(struct page *page, const struct paint_scene *old, const struct layout_box *const *boxes, size_t count, struct wb_vector *regions);
+static int page_paint_marks_over(struct page *page, const struct layout_box *const *boxes, size_t count);
+static int page_paint_node_inside(const struct page *page, const struct dom_node *node, const struct layout_box *const *boxes, size_t count);
+static void page_paint_states(struct page *page);
 static int page_gate_verify_work(void *argument);
 static struct layout_tree *page_layout_previous(struct page *page);
 static void page_svg_references_mark(struct page *page);
@@ -176,11 +181,13 @@ static int page_engine_fresh(struct page *page, struct css_engine **made);
 static void page_style_changed(void *context, struct dom_element *element);
 static void page_style_painted(void *context, struct dom_element *element);
 static int page_paint_patch_work(void *argument);
-static int page_paint_turn(struct page *page, const struct page_paint_patch *patch);
+static int page_paint_changed_take(struct page *page, const struct page_paint_patch *patch);
+static void page_paint_patch_note(struct page_paint_patch *walk, const struct layout_box *box, int turned);
 static int page_paint_patch_one(struct page *page, struct layout_tree *tree, struct layout_box *box, const struct css_style *from, struct page_paint_patch *walk);
 static int page_paint_patch_walk(struct page *page, struct layout_tree *tree, int patch, struct page_paint_patch *walk);
 static int page_paint_patch_pseudos(struct page *page, struct layout_tree *tree, struct layout_box *box, const struct css_style *from, int patch, struct page_paint_patch *walk);
-static int page_paint_pseudo_look(struct page *page, struct layout_tree *tree, struct layout_box *child, const struct css_style *from, struct page_paint_patch *walk);
+static int page_paint_pseudo_look(struct page *page, struct layout_tree *tree, struct layout_box *child, const struct css_style *from, int moving, struct page_paint_patch *walk);
+static int page_paint_pseudo_wrapped(const struct layout_box *box, int pseudo, int depth);
 static int page_paint_pseudo_patch(struct layout_tree *tree, struct layout_box *child, struct page_paint_patch *walk);
 static int page_paint_pseudo_moving(const struct page *page, const struct dom_node *node);
 static size_t page_paint_marked(struct page *page, size_t *contents);
@@ -194,6 +201,7 @@ static int page_paint_patch_texts(struct layout_tree *tree, struct layout_box *b
 static struct layout_box *page_lines_of(const struct layout_box *box);
 static int page_paint_color_patchable(const struct layout_box *box, const struct layout_box *element_box, int depth);
 static void page_paint_patch_own_lines(struct layout_box *box);
+static void page_paint_patch_box_lines(struct layout_box *box);
 static const struct css_style *page_paint_contents_text(struct page *page, const struct layout_box *box);
 static const struct css_style *page_paint_contents_kept(struct page *page, const struct dom_node *node);
 static int page_paint_boxless(struct page *page, const struct dom_node *node);
@@ -480,13 +488,14 @@ page_trace_slot(
 		vm_heap_visit(heap, slot);
 }
 
-/* Visits the cells the page's own fields refer to: the document, the focus, the pointers' elements, the autofocus candidates and the frames' documents laid out. */
+/* Visits the cells the page's own fields refer to: the document, the focus, the pointers' elements, the autofocus candidates, the frames' documents laid out and the elements whose sheet's event waits. */
 static void
 page_trace(
 	struct vm_heap *heap,
 	void *context)
 {
 	struct page_pointer_state *pointer;
+	struct page_link_event *events;
 	struct page *page;
 	size_t index;
 	size_t chain;
@@ -496,6 +505,7 @@ page_trace(
 	page_trace_slot(heap, (struct vm_cell **)&page->document);
 	page_trace_slot(heap, &page->realm_cell);
 	page_trace_slot(heap, (struct vm_cell **)&page->focused);
+	page_trace_slot(heap, (struct vm_cell **)&page->focus_dropped);
 	page_trace_slot(heap, (struct vm_cell **)&page->focus_document);
 
 	/* What the input scrolls and presses. */
@@ -515,6 +525,7 @@ page_trace(
 		page_trace_slot(heap, (struct vm_cell **)&pointer->down);
 		page_trace_slot(heap, (struct vm_cell **)&pointer->click);
 		page_trace_slot(heap, (struct vm_cell **)&pointer->link);
+		page_trace_slot(heap, (struct vm_cell **)&pointer->slider);
 		for (chain = 0; chain < PAGE_POINTER_CHAIN_MAX; chain++)
 			page_trace_slot(heap, (struct vm_cell **)&pointer->over_chain[chain]);
 	}
@@ -524,6 +535,11 @@ page_trace(
 		page_trace_slot(heap, (struct vm_cell **)&page->autofocus[index]);
 	for (index = 0; index < PAGE_CHILD_TREES; index++)
 		page_trace_slot(heap, (struct vm_cell **)&page->child_trees[index].document);
+
+	/* The link and style elements whose load or error event waits: a script may have taken them out of the document since. */
+	events = page->link_events.items;
+	for (index = 0; index < page->link_events.count; index++)
+		page_trace_slot(heap, (struct vm_cell **)&events[index].element);
 }
 
 /*
@@ -2025,17 +2041,15 @@ page_layout_run(
 
 		/*
 		 * The display list was made of the boxes as they were painted before some took new values, or of the documents
-		 * of the frames as they were: a list taken into a scene keeps the scene but for its frames, and for the groups
-		 * of boxes that took a new transform alone and stand where they were.
+		 * of the frames as they were: a list taken into a scene keeps the scene but for its frames, and for the boxes
+		 * the patch noted (the maps of those that turned, the runs around the others).
 		 */
 		frames_moved = frames != old_frames;
-		if (page->painted && page->paint_taken && (patched || frames_moved) && (!patched || page_paint_turn(page, &patch) == 0)) {
+		if (page->painted && page->paint_taken && (patched || frames_moved) && (!patched || page_paint_changed_take(page, &patch) == 0)) {
 			if (frames_moved)
 				page->paint_frames_stale = 1;
 		} else if ((patched || frames_moved) && page->painted) {
-			paint_release(&page->paint);
-			page->painted = 0;
-			page->paint_turned_count = 0;
+			page_paint_drop(page);
 		}
 
 		/*
@@ -2060,22 +2074,16 @@ page_layout_run(
 				page->laid_out_iframes = old_iframes;
 				page->laid_out_transition = old_transition;
 				page->laid_out_visits = old_visits;
-				if (page->painted) {
-					paint_release(&page->paint);
-					page->painted = 0;
-					page->paint_turned_count = 0;
-				}
+				if (page->painted)
+					page_paint_drop(page);
 				return error;
 			}
 		}
 
 		/* The display list was made of the tree that went, when a whole one took its place; so was the index of its boxes. */
 		if (replaced) {
-			if (page->painted) {
-				paint_release(&page->paint);
-				page->painted = 0;
-				page->paint_turned_count = 0;
-			}
+			if (page->painted)
+				page_paint_drop(page);
 			page->layout_serial++;
 			page->motions_none = 0;
 		}
@@ -2108,11 +2116,8 @@ page_layout_run(
 	}
 
 	/* The old display list goes: the new layout is not the one it was made of. */
-	if (page->painted) {
-		paint_release(&page->paint);
-		page->painted = 0;
-		page->paint_turned_count = 0;
-	}
+	if (page->painted)
+		page_paint_drop(page);
 
 	/* The glyphs the page cached go when they hold too much (none of them is held between layouts: the display list that could is gone). */
 	if (page->text_open)
@@ -2179,11 +2184,8 @@ page_layout_run(
 
 cleanup:
 	/* The display list was made of a tree that may go (and goes with a failed layout, as it always did). */
-	if (page->painted) {
-		paint_release(&page->paint);
-		page->painted = 0;
-		page->paint_turned_count = 0;
-	}
+	if (page->painted)
+		page_paint_drop(page);
 
 	/* A layout that took boxes of the last one leaves neither of them whole: both go. */
 	if (page->laid_out && page->layout.reuse_boxes != 0) {
@@ -2528,29 +2530,44 @@ page_restyle_work(
 }
 
 /*
- * Tells whether the boxes of the page's layout have a touch-action other than auto (page->touch_actions_used), which
- * the shell that moves the page for the finger asks to know whether it must wait for the page's answer.  The walk
- * goes down to the depth the layout builds to and keeps the siblings it has yet to visit on a stack of that size.
- * The documents of iframes are not in it.
+ * Tells whether the boxes of the page's layout, or of the iframes it shows, have a touch-action other than auto or are
+ * sliders' (page->touch_actions_used), which the shell that moves the page for the finger asks to know whether it must
+ * wait for the page's answer.
  */
 static void
 page_touch_actions_scan(
 	struct page *page)
 {
+	int used;
+
+	/* The page's own boxes, then the iframes' as they were laid out last. */
+	used = page_touch_actions_find(&page->layout);
+	if (!used)
+		used = page_frames_touch_actions(page);
+	page->touch_actions_used = used;
+}
+
+/*
+ * Tells whether a box of a layout has a touch-action other than auto, or is a slider's (which keeps the fingers that go
+ * along it).  The walk goes down to the depth the layout builds to and keeps the siblings it has yet to visit on a
+ * stack of that size.
+ */
+int
+page_touch_actions_find(
+	const struct layout_tree *tree)
+{
 	const struct layout_box *pending[LAYOUT_DEPTH_MAX + 1];
 	const struct layout_box *box;
 	unsigned depth;
-	int used;
 
 	/* Each box, children first, then the next of its parent's. */
-	used = 0;
 	depth = 0;
-	box = page->layout.root;
-	while (box != NULL && !used) {
-		if (box->style != NULL && box->style->touch_action != 0U) {
-			used = 1;
-			break;
-		}
+	box = tree->root;
+	while (box != NULL) {
+		if (box->style != NULL && box->style->touch_action != 0U)
+			return 1;
+		if (box->control == DOM_CONTROL_RANGE)
+			return 1;
 		if (box->first_child != NULL && depth < LAYOUT_DEPTH_MAX) {
 			pending[depth++] = box->next;
 			box = box->first_child;
@@ -2560,7 +2577,9 @@ page_touch_actions_scan(
 		while (box == NULL && depth > 0)
 			box = pending[--depth];
 	}
-	page->touch_actions_used = used;
+
+	/* None has. */
+	return 0;
 }
 
 /*
@@ -5079,11 +5098,8 @@ page_paint(
 		return EINVAL;
 
 	/* Throws the old display list away. */
-	if (page->painted) {
-		paint_release(&page->paint);
-		page->painted = 0;
-		page->paint_turned_count = 0;
-	}
+	if (page->painted)
+		page_paint_drop(page);
 
 	/* The new one, made on the style thread. */
 	started = wb_stats_now_us();
@@ -5123,10 +5139,11 @@ struct page_reframe_args {
 };
 
 /*
- * Paints again the frames painted into the scene the page's list went into, and takes the maps of the groups of the
- * boxes that turned, the only things that changed since (page_paint_reframable): *out is a new scene with their new
- * paintings in place of the old ones, under a new number of the page's list, or NULL when none was painted differently
- * (the scene stands).  Reports 0, or an error (EAGAIN when the scene cannot be made so): the page is painted again then.
+ * Paints again the frames painted into the scene the page's list went into and the runs around the boxes that changed,
+ * and takes the maps of the groups of the boxes that turned, the only things that changed since
+ * (page_paint_reframable): *out is a new scene with their new paintings in place of the old ones, under a new number of
+ * the page's list, or NULL when none was painted differently (the scene stands).  Reports 0, or an error (EAGAIN when the
+ * scene cannot be made so): the page is painted again then.
  */
 int
 page_paint_reframe(
@@ -5140,7 +5157,7 @@ page_paint_reframe(
 	int64_t spent;
 	int error;
 
-	/* Only a scene of the layout that stands, whose frames and turned boxes alone moved on (the videos of frames' documents are noted by a whole paint). */
+	/* Only a scene of the layout that stands, whose frames and noted boxes alone moved on (the videos of frames' documents are noted by a whole paint). */
 	*out = NULL;
 	if (!page->laid_out || !page_paint_reframable(page) || page_media_in_frames(page))
 		return EAGAIN;
@@ -5165,12 +5182,12 @@ page_paint_reframe(
 	page_turn_measure_ends(page, spent);
 
 	/*
-	 * The scene shows the frames, the turned boxes, the canvases and the pictures as they are now, under a new number when it is new.
+	 * The scene shows the frames, the noted boxes, the canvases and the pictures as they are now, under a new number when it is new.
 	 * A scene of a list that painted no frame asked for none: the frames the page keeps for its iframes stay (page_frames_prune takes
 	 * the new number for the list it looked at).
 	 */
 	page->paint_frames_stale = 0;
-	page->paint_turned_count = 0;
+	page_paint_moved_clear(page);
 	if (args.made != NULL) {
 		generation = portable_atomic_add_fetch(&page_paint_next, 1U, PORTABLE_RELAXED);
 		if (old->list.slots.count == 0 && page->frames_pruned == page->paint_generation)
@@ -5192,16 +5209,25 @@ page_reframe_work(
 	struct page_reframe_args *args;
 	const struct paint_frame_slot *slot;
 	struct paint_frame **frames;
+	const struct layout_box *turned[PAGE_MOVED_MAX];
+	const struct layout_box *repaint[PAGE_MOVED_MAX];
+	const struct page_paint_moved *moved;
+	struct paint_region **region;
 	struct page *page;
+	struct wb_vector regions;
+	size_t turned_count;
+	size_t repaint_count;
 	size_t count;
 	size_t index;
+	enum page_cache_mode mode;
 	int changed;
 	int error;
 
 	args = argument;
+	wb_vector_init(&regions, sizeof(struct paint_region *));
 	page = args->page;
 	count = args->old->list.slots.count;
-	if (count == 0 && page->paint_turned_count == 0)
+	if (count == 0 && !page_paint_moves(page))
 		return EAGAIN;
 	frames = NULL;
 	if (count != 0) {
@@ -5241,13 +5267,192 @@ page_reframe_work(
 		}
 	}
 
-	/* The scene with the new paintings and maps (the scene holds what it keeps). */
-	if (error == 0 && (changed || page->paint_turned_count != 0))
-		error = paint_scene_reframe(args->old, &page->text, frames, page->paint_turned, page->paint_turned_count, &args->made);
+	/* The boxes that turned take new maps, the others are painted again with the runs around them. */
+	turned_count = 0;
+	repaint_count = 0;
+	for (index = 0; index < page->paint_moved_count; index++) {
+		moved = &page->paint_moved[index];
+		if (moved->turned)
+			turned[turned_count++] = moved->box;
+		else
+			repaint[repaint_count++] = moved->box;
+	}
+	if (error == 0 && repaint_count != 0)
+		error = page_reframe_regions(page, args->old, repaint, repaint_count, &regions);
+
+	/* The scene with the new paintings, maps and runs (the scene holds what it keeps). */
+	if (error == 0 && (changed || page_paint_moves(page)))
+		error = paint_scene_reframe(args->old, &page->text, frames, turned, turned_count, &regions, &args->made);
 	for (index = 0; index < count; index++)
 		paint_frame_release(frames[index]);
 	free(frames);
-	return error;
+
+	/* With the cache being verified, a scene made again is compared with the page painted whole, which takes its place when they differ. */
+	mode = page_cache_mode();
+	if (error == 0 && args->made != NULL && mode == PAGE_CACHE_VERIFY) {
+		error = page_reframe_verify(page, args->made);
+		if (error != 0) {
+			paint_scene_release(args->made);
+			args->made = NULL;
+		}
+	}
+
+	/* The runs the scene shows now stand where they were painted in the list; the scene holds its own references. */
+	if (error == 0 && args->made != NULL)
+		paint_regions_settle(paint_scene_root(args->old), &regions);
+	for (index = 0; index < regions.count; index++) {
+		region = wb_vector_at(&regions, index);
+		paint_region_release(*region);
+	}
+	wb_vector_release(&regions);
+
+	/* A change that could not be painted apart is painted whole. */
+	if (error == EAGAIN && repaint_count != 0)
+		wb_stats_add(WB_STAT_PAINT_REGION_REFUSED_COUNT, 1);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the scene is made again, or stands. */
+	return 0;
+}
+
+/*
+ * Paints again, into regions, the runs of the page's list around the boxes that changed otherwise than turning, as a
+ * whole paint would paint them now.  Returns 0, EAGAIN when they cannot be painted apart (the focus ring, the caret or
+ * the place of a scroller stands over one of them, or paint_regions_make says so), or an error.
+ */
+static int
+page_reframe_regions(
+	struct page *page,
+	const struct paint_scene *old,
+	const struct layout_box *const *boxes,
+	size_t count,
+	struct wb_vector *regions)
+{
+	const struct paint_list *listed;
+	int marked;
+	int error;
+
+	/* The marks drawn after the list stay where they were: they are not to be over what is painted again. */
+	listed = paint_scene_root(old);
+	if (listed->cuts != NULL && listed->cuts->tail) {
+		marked = page_paint_marks_over(page, boxes, count);
+		if (marked)
+			return EAGAIN;
+	}
+
+	/* The focus and the pressed range as a whole paint takes them. */
+	page_paint_states(page);
+
+	/* The runs. */
+	error = paint_regions_make(listed, &page->layout, boxes, count, regions);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the runs are painted. */
+	return 0;
+}
+
+/* Tells whether the focused element's box or the box of the scroller shown is one of the boxes or inside one. */
+static int
+page_paint_marks_over(
+	struct page *page,
+	const struct layout_box *const *boxes,
+	size_t count)
+{
+	const struct dom_element *focused;
+	int over;
+
+	/* The ring and the caret of the focused element. */
+	focused = page_focused_element(page);
+	over = 0;
+	if (focused != NULL)
+		over = page_paint_node_inside(page, &focused->node, boxes, count);
+
+	/* The thumbs of the scroller moved last (the page's own viewport's are not in the list). */
+	if (!over && page->scroll_shown != NULL && page->scroll_shown != &page->document->node)
+		over = page_paint_node_inside(page, page->scroll_shown, boxes, count);
+	return over;
+}
+
+/* Tells whether the box of a node, or of the nearest node above it that has one, is one of the boxes or inside one. */
+static int
+page_paint_node_inside(
+	const struct page *page,
+	const struct dom_node *node,
+	const struct layout_box *const *boxes,
+	size_t count)
+{
+	const struct layout_box *box;
+	size_t index;
+
+	/* The box of the node, or of one above it. */
+	box = NULL;
+	for (; node != NULL; node = node->parent) {
+		box = layout_box_of(&page->layout, node);
+		if (box != NULL)
+			break;
+	}
+
+	/* That box and the ones around it. */
+	for (; box != NULL; box = box->parent) {
+		for (index = 0; index < count; index++) {
+			if (boxes[index] == box)
+				return 1;
+		}
+	}
+
+	/* None of them holds it. */
+	return 0;
+}
+
+/*
+ * Compares a scene made again with the page painted whole into a list of its own, without changing what the page painted
+ * (a verify).  Reports 0 when they draw the same, EAGAIN when they differ (told on standard error and counted), or an error.
+ */
+static int
+page_reframe_verify(
+	struct page *page,
+	const struct paint_scene *scene)
+{
+	struct paint_list whole;
+	const char *name;
+	size_t at;
+	size_t grown;
+	int error;
+
+	/* The list a whole paint would make, its inline svg pictures drawn later as there. */
+	page_paint_states(page);
+	memset(&whole, 0, sizeof(whole));
+	page->images_svg_list = 1;
+	error = paint_build(&whole, &page->layout);
+	page->images_svg_list = 0;
+	if (error != 0)
+		return error;
+
+	/* The focus ring, the caret and the scroller's place over it. */
+	error = page_paint_frame_focus(page, &whole, &page->layout, page->document);
+	if (error != 0) {
+		paint_release(&whole);
+		return error;
+	}
+
+	/* The two, item by item. */
+	page->cache.scenes++;
+	grown = 0;
+	name = paint_scene_differs(scene, &whole, &at, &grown);
+	page->cache.scene_grown += grown;
+	paint_release(&whole);
+	if (name == NULL)
+		return 0;
+
+	/* A difference, told and counted. */
+	page->cache.mismatches++;
+	if (at == SIZE_MAX)
+		fprintf(stderr, "layout-cache: scene mismatch at=- field=%s\n", name);
+	else
+		fprintf(stderr, "layout-cache: scene mismatch at=%zu field=%s\n", at, name);
+	return EAGAIN;
 }
 
 /*
@@ -5305,6 +5510,80 @@ page_paint_pixels_same(
 }
 
 /*
+ * Tells whether boxes changed since the display list was made that the scene
+ * made of it is to take (page_paint_moved_note).
+ */
+int
+page_paint_moves(
+	const struct page *page)
+{
+	/* One of them or more. */
+	return page->paint_moved_count != 0;
+}
+
+/*
+ * Notes a box that changed since the display list was made: turned (its
+ * transform's map alone did), or painted again.  A box noted before is
+ * painted again when either change paints it again.  Returns 0, or EAGAIN
+ * when there is no room for it: the notes are cleared and the list is to be
+ * painted whole.
+ */
+int
+page_paint_moved_note(
+	struct page *page,
+	const struct layout_box *box,
+	int turned)
+{
+	size_t index;
+
+	/* Noted before. */
+	for (index = 0; index < page->paint_moved_count; index++) {
+		if (page->paint_moved[index].box != box)
+			continue;
+		if (!turned)
+			page->paint_moved[index].turned = 0;
+		return 0;
+	}
+
+	/* No room left. */
+	if (page->paint_moved_count == PAGE_MOVED_MAX) {
+		page_paint_moved_clear(page);
+		return EAGAIN;
+	}
+
+	/* Succeeded: the box is noted. */
+	page->paint_moved[page->paint_moved_count].box = box;
+	page->paint_moved[page->paint_moved_count].turned = turned;
+	page->paint_moved_count++;
+	return 0;
+}
+
+/*
+ * Forgets the boxes noted since the display list was made.
+ */
+void
+page_paint_moved_clear(
+	struct page *page)
+{
+	/* None noted. */
+	page->paint_moved_count = 0;
+}
+
+/*
+ * Throws the display list away, with the boxes noted against it (a list a
+ * scene took holds nothing here).
+ */
+void
+page_paint_drop(
+	struct page *page)
+{
+	/* The list and the notes about it. */
+	paint_release(&page->paint);
+	page->painted = 0;
+	page_paint_moved_clear(page);
+}
+
+/*
  * Builds the display list of the laid out page with its focus ring and
  * caret (a work lent by page_paint).
  */
@@ -5319,8 +5598,7 @@ page_paint_work(
 	page = argument;
 	page->images_variant_clock++;
 	page->images_svg_list = 1;
-	page->layout.focused = page->window_focused ? page_focused_element(page) : NULL;
-	page->layout.range_pressed = page->range_pressed;
+	page_paint_states(page);
 	error = paint_build(&page->paint, &page->layout);
 	page->images_svg_list = 0;
 	if (error != 0)
@@ -5329,7 +5607,7 @@ page_paint_work(
 	page->paint_generation = portable_atomic_add_fetch(&page_paint_next, 1U, PORTABLE_RELAXED);
 	page->paint_taken = 0;
 	page->paint_frames_stale = 0;
-	page->paint_turned_count = 0;
+	page_paint_moved_clear(page);
 	page->painted_media = page->media_generation;
 	page->painted_media_picture = page->media_picture_generation;
 	page->painted_canvas = page->canvas_generation;
@@ -5353,6 +5631,20 @@ page_paint_work(
 
 	/* Succeeded: the page has its display list. */
 	return 0;
+}
+
+/* Gives the tree the states of the page the painting reads: the focused element while the view has the focus, and the slider pressed. */
+static void
+page_paint_states(
+	struct page *page)
+{
+	/* The element the focus is on. */
+	page->layout.focused = NULL;
+	if (page->window_focused)
+		page->layout.focused = page_focused_element(page);
+
+	/* The slider pressed. */
+	page->layout.range_pressed = page->range_pressed;
 }
 
 /*
@@ -5701,13 +5993,14 @@ page_cache_report(
 
 	/* The styles of the engine that is still there too. */
 	page_cache_fold(page);
-	fprintf(stderr, "layout-cache: mode=%s engines=%llu styles=%llu style_hits=%llu invalidated=%llu layouts=%llu roots=%llu grafts=%llu graft_boxes=%llu intrinsic=%llu mismatches=%llu restyles=%llu restyle_hits=%llu gated=%llu parallel_verified=%llu parallel_differ=%llu\n",
+	fprintf(stderr, "layout-cache: mode=%s engines=%llu styles=%llu style_hits=%llu invalidated=%llu layouts=%llu roots=%llu grafts=%llu graft_boxes=%llu intrinsic=%llu mismatches=%llu restyles=%llu restyle_hits=%llu gated=%llu parallel_verified=%llu parallel_differ=%llu scenes=%llu scene_grown=%llu\n",
 	    names[page_cache_mode()], (unsigned long long)page->cache.engines, (unsigned long long)page->cache.styles,
 	    (unsigned long long)page->cache.style_hits, (unsigned long long)page->cache.invalidated, (unsigned long long)page->cache.layouts,
 	    (unsigned long long)page->cache.roots, (unsigned long long)page->cache.grafts, (unsigned long long)page->cache.graft_boxes,
 	    (unsigned long long)page->cache.intrinsic, (unsigned long long)page->cache.mismatches,
 	    (unsigned long long)page->cache.restyles, (unsigned long long)page->cache.restyle_hits, (unsigned long long)page->cache.gated,
-	    (unsigned long long)page->cache.parallel_verified, (unsigned long long)page->cache.parallel_differ);
+	    (unsigned long long)page->cache.parallel_verified, (unsigned long long)page->cache.parallel_differ,
+	    (unsigned long long)page->cache.scenes, (unsigned long long)page->cache.scene_grown);
 }
 
 /*
@@ -6169,7 +6462,7 @@ page_paint_patch_walk(
 	walk->moving = 0;
 	walk->moved = 0;
 	walk->shown = 0;
-	walk->turned_count = 0;
+	walk->changed_count = 0;
 	walk->other = 0;
 	walk->pseudo_next = 0;
 	depth = 0;
@@ -6288,8 +6581,9 @@ page_paint_patch_walk(
 /*
  * Looks at (patch 0), or gives their new values (patch 1), the boxes of the ::before and ::after of an element's box whose
  * transitions and animations move nothing but their transform and what is only painted (css_motions_pseudo_moves); from is the element's kept
- * style.  The look computes each such pseudo-element's style again and keeps it for the patch.  Returns 0, EAGAIN when the
- * page must be laid out (a pseudo-element that moves something else, or whose box cannot take its new values), or ENOMEM.
+ * style.  When the element's color changes, so do those of its ::before and ::after that move nothing, which inherit it (a rule
+ * for one that makes no box has none).  The look computes each such pseudo-element's style again and keeps it for the patch.
+ * Returns 0, EAGAIN when the page must be laid out (a pseudo-element that moves something else, or whose box cannot take its new values), or ENOMEM.
  */
 static int
 page_paint_patch_pseudos(
@@ -6302,15 +6596,21 @@ page_paint_patch_pseudos(
 {
 	const struct dom_element *element;
 	struct layout_box *child;
+	int recolored;
+	int wrapped;
 	int pseudo;
 	int moves;
 	int error;
 
+	/* Whether they inherit another color (the box has not taken it yet, in the look and in the patch alike). */
+	recolored = 0;
+	if (box->style->color != from->color || box->style->paint_color != from->paint_color)
+		recolored = 1;
 	element = (const struct dom_element *)box->node;
 	for (pseudo = CSS_PSEUDO_ELEMENT_BEFORE; pseudo <= CSS_PSEUDO_ELEMENT_AFTER; pseudo++) {
-		/* A pseudo-element with nothing that runs leaves its box as it is. */
+		/* A pseudo-element with nothing that runs leaves its box as it is, but for the color it inherits. */
 		moves = css_motions_pseudo_moves(page->motions, element, pseudo);
-		if (moves == 0)
+		if (moves == 0 && (!recolored || (from->pseudo_elements & (1 << pseudo)) == 0))
 			continue;
 		if (moves < 0)
 			return EAGAIN;
@@ -6320,6 +6620,12 @@ page_paint_patch_pseudos(
 			if (child->pseudo == pseudo)
 				break;
 		}
+		if (child == NULL && moves == 0) {
+			/* The rules make no box of it, whatever the color. */
+			wrapped = page_paint_pseudo_wrapped(box, pseudo, 0);
+			if (!wrapped)
+				continue;
+		}
 		if (child == NULL)
 			return EAGAIN;
 
@@ -6327,7 +6633,7 @@ page_paint_patch_pseudos(
 		if (patch)
 			error = page_paint_pseudo_patch(tree, child, walk);
 		else
-			error = page_paint_pseudo_look(page, tree, child, from, walk);
+			error = page_paint_pseudo_look(page, tree, child, from, moves, walk);
 		if (error != 0)
 			return error;
 	}
@@ -6336,9 +6642,37 @@ page_paint_patch_pseudos(
 	return 0;
 }
 
+/* Tells whether a pseudo-element's box is in an anonymous block of its element's box (one too deep to look in is taken to have it). */
+static int
+page_paint_pseudo_wrapped(
+	const struct layout_box *box,
+	int pseudo,
+	int depth)
+{
+	const struct layout_box *child;
+	int wrapped;
+
+	/* The box's children, and what the anonymous blocks among them hold. */
+	for (child = box->first_child; child != NULL; child = child->next) {
+		if (child->pseudo == pseudo)
+			return 1;
+		if (child->kind != LAYOUT_ANONYMOUS_BLOCK || child->node != NULL)
+			continue;
+		if (depth >= LAYOUT_DEPTH_MAX)
+			return 1;
+		wrapped = page_paint_pseudo_wrapped(child, pseudo, depth + 1);
+		if (wrapped)
+			return 1;
+	}
+
+	/* No box of it is there. */
+	return 0;
+}
+
 /*
- * Computes the style of a moving pseudo-element again from its element's kept style (from) and tells whether its box in the tree
- * that stands can take it: it still makes a box, its computation moved nothing else, it paints with the same color and custom
+ * Computes the style of a pseudo-element that moves (moving), or that inherits another color, again from its element's kept style
+ * (from) and tells whether its box in the tree that stands can take it: it still makes a box, its computation moved nothing else,
+ * its lines can take its color (page_paint_color_patchable) and nothing the layout reads is made of it, it has the same custom
  * properties, the layout reads the same of what is painted (css_style_paint_fits), and the box can take its opacity and transform
  * (layout_box_paint_patchable).  The style is kept for the patch.
  * Returns 0, EAGAIN, or ENOMEM.
@@ -6349,6 +6683,7 @@ page_paint_pseudo_look(
 	struct layout_tree *tree,
 	struct layout_box *child,
 	const struct css_style *from,
+	int moving,
 	struct page_paint_patch *walk)
 {
 	struct page_pseudo_style kept;
@@ -6380,16 +6715,21 @@ page_paint_pseudo_look(
 
 	/* A computation that started or ended something else is one a layout takes. */
 	moves = css_motions_pseudo_moves(page->motions, element, child->pseudo);
-	if (moves != 1)
+	if (moves != 1 && moves != moving)
 		return EAGAIN;
 
-	/* The box is still made, and its text is painted as it was. */
+	/* The box is still made. */
 	if (style->content_kind == CSS_CONTENT_NONE || style->display == CSS_DISPLAY_NONE)
 		return EAGAIN;
 	if (style->custom != child->style->custom || style->visibility != child->style->visibility)
 		return EAGAIN;
-	if (style->color != child->style->color || style->paint_color != child->style->paint_color)
-		return EAGAIN;
+
+	/* Another color: the lines take it, and no filter nor shape, which the box does not take, is made of it. */
+	if (style->color != child->style->color || style->paint_color != child->style->paint_color) {
+		patchable = page_paint_color_patchable(child, child, 0);
+		if (!patchable || style->current_filters != 0U || style->current_backdrops != 0U || style->shape_outside != NULL)
+			return EAGAIN;
+	}
 
 	/* The box can take the new values of what is painted, and the new opacity and transform. */
 	fits = css_style_paint_fits(child->style, style);
@@ -6428,6 +6768,7 @@ page_paint_pseudo_patch(
 	layout_unit dx;
 	layout_unit dy;
 	int stack_kept;
+	int recolored;
 	int differs;
 	int alike;
 	int turned;
@@ -6453,7 +6794,7 @@ page_paint_pseudo_patch(
 	if (error != 0)
 		return error;
 
-	/* The box itself. */
+	/* The box itself, and what of its lines has its color. */
 	x = child->x;
 	y = child->y;
 	width = child->width;
@@ -6461,9 +6802,12 @@ page_paint_pseudo_patch(
 	dx = child->transform_dx;
 	dy = child->transform_dy;
 	stack_kept = tree->stack_kept;
+	recolored = child->style->paint_color != style->paint_color;
 	error = layout_box_patch_paint(tree, child, style);
 	if (error != 0)
 		return error;
+	if (recolored)
+		page_paint_patch_box_lines(child);
 
 	/* Whether only its transform changed, the box standing where it was. */
 	turned = 0;
@@ -6474,13 +6818,10 @@ page_paint_pseudo_patch(
 	if (child->transform_dx != dx || child->transform_dy != dy || tree->stack_kept != stack_kept)
 		turned = 0;
 
-	/* What moves is told to the observers, and what turned alone to the scene. */
+	/* What moves is told to the observers, and the box to the scene, turned or painted again. */
 	if (differs)
 		walk->moved++;
-	if (turned && walk->turned_count < PAGE_TURNED_MAX)
-		walk->turned[walk->turned_count++] = child;
-	else
-		walk->other = 1;
+	page_paint_patch_note(walk, child, turned);
 	return 0;
 }
 
@@ -6509,9 +6850,9 @@ page_paint_pseudo_moving(
 
 /*
  * Gives one box of a marked element its values (page_paint_patch_box), and
- * notes whether only its transform changed, the box and what is inside it
- * staying where they were (a new turn painted by its group's map): the boxes
- * are noted in turned, any other change in other.
+ * notes the box: turned when only its transform changed, the box and what is
+ * inside it staying where they were (a new turn painted by its group's map),
+ * else painted again.
  */
 static int
 page_paint_patch_one(
@@ -6561,29 +6902,45 @@ page_paint_patch_one(
 	if (turned && (box->x != x || box->y != y || box->width != width || box->height != height || box->transform_dx != dx ||
 	    box->transform_dy != dy || tree->stack_kept != stack_kept))
 		turned = 0;
-	if (turned && walk->turned_count < PAGE_TURNED_MAX)
-		walk->turned[walk->turned_count++] = box;
-	else
-		walk->other = 1;
+	page_paint_patch_note(walk, box, turned);
 	return 0;
 }
 
+/* Notes a box a patch of the tree gave new values, turned or painted again (more boxes than the patch holds: other). */
+static void
+page_paint_patch_note(
+	struct page_paint_patch *walk,
+	const struct layout_box *box,
+	int turned)
+{
+	/* No room left. */
+	if (walk->changed_count == PAGE_MOVED_MAX) {
+		walk->other = 1;
+		return;
+	}
+
+	/* The box. */
+	walk->changed[walk->changed_count].box = box;
+	walk->changed[walk->changed_count].turned = turned;
+	walk->changed_count++;
+}
+
 /*
- * Takes boxes that turned in a patch of the tree that stands, and only them
- * (page_layout_run): the scene the page's list went into is made again with
- * their maps later (page_paint_reframe), the boxes noted for it.  Reports 0,
- * or EAGAIN when the list must be painted again (the caller lets it go).
+ * Takes the boxes a patch of the tree that stands noted (page_layout_run):
+ * the scene the page's list went into is made again of them later
+ * (page_paint_reframe).  Reports 0, or EAGAIN when the list must be painted
+ * again (the caller lets it go).
  */
 static int
-page_paint_turn(
+page_paint_changed_take(
 	struct page *page,
 	const struct page_paint_patch *patch)
 {
 	size_t index;
-	size_t known;
+	int error;
 
-	/* Only boxes that turned. */
-	if (patch->other || patch->turned_count == 0)
+	/* Only changes the boxes tell. */
+	if (patch->other || patch->changed_count == 0)
 		return EAGAIN;
 
 	/* Only a list a scene took (one the page still has is painted again). */
@@ -6591,19 +6948,13 @@ page_paint_turn(
 		return EAGAIN;
 
 	/* The boxes, with those noted before, for the scene to take later. */
-	for (index = 0; index < patch->turned_count; index++) {
-		for (known = 0; known < page->paint_turned_count; known++) {
-			if (page->paint_turned[known] == patch->turned[index])
-				break;
-		}
-		if (known < page->paint_turned_count)
-			continue;
-		if (page->paint_turned_count == PAGE_TURNED_MAX) {
-			page->paint_turned_count = 0;
-			return EAGAIN;
-		}
-		page->paint_turned[page->paint_turned_count++] = patch->turned[index];
+	for (index = 0; index < patch->changed_count; index++) {
+		error = page_paint_moved_note(page, patch->changed[index].box, patch->changed[index].turned);
+		if (error != 0)
+			return error;
 	}
+
+	/* Succeeded: the boxes are noted. */
 	return 0;
 }
 
@@ -6638,13 +6989,13 @@ page_paint_patch_box(
 			return error;
 	}
 
-	/* The box itself, and the marker and the ellipses of its lines, which have its color. */
+	/* The box itself, and the marker and the ellipses of its lines and an inline box's own fragments (its edges), which have its color. */
 	recolored = box->style->paint_color != from->paint_color;
 	error = layout_box_patch_paint(tree, box, from);
 	if (error != 0)
 		return error;
 	if (recolored)
-		page_paint_patch_own_lines(box);
+		page_paint_patch_box_lines(box);
 
 	/*
 	 * An inline svg's picture, drawn again of the styles and the markup of what is inside it (the table draws it again in
@@ -6786,7 +7137,8 @@ page_paint_patch_texts(
 				return error;
 			continue;
 		}
-		if (child->kind != LAYOUT_TEXT || child->pseudo != 0)
+		/* The letter a ::first-letter took has that one's style, not the element's. */
+		if (child->kind != LAYOUT_TEXT || child->pseudo != 0 || child->first_letter)
 			continue;
 		if (element_box->pseudo == 0 && (child->node == NULL || child->node->parent != element_box->node))
 			continue;
@@ -6880,6 +7232,16 @@ page_paint_patch_own_lines(
 				line->fragments[at].color = box->style->paint_color;
 		}
 	}
+}
+
+/* Gives what an element's or a pseudo-element's box has in lines the color the box paints with now: its own lines', and an inline box's own fragments (its edges). */
+static void
+page_paint_patch_box_lines(
+	struct layout_box *box)
+{
+	page_paint_patch_own_lines(box);
+	if (box->kind == LAYOUT_INLINE)
+		page_paint_patch_fragments(box, box->style->paint_color);
 }
 
 /*

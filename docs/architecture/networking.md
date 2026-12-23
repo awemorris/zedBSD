@@ -1737,6 +1737,8 @@ and read first) and `/var/db/dhcpc/<interface>.dhcp4` (written as far as that
 file system lets it, and the one that survives a restart).  `networkd` times
 a lease's renewal and expiry from this record, so a root that refuses writes
 does not leave a lease unrefreshed.  Forgetting a lease removes both copies.
+A record is written only in a directory that is the writer's own and that no
+one else may write, never through a link in its place.
 
 ### 2.3 Daemon IPC (`/run/networkd.sock`)
 

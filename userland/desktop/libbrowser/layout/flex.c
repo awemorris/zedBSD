@@ -318,6 +318,7 @@ flex_memo_state(
 	copy.transform_dy = 0;
 	copy.reuse_skipped = 0;
 	copy.replayed = 0;
+	copy.tall = NULL;
 	flex_memo_unrecord(&copy);
 	copy.memo = NULL;
 	copy.trace = 0;
@@ -772,6 +773,7 @@ flex_pack_box(
 
 	/* What a layout at another height records for another tree to compare (a tree takes the block as it is only when the same is given again, and lays it out as it would otherwise). */
 	copy.reuse_width = 0;
+	copy.reuse_room = 0;
 	copy.reuse_height = 0;
 	copy.reuse_inputs = 0U;
 	if (unrecorded) {
@@ -782,6 +784,9 @@ flex_pack_box(
 		copy.reuse_oof = 0;
 		copy.reuse_skipped = 0;
 	}
+
+	/* What its tries beside floats found is not of the layout it ended with. */
+	copy.tall = NULL;
 
 	/* A run of text is placed by the fragments of its lines; the origin its own box keeps is moved along with what holds it and is read by nothing. */
 	if (box->kind == LAYOUT_TEXT) {
@@ -3945,7 +3950,7 @@ flex_min_content(
 			given = own->width;
 			own->width.unit = CSS_UNIT_AUTO;
 			layout_box_model(box, container->width);
-			layout_replaced_size(box, container->width, tree->containing_height, tree->containing_height_definite);
+			layout_replaced_size(box, container->width, container->width, tree->containing_height, tree->containing_height_definite);
 			own->width = given;
 			*width = box->width;
 		}

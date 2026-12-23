@@ -32,6 +32,12 @@
 #define PARSER_NEST_MAX	64U
 
 /*
+ * The deepest nesting of at-rules' blocks, and of an @supports condition's
+ * groups, that is read: each level is a recursion on the C stack.
+ */
+#define PARSER_RULES_DEPTH_MAX	256U
+
+/*
  * A run of tokens: where it starts and how many there are.
  */
 struct token_range {
@@ -64,6 +70,9 @@ struct parser_state {
 	const struct css_media *container;
 	/* Nonzero while the block of an @starting-style is read. */
 	int starting;
+	/* How many lists of rules, and nested groups of an @supports condition, are being read around the current one. */
+	unsigned rules_depth;
+	unsigned supports_depth;
 };
 
 /*
@@ -287,6 +296,7 @@ static int parser_block_closer(int type);
 static int parser_declaration_value(struct token_range value);
 static size_t parser_skip_at_rule(const struct css_token *tokens, size_t count, size_t index);
 static int parser_rules(struct parser_state *state, const struct css_token *tokens, size_t count, const struct css_media *media);
+static int parser_rules_list(struct parser_state *state, const struct css_token *tokens, size_t count, const struct css_media *media);
 static int parser_at_rule(struct parser_state *state, const struct css_token *tokens, size_t count, const struct css_media *media);
 static int parser_keep_imports(struct parser_state *state);
 static int parser_supports(struct parser_state *state, const struct css_token *tokens, size_t count, int *status);
@@ -457,6 +467,8 @@ parser_sheet_back(
 	state.container = NULL;
 	state.layer = 0;
 	state.starting = 0;
+	state.rules_depth = 0;
+	state.supports_depth = 0;
 	wb_vector_init(&state.layers, sizeof(struct vm_string *));
 	wb_vector_init(&state.rules, sizeof(struct css_rule));
 	wb_vector_init(&state.imports, sizeof(struct vm_string *));
@@ -885,7 +897,17 @@ css_supports_tokens(
 	wb_arena_release(&sheet.arena);
 	if (error != 0)
 		*holds = 0;
-	return error;
+
+	/* A condition that nests too deeply only does not hold: it is no failure of the caller's. */
+	if (error == EINVAL)
+		return 0;
+
+	/* Reports a condition that could not be read. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: *holds has the answer. */
+	return 0;
 }
 
 /*
@@ -1211,7 +1233,11 @@ parser_skip_block(
 			if (depth < PARSER_NEST_MAX)
 				closers[depth] = closer;
 			depth++;
-		} else if (depth > 0 && (depth > PARSER_NEST_MAX || closers[depth - 1U] == type)) {
+		} else if (depth > PARSER_NEST_MAX) {
+			/* What this block waits for was not kept: any closing token ends it. */
+			if (type == CSS_TOKEN_CLOSE_PAREN || type == CSS_TOKEN_CLOSE_SQUARE || type == CSS_TOKEN_CLOSE_CURLY)
+				depth--;
+		} else if (depth > 0 && closers[depth - 1U] == type) {
 			depth--;
 		}
 		if (depth == 0)
@@ -1292,10 +1318,38 @@ parser_skip_at_rule(
 /*
  * Reads a list of rules (a whole sheet, or the block of an @media or
  * @supports rule) into the state; media is the list the rules are nested
- * in (NULL at the top).  A rule that does not parse is dropped.
+ * in (NULL at the top).  A rule that does not parse is dropped, and so
+ * are the rules of a list nested deeper than PARSER_RULES_DEPTH_MAX.
  */
 static int
 parser_rules(
+	struct parser_state *state,
+	const struct css_token *tokens,
+	size_t count,
+	const struct css_media *media)
+{
+	int error;
+
+	/* Drops rules nested deeper than any sheet nests them. */
+	if (state->rules_depth >= PARSER_RULES_DEPTH_MAX)
+		return 0;
+
+	/* Reads the list, one level deeper. */
+	state->rules_depth++;
+	error = parser_rules_list(state, tokens, count, media);
+	state->rules_depth--;
+
+	/* Propagates a failed read. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the list is read. */
+	return 0;
+}
+
+/* Reads the rules of a list for parser_rules(), which counts its level. */
+static int
+parser_rules_list(
 	struct parser_state *state,
 	const struct css_token *tokens,
 	size_t count,
@@ -2378,7 +2432,18 @@ parser_supports_group(
 
 	/* A nested condition, not in front of one too. */
 	if (inner[index].type != CSS_TOKEN_IDENT || css_ident_equal(&inner[index], "not")) {
+		/* Nested deeper than any sheet nests it, the condition is not one this parser reads. */
+		if (state->supports_depth >= PARSER_RULES_DEPTH_MAX) {
+			*status = EINVAL;
+			return 0;
+		}
+
+		/* Reads the condition, one level deeper. */
+		state->supports_depth++;
 		holds = parser_supports(state, inner, inner_count, status);
+		state->supports_depth--;
+
+		/* Reports whether it holds (a failure is in *status). */
 		return holds;
 	}
 
@@ -4496,8 +4561,7 @@ parser_all(
 
 	/*
 	 * Every longhand takes it, but direction (and unicode-bidi, which this pass does not know).  The flow-relative ones are left
-	 * out: the cascade gives them a physical property, which the list has already (a revert of one would find no user agent
-	 * declaration of its own name, and so undo the physical one's).
+	 * out: the cascade gives them a physical property, which the list has already.
 	 */
 	for (property = 0; property < CSS_PROP_COUNT; property++) {
 		if (property == CSS_PROP_DIRECTION || property == CSS_PROP_OVERFLOW_INLINE || property == CSS_PROP_OVERFLOW_BLOCK ||

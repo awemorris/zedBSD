@@ -962,6 +962,20 @@ emit_functions(
 			continue;
 		}
 
+		/*
+		 * gnu_inline turns the C99 rule around: extern inline gives no
+		 * definition and inline alone gives one.  Nothing here follows
+		 * that rule, and the C99 one would define or leave out the
+		 * wrong functions.
+		 */
+		if (is_inline != 0 &&
+		    entity->attrs.gnu_inline != 0 &&
+		    entity->linkage == FE_LINK_EXTERNAL) {
+			zc_error(ctx->diag, &entity->loc, "attribute 'gnu_inline' is not supported on '%s', which is not static", entity->name);
+			failed = 1;
+			continue;
+		}
+
 		/* An inline definition provides no external definition; calls go to the definition of another unit (C99 6.7.4p7). */
 		if (ctx->options->standard != FE_STD_C89 &&
 		    is_inline != 0 &&

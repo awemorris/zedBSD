@@ -521,6 +521,34 @@ The target of an indirect call or jump is written after an asterisk
 The prefix
 .B lock
 may be written before the instructions that accept it.
+The words
+.BR data16 ,
+.BR addr32 ,
+.B rex64
+and a segment register without its percent sign
+.RB ( cs ,
+.BR ds ,
+.BR es ,
+.BR ss ,
+.BR fs ,
+.BR gs )
+are the prefixes 66, 67, 48 (the W bit of REX) and the segment overrides; they
+may be written before any instruction, one of each kind and before
+.B lock
+or a repeat prefix, and stand first in the order written, with
+.B rex64
+in the REX prefix of the instruction.
+They are refused where the instruction has the same prefix already and where
+.B data16
+or
+.B rex64
+would change the size of an immediate or of the displacement of a branch;
+.B addr32
+needs an address of 32-bit registers when there is a memory operand.
+Alone in a statement
+.RB ( "lock; cmpxchgl %ecx, (%rdx)" )
+a prefix, or a row of them, is written as its bytes, for the statement that
+follows.
 The repeat prefixes
 .BR rep ,
 .BR repe ,
@@ -536,15 +564,15 @@ may be written before a string instruction
 .BR scas ,
 .BR ins ,
 .B outs
-with a size letter); alone in a statement
-.RB ( "rep; movsb" )
-a repeat prefix is written as its byte.
-.B rep
-(or
-.BR repe ,
-.BR repz )
-may also be written before
-.BR ret .
+with a size letter), before
+.BR ret ,
+.B nop
+.RB ( "rep nop"
+is
+.BR pause ),
+.B bsf
+and
+.BR bsr .
 .PP
 The operands of a string instruction may be written, as in
 .BR "movsb (%rsi), (%rdi)" ,
@@ -585,6 +613,11 @@ and the like), and
 .B xsaveq
 and the like are the names that end in
 .BR 64 .
+.B jmpq
+is only the indirect jump
+.RB ( "jmpq *%rax" ):
+a jump to a label is written
+.BR jmp .
 .BR iret ,
 .B lret
 and
@@ -714,9 +747,39 @@ and
 .BR sysenter ,
 .BR sysexit ,
 .BR xsavec ,
-.B xsaves
+.BR xsaves ,
+.BR xrstors ,
+.BR lar ,
+.BR lsl ,
+.BR verr ,
+.BR verw ,
+.B invd
 and
-.BR xrstors .
+.BR rdtscp .
+.BR popcnt ,
+.BR tzcnt ,
+.BR lzcnt ,
+.BR crc32 ,
+.BR movbe ,
+.BR prefetch ,
+.BR prefetchw ,
+.BR prefetchwt1 ,
+.BR prefetchnta ,
+.BR prefetcht0 ,
+.BR prefetcht1 ,
+.BR prefetcht2 ,
+.BR clflushopt ,
+.BR endbr64 ,
+.BR endbr32 ,
+.BR lahf ,
+.BR sahf ,
+.BR xlat ,
+.B emms
+and
+.B fwait
+are known too; the size letter of
+.B crc32
+is that of its source.
 An instruction outside that set, such as an AVX instruction, is unknown.
 The high byte registers
 .BR %ah ,
@@ -724,7 +787,14 @@ The high byte registers
 .B %ch
 and
 .B %dh
-are not accepted either.
+cannot be used in an instruction that needs a REX prefix, that is, one with a
+64-bit operand,
+.BR %r8 " to " %r15 ,
+.BR %spl ,
+.BR %bpl ,
+.B %sil
+or
+.BR %dil .
 .SS "arm64"
 Registers are
 .B x0
@@ -1722,7 +1792,7 @@ address through
 and
 .B %edi
 in this mode: the address-size prefix is written, with or without a repeat
-prefix.
+prefix, unless the operands are written and are 16 bits wide.
 .B calll
 and
 .B callw
@@ -1772,6 +1842,26 @@ and a longer padding is as many of the four-byte one as it holds, then the
 rest.
 In 32-bit code every byte is
 .BR 90 .
+The operands of a string instruction may be written as on x86_64, with
+.B (%esi)
+and
+.B (%edi)
+or
+.B (%si)
+and
+.B (%di)
+for its memory
+.RB ( "movsb (%esi), (%edi)" ,
+.BR "stos %al, (%di)" );
+the address-size prefix follows from them.
+The port register of
+.BR in ,
+.BR out ,
+.B ins
+and
+.B outs
+may be written
+.BR (%dx) .
 A move to
 .B %cs
 is an error.

@@ -28,6 +28,7 @@
 #include "rdp-headless.h"
 #include "bridge.h"
 #include "netdisp.h"
+#include "userland/desktop/portable.h"
 
 #include <errno.h>
 #include <stdio.h>
@@ -6130,6 +6131,10 @@ compose_shown(
 		server->dirty = 1;
 	}
 
+	/* The overlay states up to this job are answered, told of or not. */
+	if (message->shown_key == KWL_RENDER_SHOWN_OUTPUT)
+		kwl_overlay_frame_shown(server, message->number, message->judged);
+
 	/* A frame not told of (its record could not be made), or one with presents still to be shown. */
 	if (told == NULL || told->output || told->heads != 0U)
 		return;
@@ -6740,6 +6745,9 @@ compose_op_run(
 	if (slot->overlay_valid)
 		outcome->overlay_result = kl_backend_gpu_overlay_schedule(compose->output.swapchain, &slot->overlay);
 	outcome->present_result = vkQueuePresentKHR(compose->queue, &present);
+
+	/* Made or failed, the present is over: a commit of the video alone may follow the state now (overlay.c). */
+	portable_atomic_store(&slot->overlay_presented, 1U, PORTABLE_RELEASE);
 
 	/* Each head's image to its display after the commands. */
 	for (index = 0U; index < KWL_HEADS; index++) {

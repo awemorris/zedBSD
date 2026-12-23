@@ -143,6 +143,75 @@ dom_note_attribute_change(
 	change_note(&element->node, DOM_CHANGE_ATTRIBUTE, NULL, name, ns, old_value);
 }
 
+/*
+ * Turns states the user's doings give an element (DOM_USER_*: the pointer over it, pressed, focused) on or off, and marks for a
+ * new style what the document's sheets restyle for it.  Only selectors read the states: no list, form or box depends on them, and
+ * a layout is made only where a style comes out different.  The change counts (the generation grows) only when something was
+ * marked.
+ */
+void
+dom_element_set_user_state(
+	struct dom_element *element,
+	unsigned states,
+	int on)
+{
+	struct dom_document *document;
+	unsigned changed;
+	unsigned scope;
+	unsigned bits;
+	int connected;
+
+	/* Writes the states, and takes those that came or went. */
+	changed = element->user_state;
+	if (on)
+		element->user_state = (uint8_t)(changed | states);
+	else
+		element->user_state = (uint8_t)(changed & ~states);
+	changed ^= element->user_state;
+	if (changed == 0U)
+		return;
+
+	/* No sheet of the document names one of them, or the element is not in it: no style depends on them. */
+	document = element->node.document;
+	if ((document->user_states & changed) == 0U)
+		return;
+	connected = dom_is_connected(&element->node);
+	if (!connected)
+		return;
+
+	/* With no style engine told of changes, the styles are made again when the generation grew. */
+	if (document->change_scope == NULL) {
+		document->generation++;
+		return;
+	}
+
+	/* Asks what the change restyles (nothing: no selector reaches anything from the element). */
+	document->user_changing = changed;
+	scope = document->change_scope(document->change_scope_context, element, DOM_CHANGE_USER, NULL, NULL, NULL);
+	document->user_changing = 0U;
+	if (scope == DOM_RESTYLE_NONE)
+		return;
+
+	/* Something is to be computed again: the change counts, and past the limit every style is. */
+	document->generation++;
+	document->change_count++;
+	if ((scope & DOM_RESTYLE_ALL) != 0U || document->change_count > DOM_CHANGE_LIMIT) {
+		document->change_full_style = 1;
+		return;
+	}
+
+	/* The element's own marks (none when only other elements were marked); the layout is marked where a style comes out different. */
+	bits = 0U;
+	if ((scope & DOM_RESTYLE_SUBTREE) != 0U)
+		bits |= DOM_CHANGED_STYLE_SUBTREE;
+	else if ((scope & DOM_RESTYLE_SELF) != 0U)
+		bits |= DOM_CHANGED_STYLE;
+	if ((scope & DOM_RESTYLE_SIBLINGS) != 0U)
+		bits |= DOM_CHANGED_STYLE_SIBLINGS;
+	if (bits != 0U)
+		change_mark(&element->node, bits);
+}
+
 /* Marks a node for a new style (its bits and the ancestors' that say something is below). */
 void
 dom_changes_mark_style(

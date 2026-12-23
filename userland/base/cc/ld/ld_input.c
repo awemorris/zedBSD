@@ -458,6 +458,7 @@ load_object_bytes(
 
 	/* Adds the shared object, which keeps its symbols in the table; under --as-needed the names that are used decide later whether it is needed. */
 	file = add_file(ctx, LK_FILE_SHARED, object, path, 1);
+	ctx->has_shared = 1;
 	if (as_needed == 0)
 		file->needed = 1;
 	file->soname = zc_arena_strndup(&ctx->arena, soname, strlen(soname));
