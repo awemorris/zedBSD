@@ -4,7 +4,7 @@ make \- maintain files from the rules of makefiles
 .SH SYNOPSIS
 \fBmake\fR [\fB\-BeiknqrRsStw\fR] [\fB\-C\fR \fIdir\fR] [\fB\-f\fR \fImakefile\fR]... [\fB\-I\fR \fIdir\fR] [\fB\-j\fR [\fIjobs\fR]] [\fIname\fR=\fIvalue\fR]... [\fItarget\fR...]
 .SH DESCRIPTION
-\fBmake\fR updates each \fItarget\fR from the rules in a makefile: a target is rebuilt when a file it depends on is newer or it does not exist. With no \fItarget\fR the first target of the first makefile (not one whose name starts with a dot) is made. The rules are those of POSIX \fBmake\fR, with the features of GNU \fBmake\fR that the makefiles of common packages use.
+\fBmake\fR updates each \fItarget\fR from the rules in a makefile: a target is rebuilt when a file it depends on is newer or it does not exist. With no \fItarget\fR the first target of the first makefile (not one whose name starts with a dot) is made. The variable \fB.DEFAULT_GOAL\fR has its name; a makefile may set it to one other target, or empty it to have the next target of a rule chosen. The rules are those of POSIX \fBmake\fR, with the features of GNU \fBmake\fR that the makefiles of common packages use.
 .PP
 The makefile is \fBmakefile\fR, then \fBMakefile\fR, in the current directory, unless \fB\-f\fR names others (\fBGNUmakefile\fR is not read). A \fIname\fR=\fIvalue\fR operand sets a variable and overrides the makefiles. The options are also taken from the variable \fBMAKEFLAGS\fR, which a \fBmake\fR started by a recipe inherits together with the variables of the command line.
 .SH OPTIONS

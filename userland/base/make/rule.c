@@ -74,7 +74,7 @@ static int secondary_all;
 /* Set by .NOTINTERMEDIATE without prerequisites: no file is intermediate. */
 static int not_intermediate_all;
 
-/* The first target of the makefiles, which is the default goal, or NULL. */
+/* The default goal: the first target of the makefiles, or of those after .DEFAULT_GOAL was cleared; NULL before it. */
 static char *default_goal;
 
 /* Set while the built-in rules are read: their rules give no default goal and yield to the makefiles'. */
@@ -135,6 +135,7 @@ struct chain_link {
 
 static size_t hash_name(const char *name);
 static void grow_target_table(void);
+static void choose_default_goal(const char *name);
 static int is_special(const char *name);
 static void define_special(const char *name, char **prerequisites, size_t prerequisite_count);
 static struct target *new_rule_target(const char *name);
@@ -340,11 +341,11 @@ rule_define(
 		target = target_enter(name);
 		target->is_target = 1;
 
-		/* The first ordinary target of the makefiles is the default goal (a dot only with a slash). */
+		/* An ordinary target of the makefiles may be the default goal (a dot only with a slash). */
 		slash = strchr(name, '/');
-		if (default_goal == NULL && !reading_builtin && !special) {
+		if (!reading_builtin && !special) {
 			if (name[0] != '.' || slash != NULL)
-				default_goal = make_strdup(name);
+				choose_default_goal(name);
 		}
 
 		/* A double-colon rule is a rule of its own under the target. */
@@ -670,14 +671,14 @@ rule_finish_reading(
 }
 
 /*
- * Returns the default goal: the first ordinary target of the makefiles,
- * or NULL when there is none.
+ * Returns the default goal: the first ordinary target of the makefiles, or
+ * the first since a makefile cleared .DEFAULT_GOAL; NULL when there is none.
  */
 const char *
 rule_default_goal(
 	void)
 {
-	/* What rule_define() recorded. */
+	/* What choose_default_goal() recorded. */
 	return default_goal;
 }
 
@@ -968,6 +969,37 @@ grow_target_table(
 	free(target_chains);
 	target_chains = grown;
 	target_chain_count = count;
+}
+
+/*
+ * Makes a target that a rule names the default goal when there is none yet,
+ * or when a makefile has cleared .DEFAULT_GOAL to have the next one chosen.
+ * .DEFAULT_GOAL tells a makefile the name, unless one gave it another.
+ */
+static void
+choose_default_goal(
+	const char *name)
+{
+	struct variable *variable;
+	int cleared;
+
+	/* A variable that is not there, or that a makefile left empty, takes the name. */
+	variable = variable_lookup(&make_global_scope, ".DEFAULT_GOAL", 13);
+	cleared = 0;
+	if (variable == NULL)
+		cleared = 1;
+	if (variable != NULL && variable->value[0] == '\0' && variable->origin <= ORIGIN_FILE)
+		cleared = 1;
+
+	/* An earlier target is the goal, and nothing cleared it. */
+	if (default_goal != NULL && !cleared)
+		return;
+
+	/* This target is the goal. */
+	free(default_goal);
+	default_goal = make_strdup(name);
+	if (cleared)
+		variable_set_value(&make_global_variables, ".DEFAULT_GOAL", name, FLAVOR_SIMPLE, ORIGIN_FILE);
 }
 
 /* Reports whether a name is a special target, which is not a goal. */
