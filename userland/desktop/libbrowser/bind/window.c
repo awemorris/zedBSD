@@ -4258,6 +4258,7 @@ window_trace(
 	vm_heap_visit(heap, &window->submit_form);
 	vm_heap_visit(heap, &window->navigation_handoff);
 	vm_heap_visit(heap, &window->violation_hook);
+	vm_heap_visit(heap, &window->refresh_hook);
 	vm_heap_visit(heap, &window->storage_hook);
 	vm_heap_visit(heap, &window->nonce_reader);
 	vm_heap_visit(heap, &window->prelude_registry);

@@ -284,11 +284,13 @@ bind_csp_add(
 }
 
 /*
- * Gives a window the policy a meta element of its document carries in a Content-Security-Policy pragma.
+ * Gives a window what a meta element of its document carries in an http-equiv pragma: a Content-Security-Policy,
+ * or a Refresh.
  *
- * It is called when the element goes into the document's tree and when its http-equiv or content attribute changes;
- * each call adds the policy again, and nothing takes it away.  Only an element under a head element counts; a
- * report-only pragma is refused, as the console tells.  Returns 0, or ENOMEM.
+ * It is called when the element goes into the document's tree and when its http-equiv or content attribute changes.
+ * Each call adds the policy again, and nothing takes it away.  Only an element under a head element gives a policy; a
+ * report-only pragma is refused, as the console tells.  A Refresh may be anywhere in the document (bind_refresh).
+ * Returns 0, or ENOMEM.
  */
 int
 bind_csp_meta(
@@ -301,6 +303,7 @@ bind_csp_meta(
 	struct wb_buffer content;
 	struct wb_buffer self;
 	int report_only;
+	int refresh;
 	int error;
 
 	/* Only a meta element in the tree of a live window's document gives a pragma. */
@@ -309,7 +312,7 @@ bind_csp_meta(
 	if (meta->node.document != window->document || dom_tree_root(&meta->node) != &window->document->node)
 		return 0;
 
-	/* The pragma is one of the two policies', and the element has a content attribute. */
+	/* The pragma is one of the two policies' or a Refresh, and the element has a content attribute. */
 	attribute = dom_attribute_ascii(meta, "http-equiv");
 	if (attribute == NULL)
 		return 0;
@@ -324,13 +327,21 @@ bind_csp_meta(
 		report_only = 0;
 	else if (csp_equal(wb_buffer_string(&equiv), equiv.length, "content-security-policy-report-only"))
 		report_only = 1;
+	refresh = csp_equal(wb_buffer_string(&equiv), equiv.length, "refresh");
 	wb_buffer_release(&equiv);
 	attribute = dom_attribute_ascii(meta, "content");
-	if (report_only < 0 || attribute == NULL)
+	if ((report_only < 0 && !refresh) || attribute == NULL)
 		return 0;
 	wb_buffer_init(&content);
 	error = vm_string_to_utf8(attribute, &content);
 	if (error != 0) {
+		wb_buffer_release(&content);
+		return error;
+	}
+
+	/* A Refresh counts wherever the element is. */
+	if (refresh) {
+		error = bind_refresh(window, wb_buffer_string(&content), content.length);
 		wb_buffer_release(&content);
 		return error;
 	}

@@ -512,8 +512,9 @@ page_policy_attachment(
 }
 
 /*
- * Gives a document's window the Content-Security-Policies its response's headers carry, and the referrer policy
- * its Referrer-Policy headers give (the last known token of all of them).
+ * Gives a document's window the Content-Security-Policies its response's headers carry, the referrer policy
+ * its Referrer-Policy headers give (the last known token of all of them), and the declarative refresh of its first
+ * Refresh header.
  *
  * Every Content-Security-Policy header is enforced and every Content-Security-Policy-Report-Only header only reports;
  * self is the response's URL, which 'self' stands for.  It is called before the document's first script runs.
@@ -536,6 +537,7 @@ page_policy_install(
 	size_t value_length;
 	int report_only;
 	int referrer;
+	int refreshed;
 	int found;
 	int error;
 
@@ -550,6 +552,7 @@ page_policy_install(
 
 	/* Goes header by header. */
 	referrer = 0;
+	refreshed = 0;
 	cursor = headers;
 	end = headers + headers_length;
 	while (policy_header_next(&cursor, end, &name, &name_length, &value, &value_length)) {
@@ -557,6 +560,17 @@ page_policy_install(
 			found = net_referrer_policy_parse(value, value_length, NET_REFERRER_PARSE_LIST);
 			if (found != 0)
 				referrer = found;
+			continue;
+		}
+
+		/* Of the Refresh headers only the first one is read. */
+		if (policy_equal(name, name_length, "refresh")) {
+			if (!refreshed) {
+				refreshed = 1;
+				error = bind_refresh(window, value, value_length);
+				if (error != 0)
+					return error;
+			}
 			continue;
 		}
 		report_only = 0;
