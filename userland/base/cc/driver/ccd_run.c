@@ -67,8 +67,8 @@ struct link_command {
 	struct zc_arena arena;		/* the strings that were made for options and words */
 };
 
-static enum ccd_language operand_language(const struct ccd_operand *operand);
 static int only_headers(const struct ccd_options *options);
+static void warn_unused_operand(const struct ccd_operand *operand, const char *reason, struct zc_diag *diag);
 static int process_operand(const struct ccd_options *options, const struct ccd_target_paths *paths, const struct ccd_operand *operand, int single_file, struct zc_vec *link_objects, struct zc_diag *diag);
 static struct pp_state *open_preprocessor(const struct ccd_options *options, const struct ccd_target_paths *paths, const char *path, enum ccd_language language, struct pp_options *pp_options, struct zc_diag *diag);
 static int compile_to_assembly(const struct ccd_options *options, struct pp_state *pp, const char *path, struct zc_buf *assembly, struct zc_diag *diag);
@@ -146,7 +146,7 @@ ccd_run(
 		if (operand->kind != CCD_OPERAND_FILE)
 			continue;
 		file_count++;
-		if (operand_language(operand) != CCD_LANG_LINKER_INPUT)
+		if (ccd_operand_language(operand) != CCD_LANG_LINKER_INPUT)
 			source_count++;
 	}
 	single_file = 0;
@@ -281,38 +281,6 @@ ccd_main(
 	return status;
 }
 
-/* Returns how an operand is treated: its -x, or its suffix. */
-static enum ccd_language
-operand_language(
-	const struct ccd_operand *operand)
-{
-	const char *suffix;
-
-	/* A language chosen with -x wins over the name. */
-	if (operand->language != CCD_LANG_BY_SUFFIX)
-		return operand->language;
-
-	/* The standard input without -x comes only with -E, which reads it as C. */
-	if (strcmp(operand->text, "-") == 0)
-		return CCD_LANG_C;
-
-	/* The suffixes of the sources; every other file goes to the linker. */
-	suffix = zc_path_suffix(operand->text);
-	if (strcmp(suffix, ".c") == 0)
-		return CCD_LANG_C;
-	if (strcmp(suffix, ".i") == 0)
-		return CCD_LANG_PREPROCESSED;
-	if (strcmp(suffix, ".h") == 0)
-		return CCD_LANG_HEADER;
-	if (strcmp(suffix, ".s") == 0)
-		return CCD_LANG_ASM;
-	if (strcmp(suffix, ".S") == 0 || strcmp(suffix, ".sx") == 0)
-		return CCD_LANG_ASM_CPP;
-
-	/* An object, an archive, a shared object, or any other name. */
-	return CCD_LANG_LINKER_INPUT;
-}
-
 /* Tells whether every file operand is a header, so that there is nothing to link: 1 or 0. */
 static int
 only_headers(
@@ -324,12 +292,28 @@ only_headers(
 	/* One file of another kind is enough for a link. */
 	for (index = 0; index < options->operands.count; index++) {
 		operand = zc_vec_at(&options->operands, index);
-		if (operand->kind == CCD_OPERAND_FILE && operand_language(operand) != CCD_LANG_HEADER)
+		if (operand->kind == CCD_OPERAND_FILE && ccd_operand_language(operand) != CCD_LANG_HEADER)
 			return 0;
 	}
 
 	/* Headers alone. */
 	return 1;
+}
+
+/* Warns that the command has no use for an operand.  That is no fault of a source, so -Werror makes no error of it. */
+static void
+warn_unused_operand(
+	const struct ccd_operand *operand,
+	const char *reason,
+	struct zc_diag *diag)
+{
+	int warnings_are_errors;
+
+	/* The warning stays one whatever -Werror says of the others. */
+	warnings_are_errors = diag->warnings_are_errors;
+	diag->warnings_are_errors = 0;
+	zc_warning(diag, NULL, "%s: %s", operand->text, reason);
+	diag->warnings_are_errors = warnings_are_errors;
 }
 
 /* Takes one file operand through the stages the mode asks for; 0 or -1. */
@@ -343,20 +327,15 @@ process_operand(
 	struct zc_diag *diag)
 {
 	enum ccd_language language;
-	int warnings_are_errors;
 	int status;
 
 	/* The operand's language decides the stages. */
-	language = operand_language(operand);
+	language = ccd_operand_language(operand);
 
-	/* A file for the linker has no stage before the link; it is unused when there is no link.  That is no fault of a source, so -Werror makes no error of it. */
+	/* A file for the linker has no stage before the link; it is unused when there is no link. */
 	if (language == CCD_LANG_LINKER_INPUT) {
-		if (options->mode != CCD_MODE_LINK) {
-			warnings_are_errors = diag->warnings_are_errors;
-			diag->warnings_are_errors = 0;
-			zc_warning(diag, NULL, "%s: the file is unused because the link is not done", operand->text);
-			diag->warnings_are_errors = warnings_are_errors;
-		}
+		if (options->mode != CCD_MODE_LINK)
+			warn_unused_operand(operand, "the file is unused because the link is not done", diag);
 		return 0;
 	}
 
@@ -1046,7 +1025,7 @@ makes_objects(
 		operand = zc_vec_at(&options->operands, index);
 		if (operand->kind != CCD_OPERAND_FILE)
 			continue;
-		language = operand_language(operand);
+		language = ccd_operand_language(operand);
 		if (language != CCD_LANG_HEADER && language != CCD_LANG_LINKER_INPUT)
 			return 1;
 	}
@@ -1425,19 +1404,19 @@ process_assembly_operand(
 
 	/* -S has nothing to do for a plain .s, which is already assembly. */
 	if (options->mode == CCD_MODE_ASSEMBLY && language == CCD_LANG_ASM) {
-		zc_warning(diag, NULL, "%s: the file is already assembly: -S does nothing", operand->text);
+		warn_unused_operand(operand, "the file is already assembly: -S does nothing", diag);
 		return 0;
 	}
 
 	/* -fsyntax-only has nothing to check in a plain .s. */
 	if (options->mode == CCD_MODE_SYNTAX && language == CCD_LANG_ASM) {
-		zc_warning(diag, NULL, "%s: the file is assembly: -fsyntax-only does nothing", operand->text);
+		warn_unused_operand(operand, "the file is assembly: -fsyntax-only does nothing", diag);
 		return 0;
 	}
 
 	/* -E has nothing to do for a plain .s. */
 	if (options->mode == CCD_MODE_PREPROCESS && language == CCD_LANG_ASM) {
-		zc_warning(diag, NULL, "%s: the file is not preprocessed: -E does nothing", operand->text);
+		warn_unused_operand(operand, "the file is not preprocessed: -E does nothing", diag);
 		return 0;
 	}
 
@@ -1665,7 +1644,7 @@ add_link_operands(
 
 		/* A file operand: compiled in memory, or a file for the linker. */
 		if (operand->kind == CCD_OPERAND_FILE) {
-			language = operand_language(operand);
+			language = ccd_operand_language(operand);
 			if (language == CCD_LANG_LINKER_INPUT) {
 				add_path_input(link, operand->text);
 			} else if (language != CCD_LANG_HEADER) {

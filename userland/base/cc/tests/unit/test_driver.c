@@ -747,8 +747,8 @@ test_parse_traditional(void)
 	CHECK_U64(session.options.operands.count, 3);
 	CHECK_I64(session_operand(&session, 0)->language, CCD_LANG_HEADER);
 	CHECK_I64(session_operand(&session, 1)->language, CCD_LANG_BY_SUFFIX);
-	CHECK_I64(operand_language(session_operand(&session, 1)), CCD_LANG_HEADER);
-	CHECK_I64(operand_language(session_operand(&session, 2)), CCD_LANG_C);
+	CHECK_I64(ccd_operand_language(session_operand(&session, 1)), CCD_LANG_HEADER);
+	CHECK_I64(ccd_operand_language(session_operand(&session, 2)), CCD_LANG_C);
 	CHECK_I64(only_headers(&session.options), 0);
 	session_stop(&session);
 	session_start(&session, CCD_UTILITY_CC);
@@ -2393,7 +2393,7 @@ test_machine_i386(void)
 		{ "--sysroot=/s --target i386 -mlong-double-64 a.c", 0 },
 		{ "--sysroot=/s --target i386 -m32 a.c", 0 },
 		{ "--sysroot=/s --target i386 -mno-red-zone a.c", 0 },
-		{ "--sysroot=/s --target i386 -mno-sse -mno-mmx -mno-3dnow -mno-avx a.c", 0 },
+		{ "--sysroot=/s --target i386 -mno-sse -mno-mmx -mno-3dnow -mno-avx -mno-fxsr a.c", 0 },
 		{ "--sysroot=/s --target i386 -mno-sse2 -mno-sse4.1 -mno-ssse3 -mno-avx2 -mno-avx512f a.c", 0 },
 		{ "--sysroot=/s --target i386 -m32 -march=i386 -msoft-float -mno-red-zone a.c", ZC_FEAT_SOFT_FLOAT },
 		{ "--sysroot=/s --target i386 -m32 -march=i486 -mno-red-zone a.c", ZC_FEAT_X86_486 },
@@ -2472,6 +2472,7 @@ test_machine_i386(void)
 	expect_features("--sysroot=/s --target x86_64 -mno-sse2 a.c", &zc_target_x86_64, ZC_FEAT_GENERAL_REGS_ONLY);
 	expect_features("--sysroot=/s --target x86_64 -mno-mmx -mno-3dnow -mno-avx -mno-sse4.2 a.c", &zc_target_x86_64, 0);
 	expect_features("--sysroot=/s --target x86_64 -mno-sse3 -mno-ssse3 -mno-sse4.1 -mno-avx2 -mno-avx512f a.c", &zc_target_x86_64, 0);
+	expect_features("--sysroot=/s --target x86_64 -mno-fxsr a.c", &zc_target_x86_64, 0);
 	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s --target x86_64 -mno-sse -mno-mmx -mno-3dnow -mno-avx -mno-sse4.2 a.c");
 
 	/* The names of the units are whole words: a misspelt one is refused. */
@@ -2504,6 +2505,7 @@ test_machine_i386(void)
 	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target riscv64 -msse a.c", "unknown option");
 	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target arm64 -mno-sse a.c", "unknown option");
 	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target arm64 -mno-mmx a.c", "unknown option");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target arm64 -mno-fxsr a.c", "unknown option");
 	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target riscv64 -mno-sse a.c", "unknown option");
 	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target x86_64 -mno-80387 a.c", "unknown option");
 
@@ -3579,6 +3581,37 @@ test_warnings_as_errors_end_to_end(void)
 	CHECK_I64(extra_has("err.txt", "warning: en3.o: the file is unused"), 1);
 	CHECK_I64(extra_has("err.txt", "error: #warning: note"), 1);
 	CHECK_I64(extra_exists("ew.o"), 0);
+
+	/* Such a file makes no output, so -o names the output of the one source beside it; two sources have two. */
+	status = run_in_extra(host_bin, "cc", "-c eo.c en3.o -o eo2.o");
+	CHECK_I64(status, 0);
+	CHECK_I64(extra_has("err.txt", "warning: en3.o: the file is unused"), 1);
+	CHECK_I64(extra_exists("eo2.o"), 1);
+	status = run_in_extra(host_bin, "cc", "-S en3.o eo.c libno.a -o eo2.s");
+	CHECK_I64(status, 0);
+	CHECK_I64(extra_exists("eo2.s"), 1);
+	status = run_in_extra(host_bin, "cc", "-E en3.o eo.c -o eo2.i");
+	CHECK_I64(status, 0);
+	CHECK_I64(extra_exists("eo2.i"), 1);
+	status = run_in_extra(host_bin, "cc", "-c en3.o eo.c en.c -o eo3.o");
+	CHECK_I64(status, 2);
+	CHECK_I64(extra_has("err.txt", "more than one source file"), 1);
+	CHECK_I64(extra_exists("eo3.o"), 0);
+
+	/* A .s has no use before the assembler: the warning of that stays one too. */
+	write_file_in_run("extra/es.s", "\t.text\n");
+	status = run_in_extra(host_bin, "cc", "-Werror -S es.s");
+	CHECK_I64(status, 0);
+	CHECK_I64(extra_has("err.txt", "warning: es.s: the file is already assembly"), 1);
+	status = run_in_extra(host_bin, "cc", "-Werror -fsyntax-only es.s");
+	CHECK_I64(status, 0);
+	CHECK_I64(extra_has("err.txt", "warning: es.s: the file is assembly"), 1);
+	status = run_in_extra(host_bin, "cc", "-Werror -E es.s");
+	CHECK_I64(status, 0);
+	CHECK_I64(extra_has("err.txt", "warning: es.s: the file is not preprocessed"), 1);
+	status = run_in_extra(host_bin, "cc", "-Werror -S es.s ew.c");
+	CHECK_I64(status, 1);
+	CHECK_I64(extra_has("err.txt", "error: #warning: note"), 1);
 
 	/* A warning of the linker: a common symbol larger than the definition that replaces it. */
 	write_file_in_run("extra/lc.s", "\t.comm lc,16,4\n");

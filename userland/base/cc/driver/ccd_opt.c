@@ -242,14 +242,15 @@ static const char *const arm64_cpus[] = {
 };
 
 /*
- * The words that turn off the x86 vector units that the code never uses.
+ * The words that turn off the x86 units and instructions that the code never
+ * uses: the vector units, and the saving of their state (FXSAVE).
  *
  * Values referenced: the x86 options of the GCC and Clang manuals (the
  * MMX, 3DNow!, SSE and AVX families).  The names are whole words, so that a
  * misspelt one is refused.
  */
 static const char *const x86_unused_off[] = {
-	"-mno-mmx", "-mno-3dnow", "-mno-3dnowa",
+	"-mno-mmx", "-mno-3dnow", "-mno-3dnowa", "-mno-fxsr",
 	"-mno-sse3", "-mno-ssse3", "-mno-sse4", "-mno-sse4.1", "-mno-sse4.2", "-mno-sse4a",
 	"-mno-avx", "-mno-avx2",
 	"-mno-avx512f", "-mno-avx512cd", "-mno-avx512bw", "-mno-avx512dq", "-mno-avx512vl",
@@ -609,7 +610,9 @@ ccd_finish_options(
 {
 	const struct ccd_operand *operand;
 	unsigned long errors_before;
+	enum ccd_language language;
 	size_t file_count;
+	size_t source_count;
 	size_t index;
 	int has_dynamic;
 	int makes_dynamic;
@@ -668,13 +671,17 @@ ccd_finish_options(
 #endif
 	}
 
-	/* Counts the file operands.  The libraries and the linker's words are no matter when the link is not done: builds give the same options to every command. */
+	/* Counts the file operands, and among them the sources, each of which has an output of its own without a link.  The libraries and the linker's words are no matter when the link is not done: builds give the same options to every command. */
 	file_count = 0;
+	source_count = 0;
 	for (index = 0; index < options->operands.count; index++) {
 		operand = zc_vec_at(&options->operands, index);
 		if (operand->kind != CCD_OPERAND_FILE)
 			continue;
 		file_count++;
+		language = ccd_operand_language(operand);
+		if (language != CCD_LANG_LINKER_INPUT)
+			source_count++;
 
 		/* The standard input has no suffix to tell its language: only -E (which reads it as C) or -x can. */
 		if (strcmp(operand->text, "-") == 0 && operand->language == CCD_LANG_BY_SUFFIX && options->mode != CCD_MODE_PREPROCESS)
@@ -687,9 +694,9 @@ ccd_finish_options(
 			zc_error(diag, NULL, "no input files");
 	}
 
-	/* One output name cannot stand for several outputs, and the old file would be overwritten; -fsyntax-only writes none. */
-	if (options->mode != CCD_MODE_LINK && options->mode != CCD_MODE_SYNTAX && options->output != NULL && file_count > 1)
-		zc_error(diag, NULL, "-o cannot be used with -c, -S or -E and more than one input file");
+	/* One output name cannot stand for several outputs, and the old file would be overwritten; -fsyntax-only writes none, and neither does a file for the linker. */
+	if (options->mode != CCD_MODE_LINK && options->mode != CCD_MODE_SYNTAX && options->output != NULL && source_count > 1)
+		zc_error(diag, NULL, "-o cannot be used with -c, -S or -E and more than one source file");
 
 	/* One link makes one kind of output: an object or a shared object. */
 	if (options->mode == CCD_MODE_LINK && options->link_kind == CCD_LINK_SHARED && options->relocatable != 0)
@@ -710,6 +717,40 @@ ccd_finish_options(
 
 	/* Succeeded: the options are consistent. */
 	return 0;
+}
+
+/*
+ * Returns how an operand is treated: its -x, or its suffix.
+ */
+enum ccd_language
+ccd_operand_language(
+	const struct ccd_operand *operand)
+{
+	const char *suffix;
+
+	/* A language chosen with -x wins over the name. */
+	if (operand->language != CCD_LANG_BY_SUFFIX)
+		return operand->language;
+
+	/* The standard input without -x comes only with -E, which reads it as C. */
+	if (strcmp(operand->text, "-") == 0)
+		return CCD_LANG_C;
+
+	/* The suffixes of the sources; every other file goes to the linker. */
+	suffix = zc_path_suffix(operand->text);
+	if (strcmp(suffix, ".c") == 0)
+		return CCD_LANG_C;
+	if (strcmp(suffix, ".i") == 0)
+		return CCD_LANG_PREPROCESSED;
+	if (strcmp(suffix, ".h") == 0)
+		return CCD_LANG_HEADER;
+	if (strcmp(suffix, ".s") == 0)
+		return CCD_LANG_ASM;
+	if (strcmp(suffix, ".S") == 0 || strcmp(suffix, ".sx") == 0)
+		return CCD_LANG_ASM_CPP;
+
+	/* An object, an archive, a shared object, or any other name. */
+	return CCD_LANG_LINKER_INPUT;
 }
 
 /* Reads the argument of an option: attached (-Idir) or the next word (-I dir). */

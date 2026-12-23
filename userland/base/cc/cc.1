@@ -278,7 +278,8 @@ or
 .B \-E
 it is an error to give
 .B \-o
-and more than one file operand.
+and more than one file operand that is a source;
+a file for the linker, which is unused then, does not count.
 When more than one of the three is given, the one that stops at the earliest
 stage counts, in any order:
 .B \-E
@@ -1502,6 +1503,8 @@ floating point is that of SSE already.
 .TQ
 .BR \-mno-3dnow ", " \-mno-3dnowa
 .TQ
+.B \-mno-fxsr
+.TQ
 .B \-mno-sse3
 .TQ
 .B \-mno-ssse3
@@ -1513,7 +1516,8 @@ floating point is that of SSE already.
 .BI \-mno-avx512 set
 .TQ
 .BI \-mno-avx other
-On x86_64 and i386, accepted with no effect: the code uses none of these units.
+On x86_64 and i386, accepted with no effect: the code uses none of these units and
+instructions.
 The
 .I set
 and
@@ -1707,6 +1711,15 @@ a shared object
 .BR .so ,
 or a name with no suffix) is an input of the link, and is unused, with a
 warning, when the link is not done.
+A
+.B .s
+is unused in the same way with
+.BR \-S ,
+.B \-E
+and
+.BR \-fsyntax\-only .
+.B \-Werror
+makes no error of these warnings.
 .PP
 The operands are taken in the order they are written.
 The objects made from sources and the files for the linker are linked in that

@@ -248,6 +248,12 @@ int ccd_parse_options(struct ccd_options *options, int argc, char **argv, struct
 int ccd_finish_options(struct ccd_options *options, struct zc_diag *diag);
 
 /*
+ * Returns how an operand of the kind CCD_OPERAND_FILE is treated: by its -x,
+ * or else by its suffix (never CCD_LANG_BY_SUFFIX).
+ */
+enum ccd_language ccd_operand_language(const struct ccd_operand *operand);
+
+/*
  * Fills the target's include directory, library directories, start files,
  * default libraries and interpreter under the sysroot.
  *
