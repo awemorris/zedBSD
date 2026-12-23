@@ -123,9 +123,7 @@ static void box_relative_offset(const struct layout_box *box, layout_unit *dx, l
 static void box_relative_within(const struct layout_box *box, const struct layout_box *containing, layout_unit *dx, layout_unit *dy);
 static void box_inline_relative(struct layout_box *block);
 static void box_transform_offset(const struct layout_box *box, layout_unit *dx, layout_unit *dy);
-static void box_replaced_offset(const struct layout_box *box, layout_unit *dx, layout_unit *dy, layout_unit *grow);
-static void box_apply_scale(const struct layout_tree *tree, struct layout_box *box);
-static void box_scale_one(struct layout_box *box);
+static void box_piece_place(const struct layout_box *block, struct layout_line *line, const struct layout_fragment *fragment);
 static int box_patch_colors(struct layout_tree *tree, struct layout_box *box, const struct css_style *from);
 static int box_transform_patchable(const struct layout_tree *tree, const struct layout_box *box, const struct css_style *from);
 static int box_transform_contained(const struct layout_box *box, int still, int depth);
@@ -354,9 +352,6 @@ box_build_tree(
 	error = layout_scroll_apply(tree);
 	if (error != 0)
 		return error;
-
-	/* A box with nothing inside it that transform scales (a hairline border drawn at twice the size and halved) shrinks about its origin. */
-	box_apply_scale(tree, root);
 
 	/* Sticky boxes sit where the page's scroll (as the page knows it) puts them. */
 	error = layout_sticky_build(tree);
@@ -846,7 +841,6 @@ box_unskip_within(
 	error = layout_scroll_apply(tree);
 	if (error != 0)
 		return error;
-	box_apply_scale(tree, root);
 	error = layout_sticky_build(tree);
 	if (error != 0)
 		return error;
@@ -1291,41 +1285,6 @@ layout_z_index_applies(
 }
 
 /*
- * Reports the scale the transform properties give a box: the scale of the
- * matrix they make (one when the matrix turns or skews).
- */
-static void
-box_scale_of(
-	const struct css_style *style,
-	float *scale_x,
-	float *scale_y)
-{
-	struct css_matrix matrix;
-
-	/* The linear part of the matrix does not depend on the box's size. */
-	*scale_x = 1.0f;
-	*scale_y = 1.0f;
-	css_transform_own_matrix(style, 0.0f, 0.0f, &matrix);
-	if (css_matrix_is_scale(&matrix)) {
-		*scale_x = matrix.a;
-		*scale_y = matrix.d;
-	}
-}
-
-/* Resolves a translation: pixels, or a percentage of the whole (with the pixels a calculation adds). */
-static layout_unit
-box_length_of(
-	const struct css_length *length,
-	layout_unit whole)
-{
-	if (length->unit == CSS_UNIT_PX)
-		return layout_from_px(length->value);
-	if (css_length_relative(length))
-		return layout_length_percent(whole, length);
-	return 0;
-}
-
-/*
  * Gives the linear part of the matrix the transform properties make (it does not depend on the box's size) and
  * reports whether it is not the identity (beyond the rounding of a turn by a whole turn).
  */
@@ -1341,9 +1300,8 @@ box_linear_part(
 /*
  * Reports the map the painting applies to what is painted for a box and
  * inside it (the linear part of its transform about its transform-origin in
- * the document): a block with content and a linear part that is not the
- * identity, or a block with nothing inside that the layout did not scale
- * (a plain scale was done there); 0 when the painting maps nothing.
+ * the document): a block or a replaced piece of a line with a linear part
+ * that is not the identity; 0 when the painting maps nothing.
  */
 int
 layout_paint_map(
@@ -1355,8 +1313,8 @@ layout_paint_map(
 	layout_unit width;
 	layout_unit height;
 
-	/* A block whose transform has a linear part. */
-	if (box->kind != LAYOUT_BLOCK && box->kind != LAYOUT_ANONYMOUS_BLOCK)
+	/* A block, or a replaced piece of a line (which has its place too), whose transform has a linear part. */
+	if (box->kind != LAYOUT_BLOCK && box->kind != LAYOUT_ANONYMOUS_BLOCK && box->kind != LAYOUT_REPLACED)
 		return 0;
 	if (!box_linear_part(box->style, &matrix))
 		return 0;
@@ -1364,10 +1322,6 @@ layout_paint_map(
 	out->b = matrix.b;
 	out->c = matrix.c;
 	out->d = matrix.d;
-
-	/* A plain scale of a box with nothing inside was done by the layout. */
-	if (layout_bakes_scale(box) && layout_paint_map_plain(out))
-		return 0;
 
 	/* The origin, from the border box's top left. */
 	width = box->border[CSS_LEFT] + box->padding[CSS_LEFT] + box->width + box->padding[CSS_RIGHT] + box->border[CSS_RIGHT];
@@ -4751,8 +4705,6 @@ box_transform_patchable(
 	struct css_matrix matrix;
 	struct layout_box moved;
 	const struct layout_box *up;
-	float scale_x;
-	float scale_y;
 	double scroll_x;
 	double scroll_y;
 	layout_unit reach;
@@ -4763,7 +4715,8 @@ box_transform_patchable(
 	layout_unit new_x;
 	layout_unit new_y;
 	int scrolled;
-	int scaled;
+	int turns;
+	int turned;
 
 	/* A block with a transform before and after, not the root, nor a piece of a line; an element's, or a ::before's or ::after's. */
 	if (box->kind != LAYOUT_BLOCK || box->atomic || box->parent == NULL)
@@ -4774,8 +4727,14 @@ box_transform_patchable(
 		return 0;
 	if (!(box->style->transform_set || box->style->transform_own != 0) || !(from->transform_set || from->transform_own != 0))
 		return 0;
-	if (!layout_bakes_scale(box) && box_linear_part(box->style, &matrix) != box_linear_part(from, &matrix))
-		return 0;
+
+	/* A box with something inside keeps whether its transform has a linear part, which decides how that is painted. */
+	if (box->first_child != NULL || box->lines != NULL) {
+		turns = box_linear_part(box->style, &matrix);
+		turned = box_linear_part(from, &matrix);
+		if (turns != turned)
+			return 0;
+	}
 
 	/*
 	 * Not placed by an anchor, nor a sticky box itself (a box that holds it, sticky or a fixed one in the viewport, moves it
@@ -4809,28 +4768,18 @@ box_transform_patchable(
 	box_transform_place(&moved, &dx, &dy);
 	moved.y += dy;
 
-	/* A replaced box (an svg's picture drawn as a block) is taken only where it stands, at its size: one the transform only turns. */
-	if (box->replaced) {
-		if (dx != 0 || dy != 0 || moved.x != box->x || moved.y != box->y)
-			return 0;
-		if (moved.width != box->width || moved.height != box->height)
-			return 0;
-	}
+	/* A replaced box (an svg's picture drawn as a block) is taken only where it stands: one the transform only turns or scales. */
+	if (box->replaced && (dx != 0 || dy != 0))
+		return 0;
 
 	/* Nothing inside placed apart from it (the boxes out of the flow it contains stay where they are when nothing inside moves). */
 	if (!box_transform_contained(box, dx == 0 && dy == 0, 0))
 		return 0;
 
-	/* Scaled by the layout as its transform says (a box another tree made as it is may not have been), or its content box where the final pass put it. */
-	if (layout_bakes_scale(box)) {
-		box_scale_of(box->style, &scale_x, &scale_y);
-		scaled = !(scale_x == 1.0f && scale_y == 1.0f) && scale_x >= 0 && scale_y >= 0;
-		if (scaled != box->unscaled)
-			return 0;
-	} else if ((dx != 0 || dy != 0) && (box->abs_x != box->x + box->border[CSS_LEFT] + box->padding[CSS_LEFT] ||
-	    box->abs_y != box->y + box->border[CSS_TOP] + box->padding[CSS_TOP])) {
+	/* Its content box where the final pass put it. */
+	if ((dx != 0 || dy != 0) && (box->abs_x != box->x + box->border[CSS_LEFT] + box->padding[CSS_LEFT] ||
+	    box->abs_y != box->y + box->border[CSS_TOP] + box->padding[CSS_TOP]))
 		return 0;
-	}
 
 	/*
 	 * A box out of the flow that would make the document taller, or that the document is as tall as (as it was placed or as
@@ -4846,46 +4795,16 @@ box_transform_patchable(
 	return 1;
 }
 
-/*
- * Tells how far down a box out of the flow makes the document reach: where
- * its placing put the bottom of its margin box (before a scale, with its
- * translation), and where the bottom stands (a box another tree made as it
- * is counts so).
- */
+/* Tells how far down a box out of the flow makes the document reach: the bottom of its margin box where it stands (its translation moved it there, its scale is painted). */
 static layout_unit
 box_transform_reach(
 	const struct layout_box *box)
 {
-	struct layout_box base;
-	layout_unit placed;
-	layout_unit standing;
-	layout_unit dx;
-	layout_unit dy;
-
-	/* Where it stands. */
-	standing = box->y + box->border[CSS_TOP] + box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM] +
+	return box->y + box->border[CSS_TOP] + box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM] +
 	    box->margin[CSS_BOTTOM];
-
-	/* Where the placing put it: at its place before the transform, with its sizes before the scale, moved by its translation. */
-	memcpy(&base, box, sizeof(base));
-	if (layout_bakes_scale(&base) && base.unscaled) {
-		memcpy(base.border, base.unscaled_border, sizeof(base.border));
-		base.width = base.unscaled_width;
-		base.height = base.unscaled_height;
-	}
-	dx = 0;
-	dy = 0;
-	box_transform_offset(&base, &dx, &dy);
-	placed = box->y - box->transform_dy + dy + base.border[CSS_TOP] + base.padding[CSS_TOP] + base.height + base.padding[CSS_BOTTOM] +
-	    base.border[CSS_BOTTOM] + base.margin[CSS_BOTTOM];
-	return placed > standing ? placed : standing;
 }
 
-/*
- * Tells how far a transform's translation moves a box from where the layout
- * placed it, with the box's sizes before a scale (a box with nothing inside
- * that the layout scaled has them kept) and the transform of style.
- */
+/* Tells how far the translation of the transform of style would move a box from where the layout placed it. */
 static void
 box_transform_translation(
 	const struct layout_box *box,
@@ -4897,11 +4816,6 @@ box_transform_translation(
 
 	memcpy(&base, box, sizeof(base));
 	base.style = style;
-	if (layout_bakes_scale(box) && box->unscaled) {
-		memcpy(base.border, box->unscaled_border, sizeof(base.border));
-		base.width = box->unscaled_width;
-		base.height = box->unscaled_height;
-	}
 	*dx = 0;
 	*dy = 0;
 	box_transform_offset(&base, dx, dy);
@@ -4938,12 +4852,10 @@ box_transform_contained(
 }
 
 /*
- * Places a block whose style has a new transform where the final pass of a
- * layout would (layout_absolute, then box_apply_scale): a box with nothing
- * inside goes back to its place and sizes before the transform, moves by the
- * new translation and is scaled again; a box with something inside only
- * moves by what its translation moved (moved_x, moved_y), which the caller
- * moves its content by.  transform_dx and _dy are the new ones.
+ * Finds how far a new transform of a block's style moves the block and what
+ * is inside it from where they stand (moved_x, moved_y): by what its
+ * translation moved, as the final pass of a layout would place them; the
+ * linear part is painted.  transform_dx and _dy are the new ones.
  */
 static void
 box_transform_place(
@@ -4951,43 +4863,16 @@ box_transform_place(
 	layout_unit *moved_x,
 	layout_unit *moved_y)
 {
-	layout_unit x;
-	layout_unit y;
 	layout_unit dx;
 	layout_unit dy;
 
-	/* Where the layout placed it, before its transform moved it. */
-	*moved_x = 0;
-	*moved_y = 0;
-	x = box->x - box->transform_dx;
-	y = box->y - box->transform_dy;
-
-	/* A box with something inside: the translation alone moved it (its scale is painted). */
-	if (!layout_bakes_scale(box)) {
-		dx = 0;
-		dy = 0;
-		box_transform_offset(box, &dx, &dy);
-		*moved_x = dx - box->transform_dx;
-		*moved_y = dy - box->transform_dy;
-		box->transform_dx = dx;
-		box->transform_dy = dy;
-		return;
-	}
-
-	/* A box with nothing inside: its sizes before the scale, moved by the translation, then scaled. */
-	if (box->unscaled) {
-		memcpy(box->border, box->unscaled_border, sizeof(box->border));
-		box->width = box->unscaled_width;
-		box->height = box->unscaled_height;
-	}
-	box->transform_dx = 0;
-	box->transform_dy = 0;
-	box_transform_offset(box, &box->transform_dx, &box->transform_dy);
-	box->x = x + box->transform_dx;
-	box->y = y + box->transform_dy;
-	box->abs_x = box->x + box->border[CSS_LEFT] + box->padding[CSS_LEFT];
-	box->abs_y = box->y + box->border[CSS_TOP] + box->padding[CSS_TOP];
-	box_scale_one(box);
+	dx = 0;
+	dy = 0;
+	box_transform_offset(box, &dx, &dy);
+	*moved_x = dx - box->transform_dx;
+	*moved_y = dy - box->transform_dy;
+	box->transform_dx = dx;
+	box->transform_dy = dy;
 }
 
 /*
@@ -6707,113 +6592,6 @@ box_marker(
 }
 
 /*
- * Applies the scale of transform to a box that has no children and no lines
- * (the rest of a transformed subtree is not scaled): the border box shrinks
- * or grows about transform-origin; a border keeps at least one pixel.
- */
-static void
-box_apply_scale(
-	const struct layout_tree *tree,
-	struct layout_box *box)
-{
-	struct layout_box *child;
-
-	for (child = box->first_child; child != NULL; child = child->next) {
-		if (!layout_reuse_frozen(tree, child))
-			box_apply_scale(tree, child);
-	}
-	box_scale_one(box);
-}
-
-/*
- * Applies the scale of transform to one box that has no children and no
- * lines, as box_apply_scale does, and keeps its sizes before the scale
- * (unscaled) when it scales it.
- */
-static void
-box_scale_one(
-	struct layout_box *box)
-{
-	const struct css_length *origin;
-	float scale_x;
-	float scale_y;
-	layout_unit frame_x;
-	layout_unit frame_y;
-	layout_unit border_width;
-	layout_unit border_height;
-	layout_unit origin_x;
-	layout_unit origin_y;
-	layout_unit new_width;
-	layout_unit new_height;
-	layout_unit shift_x;
-	layout_unit shift_y;
-	layout_unit minimum;
-	int index;
-
-	/* A box with nothing inside, which the transform scales (an svg with the boxes of its foreignObject elements is one too: they are placed for the scale). */
-	if (!layout_bakes_scale(box))
-		return;
-	if (box->kind != LAYOUT_BLOCK && !box->atomic && !box->replaced)
-		return;
-	box->unscaled = 0;
-	box_scale_of(box->style, &scale_x, &scale_y);
-	if (scale_x == 1.0f && scale_y == 1.0f)
-		return;
-	if (scale_x < 0 || scale_y < 0)
-		return;
-
-	/* Its sizes as the layout made them. */
-	box->unscaled = 1;
-	memcpy(box->unscaled_border, box->border, sizeof(box->unscaled_border));
-	box->unscaled_width = box->width;
-	box->unscaled_height = box->height;
-	origin = box->style->transform_origin;
-	frame_x = box->border[CSS_LEFT] + box->padding[CSS_LEFT] + box->padding[CSS_RIGHT] + box->border[CSS_RIGHT];
-	frame_y = box->border[CSS_TOP] + box->padding[CSS_TOP] + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM];
-	border_width = frame_x + box->width;
-	border_height = frame_y + box->height;
-
-	/* The origin, from the border box's top left. */
-	origin_x = 0;
-	origin_y = 0;
-	if (origin[0].unit == CSS_UNIT_PX)
-		origin_x = layout_from_px(origin[0].value);
-	else if (css_length_relative(&origin[0]))
-		origin_x = layout_length_percent(border_width, &origin[0]);
-	if (origin[1].unit == CSS_UNIT_PX)
-		origin_y = layout_from_px(origin[1].value);
-	else if (css_length_relative(&origin[1]))
-		origin_y = layout_length_percent(border_height, &origin[1]);
-
-	/* The scaled box, its border no thinner than a pixel. */
-	new_width = (layout_unit)((float)border_width * scale_x);
-	new_height = (layout_unit)((float)border_height * scale_y);
-	shift_x = origin_x - (layout_unit)((float)origin_x * scale_x);
-	shift_y = origin_y - (layout_unit)((float)origin_y * scale_y);
-	box->x += shift_x;
-	box->y += shift_y;
-
-	/* A replaced piece of a line had the shift put in its fragment already (box_inline_relative). */
-	if (box->kind != LAYOUT_REPLACED || box->parent == NULL || !box->parent->children_inline) {
-		box->transform_dx += shift_x;
-		box->transform_dy += shift_y;
-	}
-	minimum = LAYOUT_UNIT;
-	for (index = 0; index < 4; index++) {
-		if (box->border[index] > 0) {
-			layout_unit scaled;
-
-			scaled = (layout_unit)((float)box->border[index] * (index % 2 == 0 ? scale_y : scale_x));
-			box->border[index] = scaled < minimum ? minimum : scaled;
-		}
-	}
-	frame_x = box->border[CSS_LEFT] + box->padding[CSS_LEFT] + box->padding[CSS_RIGHT] + box->border[CSS_RIGHT];
-	frame_y = box->border[CSS_TOP] + box->padding[CSS_TOP] + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM];
-	box->width = new_width > frame_x ? new_width - frame_x : 0;
-	box->height = new_height > frame_y ? new_height - frame_y : 0;
-}
-
-/*
  * Resolves the translation of a box's translate property and transform:
  * pixels, or a percentage of the box's own border box.  It moves the box and
  * its descendants as a relative offset does (rotation and skew are not
@@ -6843,48 +6621,6 @@ box_transform_offset(
 	*dy += layout_from_px(matrix.f);
 }
 
-/*
- * Resolves how the transform of an inline replaced box (a piece of its line,
- * which the layout does not place as a block) moves its border box: by the
- * translation, and by where its scale about transform-origin puts the top
- * left (box_apply_scale scales its size afterwards); grow is how much taller
- * the scale makes it.
- */
-static void
-box_replaced_offset(
-	const struct layout_box *box,
-	layout_unit *dx,
-	layout_unit *dy,
-	layout_unit *grow)
-{
-	const struct css_length *origin;
-	float scale_x;
-	float scale_y;
-	layout_unit border_width;
-	layout_unit border_height;
-	layout_unit origin_x;
-	layout_unit origin_y;
-
-	/* The translation. */
-	*dx = 0;
-	*dy = 0;
-	*grow = 0;
-	box_transform_offset(box, dx, dy);
-
-	/* The scale moves the top left toward or away from the origin, as box_apply_scale scales the box. */
-	box_scale_of(box->style, &scale_x, &scale_y);
-	if ((scale_x == 1.0f && scale_y == 1.0f) || scale_x < 0 || scale_y < 0)
-		return;
-	border_width = box->border[CSS_LEFT] + box->padding[CSS_LEFT] + box->width + box->padding[CSS_RIGHT] + box->border[CSS_RIGHT];
-	border_height = box->border[CSS_TOP] + box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM];
-	origin = box->style->transform_origin;
-	origin_x = box_length_of(&origin[0], border_width);
-	origin_y = box_length_of(&origin[1], border_height);
-	*dx += origin_x - (layout_unit)((float)origin_x * scale_x);
-	*dy += origin_y - (layout_unit)((float)origin_y * scale_y);
-	*grow = (layout_unit)((float)border_height * scale_y) - border_height;
-}
-
 /* Resolves a relatively positioned box's offsets: left (or minus right), top (or minus bottom); zero otherwise. */
 static void
 box_relative_offset(
@@ -6911,7 +6647,10 @@ layout_placed_top(
 	return box->y - box->parent->abs_y - dy - box->transform_dy;
 }
 
-/* Moves the fragments and decorations of a block's lines by the offsets of their relatively positioned inline boxes. */
+/*
+ * Moves the fragments and decorations of a block's lines by the offsets of their relatively positioned inline boxes, and
+ * the replaced pieces by their transforms' translations too, and gives the replaced pieces their places.
+ */
 static void
 box_inline_relative(
 	struct layout_box *block)
@@ -6921,7 +6660,6 @@ box_inline_relative(
 	layout_unit dy;
 	layout_unit moved_x;
 	layout_unit moved_y;
-	layout_unit grow;
 	layout_unit above;
 	layout_unit below;
 	size_t index;
@@ -6935,29 +6673,46 @@ box_inline_relative(
 		for (at = 0; at < line->fragment_count; at++) {
 			layout_inline_offset(line->fragments[at].box, block, &dx, &dy);
 
-			/* A replaced piece of a horizontal line moves by its transform too. */
-			grow = 0;
-			if (line->fragments[at].box->kind == LAYOUT_REPLACED && block->vertical_inline == 0) {
-				box_replaced_offset(line->fragments[at].box, &moved_x, &moved_y, &grow);
+			/* A replaced piece moves by the translation of its transform too (across a vertical line and along it). */
+			if (line->fragments[at].box->kind == LAYOUT_REPLACED) {
+				moved_x = 0;
+				moved_y = 0;
+				box_transform_offset(line->fragments[at].box, &moved_x, &moved_y);
 				line->fragments[at].box->transform_dx = moved_x;
 				line->fragments[at].box->transform_dy = moved_y;
-				dx += moved_x;
-				dy += moved_y;
+
+				/* The fragment's x runs along the line and its shift across it. */
+				if (block->vertical_inline == 0) {
+					dx += moved_x;
+					dy += moved_y;
+				} else if (block->vertical_inline == 2) {
+					/* sideways-lr: the line runs up the page, its lines stacked to the right. */
+					dx -= moved_y;
+					dy += moved_x;
+				} else {
+					/* The other vertical modes: the line runs down the page, a shift goes to the left. */
+					dx += moved_y;
+					dy -= moved_x;
+				}
 			}
 			line->fragments[at].x += dx;
 			line->fragments[at].shift += dy;
 
+			/* A replaced piece's box learns where its line now has it. */
+			if (line->fragments[at].box->kind == LAYOUT_REPLACED)
+				box_piece_place(block, line, &line->fragments[at]);
+
 			/* The line's hit band widens to where its fragments are painted. */
 			if (dy < line->relative_low)
 				line->relative_low = dy;
-			if (dy + grow > line->relative_high)
-				line->relative_high = dy + grow;
+			if (dy > line->relative_high)
+				line->relative_high = dy;
 
 			/* The line reaches as far as the fragment's content area (a replaced piece's margin box) does; an inline block is hit by its own box. */
 			if (line->fragments[at].box->atomic)
 				continue;
 			above = line->baseline + line->fragments[at].shift - line->fragments[at].ascent;
-			below = line->baseline + line->fragments[at].shift + line->fragments[at].descent + grow - line->height;
+			below = line->baseline + line->fragments[at].shift + line->fragments[at].descent - line->height;
 			if (above < line->reach_low)
 				line->reach_low = above;
 			if (below > line->reach_high)
@@ -6980,6 +6735,102 @@ box_inline_relative(
 			if (below > line->reach_high)
 				line->reach_high = below;
 		}
+	}
+}
+
+/*
+ * Gives a replaced piece of a line its place (its border box's top left where its line paints it), and widens the
+ * line's hit band to where the painting puts the piece when its transform scales, turns or skews it.
+ */
+static void
+box_piece_place(
+	const struct layout_box *block,
+	struct layout_line *line,
+	const struct layout_fragment *fragment)
+{
+	struct layout_paint_map map;
+	struct layout_box *piece;
+	layout_unit left;
+	layout_unit top;
+	layout_unit width;
+	layout_unit height;
+	layout_unit held_x;
+	layout_unit held_y;
+	layout_unit low;
+	layout_unit high;
+	layout_unit reach;
+	float dx;
+	float dy;
+	float at;
+	int mapped;
+	int index;
+
+	/* The piece's border box's size, and the place the box holds now. */
+	piece = fragment->box;
+	width = piece->border[CSS_LEFT] + piece->padding[CSS_LEFT] + piece->width + piece->padding[CSS_RIGHT] + piece->border[CSS_RIGHT];
+	height = piece->border[CSS_TOP] + piece->padding[CSS_TOP] + piece->height + piece->padding[CSS_BOTTOM] + piece->border[CSS_BOTTOM];
+	held_x = piece->x;
+	held_y = piece->y;
+
+	/* Its margin box's top left, as the line's writing mode puts it (list_line_fragment paints it there). */
+	left = block->x + block->border[CSS_LEFT] + block->padding[CSS_LEFT];
+	top = block->y + block->border[CSS_TOP] + block->padding[CSS_TOP];
+	if (block->vertical_inline == 2) {
+		piece->x = left + line->y + line->baseline + fragment->shift - fragment->ascent;
+		piece->y = top + block->height - line->left - fragment->x - fragment->width;
+	} else if (block->vertical_inline != 0) {
+		piece->x = left + line->y + line->height - line->baseline - fragment->shift + fragment->ascent -
+		    piece->margin[CSS_LEFT] - width - piece->margin[CSS_RIGHT];
+		piece->y = top + line->left + fragment->x;
+	} else {
+		piece->x = left + line->left + fragment->x;
+		piece->y = top + line->y + line->baseline + fragment->shift - fragment->ascent;
+	}
+
+	/* The border box is inside the margins. */
+	piece->x += piece->margin[CSS_LEFT];
+	piece->y += piece->margin[CSS_TOP];
+
+	/* Where the mapped corners lie across the line, past the line's own extent. */
+	mapped = layout_paint_map(piece, &map);
+	if (mapped) {
+		low = 0;
+		high = 0;
+		for (index = 0; index < 4; index++) {
+			dx = (float)(piece->x + ((index & 1) != 0 ? width : 0) - map.origin_x);
+			dy = (float)(piece->y + ((index & 2) != 0 ? height : 0) - map.origin_y);
+
+			/* A line lies across y when horizontal, across x when vertical. */
+			if (block->vertical_inline != 0)
+				at = (float)(map.origin_x - left - line->y) + map.a * dx + map.c * dy;
+			else
+				at = (float)(map.origin_y - top - line->y) + map.b * dx + map.d * dy;
+
+			/* How far before the line's start side and past its end side. */
+			if (at < (float)low)
+				low = (layout_unit)floorf(at);
+			if (at - (float)line->height > (float)high)
+				high = (layout_unit)ceilf(at) - line->height;
+		}
+
+		/* A vertical-rl or vertical-lr line keeps its band from its other side. */
+		if (block->vertical_inline == 1) {
+			reach = low;
+			low = -high;
+			high = -reach;
+		}
+
+		/* The line's hit band takes it in. */
+		if (low < line->reach_low)
+			line->reach_low = low;
+		if (high > line->reach_high)
+			line->reach_high = high;
+	}
+
+	/* An svg with the boxes of its foreignObject elements is placed as an inline block is (box_static_inline). */
+	if (piece->svg_foreign) {
+		piece->x = held_x;
+		piece->y = held_y;
 	}
 }
 
