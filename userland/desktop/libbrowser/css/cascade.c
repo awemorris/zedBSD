@@ -10731,11 +10731,9 @@ cascade_pseudo_class(
 			return attribute != NULL;
 		return attribute == NULL;
 	case CSS_PSEUDO_CHECKED:
-		/* A checked checkbox or radio button, or a selected option. */
-		if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_OPTION) {
-			attribute = dom_attribute_ascii(element, "selected");
-			return attribute != NULL;
-		}
+		/* A checked checkbox or radio button, or an option by its selectedness (what script and the person gave it, not the attribute). */
+		if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_OPTION)
+			return element->option_selected != 0;
 
 		/* Otherwise only a checkbox or a radio button can be checked. */
 		kind = dom_control_kind(element);
