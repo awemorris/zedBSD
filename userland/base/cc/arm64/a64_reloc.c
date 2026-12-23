@@ -1389,9 +1389,11 @@ a64_scan_tls_desc(
 		return 0;
 	}
 
-	/* Anything else (a name nothing defines) cannot be linked; the first word of the sequence says so once. */
-	if (site->reloc->type == ZC_R_AARCH64_TLSDESC_ADR_PAGE21)
+	/* Anything else (a name nothing defines) cannot be linked; the first word of the symbol's sequences that is read says so, once, whichever of the four it is. */
+	if (site->symbol->tls_undefined_reported == 0) {
+		site->symbol->tls_undefined_reported = 1;
 		lk_reloc_error(ctx, site, "the thread-local symbol `%s' is not defined in this output", lk_symbol_name(site->symbol));
+	}
 	return -1;
 }
 

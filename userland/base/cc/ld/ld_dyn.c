@@ -841,6 +841,8 @@ plan_got_entry(
 
 	case LK_GOT_TLS_DESC:
 		/* A descriptor: the loader fills both words, finding the name at run time or taking the offset in this module's block. */
+		if (ctx->ops->dyn_tlsdesc == 0)
+			zc_internal_error(__FILE__, __LINE__, "a TLS descriptor was reserved for a target with no descriptor relocation");
 		plan->has_relocation = 1;
 		plan->type = ctx->ops->dyn_tlsdesc;
 		if (dynamic != 0) {
