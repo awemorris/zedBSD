@@ -138,3 +138,73 @@
       });
     }
   })();
+  // ---- textarea's rows, cols, wrap, dirName, placeholder and textLength, option's index, option's and optgroup's disabled and label, the
+  // autocomplete of textarea and select (the IDL-exposed autofill value), and select's namedItem() and showPicker().
+  (function () {
+    var T = g.HTMLTextAreaElement && g.HTMLTextAreaElement.prototype, O = g.HTMLOptionElement && g.HTMLOptionElement.prototype;
+    var G = g.HTMLOptGroupElement && g.HTMLOptGroupElement.prototype, S = g.HTMLSelectElement && g.HTMLSelectElement.prototype;
+    var OPTIONS = S && REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(S, 'options'), HTML = 'http://www.w3.org/1999/xhtml';
+    var NORMAL = ('name honorific-prefix given-name additional-name family-name honorific-suffix nickname username new-password current-password ' +
+      'one-time-code organization-title organization street-address address-line1 address-line2 address-line3 address-level4 address-level3 ' +
+      'address-level2 address-level1 country country-name postal-code cc-name cc-given-name cc-additional-name cc-family-name cc-number cc-exp ' +
+      'cc-exp-month cc-exp-year cc-csc cc-type transaction-currency transaction-amount language bday bday-day bday-month bday-year sex url photo').split(' ');
+    var CONTACT = 'tel tel-country-code tel-national tel-area-code tel-local tel-local-prefix tel-local-suffix tel-extension email impp'.split(' ');
+    function accessor(P, prop, get, set) { if (P && !(prop in P)) OBJECT_DEFINE_PROPERTY(P, prop, { get: get, set: set, configurable: true, enumerable: true }); }
+    function str(P, prop, a) { accessor(P, prop, function () { var v = this.getAttribute(a); return v === null ? '' : v; }, function (v) { this.setAttribute(a, String(v)); }); }
+    function bool(P, prop, a) { accessor(P, prop, function () { return this.hasAttribute(a); }, function (v) { if (v) this.setAttribute(a, ''); else this.removeAttribute(a); }); }
+    // An unsigned long limited to only positive numbers with fallback: 0, a value that does not parse and one above 2147483647 read and
+    // write as the default.
+    function positive(P, prop, a, fallback) {
+      accessor(P, prop, function () {
+        var m = /^[ \t\n\f\r]*\+?([0-9]+)/.exec(this.getAttribute(a)), n = m === null ? 0 : Number(m[1]);
+        return n >= 1 && n <= 2147483647 ? n : fallback;
+      }, function (v) { v = v >>> 0; this.setAttribute(a, String(v >= 1 && v <= 2147483647 ? v : fallback)); });
+    }
+    // The IDL-exposed autofill value: the attribute's tokens (ASCII lowercase) when they are [section-*] [shipping|billing] [home|work|mobile|fax|pager
+    // before a contact field] field [webauthn], or on, off or webauthn alone; else the empty string.
+    function autofill() {
+      var v = this.getAttribute('autocomplete'), t, i, out = [], contact;
+      t = v === null ? null : v.replace(/[A-Z]+/g, function (c) { return c.toLowerCase(); }).match(/[^ \t\n\f\r]+/g);
+      if (t === null) return '';
+      if (t.length === 1 && /^(on|off|webauthn)$/.test(t[0])) return t[0];
+      i = t.length - 1;
+      if (t[i] === 'webauthn' && i > 0 && t.length <= 5) out[0] = t[i--];
+      contact = CONTACT.indexOf(t[i]) >= 0;
+      if ((!contact && NORMAL.indexOf(t[i]) < 0) || (out.length === 0 && t.length > (contact ? 4 : 3))) return '';
+      out.unshift(t[i--]);
+      if (contact && i >= 0 && /^(home|work|mobile|fax|pager)$/.test(t[i])) out.unshift(t[i--]);
+      if (i >= 0 && /^(shipping|billing)$/.test(t[i])) out.unshift(t[i--]);
+      if (i === 0 && t[0].slice(0, 8) === 'section-') out.unshift(t[i--]);
+      return i < 0 ? out.join(' ') : '';
+    }
+    positive(T, 'rows', 'rows', 2); positive(T, 'cols', 'cols', 20);
+    str(T, 'wrap', 'wrap'); str(T, 'dirName', 'dirname'); str(T, 'placeholder', 'placeholder');
+    accessor(T, 'textLength', function () { return this.value.length; });
+    accessor(T, 'autocomplete', autofill, function (v) { this.setAttribute('autocomplete', String(v)); });
+    accessor(S, 'autocomplete', autofill, function (v) { this.setAttribute('autocomplete', String(v)); });
+    bool(O, 'disabled', 'disabled'); bool(G, 'disabled', 'disabled'); str(G, 'label', 'label');
+    accessor(O, 'label', function () { var v = this.getAttribute('label'); return v === null ? this.text : v; }, function (v) { this.setAttribute('label', String(v)); });
+    // The option's place in its select's list of options, 0 when it is in none.
+    accessor(O, 'index', function () {
+      var s = this.parentNode, o, i;
+      while (s && !(s.localName === 'select' && s.namespaceURI === HTML)) s = s.parentNode;
+      o = s && OPTIONS ? REFLECT_APPLY(OPTIONS.get, s, []) : null;
+      for (i = 0; o && i < o.length; i++) if (o[i] === this) return i;
+      return 0;
+    });
+    if (!S || !OPTIONS) return;
+    if (!('namedItem' in S)) def(S, 'namedItem', function namedItem(name) {
+      var o = REFLECT_APPLY(OPTIONS.get, this, []);
+      if (arguments.length < 1) throw new SAFE_TYPE_ERROR("Failed to execute 'namedItem' on 'HTMLSelectElement': 1 argument required, but only 0 present.");
+      return o.namedItem(name);
+    });
+    // The engine draws no picker of its own for a select: showPicker() checks the select and uses up the user's activation.
+    if (!('showPicker' in S)) def(S, 'showPicker', function showPicker() {
+      var fail = "Failed to execute 'showPicker' on 'HTMLSelectElement': showPicker() ";
+      REFLECT_APPLY(OPTIONS.get, this, []);
+      if (native.controlDisabled(this)) throw new SAFE_DOM_EXCEPTION(fail + 'cannot be used on immutable controls.', 'InvalidStateError');
+      if (native.takeActivation(false) !== true) throw new SAFE_DOM_EXCEPTION(fail + 'requires user activation.', 'NotAllowedError');
+      if (this.getClientRects().length === 0) throw new SAFE_DOM_EXCEPTION(fail + 'requires the select is rendered.', 'NotSupportedError');
+      native.takeActivation(true);
+    });
+  })();
