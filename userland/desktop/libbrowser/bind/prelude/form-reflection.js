@@ -186,21 +186,37 @@
     accessor(O, 'label', function () { var v = this.getAttribute('label'); return v === null ? this.text : v; }, function (v) { this.setAttribute('label', String(v)); });
     // progress's value, max and position: the numbers its attributes begin with (the value from 0 to max, 0 when there is none; max
     // positive, 1 when there is none), the position -1 without a value.  A value below 0 is set as 0, a max of 0 or less is not set.
-    var R = g.HTMLProgressElement && g.HTMLProgressElement.prototype;
-    function number(el, a) {
-      var m = /^[ \t\n\f\r]*([+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?)/.exec(el.getAttribute(a)), n = m === null ? 0 : Number(m[1]);
-      return n > 0 && n < 1 / 0 ? n : 0;
+    var R = g.HTMLProgressElement && g.HTMLProgressElement.prototype, M = g.HTMLMeterElement && g.HTMLMeterElement.prototype;
+    // The number an attribute begins with, or the fallback without one (an attribute that is not there reads as "null", which is none).
+    function number(el, a, fallback) {
+      var m = /^[ \t\n\f\r]*([+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?)/.exec(el.getAttribute(a)), n = m === null ? fallback : Number(m[1]);
+      return n > -1 / 0 && n < 1 / 0 ? n : fallback;
     }
-    function finite(prop, v) {
+    function finite(name, prop, v) {
       v = +v;
-      if (!(v > -1 / 0 && v < 1 / 0)) throw new SAFE_TYPE_ERROR("Failed to set the '" + prop + "' property on 'HTMLProgressElement': The provided double value is non-finite.");
+      if (!(v > -1 / 0 && v < 1 / 0)) throw new SAFE_TYPE_ERROR("Failed to set the '" + prop + "' property on '" + name + "': The provided double value is non-finite.");
       return v;
     }
-    function maximum(el) { return number(el, 'max') || 1; }
-    function current(el) { var n = number(el, 'value'), m = maximum(el); return n < m ? n : m; }
-    accessor(R, 'value', function () { return current(this); }, function (v) { v = finite('value', v); this.setAttribute('value', String(v > 0 ? v : 0)); });
-    accessor(R, 'max', function () { return maximum(this); }, function (v) { v = finite('max', v); if (v > 0) this.setAttribute('max', String(v)); });
+    function clamp(n, least, most) { return n > most ? most : n > least ? n : least; }
+    function maximum(el) { var n = number(el, 'max', 1); return n > 0 ? n : 1; }
+    function current(el) { return clamp(number(el, 'value', 0), 0, maximum(el)); }
+    accessor(R, 'value', function () { return current(this); }, function (v) { v = finite('HTMLProgressElement', 'value', v); this.setAttribute('value', String(v > 0 ? v : 0)); });
+    accessor(R, 'max', function () { return maximum(this); }, function (v) { v = finite('HTMLProgressElement', 'max', v); if (v > 0) this.setAttribute('max', String(v)); });
     accessor(R, 'position', function () { return this.hasAttribute('value') ? current(this) / maximum(this) : -1; });
+    // meter's numbers, each kept between the ones before it: min (0 without one), max (1), value (0), low (min), high (max) and optimum
+    // (the middle).  Each is set as it is given.
+    function least(el) { return number(el, 'min', 0); }
+    function most(el) { var n = least(el), m = number(el, 'max', 1); return m > n ? m : n; }
+    function low(el) { var n = least(el); return clamp(number(el, 'low', n), n, most(el)); }
+    function gauge(prop, get) {
+      accessor(M, prop, get, function (v) { this.setAttribute(prop, String(finite('HTMLMeterElement', prop, v))); });
+    }
+    gauge('value', function () { return clamp(number(this, 'value', 0), least(this), most(this)); });
+    gauge('min', function () { return least(this); });
+    gauge('max', function () { return most(this); });
+    gauge('low', function () { return low(this); });
+    gauge('high', function () { var m = most(this); return clamp(number(this, 'high', m), low(this), m); });
+    gauge('optimum', function () { var n = least(this), m = most(this); return clamp(number(this, 'optimum', (n + m) / 2), n, m); });
     if (!S || !OPTIONS) return;
     if (!('namedItem' in S)) def(S, 'namedItem', function namedItem(name) {
       var o = REFLECT_APPLY(OPTIONS.get, this, []);
