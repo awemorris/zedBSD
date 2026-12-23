@@ -347,6 +347,17 @@ written for GCC and clang often use:
   where the library cannot be called; `__builtin_types_compatible_p`, an
   integer constant expression, and `__builtin_choose_expr`, which types only
   the argument it chooses;
+- the GNU atomic builtins: `__atomic_load_n`, `store_n`, `exchange_n` and
+  `compare_exchange_n`; the generic `__atomic_load`, `store`, `exchange` and
+  `compare_exchange`, which move the values through pointers and call the
+  library for a size no instruction accesses; `__atomic_test_and_set` and
+  `__atomic_clear` on one byte; the fetch and op_fetch forms of add, sub,
+  and, or, xor and nand (nand is a compare-exchange loop); the fences and the
+  lock-free queries; and the `__sync_*` operations, with or without a `_1`,
+  `_2`, `_4` or `_8` suffix, on an integer or a pointer of those sizes. The
+  GNU names move a pointer in bytes, without scaling, as GCC does, and a weak
+  argument need not be a constant (the strong exchange is used then). An
+  undeclared `__sync_` name that is none of them is an ordinary function;
 - the builtins that the library headers use for `<stdatomic.h>`,
   `<complex.h>` and `<stddef.h>`: the `__zcc_atomic_*` operations (load, store, exchange,
   compare-exchange, the fetch operations, the fences and the lock-free

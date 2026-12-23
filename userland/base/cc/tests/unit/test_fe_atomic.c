@@ -8,9 +8,9 @@
 /*
  * Unit tests of the atomic types of the front end (C17 6.7.2.4, 6.7.3,
  * 6.5.16.2, 7.17): the type rules, the atomic loads and stores of an
- * lvalue, the compound assignments, the __zcc_atomic builtins, the calls
- * for the sizes without lock-free instructions, and the results in the IR
- * interpreter.
+ * lvalue, the compound assignments, the __zcc_atomic builtins, the GNU
+ * __atomic_ and __sync_ builtins, the calls for the sizes without lock-free
+ * instructions, and the results in the IR interpreter.
  */
 
 #include <stdio.h>
@@ -58,6 +58,8 @@ static void expect_expression_type(const char *declarations, const char *express
 static void expect_diagnostic_absent(const char *source, const char *message);
 static void expect_order_text(const char *source, const char *name, const char *order);
 static void expect_builtin_orders(const char *prefix, const char *suffix, int raw, const char *order);
+static void expect_warning(const char *source, const char *message);
+static void expect_sync_fetch_widths(const char *type);
 
 /*
  * Opens source as C17 for a translation: 0, or -1.
@@ -1925,7 +1927,7 @@ test_gnu_atomic_op_fetch_ir(void)
  *
  * Expected values: a weak flag of 0 is the strong compare-exchange and any
  * other constant the weak one, which is the same instruction here; a flag that
- * is not a constant is an error.
+ * is not a constant is taken as the strong one, as GCC takes it.
  */
 static void
 test_gnu_atomic_cmpxchg_n(void)
@@ -1938,7 +1940,8 @@ test_gnu_atomic_cmpxchg_n(void)
 	expect_text(strong, "f", "cmpxchg.i32", 1);
 	expect_text(weak, "f", "cmpxchg.i32", 1);
 	expect_text(strong, "f", " relaxed", 1);
-	expect_error("int x; int e; int w; int f(void) { return __atomic_compare_exchange_n(&x, &e, 5, w, 5, 0); }", "the weak argument of '__atomic_compare_exchange_n' is not a constant");
+	expect_errors("int x; int e; int w; int f(void) { return __atomic_compare_exchange_n(&x, &e, 5, w, 5, 0); }", 0);
+	expect_text("int x; int e; int w; int f(void) { return __atomic_compare_exchange_n(&x, &e, 5, w, 5, 0); }", "f", "cmpxchg.i32", 1);
 	expect_error("int x; int e; int f(void) { return __atomic_compare_exchange_n(&x, &e, 5, 0, 5); }", "takes 6 argument(s), not 5");
 
 	/* 7 matches, so the exchange happens and gives 1 and x is 9; 8 does not match 9, so the second gives 0 and the expected value becomes 9: 100 + 0 + 18 + 1. */
@@ -1946,16 +1949,26 @@ test_gnu_atomic_cmpxchg_n(void)
 }
 
 /*
- * Checks the operands the GNU spellings do not take.
+ * Checks a pointer object of the GNU spellings.
  *
- * Expected values: a pointer object of a fetch operation is an error, as the
- * GNU spellings move it by bytes.
+ * Expected values: the value is added to the pointer as it is, in bytes, as
+ * GCC and clang generate it, so no multiplication by the element size.
  */
 static void
-test_gnu_atomic_pointer_fetch_error(void)
+test_gnu_atomic_pointer_fetch(void)
 {
-	expect_error("int *p; void f(void) { __atomic_fetch_add(&p, 1, 0); }", "pointer operand of '__atomic_fetch_add' is not supported");
-	expect_error("int *p; void f(void) { __atomic_sub_fetch(&p, 1, 0); }", "pointer operand of '__atomic_sub_fetch' is not supported");
+	static const char *const add = "int *p; void f(void) { __atomic_fetch_add(&p, 3, 0); }";
+	static const char *const sync = "int *p; void f(void) { __sync_fetch_and_add(&p, 3); }";
+
+	expect_errors(add, 0);
+	expect_errors("int *p; void f(void) { __atomic_sub_fetch(&p, 1, 0); __atomic_fetch_and(&p, -1, 0); __sync_fetch_and_xor(&p, 0); }", 0);
+	expect_text(add, "f", "= mul", 0);
+	expect_text(add, "f", "atomic.rmw.add.i64 [v1], 3 relaxed", 1);
+	expect_text(sync, "f", "= mul", 0);
+	expect_text(sync, "f", "atomic.rmw.add.i64 [v1], 3 seq_cst", 1);
+
+	/* 8 bytes are 2 ints, 4 more are 3 and 12 less are the array again; a pointer value of 4 is one int. */
+	expect_run_everywhere("int main(void) { int a[10]; int *p = a; void *v = a; if (__sync_fetch_and_add(&p, 8) != a || p != a + 2) return 1; if (__atomic_add_fetch(&p, 4, 5) != a + 3) return 2; if (__atomic_fetch_sub(&p, 12, 5) != a + 3 || p != a) return 3; __atomic_fetch_add(&p, (int *)4, 5); if (p != a + 1) return 4; if (__sync_add_and_fetch(&v, 4) != (char *)a + 4) return 5; __sync_and_and_fetch(&p, -1); if (p != a + 1) return 6; return 42; }", 42);
 }
 
 /*
@@ -1973,7 +1986,7 @@ test_gnu_atomic_declared_name(void)
 	expect_text(source, "f", "atomic.load", 0);
 	expect_text(source, "f", "call.", 1);
 	expect_error("int f(void) { return __atomic_foo(1); }", "unsupported builtin '__atomic_foo'");
-	expect_error("int f(void) { int x = 0; int e = 0; __atomic_load(&x, &e, 5); return x; }", "unsupported builtin '__atomic_load'");
+	expect_error("int f(void) { int x = 0; return __atomic_fetch_min(&x, 1, 5); }", "unsupported builtin '__atomic_fetch_min'");
 }
 
 /*
@@ -2030,6 +2043,278 @@ test_gnu_atomic_portable_h(void)
 }
 
 /*
+ * Checks that source reports no error and a warning that says message.
+ */
+static void
+expect_warning(
+	const char *source,
+	const char *message)
+{
+	struct fe_test_unit unit;
+	unsigned long found;
+	int has_message;
+	int status;
+
+	/* Parses and types the unit without code generation. */
+	status = open_c17(&unit, "x86_64", source, FE_TEST_NO_CODEGEN);
+	if (status != 0)
+		return;
+
+	fe_test_parse(&unit);
+	found = fe_test_error_count(&unit);
+	CHECK_U64(found, 0);
+
+	/* The warning is the one asked for. */
+	has_message = fe_test_diag_contains(&unit, message);
+	CHECK(has_message != 0);
+	if (found != 0 || has_message == 0)
+		printf("expected the warning '%s' for:\n%s\n", message, source);
+
+	fe_test_close(&unit);
+}
+
+/*
+ * Checks the types of the __sync_ operations and of the new __atomic_ ones.
+ *
+ * Expected values: the result of a __sync_ fetch or swap has the type of the
+ * object without qualifiers, bool_compare_and_swap and test_and_set are
+ * _Bool, and a name with a size has the unsigned type of that many bytes
+ * (GCC manual, the __sync and __atomic builtins).
+ */
+static void
+test_sync_types(void)
+{
+	const char *declarations;
+
+	declarations = "int x; unsigned char uc; long l; int *p; _Atomic int a; volatile short vs;";
+
+	expect_expression_type(declarations, "__sync_fetch_and_add(&x, 1)", "int");
+	expect_expression_type(declarations, "__sync_add_and_fetch(&uc, 1)", "unsigned char");
+	expect_expression_type(declarations, "__sync_fetch_and_nand(&vs, 1)", "short");
+	expect_expression_type(declarations, "__sync_val_compare_and_swap(&p, 0, 0)", "int *");
+	expect_expression_type(declarations, "__sync_bool_compare_and_swap(&x, 0, 1)", "_Bool");
+	expect_expression_type(declarations, "__sync_lock_test_and_set(&a, 1)", "int");
+	expect_expression_type(declarations, "__sync_fetch_and_add_4(&x, 1)", "unsigned int");
+	expect_expression_type(declarations, "__sync_fetch_and_add_1(&x, 1)", "unsigned char");
+	expect_expression_type(declarations, "__sync_val_compare_and_swap_8(&l, 0, 1)", "unsigned long");
+	expect_expression_type(declarations, "__atomic_test_and_set(&x, 5)", "_Bool");
+	expect_expression_type(declarations, "__atomic_fetch_nand(&l, 1, 5)", "long");
+	expect_expression_type(declarations, "__atomic_add_fetch(&p, 4, 5)", "int *");
+}
+
+/*
+ * Checks the instructions of the __sync_ operations and of the generic forms.
+ *
+ * Expected values: the __sync_ operations are seq_cst but lock_test_and_set,
+ * which acquires, and lock_release, which releases; the generic forms of a
+ * size without an instruction (16 and 3 bytes) call the library with the
+ * size, the pointers and the orders; a volatile value is stored as volatile.
+ */
+static void
+test_sync_ir(void)
+{
+	static const char *const tas = "int x; void f(void) { __sync_lock_test_and_set(&x, 1); }";
+	static const char *const release = "int x; void f(void) { __sync_lock_release(&x); }";
+	static const char *const fence = "void f(void) { __sync_synchronize(); }";
+	static const char *const fetch = "int x; void f(void) { __sync_fetch_and_add(&x, 2); }";
+	static const char *const loaded = "struct t { char c[16]; } s, v; void f(void) { __atomic_load(&s, &v, 5); }";
+	static const char *const stored = "struct t { char c[16]; } s, v; void f(void) { __atomic_store(&s, &v, 3); }";
+	static const char *const exchanged = "struct t { char c[3]; } s, v, w; void f(void) { __atomic_exchange(&s, &v, &w, 5); }";
+	static const char *const compared = "struct t { char c[3]; } s, v, w; int f(void) { return __atomic_compare_exchange(&s, &v, &w, 0, 5, 0); }";
+
+	expect_text(tas, "f", "atomic.rmw.xchg.i32", 1);
+	expect_order_text(tas, "f", "acquire");
+	expect_text(release, "f", "atomic.store.i32", 1);
+	expect_order_text(release, "f", "release");
+	expect_text(fence, "f", "fence seq_cst", 1);
+	expect_text(fetch, "f", "atomic.rmw.add.i32 [v1], 2 seq_cst", 1);
+
+	/* The library calls. */
+	expect_text(loaded, "f", "$__atomic_load(i64 16, ", 1);
+	expect_calls(loaded, "f", 1);
+	expect_text(stored, "f", "$__atomic_store(i64 16, ", 1);
+	expect_calls(stored, "f", 1);
+	expect_text(exchanged, "f", "$__atomic_exchange(i64 3, ", 1);
+	expect_calls(exchanged, "f", 1);
+	expect_text(compared, "f", "$__atomic_compare_exchange(i64 3, ", 1);
+	expect_text(compared, "f", "i32 5, i32 0)", 1);
+	expect_calls(compared, "f", 1);
+
+	/* The value a load writes to a volatile object is a volatile store. */
+	expect_text("int x; volatile int o; void f(void) { __atomic_load(&x, &o, 5); }", "f", "!volatile", 1);
+}
+
+/*
+ * Checks the values of the __sync_ operations in the interpreter.
+ *
+ * Expected values, by hand from 10: fetch_and_add 5 gives 10 and leaves 15,
+ * sub 3 gives 15 and leaves 12, or 1 gives 12 and leaves 13, and 14 gives 13
+ * and leaves 12, xor 6 gives 12 and leaves 10; the op_and_fetch forms give
+ * 15, 12, 13, 12 and 10.  nand of 12 and 10 is ~8 = -9 (247 in an unsigned
+ * char), and of -9 and 5 is ~5 = -6.
+ */
+static void
+test_sync_run(void)
+{
+	/* The fetch forms on every width. */
+	expect_sync_fetch_widths("signed char");
+	expect_sync_fetch_widths("unsigned char");
+	expect_sync_fetch_widths("short");
+	expect_sync_fetch_widths("unsigned short");
+	expect_sync_fetch_widths("int");
+	expect_sync_fetch_widths("unsigned");
+	expect_sync_fetch_widths("long long");
+	expect_sync_fetch_widths("unsigned long long");
+
+	/* The nand forms. */
+	expect_run_everywhere("int main(void) { int x = 12; if (__sync_fetch_and_nand(&x, 10) != 12 || x != -9) return 1; if (__sync_nand_and_fetch(&x, 5) != -6 || x != -6) return 2; return 42; }", 42);
+	expect_run_everywhere("int main(void) { unsigned char c = 12; if (__atomic_nand_fetch(&c, 10, 5) != 247 || c != 247) return 3; long long y = 12; if (__atomic_fetch_nand(&y, 10, 0) != 12 || y != -9) return 4; return 42; }", 42);
+
+	/* A swap happens when the object holds the old value; val gives what it held. */
+	expect_run_everywhere("int main(void) { int x = 5; if (!__sync_bool_compare_and_swap(&x, 5, 7) || x != 7) return 1; if (__sync_bool_compare_and_swap(&x, 5, 9) || x != 7) return 2; if (__sync_val_compare_and_swap(&x, 7, 11) != 7 || x != 11) return 3; if (__sync_val_compare_and_swap(&x, 7, 13) != 11 || x != 11) return 4; return 42; }", 42);
+	expect_run_everywhere("int main(void) { long long y = 1LL << 40; if (__sync_val_compare_and_swap(&y, 1LL << 40, 3) != 1LL << 40 || y != 3) return 5; unsigned char c = 200; if (!__sync_bool_compare_and_swap(&c, 200, 300) || c != 44) return 6; _Bool g = 0; if (__sync_val_compare_and_swap(&g, 0, 1) != 0 || g != 1) return 7; return 42; }", 42);
+	expect_run_everywhere("int main(void) { int a = 0, b = 0; int *p = &a; if (!__sync_bool_compare_and_swap(&p, &a, &b) || p != &b) return 8; int x = 11; if (__sync_lock_test_and_set(&x, 3) != 11 || x != 3) return 9; __sync_lock_release(&x); __sync_synchronize(); if (x != 0) return 10; return 42; }", 42);
+
+	/* A name with a size takes that many bytes: 0x1ff + 1 in its low byte is 0x100, the byte 0; a short -1 + 1 leaves the next short. */
+	expect_run_everywhere("int main(void) { int x = 0x1ff; if (__sync_add_and_fetch_1(&x, 1) != 0 || x != 0x100) return 1; short s[2] = { -1, 5 }; if (__sync_fetch_and_add_2(&s[0], 1) != 0xffff || s[0] != 0 || s[1] != 5) return 2; long long q = 0; __sync_fetch_and_add_8(&q, 1LL << 40); if (q != 1LL << 40) return 3; return 42; }", 42);
+
+	/* The arguments beyond the ones taken are not evaluated: x is 1, 2 and then released, and n stays 0. */
+	expect_run_everywhere("int main(void) { int x = 0; int n = 0; __sync_fetch_and_add(&x, 1, n++); __sync_bool_compare_and_swap(&x, 1, 2, n++); int y = x; __sync_lock_release(&x, n++); return y * 10 + x + n * 100; }", 20);
+}
+
+/*
+ * Checks the fetch_and_op and op_and_fetch forms of __sync_ on an object of the type.
+ *
+ * Expected values, by hand from 10: add 5 gives 15, sub 3 gives 12, or 1
+ * gives 13, and 14 gives 12, xor 6 gives 10.  The fetch_and_op forms give the
+ * values before each step (10, 15, 12, 13, 12), the others the ones after.
+ */
+static void
+expect_sync_fetch_widths(
+	const char *type)
+{
+	char source[512];
+	int length;
+
+	length = snprintf(source, sizeof(source), "typedef %s T; int main(void) { T x = 10; T a = __sync_fetch_and_add(&x, 5); T b = __sync_fetch_and_sub(&x, 3); T c = __sync_fetch_and_or(&x, 1); T d = __sync_fetch_and_and(&x, 14); T e = __sync_fetch_and_xor(&x, 6); return a == 10 && b == 15 && c == 12 && d == 13 && e == 12 && x == 10; }", type);
+	CHECK(length > 0 && (size_t)length < sizeof(source));
+	expect_run_everywhere(source, 1);
+
+	length = snprintf(source, sizeof(source), "typedef %s T; int main(void) { T y = 10; T a = __sync_add_and_fetch(&y, 5); T b = __sync_sub_and_fetch(&y, 3); T c = __sync_or_and_fetch(&y, 1); T d = __sync_and_and_fetch(&y, 14); T e = __sync_xor_and_fetch(&y, 6); return a == 15 && b == 12 && c == 13 && d == 12 && e == 10 && y == 10; }", type);
+	CHECK(length > 0 && (size_t)length < sizeof(source));
+	expect_run_everywhere(source, 1);
+}
+
+/*
+ * Checks the values of the generic forms and the flag builtins in the interpreter.
+ *
+ * Expected values: a load copies the object, a store the value, an exchange
+ * copies the value in and the old one out, and a failed compare-exchange
+ * writes what the object held to the expected value.  A weak flag that is a
+ * variable is evaluated once: the two calls give 1 and 1, k is 2 and x is 3,
+ * so 1 + 1 * 2 + 2 * 10 + 3 * 40 = 143.
+ */
+static void
+test_generic_run(void)
+{
+	static const char *const bytes =
+		"struct p { char c[8]; }; _Alignas(8) struct p s = {{1, 2, 3, 4, 5, 6, 7, 8}}; struct p n = {{11, 12, 13, 14, 15, 16, 17, 18}};"
+		"struct p m = {{21, 22, 23, 24, 25, 26, 27, 28}}; struct p r, o, e;";
+	static const char *const steps =
+		"int main(void) { __atomic_load(&s, &r, 5); if (r.c[0] != 1 || r.c[7] != 8) return 1; __atomic_store(&s, &n, 5); if (s.c[0] != 11 || s.c[7] != 18) return 2;"
+		" __atomic_exchange(&s, &m, &o, 5); if (o.c[0] != 11 || o.c[7] != 18 || s.c[0] != 21) return 3;";
+	static const char *const swaps =
+		" e = o; if (__atomic_compare_exchange(&s, &e, &n, 0, 5, 5) || e.c[0] != 21 || e.c[7] != 28) return 4;"
+		" if (!__atomic_compare_exchange(&s, &e, &n, 1, 5, 5) || s.c[0] != 11 || s.c[7] != 18) return 5; return 42; }";
+	char source[1024];
+	int length;
+
+	expect_run_everywhere("int main(void) { int x = 5, v = 9, o = 0, r = 0; __atomic_load(&x, &r, 5); __atomic_store(&x, &v, 5); if (r != 5 || x != 9) return 1; v = 13; __atomic_exchange(&x, &v, &o, 5); if (o != 9 || x != 13) return 2; int e = 13, d = 20; if (!__atomic_compare_exchange(&x, &e, &d, 0, 5, 5) || x != 20) return 3; e = 1; if (__atomic_compare_exchange(&x, &e, &d, 0, 5, 5) || e != 20 || x != 20) return 4; return 42; }", 42);
+	expect_run_everywhere("int main(void) { double x = 1.5, v = 2.5, o = 0, r = 0; __atomic_load(&x, &r, 5); __atomic_store(&x, &v, 5); if (r != 1.5 || x != 2.5) return 1; v = 3.5; __atomic_exchange(&x, &v, &o, 5); if (o != 2.5 || x != 3.5) return 2; double e = 3.5, d = 4.5; if (!__atomic_compare_exchange(&x, &e, &d, 0, 5, 5) || x != 4.5) return 3; e = 1.0; if (__atomic_compare_exchange(&x, &e, &d, 0, 5, 5) || e != 4.5) return 4; return 42; }", 42);
+	/* A structure of 8 bytes, whose alignment of 1 takes the expected value through a temporary. */
+	length = snprintf(source, sizeof(source), "%s%s%s", bytes, steps, swaps);
+	CHECK(length > 0 && (size_t)length < sizeof(source));
+	expect_run_everywhere(source, 42);
+
+	/* A volatile expected value goes through a temporary and is written back. */
+	expect_run_everywhere("int main(void) { volatile int e = 3; int x = 4, d = 9; if (__atomic_compare_exchange(&x, &e, &d, 0, 5, 5) || e != 4 || x != 4) return 1; if (!__atomic_compare_exchange(&x, &e, &d, 0, 5, 5) || x != 9) return 2; return 42; }", 42);
+
+	expect_run_everywhere("int main(void) { int x = 1, e = 1, d = 2, k = 0; int r = __atomic_compare_exchange(&x, &e, &d, k++, 5, 5); int e2 = 2; int r2 = __atomic_compare_exchange_n(&x, &e2, 3, k++, 5, 5); return r + r2 * 2 + k * 10 + x * 40; }", 143);
+
+	/* A clear changes its byte only; test_and_set says whether the byte was set: 0 then 1, and the bytes are 1, 1, 1. */
+	expect_run_everywhere("int main(void) { char a[3] = { 1, 1, 1 }; __atomic_clear(&a[1], 5); if (a[0] != 1 || a[1] != 0 || a[2] != 1) return 1; if (__atomic_test_and_set(&a[1], 5) != 0) return 2; if (__atomic_test_and_set((void *)&a[1], 5) != 1 || a[0] != 1 || a[1] != 1 || a[2] != 1) return 3; return 42; }", 42);
+}
+
+/*
+ * Checks the errors of the __sync_ operations and of the new __atomic_ ones.
+ *
+ * Expected values: the operations take an integer or a pointer of 1, 2, 4 or
+ * 8 bytes, the generic forms objects of one fixed size; each mistake is one
+ * error.
+ */
+static void
+test_gnu_atomic_errors(void)
+{
+	expect_error("int x; void f(void) { __sync_fetch_and_add(&x); }", "'__sync_fetch_and_add' takes at least 2 argument(s), not 1");
+	expect_error("int x; void f(void) { __sync_bool_compare_and_swap(&x, 1); }", "'__sync_bool_compare_and_swap' takes at least 3 argument(s), not 2");
+	expect_error("void f(void *p) { __sync_synchronize(p); }", "'__sync_synchronize' takes 0 argument(s), not 1");
+	expect_error("float x; void f(void) { __sync_fetch_and_add(&x, 1); }", "the object of '__sync_fetch_and_add' is not an integer or a pointer");
+	expect_error("struct s { int a; } s; void f(void) { __sync_lock_release(&s); }", "the object of '__sync_lock_release' is not an integer or a pointer");
+	expect_error("_Bool b; void f(void) { __sync_fetch_and_add(&b, 1); }", "the object of '__sync_fetch_and_add' is not an integer or a pointer");
+	expect_error("void f(void *p) { __sync_fetch_and_add(p, 1); }", "argument 1 of '__sync_fetch_and_add' does not point to an object that can be atomic");
+	expect_error("int x; void f(void) { __sync_fetch_and_add_16(&x, 1); }", "'__sync_fetch_and_add_16' needs an object that is accessed by one instruction");
+	expect_error("void f(void) { __sync_fetch_and_add_4(f, 1); }", "argument 1 of '__sync_fetch_and_add_4' is not a pointer to an object");
+	expect_error("int x; void f(void) { __atomic_test_and_set(x, 5); }", "argument 1 of '__atomic_test_and_set' is not a pointer to an object");
+	expect_error("int x; void f(void) { __atomic_exchange(&x, 1, &x, 5); }", "argument 2 of '__atomic_exchange' is not a pointer to an object");
+	expect_error("int x; short y; void f(void) { __atomic_load(&x, &y, 5); }", "argument 2 of '__atomic_load' points to an object of another size");
+	expect_error("void f(int n) { int a[n]; int b[2]; __atomic_load(&a, &b, 5); }", "argument 1 of '__atomic_load' does not point to an object that can be atomic");
+	expect_error("struct s; void f(struct s *p, struct s *q) { __atomic_store(p, q, 5); }", "argument 1 of '__atomic_store' points to an incomplete type");
+	expect_error("int x, y; struct s { int a; } o; void f(void) { __atomic_store(&x, &y, o); }", "the argument of '__atomic_store' is not an integer");
+	expect_error("int x, e, d; float w; void f(void) { __atomic_compare_exchange(&x, &e, &d, w, 5, 5); }", "the weak argument of '__atomic_compare_exchange' is not an integer");
+
+	/* A void * holds a value of any size, and an array is moved as its bytes. */
+	expect_errors("int x; void *v; int a[2], b[2]; void f(void) { __atomic_load(&x, v, 5); __atomic_load(&a, &b, 5); }", 0);
+}
+
+/*
+ * Checks the warnings for a const object or value that a GNU operation writes.
+ *
+ * Expected values: the object, the value a load or an exchange writes and the
+ * expected value of a compare-exchange are written; a load from a const
+ * object is not warned about.
+ */
+static void
+test_gnu_atomic_const_warnings(void)
+{
+	expect_warning("const int c; void f(void) { __sync_fetch_and_add(&c, 1); }", "argument 1 of '__sync_fetch_and_add' discards the const qualifier of the pointed-to type");
+	expect_warning("const int c; void f(void) { __atomic_store_n(&c, 1, 5); }", "argument 1 of '__atomic_store_n' discards the const qualifier of the pointed-to type");
+	expect_warning("int x; const int o; void f(void) { __atomic_load(&x, &o, 5); }", "argument 2 of '__atomic_load' discards the const qualifier of the pointed-to type");
+	expect_warning("int x, v; const int o; void f(void) { __atomic_exchange(&x, &v, &o, 5); }", "argument 3 of '__atomic_exchange' discards the const qualifier of the pointed-to type");
+	expect_warning("int x; const int e; int f(void) { return __atomic_compare_exchange_n(&x, &e, 1, 0, 5, 5); }", "argument 2 of '__atomic_compare_exchange_n' discards the const qualifier of the pointed-to type");
+	expect_warning("const char c; void f(void) { __atomic_clear(&c, 5); }", "argument 1 of '__atomic_clear' discards the const qualifier of the pointed-to type");
+	expect_diagnostic_absent("const int c; int f(void) { int x; __atomic_load(&c, &x, 5); return __atomic_load_n(&c, 5) + x; }", "discards the const qualifier");
+}
+
+/*
+ * Checks which __sync_ names are builtins.
+ *
+ * Expected values: a name the program declares is its function, and an
+ * undeclared name that is not an operation is an ordinary implicit
+ * declaration, as a function of the runtime would be.
+ */
+static void
+test_sync_names(void)
+{
+	static const char *const declared = "int __sync_fetch_and_add(int); int f(void) { return __sync_fetch_and_add(1); }";
+
+	expect_errors(declared, 0);
+	expect_text(declared, "f", "atomic.", 0);
+	expect_text(declared, "f", "call.", 1);
+	expect_error("int f(void) { return __sync_foo(1); }", "implicit declaration of function '__sync_foo'");
+	expect_error("int x; int f(void) { return __sync_synchronize_4(); }", "implicit declaration of function '__sync_synchronize_4'");
+}
+
+/*
  * Runs every test of this program and reports the counts.
  */
 int
@@ -2056,8 +2341,15 @@ main(void)
 	test_gnu_atomic_load_store_ir();
 	test_gnu_atomic_op_fetch_ir();
 	test_gnu_atomic_cmpxchg_n();
-	test_gnu_atomic_pointer_fetch_error();
+	test_gnu_atomic_pointer_fetch();
 	test_gnu_atomic_declared_name();
+	test_sync_types();
+	test_sync_ir();
+	test_sync_run();
+	test_generic_run();
+	test_gnu_atomic_errors();
+	test_gnu_atomic_const_warnings();
+	test_sync_names();
 	test_gnu_atomic_lock_free();
 	test_gnu_atomic_portable_h();
 
