@@ -306,6 +306,8 @@ enum wb_stat {
 	WB_STAT_PAINT_REFRAME_FREE_US,
 	WB_STAT_PAINT_REFRAME_BYTES,
 	WB_STAT_PAINT_REFRAME_WHOLE_COUNT,
+	/* The style engines made for the documents of frames (not the ones a verification makes). */
+	WB_STAT_STYLE_FRAME_ENGINES_COUNT,
 	WB_STAT_COUNT
 };
 

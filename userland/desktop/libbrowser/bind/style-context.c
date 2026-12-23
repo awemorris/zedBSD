@@ -8,6 +8,8 @@
 /* Computes styles in initial child Documents without a page host. */
 
 #include "bind/internal.h"
+#include "base/stats.h"
+#include "base/watch.h"
 #include "css/css.h"
 
 #include "net/net.h"
@@ -56,6 +58,9 @@ struct style_context_args {
 	int contained;
 };
 
+static int style_context_create(struct bind_window *window, uint32_t sheets, struct bind_style_context **made);
+static void style_context_tell(struct bind_window *window, struct bind_style_context *context);
+static void style_context_told(const struct bind_style_context *old, const char *why, int64_t from_us);
 static void style_context_destroy(struct bind_style_context *context);
 static int style_context_control_validity(void *argument, struct dom_element *element);
 static int style_context_compute_for(struct bind_window *window, struct dom_element *element, int pseudo, const struct vm_string *name, struct css_style *style);
@@ -117,6 +122,8 @@ bind_style_context_engine(
 {
 	struct bind_style_context *context;
 	struct bind_style_context *old;
+	const char *why;
+	int64_t started;
 	uint32_t sheets;
 	int stale;
 	int error;
@@ -144,6 +151,11 @@ bind_style_context_engine(
 	sheets = window->host.sheets_generation != NULL ? window->host.sheets_generation(window->host.context) : 0U;
 	stale = context == NULL || context->generation != window->document->generation;
 
+	/* What the lines of BROWSER_WATCH say made the engine again. */
+	why = "changed";
+	if (context == NULL)
+		why = "new";
+
 	/* A sheet of a frame's link came or failed: only one this cascade was made without makes it again. */
 	if (!stale && context->sheets_generation != sheets) {
 		if (context->waits.lost || window->host.sheets_came == NULL)
@@ -152,51 +164,21 @@ bind_style_context_engine(
 			stale = window->host.sheets_came(window->host.context, &context->waits.numbers);
 		if (!stale)
 			context->sheets_generation = sheets;
+		else
+			why = "late";
 	}
 	if (stale) {
-		/* Allocates the replacement without disturbing the current C cache. */
-		context = calloc(1, sizeof(*context));
-		if (context == NULL)
-			return ENOMEM;
-
-		/* The vector owns parsed sheets after their successful insertion. */
-		wb_vector_init(&context->sheets, sizeof(struct css_sheet *));
-		wb_vector_init(&context->waits.numbers, sizeof(uint32_t));
-		context->generation = window->document->generation;
-		context->sheets_generation = sheets;
-
-		/* Creates the existing engine with its ordinary UA defaults. */
-		error = css_engine_create(&context->engine, window->realm->heap);
-		if (error != 0) {
-			style_context_destroy(context);
+		/* Makes the replacement without disturbing the current C cache. */
+		started = wb_stats_now_us();
+		error = style_context_create(window, sheets, &context);
+		if (error != 0)
 			return error;
-		}
-		context->heap = window->realm->heap;
-		css_engine_set_control_check(context->engine, bind_control_check, NULL);
-		css_engine_set_container_lookup(context->engine, css_engine_container_size, context->engine);
-		error = bind_reflection_base(window->document, &context->base);
-		if (error == ENOMEM) {
-			style_context_destroy(context);
-			return error;
-		}
-		if (error == 0) {
-			context->has_base = 1;
-			css_engine_set_url_resolver(context->engine, style_context_resolve_url, context);
-		}
-
-		/* Collects this Document's author sheets in connected tree order. */
-		error = style_context_gather(context, window);
-		if (error != 0) {
-			style_context_destroy(context);
-			return error;
-		}
-
-		/* Each change of the Document makes the cache again, so its meta is read again with it. */
-		context->scheme_bits = bind_document_color_scheme(window->document);
+		wb_stats_add(WB_STAT_STYLE_FRAME_ENGINES_COUNT, 1);
 
 		/* Retires the prior C cache after the complete replacement is published. */
 		old = window->style_context;
 		window->style_context = context;
+		style_context_told(old, why, started);
 		style_context_destroy(old);
 
 		/* A change of a control is told when its answer in this cascade changes (the Document keeps the Window alive). */
@@ -204,6 +186,135 @@ bind_style_context_engine(
 		window->document->control_validity = style_context_control_validity;
 	}
 
+	/* What the cascade is told of the window it is in. */
+	style_context_tell(window, context);
+
+	/* The states of the user's doings the sheets name, which a change of one is told for. */
+	window->document->user_states = css_engine_user_states(context->engine);
+	*engine = context->engine;
+
+	/* Succeeded: the caller can query the child's current cascade. */
+	return 0;
+}
+
+/*
+ * Makes a cascade of a child Document as its sheets and tree are now, apart
+ * from the one its window keeps, with the engine told what the window's own
+ * is told: what the verification of a frame's layout compares with.  The
+ * window's cache and the Document's hooks are not touched, and the window's
+ * viewport is not asked of the parent again.  *engine is NULL (and *holder)
+ * for a window with no cascade.  The holder goes with
+ * bind_window_child_styles_discard.
+ */
+int
+bind_window_child_styles_fresh(
+	struct bind_window *window,
+	struct css_engine **engine,
+	struct bind_style_context **holder)
+{
+	struct bind_style_context *context;
+	uint32_t sheets;
+	int error;
+
+	/* Only an active managed child has a cascade of this kind. */
+	*engine = NULL;
+	*holder = NULL;
+	if (window == NULL ||
+	    !window->owned ||
+	    window->context_depth == 0 ||
+	    window->detached)
+		return 0;
+
+	/* A cascade made from nothing, with the sheets as they are now. */
+	sheets = window->host.sheets_generation != NULL ? window->host.sheets_generation(window->host.context) : 0U;
+	error = style_context_create(window, sheets, &context);
+	if (error != 0)
+		return error;
+	style_context_tell(window, context);
+
+	/* Succeeded: the engine is the holder's until it is discarded. */
+	*engine = context->engine;
+	*holder = context;
+	return 0;
+}
+
+/* Releases a cascade made by bind_window_child_styles_fresh (NULL: nothing). */
+void
+bind_window_child_styles_discard(
+	struct bind_style_context *holder)
+{
+	/* The engine goes with the sheets it borrows. */
+	style_context_destroy(holder);
+}
+
+/*
+ * Makes the C cache of a child Document's cascade as it is now: the engine,
+ * the base URL and the author sheets.  Publishes nothing; a failure leaves
+ * nothing.
+ */
+static int
+style_context_create(
+	struct bind_window *window,
+	uint32_t sheets,
+	struct bind_style_context **made)
+{
+	struct bind_style_context *context;
+	int error;
+
+	/* Allocates the cache. */
+	*made = NULL;
+	context = calloc(1, sizeof(*context));
+	if (context == NULL)
+		return ENOMEM;
+
+	/* The vector owns parsed sheets after their successful insertion. */
+	wb_vector_init(&context->sheets, sizeof(struct css_sheet *));
+	wb_vector_init(&context->waits.numbers, sizeof(uint32_t));
+	context->generation = window->document->generation;
+	context->sheets_generation = sheets;
+
+	/* Creates the existing engine with its ordinary UA defaults. */
+	error = css_engine_create(&context->engine, window->realm->heap);
+	if (error != 0) {
+		style_context_destroy(context);
+		return error;
+	}
+	context->heap = window->realm->heap;
+	css_engine_set_control_check(context->engine, bind_control_check, NULL);
+	css_engine_set_container_lookup(context->engine, css_engine_container_size, context->engine);
+
+	/* The document's base URL, which the sheets' url() values name things by. */
+	error = bind_reflection_base(window->document, &context->base);
+	if (error == ENOMEM) {
+		style_context_destroy(context);
+		return error;
+	}
+	if (error == 0) {
+		context->has_base = 1;
+		css_engine_set_url_resolver(context->engine, style_context_resolve_url, context);
+	}
+
+	/* Collects this Document's author sheets in connected tree order. */
+	error = style_context_gather(context, window);
+	if (error != 0) {
+		style_context_destroy(context);
+		return error;
+	}
+
+	/* Each change of the Document makes the cache again, so its meta is read again with it. */
+	context->scheme_bits = bind_document_color_scheme(window->document);
+
+	/* Succeeded: the cache is the caller's. */
+	*made = context;
+	return 0;
+}
+
+/* Tells a child's engine what the window it is in says: viewport, color scheme, scripting, screen and zoom. */
+static void
+style_context_tell(
+	struct bind_window *window,
+	struct bind_style_context *context)
+{
 	/*
 	 * Viewport changes invalidate the engine's own computed-style cache.  The size is the one the document is laid out
 	 * at (its real size in whole device pixels down, back in CSS pixels): another one here would be undone by each
@@ -216,13 +327,34 @@ bind_style_context_engine(
 	css_engine_set_scripting(context->engine, (window->sandbox & BIND_SANDBOX_SCRIPTS) == 0);
 	css_engine_set_screen(context->engine, (float)window->screen_width, (float)window->screen_height);
 	css_engine_set_base_zoom(context->engine, (float)window->device_scale);
+}
 
-	/* The states of the user's doings the sheets name, which a change of one is told for. */
-	window->document->user_states = css_engine_user_states(context->engine);
-	*engine = context->engine;
+/*
+ * Tells of a child's engine made again (base/watch.h): why, how long it took,
+ * and what the one it takes the place of held (nothing for the first one).
+ */
+static void
+style_context_told(
+	const struct bind_style_context *old,
+	const char *why,
+	int64_t from_us)
+{
+	uint64_t arena;
+	uint64_t kept;
 
-	/* Succeeded: the caller can query the child's current cascade. */
-	return 0;
+	/* Only while the lines are asked for. */
+	if (!wb_watch_on())
+		return;
+
+	/* The engine that goes. */
+	arena = 0;
+	kept = 0;
+	if (old != NULL) {
+		arena = css_engine_arena_bytes(old->engine);
+		kept = css_engine_kept_styles(old->engine);
+	}
+	wb_watch_line("engine at=%lld took=%lld why=%s arena=%llu first=%llu kept=%llu", (long long)from_us, (long long)(wb_stats_now_us() - from_us), why,
+	    (unsigned long long)arena, 0ULL, (unsigned long long)kept);
 }
 
 /*

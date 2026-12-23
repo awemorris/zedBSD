@@ -4529,6 +4529,7 @@ frame_tree(
 
 	/* The layout geometry kept of the document, when it was made of all this one is made of (no transition's is kept). */
 	frame_laid_read(page, document, engine, viewport_width, viewport_height, scroll_x * zoom, scroll_y * zoom, laid);
+	page_frame_why(page, document, laid->epoch, viewport_width, viewport_height, laid->scroll_x, laid->scroll_y);
 	if (transition == NULL && page_child_tree_take(page, document, engine, viewport_width, viewport_height,
 	    layout_from_px((float)(scroll_x * zoom)), layout_from_px((float)(scroll_y * zoom)), tree))
 		status = 0;
@@ -4549,6 +4550,7 @@ frame_tree(
 			layout_release(tree);
 			memset(tree, 0, sizeof(*tree));
 			frame_laid_read(page, document, engine, viewport_width, viewport_height, scroll_x * zoom, scroll_y * zoom, laid);
+			page->frame_why = PAGE_FRAME_WHY_SCROLL;
 			status = page_lend_layout(page, tree, engine, document, viewport_width, viewport_height, layout_from_px((float)(scroll_x * zoom)), layout_from_px((float)(scroll_y * zoom)), transition, &laid->epoch);
 		}
 	}
@@ -4667,6 +4669,53 @@ page_frame_laid_find(
 		return entry->frame;
 	}
 	return NULL;
+}
+
+/*
+ * Gives the differences of the painted frame of a document nearest to the
+ * layout asked (PAGE_FRAME_WHY_ bits), when fewer than best, for the lines of
+ * BROWSER_WATCH; a frame whose nodes may not be read is not counted.
+ */
+unsigned
+page_frame_laid_differs(
+	struct page *page,
+	const struct dom_document *document,
+	uint64_t epoch,
+	int width,
+	int height,
+	layout_unit scroll_x,
+	layout_unit scroll_y,
+	unsigned best)
+{
+	struct frame_cache_entry *entry;
+	const struct frame_laid *laid;
+	unsigned bits;
+	size_t index;
+
+	/* Each painted frame of the document that geometry could read. */
+	for (index = 0; index < page->frame_cache.count; index++) {
+		entry = frame_cache_at(page, index);
+		laid = &entry->laid;
+		if (entry->element == NULL || entry->document != document || !laid->on || frame_cache_tree(entry, entry->element) == NULL)
+			continue;
+
+		/* What it was laid out of that is not the same now. */
+		bits = 0U;
+		if (laid->generation != document->generation)
+			bits |= PAGE_FRAME_WHY_DOC;
+		if (laid->epoch != epoch)
+			bits |= PAGE_FRAME_WHY_ENGINE;
+		if (laid->width != width || laid->height != height)
+			bits |= PAGE_FRAME_WHY_SIZE;
+		if (laid->scroll_x != scroll_x || laid->scroll_y != scroll_y)
+			bits |= PAGE_FRAME_WHY_SCROLL;
+		if (laid->images != page->images_generation || laid->images_whole != page->images_whole_generation)
+			bits |= PAGE_FRAME_WHY_IMAGES;
+		if (laid->fonts != page->fonts_generation)
+			bits |= PAGE_FRAME_WHY_FONTS;
+		best = page_frame_why_better(bits, best);
+	}
+	return best;
 }
 
 /*
