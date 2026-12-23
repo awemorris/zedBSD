@@ -113,14 +113,15 @@ static int conditional_keyword(const char *text, size_t *length);
 static int evaluate_condition(struct reader *reader, int keyword, char *arguments);
 static int split_comparison(char *arguments, char **first, char **second, char **after);
 static int has_two_words(const char *text);
-static void read_define(struct reader *reader, char *rest, enum variable_origin origin, int export);
+static int take_private(char *text);
+static void read_define(struct reader *reader, char *rest, enum variable_origin origin, int export, int private_word);
 static void skip_define(struct reader *reader);
 static void process_include(struct reader *reader, char *rest, int must_exist);
 static void process_undefine(struct reader *reader, const char *rest, enum variable_origin origin);
-static void process_export(struct reader *reader, char *rest, int export);
+static void process_export(struct reader *reader, char *rest, int export, int private_word);
 static const char *skip_modifiers(const char *text);
 static int find_separator(const char *text, const char **separator, enum assign_kind *kind, size_t *operator_length);
-static void process_assignment(struct reader *reader, char *text, const char *separator, enum assign_kind kind, size_t operator_length, enum variable_origin origin, int export);
+static void process_assignment(struct reader *reader, char *text, const char *separator, enum assign_kind kind, size_t operator_length, enum variable_origin origin, int export, int private_word);
 static char *cut_recipe(char *line);
 static void process_rule(struct reader *reader, char *text, const char *colon, char *recipe);
 static char *find_bar(char *text);
@@ -425,6 +426,7 @@ process_line(
 	char *line)
 {
 	const char *separator;
+	const char *name;
 	enum assign_kind kind;
 	size_t operator_length;
 	char *text;
@@ -435,6 +437,7 @@ process_line(
 	int used;
 	int is_word;
 	int export;
+	int private_word;
 
 	/* A tab after a rule starts a recipe line, kept as it is. */
 	used = is_used(reader);
@@ -464,9 +467,10 @@ process_line(
 	if (directive)
 		return;
 
-	/* In a branch that is not used, a define's body is skipped whole. */
+	/* In a branch that is not used, a define's body is skipped whole, whatever words stand before define. */
 	if (!used) {
-		is_word = word_is(text, "define", &rest);
+		name = skip_modifiers(text);
+		is_word = word_is(name, "define", NULL);
 		if (is_word)
 			skip_define(reader);
 		return;
@@ -491,10 +495,13 @@ process_line(
 		return;
 	}
 
+	/* private may stand among the words before a variable: it goes, and is remembered. */
+	private_word = take_private(text);
+
 	/* define reads a variable's lines. */
 	is_word = word_is(text, "define", &rest);
 	if (is_word) {
-		read_define(reader, rest, file_origin(reader), 0);
+		read_define(reader, rest, file_origin(reader), 0, private_word);
 		return;
 	}
 
@@ -523,7 +530,7 @@ process_line(
 		/* override define, or override and an assignment. */
 		is_word = word_is(rest, "define", &text);
 		if (is_word) {
-			read_define(reader, text, ORIGIN_OVERRIDE, export);
+			read_define(reader, text, ORIGIN_OVERRIDE, export, private_word);
 			return;
 		}
 
@@ -531,21 +538,21 @@ process_line(
 		found = find_separator(rest, &separator, &kind, &operator_length);
 		if (found != 1)
 			make_file_fatal(reader->file, reader->line, "missing separator");
-		process_assignment(reader, rest, separator, kind, operator_length, ORIGIN_OVERRIDE, export);
+		process_assignment(reader, rest, separator, kind, operator_length, ORIGIN_OVERRIDE, export, private_word);
 		return;
 	}
 
 	/* export. */
 	is_word = word_is(text, "export", &rest);
 	if (is_word) {
-		process_export(reader, rest, 1);
+		process_export(reader, rest, 1, private_word);
 		return;
 	}
 
 	/* unexport. */
 	is_word = word_is(text, "unexport", &rest);
 	if (is_word) {
-		process_export(reader, rest, -1);
+		process_export(reader, rest, -1, private_word);
 		return;
 	}
 
@@ -559,7 +566,7 @@ process_line(
 	/* An assignment or a rule, by the first : or = outside $(...). */
 	found = find_separator(text, &separator, &kind, &operator_length);
 	if (found == 1) {
-		process_assignment(reader, text, separator, kind, operator_length, file_origin(reader), 0);
+		process_assignment(reader, text, separator, kind, operator_length, file_origin(reader), 0, private_word);
 		return;
 	}
 
@@ -621,7 +628,7 @@ process_expanded(
 	/* What it became must be a rule, or an assignment when no ; followed. */
 	found = find_separator(text, &separator, &kind, &operator_length);
 	if (found == 1 && recipe == NULL) {
-		process_assignment(reader, text, separator, kind, operator_length, file_origin(reader), 0);
+		process_assignment(reader, text, separator, kind, operator_length, file_origin(reader), 0, 0);
 		free(expanded);
 		return;
 	}
@@ -1305,6 +1312,72 @@ has_two_words(
 }
 
 /*
+ * Takes the word private out of the words before the name of a variable,
+ * where override, export and unexport may stand before or after it, when a
+ * define or an assignment is what remains; returns 1 when it did.  Anywhere
+ * else, as in a rule or among the names of export and unexport, it is a
+ * name and stays.  The text is changed in place and does not grow.
+ */
+static int
+take_private(
+	char *text)
+{
+	const char *separator;
+	const char *name;
+	enum assign_kind kind;
+	size_t operator_length;
+	size_t length;
+	char *copy;
+	char *cursor;
+	char *rest;
+	int taken;
+	int is_word;
+	int found;
+	int is_define;
+
+	/* Each word before the name, in a copy; a private with nothing after it is a name. */
+	copy = make_strdup(text);
+	cursor = copy;
+	taken = 0;
+	for (;;) {
+		is_word = word_is(cursor, "private", &rest);
+		if (is_word && rest[0] != '\0') {
+			length = strlen(rest);
+			memmove(cursor, rest, length + 1U);
+			taken = 1;
+			continue;
+		}
+
+		/* The other words may stand before it. */
+		is_word = word_is(cursor, "override", &rest);
+		if (!is_word)
+			is_word = word_is(cursor, "export", &rest);
+		if (!is_word)
+			is_word = word_is(cursor, "unexport", &rest);
+		if (!is_word)
+			break;
+		cursor = rest;
+	}
+
+	/* What the line is without it. */
+	found = find_separator(copy, &separator, &kind, &operator_length);
+	name = skip_modifiers(copy);
+	is_define = word_is(name, "define", NULL);
+
+	/* private is a word of an assignment or a define only. */
+	if (found != 1 && !is_define)
+		taken = 0;
+	if (taken) {
+		length = strlen(copy);
+		memcpy(text, copy, length + 1U);
+	}
+	free(copy);
+
+	/* Succeeded: whether the word went. */
+	return taken;
+}
+
+/*
  * Reads define NAME [op] ... endef: the lines between are the value,
  * joined by newlines, assigned with the operator (= when there is none).
  */
@@ -1313,7 +1386,8 @@ read_define(
 	struct reader *reader,
 	char *rest,
 	enum variable_origin origin,
-	int export)
+	int export,
+	int private_word)
 {
 	struct expansion context;
 	struct buffer line;
@@ -1321,6 +1395,7 @@ read_define(
 	struct variable *variable;
 	enum assign_kind kind;
 	const char *separator;
+	const char *nested;
 	char *name;
 	char *text;
 	char *expanded;
@@ -1359,7 +1434,8 @@ read_define(
 			break;
 		if (is_word)
 			depth--;
-		is_word = word_is(text, "define", NULL);
+		nested = skip_modifiers(text);
+		is_word = word_is(nested, "define", NULL);
 		if (is_word)
 			depth++;
 		if (value.text != NULL)
@@ -1380,6 +1456,8 @@ read_define(
 	expanded = expand(&context, name);
 	make_trim_trailing(expanded);
 	variable_assign(&make_global_variables, expanded, buffer_text(&value), kind, origin, &context);
+	if (private_word)
+		variable_set_private(&make_global_variables, expanded, origin);
 	if (export) {
 		variable = variable_lookup(&make_global_scope, expanded, strlen(expanded));
 		if (variable != NULL)
@@ -1398,6 +1476,7 @@ skip_define(
 	struct reader *reader)
 {
 	struct buffer line;
+	const char *name;
 	char *text;
 	int depth;
 	int more;
@@ -1416,7 +1495,8 @@ skip_define(
 			break;
 		if (is_word)
 			depth--;
-		is_word = word_is(text, "define", NULL);
+		name = skip_modifiers(text);
+		is_word = word_is(name, "define", NULL);
 		if (is_word)
 			depth++;
 	}
@@ -1520,7 +1600,8 @@ static void
 process_export(
 	struct reader *reader,
 	char *rest,
-	int export)
+	int export,
+	int private_word)
 {
 	struct expansion context;
 	struct variable *variable;
@@ -1557,13 +1638,13 @@ process_export(
 	/* export define NAME ... endef. */
 	is_word = word_is(rest, "define", &names);
 	if (is_word && export > 0) {
-		read_define(reader, names, origin, 1);
+		read_define(reader, names, origin, 1, private_word);
 		return;
 	}
 
 	/* export NAME = value: the assignment, then the export. */
 	if (found == 1 && export > 0) {
-		process_assignment(reader, rest, separator, kind, operator_length, origin, 1);
+		process_assignment(reader, rest, separator, kind, operator_length, origin, 1, private_word);
 		return;
 	}
 
@@ -1752,7 +1833,8 @@ process_assignment(
 	enum assign_kind kind,
 	size_t operator_length,
 	enum variable_origin origin,
-	int export)
+	int export,
+	int private_word)
 {
 	struct expansion context;
 	struct variable *variable;
@@ -1778,6 +1860,8 @@ process_assignment(
 	value = skip_blanks((char *)separator + operator_length);
 	name_start = skip_blanks(expanded);
 	variable_assign(&make_global_variables, name_start, value, kind, origin, &context);
+	if (private_word)
+		variable_set_private(&make_global_variables, name_start, origin);
 	if (export) {
 		length = strlen(name_start);
 		variable = variable_lookup(&make_global_scope, name_start, length);
@@ -2206,7 +2290,8 @@ halve_trailing_backslashes(
 
 /*
  * Assigns a variable of some targets' own (targets: NAME op value, with
- * export, unexport and override allowed before the name in any order).
+ * export, unexport, override and private allowed before the name in any
+ * order).
  */
 static void
 process_target_variable(
@@ -2224,14 +2309,25 @@ process_target_variable(
 	char *expanded;
 	char *rest;
 	int export;
+	int private_word;
 	int found;
 	int is_word;
 
-	/* export, unexport and override before the name. */
+	/* export, unexport, override and private before the name. */
 	text = skip_blanks(text);
 	origin = file_origin(reader);
 	export = 0;
+	private_word = 0;
 	for (;;) {
+		/* private keeps it from the prerequisites; with nothing after it, it is the name. */
+		is_word = word_is(text, "private", &rest);
+		if (is_word && rest[0] != '\0') {
+			private_word = 1;
+			text = rest;
+			continue;
+		}
+
+		/* export gives it to the recipes. */
 		is_word = word_is(text, "export", &rest);
 		if (is_word) {
 			export = 1;
@@ -2273,7 +2369,7 @@ process_target_variable(
 		make_file_fatal(reader->file, reader->line, "empty variable name");
 
 	/* Each target gets it. */
-	rule_define_variable(targets, target_count, skip_blanks(expanded), skip_blanks((char *)separator + operator_length), kind, origin, export, &context);
+	rule_define_variable(targets, target_count, skip_blanks(expanded), skip_blanks((char *)separator + operator_length), kind, origin, export, private_word, &context);
 	free(expanded);
 	free(name);
 }
