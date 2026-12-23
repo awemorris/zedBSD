@@ -401,6 +401,7 @@ static void remote_menu(struct view_remote *remote, const struct page_pointer *p
 static void remote_loaded_check(struct view_remote *remote);
 static void remote_script_navigation(struct view_remote *remote);
 static void remote_commit(struct view_remote *remote);
+static int remote_reframe_scene(struct view_remote *remote, struct paint_scene **made);
 static int remote_yield(void *context);
 static uint64_t remote_presents(struct view_remote *remote);
 static int remote_frames_waiting(struct view_remote *remote);
@@ -3838,6 +3839,7 @@ remote_input(
 		if (entry->touch == VIEW_REMOTE_TAP_PRESS) {
 			(void)page_pointer_compat(page, PAGE_POINTER_PRESS, entry->contact, &pointer, &canceled);
 			if (!canceled && pointer.button == BROWSER_BUTTON_PRIMARY) {
+				(void)page_range_press(page, &pointer);
 				(void)page_focus_at(page, pointer.x, pointer.y);
 				(void)page_list_box_press(page, &pointer);
 			}
@@ -3845,8 +3847,10 @@ remote_input(
 			return;
 		}
 		(void)page_pointer_compat(page, PAGE_POINTER_RELEASE, entry->contact, &pointer, &canceled);
-		if (pointer.button == BROWSER_BUTTON_PRIMARY)
+		if (pointer.button == BROWSER_BUTTON_PRIMARY) {
 			(void)page_list_box_release(page, canceled);
+			(void)page_range_release(page);
+		}
 		remote_click(remote, &pointer);
 		return;
 	}
@@ -3863,6 +3867,7 @@ remote_input(
 	if (order == 0) {
 		remote->press_button = -1;
 		(void)page_pointer_mouse(page, PAGE_POINTER_LEAVE, &pointer, &canceled);
+		(void)page_range_release(page);
 		return;
 	}
 
@@ -3870,8 +3875,10 @@ remote_input(
 	order = strcmp(entry->type, "mousemove");
 	if (order == 0) {
 		(void)page_pointer_mouse(page, PAGE_POINTER_MOVE, &pointer, &canceled);
-		if (!canceled)
+		if (!canceled) {
 			(void)page_list_box_drag(page, &pointer);
+			(void)page_range_drag(page, &pointer);
+		}
 		return;
 	}
 
@@ -3883,6 +3890,7 @@ remote_input(
 		remote->press_x = pointer.client_x;
 		remote->press_y = pointer.client_y;
 		if (!canceled && pointer.button == BROWSER_BUTTON_PRIMARY) {
+			(void)page_range_press(page, &pointer);
 			(void)page_focus_at(page, pointer.x, pointer.y);
 			(void)page_list_box_press(page, &pointer);
 		}
@@ -3902,8 +3910,10 @@ remote_input(
 
 	/* The release (pointerup and mouseup), then the click, even when mouseup was canceled. */
 	(void)page_pointer_mouse(page, PAGE_POINTER_RELEASE, &pointer, &canceled);
-	if (pointer.button == BROWSER_BUTTON_PRIMARY)
+	if (pointer.button == BROWSER_BUTTON_PRIMARY) {
 		(void)page_list_box_release(page, canceled);
+		(void)page_range_release(page);
+	}
 	if (clicked)
 		remote_click(remote, &pointer);
 }
@@ -4113,6 +4123,9 @@ remote_commit(
 	int changed;
 	int needs_paint;
 	int kept;
+	int reframed;
+	struct page_anchor anchor;
+	int judged;
 	int error;
 
 	/* The size its parent gives. */
@@ -4153,13 +4166,28 @@ remote_commit(
 		error = page_open_fonts(page, page->font_paths);
 		if (error == 0)
 			error = page_layout(page, width, height);
+		if (error == 0) {
+			/* Judges the elements with content-visibility auto not judged yet, and lays out again with the content of the near ones. */
+			page_auto_anchor(page, &anchor);
+			judged = page_auto_judge(page, 1);
+			if (judged) {
+				/* The scroll stays where it was in the content. */
+				error = page_layout(page, width, height);
+				if (error == 0)
+					page_auto_hold(page, &anchor);
+			}
+		}
 		kept = 0;
+		reframed = 0;
 		if (error == 0 && page_paint_kept(page)) {
 			/* The layout stood as it was: the list, or the scene made of it, is the page's still. */
 			page_paint_skip(page);
 			kept = page->paint_taken && remote->scene != NULL && remote->scene_generation == page->paint_generation;
 		} else if (error == 0) {
-			error = page_paint(page);
+			/* Only boxes that turned, or frames inside, moved on: the scene is made again with them; else the list is painted. */
+			reframed = remote_reframe_scene(remote, &made);
+			if (!reframed)
+				error = page_paint(page);
 		}
 		if (error != 0)
 			return;
@@ -4168,10 +4196,19 @@ remote_commit(
 		remote->laid_zoom = zoom;
 		remote->laid_screen_width = screen_width;
 		remote->laid_screen_height = screen_height;
-		if (kept)
+		if (kept || (reframed && made == NULL))
 			changed = 0;
 	} else {
 		needs_paint = page_needs_paint(page);
+		if (needs_paint) {
+			/* Only boxes that turned, or frames inside, moved on: the scene is made again with them. */
+			reframed = remote_reframe_scene(remote, &made);
+			if (reframed) {
+				needs_paint = 0;
+				if (made != NULL)
+					changed = 1;
+			}
+		}
 		if (needs_paint && remote->scene != NULL && remote->scene_generation == page->paint_generation && page_paint_pixels_only(page) &&
 		    paint_scene_renew(remote->scene, &page->text, &made) == 0) {
 			/* A renewal that found no picture changed keeps the scene as it is. */
@@ -4227,6 +4264,51 @@ remote_commit(
 
 	/* The drawing shows it. */
 	view_front_wake_drawing(view_front_of(remotes->view));
+}
+
+/*
+ * Makes a frame's scene again with the maps of the groups of its boxes that turned, and the documents of its own frames painted
+ * anew, when they are all that changed since its page's list went into the scene (page_paint_reframe), as the view's scene is
+ * (view_reframe_scene).  *made is the new scene, or NULL when the one the frame has stands.  Reports whether it did.
+ */
+static int
+remote_reframe_scene(
+	struct view_remote *remote,
+	struct paint_scene **made)
+{
+	struct page *page;
+	int reframable;
+	int pixels;
+	int error;
+
+	/* Only the scene of the page's list, which only its boxes or frames moved on from. */
+	*made = NULL;
+	page = remote->own;
+	if (remote->scene == NULL || remote->scene_generation != page->paint_generation)
+		return 0;
+	reframable = page_paint_reframable(page);
+	if (!reframable)
+		return 0;
+	error = page_paint_reframe(page, remote->scene, made);
+	if (error != 0)
+		return 0;
+	if (*made != NULL)
+		return 1;
+
+	/* The scene stands, but for the pixels of pictures that came since, which are renewed into it. */
+	pixels = page_paint_pixels_only(page);
+	if (!pixels)
+		return 1;
+	error = paint_scene_renew(remote->scene, &page->text, made);
+	if (error != 0)
+		return 0;
+	if (*made != NULL)
+		page_paint_pixels_taken(page);
+	else
+		page_paint_pixels_same(page);
+
+	/* Succeeded: the scene is made, or stands. */
+	return 1;
 }
 
 /* When a frame's next timer, image, picture or media is due on the monotonic clock (UINT64_MAX: none). */

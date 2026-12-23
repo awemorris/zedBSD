@@ -559,7 +559,10 @@ struct vm_weak_type {
  * returns at its first compare.  slow_flags is 0, or VM_CELL_SIZED while
  * the barrier is checked (vm_heap_set_verify): then every owner takes the
  * slow path, which makes sure it is a cell of the heap.  gc_phase tells the
- * inline visits what the running collection does (VM_GC_PHASE_*).
+ * inline visits what the running collection does (VM_GC_PHASE_*), and the
+ * reach range which cells it looks at: the young ones in a minor collection
+ * (the marks and visits of any other return at one compare), else every
+ * address but NULL.
  */
 struct vm_heap_head {
 	uintptr_t target_base;
@@ -568,6 +571,8 @@ struct vm_heap_head {
 	uintptr_t owner_size;
 	unsigned slow_flags;
 	unsigned gc_phase;
+	uintptr_t reach_base;
+	uintptr_t reach_size;
 };
 
 /*
@@ -1155,7 +1160,7 @@ void vm_heap_set_pressure(struct vm_heap *heap, vm_pressure pressure, void *cont
 void vm_heap_set_reactions(struct vm_heap *heap, vm_reactions reactions, void *context);
 void vm_heap_reactions_queued(struct vm_heap *heap);
 int vm_heap_in_native(const struct vm_heap *heap);
-void vm_heap_mark(struct vm_heap *heap, struct vm_cell *cell);
+void vm_heap_mark_reached(struct vm_heap *heap, struct vm_cell *cell);
 void vm_heap_mark_word(struct vm_heap *heap, uintptr_t word);
 void vm_heap_visit_word(struct vm_heap *heap, vm_value *slot);
 void vm_heap_visit_cell(struct vm_heap *heap, struct vm_cell **slot);
@@ -1180,6 +1185,10 @@ int vm_heap_scan_always(struct vm_heap *heap, struct vm_cell *cell);
 void vm_heap_scan_always_remove(struct vm_heap *heap, struct vm_cell *cell);
 void vm_heap_set_verify(struct vm_heap *heap, int mode, size_t every);
 size_t vm_heap_verify_violations(const struct vm_heap *heap);
+void vm_heap_start_young(struct vm_heap *heap);
+void vm_heap_set_minor_every(struct vm_heap *heap, size_t every);
+void vm_heap_set_pin_test(struct vm_heap *heap, unsigned permille);
+void vm_heap_set_fail_promote(struct vm_heap *heap, size_t from);
 void vm_heap_set_move_stress(struct vm_heap *heap, int on, size_t every);
 size_t vm_heap_moved_cells(const struct vm_heap *heap);
 void vm_heap_pretenure_begin(struct vm_heap *heap);
@@ -1239,6 +1248,8 @@ struct vm_string *vm_string_from_latin1(struct vm_heap *heap, const unsigned cha
 struct vm_string *vm_string_from_units(struct vm_heap *heap, const uint16_t *units, size_t length);
 struct vm_string *vm_string_from_utf8(struct vm_heap *heap, const char *bytes, size_t length);
 struct vm_string *vm_string_concat(struct vm_heap *heap, const struct vm_string *left, const struct vm_string *right);
+/* Reports an old string with the same characters, for a C structure that keeps it for long: the string itself when it is not young. */
+struct vm_string *vm_string_tenure(struct vm_heap *heap, struct vm_string *string);
 const unsigned char *vm_string_latin1(const struct vm_string *string);
 const uint16_t *vm_string_units(const struct vm_string *string);
 uint16_t vm_string_at(const struct vm_string *string, size_t index);
@@ -1258,7 +1269,6 @@ struct vm_string *vm_atom_from_units(struct vm_heap *heap, const uint16_t *units
 struct vm_string *vm_atom_find_units(struct vm_heap *heap, const uint16_t *units, size_t length);
 
 /* Values and keys (object.c). */
-void vm_heap_mark_value(struct vm_heap *heap, vm_value value);
 
 /*
  * Values a C array keeps while cells are made (count of them, which may grow
@@ -1310,6 +1320,12 @@ enum {
 	VM_COMMON_KEY_UNICODE,
 	VM_COMMON_KEY_UNICODE_SETS,
 	VM_COMMON_KEY_STICKY,
+	/* The names of a property descriptor's fields (value is above), which every definition from an object reads. */
+	VM_COMMON_KEY_ENUMERABLE,
+	VM_COMMON_KEY_CONFIGURABLE,
+	VM_COMMON_KEY_WRITABLE,
+	VM_COMMON_KEY_GET,
+	VM_COMMON_KEY_SET,
 	VM_COMMON_KEY_COUNT
 };
 vm_value vm_common_key_get(struct vm_heap *heap, unsigned which);
@@ -1352,6 +1368,16 @@ int vm_object_define(struct vm_heap *heap, struct vm_object *object, vm_value ke
 int vm_object_order_keys(struct vm_heap *heap, struct vm_object *object, const vm_value *keys, const vm_value *fill, const uint32_t *attributes, uint32_t count);
 /* Adds a property for which the caller has the shape that names it and its slot: room for the slot, then the value and the shape.  ENOMEM leaves the object as it was. */
 int vm_object_add_shaped(struct vm_heap *heap, struct vm_object *object, struct vm_shape *shape, uint32_t slot, vm_value value);
+/* Gives a property's new attributes (vm_object_map_attributes), from its key and its attributes now. */
+typedef uint32_t (*vm_attribute_map)(void *context, vm_value key, uint32_t attributes);
+/*
+ * Changes the attributes of an object's named properties, all at once: map is
+ * called once for each, and the shape is made again only when one changes.
+ * The values stay in their slots.  Elements (indices) are not covered; the
+ * accessor and writable bits must not change; map makes no cell and runs no
+ * script.  0, or ENOMEM with the object as it was.
+ */
+int vm_object_map_attributes(struct vm_heap *heap, struct vm_object *object, vm_attribute_map map, void *context);
 int vm_object_get(struct vm_object *object, vm_value key, vm_value *value);
 int vm_object_set(struct vm_heap *heap, struct vm_object *object, vm_value key, vm_value value, int *done);
 int vm_object_delete(struct vm_heap *heap, struct vm_object *object, vm_value key, int *deleted);
@@ -1884,16 +1910,54 @@ vm_value_as_cell(
  * is marking, inline.
  */
 static __inline void
+vm_heap_mark(
+	struct vm_heap *heap,
+	struct vm_cell *cell)
+{
+	const struct vm_heap_head *head;
+
+	/* NULL, or a cell the running collection does not look at. */
+	head = (const struct vm_heap_head *)(const void *)heap;
+	if ((uintptr_t)cell - head->reach_base >= head->reach_size)
+		return;
+
+	/* The cell is marked, and pinned. */
+	vm_heap_mark_reached(heap, cell);
+}
+
+/* Marks by value the cell a value refers to, if it refers to one. */
+static __inline void
+vm_heap_mark_value(
+	struct vm_heap *heap,
+	vm_value value)
+{
+	int is_cell;
+
+	/* Numbers and constants refer to nothing. */
+	is_cell = vm_value_is_cell(value);
+	if (!is_cell)
+		return;
+
+	/* The cell. */
+	vm_heap_mark(heap, vm_value_as_cell(value));
+}
+
+/* Visits the cell a slot refers to, if any. */
+static __inline void
 vm_heap_visit(
 	struct vm_heap *heap,
 	struct vm_cell **slot)
 {
 	const struct vm_heap_head *head;
 
-	/* A collection that moves nothing marks the cell, which stays where it is. */
+	/* NULL, or a cell the running collection does not look at. */
 	head = (const struct vm_heap_head *)(const void *)heap;
+	if ((uintptr_t)*slot - head->reach_base >= head->reach_size)
+		return;
+
+	/* A collection that moves nothing marks the cell, which stays where it is. */
 	if (head->gc_phase == VM_GC_PHASE_NONE) {
-		vm_heap_mark(heap, *slot);
+		vm_heap_mark_reached(heap, *slot);
 		return;
 	}
 
@@ -1915,10 +1979,14 @@ vm_heap_visit_value(
 	if (!is_cell)
 		return;
 
-	/* A collection that moves nothing marks the cell, which stays where it is. */
+	/* Nor does a cell the running collection does not look at matter. */
 	head = (const struct vm_heap_head *)(const void *)heap;
+	if ((uintptr_t)*slot - head->reach_base >= head->reach_size)
+		return;
+
+	/* A collection that moves nothing marks the cell, which stays where it is. */
 	if (head->gc_phase == VM_GC_PHASE_NONE) {
-		vm_heap_mark(heap, vm_value_as_cell(*slot));
+		vm_heap_mark_reached(heap, vm_value_as_cell(*slot));
 		return;
 	}
 

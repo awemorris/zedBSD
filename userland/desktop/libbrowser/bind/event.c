@@ -125,7 +125,7 @@ static int event_message_ports(struct vm_realm *realm, vm_value this_value, cons
 static const struct vm_cell_type event_type_cell = { "event", event_trace, NULL, 0 };
 
 /* The listeners of a target, which refer to their types and callbacks and own their array. */
-static const struct vm_cell_type listeners_type = { "event-listeners", listeners_trace, listeners_finalize, 0 };
+static const struct vm_cell_type listeners_type = { "event-listeners", listeners_trace, listeners_finalize, VM_CELL_PRETENURE };
 
 /*
  * The operations of EventTarget.  The table is constant for the life of
@@ -1898,11 +1898,11 @@ listeners_trace(
 	struct bind_listeners *listeners;
 	size_t index;
 
-	/* Each listener's type and callback. */
+	/* Each listener's type and callback (a callback is kept nowhere else by its address, so it may move). */
 	listeners = (struct bind_listeners *)cell;
 	for (index = 0; index < listeners->count; index++) {
 		vm_heap_mark(heap, &listeners->items[index].type->cell);
-		vm_heap_mark_value(heap, listeners->items[index].callback);
+		vm_heap_visit_value(heap, &listeners->items[index].callback);
 		if (listeners->items[index].source != NULL)
 			vm_heap_mark(heap, &listeners->items[index].source->cell);
 		if (listeners->items[index].incumbent != NULL && listeners->items[index].incumbent->managed)

@@ -71,6 +71,8 @@ static void verbose_line(const struct ccd_options *options, const char *format, 
 static int finish(struct ccd_options *options, struct zc_diag *diag, int status);
 static int print_information(const struct ccd_options *options, struct zc_diag *diag);
 static int asks_linker_identity(const struct ccd_options *options);
+static int makes_objects(const struct ccd_options *options);
+static int read_assembler_words(struct ccd_options *options, struct zc_diag *diag);
 static int write_text(const char *path, const struct zc_buf *text, struct zc_diag *diag);
 static int preprocess_to_text(const struct ccd_options *options, const struct ccd_target_paths *paths, const char *path, enum ccd_language language, const char *object_path, struct zc_buf *text, struct zc_diag *diag);
 static int preprocess_operand(const struct ccd_options *options, const struct ccd_target_paths *paths, const struct ccd_operand *operand, enum ccd_language language, int single_file, struct zc_diag *diag);
@@ -180,6 +182,7 @@ ccd_main(
 	struct zc_diag diag;
 	const struct zc_target *target;
 	const char *program;
+	int assembles;
 	int status;
 
 	/* The name messages carry: how the command was called, or the utility's own name. */
@@ -232,6 +235,25 @@ ccd_main(
 		return status;
 	}
 
+	/* The words for the assembler are judged before the work, by a command that assembles; another command has no use for them. */
+	options.assembler.warnings_suppressed = options.no_warnings;
+	options.assembler.fatal_warnings = options.warnings_are_errors;
+	assembles = makes_objects(&options);
+	if (assembles != 0) {
+		status = read_assembler_words(&options, &diag);
+		if (status != 0) {
+			status = finish(&options, &diag, 1);
+			return status;
+		}
+	}
+
+	/* The assembler's own --version: the assembler prints it and assembles nothing. */
+	if (options.assembler.identity != 0) {
+		zc_print_identity(stdout, "as", options.target);
+		status = finish(&options, &diag, 0);
+		return status;
+	}
+
 	/* Does the work. */
 	status = ccd_run(&options, &diag);
 
@@ -265,7 +287,7 @@ operand_language(
 		return CCD_LANG_HEADER;
 	if (strcmp(suffix, ".s") == 0)
 		return CCD_LANG_ASM;
-	if (strcmp(suffix, ".S") == 0)
+	if (strcmp(suffix, ".S") == 0 || strcmp(suffix, ".sx") == 0)
 		return CCD_LANG_ASM_CPP;
 
 	/* An object, an archive, a shared object, or any other name. */
@@ -441,8 +463,10 @@ open_preprocessor(
 		*directory = *(const char *const *)zc_vec_at(&options->forced_includes, index);
 	}
 
-	/* Opens the file; a file that cannot be read was reported. */
+	/* Opens the file, after the trace and the include directories -v asks for; a file that cannot be read was reported. */
 	verbose_line(options, "cpp %s", path);
+	if ((options->verbose != 0 || options->show_include_dirs != 0) && language != CCD_LANG_PREPROCESSED)
+		pp_write_search_list(pp_options, stderr);
 	pp = pp_open(pp_options, path, diag);
 	if (pp == NULL) {
 		pp_options_free(pp_options);
@@ -616,6 +640,8 @@ assemble_text(
 	struct zc_diag *diag)
 {
 	const char *text;
+	int warnings_suppressed;
+	int warnings_are_errors;
 	int status;
 
 	/* An empty text has no bytes to point at. */
@@ -623,9 +649,23 @@ assemble_text(
 	if (text == NULL)
 		text = "";
 
+	/* The version line of the assembler's own -v (-Wa,-v). */
+	if (options->assembler.verbose != 0)
+		zc_print_version_line(stderr, "as", options->target);
+
+	/* The assembler's warnings are what the words for it say. */
+	warnings_suppressed = diag->warnings_suppressed;
+	warnings_are_errors = diag->warnings_are_errors;
+	diag->warnings_suppressed = options->assembler.warnings_suppressed;
+	diag->warnings_are_errors = options->assembler.fatal_warnings;
+
 	/* Assembles it for the target, with .incbin searching the -I directories; the object is freed again when the assembler reported errors. */
 	zc_obj_init(obj, options->target);
 	status = as_assemble_with_paths(name, text, assembly->length, options->target, (const char *const *)options->include_dirs.items, options->include_dirs.count, obj, diag);
+
+	/* The compiler's own warnings of the next operand are not the assembler's. */
+	diag->warnings_suppressed = warnings_suppressed;
+	diag->warnings_are_errors = warnings_are_errors;
 	if (status != 0) {
 		zc_obj_free(obj);
 		return -1;
@@ -950,6 +990,63 @@ asks_linker_identity(
 	}
 
 	/* The linker is not asked for it. */
+	return 0;
+}
+
+/* Tells whether the command assembles anything: a link or -c of at least one source; 1 or 0. */
+static int
+makes_objects(
+	const struct ccd_options *options)
+{
+	const struct ccd_operand *operand;
+	enum ccd_language language;
+	size_t index;
+
+	/* The other modes stop before the assembler. */
+	if (options->mode != CCD_MODE_LINK && options->mode != CCD_MODE_COMPILE)
+		return 0;
+
+	/* A header makes no object, and a file for the linker is one already. */
+	for (index = 0; index < options->operands.count; index++) {
+		operand = zc_vec_at(&options->operands, index);
+		if (operand->kind != CCD_OPERAND_FILE)
+			continue;
+		language = operand_language(operand);
+		if (language != CCD_LANG_HEADER && language != CCD_LANG_LINKER_INPUT)
+			return 1;
+	}
+
+	/* No source. */
+	return 0;
+}
+
+/* Reads the words of -Wa, and -Xassembler into options->assembler; 0, or -1 after a diagnostic. */
+static int
+read_assembler_words(
+	struct ccd_options *options,
+	struct zc_diag *diag)
+{
+	const char *word;
+	size_t index;
+	int known;
+	int status;
+
+	/* The assembler knows its switches; --version ends the reading, as in the assembler's own command line. */
+	for (index = 0; index < options->assembler_words.count && options->assembler.identity == 0; index++) {
+		word = *(const char *const *)zc_vec_at(&options->assembler_words, index);
+		known = as_read_switch(&options->assembler, word);
+		if (known == 0) {
+			zc_error(diag, NULL, "unknown assembler option `%s'", word);
+			return -1;
+		}
+	}
+
+	/* The target must be one that can have the switches. */
+	status = as_check_switches(&options->assembler, options->target, diag);
+	if (status != 0)
+		return -1;
+
+	/* Succeeded: the switches are in options. */
 	return 0;
 }
 
@@ -1429,7 +1526,9 @@ build_link_options(
 
 	/* The defaults of the target, then what the command line changes. */
 	lk_options_init(link_options, options->target);
-	if (options->link_kind == CCD_LINK_STATIC)
+	if (options->relocatable != 0)
+		link_options->kind = LK_OUTPUT_RELOCATABLE;
+	else if (options->link_kind == CCD_LINK_STATIC)
 		link_options->kind = LK_OUTPUT_EXEC;
 	else if (options->link_kind == CCD_LINK_SHARED)
 		link_options->kind = LK_OUTPUT_SHARED;
@@ -1609,6 +1708,8 @@ print_link_line(
 
 	/* The kind of output, and what it needs. */
 	fputs("ld", stderr);
+	if (link_options->kind == LK_OUTPUT_RELOCATABLE)
+		fputs(" -r", stderr);
 	if (link_options->kind == LK_OUTPUT_EXEC)
 		fputs(" -static", stderr);
 	if (link_options->kind == LK_OUTPUT_PIE)

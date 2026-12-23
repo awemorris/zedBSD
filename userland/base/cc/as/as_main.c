@@ -37,10 +37,7 @@ struct as_options {
 	const char *output;
 	const struct zc_target *target;
 	struct zc_vec inputs;		/* const char * */
-	int warnings_suppressed;
-	int fatal_warnings;
-	int verbose;			/* -v: write the version line, then assemble */
-	int identity;			/* --version: print the name, the version and the target, and stop */
+	struct as_switches switches;
 };
 
 static int as_parse_arguments(int argc, char **argv, struct as_options *options, struct zc_diag *diag);
@@ -77,14 +74,14 @@ as_main(
 	}
 
 	/* --version prints and stops: no input is read and no object is written. */
-	if (options.identity != 0) {
+	if (options.switches.identity != 0) {
 		zc_print_identity(stdout, zc_path_basename(argv[0]), options.target);
 		zc_vec_free(&options.inputs);
 		return 0;
 	}
 
 	/* The version line comes before any message about the text. */
-	if (options.verbose != 0)
+	if (options.switches.verbose != 0)
 		zc_print_version_line(stderr, zc_path_basename(argv[0]), options.target);
 
 	/* Reads every input into one text; an unreadable input ends the run before anything is assembled. */
@@ -157,18 +154,15 @@ as_parse_arguments(
 	const char **input;
 	int index;
 	int failed;
-	int accepts_64;
+	int known;
+	int status;
 	int comparison;
 
 	/* Starts from the defaults: a.out, the host's target, no operands. */
 	options->output = AS_DEFAULT_OUTPUT;
 	options->target = zc_target_default();
 	zc_vec_init(&options->inputs, sizeof(const char *));
-	options->warnings_suppressed = 0;
-	options->fatal_warnings = 0;
-	options->verbose = 0;
-	options->identity = 0;
-	accepts_64 = 0;
+	memset(&options->switches, 0, sizeof(options->switches));
 	failed = 0;
 
 	/* Reads the words of the command line one at a time, stopping at the first usage error. */
@@ -224,35 +218,10 @@ as_parse_arguments(
 			continue;
 		}
 
-		/* The switches: no warnings, warnings as errors, the version line, the version alone, and the two traditional ones that are accepted and ignored. */
-		comparison = strcmp(word, "-W");
-		if (comparison == 0) {
-			options->warnings_suppressed = 1;
+		/* The switches, which the compiler driver reads too. */
+		known = as_read_switch(&options->switches, word);
+		if (known != 0)
 			continue;
-		}
-		comparison = strcmp(word, "--fatal-warnings");
-		if (comparison == 0) {
-			options->fatal_warnings = 1;
-			continue;
-		}
-		comparison = strcmp(word, "-v");
-		if (comparison == 0) {
-			options->verbose = 1;
-			continue;
-		}
-		comparison = strcmp(word, "--version");
-		if (comparison == 0) {
-			options->identity = 1;
-			continue;
-		}
-		comparison = strcmp(word, "-g");
-		if (comparison == 0)
-			continue;
-		comparison = strcmp(word, "--64");
-		if (comparison == 0) {
-			accepts_64 = 1;
-			continue;
-		}
 
 		/* Any other option is unknown. */
 		zc_error(diag, NULL, "unknown option %s", word);
@@ -260,15 +229,16 @@ as_parse_arguments(
 	}
 
 	/* The target must be known, except for --version: the host's may not have an assembler. */
-	if (failed == 0 && options->target == NULL && options->identity == 0) {
+	if (failed == 0 && options->target == NULL && options->switches.identity == 0) {
 		zc_error(diag, NULL, "no default target; name one with --target=");
 		failed = 1;
 	}
 
-	/* --64 only says what x86_64 already is, so it is refused for any other target. */
-	if (failed == 0 && accepts_64 != 0 && options->target != NULL && options->target->arch != ZC_ARCH_X86_64) {
-		zc_error(diag, NULL, "option --64 needs the x86_64 target");
-		failed = 1;
+	/* The target must be one that can have the switches. */
+	if (failed == 0) {
+		status = as_check_switches(&options->switches, options->target, diag);
+		if (status != 0)
+			failed = 1;
 	}
 
 	/* Reads the standard input when no input is named. */
@@ -278,8 +248,8 @@ as_parse_arguments(
 	}
 
 	/* Applies the warning switches to the diagnostics. */
-	diag->warnings_suppressed = options->warnings_suppressed;
-	diag->warnings_are_errors = options->fatal_warnings;
+	diag->warnings_suppressed = options->switches.warnings_suppressed;
+	diag->warnings_are_errors = options->switches.fatal_warnings;
 
 	/* Reports the usage error already described. */
 	if (failed != 0)
@@ -411,5 +381,6 @@ as_usage(
 	FILE *stream)
 {
 	/* Writes the synopsis. */
-	fputs("usage: as [-o output] [--target=name] [-W] [--fatal-warnings] [-g] [--64] [-v] [--version] [file ...]\n", stream);
+	fputs("usage: as [-o output] [--target=name] [-W | --no-warn] [--warn] [--fatal-warnings]\n", stream);
+	fputs("          [--noexecstack] [-g] [--64] [-v] [--version] [file ...]\n", stream);
 }

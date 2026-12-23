@@ -36,6 +36,7 @@ enum flag_action {
 	FLAG_STATIC,
 	FLAG_SHARED,
 	FLAG_PIE,
+	FLAG_RELOCATABLE,
 	FLAG_NO_PIE,
 	FLAG_PIC,
 	FLAG_NO_PIC,
@@ -53,6 +54,7 @@ enum flag_action {
 	FLAG_WARN_ALL,
 	FLAG_WARNINGS_ARE_ERRORS,
 	FLAG_VERBOSE,
+	FLAG_SHOW_INCLUDE_DIRS,
 	FLAG_PRINT_MACHINE,
 	FLAG_PRINT_VERSION,
 	FLAG_PRINT_IDENTITY,
@@ -111,6 +113,8 @@ enum value_action {
 	VALUE_DEPENDENCY_FILE,
 	VALUE_DEPENDENCY_TARGET,
 	VALUE_DEPENDENCY_QUOTED_TARGET,
+	VALUE_ASSEMBLER_WORD,
+	VALUE_ASSEMBLER_LIST,
 	VALUE_LINKER_WORD,
 	VALUE_LINKER_LIST,
 	VALUE_SYSROOT,
@@ -176,8 +180,8 @@ enum meaning_group {
 /*
  * What the parser carries from one word to the next: the language -x
  * chose, whether "--" ended the options, the words that are only judged
- * once the whole command line is known (-no-pie needs -static; -mabi= and
- * every other -m word need the target).
+ * once the whole command line is known (-no-pie in a link needs -static;
+ * -mabi= and every other -m word need the target).
  */
 struct parse_state {
 	enum ccd_language language;
@@ -276,6 +280,7 @@ static const struct flag_entry flag_table[] = {
 	{ "-shared", FLAG_SHARED },
 	{ "-G", FLAG_SHARED },
 	{ "-pie", FLAG_PIE },
+	{ "-r", FLAG_RELOCATABLE },
 	{ "-no-pie", FLAG_NO_PIE },
 	{ "-fPIC", FLAG_PIC_SHARED },
 	{ "-fpic", FLAG_PIC_SHARED },
@@ -350,6 +355,8 @@ static const struct value_entry value_table[] = {
 	{ "-MF", FORM_EITHER, VALUE_DEPENDENCY_FILE },
 	{ "-MT", FORM_EITHER, VALUE_DEPENDENCY_TARGET },
 	{ "-MQ", FORM_EITHER, VALUE_DEPENDENCY_QUOTED_TARGET },
+	{ "-Xassembler", FORM_NEXT, VALUE_ASSEMBLER_WORD },
+	{ "-Wa,", FORM_ATTACHED, VALUE_ASSEMBLER_LIST },
 	{ "-Xlinker", FORM_NEXT, VALUE_LINKER_WORD },
 	{ "-Wl,", FORM_ATTACHED, VALUE_LINKER_LIST },
 	{ "-Wp,", FORM_ATTACHED, VALUE_PREPROCESSOR_LIST },
@@ -366,7 +373,7 @@ static int parse_word(struct ccd_options *options, struct parse_state *state, in
 static int apply_flag(struct ccd_options *options, struct parse_state *state, enum flag_action action, struct zc_diag *diag);
 static int apply_value(struct ccd_options *options, struct parse_state *state, enum value_action action, const char *value, struct zc_diag *diag);
 static int apply_dump_letters(struct ccd_options *options, const char *word, struct zc_diag *diag);
-static int set_mode(struct ccd_options *options, enum ccd_mode mode, struct zc_diag *diag);
+static void set_mode(struct ccd_options *options, enum ccd_mode mode);
 static void add_dependency_target(struct ccd_options *options, const char *value, int quoted);
 static int parse_target(struct ccd_options *options, const char *value, struct zc_diag *diag);
 static int parse_visibility(struct ccd_options *options, const char *value, struct zc_diag *diag);
@@ -404,7 +411,8 @@ static int option_argument(int argc, char **argv, int *index, const char *option
 static int parse_standard(struct ccd_options *options, const char *value, struct zc_diag *diag);
 static int parse_optimize(struct ccd_options *options, const char *value, struct zc_diag *diag);
 static int parse_language(struct ccd_options *options, const char *value, enum ccd_language *language, struct zc_diag *diag);
-static int split_linker_words(struct ccd_options *options, const char *list);
+static void split_list(struct ccd_options *options, const char *list, struct zc_vec *words);
+static void split_linker_words(struct ccd_options *options, const char *list);
 static int apply_preprocessor_list(struct ccd_options *options, struct parse_state *state, const char *list, struct zc_diag *diag);
 static int accepted_and_ignored(const char *word);
 static void add_operand(struct ccd_options *options, enum ccd_operand_kind kind, const char *text, enum ccd_language language);
@@ -466,6 +474,7 @@ ccd_options_init(
 	zc_vec_init(&options->macro_includes, sizeof(const char *));
 	zc_vec_init(&options->library_dirs, sizeof(const char *));
 	zc_vec_init(&options->runpath_dirs, sizeof(const char *));
+	zc_vec_init(&options->assembler_words, sizeof(const char *));
 	zc_vec_init(&options->defines, sizeof(struct pp_define));
 	zc_arena_init(&options->arena, 0);
 }
@@ -487,6 +496,7 @@ ccd_options_free(
 	zc_vec_free(&options->macro_includes);
 	zc_vec_free(&options->library_dirs);
 	zc_vec_free(&options->runpath_dirs);
+	zc_vec_free(&options->assembler_words);
 	zc_vec_free(&options->defines);
 	zc_arena_free(&options->arena);
 }
@@ -544,8 +554,8 @@ ccd_parse_options(
 	if (state.syntax_only != 0 && options->mode != CCD_MODE_PREPROCESS)
 		options->mode = CCD_MODE_SYNTAX;
 
-	/* -no-pie is only meaningful for a static link, which can come later on the line. */
-	if (state.no_pie != 0 && options->link_kind != CCD_LINK_STATIC)
+	/* -no-pie asks for a program at a fixed address, which only a static link makes; -static can come later on the line.  The object of -r and a command without a link make no program, so the word is no matter then. */
+	if (state.no_pie != 0 && options->mode == CCD_MODE_LINK && options->relocatable == 0 && options->link_kind != CCD_LINK_STATIC)
 		zc_error(diag, NULL, "-no-pie is not supported: a dynamic program is always position independent (use -static for a fixed address)");
 
 	/* -mabi= names the ABI of the target, known once the whole line is read. */
@@ -583,6 +593,7 @@ ccd_finish_options(
 	size_t file_count;
 	size_t index;
 	int has_dynamic;
+	int makes_dynamic;
 	int status;
 
 	/* Counts the errors of this call, so that earlier ones do not decide it. */
@@ -599,9 +610,16 @@ ccd_finish_options(
 		has_dynamic = ccd_target_has_dynamic_link(options->target);
 		if (has_dynamic == 0 && options->link_kind_given == 0 && options->link_kind == CCD_LINK_DYNAMIC)
 			options->link_kind = CCD_LINK_STATIC;
-		if (options->target->dynamic_linker == NULL && options->link_kind != CCD_LINK_STATIC && options->mode == CCD_MODE_LINK)
-			zc_error(diag, NULL, "the %s target has no dynamic link: link with -static", options->target->name);
 	}
+
+	/* Tells whether the link makes a dynamic output: the object of -r is none, whatever the kind of link. */
+	makes_dynamic = 0;
+	if (options->mode == CCD_MODE_LINK && options->link_kind != CCD_LINK_STATIC && options->relocatable == 0)
+		makes_dynamic = 1;
+
+	/* A target without a run-time loader has no dynamic output. */
+	if (options->target != NULL && options->target->dynamic_linker == NULL && makes_dynamic != 0)
+		zc_error(diag, NULL, "the %s target has no dynamic link: link with -static", options->target->name);
 
 	/* Position independent code: asked for by -fPIC and its kin, and needed by an output that is dynamic. */
 	options->pic = 0;
@@ -613,7 +631,7 @@ ccd_finish_options(
 		options->pic = 0;
 
 	/* The code of i386 and ppc32 is only position independent when asked for, so a dynamic link cannot take code made without. */
-	if (options->target != NULL && options->mode == CCD_MODE_LINK && options->link_kind != CCD_LINK_STATIC && options->pic == 0) {
+	if (options->target != NULL && makes_dynamic != 0 && options->pic == 0) {
 		if (options->target->arch == ZC_ARCH_I386 || options->target->arch == ZC_ARCH_PPC32)
 			zc_error(diag, NULL, "a dynamic link needs position independent code: do not give -fno-pic or -fno-pie, or link with -static");
 	}
@@ -631,23 +649,17 @@ ccd_finish_options(
 #endif
 	}
 
-	/* Counts the file operands, and warns about what a stop before the link makes useless. */
+	/* Counts the file operands.  The libraries and the linker's words are no matter when the link is not done: builds give the same options to every command. */
 	file_count = 0;
 	for (index = 0; index < options->operands.count; index++) {
 		operand = zc_vec_at(&options->operands, index);
-		if (operand->kind == CCD_OPERAND_FILE) {
-			file_count++;
-			/* The standard input has no suffix to tell its language: only -E (which reads it as C) or -x can. */
-			if (strcmp(operand->text, "-") == 0 && operand->language == CCD_LANG_BY_SUFFIX && options->mode != CCD_MODE_PREPROCESS)
-				zc_error(diag, NULL, "-E or -x is required when the input is the standard input");
+		if (operand->kind != CCD_OPERAND_FILE)
 			continue;
-		}
-		if (options->mode == CCD_MODE_LINK)
-			continue;
-		if (operand->kind == CCD_OPERAND_LIBRARY)
-			zc_warning(diag, NULL, "-l%s is unused because the link is not done", operand->text);
-		else
-			zc_warning(diag, NULL, "the linker option %s is unused because the link is not done", operand->text);
+		file_count++;
+
+		/* The standard input has no suffix to tell its language: only -E (which reads it as C) or -x can. */
+		if (strcmp(operand->text, "-") == 0 && operand->language == CCD_LANG_BY_SUFFIX && options->mode != CCD_MODE_PREPROCESS)
+			zc_error(diag, NULL, "-E or -x is required when the input is the standard input");
 	}
 
 	/* A command with nothing to process is a usage error; -v alone only prints the version. */
@@ -660,8 +672,12 @@ ccd_finish_options(
 	if (options->mode != CCD_MODE_LINK && options->mode != CCD_MODE_SYNTAX && options->output != NULL && file_count > 1)
 		zc_error(diag, NULL, "-o cannot be used with -c, -S or -E and more than one input file");
 
+	/* One link makes one kind of output: an object or a shared object. */
+	if (options->mode == CCD_MODE_LINK && options->link_kind == CCD_LINK_SHARED && options->relocatable != 0)
+		zc_error(diag, NULL, "-r cannot be used with -shared: the output is an object or a shared object");
+
 	/* A shared object has no default name. */
-	if (options->mode == CCD_MODE_LINK && options->link_kind == CCD_LINK_SHARED && options->output == NULL)
+	if (options->mode == CCD_MODE_LINK && options->link_kind == CCD_LINK_SHARED && options->relocatable == 0 && options->output == NULL)
 		zc_error(diag, NULL, "a shared object needs a name: give -o");
 
 	/* The translation date the build asks for. */
@@ -886,36 +902,51 @@ parse_language(
 	return -1;
 }
 
-/* Cuts the list of -Wl,a,b,c at its commas into linker words; returns how many words it made. */
-static int
-split_linker_words(
+/* Cuts the list of -Wa,a,b,c, -Wl,a,b,c or -Wp,a,b,c at its commas and adds the words to words (const char *); they live in the options' arena. */
+static void
+split_list(
 	struct ccd_options *options,
-	const char *list)
+	const char *list,
+	struct zc_vec *words)
 {
+	const char **slot;
 	const char *start;
 	const char *end;
-	char *word;
-	int count;
 
 	/* Cuts the list at every comma; an empty word between two commas is dropped. */
-	count = 0;
 	start = list;
 	for (;;) {
 		end = strchr(start, ',');
 		if (end == NULL)
 			end = start + strlen(start);
 		if (end != start) {
-			word = zc_arena_strndup(&options->arena, start, (size_t)(end - start));
-			add_operand(options, CCD_OPERAND_LINKER_ARGUMENT, word, CCD_LANG_BY_SUFFIX);
-			count++;
+			slot = zc_vec_push(words);
+			*slot = zc_arena_strndup(&options->arena, start, (size_t)(end - start));
 		}
 		if (*end == '\0')
 			break;
 		start = end + 1;
 	}
+}
 
-	/* The number of words the list made. */
-	return count;
+/* Adds the words of -Wl,a,b,c to the operands, where the linker's words keep their place among the files. */
+static void
+split_linker_words(
+	struct ccd_options *options,
+	const char *list)
+{
+	struct zc_vec words;
+	const char *word;
+	size_t index;
+
+	/* Each word is one for the linker. */
+	zc_vec_init(&words, sizeof(const char *));
+	split_list(options, list, &words);
+	for (index = 0; index < words.count; index++) {
+		word = *(const char *const *)zc_vec_at(&words, index);
+		add_operand(options, CCD_OPERAND_LINKER_ARGUMENT, word, CCD_LANG_BY_SUFFIX);
+	}
+	zc_vec_free(&words);
 }
 
 /*
@@ -923,10 +954,10 @@ split_linker_words(
  *
  * Only the options the driver reads itself are taken: -MD and -MMD (a word
  * after them that is not an option names the dependency file, as -MF does),
- * -MF, -MT, -MQ and -MP, -undef, -C, -CC and -d, -D, -U and -I with the argument
- * attached or in the next word, and -imacros with the argument in the next
- * word.  Any other word is a usage error.  Returns 0, or -1 after
- * a usage error.
+ * -MF, -MT, -MQ and -MP, -undef, -C, -CC, -v and -d, -D, -U and -I with the
+ * argument attached or in the next word, and -imacros with the argument in the
+ * next word.  Any other word is a usage error.  Returns 0, or -1 after a usage
+ * error.
  */
 static int
 apply_preprocessor_list(
@@ -952,14 +983,12 @@ apply_preprocessor_list(
 		{ "-C", FLAG_KEEP_COMMENTS },
 		{ "-CC", FLAG_KEEP_ALL_COMMENTS },
 		{ "-traditional", FLAG_TRADITIONAL },
-		{ "-traditional-cpp", FLAG_TRADITIONAL }
+		{ "-traditional-cpp", FLAG_TRADITIONAL },
+		{ "-v", FLAG_SHOW_INCLUDE_DIRS }
 	};
 	struct zc_vec words;
-	const char *start;
-	const char *end;
 	const char *word;
 	const char *argument;
-	const char **slot;
 	size_t index;
 	size_t entry;
 	size_t length;
@@ -970,19 +999,7 @@ apply_preprocessor_list(
 
 	/* Cuts the list at its commas into words (an empty word is dropped). */
 	zc_vec_init(&words, sizeof(const char *));
-	start = list;
-	for (;;) {
-		end = strchr(start, ',');
-		if (end == NULL)
-			end = start + strlen(start);
-		if (end != start) {
-			slot = zc_vec_push(&words);
-			*slot = zc_arena_strndup(&options->arena, start, (size_t)(end - start));
-		}
-		if (*end == '\0')
-			break;
-		start = end + 1;
-	}
+	split_list(options, list, &words);
 
 	/* Reads the words in order. */
 	result = 0;
@@ -1562,19 +1579,17 @@ apply_flag(
 	enum flag_action action,
 	struct zc_diag *diag)
 {
-	int status;
-
 	/* Each option sets the field the design gives it. */
 	switch (action) {
 	case FLAG_COMPILE_ONLY:
-		status = set_mode(options, CCD_MODE_COMPILE, diag);
-		return status;
+		set_mode(options, CCD_MODE_COMPILE);
+		break;
 	case FLAG_ASSEMBLY_ONLY:
-		status = set_mode(options, CCD_MODE_ASSEMBLY, diag);
-		return status;
+		set_mode(options, CCD_MODE_ASSEMBLY);
+		break;
 	case FLAG_PREPROCESS_ONLY:
-		status = set_mode(options, CCD_MODE_PREPROCESS, diag);
-		return status;
+		set_mode(options, CCD_MODE_PREPROCESS);
+		break;
 	case FLAG_DEBUG:
 		options->debug = 1;
 		break;
@@ -1598,6 +1613,12 @@ apply_flag(
 	case FLAG_PIE:
 		options->link_kind = CCD_LINK_DYNAMIC;
 		options->link_kind_given = 1;
+		break;
+	case FLAG_RELOCATABLE:
+		/* The object is an input of a later link, which adds the start file and the libraries. */
+		options->relocatable = 1;
+		options->no_start_files = 1;
+		options->no_default_libraries = 1;
 		break;
 	case FLAG_NO_PIE:
 		state->no_pie = 1;
@@ -1679,6 +1700,9 @@ apply_flag(
 	case FLAG_VERBOSE:
 		options->verbose = 1;
 		break;
+	case FLAG_SHOW_INCLUDE_DIRS:
+		options->show_include_dirs = 1;
+		break;
 	case FLAG_PRINT_MACHINE:
 		/* The first of the printing options counts, as with other compilers. */
 		if (options->print == CCD_PRINT_NONE)
@@ -1704,9 +1728,7 @@ apply_flag(
 	case FLAG_DEPENDENCY_RULE_ALL:
 	case FLAG_DEPENDENCY_RULE_USER:
 		/* -M and -MM preprocess only, and write the rule in place of the text. */
-		status = set_mode(options, CCD_MODE_PREPROCESS, diag);
-		if (status != 0)
-			return status;
+		set_mode(options, CCD_MODE_PREPROCESS);
 		options->dependencies = CCD_DEPS_ALL;
 		if (action == FLAG_DEPENDENCY_RULE_USER)
 			options->dependencies = CCD_DEPS_USER;
@@ -1781,6 +1803,7 @@ apply_value(
 {
 	struct pp_define *define;
 	const char **directory;
+	const char **word;
 	const char *colon;
 	const char *dollar;
 	int status;
@@ -1858,6 +1881,13 @@ apply_value(
 	case VALUE_DEPENDENCY_QUOTED_TARGET:
 		add_dependency_target(options, value, action == VALUE_DEPENDENCY_QUOTED_TARGET);
 		break;
+	case VALUE_ASSEMBLER_WORD:
+		word = zc_vec_push(&options->assembler_words);
+		*word = value;
+		break;
+	case VALUE_ASSEMBLER_LIST:
+		split_list(options, value, &options->assembler_words);
+		break;
 	case VALUE_LINKER_WORD:
 		add_operand(options, CCD_OPERAND_LINKER_ARGUMENT, value, CCD_LANG_BY_SUFFIX);
 		break;
@@ -1882,22 +1912,22 @@ apply_value(
 	return 0;
 }
 
-/* Sets -c, -S or -E; two different ones contradict each other. */
-static int
+/* Records -c, -S or -E: of several the one that stops at the earliest stage counts, in any order, as other compilers do. */
+static void
 set_mode(
 	struct ccd_options *options,
-	enum ccd_mode mode,
-	struct zc_diag *diag)
+	enum ccd_mode mode)
 {
-	/* A mode already chosen can only be chosen again. */
-	if (options->mode != CCD_MODE_LINK && options->mode != mode) {
-		zc_error(diag, NULL, "-c, -S and -E cannot be used together");
-		return -1;
-	}
-	options->mode = mode;
+	/* -E stops before the compiling that -S and -c ask for. */
+	if (options->mode == CCD_MODE_PREPROCESS)
+		return;
 
-	/* Succeeded: the mode is set. */
-	return 0;
+	/* -S stops before the assembling that -c asks for. */
+	if (options->mode == CCD_MODE_ASSEMBLY && mode == CCD_MODE_COMPILE)
+		return;
+
+	/* The option stops no later than the ones before it. */
+	options->mode = mode;
 }
 
 /* Adds a target of the dependency rule: -MT as written, -MQ quoted for make; the targets build up in order. */
@@ -2280,6 +2310,18 @@ apply_lp64_word(
 		*features |= ZC_FEAT_GENERAL_REGS_ONLY;
 		return 0;
 	}
+
+	/* -msse2 names what every x86_64 has and the code uses: it only takes back an earlier word that keeps out of the vector registers. */
+	different = strcmp(word, "-msse2");
+	if (different == 0 && target->arch == ZC_ARCH_X86_64) {
+		*features &= ~ZC_FEAT_GENERAL_REGS_ONLY;
+		return 0;
+	}
+
+	/* -msse changes nothing: the code needs SSE2 too, which -msse does not turn back on after -mno-sse2. */
+	different = strcmp(word, "-msse");
+	if (different == 0 && target->arch == ZC_ARCH_X86_64)
+		return 0;
 
 	/* Turning off x86_64 units that the code never uses changes nothing (-mno-sse4 covers -mno-sse4.1 and -mno-sse4.2, -mno-avx every AVX word). */
 	for (index = 0; index < ZC_COUNTOF(x86_64_unused_off) && target->arch == ZC_ARCH_X86_64; index++) {

@@ -87,7 +87,7 @@ static struct layout_box *box_new(struct layout_tree *tree, int kind, struct dom
 static void box_append(struct layout_box *parent, struct layout_box *child);
 static int box_is_inline_level(const struct layout_box *box);
 static int box_is_whitespace(const struct layout_box *box);
-static int box_details_style(struct css_engine *css, struct dom_element *element, const struct layout_box *box, struct css_style **out);
+static int box_details_style(struct css_engine *css, struct dom_element *element, const struct css_style *given, struct css_style **out);
 static int box_details_summary(struct layout_tree *tree, struct dom_element *element, struct layout_box *box, struct layout_box **out);
 static int box_details_content(struct layout_tree *tree, struct layout_box *box, const struct css_style *style, const struct layout_box *made);
 static int box_first_letter(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, struct layout_box *box);
@@ -528,7 +528,7 @@ box_unskip_fits(
 	int depth;
 
 	if (holder->kind != LAYOUT_BLOCK || holder->parent == NULL || holder->replaced || holder->split_of != NULL || layout_inline_split(holder) ||
-	    holder->physical_style != NULL || holder->style->content_visibility != 2 || holder->style->writing_mode != CSS_WRITING_HORIZONTAL_TB ||
+	    holder->physical_style != NULL || !layout_box_skips(holder) || holder->style->writing_mode != CSS_WRITING_HORIZONTAL_TB ||
 	    holder->parent->style->writing_mode != CSS_WRITING_HORIZONTAL_TB)
 		return 0;
 	display = holder->style->display;
@@ -2402,6 +2402,68 @@ layout_kind_of(
 	}
 }
 
+/*
+ * Tells whether the build skips the content of an element of a style.
+ *
+ * parent_style is the one the element inherits from (NULL for the root, whose content is never skipped); the parent's box
+ * is taken to be of it.
+ */
+int
+layout_element_skips(
+	const struct dom_element *element,
+	const struct css_style *style,
+	const struct css_style *parent_style)
+{
+	struct layout_kind kind;
+	int item;
+	int skips;
+
+	/* The root, a box without content-visibility, and one without a box of its own skip nothing. */
+	if (style->content_visibility == 0 || style->display == CSS_DISPLAY_CONTENTS || parent_style == NULL)
+		return 0;
+
+	/* Finds the kind of box the element would have, and whether it is an item of a flex or grid container. */
+	layout_kind_of(element, style, 0, 0, &kind);
+	item = !kind.out_of_flow && (parent_style->display == CSS_DISPLAY_FLEX || parent_style->display == CSS_DISPLAY_INLINE_FLEX ||
+	    parent_style->display == CSS_DISPLAY_GRID || parent_style->display == CSS_DISPLAY_INLINE_GRID);
+
+	/* Succeeded: whether that box's content is skipped. */
+	skips = layout_skips_content(element, kind.kind, style, item);
+	return skips;
+}
+
+/*
+ * Tells whether an element is a closed details whose box, when it makes one of a style, has boxes for its first summary
+ * alone.  A page's rule for ::details-content may show the content, so the pseudo-element's style is computed for a
+ * details without the open attribute.  Returns 0, or the error of the computation.
+ */
+int
+layout_details_closed(
+	struct css_engine *css,
+	struct dom_element *element,
+	const struct css_style *style,
+	int *closed)
+{
+	struct css_style *content;
+	int error;
+
+	/* Only a details that is not open, with a box of its own, can be. */
+	*closed = 0;
+	if (element->ns != DOM_NS_HTML || element->tag != DOM_TAG_DETAILS || style->display == CSS_DISPLAY_CONTENTS)
+		return 0;
+	if (dom_attribute_ascii(element, "open") != NULL)
+		return 0;
+
+	/* The rules for its content say whether it is hidden (box_build_element). */
+	error = box_details_style(css, element, style, &content);
+	if (error != 0)
+		return error;
+	if (content != NULL)
+		*closed = content->display == CSS_DISPLAY_NONE || content->content_visibility == 2;
+	free(content);
+	return 0;
+}
+
 /* Builds the box of an element under a box (the build of the children does it for each child; foreign.c, for the elements an svg's walk finds). */
 int
 layout_build_element(
@@ -2432,6 +2494,9 @@ box_build_element(
 	struct layout_box *summary;
 	struct layout_kind kinds;
 	struct layout_svg_fo *foreign;
+	struct layout_auto *listed;
+	int listable;
+	int skips;
 	struct css_style *own;
 	const struct img_bitmap *image;
 	int64_t started;
@@ -2642,10 +2707,29 @@ box_build_element(
 		goto done;
 	}
 
-	/* The content of a box with content-visibility hidden is skipped: the box has no children, as if it were size-contained. */
+	/* The content of a box with content-visibility hidden, or auto while it is far from the viewport, is skipped: the box has no children, as if it were size-contained. */
 	item = parent != NULL && !out_of_flow && (parent->style->display == CSS_DISPLAY_FLEX || parent->style->display == CSS_DISPLAY_INLINE_FLEX ||
 	    parent->style->display == CSS_DISPLAY_GRID || parent->style->display == CSS_DISPLAY_INLINE_GRID);
-	if (layout_skips_content(kind, box->style, item) && parent != NULL) {
+	listable = 0;
+	if (parent != NULL && box->style->content_visibility == 1)
+		listable = layout_skippable(kind, box->style, item);
+	if (listable) {
+		/* Lists a box of content-visibility auto for the page to judge, and marks it where its content is skipped now. */
+		listed = wb_arena_zalloc(&tree->arena, sizeof(*listed));
+		if (listed == NULL) {
+			error = ENOMEM;
+			goto done;
+		}
+		listed->box = box;
+		if (tree->auto_last != NULL)
+			tree->auto_last->next = listed;
+		else
+			tree->auto_first = listed;
+		tree->auto_last = listed;
+		box->auto_skipped = (unsigned char)layout_auto_skips(element, box->style);
+	}
+	skips = layout_skips_content(element, kind, box->style, item);
+	if (skips && parent != NULL) {
 		if (!tree->unskip) {
 			error = 0;
 			goto done;
@@ -2671,7 +2755,7 @@ box_build_element(
 	if (tree->construct_profile)
 		layout_profile_construct_add(LAYOUT_CONSTRUCT_PSEUDO, started);
 	if (error == 0)
-		error = box_details_style(css, element, box, &content);
+		error = box_details_style(css, element, box->style, &content);
 	if (error != 0)
 		goto done;
 	if (!is_bare && content != NULL && (content->display == CSS_DISPLAY_NONE || (content->content_visibility == 2 && !tree->unskip))) {
@@ -2934,15 +3018,15 @@ box_first_letter_in(
 }
 
 /*
- * Computes the style of a details element's ::details-content pseudo-element into *out (malloc'd), NULL for an
- * element that is not a details or a ::details-content that makes no box of its own (display: contents).  A
- * ::details-content is a block unless the rules say otherwise.
+ * Computes the style of a details element's ::details-content pseudo-element into *out (malloc'd), from the element's
+ * own style (given); NULL for an element that is not a details or a ::details-content that makes no box of its own
+ * (display: contents).  A ::details-content is a block unless the rules say otherwise.
  */
 static int
 box_details_style(
 	struct css_engine *css,
 	struct dom_element *element,
-	const struct layout_box *box,
+	const struct css_style *given,
 	struct css_style **out)
 {
 	struct css_style *style;
@@ -2952,12 +3036,12 @@ box_details_style(
 	*out = NULL;
 	if (element->ns != DOM_NS_HTML || element->tag != DOM_TAG_DETAILS)
 		return 0;
-	if ((box->style->pseudo_elements & (1 << CSS_PSEUDO_ELEMENT_DETAILS_CONTENT)) == 0)
+	if ((given->pseudo_elements & (1 << CSS_PSEUDO_ELEMENT_DETAILS_CONTENT)) == 0)
 		return 0;
 	style = malloc(sizeof(*style));
 	if (style == NULL)
 		return ENOMEM;
-	error = css_engine_compute_pseudo(css, element, CSS_PSEUDO_ELEMENT_DETAILS_CONTENT, box->style, style);
+	error = css_engine_compute_pseudo(css, element, CSS_PSEUDO_ELEMENT_DETAILS_CONTENT, given, style);
 	if (error != 0) {
 		free(style);
 		return error;
@@ -4414,8 +4498,9 @@ box_own_effects(
  * Tells whether a box of an element can take the values a new style of the
  * element has of what is painted of the box, and its transform
  * (layout_box_patch_paint), and stay what a layout would make of it: the
- * element's one box (not cut around blocks, not a part of one cut, nor a
- * later fragment, nor a pseudo-element's or a view transition's), as the
+ * element's one box, or its ::before's or ::after's with their new style (not
+ * cut around blocks, not a part of one cut, nor a later fragment, nor another
+ * pseudo-element's or a view transition's), as the
  * layout left it (its style the physical one, and no position-try fallback's
  * base kept for the next pass), whose new opacity neither makes nor ends a
  * stacking context, and which can be moved to where its new transform puts
@@ -4433,8 +4518,10 @@ layout_box_paint_patchable(
 	if (box->svg_fo != NULL)
 		return 0;
 
-	/* The element's one box, standing as the layout left it. */
-	if (box->pseudo != 0 || box->continuation || box->fragmented || box->vt_tree || box->physical_style != NULL || box->try_base != NULL)
+	/* The element's one box, or its ::before's or ::after's, standing as the layout left it. */
+	if (box->pseudo != 0 && box->pseudo != CSS_PSEUDO_ELEMENT_BEFORE && box->pseudo != CSS_PSEUDO_ELEMENT_AFTER)
+		return 0;
+	if (box->continuation || box->fragmented || box->vt_tree || box->physical_style != NULL || box->try_base != NULL)
 		return 0;
 	if (box->split_of != NULL || box->split_style != NULL || box->split_lead != NULL || box->split_tail != NULL || box->split_part != 0)
 		return 0;
@@ -4471,8 +4558,9 @@ layout_box_transform_differs(
  * it, as the final pass of a layout would (box_transform_place), without
  * anything else of the tree changing: a block with a transform before and
  * after (so it contains the boxes out of the flow inside it, and makes a
- * stacking context either way), not the root, nor an atomic or replaced
- * piece of a line, whose transform scales, turns or skews when it did if
+ * stacking context either way), not the root, nor an atomic piece of a
+ * line (a replaced block with no box inside only where the new transform
+ * leaves it at its place and size), whose transform scales, turns or skews when it did if
  * something is inside it (whether the boxes inside it are painted in their
  * own turns depends on that), that is not a sticky box (whose pin is made of
  * where it and its containing block stand), nor placed by an anchor or in a
@@ -4518,8 +4606,12 @@ box_transform_patchable(
 	int scrolled;
 	int scaled;
 
-	/* A block with a transform before and after, not the root, nor a piece of a line. */
-	if (box->kind != LAYOUT_BLOCK || box->atomic || box->replaced || box->parent == NULL || box->node == NULL || !box->node_element)
+	/* A block with a transform before and after, not the root, nor a piece of a line; an element's, or a ::before's or ::after's. */
+	if (box->kind != LAYOUT_BLOCK || box->atomic || box->parent == NULL)
+		return 0;
+	if (box->replaced && box->first_child != NULL)
+		return 0;
+	if (box->pseudo == 0 && (box->node == NULL || !box->node_element))
 		return 0;
 	if (!(box->style->transform_set || box->style->transform_own != 0) || !(from->transform_set || from->transform_own != 0))
 		return 0;
@@ -4557,6 +4649,14 @@ box_transform_patchable(
 	moved.style = &style;
 	box_transform_place(&moved, &dx, &dy);
 	moved.y += dy;
+
+	/* A replaced box (an svg's picture drawn as a block) is taken only where it stands, at its size: one the transform only turns. */
+	if (box->replaced) {
+		if (dx != 0 || dy != 0 || moved.x != box->x || moved.y != box->y)
+			return 0;
+		if (moved.width != box->width || moved.height != box->height)
+			return 0;
+	}
 
 	/* Nothing inside placed apart from it (the boxes out of the flow it contains stay where they are when nothing inside moves). */
 	if (!box_transform_contained(box, dx == 0 && dy == 0, 0))

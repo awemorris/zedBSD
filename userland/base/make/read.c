@@ -13,10 +13,12 @@
  * A makefile is read a logical line at a time: a line that ends with a
  * backslash goes on on the next.  A line that starts with a tab after a
  * rule is a line of that rule's recipe and is kept as it is.  Any other
- * line loses its comment and is a directive (include, the conditionals,
+ * line loses its comment, which starts at a # outside any $(...) that no
+ * backslash escapes, and is a directive (include, the conditionals,
  * define, export, unexport, override), an assignment, or a rule, told
  * apart by the first : or = outside any $(...).  What follows the ; of a
- * rule is the first line of its recipe, kept as it is too.  Targets and
+ * rule is the first line of its recipe, kept as it is too.  A backslash
+ * makes a : or a ; of a rule a character of a name.  Targets and
  * prerequisites are expanded when the rule is read; recipes when they
  * run.
  */
@@ -97,8 +99,9 @@ static void end_rule(struct reader *reader);
 static void add_recipe_line(struct reader *reader, const char *line);
 static void join_continuations(char *line);
 static void strip_comment(char *line);
+static size_t reference_length(const char *text);
+static size_t escape_length(const char *text, char character);
 static char *skip_blanks(char *text);
-static void trim_trailing(char *text);
 static int word_is(const char *text, const char *word, char **rest);
 static int is_used(const struct reader *reader);
 static int conditional_directive(struct reader *reader, char *text);
@@ -113,6 +116,8 @@ static int find_separator(const char *text, const char **separator, enum assign_
 static void process_assignment(struct reader *reader, char *text, const char *separator, enum assign_kind kind, size_t operator_length, enum variable_origin origin, int export);
 static char *cut_recipe(char *line);
 static void process_rule(struct reader *reader, char *text, const char *colon, char *recipe);
+static char **expand_names(const struct expansion *context, const char *text, size_t *count);
+static void halve_trailing_backslashes(char *text);
 static void process_target_variable(struct reader *reader, char **targets, size_t target_count, char *text);
 static void process_vpath(struct reader *reader, char *rest);
 static void process_expanded(struct reader *reader, char *line, char *recipe);
@@ -428,11 +433,14 @@ process_line(
 	reader->written.length = 0;
 	buffer_add_string(&reader->written, line);
 
-	/* Its backslash-newlines become spaces, its comment goes. */
+	/*
+	 * Its backslash-newlines become spaces, its comment goes.  The blanks
+	 * before the comment, or at the end, stay: they are part of the value
+	 * of a variable, and nothing else counts them.
+	 */
 	join_continuations(line);
 	strip_comment(line);
 	text = skip_blanks(line);
-	trim_trailing(text);
 	if (text[0] == '\0')
 		return;
 
@@ -527,14 +535,12 @@ process_line(
 	 * is before the ; is read as the rest of a makefile is.
 	 */
 	recipe = cut_recipe(reader->written.text);
-	if (recipe != NULL) {
-		join_continuations(reader->written.text);
-		strip_comment(reader->written.text);
-		text = skip_blanks(reader->written.text);
-		if (text[0] == '\0')
-			make_file_fatal(reader->file, reader->line, "missing rule before recipe");
-		found = find_separator(text, &separator, &kind, &operator_length);
-	}
+	join_continuations(reader->written.text);
+	strip_comment(reader->written.text);
+	text = skip_blanks(reader->written.text);
+	if (text[0] == '\0')
+		make_file_fatal(reader->file, reader->line, "missing rule before recipe");
+	found = find_separator(text, &separator, &kind, &operator_length);
 
 	/* A rule. */
 	if (found == 2) {
@@ -572,7 +578,7 @@ process_expanded(
 	context.line = reader->line;
 	expanded = expand(&context, line);
 	text = skip_blanks(expanded);
-	trim_trailing(text);
+	make_trim_trailing(text);
 	if (text[0] == '\0') {
 		free(expanded);
 		return;
@@ -721,8 +727,9 @@ join_continuations(
 }
 
 /*
- * Cuts a line at its comment: the first # that no backslash escapes.
- * \# is a #.
+ * Cuts a line at its comment: the first # outside $(...) and ${...} that
+ * no backslash escapes.  \# is a # (and \\ before a # is a backslash);
+ * inside a reference neither # nor a backslash means anything.
  */
 static void
 strip_comment(
@@ -730,15 +737,34 @@ strip_comment(
 {
 	char *read;
 	char *write;
+	size_t length;
 
 	/* Copies the line onto itself up to the comment. */
 	read = line;
 	write = line;
 	while (*read != '\0') {
-		if (read[0] == '\\' && read[1] == '#') {
-			*write = '#';
-			write++;
-			read += 2;
+		/* A reference is kept as it is, with any # in it. */
+		if (*read == '$') {
+			length = reference_length(read);
+			memmove(write, read, length);
+			write += length;
+			read += length;
+			continue;
+		}
+
+		/* Of the backslashes before a #, each two are one, and an odd one makes the # a character. */
+		length = escape_length(read, '#');
+		if (length > 0) {
+			memset(write, '\\', length / 2U);
+			write += length / 2U;
+			read += length;
+			if (length % 2U != 0) {
+				*write = '#';
+				write++;
+				read++;
+			}
+
+			/* The line goes on after the character, or at the comment. */
 			continue;
 		}
 
@@ -754,6 +780,76 @@ strip_comment(
 	*write = '\0';
 }
 
+/*
+ * Returns the length of what the $ at the start of a text begins: a
+ * reference in $(...) or ${...} up to the bracket that closes it, where
+ * only brackets of the same kind nest, as when it is expanded, and the
+ * whole text when none closes it; or the $ and the character after it
+ * unless that is a backslash.
+ */
+static size_t
+reference_length(
+	const char *text)
+{
+	const char *cursor;
+	char open;
+	char close;
+	int depth;
+
+	/* A $ at the very end, or before a backslash, which may escape what follows. */
+	open = text[1];
+	if (open == '\0' || open == '\\')
+		return 1;
+
+	/* $x or $$. */
+	if (open != '(' && open != '{')
+		return 2;
+
+	/* The bracket that closes the reference. */
+	close = ')';
+	if (open == '{')
+		close = '}';
+
+	/* Each character after the $ until as many brackets closed as opened. */
+	depth = 0;
+	for (cursor = text + 1; *cursor != '\0'; cursor++) {
+		if (*cursor == open)
+			depth++;
+		if (*cursor != close)
+			continue;
+		depth--;
+		if (depth == 0)
+			return (size_t)(cursor - text) + 1U;
+	}
+
+	/* None closes it: the rest of the text. */
+	return (size_t)(cursor - text);
+}
+
+/*
+ * Returns how many backslashes a text starts with when the character they
+ * may escape follows them (it is escaped when they are odd), or 0.
+ */
+static size_t
+escape_length(
+	const char *text,
+	char character)
+{
+	size_t length;
+
+	/* The backslashes. */
+	length = 0;
+	while (text[length] == '\\')
+		length++;
+
+	/* They escape nothing before any other character. */
+	if (text[length] != character)
+		return 0;
+
+	/* Succeeded: how many they are. */
+	return length;
+}
+
 /* Returns the text after its leading blanks. */
 static char *
 skip_blanks(
@@ -765,20 +861,6 @@ skip_blanks(
 
 	/* Succeeded. */
 	return text;
-}
-
-/* Removes the blanks at the end of a text. */
-static void
-trim_trailing(
-	char *text)
-{
-	size_t length;
-
-	/* Back over spaces and tabs. */
-	length = strlen(text);
-	while (length > 0 && (text[length - 1U] == ' ' || text[length - 1U] == '\t'))
-		length--;
-	text[length] = '\0';
 }
 
 /*
@@ -849,6 +931,14 @@ conditional_directive(
 		if (reader->depth == 0)
 			make_file_fatal(reader->file, reader->line, "extraneous 'endif'");
 		reader->depth--;
+
+		/* Text after it means nothing, which GNU make says too. */
+		if (rest[0] != '\0') {
+			fflush(stdout);
+			fprintf(stderr, "%s:%ld: extraneous text after 'endif' directive\n", reader->file, reader->line);
+		}
+
+		/* The conditional is closed. */
 		return 1;
 	}
 
@@ -966,7 +1056,7 @@ evaluate_condition(
 	arguments = skip_blanks(arguments);
 	if (keyword == CONDITION_IFDEF || keyword == CONDITION_IFNDEF) {
 		name = expand(&context, arguments);
-		trim_trailing(name);
+		make_trim_trailing(name);
 		variable = variable_lookup(&make_global_scope, name, strlen(name));
 		free(name);
 		defined = 0;
@@ -1035,9 +1125,9 @@ split_comparison(
 		*comma = '\0';
 		*cursor = '\0';
 		*first = skip_blanks(arguments + 1);
-		trim_trailing(*first);
+		make_trim_trailing(*first);
 		*second = skip_blanks(comma + 1);
-		trim_trailing(*second);
+		make_trim_trailing(*second);
 		return 1;
 	}
 
@@ -1101,7 +1191,7 @@ read_define(
 	}
 
 	/* The name without its trailing blanks. */
-	trim_trailing(name);
+	make_trim_trailing(name);
 
 	/* The body, up to the endef that matches (a define inside nests). */
 	memset(&line, 0, sizeof(line));
@@ -1134,7 +1224,7 @@ read_define(
 	context.file = reader->file;
 	context.line = reader->line;
 	expanded = expand(&context, name);
-	trim_trailing(expanded);
+	make_trim_trailing(expanded);
 	variable_assign(&make_global_variables, expanded, buffer_text(&value), kind, origin, &context);
 	if (export) {
 		variable = variable_lookup(&make_global_scope, expanded, strlen(expanded));
@@ -1303,6 +1393,7 @@ process_export(
  * Finds the first : or = outside $(...) and ${...} in a line.  Returns 1
  * for an assignment (with its kind and the length of its operator, from
  * *separator), 2 for a rule (*separator at the colon), and 0 for neither.
+ * A : that a backslash escapes is part of a name and makes no rule.
  */
 static int
 find_separator(
@@ -1312,26 +1403,16 @@ find_separator(
 	size_t *operator_length)
 {
 	const char *cursor;
-	int depth;
+	size_t length;
 
-	/* Brackets hide what is inside them. */
-	depth = 0;
-	for (cursor = text; *cursor != '\0'; cursor++) {
-		if (*cursor == '(' || *cursor == '{') {
-			depth++;
+	/* Each character outside the references, which are passed over whole. */
+	cursor = text;
+	while (*cursor != '\0') {
+		if (*cursor == '$') {
+			length = reference_length(cursor);
+			cursor += length;
 			continue;
 		}
-
-		/* A closing bracket. */
-		if (*cursor == ')' || *cursor == '}') {
-			if (depth > 0)
-				depth--;
-			continue;
-		}
-
-		/* Inside brackets nothing separates. */
-		if (depth > 0)
-			continue;
 
 		/* =, and the operators that end in it. */
 		if (*cursor == '=') {
@@ -1356,7 +1437,11 @@ find_separator(
 			return 1;
 		}
 
-		/* := and ::= are assignments; any other colon makes a rule. */
+		/* The backslashes before a colon belong to it. */
+		length = escape_length(cursor, ':');
+		cursor += length;
+
+		/* := and ::= are assignments, whatever is before them. */
 		if (*cursor == ':') {
 			if (cursor[1] == '=') {
 				*kind = ASSIGN_SIMPLE;
@@ -1373,10 +1458,15 @@ find_separator(
 				return 1;
 			}
 
-			/* Any other colon: a rule. */
-			*separator = cursor;
-			return 2;
+			/* Any other colon that is not escaped: a rule. */
+			if (length % 2U == 0) {
+				*separator = cursor;
+				return 2;
+			}
 		}
+
+		/* Any other character is part of a name. */
+		cursor++;
 	}
 
 	/* Neither. */
@@ -1411,9 +1501,9 @@ process_assignment(
 	context.file = reader->file;
 	context.line = reader->line;
 	name = make_strndup(text, (size_t)(separator - text));
-	trim_trailing(name);
+	make_trim_trailing(name);
 	expanded = expand(&context, skip_blanks(name));
-	trim_trailing(expanded);
+	make_trim_trailing(expanded);
 	if (expanded[0] == '\0')
 		make_file_fatal(reader->file, reader->line, "empty variable name");
 
@@ -1435,57 +1525,74 @@ process_assignment(
 
 /*
  * Cuts a line, as it was written, at the ; that starts a rule's recipe:
- * the first one outside $(...) and ${...} and before any comment.
- * Returns the text after it, or NULL when there is none.
+ * the first one outside $(...) and ${...} and before any comment that no
+ * backslash escapes.  An escaped one loses its backslash.  Returns the
+ * text after the ;, or NULL when there is none.
  */
 static char *
 cut_recipe(
 	char *line)
 {
-	char *cursor;
-	int depth;
+	char *read;
+	char *write;
+	size_t length;
+	int in_comment;
 
-	/* Each character, with how many brackets of a reference are open. */
-	depth = 0;
-	for (cursor = line; *cursor != '\0'; cursor++) {
-		/* \# is no comment, and $$ starts no reference. */
-		if ((cursor[0] == '\\' && cursor[1] == '#') ||
-		    (cursor[0] == '$' && cursor[1] == '$')) {
-			cursor++;
+	/* Copies the line onto itself, less the backslashes that escape a ;. */
+	read = line;
+	write = line;
+	in_comment = 0;
+	while (*read != '\0') {
+		/* A reference is kept as it is. */
+		if (*read == '$') {
+			length = reference_length(read);
+			memmove(write, read, length);
+			write += length;
+			read += length;
 			continue;
 		}
 
-		/* A reference opens with $( or ${. */
-		if (cursor[0] == '$' && (cursor[1] == '(' || cursor[1] == '{')) {
-			depth++;
-			cursor++;
-			continue;
-		}
-
-		/* Inside a reference only the brackets matter. */
-		if (depth > 0) {
-			if (*cursor == '(' || *cursor == '{') {
-				depth++;
-			} else if (*cursor == ')' || *cursor == '}') {
-				depth--;
-			}
-
-			/* The rest is the reference's. */
+		/* So is a # with the backslashes before it, which strip_comment() reads. */
+		length = escape_length(read, '#');
+		if (length > 0 || *read == '#') {
+			if (length % 2U == 0)
+				in_comment = 1;
+			memmove(write, read, length + 1U);
+			write += length + 1U;
+			read += length + 1U;
 			continue;
 		}
 
 		/* A comment hides the rest of the line. */
-		if (*cursor == '#')
-			return NULL;
+		if (in_comment) {
+			*write = *read;
+			write++;
+			read++;
+			continue;
+		}
+
+		/* Of the backslashes before a ;, each two are one, and an odd one makes the ; a character. */
+		length = escape_length(read, ';');
+		if (length > 0) {
+			memset(write, '\\', length / 2U);
+			write += length / 2U;
+			read += length;
+		}
 
 		/* The recipe: the line ends before its ;. */
-		if (*cursor == ';') {
-			*cursor = '\0';
-			return cursor + 1;
+		if (*read == ';' && length % 2U == 0) {
+			*write = '\0';
+			return read + 1;
 		}
+
+		/* Any other character is the line's. */
+		*write = *read;
+		write++;
+		read++;
 	}
 
 	/* The line has none. */
+	*write = '\0';
 	return NULL;
 }
 
@@ -1511,7 +1618,6 @@ process_rule(
 	char **order_only;
 	char *target_text;
 	char *prerequisite_text;
-	char *expanded;
 	char *bar;
 	char *rest;
 	char *start;
@@ -1539,10 +1645,9 @@ process_rule(
 	if (colon > text && colon[-1] == '&')
 		grouped = 1;
 	target_text = make_strndup(text, (size_t)(colon - text) - (size_t)grouped);
-	expanded = expand(&context, target_text);
+	halve_trailing_backslashes(target_text);
+	targets = expand_names(&context, target_text, &target_count);
 	free(target_text);
-	targets = split_words(expanded, &target_count);
-	free(expanded);
 
 	/*
 	 * No targets (a list that expanded to nothing): the line is accepted
@@ -1566,7 +1671,8 @@ process_rule(
 
 	/*
 	 * targets: NAME = value is an assignment of those targets' own.  A ;
-	 * was then in the value, whose rest is read as that of any variable.
+	 * was then in the value, and what follows it is the rest of the value
+	 * as it was written: as in GNU make, a # after a ; starts no comment.
 	 */
 	prerequisite_text = make_strdup(colon + 1);
 	found = find_separator(prerequisite_text, &separator, &kind, &operator_length);
@@ -1576,8 +1682,6 @@ process_rule(
 		if (recipe != NULL) {
 			rest = make_strdup(recipe);
 			join_continuations(rest);
-			strip_comment(rest);
-			trim_trailing(rest);
 			buffer_add_char(&assignment, ';');
 			buffer_add_string(&assignment, rest);
 			free(rest);
@@ -1598,9 +1702,8 @@ process_rule(
 	if (found == 2) {
 		start = prerequisite_text + (separator - prerequisite_text) + 1;
 		start[-1] = '\0';
-		target_text = expand(&context, prerequisite_text);
-		patterns = split_words(target_text, &pattern_count);
-		free(target_text);
+		halve_trailing_backslashes(prerequisite_text);
+		patterns = expand_names(&context, prerequisite_text, &pattern_count);
 		if (pattern_count != 1)
 			make_file_fatal(reader->file, reader->line, "multiple target patterns");
 	}
@@ -1611,15 +1714,11 @@ process_rule(
 	order_only_count = 0;
 	if (bar != NULL) {
 		*bar = '\0';
-		target_text = expand(&context, bar + 1);
-		order_only = split_words(target_text, &order_only_count);
-		free(target_text);
+		order_only = expand_names(&context, bar + 1, &order_only_count);
 	}
 
 	/* The ordinary prerequisites, expanded. */
-	target_text = expand(&context, start);
-	prerequisites = split_words(target_text, &prerequisite_count);
-	free(target_text);
+	prerequisites = expand_names(&context, start, &prerequisite_count);
 
 	/*
 	 * Where each target's list ends now: the prerequisites the rule adds
@@ -1686,6 +1785,75 @@ process_rule(
 }
 
 /*
+ * Expands the names of a rule's targets or prerequisites and splits them.
+ * In each, of the backslashes before a :, each two are one, and the odd
+ * one that made the : a character of the name goes.  A ./ before a name
+ * goes too, so that a pattern matches the names of the target table.
+ */
+static char **
+expand_names(
+	const struct expansion *context,
+	const char *text,
+	size_t *count)
+{
+	char **names;
+	char *expanded;
+	const char *read;
+	char *write;
+	size_t index;
+	size_t length;
+
+	/* The names as they expand: a : in the value of a variable is escaped too. */
+	expanded = expand(context, text);
+	names = split_words(expanded, count);
+	free(expanded);
+
+	/* Each name, copied onto itself. */
+	for (index = 0; index < *count; index++) {
+		read = make_plain_name(names[index]);
+		write = names[index];
+		while (*read != '\0') {
+			length = escape_length(read, ':');
+			memset(write, '\\', length / 2U);
+			write += length / 2U;
+			read += length;
+
+			/* The character after them, or any other. */
+			*write = *read;
+			write++;
+			read++;
+		}
+
+		/* The copy ends. */
+		*write = '\0';
+	}
+
+	/* Succeeded. */
+	return names;
+}
+
+/*
+ * Makes each two backslashes at the end of a text one: they stood before
+ * the : of a rule, which they did not escape.
+ */
+static void
+halve_trailing_backslashes(
+	char *text)
+{
+	size_t length;
+	size_t backslashes;
+
+	/* The backslashes back from the end. */
+	length = strlen(text);
+	backslashes = 0;
+	while (backslashes < length && text[length - backslashes - 1U] == '\\')
+		backslashes++;
+
+	/* Half of them go. */
+	text[length - backslashes / 2U] = '\0';
+}
+
+/*
  * Assigns a variable of some targets' own (targets: NAME op value, with
  * export or override allowed before the name).
  */
@@ -1728,9 +1896,9 @@ process_target_variable(
 	context.file = reader->file;
 	context.line = reader->line;
 	name = make_strndup(text, (size_t)(separator - text));
-	trim_trailing(name);
+	make_trim_trailing(name);
 	expanded = expand(&context, name);
-	trim_trailing(expanded);
+	make_trim_trailing(expanded);
 
 	/* Each target gets it. */
 	rule_define_variable(targets, target_count, skip_blanks(expanded), skip_blanks((char *)separator + operator_length), kind, origin, &context);

@@ -1331,6 +1331,7 @@ page_start_scripts(
 	host.cascaded_style = page_cascaded_style;
 	host.custom_style = page_custom_style;
 	host.scroll_to = page_scroll_to;
+	host.scroll_reveal = page_auto_reveal;
 	host.rendering = page_rendering;
 	host.yield = page_yield;
 	host.frame_count = page_frame_count;
@@ -1386,7 +1387,11 @@ page_start_scripts(
 	host.link_sheet_state = page_sheets_link_state;
 	host.sheets_generation = page_sheets_frame_generation;
 	host.sheets_came = page_sheets_came;
+
+	/* The window's interfaces live as long as it does, so they are made among the old cells. */
+	vm_heap_pretenure_begin(page->heap);
 	error = bind_window_create(page->realm, page->document, &host, &page->window);
+	vm_heap_pretenure_end(page->heap);
 	if (error != 0)
 		return error;
 
@@ -5776,6 +5781,10 @@ script_needs_layout(
 
 	/* Images that arrived since the layout. */
 	if (page->laid_out_images != page->images_generation)
+		return 1;
+
+	/* Elements with content-visibility auto whose content is shown or skipped now. */
+	if (page->laid_out_auto != page->auto_generation)
 		return 1;
 
 	/* Style sheets that arrived since the styling, once no other is on its way (the page is styled again once for them all). */

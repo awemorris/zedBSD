@@ -54,6 +54,7 @@ LIBBROWSER_SCRIPT_SOURCES := $(LIBBROWSER_OS_SOURCES) \
 	$(LIBBROWSER_DIR)/vm/jit/masm.c \
 	$(LIBBROWSER_DIR)/vm/jit/masm-x86_64.c \
 	$(LIBBROWSER_DIR)/vm/jit/masm-check.c \
+	$(LIBBROWSER_DIR)/vm/jit/baseline.c \
 	$(LIBBROWSER_DIR)/js/lexer.c \
 	$(LIBBROWSER_DIR)/js/parser.c \
 	$(LIBBROWSER_DIR)/js/parse_expr.c \
@@ -194,6 +195,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/bind/element.c \
 	$(LIBBROWSER_DIR)/bind/attr.c \
 	$(LIBBROWSER_DIR)/bind/click.c \
+	$(LIBBROWSER_DIR)/bind/control-check.c \
 	$(LIBBROWSER_DIR)/bind/submit.c \
 	$(LIBBROWSER_DIR)/bind/html-reflection.c \
 	$(LIBBROWSER_DIR)/bind/html-input.c \

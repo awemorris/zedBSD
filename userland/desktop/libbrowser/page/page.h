@@ -628,6 +628,10 @@ struct page {
 	struct wb_vector *session_areas;
 	uint32_t images_generation;
 	uint32_t laid_out_images;
+	/* How many times an element with content-visibility auto was judged otherwise, the count the layout was made with, and how many such elements the layout has. */
+	uint32_t auto_generation;
+	uint32_t laid_out_auto;
+	size_t auto_count;
 	/* The images that came that any box may show (not only the boxes of the <img> elements watched for them, which are marked), and the count the layout was made with. */
 	uint32_t images_whole_generation;
 	uint32_t laid_out_images_whole;
@@ -784,6 +788,8 @@ struct page {
 	int list_x;
 	int list_y;
 	double list_scroll_due;
+	/* The slider the main button's press landed on (a root of the heap; NULL: none): a drag moves its value, the release fires change. */
+	struct dom_element *range_pressed;
 	/* The type-ahead of a closed select: the text typed, its length, and when the last character came (the page's time). */
 	uint16_t select_typed[32];
 	size_t select_typed_length;
@@ -844,6 +850,8 @@ struct page {
 	int frame_seen_any;
 	double frame_seen[4];
 	int scroll_requested;
+	/* How far page_auto_hold moved the scroll with the content since the view last took it (device pixels). */
+	double scroll_held;
 	/* The URL's fragment was scrolled to after the parse, and where that put the scroll: the window's load scrolls to it
 	 * again (what loaded since may have moved it), unless the scroll moved in between. */
 	int fragment_pending;
@@ -1196,6 +1204,10 @@ struct dom_element *page_select_typeahead(struct page *page, struct dom_element 
 int page_select_key(struct page *page, const char *key, const char *text, unsigned modifiers, int *handled);
 int page_list_box_drag(struct page *page, const struct page_pointer *pointer);
 int page_list_box_scroll(struct page *page);
+int page_range_press(struct page *page, const struct page_pointer *pointer);
+int page_range_drag(struct page *page, const struct page_pointer *pointer);
+int page_range_release(struct page *page);
+int page_range_key(struct page *page, const char *key, unsigned modifiers, int *handled);
 int page_focus_move(struct page *page, int backward);
 int page_focus_field(struct page *page, const char *token);
 int page_window_focus(struct page *page, int focused);
@@ -1355,6 +1367,25 @@ void page_observers_note(struct page *page, struct bind_window *from, int what);
 void page_frames_note(void *context, struct bind_window *window, int what);
 /* Tells whether an animation frame of a window below the page's waits for a present. */
 int page_frames_waiting(struct page *page);
+/* The element whose place in the viewport stays as content-visibility auto shows content above it (NULL: none), and its top in the layout it was found in. */
+struct page_anchor {
+	const struct dom_node *node;
+	layout_unit top;
+};
+/* Finds the element that is to stay where it is in the viewport while the page is laid out again as judged. */
+void page_auto_anchor(struct page *page, struct page_anchor *anchor);
+/* Moves the page's scroll by as much as the layout made since moved that element; its scroll event is due. */
+void page_auto_hold(struct page *page, const struct page_anchor *anchor);
+/* Judges which elements with content-visibility auto are near the viewport (only the ones not judged yet when new_only); returns 1 when the page is to be laid out again. */
+int page_auto_judge(struct page *page, int new_only);
+/* Keeps the sizes the elements with content-visibility auto have with their content laid out. */
+void page_auto_remember(struct page *page);
+/* Tells whether a node without a box is in the content that content-visibility auto skips, and is drawn when that is shown. */
+int page_auto_shown(struct page *page, const struct dom_node *node);
+/* Has the content a node is in shown where content-visibility auto skips it. */
+void page_auto_reveal(void *context, struct dom_node *node);
+/* Tells the window how much waits to come near the viewport, so that a scroll asks for a rendering update. */
+void page_publish_waiting(struct page *page);
 /* Tells whether a node of the page's own document has a box in the layout, by the box index (the layout must be current). */
 int page_node_has_box(struct page *page, const struct dom_node *node);
 /* Tells whether an element of the page whose animation only turns may be in sight (0: hidden, or far out of the view; a css_motions_mark test). */

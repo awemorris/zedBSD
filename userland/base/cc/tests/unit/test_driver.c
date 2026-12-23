@@ -223,6 +223,26 @@ expect_accepted(
 	session_stop(&session);
 }
 
+/* Checks how far a command line goes. */
+static void
+expect_mode(
+	enum ccd_utility utility,
+	const char *line,
+	enum ccd_mode mode)
+{
+	struct session session;
+	int status;
+
+	/* The parse alone settles it. */
+	session_start(&session, utility);
+	status = session_parse(&session, line);
+	CHECK_I64(status, 0);
+	if (session.options.mode != mode)
+		printf("  the mode of `%s'\n", line);
+	CHECK_I64(session.options.mode, mode);
+	session_stop(&session);
+}
+
 /* Makes the working directory and the directory of this run. */
 static void
 work_setup(void)
@@ -459,7 +479,8 @@ test_parse_posix_options(void)
 	session_stop(&session);
 	session_start(&session, CCD_UTILITY_CC);
 	status = session_parse(&session, "-c -fsyntax-only -S a.c");
-	CHECK_I64(status, -1);
+	CHECK_I64(status, 0);
+	CHECK_I64(session.options.mode, CCD_MODE_SYNTAX);
 	session_stop(&session);
 	session_start(&session, CCD_UTILITY_CC);
 	status = session_parse(&session, "-c -fsyntax-only a.c");
@@ -1001,6 +1022,17 @@ test_usage_errors(void)
 	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s -no-pie a.c", "-no-pie");
 	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s -no-pie -static a.c");
 	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s -static -no-pie a.c");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s -static -no-pie -pie a.c", "-no-pie");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s -shared -no-pie -o x.so a.c", "-no-pie");
+
+	/* The object of -r is no program, and without a link there is none: -no-pie is no matter then. */
+	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s -r -no-pie a.c");
+	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s -no-pie -r a.c");
+	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s -c -no-pie a.c");
+	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s -no-pie -c a.c");
+	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s -E -no-pie a.c");
+	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s -S -no-pie a.c");
+	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s -fsyntax-only -no-pie a.c");
 
 	/* A run-time directory cannot hold the separators of DT_RUNPATH. */
 	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s -R a:b a.c", "must not contain");
@@ -1031,12 +1063,21 @@ test_usage_errors(void)
 	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s -c a.c b.c");
 	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s -o x a.c b.c");
 
-	/* The stops contradict one another. */
-	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s -c -S a.c", "cannot be used together");
-	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s -E -c a.c", "cannot be used together");
-	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s -c -c a.c");
+	/* Of several stops the earliest stage counts, in any order. */
+	expect_mode(CCD_UTILITY_CC, "-c -c a.c", CCD_MODE_COMPILE);
+	expect_mode(CCD_UTILITY_CC, "-c -S a.c", CCD_MODE_ASSEMBLY);
+	expect_mode(CCD_UTILITY_CC, "-S -c a.c", CCD_MODE_ASSEMBLY);
+	expect_mode(CCD_UTILITY_CC, "-E -c a.c", CCD_MODE_PREPROCESS);
+	expect_mode(CCD_UTILITY_CC, "-c -E a.c", CCD_MODE_PREPROCESS);
+	expect_mode(CCD_UTILITY_CC, "-S -E -c a.c", CCD_MODE_PREPROCESS);
+	expect_mode(CCD_UTILITY_CC, "-c a.c -MM", CCD_MODE_PREPROCESS);
+	expect_mode(CCD_UTILITY_CC, "-M -c a.c", CCD_MODE_PREPROCESS);
+	expect_mode(CCD_UTILITY_CC, "-c -S -fsyntax-only a.c", CCD_MODE_SYNTAX);
+	expect_mode(CCD_UTILITY_CC, "-c -fsyntax-only -E a.c", CCD_MODE_PREPROCESS);
+	expect_mode(CCD_UTILITY_C17, "-c -E a.c", CCD_MODE_PREPROCESS);
+	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s -E -c -o x a.c");
 
-	/* A shared object needs a name; a library or a linker word with -c only warns. */
+	/* A shared object needs a name; a library or a linker word with -c is no matter. */
 	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s -shared a.c", "needs a name");
 	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s -G a.c", "needs a name");
 	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s -shared -o x.so a.c");
@@ -1044,16 +1085,29 @@ test_usage_errors(void)
 	{
 		struct session unused;
 
-		/* The warnings name the library and the linker word that the stop before the link makes useless. */
+		/* The options of the link are left alone without a word when the link is not done, so that -Werror does not fail. */
 		session_start(&unused, CCD_UTILITY_CC);
-		CHECK_I64(session_parse(&unused, "--sysroot=/s -c -lm -Wl,-z,now a.c"), 0);
+		CHECK_I64(session_parse(&unused, "--sysroot=/s -Werror -c -lm -L/x -Wl,-z,now -Xlinker --as-needed -rdynamic a.c"), 0);
 		CHECK_I64(ccd_finish_options(&unused.options, &unused.diag), 0);
-		CHECK_I64(session_log_has(&unused, "-lm is unused"), 1);
-		CHECK_I64(session_log_has(&unused, "linker option -z is unused"), 1);
-		CHECK_U64(unused.diag.warning_count, 3);
+		CHECK_U64(unused.diag.warning_count, 0);
+		CHECK_U64(unused.diag.error_count, 0);
 		session_stop(&unused);
 	}
 	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s -lm a.c");
+
+	/* -r makes one object of the inputs, not a shared object; without the link both words are no matter. */
+	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s -r a.o b.o");
+	expect_accepted(CCD_UTILITY_CC, "-nostdinc -r -o c.o a.o b.o");
+	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s -r -static -o c.o a.o");
+	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s -r -pie -o c.o a.o");
+	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s -r -shared -c a.c");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s -r -shared -o c.o a.o", "-r cannot be used with -shared");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s -G -r -o c.o a.o", "-r cannot be used with -shared");
+
+	/* An object needs neither a run-time loader nor position independent code. */
+	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s --target m68k -r -o c.o a.o");
+	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s --target m68k -r -pie -o c.o a.o");
+	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s --target i386 -r -pie -fno-pic -o c.o a.o");
 }
 
 /* Checks the CPU options: arm64 and riscv64 take what their code runs on, every other target takes any value. */
@@ -1972,7 +2026,6 @@ test_extra_options(void)
 	CHECK_I64(session.options.keep_comments, 1);
 	CHECK_I64(session.options.dump_macros, 1);
 	session_stop(&session);
-	expect_usage_error(CCD_UTILITY_CC, "-M -c a.c", "cannot be used together");
 
 	/* -CC and the letters of -d, the last of M, D, N and U counting, also as words of -Wp. */
 	session_start(&session, CCD_UTILITY_CC);
@@ -2415,6 +2468,20 @@ test_machine_i386(void)
 	expect_features("--sysroot=/s --target x86_64 -mno-mmx -mno-3dnow -mno-avx -mno-sse4.2 a.c", &zc_target_x86_64, 0);
 	expect_features("--sysroot=/s --target x86_64 -mno-sse3 -mno-ssse3 -mno-sse4.1 -mno-avx2 -mno-avx512f a.c", &zc_target_x86_64, 0);
 	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s --target x86_64 -mno-sse -mno-mmx -mno-3dnow -mno-avx -mno-sse4.2 a.c");
+
+	/* x86_64: -msse and -msse2 name what the code uses already; a later -msse2 takes back the words that keep out of the vector registers, and -msse alone does not. */
+	expect_features("--sysroot=/s --target x86_64 -msse -msse2 a.c", &zc_target_x86_64, 0);
+	expect_features("--sysroot=/s --target x86_64 -mno-sse -msse2 a.c", &zc_target_x86_64, 0);
+	expect_features("--sysroot=/s --target x86_64 -mno-sse2 -msse2 a.c", &zc_target_x86_64, 0);
+	expect_features("--sysroot=/s --target x86_64 -mgeneral-regs-only -msse2 a.c", &zc_target_x86_64, 0);
+	expect_features("--sysroot=/s --target x86_64 -mno-sse2 -msse a.c", &zc_target_x86_64, ZC_FEAT_GENERAL_REGS_ONLY);
+	expect_features("--sysroot=/s --target x86_64 -msse2 -mno-sse a.c", &zc_target_x86_64, ZC_FEAT_GENERAL_REGS_ONLY);
+	expect_features("--sysroot=/s --target x86_64 -msse2 -mno-sse2 a.c", &zc_target_x86_64, ZC_FEAT_GENERAL_REGS_ONLY);
+	expect_features("--sysroot=/s --target x86_64 -msse2 -mgeneral-regs-only a.c", &zc_target_x86_64, ZC_FEAT_GENERAL_REGS_ONLY);
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target x86_64 -msse3 a.c", "unknown option");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target x86_64 -mno-ssefoo a.c", "unknown option");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target arm64 -msse2 a.c", "unknown option");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target riscv64 -msse a.c", "unknown option");
 	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target arm64 -mno-sse a.c", "unknown option");
 	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target arm64 -mno-mmx a.c", "unknown option");
 	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target riscv64 -mno-sse a.c", "unknown option");
@@ -3161,6 +3228,405 @@ test_header_end_to_end(void)
 	CHECK_I64(file_exists(path), 0);
 }
 
+/* Runs a tool with words in the run's directory "extra", without a sysroot, and keeps its output in out.txt and err.txt there: the exit status. */
+static int
+run_in_extra(
+	const char *host_bin,
+	const char *tool,
+	const char *words)
+{
+	char command[PATH_MAX_TEST];
+	const char *sysroot;
+	int different;
+	int status;
+
+	/* Only the drivers know the sysroot. */
+	sysroot = "--sysroot /nonexistent";
+	different = strcmp(tool, "cpp");
+	if (different == 0)
+		sysroot = "";
+	different = strcmp(tool, "as");
+	if (different == 0)
+		sysroot = "";
+
+	/* x86_64 is the target, so that the result does not depend on the machine. */
+	snprintf(command, sizeof(command), "cd '%s/extra' && '%s/%s' --target x86_64 %s %s > out.txt 2> err.txt", run_directory, host_bin, tool, sysroot, words);
+	status = run_command(command);
+	return status;
+}
+
+/* Tells whether a file in the run's directory "extra" has text: 1 or 0. */
+static int
+extra_has(
+	const char *name,
+	const char *text)
+{
+	char path[PATH_MAX_TEST];
+	struct zc_buf content;
+	const char *found;
+
+	/* Reads the file and searches it. */
+	snprintf(path, sizeof(path), "%s/extra/%s", run_directory, name);
+	read_text(path, &content);
+	found = strstr((const char *)content.data, text);
+	zc_buf_free(&content);
+	if (found == NULL)
+		return 0;
+
+	/* The text is there. */
+	return 1;
+}
+
+/* Tells whether a file is in the run's directory "extra": 1 or 0. */
+static int
+extra_exists(
+	const char *name)
+{
+	char path[PATH_MAX_TEST];
+	int exists;
+
+	/* The name is one of the directory's. */
+	snprintf(path, sizeof(path), "%s/extra/%s", run_directory, name);
+	exists = file_exists(path);
+	return exists;
+}
+
+/* Checks -r (one object made of the inputs) and the link's options when no link is done. */
+static void
+test_relocatable_end_to_end(void)
+{
+	const char *host_bin;
+	char path[PATH_MAX_TEST];
+	struct zc_buf object;
+	int status;
+
+	/* Without the tools there is nothing to run. */
+	host_bin = getenv("ZCC_HOST_BIN");
+	if (host_bin == NULL || host_bin[0] == '\0') {
+		printf("SKIP test_relocatable_end_to_end: ZCC_HOST_BIN is not set\n");
+		return;
+	}
+	make_directory_in_run("extra");
+	write_file_in_run("extra/r1.c", "int r2(void);\nint r1(void) { return r2(); }\n");
+	write_file_in_run("extra/r2.c", "int r2(void) { return undefined_yet; }\n");
+	write_file_in_run("extra/r3.c", "extern int undefined_yet;\nint r2(void) { return undefined_yet; }\n");
+
+	/* The linker is given -r, and neither the start file nor a library. */
+	status = run_in_extra(host_bin, "cc", "-v -r r1.c r3.c -o r.o");
+	CHECK_I64(status, 0);
+	CHECK_I64(extra_has("err.txt", "\nld -r "), 1);
+	CHECK_I64(extra_has("err.txt", "crt"), 0);
+	CHECK_I64(extra_has("err.txt", "libc"), 0);
+	CHECK_I64(extra_has("err.txt", "--dynamic-linker"), 0);
+
+	/* The output is a relocatable file (ET_REL) for the target, and it is an input of another -r. */
+	snprintf(path, sizeof(path), "%s/extra/r.o", run_directory);
+	read_binary(path, &object);
+	CHECK(object.length > 64);
+	if (object.length > 64) {
+		CHECK_I64(object.data[16], 1);
+		CHECK_I64(object.data[17], 0);
+	}
+	zc_buf_free(&object);
+	status = run_in_extra(host_bin, "cc", "-r -static r.o -o rr.o");
+	CHECK_I64(status, 0);
+	CHECK_I64(extra_exists("rr.o"), 1);
+
+	/* -no-pie is about a program: -r and the commands without a link succeed with it. */
+	status = run_in_extra(host_bin, "cc", "-r -no-pie r1.c -o rn.o");
+	CHECK_I64(status, 0);
+	CHECK_I64(extra_exists("rn.o"), 1);
+	status = run_in_extra(host_bin, "cc", "-no-pie -r r1.c -o rn2.o");
+	CHECK_I64(status, 0);
+	status = run_in_extra(host_bin, "cc", "-c -no-pie r1.c");
+	CHECK_I64(status, 0);
+	status = run_in_extra(host_bin, "cc", "-E -no-pie r1.c");
+	CHECK_I64(status, 0);
+	status = run_in_extra(host_bin, "cc", "-S -no-pie r1.c");
+	CHECK_I64(status, 0);
+	status = run_in_extra(host_bin, "cc", "-no-pie r1.c -o rn");
+	CHECK_I64(status, 2);
+	CHECK_I64(extra_has("err.txt", "-no-pie is not supported"), 1);
+
+	/* A source that fails leaves no output. */
+	status = run_in_extra(host_bin, "cc", "-r r1.c r2.c -o rf.o");
+	CHECK_I64(status, 1);
+	CHECK_I64(extra_exists("rf.o"), 0);
+
+	/* The options of the link say nothing with -c, even with -Werror. */
+	status = run_in_extra(host_bin, "cc", "-Werror -c -r -lm -Wl,-z,now -Xlinker --bogus r1.c -o rc.o");
+	CHECK_I64(status, 0);
+	CHECK_I64(extra_has("err.txt", "unused"), 0);
+	CHECK_I64(extra_exists("rc.o"), 1);
+}
+
+/* Checks the words for the assembler (-Wa, and -Xassembler): they reach it, one it does not know is an error, and they are no matter when nothing is assembled. */
+static void
+test_assembler_words_end_to_end(void)
+{
+	static const char *const unused[] = {
+		"-E -Wa,--bogus wa.c",
+		"-S -Wa,--bogus wa.c",
+		"-M -Wa,--bogus wa.c",
+		"-fsyntax-only -Wa,--bogus wa.c",
+		"-E -Wa,--version wa.c",
+		"-S -Xassembler --bogus wa.c",
+		"-c -Wa,--bogus -x c-header wa.h",
+		"-r -Wa,--bogus wa.o -o wj.o"
+	};
+	const char *host_bin;
+	size_t index;
+	int status;
+
+	/* An argument is needed, the list's words between two commas may be missing. */
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s -c a.c -Xassembler", "needs an argument");
+	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s -c a.c -Wa,");
+
+	/* Without the tools there is nothing to run. */
+	host_bin = getenv("ZCC_HOST_BIN");
+	if (host_bin == NULL || host_bin[0] == '\0') {
+		printf("SKIP test_assembler_words_end_to_end: ZCC_HOST_BIN is not set\n");
+		return;
+	}
+	make_directory_in_run("extra");
+	write_file_in_run("extra/wa.c", "int wa(void) { return 1; }\n");
+	write_file_in_run("extra/wa.h", "int wa(void);\n");
+	write_file_in_run("extra/ww.s", "\t.warning \"careful\"\n\t.text\nww:\tret\n");
+
+	/* The words that are often given are taken, and the object is made. */
+	status = run_in_extra(host_bin, "cc", "-Werror -c -Wa,--noexecstack,,--64 -Xassembler -g -Wa, wa.c");
+	CHECK_I64(status, 0);
+	CHECK_I64(extra_exists("wa.o"), 1);
+	CHECK_I64(extra_has("err.txt", "warning"), 0);
+
+	/* A word the assembler does not know is an error that names it, before anything is made. */
+	status = run_in_extra(host_bin, "cc", "-c -Wa,--noexecstack,--bogus wa.c -o wb.o");
+	CHECK_I64(status, 1);
+	CHECK_I64(extra_has("err.txt", "unknown assembler option `--bogus'"), 1);
+	CHECK_I64(extra_exists("wb.o"), 0);
+	status = run_in_extra(host_bin, "cc", "-c -Xassembler --bogus ww.s -o wb.o");
+	CHECK_I64(status, 1);
+	CHECK_I64(extra_has("err.txt", "unknown assembler option `--bogus'"), 1);
+	status = run_in_extra(host_bin, "cc", "-r -Wa,--bogus wa.c -o wb.o");
+	CHECK_I64(status, 1);
+	CHECK_I64(extra_exists("wb.o"), 0);
+
+	/* The output, the target and the inputs are the driver's to name. */
+	status = run_in_extra(host_bin, "cc", "-c -Wa,-o,wc.o wa.c -o wb.o");
+	CHECK_I64(status, 1);
+	CHECK_I64(extra_has("err.txt", "unknown assembler option `-o'"), 1);
+	status = run_in_extra(host_bin, "cc", "-c -Wa,ww.s wa.c -o wb.o");
+	CHECK_I64(status, 1);
+	CHECK_I64(extra_has("err.txt", "unknown assembler option `ww.s'"), 1);
+	CHECK_I64(extra_exists("wb.o"), 0);
+
+	/* A word for another CPU is refused as the assembler does. */
+	status = run_in_extra(host_bin, "cc", "--target arm64 -c -Wa,--64 wa.c -o wb.o");
+	CHECK_I64(status, 1);
+	CHECK_I64(extra_has("err.txt", "option --64 needs the x86_64 target"), 1);
+
+	/* The words are no matter when nothing is assembled. */
+	for (index = 0; index < ZC_COUNTOF(unused); index++) {
+		status = run_in_extra(host_bin, "cc", unused[index]);
+		if (status != 0)
+			printf("  refused: %s\n", unused[index]);
+		CHECK_I64(status, 0);
+		CHECK_I64(extra_has("err.txt", "bogus"), 0);
+		CHECK_I64(extra_has("out.txt", "zedBSD as"), 0);
+	}
+
+	/* The switches of the warnings: none, all again, and as errors; the last one wins. */
+	status = run_in_extra(host_bin, "cc", "-c ww.s -o w1.o");
+	CHECK_I64(status, 0);
+	CHECK_I64(extra_has("err.txt", "careful"), 1);
+	status = run_in_extra(host_bin, "cc", "-c -Wa,-W ww.s -o w1.o");
+	CHECK_I64(status, 0);
+	CHECK_I64(extra_has("err.txt", "careful"), 0);
+	status = run_in_extra(host_bin, "cc", "-c -Wa,--no-warn ww.s -o w1.o");
+	CHECK_I64(status, 0);
+	CHECK_I64(extra_has("err.txt", "careful"), 0);
+	status = run_in_extra(host_bin, "cc", "-c -Wa,--no-warn,--warn ww.s -o w1.o");
+	CHECK_I64(status, 0);
+	CHECK_I64(extra_has("err.txt", "careful"), 1);
+	status = run_in_extra(host_bin, "cc", "-c -Wa,--fatal-warnings ww.s -o w2.o");
+	CHECK_I64(status, 1);
+	CHECK_I64(extra_has("err.txt", "careful"), 1);
+	CHECK_I64(extra_exists("w2.o"), 0);
+
+	/* --fatal-warnings is about the assembler's warnings, not the compiler's. */
+	write_file_in_run("extra/wn.c", "#warning note\nint wn;\n");
+	status = run_in_extra(host_bin, "cc", "-c -Wa,--fatal-warnings wn.c");
+	CHECK_I64(status, 0);
+	CHECK_I64(extra_has("err.txt", "note"), 1);
+
+	/* The words change the assembler's run alone: a source compiled after an assembled one has its own warnings as before. */
+	write_file_in_run("extra/wq.s", "\t.text\nwq:\tret\n");
+	status = run_in_extra(host_bin, "cc", "-c -Wa,--no-warn ww.s wn.c");
+	CHECK_I64(status, 0);
+	CHECK_I64(extra_has("err.txt", "careful"), 0);
+	CHECK_I64(extra_has("err.txt", "warning: #warning: note"), 1);
+	status = run_in_extra(host_bin, "cc", "-c -Wa,--fatal-warnings wq.s wn.c");
+	CHECK_I64(status, 0);
+	CHECK_I64(extra_has("err.txt", "warning: #warning: note"), 1);
+	CHECK_I64(extra_has("err.txt", "error"), 0);
+
+	/* The command's own -w and -Werror hold for the assembler too. */
+	status = run_in_extra(host_bin, "cc", "-w -c ww.s");
+	CHECK_I64(status, 0);
+	CHECK_I64(extra_has("err.txt", "careful"), 0);
+	status = run_in_extra(host_bin, "cc", "-Werror -c ww.s -o w3.o");
+	CHECK_I64(status, 1);
+	CHECK_I64(extra_has("err.txt", "careful"), 1);
+	CHECK_I64(extra_exists("w3.o"), 0);
+
+	/* --version prints the assembler's identity in place of the work; a word before it is judged first. */
+	status = run_in_extra(host_bin, "cc", "-c -Wa,--version,--bogus wa.c -o wv.o");
+	CHECK_I64(status, 0);
+	CHECK_I64(extra_has("out.txt", "zedBSD as 0.1\nTarget: x86_64"), 1);
+	CHECK_I64(extra_exists("wv.o"), 0);
+	status = run_in_extra(host_bin, "cc", "-c -Wa,--bogus,--version wa.c -o wv.o");
+	CHECK_I64(status, 1);
+	CHECK_I64(extra_has("out.txt", "zedBSD as"), 0);
+
+	/* -v prints the assembler's version line and goes on. */
+	status = run_in_extra(host_bin, "cc", "-c -Wa,-v wa.c -o wv.o");
+	CHECK_I64(status, 0);
+	CHECK_I64(extra_has("err.txt", "zedBSD as 0.1 (target x86_64)\n"), 1);
+	CHECK_I64(extra_exists("wv.o"), 1);
+}
+
+/* Checks the list of the include directories that -v writes: the form other tools read, in the order of the search. */
+static void
+test_include_list_end_to_end(void)
+{
+	static const char *const without_list[] = {
+		"-E -nostdinc il.c",
+		"-c -v -nostdinc il.i",
+		"-c -v -nostdinc il.s"
+	};
+	const char *host_bin;
+	char command[PATH_MAX_TEST];
+	size_t index;
+	int status;
+
+	/* Without the tools there is nothing to run. */
+	host_bin = getenv("ZCC_HOST_BIN");
+	if (host_bin == NULL || host_bin[0] == '\0') {
+		printf("SKIP test_include_list_end_to_end: ZCC_HOST_BIN is not set\n");
+		return;
+	}
+	make_directory_in_run("extra");
+	make_directory_in_run("extra/iq");
+	make_directory_in_run("extra/i1");
+	make_directory_in_run("extra/i2");
+	make_directory_in_run("extra/is");
+	make_directory_in_run("extra/ia");
+	make_directory_in_run("extra/root");
+	make_directory_in_run("extra/root/usr");
+	make_directory_in_run("extra/root/usr/include");
+	write_file_in_run("extra/il.c", "int il;\n");
+	write_file_in_run("extra/il.i", "int il;\n");
+	write_file_in_run("extra/il.s", "\t.text\n");
+	write_file_in_run("extra/il.S", "\t.text\n");
+
+	/* Each kind of directory in the order it is searched; one that does not exist is named before the list. */
+	status = run_in_extra(host_bin, "cc", "--sysroot root -E -v -idirafter ia -isystem is -I i2 -I nope -I i1 -iquote iq il.c");
+	CHECK_I64(status, 0);
+	CHECK_I64(extra_has("err.txt",
+	    "cpp il.c\n"
+	    "ignoring nonexistent directory \"nope\"\n"
+	    "#include \"...\" search starts here:\n"
+	    " iq\n"
+	    "#include <...> search starts here:\n"
+	    " i2\n"
+	    " i1\n"
+	    " is\n"
+	    " root/usr/include\n"
+	    " ia\n"
+	    "End of search list.\n"), 1);
+	CHECK_I64(extra_has("out.txt", "search"), 0);
+
+	/* A file is not a directory, and neither is the standard directory of a sysroot that is not there. */
+	status = run_in_extra(host_bin, "cc", "-c -v -I il.c il.c");
+	CHECK_I64(status, 0);
+	CHECK_I64(extra_has("err.txt",
+	    "ignoring nonexistent directory \"il.c\"\n"
+	    "ignoring nonexistent directory \"/nonexistent/usr/include\"\n"
+	    "#include \"...\" search starts here:\n"
+	    "#include <...> search starts here:\n"
+	    "End of search list.\n"), 1);
+
+	/* Without the standard directory the list ends with the command's own. */
+	status = run_in_extra(host_bin, "cc", "--sysroot root -E -v -nostdinc -I i1 il.S");
+	CHECK_I64(status, 0);
+	CHECK_I64(extra_has("err.txt", "#include <...> search starts here:\n i1\nEnd of search list.\n"), 1);
+	status = run_in_extra(host_bin, "cc", "--sysroot root -E -v -nostdlibinc -I i1 il.c");
+	CHECK_I64(status, 0);
+	CHECK_I64(extra_has("err.txt", "#include <...> search starts here:\n i1\nEnd of search list.\n"), 1);
+
+	/* -Wp,-v writes the list alone, without the driver's trace. */
+	status = run_in_extra(host_bin, "cc", "-c -Wp,-v -nostdinc -I i1 il.c");
+	CHECK_I64(status, 0);
+	CHECK_I64(extra_has("err.txt", "#include <...> search starts here:\n i1\nEnd of search list.\n"), 1);
+	CHECK_I64(extra_has("err.txt", "zedBSD"), 0);
+	CHECK_I64(extra_has("err.txt", "cc1"), 0);
+
+	/* Without -v, and for a source that is not preprocessed, there is no list. */
+	for (index = 0; index < ZC_COUNTOF(without_list); index++) {
+		status = run_in_extra(host_bin, "cc", without_list[index]);
+		CHECK_I64(status, 0);
+		CHECK_I64(extra_has("err.txt", "search"), 0);
+	}
+
+	/* The cpp program writes the same list after its version line. */
+	status = run_in_extra(host_bin, "cpp", "-v -nostdinc -iquote iq -I i1 -P il.c");
+	CHECK_I64(status, 0);
+	CHECK_I64(extra_has("err.txt",
+	    "zedBSD cpp 0.1 (target x86_64)\n"
+	    "#include \"...\" search starts here:\n"
+	    " iq\n"
+	    "#include <...> search starts here:\n"
+	    " i1\n"
+	    "End of search list.\n"), 1);
+
+	/* A shell script that reads the list as build tools do finds the standard directory last. */
+	snprintf(command, sizeof(command), "cd '%s/extra' && '%s/cc' --target x86_64 --sysroot root -v -E -x c /dev/null 2>&1 > out.txt | sed -n '/#include <...> search starts here:/,/End of search list./{/^ /p;}' > err.txt", run_directory, host_bin);
+	status = run_command(command);
+	CHECK_I64(status, 0);
+	CHECK_I64(extra_has("err.txt", " root/usr/include\n"), 1);
+}
+
+/* Checks that .sx is assembler text for the preprocessor, as .S is. */
+static void
+test_assembler_suffixes(void)
+{
+	const char *host_bin;
+	int status;
+
+	/* Without the tools there is nothing to run. */
+	host_bin = getenv("ZCC_HOST_BIN");
+	if (host_bin == NULL || host_bin[0] == '\0') {
+		printf("SKIP test_assembler_suffixes: ZCC_HOST_BIN is not set\n");
+		return;
+	}
+	make_directory_in_run("extra");
+	write_file_in_run("extra/x.sx", "#define NAME sx_name\n\t.text\n\t.globl NAME\n# a comment's text\nNAME:\tret\n");
+
+	/* The driver assembles it after the preprocessor, and -E shows the text. */
+	status = run_in_extra(host_bin, "cc", "-c x.sx");
+	CHECK_I64(status, 0);
+	CHECK_I64(extra_exists("x.o"), 1);
+	status = run_in_extra(host_bin, "cc", "-E x.sx");
+	CHECK_I64(status, 0);
+	CHECK_I64(extra_has("out.txt", "sx_name:"), 1);
+
+	/* The cpp program knows the suffix too: the comment line is no error. */
+	status = run_in_extra(host_bin, "cpp", "x.sx");
+	CHECK_I64(status, 0);
+	CHECK_I64(extra_has("out.txt", "sx_name:"), 1);
+	CHECK_I64(extra_has("err.txt", "error"), 0);
+}
+
 /* Checks that the macros of the features reach the preprocessed text and that the driver's tools take the options. */
 static void
 test_machine_end_to_end(void)
@@ -3455,6 +3921,24 @@ test_extra_options_end_to_end(void)
 	snprintf(command, sizeof(command), "cd '%s' && '%s/cc' --target x86_64 --sysroot /nonexistent -c -include fa.h -include fb.h m.c -o fa.o > out.txt 2> err.txt", path, host_bin);
 	status = run_command(command);
 	CHECK_I64(status, 0);
+
+	/* -E with -c only preprocesses: the text goes to the standard output or to the file -o names, and no object is made. */
+	snprintf(command, sizeof(command), "cd '%s' && '%s/cc' --target x86_64 --sysroot /nonexistent -c -E -P a.c > out.txt 2> err.txt", path, host_bin);
+	status = run_command(command);
+	CHECK_I64(status, 0);
+	snprintf(command, sizeof(command), "%s/out.txt", path);
+	read_text(command, &plain);
+	CHECK_STR((const char *)plain.data, "int a = 1;\n");
+	zc_buf_free(&plain);
+	snprintf(command, sizeof(command), "%s/a.o", path);
+	CHECK_I64(file_exists(command), 0);
+	snprintf(command, sizeof(command), "cd '%s' && '%s/cc' --target x86_64 --sysroot /nonexistent -E -c -P a.c -o both.i > out.txt 2> err.txt", path, host_bin);
+	status = run_command(command);
+	CHECK_I64(status, 0);
+	snprintf(command, sizeof(command), "%s/both.i", path);
+	read_text(command, &plain);
+	CHECK_STR((const char *)plain.data, "int a = 1;\n");
+	zc_buf_free(&plain);
 
 	/* The dependency list follows the order of the command line, and so do the errors for files that are missing. */
 	snprintf(command, sizeof(command), "cd '%s' && '%s/cc' --target x86_64 --sysroot /nonexistent -c -MD -MF order.d -include o.h -include t.h m.c -o order.o > out.txt 2> err.txt", path, host_bin);
@@ -4408,7 +4892,7 @@ test_tool_versions(void)
 	check_printed(host_bin, "cpp", "--target=x86_64 -v -P version.c", "int version;\n");
 	snprintf(path, sizeof(path), "%s/err.txt", run_directory);
 	read_text(path, &output);
-	CHECK_STR((const char *)output.data, "zedBSD cpp 0.1 (target x86_64)\n");
+	CHECK(strncmp((const char *)output.data, "zedBSD cpp 0.1 (target x86_64)\n", 31) == 0);
 	zc_buf_free(&output);
 	write_file_in_run("version.s", "\tnop\n");
 	check_printed(host_bin, "as", "--target=x86_64 -v -o verbose.o version.s", "");
@@ -4470,6 +4954,10 @@ main(void)
 	test_runtime_lowering_end_to_end();
 	test_overaligned_slots_end_to_end();
 	test_extra_options_end_to_end();
+	test_relocatable_end_to_end();
+	test_assembler_words_end_to_end();
+	test_assembler_suffixes();
+	test_include_list_end_to_end();
 	test_end_to_end();
 
 	/* Prints the summary line the test runner reads. */

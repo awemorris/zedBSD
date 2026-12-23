@@ -187,6 +187,14 @@ void pp_options_init(struct pp_options *options, const struct zc_target *target)
 void pp_options_free(struct pp_options *options);
 
 /*
+ * Writes to stream the directories an #include searches, in the order of the
+ * search and in the form other compilers' -v has, which build tools read: the
+ * -iquote directories, then those of <...> up to "End of search list.".  A
+ * directory that does not exist is named before the list and left out of it.
+ */
+void pp_write_search_list(const struct pp_options *options, FILE *stream);
+
+/*
  * Opens the file at path ("-" is the standard input) for preprocessing.
  *
  * Phases 1 and 2 are done at once and the predefined, -D and -U macros
@@ -349,6 +357,7 @@ struct pp_source {
 	long line_offset;		/* presumed line - physical line */
 	char *text;			/* clean text, NUL-terminated (zc_xmalloc) */
 	size_t length;
+	int lacks_newline;		/* the file is not empty and did not end in a new-line, which length then counts all the same */
 	size_t position;		/* next unread character */
 	struct zc_vec line_map;		/* struct pp_line_entry, increasing offset */
 	struct zc_vec conditions;	/* struct pp_condition, innermost last */

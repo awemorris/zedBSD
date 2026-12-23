@@ -81,25 +81,6 @@ static int object_named_scan(const struct vm_object *object, int *has_index, int
 static int object_array_key_compare(const void *left, const void *right);
 static void object_array_keys_trace(struct vm_heap *heap, void *context);
 
-/*
- * Marks the cell a value refers to, if it refers to one.
- */
-void
-vm_heap_mark_value(
-	struct vm_heap *heap,
-	vm_value value)
-{
-	int is_cell;
-
-	/* Numbers and constants refer to nothing. */
-	is_cell = vm_value_is_cell(value);
-	if (!is_cell)
-		return;
-
-	/* The cell. */
-	vm_heap_mark(heap, vm_value_as_cell(value));
-}
-
 /* Marks by value the values a C array keeps (struct vm_value_list, a tracer's context). */
 void
 vm_value_list_trace(
@@ -2291,6 +2272,87 @@ out:
 	free(sources);
 	free(values);
 	return error;
+}
+
+/*
+ * Changes the attributes of an object's named properties in one step (the
+ * path from the root shape is made once, not once for each property).
+ */
+int
+vm_object_map_attributes(
+	struct vm_heap *heap,
+	struct vm_object *object,
+	vm_attribute_map map,
+	void *context)
+{
+	struct vm_shape *shape;
+	vm_value *keys;
+	uint32_t *slots;
+	uint32_t *attributes;
+	uint32_t count;
+	uint32_t wanted;
+	uint32_t index;
+	int changed;
+	int error;
+
+	/* An object with no named property has nothing to change. */
+	count = vm_shape_count(object->shape);
+	if (count == 0U)
+		return 0;
+
+	/* The layout: keys, slots and attributes in the order the properties were added. */
+	keys = calloc(count, sizeof(*keys));
+	slots = calloc(count, sizeof(*slots));
+	attributes = calloc(count, sizeof(*attributes));
+	if (keys == NULL ||
+	    slots == NULL ||
+	    attributes == NULL) {
+		free(keys);
+		free(slots);
+		free(attributes);
+		return ENOMEM;
+	}
+
+	/* Fills them from the shape. */
+	vm_shape_keys(object->shape, keys, slots, attributes);
+
+	/* Asks for each property's new attributes, keeping them in place of the old ones. */
+	changed = 0;
+	for (index = 0; index < count; index++) {
+		/* The values are not moved, so a property's slot must be its place in the order. */
+		assert(slots[index] == index);
+		wanted = map(context, keys[index], attributes[index]);
+		assert(((wanted ^ attributes[index]) & (VM_PROPERTY_ACCESSOR | VM_PROPERTY_WRITABLE)) == 0U);
+		if (wanted != attributes[index])
+			changed = 1;
+		attributes[index] = wanted;
+	}
+
+	/* An object whose attributes all stay keeps its shape. */
+	error = 0;
+	shape = object->shape;
+	if (changed) {
+		/* The new path from the root (each shape on it lives through its parent's transitions). */
+		shape = vm_shape_root(heap);
+		if (shape == NULL)
+			error = ENOMEM;
+		for (index = 0; error == 0 && index < count; index++) {
+			shape = vm_shape_add(heap, shape, keys[index], attributes[index]);
+			if (shape == NULL)
+				error = ENOMEM;
+		}
+	}
+
+	/* The lists of the old layout are no longer needed. */
+	free(keys);
+	free(slots);
+	free(attributes);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the object has its new attributes (a shape is never young: no barrier for it). */
+	object->shape = shape;
+	return 0;
 }
 
 /* Tells whether a key is an array's length. */
