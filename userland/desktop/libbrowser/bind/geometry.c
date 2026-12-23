@@ -118,6 +118,7 @@ static void geometry_reveal(struct bind_window *window, struct dom_element *elem
 static void geometry_element_scroll(struct bind_window *window, struct dom_element *element, double x, int given_x, double y, int given_y);
 static double geometry_element_zoom(struct bind_window *window, struct dom_element *element);
 static int geometry_is_root(const struct bind_window *window, const struct dom_element *element);
+static void geometry_scroll_current(struct bind_window *window, double *x, double *y);
 static void geometry_scroll(const struct bind_window *window, double *x, double *y);
 static double geometry_round(double value);
 static int geometry_measure_zoomed(int part, int root);
@@ -1540,9 +1541,9 @@ bind_window_scroll_x(
 	UNUSED_PARAMETER(args);
 	UNUSED_PARAMETER(count);
 
-	/* The document's scroll. */
+	/* The document's scroll, held within what it scrolls over now. */
 	window = bind_window_of(realm);
-	geometry_scroll(window, &scroll_x, &scroll_y);
+	geometry_scroll_current(window, &scroll_x, &scroll_y);
 
 	/* Succeeded: across. */
 	*result = vm_value_number(scroll_x);
@@ -1566,9 +1567,9 @@ bind_window_scroll_y(
 	UNUSED_PARAMETER(args);
 	UNUSED_PARAMETER(count);
 
-	/* The document's scroll. */
+	/* The document's scroll, held within what it scrolls over now. */
 	window = bind_window_of(realm);
-	geometry_scroll(window, &scroll_x, &scroll_y);
+	geometry_scroll_current(window, &scroll_x, &scroll_y);
 
 	/* Succeeded: down. */
 	*result = vm_value_number(scroll_y);
@@ -1983,6 +1984,34 @@ geometry_element_zoom(
 	if (!geometry_box(window, element, &box) || !(box.zoom > 0.0))
 		return 1.0;
 	return box.zoom;
+}
+
+/*
+ * Finds how far the document is scrolled once it is laid out as it now is: a
+ * place past the start of the scroll range may be past its end, so the layout
+ * is brought up to date first (a page at its top needs none).
+ */
+static void
+geometry_scroll_current(
+	struct bind_window *window,
+	double *x,
+	double *y)
+{
+	struct bind_box box;
+	struct dom_node *root;
+
+	/* The origin is within any range. */
+	geometry_scroll(window, x, y);
+	if (*x == 0.0 && *y == 0.0)
+		return;
+
+	/* The root element's box has the page laid out. */
+	for (root = window->document->node.first_child; root != NULL && root->type != DOM_ELEMENT; root = root->next)
+		continue;
+	if (root == NULL)
+		return;
+	(void)geometry_box(window, (struct dom_element *)root, &box);
+	geometry_scroll(window, x, y);
 }
 
 /* Finds how far the document is scrolled, in CSS pixels (0 when the host does not say). */

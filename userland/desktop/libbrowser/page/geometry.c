@@ -160,6 +160,7 @@ static const struct layout_box *geometry_unskipped_lookup(void *context, const s
 static const struct layout_box *geometry_unskipped_box(struct page *page, const struct dom_node *node);
 static int geometry_anchor_find(const struct layout_box *box, const double view[4], int depth, const struct dom_node **found);
 static void geometry_scroll_place(struct page *page, double x, double y, int laid_out);
+static void geometry_scroll_keep(struct page *page);
 static void geometry_auto_set(struct page *page, struct dom_element *element, unsigned state);
 static int geometry_auto_held(struct page *page, const struct dom_element *element);
 static int geometry_auto_top(struct dom_node *node, int depth);
@@ -1606,6 +1607,37 @@ page_scroll_settle(
 		if (tree->anchor_followed)
 			dom_note_change(&element->node, DOM_CHANGE_SCROLL, NULL, NULL);
 	}
+}
+
+/*
+ * Holds the page's own scroll within what its layout now scrolls over (the
+ * document shrank, or the viewport grew); the view takes the place, and the
+ * document's scroll events wait for the next rendering update.
+ */
+static void
+geometry_scroll_keep(
+	struct page *page)
+{
+	double low_x;
+	double high_x;
+	double low_y;
+	double high_y;
+	double x;
+	double y;
+
+	/* The range of the layout, and the scroll held within it. */
+	page_scroll_limits(&page->layout, page->viewport_width, page->viewport_height, &low_x, &high_x, &low_y, &high_y);
+	x = page->scroll_x;
+	y = page->scroll_y;
+	page_scroll_clamp(&x, low_x, high_x);
+	page_scroll_clamp(&y, low_y, high_y);
+	if (x == page->scroll_x && y == page->scroll_y)
+		return;
+
+	/* The scroll to the URL's fragment is told from another one by where it left the page. */
+	page->fragment_y += y - page->scroll_y;
+	geometry_scroll_place(page, x, y, 1);
+	(void)bind_note_scroll(&page->document->node, 0);
 }
 
 /* Puts the page's scroll at a place (device pixels) for the view to take, with the boxes that stay with the viewport. */
@@ -3642,6 +3674,9 @@ geometry_layout_as(
 	layout_try_remember(1);
 	if (error != 0)
 		return 0;
+
+	/* A page scrolled past what it now scrolls over comes back into it, for what a script reads next. */
+	geometry_scroll_keep(page);
 
 	/* Succeeded: the page is laid out. */
 	return 1;
