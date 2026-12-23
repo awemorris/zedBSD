@@ -36,6 +36,8 @@
 /* The smallest and largest pixel size a font is drawn at. */
 #define FONT_PIXELS_MIN		1U
 #define FONT_PIXELS_MAX		400U
+/* The largest size a font the painting has scaled beyond that is drawn at (the rasterizer refuses more). */
+#define FONT_PIXELS_SCALED_MAX	1024U
 
 /* The weight from which a font is drawn bold. */
 #define FONT_BOLD_WEIGHT	600
@@ -187,6 +189,7 @@ static int font_measure(struct text_system *system, const struct text_font *font
 static int font_draw(struct text_system *system, const struct text_font *font, struct text_glyph_entry *entry);
 static int font_embolden(unsigned pixels, const struct text_glyph_entry *entry);
 static unsigned font_face_pixels(const struct text_system *system, int face, const struct text_font *font);
+static float font_size_bound(const struct text_font *font);
 static void font_spread(uint8_t *line, size_t step, int count, int radius, uint8_t *copy);
 static int font_stroke_radius(const struct text_glyph_entry *entry);
 static int font_stroke(uint8_t *pixels, int width, int height, int radius);
@@ -1291,7 +1294,8 @@ text_face_adjust(
 /*
  * Reports the size a face's glyphs of a font are measured and drawn at: the
  * font's size scaled by the face's size-adjust, no larger than the largest
- * size drawn.  A face that is not open has the font's.
+ * size drawn (more for a font a transform's scale has already made larger).
+ * A face that is not open has the font's.
  */
 float
 text_face_size(
@@ -1299,6 +1303,7 @@ text_face_size(
 	int face,
 	const struct text_font *font)
 {
+	float bound;
 	float size;
 	int open;
 
@@ -1311,8 +1316,9 @@ text_face_size(
 
 	/* Scaled, within the raster's bound. */
 	size = font->size * system->faces[face].adjust.size;
-	if (size > (float)FONT_PIXELS_MAX)
-		size = (float)FONT_PIXELS_MAX;
+	bound = font_size_bound(font);
+	if (size > bound)
+		size = bound;
 	return size;
 }
 
@@ -2117,6 +2123,7 @@ font_glyph_outline(
 	struct truetype_design_metrics design;
 	struct text_face *drawn;
 	unsigned index;
+	float size;
 	float em;
 	int bold_face;
 	int waiting;
@@ -2141,11 +2148,20 @@ font_glyph_outline(
 		return error;
 	*units_per_em = design.units_per_em;
 
-	/* A caller divides by the em, so a size-adjusted face's is smaller or larger; none (0) when the glyphs are scaled away. */
+	/*
+	 * A caller divides the font's size by the em, so a size-adjusted face's is
+	 * smaller or larger, by as much as the face's advances are (their size is
+	 * bounded); none (0) when the glyphs are scaled away.
+	 */
 	if (drawn->adjust.size != 1.0f) {
 		em = 0.0f;
-		if (drawn->adjust.size >= 0.001f)
-			em = (float)design.units_per_em / drawn->adjust.size + 0.5f;
+		if (drawn->adjust.size >= 0.001f) {
+			em = (float)design.units_per_em / drawn->adjust.size;
+			size = text_face_size(system, *face, font);
+			if (size > 0.0f)
+				em = (float)design.units_per_em * font->size / size;
+			em += 0.5f;
+		}
 		*units_per_em = (unsigned)em;
 	}
 	return truetype_glyph_outline(drawn->face, index, outline);
@@ -2749,6 +2765,7 @@ font_face_pixels(
 	int face,
 	const struct text_font *font)
 {
+	float bound;
 	float size;
 
 	/* A face that scales nothing keeps the font's own whole size. */
@@ -2760,9 +2777,21 @@ font_face_pixels(
 	size += 0.5f;
 	if (size < (float)FONT_PIXELS_MIN)
 		size = (float)FONT_PIXELS_MIN;
-	if (size > (float)FONT_PIXELS_MAX)
-		size = (float)FONT_PIXELS_MAX;
+	bound = font_size_bound(font);
+	if (size > bound)
+		size = bound;
 	return (unsigned)size;
+}
+
+/* The largest size a size-adjusted face's glyphs of a font are drawn at. */
+static float
+font_size_bound(
+	const struct text_font *font)
+{
+	/* A selected font is within the largest size drawn; a larger one was scaled by the painting, and is drawn as large. */
+	if (font->size > (float)FONT_PIXELS_MAX)
+		return (float)FONT_PIXELS_SCALED_MAX;
+	return (float)FONT_PIXELS_MAX;
 }
 
 /* Half the width of the outline a glyph is drawn as, in 1/256 pixels (0: its ink), at most FONT_STROKE_RADIUS_MAX. */
