@@ -3,7 +3,8 @@
 # host: its box has the picture's size and none of its children, it paints the
 # part of a sprite its place shows, and a control keeps what it is.  The same
 # for the pictures of ::before and ::after, which stand in a line with their
-# text.
+# text, and for an <img> whose content is a picture, which keeps it after a
+# script changed its opacity.
 # Last line: browser-content-image-host-test: PASS or FAIL.
 #   BROWSER=path/to/browser sh tests/browser-content-image-host-test.sh [WORK_DIR]
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
@@ -104,6 +105,7 @@ onload = function () {
 	}
 	r = document.getElementById('mixed').getBoundingClientRect().width - document.getElementById('ref').getBoundingClientRect().width;
 	console.log('mixed ' + Math.round(r));
+	console.log('hit ' + document.elementFromPoint(10, 10).id);
 };
 </script>
 HTML
@@ -117,6 +119,7 @@ away 0x0
 zoom 120x40
 alt 60x20
 mixed 60
+hit one
 TEXT
 timeout 60 "$browser" --run "$work/pseudo.html" 2>&1 | sed 's/^console: //' | sed '/^$/d' > "$work/pseudo.out"
 if diff "$work/pseudo.want" "$work/pseudo.out"; then echo "PASS pseudo size"; else echo "FAIL pseudo size"; status=1; fi
@@ -147,6 +150,45 @@ if bad:
 sys.exit(1 if bad else 0)
 PY
 then echo "PASS pseudo paint"; else echo "FAIL pseudo paint"; status=1; fi
+
+# An <img> shows the picture of its content in place of its own, with a source,
+# without one, or with one that cannot be had.
+cat > "$work/img.html" <<'HTML'
+<!DOCTYPE html><style>body{margin:0;background:#fff;font:0/0 monospace}img{position:absolute;left:0;content:url(sprite.svg);opacity:.9}</style>
+<img id=nosrc style="top:0"><img id=broken src=missing.png style="top:30px">
+<script>
+onload = function () {
+	var i, r, ids = ['nosrc', 'broken'];
+	for (i = 0; i < ids.length; i++) {
+		r = document.getElementById(ids[i]).getBoundingClientRect();
+		console.log(ids[i] + ' ' + r.width + 'x' + r.height);
+	}
+	document.getElementById('nosrc').style.opacity = '0.5';
+};
+</script>
+HTML
+cat > "$work/img.want" <<'TEXT'
+nosrc 60x20
+broken 60x20
+TEXT
+timeout 60 "$browser" --run "$work/img.html" 2>&1 | sed 's/^console: //' | sed '/^$/d' > "$work/img.out"
+if diff "$work/img.want" "$work/img.out"; then echo "PASS img size"; else echo "FAIL img size"; status=1; fi
+
+# The first picture is painted at half its opacity after the script (a change of
+# painting only, which the tree that stands takes), the other at nine tenths.
+timeout 60 "$browser" --render --output="$work/img.ppm" --width=100 --height=60 "$work/img.html" > "$work/img.render" 2>&1 || status=1
+if /usr/bin/python3 -I - "$work/img.ppm" <<'PY'
+import sys
+data = open(sys.argv[1], 'rb').read()
+pixels = data[len(data) - 100 * 60 * 3:]
+at = lambda x, y: tuple(pixels[(y * 100 + x) * 3:(y * 100 + x) * 3 + 3])
+want = {(10, 10): (230, 128, 128), (10, 40): (209, 26, 26)}
+bad = [(p, at(*p)) for p, colour in want.items() if max(abs(a - b) for a, b in zip(at(*p), colour)) > 2]
+if bad:
+    print(bad)
+sys.exit(1 if bad else 0)
+PY
+then echo "PASS img paint"; else echo "FAIL img paint"; status=1; fi
 
 [ "$status" -eq 0 ] && echo "$name: PASS" || echo "$name: FAIL"
 exit "$status"

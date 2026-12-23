@@ -2446,8 +2446,8 @@ layout_button_style(
  * Finds the URL of the picture an element of a style shows in place of its
  * content: the style's content is one url(), with an alternative text or
  * not.  Returns NULL for any other content, and for an element that keeps
- * what it is whatever its content says (a control, a picture, a media
- * element, a frame, a bar and a break).
+ * what it is whatever its content says (a control, a media element, a
+ * canvas, a frame, a bar and a break).
  */
 const struct vm_string *
 layout_content_url(
@@ -2472,7 +2472,6 @@ layout_content_url(
 	case DOM_TAG_SELECT:
 	case DOM_TAG_BUTTON:
 	case DOM_TAG_FIELDSET:
-	case DOM_TAG_IMG:
 	case DOM_TAG_VIDEO:
 	case DOM_TAG_AUDIO:
 	case DOM_TAG_CANVAS:
@@ -5016,7 +5015,7 @@ box_new(
 	return box;
 }
 
-/* Gives a box's own copy of its style copies of its filters, backdrop filters, box shadows and background lists in the tree's arena (the shared values are the engine's, which the tree may outlive).  Returns 0 or ENOMEM. */
+/* Gives a box's own copy of its style copies of its filters, backdrop filters, box shadows, background lists and generated content in the tree's arena (the shared values are the engine's, which the tree may outlive).  Returns 0 or ENOMEM. */
 static int
 box_own_effects(
 	struct layout_tree *tree,
@@ -5026,6 +5025,8 @@ box_own_effects(
 	struct css_transform_op *ops;
 	struct css_shadow *shadows;
 	struct css_background_more *layers;
+	struct css_content *content;
+	struct css_content_item *items;
 
 	/* The filters. */
 	if (style->filters != NULL && style->filter_count > 0) {
@@ -5070,6 +5071,25 @@ box_own_effects(
 			return ENOMEM;
 		memcpy(layers, style->background_more, sizeof(*layers));
 		style->background_more = layers;
+	}
+
+	/* The generated content, which a paint patch reads again for the picture of an element's url() (its strings are atoms). */
+	if (style->content != NULL) {
+		content = wb_arena_alloc(&tree->arena, sizeof(*content));
+		if (content == NULL)
+			return ENOMEM;
+		content->count = style->content->count;
+		content->items = NULL;
+
+		/* The items, when there are any. */
+		if (content->count > 0) {
+			items = wb_arena_alloc(&tree->arena, content->count * sizeof(*items));
+			if (items == NULL)
+				return ENOMEM;
+			memcpy(items, style->content->items, content->count * sizeof(*items));
+			content->items = items;
+		}
+		style->content = content;
 	}
 
 	/* Succeeded: the box points at nothing of the engine's. */
