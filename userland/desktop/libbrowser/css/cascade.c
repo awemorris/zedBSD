@@ -7289,7 +7289,7 @@ cascade_collect(
 		return 0;
 
 	/* They come after every sheet's rules. */
-	error = cascade_add_declarations(matches, parsed, declaration_count, CSS_ORIGIN_AUTHOR, 0xffffffffU, CASCADE_UNSCOPED, 0, (uint64_t)engine->sheets.count << 44,
+	error = cascade_add_declarations(matches, parsed, declaration_count, CSS_ORIGIN_AUTHOR, 0xffffffffU, CASCADE_UNSCOPED, (int)CASCADE_LAYER_ATTRIBUTE, (uint64_t)engine->sheets.count << 44,
 	    engine->shadow_scopes ? cascade_tree_scope(element) : NULL);
 	if (engine->work.times != NULL)
 		engine->work.times->inline_ns += cascade_clock(engine) - mark;
@@ -9396,6 +9396,10 @@ cascade_add_declarations(
 		match.layer = layer != 0 ? (uint32_t)layer : 0x40000000U;
 		if (declarations[index].important)
 			match.layer = layer != 0 ? 0x40000000U - (uint32_t)layer : 0U;
+
+		/* The style attribute is above every layer, whatever the importance. */
+		if (layer == (int)CASCADE_LAYER_ATTRIBUTE)
+			match.layer = CASCADE_LAYER_ATTRIBUTE;
 
 		/* A hint is below all the page's rules, those of the inner trees too. */
 		if (layer == CASCADE_LAYER_HINT) {
