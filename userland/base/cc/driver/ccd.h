@@ -123,6 +123,7 @@ struct ccd_options {
 	int no_warnings;		/* -w */
 	int optimize;			/* 0 (-O0) or 1 (default, -O, -O1 and every other level) */
 	int freestanding;		/* 1 after the last of -ffreestanding and -fhosted was -ffreestanding: __STDC_HOSTED__ is 0; 0 by default */
+	int trigraphs;			/* 1 after the last of -trigraphs, -ftrigraphs and -fno-trigraphs was one of the first two, 0 after -fno-trigraphs; -1 by default: then trigraphs are replaced only in ISO C as named (strict_ansi) before C23 */
 	int no_inline;			/* -fno-inline last (not cancelled by a later -finline): no function body is copied into a caller; 0 by default */
 	int debug;			/* -g: accepted; symbols are kept, no debugging sections are made */
 	int strip;			/* -s */

@@ -140,7 +140,8 @@ static int lex_next(struct pp_state *pp, struct pp_source *source, int header_na
  * name and presumed name and the include depth; its parent and system flag
  * are left for the caller.  A NUL byte is warned about once and kept as a
  * space; a non-empty text that does not end in a new-line gets one, with a
- * warning.  A source is always produced, so the result is 0.
+ * warning.  A source is always produced, so the result is 0.  Trigraphs are
+ * left as they are when the options say no_trigraphs.
  */
 int
 pp_source_load(
@@ -1309,8 +1310,8 @@ clean_text(
 		consumed = 1;
 		is_trigraph = 0;
 
-		/* Folds a trigraph into the character it stands for. */
-		if (character == '?' && in + 2 < length && text[in + 1] == '?') {
+		/* Folds a trigraph into the character it stands for, unless the run has no trigraphs. */
+		if (pp->options->no_trigraphs == 0 && character == '?' && in + 2 < length && text[in + 1] == '?') {
 			replacement = trigraph_replacement((unsigned char)text[in + 2]);
 			if (replacement != 0) {
 				character = replacement;

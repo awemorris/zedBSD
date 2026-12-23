@@ -312,6 +312,12 @@ open_preprocessor(
 	/* -ffreestanding tells the program that it runs without the C library. */
 	pp_options->freestanding = options->freestanding;
 
+	/* Trigraphs are replaced in ISO C as named before C23 (C23 removed them) and not in the GNU dialects, as gcc and clang do; -trigraphs, -ftrigraphs and -fno-trigraphs decide over that. */
+	if (options->trigraphs >= 0)
+		pp_options->no_trigraphs = (options->trigraphs == 0);
+	else
+		pp_options->no_trigraphs = (options->strict_ansi == 0 || options->standard >= PP_STD_C23);
+
 	/* ISO C as named (-std= with an ISO name, -ansi, or a utility other than cc) is the strict mode: the C library shows only the names of the revision asked for.  cc without -std= and -std=gnuNN are not strict, as the cc of other compilers.  A -U of the command line still cancels it. */
 	if (options->strict_ansi != 0) {
 		define = zc_vec_push(&pp_options->predefines);

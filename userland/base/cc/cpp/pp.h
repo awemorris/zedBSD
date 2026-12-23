@@ -138,6 +138,7 @@ struct pp_options {
 	int loop_pragmas;		/* #pragma ivdep, vector, novector, simd and GCC ivdep, unroll, novector go to the front end unexpanded; 0 by default (the Fortran and loop optimization work turns it on) */
 	int freestanding;		/* -ffreestanding: __STDC_HOSTED__ is 0 in place of 1 (C17 4p6, 6.10.8.1p1); 0 by default */
 	int no_system_predefines;	/* -undef: of the predefined macros only __STDC__, the standard's own and __ASSEMBLER__ are defined */
+	int no_trigraphs;		/* phase 1 leaves the nine trigraphs of C17 5.2.1.1 as they are: C23 has none, and the GNU dialects of gcc and clang do not replace them; 0 by default (they are replaced) */
 	int keep_comments;		/* -C: the comments of text lines come out of pp_next as PP_TOKEN_COMMENT; for pp_write_text only */
 	int warn_unknown_pragmas;	/* -Wunknown-pragmas: warn once per pragma line that is neither passed on nor known (once); 0 by default; never for a line in a system header */
 };
