@@ -216,6 +216,39 @@ absent tree
 is_link new/inner ../dir
 whole dir
 
+# With --strip-trailing-slashes the name without the slash is moved.
+begin strip-link
+run --strip-trailing-slashes ldir/ new
+moved
+absent ldir
+is_link new dir
+whole dir
+
+begin strip-several
+run --strip-trailing-slashes -v ldir/ lldir// plain/ dir/// into
+moved
+for name in ldir lldir plain dir; do
+	absent "$name"
+	grep -qx "copied '$name' -> 'into/$name'" out || fail "$name is not told of without its slashes"
+done
+is_link into/ldir dir
+is_link into/lldir ldir
+[ "$(cat into/plain 2>/dev/null)" = plain ] || fail "into/plain is missing"
+whole into/dir
+
+begin strip-into
+run --strip-trailing-slashes -t into/ dangle/
+moved
+absent dangle
+is_link into/dangle missing
+
+# The target keeps its slash, and takes only a directory.
+begin strip-target
+run --strip-trailing-slashes plain/ new/
+refused "new/"
+[ "$(cat plain)" = plain ] || fail "plain changed"
+absent new
+
 # -n still keeps what is there.
 begin keep
 run -n ldir/ plain
