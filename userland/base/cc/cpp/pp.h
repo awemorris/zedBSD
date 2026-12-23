@@ -486,7 +486,7 @@ struct pp_state {
 	int reading_definition;		/* pp_define_macro is reading a #define line: a kept // comment is spelled as a block comment */
 	int keep_pragmas;		/* pp_write_text is reading: #pragma lines are returned as PP_TOKEN_PRAGMA tokens */
 	int collecting_arguments;	/* a function-like macro's arguments are being read: a directive line there is an error */
-	unsigned long file_crossings;	/* #include lines carried out and included files left: a macro's name and its '(' have none between them */
+	unsigned long lookahead_breaks;	/* directive lines carried out and included files left: a macro's name and its '(' have none between them */
 	int ended;			/* END was returned */
 	int forced_done;		/* the first pp_next opened the first -include file */
 	size_t forced_next;		/* index of the next -include file to open */
