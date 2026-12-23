@@ -109,6 +109,10 @@ mutate M27 's/object = relocation_group; object != NULL;/object = NULL; object !
 mutate M28 's/\t\/\* The global scope, in its order\. \*\/\n/\tfor (object = relocation_group; object != NULL; object = object->lookup_next) {\n\t\tsymbol = lookup_for_reference(object, symbol_name, version);\n\t\tif (symbol != NULL) {\n\t\t\t*owner = object;\n\t\t\treturn symbol;\n\t\t}\n\t}\n$&/'
 # M29: the loader joins the global scope when it is opened by name.
 mutate M29 's/\tif \(object == interpreter_object\)\n\t\treturn;\n\n\t\/\* One already there/\t\/* One already there/'
+# M30: dlvsym() takes a definition without a version from an object with versions.
+mutate M30 's/\tif \(object->versym != NULL\)\n\t\treturn NULL;\n//'
+# M31: dlvsym() never takes a definition without a version.
+mutate M31 's/return symbol_name->unversioned;(\n\}\n\n\/\*\n \* Looks a name up in one object, computing)/return NULL;$1/'
 
 echo "$n mutations, $survived not killed"
 [ "$survived" -eq 0 ] || exit 1

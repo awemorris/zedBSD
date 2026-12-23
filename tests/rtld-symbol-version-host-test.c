@@ -100,6 +100,7 @@ main(
 	int argc,
 	char **argv)
 {
+	struct rtld_symbol_name wanted;
 	struct rtld_object *object;
 	Elf_Sym *symbol;
 	char *name;
@@ -160,7 +161,10 @@ main(
 	}
 
 	/* A request searches the one object, with the version as it was given. */
-	symbol = lookup_in_object_version(object, name, version);
+	wanted.name = name;
+	wanted.hashed = 0;
+	wanted.unversioned = NULL;
+	symbol = lookup_for_request(object, &wanted, version);
 	if (symbol == NULL)
 		puts("none");
 	else

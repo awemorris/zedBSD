@@ -256,6 +256,10 @@ thread_value 60 | library h
 } | library e
 value 71 | library j "$D/libv.so"
 value 73 | library l --version-script="$WORK/v1.map"
+# k's foo has no version in a library that has one (V9); 3 needs k and v.
+echo 'V9 { global: bar; };' >"$WORK/v9.map"
+{ value 72; printf '\t.globl bar\nbar:\t.long 0\n'; } | library k --version-script="$WORK/v9.map"
+{ :; } | library 3 "$D/libk.so" "$D/libv.so"
 
 # A library whose dependency is not there when it is opened.
 mkdir -p "$WORK/gone"
@@ -378,6 +382,11 @@ scope "60 60" op Oc Op d oe g3
 scope "61 61" op Op c1 d oe g2
 scope "61 61" Os Op c0 Oc d oe g3
 scope "61 61" ou oq g1 f1
+scope "2" on v0
+scope "none" ok v0
+scope "1" ov v0
+scope "73" ol v0
+scope "1 72" o3 v0 f0
 
 # The loader's own file does not join the global scope, even opened by name.
 got=$(TEST_LIBRARY_PATH=$D timeout 60 "$WORK/startup" "$WORK/interpreter.so" "$WORK/empty" Old.so scope 2>&1 3>/dev/null)

@@ -33,6 +33,8 @@ static int peer_open_flags(char command);
 static int peer_list(struct dl_phdr_info *info, size_t size, void *directory);
 static void peer_get(void *handle);
 static void peer_foo(void *handle);
+static void peer_version(void *handle);
+static void peer_value(const int *foo);
 
 /*
  * Carries out the commands, one word each.
@@ -128,6 +130,8 @@ peer_command(
 		peer_get(peer_handles[number]);
 	} else if (command[0] == 'f') {
 		peer_foo(peer_handles[number]);
+	} else if (command[0] == 'v') {
+		peer_version(peer_handles[number]);
 	} else if (command[0] == 'c') {
 		closed = dlclose(peer_handles[number]);
 		printf("%s", closed == 0 ? "closed" : "not-closed");
@@ -198,6 +202,25 @@ peer_foo(
 	const int *foo;
 
 	foo = dlsym(handle, "foo");
+	peer_value(foo);
+}
+
+/* Writes the value of the foo of version V1 that dlvsym() finds. */
+static void
+peer_version(
+	void *handle)
+{
+	const int *foo;
+
+	foo = dlvsym(handle, "foo", "V1");
+	peer_value(foo);
+}
+
+/* Writes what a foo holds, or "none" when there is none. */
+static void
+peer_value(
+	const int *foo)
+{
 	if (foo == NULL)
 		printf("none");
 	else

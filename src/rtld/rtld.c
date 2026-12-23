@@ -884,10 +884,10 @@ static uintptr_t resolve_relocation_symbol(struct rtld_object *object, uint32_t 
 static uintptr_t symbol_value(struct rtld_object *object, const Elf_Sym *symbol);
 static uintptr_t lookup_symbol_version(const char *name, const char *required_version, int weak);
 static int reserved_loader_symbol(const char *name);
-static Elf_Sym *lookup_in_object_version(struct rtld_object *object, const char *name, const char *required_version);
 static Elf_Sym *lookup_in_object_hashed(struct rtld_object *object, struct rtld_symbol_name *symbol_name, const char *required_version);
 static Elf_Sym *lookup_gnu_hash(struct rtld_object *object, struct rtld_symbol_name *symbol_name, const char *required_version);
 static Elf_Sym *lookup_for_reference(struct rtld_object *object, struct rtld_symbol_name *symbol_name, const char *required_version);
+static Elf_Sym *lookup_for_request(struct rtld_object *object, struct rtld_symbol_name *symbol_name, const char *required_version);
 static int relocation_target_writable(struct rtld_object *object, uintptr_t address, size_t size);
 static void hash_symbol_name(struct rtld_symbol_name *symbol_name);
 static Elf_Sym *match_symbol(struct rtld_object *object, uint32_t index, struct rtld_symbol_name *wanted, const char *required_version);
@@ -6354,22 +6354,6 @@ reserved_loader_symbol(
 	return 0;
 }
 
-/* Supports the lookup in object version operation. */
-static Elf_Sym *
-lookup_in_object_version(
-	struct rtld_object *object,
-	const char *name,
-	const char *required_version)
-{
-	struct rtld_symbol_name symbol_name;
-
-	symbol_name.name = name;
-	symbol_name.hashed = 0;
-	symbol_name.unversioned = NULL;
-
-	return lookup_in_object_hashed(object, &symbol_name, required_version);
-}
-
 /*
  * Looks a name up in one object for a reference that is being bound.
  *
@@ -6396,6 +6380,35 @@ lookup_for_reference(
 		return symbol;
 
 	/* Takes the definition without a version, if there was one. */
+	return symbol_name->unversioned;
+}
+
+/*
+ * Looks a name up in one object for dlsym() or dlvsym().
+ *
+ * A request for a version also finds the definition of an object that has no
+ * table of versions at all, since none of its names has another version.  A
+ * definition without a version in an object that has a table is not found.
+ */
+static Elf_Sym *
+lookup_for_request(
+	struct rtld_object *object,
+	struct rtld_symbol_name *symbol_name,
+	const char *required_version)
+{
+	Elf_Sym *symbol;
+
+	/* Looks for the version, noting a definition without one on the way. */
+	symbol_name->unversioned = NULL;
+	symbol = lookup_in_object_hashed(object, symbol_name, required_version);
+	if (symbol != NULL)
+		return symbol;
+
+	/* Leaves a definition without a version in an object that has versions. */
+	if (object->versym != NULL)
+		return NULL;
+
+	/* The definition of an object without versions, if there was one. */
 	return symbol_name->unversioned;
 }
 
@@ -7251,14 +7264,18 @@ lookup_global_optional(
 	int *found)
 {
 	uintptr_t function_result;
+	struct rtld_symbol_name symbol_name;
 	struct rtld_object *object;
 	Elf_Sym *symbol;
 
 	*found = 0;
+	symbol_name.name = name;
+	symbol_name.hashed = 0;
+	symbol_name.unversioned = NULL;
 
 	/* Takes the first definition in the global scope, in its order. */
 	for (object = global_first; object != NULL; object = object->global_next) {
-		symbol = lookup_in_object_version(object, name, version);
+		symbol = lookup_for_request(object, &symbol_name, version);
 		if (symbol != NULL) {
 			*found = 1;
 			function_result = symbol_value(object, symbol);
@@ -7306,7 +7323,7 @@ lookup_handle_graph(
 	/* Takes each object of the walk, those added by the loop included. */
 	for (current = object; current != NULL; current = current->lookup_next) {
 		/* Stops at the first definition. */
-		symbol = lookup_in_object_hashed(current, &symbol_name, version);
+		symbol = lookup_for_request(current, &symbol_name, version);
 		if (symbol != NULL) {
 			*found = 1;
 			address = symbol_value(current, symbol);

@@ -33,6 +33,8 @@
  *   gN        what get() returns, looked up in the Nth object opened, from 0
  *   fN        the value of foo, looked up there
  *   cN        closes it
+ *   vN        the value of the foo of version V1, looked up with dlvsym() in
+ *             the Nth object opened
  *
  * A constructor of some objects calls hook(), which opens a library by name and
  * closes it; "+" is written when both worked, "?" when one did not.
@@ -110,6 +112,8 @@ static void test_scope(void);
 static void test_letter(const struct rtld_object *object);
 static void test_get(void *handle);
 static void test_foo(void *handle);
+static void test_version(void *handle);
+static void test_value(const int *foo);
 static void test_write(const char *text);
 static void test_write_number(int number);
 
@@ -448,6 +452,8 @@ test_command(
 		test_get(test_handles[number]);
 	} else if (command[0] == 'f') {
 		test_foo(test_handles[number]);
+	} else if (command[0] == 'v') {
+		test_version(test_handles[number]);
 	} else if (command[0] == 'c') {
 		if (__rtld_dlclose(test_handles[number]) == 0)
 			test_write("closed");
@@ -551,6 +557,25 @@ test_foo(
 	const int *foo;
 
 	foo = __rtld_dlsym(handle, "foo");
+	test_value(foo);
+}
+
+/* Writes the value of the foo of version V1 that dlvsym() finds. */
+static void
+test_version(
+	void *handle)
+{
+	const int *foo;
+
+	foo = __rtld_dlvsym(handle, "foo", "V1");
+	test_value(foo);
+}
+
+/* Writes what a foo holds, or "none" when there is none. */
+static void
+test_value(
+	const int *foo)
+{
 	if (foo == NULL)
 		test_write("none");
 	else
