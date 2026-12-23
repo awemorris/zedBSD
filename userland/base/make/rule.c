@@ -162,6 +162,32 @@ target_add_dependency(
 }
 
 /*
+ * Moves the prerequisites from a point of a target's list to its head,
+ * keeping their order.  from is where the list ended before they were
+ * added: the target's dependencies field or the next field of an entry.
+ */
+void
+target_put_first(
+	struct target *target,
+	struct dependency **from)
+{
+	struct dependency *moved;
+
+	/* They are already first, or none came after the point. */
+	if (from == &target->dependencies)
+		return;
+	moved = *from;
+	if (moved == NULL)
+		return;
+
+	/* The ones before the point go after the moved ones. */
+	*target->dependencies_tail = target->dependencies;
+	target->dependencies = moved;
+	*from = NULL;
+	target->dependencies_tail = from;
+}
+
+/*
  * Defines a rule: each target gets the prerequisites (and the order-only
  * ones).  Returns, for each target, what receives the rule's recipe when
  * the rule ends: the target, a rule of a double-colon target, or the

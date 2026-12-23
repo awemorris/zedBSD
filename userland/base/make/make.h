@@ -336,6 +336,7 @@ void read_add_include_directory(const char *directory);
 struct target *target_lookup(const char *name);
 struct target *target_enter(const char *name);
 struct dependency *target_add_dependency(struct target *target, struct target *prerequisite, int order_only);
+void target_put_first(struct target *target, struct dependency **from);
 struct target **rule_define(char **targets, size_t target_count, char **prerequisites, size_t prerequisite_count, char **order_only, size_t order_only_count, int double_colon);
 struct target **rule_define_static(char **targets, size_t target_count, const char *pattern, char **prerequisites, size_t prerequisite_count, char **order_only, size_t order_only_count, int double_colon, struct target ***firsts, const char *file, long line);
 void rule_group(struct target **targets, size_t count);

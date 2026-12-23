@@ -63,6 +63,8 @@ struct reader {
 	long next_line;			/* the next physical line to read */
 	struct target **rule_targets;	/* the targets of the rule being read, or NULL */
 	struct target **rule_firsts;	/* their $< if the rule has a recipe (NULL: the first they have) */
+	struct target **rule_marked;	/* the targets as they were before the rule, or NULL for new ones */
+	struct dependency ***rule_marks;	/* where their prerequisites from the rule start */
 	size_t rule_count;
 	struct recipe *recipe;		/* that rule's recipe */
 	struct conditional conditionals[READ_CONDITIONAL_MAX];
@@ -566,12 +568,25 @@ end_rule(
 			reader->rule_targets[index]->implicit_first = reader->rule_firsts[index];
 	}
 
+	/* For the same reason, its prerequisites go before those of the rules read before it. */
+	if (reader->rule_marks != NULL &&
+	    (reader->recipe->count > 0 || reader->recipe->semicolon)) {
+		for (index = 0; index < reader->rule_count; index++) {
+			if (reader->rule_marked[index] != NULL)
+				target_put_first(reader->rule_marked[index], reader->rule_marks[index]);
+		}
+	}
+
 	/* The recipe, empty or not, and the reader is outside any rule. */
 	rule_set_recipe(reader->rule_targets, reader->rule_count, reader->recipe);
 	free(reader->rule_targets);
 	free(reader->rule_firsts);
+	free(reader->rule_marked);
+	free(reader->rule_marks);
 	reader->rule_targets = NULL;
 	reader->rule_firsts = NULL;
+	reader->rule_marked = NULL;
+	reader->rule_marks = NULL;
 	reader->rule_count = 0;
 	reader->recipe = NULL;
 }
@@ -1475,6 +1490,20 @@ process_rule(
 	target_text = expand(&context, start);
 	prerequisites = split_words(target_text, &prerequisite_count);
 	free(target_text);
+
+	/*
+	 * Where each target's list ends now: the prerequisites the rule adds
+	 * after that go first if the rule has a recipe.  A pattern or
+	 * double-colon rule adds nothing there.
+	 */
+	reader->rule_marked = make_malloc(target_count * sizeof(*reader->rule_marked));
+	reader->rule_marks = make_malloc(target_count * sizeof(*reader->rule_marks));
+	for (index = 0; index < target_count; index++) {
+		reader->rule_marked[index] = target_lookup(targets[index]);
+		reader->rule_marks[index] = NULL;
+		if (reader->rule_marked[index] != NULL)
+			reader->rule_marks[index] = reader->rule_marked[index]->dependencies_tail;
+	}
 
 	/* The rule, and its recipe to come. */
 	if (patterns != NULL) {
