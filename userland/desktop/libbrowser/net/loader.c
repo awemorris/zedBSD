@@ -2915,11 +2915,17 @@ loader_send(
 	size_t length;
 	size_t sent;
 	size_t head;
+	int safe;
 	int error;
 
-	/* What is left to send. */
+	/*
+	 * What is left to send, at most one TLS record of it: TLS tells of a write only when all of it went, so that a larger
+	 * one would neither move the time out nor show that a part had reached the server.
+	 */
 	bytes = request->request.data + request->sent;
 	length = request->request.length - request->sent;
+	if (length > LOADER_CHUNK)
+		length = LOADER_CHUNK;
 	sent = 0;
 
 	/* Over TLS (which says what it waits for), or the socket. */
@@ -2935,8 +2941,12 @@ loader_send(
 	if (error == EAGAIN)
 		return EAGAIN;
 
-	/* A kept connection the server closed is replaced once: the request did not reach the server whole. */
-	if (error != 0 && request->reused) {
+	/*
+	 * A kept connection the server closed is replaced once, while nothing of the request can have reached the server (a
+	 * record cut short cannot be read).  After that only a GET or a HEAD is: the server may have acted on a part.
+	 */
+	safe = loader_method_safe(request);
+	if (error != 0 && request->reused && (request->sent == 0 || safe)) {
 		error = loader_retry(request);
 		return error;
 	}
@@ -2996,7 +3006,7 @@ loader_receive(
 	 * A kept connection closed before anything of the response came is replaced once.  One that was reset is too, for a
 	 * GET or a HEAD: the server may have done what another method asked, and that one is not sent twice.
 	 */
-	safe = request->method == NULL || strcmp(request->method, "GET") == 0 || strcmp(request->method, "HEAD") == 0;
+	safe = loader_method_safe(request);
 	unanswered = request->reused && request->raw.length == 0 && request->interim_bytes == 0;
 	if (unanswered && ((error == 0 && received == 0) || (error == ECONNRESET && safe))) {
 		error = loader_retry(request);
@@ -4030,6 +4040,18 @@ loader_prepare(
 
 	/* Succeeded: the request can go out. */
 	return 0;
+}
+
+/*
+ * Tells whether a request is a GET or a HEAD (one without a method is a
+ * GET), which may be sent again whatever became of it the first time.
+ */
+int
+loader_method_safe(
+	const struct net_request *request)
+{
+	/* No method is a GET; else the name says. */
+	return request->method == NULL || strcmp(request->method, "GET") == 0 || strcmp(request->method, "HEAD") == 0;
 }
 
 /*

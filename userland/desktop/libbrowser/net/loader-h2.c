@@ -39,8 +39,9 @@
  * place an HTTP/1.1 one from then on, and its requests go again over it.  A
  * connection that merely fails (closed, reset, silent) under a request that
  * has had no byte of a response is sent again when it may be sent twice:
- * twice at most when its method is idempotent (the connection made for it
- * may fail as well), once when the link had answered before.  A
+ * twice at most when it is a GET or a HEAD (the connection made for it may
+ * fail as well), once when its method is another idempotent one or the link
+ * had answered before.  A
  * link that is silent is found by a PING, sent when a request goes over a
  * link that was idle for a while and when a stream's time out finds the link
  * silent.  When the connection a place's first request opens fails, the
@@ -59,7 +60,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* How many times an idempotent request whose connection failed before it was answered is sent again. */
+/* How many times a GET or a HEAD whose connection failed before it was answered is sent again. */
 #define LOADER_H2_LOST_RETRIES	2
 
 static int loader_link_field(void *context, void *stream, int section, const struct hpack_field *field);
@@ -1292,7 +1293,8 @@ loader_link_settle(
  *  - a connection that failed under it (the link is dead: the stream was
  *    lost with it, not ended): sent again when no byte of a response came
  *    and the request may be sent twice (once when the link had answered
- *    before, LOADER_H2_LOST_RETRIES times when its method is idempotent),
+ *    before or its method is idempotent, LOADER_H2_LOST_RETRIES times when
+ *    it is a GET or a HEAD),
  *    and always when the session refused the server's first bytes (the
  *    place does not speak HTTP/2); else ended with the error;
  *  - the server did not process it (retry: its GOAWAY left the stream out,
@@ -1338,15 +1340,19 @@ loader_link_outcome(
 		/*
 		 * Sent again over HTTP/1.1 (the place does not speak HTTP/2), or when no byte of a response came and
 		 * the request may be sent twice: the link had answered before (it may have been closed by the server while the
-		 * request was on its way), or the method is idempotent (RFC 9110 9.2.2).  An idempotent one goes a second time:
-		 * the requests a link carried go together over the next one, which one of them, or the same road, may break too.
-		 * A POST on a new link does not go again, and one that must reach the server at most once never does.
+		 * request was on its way), or the method is idempotent (RFC 9110 9.2.2).  An interim response shows that the
+		 * server took the request, which goes again then only when it is a GET or a HEAD.  Those two go a second time,
+		 * though the RFC advises against repeating a retry that failed: they change nothing, and the requests a link
+		 * carried go together over the next one, which one of them, or the same road, may break too.  A POST on a new
+		 * link does not go again, and one that must reach the server at most once never does.
 		 */
 		limit = 0;
-		if (!request->once && request->reused)
+		if (request->timing.first_byte_us == 0 && (request->reused || loader_link_idempotent(request)))
 			limit = 1;
-		if (!request->once && loader_link_idempotent(request))
+		if (loader_method_safe(request))
 			limit = LOADER_H2_LOST_RETRIES;
+		if (request->once)
+			limit = 0;
 
 		/* A link that was silent took a whole time out: another try is made once, not to wait for a third. */
 		if (error == ETIMEDOUT && limit > 1)
