@@ -72,6 +72,10 @@ static int bounds_same_font(const struct css_style *a, const struct css_style *b
 static int bounds_is_wbr(const struct layout_box *box);
 static int bounds_before(const struct layout_box *a, const struct layout_box *b, const struct layout_box *block);
 static int bounds_has_wbr(const struct layout_box *box);
+static int bounds_fragment_before(const struct layout_fragment *a, const struct layout_fragment *b, const struct layout_box *block);
+static int bounds_reordered(const struct layout_line *line);
+static int bounds_shared(const struct layout_box *box, const struct layout_box *other, const struct layout_box *block);
+static int bounds_solid(const struct layout_fragment *fragment);
 static const struct layout_box *bounds_after(const struct layout_box *box, const struct layout_box *block, int into);
 static int bounds_wbr_between(struct bounds_memo *memo, const struct layout_box *block, const struct layout_line *line, const struct dom_node *node, const struct layout_box *from, const struct layout_box *to, const struct layout_fragment *at, int end, struct layout_rect *rects, size_t max, size_t *count);
 static void bounds_line_end(const struct layout_tree *tree, const struct layout_box *block, const struct layout_line *line, struct layout_rect *rect);
@@ -576,6 +580,7 @@ bounds_empty_place(
 	const struct layout_fragment *at;
 	const struct layout_line *after_line;
 	const struct layout_fragment *after;
+	const struct layout_fragment *next;
 	struct layout_rect rect;
 	layout_unit ascent;
 	layout_unit descent;
@@ -586,6 +591,12 @@ bounds_empty_place(
 	layout_unit start;
 	size_t index;
 	size_t item;
+	int reordered;
+	int outer;
+	int right;
+	int solid;
+	int base;
+	int rtl;
 	int end;
 
 	/* The block whose lines hold it. */
@@ -596,23 +607,37 @@ bounds_empty_place(
 	left = holder->x + holder->border[CSS_LEFT] + holder->padding[CSS_LEFT];
 	top = holder->y + holder->border[CSS_TOP] + holder->padding[CSS_TOP];
 
-	/* The last piece before it and the first after it (the closing edge of an inline box around it is after it). */
+	/*
+	 * The last piece before it and the first after it (the closing edge of an inline box around it is after it), in
+	 * the content's order: a line put in the bidirectional order holds its pieces in their visual order.  On the line
+	 * of the first after it, next is the first after it that is no edge, and solid tells whether more than white
+	 * space and edges follows it.
+	 */
 	at = NULL;
 	at_line = NULL;
 	after = NULL;
 	after_line = NULL;
+	next = NULL;
+	solid = 0;
 	for (index = 0; index < holder->line_count && after == NULL; index++) {
 		line = &holder->lines[index];
-		for (item = 0; item < line->fragment_count && after == NULL; item++) {
+		reordered = bounds_reordered(line);
+		for (item = 0; item < line->fragment_count && (after == NULL || reordered); item++) {
 			fragment = &line->fragments[item];
 			if (fragment->box == NULL || fragment->box == holder)
 				continue;
 			for (up = box->parent; up != holder && up != fragment->box; up = up->parent)
 				;
 			if (bounds_before(box, fragment->box, holder) || (up == fragment->box && fragment->edge == 2)) {
-				after = fragment;
-				after_line = line;
-			} else {
+				if (!solid)
+					solid = bounds_solid(fragment);
+				if (after == NULL || (reordered && bounds_fragment_before(fragment, after, holder))) {
+					after = fragment;
+					after_line = line;
+				}
+				if (fragment->edge == 0 && (next == NULL || (reordered && bounds_fragment_before(fragment, next, holder))))
+					next = fragment;
+			} else if (at == NULL || at_line != line || !reordered || bounds_fragment_before(at, fragment, holder)) {
 				at = fragment;
 				at_line = line;
 			}
@@ -663,8 +688,51 @@ bounds_empty_place(
 		return;
 	}
 	layout_strut(memo->tree, box->style, &ascent, &descent, &above);
+
+	/*
+	 * In a line put in the bidirectional order it goes where the first piece after it on the line starts, or where the
+	 * last before it ends when that one is deeper in the boxes around it (an edge counts as outside its box, whose
+	 * sides go by the box's direction).  With only white space and edges after it on the line, or when the last
+	 * piece before it is above the paragraph's level and the first after it that is no edge is at that level, it
+	 * takes the paragraph's level: at the paragraph's end side of the run above that level the last piece before it
+	 * (or the box whose end edge that is, when the box is not around it) is in, within the boxes around it.
+	 */
+	rtl = holder->style->direction == CSS_DIRECTION_RTL;
+	right = end != rtl;
+	if (bounds_reordered(at_line)) {
+		base = rtl ? 1 : 0;
+		for (up = box->parent; at->edge != 0 && up != holder && up != at->box; up = up->parent)
+			;
+		outer = at->edge == 2 && up != at->box;
+		if (end && (outer || (at->edge == 0 && at->level != base)) && (after_line != at_line || !solid || (next != NULL && next->level == base))) {
+			/* The end edge of a box not around it stands for that box, from the box's side the paragraph ends at. */
+			for (item = (size_t)(at - at_line->fragments); outer && (rtl ? item > 0 : item + 1U < at_line->fragment_count); item = rtl ? item - 1U : item + 1U) {
+				fragment = &at_line->fragments[rtl ? item - 1U : item + 1U];
+				for (up = fragment->box; up != NULL && up != holder && up != at->box; up = up->parent)
+					;
+				if (up != at->box)
+					break;
+			}
+			for (; at_line->fragments[item].level != base && (rtl ? item > 0 : item + 1U < at_line->fragment_count); item = rtl ? item - 1U : item + 1U) {
+				fragment = &at_line->fragments[rtl ? item - 1U : item + 1U];
+				for (up = box->parent; fragment->edge != 0 && up != holder && up != fragment->box; up = up->parent)
+					;
+				if (fragment->level == base || (fragment->edge != 0 && up == fragment->box))
+					break;
+			}
+			at = &at_line->fragments[item];
+			right = !rtl;
+		} else {
+			if (end && after_line == at_line && solid && bounds_shared(box, after->box, holder) >= bounds_shared(box, at->box, holder)) {
+				at = after;
+				end = 0;
+			}
+			right = end != (at->edge != 0 ? at->box->style->direction == CSS_DIRECTION_RTL : at->level == 1);
+		}
+		start = bounds_hang_x(at_line, at);
+	}
 	rect.x = left + at_line->left + start;
-	if (end != (holder->style->direction == CSS_DIRECTION_RTL))
+	if (right)
 		rect.x += at->width + at->hang;
 	rect.y = top + at_line->y + at_line->baseline + bounds_empty_shift(memo->tree, holder, at_line, box) - ascent;
 	rect.height = ascent + descent;
@@ -1133,6 +1201,85 @@ bounds_has_wbr(
 			return 0;
 		walk = walk->next;
 	}
+}
+
+/*
+ * Tells whether a piece of a block's line comes before another in the content's order, whatever their order on the
+ * line: by the tree order of their boxes and their places in the same text, an inline box's start edge before what it
+ * holds and its end edge after.
+ */
+static int
+bounds_fragment_before(
+	const struct layout_fragment *a,
+	const struct layout_fragment *b,
+	const struct layout_box *block)
+{
+	const struct layout_box *up;
+
+	if (a->box == b->box)
+		return a->edge != b->edge ? a->edge < b->edge : a->source < b->source;
+	for (up = b->box; a->edge != 0 && up != NULL && up != block && up != a->box; up = up->parent)
+		;
+	if (a->edge != 0 && up == a->box)
+		return a->edge == 1;
+	for (up = a->box; b->edge != 0 && up != NULL && up != block && up != b->box; up = up->parent)
+		;
+	if (b->edge != 0 && up == b->box)
+		return b->edge == 2;
+	return bounds_before(a->box, b->box, block);
+}
+
+/* Tells whether a line was put in the bidirectional order: some piece of it has a level other than 0 (otherwise its order is the content's). */
+static int
+bounds_reordered(
+	const struct layout_line *line)
+{
+	size_t item;
+
+	for (item = 0; item < line->fragment_count; item++) {
+		if (line->fragments[item].level != 0)
+			return 1;
+	}
+	return 0;
+}
+
+/* Tells how deep in a block the innermost inline box around both a box and another is (0: none, only the block). */
+static int
+bounds_shared(
+	const struct layout_box *box,
+	const struct layout_box *other,
+	const struct layout_box *block)
+{
+	const struct layout_box *up;
+	const struct layout_box *walk;
+	int depth;
+
+	for (up = box->parent; up != NULL && up != block; up = up->parent) {
+		for (walk = other->parent; walk != NULL && walk != block && walk != up; walk = walk->parent)
+			;
+		if (walk == up)
+			break;
+	}
+	depth = 0;
+	for (; up != NULL && up != block; up = up->parent)
+		depth++;
+	return depth;
+}
+
+/* Tells whether a piece of a line is more than white space and an inline box's edge. */
+static int
+bounds_solid(
+	const struct layout_fragment *fragment)
+{
+	size_t index;
+
+	if (fragment->edge != 0)
+		return 0;
+	for (index = 0; fragment->text != NULL && index < fragment->length; index++) {
+		if (fragment->text[index] != ' ' && fragment->text[index] != '\t' && fragment->text[index] != '\n' && fragment->text[index] != '\f' && fragment->text[index] != '\r')
+			return 1;
+	}
+	return fragment->text == NULL;
 }
 
 /*
