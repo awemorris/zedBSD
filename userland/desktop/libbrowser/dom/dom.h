@@ -506,6 +506,8 @@ struct dom_element {
 	int option_pressed;
 	/* The current nearest select is traced and reconciled immediately after tree mutations. */
 	struct dom_node *option_select;
+	/* A select remembers an option it last left selected, so a change of its list can tell it still has one without walking it. */
+	struct dom_node *select_selected;
 	/* Table, section and row roots retain their distinct SameObject live wrappers; a map keeps its areas in cells_collection. */
 	struct vm_object *bodies_collection;
 	struct vm_object *rows_collection;

@@ -1565,6 +1565,9 @@ struct css_style {
 	/* Whether transform is anything but none (the box then contains its descendants out of the flow). */
 	int transform_set;
 
+	/* perspective: pixels, not negative, or CSS_UNIT_NONE (any other value contains the descendants out of the flow, as a transform does). */
+	struct css_length perspective;
+
 	/*
 	 * The individual transform properties, applied in the order translate, rotate, scale and then transform: the
 	 * translation (x and y in pixels, or a percentage of the border box; z in pixels), the rotation (its axis and its
@@ -1862,7 +1865,8 @@ int css_declaration_valid(struct vm_heap *heap, const uint16_t *units, size_t le
 int css_supports_condition(struct vm_heap *heap, const uint16_t *units, size_t length, int *holds);
 const char *css_property_name(size_t index);
 const char *css_property_standard_name(const uint16_t *name, size_t length);
-int css_number_serialize(const uint16_t *units, size_t length, struct wb_units *out, int *handled);
+int css_number_serialize(const uint16_t *units, size_t length, int integers, struct wb_units *out, int *handled);
+int css_unit_case_serialize(const uint16_t *units, size_t length, struct wb_units *out, int *handled);
 int css_decoration_line_parse(const uint16_t *units, size_t length, int *lines);
 int css_serialize_ident(const struct vm_string *name, struct wb_units *out);
 int css_line_names_serialize(const struct css_line_names *names, struct wb_units *out);
@@ -2062,9 +2066,10 @@ void css_motion_mask_join(struct css_motion_mask *mask, const struct css_motion_
 
 /*
  * The transitions of transform, translate, scale, opacity, flex-grow, flex-shrink, order, the lengths (width, height, their
- * minimums and maximums, margins, paddings, offsets, flex-basis, gaps, stroke-width, line-height, text-indent, letter-spacing and
- * word-spacing), the color and the background color, the widths, colors and offset of the border and the outline, z-index, the
- * color of the text decoration, the SVG paints, colors, opacities and miter limit, font-size, font-weight, orphans, widows and column-count (css/motion.c).  A
+ * minimums and maximums, margins, paddings, offsets, flex-basis, gaps, stroke-width, line-height, text-indent, letter-spacing,
+ * word-spacing and shape-margin), the color and the background color, the widths, colors and offset of the border and the outline,
+ * z-index, the color of the text decoration, the SVG paints, colors, opacities and miter limit, font-size, font-weight, orphans,
+ * widows, column-count, column-width, box-shadow, text-shadow, filter, clip, grid-template-columns and grid-template-rows (css/motion.c).  A
  * table of the elements that have one, which the page keeps for as long as its document: css_motions_apply changes a computed
  * style to the value a running transition has now, from the time of the clock the page runs on.
  */

@@ -234,6 +234,8 @@ static const struct values_name values_names[] = {
 	{ "letter-spacing", CSS_PROP_LETTER_SPACING },
 	{ "word-spacing", CSS_PROP_WORD_SPACING },
 	{ "tab-size", CSS_PROP_TAB_SIZE },
+	{ "perspective", CSS_PROP_PERSPECTIVE },
+	{ "-webkit-perspective", CSS_PROP_PERSPECTIVE },
 	{ "white-space", CSS_PROP_WHITE_SPACE },
 	{ "text-transform", CSS_PROP_TEXT_TRANSFORM },
 	{ "cursor", CSS_PROP_CURSOR },
@@ -563,6 +565,7 @@ static const struct values_name values_names[] = {
 static const struct values_alias values_aliases[] = {
 	{ "-webkit-transform", "transform" },
 	{ "-webkit-transform-origin", "transform-origin" },
+	{ "-webkit-perspective", "perspective" },
 	{ "-webkit-box-sizing", "box-sizing" },
 	{ "-webkit-flex", "flex" },
 	{ "-webkit-flex-direction", "flex-direction" },
@@ -1288,6 +1291,7 @@ static const struct values_keyword values_units[] = {
 	{ "in", CSS_DUNIT_IN },
 	{ "cm", CSS_DUNIT_CM },
 	{ "mm", CSS_DUNIT_MM },
+	{ "q", CSS_DUNIT_Q },
 	{ "vw", CSS_DUNIT_VW },
 	{ "vh", CSS_DUNIT_VH },
 	{ "vmin", CSS_DUNIT_VMIN },
@@ -1653,7 +1657,7 @@ static int values_tracks_none(struct css_parse *parse, struct css_value *value);
 static int values_grid(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
 static int values_grid_side(struct css_parse *parse, int property, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
 static int values_decoration_line(const struct css_token *tokens, size_t count, struct css_value *value);
-static int values_text_decoration(const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
+static int values_text_decoration(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
 
 
 /*
@@ -1948,7 +1952,7 @@ css_parse_property(
 	case SHORT_MASK_SIZE:
 		return values_mask_pair(parse, tokens, count, property == SHORT_MASK_SIZE, out, out_count);
 	case SHORT_TEXT_DECORATION:
-		return values_text_decoration(tokens, count, out, out_count);
+		return values_text_decoration(parse, tokens, count, out, out_count);
 	case SHORT_LIST_STYLE:
 		position = 0;
 		for (first = 0; first < (int)count; first++) {
@@ -3419,11 +3423,154 @@ done:
 }
 
 /*
- * Serializes one declared numeric component using the native legacy scalar representation.
- * Nonnumeric components remain unhandled, and the caller retains their original grammar and spelling.
+ * Appends a numeric token as other browsers write a declared number: six significant digits with a dot, no plus
+ * sign and no negative zero, the magnitude bounded by float's, and a dimension's unit in lower case.  With
+ * integers, a plain number written without a fraction or exponent is a whole one, bounded by int's and written
+ * in full.
+ */
+static int
+number_append(
+	struct wb_units *out,
+	const struct css_token *token,
+	int integers)
+{
+	char text[64];
+	double number;
+	size_t index;
+	uint16_t unit;
+	int written;
+	int error;
+
+	/* The bounded value; a negative zero is zero. */
+	number = token->number;
+	if (number > FLT_MAX)
+		number = FLT_MAX;
+	if (number < -FLT_MAX)
+		number = -FLT_MAX;
+	if (number == 0.0)
+		number = 0.0;
+	if (integers && token->type == CSS_TOKEN_NUMBER && token->integer) {
+		if (number > INT_MAX)
+			number = INT_MAX;
+		if (number < INT_MIN)
+			number = INT_MIN;
+		written = snprintf(text, sizeof(text), "%d", (int)number);
+	} else {
+		written = snprintf(text, sizeof(text), "%.6g", number);
+	}
+	if (written < 0 || (size_t)written >= sizeof(text))
+		return EINVAL;
+
+	/* Digits, signs and the exponent marker; anything else is the locale's decimal point, written as a dot. */
+	error = 0;
+	for (index = 0; index < (size_t)written && error == 0; index++) {
+		unit = (uint16_t)(unsigned char)text[index];
+		if (!((unit >= '0' && unit <= '9') || unit == 'e' || unit == '+' || unit == '-'))
+			unit = '.';
+		error = wb_units_append(out, &unit, 1U);
+	}
+
+	/* A percentage's sign, or a dimension's unit. */
+	if (error == 0 && token->type == CSS_TOKEN_PERCENTAGE) {
+		unit = '%';
+		error = wb_units_append(out, &unit, 1U);
+	}
+	for (index = 0; token->type == CSS_TOKEN_DIMENSION && index < token->length && error == 0; index++) {
+		unit = token->text[index];
+		if (unit >= 'A' && unit <= 'Z')
+			unit = (uint16_t)(unit - 'A' + 'a');
+		error = wb_units_append(out, &unit, 1U);
+	}
+	return error;
+}
+
+/*
+ * Writes a declared value with its numbers as other browsers serialize them (number_append) and the rest as it
+ * is written.  A value with a substitution function stays as it is, as does one whose numbers are already so
+ * written: *handled is 1 only when out has a different text.
  */
 int
 css_number_serialize(
+	const uint16_t *units,
+	size_t length,
+	int integers,
+	struct wb_units *out,
+	int *handled)
+{
+	const struct css_token *token;
+	struct css_token *tokens;
+	struct wb_arena arena;
+	size_t count;
+	size_t index;
+	size_t start;
+	size_t at;
+	size_t depth;
+	size_t math;
+	int status;
+
+	/* The value's tokens; one that substitutes is written as it is. */
+	*handled = 0;
+	start = out->length;
+	wb_arena_init(&arena, 0);
+	status = css_tokenize(&arena, units, length, &tokens, &count);
+	if (status != 0)
+		goto cleanup;
+	for (index = 0; index < count; index++) {
+		token = &tokens[index];
+		if (token->type == CSS_TOKEN_FUNCTION &&
+		    (css_ident_equal(token, "var") || css_ident_equal(token, "env") || css_ident_equal(token, "attr")))
+			goto cleanup;
+	}
+
+	/* Each number written again, with the text between them as it is; one in a function but repeat() is a number. */
+	at = 0;
+	depth = 0;
+	math = 0;
+	for (index = 0; index < count && status == 0; index++) {
+		token = &tokens[index];
+		if (token->type == CSS_TOKEN_FUNCTION || token->type == CSS_TOKEN_OPEN_PAREN) {
+			depth++;
+			if (math == 0 && token->type == CSS_TOKEN_FUNCTION && !css_ident_equal(token, "repeat"))
+				math = depth;
+		}
+		if (token->type == CSS_TOKEN_CLOSE_PAREN && depth != 0) {
+			if (depth == math)
+				math = 0;
+			depth--;
+		}
+		if (token->type != CSS_TOKEN_NUMBER && token->type != CSS_TOKEN_PERCENTAGE &&
+		    token->type != CSS_TOKEN_DIMENSION)
+			continue;
+		status = wb_units_append(out, units + at, token->source_start - at);
+		if (status == 0)
+			status = number_append(out, token, integers && math == 0);
+		at = token->source_end;
+	}
+	if (status == 0)
+		status = wb_units_append(out, units + at, length - at);
+
+	/* Only a different text is one. */
+	if (status == 0 && (out->length - start != length ||
+	    memcmp(out->data + start, units, length * sizeof(uint16_t)) != 0))
+		*handled = 1;
+	if (!*handled)
+		out->length = start;
+
+cleanup:
+	/* No tokenizer source slice survives its arena. */
+	wb_arena_release(&arena);
+	return status;
+}
+
+/*
+ * Writes a declared value with the units of its dimensions in lower case,
+ * as other browsers serialize them (40Q as 40q).  A unit written with an
+ * escape keeps its spelling, and a value that substitutes var(), env() or
+ * attr() is kept as written, as it is not parsed until it is used.
+ * *handled is 1 only when a unit changed.
+ */
+int
+css_unit_case_serialize(
 	const uint16_t *units,
 	size_t length,
 	struct wb_units *out,
@@ -3431,99 +3578,58 @@ css_number_serialize(
 {
 	struct wb_arena arena;
 	struct css_token *tokens;
-	char text[64];
-	double number;
+	const struct css_token *token;
 	size_t count;
-	size_t start;
-	size_t end;
 	size_t index;
-	unsigned char unit;
-	int decimal;
-	int numeric;
-	int written;
+	size_t at;
+	size_t first;
+	size_t base;
+	size_t changed;
 	int status;
 
-	/* The production tokenizer supplies exact declared doubles and skips CSS comments. */
 	*handled = 0;
+	base = out->length;
 	wb_arena_init(&arena, 0);
 	status = css_tokenize(&arena, units, length, &tokens, &count);
 	if (status != 0)
 		goto cleanup;
-	start = 0;
-	end = count;
-	if (end != 0U &&
-	    tokens[end - 1U].type == CSS_TOKEN_EOF)
-		end--;
 
-	/* Only one numeric token surrounded by whitespace belongs to this scalar component path. */
-	while (start < end &&
-	       tokens[start].type == CSS_TOKEN_WHITESPACE)
-		start++;
-	while (end > start &&
-	       tokens[end - 1U].type == CSS_TOKEN_WHITESPACE)
-		end--;
-	if (end - start != 1U)
-		goto cleanup;
-	if (tokens[start].type != CSS_TOKEN_NUMBER)
-		goto cleanup;
-
-	/* Declared precision remains double, while the native supported numeric range is bounded by float magnitude. */
-	number = tokens[start].number;
-	if (number > FLT_MAX)
-		number = FLT_MAX;
-	if (number < -FLT_MAX)
-		number = -FLT_MAX;
-	if (number == 0.0)
-		number = 0.0;
-	written = snprintf(text, sizeof(text), "%.6g", number);
-	if (written < 0) {
-		status = EIO;
-		goto cleanup;
-	}
-
-	/* The fixed buffer must contain the complete finite scalar representation. */
-	if ((size_t)written >= sizeof(text)) {
-		status = EOVERFLOW;
-		goto cleanup;
-	}
-
-	/* CSS uses a dot regardless of the process locale; a printf decimal separator is its only nondigit punctuation. */
-	decimal = 0;
-	for (index = 0; index < (size_t)written; index++) {
-		unit = (unsigned char)text[index];
-		numeric = 0;
-		if (unit >= '0' &&
-		    unit <= '9')
-			numeric = 1;
-		if (unit == 'e' ||
-		    unit == 'E' ||
-		    unit == '+' ||
-		    unit == '-')
-			numeric = 1;
-		if (!numeric) {
-			if (decimal)
-				continue;
-			unit = '.';
-			decimal = 1;
-		}
-
-		/* Append ASCII digits, signs, exponent marker and the normalized decimal point. */
-		status = wb_units_append_code_point(out, unit);
-		if (status != 0)
+	/* A substitution keeps the whole value as written. */
+	for (index = 0; index < count; index++) {
+		token = &tokens[index];
+		if (token->type == CSS_TOKEN_FUNCTION &&
+		    (css_ident_equal(token, "var") || css_ident_equal(token, "env") || css_ident_equal(token, "attr")))
 			goto cleanup;
 	}
 
-	/* A complete numeric serialization is now available to the caller. */
-	*handled = 1;
+	/* The source, then each plainly written unit with an upper-case letter lowered in place. */
+	status = wb_units_append(out, units, length);
+	if (status != 0)
+		goto cleanup;
+	changed = 0;
+	for (index = 0; index < count; index++) {
+		token = &tokens[index];
+		if (token->type != CSS_TOKEN_DIMENSION || token->length == 0U ||
+		    token->source_end > length || token->source_end - token->source_start <= token->length)
+			continue;
+		first = token->source_end - token->length;
+		if (memcmp(units + first, token->text, token->length * sizeof(uint16_t)) != 0)
+			continue;
+		for (at = first; at < token->source_end; at++) {
+			if (out->data[base + at] >= 'A' && out->data[base + at] <= 'Z') {
+				out->data[base + at] = (uint16_t)(out->data[base + at] + 0x20U);
+				changed++;
+			}
+		}
+	}
+	if (changed != 0U)
+		*handled = 1;
+	else
+		out->length = base;
 
 cleanup:
-	/* No tokenizer source slice survives its arena. */
 	wb_arena_release(&arena);
-	if (status != 0)
-		return status;
-
-	/* Succeeded: handled distinguishes a scalar result from an untouched nonnumeric component. */
-	return 0;
+	return status;
 }
 
 /* Parses one text-decoration-line value with the production CSS tokenizer. */
@@ -4148,7 +4254,7 @@ values_single(
 		return 0;
 	}
 
-	/* Thickness accepts one automatic, font-derived or nonnegative length component. */
+	/* Thickness accepts one automatic, font-derived or length component, a negative one too. */
 	if (property == CSS_PROP_TEXT_DECORATION_THICKNESS) {
 		/* A calculation is kept as it is, a negative one too. */
 		if (tokens[0].type == CSS_TOKEN_FUNCTION && values_function_length(tokens, count) == count)
@@ -4170,12 +4276,8 @@ values_single(
 			return 0;
 		}
 
-		/* A remaining thickness component must be a supported nonnegative length. */
-		error = values_length(&tokens[0], 0, value);
-		if (error != 0 ||
-		    value->number < 0)
-			return EINVAL;
-		return 0;
+		/* A remaining thickness component must be a supported length; painting keeps it to a pixel at least. */
+		return values_length(&tokens[0], 0, value);
 	}
 
 	/* Families take a list; colors may be a function of several tokens. */
@@ -4697,6 +4799,29 @@ values_single(
 		return 0;
 	}
 
+	/* perspective: none, or a length that is not negative (a calculation is held at zero when it is used), and no percentage. */
+	if (property == CSS_PROP_PERSPECTIVE) {
+		if (tokens[0].type == CSS_TOKEN_FUNCTION && values_function_length(tokens, count) == count) {
+			error = values_calc(parse, property, tokens, count, value);
+			if (error != 0)
+				return error;
+			if (value->kind != CSS_VALUE_LENGTH || (value->unit == CSS_DUNIT_CALC && values_calc_has_percent(value->calc)))
+				return EINVAL;
+			return 0;
+		}
+		if (count != 1 || tokens[0].type == CSS_TOKEN_PERCENTAGE)
+			return EINVAL;
+		if (css_ident_equal(&tokens[0], "none")) {
+			value->kind = CSS_VALUE_KEYWORD;
+			value->keyword = CSS_UNIT_NONE;
+			return 0;
+		}
+		error = values_length(&tokens[0], 0, value);
+		if (error != 0 || value->number < 0)
+			return EINVAL;
+		return 0;
+	}
+
 	/* tab-size: a number or a length, neither negative (a calculation is held at zero when it is used), and no percentage. */
 	if (property == CSS_PROP_TAB_SIZE) {
 		if (tokens[0].type == CSS_TOKEN_FUNCTION && values_function_length(tokens, count) == count) {
@@ -4727,8 +4852,12 @@ values_single(
 			if (error != 0)
 				return error;
 
-			/* outline-offset and column-width are lengths alone: a calculation with a percentage is no value of theirs. */
-			if ((property == CSS_PROP_OUTLINE_OFFSET || property == CSS_PROP_COLUMN_WIDTH) &&
+			/*
+			 * outline-offset, column-width and border-spacing are lengths alone: a calculation with a percentage is
+			 * no value of theirs.
+			 */
+			if ((property == CSS_PROP_OUTLINE_OFFSET || property == CSS_PROP_COLUMN_WIDTH ||
+			     property == CSS_PROP_BORDER_SPACING_X || property == CSS_PROP_BORDER_SPACING_Y) &&
 			    value->unit == CSS_DUNIT_CALC && values_calc_has_percent(value->calc))
 				return EINVAL;
 
@@ -5134,6 +5263,10 @@ values_single(
 		error = values_length(&tokens[0], 0, value);
 		if (error != 0)
 			return error;
+
+		/* Only text-indent takes a percentage: outline-offset and border-spacing are lengths alone. */
+		if (property != CSS_PROP_TEXT_INDENT && value->unit == CSS_DUNIT_PERCENT)
+			return EINVAL;
 
 		/* Succeeded: the selected native scalar component was parsed. */
 		return 0;
@@ -9143,7 +9276,7 @@ values_calc(
 	if (error != 0)
 		return error;
 
-	/* A calculation of plain numbers is a number: line-height's, or zero for a length. */
+	/* A calculation of plain numbers is a number: line-height's, or stroke-width's in pixels. */
 	if (calc.count == 0) {
 		if (property == CSS_PROP_LINE_HEIGHT || property == CSS_PROP_ZOOM || property == CSS_PROP_FLEX_GROW || property == CSS_PROP_FLEX_SHRINK ||
 		    property == CSS_PROP_ORDER || property == CSS_PROP_TAB_SIZE) {
@@ -9161,11 +9294,18 @@ values_calc(
 			return 0;
 		}
 
-		/* Only zero is a length without a unit. */
-		if (calc.sums[0].px != 0)
+		/*
+		 * A number is no length, zero included; only stroke-width takes
+		 * one, in pixels (held at zero when it is used, as is a negative one).
+		 */
+		if (property != CSS_PROP_STROKE_WIDTH)
 			return EINVAL;
 		value->kind = CSS_VALUE_LENGTH;
-		value->number = 0;
+		value->number = calc.sums[0].px;
+		if (isnan(value->number))
+			value->number = 0;
+		else if (isinf(value->number))
+			value->number = value->number < 0 ? -FLT_MAX : FLT_MAX;
 		value->unit = CSS_DUNIT_PX;
 		return 0;
 	}
@@ -9586,6 +9726,9 @@ css_calc_unit(
 		break;
 	case CSS_DUNIT_MM:
 		sum->px += number * 96.0f / 25.4f;
+		break;
+	case CSS_DUNIT_Q:
+		sum->px += number * 96.0f / 101.6f;
 		break;
 	case CSS_DUNIT_EM:
 		sum->em += number;
@@ -11974,7 +12117,7 @@ values_shape_corners(
 	return 0;
 }
 
-/* Parses a basic shape function (circle, ellipse, inset, polygon) into a declared shape. */
+/* Parses a basic shape function (circle, ellipse, inset, xywh, rect, polygon) into a declared shape. */
 static int
 values_shape_basic(
 	struct css_parse *parse,
@@ -12045,9 +12188,16 @@ values_shape_basic(
 		return 0;
 	}
 
-	/* inset(): up to four lengths, then "round" and the corner radii. */
-	if (css_ident_equal(&tokens[0], "inset")) {
+	/*
+	 * inset(): up to four lengths, then "round" and the corner radii; xywh() and rect() are an inset() of four edges:
+	 * xywh()'s width and height not negative, rect()'s edges each a length or auto.
+	 */
+	if (css_ident_equal(&tokens[0], "inset") || css_ident_equal(&tokens[0], "xywh") || css_ident_equal(&tokens[0], "rect")) {
 		shape->kind = CSS_SHAPE_INSET;
+		if (css_ident_equal(&tokens[0], "xywh"))
+			shape->edges = CSS_SHAPE_EDGES_XYWH;
+		else if (css_ident_equal(&tokens[0], "rect"))
+			shape->edges = CSS_SHAPE_EDGES_RECT;
 		found = values_shape_items(args, arg_count, items, spans, 64);
 		at = found;
 		for (index = 0; index < found; index++) {
@@ -12056,10 +12206,16 @@ values_shape_basic(
 				break;
 			}
 		}
-		if (at == 0 || at > 4U)
+		if (at == 0 || at > 4U || (shape->edges != 0 && at != 4U))
 			return EINVAL;
 		for (index = 0; index < at; index++) {
-			error = values_shape_length(parse, items[index], spans[index], 1, &shape->inset[index]);
+			if (shape->edges == CSS_SHAPE_EDGES_RECT && items[index]->type == CSS_TOKEN_IDENT && css_ident_equal(items[index], "auto")) {
+				shape->inset[index].kind = CSS_VALUE_KEYWORD;
+				shape->inset[index].keyword = CSS_UNIT_AUTO;
+				continue;
+			}
+			error = values_shape_length(parse, items[index], spans[index], shape->edges != CSS_SHAPE_EDGES_XYWH || index < 2U,
+			    &shape->inset[index]);
 			if (error != 0)
 				return error;
 		}
@@ -14294,6 +14450,7 @@ values_decoration_line(
 /* Parses every component of the text-decoration shorthand before publishing its longhands. */
 static int
 values_text_decoration(
+	struct css_parse *parse,
 	const struct css_token *tokens,
 	size_t count,
 	struct css_declaration *out,
@@ -14363,6 +14520,17 @@ values_text_decoration(
 			style_seen = 1;
 			continue;
 		}
+
+		/* A math function is the thickness, kept as the longhand keeps it. */
+		if (values_position_function(part) && values_function_length(part, length) == length) {
+			if (thickness_seen)
+				return EINVAL;
+			error = values_calc(parse, CSS_PROP_TEXT_DECORATION_THICKNESS, part, length, &thickness_value);
+			if (error != 0)
+				return EINVAL;
+			thickness_seen = 1;
+			continue;
+		}
 		if (length == 1U &&
 		    (css_ident_equal(part, "auto") || css_ident_equal(part, "from-font") ||
 		    part->type == CSS_TOKEN_DIMENSION || part->type == CSS_TOKEN_PERCENTAGE ||
@@ -14375,7 +14543,7 @@ values_text_decoration(
 				thickness_value.keyword = 1;
 			} else {
 				error = values_length(part, 0, &thickness_value);
-				if (error != 0 || thickness_value.number < 0)
+				if (error != 0)
 					return EINVAL;
 			}
 			thickness_seen = 1;
@@ -14426,6 +14594,7 @@ css_decoration_shorthand_serialize(
 {
 	struct css_declaration declarations[4];
 	struct css_token *tokens;
+	struct css_parse parse;
 	struct wb_arena arena;
 	size_t starts[8];
 	size_t lengths[8];
@@ -14459,8 +14628,10 @@ css_decoration_shorthand_serialize(
 	}
 
 	/* The production shorthand parser is the single validity decision. */
+	parse.heap = NULL;
+	parse.arena = &arena;
 	made = 0U;
-	error = values_text_decoration(tokens + start, end - start, declarations, &made);
+	error = values_text_decoration(&parse, tokens + start, end - start, declarations, &made);
 	if (error != 0)
 		goto cleanup;
 	if (made != 4U) {
@@ -14511,10 +14682,11 @@ css_decoration_shorthand_serialize(
 				goto cleanup;
 			continue;
 		}
-		if (lengths[index] == 1U &&
+		if (values_position_function(part) ||
+		    (lengths[index] == 1U &&
 		    (css_ident_equal(part, "auto") || css_ident_equal(part, "from-font") ||
 		    part->type == CSS_TOKEN_DIMENSION || part->type == CSS_TOKEN_PERCENTAGE ||
-		    (part->type == CSS_TOKEN_NUMBER && part->number == 0))) {
+		    (part->type == CSS_TOKEN_NUMBER && part->number == 0)))) {
 			destination = thickness;
 		} else {
 			destination = color;
@@ -15475,6 +15647,9 @@ values_computed_unit(
 	case CSS_DUNIT_MM:
 		*px = number * 96.0 / 25.4;
 		return 1;
+	case CSS_DUNIT_Q:
+		*px = number * 96.0 / 101.6;
+		return 1;
 	default:
 		break;
 	}
@@ -15749,8 +15924,6 @@ values_computed_length(
 		} else if (in[0].type == CSS_TOKEN_PERCENTAGE && syntax == CSS_SYNTAX_LENGTH_PERCENTAGE) {
 			percent = in[0].number;
 			has_percent = 1;
-		} else if (in[0].type == CSS_TOKEN_DIMENSION && css_ident_equal(&in[0], "q")) {
-			px = in[0].number * 96.0 / 101.6;
 		} else if (!values_unit(&in[0], &unit) || !values_computed_unit(unit, in[0].number, metrics, &px)) {
 			return 0;
 		}

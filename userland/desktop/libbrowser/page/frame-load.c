@@ -4796,6 +4796,7 @@ frame_scroller_move(
 			state->y = next_y;
 			dom_note_change(&element->node, DOM_CHANGE_SCROLL, NULL, NULL);
 			(void)bind_note_scroll(&element->node, 1);
+			page_scroll_shown_note(page, &element->node);
 		}
 		return 1;
 	}
@@ -4835,6 +4836,7 @@ frame_scroller_move(
 		state->y = next_y * zoom;
 		dom_note_change(&document->node, DOM_CHANGE_SCROLL, NULL, NULL);
 		(void)bind_note_scroll(&document->node, 1);
+		page_scroll_shown_note(page, &document->node);
 	}
 	return 1;
 }

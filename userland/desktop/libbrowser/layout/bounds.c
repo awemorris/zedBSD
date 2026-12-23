@@ -52,6 +52,7 @@ static void bounds_lines(const struct layout_box *box, const struct dom_node *no
 static void bounds_add(struct layout_rect *rect, int *found, layout_unit x, layout_unit y, layout_unit width, layout_unit height);
 static layout_unit bounds_hang_pulled(const struct layout_line *line);
 static layout_unit bounds_hang_step(const struct layout_fragment *fragment, layout_unit *pushed, layout_unit *pulled);
+static layout_unit bounds_hang_x(const struct layout_line *line, const struct layout_fragment *fragment);
 static const struct layout_box *bounds_start(const struct layout_tree *tree, const struct layout_box *box, const struct dom_node *node);
 static const struct layout_box *bounds_find(const struct layout_box *box, const struct dom_node *node, int depth);
 static void bounds_line_walk(struct bounds_memo *memo, const struct layout_box *box, const struct dom_node *node, const struct layout_box *own, int culled, int wbr, struct layout_rect *rects, size_t max, size_t *count, int depth);
@@ -453,6 +454,27 @@ bounds_hang_step(
 	return *pushed - *pulled - fragment->hang;
 }
 
+/* Tells where a fragment of a line starts when the white space hanging past the line's end takes its whole width (bounds_hang_step). */
+static layout_unit
+bounds_hang_x(
+	const struct layout_line *line,
+	const struct layout_fragment *fragment)
+{
+	layout_unit pushed;
+	layout_unit pulled;
+	layout_unit shift;
+	size_t item;
+
+	pushed = 0;
+	pulled = bounds_hang_pulled(line);
+	for (item = 0; item < line->fragment_count; item++) {
+		shift = bounds_hang_step(&line->fragments[item], &pushed, &pulled);
+		if (&line->fragments[item] == fragment)
+			return fragment->x + shift;
+	}
+	return fragment->x;
+}
+
 /*
  * Lists the rectangles an inline node takes (what getClientRects reports for an inline element).  An inline box
  * that paints or places something of its own (bounds_inline_boxed) takes one rectangle on each line, across its
@@ -555,6 +577,7 @@ bounds_empty_place(
 	layout_unit left;
 	layout_unit top;
 	layout_unit edge;
+	layout_unit start;
 	size_t index;
 	size_t item;
 	int end;
@@ -616,18 +639,19 @@ bounds_empty_place(
 		return;
 	}
 
-	/* Where that piece starts or ends on its line, as tall as its own font. */
+	/* Where that piece starts or ends on its line (with the white space hanging past the line's end), as tall as its own font. */
+	start = bounds_hang_x(at_line, at);
 	if (holder->vertical_inline) {
 		rect.x = left + at_line->y;
-		rect.y = top + at_line->left + at->x + (end ? at->width : 0);
+		rect.y = top + at_line->left + start + (end ? at->width + at->hang : 0);
 		rect.width = at_line->height;
 		bounds_list(rects, max, count, &rect);
 		return;
 	}
 	layout_strut(memo->tree, box->style, &ascent, &descent, &above);
-	rect.x = left + at_line->left + at->x;
+	rect.x = left + at_line->left + start;
 	if (end != (holder->style->direction == CSS_DIRECTION_RTL))
-		rect.x += at->width;
+		rect.x += at->width + at->hang;
 	rect.y = top + at_line->y + at_line->baseline + bounds_empty_shift(memo->tree, holder, at_line, box) - ascent;
 	rect.height = ascent + descent;
 	bounds_put(memo->tree, holder, at_line, box, &rect, rects, max, count);
@@ -869,23 +893,32 @@ bounds_line_end(
 	layout_unit end;
 	layout_unit left;
 	layout_unit top;
+	layout_unit pushed;
+	layout_unit pulled;
+	layout_unit x;
 	size_t item;
 	int seen;
 
-	/* Where the line's pieces end (the list marker is not one of them), on the left for a right-to-left block. */
+	/*
+	 * Where the line's pieces end (the list marker is not one of them), on the left for a right-to-left block, past
+	 * the white space hanging past the line's end.
+	 */
 	left = block->x + block->border[CSS_LEFT] + block->padding[CSS_LEFT];
 	top = block->y + block->border[CSS_TOP] + block->padding[CSS_TOP];
 	end = 0;
 	seen = 0;
+	pushed = 0;
+	pulled = bounds_hang_pulled(line);
 	for (item = 0; item < line->fragment_count; item++) {
 		fragment = &line->fragments[item];
+		x = fragment->x + bounds_hang_step(fragment, &pushed, &pulled);
 		if (fragment->box == block)
 			continue;
 		if (block->style->direction == CSS_DIRECTION_RTL) {
-			if (!seen || fragment->x < end)
-				end = fragment->x;
-		} else if (!seen || fragment->x + fragment->width > end) {
-			end = fragment->x + fragment->width;
+			if (!seen || x < end)
+				end = x;
+		} else if (!seen || x + fragment->width + fragment->hang > end) {
+			end = x + fragment->width + fragment->hang;
 		}
 		seen = 1;
 	}
@@ -1157,7 +1190,7 @@ bounds_wbr_between(
 				found++;
 				continue;
 			}
-			x = at->x + (end ? at->width : 0);
+			x = bounds_hang_x(line, at) + (end ? at->width + at->hang : 0);
 			if (block->vertical_inline) {
 				rect.x = block->x + block->border[CSS_LEFT] + block->padding[CSS_LEFT] + line->y;
 				rect.y = block->y + block->border[CSS_TOP] + block->padding[CSS_TOP] + line->left + x;

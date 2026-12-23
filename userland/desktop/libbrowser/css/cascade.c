@@ -1119,6 +1119,8 @@ static struct css_length cascade_flex_basis(struct css_engine *engine, const str
 static struct css_length cascade_length(struct css_engine *engine, const struct css_value *value, float font_size);
 static struct css_length cascade_nonnegative(struct css_length length);
 static struct css_length cascade_zero_length(void);
+static void cascade_shape_far(const struct css_length *a, const struct css_length *b, struct css_length *side);
+static void cascade_shape_edges(int edges, struct css_length *inset);
 static const struct css_shape *cascade_shape(struct css_engine *engine, const struct css_declared_shape *declared, float font_size);
 static void cascade_shadows(struct css_engine *engine, struct css_style *style, const struct css_value *value);
 static void cascade_filters(struct css_engine *engine, struct css_style *style, const struct css_value *value, const struct css_filter **filters, int *count);
@@ -3356,7 +3358,7 @@ css_style_makes_context(
 	/* The effects that paint the box and its content as one. */
 	if (style->opacity < 1.0f || style->filter_count != 0 || style->backdrop_filter_count != 0 || style->clip_url != NULL ||
 	    style->clip_shape != NULL || style->transform_set || style->transform_own != 0 || style->isolation != 0 || style->mix_blend_mode != 0 ||
-	    (style->will_change_contains & CSS_WILL_CHANGE_CONTEXT) != 0 ||
+	    style->perspective.unit != CSS_UNIT_NONE || (style->will_change_contains & CSS_WILL_CHANGE_CONTEXT) != 0 ||
 	    style->mask_image != NULL || style->mask_gradient != NULL)
 		return 1;
 
@@ -5069,6 +5071,7 @@ css_initial_style(
 	style->max_width.unit = CSS_UNIT_NONE;
 	style->min_height.unit = CSS_UNIT_AUTO;
 	style->max_height.unit = CSS_UNIT_NONE;
+	style->perspective.unit = CSS_UNIT_NONE;
 	for (side = 0; side < 4; side++) {
 		style->margin[side].unit = CSS_UNIT_PX;
 		style->padding[side].unit = CSS_UNIT_PX;
@@ -5205,8 +5208,9 @@ css_style_contains_fixed(
 	const struct css_style *style,
 	int root)
 {
-	/* A transform, or a will-change that names a property that makes one. */
-	if (style->transform_set || style->transform_own != 0 || (style->will_change_contains & CSS_WILL_CHANGE_FIXED) != 0)
+	/* A transform or a perspective, or a will-change that names a property that makes one. */
+	if (style->transform_set || style->transform_own != 0 || style->perspective.unit != CSS_UNIT_NONE ||
+	    (style->will_change_contains & CSS_WILL_CHANGE_FIXED) != 0)
 		return 1;
 
 	/* A filter or a backdrop filter, except the root's. */
@@ -14951,6 +14955,9 @@ cascade_apply(
 	case CSS_PROP_SHAPE_MARGIN:
 		style->shape_margin = cascade_length(engine, value, style->font_size);
 		break;
+	case CSS_PROP_PERSPECTIVE:
+		style->perspective = cascade_nonnegative(cascade_length(engine, value, style->font_size));
+		break;
 	case CSS_PROP_SHAPE_IMAGE_THRESHOLD:
 		style->shape_threshold = value->number;
 		break;
@@ -15240,6 +15247,9 @@ cascade_inherit(
 		break;
 	case CSS_PROP_SHAPE_MARGIN:
 		style->shape_margin = parent->shape_margin;
+		break;
+	case CSS_PROP_PERSPECTIVE:
+		style->perspective = parent->perspective;
 		break;
 	case CSS_PROP_SHAPE_IMAGE_THRESHOLD:
 		style->shape_threshold = parent->shape_threshold;
@@ -16895,11 +16905,26 @@ static const struct {
 	{ CSS_PROP_TEXT_INDENT, "text-indent" },
 	{ CSS_PROP_LETTER_SPACING, "letter-spacing" },
 	{ CSS_PROP_WORD_SPACING, "word-spacing" },
+	{ CSS_PROP_PERSPECTIVE, "perspective" },
 	{ CSS_PROP_FONT_SIZE, "font-size" },
 	{ CSS_PROP_FONT_WEIGHT, "font-weight" },
 	{ CSS_PROP_ORPHANS, "orphans" },
 	{ CSS_PROP_WIDOWS, "widows" },
-	{ CSS_PROP_COLUMN_COUNT, "column-count" }
+	{ CSS_PROP_BOX_SHADOW, "box-shadow" },
+	{ CSS_PROP_TEXT_SHADOW, "text-shadow" },
+	{ CSS_PROP_FILTER, "filter" },
+	{ CSS_PROP_COLUMN_COUNT, "column-count" },
+	{ CSS_PROP_SHAPE_MARGIN, "shape-margin" },
+	{ CSS_PROP_CLIP, "clip" },
+	{ CSS_PROP_COLUMN_WIDTH, "column-width" },
+	{ CSS_PROP_RADIUS_TOP_LEFT_X, "border-top-left-radius" },
+	{ CSS_PROP_RADIUS_TOP_LEFT_Y, "border-top-left-radius" },
+	{ CSS_PROP_RADIUS_TOP_RIGHT_X, "border-top-right-radius" },
+	{ CSS_PROP_RADIUS_TOP_RIGHT_Y, "border-top-right-radius" },
+	{ CSS_PROP_RADIUS_BOTTOM_RIGHT_X, "border-bottom-right-radius" },
+	{ CSS_PROP_RADIUS_BOTTOM_RIGHT_Y, "border-bottom-right-radius" },
+	{ CSS_PROP_RADIUS_BOTTOM_LEFT_X, "border-bottom-left-radius" },
+	{ CSS_PROP_RADIUS_BOTTOM_LEFT_Y, "border-bottom-left-radius" }
 };
 
 /*
@@ -17331,6 +17356,8 @@ cascade_animation_length(
 		return &style->flex_basis;
 	case CSS_PROP_SHAPE_MARGIN:
 		return &style->shape_margin;
+	case CSS_PROP_PERSPECTIVE:
+		return &style->perspective;
 	default:
 		return NULL;
 	}
@@ -17590,6 +17617,11 @@ cascade_animation_compose(
 		/* auto (0) is not added to. */
 		if (under->multicol_count != 0 && value->multicol_count != 0)
 			value->multicol_count = cascade_column_count_round((double)value->multicol_count + (double)under->multicol_count);
+		return;
+	case CSS_PROP_COLUMN_WIDTH:
+		/* auto (0) is not added to. */
+		if (under->multicol_width > 0.0f && value->multicol_width > 0.0f)
+			value->multicol_width += under->multicol_width;
 		return;
 	case CSS_PROP_BACKGROUND_COLOR:
 		value->background_color = cascade_color_add(cascade_color_resolved(under->background_color, under),
@@ -17875,6 +17907,12 @@ cascade_animation_mix(
 			return 0;
 		style->multicol_count = cascade_column_count_round((double)from->multicol_count +
 		    ((double)to->multicol_count - (double)from->multicol_count) * share);
+		return 1;
+	case CSS_PROP_COLUMN_WIDTH:
+		/* Pixels, never negative; auto (0) does not mix. */
+		if (from->multicol_width <= 0.0f || to->multicol_width <= 0.0f)
+			return 0;
+		style->multicol_width = fmaxf(0.0f, from->multicol_width + (to->multicol_width - from->multicol_width) * share);
 		return 1;
 	case CSS_PROP_STOP_COLOR:
 		style->stop_color = cascade_color_mix_current(from->stop_color, to->stop_color, share, style);
@@ -19554,6 +19592,63 @@ cascade_subgrid(
 	return cascade_keep(engine, value->tracks->subgrid, strlen(value->tracks->subgrid) + 1U);
 }
 
+/* Sets an inset side to 100% less two computed lengths (pixels or percentages; a percentage keeps its pixels in offset). */
+static void
+cascade_shape_far(
+	const struct css_length *a,
+	const struct css_length *b,
+	struct css_length *side)
+{
+	const struct css_length *parts[2];
+	size_t index;
+
+	parts[0] = a;
+	parts[1] = b;
+	side->unit = CSS_UNIT_PERCENT;
+	side->value = 100.0f;
+	side->offset = 0.0f;
+	for (index = 0; index < 2U; index++) {
+		if (parts[index] == NULL)
+			continue;
+		if (parts[index]->unit == CSS_UNIT_PERCENT)
+			side->value -= parts[index]->value;
+		else
+			side->offset -= parts[index]->value;
+		side->offset -= parts[index]->offset;
+	}
+}
+
+/*
+ * Turns the computed edges of xywh() (x, y, width, height) or rect() (top, right, bottom, left, auto being the
+ * reference box's own edge) into the sides of the inset() they compute to.
+ */
+static void
+cascade_shape_edges(
+	int edges,
+	struct css_length *inset)
+{
+	struct css_length from[4];
+	int side;
+
+	memcpy(from, inset, sizeof(from));
+	if (edges == CSS_SHAPE_EDGES_XYWH) {
+		inset[CSS_TOP] = from[1];
+		inset[CSS_LEFT] = from[0];
+		cascade_shape_far(&from[0], &from[2], &inset[CSS_RIGHT]);
+		cascade_shape_far(&from[1], &from[3], &inset[CSS_BOTTOM]);
+		return;
+	}
+	for (side = 0; side < 4; side++) {
+		if (from[side].unit == CSS_UNIT_AUTO) {
+			inset[side].unit = CSS_UNIT_PERCENT;
+			inset[side].value = 0.0f;
+			inset[side].offset = 0.0f;
+		} else if (side == CSS_RIGHT || side == CSS_BOTTOM) {
+			cascade_shape_far(&from[side], NULL, &inset[side]);
+		}
+	}
+}
+
 /* Keeps a declared shape in the engine's arena with its lengths computed; the engine keeps one copy of each different shape. */
 static const struct css_shape *
 cascade_shape(
@@ -19595,6 +19690,8 @@ cascade_shape(
 				made->round[index][1] = cascade_length(engine, &declared->round[index][1], font_size);
 			}
 		}
+		if (declared->edges != 0)
+			cascade_shape_edges(declared->edges, made->inset);
 	}
 
 	/* The polygon's vertices, kept apart from the shape (a shape that cannot keep them is none). */
@@ -21476,6 +21573,9 @@ cascade_length(
 		break;
 	case CSS_DUNIT_MM:
 		length.value = value->number * 96.0f / 25.4f * engine->work.zoom_eff;
+		break;
+	case CSS_DUNIT_Q:
+		length.value = value->number * 96.0f / 101.6f * engine->work.zoom_eff;
 		break;
 	case CSS_DUNIT_VW:
 		length.value = value->number * engine->viewport_width / 100.0f * engine->work.zoom_eff;

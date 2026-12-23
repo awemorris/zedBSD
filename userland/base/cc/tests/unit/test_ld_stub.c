@@ -66,7 +66,8 @@ static const struct lk_target_ops stub_ops = {
 	0,
 	0,
 	STUB_SIZE,
-	stub_write
+	stub_write,
+	0
 };
 
 /* Records the need of a branch to a name found at run time: its call stub; the other types are the fake target's. */

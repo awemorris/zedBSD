@@ -303,6 +303,7 @@ struct pp_source {
 	int system;			/* opened through -isystem or the standard directory: its tokens get PP_TOKEN_SYSTEM_HEADER */
 	int standard;			/* opened from the standard directory, or next to a file opened from it */
 	const char *guard_name;		/* interned macro name of a candidate guard */
+	size_t next_search;		/* where #include_next and __has_include_next go on: one past the search position the file was found at, 0 when it was not found along the search path */
 };
 
 /*
@@ -438,6 +439,7 @@ struct pp_state {
 	const char *name_va_opt;	/* interned "__VA_OPT__" (C23 6.10.5.1): allowed only in the replacement list of a variadic macro in C23 */
 	const char *name_has_include;	/* interned "__has_include" (C23 6.10.2): an operator of #if and #elif in every standard, and a defined name for #ifdef */
 	const char *name_has_embed;	/* interned "__has_embed" (C23 6.10.2): as name_has_include */
+	const char *name_has_include_next;	/* interned "__has_include_next": as name_has_include; searches as #include_next does */
 	const char *name_has_c_attribute;	/* interned "__has_c_attribute" (C23 6.10.2): as name_has_include; 0 for every attribute before C23 */
 	const char *name_has_builtin;	/* interned "__has_builtin": as name_has_include; 1 for a name the compiler knows as a builtin */
 	const char *name_has_attribute;	/* interned "__has_attribute": as name_has_include; 1 for an attribute that __attribute__ takes */
@@ -609,7 +611,7 @@ int pp_eval_limit(struct pp_state *pp, const struct pp_token *tokens, size_t cou
  * Procedure referenced: [C23] 6.10.2p1, p5 and p6 (the __has_include expression),
  * 6.10.3 (the places a header is searched for).
  */
-int pp_has_include(struct pp_state *pp, const struct pp_token *tokens, size_t count, int *found);
+int pp_has_include(struct pp_state *pp, const struct pp_token *tokens, size_t count, int next, int *found);
 
 /*
  * Tells whether the resource named in a __has_embed operand can be found and

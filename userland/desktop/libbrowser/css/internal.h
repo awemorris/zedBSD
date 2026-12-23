@@ -222,7 +222,8 @@ enum css_declared_unit {
 	CSS_DUNIT_LH,
 	CSS_DUNIT_RLH,
 	CSS_DUNIT_VI,
-	CSS_DUNIT_VB
+	CSS_DUNIT_VB,
+	CSS_DUNIT_Q
 };
 
 /*
@@ -508,6 +509,8 @@ enum css_property {
 	CSS_PROP_WIDOWS,
 	/* The distance between tab stops: a number of spaces or a length. */
 	CSS_PROP_TAB_SIZE,
+	/* The distance from the viewer to the plane z = 0 of the children, or none. */
+	CSS_PROP_PERSPECTIVE,
 	CSS_PROP_COUNT
 };
 
@@ -724,6 +727,10 @@ struct css_track_list {
 	const char *declared;
 };
 
+/* The edges a declared inset() was written as: xywh() or rect(), which compute to the inset() they make. */
+#define CSS_SHAPE_EDGES_XYWH	1
+#define CSS_SHAPE_EDGES_RECT	2
+
 /* A declared shape-outside: the shape as css_shape has it, with declared lengths. */
 struct css_declared_shape {
 	int kind;
@@ -733,7 +740,9 @@ struct css_declared_shape {
 	struct css_value at[2];
 	int at_end[2];
 	int at_given;
+	/* inset()'s sides; or, by edges, xywh()'s x, y, width, height or rect()'s top, right, bottom, left (auto as the keyword). */
 	struct css_value inset[4];
+	int edges;
 	int rounded;
 	struct css_value round[4][2];
 	struct css_value (*points)[2];

@@ -226,6 +226,7 @@ enum computed_property {
 	COMPUTED_BORDER_SPACING,
 	COMPUTED_OBJECT_POSITION,
 	COMPUTED_TRANSFORM_ORIGIN,
+	COMPUTED_PERSPECTIVE,
 	COMPUTED_STROKE_WIDTH,
 	COMPUTED_MASK_IMAGE,
 	COMPUTED_MASK_REPEAT,
@@ -298,6 +299,12 @@ struct computed_ref {
  */
 static PORTABLE_THREAD_LOCAL int computed_pseudo;
 static PORTABLE_THREAD_LOCAL struct vm_string *computed_pseudo_name;
+
+/*
+ * Whether a number is written with all of its digits (the prelude reads a value under its animations so, as a sum or a blend reads
+ * it back) rather than with six (set by bind_computed_exact, read by computed_number).
+ */
+static PORTABLE_THREAD_LOCAL int computed_exact;
 
 static void computed_trace(struct vm_heap *heap, struct vm_cell *cell);
 static int computed_name_at(const struct vm_object *declaration, uint32_t index, struct vm_string **name);
@@ -444,7 +451,6 @@ static const struct computed_fallback computed_fallbacks[] = {
 	{ "forced-color-adjust", "auto" },
 	{ "print-color-adjust", "economy" },
 	{ "backface-visibility", "visible" },
-	{ "perspective", "none" },
 	{ "transform-style", "flat" },
 	/* The engine places every background image in the padding box. */
 	{ "background-origin", "padding-box" },
@@ -659,6 +665,7 @@ static const struct computed_entry computed_entries[] = {
 	{ "outline-offset", COMPUTED_OUTLINE_OFFSET },
 	{ "transform", COMPUTED_TRANSFORM },
 	{ "transform-origin", COMPUTED_TRANSFORM_ORIGIN },
+	{ "perspective", COMPUTED_PERSPECTIVE },
 	{ "translate", COMPUTED_TRANSLATE },
 	{ "rotate", COMPUTED_ROTATE },
 	{ "scale", COMPUTED_SCALE },
@@ -1200,6 +1207,14 @@ bind_computed_held(
 	if (error == ENOENT)
 		return 0;
 	return error;
+}
+
+/* Sets whether the numbers of the values read next are written with all of their digits (nonzero) or with six (0). */
+void
+bind_computed_exact(
+	int exact)
+{
+	computed_exact = exact != 0;
 }
 
 /* The time the animation of a computed declaration's element (the index of its name) has run by the page's clock; 0 when it has none. */
@@ -4100,6 +4115,12 @@ computed_write_keyword(
 		break;
 	case COMPUTED_OUTLINE_OFFSET:
 		error = computed_pixels(style->outline_offset, out);
+		break;
+	case COMPUTED_PERSPECTIVE:
+		if (style->perspective.unit == CSS_UNIT_NONE)
+			error = computed_ascii("none", out);
+		else
+			error = computed_pixels(style->perspective.value, out);
 		break;
 	case COMPUTED_BORDER_SPACING:
 		/* One length when the two are alike. */
@@ -7055,8 +7076,8 @@ computed_number(
 	if (value == 0.0 || value != value)
 		value = 0.0;
 
-	/* Six significant digits. */
-	snprintf(text, sizeof(text), "%.6g", value);
+	/* Six significant digits, or as many as give the number back. */
+	snprintf(text, sizeof(text), "%.*g", computed_exact ? 17 : 6, value);
 
 	/* Succeeded: the text. */
 	return computed_ascii(text, out);

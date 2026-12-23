@@ -363,6 +363,7 @@ got_static_value(
 	case LK_GOT_TLS_MODULE:
 	case LK_GOT_TLS_DTPOFF:
 	case LK_GOT_TLS_LD_MODULE:
+	case LK_GOT_TLS_DESC:
 		/* These need the run-time loader; a static executable never reserves them. */
 		break;
 	}
@@ -836,6 +837,17 @@ plan_got_entry(
 		/* The module's own number, for the local-dynamic model. */
 		plan->has_relocation = 1;
 		plan->type = ctx->ops->dyn_dtpmod64;
+		return;
+
+	case LK_GOT_TLS_DESC:
+		/* A descriptor: the loader fills both words, finding the name at run time or taking the offset in this module's block. */
+		plan->has_relocation = 1;
+		plan->type = ctx->ops->dyn_tlsdesc;
+		if (dynamic != 0) {
+			plan->symbol = symbol;
+			return;
+		}
+		plan->addend = (int64_t)lk_tls_dtp_offset(ctx, address);
 		return;
 
 	case LK_GOT_ZERO:

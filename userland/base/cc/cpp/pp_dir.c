@@ -71,6 +71,7 @@ enum directive_kind {
 	DIRECTIVE_DEFINE,
 	DIRECTIVE_UNDEF,
 	DIRECTIVE_INCLUDE,
+	DIRECTIVE_INCLUDE_NEXT,
 	DIRECTIVE_IF,
 	DIRECTIVE_IFDEF,
 	DIRECTIVE_IFNDEF,
@@ -152,6 +153,7 @@ static const struct directive_name directive_names[] = {
 	{ "define", DIRECTIVE_DEFINE, PP_STD_C89 },
 	{ "undef", DIRECTIVE_UNDEF, PP_STD_C89 },
 	{ "include", DIRECTIVE_INCLUDE, PP_STD_C89 },
+	{ "include_next", DIRECTIVE_INCLUDE_NEXT, PP_STD_C89 },
 	{ "if", DIRECTIVE_IF, PP_STD_C89 },
 	{ "ifdef", DIRECTIVE_IFDEF, PP_STD_C89 },
 	{ "ifndef", DIRECTIVE_IFNDEF, PP_STD_C89 },
@@ -570,7 +572,7 @@ static const char *const pp_m68k_predefines[] = {
 static void push_predefines(struct pp_options *options, const char *const *table);
 static int read_directive(struct pp_state *pp, const struct pp_token *hash);
 static void directive_undef(struct pp_state *pp, const struct zc_loc *loc);
-static void directive_include(struct pp_state *pp, const struct zc_loc *loc);
+static void directive_include(struct pp_state *pp, const struct zc_loc *loc, int next);
 static void directive_if(struct pp_state *pp, const struct zc_loc *loc, int kind);
 static void directive_elif(struct pp_state *pp, const struct zc_loc *loc);
 static void directive_else(struct pp_state *pp, const struct zc_loc *loc);
@@ -580,8 +582,8 @@ static void directive_error(struct pp_state *pp, const struct zc_loc *loc);
 static void directive_pragma(struct pp_state *pp, const struct zc_loc *loc);
 static int collect_line(struct pp_state *pp, struct zc_vec *tokens);
 static int skipping(const struct pp_state *pp);
-static int open_include(struct pp_state *pp, const char *name, int angled, const struct zc_loc *loc);
-static char *search_include(struct pp_state *pp, const char *name, int angled, int *system, int *standard);
+static int open_include(struct pp_state *pp, const char *name, int angled, size_t start, const struct zc_loc *loc);
+static char *search_include(struct pp_state *pp, const char *name, int angled, size_t start, int *system, int *standard, size_t *found_at);
 static int freestanding_header(const char *name);
 static void open_next_forced(struct pp_state *pp);
 static void set_date_time(struct pp_state *pp);
@@ -811,6 +813,7 @@ pp_open_memory(
 	pp->name_va_opt = pp_intern(pp, "__VA_OPT__", 10);
 	pp->name_has_include = pp_intern(pp, "__has_include", 13);
 	pp->name_has_embed = pp_intern(pp, "__has_embed", 11);
+	pp->name_has_include_next = pp_intern(pp, "__has_include_next", 18);
 	pp->name_has_c_attribute = pp_intern(pp, "__has_c_attribute", 17);
 	pp->name_has_builtin = pp_intern(pp, "__has_builtin", 13);
 	pp->name_has_attribute = pp_intern(pp, "__has_attribute", 15);
@@ -1201,9 +1204,12 @@ pp_has_include(
 	struct pp_state *pp,
 	const struct pp_token *tokens,
 	size_t count,
+	int next,
 	int *found)
 {
 	struct zc_vec expanded;
+	const char *operator_name;
+	size_t start;
 	char *name;
 	char *path;
 	int angled;
@@ -1216,10 +1222,11 @@ pp_has_include(
 	*found = 0;
 	name = NULL;
 	angled = 0;
+	operator_name = (next != 0) ? "__has_include_next" : "__has_include";
 
 	/* An operand with nothing in it names no header. */
 	if (count == 0) {
-		zc_error(pp->diag, NULL, "malformed __has_include");
+		zc_error(pp->diag, NULL, "malformed %s", operator_name);
 		return -1;
 	}
 
@@ -1239,13 +1246,16 @@ pp_has_include(
 
 	/* Tokens of no header-name form are an error. */
 	if (named != 0) {
-		zc_error(pp->diag, &tokens[0].loc, "malformed __has_include");
+		zc_error(pp->diag, &tokens[0].loc, "malformed %s", operator_name);
 		return -1;
 	}
 
-	/* Searches as #include does; the file is neither read nor listed as a dependency. */
+	/* Searches as #include or #include_next does; the file is neither read nor listed as a dependency. */
+	start = 0;
+	if (next != 0)
+		start = pp->source->next_search;
 	system = 0;
-	path = search_include(pp, name, angled, &system, &standard);
+	path = search_include(pp, name, angled, start, &system, &standard, NULL);
 	free(name);
 
 	/* A path means the header exists. */
@@ -1460,7 +1470,10 @@ read_directive(
 		directive_undef(pp, &loc);
 		break;
 	case DIRECTIVE_INCLUDE:
-		directive_include(pp, &loc);
+		directive_include(pp, &loc, 0);
+		break;
+	case DIRECTIVE_INCLUDE_NEXT:
+		directive_include(pp, &loc, 1);
 		break;
 	case DIRECTIVE_IF:
 		directive_if(pp, &loc, PP_DIR_IF);
@@ -1564,9 +1577,12 @@ directive_undef(
 static void
 directive_include(
 	struct pp_state *pp,
-	const struct zc_loc *loc)
+	const struct zc_loc *loc,
+	int next)
 {
 	struct pp_source *source;
+	const char *directive;
+	size_t start;
 	struct pp_token first;
 	struct pp_token *slot;
 	struct zc_vec line;
@@ -1579,11 +1595,26 @@ directive_include(
 	source = pp->source;
 	name = NULL;
 	angled = 0;
+	directive = (next != 0) ? "include_next" : "include";
+
+	/* #include_next is an extension of the language; in the main file it searches from the start, as #include does. */
+	start = 0;
+	if (next != 0) {
+		if (pp->options->pedantic != 0 && source->system == 0) {
+			if (pp->options->pedantic_errors != 0)
+				zc_error(pp->diag, loc, "#include_next is an extension");
+			else
+				zc_warning(pp->diag, loc, "#include_next is an extension");
+		}
+		if (source->parent == NULL)
+			zc_warning(pp->diag, loc, "#include_next in primary source file");
+		start = source->next_search;
+	}
 
 	/* Reads the first token, where a header-name is allowed. */
 	status = pp_lex_token(pp, source, 1, &first);
 	if (status <= 0) {
-		zc_error(pp->diag, loc, "#include expects \"FILENAME\" or <FILENAME>");
+		zc_error(pp->diag, loc, "#%s expects \"FILENAME\" or <FILENAME>", directive);
 		return;
 	}
 
@@ -1594,7 +1625,7 @@ directive_include(
 		name = zc_xstrndup(first.spelling + 1, first.length - 2);
 
 		/* Warns about text after the name. */
-		warn_extra_tokens(pp, "include");
+		warn_extra_tokens(pp, directive);
 	} else {
 		/* Collects the whole line, the first token included. */
 		zc_vec_init(&line, sizeof(struct pp_token));
@@ -1617,7 +1648,7 @@ directive_include(
 	}
 
 	/* Searches for the file and starts reading it. */
-	open_include(pp, name, angled, loc);
+	open_include(pp, name, angled, start, loc);
 	free(name);
 }
 
@@ -2250,7 +2281,7 @@ open_next_forced(
 	while (pp->forced_next < pp->options->forced_includes.count) {
 		slot = zc_vec_at(&pp->options->forced_includes, pp->forced_next);
 		pp->forced_next++;
-		open_include(pp, *slot, PP_SEARCH_FORCED, NULL);
+		open_include(pp, *slot, PP_SEARCH_FORCED, 0, NULL);
 		if (pp->stopped)
 			return;
 		if (pp->source != top)
@@ -2270,6 +2301,7 @@ open_include(
 	struct pp_state *pp,
 	const char *name,
 	int angled,
+	size_t start,
 	const struct zc_loc *loc)
 {
 	struct zc_buf contents;
@@ -2280,6 +2312,7 @@ open_include(
 	const char *data;
 	char *path;
 	unsigned depth;
+	size_t found_at;
 	int system;
 	int standard;
 	int error;
@@ -2296,7 +2329,7 @@ open_include(
 
 	/* Finds the file along the search path. */
 	system = 0;
-	path = search_include(pp, name, angled, &system, &standard);
+	path = search_include(pp, name, angled, start, &system, &standard, &found_at);
 	if (path == NULL) {
 		if (angled == PP_SEARCH_FORCED)
 			zc_error(pp->diag, loc, "-include: cannot find '%s'", name);
@@ -2349,6 +2382,7 @@ open_include(
 	child->parent = pp->source;
 	child->system = system;
 	child->standard = standard;
+	child->next_search = found_at;
 	pp->source = child;
 	if (pp->keep_file_changes != 0) {
 		struct pp_file_change *change;
@@ -2379,20 +2413,25 @@ search_include(
 	struct pp_state *pp,
 	const char *name,
 	int angled,
+	size_t start,
 	int *system,
-	int *standard)
+	int *standard,
+	size_t *found_at)
 {
 	const struct pp_options *options;
 	const char *const *slot;
 	char *directory;
 	char *candidate;
 	size_t index;
+	size_t position;
 	int readable;
 	int searched;
 
 	options = pp->options;
 	*system = 0;
 	*standard = 0;
+	if (found_at != NULL)
+		*found_at = 0;
 
 	/* An absolute name is not searched for. */
 	if (name[0] == '/') {
@@ -2405,8 +2444,10 @@ search_include(
 		return NULL;
 	}
 
-	/* A "..." name is tried next to the file that includes it; a -include name, in the current directory. */
-	if (angled == 0) {
+	/* A "..." name is tried next to the file that includes it, unless the search goes on from a position; a -include name, in the current directory. */
+	if (start != 0) {
+		/* Neither directory is on the search path. */
+	} else if (angled == 0) {
 		directory = zc_path_dirname(pp->source->path);
 		candidate = zc_path_join(directory, name);
 		free(directory);
@@ -2427,37 +2468,56 @@ search_include(
 		free(candidate);
 	}
 
-	/* A "..." name is tried in the -iquote directories in order, before the -I directories. */
-	if (angled == 0 || angled == PP_SEARCH_FORCED) {
-		for (index = 0; index < options->quote_dirs.count; index++) {
-			slot = zc_vec_at(&options->quote_dirs, index);
-			candidate = zc_path_join(*slot, name);
-			readable = candidate_readable(candidate);
-			if (readable != 0)
-				return candidate;
+	/*
+	 * The directories of the search path have positions in the order they are
+	 * searched: -iquote, -I, -isystem, the standard directory, -idirafter.
+	 * Those before start are passed over.
+	 */
+	position = 0;
 
-			free(candidate);
+	/* A "..." name is tried in the -iquote directories in order, before the -I directories. */
+	for (index = 0; index < options->quote_dirs.count; index++, position++) {
+		if (position < start || (angled != 0 && angled != PP_SEARCH_FORCED))
+			continue;
+		slot = zc_vec_at(&options->quote_dirs, index);
+		candidate = zc_path_join(*slot, name);
+		readable = candidate_readable(candidate);
+		if (readable != 0) {
+			if (found_at != NULL)
+				*found_at = position + 1;
+			return candidate;
 		}
+
+		free(candidate);
 	}
 
 	/* Tries the -I directories in order. */
-	for (index = 0; index < options->include_dirs.count; index++) {
+	for (index = 0; index < options->include_dirs.count; index++, position++) {
+		if (position < start)
+			continue;
 		slot = zc_vec_at(&options->include_dirs, index);
 		candidate = zc_path_join(*slot, name);
 		readable = candidate_readable(candidate);
-		if (readable != 0)
+		if (readable != 0) {
+			if (found_at != NULL)
+				*found_at = position + 1;
 			return candidate;
+		}
 
 		free(candidate);
 	}
 
 	/* Tries the -isystem directories in order. */
-	for (index = 0; index < options->system_dirs.count; index++) {
+	for (index = 0; index < options->system_dirs.count; index++, position++) {
+		if (position < start)
+			continue;
 		slot = zc_vec_at(&options->system_dirs, index);
 		candidate = zc_path_join(*slot, name);
 		readable = candidate_readable(candidate);
 		if (readable != 0) {
 			*system = 1;
+			if (found_at != NULL)
+				*found_at = position + 1;
 			return candidate;
 		}
 
@@ -2468,25 +2528,32 @@ search_include(
 	searched = (options->no_standard_includes == 0 && options->standard_dir != NULL);
 	if (searched != 0 && options->no_library_includes != 0)
 		searched = (freestanding_header(name) != 0 || pp->source->standard != 0);
-	if (searched != 0) {
+	if (searched != 0 && position >= start) {
 		candidate = zc_path_join(options->standard_dir, name);
 		readable = candidate_readable(candidate);
 		if (readable != 0) {
 			*system = 1;
 			*standard = 1;
+			if (found_at != NULL)
+				*found_at = position + 1;
 			return candidate;
 		}
 
 		free(candidate);
 	}
+	position++;
 
 	/* Tries the -idirafter directories in order, after the standard directory. */
-	for (index = 0; index < options->after_dirs.count; index++) {
+	for (index = 0; index < options->after_dirs.count; index++, position++) {
+		if (position < start)
+			continue;
 		slot = zc_vec_at(&options->after_dirs, index);
 		candidate = zc_path_join(*slot, name);
 		readable = candidate_readable(candidate);
 		if (readable != 0) {
 			*system = 1;
+			if (found_at != NULL)
+				*found_at = position + 1;
 			return candidate;
 		}
 
@@ -3524,6 +3591,8 @@ is_has_operator_name(
 		return 1;
 	if (name == pp->name_has_embed)
 		return 1;
+	if (name == pp->name_has_include_next)
+		return 1;
 	if (name == pp->name_has_c_attribute)
 		return 1;
 	if (name == pp->name_has_builtin)
@@ -4170,7 +4239,7 @@ read_embed_resource(
 
 	/* Searches as #include does. */
 	system = 0;
-	path = search_include(pp, name, angled, &system, &standard);
+	path = search_include(pp, name, angled, 0, &system, &standard, NULL);
 	if (path == NULL)
 		return 0;
 

@@ -312,6 +312,14 @@ tree_setup(void)
 	tree_write("in_standard.c", standard_text);
 	tree_write("inc1/a.h", "int inc1;\n");
 	tree_write("inc2/a.h", "int inc2;\n");
+	tree_make_dir("quote");
+	tree_make_dir("after");
+	tree_make_dir("src");
+	tree_write("quote/q.h", "int quote;\n");
+	tree_write("after/a.h", "int after;\n");
+	tree_write("src/in_quote.c", "#include \"q.h\"\n");
+	tree_write("src/in_quote_a.c", "#include \"a.h\"\n");
+	tree_write("src/in_angled_q.c", "#include <q.h>\n");
 	tree_write("in_asm.S", "# a comment\n.globl start\nmovq %rsp, %r12\n");
 	tree_write("in_asm_lower.s", "# a comment\n.globl start\n");
 }
@@ -999,7 +1007,7 @@ check_program_basics(void)
 }
 
 /*
- * Checks the cpp program's -D, -U, -I, -isystem, -nostdinc, -target, -std and SOURCE_DATE_EPOCH.
+ * Checks the cpp program's -D, -U, -I, -isystem, -iquote, -idirafter, -nostdinc, -target, -std and SOURCE_DATE_EPOCH.
  */
 static void
 check_program_options(void)
@@ -1024,6 +1032,20 @@ check_program_options(void)
 	/* -isystem is a search directory too, searched after the -I directories whatever the order of the options. */
 	expect_program("", "-P -nostdinc -isystem . in_include.c out_i4.i", 0, "out_i4.i", "int h;\n");
 	expect_program("", "-P -nostdinc -isystem inc1 -I inc2 in_include.c out_i5.i", 0, "out_i5.i", "int inc2;\n");
+
+	/* -iquote is searched for a "..." name only, before the -I directories whatever the order of the options. */
+	expect_program("", "-P -nostdinc -iquote quote src/in_quote.c out_q1.i", 0, "out_q1.i", "int quote;\n");
+	expect_program("", "-P -nostdinc -iquote quote src/in_angled_q.c out_q2.i", 1, NULL, NULL);
+	expect_program("", "-P -nostdinc -I inc2 -iquote inc1 src/in_quote_a.c out_q3.i", 0, "out_q3.i", "int inc1;\n");
+
+	/* -idirafter is searched for either form, after the -I and -isystem directories whatever the order of the options. */
+	expect_program("", "-P -nostdinc -idirafter after in_include.c out_f1.i", 0, "out_f1.i", "int after;\n");
+	expect_program("", "-P -nostdinc -idirafter after -isystem inc2 in_include.c out_f2.i", 0, "out_f2.i", "int inc2;\n");
+	expect_program("", "-P -nostdinc -idirafter after src/in_quote_a.c out_f3.i", 0, "out_f3.i", "int after;\n");
+
+	/* -iquote and -idirafter need the next word. */
+	expect_program("", "-P in.c -iquote", 2, NULL, NULL);
+	expect_program("", "-P in.c -idirafter", 2, NULL, NULL);
 
 	/* The standard directory (/usr/include) is searched unless -nostdinc says not to. */
 	expect_program("", "-P in_standard.c out_n1.i", 0, "out_n1.i", "int h;\n");

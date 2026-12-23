@@ -325,6 +325,8 @@ page_create(
 	if (error == 0)
 		error = vm_heap_add_root(created->heap, (struct vm_cell **)&created->scroll_latch);
 	if (error == 0)
+		error = vm_heap_add_root(created->heap, (struct vm_cell **)&created->scroll_shown);
+	if (error == 0)
 		error = vm_heap_add_root(created->heap, (struct vm_cell **)&created->list_pressed);
 	if (error == 0)
 		error = vm_heap_add_root(created->heap, (struct vm_cell **)&created->list_anchor);
@@ -2768,7 +2770,7 @@ page_animations_walk(
 #define PAGE_TRANSITION_ENTRIES	8U
 #define PAGE_TRANSITION_SLOTS	64U
 #define PAGE_TRANSITION_PROBES	4U
-#define PAGE_TRANSITION_ALL	73U
+#define PAGE_TRANSITION_ALL	78U
 
 /*
  * One property of a transition: its name (the engine's table has it), its number (bind_computed_property's), the channel of the
@@ -2894,12 +2896,13 @@ page_transition_cache_of(
 		"margin-top", "margin-right", "margin-bottom", "margin-left", "padding-top", "padding-right", "padding-bottom", "padding-left",
 		"min-width", "max-width", "min-height", "max-height", "translate", "scale", "rotate", "font-size", "font-weight", "line-height",
 		"letter-spacing", "word-spacing", "text-indent", "border-top-width", "border-right-width", "border-bottom-width", "border-left-width",
+		"border-top-left-radius", "border-top-right-radius", "border-bottom-right-radius", "border-bottom-left-radius",
 		"outline-width", "outline-offset", "z-index", "row-gap", "column-gap", "grid-template-columns", "grid-template-rows",
 		"border-top-color", "border-right-color", "border-bottom-color", "border-left-color", "outline-color", "box-shadow", "text-shadow",
 		"filter", "text-decoration-color",
 		"fill", "stroke", "stroke-width", "stroke-miterlimit", "fill-opacity", "stroke-opacity", "stop-color", "stop-opacity",
 		"flood-color", "flood-opacity", "lighting-color", "column-count", "flex-grow", "flex-shrink", "flex-basis", "order", "orphans",
-		"widows", "shape-margin", "clip", "backdrop-filter"
+		"widows", "shape-margin", "clip", "backdrop-filter", "column-width"
 	};
 	struct page_transition_cache *cache;
 	const char *name;
@@ -3176,6 +3179,18 @@ page_transition_expand(
 	}
 }
 
+/*
+ * Compares two entries of a plan by their names.  The transitions one change of an element starts go in the order of their property
+ * names, by code points, and their events are sent in that order.
+ */
+static int
+page_transition_entry_compare(
+	const void *one,
+	const void *other)
+{
+	return strcmp(((const struct page_transition_entry *)one)->name, ((const struct page_transition_entry *)other)->name);
+}
+
 /* Reads the four lists of a style into a plan: the properties with a duration and a delay that make a positive time.  Gives ENOMEM when it cannot keep them. */
 static int
 page_transition_read(
@@ -3237,6 +3252,8 @@ page_transition_read(
 		build.entries = NULL;
 		build.count = 0U;
 	}
+	if (build.count > 1U)
+		qsort(build.entries, build.count, sizeof(build.entries[0]), page_transition_entry_compare);
 	plan->entries = build.entries;
 	plan->count = build.count;
 	if (build.error != 0)
@@ -3622,6 +3639,7 @@ page_transition_report(
 	int moving;
 	int covered;
 	int based;
+	int shown;
 	int have_base;
 	int added;
 	int changed;
@@ -3705,6 +3723,7 @@ page_transition_report(
 		taken = style;
 		taken_key = key;
 		how = PAGE_KEY_SHOWN;
+		shown = 0;
 		if (moving) {
 			changed = 0;
 			if (have_base) {
@@ -3725,11 +3744,21 @@ page_transition_report(
 			}
 		} else {
 			changed = record->animated == PAGE_KEY_SHOWN;
+			shown = 1;
 		}
 		smooth = bind_computed_smooth(compared, entry->property);
 		changed = changed && !added && !ticked && record->pass + 1U == pass->number && record->key != compared_key &&
 		    record->zoom == compared->zoom_base;
 		if (changed && !entry->discrete && !bind_computed_smooth_between(entry->property, record->smooth, smooth))
+			record->born = pass->number;
+
+		/*
+		 * A value the motions move starts its events only when they started its transition: they start it from the value shown now,
+		 * which (while one runs) can hold items the value before lacks, so that the new one cannot be reached from it.  The value
+		 * jumps then, and the transition that ran is cancelled.
+		 */
+		if (changed && shown && !entry->discrete && entry->motion >= 0 && entry->duration > 0.0 && pass->page->motions != NULL &&
+		    !css_motions_channel_runs(pass->page->motions, element, entry->motion))
 			record->born = pass->number;
 
 		/*
@@ -4542,6 +4571,11 @@ page_paint_work(
 
 	/* The caret of a focused text control. */
 	error = page_paint_caret(page);
+	if (error != 0)
+		return error;
+
+	/* The place of the scroller the person moved last, over everything. */
+	error = page_paint_scroll_shown(page, &page->paint, &page->layout, page->document);
 	if (error != 0)
 		return error;
 

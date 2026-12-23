@@ -852,9 +852,31 @@
       if (n !== n) return 0;
       return n > 2147483647 ? 2147483647 : n < -2147483648 ? -2147483648 : n;
     }
+    // A number kept whole between the steps of a blend (a sum or a mix reads it back); shownText writes it as getComputedStyle gives it.
+    function numText(n) { return n === 0 || n !== n ? '0' : String(n); }
+    // A number as the engine writes it: six significant digits without the trailing zeros, with an exponent of two digits or more below
+    // 1e-4 and from 1e6 ("8", "0.333333", "1.23e-05", "2.14748e+09").  A whole number halfway between two goes to the even one, as the
+    // engine's does (toExponential takes the larger).
+    function sixDigits(n) {
+      var m, e, s;
+      if (n === 0 || n !== n) return '0';
+      if (n === Infinity || n === -Infinity) return n > 0 ? 'inf' : '-inf';
+      s = n.toExponential(6);
+      s = n === Math.floor(n) && Math.abs(n) < 9007199254740992 && /[02468]5e/.test(s) && +s === n ? s.replace('5e', 'e') : n.toExponential(5);
+      m = /^(-?)(\d)\.(\d+)e([+-])(\d+)$/.exec(s);
+      e = +(m[4] + m[5]);
+      if (e < -4 || e > 5) return m[1] + (m[2] + '.' + m[3]).replace(/\.?0+$/, '') + 'e' + m[4] + (m[5].length < 2 ? '0' : '') + m[5];
+      s = (+(m[1] + m[2] + '.' + m[3] + 'e' + m[4] + m[5])).toFixed(5 - e);
+      return s.indexOf('.') < 0 ? s : s.replace(/\.?0+$/, '');
+    }
+    // The text of a property's value as getComputedStyle gives it: a number of a numeric property in the engine's writing.
+    function shownText(prop, text) {
+      var type = TYPE_OF[prop];
+      return (type === 'number' || type === 'number+' || type === 'integer') && NUM_RE.test(text) ? sixDigits(+text) : text;
+    }
     function valueText(type, v) {
       var i, tracks;
-      if (v.t === 'num') return fmt(type === 'integer' ? integerOf(v.v) : type === 'number+' ? Math.max(0, v.v) : v.v);
+      if (v.t === 'num') return numText(type === 'integer' ? integerOf(v.v) : type === 'number+' ? Math.max(0, v.v) : v.v);
       if (v.t === 'lp') return lpText(v, true);
       if (v.t === 'list') {
         tracks = [];
@@ -1387,6 +1409,14 @@
     var ENGINE_ANIMATED = { __proto__: null, 'background-color': 1, 'color': 1 };
     // The properties whose CSS transitions the style engine runs (its computed value has them, but not when read without the animations).
     var ENGINE_TRANSITIONED = { __proto__: null, 'flex-grow': 1, 'flex-shrink': 1, 'order': 1, 'flex-basis': 1 };
+    // The value of a property under the animations: a number in all of its digits (the engine writes six), as a sum or a blend reads it
+    // back; shownText writes the result in six.
+    function baseValue(cs, prop) {
+      var type = TYPE_OF[prop];
+      if (type !== 'number' && type !== 'number+' && type !== 'integer') return cs.getPropertyValue(prop);
+      native.numberExact(1);
+      try { return cs.getPropertyValue(prop); } finally { native.numberExact(0); }
+    }
     function animatedValue(el, prop, unused, cs) {
       var st = stateOf(el), value, list = [], v, a, base, shown = null, moved = null, named = cs.getPropertyValue('animation-name') !== 'none', held, unshown = false, engine = false;
       // The page's styles show the script's animations too: the value under the animations is read without them.
@@ -1398,12 +1428,12 @@
         // An element whose display without the animations is none runs no CSS animation (the style engine gives it none either).
         unshown = cs.getPropertyValue('display') === 'none';
         native.animationOff(1);
-        base = cs.getPropertyValue(prop);
+        base = baseValue(cs, prop);
         if (unshown) unshown = cs.getPropertyValue('display') === 'none';
         native.animationOff(0);
         if (unshown) st.anim = null;
       } else {
-        base = cs.getPropertyValue(prop);
+        base = baseValue(cs, prop);
       }
       // The engine runs the transitions of the colors itself (the page tells none of their changes, and its value has them).
       value = transitionValue(el, prop, base, st, cs);
@@ -1422,7 +1452,7 @@
           if (v !== null) value = v;
         }
       }
-      return value;
+      return shownText(prop, value);
     }
     // ---- registered custom properties (CSS.registerProperty and @property): an unset one reads as its initial value.
     var registered = {};

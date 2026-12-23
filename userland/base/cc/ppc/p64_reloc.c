@@ -313,7 +313,8 @@ const struct lk_target_ops p64_lk_target_ops = {
 	P64_TLS_DTV_BIAS,
 	0,
 	P64_CALL_STUB_SIZE,
-	p64_lk_write_call_stub
+	p64_lk_write_call_stub,
+	0
 };
 
 /*

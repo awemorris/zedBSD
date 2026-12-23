@@ -1933,19 +1933,25 @@ For
 .B #include
 a name in angle brackets or quotes is looked for in this order, and the first
 file that can be read is used: if it is an absolute path, itself; for a
-quoted name, the directory of the file that contains the directive; the
-directories of
+quoted name, the directory of the file that contains the directive and then
+the directories of
+.B \-iquote
+in order; the directories of
 .B \-I
 in order; the directories of
 .B \-isystem
-in order; and the standard directory
+in order; the standard directory
 .I sysroot/usr/include
 (unless
 .B \-nostdinc
-was given).
+was given); and the directories of
+.B \-idirafter
+in order.
 A file found in the
-.B \-isystem
-and the standard directories, and one found next to such a file, is a system
+.BR \-isystem ,
+standard and
+.B \-idirafter
+directories, and one found next to such a file, is a system
 header: it gets no diagnostic for the extensions that
 .B \-pedantic
 reports and none for an unknown pragma.

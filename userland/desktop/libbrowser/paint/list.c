@@ -134,7 +134,6 @@
 #define LIST_ROW_DISABLED_TEXT	0xff6d6d6dU
 #define LIST_ROW_ACTIVE_COLOR	0xff1967d2U
 #define LIST_ROW_ACTIVE_TEXT	0xffffffffU
-#define LIST_ROW_GROUP_WEIGHT	700
 
 /* The character a password field shows for each of its characters. */
 #define LIST_PASSWORD_BULLET	0x2022U
@@ -317,6 +316,7 @@ static void list_blur_begin(struct list_walk *walk, const struct paint_item *ins
 static int list_text_shadows(struct list_walk *walk, const struct layout_fragment *fragment, const struct paint_item *item, layout_unit baseline, int vertical, float opacity);
 static int list_blur_join(struct list_walk *walk, const struct layout_fragment *fragment, layout_unit baseline, int vertical, const struct paint_item *shadows, const float *blurs, int count);
 static int list_glyphs_blank(const struct paint_glyph *glyphs, size_t count);
+static void list_glyphs_turn(struct paint_glyph *glyphs, const layout_unit *ends, unsigned char *forward, size_t count, layout_unit width);
 static void list_group_fit(struct list_walk *walk, size_t start, size_t end);
 static void list_group_turned_bounds(const struct paint_item *group, layout_unit *x, layout_unit *y, layout_unit *width, layout_unit *height);
 static void list_group_begin(struct list_walk *walk, const struct layout_box *box);
@@ -471,6 +471,7 @@ static layout_unit list_background_length(const struct css_length *length, layou
 static layout_unit list_background_offset(const struct css_length *position, layout_unit room);
 static void list_clip_rect(struct list_walk *walk, const struct list_area *area);
 static void list_frame(struct list_walk *walk, const struct layout_box *box, layout_unit x, layout_unit y);
+static void list_clip_item(const struct layout_box *box, struct paint_item *item);
 static void list_clip(struct list_walk *walk, const struct layout_box *box);
 static void list_unclip(struct list_walk *walk);
 static int list_layer_clips(struct list_walk *walk, const struct layout_box *layer, const struct layout_box *top, int push);
@@ -834,6 +835,84 @@ paint_add_rect(
 	item.width = width;
 	item.height = height;
 	item.color = color;
+
+	/* The item, last in the list so it is drawn over the page. */
+	error = wb_vector_push(&list->items, &item);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the rectangle is in the list. */
+	return 0;
+}
+
+/*
+ * Adds the start of a clip to the padding box of a box of a tree that clips
+ * its content, after everything painted so far (around what is drawn over
+ * the page inside that box), moved as the box is.
+ */
+int
+paint_add_box_clip(
+	struct paint_list *list,
+	const struct layout_tree *tree,
+	const struct layout_box *box)
+{
+	struct paint_item item;
+
+	/* The clip, with the pin of the box. */
+	list_clip_item(box, &item);
+	item.pin = layout_pin_of(tree, box);
+	return wb_vector_push(&list->items, &item);
+}
+
+/*
+ * Adds the end of the last clip started after everything painted so far,
+ * with a pin (that of what it ends around).
+ */
+int
+paint_add_unclip(
+	struct paint_list *list,
+	uint32_t pin)
+{
+	struct paint_item item;
+
+	/* The end of the clip. */
+	memset(&item, 0, sizeof(item));
+	item.kind = PAINT_UNCLIP;
+	item.pin = pin;
+	return wb_vector_push(&list->items, &item);
+}
+
+/*
+ * Adds a filled rectangle with the same rounded corners on top of everything
+ * painted so far (the place of a scroller).
+ */
+int
+paint_add_round_rect(
+	struct paint_list *list,
+	layout_unit x,
+	layout_unit y,
+	layout_unit width,
+	layout_unit height,
+	layout_unit radius,
+	uint32_t color)
+{
+	struct paint_item item;
+	int corner;
+	int error;
+
+	/* The rectangle, its four corners the same. */
+	memset(&item, 0, sizeof(item));
+	item.kind = PAINT_RECT;
+	item.x = x;
+	item.y = y;
+	item.width = width;
+	item.height = height;
+	item.color = color;
+	item.rounded = 1;
+	for (corner = 0; corner < 4; corner++) {
+		item.radius[corner][0] = radius;
+		item.radius[corner][1] = radius;
+	}
 
 	/* The item, last in the list so it is drawn over the page. */
 	error = wb_vector_push(&list->items, &item);
@@ -4598,6 +4677,73 @@ list_upright(
 	return form.index != plain.index;
 }
 
+/* The brackets a right-to-left run shows the other way round, in pairs. */
+static const uint32_t list_mirrored[] = { '(', ')', '[', ']', '{', '}', '<', '>', 0xabU, 0xbbU };
+
+/*
+ * Turns the glyphs of a piece at a right-to-left level (their starts and ends run from the left, up to width) so that
+ * they show from the right, but for the runs of left-to-right letters and digits in it, which keep their order (a
+ * comma, point, colon, slash, plus or minus alone between two digits goes with them); a mark with no advance stays
+ * with the character before it, and a bracket turned shows its mirror image.  forward has a place for each glyph.
+ */
+static void
+list_glyphs_turn(
+	struct paint_glyph *glyphs,
+	const layout_unit *ends,
+	unsigned char *forward,
+	size_t count,
+	layout_unit width)
+{
+	layout_unit start;
+	layout_unit before;
+	layout_unit base;
+	layout_unit origin;
+	uint32_t code_point;
+	size_t index;
+	size_t last;
+	size_t pair;
+
+	for (index = 0; index < count; index++) {
+		code_point = glyphs[index].code_point;
+		if (index > 0 && ends[index] == glyphs[index].x)
+			forward[index] = forward[index - 1U];
+		else
+			forward[index] = (unsigned char)(code_point < TEXT_GLYPH_NUMBERED ? layout_bidi_class(code_point) : 0);
+	}
+	for (index = 1; index + 1U < count; index++) {
+		code_point = glyphs[index].code_point;
+		if (forward[index] == 0 && forward[index - 1U] == 2 && forward[index + 1U] == 2 &&
+		    (code_point == ',' || code_point == '.' || code_point == ':' || code_point == '/' || code_point == '+' || code_point == '-'))
+			forward[index] = 2;
+	}
+	before = 0;
+	base = 0;
+	origin = 0;
+	for (index = 0; index < count; index++) {
+		start = glyphs[index].x;
+		if (forward[index] == 1 || forward[index] == 2) {
+			if (index == 0 || (forward[index - 1U] != 1 && forward[index - 1U] != 2)) {
+				for (last = index; last + 1U < count && (forward[last + 1U] == 1 || forward[last + 1U] == 2); last++)
+					;
+				base = width - ends[last];
+				origin = start;
+			}
+			glyphs[index].x = base + start - origin;
+		} else if (index > 0 && ends[index] == start) {
+			glyphs[index].x = width - before;
+		} else {
+			glyphs[index].x = width - ends[index];
+			for (pair = 0; pair < sizeof(list_mirrored) / sizeof(list_mirrored[0]); pair++) {
+				if (glyphs[index].code_point == list_mirrored[pair]) {
+					glyphs[index].code_point = list_mirrored[pair ^ 1U];
+					break;
+				}
+			}
+		}
+		before = start;
+	}
+}
+
 /* Adds a fragment's glyphs as a text item, and its underline. */
 static void
 list_fragment(
@@ -4614,6 +4760,7 @@ list_fragment(
 	struct text_cluster cluster;
 	uint32_t code_point;
 	uint32_t ligature;
+	layout_unit *ends;
 	layout_unit pen;
 	layout_unit letter;
 	layout_unit word;
@@ -4653,11 +4800,14 @@ list_fragment(
 		return;
 	}
 
-	/* There are at most as many glyphs as UTF-16 units. */
+	/* There are at most as many glyphs as UTF-16 units; a piece at a right-to-left level keeps their ends and classes too. */
 	glyphs = NULL;
+	ends = NULL;
 	if (fragment->length != 0) {
 		glyphs = wb_arena_alloc(&walk->list->arena, fragment->length * sizeof(struct paint_glyph));
-		if (glyphs == NULL) {
+		if (fragment->level == 1 && !vertical)
+			ends = wb_arena_alloc(&walk->list->arena, fragment->length * (sizeof(layout_unit) + 1U));
+		if (glyphs == NULL || (fragment->level == 1 && !vertical && ends == NULL)) {
 			walk->error = ENOMEM;
 			return;
 		}
@@ -4723,11 +4873,17 @@ list_fragment(
 		glyphs[count].x = pen;
 		count++;
 		pen += (layout_unit)glyph.advance_units;
+		if (ends != NULL)
+			ends[count - 1U] = pen;
 		if (layout_word_separator(code_point))
 			pen += word;
 		if (!hidden && glyph.waiting != 0)
 			hidden = text_glyph_hidden(walk->text, &glyph);
 	}
+
+	/* A piece at a right-to-left level of a reordered line shows its characters from the right. */
+	if (ends != NULL)
+		list_glyphs_turn(glyphs, ends, (unsigned char *)(ends + fragment->length), count, pen);
 
 	/* The text item, faded by the inline boxes around it (the block's own opacity fades it with the block). */
 	memset(&item, 0, sizeof(item));
@@ -6432,10 +6588,9 @@ list_select(
 }
 
 /*
- * Draws a list box: a row for each option and optgroup from the top of the
- * content box, each label after two pixels (an option in an optgroup after
- * twenty), a chosen option's row shaded, clipped to the content box less
- * the room kept for the scroll bar at its right.  A scroll bar is not drawn.
+ * Draws a list box: a row for each option and optgroup in the place the layout gave it (its margins, paddings
+ * and height from its own style), its label after its padding, a chosen option's row shaded, clipped to the
+ * content box less the room kept for the scroll bar at its right.  A scroll bar is not drawn.
  */
 static void
 list_list_box(
@@ -6450,35 +6605,17 @@ list_list_box(
 	struct wb_units label;
 	struct layout_shown shown;
 	struct list_area inner;
-	struct text_font bold;
+	struct text_font used;
 	struct text_metrics metrics;
-	const struct text_font *used;
-	layout_unit height;
+	const struct layout_list_row *entry;
 	layout_unit top;
-	layout_unit line;
-	layout_unit indent;
+	layout_unit start;
+	layout_unit width;
 	uint32_t color;
-	int monospace;
+	size_t cursor;
 	int disabled;
 	int nested;
 	int error;
-
-	/* A row's height, and the line a label is set in within it. */
-	error = layout_control_list_row(walk->text, box->style, &height);
-	if (error == 0)
-		error = text_font_metrics(walk->text, font, &metrics);
-	if (error != 0) {
-		walk->error = error;
-		return;
-	}
-	line = height - layout_from_px(box->style->zoom_eff);
-
-	/* An optgroup's label is bold. */
-	monospace = 0;
-	if (box->style->generic_family == CSS_FAMILY_MONOSPACE)
-		monospace = 1;
-	text_select_font(walk->text, monospace, box->style->font_size, LIST_ROW_GROUP_WEIGHT, &bold);
-	layout_font_language(box->style, &bold);
 
 	/* The rows are drawn inside the content box less the room of the scroll bar. */
 	inner = *content;
@@ -6486,37 +6623,50 @@ list_list_box(
 	if (inner.width < 0)
 		inner.width = 0;
 	list_clip_rect(walk, &inner);
-	top = content->y - layout_from_px((float)(element->scroll_y * box->style->zoom_eff));
+	start = content->y - layout_from_px((float)(element->scroll_y * box->style->zoom_eff));
 	wb_units_init(&label);
 	layout_shown_init(&shown);
 	disabled = dom_element_disabled(element);
-	for (row = dom_select_row_next(&element->node, NULL, &nested); row != NULL && top < content->y + content->height && error == 0;
+	cursor = 0;
+	error = 0;
+	for (row = dom_select_row_next(&element->node, NULL, &nested); row != NULL && error == 0;
 	    row = dom_select_row_next(&element->node, row, &nested)) {
+		entry = layout_list_row_match(box->list_rows, row, &cursor);
+		if (entry == NULL)
+			continue;
+		top = start + entry->y;
+		if (top >= content->y + content->height)
+			break;
+		if (top + entry->height <= content->y)
+			continue;
+		width = inner.width - entry->x - entry->inset;
+		if (width < 0)
+			width = 0;
 		color = box->style->color;
-		used = font;
-		if (dom_element_is(row, DOM_NS_HTML, DOM_TAG_OPTION)) {
+		if (entry->group) {
+			error = dom_optgroup_label((struct dom_element *)row, &label);
+		} else {
 			option = (struct dom_element *)row;
 			error = dom_option_text(option, &label);
 			if (option->option_selected && walk->source != NULL && walk->source->focused == element) {
-				list_rect(walk, inner.x, top, inner.width, height, LIST_ROW_ACTIVE_COLOR);
+				list_rect(walk, inner.x + entry->x, top, width, entry->height, LIST_ROW_ACTIVE_COLOR);
 				color = LIST_ROW_ACTIVE_TEXT;
 			} else if (option->option_selected) {
-				list_rect(walk, inner.x, top, inner.width, height, LIST_ROW_CHOSEN_COLOR);
+				list_rect(walk, inner.x + entry->x, top, width, entry->height, LIST_ROW_CHOSEN_COLOR);
 				color = LIST_ROW_CHOSEN_TEXT;
 			}
 			if (disabled || dom_element_disabled(option))
 				color = LIST_ROW_DISABLED_TEXT;
-		} else {
-			error = dom_optgroup_label((struct dom_element *)row, &label);
-			used = &bold;
 		}
+		layout_list_row_font(walk->text, box->style, font, entry, &used);
+		if (error == 0)
+			error = text_font_metrics(walk->text, &used, &metrics);
 		if (error == 0)
 			error = layout_shown_transform(box->style->text_transform, label.data, label.length, &shown);
-		indent = layout_from_px((float)(nested ? LAYOUT_LIST_NESTED : LAYOUT_LIST_START) * box->style->zoom_eff);
 		if (error == 0)
-			list_text_run(walk, used, color, shown.text.data, shown.text.length, inner.x + indent,
-			    top + layout_leading_above(line - (layout_unit)(metrics.ascent + metrics.descent) * LAYOUT_UNIT) + (layout_unit)metrics.ascent * LAYOUT_UNIT);
-		top += height;
+			list_text_run(walk, &used, color, shown.text.data, shown.text.length, inner.x + entry->x + entry->text_x,
+			    top + entry->text_y + layout_leading_above(entry->line - (layout_unit)(metrics.ascent + metrics.descent) * LAYOUT_UNIT) +
+			    (layout_unit)metrics.ascent * LAYOUT_UNIT);
 	}
 	layout_shown_release(&shown);
 	wb_units_release(&label);
@@ -10002,6 +10152,32 @@ list_color(
 	wb_buffer_printf(out, "#%08x", (unsigned)color);
 }
 
+/* Makes the start of a clip to a box's padding box, on the axes the box clips. */
+static void
+list_clip_item(
+	const struct layout_box *box,
+	struct paint_item *item)
+{
+	unsigned axes;
+
+	/* The padding box: inside the borders. */
+	memset(item, 0, sizeof(*item));
+	item->kind = PAINT_CLIP;
+	axes = layout_clip_axes(box);
+	if ((axes & LAYOUT_CLIP_X) == 0U)
+		item->open |= PAINT_CLIP_OPEN_X;
+	if ((axes & LAYOUT_CLIP_Y) == 0U)
+		item->open |= PAINT_CLIP_OPEN_Y;
+	item->x = box->x + box->border[CSS_LEFT];
+	item->y = box->y + box->border[CSS_TOP];
+	item->width = box->padding[CSS_LEFT] + box->width + box->padding[CSS_RIGHT];
+	item->height = box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM];
+
+	/* Clipped on both axes, the padding box's rounded corners cut too. */
+	if (item->open == 0U && layout_padding_radii(box, item->radius))
+		item->rounded = 1;
+}
+
 /* Adds the start of a clip to a box's padding box. */
 static void
 list_clip(
@@ -10009,29 +10185,14 @@ list_clip(
 	const struct layout_box *box)
 {
 	struct paint_item item;
-	unsigned axes;
 	int error;
 
 	/* Nothing to add after an error. */
 	if (walk->error != 0)
 		return;
 
-	/* The padding box: inside the borders. */
-	memset(&item, 0, sizeof(item));
-	item.kind = PAINT_CLIP;
-	axes = layout_clip_axes(box);
-	if ((axes & LAYOUT_CLIP_X) == 0U)
-		item.open |= PAINT_CLIP_OPEN_X;
-	if ((axes & LAYOUT_CLIP_Y) == 0U)
-		item.open |= PAINT_CLIP_OPEN_Y;
-	item.x = box->x + box->border[CSS_LEFT];
-	item.y = box->y + box->border[CSS_TOP];
-	item.width = box->padding[CSS_LEFT] + box->width + box->padding[CSS_RIGHT];
-	item.height = box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM];
-
-	/* Clipped on both axes, the padding box's rounded corners cut too. */
-	if (item.open == 0U && layout_padding_radii(box, item.radius))
-		item.rounded = 1;
+	/* The clip. */
+	list_clip_item(box, &item);
 	error = wb_vector_push(&walk->list->items, &item);
 	if (error != 0)
 		walk->error = error;

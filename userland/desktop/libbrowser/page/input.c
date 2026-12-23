@@ -42,6 +42,12 @@
 #define INPUT_RING_WIDTH	2
 #define INPUT_RING_GAP		1
 
+/* The place of a scroller the person moved, shown over it (as the overlay scroll bar of the desktop's toolkit): the thickness and the gap from the edge in pixels, the shortest length, and the color (0xAARRGGBB). */
+#define INPUT_SCROLL_SHOWN_THIN	6
+#define INPUT_SCROLL_SHOWN_GAP	2
+#define INPUT_SCROLL_SHOWN_MIN	28
+#define INPUT_SCROLL_SHOWN_COLOR	0x6E303030U
+
 /* What an element's tabindex says of it: no tabindex (or one that is not a number), or a number. */
 #define INPUT_TABINDEX_NONE	0
 #define INPUT_TABINDEX_SET	1
@@ -1827,8 +1833,8 @@ input_in_document(
 
 /*
  * Tells whether the focused element is pressed by Space: a button, a
- * checkbox, a radio button or the summary of a details (Space scrolls the
- * page otherwise).
+ * checkbox, a radio button, a color or a file input or the summary of a
+ * details (Space scrolls the page otherwise).
  */
 int
 page_focus_pressable(
@@ -1854,6 +1860,10 @@ page_focus_pressable(
 	default:
 		break;
 	}
+
+	/* A color or a file input is pressed to show its picker. */
+	if (input_picker(element))
+		return 1;
 
 	/* A summary, or an element in one, opens or closes its details. */
 	if (kind == DOM_CONTROL_NONE && input_summary_of(&element->node) != NULL)
@@ -2082,7 +2092,230 @@ page_paint_frame_focus(
 	if (error != 0)
 		return error;
 
+	/* The place of the scroller moved last. */
+	error = page_paint_scroll_shown(page, list, tree, document);
+	if (error != 0)
+		return error;
+
 	/* Succeeded: the frame's list shows the focus. */
+	return 0;
+}
+
+/*
+ * Marks a scroller (an element or a frame's document) as changed so that the
+ * display list that shows its place is made again.
+ */
+static void
+input_scroll_shown_touch(
+	struct dom_node *node)
+{
+	/* An element that left the document has no list to change. */
+	if (node->type == DOM_ELEMENT && !dom_is_connected(node))
+		return;
+
+	/* The change is the one a scroll makes. */
+	dom_note_change(node, DOM_CHANGE_SCROLL, NULL, NULL);
+}
+
+/*
+ * Notes the scroller the person moved: its place is shown over it for a
+ * while from now, and the one shown before stops showing it.
+ */
+void
+page_scroll_shown_note(
+	struct page *page,
+	struct dom_node *scroller)
+{
+	/* Another scroller than the one shown: the list that held the old place is made again. */
+	if (page->scroll_shown != NULL && page->scroll_shown != scroller)
+		input_scroll_shown_touch(page->scroll_shown);
+	page->scroll_shown = scroller;
+	page->scroll_shown_due = page->now + PAGE_SCROLL_SHOWN_MS;
+}
+
+/*
+ * Ends the time the place of the scroller moved last is shown: the display
+ * list of its document is made again without it.
+ */
+void
+page_scroll_shown_expire(
+	struct page *page)
+{
+	struct dom_node *node;
+
+	/* Nothing is shown any more. */
+	node = page->scroll_shown;
+	page->scroll_shown = NULL;
+	page->scroll_shown_due = 0.0;
+	if (node != NULL)
+		input_scroll_shown_touch(node);
+}
+
+/*
+ * Finds the length of the thumb that shows a scroller's place along one axis
+ * and where it starts from the track's start (the track, the size shown, where
+ * it is scrolled and its range from the scroll origin).  Returns 0 when the
+ * axis has no room for one.
+ */
+static int
+input_scroll_thumb(
+	layout_unit track,
+	double view,
+	double position,
+	double low,
+	double high,
+	layout_unit *at,
+	layout_unit *length)
+{
+	layout_unit least;
+	double size;
+	double along;
+
+	/* The track must hold the shortest thumb, and the axis must have a range. */
+	least = INPUT_SCROLL_SHOWN_MIN * LAYOUT_UNIT;
+	if (track < least || view <= 0.0 || high <= low)
+		return 0;
+
+	/* The thumb is as long as the track as much as the view is of the whole. */
+	size = (double)track * view / (view + (high - low));
+	if (size < (double)least)
+		size = (double)least;
+	if (size > (double)track)
+		size = (double)track;
+	*length = (layout_unit)size;
+
+	/* Where it is scrolled in the range, 0 at the start of the range. */
+	along = (position - low) / (high - low);
+	if (along < 0.0)
+		along = 0.0;
+	if (along > 1.0)
+		along = 1.0;
+	*at = (layout_unit)((double)(track - *length) * along);
+
+	/* Succeeded: the thumb has its place. */
+	return 1;
+}
+
+/*
+ * Adds the place of the scroller the person moved last over a display list,
+ * as a thumb along each axis it scrolls on, at the edges of its padding box
+ * (an element) or of the viewport (an iframe's document), when the scroller
+ * is of the list's document.  The page's own document is not shown: the view
+ * scrolls it.
+ */
+int
+page_paint_scroll_shown(
+	struct page *page,
+	struct paint_list *list,
+	const struct layout_tree *tree,
+	const struct dom_document *document)
+{
+	const struct layout_box *around[LAYOUT_CLIP_DEPTH];
+	struct page_scroll_state state;
+	const struct layout_box *box;
+	struct dom_node *node;
+	layout_unit left;
+	layout_unit top;
+	layout_unit width;
+	layout_unit height;
+	layout_unit track;
+	layout_unit gap;
+	layout_unit thin;
+	layout_unit at;
+	layout_unit length;
+	size_t first;
+	uint32_t pin;
+	int user_x;
+	int user_y;
+	int index;
+	int clips;
+	int own;
+	int across;
+	int down;
+	int error;
+
+	/* A scroller of this document. */
+	node = page->scroll_shown;
+	if (node == NULL || node->document != document)
+		return 0;
+	box = NULL;
+	pin = 0;
+	clips = 0;
+	own = 0;
+	if (node->type == DOM_ELEMENT) {
+		/* An element with a box that the person still scrolls: its padding box. */
+		if (!dom_is_connected(node) || !page_user_scroll_range(tree, (const struct dom_element *)node, &state))
+			return 0;
+		box = layout_box_of(tree, node);
+		if (box == NULL)
+			return 0;
+		left = box->x + box->border[CSS_LEFT];
+		top = box->y + box->border[CSS_TOP];
+		width = layout_from_px((float)state.width);
+		height = layout_from_px((float)state.height);
+		pin = layout_pin_of(tree, box);
+
+		/* Cut as its content is: by the clipping boxes around it that it does not get out of (nearest first), and its own padding box. */
+		clips = layout_layer_clips(box, around, LAYOUT_CLIP_DEPTH);
+		own = layout_clips(box);
+	} else if (node == &document->node && document != page->document) {
+		/* An iframe's document: the viewport, in the document's coordinates the frame's list is in. */
+		memset(&state, 0, sizeof(state));
+		state.width = layout_to_px(tree->viewport_width);
+		state.height = layout_to_px(tree->viewport_height);
+		page_scroll_limits(tree, state.width, state.height, &state.low_x, &state.high_x, &state.low_y, &state.high_y);
+		state.x = layout_to_px(tree->scroll_x);
+		state.y = layout_to_px(tree->scroll_y);
+		/* An axis the person may not scroll (hidden or clip) has no range to show, as frame_scroller_move keeps it. */
+		page_viewport_user_axes(tree, &user_x, &user_y);
+		if (!user_x)
+			state.low_x = state.high_x = state.x;
+		if (!user_y)
+			state.low_y = state.high_y = state.y;
+		left = tree->scroll_x;
+		top = tree->scroll_y;
+		width = tree->viewport_width;
+		height = tree->viewport_height;
+	} else {
+		return 0;
+	}
+
+	/* The clips, the outermost first, each moved as its box is. */
+	error = 0;
+	for (index = clips; error == 0 && index > 0; index--)
+		error = paint_add_box_clip(list, tree, around[index - 1]);
+	if (error == 0 && own)
+		error = paint_add_box_clip(list, tree, box);
+	if (error != 0)
+		return error;
+	clips += own;
+
+	/* Along each axis it scrolls on, a thumb next to the end of the other axis's. */
+	gap = INPUT_SCROLL_SHOWN_GAP * LAYOUT_UNIT;
+	thin = INPUT_SCROLL_SHOWN_THIN * LAYOUT_UNIT;
+	across = state.high_x > state.low_x;
+	down = state.high_y > state.low_y;
+	first = list->items.count;
+	error = 0;
+	if (down) {
+		track = height - 2 * gap - (across ? thin + gap : 0);
+		if (input_scroll_thumb(track, state.height, state.y, state.low_y, state.high_y, &at, &length))
+			error = paint_add_round_rect(list, left + width - gap - thin, top + gap + at, thin, length, thin / 2, INPUT_SCROLL_SHOWN_COLOR);
+	}
+	if (error == 0 && across) {
+		track = width - 2 * gap - (down ? thin + gap : 0);
+		if (input_scroll_thumb(track, state.width, state.x, state.low_x, state.high_x, &at, &length))
+			error = paint_add_round_rect(list, left + gap + at, top + height - gap - thin, length, thin, thin / 2, INPUT_SCROLL_SHOWN_COLOR);
+	}
+
+	/* The thumbs move as the box of the scroller does, and the clips end. */
+	paint_pin_items(list, first, pin);
+	for (index = 0; error == 0 && index < clips; index++)
+		error = paint_add_unclip(list, pin);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the place is drawn over the document. */
 	return 0;
 }
 
@@ -2184,8 +2417,8 @@ input_activate_control(
 		return error;
 	}
 
-	/* Only the pressable controls are activated by the keyboard, and a color or a file input by Enter; a textarea or a select is not. */
-	pressable = page_focus_pressable(page) || (picker && !space);
+	/* Only the pressable controls are activated by the keyboard (a color or a file input is one); a textarea or a select is not. */
+	pressable = page_focus_pressable(page);
 	if (!pressable)
 		return 0;
 

@@ -1143,6 +1143,9 @@ date_this_time(
 	int is_object;
 	int error;
 
+	/* Zero on the failure path. */
+	*time = 0.0;
+
 	/* A Date object. */
 	is_object = vm_value_is_object(this_value);
 	object = NULL;

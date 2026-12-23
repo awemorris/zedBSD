@@ -120,8 +120,10 @@ static int geometry_tree_box(const struct layout_tree *tree, const struct layout
 static int geometry_tree_box_layout(const struct layout_tree *tree, const struct layout_box *first, struct dom_node *node, struct bind_box *box, int scroll);
 static struct dom_node *geometry_list_select(struct dom_node *node);
 static int geometry_list_row(const struct layout_tree *tree, const struct layout_box *first, struct dom_node *select, struct dom_node *node, struct bind_box *box);
+static int geometry_list_inner(const struct layout_tree *tree, const struct layout_box *first, struct dom_node *select, double edges[4]);
 static double geometry_page_zoom(const struct page *page);
 static double geometry_box_zoom(const struct layout_box *box);
+static double geometry_own_zoom(const struct layout_box *box);
 static void geometry_rect_unscale(struct bind_rect *rect, double zoom);
 static void geometry_margins_scale(const struct bind_margins *margins, double zoom, struct bind_margins *out);
 static int geometry_child_box(struct page *page, struct dom_node *node, struct bind_box *box, int scroll);
@@ -130,7 +132,7 @@ static int geometry_child_size(const struct bind_window *window, double zoom, in
 static void geometry_overflow(const struct layout_box *box, const struct layout_box *root, int depth, layout_unit *left, layout_unit *top, layout_unit *right, layout_unit *bottom);
 static void geometry_scroll_size(const struct layout_box *first, struct bind_box *box);
 static void geometry_textarea_size(const struct layout_tree *tree, const struct layout_box *first, struct dom_element *element, struct bind_box *box);
-static void geometry_list_box_size(const struct layout_tree *tree, const struct layout_box *first, struct dom_element *element, struct bind_box *box);
+static void geometry_list_box_size(const struct layout_box *first, struct dom_element *element, struct bind_box *box);
 static void geometry_lines_overflow(const struct layout_box *box, layout_unit *left, layout_unit *top, layout_unit *right, layout_unit *bottom);
 static int geometry_layout(struct page *page);
 static const struct layout_box *geometry_first_box(struct page *page, const struct dom_node *node);
@@ -455,7 +457,8 @@ struct geometry_seen {
 /*
  * Cuts clip (the border box of the element of first) by the clipping boxes between it and root_box (NULL: the tree's
  * root), except the ones it escapes (fixed in the viewport: all; absolute or fixed in a box: up to its containing block), each grown by
- * scroll_margins (NULL: not grown).  Reports 0 when nothing is left; *reached is 0 when the element escapes the root.
+ * scroll_margins (NULL: not grown; in the document's pixels, enlarged by each box's own zoom).  Reports 0 when nothing is
+ * left; *reached is 0 when the element escapes the root.
  */
 static int
 geometry_clip_up(
@@ -466,6 +469,7 @@ geometry_clip_up(
 	int *reached)
 {
 	const struct layout_box *up;
+	struct bind_margins grown;
 	double step[4];
 	unsigned axes;
 	int escape;
@@ -490,8 +494,10 @@ geometry_clip_up(
 		axes = layout_clip_axes(up);
 		if (escape == 0 && up->kind == LAYOUT_BLOCK && axes != 0U) {
 			geometry_edges_of(up, 1, step);
-			if (scroll_margins != NULL)
-				geometry_edges_grow(step, scroll_margins);
+			if (scroll_margins != NULL) {
+				geometry_margins_scale(scroll_margins, geometry_own_zoom(up), &grown);
+				geometry_edges_grow(step, &grown);
+			}
 			/* An axis the box leaves open does not cut. */
 			if ((axes & LAYOUT_CLIP_X) == 0U) {
 				step[0] = clip[0];
@@ -702,11 +708,16 @@ page_intersections(
 	struct layout_rect bounds;
 	struct geometry_seen seen;
 	struct dom_node *node;
+	struct dom_node *select;
+	struct bind_box row;
 	double rr[4];
 	double frame_rr[4];
 	double clip[4];
+	double inner[4];
+	double unit;
 	struct bind_margins grown;
 	struct bind_margins grown_scroll;
+	struct bind_margins grown_inner;
 	const struct bind_margins *original;
 	double scroll_x;
 	double scroll_y;
@@ -833,8 +844,8 @@ page_intersections(
 			root_box = child ? layout_box_of(tree, root) : geometry_first_box(page, root);
 		if (root_box != NULL && root_box->kind == LAYOUT_BLOCK) {
 			geometry_edges_of(root_box, layout_clips(root_box), rr);
-		} else {
-			/* An element without a block box is no root: nothing meets it. */
+		} else if (!geometry_list_inner(tree, root_box, root, rr)) {
+			/* An element without a block box, unless a list box (where it draws its rows), is no root: nothing meets it. */
 			dead = 1;
 			root_box = NULL;
 		}
@@ -845,6 +856,9 @@ page_intersections(
 		rr[2] = frame_rr[2] + scroll_x;
 		rr[3] = frame_rr[3] + scroll_y;
 	} else if (!dead) {
+		/* An element root's own zoom enlarges the margins, as it does its lengths. */
+		if (root_box != NULL)
+			geometry_margins_scale(original, zoom * geometry_own_zoom(root_box), &grown);
 		geometry_edges_grow(rr, margins);
 		root_rect[0] = (rr[0] - scroll_x) / zoom;
 		root_rect[1] = (rr[1] - scroll_y) / zoom;
@@ -856,11 +870,25 @@ page_intersections(
 	for (index = 0; index < count && !dead; index++) {
 		node = items[index].target;
 		first = firsts[index];
+		select = first == NULL && node->document == document ? geometry_list_select(node) : NULL;
+		if (select != NULL)
+			first = child ? layout_box_of(tree, select) : geometry_first_box(page, select);
 		if (first == NULL || node->document != document || !dom_is_connected(node))
 			continue;
 
-		/* Its border box: a block's own, or the union of an inline element's pieces within the block that holds them. */
-		if (geometry_own_place(first)) {
+		/*
+		 * Its border box: the row a list box draws for an option or optgroup of it (the select's box stands for its box
+		 * below), a block's own, or the union of an inline element's pieces within the block that holds them.
+		 */
+		if (select != NULL) {
+			if (!geometry_list_row(tree, first, select, node, &row) || !geometry_list_inner(tree, first, select, inner))
+				continue;
+			unit = geometry_box_zoom(first);
+			clip[0] = row.offset.x * unit;
+			clip[1] = row.offset.y * unit;
+			clip[2] = clip[0] + row.offset.width * unit;
+			clip[3] = clip[1] + row.offset.height * unit;
+		} else if (geometry_own_place(first)) {
 			geometry_edges_of(first, 0, clip);
 		} else {
 			if (!layout_node_bounds_from(tree, first, node, &bounds))
@@ -876,8 +904,20 @@ page_intersections(
 		items[index].target_rect[2] = (clip[2] - clip[0]) / zoom;
 		items[index].target_rect[3] = (clip[3] - clip[1]) / zoom;
 
-		/* The clipping boxes between it and the root cut it. */
-		ok = geometry_clip_up(first, root_box, scroll_margins, clip, &reached);
+		/* The clipping boxes between it and the root cut it: for a row, where its list box draws the rows first (none when that box is the root). */
+		ok = 1;
+		reached = 1;
+		if (select == NULL || first != root_box) {
+			if (select != NULL) {
+				if (scroll_margins != NULL) {
+					geometry_margins_scale(scroll_margins, geometry_own_zoom(first), &grown_inner);
+					geometry_edges_grow(inner, &grown_inner);
+				}
+				ok = geometry_edges_meet(clip, inner);
+			}
+			if (ok)
+				ok = geometry_clip_up(first, root_box, scroll_margins, clip, &reached);
+		}
 
 		/* Then the root's rectangle. */
 		if (ok && reached)
@@ -2018,6 +2058,16 @@ geometry_box_zoom(
 	return (double)box->style->zoom_base;
 }
 
+/* Tells the zoom of a box besides its document's: the product of the zoom properties of its element and its ancestors. */
+static double
+geometry_own_zoom(
+	const struct layout_box *box)
+{
+	if (box == NULL || box->style == NULL || !(box->style->zoom_eff > 0.0f))
+		return 1.0;
+	return (double)box->style->zoom_eff / geometry_box_zoom(box);
+}
+
 /* Makes margins of CSS pixels ones of device pixels (a percentage stays as it is). */
 static void
 geometry_margins_scale(
@@ -2235,7 +2285,7 @@ geometry_tree_box_layout(
 
 	/* A list box scrolls over its rows. */
 	if (first != NULL && first->kind == LAYOUT_REPLACED && first->control == DOM_CONTROL_SELECT && node->type == DOM_ELEMENT)
-		geometry_list_box_size(tree, first, (struct dom_element *)node, box);
+		geometry_list_box_size(first, (struct dom_element *)node, box);
 
 	/* A textarea scrolls over the lines of its value. */
 	if (first != NULL && first->kind == LAYOUT_REPLACED && first->control == DOM_CONTROL_TEXTAREA &&
@@ -2265,6 +2315,29 @@ geometry_list_select(
 	return select;
 }
 
+/* Writes where a list box draws its rows (its content box less the room of its scroll bar) in pixels of the layout; 0 when first is no list box's. */
+static int
+geometry_list_inner(
+	const struct layout_tree *tree,
+	const struct layout_box *first,
+	struct dom_node *select,
+	double edges[4])
+{
+	layout_unit left;
+	layout_unit top;
+	layout_unit bar;
+
+	if (first == NULL || first->control != DOM_CONTROL_SELECT || dom_select_list_rows((struct dom_element *)select) == 0 ||
+	    !page_box_content_origin(tree, first, select, &left, &top))
+		return 0;
+	bar = layout_from_px((float)LAYOUT_LIST_SCROLLBAR * first->style->zoom_eff);
+	edges[0] = layout_to_px(left);
+	edges[1] = layout_to_px(top);
+	edges[2] = edges[0] + layout_to_px(first->width > bar ? first->width - bar : 0);
+	edges[3] = edges[1] + layout_to_px(first->height);
+	return 1;
+}
+
 /*
  * Reports the row a list box draws for an option or optgroup of it, in the CSS pixels of the document, from the select's first
  * box in a layout of that document: across the select's content box less the room of its scroll bar, an optgroup's with the
@@ -2278,45 +2351,19 @@ geometry_list_row(
 	struct dom_node *node,
 	struct bind_box *box)
 {
-	struct dom_node *row;
+	const struct layout_list_row *entry;
 	struct layout_rect rect;
 	struct bind_box held;
 	layout_unit left;
 	layout_unit top;
-	layout_unit height;
 	layout_unit bar;
 	double zoom;
-	double unit;
-	long index;
-	long count;
-	int nested;
-	int inside;
-	int option;
 
-	/* The select's box, where its rows start and how tall one is. */
-	option = dom_element_is(node, DOM_NS_HTML, DOM_TAG_OPTION);
+	/* The select's box, and the row its layout gave the node (a row display: none has none). */
 	if (first == NULL || first->control != DOM_CONTROL_SELECT || !page_box_content_origin(tree, first, select, &left, &top))
 		return 0;
-	if (layout_control_list_row(tree->text, first->style, &height) != 0 || height <= 0)
-		return 0;
-
-	/* The rows before it, and the rows it takes: one, and an optgroup's options too. */
-	index = 0;
-	count = 0;
-	inside = 0;
-	for (row = dom_select_row_next(select, NULL, &nested); row != NULL; row = dom_select_row_next(select, row, &nested)) {
-		if (row == node) {
-			count = 1;
-			inside = nested;
-		} else if (count == 0) {
-			index++;
-		} else if (nested && row->parent == node) {
-			count++;
-		} else {
-			break;
-		}
-	}
-	if (count == 0 || index > INT_MAX / height - count)
+	entry = layout_list_row_find(first->list_rows, node);
+	if (entry == NULL)
 		return 0;
 
 	/* What it shares with the select: the zoom, the writing mode, the transforms and being fixed to the viewport. */
@@ -2333,10 +2380,12 @@ geometry_list_row(
 	/* The row's rectangle, where the layout places it and where it is painted. */
 	zoom = geometry_box_zoom(first);
 	bar = layout_from_px((float)LAYOUT_LIST_SCROLLBAR * first->style->zoom_eff);
-	rect.x = left;
-	rect.y = top + (layout_unit)index * height - layout_from_px((float)(((struct dom_element *)select)->scroll_y * first->style->zoom_eff));
-	rect.width = first->width > bar ? first->width - bar : 0;
-	rect.height = (layout_unit)count * height;
+	rect.x = left + entry->x;
+	rect.y = top + entry->y - layout_from_px((float)(((struct dom_element *)select)->scroll_y * first->style->zoom_eff));
+	rect.width = first->width - bar - entry->x - entry->inset;
+	if (rect.width < 0)
+		rect.width = 0;
+	rect.height = entry->height;
 	box->x = layout_to_px(rect.x) / zoom;
 	box->y = layout_to_px(rect.y) / zoom;
 	box->width = layout_to_px(rect.width) / zoom;
@@ -2352,15 +2401,13 @@ geometry_list_row(
 	box->drawn.height = layout_to_px(rect.height);
 	geometry_rect_unscale(&box->drawn, zoom);
 
-	/* A block without borders; an option's text is drawn past its start and a pixel is left below it (its style tells its own). */
+	/* A block without borders, with the paddings its style gave (its style tells its own). */
 	box->block = 1;
 	box->spacing_styled = 1;
-	if (option) {
-		unit = (double)first->style->zoom_eff / zoom;
-		box->padding_left = (double)(inside ? LAYOUT_LIST_NESTED : LAYOUT_LIST_START) * unit;
-		box->padding_right = (double)LAYOUT_LIST_START * unit;
-		box->padding_bottom = unit;
-	}
+	box->padding_top = layout_to_px(entry->padding[CSS_TOP]) / zoom;
+	box->padding_right = layout_to_px(entry->padding[CSS_RIGHT]) / zoom;
+	box->padding_bottom = layout_to_px(entry->padding[CSS_BOTTOM]) / zoom;
+	box->padding_left = layout_to_px(entry->padding[CSS_LEFT]) / zoom;
 
 	/* Succeeded: the row. */
 	return 1;
@@ -3557,21 +3604,19 @@ page_touch_action(
 /* Writes what a list box scrolls over: its rows, below its padding box's top (a select drawn as a drop-down menu scrolls over nothing). */
 static void
 geometry_list_box_size(
-	const struct layout_tree *tree,
 	const struct layout_box *first,
 	struct dom_element *element,
 	struct bind_box *box)
 {
-	layout_unit row;
 	layout_unit padding;
 	double rows;
 
 	if (dom_select_list_rows(element) == 0)
 		return;
-	if (layout_control_list_row(tree->text, first->style, &row) != 0)
-		return;
 	padding = first->padding[CSS_TOP] + first->height + first->padding[CSS_BOTTOM];
-	rows = (double)dom_select_row_count(&element->node) * layout_to_px(row) + layout_to_px(first->padding[CSS_TOP] + first->padding[CSS_BOTTOM]);
+	rows = layout_to_px(first->padding[CSS_TOP] + first->padding[CSS_BOTTOM]);
+	if (first->list_rows != NULL)
+		rows += layout_to_px(first->list_rows->total);
 	box->scroll_width = layout_to_px(first->padding[CSS_LEFT] + first->width + first->padding[CSS_RIGHT]);
 	box->scroll_height = layout_to_px(padding);
 	if (rows > box->scroll_height)

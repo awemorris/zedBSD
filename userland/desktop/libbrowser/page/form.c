@@ -83,8 +83,10 @@ static const char *const form_widget_types[] = {
 static struct dom_element *form_editable(struct page *page);
 static int form_is_text(int kind);
 static int form_widget(const struct dom_element *element);
+static int form_number(const struct dom_element *element);
+static void form_number_keep(const struct wb_units *value, size_t caret, struct wb_units *typed);
 static int form_edit_of(const char *key);
-static int form_insert(struct page *page, struct dom_element *element, const char *text);
+static int form_insert(struct page *page, struct dom_element *element, const char *text, int changed);
 static int form_compose_finish(struct page *page, struct dom_element *element);
 static int form_edit(struct page *page, struct dom_element *element, int edit);
 static int form_changed(struct page *page, struct dom_element *element);
@@ -164,7 +166,7 @@ page_edit_key(
 	/* Text the key types goes in at the caret. */
 	if (text != NULL && text[0] != '\0') {
 		*handled = 1;
-		error = form_insert(page, element, text);
+		error = form_insert(page, element, text, 0);
 		return error;
 	}
 
@@ -815,7 +817,7 @@ page_commit_text(
 
 	/* The text goes in like typing, which fires input. */
 	if (text[0] != '\0') {
-		error = form_insert(page, element, text);
+		error = form_insert(page, element, text, changed);
 		if (error != 0)
 			return error;
 
@@ -918,7 +920,7 @@ form_compose_finish(
 	}
 
 	/* Into the value, like typing. */
-	error = form_insert(page, element, wb_buffer_string(&composed));
+	error = form_insert(page, element, wb_buffer_string(&composed), 0);
 	wb_buffer_release(&composed);
 	if (error != 0)
 		return error;
@@ -1011,6 +1013,103 @@ form_widget(
 	return 0;
 }
 
+/* Tells whether an element is a number input (its type in any case). */
+static int
+form_number(
+	const struct dom_element *element)
+{
+	struct vm_string *type;
+	int same;
+
+	/* Only an input with a type is one. */
+	if (element->tag != DOM_TAG_INPUT)
+		return 0;
+	type = dom_attribute_ascii(element, "type");
+	if (type == NULL)
+		return 0;
+
+	/* The type's name. */
+	same = form_equal_folded(type, "number");
+	return same;
+}
+
+/*
+ * Keeps of text typed into a number input what Chromium lets in: the
+ * digits, one point with no exponent before it, one exponent (e or E),
+ * and a sign while there is no exponent, else just after it (a minus also
+ * at the start); full-width digits, point and signs (an input method's)
+ * become ASCII.  value is the value without its selection, caret where
+ * the text goes in.
+ */
+static void
+form_number_keep(
+	const struct wb_units *value,
+	size_t caret,
+	struct wb_units *typed)
+{
+	size_t index;
+	size_t kept;
+	uint16_t unit;
+	uint16_t last;
+	int point;
+	int exponent;
+	int exponent_before;
+	int keep;
+
+	/* What the value has: a point, an exponent, and whether one is before the caret. */
+	point = 0;
+	exponent = 0;
+	exponent_before = 0;
+	for (index = 0; index < value->length; index++) {
+		unit = value->data[index];
+		if (unit == '.')
+			point = 1;
+		if (unit == 'e' || unit == 'E') {
+			exponent = 1;
+			if (index < caret)
+				exponent_before = 1;
+		}
+	}
+
+	/* The character before the caret, which a sign after an exponent needs. */
+	last = 0;
+	if (caret > 0 && caret <= value->length)
+		last = value->data[caret - 1];
+
+	/* Character by character, what may go in where the text has got to. */
+	kept = 0;
+	for (index = 0; index < typed->length; index++) {
+		unit = typed->data[index];
+		if ((unit >= 0xff10U && unit <= 0xff19U) || unit == 0xff0bU || unit == 0xff0dU || unit == 0xff0eU)
+			unit = (uint16_t)(unit - 0xfee0U);
+		keep = 0;
+		if (unit >= '0' && unit <= '9')
+			keep = 1;
+		else if (unit == '.')
+			keep = !point && !exponent_before;
+		else if (unit == 'e' || unit == 'E')
+			keep = !exponent;
+		else if (unit == '-')
+			keep = !exponent || (caret == 0 && kept == 0) || last == 'e' || last == 'E';
+		else if (unit == '+')
+			keep = !exponent || last == 'e' || last == 'E';
+		if (!keep)
+			continue;
+		if (unit == '.')
+			point = 1;
+		if (unit == 'e' || unit == 'E') {
+			exponent = 1;
+			exponent_before = 1;
+		}
+		typed->data[kept] = unit;
+		kept++;
+		last = unit;
+	}
+
+	/* The text is what was kept. */
+	typed->length = kept;
+}
+
 /* Finds how a DOM key name edits (FORM_EDIT_NONE for a key that does not). */
 static int
 form_edit_of(
@@ -1034,13 +1133,16 @@ form_edit_of(
 
 /*
  * Inserts UTF-8 text at a control's caret (a single-line field drops line
- * breaks), up to its maxlength, and fires input.
+ * breaks, a number input what makes no number), up to its maxlength, and
+ * fires input: not when nothing goes in and nothing was selected, unless
+ * the caller changed the value already (changed).
  */
 static int
 form_insert(
 	struct page *page,
 	struct dom_element *element,
-	const char *text)
+	const char *text,
+	int changed)
 {
 	struct dom_control *control;
 	struct wb_units value;
@@ -1054,6 +1156,7 @@ form_insert(
 	size_t inserted;
 	int backward;
 	int single_line;
+	int number;
 	int kind;
 	int error;
 
@@ -1102,6 +1205,11 @@ form_insert(
 		value.length -= end - caret;
 	}
 
+	/* A number input takes only what can make a number. */
+	number = form_number(element);
+	if (number)
+		form_number_keep(&value, caret, &typed);
+
 	/* No more than maxlength leaves room for. */
 	limit = form_limit(element);
 	room = 0;
@@ -1109,6 +1217,13 @@ form_insert(
 		room = limit - value.length;
 	if (typed.length > room)
 		typed.length = room;
+
+	/* Nothing to put in and nothing selected is no change, and no input. */
+	if (typed.length == 0 && end == caret && !changed) {
+		wb_units_release(&typed);
+		wb_units_release(&value);
+		return 0;
+	}
 
 	/* The new value: the part before the caret, the text, the part after. */
 	inserted = typed.length;
@@ -1223,7 +1338,7 @@ form_edit(
 	/* A new line in a textarea is typed like text. */
 	if (edit == FORM_EDIT_NEWLINE) {
 		wb_units_release(&value);
-		error = form_insert(page, element, "\n");
+		error = form_insert(page, element, "\n", 0);
 		return error;
 	}
 
@@ -1795,11 +1910,12 @@ page_hit_list_box(
 	const struct layout_box *box;
 	struct dom_element *element;
 	struct dom_node *row;
+	const struct layout_list_row *entry;
+	struct dom_node *found;
 	layout_unit left;
 	layout_unit top;
-	layout_unit height;
 	layout_unit bar;
-	long index;
+	size_t cursor;
 	int nested;
 
 	if (node == NULL || node->type != DOM_ELEMENT)
@@ -1808,13 +1924,11 @@ page_hit_list_box(
 	if (element->ns != DOM_NS_HTML || element->tag != DOM_TAG_SELECT || dom_select_list_rows(element) == 0)
 		return node;
 	box = layout_box_of(tree, node);
-	if (box == NULL || box->control != DOM_CONTROL_SELECT)
+	if (box == NULL || box->control != DOM_CONTROL_SELECT || box->list_rows == NULL)
 		return node;
 	if (!page_box_content_origin(tree, box, node, &left, &top))
 		return node;
 	if (!layout_point_into(box, &x, &y))
-		return node;
-	if (layout_control_list_row(tree->text, box->style, &height) != 0 || height <= 0)
 		return node;
 	bar = layout_from_px((float)LAYOUT_LIST_SCROLLBAR * box->style->zoom_eff);
 	x -= left;
@@ -1822,13 +1936,19 @@ page_hit_list_box(
 	if (x < 0 || x >= box->width - bar || y < 0 || y >= box->height)
 		return node;
 	y += layout_from_px((float)(element->scroll_y * box->style->zoom_eff));
-	index = (long)(y / height);
+
+	/* The option under the point; an optgroup's padding is the optgroup's, and a gap between rows is the select's. */
+	found = node;
+	cursor = 0;
 	for (row = dom_select_row_next(node, NULL, &nested); row != NULL; row = dom_select_row_next(node, row, &nested)) {
-		if (index == 0)
+		entry = layout_list_row_match(box->list_rows, row, &cursor);
+		if (entry == NULL || y < entry->y || y >= entry->y + entry->height || x < entry->x || x >= box->width - bar - entry->inset)
+			continue;
+		if (!entry->group)
 			return row;
-		index--;
+		found = row;
 	}
-	return node;
+	return found;
 }
 
 /* Scrolls a list box so that the row of an option is wholly shown (as little as it takes). */
@@ -1840,7 +1960,7 @@ form_list_reveal(
 {
 	struct layout_tree *tree;
 	const struct layout_box *box;
-	struct dom_node *row;
+	const struct layout_list_row *entry;
 	layout_unit left;
 	layout_unit top;
 	layout_unit height;
@@ -1848,24 +1968,18 @@ form_list_reveal(
 	layout_unit shown;
 	layout_unit next;
 	float zoom;
-	long index;
-	int nested;
 
 	if (!page_frame_tree(page, select->node.document, &tree, &left, &top))
 		return;
 	box = layout_box_of(tree, &select->node);
 	if (box == NULL || box->control != DOM_CONTROL_SELECT || box->style == NULL)
 		return;
-	if (layout_control_list_row(tree->text, box->style, &height) != 0 || height <= 0)
+	entry = layout_list_row_find(box->list_rows, &option->node);
+	if (entry == NULL)
 		return;
-	index = 0;
-	for (row = dom_select_row_next(&select->node, NULL, &nested); row != NULL && row != &option->node;
-	    row = dom_select_row_next(&select->node, row, &nested))
-		index++;
-	if (row == NULL)
-		return;
+	height = entry->height;
 	zoom = box->style->zoom_eff > 0.0f ? box->style->zoom_eff : 1.0f;
-	start = (layout_unit)index * height;
+	start = entry->y;
 	shown = layout_from_px((float)(select->scroll_y * zoom));
 	next = shown;
 	if (start < shown)

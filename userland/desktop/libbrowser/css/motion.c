@@ -10,13 +10,15 @@
  * (flex-grow, flex-shrink and order), of the lengths (width, height, their
  * minimums and maximums, the margins, the paddings, the offsets of a
  * positioned box, flex-basis, the gaps, stroke-width, line-height,
- * text-indent, letter-spacing and word-spacing), of the color and the
- * background color, of the widths, the colors and the offset of the border
- * and the outline, of z-index, of the color of the text decoration, of the
- * SVG paints, colors and numbers (fill, stroke, their opacities, the miter
- * limit, and the stop, flood and lighting colors and opacities), of
- * font-size and font-weight and of the grid's track lists
- * (grid-template-columns and grid-template-rows)
+ * text-indent, letter-spacing, word-spacing and shape-margin), of the color
+ * and the background color, of the widths, the colors and the offset of the
+ * border and the outline, of z-index, of the color of the text decoration,
+ * of the SVG paints, colors and numbers (fill, stroke, their opacities, the
+ * miter limit, and the stop, flood and lighting colors and opacities), of
+ * font-size and font-weight, of orphans, widows and column-count, of the
+ * box shadows, the text shadows and the filter functions, of the rectangle
+ * of clip, of the radii of the border's corners and of the grid's track
+ * lists (grid-template-columns and grid-template-rows)
  * (https://drafts.csswg.org/css-transitions-1/).  The
  * cascade gives a style the value it has now; this table remembers, for the
  * elements that have a transition, the value the cascade gave last time, and
@@ -107,7 +109,9 @@ static const struct motion_length motion_lengths[] = {
 	{ "line-height", "font", offsetof(struct css_style, line_height), 1, 1 },
 	{ "text-indent", "", offsetof(struct css_style, text_indent), 0, 0 },
 	{ "letter-spacing", "", offsetof(struct css_style, letter_spacing), 0, 0 },
-	{ "word-spacing", "", offsetof(struct css_style, word_spacing), 0, 0 }
+	{ "word-spacing", "", offsetof(struct css_style, word_spacing), 0, 0 },
+	{ "shape-margin", "", offsetof(struct css_style, shape_margin), 1, 0 },
+	{ "perspective", "", offsetof(struct css_style, perspective), 1, 0 }
 };
 /* The first channel of the other fields (the border, the outline and the others of motion_fields), after the lengths. */
 #define MOTION_FIELD_FIRST (MOTION_LENGTH_FIRST + (int)(sizeof(motion_lengths) / sizeof(motion_lengths[0])))
@@ -130,13 +134,21 @@ enum motion_field_kind {
 	MOTION_FIELD_FONT_SIZE,
 	MOTION_FIELD_FONT_WEIGHT,
 	MOTION_FIELD_LINES,
-	MOTION_FIELD_COLUMN_COUNT
+	MOTION_FIELD_BOX_SHADOWS,
+	MOTION_FIELD_TEXT_SHADOWS,
+	MOTION_FIELD_FILTERS,
+	MOTION_FIELD_COLUMN_COUNT,
+	MOTION_FIELD_CLIP,
+	MOTION_FIELD_COLUMN_WIDTH,
+	MOTION_FIELD_RADIUS
 };
 
 /*
  * A property of a style's own field a transition moves (a width, an offset or a color of the border or the outline, z-index, the
- * color of the text decoration, an SVG paint, color, opacity or the miter limit, the font's size or weight, orphans, widows or column-count): its name, the
- * shorthands that name it too (separated by a space), what it is and, for the border, the side (for an SVG property, which one; 0 for orphans, 1 for widows).
+ * color of the text decoration, an SVG paint, color, opacity or the miter limit, the font's size or weight, orphans, widows, column-count, column-width,
+ * the box shadows, the text shadows, the filter functions or a corner's radii): its name, the
+ * shorthands that name it too (separated by a space), what it is and, for the border, the side (for an SVG property, which one;
+ * 0 for orphans, 1 for widows; for a radius, the corner).
  */
 struct motion_field {
 	const char *name;
@@ -154,7 +166,10 @@ enum motion_svg_which {
 	MOTION_SVG_LIGHTING
 };
 
-/* The color comes first: the channels apply in this order, and the colors that are currentcolor take the color it moved to. */
+/*
+ * The color comes first: the channels apply in this order, and the colors that are currentcolor take the color it moved to (the shadows
+ * and the filters, whose colors may be one, come after it).
+ */
 static const struct motion_field motion_fields[] = {
 	{ "color", "", MOTION_FIELD_COLOR, 0 },
 	{ "background-color", "background", MOTION_FIELD_BACKGROUND_COLOR, 0 },
@@ -185,7 +200,16 @@ static const struct motion_field motion_fields[] = {
 	{ "font-weight", "font", MOTION_FIELD_FONT_WEIGHT, 0 },
 	{ "orphans", "", MOTION_FIELD_LINES, 0 },
 	{ "widows", "", MOTION_FIELD_LINES, 1 },
-	{ "column-count", "columns", MOTION_FIELD_COLUMN_COUNT, 0 }
+	{ "box-shadow", "", MOTION_FIELD_BOX_SHADOWS, 0 },
+	{ "text-shadow", "", MOTION_FIELD_TEXT_SHADOWS, 0 },
+	{ "filter", "", MOTION_FIELD_FILTERS, 0 },
+	{ "column-count", "columns", MOTION_FIELD_COLUMN_COUNT, 0 },
+	{ "clip", "", MOTION_FIELD_CLIP, 0 },
+	{ "column-width", "columns", MOTION_FIELD_COLUMN_WIDTH, 0 },
+	{ "border-top-left-radius", "border-radius", MOTION_FIELD_RADIUS, CSS_TOP_LEFT },
+	{ "border-top-right-radius", "border-radius", MOTION_FIELD_RADIUS, CSS_TOP_RIGHT },
+	{ "border-bottom-right-radius", "border-radius", MOTION_FIELD_RADIUS, CSS_BOTTOM_RIGHT },
+	{ "border-bottom-left-radius", "border-radius", MOTION_FIELD_RADIUS, CSS_BOTTOM_LEFT }
 };
 
 /* The bit of an outline color in a style's current_colors (the borders' are their sides). */
@@ -209,7 +233,7 @@ motion_field_color(
 	    kind == MOTION_FIELD_COLOR || kind == MOTION_FIELD_BACKGROUND_COLOR || kind == MOTION_FIELD_PAINT || kind == MOTION_FIELD_SVG_COLOR;
 }
 
-/* Whether a channel of a field is of pixels, which a new zoom scales (a width or an offset of the border or the outline, the font size). */
+/* Whether a channel of a field is of pixels, which a new zoom scales (a width or an offset of the border or the outline, the font size, column-width). */
 static int
 motion_field_pixels(
 	int channel)
@@ -220,7 +244,55 @@ motion_field_pixels(
 		return 0;
 	kind = motion_fields[channel - MOTION_FIELD_FIRST].kind;
 	return kind == MOTION_FIELD_BORDER_WIDTH || kind == MOTION_FIELD_OUTLINE_WIDTH || kind == MOTION_FIELD_OUTLINE_OFFSET ||
-	    kind == MOTION_FIELD_FONT_SIZE;
+	    kind == MOTION_FIELD_FONT_SIZE || kind == MOTION_FIELD_COLUMN_WIDTH;
+}
+
+/* The kind of a channel of a field (-1 for a channel that is not one). */
+static int
+motion_field_kind(
+	int channel)
+{
+	return channel < MOTION_FIELD_FIRST ? -1 : motion_fields[channel - MOTION_FIELD_FIRST].kind;
+}
+
+/* Whether a channel of a field is a list of items (the box shadows, the text shadows or the filter functions). */
+static int
+motion_field_list(
+	int channel)
+{
+	int kind;
+
+	kind = motion_field_kind(channel);
+	return kind == MOTION_FIELD_BOX_SHADOWS || kind == MOTION_FIELD_TEXT_SHADOWS || kind == MOTION_FIELD_FILTERS;
+}
+
+/* Whether a channel of a field is a list whose items may be of currentcolor that the style has already resolved (box shadows, filters). */
+static int
+motion_field_resolved(
+	int channel)
+{
+	int kind;
+
+	kind = motion_field_kind(channel);
+	return kind == MOTION_FIELD_BOX_SHADOWS || kind == MOTION_FIELD_FILTERS;
+}
+
+/*
+ * How many lengths of a value's edges a channel of a field keeps (the four sides of clip's rectangle, the two radii of a corner;
+ * 0 for the others).
+ */
+static int
+motion_field_edges(
+	int channel)
+{
+	switch (motion_field_kind(channel)) {
+	case MOTION_FIELD_CLIP:
+		return 4;
+	case MOTION_FIELD_RADIUS:
+		return 2;
+	default:
+		return 0;
+	}
 }
 
 /* Where a style keeps an SVG color (stop, flood or lighting), and the color's bit in its current_colors. */
@@ -311,12 +383,23 @@ struct motion_value {
 	int keyword;
 	const struct css_track *tracks;
 	int track_count;
+	/*
+	 * The items of a list of shadows or filter functions (item_size each, struct css_shadow or struct css_filter), and which of
+	 * them were currentcolor before the style put the color in (a bit each; the text shadows keep CSS_CURRENT_COLOR themselves).
+	 */
+	const void *items;
+	int item_count;
+	size_t item_size;
+	unsigned item_current;
+	struct css_length edges[4];
 };
 
-/* Where a mix writes the lists it makes: the functions of transform, or a grid's tracks. */
+/* Where a mix writes the lists it makes: the functions of transform, a grid's tracks, or the shadows and the filter functions. */
 struct motion_buffer {
 	struct css_transform_op ops[CSS_TRANSFORMS];
 	struct css_track tracks[CSS_TRACKS];
+	struct css_shadow shadows[CSS_SHADOWS];
+	struct css_filter filters[CSS_FILTERS];
 };
 
 /*
@@ -347,8 +430,7 @@ struct motion_channel {
 
 /*
  * The clock of one animation of an element: its name (a copy of the units of the atom), the time it began (seconds of the clock), how
- * long it had run when it was paused (-1 while it runs), the time it ends (infinity for an endless one), the channels its keyframes
- * give a value now (a bit each), whether it is not paused and its time is not out (timed), and whether the page is to ask for frames
+ * long it had run when it was paused (-1 while it runs), the time it ends (infinity for an endless one), whether it is not paused and its time is not out (timed), and whether the page is to ask for frames
  * for it (live): its values move, it is timed.  One that began since the last frame is pending: its start follows the clock until the
  * next frame fixes it, and it asks for that frame.  A clock with no name has no animation.  The time into the animation the last
  * computation of the style showed is kept (shown); one that is timed but asks for no frames (its values only turn) is still: it
@@ -364,7 +446,6 @@ struct motion_clock {
 	double end;
 	double shown;
 	double still_at;
-	struct css_motion_mask mask;
 	int timed;
 	int live;
 	int pending;
@@ -510,6 +591,7 @@ motion_value_clear(
 {
 	free((void *)value->ops);
 	free((void *)value->tracks);
+	free((void *)value->items);
 	memset(value, 0, sizeof(*value));
 }
 
@@ -521,6 +603,7 @@ motion_keep(
 {
 	struct css_transform_op *copy;
 	struct css_track *tracks;
+	void *items;
 
 	copy = NULL;
 	if (from->count > 0) {
@@ -538,11 +621,23 @@ motion_keep(
 		}
 		memcpy(tracks, from->tracks, (size_t)from->track_count * sizeof(*tracks));
 	}
+	items = NULL;
+	if (from->item_count > 0) {
+		items = malloc((size_t)from->item_count * from->item_size);
+		if (items == NULL) {
+			free(copy);
+			free(tracks);
+			return ENOMEM;
+		}
+		memcpy(items, from->items, (size_t)from->item_count * from->item_size);
+	}
 	free((void *)to->ops);
 	free((void *)to->tracks);
+	free((void *)to->items);
 	*to = *from;
 	to->ops = copy;
 	to->tracks = tracks;
+	to->items = items;
 	return 0;
 }
 
@@ -644,6 +739,15 @@ motion_z_index_round(double number)
 	if (number <= (double)INT_MIN)
 		return INT_MIN;
 	return (int)number;
+}
+
+/* How many items of a list a style has, held to what it keeps. */
+static int
+motion_count(
+	int count,
+	int most)
+{
+	return count < 0 ? 0 : (count > most ? most : count);
 }
 
 /* The value of a property in a style (borrowing its functions). */
@@ -767,10 +871,43 @@ motion_get(
 			case MOTION_FIELD_LINES:
 				value->number = (float)(field->side == 0 ? style->orphans : style->widows);
 				break;
+			case MOTION_FIELD_BOX_SHADOWS:
+				value->items = style->shadows;
+				value->item_count = style->shadows != NULL ? motion_count(style->shadow_count, CSS_SHADOWS) : 0;
+				value->item_size = sizeof(struct css_shadow);
+				value->item_current = style->current_shadows;
+				break;
+			case MOTION_FIELD_TEXT_SHADOWS:
+				value->items = style->text_shadows;
+				value->item_count = motion_count(style->text_shadow_count, CSS_SHADOWS);
+				value->item_size = sizeof(struct css_shadow);
+				break;
+			case MOTION_FIELD_FILTERS:
+				value->items = style->filters;
+				value->item_count = style->filters != NULL ? motion_count(style->filter_count, CSS_FILTERS) : 0;
+				value->item_size = sizeof(struct css_filter);
+				value->item_current = style->current_filters;
+				break;
 			case MOTION_FIELD_COLUMN_COUNT:
 				/* auto (0) does not move (a keyword). */
 				value->number = (float)style->multicol_count;
 				value->keyword = style->multicol_count == 0;
+				break;
+			case MOTION_FIELD_CLIP:
+				/* auto (not a rectangle) changes at once. */
+				value->keyword = !style->clip_rect;
+				if (style->clip_rect)
+					memcpy(value->edges, style->clip_edges, sizeof(value->edges));
+				break;
+			case MOTION_FIELD_COLUMN_WIDTH:
+				/* auto (0) does not move (a keyword). */
+				value->number = style->multicol_width;
+				value->keyword = style->multicol_width <= 0.0f;
+				break;
+			case MOTION_FIELD_RADIUS:
+				/* The horizontal radius, then the vertical one. */
+				value->edges[0] = style->radius[field->side][0];
+				value->edges[1] = style->radius[field->side][1];
 				break;
 			default:
 				value->color = style->outline_color;
@@ -864,7 +1001,10 @@ motion_put(
 {
 	const struct css_transform_op *items;
 	const struct css_track *tracks;
+	const struct css_shadow *shadows;
+	const struct css_filter *filters;
 	const struct motion_field *field;
+	struct css_shadow copy[CSS_SHADOWS];
 	int error;
 	int side;
 	int bit;
@@ -1018,8 +1158,46 @@ motion_put(
 				else
 					style->widows = (int)value->number;
 				break;
+			case MOTION_FIELD_BOX_SHADOWS:
+				shadows = value->items;
+				error = intern != NULL ? css_intern_shadows(intern, value->items, value->item_count, &shadows) : 0;
+				if (error != 0)
+					return error;
+				style->shadows = value->item_count > 0 ? shadows : NULL;
+				style->shadow_count = value->item_count;
+				style->current_shadows = value->item_current;
+				break;
+			case MOTION_FIELD_TEXT_SHADOWS:
+				/* The list may be the style's own (a value taken from it): the items go through a copy. */
+				memset(copy, 0, sizeof(copy));
+				if (value->item_count > 0)
+					memcpy(copy, value->items, (size_t)value->item_count * sizeof(copy[0]));
+				memcpy(style->text_shadows, copy, sizeof(style->text_shadows));
+				style->text_shadow_count = value->item_count;
+				break;
+			case MOTION_FIELD_FILTERS:
+				filters = value->items;
+				error = intern != NULL ? css_intern_filters(intern, value->items, value->item_count, &filters) : 0;
+				if (error != 0)
+					return error;
+				style->filters = value->item_count > 0 ? filters : NULL;
+				style->filter_count = value->item_count;
+				style->current_filters = value->item_current;
+				break;
 			case MOTION_FIELD_COLUMN_COUNT:
 				style->multicol_count = value->keyword ? 0 : (int)value->number;
+				break;
+			case MOTION_FIELD_CLIP:
+				style->clip_rect = !value->keyword;
+				if (!value->keyword)
+					memcpy(style->clip_edges, value->edges, sizeof(style->clip_edges));
+				break;
+			case MOTION_FIELD_COLUMN_WIDTH:
+				style->multicol_width = value->keyword ? 0.0f : value->number;
+				break;
+			case MOTION_FIELD_RADIUS:
+				style->radius[field->side][0] = value->edges[0];
+				style->radius[field->side][1] = value->edges[1];
 				break;
 			default:
 				style->outline_color = value->color;
@@ -1037,6 +1215,46 @@ motion_put(
 	return 0;
 }
 
+/* Whether two lists of shadows are the same (the colors of the items whose bit is set in current are the element's, and not compared). */
+static int
+motion_shadows_same(
+	const struct css_shadow *a,
+	const struct css_shadow *b,
+	int count,
+	unsigned current)
+{
+	int index;
+
+	for (index = 0; index < count; index++) {
+		if (a[index].x != b[index].x || a[index].y != b[index].y || a[index].blur != b[index].blur ||
+		    a[index].spread != b[index].spread || a[index].inset != b[index].inset)
+			return 0;
+		if ((current & (1U << index)) == 0U && a[index].color != b[index].color)
+			return 0;
+	}
+	return 1;
+}
+
+/* Whether two lists of filter functions are the same (the colors of the items whose bit is set in current are not compared). */
+static int
+motion_filters_same(
+	const struct css_filter *a,
+	const struct css_filter *b,
+	int count,
+	unsigned current)
+{
+	int index;
+
+	for (index = 0; index < count; index++) {
+		if (a[index].kind != b[index].kind || a[index].amount != b[index].amount || a[index].dx != b[index].dx ||
+		    a[index].dy != b[index].dy || a[index].blur != b[index].blur || a[index].url != b[index].url)
+			return 0;
+		if ((current & (1U << index)) == 0U && a[index].color != b[index].color)
+			return 0;
+	}
+	return 1;
+}
+
 /* Whether two values of a property are the same. */
 static int
 motion_equal(
@@ -1044,6 +1262,8 @@ motion_equal(
 	const struct motion_value *a,
 	const struct motion_value *b)
 {
+	int index;
+
 	switch (channel) {
 	case CSS_MOTION_TRANSFORM:
 		return a->set == b->set && a->count == b->count &&
@@ -1067,6 +1287,23 @@ motion_equal(
 	default:
 		if (motion_field_color(channel))
 			return a->keyword == b->keyword && a->current == b->current && (a->current || a->color == b->color);
+		if (motion_field_list(channel)) {
+			if (a->item_count != b->item_count || a->item_current != b->item_current)
+				return 0;
+			if (motion_field_kind(channel) == MOTION_FIELD_FILTERS)
+				return motion_filters_same(a->items, b->items, a->item_count, a->item_current);
+			return motion_shadows_same(a->items, b->items, a->item_count, a->item_current);
+		}
+		if (motion_field_edges(channel) > 0) {
+			if (a->keyword != b->keyword)
+				return 0;
+			for (index = 0; !a->keyword && index < motion_field_edges(channel); index++) {
+				if (a->edges[index].unit != b->edges[index].unit || a->edges[index].value != b->edges[index].value ||
+				    a->edges[index].offset != b->edges[index].offset)
+					return 0;
+			}
+			return 1;
+		}
 		if (channel >= MOTION_FIELD_FIRST)
 			return a->number == b->number && a->whole == b->whole && a->keyword == b->keyword;
 		return a->length.unit == b->length.unit && a->length.value == b->length.value && a->length.offset == b->length.offset;
@@ -1109,10 +1346,49 @@ motion_interpolable(
 	const struct motion_value *a,
 	const struct motion_value *b)
 {
+	int shared;
+	int kind;
 	int index;
 
-	if (channel >= MOTION_FIELD_FIRST)
-		return !a->keyword && !b->keyword;
+	if (motion_field_list(channel)) {
+		/* Shadows blend when the ones the lists share are both inset or both not; filter functions when those are of a kind and none is a url. */
+		shared = a->item_count < b->item_count ? a->item_count : b->item_count;
+		kind = motion_field_kind(channel);
+		if (kind == MOTION_FIELD_TEXT_SHADOWS)
+			return 1;
+		for (index = 0; kind == MOTION_FIELD_BOX_SHADOWS && index < shared; index++) {
+			if (((const struct css_shadow *)a->items)[index].inset != ((const struct css_shadow *)b->items)[index].inset)
+				return 0;
+		}
+		for (index = 0; kind == MOTION_FIELD_FILTERS && index < a->item_count; index++) {
+			if (((const struct css_filter *)a->items)[index].kind == CSS_FILTER_URL)
+				return 0;
+		}
+		for (index = 0; kind == MOTION_FIELD_FILTERS && index < b->item_count; index++) {
+			if (((const struct css_filter *)b->items)[index].kind == CSS_FILTER_URL)
+				return 0;
+		}
+		for (index = 0; kind == MOTION_FIELD_FILTERS && index < shared; index++) {
+			if (((const struct css_filter *)a->items)[index].kind != ((const struct css_filter *)b->items)[index].kind)
+				return 0;
+		}
+		return 1;
+	}
+	if (channel >= MOTION_FIELD_FIRST) {
+		if (a->keyword || b->keyword)
+			return 0;
+		/* Two rectangles of clip move only when their auto edges are the same ones. */
+		for (index = 0; motion_field_kind(channel) == MOTION_FIELD_CLIP && index < 4; index++) {
+			if ((a->edges[index].unit == CSS_UNIT_AUTO) != (b->edges[index].unit == CSS_UNIT_AUTO))
+				return 0;
+		}
+		/* A corner's radii move only between pixels and percentages. */
+		for (index = 0; motion_field_kind(channel) == MOTION_FIELD_RADIUS && index < 2; index++) {
+			if (!motion_track_length(&a->edges[index]) || !motion_track_length(&b->edges[index]))
+				return 0;
+		}
+		return 1;
+	}
 	if (channel == MOTION_GRID_COLUMNS || channel == MOTION_GRID_ROWS) {
 		/* Lists of the same length whose tracks each blend (or are the same). */
 		if (a->keyword || b->keyword || a->track_count != b->track_count || a->track_count == 0)
@@ -1544,13 +1820,170 @@ motion_mix_tracks(
 	return index;
 }
 
-/* Mixes two values of a property at t (0 is a, 1 is b; out gets the functions of transform or the tracks in buffer). */
+/* A color that may be currentcolor of the text shadows, as the element's color. */
+static uint32_t
+motion_resolve_color(
+	uint32_t color,
+	uint32_t current)
+{
+	return color == CSS_CURRENT_COLOR ? current : color;
+}
+
+/*
+ * Mixes two lists of shadows into out (CSS_SHADOWS items, zeroed first): the shorter list is made as long with transparent shadows of
+ * no size (inset as the other's), and each pair mixes its offsets, spread and color, and its blur, which is never negative.  The color
+ * of a box shadow was resolved by the style (a bit of item_current says it was currentcolor: kept when both ends have it); a text
+ * shadow of currentcolor at both ends stays so, and any other is mixed with the element's color (color) in place of it.  Returns how
+ * many it wrote, and which of them are of currentcolor at both ends in *current.
+ */
+static int
+motion_mix_shadows(
+	const struct motion_value *a,
+	const struct motion_value *b,
+	float t,
+	uint32_t color,
+	int text,
+	struct css_shadow *out,
+	unsigned *current)
+{
+	const struct css_shadow *from;
+	const struct css_shadow *to;
+	const struct css_shadow *left;
+	const struct css_shadow *right;
+	struct css_shadow pad;
+	int count;
+	int both;
+	int index;
+
+	from = a->items;
+	to = b->items;
+	count = a->item_count > b->item_count ? a->item_count : b->item_count;
+	if (count > CSS_SHADOWS)
+		count = CSS_SHADOWS;
+	memset(out, 0, (size_t)CSS_SHADOWS * sizeof(*out));
+	*current = 0U;
+	for (index = 0; index < count; index++) {
+		both = index < a->item_count && index < b->item_count;
+		memset(&pad, 0, sizeof(pad));
+		if (index < a->item_count)
+			pad.inset = from[index].inset;
+		else
+			pad.inset = to[index].inset;
+		left = index < a->item_count ? &from[index] : &pad;
+		right = index < b->item_count ? &to[index] : &pad;
+		out[index].x = motion_lerp(left->x, right->x, t);
+		out[index].y = motion_lerp(left->y, right->y, t);
+		out[index].blur = fmaxf(0.0f, motion_lerp(left->blur, right->blur, t));
+		out[index].spread = motion_lerp(left->spread, right->spread, t);
+		out[index].inset = left->inset;
+		if (text && both && left->color == CSS_CURRENT_COLOR && right->color == CSS_CURRENT_COLOR) {
+			out[index].color = CSS_CURRENT_COLOR;
+		} else if (!text && both && (a->item_current & b->item_current & (1U << index)) != 0U) {
+			out[index].color = left->color;
+			*current |= 1U << index;
+		} else {
+			out[index].color = motion_mix_color(motion_resolve_color(left->color, color), motion_resolve_color(right->color, color), t);
+		}
+	}
+	return count;
+}
+
+/* The filter function of a kind that changes nothing: the amount of the identity, and a drop shadow of no offset, no blur and transparent. */
+static struct css_filter
+motion_filter_identity(
+	int kind)
+{
+	struct css_filter identity;
+
+	memset(&identity, 0, sizeof(identity));
+	identity.kind = kind;
+	if (kind == CSS_FILTER_BRIGHTNESS || kind == CSS_FILTER_CONTRAST || kind == CSS_FILTER_OPACITY || kind == CSS_FILTER_SATURATE)
+		identity.amount = 1.0f;
+	return identity;
+}
+
+/* Holds the amount of a filter function to what its kind allows: never negative, and for some of them not above 1 (a hue-rotate has no limit). */
+static float
+motion_filter_amount(
+	int kind,
+	float amount)
+{
+	switch (kind) {
+	case CSS_FILTER_HUE_ROTATE:
+		return amount;
+	case CSS_FILTER_GRAYSCALE:
+	case CSS_FILTER_INVERT:
+	case CSS_FILTER_OPACITY:
+	case CSS_FILTER_SEPIA:
+		return fminf(1.0f, fmaxf(0.0f, amount));
+	default:
+		return fmaxf(0.0f, amount);
+	}
+}
+
+/*
+ * Mixes two lists of filter functions into out (CSS_FILTERS items, zeroed first): the shorter list is made as long with the functions
+ * of the longer's kinds that change nothing, and each pair mixes its amount, and a drop shadow its offsets, blur and color (a bit of
+ * item_current says it was currentcolor, kept when both ends have it).  Returns how many it wrote, and which of them are of
+ * currentcolor at both ends in *current.
+ */
+static int
+motion_mix_filters(
+	const struct motion_value *a,
+	const struct motion_value *b,
+	float t,
+	struct css_filter *out,
+	unsigned *current)
+{
+	const struct css_filter *from;
+	const struct css_filter *to;
+	struct css_filter left;
+	struct css_filter right;
+	int count;
+	int index;
+
+	from = a->items;
+	to = b->items;
+	count = a->item_count > b->item_count ? a->item_count : b->item_count;
+	if (count > CSS_FILTERS)
+		count = CSS_FILTERS;
+	memset(out, 0, (size_t)CSS_FILTERS * sizeof(*out));
+	*current = 0U;
+	for (index = 0; index < count; index++) {
+		left = index < a->item_count ? from[index] : motion_filter_identity(to[index].kind);
+		right = index < b->item_count ? to[index] : motion_filter_identity(from[index].kind);
+		if (left.kind != right.kind || left.kind == CSS_FILTER_URL) {
+			out[index] = t < 0.5f ? left : right;
+			continue;
+		}
+		out[index].kind = left.kind;
+		out[index].amount = motion_filter_amount(left.kind, motion_lerp(left.amount, right.amount, t));
+		if (left.kind != CSS_FILTER_DROP_SHADOW)
+			continue;
+		out[index].dx = motion_lerp(left.dx, right.dx, t);
+		out[index].dy = motion_lerp(left.dy, right.dy, t);
+		out[index].blur = fmaxf(0.0f, motion_lerp(left.blur, right.blur, t));
+		if (index < a->item_count && index < b->item_count && (a->item_current & b->item_current & (1U << index)) != 0U) {
+			out[index].color = left.color;
+			*current |= 1U << index;
+		} else {
+			out[index].color = motion_mix_color(left.color, right.color, t);
+		}
+	}
+	return count;
+}
+
+/*
+ * Mixes two values of a property at t (0 is a, 1 is b; out gets the functions of transform, the tracks, the shadows or the filter
+ * functions in buffer).  The color is the element's, which the text shadows of currentcolor take.
+ */
 static void
 motion_mix(
 	int channel,
 	const struct motion_value *a,
 	const struct motion_value *b,
 	float t,
+	uint32_t color,
 	struct motion_value *out,
 	struct motion_buffer *buffer)
 {
@@ -1600,6 +2033,40 @@ motion_mix(
 	default:
 		if (motion_field_color(channel)) {
 			out->color = motion_mix_color(a->color, b->color, t);
+			break;
+		}
+		if (motion_field_list(channel)) {
+			if (motion_field_kind(channel) == MOTION_FIELD_FILTERS) {
+				out->item_count = motion_mix_filters(a, b, t, buffer->filters, &out->item_current);
+				out->items = out->item_count > 0 ? buffer->filters : NULL;
+				out->item_size = sizeof(struct css_filter);
+			} else {
+				out->item_count = motion_mix_shadows(a, b, t, color, motion_field_kind(channel) == MOTION_FIELD_TEXT_SHADOWS,
+				    buffer->shadows, &out->item_current);
+				out->items = out->item_count > 0 ? buffer->shadows : NULL;
+				out->item_size = sizeof(struct css_shadow);
+			}
+			break;
+		}
+		if (motion_field_kind(channel) == MOTION_FIELD_CLIP) {
+			/* Edge by edge; an auto edge stays auto (only rectangles with the same auto edges move). */
+			out->keyword = t < 0.5f ? a->keyword : b->keyword;
+			for (index = 0; index < 4; index++) {
+				if (a->edges[index].unit == CSS_UNIT_AUTO || b->edges[index].unit == CSS_UNIT_AUTO)
+					out->edges[index] = t < 0.5f ? a->edges[index] : b->edges[index];
+				else
+					out->edges[index] = motion_mix_length(&a->edges[index], &b->edges[index], t);
+			}
+			break;
+		}
+		if (motion_field_kind(channel) == MOTION_FIELD_RADIUS) {
+			/* Each radius as a length; one of pixels or of a percentage alone is held at 0 (a timing function may overshoot). */
+			for (index = 0; index < 2; index++) {
+				out->edges[index] = motion_mix_length(&a->edges[index], &b->edges[index], t);
+				if (out->edges[index].value < 0.0f &&
+				    (out->edges[index].unit == CSS_UNIT_PX || out->edges[index].offset == 0.0f))
+					out->edges[index].value = 0.0f;
+			}
 			break;
 		}
 		if (channel >= MOTION_FIELD_FIRST) {
@@ -1975,12 +2442,13 @@ css_motions_destroy(
 	free(motions);
 }
 
-/* The value a transition has at a time: the values mixed by the timing function's progress (the lists in buffer). */
+/* The value a transition has at a time: the values mixed by the timing function's progress (the lists in buffer; color is the element's). */
 static void
 motion_current(
 	int channel,
 	const struct motion_run *run,
 	double now,
+	uint32_t color,
 	struct motion_value *out,
 	struct motion_buffer *buffer)
 {
@@ -1991,7 +2459,58 @@ motion_current(
 		progress = 0.0;
 	if (progress > 1.0)
 		progress = 1.0;
-	motion_mix(channel, &run->from, &run->to, css_timing_ease((float)progress, run->timing), out, buffer);
+	motion_mix(channel, &run->from, &run->to, css_timing_ease((float)progress, run->timing), color, out, buffer);
+}
+
+/*
+ * Puts the element's color in for the items of a value of shadows or filter functions that were currentcolor (a bit of item_current).
+ * A value that borrows its items (the one read from a style) is given a copy in the room, which the caller provides; one the table
+ * owns takes it in place (no room).  Returns whether a color changed.
+ */
+static int
+motion_current_color(
+	struct motion_value *value,
+	int channel,
+	uint32_t color,
+	struct css_shadow *shadow_room,
+	struct css_filter *filter_room)
+{
+	struct css_shadow *shadows;
+	struct css_filter *filters;
+	int changed;
+	int index;
+
+	changed = 0;
+	if (value->item_current == 0U || value->item_count <= 0)
+		return 0;
+	if (motion_field_kind(channel) == MOTION_FIELD_FILTERS) {
+		filters = (struct css_filter *)value->items;
+		if (filter_room != NULL) {
+			memcpy(filter_room, value->items, (size_t)value->item_count * sizeof(*filters));
+			filters = filter_room;
+			value->items = filters;
+		}
+		for (index = 0; index < value->item_count; index++) {
+			if ((value->item_current & (1U << index)) == 0U)
+				continue;
+			changed |= filters[index].color != color;
+			filters[index].color = color;
+		}
+		return changed;
+	}
+	shadows = (struct css_shadow *)value->items;
+	if (shadow_room != NULL) {
+		memcpy(shadow_room, value->items, (size_t)value->item_count * sizeof(*shadows));
+		shadows = shadow_room;
+		value->items = shadows;
+	}
+	for (index = 0; index < value->item_count; index++) {
+		if ((value->item_current & (1U << index)) == 0U)
+			continue;
+		changed |= shadows[index].color != color;
+		shadows[index].color = color;
+	}
+	return changed;
 }
 
 /*
@@ -2012,6 +2531,8 @@ motion_channel_apply(
 	double now)
 {
 	struct motion_buffer buffer;
+	struct css_shadow base_shadows[CSS_SHADOWS];
+	struct css_filter base_filters[CSS_FILTERS];
 	struct motion_value base;
 	struct motion_value from;
 	struct motion_run *fresh;
@@ -2030,6 +2551,21 @@ motion_channel_apply(
 			channel->run->from.color = style->color;
 		if (channel->run != NULL && channel->run->to.current)
 			channel->run->to.color = style->color;
+	}
+
+	/* The shadows and the filters' drop shadows that were currentcolor have the element's color now too (the color moved first). */
+	if (motion_field_resolved(kind)) {
+		/* The style shows them too, whether a transition of their own runs or not. */
+		if (motion_current_color(&base, kind, style->color, base_shadows, base_filters)) {
+			error = motion_put(intern, style, kind, &base);
+			if (error != 0)
+				return error;
+		}
+		motion_current_color(&channel->last, kind, style->color, NULL, NULL);
+		if (channel->run != NULL) {
+			motion_current_color(&channel->run->from, kind, style->color, NULL, NULL);
+			motion_current_color(&channel->run->to, kind, style->color, NULL, NULL);
+		}
 	}
 	if (animated || channel->animated) {
 		/* The animation's value is the style's: it is no change of the cascade's, and no transition runs from or to it. */
@@ -2069,12 +2605,15 @@ motion_channel_apply(
 		run = NULL;
 	}
 	if (run == NULL || !motion_equal(kind, &run->to, &base)) {
-		if (eligible && !ticked && item->duration > 0.0 && channel->moved && motion_interpolable(kind, run != NULL ? &run->to : &channel->last, &base)) {
-			/* From what is shown now, or the last value when nothing runs. */
-			if (run != NULL)
-				motion_current(kind, run, now, &from, &buffer);
-			else
-				from = channel->last;
+		/*
+		 * A new transition starts from what is shown now, or the last value when nothing runs, and only when that value can move
+		 * to the new one (what is shown can hold items of the old start that the old end lacks).
+		 */
+		if (run != NULL)
+			motion_current(kind, run, now, style->color, &from, &buffer);
+		else
+			from = channel->last;
+		if (eligible && !ticked && item->duration > 0.0 && channel->moved && motion_interpolable(kind, &from, &base)) {
 			fresh = calloc(1U, sizeof(*fresh));
 			if (fresh == NULL)
 				return ENOMEM;
@@ -2120,7 +2659,7 @@ motion_channel_apply(
 		channel->run = NULL;
 		return 0;
 	}
-	motion_current(kind, run, now, &from, &buffer);
+	motion_current(kind, run, now, style->color, &from, &buffer);
 	return motion_put(intern, style, kind, &from);
 }
 
@@ -2162,6 +2701,63 @@ motion_scale_length(
 		length->offset *= ratio;
 		if (near != NULL && near->unit == CSS_UNIT_PERCENT)
 			motion_snap(&length->offset, near->offset);
+	}
+}
+
+/*
+ * Scales the pixels of the items of a value of shadows or filter functions that the table owns (in place): the offsets, blur and
+ * spread of the shadows, the blur of a filter and a drop shadow's offsets and blur.  Each that nears the same number of an item of
+ * the same place of another value (near, NULL for none) with the same count is taken as it.
+ */
+static void
+motion_scale_items(
+	int channel,
+	struct motion_value *value,
+	float ratio,
+	const struct motion_value *near)
+{
+	struct css_shadow *shadows;
+	struct css_filter *filters;
+	const struct css_shadow *near_shadows;
+	const struct css_filter *near_filters;
+	int same;
+	int index;
+
+	same = near != NULL && near->item_count == value->item_count;
+	if (motion_field_kind(channel) == MOTION_FIELD_FILTERS) {
+		filters = (struct css_filter *)value->items;
+		near_filters = near != NULL ? near->items : NULL;
+		for (index = 0; index < value->item_count; index++) {
+			if (filters[index].kind == CSS_FILTER_BLUR) {
+				filters[index].amount *= ratio;
+				if (same && near_filters[index].kind == CSS_FILTER_BLUR)
+					motion_snap(&filters[index].amount, near_filters[index].amount);
+			} else if (filters[index].kind == CSS_FILTER_DROP_SHADOW) {
+				filters[index].dx *= ratio;
+				filters[index].dy *= ratio;
+				filters[index].blur *= ratio;
+				if (same && near_filters[index].kind == CSS_FILTER_DROP_SHADOW) {
+					motion_snap(&filters[index].dx, near_filters[index].dx);
+					motion_snap(&filters[index].dy, near_filters[index].dy);
+					motion_snap(&filters[index].blur, near_filters[index].blur);
+				}
+			}
+		}
+		return;
+	}
+	shadows = (struct css_shadow *)value->items;
+	near_shadows = near != NULL ? near->items : NULL;
+	for (index = 0; index < value->item_count; index++) {
+		shadows[index].x *= ratio;
+		shadows[index].y *= ratio;
+		shadows[index].blur *= ratio;
+		shadows[index].spread *= ratio;
+		if (!same)
+			continue;
+		motion_snap(&shadows[index].x, near_shadows[index].x);
+		motion_snap(&shadows[index].y, near_shadows[index].y);
+		motion_snap(&shadows[index].blur, near_shadows[index].blur);
+		motion_snap(&shadows[index].spread, near_shadows[index].spread);
 	}
 }
 
@@ -2253,6 +2849,15 @@ motion_scale(
 	case MOTION_ORDER:
 		break;
 	default:
+		if (motion_field_list(channel)) {
+			motion_scale_items(channel, value, ratio, near);
+			break;
+		}
+		if (motion_field_edges(channel) > 0) {
+			for (index = 0; !value->keyword && index < motion_field_edges(channel); index++)
+				motion_scale_length(&value->edges[index], ratio, near != NULL && !near->keyword ? &near->edges[index] : NULL);
+			break;
+		}
 		if (channel >= MOTION_FIELD_FIRST) {
 			if (motion_field_pixels(channel)) {
 				value->number *= ratio;
@@ -3314,7 +3919,6 @@ css_motions_animation_apply(
 	/* A script's animation asks for a frame each time while its time runs: the script may read or change it at any of them. */
 	if (index >= CSS_ANIMATIONS)
 		moves = 1;
-	clock->mask = *mask;
 	clock->live = clock->timed && (moves == 1 || clock->pending);
 	clock->turns = moves == 2;
 
@@ -3555,7 +4159,7 @@ css_motion_style_mix(
 
 	motion_get(a, channel, &left);
 	motion_get(b, channel, &right);
-	motion_mix(channel, &left, &right, t, &mixed, &buffer);
+	motion_mix(channel, &left, &right, t, a->color, &mixed, &buffer);
 	return motion_put(intern, out, channel, &mixed);
 }
 

@@ -676,7 +676,7 @@ static int environment_performance_snapshot(struct vm_realm *realm, vm_value rec
 static int environment_install_entry_tag(struct vm_realm *realm, struct vm_object *prototype, const char *name);
 static int environment_install_mark_fields(struct bind_window *window);
 static int environment_install_performance(struct bind_window *window);
-static int environment_install_image(struct bind_window *window);
+static int environment_install_factory(struct bind_window *window, const char *name, vm_native construct, int interface);
 static int environment_install_window(struct bind_window *window);
 static int environment_instance(struct bind_window *window, int interface, const char *global, int replaceable, struct vm_object **object);
 static int environment_numbers(struct vm_realm *realm, struct vm_object *object, const struct environment_number *table);
@@ -693,6 +693,7 @@ static int environment_reveal_target(struct bind_window *window, struct dom_node
 static int environment_hidden_until_found(const struct vm_string *value);
 static int environment_open_details(struct vm_realm *realm, struct dom_element *element);
 static int environment_image_construct(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int environment_option_construct(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int environment_outer_size(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int environment_atob(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int environment_btoa(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -798,8 +799,11 @@ bind_environment_install(
 	if (error != 0)
 		return error;
 
-	/* Image. */
-	error = environment_install_image(window);
+	/* Image and Option. */
+	error = environment_install_factory(window, "Image", environment_image_construct, BIND_HTML_IMAGE_ELEMENT);
+	if (error != 0)
+		return error;
+	error = environment_install_factory(window, "Option", environment_option_construct, BIND_HTML_OPTION_ELEMENT);
 	if (error != 0)
 		return error;
 
@@ -1541,34 +1545,37 @@ environment_install_location(
 	return 0;
 }
 
-/* Makes the Image constructor, whose objects are img elements. */
+/* Makes a named constructor (Image, Option), whose objects are elements of the interface. */
 static int
-environment_install_image(
-	struct bind_window *window)
+environment_install_factory(
+	struct bind_window *window,
+	const char *name,
+	vm_native construct,
+	int interface)
 {
 	struct vm_realm *realm;
-	struct vm_function *image;
+	struct vm_function *factory;
 	vm_value prototype;
 	int error;
 
 	/* The constructor, which throws when called without new. */
 	realm = window->realm;
-	error = js_builtin_function(realm, "Image", 0, bind_illegal_constructor, environment_image_construct, &image);
+	error = js_builtin_function(realm, name, 0, bind_illegal_constructor, construct, &factory);
 	if (error != 0)
 		return error;
 
-	/* Its prototype is HTMLImageElement's (which keeps its own constructor). */
-	prototype = vm_value_cell(window->prototypes[BIND_HTML_IMAGE_ELEMENT]);
-	error = js_builtin_value(realm, &image->object, "prototype", prototype, 0);
+	/* Its prototype is the interface's (which keeps its own constructor). */
+	prototype = vm_value_cell(window->prototypes[interface]);
+	error = js_builtin_value(realm, &factory->object, "prototype", prototype, 0);
 	if (error != 0)
 		return error;
 
 	/* The global. */
-	error = js_builtin_value(realm, realm->global, "Image", vm_value_cell(image), JS_BUILTIN_METHOD);
+	error = js_builtin_value(realm, realm->global, name, vm_value_cell(factory), JS_BUILTIN_METHOD);
 	if (error != 0)
 		return error;
 
-	/* Succeeded: Image is on the global object. */
+	/* Succeeded: the constructor is on the global object. */
 	return 0;
 }
 
@@ -4190,6 +4197,132 @@ environment_image_construct(
 
 	/* Succeeded: the image element is made. */
 	return 0;
+}
+
+/*
+ * Makes new Option(text, value, defaultSelected, selected): an option element
+ * holding the text, with the value attribute when a value is given, the
+ * selected attribute when defaultSelected is true, and its selectedness set
+ * from selected alone (HTML's Option constructor).
+ */
+static int
+environment_option_construct(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	struct dom_element *element;
+	struct dom_node *text_node;
+	struct vm_string *text;
+	struct vm_string *value;
+	struct vm_string *name;
+	struct vm_cell *roots[3];
+	struct wb_units units;
+	vm_value argument;
+	int default_selected;
+	int selected;
+	int registered;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* The converted strings and the element survive each later allocation. */
+	memset(roots, 0, sizeof(roots));
+	for (registered = 0; registered < 3; registered++) {
+		status = vm_heap_add_root(realm->heap, &roots[registered]);
+		if (status != 0)
+			goto cleanup;
+	}
+
+	/* The arguments, converted in order: an absent or undefined text is empty, an undefined value is not given. */
+	text = NULL;
+	value = NULL;
+	argument = js_argument(args, count, 0);
+	if (argument != VM_VALUE_UNDEFINED) {
+		status = bind_to_string(realm, argument, &text);
+		if (status != 0)
+			goto cleanup;
+		roots[0] = &text->cell;
+	}
+	argument = js_argument(args, count, 1);
+	if (argument != VM_VALUE_UNDEFINED) {
+		status = bind_to_string(realm, argument, &value);
+		if (status != 0)
+			goto cleanup;
+		roots[1] = &value->cell;
+	}
+	default_selected = vm_to_boolean(js_argument(args, count, 2));
+	selected = vm_to_boolean(js_argument(args, count, 3));
+
+	/* The element, in the HTML namespace of the window's document. */
+	window = bind_window_of(realm);
+	status = ENOMEM;
+	name = vm_atom_from_ascii(realm->heap, "option");
+	if (name == NULL)
+		goto cleanup;
+	element = dom_element_create(window->document, DOM_NS_HTML, name, NULL);
+	if (element == NULL)
+		goto cleanup;
+	roots[2] = &element->node.cell;
+
+	/* One text node holds a text that is not empty. */
+	if (text != NULL) {
+		wb_units_init(&units);
+		status = vm_string_append_units(text, &units);
+		text_node = NULL;
+		if (status == 0 && units.length != 0) {
+			text_node = dom_text_create(window->document, units.data, units.length);
+			if (text_node == NULL)
+				status = ENOMEM;
+		}
+		wb_units_release(&units);
+		if (status != 0)
+			goto cleanup;
+		if (text_node != NULL)
+			dom_append_child(&element->node, text_node);
+	}
+
+	/* The value attribute, when a value is given. */
+	if (value != NULL) {
+		status = ENOMEM;
+		name = vm_atom_from_ascii(realm->heap, "value");
+		if (name == NULL)
+			goto cleanup;
+		status = dom_element_set_attribute(element, name, value);
+		if (status != 0)
+			goto cleanup;
+	}
+
+	/* The selected attribute, an empty one, when defaultSelected is true. */
+	if (default_selected) {
+		status = ENOMEM;
+		name = vm_atom_from_ascii(realm->heap, "selected");
+		if (name == NULL)
+			goto cleanup;
+		value = vm_atom_from_ascii(realm->heap, "");
+		if (value == NULL)
+			goto cleanup;
+		status = dom_element_set_attribute(element, name, value);
+		if (status != 0)
+			goto cleanup;
+	}
+
+	/* The selectedness follows selected alone, even over defaultSelected, without making it dirty. */
+	dom_option_set_selected(element, selected, 0);
+
+	/* Its object. */
+	status = bind_wrap(window, &element->node, result);
+
+cleanup:
+	/* No temporary root outlives the construction. */
+	while (registered > 0) {
+		registered--;
+		vm_heap_remove_root(realm->heap, &roots[registered]);
+	}
+	return status;
 }
 
 /* Decodes a Base64 string into a string whose code units are bytes (atob). */

@@ -296,6 +296,33 @@ struct layout_table_columns {
 };
 
 /*
+ * A row of a list box: an option or an optgroup as its own style lays it out, as the select's rows are drawn,
+ * hit and measured.  The node is only compared, never read (a reused box may outlive it).  The border box
+ * starts x from the content box's left and ends inset before the right of the rows' room (the content box less
+ * the scroll bar); y is from the content box's top, unscrolled.  The label is set text_x and text_y from the
+ * border box's left and top, in a line line tall.  An optgroup's height spans its label's row, its padding
+ * and its options.
+ */
+struct layout_list_row {
+	const struct dom_node *node;
+	layout_unit x, inset, y, height;
+	layout_unit text_x, text_y, line;
+	layout_unit padding[4];
+	float font_size;
+	int font_weight;
+	int group;
+};
+
+/* The rows of a list box in order (a row display: none keeps none). */
+struct layout_list_rows {
+	size_t count;
+	layout_unit item;	/* the tallest option's border box or optgroup label's row */
+	layout_unit total;	/* the rows' extent, the last margin included */
+	layout_unit widest;	/* the widest margin box */
+	struct layout_list_row row[];
+};
+
+/*
  * A side of a border of a table whose borders collapse, as resolved where it is shared: the whole width of
  * the border that won, and the box whose style's side won it (its style and colour are painted; NULL when
  * the edge has no border, or a hidden one).
@@ -551,8 +578,9 @@ struct layout_box {
 	 */
 	/* A position-area aligns the box between insets on both sides (x or y). */
 	/* The containing block is the position-area's (not a grid area), and the grid area it was cut from. */
-	/* The box's max-width is set aside while its max-content width is measured. */
+	/* The box's max-width is set aside while its max-content width is measured (max_width_aside: the pixel limit set aside). */
 	int max_width_hidden;
+	layout_unit max_width_aside;
 	int area_from_anchor;
 	int area_grid_known;
 	layout_unit area_grid[4];
@@ -651,6 +679,8 @@ struct layout_box {
 	int table_wrapper_height;
 	/* A table's column elements (NULL: none). */
 	struct layout_table_columns *table_columns;
+	/* A list box's rows (NULL: the box is not a list box). */
+	const struct layout_list_rows *list_rows;
 	/* A table whose borders collapse, or one of its cells: the borders as resolved (NULL otherwise). */
 	struct layout_collapsed *collapsed;
 
@@ -1318,6 +1348,8 @@ layout_unit layout_text_indent(const struct layout_box *box, int percent);
 layout_unit layout_letter_spacing(const struct css_style *style);
 layout_unit layout_word_spacing(const struct css_style *style);
 int layout_word_separator(uint32_t code_point);
+/* A code point's bidirectional class (inline.c): 0 neutral, 1 left-to-right, 2 a digit, 3 right-to-left. */
+int layout_bidi_class(uint32_t code_point);
 void layout_context_begin(struct layout_tree *tree, struct layout_context *context, struct wb_vector *floats);
 void layout_context_end(struct layout_tree *tree, const struct layout_context *context);
 int layout_place_float(struct layout_tree *tree, struct layout_box *box, layout_unit y_min, layout_unit width);
@@ -1429,6 +1461,7 @@ int layout_position_at(const struct layout_tree *tree, const struct dom_node *ro
 size_t layout_text_rects(const struct layout_tree *tree, const struct layout_finder *find, const struct dom_node *node, size_t start, size_t end, struct layout_rect *rects, size_t max);
 layout_unit layout_from_px(float px);
 float layout_to_px(layout_unit value);
+layout_unit layout_percent(layout_unit whole, float percent, float offset);
 
 /* The text text-transform changes (text-transform.c). */
 int layout_text_transform(struct layout_tree *tree, struct layout_box *root);
@@ -1459,6 +1492,10 @@ int layout_control_measure(struct layout_tree *tree, struct layout_box *box);
 int layout_control_line(struct text_system *text, const struct css_style *style, layout_unit *line, layout_unit *ascent);
 int layout_control_text_line(struct text_system *text, const struct layout_box *box, layout_unit *line, layout_unit *ascent);
 int layout_control_list_row(struct text_system *text, const struct css_style *style, layout_unit *row);
+int layout_list_rows_build(struct layout_tree *tree, struct css_engine *css, struct dom_element *select, const struct css_style *style, struct layout_box *box);
+const struct layout_list_row *layout_list_row_find(const struct layout_list_rows *rows, const struct dom_node *node);
+const struct layout_list_row *layout_list_row_match(const struct layout_list_rows *rows, const struct dom_node *node, size_t *cursor);
+void layout_list_row_font(struct text_system *text, const struct css_style *select_style, const struct text_font *select_font, const struct layout_list_row *row, struct text_font *font);
 void layout_control_select_inset(const struct css_style *style, layout_unit *start, layout_unit *end);
 int layout_units_width(struct text_system *text, const struct text_font *font, const uint16_t *units, size_t length, layout_unit *width);
 

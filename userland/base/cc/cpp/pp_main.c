@@ -40,6 +40,8 @@ enum option_kind {
 	OPTION_UNDEFINE,
 	OPTION_INCLUDE,
 	OPTION_SYSTEM,
+	OPTION_QUOTE,
+	OPTION_AFTER,
 	OPTION_NO_STANDARD_INCLUDES,
 	OPTION_NO_MARKERS,
 	OPTION_PEDANTIC,
@@ -79,14 +81,16 @@ struct language_entry {
 };
 
 /*
- * What the command line has said so far: the collected -D, -U, -I and
- * -isystem in order (their strings stay in argv), the switches, and the
- * operands.  Only parse_arguments creates one, and it lives for that call.
+ * What the command line has said so far: the collected -D, -U, -I,
+ * -isystem, -iquote and -idirafter in order (their strings stay in argv),
+ * the switches, and the operands.  Only parse_arguments creates one, and it lives for that call.
  */
 struct command_line {
 	struct zc_vec defines;		/* struct pp_define */
 	struct zc_vec include_dirs;	/* const char * */
 	struct zc_vec system_dirs;	/* const char * */
+	struct zc_vec quote_dirs;	/* const char * */
+	struct zc_vec after_dirs;	/* const char * */
 	const struct zc_target *target;
 	enum pp_standard standard;
 	enum input_language language;
@@ -109,6 +113,8 @@ static const struct option_entry option_table[] = {
 	{ "-U", 1, OPTION_UNDEFINE },
 	{ "-I", 1, OPTION_INCLUDE },
 	{ "-isystem", 0, OPTION_SYSTEM },
+	{ "-iquote", 0, OPTION_QUOTE },
+	{ "-idirafter", 0, OPTION_AFTER },
 	{ "-nostdinc", 0, OPTION_NO_STANDARD_INCLUDES },
 	{ "-P", 0, OPTION_NO_MARKERS },
 	{ "-pedantic", 0, OPTION_PEDANTIC },
@@ -262,6 +268,8 @@ parse_arguments(
 	zc_vec_init(&command.defines, sizeof(struct pp_define));
 	zc_vec_init(&command.include_dirs, sizeof(const char *));
 	zc_vec_init(&command.system_dirs, sizeof(const char *));
+	zc_vec_init(&command.quote_dirs, sizeof(const char *));
+	zc_vec_init(&command.after_dirs, sizeof(const char *));
 	command.target = zc_target_default();
 	command.standard = PP_STD_C89;
 	command.language = LANGUAGE_BY_SUFFIX;
@@ -321,6 +329,8 @@ parse_arguments(
 	zc_vec_free(&command.defines);
 	zc_vec_free(&command.include_dirs);
 	zc_vec_free(&command.system_dirs);
+	zc_vec_free(&command.quote_dirs);
+	zc_vec_free(&command.after_dirs);
 
 	/* Reports the usage error already described. */
 	if (failed != 0)
@@ -366,6 +376,7 @@ read_option(
 	prefix_length = strlen(entry->text);
 	if (entry->kind == OPTION_DEFINE || entry->kind == OPTION_UNDEFINE ||
 	    entry->kind == OPTION_INCLUDE || entry->kind == OPTION_SYSTEM ||
+	    entry->kind == OPTION_QUOTE || entry->kind == OPTION_AFTER ||
 	    entry->kind == OPTION_TARGET || entry->kind == OPTION_LANGUAGE) {
 		argument = option_argument(argc, argv, index, prefix_length);
 		if (argument == NULL) {
@@ -395,6 +406,16 @@ read_option(
 
 	case OPTION_SYSTEM:
 		directory = zc_vec_push(&command->system_dirs);
+		*directory = argument;
+		break;
+
+	case OPTION_QUOTE:
+		directory = zc_vec_push(&command->quote_dirs);
+		*directory = argument;
+		break;
+
+	case OPTION_AFTER:
+		directory = zc_vec_push(&command->after_dirs);
 		*directory = argument;
 		break;
 
@@ -575,8 +596,8 @@ read_language(
 /*
  * Initializes the preprocessor options from what the command line said.
  *
- * The collected -D, -U, -I and -isystem are pushed one by one into the
- * options' own vectors, which pp_options_free later frees.
+ * The collected -D, -U, -I, -isystem, -iquote and -idirafter are pushed one
+ * by one into the options' own vectors, which pp_options_free later frees.
  */
 static void
 apply_command_line(
@@ -611,6 +632,18 @@ apply_command_line(
 		directory = zc_vec_push(&options->system_dirs);
 		*directory = *(const char *const *)zc_vec_at(&command->system_dirs, index);
 	}
+
+	/* Copies the -iquote directories, in order. */
+	for (index = 0; index < command->quote_dirs.count; index++) {
+		directory = zc_vec_push(&options->quote_dirs);
+		*directory = *(const char *const *)zc_vec_at(&command->quote_dirs, index);
+	}
+
+	/* Copies the -idirafter directories, in order. */
+	for (index = 0; index < command->after_dirs.count; index++) {
+		directory = zc_vec_push(&options->after_dirs);
+		*directory = *(const char *const *)zc_vec_at(&command->after_dirs, index);
+	}
 }
 
 /*
@@ -642,8 +675,9 @@ static void
 usage(void)
 {
 	/* Writes the synopsis, the words the manual page uses. */
-	fputs("usage: cpp [-D name[=value]] [-U name] [-I dir] [-isystem dir] [-nostdinc] [-P]\n"
-	      "           [-target cpu] [-std=c89|c90|iso9899:1990|ansi] [-pedantic]\n"
+	fputs("usage: cpp [-D name[=value]] [-U name] [-I dir] [-isystem dir] [-iquote dir]\n"
+	      "           [-idirafter dir] [-nostdinc] [-P] [-target cpu]\n"
+	      "           [-std=c89|c90|iso9899:1990|ansi] [-pedantic]\n"
 	      "           [-pedantic-errors] [-w] [-x assembler-with-cpp] [input [output]]\n", stderr);
 }
 

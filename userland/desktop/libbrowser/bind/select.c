@@ -12,27 +12,22 @@
 #include <errno.h>
 #include <stdint.h>
 
-static int select_add(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
-static int select_remove(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
-
 static int option_default_get(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 static int option_default_set(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 static int option_selected_get(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 static int option_selected_set(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
-static int select_index_get(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
-static int select_index_set(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 
 /* A select exposes its traced SameObject native options wrapper. */
 static const struct bind_attribute select_attributes[] = {
     {"options", bind_select_options, NULL},
-    {"selectedIndex", select_index_get, select_index_set},
+    {"selectedIndex", bind_select_index_get, bind_select_index_set},
     {"form", bind_select_form_get, NULL},
     {NULL, NULL, NULL}};
 
 /* Typed addition leaves option selectedness and mutable collection setters to their own increment. */
 static const struct bind_operation select_operations[] = {
-    {"add", 1, select_add},
-    {"remove", 0, select_remove},
+    {"add", 1, bind_select_add},
+    {"remove", 0, bind_select_remove},
     {NULL, 0, NULL}};
 
 /* Owned selection remains distinct from the independently reflected default attribute. */
@@ -57,11 +52,15 @@ const struct bind_interface bind_html_opt_group_element_interface = {
 static int select_insert(struct vm_realm *realm, struct dom_node *select, struct dom_node *incoming, vm_value before, struct vm_cell **roots);
 static int select_html(struct dom_node *node, int tag);
 static void select_unroot(struct vm_heap *heap, struct vm_cell **roots, unsigned count);
+static uint32_t select_option_count(struct dom_node *select);
+static struct dom_node *select_option_at(struct dom_node *select, uint32_t index);
+static int select_drop(struct vm_realm *realm, struct dom_node *option);
+static int select_pad(struct vm_realm *realm, struct dom_node *select, uint32_t count);
 static int select_this(struct vm_realm *realm, vm_value receiver, int tag, struct dom_element **element);
 
 /* Validates native brands and protects every conversion and insertion participant. */
-static int
-select_add(
+int
+bind_select_add(
 	struct vm_realm *realm,
 	vm_value receiver,
 	const vm_value *args,
@@ -146,8 +145,8 @@ select_add(
  * Removes the option at an index (remove(index)); without an argument the
  * select itself leaves its parent, as ChildNode's remove does.
  */
-static int
-select_remove(
+int
+bind_select_remove(
 	struct vm_realm *realm,
 	vm_value receiver,
 	const vm_value *args,
@@ -228,6 +227,254 @@ select_remove(
 		return status;
 
 	/* Succeeded: the option at the index is out of the list. */
+	return 0;
+}
+
+/* A list may not be made longer than this by setting its length or an index past its end. */
+#define SELECT_LIST_MAX 100000U
+
+/*
+ * Sets the length of a select's list (the options collection's length
+ * setter): options past the new length leave their parents, and a longer
+ * list is made by appending empty options to the select.
+ */
+int
+bind_select_length_set(
+	struct vm_realm *realm,
+	struct dom_node *select,
+	vm_value value)
+{
+	struct vm_cell *roots[2];
+	uint32_t length;
+	uint32_t current;
+	uint32_t step;
+	int status;
+
+	/* The select and the value are kept while valueOf can run script. */
+	roots[0] = &select->cell;
+	roots[1] = NULL;
+	if (vm_value_is_cell(value))
+		roots[1] = vm_value_as_cell(value);
+	status = vm_heap_add_root(realm->heap, &roots[0]);
+	if (status != 0)
+		return status;
+	status = vm_heap_add_root(realm->heap, &roots[1]);
+	if (status != 0) {
+		vm_heap_remove_root(realm->heap, &roots[0]);
+		return status;
+	}
+	status = vm_to_uint32(realm, value, &length);
+	if (status == 0) {
+		/* The list is counted after the conversion. */
+		current = select_option_count(select);
+		if (length > current) {
+			/* A list longer than the limit is refused without a change. */
+			if (length <= SELECT_LIST_MAX)
+				status = select_pad(realm, select, length - current);
+		} else {
+			/* The options from the new length on leave in tree order; a bounded loop survives script that adds more. */
+			for (step = 0; step < current - length && status == 0; step++)
+				status = select_drop(realm, select_option_at(select, length));
+		}
+	}
+	select_unroot(realm->heap, roots, 2);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the list has the new length, or the length was refused. */
+	return 0;
+}
+
+/*
+ * Puts an option at an index of a select's list (the options collection's
+ * indexed setter): null or undefined removes the option there, an index
+ * past the end appends empty options before the new one, and an index in
+ * the list replaces the option there.
+ */
+int
+bind_select_option_set(
+	struct vm_realm *realm,
+	struct dom_node *select,
+	uint32_t index,
+	vm_value value)
+{
+	struct bind_window *window;
+	struct dom_node *incoming;
+	struct dom_node *existing;
+	struct vm_cell *roots[3];
+	uint32_t current;
+	int status;
+
+	/* Only an actual option (or null) may be put in the list. */
+	incoming = NULL;
+	if (value != VM_VALUE_NULL && value != VM_VALUE_UNDEFINED) {
+		incoming = bind_node_of(value);
+		if (!select_html(incoming, DOM_TAG_OPTION)) {
+			status = vm_throw_type_error(realm, "The value must be an option or null.");
+			return status;
+		}
+	}
+
+	/* The select, the option and the one it replaces are kept across the mutations. */
+	roots[0] = &select->cell;
+	roots[1] = NULL;
+	roots[2] = NULL;
+	if (incoming != NULL)
+		roots[1] = &incoming->cell;
+	status = vm_heap_add_root(realm->heap, &roots[0]);
+	if (status != 0)
+		return status;
+	status = vm_heap_add_root(realm->heap, &roots[1]);
+	if (status != 0) {
+		vm_heap_remove_root(realm->heap, &roots[0]);
+		return status;
+	}
+	status = vm_heap_add_root(realm->heap, &roots[2]);
+	if (status != 0) {
+		select_unroot(realm->heap, roots, 2);
+		return status;
+	}
+
+	/* Null removes the option at the index, if there is one. */
+	current = select_option_count(select);
+	if (incoming == NULL) {
+		status = select_drop(realm, select_option_at(select, index));
+	} else if (index >= SELECT_LIST_MAX) {
+		/* An index at or past the limit is refused without a change. */
+		status = 0;
+	} else if (index >= current) {
+		/* Empty options fill the gap, and the option goes at the end. */
+		status = select_pad(realm, select, index - current);
+		if (status == 0)
+			status = bind_insert(realm, select, incoming, NULL);
+	} else {
+		/* The option takes the place of the one at the index, in that one's parent. */
+		existing = select_option_at(select, index);
+		if (existing != incoming) {
+			roots[2] = &existing->cell;
+			status = bind_insert(realm, existing->parent, incoming, existing);
+			if (status == 0) {
+				status = bind_frames_unload(existing, 1);
+				if (status == 0) {
+					window = bind_window_of(realm);
+					status = bind_remove_node(window, existing);
+				}
+			}
+		}
+	}
+	select_unroot(realm->heap, roots, 3);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the list has the option at the index, or lost the one there. */
+	return 0;
+}
+
+/* Counts the options of a select's list. */
+static uint32_t
+select_option_count(
+	struct dom_node *select)
+{
+	struct dom_node *option;
+	uint32_t count;
+
+	/* The list's own order and membership. */
+	count = 0;
+	option = dom_select_option_next(select, NULL);
+	while (option != NULL && count < UINT32_MAX) {
+		count++;
+		option = dom_select_option_next(select, option);
+	}
+
+	/* Succeeded: the number of options. */
+	return count;
+}
+
+/* Finds the option at an index of a select's list (NULL past its end). */
+static struct dom_node *
+select_option_at(
+	struct dom_node *select,
+	uint32_t index)
+{
+	struct dom_node *option;
+	uint32_t offset;
+
+	/* The list is walked in its own order. */
+	offset = 0;
+	option = dom_select_option_next(select, NULL);
+	while (option != NULL && offset < index) {
+		option = dom_select_option_next(select, option);
+		offset++;
+	}
+
+	/* Succeeded: the option, or NULL. */
+	return option;
+}
+
+/* Takes an option out of its parent, as its remove() does (nothing for NULL). */
+static int
+select_drop(
+	struct vm_realm *realm,
+	struct dom_node *option)
+{
+	struct bind_window *window;
+	struct vm_cell *root;
+	int status;
+
+	/* No option at the index leaves the list as it is. */
+	if (option == NULL)
+		return 0;
+
+	/* The option is kept while its frames unload and its removal is recorded. */
+	root = &option->cell;
+	status = vm_heap_add_root(realm->heap, &root);
+	if (status != 0)
+		return status;
+	status = bind_frames_unload(option, 1);
+	if (status == 0) {
+		window = bind_window_of(realm);
+		status = bind_remove_node(window, option);
+	}
+	vm_heap_remove_root(realm->heap, &root);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the option is out of the list. */
+	return 0;
+}
+
+/* Appends empty options to a select, one at a time. */
+static int
+select_pad(
+	struct vm_realm *realm,
+	struct dom_node *select,
+	uint32_t count)
+{
+	struct dom_element *option;
+	struct vm_string *name;
+	struct vm_cell *root;
+	uint32_t step;
+	int status;
+
+	/* Each new option is an HTML option of the select's document, with no attributes and no children. */
+	for (step = 0; step < count; step++) {
+		name = vm_atom_from_ascii(realm->heap, "option");
+		if (name == NULL)
+			return ENOMEM;
+		option = dom_element_create(select->document, DOM_NS_HTML, name, NULL);
+		if (option == NULL)
+			return ENOMEM;
+		root = &option->node.cell;
+		status = vm_heap_add_root(realm->heap, &root);
+		if (status != 0)
+			return status;
+		status = bind_insert(realm, select, &option->node, NULL);
+		vm_heap_remove_root(realm->heap, &root);
+		if (status != 0)
+			return status;
+	}
+
+	/* Succeeded: the empty options are at the end of the select. */
 	return 0;
 }
 
@@ -512,8 +759,8 @@ option_selected_set(
 }
 
 /* Reads the first selected member of the current native list without causing fallback. */
-static int
-select_index_get(
+int
+bind_select_index_get(
 	struct vm_realm *realm,
 	vm_value receiver,
 	const vm_value *args,
@@ -557,8 +804,8 @@ select_index_get(
 }
 
 /* Converts the proposed index once while explicitly retaining target and conversion argument. */
-static int
-select_index_set(
+int
+bind_select_index_set(
 	struct vm_realm *realm,
 	vm_value receiver,
 	const vm_value *args,

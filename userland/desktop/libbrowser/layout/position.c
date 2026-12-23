@@ -475,6 +475,7 @@ layout_shrink_to_fit(
 	if (maximum.unit == CSS_UNIT_PX) {
 		own->max_width.unit = CSS_UNIT_NONE;
 		box->max_width_hidden = 1;
+		box->max_width_aside = layout_from_px(maximum.value);
 	}
 	error = layout_max_content(tree, box, &content);
 	box->max_width_hidden = 0;
@@ -666,6 +667,7 @@ layout_max_content_unlimited(
 {
 	struct css_style *own;
 	struct css_length maximum;
+	layout_unit aside;
 	int hidden;
 	int error;
 
@@ -680,10 +682,13 @@ layout_max_content_unlimited(
 		return ENOMEM;
 	maximum = own->max_width;
 	hidden = box->max_width_hidden;
+	aside = box->max_width_aside;
 	own->max_width.unit = CSS_UNIT_NONE;
 	box->max_width_hidden = 1;
+	box->max_width_aside = layout_from_px(maximum.value);
 	error = layout_max_content(tree, box, width);
 	box->max_width_hidden = hidden;
+	box->max_width_aside = aside;
 	own->max_width = maximum;
 	return error;
 }
@@ -1555,7 +1560,7 @@ position_height_limit(
 	if (limit->unit == CSS_UNIT_PX)
 		*bound = layout_from_px(limit->value);
 	else if (limit->unit == CSS_UNIT_PERCENT)
-		*bound = (layout_unit)((float)area_height * limit->value / 100.0f) + layout_from_px(limit->offset);
+		*bound = layout_percent(area_height, limit->value, limit->offset);
 	else
 		return 0;
 
@@ -1583,7 +1588,7 @@ position_content_width(
 	if (length->unit == CSS_UNIT_PX)
 		width = layout_from_px(length->value);
 	else
-		width = (layout_unit)((float)area_width * length->value / 100.0f) + layout_from_px(length->offset);
+		width = layout_percent(area_width, length->value, length->offset);
 	width -= frame;
 	if (width < 0)
 		width = 0;
@@ -2153,7 +2158,7 @@ position_offset(
 
 	/* A percentage of the containing block. */
 	if (length->unit == CSS_UNIT_PERCENT) {
-		*value = (layout_unit)((float)size * length->value / 100.0f) + layout_from_px(length->offset);
+		*value = layout_percent(size, length->value, length->offset);
 		return 1;
 	}
 

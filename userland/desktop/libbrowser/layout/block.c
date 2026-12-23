@@ -159,8 +159,7 @@ layout_block(
 		specified_height = layout_from_px(box->style->height.value);
 		height_definite = 1;
 	} else if (box->style->height.unit == CSS_UNIT_PERCENT && tree->containing_height_definite) {
-		specified_height = (layout_unit)((float)tree->containing_height * box->style->height.value / 100.0f) +
-		    layout_from_px(box->style->height.offset);
+		specified_height = layout_percent(tree->containing_height, box->style->height.value, box->style->height.offset);
 		height_definite = 1;
 	}
 
@@ -201,8 +200,7 @@ layout_block(
 		if (box->style->min_height.unit == CSS_UNIT_PX)
 			bound = layout_from_px(box->style->min_height.value);
 		else if (box->style->min_height.unit == CSS_UNIT_PERCENT && tree->containing_height_definite)
-			bound = (layout_unit)((float)tree->containing_height * box->style->min_height.value / 100.0f) +
-			    layout_from_px(box->style->min_height.offset);
+			bound = layout_percent(tree->containing_height, box->style->min_height.value, box->style->min_height.offset);
 		if (bound >= 0 && specified_height < bound)
 			specified_height = bound;
 		height = specified_height - sizing;
@@ -867,7 +865,7 @@ block_resolve(
 	if (length->unit == CSS_UNIT_PX)
 		value = layout_from_px(length->value);
 	if (length->unit == CSS_UNIT_PERCENT)
-		value = (layout_unit)((float)containing_width * length->value / 100.0f) + layout_from_px(length->offset);
+		value = layout_percent(containing_width, length->value, length->offset);
 
 	/* Reports the length. */
 	return value;
