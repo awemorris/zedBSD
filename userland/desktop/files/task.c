@@ -27,7 +27,8 @@
  * takes counts as taken, and a source that would replace what an earlier
  * one puts there keeps both instead.  A copy or a move may instead replace
  * the item there or skip the source, as its collisions table says
- * (ws035-p106, F-041).  A replaced item goes to the trash first, by steps planned before
+ * (ws035-p106, F-041).  A replaced item whose source fails or is cancelled
+ * before it arrives is put back from the trash.  A replaced item goes to the trash first, by steps planned before
  * the source's, so that undo can put it back (ws035-p110, F-050); when there
  * is no trash the source is not moved or copied and nothing is removed.  A folder whose name a folder has
  * may be merged into it (ws035-p115, F-050): the source is replaced in the
@@ -128,6 +129,8 @@ static int task_inside(const char *folder, const struct stat *item);
 static int task_holds_source(const struct fm_task *task, const char *target, const struct stat *item);
 static int task_mixed(const struct fm_task *task);
 static void task_trash_base(const char *path, char *base, size_t size);
+static void task_put_back(struct fm_task *task);
+static int task_step_reached(const struct fm_task *task, size_t owner, const char *path);
 static int task_unique_name(const struct fm_task *task, const char *folder, const char *name, const char *suffix, char *path, size_t size);
 static int task_taken(const struct fm_task *task, const char *path);
 static int task_taken_under(const struct fm_task *task, const char *path);
@@ -237,6 +240,9 @@ fm_task_step(
 	if (more != 0)
 		return 1;
 
+	/* What was replaced by a source that did not arrive goes back. */
+	task_put_back(task);
+
 	/* Succeeded: every step was carried out. */
 	task->state = FM_TASK_DONE;
 	return 0;
@@ -254,8 +260,9 @@ fm_task_cancel(
 	if (task->state == FM_TASK_DONE || task->state == FM_TASK_CANCELLED)
 		return;
 
-	/* The half-copied file goes, and the task ends. */
+	/* The half-copied file goes, what it was replacing goes back, and the task ends. */
 	task_copy_close(task, 0);
+	task_put_back(task);
 	task->state = FM_TASK_CANCELLED;
 }
 
@@ -2833,6 +2840,86 @@ task_trash_base(
 	/* The name, cut there. */
 	memcpy(base, name, length);
 	base[length] = '\0';
+}
+
+/*
+ * Puts back each item a source replaced when that source did not arrive and
+ * the item's place is free.  Only an item this task moved into a trash is
+ * put back; one that cannot be (its place is taken, or its trash is on
+ * another file system) stays there and is counted.
+ */
+static void
+task_put_back(
+	struct fm_task *task)
+{
+	char target[2 * FM_OPS_PATH_MAX + 32];
+	char files[FM_OPS_PATH_MAX];
+	char trash[FM_OPS_PATH_MAX];
+	char record[2 * FM_OPS_PATH_MAX + 32];
+	size_t index;
+	int reached;
+	int written;
+	int done;
+	int error;
+
+	/* Each source that replaced something and did not finish. */
+	for (index = 0; index < task->source_count; index++) {
+		if (task->replaced[index] == NULL)
+			continue;
+		done = fm_task_done(task, index);
+		if (done != 0)
+			continue;
+
+		/* The item went into the trash only if a step of the source took it there. */
+		reached = task_step_reached(task, index, task->replaced[index]);
+		if (reached == 0)
+			continue;
+
+		/* Back to its name, never over what is there now. */
+		error = ENAMETOOLONG;
+		written = snprintf(target, sizeof(target), "%s/%s", fm_task_folder(task, index), task_base(task->sources[index]));
+		if (written >= 0 && (size_t)written < sizeof(target))
+			error = fm_ops_rename_new(task->replaced[index], target);
+		if (error != 0) {
+			task->stranded++;
+			continue;
+		}
+
+		/* Its record in the trash goes with it. */
+		task_parent(task->replaced[index], files, sizeof(files));
+		task_parent(files, trash, sizeof(trash));
+		snprintf(record, sizeof(record), "%s/info/%s.trashinfo", trash, task_base(task->replaced[index]));
+		(void)unlink(record);
+
+		/* Nothing is replaced for this source now. */
+		free(task->replaced[index]);
+		task->replaced[index] = NULL;
+	}
+}
+
+/* Tells whether a step of a source that succeeded put something at a path. */
+static int
+task_step_reached(
+	const struct fm_task *task,
+	size_t owner,
+	const char *path)
+{
+	const struct fm_step *step;
+	size_t index;
+	int differs;
+
+	/* Each step of the source. */
+	for (index = 0; index < task->step_count; index++) {
+		step = &task->steps[index];
+		if (step->owner != owner || step->done == 0 || step->target == NULL)
+			continue;
+		differs = strcmp(step->target, path);
+		if (differs == 0)
+			return 1;
+	}
+
+	/* None did. */
+	return 0;
 }
 
 /*

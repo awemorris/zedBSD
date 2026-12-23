@@ -385,7 +385,7 @@ check_failures_told(void)
 	put("dst/x", "late x");
 	put("dst/y", "late y");
 	finish();
-	differs = strncmp(message, "Couldn't move 2 items, they stay", 32U);
+	differs = strncmp(message, "Couldn't finish: 2 problems, first", 34U);
 	expect(differs == 0, "the count is told");
 	expect(app->undo.undo_count == 0, "nothing is recorded");
 	expect(holds("a/x", "A") && holds("a/y", "B"), "both stay");

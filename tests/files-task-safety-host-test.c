@@ -12,7 +12,8 @@
  * some file below the case's directory (the trash is there too, since HOME
  * is), or the task failed and left it where it was.  Two sources that would
  * go to one place are told before the question, and both arrive under names
- * of their own.
+ * of their own.  An item replaced by a source that does not arrive goes back
+ * to its name, or stays in the trash and is counted when the name is taken.
  *
  * The argument is a directory below build/tmp; each case makes a new one in
  * it and nothing is removed by the check itself.
@@ -59,6 +60,10 @@ static void check_pair_skipped(void);
 static void check_pair_merged(void);
 static void check_pair_in_place(void);
 static void check_long_name(const char *name, const char *piece, size_t count);
+static void check_not_copied(void);
+static void check_gone_after_plan(void);
+static void check_cancelled_replace(void);
+static void check_part_replace(void);
 static void check_late_target(void);
 static void check_late_trash(void);
 static void check_source_gone(void);
@@ -118,6 +123,10 @@ main(
 	check_pair_in_place();
 	check_long_name("long-name", "n", 250U);
 	check_long_name("long-wide-name", "\xe3\x81\x82", 84U);
+	check_not_copied();
+	check_gone_after_plan();
+	check_cancelled_replace();
+	check_part_replace();
 	check_late_target();
 	check_late_trash();
 	check_source_gone();
@@ -369,6 +378,98 @@ check_long_name(
 	run(task);
 	expect(task->error_count == 0U && holds(target, "long"), "it replaces");
 	survives("old");
+	fm_task_free(task);
+}
+
+/* A replacement by what cannot be copied leaves the item as it was. */
+static void
+check_not_copied(void)
+{
+	struct fm_task *task;
+
+	begin("not-copied");
+	put("dst/x", "old");
+	expect(mkfifo(at("a/x"), 0644) == 0, "a pipe");
+	task = make_task(FM_TASK_COPY, "a/x", NULL, "dst");
+	task->collisions[0] = FM_COLLISION_REPLACE;
+	run(task);
+	expect(task->error_count == 1U && task->stranded == 0U, "the copy fails");
+	expect(holds("dst/x", "old"), "the item is back");
+	expect(count_entries("home/.local/share/Trash/info") == 0, "no record stays");
+	fm_task_free(task);
+}
+
+/* A source that goes after the plan leaves the replaced item as it was. */
+static void
+check_gone_after_plan(void)
+{
+	struct fm_task *task;
+
+	begin("gone-after-plan");
+	put("dst/x", "old");
+	put("a/x", "A");
+	task = make_task(FM_TASK_COPY, "a/x", NULL, "dst");
+	task->collisions[0] = FM_COLLISION_REPLACE;
+	plan(task);
+	expect(rename(at("a/x"), at("a/moved")) == 0, "the source goes");
+	run(task);
+	expect(task->error_count == 1U, "the copy fails");
+	expect(holds("dst/x", "old") && holds("a/moved", "A"), "the item is back");
+	fm_task_free(task);
+}
+
+/* A replacement cancelled part way leaves the replaced item as it was. */
+static void
+check_cancelled_replace(void)
+{
+	struct fm_task *task;
+	FILE *file;
+	char block[4096];
+	int index;
+
+	begin("cancelled-replace");
+	put("dst/big", "old");
+	memset(block, 'B', sizeof(block));
+	file = fopen(at("a/big"), "w");
+	if (file == NULL) {
+		printf("FAIL cannot write a large file\n");
+		exit(1);
+	}
+
+	/* A few chunks of it. */
+	for (index = 0; index < 256; index++)
+		fwrite(block, 1U, sizeof(block), file);
+	fclose(file);
+	task = make_task(FM_TASK_COPY, "a/big", NULL, "dst");
+	task->collisions[0] = FM_COLLISION_REPLACE;
+	plan(task);
+	while (task->copy_in < 0 && fm_task_step(task, 0U) != 0)
+		continue;
+	expect(task->copy_in >= 0, "the copy is under way");
+	fm_task_cancel(task);
+	expect(holds("dst/big", "old"), "the item is back");
+	fm_task_free(task);
+}
+
+/* A folder that only partly arrives keeps the replaced one in the trash, counted. */
+static void
+check_part_replace(void)
+{
+	struct fm_task *task;
+
+	begin("part-replace");
+	mkdir(at("dst/d"), 0755);
+	put("dst/d/old", "old");
+	mkdir(at("a/d"), 0755);
+	put("a/d/f", "F");
+	put("a/d/g", "G");
+	task = make_task(FM_TASK_COPY, "a/d", NULL, "dst");
+	task->collisions[0] = FM_COLLISION_REPLACE;
+	plan(task);
+	expect(rename(at("a/d/f"), at("a/f")) == 0, "a file goes");
+	run(task);
+	expect(task->error_count == 1U && task->stranded == 1U, "it stays in the trash, counted");
+	expect(holds("home/.local/share/Trash/files/d/old", "old") && holds("dst/d/g", "G"), "both are there");
 	fm_task_free(task);
 }
 

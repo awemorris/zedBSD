@@ -203,6 +203,9 @@ struct fm_task {
 	/* Whether the sources come from more than one folder, so that two of one name can go into one. */
 	int mixed;
 
+	/* How many replaced items stay in the trash because their sources did not arrive. */
+	unsigned stranded;
+
 	/*
 	 * Where the item each source replaced went in the trash (NULL when it
 	 * replaced nothing), in the sources' order; undo puts these back

@@ -880,7 +880,9 @@ actions_finish(
 	const char *state;
 	const char *reason;
 	const char *name;
+	const char *stays;
 	char message[FM_PATH_MAX + 160];
+	char told[FM_PATH_MAX + 200];
 
 	/* The log line the tests wait for. */
 	state = "done";
@@ -889,10 +891,11 @@ actions_finish(
 	fm_log("TASK done id=%u kind=%s state=%s files=%llu bytes=%llu errors=%u", task->id, fm_task_verb(task->kind), state, (unsigned long long)task->files_done, (unsigned long long)task->bytes_done, task->error_count);
 
 	/*
-	 * A failure is told: what failed first and why, and how many failed; what
-	 * a move could not take stays where it was.  The count and the name come
-	 * first, since the message is short.
+	 * A failure is told: what failed first and why, and how many failures
+	 * there were; after a move, that what it did not move is where it was.
+	 * The count and the name come first, since the message is short.
 	 */
+	message[0] = '\0';
 	if (task->error != 0) {
 		reason = strerror(task->error);
 		if (task->error_changed != 0)
@@ -902,12 +905,29 @@ actions_finish(
 			name = task->error_path;
 		else
 			name++;
+
+		/* Only a move leaves something behind. */
+		stays = "";
+		if (task->kind == FM_TASK_MOVE || task->kind == FM_TASK_TRASH)
+			stays = ". What was not moved is still in its old place";
+
+		/* The words for one failure or several. */
 		if (task->error_count > 1U)
-			snprintf(message, sizeof(message), "Couldn't %s %u items, they stay where they were: first %s: %s", fm_task_verb(task->kind), task->error_count, name, reason);
+			snprintf(message, sizeof(message), "Couldn't finish: %u problems, first %s: %s%s", task->error_count, name, reason, stays);
 		else if (task->error_changed != 0)
-			snprintf(message, sizeof(message), "Couldn't %s %s: %s", fm_task_verb(task->kind), name, reason);
+			snprintf(message, sizeof(message), "Couldn't %s %s: %s%s", fm_task_verb(task->kind), name, reason, stays);
 		else
-			snprintf(message, sizeof(message), "Couldn't %s %s: %s", fm_task_verb(task->kind), task->error_path, reason);
+			snprintf(message, sizeof(message), "Couldn't %s %s: %s%s", fm_task_verb(task->kind), task->error_path, reason, stays);
+	}
+
+	/* A replaced item left in the trash is told first; then the failure. */
+	if (task->stranded != 0U) {
+		if (task->stranded == 1U)
+			snprintf(told, sizeof(told), "The replaced item is in the Trash. %s", message);
+		else
+			snprintf(told, sizeof(told), "%u replaced items are in the Trash. %s", task->stranded, message);
+		fm_ui_message(app, told);
+	} else if (message[0] != '\0') {
 		fm_ui_message(app, message);
 	}
 
