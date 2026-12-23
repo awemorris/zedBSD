@@ -1695,6 +1695,7 @@ page_scroll_to(
 		/* The list the boxes were painted into goes (a list a scene took holds nothing here). */
 		paint_release(&page->paint);
 		page->painted = 0;
+		page->paint_turned_count = 0;
 	}
 
 	/* Succeeded: the view takes it. */

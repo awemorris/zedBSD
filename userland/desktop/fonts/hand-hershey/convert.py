@@ -1,9 +1,13 @@
 #!/usr/bin/env python3
-"""convert.py: the handwriting's templates from the Hershey fonts (ws165-p002, plan/ws165/phase001/phase.md section 4).
+"""convert.py: the handwriting's templates from the Hershey fonts.
 
 Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
 
     convert.py MAPPING OUTPUT SHAR...
+
+This is a host tool: its output is kept beside it as hershey.txt, which the build installs as it is.  The package's
+hand-hershey-regenerate target writes that file again, and hand-hershey-check says whether it is what this program
+makes of the originals.
 
 SHAR is a part of the Usenet distribution of the Hershey fonts (comp.sources.unix volume 4, "hershey", parts 2 to 5),
 already uncompressed.  Each part is a shell archive; it is read as text and never run: the files between
@@ -24,8 +28,7 @@ have, so a number in both is taken from the occidental files.
 
 The oriental glyphs are drawn bold: some strokes are drawn again a unit beside a longer one (ほ has three of them, at
 the top right where a dakuten goes, and the recognizer took them for one).  A stroke all of whose length lies within
-OVERSTRIKE units of a longer stroke of the same glyph is such a second line and is left out (backlog-p2 line 57,
-ws177-p009); a dakuten's two strokes are about three units apart and stay.
+OVERSTRIKE units of a longer stroke of the same glyph is such a second line and is left out; a dakuten's two strokes are about three units apart and stay.
 """
 
 import math
@@ -171,7 +174,7 @@ def main(arguments):
     found = {}
     for name in sorted(texts, key=lambda name: (not name.startswith('hersh.or'), name)):
         found.update(glyphs(texts[name]))
-    out = ['# The handwriting templates of the desktop (ws165-p002), converted from the Hershey fonts by convert.py.',
+    out = ['# The handwriting templates of the desktop, converted from the Hershey fonts by convert.py.',
            '# The Hershey Fonts were originally created by Dr. A. V. Hershey while working at the U. S. National',
            '# Bureau of Standards.  The format of the font data this was converted from was originally created by',
            '# James Hurt, Cognition, Inc., 900 Technology Park Drive, Billerica, MA 01821 (mit-eddie!ci-dandelion!hurt).',

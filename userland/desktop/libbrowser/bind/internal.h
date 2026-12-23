@@ -249,10 +249,13 @@ struct bind_interface {
  * frames are presented waits for a present too: it is due once the count
  * of presents reaches frame (0 for one that waits only for its time).
  * incumbent is the realm of the script that made it (NULL for none), the
- * incumbent while its callback runs.
+ * incumbent while its callback runs.  next is the place (counted from 1)
+ * of the timer after it in its bucket of the window's timer_buckets, 0 for
+ * the last one.
  */
 struct bind_timer {
 	uint32_t id;
+	uint32_t next;
 	int repeat;
 	int animation;
 	uint64_t frame;
@@ -383,6 +386,9 @@ struct bind_window {
 	struct vm_object *console;
 	struct vm_cell *listeners;
 	struct wb_vector timers;
+	/* The first timer of each bucket of the timers' numbers (its place counted from 1; 0: empty), a power of two of buckets; a timer of number 0 is in none. */
+	uint32_t *timer_buckets;
+	size_t timer_bucket_count;
 	/* The animation frame callbacks of the rendering update now running (struct bind_timer, traced); a cancelled one is emptied. */
 	struct wb_vector frame_callbacks;
 	/* The IntersectionObservers and ResizeObservers that wait to report (cells of this window's observers, traced), and the ones being served. */
@@ -717,6 +723,9 @@ struct bind_listeners {
 	size_t capacity;
 };
 
+/* How many values of the members of the surface table's interfaces an event holds (surface-event.c); EVENT_SLOTS of gen-surface.py. */
+#define BIND_EVENT_SURFACE_SLOTS 4U
+
 /*
  * The state of an event, the cell an Event object wraps: its type, where
  * it is being dispatched, its flags, for a mouse or wheel event the
@@ -781,6 +790,13 @@ struct bind_event {
 	int persisted;
 	/* MouseEvent.relatedTarget: the other target of an enter or leave, or null. */
 	vm_value related;
+	/*
+	 * An event of an interface of the surface table (surface-event.c): the surface number of the interface plus one (0 for
+	 * any other event), and the values of the attributes of that interface and of the table's parents of it, in the order
+	 * the table holds them, the parents' first; undefined until given.
+	 */
+	uint32_t surface_interface;
+	vm_value surface_value[BIND_EVENT_SURFACE_SLOTS];
 	/* While the event is dispatched: its path (the invocation targets, the target first), and for each item its closed-tree bits (EVENT_PATH_CLOSED_*), NULL when no item has any; NULL otherwise. */
 	struct vm_object *path;
 	struct vm_object *path_closed;
@@ -1357,6 +1373,7 @@ int bind_style_install(struct bind_window *window);
 int bind_get_computed_style(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_computed_element(vm_value value, struct dom_element **element);
 int bind_computed_value(struct vm_realm *realm, struct dom_element *element, const struct vm_string *name, vm_value *result);
+int bind_check_visibility(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_computed_held(struct vm_realm *realm, vm_value declaration, const char *name, int *held);
 void bind_computed_exact(int exact);
 int bind_computed_animation_elapsed(struct vm_realm *realm, vm_value declaration, int index, double *elapsed);
@@ -1645,6 +1662,21 @@ void *bind_unit_begin(struct bind_window *window, int weak);
 void bind_unit_end(void *unit);
 int bind_event_prepare(struct bind_window *window, struct dom_node *target, int interface, const char *type, unsigned flags, vm_value *event_value, vm_value *target_value, struct bind_event **event);
 int bind_event_construct(struct vm_realm *realm, int interface, const vm_value *args, unsigned count, vm_value *result, struct bind_event **event);
+/* bind_event_construct for an interface derived from interface whose prototype is fallback when new.target gives none. */
+int bind_event_construct_prototype(struct vm_realm *realm, int interface, struct vm_object *fallback, const vm_value *args, unsigned count, vm_value *result,
+    struct bind_event **event);
+/* Takes a legacy initializer's view: a Window, or null for null and undefined; a TypeError otherwise. */
+int bind_event_window_value(struct vm_realm *realm, vm_value given, vm_value *view);
+/* Makes an event's base state anew for a legacy initializer: its type and flags, ready to be dispatched. */
+void bind_event_initialize(struct vm_heap *heap, struct bind_event *event, struct vm_string *type, int bubbles, int cancelable);
+/* Converts a value to a USVString: the DOMString with each lone surrogate as U+FFFD. */
+int bind_event_scalar_string(struct vm_realm *realm, vm_value given, struct vm_string **text);
+
+/* The events of the surface table's interfaces (surface-event.c). */
+/* The one constructor of the table's event interfaces that new makes. */
+int bind_surface_event_construct(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+/* Makes an event of a surface interface's ancestor one of that interface, with its prototype (the ancestor's when the window has no table). */
+int bind_surface_event_attach(struct bind_window *window, uint32_t number, vm_value value, struct bind_event *event);
 int bind_event_init_mouse(struct vm_realm *realm, vm_value init, struct bind_event *event);
 void bind_event_set_mouse(const struct bind_window *window, struct bind_event *event, const struct bind_mouse *mouse);
 void bind_event_set_pointer(struct bind_event *event, const struct bind_pointer *pointer);
@@ -1683,6 +1715,7 @@ int bind_handler_attribute_changed(struct bind_window *window, struct dom_elemen
 
 /* The timers (timer.c). */
 void bind_timers_trace(struct vm_heap *heap, struct bind_window *window);
+void bind_timers_drop(struct bind_window *window);
 int bind_set_timeout(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_set_interval(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_clear_timer(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);

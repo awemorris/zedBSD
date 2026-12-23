@@ -279,6 +279,7 @@ static void shell_program_release(struct shell_program *program);
 static struct shell_window *shell_find_window(void *context, struct kl_window *kui);
 static struct shell_state *shell_find_number(struct shell_program *program, unsigned number);
 static struct shell_state *shell_autopilot_window(struct shell_program *program);
+static void shell_autopilot_picture(struct shell_program *program, struct shell_state *state);
 static void shell_timeout_min(int *timeout, int due);
 static void shell_pump(void *context);
 static void shell_open_free(struct shell_open *open);
@@ -722,6 +723,10 @@ shell_loop(
 			if (target != NULL) {
 				due = shell_autopilot_round(program->autopilot, &target->window, target->view, kl_clock_us(), program->next_id, &requests);
 
+				/* The picture of the window the script asked for. */
+				if ((requests & SHELL_AUTOPILOT_SHOT) != 0U)
+					shell_autopilot_picture(program, target);
+
 				/* A STATS line the script asked for (the first window's), the end of the window it asked for, and the end of the program. */
 				if ((requests & SHELL_AUTOPILOT_STATS) != 0U) {
 					first = shell_find_number(program, 0U);
@@ -977,6 +982,40 @@ shell_autopilot_window(
 	if (state != NULL)
 		return state;
 	return program->windows;
+}
+
+/*
+ * Hands the script of input the picture of a window it asked for: with the
+ * CPU the frame the window shows, which is the window's thread's until it
+ * takes the next, and with the GPU the page's latest committed frame drawn
+ * into memory of its own.
+ */
+static void
+shell_autopilot_picture(
+	struct shell_program *program,
+	struct shell_state *state)
+{
+	const struct shell_cpu_frame *frame;
+	uint32_t *pixels;
+	int error;
+
+	/* The CPU's frame (none before the first). */
+	if (state->use_cpu) {
+		frame = &state->render.frames[state->render.front];
+		error = 0;
+		if (frame->pixels == NULL)
+			error = ENOENT;
+		shell_autopilot_shot(program->autopilot, frame->pixels, frame->width, frame->height, "window", error);
+		return;
+	}
+
+	/* The page drawn once more, at the window's size. */
+	pixels = calloc((size_t)state->width * (size_t)state->height, sizeof(uint32_t));
+	error = ENOMEM;
+	if (pixels != NULL)
+		error = browser_view_render_pixels(state->view, pixels, state->width, state->height, (size_t)state->width * sizeof(uint32_t));
+	shell_autopilot_shot(program->autopilot, pixels, state->width, state->height, "page", error);
+	free(pixels);
 }
 
 /* Shortens a wait to a time that is due sooner (a time below 0 is none). */

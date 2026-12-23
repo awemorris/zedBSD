@@ -59,6 +59,7 @@ Esc).
 | Appearance | 外観 | |
 | Wallpaper | 壁紙 | |
 | Display (a page, the screens) | ディスプレイ | |
+| Screenshot | スクリーンショット | in a notification's title, which is short: 「画面を保存しました」 |
 | Display language | 表示の言語 | |
 | Input method | 入力方式 | |
 | Keyboard | キーボード | |

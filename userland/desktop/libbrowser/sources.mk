@@ -121,6 +121,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/dom/select.c \
 	$(LIBBROWSER_DIR)/dom/radio.c \
 	$(LIBBROWSER_DIR)/dom/validity.c \
+	$(LIBBROWSER_DIR)/dom/sanitize.c \
 	$(LIBBROWSER_DIR)/dom/serialize.c \
 	$(LIBBROWSER_DIR)/xml/parser.c \
 	$(LIBBROWSER_DIR)/xml/dom.c \
@@ -141,6 +142,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/css/intern.c \
 	$(LIBBROWSER_DIR)/css/transform.c \
 	$(LIBBROWSER_DIR)/css/offset-path.c \
+	$(LIBBROWSER_DIR)/css/whole.c \
 	$(LIBBROWSER_DIR)/css/motion.c \
 	$(LIBBROWSER_DIR)/css/index.c \
 	$(LIBBROWSER_DIR)/css/media.c \
@@ -148,6 +150,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/bind/window.c \
 	$(LIBBROWSER_DIR)/bind/window-legacy.c \
 	$(LIBBROWSER_DIR)/bind/surface.c \
+	$(LIBBROWSER_DIR)/bind/surface-event.c \
 	$(LIBBROWSER_DIR)/bind/frame.c \
 	$(LIBBROWSER_DIR)/bind/frame-resource.c \
 	$(LIBBROWSER_DIR)/bind/csp.c \

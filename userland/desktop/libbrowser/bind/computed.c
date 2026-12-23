@@ -26,6 +26,7 @@
 #include "base/thread.h"
 #include "bind/internal.h"
 #include "css/css.h"
+#include "layout/layout.h"
 #include "net/net.h"
 #include "userland/desktop/portable.h"
 
@@ -443,6 +444,8 @@ static int computed_name(const char *const *names, size_t count, int value, stru
 static int computed_align(int value, int flex, struct wb_units *out);
 static void computed_pseudo_display(struct css_style *style, int pseudo);
 static void computed_blockify(struct bind_window *window, struct dom_element *element, struct css_style *style, int pseudo);
+static int computed_cascaded_style(struct bind_window *window, struct dom_element *element, struct css_style *style);
+static int computed_shown(struct bind_window *window, struct dom_node *node, int opacity, int visibility, struct css_style *style, int *shown);
 static int computed_length(const struct css_length *length, struct wb_units *out);
 static int computed_pixels(double value, struct wb_units *out);
 static int computed_number(double value, struct wb_units *out);
@@ -1258,6 +1261,111 @@ bind_computed_value(
 	if (!found)
 		return computed_fallback_value(realm, element, name, result);
 	return computed_value_of(realm, element, property, result);
+}
+
+/*
+ * Tells whether an element has a box that no ancestor in the flat tree skips the content of, and whether it is neither
+ * transparent, itself or by an ancestor (opacity nonzero), nor hidden (visibility nonzero).  style is room for one.
+ */
+static int
+computed_shown(
+	struct bind_window *window,
+	struct dom_node *node,
+	int opacity,
+	int visibility,
+	struct css_style *style,
+	int *shown)
+{
+	struct dom_element *current;
+	struct dom_node *child;
+	struct dom_node *summary;
+	int error;
+
+	/* The element, then each ancestor (child is the node the walk came from). */
+	*shown = 0;
+	for (child = NULL; node != NULL && node->type == DOM_ELEMENT; child = node, node = dom_flat_parent_assigned(node)) {
+		current = (struct dom_element *)node;
+		error = computed_cascaded_style(window, current, style);
+		if (error != 0)
+			return error == ENOENT ? 0 : error;
+
+		/* One not displayed has no box and gives none below it; the element's own box, its visibility and what hides either way. */
+		if (style->display == CSS_DISPLAY_NONE || (opacity && style->opacity == 0.0f))
+			return 0;
+		if (child == NULL && (style->display == CSS_DISPLAY_CONTENTS || (visibility && style->visibility != 0)))
+			return 0;
+		if (child == NULL)
+			continue;
+
+		/* An ancestor whose box takes no boxes of its children's, or whose content content-visibility skips. */
+		if (layout_element_restyle_childless(current, style->display == CSS_DISPLAY_CONTENTS))
+			return 0;
+		if (style->content_visibility != 0) {
+			computed_blockify(window, current, style, 0);
+			if (layout_skips_content(style->display == CSS_DISPLAY_INLINE ? LAYOUT_INLINE : LAYOUT_BLOCK, style, 0))
+				return 0;
+		}
+
+		/* A closed details shows only its first summary. */
+		if (dom_element_is(node, DOM_NS_HTML, DOM_TAG_DETAILS) && dom_attribute_ascii(current, "open") == NULL) {
+			for (summary = node->first_child; summary != NULL && !dom_element_is(summary, DOM_NS_HTML, DOM_TAG_SUMMARY); summary = summary->next)
+				continue;
+			if (summary != child)
+				return 0;
+		}
+	}
+
+	/* Succeeded: it is shown when the walk ended at the document. */
+	*shown = node != NULL;
+	return 0;
+}
+
+/* Element's checkVisibility(options). */
+int
+bind_check_visibility(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	static const char *const names[] = { "checkOpacity", "checkVisibilityCSS", "contentVisibilityAuto", "opacityProperty", "visibilityProperty" };
+	int options[5];
+	struct dom_node *node;
+	struct css_style *style;
+	vm_value argument;
+	vm_value value;
+	size_t index;
+	int present;
+	int shown;
+	int error;
+
+	/* The element and the options; no content is skipped by content-visibility: auto, so contentVisibilityAuto is only read. */
+	node = bind_node_of(this_value);
+	if (node == NULL || node->type != DOM_ELEMENT)
+		return bind_throw_illegal(realm);
+	argument = js_argument(args, count, 0);
+	if (argument != VM_VALUE_UNDEFINED && argument != VM_VALUE_NULL && !vm_value_is_object(argument))
+		return vm_throw_type_error(realm, "The options are not an object.");
+	for (index = 0; index < 5U; index++) {
+		error = bind_get_option(realm, argument, names[index], &present, &value);
+		if (error != 0)
+			return error;
+		options[index] = present && vm_to_boolean(value);
+	}
+
+	/* The answer by the styles, on the heap: they are large. */
+	style = malloc(sizeof(*style));
+	if (style == NULL)
+		return ENOMEM;
+	error = computed_shown(node->document->view != NULL ? node->document->view : bind_window_of(realm), node, options[0] || options[3], options[1] || options[4], style, &shown);
+	free(style);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: whether it is visible. */
+	*result = vm_value_boolean(shown);
+	return 0;
 }
 
 /*
@@ -2236,6 +2344,22 @@ computed_find(
 	return 0;
 }
 
+/* Computes an element's style, by the cascade alone where the host can (ENOENT when there is none). */
+static int
+computed_cascaded_style(
+	struct bind_window *window,
+	struct dom_element *element,
+	struct css_style *style)
+{
+	if (window->host.cascaded_style != NULL)
+		return window->host.cascaded_style(window->host.context, element, style);
+	if (window->host.computed_style != NULL)
+		return window->host.computed_style(window->host.context, element, style);
+	if (!window->owned || window->context_depth == 0 || window->detached)
+		return ENOENT;
+	return bind_style_context_compute(window, element, style);
+}
+
 /*
  * Tells whether the box a node's children make is laid out by a flex or a grid container: the node's (from, an element of
  * the flat tree), or past those that make no box of their own, their nearest such ancestor's.
@@ -2256,12 +2380,7 @@ computed_flex_or_grid_parent(
 		parent_style = malloc(sizeof(*parent_style));
 		if (parent_style == NULL)
 			return 0;
-		if (window->host.cascaded_style != NULL)
-			error = window->host.cascaded_style(window->host.context, (struct dom_element *)parent, parent_style);
-		else if (window->host.computed_style != NULL)
-			error = window->host.computed_style(window->host.context, (struct dom_element *)parent, parent_style);
-		else
-			error = bind_style_context_compute(window, (struct dom_element *)parent, parent_style);
+		error = computed_cascaded_style(window, (struct dom_element *)parent, parent_style);
 
 		/* A parent that makes no box of its own passes the question on to its own parent. */
 		if (error == 0 && parent_style->display == CSS_DISPLAY_CONTENTS) {

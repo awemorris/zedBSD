@@ -94,6 +94,10 @@ struct page_paint_patch {
 	size_t moving;
 	size_t moved;
 	size_t shown;
+	/* The boxes that took a new transform alone and stand where they were (turned, turned_count), and whether any box took other values or moved (other). */
+	const struct layout_box *turned[PAGE_TURNED_MAX];
+	size_t turned_count;
+	int other;
 };
 
 struct page_tree_args {
@@ -162,6 +166,8 @@ static int page_engine_fresh(struct page *page, struct css_engine **made);
 static void page_style_changed(void *context, struct dom_element *element);
 static void page_style_painted(void *context, struct dom_element *element);
 static int page_paint_patch_work(void *argument);
+static int page_paint_turn(struct page *page, const struct page_paint_patch *patch);
+static int page_paint_patch_one(struct page *page, struct layout_tree *tree, struct layout_box *box, const struct css_style *from, struct page_paint_patch *walk);
 static int page_paint_patch_walk(struct page *page, struct layout_tree *tree, int patch, struct page_paint_patch *walk);
 static size_t page_paint_marked(struct page *page, size_t *contents);
 /* The count of a walk of the marked elements that is not known, so does not let the walk pass any. */
@@ -1959,14 +1965,17 @@ page_layout_run(
 
 		/*
 		 * The display list was made of the boxes as they were painted before some took new values, or of the documents
-		 * of the frames as they were: a list taken into a scene whose boxes stand keeps the scene but for its frames.
+		 * of the frames as they were: a list taken into a scene keeps the scene but for its frames, and for the groups
+		 * of boxes that took a new transform alone and stand where they were.
 		 */
 		frames_moved = frames != old_frames;
-		if (!patched && frames_moved && page->painted && page->paint_taken) {
-			page->paint_frames_stale = 1;
+		if (page->painted && page->paint_taken && (patched || frames_moved) && (!patched || page_paint_turn(page, &patch) == 0)) {
+			if (frames_moved)
+				page->paint_frames_stale = 1;
 		} else if ((patched || frames_moved) && page->painted) {
 			paint_release(&page->paint);
 			page->painted = 0;
+			page->paint_turned_count = 0;
 		}
 
 		/*
@@ -1993,6 +2002,7 @@ page_layout_run(
 				if (page->painted) {
 					paint_release(&page->paint);
 					page->painted = 0;
+					page->paint_turned_count = 0;
 				}
 				return error;
 			}
@@ -2003,6 +2013,7 @@ page_layout_run(
 			if (page->painted) {
 				paint_release(&page->paint);
 				page->painted = 0;
+				page->paint_turned_count = 0;
 			}
 			page->layout_serial++;
 			page->motions_none = 0;
@@ -2039,6 +2050,7 @@ page_layout_run(
 	if (page->painted) {
 		paint_release(&page->paint);
 		page->painted = 0;
+		page->paint_turned_count = 0;
 	}
 
 	/* The glyphs the page cached go when they hold too much (none of them is held between layouts: the display list that could is gone). */
@@ -2103,6 +2115,7 @@ cleanup:
 	if (page->painted) {
 		paint_release(&page->paint);
 		page->painted = 0;
+		page->paint_turned_count = 0;
 	}
 
 	/* A layout that took boxes of the last one leaves neither of them whole: both go. */
@@ -4884,6 +4897,7 @@ page_paint(
 	if (page->painted) {
 		paint_release(&page->paint);
 		page->painted = 0;
+		page->paint_turned_count = 0;
 	}
 
 	/* The new one, made on the style thread. */
@@ -4920,10 +4934,10 @@ struct page_reframe_args {
 };
 
 /*
- * Paints again the frames painted into the scene the page's list went into, the only things that changed since
- * (page_paint_frames_only): *out is a new scene with their new paintings in place of the old ones, under a new number
- * of the page's list, or NULL when none was painted differently (the scene stands).  Reports 0, or an error (EAGAIN
- * when the scene cannot be made so): the page is painted again then.
+ * Paints again the frames painted into the scene the page's list went into, and takes the maps of the groups of the
+ * boxes that turned, the only things that changed since (page_paint_reframable): *out is a new scene with their new
+ * paintings in place of the old ones, under a new number of the page's list, or NULL when none was painted differently
+ * (the scene stands).  Reports 0, or an error (EAGAIN when the scene cannot be made so): the page is painted again then.
  */
 int
 page_paint_reframe(
@@ -4932,12 +4946,13 @@ page_paint_reframe(
 	struct paint_scene **out)
 {
 	struct page_reframe_args args;
+	uint64_t generation;
 	int64_t started;
 	int error;
 
-	/* Only a scene of the layout that stands, whose frames alone moved on (the videos of frames' documents are noted by a whole paint). */
+	/* Only a scene of the layout that stands, whose frames and turned boxes alone moved on (the videos of frames' documents are noted by a whole paint). */
 	*out = NULL;
-	if (!page->laid_out || !page_paint_frames_only(page) || page_media_in_frames(page))
+	if (!page->laid_out || !page_paint_reframable(page) || page_media_in_frames(page))
 		return EAGAIN;
 
 	/* The frames painted on the style thread, as a paint does. */
@@ -4952,10 +4967,21 @@ page_paint_reframe(
 	if (error != 0)
 		return error;
 
-	/* The scene shows the frames as they are now, under a new number when it is new. */
+	/*
+	 * The scene shows the frames, the turned boxes, the canvases and the pictures as they are now, under a new number when it is new.
+	 * A scene of a list that painted no frame asked for none: the frames the page keeps for its iframes stay (page_frames_prune takes
+	 * the new number for the list it looked at).
+	 */
 	page->paint_frames_stale = 0;
-	if (args.made != NULL)
-		page->paint_generation = portable_atomic_add_fetch(&page_paint_next, 1U, PORTABLE_RELAXED);
+	page->paint_turned_count = 0;
+	if (args.made != NULL) {
+		generation = portable_atomic_add_fetch(&page_paint_next, 1U, PORTABLE_RELAXED);
+		if (old->list.slots.count == 0 && page->frames_pruned == page->paint_generation)
+			page->frames_pruned = generation;
+		page->paint_generation = generation;
+		page->painted_canvas = page->canvas_generation;
+		page->painted_images_pixels = page->images_pixels_generation;
+	}
 	css_engine_sweep_values(page->css);
 	*out = args.made;
 	return 0;
@@ -4978,11 +5004,14 @@ page_reframe_work(
 	args = argument;
 	page = args->page;
 	count = args->old->list.slots.count;
-	if (count == 0)
+	if (count == 0 && page->paint_turned_count == 0)
 		return EAGAIN;
-	frames = calloc(count, sizeof(*frames));
-	if (frames == NULL)
-		return ENOMEM;
+	frames = NULL;
+	if (count != 0) {
+		frames = calloc(count, sizeof(*frames));
+		if (frames == NULL)
+			return ENOMEM;
+	}
 
 	/* Each frame as the page paints it now, where the list painted it (a frame that now commits apart, or shows nothing, is left to a whole paint). */
 	page->images_variant_clock++;
@@ -5015,9 +5044,9 @@ page_reframe_work(
 		}
 	}
 
-	/* The scene with the new paintings (the scene holds what it keeps). */
-	if (error == 0 && changed)
-		error = paint_scene_reframe(args->old, &page->text, frames, &args->made);
+	/* The scene with the new paintings and maps (the scene holds what it keeps). */
+	if (error == 0 && (changed || page->paint_turned_count != 0))
+		error = paint_scene_reframe(args->old, &page->text, frames, page->paint_turned, page->paint_turned_count, &args->made);
 	for (index = 0; index < count; index++)
 		paint_frame_release(frames[index]);
 	free(frames);
@@ -5099,6 +5128,7 @@ page_paint_work(
 	page->paint_generation = portable_atomic_add_fetch(&page_paint_next, 1U, PORTABLE_RELAXED);
 	page->paint_taken = 0;
 	page->paint_frames_stale = 0;
+	page->paint_turned_count = 0;
 	page->painted_media = page->media_generation;
 	page->painted_media_picture = page->media_picture_generation;
 	page->painted_canvas = page->canvas_generation;
@@ -5537,11 +5567,16 @@ page_update_styles(
 		return error;
 
 	/*
-	 * An engine that made much of a nearly full table of kept calculations is made again: the entries only its old styles
-	 * hold go with it (not while sheets are on their way, which make the engine again anyway).
+	 * An engine or a table of transitions that made much of a nearly full table of kept calculations is made again: the
+	 * entries only its old styles hold go with it (not while sheets are on their way, which make the engine again anyway).
+	 * The transitions hold again only what their values have now, and the engine, whose styles hold their mixes too, is
+	 * made again with them.
 	 */
-	if (page->css != NULL && !page_sheets_pending(page) && css_engine_calc_crowded(page->css))
+	if (page->css != NULL && !page_sheets_pending(page) &&
+	    (css_engine_calc_crowded(page->css) || css_motions_calc_crowded(page->motions))) {
+		css_motions_rehold(page->motions);
 		return page_gather_styles(page);
+	}
 
 	/* Styles that are up to date stay. */
 	if (page->css != NULL &&
@@ -5902,6 +5937,8 @@ page_paint_patch_walk(
 	walk->moving = 0;
 	walk->moved = 0;
 	walk->shown = 0;
+	walk->turned_count = 0;
+	walk->other = 0;
 	depth = 0;
 	whole = LAYOUT_DEPTH_MAX + 2U;
 	left[0] = PAGE_PAINT_ALL;
@@ -5940,7 +5977,7 @@ page_paint_patch_walk(
 				walk->shown++;
 			}
 			if (patch) {
-				error = page_paint_patch_box(page, tree, box, from);
+				error = page_paint_patch_one(page, tree, box, from, walk);
 				if (error != 0)
 					return error;
 
@@ -5958,6 +5995,7 @@ page_paint_patch_walk(
 			if (!patch && box->style->paint_color != from->paint_color && (lines == NULL || lines->fragmented))
 				return EAGAIN;
 			if (patch) {
+				walk->other = 1;
 				recolored = box->style->paint_color != from->paint_color;
 				error = layout_box_patch_paint(tree, box, from);
 				if (error != 0)
@@ -6000,6 +6038,96 @@ page_paint_patch_walk(
 	}
 
 	/* Succeeded: every box of a marked element was reached. */
+	return 0;
+}
+
+/*
+ * Gives one box of a marked element its values (page_paint_patch_box), and
+ * notes whether only its transform changed, the box and what is inside it
+ * staying where they were (a new turn painted by its group's map): the boxes
+ * are noted in turned, any other change in other.
+ */
+static int
+page_paint_patch_one(
+	struct page *page,
+	struct layout_tree *tree,
+	struct layout_box *box,
+	const struct css_style *from,
+	struct page_paint_patch *walk)
+{
+	layout_unit x;
+	layout_unit y;
+	layout_unit width;
+	layout_unit height;
+	layout_unit dx;
+	layout_unit dy;
+	int stack_kept;
+	int turned;
+	int error;
+
+	/* Whether the transform alone differs, on a box whose picture is not looked up again. */
+	turned = layout_box_transform_differs(box, from) && layout_box_paint_alike(box, from) && !page_svg_picture_box(box) &&
+	    !dom_element_is(box->node, DOM_NS_HTML, DOM_TAG_IMG);
+	x = box->x;
+	y = box->y;
+	width = box->width;
+	height = box->height;
+	dx = box->transform_dx;
+	dy = box->transform_dy;
+	stack_kept = tree->stack_kept;
+
+	/* The values. */
+	error = page_paint_patch_box(page, tree, box, from);
+	if (error != 0)
+		return error;
+
+	/* Nothing of it moved, nor did the painting order change. */
+	if (turned && (box->x != x || box->y != y || box->width != width || box->height != height || box->transform_dx != dx ||
+	    box->transform_dy != dy || tree->stack_kept != stack_kept))
+		turned = 0;
+	if (turned && walk->turned_count < PAGE_TURNED_MAX)
+		walk->turned[walk->turned_count++] = box;
+	else
+		walk->other = 1;
+	return 0;
+}
+
+/*
+ * Takes boxes that turned in a patch of the tree that stands, and only them
+ * (page_layout_run): the scene the page's list went into is made again with
+ * their maps later (page_paint_reframe), the boxes noted for it.  Reports 0,
+ * or EAGAIN when the list must be painted again (the caller lets it go).
+ */
+static int
+page_paint_turn(
+	struct page *page,
+	const struct page_paint_patch *patch)
+{
+	size_t index;
+	size_t known;
+
+	/* Only boxes that turned. */
+	if (patch->other || patch->turned_count == 0)
+		return EAGAIN;
+
+	/* Only a list a scene took (one the page still has is painted again). */
+	if (!page->paint_taken)
+		return EAGAIN;
+
+	/* The boxes, with those noted before, for the scene to take later. */
+	for (index = 0; index < patch->turned_count; index++) {
+		for (known = 0; known < page->paint_turned_count; known++) {
+			if (page->paint_turned[known] == patch->turned[index])
+				break;
+		}
+		if (known < page->paint_turned_count)
+			continue;
+		if (page->paint_turned_count == PAGE_TURNED_MAX) {
+			page->paint_turned_count = 0;
+			return EAGAIN;
+		}
+		page->paint_turned[page->paint_turned_count++] = patch->turned[index];
+	}
 	return 0;
 }
 

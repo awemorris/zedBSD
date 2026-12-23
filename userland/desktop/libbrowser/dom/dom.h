@@ -390,6 +390,9 @@ struct dom_attr {
 struct dom_control {
 	struct wb_units value;
 	int dirty;
+	/* The user edited the value since change was last told of (or not needed), and the value it had before the first such edit. */
+	int edited;
+	struct wb_units unedited;
 	size_t caret;
 	size_t anchor;
 	int backward;
@@ -1264,9 +1267,13 @@ enum dom_input_type {
 /* What the style engine asks of a control; these only read the document (validity.c). */
 int dom_input_type(const struct dom_element *element);
 int dom_input_number(int type, const uint16_t *units, size_t length, double *out);
+int dom_input_attribute_number(const struct dom_element *element, int type, const char *name, double *out);
 int dom_control_barred(const struct dom_element *element);
 int dom_control_range(const struct dom_element *element);
 struct dom_element *dom_form_default_button(const struct dom_element *form);
+
+/* The value sanitization of an input by its type, all but that of a color (sanitize.c). */
+int dom_input_sanitize(const struct dom_element *element, struct wb_units *units);
 
 /* Form controls (control.c). */
 int dom_control_kind(const struct dom_element *element);
@@ -1277,6 +1284,7 @@ int dom_control_value(struct dom_element *element, struct wb_units *out);
 int dom_input_set_value(struct dom_element *element, const uint16_t *units, size_t length);
 int dom_input_clone_value(struct dom_element *destination, const struct dom_element *source);
 int dom_control_set_value(struct dom_element *element, const uint16_t *units, size_t length);
+int dom_control_take_edit(struct dom_element *element, struct wb_units *before);
 void dom_control_select(struct dom_control *control, size_t start, size_t end, int backward);
 void dom_control_collapse(struct dom_control *control, size_t offset);
 void dom_control_clamp(struct dom_control *control, size_t length);

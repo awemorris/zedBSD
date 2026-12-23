@@ -1470,6 +1470,62 @@ test_line_directive(void)
 	config.pedantic_errors = 1;
 	run_text(&config, &result);
 	expect_text(&result, "x", 1, 0);
+
+	/* A flag is 1 or 2, then 3, then 4 after a 3: the first word that breaks the order is an error at that word. */
+	run_default("# 5 \"a.c\" 9\nx\n", &result);
+	expect_text(&result, "x", 1, 0);
+	CHECK(strstr(result.messages, "t.c:1:11: error: invalid flag \"9\" in line directive") != NULL);
+	run_default("# 5 \"a.c\" 1 1\nx\n", &result);
+	expect_text(&result, "x", 1, 0);
+	CHECK(strstr(result.messages, "t.c:1:13: error: invalid flag \"1\" in line directive") != NULL);
+	run_default("# 5 \"a.c\" 3 1\nx\n", &result);
+	expect_text(&result, "x", 1, 0);
+	CHECK(strstr(result.messages, "t.c:1:13: error: invalid flag \"1\" in line directive") != NULL);
+	run_default("# 5 \"a.c\" 1 2\nx\n", &result);
+	expect_text(&result, "x", 1, 0);
+	run_default("# 5 \"a.c\" 4\nx\n", &result);
+	expect_text(&result, "x", 1, 0);
+	CHECK(strstr(result.messages, "t.c:1:11: error: invalid flag \"4\" in line directive") != NULL);
+	run_default("# 5 \"a.c\" x\nx\n", &result);
+	expect_text(&result, "x", 1, 0);
+	CHECK(strstr(result.messages, "t.c:1:11: error: invalid flag \"x\" in line directive") != NULL);
+
+	/* What follows the bad flag, or a 4, is warned about once, at its first word. */
+	run_default("# 5 \"a.c\" 9 9\nx\n", &result);
+	expect_text(&result, "x", 1, 1);
+	CHECK(strstr(result.messages, "t.c:1:13: warning: extra tokens at end of line marker") != NULL);
+	run_default("# 5 \"a.c\" 1 3 4 5\nx\n", &result);
+	expect_text(&result, "x", 0, 1);
+	CHECK(strstr(result.messages, "t.c:1:17: warning: extra tokens at end of line marker") != NULL);
+	run_default("# 5 \"a.c\" 1 3 4\nx\n", &result);
+	expect_text(&result, "x", 0, 0);
+
+	/* The line and the name apply after a bad flag too. */
+	run_default("# 5 \"a.c\" 3 1\nx\n", &result);
+	CHECK_STR(result.tokens[0].file, "a.c");
+	CHECK_U64(result.tokens[0].line, 5);
+	CHECK_U64(result.tokens[0].flags & PP_TOKEN_SYSTEM_HEADER, PP_TOKEN_SYSTEM_HEADER);
+
+	/* The flag 3 makes a system header of what follows and of the macros defined there, until a marker with a name and without it. */
+	run_default("a\n# 5 \"h.h\" 1 3\nb\n#define M m1\nM\n# 9 \"m.c\" 2\nc\nM\n", &result);
+	expect_text(&result, "a b m1 c m1", 0, 0);
+	CHECK_U64(result.tokens[0].flags & PP_TOKEN_SYSTEM_HEADER, 0);
+	CHECK_U64(result.tokens[1].flags & PP_TOKEN_SYSTEM_HEADER, PP_TOKEN_SYSTEM_HEADER);
+	CHECK_U64(result.tokens[2].flags & PP_TOKEN_SYSTEM_HEADER, PP_TOKEN_SYSTEM_HEADER);
+	CHECK_U64(result.tokens[3].flags & PP_TOKEN_SYSTEM_HEADER, 0);
+	CHECK_U64(result.tokens[4].flags & PP_TOKEN_SYSTEM_HEADER, PP_TOKEN_SYSTEM_HEADER);
+
+	/* A marker with no name, and #line, keep the file a system header. */
+	run_default("# 5 \"h.h\" 3\n# 20\nb\n#line 30 \"x.c\"\nc\n", &result);
+	expect_text(&result, "b c", 0, 0);
+	CHECK_U64(result.tokens[0].flags & PP_TOKEN_SYSTEM_HEADER, PP_TOKEN_SYSTEM_HEADER);
+	CHECK_U64(result.tokens[1].flags & PP_TOKEN_SYSTEM_HEADER, PP_TOKEN_SYSTEM_HEADER);
+
+	/* Under -pedantic a marker inside a system header is not warned about. */
+	run_config_init(&config, "# 5 \"h.h\" 3\n# 9 \"h.h\" 3\nx\n");
+	config.pedantic = 1;
+	run_text(&config, &result);
+	expect_text(&result, "x", 0, 1);
 }
 
 /* Checks error directive. */
@@ -1574,7 +1630,7 @@ test_preprocessed_mode(void)
 	struct run_config config;
 	struct run_result result;
 
-	/* A line marker sets the file and the number of the next line, and its flags are ignored. */
+	/* A line marker sets the file and the number of the next line. */
 	run_config_init(&config, "# 5 \"h.h\" 1\nx\ny\n");
 	config.preprocessed = 1;
 	run_text(&config, &result);
@@ -1582,6 +1638,18 @@ test_preprocessed_mode(void)
 	CHECK_STR(result.tokens[0].file, "h.h");
 	CHECK_U64(result.tokens[0].line, 5);
 	CHECK_U64(result.tokens[1].line, 6);
+
+	/* Its flag 3 makes a system header until the marker that returns, and a flag out of order is an error. */
+	run_config_init(&config, "# 5 \"h.h\" 1 3\nx\n# 9 \"t.c\" 2\ny\n");
+	config.preprocessed = 1;
+	run_text(&config, &result);
+	expect_text(&result, "x y", 0, 0);
+	CHECK_U64(result.tokens[0].flags & PP_TOKEN_SYSTEM_HEADER, PP_TOKEN_SYSTEM_HEADER);
+	CHECK_U64(result.tokens[1].flags & PP_TOKEN_SYSTEM_HEADER, 0);
+	run_config_init(&config, "# 5 \"h.h\" 9\nq\n");
+	config.preprocessed = 1;
+	run_text(&config, &result);
+	expect_text(&result, "q", 1, 0);
 
 	/* The #define and #undef lines that -dD keeps are dropped, and the macro is not expanded. */
 	run_config_init(&config, "# 7 \"h.h\"\n#define A 1\n#undef A\n#define B(x) x\nA B(2)\n");

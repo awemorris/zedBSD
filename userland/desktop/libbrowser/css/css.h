@@ -2169,6 +2169,38 @@ int css_shape_canonical(const struct vm_string *name, const struct vm_string *va
 int css_offset_path_data_write(const char *data, int absolute, struct wb_units *out);
 int css_offset_shorthand_part(struct vm_heap *heap, const struct vm_string *value, const char *longhand, struct wb_units *out, int *found);
 int css_offset_canonical(const struct vm_string *name, const struct vm_string *value, struct wb_units *out, int *handled);
+/*
+ * The longhands' values of a shorthand an element's style keeps as one
+ * declaration, as css_whole_split reads them: names and absent are the
+ * longhands' names and their words when nothing is said, layers how many
+ * layers the value has, and wide whether it is a CSS-wide keyword.
+ */
+#define CSS_WHOLE_MAX	19U
+
+enum {
+	CSS_WHOLE_BACKGROUND,
+	CSS_WHOLE_MASK,
+	CSS_WHOLE_POSITION,
+	CSS_WHOLE_TRANSITION,
+	CSS_WHOLE_FONT
+};
+
+struct css_whole {
+	const char *const *names;
+	const char *const *absent;
+	size_t count;
+	size_t layers;
+	int kind;
+	int wide;
+	struct wb_units parts[CSS_WHOLE_MAX];
+};
+
+void css_whole_init(struct css_whole *whole);
+void css_whole_release(struct css_whole *whole);
+int css_whole_split(const struct vm_string *shorthand, const struct vm_string *value, int plain, struct css_whole *whole, int *found);
+int css_whole_set(struct css_whole *whole, const struct vm_string *longhand, const struct vm_string *value, int *known, int *changed);
+int css_whole_join(const struct css_whole *whole, struct wb_units *out, int *known);
+int css_whole_position(const struct css_whole *whole, struct wb_units *out, const char **name);
 int css_position_part(const struct vm_string *shorthand, const struct vm_string *value, const struct vm_string *longhand, struct wb_units *out, int *found);
 int css_anchor_canonical(struct vm_heap *heap, const struct vm_string *name, const struct vm_string *value, struct wb_units *out, int *handled);
 int css_position_visibility_serialize(int bits, struct wb_units *out);
@@ -2302,6 +2334,8 @@ int css_style_makes_context(const struct css_style *style, int contained);
 int css_style_paint_only(const struct css_style *kept, const struct css_style *style, int root);
 /* Gives a style another's fill and stroke and the properties that go with them (what an inline svg's picture is drawn of). */
 void css_style_svg_paint_take(struct css_style *style, const struct css_style *from);
+/* Tells whether two styles have the same values of all that css_style_svg_paint_take gives. */
+int css_style_svg_paint_same(const struct css_style *style, const struct css_style *from);
 /* Tells whether two styles have the same transform (its functions, its origin and the individual transform properties). */
 int css_style_transform_same(const struct css_style *kept, const struct css_style *style);
 /* Sets the function told, in place of the changed one, of an element whose style came out different only in what is painted of its box (NULL: changed is told). */
@@ -2367,6 +2401,12 @@ void css_motion_mask_join(struct css_motion_mask *mask, const struct css_motion_
  */
 int css_motions_create(struct css_motions **motions);
 void css_motions_destroy(struct css_motions *motions);
+/*
+ * Makes the table hold again only the kept calculations (css_calc_keep) its values have now, letting go of those only its old
+ * values held; and tells whether it is to do so (it made many entries while the table of them has few free chunks).
+ */
+void css_motions_rehold(struct css_motions *motions);
+int css_motions_calc_crowded(const struct css_motions *motions);
 /* Sets the clock the transitions run by, in seconds (without one, the monotonic clock). */
 void css_motions_set_clock(struct css_motions *motions, double (*clock)(void *context), void *context);
 /* Sets the test of whether the last layout showed an element, which a first change from the style before needs (NULL: all are). */
@@ -2488,6 +2528,8 @@ struct css_record_flag {
  * What a cascade leaves for css_engine_commit besides the style.  The caller provides it and the cascade fills it in.
  *  - flags, flag_count: the marks a lane did not set on nodes (the engine's own cascade sets them at once: count 0)
  *  - anchor_clear: a lane would have set the element's anchor_last to 0
+ *  - takes: an explicit inherit took a value of the parent's that is not inherited otherwise (but box-sizing's): the style
+ *    follows such a value of the parent's, which a style without it does not
  *  - contained, container_missed: a query container's size went into the style / was not known (never set by a lane)
  *  - stop: CSS_STOP_*; anything but CSS_STOP_NONE means the style is not to be used
  *  - em_size: the font size the lengths in font-relative units were measured from (0: the style's own, as a style given
@@ -2501,6 +2543,7 @@ struct css_cascade_record {
 	struct css_record_flag flags[CSS_RECORD_FLAGS];
 	unsigned flag_count;
 	int anchor_clear;
+	int takes;
 	int contained;
 	int container_missed;
 	int stop;

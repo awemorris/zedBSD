@@ -7606,8 +7606,9 @@ view_renew_scene(
 }
 
 /*
- * Makes the view's scene again with the documents of its frames painted anew, when they are all that changed since
- * the page's list went into the scene (page_paint_reframe); reports whether it did (or found the scene standing).
+ * Makes the view's scene again with the documents of its frames painted anew and the maps of the groups of boxes that
+ * turned, when they are all that changed since the page's list went into the scene (page_paint_reframe); reports
+ * whether it did (or found the scene standing).
  */
 static int
 view_reframe_scene(
@@ -7616,17 +7617,17 @@ view_reframe_scene(
 	struct paint_scene *made;
 
 	/* Only the scene of the page's list, which only its frames moved on from. */
-	if (view->scene == NULL || view->scene_generation != view->page->paint_generation || !page_paint_frames_only(view->page))
+	if (view->scene == NULL || view->scene_generation != view->page->paint_generation || !page_paint_reframable(view->page))
 		return 0;
 	if (page_paint_reframe(view->page, view->scene, &made) != 0)
 		return 0;
 
-	/* The new scene in place of the old, under the page's new number (none: the old one stands). */
-	if (made != NULL) {
-		paint_scene_release(view->scene);
-		view->scene = made;
-		view->scene_generation = view->page->paint_generation;
-	}
+	/* The new scene in place of the old, under the page's new number (none: the old one stands, renewed when pixels came since). */
+	if (made == NULL)
+		return !page_paint_pixels_only(view->page) || view_renew_scene(view);
+	paint_scene_release(view->scene);
+	view->scene = made;
+	view->scene_generation = view->page->paint_generation;
 	return 1;
 }
 
