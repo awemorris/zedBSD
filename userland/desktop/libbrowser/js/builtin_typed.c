@@ -889,6 +889,8 @@ typed_alloc_buffer(
 	struct typed_buffer *buffer;
 	struct vm_object *object;
 
+	/* The result is defined on every path (undefined when the buffer is not made). */
+	*result = VM_VALUE_UNDEFINED;
 	if (length > TYPED_BYTES_MAX || max_length > TYPED_BYTES_MAX)
 		return vm_throw_range_error(realm, "Array buffer allocation failed");
 	buffer = vm_heap_alloc(realm->heap, &typed_buffer_type, sizeof(*buffer));
@@ -1925,6 +1927,9 @@ typed_search_key(
 	struct vm_bigint *big;
 	uint64_t low;
 
+	/* The number is defined on every path (a key of bytes does not use it). */
+	*number = 0.0;
+
 	/* A BigInt type: a BigInt in its range (its low 64 bits then carry the sign). */
 	if (typed_type_is_bigint((uint32_t)type)) {
 		big = vm_value_as_bigint(wanted);
@@ -2844,6 +2849,7 @@ view_this(
 {
 	struct vm_object *object;
 
+	*view = NULL;
 	if (vm_value_is_object(this_value)) {
 		object = (struct vm_object *)vm_value_as_cell(this_value);
 		if (object->kind == VM_KIND_DATA_VIEW) {
@@ -3050,6 +3056,8 @@ atomics_index(
 	double length;
 	int thrown;
 	int status;
+
+	*index = 0;
 
 	/* The length is read before the index is converted: a conversion that detaches the buffer does not change it. */
 	length = (double)typed_view_length(view);
