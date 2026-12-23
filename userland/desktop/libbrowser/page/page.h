@@ -852,6 +852,8 @@ struct page {
 	unsigned remote_loads;
 	/* The document came with Cache-Control: no-store (the view keeps no copy of it for Back and Forward). */
 	int no_store;
+	/* The document is what a POST brought (the view asks for it again only by sending a POST anew). */
+	int posted;
 	/* How the document being loaded at once was reached, for its navigation entry (NULL: "navigate"). */
 	const char *navigation_type;
 	/* The page is being closed for good (page_close): its synchronous requests fail at once. */

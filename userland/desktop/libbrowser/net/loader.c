@@ -498,6 +498,9 @@ loader_start(
 			made->cookie_site = strdup(send->cookie_site);
 		if (send->cookie_initiator != NULL)
 			made->cookie_initiator = strdup(send->cookie_initiator);
+		if (send->origin != NULL)
+			made->origin = strdup(send->origin);
+		made->once = send->once;
 		made->cookie_top_level = send->cookie_top_level;
 		made->mode = send->mode;
 		made->frame = send->frame;
@@ -515,7 +518,7 @@ loader_start(
 		/* A copy that could not be made fails the request. */
 		if ((send->method != NULL && made->method == NULL) || (send->headers != NULL && made->headers == NULL) || (send->referrer != NULL && made->referrer == NULL)
 		    || (send->cookie_site != NULL && made->cookie_site == NULL) || (send->cookie_initiator != NULL && made->cookie_initiator == NULL)
-		    || (send->body != NULL && send->body_length > 0 && made->body == NULL)) {
+		    || (send->origin != NULL && made->origin == NULL) || (send->body != NULL && send->body_length > 0 && made->body == NULL)) {
 			loader_free(made);
 			return ENOMEM;
 		}
@@ -714,6 +717,27 @@ net_request_timing(
 {
 	/* The request's times, all at once. */
 	*timing = request->timing;
+}
+
+/*
+ * Tells whether the request that brought a response, after its redirects, was a
+ * POST (one a redirect turned into a GET was not).
+ */
+int
+net_request_posted(
+	const struct net_request *request)
+{
+	int differs;
+
+	/* No method is a GET. */
+	if (request->method == NULL)
+		return 0;
+	differs = strcmp(request->method, "POST");
+	if (differs != 0)
+		return 0;
+
+	/* It posted. */
+	return 1;
 }
 
 /* Gives a request's response (its final URL, status, Content-Type and body), valid in its callback. */
@@ -2148,9 +2172,12 @@ loader_begin(
 	if (running >= WB_OS_POLL_MAX - 2U)
 		return EMFILE;
 
-	/* A kept connection (an HTTP/1.1 one) is for a request that does not offer h2 and whose kept connection did not fail. */
+	/*
+	 * A kept connection (an HTTP/1.1 one) is for a request that does not offer h2, whose kept connection did not fail, and
+	 * that may be sent again (the server may close a kept connection while the request is on its way).
+	 */
 	pooled = 0;
-	if (!request->retried && request->offer == NET_TLS_OFFER_H1)
+	if (!request->retried && !request->once && request->offer == NET_TLS_OFFER_H1)
 		pooled = 1;
 
 	/* A kept connection to the place, when there is one; none kept too long. */
@@ -2929,6 +2956,8 @@ loader_finish(
 	int64_t delta;
 	long number;
 	int differs;
+	char *null_origin;
+	int same;
 	int moved;
 	int recording;
 	int redirected;
@@ -3077,6 +3106,25 @@ loader_finish(
 		request->body = NULL;
 		request->body_length = 0;
 		request->has_body = 0;
+
+		/* Nor do the header lines that described the body, and a GET may be sent again. */
+		if (request->headers != NULL)
+			net_http_drop_body_headers(request->headers);
+		request->once = 0;
+	}
+
+	/* Its origin is told to no other origin it is redirected to. */
+	same = 1;
+	if (request->origin != NULL)
+		same = net_url_same_origin(&request->url, &next);
+	if (!same) {
+		null_origin = strdup("null");
+		if (null_origin == NULL) {
+			net_url_release(&next);
+			return ENOMEM;
+		}
+		free(request->origin);
+		request->origin = null_origin;
 	}
 
 	/* A request that keeps cookies only in its own origin stops once a hop leaves it. */
@@ -3668,6 +3716,7 @@ loader_free(
 	free(request->referrer);
 	free(request->cookie_site);
 	free(request->cookie_initiator);
+	free(request->origin);
 	free(request->body);
 	free(request);
 }
@@ -5006,6 +5055,7 @@ loader_request_text(
 	send.cookie_site = request->cookie_site;
 	send.cookie_initiator = request->cookie_initiator;
 	send.cookie_top_level = request->cookie_top_level;
+	send.origin = request->origin;
 	send.mode = request->mode;
 	send.frame = request->frame;
 	send.scripted = request->scripted;

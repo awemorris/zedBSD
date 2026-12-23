@@ -317,6 +317,8 @@ struct browser_view {
 	char *history[VIEW_HISTORY_MAX];
 	/* The URL each step's page was reached from (NULL: none), to send the same Referer again on Back, Forward and reload. */
 	char *history_referrer[VIEW_HISTORY_MAX];
+	/* Whether each step's page is what a POST brought, which is never asked for again without its body being sent anew. */
+	char history_posted[VIEW_HISTORY_MAX];
 	size_t history_count;
 	size_t history_index;
 	layout_unit scroll_y;
@@ -480,6 +482,8 @@ struct browser_view {
 	char *finishing_url;
 	/* Whether the document that arrived last came with no-store, the sandboxing flags its headers set, and the pages kept for Back and Forward, the oldest first. */
 	int arrived_no_store;
+	/* Whether a POST brought it (after its redirects). */
+	int arrived_posted;
 	/* The status code of the document's response (0: none). */
 	int arrived_status;
 	unsigned arrived_sandbox;
@@ -567,8 +571,10 @@ static int view_pixels(const uint32_t *pixels, unsigned width, unsigned height, 
 static int view_target(const struct browser_target *target);
 static uint64_t view_clock(void);
 static double view_since(uint64_t epoch);
-static int view_navigate(struct browser_view *view, const char *path, int step, size_t history_index, const char *referrer, int policy, const char *initiator);
-static int view_follow(struct browser_view *view, const char *target, int from_page, const char *referrer, int policy, const char *initiator);
+static int view_navigate(struct browser_view *view, const char *path, int step, size_t history_index, const char *referrer, int policy, const char *initiator, const struct bind_post *post);
+static void view_warn_insecure_post(struct browser_view *view, const char *initiator, const char *path);
+static int view_keeps_page(struct browser_view *view, const struct net_response *response, const char *url, const char **reason);
+static int view_follow(struct browser_view *view, const char *target, int from_page, const char *referrer, int policy, const char *initiator, const struct bind_post *post);
 static void view_script_navigation(struct browser_view *view);
 static void view_script_navigation_of(struct browser_view *view, struct page *page, const char *from, int step, size_t history_index);
 static void view_parse_navigation(struct browser_view *view);
@@ -590,7 +596,7 @@ static void view_page_adopt(struct browser_view *view, struct page *page);
 static int view_start_load(struct browser_view *view, const char *path, int step, size_t history_index, const char *referrer, int policy, const char *initiator);
 static void view_document_arrived(void *context, struct net_request *request);
 static void view_document_progress(void *context, struct net_request *request);
-static void view_arrival_head(struct browser_view *view, const struct net_progress *progress);
+static void view_arrival_head(struct browser_view *view, struct net_request *request, const struct net_progress *progress);
 static void view_arrival_start(struct browser_view *view);
 static void view_arrival_grow(struct browser_view *view, const unsigned char *bytes, size_t length);
 static void view_arrival_finish(struct browser_view *view, const unsigned char *bytes, size_t length, const char *url, const char *mime, size_t mime_length);
@@ -690,7 +696,7 @@ static void view_pointer_at(const struct browser_view *view, float x, float y, i
 static unsigned view_bind_modifiers(uint32_t modifiers);
 static void view_changed(struct browser_view *view);
 static int view_click(struct browser_view *view, float x, float y, uint32_t modifiers, uint32_t contact);
-static void view_follow_link(struct browser_view *view, const char *href, const char *referrer, int referrer_policy, const char *initiator);
+static void view_follow_link(struct browser_view *view, const char *href, const char *referrer, int referrer_policy, const char *initiator, const struct bind_post *post);
 static int view_refuses_top_data(struct browser_view *view, const char *href);
 static int view_link_runs_script(const char *href);
 static void view_before_unload(struct browser_view *view);
@@ -920,6 +926,7 @@ view_before_unload(
 	struct vm_agent *began;
 	struct bind_open_request asked;
 	struct page *page;
+	struct bind_post *post;
 	char *dropped;
 	int replace;
 	int policy;
@@ -941,8 +948,9 @@ view_before_unload(
 	vm_agent_clear_deadline(agent);
 	vm_agent_unit_end(began);
 
-	/* A navigation or a new window asked for while the page was being left is not taken. */
-	dropped = bind_take_navigation(page->window, &replace, &policy);
+	/* A navigation or a new window asked for while the page was being left is not taken, nor what it posts. */
+	dropped = bind_take_navigation(page->window, &replace, &policy, &post);
+	free(post);
 	free(dropped);
 	if (bind_take_open(page->window, &asked))
 		bind_open_request_release(&asked);
@@ -1088,7 +1096,7 @@ browser_view_load(
 	wb_buffer_release(&base);
 	if (error == 0) {
 		view_before_unload(view);
-		error = view_navigate(view, wb_buffer_string(&path), VIEW_STEP_NEW, view->history_index, NULL, 0, NULL);
+		error = view_navigate(view, wb_buffer_string(&path), VIEW_STEP_NEW, view->history_index, NULL, 0, NULL, NULL);
 	}
 	wb_buffer_release(&path);
 	if (error != 0)
@@ -1110,7 +1118,7 @@ browser_view_follow(
 	windowed = view_front_window(view);
 	if (windowed)
 		return view_front_load(view, target, 1);
-	return view_follow(view, target, 0, NULL, 0, NULL);
+	return view_follow(view, target, 0, NULL, 0, NULL, NULL);
 }
 
 /*
@@ -1127,7 +1135,8 @@ view_follow(
 	int from_page,
 	const char *referrer_given,
 	int policy,
-	const char *initiator)
+	const char *initiator,
+	const struct bind_post *post)
 {
 	struct wb_buffer path;
 	struct wb_buffer referrer;
@@ -1154,7 +1163,7 @@ view_follow(
 	/* Its page, as a new step of the history. */
 	view_before_unload(view);
 	error = view_navigate(view, wb_buffer_string(&path), VIEW_STEP_NEW, view->history_index, referrer.length != 0 ? wb_buffer_string(&referrer) : NULL, policy,
-	    from_page && view->page != NULL ? (initiator != NULL ? initiator : page_cookie_initiator(view->page)) : NULL);
+	    from_page && view->page != NULL ? (initiator != NULL ? initiator : page_cookie_initiator(view->page)) : NULL, post);
 	wb_buffer_release(&path);
 	wb_buffer_release(&referrer);
 	if (error != 0)
@@ -1222,6 +1231,7 @@ browser_view_go(
 	struct browser_view *view,
 	int steps)
 {
+	static const char resend[] = "The page is the answer to a form that was sent; it is not sent again.";
 	size_t index;
 	int possible;
 	int error;
@@ -1246,9 +1256,17 @@ browser_view_go(
 	else
 		index += (size_t)steps;
 
-	view_before_unload(view);
-
 	/* A reload goes to the URL the page's scripts gave it last, even in the same turn. */
+	(void)view_update_location(view);
+
+	/* A page a POST brought is not loaded again: it stays as it is, and the console says why. */
+	if (steps == 0 && view->history_posted[index]) {
+		view_console(view, 1, resend, sizeof(resend) - 1U);
+		return 0;
+	}
+
+	/* The page shown hears beforeunload, which may give its step another URL (replaceState) for the reload to go to. */
+	view_before_unload(view);
 	(void)view_update_location(view);
 
 	/* A page kept for that step comes back as it was left. */
@@ -1258,8 +1276,14 @@ browser_view_go(
 			return error;
 	}
 
+	/* Nor is one the history kept no page of asked for: the step fails, with nothing sent. */
+	if (view->history_posted[index]) {
+		view_failed(view, view->history[index], ECANCELED, resend);
+		return ECANCELED;
+	}
+
 	/* Loads the destination without publishing its history index before success. */
-	error = view_navigate(view, view->history[index], VIEW_STEP_KEEP, index, view->history_referrer[index], NET_REFERRER_UNSAFE_URL, NULL);
+	error = view_navigate(view, view->history[index], VIEW_STEP_KEEP, index, view->history_referrer[index], NET_REFERRER_UNSAFE_URL, NULL, NULL);
 	if (error != 0)
 		return error;
 
@@ -6337,7 +6361,8 @@ view_navigate(
     size_t history_index,
     const char *referrer,
     int policy,
-    const char *initiator)
+    const char *initiator,
+    const struct bind_post *post)
 {
 	struct page *page;
 	int background;
@@ -6346,6 +6371,21 @@ view_navigate(
 
 	/* A navigation begins: its marks start over. */
 	view_stats_navigation(&view->stats);
+
+	/* What posts is always a request of its own: never read at once, nor asked for with a GET in its place. */
+	if (post != NULL) {
+		remote = page_net_is_remote(path);
+		if (!remote || view->loader == NULL) {
+			view_failed(view, path, ENOTSUP, "");
+			return ENOTSUP;
+		}
+		error = view_start_request(view, path, step, history_index, referrer, policy, initiator, "POST", post->content_type, post->body, post->length);
+		if (error != 0)
+			return error;
+
+		/* Succeeded: the destination is pending and the current page remains shown. */
+		return 0;
+	}
 
 	/* Whether an http or https page is fetched without blocking: never without a loader, the first one only when asked. */
 	remote = page_net_is_remote(path);
@@ -6702,6 +6742,7 @@ view_show_page(
 			free(view->history_referrer[0]);
 			memmove(view->history, view->history + 1, (VIEW_HISTORY_MAX - 1U) * sizeof(view->history[0]));
 			memmove(view->history_referrer, view->history_referrer + 1, (VIEW_HISTORY_MAX - 1U) * sizeof(view->history_referrer[0]));
+			memmove(view->history_posted, view->history_posted + 1, (VIEW_HISTORY_MAX - 1U) * sizeof(view->history_posted[0]));
 			view->history_count--;
 			for (index = view->kept_count; index > 0; index--) {
 				if (view->kept[index - 1U].index == 0)
@@ -6731,6 +6772,9 @@ view_show_page(
 		/* Publishes the destination only after its page has replaced the old one. */
 		view->history_index = history_index;
 	}
+
+	/* Whether the step's page is what a POST brought. */
+	view->history_posted[view->history_index] = (char)(page->posted != 0);
 
 	/* Its title (it is laid out at the view's size when it is drawn). */
 	wb_buffer_clear(&view->title);
@@ -6781,6 +6825,7 @@ view_start_request(
 	struct net_send send;
 	struct wb_buffer headers;
 	char *copy;
+	int web;
 	int error;
 
 	/* One load at a time. */
@@ -6794,6 +6839,7 @@ view_start_request(
 	if (copy == NULL)
 		return ENOMEM;
 	view->arrived_no_store = 0;
+	view->arrived_posted = 0;
 	view->arrived_sandbox = 0;
 	free(view->arrived_headers);
 	view->arrived_headers = NULL;
@@ -6815,6 +6861,29 @@ view_start_request(
 		send.method = "POST";
 		send.body = body != NULL ? body : none;
 		send.body_length = body != NULL ? body_length : 0U;
+
+		/* It says where it was started from, "null" for a document with no web origin. */
+		send.origin = "null";
+		web = 0;
+		if (initiator != NULL)
+			web = page_net_is_remote(initiator);
+
+		/*
+		 * A new window's request brings its referrer already worked out, under
+		 * no policy to hold the origin back by: an empty one means the opener's
+		 * policy hides where it comes from, and the origin is hidden with it.
+		 */
+		if (web && (referrer != NULL || policy != NET_REFERRER_UNSAFE_URL))
+			send.origin = initiator;
+
+		/* It goes to the server, never to a kept response, and reaches it at most once: it is not sent again when a connection is lost. */
+		send.cache = NET_CACHE_NO_CACHE;
+		send.once = 1;
+
+		/* What a secure page sends to an insecure address is told to the console. */
+		view_warn_insecure_post(view, initiator, path);
+
+		/* The body's type, as a header line. */
 		if (content_type != NULL && content_type[0] != '\0') {
 			error = wb_buffer_printf(&headers, "Content-Type: %s\r\n", content_type);
 			send.headers = wb_buffer_string(&headers);
@@ -6862,6 +6931,8 @@ view_document_arrived(
 	size_t mime_length;
 	int64_t first_byte_us;
 	enum dom_document_content content;
+	const char *reason;
+	int kept;
 	int error;
 
 	/* The document's request is over. */
@@ -6905,9 +6976,31 @@ view_document_arrived(
 		first_byte_us = wb_stats_now_us();
 	view_stats_mark(&view->stats, VIEW_MARK_FIRST_BYTE, first_byte_us);
 	response = net_request_response(request);
+
+	/* A response that brings no document leaves the page shown, and the history, and the load stops. */
+	reason = "";
+	kept = view_keeps_page(view, response, url, &reason);
+	if (kept != 0) {
+		/* Nothing read of it as it came goes on. */
+		view_prefetch_clear(view);
+		view_parse_discard(view);
+		path = view->pending_path;
+		view->pending_path = NULL;
+		free(view->pending_referrer);
+		view->pending_referrer = NULL;
+
+		/* With no page to leave shown (a view's first), the load says why the view shows none. */
+		if (view->page == NULL)
+			view_failed(view, path, kept, reason);
+		else if (view->callbacks.load != NULL)
+			view->callbacks.load(view->callbacks.context, view, BROWSER_LOAD_STOPPED, path, 0, "");
+		free(path);
+		return;
+	}
 	mime = wb_buffer_string(&response->content_type);
 	mime_length = response->content_type.length;
 	view->arrived_no_store = response->no_store;
+	view->arrived_posted = net_request_posted(request);
 	view->arrived_status = response->status;
 	view->arrived_sandbox = page_policy_sandbox((const char *)response->headers.data, response->headers.length);
 
@@ -6978,7 +7071,7 @@ view_document_progress(
 
 	/* The head decides whether it may be read as it comes. */
 	if (progress.head && view->arrival == VIEW_ARRIVAL_AWAITED)
-		view_arrival_head(view, &progress);
+		view_arrival_head(view, request, &progress);
 
 	/* Its bytes wait until the first three tell the encoding, then go to the page that parses them. */
 	if (view->arrival == VIEW_ARRIVAL_HEAD && progress.bytes.length != 0) {
@@ -7003,6 +7096,7 @@ view_document_progress(
 static void
 view_arrival_head(
 	struct browser_view *view,
+	struct net_request *request,
 	const struct net_progress *progress)
 {
 	enum dom_document_content content;
@@ -7044,6 +7138,9 @@ view_arrival_head(
 		return;
 	view->arrived_timing = progress->timing;
 	view->arrived_no_store = no_store;
+
+	/* The head is the final answer's, so the request's method is the one that brought it. */
+	view->arrived_posted = net_request_posted(request);
 	view->arrived_status = progress->status;
 	view->arrived_sandbox = page_policy_sandbox(headers, length);
 
@@ -7319,6 +7416,7 @@ view_commit_document(
 	error = view_make_page(view, view->pending_began_us, &page);
 	if (error == 0) {
 		page->no_store = view->arrived_no_store;
+		page->posted = view->arrived_posted;
 		page_sandbox_add(page, view->arrived_sandbox);
 
 		/* The Content-Security-Policies its response's headers carry, read before its first script runs. */
@@ -7891,6 +7989,7 @@ view_prefetch_page(
 	error = view_make_page(view, view->pending_began_us, &page);
 	if (error == 0) {
 		page->no_store = view->arrived_no_store;
+		page->posted = view->arrived_posted;
 		page_sandbox_add(page, view->arrived_sandbox);
 
 		/* The Content-Security-Policies its response's headers carry and its referrer, before its first script runs. */
@@ -9043,6 +9142,9 @@ view_update_location(
 {
 	char *path;
 	char *step;
+	size_t length;
+	size_t old_length;
+	int differs;
 
 	/* The same URL is no change. */
 	if (view->page == NULL || view->page->base == NULL || view->path == NULL)
@@ -9058,6 +9160,15 @@ view_update_location(
 		free(step);
 		return 0;
 	}
+
+	/* A URL that differs in more than its fragment is no longer the POST's: a reload asks for it with GET. */
+	length = strcspn(path, "#");
+	old_length = strcspn(view->path, "#");
+	differs = 1;
+	if (length == old_length)
+		differs = strncmp(path, view->path, length);
+	if (differs != 0 && view->history_index < view->history_count)
+		view->history_posted[view->history_index] = 0;
 
 	/* The location and the step shown. */
 	free(view->path);
@@ -9868,7 +9979,7 @@ view_click(
 	error = page_click_activate(view->page, &pointer, &href, &follow);
 	view_changed(view);
 	if (error == 0 && follow)
-		view_follow_link(view, wb_buffer_string(&href), NULL, 0, NULL);
+		view_follow_link(view, wb_buffer_string(&href), NULL, 0, NULL, NULL);
 	wb_buffer_release(&href);
 	return error;
 }
@@ -10071,7 +10182,7 @@ browser_view_open(
 		error = view_start_request(view, wb_buffer_string(&path), VIEW_STEP_NEW, view->history_index, referrer, NET_REFERRER_UNSAFE_URL,
 		    request->opener_origin, "POST", request->content_type, request->body, request->body_length);
 	else
-		error = view_navigate(view, wb_buffer_string(&path), VIEW_STEP_NEW, view->history_index, referrer, NET_REFERRER_UNSAFE_URL, request->opener_origin);
+		error = view_navigate(view, wb_buffer_string(&path), VIEW_STEP_NEW, view->history_index, referrer, NET_REFERRER_UNSAFE_URL, request->opener_origin, NULL);
 	wb_buffer_release(&path);
 	return error;
 }
@@ -10129,6 +10240,7 @@ view_script_navigation_of(
 	struct wb_buffer referrer;
 	struct wb_buffer given;
 	const char *started;
+	struct bind_post *post;
 	char *location;
 	int replace;
 	int referrer_policy;
@@ -10143,7 +10255,7 @@ view_script_navigation_of(
 	started = NULL;
 	if (bind_navigation_initiator(page->window, &initiator))
 		started = initiator.text;
-	location = bind_take_navigation(page->window, &replace, &referrer_policy);
+	location = bind_take_navigation(page->window, &replace, &referrer_policy, &post);
 	if (location == NULL) {
 		wb_buffer_release(&given);
 		return;
@@ -10152,8 +10264,9 @@ view_script_navigation_of(
 	/* A new step from the page shown is followed like a link, which the program hears of. */
 	if (!replace && page == view->page) {
 		view->navigation_scripted = scripted;
-		view_follow_link(view, location, foreign ? wb_buffer_string(&given) : NULL, referrer_policy, started);
+		view_follow_link(view, location, foreign ? wb_buffer_string(&given) : NULL, referrer_policy, started, post);
 		view->navigation_scripted = 0;
+		free(post);
 		free(location);
 		wb_buffer_release(&given);
 		return;
@@ -10161,6 +10274,7 @@ view_script_navigation_of(
 
 	/* A page opens no data: URL as the top-level document. */
 	if (view_refuses_top_data(view, location)) {
+		free(post);
 		free(location);
 		wb_buffer_release(&given);
 		return;
@@ -10168,6 +10282,7 @@ view_script_navigation_of(
 
 	/* A page that is not a local file opens no local file. */
 	if (!page_may_open(from, location)) {
+		free(post);
 		free(location);
 		wb_buffer_release(&given);
 		return;
@@ -10178,6 +10293,7 @@ view_script_navigation_of(
 	if (view->callbacks.link != NULL)
 		policy = view->callbacks.link(view->callbacks.context, view, location);
 	if (policy != BROWSER_POLICY_ALLOW) {
+		free(post);
 		free(location);
 		wb_buffer_release(&given);
 		return;
@@ -10206,10 +10322,11 @@ view_script_navigation_of(
 		if (page == view->page)
 			view_before_unload(view);
 		view->navigation_scripted = scripted;
-		(void)view_navigate(view, wb_buffer_string(&path), step, history_index, referrer.length != 0 ? wb_buffer_string(&referrer) : NULL, referrer_policy, started);
+		(void)view_navigate(view, wb_buffer_string(&path), step, history_index, referrer.length != 0 ? wb_buffer_string(&referrer) : NULL, referrer_policy, started, post);
 		view->navigation_scripted = 0;
 		wb_buffer_release(&referrer);
 	}
+	free(post);
 	wb_buffer_release(&path);
 	wb_buffer_release(&given);
 }
@@ -10224,7 +10341,8 @@ view_follow_link(
 	const char *href,
 	const char *referrer,
 	int referrer_policy,
-	const char *initiator)
+	const char *initiator,
+	const struct bind_post *post)
 {
 	enum browser_policy policy;
 	struct wb_buffer line;
@@ -10253,7 +10371,7 @@ view_follow_link(
 
 	/* An allowed link is followed. */
 	if (policy == BROWSER_POLICY_ALLOW)
-		(void)view_follow(view, href, 1, referrer, referrer_policy, initiator);
+		(void)view_follow(view, href, 1, referrer, referrer_policy, initiator, post);
 }
 
 /*
@@ -10279,6 +10397,77 @@ view_refuses_top_data(
 		view_console(view, 2, wb_buffer_string(&line), line.length);
 	wb_buffer_release(&line);
 	return 1;
+}
+
+/* Tells the console that a secure page's form sends what it holds to an insecure address (it is sent all the same). */
+static void
+view_warn_insecure_post(
+	struct browser_view *view,
+	const char *initiator,
+	const char *path)
+{
+	static const char secure[] = "https:";
+	static const char insecure[] = "http:";
+	struct wb_buffer line;
+	int differs;
+	int error;
+
+	/* Only from https. */
+	if (initiator == NULL)
+		return;
+	differs = strncmp(initiator, secure, sizeof(secure) - 1U);
+	if (differs != 0)
+		return;
+
+	/* Only to http. */
+	differs = strncmp(path, insecure, sizeof(insecure) - 1U);
+	if (differs != 0)
+		return;
+
+	/* The line, a warning. */
+	wb_buffer_init(&line);
+	error = wb_buffer_printf(&line, "A form on a secure page is sent to an insecure address: %s", path);
+	if (error == 0)
+		view_console(view, 1, wb_buffer_string(&line), line.length);
+	wb_buffer_release(&line);
+}
+
+/*
+ * Tells whether a top-level document's response brings no document to show: 204
+ * and 205 say there is none, and an attachment is a file to save, which the view
+ * cannot do yet (the console says so).  Returns 0 for a document, else an errno
+ * value, and *reason the text that says why.
+ */
+static int
+view_keeps_page(
+	struct browser_view *view,
+	const struct net_response *response,
+	const char *url,
+	const char **reason)
+{
+	struct wb_buffer line;
+	int attachment;
+	int error;
+
+	/* No content. */
+	if (response->status == 204 || response->status == 205) {
+		*reason = "The response brought no document.";
+		return ECANCELED;
+	}
+
+	/* A document to show. */
+	attachment = page_policy_attachment((const char *)response->headers.data, response->headers.length);
+	if (!attachment)
+		return 0;
+
+	/* A download, which is not made. */
+	wb_buffer_init(&line);
+	error = wb_buffer_printf(&line, "Downloads are not supported yet, so no file is saved: %s", url);
+	if (error == 0)
+		view_console(view, 1, wb_buffer_string(&line), line.length);
+	wb_buffer_release(&line);
+	*reason = "Downloads are not supported yet.";
+	return ENOTSUP;
 }
 
 /* Tells whether a link's href is a javascript: URL. */
@@ -10586,7 +10775,7 @@ view_activate(
 
 	/* The link, when there is one, is followed. */
 	if (found)
-		view_follow_link(view, wb_buffer_string(&href), NULL, 0, NULL);
+		view_follow_link(view, wb_buffer_string(&href), NULL, 0, NULL, NULL);
 	wb_buffer_release(&href);
 
 	/* Succeeded: the element is activated. */

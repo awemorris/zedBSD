@@ -4199,6 +4199,7 @@ window_release(
 	wb_buffer_release(&window->embedder_origins);
 	bind_csp_release(window);
 	free(window->top_navigation);
+	free(window->top_navigation_post);
 	free(window->top_navigation_referrer);
 	if (window->open_request != NULL) {
 		bind_open_request_release(window->open_request);
@@ -4255,6 +4256,7 @@ window_trace(
 	VM_HEAP_VISIT_FIELD(heap, window->location);
 	vm_heap_visit(heap, &window->follow_hyperlink);
 	vm_heap_visit(heap, &window->submit_form);
+	vm_heap_visit(heap, &window->navigation_handoff);
 	vm_heap_visit(heap, &window->violation_hook);
 	vm_heap_visit(heap, &window->storage_hook);
 	vm_heap_visit(heap, &window->nonce_reader);
