@@ -3725,7 +3725,11 @@ which are accepted and have no effect (but see
 .B target
 below).
 .B alias
-makes the declaration another name of the symbol it gives.
+makes the declaration another name of the symbol it gives; a declaration that
+also defines the name (a function body, an initializer, or an object declared
+without
+.BR extern )
+is an error.
 .PP
 Some attributes mean something only on some declarations; elsewhere they are
 ignored with a warning (none in a system header) or are an error.

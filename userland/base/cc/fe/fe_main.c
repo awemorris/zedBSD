@@ -638,15 +638,12 @@ resolve_aliases(
 		if (entity->attrs.alias == NULL)
 			continue;
 
-		/* An alias defines nothing of its own. */
-		if (entity->function != NULL || entity->defined != 0) {
+		/* An alias defines nothing of its own, so a definition of its name, a tentative one included, is an error. */
+		if (entity->function != NULL || entity->defined != 0 || entity->tentative != 0) {
 			zc_error(ctx->diag, &entity->loc, "'%s' is defined and is also an alias", entity->name);
 			failed = 1;
 			continue;
 		}
-
-		/* A declaration without extern and without an initializer is not a tentative definition when it names an alias. */
-		entity->tentative = 0;
 
 		/* The target is a function or object of the same kind that this unit defines. */
 		target = NULL;

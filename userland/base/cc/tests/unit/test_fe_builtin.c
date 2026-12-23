@@ -2262,10 +2262,10 @@ test_alias_attribute(void)
 
 	fe_test_close(&unit);
 
-	/* An alias of an object declared without extern is not a tentative definition of its own. */
+	/* An alias of an object declared extern defines nothing of its own. */
 	status = open_unit(&unit, "x86_64",
 	                   "int b = 5;\n"
-	                   "int a __attribute__((alias(\"b\")));\n"
+	                   "extern int a __attribute__((alias(\"b\")));\n"
 	                   "int get(void) { return a; }\n",
 	                   0);
 	CHECK_I64(status, 0);
@@ -2282,9 +2282,12 @@ test_alias_attribute(void)
 
 	fe_test_close(&unit);
 
-	/* With an initializer it is a definition, and another alias is not a target. */
+	/* With an initializer it is a definition, without extern a tentative one, and another alias is not a target. */
 	CHECK_U64(compile_errors_of("int b = 5;\nint a __attribute__((alias(\"b\"))) = 3;\n"), 1);
-	CHECK_U64(compile_errors_of("int b = 5;\nint a __attribute__((alias(\"b\")));\nint c __attribute__((alias(\"a\")));\n"), 1);
+	CHECK_U64(compile_errors_of("int b = 5;\nint a __attribute__((alias(\"b\")));\n"), 1);
+	CHECK_U64(compile_errors_of("int b[3];\nint a[3] __attribute__((alias(\"b\")));\n"), 1);
+	CHECK_U64(compile_errors_of("int b = 5;\nextern int a __attribute__((alias(\"b\")));\nint a;\n"), 1);
+	CHECK_U64(compile_errors_of("int b = 5;\nextern int a __attribute__((alias(\"b\")));\nextern int c __attribute__((alias(\"a\")));\n"), 1);
 
 	/* A name given by an asm label is the name of the target. */
 	CHECK_U64(compile_errors_of("void f(void) __asm__(\"real\");\nvoid f(void) { }\nvoid g(void) __attribute__((alias(\"real\")));\n"), 0);
