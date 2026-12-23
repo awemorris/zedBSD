@@ -45,7 +45,7 @@ A socket that is already bound cannot be bound again.
 No socket file is made at a path that ends in a slash: the call fails with
 .B ENOENT
 when the name is free and with
-.B EEXIST
+.B EADDRINUSE
 when it is taken.
 .PP
 For
@@ -71,6 +71,16 @@ and the caller is not the superuser.
 .TP
 .B EADDRINUSE
 For an Internet socket, the port is already in use.
+For
+.BR AF_UNIX ,
+the path names something that exists already, whatever its type, a socket file
+left by an earlier program included; or it is
+.B /
+or its last component is
+.B .
+or
+.BR .. ,
+and it resolves.
 .TP
 .B EADDRNOTAVAIL
 For an Internet socket, the address does not belong to a live interface.
@@ -100,7 +110,6 @@ The socket does not support
 For
 .BR AF_UNIX ,
 errors from creating the socket file in the file system, such as
-.BR EEXIST ,
 .B ENOENT
 or
 .BR EACCES ,

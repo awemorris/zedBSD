@@ -24,8 +24,9 @@
  * as install does, keeps the file; that the permission and read-only
  * refusals come before the slash; that a mounted name with a slash is busy;
  * that names changed just before the namespace transaction are judged as they
- * are then; and that references, path buffers, transactions, storage guards
- * and open files balance after every call.
+ * are then; that a socket whose bind was refused can still be bound, once;
+ * and that references, path buffers, transactions, storage guards and open
+ * files balance after every call.
  *
  * Build and run from the top of the tree:
  *   sh tests/name-slash-host-test.sh
@@ -168,9 +169,9 @@ static const struct row rows[] = {
 	{ "mkfifo(P)", OP_MKFIFO, EINVAL,
 	    { EEXIST, EEXIST, EEXIST, EEXIST, EEXIST, EEXIST,
 	      0, ENOENT, EEXIST, EEXIST, EEXIST, EEXIST } },
-	{ "bind(P)", OP_BIND, EINVAL,
-	    { EEXIST, EEXIST, EEXIST, EEXIST, EEXIST, EEXIST,
-	      0, ENOENT, EEXIST, EEXIST, EEXIST, EEXIST } },
+	{ "bind(P)", OP_BIND, EADDRINUSE,
+	    { EADDRINUSE, EADDRINUSE, EADDRINUSE, EADDRINUSE, EADDRINUSE, EADDRINUSE,
+	      0, ENOENT, EADDRINUSE, EADDRINUSE, EADDRINUSE, EADDRINUSE } },
 	{ "stat(P)", OP_STAT, 0,
 	    { 0, ENOTDIR, 0, 0, 0, 0,
 	      ENOENT, ENOENT, 0, ENOTDIR, ENOTDIR, ENOENT } },
@@ -269,6 +270,8 @@ static void test_install(void);
 static void test_descriptor(void);
 static void test_refusals(void);
 static void test_races(void);
+static void test_bind_again(void);
+static int run_bind(struct socket *socket, const char *path);
 static void check_race(const char *label, const char *remove, const char *make, enum inode_type type, enum operation operation, const char *path, int expected);
 
 /* The operations of the file system in memory. */
@@ -309,6 +312,7 @@ main(void)
 	test_descriptor();
 	test_refusals();
 	test_races();
+	test_bind_again();
 
 	/* Reports a failed run. */
 	if (failures != 0) {
@@ -1540,7 +1544,6 @@ run_call(
 {
 	uintptr_t args[6];
 	struct socket *socket;
-	struct sockaddr_un address;
 	struct stat status;
 	intptr_t result;
 	unsigned index;
@@ -1614,15 +1617,7 @@ run_call(
 		if (socket == NULL)
 			abort();
 		socket->family = AF_UNIX;
-		kern_memset(&address, 0, sizeof(address));
-		address.sun_family = AF_UNIX;
-		kern_strcpy(address.sun_path, path);
-		error = unix_socket_bind_path(socket,
-					      &cwd,
-					      &user,
-					      022,
-					      (struct sockaddr *)&address,
-					      sizeof(address));
+		error = run_bind(socket, path);
 		free(socket);
 
 		/* A bound socket holds its path; the test lets it go here. */
@@ -2084,7 +2079,7 @@ test_races(void)
 	check_race("new becomes a file under rename(src,new/)", NULL, "new", INODE_REG, OP_RENAME_ONTO, "new/", ENOTDIR);
 	check_race("none is made under link(src,none/)", NULL, "none", INODE_REG, OP_LINK_ONTO, "none/", EEXIST);
 	check_race("none is made under symlink(t,none/)", NULL, "none", INODE_REG, OP_SYMLINK, "none/", EEXIST);
-	check_race("none is made under bind(none/)", NULL, "none", INODE_REG, OP_BIND, "none/", EEXIST);
+	check_race("none is made under bind(none/)", NULL, "none", INODE_REG, OP_BIND, "none/", EADDRINUSE);
 	check_race("dir goes under mkfifo(dir/)", "dir", NULL, INODE_REG, OP_MKFIFO, "dir/", ENOENT);
 }
 
@@ -2123,4 +2118,81 @@ check_race(
 	}
 
 	check_balance(label);
+}
+
+/* Binds a socket to a path as the caller, and reports the error. */
+static int
+run_bind(
+	struct socket *socket,
+	const char *path)
+{
+	struct sockaddr_un address;
+	int error;
+
+	/* Passes the path in the address the call takes. */
+	kern_memset(&address, 0, sizeof(address));
+	address.sun_family = AF_UNIX;
+	kern_strcpy(address.sun_path, path);
+	error = unix_socket_bind_path(socket,
+				      &cwd,
+				      &user,
+				      022,
+				      (struct sockaddr *)&address,
+				      sizeof(address));
+
+	/* Reports what the bind answered. */
+	return error;
+}
+
+/* Binds one socket to one path after another; a refusal leaves it unbound. */
+static void
+test_bind_again(void)
+{
+	static const struct {
+		const char *path;
+		int expected;
+	} cases[] = {
+		{ "file", EADDRINUSE },
+		{ ".", EADDRINUSE },
+		{ "/", EADDRINUSE },
+		{ "dir/..", EADDRINUSE },
+		{ "none/.", ENOENT },
+		{ "file/.", ENOTDIR },
+		{ "", EINVAL },
+		{ "none", 0 },
+		{ "other", EINVAL },
+		{ "file", EINVAL }
+	};
+	char label[96];
+	struct socket *socket;
+	struct entry *entry;
+	unsigned index;
+	int error;
+
+	/* Makes the one socket. */
+	fresh();
+	socket = calloc(1, SOCKET_ROOM);
+	if (socket == NULL)
+		abort();
+	socket->family = AF_UNIX;
+
+	/* Binds it to each path in turn. */
+	for (index = 0; index < sizeof(cases) / sizeof(cases[0]); index++) {
+		(void)snprintf(label, sizeof(label), "bind again P=%s", cases[index].path);
+		error = run_bind(socket, cases[index].path);
+		check_answer(label, error, cases[index].expected);
+	}
+
+	/* The bound socket holds its path; the test lets it go here. */
+	entry = entry_find(work, "none", 4);
+	if (entry == NULL) {
+		fail("bind again", "no socket file");
+	} else {
+		inode_release(&entry->node->inode);
+		path_count--;
+	}
+
+	/* Checks that nothing else is kept. */
+	free(socket);
+	check_balance("bind again");
 }
