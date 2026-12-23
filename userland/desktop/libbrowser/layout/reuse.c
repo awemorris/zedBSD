@@ -28,7 +28,9 @@
  * made of the element's attributes and of the rules that match the element,
  * which the element's style tells (a new set of them, or new values the
  * pseudo-element inherits, make the element's style differ), unless it is
- * animated.  Anything else is built and laid out as it always was.
+ * animated.  Anything else is built and laid out as it always was, but a
+ * list box built again takes the rows of its previous box when nothing under
+ * its select changed (layout_reuse_list_rows).
  * What a block was laid out with, and whether all below it is plain, is
  * recorded with the block (layout_reuse_record) for the next tree.
  *
@@ -373,6 +375,46 @@ layout_reuse_store(
 	box->line_store.capacity = donor->line_store.capacity;
 	box->line_store.used = 0;
 	memset(&donor->line_store, 0, sizeof(donor->line_store));
+}
+
+/*
+ * Gives the rows of a list box that the box of the same select in the previous tree holds, when making them again would
+ * give the same: nothing under the select changed since (an option or optgroup that came, went, or whose text, attributes,
+ * state or style changed what is laid out marks the select), the engine holds the select's style as it computed it, the
+ * values of it the rows read are the same, and the text system picks faces as it did.  NULL when they are to be made.
+ * The rows are in the previous tree's memory; the caller keeps them only where the tree takes that memory.
+ */
+const struct layout_list_rows *
+layout_reuse_list_rows(
+	struct layout_tree *tree,
+	struct css_engine *css,
+	const struct dom_element *select,
+	const struct css_style *style)
+{
+	const struct dom_document *document;
+	const struct reuse_entry *entry;
+	const struct layout_box *box;
+
+	/* Nothing under the select changed, and nothing asks for everything; a select in a shadow tree has its changes on the host. */
+	if (tree->reuse == NULL)
+		return NULL;
+	document = select->node.document;
+	if (document->change_full_layout != 0U || (select->node.change & (DOM_CHANGED_LAYOUT | DOM_CHANGED_LAYOUT_BELOW)) != 0U)
+		return NULL;
+	if (dom_tree_root(&select->node) != &document->node || !css_engine_style_current(css, select))
+		return NULL;
+
+	/* The select's one box in the previous tree, a list box with rows made under the same faces and of the same values. */
+	entry = reuse_find(tree->reuse, &select->node);
+	if (entry == NULL || entry->ambiguous)
+		return NULL;
+	box = entry->box;
+	if (box->control != DOM_CONTROL_SELECT || box->list_rows == NULL || box->list_rows->faces != text_select_serial(tree->text))
+		return NULL;
+	if (box->style->font_size != style->font_size || box->style->font_weight != style->font_weight ||
+	    box->style->text_transform != style->text_transform || box->style->zoom_eff != style->zoom_eff)
+		return NULL;
+	return box->list_rows;
 }
 
 /* Tells whether a box, on its own, is plain flow whose layout and final position need nothing from outside it. */

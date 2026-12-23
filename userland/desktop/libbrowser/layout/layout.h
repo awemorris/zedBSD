@@ -319,6 +319,7 @@ struct layout_list_rows {
 	layout_unit item;	/* the tallest option's border box or optgroup label's row */
 	layout_unit total;	/* the rows' extent, the last margin included */
 	layout_unit widest;	/* the widest margin box */
+	uint64_t faces;		/* the text system's picks (text_select_serial) the labels were measured under */
 	struct layout_list_row row[];
 };
 
@@ -1408,6 +1409,7 @@ void layout_reuse_close(struct layout_tree *tree);
 struct layout_box *layout_reuse_take(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, struct layout_box *parent);
 void layout_reuse_expand(struct layout_tree *tree, const struct dom_node *node);
 void layout_reuse_store(struct layout_tree *tree, struct layout_box *box);
+const struct layout_list_rows *layout_reuse_list_rows(struct layout_tree *tree, struct css_engine *css, const struct dom_element *select, const struct css_style *style);
 int layout_reuse_graft(struct layout_tree *tree, struct layout_box *box, layout_unit containing_width, int own_context, int *grafted);
 void layout_reuse_record(struct layout_tree *tree, struct layout_box *box, layout_unit containing_width, int own_context);
 void layout_reuse_shift(struct layout_box *box, layout_unit x, layout_unit y);
