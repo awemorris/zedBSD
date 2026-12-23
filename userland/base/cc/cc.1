@@ -2210,9 +2210,14 @@ targets:
 and pointers 8.
 In a constant expression that must be evaluated at translation time an overflow,
 a division by zero and a shift by the width of the type or more are errors.
-Before C23 an enumeration constant must fit an
+An enumeration may name its underlying type,
+.RB \(lq "enum " "tag" " : " "type" \(rq ;
+it then has that type, and its constants have the enumeration type.
+This is part of C23, and an extension in the earlier revisions, with the same
+meaning there.
+Before C23 a constant of any other enumeration must fit an
 .BR int ,
-and an enumeration type is an
+and such an enumeration type is an
 .BR int .
 From C23 on, an enumeration with no underlying type of its own whose values do
 not all fit an
@@ -2225,7 +2230,15 @@ has the first of
 and
 .B "unsigned long long"
 that holds every value as its type, and its constants then have the
-enumeration type; an enumeration may also name its underlying type.
+enumeration type.
+A constant without a value of its own that follows the largest value of a signed
+type takes the next larger signed type, and past the largest signed value
+.B "unsigned long"
+or
+.BR "unsigned long long" ,
+as in GCC;
+.B \-pedantic
+reports the latter.
 In every standard, an enumeration with the attribute
 .BR packed ,
 written after
@@ -2529,7 +2542,7 @@ type is converted to that type itself, whatever the width.
 .PP
 Before C23 an enumeration type is
 .BR int
-unless it is packed:
+unless it is packed or names its underlying type:
 its size is 4 and its enumeration constants have the type
 .BR int .
 From C23 on it may be another type, as the section on integers says.
@@ -3096,9 +3109,10 @@ overflow builtins on one and an
 function that returns one are errors (an
 .B ms_abi
 function may take one, which is passed by reference).
-In C23 an enumerator may have a value of these types whose magnitude fits 64
-bits, and the enumeration itself is never wider than that; before C23 the value
-of an enumerator, of these types too, has to fit
+In C23, and in an enumeration that names its underlying type, an enumerator may
+have a value of these types whose magnitude fits 64 bits, and the enumeration
+itself is never wider than that; otherwise before C23 the value of an
+enumerator, of these types too, has to fit
 .BR int .
 A
 .B case
@@ -3193,6 +3207,37 @@ In a function with a computed goto, a label in an expression that is not
 evaluated (the operand of
 .BR sizeof ,
 for one) has no code to jump to, and taking its address is an error.
+.TP
+.B "a case range"
+.RB \(lq "case " "low" " ... " "high" : \(rq
+is a case label for every value from
+.I low
+to
+.IR high ,
+both converted to the promoted type of the controlling expression and ordered as
+that type orders them.
+It is reported under
+.B \-pedantic
+in every revision.
+A range whose upper end is below its lower end holds no value and is warned
+about; its statement is still reached from the code above it.
+Two labels of one
+.B switch
+that share a value are an error.
+The spaces around
+.B ...
+matter:
+.B 1...5
+is one preprocessing number.
+.TP
+.B "an enum type specifier"
+.RB \(lq "enum " "tag" " : " "type" \(rq
+names the underlying type of an enumeration, as in C23, with the same meaning
+in the earlier revisions.
+It is reported under
+.B \-pedantic
+there.
+A colon that no type follows is the colon of a bit-field.
 .TP
 .B __asm__
 .TQ

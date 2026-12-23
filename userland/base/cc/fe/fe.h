@@ -73,6 +73,8 @@ struct fe_value;
 #define FE_EXT_LABEL_AT_END		20U	/* a label right before the closing brace of a block: standard from C23 */
 #define FE_EXT_ATTRIBUTE_SPECIFIER	21U	/* a [[ ]] attribute specifier: standard from C23 */
 #define FE_EXT_CONJUGATE		22U	/* ~ of a complex number, its conjugate (GNU): never standard */
+#define FE_EXT_CASE_RANGE		23U	/* case LOW ... HIGH (GNU): never standard */
+#define FE_EXT_ENUM_UNDERLYING		24U	/* an enum type specifier, enum E : type: standard from C23 */
 
 /*
  * The deepest nesting the front end reads and checks by recursion: the
@@ -1412,7 +1414,9 @@ enum fe_stmt_kind {
  */
 struct fe_case {
 	uint64_t value;			/* converted to the promoted controlling type (6.6.4.2), wrapped to 64 bits */
+	uint64_t last;			/* the upper end of a range case LOW ... HIGH (GNU), converted as value is; value itself for one value */
 	int is_default;
+	int is_empty;			/* a range whose upper end is below its lower end: no value reaches it, but its label is still generated */
 	struct fe_stmt *stmt;		/* the FE_S_CASE / FE_S_DEFAULT statement */
 	uint32_t block;			/* IR block + 1, set by irgen */
 };
@@ -1494,7 +1498,8 @@ struct fe_asm {
 struct fe_stmt {
 	enum fe_stmt_kind kind;
 	struct zc_loc loc;
-	struct fe_expr *expr;		/* EXPR, IF/SWITCH/WHILE/DO condition, RETURN value, FOR init expression */
+	struct fe_expr *expr;		/* EXPR, IF/SWITCH/WHILE/DO condition, RETURN value, FOR init expression, CASE value */
+	struct fe_expr *range_last;	/* CASE: the upper bound expression of a range case LOW ... HIGH (GNU), NULL for one value */
 	struct fe_expr *cond;		/* FOR condition (NULL = forever) */
 	struct fe_expr *step;		/* FOR step */
 	struct fe_stmt *init_decl;	/* FOR with a declaration (C99 6.8.5): an FE_S_DECL, else NULL */

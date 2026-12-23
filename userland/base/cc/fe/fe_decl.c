@@ -2184,7 +2184,7 @@ parse_enum(
 		fe_advance(&ctx->lexer);
 	}
 
-	/* A colon and a type after the tag make an enum type specifier (C23 only). */
+	/* A colon and a type after the tag make an enum type specifier. */
 	has_spec = enum_type_specifier_follows(ctx);
 	has_brace = token_is_punct(ctx, 0, FE_P_LBRACE);
 
@@ -2296,6 +2296,7 @@ parse_enum_definition(
 	struct fe_record *old_record;
 	struct fe_record *fresh;
 	struct fe_symbol *symbol;
+	const struct fe_token *token;
 	int c23;
 	int pre_existing;
 	int use_fresh;
@@ -2337,11 +2338,11 @@ parse_enum_definition(
 		if (record->complete == 0) {
 			/* An earlier list of this tag that failed left the record incomplete: this list completes it. */
 			use_fresh = 0;
-		} else if (c23 == 0) {
-			zc_error(ctx->diag, tag_loc, "redefinition of 'enum %s'", tag);
-			use_fresh = 1;
 		} else if (record->enum_fixed != 0) {
 			zc_error(ctx->diag, tag_loc, "'enum %s' has a fixed underlying type, so its definition needs the enum type specifier", tag);
+			use_fresh = 1;
+		} else if (c23 == 0) {
+			zc_error(ctx->diag, tag_loc, "redefinition of 'enum %s'", tag);
 			use_fresh = 1;
 		} else {
 			/* A second definition in the same scope: it is read apart and compared with the first. */
@@ -2361,6 +2362,10 @@ parse_enum_definition(
 
 	/* Reads the enum type specifier: it fixes the underlying type of a new record and is checked against that of an old one. */
 	if (has_spec != 0) {
+		/* Before C23 an enum type specifier is an extension. */
+		token = fe_peek(&ctx->lexer, 0);
+		fe_extension(ctx, &token->loc, token->from_system_header, FE_EXT_ENUM_UNDERLYING, "enum type specifiers");
+
 		parse_enum_type_specifier(ctx, record);
 
 		has_brace = token_is_punct(ctx, 0, FE_P_LBRACE);
@@ -2385,14 +2390,18 @@ parse_enum_definition(
 			fresh->align = record->align;
 			record = fresh;
 		} else if (use_fresh == 0 && pre_existing != 0 && record->member_count != 0) {
-			/* A fixed enumeration that already has its enumerators is defined a second time: the new list is read apart and compared. */
-			old_record = record;
+			/* A fixed enumeration that already has its enumerators is defined a second time: the new list is read apart, and compared from C23 on. */
+			if (c23 != 0)
+				old_record = record;
+			else
+				zc_error(ctx->diag, tag_loc, "redefinition of 'enum %s'", tag);
+
 			fresh = new_tag_record(ctx, FE_TY_ENUM, tag, loc);
-			fresh->enum_underlying = old_record->enum_underlying;
+			fresh->enum_underlying = record->enum_underlying;
 			fresh->enum_fixed = 1;
 			fresh->complete = 1;
-			fresh->size = old_record->size;
-			fresh->align = old_record->align;
+			fresh->size = record->size;
+			fresh->align = record->align;
 			record = fresh;
 		}
 	}
@@ -2446,7 +2455,7 @@ mark_enum_packed(
 }
 
 /*
- * Tells whether the next tokens are a colon and a type, the enum type specifier of C23: 1 or 0.
+ * Tells whether the next tokens are a colon and a type, the enum type specifier of C23, read in every revision: 1 or 0.
  *
  * Procedure referenced: [C23] 6.7.3.3p5 (the longest sequence of tokens that
  * is a specifier-qualifier-list is the enum type specifier); a colon that is
@@ -2460,10 +2469,6 @@ enum_type_specifier_follows(
 	const struct fe_token *token;
 	int is_colon;
 	int starts;
-
-	/* Before C23 a colon after an enumeration tag is always a bit-field's. */
-	if (ctx->options->standard < FE_STD_C23)
-		return 0;
 
 	is_colon = token_is_punct(ctx, 0, FE_P_COLON);
 	if (is_colon == 0)
@@ -2608,7 +2613,9 @@ parse_enum_type_specifier(
  * type, or a larger one of the same sign), p13 and p15 (the compatible type
  * chosen at completion, and the type of the constants after it), p14 (a
  * constant may be declared again with the same value in a second definition
- * of its enumeration).  Before C23 every value has to fit int.
+ * of its enumeration).  Before C23 every value of an enumeration without a
+ * fixed underlying type has to fit int; with one (an extension there) the
+ * rules of C23 hold.
  */
 static int
 parse_enumerators(
@@ -2744,7 +2751,7 @@ parse_enumerators(
 		}
 
 		/* Checks the value against what the enumeration allows, and gives the constant its type. */
-		if (c23 != 0 && fixed != 0) {
+		if (fixed != 0) {
 			/* A fixed underlying type holds every value; the constant has the enumerated type. */
 			fits = 0;
 			if (overflowed == 0)
@@ -2772,6 +2779,17 @@ parse_enumerators(
 					chosen = enum_expression_type(ctx, &value, &name_loc);
 				} else {
 					chosen = enum_wider_type(ctx, &value, previous.type, &name_loc);
+				}
+			}
+
+			/* An implicit value past the largest signed value takes unsigned long or unsigned long long, as GCC does; only -pedantic reports it. */
+			if (chosen == NULL && overflowed == 0 && has_value == 0) {
+				chosen = enum_wider_type(ctx, &value, ctx->basic[FE_TY_ULONG], &name_loc);
+				if (chosen != NULL && from_system == 0) {
+					if (ctx->options->pedantic_errors != 0)
+						zc_error(ctx->diag, &name_loc, "the value of enumerator '%s' is past the largest signed value", name);
+					else if (ctx->options->pedantic != 0)
+						zc_warning(ctx->diag, &name_loc, "the value of enumerator '%s' is past the largest signed value", name);
 				}
 			}
 
@@ -2868,8 +2886,9 @@ parse_enumerators(
 /*
  * Completes an enumeration once its list is read.
  *
- * Before C23 the enumeration is compatible with int. In C23, one without a
- * fixed underlying type is compatible with int when every value fits, and
+ * One with a fixed underlying type keeps that type in every revision. Before
+ * C23 any other is compatible with int. In C23, one without a fixed
+ * underlying type is compatible with int when every value fits, and
  * otherwise with the first of unsigned int, long, unsigned long, long long
  * and unsigned long long that holds every value; its constants then have the
  * enumerated type. A second definition keeps the constants of the first.
@@ -2943,7 +2962,7 @@ complete_enumeration(
 	}
 
 	/* The enumerators are kept as members: the name, and the value in its type as the offset. */
-	if (c23 != 0 && count != 0) {
+	if ((c23 != 0 || record->enum_fixed != 0) && count != 0) {
 		members = zc_arena_alloc(&ctx->arena, count * sizeof(*members), 8);
 		memset(members, 0, count * sizeof(*members));
 		for (index = 0; index < count; index++) {

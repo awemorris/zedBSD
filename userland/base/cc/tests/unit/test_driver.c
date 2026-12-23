@@ -4327,6 +4327,48 @@ test_overaligned_slots_end_to_end(void)
 	}
 }
 
+/*
+ * Checks that the cc program makes an object of range cases, short and long,
+ * for every target, and that -pedantic-errors refuses them.
+ */
+static void
+test_case_range_end_to_end(void)
+{
+	static const char source[] =
+		"int f(int x) { switch (x) { case -3 ... -1: return 1; case 10 ... 20: return 2; case 1000 ... 5000: return 3; default: return 4; } }\n"
+		"int g(unsigned long long x) { switch (x) { case 0x100000000ull ... 0x200000000ull: return 1; } return 0; }\n"
+		"int h(void) { switch (3) { case 0 ... 1000: return 1; } return 0; }\n";
+	static const char *const targets[] = {
+		"x86_64", "arm64", "riscv64", "i386", "ppc32", "ppc64", "m68k"
+	};
+	char command[PATH_MAX_TEST];
+	const char *host_bin;
+	size_t index;
+	int status;
+
+	/* Without the tools there is nothing to run. */
+	host_bin = getenv("ZCC_HOST_BIN");
+	if (host_bin == NULL || host_bin[0] == '\0') {
+		printf("SKIP test_case_range_end_to_end: ZCC_HOST_BIN is not set\n");
+		return;
+	}
+
+	/* Each target makes an optimized object, with no diagnostic. */
+	write_file_in_run("cr.c", source);
+	for (index = 0; index < ZC_COUNTOF(targets); index++) {
+		snprintf(command, sizeof(command), "cd '%s' && '%s/cc' -c -O2 --target %s --sysroot /s -nostdinc -o cr.o cr.c > cr.out 2> cr.err && test ! -s cr.err", run_directory, host_bin, targets[index]);
+		status = run_command(command);
+		if (status != 0)
+			printf("  %s failed with status %d\n", targets[index], status);
+		CHECK_I64(status, 0);
+	}
+
+	/* The extension is refused when the strict revision is asked for. */
+	snprintf(command, sizeof(command), "cd '%s' && '%s/cc' -c -std=c99 -pedantic-errors --target x86_64 --sysroot /s -nostdinc -o cr.o cr.c > cr.out 2> cr.err", run_directory, host_bin);
+	status = run_command(command);
+	CHECK_I64(status, 1);
+}
+
 /* Checks the cc program with -pthread, -pipe, -g variants, -include, -Wp, (no files of the target are needed: nothing is linked and no header of the system is read). */
 static void
 test_extra_options_end_to_end(void)
@@ -5458,6 +5500,7 @@ main(void)
 	test_header_end_to_end();
 	test_runtime_lowering_end_to_end();
 	test_overaligned_slots_end_to_end();
+	test_case_range_end_to_end();
 	test_extra_options_end_to_end();
 	test_relocatable_end_to_end();
 	test_assembler_words_end_to_end();
