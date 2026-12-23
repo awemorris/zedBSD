@@ -280,6 +280,8 @@ void view_close_page(struct browser_view *view);
 int view_fill_snapshot(struct browser_view *view, struct view_snapshot *snapshot);
 void view_fill_answers(const struct browser_view *view, struct view_snapshot *snapshot);
 int view_commit_scene(struct browser_view *view, struct paint_scene **scene, struct view_place *place);
+/* Tells whether the page shown keeps its last picture while a view transition of it waits for the new state. */
+int view_picture_held(const struct browser_view *view);
 void view_frame_opportunity(struct browser_view *view);
 int view_animation_waiting(struct browser_view *view);
 /* Answers for a frame of another agent that did not say in time whether it scrolls for the program's scroll gesture (whether an answer was kept since the last time), and bounds the script thread's wait by that time. */

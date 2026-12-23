@@ -365,6 +365,7 @@ static void front_execute(struct view_front *front, struct front_item *item);
 static void front_publish(struct view_front *front);
 static void front_publish_answers(struct view_front *front);
 static int front_commit(struct view_front *front, unsigned width, unsigned height, double scale, int *shown);
+static int front_commit_held(struct view_front *front, unsigned width, unsigned height, double scale);
 static int front_commit_shown(struct view_front *front, const struct view_commit *old, const struct view_commit *commit);
 static int front_commit_allowed(struct view_front *front, const struct view_snapshot *next, int64_t now);
 static void front_commit_deadline(struct view_front *front, int *timeout);
@@ -2899,8 +2900,10 @@ front_publish_answers(
  * With shown, *shown tells whether the window shows the frame already (the
  * drawing thread drew the frame before with the same picture at the same
  * size and scroll, as it draws a placement the program made): its inputs
- * then wait for no present, and a present that came stays seen.  Reports
- * 0, or an error (no page: ENOENT; the latest stays).
+ * then wait for no present, and a present that came stays seen.  While a
+ * view transition holds the picture the page is laid out but the latest
+ * stays, as one shown already.  Reports 0, or an error (no page: ENOENT;
+ * the latest stays).
  */
 static int
 front_commit(
@@ -2915,6 +2918,7 @@ front_commit(
 	struct view_stats *stats;
 	struct paint_scene *scene;
 	struct view_place place;
+	int held;
 	int same;
 	int error;
 
@@ -2929,6 +2933,20 @@ front_commit(
 	error = view_commit_scene(front->view, &scene, &place);
 	if (error != 0)
 		return error;
+
+	/* The picture before stays while a view transition waits for its new state: the inputs are taken, and no present is waited for. */
+	held = front_commit_held(front, width, height, scale);
+	if (held) {
+		paint_scene_release(scene);
+		stats = view_stats_of(front->view);
+		portable_atomic_fetch_add(&stats->input_unpainted, front->input_pending, PORTABLE_RELAXED);
+		front->input_oldest_us = 0;
+		front->input_pending = 0;
+		front->commit_us = wb_stats_now_us();
+		if (shown != NULL)
+			*shown = 1;
+		return 0;
+	}
 
 	/* The frame, with the next number. */
 	commit = calloc(1, sizeof(*commit));
@@ -3001,6 +3019,46 @@ front_commit(
 	if (shown != NULL)
 		*shown = same;
 	return 0;
+}
+
+/*
+ * Tells, on the script thread (which alone replaces the latest committed
+ * frame), whether the latest stays in place of a new one (1): a view
+ * transition holds the picture, and the latest is of the same navigation
+ * and size.
+ */
+static int
+front_commit_held(
+	struct view_front *front,
+	unsigned width,
+	unsigned height,
+	double scale)
+{
+	const struct view_commit *latest;
+	struct view_stats *stats;
+	int64_t navigation;
+	int held;
+
+	/* A transition that waits for its new state. */
+	held = view_picture_held(front->view);
+	if (!held)
+		return 0;
+
+	/* A picture of this size to stay with. */
+	latest = front->latest;
+	if (latest == NULL)
+		return 0;
+	if (latest->width != width || latest->height != height || latest->scale != scale)
+		return 0;
+
+	/* One of this navigation. */
+	stats = view_stats_of(front->view);
+	navigation = portable_atomic_load(&stats->nav_count, PORTABLE_ACQUIRE);
+	if (latest->nav != navigation)
+		return 0;
+
+	/* The latest stays. */
+	return 1;
 }
 
 /*
