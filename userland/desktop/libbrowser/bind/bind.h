@@ -1228,7 +1228,7 @@ struct css_media_env;
 void bind_window_media_env(const struct bind_window *window, struct css_media_env *env);
 /* A document's viewport (the document node) or an element was scrolled; user: by the user (its scrollend waits until the scrolls settle). 0 or ENOMEM. */
 int bind_note_scroll(struct dom_node *target, int user);
-/* The page moved a document's scroll itself to keep what it shows in its place: as a script's scroll, but one of the user's under way goes on. 0 or ENOMEM. */
+/* The page moved a document's or an element's scroll itself (to keep what it shows in place or within its range): as a script's scroll, but one of the user's under way goes on. 0 or ENOMEM. */
 int bind_note_scroll_kept(struct dom_node *target);
 /* Asks for a rendering update when an IntersectionObserver watches something in the window and none runs (the scroll, the layout or the document changed). 0 or ENOMEM. */
 int bind_intersection_note(struct bind_window *window);

@@ -3206,8 +3206,9 @@ bind_note_scroll(
 }
 
 /*
- * Notes that the page moved a document's scroll itself, to keep the content it shows in its place.  Its scrollend is due
- * at once, unless a scroll of the user's has not settled yet: that one goes on, and has the one scrollend of both.
+ * Notes that the page moved a document's or an element's scroll itself, to keep the content it shows in its place or
+ * within what it scrolls over.  Its scrollend is due at once, unless a scroll of the user's has not settled yet: that
+ * one goes on, and has the one scrollend of both.
  */
 int
 bind_note_scroll_kept(
@@ -3218,7 +3219,9 @@ bind_note_scroll_kept(
 	int user;
 
 	/* Tells whether the user's scroll is under way. */
-	window = ((const struct dom_document *)target)->view;
+	window = target->document != NULL ? target->document->view : NULL;
+	if (target->type == DOM_DOCUMENT)
+		window = ((const struct dom_document *)target)->view;
 	user = window != NULL && geometry_scroll_find(window, target, BIND_SCROLL_SETTLING, &index);
 
 	/* Noted as a part of that scroll, or as one of its own. */

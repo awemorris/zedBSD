@@ -258,7 +258,7 @@ page_frame_scrolls_note(
 		node = items[0];
 		page->scroll_settled.count--;
 		memmove(&items[0], &items[1], page->scroll_settled.count * sizeof(items[0]));
-		(void)bind_note_scroll(node, 0);
+		(void)bind_note_scroll_kept(node);
 	}
 }
 

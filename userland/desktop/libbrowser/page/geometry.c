@@ -1632,7 +1632,7 @@ page_scroll_settle(
 			continue;
 		element->scroll_x = clamp->x;
 		element->scroll_y = clamp->y;
-		(void)bind_note_scroll(&element->node, 0);
+		(void)bind_note_scroll_kept(&element->node);
 
 		/* A box an anchor placed was put where the scroll stood before: the page is laid out again. */
 		if (tree->anchor_followed)
@@ -1668,7 +1668,7 @@ geometry_scroll_keep(
 	/* The scroll to the URL's fragment is told from another one by where it left the page. */
 	page->fragment_y += y - page->scroll_y;
 	geometry_scroll_place(page, x, y, 1);
-	(void)bind_note_scroll(&page->document->node, 0);
+	(void)bind_note_scroll_kept(&page->document->node);
 }
 
 /* Puts the page's scroll at a place (device pixels) for the view to take, with the boxes that stay with the viewport. */
@@ -3572,7 +3572,7 @@ geometry_child_settle(
 		if (status != 0)
 			return status;
 		dom_note_change(&document->node, DOM_CHANGE_SCROLL, NULL, NULL);
-		(void)bind_note_scroll(&document->node, 0);
+		(void)bind_note_scroll_kept(&document->node);
 	}
 
 	/* The elements the layout held, noted as changed too: this layout is not always followed by a painting. */
