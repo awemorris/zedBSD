@@ -228,7 +228,7 @@ static void page_turn_measure_ends(struct page *page, int64_t spent);
 static void page_transition_cache_release(struct page *page);
 static int page_load_xml(struct page *page, const unsigned char *bytes, size_t length, const char *mime, size_t mime_length, enum dom_document_content content);
 static int page_xhtml_inline_scripts(struct page *page);
-static int page_xhtml_script_eligible(const struct dom_node *node, const struct dom_document *document);
+static int page_xhtml_eligible(const struct dom_node *node, const struct dom_document *document);
 static int page_load_document(struct page *page, const unsigned char *bytes, size_t length, const char *mime, size_t mime_length);
 static int page_parse_html(struct page *page, const unsigned char *bytes, size_t length, const char *mime, size_t mime_length);
 static int page_parse_start(struct page *page, const unsigned char *bytes, size_t length, const char *mime, size_t mime_length, int *pieces);
@@ -8201,7 +8201,11 @@ page_load_xml(
 	return 0;
 }
 
-/* Run a stable snapshot so self-removal, later removal and collection cannot corrupt traversal. */
+/*
+ * Runs the inline scripts and gives the window the pragmas of the meta elements, in the document's order as a parser
+ * would: a policy governs the scripts after it.  Goes by a stable snapshot, so that self-removal, later removal and
+ * collection cannot corrupt the traversal.
+ */
 static int
 page_xhtml_inline_scripts(
 	struct page *page)
@@ -8215,6 +8219,7 @@ page_xhtml_inline_scripts(
 	size_t registered;
 	size_t total;
 	int eligible;
+	int meta;
 	int error;
 
 	/* Snapshot collection uses only native allocation while the active Document owns its tree. */
@@ -8222,7 +8227,7 @@ page_xhtml_inline_scripts(
 	walk = page->document->node.first_child;
 	error = 0;
 	while (walk != NULL) {
-		eligible = page_xhtml_script_eligible(walk, page->document);
+		eligible = page_xhtml_eligible(walk, page->document);
 		if (eligible) {
 			error = wb_vector_push(&scripts, &walk);
 			if (error != 0)
@@ -8278,9 +8283,18 @@ page_xhtml_inline_scripts(
 
 			/* Prior callbacks may remove, adopt or dynamically prepare a saved candidate. */
 			entry = wb_vector_at(&scripts, index);
-			eligible = page_xhtml_script_eligible(*entry, page->document);
+			eligible = page_xhtml_eligible(*entry, page->document);
 			if (!eligible)
 				continue;
+
+			/* A meta gives its pragma, if it has one. */
+			meta = dom_element_is(*entry, DOM_NS_HTML, DOM_TAG_META);
+			if (meta) {
+				error = bind_csp_meta(window, (struct dom_element *)*entry);
+				if (error != 0)
+					break;
+				continue;
+			}
 
 			/* The shared inline backend excludes external/module/data source and accepts text or CDATA. */
 			error = bind_run_inline_script(window, (struct dom_element *)*entry);
@@ -8305,9 +8319,9 @@ page_xhtml_inline_scripts(
 	return 0;
 }
 
-/* Recognize exact XHTML script names while rejecting inert, detached and already prepared nodes. */
+/* Recognize exact XHTML script and meta names while rejecting inert, detached and already prepared nodes. */
 static int
-page_xhtml_script_eligible(
+page_xhtml_eligible(
 	const struct dom_node *node,
 	const struct dom_document *document)
 {
@@ -8329,8 +8343,10 @@ page_xhtml_script_eligible(
 	if (element->ns != DOM_NS_HTML)
 		return 0;
 
-	/* Uppercase or foreign script-looking tags are not HTML script elements. */
+	/* Uppercase or foreign script-looking tags are not HTML script elements, nor are such metas. */
 	same = vm_string_equal_ascii(element->local_name, "script");
+	if (!same)
+		same = vm_string_equal_ascii(element->local_name, "meta");
 	if (!same)
 		return 0;
 
@@ -8362,7 +8378,7 @@ page_xhtml_script_eligible(
 	if (!connected)
 		return 0;
 
-	/* Succeeded: this exact unprepared HTML script remains connected outside inert templates. */
+	/* Succeeded: this exact unprepared HTML script or meta remains connected outside inert templates. */
 	return 1;
 }
 

@@ -3555,7 +3555,10 @@ frame_load_inline(
 	return 0;
 }
 
-/* Runs only actual lowercase HTML-namespace scripts from the fully validated native XML tree. */
+/*
+ * Runs only actual lowercase HTML-namespace scripts from the fully validated native XML tree, and gives the window the
+ * pragmas of its meta elements, in the document's order as a parser would: a policy governs the scripts after it.
+ */
 static int
 frame_load_xml_scripts(
 	struct bind_window *window)
@@ -3564,6 +3567,8 @@ frame_load_xml_scripts(
 	struct dom_element *element;
 	struct vm_cell *root;
 	int script;
+	int meta;
+	int inert;
 	int error;
 
 	/* A saved traversal node remains precise while a preceding script mutates the tree. */
@@ -3577,22 +3582,32 @@ frame_load_xml_scripts(
 	while (walk != NULL && !window->detached) {
 		root = &walk->cell;
 		script = 0;
+		meta = 0;
 		if (walk->type == DOM_ELEMENT) {
 			element = (struct dom_element *)walk;
-			if (element->ns == DOM_NS_HTML)
+			if (element->ns == DOM_NS_HTML) {
 				script = vm_string_equal_ascii(element->local_name, "script");
+				meta = vm_string_equal_ascii(element->local_name, "meta");
+
+				/* What a template holds is inert: goes on after its last descendant. */
+				inert = vm_string_equal_ascii(element->local_name, "template");
+				while (inert && walk->last_child != NULL)
+					walk = walk->last_child;
+			}
 		}
 
 		/* Compute and retain the following native node before actual script callbacks. */
 		walk = bind_following(walk, &window->document->node);
 		if (walk != NULL)
 			root = &walk->cell;
-		if (script) {
+		error = 0;
+		if (script)
 			error = bind_run_inline_script(window, element);
-			if (error != 0) {
-				vm_heap_remove_root(window->realm->heap, &root);
-				return error;
-			}
+		else if (meta)
+			error = bind_csp_meta(window, element);
+		if (error != 0) {
+			vm_heap_remove_root(window->realm->heap, &root);
+			return error;
 		}
 	}
 
