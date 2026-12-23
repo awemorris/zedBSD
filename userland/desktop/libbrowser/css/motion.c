@@ -19,7 +19,10 @@
  * box shadows, the text shadows and the filter functions, of the rectangle
  * of clip, of the radii of the border's corners and of the grid's track
  * lists (grid-template-columns and grid-template-rows)
- * (https://drafts.csswg.org/css-transitions-1/).  The
+ * (https://drafts.csswg.org/css-transitions-1/), and of the keywords of
+ * display, float, clear, position and overflow, which only a transition that
+ * allows the discrete values moves (they switch at its half; display holds
+ * the value that is not none for the whole of it).  The
  * cascade gives a style the value it has now; this table remembers, for the
  * elements that have a transition, the value the cascade gave last time, and
  * when it finds the value changed it runs a transition from the old value to
@@ -140,7 +143,9 @@ enum motion_field_kind {
 	MOTION_FIELD_COLUMN_COUNT,
 	MOTION_FIELD_CLIP,
 	MOTION_FIELD_COLUMN_WIDTH,
-	MOTION_FIELD_RADIUS
+	MOTION_FIELD_RADIUS,
+	MOTION_FIELD_KEYWORD,
+	MOTION_FIELD_DISPLAY
 };
 
 /*
@@ -148,7 +153,7 @@ enum motion_field_kind {
  * color of the text decoration, an SVG paint, color, opacity or the miter limit, the font's size or weight, orphans, widows, column-count, column-width,
  * the box shadows, the text shadows, the filter functions or a corner's radii): its name, the
  * shorthands that name it too (separated by a space), what it is and, for the border, the side (for an SVG property, which one;
- * 0 for orphans, 1 for widows; for a radius, the corner).
+ * 0 for orphans, 1 for widows; for a radius, the corner; for a keyword, where the style keeps it as an int).
  */
 struct motion_field {
 	const char *name;
@@ -209,8 +214,17 @@ static const struct motion_field motion_fields[] = {
 	{ "border-top-left-radius", "border-radius", MOTION_FIELD_RADIUS, CSS_TOP_LEFT },
 	{ "border-top-right-radius", "border-radius", MOTION_FIELD_RADIUS, CSS_TOP_RIGHT },
 	{ "border-bottom-right-radius", "border-radius", MOTION_FIELD_RADIUS, CSS_BOTTOM_RIGHT },
-	{ "border-bottom-left-radius", "border-radius", MOTION_FIELD_RADIUS, CSS_BOTTOM_LEFT }
+	{ "border-bottom-left-radius", "border-radius", MOTION_FIELD_RADIUS, CSS_BOTTOM_LEFT },
+	{ "float", "", MOTION_FIELD_KEYWORD, (int)offsetof(struct css_style, float_side) },
+	{ "clear", "", MOTION_FIELD_KEYWORD, (int)offsetof(struct css_style, clear) },
+	{ "position", "", MOTION_FIELD_KEYWORD, (int)offsetof(struct css_style, position) },
+	{ "overflow-x", "overflow", MOTION_FIELD_KEYWORD, (int)offsetof(struct css_style, overflow_x) },
+	{ "overflow-y", "overflow", MOTION_FIELD_KEYWORD, (int)offsetof(struct css_style, overflow_y) },
+	{ "display", "", MOTION_FIELD_DISPLAY, 0 }
 };
+
+/* The channel of display, the last one: it applies before the others, as a held display decides whether the style is one of display: none. */
+#define MOTION_DISPLAY (MOTION_CHANNELS_ALL - 1)
 
 /* The bit of an outline color in a style's current_colors (the borders' are their sides). */
 #define MOTION_OUTLINE_CURRENT 5
@@ -912,6 +926,16 @@ motion_get(
 				value->edges[0] = style->radius[field->side][0];
 				value->edges[1] = style->radius[field->side][1];
 				break;
+			case MOTION_FIELD_KEYWORD:
+				/* A keyword never mixes: it moves only by a transition that allows the discrete values. */
+				memcpy(&kind, (const char *)style + field->side, sizeof(kind));
+				value->whole = (double)kind;
+				value->keyword = 1;
+				break;
+			case MOTION_FIELD_DISPLAY:
+				value->whole = (double)(style->display | (style->display_root ? CSS_DISPLAY_ROOT : 0));
+				value->keyword = 1;
+				break;
 			default:
 				value->color = style->outline_color;
 				value->current = (int)((style->current_colors >> MOTION_OUTLINE_CURRENT) & 1U);
@@ -1201,6 +1225,15 @@ motion_put(
 			case MOTION_FIELD_RADIUS:
 				style->radius[field->side][0] = value->edges[0];
 				style->radius[field->side][1] = value->edges[1];
+				break;
+			case MOTION_FIELD_KEYWORD:
+				side = (int)value->whole;
+				memcpy((char *)style + field->side, &side, sizeof(side));
+				break;
+			case MOTION_FIELD_DISPLAY:
+				side = (int)value->whole;
+				style->display = side & ~CSS_DISPLAY_ROOT;
+				style->display_root = (side & CSS_DISPLAY_ROOT) != 0;
 				break;
 			default:
 				style->outline_color = value->color;
@@ -2481,7 +2514,13 @@ motion_current(
 		progress = 1.0;
 	eased = css_timing_ease((float)progress, run->timing);
 	if (run->discrete) {
-		*out = eased < 0.5f ? run->from : run->to;
+		/* display shows the value that is not none between the ends (https://drafts.csswg.org/css-display-4/#display-animation). */
+		if (motion_field_kind(channel) == MOTION_FIELD_DISPLAY && (int)run->from.whole == CSS_DISPLAY_NONE)
+			*out = eased > 0.0f ? run->to : run->from;
+		else if (motion_field_kind(channel) == MOTION_FIELD_DISPLAY && (int)run->to.whole == CSS_DISPLAY_NONE)
+			*out = eased < 1.0f ? run->from : run->to;
+		else
+			*out = eased < 0.5f ? run->from : run->to;
 		return;
 	}
 	motion_mix(channel, &run->from, &run->to, eased, color, out, buffer);
@@ -3003,7 +3042,9 @@ motion_channels_take(
 	record->moved = moved;
 	record->moved_known = usable;
 	need = record->anim_seen && motion_mask_meets(&record->anim_mask, &record->anim_mask);
-	if (usable && style->display != CSS_DISPLAY_NONE && (before->zoom_base != style->zoom_base || (!ticked && motion_mask_meets(&moved, &eligible))))
+	/* A style of display: none needs them too when its display may be held by a transition that allows the discrete values. */
+	if (usable && (style->display != CSS_DISPLAY_NONE || (motion_mask_has(&moved, MOTION_DISPLAY) && items[MOTION_DISPLAY].discrete)) &&
+	    (before->zoom_base != style->zoom_base || (!ticked && motion_mask_meets(&moved, &eligible))))
 		need = 1;
 	if (!need)
 		return 0;
@@ -3077,6 +3118,18 @@ css_motions_apply(
 	}
 
 	/*
+	 * display comes first: while its transition runs to none, the style shows the value before, and is no style of display: none
+	 * for the checks below (the other transitions run on until it ends).
+	 */
+	if (record->channel != NULL) {
+		eligible = items[MOTION_DISPLAY].found && items[MOTION_DISPLAY].duration + items[MOTION_DISPLAY].delay > 0.0;
+		animated = record->anim_seen && motion_mask_has(&record->anim_mask, MOTION_DISPLAY);
+		error = motion_channel_apply(&record->channel[MOTION_DISPLAY], MOTION_DISPLAY, intern, style, &items[MOTION_DISPLAY], eligible, animated, ticked, now);
+		if (error != 0)
+			return error;
+	}
+
+	/*
 	 * Nothing runs in a style of display: none, nor from one (one computed while the element was not displayed that the table did
 	 * not see too); the values it seeds are forgotten below.
 	 */
@@ -3088,6 +3141,12 @@ css_motions_apply(
 		motion_rezoom(record, style, style->zoom_base / record->zoom);
 	idle = record->channel != NULL;
 	for (kind = 0; record->channel != NULL && kind < MOTION_CHANNELS_ALL; kind++) {
+		if (kind == MOTION_DISPLAY) {
+			/* Applied above. */
+			if (record->channel[kind].run != NULL || record->channel[kind].animated)
+				idle = 0;
+			continue;
+		}
 		eligible = items[kind].found && items[kind].duration + items[kind].delay > 0.0;
 		animated = record->anim_seen && motion_mask_has(&record->anim_mask, kind);
 		error = motion_channel_apply(&record->channel[kind], kind, intern, style, &items[kind], eligible, animated, ticked, now);

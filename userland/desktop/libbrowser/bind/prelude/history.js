@@ -1653,6 +1653,8 @@
       if (state.end === -1)
         return;
       CLEAR_TIMEOUT(state.end);
+      // When it ends, by the script's clock.
+      state.due = (PERFORMANCE_NOW ? PERFORMANCE_NOW() : 0) + delay + duration - past;
       state.end = SET_TIMEOUT(function () {
         state.end = -1;
         remove(element, number);
@@ -1674,6 +1676,9 @@
       MAP_FOR_EACH(running, function (properties, element) {
         MAP_FOR_EACH(properties, function (state, number) {
           if (native.transitionSeen(element, number)) return;
+          // One whose end has come (within a millisecond: its timer is of the script's clock, the layout's of the frames') ends by
+          // its timer: a display that went to none at the end of its transition is no cancellation.
+          if (state.end !== -1 && state.wait === 0 && PERFORMANCE_NOW && PERFORMANCE_NOW() + 1 >= state.due) return;
           item = { element: element, number: number, state: state, next: null };
           if (last === null) first = item; else last.next = item;
           last = item;
