@@ -1994,8 +1994,10 @@ directive_endif(
  * Carries out #line, or a line marker of preprocessed input.
  *
  * The line number and the file name apply from the next line of the file
- * on.  A marker is not macro-expanded and may end in flag numbers, which are
- * ignored here.
+ * on.  A marker is not macro-expanded, and after its name it may have the
+ * flag 1 (a file entered) or 2 (a file returned to), then 3 (a system
+ * header), then 4 (taken as 3), in that order; a marker with a name makes
+ * the file a system header or not by the flag 3.
  */
 static void
 directive_line(
@@ -2004,6 +2006,7 @@ directive_line(
 	int from_marker)
 {
 	struct pp_source *source;
+	struct pp_file_change *change;
 	struct zc_vec line;
 	struct zc_vec expanded;
 	struct zc_loc next;
@@ -2018,10 +2021,17 @@ directive_line(
 	int expanded_made;
 	int status;
 	int valid;
+	int flag;
+	int last_flag;
+	int entry;
+	int system;
 
 	source = pp->source;
 	name = NULL;
 	expanded_made = 0;
+	last_flag = 0;
+	entry = 0;
+	system = source->system;
 
 	/* Collects the rest of the line. */
 	zc_vec_init(&line, sizeof(struct pp_token));
@@ -2099,6 +2109,35 @@ directive_line(
 	if (valid != 0 && from_marker == 0 && count > 2)
 		zc_warning(pp->diag, loc, "extra tokens at end of #line directive");
 
+	/* Reads the marker's flags: 1 or 2, then 3, then 4 after 3; the first that breaks the order is an error, and what follows it is extra. */
+	index = 2;
+	if (valid != 0 && from_marker != 0 && name != NULL) {
+		system = 0;
+		while (index < count && last_flag != 4) {
+			flag = 0;
+			if (tokens[index].kind == PP_TOKEN_PP_NUMBER && tokens[index].length == 1)
+				flag = tokens[index].spelling[0] - '0';
+			if (flag <= last_flag ||
+			    flag > 4 ||
+			    (flag == 4 && last_flag != 3) ||
+			    (flag == 2 && last_flag != 0)) {
+				zc_error(pp->diag, &tokens[index].loc, "invalid flag \"%s\" in line directive", tokens[index].spelling);
+				index++;
+				break;
+			}
+
+			if (flag >= 3)
+				system = 1;
+			last_flag = flag;
+			index++;
+			if (flag == 1 || flag == 2)
+				entry = flag;
+		}
+
+		if (index < count)
+			zc_warning(pp->diag, &tokens[index].loc, "extra tokens at end of line marker");
+	}
+
 	/* Makes the next physical line carry the number, and the file the name. */
 	if (valid != 0) {
 		source->line_offset = 0;
@@ -2107,6 +2146,26 @@ directive_line(
 		source->line_offset = (long)number - physical;
 		if (name != NULL)
 			source->presumed = pp_intern(pp, name, strlen(name));
+
+		/* A marker that enters or leaves a file, or changes whether it is a system header, is a change of file for the text output. */
+		if (from_marker != 0 &&
+		    (entry != 0 || system != source->system) &&
+		    pp->keep_file_changes != 0 &&
+		    source->drop_text == 0) {
+			change = zc_vec_push(&pp->file_changes);
+			change->file = source->presumed;
+			change->line = (unsigned long)number;
+			change->depth = source->depth;
+			change->system = system;
+
+			/* The pushed item is zero-filled: a flag 1 enters a file, and no flag 1 or 2 neither enters nor returns. */
+			if (entry == 1)
+				change->entered = 1;
+			else if (entry == 0)
+				change->plain = 1;
+		}
+
+		source->system = system;
 	}
 
 	/* Releases the lists. */
@@ -2627,6 +2686,7 @@ open_include(
 		change->line = 1;
 		change->depth = depth;
 		change->entered = 1;
+		change->system = child->system;
 	}
 
 	/* Succeeded: the next token comes from the included file. */
@@ -2930,6 +2990,7 @@ pop_source(
 		change->line = back.line;
 		change->depth = pp->source->depth;
 		change->entered = 0;
+		change->system = pp->source->system;
 	}
 }
 

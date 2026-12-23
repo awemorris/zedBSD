@@ -538,14 +538,14 @@ test_c99_program(void)
 	CHECK_I64(status, 0);
 	CHECK_I64(file_exists_in_run("q.o"), 1);
 
-	/* A syntax error is status 1, an unknown option and --version are usage errors (status 2). */
+	/* A syntax error is status 1, an unknown option is a usage error (status 2) and --version succeeds. */
 	write_file_in_run("bad.c", "int f(void) { return ; }\nint g(void) { return 1 +; }\n");
 	status = run_tool(host_bin, "c99", "--target x86_64 --sysroot /s -c bad.c");
 	CHECK_I64(status, 1);
 	status = run_tool(host_bin, "c99", "--target x86_64 --sysroot /s -c -bogus p.c");
 	CHECK_I64(status, 2);
 	status = run_tool(host_bin, "c99", "--version");
-	CHECK_I64(status, 2);
+	CHECK_I64(status, 0);
 }
 
 /*

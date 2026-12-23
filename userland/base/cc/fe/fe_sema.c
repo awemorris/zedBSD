@@ -1631,7 +1631,12 @@ assign_to_pointer(
 	}
 
 	if (source_base->kind == FE_TY_VOID && target_base->kind != FE_TY_FUNCTION) {
-		contains = qualifiers_contain(target_base->quals, source_base->quals);
+		/* The same holds for a target that is an array: the qualifiers of its innermost element have to cover those of the void. */
+		element = target_base;
+		while (element->kind == FE_TY_ARRAY)
+			element = element->base;
+
+		contains = qualifiers_contain(element->quals, source_base->quals);
 		if (contains == 0)
 			report_conversion(ctx, &expr->loc, 0, "discards a qualifier of the pointed-to type", context, source, target);
 

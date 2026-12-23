@@ -62,6 +62,7 @@ struct layout_ahead;
 /*
  * Opens a pass's computing ahead.
  *  - images: the pass looks images up (an <svg> or <object> may be shown as one)
+ *  - unskip: the pass builds the content content-visibility hidden skips too
  *  - *ahead is NULL, with 0, when the mode is off, the log (BROWSER_LAYOUT_STYLE_LOG) is 0 and the profile
  *    (BROWSER_LAYOUT_PAR_PROFILE) is off or the pass is not BUILD: then nothing is done
  *  - when the log is on, the engine's log begins (css_engine_style_log_begin)
@@ -69,7 +70,7 @@ struct layout_ahead;
  *  - a BUILD pass notes whether the engine keeps no style now (css_engine_kept_styles): only then does serial run
  * Returns 0 or ENOMEM (*ahead NULL).
  */
-int layout_ahead_open(struct css_engine *css, struct dom_document *document, enum layout_ahead_pass pass, int images, struct layout_ahead **ahead);
+int layout_ahead_open(struct css_engine *css, struct dom_document *document, enum layout_ahead_pass pass, int images, int unskip, struct layout_ahead **ahead);
 
 /*
  * Closes a pass's computing ahead.

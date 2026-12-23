@@ -244,7 +244,7 @@ layout_restyle(
 
 	/* The styles may be computed ahead of the walk; without memory for it the walk computes them itself. */
 	walk.ahead = NULL;
-	error = layout_ahead_open(css, document, LAYOUT_AHEAD_RESTYLE, 0, &walk.ahead);
+	error = layout_ahead_open(css, document, LAYOUT_AHEAD_RESTYLE, 0, 0, &walk.ahead);
 	if (error != 0)
 		walk.ahead = NULL;
 

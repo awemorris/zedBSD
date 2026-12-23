@@ -36,6 +36,7 @@ endif
 WIN32_TOOL_PREFIX ?= $(patsubst %ucrt-gcc,%-,$(patsubst %-clang,%-,$(patsubst %-gcc,%-,$(WIN32_CC))))
 WIN32_AR ?= $(WIN32_TOOL_PREFIX)ar
 WIN32_DLLTOOL ?= $(WIN32_TOOL_PREFIX)dlltool
+WIN32_PYTHON ?= /usr/bin/python3
 ifeq ($(WIN32_ARCH),x86_64)
 WIN32_DLLTOOL_MACHINE := i386:x86-64
 else ifeq ($(WIN32_ARCH),i386)
@@ -434,7 +435,7 @@ $(MIKUSCAPE_ICON): $(MAKE_ICO)
 
 # The zip of the directory (made afresh whenever a file of it is newer).
 $(MIKUSCAPE_ZIP): dist apps/browser/win32/tools/make-zip.py
-	python3 -I apps/browser/win32/tools/make-zip.py $(MIKUSCAPE_WIN32_DIST) $@
+	$(WIN32_PYTHON) -I apps/browser/win32/tools/make-zip.py $(MIKUSCAPE_WIN32_DIST) $@
 
 # script-core.exe: the script core's library alone, with the system's libraries, no thread library (the
 # core's Windows layer starts no thread) and no Vulkan.

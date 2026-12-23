@@ -299,6 +299,15 @@ static const struct style_expansion *style_expansion_of(const struct vm_string *
 static int style_expansion_member(const struct style_expansion *expansion, const struct vm_string *name);
 static int style_expansion_get(struct vm_realm *realm, const struct style_list *list, const struct vm_string *name, vm_value *result, int *present);
 static int style_expansion_important(const struct style_list *list, const struct vm_string *name);
+static int style_canonical_whole(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
+static int style_whole_longhand(const struct vm_string *name);
+static int style_engine_reads(struct vm_realm *realm, const struct vm_string *name, int *known);
+static uint32_t style_whole_find(const struct style_list *list, const struct vm_string *name, uint32_t before);
+static int style_whole_merge(struct vm_realm *realm, struct style_list *list, uint32_t index, const struct vm_string *name, const struct vm_string *value, int *merged, int *changed);
+static int style_whole_gather(struct vm_realm *realm, struct style_list *list);
+static int style_whole_taken(const struct style_list *list, uint32_t place, const struct vm_string *name, const char *longhand);
+static int style_whole_break(struct vm_realm *realm, struct style_list *list, uint32_t index, const struct vm_string *name, int *broken);
+static int style_whole_part(struct vm_realm *realm, const struct style_list *list, const struct vm_string *name, vm_value *result, int *present, int *important);
 static int style_list_append_declaration(struct vm_realm *realm, struct style_list *list, struct vm_string *name, struct vm_string *value, int important);
 static int style_remove_covered(struct vm_realm *realm, struct style_list *list, const struct style_expansion *expansion, int longhands, int keep_own, int *removed);
 static int style_set_shorthand(struct vm_realm *realm, struct style_list *list, const struct style_expansion *expansion, int important, const struct vm_string *value, int *whole, int *changed, uint32_t *place);
@@ -313,6 +322,7 @@ static int style_is_space(uint16_t unit);
 static int style_member_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int style_member_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int style_css_supports(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int style_css_escape(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int style_number_maybe(const struct vm_string *name, const struct vm_string *value);
 static int style_integer_name(const struct vm_string *name, const char *ascii);
 static int style_zero_length_name(const struct vm_string *name, const char *ascii);
@@ -469,6 +479,14 @@ bind_style_install(
 	status = bind_define_operation(window->realm, css, "supports", 1, style_css_supports);
 	if (status != 0)
 		return status;
+	status = bind_define_operation(window->realm, css, "escape", 1, style_css_escape);
+	if (status != 0)
+		return status;
+
+	/* The namespace names itself to Object.prototype.toString. */
+	status = bind_define_tag(window->realm, css, "CSS");
+	if (status != 0)
+		return status;
 
 	/* Succeeded: the prototype has the accessors. */
 	return 0;
@@ -597,6 +615,45 @@ style_css_supports(
 
 	/* Unsupported declarations and conditions are false. */
 	*result = vm_value_boolean(valid);
+	return 0;
+}
+
+/* Answers CSS.escape: an identifier written as CSSOM serializes one. */
+static int
+style_css_escape(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct vm_string *name;
+	struct wb_units units;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* The identifier is required. */
+	if (count == 0U) {
+		status = vm_throw_type_error(realm, "Failed to execute 'escape' on 'CSS': 1 argument required, but only 0 present.");
+		return status;
+	}
+
+	/* The identifier as a string. */
+	status = bind_to_string(realm, args[0], &name);
+	if (status != 0)
+		return status;
+
+	/* Its serialization, collected apart and then made a string. */
+	wb_units_init(&units);
+	status = css_serialize_ident(name, &units);
+	if (status == 0)
+		status = bind_units(realm, units.data, units.length, result);
+	wb_units_release(&units);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the escaped identifier. */
 	return 0;
 }
 
@@ -1246,8 +1303,10 @@ style_parse(
 	if (status != 0)
 		return status;
 
-	/* Each property once, as the style sheet parser keeps it. */
+	/* Each property once, as the style sheet parser keeps it, and in its shorthand's value when that is kept whole. */
 	status = style_list_collapse(realm, list);
+	if (status == 0)
+		status = style_whole_gather(realm, list);
 	if (status != 0)
 		return status;
 
@@ -2044,6 +2103,7 @@ style_set(
 	int kept;
 	int valid;
 	int whole;
+	int merged;
 	int changed;
 	int readback;
 	int status;
@@ -2159,6 +2219,40 @@ style_set(
 		}
 	}
 
+	/*
+	 * A longhand a shorthand kept whole declares takes its place in the
+	 * shorthand's value; when one of a higher priority declares it, that
+	 * gives way to its other longhands.
+	 */
+	if (expansion == NULL && style_whole_longhand(name) && !style_find(&list, name, &index)) {
+		place = style_whole_find(&list, name, list.names->length);
+		changed = 0;
+		if (place != list.names->length) {
+			present = vm_to_boolean(list.priorities->elements[place]) != 0;
+			if (present == (important != 0)) {
+				status = style_whole_merge(realm, &list, place, name, value, &merged, &changed);
+				if (status == 0 && merged && changed)
+					goto write;
+
+				/* A shorthand that says it already changes nothing (the element keeps the list as read). */
+				if (status == 0 && merged) {
+					if (key != VM_VALUE_NULL)
+						(void)style_cache_store(realm, element, &list, key, read_exact, NULL);
+					goto cleanup;
+				}
+				changed = 0;
+			} else if (present) {
+				status = style_whole_break(realm, &list, place, name, &changed);
+			}
+			if (status != 0)
+				goto cleanup;
+		}
+		if (changed) {
+			length = UINT32_MAX;
+			untouched = 0;
+		}
+	}
+
 	/* The only declaration of it with the same value and priority changes nothing (the element keeps it as read). */
 	present = style_find(&list, name, &index);
 	if (present && list.names->length == length &&
@@ -2252,10 +2346,13 @@ style_remove(
 	struct vm_string *value;
 	struct vm_cell *name_root;
 	struct vm_string *written;
+	const struct vm_string *other;
 	uint32_t index;
 	vm_value key;
 	vm_value joined;
 	int present;
+	int found;
+	int valid;
 	int removed;
 	int exact;
 	int old_registered;
@@ -2303,6 +2400,20 @@ style_remove(
 			goto cleanup;
 	}
 
+	/* A shorthand kept whole goes with the declarations of the properties it sets. */
+	index = 0;
+	while (expansion == NULL && style_whole_of(name) != NULL && index < list.names->length) {
+		other = (const struct vm_string *)vm_value_as_cell(list.names->elements[index]);
+		if (!style_whole_covers(name, other)) {
+			index++;
+			continue;
+		}
+		status = style_list_remove_at(realm, &list, index);
+		if (status != 0)
+			goto cleanup;
+		removed = 1;
+	}
+
 	/* Each declaration of the property, the last one's value reported. */
 	for (;;) {
 		present = style_find(&list, name, &index);
@@ -2319,6 +2430,29 @@ style_remove(
 		if (status != 0)
 			goto cleanup;
 		removed = 1;
+	}
+
+	/* A longhand goes out of the shorthand kept whole that declares it, which gives way to its other longhands. */
+	if (expansion == NULL && style_whole_longhand(name)) {
+		status = style_whole_part(realm, &list, name, &joined, &present, &found);
+		if (status != 0)
+			goto cleanup;
+		if (present && !removed) {
+			*old_value = joined;
+			old_root = vm_value_as_cell(joined);
+		}
+		for (index = list.names->length; index > 0U; index--) {
+			other = (const struct vm_string *)vm_value_as_cell(list.names->elements[index - 1U]);
+			if (style_whole_of(other) == NULL || !style_whole_covers(other, name))
+				continue;
+			status = style_engine_reads(realm, name, &valid);
+			if (status == 0 && valid)
+				status = style_whole_break(realm, &list, index - 1U, name, &found);
+			if (status != 0)
+				goto cleanup;
+			if (valid && found)
+				removed = 1;
+		}
 	}
 
 	/* Nothing removed leaves the attribute as it is, and the declarations what the element keeps. */
@@ -3067,6 +3201,7 @@ style_canonical_value(
 		style_canonical_shape,
 		style_canonical_color_url,
 		style_canonical_case,
+		style_canonical_whole,
 	};
 	struct vm_cell *root;
 	size_t index;
@@ -6931,6 +7066,441 @@ style_expansion_important(
 }
 
 /*
+ * Finds the last declaration of a shorthand kept whole that sets a property
+ * the list does not declare: *present is 1 when one does, and *important
+ * its priority.  With result, *present is 1 only when the property's value
+ * can be taken out of the shorthand's, and result is that value.
+ */
+static int
+style_whole_part(
+	struct vm_realm *realm,
+	const struct style_list *list,
+	const struct vm_string *name,
+	vm_value *result,
+	int *present,
+	int *important)
+{
+	const struct vm_string *other;
+	const struct vm_string *value;
+	struct vm_string *text;
+	struct vm_cell *root;
+	struct css_whole whole;
+	struct wb_units out;
+	uint32_t index;
+	size_t part;
+	int found;
+	int status;
+
+	*present = 0;
+	*important = 0;
+	index = style_whole_find(list, name, list->names->length);
+	if (index == list->names->length)
+		return 0;
+	other = (const struct vm_string *)vm_value_as_cell(list->names->elements[index]);
+	*important = vm_to_boolean(list->priorities->elements[index]);
+	if (result == NULL) {
+		*present = 1;
+		return 0;
+	}
+
+	/* The part of its value the property takes: its position, or another longhand. */
+	value = (const struct vm_string *)vm_value_as_cell(list->values->elements[index]);
+	wb_units_init(&out);
+	status = css_position_part(other, value, name, &out, &found);
+	if (status == 0 && !found) {
+		css_whole_init(&whole);
+		status = css_whole_split(other, value, 0, &whole, &found);
+		part = 0;
+		while (found && part < whole.count && !vm_string_equal_ascii(name, whole.names[part]))
+			part++;
+		found = found && part < whole.count;
+		if (status == 0 && found)
+			status = wb_units_append(&out, whole.parts[part].data, whole.parts[part].length);
+		css_whole_release(&whole);
+	}
+	if (status == 0 && found) {
+		text = vm_string_from_units(realm->heap, out.data, out.length);
+		if (text == NULL)
+			status = ENOMEM;
+	}
+	wb_units_release(&out);
+	if (status != 0 || !found)
+		return status;
+
+	/* Succeeded: the value, its numbers as a public view writes them. */
+	root = &text->cell;
+	status = vm_heap_add_root(realm->heap, &root);
+	if (status != 0)
+		return status;
+	status = style_canonical_factor(realm, name, text, &text);
+	vm_heap_remove_root(realm->heap, &root);
+	if (status != 0)
+		return status;
+	*result = vm_value_cell(text);
+	*present = 1;
+	return 0;
+}
+
+/* Writes a shorthand kept whole as its longhands' values make it together, in the order other browsers write them. */
+static int
+style_canonical_whole(
+	struct vm_realm *realm,
+	const struct vm_string *name,
+	struct vm_string *value,
+	struct vm_string **out)
+{
+	struct css_whole whole;
+	struct wb_units text;
+	struct vm_string *made;
+	struct vm_cell *root;
+	int found;
+	int valid;
+	int status;
+
+	*out = value;
+	if (style_whole_of(name) == NULL)
+		return 0;
+	css_whole_init(&whole);
+	wb_units_init(&text);
+	status = css_whole_split(name, value, 0, &whole, &found);
+	if (status == 0 && found)
+		status = css_whole_join(&whole, &text, &found);
+	css_whole_release(&whole);
+	made = NULL;
+	if (status == 0 && found) {
+		made = vm_string_from_units(realm->heap, text.data, text.length);
+		if (made == NULL)
+			status = ENOMEM;
+	}
+	wb_units_release(&text);
+	if (status != 0 || made == NULL || vm_string_equal(made, value))
+		return status;
+
+	/* Only a value the engine reads takes its place. */
+	root = &made->cell;
+	status = vm_heap_add_root(realm->heap, &root);
+	if (status != 0)
+		return status;
+	status = style_valid(realm, name, made, &valid);
+	vm_heap_remove_root(realm->heap, &root);
+	if (status == 0 && valid)
+		*out = made;
+	return status;
+}
+
+/* Tells whether a name can be a longhand of a shorthand kept whole whose value can be cut (a false answer of 1 only costs time). */
+static int
+style_whole_longhand(
+	const struct vm_string *name)
+{
+	return style_name_starts(name, "background-") || style_name_starts(name, "font-") || style_name_starts(name, "line-height") ||
+	    style_name_starts(name, "transition-") || style_name_starts(name, "mask-") || style_name_starts(name, "-webkit-mask-");
+}
+
+/* Tells whether the engine reads a property (each takes initial). */
+static int
+style_engine_reads(
+	struct vm_realm *realm,
+	const struct vm_string *name,
+	int *known)
+{
+	struct wb_units text;
+	int status;
+
+	wb_units_init(&text);
+	status = vm_string_append_units(name, &text);
+	if (status == 0)
+		status = style_append_ascii(&text, ":initial");
+	if (status == 0)
+		status = style_valid_text(realm, text.data, text.length, known);
+	wb_units_release(&text);
+	return status;
+}
+
+/*
+ * Finds the shorthand kept whole that declares a property last, before a
+ * place of the list: its place, or the place given when there is none.
+ */
+static uint32_t
+style_whole_find(
+	const struct style_list *list,
+	const struct vm_string *name,
+	uint32_t before)
+{
+	const struct vm_string *other;
+	uint32_t index;
+
+	for (index = before; index > 0U; index--) {
+		other = (const struct vm_string *)vm_value_as_cell(list->names->elements[index - 1U]);
+		if (style_whole_of(other) != NULL && style_whole_covers(other, name))
+			return index - 1U;
+	}
+	return before;
+}
+
+/*
+ * Puts a longhand's value in the value of the shorthand kept whole at a
+ * place of the list.  *merged is 1 when the shorthand's value says it now,
+ * and *changed is 0 when it said it before, which leaves the list as it is.
+ */
+static int
+style_whole_merge(
+	struct vm_realm *realm,
+	struct style_list *list,
+	uint32_t index,
+	const struct vm_string *name,
+	const struct vm_string *value,
+	int *merged,
+	int *changed)
+{
+	const struct vm_string *shorthand;
+	struct vm_string *made;
+	struct vm_cell *root;
+	struct css_whole whole;
+	struct wb_units text;
+	int found;
+	int valid;
+	int status;
+
+	/* Its value with the longhand's in place (made again only when that is another one). */
+	*merged = 0;
+	*changed = 0;
+	shorthand = (const struct vm_string *)vm_value_as_cell(list->names->elements[index]);
+	css_whole_init(&whole);
+	wb_units_init(&text);
+	status = css_whole_split(shorthand, (const struct vm_string *)vm_value_as_cell(list->values->elements[index]), 0, &whole, &found);
+	if (status == 0 && found)
+		status = css_whole_set(&whole, name, value, &found, changed);
+	*merged = status == 0 && found && !*changed;
+	if (status == 0 && found && *changed)
+		status = css_whole_join(&whole, &text, &found);
+	css_whole_release(&whole);
+
+	/* Leaves a value that says it already, or that cannot. */
+	made = NULL;
+	if (status == 0 && found && *changed) {
+		made = vm_string_from_units(realm->heap, text.data, text.length);
+		if (made == NULL)
+			status = ENOMEM;
+	}
+	wb_units_release(&text);
+	if (status != 0 || made == NULL)
+		return status;
+
+	/* Another way of writing the longhand can make the value there already. */
+	if (vm_string_equal(made, (const struct vm_string *)vm_value_as_cell(list->values->elements[index]))) {
+		*merged = 1;
+		*changed = 0;
+		return 0;
+	}
+
+	/* Kept when the engine reads it. */
+	root = &made->cell;
+	status = vm_heap_add_root(realm->heap, &root);
+	if (status != 0)
+		return status;
+	status = style_valid(realm, shorthand, made, &valid);
+	if (status == 0 && valid) {
+		list->values->elements[index] = vm_value_cell(made);
+		vm_heap_barrier(realm->heap, &list->values->cell, made);
+		*merged = 1;
+	}
+	vm_heap_remove_root(realm->heap, &root);
+	return status;
+}
+
+/* Puts the longhands declared after a shorthand kept whole, with its priority, in its value when it can say them. */
+static int
+style_whole_gather(
+	struct vm_realm *realm,
+	struct style_list *list)
+{
+	const struct vm_string *name;
+	uint32_t index;
+	uint32_t place;
+	int merged;
+	int changed;
+	int status;
+
+	/* Each declaration after the first, against the shorthands before it. */
+	index = 1;
+	while (index < list->names->length) {
+		name = (const struct vm_string *)vm_value_as_cell(list->names->elements[index]);
+		place = index;
+		if (style_whole_longhand(name))
+			place = style_whole_find(list, name, index);
+		merged = 0;
+		status = 0;
+		if (place != index && (vm_to_boolean(list->priorities->elements[place]) != 0) ==
+		    (vm_to_boolean(list->priorities->elements[index]) != 0))
+			status = style_whole_merge(realm, list, place, name,
+			    (const struct vm_string *)vm_value_as_cell(list->values->elements[index]), &merged, &changed);
+		if (status == 0 && merged)
+			status = style_list_remove_at(realm, list, index);
+		if (status != 0)
+			return status;
+		if (!merged)
+			index++;
+	}
+	return 0;
+}
+
+/* Tells whether a longhand's name (ASCII) is a property or one it sets, or is declared from a place of the list on. */
+static int
+style_whole_taken(
+	const struct style_list *list,
+	uint32_t place,
+	const struct vm_string *name,
+	const char *longhand)
+{
+	const struct style_whole *whole;
+	const struct vm_string *other;
+	uint32_t at;
+	unsigned in;
+
+	other = name;
+	for (at = place; ; at++) {
+		if (vm_string_equal_ascii(other, longhand))
+			return 1;
+		whole = style_whole_of(other);
+		for (in = 0; whole != NULL && whole->longhands[in] != NULL; in++) {
+			if (strcmp(whole->longhands[in], longhand) == 0)
+				return 1;
+		}
+		if (at >= list->names->length)
+			return 0;
+		other = (const struct vm_string *)vm_value_as_cell(list->names->elements[at]);
+	}
+}
+
+/*
+ * Puts the longhands of a shorthand kept whole in its place, but for the
+ * ones a property is or sets and the ones declared after it.  *broken is 0
+ * when its value is made at run time.  A longhand the engine does not read
+ * goes, as nothing is drawn from it.
+ */
+static int
+style_whole_break(
+	struct vm_realm *realm,
+	struct style_list *list,
+	uint32_t index,
+	const struct vm_string *name,
+	int *broken)
+{
+	struct css_whole whole;
+	struct wb_units both;
+	struct vm_string *other;
+	struct vm_string *longhand;
+	struct vm_string *value;
+	struct vm_cell *roots[4];
+	const struct wb_units *taken;
+	const char *position;
+	const char *text;
+	unsigned rooted;
+	uint32_t place;
+	uint32_t at;
+	size_t part;
+	vm_value moved[3];
+	int important;
+	int found;
+	int valid;
+	int status;
+
+	/* The values of its longhands, as each reads by itself. */
+	*broken = 0;
+	other = (struct vm_string *)vm_value_as_cell(list->names->elements[index]);
+	value = (struct vm_string *)vm_value_as_cell(list->values->elements[index]);
+	important = vm_to_boolean(list->priorities->elements[index]) != 0;
+	roots[0] = &other->cell;
+	roots[1] = &value->cell;
+	roots[2] = NULL;
+	roots[3] = NULL;
+	css_whole_init(&whole);
+	wb_units_init(&both);
+	status = 0;
+	for (rooted = 0; rooted < 4U && status == 0; rooted++) {
+		status = vm_heap_add_root(realm->heap, &roots[rooted]);
+		if (status != 0)
+			break;
+	}
+	if (status == 0)
+		status = css_whole_split(other, value, 0, &whole, &found);
+	if (status == 0 && found && whole.layers > 1U) {
+		css_whole_release(&whole);
+		css_whole_init(&whole);
+		status = css_whole_split(other, value, 1, &whole, &found);
+	}
+	if (status != 0 || !found)
+		goto cleanup;
+
+	/* The position is one declaration when the property is not a part of it and none is declared after it. */
+	status = css_whole_position(&whole, &both, &position);
+	if (status == 0)
+		status = style_list_remove_at(realm, list, index);
+	if (status == 0 && position != NULL && (style_whole_taken(list, index, name, whole.names[1]) ||
+	    style_whole_taken(list, index, name, whole.names[2])))
+		position = NULL;
+
+	/* Each one in turn, after the ones before it. */
+	place = index;
+	*broken = 1;
+	for (part = 0; part < whole.count && status == 0; part++) {
+		text = whole.names[part];
+		taken = &whole.parts[part];
+		if (position != NULL && part == 1U) {
+			text = position;
+			taken = &both;
+		}
+		if ((position != NULL && part == 2U) || style_whole_taken(list, place, name, text))
+			continue;
+		longhand = vm_atom_from_ascii(realm->heap, text);
+		if (longhand == NULL) {
+			status = ENOMEM;
+			break;
+		}
+		roots[2] = &longhand->cell;
+		value = vm_string_from_units(realm->heap, taken->data, taken->length);
+		if (value == NULL) {
+			status = ENOMEM;
+			break;
+		}
+		roots[3] = &value->cell;
+		status = style_valid(realm, longhand, value, &valid);
+		if (status != 0 || !valid)
+			continue;
+		status = style_list_append(realm, list, longhand, value, important);
+		if (status != 0)
+			break;
+
+		/* From the end to its place. */
+		at = list->names->length - 1U;
+		moved[0] = list->names->elements[at];
+		moved[1] = list->values->elements[at];
+		moved[2] = list->priorities->elements[at];
+		for (; at > place; at--) {
+			list->names->elements[at] = list->names->elements[at - 1U];
+			list->values->elements[at] = list->values->elements[at - 1U];
+			list->priorities->elements[at] = list->priorities->elements[at - 1U];
+		}
+		list->names->elements[place] = moved[0];
+		list->values->elements[place] = moved[1];
+		list->priorities->elements[place] = moved[2];
+		vm_heap_barrier_owner(realm->heap, &list->names->cell);
+		vm_heap_barrier_owner(realm->heap, &list->values->cell);
+		place++;
+	}
+
+cleanup:
+	while (rooted != 0U) {
+		rooted--;
+		vm_heap_remove_root(realm->heap, &roots[rooted]);
+	}
+	wb_units_release(&both);
+	css_whole_release(&whole);
+	return status;
+}
+
+/*
  * Appends a declaration read from text, in the canonical form a setter
  * gives its value, as its longhands when it is a shorthand that can be
  * split (the name and the value are kept alive by the caller).
@@ -7712,6 +8282,7 @@ style_get_property_value(
 	struct vm_cell *name_root;
 	uint32_t index;
 	int present;
+	int important;
 	int computed;
 	int status;
 
@@ -7755,6 +8326,8 @@ style_get_property_value(
 	present = style_find(&list, name, &index);
 	if (!present) {
 		status = style_expansion_get(realm, &list, name, result, &present);
+		if (status == 0 && !present)
+			status = style_whole_part(realm, &list, name, result, &present, &important);
 		if (status != 0) {
 			style_list_release(realm, &list);
 			vm_heap_remove_root(realm->heap, &name_root);
@@ -7848,6 +8421,8 @@ style_get_property_priority(
 		important = vm_to_boolean(list.priorities->elements[index]);
 	else
 		important = style_expansion_important(&list, name);
+	if (!present && !important)
+		(void)style_whole_part(realm, &list, name, NULL, &present, &important);
 	vm_heap_remove_root(realm->heap, &name_root);
 
 	/* The priority's word. */
@@ -8179,6 +8754,7 @@ style_member_get(
 	struct vm_string *value;
 	uint32_t index;
 	int present;
+	int important;
 	int computed;
 	int status;
 
@@ -8210,6 +8786,8 @@ style_member_get(
 	present = style_find(&list, name, &index);
 	if (!present) {
 		status = style_expansion_get(realm, &list, name, result, &present);
+		if (status == 0 && !present)
+			status = style_whole_part(realm, &list, name, result, &present, &important);
 		if (status != 0) {
 			style_list_release(realm, &list);
 			return status;

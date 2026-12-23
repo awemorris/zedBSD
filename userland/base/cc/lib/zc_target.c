@@ -15,6 +15,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <string.h>
 
 #include "lib/zc.h"
@@ -417,6 +418,61 @@ zc_target_default(void)
 #else
 	return NULL;
 #endif
+}
+
+/*
+ * Returns the CPU of target in the spelling of a triple.
+ */
+const char *
+zc_target_triple_cpu(
+	const struct zc_target *target)
+{
+	const char *cpu;
+
+	/* The toolchains spell some CPUs otherwise than the targets are named. */
+	cpu = target->name;
+	if (target->arch == ZC_ARCH_ARM64)
+		cpu = "aarch64";
+	if (target->arch == ZC_ARCH_PPC32)
+		cpu = "powerpc";
+	if (target->arch == ZC_ARCH_PPC64)
+		cpu = "powerpc64";
+
+	/* Succeeded: the name is a string that lives as long as the program. */
+	return cpu;
+}
+
+/*
+ * Writes what --version prints: the name and the version, then the target triple when there is a target.
+ */
+void
+zc_print_identity(
+	FILE *stream,
+	const char *program,
+	const struct zc_target *target)
+{
+	/* The name and the version, known on every CPU. */
+	fprintf(stream, "zedBSD %s %s\n", program, ZC_VERSION);
+
+	/* Every target makes code for the one operating system. */
+	if (target != NULL)
+		fprintf(stream, "Target: %s-unknown-zedbsd\n", zc_target_triple_cpu(target));
+}
+
+/*
+ * Writes the line -v prints.
+ */
+void
+zc_print_version_line(
+	FILE *stream,
+	const char *program,
+	const struct zc_target *target)
+{
+	/* One line, so that it can come before the messages of the run. */
+	fprintf(stream, "zedBSD %s %s", program, ZC_VERSION);
+	if (target != NULL)
+		fprintf(stream, " (target %s)", target->name);
+	fputc('\n', stream);
 }
 
 /*
