@@ -367,12 +367,18 @@ struct media_engine {
 	uint64_t dropped;
 	uint64_t taken;
 
+	/* The late packets not decoded (engine_late_skip), and the pictures nothing is predicted from among those sent or passed over. */
+	uint64_t skipped;
+	uint64_t unreferenced;
+
 	/* When the wait now counted began (ns of the monotonic clock), 0 when none is. */
 	uint64_t wait_began_ns;
 
 	/*
 	 * The diagnostic line of MEDIA_AV_TRACE: whether it is on, when it was last written (ns), and what the
-	 * pictures taken since then were late by (ms): how many, their sum, the least and the most.
+	 * pictures taken since then were late by (ms): how many, their sum, the least and the most.  The line
+	 * also gives the engine's counts since its open: skipped, nonref (unreferenced, H.264 only, else 0; the
+	 * packets sent are looked into only while the line is on) and shown (taken).
 	 */
 	int av_trace;
 	uint64_t av_last_ns;
@@ -1031,6 +1037,9 @@ engine_pick(
 	double line_clock;
 	uint64_t line_decoded;
 	uint64_t line_dropped;
+	uint64_t line_skipped;
+	uint64_t line_unreferenced;
+	uint64_t line_shown;
 	uint64_t now_ns;
 
 	/* The latest due: it replaces the ones before it. */
@@ -1046,6 +1055,9 @@ engine_pick(
 	line_clock = 0.0;
 	line_decoded = 0U;
 	line_dropped = 0U;
+	line_skipped = 0U;
+	line_unreferenced = 0U;
+	line_shown = 0U;
 	*next = -1.0;
 	media_os_mutex_lock(&engine->lock);
 	clock = engine_clock(engine);
@@ -1117,6 +1129,9 @@ engine_pick(
 			line_clock = clock;
 			line_decoded = engine->decoded;
 			line_dropped = engine->dropped;
+			line_skipped = engine->skipped;
+			line_unreferenced = engine->unreferenced;
+			line_shown = engine->taken;
 			engine->av_last_ns = now_ns;
 			engine->av_count = 0U;
 			engine->av_sum_ms = 0.0;
@@ -1129,9 +1144,10 @@ engine_pick(
 
 	/* Writes the diagnostic line, outside the lock, as one call. */
 	if (write_line)
-		fprintf(stderr, "MEDIA AV t_ms=%llu n=%llu late_min=%.1f late_mean=%.1f late_max=%.1f clock=%.3f decoded=%llu dropped=%llu\n",
+		fprintf(stderr, "MEDIA AV t_ms=%llu n=%llu late_min=%.1f late_mean=%.1f late_max=%.1f clock=%.3f decoded=%llu dropped=%llu skipped=%llu nonref=%llu shown=%llu\n",
 		    (unsigned long long)(now_ns / 1000000ULL), (unsigned long long)line_count, line_min_ms, line_mean_ms,
-		    line_max_ms, line_clock, (unsigned long long)line_decoded, (unsigned long long)line_dropped);
+		    line_max_ms, line_clock, (unsigned long long)line_decoded, (unsigned long long)line_dropped,
+		    (unsigned long long)line_skipped, (unsigned long long)line_unreferenced, (unsigned long long)line_shown);
 
 	/* Succeeded: the picture due, or none. */
 	*frame = taken;
@@ -3448,6 +3464,15 @@ engine_video_pump_run(
 		if (status != 0)
 			return -status;
 
+		/* For the diagnostic line, the pictures sent that nothing is predicted from are counted (the end has no packet). */
+		if (engine->av_trace && engine->nal_length != 0U && packet != NULL) {
+			if (engine_disposable(packet, engine->nal_length)) {
+				media_os_mutex_lock(&engine->lock);
+				engine->unreferenced++;
+				media_os_mutex_unlock(&engine->lock);
+			}
+		}
+
 		/* Taken: its output is drained at the next turn of the loop. */
 		tries = 0;
 		head->sent = 1;
@@ -3534,10 +3559,12 @@ engine_late_skip(
 	if (time + length > engine->last_picture_end)
 		engine->last_picture_end = time + length;
 
-	/* It is counted as decoded and dropped. */
+	/* It is counted as decoded and dropped, and as passed over. */
 	media_os_mutex_lock(&engine->lock);
 	engine->decoded++;
 	engine->dropped++;
+	engine->skipped++;
+	engine->unreferenced++;
 	media_os_mutex_unlock(&engine->lock);
 
 	/* Succeeded: the packet is not decoded. */
