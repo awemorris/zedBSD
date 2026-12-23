@@ -1077,6 +1077,8 @@ struct layout_tree {
 	layout_unit viewport_width;
 	layout_unit viewport_height;
 	layout_unit document_height;
+	/* The lowest bottom of the boxes out of the flow that document_height leaves out, each lying before the side scrolled from. */
+	layout_unit before_start_bottom;
 	struct wb_vector *floats;
 	layout_unit origin_x;
 	layout_unit origin_y;

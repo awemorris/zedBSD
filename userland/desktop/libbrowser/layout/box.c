@@ -151,6 +151,7 @@ static struct layout_box *box_unskip_stub(struct layout_tree *tree, const struct
 static int box_unskip_apart(const struct layout_box *box, int depth);
 static int box_unskip_above(struct css_engine *css, struct dom_element *element, struct css_style **out, int *depth);
 static int box_unskip_within(struct layout_tree *tree, struct css_engine *css, const struct layout_box *holder, int *made);
+static void box_document_measure(struct layout_tree *tree);
 static void box_tree_open(struct layout_tree *tree, const struct layout_tree *previous, int cached, struct css_engine *css, struct text_system *text, struct dom_document *document, layout_image_lookup image_lookup, layout_url_lookup url_lookup, void *image_context, int width, int height, layout_unit scroll_x, layout_unit scroll_y, const struct layout_transition *transition, int unskip);
 static int box_build_tree(struct layout_tree *tree, const struct layout_tree *previous, int cached, struct css_engine *css, struct text_system *text, struct dom_document *document, layout_image_lookup image_lookup, layout_url_lookup url_lookup, void *image_context, int width, int height, layout_unit scroll_x, layout_unit scroll_y, const struct layout_transition *transition, int unskip);
 
@@ -210,6 +211,32 @@ box_tree_open(
 	if (previous != NULL && !css_engine_orders_content(css))
 		(void)layout_reuse_open(tree, previous);
 	css_engine_set_viewport(css, (float)width / css_engine_base_zoom(css), (float)height / css_engine_base_zoom(css));
+}
+
+/*
+ * Makes the document as tall as what can be scrolled to when a box left out of its height, for lying before the side
+ * scrolled from, reaches further down: what is inside it, or its transform, may still be in view.
+ */
+static void
+box_document_measure(
+	struct layout_tree *tree)
+{
+	const struct layout_box *root;
+	struct layout_scroll_extent extent;
+	layout_unit bottom;
+
+	/* Nothing left out reaches past the document. */
+	if (tree->before_start_bottom <= tree->document_height)
+		return;
+
+	/* What the root scrolls over, which cuts and maps each box as it is painted, from the root's padding box down. */
+	root = tree->root;
+	layout_scroll_measure(root, 0, 0, &extent);
+	bottom = root->y + root->border[CSS_TOP] + extent.height;
+
+	/* A document scrolled from its bottom takes its height from the measure alone. */
+	if (!extent.flip_y && bottom > tree->document_height)
+		tree->document_height = bottom;
 }
 
 /*
@@ -373,6 +400,9 @@ box_build_tree(
 	error = layout_sticky_build(tree);
 	if (error != 0)
 		return error;
+
+	/* A box left out of the document's height may still hold or paint something in view. */
+	box_document_measure(tree);
 
 	/* How the time went by stage, and how much memory the tree took. */
 	finished = layout_profile_now();
@@ -5011,10 +5041,12 @@ layout_box_transform_differs(
  * A box whose content moves has its content box where the final pass put it
  * (the content moves by what that moves; a scroll or a pin moved that place
  * with the box).  A replaced box is taken only when its new transform leaves
- * it where it stands.  A box out of the flow does
- * not make the document taller with the new transform, and when the document
- * is as tall as it reaches, it reaches as far with the new transform (one
- * that moves it across, or turns it, leaves the document as tall).
+ * it where it stands.  A box out of the flow does not cross the side the
+ * document scrolls from and does not make the document taller with the new
+ * transform, and when the document is as tall as it reaches, it reaches as far
+ * with the new transform (one that moves it across, or turns it, leaves the
+ * document as tall).  One that stays before that side is held so against the
+ * lowest bottom of the boxes there.
  */
 static int
 box_transform_patchable(
@@ -5035,9 +5067,12 @@ box_transform_patchable(
 	layout_unit old_y;
 	layout_unit new_x;
 	layout_unit new_y;
+	layout_unit height;
 	int scrolled;
 	int turns;
 	int turned;
+	int before;
+	int moved_before;
 
 	/* A block with a transform before and after, not the root, nor a piece of a line; an element's, or a ::before's or ::after's. */
 	if (box->kind != LAYOUT_BLOCK || box->atomic || box->parent == NULL)
@@ -5087,6 +5122,7 @@ box_transform_patchable(
 	memcpy(&moved, box, sizeof(moved));
 	moved.style = &style;
 	box_transform_place(&moved, &dx, &dy);
+	moved.x += dx;
 	moved.y += dy;
 
 	/* A replaced box (an svg's picture drawn as a block) is taken only where it stands: one the transform only turns or scales. */
@@ -5107,10 +5143,20 @@ box_transform_patchable(
 	 * it stands) and that would reach elsewhere: the document's height would be another.
 	 */
 	if (box->out_of_flow && !layout_fixed_to_viewport(box)) {
-		reach = box_transform_reach(box);
-		if (box_transform_reach(&moved) > tree->document_height)
+		/* One moved across the side the document scrolls from starts or stops making it taller. */
+		before = layout_before_scroll_start(tree, box);
+		moved_before = layout_before_scroll_start(tree, &moved);
+		if (before != moved_before)
 			return 0;
-		if (reach >= tree->document_height && box_transform_reach(&moved) != reach)
+
+		/* One that stays before it is held against what was remembered of the boxes left out. */
+		height = tree->document_height;
+		if (before)
+			height = tree->before_start_bottom;
+		reach = box_transform_reach(box);
+		if (box_transform_reach(&moved) > height)
+			return 0;
+		if (reach >= height && box_transform_reach(&moved) != reach)
 			return 0;
 	}
 	return 1;

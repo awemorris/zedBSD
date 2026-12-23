@@ -4,7 +4,9 @@
 # out (layout/scroll.c, page/geometry.c, page/frame-load.c), for elements, the
 # page and a frame, with one scroll and one scrollend event, that a place a
 # layout did not look at or whose content it skipped is kept, and that the
-# events of a very large box stop.  On the Linux host, no other site.
+# events of a very large box stop, and how tall a page with boxes out of the
+# flow is, as a script reads it and as the wheel scrolls it.  On the Linux
+# host, no other site.
 # Last line: browser-scroll-settle-host-test: PASS or FAIL.
 #   BROWSER=path/to/browser sh tests/browser-scroll-settle-host-test.sh [WORK_DIR]
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
@@ -169,6 +171,41 @@ setTimeout(function () {
 </script>
 PAGE
 
+# A drawer off the page's left, opened and shut by its transform: the page is tall only while some of it can be seen.
+cat > "$work/pages/drawer.html" <<'PAGE'
+<!DOCTYPE html><meta charset="utf-8"><style>html,body,p{margin:0}html{scrollbar-width:none}</style>
+<body><p>x</p><div id="a" style="position:absolute;left:0;top:0;width:300px;height:4000px;transform:translateX(-300px)">r</div>
+<script>
+var root = document.documentElement, told = [];
+function frames(f) { requestAnimationFrame(function () { requestAnimationFrame(f); }); }
+function move(x) { a.style.transform = 'translateX(' + x + 'px)'; }
+setTimeout(function () {
+	told.push('shut ' + root.scrollHeight);
+	move(-100);
+	frames(function () {
+		told.push('open ' + root.scrollHeight);
+		move(-300);
+		frames(function () {
+			told.push('shut ' + root.scrollHeight);
+			console.log('DRAWER ' + told.join(' '));
+		});
+	});
+}, 300);
+</script>
+PAGE
+
+# Boxes placed at the page's own level that are seen only by what is inside them: a list whose rows are all placed, and a
+# column left of the page with a wider row.  The wheel scrolls down them; a script's scrollHeight does not tell that.
+wheeled() {
+	{
+		printf '%s\n' '<!DOCTYPE html><meta charset="utf-8"><style>html,body,p{margin:0}html{scrollbar-width:none}</style><body><p>x</p>'
+		printf '%s\n' "$2"
+		printf '%s\n' "<script>addEventListener('keydown', function () { console.log('WHEEL $1 ' + Math.round(scrollY)); });</script>"
+	} > "$work/pages/wheel-$1.html"
+}
+wheeled list '<div style="position:absolute;left:0;top:0;height:4000px"><div style="position:absolute;top:0;left:0;width:200px;height:20px">r</div></div>'
+wheeled spill '<div style="position:absolute;left:-100px;top:0;width:100px;height:4000px"><div style="width:400px;height:20px">r</div></div>'
+
 # A frame of the same site: its document's scroll and an element's, read after the frame grew and they shrank.
 cat > "$work/pages/frame.html" <<'PAGE'
 <!DOCTYPE html><meta charset="utf-8"><body><iframe id="f" style="width:100px;height:100px;border:0"
@@ -321,17 +358,26 @@ EL events 200,700 scroll 1 scrollend 1
 PAGE at the end scroll 1
 OFFPAGE 600 then 5020
 ROOTED 5050x600 then 800x600
+DRAWER shut 600 open 4000 shut 600
 FRAME at the end element 200,700 scroll 1
 SKIP far 300,800 hidden 300,800
 LARGE still firing 0
 PAINT scroll 1 scrollend 1 at 200,700
+WHEEL list 1500
+WHEEL spill 1500
 LINES
 
 # Each page, run by the browser, and its lines in the order printed.
 : > "$work/got"
-for page in elements page offpage rooted frame skipped large paint; do
+for page in elements page offpage rooted drawer frame skipped large paint; do
 	timeout 60 "$browser" --run --threads --settle-ms=4000 --width=800 --height=600 "http://127.0.0.1:$port/$page.html" > "$work/$page.out" 2>&1
-	grep -o '\(EL\|PAGE\|OFFPAGE\|ROOTED\|FRAME\|SKIP\|LARGE\|PAINT\) .*' "$work/$page.out" >> "$work/got"
+	grep -o '\(EL\|PAGE\|OFFPAGE\|ROOTED\|DRAWER\|FRAME\|SKIP\|LARGE\|PAINT\) .*' "$work/$page.out" >> "$work/got"
+done
+
+# Three notches of the wheel, then a key that has the page tell where it is.
+for page in wheel-list wheel-spill; do
+	timeout 60 "$browser" --run --threads --settle-ms=1500 --width=800 --height=600 --wheel=100,100,500,500,500 --key=q "http://127.0.0.1:$port/$page.html" > "$work/$page.out" 2>&1
+	grep -o 'WHEEL .*' "$work/$page.out" | tail -n 1 >> "$work/got"
 done
 
 if diff "$work/expected" "$work/got"; then
