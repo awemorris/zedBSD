@@ -233,8 +233,8 @@ printf 'all: ; @echo "$(filter -j%%,$(MAKEFLAGS))"; $(MAKE) -f sub2.mk\n' \
 printf 'all: ; @echo "$(filter -j%%,$(MAKEFLAGS))"; $(MAKE) -f par.mk\n' \
     >"$D/sub2.mk"
 mkdir -p "$D/run" "$D/done"
-expect "-j: the number in recursive makes" "$D" "-j5
--j5" --no-print-directory -j5
+expect "-j: the number in recursive makes" "$D" "-j3
+-j3" --no-print-directory -j3
 most "-j: the number holds for them together" "$D" 4 --no-print-directory -j4
 
 # A wrong count, an option without its value, and a -C and a -f are
