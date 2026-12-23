@@ -1142,7 +1142,7 @@ start_drag(
 	if (!held) {
 		if (source != NULL)
 			(void)kwl_emit(source->client, source->id, SOURCE_CANCELLED, NULL, 0U);
-		printf("KWL DATA drag refused client=%llu buttons=%u serial=%u\n", (unsigned long long)device->client->number, server->buttons_down, serial);
+		printf("KWL DATA drag refused client=%llu buttons=%u\n", (unsigned long long)device->client->number, server->buttons_down);
 		return 0;
 	}
 

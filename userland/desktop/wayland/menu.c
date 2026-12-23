@@ -357,8 +357,8 @@ kwl_menu_send_activated(
 	}
 
 	/* The log line the tests read. */
-	printf("KWL MENU activate client=%llu place=%u item=%u action=%u serial=%u via=%s\n",
-	       (unsigned long long)place->client->number, place->id, item->id, item->action, words[3], via);
+	printf("KWL MENU activate client=%llu place=%u item=%u action=%u via=%s\n",
+	       (unsigned long long)place->client->number, place->id, item->id, item->action, via);
 }
 
 /*
@@ -392,8 +392,8 @@ kwl_menu_send_context_activated(
 	}
 
 	/* The log line the tests read. */
-	printf("KWL MENU context-activate client=%llu context=%u item=%u action=%u serial=%u via=%s\n",
-	       (unsigned long long)context->client->number, context->id, item->id, item->action, words[2], via);
+	printf("KWL MENU context-activate client=%llu context=%u item=%u action=%u via=%s\n",
+	       (unsigned long long)context->client->number, context->id, item->id, item->action, via);
 }
 
 /*
@@ -852,7 +852,7 @@ context_create(
 	if (serial != 0U && serial == server->dnd_drop_serial && manager->client->number == server->dnd_drop_client)
 		answers = 1;
 	if (!answers) {
-		printf("KWL MENU context-refused client=%llu context=%u serial=%u press=%u\n", (unsigned long long)manager->client->number, created->id, serial, server->press_serial);
+		printf("KWL MENU context-refused client=%llu context=%u reason=press\n", (unsigned long long)manager->client->number, created->id);
 		kwl_menu_send_context_done(created);
 		return 0;
 	}
