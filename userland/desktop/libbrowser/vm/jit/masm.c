@@ -7,10 +7,12 @@
 
 /*
  * The macro assembler's parts that do not depend on the machine: the code
- * buffer, the labels, the places that wait for them, and the finish that
- * resolves those places through the machine's file.
+ * buffer, the labels, the places that wait for them, the calls that wait for
+ * the code's place, and the finish that resolves the labels' places through
+ * the machine's file.
  *
- * In a build with no macro assembler only vm_masm_supported is here.
+ * In a build with no macro assembler only vm_masm_supported and the answers
+ * of the calls' linking, which the code region asks for, are here.
  */
 
 #include "masm.h"
@@ -26,6 +28,7 @@
 #define MASM_FIRST_BYTES	256U
 #define MASM_FIRST_LABELS	16U
 #define MASM_FIRST_FIXUPS	16U
+#define MASM_FIRST_SITES	16U
 
 /* The offset of a label that is not bound yet. */
 #define MASM_UNBOUND		UINT32_MAX
@@ -84,6 +87,7 @@ vm_masm_release(
 	free(m->bytes);
 	free(m->labels);
 	free(m->fixups);
+	free(m->sites);
 
 	/* No code, label or waiting place is left, and no failure of the code that went. */
 	m->error = 0;
@@ -98,6 +102,31 @@ vm_masm_release(
 	m->fixup_capacity = 0;
 	m->saved = 0;
 	m->far_labels = 0;
+	m->sites = NULL;
+	m->site_count = 0;
+	m->site_capacity = 0;
+	m->place_low = 0;
+	m->place_high = 0;
+}
+
+/*
+ * Says where the code may be put, anywhere in [low, high).  The calls written
+ * after it go straight to their functions where that reaches from the whole
+ * of the range.
+ */
+void
+vm_masm_place_range(
+	struct vm_masm *m,
+	uint64_t low,
+	uint64_t high)
+{
+	/* A failed assembler keeps nothing. */
+	if (m->error != 0)
+		return;
+
+	/* The range the reach of each call is judged by. */
+	m->place_low = low;
+	m->place_high = high;
 }
 
 /*
@@ -381,6 +410,49 @@ vm_masm_wait(
 }
 
 /*
+ * Records a call of the code that waits for its place: the instruction at at,
+ * to the function at address, number callee.
+ */
+void
+vm_masm_put_site(
+	struct vm_masm *m,
+	uint32_t at,
+	uint32_t callee,
+	uint64_t address)
+{
+	struct vm_masm_site *sites;
+	uint32_t capacity;
+
+	/* A failed assembler records nothing. */
+	if (m->error != 0)
+		return;
+
+	/* Grows the calls' table when it is full. */
+	if (m->site_count == m->site_capacity) {
+		capacity = m->site_capacity * 2U;
+		if (capacity == 0U)
+			capacity = MASM_FIRST_SITES;
+		if (capacity <= m->site_capacity) {
+			m->error = E2BIG;
+			return;
+		}
+		sites = realloc(m->sites, (size_t)capacity * sizeof(*sites));
+		if (sites == NULL) {
+			m->error = ENOMEM;
+			return;
+		}
+		m->sites = sites;
+		m->site_capacity = capacity;
+	}
+
+	/* The new call. */
+	m->sites[m->site_count].at = at;
+	m->sites[m->site_count].callee = callee;
+	m->sites[m->site_count].address = address;
+	m->site_count++;
+}
+
+/*
  * Writes a word of 32 bits, the low byte first, over code already written.
  */
 void
@@ -453,6 +525,85 @@ masm_reserve(
 	}
 	m->bytes = bytes;
 	m->capacity = capacity;
+	return 0;
+}
+
+#else
+
+/* No machine: a call reaches nowhere and needs no relay. */
+uint64_t
+vm_masm_call_reach(void)
+{
+	return 0;
+}
+
+/* No machine: no relay. */
+size_t
+vm_masm_relay_size(
+	uint32_t count,
+	int use_far)
+{
+	(void)count;
+	(void)use_far;
+	return 0;
+}
+
+/* No machine: no relay to be near. */
+uint32_t
+vm_masm_relay_reach(void)
+{
+	return 0;
+}
+
+/* No machine: no relay. */
+int
+vm_masm_relay_far(
+	const uint64_t *addresses,
+	uint32_t count,
+	uint64_t low,
+	uint64_t high)
+{
+	(void)addresses;
+	(void)count;
+	(void)low;
+	(void)high;
+	return 0;
+}
+
+/* No machine: no relay is written. */
+int
+vm_masm_relay(
+	unsigned char *bytes,
+	uint64_t place,
+	const uint64_t *addresses,
+	uint32_t count,
+	int use_far)
+{
+	(void)bytes;
+	(void)place;
+	(void)addresses;
+	(void)count;
+	(void)use_far;
+	return ENOTSUP;
+}
+
+/* No machine: no code with calls to link. */
+int
+vm_masm_link(
+	const struct vm_masm_site *sites,
+	uint32_t count,
+	unsigned char *bytes,
+	uint64_t place,
+	uint64_t relay,
+	int use_far)
+{
+	(void)sites;
+	(void)bytes;
+	(void)place;
+	(void)relay;
+	(void)use_far;
+	if (count != 0U)
+		return ENOTSUP;
 	return 0;
 }
 

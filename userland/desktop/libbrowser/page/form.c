@@ -118,6 +118,7 @@ static const char *const form_widget_types[] = {
 };
 
 static struct dom_element *form_editable(struct page *page);
+static int form_list_box_key(struct page *page, struct dom_element *select, const char *key, long rows, unsigned modifiers, int *handled);
 static int form_is_text(int kind);
 static int form_widget(const struct dom_element *element);
 static int form_number(const struct dom_element *element);
@@ -3384,6 +3385,7 @@ page_list_box_press(
 	(void)dom_select_choose(select, option, page->list_anchor, how);
 	if (how != DOM_SELECT_RANGE || page->list_anchor == NULL || dom_option_select(&page->list_anchor->node) != owner)
 		page->list_anchor = option;
+	page->list_end = option;
 
 	/* The drag gives the range from the anchor what the press gave the option; a press with Ctrl keeps the others. */
 	page->list_pressed = select;
@@ -3418,6 +3420,7 @@ page_list_box_drag(
 		page->list_scrolling = 1;
 	if (node != NULL && dom_element_is(node, DOM_NS_HTML, DOM_TAG_OPTION) && dom_option_select(node) == &select->node) {
 		page->list_scrolling = 1;
+		page->list_end = (struct dom_element *)node;
 		if (page->list_anchor != NULL && dom_option_select(&page->list_anchor->node) == &select->node)
 			(void)dom_select_drag(select, page->list_anchor, (struct dom_element *)node, page->list_state, page->list_keep);
 	}
@@ -4142,7 +4145,8 @@ page_select_typeahead(
  * The default action of a key at a closed select (a drop-down menu): the arrows, Page Up and Down, Home and End move
  * the selection, and a typed character takes it to the option whose label begins with the text typed; each change the
  * person makes fires input and change.  Enter, Space (when it is not typing) and Alt with Down or Up do nothing here,
- * and do not reach the page's scrolling or activation either.  *handled says the key was the select's.
+ * and do not reach the page's scrolling or activation either.  A list box takes the keys that move its selection
+ * (form_list_box_key).  *handled says the key was the select's.
  */
 int
 page_select_key(
@@ -4159,12 +4163,19 @@ page_select_key(
 	long rows;
 	int how;
 	int typing;
+	int error;
 
 	*handled = 0;
 	select = page_focused_element(page);
-	if (select == NULL || !dom_element_is(&select->node, DOM_NS_HTML, DOM_TAG_SELECT) || dom_select_list_rows(select) != 0 ||
-	    bind_element_disabled(select))
+	if (select == NULL || !dom_element_is(&select->node, DOM_NS_HTML, DOM_TAG_SELECT) || bind_element_disabled(select))
 		return 0;
+
+	/* A list box has keys of its own. */
+	rows = dom_select_list_rows(select);
+	if (rows != 0) {
+		error = form_list_box_key(page, select, key, rows, modifiers, handled);
+		return error;
+	}
 
 	/* Alt with Down or Up is the menu's opening (it does nothing yet); any other key with Ctrl, Alt or Meta is the program's. */
 	if ((modifiers & BIND_MOD_ALT) != 0U && (modifiers & (BIND_MOD_CTRL | BIND_MOD_META)) == 0U &&
@@ -4229,6 +4240,99 @@ page_select_key(
 	(void)dom_select_choose(select, target, NULL, DOM_SELECT_ONLY);
 	if (!dom_select_changed_since(select))
 		return 0;
+	return page_select_changed(page, select);
+}
+
+/*
+ * The default action of a key at a list box (a select shown as rows): the arrows move the selection by an option, Page
+ * Up and Down by the rows shown less one, Home and End take it to the first and last; in a multiple one, Shift selects
+ * from the anchor to there.  An arrow past an end, and a key with Ctrl, Alt or Meta, is left to the page.  A selection
+ * that changed fires input and change.
+ */
+static int
+form_list_box_key(
+	struct page *page,
+	struct dom_element *select,
+	const char *key,
+	long rows,
+	unsigned modifiers,
+	int *handled)
+{
+	struct dom_element *current;
+	struct dom_element *anchor;
+	struct dom_element *target;
+	struct dom_node *owner;
+	int multiple;
+	int changed;
+	int how;
+
+	/* A key with Ctrl, Alt or Meta is the program's. */
+	if ((modifiers & (BIND_MOD_CTRL | BIND_MOD_ALT | BIND_MOD_META)) != 0U)
+		return 0;
+
+	/* The keys move from the first selected option; in a multiple one from where the last move ended, while it is selected. */
+	multiple = dom_attribute_ascii(select, "multiple") != NULL;
+	current = dom_select_chosen(select);
+	owner = NULL;
+	if (multiple && page->list_end != NULL && page->list_end->option_selected)
+		owner = dom_option_select(&page->list_end->node);
+	if (owner == &select->node)
+		current = page->list_end;
+
+	/* Where the key goes; from no option, the up keys start at an end of the list, and a page past an end stays there. */
+	target = NULL;
+	if (strcmp(key, "ArrowDown") == 0) {
+		target = page_select_step(select, current, PAGE_SELECT_NEXT);
+	} else if (strcmp(key, "ArrowUp") == 0) {
+		how = current == NULL ? PAGE_SELECT_LAST : PAGE_SELECT_PREVIOUS;
+		target = page_select_step(select, current, how);
+	} else if (strcmp(key, "Home") == 0) {
+		target = page_select_step(select, current, PAGE_SELECT_FIRST);
+	} else if (strcmp(key, "End") == 0) {
+		target = page_select_step(select, current, PAGE_SELECT_LAST);
+	} else if (strcmp(key, "PageDown") == 0) {
+		target = page_select_skip(select, current, PAGE_SELECT_NEXT, rows - 1);
+		if (target == NULL)
+			target = current;
+	} else if (strcmp(key, "PageUp") == 0) {
+		if (current == NULL)
+			target = page_select_step(select, NULL, PAGE_SELECT_FIRST);
+		else
+			target = page_select_skip(select, current, PAGE_SELECT_PREVIOUS, rows - 1);
+		if (target == NULL)
+			target = current;
+	}
+	/* A key that goes nowhere, and any other key, is not the list box's. */
+	if (target == NULL)
+		return 0;
+	*handled = 1;
+
+	/* Shift in a multiple one selects the range from the anchor, which stays; any other move selects the target alone. */
+	how = DOM_SELECT_ONLY;
+	anchor = target;
+	if (multiple && (modifiers & BIND_MOD_SHIFT) != 0U) {
+		how = DOM_SELECT_RANGE;
+		owner = NULL;
+		if (page->list_anchor != NULL && page->list_anchor->option_selected)
+			owner = dom_option_select(&page->list_anchor->node);
+		if (owner == &select->node)
+			anchor = page->list_anchor;
+		else if (current != NULL)
+			anchor = current;
+	}
+
+	/* The person chose it: the list shows the row, and the change is told. */
+	dom_select_remember(select);
+	(void)dom_select_choose(select, target, anchor, how);
+	page->list_anchor = anchor;
+	page->list_end = target;
+	(void)page_layout_current(page);
+	form_list_reveal(page, select, target);
+	changed = dom_select_changed_since(select);
+	if (!changed)
+		return 0;
+
+	/* Reports how telling the change ended. */
 	return page_select_changed(page, select);
 }
 

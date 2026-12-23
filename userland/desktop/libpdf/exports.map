@@ -47,6 +47,7 @@
 		pdf_font_memory_add;
 		pdf_document_open_password;
 		pdf_document_open_memory_password;
+		pdf_document_open_owned;
 		pdf_document_close;
 		pdf_document_page_count;
 		pdf_document_page_box;

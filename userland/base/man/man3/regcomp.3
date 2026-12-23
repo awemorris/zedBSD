@@ -117,8 +117,19 @@ up to, but not including,
 is searched.
 The positions stored are relative to the beginning of
 .IR string .
-The range is copied before matching, and the copy is treated as a
-NUL-terminated string, so a NUL byte inside the range ends it.
+The range must lie within
+.IR string ,
+and a NUL byte inside the range ends it.
+With
+.BR REG_NOTBOL ,
+the character before
+.I pmatch[0].rm_so
+is looked at, so a range that starts inside a word does not start a word.
+With
+.B REG_NEWLINE
+as well,
+.B ^
+matches at the start of the range when that character is a newline.
 .PP
 An expression that contains a back-reference is matched by a backtracking
 matcher; otherwise a parallel matcher is used.
@@ -186,7 +197,8 @@ On failure it returns one of these codes and frees what it allocated:
 .B REG_ERANGE
 (invalid range in brackets),
 .B REG_ESPACE
-(out of memory, or the parse stack grew beyond its limit),
+(out of memory, the parse stack grew beyond its limit, or the expression
+needs more states or transitions than can be counted),
 .B REG_BADRPT
 (invalid repetition).
 .PP
@@ -205,12 +217,10 @@ is 0, when
 .I pmatch
 is NULL, when
 .I rm_so
-is negative, when
+is negative, or when
 .I rm_eo
 is less than
-.IR rm_so ,
-or when the range is longer than
-.IR string .
+.IR rm_so .
 .PP
 .B regerror
 returns the size in bytes of the message including the terminating NUL

@@ -3345,6 +3345,7 @@ disk_submit(
 	size_t transferred;
 	bool counted;
 	int write;
+	int gone;
 	int error;
 
 	/* Picks the requests the card serves, and the direction of a read or a write. */
@@ -3353,6 +3354,7 @@ disk_submit(
 	write = 0;
 	if (bio->b_op == BIO_WRITE)
 		write = 1;
+	gone = 0;
 	error = 0;
 	if (bio->b_op == BIO_FLUSH) {
 		/* A flush has nothing left to write. */
@@ -3402,8 +3404,15 @@ disk_submit(
 		if (counted)
 			report_slow_request(unit, write, bio->b_mapped_block, bio->b_block_count, begin);
 
+		/* A card marked failed is taken as taken out of the slot. */
+		gone = unit->failed;
+
 		mutex_unlock(&unit->lock);
 	}
+
+	/* Closes the disk of a card that is gone, so that its mounts can be released. */
+	if (gone)
+		disk_media_gone(disk);
 
 	/* Completes the request with the bytes it moved. */
 	transferred = 0;

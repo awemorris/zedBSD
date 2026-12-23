@@ -626,25 +626,15 @@ regex_find(
 		flags |= REG_NOTBOL;
 
 	/*
-	 * A part that runs to the end of the line is matched as the string
-	 * from start, which the NUL after the line ends; only a part that ends
-	 * early (a shorter match for -w) needs REG_STARTEND, which costs a copy
-	 * of the part in this libc.
+	 * The part of the line from start, with the line before it for the
+	 * regex to see.  A part that ends early (a shorter match for -w) does
+	 * not end the line.
 	 */
-	if (limit == line->text_length) {
-		result = regexec(&pattern->regex, line->data + start, 1, &match,
-				 flags);
-		if (result != 0)
-			return 0;
-		*match_start = start + (size_t)match.rm_so;
-		*match_end = start + (size_t)match.rm_eo;
-		return 1;
-	}
-
-	/* The part of the line, whose end is not the line's. */
 	match.rm_so = (regoff_t)start;
 	match.rm_eo = (regoff_t)limit;
-	flags |= REG_STARTEND | REG_NOTEOL;
+	flags |= REG_STARTEND;
+	if (limit < line->text_length)
+		flags |= REG_NOTEOL;
 	result = regexec(&pattern->regex, line->data, 1, &match, flags);
 	if (result != 0)
 		return 0;

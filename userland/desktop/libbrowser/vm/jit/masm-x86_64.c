@@ -143,6 +143,8 @@ static void x86_sse(struct vm_masm *m, unsigned prefix, unsigned wide, unsigned 
 static void x86_fmov(struct vm_masm *m, unsigned dst, unsigned src);
 static void x86_farith(struct vm_masm *m, unsigned opcode, int commutative, enum vm_masm_freg dst, enum vm_masm_freg a, enum vm_masm_freg b);
 static void x86_arguments_move(struct vm_masm *m, uint32_t count, const struct vm_masm_arg *args);
+static int x86_reaches(uint64_t from, uint64_t to);
+static int x86_call_reaches(const struct vm_masm *m, uint64_t address);
 
 /*
  * Gives the most machine code of one unit.
@@ -1584,21 +1586,25 @@ vm_masm_fbranch(
 }
 
 /*
- * Calls the constant table's entry index with the arguments in the ABI's
- * argument registers.
+ * Calls the C function at address, number callee, with the arguments in the
+ * ABI's argument registers: straight with a relative call where that reaches,
+ * else through rax.
  */
 void
 vm_masm_call(
 	struct vm_masm *m,
-	uint32_t index,
+	uint32_t callee,
+	uint64_t address,
 	uint32_t count,
 	const struct vm_masm_arg *args)
 {
 	uint32_t i;
+	uint32_t at;
 	unsigned d;
+	int reaches;
 
-	/* More arguments than the call takes, or an entry past a 32-bit displacement. */
-	if (count > VM_MASM_ARGS_MAX || index > (uint32_t)(INT32_MAX / 8)) {
+	/* More arguments than the call takes, or no function. */
+	if (count > VM_MASM_ARGS_MAX || address == 0U) {
 		vm_masm_fail(m, EINVAL);
 		return;
 	}
@@ -1631,12 +1637,177 @@ vm_masm_call(
 	}
 
 	/*
-	 * call qword ptr [r13 + 8 * index]: the function's address in the
-	 * constant table.
+	 * call rel32 where the function is near enough, the displacement left
+	 * for the linking; else mov rax, address and call rax.
 	 * Values referenced: Intel 64 and IA-32 Architectures Software Developer's
-	 * Manual (325462-093US), Volume 2 (CALL, FF /2).
+	 * Manual (325462-093US), Volume 2 (CALL, E8 cd; CALL, FF /2).
 	 */
-	x86_mem(m, 0, 0, 0xffU, 2U, X86_R13, X86_NO_INDEX, 0, (int32_t)(8U * index));
+	reaches = x86_call_reaches(m, address);
+	if (reaches) {
+		at = (uint32_t)vm_masm_offset(m);
+		vm_masm_put8(m, 0xe8U);
+		vm_masm_put32(m, 0U);
+		vm_masm_put_site(m, at, callee, address);
+		return;
+	}
+	x86_mov_imm(m, X86_RAX, (int64_t)address);
+	x86_rr(m, 0, 0xffU, 2U, X86_RAX);
+	m->far_calls++;
+}
+
+/*
+ * Goes on in another unit's code: REGS from scratch slot 0, CONSTS from slot
+ * 1, then a jump to the address in RET.
+ * Values referenced: Intel 64 and IA-32 Architectures Software Developer's
+ * Manual (325462-093US), Volume 2 (MOV, 8B /r; JMP, FF /4).
+ */
+void
+vm_masm_enter_unit(
+	struct vm_masm *m)
+{
+	unsigned registers;
+	unsigned consts;
+	unsigned target;
+
+	/* The other unit's frame and table, then its code. */
+	registers = x86_reg(m, VM_MASM_REGS);
+	consts = x86_reg(m, VM_MASM_CONSTS);
+	target = x86_reg(m, VM_MASM_RET);
+	x86_mem(m, 1, 0, 0x8bU, registers, X86_RSP, X86_NO_INDEX, 0, 0);
+	x86_mem(m, 1, 0, 0x8bU, consts, X86_RSP, X86_NO_INDEX, 0, 8);
+	x86_rr(m, 0, 0xffU, 4U, target);
+}
+
+/* Gives how far a relative call reaches. */
+uint64_t
+vm_masm_call_reach(void)
+{
+	return UINT64_C(0x80000000);
+}
+
+/* A call reaches the whole of the region: no relay. */
+size_t
+vm_masm_relay_size(
+	uint32_t count,
+	int use_far)
+{
+	(void)count;
+	(void)use_far;
+	return 0;
+}
+
+/* No relay to be near. */
+uint32_t
+vm_masm_relay_reach(void)
+{
+	return 0;
+}
+
+/* No relay has a far form. */
+int
+vm_masm_relay_far(
+	const uint64_t *addresses,
+	uint32_t count,
+	uint64_t low,
+	uint64_t high)
+{
+	(void)addresses;
+	(void)count;
+	(void)low;
+	(void)high;
+	return 0;
+}
+
+/* No relay: nothing is written. */
+int
+vm_masm_relay(
+	unsigned char *bytes,
+	uint64_t place,
+	const uint64_t *addresses,
+	uint32_t count,
+	int use_far)
+{
+	(void)bytes;
+	(void)place;
+	(void)addresses;
+	(void)count;
+	(void)use_far;
+	return 0;
+}
+
+/*
+ * Writes the displacement of every call into the code's copy at bytes, which
+ * runs at place: EINVAL for a site that is no call or one that does not
+ * reach.
+ */
+int
+vm_masm_link(
+	const struct vm_masm_site *sites,
+	uint32_t count,
+	unsigned char *bytes,
+	uint64_t place,
+	uint64_t relay,
+	int use_far)
+{
+	uint64_t next;
+	uint32_t displacement;
+	uint32_t at;
+	uint32_t i;
+	int reaches;
+
+	/* No relay is used. */
+	(void)relay;
+	(void)use_far;
+
+	/* Each call: the displacement counts from the instruction after it. */
+	for (i = 0; i < count; i++) {
+		at = sites[i].at;
+		if (bytes[at] != 0xe8U)
+			return EINVAL;
+		next = place + at + 5U;
+		reaches = x86_reaches(next, sites[i].address);
+		if (!reaches)
+			return EINVAL;
+		displacement = (uint32_t)(sites[i].address - next);
+		bytes[at + 1U] = (unsigned char)(displacement & 0xffU);
+		bytes[at + 2U] = (unsigned char)((displacement >> 8) & 0xffU);
+		bytes[at + 3U] = (unsigned char)((displacement >> 16) & 0xffU);
+		bytes[at + 4U] = (unsigned char)((displacement >> 24) & 0xffU);
+	}
+
+	/* Succeeded. */
+	return 0;
+}
+
+/* Tells whether a 32-bit displacement from from reaches to. */
+static int
+x86_reaches(
+	uint64_t from,
+	uint64_t to)
+{
+	/* Forward, at most the largest positive displacement; backward, the largest negative one. */
+	if (to >= from)
+		return to - from <= (uint64_t)INT32_MAX;
+	return from - to <= (uint64_t)INT32_MAX + 1U;
+}
+
+/* Tells whether a relative call at any place of the range reaches address. */
+static int
+x86_call_reaches(
+	const struct vm_masm *m,
+	uint64_t address)
+{
+	int low;
+	int high;
+
+	/* A range with room for no call reaches nothing. */
+	if (m->place_high < m->place_low || m->place_high - m->place_low < 5U)
+		return 0;
+
+	/* The farthest places: the call that ends first and the one that ends last. */
+	low = x86_reaches(m->place_low + 5U, address);
+	high = x86_reaches(m->place_high, address);
+	return low && high;
 }
 
 /*

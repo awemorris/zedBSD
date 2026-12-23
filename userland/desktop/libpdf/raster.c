@@ -25,7 +25,9 @@
  * blended in premultiplied form by the Normal or Multiply blend mode.
  * A pattern's fill is covered as a fill and coloured, pixel by pixel,
  * by its repeated image, sampled as an image with its edges wrapped
- * around.
+ * around.  A fill, image or pattern whose reach (recorded when the list
+ * was finished) is wholly outside the target is passed over, which changes
+ * no pixel.
  */
 
 #include <errno.h>
@@ -57,6 +59,9 @@
 
 /* The largest target the rasterizer draws into, in pixels a side. */
 #define PDF_RASTER_SIDE_MAX 32768
+
+/* How far past its recorded reach an item is still taken to touch the target, in pixels. */
+#define PDF_RASTER_REACH_MARGIN 2.0
 
 /*
  * One edge of a flattened path, top to bottom in pixels.
@@ -119,6 +124,7 @@ struct raster {
 	size_t ignored_clips;
 };
 
+static int misses_target(const struct raster *raster, const struct pdf_display_bounds *bounds);
 static int build_edges(struct raster *raster, const struct pdf_display_item *item);
 static int add_edge(struct raster *raster, double x0, double y0, double x1, double y1);
 static int flatten_curve(struct raster *raster, const struct pdf_point *start, const struct pdf_point *controls, struct pdf_point *end);
@@ -160,8 +166,10 @@ pdf_display_list_rasterize(
 	double offset_y)
 {
 	struct raster raster;
+	const struct pdf_display_builder *builder;
 	const struct pdf_display_item *item;
 	size_t index;
+	int missed;
 	int level;
 	int error;
 
@@ -197,10 +205,22 @@ pdf_display_list_rasterize(
 		return ENOMEM;
 	}
 
+	/* The list is the first member of the builder that made it, which knows how far each item reaches. */
+	builder = (const struct pdf_display_builder *)list;
+
 	/* Draws each item in order, until one fails. */
 	error = 0;
 	for (index = 0; index < list->count; index++) {
 		item = &list->items[index];
+
+		/* Passes over an item that cannot touch the target; a clip is never passed over, so that its depth holds. */
+		missed = 0;
+		if (builder->bounds != NULL)
+			missed = misses_target(&raster, &builder->bounds[index]);
+		if (missed)
+			continue;
+
+		/* Draws the item by what it is. */
 		switch (item->type) {
 		case PDF_ITEM_FILL:
 			error = fill_item(&raster, item);
@@ -238,6 +258,41 @@ pdf_display_list_rasterize(
 		return error;
 
 	/* Succeeded: the list is drawn. */
+	return 0;
+}
+
+/* Says whether an item's reach, with the margin, lies wholly outside the target. */
+static int
+misses_target(
+	const struct raster *raster,
+	const struct pdf_display_bounds *bounds)
+{
+	double left;
+	double right;
+	double top;
+	double bottom;
+
+	/* An item that may reach anywhere is drawn. */
+	if (!bounds->bounded)
+		return 0;
+
+	/* Its reach in the target's pixels; the scale is positive, so the sides keep their order. */
+	left = bounds->left * raster->scale + raster->offset_x;
+	right = bounds->right * raster->scale + raster->offset_x;
+	top = bounds->top * raster->scale + raster->offset_y;
+	bottom = bounds->bottom * raster->scale + raster->offset_y;
+
+	/* Wholly past one side; an offset that is not a number makes no comparison true, so nothing is missed. */
+	if (right < -PDF_RASTER_REACH_MARGIN)
+		return 1;
+	if (bottom < -PDF_RASTER_REACH_MARGIN)
+		return 1;
+	if (left > (double)raster->width + PDF_RASTER_REACH_MARGIN)
+		return 1;
+	if (top > (double)raster->height + PDF_RASTER_REACH_MARGIN)
+		return 1;
+
+	/* The item may touch the target. */
 	return 0;
 }
 

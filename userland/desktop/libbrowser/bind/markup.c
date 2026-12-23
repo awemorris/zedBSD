@@ -593,7 +593,7 @@ markup_element_this(
 	return 0;
 }
 
-/* Reports the HTML of a node's children, or with self of the node itself, as a string. */
+/* Reports the markup of a node's children, or with self of the node itself, as a string: HTML, or XML in an XML document. */
 static int
 markup_serialize(
 	struct vm_realm *realm,
@@ -604,9 +604,11 @@ markup_serialize(
 	struct wb_units units;
 	int status;
 
-	/* The HTML, with scripting as the node's document has it. */
+	/* A node of an XML document is written as XML, one of an HTML document as HTML with its scripting. */
 	wb_units_init(&units);
-	if (self) {
+	if (node->document->content != DOM_CONTENT_HTML) {
+		status = dom_serialize_xml(node, self, &units);
+	} else if (self) {
 		status = dom_serialize_node(node, bind_document_scripting(node->document), &units);
 	} else {
 		status = dom_serialize_children(node, bind_document_scripting(node->document), &units);
