@@ -441,6 +441,7 @@ range_measure(
 	range->vertical = 0;
 	if (box->style->writing_mode != CSS_WRITING_HORIZONTAL_TB)
 		range->vertical = 1;
+
 	/* The end it starts from is the track's, which its rules may turn (the arrow keys keep the slider's). */
 	flow = box->style;
 	if (box->range_track != NULL)
