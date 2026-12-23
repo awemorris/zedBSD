@@ -121,6 +121,8 @@ static int module_fetch_blob(struct page_modules *m, const char *url, struct net
 static int module_fetch_ahead(struct page_modules *m, const char *url, const char *origin, int credentials, int own, struct net_response *response);
 static int module_preload_wait(struct page_modules *m, struct page_prefetched *preload, struct net_response *response);
 static int module_refused(struct page_modules *m, const char *url, const char *origin);
+static int module_redirect_check(struct page_modules *m, const char *url, const struct net_response *response);
+static int module_left_readable(struct page_modules *m, const char *final_url, const char *headers, size_t length, int credentials);
 static int module_response_at(const char *url, const struct net_response *response, int *same);
 static int module_url_same(const char *final_url, const char *url, int *same);
 static int module_integrity_ok(const struct page_modules *m, const char *url, const unsigned char *bytes, size_t length);
@@ -1293,6 +1295,11 @@ module_fetch_checked(
 	}
 	if (status != 0)
 		return status;
+	status = module_redirect_check(m, url, response);
+	if (status != 0) {
+		net_response_release(response);
+		return status;
+	}
 	status = module_response_at(url, response, &same);
 	if (status != 0) {
 		net_response_release(response);
@@ -1472,6 +1479,11 @@ module_fetch_json(
 	status = module_fetch_response(m, url, NULL, &response);
 	if (status != 0)
 		return status;
+	status = module_redirect_check(m, url, &response);
+	if (status != 0) {
+		net_response_release(&response);
+		return status;
+	}
 	if (response.status < 200 || response.status > 299 || !module_json_mime(&response.content_type)) {
 		net_response_release(&response);
 		return EINVAL;
@@ -1674,6 +1686,7 @@ module_preload_wait(
 	if (status == 0) {
 		came = net_request_response(request);
 		response->status = came->status;
+		response->left_origin = came->left_origin;
 		status = wb_buffer_append(&response->url, came->url.data, came->url.length);
 		if (status == 0)
 			status = wb_buffer_append(&response->content_type, came->content_type.data, came->content_type.length);
@@ -1715,6 +1728,7 @@ module_read_prefetched(
 
 	/* Its response, copied. */
 	response->status = ahead->status;
+	response->left_origin = ahead->left_origin;
 	status = wb_buffer_append_string(&response->url, ahead->final_url != NULL ? ahead->final_url : url);
 	if (status == 0)
 		status = wb_buffer_append(&response->content_type, ahead->mime.data, ahead->mime.length);
@@ -1744,6 +1758,71 @@ module_refused(
 		bind_console(modules_window(m), BIND_CONSOLE_ERROR, wb_buffer_string(&message));
 	wb_buffer_release(&message);
 	return EACCES;
+}
+
+/*
+ * Refuses the response of the page's own request whose redirects left the
+ * origin, unless they came back to it and the response lets a request of
+ * no origin read it: a CORS fetch stays one once it left.  Returns 0,
+ * EACCES, or an errno value.
+ */
+static int
+module_redirect_check(
+	struct page_modules *m,
+	const char *url,
+	const struct net_response *response)
+{
+	struct wb_buffer origin;
+	int credentials;
+	int readable;
+	int own;
+	int status;
+
+	/* A fetch that kept to its origin is as it was asked. */
+	if (!response->left_origin)
+		return 0;
+
+	/* Another origin's request is asked for the header where it ended already. */
+	wb_buffer_init(&origin);
+	status = module_request_origin(m, url, &origin, &own);
+	if (status != 0 || !own) {
+		wb_buffer_release(&origin);
+		return status;
+	}
+
+	/* The page's own, judged by where it ended. */
+	credentials = module_root_credentials(m, url);
+	readable = module_left_readable(m, wb_buffer_string(&response->url), (const char *)response->headers.data, response->headers.length, credentials);
+	if (!readable)
+		status = module_refused(m, url, wb_buffer_string(&origin));
+	wb_buffer_release(&origin);
+	return status;
+}
+
+/*
+ * Tells whether the response of the page's own request that left the origin
+ * may be read: it ended at the origin again, and lets no origin ("null", or
+ * any without credentials) read it.
+ */
+static int
+module_left_readable(
+	struct page_modules *m,
+	const char *final_url,
+	const char *headers,
+	size_t length,
+	int credentials)
+{
+	struct wb_buffer origin;
+	int readable;
+	int status;
+	int own;
+
+	/* Where it ended, and what its response says there. */
+	wb_buffer_init(&origin);
+	status = module_request_origin(m, final_url, &origin, &own);
+	readable = status == 0 && own && page_cors_allows_origin("null", headers, length, credentials);
+	wb_buffer_release(&origin);
+	return readable;
 }
 
 /* Reads the Blob an object URL names as a response: its bytes, its type, the URL (a frame's graph reads the page's own too when it is of the page's origin). */
@@ -2350,6 +2429,7 @@ module_ahead_usable(
 	const char *headers;
 	size_t headers_length;
 	int credentials;
+	int left_origin;
 	int status;
 	int code;
 	int same;
@@ -2366,6 +2446,7 @@ module_ahead_usable(
 		if (a->view->error != 0)
 			goto done;
 		code = a->view->status;
+		left_origin = a->view->left_origin;
 		final_url = a->view->final_url != NULL ? a->view->final_url : a->url;
 		type = &a->view->mime;
 		headers = (const char *)a->view->headers.data;
@@ -2376,6 +2457,7 @@ module_ahead_usable(
 		if (a->error != 0)
 			goto done;
 		code = a->response.status;
+		left_origin = a->response.left_origin;
 		final_url = wb_buffer_string(&a->response.url);
 		type = &a->response.content_type;
 		headers = (const char *)a->response.headers.data;
@@ -2388,6 +2470,8 @@ module_ahead_usable(
 	if (a->json ? !module_json_mime(type) : !module_javascript_mime(type))
 		goto done;
 	if (!own && !page_cors_allows_origin(wb_buffer_string(&origin), headers, headers_length, credentials))
+		goto done;
+	if (own && left_origin && !module_left_readable(m, final_url, headers, headers_length, credentials))
 		goto done;
 	usable = a->json || module_integrity_ok(m, a->url, *bytes, *length);
 
