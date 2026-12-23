@@ -1251,7 +1251,6 @@ collect_arguments(
 	size_t index;
 	size_t given;
 	unsigned depth;
-	int quiet;
 	int found;
 	int is_open;
 	int is_close;
@@ -1394,14 +1393,13 @@ collect_arguments(
 
 	/* An empty argument is allowed, but C90 does not define it; C99 does. */
 	if (pp->options->pedantic != 0 && pp->options->standard == PP_STD_C89) {
-		quiet = in_system_header(pp, macro);
 		for (index = 0; index < arguments->count; index++) {
 			current = zc_vec_at(arguments, index);
 			if (only_comments(current) == 0)
 				continue;
 
-			/* The empty argument added above for a system header's call is not one anybody wrote. */
-			if (quiet != 0 && index >= given)
+			/* The empty argument added above for a call that left it out is not one anybody wrote. */
+			if (index >= given)
 				continue;
 
 			if (pp->options->pedantic_errors != 0)

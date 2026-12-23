@@ -842,6 +842,11 @@ test_named_variadic(void)
 	config.standard = PP_STD_C99;
 	run_text(&config, &result);
 	expect_text(&result, "v ( 1 )", 0, 1);
+
+	/* In C89 the definition is one warning and the call one more: the argument left out is not also an empty one. */
+	config.standard = PP_STD_C89;
+	run_text(&config, &result);
+	expect_text(&result, "v ( 1 )", 0, 2);
 	config.standard = PP_STD_C17;
 	run_text(&config, &result);
 	expect_text(&result, "v ( 1 )", 0, 1);
