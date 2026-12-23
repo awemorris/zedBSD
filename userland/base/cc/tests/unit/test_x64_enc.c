@@ -670,6 +670,56 @@ static const struct x64_vector suffix_vectors[] = {
 };
 
 /*
+ * The string instructions with their operands written, the port register in parentheses included.
+ *
+ * Values referenced: [SDM2] Vol.2 MOVS (A4, A5), CMPS (A6, A7), LODS (AC, AD), STOS (AA, AB), SCAS (AE, AF), INS (6C,
+ * 6D), OUTS (6E, 6F), IN (EC, ED) and OUT (EE, EF) pages, and 2.1.1 Instruction Prefixes (26, 2E, 36, 64, 65: segment
+ * override; 66: operand size; 67: address size; F2, F3: repeat).
+ */
+static const struct x64_vector string_vectors[] = {
+	{ "movsb (%rsi), (%rdi)", "A4", "the operands of MOVS name what it always uses" },
+	{ "movsb %ds:(%rsi), %es:(%rdi)", "A4", "%ds and %es are the segments it uses without a prefix" },
+	{ "movsw (%rsi), (%rdi)", "66 A5", "66 = 16-bit" },
+	{ "movsl 0(%rsi), %es:0(%rdi)", "A5", "a displacement of zero adds nothing" },
+	{ "movsq (%rsi), (%rdi)", "48 A5", "REX.W = 64-bit" },
+	{ "movsb %es:(%rsi), %es:(%rdi)", "26 A4", "26 = the source from %es" },
+	{ "movsb %cs:(%rsi), (%rdi)", "2E A4", "2E = the source from %cs" },
+	{ "movsb %ss:(%rsi), (%rdi)", "36 A4", "36 = the source from %ss" },
+	{ "movsq %fs:(%rsi), %es:(%rdi)", "64 48 A5", "64 = the source from %fs" },
+	{ "movsw %gs:(%rsi), %es:(%rdi)", "65 66 A5", "65 = the source from %gs" },
+	{ "movsb (%esi), (%edi)", "67 A4", "67 = 32-bit addresses" },
+	{ "movsq %gs:(%esi), %es:(%edi)", "65 67 48 A5", "the segment before the address size" },
+	{ "rep movsb (%rsi), (%rdi)", "F3 A4", "the repeat prefix with the operands written" },
+	{ "rep movsw %ds:(%rsi), %es:(%rdi)", "F3 66 A5", "the repeat prefix before the operand size" },
+	{ "rep movsw %fs:(%esi), (%edi)", "F3 64 67 66 A5", "every prefix, in the fixed order" },
+	{ "cmpsb %es:(%rdi), %ds:(%rsi)", "A6", "CMPS: the destination is written first" },
+	{ "cmpsw (%rdi), %gs:(%rsi)", "65 66 A7", "CMPS with the source from %gs" },
+	{ "cmpsl (%edi), (%esi)", "67 A7", "CMPS with 32-bit addresses" },
+	{ "repe cmpsq %es:(%rdi), (%rsi)", "F3 48 A7", "REPE CMPS" },
+	{ "lodsb (%rsi)", "AC", "LODS without its accumulator" },
+	{ "lodsb %ds:(%rsi), %al", "AC", "LODS with both operands" },
+	{ "lodsw %ss:(%rsi), %ax", "36 66 AD", "LODS from %ss" },
+	{ "lods %fs:(%esi), %rax", "64 67 48 AD", "the accumulator gives the size" },
+	{ "lods (%rsi), %al", "AC", "an 8-bit accumulator" },
+	{ "stosb (%rdi)", "AA", "STOS without its accumulator" },
+	{ "stosl %eax, %es:(%rdi)", "AB", "STOS with both operands" },
+	{ "stos %ax, (%rdi)", "66 AB", "a 16-bit accumulator" },
+	{ "rep stosq %rax, %es:(%rdi)", "F3 48 AB", "REP STOS" },
+	{ "rep stosb %al, (%edi)", "F3 67 AA", "REP STOS with a 32-bit address" },
+	{ "scasw (%rdi)", "66 AF", "SCAS without its accumulator" },
+	{ "scas %es:(%rdi), %eax", "AF", "a 32-bit accumulator" },
+	{ "repne scasb %es:(%rdi), %al", "F2 AE", "REPNE SCAS" },
+	{ "insb %dx, (%rdi)", "6C", "INS with both operands" },
+	{ "insw (%dx), %es:(%rdi)", "66 6D", "the port may be in parentheses" },
+	{ "rep insl %dx, %es:(%edi)", "F3 67 6D", "REP INS with a 32-bit address" },
+	{ "outsb (%rsi), %dx", "6E", "OUTS with both operands" },
+	{ "outsw %cs:(%rsi), (%dx)", "2E 66 6F", "OUTS from %cs" },
+	{ "rep outsl %gs:(%rsi), %dx", "F3 65 6F", "REP OUTS from %gs" },
+	{ "inb (%dx), %al", "EC", "IN with the port in parentheses" },
+	{ "outw %ax, (%dx)", "66 EF", "OUT with the port in parentheses" }
+};
+
+/*
  * The system instructions: the interrupt flag, halt, the store and load fences, the control registers, increment and
  * decrement, and the instructions of a kernel's entry and exit paths.
  *
@@ -1060,6 +1110,23 @@ static const char *const rejected_texts[] = {
 	"leaw 8(%rcx), %ecx", "nopw %ecx", "movsb %cx, %ebx", "movsb %cl, %cl", "movsw %cl, %ebx", "movsw %cx, %bx",
 	"movsl %ecx, %ebx", "movsl %cx, %rbx", "movzb %cx, %ebx", "movzw %cx, %cx", "seteb %ax", "ltrw %eax", "fadds %st(1)",
 	"fildll %st(1)", "fnstsww %eax", "fxsaveq %rax", "callq %eax", "callq $5", "rep movsb %cl, %ebx", "lock pushw (%rax)",
+
+	/* A string instruction with a destination outside %es, or with an address or a register it does not use. */
+	"movsb (%rsi), %ds:(%rdi)", "stosb %al, %fs:(%rdi)", "scasb %gs:(%rdi), %al", "insb %dx, %ss:(%rdi)", "cmpsb %ds:(%rdi), (%rsi)",
+	"movsb (%rdi), (%rsi)", "cmpsb (%rsi), (%rdi)", "movsb (%rax), (%rdi)", "stosb %al, (%rsi)", "movsb 8(%rsi), (%rdi)",
+	"movsb foo(%rsi), (%rdi)", "lodsb (%rsi,%rax), %al", "movsb (%si), (%di)", "movsb (%esi), (%rdi)", "cmpsb (%rdi), (%esi)",
+	"movsb *(%rsi), (%rdi)", "movsb foo, (%rdi)", "stosb %cl, (%rdi)", "stosb %ah, (%rdi)", "insb %cx, (%rdi)", "insb %edx, (%rdi)",
+	"outsb (%rsi), (%rdx)", "outsb (%rsi), $5",
+
+	/* A string instruction with a size its operands contradict, without a size, or with too few or too many operands. */
+	"stosb %ax, (%rdi)", "lodsq (%rsi), %eax", "scasw (%rdi), %al", "movs (%rsi), (%rdi)", "cmps (%rdi), (%rsi)", "lods (%rsi)",
+	"stos (%rdi)", "ins %dx, (%rdi)", "outs (%rsi), %dx", "lods", "insq %dx, (%rdi)", "outsq (%rsi), %dx", "movsb (%rsi)", "cmpsb (%rdi)",
+	"insb (%rdi)", "outsb (%rsi)", "lodsb %al", "stosb (%rdi), %al, %al", "movsd (%rsi), (%rdi)", "lock movsb (%rsi), (%rdi)",
+	"lock stosb %al, (%rdi)",
+
+	/* What only a string or port instruction takes: the other segments, a 32-bit address, and the port in parentheses. */
+	"addl %cs:(%rax), %ecx", "movb %ss:(%rsi), %al", "movl (%esi), %eax", "leaq (%edi), %rax", "jmp *(%eax)", "movsb (%esi), %eax",
+	"movsb %es:(%rsi), %eax", "movw (%dx), %ax", "movb %al, (%dx)", "inb 8(%dx), %al", "inb %ds:(%dx), %al", "inb (%edx), %al", "inb (%cx), %al",
 
 	/* A register the encoder does not use, or one that does not exist. */
 	"movq %ah, %rax", "movb %ah, %al", "movq %rip, %rax", "movq %foo, %rax", "movq %ds:0, %rax", "movq %cs:0, %rax",
@@ -1756,6 +1823,7 @@ static const struct {
 	{ x87_vectors, ZC_COUNTOF(x87_vectors) },
 	{ atomic_vectors, ZC_COUNTOF(atomic_vectors) },
 	{ suffix_vectors, ZC_COUNTOF(suffix_vectors) },
+	{ string_vectors, ZC_COUNTOF(string_vectors) },
 	{ system_vectors, ZC_COUNTOF(system_vectors) }
 };
 
@@ -1929,6 +1997,14 @@ test_enc_size_letters(void)
 		expected[1] = (unsigned char)(0x90 + condition_cases[index].code);
 		check_expected_text(text, expected, 3);
 	}
+}
+
+/* Checks the operands written with the string instructions. */
+static void
+test_enc_string_operands(void)
+{
+	/* The worked vectors. */
+	run_vectors(string_vectors, ZC_COUNTOF(string_vectors));
 }
 
 /* Checks the system instructions and the control registers against every general register. */
@@ -2833,6 +2909,7 @@ main(void)
 	test_enc_apply_fixup();
 	test_enc_atomics_tls();
 	test_enc_size_letters();
+	test_enc_string_operands();
 	test_enc_system();
 	test_enc_errors();
 	test_enc_every_mnemonic_has_vector();
