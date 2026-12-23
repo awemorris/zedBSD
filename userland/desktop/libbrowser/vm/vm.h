@@ -1310,6 +1310,12 @@ enum {
 	VM_COMMON_KEY_UNICODE,
 	VM_COMMON_KEY_UNICODE_SETS,
 	VM_COMMON_KEY_STICKY,
+	/* The names of a property descriptor's fields (value is above), which every definition from an object reads. */
+	VM_COMMON_KEY_ENUMERABLE,
+	VM_COMMON_KEY_CONFIGURABLE,
+	VM_COMMON_KEY_WRITABLE,
+	VM_COMMON_KEY_GET,
+	VM_COMMON_KEY_SET,
 	VM_COMMON_KEY_COUNT
 };
 vm_value vm_common_key_get(struct vm_heap *heap, unsigned which);
@@ -1352,6 +1358,16 @@ int vm_object_define(struct vm_heap *heap, struct vm_object *object, vm_value ke
 int vm_object_order_keys(struct vm_heap *heap, struct vm_object *object, const vm_value *keys, const vm_value *fill, const uint32_t *attributes, uint32_t count);
 /* Adds a property for which the caller has the shape that names it and its slot: room for the slot, then the value and the shape.  ENOMEM leaves the object as it was. */
 int vm_object_add_shaped(struct vm_heap *heap, struct vm_object *object, struct vm_shape *shape, uint32_t slot, vm_value value);
+/* Gives a property's new attributes (vm_object_map_attributes), from its key and its attributes now. */
+typedef uint32_t (*vm_attribute_map)(void *context, vm_value key, uint32_t attributes);
+/*
+ * Changes the attributes of an object's named properties, all at once: map is
+ * called once for each, and the shape is made again only when one changes.
+ * The values stay in their slots.  Elements (indices) are not covered; the
+ * accessor and writable bits must not change; map makes no cell and runs no
+ * script.  0, or ENOMEM with the object as it was.
+ */
+int vm_object_map_attributes(struct vm_heap *heap, struct vm_object *object, vm_attribute_map map, void *context);
 int vm_object_get(struct vm_object *object, vm_value key, vm_value *value);
 int vm_object_set(struct vm_heap *heap, struct vm_object *object, vm_value key, vm_value value, int *done);
 int vm_object_delete(struct vm_heap *heap, struct vm_object *object, vm_value key, int *deleted);
