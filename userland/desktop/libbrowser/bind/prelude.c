@@ -202,6 +202,8 @@ static int prelude_take_activation(struct vm_realm *realm, vm_value this_value, 
 static int prelude_set_animation_hook(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_selection_changed(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_selection_hook(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_set_editing_hook(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_editing_call(struct bind_window *window, struct dom_node *host, int what, int kind, vm_value data, vm_value *returned, int *called);
 static int prelude_set_transition_hook(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_transition_live(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_animation_tick(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -5998,6 +6000,120 @@ prelude_set_selection_hook(
 	return 0;
 }
 
+/* setEditingHook(function): the function the edits of an editing host call (what, host, edit or move, text or extend). */
+static int
+prelude_set_editing_hook(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	vm_value hook;
+	int callable;
+
+	/* Only a function can be called later. */
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+	hook = js_argument(args, count, 0);
+	callable = vm_value_is_callable(hook);
+	if (!callable)
+		return vm_throw_type_error(realm, "setEditingHook: parameter 1 is not a function.");
+	window = bind_window_of(realm);
+	window->editing_hook = vm_value_as_cell(hook);
+	return 0;
+}
+
+/*
+ * The StaticRange an edit of an editing host would reach.
+ */
+int
+bind_editing_target(
+	struct bind_window *window,
+	struct dom_node *host,
+	int edit,
+	struct vm_cell **range)
+{
+	vm_value returned;
+	int called;
+	int object;
+	int status;
+
+	/* The hook's answer: a range, or nothing when the selection is not the host's. */
+	status = prelude_editing_call(window, host, 0, edit, VM_VALUE_UNDEFINED, &returned, &called);
+	if (status != 0 || !called)
+		return status;
+	object = vm_value_is_object(returned);
+	if (object)
+		*range = vm_value_as_cell(returned);
+
+	/* Succeeded: the range, if there is one. */
+	return 0;
+}
+
+/*
+ * Makes an edit of an editing host.
+ */
+int
+bind_editing_apply(
+	struct bind_window *window,
+	struct dom_node *host,
+	int edit,
+	const uint16_t *data,
+	size_t length,
+	int *changed)
+{
+	vm_value text;
+	vm_value returned;
+	int called;
+	int status;
+
+	/* The text of an insert. */
+	*changed = 0;
+	text = VM_VALUE_UNDEFINED;
+	if (data != NULL) {
+		status = bind_units(window->realm, data, length, &text);
+		if (status != 0)
+			return status;
+	}
+
+	/* The change, and whether it was made. */
+	status = prelude_editing_call(window, host, 1, edit, text, &returned, &called);
+	if (status != 0 || !called)
+		return status;
+	*changed = vm_to_boolean(returned);
+
+	/* Succeeded: the document holds the edit. */
+	return 0;
+}
+
+/*
+ * Moves the caret of an editing host, or with extend the selection's focus.
+ */
+int
+bind_editing_move(
+	struct bind_window *window,
+	struct dom_node *host,
+	int move,
+	int extend,
+	int *moved)
+{
+	vm_value returned;
+	int called;
+	int status;
+
+	/* The move, and whether the selection was the host's to move. */
+	*moved = 0;
+	status = prelude_editing_call(window, host, 2, move, vm_value_boolean(extend), &returned, &called);
+	if (status != 0 || !called)
+		return status;
+	*moved = vm_to_boolean(returned);
+
+	/* Succeeded: the selection moved, or was not the host's. */
+	return 0;
+}
+
 /*
  * The start and end of the window's selection, while both are in its
  * document.
@@ -10798,6 +10914,10 @@ bind_install_prelude(
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "setSelectionHook", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
+		status = js_builtin_function(realm, "setEditingHook", 1, prelude_set_editing_hook, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "setEditingHook", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
 		status = js_builtin_function(realm, "setTransitionHook", 1, prelude_set_transition_hook, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "setTransitionHook", vm_value_cell(function), JS_BUILTIN_METHOD);
@@ -10976,4 +11096,41 @@ bind_install_prelude(
 	if (status != 0)
 		return status;
 	return prelude_run(window, prelude_net_source, sizeof(prelude_net_source) / sizeof(prelude_net_source[0]), vm_value_cell(natives));
+}
+
+/* Calls the editing hook for a host; *called is 0 without a hook, and after one that threw (which is reported). */
+static int
+prelude_editing_call(
+	struct bind_window *window,
+	struct dom_node *host,
+	int what,
+	int kind,
+	vm_value data,
+	vm_value *returned,
+	int *called)
+{
+	vm_value arguments[4];
+	int status;
+
+	/* Without the prelude's hook there is nothing to edit. */
+	*called = 0;
+	if (window == NULL || window->detached || window->editing_hook == NULL)
+		return 0;
+
+	/* The host and what is asked of it. */
+	arguments[0] = vm_value_int32(what);
+	status = bind_wrap(window, host, &arguments[1]);
+	if (status != 0)
+		return status;
+	arguments[2] = vm_value_int32(kind);
+	arguments[3] = data;
+
+	/* The hook (one that threw is reported and does nothing). */
+	status = vm_call(window->realm, vm_value_cell(window->editing_hook), VM_VALUE_UNDEFINED, arguments, 4U, returned);
+	if (status != 0)
+		return bind_callback_status(window, status, "the editing");
+	*called = 1;
+
+	/* Succeeded: the hook answered. */
+	return 0;
 }

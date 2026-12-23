@@ -703,6 +703,8 @@ struct bind_window {
 	uint32_t selection_drawn_end_offset;
 	/* The prelude's function that places the selection's caret and reads its text (NULL until the prelude sets it). */
 	struct vm_cell *selection_hook;
+	/* The prelude's function that edits an editing host (NULL until the prelude sets it). */
+	struct vm_cell *editing_hook;
 	/* The writes of the clipboard the window's scripts wait for (clipboard.c). */
 	struct bind_clipboard_pending *clipboard_writes;
 	/* What the script asks of the window's full screen and the view has not taken yet: 0 nothing, 1 go fullscreen, 2 leave it. */
@@ -911,6 +913,8 @@ struct bind_event {
 	 */
 	uint32_t surface_interface;
 	vm_value surface_value[BIND_EVENT_SURFACE_SLOTS];
+	/* An InputEvent's range of the edit (getTargetRanges), NULL for none. */
+	struct vm_cell *target_range;
 	/* While the event is dispatched: its path (the invocation targets, the target first), and for each item its closed-tree bits (EVENT_PATH_CLOSED_*), NULL when no item has any; NULL otherwise. */
 	struct vm_object *path;
 	struct vm_object *path_closed;

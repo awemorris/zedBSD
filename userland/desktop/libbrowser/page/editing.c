@@ -6,18 +6,24 @@
  */
 
 /*
- * An input method in an editing host (an element contenteditable makes
- * editable).  The host of the focused element takes the input method's
- * text, or the body of the focused document when it is a host and nothing
- * has the focus (an iframe's body editor).  A form control keeps its own text
- * (form.c).
+ * Typing, deleting and an input method in an editing host (an element
+ * contenteditable makes editable).  The host of the focused element takes
+ * the keys and the input method's text, or the body of the focused document
+ * when it is a host and nothing has the focus (an iframe's body editor).  A
+ * form control keeps its own text (form.c).
+ *
+ * A key that types, Backspace and Delete change the DOM between beforeinput
+ * (which can cancel it, with the range the edit reaches), textInput for a
+ * text, and input; the arrows, Home and End move the selection.  The DOM's
+ * side of an edit is the prelude's editing.js.  Enter, and joining blocks,
+ * are not done.
  *
  * The page hears of what is composed and committed: a keydown of keyCode
  * 229 ("Process") and its keyup around it, compositionstart (with the
- * selected text), compositionupdate, at a commit beforeinput, textInput
- * and compositionend.  A press inside the host composed in ends the
- * composition.  The DOM is not changed, so no input fires: a page that
- * draws its own text, as the large editors do, reads these events.  The
+ * selected text), compositionupdate, at a commit beforeinput, textInput,
+ * input and compositionend.  A press inside the host composed in ends the
+ * composition.  The DOM takes the committed text only, at the commit (what
+ * is composed is not put there yet).  The
  * composition ends once, with the text last told, when the focus leaves
  * the host, the view loses the focus, the page is put away or the host
  * stops being editable; a host taken out of the document, or one in a
@@ -61,7 +67,14 @@ static int editing_key(struct page *page, const char *type);
 static int editing_compose(struct page *page, struct dom_element *host, const struct wb_units *composed);
 static int editing_commit(struct page *page, struct dom_element *host, const struct wb_units *committed);
 static int editing_told(struct page *page, struct dom_element *host, const struct wb_units *text);
-static int editing_before(struct page *page, struct dom_element *host, const struct wb_units *text, int composing, int *canceled);
+static int editing_before(struct page *page, struct dom_element *host, int edit, const struct wb_units *text, int composing, struct vm_cell *range, int *canceled);
+static int editing_insert(struct page *page, struct dom_element *host, const struct wb_units *text, int composing, int *stopped);
+static int editing_offer(struct page *page, struct dom_element *host, const struct wb_units *text, int *canceled);
+static int editing_change(struct page *page, struct dom_element *host, int edit, const struct wb_units *text, int composing);
+static int editing_target(struct page *page, struct dom_element *host, int edit, struct vm_cell **range);
+static int editing_type(struct page *page, struct dom_element *host, int edit, const struct wb_units *text);
+static int editing_move_of(const char *key);
+static const char *editing_input_type(int edit, int composing);
 static int editing_inside(const struct dom_node *host, const struct dom_node *node);
 static struct dom_element *editing_host_of_node(struct dom_node *node);
 static int editing_press_outside(struct page *page, struct dom_node *hit);
@@ -220,6 +233,94 @@ page_editing_commit(
 		return error;
 
 	/* Succeeded: the page heard of the text. */
+	return 0;
+}
+
+/*
+ * Does what a key does in the focused editing host: types its text in place
+ * of what is selected, deletes (Backspace, Delete) or moves the caret or,
+ * with Shift, the selection's focus (the arrows, Home, End).  Enter, the
+ * keys held with Control, Alt or Meta and the rest are not the host's.
+ * *handled says whether the key was.
+ */
+int
+page_editing_key(
+	struct page *page,
+	const char *key,
+	const char *text,
+	unsigned modifiers,
+	int *handled)
+{
+	struct dom_element *host;
+	struct wb_units typed;
+	unsigned held;
+	int typing;
+	int edit;
+	int move;
+	int moved;
+	int differs;
+	int error;
+
+	/* Only an editing host takes keys, and none held with Control, Alt or Meta. */
+	*handled = 0;
+	host = page_editing_host(page);
+	if (host == NULL || key == NULL)
+		return 0;
+	held = modifiers & (BIND_MOD_CTRL | BIND_MOD_ALT | BIND_MOD_META);
+	if (held != 0U)
+		return 0;
+
+	/* A key that types: its text, which Enter, Tab and a control character are not. */
+	typing = text != NULL && text[0] != '\0';
+	if (typing && ((unsigned char)text[0] < 0x20U || (unsigned char)text[0] == 0x7fU))
+		typing = 0;
+	differs = strcmp(key, "Enter");
+	if (differs == 0)
+		typing = 0;
+	differs = strcmp(key, "Tab");
+	if (differs == 0)
+		typing = 0;
+
+	/* What the key does: an edit, or a move of the selection. */
+	edit = -1;
+	if (typing)
+		edit = BIND_EDIT_INSERT;
+	differs = strcmp(key, "Backspace");
+	if (!typing && differs == 0)
+		edit = BIND_EDIT_BACKWARD;
+	differs = strcmp(key, "Delete");
+	if (!typing && differs == 0)
+		edit = BIND_EDIT_FORWARD;
+	move = -1;
+	if (edit < 0)
+		move = editing_move_of(key);
+	if (edit < 0 && move < 0)
+		return 0;
+
+	/* The host is kept alive across the page's listeners. */
+	wb_units_init(&typed);
+	error = vm_heap_add_root(page->heap, (struct vm_cell **)&host);
+	if (error != 0)
+		return error;
+
+	/* A move of the selection, or an edit. */
+	if (move >= 0) {
+		error = bind_editing_move(page_input_window(page, &host->node), &host->node, move, (modifiers & BIND_MOD_SHIFT) != 0U, &moved);
+		if (error == 0 && moved)
+			*handled = 1;
+	} else {
+		*handled = 1;
+		if (typing)
+			error = page_text_units(text, 0, &typed);
+		if (error == 0)
+			error = editing_type(page, host, edit, &typed);
+	}
+	vm_heap_remove_root(page->heap, (struct vm_cell **)&host);
+	wb_units_release(&typed);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the key is carried out, or is not the host's. */
 	return 0;
 }
 
@@ -1113,10 +1214,8 @@ editing_commit(
 	struct dom_element *host,
 	const struct wb_units *committed)
 {
-	struct bind_window *window;
 	int composing;
-	int canceled;
-	int skipped;
+	int stopped;
 	int takes;
 	int error;
 
@@ -1136,22 +1235,12 @@ editing_commit(
 			return 0;
 	}
 
-	/* beforeinput, which a text committed outside a composition can cancel. */
-	error = editing_before(page, host, committed, composing, &canceled);
+	/* The text goes in: beforeinput, textInput, the DOM and input; a listener of beforeinput may stop it all. */
+	error = editing_insert(page, host, committed, composing, &stopped);
 	if (error != 0)
 		return error;
-	takes = editing_takes(page, host);
-	if (!takes || (composing && !page->editing.composing))
+	if (stopped)
 		return 0;
-
-	/* textInput, unless the edit was canceled. */
-	window = page_input_window(page, &host->node);
-	skipped = bind_event_skip(window, &host->node, "textInput");
-	if (!skipped && !canceled) {
-		error = bind_fire_text_event(window, &host->node, committed->data, committed->length, &canceled);
-		if (error != 0)
-			return error;
-	}
 
 	/* The composition is over (nothing when it already is, or none was). */
 	error = page_editing_end(page, PAGE_EDITING_OVER);
@@ -1192,13 +1281,155 @@ editing_told(
 	return 0;
 }
 
-/* Fires the beforeinput of a committed text at a host; *canceled says that a listener canceled it (one of a composition cannot be). */
+/*
+ * Commits an input method's text into a host: beforeinput (which a text
+ * outside a composition can cancel), textInput, the DOM and input, while the
+ * host still takes it.  A page hears beforeinput and textInput even where the
+ * selection is not the host's; the DOM takes nothing then.  *stopped says
+ * that a listener of beforeinput took the host or the composition away, which
+ * ends the commit there.
+ */
 static int
-editing_before(
+editing_insert(
 	struct page *page,
 	struct dom_element *host,
 	const struct wb_units *text,
 	int composing,
+	int *stopped)
+{
+	struct vm_cell *range;
+	int canceled;
+	int takes;
+	int error;
+
+	/* The range the text would replace, kept alive across the listeners. */
+	*stopped = 0;
+	range = NULL;
+	error = vm_heap_add_root(page->heap, &range);
+	if (error != 0)
+		return error;
+	error = editing_target(page, host, BIND_EDIT_INSERT, &range);
+
+	/* beforeinput. */
+	canceled = 0;
+	if (error == 0)
+		error = editing_before(page, host, BIND_EDIT_INSERT, text, composing, range, &canceled);
+	vm_heap_remove_root(page->heap, &range);
+	if (error != 0)
+		return error;
+	takes = editing_takes(page, host);
+	if (!takes || (composing && !page->editing.composing)) {
+		*stopped = 1;
+		return 0;
+	}
+
+	/* textInput, unless the edit was canceled. */
+	if (!canceled) {
+		error = editing_offer(page, host, text, &canceled);
+		if (error != 0)
+			return error;
+	}
+
+	/* The DOM and input, while the host still takes the text. */
+	takes = editing_takes(page, host);
+	if (canceled || !takes || (composing && !page->editing.composing))
+		return 0;
+	error = editing_change(page, host, BIND_EDIT_INSERT, text, composing);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the text is in, or the page refused it. */
+	return 0;
+}
+
+/*
+ * Carries out an edit a key makes in a host (a text typed, or a deletion):
+ * beforeinput, textInput for a text, the DOM and input.  Nothing is told
+ * where the selection is not the host's.
+ */
+static int
+editing_type(
+	struct page *page,
+	struct dom_element *host,
+	int edit,
+	const struct wb_units *text)
+{
+	struct vm_cell *range;
+	int canceled;
+	int takes;
+	int error;
+
+	/* The range the edit reaches, kept alive across the listeners. */
+	range = NULL;
+	error = vm_heap_add_root(page->heap, &range);
+	if (error != 0)
+		return error;
+	error = editing_target(page, host, edit, &range);
+
+	/* beforeinput, when the selection is the host's. */
+	canceled = 1;
+	if (error == 0 && range != NULL)
+		error = editing_before(page, host, edit, text, 0, range, &canceled);
+	vm_heap_remove_root(page->heap, &range);
+	if (error != 0)
+		return error;
+
+	/* A canceled edit, or one with no selection of the host's, changes nothing. */
+	if (canceled)
+		return 0;
+	takes = editing_takes(page, host);
+	if (!takes)
+		return 0;
+
+	/* textInput, which offers a text about to go in. */
+	if (edit == BIND_EDIT_INSERT) {
+		error = editing_offer(page, host, text, &canceled);
+		if (error != 0)
+			return error;
+		if (canceled)
+			return 0;
+		takes = editing_takes(page, host);
+		if (!takes)
+			return 0;
+	}
+
+	/* The DOM and input. */
+	error = editing_change(page, host, edit, text, 0);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the edit is made, or there was nothing to take. */
+	return 0;
+}
+
+/* Asks for the StaticRange an edit would reach in a host; *range is left NULL where the selection is not the host's. */
+static int
+editing_target(
+	struct page *page,
+	struct dom_element *host,
+	int edit,
+	struct vm_cell **range)
+{
+	int error;
+
+	/* The range, which the page's own layout may be asked for. */
+	error = bind_editing_target(page_input_window(page, &host->node), &host->node, edit, range);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the range, if there is one. */
+	return 0;
+}
+
+/* Fires the beforeinput of an edit at a host; *canceled says that a listener canceled it (one of a composition cannot be). */
+static int
+editing_before(
+	struct page *page,
+	struct dom_element *host,
+	int edit,
+	const struct wb_units *text,
+	int composing,
+	struct vm_cell *range,
 	int *canceled)
 {
 	struct bind_input input;
@@ -1213,16 +1444,17 @@ editing_before(
 	if (skipped)
 		return 0;
 
-	/* The edit. */
+	/* The edit, its text for an insert, and the range it reaches. */
 	memset(&input, 0, sizeof(input));
 	input.type = "beforeinput";
-	input.input_type = "insertText";
-	if (composing)
-		input.input_type = "insertCompositionText";
-	input.data = text->data;
-	input.length = text->length;
+	input.input_type = editing_input_type(edit, composing);
+	if (edit == BIND_EDIT_INSERT) {
+		input.data = text->data;
+		input.length = text->length;
+	}
 	input.composing = composing;
 	input.cancelable = !composing;
+	input.target_range = range;
 
 	/* The event. */
 	error = bind_fire_input_event(window, &host->node, &input, canceled);
@@ -1231,6 +1463,129 @@ editing_before(
 
 	/* Succeeded: the page heard of the edit to come. */
 	return 0;
+}
+
+/* Offers a text about to go into a host (textInput); *canceled says that a listener refused it. */
+static int
+editing_offer(
+	struct page *page,
+	struct dom_element *host,
+	const struct wb_units *text,
+	int *canceled)
+{
+	struct bind_window *window;
+	int skipped;
+	int error;
+
+	/* Nobody to hear it is nobody to refuse it. */
+	*canceled = 0;
+	window = page_input_window(page, &host->node);
+	skipped = bind_event_skip(window, &host->node, "textInput");
+	if (skipped)
+		return 0;
+
+	/* The event. */
+	error = bind_fire_text_event(window, &host->node, text->data, text->length, canceled);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the page heard of the text. */
+	return 0;
+}
+
+/* Makes an edit in a host's DOM and tells the page of it (input) when anything changed. */
+static int
+editing_change(
+	struct page *page,
+	struct dom_element *host,
+	int edit,
+	const struct wb_units *text,
+	int composing)
+{
+	struct bind_input input;
+	struct bind_window *window;
+	const uint16_t *data;
+	size_t length;
+	int changed;
+	int canceled;
+	int skipped;
+	int error;
+
+	/* The text of an insert. */
+	data = NULL;
+	length = 0;
+	if (edit == BIND_EDIT_INSERT) {
+		data = text->data;
+		length = text->length;
+	}
+
+	/* The DOM's side of it. */
+	window = page_input_window(page, &host->node);
+	error = bind_editing_apply(window, &host->node, edit, data, length, &changed);
+	if (error != 0)
+		return error;
+	if (!changed)
+		return 0;
+
+	/* input, which cannot be canceled; with nobody to hear it, the jobs the change left are run here. */
+	skipped = bind_event_skip(window, &host->node, "input");
+	if (skipped) {
+		error = bind_checkpoint(window);
+		if (error != 0)
+			return error;
+		return 0;
+	}
+	memset(&input, 0, sizeof(input));
+	input.type = "input";
+	input.input_type = editing_input_type(edit, composing);
+	input.data = data;
+	input.length = length;
+	input.composing = composing;
+	error = bind_fire_input_event(window, &host->node, &input, &canceled);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the page heard of the change. */
+	return 0;
+}
+
+/* Gives the move of the selection a key makes (a BIND_CARET_*), or -1 for none. */
+static int
+editing_move_of(
+	const char *key)
+{
+	static const char *const keys[] = { "ArrowLeft", "ArrowRight", "Home", "End" };
+	static const int moves[] = { BIND_CARET_LEFT, BIND_CARET_RIGHT, BIND_CARET_HOME, BIND_CARET_END };
+	size_t index;
+	int differs;
+
+	/* The table's names. */
+	for (index = 0; index < sizeof(keys) / sizeof(keys[0]); index++) {
+		differs = strcmp(key, keys[index]);
+		if (differs == 0)
+			return moves[index];
+	}
+
+	/* A key that moves nothing. */
+	return -1;
+}
+
+/* Gives the inputType of an edit of a host. */
+static const char *
+editing_input_type(
+	int edit,
+	int composing)
+{
+	/* A deletion by its direction. */
+	if (edit == BIND_EDIT_BACKWARD)
+		return "deleteContentBackward";
+	if (edit == BIND_EDIT_FORWARD)
+		return "deleteContentForward";
+
+	/* A text, typed or composed. */
+	if (composing)
+		return "insertCompositionText";
+	return "insertText";
 }
 
 /* Finds a node's first box in a layout tree for the caret (a layout_box_lookup whose context is the tree). */
