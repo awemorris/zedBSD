@@ -1776,7 +1776,7 @@ parser_at_rule(
 		return 0;
 	}
 
-	/* The rest that matter have a block: its opening brace. */
+	/* The rest that matter have a block: its opening brace, which one in parentheses before it is not. */
 	is_media = css_ident_equal(&tokens[0], "media");
 	is_supports = css_ident_equal(&tokens[0], "supports");
 	is_layer = css_ident_equal(&tokens[0], "layer");
@@ -1791,8 +1791,12 @@ parser_at_rule(
 	    !is_property && !is_starting)
 		return 0;
 	open = 1;
-	while (open < count && tokens[open].type != CSS_TOKEN_OPEN_CURLY)
-		open++;
+	while (open < count && tokens[open].type != CSS_TOKEN_OPEN_CURLY) {
+		if (parser_block_closer(tokens[open].type) >= 0)
+			open = parser_skip_block(tokens, count, open);
+		else
+			open++;
+	}
 	if (open >= count) {
 		/* @layer a, b; names the layers, in this order (none in a style rule, which holds only blocks). */
 		if (is_layer && state->style == NULL) {
