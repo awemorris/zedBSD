@@ -320,6 +320,13 @@ struct vm_jit_ir_report {
 	uint32_t unwalked;			/* the edges no walk went along; no violation */
 };
 
+/* The dead registers of a unit's loops' heads, kept while the unit lives (BROWSER_JIT_IR_ONLY=2, ir-mode.c). */
+struct vm_jit_ir_dead {
+	uint32_t count;		/* the loops' heads */
+	uint32_t words;		/* uint32_t's of one set of registers */
+	uint32_t data[];	/* count offsets, then a set of dead registers for each, in the same order */
+};
+
 /* Tells whether a set of registers holds one. */
 static inline int
 vm_jit_ir_set_has(
