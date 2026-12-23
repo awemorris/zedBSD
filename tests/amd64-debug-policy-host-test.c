@@ -13,9 +13,10 @@
  * explains is only counted.  When control goes back to the user, the
  * control word comes back for a task with points and is zero for one
  * without.  A switch of tasks writes the debug registers when this CPU
- * still holds a task's points or the arriving task has some.  An exception that lands inside the debug stack is a nesting
- * the stack cannot hold, except at the first instruction of the system-call
- * entry, where the stack pointer is the user's.
+ * still holds a task's points or the arriving task has some.  An exception
+ * that lands inside the debug stack is a nesting the stack cannot hold,
+ * except at the first instruction of the system-call entry, where the stack
+ * pointer is the user's.
  *
  * Build and run:
  *   cc -std=gnu11 -O1 -Wall -Wextra -Werror -I. -Iinclude \
