@@ -57,6 +57,9 @@
  */
 #define NET_HTTP_MAX_HEADERS	((size_t)256U * 1024U)
 
+/* The longest size line of a chunked body, in bytes, with its extension and its end. */
+#define HTTP_CHUNK_LINE_MAX	((size_t)16384U)
+
 /*
  * The types a browser's navigation accepts (a document, a frame, an object):
  * the star, the slash and the star (written apart so that they do not read
@@ -149,7 +152,7 @@ static int http_is_web(const char *scheme);
 static int http_header(struct net_cookie_jar *jar, const struct net_url *url, int cookie_context, const char *line, size_t length, struct net_response *response, struct wb_buffer *location, struct http_headers *headers);
 static int http_header_value(const char *line, size_t length, const char *name, const char **value, size_t *value_length);
 static int http_status_line(const char *text, size_t length, int *status, const char **lines);
-static void http_framing_trailers(struct net_http_framing *framing, const unsigned char *raw, size_t length, size_t position);
+static int http_hex_digit(int c);
 static int http_content_length(const char *value, size_t value_length, size_t *length);
 static int http_dechunk(const unsigned char *body, size_t length, struct wb_buffer *out);
 static void http_cache_control(const char *value, size_t length, struct net_response *response);
@@ -1209,13 +1212,10 @@ net_http_framing_update(
 	const char *value;
 	size_t value_length;
 	size_t header_end;
-	size_t line_end;
 	size_t size;
 	int status;
 	int found;
 	int differs;
-	int digit;
-	int c;
 
 	/* The headers, once the empty line after them has come. */
 	if (!framing->headers_done) {
@@ -1280,72 +1280,169 @@ net_http_framing_update(
 		return;
 	}
 
-	/* Chunks: each size line, its bytes and CR LF, from where the walk stopped. */
-	while (!framing->done) {
-		/* The size line, when all of it has come. */
-		line_end = framing->position;
-		while (line_end < length && raw[line_end] != '\n')
-			line_end++;
-		if (line_end >= length)
-			return;
-		size = 0;
-		for (value_length = framing->position; value_length < line_end; value_length++) {
-			c = raw[value_length];
-			digit = -1;
-			if (c >= '0' && c <= '9')
-				digit = c - '0';
-			if ((c | 0x20) >= 'a' && (c | 0x20) <= 'f')
-				digit = (c | 0x20) - 'a' + 10;
-			if (digit < 0)
-				break;
-			size = size * 16U + (size_t)digit;
-		}
-
-		/* The last chunk: the trailers' lines after it, if any, up to the empty one that ends the response. */
-		if (size == 0) {
-			http_framing_trailers(framing, raw, length, line_end + 1U);
-			return;
-		}
-
-		/* The chunk's bytes and the end of their line (a server may leave out its CR), when they have all come. */
-		value_length = line_end + 1U + size;
-		if (value_length < length && raw[value_length] == '\r')
-			value_length++;
-		if (value_length >= length)
-			return;
-		framing->position = value_length + 1U;
+	/* Chunks: walked from where the walk stopped, with nothing put together, so nothing can fail. */
+	(void)net_http_chunks_walk(&framing->chunks, raw, length, &framing->position, NULL);
+	if (framing->chunks.state == NET_HTTP_CHUNK_DONE) {
+		framing->body_end = framing->position;
+		framing->done = 1;
 	}
+
+	/* Bytes that are no chunked body leave a connection that cannot carry another request. */
+	if (framing->chunks.state == NET_HTTP_CHUNK_MALFORMED)
+		framing->keep_alive = 0;
 }
 
 /*
- * Reads the lines after the last chunk's from position: the trailers, and the empty line that ends the response, which
- * makes the framing done.  A line that has not all come leaves it as it is.
+ * Starts a walk through a chunked body at its first size line.
  */
-static void
-http_framing_trailers(
-	struct net_http_framing *framing,
+void
+net_http_chunks_init(
+	struct net_http_chunks *chunks)
+{
+	/* No size read, nothing left of a chunk. */
+	memset(chunks, 0, sizeof(*chunks));
+}
+
+/*
+ * Walks a chunked body's bytes from *at, where the walk stopped, as far as the
+ * length bytes of raw go: each size line, the chunk's bytes and the end of
+ * their line, then, after the zero chunk, the trailers and the empty line that
+ * ends the response (the state is then NET_HTTP_CHUNK_DONE, and *at is past
+ * it).  The chunks' bytes are appended to out (NULL: they are only walked).
+ * Bytes that are no chunked body stop the walk for good, with the state
+ * NET_HTTP_CHUNK_MALFORMED.  Returns 0, or ENOMEM.
+ */
+int
+net_http_chunks_walk(
+	struct net_http_chunks *chunks,
 	const unsigned char *raw,
 	size_t length,
-	size_t position)
+	size_t *at,
+	struct wb_buffer *out)
 {
-	const unsigned char *newline;
-	size_t line_length;
+	size_t take;
+	int digit;
+	int c;
+	int error;
 
-	/* Each line, until the empty one. */
-	while (position < length) {
-		newline = (const unsigned char *)memchr(raw + position, '\n', length - position);
-		if (newline == NULL)
-			return;
-		line_length = (size_t)(newline - raw) - position;
-		if (line_length == 1U && raw[position] == '\r')
-			line_length = 0;
-		position = (size_t)(newline - raw) + 1U;
-		if (line_length == 0) {
-			framing->body_end = position;
-			framing->done = 1;
-			return;
+	/* Each byte from where the walk stopped, until the response ends or cannot be one. */
+	while (*at < length && chunks->state != NET_HTTP_CHUNK_DONE && chunks->state != NET_HTTP_CHUNK_MALFORMED) {
+		/* The chunk's bytes, as many as have come, all at once. */
+		if (chunks->state == NET_HTTP_CHUNK_DATA) {
+			take = length - *at;
+			if (take > chunks->left)
+				take = chunks->left;
+			if (out != NULL) {
+				error = wb_buffer_append(out, raw + *at, take);
+				if (error != 0)
+					return error;
+			}
+			*at += take;
+			chunks->left -= take;
+			if (chunks->left == 0) {
+				chunks->state = NET_HTTP_CHUNK_TAIL;
+				chunks->line = 0;
+			}
+			continue;
 		}
+
+		/* Every other step reads a byte. */
+		c = raw[*at];
+
+		/* The digits of the size; what follows them is the rest of the line. */
+		if (chunks->state == NET_HTTP_CHUNK_SIZE) {
+			digit = http_hex_digit(c);
+			if (digit < 0) {
+				chunks->state = NET_HTTP_CHUNK_LINE;
+				if (!chunks->digits)
+					chunks->state = NET_HTTP_CHUNK_MALFORMED;
+				continue;
+			}
+
+			/* A size past the largest response, or a line too long, is refused before the size can wrap. */
+			chunks->line++;
+			if (chunks->left > NET_HTTP_MAX_RESPONSE / 16U || chunks->line > HTTP_CHUNK_LINE_MAX) {
+				chunks->state = NET_HTTP_CHUNK_MALFORMED;
+				continue;
+			}
+			chunks->left = chunks->left * 16U + (size_t)digit;
+			chunks->digits = 1;
+			(*at)++;
+			continue;
+		}
+
+		/* The rest of the size line: spaces, or an extension, then its LF; a size of 0 is the last chunk. */
+		if (chunks->state == NET_HTTP_CHUNK_LINE) {
+			chunks->line++;
+			if (chunks->line > HTTP_CHUNK_LINE_MAX) {
+				chunks->state = NET_HTTP_CHUNK_MALFORMED;
+				continue;
+			}
+			if (c == '\n') {
+				chunks->state = NET_HTTP_CHUNK_DATA;
+				if (chunks->left == 0) {
+					chunks->state = NET_HTTP_CHUNK_TRAILER;
+					chunks->line = 0;
+					chunks->blank = 1;
+				}
+			} else if (c == ';') {
+				chunks->extension = 1;
+			} else if (!chunks->extension && c != ' ' && c != '\t' && c != '\r') {
+				chunks->state = NET_HTTP_CHUNK_MALFORMED;
+			}
+			(*at)++;
+			continue;
+		}
+
+		/* After the chunk's bytes, CR LF or LF and nothing else; then the next size line. */
+		if (chunks->state == NET_HTTP_CHUNK_TAIL) {
+			if (c == '\n') {
+				chunks->state = NET_HTTP_CHUNK_SIZE;
+				chunks->digits = 0;
+				chunks->extension = 0;
+				chunks->line = 0;
+			} else if (c == '\r' && chunks->line == 0) {
+				chunks->line = 1;
+			} else {
+				chunks->state = NET_HTTP_CHUNK_MALFORMED;
+			}
+			(*at)++;
+			continue;
+		}
+
+		/* The trailers, which are not used, within the size of a header section; the empty line ends the response. */
+		chunks->line++;
+		if (chunks->line > NET_HTTP_MAX_HEADERS) {
+			chunks->state = NET_HTTP_CHUNK_MALFORMED;
+			continue;
+		}
+		if (c == '\n') {
+			if (chunks->blank)
+				chunks->state = NET_HTTP_CHUNK_DONE;
+			chunks->blank = 1;
+		} else if (c != '\r') {
+			chunks->blank = 0;
+		}
+		(*at)++;
 	}
+
+	/* Succeeded: the walk has gone as far as the bytes. */
+	return 0;
+}
+
+/* The value of a hexadecimal digit, or -1 for any other byte. */
+static int
+http_hex_digit(
+	int c)
+{
+	/* A decimal digit, or a letter from a to f in either case. */
+	if (c >= '0' && c <= '9')
+		return c - '0';
+	if ((c | 0x20) >= 'a' && (c | 0x20) <= 'f')
+		return (c | 0x20) - 'a' + 10;
+
+	/* Not a digit. */
+	return -1;
 }
 
 /* Reads a Content-Length's value; one that is no number says nothing, and *length stays.  Nonzero when it was read. */
@@ -2235,59 +2332,23 @@ http_header_value(
 	return 1;
 }
 
-/* Decodes a chunked body: each hexadecimal size line and that many bytes, up to the zero chunk. */
+/* Decodes a chunked body: the bytes of its chunks, as far as they are a chunked body. */
 static int
 http_dechunk(
 	const unsigned char *body,
 	size_t length,
 	struct wb_buffer *out)
 {
-	size_t position;
-	size_t size;
-	int digit;
-	int c;
+	struct net_http_chunks chunks;
+	size_t at;
 	int error;
 
-	/* Each chunk. */
-	position = 0;
-	while (position < length) {
-		/* The size in hexadecimal (an extension after ; is ignored), then the line's end. */
-		size = 0;
-		while (position < length) {
-			c = body[position];
-			digit = -1;
-			if (c >= '0' && c <= '9')
-				digit = c - '0';
-			if ((c | 0x20) >= 'a' && (c | 0x20) <= 'f')
-				digit = (c | 0x20) - 'a' + 10;
-			if (digit < 0)
-				break;
-			size = size * 16U + (size_t)digit;
-			position++;
-		}
-		while (position < length && body[position] != '\n')
-			position++;
-		position++;
-
-		/* The last chunk ends the body (trailers are ignored). */
-		if (size == 0)
-			break;
-
-		/* The chunk's bytes (a short chunk at the end gives what there is). */
-		if (position > length)
-			break;
-		if (size > length - position)
-			size = length - position;
-		error = wb_buffer_append(out, body + position, size);
-		if (error != 0)
-			return error;
-		position += size;
-
-		/* The CR LF after it. */
-		while (position < length && body[position] != '\n')
-			position++;
-		position++;
-	}
+	/* The walk from the first size line. */
+	net_http_chunks_init(&chunks);
+	at = 0;
+	error = net_http_chunks_walk(&chunks, body, length, &at, out);
+	if (error != 0)
+		return error;
 
 	/* Succeeded: the body is decoded. */
 	return 0;

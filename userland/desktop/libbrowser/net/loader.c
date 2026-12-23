@@ -2933,7 +2933,7 @@ loader_receive(
 	wb_stats_add(WB_STAT_NET_RAW_BYTES, (int64_t)received);
 	request->step_bytes += received;
 
-	/* A response its framing says is complete ends here, its connection kept when it may be. */
+	/* A response its framing says is complete, or cannot be, ends here, its connection kept when it may be. */
 	request->deadline = loader_clock() + LOADER_TIMEOUT;
 	headed = request->framing.headers_done;
 	net_http_framing_update(&request->framing, request->raw.data, request->raw.length);
@@ -2950,7 +2950,7 @@ loader_receive(
 	/* The header lines, once whole, tell those waiting for the answer whether they may take it. */
 	if (!headed && request->framing.headers_done)
 		loader_heard(request, request->raw.data, request->framing.body_start);
-	if (request->framing.done) {
+	if (request->framing.done || request->framing.chunks.state == NET_HTTP_CHUNK_MALFORMED) {
 		error = loader_finish(request);
 		return error;
 	}
