@@ -82,6 +82,12 @@ static const struct parser_nest *parser_nest_parent;
 static PORTABLE_THREAD_LOCAL int parser_strict;
 
 /*
+ * Nonzero while the rules of the user agent's sheet are read (parser_sheet_back): its selectors alone may name
+ * :-internal-native-look.  Zero for a page's sheets, querySelector and CSS.supports, to which the name is unknown.
+ */
+static PORTABLE_THREAD_LOCAL int parser_user_agent;
+
+/*
  * What may follow a pseudo-element in its compound (PARSER_AFTER_*), plus one, while the arguments of a logical
  * pseudo-class after one are read: each is then one compound of what may follow it.  Zero elsewhere.
  */
@@ -459,7 +465,11 @@ parser_sheet_back(
 	wb_vector_init(&state.try_rules, sizeof(struct css_try_rule));
 	wb_vector_init(&state.keyframes, sizeof(struct css_keyframes_rule));
 	wb_vector_init(&state.properties, sizeof(struct css_property_rule));
+	parser_user_agent = 0;
+	if (sheet->origin == CSS_ORIGIN_USER_AGENT)
+		parser_user_agent = 1;
 	error = parser_rules(&state, tokens, count, NULL);
+	parser_user_agent = 0;
 	if (error == 0)
 		error = parser_keep_imports(&state);
 	if (error == 0)
@@ -3459,6 +3469,10 @@ parser_pseudo(
 			}
 		}
 		if (!found)
+			return EINVAL;
+
+		/* The user agent's own pseudo-class is unknown anywhere else. */
+		if (simple->pseudo == CSS_PSEUDO_NATIVE_LOOK && !parser_user_agent)
 			return EINVAL;
 
 		/* A pseudo-class counts as a class. */

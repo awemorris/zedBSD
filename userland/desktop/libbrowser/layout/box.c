@@ -3084,21 +3084,17 @@ box_build_gauge(
 	if (error != 0)
 		return error;
 
-	/* Builds the value in the bar, when the rules keep the bar. */
+	/* Builds the value in the bar, when the rules keep the bar, and gives the bar the fix-ups any block needs. */
 	if (bar != NULL) {
 		error = box_gauge_part(tree, css, element, bar, value_pseudo, &value);
 		if (error != 0)
 			return error;
-	}
-
-	/* Gives the bar and the box around it the fix-ups any block needs, from the inside. */
-	if (bar != NULL) {
 		error = box_fix_children(tree, bar);
 		if (error != 0)
 			return error;
 	}
 
-	/* The box around the bar last. */
+	/* Gives the box around the bar the same fix-ups, after what is in it. */
 	error = box_fix_children(tree, inner);
 	if (error != 0)
 		return error;
