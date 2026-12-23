@@ -327,6 +327,8 @@ walk_goals(
 			left = goals_left(goals, count, index + 1U);
 			if (left)
 				job_want_slot();
+
+			/* The walk ends here. */
 			break;
 		}
 
@@ -335,13 +337,17 @@ walk_goals(
 		if (!result) {
 			if (report)
 				report_goal(goal);
+
+			/* Made: the next one. */
 			continue;
 		}
 
-		/* One that failed stops the walk, unless -k; then the others are still made. */
+		/* One that failed stops the walk, unless -k. */
 		any_failed = 1;
 		if (!make_options.keep_going)
 			break;
+
+		/* With -k it is said, and the others are still made. */
 		make_message("Target '%s' not remade because of errors.", goal->target->name);
 	}
 

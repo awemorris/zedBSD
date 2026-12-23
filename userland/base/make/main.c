@@ -1843,6 +1843,7 @@ make_goals(
 
 	/* The command line's goals, in order, made together. */
 	if (request->goal_count > 0) {
+		/* One entry for each goal. */
 		goals = make_malloc(request->goal_count * sizeof(*goals));
 		memset(goals, 0, request->goal_count * sizeof(*goals));
 
