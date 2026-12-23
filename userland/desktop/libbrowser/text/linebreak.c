@@ -12,18 +12,24 @@
  * characters when either is a CJK ideograph, kana or hangul, except before
  * closing punctuation and small kana and after opening punctuation (the
  * basic Japanese kinsoku rules), and except beside a character that glues
- * its neighbors together (a no-break space, a word joiner); with
- * word-break: keep-all, not between two letters.  The full Line_Break classes come with the Unicode
- * tables (p010's follow-up).
+ * its neighbors together (a no-break space, a word joiner); after a hyphen,
+ * a dash and the like, and before an em dash; with word-break: keep-all,
+ * not between two letters.  The full Line_Break classes would come from the
+ * Unicode tables.
  */
 
 #include "text/text.h"
+
+/* What stands for a hyphen that may be a minus sign (no code point). */
+#define LINEBREAK_MINUS		(0x80000000U | '-')
 
 static int linebreak_is_cjk(uint32_t c);
 static int linebreak_is_cjk_letter(uint32_t c);
 static int linebreak_no_break_before(uint32_t c);
 static int linebreak_no_break_after(uint32_t c);
 static int linebreak_is_glue(uint32_t c);
+static int linebreak_beside_dash(uint32_t before, uint32_t after);
+static int linebreak_is_quote(uint32_t c);
 
 /*
  * Tells whether a code point is collapsible whitespace (space, tab or line
@@ -75,17 +81,32 @@ text_break_between(
 	if (forbidden)
 		return 0;
 
+	/* After a hyphen or a dash, and before an em dash. */
+	if (linebreak_beside_dash(before, after))
+		return 1;
+
 	/* Between CJK characters, or between one and other text. */
 	cjk_before = linebreak_is_cjk(before);
 	cjk_after = linebreak_is_cjk(after);
 	if (cjk_before || cjk_after) {
 		space = text_is_space(after);
-		if (!space)
+		if (!space && after != '-')
 			return 1;
 	}
 
 	/* Elsewhere inside a word there is no break. */
 	return 0;
+}
+
+/* Gives what stands for a code point before the next: a sign's stand-in for a hyphen that follows no ASCII letter or digit. */
+uint32_t
+text_break_previous(
+	uint32_t before,
+	uint32_t code_point)
+{
+	if (code_point != '-' || (before >= '0' && before <= '9') || ((before | 0x20U) >= 'a' && (before | 0x20U) <= 'z'))
+		return code_point;
+	return LINEBREAK_MINUS;
 }
 
 /*
@@ -107,7 +128,9 @@ text_break_keep_all(
 	if (text_is_space(before) || before == 0x200bU)
 		return 1;
 
-	/* Beside CJK punctuation; the letters of a word stay together. */
+	/* Beside a dash or CJK punctuation; the letters of a word stay together. */
+	if (linebreak_beside_dash(before, after))
+		return 1;
 	if (linebreak_is_cjk(before) && !linebreak_is_cjk_letter(before))
 		return 1;
 	if (linebreak_is_cjk(after) && !linebreak_is_cjk_letter(after))
@@ -229,10 +252,16 @@ linebreak_no_break_before(
 	case 0x30e7U:	/* ョ */
 	case 0xff01U:	/* ！ */
 	case 0xff1fU:	/* ？ */
+	case 0x2010U:	/* hyphen */
+	case 0x2013U:	/* en dash */
+	case 0x2026U:	/* horizontal ellipsis */
 	case '!':
 	case '?':
 	case ',':
 	case '.':
+	case '/':
+	case ':':
+	case ';':
 	case ')':
 	case ']':
 	case '}':
@@ -290,4 +319,32 @@ linebreak_is_glue(
 	default:
 		return 0;
 	}
+}
+
+/* Tells whether a line may break after a hyphen, a dash, a space of a set width, an ellipsis or a question mark, or before an em dash. */
+static int
+linebreak_beside_dash(
+	uint32_t before,
+	uint32_t after)
+{
+	/* A quotation mark stays with the text on either side of it, and a space with the text before it. */
+	if (text_is_space(after) || linebreak_is_quote(before) || linebreak_is_quote(after))
+		return 0;
+
+	/* A hyphen stays with a dollar sign after it, and one that may be a minus sign with a digit. */
+	if (before == '-' || before == LINEBREAK_MINUS)
+		return after != '$' && (before == '-' || after < '0' || after > '9');
+	if ((before >= 0x2000U && before <= 0x200aU) || (before >= 0x2010U && before <= 0x2013U) || before == 0x2026U || before == '?')
+		return 1;
+
+	/* On both sides of an em dash, but not between two. */
+	return (before == 0x2014U) != (after == 0x2014U);
+}
+
+/* Tells whether a character is a quotation mark: a straight, a curly or an angle one. */
+static int
+linebreak_is_quote(
+	uint32_t c)
+{
+	return c == '"' || c == '\'' || c == 0xabU || c == 0xbbU || (c >= 0x2018U && c <= 0x201fU) || c == 0x2039U || c == 0x203aU;
 }

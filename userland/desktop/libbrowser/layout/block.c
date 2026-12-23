@@ -574,7 +574,7 @@ layout_center_button(
 
 /*
  * Tells whether the height a box's ratio gives is a floor that its content
- * may exceed, and not a definite height: for a box that shows its overflow,
+ * may exceed, and not a definite height: for a box with an automatic minimum,
  * and while the width of its content is measured, since the ratio then only
  * has the room of the measurement to work from.
  */
@@ -585,8 +585,10 @@ block_ratio_floor(
 {
 	int measures;
 
-	/* A box that shows its overflow. */
-	if (box->style->overflow_x == CSS_OVERFLOW_VISIBLE && box->style->overflow_y == CSS_OVERFLOW_VISIBLE)
+	/* A box that does not scroll, and has no minimum of its own. */
+	if (box->style->min_height.unit == CSS_UNIT_AUTO &&
+	    (box->style->overflow_x == CSS_OVERFLOW_VISIBLE || box->style->overflow_x == CSS_OVERFLOW_CLIP) &&
+	    (box->style->overflow_y == CSS_OVERFLOW_VISIBLE || box->style->overflow_y == CSS_OVERFLOW_CLIP))
 		return 1;
 
 	/* The room of a measurement, which only a width that follows from it takes. */

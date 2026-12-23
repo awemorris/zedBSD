@@ -1729,7 +1729,7 @@ layout_text_lines_next(
 				over = 1;
 			}
 			pen += (layout_unit)glyph.advance_units;
-			previous = code_point;
+			previous = text_break_previous(previous, code_point);
 			index += used;
 		}
 	}
