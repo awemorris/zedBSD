@@ -348,6 +348,7 @@ static const struct values_name values_names[] = {
 	{ "-webkit-text-stroke", SHORT_TEXT_STROKE },
 	{ "-webkit-text-fill-color", CSS_PROP_TEXT_FILL_COLOR },
 	{ "-webkit-text-stroke-color", CSS_PROP_TEXT_STROKE_COLOR },
+	{ "accent-color", CSS_PROP_ACCENT_COLOR },
 	{ "outline-style", CSS_PROP_OUTLINE_STYLE },
 	{ "outline-color", CSS_PROP_OUTLINE_COLOR },
 	{ "outline-offset", CSS_PROP_OUTLINE_OFFSET },
@@ -7266,12 +7267,23 @@ values_single(
 		return 0;
 	}
 
+	/* accent-color takes auto too. */
+	is_auto = 0;
+	if (property == CSS_PROP_ACCENT_COLOR && count == 1U)
+		is_auto = css_ident_equal(&tokens[0], "auto");
+	if (is_auto) {
+		value->kind = CSS_VALUE_KEYWORD;
+		value->keyword = 0;
+		return 0;
+	}
+
 	/* Color properties share the native color parser. */
 	if (property == CSS_PROP_COLOR ||
 	    property == CSS_PROP_BACKGROUND_COLOR ||
 	    property == CSS_PROP_TEXT_DECORATION_COLOR ||
 	    property == CSS_PROP_TEXT_FILL_COLOR ||
 	    property == CSS_PROP_TEXT_STROKE_COLOR ||
+	    property == CSS_PROP_ACCENT_COLOR ||
 	    property == CSS_PROP_STOP_COLOR ||
 	    property == CSS_PROP_FLOOD_COLOR ||
 	    property == CSS_PROP_LIGHTING_COLOR ||
