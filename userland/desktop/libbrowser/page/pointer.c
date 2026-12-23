@@ -1249,6 +1249,9 @@ pointer_move(
 		error = pointer_cross(page, state, old, target, input, -1, POINTER_KINDS_BOTH);
 		if (error != 0)
 			return error;
+	} else if (state == &page->pointers[0] && (page->hover.count == 0 || page->hover.items[0] != (struct dom_element *)target)) {
+		/* The same element, which left the document and came back (or an ancestor did) since: the mouse is over it anew. */
+		page_hover_set(page, target);
 	}
 
 	/* The move (none in a blank document, where nothing listens). */
