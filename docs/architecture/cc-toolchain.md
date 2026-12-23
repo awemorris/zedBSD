@@ -197,8 +197,13 @@ define: a member is taken when it defines a symbol that is still undefined
 and is referenced strongly (a weak undefined reference takes no member; a
 name of hidden, internal or protected visibility is undefined although a
 shared object defines it, for the loader could not find it there), and
-the scan repeats until nothing more is taken, so archives need no particular
-order and may be put in a group. Of a shared object the linker reads the
+the scan repeats until nothing more is taken. The archives named before a
+shared object are searched in this way before the shared object's symbols are
+read, and all the archives once more when every input has been read. So of an
+archive and a shared object that both define a name, the one named first gives
+it, and a name that is first referred to after the shared object is taken from
+the shared object; between archives alone no particular order is needed, and
+they may be put in a group. Of a shared object the linker reads the
 dynamic symbol table, and it records the object as a needed library; a shared
 object that stands after `--as-needed` is recorded only when an object of the
 link refers to one of its names with a reference that is not weak. The order

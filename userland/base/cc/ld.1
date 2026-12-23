@@ -124,6 +124,12 @@ wanted, so that the order of the archives does not matter, and
 and
 .B \-\-end\-group
 change nothing.
+.IP
+The archives named before a shared object are searched in this way before the
+shared object is read.
+So of an archive and a shared object that both define a name, the one named
+first gives it; a name that is first referred to after the shared object is
+taken from the shared object.
 .TP
 .B "shared object"
 An ELF file of the shared-object type.
