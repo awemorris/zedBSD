@@ -12303,9 +12303,14 @@ cascade_container(
 		return;
 	}
 
-	/* None now: the style still depends on it, as an ancestor may become one. */
+	/*
+	 * None now: the style still depends on it, as an ancestor may become one (and one with no record, a
+	 * pseudo-element's, cannot be retired then).
+	 */
 	if (engine->work.record != NULL)
 		engine->container_lookups++;
+	else
+		engine->container_unkept = 1;
 }
 
 /*
@@ -12358,9 +12363,11 @@ cascade_container_holds(
 		return css_media_matches(conditions, &env);
 	}
 
-	/* No container now: the style still depends on it, as an ancestor may become one. */
+	/* No container now: the style still depends on it, as above. */
 	if (engine->work.record != NULL)
 		engine->container_lookups++;
+	else
+		engine->container_unkept = 1;
 	return 0;
 }
 
