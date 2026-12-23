@@ -1433,7 +1433,7 @@ comment_spelling(
 
 	/* A comment outside the arguments, or a block comment, is kept as written. */
 	*spelled_length = length;
-	if (pp->collecting_arguments == 0 || text[1] != '/')
+	if ((pp->collecting_arguments == 0 && pp->reading_definition == 0) || text[1] != '/')
 		return pp_intern(pp, text, length);
 
 	/* Writes the line comment's text between the pairs of a block comment. */

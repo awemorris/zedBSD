@@ -36,6 +36,7 @@ static int reserved_name(const struct pp_state *pp, const char *name);
 static void free_arguments(struct zc_vec *arguments);
 static uint32_t hide_set_combine(struct pp_state *pp, uint32_t left, uint32_t right, int intersect);
 static int define_from_line(struct pp_state *pp, const struct zc_loc *loc, struct zc_vec *line);
+static void drop_definition_comments(struct zc_vec *line);
 static int expand_tokens(struct pp_state *pp, const struct pp_token *tokens, size_t count, int operators, struct zc_vec *expanded);
 static void restore_contexts(struct pp_state *pp, struct pp_context *saved);
 static void append_escaped(struct zc_buf *text, const char *spelling, int escape);
@@ -75,23 +76,35 @@ pp_define_macro(
 	struct zc_vec line;
 	struct pp_token token;
 	struct pp_token *slot;
+	const struct pp_token *name;
 	int status;
 
 	/* Starts an empty list for the tokens of the directive line. */
 	zc_vec_init(&line, sizeof(struct pp_token));
 
-	/* Reads the tokens up to the end of the line or of the file. */
+	/* Reads the tokens up to the end of the line or of the file; -CC keeps the comments too. */
+	pp->reading_definition = 1;
 	for (;;) {
-		status = pp_lex_token(pp, pp->source, 0, &token);
+		if (pp->options->keep_comments > 1)
+			status = pp_lex_text_token(pp, pp->source, &token);
+		else
+			status = pp_lex_token(pp, pp->source, 0, &token);
 		if (status <= 0)
 			break;
 
 		slot = zc_vec_push(&line);
 		*slot = token;
 	}
+	pp->reading_definition = 0;
+	if (pp->options->keep_comments > 1)
+		drop_definition_comments(&line);
 
-	/* Defines the macro the line describes. */
-	define_from_line(pp, loc, &line);
+	/* Defines the macro the line describes, and records its line for -dD and -dN. */
+	status = define_from_line(pp, loc, &line);
+	if (status == 0) {
+		name = zc_vec_at(&line, 0);
+		pp_echo_definition(pp, loc, name->spelling, pp_macro_find(pp, name->spelling));
+	}
 	zc_vec_free(&line);
 }
 
@@ -257,6 +270,9 @@ pp_expand(
 		hide_set = pp_hide_set_add(pp, shared, macro->name_id);
 	}
 
+	/* -dU writes the definition of a macro the first time it is replaced. */
+	pp_echo_use(pp, &name->loc, macro->name, macro);
+
 	/* Builds the replacement with the arguments put in. */
 	status = substitute(pp, macro, name, &arguments, hide_set, &result);
 	free_arguments(&arguments);
@@ -286,6 +302,9 @@ pp_expand_line(
 	size_t count,
 	struct zc_vec *result)
 {
+	const struct pp_token *token;
+	size_t index;
+	size_t kept;
 	int status;
 
 	/* Starts the result empty. */
@@ -293,6 +312,18 @@ pp_expand_line(
 
 	/* Expands the list as if it were all of the source. */
 	status = expand_tokens(pp, tokens, count, 0, result);
+
+	/* A comment that a -CC replacement list brought is white space to the directive. */
+	kept = 0;
+	for (index = 0; index < result->count; index++) {
+		token = zc_vec_at(result, index);
+		if (token->kind == PP_TOKEN_COMMENT)
+			continue;
+		if (kept != index)
+			*(struct pp_token *)zc_vec_at(result, kept) = *token;
+		kept++;
+	}
+	result->count = kept;
 
 	/* Reports an expansion that had to stop. */
 	if (status < 0)
@@ -603,6 +634,73 @@ hide_set_combine(
 
 	/* Succeeded: the combined set. */
 	return combined;
+}
+
+/*
+ * -CC: drops the comments of a #define line that are not part of the replacement list.
+ *
+ * Those before the name and in the parameter list go, and so do those
+ * next to a # or ## operator, so that keeping comments never changes what
+ * the definition means.  A dropped comment is white space before the next
+ * token.  A comment right after the name starts the replacement list of an
+ * object-like macro, with white space before it.
+ */
+static void
+drop_definition_comments(
+	struct zc_vec *line)
+{
+	struct pp_token *tokens;
+	size_t count;
+	size_t index;
+	size_t kept;
+	size_t next;
+	size_t body;
+	int drop;
+	int space;
+
+	tokens = line->items;
+	count = line->count;
+
+	/* Finds the name, and the start of the replacement list after the parameters. */
+	index = 0;
+	while (index < count && tokens[index].kind == PP_TOKEN_COMMENT)
+		index++;
+	body = index + 1;
+	if (body < count && is_punctuator(&tokens[body], "(") && (tokens[body].flags & PP_TOKEN_LEADING_SPACE) == 0) {
+		while (body < count && is_punctuator(&tokens[body], ")") == 0)
+			body++;
+		body++;
+	} else if (body < count && tokens[body].kind == PP_TOKEN_COMMENT) {
+		tokens[body].flags |= PP_TOKEN_LEADING_SPACE;
+	}
+
+	/* Keeps the tokens, and the comments of the replacement list that no operator touches. */
+	kept = 0;
+	space = 0;
+	for (index = 0; index < count; index++) {
+		drop = 0;
+		if (tokens[index].kind == PP_TOKEN_COMMENT) {
+			if (index < body)
+				drop = 1;
+			if (kept > 0 && (is_punctuator(&tokens[kept - 1], "#") || is_punctuator(&tokens[kept - 1], "##")))
+				drop = 1;
+			next = index + 1;
+			while (next < count && tokens[next].kind == PP_TOKEN_COMMENT)
+				next++;
+			if (next < count && is_punctuator(&tokens[next], "##"))
+				drop = 1;
+		}
+		if (drop != 0) {
+			space = 1;
+			continue;
+		}
+		tokens[kept] = tokens[index];
+		if (space != 0)
+			tokens[kept].flags |= PP_TOKEN_LEADING_SPACE;
+		space = 0;
+		kept++;
+	}
+	line->count = kept;
 }
 
 /* Defines a macro from the tokens of a #define line (the name first); 0, or -1 after a diagnostic. */

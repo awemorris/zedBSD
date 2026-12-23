@@ -86,6 +86,7 @@ static void check_ignored_epoch(const char *environment, const char *output_name
 static void check_program_basics(void);
 static void check_program_options(void);
 static void check_program_extra_options(void);
+static void check_program_dump_options(void);
 static void check_program_rules(void);
 static void check_text_file(const char *relative, const char *expected);
 static void check_program_assembler(void);
@@ -324,6 +325,13 @@ tree_setup(void)
 	tree_write("in_imacros.c", "MAC NEST end\n");
 	tree_write("in_zed.c", "__ZEDBSD__ __ZEDBSD_CC__ __STDC__\n");
 	tree_write("in_dump.c", "#define E\n#define F(a,b) a ## b\n#define G(x,...) x\n#define U 1\n#undef U\n#define H __FILE__ + 2\nE\n");
+	tree_write("in_dd.c", "#define A 1\n#undef A\n#undef Q\n#define M(a,b) \\\n   a + \\\n   b\nM(1,2)\nx\n");
+	tree_write("in_dih.h", "int h;\n");
+	tree_write("in_di.c", "#include \"in_dih.h\"\n#define HH \"in_dih.h\"\n#include HH\nz\n");
+	tree_write("in_di2.c", "#define HH \"in_dih.h\"\n#include HH\n");
+	tree_write("in_du.c", "#define A 1\n#define C(x) x\n#ifdef N\n#endif\n#ifndef N\n#endif\n#if X\n#endif\nint a = A + A;\n#undef A\n#define A 2\nint b = A;\nint c = C;\n");
+	tree_write("in_cc1.c", "#define V 1 /* v */\n#if V > 0\nyes\n#endif\n#define G(x /*p*/, y) x y // g\nG(1,2)\n#define P(a,b) a /*x*/ ## /*y*/ b\nP(c,d)\n");
+	tree_write("in_cc2.c", "#define V 1 /* v */\nV\n");
 	tree_write("-dash.c", "int d;\n");
 	tree_make_dir("inc1");
 	tree_make_dir("inc2");
@@ -1236,6 +1244,49 @@ check_program_extra_options(void)
 }
 
 /*
+ * Checks -dD, -dN, -dU, -dI and -CC.
+ */
+static void
+check_program_dump_options(void)
+{
+	/* -dD writes the predefined macros first, then each #define and #undef where it stands; a #define of several lines is one line, and the lines after it keep their numbers. */
+	expect_program("", "-P -undef -dD in_dd.c out_dd1.i", 0, "out_dd1.i",
+	    "#define __STDC__ 1\n#define __STDC_HOSTED__ 1\n#define A 1\n#undef A\n#undef Q\n#define M(a,b) a + b\n\n\n1 + 2\nx\n");
+	expect_program("", "-undef -dD in_dd.c out_dd2.i", 0, "out_dd2.i",
+	    "# 1 \"<built-in>\"\n#define __STDC__ 1\n#define __STDC_HOSTED__ 1\n# 1 \"in_dd.c\"\n#define A 1\n#undef A\n#undef Q\n#define M(a,b) a + b\n\n\n1 + 2\nx\n");
+
+	/* -dN writes the names only, with nothing after them. */
+	expect_program("", "-P -undef -dN in_dd.c out_dn1.i", 0, "out_dn1.i",
+	    "#define __STDC__\n#define __STDC_HOSTED__\n#define A\n#undef A\n#undef Q\n#define M\n\n\n1 + 2\nx\n");
+
+	/* -dI writes each #include line, with the name it came to, before the text of the file. */
+	expect_program("", "-P -dI in_di.c out_di1.i", 0, "out_di1.i", "#include \"in_dih.h\"\nint h;\n#include \"in_dih.h\"\nint h;\nz\n");
+
+	/* The letters may be one word, and both are in effect. */
+	expect_program("", "-P -undef -dDI in_di2.c out_di2.i", 0, "out_di2.i",
+	    "#define __STDC__ 1\n#define __STDC_HOSTED__ 1\n#define HH \"in_dih.h\"\n#include \"in_dih.h\"\nint h;\n");
+
+	/* -dU writes a #define once, after the line that first uses it, and once more after a redefinition; a #undef for a name tested while undefined, once; nothing for an undefined name of an #if or for a function-like name without a parenthesis. */
+	expect_program("", "-P -undef -dU in_du.c out_du1.i", 0, "out_du1.i",
+	    "#undef N\n\n\n\n\n\nint a = 1 + 1;\n#define A 1\n\nint b = 2;\n#define A 2\nint c = C;\n");
+
+	/* The last of M, D, N and U is the one in effect. */
+	expect_program("", "-P -undef -dU -dD in_dd.c out_dd3.i", 0, "out_dd3.i",
+	    "#define __STDC__ 1\n#define __STDC_HOSTED__ 1\n#define A 1\n#undef A\n#undef Q\n#define M(a,b) a + b\n\n\n1 + 2\nx\n");
+
+	/* -CC keeps the comment of a #define in the replacement list, and a #if on such a macro still reads it as white space. */
+	expect_program("", "-P -CC -std=c99 in_cc1.c out_cc1.i", 0, "out_cc1.i", "yes\n\n\n1 2 /* g */\n\ncd\n");
+	expect_program("", "-P -undef -std=c99 -CC -dD in_cc2.c out_cc2.i", 0, "out_cc2.i",
+	    "#define __STDC__ 1\n#define __STDC_VERSION__ 199901L\n#define __STDC_HOSTED__ 1\n#define V 1 /* v */\n1 /* v */\n");
+	expect_program("", "-P -undef -std=c99 -C -dD in_cc2.c out_cc3.i", 0, "out_cc3.i",
+	    "#define __STDC__ 1\n#define __STDC_VERSION__ 199901L\n#define __STDC_HOSTED__ 1\n#define V 1\n1\n");
+
+	/* A letter that is not known, and -d without letters, are usage errors. */
+	expect_program("", "-dZ in.c", 2, NULL, NULL);
+	expect_program("", "-d in.c", 2, NULL, NULL);
+}
+
+/*
  * Checks the make rules of -M, -MM, -MD, -MMD and their companions, and -Wp,.
  */
 static void
@@ -1355,6 +1406,7 @@ test_cpp_program(void)
 	check_program_basics();
 	check_program_options();
 	check_program_extra_options();
+	check_program_dump_options();
 	check_program_rules();
 	check_program_assembler();
 	check_program_errors();

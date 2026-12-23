@@ -109,6 +109,17 @@ struct pp_dependency {
 };
 
 /*
+ * The #define and #undef lines that pp_write_text writes besides the text
+ * (-dD, -dN, -dU); -dM is pp_write_macros.
+ */
+enum pp_dump {
+	PP_DUMP_NONE,
+	PP_DUMP_DEFINES,	/* -dD: every #define and #undef where it stands, the predefined macros first */
+	PP_DUMP_NAMES,		/* -dN: as -dD with the names only */
+	PP_DUMP_USED		/* -dU: a macro's #define after the line that first expands or tests it, an #undef for a name tested while undefined */
+};
+
+/*
  * What a preprocessor run is told: standard, target, search directories,
  * predefined and command-line macros and modes. The vectors belong to this
  * structure: callers push into them and never copy another structure's vector
@@ -138,7 +149,9 @@ struct pp_options {
 	int loop_pragmas;		/* #pragma ivdep, vector, novector, simd and GCC ivdep, unroll, novector go to the front end unexpanded; 0 by default (the Fortran and loop optimization work turns it on) */
 	int freestanding;		/* -ffreestanding: __STDC_HOSTED__ is 0 in place of 1 (C17 4p6, 6.10.8.1p1); 0 by default */
 	int no_system_predefines;	/* -undef: of the predefined macros only __STDC__, the standard's own and __ASSEMBLER__ are defined */
-	int keep_comments;		/* -C: the comments of text lines come out of pp_next as PP_TOKEN_COMMENT; for pp_write_text only */
+	int keep_comments;		/* -C (1): the comments of text lines come out of pp_next as PP_TOKEN_COMMENT; -CC (2): also those of #define lines, kept in the replacement list; for pp_write_text only */
+	enum pp_dump dump_directives;	/* -dD, -dN, -dU: the #define and #undef lines pp_write_text writes besides the text; for pp_write_text only */
+	int dump_includes;		/* -dI: pp_write_text writes each #include line before the text of the file; for pp_write_text only */
 	int warn_unknown_pragmas;	/* -Wunknown-pragmas: warn once per pragma line that is neither passed on nor known (once); 0 by default; never for a line in a system header */
 };
 
@@ -354,6 +367,7 @@ struct pp_macro {
 	int system;			/* defined in a system header: its replacement tokens get PP_TOKEN_SYSTEM_HEADER */
 	int variadic;			/* C99 6.10.3: the parameter list ends in "..."; params[param_count - 1] is the interned "__VA_ARGS__" and the last argument collects the rest of the arguments with their commas */
 	struct zc_loc loc;		/* where it was defined; command line has file NULL */
+	int dumped;			/* -dU: the #define line of this definition was written */
 };
 
 /*
@@ -429,6 +443,8 @@ struct pp_file_change {
 	unsigned long line;
 	unsigned depth;
 	int entered;
+	const char *text;		/* not NULL: no change of file but a directive line to write (-dD, -dN, -dU, -dI), at line of file when the output has not passed it */
+	size_t length;			/* the length of text */
 };
 
 /*
@@ -461,6 +477,9 @@ struct pp_state {
 	struct zc_vec file_changes;	/* struct pp_file_change: changes of file not yet written by pp_write_text */
 	size_t file_changes_before;	/* how many of file_changes came before the token pp_next last returned; the rest a lookahead past it met */
 	int keep_file_changes;		/* pp_write_text is reading with line markers: open_include and pop_source record file_changes */
+	int keep_echoes;		/* pp_write_text is reading with dump_directives or dump_includes: the directives record their lines in file_changes */
+	struct zc_hash tested_undefined;	/* -dU: name -> name, the names whose #undef was written */
+	int reading_definition;		/* pp_define_macro is reading a #define line: a kept // comment is spelled as a block comment */
 	int keep_pragmas;		/* pp_write_text is reading: #pragma lines are returned as PP_TOKEN_PRAGMA tokens */
 	int collecting_arguments;	/* a function-like macro's arguments are being read: a directive line there is an error */
 	int ended;			/* END was returned */
@@ -552,6 +571,31 @@ struct pp_macro *pp_macro_find(struct pp_state *pp, const char *name);
  * #define: reads the rest of the line.
  */
 void pp_define_macro(struct pp_state *pp, const struct zc_loc *loc);
+
+/*
+ * Appends "#define name", the parameters and the replacement list of a
+ * macro, or with names_only the name alone; no new-line.
+ */
+void pp_append_definition(struct zc_buf *out, const struct pp_macro *macro, int names_only);
+
+/*
+ * Records a directive line for pp_write_text to write at loc (-dD, -dN,
+ * -dU, -dI); nothing when it is not asked for or the file's text is dropped.
+ */
+void pp_echo_line(struct pp_state *pp, const struct zc_loc *loc, const struct zc_buf *line);
+
+/*
+ * -dD, -dN: records the #define line of macro, or the #undef line of name
+ * when macro is NULL.
+ */
+void pp_echo_definition(struct pp_state *pp, const struct zc_loc *loc, const char *name, const struct pp_macro *macro);
+
+/*
+ * -dU: records the #define line of a macro the first time it is expanded
+ * or tested, and the #undef line of a name tested while undefined (macro
+ * NULL) the first time.
+ */
+void pp_echo_use(struct pp_state *pp, const struct zc_loc *loc, const char *name, struct pp_macro *macro);
 
 /*
  * -D name[=value] / -U name; 0 or -1.

@@ -798,6 +798,7 @@ pp_open_memory(
 	zc_hash_init(&pp->once_paths);
 	zc_hash_init(&pp->guard_macros);
 	zc_hash_init(&pp->dependency_paths);
+	zc_hash_init(&pp->tested_undefined);
 	zc_vec_init(&pp->hide_sets, sizeof(struct pp_hide_set));
 	zc_vec_init(&pp->dependencies, sizeof(struct pp_dependency));
 	zc_vec_init(&pp->file_changes, sizeof(struct pp_file_change));
@@ -1036,6 +1037,7 @@ pp_close(
 	zc_hash_free(&pp->once_paths);
 	zc_hash_free(&pp->guard_macros);
 	zc_hash_free(&pp->dependency_paths);
+	zc_hash_free(&pp->tested_undefined);
 	zc_vec_free(&pp->hide_sets);
 	zc_vec_free(&pp->dependencies);
 	zc_vec_free(&pp->file_changes);
@@ -1597,6 +1599,7 @@ directive_undef(
 
 	/* The table never removes a key, so the tombstone says the name is gone. */
 	zc_hash_put(&pp->macros, name.spelling, name.length, &pp_undefined_marker);
+	pp_echo_definition(pp, loc, name.spelling, NULL);
 
 	/* Warns about text after the name. */
 	warn_extra_tokens(pp, "undef");
@@ -1623,6 +1626,7 @@ directive_include(
 	struct pp_token *slot;
 	struct zc_vec line;
 	struct zc_vec expanded;
+	struct zc_buf echo;
 	char *name;
 	int angled;
 	int status;
@@ -1683,6 +1687,14 @@ directive_include(
 			return;
 	}
 
+	/* -dI writes the line, with the name the line came to, before the file's text. */
+	if (pp->options->dump_includes != 0) {
+		zc_buf_init(&echo);
+		zc_buf_printf(&echo, "#%s %c%s%c", directive, angled ? '<' : '"', name, angled ? '>' : '"');
+		pp_echo_line(pp, loc, &echo);
+		zc_buf_free(&echo);
+	}
+
 	/* Searches for the file and starts reading it. */
 	open_include(pp, name, angled, start, loc);
 	free(name);
@@ -1741,6 +1753,8 @@ directive_if(
 				value = 1;
 			else if (is_has_operator_name(pp, name.spelling))
 				value = 1;
+			if (macro != NULL || value == 0)
+				pp_echo_use(pp, loc, name.spelling, macro);
 			if (kind == PP_DIR_IFNDEF)
 				value = !value;
 			warn_extra_tokens(pp, directive);
@@ -3612,6 +3626,8 @@ directive_elifdef(
 		value = 1;
 	else if (is_has_operator_name(pp, name.spelling))
 		value = 1;
+	if (macro != NULL || value == 0)
+		pp_echo_use(pp, loc, name.spelling, macro);
 	if (negate != 0)
 		value = !value;
 	warn_extra_tokens(pp, directive);
