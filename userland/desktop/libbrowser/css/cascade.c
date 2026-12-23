@@ -16,6 +16,7 @@
 #include "base/stats.h"
 #include "base/thread.h"
 #include "base/os-time.h"
+#include "base/unicode.h"
 #include "userland/desktop/portable.h"
 
 #include <assert.h>
@@ -5782,6 +5783,139 @@ cascade_option_indented(
 	return dom_select_list_rows((struct dom_element *)above) > 0;
 }
 
+/* The directions of an element's dir attribute, and AUTO for a dir=auto element and for a bdi without a valid dir. */
+#define CASCADE_DIR_NONE	0
+#define CASCADE_DIR_LTR		1
+#define CASCADE_DIR_RTL		2
+#define CASCADE_DIR_AUTO	3
+
+/* Tells whether an attribute value is a keyword, ASCII case apart, with no whitespace trimmed (dir="auto " is not auto). */
+static int
+cascade_ascii_is(
+	const struct vm_string *value,
+	const char *keyword)
+{
+	size_t index;
+	uint16_t unit;
+
+	for (index = 0; keyword[index] != '\0'; index++) {
+		if (index >= value->length)
+			return 0;
+		unit = vm_string_at(value, index);
+		if (unit >= 'A' && unit <= 'Z')
+			unit = (uint16_t)(unit - 'A' + 'a');
+		if (unit != (uint16_t)keyword[index])
+			return 0;
+	}
+	return index == value->length;
+}
+
+/* The state of an HTML element's dir: ltr, rtl or auto when the attribute says so, auto for a bdi without a valid one, else none. */
+static int
+cascade_dir_state(
+	const struct dom_element *element)
+{
+	const struct vm_string *value;
+
+	if (element->ns != DOM_NS_HTML)
+		return CASCADE_DIR_NONE;
+	value = dom_attribute_ascii(element, "dir");
+	if (value != NULL) {
+		if (cascade_ascii_is(value, "ltr"))
+			return CASCADE_DIR_LTR;
+		if (cascade_ascii_is(value, "rtl"))
+			return CASCADE_DIR_RTL;
+		if (cascade_ascii_is(value, "auto"))
+			return CASCADE_DIR_AUTO;
+	}
+	return element->tag == DOM_TAG_BDI ? CASCADE_DIR_AUTO : CASCADE_DIR_NONE;
+}
+
+/* Tells whether the text of an element is left out of the direction an ancestor's dir=auto takes: it has a direction of its own or shows no text. */
+static int
+cascade_direction_skips(
+	const struct dom_element *element)
+{
+	if (cascade_dir_state(element) != CASCADE_DIR_NONE)
+		return 1;
+	return element->ns == DOM_NS_HTML && (element->tag == DOM_TAG_SCRIPT || element->tag == DOM_TAG_STYLE || element->tag == DOM_TAG_TEXTAREA);
+}
+
+/* The direction of the first strong character of a text (left or right), or none when it has no such character. */
+static int
+cascade_text_direction(
+	const struct wb_units *text)
+{
+	uint32_t code_point;
+	size_t offset;
+	size_t used;
+	int class;
+
+	for (offset = 0; offset < text->length; offset += used) {
+		used = wb_utf16_decode(text->data + offset, text->length - offset, &code_point);
+		class = wb_bidi_class(code_point);
+		if (class == WB_BIDI_LEFT)
+			return CASCADE_DIR_LTR;
+		if (class == WB_BIDI_RIGHT)
+			return CASCADE_DIR_RTL;
+	}
+	return CASCADE_DIR_NONE;
+}
+
+/*
+ * The direction an element with an auto direction takes: that of the first strong character of its text, the text of the elements
+ * with a direction of their own and of the script, style and textarea elements left out; left to right when there is none.
+ */
+static int
+cascade_auto_direction(
+	const struct dom_element *element)
+{
+	const struct dom_node *root;
+	const struct dom_node *node;
+	int direction;
+
+	root = &element->node;
+	node = root->first_child;
+	while (node != NULL) {
+		if (node->type == DOM_TEXT || node->type == DOM_CDATA_SECTION) {
+			direction = cascade_text_direction(&((const struct dom_character_data *)node)->data);
+			if (direction != CASCADE_DIR_NONE)
+				return direction;
+		} else if (node->type == DOM_ELEMENT && node->first_child != NULL && !cascade_direction_skips((const struct dom_element *)node)) {
+			node = node->first_child;
+			continue;
+		}
+		while (node != root && node->next == NULL)
+			node = node->parent;
+		if (node == root)
+			break;
+		node = node->next;
+	}
+	return CASCADE_DIR_LTR;
+}
+
+/*
+ * Marks the element with an auto direction that an element's change reaches (the nearest one above it, when no element between
+ * has a direction of its own) for a new style.
+ */
+static void
+cascade_auto_direction_mark(
+	struct dom_element *element)
+{
+	struct dom_node *node;
+	int state;
+
+	for (node = &element->node; node != NULL && node->type == DOM_ELEMENT; node = node->parent) {
+		state = cascade_dir_state((const struct dom_element *)node);
+		if (state == CASCADE_DIR_AUTO) {
+			dom_changes_mark_style(node, DOM_CHANGED_STYLE);
+			return;
+		}
+		if (cascade_direction_skips((const struct dom_element *)node))
+			return;
+	}
+}
+
 /*
  * Adds the common HTML presentational hints as author declarations of
  * specificity zero.  They therefore win over the user agent sheet and lose
@@ -5906,6 +6040,10 @@ cascade_presentational(
 		if (error == 0 && value != NULL)
 			error = cascade_hint_svg_length(&units, "height", value);
 	}
+
+	/* A dir=auto element, or a bdi, takes the direction of its first strong character. */
+	if (error == 0 && cascade_dir_state(element) == CASCADE_DIR_AUTO)
+		error = cascade_hint_ascii(&units, cascade_auto_direction(element) == CASCADE_DIR_RTL ? "direction:rtl;" : "direction:ltr;");
 
 	/* A MathML element's dir attribute is a presentational hint that sets its direction. */
 	if (error == 0 && element->ns == DOM_NS_MATHML) {
@@ -12347,6 +12485,13 @@ css_engine_change_scope(
 	if (cascade_share_change_reaches(engine, element, kind, attribute))
 		engine->share_epoch++;
 
+	/* A text or a child that changes the first strong character of an auto direction, or a dir that an element gains or loses. */
+	if (kind == DOM_CHANGE_TEXT || kind == DOM_CHANGE_CHILDREN)
+		cascade_auto_direction_mark(element);
+	else if (kind == DOM_CHANGE_ATTRIBUTE && (attribute == NULL || vm_string_equal_ascii(attribute, "dir")) &&
+	    element->node.parent != NULL && element->node.parent->type == DOM_ELEMENT)
+		cascade_auto_direction_mark((struct dom_element *)element->node.parent);
+
 	/* Told before anything else is, so that no early answer leaves it out. */
 	scope = cascade_change_scope(engine, element, kind, attribute, child, old_value);
 	if (kind == DOM_CHANGE_ATTRIBUTE) {
@@ -14151,6 +14296,10 @@ cascade_share_begin(
 
 	/* Its own language. */
 	if (!share->refused && cascade_language_declared(element) != NULL)
+		share->refused = 1;
+
+	/* Its direction follows its text, which no key holds. */
+	if (!share->refused && cascade_dir_state(element) == CASCADE_DIR_AUTO)
 		share->refused = 1;
 
 	/*
