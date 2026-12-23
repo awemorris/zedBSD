@@ -199,6 +199,12 @@ struct view_video {
 	struct wb_cond source_idle;
 };
 
+/*
+ * What a video that no picture has come for is drawn as: a picture with no pixels, so that what is behind the video
+ * shows (its box's background, or a thumbnail the page has there).  It never changes.
+ */
+static const struct img_bitmap video_nothing;
+
 static struct video_layer *video_find(struct view_video *video, uint32_t id);
 static struct video_layer *video_add(struct view_video *video, uint32_t id);
 static void video_remove(struct view_video *video, struct video_layer *layer, struct video_garbage *garbage);
@@ -764,9 +770,11 @@ view_video_set_redraw(
  * it through the drawing's state): the newest picture posted is taken,
  * and scaled into the layer's bitmap when it or the size is not the one the
  * bitmap shows (a bitmap with a serial of its own, so that the GPU takes it
- * anew).  NULL when the layer has none, it ended, the scaling failed, or
- * the layer has shown a later picture the GPU holds: a drawing without a
- * hole for the layer does not go back to the one before it.
+ * anew).  A layer no picture of any kind is posted to gives one without
+ * pixels, which draws nothing.  NULL when only the GPU holds its picture or
+ * the layer has shown a later one the GPU holds (a drawing without a hole
+ * for the layer does not go back to the one before it), or the scaling
+ * failed.
  */
 const struct img_bitmap *
 view_video_cpu_picture(
@@ -777,8 +785,10 @@ view_video_cpu_picture(
 {
 	struct view_video *video;
 	struct video_cpu *cpu;
+	const struct video_layer *found;
 	struct media_frame *old;
 	int error;
+	int posted;
 
 	/* The slot, and the newest picture posted in place of the one taken before. */
 	video = context;
@@ -787,8 +797,10 @@ view_video_cpu_picture(
 
 	cpu = video_cpu_find(video, layer);
 	if (cpu == NULL || cpu->retired || cpu->outdated) {
+		found = video_find(video, layer);
+		posted = found != NULL && !found->retired;
 		wb_mutex_unlock(&video->lock);
-		return NULL;
+		return posted ? NULL : &video_nothing;
 	}
 	if (cpu->pending != NULL) {
 		old = cpu->frame;

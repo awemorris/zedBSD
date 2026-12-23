@@ -102,8 +102,9 @@ struct model {
 	uint8_t scr[8];
 	uint8_t memory[CARD_BLOCKS * 512U];
 
-	/* Errors to inject: data CRC errors on the next multiple-block reads. */
+	/* Errors to inject: data CRC errors on the next multiple-block reads, and a card taken out. */
 	int crc_errors;
+	int removed;
 
 	/* What happened. */
 	struct sent log[512];
@@ -133,6 +134,9 @@ static uint64_t fake_now;
 /* The completed request's outcome. */
 static int completed_error;
 static size_t completed_bytes;
+
+/* The disk the driver last told as gone, or NULL. */
+static struct disk *gone_disk;
 
 /* How many checks failed. */
 static int failures;
@@ -249,6 +253,12 @@ run_command(
 		card.log[card.sent_count].value = value;
 		card.log[card.sent_count].app = app;
 		card.sent_count++;
+	}
+
+	/* An empty slot answers nothing. */
+	if (card.removed) {
+		finish(S_RESP_TIMEOUT, 0);
+		return;
 	}
 
 	/* The DMA reaches the bounce buffer only. */
@@ -435,7 +445,7 @@ kern_device_map(
 
 void *
 kern_pmem_to_kernel(
-	hal_physaddr_t address)
+	kern_physaddr_t address)
 {
 	if (address == 0x1000ULL)
 		return tree;
@@ -484,6 +494,7 @@ void mutex_unlock(struct mutex *mutex) { (void)mutex; }
 struct disk *disk_alloc(void) { return calloc(1, sizeof(struct disk)); }
 int disk_create(struct disk *disk) { (void)disk; return 0; }
 void disk_set_stats_kind(struct disk *disk, uint32_t kind) { (void)disk; (void)kind; }
+void disk_media_gone(struct disk *disk) { gone_disk = disk; }
 void bio_complete(struct bio *bio, int error, size_t transferred) { (void)bio; completed_error = error; completed_bytes = transferred; }
 void kern_logf(const char *format, ...) { va_list ap; va_start(ap, format); printf("  log: "); vprintf(format, ap); va_end(ap); }
 
@@ -749,6 +760,17 @@ check_driver(
 	/* The bounce buffer bounds a run. */
 	card.sent_count = 0;
 	check(submit(disk, BIO_FLUSH, 0, 0, NULL) == 0 && card.sent_count == 0, "a flush sends nothing");
+	check(gone_disk == NULL, "a card that recovers is not told as gone");
+
+	/* A card taken out: the request fails, the disk is told as gone, and nothing more is sent. */
+	card.removed = 1;
+	error = submit(disk, BIO_WRITE, 30, 1, data);
+	check(error != 0, "a write to an empty slot fails");
+	check(gone_disk == disk, "the disk of a card taken out is told as gone");
+	card.removed = 0;
+	card.sent_count = 0;
+	error = submit(disk, BIO_WRITE, 30, 1, data);
+	check(error != 0 && card.sent_count == 0, "a card put in later gets no command of the old disk");
 }
 
 /* Checks a version 1 card, which does not answer CMD8 and is addressed by byte. */

@@ -84,8 +84,10 @@ each block with its own tries.
 A block that fails every try is tried at half the card clock, repeatedly, until
 it moves or the clock would fall below 5 MHz.
 A card that cannot be brought back to the transfer state in three attempts is
-taken as gone: the driver marks it failed, and every later request fails with
-.BR EIO .
+taken as gone: the disk is closed, every later request fails with
+.BR ENXIO ,
+and a mount of the disk can only be released by force.
+A card put into the slot afterwards is not used until the next boot.
 .PP
 When a read at a clock above the default speed fails with a data CRC, a
 missing start bit or a missing end bit, the driver first reads the failed run

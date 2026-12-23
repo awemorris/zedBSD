@@ -18,7 +18,8 @@
  *
  * ws177-p014: a page whose focus is in no field that takes text (the
  * click went outside the field, or the page has none) is not typed into,
- * so that its own keys (its shortcuts) do not fire.  ws177-p018: the
+ * so that its own keys (its shortcuts) do not fire; neither is one whose
+ * focus takes several lines (a textarea, an editing host).  ws177-p018: the
  * code then goes into the page's field for one-time codes
  * (autocomplete="one-time-code", browser_view_focus_field), and only a
  * page without one gets nothing: the code goes to the clipboard instead,
@@ -257,8 +258,14 @@ shell_mail_fill(
 	struct shell_titlebar *titlebar)
 {
 	float caret[4];
+	char around[16];
 	size_t length;
+	size_t cursor;
+	unsigned hints;
+	int purpose;
 	int target;
+	int known;
+	int lines;
 	int error;
 
 	/* Nothing offered, or the field asked for already. */
@@ -271,9 +278,17 @@ shell_mail_fill(
 	/* The page has the keyboard again (the click went to the notification or the titlebar). */
 	(void)browser_view_focus(view, 1);
 
-	/* No field with the focus: the page's field for one-time codes, typed into when the view answers. */
+	/* Whether the focus takes several lines of text: a textarea or an editing host, which is no field for a code. */
 	target = browser_view_text_target(view, caret);
-	if (target != 1) {
+	lines = 0;
+	if (target == 1) {
+		known = browser_view_text_context(view, around, sizeof(around), &cursor, &purpose, &hints);
+		if (known && (hints & BROWSER_TEXT_HINT_MULTILINE) != 0U)
+			lines = 1;
+	}
+
+	/* No field with the focus: the page's field for one-time codes, typed into when the view answers. */
+	if (target != 1 || lines) {
 		error = browser_view_focus_field(view, "one-time-code");
 		if (error == 0) {
 			mail->asked = 1;

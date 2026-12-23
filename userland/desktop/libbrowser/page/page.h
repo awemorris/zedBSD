@@ -557,7 +557,8 @@ struct page_child_tree {
 /*
  * The run of the person's input that moves one scroll container that snaps (page/snap.c), from its first move to when it
  * comes to rest on a snap position: where it started, how far it may go on each axis before a position that may not be
- * passed (-HUGE_VAL and HUGE_VAL where there is none), and when its last input came (the page's time).  The positions
+ * passed (-HUGE_VAL and HUGE_VAL where there is none), how much of its way a script took back by putting the scroller
+ * where the run started (page_snap_place), and when its last input came (the page's time).  The positions
  * are the layout's pixels.  The scroller is a root of the heap; NULL: no run is under way.
  */
 struct page_snap {
@@ -568,6 +569,8 @@ struct page_snap {
 	double high_x;
 	double low_y;
 	double high_y;
+	double lost_x;
+	double lost_y;
 	double input_at;
 };
 
@@ -612,6 +615,22 @@ struct page_heap {
 	struct wb_vector pages;
 	int owed;
 	int leaving;
+};
+
+/* How a composition in an editing host ends (page_editing_end): by the input method itself, by the page (which the input method hears of), or without events. */
+#define PAGE_EDITING_OVER	0
+#define PAGE_EDITING_END	1
+#define PAGE_EDITING_DROP	2
+
+/*
+ * What an input method composes in an editing host (editing.c): the host, set
+ * while composing is (the page was told compositionstart and is owed the
+ * end), and the text last told.
+ */
+struct page_editing {
+	struct dom_element *host;
+	int composing;
+	struct wb_units composed;
 };
 
 struct page {
@@ -968,6 +987,8 @@ struct page {
 	uint32_t painted_fonts_hidden;
 	/* The last number given to a document's web fonts. */
 	uint32_t font_scopes;
+	/* The last number given to a web font a script declared (document.fonts and FontFace). */
+	uint32_t fonts_script_id;
 	uint32_t laid_out_fonts;
 	/* A web font was read while a script ran and waits for the page's next turn. */
 	int fonts_held;
@@ -992,6 +1013,8 @@ struct page {
 	struct dom_element *focused;
 	/* The element page_focus_drop took the focus from, which hears of it later (a root of the heap; NULL: none). */
 	struct dom_element *focus_dropped;
+	/* What an input method composes in an editing host (its host a root of the heap). */
+	struct page_editing editing;
 	/*
 	 * The autofocus candidates (input.c): the elements with autofocus inserted into the document, oldest first, roots
 	 * of the heap; autofocus_done says the document's autofocus is settled (one was focused, or a focus or the URL's
@@ -1423,6 +1446,9 @@ int page_fonts_loading_scope(const struct page *page, uint32_t scope);
 int page_fonts_decoding(const struct page *page);
 void page_fonts_take(struct page *page);
 void page_fonts_wanted(void *owner, int entry);
+int page_fonts_declare(void *context, struct dom_document *document, const uint16_t *units, size_t length, int quiet, uint32_t *id);
+int page_fonts_state(void *context, struct dom_document *document, uint32_t id);
+void page_fonts_drop(void *context, struct dom_document *document, uint32_t id);
 void page_fonts_release(struct page *page);
 
 /* Scripts, events and time (script.c). */
@@ -1522,6 +1548,7 @@ void page_set_nested(struct page *page);
 struct dom_element *page_focused_host(void *context, struct dom_document *document);
 struct dom_element *page_focused_element(struct page *page);
 struct dom_document *page_focused_document(struct page *page);
+struct dom_element *page_document_body(const struct dom_document *document);
 uint32_t page_compose_session(struct page *page);
 int page_focus_host(void *context, struct dom_element *element, int how);
 int page_page_transition(struct page *page, const char *type, int persisted);
@@ -1575,6 +1602,14 @@ void page_compose_end(struct page *page, struct dom_element *element);
 int page_compose_commit(struct page *page, struct dom_element *element);
 int page_edit_commit(struct page *page, struct dom_element *element);
 int page_compose_settle(struct page *page);
+int page_text_units(const char *text, int lines, struct wb_units *units);
+
+/* An input method in an editing host (editing.c). */
+struct dom_element *page_editing_host(struct page *page);
+int page_editing_compose(struct page *page, const char *text);
+int page_editing_commit(struct page *page, const char *text);
+int page_editing_end(struct page *page, int how);
+int page_editing_caret(struct page *page, struct layout_rect *rect, int *placed);
 
 /* The words of a text, for the keys that edit by words (word.c). */
 size_t page_word_after(const struct wb_units *units, size_t offset);
