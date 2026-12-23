@@ -735,62 +735,70 @@ bind_reflection_base(
 	if (document->base_generation == 0)
 		return 0;
 
-	/* Only the first HTML base carrying href participates, even if it is invalid. */
-	for (walk = bind_following(&document->node, &document->node);
-	     walk != NULL;
-	     walk = bind_following(walk, &document->node)) {
-		/* Foreign elements named base cannot change HTML URL resolution. */
-		if (walk->type != DOM_ELEMENT)
-			continue;
+	/* Only the first HTML base carrying href participates, even if it is invalid: found by a walk of the tree once a generation of the base. */
+	if (document->base_element_generation != document->base_generation) {
+		document->base_element = NULL;
+		for (walk = bind_following(&document->node, &document->node);
+		     walk != NULL;
+		     walk = bind_following(walk, &document->node)) {
+			/* Foreign elements named base cannot change HTML URL resolution. */
+			if (walk->type != DOM_ELEMENT)
+				continue;
 
-		/* Namespace and canonical tag determine the HTML base element. */
-		element = (struct dom_element *)walk;
-		if (element->ns != DOM_NS_HTML || element->tag != DOM_TAG_BASE)
-			continue;
-
-		/* A base without href contributes no URL and does not hide later bases. */
-		attribute = dom_attribute_ascii(element, "href");
-		if (attribute == NULL)
-			continue;
-
-		/* Encodes the relative base without retaining any raw DOM pointers in C storage. */
-		wb_buffer_init(&text);
-		error = vm_string_to_utf8(attribute, &text);
-		if (error != 0) {
-			wb_buffer_release(&text);
-			net_url_release(base);
-			return error;
-		}
-
-		/* A syntax failure in this first href keeps the document's fallback URL. */
-		error = net_url_parse(wb_buffer_string(&text), text.length, base, &candidate);
-		wb_buffer_release(&text);
-		if (error == EINVAL)
+			/* Namespace and canonical tag determine the HTML base element; one without href does not hide later bases. */
+			element = (struct dom_element *)walk;
+			if (element->ns != DOM_NS_HTML || element->tag != DOM_TAG_BASE)
+				continue;
+			if (dom_attribute_ascii(element, "href") == NULL)
+				continue;
+			document->base_element = element;
 			break;
-
-		/* Memory failure is not a successful fallback. */
-		if (error != 0) {
-			net_url_release(base);
-			return error;
 		}
+		document->base_element_generation = document->base_generation;
+	}
 
-		/* Data and javascript URLs cannot replace the HTML document base. */
-		javascript = strcmp(candidate.scheme, "javascript");
-		data = strcmp(candidate.scheme, "data");
-		forbidden = 0;
-		if (javascript == 0 || data == 0)
-			forbidden = 1;
+	/* A tree without a base that has href keeps the fallback URL. */
+	element = document->base_element;
+	if (element == NULL)
+		return 0;
+	attribute = dom_attribute_ascii(element, "href");
+	if (attribute == NULL)
+		return 0;
 
-		/* Transfers the parsed candidate only when its scheme may act as an HTML base. */
-		if (forbidden) {
-			net_url_release(&candidate);
-		} else {
-			net_url_release(base);
-			*base = candidate;
-		}
+	/* Encodes the relative base in UTF-8. */
+	wb_buffer_init(&text);
+	error = vm_string_to_utf8(attribute, &text);
+	if (error != 0) {
+		wb_buffer_release(&text);
+		net_url_release(base);
+		return error;
+	}
 
-		/* Later bases never override the first href in tree order. */
-		break;
+	/* A syntax failure in this first href keeps the document's fallback URL. */
+	error = net_url_parse(wb_buffer_string(&text), text.length, base, &candidate);
+	wb_buffer_release(&text);
+	if (error == EINVAL)
+		return 0;
+
+	/* Memory failure is not a successful fallback. */
+	if (error != 0) {
+		net_url_release(base);
+		return error;
+	}
+
+	/* Data and javascript URLs cannot replace the HTML document base. */
+	javascript = strcmp(candidate.scheme, "javascript");
+	data = strcmp(candidate.scheme, "data");
+	forbidden = 0;
+	if (javascript == 0 || data == 0)
+		forbidden = 1;
+
+	/* Transfers the parsed candidate only when its scheme may act as an HTML base (later bases never override the first href in tree order). */
+	if (forbidden) {
+		net_url_release(&candidate);
+	} else {
+		net_url_release(base);
+		*base = candidate;
 	}
 
 	/* Succeeded: the caller owns either its document URL or its first usable base. */

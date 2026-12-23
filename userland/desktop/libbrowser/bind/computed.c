@@ -996,6 +996,8 @@ computed_pseudo_of(
 		return CSS_PSEUDO_ELEMENT_FIRST_LETTER;
 	if (strcmp(word, "marker") == 0)
 		return CSS_PSEUDO_ELEMENT_MARKER;
+	if (strcmp(word, "backdrop") == 0)
+		return CSS_PSEUDO_ELEMENT_BACKDROP;
 	if (strncmp(word, "view-transition", 15) != 0)
 		return 0;
 	pseudo = 0;
@@ -4287,8 +4289,16 @@ computed_write_keyword(
 		error = computed_number(style->font_weight, out);
 		break;
 	case COMPUTED_FONT_STYLE:
-		/* Italic, or normal. */
-		if (style->font_italic) {
+		/* The keyword, and for oblique the angle when one was given. */
+		if (style->font_style == CSS_FONT_STYLE_OBLIQUE_ANGLE) {
+			error = computed_ascii("oblique ", out);
+			if (error == 0)
+				error = computed_number(style->font_oblique, out);
+			if (error == 0)
+				error = computed_ascii("deg", out);
+		} else if (style->font_style == CSS_FONT_STYLE_OBLIQUE) {
+			error = computed_ascii("oblique", out);
+		} else if (style->font_style == CSS_FONT_STYLE_ITALIC) {
 			error = computed_ascii("italic", out);
 		} else {
 			error = computed_ascii("normal", out);

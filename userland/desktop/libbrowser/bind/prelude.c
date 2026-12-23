@@ -5847,7 +5847,7 @@ prelude_rule_replace(
 	return bind_cssom_rule_replace(realm, args[0], args + 1, count - 1U, result);
 }
 
-/* setPopover(element, open): whether the popover of an element is showing (the page is styled again). */
+/* setPopover(element, open, modal): whether the element is in the top layer, as a popover or as a modal dialog (the page is styled again). */
 static int
 prelude_set_popover(
 	struct vm_realm *realm,
@@ -5874,6 +5874,7 @@ prelude_set_popover(
 
 		order = portable_atomic_add_fetch(&top_layer_order, 1, PORTABLE_RELAXED);
 		element->popover_open = open ? order : 0;
+		element->dialog_modal = open && js_argument(args, count, 2) == VM_VALUE_TRUE;
 		dom_note_change(&element->node, DOM_CHANGE_STATE, NULL, NULL);
 	}
 	UNUSED_PARAMETER(realm);

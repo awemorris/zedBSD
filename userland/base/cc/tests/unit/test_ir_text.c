@@ -838,6 +838,112 @@ test_msabi_roundtrip(void)
 	fclose(log);
 }
 
+/*
+ * Checks the words regparm1 to regparm3: on a function head and on a call
+ * they are read, set in the function and the call, printed where they were
+ * written and read again as themselves; a declaration with no body refuses
+ * them; a module for another target reads them and the verifier refuses it.
+ */
+static void
+test_regparm_roundtrip(void)
+{
+	static const char program[] =
+		"declare func $callee\n"
+		"func $plain global (i32 v1) -> i32 {\n"
+		"b0:\n"
+		"  v2 = call.i32 $callee(i32 v1)\n"
+		"  ret v2\n"
+		"}\n"
+		"func $one global regparm1 (i32 v1) -> i32 {\n"
+		"b0:\n"
+		"  v2 = call.i32 $callee(i32 v1) regparm2\n"
+		"  v3 = call.i32 $callee(i32 v1) unprototyped regparm3\n"
+		"  ret v3\n"
+		"}\n"
+		"func $three local noinline regparm3 (i32 v1) -> i32 {\n"
+		"b0:\n"
+		"  ret v1\n"
+		"}\n";
+	struct zc_buf first;
+	struct zc_buf second;
+	struct zc_diag diag;
+	struct ir_module module;
+	const struct ir_func *func;
+	const struct ir_inst *inst;
+	FILE *log;
+	int status;
+	int parsed;
+
+	/* The text reads, keeps each word where it was written and prints as itself. */
+	status = read_and_print(&zc_target_i386, program, strlen(program), &first);
+	CHECK_I64(status, 0);
+	if (status != 0)
+		return;
+
+	CHECK(strstr((const char *)first.data, "func $plain global (") != NULL);
+	CHECK(strstr((const char *)first.data, "func $one global regparm1 (") != NULL);
+	CHECK(strstr((const char *)first.data, "func $three local noinline regparm3 (") != NULL);
+	CHECK(strstr((const char *)first.data, "call.i32 $callee(i32 v1) regparm2\n") != NULL);
+	CHECK(strstr((const char *)first.data, "call.i32 $callee(i32 v1) unprototyped regparm3\n") != NULL);
+	status = read_and_print(&zc_target_i386, (const char *)first.data, first.length, &second);
+	CHECK_I64(status, 0);
+	if (status == 0) {
+		CHECK_U64(second.length, first.length);
+		if (second.length == first.length)
+			CHECK_MEM(second.data, first.data, first.length);
+
+		zc_buf_free(&second);
+	}
+
+	zc_buf_free(&first);
+
+	/* The words set the fields. */
+	log = tmpfile();
+	zc_diag_init(&diag, "test_ir_text", log);
+	ir_module_init(&module, &zc_target_i386, &diag);
+	parsed = ir_parse(program, strlen(program), "sample.ir", &module);
+	CHECK_I64(parsed, 0);
+	if (parsed == 0) {
+		func = ir_symbol_at(&module, ir_symbol_find(&module, "plain"))->func;
+		CHECK_I64(func->call_conv, IR_CC_DEFAULT);
+		func = ir_symbol_at(&module, ir_symbol_find(&module, "one"))->func;
+		CHECK_I64(func->call_conv, IR_CC_REGPARM1);
+		inst = ir_inst_at(*(struct ir_block **)zc_vec_at(&func->blocks, 0), 0);
+		CHECK_I64(inst->call->call_conv, IR_CC_REGPARM2);
+		inst = ir_inst_at(*(struct ir_block **)zc_vec_at(&func->blocks, 0), 1);
+		CHECK_I64(inst->call->call_conv, IR_CC_REGPARM3);
+		CHECK_I64(inst->call->unprototyped, 1);
+		func = ir_symbol_at(&module, ir_symbol_find(&module, "three"))->func;
+		CHECK_I64(func->call_conv, IR_CC_REGPARM3);
+		CHECK_I64(func->inline_mode, IR_INLINE_NEVER);
+		CHECK_I64(ir_verify(&module, &diag), 0);
+	}
+
+	ir_module_free(&module);
+	fclose(log);
+
+	/* A declaration has no body whose convention it could name. */
+	log = tmpfile();
+	zc_diag_init(&diag, "test_ir_text", log);
+	ir_module_init(&module, &zc_target_i386, &diag);
+	parsed = ir_parse("declare func $h regparm2\n", 25, "sample.ir", &module);
+	CHECK_I64(parsed, -1);
+	ir_module_free(&module);
+	fclose(log);
+
+	/* Another target reads the words, and the verifier refuses the module. */
+	log = tmpfile();
+	zc_diag_init(&diag, "test_ir_text", log);
+	ir_module_init(&module, &zc_target_x86_64, &diag);
+	parsed = ir_parse(program, strlen(program), "sample.ir", &module);
+	CHECK_I64(parsed, 0);
+	if (parsed == 0)
+		CHECK_I64(ir_verify(&module, &diag), -1);
+
+	ir_module_free(&module);
+	fclose(log);
+}
+
 /* Five asm inputs, to build a statement past the operand limit. */
 #define ASM_FIVE_INPUTS "in r.i32 v1, in r.i32 v1, in r.i32 v1, in r.i32 v1, in r.i32 v1, "
 
@@ -2007,6 +2113,7 @@ main(void)
 	test_frame_roundtrip();
 	test_inline_words_roundtrip();
 	test_msabi_roundtrip();
+	test_regparm_roundtrip();
 	test_parse_fuzz();
 
 	/* Prints the summary line the test runner reads. */

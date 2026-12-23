@@ -457,6 +457,63 @@ test_vla_ir_shape(void)
 }
 
 /*
+ * Checks that the storage of an array of variable length gets the alignment its declaration asks for with _Alignas or the aligned attribute, not only that of its elements.
+ *
+ * m68k aligns char to 1 and int and double to 2 and keeps its stack to less
+ * than 16 bytes, so every request is visible in the allocation.
+ *
+ * Values referenced: [C11] 6.7.5p6 (the strictest alignment specifier of a
+ * declaration is the object's alignment requirement).
+ */
+static void
+test_vla_declared_alignment(void)
+{
+	static const unsigned expected_align[4] = {16, 8, 4, 2};
+	struct fe_test_unit unit;
+	const struct ir_func *func;
+	const struct ir_block *block;
+	const struct ir_inst *inst;
+	uint32_t block_number;
+	uint32_t index;
+	unsigned position;
+	int status;
+
+	/* Compiles as C11, where _Alignas is a keyword. */
+	status = open_standard(&unit, "m68k", "void h(int n) { _Alignas(16) char a[n]; char b[n] __attribute__((aligned(8))); _Alignas(4) int c[n]; double d[n]; a[0] = 1; b[0] = 1; c[0] = 1; d[0] = 1; }\n", 0);
+	if (status != 0)
+		return;
+
+	unit.options.standard = FE_STD_C11;
+	unit.pp_options.standard = PP_STD_C11;
+	fe_lexer_init(&unit.ctx.lexer, unit.pp, &unit.ctx.arena, unit.target, &unit.options, &unit.diag);
+	status = fe_test_compile(&unit);
+	CHECK_I64(status, 0);
+	func = find_function(&unit, "h");
+	CHECK(func != NULL);
+	if (func != NULL) {
+		/* The four allocations come in the order of the declarations, each with the strictest alignment asked for. */
+		CHECK_U64(count_op(func, IR_ALLOCA), 4);
+		position = 0;
+		for (block_number = 0;
+		     block_number < ir_block_count(func);
+		     block_number++) {
+			block = ir_block_at(func, block_number);
+			for (index = 0;
+			     index < ir_inst_count(block);
+			     index++) {
+				inst = ir_inst_at(block, index);
+				if (inst->op == IR_ALLOCA && position < 4) {
+					CHECK_U64(inst->align, expected_align[position]);
+					position++;
+				}
+			}
+		}
+	}
+
+	fe_test_close(&unit);
+}
+
+/*
  * Checks that an array of variable length can be written and read.
  *
  * Values referenced: [C99] 6.7.5.2p5.
@@ -1050,6 +1107,7 @@ main(void)
 
 	/* Runs the tests in the order they are written. */
 	test_vla_ir_shape();
+	test_vla_declared_alignment();
 	test_vla_basic_run();
 	test_vla_sizeof_run();
 	test_vla_size_fixed_at_declaration();

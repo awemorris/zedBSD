@@ -385,7 +385,7 @@ page_vt_pseudo_style(
 	 */
 	if (pseudo == CSS_PSEUDO_ELEMENT_BEFORE || pseudo == CSS_PSEUDO_ELEMENT_AFTER ||
 	    pseudo == CSS_PSEUDO_ELEMENT_FIRST_LETTER || pseudo == CSS_PSEUDO_ELEMENT_FIRST_LINE ||
-	    pseudo == CSS_PSEUDO_ELEMENT_MARKER) {
+	    pseudo == CSS_PSEUDO_ELEMENT_MARKER || pseudo == CSS_PSEUDO_ELEMENT_BACKDROP) {
 		chain = malloc(sizeof(*chain));
 		if (chain == NULL)
 			return ENOMEM;

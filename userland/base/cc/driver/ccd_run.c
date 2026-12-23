@@ -324,6 +324,10 @@ open_preprocessor(
 	pp_options->has_source_epoch = options->has_source_epoch;
 	pp_options->source_epoch = options->source_epoch;
 
+	/* -undef leaves out the target's and the compiler's macros; -C keeps the comments only in the text -E writes, which no later stage reads. */
+	pp_options->no_system_predefines = options->no_system_predefines;
+	pp_options->keep_comments = (options->keep_comments != 0 && options->mode == CCD_MODE_PREPROCESS);
+
 	/* Copies the -D and -U options in their order (the vectors are the preprocessor options' own). */
 	for (index = 0; index < options->defines.count; index++) {
 		define = zc_vec_push(&pp_options->defines);
@@ -340,7 +344,7 @@ open_preprocessor(
 		*directory = *(const char *const *)zc_vec_at(&options->system_dirs, index);
 	}
 
-	/* Copies the -iquote and -idirafter directories and the -include files. */
+	/* Copies the -iquote and -idirafter directories, the -imacros files and the -include files. */
 	for (index = 0; index < options->quote_dirs.count; index++) {
 		directory = zc_vec_push(&pp_options->quote_dirs);
 		*directory = *(const char *const *)zc_vec_at(&options->quote_dirs, index);
@@ -348,6 +352,10 @@ open_preprocessor(
 	for (index = 0; index < options->after_dirs.count; index++) {
 		directory = zc_vec_push(&pp_options->after_dirs);
 		*directory = *(const char *const *)zc_vec_at(&options->after_dirs, index);
+	}
+	for (index = 0; index < options->macro_includes.count; index++) {
+		directory = zc_vec_push(&pp_options->macro_includes);
+		*directory = *(const char *const *)zc_vec_at(&options->macro_includes, index);
 	}
 	for (index = 0; index < options->forced_includes.count; index++) {
 		directory = zc_vec_push(&pp_options->forced_includes);
@@ -888,6 +896,12 @@ preprocess_operand(
 	object_path = zc_path_with_suffix(operand->text, ".o");
 	if (status == 0 && options->dependencies != CCD_DEPS_NONE)
 		make_dependencies(options, pp, operand->text, object_path, &rule);
+
+	/* -dM writes the macros defined at the end in place of the text. */
+	if (status == 0 && options->dump_macros != 0) {
+		text.length = 0;
+		pp_write_macros(pp, &text);
+	}
 	pp_close(pp);
 	pp_options_free(&pp_options);
 

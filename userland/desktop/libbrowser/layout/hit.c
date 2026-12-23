@@ -138,6 +138,16 @@ layout_hit(
 	return found;
 }
 
+/* Gives the box of the element a ::backdrop box is drawn for (the box after it), or the box itself when it is no ::backdrop. */
+static const struct layout_box *
+hit_backdrop_owner(
+	const struct layout_box *box)
+{
+	if (box != NULL && box->pseudo == CSS_PSEUDO_ELEMENT_BACKDROP && box->next != NULL)
+		return box->next;
+	return box;
+}
+
 /*
  * Finds the DOM node under a point in document coordinates (layout
  * units): the text there, or else the topmost block whose border box holds
@@ -157,7 +167,8 @@ layout_hit_node(
 	if (tree->root != NULL)
 		found = hit_ordered(tree, x, y, HIT_ANY);
 
-	/* An anonymous block stands for its parent's node. */
+	/* A ::backdrop stands for its element (the box after it); an anonymous block for its parent's node. */
+	found = hit_backdrop_owner(found);
 	while (found != NULL && found->node == NULL)
 		found = found->parent;
 	if (found == NULL)
@@ -202,7 +213,7 @@ layout_hit_elements(
 		return 0;
 
 	/* The box a click there targets comes first, so the first element is the one elementFromPoint reports. */
-	box = hit_ordered(tree, x, y, HIT_ANY);
+	box = hit_backdrop_owner(hit_ordered(tree, x, y, HIT_ANY));
 	status = 0;
 	if (box != NULL) {
 		status = list_element(box, elements);
@@ -242,8 +253,8 @@ list_element(
 	struct dom_node *node;
 	size_t index;
 
-	/* A text, an anonymous block or a generated box stands for the element around it. */
-	element = box;
+	/* A text, an anonymous block or a generated box stands for the element around it (a ::backdrop for its own). */
+	element = hit_backdrop_owner(box);
 	while (element != NULL && (element->node == NULL || !element->node_element))
 		element = element->parent;
 	if (element == NULL)

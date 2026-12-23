@@ -64,6 +64,7 @@ enum attribute_kind {
 	ATTRIBUTE_ALWAYS_INLINE,
 	ATTRIBUTE_MS_ABI,
 	ATTRIBUTE_SYSV_ABI,
+	ATTRIBUTE_REGPARM,
 	ATTRIBUTE_IGNORED,
 	ATTRIBUTE_UNSUPPORTED
 };
@@ -104,6 +105,7 @@ static const struct attribute_entry attribute_table[] = {
 	{ "noinline", ATTRIBUTE_NOINLINE },
 	{ "ms_abi", ATTRIBUTE_MS_ABI },
 	{ "sysv_abi", ATTRIBUTE_SYSV_ABI },
+	{ "regparm", ATTRIBUTE_REGPARM },
 	{ "cold", ATTRIBUTE_IGNORED },
 	{ "hot", ATTRIBUTE_IGNORED },
 	{ "returns_twice", ATTRIBUTE_IGNORED },
@@ -496,6 +498,7 @@ static void skip_balanced(struct fe_ctx *ctx, unsigned depth);
 static int is_punct_next(struct fe_ctx *ctx, enum fe_punct punct);
 static void apply_aligned(struct fe_ctx *ctx, const struct zc_loc *loc, const char *name, struct fe_attrs *attrs);
 static void apply_call_conv(struct fe_ctx *ctx, const struct zc_loc *loc, const char *name, unsigned call_conv, struct fe_attrs *attrs);
+static void apply_regparm(struct fe_ctx *ctx, const struct zc_loc *loc, const char *name, struct fe_attrs *attrs);
 static void apply_priority(struct fe_ctx *ctx, const struct zc_loc *loc, const char *name, int *has_priority, unsigned *priority);
 static void apply_visibility(struct fe_ctx *ctx, const struct zc_loc *loc, const char *name, struct fe_attrs *attrs);
 static void apply_section(struct fe_ctx *ctx, const struct zc_loc *loc, const char *name, struct fe_attrs *attrs);
@@ -1632,6 +1635,10 @@ fe_builtin_parse_named_attribute(
 		apply_call_conv(ctx, &loc, "sysv_abi", FE_CC_SYSV, attrs);
 		break;
 
+	case ATTRIBUTE_REGPARM:
+		apply_regparm(ctx, &loc, name, attrs);
+		break;
+
 	case ATTRIBUTE_NORETURN:
 		attrs->noreturn = 1;
 		skip_attribute_arguments(ctx);
@@ -1748,6 +1755,56 @@ apply_call_conv(
 	/* One list cannot ask for both conventions. */
 	if (attrs->call_conv != FE_CC_NONE && attrs->call_conv != call_conv) {
 		zc_error(ctx->diag, loc, "'ms_abi' and 'sysv_abi' attributes are not compatible");
+		return;
+	}
+
+	attrs->call_conv = call_conv;
+}
+
+/*
+ * Records regparm(n) in attrs: the first n integer arguments travel in eax,
+ * edx and ecx.
+ *
+ * Only the i386 target has the convention; the other targets warn and read
+ * past the attribute, whatever the number, as GCC does.  A number above 3 is
+ * an error, 0 is the ordinary convention, and two different numbers in one
+ * list are an error.
+ *
+ * Values referenced: [GCC attribute documentation] x86 function attributes,
+ * regparm.
+ */
+static void
+apply_regparm(
+	struct fe_ctx *ctx,
+	const struct zc_loc *loc,
+	const char *name,
+	struct fe_attrs *attrs)
+{
+	uint64_t value;
+	unsigned call_conv;
+	int status;
+
+	status = attribute_int_argument(ctx, name, &value);
+	if (status != 0)
+		return;
+
+	/* Another target ignores the attribute whatever the number. */
+	if (ctx->target->arch != ZC_ARCH_I386) {
+		zc_warning(ctx->diag, loc, "'regparm' attribute is ignored on this target");
+		return;
+	}
+
+	if (value > 3) {
+		zc_error(ctx->diag, loc, "'regparm' parameter must be between 0 and 3 inclusive");
+		return;
+	}
+
+	if (value == 0)
+		return;
+
+	call_conv = FE_CC_REGPARM1 + (unsigned)value - 1U;
+	if (attrs->call_conv != FE_CC_NONE && attrs->call_conv != call_conv) {
+		zc_error(ctx->diag, loc, "conflicting 'regparm' attributes");
 		return;
 	}
 

@@ -65,6 +65,7 @@
 
 #include "page/page.h"
 #include "base/os-time.h"
+#include "base/stats.h"
 #include "base/thread.h"
 #include "net/net.h"
 #include "net/psl.h"
@@ -1144,6 +1145,7 @@ fonts_start(
 	struct page *page;
 	struct wb_buffer bytes;
 	const char *location;
+	int64_t begun;
 	int remote;
 	int error;
 
@@ -1201,9 +1203,12 @@ fonts_start(
 	} else {
 		/* Any other location is read now. */
 		wb_buffer_init(&bytes);
+		begun = wb_stats_now_us();
 		net_http_set_kind(NET_FETCH_FONT);
 		error = page_fetch(page_cookies(page), page->base, location, &bytes, NULL);
 		net_http_set_kind(NET_FETCH_DOCUMENT);
+		if (error == 0 && remote && font->scope == page->document->font_scope)
+			page_resource_timing_sync(page, "css", location, location, 200, NULL, 0, NULL, 0, bytes.length, begun, 0);
 		if (error == 0) {
 			fonts_read(font, (const unsigned char *)bytes.data, bytes.length);
 		} else {
@@ -1381,6 +1386,8 @@ fonts_arrived(
 	/* A response with the font's bytes. */
 	error = net_request_error(request);
 	response = net_request_response(request);
+	if (font->scope == font->page->document->font_scope)
+		page_resource_timing_request(font->page, "css", font->sources[font->source], request, 0);
 	if (error == 0 && (response->status < 200 || response->status > 299))
 		error = EINVAL;
 	font->keep_ms = 0U;

@@ -108,6 +108,7 @@ static const struct parser_pseudo_name parser_pseudo_names[] = {
 	{ "scope", CSS_PSEUDO_SCOPE },
 	{ "target", CSS_PSEUDO_TARGET },
 	{ "popover-open", CSS_PSEUDO_POPOVER_OPEN },
+	{ "modal", CSS_PSEUDO_MODAL },
 	{ "host", CSS_PSEUDO_HOST },
 	{ "active-view-transition", CSS_PSEUDO_ACTIVE_VT },
 	{ NULL, 0 }
@@ -155,6 +156,7 @@ static int parser_font_descriptor(struct parser_state *state, const struct css_t
 static int parser_font_family(struct parser_state *state, const struct css_token *tokens, size_t count, struct vm_string **family);
 static int parser_font_sources(struct parser_state *state, const struct css_token *tokens, size_t count, struct css_font_face *face);
 static int parser_font_weight(const struct css_token *token, int *weight);
+static int parser_font_style(const struct css_token *tokens, size_t count, int *italic);
 static int parser_font_ranges(struct parser_state *state, const struct css_token *tokens, size_t count, struct css_font_face *face);
 static int parser_font_format(const struct css_token *format);
 static int parser_keep_font_faces(struct parser_state *state);
@@ -186,6 +188,7 @@ static int parser_prepend_nest(struct wb_arena *arena, struct css_selector *sele
 static int parser_pseudo_arguments(struct vm_heap *heap, struct wb_arena *arena, struct token_range arguments, int relative, struct css_simple *simple, uint32_t *specificity);
 static int parser_nth(struct token_range arguments, int *a, int *b);
 static int parser_declarations(struct vm_heap *heap, struct wb_arena *arena, struct token_range block, int keyframe, struct css_declaration **declarations, size_t *count);
+static int parser_all(struct wb_vector *list, struct token_range value, int important);
 static int parser_special(struct vm_heap *heap, struct wb_arena *arena, const struct css_token *name, struct token_range value, struct css_declaration *out, size_t *made);
 static int parser_substitutes_late(struct token_range value);
 static int parser_if_valid(const struct css_token *tokens, size_t count);
@@ -3510,6 +3513,11 @@ parser_pseudo_element(
 	if (css_ident_equal(token, "marker"))
 		return;
 
+	/* The box behind an element in the top layer. */
+	simple->pseudo = CSS_PSEUDO_ELEMENT_BACKDROP;
+	if (css_ident_equal(token, "backdrop"))
+		return;
+
 	/* Any other (::placeholder, ::-webkit-scrollbar ...) is not drawn. */
 	simple->pseudo = CSS_PSEUDO_ELEMENT_OTHER;
 }
@@ -3984,6 +3992,18 @@ parser_declarations(
 		if (keyframe && important)
 			continue;
 
+		/* all gives its CSS-wide keyword to every longhand (a keyframe ignores it, as it does the animation shorthand). */
+		if (css_ident_equal(name, "all")) {
+			if (keyframe)
+				continue;
+			error = parser_all(&list, value, important);
+			if (error == ENOMEM) {
+				wb_vector_release(&list);
+				return error;
+			}
+			continue;
+		}
+
 		/* A custom property keeps its tokens; a value with var() waits for the element's custom properties. */
 		made = 0;
 		error = parser_special(heap, arena, name, value, &expanded[0], &made);
@@ -4033,6 +4053,45 @@ parser_declarations(
 	wb_vector_release(&list);
 
 	/* Succeeded: the declarations are in the arena. */
+	return 0;
+}
+
+/*
+ * Reads the all shorthand: one CSS-wide keyword, which every longhand but direction takes (the custom properties keep theirs).
+ * Its declarations go onto the list with the importance; EINVAL drops any other value.
+ */
+static int
+parser_all(
+	struct wb_vector *list,
+	struct token_range value,
+	int important)
+{
+	struct css_declaration declaration;
+	int property;
+
+	/* The value is one CSS-wide keyword. */
+	memset(&declaration, 0, sizeof(declaration));
+	if (value.count != 1U || !css_wide_keyword(&value.tokens[0], &declaration.value))
+		return EINVAL;
+	declaration.important = important;
+
+	/*
+	 * Every longhand takes it, but direction (and unicode-bidi, which this pass does not know).  The flow-relative ones are left
+	 * out: the cascade gives them a physical property, which the list has already (a revert of one would find no user agent
+	 * declaration of its own name, and so undo the physical one's).
+	 */
+	for (property = 0; property < CSS_PROP_COUNT; property++) {
+		if (property == CSS_PROP_DIRECTION || property == CSS_PROP_OVERFLOW_INLINE || property == CSS_PROP_OVERFLOW_BLOCK ||
+		    (property >= CSS_PROP_MARGIN_INLINE_START && property <= CSS_PROP_MARGIN_BLOCK_END) ||
+		    (property >= CSS_PROP_PADDING_INLINE_START && property <= CSS_PROP_MAX_BLOCK_SIZE) ||
+		    (property >= CSS_PROP_RADIUS_START_START_X && property <= CSS_PROP_RADIUS_END_START_Y))
+			continue;
+		declaration.property = property;
+		if (wb_vector_push(list, &declaration) != 0)
+			return ENOMEM;
+	}
+
+	/* Succeeded: the longhands are declared. */
 	return 0;
 }
 
@@ -4417,7 +4476,7 @@ parser_font_descriptor(
 	int is_style;
 	int is_src;
 	int is_range;
-	int is_italic;
+	int italic;
 	int error;
 
 	/* The value without the whitespace around it. */
@@ -4456,16 +4515,12 @@ parser_font_descriptor(
 		return 0;
 	}
 
-	/* font-style: italic and oblique are italic. */
+	/* font-style: a style, or an oblique angle or range (one that does not read is passed by). */
 	is_style = css_ident_equal(name, "font-style");
 	if (is_style) {
-		face->italic = 0;
-		is_italic = css_ident_equal(&tokens[0], "italic");
-		if (is_italic)
-			face->italic = 1;
-		is_italic = css_ident_equal(&tokens[0], "oblique");
-		if (is_italic)
-			face->italic = 1;
+		error = parser_font_style(tokens, count, &italic);
+		if (error == 0)
+			face->italic = italic;
 		return 0;
 	}
 
@@ -4499,6 +4554,61 @@ parser_font_descriptor(
 	}
 
 	/* A descriptor this pass does not use. */
+	return 0;
+}
+
+/*
+ * Reads an @font-face font-style descriptor, without the whitespace around it: auto, normal, italic, or oblique with
+ * no angle, one angle, or two for a range (each read as font-style reads it).  The face is italic for italic, oblique
+ * alone, and an oblique whose angles all lean forward (above zero); otherwise it is upright, as font-style makes text
+ * upright for an angle of zero or less.  EINVAL when the value does not read.
+ */
+static int
+parser_font_style(
+	const struct css_token *tokens,
+	size_t count,
+	int *italic)
+{
+	size_t used;
+	size_t taken;
+	float first;
+	float second;
+
+	/* A keyword first. */
+	if (tokens[0].type != CSS_TOKEN_IDENT)
+		return EINVAL;
+	if (count == 1U && (css_ident_equal(&tokens[0], "auto") || css_ident_equal(&tokens[0], "normal"))) {
+		*italic = 0;
+		return 0;
+	}
+	if (count == 1U && css_ident_equal(&tokens[0], "italic")) {
+		*italic = 1;
+		return 0;
+	}
+	if (!css_ident_equal(&tokens[0], "oblique"))
+		return EINVAL;
+
+	/* oblique alone leans by its default angle. */
+	if (count == 1U) {
+		*italic = 1;
+		return 0;
+	}
+
+	/* One angle, or two for a range, and nothing after them. */
+	if (css_font_oblique_angle(tokens + 1, count - 1U, &used, &first) != 0)
+		return EINVAL;
+	used++;
+	second = first;
+	if (used < count) {
+		if (css_font_oblique_angle(tokens + used, count - used, &taken, &second) != 0)
+			return EINVAL;
+		used += taken;
+		if (used < count)
+			return EINVAL;
+	}
+
+	/* Italic when both ends of the range (in either order) lean forward. */
+	*italic = first > 0.0f && second > 0.0f;
 	return 0;
 }
 

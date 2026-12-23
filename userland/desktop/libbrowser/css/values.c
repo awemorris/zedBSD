@@ -1025,7 +1025,7 @@ static const struct values_keyword values_font_weight[] = {
 static const struct values_keyword values_font_style[] = {
 	{ "normal", 0 },
 	{ "italic", 1 },
-	{ "oblique", 1 },
+	{ "oblique", CSS_FONT_STYLE_OBLIQUE },
 	{ NULL, 0 }
 };
 
@@ -1537,7 +1537,8 @@ static int values_hex_digit(uint16_t unit);
 static int values_rgb_function(const struct css_token *tokens, size_t count, uint32_t *color);
 static int values_hsl_function(const struct css_token *tokens, size_t count, uint32_t *color);
 static int values_light_dark_function(const struct css_token *tokens, size_t count, uint32_t *color);
-static int values_color_mix_function(const struct css_token *tokens, size_t count, uint32_t *color);
+static int css_parse_color_value(const struct css_token *tokens, size_t count, struct css_color *color);
+static int values_color_mix_function(const struct css_token *tokens, size_t count, struct css_color *color);
 static void values_wide_keyword(int property, const struct css_value *value, struct css_declaration *out, size_t *made);
 static int values_background(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
 static int values_background_layer(struct css_parse *parse, const struct css_token *tokens, size_t count, int last, struct values_bg_layer *layer);
@@ -1640,7 +1641,7 @@ static int values_math_needs(const struct css_token *tokens, size_t count);
 static size_t values_math_term_end(const struct css_token *tokens, size_t limit, size_t index);
 static size_t values_math_put(const struct css_token *span, size_t used, const struct values_fixed *fixed, int nested, struct css_token *out, size_t made);
 static int values_angle(const struct css_token *token, float *degrees);
-static int values_oblique_angle(const struct css_token *tokens, size_t count, int *keyword);
+static int values_oblique_angle(const struct css_token *tokens, size_t count, int *keyword, float *degrees);
 static int values_oblique_degrees(const struct css_token *tokens, size_t count, float *degrees);
 static int values_rotate_part(const struct values_part *part, int *kind, float *number);
 static size_t values_skip_space(const struct css_token *tokens, size_t count, size_t index);
@@ -1836,6 +1837,23 @@ css_property_standard_name(
 
 	/* Not an alias. */
 	return NULL;
+}
+
+/*
+ * Reads a CSS-wide keyword into a value (revert is told from unset by keyword 1, as css_parse_property tells it); 0 for any
+ * other token.
+ */
+int
+css_wide_keyword(
+	const struct css_token *token,
+	struct css_value *value)
+{
+	memset(value, 0, sizeof(*value));
+	if (!values_keyword(values_wide, token, &value->kind))
+		return 0;
+	if (value->kind == CSS_VALUE_UNSET && css_ident_equal(token, "revert"))
+		value->keyword = 1;
+	return 1;
 }
 
 /*
@@ -2157,6 +2175,7 @@ css_parse_font(
 	size_t index;
 	size_t first;
 	size_t end;
+	size_t length;
 	int keyword;
 	int found;
 	int error;
@@ -2176,7 +2195,7 @@ css_parse_font(
 			if (css_ident_equal(&tokens[index - 1U], "oblique")) {
 				first = values_skip_space(tokens, count, index);
 				end = first + values_split_at(tokens + first, count - first, CSS_TOKEN_WHITESPACE, 0);
-				if (first < count && values_oblique_angle(tokens + first, end - first, &keyword) == 0)
+				if (first < count && values_oblique_angle(tokens + first, end - first, &keyword, &value.number) == 0)
 					index = end;
 			}
 			value.kind = CSS_VALUE_KEYWORD;
@@ -2203,6 +2222,15 @@ css_parse_font(
 			continue;
 		}
 
+		/* A calculation is the weight when it is a number, and is left for the size when it is not. */
+		if (tokens[index].type == CSS_TOKEN_FUNCTION) {
+			length = values_function_length(tokens + index, count - index);
+			if (css_parse_value_as(parse, CSS_PROP_FONT_WEIGHT, &tokens[index], length, out, out_count) == 0) {
+				index += length;
+				continue;
+			}
+		}
+
 		/* The variants this pass does not draw are read past. */
 		found = values_keyword(values_font_ignored, &tokens[index], &keyword);
 		if (found) {
@@ -2214,21 +2242,25 @@ css_parse_font(
 		break;
 	}
 
-	/* The size, and an optional line height after a slash. */
-	error = css_parse_value_as(parse, CSS_PROP_FONT_SIZE, &tokens[index], 1, out, out_count);
+	/*
+	 * The size, and an optional line height after a slash (with space around it or not).  Either is one token or a
+	 * whole calculation.
+	 */
+	length = values_function_length(tokens + index, count - index);
+	error = css_parse_value_as(parse, CSS_PROP_FONT_SIZE, &tokens[index], length, out, out_count);
 	if (error != 0)
 		return error;
-	index++;
-	if (index < count && tokens[index].type == CSS_TOKEN_DELIM && tokens[index].delim == '/') {
-		index++;
-		while (index < count && tokens[index].type == CSS_TOKEN_WHITESPACE)
-			index++;
+	index += length;
+	first = values_skip_space(tokens, count, index);
+	if (first < count && tokens[first].type == CSS_TOKEN_DELIM && tokens[first].delim == '/') {
+		index = values_skip_space(tokens, count, first + 1U);
 		if (index >= count)
 			return EINVAL;
-		error = css_parse_value_as(parse, CSS_PROP_LINE_HEIGHT, &tokens[index], 1, out, out_count);
+		length = values_function_length(tokens + index, count - index);
+		error = css_parse_value_as(parse, CSS_PROP_LINE_HEIGHT, &tokens[index], length, out, out_count);
 		if (error != 0)
 			return error;
-		index++;
+		index += length;
 	} else {
 		/* A font shorthand without a slash resets inherited line-height to normal. */
 		memset(&value, 0, sizeof(value));
@@ -2362,7 +2394,7 @@ static int
 values_mix_part(
 	const struct css_token *tokens,
 	size_t count,
-	uint32_t *color,
+	struct css_color *color,
 	double *percent)
 {
 	struct values_fixed fixed;
@@ -2385,12 +2417,12 @@ values_mix_part(
 	} else {
 		/* The color first, and the percentage, if any, after it. */
 		rest = first + length;
-		error = css_parse_color(tokens + first, rest - first, color);
+		error = css_parse_color_value(tokens + first, rest - first, color);
 		if (error != 0)
 			return error;
 		rest = values_skip_space(tokens, count, rest);
 		if (rest >= count)
-			return *color == CSS_CURRENT_COLOR ? EINVAL : 0;
+			return color->current ? EINVAL : 0;
 		length = values_function_length(tokens + rest, count - rest);
 		if (values_skip_space(tokens, count, rest + length) != count)
 			return EINVAL;
@@ -2402,7 +2434,7 @@ values_mix_part(
 			return EINVAL;
 		if (*percent < 0.0 || *percent > 100.0)
 			return EINVAL;
-		return *color == CSS_CURRENT_COLOR ? EINVAL : 0;
+		return color->current ? EINVAL : 0;
 	}
 
 	/* The percentage first, and the color after it. */
@@ -2411,10 +2443,10 @@ values_mix_part(
 	rest = values_skip_space(tokens, count, first + length);
 	if (rest >= count)
 		return EINVAL;
-	error = css_parse_color(tokens + rest, count - rest, color);
+	error = css_parse_color_value(tokens + rest, count - rest, color);
 	if (error != 0)
 		return error;
-	return *color == CSS_CURRENT_COLOR ? EINVAL : 0;
+	return color->current ? EINVAL : 0;
 }
 
 /*
@@ -2427,10 +2459,10 @@ static int
 values_color_mix_function(
 	const struct css_token *tokens,
 	size_t count,
-	uint32_t *color)
+	struct css_color *color)
 {
 	const struct css_token *word;
-	uint32_t colors[2];
+	struct css_color colors[2];
 	double channels[2][4];
 	double percents[2];
 	double weights[2];
@@ -2524,10 +2556,8 @@ values_color_mix_function(
 	/* Both colors in the space; a hue missing on one side takes the other's. */
 	hue_index = css_color_hue_index(space);
 	for (side = 0; side < 2; side++) {
-		channels[side][0] = (double)((colors[side] >> 16) & 0xffU) / 255.0;
-		channels[side][1] = (double)((colors[side] >> 8) & 0xffU) / 255.0;
-		channels[side][2] = (double)(colors[side] & 0xffU) / 255.0;
-		channels[side][3] = (double)(colors[side] >> 24) / 255.0;
+		memcpy(channels[side], colors[side].c, sizeof(colors[side].c));
+		channels[side][3] = colors[side].alpha;
 		css_color_from_srgb(space, channels[side]);
 	}
 	if (hue_index >= 0) {
@@ -2561,9 +2591,9 @@ values_color_mix_function(
 
 	/* Back to sRGB, clipped to its gamut. */
 	css_color_to_srgb(space, channels[0]);
-	*color = (uint32_t)(fmin(fmax(alpha, 0.0), 1.0) * 255.0 + 0.5) << 24;
-	for (index = 0; index < 3; index++)
-		*color |= (uint32_t)(fmin(fmax(channels[0][index], 0.0), 1.0) * 255.0 + 0.5) << (16 - 8 * index);
+	memset(color, 0, sizeof(*color));
+	memcpy(color->c, channels[0], sizeof(color->c));
+	color->alpha = fmin(fmax(alpha, 0.0), 1.0);
 	return 0;
 }
 
@@ -2605,14 +2635,12 @@ values_light_dark_function(
 }
 
 /*
- * Parses a color: a named color, transparent, currentcolor, #rgb, #rgba,
- * #rrggbb, #rrggbbaa, rgb(), rgba(), hsl(), hsla(), light-dark() or color-mix().
- *
- * currentcolor is reported as 0x00000001, a value no real color has with
- * zero alpha, which the cascade replaces with the color property.
+ * Parses a color of the forms packed to 8-bit sRGB as they are read: a named
+ * color, transparent, currentcolor, #rgb, #rgba, #rrggbb, #rrggbbaa, rgb(),
+ * rgba(), hsl(), hsla() or light-dark().
  */
-int
-css_parse_color(
+static int
+values_legacy_color(
 	const struct css_token *tokens,
 	size_t count,
 	uint32_t *color)
@@ -2624,7 +2652,6 @@ css_parse_color(
 	int same;
 	int hsl;
 	int scheme;
-	int mix;
 
 	/* Skips leading whitespace. */
 	while (count > 0 && tokens[0].type == CSS_TOKEN_WHITESPACE) {
@@ -2676,8 +2703,7 @@ css_parse_color(
 			same = css_ident_equal(token, "rgba");
 		hsl = css_ident_equal(token, "hsl") || css_ident_equal(token, "hsla");
 		scheme = css_ident_equal(token, "light-dark");
-		mix = css_ident_equal(token, "color-mix");
-		if (!same && !hsl && !scheme && !mix)
+		if (!same && !hsl && !scheme)
 			return EINVAL;
 		if (count < 2U || tokens[count - 1U].type != CSS_TOKEN_CLOSE_PAREN)
 			return EINVAL;
@@ -2686,8 +2712,6 @@ css_parse_color(
 			return EINVAL;
 		if (scheme)
 			return values_light_dark_function(tokens, count, color);
-		if (mix)
-			return values_color_mix_function(tokens, count, color);
 		if (hsl)
 			return values_hsl_function(tokens + 1, count - 1U, color);
 		return values_rgb_function(tokens + 1, count - 1U, color);
@@ -2697,6 +2721,499 @@ css_parse_color(
 	return EINVAL;
 }
 
+
+/* The color functions: how each reads, and its space. */
+enum {
+	VALUES_COLOR_LEGACY,
+	VALUES_COLOR_MODERN,
+	VALUES_COLOR_SPACED,
+	VALUES_COLOR_OTHER
+};
+struct values_color_function {
+	const char *name;
+	int kind;
+	int space;
+};
+static const struct values_color_function values_color_functions[] = {
+	{ "rgb", VALUES_COLOR_LEGACY, CSS_COLOR_SPACE_SRGB },
+	{ "rgba", VALUES_COLOR_LEGACY, CSS_COLOR_SPACE_SRGB },
+	{ "hsl", VALUES_COLOR_LEGACY, CSS_COLOR_SPACE_HSL },
+	{ "hsla", VALUES_COLOR_LEGACY, CSS_COLOR_SPACE_HSL },
+	{ "hwb", VALUES_COLOR_MODERN, CSS_COLOR_SPACE_HWB },
+	{ "lab", VALUES_COLOR_MODERN, CSS_COLOR_SPACE_LAB },
+	{ "lch", VALUES_COLOR_MODERN, CSS_COLOR_SPACE_LCH },
+	{ "oklab", VALUES_COLOR_MODERN, CSS_COLOR_SPACE_OKLAB },
+	{ "oklch", VALUES_COLOR_MODERN, CSS_COLOR_SPACE_OKLCH },
+	{ "color", VALUES_COLOR_SPACED, CSS_COLOR_SPACE_SRGB },
+	{ "light-dark", VALUES_COLOR_OTHER, CSS_COLOR_SPACE_SRGB },
+	{ "color-mix", VALUES_COLOR_OTHER, CSS_COLOR_SPACE_SRGB },
+	{ NULL, 0, 0 }
+};
+
+/*
+ * How a space's components read: what 100% stands for, the component that
+ * is a hue (or -1), the range a component is held in (low above high when it
+ * is not held), and the names a relative color gives them.  HSL's and HWB's
+ * percentages are read in percent, as their relative names stand for them.
+ */
+struct values_color_layout {
+	double percent[3];
+	int hue;
+	double low[3];
+	double high[3];
+	const char *names[3];
+};
+
+/* Finds a color function by its name. */
+static const struct values_color_function *
+values_color_function_find(
+	const struct css_token *token)
+{
+	size_t index;
+
+	for (index = 0; values_color_functions[index].name != NULL; index++) {
+		if (css_ident_equal(token, values_color_functions[index].name))
+			return &values_color_functions[index];
+	}
+	return NULL;
+}
+
+/* Reads the space color() names: one of the RGB spaces, or XYZ. */
+static int
+values_color_space(
+	const struct css_token *token,
+	int *space)
+{
+	if (token->type != CSS_TOKEN_IDENT || !values_keyword(values_mix_spaces, token, space))
+		return EINVAL;
+	if (*space > CSS_COLOR_SPACE_XYZ_D50)
+		return EINVAL;
+	return 0;
+}
+
+/* The layout of a space's components. */
+static void
+values_color_layout_of(
+	int space,
+	struct values_color_layout *layout)
+{
+	static const char *const rgb[3] = { "r", "g", "b" };
+	static const char *const xyz[3] = { "x", "y", "z" };
+	static const char *const lab[3] = { "l", "a", "b" };
+	static const char *const lch[3] = { "l", "c", "h" };
+	static const char *const hsl[3] = { "h", "s", "l" };
+	static const char *const hwb[3] = { "h", "w", "b" };
+	const char *const *names;
+	int index;
+
+	/* By default 100% is one, nothing is a hue and nothing is held. */
+	names = space == CSS_COLOR_SPACE_XYZ_D50 || space == CSS_COLOR_SPACE_XYZ_D65 ? xyz : rgb;
+	layout->hue = -1;
+	for (index = 0; index < 3; index++) {
+		layout->percent[index] = 1.0;
+		layout->low[index] = 1.0;
+		layout->high[index] = 0.0;
+	}
+	switch (space) {
+	case CSS_COLOR_SPACE_LAB:
+	case CSS_COLOR_SPACE_LCH:
+		layout->percent[0] = 100.0;
+		layout->low[0] = 0.0;
+		layout->high[0] = 100.0;
+		layout->percent[1] = space == CSS_COLOR_SPACE_LAB ? 125.0 : 150.0;
+		layout->percent[2] = 125.0;
+		names = space == CSS_COLOR_SPACE_LAB ? lab : lch;
+		break;
+	case CSS_COLOR_SPACE_OKLAB:
+	case CSS_COLOR_SPACE_OKLCH:
+		layout->low[0] = 0.0;
+		layout->high[0] = 1.0;
+		layout->percent[1] = 0.4;
+		layout->percent[2] = 0.4;
+		names = space == CSS_COLOR_SPACE_OKLAB ? lab : lch;
+		break;
+	case CSS_COLOR_SPACE_HSL:
+	case CSS_COLOR_SPACE_HWB:
+		layout->hue = 0;
+		for (index = 1; index < 3; index++) {
+			layout->percent[index] = 100.0;
+			layout->low[index] = 0.0;
+			layout->high[index] = 100.0;
+		}
+		names = space == CSS_COLOR_SPACE_HSL ? hsl : hwb;
+		break;
+	default:
+		break;
+	}
+	if (space == CSS_COLOR_SPACE_LCH || space == CSS_COLOR_SPACE_OKLCH) {
+		/* The chroma is not negative, and the hue takes no percentage. */
+		layout->low[1] = 0.0;
+		layout->high[1] = HUGE_VAL;
+		layout->hue = 2;
+	}
+	for (index = 0; index < 3; index++)
+		layout->names[index] = names[index];
+}
+
+/*
+ * Converts components read in a space's layout to a color: HSL's and HWB's
+ * percentages become fractions, and the result is in sRGB, not clipped.
+ */
+static void
+values_color_from_space(
+	int space,
+	const double *components,
+	double alpha,
+	struct css_color *color)
+{
+	int index;
+
+	memset(color, 0, sizeof(*color));
+	for (index = 0; index < 3; index++) {
+		color->c[index] = isfinite(components[index]) ? components[index] : 0.0;
+		if (index > 0 && (space == CSS_COLOR_SPACE_HSL || space == CSS_COLOR_SPACE_HWB))
+			color->c[index] /= 100.0;
+	}
+	css_color_to_srgb(space, color->c);
+	color->alpha = alpha;
+}
+
+/*
+ * Reads one component of a modern color function at *index: a number, a
+ * percentage (times what 100% stands for), an angle in degrees for a hue,
+ * none (zero), or a math function of them.
+ */
+static int
+values_color_component(
+	const struct css_token *tokens,
+	size_t count,
+	size_t *index,
+	double percent,
+	int hue,
+	double *value)
+{
+	const struct css_token *token;
+	struct values_fixed fixed;
+	size_t used;
+	float degrees;
+	int type;
+
+	token = &tokens[*index];
+	type = token->type;
+	*value = token->number;
+	used = 1;
+	if (type == CSS_TOKEN_IDENT && css_ident_equal(token, "none")) {
+		*value = 0.0;
+		*index += used;
+		return 0;
+	}
+	if (values_math_function(token)) {
+		used = values_function_length(tokens + *index, count - *index);
+		if (values_fixed_calc(tokens + *index, used, &fixed) != 0)
+			return EINVAL;
+		*value = fixed.value;
+		if (fixed.type == VALUES_FIXED_NUMBER)
+			type = CSS_TOKEN_NUMBER;
+		else if (fixed.type == VALUES_FIXED_PERCENT)
+			type = CSS_TOKEN_PERCENTAGE;
+		else if (fixed.type == VALUES_FIXED_ANGLE)
+			type = CSS_TOKEN_DIMENSION;
+		else
+			return EINVAL;
+	} else if (type == CSS_TOKEN_DIMENSION) {
+		if (values_angle(token, &degrees) != 0)
+			return EINVAL;
+		*value = degrees;
+	}
+	if (type == CSS_TOKEN_DIMENSION && !hue)
+		return EINVAL;
+	if (type == CSS_TOKEN_PERCENTAGE) {
+		if (hue)
+			return EINVAL;
+		*value = *value * percent / 100.0;
+	} else if (type != CSS_TOKEN_NUMBER && type != CSS_TOKEN_DIMENSION) {
+		return EINVAL;
+	}
+	if (!isfinite(*value))
+		*value = 0.0;
+	*index += used;
+	return 0;
+}
+
+/*
+ * Reads the arguments of a modern color function (after its name, or after
+ * color()'s space) up to its closing parenthesis: three components separated
+ * by whitespace, and an alpha after a slash, which is alpha when none is
+ * written.
+ */
+static int
+values_modern_arguments(
+	const struct css_token *tokens,
+	size_t count,
+	int space,
+	double alpha,
+	struct css_color *color)
+{
+	struct values_color_layout layout;
+	double components[3];
+	size_t index;
+	size_t made;
+	double value;
+	int error;
+
+	values_color_layout_of(space, &layout);
+	made = 0;
+	index = values_skip_space(tokens, count, 0);
+	while (index < count && tokens[index].type != CSS_TOKEN_CLOSE_PAREN) {
+		if (made == 3) {
+			/* The alpha, after a slash. */
+			if (tokens[index].type != CSS_TOKEN_DELIM || tokens[index].delim != '/')
+				return EINVAL;
+			index = values_skip_space(tokens, count, index + 1U);
+			if (index >= count || tokens[index].type == CSS_TOKEN_CLOSE_PAREN)
+				return EINVAL;
+			error = values_color_component(tokens, count, &index, 1.0, 0, &value);
+			if (error != 0)
+				return error;
+			alpha = value < 0.0 ? 0.0 : value > 1.0 ? 1.0 : value;
+			made++;
+		} else if (made < 3) {
+			error = values_color_component(tokens, count, &index, layout.percent[made], layout.hue == (int)made, &value);
+			if (error != 0)
+				return error;
+			if (layout.hue == (int)made) {
+				value = fmod(value, 360.0);
+				if (value < 0.0)
+					value += 360.0;
+			} else if (layout.low[made] <= layout.high[made]) {
+				if (value < layout.low[made])
+					value = layout.low[made];
+				if (value > layout.high[made])
+					value = layout.high[made];
+			}
+			components[made] = value;
+			made++;
+		} else {
+			return EINVAL;
+		}
+		index = values_skip_space(tokens, count, index);
+	}
+	if (made < 3)
+		return EINVAL;
+	values_color_from_space(space, components, alpha, color);
+	return 0;
+}
+
+/* Whether a color function's first argument is from (a relative color). */
+static int
+values_color_relative(
+	const struct css_token *tokens,
+	size_t count)
+{
+	size_t index;
+
+	index = values_skip_space(tokens, count, 1);
+	return index < count && tokens[index].type == CSS_TOKEN_IDENT && css_ident_equal(&tokens[index], "from");
+}
+
+/*
+ * Reads a relative color's arguments after its origin (and color()'s space)
+ * up to its closing parenthesis: each name of the space's channels, and
+ * alpha, stands for the origin's value of it, and the arguments are then read
+ * as the function's own.  At most VALUES_RELATIVE_TOKENS tokens are read.
+ */
+#define VALUES_RELATIVE_TOKENS 128
+static int
+values_relative_arguments(
+	const struct css_token *tokens,
+	size_t count,
+	const struct values_color_function *function,
+	int space,
+	const struct css_color *origin,
+	struct css_color *color)
+{
+	struct values_color_layout layout;
+	struct css_token copy[VALUES_RELATIVE_TOKENS];
+	uint32_t packed;
+	double values[4];
+	size_t index;
+	size_t depth;
+	int channel;
+	int slash;
+	int error;
+
+	/* The origin's channels in the space: rgb() counts them to 255, hsl() and hwb() in percent, a powerless hue is zero. */
+	if (count > VALUES_RELATIVE_TOKENS)
+		return EINVAL;
+	values_color_layout_of(space, &layout);
+	memcpy(values, origin->c, sizeof(origin->c));
+	css_color_from_srgb(space, values);
+	for (channel = 0; channel < 3; channel++) {
+		if (!isfinite(values[channel]))
+			values[channel] = 0.0;
+		if (space == CSS_COLOR_SPACE_SRGB && function->kind == VALUES_COLOR_LEGACY)
+			values[channel] *= 255.0;
+		else if (channel > 0 && (space == CSS_COLOR_SPACE_HSL || space == CSS_COLOR_SPACE_HWB))
+			values[channel] *= 100.0;
+	}
+	values[3] = origin->alpha;
+
+	/* The names become numbers (none too for rgb() and hsl()); a comma or a second slash at the top spoils it. */
+	depth = 0;
+	slash = 0;
+	for (index = 0; index < count; index++) {
+		copy[index] = tokens[index];
+		if (tokens[index].type == CSS_TOKEN_FUNCTION || tokens[index].type == CSS_TOKEN_OPEN_PAREN)
+			depth++;
+		else if (tokens[index].type == CSS_TOKEN_CLOSE_PAREN && depth > 0)
+			depth--;
+		else if (depth == 0 && tokens[index].type == CSS_TOKEN_COMMA)
+			return EINVAL;
+		else if (depth == 0 && tokens[index].type == CSS_TOKEN_DELIM && tokens[index].delim == '/')
+			slash++;
+		if (tokens[index].type != CSS_TOKEN_IDENT)
+			continue;
+		for (channel = 0; channel < 4; channel++) {
+			if (css_ident_equal(&tokens[index], channel < 3 ? layout.names[channel] : "alpha"))
+				break;
+		}
+		if (channel == 4 && !(function->kind == VALUES_COLOR_LEGACY && css_ident_equal(&tokens[index], "none")))
+			continue;
+		memset(&copy[index], 0, sizeof(copy[index]));
+		copy[index].type = CSS_TOKEN_NUMBER;
+		copy[index].number = channel < 4 ? values[channel] : 0.0;
+	}
+	if (slash > 1)
+		return EINVAL;
+
+	/* Read as the function's own arguments; without an alpha it is the origin's. */
+	if (function->kind == VALUES_COLOR_LEGACY) {
+		if (space == CSS_COLOR_SPACE_HSL)
+			error = values_hsl_function(copy, count, &packed);
+		else
+			error = values_rgb_function(copy, count, &packed);
+		if (error != 0)
+			return error;
+		css_color_unpack(packed, color);
+		if (!slash)
+			color->alpha = values[3];
+		return 0;
+	}
+	return values_modern_arguments(copy, count, space, values[3], color);
+}
+
+/* Parses a relative color: the function's name, from, the origin color, and the arguments. */
+static int
+values_relative_color(
+	const struct css_token *tokens,
+	size_t count,
+	const struct values_color_function *function,
+	struct css_color *color)
+{
+	struct css_color origin;
+	size_t index;
+	size_t used;
+	int space;
+	int error;
+
+	/* The origin, one token or one function, which must be known now. */
+	index = values_skip_space(tokens, count, 1);
+	index = values_skip_space(tokens, count, index + 1U);
+	if (index + 1U >= count)
+		return EINVAL;
+	used = tokens[index].type == CSS_TOKEN_FUNCTION ? values_function_length(tokens + index, count - 1U - index) : 1U;
+	error = css_parse_color_value(tokens + index, used, &origin);
+	if (error != 0)
+		return error;
+	if (origin.current)
+		return EINVAL;
+	index += used;
+
+	/* color() names its space after the origin. */
+	space = function->space;
+	if (function->kind == VALUES_COLOR_SPACED) {
+		index = values_skip_space(tokens, count, index);
+		if (index >= count || values_color_space(&tokens[index], &space) != 0)
+			return EINVAL;
+		index++;
+	}
+	return values_relative_arguments(tokens + index, count - index, function, space, &origin, color);
+}
+
+/*
+ * Parses a color into its channels: every form css_parse_color() reads, and
+ * lab(), lch(), oklab(), oklch(), hwb(), color() and the relative colors of
+ * them (rgb(from red r g b)), whose origin must not be currentcolor.
+ */
+static int
+css_parse_color_value(
+	const struct css_token *tokens,
+	size_t count,
+	struct css_color *color)
+{
+	const struct values_color_function *function;
+	uint32_t packed;
+	size_t index;
+	int space;
+	int error;
+
+	/* Whitespace around it is not part of it. */
+	while (count > 0 && tokens[0].type == CSS_TOKEN_WHITESPACE) {
+		tokens++;
+		count--;
+	}
+	while (count > 0 && tokens[count - 1U].type == CSS_TOKEN_WHITESPACE)
+		count--;
+
+	/* The functions of the spaces, the relative colors and color-mix(). */
+	if (count >= 2U && tokens[0].type == CSS_TOKEN_FUNCTION) {
+		function = values_color_function_find(&tokens[0]);
+		if (function == NULL || tokens[count - 1U].type != CSS_TOKEN_CLOSE_PAREN ||
+		    values_function_length(tokens, count) != count)
+			return EINVAL;
+		if (function->kind != VALUES_COLOR_OTHER && values_color_relative(tokens, count))
+			return values_relative_color(tokens, count, function, color);
+		if (function->kind == VALUES_COLOR_MODERN)
+			return values_modern_arguments(tokens + 1, count - 1U, function->space, 1.0, color);
+		if (function->kind == VALUES_COLOR_SPACED) {
+			index = values_skip_space(tokens, count, 1);
+			if (index >= count || values_color_space(&tokens[index], &space) != 0)
+				return EINVAL;
+			return values_modern_arguments(tokens + index + 1U, count - index - 1U, space, 1.0, color);
+		}
+		if (css_ident_equal(&tokens[0], "color-mix"))
+			return values_color_mix_function(tokens, count, color);
+	}
+
+	/* The forms packed as they are read. */
+	error = values_legacy_color(tokens, count, &packed);
+	if (error != 0)
+		return error;
+	css_color_unpack(packed, color);
+	return 0;
+}
+
+/*
+ * Parses a color to 8-bit sRGB (0xAARRGGBB), each channel clipped to its gamut.
+ *
+ * currentcolor is reported as 0x00000001, a value no real color has with
+ * zero alpha, which the cascade replaces with the color property.
+ */
+int
+css_parse_color(
+	const struct css_token *tokens,
+	size_t count,
+	uint32_t *color)
+{
+	struct css_color value;
+	int error;
+
+	error = css_parse_color_value(tokens, count, &value);
+	if (error != 0)
+		return error;
+	*color = css_color_pack(&value);
+	return 0;
+}
 
 /* Appends ASCII text to a unit buffer. */
 static int
@@ -4420,6 +4937,24 @@ values_quoted_append(
 }
 
 /*
+ * Whether a color function's specified value is written as rgb(): rgb(),
+ * rgba(), hsl(), hsla() and hwb(), but not their relative colors.  The other
+ * spaces keep their own form, and light-dark() and color-mix() stay functions.
+ */
+static int
+values_color_written_as_rgb(
+	const struct css_token *tokens,
+	size_t count)
+{
+	const struct values_color_function *function;
+
+	function = values_color_function_find(&tokens[0]);
+	if (function == NULL || (function->kind != VALUES_COLOR_LEGACY && function->space != CSS_COLOR_SPACE_HWB))
+		return 0;
+	return !values_color_relative(tokens, count);
+}
+
+/*
  * Writes a declared value with its colors and addresses as other browsers
  * serialize them: a hex color, rgb(), rgba(), hsl() and hsla() as rgb(r, g, b)
  * or rgba(r, g, b, a) (inside light-dark() too), and an address (url(a.png), url('a.png'), and a bare
@@ -4498,7 +5033,7 @@ css_color_url_serialize(
 		case CSS_TOKEN_FUNCTION:
 			used = values_function_length(tokens + index, count - index);
 			/* light-dark() stays a function; the colors inside it are written. */
-			if (used >= 2U && !css_ident_equal(token, "light-dark") &&
+			if (used >= 2U && values_color_written_as_rgb(tokens + index, used) &&
 			    tokens[index + used - 1U].type == CSS_TOKEN_CLOSE_PAREN &&
 			    css_parse_color(tokens + index, used, &color) == 0) {
 				values_color_text(color, color_text, sizeof(color_text));
@@ -5959,7 +6494,7 @@ values_single(
 	/* font-style also takes oblique with an angle after it. */
 	if (property == CSS_PROP_FONT_STYLE && count > 1U && css_ident_equal(&tokens[0], "oblique")) {
 		first = values_skip_space(tokens, count, 1U);
-		error = values_oblique_angle(tokens + first, count - first, &keyword);
+		error = values_oblique_angle(tokens + first, count - first, &keyword, &value->number);
 		if (error != 0)
 			return error;
 		value->kind = CSS_VALUE_KEYWORD;
@@ -16926,23 +17461,23 @@ values_angle(
 }
 
 /*
- * Reads the angle after oblique in font-style: an angle from -90deg to 90deg, or a calculation of an angle (held in
- * that range).  The keyword is 1 (slanted), or 0 (normal) for an angle of zero.
+ * Reads the angle after oblique in font-style: an angle from -90deg to 90deg, or a calculation of an angle (which the
+ * cascade holds in that range).  The keyword is CSS_FONT_STYLE_OBLIQUE_ANGLE, with the angle in degrees.
  */
 static int
 values_oblique_angle(
 	const struct css_token *tokens,
 	size_t count,
-	int *keyword)
+	int *keyword,
+	float *degrees)
 {
-	float degrees;
 	int error;
 
-	/* The angle, of which only zero is upright. */
-	error = values_oblique_degrees(tokens, count, &degrees);
+	/* The angle, which the cascade makes upright when it is zero. */
+	error = values_oblique_degrees(tokens, count, degrees);
 	if (error != 0)
 		return error;
-	*keyword = degrees != 0.0f;
+	*keyword = CSS_FONT_STYLE_OBLIQUE_ANGLE;
 	return 0;
 }
 

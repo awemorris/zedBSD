@@ -295,8 +295,8 @@ written for GCC and clang often use:
   aggregates that are not constant);
 - `__attribute__` with the attributes the system headers use, some of which
   change the code (`packed`, `aligned`, `weak`, `visibility`, `section`,
-  `used`, `noreturn`) and some of which are read and ignored; an attribute
-  that the compiler cannot honor (`alias`, `constructor`, `destructor`,
+  `used`, `noreturn`, and on i386 `regparm`) and some of which are read and
+  ignored; an attribute that the compiler cannot honor (`alias`, `constructor`, `destructor`,
   `cleanup`, `vector_size`, `mode`) is an error rather than being dropped;
 - `__extension__`, the `__builtin_va_*` family that implements `<stdarg.h>`,
   `__builtin_offsetof`, the byte-swap, infinity and NaN builtins,
