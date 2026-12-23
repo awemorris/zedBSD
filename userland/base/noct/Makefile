@@ -50,8 +50,18 @@ NOCT_CFLAGS := $(filter-out -Werror -fno-pic -fno-pie,$(CFLAGS)) -fPIE
 
 NOCT_JIT := ON
 
+# What builds the program: cmake, or native (native.mk beside this file,
+# which needs only make, cc and ar) on a system without cmake.  Both make the
+# same program, each in a directory of its own.
+NOCT_BUILDER ?= $(if $(shell command -v cmake 2>/dev/null),cmake,native)
+$(if $(filter cmake native,$(NOCT_BUILDER)),,$(error NOCT_BUILDER must be cmake or native))
+
+# The archiver of the native build: the one the caller names, or the tree's.
+NOCT_AR := $(if $(filter command line,$(origin AR)),$(AR),$(ZEDBSD_LLVM_BIN)/llvm-ar)
+
 NOCT_SRC := $(abspath $(NOCT_DIR)noct)
-NOCT_BUILD_DIR := $(BUILD)/packages/noct/build-zedbsd-$(ARCH)
+NOCT_NATIVE_MK := $(abspath $(NOCT_DIR)native.mk)
+NOCT_BUILD_DIR := $(BUILD)/packages/noct/build-$(if $(filter native,$(NOCT_BUILDER)),native,zedbsd)-$(ARCH)
 NOCT_ARTIFACT := $(NOCT_BUILD_DIR)/noct
 
 NOCT_BIN := $(BUILD)/usr/bin/noct
@@ -84,6 +94,25 @@ noct: $(NOCT_BIN) $(NOCT_MAN)
 patch:
 	@:
 
+# The native build: native.mk holds the sources and the definitions that the
+# options below give CMake, and takes the compile flags from here.
+ifeq ($(NOCT_BUILDER),native)
+$(NOCT_ARTIFACT): $(NOCT_NATIVE_MK) $(NOCT_DIR)Makefile $(NOCT_DIR)version.mk
+	@mkdir -p $(BUILD)/dynamic
+	@test -f $(BUILD)/dynamic/libEGL.so || $(MAKE) -C $(REPO_ROOT)/userland/desktop/libegl
+	@test -f $(BUILD)/dynamic/libGLESv2.so || $(MAKE) -C $(REPO_ROOT)/userland/desktop/libglesv2
+	@rm -rf $(NOCT_BUILD_DIR)
+	@mkdir -p $(NOCT_BUILD_DIR)
+	$(MAKE) -f $(NOCT_NATIVE_MK) \
+		O="$(NOCT_BUILD_DIR)" \
+		CC="$(CC)" \
+		AR="$(NOCT_AR)" \
+		NOCT_OPT= \
+		CFLAGS="$(strip $(NOCT_CPPFLAGS) $(NOCT_CFLAGS) -nostdinc)" \
+		LDFLAGS="$(strip $(NOCT_CPPFLAGS) $(NOCT_CFLAGS)) -L$(BUILD)/dynamic"
+endif
+
+ifeq ($(NOCT_BUILDER),cmake)
 $(NOCT_ARTIFACT): $(NOCT_SRC)/CMakeLists.txt $(NOCT_DIR)Makefile $(NOCT_DIR)version.mk
 	@mkdir -p $(BUILD)/dynamic
 	@test -f $(BUILD)/dynamic/libEGL.so || $(MAKE) -C $(REPO_ROOT)/userland/desktop/libegl
@@ -139,6 +168,7 @@ $(NOCT_ARTIFACT): $(NOCT_SRC)/CMakeLists.txt $(NOCT_DIR)Makefile $(NOCT_DIR)vers
 			-DNOCT_ENABLE_API_PROCESS=ON
 	cd $(NOCT_SRC) && \
 		cmake --build $(NOCT_BUILD_DIR) --parallel $(BUILD_JOBS)
+endif
 
 $(NOCT_BIN): $(NOCT_ARTIFACT)
 	@mkdir -p $(dir $@)
