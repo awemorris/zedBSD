@@ -1229,8 +1229,9 @@ report_undefined(
 	size_t index;
 	int reported;
 
-	/* Looks through the objects in link order. */
+	/* Looks through the objects in link order, and keeps the name of the first one that has the symbol. */
 	reported = 0;
+	file_name = NULL;
 	for (file_index = 0; file_index < ctx->files.count; file_index++) {
 		file = *(struct lk_file **)zc_vec_at(&ctx->files, file_index);
 		if (file->kind != LK_FILE_OBJECT)
@@ -1238,6 +1239,8 @@ report_undefined(
 		for (index = 1; index < file->object->symbols.count; index++) {
 			if (file->symbols[index] != symbol)
 				continue;
+			if (file_name == NULL)
+				file_name = file->name;
 
 			/* An object may have the name in several entries, of which a weak one says nothing about the others. */
 			entry = zc_obj_symbol_at(file->object, (uint32_t)index);
@@ -1259,10 +1262,9 @@ report_undefined(
 	if (reported != 0)
 		return;
 
-	/* A name counted as missing is an error whatever the entries look like: the first file that has it is named. */
-	file_name = "<unknown>";
-	if (symbol->file != NULL)
-		file_name = symbol->file->name;
+	/* The command line can make a name strong that the objects refer to weakly: the first object that has it is named. */
+	if (file_name == NULL)
+		file_name = "<unknown>";
 	zc_error(ctx->diag, NULL, "%s: undefined reference to `%s'", file_name, symbol->name);
 }
 

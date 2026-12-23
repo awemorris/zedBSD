@@ -1798,6 +1798,7 @@ test_archive_wants(void)
 		{ "s.o", ".text\n.globl _start\n_start:\n" },
 		{ "w.o", ".text\n.globl _start\n_start:\n.data\n.p2align 3\n.weak secret\n.quad secret\n" },
 		{ "wh.o", ".text\n.globl _start\n_start:\n.data\n.p2align 3\n.weak secret\n.hidden secret\n.quad secret\n" },
+		{ "v.o", ".data\n.p2align 3\n.weak secret\n.quad secret\n" },
 		{ "d.o", ".text\n.globl secret\n.type secret,@function\nsecret:\n" },
 		{ "H.a", ".text\n.globl secret\n.hidden secret\n.type secret,@function\nsecret:\n" },
 		{ "C.a", ".comm secret,8,8\n" },
@@ -1808,6 +1809,7 @@ test_archive_wants(void)
 		{ "Q.a", ".text\n.globl helper\n.type helper,@function\nhelper:\n" },
 		{ "n.o", ".text\n.globl other\nother:\n" },
 		{ "E.a", ".text\n.globl _start\n_start:\n.globl secret\n.type secret,@function\nsecret:\n" },
+		{ "T.a", ".text\n.globl _start\n_start:\nCALL secret\n" },
 		{ "V.map", "{ local: secret; };\n" },
 		{ "libwant.so", NULL },
 		{ "libmaybe.so", NULL },
@@ -1858,6 +1860,7 @@ test_archive_wants(void)
 		/* A -u name takes a member, keeps an --as-needed library and is no error when nothing defines it. */
 		{ "ps", "-E s.o S.a", 0, -1, "", NULL, NULL },
 		{ "ps", "-E -u secret s.o S.a", 0, 1, "", NULL, NULL },
+		{ "ps", "-E -u secret -u secret s.o S.a", 0, 1, "", NULL, NULL },
 		{ "ps", "-E s.o S.a -usecret", 0, 1, "", NULL, NULL },
 		{ "ps", "-E --undefined=secret s.o S.a", 0, 1, "", NULL, NULL },
 		{ "ps", "-E -u secret s.o S.a libsecret.so", 0, 1, "libsecret.so ", NULL, NULL },
@@ -1866,14 +1869,19 @@ test_archive_wants(void)
 		{ "ps", "-E -z defs -u secret s.o", 0, -1, "", NULL, NULL },
 		{ "ps", "-E -z defs -u secret w.o", 1, 0, "undefined reference to `secret'", NULL, NULL },
 
+		/* The error names the first object that refers to the name, not the library whose definition the object cannot use. */
+		{ "p", "-u secret wh.o v.o libsecret.so", 1, 0, "wh.o: undefined reference to `secret'", NULL, NULL },
+
 		/* The entry symbol takes a member; a shared object looks for the default one only when -e names it. */
 		{ "p", "-E n.o E.a", 0, 1, "", NULL, "_start" },
 		{ "s", "-E n.o E.a", 0, -1, "", NULL, NULL },
 		{ "ps", "-E -e secret n.o S.a", 0, 1, "", NULL, NULL },
+		{ "ps", "-E -e secret -e _start s.o S.a", 0, -1, "", NULL, NULL },
 		{ "ps", "-E --entry=secret n.o S.a libsecret.so", 0, 1, "libsecret.so ", NULL, NULL },
 		{ "p", "-E -e secret n.o libsecret.so S.a", 1, 0, "entry symbol `secret' not defined", NULL, NULL },
 		{ "p", "-E n.o S.a", 1, 0, "entry symbol `_start' not defined", NULL, NULL }
 	};
+	static const char *const static_inputs[] = { "n.o", "T.a", "S.a" };
 	const char *binary;
 	const char *kind;
 	const char *found;
@@ -1991,6 +1999,28 @@ test_archive_wants(void)
 			}
 
 			/* Frees the output of this link. */
+			release(&result);
+		}
+	}
+
+	/* The default entry symbol of a static executable takes a member, which takes another one. */
+	strcpy(arguments, "-static");
+	for (index = 0; index < sizeof(static_inputs) / sizeof(static_inputs[0]); index++) {
+		file_name(path, static_inputs[index]);
+		sprintf(arguments + strlen(arguments), " '%s'", path);
+	}
+	memset(&result, 0, sizeof(result));
+	result.status = run_ld(binary, arguments, output, result.message);
+	CHECK_I64(result.status, 0);
+	if (result.status == 0) {
+		read_output(&result, output);
+		if (result.bytes != NULL) {
+			info = symbol_info(&result, SECTION_SYMTAB, "_start", &section);
+			CHECK(info != ABSENT);
+			CHECK(section != 0);
+			info = symbol_info(&result, SECTION_SYMTAB, "secret", &section);
+			CHECK(info != ABSENT);
+			CHECK(section != 0);
 			release(&result);
 		}
 	}

@@ -213,7 +213,8 @@ when no archive defines such a name. The names given with `-u`
 command line from the first search on, so an archive member that defines one
 is taken; a shared object and a relocatable output look for the default entry
 symbol only when `-e` (`--entry`) names one, and it is no error when nothing
-defines a `-u` name. The archives named before a
+defines a `-u` name that no input refers to (a weak reference to one counts
+as strong). The archives named before a
 shared object are searched in this way before the shared object's symbols are
 read, and all the archives once more when every input has been read. So of an
 archive and a shared object that both define a name, the one named first gives

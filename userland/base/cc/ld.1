@@ -480,7 +480,8 @@ Reference the symbol as an input would with a strong reference: an archive
 member that defines it is taken, and a shared object that defines it is needed,
 also under
 .BR \-\-as\-needed .
-It is not an error when nothing defines the symbol.
+It is not an error when nothing defines the symbol, unless an input refers to
+it: a weak reference then counts as a strong one.
 The option may be given any number of times.
 A symbol joined to
 .B \-u
