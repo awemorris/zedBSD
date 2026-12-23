@@ -4971,6 +4971,10 @@ cluster_publish(
 		remote = *(struct view_remote **)wb_vector_at(&cluster->members, index);
 		if (remote->frame_waits && remotes->presents != remote->presents_seen)
 			cluster->rung = 1;
+
+		/* A script that came and is being prepared is waited for as its request was. */
+		if (remote->own != NULL && page_scripts_preparing(remote->own))
+			requests++;
 	}
 	cluster->due_ns = settle_ns;
 	cluster->requests = requests;
@@ -5383,6 +5387,7 @@ remote_round_page(
 		cluster_ring(cluster);
 	} else {
 		/* Brings the page's time up to the frame's. */
+		paint_scene_spare_sweep(remote->scene);
 		error = page_set_time(remote->own, remote_time(remote));
 		if (error == 0)
 			error = page_images_checkpoint(remote->own);
@@ -6152,6 +6157,7 @@ remote_script_navigation(
 {
 	struct bind_origin initiator;
 	struct wb_buffer referrer;
+	struct bind_post *post;
 	char *location;
 	int foreign;
 	int given;
@@ -6162,8 +6168,12 @@ remote_script_navigation(
 	foreign = bind_navigation_initiator(remote->own->window, &initiator);
 	wb_buffer_init(&referrer);
 	given = bind_navigation_referrer(remote->own->window, &referrer);
-	location = bind_take_navigation(remote->own->window, &replace, &policy);
-	if (location == NULL) {
+	location = bind_take_navigation(remote->own->window, &replace, &policy, &post);
+
+	/* Nothing asked; a POST is not carried to the other agents, and does not go as a GET in its place. */
+	if (location == NULL || post != NULL) {
+		free(post);
+		free(location);
 		wb_buffer_release(&referrer);
 		return;
 	}
@@ -6494,7 +6504,7 @@ remote_reframe_scene(
 	return 1;
 }
 
-/* When a frame's next timer, image, picture or media is due on the monotonic clock (UINT64_MAX: none). */
+/* When a frame's next timer, image, script that was prepared, picture or media is due on the monotonic clock (UINT64_MAX: none). */
 static uint64_t
 remote_deadline(
 	struct view_remote *remote)
@@ -6515,6 +6525,9 @@ remote_deadline(
 	ready = page_images_ready(remote->own);
 	if (ready)
 		return now;
+	ready = page_scripts_prepared_ready(remote->own);
+	if (ready)
+		return now;
 	ready = bind_navigation_pending(remote->own->window);
 	if (ready)
 		return now;
@@ -6527,6 +6540,11 @@ remote_deadline(
 
 	/* A canvas's spare that may go. */
 	media = page_canvas_timeout(remote->own);
+	if (media >= 0 && now + (uint64_t)media * 1000000ULL < media_ns)
+		media_ns = now + (uint64_t)media * 1000000ULL;
+
+	/* The rooms kept for the next scenes, once nothing moves. */
+	media = paint_scene_spare_timeout(remote->scene);
 	if (media >= 0 && now + (uint64_t)media * 1000000ULL < media_ns)
 		media_ns = now + (uint64_t)media * 1000000ULL;
 

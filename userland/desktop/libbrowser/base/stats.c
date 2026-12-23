@@ -306,7 +306,8 @@ static const char *const stats_names[] = {
 	"paint.reframe.copy.us",
 	"paint.reframe.spans.us",
 	"paint.reframe.free.us",
-	"paint.reframe.bytes"
+	"paint.reframe.bytes",
+	"paint.reframe.whole.count"
 };
 
 _Static_assert(sizeof(stats_names) / sizeof(stats_names[0]) == WB_STAT_COUNT, "every counter has a name, in the order of enum wb_stat");

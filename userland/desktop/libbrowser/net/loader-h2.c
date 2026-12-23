@@ -1334,9 +1334,10 @@ loader_link_outcome(
 		/*
 		 * Sent again over HTTP/1.1 (the place does not speak HTTP/2), or once more when no byte of a response came and
 		 * the request may be sent twice: the link had answered before (it may have been closed by the server while the
-		 * request was on its way), or the method is idempotent (RFC 9110 9.2.2).  A POST on a new link is not.
+		 * request was on its way), or the method is idempotent (RFC 9110 9.2.2).  A POST on a new link is not, and one
+		 * that must reach the server at most once is never.
 		 */
-		again = request->reused || loader_link_idempotent(request);
+		again = !request->once && (request->reused || loader_link_idempotent(request));
 		if (link->preface_failed || (again && !request->final_seen && !request->retried)) {
 			if (!link->preface_failed)
 				request->retried = 1;

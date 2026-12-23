@@ -191,6 +191,7 @@ static int position_emit(const struct layout_box *root, int depth, struct wb_vec
 static int position_level(const struct layout_box *box, int *context);
 static int position_splits(const struct layout_box *box);
 static layout_unit position_measured_width(const struct layout_box *box, int narrow, const struct position_floats *before, int depth);
+static layout_unit position_columns_width(const struct layout_box *box, int depth);
 static layout_unit position_block_width(const struct layout_box *child, int narrow, const struct position_floats *before, int depth);
 static layout_unit position_limited_width(const struct layout_box *box, layout_unit width);
 static layout_unit position_fixed_frame(const struct layout_box *box);
@@ -2125,6 +2126,13 @@ position_measured_width(
 		return width;
 	}
 
+	/* Flex lines that stand side by side; as narrow as it goes, such a container is as wide as its widest item, whose lines overflow it. */
+	if (!narrow && (box->style->display == CSS_DISPLAY_FLEX || box->style->display == CSS_DISPLAY_INLINE_FLEX) &&
+	    box->style->flex_wrap != CSS_FLEX_NOWRAP) {
+		width = position_columns_width(box, depth);
+		return width;
+	}
+
 	/* Lines, with the floats among them (a box of floats alone has none, and is measured as blocks are). */
 	if (box->children_inline) {
 		floats_only = position_floats_only(box);
@@ -2206,6 +2214,96 @@ position_measured_width(
 
 	/* The widest block, or the most floats side by side. */
 	return widest;
+}
+
+/*
+ * Measures the width a laid out flex container's content needs when its
+ * lines stand side by side: each line's widest item, and the gaps between
+ * the lines.
+ */
+static layout_unit
+position_columns_width(
+	const struct layout_box *box,
+	int depth)
+{
+	const struct layout_box *child;
+	const struct layout_box *start;
+	layout_unit widest;
+	layout_unit width;
+	layout_unit sum;
+	layout_unit gap;
+	layout_unit left;
+	layout_unit right;
+	int items;
+	int mixed;
+	int measured;
+	int found;
+	int lines;
+	int line;
+
+	/* The items in the flow, and whether their lines follow one another in the document. */
+	items = 0;
+	mixed = 0;
+	line = 0;
+	for (child = box->first_child; child != NULL; child = child->next) {
+		if (child->out_of_flow)
+			continue;
+		items++;
+		if (child->item_row < line)
+			mixed = 1;
+		line = child->item_row;
+	}
+
+	/* Each line, whose items the layout numbered, until every item is measured. */
+	sum = 0;
+	measured = 0;
+	lines = 0;
+	start = box->first_child;
+	for (line = 0; measured < items; line++) {
+		/* The line's widest margin box. */
+		widest = 0;
+		found = 0;
+		for (child = start; child != NULL; child = child->next) {
+			if (child->out_of_flow)
+				continue;
+			if (!mixed && child->item_row > line)
+				break;
+			if (child->item_row != line)
+				continue;
+			width = position_block_width(child, 0, NULL, depth);
+			left = position_side_margin(box, child, CSS_LEFT);
+			right = position_side_margin(box, child, CSS_RIGHT);
+			width = position_sum(width, position_sum(left, right));
+			if (width > widest)
+				widest = width;
+			found++;
+		}
+
+		/* The next line starts where this one ended, unless the items were reordered. */
+		if (!mixed)
+			start = child;
+
+		/* The line stands after those before it. */
+		if (found != 0) {
+			sum = position_sum(sum, widest);
+			measured += found;
+			lines++;
+		}
+	}
+
+	/* A percentage gap is of nothing in a content size: what a calculation adds to it remains. */
+	gap = 0;
+	if (box->style->column_gap.unit == CSS_UNIT_PX)
+		gap = layout_from_px(box->style->column_gap.value);
+	if (css_length_relative(&box->style->column_gap))
+		gap = layout_length_percent(0, &box->style->column_gap);
+	if (gap > 0) {
+		for (line = 1; line < lines; line++)
+			sum = position_sum(sum, gap);
+	}
+
+	/* Reports the lines side by side. */
+	return sum;
 }
 
 /* Tells whether a box holds floats, and boxes out of the flow, and nothing else. */
