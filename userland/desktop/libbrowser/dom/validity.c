@@ -743,6 +743,7 @@ validity_radio_missing(
 	const struct dom_element *element)
 {
 	struct vm_string *name;
+	struct vm_string *other_name;
 	struct dom_element *target;
 	struct dom_element *other;
 	struct dom_node *root;
@@ -765,6 +766,13 @@ validity_radio_missing(
 		if (node->type != DOM_ELEMENT)
 			continue;
 		other = (struct dom_element *)node;
+
+		/* Most elements are told apart by their tag and name, before the form of each is looked for. */
+		if (other->tag != DOM_TAG_INPUT)
+			continue;
+		other_name = dom_attribute_ascii(other, "name");
+		if (other_name == NULL || !vm_string_equal(other_name, name))
+			continue;
 		member = dom_input_same_radio_group(target, other);
 		if (!member)
 			continue;

@@ -117,6 +117,17 @@ struct cascade_dir_memo {
 	int direction;
 };
 
+/* The places of the memo of the answers of forms and fieldsets to :valid and :invalid (a power of two). */
+#define CASCADE_VALIDITY_MEMO	64U
+
+/* One remembered answer (cascade_validity) of a form or fieldset in a document's tree, current while the document's generation is the one kept. */
+struct cascade_validity_memo {
+	const struct dom_element *element;
+	const struct dom_document *document;
+	uint32_t generation;
+	int validity;
+};
+
 /* How deep a subtree is searched to drop its styles before every kept style is dropped instead. */
 #define CASCADE_DROP_DEPTH		2000U
 
@@ -128,12 +139,11 @@ struct cascade_dir_memo {
 #define CASCADE_NAME_VISITS		8192U
 
 /*
- * What the marking of the forms and fieldsets for :valid and :invalid carries along (cascade_validity_mark): the engine, the
- * bits they are marked with, and whether the :has() they reach are more than the budget has (every style is computed again).
+ * What the marking of the forms and fieldsets for :valid and :invalid carries along (cascade_validity_mark): the engine, and
+ * whether the :has() they reach are more than the budget has (every style is computed again).
  */
 struct cascade_validity_pass {
 	struct css_engine *engine;
-	unsigned bits;
 	int all;
 };
 
@@ -503,6 +513,8 @@ struct cascade_work {
 	uint32_t scope_generation;
 	/* The directionality of the elements :dir() asked of (cascade_directionality; allocated when first used, NULL before). */
 	struct cascade_dir_memo *dir_memo;
+	/* The answers of forms and fieldsets to :valid and :invalid (cascade_validity_kept; allocated when first used, NULL before). */
+	struct cascade_validity_memo *validity_memo;
 	/* Whether the pass of a link's visited color is being made, and whether the cascade looked at a link's :link or :visited (only then can that pass give another color). */
 	int visited_pass;
 	int visited_looked;
@@ -1118,6 +1130,7 @@ static void cascade_form_ids(struct css_engine *engine, struct cascade_validity_
 static int cascade_form_id_below(struct dom_node *root, const struct vm_string *id);
 static void cascade_form_peers(struct css_engine *engine, struct dom_node *root, const struct dom_element *changed, const struct dom_element *form, int any_form, const struct vm_string *name);
 static void cascade_form_restyle(struct css_engine *engine, struct dom_element *element);
+static void cascade_pseudos_restyle(struct css_engine *engine, struct dom_element *element, uint64_t pseudos);
 static struct dom_node *cascade_form_next(struct dom_node *node, struct dom_node *root);
 static void cascade_validity_mark(struct cascade_validity_pass *pass, struct dom_element *element, int kind, const struct vm_string *attribute, struct dom_node *child, const struct vm_string *old_value);
 static void cascade_validity_restyle(struct cascade_validity_pass *pass, struct dom_element *element);
@@ -1128,6 +1141,7 @@ static void cascade_validity_forms(struct cascade_validity_pass *pass, struct do
 static int cascade_validity_shaped(const struct dom_node *node);
 static int cascade_validity_attribute(const struct vm_string *attribute);
 static int cascade_validity(struct css_engine *engine, struct dom_element *element);
+static struct cascade_validity_memo *cascade_validity_kept(struct css_engine *engine, const struct dom_element *element);
 static int cascade_control_validity(struct css_engine *engine, struct dom_element *element);
 static int cascade_has_index_build(struct css_engine *engine);
 static int cascade_has_mark(struct css_engine *engine, const struct css_has_entry *entry, struct dom_element *start, int children, struct dom_node *child, unsigned bits, size_t *budget);
@@ -1397,9 +1411,11 @@ cascade_work_release(
 	free(work->scope_memo);
 	free(work->custom_memo);
 	free(work->dir_memo);
+	free(work->validity_memo);
 	work->filter = NULL;
 	work->scope_memo = NULL;
 	work->dir_memo = NULL;
+	work->validity_memo = NULL;
 	work->custom_memo = NULL;
 	cascade_hints_release(&work->hints[CASCADE_HINT_PRESENTATIONAL]);
 	cascade_hints_release(&work->hints[CASCADE_HINT_STYLE]);
@@ -11843,6 +11859,8 @@ cascade_pseudo_class(
  * neither valid nor invalid, 1 when valid and 2 when invalid.  A control
  * that is validated answers for itself; a form for the controls it owns and
  * a fieldset for the controls below it (whether or not it is validated).
+ * Every element below a form can ask it, so what it answered is remembered
+ * until the document changes.
  */
 static int
 cascade_validity(
@@ -11853,6 +11871,10 @@ cascade_validity(
 	struct dom_node *node;
 	struct dom_element *x;
 	struct dom_element *owner;
+	struct cascade_validity_memo *kept;
+	uint32_t generation;
+	int answer;
+	int known;
 	int validity;
 
 	if (element->ns != DOM_NS_HTML)
@@ -11860,6 +11882,15 @@ cascade_validity(
 
 	/* A form and a fieldset: invalid when a validated control of theirs is. */
 	if (element->tag == DOM_TAG_FORM || element->tag == DOM_TAG_FIELDSET) {
+		/* What it answered since the document last changed (the generation read before the walk). */
+		generation = element->node.document->generation;
+		kept = cascade_validity_kept(engine, element);
+		if (kept != NULL && kept->element == element && kept->document == element->node.document && kept->generation == generation)
+			return kept->validity;
+
+		/* Its controls, up to the first that is invalid; one that could not be checked is taken as valid, and the answer is not kept. */
+		answer = 1;
+		known = 1;
 		root = &element->node;
 		if (element->tag == DOM_TAG_FORM) {
 			while (root->parent != NULL)
@@ -11877,10 +11908,23 @@ cascade_validity(
 					continue;
 			}
 			validity = cascade_control_validity(engine, x);
-			if (validity == 2)
-				return 2;
+			if (validity < 0)
+				known = 0;
+			if (validity == 2) {
+				answer = 2;
+				known = 1;
+				break;
+			}
 		}
-		return 1;
+
+		/* Only an element in a document's tree is remembered: one out of it may be dropped and another made in its place. */
+		if (kept != NULL && known && dom_is_connected(&element->node)) {
+			kept->element = element;
+			kept->document = element->node.document;
+			kept->generation = generation;
+			kept->validity = answer;
+		}
+		return answer;
 	}
 
 	/* A control; a check that failed is taken as valid. */
@@ -11888,6 +11932,30 @@ cascade_validity(
 	if (validity < 0)
 		return 1;
 	return validity;
+}
+
+/*
+ * Finds the place in the memo of a form's or a fieldset's answer to :valid
+ * and :invalid, or NULL when none can be kept: without the memory for it, and
+ * for an engine whose sheets do not ask.  A change of a control's validity
+ * moves the document's generation on only when a sheet asks
+ * (css_engine_control_validity), so a script's query alone is worked out.
+ */
+static struct cascade_validity_memo *
+cascade_validity_kept(
+	struct css_engine *engine,
+	const struct dom_element *element)
+{
+	size_t place;
+
+	if (!engine->features_valid || (engine->features & CASCADE_FEATURE_VALIDITY) == 0U)
+		return NULL;
+	if (engine->work.validity_memo == NULL)
+		engine->work.validity_memo = calloc(CASCADE_VALIDITY_MEMO, sizeof(*engine->work.validity_memo));
+	if (engine->work.validity_memo == NULL)
+		return NULL;
+	place = (((uintptr_t)element >> 4) * 2654435761U) & (CASCADE_VALIDITY_MEMO - 1U);
+	return &engine->work.validity_memo[place];
 }
 
 /*
@@ -13096,9 +13164,6 @@ cascade_change_scope(
 	/* What a change can make valid or invalid is looked at from the forms and the fieldsets around it, too. */
 	if ((features & CASCADE_FEATURE_VALIDITY) != 0U) {
 		validity.engine = engine;
-		validity.bits = DOM_CHANGED_STYLE_SUBTREE;
-		if ((features & CASCADE_FEATURE_SIBLING) != 0U)
-			validity.bits |= DOM_CHANGED_STYLE_SIBLINGS;
 		validity.all = 0;
 		cascade_validity_mark(&validity, element, kind, attribute, child, old_value);
 		cascade_form_ids(engine, &validity, element, kind, attribute, child, old_value);
@@ -13503,25 +13568,12 @@ cascade_form_restyle(
 	struct dom_element *element)
 {
 	const struct css_has_entry *entry;
-	unsigned features;
-	unsigned scope;
 	unsigned bits;
 	size_t budget;
 	size_t index;
 
-	/* Its siblings, counted by a selector (:nth-child(of S)). */
-	features = cascade_features(engine);
-	cascade_counted_mark(element, features);
-
-	/* What the positions of the two pseudo-classes reach (not told: everything below it and after it). */
-	if (cascade_pseudos_scope(engine, element, ((uint64_t)1 << CSS_PSEUDO_DEFAULT) | ((uint64_t)1 << CSS_PSEUDO_INDETERMINATE), features, &scope) != 0)
-		scope = CSS_RESTYLE_SUBTREE | CSS_RESTYLE_SIBLINGS;
-	bits = DOM_CHANGED_STYLE;
-	if ((scope & CSS_RESTYLE_SUBTREE) != 0U)
-		bits = DOM_CHANGED_STYLE_SUBTREE;
-	if ((scope & CSS_RESTYLE_SIBLINGS) != 0U)
-		bits |= DOM_CHANGED_STYLE_SIBLINGS;
-	dom_changes_mark_style(&element->node, bits);
+	/* What the selectors that ask the two of it reach. */
+	cascade_pseudos_restyle(engine, element, ((uint64_t)1 << CSS_PSEUDO_DEFAULT) | ((uint64_t)1 << CSS_PSEUDO_INDETERMINATE));
 
 	/* The elements a :has() that reads the two is asked of (more than the budget has: every style is computed again). */
 	budget = CASCADE_HAS_BUDGET;
@@ -13540,7 +13592,36 @@ cascade_form_restyle(
 }
 
 /*
- * Marks for a new style, with all below them, the forms and fieldsets whose
+ * Marks for a new style an element whose answer to some pseudo-classes (1 << CSS_PSEUDO_*) a change can alter, with what the
+ * positions of those in the selectors reach from it, and its siblings when they are counted by a selector.
+ */
+static void
+cascade_pseudos_restyle(
+	struct css_engine *engine,
+	struct dom_element *element,
+	uint64_t pseudos)
+{
+	unsigned features;
+	unsigned scope;
+	unsigned bits;
+
+	/* Its siblings, counted by a selector (:nth-child(of S)). */
+	features = cascade_features(engine);
+	cascade_counted_mark(element, features);
+
+	/* What the positions of the pseudo-classes reach (not told: everything below it and after it). */
+	if (cascade_pseudos_scope(engine, element, pseudos, features, &scope) != 0)
+		scope = CSS_RESTYLE_SUBTREE | CSS_RESTYLE_SIBLINGS;
+	bits = DOM_CHANGED_STYLE;
+	if ((scope & CSS_RESTYLE_SUBTREE) != 0U)
+		bits = DOM_CHANGED_STYLE_SUBTREE;
+	if ((scope & CSS_RESTYLE_SIBLINGS) != 0U)
+		bits |= DOM_CHANGED_STYLE_SIBLINGS;
+	dom_changes_mark_style(&element->node, bits);
+}
+
+/*
+ * Marks for a new style, with what the selectors reach from them, the forms and fieldsets whose
  * :valid or :invalid a change can alter, the select whose value it changed
  * and the radio buttons of a group, which share their answer, and what a
  * :has() around them asks.  A form whose controls moved without it being
@@ -13680,10 +13761,9 @@ cascade_validity_restyle(
 {
 	int error;
 
-	dom_changes_mark_style(&element->node, pass->bits);
-
-	/* Its siblings, counted by a selector (:nth-child(of S)). */
-	cascade_counted_mark(element, cascade_features(pass->engine));
+	/* What the selectors that ask it of the element reach. */
+	cascade_pseudos_restyle(pass->engine, element, ((uint64_t)1 << CSS_PSEUDO_VALID) | ((uint64_t)1 << CSS_PSEUDO_INVALID) |
+	    ((uint64_t)1 << CSS_PSEUDO_USER_VALID) | ((uint64_t)1 << CSS_PSEUDO_USER_INVALID));
 
 	/* The elements a :has() around it is asked of. */
 	if (pass->engine->has_entry_count == 0)
