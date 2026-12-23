@@ -13870,6 +13870,18 @@ cascade_lines_round(double number)
 	return (int)number;
 }
 
+/* A column-count of an integer: the nearest one (a half going up), held within 1 to 65535 as other browsers keep it. */
+static int
+cascade_column_count_round(double number)
+{
+	number = floor(number + 0.5);
+	if (number != number || number < 1.0)
+		return 1;
+	if (number > 65535.0)
+		return 65535;
+	return (int)number;
+}
+
 /* Applies one declaration to the style being computed. */
 static void
 cascade_apply(
@@ -16746,7 +16758,8 @@ static const struct {
 	{ CSS_PROP_FONT_SIZE, "font-size" },
 	{ CSS_PROP_FONT_WEIGHT, "font-weight" },
 	{ CSS_PROP_ORPHANS, "orphans" },
-	{ CSS_PROP_WIDOWS, "widows" }
+	{ CSS_PROP_WIDOWS, "widows" },
+	{ CSS_PROP_COLUMN_COUNT, "column-count" }
 };
 
 /*
@@ -17433,6 +17446,11 @@ cascade_animation_compose(
 	case CSS_PROP_WIDOWS:
 		value->widows = cascade_lines_round((double)value->widows + (double)under->widows);
 		return;
+	case CSS_PROP_COLUMN_COUNT:
+		/* auto (0) is not added to. */
+		if (under->multicol_count != 0 && value->multicol_count != 0)
+			value->multicol_count = cascade_column_count_round((double)value->multicol_count + (double)under->multicol_count);
+		return;
 	case CSS_PROP_BACKGROUND_COLOR:
 		value->background_color = cascade_color_add(cascade_color_resolved(under->background_color, under),
 		    cascade_color_resolved(value->background_color, value));
@@ -17707,6 +17725,13 @@ cascade_animation_mix(
 		return 1;
 	case CSS_PROP_WIDOWS:
 		style->widows = cascade_lines_round((double)from->widows + ((double)to->widows - (double)from->widows) * share);
+		return 1;
+	case CSS_PROP_COLUMN_COUNT:
+		/* An integer, rounded; auto (0) does not mix. */
+		if (from->multicol_count == 0 || to->multicol_count == 0)
+			return 0;
+		style->multicol_count = cascade_column_count_round((double)from->multicol_count +
+		    ((double)to->multicol_count - (double)from->multicol_count) * share);
 		return 1;
 	case CSS_PROP_STOP_COLOR:
 		style->stop_color = cascade_color_mix_current(from->stop_color, to->stop_color, share, style);
