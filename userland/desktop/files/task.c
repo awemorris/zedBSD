@@ -75,6 +75,12 @@ enum task_target {
 #define TASK_GROWTH		256U
 #define TASK_WALK_GROWTH	16U
 
+/*
+ * How much of a move's copy is written before it is put on the disk, so that
+ * the last sync of a large file does not hold everything written before it.
+ */
+#define TASK_SYNC_BYTES		(16U * 1024U * 1024U)
+
 /* The largest list of extended attribute names, and the largest value, a copy carries. */
 #define TASK_XATTR_NAMES	4096U
 #define TASK_XATTR_VALUE	65536U
@@ -2306,6 +2312,17 @@ task_copy_chunk(
 		/* The chunk counts. */
 		task->copy_done += (uint64_t)got;
 		task->bytes_done += (uint64_t)got;
+
+		/* A move's copy goes to the disk as it grows, not all at its end. */
+		if (step->moved != 0 && task->copy_done / TASK_SYNC_BYTES != (task->copy_done - (uint64_t)got) / TASK_SYNC_BYTES) {
+			status = fdatasync(task->copy_out);
+			if (status != 0) {
+				task_fail(task, step->owner, errno, kept);
+				free(buffer);
+				task_copy_close(task, 0);
+				return 0;
+			}
+		}
 
 		/* The slice is up: the rest of the file in the next. */
 		now = fm_ops_clock();

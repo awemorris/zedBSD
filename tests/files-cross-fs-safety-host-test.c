@@ -14,8 +14,9 @@
  *
  * The arguments are a directory below build/tmp (HOME and one side of each
  * case) and a directory on another file system (the other side); nothing is
- * removed by the check itself.  fsync is wrapped (--wrap=fsync) to see
- * when folders are written and to make that fail.
+ * removed by the check itself.  fsync and fdatasync are wrapped
+ * (--wrap=fsync, --wrap=fdatasync) to see when the disk is written and to
+ * make that fail.
  */
 
 #include "userland/desktop/files/ops.h"
@@ -51,6 +52,12 @@ static int synced_first;
 /* The real fsync, which the wrapper calls (the linker's names). */
 int __real_fsync(int descriptor);
 int __wrap_fsync(int descriptor);
+int __real_fdatasync(int descriptor);
+int __wrap_fdatasync(int descriptor);
+
+/* How many times a file's data was synced while it grew, and the error that reports. */
+static int data_syncs;
+static int data_sync_error;
 
 static void begin(const char *name);
 static const char *near_at(const char *name);
@@ -78,6 +85,7 @@ static void check_trash_with_pipe(void);
 static void check_two_of_a_name(unsigned kind);
 static void check_folder_synced(void);
 static void check_folder_unsynced(int error);
+static void check_large(int error);
 
 /* Sees each sync of a folder, and fails it when the case asks. */
 int
@@ -102,6 +110,21 @@ __wrap_fsync(
 
 	/* The sync itself. */
 	return __real_fsync(descriptor);
+}
+
+/* Counts each sync of a growing copy, and fails it when the case asks. */
+int
+__wrap_fdatasync(
+	int descriptor)
+{
+	data_syncs++;
+	if (data_sync_error != 0) {
+		errno = data_sync_error;
+		return -1;
+	}
+
+	/* The sync itself. */
+	return __real_fdatasync(descriptor);
 }
 
 /* The log is not read here. */
@@ -155,6 +178,8 @@ main(
 	check_folder_synced();
 	check_folder_unsynced(EIO);
 	check_folder_unsynced(EINVAL);
+	check_large(0);
+	check_large(EIO);
 
 	/* Tells how it went. */
 	if (failures != 0) {
@@ -431,6 +456,52 @@ check_folder_unsynced(
 
 	/* The copy is there either way. */
 	expect(holds(far_at("dst/d/f"), "F") && holds(far_at("dst/d/h"), "H"), "the copy is there");
+	fm_task_free(task);
+}
+
+/* A large file is put on the disk as it is copied; a failure of that keeps the source. */
+static void
+check_large(
+	int error)
+{
+	struct fm_task *task;
+	struct stat status;
+	FILE *file;
+	char block[4096];
+	int index;
+	int result;
+
+	/* A file of a little more than twice the sync's step. */
+	begin("large");
+	memset(block, 'L', sizeof(block));
+	file = fopen(near_at("a/big"), "w");
+	if (file == NULL) {
+		printf("FAIL cannot write a large file\n");
+		exit(1);
+	}
+
+	/* 40 MB of it. */
+	for (index = 0; index < 10240; index++)
+		fwrite(block, 1U, sizeof(block), file);
+	fclose(file);
+
+	/* The move. */
+	data_syncs = 0;
+	data_sync_error = error;
+	task = make_task(FM_TASK_MOVE, near_at("a/big"), NULL, far_at("dst"));
+	run(task);
+	data_sync_error = 0;
+
+	/* Synced twice on the way, or stopped at the first. */
+	if (error == 0) {
+		expect(task->error_count == 0U && data_syncs == 2, "it is synced on the way");
+		expect(!exists(near_at("a/big")), "the source goes");
+		result = stat(far_at("dst/big"), &status);
+		expect(result == 0 && status.st_size == 40 * 1024 * 1024, "the copy is whole");
+	} else {
+		expect(task->error_count == 1U && task->error == EIO && data_syncs == 1, "the failure is told");
+		expect(exists(near_at("a/big")) && !exists(far_at("dst/big")), "the source stays, the part goes");
+	}
 	fm_task_free(task);
 }
 
