@@ -231,6 +231,7 @@ static int page_svg_fallback(struct page *page, const uint16_t *units, size_t le
 static int page_xhtml_inline_scripts(struct page *page);
 static int page_xhtml_eligible(const struct dom_node *node, const struct dom_document *document);
 static int page_load_document(struct page *page, const unsigned char *bytes, size_t length, const char *mime, size_t mime_length);
+static void page_file_choose(const char *mime, const unsigned char *bytes, size_t length, struct page_document_choice *choice);
 static int page_load_chosen(struct page *page, const unsigned char *bytes, size_t length, const struct page_document_choice *choice);
 static int page_parse_html(struct page *page, const unsigned char *bytes, size_t length, const struct page_document_choice *choice);
 static int page_parse_start(struct page *page, const unsigned char *bytes, size_t length, const struct page_document_choice *choice, int *pieces);
@@ -1446,8 +1447,6 @@ page_load_file(
 	struct net_timing timing;
 	struct page_document_choice choice;
 	const char *mime;
-	int unknown;
-	int differs;
 	int error;
 
 	/* The page's scripts and images find their files from the page's, by its absolute path. */
@@ -1483,19 +1482,9 @@ page_load_file(
 	/* The read of the document, for its navigation entry. */
 	timing.finished_us = wb_stats_now_us();
 
-	/* What the file is as a document: a type the extensions do not name says nothing, so the bytes tell it. */
-	unknown = 0;
+	/* What the file is as a document. */
 	mime = page_file_mime(path);
-	differs = strcmp(mime, "application/octet-stream");
-	if (differs == 0) {
-		unknown = 1;
-		mime = "unknown/unknown";
-	}
-	page_document_choose(mime, strlen(mime), 0, buffer.data, buffer.length, &choice);
-
-	/* A name that says nothing does not make a file XML, whose scripts would run: it is a text then. */
-	if (unknown && choice.kind == PAGE_DOCUMENT_XML)
-		page_document_choose("text/plain", strlen("text/plain"), 0, buffer.data, buffer.length, &choice);
+	page_file_choose(mime, buffer.data, buffer.length, &choice);
 	page_navigation_timing(page->window, page->base, 200, choice.type, strlen(choice.type), buffer.length, &timing, page->navigation_type);
 
 	/* Loads its bytes. */
@@ -1523,7 +1512,9 @@ page_load_location(
 	struct net_response response;
 	struct net_timing timing;
 	struct wb_buffer where;
+	struct page_document_choice choice;
 	int local;
+	int differs;
 	int error;
 
 	/* An absolute path of the system's is a file's (a drive's path, C:\x, would parse as a URL). */
@@ -1579,9 +1570,17 @@ page_load_location(
 		page_navigation_timing(page->window, page->base, response.status, wb_buffer_string(&response.content_type), response.content_type.length,
 		    response.body.length, &timing, page->navigation_type);
 	}
-	if (error == 0)
-		error = page_load_document(page, response.body.data, response.body.length,
-		wb_buffer_string(&response.content_type), response.content_type.length);
+	if (error == 0) {
+		/* A file: URL with a query or a fragment comes this way: its file is read by the rules of a path's. */
+		differs = strncmp(wb_buffer_string(&response.url), "file:", 5);
+		if (differs == 0) {
+			page_file_choose(wb_buffer_string(&response.content_type), response.body.data, response.body.length, &choice);
+			error = page_load_chosen(page, response.body.data, response.body.length, &choice);
+		} else {
+			error = page_load_document(page, response.body.data, response.body.length,
+			    wb_buffer_string(&response.content_type), response.content_type.length);
+		}
+	}
 	net_response_release(&response);
 	wb_buffer_release(&where);
 	if (error != 0)
@@ -8564,6 +8563,27 @@ page_load_document(
 
 	/* Succeeded: the document is loaded. */
 	return 0;
+}
+
+/* Decides what a local file is as a document, from the type its extension declares (or none, which its bytes tell). */
+static void
+page_file_choose(
+	const char *mime,
+	const unsigned char *bytes,
+	size_t length,
+	struct page_document_choice *choice)
+{
+	int differs;
+
+	/* The type the extensions do not name says nothing. */
+	differs = strcmp(mime, "application/octet-stream");
+	if (differs == 0)
+		mime = "unknown/unknown";
+	page_document_choose(mime, strlen(mime), 0, bytes, length, choice);
+
+	/* Such a name does not make a file XML, whose scripts would run: it is a text then. */
+	if (differs == 0 && choice->kind == PAGE_DOCUMENT_XML)
+		page_document_choose("text/plain", strlen("text/plain"), 0, bytes, length, choice);
 }
 
 /* Loads the top-level document as the choice says, with the XML parser or with the HTML one. */
