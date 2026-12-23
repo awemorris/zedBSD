@@ -242,7 +242,11 @@ zedBSD's Vulkan implementation integrates natively with Wayland through
      plain quad samples through a second view whose alpha reads as one (made
      the first time it is needed, with its own descriptor sets, and let go
      with the image). The punch itself keeps the window's own view, as it
-     writes the window's alpha.
+     writes the window's alpha. It writes only the pixels that the window's
+     rounded box covers wholly: outside a rounded corner, and on its
+     antialiased rim, what was composed there stays, so a video that reaches
+     the window's corner on the plane is cut to the rounding (a sheet's top
+     corners and a whole window's are square).
    - A scheduled state goes with the first primary present asked for after it,
      whose hole it matches. While such a state is not presented, a commit of the
      picture alone at the same place (source, destination and side of the
