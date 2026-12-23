@@ -51,6 +51,9 @@
 /* The alignment of a unit's machine code in the region. */
 #define JIT_BL_ALIGN			16U
 
+/* The shortages of memory in a row past which a unit's wait for the next compile no longer doubles. */
+#define JIT_BL_SHORTAGE_MAX		10U
+
 /* The bits of the doubles at the int32 values' ends and of 1. */
 #define JIT_BL_INT32_MIN_BITS		0xC1E0000000000000ULL
 #define JIT_BL_INT32_MAX_BITS		0x41DFFFFFFFC00000ULL
@@ -73,6 +76,7 @@ static void jit_bl_natural_island(struct vm_jit_bl *bl);
 static void jit_bl_flush_slows(struct vm_jit_bl *bl);
 static vm_masm_label jit_bl_cold(struct vm_jit_bl *bl, uint32_t pc, uint32_t kind);
 static int jit_bl_install(struct vm_heap *heap, struct vm_code *code, struct vm_jit_code *state, int32_t retry);
+static int32_t jit_bl_shortage(struct vm_jit_code *state, int32_t retry);
 static void jit_bl_refuse(struct vm_heap *heap, struct vm_code *code, struct vm_jit_code *state);
 static int jit_bl_installed(struct vm_heap *heap, struct vm_code *code, struct vm_jit_code *state, unsigned why);
 
@@ -436,6 +440,10 @@ jit_bl_refused(
 
 	/* Raw numbers in the frame have no templates, and a stub has no instructions. */
 	if ((code->flags & (VM_CODE_RAW | VM_CODE_LAZY)) != 0U)
+		return ENOTSUP;
+
+	/* A unit of no words has no table (an allocation of none may give NULL, which is not a shortage). */
+	if (code->word_count == 0U)
 		return ENOTSUP;
 
 	/* Too large a unit. */
@@ -929,11 +937,11 @@ jit_bl_install(
 		return 0;
 	}
 
-	/* The machine code: no memory for it now is tried again, any other error is the unit's. */
+	/* The machine code: no memory for it now is tried again later and later, any other error is the unit's. */
 	error = vm_jit_baseline_compile(heap, code, &bytes, &size, &baseline);
 	if (error == ENOMEM) {
 		jit->counts.bl_retry++;
-		code->jit_budget = retry;
+		code->jit_budget = jit_bl_shortage(state, retry);
 		return 0;
 	}
 	if (error != 0) {
@@ -971,12 +979,36 @@ jit_bl_install(
 	state->generation = jit->region.generation;
 	state->code_bytes = size;
 	state->flags &= ~VM_JIT_DROPPED;
+	state->shortages = 0;
 
 	/* One more unit with machine code. */
 	jit->counts.baseline++;
 	jit->counts.bl_words += code->word_count;
 	jit->counts.bl_bytes += size;
 	return 1;
+}
+
+/*
+ * Counts a compile of a unit that had no memory, and gives the unit's budget
+ * until the next: retry, doubled for each shortage in a row before (a large
+ * unit's compile takes long to find that the memory is short).
+ */
+static int32_t
+jit_bl_shortage(
+	struct vm_jit_code *state,
+	int32_t retry)
+{
+	int64_t budget;
+
+	/* The wait of the shortages so far, at most a budget that still runs out. */
+	budget = (int64_t)retry << state->shortages;
+	if (budget >= INT32_MAX)
+		budget = INT32_MAX - 1;
+
+	/* One more; the wait stops growing at the maximum. */
+	if (state->shortages < JIT_BL_SHORTAGE_MAX)
+		state->shortages++;
+	return (int32_t)budget;
 }
 
 /* Marks a unit the compiler does not take: it is never compiled nor looked at again. */

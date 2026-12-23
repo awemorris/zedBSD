@@ -154,6 +154,7 @@ struct vm_jit_code {
 	uint32_t flags;			/* VM_JIT_BASELINE_FAILED and the like */
 	uint32_t generation;		/* the region's generation its machine code is of; 0 for none */
 	uint32_t rebuilds;		/* times its optimized code was made again */
+	uint32_t shortages;		/* its baseline compiles in a row that had no memory */
 	size_t code_bytes;		/* its machine code's bytes in the region not yet counted dead */
 	struct vm_jit_measure *measure;	/* the measurement's counts (NULL unless BROWSER_JIT_MEASURE) */
 	struct vm_jit_baseline *baseline;	/* the baseline compiler's */
@@ -205,6 +206,7 @@ struct vm_jit_region {
 	size_t sealed;			/* [0, sealed) is executable and never written again; a multiple of page */
 	size_t used;			/* [0, used) holds code, or was given up at a whole seal */
 	size_t dead;			/* bytes of code whose unit died or was dropped */
+	size_t waste;			/* bytes of [0, used) a whole seal gave up at the end of a page: no code's */
 	uint64_t pending_since_ns;	/* when the oldest code of [sealed, used) began to wait (monotonic); 0 until a tick stamps it */
 	uint64_t last_flush_ns;		/* when it was last flushed (0 never) */
 	uint64_t retry_ns;		/* while blocked, when the block may be lifted; 0 until a tick stamps it */
