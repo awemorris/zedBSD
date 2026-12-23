@@ -11,6 +11,8 @@
 #include "css/css.h"
 
 #include <errno.h>
+#include <math.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -31,7 +33,20 @@ static int input_default_value_get(struct vm_realm *realm, vm_value receiver, co
 static int input_default_value_set(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 static int input_value_get(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 static int input_value_set(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
+static int input_value_as_date_get(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
+static int input_value_as_date_set(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
+static int input_value_as_number_get(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
+static int input_value_as_number_set(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
+static int input_step_up(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
+static int input_step_down(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 static int input_form_get(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
+static int input_list_get(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
+static int input_width_get(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
+static int input_width_set(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
+static int input_height_get(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
+static int input_height_set(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
+static int input_size_get(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
+static int input_size_set(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 
 static int input_checked_get(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 static int input_checked_set(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
@@ -63,7 +78,14 @@ static const struct bind_attribute input_attributes[] = {
 	{ "type", input_type_get, input_type_set },
 	{ "defaultValue", input_default_value_get, input_default_value_set },
 	{ "value", input_value_get, input_value_set },
+	{ "valueAsDate", input_value_as_date_get, input_value_as_date_set },
+	{ "valueAsNumber", input_value_as_number_get, input_value_as_number_set },
 	{ "form", input_form_get, NULL },
+	{ "labels", bind_input_labels_get, NULL },
+	{ "list", input_list_get, NULL },
+	{ "width", input_width_get, input_width_set },
+	{ "height", input_height_get, input_height_set },
+	{ "size", input_size_get, input_size_set },
 	{ "formAction", bind_input_form_action_get, bind_input_form_action_set },
 	{ "formEnctype", bind_input_form_enctype_get, bind_input_form_enctype_set },
 	{ "formMethod", bind_input_form_method_get, bind_input_form_method_set },
@@ -78,8 +100,10 @@ static const struct bind_attribute input_attributes[] = {
 	{ NULL, NULL, NULL }
 };
 
-/* The selection API's methods.  Constant for the program's life. */
+/* The stepping and selection methods.  Constant for the program's life. */
 static const struct bind_operation input_operations[] = {
+	{ "stepDown", 0, input_step_down },
+	{ "stepUp", 0, input_step_up },
 	{ "select", 0, input_select },
 	{ "setRangeText", 1, input_set_range_text },
 	{ "setSelectionRange", 2, input_set_selection_range },
@@ -96,7 +120,13 @@ static int input_attribute_get(struct vm_realm *realm, vm_value receiver, const 
 static int input_attribute_set(struct vm_realm *realm, vm_value receiver, const char *name, const vm_value *args, unsigned count, vm_value *result);
 static const char *input_type(const struct dom_element *element);
 static enum input_value_mode input_mode(const char *type);
+static int input_current_value(struct dom_element *element, const char *type, struct wb_units *units);
+static int input_value_write(struct dom_element *element, const char *type, struct wb_units *units);
+static int input_number_now(struct dom_element *element, const char *type, int kind, double *number);
+static int input_step(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, int up, vm_value *result);
 static int input_sanitize(const struct dom_element *element, const char *type, struct wb_units *units);
+static int input_dimension_get(struct vm_realm *realm, vm_value receiver, const char *name, vm_value *result);
+static int input_has_list(const char *type);
 
 /* Reads the input's name content attribute through its native brand. */
 static int
@@ -290,19 +320,7 @@ input_value_get(
 
 	/* Existing dirty storage is shared with painting and form submission. */
 	wb_units_init(&units);
-	status = dom_control_value(element, &units);
-	if (status != 0) {
-		wb_units_release(&units);
-		return status;
-	}
-
-	/* Text the user typed into a number field is read as a number first. */
-	if (element->control != NULL && element->control->dirty && strcmp(type, "number") == 0)
-		dom_input_number_typed(&units);
-
-	/* A clean value came sanitized, but for a color; the step of a range is not applied twice, as its rounding would show. */
-	if ((element->control != NULL && element->control->dirty) || strcmp(type, "color") == 0)
-		status = input_sanitize(element, type, &units);
+	status = input_current_value(element, type, &units);
 	if (status != 0) {
 		wb_units_release(&units);
 		return status;
@@ -417,12 +435,7 @@ cleanup:
 	}
 
 	/* Prepared owned storage avoids modifying the old value on an allocation failure. */
-	status = input_sanitize(element, type, &units);
-	if (status != 0) {
-		wb_units_release(&units);
-		return status;
-	}
-	status = dom_input_set_value(element, units.data, units.length);
+	status = input_value_write(element, type, &units);
 	wb_units_release(&units);
 	if (status != 0)
 		return status;
@@ -593,6 +606,272 @@ cleanup:
 		return status;
 
 	/* Succeeded: reflected views and actual HTML attributes now agree. */
+	return 0;
+}
+
+/* Gives the datalist the list attribute names (list), or null: the first element of the input's tree with that id, if it is a datalist. */
+static int
+input_list_get(
+	struct vm_realm *realm,
+	vm_value receiver,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_element *element;
+	struct dom_element *candidate;
+	struct dom_node *root;
+	struct dom_node *walk;
+	struct vm_string *reference;
+	struct vm_string *id;
+	const char *type;
+	int listed;
+	int same;
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* Only the types that offer suggestions have a list. */
+	status = input_this(realm, receiver, &element);
+	if (status != 0)
+		return status;
+	*result = VM_VALUE_NULL;
+	type = input_type(element);
+	listed = input_has_list(type);
+	if (!listed)
+		return 0;
+	reference = dom_attribute_ascii(element, "list");
+	if (reference == NULL || reference->length == 0)
+		return 0;
+
+	/* The first element in tree order with the id decides, whether it is a datalist or not. */
+	for (root = &element->node; root->parent != NULL; root = root->parent)
+		;
+	for (walk = root; walk != NULL; walk = bind_following(walk, root)) {
+		if (walk->type != DOM_ELEMENT)
+			continue;
+		candidate = (struct dom_element *)walk;
+		id = dom_attribute_ascii(candidate, "id");
+		if (id == NULL)
+			continue;
+		same = vm_string_equal(id, reference);
+		if (same)
+			break;
+	}
+	if (walk == NULL)
+		return 0;
+	candidate = (struct dom_element *)walk;
+	if (candidate->ns != DOM_NS_HTML || candidate->tag != DOM_TAG_DATALIST)
+		return 0;
+
+	/* Succeeded: the datalist. */
+	status = bind_wrap(NULL, walk, result);
+	return status;
+}
+
+/* Gives an image input's width: what it is drawn at, else its attribute; other inputs have 0. */
+static int
+input_width_get(
+	struct vm_realm *realm,
+	vm_value receiver,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The shared reading of a dimension. */
+	status = input_dimension_get(realm, receiver, "width", result);
+	return status;
+}
+
+/* Reflects a number into the width attribute. */
+static int
+input_width_set(
+	struct vm_realm *realm,
+	vm_value receiver,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	int status;
+
+	/* An unsigned long attribute. */
+	*result = VM_VALUE_UNDEFINED;
+	status = bind_reflection_ulong_set(realm, receiver, DOM_TAG_INPUT, "width", 0U, args, count);
+	return status;
+}
+
+/* Gives an image input's height: what it is drawn at, else its attribute; other inputs have 0. */
+static int
+input_height_get(
+	struct vm_realm *realm,
+	vm_value receiver,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The shared reading of a dimension. */
+	status = input_dimension_get(realm, receiver, "height", result);
+	return status;
+}
+
+/* Reflects a number into the height attribute. */
+static int
+input_height_set(
+	struct vm_realm *realm,
+	vm_value receiver,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	int status;
+
+	/* An unsigned long attribute. */
+	*result = VM_VALUE_UNDEFINED;
+	status = bind_reflection_ulong_set(realm, receiver, DOM_TAG_INPUT, "height", 0U, args, count);
+	return status;
+}
+
+/* Gives the size attribute as a positive number: 20 when it is missing, zero or no number. */
+static int
+input_size_get(
+	struct vm_realm *realm,
+	vm_value receiver,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_element *element;
+	struct vm_string *attribute;
+	uint32_t magnitude;
+	int negative;
+	int parsed;
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The attribute, read by HTML's rules for integers. */
+	status = input_this(realm, receiver, &element);
+	if (status != 0)
+		return status;
+	*result = vm_value_int32(20);
+	attribute = dom_attribute_ascii(element, "size");
+	if (attribute == NULL)
+		return 0;
+	parsed = bind_reflection_parse_integer(attribute, &negative, &magnitude);
+	if (!parsed || negative || magnitude == 0U || magnitude > (uint32_t)INT32_MAX)
+		return 0;
+
+	/* Succeeded: the size. */
+	*result = vm_value_int32((int32_t)magnitude);
+	return 0;
+}
+
+/* Sets the size attribute: zero is refused, and a number past the signed limit sets 20. */
+static int
+input_size_set(
+	struct vm_realm *realm,
+	vm_value receiver,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_element *element;
+	char digits[16];
+	uint32_t number;
+	int printed;
+	int status;
+
+	/* The number, after the one conversion that may run script. */
+	*result = VM_VALUE_UNDEFINED;
+	status = input_this(realm, receiver, &element);
+	if (status != 0)
+		return status;
+	status = vm_to_uint32(realm, js_argument(args, count, 0), &number);
+	if (status != 0)
+		return status;
+	if (number == 0U) {
+		status = bind_throw_dom(realm, "IndexSizeError", "Failed to set the 'size' property on 'HTMLInputElement': The value provided is 0, which is an invalid size.");
+		return status;
+	}
+	if (number > (uint32_t)INT32_MAX)
+		number = 20U;
+	printed = snprintf(digits, sizeof(digits), "%u", (unsigned)number);
+	if (printed < 0 || (size_t)printed >= sizeof(digits))
+		return EINVAL;
+
+	/* Succeeded: the attribute holds the size. */
+	status = bind_reflection_store(realm, element, "size", digits);
+	return status;
+}
+
+/* Reads a width or a height of an input: an image input's drawn size or its attribute, and 0 for the other types. */
+static int
+input_dimension_get(
+	struct vm_realm *realm,
+	vm_value receiver,
+	const char *name,
+	vm_value *result)
+{
+	struct dom_element *element;
+	const char *type;
+	int available;
+	int image;
+	int status;
+
+	/* Only an image input has dimensions. */
+	status = input_this(realm, receiver, &element);
+	if (status != 0)
+		return status;
+	type = input_type(element);
+	image = strcmp(type, "image");
+	if (image != 0) {
+		*result = vm_value_int32(0);
+		return 0;
+	}
+
+	/* What it is drawn at, when it has a box. */
+	status = bind_image_rendered_dimension(realm, element, name, &available, result);
+	if (status != 0)
+		return status;
+	if (available)
+		return 0;
+
+	/* Succeeded: the attribute's number. */
+	status = bind_reflection_ulong_get(realm, receiver, DOM_TAG_INPUT, name, 0U, result);
+	return status;
+}
+
+/* Tells whether an input of a type offers the suggestions of a datalist. */
+static int
+input_has_list(
+	const char *type)
+{
+	static const char *const types[] = {
+		"text", "search", "url", "tel", "email", "date", "month", "week", "time", "datetime-local", "number", "range", "color"
+	};
+	size_t index;
+	int different;
+
+	/* The type's keyword is one of them, or not. */
+	for (index = 0; index < sizeof(types) / sizeof(types[0]); index++) {
+		different = strcmp(type, types[index]);
+		if (!different)
+			return 1;
+	}
+
+	/* Succeeded: it offers none. */
 	return 0;
 }
 
@@ -1628,4 +1907,386 @@ text_select(
 	if (!textarea && length == 0)
 		return 0;
 	return text_apply(window, element, 0, length, 0, &range);
+}
+
+/* Reads an input's value as scripts see it: the control's value, a typed number read and sanitized. */
+static int
+input_current_value(
+	struct dom_element *element,
+	const char *type,
+	struct wb_units *units)
+{
+	int same;
+	int status;
+
+	/* The control's text. */
+	status = dom_control_value(element, units);
+	if (status != 0)
+		return status;
+
+	/* Text the user typed into a number field is read as a number first. */
+	same = strcmp(type, "number");
+	if (element->control != NULL && element->control->dirty && same == 0)
+		dom_input_number_typed(units);
+
+	/* A clean value came sanitized, but for a color; the step of a range is not applied twice, as its rounding would show. */
+	same = strcmp(type, "color");
+	if ((element->control != NULL && element->control->dirty) || same == 0) {
+		status = input_sanitize(element, type, units);
+		if (status != 0)
+			return status;
+	}
+
+	/* Succeeded: the value is read. */
+	return 0;
+}
+
+/* Sanitizes a new value and makes it the control's own (dirty) value, the way the value setter does. */
+static int
+input_value_write(
+	struct dom_element *element,
+	const char *type,
+	struct wb_units *units)
+{
+	int status;
+
+	/* The type's sanitization, then the owned storage. */
+	status = input_sanitize(element, type, units);
+	if (status != 0)
+		return status;
+	status = dom_input_set_value(element, units->data, units->length);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the value is stored. */
+	return 0;
+}
+
+/*
+ * Reads the number view of an input's current value for a type (kind, a
+ * DOM_INPUT_* type); NaN when it is empty or not one.  0 or ENOMEM.
+ */
+static int
+input_number_now(
+	struct dom_element *element,
+	const char *type,
+	int kind,
+	double *number)
+{
+	struct wb_units units;
+	int status;
+
+	/* The value, then its number by the type's grammar. */
+	*number = NAN;
+	wb_units_init(&units);
+	status = input_current_value(element, type, &units);
+	if (status == 0 && units.length != 0)
+		status = dom_input_number(kind, units.data, units.length, number);
+	wb_units_release(&units);
+	if (status == ENOMEM)
+		return status;
+	if (status != 0)
+		*number = NAN;
+
+	/* Succeeded: the number is read. */
+	return 0;
+}
+
+/* valueAsNumber: the value as a number, NaN for a type with no number view. */
+static int
+input_value_as_number_get(
+	struct vm_realm *realm,
+	vm_value receiver,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_element *element;
+	double number;
+	int kind;
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The input's own value, by its type. */
+	status = input_this(realm, receiver, &element);
+	if (status != 0)
+		return status;
+	kind = dom_input_type(element);
+	status = input_number_now(element, input_type(element), kind, &number);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the number. */
+	*result = vm_value_number(number);
+	return 0;
+}
+
+/* valueAsNumber's setter: the number's text becomes the value, NaN empties it. */
+static int
+input_value_as_number_set(
+	struct vm_realm *realm,
+	vm_value receiver,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_element *element;
+	struct wb_units units;
+	double number;
+	int infinite;
+	int kind;
+	int status;
+
+	/* The receiver, then the number. */
+	*result = VM_VALUE_UNDEFINED;
+	status = input_this(realm, receiver, &element);
+	if (status != 0)
+		return status;
+	status = vm_to_number(realm, js_argument(args, count, 0), &number);
+	if (status != 0)
+		return status;
+
+	/* An infinity is refused before the type is looked at. */
+	infinite = isinf(number);
+	if (infinite) {
+		status = vm_throw_type_error(realm,
+		    "Failed to set the 'valueAsNumber' property on 'HTMLInputElement': The value provided is infinite.");
+		return status;
+	}
+	kind = dom_input_type(element);
+	if (kind != DOM_INPUT_NUMBER && kind != DOM_INPUT_RANGE && kind != DOM_INPUT_DATE && kind != DOM_INPUT_MONTH &&
+	    kind != DOM_INPUT_WEEK && kind != DOM_INPUT_TIME && kind != DOM_INPUT_DATETIME_LOCAL) {
+		status = bind_throw_dom(realm, "InvalidStateError",
+		    "Failed to set the 'valueAsNumber' property on 'HTMLInputElement': This input element does not support Number values.");
+		return status;
+	}
+
+	/* The text of the number, written as the value setter writes. */
+	wb_units_init(&units);
+	status = dom_input_number_text(kind, number, &units);
+	if (status == 0)
+		status = input_value_write(element, input_type(element), &units);
+	wb_units_release(&units);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the value is set. */
+	return 0;
+}
+
+/* valueAsDate: a Date of the realm for a date, a month, a week or a time value, else null. */
+static int
+input_value_as_date_get(
+	struct vm_realm *realm,
+	vm_value receiver,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_element *element;
+	double number;
+	int kind;
+	int none;
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* Only the types of a day or a time of day give a Date. */
+	status = input_this(realm, receiver, &element);
+	if (status != 0)
+		return status;
+	*result = VM_VALUE_NULL;
+	kind = dom_input_type(element);
+	if (kind != DOM_INPUT_DATE && kind != DOM_INPUT_MONTH && kind != DOM_INPUT_WEEK && kind != DOM_INPUT_TIME)
+		return 0;
+	status = input_number_now(element, input_type(element), kind, &number);
+	if (status != 0)
+		return status;
+	none = isnan(number);
+	if (none)
+		return 0;
+
+	/* A month counts months, so its Date is that of its first day. */
+	if (kind == DOM_INPUT_MONTH)
+		number = dom_input_month_ms(number);
+	status = js_date_create(realm, number, result);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the Date. */
+	return 0;
+}
+
+/* valueAsDate's setter: a Date's UTC fields become the value, null and an invalid Date empty it. */
+static int
+input_value_as_date_set(
+	struct vm_realm *realm,
+	vm_value receiver,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_element *element;
+	struct wb_units units;
+	vm_value argument;
+	double time;
+	int is_object;
+	int not_date;
+	int none;
+	int kind;
+	int status;
+
+	/* The receiver, then the conversion to a Date or nothing. */
+	*result = VM_VALUE_UNDEFINED;
+	status = input_this(realm, receiver, &element);
+	if (status != 0)
+		return status;
+	argument = js_argument(args, count, 0);
+	time = NAN;
+	if (argument != VM_VALUE_NULL && argument != VM_VALUE_UNDEFINED) {
+		is_object = vm_value_is_object(argument);
+		if (!is_object) {
+			status = vm_throw_type_error(realm,
+			    "Failed to set the 'valueAsDate' property on 'HTMLInputElement': Failed to convert value to 'object'.");
+			return status;
+		}
+		not_date = js_date_value(argument, &time);
+		if (not_date != 0) {
+			status = vm_throw_type_error(realm,
+			    "Failed to set the 'valueAsDate' property on 'HTMLInputElement': The provided value is not a Date.");
+			return status;
+		}
+	}
+
+	/* Only the types of a day or a time of day take one. */
+	kind = dom_input_type(element);
+	if (kind != DOM_INPUT_DATE && kind != DOM_INPUT_MONTH && kind != DOM_INPUT_WEEK && kind != DOM_INPUT_TIME) {
+		status = bind_throw_dom(realm, "InvalidStateError",
+		    "Failed to set the 'valueAsDate' property on 'HTMLInputElement': This input element does not support Date values.");
+		return status;
+	}
+
+	/* The text, a month from the Date's month; a NaN time gives the empty text. */
+	wb_units_init(&units);
+	none = isnan(time);
+	if (!none && kind == DOM_INPUT_MONTH)
+		time = dom_input_ms_month(time);
+	status = dom_input_number_text(kind, time, &units);
+	if (status == 0)
+		status = input_value_write(element, input_type(element), &units);
+	wb_units_release(&units);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the value is set. */
+	return 0;
+}
+
+/* stepUp(): the value goes up by steps. */
+static int
+input_step_up(
+	struct vm_realm *realm,
+	vm_value receiver,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	int status;
+
+	/* The shared stepping, upward. */
+	status = input_step(realm, receiver, args, count, 1, result);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: stepped. */
+	return 0;
+}
+
+/* stepDown(): the value goes down by steps. */
+static int
+input_step_down(
+	struct vm_realm *realm,
+	vm_value receiver,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	int status;
+
+	/* The shared stepping, downward. */
+	status = input_step(realm, receiver, args, count, 0, result);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: stepped. */
+	return 0;
+}
+
+/* Steps the value by the argument (1 by default), writing it as the value setter does; no event is fired. */
+static int
+input_step(
+	struct vm_realm *realm,
+	vm_value receiver,
+	const vm_value *args,
+	unsigned count,
+	int up,
+	vm_value *result)
+{
+	struct dom_element *element;
+	struct wb_units value;
+	struct wb_units next;
+	vm_value argument;
+	const char *type;
+	const char *message;
+	int32_t steps;
+	int outcome;
+	int status;
+
+	/* The receiver and the count. */
+	*result = VM_VALUE_UNDEFINED;
+	status = input_this(realm, receiver, &element);
+	if (status != 0)
+		return status;
+	steps = 1;
+	argument = js_argument(args, count, 0);
+	if (argument != VM_VALUE_UNDEFINED) {
+		status = vm_to_int32(realm, argument, &steps);
+		if (status != 0)
+			return status;
+	}
+
+	/* The new value from the current one. */
+	type = input_type(element);
+	outcome = DOM_STEP_NOTHING;
+	wb_units_init(&value);
+	wb_units_init(&next);
+	status = input_current_value(element, type, &value);
+	if (status == 0)
+		status = dom_input_step(element, &value, steps, up, &next, &outcome);
+	if (status == 0 && outcome == DOM_STEP_VALUE)
+		status = input_value_write(element, type, &next);
+	wb_units_release(&value);
+	wb_units_release(&next);
+	if (status != 0)
+		return status;
+
+	/* An input that takes no step says why. */
+	if (outcome == DOM_STEP_NOT_STEPPABLE) {
+		message = up ? "Failed to execute 'stepUp' on 'HTMLInputElement': This form element is not steppable." :
+		    "Failed to execute 'stepDown' on 'HTMLInputElement': This form element is not steppable.";
+		status = bind_throw_dom(realm, "InvalidStateError", message);
+		return status;
+	}
+	if (outcome == DOM_STEP_ANY) {
+		message = up ? "Failed to execute 'stepUp' on 'HTMLInputElement': This form element does not have an allowed value step." :
+		    "Failed to execute 'stepDown' on 'HTMLInputElement': This form element does not have an allowed value step.";
+		status = bind_throw_dom(realm, "InvalidStateError", message);
+		return status;
+	}
+
+	/* Succeeded: the value moved, or had nowhere to go. */
+	return 0;
 }

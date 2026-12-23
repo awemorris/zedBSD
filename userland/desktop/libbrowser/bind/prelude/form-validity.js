@@ -20,9 +20,6 @@
     var REQUIRED_TYPES = /^(text|search|url|tel|email|password|date|month|week|time|datetime-local|number|checkbox|radio|file)$/;
     var EMAIL = /^[a-zA-Z0-9.!#$%&'*+\/=?^_`{|}~-]+@[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*$/;
     var NUMBER = /^-?(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?$/;
-    // The default step, the step scale and the default step base of each type that has a step.
-    var STEPS = { number: [1, 1, 0], range: [1, 1, 0], date: [1, 86400000, 0], month: [1, 1, 0], week: [1, 604800000, -259200000],
-      time: [60, 1000, 0], 'datetime-local': [60, 1000, 0] };
 
     function local(el) { return el.localName; }
     function attr(el, name) { return el.getAttribute(name); }
@@ -137,7 +134,7 @@
     function flags(el) {
       var f = { valueMissing: false, typeMismatch: false, patternMismatch: false, tooLong: false, tooShort: false, rangeUnderflow: false,
         rangeOverflow: false, stepMismatch: false, badInput: false, customError: false };
-      var name = local(el), type = inputType(el), v, n, lo, hi, max, min, step, s, base, r, re;
+      var name = local(el), type = inputType(el), v, n, lo, hi, max, min, re;
       f.customError = customOf(el) !== '';
       if (name === 'select') {
         f.valueMissing = mutable(el) && selectMissing(el);
@@ -182,17 +179,8 @@
         f.rangeUnderflow = lo === lo && n < lo;
         f.rangeOverflow = hi === hi && n > hi;
       }
-      s = STEPS[type];
-      step = attr(el, 'step');
-      if (step !== null && step.toLowerCase() === 'any') return f;
-      step = parse('number', step);
-      step = step === step && step > 0 ? step : s[0];
-      if (type === 'month' || type === 'date' || type === 'week') step = Math.max(1, Math.round(step));
-      step *= s[1];
-      base = lo === lo ? lo : parse(type, attr(el, 'value'));
-      if (base !== base) base = s[2];
-      r = (n - base) / step;
-      f.stepMismatch = Math.abs(r - Math.round(r)) > 1e-9 * Math.max(1, Math.abs(r));
+      // Whether the value is between steps is decided where stepUp() decides it.
+      f.stepMismatch = native.controlStepMismatch(el);
       return f;
     }
     function valid(el) {

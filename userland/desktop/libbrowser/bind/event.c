@@ -629,15 +629,16 @@ event_dispatch_run(
 		}
 	}
 
-	/* The event is being dispatched at the target. */
+	/*
+	 * The event is being dispatched at the target.  A stop a script set before
+	 * it holds through it (the flags are cleared when the dispatch ends).
+	 */
 	*canceled = 0;
 	event->dispatching = 1;
 	event->target = target;
 	if (event->target_override != VM_VALUE_EMPTY)
 		event->target = event->target_override;
 	vm_heap_barrier_value(window->realm->heap, &event->cell, event->target);
-	event->stop = 0;
-	event->stop_immediate = 0;
 	first_target = event->target;
 
 	/* The path from the target up, and the target and relatedTarget each of its items sees. */
