@@ -817,6 +817,7 @@ link_all(
 	struct zc_vec owned_paths;
 	char *runpath;
 	size_t index;
+	int warnings_are_errors;
 	int status;
 	int result;
 
@@ -868,7 +869,12 @@ link_all(
 		if (link_options.verbose != 0)
 			zc_print_version_line(stdout, "ld", link_options.target);
 		print_link_line(options, &link_options, &inputs);
+
+		/* -Werror is about the compiler's warnings, not the linker's. */
+		warnings_are_errors = diag->warnings_are_errors;
+		diag->warnings_are_errors = 0;
 		status = lk_link(&link_options, inputs.items, inputs.count, diag);
+		diag->warnings_are_errors = warnings_are_errors;
 		if (status != 0)
 			result = -1;
 	}
@@ -1726,16 +1732,20 @@ print_link_line(
 		fputs(" --no-relax", stderr);
 	fprintf(stderr, " -o %s", link_options->output);
 
-	/* The inputs in order; an object kept in memory has no file, so its name is shown in a form no file has. */
+	/* The inputs in order; a marker has no file, and an object kept in memory has none either, so its name is shown in a form no file has. */
 	for (index = 0; index < inputs->count; index++) {
 		input = zc_vec_at(inputs, index);
 		if (input->group_start != 0)
 			fputs(" --start-group", stderr);
 		else if (input->group_end != 0)
 			fputs(" --end-group", stderr);
+		else if (input->whole_archive_start != 0)
+			fputs(" --whole-archive", stderr);
+		else if (input->whole_archive_end != 0)
+			fputs(" --no-whole-archive", stderr);
 		else if (input->object != NULL)
 			fprintf(stderr, " <memory:%s>", input->name);
-		else
+		else if (input->path != NULL)
 			fprintf(stderr, " %s", input->path);
 	}
 	fputc('\n', stderr);

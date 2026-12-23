@@ -3495,7 +3495,7 @@ test_assembler_words_end_to_end(void)
 	CHECK_I64(extra_exists("wv.o"), 1);
 }
 
-/* Checks what -Werror does: a warning of any stage of the compiler leaves no output. */
+/* Checks what -Werror does: a warning of any stage of the compiler leaves no output, and the linker's own warnings stay warnings. */
 static void
 test_warnings_as_errors_end_to_end(void)
 {
@@ -3536,6 +3536,44 @@ test_warnings_as_errors_end_to_end(void)
 	CHECK_I64(status, 0);
 	CHECK_I64(extra_has("err.txt", "warning: no newline at end of file"), 1);
 	CHECK_I64(extra_exists("en3.o"), 1);
+
+	/* A warning of the linker: a common symbol larger than the definition that replaces it. */
+	write_file_in_run("extra/lc.s", "\t.comm lc,16,4\n");
+	write_file_in_run("extra/ld.s", "\t.data\n\t.globl lc\n\t.type lc,@object\n\t.size lc,4\nlc:\t.long 1\n");
+	status = run_in_extra(host_bin, "cc", "-Werror -r lc.s ld.s -o lw.o");
+	CHECK_I64(status, 0);
+	CHECK_I64(extra_has("err.txt", "warning: lc.s: common symbol `lc' is larger"), 1);
+	CHECK_I64(extra_exists("lw.o"), 1);
+}
+
+/* Checks that the linker command -v writes has every word that stands between the files. */
+static void
+test_link_words_end_to_end(void)
+{
+	const char *host_bin;
+	int status;
+
+	/* Without the tools there is nothing to run. */
+	host_bin = getenv("ZCC_HOST_BIN");
+	if (host_bin == NULL || host_bin[0] == '\0') {
+		printf("SKIP test_link_words_end_to_end: ZCC_HOST_BIN is not set\n");
+		return;
+	}
+	make_directory_in_run("extra");
+	write_file_in_run("extra/lk.c", "int lk;\n");
+	status = run_in_extra(host_bin, "cc", "-c lk.c -o lk1.o");
+	CHECK_I64(status, 0);
+
+	/* The words that turn --whole-archive on and off stand where the command has them. */
+	status = run_in_extra(host_bin, "cc", "-v -r -Wl,--whole-archive lk1.o -Wl,--no-whole-archive -o lk2.o");
+	CHECK_I64(status, 0);
+	CHECK_I64(extra_has("err.txt", " --whole-archive lk1.o --no-whole-archive\n"), 1);
+	CHECK_I64(extra_has("err.txt", "null"), 0);
+
+	/* The groups too. */
+	status = run_in_extra(host_bin, "cc", "-v -r -Wl,--start-group lk1.o -Wl,--end-group -o lk3.o");
+	CHECK_I64(status, 0);
+	CHECK_I64(extra_has("err.txt", " --start-group lk1.o --end-group\n"), 1);
 }
 
 /* Checks the list of the include directories that -v writes: the form other tools read, in the order of the search. */
@@ -4937,6 +4975,7 @@ main(void)
 	test_relocatable_end_to_end();
 	test_assembler_words_end_to_end();
 	test_warnings_as_errors_end_to_end();
+	test_link_words_end_to_end();
 	test_assembler_suffixes();
 	test_include_list_end_to_end();
 	test_end_to_end();

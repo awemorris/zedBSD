@@ -832,8 +832,9 @@ these as errors whether or not
 is given.
 .TP
 .B \-Werror
-Count every warning as an error, those of the assembler included: no output is
-written for the source.
+Count every warning about a source as an error: no output is written for that
+source.
+The warnings of the assembler count too; those of the linker stay warnings.
 .TP
 .B \-Wunknown-pragmas
 Warn about each
@@ -1716,7 +1717,7 @@ written.
 .B 1
 A source or the link failed: an error was diagnosed while the files were
 processed.
-A warning counts as an error under
+A warning about a source counts as an error under
 .BR \-Werror .
 .TP
 .B 2
