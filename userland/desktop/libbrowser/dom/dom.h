@@ -1088,6 +1088,8 @@ enum dom_change_kind {
 	DOM_CHANGE_ATTRIBUTE,
 	/* The element's state that is not an attribute (a control's value or checkedness, a popover's opening) changed. */
 	DOM_CHANGE_STATE,
+	/* A custom element's definition changed whether the element is :defined, which only its style (and that of others) reads. */
+	DOM_CHANGE_DEFINED,
 	/* The element's scroll position changed. */
 	DOM_CHANGE_SCROLL,
 	/* A resource the element (or, on the document node, any element) shows arrived or changed; the generation does not grow. */

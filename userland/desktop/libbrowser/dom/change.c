@@ -195,7 +195,7 @@ change_note(
 		    change_name_is(attribute, "type"))
 			document->listed_generation++;
 	} else if (kind != DOM_CHANGE_RESOURCE && kind != DOM_CHANGE_TEXT && kind != DOM_CHANGE_STATE &&
-	    kind != DOM_CHANGE_SCROLL && kind != DOM_CHANGE_ANIMATION) {
+	    kind != DOM_CHANGE_DEFINED && kind != DOM_CHANGE_SCROLL && kind != DOM_CHANGE_ANIMATION) {
 		document->shape_generation++;
 		document->listed_generation++;
 	}
@@ -434,6 +434,7 @@ change_note(
 
 	case DOM_CHANGE_ATTRIBUTE:
 	case DOM_CHANGE_STATE:
+	case DOM_CHANGE_DEFINED:
 		/*
 		 * The hook is told the name alone, which it reads as the attribute of no namespace: the value an attribute of
 		 * another namespace had is not that one's, so it is not told (not known).
@@ -444,7 +445,8 @@ change_note(
 		/* Selectors look at attributes and states of the element, its ancestors and its preceding siblings: what they can restyle, unless the engine says. */
 		scope = DOM_RESTYLE_SUBTREE | DOM_RESTYLE_SIBLINGS;
 		if (document->change_scope != NULL && node->type == DOM_ELEMENT)
-			scope = document->change_scope(document->change_scope_context, (struct dom_element *)node, (int)kind, attribute, NULL, old_value);
+			scope = document->change_scope(document->change_scope_context, (struct dom_element *)node,
+			    kind == DOM_CHANGE_DEFINED ? (int)DOM_CHANGE_STATE : (int)kind, attribute, NULL, old_value);
 		bits = 0U;
 		if ((scope & DOM_RESTYLE_ALL) != 0U) {
 			document->change_full_style = 1;
@@ -457,13 +459,16 @@ change_note(
 				bits |= DOM_CHANGED_STYLE_SIBLINGS;
 		}
 
-		/* The layout bit: a state, an attribute the box is made of, or any change when no engine tells what is read. */
+		/*
+		 * The layout bit: a state (but whether the element is defined, which no box is made of), an attribute the box is made
+		 * of, or any change when no engine tells what is read.
+		 */
 		if (kind == DOM_CHANGE_STATE || document->change_scope == NULL || node->type != DOM_ELEMENT || (scope & DOM_RESTYLE_LAYOUT) != 0U)
 			bits |= DOM_CHANGED_LAYOUT;
-		else if (ns < 0 || attribute == NULL || change_attribute_direct((const struct dom_element *)node, ns, attribute)) {
+		else if (kind == DOM_CHANGE_ATTRIBUTE && (ns < 0 || attribute == NULL || change_attribute_direct((const struct dom_element *)node, ns, attribute))) {
 			/* An attribute of an inline svg itself that its box is not sized by: it changes the picture, or the style (which tells then whether a new layout is needed). */
 			picture = change_svg_picture(node);
-			if (kind == DOM_CHANGE_ATTRIBUTE && picture == node && ns == DOM_NS_NONE && attribute != NULL && !change_svg_sized_by(attribute) &&
+			if (picture == node && ns == DOM_NS_NONE && attribute != NULL && !change_svg_sized_by(attribute) &&
 			    !change_name_is(attribute, "slot"))
 				change_mark(node, DOM_CHANGED_PAINT);
 			else
