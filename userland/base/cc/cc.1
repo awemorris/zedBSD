@@ -3635,6 +3635,10 @@ which are accepted and have no effect (but see
 below).
 .B alias
 makes the declaration another name of the symbol it gives.
+When a later declaration of a name gives another
+.B visibility
+than an earlier one, the earlier one is kept, with a warning; two that differ
+in one declaration are an error.
 .PP
 An attribute that changes what a program means and that this compiler does not
 carry out is an error (\(lqnot supported\(rq), so that the program is not
