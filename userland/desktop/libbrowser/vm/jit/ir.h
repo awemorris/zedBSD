@@ -344,7 +344,8 @@ void vm_jit_ir_dominators(struct vm_jit_ir *graph);
 /* The graph of one entry of a unit (ir-build.c). */
 int vm_jit_ir_build(struct vm_jit_ir *graph, struct vm_jit_flow *flow, uint32_t pc, uint32_t kind);
 
-/* The text of a flow (ir-dump.c). */
+/* The text of a flow and of a graph (ir-dump.c). */
 int vm_jit_flow_dump(const struct vm_jit_flow *flow, struct wb_buffer *out);
+int vm_jit_ir_dump(const struct vm_jit_ir *graph, struct wb_buffer *out);
 
 #endif
