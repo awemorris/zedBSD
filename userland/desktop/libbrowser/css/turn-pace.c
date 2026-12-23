@@ -318,10 +318,10 @@ turn_note_shared(
 {
 	double gap;
 
-	/* The ones of long ago (or of a clock set back since) tell nothing. */
+	/* The ones of long ago (or of a clock set back since) tell nothing; the time this one itself took is no gap. */
 	gap = now - pace->shared_at;
 	pace->shared_at = now;
-	if (gap < 0.0 || gap > TURN_SHARED_GAP)
+	if (gap < 0.0 || gap > TURN_SHARED_GAP + cost)
 		pace->heavy = 0;
 
 	/* Even with the other work in it, it fits the time there is. */

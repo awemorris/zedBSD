@@ -166,7 +166,8 @@ static void geometry_scroll_place(struct page *page, double x, double y, int lai
 static void geometry_auto_set(struct page *page, struct dom_element *element, unsigned state);
 static int geometry_auto_held(struct page *page, const struct dom_element *element);
 static int geometry_own_place(const struct layout_box *box);
-static const struct layout_box *geometry_turn_around(struct page *page, const struct dom_element *element, const struct layout_box *first);
+static const struct layout_box *geometry_turn_nearest(struct page *page, const struct dom_element *element, const struct layout_box *first);
+static const struct layout_box *geometry_turn_around(const struct layout_box *nearest);
 static int geometry_turn_in_view(struct page *page, const struct layout_box *first);
 static void geometry_edges(const struct layout_box *box, layout_unit margin[4], layout_unit padding[4]);
 static layout_unit geometry_side(const struct css_length *length, layout_unit width);
@@ -4015,11 +4016,11 @@ geometry_all_hidden(
 /*
  * Tells whether an element of the page's document whose animation only turns may be in sight, by the layout that stands: 0 when its
  * boxes are all visibility: hidden, or when where it is painted (its transforms taken; the layout moved it by the scroll of its
- * scroll containers) is more than
- * GEOMETRY_TURN_MARGIN of the view away from what the view shows; 1 when it is not.  Whatever the layout cannot tell for sure is never
- * 0: an element without a box of its own place (in a line, or inside an svg) is as much in sight as the box around it, and when that
- * one is not, as when the element is of another document or the page is a frame that nothing is shown of, the answer is
- * CSS_MOTIONS_SEEN_UNSURE.  One fixed to the viewport or sticky (or in such a box), and one asked of while a layout is under way, is 1.
+ * scroll containers) is more than GEOMETRY_TURN_MARGIN of the view away from what the view shows; 1 when it is not.  Whatever the
+ * layout cannot tell for sure is never 0: an element without a box of its own place (in a line, or inside an svg) is as much in sight
+ * as the box around it, and when that one is not or is hidden, as when the element is of another document or the page is a frame that
+ * nothing is shown of, the answer is CSS_MOTIONS_SEEN_UNSURE.  One fixed to the viewport or sticky (or in such a box), and one asked
+ * of while a layout is under way, is 1.
  */
 int
 page_turn_seen(
@@ -4028,9 +4029,12 @@ page_turn_seen(
 {
 	struct page *page;
 	const struct layout_box *first;
+	const struct layout_box *nearest;
+	const struct layout_box *around;
 	int budget;
 	int seen;
 	int own;
+	int hidden;
 
 	/* An element of another document. */
 	page = context;
@@ -4054,11 +4058,18 @@ page_turn_seen(
 	if (first != NULL && first->style != NULL)
 		own = geometry_own_place(first);
 	if (!own) {
-		first = geometry_turn_around(page, element, first);
-		seen = 0;
-		if (first != NULL)
-			seen = geometry_turn_in_view(page, first);
+		nearest = geometry_turn_nearest(page, element, first);
+		around = geometry_turn_around(nearest);
+		if (around == NULL)
+			return CSS_MOTIONS_SEEN_UNSURE;
+		seen = geometry_turn_in_view(page, around);
 		if (!seen)
+			return CSS_MOTIONS_SEEN_UNSURE;
+
+		/* Its own box, or that of the svg it is in, is hidden (what has no box, a shape of the svg, may be shown all the same). */
+		budget = GEOMETRY_TURN_BOXES;
+		hidden = geometry_all_hidden(nearest, 0, &budget);
+		if (hidden)
 			return CSS_MOTIONS_SEEN_UNSURE;
 		return 1;
 	}
@@ -4074,26 +4085,36 @@ page_turn_seen(
 }
 
 /*
- * Finds the nearest box of its own place around an element that has none; first is the element's first box (NULL: it has none).
- * NULL when there is none.
+ * Finds the box of an element, or of the nearest element above it that has one (the svg around a shape); first is the element's own
+ * first box (NULL: it has none).  NULL when there is none.
  */
 static const struct layout_box *
-geometry_turn_around(
+geometry_turn_nearest(
 	struct page *page,
 	const struct dom_element *element,
 	const struct layout_box *first)
 {
 	const struct layout_box *box;
 	const struct dom_node *up;
-	int own;
 
-	/* The box of the element, or of the nearest element above it that has one (the svg around a shape). */
+	/* Its own, or the first one found on the way up. */
 	box = first;
 	for (up = element->node.parent; box == NULL && up != NULL; up = up->parent)
 		box = geometry_first_box(page, up);
 
-	/* The first box from there up that stands at a place of its own. */
-	for (; box != NULL; box = box->parent) {
+	return box;
+}
+
+/* Finds the first box that stands at a place of its own, from a box up; NULL when there is none (or no box). */
+static const struct layout_box *
+geometry_turn_around(
+	const struct layout_box *nearest)
+{
+	const struct layout_box *box;
+	int own;
+
+	/* The box itself, then the ones it is in. */
+	for (box = nearest; box != NULL; box = box->parent) {
 		own = 0;
 		if (box->style != NULL)
 			own = geometry_own_place(box);

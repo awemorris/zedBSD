@@ -385,6 +385,7 @@ test_shared_heavy(void)
 {
 	struct css_turn_pace pace;
 	double now;
+	int index;
 
 	/* A second takes one time away, and less than one none. */
 	css_turn_pace_start(&pace);
@@ -410,6 +411,17 @@ test_shared_heavy(void)
 	now = feed_shared(&pace, now, 30.0, 0.8);
 	(void)feed_shared(&pace, now + 10.0, 30.0, 0.8);
 	check_step(&pace, 50.0 / 3.0, "dear, far apart");
+
+	/* Ones so dear that each comes later than the last tells anything for are a run all the same. */
+	css_turn_pace_start(&pace);
+	now = feed(&pace, 1.0, 2.0, 10);
+	for (index = 0; index < 8; index++) {
+		now += 0.61;
+		css_turn_pace_note(&pace, now, 0.6, 0);
+	}
+
+	/* Two of them take each of the three times away. */
+	check_step(&pace, 80.0, "updates of 600 ms");
 }
 
 /* After a short time was learned, updates with other work in them that fit it keep it, dear ones among them or not. */
