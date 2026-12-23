@@ -2709,7 +2709,7 @@ gen_unary(
 		return 0;
 	}
 
-	/* The sign operators of a complex operand work on its two parts. */
+	/* The sign operators and the conjugate of a complex operand work on its two parts. */
 	is_complex = fe_type_is_complex(expr->type);
 	if (is_complex != 0) {
 		status = gen_complex_arith(gen, expr, value);
@@ -7336,7 +7336,7 @@ gen_complex_compound(
 }
 
 /*
- * Generates + - * / and the unary + - of complex operands.
+ * Generates + - * / and the unary + - and ~ (the conjugate) of complex operands.
  *
  * The result is a temporary that holds the two parts, and the value is the
  * address of the temporary.
@@ -7370,17 +7370,18 @@ gen_complex_arith(
 	part_ir = fe_type_ir(gen->ctx, part);
 
 	/* The unary operators work on the parts of the one operand. */
-	if (expr->kind == FE_E_NEG || expr->kind == FE_E_POS) {
+	if (expr->kind == FE_E_NEG || expr->kind == FE_E_POS || expr->kind == FE_E_BITNOT) {
 		status = complex_operand(gen, expr->left, &a, &b);
 		if (status != 0)
 			return -1;
 
+		/* The negation changes the sign of both parts, the conjugate that of the imaginary part alone. */
 		real = a;
 		imag = b;
-		if (expr->kind == FE_E_NEG) {
+		if (expr->kind == FE_E_NEG)
 			real = emit_unary_op(gen, IR_FNEG, part_ir, a);
+		if (expr->kind != FE_E_POS)
 			imag = emit_unary_op(gen, IR_FNEG, part_ir, b);
-		}
 	} else {
 		/* The left operand is evaluated first. */
 		status = complex_operand(gen, expr->left, &a, &b);

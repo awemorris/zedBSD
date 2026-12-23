@@ -13,6 +13,7 @@
  */
 
 #include "bind/internal.h"
+#include "bind/webauthn-core.h"
 #include "html/html.h"
 #include "css/css.h"
 #include "js/prepare.h"
@@ -350,6 +351,37 @@ static void window_release(void *context);
 static void window_unlist(struct bind_window *window);
 
 /*
+ * Tells whether a frame's document may be in a secure context for its own part (its parent's is another): its origin's
+ * URL is trustworthy, or, for one a sandbox gave an opaque origin, the URL it was read from (an about: one is its parent's).
+ */
+static int
+window_frame_trustworthy(
+	const struct bind_window *window)
+{
+	struct wb_buffer text;
+	struct net_url url;
+	int trustworthy;
+	int error;
+
+	if (window->origin.kind == BIND_ORIGIN_FILE || window->document->resource_url == NULL)
+		return 1;
+	wb_buffer_init(&text);
+	memset(&url, 0, sizeof(url));
+	if (window->origin.kind == BIND_ORIGIN_TUPLE)
+		error = wb_buffer_append_string(&text, window->origin.text);
+	else
+		error = vm_string_to_utf8(window->document->resource_url, &text);
+	if (error == 0)
+		error = net_url_parse(wb_buffer_string(&text), text.length, NULL, &url);
+
+	/* What cannot be read is not trusted. */
+	trustworthy = error == 0 && (strcmp(url.scheme, "about") == 0 || webauthn_secure_context(url.scheme, url.host != NULL ? url.host : ""));
+	net_url_release(&url);
+	wb_buffer_release(&text);
+	return trustworthy;
+}
+
+/*
  * Makes a realm's global object the window of a document: the interfaces,
  * the window's properties, the console and the timers.
  *
@@ -413,6 +445,16 @@ bind_window_create(
 		bind_window_set_origin(made, host->origin);
 	made->host.origin = NULL;
 
+	/* The features the permissions policy gives it: a top-level document's are all, a frame's those its iframe gives. */
+	made->permissions = BIND_PERMISSIONS_ALL;
+	if (host->frame != NULL) {
+		error = bind_frame_permissions(host->frame, &made->origin, &made->permissions);
+		if (error != 0) {
+			free(made);
+			return error;
+		}
+	}
+
 	/* A string made into code is checked against the document's Content-Security-Policies. */
 	realm->compile_strings = bind_csp_compile_strings;
 	realm->host_clock = window_date_clock;
@@ -447,8 +489,8 @@ bind_window_create(
 		return error;
 	}
 
-	/* A frame's document is not in a secure context when its parent's is not. */
-	if (host->frame != NULL && parent != NULL && parent->insecure) {
+	/* A frame's document is not in a secure context when its parent's is not, or its own origin is not trustworthy. */
+	if (host->frame != NULL && parent != NULL && (parent->insecure || !window_frame_trustworthy(made))) {
 		error = bind_window_set_insecure(made);
 		if (error != 0) {
 			bind_window_destroy(made);
@@ -630,6 +672,7 @@ bind_window_detach(
 	if (window->realm->managed)
 		bind_requests_cancel(window);
 	bind_webauthn_end(window, 1);
+	bind_clipboard_end(window);
 	bind_timers_drop(window);
 	vm_jobs_retire(window->realm);
 	bind_environment_disconnect(window);
@@ -4156,6 +4199,7 @@ window_release(
 	wb_buffer_release(&window->embedder_origins);
 	bind_csp_release(window);
 	free(window->top_navigation);
+	free(window->top_navigation_post);
 	free(window->top_navigation_referrer);
 	if (window->open_request != NULL) {
 		bind_open_request_release(window->open_request);
@@ -4185,19 +4229,14 @@ window_trace(
 	bind_subtle_trace(heap, window);
 
 	/* Initial blank fallback metadata belongs to this managed owner. */
-	if (window->base_url != NULL)
-		vm_heap_mark(heap, &window->base_url->cell);
-	if (window->target_name != NULL)
-		vm_heap_mark(heap, &window->target_name->cell);
-	if (window->status_text != NULL)
-		vm_heap_mark(heap, &window->status_text->cell);
-	if (window->style_media != NULL)
-		vm_heap_mark(heap, &window->style_media->cell);
+	VM_HEAP_VISIT_FIELD(heap, window->base_url);
+	VM_HEAP_VISIT_FIELD(heap, window->target_name);
+	VM_HEAP_VISIT_FIELD(heap, window->status_text);
+	VM_HEAP_VISIT_FIELD(heap, window->style_media);
 	for (index = 0; index < BIND_BAR_PROPS; index++)
 		VM_HEAP_VISIT_FIELD(heap, window->bar_props[index]);
 	VM_HEAP_VISIT_FIELD(heap, window->external);
-	if (window->current_event != NULL)
-		vm_heap_mark(heap, window->current_event);
+	vm_heap_visit(heap, &window->current_event);
 
 	/* Saved child Windows retain their ancestors and their connected frame. */
 	if (window->parent_global != NULL)
@@ -4209,59 +4248,38 @@ window_trace(
 
 	/* The interfaces keep every saved wrapper's native methods alive. */
 	for (index = 0; index < BIND_INTERFACES; index++) {
-		if (window->prototypes[index] != NULL)
-			vm_heap_mark(heap, &window->prototypes[index]->cell);
+		VM_HEAP_VISIT_FIELD(heap, window->prototypes[index]);
 	}
 
 	/* The console, the location, the hyperlink follower, the listeners and the timers. */
-	if (window->console != NULL)
-		vm_heap_mark(heap, &window->console->cell);
-	if (window->location != NULL)
-		vm_heap_mark(heap, &window->location->cell);
-	if (window->follow_hyperlink != NULL)
-		vm_heap_mark(heap, window->follow_hyperlink);
-	if (window->submit_form != NULL)
-		vm_heap_mark(heap, window->submit_form);
-	if (window->violation_hook != NULL)
-		vm_heap_mark(heap, window->violation_hook);
-	if (window->storage_hook != NULL)
-		vm_heap_mark(heap, window->storage_hook);
-	if (window->nonce_reader != NULL)
-		vm_heap_mark(heap, window->nonce_reader);
-	if (window->prelude_registry != NULL)
-		vm_heap_mark(heap, window->prelude_registry);
-	if (window->animation_hook != NULL)
-		vm_heap_mark(heap, window->animation_hook);
-	if (window->transition_hook != NULL)
-		vm_heap_mark(heap, window->transition_hook);
-	if (window->media_hook != NULL)
-		vm_heap_mark(heap, window->media_hook);
-	if (window->object_url_reader != NULL)
-		vm_heap_mark(heap, window->object_url_reader);
-	if (window->media_query_hook != NULL)
-		vm_heap_mark(heap, window->media_query_hook);
-	if (window->viewport_hook != NULL)
-		vm_heap_mark(heap, window->viewport_hook);
-	if (window->fullscreen_hook != NULL)
-		vm_heap_mark(heap, window->fullscreen_hook);
-	if (window->window_wrapper != NULL)
-		vm_heap_mark(heap, window->window_wrapper);
-	if (window->frame_proxy_maker != NULL)
-		vm_heap_mark(heap, window->frame_proxy_maker);
-	if (window->attribute_navigator != NULL)
-		vm_heap_mark(heap, window->attribute_navigator);
-	if (window->joint_hook != NULL)
-		vm_heap_mark(heap, window->joint_hook);
-	if (window->event_is_trusted != NULL)
-		vm_heap_mark(heap, window->event_is_trusted);
+	VM_HEAP_VISIT_FIELD(heap, window->console);
+	VM_HEAP_VISIT_FIELD(heap, window->location);
+	vm_heap_visit(heap, &window->follow_hyperlink);
+	vm_heap_visit(heap, &window->submit_form);
+	vm_heap_visit(heap, &window->navigation_handoff);
+	vm_heap_visit(heap, &window->violation_hook);
+	vm_heap_visit(heap, &window->storage_hook);
+	vm_heap_visit(heap, &window->nonce_reader);
+	vm_heap_visit(heap, &window->prelude_registry);
+	vm_heap_visit(heap, &window->animation_hook);
+	vm_heap_visit(heap, &window->transition_hook);
+	vm_heap_visit(heap, &window->media_hook);
+	vm_heap_visit(heap, &window->object_url_reader);
+	vm_heap_visit(heap, &window->media_query_hook);
+	vm_heap_visit(heap, &window->viewport_hook);
+	vm_heap_visit(heap, &window->fullscreen_hook);
+	vm_heap_visit(heap, &window->clipboard_hook);
+	vm_heap_visit(heap, &window->window_wrapper);
+	vm_heap_visit(heap, &window->frame_proxy_maker);
+	vm_heap_visit(heap, &window->attribute_navigator);
+	vm_heap_visit(heap, &window->joint_hook);
+	vm_heap_visit(heap, &window->event_is_trusted);
 	bind_remote_trace(heap, window);
-	if (window->listeners != NULL)
-		vm_heap_mark(heap, window->listeners);
+	vm_heap_visit(heap, &window->listeners);
 	bind_timers_trace(heap, window);
 
 	/* The storage objects made so far. */
-	if (window->local_storage != NULL)
-		vm_heap_mark(heap, &window->local_storage->cell);
+	VM_HEAP_VISIT_FIELD(heap, window->local_storage);
 	if (window->session_storage != NULL)
 		vm_heap_mark(heap, &window->session_storage->cell);
 }

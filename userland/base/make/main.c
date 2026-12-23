@@ -124,7 +124,7 @@ static void take_makefile_variables(struct request *request, const struct reques
 static void drop_repeated_variables(struct request *request);
 static size_t variable_name_length(const char *assignment);
 static void take_overrides(struct request *request, size_t started);
-static char *flags_value(const char *name);
+static char *value_now(const char *name);
 static void take_makefile_jobs(int jobs);
 static void forget_builtin_variables(void);
 static char **split_makeflags(const char *text, size_t *count);
@@ -357,7 +357,7 @@ reread_makeflags(
 	size_t started;
 
 	/* Its value now, which may hold the options make was started with too; after undefine there is none. */
-	flags = flags_value("MAKEFLAGS");
+	flags = value_now("MAKEFLAGS");
 
 	/* The options and the variables. */
 	before = make_options;
@@ -534,7 +534,7 @@ take_overrides(
 		return;
 
 	/* Its value now; the one this make wrote is what the request says. */
-	value = flags_value("MAKEOVERRIDES");
+	value = value_now("MAKEOVERRIDES");
 	if (value == NULL)
 		value = make_strdup("");
 	compare = strcmp(value, written_overrides);
@@ -565,13 +565,13 @@ take_overrides(
 }
 
 /*
- * Returns a copy of the value of MAKEFLAGS or MAKEOVERRIDES as it is now,
- * or NULL when there is no such variable.  A makefile may have made it a
- * recursive variable.  Else it is not to be expanded: a command line's
- * variable in it, as A=$(B), is a word.
+ * Returns a copy of the value of MAKEFLAGS, MAKEOVERRIDES or .DEFAULT_GOAL
+ * as it is now, or NULL when there is no such variable.  A makefile may
+ * have made it a recursive variable.  Else it is not to be expanded: a
+ * command line's variable in it, as A=$(B), is a word.
  */
 static char *
-flags_value(
+value_now(
 	const char *name)
 {
 	struct expansion context;
@@ -1630,13 +1630,17 @@ static int
 make_goals(
 	const struct request *request)
 {
-	struct variable *variable;
 	struct target *goal;
 	const char *name;
+	const char *cursor;
+	const char *word;
+	char *value;
+	size_t length;
 	size_t index;
 	size_t read;
 	int failed;
 	int any_failed;
+	int different;
 
 	/* The command line's goals, in order. */
 	any_failed = 0;
@@ -1662,15 +1666,29 @@ make_goals(
 		return any_failed;
 	}
 
-	/* .DEFAULT_GOAL, whose value may end with blanks that are not the name's. */
-	variable = variable_lookup(&make_global_scope, ".DEFAULT_GOAL", 13);
-	if (variable != NULL)
-		make_trim_trailing(variable->value);
-
-	/* Without it, the first target. */
+	/* The first target, unless .DEFAULT_GOAL has another name now. */
 	name = rule_default_goal();
-	if (variable != NULL && variable->value[0] != '\0')
-		name = variable->value;
+	value = value_now(".DEFAULT_GOAL");
+	different = 0;
+	if (value != NULL)
+		different = 1;
+	if (value != NULL && name != NULL)
+		different = strcmp(value, name);
+
+	/* A value that a makefile wrote is one word; without any it leaves the first target. */
+	if (different != 0) {
+		cursor = value;
+		word = make_next_word(&cursor, &length);
+		if (word != NULL) {
+			name = make_strndup(word, length);
+			word = make_next_word(&cursor, &length);
+			if (word != NULL)
+				make_fatal(".DEFAULT_GOAL contains more than one target");
+		}
+	}
+
+	/* Without a name there is nothing to make. */
+	free(value);
 	if (name == NULL) {
 		read = read_makefile_count();
 		if (read == 0)

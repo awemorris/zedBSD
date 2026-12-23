@@ -34,6 +34,12 @@
 /* The fewest slots of the table that tells the images of a list apart while a scene is made. */
 #define SCENE_IMAGES_MIN	16U
 
+/* The scenes made of others whose changes are kept (a room of a scene before them is written whole). */
+#define SCENE_STEPS		8U
+
+/* How long the rooms for the next scenes are kept after the last one was made, in milliseconds. */
+#define SCENE_SPARE_KEEP_MS	2000
+
 /*
  * One image of the list while its scene is made: the bitmap the page keeps
  * (the key) and the scene's copy of its record.
@@ -61,6 +67,33 @@ struct paint_scene_picture {
 	struct img_hold *hold;
 };
 
+/*
+ * What a scene made of another changed in its items: the numbers of the
+ * two (paint_scene.state) and the items (struct paint_edit), those of
+ * every other index being the same in both.
+ */
+struct scene_step {
+	uint64_t state;
+	uint64_t prior;
+	struct wb_vector edits;
+};
+
+/*
+ * What the last scenes that lead back to a scene made of a list changed,
+ * kept by that scene: the room of one of them no one draws any longer
+ * becomes the next one's by writing what changed since.  It is used only
+ * by the thread that makes the scenes.
+ */
+struct paint_scene_history {
+	/* The number the next scene is given. */
+	uint64_t next;
+	/* When the last scene was made (wb_stats_now_us; 0: the rooms kept since went). */
+	int64_t made_us;
+	/* The place in steps of the next one noted, over the oldest. */
+	size_t at;
+	struct scene_step steps[SCENE_STEPS];
+};
+
 /* The lineage the next scene made of a list is given (0 is none). */
 static uint64_t scene_next_lineage = 1U;
 
@@ -81,7 +114,20 @@ static int scene_items_apart(const struct paint_item *items, size_t count);
 static int scene_live_moved(const struct paint_scene_live *live, const struct paint_item *item);
 static int scene_live_keep(struct paint_scene *scene, const struct paint_scene *old, size_t *next, size_t end, size_t old_at, size_t new_at);
 static void scene_items_copy(struct wb_vector *items, const struct wb_vector *from, size_t first, size_t end);
+static struct paint_scene *scene_first(const struct paint_scene *scene);
+static int scene_room(struct paint_scene *scene, size_t count);
+static int scene_items_take(struct paint_scene *scene, const struct paint_scene *old, int slots, size_t *written);
+static int scene_items_follow(struct paint_scene *scene, const struct paint_scene *old, int slots, size_t *written);
+static const struct scene_step *scene_step_find(const struct paint_scene_history *history, uint64_t state);
+static int scene_step_note(struct paint_scene *scene, const struct paint_scene *old, struct wb_vector *edits);
+static void scene_history_release(struct paint_scene_history *history);
+static void scene_spares_release(struct paint_scene *first);
+static void scene_sheet_release(struct paint_sheet *sheet);
 static void scene_spans(struct paint_list *list);
+static int scene_spans_follow(struct paint_list *list, const struct paint_list *old, const struct wb_vector *edits);
+static size_t scene_span_at(const struct paint_list *list, size_t index);
+static void scene_span_rows(const struct paint_list *list, struct paint_span *span);
+static int scene_span_push(struct wb_vector *runs, struct paint_span *span);
 static int scene_clip_far(const struct paint_list *list, size_t index);
 static inline int scene_reach(const struct paint_item *item, int64_t *top, int64_t *bottom);
 static void scene_pictures_release(struct paint_scene *scene);
@@ -89,7 +135,7 @@ static int scene_pictures_take(struct paint_scene *scene, const struct paint_sce
 static void scene_regions_release(struct paint_scene *scene);
 static int scene_regions_take(struct paint_scene *scene, const struct paint_scene *old, const struct wb_vector *painted);
 static int scene_region_covered(const struct paint_region *region, const struct wb_vector *painted);
-static int scene_regions_put(struct paint_scene *scene, const struct paint_list *root, size_t first);
+static int scene_regions_put(struct paint_scene *scene, const struct paint_list *root, size_t first, struct wb_vector *edits);
 static size_t scene_region_place(const struct paint_list *list, const struct paint_list *root, size_t at);
 static int scene_live_keep_regions(struct paint_scene *scene, const struct paint_scene *old, size_t *next, const struct wb_vector *painted,
     size_t *region_index, size_t limit, size_t old_at, size_t new_at);
@@ -134,7 +180,7 @@ paint_scene_make(
 	scene->refs = 1U;
 	scene->users = 1U;
 	scene->list = *list;
-	scene->count = scene->list.items.count;
+	scene->state = 1U;
 	paint_list_init(list);
 
 	/* Whether items were added after those built, which is asked once the items may be gone. */
@@ -190,16 +236,19 @@ paint_scene_retain(
 /*
  * Lets go of a hold on a scene, from any thread (NULL is nothing).  When
  * no one draws or keeps it any longer, its items and the pixels of its
- * live images go even while renewed scenes still share its arena, frames
- * and pins (theirs are their own); the last hold frees it.
+ * live images go even while scenes made of it still share its arena, frames
+ * and pins (theirs are their own), the room of the items to the next scene
+ * made (paint_scene.spares); the last hold frees it.
  */
 void
 paint_scene_release(
 	struct paint_scene *scene)
 {
-	struct paint_item *items;
+	struct paint_sheet *sheet;
+	struct paint_scene *first;
 	int64_t started;
 	size_t bytes;
+	size_t index;
 	unsigned users;
 
 	/* Nothing held. */
@@ -207,9 +256,9 @@ paint_scene_release(
 		return;
 
 	/*
-	 * The last user: the items, the bytes counted for them, and the pixels only its live images show.  A renewed
-	 * scene's items are kept for the next renewal of the scene it shares (still counted), in place of the ones kept
-	 * before.
+	 * The last user: the items, the bytes counted for them, and the pixels only its live images show.  The room of
+	 * the items of a scene made of another is kept for the next ones (still counted), in place of the oldest kept;
+	 * that of a scene that could not be made goes.
 	 */
 	users = portable_atomic_sub_fetch(&scene->users, 1U, PORTABLE_ACQ_REL);
 	if (users == 0U) {
@@ -217,20 +266,26 @@ paint_scene_release(
 		if (bytes > scene->list.stats_bytes)
 			bytes = scene->list.stats_bytes;
 		scene->list.stats_bytes -= bytes;
-		items = scene->list.items.items;
-		wb_vector_init(&scene->list.items, sizeof(struct paint_item));
-		if (scene->base != NULL && !scene->reframed && items != NULL)
-			items = portable_atomic_exchange(&scene->base->spare, items, PORTABLE_ACQ_REL);
-		if (items != NULL)
-			wb_stats_memory_add(WB_MEMORY_LIST, -(int64_t)bytes);
+		sheet = scene->sheet;
+		if (sheet != NULL) {
+			sheet->count = scene->list.items.count;
+			scene->sheet = NULL;
+			wb_vector_init(&scene->list.items, sizeof(struct paint_item));
+			if (scene->state != 0U) {
+				sheet->state = scene->state;
+				first = scene_first(scene);
+				for (index = 0; index < PAINT_SCENE_SPARES && sheet != NULL; index++)
+					sheet = portable_atomic_exchange(&first->spares[index], sheet, PORTABLE_ACQ_REL);
+			}
 
-		/* A scene made again lets its items go at once, which is timed. */
-		if (scene->reframed && items != NULL) {
+			/* What went out of use is freed, which is timed for a scene made again. */
 			started = wb_stats_now_us();
-			free(items);
-			wb_stats_add(WB_STAT_PAINT_REFRAME_FREE_US, wb_stats_now_us() - started);
+			scene_sheet_release(sheet);
+			if (scene->reframed)
+				wb_stats_add(WB_STAT_PAINT_REFRAME_FREE_US, wb_stats_now_us() - started);
 		} else {
-			free(items);
+			wb_stats_memory_add(WB_MEMORY_LIST, -(int64_t)bytes);
+			wb_vector_release(&scene->list.items);
 		}
 		scene_holds_release(&scene->live_holds);
 	}
@@ -263,11 +318,9 @@ scene_put(
 	for (face = 0; face < TEXT_FACES; face++)
 		text_bytes_release(scene->faces[face]);
 
-	/* The items kept for a renewal. */
-	if (scene->spare != NULL) {
-		wb_stats_memory_add(WB_MEMORY_LIST, -(int64_t)(scene->count * sizeof(struct paint_item)));
-		free(scene->spare);
-	}
+	/* The rooms kept for the next scenes, and what the last ones changed. */
+	scene_spares_release(scene);
+	scene_history_release(scene->history);
 
 	/* The list, its frames' documents with it, and the scene it shares them with. */
 	paint_release(&scene->list);
@@ -316,13 +369,13 @@ paint_scene_renew(
 	struct paint_scene *scene;
 	struct scene_image *table;
 	struct scene_image *slot;
-	struct paint_item *items;
 	struct paint_item *item;
 	struct img_bitmap *copy;
 	struct img_hold *hold;
 	struct paint_scene_picture *picture;
+	struct wb_vector edits;
 	size_t capacity;
-	size_t bytes;
+	size_t written;
 	size_t index;
 	int changed;
 	int face;
@@ -404,33 +457,15 @@ paint_scene_renew(
 	scene->framed = old->framed;
 	for (face = 0; face < TEXT_FACES; face++)
 		scene->faces[face] = text_face_bytes(text, face);
-	/*
-	 * The items: those of a renewal no one draws any longer, which are old's but at the indices of the live items
-	 * of the scene they share (old's taken there), or else a copy of old's.
-	 */
-	bytes = old->list.items.count * sizeof(struct paint_item);
-	if (bytes != 0) {
-		items = portable_atomic_exchange(&scene->base->spare, NULL, PORTABLE_ACQ_REL);
-		if (items != NULL) {
-			for (index = 0; index < scene->base->live.count; index++) {
-				live = wb_vector_at(&scene->base->live, index);
-				memcpy(&items[live->index], wb_vector_at(&old->list.items, live->index), sizeof(*items));
-			}
-		} else {
-			items = malloc(bytes);
-			if (items == NULL) {
-				free(table);
-				paint_scene_release(scene);
-				return ENOMEM;
-			}
-			memcpy(items, old->list.items.items, bytes);
-			wb_stats_memory_add(WB_MEMORY_LIST, (int64_t)bytes);
-		}
-		scene->list.items.items = items;
-		scene->list.items.count = old->list.items.count;
-		scene->list.items.capacity = old->list.items.count;
+
+	/* The items: old's, in a room of the scene's own. */
+	written = 0;
+	error = scene_items_take(scene, old, 0, &written);
+	if (error != 0) {
+		free(table);
+		paint_scene_release(scene);
+		return error;
 	}
-	scene->list.stats_bytes = bytes;
 
 	/* The pictures that stopped waiting before and the runs painted again, which old's items point at too. */
 	error = scene_pictures_take(scene, old);
@@ -441,9 +476,13 @@ paint_scene_renew(
 	 * Each live item: the record as the page has it now, held, copied once (the tiles of a background share it).  A
 	 * picture that stopped waiting goes into a record of the scene's pictures, its items live no longer.
 	 */
+	wb_vector_init(&edits, sizeof(struct paint_edit));
 	for (index = 0; index < old->live.count && error == 0; index++) {
 		live = wb_vector_at(&old->live, index);
 		item = wb_vector_at(&scene->list.items, live->index);
+		error = paint_edit_add(&edits, live->index, live->index + 1U, 0);
+		if (error != 0)
+			break;
 		slot = scene_slot(table, capacity, live->source);
 		if (slot->bitmap != NULL) {
 			item->image = slot->copy;
@@ -494,6 +533,11 @@ paint_scene_renew(
 		error = wb_vector_push(&scene->live, live);
 	}
 	free(table);
+
+	/* What it changed, for the scenes made later in the room of one before it. */
+	if (error == 0)
+		error = scene_step_note(scene, old, &edits);
+	wb_vector_release(&edits);
 	if (error != 0) {
 		paint_scene_release(scene);
 		return error;
@@ -844,10 +888,12 @@ scene_damage_meets(
  * are all the items around them, which point into the scene made of the list (the new one holds it); then the runs
  * painted again take their places, and the new scene holds them and those of old it still uses.  The scene
  * holds the frames itself, and copies of the records of old's live items elsewhere, as the page has them now (old may
- * be renewed or made again itself).  Called on the thread of the page, whose layout the slots were painted of still
- * stands.  Reports 0, EAGAIN when a frame that changed is not in a plain slot, or it or the items it leaves show a frame
- * committed apart or a video's layer, a view transition is shown, a map cannot be given, a live picture is no longer
- * of the shape the list has, or it would hold too many runs painted again (the page paints its list again), or ENOMEM.
+ * be renewed or made again itself).  When every slot keeps as many items as it had, only the items that change are
+ * written over those of a scene before old that no one draws any longer.  Called on the thread of the page, whose layout
+ * the slots were painted of still stands.  Reports 0, EAGAIN when a frame that changed is not in a plain slot, or it or
+ * the items it leaves show a frame committed apart or a video's layer, a view transition is shown, a map cannot be
+ * given, a live picture is no longer of the shape the list has, or it would hold too many runs painted again (the page
+ * paints its list again), or ENOMEM.
  */
 int
 paint_scene_reframe(
@@ -863,6 +909,7 @@ paint_scene_reframe(
 	const struct paint_scene_live *live;
 	const struct paint_scene *root;
 	const struct paint_list *listed;
+	struct paint_region *const *painted;
 	struct paint_frame_slot *made_slot;
 	struct paint_frame_slot made;
 	struct paint_scene *scene;
@@ -873,7 +920,13 @@ paint_scene_reframe(
 	size_t next;
 	size_t end;
 	size_t region_index;
+	size_t written;
+	size_t count;
+	struct wb_vector edits;
 	int64_t started;
+	int followed;
+	int whole;
+	int same;
 	int face;
 	int error;
 
@@ -938,43 +991,59 @@ paint_scene_reframe(
 		return error;
 	}
 
-	/* The room for the items: old's, less those of the plain slots, with those of their frames. */
+	/* How many items it has: old's, less those of the plain slots, with those of their frames; and whether each is where old has it. */
 	started = wb_stats_now_us();
+	wb_vector_init(&edits, sizeof(struct paint_edit));
 	total = old->list.items.count;
+	same = 1;
 	for (index = 0; index < old->list.slots.count; index++) {
 		slot = wb_vector_at(&old->list.slots, index);
-		if (slot->plain)
-			total = total - slot->count + paint_frame_count(slot, frames[index]);
-	}
-	if (total != 0) {
-		if (total > SIZE_MAX / sizeof(struct paint_item)) {
-			paint_scene_release(scene);
-			return ENOMEM;
-		}
-		scene->list.items.items = malloc(total * sizeof(struct paint_item));
-		if (scene->list.items.items == NULL) {
-			paint_scene_release(scene);
-			return ENOMEM;
-		}
-		scene->list.items.capacity = total;
+		if (!slot->plain)
+			continue;
+		count = paint_frame_count(slot, frames[index]);
+		if (count != slot->count)
+			same = 0;
+		total = total - slot->count + count;
 	}
 
-	/* The items: old's up to each slot, the slot's (made again when plain), and old's after the last. */
-	error = 0;
+	/* Their room, with old's items in it but for those of the plain slots when they all stay where they are. */
+	written = 0;
+	if (same) {
+		error = scene_items_take(scene, old, 1, &written);
+	} else {
+		error = scene_room(scene, total);
+		written = total;
+	}
+	whole = written == total;
+
+	/*
+	 * The items: old's up to each slot, the slot's (made again when plain), and old's after the last; only those of the
+	 * plain slots when the others are there.
+	 */
 	cursor = 0;
 	for (index = 0; index < old->list.slots.count && error == 0; index++) {
 		slot = wb_vector_at(&old->list.slots, index);
-		scene_items_copy(&scene->list.items, &old->list.items, cursor, slot->first);
+		if (same)
+			scene->list.items.count = slot->first;
+		else
+			scene_items_copy(&scene->list.items, &old->list.items, cursor, slot->first);
 		frame = frames[index];
 		made = *slot;
 		made.frame = frame;
 		if (frame != slot->frame)
 			made.changed = scene->step;
 		made.first = scene->list.items.count;
-		if (slot->plain)
+		if (slot->plain) {
 			error = paint_frame_items(&scene->list.items, &made, frame);
-		else
+			if (error == 0 && same)
+				error = paint_edit_add(&edits, slot->first, slot->first + slot->count, 1);
+			if (same)
+				written += slot->count;
+		} else if (same) {
+			scene->list.items.count = slot->first + slot->count;
+		} else {
 			scene_items_copy(&scene->list.items, &old->list.items, slot->first, slot->first + slot->count);
+		}
 		if (error != 0)
 			break;
 		made.count = scene->list.items.count - made.first;
@@ -989,32 +1058,33 @@ paint_scene_reframe(
 		error = wb_vector_push(&scene->list.slots, &made);
 		cursor = slot->first + slot->count;
 	}
-	if (error == 0)
+	if (error == 0 && same)
+		scene->list.items.count = total;
+	else if (error == 0)
 		scene_items_copy(&scene->list.items, &old->list.items, cursor, old->list.items.count);
-	if (error != 0) {
-		paint_scene_release(scene);
-		return error;
-	}
+	if (error != 0)
+		goto failed;
 	wb_stats_add(WB_STAT_PAINT_REFRAME_COPY_US, wb_stats_now_us() - started);
-	scene->count = scene->list.items.count;
-	scene->list.stats_bytes = scene->list.items.capacity * scene->list.items.item_size;
-	wb_stats_memory_add(WB_MEMORY_LIST, (int64_t)scene->list.stats_bytes);
 
-	/* The maps of the groups of the boxes that turned, and the groups around them. */
+	/* The maps of the groups of the boxes that turned, and the groups around them, found in old's runs while the items stay where they are. */
+	if (same) {
+		scene->list.spans = old->list.spans;
+		scene->list.span_count = old->list.span_count;
+	}
 	if (box_count != 0) {
-		error = paint_list_remap(&scene->list, boxes, box_count);
-		if (error != 0) {
-			paint_scene_release(scene);
-			return error;
-		}
+		error = paint_list_remap(&scene->list, boxes, box_count, &edits);
+		if (error != 0)
+			goto failed;
 	}
 
 	/* The runs painted again, over the items they stand for (their maps are as the page has them now). */
 	listed = paint_scene_root(old);
-	error = scene_regions_put(scene, listed, scene->repainted);
-	if (error != 0) {
-		paint_scene_release(scene);
-		return error;
+	error = scene_regions_put(scene, listed, scene->repainted, &edits);
+	if (error != 0)
+		goto failed;
+	for (index = scene->repainted; index < scene->regions.count; index++) {
+		painted = wb_vector_at(&scene->regions, index);
+		written += (*painted)->items.count;
 	}
 
 	/*
@@ -1054,25 +1124,45 @@ paint_scene_reframe(
 		error = scene_live_keep_regions(scene, old, &next, regions, &region_index, old->list.items.count, cursor, end);
 	if (error == 0)
 		error = scene_live_keep(scene, old, &next, old->list.items.count, cursor, end);
-	if (error != 0) {
-		paint_scene_release(scene);
-		return error;
+	for (index = 0; index < scene->live.count && error == 0; index++) {
+		live = wb_vector_at(&scene->live, index);
+		error = paint_edit_add(&edits, live->index, live->index + 1U, 0);
 	}
+	if (error != 0)
+		goto failed;
 	if (scene->renewable)
 		scene->list.lineage = portable_atomic_fetch_add(&scene_next_lineage, 1U, PORTABLE_RELAXED);
 
-	/* The runs of its items a drawing may pass over, in its own arena. */
+	/* The runs of its items a drawing may pass over, in its own arena: old's, with new rows where the changes need them, or all made again. */
 	started = wb_stats_now_us();
-	scene_spans(&scene->list);
+	followed = 0;
+	if (same)
+		followed = scene_spans_follow(&scene->list, &old->list, &edits);
+	if (!followed)
+		scene_spans(&scene->list);
 	wb_stats_add(WB_STAT_PAINT_REFRAME_SPANS_US, wb_stats_now_us() - started);
 	scene->list.live = scene->live.items;
 	scene->list.live_count = scene->live.count;
 
+	/* What it changed, for the scenes made later in the room of one before it (items that moved are not followed). */
+	error = scene_step_note(scene, old, same ? &edits : NULL);
+	if (error != 0)
+		goto failed;
+	wb_vector_release(&edits);
+
 	/* Succeeded. */
 	wb_stats_add(WB_STAT_PAINT_REFRAME_COUNT, 1);
-	wb_stats_add(WB_STAT_PAINT_REFRAME_BYTES, (int64_t)scene->list.stats_bytes);
+	wb_stats_add(WB_STAT_PAINT_REFRAME_BYTES, (int64_t)(written * sizeof(struct paint_item)));
+	if (whole)
+		wb_stats_add(WB_STAT_PAINT_REFRAME_WHOLE_COUNT, 1);
 	*out = scene;
 	return 0;
+
+failed:
+	/* What was made goes; the page is painted whole. */
+	wb_vector_release(&edits);
+	paint_scene_release(scene);
+	return error;
 }
 
 /*
@@ -1422,20 +1512,22 @@ scene_regions_release(
 
 /*
  * Puts the items of the runs painted for a scene (from first on among its
- * regions) over those they stand for in its items.  Reports 0, or EAGAIN
- * when one does not fit.
+ * regions) over those they stand for in its items, noted in edits.
+ * Reports 0, EAGAIN when one does not fit, or ENOMEM.
  */
 static int
 scene_regions_put(
 	struct paint_scene *scene,
 	const struct paint_list *root,
-	size_t first)
+	size_t first,
+	struct wb_vector *edits)
 {
 	struct paint_region *const *made;
 	const struct paint_region *region;
 	struct paint_item *items;
 	size_t index;
 	size_t place;
+	int error;
 
 	/* Each one at its place, moved by the frames before it. */
 	items = scene->list.items.items;
@@ -1445,8 +1537,12 @@ scene_regions_put(
 		place = scene_region_place(&scene->list, root, region->at);
 		if (place > scene->list.items.count || region->items.count > scene->list.items.count - place)
 			return EAGAIN;
-		if (region->items.count != 0)
-			memcpy(&items[place], region->items.items, region->items.count * sizeof(*items));
+		if (region->items.count == 0)
+			continue;
+		memcpy(&items[place], region->items.items, region->items.count * sizeof(*items));
+		error = paint_edit_add(edits, place, place + region->items.count, 0);
+		if (error != 0)
+			return error;
 	}
 
 	/* Succeeded: the runs are in the items. */
@@ -1618,6 +1714,373 @@ scene_items_copy(
 	memcpy((unsigned char *)items->items + items->count * items->item_size, (const unsigned char *)from->items + first * from->item_size,
 	    (end - first) * from->item_size);
 	items->count += end - first;
+}
+
+/* Finds the scene made of a list that a scene leads back to (itself when it was made of one). */
+static struct paint_scene *
+scene_first(
+	const struct paint_scene *scene)
+{
+	const struct paint_scene *first;
+
+	/* From each to the one it shares, which it holds. */
+	first = scene;
+	while (first->base != NULL)
+		first = first->base;
+
+	/* Succeeded: the one made of a list. */
+	return (struct paint_scene *)first;
+}
+
+/*
+ * Gives a scene made of another the room for count items, none in it yet:
+ * one a scene before it left, the oldest that is large enough and not far
+ * too large, or a new one.  Reports 0 or ENOMEM.
+ */
+static int
+scene_room(
+	struct paint_scene *scene,
+	size_t count)
+{
+	struct paint_scene *first;
+	struct paint_sheet *sheet;
+	size_t index;
+
+	/* No items need none. */
+	if (count == 0)
+		return 0;
+
+	/* A room left by a scene no one draws any longer, the oldest first (each is used again before its scene's changes are forgotten). */
+	first = scene_first(scene);
+	sheet = NULL;
+	for (index = PAINT_SCENE_SPARES; index > 0 && sheet == NULL; index--) {
+		sheet = portable_atomic_exchange(&first->spares[index - 1U], NULL, PORTABLE_ACQ_REL);
+		if (sheet != NULL && (sheet->capacity < count || sheet->capacity / 2U > count)) {
+			scene_sheet_release(sheet);
+			sheet = NULL;
+		}
+	}
+
+	/* None, or not of the size: a new one. */
+	if (sheet == NULL) {
+		if (count > SIZE_MAX / sizeof(struct paint_item))
+			return ENOMEM;
+		sheet = calloc(1, sizeof(*sheet));
+		if (sheet == NULL)
+			return ENOMEM;
+		sheet->items = malloc(count * sizeof(struct paint_item));
+		if (sheet->items == NULL) {
+			free(sheet);
+			return ENOMEM;
+		}
+		sheet->capacity = count;
+		wb_stats_memory_add(WB_MEMORY_LIST, (int64_t)(count * sizeof(struct paint_item)));
+	}
+
+	/* Succeeded: the scene's items go into it. */
+	scene->sheet = sheet;
+	scene->list.items.items = sheet->items;
+	scene->list.items.count = 0;
+	scene->list.items.capacity = sheet->capacity;
+	scene->list.stats_bytes = sheet->capacity * sizeof(struct paint_item);
+	return 0;
+}
+
+/*
+ * Gives a scene made of old items that are old's, in a room of its own:
+ * over the items of a scene before old, only those that changed since are
+ * written.  slots tells that the caller writes the items of the plain
+ * slots itself, which may then be anything.  *written is how many items
+ * were written.  Reports 0 or ENOMEM.
+ */
+static int
+scene_items_take(
+	struct paint_scene *scene,
+	const struct paint_scene *old,
+	int slots,
+	size_t *written)
+{
+	size_t count;
+	int followed;
+	int error;
+
+	/* The room. */
+	*written = 0;
+	count = old->list.items.count;
+	error = scene_room(scene, count);
+	if (error != 0)
+		return error;
+	if (count == 0)
+		return 0;
+
+	/* What changed since the scene that left it, or every item. */
+	followed = scene_items_follow(scene, old, slots, written);
+	if (!followed) {
+		memcpy(scene->list.items.items, old->list.items.items, count * sizeof(struct paint_item));
+		*written = count;
+	}
+	scene->list.items.count = count;
+
+	/* Succeeded: the items are old's. */
+	return 0;
+}
+
+/*
+ * Writes old's items over those a scene before it left in a scene's room
+ * where any scene since changed them; reports whether it did: not when
+ * the room is new, when the scene that left it is not one old was made of
+ * whose changes since are kept, or when they are as many as the items.
+ */
+static int
+scene_items_follow(
+	struct paint_scene *scene,
+	const struct paint_scene *old,
+	int slots,
+	size_t *written)
+{
+	const struct scene_step *steps[SCENE_STEPS];
+	const struct scene_step *step;
+	const struct paint_scene *first;
+	const struct paint_edit *edit;
+	const struct paint_item *from;
+	struct paint_item *items;
+	uint64_t state;
+	size_t step_count;
+	size_t total;
+	size_t index;
+	size_t at;
+
+	/* Items of a scene of as many as old's. */
+	first = scene_first(scene);
+	if (scene->sheet->state == 0U || scene->sheet->count != old->list.items.count || first->history == NULL)
+		return 0;
+
+	/* The scenes from old back to the one that left them. */
+	step_count = 0;
+	total = 0;
+	for (state = old->state; state != scene->sheet->state; state = step->prior) {
+		if (step_count == SCENE_STEPS)
+			return 0;
+		step = scene_step_find(first->history, state);
+		if (step == NULL)
+			return 0;
+		steps[step_count++] = step;
+		for (at = 0; at < step->edits.count; at++) {
+			edit = wb_vector_at(&step->edits, at);
+			if (!slots || !edit->slot)
+				total += edit->end - edit->first;
+		}
+	}
+	if (total >= old->list.items.count)
+		return 0;
+
+	/* What each changed, as old has it. */
+	items = scene->list.items.items;
+	from = old->list.items.items;
+	for (index = 0; index < step_count; index++) {
+		for (at = 0; at < steps[index]->edits.count; at++) {
+			edit = wb_vector_at(&steps[index]->edits, at);
+			if (slots && edit->slot)
+				continue;
+			memcpy(&items[edit->first], &from[edit->first], (edit->end - edit->first) * sizeof(*items));
+		}
+	}
+
+	/* Succeeded: the items are old's. */
+	*written = total;
+	return 1;
+}
+
+/*
+ * Reports how long the caller may wait before paint_scene_spare_sweep lets
+ * the rooms kept for the next scenes go (ms), or -1 when none is kept.
+ */
+int
+paint_scene_spare_timeout(
+	const struct paint_scene *scene)
+{
+	const struct paint_scene *first;
+	int64_t left;
+
+	/* Only while scenes are made of another. */
+	if (scene == NULL)
+		return -1;
+	first = scene_first(scene);
+	if (first->history == NULL || first->history->made_us == 0)
+		return -1;
+
+	/* What is left of the time it is kept. */
+	left = SCENE_SPARE_KEEP_MS - (wb_stats_now_us() - first->history->made_us) / 1000;
+	if (left < 0)
+		left = 0;
+	return (int)left;
+}
+
+/* Lets the rooms kept for the next scenes go when none was made for a while (nothing moves any longer). */
+void
+paint_scene_spare_sweep(
+	const struct paint_scene *scene)
+{
+	struct paint_scene *first;
+	int left;
+
+	/* Not yet, or none. */
+	left = paint_scene_spare_timeout(scene);
+	if (left != 0)
+		return;
+
+	/* The items, which no scene has. */
+	first = scene_first(scene);
+	first->history->made_us = 0;
+	scene_spares_release(first);
+}
+
+/* Finds what the scene of a number changed of the one it was made of, or NULL when it is not kept. */
+static const struct scene_step *
+scene_step_find(
+	const struct paint_scene_history *history,
+	uint64_t state)
+{
+	size_t index;
+
+	/* Each one kept (a place not used yet has the number 0, no scene's). */
+	for (index = 0; index < SCENE_STEPS; index++) {
+		if (history->steps[index].state == state)
+			return &history->steps[index];
+	}
+
+	/* None. */
+	return NULL;
+}
+
+/*
+ * Gives a scene made of old its number, and keeps what it changed of old's
+ * items (edits, whose contents are taken; NULL: not told, no room of a
+ * scene before it can be followed to one after it).  Reports 0 or ENOMEM.
+ */
+static int
+scene_step_note(
+	struct paint_scene *scene,
+	const struct paint_scene *old,
+	struct wb_vector *edits)
+{
+	struct paint_scene_history *history;
+	struct paint_scene *first;
+	struct scene_step *step;
+
+	/* The history, made with the first scene made of another. */
+	first = scene_first(scene);
+	history = first->history;
+	if (history == NULL) {
+		history = calloc(1, sizeof(*history));
+		if (history == NULL)
+			return ENOMEM;
+		history->next = first->state + 1U;
+		first->history = history;
+	}
+
+	/* The number. */
+	scene->state = history->next;
+	history->next++;
+	history->made_us = wb_stats_now_us();
+	if (edits == NULL)
+		return 0;
+
+	/* What it changed, over the oldest kept. */
+	step = &history->steps[history->at];
+	history->at = (history->at + 1U) % SCENE_STEPS;
+	if (step->state != 0U)
+		wb_vector_release(&step->edits);
+	step->state = scene->state;
+	step->prior = old->state;
+	step->edits = *edits;
+	wb_vector_init(edits, sizeof(struct paint_edit));
+
+	/* Succeeded: it is kept. */
+	return 0;
+}
+
+/* Frees what the last scenes changed (NULL is nothing). */
+static void
+scene_history_release(
+	struct paint_scene_history *history)
+{
+	size_t index;
+
+	/* None was made. */
+	if (history == NULL)
+		return;
+
+	/* Each one kept. */
+	for (index = 0; index < SCENE_STEPS; index++) {
+		if (history->steps[index].state != 0U)
+			wb_vector_release(&history->steps[index].edits);
+	}
+	free(history);
+}
+
+/* Frees the rooms a scene made of a list keeps for the next ones. */
+static void
+scene_spares_release(
+	struct paint_scene *first)
+{
+	struct paint_sheet *sheet;
+	size_t index;
+
+	/* Each one, taken as the next scene would (another may be left by the drawing thread meanwhile). */
+	for (index = 0; index < PAINT_SCENE_SPARES; index++) {
+		sheet = portable_atomic_exchange(&first->spares[index], NULL, PORTABLE_ACQ_REL);
+		scene_sheet_release(sheet);
+	}
+}
+
+/* Frees the room of a scene's items (NULL is nothing), and the bytes counted for it. */
+static void
+scene_sheet_release(
+	struct paint_sheet *sheet)
+{
+	/* None. */
+	if (sheet == NULL)
+		return;
+
+	/* The items, then the record of them. */
+	wb_stats_memory_add(WB_MEMORY_LIST, -(int64_t)(sheet->capacity * sizeof(struct paint_item)));
+	free(sheet->items);
+	free(sheet);
+}
+
+/* Notes that a scene being made changed its items from first to end (one more run, or the last one longer).  0 or ENOMEM. */
+int
+paint_edit_add(
+	struct wb_vector *edits,
+	size_t first,
+	size_t end,
+	int slot)
+{
+	struct paint_edit edit;
+	struct paint_edit *last;
+	int error;
+
+	/* Right after the last one, or the same again. */
+	if (edits->count != 0) {
+		last = wb_vector_at(edits, edits->count - 1U);
+		if (last->slot == slot && first >= last->first && first <= last->end) {
+			if (end > last->end)
+				last->end = end;
+			return 0;
+		}
+	}
+
+	/* One more. */
+	edit.first = first;
+	edit.end = end;
+	edit.slot = slot;
+	error = wb_vector_push(edits, &edit);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: it is noted. */
+	return 0;
 }
 
 /* Tells whether items hold a frame committed apart, a video, or a picture a layer shows (a scene made again of a frame's items leaves them to a whole paint). */
@@ -1825,7 +2288,7 @@ scene_spans(
 		    (lone || clips < base ||
 		    (clips == base && (index - span.first >= SCENE_SPAN_ITEMS || item->pin != pin || item->kind == PAINT_UNCLIP || far)))) {
 			span.end = index;
-			if (wb_vector_push(&runs, &span) != 0)
+			if (scene_span_push(&runs, &span) != 0)
 				goto done;
 			open = 0;
 		}
@@ -1835,6 +2298,8 @@ scene_spans(
 			span.top = INT64_MAX;
 			span.bottom = INT64_MIN;
 			span.reach = 1;
+			span.loose = 0;
+			span.grouped = 0;
 			pin = item->pin;
 			base = clips;
 			lone = far;
@@ -1843,27 +2308,28 @@ scene_spans(
 
 		/* An item of another pin inside clips or groups: the run may be anywhere. */
 		if (item->pin != pin)
-			span.reach = 0;
+			span.loose = 1;
 
 		/* The clips and groups it opens and closes; one it did not open, or a group that leaves a clip open, makes the run walked. */
 		if (item->kind == PAINT_CLIP) {
 			if (lone)
-				span.reach = 0;
+				span.loose = 1;
 			clips++;
 		} else if (item->kind == PAINT_UNCLIP) {
 			if (clips <= base || (groups > 0 && groups <= SCENE_SPAN_DEPTH && clips <= opened[groups - 1]))
-				span.reach = 0;
+				span.loose = 1;
 			if (clips > 0)
 				clips--;
 		} else if (item->kind == PAINT_GROUP) {
 			if (groups < SCENE_SPAN_DEPTH)
 				opened[groups] = clips;
 			else
-				span.reach = 0;
+				span.loose = 1;
+			span.grouped = 1;
 			groups++;
 		} else if (item->kind == PAINT_GROUP_END) {
 			if (groups == 0 || (groups <= SCENE_SPAN_DEPTH && clips != opened[groups - 1]))
-				span.reach = 0;
+				span.loose = 1;
 			if (groups > 0)
 				groups--;
 		}
@@ -1883,8 +2349,8 @@ scene_spans(
 	/* The last run, which ends with the list (left open, it is walked). */
 	span.end = list->items.count;
 	if (clips != base || groups != 0)
-		span.reach = 0;
-	if (wb_vector_push(&runs, &span) != 0)
+		span.loose = 1;
+	if (scene_span_push(&runs, &span) != 0)
 		goto done;
 
 	/* Succeeded: the runs, in the arena at the size they came to. */
@@ -1897,6 +2363,147 @@ scene_spans(
 
 done:
 	wb_vector_release(&runs);
+}
+
+/* Puts a run that ended after those before it (a loose one draws anywhere).  0 or ENOMEM. */
+static int
+scene_span_push(
+	struct wb_vector *runs,
+	struct paint_span *span)
+{
+	/* What its clips, groups and pins do not let be passed over. */
+	if (span->loose)
+		span->reach = 0;
+	return wb_vector_push(runs, span);
+}
+
+/*
+ * Gives a list the runs of old, a list of as many items that differ only
+ * where edits says, in the list's own arena, those the differences touch
+ * with the rows their items draw in now.  Reports whether it did: not when
+ * old has none, when an item is of another kind or another pin than old's
+ * (where the runs start and end follows from these alone), or without
+ * memory; the list's runs are then to be made (scene_spans).
+ */
+static int
+scene_spans_follow(
+	struct paint_list *list,
+	const struct paint_list *old,
+	const struct wb_vector *edits)
+{
+	const struct paint_edit *edit;
+	const struct paint_item *items;
+	const struct paint_item *before;
+	struct paint_span *spans;
+	int64_t top;
+	int64_t bottom;
+	int64_t top_before;
+	int64_t bottom_before;
+	size_t index;
+	size_t run;
+	size_t looked;
+	size_t at;
+	int reach;
+	int reach_before;
+
+	/* The runs of old, whose items are of the kinds and the pins of the list's. */
+	if (old->spans == NULL || old->items.count != list->items.count)
+		return 0;
+	items = list->items.items;
+	before = old->items.items;
+	for (at = 0; at < edits->count; at++) {
+		edit = wb_vector_at(edits, at);
+		for (index = edit->first; index < edit->end; index++) {
+			if (items[index].kind != before[index].kind || items[index].pin != before[index].pin)
+				return 0;
+		}
+	}
+
+	/* A copy of them. */
+	spans = wb_arena_alloc(&list->arena, old->span_count * sizeof(*spans));
+	if (spans == NULL)
+		return 0;
+	memcpy(spans, old->spans, old->span_count * sizeof(*spans));
+	list->spans = spans;
+	list->span_count = old->span_count;
+
+	/* The rows of each run that holds an item that draws in other rows now. */
+	looked = SIZE_MAX;
+	for (at = 0; at < edits->count; at++) {
+		edit = wb_vector_at(edits, at);
+		for (index = edit->first; index < edit->end; index++) {
+			top = 0;
+			bottom = 0;
+			top_before = 0;
+			bottom_before = 0;
+			reach = scene_reach(&items[index], &top, &bottom);
+			reach_before = scene_reach(&before[index], &top_before, &bottom_before);
+			if (reach == reach_before && top == top_before && bottom == bottom_before)
+				continue;
+			run = scene_span_at(list, index);
+			if (run != looked)
+				scene_span_rows(list, &spans[run]);
+			looked = run;
+		}
+	}
+
+	/* Succeeded: the runs are those the list would be given. */
+	return 1;
+}
+
+/* Finds the run of a list that holds the item at an index (the runs hold every item). */
+static size_t
+scene_span_at(
+	const struct paint_list *list,
+	size_t index)
+{
+	size_t low;
+	size_t high;
+	size_t middle;
+
+	/* The last run that starts at it or before it. */
+	low = 0;
+	high = list->span_count;
+	while (high - low > 1U) {
+		middle = low + (high - low) / 2U;
+		if (list->spans[middle].first <= index)
+			low = middle;
+		else
+			high = middle;
+	}
+
+	/* Succeeded: the run. */
+	return low;
+}
+
+/* Finds again the rows a run's items can draw in, and whether it may be passed over. */
+static void
+scene_span_rows(
+	const struct paint_list *list,
+	struct paint_span *span)
+{
+	const struct paint_item *item;
+	int64_t top;
+	int64_t bottom;
+	size_t index;
+	int reach;
+
+	/* Each item's, as they are found when the runs are made. */
+	span->top = INT64_MAX;
+	span->bottom = INT64_MIN;
+	span->reach = !span->loose;
+	for (index = span->first; index < span->end; index++) {
+		item = wb_vector_at(&list->items, index);
+		reach = scene_reach(item, &top, &bottom);
+		if (reach == 0)
+			span->reach = 0;
+		if (reach <= 0)
+			continue;
+		if (top < span->top)
+			span->top = top;
+		if (bottom > span->bottom)
+			span->bottom = bottom;
+	}
 }
 
 /* Tells whether the clip at an index of a list does not end within SCENE_SPAN_ITEMS items. */

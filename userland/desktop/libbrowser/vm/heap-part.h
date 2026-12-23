@@ -22,6 +22,7 @@
 
 /* The room kept before a large cell for its header, a multiple of the cell alignment. */
 #define HEAP_LARGE_HEADER	32U
+_Static_assert(sizeof(struct vm_large) <= HEAP_LARGE_HEADER, "the header of a large cell fits before it");
 
 /* How many cells the mark stack has room for at first (it doubles when full). */
 #define HEAP_MARK_STACK_MIN	1024U
@@ -86,6 +87,19 @@ heap_clear_bit(
 {
 	/* Clears the bit. */
 	bits[index / 8U] = (uint8_t)(bits[index / 8U] & ~(1U << (index % 8U)));
+}
+
+/* Reads 64 bits of a bitmap (or 8 cards), which begin at a byte that is a multiple of 8, for a test of all of them at once. */
+static __inline uint64_t
+heap_word(
+	const uint8_t *bytes,
+	uint32_t at)
+{
+	uint64_t word;
+
+	/* The bytes, in the machine's order. */
+	memcpy(&word, bytes + at, sizeof(word));
+	return word;
 }
 
 /* Finds the address of a cell of a block by its index. */

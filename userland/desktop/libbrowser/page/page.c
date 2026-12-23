@@ -47,8 +47,8 @@
 /* The physical memory above which a page's heap takes the larger young pool. */
 #define PAGE_YOUNG_LARGE_MEMORY	((uint64_t)2U * 1024U * 1024U * 1024U)
 
-/* How many times more a layout is made at most for the query containers' sizes. */
-#define PAGE_CONTAINER_PASSES	2
+/* How many times more a layout is made at most for the query containers' sizes (nested containers settle one level a time). */
+#define PAGE_CONTAINER_PASSES	8
 
 /* The deepest element nesting the style dump descends (the parser caps nesting too). */
 #define PAGE_DUMP_DEPTH		512
@@ -186,7 +186,8 @@ static void page_paint_patch_note(struct page_paint_patch *walk, const struct la
 static int page_paint_patch_one(struct page *page, struct layout_tree *tree, struct layout_box *box, const struct css_style *from, struct page_paint_patch *walk);
 static int page_paint_patch_walk(struct page *page, struct layout_tree *tree, int patch, struct page_paint_patch *walk);
 static int page_paint_patch_pseudos(struct page *page, struct layout_tree *tree, struct layout_box *box, const struct css_style *from, int patch, struct page_paint_patch *walk);
-static int page_paint_pseudo_look(struct page *page, struct layout_tree *tree, struct layout_box *child, const struct css_style *from, struct page_paint_patch *walk);
+static int page_paint_pseudo_look(struct page *page, struct layout_tree *tree, struct layout_box *child, const struct css_style *from, int moving, struct page_paint_patch *walk);
+static int page_paint_pseudo_wrapped(const struct layout_box *box, int pseudo, int depth);
 static int page_paint_pseudo_patch(struct layout_tree *tree, struct layout_box *child, struct page_paint_patch *walk);
 static int page_paint_pseudo_moving(const struct page *page, const struct dom_node *node);
 static size_t page_paint_marked(struct page *page, size_t *contents);
@@ -200,6 +201,7 @@ static int page_paint_patch_texts(struct layout_tree *tree, struct layout_box *b
 static struct layout_box *page_lines_of(const struct layout_box *box);
 static int page_paint_color_patchable(const struct layout_box *box, const struct layout_box *element_box, int depth);
 static void page_paint_patch_own_lines(struct layout_box *box);
+static void page_paint_patch_box_lines(struct layout_box *box);
 static const struct css_style *page_paint_contents_text(struct page *page, const struct layout_box *box);
 static const struct css_style *page_paint_contents_kept(struct page *page, const struct dom_node *node);
 static int page_paint_boxless(struct page *page, const struct dom_node *node);
@@ -227,6 +229,7 @@ static int page_xhtml_script_eligible(const struct dom_node *node, const struct 
 static int page_load_document(struct page *page, const unsigned char *bytes, size_t length, const char *mime, size_t mime_length);
 static int page_parse_html(struct page *page, const unsigned char *bytes, size_t length, const char *mime, size_t mime_length);
 static int page_parse_start(struct page *page, const unsigned char *bytes, size_t length, const char *mime, size_t mime_length, int *pieces);
+static int page_encoding_pieces(int encoding);
 static int page_parse_feed(struct page *page, const unsigned char *bytes, size_t end);
 static int page_parse_end(struct page *page, const unsigned char *bytes, size_t length);
 
@@ -234,6 +237,11 @@ static int page_load_html_typed(struct page *page, const unsigned char *bytes, s
 static int page_finish_html(struct page *page, int started);
 static int page_file_xhtml(const char *path);
 static int page_link_visited(void *context, struct dom_element *element);
+static int page_containers_note(struct page *page, const struct layout_tree *tree);
+static int page_containers_walk(struct page *page, const struct layout_box *box, int depth);
+static int page_containers_order(const void *left, const void *right);
+static struct page_container *page_containers_find(struct page *page, const struct dom_element *element);
+static void page_containers_drop(struct page *page, const struct dom_node *node);
 static int page_container_size(void *context, const struct dom_element *container, float *width, float *height);
 static int page_container_size_in(void *context, const struct dom_element *container, float *width, float *height);
 static int page_containers_moved(const struct css_engine *engine, const struct layout_tree *tree);
@@ -250,6 +258,7 @@ static int page_attribute_styled(void *context, const struct dom_element *elemen
 /*
  * Sizes a page's young pool by the machine: the larger one when it has more
  * than 2 GiB of physical memory or does not tell, the small one otherwise.
+ * The heap makes young cells only when the environment asks (VM_GC_YOUNG).
  */
 static void
 page_choose_young(
@@ -405,6 +414,7 @@ page_create_in(
 	page_modules_init(created);
 	page_frames_init(created);
 	wb_vector_init(&created->visited_urls, sizeof(char *));
+	wb_vector_init(&created->containers, sizeof(struct page_container));
 	wb_vector_init(&created->base_marks, sizeof(struct page_base_mark));
 
 	/* Keeps the cells the page's own fields refer to alive (none yet). */
@@ -503,6 +513,7 @@ page_trace(
 	page_trace_slot(heap, (struct vm_cell **)&page->document);
 	page_trace_slot(heap, &page->realm_cell);
 	page_trace_slot(heap, (struct vm_cell **)&page->focused);
+	page_trace_slot(heap, (struct vm_cell **)&page->focus_dropped);
 	page_trace_slot(heap, (struct vm_cell **)&page->focus_document);
 
 	/* What the input scrolls and presses. */
@@ -511,6 +522,10 @@ page_trace(
 	page_trace_slot(heap, (struct vm_cell **)&page->list_pressed);
 	page_trace_slot(heap, (struct vm_cell **)&page->list_anchor);
 	page_trace_slot(heap, (struct vm_cell **)&page->range_pressed);
+
+	/* The elements the mouse's :hover was given to. */
+	for (chain = 0; chain < PAGE_POINTER_CHAIN_MAX; chain++)
+		page_trace_slot(heap, (struct vm_cell **)&page->hover.items[chain]);
 
 	/* Each pointer's elements. */
 	for (index = 0; index < PAGE_POINTERS_MAX; index++) {
@@ -522,6 +537,7 @@ page_trace(
 		page_trace_slot(heap, (struct vm_cell **)&pointer->down);
 		page_trace_slot(heap, (struct vm_cell **)&pointer->click);
 		page_trace_slot(heap, (struct vm_cell **)&pointer->link);
+		page_trace_slot(heap, (struct vm_cell **)&pointer->slider);
 		for (chain = 0; chain < PAGE_POINTER_CHAIN_MAX; chain++)
 			page_trace_slot(heap, (struct vm_cell **)&pointer->over_chain[chain]);
 	}
@@ -580,6 +596,9 @@ page_destroy(
 	if (page->shared != NULL)
 		page_record_url(page);
 
+	/* The document a paste was for is no root of a heap that lasts. */
+	page_clipboard_drop(page);
+
 	/* A parse that was not ended goes first (its parser reads the document the heap frees). */
 	page_load_abort(page);
 
@@ -590,6 +609,7 @@ page_destroy(
 		layout_release(&page->layout);
 	if (page->previous_laid_out)
 		layout_release(&page->previous_layout);
+	wb_vector_release(&page->containers);
 	page_child_tree_release(page);
 	page_unskipped_release(page);
 	if (page->transition_on)
@@ -815,9 +835,7 @@ page_parse_start(
 
 	/* The scripts the parser runs see the encoding as document.characterSet. */
 	page->document->character_set = encoding;
-	*pieces = encoding == WB_ENCODING_UTF_8 || encoding == WB_ENCODING_X_USER_DEFINED ||
-	    encoding == WB_ENCODING_BIG5 || encoding == WB_ENCODING_EUC_JP || encoding == WB_ENCODING_SHIFT_JIS || encoding == WB_ENCODING_EUC_KR ||
-	    (encoding >= WB_ENCODING_SINGLE_BYTE_FIRST && encoding < WB_ENCODING_SINGLE_BYTE_FIRST + WB_ENCODING_SINGLE_BYTE_COUNT);
+	*pieces = page_encoding_pieces(encoding);
 
 	/* Parses the text into the document, with scripting unless its sandbox forbids scripts: each script runs when the parser reaches its end. */
 	error = html_parser_create(&parser, page->document, (page->window->sandbox & BIND_SANDBOX_SCRIPTS) == 0);
@@ -832,6 +850,23 @@ page_parse_start(
 
 	/* Succeeded: the parser waits for the text. */
 	return 0;
+}
+
+/*
+ * Tells whether a document in an encoding may be given to the parser in
+ * pieces cut before a "<" (page_parse_start says which).
+ */
+static int
+page_encoding_pieces(
+	int encoding)
+{
+	/* UTF-8, x-user-defined and the two-byte ones whose second byte is never a "<". */
+	if (encoding == WB_ENCODING_UTF_8 || encoding == WB_ENCODING_X_USER_DEFINED || encoding == WB_ENCODING_BIG5 ||
+	    encoding == WB_ENCODING_EUC_JP || encoding == WB_ENCODING_SHIFT_JIS || encoding == WB_ENCODING_EUC_KR)
+		return 1;
+
+	/* The single-byte ones. */
+	return encoding >= WB_ENCODING_SINGLE_BYTE_FIRST && encoding < WB_ENCODING_SINGLE_BYTE_FIRST + WB_ENCODING_SINGLE_BYTE_COUNT;
 }
 
 /* Aborts the parse of the page's document under way (no event: the window's readiness is the caller's): 1 when there was one. */
@@ -982,6 +1017,59 @@ page_load_start(
 
 	/* Succeeded: no byte was fed yet. */
 	return 0;
+}
+
+/*
+ * Adds more of the document's bytes to a parse begun with page_load_start,
+ * as they come; page_load_feed then feeds them.  Returns 0, EINVAL when no
+ * parse is under way, or ENOMEM.
+ */
+int
+page_load_append(
+	struct page *page,
+	const unsigned char *bytes,
+	size_t length)
+{
+	int error;
+
+	/* Only a parse under way keeps its bytes. */
+	if (page->parser == NULL)
+		return EINVAL;
+	error = wb_buffer_append(&page->parse_source, bytes, length);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: they wait to be fed. */
+	return 0;
+}
+
+/*
+ * Tells whether a document whose first length bytes are bytes can be read as
+ * the rest of it comes: its encoding is decided by a byte order mark (which
+ * the first three bytes hold) or the Content-Type's charset, not by the text
+ * past what came, and it is one that reads the same in pieces.
+ */
+int
+page_load_pieces(
+	const unsigned char *bytes,
+	size_t length,
+	const char *mime,
+	size_t mime_length)
+{
+	size_t skip;
+	int encoding;
+
+	/* The mark wins, as when the parse starts; else the header's charset. */
+	encoding = wb_encoding_bom(bytes, length, &skip);
+	if (encoding == WB_ENCODING_NONE)
+		encoding = wb_encoding_from_content_type(mime, mime_length);
+	if (encoding == WB_ENCODING_NONE)
+		return 0;
+	if (!wb_encoding_decodes(encoding))
+		encoding = WB_ENCODING_UTF_8;
+
+	/* The encodings that read in pieces. */
+	return page_encoding_pieces(encoding);
 }
 
 /*
@@ -1804,8 +1892,10 @@ page_load_waiting(
 	if (page_images_ready(page))
 		return 1;
 
-	/* The parser-inserted async scripts. */
+	/* The parser-inserted async scripts, and any script that came and is being prepared: it would have run already where it came. */
 	if (page_scripts_pending(page))
+		return 1;
+	if (page_scripts_preparing(page))
 		return 1;
 
 	/* None. */
@@ -1920,8 +2010,8 @@ page_layout_run(
 
 	/*
 	 * The layout: the old one is kept while the new one is made, for the
-	 * sizes of the query containers of the container-relative units
-	 *.
+	 * boxes the new one takes from it (the sizes of its query containers are
+	 * in page->containers).
 	 */
 	if (page->laid_out) {
 		page->previous_layout = page->layout;
@@ -1969,7 +2059,7 @@ page_layout_run(
 	/* The inline svg elements that name an element by id, drawn again (laid out when the picture's size changes) when such an element may have changed. */
 	page_svg_references_mark(page);
 
-	/* The styles of every element a tree is made of, made current before it (the previous layout is the one container sizes come from, so after it was moved aside). */
+	/* The styles of every element a tree is made of, made current before it (with the query containers' sizes of the last layout). */
 	page->restyled = 0;
 	if (page_cache_mode() != PAGE_CACHE_OFF) {
 		started = wb_stats_now_us();
@@ -2207,6 +2297,9 @@ cleanup:
 		memset(&page->previous_layout, 0, sizeof(page->previous_layout));
 	}
 
+	/* The sizes noted may be of a tree that went, so none is known until the next layout. */
+	wb_vector_release(&page->containers);
+
 	/* Failed layout attempts consume neither a new image generation nor the judgements of content-visibility auto. */
 	page->laid_out_images = old_laid_out_images;
 	page->laid_out_auto = old_laid_out_auto;
@@ -2387,7 +2480,11 @@ page_layout_work(
 {
 	struct page_layout_args *args;
 	struct layout_tree *previous;
+	struct layout_tree *again;
 	struct page *page;
+	size_t retired;
+	int aimable;
+	int aimed;
 	int missed;
 	int pass;
 	int error;
@@ -2419,17 +2516,45 @@ page_layout_work(
 	if (error != 0)
 		return error;
 
+	/* The sizes of this layout's query containers, for the styles that ask for them. */
+	error = page_containers_note(page, &page->layout);
+	if (error != 0)
+		return error;
+
 	/*
 	 * A query container the old layout did not have (the first layout), or
 	 * one this layout gave another size than the styles used: the page is
-	 * laid out again with the sizes it has now (twice more at most).
+	 * laid out again with the sizes it has now, until they stand
+	 * (PAGE_CONTAINER_PASSES times more at most).  When
+	 * the styles were made current first and there is a tree to take boxes
+	 * from, only the styles made with another size are computed again, and
+	 * the boxes of the others are taken from this layout; otherwise, or when
+	 * a style that met a container is not kept for its element (a
+	 * pseudo-element's), every style is forgotten and the page is laid out whole.
 	 */
+	aimable = 0;
+	if (page->restyled && previous != NULL)
+		aimable = 1;
 	for (pass = 0; pass < PAGE_CONTAINER_PASSES; pass++) {
-		missed = css_engine_container_missed(page->css);
-		if (!missed)
-			missed = page_containers_moved(page->css, &page->layout);
+		aimed = 0;
+		if (aimable && !css_engine_container_unkept(page->css))
+			aimed = 1;
+
+		/* What the styles that are not kept were made with is read before the retiring below forgets it. */
+		missed = 0;
+		if (!aimed) {
+			missed = css_engine_container_missed(page->css);
+			if (!missed)
+				missed = page_containers_moved(page->css, &page->layout);
+		}
+
+		/* The kept styles made with another size than this layout gives. */
+		retired = css_engine_containers_retire(page->css, page_container_size, page);
+		if (retired != 0)
+			missed = 1;
 		if (!missed)
 			break;
+		wb_stats_add(WB_STAT_LAYOUT_CONTAINER_PASS_COUNT, 1);
 
 		/* This layout is the one the sizes come from now. */
 		if (page->previous_laid_out)
@@ -2437,17 +2562,37 @@ page_layout_work(
 		page->previous_layout = page->layout;
 		page->previous_laid_out = 1;
 		memset(&page->layout, 0, sizeof(page->layout));
-		if (page->motions != NULL)
-			css_motions_layout_retry(page->motions);
-		css_engine_forget_styles(page->css);
+
+		/* The retired styles are computed again; without that walk (or when not aimed) all of them are forgotten. */
+		again = NULL;
+		if (aimed) {
+			error = layout_restyle(page->css, page->document);
+			if (error == 0)
+				again = &page->previous_layout;
+		}
+
+		/*
+		 * Forgetting every style computes them again from what they changed from, so the transitions the layout
+		 * started go first.  The kept styles of an aimed pass keep theirs: a style computed again retargets its own.
+		 */
+		if (again == NULL) {
+			if (page->motions != NULL)
+				css_motions_layout_retry(page->motions);
+			css_engine_forget_styles(page->css);
+		}
 		page->cache.layouts++;
-		error = layout_build_reusing(&page->layout, NULL, page_cache_mode() != PAGE_CACHE_OFF, page->css, &page->text, page->document, page_image_of, page_image_by_url, page, args->width, args->height, layout_from_px((float)page->scroll_x), layout_from_px((float)page->scroll_y), page->transition_on ? &page->transition : NULL);
+		error = layout_build_reusing(&page->layout, again, page_cache_mode() != PAGE_CACHE_OFF, page->css, &page->text, page->document, page_image_of, page_image_by_url, page, args->width, args->height, layout_from_px((float)page->scroll_x), layout_from_px((float)page->scroll_y), page->transition_on ? &page->transition : NULL);
 		page->layout.image_variant = page_image_variant;
 		page->layout.frame_paint = page_frame_paint;
 		page->layout.frame_remote = page_frame_remote;
 		page->layout.clip_lookup = page_svg_clip_shape;
 		page->layout.overlay_lookup = page_media_overlay;
 		page_layout_count(page);
+		if (error != 0)
+			return error;
+
+		/* The sizes of the new tree's query containers. */
+		error = page_containers_note(page, &page->layout);
 		if (error != 0)
 			return error;
 	}
@@ -2526,29 +2671,44 @@ page_restyle_work(
 }
 
 /*
- * Tells whether the boxes of the page's layout have a touch-action other than auto (page->touch_actions_used), which
- * the shell that moves the page for the finger asks to know whether it must wait for the page's answer.  The walk
- * goes down to the depth the layout builds to and keeps the siblings it has yet to visit on a stack of that size.
- * The documents of iframes are not in it.
+ * Tells whether the boxes of the page's layout, or of the iframes it shows, have a touch-action other than auto or are
+ * sliders' (page->touch_actions_used), which the shell that moves the page for the finger asks to know whether it must
+ * wait for the page's answer.
  */
 static void
 page_touch_actions_scan(
 	struct page *page)
 {
+	int used;
+
+	/* The page's own boxes, then the iframes' as they were laid out last. */
+	used = page_touch_actions_find(&page->layout);
+	if (!used)
+		used = page_frames_touch_actions(page);
+	page->touch_actions_used = used;
+}
+
+/*
+ * Tells whether a box of a layout has a touch-action other than auto, or is a slider's (which keeps the fingers that go
+ * along it).  The walk goes down to the depth the layout builds to and keeps the siblings it has yet to visit on a
+ * stack of that size.
+ */
+int
+page_touch_actions_find(
+	const struct layout_tree *tree)
+{
 	const struct layout_box *pending[LAYOUT_DEPTH_MAX + 1];
 	const struct layout_box *box;
 	unsigned depth;
-	int used;
 
 	/* Each box, children first, then the next of its parent's. */
-	used = 0;
 	depth = 0;
-	box = page->layout.root;
-	while (box != NULL && !used) {
-		if (box->style != NULL && box->style->touch_action != 0U) {
-			used = 1;
-			break;
-		}
+	box = tree->root;
+	while (box != NULL) {
+		if (box->style != NULL && box->style->touch_action != 0U)
+			return 1;
+		if (box->control == DOM_CONTROL_RANGE)
+			return 1;
 		if (box->first_child != NULL && depth < LAYOUT_DEPTH_MAX) {
 			pending[depth++] = box->next;
 			box = box->first_child;
@@ -2558,7 +2718,9 @@ page_touch_actions_scan(
 		while (box == NULL && depth > 0)
 			box = pending[--depth];
 	}
-	page->touch_actions_used = used;
+
+	/* None has. */
+	return 0;
 }
 
 /*
@@ -2666,8 +2828,11 @@ page_layout_previous(
 	if (page->visits_generation != page->reuse_visits || page->transition_generation != page->reuse_transition)
 		return NULL;
 
-	/* A page whose last layout (and the styles computed since) asked for the sizes of query containers is laid out whole (the sizes are read from the previous tree). */
-	if (css_engine_container_lookups(page->css) != 0U)
+	/*
+	 * A page with a style of a query container's that is not kept for its element (a pseudo-element's, computed as
+	 * the boxes are made) is laid out whole: nothing tells which of the boxes it would give other sizes.
+	 */
+	if (css_engine_container_unkept(page->css))
 		return NULL;
 	return &page->previous_layout;
 }
@@ -2805,8 +2970,8 @@ page_verify_compare(
 
 /*
  * Lays the document out whole, with an engine that kept nothing (made apart: page->css stays what it was), into a
- * tree of its own, as the page's was.  The query containers' sizes are first those of the tree given (the previous
- * tree, which the page's lookup reads, may have given its boxes to it), then the whole tree's own: it is laid out
+ * tree of its own, as the page's was.  The query containers' sizes are first those of the tree given (the layout it
+ * is compared with), then the whole tree's own: it is laid out
  * again while a size was not known or moved.  With serial the whole tree is made on one thread whatever the page's
  * mode is.  The engine is the caller's to destroy (or to give the page) with the tree.  A failure leaves nothing.
  */
@@ -3040,8 +3205,14 @@ page_layout_verify(
 		css_engine_set_changed(page->css, page_style_changed, page);
 		css_engine_set_painted(page->css, page_style_painted, page);
 		css_engine_set_marks(page->css, 1);
+		page->document->user_states = css_engine_user_states(page->css);
 		if (replaced != NULL)
 			*replaced = 1;
+
+		/* The containers' sizes are the whole tree's now. */
+		error = page_containers_note(page, ours);
+		if (error != 0)
+			return error;
 	} else {
 		page_images_engine_moved(page, fresh, page->css);
 		layout_release(&whole);
@@ -5763,10 +5934,12 @@ page_containers_moved(
 		if (box == NULL)
 			return 1;
 
-		/* Its width or its height moved. */
+		/* Its width moved, or its height when the styles may ask for it (a container of the inline size alone gives none). */
 		difference = layout_to_px(box->width) - width;
 		if (difference > 0.5f || difference < -0.5f)
 			return 1;
+		if (height < 0.0f)
+			continue;
 		difference = layout_to_px(box->height) - height;
 		if (difference > 0.5f || difference < -0.5f)
 			return 1;
@@ -5777,7 +5950,180 @@ page_containers_moved(
 }
 
 /*
- * Finds a query container's content box size in the page's previous
+ * Notes the sizes of the query containers of a layout's tree in
+ * page->containers, ordered by the element's address.  The first box of an
+ * element in tree order gives its size, as layout_box_of takes it.  Without
+ * memory none is noted and ENOMEM is reported.
+ */
+static int
+page_containers_note(
+	struct page *page,
+	const struct layout_tree *tree)
+{
+	struct page_container *noted;
+	struct page_container *kept;
+	size_t index;
+	size_t count;
+	int error;
+
+	/* The sizes of the last tree go. */
+	wb_vector_clear(&page->containers);
+	if (tree->root == NULL)
+		return 0;
+
+	/* Every container's box, in tree order. */
+	error = page_containers_walk(page, tree->root, 0);
+	if (error != 0) {
+		wb_vector_clear(&page->containers);
+		return error;
+	}
+
+	/* Nothing to order. */
+	if (page->containers.count == 0)
+		return 0;
+
+	/* Orders them by element, then drops all but the first box of each. */
+	noted = wb_vector_at(&page->containers, 0);
+	qsort(noted, page->containers.count, sizeof(*noted), page_containers_order);
+	count = 1;
+	for (index = 1; index < page->containers.count; index++) {
+		kept = &noted[count - 1U];
+		if (noted[index].element == kept->element)
+			continue;
+		noted[count] = noted[index];
+		count++;
+	}
+	page->containers.count = count;
+
+	/* Succeeded: the table is the tree's. */
+	return 0;
+}
+
+/* Appends the query containers of a box and its descendants to page->containers, down to the depth layout_box_of looks. */
+static int
+page_containers_walk(
+	struct page *page,
+	const struct layout_box *box,
+	int depth)
+{
+	struct page_container size;
+	const struct layout_box *whole;
+	const struct layout_box *child;
+	int error;
+
+	/* Stops at the depth the layout stops at. */
+	if (depth > LAYOUT_DEPTH_MAX)
+		return 0;
+
+	/* An element's box whose style makes it a container (a part of a split box stands for the split box). */
+	if (box->style != NULL && box->style->container_type != CSS_CONTAINER_NORMAL && box->node != NULL && box->node->type == DOM_ELEMENT) {
+		whole = box;
+		if (box->split_of != NULL)
+			whole = box->split_of;
+		size.element = (const struct dom_element *)box->node;
+		size.width = layout_to_px(whole->width);
+		size.height = layout_to_px(whole->height);
+		size.order = (uint32_t)page->containers.count;
+		error = wb_vector_push(&page->containers, &size);
+		if (error != 0)
+			return error;
+	}
+
+	/* Its children in order. */
+	for (child = box->first_child; child != NULL; child = child->next) {
+		error = page_containers_walk(page, child, depth + 1);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: the subtree's containers are noted. */
+	return 0;
+}
+
+/* Orders two containers' sizes by the element's address, the earlier box of one element first. */
+static int
+page_containers_order(
+	const void *left,
+	const void *right)
+{
+	const struct page_container *first;
+	const struct page_container *second;
+
+	/* Different elements go by address. */
+	first = left;
+	second = right;
+	if ((uintptr_t)first->element < (uintptr_t)second->element)
+		return -1;
+	if ((uintptr_t)first->element > (uintptr_t)second->element)
+		return 1;
+
+	/* One element's boxes go by their place in the tree. */
+	if (first->order < second->order)
+		return -1;
+	if (first->order > second->order)
+		return 1;
+
+	/* Succeeded: the two are one entry. */
+	return 0;
+}
+
+/* Finds an element's entry in page->containers, or NULL. */
+static struct page_container *
+page_containers_find(
+	struct page *page,
+	const struct dom_element *element)
+{
+	struct page_container *noted;
+	size_t low;
+	size_t high;
+	size_t middle;
+
+	/* Halves the run of entries ordered by address. */
+	low = 0;
+	high = page->containers.count;
+	while (low < high) {
+		middle = low + (high - low) / 2U;
+		noted = wb_vector_at(&page->containers, middle);
+		if (noted->element == element)
+			return noted;
+		if ((uintptr_t)noted->element < (uintptr_t)element)
+			low = middle + 1U;
+		else
+			high = middle;
+	}
+
+	/* The element has no entry. */
+	return NULL;
+}
+
+/*
+ * Makes unknown the sizes of the query containers in a subtree that went out
+ * of the document (other elements may be made at the same addresses).
+ */
+static void
+page_containers_drop(
+	struct page *page,
+	const struct dom_node *node)
+{
+	const struct dom_node *walk;
+	struct page_container *size;
+
+	/* A page without containers has nothing to forget. */
+	if (page->containers.count == 0)
+		return;
+
+	/* Each element of the subtree, the shadow trees below it included. */
+	for (walk = node; walk != NULL; walk = dom_shadow_following(walk, node)) {
+		if (walk->type != DOM_ELEMENT)
+			continue;
+		size = page_containers_find(page, (const struct dom_element *)walk);
+		if (size != NULL)
+			size->width = -1.0f;
+	}
+}
+
+/*
+ * Finds a query container's content box size in the page's last
  * layout, for the container-relative units of the style
  * engine; 0 when that layout did not have the container.
  */
@@ -5788,13 +6134,19 @@ page_container_size(
 	float *width,
 	float *height)
 {
+	const struct page_container *size;
 	struct page *page;
 
-	/* The previous layout's box of the container. */
+	/* The last layout's entry of the container. */
 	page = context;
-	if (!page->previous_laid_out)
+	size = page_containers_find(page, container);
+	if (size == NULL || size->width < 0.0f)
 		return 0;
-	return page_container_size_in(&page->previous_layout, container, width, height);
+
+	/* Its content box. */
+	*width = size->width;
+	*height = size->height;
+	return 1;
 }
 
 /* Finds a query container's content box size in a tree (the context); 0 when the tree does not have the container. */
@@ -6033,6 +6385,9 @@ page_update_styles(
 	int pending;
 	int everything;
 	int error;
+
+	/* What left the page loses the states of the user's doings before anything reads them. */
+	page_user_sweep(page);
 
 	/* The base URL the elements' URLs are resolved against, noted before anything reads it. */
 	error = page_base_note(page);
@@ -6560,8 +6915,9 @@ page_paint_patch_walk(
 /*
  * Looks at (patch 0), or gives their new values (patch 1), the boxes of the ::before and ::after of an element's box whose
  * transitions and animations move nothing but their transform and what is only painted (css_motions_pseudo_moves); from is the element's kept
- * style.  The look computes each such pseudo-element's style again and keeps it for the patch.  Returns 0, EAGAIN when the
- * page must be laid out (a pseudo-element that moves something else, or whose box cannot take its new values), or ENOMEM.
+ * style.  When the element's color changes, so do those of its ::before and ::after that move nothing, which inherit it (a rule
+ * for one that makes no box has none).  The look computes each such pseudo-element's style again and keeps it for the patch.
+ * Returns 0, EAGAIN when the page must be laid out (a pseudo-element that moves something else, or whose box cannot take its new values), or ENOMEM.
  */
 static int
 page_paint_patch_pseudos(
@@ -6574,15 +6930,21 @@ page_paint_patch_pseudos(
 {
 	const struct dom_element *element;
 	struct layout_box *child;
+	int recolored;
+	int wrapped;
 	int pseudo;
 	int moves;
 	int error;
 
+	/* Whether they inherit another color (the box has not taken it yet, in the look and in the patch alike). */
+	recolored = 0;
+	if (box->style->color != from->color || box->style->paint_color != from->paint_color)
+		recolored = 1;
 	element = (const struct dom_element *)box->node;
 	for (pseudo = CSS_PSEUDO_ELEMENT_BEFORE; pseudo <= CSS_PSEUDO_ELEMENT_AFTER; pseudo++) {
-		/* A pseudo-element with nothing that runs leaves its box as it is. */
+		/* A pseudo-element with nothing that runs leaves its box as it is, but for the color it inherits. */
 		moves = css_motions_pseudo_moves(page->motions, element, pseudo);
-		if (moves == 0)
+		if (moves == 0 && (!recolored || (from->pseudo_elements & (1 << pseudo)) == 0))
 			continue;
 		if (moves < 0)
 			return EAGAIN;
@@ -6592,6 +6954,12 @@ page_paint_patch_pseudos(
 			if (child->pseudo == pseudo)
 				break;
 		}
+		if (child == NULL && moves == 0) {
+			/* The rules make no box of it, whatever the color. */
+			wrapped = page_paint_pseudo_wrapped(box, pseudo, 0);
+			if (!wrapped)
+				continue;
+		}
 		if (child == NULL)
 			return EAGAIN;
 
@@ -6599,7 +6967,7 @@ page_paint_patch_pseudos(
 		if (patch)
 			error = page_paint_pseudo_patch(tree, child, walk);
 		else
-			error = page_paint_pseudo_look(page, tree, child, from, walk);
+			error = page_paint_pseudo_look(page, tree, child, from, moves, walk);
 		if (error != 0)
 			return error;
 	}
@@ -6608,9 +6976,37 @@ page_paint_patch_pseudos(
 	return 0;
 }
 
+/* Tells whether a pseudo-element's box is in an anonymous block of its element's box (one too deep to look in is taken to have it). */
+static int
+page_paint_pseudo_wrapped(
+	const struct layout_box *box,
+	int pseudo,
+	int depth)
+{
+	const struct layout_box *child;
+	int wrapped;
+
+	/* The box's children, and what the anonymous blocks among them hold. */
+	for (child = box->first_child; child != NULL; child = child->next) {
+		if (child->pseudo == pseudo)
+			return 1;
+		if (child->kind != LAYOUT_ANONYMOUS_BLOCK || child->node != NULL)
+			continue;
+		if (depth >= LAYOUT_DEPTH_MAX)
+			return 1;
+		wrapped = page_paint_pseudo_wrapped(child, pseudo, depth + 1);
+		if (wrapped)
+			return 1;
+	}
+
+	/* No box of it is there. */
+	return 0;
+}
+
 /*
- * Computes the style of a moving pseudo-element again from its element's kept style (from) and tells whether its box in the tree
- * that stands can take it: it still makes a box, its computation moved nothing else, it paints with the same color and custom
+ * Computes the style of a pseudo-element that moves (moving), or that inherits another color, again from its element's kept style
+ * (from) and tells whether its box in the tree that stands can take it: it still makes a box, its computation moved nothing else,
+ * its lines can take its color (page_paint_color_patchable) and nothing the layout reads is made of it, it has the same custom
  * properties, the layout reads the same of what is painted (css_style_paint_fits), and the box can take its opacity and transform
  * (layout_box_paint_patchable).  The style is kept for the patch.
  * Returns 0, EAGAIN, or ENOMEM.
@@ -6621,6 +7017,7 @@ page_paint_pseudo_look(
 	struct layout_tree *tree,
 	struct layout_box *child,
 	const struct css_style *from,
+	int moving,
 	struct page_paint_patch *walk)
 {
 	struct page_pseudo_style kept;
@@ -6652,16 +7049,21 @@ page_paint_pseudo_look(
 
 	/* A computation that started or ended something else is one a layout takes. */
 	moves = css_motions_pseudo_moves(page->motions, element, child->pseudo);
-	if (moves != 1)
+	if (moves != 1 && moves != moving)
 		return EAGAIN;
 
-	/* The box is still made, and its text is painted as it was. */
+	/* The box is still made. */
 	if (style->content_kind == CSS_CONTENT_NONE || style->display == CSS_DISPLAY_NONE)
 		return EAGAIN;
 	if (style->custom != child->style->custom || style->visibility != child->style->visibility)
 		return EAGAIN;
-	if (style->color != child->style->color || style->paint_color != child->style->paint_color)
-		return EAGAIN;
+
+	/* Another color: the lines take it, and no filter nor shape, which the box does not take, is made of it. */
+	if (style->color != child->style->color || style->paint_color != child->style->paint_color) {
+		patchable = page_paint_color_patchable(child, child, 0);
+		if (!patchable || style->current_filters != 0U || style->current_backdrops != 0U || style->shape_outside != NULL)
+			return EAGAIN;
+	}
 
 	/* The box can take the new values of what is painted, and the new opacity and transform. */
 	fits = css_style_paint_fits(child->style, style);
@@ -6700,6 +7102,7 @@ page_paint_pseudo_patch(
 	layout_unit dx;
 	layout_unit dy;
 	int stack_kept;
+	int recolored;
 	int differs;
 	int alike;
 	int turned;
@@ -6725,7 +7128,7 @@ page_paint_pseudo_patch(
 	if (error != 0)
 		return error;
 
-	/* The box itself. */
+	/* The box itself, and what of its lines has its color. */
 	x = child->x;
 	y = child->y;
 	width = child->width;
@@ -6733,9 +7136,12 @@ page_paint_pseudo_patch(
 	dx = child->transform_dx;
 	dy = child->transform_dy;
 	stack_kept = tree->stack_kept;
+	recolored = child->style->paint_color != style->paint_color;
 	error = layout_box_patch_paint(tree, child, style);
 	if (error != 0)
 		return error;
+	if (recolored)
+		page_paint_patch_box_lines(child);
 
 	/* Whether only its transform changed, the box standing where it was. */
 	turned = 0;
@@ -6917,13 +7323,13 @@ page_paint_patch_box(
 			return error;
 	}
 
-	/* The box itself, and the marker and the ellipses of its lines, which have its color. */
+	/* The box itself, and the marker and the ellipses of its lines and an inline box's own fragments (its edges), which have its color. */
 	recolored = box->style->paint_color != from->paint_color;
 	error = layout_box_patch_paint(tree, box, from);
 	if (error != 0)
 		return error;
 	if (recolored)
-		page_paint_patch_own_lines(box);
+		page_paint_patch_box_lines(box);
 
 	/*
 	 * An inline svg's picture, drawn again of the styles and the markup of what is inside it (the table draws it again in
@@ -7065,7 +7471,8 @@ page_paint_patch_texts(
 				return error;
 			continue;
 		}
-		if (child->kind != LAYOUT_TEXT || child->pseudo != 0)
+		/* The letter a ::first-letter took has that one's style, not the element's. */
+		if (child->kind != LAYOUT_TEXT || child->pseudo != 0 || child->first_letter)
 			continue;
 		if (element_box->pseudo == 0 && (child->node == NULL || child->node->parent != element_box->node))
 			continue;
@@ -7159,6 +7566,16 @@ page_paint_patch_own_lines(
 				line->fragments[at].color = box->style->paint_color;
 		}
 	}
+}
+
+/* Gives what an element's or a pseudo-element's box has in lines the color the box paints with now: its own lines', and an inline box's own fragments (its edges). */
+static void
+page_paint_patch_box_lines(
+	struct layout_box *box)
+{
+	page_paint_patch_own_lines(box);
+	if (box->kind == LAYOUT_INLINE)
+		page_paint_patch_fragments(box, box->style->paint_color);
 }
 
 /*
@@ -7373,9 +7790,14 @@ page_change_removed(
 	struct page *page;
 
 	page = context;
+
+	/* What left with a state of the user's doings loses it (the elements around one have it too, so its root tells). */
+	if (node->type == DOM_ELEMENT && ((struct dom_element *)node)->user_state != 0U)
+		page_user_sweep(page);
 	if (page->motions != NULL)
 		css_motions_drop_tree(page->motions, node);
 	page_transitions_drop_tree(node, 0U);
+	page_containers_drop(page, node);
 	if (page->css != NULL && node->type == DOM_ELEMENT)
 		css_engine_invalidate(page->css, (struct dom_element *)node, CSS_RESTYLE_SUBTREE | CSS_RESTYLE_DROP);
 }
@@ -7801,6 +8223,9 @@ page_gather_styles(
 	page->document->control_validity = page_control_validity;
 	page->document->control_validity_context = page;
 	page->document->change_scope_context = page;
+
+	/* The states of the user's doings the sheets name, which a change of one is told for. */
+	page->document->user_states = css_engine_user_states(page->css);
 	if (page_cache_mode() != PAGE_CACHE_OFF) {
 		page->document->change_scope = page_change_scope;
 		css_engine_set_changed(page->css, page_style_changed, page);

@@ -261,7 +261,7 @@ static intptr_t sys_fsync_call(const uintptr_t args[6]);
 static intptr_t sys_stat_path_call(const uintptr_t args[6], int at, int nofollow);
 static intptr_t sys_truncate_call(const uintptr_t args[6], int by_fd);
 static SYSCALL_EXT intptr_t sys_mutation_common(uint32_t number, int old_dirfd, uintptr_t old_address, uintptr_t option, int new_dirfd, uintptr_t new_address);
-static SYSCALL_EXT int mkdir_dot_error(struct cwdinfo *context, const char *pathname);
+static SYSCALL_EXT int taken_dot_error(struct cwdinfo *context, const char *pathname);
 static intptr_t sys_mutation_call(uint32_t number, const uintptr_t args[6]);
 static intptr_t sys_mutation_at_call(uint32_t number, const uintptr_t args[6]);
 static intptr_t sys_umask_call(const uintptr_t args[6]);
@@ -5716,13 +5716,14 @@ sys_truncate_call(
 }
 
 /*
- * Gives the error of a mkdir whose parent lookup refused the last
- * component: EEXIST when it is . or .. and the whole path resolves (the
- * directory is there, as mkdir -p expects), the lookup's own error when it
- * does not, and EINVAL for any other refusal.
+ * Gives the error of a call that asks for a free name (mkdir, link, symlink,
+ * mknod, a rename that may not replace) when the parent lookup refused the
+ * last component: EEXIST when it is . or .., or the path is the root, and the
+ * whole path resolves (the directory is there, as mkdir -p expects), the
+ * lookup's own error when it does not, and EINVAL for any other refusal.
  */
 static SYSCALL_EXT int
-mkdir_dot_error(
+taken_dot_error(
 	struct cwdinfo *context,
 	const char *pathname)
 {
@@ -5849,9 +5850,14 @@ sys_mutation_common(
 	error = namei_parent_path_at(context, pathname, &parent, &name,
 	    storage);
 
-	/* mkdir of . or .. names a directory that is there: EEXIST, as POSIX says. */
-	if (error == EINVAL && number == KERN_SYS_mkdir)
-		error = mkdir_dot_error(context, pathname);
+	/*
+	 * mkdir of the root, . or .. names a directory that is there: EEXIST, as
+	 * POSIX says.  unlink answers EPERM for it, as for any other directory.
+	 */
+	if (error == EINVAL && (number == KERN_SYS_mkdir || number == KERN_SYS_unlink))
+		error = taken_dot_error(context, pathname);
+	if (error == EEXIST && number == KERN_SYS_unlink)
+		error = EPERM;
 	if (error != 0)
 		goto out_held;
 
@@ -5925,6 +5931,10 @@ sys_mutation_common(
 			    &other_parent, &other_name, other_storage);
 			if (error == 0)
 				other_valid = 1;
+
+			/* A rename that may not replace finds the root, . and .. taken. */
+			if (error == EINVAL && (option & RENAME_NOREPLACE) != 0)
+				error = taken_dot_error(other_context, other_pathname);
 		}
 
 		/* Gives the second path's buffer back. */
@@ -7493,7 +7503,7 @@ sys_faccessat_call(
 	return 0;
 }
 
-/* Resolves the parent directory and final component of a path relative to a dirfd. */
+/* Resolves the parent directory and the free last name of a path relative to a dirfd; the root, . and .. are EEXIST. */
 static SYSCALL_EXT int
 sys_parent_path_at(
 	struct process *process,
@@ -7517,7 +7527,12 @@ sys_parent_path_at(
 			return error;
 	}
 
+	/* Finds the directory; a path that leaves no name to make may be there already. */
 	error = namei_parent_path_at(*context, pathname, parent, name, storage);
+	if (error == EINVAL)
+		error = taken_dot_error(*context, pathname);
+
+	/* Gives the descriptor's directory back when there is no parent. */
 	if (error != 0 && *held != NULL) {
 		syscall_context_release(temporary, *held);
 		(void)file_close(*held);
@@ -8025,8 +8040,12 @@ sys_mknodat_call(
 			goto out_credential;
 	}
 
-	/* Creates the node in its parent and releases everything the walk held. */
+	/* Finds the directory; a path that leaves no name to make may be there already. */
 	error = namei_parent_path_at(context, pathname, &parent, &name, storage);
+	if (error == EINVAL)
+		error = taken_dot_error(context, pathname);
+
+	/* Creates the node in its parent and releases everything the walk held. */
 	if (error == 0)
 		mount_vfs_transaction_enter(parent.p_mount);
 	if (error == 0)

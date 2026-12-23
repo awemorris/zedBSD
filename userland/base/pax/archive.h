@@ -70,7 +70,7 @@ const char *portable_name(const char *name);
 /* Ends an archive with its two zero blocks. */
 int finish_archive(void);
 
-/* Lists or extracts the members of archive_file that match the patterns. */
+/* Lists or extracts the members of archive_file that match the patterns; returns 0, 1 when a pattern matched none, or -1 when the archive is bad. */
 int read_archive(int extract, char **patterns, int pattern_count);
 
 /* Places a file opened for update just before the end of the archive it holds. */

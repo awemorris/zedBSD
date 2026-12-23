@@ -233,6 +233,7 @@ primary_offer(
 	(void)device;
 	window = data;
 	window->primary_pending_text = 0;
+	window->primary_pending_utf8 = 0;
 	(void)zwp_primary_selection_offer_v1_add_listener(offer, &offer_listener, window);
 }
 
@@ -255,8 +256,11 @@ primary_selection(
 	/* The new one, and whether it has text. */
 	window->primary_offer = offer;
 	window->primary_offer_text = 0;
-	if (offer != NULL)
+	window->primary_offer_utf8 = 0;
+	if (offer != NULL) {
 		window->primary_offer_text = window->primary_pending_text;
+		window->primary_offer_utf8 = window->primary_pending_utf8;
+	}
 
 	/* The window's input (WS131 p018). */
 	event = keiui_window_push(window, KL_WINDOW_SELECTION);
@@ -284,6 +288,10 @@ primary_type(
 	plain = strcmp(mime_type, PRIMARY_TYPE_PLAIN);
 	if (utf8 == 0 || plain == 0)
 		window->primary_pending_text = 1;
+
+	/* Which of the two (a paste by type asks for the one the owner has). */
+	if (utf8 == 0)
+		window->primary_pending_utf8 = 1;
 }
 
 /* Writes the window's selected text into another client's descriptor. */
@@ -295,25 +303,16 @@ primary_send(
 	int32_t fd)
 {
 	struct kl_window *window;
-	size_t written;
-	ssize_t count;
 
-	/* The whole text, whatever the text type. */
+	/*
+	 * The whole text, whatever the text type, without waiting for the
+	 * reader (it may be a window of this program, read in a later
+	 * dispatch); the descriptor is closed when it is written.
+	 */
 	(void)source;
 	(void)mime_type;
 	window = data;
-	written = 0;
-	while (written < window->primary_length) {
-		count = write(fd, window->primary_text + written, window->primary_length - written);
-		if (count < 0 && errno == EINTR)
-			continue;
-		if (count <= 0)
-			break;
-		written += (size_t)count;
-	}
-
-	/* The reader sees the end. */
-	close(fd);
+	keiui_clipboard_send_text(window, fd, window->primary_text, window->primary_length);
 }
 
 /* Another client's text is the primary selection now: the source goes. */

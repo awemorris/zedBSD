@@ -157,6 +157,85 @@ printf '%s\n' 'ifeq (a,a)  ' 'x = 1' 'else  ' 'x = 2' 'endif  ' 'ifdef x  ' \
 check "blanks: after a directive and a name" "[1] [yy] [3]
 goal" <"$WORK/directives.mk"
 
+# The default goal: the value of .DEFAULT_GOAL is expanded when it is used,
+# and has one name; an empty one leaves the choice to the rules.
+check "default goal: a reference" "all" <<'EOF'
+.DEFAULT_GOAL = $(G)
+x: ; @echo x
+all: ; @echo all
+G = $(H)
+H = all
+EOF
+check "default goal: a reference, expanded at once" "all" <<'EOF'
+G = all
+.DEFAULT_GOAL := $(G)
+G = x
+x: ; @echo x
+all: ; @echo all
+EOF
+check "default goal: blanks around the name" "all" <<'EOF'
+E =
+.DEFAULT_GOAL = $(E) all $(E)
+x: ; @echo x
+all: ; @echo all
+EOF
+check "default goal: a reference to nothing" "x" <<'EOF'
+.DEFAULT_GOAL = $(G)
+x: ; @echo x
+all: ; @echo all
+EOF
+check "default goal: two names" \
+"make: *** .DEFAULT_GOAL contains more than one target.  Stop." <<'EOF'
+G = x all
+.DEFAULT_GOAL = $(G)
+x: ; @echo x
+all: ; @echo all
+EOF
+check "default goal: a goal of the command line" "x" x <<'EOF'
+.DEFAULT_GOAL = x all
+x: ; @echo x
+all: ; @echo all
+EOF
+check "default goal: of the command line" "all" .DEFAULT_GOAL=all <<'EOF'
+.DEFAULT_GOAL = x
+x: ; @echo x
+all: ; @echo all
+EOF
+check "default goal: emptied on the command line" "x" .DEFAULT_GOAL= <<'EOF'
+x: ; @echo x
+all: ; @echo all
+EOF
+
+# A makefile sees the goal that was chosen, and starts the choice again.
+check "default goal: what a makefile sees" "[]
+[foo]
+[]
+[bar]
+[foo]
+foo" <<'EOF'
+$(info [$(.DEFAULT_GOAL)])
+.PHONY: foo
+.hidden: ;
+foo baz: ; @echo $@
+$(info [$(.DEFAULT_GOAL)])
+.DEFAULT_GOAL :=
+$(info [$(.DEFAULT_GOAL)])
+bar other: ; @echo $@
+$(info [$(.DEFAULT_GOAL)])
+.DEFAULT_GOAL := foo
+last: ; @echo $@
+$(info [$(.DEFAULT_GOAL)])
+EOF
+check "default goal: emptied, then the next rule" "bar" <<'EOF'
+foo: ; @echo $@
+.DEFAULT_GOAL :=
+bar: ; @echo $@
+last: ; @echo $@
+EOF
+check "default goal: a name with a blank" "a b" <<'EOF'
+a\ b: ; @echo $@
+EOF
+
 # After a ; in the value of a target's variable a # starts no comment; before
 # it, it does, and an escaped ; is a ; of the value.
 check "target variable: ; and #" "[a;b # c] [a;b c # d] [e ] [a;b;c # d] [a;b ]" <<'EOF'

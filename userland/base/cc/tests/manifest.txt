@@ -106,6 +106,8 @@ ld/ld_sym.c
 ld/ld_tls.c
 ld/ld_version.c
 lib/zc.h
+lib/zc_args.c
+lib/zc_args.h
 lib/zc_diag.c
 lib/zc_elf.h
 lib/zc_elfr.c
@@ -610,6 +612,7 @@ tests/unit/test_x64_frame.c
 tests/unit/test_x64_isel.c
 tests/unit/test_x64_ms_run.c
 tests/unit/test_x64_run.c
+tests/unit/test_zc_args.c
 tests/unit/test_zc_core.c
 tests/unit/test_zc_elf.c
 tests/unit/test_zc_float.c

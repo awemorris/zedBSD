@@ -58,6 +58,7 @@ struct view_scroll_answer {
 /* The most bytes of the focused field's value the published state keeps (browser_view_text_context). */
 #define VIEW_SNAPSHOT_TEXT_MAX	8192U
 
+struct page;
 struct view_front;
 struct view_stats;
 struct net_loader;
@@ -211,6 +212,7 @@ int view_front_compose(struct browser_view *view, const char *preedit, int begin
 int view_front_commit_text(struct browser_view *view, int checked, uint64_t session, const char *text, uint32_t delete_before, uint32_t delete_after);
 int view_front_request_image(struct browser_view *view, float x, float y);
 int view_front_authenticator_answer(struct browser_view *view, uint64_t id, const struct browser_authenticator_result *result);
+int view_front_clipboard_answer(struct browser_view *view, uint64_t id, int error, const struct browser_clipboard_item *plain);
 
 /* The program's calls that wait for the script thread's answer (front.c): a settle, a dump, the page committed as it is now. */
 int view_front_settle(struct browser_view *view, double budget, unsigned flags);
@@ -271,12 +273,18 @@ int view_idle_collect(struct browser_view *view, int wait_ms);
 size_t view_idle_sweep(struct browser_view *view, uint64_t budget_us);
 struct net_loader *view_loader(const struct browser_view *view);
 struct view_stats *view_stats_of(struct browser_view *view);
+struct page *view_page_shown(struct browser_view *view);
+int view_page_loading(const struct browser_view *view, uint32_t *serial);
+void view_front_watched(const struct browser_view *view, int64_t *still_ms, int64_t *play_ms);
 void view_close_page(struct browser_view *view);
 int view_fill_snapshot(struct browser_view *view, struct view_snapshot *snapshot);
 void view_fill_answers(const struct browser_view *view, struct view_snapshot *snapshot);
 int view_commit_scene(struct browser_view *view, struct paint_scene **scene, struct view_place *place);
 void view_frame_opportunity(struct browser_view *view);
 int view_animation_waiting(struct browser_view *view);
+/* Answers for a frame of another agent that did not say in time whether it scrolls for the program's scroll gesture (whether an answer was kept since the last time), and bounds the script thread's wait by that time. */
+int view_scroll_settle(struct browser_view *view);
+void view_scroll_deadline(const struct browser_view *view, int *timeout);
 int view_settle_state(struct browser_view *view, double budget, int *done, int *wait);
 int view_rendering_checkpoint(struct browser_view *view);
 int view_front_yield_wanted(const struct browser_view *view);

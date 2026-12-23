@@ -2610,9 +2610,11 @@ unary_expression(
 	struct fe_expr *operand;
 	const struct fe_token *token;
 	struct zc_loc loc;
+	int from_system;
 
 	token = fe_peek(&ctx->lexer, 0);
 	loc = token->loc;
+	from_system = token->from_system_header;
 	fe_advance(&ctx->lexer);
 
 	/* The operand of an increment or decrement is a unary expression, the others a cast-expression. */
@@ -2622,6 +2624,7 @@ unary_expression(
 		operand = parse_cast(ctx);
 
 	node = operand_node(ctx, kind, &loc, operand);
+	node->from_system_header = from_system;
 
 	/* Succeeded: the operator applied to its operand. */
 	return node;

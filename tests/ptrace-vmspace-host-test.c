@@ -156,13 +156,22 @@ vmspace_user_range_valid(uintptr_t start, size_t size)
 	return size != 0;
 }
 
-struct vm_region *
-vmspace_find_region(struct vmspace *vm, uintptr_t address, size_t size)
+/* The walk over the threads takes the traced process's lock; one CPU runs here. */
+unsigned long spin_lock_irqsave(struct spinlock *lock)
+{ (void)lock; return 0; }
+void spin_unlock_irqrestore(struct spinlock *lock, unsigned long irq)
+{ (void)lock; (void)irq; }
+
+int
+vmspace_region_protection(struct vmspace *vm, uintptr_t address, size_t size,
+    uint32_t *prot, uint32_t *max_prot)
 {
 	check_held(vm);
 	if (address < TARGET_BASE || address + size > TARGET_BASE + TARGET_SIZE)
-		return NULL;
-	return &target_region;
+		return EFAULT;
+	*prot = target_region.prot;
+	*max_prot = target_region.max_prot;
+	return 0;
 }
 
 int
@@ -205,9 +214,11 @@ process_release(struct process *process)
 	released_subject++;
 }
 
-int process_trace_is_tracer(const struct process *process,
+int process_trace_request_begin(struct process *process,
     const struct process *who)
-{ return process == &tracee && who == &tracer; }
+{ return process == &tracee && who == &tracer ? 0 : ESRCH; }
+void process_trace_request_end(struct process *process)
+{ CHECK(process == &tracee && released_subject == 0); }
 
 /*
  * The instruction stream of a page written while it stayed executable is
@@ -242,13 +253,10 @@ int process_continue(struct process *process, int report)
 { (void)process; (void)report; detach_note('c'); return 0; }
 int process_trace_detach(struct process *process, struct process *who)
 { (void)process; (void)who; detach_note('d'); return 0; }
-void process_trace_drop_attach_stop(struct process *process)
-{ (void)process; detach_note('p'); }
 int signal_send_process(struct process *process, int signo)
 { (void)process; (void)signo; return 0; }
 #define UNUSED_STUB(name)						\
 	__asm__(".globl " #name "\n" #name ": ud2\n")
-UNUSED_STUB(cred_may_trace);
 UNUSED_STUB(cred_process_ref);
 UNUSED_STUB(cred_release);
 UNUSED_STUB(hal_task_get_debug_points);
@@ -260,7 +268,6 @@ UNUSED_STUB(hal_task_set_single_step);
 UNUSED_STUB(hal_task_set_user_fpregs);
 UNUSED_STUB(hal_task_set_user_gpregs);
 UNUSED_STUB(hal_task_set_user_vregs);
-UNUSED_STUB(process_cred_ref_set_id);
 UNUSED_STUB(process_trace_attach);
 UNUSED_STUB(process_trace_self);
 
@@ -455,17 +462,18 @@ test_word_forms(void)
 	CHECK(protect_count == 2);
 }
 
-/* A detach drops the attach's SIGSTOP after the detach and before the resume. */
+/*
+ * A detach leaves all it does, the drop of the attach's SIGSTOP and the resume
+ * included, to process_trace_detach() and the end of the request.
+ */
 static void
-test_detach_drops_attach_stop(void)
+test_detach_one_step(void)
 {
 	intptr_t result;
 
 	world_init();
 	CHECK(kern_ptrace(PT_DETACH, tracee.pid, 0, 0, &result) == 0);
-	CHECK(detach_steps == 3);
-	CHECK(detach_log[0] == 'd' && detach_log[1] == 'p' &&
-	    detach_log[2] == 'c');
+	CHECK(detach_steps == 1 && detach_log[0] == 'd');
 }
 
 int
@@ -478,7 +486,7 @@ main(void)
 	test_io_write_dead();
 	test_write_refused();
 	test_word_forms();
-	test_detach_drops_attach_stop();
+	test_detach_one_step();
 	printf("ptrace-vmspace-host-test: PASS\n");
 	return 0;
 }

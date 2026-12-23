@@ -43,7 +43,7 @@ check() {
 
 # Builds the three programs under test.
 $CC $FLAGS -include time.h -o "$WORK/zar" "$B/ar/main.c" \
-    "$B/common/archive.c" "$B/common/archive_index.c" \
+    "$B/cc/lib/zc_args.c" "$B/common/archive.c" "$B/common/archive_index.c" \
     "$B/common/elf_symbols.c" >"$WORK/build.log" 2>&1 &&
 $CC $FLAGS -o "$WORK/znm" "$B/nm/main.c" "$B/common/archive.c" \
     "$B/common/elf_symbols.c" >>"$WORK/build.log" 2>&1 &&

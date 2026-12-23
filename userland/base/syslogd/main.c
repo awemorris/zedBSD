@@ -261,7 +261,7 @@ save_boot_log(
 		return;
 
 	/* Writes the boot log file and flushes it. */
-	descriptor = open(BOOT_LOG_PATH, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+	descriptor = open(BOOT_LOG_PATH, O_WRONLY | O_CREAT | O_TRUNC, 0640);
 	if (descriptor >= 0) {
 		(void)write_all(descriptor, buffer, length);
 		(void)fsync(descriptor);

@@ -7,14 +7,15 @@
 
 /*
  * Unit tests of the words that say how libraries and missing names are treated: --as-needed
- * and --no-as-needed, --push-state and --pop-state, --no-undefined, -z defs and -z undefs,
- * --fatal-warnings, -O with a level, and -export-dynamic.
+ * and --no-as-needed, -Bstatic and -Bdynamic, --push-state and --pop-state, --no-undefined, -z defs and -z undefs,
+ * --fatal-warnings, -O with a level, -export-dynamic, and -rpath with its other name; of what -l finds for a
+ * relocatable output; and of the names an executable leaves to the run-time loader.
  *
  * Each test gives a command line to the linker's own option reader and to lk_link, on
  * x86_64, arm64 and riscv64, with small objects and shared objects made here with the tree's
  * assembler and linker.  The output is read back with the small reader below, which shares
- * no code with the output writer.  The expected lists of needed objects are the ones that
- * ld.lld 23 writes for the same command lines.
+ * no code with the output writer.  The expected lists of needed objects and the bindings of
+ * the imports are the ones that ld.lld 23 writes for the same command lines.
  */
 
 #include <stdio.h>
@@ -46,6 +47,7 @@
 /* The sizes of the entries of the dynamic tables of ELF64. */
 #define SYM_SIZE	24U
 #define DYN_SIZE	16U
+#define RELA_SIZE	24U
 
 /* What dynsym_info answers for a name that is not in the table. */
 #define ABSENT		0xffffffffU
@@ -74,6 +76,7 @@ struct linked {
 
 /*
  * The files the links use.  libuse.so uses b of libb.so and does not say that it needs it.
+ * A file with "unique" in its name is read from the disk, with the binding of `once' changed to the unique one.
  */
 static const struct fixture fixtures[] = {
 	{ "main.o", ".text\n.globl _start\n_start:\nCALL a\nCALL d\n" },
@@ -84,12 +87,33 @@ static const struct fixture fixtures[] = {
 	{ "maybe.o", ".text\n.globl f3\nf3:\n.data\n.p2align 3\n.weak gone\n.quad gone\n" },
 	{ "twice.o", ".text\n.globl f5\nf5:\n.data\n.p2align 3\n.weak gone\n.quad gone\n.quad rename_to_gone\n" },
 	{ "local.o", ".text\n.globl f4\nf4:\nCALL __tls_get_addr\n" },
+	{ "hidden.o", ".text\n.globl f12\nf12:\n.hidden __tls_get_addr\nCALL __tls_get_addr\n" },
+	{ "strong.o", ".text\n.globl f6\nf6:\nCALL w\n" },
+	{ "keep.o", ".text\n.globl _start\n_start:\nCALL k\n" },
+	{ "far.o", ".text\n.globl f7\nf7:\n.weak farfn\nCALL farfn\n.data\n.p2align 3\n.weak faraway\n.quad faraway\n" },
+	{ "secret.o", ".text\n.globl f8\nf8:\n.data\n.p2align 3\n.weak secret\n.hidden secret\n.quad secret\n"
+	    ".weak guarded\n.protected guarded\n.quad guarded\n.weak perthread\n.type perthread,@tls_object\n.quad perthread\n" },
+	{ "inside.o", ".text\n.globl f9\nf9:\n.weak secret\n.hidden secret\nCALL secret\n.weak buried\n.internal buried\nCALL buried\n"
+	    ".weak guarded\n.protected guarded\nCALL guarded\n.data\n.p2align 3\n.quad secret\n.quad buried\n.quad guarded\n" },
+	{ "needs.o", ".text\n.globl f10\nf10:\n.hidden secret\nCALL secret\n" },
 	{ "small.o", ".text\n.globl _start\n_start:\n.data\n.globl x\n.type x,@object\n.size x,4\nx:\t.long 1\n" },
 	{ "large.o", ".comm x,16,8\n" },
+	{ "useonce.o", ".text\n.globl f11\nf11:\n.data\n.p2align 3\n.quad once\n" },
+	{ "plainonce.o", ".data\n.p2align 3\n.globl once\n.type once,@object\n.size once,8\nonce:\t.quad 4\n" },
+	{ "weakonce.o", ".data\n.p2align 3\n.weak once\n.type once,@object\n.size once,8\nonce:\t.quad 5\n" },
+	{ "unique1.o", ".section .data.once,\"awG\",@progbits,once,comdat\n.p2align 3\n.globl once\n.type once,@object\n.size once,8\n"
+	    "once:\t.quad 1\n" },
+	{ "unique2.o", ".section .data.once,\"awG\",@progbits,once,comdat\n.p2align 3\n.globl once\n.type once,@object\n.size once,8\n"
+	    "once:\t.quad 2\n" },
+	{ "unique3.o", ".data\n.p2align 3\n.globl once\n.type once,@object\n.size once,8\nonce:\t.quad 3\n" },
 	{ "liba.so", ".text\n.globl a\n.type a,@function\na:\n" },
 	{ "libb.so", ".text\n.globl b\n.type b,@function\nb:\n" },
 	{ "libd.so", ".text\n.globl d\n.type d,@function\nd:\n" },
 	{ "libw.so", ".text\n.globl w\n.type w,@function\nw:\n" },
+	{ "libk.so", ".text\n.weak k\n.type k,@function\nk:\n" },
+	{ "libsecret.so", ".text\n.globl secret\n.type secret,@function\nsecret:\n.globl buried\n.type buried,@function\nburied:\n"
+	    ".globl guarded\n.type guarded,@function\nguarded:\n" },
+	{ "libunique.so", ".data\n.p2align 3\n.globl once\n.type once,@object\n.size once,8\nonce:\t.quad 6\n" },
 	{ "libuse.so", ".text\n.globl u\n.type u,@function\nu:\nCALL b\n" }
 };
 
@@ -192,6 +216,100 @@ assemble(
 	return object;
 }
 
+/* Gives `once' the binding of a unique name, in every symbol table of a file. */
+static void
+mark_unique(
+	unsigned char *bytes)
+{
+	const unsigned char *header;
+	const unsigned char *string_header;
+	const char *strings;
+	unsigned char *entry;
+	uint64_t table;
+	uint64_t offset;
+	uint64_t size;
+	uint64_t type;
+	unsigned count;
+	unsigned found;
+	unsigned index;
+
+	/* The tables are the sections of type 2 (SHT_SYMTAB) and 11 (SHT_DYNSYM); sh_link names their strings. */
+	found = 0;
+	table = le(bytes + 0x28, 8);
+	count = (unsigned)le(bytes + 0x3c, 2);
+	for (index = 1; index < count; index++) {
+		header = bytes + table + (size_t)index * 64U;
+		type = le(header + 4, 4);
+		if (type != 2U && type != 11U)
+			continue;
+		string_header = bytes + table + (size_t)le(header + 0x28, 4) * 64U;
+		strings = (const char *)bytes + le(string_header + 0x18, 8);
+
+		/* The binding is the upper half of st_info. */
+		size = le(header + 0x20, 8);
+		for (offset = 0; offset < size; offset += SYM_SIZE) {
+			entry = bytes + le(header + 0x18, 8) + offset;
+			if (strcmp(strings + le(entry, 4), "once") != 0)
+				continue;
+			entry[4] = (unsigned char)((ZC_STB_GNU_UNIQUE << 4) | (entry[4] & 0xfU));
+			found++;
+		}
+	}
+
+	/* The file has the name. */
+	CHECK(found != 0);
+}
+
+/* Changes the binding of `once' in a file on the disk. */
+static void
+mark_file_unique(
+	const char *path)
+{
+	struct zc_buf image;
+	int status;
+
+	/* Reads the file, and writes it back. */
+	zc_buf_init(&image);
+	status = zc_file_read(path, &image);
+	CHECK_I64(status, 0);
+	if (status == 0) {
+		mark_unique(image.data);
+		status = zc_file_write(path, image.data, image.length, 0644);
+		CHECK_I64(status, 0);
+	}
+	zc_buf_free(&image);
+}
+
+/* Writes the objects that are read from the disk. */
+static void
+make_unique_objects(void)
+{
+	struct zc_diag diag;
+	struct zc_obj *object;
+	struct zc_buf image;
+	char path[PATH_MAX_HERE];
+	size_t index;
+	int status;
+
+	/* Their names start with "unique". */
+	zc_diag_init(&diag, "as", stderr);
+	for (index = 0; index < sizeof(fixtures) / sizeof(fixtures[0]); index++) {
+		if (strncmp(fixtures[index].name, "unique", 6) != 0)
+			continue;
+		object = assemble(fixtures[index].text);
+		file_name(path, fixtures[index].name);
+		zc_buf_init(&image);
+		status = zc_elf_write_rel(object, &image, &diag);
+		CHECK_I64(status, 0);
+		status = zc_file_write(path, image.data, image.length, 0644);
+		CHECK_I64(status, 0);
+		mark_file_unique(path);
+		zc_buf_free(&image);
+		zc_obj_free(object);
+		free(object);
+	}
+}
+
 /* Makes the shared objects of the tests from their texts. */
 static void
 make_shared_objects(void)
@@ -221,22 +339,24 @@ make_shared_objects(void)
 		zc_diag_init(&diag, "ld", stderr);
 		status = lk_link(&options, &input, 1, &diag);
 		CHECK_I64(status, 0);
+		if (strstr(fixtures[index].name, "unique") != NULL)
+			mark_file_unique(path);
 		lk_options_free(&options);
 		zc_obj_free(object);
 		free(object);
 	}
 }
 
-/* Removes the shared objects again. */
+/* Removes the files of the fixtures again. */
 static void
-remove_shared_objects(void)
+remove_fixture_files(void)
 {
 	char path[PATH_MAX_HERE];
 	size_t index;
 
-	/* The names are the ones make_shared_objects wrote. */
+	/* The names are the ones make_shared_objects and make_unique_objects wrote. */
 	for (index = 0; index < sizeof(fixtures) / sizeof(fixtures[0]); index++) {
-		if (strstr(fixtures[index].name, ".so") == NULL)
+		if (strstr(fixtures[index].name, ".so") == NULL && strncmp(fixtures[index].name, "unique", 6) != 0)
 			continue;
 		file_name(path, fixtures[index].name);
 		remove(path);
@@ -346,6 +466,51 @@ dynsym_info(
 	return ABSENT;
 }
 
+/* Counts the dynamic relocations that name a symbol of .dynsym. */
+static unsigned
+dynamic_relocations(
+	const struct linked *result,
+	const char *name)
+{
+	const unsigned char *header;
+	const unsigned char *symbol_header;
+	const unsigned char *string_header;
+	const unsigned char *entry;
+	const unsigned char *symbol;
+	const char *strings;
+	uint64_t table;
+	uint64_t size;
+	uint64_t offset;
+	unsigned count;
+	unsigned found;
+	unsigned index;
+
+	/* The relocation tables are the sections of type 4 (SHT_RELA); sh_link names their symbols, whose sh_link names the strings. */
+	found = 0;
+	table = le(result->bytes + 0x28, 8);
+	count = (unsigned)le(result->bytes + 0x3c, 2);
+	for (index = 1; index < count; index++) {
+		header = result->bytes + table + (size_t)index * 64U;
+		if (le(header + 4, 4) != 4U)
+			continue;
+		symbol_header = result->bytes + table + (size_t)le(header + 0x28, 4) * 64U;
+		string_header = result->bytes + table + (size_t)le(symbol_header + 0x28, 4) * 64U;
+		strings = (const char *)result->bytes + le(string_header + 0x18, 8);
+
+		/* The symbol's index is the upper half of r_info. */
+		size = le(header + 0x20, 8);
+		for (offset = 0; offset < size; offset += RELA_SIZE) {
+			entry = result->bytes + le(header + 0x18, 8) + offset;
+			symbol = result->bytes + le(symbol_header + 0x18, 8) + (size_t)le(entry + 12, 4) * SYM_SIZE;
+			if (strcmp(strings + le(symbol, 4), name) == 0)
+				found++;
+		}
+	}
+
+	/* How many there are. */
+	return found;
+}
+
 /* Reads the output of a link that worked. */
 static void
 read_output(
@@ -440,9 +605,9 @@ run(
 			continue;
 		}
 
-		/* A shared object is a file, and an object is in memory. */
+		/* A shared object is a file, and an object is in memory unless its name says that it is a file. */
 		input = zc_vec_push(&inputs);
-		if (strstr(words[index], ".so") != NULL) {
+		if (strstr(words[index], ".so") != NULL || strncmp(words[index], "unique", 6) == 0) {
 			file_name(paths[index], words[index]);
 			input->path = paths[index];
 		} else {
@@ -543,7 +708,7 @@ test_states(void)
 	release(&result);
 }
 
-/* The words that other linkers apply to the libraries after them are refused between --push-state and --pop-state, and mean the whole output elsewhere. */
+/* The word -static means the whole output here, so it is refused between --push-state and --pop-state, where other linkers bring it back. */
 static void
 test_kind_in_state(void)
 {
@@ -551,13 +716,13 @@ test_kind_in_state(void)
 		const char *arguments;
 		int refused;
 	} cases[] = {
-		{ "--push-state -Bstatic --pop-state", 1 },
 		{ "--push-state -static --pop-state", 1 },
-		{ "-shared --push-state --as-needed -Bdynamic --pop-state", 1 },
-		{ "--push-state --push-state --pop-state -Bstatic --pop-state", 1 },
-		{ "--push-state -Bstatic", 1 },
-		{ "-Bstatic --push-state --pop-state", 0 },
-		{ "--push-state --pop-state -Bstatic", 0 },
+		{ "--push-state --push-state --pop-state -static --pop-state", 1 },
+		{ "--push-state -static", 1 },
+		{ "-static --push-state --pop-state", 0 },
+		{ "--push-state --pop-state -static", 0 },
+		{ "--push-state -Bstatic --pop-state", 0 },
+		{ "-shared --push-state --as-needed -Bdynamic --pop-state", 0 },
 		{ "--push-state -shared --pop-state", 0 }
 	};
 	const char *binary;
@@ -595,6 +760,356 @@ test_kind_in_state(void)
 	}
 }
 
+/* Writes one of the assembled fixtures as the only member of an archive at path. */
+static void
+write_archive(
+	const char *path,
+	const char *text)
+{
+	struct zc_diag diag;
+	struct zc_obj *object;
+	struct zc_buf image;
+	FILE *file;
+
+	/* The member. */
+	object = assemble(text);
+	zc_diag_init(&diag, "as", stderr);
+	zc_buf_init(&image);
+	CHECK_I64(zc_elf_write_rel(object, &image, &diag), 0);
+
+	/* The archive's first line, the member's header of 60 bytes, and the member padded to an even size. */
+	file = fopen(path, "wb");
+	CHECK(file != NULL);
+	if (file != NULL) {
+		fprintf(file, "!<arch>\n%-16s%-12d%-6d%-6d%-8s%-10lu`\n", "member.o/", 0, 0, 0, "644", (unsigned long)image.length);
+		CHECK_U64(fwrite(image.data, 1, image.length, file), image.length);
+		if ((image.length & 1U) != 0)
+			fputc('\n', file);
+		fclose(file);
+	}
+
+	/* Frees the member. */
+	zc_buf_free(&image);
+	zc_obj_free(object);
+	free(object);
+}
+
+/* Runs the ld program with the words for an output, keeps what it says in text, and returns its exit status. */
+static int
+run_ld(
+	const char *binary,
+	const char *arguments,
+	const char *output,
+	char *text)
+{
+	char command[4096];
+	FILE *pipe_file;
+	size_t length;
+	int status;
+
+	/* The output of an earlier run must not be taken for this one's. */
+	remove(output);
+	CHECK(strlen(binary) + strlen(arguments) + strlen(output) + 64 < sizeof(command));
+	sprintf(command, "'%s/ld' --target=%s %s -o '%s' 2>&1", binary, target->name, arguments, output);
+	pipe_file = popen(command, "r");
+	CHECK(pipe_file != NULL);
+	if (pipe_file == NULL)
+		return -1;
+	length = fread(text, 1, TEXT_MAX - 1U, pipe_file);
+	text[length] = '\0';
+	status = pclose(pipe_file);
+
+	/* The exit status is above the low byte. */
+	return (status >> 8) & 0xff;
+}
+
+/* A shared object cannot stand after -Bstatic, by any of its names, until -Bdynamic or --pop-state. */
+static void
+test_archives_only(void)
+{
+	static const char *const refused[] = {
+		"main.o -Bstatic liba.so -Bdynamic libd.so",
+		"main.o --Bstatic liba.so libd.so",
+		"main.o liba.so -dn libd.so",
+		"main.o -non_shared liba.so libd.so",
+		"main.o libd.so -Bdynamic -Bstatic liba.so",
+		"main.o libd.so -Bstatic --push-state --pop-state liba.so",
+		"main.o libd.so --push-state --push-state -Bstatic --push-state -Bdynamic --pop-state liba.so"
+	};
+	struct linked result;
+	size_t index;
+
+	/* An executable and a shared object both refuse it. */
+	for (index = 0; index < sizeof(refused) / sizeof(refused[0]); index++) {
+		run(&result, LK_OUTPUT_PIE, refused[index]);
+		CHECK_I64(result.parsed, 0);
+		CHECK_I64(result.status, -1);
+		CHECK(strstr(result.message, "a shared object cannot stand after -Bstatic") != NULL);
+		release(&result);
+		run(&result, LK_OUTPUT_SHARED, refused[index]);
+		CHECK_I64(result.status, -1);
+		CHECK(strstr(result.message, "a shared object cannot stand after -Bstatic") != NULL);
+		release(&result);
+	}
+
+	/* It may stand there again after the opposite word, and after the state before is back. */
+	check_needed("main.o -Bstatic -Bdynamic liba.so libd.so", "liba.so libd.so ");
+	check_needed("main.o -dn -dy liba.so libd.so", "liba.so libd.so ");
+	check_needed("main.o -non_shared --call_shared liba.so libd.so", "liba.so libd.so ");
+	check_needed("main.o --push-state -Bstatic --pop-state liba.so libd.so", "liba.so libd.so ");
+	check_needed("main.o -Bstatic --push-state -Bdynamic liba.so libd.so --pop-state", "liba.so libd.so ");
+
+	/* The other two choices are not touched. */
+	check_needed("main.o --as-needed -Bstatic -Bdynamic libb.so liba.so libd.so", "liba.so libd.so ");
+}
+
+/* A relocatable output takes the archive of a library, wherever -r stands, and never its shared object. */
+static void
+test_library_of_relocatable(void)
+{
+	static const char *const lines[] = {
+		"-r '%s' -L '%s' -lzccw%lu",
+		"'%s' -L '%s' -lzccw%lu -r",
+		"--relocatable '%s' -L '%s' -lzccw%lu",
+		"-r -Bdynamic '%s' -L '%s' -lzccw%lu",
+		"-Bdynamic -r '%s' -L '%s' -lzccw%lu",
+		"-r '%s' -L '%s' --as-needed -lzccw%lu"
+	};
+	const char *binary;
+	struct zc_diag diag;
+	struct zc_obj *object;
+	struct zc_obj joined;
+	struct zc_buf image;
+	char main_path[PATH_MAX_HERE];
+	char shared_path[PATH_MAX_HERE];
+	char archive_path[PATH_MAX_HERE];
+	char output[PATH_MAX_HERE];
+	char arguments[2048];
+	char text[TEXT_MAX];
+	uint32_t found;
+	unsigned long process;
+	size_t index;
+	int status;
+
+	/* The directory of the host programs comes from the test runner. */
+	binary = getenv("ZCC_HOST_BIN");
+	CHECK(binary != NULL);
+	if (binary == NULL)
+		return;
+
+	/* An object that calls a, and a library that defines it in both forms. */
+	process = (unsigned long)getpid();
+	file_name(main_path, "lib-main.o");
+	file_name(output, "lib-out");
+	sprintf(shared_path, "%s/libzccw%lu.so", directory, process);
+	sprintf(archive_path, "%s/libzccw%lu.a", directory, process);
+	object = assemble(".text\n.globl _start\n_start:\nCALL a\n");
+	zc_diag_init(&diag, "as", stderr);
+	zc_buf_init(&image);
+	CHECK_I64(zc_elf_write_rel(object, &image, &diag), 0);
+	CHECK_I64(zc_file_write(main_path, image.data, image.length, 0644), 0);
+	zc_buf_free(&image);
+	zc_obj_free(object);
+	free(object);
+	write_archive(archive_path, ".text\n.globl a\n.type a,@function\na:\n");
+	sprintf(arguments, "-shared --whole-archive '%s'", archive_path);
+	CHECK_I64(run_ld(binary, arguments, shared_path, text), 0);
+
+	/* The archive's member is joined, so its name is defined in the output. */
+	for (index = 0; index < sizeof(lines) / sizeof(lines[0]); index++) {
+		sprintf(arguments, lines[index], main_path, directory, process);
+		status = run_ld(binary, arguments, output, text);
+		CHECK_I64(status, 0);
+		if (status != 0) {
+			fprintf(stderr, "%s: %s: %s", target->name, arguments, text);
+			continue;
+		}
+		zc_buf_init(&image);
+		CHECK_I64(zc_file_read(output, &image), 0);
+		zc_obj_init(&joined, NULL);
+		CHECK_I64(zc_elf_read(image.data, image.length, output, target, &joined, &diag), 0);
+		CHECK_U64(joined.elf_type, ZC_ET_REL);
+		found = zc_obj_find_symbol(&joined, "a");
+		CHECK(found != ZC_OBJ_NONE);
+		if (found != ZC_OBJ_NONE)
+			CHECK(zc_obj_symbol_at(&joined, found)->section != ZC_OBJ_UNDEF);
+		zc_obj_free(&joined);
+		zc_buf_free(&image);
+	}
+
+	/* An executable still takes the shared object, which leaves the name to the loader. */
+	sprintf(arguments, "'%s' -L '%s' -lzccw%lu", main_path, directory, process);
+	CHECK_I64(run_ld(binary, arguments, output, text), 0);
+	zc_buf_init(&image);
+	CHECK_I64(zc_file_read(output, &image), 0);
+	zc_obj_init(&joined, NULL);
+	CHECK_I64(zc_elf_read(image.data, image.length, output, target, &joined, &diag), 0);
+	found = zc_obj_find_symbol(&joined, "a");
+	CHECK(found != ZC_OBJ_NONE);
+	if (found != ZC_OBJ_NONE)
+		CHECK_U64(zc_obj_symbol_at(&joined, found)->section, ZC_OBJ_UNDEF);
+	zc_obj_free(&joined);
+	zc_buf_free(&image);
+
+	/* A library that has only a shared object is not found, and the shared object named as a file is an error. */
+	remove(archive_path);
+	sprintf(arguments, "-r '%s' -L '%s' -lzccw%lu", main_path, directory, process);
+	CHECK_I64(run_ld(binary, arguments, output, text), 1);
+	CHECK(strstr(text, "cannot find -lzccw") != NULL);
+	sprintf(arguments, "-r '%s' '%s'", main_path, shared_path);
+	CHECK_I64(run_ld(binary, arguments, output, text), 1);
+	CHECK(strstr(text, "cannot link a shared object into a relocatable output") != NULL);
+
+	/* Removes the files. */
+	remove(main_path);
+	remove(shared_path);
+	remove(output);
+}
+
+/* Writes an object and the archive and the shared object of a library x or y; the shared object is known as x.so or y.so. */
+static void
+write_library(
+	const char *binary,
+	const char *letter)
+{
+	char archive_path[PATH_MAX_HERE];
+	char shared_path[PATH_MAX_HERE];
+	char arguments[2048];
+	char body[256];
+	char text[TEXT_MAX];
+	unsigned long process;
+	int status;
+
+	/* The archive defines one function, and the shared object is made of it. */
+	process = (unsigned long)getpid();
+	sprintf(archive_path, "%s/libzcc%s%lu.a", directory, letter, process);
+	sprintf(shared_path, "%s/libzcc%s%lu.so", directory, letter, process);
+	sprintf(body, ".text\n.globl %s\n.type %s,@function\n%s:\n", letter, letter, letter);
+	write_archive(archive_path, body);
+	sprintf(arguments, "-shared -soname %s.so --whole-archive '%s'", letter, archive_path);
+	status = run_ld(binary, arguments, shared_path, text);
+	CHECK_I64(status, 0);
+}
+
+/* Which file -l finds follows the last -Bstatic or -Bdynamic before it, and a line with -Bstatic only makes a static executable. */
+static void
+test_library_choice(void)
+{
+	static const struct {
+		const char *words;	/* @m is the object and the directory, @x and @y are the libraries */
+		unsigned type;		/* e_type: 2 (ET_EXEC) or 3 (ET_DYN) */
+		const char *needed;
+	} cases[] = {
+		{ "@m @x @y", 3, "x.so y.so " },
+		{ "@m -Bstatic @x -Bdynamic @y", 3, "y.so " },
+		{ "@m @x -Bstatic @y", 3, "x.so " },
+		{ "@m -dn @x -dy @y", 3, "y.so " },
+		{ "@m -non_shared @x -call_shared @y", 3, "y.so " },
+		{ "@m --Bstatic @x --Bdynamic @y", 3, "y.so " },
+		{ "@m --push-state -Bstatic @x --pop-state @y", 3, "y.so " },
+		{ "@m -Bstatic --push-state -Bdynamic @x --pop-state @y", 3, "x.so " },
+		{ "-shared @m -Bstatic @x -Bdynamic @y", 3, "y.so " },
+		{ "-pie @m -Bstatic @x @y", 3, "" },
+		{ "-Bstatic @m @x @y -pie", 3, "" },
+		{ "@m @x @y -Bstatic", 3, "x.so y.so " },
+		{ "-Bstatic @m @x @y", 2, "" },
+		{ "@m -Bstatic @x @y", 2, "" },
+		{ "-static @m -Bdynamic @x @y", 2, "" }
+	};
+	const char *binary;
+	const char *cursor;
+	struct linked result;
+	struct zc_diag diag;
+	struct zc_obj *object;
+	struct zc_buf image;
+	char main_path[PATH_MAX_HERE];
+	char output[PATH_MAX_HERE];
+	char path[PATH_MAX_HERE];
+	char arguments[2048];
+	char *place;
+	unsigned long process;
+	size_t index;
+
+	/* The directory of the host programs comes from the test runner. */
+	binary = getenv("ZCC_HOST_BIN");
+	CHECK(binary != NULL);
+	if (binary == NULL)
+		return;
+
+	/* An object that calls x and y, and the two libraries in both forms. */
+	process = (unsigned long)getpid();
+	file_name(main_path, "choice-main.o");
+	file_name(output, "choice-out");
+	object = assemble(".text\n.globl _start\n_start:\nCALL x\nCALL y\n");
+	zc_diag_init(&diag, "as", stderr);
+	zc_buf_init(&image);
+	CHECK_I64(zc_elf_write_rel(object, &image, &diag), 0);
+	CHECK_I64(zc_file_write(main_path, image.data, image.length, 0644), 0);
+	zc_buf_free(&image);
+	zc_obj_free(object);
+	free(object);
+	write_library(binary, "x");
+	write_library(binary, "y");
+
+	/* Each line. */
+	for (index = 0; index < sizeof(cases) / sizeof(cases[0]); index++) {
+		place = arguments;
+		for (cursor = cases[index].words; *cursor != '\0'; cursor++) {
+			if (*cursor != '@') {
+				*place = *cursor;
+				place++;
+				continue;
+			}
+			cursor++;
+			if (*cursor == 'm')
+				sprintf(place, "'%s' -L '%s'", main_path, directory);
+			else
+				sprintf(place, "-lzcc%c%lu", *cursor, process);
+			place += strlen(place);
+		}
+		*place = '\0';
+
+		/* The output says which files were taken. */
+		memset(&result, 0, sizeof(result));
+		result.status = run_ld(binary, arguments, output, result.message);
+		CHECK_I64(result.status, 0);
+		if (result.status != 0) {
+			fprintf(stderr, "%s: %s: %s", target->name, cases[index].words, result.message);
+			continue;
+		}
+		read_output(&result, output);
+		if (result.bytes == NULL)
+			continue;
+		CHECK_U64(le(result.bytes + 0x10, 2), cases[index].type);
+		if (cases[index].type == 3U) {
+			read_needed(&result);
+			CHECK_STR(result.needed, cases[index].needed);
+		} else {
+			CHECK(find_segment(&result, 2) == NULL);
+		}
+		release(&result);
+	}
+
+	/* A shared object named with a colon is refused in the same place, and a library without an archive is not found. */
+	sprintf(arguments, "'%s' -L '%s' -Bstatic -l:libzccx%lu.so -Bdynamic -lzccy%lu", main_path, directory, process, process);
+	CHECK_I64(run_ld(binary, arguments, output, result.message), 1);
+	CHECK(strstr(result.message, "a shared object cannot stand after -Bstatic") != NULL);
+	sprintf(path, "%s/libzccx%lu.a", directory, process);
+	remove(path);
+	sprintf(arguments, "'%s' -L '%s' -Bstatic -lzccx%lu -Bdynamic -lzccy%lu", main_path, directory, process, process);
+	CHECK_I64(run_ld(binary, arguments, output, result.message), 1);
+	CHECK(strstr(result.message, "cannot find -lzccx") != NULL);
+
+	/* Removes the files. */
+	remove(main_path);
+	sprintf(path, "%s/libzccx%lu.so", directory, process);
+	remove(path);
+	sprintf(path, "%s/libzccy%lu.so", directory, process);
+	remove(path);
+	sprintf(path, "%s/libzccy%lu.a", directory, process);
+	remove(path);
+}
+
 /* A weak reference does not make a shared object needed, and stays a weak import when the object is dropped. */
 static void
 test_weak_reference(void)
@@ -617,6 +1132,199 @@ test_weak_reference(void)
 
 	/* Named outside the word it is needed as before. */
 	check_needed("weak.o libw.so", "libw.so ");
+}
+
+/* Links an executable or a shared object and checks an undefined name of its .dynsym: its binding, or ABSENT when the name must not be there. */
+static void
+check_import_of(
+	enum lk_output_kind kind,
+	const char *line,
+	const char *name,
+	unsigned binding)
+{
+	struct linked result;
+	unsigned info;
+	unsigned section;
+
+	/* Links. */
+	run(&result, kind, line);
+	CHECK_I64(result.status, 0);
+	if (result.bytes == NULL) {
+		fprintf(stderr, "%s: %s: %s", target->name, line, result.message);
+		return;
+	}
+
+	/* A name that is left out has no relocation for the loader; an import has one, and is undefined (st_shndx is 0). */
+	info = dynsym_info(&result, name, &section);
+	if (binding == ABSENT) {
+		CHECK_U64(info, ABSENT);
+		CHECK_U64(dynamic_relocations(&result, name), 0);
+	} else {
+		CHECK(info != ABSENT);
+		CHECK_U64(info >> 4, binding);
+		CHECK_U64(section, 0);
+		CHECK(dynamic_relocations(&result, name) != 0);
+	}
+	release(&result);
+}
+
+/* Checks an undefined name of an executable's .dynsym. */
+static void
+check_import(
+	const char *line,
+	const char *name,
+	unsigned binding)
+{
+	/* The kind of output most tests make. */
+	check_import_of(LK_OUTPUT_PIE, line, name, binding);
+}
+
+/* An import has the binding of the references to it, whatever the binding of the definition. */
+static void
+test_import_binding(void)
+{
+	/* A name of a needed object with weak references only is weak: the program can start with an object that lacks it. */
+	check_import("weak.o libw.so", "w", ZC_STB_WEAK);
+	check_import("weak.o --as-needed libw.so", "w", ZC_STB_WEAK);
+
+	/* One reference that is not weak makes it global, in either order. */
+	check_needed("weak.o strong.o --as-needed libw.so", "libw.so ");
+	check_import("weak.o strong.o --as-needed libw.so", "w", ZC_STB_GLOBAL);
+	check_import("strong.o libw.so weak.o", "w", ZC_STB_GLOBAL);
+
+	/* So it does for a definition that is weak. */
+	check_import("keep.o libk.so", "k", ZC_STB_GLOBAL);
+	check_import("keep.o --as-needed libk.so", "k", ZC_STB_GLOBAL);
+}
+
+/* A weak name that no input defines is left to the loader when a shared object is among the inputs, and is 0 without one. */
+static void
+test_undefined_weak(void)
+{
+	/* The data's pointer and the called function are both imports, also when the object is dropped. */
+	check_import("small.o far.o liba.so", "faraway", ZC_STB_WEAK);
+	check_import("small.o far.o liba.so", "farfn", ZC_STB_WEAK);
+	check_import("small.o far.o --as-needed liba.so", "faraway", ZC_STB_WEAK);
+
+	/* No other object can define it. */
+	check_import("small.o far.o", "faraway", ABSENT);
+	check_import("small.o far.o", "farfn", ABSENT);
+
+	/* A name that is not visible to other modules is 0 in any case, and so is a thread-local one, which the loader would not take. */
+	check_import("small.o secret.o liba.so", "secret", ABSENT);
+	check_import("small.o secret.o liba.so", "guarded", ABSENT);
+	check_import("small.o secret.o liba.so", "perthread", ABSENT);
+}
+
+/* A weak name that is not visible outside the output is 0 in a shared object and in an executable, even when a shared object among the inputs defines it; a reference that is not weak still needs a definition. */
+static void
+test_invisible_weak(void)
+{
+	static const char *const names[] = { "secret", "buried", "guarded" };
+	struct linked result;
+	size_t index;
+
+	/* The three visibilities: no name for the loader and no relocation against it, with a definition elsewhere or without one. */
+	for (index = 0; index < sizeof(names) / sizeof(names[0]); index++) {
+		check_import_of(LK_OUTPUT_SHARED, "inside.o", names[index], ABSENT);
+		check_import_of(LK_OUTPUT_SHARED, "inside.o liba.so", names[index], ABSENT);
+		check_import_of(LK_OUTPUT_SHARED, "inside.o libsecret.so", names[index], ABSENT);
+		check_import_of(LK_OUTPUT_SHARED, "libsecret.so inside.o", names[index], ABSENT);
+		check_import("small.o inside.o libsecret.so", names[index], ABSENT);
+		check_import("small.o inside.o --as-needed libsecret.so", names[index], ABSENT);
+	}
+
+	/* A shared object leaves a visible weak name to the loader as before. */
+	check_import_of(LK_OUTPUT_SHARED, "far.o", "faraway", ZC_STB_WEAK);
+	check_import_of(LK_OUTPUT_SHARED, "far.o", "farfn", ZC_STB_WEAK);
+
+	/* The definition elsewhere does not make its object needed. */
+	run(&result, LK_OUTPUT_SHARED, "inside.o --as-needed libsecret.so");
+	CHECK_I64(result.status, 0);
+	CHECK_STR(result.needed, "");
+	release(&result);
+
+	/* One reference that is not weak makes the missing definition an error. */
+	run(&result, LK_OUTPUT_SHARED, "inside.o needs.o");
+	CHECK_I64(result.status, -1);
+	CHECK(strstr(result.message, "hidden symbol `secret' is not defined") != NULL);
+	release(&result);
+}
+
+/* A unique name is as strong as a global one, and is written as one. */
+static void
+test_unique(void)
+{
+	static const char *const alone[] = {
+		"small.o useonce.o unique1.o",
+		"small.o useonce.o unique1.o unique2.o",
+		"small.o useonce.o unique3.o",
+		"small.o useonce.o unique3.o weakonce.o",
+		"small.o useonce.o weakonce.o unique3.o"
+	};
+	static const char *const twice[] = {
+		"small.o unique1.o unique3.o",
+		"small.o unique3.o plainonce.o",
+		"small.o plainonce.o unique3.o"
+	};
+	struct linked result;
+	unsigned info;
+	unsigned section;
+	size_t index;
+
+	/* One definition is left: the first of the same group, or the unique one beside a weak one. */
+	for (index = 0; index < sizeof(alone) / sizeof(alone[0]); index++) {
+		run(&result, LK_OUTPUT_SHARED, alone[index]);
+		CHECK_I64(result.status, 0);
+		if (result.bytes == NULL) {
+			fprintf(stderr, "%s: %s: %s", target->name, alone[index], result.message);
+			continue;
+		}
+		info = dynsym_info(&result, "once", &section);
+		CHECK_U64(info, (ZC_STB_GLOBAL << 4) | ZC_STT_OBJECT);
+		CHECK(section != 0);
+		release(&result);
+	}
+
+	/* Two that no group makes one are an error, whatever the binding of the other. */
+	for (index = 0; index < sizeof(twice) / sizeof(twice[0]); index++) {
+		run(&result, LK_OUTPUT_PIE, twice[index]);
+		CHECK_I64(result.status, -1);
+		CHECK(strstr(result.message, "once") != NULL);
+		CHECK(strstr(result.message, "binding") == NULL);
+		release(&result);
+	}
+
+	/* A shared object satisfies a reference with one. */
+	check_needed("small.o useonce.o --as-needed libunique.so", "libunique.so ");
+	check_import_of(LK_OUTPUT_SHARED, "useonce.o libunique.so", "once", ZC_STB_GLOBAL);
+}
+
+/* The function that finds a thread-local variable is an import of an executable that has a loader, and an error in one that has none. */
+static void
+test_loader_name(void)
+{
+	struct linked result;
+
+	/* The loader defines it, with a shared object among the inputs or without one. */
+	check_import("small.o local.o", "__tls_get_addr", ZC_STB_GLOBAL);
+	check_import("small.o local.o liba.so", "__tls_get_addr", ZC_STB_GLOBAL);
+
+	/* A static executable has no loader. */
+	run(&result, LK_OUTPUT_EXEC, "small.o local.o");
+	CHECK_I64(result.status, -1);
+	CHECK(strstr(result.message, "undefined reference to `__tls_get_addr'") != NULL);
+	release(&result);
+
+	/* A reference that is not visible outside the output cannot be left to the loader, with a visible one beside it or not. */
+	run(&result, LK_OUTPUT_PIE, "small.o hidden.o");
+	CHECK_I64(result.status, -1);
+	CHECK(strstr(result.message, "hidden.o: undefined reference to `__tls_get_addr'") != NULL);
+	release(&result);
+	run(&result, LK_OUTPUT_PIE, "small.o local.o hidden.o liba.so");
+	CHECK_I64(result.status, -1);
+	CHECK(strstr(result.message, "hidden.o: undefined reference to `__tls_get_addr'") != NULL);
+	release(&result);
 }
 
 /* --no-undefined and -z defs make a shared object define what it uses; the last word decides. */
@@ -766,6 +1474,86 @@ test_level_and_export(void)
 	release(&result);
 }
 
+/* The directories of every -rpath and -R are joined in the order given, and the program frees what it made. */
+static void
+test_runpath(void)
+{
+	static const struct {
+		const char *arguments;
+		const char *runpath;
+	} cases[] = {
+		{ "-rpath /one", "/one" },
+		{ "-rpath /one -R /two", "/one:/two" },
+		{ "-R /one -rpath=/two -rpath /three", "/one:/two:/three" }
+	};
+	struct lk_options options;
+	struct zc_vec inputs;
+	struct zc_diag diag;
+	const char *binary;
+	char copy[256];
+	char arguments[2048];
+	char main_path[PATH_MAX_HERE];
+	char output[PATH_MAX_HERE];
+	char text[TEXT_MAX];
+	char *words[WORDS_MAX];
+	char *cursor;
+	struct zc_obj *object;
+	struct zc_buf image;
+	size_t count;
+	size_t position;
+	size_t index;
+	int status;
+
+	/* The option reader. */
+	zc_diag_init(&diag, "ld", stderr);
+	for (index = 0; index < sizeof(cases) / sizeof(cases[0]); index++) {
+		strcpy(copy, cases[index].arguments);
+		count = 0;
+		for (cursor = strtok(copy, " "); cursor != NULL; cursor = strtok(NULL, " ")) {
+			words[count] = cursor;
+			count++;
+		}
+		lk_options_init(&options, target);
+		zc_vec_init(&inputs, sizeof(struct lk_input));
+		position = 0;
+		while (position < count) {
+			status = lk_options_parse_word(&options, &inputs, words, count, &position, &diag);
+			CHECK_I64(status, 0);
+			if (status != 0)
+				break;
+		}
+		CHECK_U64(position, count);
+		CHECK_STR(options.runpath, cases[index].runpath);
+		lk_options_free(&options);
+		zc_vec_free(&inputs);
+	}
+
+	/* The program, which under a leak checker fails when a string is left. */
+	binary = getenv("ZCC_HOST_BIN");
+	CHECK(binary != NULL);
+	if (binary == NULL)
+		return;
+	file_name(main_path, "runpath-main.o");
+	file_name(output, "runpath-out");
+	object = assemble(".text\n.globl _start\n_start:\n");
+	zc_buf_init(&image);
+	CHECK_I64(zc_elf_write_rel(object, &image, &diag), 0);
+	CHECK_I64(zc_file_write(main_path, image.data, image.length, 0644), 0);
+	zc_buf_free(&image);
+	zc_obj_free(object);
+	free(object);
+	for (index = 0; index < sizeof(cases) / sizeof(cases[0]); index++) {
+		sprintf(arguments, "'%s' %s", main_path, cases[index].arguments);
+		status = run_ld(binary, arguments, output, text);
+		CHECK_I64(status, 0);
+		CHECK_STR(text, "");
+	}
+
+	/* Removes the files. */
+	remove(main_path);
+	remove(output);
+}
+
 int
 main(void)
 {
@@ -784,14 +1572,24 @@ main(void)
 	for (index = 0; index < sizeof(targets) / sizeof(targets[0]); index++) {
 		target = targets[index];
 		make_shared_objects();
+		make_unique_objects();
 		test_as_needed();
 		test_states();
 		test_kind_in_state();
+		test_archives_only();
+		test_library_choice();
+		test_library_of_relocatable();
 		test_weak_reference();
+		test_import_binding();
+		test_undefined_weak();
+		test_invisible_weak();
+		test_unique();
+		test_loader_name();
 		test_no_undefined();
 		test_fatal_warnings();
 		test_level_and_export();
-		remove_shared_objects();
+		test_runpath();
+		remove_fixture_files();
 	}
 
 	/* The summary line the runner reads. */

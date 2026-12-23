@@ -12,7 +12,7 @@
  * standard output:
  *
  *   ZBROWSER MARK nav=N name=NAME t_ms=MS       each mark of a navigation, once, when reached
- *   ZBROWSER STATS t_ms=MS name=value ...       every counter, once a second
+ *   ZBROWSER STATS t_ms=MS name=value ...       every counter, once a second (or every BROWSER_STATS_MS milliseconds)
  *   ZBROWSER STATS final t_ms=MS name=value ... every counter, when the window closes
  *
  * The STATS line has the drawing thread's counters after the view's, as
@@ -33,8 +33,10 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* How long after a STATS line the next one is written, in microseconds. */
-#define STATS_PERIOD_US		1000000ULL
+/* How long after a STATS line the next one is written, in milliseconds, and the least and the most the environment may ask for. */
+#define STATS_PERIOD_MS		1000
+#define STATS_PERIOD_MS_MIN	100
+#define STATS_PERIOD_MS_MAX	10000
 
 /* How many items of the window's own the STATS line carries. */
 #define STATS_OWN_ITEMS		12U
@@ -51,12 +53,25 @@ shell_stats_open(
 	struct shell_stats *stats)
 {
 	const char *asked;
+	int period;
 
 	/* Nothing is written unless asked for. */
 	memset(stats, 0, sizeof(*stats));
 	asked = getenv("BROWSER_STATS");
 	if (asked != NULL && asked[0] != '\0')
 		stats->on = 1;
+
+	/* How often the lines come: what the environment asks for, within the bounds. */
+	period = STATS_PERIOD_MS;
+	asked = getenv("BROWSER_STATS_MS");
+	if (asked != NULL && asked[0] != '\0') {
+		period = atoi(asked);
+		if (period < STATS_PERIOD_MS_MIN)
+			period = STATS_PERIOD_MS_MIN;
+		if (period > STATS_PERIOD_MS_MAX)
+			period = STATS_PERIOD_MS_MAX;
+	}
+	stats->period_us = (uint64_t)period * 1000U;
 
 	/* The time the STATS lines count from. */
 	stats->started_us = kl_clock_us();
@@ -91,20 +106,20 @@ shell_stats_round(
 	stats->read.version = BROWSER_STATS_VERSION;
 	error = browser_view_stats(view, &stats->read);
 	if (error != 0)
-		return (int)(STATS_PERIOD_US / 1000U);
+		return (int)(stats->period_us / 1000U);
 
 	/* The marks the navigation reached since the last round. */
 	stats_marks_write(stdout, &stats->read, &stats->marks_nav, stats->marks_written);
 
-	/* The STATS line, once a second. */
+	/* The STATS line, once a period. */
 	since = now_us - stats->last_line_us;
-	if (since >= STATS_PERIOD_US) {
+	if (since >= stats->period_us) {
 		stats_emit(stats, render, "", now_us);
 		since = 0U;
 	}
 
 	/* How long until the next line is due. */
-	left = STATS_PERIOD_US - since;
+	left = stats->period_us - since;
 
 	/* The time to wait, in milliseconds (rounded up, so the line is due when the wait ends). */
 	return (int)((left + 999U) / 1000U);

@@ -255,6 +255,15 @@ test_long_double_64(void)
 	CHECK(zc_target_find("x86_64") == &zc_target_x86_64);
 	CHECK(zc_target_for_machine(62) == &zc_target_x86_64);
 
+	/* A triple names the CPU by its first part; a CPU alone is one too. */
+	CHECK(zc_target_find_triple("x86_64-unknown-zedbsd") == &zc_target_x86_64);
+	CHECK(zc_target_find_triple("aarch64-unknown-zedbsd") == &zc_target_arm64);
+	CHECK(zc_target_find_triple("riscv64") == &zc_target_riscv64);
+	CHECK(zc_target_find_triple("") == NULL);
+	CHECK(zc_target_find_triple("-unknown-zedbsd") == NULL);
+	CHECK(zc_target_find_triple("x86_64_v9-unknown-zedbsd") == NULL);
+	CHECK(zc_target_find_triple("x86_64x86_64x86_64x86_64x86_64x86_64-zedbsd") == NULL);
+
 	/* The features choose the variant for x86_64 only. */
 	CHECK(zc_target_for_features(&zc_target_x86_64, ZC_FEAT_LONG_DOUBLE_64) == &zc_target_x86_64_ld64);
 	CHECK(zc_target_for_features(&zc_target_x86_64, 0) == &zc_target_x86_64);

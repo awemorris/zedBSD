@@ -25,6 +25,7 @@
 #include "net/net.h"
 #include "base/os-file.h"
 #include "base/stats.h"
+#include "base/watch.h"
 #include "base/os-system.h"
 #include "base/thread.h"
 
@@ -380,6 +381,7 @@ static int images_svg_resource(struct page *page, const struct dom_element *use)
 static void images_svg_document(struct page *page, struct page_image *image, const unsigned char *bytes, size_t length);
 static void images_svg_usable(struct page *page, struct page_image *image);
 static void images_unwatch(struct page *page, struct page_image_watch *watch);
+static void images_box_changed(struct page *page, struct dom_element *element);
 
 /*
  * Starts a page's table of images empty.
@@ -3594,8 +3596,23 @@ page_canvas_changed(
 		return;
 	}
 
-	/* A bitmap that came or changed size, of a canvas of the page's own document: its box alone is laid out again, when it had one. */
+	/* A bitmap that came or changed size: the canvas's box is laid out again. */
 	page->canvas_generation++;
+	images_box_changed(page, element);
+}
+
+/*
+ * Lays an element's box out again for another picture: that box alone when
+ * it is of the page's own document (none, when the element had no box in the
+ * last layout: a layout that gives it one makes the box anew, with the
+ * picture it has then).
+ */
+static void
+images_box_changed(
+	struct page *page,
+	struct dom_element *element)
+{
+	/* One of the page's own document: its box alone, when it had one. */
 	if (element->node.document == page->document) {
 		if (page->laid_out && !page->laying_out && !page->gate_verifying && page->painting == 0 && !page_node_has_box(page, &element->node))
 			return;
@@ -3705,11 +3722,14 @@ page_image_host(
 		return error;
 
 	/*
-	 * A new source whose image this call decoded at once (data:, blob:, a page with no loader) shows it: its box is laid out
-	 * again.  The recorder's scope, which ran before, told an image the table had from what the box showed.
+	 * A new source whose image is there shows it now: its box is laid out again, unless it shows that picture already (the
+	 * same source set again).  The recorder's scope, which ran when the source was set, did not see an image that came into
+	 * the table since: this call decoded it (data:, blob:, a page with no loader), or another element or a layout did.  In a
+	 * frame's document only the call that decodes it tells, which has every box laid out again.
 	 */
-	if (restart && !known && !image->failed && !images_on_way(image))
-		dom_note_change(&element->node, DOM_CHANGE_RESOURCE, NULL, NULL);
+	if (restart && !image->failed && !images_on_way(image) && dom_is_connected(&element->node) &&
+	    (!known || (element->node.document == page->document && !page_node_shows(page, &element->node, &image->bitmap, density))))
+		images_box_changed(page, element);
 
 	/* Succeeded: the state of the image. */
 	if (state != NULL) {
@@ -3904,6 +3924,78 @@ page_images_decoding(
 {
 	/* Each picture with a job counts until its bitmap is taken in or its job is dropped. */
 	return page->images_decoding != 0;
+}
+
+/*
+ * Counts the <img> elements in the viewport by what became of their
+ * pictures, for the lines of the times of the page's loading (page/watch.c).
+ * Reports 1 with the counts, or 0 when they cannot be told: the page's list
+ * of them is not the document's, or there is no memory or no layout.  The
+ * page is laid out as it stands (the caller sees to it).
+ */
+int
+page_images_look(
+	struct page *page,
+	struct page_watch *seen)
+{
+	struct bind_intersection *items;
+	struct bind_margins margins;
+	const struct page_image *image;
+	const struct dom_element *element;
+	double root[4];
+	size_t index;
+	int current;
+	int given;
+	int error;
+
+	/* No list, or one of the document as it was. */
+	current = images_list_current(page);
+	if (!current)
+		return 0;
+
+	/* A document without any has none to wait for. */
+	if (page->images_list.count == 0)
+		return 1;
+
+	/* Where each of them stands. */
+	items = calloc(page->images_list.count, sizeof(*items));
+	if (items == NULL)
+		return 0;
+
+	for (index = 0; index < page->images_list.count; index++)
+		items[index].target = *(struct dom_node **)wb_vector_at(&page->images_list, index);
+	memset(&margins, 0, sizeof(margins));
+	given = 0;
+	error = page_intersections(page, page->document, NULL, &margins, &margins, root, &given, items, page->images_list.count);
+	if (error != 0) {
+		free(items);
+		return 0;
+	}
+
+	/* Each <img> that shows some of itself, by its picture. */
+	for (index = 0; index < page->images_list.count; index++) {
+		element = (const struct dom_element *)items[index].target;
+		if (!items[index].found || items[index].rect[2] <= 0.0 || items[index].rect[3] <= 0.0)
+			continue;
+		if (element->ns != DOM_NS_HTML || element->tag != DOM_TAG_IMG)
+			continue;
+		seen->images++;
+		if (!images_has_source(element)) {
+			seen->blank++;
+			continue;
+		}
+		image = images_of_element(page, element);
+		if (image == NULL)
+			seen->missing++;
+		else if (image->failed || image->undecodable)
+			seen->failed++;
+		else if (images_on_way(image) || image->bitmap.pixels == NULL)
+			seen->missing++;
+	}
+
+	/* Succeeded: the counts. */
+	free(items);
+	return 1;
 }
 
 /* Tells whether a watched <img> waits for an image still on its way. */
@@ -5037,6 +5129,8 @@ images_worker(
 	void *argument)
 {
 	struct images_job *job;
+	int64_t began_us;
+	int watched;
 	int error;
 
 	UNUSED_PARAMETER(argument);
@@ -5058,7 +5152,15 @@ images_worker(
 		wb_static_mutex_unlock(&images_jobs_lock);
 
 		/* The picture, decoded outside the lock; its bytes are not needed after. */
+		watched = wb_watch_on();
+		began_us = 0;
+		if (watched)
+			began_us = wb_stats_now_us();
 		error = img_decode(job->bytes, job->length, &job->bitmap);
+		if (watched) {
+			wb_watch_line("decode from=%lld to=%lld bytes=%lu width=%d height=%d error=%d",
+				      (long long)began_us, (long long)wb_stats_now_us(), (unsigned long)job->length, job->bitmap.width, job->bitmap.height, error);
+		}
 		free(job->bytes);
 		job->bytes = NULL;
 

@@ -6,7 +6,7 @@
  */
 
 /*
- * The Public Suffix List's rules (net/psl.h), searched in the table of
+ * The Public Suffix List's rules (psl.h), searched in the table of
  * psl-table.c.  A rule's text there starts with its kind: ' ' for a plain
  * rule, '*' for a wildcard rule (the domain after the "*."), '!' for an
  * exception rule; the rules are sorted in byte order.
@@ -17,7 +17,7 @@
  * the suffix.
  */
 
-#include "net/psl.h"
+#include "psl.h"
 
 #include <string.h>
 

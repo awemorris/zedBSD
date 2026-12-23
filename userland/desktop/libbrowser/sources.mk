@@ -20,6 +20,7 @@ LIBBROWSER_SCRIPT_SOURCES := $(LIBBROWSER_OS_SOURCES) \
 	$(LIBBROWSER_DIR)/base/thread.c \
 	$(LIBBROWSER_DIR)/base/once.c \
 	$(LIBBROWSER_DIR)/base/stats.c \
+	$(LIBBROWSER_DIR)/base/watch.c \
 	$(LIBBROWSER_DIR)/base/arena.c \
 	$(LIBBROWSER_DIR)/base/buffer.c \
 	$(LIBBROWSER_DIR)/base/vector.c \
@@ -192,6 +193,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/bind/mse.c \
 	$(LIBBROWSER_DIR)/bind/webauthn.c \
 	$(LIBBROWSER_DIR)/bind/webauthn-core.c \
+	userland/desktop/website/webauthn-rules.c \
 	$(LIBBROWSER_DIR)/bind/webauthn-virtual.c \
 	$(LIBBROWSER_DIR)/bind/subtle-core.c \
 	$(LIBBROWSER_DIR)/bind/subtle.c \
@@ -227,10 +229,11 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/bind/timer.c \
 	$(LIBBROWSER_DIR)/bind/input.c \
 	$(LIBBROWSER_DIR)/bind/pointer.c \
+	$(LIBBROWSER_DIR)/bind/clipboard.c \
 	$(LIBBROWSER_DIR)/net/url.c \
 	$(LIBBROWSER_DIR)/net/host.c \
-	$(LIBBROWSER_DIR)/net/psl.c \
-	$(LIBBROWSER_DIR)/net/psl-table.c \
+	userland/desktop/website/psl.c \
+	userland/desktop/website/psl-table.c \
 	$(LIBBROWSER_DIR)/net/data.c \
 	$(LIBBROWSER_DIR)/net/http.c \
 	$(LIBBROWSER_DIR)/net/tls.c \
@@ -275,6 +278,8 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/page/input.c \
 	$(LIBBROWSER_DIR)/page/pointer.c \
 	$(LIBBROWSER_DIR)/page/form.c \
+	$(LIBBROWSER_DIR)/page/clipboard.c \
+	$(LIBBROWSER_DIR)/page/watch.c \
 	$(LIBBROWSER_DIR)/page/word.c \
 	$(LIBBROWSER_DIR)/view/view.c \
 	$(LIBBROWSER_DIR)/view/frames.c \
@@ -282,8 +287,10 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/view/ports.c \
 	$(LIBBROWSER_DIR)/view/front.c \
 	$(LIBBROWSER_DIR)/view/authenticate.c \
+	$(LIBBROWSER_DIR)/view/clipboard.c \
 	$(LIBBROWSER_DIR)/view/stats.c \
 	$(LIBBROWSER_DIR)/view/video.c \
+	$(LIBBROWSER_DIR)/view/watch.c \
 	$(LIBBROWSER_DIR)/view/presenter.c \
 	$(LIBBROWSER_DIR)/view/style.c \
 	$(LIBBROWSER_DIR)/image/decode.c \
@@ -308,6 +315,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/text/woff.c \
 	$(LIBBROWSER_DIR)/layout/box.c \
 	$(LIBBROWSER_DIR)/layout/transition.c \
+	$(LIBBROWSER_DIR)/layout/ruby.c \
 	$(LIBBROWSER_DIR)/layout/block.c \
 	$(LIBBROWSER_DIR)/layout/reuse.c \
 	$(LIBBROWSER_DIR)/layout/restyle.c \

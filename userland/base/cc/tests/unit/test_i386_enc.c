@@ -618,6 +618,40 @@ static const struct i386_vector misc_vectors[] = {
 };
 
 /*
+ * The string instructions with the operands they always use written, and the port instructions with the port in parentheses.
+ *
+ * Values referenced: [SDM2] Vol.2 MOVS, CMPS, LODS, STOS, SCAS, INS, OUTS, IN and OUT instruction pages, Opcode tables.
+ */
+static const struct i386_vector string_vectors[] = {
+	{ "movsb (%esi), (%edi)", "A4", "A4 with its operands written" },
+	{ "movsw %cs:(%esi), %es:(%edi)", "2E 66 A5", "2E, 66 A5: the override of the source; %es is no override" },
+	{ "movsl %ds:(%esi), (%edi)", "A5", "%ds is the segment of the source without an override" },
+	{ "movsl (%si), (%di)", "67 A5", "67 A5: 16-bit addresses" },
+	{ "cmpsb (%edi), (%esi)", "A6", "A6: the destination first" },
+	{ "cmpsl %es:(%edi), %fs:(%esi)", "64 A7", "64 A7" },
+	{ "lodsb (%esi), %al", "AC", "AC" },
+	{ "lodsl %gs:(%si), %eax", "65 67 AD", "65 67 AD" },
+	{ "lodsw (%esi)", "66 AD", "66 AD: the accumulator left out" },
+	{ "lods (%esi), %al", "AC", "the size from the accumulator" },
+	{ "stosb %al, (%edi)", "AA", "AA" },
+	{ "stosw %ax, %es:(%edi)", "66 AB", "66 AB" },
+	{ "stosl (%edi)", "AB", "AB" },
+	{ "stos %eax, (%edi)", "AB", "the size from the accumulator" },
+	{ "scasb (%edi), %al", "AE", "AE" },
+	{ "scas (%di), %ax", "67 66 AF", "67 66 AF" },
+	{ "insb (%dx), (%edi)", "6C", "6C" },
+	{ "insl %dx, %es:(%edi)", "6D", "6D" },
+	{ "outsb (%esi), (%dx)", "6E", "6E" },
+	{ "outsw %es:(%esi), %dx", "26 66 6F", "26 66 6F" },
+	{ "inb (%dx), %al", "EC", "EC: the port in parentheses is no address" },
+	{ "inw (%dx), %ax", "66 ED", "66 ED" },
+	{ "inl (%dx), %eax", "ED", "ED" },
+	{ "outb %al, (%dx)", "EE", "EE" },
+	{ "outw %ax, (%dx)", "66 EF", "66 EF" },
+	{ "outl %eax, (%dx)", "EF", "EF" },
+};
+
+/*
  * SETcc and CMOVcc with every condition code and every alias of the condition names.
  */
 static const struct i386_vector condition_vectors[] = {
@@ -1064,6 +1098,21 @@ static const char *const rejected_texts[] = {
 	"movl foo@PLT(%ebx), %eax", "movl $foo@GOT, %eax", "movl $foo@PLT, %eax", "leal foo@bar(%ebx), %eax", "call foo@GOT",
 	"call foo@GOTOFF", "jmp foo@ntpoff", "movl $foo@gotntpoff, %eax", "movl $foo@indntpoff, %eax", "jmp foo@indntpoff", "call foo@indntpoff", "movl $foo@tlsgd, %eax", "movl foo@tlsdesc(%ebx), %eax",
 	"movl foo@gotpcrel(%ebx), %eax", "jne foo@dtpoff", "call foo@tlsgd",
+
+	/* A string instruction with an address or a register it does not use, or with a destination outside %es. */
+	"movsb (%edi), (%esi)", "movsb (%eax), (%edi)", "movsb 4(%esi), (%edi)", "movsb foo(%esi), (%edi)", "movsb foo, (%edi)",
+	"movsb (%esi,%eax), (%edi)", "movsb (%esi), (%di)", "movsb (%esi), %ds:(%edi)", "cmpsb (%esi), (%edi)", "cmpsb %cs:(%edi), (%esi)",
+	"stosb %al, (%esi)", "stosb %al, %fs:(%edi)", "stosb %ah, (%edi)", "stosb %cl, (%edi)", "stosb *%al, (%edi)", "lodsb *(%esi), %al",
+	"scasb %gs:(%edi), %al", "insb %dl, (%edi)", "insb %edx, (%edi)", "insb (%edx), (%edi)", "outsb (%esi), (%cx)", "outsb (%esi), *%dx",
+
+	/* A string instruction with a size its operands contradict or do not tell, or with too few or too many operands. */
+	"stosb %ax, (%edi)", "lodsl (%esi), %al", "scasw (%edi), %eax", "movs (%esi), (%edi)", "lods (%esi)", "lods", "ins %dx, (%edi)",
+	"movsb (%esi)", "insb (%edi)", "outsb (%esi)", "lodsb %al", "stosb %al, (%edi), %al", "lock stosb %al, (%edi)",
+	"addr16 movsb (%esi), (%edi)", "movsb (%esi), %eax",
+
+	/* The port in parentheses, which only a port instruction takes, and what cannot be a port. */
+	"movw (%dx), %ax", "movb %al, (%dx)", "inb 8(%dx), %al", "inb %ds:(%dx), %al", "inb (%edx), %al", "inb (%cx), %al", "inb (%dx,%si), %al",
+	"inb *(%dx), %al", "outb %al, *%dx",
 
 	/* In 64-bit code, a 64-bit field that holds a symbol, and a modifier. */
 	".code64\nmovabsq $foo, %rax", ".code64\ncall foo@PLT", ".code64\nmovl $foo@GOTOFF, %eax",
@@ -1949,6 +1998,7 @@ test_enc_vectors(void)
 	run_vectors(shift_vectors, ZC_COUNTOF(shift_vectors));
 	run_vectors(imm_vectors, ZC_COUNTOF(imm_vectors));
 	run_vectors(misc_vectors, ZC_COUNTOF(misc_vectors));
+	run_vectors(string_vectors, ZC_COUNTOF(string_vectors));
 	run_vectors(condition_vectors, ZC_COUNTOF(condition_vectors));
 	run_vectors(atomic_vectors, ZC_COUNTOF(atomic_vectors));
 	run_vectors(gs_vectors, ZC_COUNTOF(gs_vectors));

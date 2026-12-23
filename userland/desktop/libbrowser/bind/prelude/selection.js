@@ -4,6 +4,8 @@
 
   // ---- Selection, getSelection() of Window and Document: the window's document has one selection, empty or holding one live Range (the object a
   // script gave to addRange, or one made here) and its direction; the Range's own repair keeps it right through the changes of the tree.
+  // What clipboard.js asks of the selection of a document: the node its focus is in (or null), its text, and to select everything.
+  var SELECTION = { focus: function () { return null; }, text: function () { return ''; }, all: function () { } };
   if (typeof g.Range === 'function' && typeof g.AbstractRange === 'function' && typeof g.Document === 'function') (function () {
     var TOKEN = {}, AR = g.AbstractRange.prototype, R = g.Range.prototype, SAFE_RANGE = g.Range;
     function getter(proto, name) { return UNCURRY(REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(proto, name).get); }
@@ -135,6 +137,18 @@
     }
     def(g, 'getSelection', function getSelection() { return selectionOf(g.document); });
     def(g.Document.prototype, 'getSelection', function getSelection() { return selectionOf(this); });
+    SELECTION.focus = function (doc) { var s = selectionOf(doc), st = s && state(s), r = st && live(st); return !r ? null : st.backward ? START_NODE(r) : END_NODE(r); };
+    SELECTION.text = function (doc) { var s = selectionOf(doc), r = s && live(state(s)); return r ? RANGE_STRING(r) : ''; };
+    SELECTION.all = function (doc) {
+      var s = selectionOf(doc), st, r, host, body = doc.body || doc.documentElement;
+      if (!s || !body) return;
+      st = state(s);
+      r = live(st);
+      host = r ? hostOf(START_NODE(r)) : null;
+      r = CREATE_RANGE(doc);
+      SELECT_CONTENTS(r, host || body);
+      set(st, r, false);
+    };
     // Focusing an editing host puts the caret at its start unless the selection is in it already.
     EVENT_TARGET_ADD(g, 'focus', function (e) {
       var host = e.target, s, st, r, n;

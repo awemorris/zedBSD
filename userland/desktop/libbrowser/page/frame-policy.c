@@ -460,6 +460,58 @@ page_policy_sandbox(
 }
 
 /*
+ * Tells whether a response's header lines give it a Content-Disposition of
+ * attachment (RFC 6266): a file to save rather than a document to show.
+ */
+int
+page_policy_attachment(
+	const char *headers,
+	size_t headers_length)
+{
+	const char *cursor;
+	const char *end;
+	const char *name;
+	const char *value;
+	const char *type;
+	const char *type_end;
+	const char *parameters;
+	size_t name_length;
+	size_t value_length;
+	int found;
+	int same;
+
+	/* A response with no header is a document. */
+	if (headers == NULL || headers_length == 0)
+		return 0;
+
+	/* Goes header by header. */
+	cursor = headers;
+	end = headers + headers_length;
+	for (;;) {
+		found = policy_header_next(&cursor, end, &name, &name_length, &value, &value_length);
+		if (!found)
+			break;
+		same = policy_equal(name, name_length, "content-disposition");
+		if (!same)
+			continue;
+
+		/* The disposition is the value's first part, before its parameters. */
+		type = value;
+		type_end = value + value_length;
+		parameters = memchr(type, ';', value_length);
+		if (parameters != NULL)
+			type_end = parameters;
+		policy_trim(&type, &type_end, 0);
+		same = policy_equal(type, (size_t)(type_end - type), "attachment");
+		if (same)
+			return 1;
+	}
+
+	/* No header made it a file to save. */
+	return 0;
+}
+
+/*
  * Gives a document's window the Content-Security-Policies its response's headers carry, and the referrer policy
  * its Referrer-Policy headers give (the last known token of all of them).
  *

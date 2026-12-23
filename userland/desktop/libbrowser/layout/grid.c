@@ -737,6 +737,7 @@ grid_layout(
 		child->static_y_area_height = 0;
 		child->static_y_align = CSS_ALIGN_AUTO;
 		child->static_grid_area = 0;
+		child->static_fills_parent = 0;
 		child->cb_set = 0;
 		child->static_fills_cb = 0;
 		child->area_from_anchor = 0;
@@ -1559,7 +1560,7 @@ grid_vertical_auto(
 				content_height = 0;
 			own->height.value = layout_to_px(content_height);
 			own->height.offset = 0;
-			child->max_content_known = 0;
+			memset(child->max_content, 0, sizeof(child->max_content));
 		}
 		error = layout_max_content(tree, child, &width);
 		own->height = saved_height;
@@ -2526,6 +2527,7 @@ grid_static_content_box(
 	child->static_x_from_right = rtl;
 	child->static_x_area_width = box->width;
 	child->static_y_area_height = content_height;
+	child->static_fills_parent = 1;
 	grid_static_alignment(box, child);
 }
 
@@ -2566,10 +2568,11 @@ grid_static_position(
 			content_height += row_gap * (layout_unit)(grid->row_count - 1);
 	}
 	for (child = box->first_child; child != NULL; child = child->next) {
-		if (child->style->position != CSS_POSITION_ABSOLUTE &&
-		    !(child->style->position == CSS_POSITION_FIXED && layout_containing_box(child) == box))
+		if (child->style->position != CSS_POSITION_ABSOLUTE && child->style->position != CSS_POSITION_FIXED)
 			continue;
-		if (!own_block)
+
+		/* A fixed child of a grid that does not contain it is aligned in the content box, as an absolute one is. */
+		if (!own_block || (child->style->position == CSS_POSITION_FIXED && layout_containing_box(child) != box))
 			grid_static_content_box(box, child, content_height);
 		else
 			grid_static_child(box, child, grid, column_gap, row_gap, shift, row_shift);

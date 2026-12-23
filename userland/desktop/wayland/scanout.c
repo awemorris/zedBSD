@@ -188,7 +188,9 @@ kwl_scanout_pass(
 	struct kwl_scanout_facts facts;
 	unsigned reason;
 	VkFormat format;
+	uint64_t now;
 	int busy;
+	int off;
 
 	/* The pass's facts and the rules' answer. */
 	scanout_facts(server, top, &facts);
@@ -224,6 +226,12 @@ kwl_scanout_pass(
 	/* Only a window whose chain can draw into the display's images. */
 	format = scanout_lendable(server, top);
 	if (format == VK_FORMAT_UNDEFINED)
+		return 0;
+
+	/* A video on the overlay plane is composed and the plane hidden first; window mode draws meanwhile. */
+	now = kwl_milliseconds();
+	off = kwl_overlay_quiesce(server, KWL_OVERLAY_WHY_SCANOUT, now);
+	if (!off)
 		return 0;
 
 	/*
@@ -669,7 +677,7 @@ scanout_lendable(
  * Tells whether anything is drawn over a fullscreen window: the edges'
  * gestures and what they show (App Home, Wiseview, the keyboard, the
  * corner's hint), the switcher, a menu, the network's and the volume's
- * popups, the power dialog, the admin dialog, the lock, the system bar, an
+ * popups, the power dialog, a system dialog, the lock, the system bar, an
  * animation or a transition, and any popup or sub-surface shown.
  */
 static int
@@ -713,8 +721,8 @@ scanout_overlay(
 	if (showing)
 		return 1;
 
-	/* The admin dialog, which nothing a client draws may bypass (admin-ask.c). */
-	showing = kwl_admin_ask_showing();
+	/* A system dialog, which nothing a client draws may bypass (system-dialog.c). */
+	showing = kwl_system_dialog_showing();
 	if (showing)
 		return 1;
 

@@ -122,6 +122,8 @@ static void box_marker(struct layout_box *box, int number);
 static void box_list_end_take(struct layout_tree *tree, const struct dom_element *element, struct layout_box *box, int depth);
 static void box_list_end_give(struct layout_tree *tree, const struct dom_element *element, const struct layout_box *box, int depth);
 static struct layout_box *box_marker_target(struct layout_box *item);
+static void box_marker_drop(struct layout_box *box);
+static void box_marker_changed(struct layout_box *target, struct layout_box *top);
 static void box_relative_offset(const struct layout_box *box, layout_unit *dx, layout_unit *dy);
 static void box_relative_within(const struct layout_box *box, const struct layout_box *containing, layout_unit *dx, layout_unit *dy);
 static void box_inline_relative(struct layout_box *block);
@@ -2579,6 +2581,7 @@ box_build_element(
 	int64_t started;
 	float unused_density;
 	int out_of_flow;
+	int ruby_text;
 	int floating;
 	int replaced;
 	int is_control;
@@ -2616,6 +2619,9 @@ box_build_element(
 			box_counters_apply(tree, element, box->style, depth);
 			box_list_end_give(tree, element, box, depth);
 			box_counters_leave(tree, depth);
+
+			/* The marker it carried is that of the list item it was in, which may have none now, or give it to another block. */
+			box_marker_drop(box);
 			box_append(parent, box);
 			return 0;
 		}
@@ -2697,6 +2703,15 @@ box_build_element(
 	out_of_flow = kinds.out_of_flow;
 	floating = kinds.floating;
 
+	/* A ruby's annotation is an atomic block that its base's line places. */
+	ruby_text = 0;
+	if (style->ruby == CSS_RUBY_TEXT && kind == LAYOUT_INLINE && !out_of_flow && floating == CSS_FLOAT_NONE &&
+	    parent != NULL && parent->kind == LAYOUT_INLINE && parent->style->ruby == CSS_RUBY_CONTAINER) {
+		ruby_text = 1;
+		kind = LAYOUT_BLOCK;
+		atomic = 1;
+	}
+
 	/*
 	 * Makes the box and places it in the tree.  The computed style is kept
 	 * until the children are built: they inherit from it (with the button's
@@ -2718,6 +2733,17 @@ box_build_element(
 	box->floating = floating;
 	box->atomic = atomic;
 	box->svg_fo = foreign;
+
+	/* An annotation's box takes the style of its atomic block, in its own copy. */
+	if (ruby_text) {
+		own = layout_style_w(tree, box);
+		if (own == NULL) {
+			error = ENOMEM;
+			goto done;
+		}
+		layout_ruby_text_style(own);
+		box->ruby_text = 1;
+	}
 
 	/* A replaced box shows its element's image (the one found above, or looked up now), and has no children. */
 	if (replaced && !is_control) {
@@ -2779,8 +2805,17 @@ box_build_element(
 		box_append(parent, box);
 	}
 
+	/* A line break has no boxes below it, whatever a script put in the element or a rule generates there. */
+	if (kind == LAYOUT_LINE_BREAK) {
+		error = 0;
+		goto done;
+	}
+
 	/* A loaded object or iframe keeps fallback children only in the DOM; an svg's picture has boxes only for the HTML in its foreignObject elements. */
 	if (replaced || is_iframe || is_loaded_object) {
+		/* Nor has it the boxes of a ::before and an ::after, which rules may name. */
+		css_engine_forget_pseudo(css, element, CSS_PSEUDO_ELEMENT_BEFORE);
+		css_engine_forget_pseudo(css, element, CSS_PSEUDO_ELEMENT_AFTER);
 		error = 0;
 		if (replaced && box->image != NULL && element->ns == DOM_NS_SVG && element->tag == DOM_TAG_SVG) {
 			error = layout_svg_foreign_build(tree, css, element, style, box, depth);
@@ -3303,6 +3338,7 @@ box_first_letter_in(
 		letter = box_new(tree, LAYOUT_TEXT, child->node, style, LAYOUT_WRITABLE_NO);
 		if (letter == NULL)
 			return ENOMEM;
+		letter->first_letter = 1;
 		letter->text = child->text;
 		letter->text_length = end;
 		letter->text_source = child->text_source;
@@ -4531,36 +4567,29 @@ box_build_child(
 	uint16_t saved[8];
 	size_t saved_length;
 	int64_t started;
-	int taken;
 	int error;
 
 	/* Elements build their own boxes; list items number themselves. */
-	saved_length = 0;
 	if (child->type == DOM_ELEMENT) {
 		error = box_build_element(tree, css, (struct dom_element *)child, style, box, depth);
 		if (error != 0)
 			return error;
 		if (box->last_child != NULL && box->last_child->node == child && box->last_child->style->display == CSS_DISPLAY_LIST_ITEM) {
-			taken = box->last_child->born != tree->serial;
-			target = box->last_child;
-			if (taken) {
-				target = box_marker_target(box->last_child);
-				saved_length = target->marker_length;
-				memcpy(saved, target->marker, sizeof(saved));
-			}
+			target = box_marker_target(box->last_child);
+			saved_length = target->marker_length;
+			memcpy(saved, target->marker, sizeof(saved));
 			box_marker(box->last_child, tree->list_value);
 
 			/*
-			 * A list item taken from the previous tree whose marker is another one is laid out again, with what is
-			 * between it and the box of the marker, and has the fonts of its new marker picked (box_fonts_prepare).
+			 * A box taken from the previous tree (with the list item, or alone) whose marker is another one is laid out
+			 * again, with what is between it and the item, and has the fonts of its new marker picked: box_fonts_prepare
+			 * reaches the children of an item the build made, and further down only when told.
 			 */
-			if (taken && (saved_length != target->marker_length || memcmp(saved, target->marker, sizeof(saved)) != 0)) {
-				tree->marker_taken = 1;
-				for (; target != NULL; target = target->parent) {
-					target->reuse_recorded = 0;
-					if (target == box->last_child)
-						break;
-				}
+			if (target->born != tree->serial &&
+			    (saved_length != target->marker_length || memcmp(saved, target->marker, sizeof(saved)) != 0)) {
+				if (box->last_child->born != tree->serial || target->parent != box->last_child)
+					tree->marker_taken = 1;
+				box_marker_changed(target, box->last_child);
 			}
 		}
 		return 0;
@@ -5123,7 +5152,7 @@ box_styles_paint_same(
 	/* The colors and the opacity. */
 	if (style->background_color != with->background_color || style->outline_color != with->outline_color || style->opacity != with->opacity)
 		return 0;
-	if (style->color != with->color || style->paint_color != with->paint_color)
+	if (style->color != with->color || style->paint_color != with->paint_color || style->column_rule_color != with->column_rule_color)
 		return 0;
 	if (style->background_gradient != with->background_gradient || style->mask_gradient != with->mask_gradient || style->border_image != with->border_image)
 		return 0;
@@ -5188,6 +5217,7 @@ box_patch_colors(
 	style->background_color = from->background_color;
 	memcpy(style->border_color, from->border_color, sizeof(style->border_color));
 	style->outline_color = from->outline_color;
+	style->column_rule_color = from->column_rule_color;
 	style->opacity = from->opacity;
 	style->visibility = from->visibility;
 
@@ -6670,6 +6700,9 @@ box_anonymous_style(
 	style->border_spacing[1] = parent->border_spacing[1];
 	style->border_collapse = parent->border_collapse;
 	style->caption_side = parent->caption_side;
+	style->ruby_position = parent->ruby_position;
+	style->ruby_align = parent->ruby_align;
+	style->ruby_overhang = parent->ruby_overhang;
 	style->white_space = parent->white_space;
 	style->text_transform = parent->text_transform;
 	style->word_break = parent->word_break;
@@ -6721,6 +6754,45 @@ box_marker_target(
 	if (!box->children_inline)
 		box = item;
 	return box;
+}
+
+/*
+ * Takes away the marker a box taken from the previous tree carries for a list item that was above it: the item the box
+ * goes under gives it one again when it still holds its first line.
+ */
+static void
+box_marker_drop(
+	struct layout_box *box)
+{
+	struct layout_box *target;
+
+	/* A list item's marker is its own, wherever it is in the item. */
+	if (box->style->display == CSS_DISPLAY_LIST_ITEM)
+		return;
+	target = box_marker_target(box);
+	if (target->marker_length == 0)
+		return;
+
+	/* The marker, and the layouts it was in. */
+	target->marker_length = 0;
+	box_marker_changed(target, box);
+}
+
+/* Has the box whose marker changed laid out and measured again, with the boxes above it up to top. */
+static void
+box_marker_changed(
+	struct layout_box *target,
+	struct layout_box *top)
+{
+	struct layout_box *box;
+
+	/* What was kept of each. */
+	for (box = target; box != NULL; box = box->parent) {
+		box->reuse_recorded = 0;
+		layout_forget_widths(box);
+		if (box == top)
+			break;
+	}
 }
 
 /* Gives a list item its marker: a bullet, or its number (with its sign) and a period. */

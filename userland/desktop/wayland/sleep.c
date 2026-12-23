@@ -588,6 +588,7 @@ sleep_pending(
 	int locked;
 	int error;
 	int sent;
+	int off;
 
 	/* The lid's sleep ends when the lid is open again. */
 	sleep = &server->sleep;
@@ -627,6 +628,11 @@ sleep_pending(
 		sleep_fail(server, "frames", now_ms);
 		return;
 	}
+
+	/* The overlay plane is hidden before the machine sleeps; the frames drawn meanwhile carry the hiding. */
+	off = kwl_overlay_quiesce(server, KWL_OVERLAY_WHY_SLEEP, now_ms);
+	if (!off)
+		return;
 
 	/* The request to sessiond. */
 	error = kl_backend_power_action(server->backend, KL_BACKEND_POWER_SUSPEND);
