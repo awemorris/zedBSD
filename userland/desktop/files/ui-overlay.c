@@ -238,6 +238,7 @@ overlay_collision(
 	char all[64];
 	size_t left;
 	int merge;
+	int doubled;
 	int width;
 	int x;
 	int y;
@@ -266,7 +267,12 @@ overlay_collision(
 	if (task->kind == FM_TASK_MOVE)
 		verb = "moving";
 	merge = fm_task_can_merge(task, app->collision_index);
-	if (merge != 0) {
+	doubled = fm_task_doubled(task, app->collision_index);
+	if (doubled != 0) {
+		snprintf(title, sizeof(title), "Two items named \"%s\"", name);
+		snprintf(where, sizeof(where), "Another item you're %s goes into \"%s\" under this name.", verb, folder);
+		snprintf(question, sizeof(question), "Keep both, or skip this one?");
+	} else if (merge != 0) {
 		snprintf(title, sizeof(title), "A folder named \"%s\" already exists", name);
 		snprintf(where, sizeof(where), "There is already a folder with this name in \"%s\".", folder);
 		snprintf(question, sizeof(question), "Merge the folders, or replace it with the one you're %s?", verb);
@@ -298,7 +304,8 @@ overlay_collision(
 
 	/*
 	 * From the right: for two folders Merge (the default), Replace (red),
-	 * Keep Both and Skip; otherwise Replace, Keep Both (the default) and
+	 * Keep Both and Skip; for two items of the operation Keep Both (the
+	 * default) and Skip; otherwise Replace, Keep Both (the default) and
 	 * Skip.
 	 */
 	buttons_y = y + OVERLAY_COLLISION_HEIGHT - 24 - OVERLAY_BUTTON_HEIGHT;
@@ -310,8 +317,12 @@ overlay_collision(
 		right -= OVERLAY_BUTTON_WIDTH + 10;
 		overlay_button(app, canvas, right - OVERLAY_BUTTON_WIDTH, buttons_y, "Keep Both", FM_BUTTON_KEEP_BOTH, 0);
 	} else {
-		overlay_button(app, canvas, right - OVERLAY_BUTTON_WIDTH, buttons_y, "Replace", FM_BUTTON_REPLACE, 1);
-		right -= OVERLAY_BUTTON_WIDTH + 10;
+		if (doubled == 0) {
+			overlay_button(app, canvas, right - OVERLAY_BUTTON_WIDTH, buttons_y, "Replace", FM_BUTTON_REPLACE, 1);
+			right -= OVERLAY_BUTTON_WIDTH + 10;
+		}
+
+		/* Keep Both, the default. */
 		overlay_button(app, canvas, right - OVERLAY_BUTTON_WIDTH, buttons_y, "Keep Both", FM_BUTTON_KEEP_BOTH, 2);
 	}
 

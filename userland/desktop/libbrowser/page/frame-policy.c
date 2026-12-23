@@ -512,9 +512,9 @@ page_policy_attachment(
 }
 
 /*
- * Gives a document's window the Content-Security-Policies its response's headers carry, the referrer policy
- * its Referrer-Policy headers give (the last known token of all of them), and the declarative refresh of its first
- * Refresh header.
+ * Gives a document's window the Content-Security-Policies its response's headers carry, the referrer policy its
+ * Referrer-Policy headers give (the last known token of all of them), what its Permissions-Policy headers declare,
+ * and the declarative refresh of its first Refresh header.
  *
  * Every Content-Security-Policy header is enforced and every Content-Security-Policy-Report-Only header only reports;
  * self is the response's URL, which 'self' stands for.  It is called before the document's first script runs.
@@ -536,6 +536,7 @@ page_policy_install(
 	size_t name_length;
 	size_t value_length;
 	int report_only;
+	struct wb_buffer declared;
 	int referrer;
 	int refreshed;
 	int found;
@@ -553,9 +554,11 @@ page_policy_install(
 	/* Goes header by header. */
 	referrer = 0;
 	refreshed = 0;
+	wb_buffer_init(&declared);
+	error = 0;
 	cursor = headers;
 	end = headers + headers_length;
-	while (policy_header_next(&cursor, end, &name, &name_length, &value, &value_length)) {
+	while (error == 0 && policy_header_next(&cursor, end, &name, &name_length, &value, &value_length)) {
 		if (policy_equal(name, name_length, "referrer-policy")) {
 			found = net_referrer_policy_parse(value, value_length, NET_REFERRER_PARSE_LIST);
 			if (found != 0)
@@ -568,9 +571,15 @@ page_policy_install(
 			if (!refreshed) {
 				refreshed = 1;
 				error = bind_refresh(window, value, value_length);
-				if (error != 0)
-					return error;
 			}
+			continue;
+		}
+		if (policy_equal(name, name_length, "permissions-policy")) {
+			/* The headers' values are one dictionary. */
+			if (declared.length != 0)
+				error = wb_buffer_append_string(&declared, ", ");
+			if (error == 0)
+				error = wb_buffer_append(&declared, value, value_length);
 			continue;
 		}
 		report_only = 0;
@@ -581,15 +590,86 @@ page_policy_install(
 
 		/* The window takes the policies of the value. */
 		error = bind_csp_add(window, value, value_length, report_only, 0, self);
-		if (error != 0)
-			return error;
 	}
+
+	/* What the document declares of its features. */
+	if (error == 0 && declared.length != 0)
+		error = bind_window_declare_policy(window, wb_buffer_string(&declared), declared.length);
+	wb_buffer_release(&declared);
+	if (error != 0)
+		return error;
 
 	/* The referrer policy the headers gave. */
 	if (referrer != 0)
 		bind_window_set_referrer_policy(window, referrer);
 
 	/* Succeeded: the window is under the policies of its response. */
+	return 0;
+}
+
+/*
+ * Gives a scan of a document the Content-Security-Policies its response's headers enforce, before the page that will
+ * check them is made, and what 'self' stands for in a <meta> one.
+ *
+ * url is the response's URL and opaque whether its headers sandbox it into an opaque origin; headers is its header
+ * lines.  'self' is decided as the document's own policies decide it.  Returns 0, or ENOMEM.
+ */
+int
+page_scan_policy(
+	struct page_scan *scan,
+	const char *headers,
+	size_t headers_length,
+	const char *url,
+	int opaque)
+{
+	struct bind_origin origin;
+	struct net_url parsed;
+	const char *cursor;
+	const char *end;
+	const char *name;
+	const char *value;
+	const char *self;
+	size_t name_length;
+	size_t value_length;
+	int same;
+	int error;
+
+	/* 'self' of a meta policy: the document's origin, the URL of a local file, none for an opaque origin. */
+	memset(&parsed, 0, sizeof(parsed));
+	self = NULL;
+	error = net_url_parse(url, strlen(url), NULL, &parsed);
+	if (error == 0 && !opaque)
+		error = bind_origin_of_url(&parsed, &origin);
+	net_url_release(&parsed);
+	if (error == ENOMEM)
+		return ENOMEM;
+	if (error == 0 && !opaque) {
+		if (origin.kind == BIND_ORIGIN_TUPLE)
+			self = origin.text;
+		else if (origin.kind == BIND_ORIGIN_FILE)
+			self = url;
+	}
+	if (self != NULL) {
+		scan->csp_self = strdup(self);
+		if (scan->csp_self == NULL)
+			return ENOMEM;
+	}
+
+	/* Every header that enforces. */
+	if (headers == NULL || headers_length == 0)
+		return 0;
+	cursor = headers;
+	end = headers + headers_length;
+	while (policy_header_next(&cursor, end, &name, &name_length, &value, &value_length)) {
+		same = policy_equal(name, name_length, "content-security-policy");
+		if (!same)
+			continue;
+		error = bind_csp_set_add(&scan->csp, value, value_length, 0, url);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: the scan is under the response's policies. */
 	return 0;
 }
 

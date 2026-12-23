@@ -2048,8 +2048,12 @@ listeners_trace(
 	struct bind_listeners *listeners;
 	size_t index;
 
-	/* Each listener's type and callback (a callback is kept nowhere else by its address, so it may move). */
+	/* The realm the target was made in. */
 	listeners = (struct bind_listeners *)cell;
+	if (listeners->home != NULL && listeners->home->managed)
+		vm_heap_mark(heap, &listeners->home->cell);
+
+	/* Each listener's type and callback (a callback is kept nowhere else by its address, so it may move). */
 	for (index = 0; index < listeners->count; index++) {
 		VM_HEAP_VISIT_FIELD(heap, listeners->items[index].type);
 		vm_heap_visit_value(heap, &listeners->items[index].callback);
@@ -2151,6 +2155,10 @@ event_target_construct(
 	listeners = vm_heap_alloc(realm->heap, &listeners_type, sizeof(struct bind_listeners));
 	if (listeners == NULL)
 		return ENOMEM;
+
+	/* They keep the realm they are of. */
+	((struct bind_listeners *)listeners)->home = realm;
+	vm_heap_barrier(realm->heap, listeners, realm);
 
 	/* The object that holds them. */
 	listeners_root = listeners;
