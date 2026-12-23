@@ -297,6 +297,12 @@ A section that is ordered by the section it links to (the flag
 .BR SHF_LINK_ORDER )
 is not joined: it stays a section of its own, and its link names the output
 section of the section it linked to.
+A compressed section, as compilers make of debugging information on request, has
+to be the only one of its kind and without relocations; otherwise it is an error,
+because the linker does not take the compression back.
+With
+.B \-s
+the debugging information is left out before that.
 The attributes sections of the processor (RISC-V and Arm) and of the GNU
 tools are not joined: the first input's one is kept.
 .PP

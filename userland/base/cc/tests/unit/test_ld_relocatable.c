@@ -1983,6 +1983,160 @@ test_options(void)
 	lk_options_free(&options);
 }
 
+/* Assembles an x86_64 object and marks its sections of one name as compressed; the linker does not look into the contents. */
+static struct zc_obj *
+assemble_compressed(
+	const char *text,
+	const char *name)
+{
+	struct zc_obj *object;
+	uint32_t index;
+
+	/* The object, and the flag. */
+	object = assemble(text);
+	index = zc_obj_find_section(object, name);
+	CHECK(index != ZC_OBJ_NONE);
+	if (index != ZC_OBJ_NONE)
+		zc_obj_section_at(object, index)->flags |= ZC_SHF_COMPRESSED;
+
+	/* The object. */
+	return object;
+}
+
+/* Compressed sections are not joined, and not given relocations: one alone stays as it is, and -s leaves them out. */
+static void
+test_compressed(void)
+{
+	static const struct {
+		const char *first;
+		const char *second;
+		const char *name;	/* the section */
+		int flagged;		/* 1 when the flag marks it, 0 when only its name does */
+		int joined;		/* 1 when the link works without -s */
+		const char *refused;	/* what the message says otherwise */
+	} cases[] = {
+		{ "\t.section .debug_str,\"\",@progbits\n\t.ascii \"abc\"\n", "\t.text\n\tnop\n", ".debug_str", 1, 1, "" },
+		{ "\t.section .debug_str,\"\",@progbits\n\t.ascii \"abc\"\n", "\t.section .debug_str,\"\",@progbits\n\t.ascii \"de\"\n", ".debug_str", 1, 0, "in.o(.debug_str): a compressed section" },
+		{ "\t.section .debug_info,\"\",@progbits\n\t.long there\n", "\t.text\n\tnop\n", ".debug_info", 1, 0, "in.o(.debug_info): a compressed section" },
+		{ "\t.section .zdebug_str,\"\",@progbits\n\t.ascii \"abc\"\n", "\t.section .zdebug_str,\"\",@progbits\n\t.ascii \"de\"\n", ".zdebug_str", 0, 0, "in.o(.zdebug_str): a compressed section" }
+	};
+	struct zc_obj *objects[2];
+	struct zc_obj joined;
+	const struct zc_obj_section *section;
+	char message[TEXT_MAX];
+	FILE *file;
+	size_t index;
+	uint32_t found;
+	int status;
+
+	/* Each pair of objects. */
+	for (index = 0; index < sizeof(cases) / sizeof(cases[0]); index++) {
+		if (cases[index].flagged != 0) {
+			objects[0] = assemble_compressed(cases[index].first, cases[index].name);
+		} else {
+			objects[0] = assemble(cases[index].first);
+		}
+		if (cases[index].flagged != 0 && strstr(cases[index].second, cases[index].name) != NULL) {
+			objects[1] = assemble_compressed(cases[index].second, cases[index].name);
+		} else {
+			objects[1] = assemble(cases[index].second);
+		}
+
+		/* Kept with its flag and its three bytes, or refused with one message and no output. */
+		status = link_relocatable(objects, 2, message, sizeof(message));
+		if (cases[index].joined != 0) {
+			CHECK_I64(status, 0);
+			CHECK_STR(message, "");
+			CHECK_I64(read_object(output_path, &joined), 0);
+			found = zc_obj_find_section(&joined, cases[index].name);
+			CHECK(found != ZC_OBJ_NONE);
+			if (found != ZC_OBJ_NONE) {
+				section = zc_obj_section_at(&joined, found);
+				CHECK((section->flags & ZC_SHF_COMPRESSED) != 0);
+				CHECK_U64(section->size, 3);
+			}
+			zc_obj_free(&joined);
+		} else {
+			CHECK_I64(status, -1);
+			CHECK(strstr(message, cases[index].refused) != NULL);
+			CHECK(strstr(message, "a compressed section") != NULL);
+			CHECK(strchr(message, '\n') == message + strlen(message) - 1U);
+			file = fopen(output_path, "rb");
+			CHECK(file == NULL);
+			if (file != NULL)
+				fclose(file);
+		}
+
+		/* The debugging information is left out before anything is joined. */
+		status = link_with_strip(&zc_target_x86_64, 1, objects, 2, message, sizeof(message));
+		CHECK_I64(status, 0);
+		CHECK_STR(message, "");
+		remove(output_path);
+		release_object(objects[0]);
+		release_object(objects[1]);
+	}
+}
+
+/* In an object whose addends are in the contents, the ones of a compressed section are not looked for: the object is read, and the relocation keeps its place. */
+static void
+test_compressed_rel(void)
+{
+	struct zc_obj *object;
+	struct zc_obj back;
+	struct zc_buf image;
+	struct zc_diag diag;
+	const struct zc_obj_section *section;
+	const struct zc_obj_reloc *reloc;
+	unsigned char *header;
+	uint64_t table;
+	uint32_t index;
+	FILE *log;
+	int status;
+
+	/* An i386 object with a relocation at the place 8 of a section of 12 bytes. */
+	object = assemble_for(&zc_target_i386, "\t.section .debug_info,\"\",@progbits\n\t.long 1\n\t.long 2\n\t.long there+7\n");
+	log = open_log(&diag);
+	zc_buf_init(&image);
+	CHECK_I64(zc_elf_write_rel(object, &image, &diag), 0);
+	release_object(object);
+	zc_obj_init(&back, NULL);
+	status = zc_elf_read(image.data, image.length, "i.o", &zc_target_i386, &back, &diag);
+	CHECK_I64(status, 0);
+	index = zc_obj_find_section(&back, ".debug_info");
+	CHECK(index != ZC_OBJ_NONE);
+	zc_obj_free(&back);
+
+	/* In the file it becomes a compressed section of 6 bytes.  The section headers are at e_shoff (0x20), 40 bytes each, with the flags at 8 and the size at 20. */
+	if (index != ZC_OBJ_NONE) {
+		table = zc_get_le(image.data + 0x20, 4);
+		header = image.data + table + (size_t)index * 40U;
+		zc_put_le(header + 8, ZC_SHF_COMPRESSED, 4);
+		zc_put_le(header + 20, 6, 4);
+		zc_obj_init(&back, NULL);
+		status = zc_elf_read(image.data, image.length, "i.o", &zc_target_i386, &back, &diag);
+		CHECK_I64(status, 0);
+		if (status == 0) {
+			section = zc_obj_section_at(&back, index);
+			CHECK_U64(section->relocs.count, 1);
+			reloc = zc_vec_at(&section->relocs, 0);
+			CHECK_U64(reloc->offset, 8);
+			CHECK_I64(reloc->addend, 0);
+		}
+		zc_obj_free(&back);
+
+		/* Without the flag the place is outside the section, which is an error. */
+		zc_put_le(header + 8, 0, 4);
+		zc_obj_init(&back, NULL);
+		status = zc_elf_read(image.data, image.length, "i.o", &zc_target_i386, &back, &diag);
+		CHECK_I64(status, -1);
+		zc_obj_free(&back);
+	}
+
+	/* Frees the file's bytes. */
+	fclose(log);
+	zc_buf_free(&image);
+}
+
 int
 main(void)
 {
@@ -2010,6 +2164,8 @@ main(void)
 	test_dropped_section_rel();
 	test_attributes();
 	test_link_order();
+	test_compressed();
+	test_compressed_rel();
 	test_map_with_relocatable();
 	test_whole_archive();
 	test_export_list();
