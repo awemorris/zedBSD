@@ -42,6 +42,7 @@ static void scroll_shift(struct layout_box *box, const struct layout_box *root, 
 static int scroll_inside(const struct layout_box *box, const struct layout_box *ancestor);
 static int scroll_clamp(struct layout_tree *tree, const struct layout_box *box, size_t room, double *x, double *y);
 static layout_unit scroll_within(layout_unit at, layout_unit range, int flip);
+static int scroll_beyond(layout_unit at, layout_unit held, layout_unit range);
 static void scroll_lines(struct layout_box *box, layout_unit dx, layout_unit dy);
 
 /*
@@ -345,6 +346,8 @@ scroll_clamp(
 	double place_x;
 	double place_y;
 	int skipped;
+	int beyond_x;
+	int beyond_y;
 
 	/*
 	 * A control's box (a textarea scrolls the lines of its value, which are no
@@ -378,14 +381,30 @@ scroll_clamp(
 	if (held_x == at_x && held_y == at_y)
 		return 0;
 
+	/*
+	 * A place past an end by no more than the script's measure of the range
+	 * and the layout's differ by is the end: the element keeps it, or it and
+	 * the layout would write each other's end for ever, and the content moves
+	 * no further than the layout's.
+	 */
+	beyond_x = scroll_beyond(at_x, held_x, range_x);
+	beyond_y = scroll_beyond(at_y, held_y, range_y);
+	if (!beyond_x && !beyond_y) {
+		if (held_x != at_x)
+			*x = (double)layout_to_px(held_x);
+		if (held_y != at_y)
+			*y = (double)layout_to_px(held_y);
+		return 0;
+	}
+
 	/* The element's place in its document's pixels: the end it is past, on that axis alone. */
 	element = (struct dom_element *)box->node;
 	zoom = box->style->zoom_base > 0.0f ? (double)box->style->zoom_base : 1.0;
 	place_x = element->scroll_x;
 	place_y = element->scroll_y;
-	if (held_x != at_x)
+	if (beyond_x)
 		place_x = (double)layout_to_px(held_x) / zoom;
-	if (held_y != at_y)
+	if (beyond_y)
 		place_y = (double)layout_to_px(held_y) / zoom;
 
 	/* Recorded in the tree's arena for the page to write back to the element. */
@@ -403,6 +422,12 @@ scroll_clamp(
 	/* The content moves as the element's place will say (the distance a script's measure takes back is made the same way). */
 	*x = place_x * box->style->zoom_base;
 	*y = place_y * box->style->zoom_base;
+
+	/* An axis the element keeps its place on still moves no further than the end. */
+	if (!beyond_x && held_x != at_x)
+		*x = (double)layout_to_px(held_x);
+	if (!beyond_y && held_y != at_y)
+		*y = (double)layout_to_px(held_y);
 
 	/* Succeeded: the distance is held. */
 	return 0;
@@ -430,6 +455,30 @@ scroll_within(
 
 	/* Succeeded: the distance is in the range. */
 	return at;
+}
+
+/* Tells whether a distance is past the end it is held at by more than the two measures of a range differ. */
+static int
+scroll_beyond(
+	layout_unit at,
+	layout_unit held,
+	layout_unit range)
+{
+	int64_t past;
+	int64_t allowed;
+
+	/* How far past the end the distance is, either way. */
+	past = (int64_t)at - (int64_t)held;
+	if (past < 0)
+		past = -past;
+
+	/* A pixel, or the step of a float as large as the range when that is more. */
+	allowed = range >> 22;
+	if (allowed < LAYOUT_UNIT)
+		allowed = LAYOUT_UNIT;
+
+	/* Succeeded: whether the distance is further past than that. */
+	return past > allowed;
 }
 
 /* Tells whether a box is a box or inside it. */
