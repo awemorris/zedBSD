@@ -5158,6 +5158,29 @@ prelude_animation_off(
 	return 0;
 }
 
+/* numberExact(flag): the numbers of the computed values read next are written with all of their digits, not six. */
+static int
+prelude_number_exact(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	double flag;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+	if (count < 1U)
+		return 0;
+	status = vm_to_number(realm, args[0], &flag);
+	if (status != 0)
+		return status;
+	bind_computed_exact(flag != 0.0);
+	return 0;
+}
+
 /* animationHeld(declaration, name): whether an !important declaration of a computed declaration's element sets the property its animations leave. */
 static int
 prelude_animation_held(
@@ -7891,6 +7914,10 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "animationOff", 1, prelude_animation_off, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "animationOff", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "numberExact", 1, prelude_number_exact, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "numberExact", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "animationHeld", 2, prelude_animation_held, NULL, &function);
 	if (status == 0)

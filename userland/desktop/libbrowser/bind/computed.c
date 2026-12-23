@@ -300,6 +300,12 @@ struct computed_ref {
 static PORTABLE_THREAD_LOCAL int computed_pseudo;
 static PORTABLE_THREAD_LOCAL struct vm_string *computed_pseudo_name;
 
+/*
+ * Whether a number is written with all of its digits (the prelude reads a value under its animations so, as a sum or a blend reads
+ * it back) rather than with six (set by bind_computed_exact, read by computed_number).
+ */
+static PORTABLE_THREAD_LOCAL int computed_exact;
+
 static void computed_trace(struct vm_heap *heap, struct vm_cell *cell);
 static int computed_name_at(const struct vm_object *declaration, uint32_t index, struct vm_string **name);
 static size_t computed_listed(const struct vm_object *declaration);
@@ -1201,6 +1207,14 @@ bind_computed_held(
 	if (error == ENOENT)
 		return 0;
 	return error;
+}
+
+/* Sets whether the numbers of the values read next are written with all of their digits (nonzero) or with six (0). */
+void
+bind_computed_exact(
+	int exact)
+{
+	computed_exact = exact != 0;
 }
 
 /* The time the animation of a computed declaration's element (the index of its name) has run by the page's clock; 0 when it has none. */
@@ -7062,8 +7076,8 @@ computed_number(
 	if (value == 0.0 || value != value)
 		value = 0.0;
 
-	/* Six significant digits. */
-	snprintf(text, sizeof(text), "%.6g", value);
+	/* Six significant digits, or as many as give the number back. */
+	snprintf(text, sizeof(text), "%.*g", computed_exact ? 17 : 6, value);
 
 	/* Succeeded: the text. */
 	return computed_ascii(text, out);
