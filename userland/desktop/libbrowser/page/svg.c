@@ -339,11 +339,12 @@ struct svg_frame {
 	int pixel_width;
 	int pixel_height;
 	struct svg_matrix matrix;
-	/* What the bitmap tells of its size (img_bitmap's no_ratio, has_natural, natural_width, natural_height). */
+	/* What the bitmap tells of its size (img_bitmap's no_ratio, has_natural, natural_width, natural_height, view_ratio). */
 	int no_size;
 	int natural_set;
 	int natural_width;
 	int natural_height;
+	float view_ratio;
 	/* The viewport percentage lengths are of (svg_view_width, svg_view_height while it is drawn). */
 	float view_width;
 	float view_height;
@@ -461,6 +462,8 @@ static int svg_parse_color(const char *text, uint32_t *color, int *none, int *cu
 static void svg_style_apply(struct svg_style *style, struct dom_document *document, const char *name, const char *value);
 static void svg_style_read(const struct dom_element *element, struct svg_style *style, int *hidden, int root);
 static int svg_root_skips(const char *name);
+static void svg_family_parse(const char *value, int *monospace);
+static int svg_word_is(const uint16_t *units, size_t length, const char *word);
 static void svg_baseline_parse(const char *value, int alignment, enum svg_baseline *baseline);
 static int svg_matrix_parse(const char *text, struct svg_matrix *matrix);
 static void svg_matrix_multiply(struct svg_matrix *result, const struct svg_matrix *left, const struct svg_matrix *right);
@@ -614,6 +617,7 @@ page_svg_measure_at(
 	bitmap->has_natural = frame.natural_set;
 	bitmap->natural_width = frame.natural_width;
 	bitmap->natural_height = frame.natural_height;
+	bitmap->view_ratio = frame.view_ratio;
 	return 0;
 }
 
@@ -863,6 +867,7 @@ svg_size(
 	frame->natural_set = natural_set;
 	frame->natural_width = natural_width;
 	frame->natural_height = natural_height;
+	frame->view_ratio = have_view && !has_width && !has_height ? view_width / view_height : 0.0f;
 	return 0;
 }
 
@@ -1008,6 +1013,7 @@ svg_render(
 		bitmap->has_natural = natural_set;
 		bitmap->natural_width = natural_width;
 		bitmap->natural_height = natural_height;
+		bitmap->view_ratio = frame.view_ratio;
 		return 0;
 	}
 
@@ -1066,6 +1072,7 @@ svg_render(
 	bitmap->has_natural = natural_set;
 	bitmap->natural_width = natural_width;
 	bitmap->natural_height = natural_height;
+	bitmap->view_ratio = frame.view_ratio;
 	/* Only the rows drawn on: the others stay as the new bitmap is, transparent. */
 	for (row = canvas.top; row < canvas.bottom; row++) {
 		for (column = 0; column < pixel_width; column++) {
@@ -3337,7 +3344,7 @@ svg_style_apply(
 		else if (svg_number(&cursor, &number) && number >= 1.0f && number <= 1000.0f)
 			style->font_weight = (int)number;
 	} else if (strcmp(name, "font-family") == 0) {
-		style->monospace = strstr(value, "monospace") != NULL;
+		svg_family_parse(value, &style->monospace);
 	} else if (strcmp(name, "text-anchor") == 0) {
 		if (strncmp(value, "middle", 6) == 0)
 			style->anchor = 1;
@@ -3353,6 +3360,75 @@ svg_style_apply(
 		else if (strncmp(value, "hidden", 6) == 0 || strncmp(value, "collapse", 8) == 0)
 			style->invisible = 1;
 	}
+}
+
+/*
+ * Reads a font-family list into whether its text is drawn with the monospace
+ * face: the first family the system has a face for decides, as in a canvas's
+ * font.  inherit, a value that is not a list, and one without memory to read
+ * it leave it.
+ */
+static void
+svg_family_parse(
+	const char *value,
+	int *monospace)
+{
+	/* The size and the line height the list follows in a font shorthand. */
+	static const char size[] = "16px/1 ";
+	struct css_canvas_font font;
+	struct wb_units units;
+	size_t index;
+	char quote;
+	int error;
+
+	/* The size, then the list, without the !important a declaration may end with (a mark in quotes is a name's). */
+	wb_units_init(&units);
+	error = 0;
+	for (index = 0; size[index] != '\0' && error == 0; index++)
+		error = wb_units_append_code_point(&units, (unsigned char)size[index]);
+	quote = '\0';
+	for (; *value != '\0' && error == 0; value++) {
+		if (quote == '\0' && *value == '!')
+			break;
+		if (quote == '\0' && (*value == '"' || *value == '\''))
+			quote = *value;
+		else if (*value == quote)
+			quote = '\0';
+		error = wb_units_append_code_point(&units, (unsigned char)*value);
+	}
+
+	/* The first family the system has a face for decides; the words that take the parent's leave it. */
+	if (error == 0)
+		error = css_canvas_font(units.data, units.length, 16.0f, 16.0f, &font);
+	wb_units_release(&units);
+	if (error != 0)
+		return;
+	if (font.family_count == 1U && (svg_word_is(font.family[0], font.family_length[0], "inherit") ||
+	    svg_word_is(font.family[0], font.family_length[0], "unset")))
+		return;
+	*monospace = font.monospace;
+}
+
+/* Tells whether UTF-16 units are an ASCII word given in small letters, in any ASCII case. */
+static int
+svg_word_is(
+	const uint16_t *units,
+	size_t length,
+	const char *word)
+{
+	uint16_t unit;
+	size_t index;
+
+	if (strlen(word) != length)
+		return 0;
+	for (index = 0; index < length; index++) {
+		unit = units[index];
+		if (unit >= 'A' && unit <= 'Z')
+			unit = (uint16_t)(unit + 0x20U);
+		if (unit != (unsigned char)word[index])
+			return 0;
+	}
+	return 1;
 }
 
 /*
@@ -3413,7 +3489,7 @@ svg_style_read(
 	struct wb_buffer buffer;
 	char declarations[1024];
 	char name[32];
-	char value[128];
+	char value[sizeof(declarations)];
 	const char *text;
 	const char *cursor;
 	size_t index;

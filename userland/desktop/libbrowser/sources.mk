@@ -51,6 +51,9 @@ LIBBROWSER_SCRIPT_SOURCES := $(LIBBROWSER_OS_SOURCES) \
 	$(LIBBROWSER_DIR)/vm/interpreter.c \
 	$(LIBBROWSER_DIR)/vm/jit/jit.c \
 	$(LIBBROWSER_DIR)/vm/jit/jit-region.c \
+	$(LIBBROWSER_DIR)/vm/jit/masm.c \
+	$(LIBBROWSER_DIR)/vm/jit/masm-x86_64.c \
+	$(LIBBROWSER_DIR)/vm/jit/masm-check.c \
 	$(LIBBROWSER_DIR)/js/lexer.c \
 	$(LIBBROWSER_DIR)/js/parser.c \
 	$(LIBBROWSER_DIR)/js/parse_expr.c \
@@ -121,6 +124,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/dom/select.c \
 	$(LIBBROWSER_DIR)/dom/radio.c \
 	$(LIBBROWSER_DIR)/dom/validity.c \
+	$(LIBBROWSER_DIR)/dom/sanitize.c \
 	$(LIBBROWSER_DIR)/dom/serialize.c \
 	$(LIBBROWSER_DIR)/xml/parser.c \
 	$(LIBBROWSER_DIR)/xml/dom.c \
@@ -141,6 +145,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/css/intern.c \
 	$(LIBBROWSER_DIR)/css/transform.c \
 	$(LIBBROWSER_DIR)/css/offset-path.c \
+	$(LIBBROWSER_DIR)/css/whole.c \
 	$(LIBBROWSER_DIR)/css/motion.c \
 	$(LIBBROWSER_DIR)/css/index.c \
 	$(LIBBROWSER_DIR)/css/media.c \
@@ -148,6 +153,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/bind/window.c \
 	$(LIBBROWSER_DIR)/bind/window-legacy.c \
 	$(LIBBROWSER_DIR)/bind/surface.c \
+	$(LIBBROWSER_DIR)/bind/surface-event.c \
 	$(LIBBROWSER_DIR)/bind/frame.c \
 	$(LIBBROWSER_DIR)/bind/frame-resource.c \
 	$(LIBBROWSER_DIR)/bind/csp.c \
@@ -188,6 +194,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/bind/element.c \
 	$(LIBBROWSER_DIR)/bind/attr.c \
 	$(LIBBROWSER_DIR)/bind/click.c \
+	$(LIBBROWSER_DIR)/bind/control-check.c \
 	$(LIBBROWSER_DIR)/bind/submit.c \
 	$(LIBBROWSER_DIR)/bind/html-reflection.c \
 	$(LIBBROWSER_DIR)/bind/html-input.c \

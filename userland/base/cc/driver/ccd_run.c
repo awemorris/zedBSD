@@ -51,11 +51,6 @@ struct memory_object {
 	const char *name;
 };
 
-/*
- * The version the -v line prints.  Constant for the life of the program.
- */
-static const char ccd_version[] = "0.1";
-
 static enum ccd_language operand_language(const struct ccd_operand *operand);
 static int only_headers(const struct ccd_options *options);
 static int process_operand(const struct ccd_options *options, const struct ccd_target_paths *paths, const struct ccd_operand *operand, int single_file, struct zc_vec *link_objects, struct zc_diag *diag);
@@ -75,6 +70,7 @@ static int link_all(const struct ccd_options *options, const struct ccd_target_p
 static void verbose_line(const struct ccd_options *options, const char *format, ...);
 static int finish(struct ccd_options *options, struct zc_diag *diag, int status);
 static int print_information(const struct ccd_options *options, struct zc_diag *diag);
+static int asks_linker_identity(const struct ccd_options *options);
 static int write_text(const char *path, const struct zc_buf *text, struct zc_diag *diag);
 static int preprocess_to_text(const struct ccd_options *options, const struct ccd_target_paths *paths, const char *path, enum ccd_language language, const char *object_path, struct zc_buf *text, struct zc_diag *diag);
 static int preprocess_operand(const struct ccd_options *options, const struct ccd_target_paths *paths, const struct ccd_operand *operand, enum ccd_language language, int single_file, struct zc_diag *diag);
@@ -117,7 +113,8 @@ ccd_run(
 	ccd_target_paths(options, &paths);
 
 	/* The version line comes first under -v. */
-	verbose_line(options, "zedBSD %s %s (target %s)", options->program, ccd_version, options->target->name);
+	if (options->verbose != 0)
+		zc_print_version_line(stderr, options->program, options->target);
 
 	/* Counts the file operands, and the sources among them: only a command with exactly one source may name its output, or the dependencies of a link, with -o. */
 	file_count = 0;
@@ -181,6 +178,7 @@ ccd_main(
 {
 	struct ccd_options options;
 	struct zc_diag diag;
+	const struct zc_target *target;
 	const char *program;
 	int status;
 
@@ -212,10 +210,20 @@ ccd_main(
 		return status;
 	}
 
-	/* -dumpmachine and -dumpversion print what they ask for, whatever else the line holds. */
+	/* -dumpmachine, -dumpversion and --version print what they ask for, whatever else the line holds. */
 	if (options.print != CCD_PRINT_NONE) {
 		status = print_information(&options, &diag);
 		status = finish(&options, &diag, status);
+		return status;
+	}
+
+	/* The linker's own --version in a command that links: the linker prints it and links nothing, so the operands and the sysroot are not needed. */
+	if (asks_linker_identity(&options) != 0) {
+		target = options.target;
+		if (target == NULL)
+			target = zc_target_default();
+		zc_print_identity(stdout, "ld", target);
+		status = finish(&options, &diag, 0);
 		return status;
 	}
 	status = ccd_finish_options(&options, &diag);
@@ -815,8 +823,10 @@ link_all(
 	if (options->link_kind == CCD_LINK_SHARED && link_options.soname == NULL)
 		link_options.soname = zc_path_basename(link_options.output);
 
-	/* Links, after showing the command -v asks for. */
+	/* Links, after the version line of the linker's own -v (-Wl,-v) and the command -v asks for. */
 	if (result == 0) {
+		if (link_options.verbose != 0)
+			zc_print_version_line(stdout, "ld", link_options.target);
 		print_link_line(options, &link_options, &inputs);
 		status = lk_link(&link_options, inputs.items, inputs.count, diag);
 		if (status != 0)
@@ -859,12 +869,14 @@ verbose_line(
 }
 
 /*
- * Prints the target triple or the version the command line asks for: the
- * exit status, 0, or 2 when no target is known.
+ * Prints the target triple, the version or the identity the command line asks
+ * for: the exit status, 0, or 2 when a triple is asked for and no target is
+ * known.
  *
  * The triple is the CPU in the spelling of the toolchains, then
  * "unknown-zedbsd", the operating system every target makes code for; --target
- * takes it back.
+ * takes it back.  The identity is the name the command was called by and the
+ * version, then the triple when a target is known.
  */
 static int
 print_information(
@@ -876,7 +888,7 @@ print_information(
 
 	/* The version is the one the -v line shows. */
 	if (options->print == CCD_PRINT_VERSION) {
-		printf("%s\n", ccd_version);
+		printf("%s\n", ZC_VERSION);
 		return 0;
 	}
 
@@ -884,22 +896,45 @@ print_information(
 	target = options->target;
 	if (target == NULL)
 		target = zc_target_default();
+
+	/* --version names the tool and its version even when no target is known. */
+	if (options->print == CCD_PRINT_IDENTITY) {
+		zc_print_identity(stdout, options->program, target);
+		return 0;
+	}
+
+	/* -dumpmachine has nothing to print without a target. */
 	if (target == NULL) {
 		zc_error(diag, NULL, "no code can be made for this CPU: give --target");
 		return 2;
 	}
-
-	/* The toolchains spell some CPUs otherwise than the targets are named. */
-	cpu = target->name;
-	if (target->arch == ZC_ARCH_ARM64)
-		cpu = "aarch64";
-	if (target->arch == ZC_ARCH_PPC32)
-		cpu = "powerpc";
-	if (target->arch == ZC_ARCH_PPC64)
-		cpu = "powerpc64";
+	cpu = zc_target_triple_cpu(target);
 	printf("%s-unknown-zedbsd\n", cpu);
 
 	/* Succeeded: the line is written. */
+	return 0;
+}
+
+/* Tells whether the command links and gives the linker the word --version (-Wl,--version): 1 or 0. */
+static int
+asks_linker_identity(
+	const struct ccd_options *options)
+{
+	const struct ccd_operand *operand;
+	size_t index;
+
+	/* Without a link the linker's words are not used. */
+	if (options->mode != CCD_MODE_LINK)
+		return 0;
+
+	/* Looks for the word among the ones for the linker. */
+	for (index = 0; index < options->operands.count; index++) {
+		operand = zc_vec_at(&options->operands, index);
+		if (operand->kind == CCD_OPERAND_LINKER_ARGUMENT && strcmp(operand->text, "--version") == 0)
+			return 1;
+	}
+
+	/* The linker is not asked for it. */
 	return 0;
 }
 

@@ -21,6 +21,7 @@ set -eu
 cd "$(dirname -- "$0")/../../../.."
 src=userland/desktop/libbrowser
 lists=build/browser-lists
+python=${PYTHON:-/usr/bin/python3}
 mkdir -p "$lists"
 
 # The Vertical_Orientation list is the host's (not fetched yet): without it nothing is regenerated.
@@ -87,18 +88,18 @@ fetch $psl/public_suffix_list.dat \
 fetch $psl/LICENSE \
 	66a3107d5ad6a058aab753eaac2047ccb2ed0e39465dd0fe5844da3e300d5172 public_suffix_list-LICENSE
 
-python3 "$src/tools/gen-entities.py" "$lists/entities.json" "$src/html/entities-table.c"
-python3 "$src/tools/gen-encodings.py" "$lists/encodings.json" "$lists/indexes.json" "$src/base/encoding-table.c"
-python3 "$src/tools/gen-unicode-case.py" "$lists/UnicodeData-16.0.0.txt" "$lists/SpecialCasing-16.0.0.txt" \
+"$python" "$src/tools/gen-entities.py" "$lists/entities.json" "$src/html/entities-table.c"
+"$python" "$src/tools/gen-encodings.py" "$lists/encodings.json" "$lists/indexes.json" "$src/base/encoding-table.c"
+"$python" "$src/tools/gen-unicode-case.py" "$lists/UnicodeData-16.0.0.txt" "$lists/SpecialCasing-16.0.0.txt" \
 	"$src/base/unicode-case-table.c"
-python3 "$src/tools/gen-unicode-props.py" "$lists/UnicodeData-17.0.0.txt" "$lists/PropList-17.0.0.txt" \
+"$python" "$src/tools/gen-unicode-props.py" "$lists/UnicodeData-17.0.0.txt" "$lists/PropList-17.0.0.txt" \
 	"$lists/DerivedCoreProperties-17.0.0.txt" "$lists/DerivedNormalizationProps-17.0.0.txt" \
 	"$lists/DerivedBinaryProperties-17.0.0.txt" "$lists/emoji-data-17.0.0.txt" "$lists/Scripts-17.0.0.txt" \
 	"$lists/ScriptExtensions-17.0.0.txt" "$lists/PropertyValueAliases-17.0.0.txt" \
 	"$lists/emoji-sequences-17.0.0.txt" "$lists/emoji-zwj-sequences-17.0.0.txt" \
 	"$src/js/unicode-props-table.c" "$src/js/unicode-props.h"
-python3 "$src/tools/gen-unicode-grapheme.py" "$lists/GraphemeBreakProperty-17.0.0.txt" "$lists/emoji-data-17.0.0.txt" \
+"$python" "$src/tools/gen-unicode-grapheme.py" "$lists/GraphemeBreakProperty-17.0.0.txt" "$lists/emoji-data-17.0.0.txt" \
 	"$lists/DerivedCoreProperties-17.0.0.txt" "$src/text/grapheme-table.c"
-python3 "$src/tools/gen-unicode-orientation.py" "$orientation" "$src/text/orientation-table.c"
-python3 "$src/tools/gen-psl.py" "$lists/public_suffix_list.dat" "$src/net/psl-table.c"
+"$python" "$src/tools/gen-unicode-orientation.py" "$orientation" "$src/text/orientation-table.c"
+"$python" "$src/tools/gen-psl.py" "$lists/public_suffix_list.dat" "$src/net/psl-table.c"
 echo "regenerate: $src/html/entities-table.c, $src/base/encoding-table.c, $src/base/unicode-case-table.c, $src/js/unicode-props-table.c, $src/text/grapheme-table.c, $src/text/orientation-table.c and $src/net/psl-table.c"

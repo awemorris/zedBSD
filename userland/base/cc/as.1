@@ -14,6 +14,8 @@ as \- the assembler
 .RB [ \-\-fatal\-warnings ]
 .RB [ \-g ]
 .RB [ \-\-64 ]
+.RB [ \-v ]
+.RB [ \-\-version ]
 .RI [ file " ...]"
 .SH DESCRIPTION
 .B as
@@ -138,6 +140,18 @@ The assembler makes no debugging information.
 Accepted for the x86_64 target, where it only says what the target already
 is.
 For any other target it is a usage error.
+.TP
+.B \-v
+Write to the standard error a line with the name the command was called by, the
+version and the target, then assemble as without the option.
+.TP
+.B \-\-version
+Write to the standard output a line with the name the command was called by and
+the version, then a line
+.B "Target:"
+with the target triple, and succeed.
+No input is read, not even the standard input, and no object is written.
+A usage error on the same line still counts.
 .SH SYNTAX
 .SS "Lines and statements"
 The text is read line by line.
@@ -404,7 +418,10 @@ with any part omitted that the instruction allows,
 for a position-relative address, or a bare expression for an absolute address.
 The override
 .B %fs:
-may begin a memory operand; the other segment registers are refused.
+or
+.B %gs:
+may begin a memory operand; the other segment registers are refused outside the
+string instructions.
 The target of an indirect call or jump is written after an asterisk
 .RB ( "call *%rax" ,
 .BR "jmp *8(%rax)" ).
@@ -423,17 +440,74 @@ may be written before a string instruction
 .BR stos ,
 .BR lods ,
 .BR cmps ,
-.B scas
+.BR scas ,
+.BR ins ,
+.B outs
 with a size letter); alone in a statement
 .RB ( "rep; movsb" )
 a repeat prefix is written as its byte.
-.B callq
+.PP
+The operands of a string instruction may be written, as in
+.BR "movsb (%rsi), (%rdi)" ,
+.BR "cmpsb (%rdi), (%rsi)" ,
+.BR "lodsb (%rsi), %al" ,
+.BR "stosb %al, (%rdi)" ,
+.BR "scasb (%rdi), %al" ,
+.B "insb %dx, (%rdi)"
 and
-.B jmpq
-are
-.B call
+.BR "outsb (%rsi), %dx" .
+They are the registers the instruction always uses, so any other register and a
+displacement are refused.
+The source may have any segment override; the destination is always in
+.BR %es ,
+and no other override is accepted there.
+Both addresses may be 32 bits wide
+.RB ( (%esi)
 and
-.BR jmp .
+.BR (%edi) ).
+The accumulator may be left out, and when it is written the size letter may be
+.RB ( "stos %al, (%rdi)" ).
+The port register of the port instructions may be written
+.BR (%dx) .
+.PP
+An instruction that has one size may be written with the letter of that size
+.RB ( callq ,
+.BR jmpq ,
+.BR retq ,
+.BR leaveq ,
+.BR ltrw ,
+.BR lgdtq ,
+.BR fldcww ,
+.B sete
+as
+.B seteb
+and the like), and
+.BR fxsaveq ,
+.B xsaveq
+and the like are the names that end in
+.BR 64 .
+.BR iret ,
+.B lret
+and
+.B sysret
+without a letter are 32 bits wide, and
+.B pushf
+and
+.B popf
+64 bits.
+.BR movsb ,
+.BR movsw ,
+.BR movsl ,
+.B movzb
+and
+.B movzw
+with a register destination are the extending moves whose other size is that of
+the register
+.RB ( "movzb %al, %ecx"
+is
+.BR movzbl ).
+A letter that the instruction does not have, or that a register contradicts, is
+an error.
 .PP
 A name followed by
 .B @

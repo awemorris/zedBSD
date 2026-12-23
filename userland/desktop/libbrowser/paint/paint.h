@@ -199,6 +199,8 @@ struct paint_item {
 	float map[4];
 	layout_unit map_x;
 	layout_unit map_y;
+	/* The box of the list's own tree whose transform a transformed group's map is (NULL: none, such as a group copied from a frame's list). */
+	const struct layout_box *turned_by;
 	/* A rectangle that shows a piece of a blurred box shadow (NULL: a plain one): the shadow, whose rounded rectangle's top left is (x + shadow_x, y + shadow_y), so that moving the item moves it. */
 	const struct paint_shadow *shadow;
 	layout_unit shadow_x;
@@ -357,10 +359,20 @@ struct paint_scene {
 	int backdrops;
 	/* Whether its list has frame items (PAINT_FRAME) for a drawing to resolve. */
 	int framed;
-	/* Whether it was made of another with its frames painted anew (paint_scene_reframe): its items are not as many as its base's. */
+	/*
+	 * Whether it was made of another with its frames painted anew, the maps of some groups given again, or both
+	 * (paint_scene_reframe): its items are not as many as its base's (the scene made of the list), and the scenes renewed
+	 * from it share it in place of that one.
+	 */
 	int reframed;
-	/* How many scenes made of others with their frames painted anew lead from its base to it (0: made of a list). */
+	/* How many scenes made of others so lead from its base to it (0: made of a list). */
 	unsigned step;
+	/*
+	 * The last of those steps whose scene differs from the scene it was made of outside its frames, in the pictures of its
+	 * live items (made of a renewed one, or taking pictures that changed since) or in the maps of its groups: a drawing of
+	 * a step before it is not drawn again in part.
+	 */
+	unsigned pictured;
 	/*
 	 * The records of the pictures that stopped waiting while the scene's list stood (struct paint_scene_picture *,
 	 * held, each with its pixels): the items of a renewed scene, and of the scenes renewed from it, point at them.
@@ -586,7 +598,8 @@ void paint_release(struct paint_list *list);
 void paint_list_init(struct paint_list *list);
 int paint_scene_make(struct paint_list *list, const struct text_system *text, struct paint_scene **out);
 int paint_scene_renew(const struct paint_scene *old, const struct text_system *text, struct paint_scene **out);
-int paint_scene_reframe(const struct paint_scene *old, const struct text_system *text, struct paint_frame *const *frames, struct paint_scene **out);
+int paint_scene_reframe(const struct paint_scene *old, const struct text_system *text, struct paint_frame *const *frames, const struct layout_box *const *boxes, size_t box_count, struct paint_scene **out);
+int paint_list_remap(struct paint_list *list, const struct layout_box *const *boxes, size_t count);
 size_t paint_frame_count(const struct paint_frame_slot *slot, const struct paint_frame *frame);
 int paint_frame_items(struct wb_vector *items, const struct paint_frame_slot *slot, const struct paint_frame *frame);
 int paint_scene_damage(const struct paint_scene *drawn, const struct paint_scene *scene, const struct paint_scroll *scroll, int width, int height, struct paint_clip *damage);

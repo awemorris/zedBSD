@@ -85,6 +85,10 @@
 /* How many stacking contexts that hold a blend are kept in a table (more are searched for). */
 #define LIST_ISOLATORS_MAX	16
 
+/* The most boxes whose maps paint_list_remap gives at once, and the deepest groups it looks through. */
+#define PAINT_REMAP_BOXES	64U
+#define PAINT_REMAP_DEPTH	256U
+
 /* The most tiles one background image, or one box's border image, is painted in (a tiny tile over a huge page stops there). */
 #define LIST_TILES_MAX		16384U
 
@@ -148,6 +152,27 @@ static const struct list_control_colors list_control_light = {
 static const struct list_control_colors list_control_dark = {
 	0xff858585U, 0xff3b3b3bU, 0xff99c8ffU, 0xff3b3b3bU, 0xff545454U, 0xffffffffU, 0xffaaaaaaU, 0xff99c8ffU, 0xff3b3b3bU
 };
+
+/*
+ * A slider's colors in the light scheme and in the dark one: its track, the
+ * part of it before the thumb (and the thumb), and the track's frame, then
+ * the same three of a disabled slider.
+ */
+struct list_range_colors {
+	uint32_t track[2];
+	uint32_t value[2];
+	uint32_t frame[2];
+};
+static const struct list_range_colors list_range_light = {
+	{ 0xffefefefU, 0x4defefefU }, { 0xff0075ffU, 0xffcbcbcbU }, { 0x80767676U, 0x4d767676U }
+};
+static const struct list_range_colors list_range_dark = {
+	{ 0xff3b3b3bU, 0xff363636U }, { 0xff99c8ffU, 0xff757575U }, { 0xff858585U, 0xff626262U }
+};
+
+/* How thick a slider's track is and how wide its thumb, in pixels at its zoom. */
+#define LIST_RANGE_TRACK	8
+#define LIST_RANGE_THUMB	16
 
 /* The character a password field shows for each of its characters. */
 #define LIST_PASSWORD_BULLET	0x2022U
@@ -360,6 +385,7 @@ static int list_border_shape(const struct layout_box *box, struct list_shape *sh
 static int list_clip_shape(const struct layout_box *box, int clip, struct list_shape *shape);
 static int list_inset_shape(const struct list_shape *shape, const layout_unit inset[4], struct list_shape *inner);
 static void list_round_fill(struct list_walk *walk, const struct list_shape *shape, uint32_t color);
+static void list_round_ring(struct list_walk *walk, const struct list_shape *outer, const layout_unit widths[4], const uint32_t colors[4]);
 static void list_round_fill_around(struct list_walk *walk, const struct list_shape *shape, uint32_t color, const struct list_shape *hole);
 static void list_rect_around(struct list_walk *walk, const struct list_area *area, uint32_t color, const struct list_shape *hole);
 static void list_rect_beside(struct list_walk *walk, const struct list_area *area, layout_unit top, layout_unit bottom, layout_unit cut_left, layout_unit cut_right, uint32_t color);
@@ -446,6 +472,8 @@ static layout_unit list_overlay_at(layout_unit origin, layout_unit length, int p
 static void list_control(struct list_walk *walk, const struct layout_box *box);
 static int list_control_native(const struct layout_box *box);
 static void list_check(struct list_walk *walk, const struct layout_box *box, layout_unit width, layout_unit height);
+static void list_range(struct list_walk *walk, const struct layout_box *box, layout_unit width, layout_unit height);
+static int list_range_reversed(const struct css_style *style);
 static void list_control_text(struct list_walk *walk, const struct layout_box *box);
 static int list_control_shown(const struct layout_box *box, struct dom_element *element, const struct dom_control *control, struct layout_shown *shown, uint32_t *color);
 static int list_caret_offset(struct list_walk *walk, const struct text_font *font, const struct layout_box *box, struct dom_element *element, struct dom_control *control, const struct layout_shown *shown, layout_unit *offset);
@@ -978,6 +1006,7 @@ paint_around_begin(
 				item.map[3] = map.d;
 				item.map_x = map.origin_x;
 				item.map_y = map.origin_y;
+				item.turned_by = up;
 				item.pin = layout_pin_of(tree, up);
 				level->group = list->items.count;
 				error = wb_vector_push(&list->items, &item);
@@ -1903,6 +1932,7 @@ list_group_begin(
 	item->map[3] = map.d;
 	item->map_x = map.origin_x;
 	item->map_y = map.origin_y;
+	item->turned_by = box;
 }
 
 /* Ends the groups of the layers that are not ancestors of a layer (NULL: all of them). */
@@ -6226,6 +6256,7 @@ list_frame_item(
 		item->map_x += x - frame->tree->scroll_x;
 		item->map_y += y - frame->tree->scroll_y;
 	}
+	item->turned_by = NULL;
 	if (!layers_ok)
 		item->layer_ok = 0;
 }
@@ -6370,6 +6401,12 @@ list_control(
 		return;
 	}
 
+	/* So is a slider, in place of its own background and borders. */
+	if (box->control == DOM_CONTROL_RANGE && box->style->appearance != CSS_APPEARANCE_NONE) {
+		list_range(walk, box, width, height);
+		return;
+	}
+
 	/* The background color under the border box, rounded as its corners are. */
 	rounded = list_border_shape(box, &shape);
 	if ((box->style->background_color >> 24) != 0) {
@@ -6405,6 +6442,12 @@ list_control(
 		list_borders(walk, box);
 	}
 
+	/* A slider without the theme still has its thumb, but no track. */
+	if (box->control == DOM_CONTROL_RANGE) {
+		list_range(walk, box, width, height);
+		return;
+	}
+
 	/* The text in the content box. */
 	list_control_text(walk, box);
 }
@@ -6429,9 +6472,9 @@ list_control_native(
 }
 
 /*
- * Draws a checkbox or a radio button in its border box: a white square
- * with a gray frame, filled with blue and marked in white when it is
- * checked, as Chromium's look.
+ * Draws a checkbox or a radio button in the middle of its border box, as
+ * large as the shorter side: a white square with a gray frame, filled with
+ * blue and marked in white when it is checked, as Chromium's look.
  */
 static void
 list_check(
@@ -6443,7 +6486,10 @@ list_check(
 	const struct list_control_colors *colors;
 	const struct dom_element *element;
 	layout_unit pixel;
+	layout_unit side;
 	layout_unit mark;
+	layout_unit x;
+	layout_unit y;
 	int checked;
 
 	/* The colors of the control's color scheme. */
@@ -6456,20 +6502,172 @@ list_check(
 		checked = dom_control_checked(element);
 	}
 
+	/* The square, however the box was stretched. */
+	side = width < height ? width : height;
+	x = box->x + (width - side) / 2;
+	y = box->y + (height - side) / 2;
+
 	/* The frame and the inside: gray around white, or blue all over when checked. */
 	pixel = LAYOUT_UNIT;
 	if (checked) {
-		list_rect(walk, box->x, box->y, width, height, colors->checked);
+		list_rect(walk, x, y, side, side, colors->checked);
 	} else {
-		list_rect(walk, box->x, box->y, width, height, colors->frame);
-		list_rect(walk, box->x + pixel, box->y + pixel, width - 2 * pixel, height - 2 * pixel, colors->field);
+		list_rect(walk, x, y, side, side, colors->frame);
+		list_rect(walk, x + pixel, y + pixel, side - 2 * pixel, side - 2 * pixel, colors->field);
 	}
 
 	/* A checked control's white mark in its middle, a third of its size. */
 	if (checked) {
-		mark = width / 3;
-		list_rect(walk, box->x + (width - mark) / 2, box->y + (height - mark) / 2, mark, mark, colors->mark);
+		mark = side / 3;
+		list_rect(walk, x + (side - mark) / 2, y + (side - mark) / 2, mark, mark, colors->mark);
 	}
+}
+
+/*
+ * Draws a slider as Chromium's look: along the middle of its border box a
+ * track with round ends and a thin frame, filled up to the thumb, and the
+ * thumb, a disc that moves between the ends of the content box as the value
+ * does between its ends.  One without the theme has only the thumb.
+ */
+static void
+list_range(
+	struct list_walk *walk,
+	const struct layout_box *box,
+	layout_unit width,
+	layout_unit height)
+{
+	const struct list_range_colors *colors;
+	struct dom_element *element;
+	struct list_shape track;
+	struct list_shape part;
+	struct list_shape thumb;
+	layout_unit frame[4];
+	uint32_t frame_colors[4];
+	layout_unit thick;
+	layout_unit line;
+	layout_unit side;
+	layout_unit middle;
+	double ratio;
+	float zoom;
+	int vertical;
+	int reversed;
+	int disabled;
+	int corner;
+	int error;
+
+	/* The control's state: how far its value is, along which axis and from which end. */
+	if (walk->error != 0 || box->node == NULL || box->node->type != DOM_ELEMENT)
+		return;
+	element = (struct dom_element *)box->node;
+	error = dom_input_range_ratio(element, &ratio);
+	if (error != 0) {
+		walk->error = error;
+		return;
+	}
+	vertical = box->style->writing_mode != CSS_WRITING_HORIZONTAL_TB;
+	reversed = list_range_reversed(box->style);
+	if (reversed)
+		ratio = 1.0 - ratio;
+	disabled = dom_element_disabled(element);
+	colors = box->style->scheme_dark ? &list_range_dark : &list_range_light;
+
+	/* The thumb: a disc in the middle of the content box, which it may be larger than. */
+	zoom = box->style->zoom_eff;
+	side = layout_from_px((float)LIST_RANGE_THUMB * zoom);
+	thumb.x = box->x + box->border[CSS_LEFT] + box->padding[CSS_LEFT];
+	thumb.y = box->y + box->border[CSS_TOP] + box->padding[CSS_TOP];
+	if (vertical) {
+		thumb.x += (box->width - side) / 2;
+		thumb.y += (layout_unit)((double)(box->height - side) * ratio);
+	} else {
+		thumb.x += (layout_unit)((double)(box->width - side) * ratio);
+		thumb.y += (box->height - side) / 2;
+	}
+
+	/* The disc stays half a pixel inside its square. */
+	thumb.x += LAYOUT_UNIT / 2;
+	thumb.y += LAYOUT_UNIT / 2;
+	side = side > LAYOUT_UNIT ? side - LAYOUT_UNIT : 0;
+	thumb.width = side;
+	thumb.height = side;
+	for (corner = 0; corner < 4; corner++) {
+		thumb.radius[corner][0] = side / 2;
+		thumb.radius[corner][1] = side / 2;
+	}
+
+	/* The track, in the middle of the border box, its ends a pixel inside it; its frame is a pixel at its zoom, cut to whole pixels. */
+	thick = layout_from_px((float)LIST_RANGE_TRACK * zoom);
+	line = zoom >= 1.0f ? (layout_unit)(int)zoom * LAYOUT_UNIT : LAYOUT_UNIT;
+	track.x = box->x + LAYOUT_UNIT;
+	track.y = box->y + LAYOUT_UNIT;
+	track.width = width - 2 * LAYOUT_UNIT;
+	track.height = height - 2 * LAYOUT_UNIT;
+	if (vertical) {
+		track.x = box->x + (width - thick) / 2;
+		track.width = thick;
+	} else {
+		track.y = box->y + (height - thick) / 2;
+		track.height = thick;
+	}
+
+	/* It is drawn by the theme only: its fill, the part of the value over it up to the thumb's middle, and the frame. */
+	if (box->style->appearance != CSS_APPEARANCE_NONE && width > 0 && height > 0 && track.width > 0 && track.height > 0) {
+		for (corner = 0; corner < 4; corner++) {
+			track.radius[corner][0] = (track.width < track.height ? track.width : track.height) / 2;
+			track.radius[corner][1] = track.radius[corner][0];
+		}
+		list_round_fill(walk, &track, colors->track[disabled]);
+		part = track;
+		if (vertical) {
+			middle = thumb.y + side / 2;
+			if (reversed) {
+				part.height = track.y + track.height - middle;
+				part.y = middle;
+			} else {
+				part.height = middle - track.y;
+			}
+		} else {
+			middle = thumb.x + side / 2;
+			if (reversed) {
+				part.width = track.x + track.width - middle;
+				part.x = middle;
+			} else {
+				part.width = middle - track.x;
+			}
+		}
+
+		/* Its end under the thumb is square. */
+		for (corner = 0; corner < 4; corner++) {
+			if (vertical ? (corner == CSS_TOP_LEFT || corner == CSS_TOP_RIGHT) != reversed :
+			    (corner == CSS_TOP_LEFT || corner == CSS_BOTTOM_LEFT) != reversed)
+				continue;
+			part.radius[corner][0] = 0;
+			part.radius[corner][1] = 0;
+		}
+		list_round_fill(walk, &part, colors->value[disabled]);
+		for (corner = 0; corner < 4; corner++) {
+			frame[corner] = line;
+			frame_colors[corner] = colors->frame[disabled];
+		}
+		list_round_ring(walk, &track, frame, frame_colors);
+	}
+
+	/* The thumb over the track. */
+	list_round_fill(walk, &thumb, colors->value[disabled]);
+}
+
+/* Tells whether a slider's value grows from its right or from its bottom: where its inline axis starts. */
+static int
+list_range_reversed(
+	const struct css_style *style)
+{
+	int reversed;
+
+	/* A right to left direction starts at the other end, and so does a line that runs up. */
+	reversed = style->direction == CSS_DIRECTION_RTL;
+	if (style->writing_mode != CSS_WRITING_HORIZONTAL_TB && style->writing_sideways == 1)
+		reversed = !reversed;
+	return reversed;
 }
 
 /*
@@ -8428,6 +8626,126 @@ list_backdrop(
 			return;
 	}
 	list_filter_items(walk, box, box->style->backdrop_filters, box->style->backdrop_filter_count, PAINT_BACKDROP);
+}
+
+/*
+ * Gives the groups of the boxes whose transforms alone changed since a list
+ * was painted (the boxes took them in the tree it was painted of, which
+ * stands, and none of them moved) the maps of their transforms now, and
+ * grows the groups around them to cover where they draw now, as
+ * list_group_fit would have when they ended.  Each box must turn what it
+ * holds now and have done so when the list was painted (it has a group of
+ * its own), and no box above it scales what is painted inside it (a scale
+ * goes through the maps of the groups inside).  Reports 0, or EAGAIN when a
+ * box cannot be given its map so (the items may be changed then: the list
+ * is painted again).
+ */
+int
+paint_list_remap(
+	struct paint_list *list,
+	const struct layout_box *const *boxes,
+	size_t count)
+{
+	struct layout_paint_map maps[PAINT_REMAP_BOXES];
+	size_t found[PAINT_REMAP_BOXES];
+	size_t open[PAINT_REMAP_DEPTH];
+	unsigned char grown[PAINT_REMAP_DEPTH];
+	const struct layout_box *up;
+	struct paint_item *items;
+	struct paint_item *item;
+	struct paint_item *parent;
+	layout_unit x;
+	layout_unit y;
+	layout_unit width;
+	layout_unit height;
+	layout_unit right;
+	layout_unit bottom;
+	size_t depth;
+	size_t index;
+	size_t box;
+	float scale_x;
+	float scale_y;
+
+	/* Not while a view transition is shown (its items are scaled to its images), and each box turns what it holds now, under no box that scales it. */
+	if (count == 0 || count > PAINT_REMAP_BOXES || (list->pin_flags & PAINT_PIN_TRANSITION) != 0U)
+		return EAGAIN;
+	for (box = 0; box < count; box++) {
+		if (!layout_paint_map(boxes[box], &maps[box]) || layout_paint_map_plain(&maps[box]))
+			return EAGAIN;
+		for (up = boxes[box]->parent; up != NULL; up = up->parent) {
+			if (layout_paint_scale(up, &scale_x, &scale_y, &x, &y))
+				return EAGAIN;
+		}
+		found[box] = 0;
+	}
+
+	/* The maps of their groups, and each group that ends around one grown to cover where the one inside draws now. */
+	items = list->items.items;
+	depth = 0;
+	for (index = 0; index < list->items.count; index++) {
+		item = &items[index];
+		if (item->kind == PAINT_GROUP) {
+			if (depth == PAINT_REMAP_DEPTH)
+				return EAGAIN;
+			grown[depth] = 0;
+			if (item->transformed && item->turned_by != NULL) {
+				for (box = 0; box < count; box++) {
+					if (item->turned_by != boxes[box])
+						continue;
+					item->map[0] = maps[box].a;
+					item->map[1] = maps[box].b;
+					item->map[2] = maps[box].c;
+					item->map[3] = maps[box].d;
+					item->map_x = maps[box].origin_x;
+					item->map_y = maps[box].origin_y;
+					found[box]++;
+					grown[depth] = 1;
+					break;
+				}
+			}
+			open[depth++] = index;
+			continue;
+		}
+		if (item->kind != PAINT_GROUP_END || depth == 0)
+			continue;
+
+		/* A group that ends: where it draws now, covered by the one around it when it changed. */
+		depth--;
+		if (!grown[depth] || depth == 0)
+			continue;
+		item = &items[open[depth]];
+		x = item->x;
+		y = item->y;
+		width = item->width;
+		height = item->height;
+		if (item->transformed)
+			list_group_turned_bounds(item, &x, &y, &width, &height);
+		if (width <= 0 || height <= 0)
+			continue;
+		parent = &items[open[depth - 1]];
+		right = parent->x + parent->width;
+		bottom = parent->y + parent->height;
+		if (x >= parent->x && y >= parent->y && x + width <= right && y + height <= bottom)
+			continue;
+		if (x + width > right)
+			right = x + width;
+		if (y + height > bottom)
+			bottom = y + height;
+		if (x < parent->x)
+			parent->x = x;
+		if (y < parent->y)
+			parent->y = y;
+		parent->width = right - parent->x;
+		parent->height = bottom - parent->y;
+		grown[depth - 1] = 1;
+	}
+
+	/* Every box had a group of its own in the list. */
+	for (box = 0; box < count; box++) {
+		if (found[box] == 0)
+			return EAGAIN;
+	}
+	return 0;
 }
 
 /* Gives the bounds of where a group that turns what it holds draws its rectangle. */
@@ -11208,6 +11526,7 @@ snapshot_image(
 	own->has_natural = bitmap->has_natural;
 	own->natural_width = bitmap->natural_width;
 	own->natural_height = bitmap->natural_height;
+	own->view_ratio = bitmap->view_ratio;
 	own->vector = bitmap->vector;
 	own->layer = bitmap->layer;
 	return 0;

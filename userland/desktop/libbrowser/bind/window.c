@@ -608,7 +608,7 @@ bind_window_detach(
 	if (window->realm->managed)
 		bind_requests_cancel(window);
 	bind_webauthn_end(window, 1);
-	window->timers.count = 0;
+	bind_timers_drop(window);
 	vm_jobs_retire(window->realm);
 	bind_environment_disconnect(window);
 
@@ -642,7 +642,6 @@ bind_window_set_time(
 		else
 			window->time_origin = (double)(wb_os_wall_ns() / (int64_t)WINDOW_CLOCK_GRAIN_NS - (int64_t)(window->now * 10.0 + 0.5)) / 10.0;
 		window->origin_fixed = 1;
-		bind_environment_rebase_timing(window);
 	}
 
 	/* Where the live clock counts from: the window's time as of now. */
@@ -845,9 +844,11 @@ bind_window_set_hidden(
 	 * The state changes, and the document hears it (bubbling, not
 	 * cancelable).  A document is hidden only as it is unloaded, after its
 	 * pagehide, so it opens no new stream (document.open, or a write that
-	 * would open one) while it hears that.
+	 * would open one) while it hears that.  Its performance entry is made
+	 * before the event, which comes even when the entry cannot be made.
 	 */
 	window->hidden = hidden;
+	(void)bind_performance_visibility(window, hidden);
 	if (hidden)
 		window->unload_depth++;
 	status = bind_fire_event(window, &window->document->node, "visibilitychange", BIND_EVENT_BUBBLES, &canceled);
@@ -1064,6 +1065,12 @@ bind_window_update_ready_state(
 		return 0;
 	window->ready_state = state;
 
+	/* The navigation entry keeps when the document became interactive and complete. */
+	if (strcmp(state, "interactive") == 0)
+		bind_performance_moment(window, BIND_MOMENT_DOM_INTERACTIVE);
+	else if (strcmp(state, "complete") == 0)
+		bind_performance_moment(window, BIND_MOMENT_DOM_COMPLETE);
+
 	/* The change is heard at the document. */
 	status = bind_fire_event(window, &window->document->node, "readystatechange", 0, &canceled);
 	if (status != 0)
@@ -1071,6 +1078,51 @@ bind_window_update_ready_state(
 
 	/* Succeeded: the state is set and announced. */
 	return 0;
+}
+
+/*
+ * Fires DOMContentLoaded at the window's document, bubbling to the window,
+ * and keeps when its dispatch began and ended for the navigation entry.
+ */
+int
+bind_fire_dom_content_loaded(
+	struct bind_window *window)
+{
+	int canceled;
+	int status;
+
+	/* The dispatch between its two moments; the second is kept even when a listener fails. */
+	bind_performance_moment(window, BIND_MOMENT_CONTENT_LOADED_START);
+	status = bind_fire_event(window, &window->document->node, "DOMContentLoaded", BIND_EVENT_BUBBLES, &canceled);
+	bind_performance_moment(window, BIND_MOMENT_CONTENT_LOADED_END);
+
+	/* Succeeded when the dispatch did. */
+	return status;
+}
+
+/*
+ * Fires the window's load event, keeps when its dispatch began and ended
+ * for the navigation entry, and tells that entry's observers.
+ */
+int
+bind_fire_window_load(
+	struct bind_window *window)
+{
+	int canceled;
+	int status;
+	int loaded;
+
+	/* The dispatch between its two moments. */
+	bind_performance_moment(window, BIND_MOMENT_LOAD_START);
+	status = bind_fire_event(window, NULL, "load", BIND_EVENT_DOCUMENT, &canceled);
+	loaded = bind_performance_loaded(window);
+
+	/* The dispatch's failure comes first. */
+	if (status != 0)
+		return status;
+
+	/* Succeeded when the entry could be told too. */
+	return loaded;
 }
 
 /*
@@ -2559,6 +2611,11 @@ bind_window_install(
 	if (error != 0)
 		return error;
 
+	/* DOMRect inherits from DOMRectReadOnly, which the table made at once. */
+	error = bind_geometry_inherit(window, constructors);
+	if (error != 0)
+		return error;
+
 	/* The crypto object takes the prototype of the interface Crypto, now that the table has made it. */
 	error = bind_subtle_install(window);
 	if (error != 0)
@@ -3926,6 +3983,7 @@ window_release(
 
 	/* Timer storage contains values, but releasing it reads none of them. */
 	wb_vector_release(&window->timers);
+	free(window->timer_buckets);
 	wb_vector_release(&window->port_carried);
 	wb_buffer_release(&window->embedder_origins);
 	bind_csp_release(window);
@@ -3967,6 +4025,9 @@ window_trace(
 		vm_heap_mark(heap, &window->status_text->cell);
 	if (window->style_media != NULL)
 		vm_heap_mark(heap, &window->style_media->cell);
+	for (index = 0; index < BIND_BAR_PROPS; index++)
+		VM_HEAP_VISIT_FIELD(heap, window->bar_props[index]);
+	VM_HEAP_VISIT_FIELD(heap, window->external);
 	if (window->current_event != NULL)
 		vm_heap_mark(heap, window->current_event);
 

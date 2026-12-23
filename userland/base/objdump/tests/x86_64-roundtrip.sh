@@ -51,10 +51,11 @@ awk '
 # The expected texts of the table of pairs, without the comment of a RIP-relative operand.
 awk -F'\t' '/^[^#]/ && $2 != "-" && $2 != "" { text = $2; sub(/  # .*$/, "", text); print text }' "$pairs" > "$work/pairs-texts.all"
 
-# Leaves out what the decoder does not cover and what the assembler cannot round-trip.
+# Leaves out what the decoder does not cover and what the assembler cannot round-trip
+# (a repeat prefix alone in its statement becomes the prefix of the text after it).
 filter() {
 	grep -v -e '@' -e foo -e '^\.' \
-	    -e '^j[a-z]* [0-9]' -e '^call [0-9]' -e '^loop' -e '^jrcxz' -e ' 0x[0-9a-f]*$' "$1" | sort -u
+	    -e '^j[a-z]* [0-9]' -e '^call [0-9]' -e '^loop' -e '^jrcxz' -e '^rep$' -e ' 0x[0-9a-f]*$' "$1" | sort -u
 }
 
 filter "$work/encoder-texts.all" > "$work/encoder-texts"

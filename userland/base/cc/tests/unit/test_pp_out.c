@@ -49,7 +49,8 @@
 /*
  * What one text is run with: its name and text, the -D and -U options
  * (as "-Dname=value" and "-Uname" texts), a directory to search for
- * headers, and the switches of pp_write_text.
+ * headers, a directory of system headers, and the switches of
+ * pp_write_text.
  */
 struct text_case {
 	const char *name;
@@ -57,6 +58,7 @@ struct text_case {
 	const char *const *options;
 	unsigned option_count;
 	const char *include_dir;
+	const char *system_dir;
 	int assembler;
 	int line_markers;
 };
@@ -153,6 +155,12 @@ run_case(
 	if (test->include_dir != NULL) {
 		directory = zc_vec_push(&options.include_dirs);
 		*directory = test->include_dir;
+	}
+
+	/* Adds the directory of system headers, when the text has one. */
+	if (test->system_dir != NULL) {
+		directory = zc_vec_push(&options.system_dirs);
+		*directory = test->system_dir;
 	}
 
 	/* Sends the diagnostics to a scratch stream. */
@@ -303,6 +311,8 @@ tree_setup(void)
 	tree_write("rec.h", "#ifndef R\n#define R\nx\n#include \"rec.h\"\ny\n#else\nz\n#endif\n");
 	tree_write("self.h", "x\n#include \"self.h\"\n");
 	tree_write("tail.h", "int t;\nF\n");
+	tree_make_dir("sys");
+	tree_write("sys/s.h", "int s1;\n\n\n\n\n\n\n\n\n\n\n\nint s2;\n");
 
 	/* The inputs of the cpp program tests. */
 	tree_write("in.c", "int x;\n#define A 5\nA\n");
@@ -453,6 +463,8 @@ test_line_markers(void)
 	char root_rec[PATH_MAX_TEST];
 	char root_e[PATH_MAX_TEST];
 	char root_tail[PATH_MAX_TEST];
+	char root_sys[PATH_MAX_TEST];
+	char sys_directory[PATH_MAX_TEST];
 
 	tree_path(root_a, sizeof(root_a), "a.h");
 	tree_path(root_b, sizeof(root_b), "b.h");
@@ -535,6 +547,19 @@ test_line_markers(void)
 	/* A #line directive changes the name and the number with no flag. */
 	case_init(&test, "a\n#line 100 \"x.c\"\nb\n");
 	expect_output(&test, "# 1 \"main.c\"\na\n# 100 \"x.c\"\nb\n");
+
+	/* A marker's flag 3 is written again, after the flag 1 and on the line without one, and ends at the return without it. */
+	case_init(&test, "# 5 \"h.h\" 1 3\nint y;\n# 9 \"f.c\" 2\nint z;\n");
+	test.name = "f.c";
+	expect_output(&test, "# 1 \"f.c\"\n# 5 \"h.h\" 1 3\n# 5 \"h.h\" 3\nint y;\n# 9 \"f.c\" 2\nint z;\n");
+
+	/* The markers of a header of an -isystem directory have the flag 3, a jump over blank lines too; the return to the main file does not. */
+	tree_path(root_sys, sizeof(root_sys), "sys/s.h");
+	tree_path(sys_directory, sizeof(sys_directory), "sys");
+	case_init(&test, "#include <s.h>\nint m;\n");
+	test.system_dir = sys_directory;
+	sprintf(expected, "# 1 \"main.c\"\n# 1 \"%s\" 1 3\n# 1 \"%s\" 3\nint s1;\n# 13 \"%s\" 3\nint s2;\n# 2 \"main.c\" 2\nint m;\n", root_sys, root_sys, root_sys);
+	expect_output(&test, expected);
 
 	/* The marker's name has the backslash and the double quote escaped. */
 	case_init(&test, "a\n");

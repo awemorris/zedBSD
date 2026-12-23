@@ -251,7 +251,8 @@ static size_t heap_young_settle(struct vm_heap *heap);
 static const char *const heap_common_key_names[VM_COMMON_KEY_COUNT] = {
 	"index", "input", "groups",
 	"length", "prototype", "constructor", "name", "value", "done", "next", "then", "toString", "valueOf",
-	"lastIndex", "exec", "flags", "hasIndices", "global", "ignoreCase", "multiline", "dotAll", "unicode", "unicodeSets", "sticky"
+	"lastIndex", "exec", "flags", "hasIndices", "global", "ignoreCase", "multiline", "dotAll", "unicode", "unicodeSets", "sticky",
+	"enumerable", "configurable", "writable", "get", "set"
 };
 
 /*

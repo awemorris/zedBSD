@@ -126,6 +126,7 @@ static int box_patch_colors(struct layout_tree *tree, struct layout_box *box, co
 static int box_transform_patchable(const struct layout_tree *tree, const struct layout_box *box, const struct css_style *from);
 static int box_transform_contained(const struct layout_box *box, int still, int depth);
 static void box_transform_place(struct layout_box *box, layout_unit *moved_x, layout_unit *moved_y);
+static int box_styles_paint_same(const struct css_style *style, const struct css_style *with);
 static void box_transform_take(struct css_style *style, const struct css_style *from, struct css_transform_op *ops);
 static layout_unit box_transform_reach(const struct layout_box *box);
 static void box_transform_translation(const struct layout_box *box, const struct css_style *style, layout_unit *dx, layout_unit *dy);
@@ -240,7 +241,7 @@ box_build_tree(
 	box_tree_open(tree, previous, cached, css, text, document, image_lookup, url_lookup, image_context, width, height, scroll_x, scroll_y, transition, unskip);
 
 	/* The styles may be computed ahead of the walk that builds the boxes; without memory for it the walk computes them itself. */
-	error = layout_ahead_open(css, document, LAYOUT_AHEAD_BUILD, image_lookup != NULL, &tree->ahead);
+	error = layout_ahead_open(css, document, LAYOUT_AHEAD_BUILD, image_lookup != NULL, unskip, &tree->ahead);
 	if (error != 0)
 		tree->ahead = NULL;
 	layout_profile_construct_note(tree->serial, (int)layout_ahead_mode_of(tree->ahead));
@@ -527,7 +528,7 @@ box_unskip_fits(
 	int depth;
 
 	if (holder->kind != LAYOUT_BLOCK || holder->parent == NULL || holder->replaced || holder->split_of != NULL || layout_inline_split(holder) ||
-	    holder->physical_style != NULL || holder->style->content_visibility != 2 || holder->style->writing_mode != CSS_WRITING_HORIZONTAL_TB ||
+	    holder->physical_style != NULL || !layout_box_skips(holder) || holder->style->writing_mode != CSS_WRITING_HORIZONTAL_TB ||
 	    holder->parent->style->writing_mode != CSS_WRITING_HORIZONTAL_TB)
 		return 0;
 	display = holder->style->display;
@@ -1959,7 +1960,7 @@ box_font_memo_holds(
 {
 	int index;
 
-	if (memo->serial != serial || memo->family_count != style->family_count || memo->weight != (int)style->font_weight ||
+	if (memo->serial != serial || memo->family_count != style->family_count || memo->family_generics != style->family_generics || memo->weight != (int)style->font_weight ||
 	    memo->italic != style->font_italic || memo->default_face != default_face)
 		return 0;
 	for (index = 0; index < style->family_count; index++) {
@@ -2014,7 +2015,7 @@ layout_font_of(
 	}
 	for (index = 0; index < style->family_count; index++) {
 		families[index] = style->families[index];
-		if (css_family_generic(style->families[index]))
+		if (((style->family_generics >> index) & 1U) != 0)
 			families[index] = NULL;
 	}
 	failed = text_select_families(tree->text, tree->font_scope, families, (size_t)style->family_count, style->font_weight, style->font_italic, font, &serial);
@@ -2025,6 +2026,7 @@ layout_font_of(
 		for (index = 0; index < style->family_count; index++)
 			memo->families[index] = style->families[index];
 		memo->family_count = style->family_count;
+		memo->family_generics = style->family_generics;
 		memo->weight = (int)style->font_weight;
 		memo->italic = style->font_italic;
 		memo->default_face = font->default_face;
@@ -2400,6 +2402,36 @@ layout_kind_of(
 	}
 }
 
+/*
+ * Tells whether the build skips the content of an element of a style.
+ *
+ * parent_style is the one the element inherits from (NULL for the root, whose content is never skipped); the parent's box
+ * is taken to be of it.
+ */
+int
+layout_element_skips(
+	const struct dom_element *element,
+	const struct css_style *style,
+	const struct css_style *parent_style)
+{
+	struct layout_kind kind;
+	int item;
+	int skips;
+
+	/* The root, a box without content-visibility, and one without a box of its own skip nothing. */
+	if (style->content_visibility == 0 || style->display == CSS_DISPLAY_CONTENTS || parent_style == NULL)
+		return 0;
+
+	/* Finds the kind of box the element would have, and whether it is an item of a flex or grid container. */
+	layout_kind_of(element, style, 0, 0, &kind);
+	item = !kind.out_of_flow && (parent_style->display == CSS_DISPLAY_FLEX || parent_style->display == CSS_DISPLAY_INLINE_FLEX ||
+	    parent_style->display == CSS_DISPLAY_GRID || parent_style->display == CSS_DISPLAY_INLINE_GRID);
+
+	/* Succeeded: whether that box's content is skipped. */
+	skips = layout_skips_content(element, kind.kind, style, item);
+	return skips;
+}
+
 /* Builds the box of an element under a box (the build of the children does it for each child; foreign.c, for the elements an svg's walk finds). */
 int
 layout_build_element(
@@ -2430,6 +2462,9 @@ box_build_element(
 	struct layout_box *summary;
 	struct layout_kind kinds;
 	struct layout_svg_fo *foreign;
+	struct layout_auto *listed;
+	int listable;
+	int skips;
 	struct css_style *own;
 	const struct img_bitmap *image;
 	int64_t started;
@@ -2640,10 +2675,29 @@ box_build_element(
 		goto done;
 	}
 
-	/* The content of a box with content-visibility hidden is skipped: the box has no children, as if it were size-contained. */
+	/* The content of a box with content-visibility hidden, or auto while it is far from the viewport, is skipped: the box has no children, as if it were size-contained. */
 	item = parent != NULL && !out_of_flow && (parent->style->display == CSS_DISPLAY_FLEX || parent->style->display == CSS_DISPLAY_INLINE_FLEX ||
 	    parent->style->display == CSS_DISPLAY_GRID || parent->style->display == CSS_DISPLAY_INLINE_GRID);
-	if (layout_skips_content(kind, box->style, item) && parent != NULL) {
+	listable = 0;
+	if (parent != NULL && box->style->content_visibility == 1)
+		listable = layout_skippable(kind, box->style, item);
+	if (listable) {
+		/* Lists a box of content-visibility auto for the page to judge, and marks it where its content is skipped now. */
+		listed = wb_arena_zalloc(&tree->arena, sizeof(*listed));
+		if (listed == NULL) {
+			error = ENOMEM;
+			goto done;
+		}
+		listed->box = box;
+		if (tree->auto_last != NULL)
+			tree->auto_last->next = listed;
+		else
+			tree->auto_first = listed;
+		tree->auto_last = listed;
+		box->auto_skipped = (unsigned char)layout_auto_skips(element, box->style);
+	}
+	skips = layout_skips_content(element, kind, box->style, item);
+	if (skips && parent != NULL) {
 		if (!tree->unskip) {
 			error = 0;
 			goto done;
@@ -4770,12 +4824,16 @@ layout_box_paint_same(
 	const struct layout_box *box,
 	const struct layout_box *other)
 {
-	const struct css_style *style;
-	const struct css_style *with;
+	return box_styles_paint_same(box->style, other->style);
+}
 
+/* Tells whether two styles have the same values of what box_patch_colors gives a box, but whether it is shown and what an svg is drawn of. */
+static int
+box_styles_paint_same(
+	const struct css_style *style,
+	const struct css_style *with)
+{
 	/* The colors and the opacity. */
-	style = box->style;
-	with = other->style;
 	if (style->background_color != with->background_color || style->outline_color != with->outline_color || style->opacity != with->opacity)
 		return 0;
 	if (style->color != with->color || style->paint_color != with->paint_color)
@@ -4795,7 +4853,10 @@ layout_box_paint_same(
 	    (style->background_more != NULL && memcmp(style->background_more, with->background_more, sizeof(*style->background_more)) != 0))
 		return 0;
 
-	/* The outline's offset, the corners, and the colors and the shadow of the text and its decoration. */
+	/* The outline, the corners, and the colors and the shadow of the text and its decoration. */
+	if (style->outline_width != with->outline_width || style->outline_style != with->outline_style ||
+	    style->outline_style_declared != with->outline_style_declared)
+		return 0;
 	if (style->outline_offset != with->outline_offset || memcmp(style->radius, with->radius, sizeof(style->radius)) != 0)
 		return 0;
 	if (style->text_decoration_color != with->text_decoration_color || style->text_decoration_current_color != with->text_decoration_current_color)
@@ -4851,8 +4912,13 @@ box_patch_colors(
 	if (style->background_more != NULL && from->background_more != NULL)
 		memcpy((struct css_background_more *)style->background_more, from->background_more, sizeof(*style->background_more));
 
-	/* The outline's offset, the corners, and the colors and the shadow of the text and its decoration. */
+	/* The outline, which colors were currentcolor, the corners, and the colors and the shadow of the text and its decoration. */
+	style->outline_width = from->outline_width;
+	style->outline_width_cascaded = from->outline_width_cascaded;
+	style->outline_style = from->outline_style;
+	style->outline_style_declared = from->outline_style_declared;
 	style->outline_offset = from->outline_offset;
+	style->current_colors = from->current_colors;
 	memcpy(style->radius, from->radius, sizeof(style->radius));
 	style->text_decoration_color = from->text_decoration_color;
 	style->text_decoration_current_color = from->text_decoration_current_color;
@@ -4904,6 +4970,18 @@ box_patch_colors(
 
 	/* Succeeded: the box paints the style's values. */
 	return 0;
+}
+
+/*
+ * Tells whether a box has the values a style of its element has of what is
+ * painted of it, but for its transform: those box_patch_colors gives.
+ */
+int
+layout_box_paint_alike(
+	const struct layout_box *box,
+	const struct css_style *from)
+{
+	return box_styles_paint_same(box->style, from) && box->style->visibility == from->visibility && css_style_svg_paint_same(box->style, from);
 }
 
 /* What of a box's style decides whether it is a layer, and whether the boxes inside it can be (layout_is_layered). */
@@ -6285,6 +6363,7 @@ box_anonymous_style(
 	style->generic_family = parent->generic_family;
 	memcpy(style->families, parent->families, sizeof(style->families));
 	style->family_count = parent->family_count;
+	style->family_generics = parent->family_generics;
 	style->language = parent->language;
 	style->line_height = parent->line_height;
 	style->text_align = parent->text_align;

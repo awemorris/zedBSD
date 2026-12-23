@@ -343,12 +343,9 @@ static int event_this(struct vm_realm *realm, vm_value this_value, struct bind_e
 static int event_listener_options(struct vm_realm *realm, vm_value options, int *capture, int *once, int *passive);
 static void event_forget_listener(struct bind_listeners *listeners, size_t index);
 static int event_error_this(struct vm_realm *realm, vm_value receiver, struct bind_event **event);
-static int event_error_scalar(struct vm_realm *realm, vm_value given, struct vm_string **text);
 static int event_is_ui(int interface);
 static int event_ui_this(struct vm_realm *realm, vm_value this_value, struct bind_event **event);
-static int event_window_value(struct vm_realm *realm, vm_value given, vm_value *view);
 static int event_take_ui_init(struct vm_realm *realm, vm_value init, struct bind_event *event);
-static void event_initialize(struct vm_heap *heap, struct bind_event *event, struct vm_string *type, int bubbles, int cancelable);
 static int event_build_path(struct bind_window *window, vm_value target, const struct bind_event *event, struct vm_object *path, int *empty);
 static int event_retargets(struct bind_window *window, vm_value target, const struct bind_event *event, const struct vm_object *path, struct vm_object *targets, struct vm_object *relateds);
 static int event_closed_bits(struct bind_window *window, const struct vm_object *path, struct vm_object **closed);
@@ -460,6 +457,7 @@ bind_event_create(
 	struct bind_event *state;
 	struct vm_object *object;
 	struct vm_cell *state_root;
+	uint32_t slot;
 	int status;
 
 	/* The state, zeroed: no flags, no phase. */
@@ -479,6 +477,8 @@ bind_event_create(
 	state->view = VM_VALUE_NULL;
 	state->submitter = VM_VALUE_NULL;
 	state->related = VM_VALUE_NULL;
+	for (slot = 0; slot < BIND_EVENT_SURFACE_SLOTS; slot++)
+		state->surface_value[slot] = VM_VALUE_UNDEFINED;
 	state->path = NULL;
 	state->path_closed = NULL;
 	state->interface = interface;
@@ -1296,6 +1296,32 @@ bind_event_construct(
 	vm_value *result,
 	struct bind_event **event)
 {
+	int status;
+
+	/* The interface's own prototype is the one new.target may replace. */
+	status = bind_event_construct_prototype(realm, interface, NULL, args, count, result, event);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the event is made. */
+	return 0;
+}
+
+/*
+ * The same, for an interface derived from interface whose prototype is
+ * fallback when new.target gives no object of its own (NULL: the
+ * interface's).
+ */
+int
+bind_event_construct_prototype(
+	struct vm_realm *realm,
+	int interface,
+	struct vm_object *fallback,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result,
+	struct bind_event **event)
+{
 	struct bind_window *window;
 	struct vm_string *type;
 	struct vm_cell *event_root;
@@ -1336,7 +1362,9 @@ bind_event_construct(
 
 	/* A class that extends the interface gets its own prototype (new.target's). */
 	event_object = (struct vm_object *)vm_value_as_cell(*result);
-	status = vm_construct_prototype(realm, realm->new_target, event_object->prototype, &subclass);
+	if (fallback == NULL)
+		fallback = event_object->prototype;
+	status = vm_construct_prototype(realm, realm->new_target, fallback, &subclass);
 	if (status != 0)
 		goto cleanup;
 	event_object->prototype = subclass;
@@ -1693,6 +1721,16 @@ static const struct {
 	{ NULL, 0 }
 };
 
+/* The interface names createEvent accepts for interfaces the surface table makes. */
+static const struct {
+	const char *name;
+	const char *interface;
+} create_event_surface_names[] = {
+	{ "beforeunloadevent", "BeforeUnloadEvent" },
+	{ "compositionevent", "CompositionEvent" },
+	{ NULL, NULL }
+};
+
 /*
  * Creates an uninitialized legacy event of the named interface for a branded Document.
  */
@@ -1709,6 +1747,8 @@ bind_document_create_event(
 	struct bind_event *event;
 	struct vm_string *name;
 	struct vm_string *type;
+	uint32_t surface_number;
+	int surface;
 	int interface;
 	int matched;
 	int error;
@@ -1746,6 +1786,22 @@ bind_document_create_event(
 		}
 	}
 
+	/* The names of the table's interfaces select the table's interface, built on the ancestor the binding has. */
+	surface = 0;
+	surface_number = 0;
+	for (index = 0; interface == BIND_NO_PARENT && create_event_surface_names[index].name != NULL; index++) {
+		matched = vm_string_equal_ascii(name, create_event_surface_names[index].name);
+		if (!matched)
+			continue;
+		error = bind_surface_number(create_event_surface_names[index].interface, &surface_number);
+		if (error != 0)
+			return error;
+		error = bind_surface_bind_ancestor(surface_number, &interface);
+		if (error != 0)
+			return error;
+		surface = 1;
+	}
+
 	/* Other legacy factories remain outside this scoped foundation. */
 	if (interface == BIND_NO_PARENT) {
 		error = bind_throw_dom(realm, "NotSupportedError", "This legacy event interface is not supported.");
@@ -1770,6 +1826,13 @@ bind_document_create_event(
 	/* dispatchEvent observes this flag until a legacy initializer succeeds. */
 	event->initialized = 0;
 
+	/* An interface of the table takes its own prototype. */
+	if (surface) {
+		error = bind_surface_event_attach(window, surface_number, *result, event);
+		if (error != 0)
+			return error;
+	}
+
 	/* Succeeded: the caller owns a real, initially uninitialized event. */
 	return 0;
 }
@@ -1781,6 +1844,7 @@ event_trace(
 	struct vm_cell *cell)
 {
 	struct bind_event *event;
+	uint32_t slot;
 
 	/* The type, the targets and the values carried by an event. */
 	event = (struct bind_event *)cell;
@@ -1795,6 +1859,8 @@ event_trace(
 	vm_heap_mark_value(heap, event->ports);
 	vm_heap_mark_value(heap, event->target_override);
 	vm_heap_mark_value(heap, event->related);
+	for (slot = 0; slot < BIND_EVENT_SURFACE_SLOTS; slot++)
+		vm_heap_mark_value(heap, event->surface_value[slot]);
 	if (event->path != NULL)
 		vm_heap_mark(heap, &event->path->cell);
 	if (event->path_closed != NULL)
@@ -2579,7 +2645,7 @@ event_construct_error(
 
 	/* Convert an explicitly supplied source filename. */
 	if (present) {
-		status = event_error_scalar(realm, member, &event->error_filename);
+		status = bind_event_scalar_string(realm, member, &event->error_filename);
 		if (status != 0)
 			goto cleanup;
 		vm_heap_barrier(realm->heap, &event->cell, event->error_filename);
@@ -2629,8 +2695,8 @@ cleanup:
 }
 
 /* Repairs unmatched surrogate code units for ErrorEventInit.filename. */
-static int
-event_error_scalar(
+int
+bind_event_scalar_string(
 	struct vm_realm *realm,
 	vm_value given,
 	struct vm_string **text)
@@ -3677,7 +3743,7 @@ event_init(
 		return 0;
 
 	/* Resets only the base Event state, retaining subclass data. */
-	event_initialize(realm->heap, event, type, bubbles, cancelable);
+	bind_event_initialize(realm->heap, event, type, bubbles, cancelable);
 
 	/* Succeeded: the event may be dispatched with its newly initialized base fields. */
 	return 0;
@@ -3722,7 +3788,7 @@ event_init_ui(
 	cancelable = vm_to_boolean(js_argument(args, count, 2));
 
 	/* Only an actual Window global or null may become the stored view. */
-	error = event_window_value(realm, js_argument(args, count, 3), &view);
+	error = bind_event_window_value(realm, js_argument(args, count, 3), &view);
 	if (error != 0)
 		return error;
 
@@ -3736,7 +3802,7 @@ event_init_ui(
 		return 0;
 
 	/* Publishes all initialized fields together after fallible conversions. */
-	event_initialize(realm->heap, event, type, bubbles, cancelable);
+	bind_event_initialize(realm->heap, event, type, bubbles, cancelable);
 	event->view = view;
 	vm_heap_barrier_value(realm->heap, &event->cell, view);
 	event->detail = vm_value_int32(detail);
@@ -3796,7 +3862,7 @@ event_init_custom(
 		return 0;
 
 	/* Publishes the base fields and the detail together. */
-	event_initialize(realm->heap, event, type, bubbles, cancelable);
+	bind_event_initialize(realm->heap, event, type, bubbles, cancelable);
 	event->detail = detail;
 	vm_heap_barrier_value(realm->heap, &event->cell, detail);
 
@@ -3859,7 +3925,7 @@ event_init_mouse(
 		return error;
 	bubbles = vm_to_boolean(js_argument(args, count, 1));
 	cancelable = vm_to_boolean(js_argument(args, count, 2));
-	error = event_window_value(realm, js_argument(args, count, 3), &view);
+	error = bind_event_window_value(realm, js_argument(args, count, 3), &view);
 	if (error != 0)
 		return error;
 	error = vm_to_int32(realm, js_argument(args, count, 4), &detail);
@@ -3908,7 +3974,7 @@ event_init_mouse(
 		return 0;
 
 	/* Publishes the base, UI and pointer fields together. */
-	event_initialize(realm->heap, event, type, bubbles, cancelable);
+	bind_event_initialize(realm->heap, event, type, bubbles, cancelable);
 	event->view = view;
 	vm_heap_barrier_value(realm->heap, &event->cell, view);
 	event->detail = vm_value_int32(detail);
@@ -3992,7 +4058,7 @@ bind_event_init_keyboard(
 		return error;
 	bubbles = vm_to_boolean(js_argument(args, count, 1));
 	cancelable = vm_to_boolean(js_argument(args, count, 2));
-	error = event_window_value(realm, js_argument(args, count, 3), &view);
+	error = bind_event_window_value(realm, js_argument(args, count, 3), &view);
 	if (error != 0)
 		return error;
 	error = bind_to_string(realm, js_argument(args, count, 4), &identifier);
@@ -4011,7 +4077,7 @@ bind_event_init_keyboard(
 		return 0;
 
 	/* Publishes the base, UI and key fields together. */
-	event_initialize(realm->heap, event, type, bubbles, cancelable);
+	bind_event_initialize(realm->heap, event, type, bubbles, cancelable);
 	event->view = view;
 	vm_heap_barrier_value(realm->heap, &event->cell, view);
 	event->detail = vm_value_int32(0);
@@ -4333,7 +4399,7 @@ event_take_ui_init(
 	status = bind_get_option(realm, init, "view", &present, &value);
 	if (status != 0)
 		return status;
-	status = event_window_value(realm, value, &view);
+	status = bind_event_window_value(realm, value, &view);
 	if (status != 0)
 		return status;
 
@@ -4345,8 +4411,8 @@ event_take_ui_init(
 }
 
 /* Converts a nullable Window by checking immutable own Document and global identity. */
-static int
-event_window_value(
+int
+bind_event_window_value(
 	struct vm_realm *realm,
 	vm_value given,
 	vm_value *view)
@@ -4380,8 +4446,8 @@ event_window_value(
 }
 
 /* Resets the DOM initialization fields while preserving subclass-specific payloads. */
-static void
-event_initialize(
+void
+bind_event_initialize(
 	struct vm_heap *heap,
 	struct bind_event *event,
 	struct vm_string *type,

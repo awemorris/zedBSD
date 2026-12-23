@@ -30,6 +30,10 @@
 #define CONTROL_COLS_DEFAULT	20
 #define CONTROL_ROWS_DEFAULT	2
 
+/* A slider's length along its inline axis and its thickness, in pixels, as in Chromium. */
+#define CONTROL_RANGE_LENGTH	129
+#define CONTROL_RANGE_THICKNESS	16
+
 /* The room a textarea keeps for its scroll bar, in pixels, as in Chromium. */
 #define CONTROL_SCROLLBAR	15
 
@@ -115,6 +119,19 @@ layout_control_measure(
 	if (box->control == DOM_CONTROL_CHECKBOX || box->control == DOM_CONTROL_RADIO) {
 		box->natural_width = layout_from_px((float)CONTROL_CHECK_SIZE * box->style->zoom_eff);
 		box->natural_height = layout_from_px((float)CONTROL_CHECK_SIZE * box->style->zoom_eff);
+		box->has_baseline = 0;
+		return 0;
+	}
+
+	/* A slider lies along its own inline axis: across, or down in a vertical writing mode. */
+	if (box->control == DOM_CONTROL_RANGE) {
+		box->natural_width = layout_from_px((float)CONTROL_RANGE_LENGTH * box->style->zoom_eff);
+		box->natural_height = layout_from_px((float)CONTROL_RANGE_THICKNESS * box->style->zoom_eff);
+		if (box->style->writing_mode != CSS_WRITING_HORIZONTAL_TB) {
+			width = box->natural_width;
+			box->natural_width = box->natural_height;
+			box->natural_height = width;
+		}
 		box->has_baseline = 0;
 		return 0;
 	}

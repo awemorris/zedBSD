@@ -427,6 +427,48 @@ The system bar also holds the system's own controls (network, sound, battery,
 input method, virtual desktops). They are driven by the same compositor and
 reached by applications such as Settings through libkeiland.
 
+## Screenshots
+
+**Shift+Super+S** takes a picture of the whole screen. The compositor does it
+itself, so it works in every application, and it captures what the display
+shows: the windows, the system bar and any open popup.
+
+| File | What it is |
+| --- | --- |
+| `~/Pictures/screenshot-YYYYMMDD-HHMMSS.png` | The screenshot, named by the local date and time. `~/Pictures` is made when it is missing. Without a `HOME`, the file goes to `/tmp` instead. A name that is taken is never written over: a second screenshot of the same second is `screenshot-YYYYMMDD-HHMMSS-2.png`, the next one `-3`, up to `-999` |
+| `/tmp/keiland-screenshot.png` | A copy of the latest screenshot, under a name that never changes. The next one replaces it |
+
+Both files have mode 0600, whatever the umask: a screenshot shows whatever was
+on the screen, so only its owner can read it. To share one, change its mode or
+copy it. The copy in `/tmp` is written under an unpredictable name and then
+renamed, so that a file or a link another user left in `/tmp` is never written
+through. If another user already owns a `/tmp/keiland-screenshot.png`, the
+copy cannot replace it; only the log says so, and the file in `~/Pictures` is
+not affected.
+
+A notification tells how it went. "Screenshot saved" gives the file's name,
+with its number if it has one. "Screenshot not saved" gives the reason, for
+example that the disk is full. Only the file in `~/Pictures` counts as saved: when it could not be written
+but the copy in `/tmp` was, the notification still says "Screenshot not
+saved", and adds where the copy is. The notification is posted after the
+picture was taken, so it is not in the picture it speaks of. Like every
+notification, it does not cover a full-screen window; it is then only in the
+log of notifications, which **Super+N** opens.
+
+There is no screenshot in these cases:
+
+- **The lock screen and the login screen.** They take every key themselves,
+  so the shortcut does nothing there.
+- **The administrator's password dialog.** It takes every key while it is
+  open, too.
+- **A display whose images cannot be read back.** Some displays only let the
+  GPU draw to them; the notification then says that the display cannot be
+  captured.
+
+With several displays, the picture is of the display the system bar is on. A
+display that mirrors it shows the same picture; a display that extends the
+desktop is not in the screenshot.
+
 ## Login, sessions and the lock screen on zedBSD
 
 On zedBSD the graphical login and the sessions are run by `sessiond`

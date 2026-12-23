@@ -25,7 +25,7 @@ build does not run this script.  The rules the inputs must keep, each of which t
      interface that has no objects ("none").
   2. An interface whose objects exist ("wrap") has no stub member: each member is native, script or absent.
   3. A static member (an interface object's attribute or operation) is never a stub.
-  4. An interface that can be made with new is not constructed as illegal.
+  4. An interface that can be made with new is not constructed as illegal, but the ones NEW_REFUSED names.
   5. A parent named by surface: is in the table, one named by bind: is in internal.h, one named by
      global: is in GLOBAL_PARENTS.
   6. An alias names a table interface or a global of GLOBAL_PARENTS (the object itself, not a copy).
@@ -37,6 +37,11 @@ build does not run this script.  The rules the inputs must keep, each of which t
      is not written: every interface has it).
  11. A local name of an SVG element (a T row) names an interface of the table whose objects exist ("wrap")
      and whose parents lead to an SVG interface of the binding (BIND_SVG_...); a local name has one interface.
+ 12. An event's construct, event:<name>, names its parent interface (the one of the table or of internal.h
+     whose construction and init members come first), and the parents lead to the binding's Event or UIEvent.
+     An interface the generic constructor makes or whose attributes bind_surface_event_get reads has, with its
+     parents in the table, at most EVENT_SLOTS attributes, each of a type bind/surface-event.c handles.
+ 13. The number of an interface and of a member among its interface's members fit the data of a function.
 
 --check exits 0 if the file is as the script would write it, 1 if it differs, and 2 if an input is wrong
 (a message `gen-surface: <why>` goes to the standard error).  Writing the file also touches bind/surface.c,
@@ -51,7 +56,25 @@ LIBBROWSER = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file
 
 # The constructors that the prelude defines and that the table may name as a parent (R: global:) or as the
 # target of an alias.
-GLOBAL_PARENTS = ("Animation", "CSSRule", "Credential", "URL")
+GLOBAL_PARENTS = ("Animation", "CSSRule", "Credential", "MutationObserver", "URL")
+
+# The interfaces that a browser can make with new but whose objects this one never has: the engine sends no touch
+# events, so only the interfaces are given (a page that looks for them finds them), and new is refused.
+NEW_REFUSED = ("TouchEvent", "Touch")
+
+# The interfaces of the binding an event of the table may be built on: the ones the generic constructor makes.
+EVENT_ROOTS = ("BIND_EVENT", "BIND_UI_EVENT")
+
+# How many attribute values an event holds (BIND_EVENT_SURFACE_SLOTS of bind/internal.h).
+EVENT_SLOTS = 4
+
+# The types bind/surface-event.c converts and gives a default for; an Element or another interface only when nullable.
+EVENT_TYPES = ("SURFACE_IDL_BOOLEAN", "SURFACE_IDL_DOMSTRING", "SURFACE_IDL_USVSTRING", "SURFACE_IDL_UNSIGNED_SHORT")
+EVENT_NULLABLE_TYPES = ("SURFACE_IDL_ELEMENT", "SURFACE_IDL_OTHER")
+
+# The bounds of the number of an interface and of a member in the data of a function: the upper and the lower half of an int32.
+INTERFACE_LIMIT = 0x8000
+MEMBER_LIMIT = 0x10000
 
 # The well-known symbols a member may be keyed by, as the C enumerators name them.
 SYMBOLS = {"iterator": "SURFACE_SYMBOL_ITERATOR", "asyncIterator": "SURFACE_SYMBOL_ASYNC_ITERATOR",
@@ -82,6 +105,7 @@ IDL_TYPES = {
     "unrestricted float": "SURFACE_IDL_UNRESTRICTED_FLOAT", "double": "SURFACE_IDL_DOUBLE",
     "unrestricted double": "SURFACE_IDL_UNRESTRICTED_DOUBLE", "DOMString": "SURFACE_IDL_DOMSTRING", "USVString": "SURFACE_IDL_USVSTRING",
     "ByteString": "SURFACE_IDL_BYTESTRING", "EventHandlerNonNull": "SURFACE_IDL_EVENT_HANDLER", "any": "SURFACE_IDL_ANY",
+    "Element": "SURFACE_IDL_ELEMENT",
 }
 
 # The read-only attributes that have a setter (the attributes with [PutForwards]): the setter assigns the value to the attribute of the
@@ -373,9 +397,15 @@ def build(bind_dir):
             construct_enum = "SURFACE_CONSTRUCT_ILLEGAL"
         elif construct.startswith("event:"):
             construct_enum = "SURFACE_CONSTRUCT_EVENT"
-            if IDENT.fullmatch(construct[6:]) is None:
-                fail(where, "X %s: the event's parent init %r is not a name" % (name, construct[6:]))
-            event_parent = '"%s"' % construct[6:]
+            parent_name = construct[6:]
+            if IDENT.fullmatch(parent_name) is None:
+                fail(where, "X %s: the event's parent init %r is not a name (rule 12)" % (name, parent_name))
+            bound = [b for b in binds if b[5:].replace("_", "").lower() == parent_name.lower()]
+            if not is_table_interface(parent_name) and not bound:
+                fail(where, "X %s: the event's parent init %s is neither in the table nor in internal.h (rule 12)" % (name, parent_name))
+            if parent_name != iface["parent"]:
+                fail(where, "X %s: the event's parent init %s is not the observed parent %s (rule 12)" % (name, parent_name, iface["parent"]))
+            event_parent = '"%s"' % parent_name
         elif construct.startswith("native:"):
             construct_enum = "SURFACE_CONSTRUCT_NATIVE"
             if IDENT.fullmatch(construct[7:]) is None:
@@ -391,7 +421,7 @@ def build(bind_dir):
             fail(where, "X %s: the construct is %r" % (name, construct))
         if namespace and construct != "illegal":
             fail(where, "X %s: a namespace is not constructed" % name)
-        if iface["construct"] == "new" and construct == "illegal":
+        if iface["construct"] == "new" and construct == "illegal" and name not in NEW_REFUSED:
             fail(where, "X %s: new works in the observation but the construct is illegal (rule 4)" % name)
         entry["construct"] = construct_enum
         entry["construct_native"] = construct_native
@@ -544,6 +574,29 @@ def build(bind_dir):
             if entry["mode"] == "SURFACE_EAGER" and parent["mode"] != "SURFACE_EAGER":
                 fail("surface-expose.tsv", "%s is eager but its ancestor %s is not (rule 8)" % (entry["name"], parent["name"]))
             current = parent
+
+    # An event of the table is built on the binding's Event or UIEvent and holds no more values than an event has, of types it handles (rule 12).
+    for entry in out_interfaces:
+        constructed = entry.get("construct") == "SURFACE_CONSTRUCT_EVENT"
+        if not constructed and not any(member[9] == "bind_surface_event_get" for member in entry["members"]):
+            continue
+        current = entry
+        attributes = [member for member in current["members"] if member[1] in ("SURFACE_ATTRIBUTE", "SURFACE_ATTRIBUTE_WRITABLE")]
+        while current["parent"][0] == "SURFACE_PARENT_SURFACE":
+            current = out_interfaces[int(current["parent"][1])]
+            attributes += [member for member in current["members"] if member[1] in ("SURFACE_ATTRIBUTE", "SURFACE_ATTRIBUTE_WRITABLE")]
+        if constructed and (current["parent"][0] != "SURFACE_PARENT_BIND" or current["parent"][1] not in EVENT_ROOTS):
+            fail("surface-expose.tsv", "%s is constructed as an event but its parents do not lead to %s (rule 12)" % (entry["name"], " or ".join(EVENT_ROOTS)))
+        if len(attributes) > EVENT_SLOTS:
+            fail("surface-expose.tsv", "%s has %d attributes with its parents, more than an event holds (rule 12)" % (entry["name"], len(attributes)))
+        for member in attributes:
+            idl, nullable = member[4], member[5]
+            if idl not in EVENT_TYPES and not (idl in EVENT_NULLABLE_TYPES and nullable):
+                fail("surface-expose.tsv", "%s.%s has a type an event does not handle (rule 12)" % (entry["name"], member[0]))
+
+    # The numbers a function keeps (rule 13).
+    if len(out_interfaces) > INTERFACE_LIMIT or any(len(entry["members"]) > MEMBER_LIMIT for entry in out_interfaces):
+        fail("surface-expose.tsv", "too many interfaces or members for the data of a function (rule 13)")
 
     # The SVG elements' local names: each is of an interface whose objects exist and whose parents lead to an SVG interface of the binding (rule 11).
     tags = []

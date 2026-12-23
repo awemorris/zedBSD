@@ -262,7 +262,7 @@ home_state(
 		return 1;
 	case SE_PAGE_WALLPAPER:
 		/* The picture's name. */
-		(void)snprintf(text, size, "%s", se_look_wallpaper_name(app));
+		se_look_wallpaper_name(app, text, size);
 		return 1;
 	case SE_PAGE_DISPLAY:
 		/* The screen's mode, when known. */
