@@ -1768,9 +1768,11 @@ release_urls:
 		struct wb_buffer parent;
 		struct wb_buffer rules;
 		struct wb_buffer headers;
+		char *judged;
 		int policy;
 
 		memset(&send, 0, sizeof(send));
+		judged = NULL;
 		wb_buffer_init(&origins);
 		wb_buffer_init(&site);
 		wb_buffer_init(&parent);
@@ -1793,9 +1795,14 @@ release_urls:
 				send.referrer_policy = policy;
 		}
 
-		/* A navigation's SameSite cookies and Sec-Fetch-Site are judged from the window that made it, not from the one that holds the frame. */
-		if (initiator != NULL && send.cookie_site != NULL)
-			send.cookie_initiator = initiator->text;
+		/*
+		 * A navigation's SameSite cookies and Sec-Fetch-Site are judged from the window that made it (a traversal or
+		 * reload of the history as that entry's load was), not from the one that holds the frame.
+		 */
+		if (error == 0)
+			error = bind_session_load(element, initiator, wb_buffer_string(&location), post != NULL, &judged);
+		if (judged != NULL && send.cookie_site != NULL)
+			send.cookie_initiator = judged;
 		send.frame = 1;
 		if (revalidate)
 			send.cache = NET_CACHE_NO_CACHE;
@@ -1833,6 +1840,7 @@ release_urls:
 			error = page_post_fill(&send, &headers, post->content_type, post->body, post->length, initiator->text);
 		if (error == 0)
 			error = net_loader_client_send(page_client(page), wb_buffer_string(&location), NET_FETCH_DOCUMENT, &send, frame_load_done, load, &load->request);
+		free(judged);
 		wb_buffer_release(&origins);
 		wb_buffer_release(&site);
 		wb_buffer_release(&parent);

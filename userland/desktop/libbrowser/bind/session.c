@@ -48,6 +48,8 @@ struct session_entry {
 	char *url;
 	char *key;
 	char *id;
+	/* The origin the load that made its document was judged from for SameSite cookies (NULL: the embedding document's). */
+	char *initiator;
 	int manual;
 	int no_referrer;
 	/* Its document came by a form's POST, which a traversal or reload would have to send again. */
@@ -87,6 +89,8 @@ struct bind_session {
 	struct bind_tape pending_state;
 	/* The navigation another window asked of the frame (its location set through a proxy) replaces the entry. */
 	int asked_replace;
+	/* The origin the frame's load last sent was judged from (NULL: the embedding document's), for the entry its document takes. */
+	char *load_initiator;
 };
 
 static const char *const session_types[] = { "push", "push", "replace", "reload", "traverse" };
@@ -99,6 +103,7 @@ session_entry_release(
 	free(entry->url);
 	free(entry->key);
 	free(entry->id);
+	free(entry->initiator);
 	if (entry->has_classic)
 		bind_tape_release(&entry->classic);
 	if (entry->has_state)
@@ -157,6 +162,7 @@ session_release(
 		session_entry_release(&session->entries[index]);
 	free(session->entries);
 	session_drop_pending(session);
+	free(session->load_initiator);
 	wb_mutex_destroy(&session->lock);
 	free(session);
 }
@@ -371,6 +377,82 @@ session_document_posted(
 			return 1;
 	}
 	return 0;
+}
+
+/*
+ * The frame's load of url is about to be sent for initiator (NULL: the element's
+ * own attributes), posting when posts.  Gives in *judged (the caller frees it;
+ * NULL: the embedding document) the origin its SameSite cookies and Sec-Fetch-Site
+ * are judged from, which the entry of the document that comes keeps.  A traversal
+ * or a reload of the history (url is its entry's, nothing is posted, and the
+ * frame's own document or no window asked) is judged as the load that made the
+ * entry was.
+ */
+int
+bind_session_load(
+	struct dom_element *element,
+	const struct bind_origin *initiator,
+	const char *url,
+	int posts,
+	char **judged)
+{
+	struct bind_session *session;
+	const struct session_entry *entry;
+	const char *origin;
+	size_t at;
+	int status;
+
+	/* The frame's history, made now when its first document has not taken it. */
+	*judged = NULL;
+	session = element->frame_session;
+	if (session == NULL) {
+		session = session_create();
+		if (session == NULL)
+			return ENOMEM;
+		element->frame_session = session;
+		element->frame_session_free = session_release;
+	}
+
+	/* The entry a traversal or reload under way goes to, if this load is its. */
+	wb_mutex_lock(&session->lock);
+	origin = initiator != NULL ? initiator->text : NULL;
+	entry = NULL;
+	if (session->pending == SESSION_RELOAD && session->current < session->count)
+		entry = &session->entries[session->current];
+	else if (session->pending == SESSION_TRAVERSE && session_find(session, session->target, &at))
+		entry = &session->entries[at];
+	if (entry != NULL && !posts && strcmp(entry->url, url) == 0 &&
+	    (initiator == NULL || strcmp(initiator->text, session->pending_origin) == 0))
+		origin = entry->initiator;
+
+	/* Kept for the document that comes, and given to the sender. */
+	free(session->load_initiator);
+	session->load_initiator = NULL;
+	status = 0;
+	if (origin != NULL) {
+		session->load_initiator = session_strdup(origin, strlen(origin));
+		*judged = session_strdup(origin, strlen(origin));
+		if (session->load_initiator == NULL || *judged == NULL)
+			status = ENOMEM;
+	}
+	wb_mutex_unlock(&session->lock);
+	return status;
+}
+
+/* The document that took the current entry came by the load last sent, which its entry keeps (an initial about:blank was sent none). */
+static void
+session_keep_initiator(
+	struct bind_session *session,
+	const char *url)
+{
+	struct session_entry *entry;
+
+	if (strncmp(url, "about:blank", 11U) == 0 || session->current >= session->count)
+		return;
+	entry = &session->entries[session->current];
+	free(entry->initiator);
+	entry->initiator = session->load_initiator;
+	session->load_initiator = NULL;
 }
 
 /* A state as a tape of plain items, written in the window's heap by the remote prelude; a state that cannot be written is none (*has 0). */
@@ -612,6 +694,7 @@ session_commit(
 			status = session_append(session, &made);
 		if (status != 0)
 			return status;
+		session_keep_initiator(session, url);
 		*doc = session->entries[0].doc;
 		return 0;
 	}
@@ -694,6 +777,7 @@ session_commit(
 		break;
 	}
 	session_drop_pending(session);
+	session_keep_initiator(session, url);
 	*doc = session->entries[session->current].doc;
 	return 0;
 }
@@ -1176,6 +1260,15 @@ session_leave(
 			items[index].entry.origin = session_strdup(origin, strlen(origin));
 			if (items[index].entry.origin == NULL)
 				status = ENOMEM;
+
+			/* A new entry (of a fragment or pushState()) came by the load of the document's current one. */
+			if (!session_find(session, items[index].handle, &at))
+				at = session->current;
+			if (status == 0 && session->entries[at].doc == window->session_doc && session->entries[at].initiator != NULL) {
+				items[index].entry.initiator = session_strdup(session->entries[at].initiator, strlen(session->entries[at].initiator));
+				if (items[index].entry.initiator == NULL)
+					status = ENOMEM;
+			}
 		}
 	}
 	if (status != 0) {
