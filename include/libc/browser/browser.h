@@ -1362,7 +1362,9 @@ int browser_view_touch_actions_used(const struct browser_view *view);
  * when the view's thread has run the call and the program has taken the state it published; the last few are kept).
  * BROWSER_SCROLL_TARGET_PAGE is the page's own scroll, which the program places (browser_view_scroll_to and
  * _set_overscroll); BROWSER_SCROLL_TARGET_INNER is another, with where it is scrolled, how far it goes (low to high
- * on each axis; below 0 for one that starts at its far end) and the size it shows, in the view's pixels.
+ * on each axis; below 0 for one that starts at its far end) and the size it shows, in the view's pixels.  One in a frame
+ * of another agent counts from where the gesture began, and its range is only known to end on a side once the gesture
+ * came there: the answer then changes, and a program that glides on by itself asks again on the way.
  * browser_view_scroll_by moves the inner scroller of the gesture by a distance, inside its range, and nothing else;
  * one that is gone (removed, or another page shown) does not move.  browser_view_scroll_end ends the gesture.  The
  * view's options and BROWSER_API_VERSION are unchanged (calls added).

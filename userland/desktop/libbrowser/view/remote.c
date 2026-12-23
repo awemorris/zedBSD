@@ -214,6 +214,13 @@ enum remote_up_kind {
 	REMOTE_UP_GESTURE
 };
 
+/* What a frame says of the program's scroll gesture (REMOTE_UP_GESTURE): nothing in it moves for it, something does, or that one is at its end. */
+enum remote_gesture_op {
+	REMOTE_GESTURE_NONE,
+	REMOTE_GESTURE_MOVES,
+	REMOTE_GESTURE_ENDED
+};
+
 /* What a frame says of the focus (REMOTE_UP_FOCUS): a press in it took the focus, or did not, or its script took it. */
 enum remote_focus_op {
 	REMOTE_FOCUS_PRESSED,
@@ -239,7 +246,8 @@ enum remote_focus_op {
  * a VIEW_HISTORY_), that nothing in the frame could scroll by a wheel or a
  * key (op, a PAGE_SCROLL_; the wheel's distance as the view gave it, delta_x and
  * delta_y), and whether something in it scrolls for the program's scroll gesture
- * (op; the gesture's number, a).  They say nothing of the key or of what has the focus in the
+ * (op, a REMOTE_GESTURE_; the gesture's number, a; at its end, the distance the view gave
+ * that it could not move by, delta_x and delta_y).  They say nothing of the key or of what has the focus in the
  * frame, which the parent's page may not know.  cluster is the number of the one
  * whose document said so (one the frame has left is not heard), serial the
  * press answered, and navigation the count of the view's navigations when it
@@ -461,6 +469,8 @@ struct view_remote {
 	 */
 	int held;
 	int focused;
+	/* The frame's thread's: the view was told that the scroller of the program's scroll gesture is at its end, and it has not moved since. */
+	int gesture_ended;
 	/* The frame's thread's: its last round ran a presented animation frame first (the next runs the timers and images first). */
 	int frame_ran;
 };
@@ -617,6 +627,7 @@ static void remote_scroll_unused(struct view_remote *remote, int step, double de
 static int remote_scroll_join(struct view_remote *remote, const struct remote_entry *entry);
 static void remote_gesture(struct view_remote *remote, const struct remote_entry *entry, const struct page_pointer *pointer);
 static void remote_gesture_begin(struct view_remote *remote, const struct remote_entry *entry, const struct page_pointer *pointer);
+static void remote_gesture_say(struct view_remote *remote, int op, uint32_t gesture, double delta_x, double delta_y);
 static void remote_focus_set(struct view_remote *remote, const struct remote_entry *entry);
 static void remote_focus_move(struct view_remote *remote, int backward);
 static void remote_focus_take(struct view_remote *remote, int op, uint64_t serial);
@@ -1748,8 +1759,12 @@ view_remotes_deliver(
 				view_scroll_around(remotes->view, element, up->op, up->delta_x, up->delta_y);
 			break;
 		case REMOTE_UP_GESTURE:
-			if (up->cluster == remote->cluster->number)
-				view_scroll_answered(remotes->view, up->a, up->op);
+			if (up->cluster != remote->cluster->number)
+				break;
+			if (up->op == REMOTE_GESTURE_ENDED)
+				view_scroll_ended(remotes->view, up->a, up->delta_x, up->delta_y);
+			else
+				view_scroll_answered(remotes->view, up->a, up->op == REMOTE_GESTURE_MOVES);
 			break;
 		default:
 			break;
@@ -5988,8 +6003,9 @@ remote_scroll_unused(
 /*
  * A step of the program's scroll gesture in a frame's page (its task begun): its
  * beginning finds the scroller it moves and keeps it, a move moves that one and
- * nothing else, inside its range, and its end lets it go.  A scroller kept is gone
- * with the page.
+ * nothing else, inside its range, and its end lets it go.  The view hears when a
+ * move first moved nothing, so that a glide past the scroller's end is over.  A
+ * scroller kept is gone with the page.
  */
 static void
 remote_gesture(
@@ -5998,6 +6014,7 @@ remote_gesture(
 	const struct page_pointer *pointer)
 {
 	struct page *page;
+	int moved;
 
 	/* The beginning. */
 	page = remote->own;
@@ -6018,9 +6035,14 @@ remote_gesture(
 	/* The frame's document, or a scroller inside. */
 	(void)page_layout_current(page);
 	if (page->scroll_latch == &page->document->node)
-		(void)page_scroll_own(page, 1, pointer->delta_x, pointer->delta_y);
+		moved = page_scroll_own(page, 1, pointer->delta_x, pointer->delta_y);
 	else
-		(void)page_scroll_move(page, page->scroll_latch, pointer->delta_x, pointer->delta_y, NULL);
+		moved = page_scroll_move(page, page->scroll_latch, pointer->delta_x, pointer->delta_y, NULL);
+
+	/* At its end, told once. */
+	if (!moved && !remote->gesture_ended)
+		remote_gesture_say(remote, REMOTE_GESTURE_ENDED, entry->contact, pointer->delta_x, pointer->delta_y);
+	remote->gesture_ended = !moved;
 }
 
 /*
@@ -6036,7 +6058,6 @@ remote_gesture_begin(
 	const struct page_pointer *pointer)
 {
 	struct page_scroll_state state;
-	struct remote_up up;
 	struct page *page;
 	struct dom_node *target;
 	struct dom_node *scroller;
@@ -6060,14 +6081,29 @@ remote_gesture_begin(
 	}
 	page->scroll_latch = scroller;
 	page->scroll_gesture = scroller != NULL ? entry->contact : 0U;
+	remote->gesture_ended = 0;
+	remote_gesture_say(remote, scroller != NULL ? REMOTE_GESTURE_MOVES : REMOTE_GESTURE_NONE, entry->contact, 0.0, 0.0);
+}
 
-	/* The answer (without memory for it, the view stops waiting by itself). */
+/* Tells the view's agent something of the program's scroll gesture (without memory for it, the view stops waiting by itself, and a glide past the end by itself). */
+static void
+remote_gesture_say(
+	struct view_remote *remote,
+	int op,
+	uint32_t gesture,
+	double delta_x,
+	double delta_y)
+{
+	struct remote_up up;
+
 	memset(&up, 0, sizeof(up));
 	up.kind = REMOTE_UP_GESTURE;
 	up.target = BIND_REMOTE_TOP;
-	up.op = scroller != NULL;
-	up.a = entry->contact;
+	up.op = op;
+	up.a = gesture;
 	up.cluster = remote->home->number;
+	up.delta_x = delta_x;
+	up.delta_y = delta_y;
 	bind_tape_init(&up.tape);
 	(void)remote_up(remote, &up);
 }

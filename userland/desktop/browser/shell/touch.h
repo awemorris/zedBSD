@@ -438,6 +438,8 @@ int shell_touch_take_page(struct shell_touch *touch, struct shell_touch_page *ev
 uint64_t shell_touch_clock(void);
 int shell_touch_question(struct shell_touch *touch, struct shell_touch_question *question);
 uint32_t shell_touch_asking(const struct shell_touch *touch);
+uint32_t shell_touch_gliding(const struct shell_touch *touch);
+void shell_touch_range(struct shell_touch *touch, double low_x, double high_x, double low_y, double high_y);
 void shell_touch_target(struct shell_touch *touch, uint32_t gesture, int kind, double x, double y, double low_x, double high_x,
     double low_y, double high_y, double width, double height);
 int shell_touch_inner(struct shell_touch *touch, uint32_t *gesture, double *dx, double *dy);

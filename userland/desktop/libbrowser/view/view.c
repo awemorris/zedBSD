@@ -429,13 +429,15 @@ struct browser_view {
 	unsigned scroll_answer_next;
 	/*
 	 * The program's scroll gesture begun over a frame of another agent: the frame (0: none), the gesture and its
-	 * beginning, when the frame's answer is waited for no longer (wb_os_monotonic_ns; 0: it is in), and whether an
-	 * answer was kept that the program was not given yet.
+	 * beginning, when the frame's answer is waited for no longer (wb_os_monotonic_ns; 0: it is in), whether an
+	 * answer was kept that the program was not given yet, and the answer with a scroller in the frame, whose place is
+	 * the sum of the gesture's moves and whose range ends there on a side the frame could not move further to.
 	 */
 	uint64_t scroll_frame;
 	uint32_t scroll_frame_gesture;
 	uint64_t scroll_frame_until;
 	int scroll_frame_answered;
+	struct browser_scroll_target scroll_frame_target;
 	float scroll_begin_x;
 	float scroll_begin_y;
 	float scroll_begin_dx;
@@ -643,6 +645,7 @@ static int view_route_pointer(struct browser_view *view, float x, float y, const
 static int view_scroll_choose(struct browser_view *view, uint32_t gesture, float x, float y, float dx, float dy, int framed);
 static void view_scroll_answer_keep(struct browser_view *view, uint32_t gesture, const struct browser_scroll_target *target);
 static int view_scroll_frame_begin(struct browser_view *view, uint32_t gesture, float x, float y, float dx, float dy);
+static void view_scroll_frame_moved(struct browser_view *view, double dx, double dy);
 static int view_scroll_frame_step(struct browser_view *view, int step, uint32_t gesture, float dx, float dy);
 static void view_route_leave(struct browser_view *view, float x, float y);
 static void view_route_over(struct browser_view *view, float x, float y, uint32_t modifiers);
@@ -3015,10 +3018,69 @@ view_scroll_frame_step(
 	if (step == VIEW_REMOTE_SCROLL_END) {
 		view->scroll_frame = 0;
 		view->scroll_frame_until = 0;
+	} else {
+		view_scroll_frame_moved(view, (double)dx, (double)dy);
 	}
 
 	/* The frame has it (one that is gone moves nothing). */
 	return 1;
+}
+
+/* Counts a move of the program's scroll gesture in a frame of another agent; one away from an end the frame said it is at makes the range go on there again. */
+static void
+view_scroll_frame_moved(
+	struct browser_view *view,
+	double dx,
+	double dy)
+{
+	struct browser_scroll_target *target;
+	struct browser_scroll_target was;
+
+	/* The ends on the sides it leaves. */
+	target = &view->scroll_frame_target;
+	was = *target;
+	if (dx > 0.0)
+		target->low_x = -VIEW_SCROLL_FRAME_RANGE;
+	if (dx < 0.0)
+		target->high_x = VIEW_SCROLL_FRAME_RANGE;
+	if (dy > 0.0)
+		target->low_y = -VIEW_SCROLL_FRAME_RANGE;
+	if (dy < 0.0)
+		target->high_y = VIEW_SCROLL_FRAME_RANGE;
+	target->x += dx;
+	target->y += dy;
+
+	/* The program hears of a range that changed. */
+	if (was.low_x == target->low_x && was.high_x == target->high_x && was.low_y == target->low_y && was.high_y == target->high_y)
+		return;
+	view_scroll_answer_keep(view, view->scroll_frame_gesture, target);
+	view->scroll_frame_answered = 1;
+}
+
+/* Ends the range the program was given for a scroller in a frame of another agent where the gesture put it, on the sides the frame could not move it to. */
+void
+view_scroll_ended(
+	struct browser_view *view,
+	uint32_t gesture,
+	double delta_x,
+	double delta_y)
+{
+	struct browser_scroll_target *target;
+
+	/* Only the gesture the frame has, once it is answered. */
+	if (view->scroll_frame == 0 || view->scroll_frame_gesture != gesture || view->scroll_frame_until != 0)
+		return;
+	target = &view->scroll_frame_target;
+	if (delta_x > 0.0)
+		target->high_x = target->x;
+	if (delta_x < 0.0)
+		target->low_x = target->x;
+	if (delta_y > 0.0)
+		target->high_y = target->y;
+	if (delta_y < 0.0)
+		target->low_y = target->y;
+	view_scroll_answer_keep(view, gesture, target);
+	view->scroll_frame_answered = 1;
 }
 
 /*
@@ -3031,7 +3093,7 @@ view_scroll_answered(
 	uint32_t gesture,
 	int moves)
 {
-	struct browser_scroll_target answer;
+	struct browser_scroll_target *answer;
 
 	/* An answer for a gesture that is over, or answered for since, is late. */
 	if (view->scroll_frame == 0 || view->scroll_frame_gesture != gesture || view->scroll_frame_until == 0)
@@ -3049,15 +3111,16 @@ view_scroll_answered(
 		view->page->scroll_latch = NULL;
 		view->page->scroll_gesture = 0U;
 	}
-	memset(&answer, 0, sizeof(answer));
-	answer.kind = BROWSER_SCROLL_TARGET_INNER;
-	answer.low_x = -VIEW_SCROLL_FRAME_RANGE;
-	answer.high_x = VIEW_SCROLL_FRAME_RANGE;
-	answer.low_y = -VIEW_SCROLL_FRAME_RANGE;
-	answer.high_y = VIEW_SCROLL_FRAME_RANGE;
-	answer.width = (double)view->width;
-	answer.height = (double)view->height;
-	view_scroll_answer_keep(view, gesture, &answer);
+	answer = &view->scroll_frame_target;
+	memset(answer, 0, sizeof(*answer));
+	answer->kind = BROWSER_SCROLL_TARGET_INNER;
+	answer->low_x = -VIEW_SCROLL_FRAME_RANGE;
+	answer->high_x = VIEW_SCROLL_FRAME_RANGE;
+	answer->low_y = -VIEW_SCROLL_FRAME_RANGE;
+	answer->high_y = VIEW_SCROLL_FRAME_RANGE;
+	answer->width = (double)view->width;
+	answer->height = (double)view->height;
+	view_scroll_answer_keep(view, gesture, answer);
 }
 
 /*
