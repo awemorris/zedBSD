@@ -94,6 +94,7 @@ static const char *input_type(const struct dom_element *element);
 static enum input_value_mode input_mode(const char *type);
 static void input_strip_lines(struct wb_units *units, const char *type);
 static int input_sanitize(const struct dom_element *element, const char *type, struct wb_units *units);
+static void input_number_typed(struct wb_units *units);
 
 /* Reads the input's name content attribute through its native brand. */
 static int
@@ -293,7 +294,9 @@ input_value_get(
 		return status;
 	}
 
-	/* Clean default reads use the same value sanitization as owned values. */
+	/* Text the user typed into a number field is read as a number first; clean default reads use the same value sanitization as owned values. */
+	if (element->control != NULL && element->control->dirty && strcmp(type, "number") == 0)
+		input_number_typed(&units);
 	status = input_sanitize(element, type, &units);
 	if (status != 0) {
 		wb_units_release(&units);
@@ -994,6 +997,45 @@ input_sanitize_color(
 	return wb_units_append(units, text, 7);
 }
 
+/*
+ * Reads text typed into a number field as a number, as the field shows it:
+ * without exponent, a leading plus and a trailing decimal point go
+ * ("+1" and "1." are 1), when the rest is only digits and decimal points.
+ */
+static void
+input_number_typed(
+	struct wb_units *units)
+{
+	size_t start;
+	size_t index;
+
+	/* Nothing typed and a number with an exponent are read as typed. */
+	if (units->length == 0)
+		return;
+	for (index = 0; index < units->length; index++) {
+		if (units->data[index] == 'e' || units->data[index] == 'E')
+			return;
+	}
+
+	/* The digits after the sign, which are all that may follow it. */
+	start = units->data[0] == '-';
+	if (units->length >= 2 && units->data[0] == '+')
+		start = 1;
+	for (index = start; index < units->length; index++) {
+		if (units->data[index] != '.' && (units->data[index] < '0' || units->data[index] > '9'))
+			return;
+	}
+
+	/* Drop the plus, then a trailing decimal point after something. */
+	if (units->data[0] == '+') {
+		memmove(units->data, units->data + 1, (units->length - 1) * sizeof(units->data[0]));
+		units->length--;
+	}
+	if (units->length >= 2 && units->data[units->length - 1] == '.')
+		units->length--;
+	return;
+}
+
 /* Applies the value sanitization algorithm of the input's type to a value. */
 static int
 input_sanitize(
@@ -1001,11 +1043,20 @@ input_sanitize(
 	const char *type,
 	struct wb_units *units)
 {
-	/* Range and color values have one canonical form; the simple text types drop line breaks. */
+	double number;
+	int status;
+
+	/* Range and color values have one canonical form, a number is one or empty; the simple text types drop line breaks. */
 	if (strcmp(type, "range") == 0)
 		return input_sanitize_range(element, units);
 	if (strcmp(type, "color") == 0)
 		return input_sanitize_color(units);
+	if (strcmp(type, "number") == 0) {
+		status = units->length == 0 ? 0 : input_parse_number(units->data, units->length, &number);
+		if (status == EINVAL)
+			wb_units_clear(units);
+		return status == EINVAL ? 0 : status;
+	}
 	input_strip_lines(units, type);
 	return 0;
 }

@@ -166,7 +166,8 @@
         return f;
       }
       if (type !== 'number' && !DATE_TYPES.test(type)) return f;
-      if (v === '') return f;
+      // A number field whose typed text is not a number has the empty value and bad input.
+      if (v === '') { f.badInput = type === 'number' && native.controlText(el) !== ''; return f; }
       n = parse(type, v);
       if (n !== n) { f.badInput = true; return f; }
       lo = parse(type, attr(el, 'min'));
