@@ -562,6 +562,8 @@ struct bind_window {
 	struct vm_cell *subtle_registry;
 	/* The window's performance buffer (bind/environment.c), where resource entries are made without the performance object; NULL until made; traced. */
 	struct vm_cell *performance_timeline;
+	/* The window's own structuredClone (bind/environment.c), which copies the detail of marks and measures whatever the page puts in its place; NULL when not made; traced. */
+	struct vm_cell *structured_clone;
 	/* The Content-Security-Policies the document is under (policies of its response, of its meta elements and of its parent's), and how many. */
 	struct bind_csp_policy **csp;
 	size_t csp_count;
