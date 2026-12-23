@@ -447,6 +447,8 @@ struct paint_scene {
 	 */
 	struct wb_vector live_holds;
 	struct text_bytes *faces[TEXT_FACES];
+	/* The measures each face's @font-face rule overrides, which the drawing thread opens it with. */
+	struct text_adjust adjust[TEXT_FACES];
 	/* The scene a renewed one shares its arena, frames and pins with (held; NULL: none, the scene is made of a list). */
 	struct paint_scene *base;
 	/*
@@ -538,6 +540,7 @@ struct paint_drawing {
 	struct paint_list list;
 	struct wb_vector held;
 	struct text_bytes *faces[TEXT_FACES];
+	struct text_adjust adjust[TEXT_FACES];
 };
 
 /*

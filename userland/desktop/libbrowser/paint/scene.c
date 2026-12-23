@@ -208,6 +208,8 @@ paint_scene_make(
 	/* The font files the glyphs are drawn from, face by face. */
 	for (face = 0; face < TEXT_FACES; face++)
 		scene->faces[face] = text_face_bytes(text, face);
+	for (face = 0; face < TEXT_FACES; face++)
+		text_face_adjust(text, face, &scene->adjust[face]);
 
 	/* The runs of its items a drawing may pass over (none without memory: every item is walked). */
 	scene_spans(&scene->list);
@@ -455,8 +457,10 @@ paint_scene_renew(
 	scene->list.span_count = old->list.span_count;
 	scene->list.lineage = old->list.lineage;
 	scene->framed = old->framed;
-	for (face = 0; face < TEXT_FACES; face++)
+	for (face = 0; face < TEXT_FACES; face++) {
 		scene->faces[face] = text_face_bytes(text, face);
+		text_face_adjust(text, face, &scene->adjust[face]);
+	}
 
 	/* The items: old's, in a room of the scene's own. */
 	written = 0;
@@ -590,7 +594,7 @@ paint_scene_damage(
 	if (drawn->list.items.count != scene->list.items.count || drawn->live.count < scene->live.count)
 		return 0;
 	for (face = 0; face < TEXT_FACES; face++) {
-		if (drawn->faces[face] != scene->faces[face])
+		if (drawn->faces[face] != scene->faces[face] || memcmp(&drawn->adjust[face], &scene->adjust[face], sizeof(scene->adjust[face])) != 0)
 			return 0;
 	}
 
@@ -646,7 +650,7 @@ scene_damage_reframed(
 	    drawn->step > scene->step || scene->pictured > drawn->step || drawn->list.slots.count != scene->list.slots.count)
 		return 0;
 	for (face = 0; face < TEXT_FACES; face++) {
-		if (drawn->faces[face] != scene->faces[face])
+		if (drawn->faces[face] != scene->faces[face] || memcmp(&drawn->adjust[face], &scene->adjust[face], sizeof(scene->adjust[face])) != 0)
 			return 0;
 	}
 
@@ -981,8 +985,10 @@ paint_scene_reframe(
 	scene->list.pin_flags = old->list.pin_flags;
 	scene->list.pins = old->list.pins;
 	scene->list.pin_count = old->list.pin_count;
-	for (face = 0; face < TEXT_FACES; face++)
+	for (face = 0; face < TEXT_FACES; face++) {
 		scene->faces[face] = text_face_bytes(text, face);
+		text_face_adjust(text, face, &scene->adjust[face]);
+	}
 
 	/* The runs painted again that the items point into: old's that are not painted over, and those painted now. */
 	error = scene_regions_take(scene, old, regions);
@@ -2633,6 +2639,7 @@ paint_frames_resolve(
 	/* The scene's faces are the drawing's first. */
 	for (face = 0; face < TEXT_FACES; face++) {
 		drawing->faces[face] = scene->faces[face];
+		drawing->adjust[face] = scene->adjust[face];
 		faces[face] = face;
 	}
 
@@ -2650,8 +2657,10 @@ paint_frames_resolve(
 	if (error != 0) {
 		paint_drawing_release(drawing);
 		paint_drawing_init(drawing);
-		for (face = 0; face < TEXT_FACES; face++)
+		for (face = 0; face < TEXT_FACES; face++) {
 			drawing->faces[face] = scene->faces[face];
+			drawing->adjust[face] = scene->adjust[face];
+		}
 		return error;
 	}
 
@@ -2794,7 +2803,8 @@ scene_resolve(
 
 /*
  * Gives the drawing's face for a face of a frame's scene: a base face is
- * the same; a web face is the drawing's that has the same font file, or
+ * the same; a web face is the drawing's that has the same font file and
+ * overrides, or
  * a free web face of the drawing it is put in, or the sans face when none
  * is free.
  */
@@ -2805,6 +2815,7 @@ scene_face(
 	int face)
 {
 	int slot;
+	int differs;
 
 	/* The base faces are the view's in every scene. */
 	if (face < TEXT_FACE_WEB || scene->faces[face] == NULL)
@@ -2812,12 +2823,16 @@ scene_face(
 
 	/* The same file, or a free face. */
 	for (slot = TEXT_FACE_WEB; slot < TEXT_FACES; slot++) {
-		if (drawing->faces[slot] == scene->faces[face])
+		if (drawing->faces[slot] != scene->faces[face])
+			continue;
+		differs = memcmp(&drawing->adjust[slot], &scene->adjust[face], sizeof(scene->adjust[face]));
+		if (differs == 0)
 			return slot;
 	}
 	for (slot = TEXT_FACE_WEB; slot < TEXT_FACES; slot++) {
 		if (drawing->faces[slot] == NULL) {
 			drawing->faces[slot] = scene->faces[face];
+			drawing->adjust[slot] = scene->adjust[face];
 			return slot;
 		}
 	}

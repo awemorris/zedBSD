@@ -501,7 +501,7 @@ static void list_inline_decoration_vertical(struct list_walk *walk, const struct
 static int list_push_text(struct list_walk *walk, const struct paint_item *item);
 static void list_fragment(struct list_walk *walk, const struct layout_fragment *fragment, layout_unit x, layout_unit baseline, int vertical);
 static const struct css_style *list_shadow_style(const struct list_walk *walk, const struct layout_fragment *fragment);
-static int list_upright(struct list_walk *walk, const struct layout_fragment *fragment, uint32_t code_point, int32_t advance);
+static int list_upright(struct list_walk *walk, const struct layout_fragment *fragment, uint32_t code_point, const struct text_glyph *measured);
 static void list_rect(struct list_walk *walk, layout_unit x, layout_unit y, layout_unit width, layout_unit height, uint32_t color);
 struct list_deco;
 static const struct layout_box *list_deco_box(const struct layout_fragment *fragment, int line);
@@ -5094,7 +5094,7 @@ list_push_text(
  * (a rotated one that its face has a vertical form of stands as that form).
  * The layout does not yet advance an upright character by an em, so a rotated
  * one narrower than most of an em stays turned even in upright text (standing,
- * it would overlap the next).  advance is the character's own, in 1/64 pixels.
+ * it would overlap the next).  measured is the character's own glyph.
  * https://drafts.csswg.org/css-writing-modes-4/#text-orientation
  * https://www.unicode.org/reports/tr50/
  */
@@ -5103,7 +5103,7 @@ list_upright(
 	struct list_walk *walk,
 	const struct layout_fragment *fragment,
 	uint32_t code_point,
-	int32_t advance)
+	const struct text_glyph *measured)
 {
 	const struct css_style *style;
 	struct text_glyph plain;
@@ -5119,7 +5119,8 @@ list_upright(
 	/* upright stands every character that is as wide as it needs, and mixed those by their orientation. */
 	orientation = text_orientation(code_point);
 	if (style->text_orientation == CSS_TEXT_ORIENTATION_UPRIGHT)
-		return orientation != TEXT_ORIENTATION_R || (float)advance >= fragment->font.size * 64.0f * 0.9f;
+		return orientation != TEXT_ORIENTATION_R ||
+		    (float)measured->advance_units >= text_face_size(walk->text, measured->face, &fragment->font) * 64.0f * 0.9f;
 	switch (orientation) {
 	case TEXT_ORIENTATION_U:
 	case TEXT_ORIENTATION_TU:
@@ -5298,7 +5299,7 @@ list_fragment(
 
 		/* Places it and moves the pen on (by its own advance, which the layout measured, also when it stands upright). */
 		glyphs[count].code_point = code_point;
-		if (vertical == 1 && code_point < TEXT_GLYPH_NUMBERED && list_upright(walk, fragment, code_point, glyph.advance_units))
+		if (vertical == 1 && code_point < TEXT_GLYPH_NUMBERED && list_upright(walk, fragment, code_point, &glyph))
 			glyphs[count].code_point = TEXT_GLYPH_UPRIGHT + code_point;
 		glyphs[count].x = pen;
 		count++;

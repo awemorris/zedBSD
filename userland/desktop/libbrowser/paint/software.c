@@ -3809,7 +3809,7 @@ software_text(
 		if (item->vertical == 1 && !turned) {
 			origin_x = (int)floorf(layout_to_px(item->x + item->middle - glyph.advance_units / 2) + 0.5f) + glyph.left;
 			origin_y = (int)floorf(layout_to_px(item->y - scroll_y + item->glyphs[index].x +
-			    (glyph.advance_units - (layout_unit)(item->font.size * 64.0f + 0.5f)) / 2 +
+			    (glyph.advance_units - (layout_unit)(text_face_size(text, glyph.face, &item->font) * 64.0f + 0.5f)) / 2 +
 			    text_upright_top(text, &item->font, glyph.face)) + 0.5f) - glyph.top;
 		} else if (item->vertical == 2) {
 			origin_x = (int)floorf(layout_to_px(item->x) + 0.5f) - glyph.top;
