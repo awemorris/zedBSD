@@ -180,10 +180,16 @@ define: a member is taken when it defines a symbol that is still undefined
 and is referenced strongly (a weak undefined reference takes no member), and
 the scan repeats until nothing more is taken, so archives need no particular
 order and may be put in a group. Of a shared object the linker reads the
-dynamic symbol table, and it records the object as a needed library. Symbol
+dynamic symbol table, and it records the object as a needed library; a shared
+object that stands after `--as-needed` is recorded only when an object of the
+link refers to one of its names with a reference that is not weak. The order
+of the objects and of the libraries does not matter for that decision, which
+is taken when every input has been read. Symbol
 resolution prefers strong definitions over weak ones over common symbols,
 keeps one copy of a section group, and gives an undefined weak symbol the
-value zero.
+value zero. A name without a definition is an error in an executable; a
+shared object may leave it to the run-time loader, unless `--no-undefined`
+(or `-z defs`) asks for every definition.
 
 **What the linker writes.** There are three kinds of output.
 
@@ -221,9 +227,9 @@ object, `DT_RUNPATH` when `-R` was given, `DT_HASH`, `DT_SYMTAB`,
 `DT_STRTAB`, the `DT_RELA` (or `DT_REL`) and `DT_JMPREL` groups, the init
 and fini arrays when the inputs have them, `DT_FLAGS` with `DF_BIND_NOW`,
 and `DT_DEBUG` in an executable. Only the System V hash table is written;
-there is no `DT_GNU_HASH`. `ld` accepts `--hash-style=`, `-z now`, `-z
-relro` and `-z separate-code` and changes nothing because of them, since the
-output always has those properties.
+there is no `DT_GNU_HASH`. `ld` accepts `--hash-style=`, `-O` with a level,
+`-z now`, `-z relro` and `-z separate-code` and changes nothing because of
+them, since the output has one form and always has those properties.
 
 **Thread-local storage.** Thread-local variables are described by one
 `PT_TLS` segment, placed as [executable thread-local

@@ -100,6 +100,10 @@ struct lk_input {
 	int whole_archive;		/* the archive was named between --whole-archive and --no-whole-archive: every member is read, wanted or not */
 	int whole_archive_start;	/* 1: a marker; the archives after it are read whole (--whole-archive) */
 	int whole_archive_end;		/* 1: a marker; the archives after it are read as needed again (--no-whole-archive) */
+	int as_needed_start;		/* 1: a marker; the shared objects after it are recorded only when a name of theirs is used (--as-needed) */
+	int as_needed_end;		/* 1: a marker; the shared objects after it are recorded in any case again (--no-as-needed) */
+	int state_push;			/* 1: a marker; keeps the two choices above for a later state_pop (--push-state) */
+	int state_pop;			/* 1: a marker; brings back the choices the last state_push kept (--pop-state) */
 };
 
 /*
@@ -119,6 +123,8 @@ struct lk_options {
 	int symbolic_functions;		/* -Bsymbolic-functions: a shared object's functions bind to themselves */
 	int symbolic;			/* -Bsymbolic: every symbol of a shared object binds to itself */
 	int no_relax;			/* --no-relax: keep every GOT load */
+	int no_undefined;		/* --no-undefined, -z defs: a shared object may not leave a name to the run-time loader that no input defines */
+	int fatal_warnings;		/* --fatal-warnings: a warning of the link is an error */
 	int verbose;			/* -v: the caller writes the version line */
 	const char *version_script;	/* --version-script FILE, or NULL */
 	const char *map_file;		/* -Map FILE, or NULL */
@@ -147,7 +153,10 @@ void lk_options_free(struct lk_options *options);
  * an error); --icf=none, --icf=safe and --icf=all are accepted and change
  * nothing.  -r and --relocatable make the output a relocatable object.
  * --whole-archive and --no-whole-archive append markers that make the
- * archives after them be read whole or as needed.  --export-dynamic-symbol-list
+ * archives after them be read whole or as needed.  --as-needed,
+ * --no-as-needed, --push-state and --pop-state append markers too.
+ * --no-undefined and -z defs set no_undefined, -z undefs clears it; -O with a
+ * number is accepted and changes nothing.  --export-dynamic-symbol-list
  * FILE adds a file of names to export.  -Map FILE is kept in map_file.
  * -v is kept in verbose.  -z max-page-size=N is accepted when N is the
  * target's page size and an error otherwise.  -T is refused as unsupported;
@@ -260,6 +269,7 @@ struct lk_file {
 	struct lk_input_section *sections;	/* object->sections.count entries (OBJECT only) */
 	struct lk_symbol **symbols;		/* object->symbols.count entries; [0] NULL */
 	const char *soname;			/* SHARED: DT_SONAME, else the basename of the path */
+	int needed;				/* SHARED: 1 when the output names it as a needed object */
 };
 
 /*
@@ -666,6 +676,14 @@ int lk_resolve_archives(struct lk_ctx *ctx);
  * and checks the entry symbol.
  */
 int lk_symbols_finish(struct lk_ctx *ctx);
+
+/*
+ * Decides which shared objects the output needs: each one that was not named
+ * under --as-needed, and each other one that defines a name an object refers
+ * to with a reference that is not weak.  A name of a shared object that is not
+ * needed is left as a weak import.
+ */
+void lk_symbols_settle_needed(struct lk_ctx *ctx);
 
 /*
  * Reports undefined symbols that are strongly referenced by a relocation

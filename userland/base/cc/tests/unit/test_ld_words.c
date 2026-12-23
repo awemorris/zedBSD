@@ -1,0 +1,725 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * Unit tests of the words that say how libraries and missing names are treated: --as-needed
+ * and --no-as-needed, --push-state and --pop-state, --no-undefined, -z defs and -z undefs,
+ * --fatal-warnings, -O with a level, and -export-dynamic.
+ *
+ * Each test gives a command line to the linker's own option reader and to lk_link, on
+ * x86_64, arm64 and riscv64, with small objects and shared objects made here with the tree's
+ * assembler and linker.  The output is read back with the small reader below, which shares
+ * no code with the output writer.  The expected lists of needed objects are the ones that
+ * ld.lld 23 writes for the same command lines.
+ */
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdint.h>
+#include <unistd.h>
+
+#define CHECK_IMPLEMENTATION
+#include "tests/check.h"
+#include "lib/zc.h"
+#include "lib/zc_elf.h"
+#include "lib/zc_obj.h"
+#include "lib/zc_target.h"
+#include "as/as.h"
+#include "ld/ld.h"
+
+/* The size of the buffers that hold a text. */
+#define TEXT_MAX 8192
+
+/* The most words of one command line, and the longest file name. */
+#define WORDS_MAX 24
+#define PATH_MAX_HERE 512
+
+/* The dynamic table's tags the reader looks for. */
+#define T_NEEDED	1U
+#define T_STRTAB	5U
+
+/* The sizes of the entries of the dynamic tables of ELF64. */
+#define SYM_SIZE	24U
+#define DYN_SIZE	16U
+
+/* What dynsym_info answers for a name that is not in the table. */
+#define ABSENT		0xffffffffU
+
+/*
+ * One file the tests link: the word that names it on a command line of the
+ * tests, and its assembly text, in which CALL stands for the target's call
+ * instruction.
+ */
+struct fixture {
+	const char *name;	/* "main.o", or "liba.so" */
+	const char *text;
+};
+
+/*
+ * What one link did: its status, how the options were read, the messages and the output.
+ */
+struct linked {
+	int parsed;		/* 0 when every word was read */
+	int status;		/* what lk_link returned; -1 when a word was refused */
+	char message[TEXT_MAX];
+	unsigned char *bytes;	/* the output, or NULL when none was written */
+	size_t size;
+	char needed[TEXT_MAX];	/* the needed objects in order, each followed by a space */
+};
+
+/*
+ * The files the links use.  libuse.so uses b of libb.so and does not say that it needs it.
+ */
+static const struct fixture fixtures[] = {
+	{ "main.o", ".text\n.globl _start\n_start:\nCALL a\nCALL d\n" },
+	{ "weak.o", ".text\n.globl _start\n_start:\n.data\n.p2align 3\n.weak w\n.quad w\n" },
+	{ "uses.o", ".text\n.globl _start\n_start:\nCALL u\n" },
+	{ "one.o", ".text\n.globl f1\nf1:\nCALL gone\nCALL lost\n" },
+	{ "two.o", ".text\n.globl f2\nf2:\nCALL gone\n" },
+	{ "maybe.o", ".text\n.globl f3\nf3:\n.data\n.p2align 3\n.weak gone\n.quad gone\n" },
+	{ "local.o", ".text\n.globl f4\nf4:\nCALL __tls_get_addr\n" },
+	{ "small.o", ".text\n.globl _start\n_start:\n.data\n.globl x\n.type x,@object\n.size x,4\nx:\t.long 1\n" },
+	{ "large.o", ".comm x,16,8\n" },
+	{ "liba.so", ".text\n.globl a\n.type a,@function\na:\n" },
+	{ "libb.so", ".text\n.globl b\n.type b,@function\nb:\n" },
+	{ "libd.so", ".text\n.globl d\n.type d,@function\nd:\n" },
+	{ "libw.so", ".text\n.globl w\n.type w,@function\nw:\n" },
+	{ "libuse.so", ".text\n.globl u\n.type u,@function\nu:\nCALL b\n" }
+};
+
+/* The directory of the files, and the target of the tests that run now. */
+static char directory[256];
+static const struct zc_target *target;
+
+/* Reads a little-endian number of size bytes. */
+static uint64_t
+le(
+	const unsigned char *bytes,
+	unsigned size)
+{
+	uint64_t value;
+	unsigned index;
+
+	/* The last byte is the most significant. */
+	value = 0;
+	for (index = size; index > 0; index--)
+		value = (value << 8) | bytes[index - 1U];
+
+	/* The number. */
+	return value;
+}
+
+/* Makes the full name of one of the files. */
+static void
+file_name(
+	char *path,
+	const char *name)
+{
+	/* The process number keeps two runs apart. */
+	sprintf(path, "%s/zcc-ldwords-%lu-%s", directory, (unsigned long)getpid(), name);
+}
+
+/* Reads what a sink has collected into text. */
+static void
+read_log(
+	FILE *log,
+	char *text)
+{
+	size_t length;
+
+	/* Rewinds to read. */
+	fflush(log);
+	rewind(log);
+	length = fread(text, 1, TEXT_MAX - 1U, log);
+	text[length] = '\0';
+}
+
+/* Assembles a fixture's text for the target, with each CALL made the target's instruction. */
+static struct zc_obj *
+assemble(
+	const char *text)
+{
+	struct zc_diag diag;
+	struct zc_obj *object;
+	char body[TEXT_MAX];
+	const char *call;
+	const char *cursor;
+	char *place;
+	int status;
+
+	/* The call instruction of the target. */
+	call = "call";
+	if (target == &zc_target_arm64)
+		call = "bl";
+
+	/* Copies the text. */
+	place = body;
+	for (cursor = text; *cursor != '\0'; cursor++) {
+		if (strncmp(cursor, "CALL", 4) == 0) {
+			strcpy(place, call);
+			place += strlen(call);
+			cursor += 3;
+		} else {
+			*place = *cursor;
+			place++;
+		}
+	}
+	*place = '\0';
+
+	/* The object. */
+	zc_diag_init(&diag, "as", stderr);
+	object = zc_xmalloc(sizeof(*object));
+	zc_obj_init(object, target);
+	status = as_assemble("test.s", body, strlen(body), target, object, &diag);
+	CHECK_I64(status, 0);
+	return object;
+}
+
+/* Makes the shared objects of the tests from their texts. */
+static void
+make_shared_objects(void)
+{
+	struct lk_options options;
+	struct lk_input input;
+	struct zc_diag diag;
+	struct zc_obj *object;
+	char path[PATH_MAX_HERE];
+	size_t index;
+	int status;
+
+	/* Each one is linked by itself, under its own name. */
+	for (index = 0; index < sizeof(fixtures) / sizeof(fixtures[0]); index++) {
+		if (strstr(fixtures[index].name, ".so") == NULL)
+			continue;
+		object = assemble(fixtures[index].text);
+		file_name(path, fixtures[index].name);
+		lk_options_init(&options, target);
+		options.kind = LK_OUTPUT_SHARED;
+		options.entry = NULL;
+		options.output = path;
+		options.soname = fixtures[index].name;
+		memset(&input, 0, sizeof(input));
+		input.object = object;
+		input.name = fixtures[index].name;
+		zc_diag_init(&diag, "ld", stderr);
+		status = lk_link(&options, &input, 1, &diag);
+		CHECK_I64(status, 0);
+		lk_options_free(&options);
+		zc_obj_free(object);
+		free(object);
+	}
+}
+
+/* Removes the shared objects again. */
+static void
+remove_shared_objects(void)
+{
+	char path[PATH_MAX_HERE];
+	size_t index;
+
+	/* The names are the ones make_shared_objects wrote. */
+	for (index = 0; index < sizeof(fixtures) / sizeof(fixtures[0]); index++) {
+		if (strstr(fixtures[index].name, ".so") == NULL)
+			continue;
+		file_name(path, fixtures[index].name);
+		remove(path);
+	}
+}
+
+/* Returns the program header table's first entry of a type, or NULL. */
+static const unsigned char *
+find_segment(
+	const struct linked *result,
+	uint32_t type)
+{
+	const unsigned char *entry;
+	unsigned count;
+	unsigned index;
+
+	/* e_phoff at 0x20 and e_phnum at 0x38; each header is 56 bytes. */
+	count = (unsigned)le(result->bytes + 0x38, 2);
+	for (index = 0; index < count; index++) {
+		entry = result->bytes + le(result->bytes + 0x20, 8) + (size_t)index * 56U;
+		if (le(entry, 4) == type)
+			return entry;
+	}
+
+	/* None. */
+	return NULL;
+}
+
+/* Lists the needed objects of an output into result->needed.  The addresses of the first segment are its file offsets. */
+static void
+read_needed(
+	struct linked *result)
+{
+	const unsigned char *segment;
+	const unsigned char *entry;
+	const char *strings;
+	uint64_t tag;
+	size_t length;
+
+	/* The dynamic table is the segment of type 2 (PT_DYNAMIC). */
+	segment = find_segment(result, 2);
+	CHECK(segment != NULL);
+	if (segment == NULL)
+		return;
+
+	/* The string table comes first, then the names. */
+	strings = NULL;
+	for (entry = result->bytes + le(segment + 8, 8); le(entry, 8) != 0; entry += DYN_SIZE) {
+		tag = le(entry, 8);
+		if (tag == T_STRTAB)
+			strings = (const char *)result->bytes + le(entry + 8, 8);
+	}
+	CHECK(strings != NULL);
+	if (strings == NULL)
+		return;
+	for (entry = result->bytes + le(segment + 8, 8); le(entry, 8) != 0; entry += DYN_SIZE) {
+		tag = le(entry, 8);
+		if (tag != T_NEEDED)
+			continue;
+		length = strlen(result->needed);
+		sprintf(result->needed + length, "%s ", strings + le(entry + 8, 8));
+	}
+}
+
+/* Returns st_info of a name of .dynsym, or ABSENT; st_shndx goes to *section. */
+static unsigned
+dynsym_info(
+	const struct linked *result,
+	const char *name,
+	unsigned *section)
+{
+	const unsigned char *header;
+	const unsigned char *string_header;
+	const unsigned char *entry;
+	const char *strings;
+	uint64_t table;
+	unsigned count;
+	unsigned index;
+
+	/* e_shoff at 0x28 and e_shnum at 0x3c; the table is the section of type 11 (SHT_DYNSYM). */
+	*section = 0;
+	table = le(result->bytes + 0x28, 8);
+	count = (unsigned)le(result->bytes + 0x3c, 2);
+	header = NULL;
+	for (index = 1; index < count; index++) {
+		header = result->bytes + table + (size_t)index * 64U;
+		if (le(header + 4, 4) == 11U)
+			break;
+	}
+	CHECK(index < count);
+	if (index >= count)
+		return ABSENT;
+
+	/* The names are in the section its sh_link names. */
+	string_header = result->bytes + table + (size_t)le(header + 0x28, 4) * 64U;
+	strings = (const char *)result->bytes + le(string_header + 0x18, 8);
+	count = (unsigned)(le(header + 0x20, 8) / SYM_SIZE);
+	for (index = 1; index < count; index++) {
+		entry = result->bytes + le(header + 0x18, 8) + (size_t)index * SYM_SIZE;
+		if (strcmp(strings + le(entry, 4), name) != 0)
+			continue;
+		*section = (unsigned)le(entry + 6, 2);
+		return entry[4];
+	}
+
+	/* No such name. */
+	return ABSENT;
+}
+
+/* Reads the output of a link that worked. */
+static void
+read_output(
+	struct linked *result,
+	const char *path)
+{
+	FILE *file;
+	long length;
+
+	/* A link that failed writes nothing. */
+	file = fopen(path, "rb");
+	if (result->status != 0) {
+		CHECK(file == NULL);
+		if (file != NULL)
+			fclose(file);
+		return;
+	}
+
+	/* The whole file. */
+	CHECK(file != NULL);
+	if (file == NULL)
+		return;
+	fseek(file, 0, SEEK_END);
+	length = ftell(file);
+	fseek(file, 0, SEEK_SET);
+	result->size = (size_t)length;
+	result->bytes = zc_xmalloc(result->size);
+	CHECK_U64(fread(result->bytes, 1, result->size, file), result->size);
+	fclose(file);
+	remove(path);
+}
+
+/* Links as the command line in words (parted by single spaces) says; a word that is a fixture's name is an input, any other one is for the linker's option reader. */
+static void
+run(
+	struct linked *result,
+	enum lk_output_kind kind,
+	const char *line)
+{
+	static char paths[WORDS_MAX][PATH_MAX_HERE];
+	struct zc_obj *objects[WORDS_MAX];
+	struct lk_options options;
+	struct lk_input *input;
+	struct zc_vec inputs;
+	struct zc_diag diag;
+	char output[PATH_MAX_HERE];
+	char copy[TEXT_MAX];
+	char *words[WORDS_MAX];
+	char *cursor;
+	FILE *log;
+	size_t count;
+	size_t object_count;
+	size_t index;
+	size_t fixture;
+	int status;
+
+	/* The words. */
+	strcpy(copy, line);
+	count = 0;
+	for (cursor = strtok(copy, " "); cursor != NULL; cursor = strtok(NULL, " ")) {
+		words[count] = cursor;
+		count++;
+	}
+
+	/* The options start as the output's kind has them. */
+	memset(result, 0, sizeof(*result));
+	log = tmpfile();
+	CHECK(log != NULL);
+	zc_diag_init(&diag, "ld", log);
+	file_name(output, "out");
+	lk_options_init(&options, target);
+	options.kind = kind;
+	options.output = output;
+	if (kind == LK_OUTPUT_SHARED)
+		options.entry = NULL;
+
+	/* Reads the words in order. */
+	zc_vec_init(&inputs, sizeof(struct lk_input));
+	object_count = 0;
+	index = 0;
+	while (index < count && result->parsed == 0) {
+		for (fixture = 0; fixture < sizeof(fixtures) / sizeof(fixtures[0]); fixture++) {
+			if (strcmp(fixtures[fixture].name, words[index]) == 0)
+				break;
+		}
+
+		/* An option, with its argument. */
+		if (fixture == sizeof(fixtures) / sizeof(fixtures[0])) {
+			status = lk_options_parse_word(&options, &inputs, words, count, &index, &diag);
+			if (status != 0)
+				result->parsed = -1;
+			continue;
+		}
+
+		/* A shared object is a file, and an object is in memory. */
+		input = zc_vec_push(&inputs);
+		if (strstr(words[index], ".so") != NULL) {
+			file_name(paths[index], words[index]);
+			input->path = paths[index];
+		} else {
+			objects[object_count] = assemble(fixtures[fixture].text);
+			input->object = objects[object_count];
+			input->name = fixtures[fixture].name;
+			object_count++;
+		}
+		index++;
+	}
+
+	/* Links. */
+	remove(output);
+	result->status = -1;
+	if (result->parsed == 0)
+		result->status = lk_link(&options, inputs.items, inputs.count, &diag);
+	read_log(log, result->message);
+	fclose(log);
+	read_output(result, output);
+	if (result->bytes != NULL)
+		read_needed(result);
+
+	/* Frees what the link borrowed. */
+	for (index = 0; index < object_count; index++) {
+		zc_obj_free(objects[index]);
+		free(objects[index]);
+	}
+	zc_vec_free(&inputs);
+	lk_options_free(&options);
+}
+
+/* Frees the output a link left. */
+static void
+release(
+	struct linked *result)
+{
+	/* The bytes, if there are any. */
+	free(result->bytes);
+	result->bytes = NULL;
+}
+
+/* Links and checks which objects the output needs. */
+static void
+check_needed(
+	const char *line,
+	const char *expected)
+{
+	struct linked result;
+
+	/* An executable is linked, and the list read from it. */
+	run(&result, LK_OUTPUT_PIE, line);
+	CHECK_I64(result.status, 0);
+	if (result.status != 0)
+		fprintf(stderr, "%s: %s: %s", target->name, line, result.message);
+	CHECK_STR(result.needed, expected);
+	release(&result);
+}
+
+/* --as-needed drops the shared objects that give no name, wherever they stand, and keeps the order of the others. */
+static void
+test_as_needed(void)
+{
+	/* Without the word every one is needed. */
+	check_needed("main.o liba.so libb.so libd.so", "liba.so libb.so libd.so ");
+
+	/* With it only the ones whose names are used, before or after the object that uses them, under one dash or two. */
+	check_needed("main.o --as-needed liba.so libb.so libd.so", "liba.so libd.so ");
+	check_needed("--as-needed libd.so libb.so liba.so main.o", "libd.so liba.so ");
+	check_needed("main.o -as-needed libb.so -no-as-needed liba.so libd.so libw.so", "liba.so libd.so libw.so ");
+
+	/* An object named twice is needed when one of the two is outside the word, at the place of the first. */
+	check_needed("main.o libb.so --as-needed liba.so libd.so libb.so", "libb.so liba.so libd.so ");
+	check_needed("main.o --as-needed libb.so liba.so libd.so --no-as-needed libb.so", "libb.so liba.so libd.so ");
+
+	/* An object that only another shared object uses is not recorded. */
+	check_needed("uses.o --as-needed libuse.so libb.so", "libuse.so ");
+}
+
+/* --push-state and --pop-state bring the choice back, one inside another, and a --pop-state too many is an error. */
+static void
+test_states(void)
+{
+	struct linked result;
+
+	/* The words between the two do not reach the inputs after them. */
+	check_needed("main.o --push-state --as-needed libb.so --pop-state libw.so liba.so libd.so", "libw.so liba.so libd.so ");
+	check_needed("main.o --as-needed --push-state --no-as-needed libb.so --pop-state libw.so liba.so libd.so", "libb.so liba.so libd.so ");
+	check_needed("main.o --push-state --push-state --as-needed --pop-state libb.so --as-needed --pop-state liba.so libd.so", "libb.so liba.so libd.so ");
+
+	/* A state that is never brought back is allowed. */
+	check_needed("main.o --push-state --as-needed liba.so libb.so libd.so", "liba.so libd.so ");
+
+	/* Nothing was kept. */
+	run(&result, LK_OUTPUT_PIE, "main.o liba.so libd.so --pop-state");
+	CHECK_I64(result.parsed, 0);
+	CHECK_I64(result.status, -1);
+	CHECK(strstr(result.message, "--pop-state without a --push-state") != NULL);
+	release(&result);
+}
+
+/* A weak reference does not make a shared object needed, and stays a weak import when the object is dropped. */
+static void
+test_weak_reference(void)
+{
+	struct linked result;
+	unsigned info;
+	unsigned section;
+
+	/* The object is dropped; the name is weak (binding 2) and undefined (section 0). */
+	run(&result, LK_OUTPUT_PIE, "weak.o --as-needed libw.so");
+	CHECK_I64(result.status, 0);
+	CHECK_STR(result.needed, "");
+	if (result.bytes != NULL) {
+		info = dynsym_info(&result, "w", &section);
+		CHECK(info != ABSENT);
+		CHECK_U64(info >> 4, ZC_STB_WEAK);
+		CHECK_U64(section, 0);
+	}
+	release(&result);
+
+	/* Named outside the word it is needed as before. */
+	check_needed("weak.o libw.so", "libw.so ");
+}
+
+/* --no-undefined and -z defs make a shared object define what it uses; the last word decides. */
+static void
+test_no_undefined(void)
+{
+	static const char *const strict[] = {
+		"one.o two.o --no-undefined",
+		"one.o two.o -no-undefined",
+		"one.o two.o -z defs",
+		"one.o two.o -zdefs",
+		"one.o two.o -z undefs -z defs",
+		"one.o two.o -z defs --allow-shlib-undefined"
+	};
+	static const char *const lenient[] = {
+		"one.o two.o",
+		"one.o two.o -z undefs",
+		"one.o two.o -z defs -z undefs",
+		"one.o two.o --no-undefined -z undefs",
+		"maybe.o --no-undefined",
+		"local.o --no-undefined"
+	};
+	struct linked result;
+	size_t index;
+
+	/* Each object that uses a missing name is named with it. */
+	for (index = 0; index < sizeof(strict) / sizeof(strict[0]); index++) {
+		run(&result, LK_OUTPUT_SHARED, strict[index]);
+		CHECK_I64(result.parsed, 0);
+		CHECK_I64(result.status, -1);
+		CHECK(strstr(result.message, "one.o: undefined reference to `gone'") != NULL);
+		CHECK(strstr(result.message, "two.o: undefined reference to `gone'") != NULL);
+		CHECK(strstr(result.message, "one.o: undefined reference to `lost'") != NULL);
+		CHECK(strstr(result.message, "two.o: undefined reference to `lost'") == NULL);
+		release(&result);
+	}
+
+	/* A name may be left to the loader without the word, when the reference is weak, and when the loader itself has it. */
+	for (index = 0; index < sizeof(lenient) / sizeof(lenient[0]); index++) {
+		run(&result, LK_OUTPUT_SHARED, lenient[index]);
+		CHECK_I64(result.status, 0);
+		release(&result);
+	}
+
+	/* A shared object that has the name satisfies it, and is needed for it. */
+	run(&result, LK_OUTPUT_SHARED, "main.o --no-undefined --as-needed libb.so liba.so libd.so");
+	CHECK_I64(result.status, 0);
+	CHECK_STR(result.needed, "liba.so libd.so ");
+	release(&result);
+
+	/* An executable has to define its names whatever the word says, and a relocatable output never. */
+	run(&result, LK_OUTPUT_PIE, "main.o liba.so -z undefs");
+	CHECK_I64(result.parsed, 0);
+	CHECK_I64(result.status, -1);
+	CHECK(strstr(result.message, "main.o: undefined reference to `d'") != NULL);
+	release(&result);
+}
+
+/* --fatal-warnings makes a warning of the link an error that leaves no output. */
+static void
+test_fatal_warnings(void)
+{
+	struct linked result;
+
+	/* The common symbol that is larger than the definition is a warning. */
+	run(&result, LK_OUTPUT_PIE, "small.o large.o");
+	CHECK_I64(result.status, 0);
+	CHECK(strstr(result.message, "warning: ") != NULL);
+	release(&result);
+
+	/* The same link fails under the word, and not when the opposite word follows. */
+	run(&result, LK_OUTPUT_PIE, "small.o large.o --fatal-warnings");
+	CHECK_I64(result.parsed, 0);
+	CHECK_I64(result.status, -1);
+	CHECK(strstr(result.message, "larger than its definition") != NULL);
+	release(&result);
+	run(&result, LK_OUTPUT_PIE, "small.o large.o --fatal-warnings --no-fatal-warnings");
+	CHECK_I64(result.status, 0);
+	release(&result);
+
+	/* A link without a warning is not touched. */
+	run(&result, LK_OUTPUT_PIE, "small.o --fatal-warnings");
+	CHECK_I64(result.status, 0);
+	release(&result);
+}
+
+/* Links twice and checks that the second command line, too, is read and gives the bytes of the first. */
+static void
+check_same(
+	const char *line,
+	const char *other_line)
+{
+	struct linked first;
+	struct linked second;
+
+	/* Both links work and write the same file. */
+	run(&first, LK_OUTPUT_PIE, line);
+	run(&second, LK_OUTPUT_PIE, other_line);
+	CHECK_I64(first.status, 0);
+	CHECK_I64(second.status, 0);
+	CHECK_U64(second.size, first.size);
+	if (first.bytes != NULL && second.bytes != NULL && first.size == second.size)
+		CHECK(memcmp(first.bytes, second.bytes, first.size) == 0);
+	release(&first);
+	release(&second);
+}
+
+/* -O with a number changes nothing, -O with anything else is refused, and -export-dynamic is --export-dynamic. */
+static void
+test_level_and_export(void)
+{
+	static const char *const refused[] = { "small.o -Os", "small.o -O1x", "small.o -O", "small.o -O-1", "small.o --O1" };
+	struct linked result;
+	size_t index;
+	unsigned section;
+
+	/* Every level. */
+	check_same("small.o", "small.o -O0");
+	check_same("small.o", "-O1 small.o");
+	check_same("small.o", "small.o -O3");
+	check_same("small.o", "-O 2 small.o");
+
+	/* A level that is not a number. */
+	for (index = 0; index < sizeof(refused) / sizeof(refused[0]); index++) {
+		run(&result, LK_OUTPUT_PIE, refused[index]);
+		CHECK_I64(result.parsed, -1);
+		release(&result);
+	}
+
+	/* The export of an executable's names. */
+	check_same("small.o --export-dynamic", "small.o -export-dynamic");
+	check_same("small.o --export-dynamic", "small.o -E");
+	run(&result, LK_OUTPUT_PIE, "small.o -export-dynamic");
+	CHECK_I64(result.status, 0);
+	if (result.bytes != NULL)
+		CHECK(dynsym_info(&result, "x", &section) != ABSENT);
+	release(&result);
+}
+
+int
+main(void)
+{
+	static const struct zc_target *const targets[] = { &zc_target_x86_64, &zc_target_arm64, &zc_target_riscv64 };
+	const char *temporary;
+	size_t index;
+	int status;
+
+	/* The files of the tests are in the temporary directory and named after the process. */
+	temporary = getenv("TMPDIR");
+	if (temporary == NULL || temporary[0] == '\0')
+		temporary = "/tmp";
+	sprintf(directory, "%.200s", temporary);
+
+	/* Runs the tests for each target. */
+	for (index = 0; index < sizeof(targets) / sizeof(targets[0]); index++) {
+		target = targets[index];
+		make_shared_objects();
+		test_as_needed();
+		test_states();
+		test_weak_reference();
+		test_no_undefined();
+		test_fatal_warnings();
+		test_level_and_export();
+		remove_shared_objects();
+	}
+
+	/* The summary line the runner reads. */
+	status = check_report("test_ld_words");
+	return status;
+}

@@ -380,7 +380,8 @@ usage(void)
 	fprintf(stderr, "          [-R dir | -rpath dir]... [-s] [-E] [--dynamic-linker path] [-m emulation] [--target=cpu]\n");
 	fprintf(stderr, "          [-z keyword]... [--start-group] [--end-group] file... [-l name | -lname | -l:file]...\n");
 	fprintf(stderr, "          [-r] [--whole-archive] [--no-whole-archive] [-Map file] [--export-dynamic-symbol-list file]\n");
-	fprintf(stderr, "          [-v] [--version]\n");
+	fprintf(stderr, "          [--as-needed] [--no-as-needed] [--push-state] [--pop-state] [--no-undefined] [--fatal-warnings]\n");
+	fprintf(stderr, "          [-O level] [-v] [--version]\n");
 }
 
 /* Tells whether a word only chooses the kind of output (read before the options): 1 or 0. */

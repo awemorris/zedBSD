@@ -193,12 +193,12 @@ lk_dynamic_prepare(
 		zc_buf_putc(&section->contents, 0);
 	}
 
-	/* The shared objects the output needs at run time, in the order they were named, each once. */
+	/* The shared objects the output needs at run time (not the ones --as-needed dropped), in the order they were named, each once. */
 	for (index = 0;
 	     index < ctx->files.count;
 	     index++) {
 		file = *(struct lk_file **)zc_vec_at(&ctx->files, index);
-		if (file->kind != LK_FILE_SHARED)
+		if (file->kind != LK_FILE_SHARED || file->needed == 0)
 			continue;
 		soname = file->soname;
 		duplicate = 0;

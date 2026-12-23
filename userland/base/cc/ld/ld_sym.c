@@ -54,6 +54,19 @@ static const char *const lk_synthetic_names[] = {
 	"end"
 };
 
+/*
+ * The names the run-time loader itself gives to every program, so that no
+ * input of the link has to define them.
+ *
+ * Values referenced: the function that the general-dynamic code sequences of
+ * the thread-local storage ABI call, and its i386 form with three
+ * underscores; the loader of this system (src/rtld) answers both itself.
+ */
+static const char *const lk_loader_names[] = {
+	"__tls_get_addr",
+	"___tls_get_addr"
+};
+
 #define LK_START_PREFIX		"__start_"
 #define LK_STOP_PREFIX		"__stop_"
 
@@ -66,6 +79,8 @@ static int apply_comdat(struct lk_ctx *ctx, struct lk_file *file);
 static int add_shared_symbols(struct lk_ctx *ctx, struct lk_file *file);
 static void allocate_commons(struct lk_ctx *ctx);
 static int check_undefined(struct lk_ctx *ctx);
+static int is_loader_name(const char *name);
+static void report_undefined(struct lk_ctx *ctx, const struct lk_symbol *symbol);
 static int check_entry(struct lk_ctx *ctx);
 static void define_synthetic(struct lk_ctx *ctx, const char *name);
 static int is_c_identifier(const char *name);
@@ -267,6 +282,31 @@ lk_symbols_finish(
 
 	/* Succeeded: every referenced linker symbol is defined and the commons have places. */
 	return 0;
+}
+
+/*
+ * Decides which shared objects the output needs.
+ */
+void
+lk_symbols_settle_needed(
+	struct lk_ctx *ctx)
+{
+	struct lk_symbol *symbol;
+	size_t index;
+
+	/* A shared object is needed when it defines a name that some object refers to with a reference that is not weak. */
+	for (index = 0; index < ctx->globals.count; index++) {
+		symbol = *(struct lk_symbol **)zc_vec_at(&ctx->globals, index);
+		if (symbol->state == LK_SYM_SHARED && symbol->referenced_strongly != 0)
+			symbol->file->needed = 1;
+	}
+
+	/* A name of a shared object that is not needed stays an import, for the program may still load the object; it is weak, so that the program starts without it. */
+	for (index = 0; index < ctx->globals.count; index++) {
+		symbol = *(struct lk_symbol **)zc_vec_at(&ctx->globals, index);
+		if (symbol->state == LK_SYM_SHARED && symbol->file->needed == 0)
+			symbol->binding = ZC_STB_WEAK;
+	}
 }
 
 /*
@@ -925,9 +965,9 @@ check_undefined(
 	struct lk_ctx *ctx)
 {
 	struct lk_symbol *symbol;
-	const char *file_name;
 	unsigned long errors_before;
 	size_t index;
+	int from_loader;
 
 	/* Looks at each name in the order it was first seen. */
 	errors_before = ctx->diag->error_count;
@@ -942,18 +982,23 @@ check_undefined(
 		if (symbol->live_references == 0)
 			continue;
 
-		/* A shared object may leave a name to the run-time loader, unless the name is not visible to other modules. */
+		/* A shared object may leave a name to the run-time loader, unless the name is not visible to other modules or --no-undefined asks for every definition. */
 		if (ctx->options->kind == LK_OUTPUT_SHARED) {
-			if (symbol->visibility == ZC_STV_HIDDEN || symbol->visibility == ZC_STV_PROTECTED)
+			if (symbol->visibility == ZC_STV_HIDDEN || symbol->visibility == ZC_STV_PROTECTED) {
 				zc_error(ctx->diag, NULL, "hidden symbol `%s' is not defined", symbol->name);
-			continue;
+				continue;
+			}
+			if (ctx->options->no_undefined == 0)
+				continue;
+
+			/* The function that finds a thread-local variable comes from the loader, which is not an input. */
+			from_loader = is_loader_name(symbol->name);
+			if (from_loader != 0)
+				continue;
 		}
 
-		/* An executable has to define everything it uses. */
-		file_name = "<unknown>";
-		if (symbol->file != NULL)
-			file_name = symbol->file->name;
-		zc_error(ctx->diag, NULL, "%s: undefined reference to `%s'", file_name, symbol->name);
+		/* An executable, and a shared object under --no-undefined, has to define everything it uses. */
+		report_undefined(ctx, symbol);
 	}
 
 	/* Reports whether any name was missing. */
@@ -962,6 +1007,52 @@ check_undefined(
 
 	/* Succeeded: everything the output needs is defined or left to the loader. */
 	return 0;
+}
+
+/* Tells whether the run-time loader gives a name to every program: 1 or 0. */
+static int
+is_loader_name(
+	const char *name)
+{
+	size_t index;
+
+	/* Compares with each of the loader's names. */
+	for (index = 0; index < ZC_COUNTOF(lk_loader_names); index++) {
+		if (strcmp(lk_loader_names[index], name) == 0)
+			return 1;
+	}
+
+	/* An input has to define it. */
+	return 0;
+}
+
+/* Reports a name that no input defines, once for each object that refers to it with a reference that is not weak. */
+static void
+report_undefined(
+	struct lk_ctx *ctx,
+	const struct lk_symbol *symbol)
+{
+	const struct lk_file *file;
+	const struct zc_obj_symbol *entry;
+	size_t file_index;
+	size_t index;
+
+	/* Looks through the objects in link order. */
+	for (file_index = 0; file_index < ctx->files.count; file_index++) {
+		file = *(struct lk_file **)zc_vec_at(&ctx->files, file_index);
+		if (file->kind != LK_FILE_OBJECT)
+			continue;
+		for (index = 1; index < file->object->symbols.count; index++) {
+			if (file->symbols[index] != symbol)
+				continue;
+
+			/* The name's own entry in this object, which an object has once. */
+			entry = zc_obj_symbol_at(file->object, (uint32_t)index);
+			if (entry->section == ZC_OBJ_UNDEF && entry->binding == ZC_STB_GLOBAL)
+				zc_error(ctx->diag, NULL, "%s: undefined reference to `%s'", file->name, symbol->name);
+			break;
+		}
+	}
 }
 
 /* Marks the symbols the dynamic symbol table must hold: the names an output imports and the names it exports. */
