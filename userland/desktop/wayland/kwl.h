@@ -604,11 +604,6 @@ struct kwl_object {
 	size_t scanout_size;
 	uint64_t overlay_handle;
 	/*
-	 * A surface whose video the overlay plane could not take (its import
-	 * or a commit was refused): it is composed from then on, rather than
-	 * tried again every frame and switched between the two (overlay.c).
-	 */
-	/*
 	 * The video overlay (overlay.c): what is remembered of this surface,
 	 * its name for the choice of the video (0 until it was looked at), and
 	 * its new pictures, counted per second.
@@ -2651,23 +2646,24 @@ struct kwl_server {
 
 	/*
 	 * The job whose answer makes ENTERING into PLANE (0: none yet), and the
-	 * video whose shown states the last jobs carry with the number of the
-	 * first of them: a refusal answered before it is another video's.
+	 * video whose shown states the last jobs carry: a refusal read while
+	 * that is not the watched one is left out.
 	 */
 	uint64_t overlay_enter_number;
 	uint32_t overlay_shown_surface;
-	uint64_t overlay_shown_number;
 
 	/*
 	 * Whether the plane may show a picture: set as a job takes a shown
 	 * state, cleared once the job that hid it (overlay_hidden_number, 0:
-	 * none) is answered; and a wait for the plane to be hidden
-	 * (kwl_overlay_quiesce), during which no video is put back.
+	 * none) is answered or a wait for that is given up; and a wait for the
+	 * plane to be hidden (kwl_overlay_quiesce), during which no video is put
+	 * back, with the time it began and the time it was last asked about.
 	 */
 	unsigned overlay_lit;
 	uint64_t overlay_hidden_number;
 	unsigned overlay_quiescing;
 	uint64_t overlay_quiesce_ms;
+	uint64_t overlay_quiesce_seen_ms;
 	enum kwl_overlay_why overlay_quiesce_why;
 
 	/* The chosen video's pictures seen at the last pass. */

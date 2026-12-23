@@ -265,9 +265,10 @@ zedBSD's Vulkan implementation integrates natively with Wayland through
    - Of several videos the one with the largest visible area times pictures
      per second is offered; another takes over after being at least 1.5 times
      larger for a second. A video enters the plane only after three pictures
-     and 100 ms with the same size, format, memory layout and output (its
-     position may move); one that left the plane three times within ten
-     seconds is waited for a second instead.
+     and 100 ms with the same size, format, memory layout, output and position
+     (a move starts the count again); a video already on the plane or being put
+     there is followed where it moves. One that left the plane three times
+     within ten seconds is waited for a second instead.
    - A refused video is tried again after 1 s, the wait doubling up to 32 s
      while refusals go on; the wait is dropped when the size, format, layout
      or output changes, or after ten seconds on the plane. At the longest
@@ -276,7 +277,9 @@ zedBSD's Vulkan implementation integrates natively with Wayland through
    - Before a window is shown straight (the game mode) or the machine
      suspends, the video is composed and the plane hidden
      (`kwl_overlay_quiesce`): the compositor goes on once the frame that hid
-     it is on screen, or after a second. Blanking the screen waits for
+     it is on screen, or after a second, when the plane counts as off so that
+     the next such use does not wait for the same hiding again. A wait not
+     asked about for a second is forgotten. Blanking the screen waits for
      nothing: the black frame carries the hiding.
    - The kernel driver decides whether its planes carry it: a picture the planes
      cannot take is refused (`EINVAL`, `ENOSPC`) and the compositor composes it

@@ -16,6 +16,15 @@
  * plane to drive, answer that no format is shown, and every video is
  * composed.  This file reads no kernel header and no system extension of
  * Vulkan, so it is the same source on every operating system.
+ *
+ * Which state the video is in is decided by the state machine of
+ * overlay-state.c: UNAVAILABLE (the output takes no video), COMPOSED,
+ * SETTLING (the video is watched until it keeps still), ENTERING (the
+ * desktop has a hole and the first state is on its way), PLANE and BACKOFF
+ * (a refused video waits).  Each pass gathers the facts, runs the machine
+ * and does what its change asks; the hole is open only in ENTERING and
+ * PLANE.  A state given to the output is answered later, at the notice of
+ * the job that carried it or of a later one.
  */
 
 #include "desktop.h"
@@ -129,7 +138,7 @@ static int overlay_hole_present(struct kwl_server *server, struct kwl_object *to
 static void overlay_callbacks_take(struct kwl_server *server, struct kwl_object *surface);
 static void overlay_log(struct kwl_server *server, const struct kwl_overlay_change *change, VkResult result);
 static void overlay_answer_accept(struct kwl_server *server);
-static void overlay_answer_refused(struct kwl_server *server, uint64_t number, VkResult result);
+static void overlay_answer_refused(struct kwl_server *server, VkResult result);
 static void overlay_forget(struct kwl_server *server, struct kwl_object *surface);
 static void overlay_destroy_handles_in_list(VkSwapchainKHR swapchain, struct kwl_object *list, int retiring);
 static void overlay_schedule(struct kwl_server *server, const struct kl_backend_gpu_overlay_state *present, struct kwl_object *buffer, uint32_t surface);
@@ -569,7 +578,7 @@ overlay_answer_read(
 			server->overlay_ask_number = number;
 			overlay_retry_not_ready(server);
 		}
-		overlay_answer_refused(server, number, result);
+		overlay_answer_refused(server, result);
 		return;
 	}
 
@@ -621,14 +630,14 @@ overlay_answer_accept(
 }
 
 /*
- * Tells the machine of a refusal of a state given up to the job numbered
- * number, and draws again the frame it dropped.  A refusal from before the
- * watched video's states reached a job is another video's and is left out.
+ * Tells the machine of a refusal of a state of the watched video, and draws
+ * again the frame it dropped.  The output's answer carries no job number and
+ * is told once, so a refusal read with an earlier job's notice counts too.
+ * One read while the states given last were another video's is left out.
  */
 static void
 overlay_answer_refused(
 	struct kwl_server *server,
-	uint64_t number,
 	VkResult result)
 {
 	struct kwl_overlay_change change;
@@ -642,8 +651,6 @@ overlay_answer_refused(
 	if (server->overlay_machine.surface == 0U)
 		return;
 	if (server->overlay_shown_surface != server->overlay_machine.surface)
-		return;
-	if (number < server->overlay_shown_number)
 		return;
 
 	/* The machine waits it out. */
@@ -1461,7 +1468,7 @@ overlay_caps_query(
 	if (result == VK_NOT_READY)
 		return;
 	if (result == VK_ERROR_OUT_OF_DATE_KHR) {
-		overlay_answer_refused(server, UINT64_MAX, result);
+		overlay_answer_refused(server, result);
 		return;
 	}
 
@@ -1811,7 +1818,7 @@ overlay_hole_present(
 
 			/* VK_SUBOPTIMAL_KHR: the output had taken the overlay off, and this commit shows it again. */
 			if (res != VK_SUCCESS && res != VK_SUBOPTIMAL_KHR) {
-				overlay_answer_refused(server, UINT64_MAX, res);
+				overlay_answer_refused(server, res);
 				return 0;
 			}
 			server->overlay_last_handle = buf->overlay_handle;
@@ -2180,7 +2187,6 @@ kwl_overlay_output_closed(
 	server->overlay_retry_count = 0U;
 	server->overlay_enter_number = 0U;
 	server->overlay_shown_surface = 0U;
-	server->overlay_shown_number = 0U;
 
 	/* The closed output shows nothing. */
 	server->overlay_lit = 0U;
@@ -2202,8 +2208,8 @@ kwl_overlay_output_closed(
  * Takes the video off the plane before the output is given to another use (a
  * window shown straight, a sleep): the video is composed and the hiding goes
  * with the next frame.  Returns 1 once the plane shows nothing, or after
- * OVERLAY_QUIESCE_MS when it was not seen to; 0 to ask again on a later
- * pass, which is woken meanwhile.
+ * OVERLAY_QUIESCE_MS when it was not seen to (the plane counts as off from
+ * then on); 0 to ask again on a later pass, which is woken meanwhile.
  */
 int
 kwl_overlay_quiesce(
@@ -2213,6 +2219,11 @@ kwl_overlay_quiesce(
 {
 	struct kwl_overlay_facts facts;
 	int hole;
+
+	/* A wait not asked about for its whole time was left by its caller: a new one begins. */
+	if (server->overlay_quiescing && now_ms - server->overlay_quiesce_seen_ms >= OVERLAY_QUIESCE_MS)
+		server->overlay_quiescing = 0U;
+	server->overlay_quiesce_seen_ms = now_ms;
 
 	/* The first call of a wait composes the video and hides the plane. */
 	if (!server->overlay_quiescing) {
@@ -2239,9 +2250,11 @@ kwl_overlay_quiesce(
 		return 1;
 	}
 
-	/* Given up on: the output's next use goes on. */
+	/* Given up on: the output's next use goes on, and no later one waits for the same hiding. */
 	if (now_ms - server->overlay_quiesce_ms >= OVERLAY_QUIESCE_MS) {
 		server->overlay_quiescing = 0U;
+		server->overlay_lit = 0U;
+		server->overlay_hidden_number = 0U;
 		printf("KWL OVERLAY t=%llu why=%s timeout=1\n",
 		       (unsigned long long)now_ms, kwl_overlay_why_name(server->overlay_quiesce_why));
 		return 1;
@@ -2348,11 +2361,8 @@ kwl_overlay_frame_take(
 	server->overlay_hidden_number = 0U;
 	server->overlay_quiescing = 0U;
 
-	/* The first job of this video's run, and the one its entering waits for. */
-	if (server->overlay_shown_surface != surface) {
-		server->overlay_shown_surface = surface;
-		server->overlay_shown_number = number;
-	}
+	/* The video the states are of, and the job its entering waits for. */
+	server->overlay_shown_surface = surface;
 	if (server->overlay_enter_number == 0U &&
 	    server->overlay_machine.state == KWL_OVERLAY_ENTERING &&
 	    server->overlay_machine.surface == surface)
@@ -2385,7 +2395,7 @@ kwl_overlay_frame_done(
 
 	/* A refusal of the watched video's state; any other only draws the dropped frame again. */
 	if (slot->overlay_surface != 0U && slot->overlay_surface == server->overlay_machine.surface) {
-		overlay_answer_refused(server, UINT64_MAX, (VkResult)result);
+		overlay_answer_refused(server, (VkResult)result);
 		return;
 	}
 	server->dirty = 1;
