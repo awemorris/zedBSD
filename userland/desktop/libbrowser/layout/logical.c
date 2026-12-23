@@ -94,6 +94,32 @@ layout_physical_mode(
 }
 
 /*
+ * Tells whether a box is being laid out in coordinates of its own, whose lines run across those of the block that holds
+ * it in its flow (a flex or grid container gives its items their margins).
+ */
+int
+layout_logical_across(
+	const struct layout_box *box)
+{
+	int display;
+	int own;
+	int outer;
+
+	/* Only the root of a domain, in the flow of a block. */
+	if (!box->logical_root || box->parent == NULL || box->out_of_flow)
+		return 0;
+	display = box->parent->style->display;
+	if (display == CSS_DISPLAY_FLEX || display == CSS_DISPLAY_INLINE_FLEX ||
+	    display == CSS_DISPLAY_GRID || display == CSS_DISPLAY_INLINE_GRID)
+		return 0;
+
+	/* One of the two is vertical, and the other is not. */
+	own = logical_vertical(layout_physical_mode(box));
+	outer = logical_vertical(layout_physical_mode(box->parent));
+	return own != outer;
+}
+
+/*
  * Tells whether a box is laid out in a coordinate system of its own: its
  * writing mode is not the one its parent is laid out in.
  */
@@ -188,6 +214,10 @@ layout_logical(
 {
 	layout_unit saved_containing_height;
 	layout_unit available;
+	layout_unit beside;
+	struct css_length margin[4];
+	struct css_style *style;
+	int across;
 	int saved_definite;
 	int saved_mode;
 	int outer;
@@ -212,6 +242,7 @@ layout_logical(
 	 * that direction when it is known (its block size in the parent's
 	 * system when the two are orthogonal), otherwise the viewport's.
 	 */
+	beside = room;
 	available = containing_width;
 	if (logical_vertical(own) != logical_vertical(outer)) {
 		if (box->out_of_flow) {
@@ -251,6 +282,7 @@ layout_logical(
 	} else {
 		error = layout_block_beside(tree, box, available, room);
 	}
+	across = layout_logical_across(box);
 	box->logical_root = 0;
 	tree->logical_mode = saved_mode;
 	tree->containing_height = saved_containing_height;
@@ -269,6 +301,18 @@ layout_logical(
 	/* The box in its parent's system, whose domain moves it as one box. */
 	if (logical_vertical(outer))
 		logical_box_to_logical(box, outer);
+
+	/* A box across its parent's lines stands along them by its margins there, which are read in the parent's coordinates. */
+	if (across) {
+		style = layout_style_w(tree, box);
+		if (style == NULL)
+			return ENOMEM;
+		memcpy(margin, style->margin, sizeof(margin));
+		if (logical_vertical(outer))
+			logical_sides_to_logical(style->margin, outer);
+		layout_auto_margins(box, beside);
+		memcpy(style->margin, margin, sizeof(margin));
+	}
 
 	/* An orthogonal root's margins do not collapse with its parent's. */
 	box->collapsed_top = box->margin[CSS_TOP];

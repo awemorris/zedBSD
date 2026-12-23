@@ -982,6 +982,7 @@ layout_auto_margins(
 	layout_unit room;
 	int left_auto;
 	int right_auto;
+	int across;
 	int rtl;
 
 	/*
@@ -1004,6 +1005,11 @@ layout_auto_margins(
 		box->margin[CSS_LEFT] = 0;
 	if (right_auto)
 		box->margin[CSS_RIGHT] = 0;
+
+	/* These margins of a box laid out across its parent's lines have no room to share, and layout_logical gives it the others. */
+	across = layout_logical_across(box);
+	if (across)
+		return;
 	room = containing_width - box->margin[CSS_LEFT] - box->width - block_frame(box) - box->margin[CSS_RIGHT];
 	if (room < 0) {
 		room = 0;
