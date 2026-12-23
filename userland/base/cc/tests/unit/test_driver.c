@@ -3391,6 +3391,33 @@ test_extra_options_end_to_end(void)
 	CHECK_I64(status, 0);
 	snprintf(command, sizeof(command), "%s/ds.d", path);
 	CHECK_I64(file_exists(command), 0);
+
+	/* A preprocessed source (.i) has no rule: -MD writes no file with -c, -S or -E, and -M writes nothing. */
+	write_file_in_run("extra/dp.i", "# 1 \"dp.c\"\nint dp(void) { return 1; }\n");
+	snprintf(command, sizeof(command), "cd '%s' && '%s/cc' --target x86_64 --sysroot /nonexistent -c -MD dp.i -o sub/dp.o > out.txt 2> err.txt", path, host_bin);
+	status = run_command(command);
+	CHECK_I64(status, 0);
+	snprintf(command, sizeof(command), "%s/sub/dp.o", path);
+	CHECK_I64(file_exists(command), 1);
+	snprintf(command, sizeof(command), "%s/sub/dp.d", path);
+	CHECK_I64(file_exists(command), 0);
+	snprintf(command, sizeof(command), "cd '%s' && '%s/cc' --target x86_64 --sysroot /nonexistent -S -MMD dp.i > out.txt 2> err.txt", path, host_bin);
+	status = run_command(command);
+	CHECK_I64(status, 0);
+	snprintf(command, sizeof(command), "%s/dp.d", path);
+	CHECK_I64(file_exists(command), 0);
+	snprintf(command, sizeof(command), "cd '%s' && '%s/cc' --target x86_64 --sysroot /nonexistent -E -MD dp.i -o sub/dpe.i > out.txt 2> err.txt", path, host_bin);
+	status = run_command(command);
+	CHECK_I64(status, 0);
+	snprintf(command, sizeof(command), "%s/sub/dpe.d", path);
+	CHECK_I64(file_exists(command), 0);
+	snprintf(command, sizeof(command), "cd '%s' && '%s/cc' --target x86_64 --sysroot /nonexistent -M dp.i > out.txt 2> err.txt", path, host_bin);
+	status = run_command(command);
+	CHECK_I64(status, 0);
+	snprintf(command, sizeof(command), "%s/out.txt", path);
+	read_text(command, &plain);
+	CHECK_I64((long)plain.length, 0);
+	zc_buf_free(&plain);
 }
 
 /* Checks the cc program: usage errors, the stages, the objects and executables it makes, and that it builds every C90 test. */
