@@ -292,7 +292,7 @@ typedef char motion_channel_bits_fit[MOTION_CHANNELS_ALL <= CSS_MOTION_MASK_WORD
 /*
  * The value of one of the properties.  A value of a record owns its functions (a copy), one made from a style or mixed borrows
  * them.  Only the part of the property is read: the functions of transform, the translate property's lengths, the scale's, the
- * opacity or a flex number (order as a float).
+ * opacity, a flex number or an integer (order and z-index, exactly in whole).
  */
 struct motion_value {
 	const struct css_transform_op *ops;
@@ -305,6 +305,7 @@ struct motion_value {
 	struct css_length length;
 	float opacity;
 	float number;
+	double whole;
 	uint32_t color;
 	int current;
 	int keyword;
@@ -631,13 +632,13 @@ motion_script_live(
 	return 0;
 }
 
-/* A z-index: the nearest integer (a half goes away from 0), held within an int. */
+/* An order or a z-index: the nearest integer (a half goes up), held within an int. */
 static int
 motion_z_index_round(double number)
 {
 	if (isnan(number))
 		return 0;
-	number = number < 0.0 ? number - 0.5 : number + 0.5;
+	number = floor(number + 0.5);
 	if (number >= (double)INT_MAX)
 		return INT_MAX;
 	if (number <= (double)INT_MIN)
@@ -692,7 +693,7 @@ motion_get(
 		value->number = style->flex_shrink;
 		break;
 	case MOTION_ORDER:
-		value->number = (float)style->order;
+		value->whole = (double)style->order;
 		break;
 	case MOTION_GRID_COLUMNS:
 		/* A list with an automatic repeat or a subgrid's changes at once (keyword). */
@@ -723,7 +724,7 @@ motion_get(
 				value->current = (int)((style->current_colors >> field->side) & 1U);
 				break;
 			case MOTION_FIELD_Z_INDEX:
-				value->number = (float)style->z_index;
+				value->whole = (double)style->z_index;
 				value->keyword = style->z_index_auto;
 				break;
 			case MOTION_FIELD_DECORATION_COLOR:
@@ -890,7 +891,7 @@ motion_put(
 		style->flex_shrink = value->number;
 		break;
 	case MOTION_ORDER:
-		style->order = motion_z_index_round((double)value->number);
+		style->order = motion_z_index_round(value->whole);
 		break;
 	case MOTION_GRID_COLUMNS:
 	case MOTION_GRID_ROWS:
@@ -929,7 +930,7 @@ motion_put(
 					style->current_colors &= ~(1U << field->side);
 				break;
 			case MOTION_FIELD_Z_INDEX:
-				style->z_index = motion_z_index_round((double)value->number);
+				style->z_index = motion_z_index_round(value->whole);
 				style->z_index_auto = value->keyword;
 				break;
 			case MOTION_FIELD_DECORATION_COLOR:
@@ -1040,8 +1041,9 @@ motion_equal(
 		return a->opacity == b->opacity;
 	case MOTION_FLEX_GROW:
 	case MOTION_FLEX_SHRINK:
-	case MOTION_ORDER:
 		return a->number == b->number;
+	case MOTION_ORDER:
+		return a->whole == b->whole;
 	case MOTION_GRID_COLUMNS:
 	case MOTION_GRID_ROWS:
 		return a->keyword == b->keyword && a->track_count == b->track_count &&
@@ -1050,7 +1052,7 @@ motion_equal(
 		if (motion_field_color(channel))
 			return a->keyword == b->keyword && a->current == b->current && (a->current || a->color == b->color);
 		if (channel >= MOTION_FIELD_FIRST)
-			return a->number == b->number && a->keyword == b->keyword;
+			return a->number == b->number && a->whole == b->whole && a->keyword == b->keyword;
 		return a->length.unit == b->length.unit && a->length.value == b->length.value && a->length.offset == b->length.offset;
 	}
 }
@@ -1122,6 +1124,16 @@ motion_lerp(
 	float t)
 {
 	return a + (b - a) * t;
+}
+
+/* An integer between two (order, z-index) at t: the nearest one (a half goes up), mixed in double so it stays exact. */
+static double
+motion_lerp_whole(
+	double a,
+	double b,
+	float t)
+{
+	return (double)motion_z_index_round(a + (b - a) * (double)t);
 }
 
 /*
@@ -1561,8 +1573,7 @@ motion_mix(
 		out->number = fmaxf(0.0f, motion_lerp(a->number, b->number, t));
 		break;
 	case MOTION_ORDER:
-		/* An integer: the nearest one, a half going up. */
-		out->number = floorf(motion_lerp(a->number, b->number, t) + 0.5f);
+		out->whole = motion_lerp_whole(a->whole, b->whole, t);
 		break;
 	case MOTION_GRID_COLUMNS:
 	case MOTION_GRID_ROWS:
@@ -1579,8 +1590,7 @@ motion_mix(
 			out->number = motion_lerp(a->number, b->number, t);
 			switch (motion_fields[channel - MOTION_FIELD_FIRST].kind) {
 			case MOTION_FIELD_Z_INDEX:
-				/* An integer, rounded as the cascade does (a half goes away from 0). */
-				out->number = (float)motion_z_index_round((double)out->number);
+				out->whole = motion_lerp_whole(a->whole, b->whole, t);
 				break;
 			case MOTION_FIELD_OUTLINE_OFFSET:
 				break;
