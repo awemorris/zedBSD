@@ -10,10 +10,11 @@
  * shared by frames.c, front.c and view.c and by nobody else.
  *
  * An iframe whose document is of another origin than its parent's (both
- * web origins) shows a frame of another agent: a page of its own (its
- * heap, its agent) on a browsing-context thread of its own (browser-script)
- * with a client of the view's loader of its own, which runs beside the
- * view's agent.  The view's agent reaches it by its number only: messages,
+ * web origins) shows a frame of another agent: a page of its own, in the
+ * heap and agent of its origin's frames in the view's page, on their
+ * browsing-context thread (browser-script) with their client of the view's
+ * loader, which run beside the view's agent.  A document of an opaque
+ * origin shares them with no other.  The view's agent reaches it by its number only: messages,
  * navigations and the questions its proxies ask go through the frames'
  * lock, and what it asks of the view's agent (its messages to its parent
  * and top, its navigations, the end of its load) waits in a queue that the
