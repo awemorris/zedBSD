@@ -320,11 +320,17 @@ struct vm_heap {
 	uintptr_t lowest;
 	uintptr_t highest;
 
-	/* The byte counts that decide when to collect, and the limit on live bytes. */
+	/*
+	 * The byte counts that decide when to collect, and the limit on live
+	 * bytes: an allocation looks at the collector once threshold bytes were
+	 * allocated since the last collection, and a collection is due at
+	 * collect_at (the same count, unless work comes before it).
+	 */
 	size_t live_bytes;
 	size_t live_cells;
 	size_t allocated_since;
 	size_t threshold;
+	size_t collect_at;
 	size_t limit;
 
 	/* The bottom of the C stack the collector scans up to. */
@@ -876,7 +882,7 @@ void vm_jobs_trace(struct vm_heap *heap);
 int vm_jobs_add_rejection(struct vm_realm *realm, vm_value promise);
 
 /* The atom table (atom.c). */
-void vm_atom_table_trace(struct vm_heap *heap);
+size_t vm_atom_table_trace(struct vm_heap *heap, size_t from, size_t count);
 void vm_atom_table_release(struct vm_heap *heap);
 
 /* The references the cells held at the last collection, for the check of the barrier (heap-check.c). */

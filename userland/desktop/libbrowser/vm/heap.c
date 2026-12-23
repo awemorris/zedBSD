@@ -52,6 +52,7 @@
  */
 
 #include "vm/internal.h"
+#include "vm/heap-part.h"
 #include "vm/bytecode.h"
 #include "base/os-system.h"
 #include "base/os-time.h"
@@ -99,20 +100,17 @@
 /* The least number of bytes allocated between two collections. */
 #define HEAP_MIN_THRESHOLD	(8U * 1024U * 1024U)
 
-/* The room kept before a large cell for its header, a multiple of the cell alignment. */
-#define HEAP_LARGE_HEADER	32U
-
 /* The size of the block-address set when the first block arrives. */
 #define HEAP_BLOCK_SET_MIN	64U
+
+/* The slots of the atom table marked between two looks at the clock. */
+#define HEAP_ATOM_STEP		256U
 
 /* The rounds of weak cells a collection runs before it indexes the ephemerons it waits on. */
 #define HEAP_WEAK_ROUNDS	2U
 
 /* The references gained by one cell that the check of the barrier looks at. */
 #define HEAP_GAINED_MAX		64U
-
-/* How many cells the mark stack has room for at first (it doubles when full). */
-#define HEAP_MARK_STACK_MIN	1024U
 
 /* The most ephemerons an index holds, so that an index into it fits in 32 bits with room for its chains. */
 #define HEAP_EPHEMERON_MAX	(0x40000000U)
@@ -127,10 +125,6 @@
 #define HEAP_TRIAL_MINORS	4U
 #define HEAP_TRIAL_WAIT		(1000 * 1000)
 #define HEAP_TRIAL_WAIT_MAX	(64 * 1000 * 1000)
-
-/* How the running collection reaches a cell: by value or a stack word (pinned), and precisely (not a stack word's guess). */
-#define HEAP_REACH_PIN		0x1U
-#define HEAP_REACH_PRECISE	0x2U
 
 /*
  * The sizes of the small cells, smallest first.
@@ -175,36 +169,19 @@ static int heap_size_class(size_t size, unsigned *size_class);
 static void heap_unit_noted(struct vm_agent *agent);
 static int heap_add_block(struct vm_heap *heap, unsigned size_class, unsigned eager);
 static int heap_block_set_insert(struct vm_heap *heap, struct vm_block *block);
-static struct vm_block *heap_block_of(const struct vm_heap *heap, uintptr_t word);
 static int heap_rebuild_block_set(struct vm_heap *heap);
 static void *heap_alloc_large(struct vm_heap *heap, const struct vm_cell_type *type, size_t size);
-static struct vm_large *heap_large_of(const struct vm_heap *heap, uintptr_t word);
-static struct vm_cell *heap_large_cell(struct vm_large *large);
 static void heap_note_range(struct vm_heap *heap, uintptr_t start, uintptr_t end);
-static void heap_mark_roots(struct vm_heap *heap);
-PORTABLE_NOINLINE static void heap_scan_stack(struct vm_heap *heap);
 static void heap_scan_range(struct vm_heap *heap, const unsigned char *low, const unsigned char *high);
 #if HEAP_FAKE_FRAMES
 static void heap_scan_fake_frame(struct vm_heap *heap, void *fake_stack, uintptr_t word, const unsigned char *low, const unsigned char *high);
 #endif
-static void heap_drain(struct vm_heap *heap);
-static void heap_settle_weak(struct vm_heap *heap);
-static size_t heap_ephemeron_bucket(const struct vm_heap *heap, const struct vm_cell *key);
-static int heap_ephemeron_grow(struct vm_heap *heap);
-static void heap_ephemeron_fire(struct vm_heap *heap, struct vm_cell *cell);
-static void heap_ephemeron_release(struct vm_heap *heap);
-static void heap_sweep(struct vm_heap *heap);
 static void heap_sweep_blocks(struct vm_heap *heap);
 static void heap_sweep_large(struct vm_heap *heap);
 static void heap_finalize_dead(struct vm_heap *heap, struct vm_block *block);
 static void heap_chain_free(struct vm_heap *heap, struct vm_block *block);
 static void heap_sweep_unswept(struct vm_heap *heap, struct vm_block *block);
-static size_t heap_sweep_pending(struct vm_heap *heap, uint64_t budget_us);
 static void heap_release_empty(struct vm_heap *heap);
-static int heap_bit(const uint8_t *bits, uint32_t index);
-static void heap_set_bit(uint8_t *bits, uint32_t index);
-static void heap_clear_bit(uint8_t *bits, uint32_t index);
-static unsigned char *heap_block_cell(struct vm_block *block, uint32_t index);
 static void heap_card_dirty_new(struct vm_heap *heap, struct vm_cell *cell);
 static void heap_verify(struct vm_heap *heap);
 static int heap_verify_skips(const struct vm_heap *heap, const struct vm_cell *cell);
@@ -215,9 +192,6 @@ static void heap_verify_violation(struct vm_heap *heap, const struct vm_cell *ta
 static void heap_verify_edges(struct vm_heap *heap);
 static void heap_verify_edges_cell(struct vm_heap *heap, struct vm_cell *cell, int marked, uint8_t card);
 static void heap_verify_edges_add(struct vm_heap *heap, struct vm_cell *target);
-static void heap_clean_cards(struct vm_heap *heap);
-static void heap_mark_cell(struct vm_heap *heap, struct vm_cell *cell, unsigned reach);
-static __inline void heap_queue_cell(struct vm_heap *heap, struct vm_cell *cell);
 static struct vm_cell *heap_fix_cell(struct vm_heap *heap, struct vm_cell *cell);
 static void heap_move_marked(struct vm_heap *heap);
 static int heap_movable(const struct vm_heap *heap, const struct vm_cell *cell);
@@ -229,11 +203,9 @@ static int heap_clear_pins(struct vm_heap *heap);
 static int heap_alloc_pins(struct vm_block *block);
 static void heap_free_pins(struct vm_block *block);
 PORTABLE_NORETURN static void heap_report_stale(const struct vm_heap *heap, const struct vm_cell *cell, const char *what);
-static struct vm_block *heap_pool_block(const struct vm_heap *heap, uint32_t index);
-static struct vm_block *heap_pool_of(const struct vm_heap *heap, uintptr_t word);
+static void heap_collect_at(struct vm_heap *heap, size_t bytes);
 static void heap_reach_all(struct vm_heap *heap);
 static void heap_remember(struct vm_heap *heap, const struct vm_cell *owner);
-static void heap_barrier_range(struct vm_heap *heap);
 static void heap_young_start(struct vm_heap *heap);
 static void heap_young_stop(struct vm_heap *heap);
 static void heap_young_judge(struct vm_heap *heap, size_t made, int64_t elapsed);
@@ -293,7 +265,7 @@ vm_heap_create(
 
 	/* Starts with no cells, the smallest threshold and empty root lists. */
 	heap_reach_all(created);
-	created->threshold = HEAP_MIN_THRESHOLD;
+	heap_collect_at(created, HEAP_MIN_THRESHOLD);
 	created->limit = limit;
 	vm_agent_init(&created->own_agent);
 	created->agent = &created->own_agent;
@@ -751,7 +723,7 @@ vm_heap_collect(
 	struct vm_heap *heap)
 {
 	int64_t started;
-	int64_t elapsed;
+	size_t cursor;
 	int moving;
 
 	/* A collection never nests (a finalizer or tracer cannot start one). */
@@ -815,8 +787,11 @@ vm_heap_collect(
 	/* Without young cells, moves and checks a mark has only the old cells' bits to set. */
 	heap->mark_plain = !moving && heap->pool_count == 0U && heap->verify == VM_GC_VERIFY_OFF;
 
-	/* Marks from the roots, the tracers and the stack, and follows the cells marked. */
-	heap_mark_roots(heap);
+	/* Marks from the atoms, the roots, the tracers and the stack, and follows the cells marked. */
+	heap_clear_marks(heap);
+	cursor = 0;
+	(void)heap_mark_atoms(heap, &cursor, 0);
+	heap_mark_root_set(heap);
 	heap_scan_stack(heap);
 	heap_drain(heap);
 
@@ -834,17 +809,37 @@ vm_heap_collect(
 		heap_poison_moved(heap);
 	}
 
-	/* Frees what was not marked and sets the next threshold. */
+	/* Frees what was not marked, and starts the next cycle of allocations. */
+	heap_collect_end(heap, started);
+}
+
+/*
+ * Ends a collection whose marks are complete: sweeps what they left out,
+ * sets when the next collection is due, and counts this one, which has held
+ * up the program since started (wb_stats_now_us).
+ */
+void
+heap_collect_end(
+	struct vm_heap *heap,
+	int64_t started)
+{
+	int64_t elapsed;
+	size_t due;
+
+	/* Frees what was not marked. */
 	heap_sweep(heap);
-	heap->threshold = heap->live_bytes;
-	if (heap->threshold < HEAP_MIN_THRESHOLD)
-		heap->threshold = HEAP_MIN_THRESHOLD;
+
+	/* The next collection comes when as much was allocated as is live, or when a test asks for it. */
+	due = heap->live_bytes;
+	if (due < HEAP_MIN_THRESHOLD)
+		due = HEAP_MIN_THRESHOLD;
 	if (heap->verify_every != 0U)
-		heap->threshold = heap->verify_every;
-	if (heap->move_every != 0U && (heap->verify_every == 0U || heap->move_every < heap->threshold))
-		heap->threshold = heap->move_every;
+		due = heap->verify_every;
+	if (heap->move_every != 0U && (heap->verify_every == 0U || heap->move_every < due))
+		due = heap->move_every;
 	if (heap->stress)
-		heap->threshold = 0;
+		due = 0;
+	heap_collect_at(heap, due);
 	heap->allocated_since = 0;
 	heap->collections++;
 	heap_young_start(heap);
@@ -865,6 +860,17 @@ vm_heap_collect(
 
 	/* The heap may allocate again. */
 	heap->collecting = 0;
+}
+
+/* Sets how many bytes are allocated from one collection to the next, which the allocations look at as well. */
+static void
+heap_collect_at(
+	struct vm_heap *heap,
+	size_t bytes)
+{
+	/* The next look is at the collection itself. */
+	heap->collect_at = bytes;
+	heap->threshold = bytes;
 }
 
 /* Makes the marks and visits look at every address but NULL. */
@@ -927,7 +933,7 @@ vm_heap_mark_reached(
  * collection moved when it was reached precisely.  A cell this heap does not
  * collect marks nothing.
  */
-static void
+void
 heap_mark_cell(
 	struct vm_heap *heap,
 	struct vm_cell *cell,
@@ -1036,35 +1042,6 @@ heap_mark_cell(
 
 	/* Its references are followed later. */
 	heap_queue_cell(heap, cell);
-}
-
-/* Queues a cell that was just marked for tracing. */
-static __inline void
-heap_queue_cell(
-	struct vm_heap *heap,
-	struct vm_cell *cell)
-{
-	struct vm_cell **items;
-	size_t capacity;
-
-	/* A string without a buffer refers to no cell, so there is nothing to trace. */
-	if (cell->type == &vm_string_type && (((const struct vm_string *)cell)->flags & VM_STRING_BUFFERED) == 0)
-		return;
-
-	/* Makes room for the cell when the stack is full; a collector without memory cannot go on. */
-	if (heap->mark_count == heap->mark_capacity) {
-		capacity = heap->mark_capacity == 0 ? HEAP_MARK_STACK_MIN : heap->mark_capacity * 2U;
-		items = realloc(heap->mark_items, capacity * sizeof(*items));
-		if (items == NULL) {
-			fprintf(stderr, "browser: out of memory while collecting\n");
-			abort();
-		}
-		heap->mark_items = items;
-		heap->mark_capacity = capacity;
-	}
-
-	/* Queues the cell for tracing. */
-	heap->mark_items[heap->mark_count++] = cell;
 }
 
 /* Dirties the card of a cell that a major collection found to refer to a young cell, unless it is young too. */
@@ -1662,17 +1639,20 @@ vm_heap_set_stress(
 	struct vm_heap *heap,
 	int on)
 {
+	size_t due;
+
 	/* The threshold of zero makes the next allocation collect, and each collection keeps it there. */
 	heap->stress = on != 0;
 	if (heap->stress) {
-		heap->threshold = 0;
+		heap_collect_at(heap, 0);
 		return;
 	}
 
 	/* Back to the usual threshold. */
-	heap->threshold = heap->live_bytes;
-	if (heap->threshold < HEAP_MIN_THRESHOLD)
-		heap->threshold = HEAP_MIN_THRESHOLD;
+	due = heap->live_bytes;
+	if (due < HEAP_MIN_THRESHOLD)
+		due = HEAP_MIN_THRESHOLD;
+	heap_collect_at(heap, due);
 }
 
 /*
@@ -1890,8 +1870,8 @@ vm_heap_set_verify(
 	heap->verify = mode;
 	heap->verify_armed = 0;
 	heap->verify_every = every;
-	if (every != 0U && heap->threshold > every)
-		heap->threshold = every;
+	if (every != 0U && heap->collect_at > every)
+		heap_collect_at(heap, every);
 }
 
 /*
@@ -1965,8 +1945,8 @@ vm_heap_set_move_stress(
 	if (!heap->move_stress)
 		return;
 	heap->move_every = every;
-	if (every != 0U && heap->threshold > every)
-		heap->threshold = every;
+	if (every != 0U && heap->collect_at > every)
+		heap_collect_at(heap, every);
 }
 
 /* Reports how many cells the test of moving moved. */
@@ -2668,43 +2648,6 @@ heap_block_set_insert(
 	return error;
 }
 
-/* Finds the block a word points into, or NULL when the word is in no block. */
-static struct vm_block *
-heap_block_of(
-	const struct vm_heap *heap,
-	uintptr_t word)
-{
-	struct vm_block *candidate;
-	size_t slot;
-
-	/* A block of the young pool, unless it is free. */
-	if (word - heap->young_base < heap->young_size) {
-		candidate = (struct vm_block *)(word & ~(uintptr_t)(VM_BLOCK_SIZE - 1U));
-		if (candidate->role == VM_ROLE_FREE)
-			return NULL;
-		return candidate;
-	}
-
-	/* A heap without blocks has none to find. */
-	if (heap->block_set_capacity == 0)
-		return NULL;
-
-	/* Probes the set from the hash of the word's 64 KiB region. */
-	candidate = (struct vm_block *)(word & ~(uintptr_t)(VM_BLOCK_SIZE - 1U));
-	slot = (word / VM_BLOCK_SIZE) & (heap->block_set_capacity - 1U);
-	while (heap->block_set[slot] != NULL) {
-		/* The region is a block of this heap. */
-		if (heap->block_set[slot] == candidate)
-			return candidate;
-
-		/* Moves to the next slot of the probe. */
-		slot = (slot + 1U) & (heap->block_set_capacity - 1U);
-	}
-
-	/* The region is not one of the heap's blocks. */
-	return NULL;
-}
-
 /* Rebuilds the block-address set from the list of blocks (after blocks were freed). */
 static int
 heap_rebuild_block_set(
@@ -2812,54 +2755,6 @@ heap_alloc_large(
 	return cell;
 }
 
-/* Finds the large cell a word points into, by binary search over the sorted list. */
-static struct vm_large *
-heap_large_of(
-	const struct vm_heap *heap,
-	uintptr_t word)
-{
-	struct vm_large *large;
-	uintptr_t start;
-	size_t low;
-	size_t high;
-	size_t middle;
-
-	/* Finds the last large cell that starts at or below the word. */
-	low = 0;
-	high = heap->large_count;
-	while (low < high) {
-		middle = low + (high - low) / 2U;
-		start = (uintptr_t)heap_large_cell(heap->large[middle]);
-		if (start <= word) {
-			low = middle + 1U;
-		} else {
-			high = middle;
-		}
-	}
-
-	/* No large cell starts at or below the word. */
-	if (low == 0)
-		return NULL;
-
-	/* The word must lie inside that cell. */
-	large = heap->large[low - 1U];
-	start = (uintptr_t)heap_large_cell(large);
-	if (word >= start + large->size)
-		return NULL;
-
-	/* Succeeded: the word is inside this large cell. */
-	return large;
-}
-
-/* Finds the cell of a large allocation, after its header. */
-static struct vm_cell *
-heap_large_cell(
-	struct vm_large *large)
-{
-	/* Reports the address after the header. */
-	return (struct vm_cell *)((unsigned char *)large + HEAP_LARGE_HEADER);
-}
-
 /* Widens the range of addresses any cell may have. */
 static void
 heap_note_range(
@@ -2874,21 +2769,23 @@ heap_note_range(
 		heap->highest = end;
 }
 
-/* Clears the marks and marks from the atoms, the root slots and the tracers. */
-static void
-heap_mark_roots(
+/*
+ * Clears every mark left from the last collection.
+ */
+void
+heap_clear_marks(
 	struct vm_heap *heap)
 {
-	struct vm_tracer_entry *entries;
-	struct vm_cell ***slots;
 	struct vm_block *block;
 	size_t index;
 
-	/* Clears every mark left from the last collection. */
+	/* The old blocks. */
 	for (block = heap->blocks; block != NULL; block = block->next) {
 		memset(block->marked, 0, sizeof(block->marked));
 		block->live = 0;
 	}
+
+	/* The young blocks. */
 	for (index = 0; index < heap->pool_count; index++) {
 		block = heap_pool_block(heap, (uint32_t)index);
 		if (block->role == VM_ROLE_FREE)
@@ -2896,11 +2793,55 @@ heap_mark_roots(
 		memset(block->marked, 0, sizeof(block->marked));
 		block->live = 0;
 	}
+
+	/* The large cells. */
 	for (index = 0; index < heap->large_count; index++)
 		heap->large[index]->marked = 0;
+}
 
-	/* The atoms live as long as the heap. */
-	vm_atom_table_trace(heap);
+/*
+ * Marks the atoms, which live as long as the heap, from a slot of their
+ * table on.
+ *
+ * Goes on until the table's end or, when until_ns is not 0, until that time
+ * (wb_os_monotonic_ns).  *cursor is left at the slot to go on from.  Reports
+ * whether slots are left.
+ */
+int
+heap_mark_atoms(
+	struct vm_heap *heap,
+	size_t *cursor,
+	uint64_t until_ns)
+{
+	size_t step;
+
+	/* Without a bound the whole table is one step. */
+	step = heap->atoms.capacity;
+	if (until_ns != 0)
+		step = HEAP_ATOM_STEP;
+
+	/* Marks step by step, and looks at the clock after each. */
+	while (*cursor < heap->atoms.capacity) {
+		*cursor = vm_atom_table_trace(heap, *cursor, step);
+		if (until_ns != 0 && wb_os_monotonic_ns() >= until_ns)
+			break;
+	}
+
+	/* Whether the time ended before the table. */
+	return *cursor < heap->atoms.capacity;
+}
+
+/*
+ * Marks from everything the heap holds but its atoms and the stack: the root
+ * slots, the kept code, the jobs and the tracers.
+ */
+void
+heap_mark_root_set(
+	struct vm_heap *heap)
+{
+	struct vm_tracer_entry *entries;
+	struct vm_cell ***slots;
+	size_t index;
 
 	/* Visits the cells in the root slots. */
 	slots = heap->roots.items;
@@ -2925,8 +2866,11 @@ heap_mark_roots(
 	heap->tracing_tracer = NULL;
 }
 
-/* Marks every cell a word of the C stack points into, from this frame to the stack base. */
-PORTABLE_NOINLINE static void
+/*
+ * Marks every cell a word of the C stack points into, from this frame to the
+ * stack base.
+ */
+PORTABLE_NOINLINE void
 heap_scan_stack(
 	struct vm_heap *heap)
 {
@@ -3039,8 +2983,10 @@ heap_scan_fake_frame(
 }
 #endif
 
-/* Traces the marked cells until no cell waits. */
-static void
+/*
+ * Traces the marked cells until no cell waits.
+ */
+void
 heap_drain(
 	struct vm_heap *heap)
 {
@@ -3077,7 +3023,7 @@ heap_drain(
  * have been settled, each drops what its unmarked keys held, before the sweep
  * frees them.
  */
-static void
+void
 heap_settle_weak(
 	struct vm_heap *heap)
 {
@@ -3133,8 +3079,10 @@ heap_settle_weak(
 	wb_vector_clear(&heap->weak);
 }
 
-/* Gives the bucket of the index that a key's address falls in. */
-static size_t
+/*
+ * Gives the bucket of the index that a key's address falls in.
+ */
+size_t
 heap_ephemeron_bucket(
 	const struct vm_heap *heap,
 	const struct vm_cell *key)
@@ -3157,7 +3105,7 @@ heap_ephemeron_bucket(
  * Reports 0 when the memory could not be had; the index then stays as it was
  * (with room it may not have used) and the caller stops indexing.
  */
-static int
+int
 heap_ephemeron_grow(
 	struct vm_heap *heap)
 {
@@ -3208,8 +3156,11 @@ heap_ephemeron_grow(
 	return 1;
 }
 
-/* Marks the values of the entries waiting for a cell that was just reached, once each. */
-static void
+/*
+ * Marks the values of the entries waiting for a cell that was just reached,
+ * once each.
+ */
+void
 heap_ephemeron_fire(
 	struct vm_heap *heap,
 	struct vm_cell *cell)
@@ -3238,8 +3189,11 @@ heap_ephemeron_fire(
 	}
 }
 
-/* Frees the index and ends the indexing, so that a collection starts with none. */
-static void
+/*
+ * Frees the index and ends the indexing, so that a collection starts with
+ * none.
+ */
+void
 heap_ephemeron_release(
 	struct vm_heap *heap)
 {
@@ -3256,8 +3210,10 @@ heap_ephemeron_release(
 	heap->ephemeron_indexing = 0;
 }
 
-/* Frees every unmarked cell and recounts the live bytes. */
-static void
+/*
+ * Frees every unmarked cell and recounts the live bytes.
+ */
+void
 heap_sweep(
 	struct vm_heap *heap)
 {
@@ -3515,7 +3471,7 @@ heap_release_empty(
  * The whole sweep runs at the start of a collection, which counts what was
  * left of the last one's work.
  */
-static size_t
+size_t
 heap_sweep_pending(
 	struct vm_heap *heap,
 	uint64_t budget_us)
@@ -3633,12 +3589,12 @@ vm_heap_idle_collect(
 		return 0;
 
 	/* Due at three quarters of the threshold, and at a small part of it when the young cells may start after it. */
-	due = heap->threshold - heap->threshold / 4U;
+	due = heap->collect_at - heap->collect_at / 4U;
 	if (heap->young_off && heap->young_from != 0U && heap->live_bytes >= heap->young_from && wb_stats_now_us() >= heap->young_retry)
-		due = heap->threshold / 32U;
+		due = heap->collect_at / 32U;
 
 	/* Not due soon, or not in the time there is. */
-	if (heap->threshold == 0U || heap->allocated_since < due)
+	if (heap->collect_at == 0U || heap->allocated_since < due)
 		return 0;
 	if (wait_us >= 0 && heap->last_collect_us >= wait_us)
 		return 0;
@@ -3685,50 +3641,6 @@ heap_sweep_large(
 
 	/* Publishes the shorter list. */
 	heap->large_count = kept;
-}
-
-/* Reads one bit of a block's bitmap. */
-static int
-heap_bit(
-	const uint8_t *bits,
-	uint32_t index)
-{
-	/* A set bit reads as one. */
-	if ((bits[index / 8U] & (1U << (index % 8U))) != 0)
-		return 1;
-
-	/* A clear bit reads as zero. */
-	return 0;
-}
-
-/* Sets one bit of a block's bitmap. */
-static void
-heap_set_bit(
-	uint8_t *bits,
-	uint32_t index)
-{
-	/* Sets the bit. */
-	bits[index / 8U] = (uint8_t)(bits[index / 8U] | (1U << (index % 8U)));
-}
-
-/* Clears one bit of a block's bitmap. */
-static void
-heap_clear_bit(
-	uint8_t *bits,
-	uint32_t index)
-{
-	/* Clears the bit. */
-	bits[index / 8U] = (uint8_t)(bits[index / 8U] & ~(1U << (index % 8U)));
-}
-
-/* Finds the address of a cell of a block by its index. */
-static unsigned char *
-heap_block_cell(
-	struct vm_block *block,
-	uint32_t index)
-{
-	/* Reports the cell's address. */
-	return (unsigned char *)block + block->first_offset + (size_t)index * block->cell_size;
 }
 
 /* Tells the unit's hook how long the running unit ran (a phase's is not counted as a task of its own). */
@@ -4368,8 +4280,10 @@ heap_verify_edges_add(
 	vm_heap_edges_add(heap->edges, target);
 }
 
-/* Cleans every card of the blocks and the large cells. */
-static void
+/*
+ * Cleans every card of the blocks and the large cells.
+ */
+void
 heap_clean_cards(
 	struct vm_heap *heap)
 {
@@ -4387,30 +4301,6 @@ heap_clean_cards(
 	/* Each large cell's card. */
 	for (item = 0; item < heap->large_count; item++)
 		heap->large[item]->card = VM_HEAP_CARD_CLEAN;
-}
-
-/* The block of the young pool at an index. */
-static struct vm_block *
-heap_pool_block(
-	const struct vm_heap *heap,
-	uint32_t index)
-{
-	/* The pool's blocks follow each other. */
-	return (struct vm_block *)(heap->young_base + (uintptr_t)index * VM_BLOCK_SIZE);
-}
-
-/* The block of the young pool a word points into, whatever its role, or NULL for a word outside the pool. */
-static struct vm_block *
-heap_pool_of(
-	const struct vm_heap *heap,
-	uintptr_t word)
-{
-	/* One compare over the pool's range. */
-	if (word - heap->young_base >= heap->young_size)
-		return NULL;
-
-	/* The address rounded down to its block. */
-	return (struct vm_block *)(word & ~(uintptr_t)(VM_BLOCK_SIZE - 1U));
 }
 
 /* Reads VM_GC_YOUNG: "0" makes no young cells, "eden,survivor" sets the pool's blocks, "eden,survivor,MiB" also the live cells from which the young ones start. */
@@ -4461,7 +4351,7 @@ heap_parse_young(
  * Gives the barrier the pool's range, which it remembers the old cells for,
  * or an empty one while the heap makes no young cells (the barrier rests).
  */
-static void
+void
 heap_barrier_range(
 	struct vm_heap *heap)
 {
@@ -4554,7 +4444,7 @@ heap_young_judge(
 	/* The time of the major collections for the bytes that did not become old: what a script waited for, so without the sweeps done while the thread waited (vm_heap_idle_sweep). */
 	spared = 0.0;
 	if (heap->trial_made > heap->trial_promoted)
-		spared = (double)(heap->last_collect_us + heap->last_sweep_us) * (double)(heap->trial_made - heap->trial_promoted) / (double)heap->threshold;
+		spared = (double)(heap->last_collect_us + heap->last_sweep_us) * (double)(heap->trial_made - heap->trial_promoted) / (double)heap->collect_at;
 
 	/* A good one starts the next with no wait in store; a failed one stops the young cells. */
 	if ((double)heap->trial_us <= spared) {
@@ -5704,7 +5594,7 @@ heap_minor(
 		heap_young_judge(heap, made, elapsed);
 
 	/* A major collection when a copy found no room or the old cells grew past the threshold. */
-	major = heap->promotion_failed || heap->allocated_since >= heap->threshold;
+	major = heap->promotion_failed || heap->allocated_since >= heap->collect_at;
 	if (!promote_all && major)
 		vm_heap_collect(heap);
 }
