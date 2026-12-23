@@ -234,6 +234,14 @@ static const struct builtin_entry builtin_table[] = {
 	{ "__atomic_store_n", FE_BUILTIN_ATOMIC_STORE, 3 },
 	{ "__atomic_exchange_n", FE_BUILTIN_ATOMIC_EXCHANGE, 3 },
 	{ "__atomic_compare_exchange_n", FE_BUILTIN_ATOMIC_CMPXCHG_N, 6 },
+	{ "__atomic_load", FE_BUILTIN_ATOMIC_LOAD_TO, 3 },
+	{ "__atomic_store", FE_BUILTIN_ATOMIC_STORE_FROM, 3 },
+	{ "__atomic_exchange", FE_BUILTIN_ATOMIC_EXCHANGE_TO, 4 },
+	{ "__atomic_compare_exchange", FE_BUILTIN_ATOMIC_CMPXCHG_FROM, 6 },
+	{ "__atomic_test_and_set", FE_BUILTIN_ATOMIC_TEST_AND_SET, 2 },
+	{ "__atomic_clear", FE_BUILTIN_ATOMIC_CLEAR, 2 },
+	{ "__atomic_fetch_nand", FE_BUILTIN_ATOMIC_FETCH_NAND, 3 },
+	{ "__atomic_nand_fetch", FE_BUILTIN_ATOMIC_NAND_FETCH, 3 },
 	{ "__atomic_fetch_add", FE_BUILTIN_ATOMIC_FETCH_ADD, 3 },
 	{ "__atomic_fetch_sub", FE_BUILTIN_ATOMIC_FETCH_SUB, 3 },
 	{ "__atomic_fetch_and", FE_BUILTIN_ATOMIC_FETCH_AND, 3 },
@@ -633,6 +641,13 @@ static int atomic_is_gnu_name(const char *name);
 static int builtin_atomic_select_cmpxchg(struct fe_ctx *ctx, struct fe_expr *call);
 static const struct sync_entry *sync_find(const char *name, unsigned *size);
 static unsigned sync_suffix_size(const char *suffix);
+static struct fe_expr *builtin_sync(struct fe_ctx *ctx, struct fe_expr *call);
+static struct fe_expr *atomic_int_node(struct fe_ctx *ctx, const struct fe_expr *call, unsigned number);
+static void atomic_check_writable(struct fe_ctx *ctx, const struct fe_expr *call, unsigned index);
+static int atomic_access_as(struct fe_ctx *ctx, struct fe_expr *call, enum fe_type_kind kind);
+static struct fe_expr *builtin_atomic_flag(struct fe_ctx *ctx, struct fe_expr *call);
+static int atomic_memory_pointee(struct fe_ctx *ctx, const struct fe_expr *call, unsigned index, uint64_t *size);
+static struct fe_expr *builtin_atomic_memory(struct fe_ctx *ctx, struct fe_expr *call);
 
 /*
  * Reads zero or more __attribute__((...)) lists into attrs: 0, or -1 after a diagnostic.
@@ -924,6 +939,12 @@ fe_builtin_sema(
 	int as_values;
 	int failed;
 
+	/* A __sync_ operation is typed by the table of its family. */
+	if (call->builtin == FE_BUILTIN_SYNC) {
+		node = builtin_sync(ctx, call);
+		return node;
+	}
+
 	/* Finds what the table says about this builtin. */
 	entry = NULL;
 	count = sizeof(builtin_table) / sizeof(builtin_table[0]);
@@ -1187,7 +1208,21 @@ fe_builtin_sema(
 	case FE_BUILTIN_ATOMIC_OR_FETCH:
 	case FE_BUILTIN_ATOMIC_XOR_FETCH:
 	case FE_BUILTIN_ATOMIC_CMPXCHG_N:
+	case FE_BUILTIN_ATOMIC_FETCH_NAND:
+	case FE_BUILTIN_ATOMIC_NAND_FETCH:
 		node = builtin_atomic(ctx, call);
+		break;
+
+	case FE_BUILTIN_ATOMIC_LOAD_TO:
+	case FE_BUILTIN_ATOMIC_STORE_FROM:
+	case FE_BUILTIN_ATOMIC_EXCHANGE_TO:
+	case FE_BUILTIN_ATOMIC_CMPXCHG_FROM:
+		node = builtin_atomic_memory(ctx, call);
+		break;
+
+	case FE_BUILTIN_ATOMIC_TEST_AND_SET:
+	case FE_BUILTIN_ATOMIC_CLEAR:
+		node = builtin_atomic_flag(ctx, call);
 		break;
 
 	default:
@@ -5535,14 +5570,19 @@ builtin_atomic_fold_lock_free(
 }
 
 /*
- * Types __zcc_atomic_fetch_add and the other fetch operations: the type of the object is an integer or, for add and subtract, a pointer.
+ * Types __zcc_atomic_fetch_add and the other fetch operations: the type of the object is an integer or a pointer.
  *
- * A pointer moves by whole elements, so the value is converted to ptrdiff_t
- * and the code multiplies it by the size of what is pointed to.
+ * Under the __zcc_atomic_ names only add and subtract take a pointer, which
+ * moves by whole elements: the value is converted to ptrdiff_t and the code
+ * multiplies it by the size of what is pointed to.  The GNU spellings,
+ * __atomic_ and __sync_, take a pointer for every operation and move it by
+ * bytes, with a value that is an integer or a pointer.
  *
  * Values referenced: [C17] 7.17.7.5 paragraphs 1 and 2 (the operations are
  * for the integer atomic types except atomic_bool, and add and subtract for
- * atomic pointers).
+ * atomic pointers); the GCC user documentation of the __atomic_ and __sync_
+ * builtins, and the code GCC 14 makes for them on a pointer (the value is
+ * added as it is, without scaling).
  */
 static struct fe_expr *
 builtin_atomic_fetch(
@@ -5554,6 +5594,7 @@ builtin_atomic_fetch(
 	struct fe_expr *converted;
 	const struct fe_type *pointee;
 	uint64_t size;
+	int is_gnu;
 	int is_pointer;
 	int is_integer;
 	int is_complete;
@@ -5567,21 +5608,23 @@ builtin_atomic_fetch(
 	if (base->kind == FE_TY_BOOL)
 		is_integer = 0;
 
-	/* The GNU spellings move a pointer by bytes, which is not supported. */
-	if (is_pointer != 0 && atomic_is_gnu_name(call->name) != 0) {
-		zc_error(ctx->diag, &call->args[0]->loc, "pointer operand of '%s' is not supported", call->name);
-		node = fe_sema_error(ctx, &call->loc);
-		return node;
-	}
-
-	/* Only an integer, or a pointer for the two that move it, is a fetch operation's object. */
+	/* Only an integer or a pointer is a fetch operation's object. */
 	if (is_integer == 0 && is_pointer == 0) {
 		zc_error(ctx->diag, &call->args[0]->loc, "the object of '%s' is not an integer or a pointer", call->name);
 		node = fe_sema_error(ctx, &call->loc);
 		return node;
 	}
 
-	if (is_pointer != 0 && call->builtin != FE_BUILTIN_ATOMIC_FETCH_ADD && call->builtin != FE_BUILTIN_ATOMIC_FETCH_SUB) {
+	/* The GNU spellings write the object even when it is const, which is warned about. */
+	is_gnu = atomic_is_gnu_name(call->name);
+	if (is_gnu != 0)
+		atomic_check_writable(ctx, call, 0);
+
+	/* Of the C11 operations, only add and subtract change a pointer. */
+	if (is_pointer != 0 &&
+	    is_gnu == 0 &&
+	    call->builtin != FE_BUILTIN_ATOMIC_FETCH_ADD &&
+	    call->builtin != FE_BUILTIN_ATOMIC_FETCH_SUB) {
 		zc_error(ctx->diag, &call->args[0]->loc, "'%s' cannot change a pointer", call->name);
 		node = fe_sema_error(ctx, &call->loc);
 		return node;
@@ -5595,8 +5638,16 @@ builtin_atomic_fetch(
 		return node;
 	}
 
-	/* A pointer moves by the size of what it points to, which has to be known. */
-	if (is_pointer != 0) {
+	/*
+	 * A GNU name adds the value to a pointer as it is, in bytes.  A C11 name
+	 * moves it by the size of what it points to, which has to be known.
+	 */
+	if (is_pointer != 0 && is_gnu != 0) {
+		if (call->args[1]->type->kind == FE_TY_POINTER)
+			converted = fe_sema_convert(ctx, call->args[1], ctx->ptrdiff_type);
+		else
+			converted = convert_integer_argument(ctx, call, 1, ctx->ptrdiff_type);
+	} else if (is_pointer != 0) {
 		pointee = base->base;
 		is_complete = fe_type_is_complete(pointee);
 		if (pointee->kind == FE_TY_VOID || pointee->kind == FE_TY_FUNCTION || is_complete == 0) {
@@ -5632,7 +5683,7 @@ builtin_atomic_fetch(
 	return call;
 }
 
-/* Reports whether the name is one of the GNU spellings of the atomic builtins. */
+/* Reports whether the name is one of the GNU spellings of the atomic builtins: __atomic_ or __sync_. */
 static int
 atomic_is_gnu_name(
 	const char *name)
@@ -5640,18 +5691,24 @@ atomic_is_gnu_name(
 	int different;
 
 	different = strncmp(name, "__atomic_", 9);
-	if (different != 0)
-		return 0;
+	if (different == 0)
+		return 1;
 
-	/* Succeeded: the name begins with __atomic_. */
-	return 1;
+	different = strncmp(name, "__sync_", 7);
+	if (different == 0)
+		return 1;
+
+	/* The name is a C11 one, __zcc_atomic_. */
+	return 0;
 }
 
 /*
- * Turns __atomic_compare_exchange_n (p, e, d, weak, success, failure) into the strong or the weak compare-exchange of five arguments: 0, or -1 after a diagnostic.
+ * Turns a GNU compare-exchange (p, e, d, weak, success, failure) into the strong or the weak compare-exchange (p, e, d, success, failure): 0, or -1 after a diagnostic.
  *
- * The weak flag is an integer constant: 0 selects the strong form and any
- * other value the weak form, and the flag is dropped from the arguments.
+ * A constant weak flag of 0 selects the strong form and any other constant the
+ * weak form, and the flag is dropped from the arguments.  A flag that is not
+ * a constant selects the strong form, which never fails without a cause, and
+ * stays as a sixth argument that the code evaluates and drops.
  *
  * Values referenced: the GCC user documentation "Built-in Functions for
  * Memory Model Aware Atomic Operations" (the fourth argument says whether the
@@ -5663,33 +5720,34 @@ builtin_atomic_select_cmpxchg(
 	struct fe_expr *call)
 {
 	struct fe_const constant;
+	struct fe_expr *weak;
 	int is_integer;
 	int status;
 
-	/* The flag has to be an integer constant. */
-	is_integer = fe_type_is_integer(call->args[3]->type);
+	/* The flag is an integer. */
+	weak = call->args[3];
+	is_integer = fe_type_is_integer(weak->type);
 	if (is_integer == 0) {
-		zc_error(ctx->diag, &call->args[3]->loc, "the weak argument of '%s' is not a constant", call->name);
+		zc_error(ctx->diag, &weak->loc, "the weak argument of '%s' is not an integer", call->name);
 		return -1;
 	}
 
-	status = fe_const_eval(ctx, call->args[3], FE_CONST_INTEGRAL, &constant);
+	/* A constant flag chooses the form; any other one is kept to be evaluated. */
+	status = fe_const_eval(ctx, weak, FE_CONST_INTEGRAL, &constant);
 	if (status < 0)
 		return -1;
 
-	if (status == 0 || constant.kind != FE_CONST_INT) {
-		zc_error(ctx->diag, &call->args[3]->loc, "the weak argument of '%s' is not a constant", call->name);
-		return -1;
-	}
-
-	/* The flag selects the form, and the two orders move up. */
-	call->builtin = FE_BUILTIN_ATOMIC_CMPXCHG_STRONG;
-	if (constant.bits != 0)
-		call->builtin = FE_BUILTIN_ATOMIC_CMPXCHG_WEAK;
-
+	/* The two orders move up and the flag goes after them, out of the way. */
 	call->args[3] = call->args[4];
 	call->args[4] = call->args[5];
-	call->arg_count = 5;
+	call->args[5] = weak;
+
+	call->builtin = FE_BUILTIN_ATOMIC_CMPXCHG_STRONG;
+	if (status == 1 && constant.kind == FE_CONST_INT) {
+		call->arg_count = 5;
+		if (constant.bits != 0)
+			call->builtin = FE_BUILTIN_ATOMIC_CMPXCHG_WEAK;
+	}
 
 	/* Succeeded: the call has the arguments of the C11 form. */
 	return 0;
@@ -5700,7 +5758,8 @@ builtin_atomic_select_cmpxchg(
  *
  * The first argument is a pointer to the object, an atomic one or not.  The
  * result is the type of the object without its qualifiers, void for store
- * and the fences, and _Bool for compare-exchange.
+ * and the fences, and _Bool for compare-exchange.  The GNU spellings that
+ * write a const object or a const expected value are warned about.
  *
  * Values referenced: [C17] 7.17.7 (the generic functions of <stdatomic.h>),
  * 7.17.4 (fences).
@@ -5718,6 +5777,7 @@ builtin_atomic(
 	unsigned order_index;
 	unsigned order_count;
 	int is_compare;
+	int is_gnu;
 	int status;
 
 	/* The size query is a constant, and a fence has only an order. */
@@ -5751,9 +5811,21 @@ builtin_atomic(
 
 	/* The fetch operations have their own rules for the object and the value. */
 	if ((call->builtin >= FE_BUILTIN_ATOMIC_FETCH_ADD && call->builtin <= FE_BUILTIN_ATOMIC_FETCH_XOR) ||
-	    (call->builtin >= FE_BUILTIN_ATOMIC_ADD_FETCH && call->builtin <= FE_BUILTIN_ATOMIC_XOR_FETCH)) {
+	    (call->builtin >= FE_BUILTIN_ATOMIC_ADD_FETCH && call->builtin <= FE_BUILTIN_ATOMIC_XOR_FETCH) ||
+	    call->builtin == FE_BUILTIN_ATOMIC_FETCH_NAND ||
+	    call->builtin == FE_BUILTIN_ATOMIC_NAND_FETCH) {
 		node = builtin_atomic_fetch(ctx, call, base);
 		return node;
+	}
+
+	/* A GNU operation other than a load writes the object, and a compare-exchange its expected value too. */
+	is_gnu = atomic_is_gnu_name(call->name);
+	if (is_gnu != 0) {
+		if (call->builtin != FE_BUILTIN_ATOMIC_LOAD)
+			atomic_check_writable(ctx, call, 0);
+
+		if (call->builtin == FE_BUILTIN_ATOMIC_CMPXCHG_N)
+			atomic_check_writable(ctx, call, 1);
 	}
 
 	/* The GNU compare-exchange becomes the strong or the weak one by its flag. */
@@ -5819,6 +5891,466 @@ builtin_atomic(
 	if (call->builtin == FE_BUILTIN_ATOMIC_STORE)
 		call->type = ctx->basic[FE_TY_VOID];
 	else if (is_compare != 0)
+		call->type = ctx->basic[FE_TY_BOOL];
+
+	call->is_lvalue = 0;
+
+	/* Succeeded: the typed call. */
+	return call;
+}
+
+/*
+ * Types an operation of the __sync_ family and turns the call into the atomic operation that does it.
+ *
+ * The object is an integer or a pointer of 1, 2, 4 or 8 bytes.  A name with a
+ * size takes it as a volatile unsigned integer of that many bytes, whatever
+ * the pointer's type, and its result has that type.  Arguments beyond the
+ * ones the operation needs are typed and then dropped without being
+ * evaluated, as GCC does.
+ *
+ * Values referenced: the GCC user documentation "Legacy __sync Built-in
+ * Functions for Atomic Memory Access".
+ */
+static struct fe_expr *
+builtin_sync(
+	struct fe_ctx *ctx,
+	struct fe_expr *call)
+{
+	const struct sync_entry *sync;
+	const struct fe_type *base;
+	struct fe_expr **args;
+	struct fe_expr *node;
+	struct fe_expr *converted;
+	enum fe_type_kind kind;
+	uint64_t object_size;
+	unsigned size;
+	unsigned needed;
+	unsigned index;
+	int is_integer;
+	int failed;
+	int status;
+
+	/* The name says which operation and, with a suffix, which size; the arguments are typed first. */
+	sync = sync_find(call->name, &size);
+	failed = type_arguments(ctx, call, 1);
+	if (failed != 0) {
+		node = fe_sema_error(ctx, &call->loc);
+		return node;
+	}
+
+	/* synchronize is a fence with no argument at all. */
+	if (sync->operation == FE_BUILTIN_ATOMIC_THREAD_FENCE) {
+		if (call->arg_count != 0) {
+			zc_error(ctx->diag, &call->loc, "'%s' takes %u argument(s), not %u", call->name, 0U, call->arg_count);
+			node = fe_sema_error(ctx, &call->loc);
+			return node;
+		}
+
+		args = zc_arena_alloc(&ctx->arena, sizeof(*args), sizeof(*args));
+		args[0] = atomic_int_node(ctx, call, sync->order);
+		call->args = args;
+		call->arg_count = 1;
+		call->builtin = sync->operation;
+		node = builtin_atomic(ctx, call);
+		return node;
+	}
+
+	/* The object and the values of the operation have to be there. */
+	needed = 1 + sync->value_count;
+	if (call->arg_count < needed) {
+		zc_error(ctx->diag, &call->loc, "'%s' takes at least %u argument(s), not %u", call->name, needed, call->arg_count);
+		node = fe_sema_error(ctx, &call->loc);
+		return node;
+	}
+
+	/* A name with a size works on an unsigned integer of that many bytes. */
+	if (size == 1 || size == 2 || size == 4 || size == 8) {
+		kind = FE_TY_UCHAR;
+		if (size == 2)
+			kind = FE_TY_USHORT;
+
+		if (size == 4)
+			kind = FE_TY_UINT;
+
+		/* 8 bytes are unsigned long where long has 8 bytes, unsigned long long where it has 4. */
+		if (size == 8) {
+			kind = FE_TY_ULLONG;
+			if (ctx->target->size[ZC_CT_LONG] == 8)
+				kind = FE_TY_ULONG;
+		}
+
+		status = atomic_access_as(ctx, call, kind);
+		if (status != 0) {
+			node = fe_sema_error(ctx, &call->loc);
+			return node;
+		}
+	}
+
+	/* The object is named by a pointer. */
+	base = atomic_pointee(ctx, call, 0);
+	if (base == NULL) {
+		node = fe_sema_error(ctx, &call->loc);
+		return node;
+	}
+
+	/* It is an integer or a pointer. */
+	is_integer = fe_type_is_integer(base);
+	if (is_integer == 0 && base->kind != FE_TY_POINTER) {
+		zc_error(ctx->diag, &call->args[0]->loc, "the object of '%s' is not an integer or a pointer", call->name);
+		node = fe_sema_error(ctx, &call->loc);
+		return node;
+	}
+
+	/* It is accessed by one instruction; there is no operation of 16 bytes. */
+	object_size = fe_type_size(ctx, base, &call->loc);
+	if (size == 16 ||
+	    (object_size != 1 &&
+	     object_size != 2 &&
+	     object_size != 4 &&
+	     object_size != 8)) {
+		zc_error(ctx->diag, &call->args[0]->loc, "'%s' needs an object that is accessed by one instruction", call->name);
+		node = fe_sema_error(ctx, &call->loc);
+		return node;
+	}
+
+	/* The call keeps the arguments the operation takes, with room for an order. */
+	args = zc_arena_alloc(&ctx->arena, 3 * sizeof(*args), sizeof(*args));
+	for (index = 0;
+	     index < needed;
+	     index++)
+		args[index] = call->args[index];
+
+	call->args = args;
+	call->builtin = sync->operation;
+
+	/* A compare-and-swap is typed here: both values are converted to the object's type. */
+	if (sync->operation == FE_BUILTIN_SYNC_BOOL_CAS || sync->operation == FE_BUILTIN_SYNC_VAL_CAS) {
+		call->arg_count = 3;
+		atomic_check_writable(ctx, call, 0);
+		for (index = 1;
+		     index < 3;
+		     index++) {
+			converted = atomic_value_argument(ctx, call, index, base);
+			if (converted == NULL)
+				failed = 1;
+			else
+				call->args[index] = converted;
+		}
+
+		if (failed != 0) {
+			node = fe_sema_error(ctx, &call->loc);
+			return node;
+		}
+
+		/* The bool form says whether it swapped, the val form what the object held. */
+		call->type = base;
+		if (sync->operation == FE_BUILTIN_SYNC_BOOL_CAS)
+			call->type = ctx->basic[FE_TY_BOOL];
+
+		call->is_lvalue = 0;
+		return call;
+	}
+
+	/* The rest are atomic operations of (p, v, order); lock_release stores 0. */
+	if (sync->value_count == 0)
+		args[1] = atomic_int_node(ctx, call, 0);
+
+	args[2] = atomic_int_node(ctx, call, sync->order);
+	call->arg_count = 3;
+	node = builtin_atomic(ctx, call);
+
+	/* Succeeded: the typed atomic operation. */
+	return node;
+}
+
+/* Makes an int constant node for an argument the program did not write. */
+static struct fe_expr *
+atomic_int_node(
+	struct fe_ctx *ctx,
+	const struct fe_expr *call,
+	unsigned number)
+{
+	struct fe_expr *node;
+
+	/* The constant takes the place of the call in diagnostics. */
+	node = fe_expr_new(ctx, FE_E_INT, &call->loc);
+	node->type = ctx->basic[FE_TY_INT];
+	node->int_type = FE_ICT_INT;
+	node->int_value = number;
+
+	/* Succeeded: the constant. */
+	return node;
+}
+
+/*
+ * Warns when the object the pointer argument number index points to is const, since the operation writes it.
+ *
+ * The qualifier of an array is that of its elements.  An argument that is not
+ * a pointer is reported where the object is typed.
+ */
+static void
+atomic_check_writable(
+	struct fe_ctx *ctx,
+	const struct fe_expr *call,
+	unsigned index)
+{
+	const struct fe_expr *argument;
+	const struct fe_type *base;
+
+	/* Only a pointer points to an object. */
+	argument = call->args[index];
+	if (argument->type->kind != FE_TY_POINTER)
+		return;
+
+	/* Finds the innermost element of the object. */
+	base = argument->type->base;
+	while (base->kind == FE_TY_ARRAY)
+		base = base->base;
+
+	/* The object is written all the same: the program is warned that it discards const. */
+	if ((base->quals & FE_QUAL_CONST) != 0)
+		zc_warning(ctx->diag, &argument->loc, "argument %u of '%s' discards the const qualifier of the pointed-to type", index + 1, call->name);
+}
+
+/*
+ * Makes the first argument a pointer to a volatile unsigned integer of the given kind, as the sized __sync_ names and the flag builtins take their object: 0, or -1 after a diagnostic.
+ *
+ * Any pointer but one to a function is taken, void * and a pointer to an
+ * incomplete type included.
+ */
+static int
+atomic_access_as(
+	struct fe_ctx *ctx,
+	struct fe_expr *call,
+	enum fe_type_kind kind)
+{
+	struct fe_expr *argument;
+	const struct fe_type *qualified;
+	const struct fe_type *pointer;
+
+	/* The argument has to point to an object. */
+	argument = call->args[0];
+	if (argument->type->kind != FE_TY_POINTER || argument->type->base->kind == FE_TY_FUNCTION) {
+		zc_error(ctx->diag, &argument->loc, "argument %u of '%s' is not a pointer to an object", 1U, call->name);
+		return -1;
+	}
+
+	/* The conversion drops a const, so it is warned about before. */
+	atomic_check_writable(ctx, call, 0);
+
+	/* Converts the pointer. */
+	qualified = fe_type_qualified(ctx, ctx->basic[kind], FE_QUAL_VOLATILE);
+	pointer = fe_type_pointer(ctx, qualified);
+	call->args[0] = fe_sema_convert(ctx, argument, pointer);
+
+	/* Succeeded: the object is accessed as that integer. */
+	return 0;
+}
+
+/*
+ * Types __atomic_test_and_set(p, order) and __atomic_clear(p, order), which work on one byte.
+ *
+ * A clear is a store of 0 with the order the program wrote; test_and_set
+ * stays a builtin, whose result says whether the byte was not 0.
+ *
+ * Values referenced: the GCC user documentation "Built-in Functions for
+ * Memory Model Aware Atomic Operations" (the object is a byte whose set value
+ * the program does not rely on).
+ */
+static struct fe_expr *
+builtin_atomic_flag(
+	struct fe_ctx *ctx,
+	struct fe_expr *call)
+{
+	struct fe_expr **args;
+	struct fe_expr *node;
+	int status;
+
+	/* The object is one byte. */
+	status = atomic_access_as(ctx, call, FE_TY_UCHAR);
+	if (status != 0) {
+		node = fe_sema_error(ctx, &call->loc);
+		return node;
+	}
+
+	/* A clear becomes the atomic store of 0. */
+	if (call->builtin == FE_BUILTIN_ATOMIC_CLEAR) {
+		args = zc_arena_alloc(&ctx->arena, 3 * sizeof(*args), sizeof(*args));
+		args[0] = call->args[0];
+		args[1] = atomic_int_node(ctx, call, 0);
+		args[2] = call->args[1];
+		call->args = args;
+		call->arg_count = 3;
+		call->builtin = FE_BUILTIN_ATOMIC_STORE;
+		node = builtin_atomic(ctx, call);
+		return node;
+	}
+
+	/* The order of test_and_set. */
+	status = atomic_order_arguments(ctx, call, 1, 1);
+	if (status != 0) {
+		node = fe_sema_error(ctx, &call->loc);
+		return node;
+	}
+
+	call->type = ctx->basic[FE_TY_BOOL];
+	call->is_lvalue = 0;
+
+	/* Succeeded: the typed call. */
+	return call;
+}
+
+/*
+ * Checks the pointer argument number index of a GNU generic form and gives the size of what it points to: 0, or -1 after a diagnostic.
+ *
+ * A generic form moves the bytes of the object, so an array is taken as well.
+ * The object, argument 0, has to have a complete type; the other pointers
+ * may also be void *, which leaves *size as the caller set it.
+ */
+static int
+atomic_memory_pointee(
+	struct fe_ctx *ctx,
+	const struct fe_expr *call,
+	unsigned index,
+	uint64_t *size)
+{
+	const struct fe_expr *argument;
+	const struct fe_type *base;
+	int is_variable;
+	int is_complete;
+
+	/* The argument has to be a pointer. */
+	argument = call->args[index];
+	if (argument->type->kind != FE_TY_POINTER) {
+		zc_error(ctx->diag, &argument->loc, "argument %u of '%s' is not a pointer to an object", index + 1, call->name);
+		return -1;
+	}
+
+	/* A void * value holds the bytes of the object, whatever their number. */
+	base = argument->type->base;
+	if (index != 0 && base->kind == FE_TY_VOID)
+		return 0;
+
+	/* Otherwise it points to an object of a fixed size. */
+	is_variable = fe_type_is_variably_modified(base);
+	if (base->kind == FE_TY_VOID || base->kind == FE_TY_FUNCTION || is_variable != 0) {
+		zc_error(ctx->diag, &argument->loc, "argument %u of '%s' does not point to an object that can be atomic", index + 1, call->name);
+		return -1;
+	}
+
+	is_complete = fe_type_is_complete(base);
+	if (is_complete == 0) {
+		zc_error(ctx->diag, &argument->loc, "argument %u of '%s' points to an incomplete type", index + 1, call->name);
+		return -1;
+	}
+
+	*size = fe_type_size(ctx, base, &call->loc);
+
+	/* Succeeded: the size of what the pointer points to. */
+	return 0;
+}
+
+/*
+ * Types __atomic_load(p, out, order), __atomic_store(p, in, order), __atomic_exchange(p, in, out, order) and __atomic_compare_exchange(p, expected, desired, weak, success, failure).
+ *
+ * The values move through pointers to objects of the size of the object, of
+ * any type, as GCC takes them.  The result is void, or _Bool for
+ * compare-exchange.
+ *
+ * Values referenced: the GCC user documentation "Built-in Functions for
+ * Memory Model Aware Atomic Operations" (the generic forms).
+ */
+static struct fe_expr *
+builtin_atomic_memory(
+	struct fe_ctx *ctx,
+	struct fe_expr *call)
+{
+	struct fe_expr *node;
+	uint64_t object_size;
+	uint64_t size;
+	unsigned pointer_count;
+	unsigned order_count;
+	unsigned index;
+	int is_compare;
+	int status;
+
+	/* How many pointers and orders the form takes. */
+	is_compare = 0;
+	if (call->builtin == FE_BUILTIN_ATOMIC_CMPXCHG_FROM)
+		is_compare = 1;
+
+	pointer_count = 2;
+	order_count = 1;
+	if (call->builtin == FE_BUILTIN_ATOMIC_EXCHANGE_TO)
+		pointer_count = 3;
+
+	if (is_compare != 0) {
+		pointer_count = 3;
+		order_count = 2;
+	}
+
+	/* The object, which has a size. */
+	object_size = 0;
+	status = atomic_memory_pointee(ctx, call, 0, &object_size);
+	if (status != 0) {
+		node = fe_sema_error(ctx, &call->loc);
+		return node;
+	}
+
+	if (object_size == 0) {
+		zc_error(ctx->diag, &call->args[0]->loc, "argument %u of '%s' does not point to an object that can be atomic", 1U, call->name);
+		node = fe_sema_error(ctx, &call->loc);
+		return node;
+	}
+
+	/* The other pointers point to values of the same size. */
+	for (index = 1;
+	     index < pointer_count;
+	     index++) {
+		size = object_size;
+		status = atomic_memory_pointee(ctx, call, index, &size);
+		if (status != 0) {
+			node = fe_sema_error(ctx, &call->loc);
+			return node;
+		}
+
+		if (size != object_size) {
+			zc_error(ctx->diag, &call->args[index]->loc, "argument %u of '%s' points to an object of another size", index + 1, call->name);
+			node = fe_sema_error(ctx, &call->loc);
+			return node;
+		}
+	}
+
+	/* A const object or value that the operation writes is warned about. */
+	if (call->builtin != FE_BUILTIN_ATOMIC_LOAD_TO)
+		atomic_check_writable(ctx, call, 0);
+
+	if (call->builtin == FE_BUILTIN_ATOMIC_LOAD_TO || is_compare != 0)
+		atomic_check_writable(ctx, call, 1);
+
+	if (call->builtin == FE_BUILTIN_ATOMIC_EXCHANGE_TO)
+		atomic_check_writable(ctx, call, 2);
+
+	/* The weak flag is handled as for the _n form; the builtin stays the generic one. */
+	if (is_compare != 0) {
+		status = builtin_atomic_select_cmpxchg(ctx, call);
+		if (status != 0) {
+			node = fe_sema_error(ctx, &call->loc);
+			return node;
+		}
+
+		call->builtin = FE_BUILTIN_ATOMIC_CMPXCHG_FROM;
+	}
+
+	/* The orders follow the pointers. */
+	status = atomic_order_arguments(ctx, call, pointer_count, order_count);
+	if (status != 0) {
+		node = fe_sema_error(ctx, &call->loc);
+		return node;
+	}
+
+	call->type = ctx->basic[FE_TY_VOID];
+	if (is_compare != 0)
 		call->type = ctx->basic[FE_TY_BOOL];
 
 	call->is_lvalue = 0;
