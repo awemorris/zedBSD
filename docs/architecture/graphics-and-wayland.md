@@ -307,8 +307,10 @@ zedBSD's Vulkan implementation integrates natively with Wayland through
      Bluetooth pairing and admin dialogs, and a picture of the desktop being
      taken. The rest (the shell's menus, the network, Bluetooth, power,
      volume and status panels, the arrangement menu, an application's
-     previews, a titlebar field's suggestions, the input method's candidates
-     and clients' popups) give their place (`kwl_*_box`): on a plane above
+     previews, a titlebar field's suggestions, the input method's candidates,
+     clients' popups, and what the frames draw at the pointer: a drag's icon
+     or badge with the drop's mark, and the cursor while no cursor plane shows
+     it) give their place (`kwl_*_box`): on a plane above
      the desktop any that overlaps the video keeps it composed, while a video
      below the desktop shows through the hole and they blend over it as over
      the composed video. The exception below the desktop is glass that reads
@@ -320,9 +322,7 @@ zedBSD's Vulkan implementation integrates natively with Wayland through
      (`set_blur`), or centred in the docked space, reads the scene too, but
      only the windows below it: a video takes the plane from the window on top
      alone, so that glass never reads the hole. All other glass samples the
-     blurred wallpaper. Not yet among these checks are a drag's icon, the
-     drop's mark and a cursor drawn into the frame (no cursor plane): over a
-     video on a plane above the desktop they are hidden under it.
+     blurred wallpaper.
      **A new piece of UI must be given to `overlay.c`**: a box function in
      the list of `overlay_ui_blocked`, or a whole-screen check in
      `overlay_global_blocked` (or `kwl_glass_overlay`), and, if its glass

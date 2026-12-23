@@ -90,6 +90,9 @@ static void compose_quad_place(struct kwl_server *server, struct kwl_list *comma
 static void compose_cursor_quad(struct kwl_server *server, struct kwl_list *command, const struct kwl_import *image, const struct kwl_object *surface, int32_t x, int32_t y);
 static VkDescriptorSet compose_opaque_set(struct kwl_compose *compose, const struct kwl_import *import, int linear, VkDescriptorSet fallback);
 static const struct kwl_import *surface_image(const struct kwl_object *surface);
+static void compose_cursor_size(const struct kwl_import *image, const struct kwl_object *surface, unsigned scale, float *width, float *height);
+static int compose_cursor_choose(struct kwl_server *server, const struct kwl_import **image, struct kwl_object **surface, int32_t *hotspot_x, int32_t *hotspot_y);
+static void compose_cursor_box_add(const struct kwl_server *server, struct kwl_overlay_box *box, const struct kwl_import *image, const struct kwl_object *surface, int32_t x, int32_t y);
 static void compose_cursor(struct kwl_server *server, struct kwl_list *command);
 static void compose_cursor_note(struct kwl_server *server, unsigned reason, unsigned drawn);
 static void compose_background(struct kwl_list *command, const VkRect2D *rects, unsigned count);
@@ -5442,8 +5445,6 @@ compose_cursor_quad(
 	const struct kwl_import *scaled;
 	float place[4];
 	float uv[4];
-	uint32_t width;
-	uint32_t height;
 	unsigned scale;
 	unsigned pass;
 
@@ -5470,8 +5471,7 @@ compose_cursor_quad(
 		}
 
 		/* Its size on the plane, and all of it. */
-		place[2] = (float)image->width * (float)KWL_SCALE_ONE / (float)scale;
-		place[3] = (float)image->height * (float)KWL_SCALE_ONE / (float)scale;
+		compose_cursor_size(image, NULL, scale, &place[2], &place[3]);
 		uv[0] = 0.0f;
 		uv[1] = 0.0f;
 		uv[2] = 1.0f;
@@ -5480,16 +5480,43 @@ compose_cursor_quad(
 		return;
 	}
 
-	/* A client's: the surface's size (the image's own without one), the part of its buffer shown. */
-	kwl_surface_size(surface, &width, &height);
-	if (width == 0U || height == 0U) {
-		width = image->width;
-		height = image->height;
-	}
-	place[2] = (float)width;
-	place[3] = (float)height;
+	/* A client's: the surface's size, the part of its buffer shown. */
+	compose_cursor_size(image, surface, KWL_SCALE_ONE, &place[2], &place[3]);
 	kwl_viewport_source(surface, uv);
 	compose_quad_place(server, command, image, place, uv);
+}
+
+/*
+ * Gives the size on the plane a cursor's image is drawn at: the
+ * compositor's own image (no surface) its pixels over the scale it was made
+ * at, a client's its surface's size (the image's own without one).
+ */
+static void
+compose_cursor_size(
+	const struct kwl_import *image,
+	const struct kwl_object *surface,
+	unsigned scale,
+	float *width,
+	float *height)
+{
+	uint32_t surface_width;
+	uint32_t surface_height;
+
+	/* The compositor's own. */
+	if (surface == NULL) {
+		*width = (float)image->width * (float)KWL_SCALE_ONE / (float)scale;
+		*height = (float)image->height * (float)KWL_SCALE_ONE / (float)scale;
+		return;
+	}
+
+	/* A client's. */
+	kwl_surface_size(surface, &surface_width, &surface_height);
+	if (surface_width == 0U || surface_height == 0U) {
+		surface_width = image->width;
+		surface_height = image->height;
+	}
+	*width = (float)surface_width;
+	*height = (float)surface_height;
 }
 
 /*
@@ -5506,14 +5533,131 @@ kwl_compose_cursor_source(
 	int32_t *hotspot_x,
 	int32_t *hotspot_y)
 {
-	const struct kwl_import *found;
 	struct kwl_object *surface;
+	int showing;
+	int chosen;
+
+	/* A drag's icon and marks are composed with the cursor, but not while the admin dialog shows (admin-ask.c). */
+	showing = kwl_admin_ask_showing();
+	if (!showing && server->dnd_active) {
+		*image = NULL;
+		*hotspot_x = 0;
+		*hotspot_y = 0;
+		return -1;
+	}
+
+	/* Succeeded: the cursor's image, or none. */
+	chosen = compose_cursor_choose(server, image, &surface, hotspot_x, hotspot_y);
+	return chosen;
+}
+
+/*
+ * Gives the place on the desktop of what the frames draw at the pointer, as
+ * compose_cursor draws it: a drag's icon or badge and its mark, and the
+ * cursor while neither the cursor plane nor the bridge shows it.  Returns 0
+ * when the frames draw nothing there.
+ */
+int
+kwl_compose_cursor_box(
+	struct kwl_server *server,
+	struct kwl_overlay_box *box)
+{
+	const struct kwl_import *image;
+	struct kwl_object *surface;
+	int32_t hotspot_x;
+	int32_t hotspot_y;
+	int showing;
+	int taken;
+	int chosen;
+
+	/* Nothing yet. */
+	memset(box, 0, sizeof(*box));
+
+	/* The drag's icon, or the glass look's badge; the admin dialog shows neither. */
+	showing = kwl_admin_ask_showing();
+	if (!showing && server->dnd_active) {
+		surface = server->dnd_icon;
+		image = NULL;
+		if (surface != NULL && !surface->dead)
+			image = surface_image(surface);
+		if (image != NULL) {
+			compose_cursor_box_add(server, box, image, surface, server->pointer_x + surface->offset_x, server->pointer_y + surface->offset_y);
+		} else if (server->glass) {
+			kwl_glass_drag_badge_box(server, box);
+		}
+
+		/* The mark over it. */
+		if (server->glass)
+			kwl_glass_drag_mark_box(server, server->dnd_state, box);
+	}
+
+	/* The cursor, unless the bridge or the cursor plane shows it. */
+	taken = kwl_bridge_cursor_takes(server);
+	if (!taken && !server->compose->cursor_plane.shown) {
+		chosen = compose_cursor_choose(server, &image, &surface, &hotspot_x, &hotspot_y);
+		if (chosen)
+			compose_cursor_box_add(server, box, image, surface, server->pointer_x - hotspot_x, server->pointer_y - hotspot_y);
+	}
+
+	/* Nothing is drawn at the pointer. */
+	if (box->width == 0U)
+		return 0;
+
+	/* Succeeded: the place of it all. */
+	return 1;
+}
+
+/*
+ * Grows a box of the desktop to hold a cursor's image where
+ * compose_cursor_quad draws it: whole units around the place, which the
+ * pointer's place between units moves right and down by less than one.
+ */
+static void
+compose_cursor_box_add(
+	const struct kwl_server *server,
+	struct kwl_overlay_box *box,
+	const struct kwl_import *image,
+	const struct kwl_object *surface,
+	int32_t x,
+	int32_t y)
+{
+	unsigned scale;
+	float width;
+	float height;
+
+	/* The size it is drawn at. */
+	scale = server->cursor_scale120;
+	if (scale == 0U)
+		scale = KWL_SCALE_ONE;
+	compose_cursor_size(image, surface, scale, &width, &height);
+
+	/* The part between units, and the whole units that hold it all. */
+	width = ceilf(width + (float)server->pointer_fraction_x / 256.0f);
+	height = ceilf(height + (float)server->pointer_fraction_y / 256.0f);
+	kwl_overlay_box_add_shadowed(box, x, y, (uint32_t)width, (uint32_t)height, 0, 0);
+}
+
+/*
+ * Chooses the cursor compose_cursor draws, a drag's icon and marks apart:
+ * its image, the client's surface it is of (NULL for the compositor's own
+ * images) and its hotspot.  Returns 1 with an image, 0 when no cursor shows.
+ */
+static int
+compose_cursor_choose(
+	struct kwl_server *server,
+	const struct kwl_import **image,
+	struct kwl_object **surface,
+	int32_t *hotspot_x,
+	int32_t *hotspot_y)
+{
+	const struct kwl_import *found;
 	int showing;
 	int hidden;
 	int shown;
 
 	/* Nothing found yet. */
 	*image = NULL;
+	*surface = NULL;
 	*hotspot_x = 0;
 	*hotspot_y = 0;
 
@@ -5525,10 +5669,6 @@ kwl_compose_cursor_source(
 		*image = server->arrow;
 		return server->arrow != NULL ? 1 : 0;
 	}
-
-	/* A drag's icon and marks are composed with the cursor. */
-	if (server->dnd_active)
-		return -1;
 
 	/* A cursor that has not moved since the start shows nothing. */
 	if (server->pointer_unmoved)
@@ -5569,9 +5709,9 @@ kwl_compose_cursor_source(
 	}
 
 	/* The client's surface, when it has an image. */
-	surface = server->cursor_surface;
-	if (surface != NULL && !surface->dead) {
-		*image = surface_image(surface);
+	if (server->cursor_surface != NULL && !server->cursor_surface->dead) {
+		*surface = server->cursor_surface;
+		*image = surface_image(*surface);
 		*hotspot_x = server->cursor_hotspot_x;
 		*hotspot_y = server->cursor_hotspot_y;
 		return *image != NULL ? 1 : 0;
