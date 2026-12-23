@@ -1481,6 +1481,7 @@ int page_paint_frame_focus(struct page *page, struct paint_list *list, const str
 void page_scroll_shown_note(struct page *page, struct dom_node *scroller);
 void page_scroll_shown_expire(struct page *page);
 int page_paint_scroll_shown(struct page *page, struct paint_list *list, const struct layout_tree *tree, const struct dom_document *document);
+struct dom_element *page_text_element(struct page *page);
 struct dom_element *page_compose_element(struct page *page);
 int page_compose(struct page *page, const char *text, int begin, int cursor);
 
@@ -1491,6 +1492,10 @@ int page_compose(struct page *page, const char *text, int begin, int cursor);
 #define PAGE_PURPOSE_PHONE	4
 #define PAGE_PURPOSE_URL	5
 #define PAGE_PURPOSE_EMAIL	6
+#define PAGE_PURPOSE_PASSWORD	8
+#define PAGE_PURPOSE_PIN	9
+#define PAGE_HINT_HIDDEN	0x40U
+#define PAGE_HINT_SENSITIVE	0x80U
 #define PAGE_HINT_MULTILINE	0x200U
 int page_compose_context(struct page *page, struct wb_buffer *text, size_t *caret, int *purpose, unsigned *hints);
 int page_commit_text(struct page *page, const char *text, uint32_t before, uint32_t after);

@@ -3920,8 +3920,9 @@ browser_view_text_session(
 }
 
 /*
- * Tells whether the focused element takes an input method's text: a text
- * field or a textarea that takes typing (a password field does not).
+ * Tells whether the focused element takes an input method's text: 1 for a
+ * text field or a textarea that takes typing, BROWSER_TEXT_TARGET_SECRET
+ * for a password field (it takes committed text and no composing), else 0.
  * caret gets the caret's rectangle in the view's pixels as the last
  * drawing placed it (x, y, width, height; zero before the control is
  * drawn).
@@ -3933,6 +3934,7 @@ browser_view_text_target(
 {
 	struct layout_tree *tree;
 	struct dom_element *element;
+	struct dom_element *composes;
 	struct dom_control *control;
 	layout_unit frame_top;
 	layout_unit left;
@@ -3956,8 +3958,8 @@ browser_view_text_target(
 	if (view->page == NULL)
 		return 0;
 
-	/* The control an input method composes in, if the focus is in one. */
-	element = page_compose_element(view->page);
+	/* The control that takes an input method's text, if the focus is in one. */
+	element = page_text_element(view->page);
 	if (element == NULL)
 		return 0;
 
@@ -3970,6 +3972,11 @@ browser_view_text_target(
 		caret[2] = 1.0f;
 		caret[3] = layout_to_px(control->caret_height);
 	}
+
+	/* A field nothing is composed in is a secret one. */
+	composes = page_compose_element(view->page);
+	if (composes != element)
+		return BROWSER_TEXT_TARGET_SECRET;
 
 	/* The focus takes an input method's text. */
 	return 1;
