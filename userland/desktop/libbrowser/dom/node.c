@@ -750,6 +750,7 @@ dom_element_add_attribute(
 	struct dom_attribute *attribute;
 	size_t capacity;
 	int is_style;
+	int is_form;
 
 	/* Grows the array when it is full. */
 	if (element->attribute_count == element->attribute_capacity) {
@@ -771,6 +772,9 @@ dom_element_add_attribute(
 		element->attribute_capacity = capacity;
 	}
 
+	/* The element keeps the value for long, so an old string serves it. */
+	value = vm_string_tenure(element->node.document->heap, value);
+
 	/* Fills the next place. */
 	attribute = &element->attributes[element->attribute_count];
 	attribute->name = name;
@@ -781,6 +785,11 @@ dom_element_add_attribute(
 	attribute->attr = NULL;
 	element->attribute_count++;
 	dom_attribute_barrier(&element->node, attribute);
+
+	/* A control may name its form by an id from now on. */
+	is_form = ns == DOM_NS_NONE && vm_string_equal_ascii(name, "form");
+	if (is_form)
+		element->node.document->form_named_seen = 1;
 
 	/* No-namespace additions outside a CSSOM update replace any prior precise inline model. */
 	if (ns == DOM_NS_NONE &&
@@ -1082,6 +1091,9 @@ dom_element_change_attribute(
 	struct vm_string *old_value;
 	int ns;
 	int error;
+
+	/* The element keeps the value for long, so an old string serves it. */
+	value = vm_string_tenure(element->node.document->heap, value);
 
 	/* These native value, select-state and generation updates allocate no VM cells. */
 	name = record->name;
@@ -1729,9 +1741,9 @@ element_trace(
 	if (element->style_sheet != NULL)
 		vm_heap_mark(heap, element->style_sheet);
 
-	/* A saved SVG rect retains its binding-owned stable scalar length handles. */
-	if (element->svg_width != NULL)
-		vm_heap_mark(heap, element->svg_width);
+	/* An SVG element retains the binding's records of its reflected attributes. */
+	if (element->svg_reflect != NULL)
+		vm_heap_mark(heap, element->svg_reflect);
 
 	/* A canvas retains its 2D context, which owns its picture. */
 	if (element->canvas_context != NULL)
@@ -2213,6 +2225,9 @@ node_set_attribute(
 	old_value = NULL;
 	attribute = dom_element_find_attribute(element, DOM_NS_NONE, name);
 	if (attribute != NULL) {
+		/* The element keeps the value for long, so an old string serves it. */
+		value = vm_string_tenure(element->node.document->heap, value);
+
 		/* These native value, select-state and generation updates allocate no VM cells. */
 		old_value = attribute->value;
 		name = attribute->name;

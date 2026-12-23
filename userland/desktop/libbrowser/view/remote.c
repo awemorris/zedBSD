@@ -15,27 +15,47 @@
  * away).  It is reached by its number, which no other frame of the view
  * ever has.
  *
- * Locks: the frames' lock (struct view_remotes's) guards the list, the
- * queue to the view's agent (up), each frame's attachment, the size its
- * parent gives it, its scene and what its proxies read (its frames'
- * count; its parent's and top's); a frame's lock guards its inbox (the
- * responses it is to show, the messages and the inputs for it) and its
- * wake, and what a settle reads of it (its round under way, its next
- * work's time, its requests, whether a settle waits for it).  The frames' lock is taken before a frame's, never the other way;
- * a frame's thread (frames.c's) is woken under the frames' lock.  The
- * element, the page and the runner of its parent are the view's agent's:
- * read by its holder only.  The registry of the message ports that cross
- * agents (ports.c) is guarded by the frames' lock too; the messages for its
- * ends at home go through the queue to the view's agent (up) or a frame's
- * inbox.
+ * The frames of one page whose documents have one origin are of one agent:
+ * a cluster (struct view_cluster), which has the thread, the heap their
+ * pages live in, the agent and the loader's client.  A document of an
+ * opaque origin has a cluster to itself.  A frame that is given a response
+ * of another origin keeps its number and what its parent knows of it and
+ * moves to that origin's cluster: its old cluster's thread destroys the
+ * page it shows and hands the frame over.  Only a cluster's thread touches
+ * its frames' pages, and it alone takes a frame out of the cluster.  A
+ * cluster ends with the last frame that is to be in it: the holder of the
+ * view's agent ends it (an ended frame's page is gone then), or finds it
+ * ended later when its last frame moved away.  A frame that ends while
+ * others of its cluster live is not waited for: the cluster's thread, which
+ * may be running one of the others, destroys its page at its next round.
  *
- * A frame's thread waits for its inbox or its next timer, and runs one
- * task of its page's agent a round: the responses it is to show (its page
- * made anew for each), the messages and the inputs, the callbacks of its
- * requests, its timers and images, the navigation its script asked for
- * (to its parent's agent, whose frame-load does it: a document of the
- * parent's origin goes back into the parent's agent); then it lays out,
- * paints and commits its page when it changed, and wakes the drawing.
+ * Locks: the frames' lock (struct view_remotes's) guards the lists of the
+ * frames and of the clusters, the queue to the view's agent (up), each
+ * frame's attachment, its cluster, the size its parent gives it, its scene
+ * and what its proxies read (its frames' count; its parent's and top's); a
+ * frame's lock guards its inbox (the responses it is to show, the messages
+ * and the inputs for it); a cluster's lock guards its members, its wake,
+ * the agent and the frame whose task runs, and what a settle reads of it
+ * (its round under way, its next work's time, its requests, whether a
+ * settle waits for it).  They are taken in that order, the frames', a
+ * frame's, a cluster's, and never two of a kind; a frame's thread
+ * (frames.c's) is woken under the frames' lock, and the loader's lock is
+ * taken under any of them.  The element, the page and the runner of its
+ * parent are the view's agent's: read by its holder only.  The registry of
+ * the message ports that cross agents (ports.c) is guarded by the frames'
+ * lock too; the messages for its ends at home go through the queue to the
+ * view's agent (up) or a frame's inbox.
+ *
+ * A cluster's thread waits for its frames' inboxes or their next timer, and
+ * runs a round: for each frame the responses it is to show (its page made
+ * anew for each), the messages and the inputs; the callbacks of the
+ * cluster's requests; then for each frame its timers and images, the
+ * navigation its script asked for (to its parent's agent, whose frame-load
+ * does it: a document of the parent's origin goes back into the parent's
+ * agent), and its page laid out, painted and committed when it changed,
+ * which wakes the drawing.  What a frame's scripts left ready in the pages
+ * of the others (a script or a frame inserted there) is run after each such
+ * turn, as those frames' own work.
  */
 
 #include "view/remote.h"
@@ -75,6 +95,15 @@
 /* How long an animation frame of a page with nothing new to draw waits for its chance, in nanoseconds (no present comes for it). */
 #define REMOTE_FRAME_NS		16000000ULL
 
+/* How long a cluster waits before it tries again to hand over a frame that no memory was left for, in nanoseconds. */
+#define CLUSTER_RETRY_NS	100000000ULL
+
+/* The collections a cluster makes after pages that went take at most one part in this many of its time. */
+#define CLUSTER_COLLECT_SHARE	20U
+
+/* How long the end of a cluster waits for its thread before it asks the task that runs then to end too, in milliseconds. */
+#define CLUSTER_END_WAIT	20U
+
 /* How far a button may go from its press, in the frame's pixels, and its release still be a click (as in the view). */
 #define REMOTE_CLICK_SLOP	4
 
@@ -105,6 +134,8 @@ enum remote_entry_kind {
  */
 struct remote_entry {
 	int kind;
+	/* The number of the cluster a response is for: another drops it, as a later response moved the frame on. */
+	uint64_t cluster;
 	char *url;
 	char *mime;
 	size_t mime_length;
@@ -212,40 +243,90 @@ struct remote_slot {
 };
 
 /*
+ * The frames of other agents of one page that share an agent: those whose
+ * documents have the origin (NULL: an opaque one, which no other frame
+ * shares).
+ *
+ * number (which no other cluster of the view ever has), page, origin,
+ * stack_base (the end of its thread's stack) and client never change; page
+ * is only compared.  Under the frames' lock: assigned, how many live frames
+ * are to be in it (at 0 it takes none any more).  Under its own lock:
+ * members (struct view_remote *, each held once: the holder of the view's
+ * agent and the threads of the clusters frames leave add them, its own
+ * thread takes them out), rung (its thread has work), queued (an entry
+ * waits in a member's inbox, or a member ended or moved), closing (its
+ * thread ends once it has no member), finished (its thread is over: over is
+ * signaled), agent (its heap's, NULL without one, for the question of a page
+ * that does not answer), current (the frame whose work runs, NULL between
+ * them) and unloading (that work is the end of the frame's page), and what a
+ * settle reads: working (a round under way), due_ns (when a member's next
+ * timer, image or navigation is due on the monotonic clock, UINT64_MAX:
+ * none), requests (its client's requests under way after its last round) and
+ * watched (a settle waits for it: its round's end wakes the page's own
+ * thread); and frame_waits: an animation frame of a member waits for a
+ * present, which wakes the thread.  Its thread's: heap, which its members'
+ * pages live in (NULL while none has a page), collect_ns (when a collection
+ * for pages that went is due on the monotonic clock, 0: none) and
+ * collected_ns (the soonest the next one may be).
+ */
+struct view_cluster {
+	struct view_remotes *remotes;
+	uint64_t number;
+	const struct page *page;
+	char *origin;
+	size_t assigned;
+	struct wb_thread thread;
+	int started;
+	const void *stack_base;
+	struct net_loader_client *client;
+	struct wb_mutex lock;
+	struct wb_cond changed;
+	struct wb_cond over;
+	struct wb_vector members;
+	int rung;
+	int queued;
+	int closing;
+	int finished;
+	int working;
+	int watched;
+	int frame_waits;
+	uint64_t due_ns;
+	size_t requests;
+	struct vm_agent *agent;
+	struct view_remote *current;
+	int unloading;
+	struct page_heap *heap;
+	uint64_t collect_ns;
+	uint64_t collected_ns;
+};
+
+/*
  * One frame of another agent.
  *
  * The holder of the view's agent's: element, page (the parent's),
  * runner (the thread of its parent's document), loading (its parent waits
- * for its load).  Under the frames' lock: attached, width, height, sized
+ * for its load).  Under the frames' lock: attached, cluster (the one it is
+ * to be in; its own lock is held too when it changes), home (the one whose
+ * thread has it), width, height, sized
  * (the size changed since the frame laid out), the scene and its scroll,
  * frames_count, parent_slots, top_slots, parent_number, parent_is_top.  Under its own
- * lock: inbox, rung, ending, and what a settle reads of the frame: working
- * (a round under way), due_ns (when its next timer, image or navigation is
- * due on the monotonic clock, UINT64_MAX: none), requests (its client's
- * requests under way after its last round) and watched (a settle waits for
- * it: its round's end wakes the page's own thread).  The frame's thread's: own (its page), told
+ * lock: inbox.  Its home's thread's: own (its page), told
  * (its load was told), epoch_ns, laid (the size it was laid out at).
- * agent is its page's agent, published for the question of a page that
- * does not answer (through portable_atomic).  unload_asked is the view's
+ * ending is set under the frames' lock (read through portable_atomic).
+ * unload_asked is the view's
  * agent's holder's; unload_answered is under its own lock, and answered is
  * broadcast with it when the frame answered a beforeunload.  refs counts the frame's holders
- * (the list, the queue's entries) and is changed atomically.
+ * (the list, its home, the queue's entries) and is changed atomically.
  */
 struct view_remote {
 	struct view_remotes *remotes;
 	uint64_t number;
 	unsigned refs;
-	struct wb_thread thread;
+	struct view_cluster *cluster;
+	struct view_cluster *home;
 	struct wb_mutex lock;
-	struct wb_cond changed;
 	struct wb_vector inbox;
-	int rung;
 	int ending;
-	int working;
-	int watched;
-	uint64_t due_ns;
-	size_t requests;
-	struct net_loader_client *client;
 	struct dom_element *element;
 	struct page *page;
 	void *runner;
@@ -289,7 +370,6 @@ struct view_remote {
 	int press_button;
 	int press_x;
 	int press_y;
-	struct vm_agent *agent;
 	struct wb_cond answered;
 	uint64_t unload_asked;
 	uint64_t unload_answered;
@@ -308,8 +388,6 @@ struct view_remote {
 	int layers_changed;
 	/* The history of the iframe's frame, shared with its element (held, so that the next document is told it). */
 	struct bind_session *session;
-	/* Under its own lock: an animation frame of its page waits for a present (the present wakes the frame's thread). */
-	int frame_waits;
 	/*
 	 * The frame's thread's: the count of the view's presents its page last took as a chance for its animation
 	 * frames, the count at its last commit (another present since: the drawing is ready for the next), and when an
@@ -318,6 +396,15 @@ struct view_remote {
 	uint64_t presents_seen;
 	uint64_t presents_committed;
 	uint64_t frame_tick_ns;
+	/*
+	 * Whether a window of its page has something that hears beforeunload.  Its home's thread writes it under the frames'
+	 * lock, before anything of the frame's goes to the view's agent and as each round ends.
+	 */
+	int hears_unload;
+	/* Its home's thread's: its page still needed a layout or a paint after the last try to commit it. */
+	int unsettled;
+	/* Its home's thread's: an animation frame of its page waited for a present after the last round (its own thread writes it, under no lock). */
+	int frame_waits;
 	/* The frame's thread's: its last round ran a presented animation frame first (the next runs the timers and images first). */
 	int frame_ran;
 };
@@ -328,6 +415,10 @@ struct view_remotes {
 	struct browser_view *view;
 	struct wb_mutex lock;
 	struct wb_vector live;
+	/* The clusters (struct view_cluster *), those that end too until their thread was joined. */
+	struct wb_vector clusters;
+	/* The number of the next cluster (the holder of the view's agent makes them). */
+	uint64_t next_cluster;
 	struct wb_vector up;
 	uint64_t next_number;
 	struct view_ports *ports;
@@ -353,6 +444,7 @@ static int child_history(void *context, struct bind_window *from, int op, uint64
 static uint64_t child_frame_number(void *context, const struct dom_element *element);
 static int child_slot(void *context, int kind, uint64_t frame, size_t index, uint64_t *number);
 static uint64_t child_self(void *context, int which);
+static struct bind_window *child_local(void *context, uint64_t number);
 static int remote_slot_none(void *context, int kind, uint64_t frame, size_t index, uint64_t *number);
 static uint64_t remote_self_none(void *context, int which);
 static uint64_t remote_element_number(struct view_remotes *remotes, struct dom_element *element);
@@ -390,10 +482,41 @@ static void remote_up_discard(struct view_remotes *remotes, struct remote_up *up
 static void remote_entry_free(struct remote_entry *entry);
 static void remote_entry_discard(struct view_remotes *remotes, struct remote_entry *entry);
 static void remote_entry_resend(struct view_remotes *remotes, struct remote_entry *entry);
-static void remote_notify(void *context);
-static void remote_run(void *argument);
-static void remote_round(struct view_remote *remote, struct wb_vector *taken);
-static void remote_unload(struct view_remote *remote);
+static int cluster_origin(const char *url, char **origin);
+static int cluster_find(struct view_remotes *remotes, struct page *page, char *origin, struct view_cluster **cluster);
+static int cluster_create(struct view_remotes *remotes, struct page *page, char *origin, struct view_cluster **cluster);
+static int cluster_start(struct view_cluster *cluster);
+static int cluster_enter(struct view_cluster *cluster, struct view_remote *remote);
+static int cluster_move(struct view_remotes *remotes, struct view_remote *remote, char *origin);
+static void cluster_leave(struct view_cluster *cluster);
+static void cluster_wake(struct view_cluster *cluster, int queued);
+static void cluster_terminate(struct view_cluster *cluster, const struct view_remote *remote, int unloads);
+static void cluster_end(struct view_cluster *cluster);
+static void cluster_reap(struct view_remotes *remotes);
+static void cluster_free(struct view_cluster *cluster);
+static void cluster_notify(void *context);
+static void cluster_run(void *argument);
+static int cluster_wait(struct view_cluster *cluster, uint64_t deadline);
+static int cluster_sort_members(struct view_cluster *cluster, size_t *count);
+static struct view_remote *cluster_member(struct view_cluster *cluster, size_t index);
+static struct view_remote *cluster_turn(struct view_cluster *cluster, size_t index);
+static void cluster_set_current(struct view_cluster *cluster, struct view_remote *remote, int unloading);
+static void cluster_ring(struct view_cluster *cluster);
+static void cluster_note_hears(struct view_cluster *cluster);
+static void cluster_settle_owed(struct view_cluster *cluster);
+static int cluster_unsettled(const struct view_remote *remote);
+static void cluster_advance_time(struct view_cluster *cluster);
+static void cluster_dispatch(struct view_cluster *cluster);
+static void cluster_publish(struct view_cluster *cluster, uint64_t deadline, int waits);
+static int cluster_make_page(struct view_cluster *cluster, struct view_remote *remote, int width, int height, float zoom, int screen_width, int screen_height, struct page **page);
+static void cluster_drop_page(struct view_cluster *cluster, struct page *page);
+static void cluster_drop_heap(struct view_cluster *cluster);
+static void cluster_collect(struct view_cluster *cluster);
+static void remote_round_inbox(struct view_remote *remote);
+static void remote_round_page(struct view_remote *remote);
+static int remote_stays(struct view_remote *remote);
+static void remote_unload(struct view_remote *remote, int gone);
+static void remote_leave_page(struct view_remote *remote, int gone);
 static void remote_show(struct view_remote *remote, struct remote_entry *entry);
 static void remote_input(struct view_remote *remote, struct remote_entry *entry);
 static void remote_click(struct view_remote *remote, const struct page_pointer *pointer);
@@ -401,6 +524,7 @@ static void remote_menu(struct view_remote *remote, const struct page_pointer *p
 static void remote_loaded_check(struct view_remote *remote);
 static void remote_script_navigation(struct view_remote *remote);
 static void remote_commit(struct view_remote *remote);
+static int remote_reframe_scene(struct view_remote *remote, struct paint_scene **made);
 static int remote_yield(void *context);
 static uint64_t remote_presents(struct view_remote *remote);
 static int remote_frames_waiting(struct view_remote *remote);
@@ -414,8 +538,6 @@ static void remote_release(struct view_remote *remote);
 static void remote_end(struct view_remote *remote);
 static void remote_before_unload_run(struct view_remote *remote, struct vm_agent *agent);
 static void remote_unload_answer(struct view_remote *remote, uint64_t serial);
-static void remote_terminate(struct view_remote *remote, uint32_t task);
-static void remote_set_agent(struct view_remote *remote, struct vm_agent *agent);
 static int remote_navigate_self(struct view_remote *remote, const char *url, int replace, const struct bind_origin *initiator, const char *referrer, int referrer_policy);
 static int remote_navigate_own(struct view_remote *remote, const char *url);
 static char *remote_strdup(const char *text, size_t length);
@@ -437,6 +559,7 @@ const struct bind_remote_calls view_remote_parent_calls = {
 	remote_port_forget,
 	remote_slot_none,
 	remote_self_none,
+	NULL,
 	remote_history
 };
 
@@ -457,6 +580,7 @@ static const struct bind_remote_calls remote_child_calls = {
 	child_port_forget,
 	child_slot,
 	child_self,
+	child_local,
 	child_history
 };
 
@@ -482,7 +606,9 @@ view_remotes_create(
 		return ENOMEM;
 	made->frames = frames;
 	made->next_number = 1;
+	made->next_cluster = 1;
 	wb_vector_init(&made->live, sizeof(struct view_remote *));
+	wb_vector_init(&made->clusters, sizeof(struct view_cluster *));
 	wb_vector_init(&made->up, sizeof(struct remote_up));
 	error = wb_mutex_init(&made->lock);
 	if (error != 0) {
@@ -535,6 +661,7 @@ view_remotes_destroy(
 	/* Releases the lists, the message ports' registry and the lock. */
 	wb_vector_release(&remotes->up);
 	wb_vector_release(&remotes->live);
+	wb_vector_release(&remotes->clusters);
 	view_ports_destroy(remotes->ports);
 	wb_mutex_destroy(&remotes->lock);
 	free(remotes);
@@ -564,6 +691,10 @@ view_remotes_close_all(
 		/* Counts the frames still live. */
 		count = view_remotes_count(remotes);
 	}
+
+	/* The clusters frames moved away from, whose threads may still end the pages they left. */
+	while (remotes->clusters.count != 0)
+		cluster_end(*(struct view_cluster **)wb_vector_at(&remotes->clusters, 0));
 }
 
 /* Reports how many frames of other agents the view has. */
@@ -607,15 +738,19 @@ view_remotes_load(
 {
 	struct view_remotes *remotes;
 	struct view_remote *remote;
+	struct view_cluster *cluster;
 	struct remote_entry entry;
 	const char *mime;
+	char *origin;
 	size_t body_size;
-	size_t stack;
 	int room;
 	int error;
 
-	/* The response, copied for the frame's thread. */
+	/* Clusters whose last frame moved away may have ended since. */
 	remotes = view_frames_remotes(context);
+	cluster_reap(remotes);
+
+	/* The response, copied for the frame's thread. */
 	memset(&entry, 0, sizeof(entry));
 	entry.kind = REMOTE_ENTRY_LOAD;
 	entry.url = remote_strdup(response->url, strlen(response->url));
@@ -654,13 +789,26 @@ view_remotes_load(
 	if (response->length != 0)
 		memcpy(entry.body, response->body, response->length);
 
-	/* The frame the iframe has shows it next (its relatives' frames counted again). */
+	/* The origin of its document, which its agent is chosen by. */
+	error = cluster_origin(response->url, &origin);
+	if (error != 0) {
+		remote_entry_free(&entry);
+		return error;
+	}
+
+	/* The frame the iframe has shows it next (its relatives' frames counted again), in the agent of the response's origin. */
 	remote = element->frame_remote;
 	if (remote != NULL) {
 		remote_slots_refresh(remotes, remote, 1);
-		error = remote_queue(remote, &entry, 0);
-		if (error != 0)
+		error = cluster_move(remotes, remote, origin);
+		if (error == 0) {
+			entry.cluster = remote->cluster->number;
+			error = remote_queue(remote, &entry, 0);
+		}
+		if (error != 0) {
+			remote_entry_free(&entry);
 			return error;
+		}
 		if (!remote->loading) {
 			remote->loading = 1;
 			page_remote_loading(remote->page, element);
@@ -674,19 +822,30 @@ view_remotes_load(
 	room = view_frames_room(context);
 	if (!room || page->loader == NULL) {
 		remote_entry_free(&entry);
+		free(origin);
 		return EAGAIN;
 	}
+
+	/* The cluster of its origin. */
+	error = cluster_find(remotes, page, origin, &cluster);
+	if (error != 0) {
+		remote_entry_free(&entry);
+		return error;
+	}
+	entry.cluster = cluster->number;
 
 	/* Allocates the frame. */
 	remote = calloc(1, sizeof(*remote));
 	if (remote == NULL) {
 		remote_entry_free(&entry);
+		cluster_leave(cluster);
 		return ENOMEM;
 	}
 
 	/* Fills the new frame in. */
 	remote->remotes = remotes;
-	remote->due_ns = UINT64_MAX;
+	remote->cluster = cluster;
+	remote->home = cluster;
 	remote->refs = 1U;
 	remote->element = element;
 	remote->page = page;
@@ -705,11 +864,7 @@ view_remotes_load(
 	remote->seen_changed = 1;
 	error = wb_mutex_init(&remote->lock);
 	if (error == 0)
-		error = wb_cond_init(&remote->changed);
-	if (error == 0)
 		error = wb_cond_init(&remote->answered);
-	if (error == 0)
-		error = net_loader_client_open(page->loader, remote_notify, remote, &remote->client);
 	if (error == 0) {
 		/* The history of the frame goes on in this agent (the document it takes the history). */
 		remote->session = bind_session_share(element);
@@ -721,6 +876,7 @@ view_remotes_load(
 	if (error != 0) {
 		remote_entry_free(&entry);
 		remote_release(remote);
+		cluster_leave(cluster);
 		return error;
 	}
 
@@ -744,22 +900,21 @@ view_remotes_load(
 	wb_mutex_unlock(&remotes->lock);
 	if (error != 0) {
 		remote_release(remote);
+		cluster_leave(cluster);
 		return error;
 	}
 
 	/* Its own list of the frames its window names is made before its thread reads it (no relative's names it yet). */
 	remote_slots_refresh(remotes, remote, 1);
 
-	/* Its thread, which shows the response. */
-	stack = REMOTE_STACK_64;
-	if (sizeof(void *) < 8U)
-		stack = REMOTE_STACK_32;
-	error = wb_thread_start("browser-script", stack, remote_run, remote, &remote->thread);
+	/* Its cluster's thread, which shows the response. */
+	error = cluster_enter(cluster, remote);
 	if (error != 0) {
 		wb_mutex_lock(&remotes->lock);
 		remotes->live.count--;
 		wb_mutex_unlock(&remotes->lock);
 		remote_release(remote);
+		cluster_leave(cluster);
 		if (error != ENOMEM)
 			error = EAGAIN;
 		return error;
@@ -782,8 +937,9 @@ view_remotes_load(
 /*
  * Ends the frame an iframe shows (the view's agent held): it is taken out
  * of the list, its queue's entries dropped, its task asked to end, its
- * requests woken, its thread joined (its page goes there), its client
- * closed; a load its parent waited for is waited for no more.
+ * requests woken; the last frame of its cluster is waited for (its page
+ * goes with the cluster's thread), another's page goes at its cluster's
+ * next round; a load its parent waited for is waited for no more.
  */
 void
 view_remotes_close(
@@ -863,7 +1019,8 @@ view_remotes_runner_gone(
 /*
  * Has the frames some iframes show fire beforeunload, all at once, and
  * waits until each answered, ended, or milliseconds passed (the view's
- * agent held, no lock).
+ * agent held, no lock).  A frame nothing in which hears it is not asked, nor
+ * one that already leaves its page for a document in another cluster.
  */
 void
 view_remotes_before_unload(
@@ -872,6 +1029,7 @@ view_remotes_before_unload(
 	size_t count,
 	uint32_t milliseconds)
 {
+	struct view_remotes *remotes;
 	struct view_remote **asked;
 	uint64_t *serials;
 	struct remote_entry entry;
@@ -881,10 +1039,10 @@ view_remotes_before_unload(
 	size_t index;
 	size_t taken;
 	int ending;
-
-	UNUSED_PARAMETER(context);
+	int hears;
 
 	/* What each frame was asked, and its serial. */
+	remotes = view_frames_remotes(context);
 	asked = calloc(count, sizeof(*asked));
 	serials = calloc(count, sizeof(*serials));
 	if (asked == NULL || serials == NULL) {
@@ -898,6 +1056,13 @@ view_remotes_before_unload(
 	for (index = 0; index < count; index++) {
 		remote = elements[index]->frame_remote;
 		if (remote == NULL)
+			continue;
+
+		/* The answer of a frame whose cluster is busy may take all the time there is: only one with something to say is asked. */
+		wb_mutex_lock(&remotes->lock);
+		hears = remote->hears_unload && remote->home == remote->cluster;
+		wb_mutex_unlock(&remotes->lock);
+		if (!hears)
 			continue;
 		memset(&entry, 0, sizeof(entry));
 		entry.kind = REMOTE_ENTRY_BEFOREUNLOAD;
@@ -940,9 +1105,12 @@ remote_end(
 	struct remote_up *up;
 	struct remote_entry *entry;
 	struct remote_entry one;
+	struct view_cluster *cluster;
+	struct view_cluster *home;
 	struct wb_vector ported;
 	size_t index;
 	size_t kept;
+	int last;
 	int more;
 	int single;
 
@@ -1023,26 +1191,35 @@ remote_end(
 	} while (more);
 	wb_vector_release(&ported);
 
+	/* Its end, and its place in its cluster: the last there is the cluster's end (the frame may still be on its way there from its home). */
+	portable_atomic_store(&remote->ending, 1, PORTABLE_RELEASE);
+	home = remote->home;
+	cluster = remote->cluster;
+	cluster->assigned--;
+	last = cluster->assigned == 0;
+
 	wb_mutex_unlock(&remotes->lock);
 
-	/* Its end: the mark, its task, its waited requests. */
-	wb_mutex_lock(&remote->lock);
+	/*
+	 * The thread that has it: the frame's own task and the request it waits for end; a task of another frame of the
+	 * agent goes on, and the frame's page goes after it.
+	 */
+	if (home != cluster || !last)
+		cluster_terminate(home, remote, 0);
+	cluster_wake(home, 1);
 
-	portable_atomic_store(&remote->ending, 1, PORTABLE_RELEASE);
-	wb_cond_signal(&remote->changed);
+	/* The cluster's end waits for its thread, on which the page of a frame it has goes. */
+	if (last)
+		cluster_end(cluster);
 
-	wb_mutex_unlock(&remote->lock);
-	remote_terminate(remote, 0);
-	net_loader_client_abort_waited(remote->client);
-
-	/* Joined (its page goes on its thread), then its load waited for no more, then let go. */
-	wb_thread_join(&remote->thread);
+	/* Its load is waited for no more, then the hold on it goes. */
 	if (remote->loading && remote->page != NULL)
 		(void)page_remote_loaded(remote->page, remote->element, 0);
 	remote->loading = 0;
 	remote->page = NULL;
 	remote->element = NULL;
 	remote_release(remote);
+	cluster_reap(remotes);
 }
 
 /*
@@ -1087,12 +1264,8 @@ view_remotes_frame(
 	}
 
 	/* A new size wakes its thread. */
-	if (changed) {
-		wb_mutex_lock(&remote->lock);
-		remote->rung = 1;
-		wb_cond_signal(&remote->changed);
-		wb_mutex_unlock(&remote->lock);
-	}
+	if (changed)
+		cluster_wake(remote->cluster, 0);
 
 	wb_mutex_unlock(&remotes->lock);
 	return number;
@@ -1120,10 +1293,7 @@ view_remotes_set_screen(
 		remote = *(struct view_remote **)wb_vector_at(&remotes->live, index);
 		remote->screen_width = width;
 		remote->screen_height = height;
-		wb_mutex_lock(&remote->lock);
-		remote->rung = 1;
-		wb_cond_signal(&remote->changed);
-		wb_mutex_unlock(&remote->lock);
+		cluster_wake(remote->cluster, 0);
 	}
 	wb_mutex_unlock(&remotes->lock);
 }
@@ -1168,10 +1338,7 @@ view_remotes_seen(
 			memcpy(remote->seen, seen, sizeof(seen));
 			remote->seen_any = any;
 			remote->seen_changed = 1;
-			wb_mutex_lock(&remote->lock);
-			remote->rung = 1;
-			wb_cond_signal(&remote->changed);
-			wb_mutex_unlock(&remote->lock);
+			cluster_wake(remote->cluster, 0);
 		}
 		wb_mutex_unlock(&remotes->lock);
 	}
@@ -1215,10 +1382,7 @@ view_remotes_layers(
 		if (layers != remote->layers) {
 			remote->layers = layers;
 			remote->layers_changed = 1;
-			wb_mutex_lock(&remote->lock);
-			remote->rung = 1;
-			wb_cond_signal(&remote->changed);
-			wb_mutex_unlock(&remote->lock);
+			cluster_wake(remote->cluster, 0);
 		}
 		wb_mutex_unlock(&remotes->lock);
 	}
@@ -1446,19 +1610,15 @@ void
 view_remotes_abort(
 	struct view_remotes *remotes)
 {
-	struct view_remote *remote;
 	size_t index;
 
-	/* Each live frame. */
+	/* Each cluster, whichever of its frames runs. */
 	if (remotes == NULL)
 		return;
 	wb_mutex_lock(&remotes->lock);
 
-	for (index = 0; index < remotes->live.count; index++) {
-		remote = *(struct view_remote **)wb_vector_at(&remotes->live, index);
-		remote_terminate(remote, 0);
-		net_loader_client_abort_waited(remote->client);
-	}
+	for (index = 0; index < remotes->clusters.count; index++)
+		cluster_terminate(*(struct view_cluster **)wb_vector_at(&remotes->clusters, index), NULL, 1);
 
 	wb_mutex_unlock(&remotes->lock);
 }
@@ -1628,7 +1788,7 @@ view_remotes_busy(
 	uint32_t *task,
 	uint32_t *milliseconds)
 {
-	struct view_remote *remote;
+	struct view_cluster *cluster;
 	uint32_t current;
 	uint32_t ran;
 	size_t index;
@@ -1641,16 +1801,16 @@ view_remotes_busy(
 		return 0;
 	wb_mutex_lock(&remotes->lock);
 
-	/* Each frame's agent, read under the frame's lock (its thread lets the agent go under it); the longest stays. */
-	for (index = 0; index < remotes->live.count; index++) {
-		remote = *(struct view_remote **)wb_vector_at(&remotes->live, index);
-		wb_mutex_lock(&remote->lock);
+	/* Each cluster's agent, read under the cluster's lock (its thread lets the agent go under it); the longest stays. */
+	for (index = 0; index < remotes->clusters.count; index++) {
+		cluster = *(struct view_cluster **)wb_vector_at(&remotes->clusters, index);
+		wb_mutex_lock(&cluster->lock);
 
 		busy = 0;
-		if (remote->agent != NULL)
-			busy = vm_agent_task_since(remote->agent, &current, &ran);
+		if (cluster->agent != NULL)
+			busy = vm_agent_task_since(cluster->agent, &current, &ran);
 
-		wb_mutex_unlock(&remote->lock);
+		wb_mutex_unlock(&cluster->lock);
 		if (busy && (*task == 0U || ran > *milliseconds)) {
 			*task = current;
 			*milliseconds = ran;
@@ -1673,7 +1833,7 @@ void
 view_remotes_presented(
 	struct view_remotes *remotes)
 {
-	struct view_remote *remote;
+	struct view_cluster *cluster;
 	size_t index;
 
 	/* No frames, no one to tell. */
@@ -1681,18 +1841,18 @@ view_remotes_presented(
 		return;
 	wb_mutex_lock(&remotes->lock);
 
-	/* The count, then each frame that waits for it, under its lock. */
+	/* The count, then each cluster a frame of which waits for it, under its lock. */
 	remotes->presents++;
-	for (index = 0; index < remotes->live.count; index++) {
-		remote = *(struct view_remote **)wb_vector_at(&remotes->live, index);
-		wb_mutex_lock(&remote->lock);
+	for (index = 0; index < remotes->clusters.count; index++) {
+		cluster = *(struct view_cluster **)wb_vector_at(&remotes->clusters, index);
+		wb_mutex_lock(&cluster->lock);
 
-		if (remote->frame_waits) {
-			remote->rung = 1;
-			wb_cond_signal(&remote->changed);
+		if (cluster->frame_waits) {
+			cluster->rung = 1;
+			wb_cond_signal(&cluster->changed);
 		}
 
-		wb_mutex_unlock(&remote->lock);
+		wb_mutex_unlock(&cluster->lock);
 	}
 
 	wb_mutex_unlock(&remotes->lock);
@@ -1711,9 +1871,10 @@ view_remotes_working(
 	struct view_remotes *remotes,
 	uint64_t by_ns)
 {
+	struct view_cluster *cluster;
 	struct view_remote *remote;
 	size_t index;
-	int ending;
+	int moving;
 	int working;
 
 	/* No frames, nothing under way. */
@@ -1721,20 +1882,31 @@ view_remotes_working(
 		return 0;
 	wb_mutex_lock(&remotes->lock);
 
-	/* The queue to the view's agent, then each frame under its lock. */
+	/* The queue to the view's agent, then a frame on its way to another cluster (the thread that has it wakes the settle). */
 	working = remotes->up.count != 0;
 	for (index = 0; index < remotes->live.count && !working; index++) {
 		remote = *(struct view_remote **)wb_vector_at(&remotes->live, index);
-		wb_mutex_lock(&remote->lock);
+		moving = remote->home != remote->cluster;
+		if (!moving)
+			continue;
+		working = 1;
+		wb_mutex_lock(&remote->home->lock);
+		remote->home->watched = 1;
+		wb_mutex_unlock(&remote->home->lock);
+	}
 
-		ending = portable_atomic_load(&remote->ending, PORTABLE_ACQUIRE);
-		if (!ending) {
-			working = remote->rung || remote->inbox.count != 0 || remote->working || remote->requests != 0 || remote->due_ns <= by_ns;
-			if (working)
-				remote->watched = 1;
-		}
+	/* Each cluster that frames are in, under its lock. */
+	for (index = 0; index < remotes->clusters.count && !working; index++) {
+		cluster = *(struct view_cluster **)wb_vector_at(&remotes->clusters, index);
+		if (cluster->assigned == 0)
+			continue;
+		wb_mutex_lock(&cluster->lock);
 
-		wb_mutex_unlock(&remote->lock);
+		working = cluster->rung || cluster->working || cluster->requests != 0 || cluster->due_ns <= by_ns;
+		if (working)
+			cluster->watched = 1;
+
+		wb_mutex_unlock(&cluster->lock);
 	}
 
 	wb_mutex_unlock(&remotes->lock);
@@ -1754,7 +1926,7 @@ view_remotes_stop(
 	struct view_remotes *remotes,
 	uint32_t task)
 {
-	struct view_remote *remote;
+	struct view_cluster *cluster;
 	uint32_t current;
 	size_t index;
 	int error;
@@ -1764,23 +1936,23 @@ view_remotes_stop(
 		return ESRCH;
 	wb_mutex_lock(&remotes->lock);
 
-	/* The frame that runs the task: its agent asked, its waits woken (the list holds the frame and its client). */
+	/* The cluster that runs the task: its agent asked, its waits woken (the list holds the cluster and its client). */
 	error = ESRCH;
-	for (index = 0; index < remotes->live.count && error != 0; index++) {
-		remote = *(struct view_remote **)wb_vector_at(&remotes->live, index);
-		wb_mutex_lock(&remote->lock);
+	for (index = 0; index < remotes->clusters.count && error != 0; index++) {
+		cluster = *(struct view_cluster **)wb_vector_at(&remotes->clusters, index);
+		wb_mutex_lock(&cluster->lock);
 
 		current = 0U;
-		if (remote->agent != NULL)
-			current = vm_agent_task_current(remote->agent);
-		if (current == task)
-			vm_agent_request_termination(remote->agent, task);
-
-		wb_mutex_unlock(&remote->lock);
+		if (cluster->agent != NULL)
+			current = vm_agent_task_current(cluster->agent);
 		if (current == task) {
-			net_loader_client_abort_waited(remote->client);
+			/* The task, and its waits before another task can begin and wait for a request. */
+			vm_agent_request_termination(cluster->agent, task);
+			net_loader_client_abort_waited(cluster->client);
 			error = 0;
 		}
+
+		wb_mutex_unlock(&cluster->lock);
 	}
 
 	wb_mutex_unlock(&remotes->lock);
@@ -2384,6 +2556,30 @@ remote_self_none(
 	return 0;
 }
 
+/* The window of another frame of the frame's cluster a number names, or NULL (bind_remote_calls's local; on the cluster's thread, whose the pages are). */
+static struct bind_window *
+child_local(
+	void *context,
+	uint64_t number)
+{
+	struct view_remote *remote;
+	struct view_remote *other;
+	size_t index;
+
+	/* Each member, by its number, which never changes. */
+	remote = context;
+	for (index = 0;; index++) {
+		other = cluster_member(remote->home, index);
+		if (other == NULL)
+			break;
+		if (other->number == number && other->own != NULL)
+			return other->own->window;
+	}
+
+	/* Another agent's window's, or a frame's without a document. */
+	return NULL;
+}
+
 /* A step of the page's joint session history a frame made, or its history.go(): queued for the top-level window of the view's agent. */
 static int
 child_history(
@@ -2657,8 +2853,9 @@ child_port_send(
 {
 	struct view_remote *remote;
 
-	/* The view's registry, which the frame reaches. */
+	/* What hears beforeunload is known before the message is read; then the view's registry, which the frame reaches. */
 	remote = context;
+	cluster_note_hears(remote->home);
 	return remote_ports_send(remote->remotes, id, tape);
 }
 
@@ -3088,7 +3285,7 @@ remote_find(
 	return NULL;
 }
 
-/* Puts an entry in a frame's inbox and wakes it; a bounded one is refused past the inbox's bound (ENOBUFS). */
+/* Puts an entry in a frame's inbox and wakes its cluster; a bounded one is refused past the inbox's bound (ENOBUFS). */
 static int
 remote_queue(
 	struct view_remote *remote,
@@ -3105,7 +3302,7 @@ remote_queue(
 	else
 		error = wb_vector_push(&remote->inbox, entry);
 	if (error == 0)
-		wb_cond_signal(&remote->changed);
+		cluster_wake(remote->cluster, 1);
 
 	wb_mutex_unlock(&remote->lock);
 	return error;
@@ -3124,6 +3321,9 @@ remote_up(
 	struct view_remotes *remotes;
 	const struct remote_slot *slot;
 	int error;
+
+	/* What hears beforeunload is known before the view's agent acts on the entry. */
+	cluster_note_hears(remote->home);
 
 	/* The entry holds the frame. */
 	remotes = remote->remotes;
@@ -3262,153 +3462,1033 @@ remote_entry_free(
 	memset(entry, 0, sizeof(*entry));
 }
 
-/* A frame's client has news (on the network's thread): its thread wakes. */
-static void
-remote_notify(
-	void *context)
+/* Writes the origin a response's document has, which its agent is chosen by: *origin is a copy the caller frees, or NULL for an opaque one. */
+static int
+cluster_origin(
+	const char *url,
+	char **origin)
 {
-	struct view_remote *remote;
+	struct bind_origin of;
+	struct net_url parsed;
+	int error;
 
-	/* The mark, under its lock. */
-	remote = context;
-	wb_mutex_lock(&remote->lock);
+	/* A URL that does not parse gives its document an opaque origin. */
+	*origin = NULL;
+	error = net_url_parse(url, strlen(url), NULL, &parsed);
+	if (error == ENOMEM)
+		return error;
+	if (error != 0)
+		return 0;
 
-	remote->rung = 1;
-	wb_cond_signal(&remote->changed);
+	/* Only a web origin is shared by documents. */
+	error = bind_origin_of_url(&parsed, &of);
+	net_url_release(&parsed);
+	if (error != 0)
+		return error;
+	if (of.kind != BIND_ORIGIN_TUPLE)
+		return 0;
 
-	wb_mutex_unlock(&remote->lock);
+	/* Its text. */
+	*origin = remote_strdup(of.text, strlen(of.text));
+	if (*origin == NULL)
+		return ENOMEM;
+
+	/* Succeeded: the origin's text is the caller's. */
+	return 0;
 }
 
-/* A frame's thread: waits for its inbox, news or its next timer, and runs its round, until it is told to end; its page goes with it. */
+/*
+ * Finds the cluster of a page's frames of an origin (NULL: an opaque one,
+ * which has none yet), or makes it, and counts one frame more in it (the
+ * view's agent held).  The origin is the cluster's, or freed, from now on.
+ */
+static int
+cluster_find(
+	struct view_remotes *remotes,
+	struct page *page,
+	char *origin,
+	struct view_cluster **cluster)
+{
+	struct view_cluster *found;
+	size_t index;
+	int same;
+	int error;
+
+	/* One of the page and the origin that frames are in (only the holder of the view's agent changes the list). */
+	*cluster = NULL;
+	for (index = 0; index < remotes->clusters.count && origin != NULL; index++) {
+		found = *(struct view_cluster **)wb_vector_at(&remotes->clusters, index);
+		if (found->page != page || found->origin == NULL || found->assigned == 0)
+			continue;
+		same = strcmp(found->origin, origin) == 0;
+		if (same) {
+			*cluster = found;
+			break;
+		}
+	}
+
+	/* Else a new one. */
+	if (*cluster != NULL) {
+		free(origin);
+	} else {
+		error = cluster_create(remotes, page, origin, cluster);
+		if (error != 0)
+			return error;
+	}
+
+	/* The frame's place there. */
+	wb_mutex_lock(&remotes->lock);
+
+	(*cluster)->assigned++;
+
+	wb_mutex_unlock(&remotes->lock);
+
+	/* Succeeded: the cluster takes the frame. */
+	return 0;
+}
+
+/* Makes a cluster without a thread or frames yet, in the list (the view's agent held).  The origin is the cluster's, or freed, from now on. */
+static int
+cluster_create(
+	struct view_remotes *remotes,
+	struct page *page,
+	char *origin,
+	struct view_cluster **cluster)
+{
+	struct view_cluster *made;
+	int error;
+
+	/* The record and its lock. */
+	made = calloc(1, sizeof(*made));
+	if (made == NULL) {
+		free(origin);
+		return ENOMEM;
+	}
+	made->remotes = remotes;
+	made->number = remotes->next_cluster++;
+	made->page = page;
+	made->origin = origin;
+	made->due_ns = UINT64_MAX;
+	wb_vector_init(&made->members, sizeof(struct view_remote *));
+	error = wb_mutex_init(&made->lock);
+	if (error == 0)
+		error = wb_cond_init(&made->changed);
+	if (error == 0)
+		error = wb_cond_init(&made->over);
+
+	/* The client its frames' requests go through. */
+	if (error == 0)
+		error = net_loader_client_open(page->loader, cluster_notify, made, &made->client);
+	if (error != 0) {
+		cluster_free(made);
+		return error;
+	}
+
+	/* Its place in the list. */
+	wb_mutex_lock(&remotes->lock);
+
+	error = wb_vector_push(&remotes->clusters, &made);
+
+	wb_mutex_unlock(&remotes->lock);
+	if (error != 0) {
+		cluster_free(made);
+		return error;
+	}
+
+	/* Succeeded: frames may enter it. */
+	*cluster = made;
+	return 0;
+}
+
+/* Starts a cluster's thread, when it has none yet (the view's agent held): 0, ENOMEM or EAGAIN. */
+static int
+cluster_start(
+	struct view_cluster *cluster)
+{
+	size_t stack;
+	int error;
+
+	/* The thread its first frame started serves the others. */
+	if (cluster->started)
+		return 0;
+
+	/* The thread, with the page's own script thread's stack. */
+	stack = REMOTE_STACK_64;
+	if (sizeof(void *) < 8U)
+		stack = REMOTE_STACK_32;
+	error = wb_thread_start("browser-script", stack, cluster_run, cluster, &cluster->thread);
+	if (error != 0)
+		return error == ENOMEM ? error : EAGAIN;
+
+	/* Succeeded: the thread waits for work. */
+	cluster->started = 1;
+	return 0;
+}
+
+/* Puts a new frame, already counted in the cluster, among its members and wakes its thread, started when it is the first (the view's agent held). */
+static int
+cluster_enter(
+	struct view_cluster *cluster,
+	struct view_remote *remote)
+{
+	int error;
+
+	/* Its place, which holds the frame. */
+	wb_mutex_lock(&cluster->lock);
+
+	error = wb_vector_push(&cluster->members, &remote);
+	if (error == 0) {
+		portable_atomic_fetch_add(&remote->refs, 1U, PORTABLE_RELAXED);
+		cluster->rung = 1;
+		cluster->queued = 1;
+		wb_cond_signal(&cluster->changed);
+	}
+
+	wb_mutex_unlock(&cluster->lock);
+	if (error != 0)
+		return error;
+
+	/* The thread; one that does not start leaves the cluster without the frame, its only one. */
+	error = cluster_start(cluster);
+	if (error != 0) {
+		wb_vector_pop(&cluster->members);
+		portable_atomic_fetch_sub(&remote->refs, 1U, PORTABLE_RELAXED);
+		return error;
+	}
+
+	/* Succeeded: the thread has the frame. */
+	return 0;
+}
+
+/*
+ * Has a frame be in the cluster of an origin (NULL: an opaque one), for its
+ * next document (the view's agent held).  One whose cluster is another's
+ * moves: its home's thread ends its page and hands it over.  A frame whose
+ * origin stays, or stays an opaque one, stays.  The origin is freed or the
+ * cluster's from now on.
+ */
+static int
+cluster_move(
+	struct view_remotes *remotes,
+	struct view_remote *remote,
+	char *origin)
+{
+	struct view_cluster *left;
+	struct view_cluster *target;
+	int same;
+	int error;
+
+	/* The one it is to be in already. */
+	left = remote->cluster;
+	same = origin == NULL && left->origin == NULL;
+	if (origin != NULL && left->origin != NULL)
+		same = strcmp(origin, left->origin) == 0;
+	if (same) {
+		free(origin);
+		return 0;
+	}
+
+	/* The other, whose thread waits for it. */
+	error = cluster_find(remotes, remote->page, origin, &target);
+	if (error != 0)
+		return error;
+	error = cluster_start(target);
+	if (error != 0) {
+		cluster_leave(target);
+		return error;
+	}
+
+	/* From now on the frame's inbox is the other's; the last frame that leaves ends the cluster it leaves. */
+	wb_mutex_lock(&remotes->lock);
+
+	wb_mutex_lock(&remote->lock);
+	remote->cluster = target;
+	wb_mutex_unlock(&remote->lock);
+	left->assigned--;
+	if (left->assigned == 0) {
+		wb_mutex_lock(&left->lock);
+		left->closing = 1;
+		wb_mutex_unlock(&left->lock);
+		cluster_wake(left, 1);
+	}
+
+	/* The thread that has the frame hands it over. */
+	cluster_wake(remote->home, 1);
+
+	wb_mutex_unlock(&remotes->lock);
+
+	/* Succeeded: what is queued for the frame goes to the other's thread. */
+	return 0;
+}
+
+/* Takes back a frame's place in a cluster that did not get the frame; a cluster made for it goes (the view's agent held). */
 static void
-remote_run(
+cluster_leave(
+	struct view_cluster *cluster)
+{
+	int last;
+
+	/* The count. */
+	wb_mutex_lock(&cluster->remotes->lock);
+
+	cluster->assigned--;
+	last = cluster->assigned == 0;
+
+	wb_mutex_unlock(&cluster->remotes->lock);
+
+	/* Nobody else is in one made for it. */
+	if (last)
+		cluster_end(cluster);
+}
+
+/* Wakes a cluster's thread; queued: for an entry of an inbox, or a frame that ended or moved, which ends a round of timers early. */
+static void
+cluster_wake(
+	struct view_cluster *cluster,
+	int queued)
+{
+	wb_mutex_lock(&cluster->lock);
+
+	cluster->rung = 1;
+	if (queued)
+		cluster->queued = 1;
+	wb_cond_signal(&cluster->changed);
+
+	wb_mutex_unlock(&cluster->lock);
+}
+
+/*
+ * Asks the task a cluster runs to end, and wakes it out of the request it
+ * waits for: when it is a frame's (NULL: whichever's), and, unless unloads
+ * is set, not when it is the unload of a frame that ends, which has a
+ * deadline of its own (the frames' lock may be held).
+ */
+static void
+cluster_terminate(
+	struct view_cluster *cluster,
+	const struct view_remote *remote,
+	int unloads)
+{
+	uint32_t task;
+	int asked;
+
+	/* The agent stays while the lock is held (its thread lets it go under it). */
+	wb_mutex_lock(&cluster->lock);
+
+	asked = (remote == NULL || cluster->current == remote) && (unloads || !cluster->unloading);
+	if (asked && cluster->agent != NULL) {
+		task = vm_agent_task_current(cluster->agent);
+		if (task != 0)
+			vm_agent_request_termination(cluster->agent, task);
+	}
+
+	/* Its waited requests, before another frame's work can begin and wait for one. */
+	if (asked)
+		net_loader_client_abort_waited(cluster->client);
+
+	wb_mutex_unlock(&cluster->lock);
+}
+
+/*
+ * Ends a cluster no frame is to be in any more (the view's agent held, no
+ * lock): its thread ends the pages of the frames it still has, and is
+ * joined.
+ */
+static void
+cluster_end(
+	struct view_cluster *cluster)
+{
+	struct view_remotes *remotes;
+	struct view_cluster **slot;
+	size_t index;
+	int finished;
+
+	/* Told to end. */
+	remotes = cluster->remotes;
+	wb_mutex_lock(&cluster->lock);
+	cluster->closing = 1;
+	wb_mutex_unlock(&cluster->lock);
+	cluster_wake(cluster, 1);
+
+	/* Its task too, and one that began as that was asked, until its thread is over. */
+	finished = !cluster->started;
+	while (!finished) {
+		cluster_terminate(cluster, NULL, 0);
+		wb_mutex_lock(&cluster->lock);
+		if (!cluster->finished)
+			(void)wb_cond_wait_for(&cluster->over, &cluster->lock, CLUSTER_END_WAIT);
+		finished = cluster->finished;
+		wb_mutex_unlock(&cluster->lock);
+	}
+	if (cluster->started)
+		wb_thread_join(&cluster->thread);
+
+	/* Out of the list, then gone. */
+	wb_mutex_lock(&remotes->lock);
+
+	for (index = 0; index < remotes->clusters.count; index++) {
+		slot = wb_vector_at(&remotes->clusters, index);
+		if (*slot != cluster)
+			continue;
+		memmove(slot, slot + 1, (remotes->clusters.count - index - 1U) * sizeof(*slot));
+		remotes->clusters.count--;
+		break;
+	}
+
+	wb_mutex_unlock(&remotes->lock);
+	cluster_free(cluster);
+}
+
+/* Lets go of the clusters whose last frame moved away and whose thread is over (the view's agent held, no lock). */
+static void
+cluster_reap(
+	struct view_remotes *remotes)
+{
+	struct view_cluster *cluster;
+	size_t index;
+	int finished;
+
+	/* Each, the list closing up over one that goes. */
+	index = 0;
+	while (index < remotes->clusters.count) {
+		cluster = *(struct view_cluster **)wb_vector_at(&remotes->clusters, index);
+		wb_mutex_lock(&cluster->lock);
+		finished = cluster->finished;
+		wb_mutex_unlock(&cluster->lock);
+		if (finished)
+			cluster_end(cluster);
+		else
+			index++;
+	}
+}
+
+/* Frees a cluster without a thread (none started, or joined). */
+static void
+cluster_free(
+	struct view_cluster *cluster)
+{
+	/* Its client, then what it holds. */
+	if (cluster->client != NULL)
+		net_loader_client_close(cluster->client);
+	wb_vector_release(&cluster->members);
+	wb_cond_destroy(&cluster->over);
+	wb_cond_destroy(&cluster->changed);
+	wb_mutex_destroy(&cluster->lock);
+	free(cluster->origin);
+	free(cluster);
+}
+
+/* A cluster's client has news, or a thread of a page's is done with some work (on that thread): the cluster's thread wakes. */
+static void
+cluster_notify(
+	void *context)
+{
+	cluster_wake(context, 0);
+}
+
+/*
+ * A cluster's thread: waits for its frames' inboxes, news or their next
+ * timer, and runs their rounds, until it is told to end and has no frame;
+ * their pages go on it.
+ */
+static void
+cluster_run(
 	void *argument)
 {
+	struct view_cluster *cluster;
 	struct view_remote *remote;
-	struct wb_vector taken;
-	struct remote_entry *entry;
 	uint64_t deadline;
-	uint64_t now;
-	uint64_t wait;
+	uint64_t due;
+	size_t count;
 	size_t index;
-	size_t requests;
-	uint64_t settle_ns;
-	int ending;
-	int reaching;
-	int watched;
+	int unsettled;
+	int stays;
+	int closing;
+	int later;
 	int waits;
 
-	/* This thread is the frame's: its requests' client, no runner (its page is its own). */
-	remote = argument;
+	/* This thread is the cluster's: its requests' client, no runner (its pages are its own), and its heap's stack. */
+	cluster = argument;
+	cluster->stack_base = PORTABLE_FRAME_ADDRESS();
 	bind_set_thread_runner(NULL);
-	page_set_thread_client(remote->client);
+	page_set_thread_client(cluster->client);
 	deadline = UINT64_MAX;
 
 	/* Round after round. */
 	for (;;) {
-		/* The wait: for the inbox, news or the end, at most until the next timer. */
-		wb_mutex_lock(&remote->lock);
+		/* The wait: for an inbox, news or the end, at most until the next timer. */
+		closing = cluster_wait(cluster, deadline);
 
-		reaching = portable_atomic_load(&remote->ending, PORTABLE_ACQUIRE);
-		while (!remote->rung && remote->inbox.count == 0 && !reaching) {
-			now = wb_os_monotonic_ns();
-			if (deadline != UINT64_MAX && now >= deadline)
-				break;
-			wait = REMOTE_WAIT_MAX;
-			if (deadline != UINT64_MAX && (deadline - now + 999999ULL) / 1000000ULL < wait)
-				wait = (deadline - now + 999999ULL) / 1000000ULL;
-			(void)wb_cond_wait_for(&remote->changed, &remote->lock, (uint32_t)wait);
-
-			/* Looks again at whether the frame was told to end while this thread waited. */
-			reaching = portable_atomic_load(&remote->ending, PORTABLE_ACQUIRE);
-		}
-
-		/* Takes the entries queued for this round (a settle sees the round under way). */
-		remote->rung = 0;
-		remote->working = 1;
-		taken = remote->inbox;
-		wb_vector_init(&remote->inbox, sizeof(struct remote_entry));
-		ending = portable_atomic_load(&remote->ending, PORTABLE_ACQUIRE);
-
-		wb_mutex_unlock(&remote->lock);
-
-		/* The end. */
-		if (ending) {
-			for (index = 0; index < taken.count; index++) {
-				entry = wb_vector_at(&taken, index);
-				remote_entry_discard(remote->remotes, entry);
-			}
-
-			/* Releases the table of the entries taken. */
-			wb_vector_release(&taken);
+		/* The frames that ended or moved go. */
+		later = cluster_sort_members(cluster, &count);
+		if (closing && count == 0)
 			break;
+
+		/* What waits in each frame's inbox, then the network's news. */
+		for (index = 0; index < count; index++) {
+			remote = cluster_turn(cluster, index);
+			if (remote != NULL)
+				remote_round_inbox(remote);
+			cluster_settle_owed(cluster);
+		}
+		cluster_set_current(cluster, NULL, 0);
+		cluster_dispatch(cluster);
+		cluster_settle_owed(cluster);
+
+		/* Each frame's timers and images, then each commits what changed (a frame's script may have changed another's document). */
+		for (index = 0; index < count; index++) {
+			remote = cluster_turn(cluster, index);
+			if (remote != NULL)
+				remote_round_page(remote);
+			cluster_settle_owed(cluster);
+		}
+		for (index = 0; index < count; index++) {
+			remote = cluster_turn(cluster, index);
+			if (remote == NULL)
+				continue;
+			remote_commit(remote);
+			remote->unsettled = cluster_unsettled(remote);
+		}
+		cluster_settle_owed(cluster);
+		cluster_set_current(cluster, NULL, 0);
+
+		/* The cells of the pages that went. */
+		cluster_collect(cluster);
+
+		/* The next timer of any, and whether an animation frame waits for a present. */
+		deadline = later ? wb_os_monotonic_ns() + CLUSTER_RETRY_NS : UINT64_MAX;
+		waits = 0;
+		for (index = 0; index < count; index++) {
+			remote = cluster_member(cluster, index);
+
+			/* Another frame's script may have ended its load after its turn. */
+			stays = remote_stays(remote);
+			if (stays && remote->own != NULL && !remote->told)
+				remote_loaded_check(remote);
+			due = remote_deadline(remote);
+
+			/* Or an observer's listener, as another was laid out, changed it after its commit: it is committed again a frame's time later. */
+			unsettled = cluster_unsettled(remote);
+			if (unsettled && !remote->unsettled && wb_os_monotonic_ns() + REMOTE_FRAME_NS < due)
+				due = wb_os_monotonic_ns() + REMOTE_FRAME_NS;
+			if (remote->frame_tick_ns != 0 && remote->frame_tick_ns < due)
+				due = remote->frame_tick_ns;
+			if (due < deadline)
+				deadline = due;
+			remote->frame_waits = remote_frames_waiting(remote);
+			if (remote->frame_waits)
+				waits = 1;
+		}
+		cluster_publish(cluster, deadline, waits);
+
+		/* A collection that is due later wakes the thread too, which no settle waits for. */
+		if (cluster->collect_ns != 0 && cluster->collect_ns < deadline)
+			deadline = cluster->collect_ns;
+	}
+
+	/* Its thread is over, for the holder of the view's agent to join. */
+	wb_mutex_lock(&cluster->lock);
+	cluster->finished = 1;
+	wb_cond_signal(&cluster->over);
+	wb_mutex_unlock(&cluster->lock);
+}
+
+/* Waits for a cluster's work, at most until a time on the monotonic clock, and begins the round (a settle sees it under way): whether the cluster is to end. */
+static int
+cluster_wait(
+	struct view_cluster *cluster,
+	uint64_t deadline)
+{
+	uint64_t now;
+	uint64_t wait;
+	int closing;
+
+	/* The wait, under the lock. */
+	wb_mutex_lock(&cluster->lock);
+
+	while (!cluster->rung) {
+		now = wb_os_monotonic_ns();
+		if (deadline != UINT64_MAX && now >= deadline)
+			break;
+		wait = REMOTE_WAIT_MAX;
+		if (deadline != UINT64_MAX && (deadline - now + 999999ULL) / 1000000ULL < wait)
+			wait = (deadline - now + 999999ULL) / 1000000ULL;
+		(void)wb_cond_wait_for(&cluster->changed, &cluster->lock, (uint32_t)wait);
+	}
+
+	/* The round has begun: what comes from now on is for the next. */
+	cluster->rung = 0;
+	cluster->queued = 0;
+	cluster->working = 1;
+	closing = cluster->closing;
+
+	wb_mutex_unlock(&cluster->lock);
+	return closing;
+}
+
+/*
+ * Ends the pages of a cluster's frames that ended or moved to another, and
+ * lets go of the first and hands over the others (on the cluster's thread).
+ * *count is the frames that stay.  Reports whether one could not be handed
+ * over for want of memory (it stays, without a page, for the next round).
+ */
+static int
+cluster_sort_members(
+	struct view_cluster *cluster,
+	size_t *count)
+{
+	struct view_remotes *remotes;
+	struct view_remote *remote;
+	struct view_cluster *target;
+	struct remote_entry *entry;
+	struct view_remote **slot;
+	size_t index;
+	size_t at;
+	int ending;
+	int leaves;
+	int later;
+	int error;
+
+	/* Each member; the list grows at its end meanwhile, and only this thread shortens it. */
+	remotes = cluster->remotes;
+	later = 0;
+	index = 0;
+	for (;;) {
+		remote = cluster_member(cluster, index);
+		if (remote == NULL)
+			break;
+
+		/* What became of it. */
+		wb_mutex_lock(&remotes->lock);
+
+		ending = portable_atomic_load(&remote->ending, PORTABLE_ACQUIRE);
+		leaves = ending || remote->cluster != cluster;
+
+		wb_mutex_unlock(&remotes->lock);
+		if (!leaves) {
+			index++;
+			continue;
 		}
 
-		/* The round, then the commit and the next timer. */
-		remote_round(remote, &taken);
-		wb_vector_release(&taken);
-		remote_commit(remote);
-		deadline = remote_deadline(remote);
-		if (remote->frame_tick_ns != 0 && remote->frame_tick_ns < deadline)
-			deadline = remote->frame_tick_ns;
+		/* Its page, whose listeners have a bound. */
+		if (remote->own != NULL) {
+			cluster_set_current(cluster, remote, 1);
+			remote_leave_page(remote, 1);
+			cluster_note_hears(cluster);
+		}
+		cluster_set_current(cluster, NULL, 0);
 
-		/* An animation frame that waits for a present: the present wakes the thread, and a settle sees work within a frame. */
-		waits = remote_frames_waiting(remote);
-		settle_ns = deadline;
-		if (waits) {
-			now = wb_os_monotonic_ns() + REMOTE_FRAME_NS;
-			if (now < settle_ns)
-				settle_ns = now;
+		/* To the cluster it is to be in now, whose thread has it from then on (it may have ended, moved on or come back meanwhile). */
+		error = 0;
+		wb_mutex_lock(&remotes->lock);
+
+		ending = portable_atomic_load(&remote->ending, PORTABLE_ACQUIRE);
+		target = remote->cluster;
+		leaves = ending || target != cluster;
+		if (leaves && !ending) {
+			wb_mutex_lock(&target->lock);
+			error = wb_vector_push(&target->members, &remote);
+			wb_mutex_unlock(&target->lock);
+			if (error == 0)
+				remote->home = target;
+		}
+		if (leaves && error == 0) {
+			wb_mutex_lock(&cluster->lock);
+			slot = wb_vector_at(&cluster->members, index);
+			memmove(slot, slot + 1, (cluster->members.count - index - 1U) * sizeof(*slot));
+			cluster->members.count--;
+			wb_mutex_unlock(&cluster->lock);
+		}
+		if (leaves && !ending && error == 0)
+			cluster_wake(target, 1);
+
+		wb_mutex_unlock(&remotes->lock);
+
+		/* One that stays, for now or for good. */
+		if (!leaves || error != 0) {
+			if (error != 0)
+				later = 1;
+			index++;
+			continue;
 		}
 
-		/*
-		 * What a settle reads: the round ended, its next work's time and its requests; a settle that waited for the
-		 * frame looks again.  The frames' lock is held too, so that a present the round did not take, which came
-		 * while no animation frame waited (no one was woken), starts the next round now.
-		 */
-		requests = net_loader_client_pending(remote->client);
-		wb_mutex_lock(&remote->remotes->lock);
-		wb_mutex_lock(&remote->lock);
-
-		remote->working = 0;
-		remote->frame_waits = waits;
-		if (waits && remote->remotes->presents != remote->presents_seen)
-			remote->rung = 1;
-		remote->due_ns = settle_ns;
-		remote->requests = requests;
-		watched = remote->watched;
-		remote->watched = 0;
-
-		wb_mutex_unlock(&remote->lock);
-		wb_mutex_unlock(&remote->remotes->lock);
-		if (watched) {
-			wb_mutex_lock(&remote->remotes->lock);
-			view_frames_ring(remote->remotes->frames, NULL);
-			wb_mutex_unlock(&remote->remotes->lock);
+		/* An ended one's entries nobody reads go, and the cluster's hold on it. */
+		if (ending) {
+			for (at = 0; at < remote->inbox.count; at++) {
+				entry = wb_vector_at(&remote->inbox, at);
+				remote_entry_discard(remotes, entry);
+			}
+			wb_vector_clear(&remote->inbox);
+			remote_release(remote);
 		}
 	}
 
-	/* The page shown hears that it is left, then goes on its thread (the message ports at home in it are closed first). */
-	if (remote->own != NULL) {
-		remote_unload(remote);
-		remote_forget_page(remote);
-		remote_set_agent(remote, NULL);
-		page_destroy(remote->own);
-		remote->own = NULL;
+	/* The frames that stay. */
+	*count = index;
+	return later;
+}
+
+/* Reports a cluster's member (on its thread), or NULL past the last. */
+static struct view_remote *
+cluster_member(
+	struct view_cluster *cluster,
+	size_t index)
+{
+	struct view_remote *remote;
+
+	/* Under the lock: another thread may add one, which moves the table. */
+	remote = NULL;
+	wb_mutex_lock(&cluster->lock);
+
+	if (index < cluster->members.count)
+		remote = *(struct view_remote **)wb_vector_at(&cluster->members, index);
+
+	wb_mutex_unlock(&cluster->lock);
+	return remote;
+}
+
+/* Begins the work of a cluster's member in its round (on its thread): the member, or NULL when it ended or is to move, which has no more but the end of its page. */
+static struct view_remote *
+cluster_turn(
+	struct view_cluster *cluster,
+	size_t index)
+{
+	struct view_remote *remote;
+	int stays;
+
+	/* Noted first: an end that is told after the look below finds the frame's work here. */
+	remote = cluster_member(cluster, index);
+	cluster_set_current(cluster, remote, 0);
+	stays = remote_stays(remote);
+	if (!stays)
+		return NULL;
+
+	/* Succeeded: the frame's work may run. */
+	return remote;
+}
+
+/* Notes the frame a cluster's thread works for (NULL: none), and whether that is the end of the frame's page. */
+static void
+cluster_set_current(
+	struct view_cluster *cluster,
+	struct view_remote *remote,
+	int unloading)
+{
+	wb_mutex_lock(&cluster->lock);
+
+	cluster->current = remote;
+	cluster->unloading = unloading;
+
+	wb_mutex_unlock(&cluster->lock);
+}
+
+/* Has a cluster's thread run another round after the one under way (on that thread). */
+static void
+cluster_ring(
+	struct view_cluster *cluster)
+{
+	wb_mutex_lock(&cluster->lock);
+
+	cluster->rung = 1;
+
+	wb_mutex_unlock(&cluster->lock);
+}
+
+/*
+ * Tells the view's agent which frames of a cluster have something that hears
+ * beforeunload (on the cluster's thread, no lock).
+ */
+static void
+cluster_note_hears(
+	struct view_cluster *cluster)
+{
+	struct view_remote *remote;
+	size_t index;
+	int hears;
+
+	/* Each member's, written when it changed. */
+	for (index = 0;; index++) {
+		remote = cluster_member(cluster, index);
+		if (remote == NULL)
+			break;
+		hears = remote->own != NULL && bind_windows_hear_unload(remote->own->windows);
+		if (hears == remote->hears_unload)
+			continue;
+		wb_mutex_lock(&cluster->remotes->lock);
+		remote->hears_unload = hears;
+		wb_mutex_unlock(&cluster->remotes->lock);
 	}
 }
 
 /*
+ * Runs what the scripts of a member's turn left ready in the pages of a
+ * cluster (on its thread, no task under way): each page's as a turn and a
+ * task of its frame's, so that the end of the frame whose script left it
+ * does not end it, and the end of its own frame does.
+ */
+static void
+cluster_settle_owed(
+	struct view_cluster *cluster)
+{
+	struct view_remote *remote;
+	struct vm_agent *agent;
+	size_t index;
+	int again;
+
+	/* Nothing was left. */
+	if (cluster->heap == NULL || !cluster->heap->owed)
+		return;
+
+	/* The clocks as they are now, for the first of them. */
+	agent = vm_heap_agent(cluster->heap->heap);
+	cluster_advance_time(cluster);
+	again = 0;
+
+	/* Each member's. */
+	for (index = 0;; index++) {
+		remote = cluster_member(cluster, index);
+		if (remote == NULL)
+			break;
+
+		/* One that ended or is to move, or shows no document, runs nothing more. */
+		remote = cluster_turn(cluster, index);
+		if (remote == NULL || remote->own == NULL || remote->own->window == NULL)
+			continue;
+
+		/* The page's work, as a task of its own; a script's end in it sets owed again. */
+		cluster->heap->owed = 0;
+		vm_agent_task_begin(agent);
+		(void)page_checkpoint(remote->own);
+		vm_agent_task_end(agent);
+
+		/* A script ran, which took its time and may have left work in any of the pages in turn. */
+		if (cluster->heap->owed) {
+			cluster_advance_time(cluster);
+			again = 1;
+		}
+	}
+	cluster_set_current(cluster, NULL, 0);
+
+	/* What those left is run in the next round, which begins at once. */
+	cluster->heap->owed = again;
+	if (again)
+		cluster_ring(cluster);
+}
+
+/* Tells whether a frame's page needs a layout or a paint (on its cluster's thread). */
+static int
+cluster_unsettled(
+	const struct view_remote *remote)
+{
+	if (remote->own == NULL)
+		return 0;
+	return page_needs_layout(remote->own) || page_needs_paint(remote->own);
+}
+
+/* Moves the clock of each page of a cluster to now (on its thread): a task of one may reach the others. */
+static void
+cluster_advance_time(
+	struct view_cluster *cluster)
+{
+	struct view_remote *remote;
+	size_t index;
+
+	for (index = 0;; index++) {
+		remote = cluster_member(cluster, index);
+		if (remote == NULL)
+			break;
+		if (remote->own != NULL)
+			page_advance_time(remote->own, remote_time(remote));
+	}
+}
+
+/* Runs the callbacks of a cluster's requests, as one task of its agent (on its thread). */
+static void
+cluster_dispatch(
+	struct view_cluster *cluster)
+{
+	struct vm_agent *agent;
+	int reached;
+
+	/* Without a page nobody asked for anything. */
+	if (cluster->heap == NULL)
+		return;
+
+	/* The news, for a bounded time; the rest is the next round's. */
+	agent = vm_heap_agent(cluster->heap->heap);
+	vm_agent_task_begin(agent);
+	cluster_advance_time(cluster);
+	reached = net_loader_client_dispatch_until(cluster->client, wb_os_monotonic_ns() + REMOTE_DISPATCH_NS);
+	if (reached)
+		cluster_ring(cluster);
+	vm_agent_task_end(agent);
+}
+
+/*
+ * Ends a cluster's round: writes what a settle reads (its next work's time
+ * and its requests), and has a settle that waited for the round look again.
+ */
+static void
+cluster_publish(
+	struct view_cluster *cluster,
+	uint64_t deadline,
+	int waits)
+{
+	struct view_remotes *remotes;
+	struct view_remote *remote;
+	uint64_t settle_ns;
+	uint64_t now;
+	size_t requests;
+	size_t index;
+	int watched;
+
+	/* An animation frame that waits for a present: the present wakes the thread, and a settle sees work within a frame. */
+	settle_ns = deadline;
+	if (waits) {
+		now = wb_os_monotonic_ns() + REMOTE_FRAME_NS;
+		if (now < settle_ns)
+			settle_ns = now;
+	}
+
+	/*
+	 * The frames' lock is held too, so that a present the round did not take, which came while no animation frame
+	 * waited (no one was woken), starts the next round now.
+	 */
+	cluster_note_hears(cluster);
+	remotes = cluster->remotes;
+	requests = net_loader_client_pending(cluster->client);
+	wb_mutex_lock(&remotes->lock);
+	wb_mutex_lock(&cluster->lock);
+
+	cluster->working = 0;
+	cluster->frame_waits = waits;
+	for (index = 0; index < cluster->members.count; index++) {
+		remote = *(struct view_remote **)wb_vector_at(&cluster->members, index);
+		if (remote->frame_waits && remotes->presents != remote->presents_seen)
+			cluster->rung = 1;
+	}
+	cluster->due_ns = settle_ns;
+	cluster->requests = requests;
+	watched = cluster->watched;
+	cluster->watched = 0;
+
+	wb_mutex_unlock(&cluster->lock);
+
+	/* The settle looks again. */
+	if (watched)
+		view_frames_ring(remotes->frames, NULL);
+
+	wb_mutex_unlock(&remotes->lock);
+}
+
+/* Makes the page of a cluster's frame in the cluster's heap, made with its first page (on its thread). */
+static int
+cluster_make_page(
+	struct view_cluster *cluster,
+	struct view_remote *remote,
+	int width,
+	int height,
+	float zoom,
+	int screen_width,
+	int screen_height,
+	struct page **page)
+{
+	int error;
+
+	/* The heap, whose agent is published for the question of a page that does not answer. */
+	if (cluster->heap == NULL) {
+		error = page_heap_create(&cluster->heap, cluster->stack_base);
+		if (error != 0)
+			return error;
+		wb_mutex_lock(&cluster->lock);
+		cluster->agent = vm_heap_agent(cluster->heap->heap);
+		wb_mutex_unlock(&cluster->lock);
+	}
+
+	/* The page in it. */
+	error = view_make_remote_page(cluster->remotes->view, cluster->stack_base, width, height, zoom, remote->dark, screen_width, screen_height, cluster->heap, page);
+	if (error != 0) {
+		cluster_drop_heap(cluster);
+		return error;
+	}
+
+	/* Succeeded: the page is empty. */
+	return 0;
+}
+
+/* Destroys a page of a cluster's (on its thread), and the heap with its last page. */
+static void
+cluster_drop_page(
+	struct view_cluster *cluster,
+	struct page *page)
+{
+	uint64_t now;
+
+	/* The page; what nothing of the other pages holds of its documents goes at the round's end, or later when collections take long. */
+	page_destroy(page);
+	if (cluster->collect_ns == 0) {
+		now = wb_os_monotonic_ns();
+		cluster->collect_ns = now > cluster->collected_ns ? now : cluster->collected_ns;
+	}
+
+	/* The heap with the last page. */
+	cluster_drop_heap(cluster);
+}
+
+/* Collects a cluster's heap when that is due for the pages that went (at a round's end, on its thread, no task under way). */
+static void
+cluster_collect(
+	struct view_cluster *cluster)
+{
+	uint64_t started;
+	uint64_t ended;
+
+	/* Not due, or the heap went too. */
+	started = wb_os_monotonic_ns();
+	if (cluster->collect_ns == 0 || started < cluster->collect_ns)
+		return;
+	cluster->collect_ns = 0;
+	if (cluster->heap == NULL)
+		return;
+
+	/* The collection, and the time until another, by how long it took. */
+	vm_heap_collect(cluster->heap->heap);
+	ended = wb_os_monotonic_ns();
+	cluster->collected_ns = ended + (ended - started) * CLUSTER_COLLECT_SHARE;
+}
+
+/* Destroys a cluster's heap when no page lives in it (on its thread). */
+static void
+cluster_drop_heap(
+	struct view_cluster *cluster)
+{
+	/* A page of another frame keeps it. */
+	if (cluster->heap->pages.count != 0)
+		return;
+
+	/* The agent is asked nothing from then on. */
+	wb_mutex_lock(&cluster->lock);
+	cluster->agent = NULL;
+	wb_mutex_unlock(&cluster->lock);
+	page_heap_destroy(cluster->heap);
+	cluster->heap = NULL;
+	cluster->collect_ns = 0;
+}
+
+/*
  * Fires pagehide, visibilitychange (hidden) and unload at the page a frame
- * shows, and at the pages of the frames inside it, as the frame ends (on
+ * shows, and at the pages of the frames inside it, as the page is left (on
  * its thread), with PAGE_UNLOAD_MS for the listeners, after which they
- * are stopped; a page whose script was stopped hears nothing.  Its
- * synchronous requests fail at once.
+ * are stopped; a page whose script was stopped hears nothing.  When the
+ * frame leaves its cluster too (gone), the synchronous requests of its page
+ * and of the others its listeners reach fail at once.
  */
 static void
 remote_unload(
-	struct view_remote *remote)
+	struct view_remote *remote,
+	int gone)
 {
+	struct page_heap *shared;
 	struct vm_agent *agent;
 	int stopped;
 
@@ -3419,21 +4499,29 @@ remote_unload(
 	if (stopped)
 		return;
 
-	/* The document is left for good: no synchronous request. */
-	remote->own->closing = 1;
+	/* A frame that goes is not waited for: no synchronous request, of its page or through another of the agent. */
+	shared = remote->own->shared;
+	if (gone) {
+		remote->own->closing = 1;
+		shared->leaving = 1;
+	}
 
 	/* One task, its deadline set inside it (the task's beginning clears one set before). */
 	agent = vm_heap_agent(remote->own->heap);
 	vm_agent_task_begin(agent);
+	cluster_advance_time(remote->home);
 	vm_agent_set_deadline(agent, PAGE_UNLOAD_MS);
 	(void)page_unload(remote->own);
 	vm_agent_clear_deadline(agent);
 	vm_agent_task_end(agent);
+
+	/* The pages that stay make their requests again. */
+	shared->leaving = 0;
 }
 
 /*
  * Tells, on a frame's thread, whether the round of its page's timers
- * should end now: an entry waits in its inbox, the frame ends, an
+ * should end now: an entry waits in an inbox of its cluster, a frame ends, an
  * animation frame's chance came (a present of the drawing, or its time
  * when the page had nothing new to draw), or the page changed and the
  * drawing presented since the frame's last commit (the change is
@@ -3444,17 +4532,23 @@ remote_yield(
 	void *context)
 {
 	struct view_remote *remote;
+	struct view_cluster *cluster;
 	uint64_t presents;
 	int wanted;
 	int due;
 
-	/* The inbox, under the frame's lock. */
+	/* An entry for any frame of the cluster, or one of them ended or moved, under the cluster's lock (the frame is this thread's: its home stays). */
 	remote = context;
-	wb_mutex_lock(&remote->lock);
+	cluster = remote->home;
+	wb_mutex_lock(&cluster->lock);
 
-	wanted = remote->inbox.count != 0 || portable_atomic_load(&remote->ending, PORTABLE_ACQUIRE);
+	wanted = cluster->queued || cluster->closing;
 
-	wb_mutex_unlock(&remote->lock);
+	/* What the scripts left in the other pages of the agent, when it has others (a page alone runs its own at its checkpoint). */
+	if (cluster->heap != NULL && cluster->heap->pages.count > 1U && cluster->heap->owed)
+		wanted = 1;
+
+	wb_mutex_unlock(&cluster->lock);
 	if (wanted || remote->own == NULL)
 		return wanted;
 
@@ -3510,46 +4604,56 @@ remote_presents(
 }
 
 /*
- * A frame's round, one task of its page's agent: the responses to show,
- * the messages and inputs, its requests' callbacks, its timers, images and
- * media, the navigation its script asked for, the end of its load.
+ * The first part of a frame's round, each entry of its inbox a task of its
+ * page's agent: the responses to show, the messages and the inputs.
  */
 static void
-remote_round(
-	struct view_remote *remote,
-	struct wb_vector *taken)
+remote_round_inbox(
+	struct view_remote *remote)
 {
 	struct remote_entry *entry;
 	struct bind_remote_source source;
+	struct view_cluster *cluster;
+	struct wb_vector taken;
 	struct vm_agent *agent;
-	uint64_t presents;
-	uint64_t now;
 	size_t index;
-	int ending;
-	int error;
-	int reached;
-	int ran;
+	int shown;
+	int stays;
 
-	/* The responses first (each makes the page anew; the others go to the page shown then). */
-	for (index = 0; index < taken->count; index++) {
-		entry = wb_vector_at(taken, index);
-		if (entry->kind == REMOTE_ENTRY_LOAD) {
-			/* Shows the response unless the frame was told to end. */
-			ending = portable_atomic_load(&remote->ending, PORTABLE_ACQUIRE);
-			if (!ending)
-				remote_show(remote, entry);
+	/* Takes the entries, unless the frame moved to another cluster, whose they are then. */
+	cluster = remote->home;
+	wb_vector_init(&taken, sizeof(struct remote_entry));
+	wb_mutex_lock(&remote->lock);
+
+	if (remote->cluster == cluster) {
+		taken = remote->inbox;
+		wb_vector_init(&remote->inbox, sizeof(struct remote_entry));
+	}
+
+	wb_mutex_unlock(&remote->lock);
+
+	/* The entries in turn (each response makes the page anew; the others go to the page shown then). */
+	shown = 0;
+	for (index = 0; index < taken.count; index++) {
+		entry = wb_vector_at(&taken, index);
+
+		/* Shows a response, unless it is for a cluster the frame did not stay in. */
+		stays = remote_stays(remote);
+		if (stays && entry->kind == REMOTE_ENTRY_LOAD && entry->cluster == cluster->number) {
+			remote_show(remote, entry);
+			shown = 1;
 		}
 
-		/* Drops an entry of a frame without a document, and the response that was just shown. */
-		if (remote->own == NULL || entry->kind == REMOTE_ENTRY_LOAD) {
+		/* Drops an entry of a frame that ended or is to move, or without a document, and the response that was just shown. */
+		if (!stays || remote->own == NULL || entry->kind == REMOTE_ENTRY_LOAD) {
 			if (entry->kind == REMOTE_ENTRY_BEFOREUNLOAD)
 				remote_unload_answer(remote, entry->serial);
 			remote_entry_discard(remote->remotes, entry);
 			continue;
 		}
 
-		/* The frame's clock first: the entry's events and callbacks read it. */
-		page_advance_time(remote->own, remote_time(remote));
+		/* The clocks first: the entry's events and callbacks read them. */
+		cluster_advance_time(cluster);
 
 		/* Runs the entry as one task of the frame's agent. */
 		agent = vm_heap_agent(remote->own->heap);
@@ -3573,11 +4677,59 @@ remote_round(
 		if (entry->kind == REMOTE_ENTRY_BEFOREUNLOAD)
 			remote_unload_answer(remote, entry->serial);
 		remote_entry_free(entry);
+
+		/* What it left in the pages of the agent, before the frame's next entry; then the turn is the frame's again. */
+		cluster_settle_owed(cluster);
+		cluster_set_current(cluster, remote, 0);
 	}
 
-	/* Ends the round when the frame shows no document. */
+	/* Releases the table of the entries taken. */
+	wb_vector_release(&taken);
+	if (!shown)
+		return;
+
+	/* The end of the load of a document just shown is told before the turns of the others, which may be long. */
+	stays = remote_stays(remote);
+	if (stays && remote->own != NULL)
+		remote_loaded_check(remote);
+}
+
+/* Tells, on a frame's thread, whether the frame is to go on in the cluster that has it: it did not end, and shows no document of another cluster's next. */
+static int
+remote_stays(
+	struct view_remote *remote)
+{
+	int stays;
+
+	/* Both are told under the frames' lock. */
+	wb_mutex_lock(&remote->remotes->lock);
+
+	stays = !remote->ending && remote->cluster == remote->home;
+
+	wb_mutex_unlock(&remote->remotes->lock);
+	return stays;
+}
+
+/*
+ * The second part of a frame's round, after its cluster's requests'
+ * callbacks, one task of its page's agent: its timers, images and media;
+ * then the navigation its script asked for, the end of its load.
+ */
+static void
+remote_round_page(
+	struct view_remote *remote)
+{
+	struct view_cluster *cluster;
+	struct vm_agent *agent;
+	uint64_t presents;
+	uint64_t now;
+	int error;
+	int ran;
+
+	/* Nothing for a frame that shows no document. */
 	if (remote->own == NULL)
 		return;
+	cluster = remote->home;
 
 	/* A present since the last round, or the time of an animation frame of a page that had nothing new to draw: the animation frames asked for before it are due. */
 	presents = remote_presents(remote);
@@ -3588,17 +4740,10 @@ remote_round(
 		page_frame_presented(remote->own);
 	}
 
-	/* The network's news, the timers and the images, as one task. */
+	/* The timers and the images, as one task. */
 	agent = vm_heap_agent(remote->own->heap);
 	vm_agent_task_begin(agent);
-	page_advance_time(remote->own, remote_time(remote));
-	now = wb_os_monotonic_ns();
-	reached = net_loader_client_dispatch_until(remote->client, now + REMOTE_DISPATCH_NS);
-	if (reached) {
-		wb_mutex_lock(&remote->lock);
-		remote->rung = 1;
-		wb_mutex_unlock(&remote->lock);
-	}
+	cluster_advance_time(cluster);
 
 	/* What of the frame is shown moved. */
 	remote_seen_give(remote, remote->own, 1);
@@ -3615,9 +4760,7 @@ remote_round(
 		(void)bind_run_presented_frame(remote->own->window, &ran);
 	remote->frame_ran = ran;
 	if (ran) {
-		wb_mutex_lock(&remote->lock);
-		remote->rung = 1;
-		wb_mutex_unlock(&remote->lock);
+		cluster_ring(cluster);
 	} else {
 		/* Brings the page's time up to the frame's. */
 		error = page_set_time(remote->own, remote_time(remote));
@@ -3646,6 +4789,7 @@ remote_show(
 	struct remote_entry *entry)
 {
 	struct view_remotes *remotes;
+	struct view_cluster *cluster;
 	struct page *made;
 	struct vm_agent *agent;
 	float zoom;
@@ -3658,16 +4802,9 @@ remote_show(
 
 	/* The page shown is left for good. */
 	remotes = remote->remotes;
-	if (remote->own != NULL) {
-		agent = vm_heap_agent(remote->own->heap);
-		vm_agent_task_begin(agent);
-		(void)page_unload(remote->own);
-		vm_agent_task_end(agent);
-		remote_forget_page(remote);
-		remote_set_agent(remote, NULL);
-		page_destroy(remote->own);
-		remote->own = NULL;
-	}
+	cluster = remote->home;
+	if (remote->own != NULL)
+		remote_leave_page(remote, 0);
 
 	/* The size and the relatives its parent gives. */
 	wb_mutex_lock(&remotes->lock);
@@ -3682,8 +4819,8 @@ remote_show(
 
 	wb_mutex_unlock(&remotes->lock);
 
-	/* The new page, its heap's stack this thread's. */
-	error = view_make_remote_page(remotes->view, PORTABLE_FRAME_ADDRESS(), width, height, zoom, remote->dark, screen_width, screen_height, &made);
+	/* The new page, in the cluster's heap. */
+	error = cluster_make_page(cluster, remote, width, height, zoom, screen_width, screen_height, &made);
 	if (error != 0)
 		return;
 
@@ -3691,7 +4828,7 @@ remote_show(
 	page_set_yield(made, remote_yield, remote);
 
 	/* Work its own threads are done with (a decoded picture) wakes this frame's thread, which the loader's own client is not. */
-	page_set_wake(made, remote_notify, remote);
+	page_set_wake(made, cluster_notify, cluster);
 
 	/* Its animation frames wait for the presents of the view's drawing; the drawing is ready for its first frame. */
 	page_set_frames_presented(made, 1);
@@ -3704,14 +4841,14 @@ remote_show(
 	if (entry->ancestor_urls_length != 0) {
 		error = wb_buffer_append(&made->embedder_urls, entry->ancestor_urls, entry->ancestor_urls_length);
 		if (error != 0) {
-			page_destroy(made);
+			cluster_drop_page(cluster, made);
 			return;
 		}
 	}
 	if (entry->ancestor_origins_length != 0) {
 		error = wb_buffer_append(&made->embedder_origins, entry->ancestor_origins, entry->ancestor_origins_length);
 		if (error != 0) {
-			page_destroy(made);
+			cluster_drop_page(cluster, made);
 			return;
 		}
 	}
@@ -3720,7 +4857,7 @@ remote_show(
 	bind_window_set_remote(made->window, &remote_child_calls, remote, 1, parent_is_top);
 	error = bind_window_set_embedder_origins(made->window, (const char *)made->embedder_origins.data, made->embedder_origins.length);
 	if (error != 0) {
-		page_destroy(made);
+		cluster_drop_page(cluster, made);
 		return;
 	}
 	remote_seen_give(remote, made, 0);
@@ -3735,7 +4872,6 @@ remote_show(
 	remote->laid_screen_width = screen_width;
 	remote->laid_screen_height = screen_height;
 	remote->press_button = -1;
-	remote_set_agent(remote, vm_heap_agent(made->heap));
 
 	/* The document, its scripts run (one asked to end is no error). */
 	agent = vm_heap_agent(made->heap);
@@ -3757,6 +4893,21 @@ remote_show(
 		error = page_load_bytes(made, entry->body, entry->length, entry->url, entry->mime, entry->mime_length);
 	vm_agent_task_end(agent);
 	(void)error;
+}
+
+/* Leaves the page a frame shows for good (on its cluster's thread), for another document in the cluster or, with gone set, as the frame leaves it: pagehide and unload, then it goes. */
+static void
+remote_leave_page(
+	struct view_remote *remote,
+	int gone)
+{
+	/* Its events. */
+	remote_unload(remote, gone);
+
+	/* The message ports at home in it, then the page. */
+	remote_forget_page(remote);
+	cluster_drop_page(remote->home, remote->own);
+	remote->own = NULL;
 }
 
 /*
@@ -3838,6 +4989,7 @@ remote_input(
 		if (entry->touch == VIEW_REMOTE_TAP_PRESS) {
 			(void)page_pointer_compat(page, PAGE_POINTER_PRESS, entry->contact, &pointer, &canceled);
 			if (!canceled && pointer.button == BROWSER_BUTTON_PRIMARY) {
+				(void)page_range_press(page, &pointer);
 				(void)page_focus_at(page, pointer.x, pointer.y);
 				(void)page_list_box_press(page, &pointer);
 			}
@@ -3845,8 +4997,10 @@ remote_input(
 			return;
 		}
 		(void)page_pointer_compat(page, PAGE_POINTER_RELEASE, entry->contact, &pointer, &canceled);
-		if (pointer.button == BROWSER_BUTTON_PRIMARY)
+		if (pointer.button == BROWSER_BUTTON_PRIMARY) {
 			(void)page_list_box_release(page, canceled);
+			(void)page_range_release(page);
+		}
 		remote_click(remote, &pointer);
 		return;
 	}
@@ -3863,6 +5017,7 @@ remote_input(
 	if (order == 0) {
 		remote->press_button = -1;
 		(void)page_pointer_mouse(page, PAGE_POINTER_LEAVE, &pointer, &canceled);
+		(void)page_range_release(page);
 		return;
 	}
 
@@ -3870,8 +5025,10 @@ remote_input(
 	order = strcmp(entry->type, "mousemove");
 	if (order == 0) {
 		(void)page_pointer_mouse(page, PAGE_POINTER_MOVE, &pointer, &canceled);
-		if (!canceled)
+		if (!canceled) {
 			(void)page_list_box_drag(page, &pointer);
+			(void)page_range_drag(page, &pointer);
+		}
 		return;
 	}
 
@@ -3883,6 +5040,7 @@ remote_input(
 		remote->press_x = pointer.client_x;
 		remote->press_y = pointer.client_y;
 		if (!canceled && pointer.button == BROWSER_BUTTON_PRIMARY) {
+			(void)page_range_press(page, &pointer);
 			(void)page_focus_at(page, pointer.x, pointer.y);
 			(void)page_list_box_press(page, &pointer);
 		}
@@ -3902,8 +5060,10 @@ remote_input(
 
 	/* The release (pointerup and mouseup), then the click, even when mouseup was canceled. */
 	(void)page_pointer_mouse(page, PAGE_POINTER_RELEASE, &pointer, &canceled);
-	if (pointer.button == BROWSER_BUTTON_PRIMARY)
+	if (pointer.button == BROWSER_BUTTON_PRIMARY) {
 		(void)page_list_box_release(page, canceled);
+		(void)page_range_release(page);
+	}
 	if (clicked)
 		remote_click(remote, &pointer);
 }
@@ -4113,6 +5273,7 @@ remote_commit(
 	int changed;
 	int needs_paint;
 	int kept;
+	int reframed;
 	struct page_anchor anchor;
 	int judged;
 	int error;
@@ -4167,12 +5328,16 @@ remote_commit(
 			}
 		}
 		kept = 0;
+		reframed = 0;
 		if (error == 0 && page_paint_kept(page)) {
 			/* The layout stood as it was: the list, or the scene made of it, is the page's still. */
 			page_paint_skip(page);
 			kept = page->paint_taken && remote->scene != NULL && remote->scene_generation == page->paint_generation;
 		} else if (error == 0) {
-			error = page_paint(page);
+			/* Only boxes that turned, or frames inside, moved on: the scene is made again with them; else the list is painted. */
+			reframed = remote_reframe_scene(remote, &made);
+			if (!reframed)
+				error = page_paint(page);
 		}
 		if (error != 0)
 			return;
@@ -4181,10 +5346,19 @@ remote_commit(
 		remote->laid_zoom = zoom;
 		remote->laid_screen_width = screen_width;
 		remote->laid_screen_height = screen_height;
-		if (kept)
+		if (kept || (reframed && made == NULL))
 			changed = 0;
 	} else {
 		needs_paint = page_needs_paint(page);
+		if (needs_paint) {
+			/* Only boxes that turned, or frames inside, moved on: the scene is made again with them. */
+			reframed = remote_reframe_scene(remote, &made);
+			if (reframed) {
+				needs_paint = 0;
+				if (made != NULL)
+					changed = 1;
+			}
+		}
 		if (needs_paint && remote->scene != NULL && remote->scene_generation == page->paint_generation && page_paint_pixels_only(page) &&
 		    paint_scene_renew(remote->scene, &page->text, &made) == 0) {
 			/* A renewal that found no picture changed keeps the scene as it is. */
@@ -4240,6 +5414,51 @@ remote_commit(
 
 	/* The drawing shows it. */
 	view_front_wake_drawing(view_front_of(remotes->view));
+}
+
+/*
+ * Makes a frame's scene again with the maps of the groups of its boxes that turned, and the documents of its own frames painted
+ * anew, when they are all that changed since its page's list went into the scene (page_paint_reframe), as the view's scene is
+ * (view_reframe_scene).  *made is the new scene, or NULL when the one the frame has stands.  Reports whether it did.
+ */
+static int
+remote_reframe_scene(
+	struct view_remote *remote,
+	struct paint_scene **made)
+{
+	struct page *page;
+	int reframable;
+	int pixels;
+	int error;
+
+	/* Only the scene of the page's list, which only its boxes or frames moved on from. */
+	*made = NULL;
+	page = remote->own;
+	if (remote->scene == NULL || remote->scene_generation != page->paint_generation)
+		return 0;
+	reframable = page_paint_reframable(page);
+	if (!reframable)
+		return 0;
+	error = page_paint_reframe(page, remote->scene, made);
+	if (error != 0)
+		return 0;
+	if (*made != NULL)
+		return 1;
+
+	/* The scene stands, but for the pixels of pictures that came since, which are renewed into it. */
+	pixels = page_paint_pixels_only(page);
+	if (!pixels)
+		return 1;
+	error = paint_scene_renew(remote->scene, &page->text, made);
+	if (error != 0)
+		return 0;
+	if (*made != NULL)
+		page_paint_pixels_taken(page);
+	else
+		page_paint_pixels_same(page);
+
+	/* Succeeded: the scene is made, or stands. */
+	return 1;
 }
 
 /* When a frame's next timer, image, picture or media is due on the monotonic clock (UINT64_MAX: none). */
@@ -4340,7 +5559,7 @@ remote_count_document(
 	return count;
 }
 
-/* Lets go of a hold on a frame; the last frees it (its inbox, its client, its scene, its lock). */
+/* Lets go of a hold on a frame; the last frees it (its inbox, its scene, its lock). */
 static void
 remote_release(
 	struct view_remote *remote)
@@ -4360,52 +5579,16 @@ remote_release(
 		remote_entry_free(entry);
 	}
 
-	/* Releases the table of the entries, the lists of the frames it names and the loader's client. */
+	/* Releases the table of the entries, the lists of the frames it names, and what it holds of its parent's. */
 	wb_vector_release(&remote->inbox);
 	wb_vector_release(&remote->parent_slots);
 	wb_vector_release(&remote->top_slots);
-	if (remote->client != NULL)
-		net_loader_client_close(remote->client);
 	paint_scene_release(remote->scene);
 	bind_frame_tally_release(remote->tally);
 	bind_session_release(remote->session);
-	wb_cond_destroy(&remote->changed);
 	wb_cond_destroy(&remote->answered);
 	wb_mutex_destroy(&remote->lock);
 	free(remote);
-}
-
-/* Asks a frame's task to end: the one of a number, or the one under way (0); the frames' lock may be held. */
-static void
-remote_terminate(
-	struct view_remote *remote,
-	uint32_t task)
-{
-	/* The agent stays while its lock is held (its thread lets it go under it). */
-	wb_mutex_lock(&remote->lock);
-
-	if (remote->agent != NULL) {
-		if (task == 0)
-			task = vm_agent_task_current(remote->agent);
-		if (task != 0)
-			vm_agent_request_termination(remote->agent, task);
-	}
-
-	wb_mutex_unlock(&remote->lock);
-}
-
-/* Publishes the agent of a frame's page (NULL as the page goes), on the frame's thread. */
-static void
-remote_set_agent(
-	struct view_remote *remote,
-	struct vm_agent *agent)
-{
-	/* Under its lock. */
-	wb_mutex_lock(&remote->lock);
-
-	remote->agent = agent;
-
-	wb_mutex_unlock(&remote->lock);
 }
 
 /* Copies a string of a length (NUL-terminated). */

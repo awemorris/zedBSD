@@ -51,6 +51,7 @@ static const struct control_type control_types[] = {
     {"checkbox", DOM_CONTROL_CHECKBOX},
     {"radio", DOM_CONTROL_RADIO},
     {"hidden", DOM_CONTROL_HIDDEN},
+    {"range", DOM_CONTROL_RANGE},
     {NULL, DOM_CONTROL_NONE}};
 
 static int control_equal_folded(const struct vm_string *string, const char *ascii);
@@ -148,6 +149,7 @@ dom_control_of(
 	wb_units_init(&control->value);
 	wb_units_init(&control->unedited);
 	wb_units_init(&control->preedit);
+	wb_units_init(&control->composed);
 
 	/* The element owns it from now on. */
 	element->control = control;
@@ -236,8 +238,9 @@ control_selected_by(
 }
 
 /*
- * Tells how a control stands to the :valid and :invalid of its document's
- * sheets (0 when no sheet asks), or less than 0 when that is not known.
+ * Tells how a control stands to the :valid, :invalid, :user-valid and
+ * :user-invalid of its document's sheets (0 when no sheet asks), or less
+ * than 0 when that is not known.
  */
 static int
 control_validity(
@@ -690,10 +693,11 @@ dom_control_free(
 	if (element->control == NULL)
 		return;
 
-	/* The value's units, those before the user's edits and the text being composed, then the state. */
+	/* The value's units, those before the user's edits and the text being composed and the one last told of, then the state. */
 	wb_units_release(&element->control->value);
 	wb_units_release(&element->control->unedited);
 	wb_units_release(&element->control->preedit);
+	wb_units_release(&element->control->composed);
 	if (element->control->check_cache_free != NULL)
 		element->control->check_cache_free(element->control->check_cache);
 	free(element->control);

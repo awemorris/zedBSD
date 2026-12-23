@@ -158,8 +158,7 @@ static const char *const standard_attributes[] = {
 /*
  * The names __has_attribute knows: the attributes that __attribute__ takes
  * without an error.  It is the cpp's own list; the front end keeps its own
- * table, and a unit test checks the two against each other.  fallthrough is
- * not here because __attribute__((fallthrough)) is not read as a statement.
+ * table, and a unit test checks the two against each other.
  */
 static const char *const gnu_attributes[] = {
 	"packed",
@@ -206,7 +205,9 @@ static const char *const gnu_attributes[] = {
 	"no_stack_protector",
 	"constructor",
 	"destructor",
-	"alias"
+	"alias",
+	"fallthrough",
+	"assume"
 };
 
 /*
@@ -270,6 +271,14 @@ static const char *const known_builtins[] = {
 	"__atomic_store_n",
 	"__atomic_exchange_n",
 	"__atomic_compare_exchange_n",
+	"__atomic_load",
+	"__atomic_store",
+	"__atomic_exchange",
+	"__atomic_compare_exchange",
+	"__atomic_test_and_set",
+	"__atomic_clear",
+	"__atomic_fetch_nand",
+	"__atomic_nand_fetch",
 	"__atomic_fetch_add",
 	"__atomic_fetch_sub",
 	"__atomic_fetch_and",
@@ -362,6 +371,27 @@ static const char *const known_libm_bases[] = {
 	"pow", "atan2", "fma", "lround", "lrint", "llround", "llrint", "ilogb",
 	"ldexp", "scalbn", "frexp", "modf", "remquo"
 };
+
+/*
+ * The names after __sync_ of the builtins of the __sync_ family.  Each may
+ * end in _1, _2, _4 or _8, the number of bytes of the object, except
+ * synchronize.  It is the cpp's own list; a unit test checks it against the
+ * front end's table.
+ */
+static const char *const known_sync_bases[] = {
+	"fetch_and_add", "fetch_and_sub", "fetch_and_or", "fetch_and_and",
+	"fetch_and_xor", "fetch_and_nand", "add_and_fetch", "sub_and_fetch",
+	"or_and_fetch", "and_and_fetch", "xor_and_fetch", "nand_and_fetch",
+	"bool_compare_and_swap", "val_compare_and_swap", "lock_test_and_set",
+	"lock_release", "synchronize"
+};
+
+/*
+ * The endings of a __sync_ name that __has_builtin knows.  A name ending in
+ * _16 is not one of them, as no operation of that size is supported.  It is
+ * read-only and lives for the whole run.
+ */
+static const char *const known_sync_sizes[] = { "_1", "_2", "_4", "_8" };
 
 /*
  * A feature that __has_feature and __has_extension know: the first edition
@@ -644,6 +674,7 @@ pp_builtin_value(
 	size_t index;
 	size_t length;
 	size_t base_length;
+	size_t size;
 	int different;
 
 	/* Looks the name up among the builtins. */
@@ -676,6 +707,36 @@ pp_builtin_value(
 					continue;
 
 				different = strncmp(known_libm_bases[index], rest, base_length);
+				if (different == 0)
+					return 1;
+			}
+		}
+	}
+
+	/* An operation of the __sync_ family, plain or with the size of its object. */
+	different = strncmp(name, "__sync_", 7);
+	if (different == 0) {
+		rest = name + 7;
+		for (index = 0;
+		     index < ZC_COUNTOF(known_sync_bases);
+		     index++) {
+			base_length = strlen(known_sync_bases[index]);
+			different = strncmp(known_sync_bases[index], rest, base_length);
+			if (different != 0)
+				continue;
+
+			/* The plain name; every operation but the fence also takes a size. */
+			if (rest[base_length] == '\0')
+				return 1;
+
+			different = strcmp(known_sync_bases[index], "synchronize");
+			if (different == 0)
+				continue;
+
+			for (size = 0;
+			     size < ZC_COUNTOF(known_sync_sizes);
+			     size++) {
+				different = strcmp(rest + base_length, known_sync_sizes[size]);
 				if (different == 0)
 					return 1;
 			}

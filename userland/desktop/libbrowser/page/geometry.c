@@ -148,6 +148,7 @@ static void geometry_child_return(struct page *page, struct geometry_child_lease
 static const struct layout_box *geometry_lease_box(struct page *page, const struct geometry_child_lease *lease, const struct dom_node *node);
 static int geometry_child_size(const struct bind_window *window, double zoom, int *width, int *height);
 static void geometry_overflow(const struct layout_box *box, const struct layout_box *root, int depth, layout_unit *left, layout_unit *top, layout_unit *right, layout_unit *bottom);
+static void geometry_overflow_below(const struct layout_box *box, const struct layout_box *root, int depth, layout_unit *left, layout_unit *top, layout_unit *right, layout_unit *bottom);
 static void geometry_scroll_size(const struct layout_box *first, struct bind_box *box);
 static void geometry_textarea_size(const struct layout_tree *tree, const struct layout_box *first, struct dom_element *element, struct bind_box *box);
 static void geometry_list_box_size(const struct layout_box *first, struct dom_element *element, struct bind_box *box);
@@ -238,7 +239,7 @@ page_pseudo_box(
 	const struct layout_box *first;
 	const struct layout_box *child;
 
-	page = context;
+	page = page_of_document(context, node->document);
 	memset(box, 0, sizeof(*box));
 	if (node->document != page->document || !geometry_layout(page))
 		return 0;
@@ -262,7 +263,7 @@ page_node_box(
 	struct dom_node *node,
 	struct bind_box *box)
 {
-	return geometry_node_box(context, node, box, 0);
+	return geometry_node_box(page_of_document(context, node->document), node, box, 0);
 }
 
 /* The same with what a block scrolls over (bind_host.node_scroll_box), which walks the boxes inside it. */
@@ -272,7 +273,7 @@ page_node_scroll_box(
 	struct dom_node *node,
 	struct bind_box *box)
 {
-	return geometry_node_box(context, node, box, 1);
+	return geometry_node_box(page_of_document(context, node->document), node, box, 1);
 }
 
 /* Finds a node's current geometry, with what a block scrolls over when scroll is nonzero. */
@@ -509,6 +510,7 @@ geometry_clip_up(
 	int *reached)
 {
 	const struct layout_box *up;
+	struct layout_clip_area area;
 	struct bind_margins grown;
 	double step[4];
 	unsigned axes;
@@ -531,9 +533,12 @@ geometry_clip_up(
 			*reached = escape == 0;
 			break;
 		}
-		axes = layout_clip_axes(up);
+		axes = layout_clip_area(up, &area);
 		if (escape == 0 && up->kind == LAYOUT_BLOCK && axes != 0U) {
-			geometry_edges_of(up, 1, step);
+			step[0] = layout_to_px(area.x);
+			step[1] = layout_to_px(area.y);
+			step[2] = step[0] + layout_to_px(area.width);
+			step[3] = step[1] + layout_to_px(area.height);
 			if (scroll_margins != NULL) {
 				geometry_margins_scale(scroll_margins, geometry_own_zoom(up), &grown);
 				geometry_edges_grow(step, &grown);
@@ -773,7 +778,7 @@ page_intersections(
 	int ok;
 
 	/* Nothing is found until the layout says. */
-	page = context;
+	page = page_of_document(context, document);
 	memset(root_rect, 0, 4U * sizeof(double));
 	for (index = 0; index < count; index++) {
 		items[index].found = 0;
@@ -1003,7 +1008,7 @@ page_node_rects(
 	size_t index;
 
 	/* Only the primary document's inline content is listed by line. */
-	page = context;
+	page = page_of_document(context, node->document);
 	*count = 0;
 	if (node->document != page->document || !geometry_layout(page))
 		return 0;
@@ -1060,7 +1065,7 @@ page_caret_rect(
 	struct layout_rect caret;
 	struct layout_finder find;
 
-	page = context;
+	page = page_of_document(context, node->document);
 	if (node->document != page->document || !geometry_layout(page))
 		return 0;
 	find.lookup = geometry_box_lookup;
@@ -1128,7 +1133,7 @@ page_text_rects(
 	size_t index;
 
 	/* Only the primary document's text is laid out here. */
-	page = context;
+	page = page_of_document(context, node->document);
 	*count = 0;
 	if (node->document != page->document || !geometry_layout(page))
 		return 0;
@@ -1198,7 +1203,7 @@ page_grid_tracks(
 	int error;
 
 	/* Child Documents use transient geometry trees and need a separate owned-copy path. */
-	page = context;
+	page = page_of_document(context, node->document);
 	*found = 0;
 	*leading = 0;
 	*repeats = 0;
@@ -1900,7 +1905,7 @@ page_computed_style(
 	struct page *page;
 
 	/* An element outside the document, or out of its flat tree, has no style. */
-	page = context;
+	page = page_of_document(context, element->node.document);
 	for (walk = &element->node; dom_flat_parent_assigned(walk) != NULL; walk = dom_flat_parent_assigned(walk))
 		continue;
 	if (walk != &page->document->node)
@@ -1964,7 +1969,7 @@ page_cascaded_style(
 	int error;
 
 	/* An element outside the document, or out of its flat tree, has no style. */
-	page = context;
+	page = page_of_document(context, element->node.document);
 	for (walk = &element->node; dom_flat_parent_assigned(walk) != NULL; walk = dom_flat_parent_assigned(walk))
 		continue;
 	if (walk != &page->document->node)
@@ -2017,7 +2022,7 @@ page_custom_style(
 	int error;
 
 	/* An element outside the document, or out of its flat tree, has no style. */
-	page = context;
+	page = page_of_document(context, element->node.document);
 	for (walk = &element->node; dom_flat_parent_assigned(walk) != NULL; walk = dom_flat_parent_assigned(walk))
 		continue;
 	if (walk != &page->document->node)
@@ -3054,9 +3059,63 @@ geometry_overflow(
 			*right = x1;
 		if (y1 > *bottom)
 			*bottom = y1;
-		if (!layout_clips(child))
-			geometry_overflow(child, root, depth + 1, left, top, right, bottom);
+		geometry_overflow_below(child, root, depth + 1, left, top, right, bottom);
 	}
+}
+
+/*
+ * Adds what a box's content reaches past the box to a rectangle, as geometry_overflow does: all of it for a box that does
+ * not clip, what its clip leaves (layout_clip_area) for one of overflow: clip, and nothing for one that scrolls.
+ */
+static void
+geometry_overflow_below(
+	const struct layout_box *box,
+	const struct layout_box *root,
+	int depth,
+	layout_unit *left,
+	layout_unit *top,
+	layout_unit *right,
+	layout_unit *bottom)
+{
+	struct layout_clip_area area;
+	layout_unit reach[4];
+	unsigned axes;
+
+	/* Nothing cuts it. */
+	axes = layout_clip_area(box, &area);
+	if (axes == 0U) {
+		geometry_overflow(box, root, depth, left, top, right, bottom);
+		return;
+	}
+
+	/* A box that scrolls, or whose clip is within its border box, shows nothing outside it. */
+	if (box->style->overflow_x != CSS_OVERFLOW_CLIP && box->style->overflow_y != CSS_OVERFLOW_CLIP)
+		return;
+	if (axes == (LAYOUT_CLIP_X | LAYOUT_CLIP_Y) && box->style->clip_margin == 0.0f)
+		return;
+
+	/* The reach of the padding box and the content together, cut on each axis that clips (content past the clip on one axis still counts on the other). */
+	reach[CSS_LEFT] = box->x + box->border[CSS_LEFT];
+	reach[CSS_TOP] = box->y + box->border[CSS_TOP];
+	reach[CSS_RIGHT] = reach[CSS_LEFT] + box->padding[CSS_LEFT] + box->width + box->padding[CSS_RIGHT];
+	reach[CSS_BOTTOM] = reach[CSS_TOP] + box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM];
+	geometry_overflow(box, root, depth, &reach[CSS_LEFT], &reach[CSS_TOP], &reach[CSS_RIGHT], &reach[CSS_BOTTOM]);
+	if ((axes & LAYOUT_CLIP_X) != 0U) {
+		reach[CSS_LEFT] = reach[CSS_LEFT] > area.x ? reach[CSS_LEFT] : area.x;
+		reach[CSS_RIGHT] = reach[CSS_RIGHT] < area.x + area.width ? reach[CSS_RIGHT] : area.x + area.width;
+	}
+	if ((axes & LAYOUT_CLIP_Y) != 0U) {
+		reach[CSS_TOP] = reach[CSS_TOP] > area.y ? reach[CSS_TOP] : area.y;
+		reach[CSS_BOTTOM] = reach[CSS_BOTTOM] < area.y + area.height ? reach[CSS_BOTTOM] : area.y + area.height;
+	}
+
+	/* Content cut to nothing reaches nowhere. */
+	if (reach[CSS_LEFT] >= reach[CSS_RIGHT] || reach[CSS_TOP] >= reach[CSS_BOTTOM])
+		return;
+	*left = reach[CSS_LEFT] < *left ? reach[CSS_LEFT] : *left;
+	*top = reach[CSS_TOP] < *top ? reach[CSS_TOP] : *top;
+	*right = reach[CSS_RIGHT] > *right ? reach[CSS_RIGHT] : *right;
+	*bottom = reach[CSS_BOTTOM] > *bottom ? reach[CSS_BOTTOM] : *bottom;
 }
 
 /*

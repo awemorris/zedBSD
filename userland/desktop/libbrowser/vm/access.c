@@ -128,8 +128,8 @@ static int access_proxy_get_own(struct vm_realm *realm, struct vm_proxy *proxy, 
 static int access_descriptor_compatible(int extensible, int found, const struct vm_descriptor *current, const struct vm_descriptor *descriptor);
 static int access_descriptor_allowed(const struct vm_object *object, int found, const struct vm_descriptor *current, const struct vm_descriptor *descriptor);
 static void access_descriptor_trace(struct vm_heap *heap, void *context);
-static int access_descriptor_field(struct vm_realm *realm, vm_value object, const char *name, uint32_t flag, struct vm_descriptor *descriptor, vm_value *value);
-static int access_descriptor_put(struct vm_realm *realm, struct vm_object *object, const char *name, vm_value value);
+static int access_descriptor_field(struct vm_realm *realm, vm_value object, unsigned which, uint32_t flag, struct vm_descriptor *descriptor, vm_value *value);
+static int access_descriptor_put(struct vm_realm *realm, struct vm_object *object, unsigned which, vm_value value);
 static void access_read_trace(struct vm_heap *heap, void *context);
 static int access_get_receiver(struct vm_realm *realm, vm_value base, vm_value key, vm_value receiver, vm_value *result);
 static int access_get_plain(vm_value base, vm_value key, vm_value *result);
@@ -2385,8 +2385,9 @@ vm_get_own_property(
 /*
  * Reads only an own property's attributes (VM_PROPERTY_*, with
  * VM_PROPERTY_ACCESSOR for an accessor) through the same operation as
- * vm_get_own_property, for a caller that looks at no value: a global
- * object's value made later is not made.  A Proxy's trap gives a whole
+ * vm_get_own_property, for a caller that looks at no value: a value made
+ * later (a global object's data or another object's accessor) is not made.
+ * A Proxy's trap gives a whole
  * descriptor, of which the attributes are kept.
  */
 int
@@ -2931,7 +2932,7 @@ vm_to_property_descriptor(
 
 	/* Convert enumerable before observing any later descriptor field. */
 	field = VM_VALUE_FALSE;
-	status = access_descriptor_field(realm, value, "enumerable", VM_HAS_ENUMERABLE, descriptor, &field);
+	status = access_descriptor_field(realm, value, VM_COMMON_KEY_ENUMERABLE, VM_HAS_ENUMERABLE, descriptor, &field);
 	if (status != 0)
 		goto cleanup;
 	truth = vm_to_boolean(field);
@@ -2940,7 +2941,7 @@ vm_to_property_descriptor(
 
 	/* Configurable follows enumerable and precedes the data value. */
 	field = VM_VALUE_FALSE;
-	status = access_descriptor_field(realm, value, "configurable", VM_HAS_CONFIGURABLE, descriptor, &field);
+	status = access_descriptor_field(realm, value, VM_COMMON_KEY_CONFIGURABLE, VM_HAS_CONFIGURABLE, descriptor, &field);
 	if (status != 0)
 		goto cleanup;
 	truth = vm_to_boolean(field);
@@ -2948,13 +2949,13 @@ vm_to_property_descriptor(
 		descriptor->attributes |= VM_PROPERTY_CONFIGURABLE;
 
 	/* The descriptor tracer retains a fresh value through every later getter. */
-	status = access_descriptor_field(realm, value, "value", VM_HAS_VALUE, descriptor, &descriptor->value);
+	status = access_descriptor_field(realm, value, VM_COMMON_KEY_VALUE, VM_HAS_VALUE, descriptor, &descriptor->value);
 	if (status != 0)
 		goto cleanup;
 
 	/* Writable is converted before any accessor fields are inspected. */
 	field = VM_VALUE_FALSE;
-	status = access_descriptor_field(realm, value, "writable", VM_HAS_WRITABLE, descriptor, &field);
+	status = access_descriptor_field(realm, value, VM_COMMON_KEY_WRITABLE, VM_HAS_WRITABLE, descriptor, &field);
 	if (status != 0)
 		goto cleanup;
 	truth = vm_to_boolean(field);
@@ -2962,7 +2963,7 @@ vm_to_property_descriptor(
 		descriptor->attributes |= VM_PROPERTY_WRITABLE;
 
 	/* A bad getter fails immediately, before HasProperty or Get can inspect the setter. */
-	status = access_descriptor_field(realm, value, "get", VM_HAS_GET, descriptor, &descriptor->getter);
+	status = access_descriptor_field(realm, value, VM_COMMON_KEY_GET, VM_HAS_GET, descriptor, &descriptor->getter);
 	if (status != 0)
 		goto cleanup;
 	callable = vm_value_is_callable(descriptor->getter);
@@ -2974,7 +2975,7 @@ vm_to_property_descriptor(
 	}
 
 	/* Validate the setter immediately after its own read. */
-	status = access_descriptor_field(realm, value, "set", VM_HAS_SET, descriptor, &descriptor->setter);
+	status = access_descriptor_field(realm, value, VM_COMMON_KEY_SET, VM_HAS_SET, descriptor, &descriptor->setter);
 	if (status != 0)
 		goto cleanup;
 	callable = vm_value_is_callable(descriptor->setter);
@@ -3042,7 +3043,7 @@ vm_from_property_descriptor(
 
 	/* A present value retains its identity rather than being cloned. */
 	if ((descriptor->has & VM_HAS_VALUE) != 0U) {
-		status = access_descriptor_put(realm, made, "value", descriptor->value);
+		status = access_descriptor_put(realm, made, VM_COMMON_KEY_VALUE, descriptor->value);
 		if (status != 0)
 			goto cleanup;
 	}
@@ -3052,21 +3053,21 @@ vm_from_property_descriptor(
 		truth = 0;
 		if ((descriptor->attributes & VM_PROPERTY_WRITABLE) != 0U)
 			truth = 1;
-		status = access_descriptor_put(realm, made, "writable", vm_value_boolean(truth));
+		status = access_descriptor_put(realm, made, VM_COMMON_KEY_WRITABLE, vm_value_boolean(truth));
 		if (status != 0)
 			goto cleanup;
 	}
 
 	/* Accessor slots remain ordinary data fields on the representation object. */
 	if ((descriptor->has & VM_HAS_GET) != 0U) {
-		status = access_descriptor_put(realm, made, "get", descriptor->getter);
+		status = access_descriptor_put(realm, made, VM_COMMON_KEY_GET, descriptor->getter);
 		if (status != 0)
 			goto cleanup;
 	}
 
 	/* Setter presence is independent of the getter field. */
 	if ((descriptor->has & VM_HAS_SET) != 0U) {
-		status = access_descriptor_put(realm, made, "set", descriptor->setter);
+		status = access_descriptor_put(realm, made, VM_COMMON_KEY_SET, descriptor->setter);
 		if (status != 0)
 			goto cleanup;
 	}
@@ -3076,7 +3077,7 @@ vm_from_property_descriptor(
 		truth = 0;
 		if ((descriptor->attributes & VM_PROPERTY_ENUMERABLE) != 0U)
 			truth = 1;
-		status = access_descriptor_put(realm, made, "enumerable", vm_value_boolean(truth));
+		status = access_descriptor_put(realm, made, VM_COMMON_KEY_ENUMERABLE, vm_value_boolean(truth));
 		if (status != 0)
 			goto cleanup;
 	}
@@ -3086,7 +3087,7 @@ vm_from_property_descriptor(
 		truth = 0;
 		if ((descriptor->attributes & VM_PROPERTY_CONFIGURABLE) != 0U)
 			truth = 1;
-		status = access_descriptor_put(realm, made, "configurable", vm_value_boolean(truth));
+		status = access_descriptor_put(realm, made, VM_COMMON_KEY_CONFIGURABLE, vm_value_boolean(truth));
 		if (status != 0)
 			goto cleanup;
 	}
@@ -4189,7 +4190,7 @@ access_get_receiver(
 			return 0;
 		}
 
-		/* An ordinary or native own property; a global object's value made later is made, which may run the built-ins written in the language (no page script) and collect. */
+		/* An ordinary or native own property; a value made later is made, which may run the built-ins written in the language (no page script) and collect. */
 		found = vm_object_get_own(holder, key, &property);
 		if (found < 0)
 			return vm_lookup_status(found);
@@ -4588,24 +4589,61 @@ cleanup:
 	return 0;
 }
 
-/* Reads one present descriptor field through the real HasProperty and Get operations. */
+/*
+ * Reads one present descriptor field (which is its common key) through the
+ * HasProperty and Get operations.  Data properties of plain objects are read
+ * from the shapes of the chain, which calls no script and allocates nothing.
+ */
 static int
 access_descriptor_field(
 	struct vm_realm *realm,
 	vm_value object,
-	const char *name,
+	unsigned which,
 	uint32_t flag,
 	struct vm_descriptor *descriptor,
 	vm_value *value)
 {
+	struct vm_object *holder;
 	vm_value key;
 	vm_value has;
+	uint32_t slot;
+	uint32_t attributes;
+	int plain;
+	int found;
 	int status;
 
+	/* The field's name, an atom made with the heap. */
+	key = vm_common_key(realm->heap, which);
+
+	/* Walks the chain while its objects store their own properties; the first object that does not, or an accessor, takes the general way below. */
+	holder = (struct vm_object *)vm_value_as_cell(object);
+	while (holder != NULL) {
+		/* A Proxy, a native view or a value made later answers for itself, and so does a typed array. */
+		plain = access_cache_plain(holder);
+		if (!plain || holder->kind == VM_KIND_TYPED_ARRAY)
+			break;
+
+		/* The object's own property of the name, if it has one. */
+		found = vm_shape_find(holder->shape, key, &slot, &attributes);
+		if (found) {
+			if ((attributes & VM_PROPERTY_ACCESSOR) != 0U)
+				break;
+
+			/* Succeeded: the descriptor has the data property's value. */
+			*value = holder->slots[slot];
+			descriptor->has |= flag;
+			return 0;
+		}
+
+		/* The next object of the chain. */
+		holder = holder->prototype;
+	}
+
+	/* Succeeded: no object of the whole chain has the field. */
+	if (holder == NULL)
+		return 0;
+
 	/* Whether it has the field. */
-	key = vm_key_from_ascii(realm->heap, name);
-	if (key == VM_VALUE_EMPTY)
-		return ENOMEM;
 	status = vm_in(realm, key, object, &has);
 	if (status != 0)
 		return status;
@@ -4627,16 +4665,14 @@ static int
 access_descriptor_put(
 	struct vm_realm *realm,
 	struct vm_object *object,
-	const char *name,
+	unsigned which,
 	vm_value value)
 {
 	vm_value key;
 	int status;
 
-	/* Representation field names are ordinary interned string keys. */
-	key = vm_key_from_ascii(realm->heap, name);
-	if (key == VM_VALUE_EMPTY)
-		return ENOMEM;
+	/* Representation field names are ordinary interned string keys, made with the heap. */
+	key = vm_common_key(realm->heap, which);
 	status = vm_object_define(realm->heap, object, key, value, VM_PROPERTY_DEFAULT);
 	if (status != 0)
 		return status;
@@ -5157,7 +5193,9 @@ access_set_own_property(
 	 * The view has none; the object's own storage may.  A global object's
 	 * value made later may be copied into the descriptor here: the
 	 * assignment looks only at its attributes, and reads the receiver's own
-	 * property again before it writes, so no script sees it.
+	 * property again before it writes, so no script sees it.  An accessor's
+	 * cell is read here, so the accessors of an object with a native view
+	 * (a global object among them) are never made later.
 	 */
 	present = vm_object_get_own_ordinary(object, key, &property);
 	if (present != 0) {

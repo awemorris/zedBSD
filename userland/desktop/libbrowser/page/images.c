@@ -2439,10 +2439,11 @@ images_free(
 	free(image);
 }
 
-/* How many drawings of a vector picture are kept, and the largest one (in pixels on a side, and in all). */
+/* How many drawings of a vector picture are kept (page_svg_render bounds the pixels of each). */
 #define IMAGES_VARIANTS		8U
-#define IMAGES_VARIANT_SIDE	4096
-#define IMAGES_VARIANT_PIXELS	(2 * 1024 * 1024)
+
+/* The shortest side, in pixels, of a drawing that also serves the sizes a pixel off its own. */
+#define IMAGES_SLACK_SIDE	16
 
 /*
  * Gives the inline svg pictures styled by one engine another one (the first
@@ -2639,7 +2640,13 @@ images_variant_spare(
 	return spare;
 }
 
-/* Draws a vector picture's drawing again at another size in its own record (lists may point at it): 0, or an errno value (it is left as it was). */
+/*
+ * Draws a vector picture's drawing again at another size in its own record
+ * (lists may point at it).  width and height are the size it is shown at,
+ * key_width and key_height the size it is found by from now on.
+ *
+ * Returns 0, or an errno value (the drawing is left as it was).
+ */
 static int
 images_variant_redraw(
 	struct page *page,
@@ -2648,7 +2655,9 @@ images_variant_redraw(
 	const struct layout_box *box,
 	const struct dom_element *element,
 	int width,
-	int height)
+	int height,
+	int key_width,
+	int key_height)
 {
 	struct img_bitmap drawn;
 	struct page_svg_paint paint;
@@ -2671,8 +2680,8 @@ images_variant_redraw(
 	}
 	if (error != 0)
 		return error;
-	variant->width = width;
-	variant->height = height;
+	variant->width = key_width;
+	variant->height = key_height;
 	variant->stale = 0;
 	variant->used = page->images_variant_clock;
 	return 0;
@@ -2701,13 +2710,15 @@ page_image_variant(
 	struct page_svg_paint paint;
 	const struct dom_element *element;
 	size_t index;
+	int key_width;
+	int key_height;
+	int shrunk;
+	int slack;
 	int error;
 
 	page = context;
 	image = NULL;
-	if (width < 1 || height < 1 || width > IMAGES_VARIANT_SIDE || height > IMAGES_VARIANT_SIDE ||
-	    (long)width * (long)height > IMAGES_VARIANT_PIXELS ||
-	    (width == base->width && height == base->height)) {
+	if (width < 1 || height < 1 || (width == base->width && height == base->height)) {
 		if (base->pixels == NULL && base->vector)
 			image = images_of_bitmap(page, base);
 		if (image != NULL)
@@ -2732,9 +2743,27 @@ page_image_variant(
 			return base;
 	}
 
+	/*
+	 * A drawing is found by the size it is shown at.  An image shown larger
+	 * than a drawing's bitmap is found by the bitmap's size instead, the
+	 * largest of its ratio, so that one drawing serves every larger size it
+	 * is shown at (a window being resized).  Without a ratio, what it draws
+	 * depends on the size shown itself.
+	 */
+	key_width = width;
+	key_height = height;
+	shrunk = 0;
+	if (element == NULL && !base->no_ratio)
+		shrunk = page_svg_shown_size(&key_width, &key_height);
+
+	/* The whole pixels shown move a ratio a little, but a pixel of a short side is another ratio. */
+	slack = 0;
+	if (shrunk && key_width >= IMAGES_SLACK_SIDE && key_height >= IMAGES_SLACK_SIDE)
+		slack = 1;
+
 	/* One drawn before, again first when the svg changed since. */
 	for (index = 0; index < image->variant_count; index++) {
-		if (image->variants[index]->width != width || image->variants[index]->height != height)
+		if (abs(image->variants[index]->width - key_width) > slack || abs(image->variants[index]->height - key_height) > slack)
 			continue;
 		image->variants[index]->used = page->images_variant_clock;
 		if (image->variants[index]->wait.pending) {
@@ -2762,7 +2791,7 @@ page_image_variant(
 	}
 	if (image->variant_count >= IMAGES_VARIANTS) {
 		made = images_variant_spare(page, image);
-		if (made != NULL && images_variant_redraw(page, image, made, box, element, width, height) == 0)
+		if (made != NULL && images_variant_redraw(page, image, made, box, element, width, height, key_width, key_height) == 0)
 			return &made->bitmap;
 		if (image->inline_svg)
 			images_svg_base_ask(page, image, box);
@@ -2810,8 +2839,8 @@ page_image_variant(
 	}
 
 	/* Each drawing stays where it is (display lists point at it) while the table of them grows. */
-	made->width = width;
-	made->height = height;
+	made->width = key_width;
+	made->height = key_height;
 	made->stale = 0;
 	made->used = page->images_variant_clock;
 	made->bitmap = drawn;
@@ -3273,6 +3302,9 @@ images_svg(
 		}
 		img_bitmap_release(&image->bitmap);
 		image->bitmap = drawn;
+
+		/* The picture at the same address shows otherwise: it takes a new serial, which a map-only repaint looks at. */
+		img_bitmap_renew(&image->bitmap);
 		image->failed = 0;
 		image->blank = page_svg_draws_nothing(element);
 		image->base_wait.pending = 0;
@@ -3517,7 +3549,7 @@ page_canvas_changed(
 	struct page *page;
 
 	/* Only a document the page shows: its own, or that of one of its iframes. */
-	page = context;
+	page = page_of_document(context, element->node.document);
 	if (!page_document_shown(page, element->node.document))
 		return;
 
@@ -3572,7 +3604,7 @@ page_image_host(
 	int error;
 
 	/* Nothing is known of an element of a document the page does not show (its own, or that of one of its frames). */
-	page = context;
+	page = page_of_document(context, element->node.document);
 	if (state != NULL)
 		memset(state, 0, sizeof(*state));
 	if (!page_document_shown(page, element->node.document))
@@ -3681,7 +3713,7 @@ page_image_current(
 	int found;
 	int error;
 
-	page = context;
+	page = page_of_document(context, element->node.document);
 	if (element->ns != DOM_NS_HTML || element->tag != DOM_TAG_IMG || !page_document_shown(page, element->node.document))
 		return 0;
 	wb_buffer_init(&chosen);
@@ -4425,7 +4457,7 @@ page_element_bitmap(
 	int error;
 
 	/* A <video> gives the frame its element holds. */
-	page = context;
+	page = page_of_document(context, element->node.document);
 	*flags = 0;
 	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_VIDEO)
 		return page_media_picture(page, element, flags);

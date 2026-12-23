@@ -314,6 +314,7 @@ bind_fire_key_event(
 
 	/* Whether it repeats, and the modifiers held. */
 	event->repeat = key->repeat;
+	event->composing = key->composing;
 	event->mouse.modifiers = key->modifiers;
 
 	/* The dispatch. */

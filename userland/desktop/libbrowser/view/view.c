@@ -533,6 +533,8 @@ static void view_script_navigation(struct browser_view *view);
 static void view_script_navigation_of(struct browser_view *view, struct page *page, const char *from, int step, size_t history_index);
 static void view_parse_navigation(struct browser_view *view);
 static void view_script_open(struct browser_view *view);
+static void view_script_fullscreen(struct browser_view *view);
+static void view_fullscreen_left(struct browser_view *view);
 static int view_start_request(struct browser_view *view, const char *path, int step, size_t history_index, const char *referrer, int policy, const char *initiator, const char *method, const char *content_type, const unsigned char *body, size_t body_length);
 static int view_open_options(struct browser_view *view, const struct browser_view_options *options);
 static void view_open_release(struct browser_view *view);
@@ -1351,6 +1353,32 @@ browser_view_set_color_scheme(
 }
 
 /*
+ * Tells the view the state of the program's window that the fullscreen
+ * callback asked about (enum browser_fullscreen), when it is answered and
+ * whenever it changes; the page's script takes it at its next rendering
+ * update.
+ */
+void
+browser_view_set_fullscreen(
+	struct browser_view *view,
+	enum browser_fullscreen state)
+{
+	int windowed;
+
+	/* A view of its own threads: the program's thread only queues the state. */
+	windowed = view_front_window(view);
+	if (windowed) {
+		view_front_fullscreen(view, (int)state);
+		return;
+	}
+
+	/* The page shown hears it; with none, nothing asked. */
+	if (view->page == NULL)
+		return;
+	bind_window_set_fullscreen(view->page->window, (int)state);
+}
+
+/*
  * Gives the view the size of the screen it is on, in CSS pixels (the
  * pages' screen and device-width media queries see it); 0 and 0 is not
  * known.
@@ -1505,6 +1533,7 @@ browser_view_timeout(
 	int media;
 	int found;
 	int windowed;
+	int asked;
 
 	/* A view of its own threads keeps its clock on its own thread. */
 	windowed = view_front_window(view);
@@ -1523,6 +1552,11 @@ browser_view_timeout(
 
 	/* An image's event to fire, or a navigation a script asked for, is due at once. */
 	if (page_images_ready(view->page) || bind_navigation_pending(view->page->window))
+		return 0;
+
+	/* So is a full screen a script asked the program for. */
+	asked = bind_window_fullscreen_pending(view->page->window);
+	if (asked)
 		return 0;
 
 	/* A playing video's next picture. */
@@ -1702,7 +1736,7 @@ view_process_round(
 	page_media_process(view->page);
 	view_front_unit_end(phase);
 
-	/* A navigation the scripts asked for (a location, a form's submit, a link they clicked) goes like a followed link, from the URL they gave the page; a new window they asked for goes to the program. */
+	/* A navigation the scripts asked for (a location, a form's submit, a link they clicked) goes like a followed link, from the URL they gave the page; a new window or a full screen they asked for goes to the program. */
 	phase = view_front_unit_begin(view, 1);
 	(void)view_update_location(view);
 	view_script_open(view);
@@ -1710,6 +1744,7 @@ view_process_round(
 		view_front_unit_end(phase);
 		return;
 	}
+	view_script_fullscreen(view);
 	view_script_navigation(view);
 	view_front_unit_end(phase);
 	if (view->page == NULL)
@@ -2087,10 +2122,12 @@ browser_view_pointer_move(
 	error = page_pointer_mouse(view->page, PAGE_POINTER_MOVE, &pointer, &canceled);
 	if (error == 0 && !canceled)
 		error = page_list_box_drag(view->page, &pointer);
+	if (error == 0 && !canceled)
+		error = page_range_drag(view->page, &pointer);
 	if (error != 0)
 		return error;
 
-	/* The page as the listeners and a list box's drag left it is drawn again. */
+	/* The page as the listeners and a list box's or a slider's drag left it is drawn again. */
 	view_changed(view);
 
 	/* Succeeded: the place is kept and the page told. */
@@ -2317,6 +2354,16 @@ view_pointer_button_run(
 		error = view_update_page(view);
 		if (error != 0)
 			return error;
+
+		/* A slider takes the value under the press before the focus moves, so its input comes before focus. */
+		error = page_range_press(view->page, &pointer);
+		if (error != 0)
+			return error;
+
+		/* The boxes as the slider's input listeners left them. */
+		error = view_update_page(view);
+		if (error != 0)
+			return error;
 		if (contact == 0U)
 			error = page_focus_pressed(view->page, pointer.x, pointer.y);
 		else
@@ -2330,6 +2377,13 @@ view_pointer_button_run(
 	/* The main button's release after a press that changed a list box's selection fires input and change, unless mouseup was canceled. */
 	if (!pressed && button == BROWSER_BUTTON_PRIMARY && view->page != NULL) {
 		error = page_list_box_release(view->page, canceled);
+		if (error != 0)
+			return error;
+	}
+
+	/* The release of a slider's press fires change when the value moved (even when mouseup was canceled). */
+	if (!pressed && button == BROWSER_BUTTON_PRIMARY && view->page != NULL) {
+		error = page_range_release(view->page);
 		if (error != 0)
 			return error;
 	}
@@ -2480,6 +2534,11 @@ browser_view_pointer_leave(
 			return error;
 		view_pointer_at(view, view->pointer_x, view->pointer_y, 0, 0U, &pointer);
 		error = page_pointer_mouse(view->page, PAGE_POINTER_LEAVE, &pointer, &canceled);
+		if (error != 0)
+			return error;
+
+		/* No release of a slider that was held will come. */
+		error = page_range_release(view->page);
 		if (error != 0)
 			return error;
 		view_changed(view);
@@ -3553,6 +3612,9 @@ browser_view_settle(
 		if (view->page == NULL)
 			return ENOENT;
 
+		/* A full screen a task asked for goes to the program. */
+		view_script_fullscreen(view);
+
 		/* Ordinary script-only callers retain the existing path without forced layout. */
 		if ((flags & BROWSER_SETTLE_LAYOUT) == 0U && view->page->document->font_set == NULL) {
 			settled = 1;
@@ -3933,6 +3995,7 @@ browser_view_draw(
 	error = view_turn_list(&view->page->paint, view->turn_degrees, &turned, &used);
 	if (error != 0)
 		return error;
+	view->gpu.turned = view->turn_degrees != 0;
 	result = paint_gpu_draw(&view->gpu, used, &view->page->text, view_drawn_scroll(view), framebuffer, extent, wait, signal, NULL);
 	if (used == &turned)
 		wb_vector_release(&turned.items);
@@ -4008,6 +4071,7 @@ browser_view_record(
 	error = view_turn_list(&view->page->paint, view->turn_degrees, &turned, &used);
 	if (error != 0)
 		return error;
+	view->gpu.turned = view->turn_degrees != 0;
 	result = paint_gpu_prepare(&view->gpu, used, &view->page->text, view_drawn_scroll(view), extent, NULL);
 	if (result != VK_SUCCESS) {
 		if (used == &turned)
@@ -4503,6 +4567,7 @@ view_render_gpu(
 	}
 	if (view->video != NULL)
 		view_video_state_open(view->video, commit->serial, &video);
+	view->gpu.turned = view->turn_degrees != 0;
 	result = paint_gpu_prepare_at(&view->gpu, list, &view->render_text, &scroll, extent, view->video != NULL ? &video : NULL);
 	if (view->video != NULL)
 		view_video_state_close(view->video, &video, result == VK_SUCCESS);
@@ -5993,6 +6058,7 @@ view_make_page(
 	page_set_script_time(made, view_script_time, view);
 	page_set_authenticator(made, &view_authenticator_calls, view);
 	page_set_window_opener(made, view->callbacks.open_window != NULL);
+	page_set_program_fullscreen(made, view->callbacks.fullscreen != NULL);
 
 	/* A view opened for a page's request: its documents are born in the sandbox the request left, and the first shown takes the window's name. */
 	page_sandbox_add(made, view->open_sandbox);
@@ -6024,8 +6090,9 @@ view_make_page(
 }
 
 /*
- * Makes the page of a frame of another agent on its thread: its own heap
- * and agent (no frame calls: its iframes keep its agent and its thread),
+ * Makes the page of a frame of another agent on its thread: in the heap
+ * shared with the frames of its agent (no frame calls: its iframes keep its
+ * agent and its thread),
  * the size its parent lays it out at, the view's fonts, its console
  * through the view, the view's loader (its requests go through the
  * calling thread's client), instance and board of videos.
@@ -6040,6 +6107,7 @@ view_make_remote_page(
 	int dark,
 	int screen_width,
 	int screen_height,
+	struct page_heap *shared,
 	struct page **page)
 {
 	struct page *made;
@@ -6047,7 +6115,7 @@ view_make_remote_page(
 
 	/* The page. */
 	*page = NULL;
-	error = page_create(&made, stack_base);
+	error = page_create_in(&made, stack_base, shared);
 	if (error != 0)
 		return error;
 
@@ -6067,6 +6135,7 @@ view_make_remote_page(
 	page_set_instance(made, view->instance);
 	page_set_session_areas(made, &view->session_areas);
 	page_set_window_opener(made, view->callbacks.open_window != NULL);
+	page_set_program_fullscreen(made, view->callbacks.fullscreen != NULL);
 
 	/* Its videos' pictures are taken by the view's presenter and drawn by the view's drawing, not by its thread; no layer shows them. */
 	page_set_video(made, view->video, 0);
@@ -6215,6 +6284,10 @@ view_show_page(
 
 	/* The new page has the focus of the view's program as the view has it (it has no focused element to tell yet). */
 	(void)page_window_focus(page, view->has_focus);
+
+	/* The old document is left: the program's full screen goes with it. */
+	if (view->page != NULL)
+		view_fullscreen_left(view);
 
 	/*
 	 * The new page replaces the old one (kept for Back and Forward, unless it
@@ -6731,6 +6804,7 @@ view_restore(
 		paint_gpu_forget_glyphs(&view->gpu);
 	if (view->gpu_open)
 		paint_gpu_forget_layers(&view->gpu);
+	view_fullscreen_left(view);
 	view_keep(view, view->page, view->history_index);
 
 	/* The page comes back with the view's focus, its scroll, and its clock going on from where it stopped. */
@@ -8784,6 +8858,50 @@ view_script_open(
 }
 
 /*
+ * Hands the program the full screen the page's script asked to enter or to leave (the fullscreen callback); a program
+ * that cannot, or that answers it cannot, gives the script a refusal.
+ */
+static void
+view_script_fullscreen(
+	struct browser_view *view)
+{
+	int taken;
+	int enter;
+	int error;
+
+	/* The request, if any. */
+	taken = bind_take_fullscreen(view->page->window, &enter);
+	if (!taken)
+		return;
+
+	/* The program's answer; one without the callback cannot. */
+	error = ENOTSUP;
+	if (view->callbacks.fullscreen != NULL)
+		error = view->callbacks.fullscreen(view->callbacks.context, view, enter);
+
+	/* A refused enter is told to the script (a leave has nothing to refuse). */
+	if (error != 0 && enter && view->page != NULL)
+		bind_window_set_fullscreen(view->page->window, BROWSER_FULLSCREEN_REFUSED);
+}
+
+/*
+ * Before the page shown is left: its script drops its fullscreen elements with no event, and the program, when the
+ * document held or had asked for the full screen, leaves it.
+ */
+static void
+view_fullscreen_left(
+	struct browser_view *view)
+{
+	int held;
+
+	/* What the document held or asked for. */
+	held = bind_window_fullscreen_left(view->page->window);
+	if (!held || view->callbacks.fullscreen == NULL)
+		return;
+	(void)view->callbacks.fullscreen(view->callbacks.context, view, 0);
+}
+
+/*
  * Opens a page's request for a new window (struct browser_open_request) in a view made for it, as the view's first
  * step: the request's location, with its method and body, and the Referer it gives.  A view of its own threads only
  * queues the load.
@@ -9097,6 +9215,18 @@ view_key_default(
 	if (view->page != NULL) {
 		handled = 0;
 		error = page_select_key(view->page, key, text, view_bind_modifiers(modifiers), &handled);
+		if (error != 0)
+			return error;
+		if (handled) {
+			view_changed(view);
+			return 0;
+		}
+	}
+
+	/* A slider at the focus takes the keys that move its value, so they neither scroll nor step through the history. */
+	if (view->page != NULL) {
+		handled = 0;
+		error = page_range_key(view->page, key, view_bind_modifiers(modifiers), &handled);
 		if (error != 0)
 			return error;
 		if (handled) {

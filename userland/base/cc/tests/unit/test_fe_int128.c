@@ -101,9 +101,11 @@ static struct wide_pair host_fixdfti(double value);
 
 static void test_int128_types(void);
 static void test_int128_refused(void);
+static void test_int128_enumerators_and_labels(void);
 static void test_int128_static_images(void);
 static void test_int128_programs(void);
 static void test_int128_atomics(void);
+static void test_int128_gnu_atomics(void);
 static void test_int128_call_abi(void);
 static void test_int128_varargs(void);
 static void test_int128_runtime_calls(void);
@@ -670,6 +672,85 @@ test_int128_refused(void)
 }
 
 /*
+ * Checks 128-bit constants as enumerator values and case labels.
+ *
+ * Both take a constant that 64 bits hold whatever its sign, 2^63 to 2^64 - 1
+ * in __int128 included.  An enumerator beyond that is an error, and a case
+ * label is converted to the type of the controlling expression, with a
+ * warning when no 64-bit type holds it.
+ */
+static void
+test_int128_enumerators_and_labels(void)
+{
+	static const struct {
+		const char *source;
+		unsigned long errors;
+		const char *message;
+	} cases[] = {
+		/* a fixed underlying type takes every value it holds, and no other */
+		{ "enum E : unsigned long { A = (__int128)0xffffffffffffffffUL };\n_Static_assert(A == 0xffffffffffffffffUL, \"\");\n", 0, NULL },
+		{ "enum E : unsigned long { A = (__int128)0x8000000000000000UL };\n_Static_assert(A == 0x8000000000000000UL, \"\");\n", 0, NULL },
+		{ "enum E : long { A = -((__int128)1 << 63) };\n_Static_assert(A == -0x7fffffffffffffffL - 1, \"\");\n", 0, NULL },
+		{ "enum E : long { A = (__int128)0x8000000000000000UL };\n", 1, NULL },
+		{ "enum E : unsigned long { A = (__int128)-1 };\n", 1, NULL },
+		{ "enum E : int { A = (__int128)1 << 32 };\n", 1, NULL },
+		/* without one, the constants still have a type of at most 64 bits, inside the list too */
+		{ "enum E { A = (__int128)0xffffffffffffffffUL, B = A > 0 };\n_Static_assert(A == 0xffffffffffffffffUL && B == 1, \"\");\n", 0, NULL },
+		{ "enum E { A = (unsigned __int128)0xffffffffffffffffUL, B = A > 0 };\n_Static_assert(sizeof(enum E) == 8 && B == 1, \"\");\n", 0, NULL },
+		{ "enum E { A = (__int128)-5, B = A < 0 };\n_Static_assert(A == -5 && B == 1, \"\");\n", 0, NULL },
+		/* until the list ends a constant that int does not hold keeps the type of its expression, and the one after it takes that type */
+		{ "enum { A = (__int128)0x80000000L, B = sizeof(A) };\n_Static_assert(B == 16 && sizeof(A) == 4, \"\");\n", 0, NULL },
+		{ "enum { A = (__int128)0x80000000L, B = A > -1 };\n_Static_assert(B == 1, \"\");\n", 0, NULL },
+		{ "enum { A = (__int128)0xffffffffffffffffUL, B = (A + 1) == 0 };\n_Static_assert(B == 0, \"\");\n", 0, NULL },
+		{ "enum { A = (__int128)0xffffffffffffffffUL, B = -A < 0 };\n_Static_assert(B == 1, \"\");\n", 0, NULL },
+		{ "enum { A = (__int128)0x7000000000000000L, B = (A * 4) > 0 };\n_Static_assert(B == 1, \"\");\n", 0, NULL },
+		{ "enum { A = (__int128)-0x80000001L, B = A < 0, C = A * 0x100000000L * 4 < 0 };\n_Static_assert(B == 1 && C == 1, \"\");\n", 0, NULL },
+		{ "enum { A = (unsigned __int128)0xffffffffffffffffUL, B = -A > A };\n_Static_assert(B == 1, \"\");\n", 0, NULL },
+		{ "enum { A = (__int128)0x7fffffffffffffffL, B, C = sizeof(B), D = B > 0 };\n_Static_assert(B == 0x8000000000000000UL && C == 16 && D == 1, \"\");\n", 0, NULL },
+		/* a magnitude of more than 64 bits, on either side of zero */
+		{ "enum E { A = (__int128)1 << 64 };\n", 1, "enumerator value is too large" },
+		{ "enum E { A = -((__int128)1 << 64) };\n", 1, "enumerator value is too large" },
+		{ "enum E { A = (unsigned __int128)-1 };\n", 1, "enumerator value is too large" },
+		/* a label that 64 bits hold, and its duplicate after the conversion */
+		{ "int f(unsigned long x) { switch (x) { case (__int128)0xffffffffffffffffUL: return 1; case -1: return 2; } return 0; }\n", 1, "duplicate" },
+		/* a wider label converts: 2^64 to 0, and all ones to -1 */
+		{ "int f(int x) { switch (x) { case (__int128)1 << 64: return 1; } return 0; }\n", 0, "case label value does not fit" },
+		{ "int f(int x) { switch (x) { case -((__int128)1 << 64): return 1; } return 0; }\n", 0, "case label value does not fit" },
+		{ "int f(int x) { switch (x) { case (__int128)1 << 64: return 1; case 0: return 2; } return 0; }\n", 1, "duplicate" }
+	};
+	static const char *const silent[] = {
+		"int f(unsigned long x) { switch (x) { case (__int128)0x8000000000000000UL: return 1; } return 0; }\n",
+		"int f(long x) { switch (x) { case -((__int128)1 << 63): return 1; case (__int128)-1: return 2; } return 0; }\n"
+	};
+	struct fe_test_unit unit;
+	unsigned target;
+	unsigned index;
+	int status;
+
+	for (index = 0; index < sizeof(cases) / sizeof(cases[0]); index++) {
+		for (target = 0; target < TARGET_COUNT; target++)
+			check_source(target_names[target], cases[index].source, cases[index].errors, cases[index].message);
+	}
+
+	/* A label that a 64-bit type holds gets no diagnostic at all. */
+	for (index = 0; index < sizeof(silent) / sizeof(silent[0]); index++) {
+		status = fe_test_open(&unit, "x86_64", silent[index], FE_TEST_NO_CODEGEN);
+		CHECK_I64(status, 0);
+		if (status != 0)
+			continue;
+
+		use_c23(&unit);
+		fe_test_parse(&unit);
+		CHECK_U64(unit.diag_text.length, 0);
+		fe_test_close(&unit);
+	}
+
+	/* The converted labels select their cases. */
+	check_run("static int f(unsigned long x) { switch (x) { case (unsigned __int128)-1: return 1; case (__int128)0x8000000000000000UL: return 2; case (__int128)5: return 4; } return 8; }\n"
+	    "int main(void) { return f(0xffffffffffffffffUL) + f(0x8000000000000000UL) * 4 + f(5) * 8 + f(0) * 8; }\n", 105);
+}
+
+/*
  * Checks the 16-byte images of static objects on the three targets, all little-endian: the low half first.
  */
 static void
@@ -814,6 +895,73 @@ test_int128_atomics(void)
 	strcat(program, runtime[1]);
 	strcat(program, compounds);
 	check_run(program, 0);
+}
+
+/*
+ * Runs the _n forms of the GNU atomic builtins on a 128-bit object, and checks that the operations without a 16-byte form are refused.
+ *
+ * No instruction accesses 16 bytes, so the _n forms call the generic atomic
+ * functions, which the program defines itself and which count their calls:
+ * five calls, one for the load, one for the store, one for the exchange and
+ * two for the compare-exchanges.  The __sync_ operations and the fetch forms
+ * take only what one instruction accesses, so each is one error.
+ */
+static void
+test_int128_gnu_atomics(void)
+{
+	static const char *const runtime[] = {
+		"typedef __int128 T;\n"
+		"static int calls;\n"
+		"static void copy(void *to, const void *from, unsigned long n) { char *t = to; const char *f = from; while (n--) *t++ = *f++; }\n"
+		"void __atomic_load(unsigned long n, void *object, void *result, int order) { calls += n == 16; copy(result, object, n); }\n",
+		"void __atomic_store(unsigned long n, void *object, void *value, int order) { calls += n == 16; copy(object, value, n); }\n"
+		"void __atomic_exchange(unsigned long n, void *object, void *value, void *result, int order) { calls += n == 16; copy(result, object, n); copy(object, value, n); }\n",
+		"_Bool __atomic_compare_exchange(unsigned long n, void *object, void *expected, void *desired, int success, int failure) {\n"
+		"  char *o = object; char *e = expected; unsigned long i;\n"
+		"  calls += n == 16;\n"
+		"  for (i = 0; i < n; i++) if (o[i] != e[i]) { copy(expected, object, n); return 0; }\n"
+		"  copy(object, desired, n); return 1; }\n"
+	};
+	/* The values cross the boundary of the halves; the exit status is the step that failed, or the calls. */
+	static const char *const steps[] = {
+		"static T x;\n"
+		"int main(void) { const T top = (T)1 << 64; T v, e;\n"
+		"  x = top - 1; v = __atomic_load_n(&x, 5); if (v != top - 1) return 11;\n"
+		"  __atomic_store_n(&x, top + 2, 5); if (x != top + 2) return 12;\n"
+		"  v = __atomic_exchange_n(&x, top * 3, 5); if (v != top + 2 || x != top * 3) return 13;\n",
+		"  e = top * 3; if (!__atomic_compare_exchange_n(&x, &e, -1, (T)1 << 64, 5, 5) || x != -1 || e != top * 3) return 14;\n"
+		"  e = top; if (__atomic_compare_exchange_n(&x, &e, 7, 0, 5, 5) || e != -1 || x != -1) return 15;\n"
+		"  return calls; }\n"
+	};
+	static const struct {
+		const char *source;
+		const char *message;
+	} refused[] = {
+		{ "__int128 x; void f(void) { __sync_fetch_and_add(&x, 1); }\n", "'__sync_fetch_and_add' needs an object that is accessed by one instruction" },
+		{ "__int128 x; void f(void) { __sync_bool_compare_and_swap(&x, 0, 1); }\n", "'__sync_bool_compare_and_swap' needs an object that is accessed by one instruction" },
+		{ "unsigned __int128 x; void f(void) { __sync_lock_test_and_set(&x, 1); }\n", "'__sync_lock_test_and_set' needs an object that is accessed by one instruction" },
+		{ "__int128 x; void f(void) { __sync_lock_release(&x); }\n", "'__sync_lock_release' needs an object that is accessed by one instruction" },
+		{ "__int128 x; void f(void) { __atomic_fetch_add(&x, 1, 5); }\n", "'__atomic_fetch_add' needs an object that is accessed by one instruction" },
+		{ "unsigned __int128 x; void f(void) { __atomic_add_fetch(&x, 1, 5); }\n", "'__atomic_add_fetch' needs an object that is accessed by one instruction" },
+		{ "__int128 x; void f(void) { __atomic_nand_fetch(&x, 1, 5); }\n", "'__atomic_nand_fetch' needs an object that is accessed by one instruction" }
+	};
+	static char program[2048];
+	unsigned target;
+	unsigned index;
+
+	strcpy(program, runtime[0]);
+	strcat(program, runtime[1]);
+	strcat(program, runtime[2]);
+	strcat(program, steps[0]);
+	strcat(program, steps[1]);
+	check_run(program, 5);
+
+	for (target = 0; target < TARGET_COUNT; target++) {
+		for (index = 0;
+		     index < sizeof(refused) / sizeof(refused[0]);
+		     index++)
+			check_source(target_names[target], refused[index].source, 1, refused[index].message);
+	}
 }
 
 /*
@@ -1039,9 +1187,11 @@ main(void)
 	/* Runs the tests in the order they are written. */
 	test_int128_types();
 	test_int128_refused();
+	test_int128_enumerators_and_labels();
 	test_int128_static_images();
 	test_int128_programs();
 	test_int128_atomics();
+	test_int128_gnu_atomics();
 	test_int128_call_abi();
 	test_int128_varargs();
 	test_int128_runtime_calls();

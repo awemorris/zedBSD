@@ -767,11 +767,15 @@
     // (mixed, or added for the composite operations), and written back as the text the engine serializes for the same value.
     var R4 = 10000;
     function r4(n) { n = Math.round(n * R4) / R4; return n === 0 ? 0 : n; }
-    var NUMBER_SRC = '[+-]?(?:\\d+\\.?\\d*|\\.\\d+)(?:e[+-]?\\d+)?';
-    var NUM_RE = new RegExp('^(' + NUMBER_SRC + ')$', 'i');
-    var LP_RE = new RegExp('^(' + NUMBER_SRC + ')(px|%)$', 'i');
-    var FR_RE = new RegExp('^(' + NUMBER_SRC + ')fr$', 'i');
-    var CALC_RE = new RegExp('^calc\\(\\s*(' + NUMBER_SRC + ')(px|%)\\s*([+-])\\s*(' + NUMBER_SRC.replace(/\[\+-\]\?/, '') + ')(px|%)\\s*\\)$', 'i');
+    // The expressions that read a number, a length-percentage, a flexible length and a sum of two in calc(), made when one is first
+    // used (a literal, so a page that replaced RegExp changes nothing).
+    var NUM_RE = null, LP_RE = null, FR_RE = null, CALC_RE = null;
+    function numRe() { return NUM_RE || (NUM_RE = /^([+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)$/i); }
+    function lpRe() { return LP_RE || (LP_RE = /^([+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)(px|%)$/i); }
+    function frRe() { return FR_RE || (FR_RE = /^([+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)fr$/i); }
+    function calcRe() {
+      return CALC_RE || (CALC_RE = /^calc\(\s*([+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)(px|%)\s*([+-])\s*((?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)(px|%)\s*\)$/i);
+    }
     // The type of each animatable property: how its value is blended.  A property that is only named in DISCRETE changes at the halfway.
     var TYPE_OF = {
       'flex-grow': 'number+', 'flex-shrink': 'number+', 'order': 'integer', 'flex-basis': 'lp',
@@ -787,30 +791,27 @@
     };
     function animatable(prop) { return TYPE_OF[prop] !== undefined || DISCRETE[prop] === 1; }
     // The keys of a computed declaration that read an animatable property, to its name: the name with each of its hyphens and the
-    // letter after it written either as they are or as that letter in capital (the keys dashOf turns into the name).
-    var ANIMATED_KEY = { __proto__: null };
-    (function () {
-      var names = [], prop, i, keys, k, n, next, at;
-      for (prop in TYPE_OF) if (OBJECT_HAS_OWN(TYPE_OF, prop)) names[names.length] = prop;
-      for (prop in DISCRETE) if (OBJECT_HAS_OWN(DISCRETE, prop)) names[names.length] = prop;
-      for (i = 0; i < names.length; i++) {
-        keys = [''];
-        for (at = 0; at < names[i].length; at++) {
-          next = [];
-          for (k = 0; k < keys.length; k++) {
-            if (names[i][at] === '-' && at + 1 < names[i].length) next[next.length] = keys[k] + names[i][at + 1].toUpperCase();
-            next[next.length] = keys[k] + (names[i][at] === '-' && at + 1 < names[i].length ? names[i].slice(at, at + 2) : names[i][at]);
-          }
-          keys = next;
-          if (names[i][at] === '-' && at + 1 < names[i].length) at++;
-        }
-        for (n = 0; n < keys.length; n++) ANIMATED_KEY[keys[n]] = names[i];
-      }
-    })();
+    // letter after it written either as they are or as that letter in capital (the keys dashOf turns into the name).  A property
+    // added to TYPE_OF or DISCRETE is added here too.
+    var ANIMATED_KEY = { __proto__: null,
+      'flexGrow': 'flex-grow', 'flex-grow': 'flex-grow',
+      'flexShrink': 'flex-shrink', 'flex-shrink': 'flex-shrink',
+      'order': 'order',
+      'flexBasis': 'flex-basis', 'flex-basis': 'flex-basis',
+      'gridTemplateColumns': 'grid-template-columns', 'gridTemplate-columns': 'grid-template-columns', 'grid-templateColumns': 'grid-template-columns', 'grid-template-columns': 'grid-template-columns',
+      'gridTemplateRows': 'grid-template-rows', 'gridTemplate-rows': 'grid-template-rows', 'grid-templateRows': 'grid-template-rows', 'grid-template-rows': 'grid-template-rows',
+      'backdropFilter': 'backdrop-filter', 'backdrop-filter': 'backdrop-filter',
+      'backgroundColor': 'background-color', 'background-color': 'background-color',
+      'color': 'color',
+      'anchorName': 'anchor-name', 'anchor-name': 'anchor-name',
+      'positionAnchor': 'position-anchor', 'position-anchor': 'position-anchor',
+      'positionArea': 'position-area', 'position-area': 'position-area',
+      'positionTryFallbacks': 'position-try-fallbacks', 'positionTry-fallbacks': 'position-try-fallbacks', 'position-tryFallbacks': 'position-try-fallbacks', 'position-try-fallbacks': 'position-try-fallbacks',
+      'positionTryOrder': 'position-try-order', 'positionTry-order': 'position-try-order', 'position-tryOrder': 'position-try-order', 'position-try-order': 'position-try-order' };
     function lpOf(text) {
-      var m = LP_RE.exec(text), px, pct;
+      var m = lpRe().exec(text), px, pct;
       if (m) return m[2] === '%' ? { t: 'lp', px: 0, pct: +m[1], p: true } : { t: 'lp', px: +m[1], pct: 0 };
-      m = CALC_RE.exec(text);
+      m = calcRe().exec(text);
       if (!m) return null;
       px = 0;
       pct = 0;
@@ -829,7 +830,7 @@
     function breadthOf(text) {
       var m;
       text = text.trim();
-      if ((m = FR_RE.exec(text))) return { t: 'fr', v: +m[1] };
+      if ((m = frRe().exec(text))) return { t: 'fr', v: +m[1] };
       m = lpOf(text);
       if (m) return m;
       if (/^(auto|min-content|max-content)$/.test(text)) return { t: 'kw', s: text };
@@ -880,7 +881,7 @@
     function parseValue(type, text) {
       var list, tracks, i, t, filters;
       text = String(text).trim();
-      if (type === 'number' || type === 'number+' || type === 'integer') return NUM_RE.test(text) ? { t: 'num', v: +text } : null;
+      if (type === 'number' || type === 'number+' || type === 'integer') return numRe().test(text) ? { t: 'num', v: +text } : null;
       if (type === 'lp') {
         list = lpOf(text);
         return list || (/^(auto|content|min-content|max-content|fit-content)$/.test(text) ? { t: 'kw', s: text } : { t: 'kw', s: text });
@@ -932,7 +933,7 @@
     // The text of a property's value as getComputedStyle gives it: a number of a numeric property in the engine's writing.
     function shownText(prop, text) {
       var type = TYPE_OF[prop];
-      return (type === 'number' || type === 'number+' || type === 'integer') && NUM_RE.test(text) ? sixDigits(+text) : text;
+      return (type === 'number' || type === 'number+' || type === 'integer') && numRe().test(text) ? sixDigits(+text) : text;
     }
     function valueText(type, v) {
       var i, tracks;

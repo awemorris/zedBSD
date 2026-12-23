@@ -859,6 +859,43 @@ vm_string_copy_old(
 	return copy;
 }
 
+/*
+ * Reports a string with the same characters that is not young: the string
+ * itself when it is old already, and a copy among the old cells otherwise.
+ * It is for a C structure that keeps the string by its address for long: a
+ * young cell such a structure holds stays where it is, and the pool has a
+ * cell less.  Without memory for the copy it is the string itself, which is
+ * as correct.  The caller keeps the string (the copy may collect).
+ */
+struct vm_string *
+vm_string_tenure(
+	struct vm_heap *heap,
+	struct vm_string *string)
+{
+	struct vm_string *copy;
+	int wide;
+
+	/* An old string, and every string while there are no young cells, serves as it is. */
+	if (!vm_heap_is_young(heap, string))
+		return string;
+
+	/* The copy, in the string's form. */
+	wide = (string->flags & VM_STRING_WIDE) != 0;
+	copy = string_alloc(heap, string->length, wide, 1);
+	if (copy == NULL)
+		return string;
+	string_copy_units(copy + 1, wide, string);
+
+	/* The hash goes along when it is known. */
+	if ((string->flags & VM_STRING_HASHED) != 0) {
+		copy->hash = string->hash;
+		copy->flags |= VM_STRING_HASHED;
+	}
+
+	/* The copy has the string's characters. */
+	return copy;
+}
+
 /* Allocates a string's cell, among the old cells when old is set; the characters are left zero (inlined: the common allocation pays no extra call). */
 static PORTABLE_ALWAYS_INLINE struct vm_string *
 string_alloc(

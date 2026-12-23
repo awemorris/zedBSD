@@ -131,10 +131,10 @@ check('call-illegal', called instanceof TypeError, String(called));
 
 // A member of an interface of which the page can have no object throws when it is used: through the prototype,
 // and through a receiver that is no object of the interface (TypeError, Illegal invocation).
-var attribute = getOwn(PerformanceTiming.prototype, 'navigationStart');
+var attribute = getOwn(PerformanceServerTiming.prototype, 'duration');
 check('attribute-accessor', attribute !== undefined && typeof attribute.get === 'function' && attribute.set === undefined &&
-  attribute.enumerable === true && attribute.configurable === true && attribute.get.name === 'get navigationStart', JSON.stringify(attribute));
-var got = thrown(function () { return PerformanceTiming.prototype.navigationStart; });
+  attribute.enumerable === true && attribute.configurable === true && attribute.get.name === 'get duration', JSON.stringify(attribute));
+var got = thrown(function () { return PerformanceServerTiming.prototype.duration; });
 check('attribute-stub-throws', got instanceof TypeError && got.message === 'Illegal invocation', String(got));
 var viaReceiver = thrown(function () { attribute.get.call({}); });
 check('attribute-receiver-throws', viaReceiver instanceof TypeError, String(viaReceiver));

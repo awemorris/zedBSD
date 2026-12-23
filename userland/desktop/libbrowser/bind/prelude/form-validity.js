@@ -90,8 +90,8 @@
       if (native.controlDisabled(el) || inDatalist(el)) return false;
       if (name === 'input') {
         type = el.type;
-        if (type === 'hidden' || type === 'reset' || type === 'button') return false;
-        if (READONLY_TYPES.test(type) && el.hasAttribute('readonly')) return false;
+        if (type === 'hidden' || type === 'reset' || type === 'button' || type === 'image') return false;
+        if (el.hasAttribute('readonly')) return false;
       }
       if (name === 'textarea' && el.hasAttribute('readonly')) return false;
       if (name === 'button' && el.type !== 'submit') return false;
@@ -102,7 +102,7 @@
     }
     function radioGroupMissing(el) {
       var name = el.name, root, list, i, r, required = false;
-      if (name === '') return el.hasAttribute('required') && !el.checked;
+      if (name === '') return false;
       root = el.getRootNode();
       list = typeof root.querySelectorAll === 'function' ? Array.from(root.querySelectorAll('input')) : [];
       if (root !== el && root.nodeType === 1 && local(root) === 'input') list.unshift(root);

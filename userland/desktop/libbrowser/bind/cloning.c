@@ -162,6 +162,9 @@ clone_shallow(
 		if (error != 0)
 			return error;
 
+		/* The copy keeps whether the user had interacted with the control (:user-valid, :user-invalid). */
+		copy_element->user_validity = element->user_validity;
+
 		/* A details copy made open tells of it (its toggle), as one opened later does. */
 		for (index = 0; dom_element_is(copy, DOM_NS_HTML, DOM_TAG_DETAILS) && index < copy_element->attribute_count; index++) {
 			if (copy_element->attributes[index].ns != DOM_NS_NONE ||

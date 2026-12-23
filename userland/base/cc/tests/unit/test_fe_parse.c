@@ -567,7 +567,7 @@ test_parse_statements(void)
 	check_body_with_errors("void", "{ else x; y; }", "(block (expr 0) (expr y))", 1);
 	check_body_with_errors("void", "{ do x; (a); y; }", "(block (do (expr x) (null)) (expr y))", 1);
 	CHECK_U64(body_errors("void", "{ x;"), 1);
-	CHECK_U64(body_errors("void", "{ L: }"), 1);
+	CHECK_U64(body_errors("void", "{ if (a) L: }"), 1);
 	CHECK_U64(body_errors("void", "{ while a) ; }"), 1);
 }
 
@@ -587,9 +587,10 @@ test_parse_switch_labels(void)
 	check_body("void", "{ L: x; goto L; }", "(block (label L (expr x)) (goto L))");
 	check_body("void", "{ goto L; L: x; }", "(block (goto L) (label L (expr x)))");
 	check_body("void", "{ L: ; }", "(block (label L (null)))");
-	check_body("void", "{ M: N: x; }", "(block (label M (label N (expr x))))");
+	check_body("void", "{ L: }", "(block (label L (null)))");
+	check_body("void", "{ M: N: x; }", "(block (label M (null)) (label N (expr x)))");
 	check_body("void", "{ switch (a) { case 'a': x; case 1 + 2: y; } }", "(block (switch a (block (case 97 (expr x)) (case (+ 1 2) (expr y)))))");
-	check_body("void", "{ switch (a) { case 1: case 2: x; } }", "(block (switch a (block (case 1 (case 2 (expr x))))))");
+	check_body("void", "{ switch (a) { case 1: case 2: x; } }", "(block (switch a (block (case 1 (null)) (case 2 (expr x)))))");
 	check_body("void", "{ switch (a) x; }", "(block (switch a (expr x)))");
 
 	/* The case list holds the literal values in source order, with the default, and points back to its statements. */

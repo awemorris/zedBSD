@@ -69,6 +69,9 @@ struct fe_value;
 #define FE_EXT_STATIC_ASSERT_MESSAGE	16U	/* a static assertion without a message: standard from C23 */
 #define FE_EXT_IMAGINARY_CONSTANT	17U	/* a floating constant with the suffix i or j (GNU): never standard */
 #define FE_EXT_INT128			18U	/* __int128 (GNU): never standard */
+#define FE_EXT_LABEL_DECLARATION	19U	/* a declaration right after a label: standard from C23 */
+#define FE_EXT_LABEL_AT_END		20U	/* a label right before the closing brace of a block: standard from C23 */
+#define FE_EXT_ATTRIBUTE_SPECIFIER	21U	/* a [[ ]] attribute specifier: standard from C23 */
 
 /*
  * The deepest nesting the front end reads and checks by recursion: the
@@ -224,7 +227,7 @@ enum fe_punct {
 	FE_P_MUL_ASSIGN, FE_P_DIV_ASSIGN, FE_P_MOD_ASSIGN, FE_P_ADD_ASSIGN,
 	FE_P_SUB_ASSIGN, FE_P_SHL_ASSIGN, FE_P_SHR_ASSIGN, FE_P_AND_ASSIGN,
 	FE_P_XOR_ASSIGN, FE_P_OR_ASSIGN, FE_P_COMMA, FE_P_SEMICOLON, FE_P_ELLIPSIS,
-	FE_P_COLONCOLON		/* :: (C23 6.4.6), in attribute prefixes only; two colons before C23 */
+	FE_P_COLONCOLON		/* :: (C23 6.4.6), in attribute prefixes only; two FE_P_COLON before C23 */
 };
 
 /*
@@ -990,6 +993,7 @@ struct fe_attrs {
 	unsigned call_conv;		/* __attribute__((ms_abi)) or ((sysv_abi)): FE_CC_*; FE_CC_NONE when neither */
 	int call_conv_conflict;		/* both ms_abi and sysv_abi were merged in: the declaration reports the error */
 	int fallthrough;		/* __attribute__((fallthrough)): means something only in a statement made of attributes, so it is not merged into a declaration */
+	int assume;			/* __attribute__((assume(e))): means something only in a statement made of attributes, where e was read and dropped */
 };
 
 /*
@@ -1015,7 +1019,8 @@ struct fe_symbol {
 	int address_taken;		/* & applied, or array/aggregate escaping (sets the slot flag) */
 	int implicit;			/* implicitly declared function (6.3.2.2) */
 	int inline_external;		/* FUNCTION entity, C99 6.7.4p7: some file-scope declaration lacked inline or said extern, so an inline definition is an external definition */
-	uint64_t enum_value;		/* ENUM_CONST: the constant's value in its type, sign- or zero-extended from the type's width to 64 bits */
+	uint64_t enum_value;		/* ENUM_CONST: the constant's value in its type, sign- or zero-extended from the type's width to 64 bits; the low half when the type has 128 bits */
+	int enum_negative;		/* ENUM_CONST: the value is below zero, which enum_value alone does not tell when the type has 128 bits */
 	struct fe_record *record;	/* TAG */
 	struct fe_function *function;	/* FUNCTION entity with a definition: the parsed body, kept until the end of the translation unit */
 	struct fe_attrs attrs;
@@ -1221,6 +1226,16 @@ enum fe_builtin {
 	FE_BUILTIN_COPYSIGN, FE_BUILTIN_COPYSIGNF, FE_BUILTIN_COPYSIGNL,
 	/* __builtin_choose_expr(c, a, b): the one of a and b that the integer constant c selects; the other is not typed */
 	FE_BUILTIN_CHOOSE_EXPR,
+	/* __atomic_fetch_nand and __atomic_nand_fetch (p, v, order): the object becomes ~(old & v) */
+	FE_BUILTIN_ATOMIC_FETCH_NAND, FE_BUILTIN_ATOMIC_NAND_FETCH,
+	/* __atomic_load, _store, _exchange and _compare_exchange: the GNU generic forms, which move the values through pointers */
+	FE_BUILTIN_ATOMIC_LOAD_TO, FE_BUILTIN_ATOMIC_STORE_FROM, FE_BUILTIN_ATOMIC_EXCHANGE_TO, FE_BUILTIN_ATOMIC_CMPXCHG_FROM,
+	/* __atomic_test_and_set(p, order) and __atomic_clear(p, order), which work on one byte */
+	FE_BUILTIN_ATOMIC_TEST_AND_SET, FE_BUILTIN_ATOMIC_CLEAR,
+	/* a __sync_ name as it is looked up; sema turns the call into the operation the name does */
+	FE_BUILTIN_SYNC,
+	/* __sync_bool_compare_and_swap and __sync_val_compare_and_swap (p, old, new) */
+	FE_BUILTIN_SYNC_BOOL_CAS, FE_BUILTIN_SYNC_VAL_CAS,
 	FE_BUILTIN_COUNT
 };
 
@@ -1407,6 +1422,7 @@ struct fe_stmt {
 	const struct fe_stmt_expr_scope *stmt_expr_scope;	/* GOTO: the innermost statement expression the statement is in, NULL for none */
 	struct fe_omp *omp;		/* OMP: the construct (fe_omp.h); NULL for every other kind */
 	struct fe_asm *inline_asm;	/* ASM: the statement; NULL for every other kind */
+	int is_attribute;		/* NULL: made of a statement attribute (fallthrough, assume), so it is a statement like any other to a statement expression that ends with it */
 };
 
 /*
@@ -1610,6 +1626,17 @@ int fe_const_eval(struct fe_ctx *ctx, const struct fe_expr *expr, enum fe_const_
 int fe_const_int(struct fe_ctx *ctx, struct fe_expr *expr, const char *what, uint64_t *value);
 
 /*
+ * Evaluates an integral constant expression as fe_const_int does, and keeps
+ * the whole value.
+ *
+ * Returns 1 with *constant an integer constant of its own type, both halves
+ * of a 128-bit value included, or 0 after an error has been reported.  A
+ * caller that can use a value 64 bits do not hold, such as one that converts
+ * it to another type, asks here.
+ */
+int fe_const_integer(struct fe_ctx *ctx, struct fe_expr *expr, const char *what, struct fe_const *constant);
+
+/*
  * Evaluates the condition of an integral constant expression and tells
  * whether it is not zero, at any width.
  *
@@ -1717,6 +1744,16 @@ int fe_parse_translation_unit(struct fe_ctx *ctx);
  * Current token can begin declaration-specifiers.
  */
 int fe_is_declaration_start(struct fe_ctx *ctx);
+
+/*
+ * Reads past the __extension__ words at the current token that stand before
+ * an attribute: an __attribute__ list or an attribute specifier sequence.
+ * The word marks what follows as an extension that needs no diagnostic,
+ * whatever it is, so the attribute is then read as it is without the word.
+ * Before anything else no token is read.  ctx must not be NULL.  Nothing is
+ * diagnosed.
+ */
+void fe_skip_extension_before_attributes(struct fe_ctx *ctx);
 
 /*
  * Token at distance begins a type-name (6.5.5).
@@ -1922,6 +1959,12 @@ const char *fe_builtin_table_name(size_t index);
 const char *fe_builtin_libm_name(size_t index);
 
 /*
+ * The name after __sync_ of the index-th operation of the __sync_ family, or
+ * NULL past the last one.
+ */
+const char *fe_builtin_sync_name(size_t index);
+
+/*
  * The name of the index-th attribute of the table that __attribute__ reads,
  * or NULL past the last one; *supported is 0 for an attribute that is an
  * error to use.
@@ -2012,11 +2055,12 @@ enum fe_attr_place {
 /*
  * Tells whether an attribute specifier sequence starts at the current token.
  *
- * In C23 (options->standard >= FE_STD_C23), returns 1 when the current
- * token and the next one are both [ (two FE_P_LBRACKET tokens, adjacent or
- * not), and 0 otherwise; before C23 it always returns 0, so [[ is never
- * read as an attribute there.  ctx must not be NULL.  No token is consumed
- * and nothing is diagnosed.
+ * Returns 1 when the current token and the next one are both [ (two
+ * FE_P_LBRACKET tokens, adjacent or not), and 0 otherwise.  The answer is
+ * the same in every edition: before C23 the two brackets are a mistake at
+ * each place that asks, so reading them is an extension that changes no
+ * correct program.  ctx must not be NULL.  No token is consumed and nothing
+ * is diagnosed.
  *
  * Procedure referenced: [C23] 6.7.13.2p1 (attribute-specifier: [ [
  * attribute-list ] ]).
@@ -2027,7 +2071,8 @@ int fe_attr_at_start(struct fe_ctx *ctx);
  * Reads zero or more attribute specifiers [[ attribute-list ]] in a row.
  *
  * Reads while fe_attr_at_start is 1, so a sequence of zero specifiers reads
- * nothing.  An attribute list may hold empty attributes and repeated
+ * nothing.  Before C23 a sequence is reported as an extension when -pedantic
+ * asks.  An attribute list may hold empty attributes and repeated
  * commas.  An attribute token is an identifier or "prefix :: identifier"
  * (a keyword is read as an identifier there, 6.7.13.2p3), and its argument
  * clause is a balanced token sequence of (), [] and {} pairs.  The seven
