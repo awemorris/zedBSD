@@ -254,7 +254,8 @@ object lists and flags that the platform's files define).
 - Kernel objects follow a flag stamp (`$(BUILD)/.kernel-flags`) and the header dependencies the compiler writes
   (`-MMD -MP`).
 - Libc objects work the same way (`$(BUILD)/.libc-flags`).
-- Package stamps have the completion of the sysroot (`SYSROOT_COMPLETE_STAMP`) as an order-only prerequisite.
+- Package stamps depend on the completion of the sysroot (`SYSROOT_COMPLETE_STAMP`): a new C library, start file or
+  compiler runtime runs the make of every package, which links its programs and shared libraries again.
 
 ## 4. `mk/platform-*/`
 
