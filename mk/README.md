@@ -380,7 +380,7 @@ installs them into `build/zcc/bin/`: `cc`, `cpp`, `as` and `ld` (from `userland/
 | File | Contents |
 |---|---|
 | `zcc.mk` | `toolchain-zcc` (build the tools above) and the switch of the userland's commands: with `USERLAND_TOOLCHAIN=zcc`, `USERLAND_CC`, `USERLAND_AS`, `USERLAND_LD`, `USERLAND_AR`, `USERLAND_RANLIB`, `USERLAND_NM`, `USERLAND_READELF`, `USERLAND_STRIP`, `USERLAND_OBJCOPY` and `USERLAND_OBJDUMP` name these tools |
-| `sysroot.mk` | With `USERLAND_TOOLCHAIN=zcc`, gives the libc and sysroot targets of the platform the commands of zcc (target-specific `CC`, `LD`, `AR`, `NM` and `READELF`) and links the program that checks the sysroot without a linker script, which the linker of zcc does not read. It is read after the platform's `libc.mk` and `sysroot.mk` |
+| `sysroot.mk` | With `USERLAND_TOOLCHAIN=zcc`, gives the libc and sysroot targets of the platform the commands of zcc (target-specific `CC`, `LD`, `AR`, `NM` and `READELF`) and links the program that checks the sysroot without a linker script, which the linker of zcc does not read. Those targets also depend, order-only, on zcc's own stamp, so zcc is brought up to date before they are made. It is read after the platform's `libc.mk` and `sysroot.mk` |
 | `Makefile` | A stand-alone entry point (`make -C mk/toolchain-zcc`, which builds `toolchain-zcc`) |
 
 `USERLAND_TOOLCHAIN` (`llvm` by default, set in `mk/config.mk`) chooses the commands that build libc, the sysroot and the
