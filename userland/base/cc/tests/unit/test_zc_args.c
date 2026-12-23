@@ -320,13 +320,13 @@ test_refused(void)
 	check_refused(2, argv, "it has a NUL character");
 }
 
-/* Checks long files: one long argument, many arguments, and a file without an end. */
+/* Checks long files: one long argument, many arguments, a file without an end, and files that are too long together. */
 static void
 test_long(void)
 {
 	struct zc_args args;
 	struct zc_buf text;
-	char *argv[3];
+	char *argv[5];
 	char error[256];
 	unsigned index;
 	int different;
@@ -360,6 +360,21 @@ test_long(void)
 	/* A device that never ends is stopped at the limit. */
 	argv[1] = "@/dev/zero";
 	check_refused(2, argv, "the response files hold more than 67108864 bytes");
+
+	/* The limit is that of all the files together: two of 22 MiB are read, and three are not. */
+	zc_buf_init(&text);
+	for (index = 0; index < 22UL * 1024UL * 1024UL; index++)
+		zc_buf_putc(&text, ' ');
+	zc_buf_putc(&text, 'z');
+	write_bytes("third", (const char *)text.data, text.length);
+	zc_buf_free(&text);
+	argv[1] = "@third";
+	argv[2] = "@third";
+	argv[3] = NULL;
+	check_expansion(3, argv, "[z][z]");
+	argv[3] = "@third";
+	argv[4] = NULL;
+	check_refused(4, argv, "response file `third': the response files hold more than 67108864 bytes");
 }
 
 /*
