@@ -1216,6 +1216,29 @@ position_carried_limits(
 }
 
 /*
+ * Tells whether a width that a box's ratio gives is raised to the narrowest
+ * width of its content: it has no minimum of its own, and it does not scroll
+ * (clip does not make it a scroll container).
+ */
+int
+layout_ratio_floors(
+	const struct layout_box *box)
+{
+	/* A minimum of its own takes the floor's place. */
+	if (box->style->min_width.unit != CSS_UNIT_AUTO)
+		return 0;
+
+	/* Neither axis may scroll or hide. */
+	if (box->style->overflow_x != CSS_OVERFLOW_VISIBLE && box->style->overflow_x != CSS_OVERFLOW_CLIP)
+		return 0;
+	if (box->style->overflow_y != CSS_OVERFLOW_VISIBLE && box->style->overflow_y != CSS_OVERFLOW_CLIP)
+		return 0;
+
+	/* Succeeded: the content holds the width up. */
+	return 1;
+}
+
+/*
  * Raises a width that a box's ratio gives to the narrowest width of its
  * content, which is its automatic minimum when it shows its overflow and has
  * no minimum of its own.  The content is measured without the ratio, but
@@ -1230,14 +1253,12 @@ layout_ratio_floor(
 	struct position_widths saved;
 	struct css_style *own;
 	layout_unit least;
+	int floors;
 	int error;
 
-	/* A box with a minimum, or one that scrolls (clip does not make it a scroll container), has no such floor. */
-	if (box->style->min_width.unit != CSS_UNIT_AUTO)
-		return 0;
-	if (box->style->overflow_x != CSS_OVERFLOW_VISIBLE && box->style->overflow_x != CSS_OVERFLOW_CLIP)
-		return 0;
-	if (box->style->overflow_y != CSS_OVERFLOW_VISIBLE && box->style->overflow_y != CSS_OVERFLOW_CLIP)
+	/* A box with a minimum, or one that scrolls, has no such floor. */
+	floors = layout_ratio_floors(box);
+	if (!floors)
 		return 0;
 
 	/* The content's narrowest width. */
@@ -2391,6 +2412,7 @@ position_height_carried(
 	const struct css_style *style;
 	layout_unit basis;
 	layout_unit height;
+	int floors;
 
 	/* Only a horizontal box with a ratio, not a picture. */
 	style = child->style;
@@ -2407,9 +2429,8 @@ position_height_carried(
 
 	/* The width it gives. */
 	*width = position_carry(child, position_fixed_frame(child), height);
-	if (child->min_content_known && *width < child->min_content &&
-	    style->min_width.unit == CSS_UNIT_AUTO &&
-	    style->overflow_x == CSS_OVERFLOW_VISIBLE && style->overflow_y == CSS_OVERFLOW_VISIBLE)
+	floors = layout_ratio_floors(child);
+	if (floors && child->min_content_known && *width < child->min_content)
 		*width = child->min_content;
 	return 1;
 }

@@ -1405,6 +1405,9 @@ block_width_known(
 	const struct layout_box *box)
 {
 	const struct css_style *style;
+	layout_unit carried;
+	int floors;
+	int definite;
 
 	/* A picture, a table, a width or a limit made of the content, a box with coordinates of its own. */
 	style = box->style;
@@ -1415,9 +1418,16 @@ block_width_known(
 	if (block_is_intrinsic(&style->width) || block_is_intrinsic(&style->min_width) || block_is_intrinsic(&style->max_width))
 		return 0;
 
-	/* An aspect-ratio's width may be raised to the content's narrowest, which only a layout measures. */
-	if (style->width.unit == CSS_UNIT_AUTO && style->aspect_ratio > 0.0f)
-		return 0;
+	/*
+	 * A width that an aspect-ratio carries over from a definite height may be raised to the content's narrowest, which
+	 * only a layout measures.
+	 */
+	if (style->width.unit == CSS_UNIT_AUTO && style->aspect_ratio > 0.0f) {
+		floors = layout_ratio_floors(box);
+		definite = layout_carried_width(tree, box, &carried);
+		if (floors && definite)
+			return 0;
+	}
 	if (style->width.unit == CSS_UNIT_AUTO && block_is_button(box))
 		return 0;
 	if (layout_logical_wanted(tree, box))
