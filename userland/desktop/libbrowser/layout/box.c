@@ -5681,6 +5681,8 @@ box_anonymous_style(
 	style->pointer_events = parent->pointer_events;
 	style->inert = parent->inert;
 	style->image_rendering = parent->image_rendering;
+	style->color_scheme = parent->color_scheme;
+	style->scheme_dark = parent->scheme_dark;
 	style->orphans = parent->orphans;
 	style->widows = parent->widows;
 	style->orphans_target = parent->orphans_target;

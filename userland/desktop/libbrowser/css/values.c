@@ -250,6 +250,7 @@ static const struct values_name values_names[] = {
 	{ "text-decoration-color", CSS_PROP_TEXT_DECORATION_COLOR },
 	{ "text-decoration-thickness", CSS_PROP_TEXT_DECORATION_THICKNESS },
 	{ "text-underline-offset", CSS_PROP_TEXT_UNDERLINE_OFFSET },
+	{ "color-scheme", CSS_PROP_COLOR_SCHEME },
 	{ "list-style-type", CSS_PROP_LIST_STYLE_TYPE },
 	{ "list-style-position", CSS_PROP_LIST_STYLE_POSITION },
 	{ "top", CSS_PROP_TOP },
@@ -1802,6 +1803,39 @@ css_property_lookup(
 	return -1;
 }
 
+/* The properties that take colors without "color" in their names, as shorthands or as lists of values. */
+static const char *const values_color_properties[] = {
+	"background", "background-image", "border", "border-top", "border-right", "border-bottom", "border-left",
+	"border-block", "border-block-start", "border-block-end", "border-inline", "border-inline-start", "border-inline-end",
+	"outline", "text-decoration", "text-emphasis", "column-rule", "-webkit-text-stroke", "box-shadow", "text-shadow", "fill",
+	"stroke", "filter", "backdrop-filter", "border-image", "border-image-source", "mask", "mask-image", "list-style",
+	"list-style-image", NULL
+};
+
+/*
+ * Tells whether a property (by its number, a longhand's or a shorthand's) takes colors: one of its names, the aliases
+ * too, has "color" in it or is one of the shorthands and lists that hold them.
+ */
+int
+css_property_takes_color(
+	int property)
+{
+	size_t index;
+	size_t at;
+
+	for (index = 0; values_names[index].name != NULL; index++) {
+		if (values_names[index].property != property)
+			continue;
+		if (strstr(values_names[index].name, "color") != NULL)
+			return 1;
+		for (at = 0; values_color_properties[at] != NULL; at++) {
+			if (strcmp(values_names[index].name, values_color_properties[at]) == 0)
+				return 1;
+		}
+	}
+	return 0;
+}
+
 /*
  * Gives the first longhand a property stands for: a longhand itself, a
  * shorthand the first of those a CSS-wide keyword of it declares.  -1 for
@@ -2640,10 +2674,8 @@ values_color_mix_function(
 }
 
 /*
- * Parses light-dark(a, b) into its first color.  Neither the color-scheme
- * property nor the color-scheme meta is supported, so every element's used
- * color scheme is light, which picks the first color; the second must still
- * be a color.
+ * Parses light-dark(a, b) into its first color, the light scheme's; the second must still be a color.  A declaration with
+ * light-dark() is read again in the element's used color scheme, which picks the color (the cascade does).
  */
 static int
 values_light_dark_function(
@@ -2676,10 +2708,163 @@ values_light_dark_function(
 	return css_parse_color(&tokens[1], index - 1U, color);
 }
 
+/* One system color: its name, and its color in the light scheme and in the dark one (0xAARRGGBB). */
+struct values_system_color {
+	const char *name;
+	uint32_t light;
+	uint32_t dark;
+};
+
+/* The system colors (names in lower case, which css_ident_equal reads), by their values in the two schemes; the old names have those of the ones they stand for. */
+static const struct values_system_color values_system_colors[] = {
+	{ "canvas", 0xffffffffU, 0xff121212U },
+	{ "canvastext", 0xff000000U, 0xffffffffU },
+	{ "linktext", 0xff0000eeU, 0xff9e9effU },
+	{ "visitedtext", 0xff551a8bU, 0xffd0adf0U },
+	{ "activetext", 0xffff0000U, 0xffff0000U },
+	{ "buttonface", 0xffefefefU, 0xff6b6b6bU },
+	{ "buttontext", 0xff000000U, 0xffffffffU },
+	{ "buttonborder", 0xff000000U, 0xffffffffU },
+	{ "field", 0xffffffffU, 0xff3b3b3bU },
+	{ "fieldtext", 0xff000000U, 0xffffffffU },
+	{ "highlight", 0xcc0041c6U, 0xcc0041c6U },
+	{ "highlighttext", 0xffffffffU, 0xffffffffU },
+	{ "selecteditem", 0xff1967d2U, 0xff99c8ffU },
+	{ "selecteditemtext", 0xffffffffU, 0xff3b3b3bU },
+	{ "mark", 0xffffff00U, 0xffffff00U },
+	{ "marktext", 0xff000000U, 0xff000000U },
+	{ "graytext", 0xff808080U, 0xff808080U },
+	{ "inactivecaptiontext", 0xff808080U, 0xff808080U },
+	{ "accentcolor", 0xff0075ffU, 0xff0075ffU },
+	{ "accentcolortext", 0xffffffffU, 0xffffffffU },
+	{ "activecaption", 0xffffffffU, 0xff121212U },
+	{ "appworkspace", 0xffffffffU, 0xff121212U },
+	{ "background", 0xffffffffU, 0xff121212U },
+	{ "inactivecaption", 0xffffffffU, 0xff121212U },
+	{ "infobackground", 0xffffffffU, 0xff121212U },
+	{ "menu", 0xffffffffU, 0xff121212U },
+	{ "scrollbar", 0xffffffffU, 0xff121212U },
+	{ "window", 0xffffffffU, 0xff121212U },
+	{ "activeborder", 0xff000000U, 0xffffffffU },
+	{ "captiontext", 0xff000000U, 0xffffffffU },
+	{ "inactiveborder", 0xff000000U, 0xffffffffU },
+	{ "infotext", 0xff000000U, 0xffffffffU },
+	{ "menutext", 0xff000000U, 0xffffffffU },
+	{ "threeddarkshadow", 0xff000000U, 0xffffffffU },
+	{ "threedhighlight", 0xff000000U, 0xffffffffU },
+	{ "threedlightshadow", 0xff000000U, 0xffffffffU },
+	{ "threedshadow", 0xff000000U, 0xffffffffU },
+	{ "windowframe", 0xff000000U, 0xffffffffU },
+	{ "windowtext", 0xff000000U, 0xffffffffU },
+	{ "buttonhighlight", 0xffefefefU, 0xff6b6b6bU },
+	{ "buttonshadow", 0xffefefefU, 0xff6b6b6bU },
+	{ "threedface", 0xffefefefU, 0xff6b6b6bU },
+	{ NULL, 0, 0 }
+};
+
+/*
+ * Looks up a system color by its name (ASCII case-blind): its color in the dark scheme when dark is nonzero, else in the light
+ * one.  EINVAL for a token that is no system color's name.
+ */
+int
+css_system_color(
+	const struct css_token *token,
+	int dark,
+	uint32_t *color)
+{
+	size_t index;
+
+	/* The names are 4 to 19 letters. */
+	if (token->type != CSS_TOKEN_IDENT || token->length < 4U || token->length > 19U)
+		return EINVAL;
+	for (index = 0; values_system_colors[index].name != NULL; index++) {
+		if (!css_ident_equal(token, values_system_colors[index].name))
+			continue;
+		*color = dark ? values_system_colors[index].dark : values_system_colors[index].light;
+		return 0;
+	}
+	return EINVAL;
+}
+
+/* Reads the content of a color-scheme meta as the bits the property would have: normal, an invalid content and one without light or dark give 0. */
+unsigned
+css_color_scheme_bits(
+	const uint16_t *units,
+	size_t length)
+{
+	static const char *const words[] = { "normal", "only", "light", "dark" };
+	size_t start;
+	size_t end;
+	size_t index;
+	size_t word;
+	size_t count;
+	unsigned bits;
+	int kind;
+	int only_at;
+	int normal;
+	unsigned c;
+
+	bits = 0U;
+	count = 0U;
+	only_at = -1;
+	normal = 0;
+	start = 0;
+	while (start < length) {
+		/* The next word, between spaces. */
+		if (units[start] == ' ' || units[start] == '\t' || units[start] == '\n' || units[start] == '\r' || units[start] == '\f') {
+			start++;
+			continue;
+		}
+		for (end = start; end < length && units[end] != ' ' && units[end] != '\t' && units[end] != '\n' && units[end] != '\r' && units[end] != '\f'; end++) {
+			c = units[end];
+			if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c >= 0x80U))
+				return 0U;
+		}
+
+		/* A known word, in any case. */
+		kind = -1;
+		for (word = 0; word < 4U; word++) {
+			if (strlen(words[word]) != end - start)
+				continue;
+			for (index = 0; index < end - start; index++) {
+				c = units[start + index];
+				if (c >= 'A' && c <= 'Z')
+					c += 'a' - 'A';
+				if (c != (unsigned)words[word][index])
+					break;
+			}
+			if (index == end - start)
+				kind = (int)word;
+		}
+		if (kind == 0)
+			normal = 1;
+		else if (kind == 1) {
+			if (only_at >= 0)
+				return 0U;
+			only_at = (int)count;
+		} else if (kind == 2)
+			bits |= CSS_COLOR_SCHEME_LIGHT;
+		else if (kind == 3)
+			bits |= CSS_COLOR_SCHEME_DARK;
+		count++;
+		start = end;
+	}
+
+	/* The same rules as the property's value. */
+	if (count == 0U || (normal && count != 1U))
+		return 0U;
+	if (only_at >= 0) {
+		if (count < 2U || (only_at != 0 && only_at != (int)count - 1))
+			return 0U;
+		bits |= CSS_COLOR_SCHEME_ONLY;
+	}
+	return bits;
+}
+
 /*
  * Parses a color of the forms packed to 8-bit sRGB as they are read: a named
- * color, transparent, currentcolor, #rgb, #rgba, #rrggbb, #rrggbbaa, rgb(),
- * rgba(), hsl(), hsla() or light-dark().
+ * color, a system color (in the light scheme), transparent, currentcolor,
+ * #rgb, #rgba, #rrggbb, #rrggbbaa, rgb(), rgba(), hsl(), hsla() or light-dark().
  */
 static int
 values_legacy_color(
@@ -2726,6 +2911,10 @@ values_legacy_color(
 				return 0;
 			}
 		}
+
+		/* The system colors, in the light scheme: a declaration that takes them is read again in the element's own scheme. */
+		if (css_system_color(token, 0, color) == 0)
+			return 0;
 
 		/* An unknown word is not a color. */
 		return EINVAL;
@@ -6035,6 +6224,50 @@ values_single(
 			return error;
 
 		/* Succeeded: the selected native scalar component was parsed. */
+		return 0;
+	}
+
+	/* color-scheme takes normal, or light, dark and other names in any order, and only at the start or at the end. */
+	if (property == CSS_PROP_COLOR_SCHEME) {
+		size_t at;
+		size_t words_seen;
+		unsigned bits;
+		int only_at;
+		int normal;
+
+		bits = 0U;
+		words_seen = 0U;
+		only_at = -1;
+		normal = 0;
+		for (at = 0; at < count; at++) {
+			if (tokens[at].type == CSS_TOKEN_WHITESPACE)
+				continue;
+			if (tokens[at].type != CSS_TOKEN_IDENT)
+				return EINVAL;
+			if (css_ident_equal(&tokens[at], "normal")) {
+				normal = 1;
+			} else if (css_ident_equal(&tokens[at], "only")) {
+				if (only_at >= 0)
+					return EINVAL;
+				only_at = (int)words_seen;
+			} else if (css_ident_equal(&tokens[at], "light")) {
+				bits |= CSS_COLOR_SCHEME_LIGHT;
+			} else if (css_ident_equal(&tokens[at], "dark")) {
+				bits |= CSS_COLOR_SCHEME_DARK;
+			}
+			words_seen++;
+		}
+
+		/* normal stands alone; only comes with another word, first or last. */
+		if (words_seen == 0U || (normal && words_seen != 1U))
+			return EINVAL;
+		if (only_at >= 0) {
+			if (words_seen < 2U || (only_at != 0 && only_at != (int)words_seen - 1))
+				return EINVAL;
+			bits |= CSS_COLOR_SCHEME_ONLY;
+		}
+		value->kind = CSS_VALUE_KEYWORD;
+		value->keyword = (int)bits;
 		return 0;
 	}
 

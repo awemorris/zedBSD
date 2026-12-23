@@ -60,8 +60,9 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* The canvas color when neither the root nor the body has a background: white. */
+/* The canvas color when neither the root nor the body has a background: white, or the dark scheme's. */
 #define LIST_CANVAS_DEFAULT	0xffffffffU
+#define LIST_CANVAS_DEFAULT_DARK	0xff121212U
 
 /* How many spaces a tab stands for in preserved whitespace (as in the layout). */
 #define LIST_TAB_SPACES		8
@@ -125,15 +126,28 @@
  * (0xAARRGGBB): a checkbox's frame and inside, a checked one's fill, and a
  * field's placeholder.
  */
-#define LIST_FRAME_COLOR	0xff767676U
-#define LIST_FIELD_COLOR	0xffffffffU
-#define LIST_CHECKED_COLOR	0xff0075ffU
 #define LIST_PLACEHOLDER_COLOR	0xff757575U
-#define LIST_ROW_CHOSEN_COLOR	0xffc8c8c8U
-#define LIST_ROW_CHOSEN_TEXT	0xff323232U
-#define LIST_ROW_DISABLED_TEXT	0xff6d6d6dU
-#define LIST_ROW_ACTIVE_COLOR	0xff1967d2U
-#define LIST_ROW_ACTIVE_TEXT	0xffffffffU
+
+/* The colors of those controls in one color scheme: a checkbox's frame, inside, checked fill and mark, and a list's rows. */
+struct list_control_colors {
+	uint32_t frame;
+	uint32_t field;
+	uint32_t checked;
+	uint32_t mark;
+	uint32_t row_chosen;
+	uint32_t row_chosen_text;
+	uint32_t row_disabled_text;
+	uint32_t row_active;
+	uint32_t row_active_text;
+};
+
+/* The controls' colors in the light scheme and in the dark one. */
+static const struct list_control_colors list_control_light = {
+	0xff767676U, 0xffffffffU, 0xff0075ffU, 0xffffffffU, 0xffc8c8c8U, 0xff323232U, 0xff6d6d6dU, 0xff1967d2U, 0xffffffffU
+};
+static const struct list_control_colors list_control_dark = {
+	0xff858585U, 0xff3b3b3bU, 0xff99c8ffU, 0xff3b3b3bU, 0xff545454U, 0xffffffffU, 0xffaaaaaaU, 0xff99c8ffU, 0xff3b3b3bU
+};
 
 /* The character a password field shows for each of its characters. */
 #define LIST_PASSWORD_BULLET	0x2022U
@@ -300,6 +314,7 @@ struct list_border_part {
 };
 
 static const struct layout_box *list_canvas(const struct layout_tree *tree, uint32_t *color);
+static uint32_t list_canvas_default(const struct layout_tree *tree);
 static int paint_build_items(struct paint_list *list, const struct layout_tree *tree);
 static void list_box(struct list_walk *walk, const struct layout_box *box, const struct layout_box *layer, int depth);
 static void list_box_part(struct list_walk *walk, const struct layout_box *box, const struct layout_box *layer, int depth, int part);
@@ -599,7 +614,7 @@ paint_build_items(
 		walk.loop_groups = 1;
 	}
 	if (tree->transition != NULL && tree->transition->show && tree->transition->count != 0 && tree->transition->names[0].is_root) {
-		list->canvas_color = LIST_CANVAS_DEFAULT;
+		list->canvas_color = list_canvas_default(tree);
 		walk.canvas_box = NULL;
 		error = layout_stacking_order(tree, &order_vt, &flow_index);
 		if (error != 0) {
@@ -1575,6 +1590,16 @@ paint_clips_top(
 	return &clips->stack[clips->depth];
 }
 
+/* The canvas color when nothing gives one: white, or the dark scheme's when the root is used in it. */
+static uint32_t
+list_canvas_default(
+	const struct layout_tree *tree)
+{
+	if (tree->root != NULL && tree->root->style != NULL && tree->root->style->scheme_dark)
+		return LIST_CANVAS_DEFAULT_DARK;
+	return LIST_CANVAS_DEFAULT;
+}
+
 /*
  * Finds the canvas color: the root's background, or when the root has
  * none, the body's.  Reports the box whose background it took, so the walk
@@ -1589,8 +1614,8 @@ list_canvas(
 	const struct dom_element *element;
 	int is_body;
 
-	/* White unless a background is found. */
-	*color = LIST_CANVAS_DEFAULT;
+	/* White (the dark scheme's color in the dark scheme) unless a background is found. */
+	*color = list_canvas_default(tree);
 	if (tree->root == NULL)
 		return NULL;
 
@@ -1598,7 +1623,7 @@ list_canvas(
 	if ((tree->root->style->background_color >> 24) != 0 || layout_box_has_background(tree->root)) {
 		*color = tree->root->style->background_color;
 		if ((*color >> 24) == 0)
-			*color = LIST_CANVAS_DEFAULT;
+			*color = list_canvas_default(tree);
 		return tree->root;
 	}
 
@@ -1622,7 +1647,7 @@ list_canvas(
 	/* The body's background is the canvas's. */
 	*color = body->style->background_color;
 	if ((*color >> 24) == 0)
-		*color = LIST_CANVAS_DEFAULT;
+		*color = list_canvas_default(tree);
 	return body;
 }
 
@@ -6238,10 +6263,14 @@ list_check(
 	layout_unit width,
 	layout_unit height)
 {
+	const struct list_control_colors *colors;
 	const struct dom_element *element;
 	layout_unit pixel;
 	layout_unit mark;
 	int checked;
+
+	/* The colors of the control's color scheme. */
+	colors = box->style->scheme_dark ? &list_control_dark : &list_control_light;
 
 	/* Whether it is checked. */
 	checked = 0;
@@ -6253,16 +6282,16 @@ list_check(
 	/* The frame and the inside: gray around white, or blue all over when checked. */
 	pixel = LAYOUT_UNIT;
 	if (checked) {
-		list_rect(walk, box->x, box->y, width, height, LIST_CHECKED_COLOR);
+		list_rect(walk, box->x, box->y, width, height, colors->checked);
 	} else {
-		list_rect(walk, box->x, box->y, width, height, LIST_FRAME_COLOR);
-		list_rect(walk, box->x + pixel, box->y + pixel, width - 2 * pixel, height - 2 * pixel, LIST_FIELD_COLOR);
+		list_rect(walk, box->x, box->y, width, height, colors->frame);
+		list_rect(walk, box->x + pixel, box->y + pixel, width - 2 * pixel, height - 2 * pixel, colors->field);
 	}
 
 	/* A checked control's white mark in its middle, a third of its size. */
 	if (checked) {
 		mark = width / 3;
-		list_rect(walk, box->x + (width - mark) / 2, box->y + (height - mark) / 2, mark, mark, LIST_FIELD_COLOR);
+		list_rect(walk, box->x + (width - mark) / 2, box->y + (height - mark) / 2, mark, mark, colors->mark);
 	}
 }
 
@@ -6736,6 +6765,7 @@ list_list_box(
 	const struct list_area *content,
 	const struct text_font *font)
 {
+	const struct list_control_colors *rows;
 	struct dom_node *row;
 	struct dom_element *option;
 	struct wb_units label;
@@ -6752,6 +6782,9 @@ list_list_box(
 	int disabled;
 	int nested;
 	int error;
+
+	/* The rows' colors are those of the box's color scheme. */
+	rows = box->style->scheme_dark ? &list_control_dark : &list_control_light;
 
 	/* The rows are drawn inside the content box less the room of the scroll bar. */
 	inner = *content;
@@ -6785,14 +6818,14 @@ list_list_box(
 			option = (struct dom_element *)row;
 			error = dom_option_text(option, &label);
 			if (option->option_selected && walk->source != NULL && walk->source->focused == element) {
-				list_rect(walk, inner.x + entry->x, top, width, entry->height, LIST_ROW_ACTIVE_COLOR);
-				color = LIST_ROW_ACTIVE_TEXT;
+				list_rect(walk, inner.x + entry->x, top, width, entry->height, rows->row_active);
+				color = rows->row_active_text;
 			} else if (option->option_selected) {
-				list_rect(walk, inner.x + entry->x, top, width, entry->height, LIST_ROW_CHOSEN_COLOR);
-				color = LIST_ROW_CHOSEN_TEXT;
+				list_rect(walk, inner.x + entry->x, top, width, entry->height, rows->row_chosen);
+				color = rows->row_chosen_text;
 			}
 			if (disabled || dom_element_disabled(option))
-				color = LIST_ROW_DISABLED_TEXT;
+				color = rows->row_disabled_text;
 		}
 		layout_list_row_font(walk->text, box->style, font, entry, &used);
 		if (error == 0)

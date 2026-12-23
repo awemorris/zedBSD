@@ -579,6 +579,8 @@ struct css_engine {
 	float screen_height;
 	/* Nonzero when the view's color scheme is dark (prefers-color-scheme). */
 	int dark;
+	/* The color scheme the document asks for (its color-scheme meta, the CSS_COLOR_SCHEME_ bits): that of the elements whose color-scheme is normal. */
+	unsigned page_scheme;
 	/* Nonzero when scripting is enabled for the document (the scripting media feature). */
 	int scripting;
 	/*
@@ -1028,6 +1030,8 @@ static int cascade_write_token(struct wb_units *out, const struct css_token *tok
 static int cascade_comment_between(const struct css_token *left, const struct css_token *right);
 static int cascade_keep_tokens(struct css_engine *engine, const struct css_token *tokens, size_t count, const struct css_token **kept);
 static int cascade_resolve_pending(struct css_engine *engine, const struct css_style *style, struct wb_vector *list, struct wb_arena *scratch);
+static int cascade_scheme_tokens(const struct css_style *style, const struct css_declaration *declaration, struct wb_arena *texts, struct wb_vector *tokens);
+static int cascade_color_scheme_early(struct css_engine *engine, struct css_style *style, const struct css_style *parent, const struct cascade_match *matches, size_t count, struct wb_arena *scratch);
 static struct css_length cascade_calc(struct css_engine *engine, const struct css_calc *calc, float font_size, float basis);
 static float cascade_calc_pixels(struct css_engine *engine, const struct css_calc *calc, float font_size, float basis);
 static float cascade_calc_percent_scale(struct css_engine *engine, float basis);
@@ -2152,6 +2156,21 @@ css_engine_set_color_scheme(
 
 	/* Remembers the scheme. */
 	engine->dark = scheme;
+}
+
+/*
+ * Sets the color scheme the document asks for (the CSS_COLOR_SCHEME_ bits its
+ * color-scheme meta gives, 0 for none): the styles computed under another may
+ * differ.
+ */
+void
+css_engine_set_page_color_scheme(
+	struct css_engine *engine,
+	unsigned bits)
+{
+	if (engine->page_scheme != bits)
+		cascade_style_forget(engine);
+	engine->page_scheme = bits;
 }
 
 /*
@@ -4663,6 +4682,7 @@ cascade_compute(
 		style->cursor = parent->cursor;
 		style->pointer_events = parent->pointer_events;
 		style->image_rendering = parent->image_rendering;
+		style->color_scheme = parent->color_scheme;
 		style->orphans = parent->orphans;
 		style->widows = parent->widows;
 		style->orphans_target = parent->orphans_target;
@@ -4784,6 +4804,8 @@ cascade_compute(
 	/* The element's custom properties, then the declarations that wait for them. */
 	inherited_customs = style->custom;
 	error = cascade_customs(engine, style, matches, list.count);
+	if (error == 0)
+		error = cascade_color_scheme_early(engine, style, parent, matches, list.count, &scratch);
 	if (error == 0)
 		error = cascade_resolve_pending(engine, style, &list, &scratch);
 	if (engine->work.times != NULL) {
@@ -9660,6 +9682,184 @@ cascade_dynamic_math(
 }
 
 /*
+ * Tells whether the color scheme an element is used in is dark: the one its color-scheme names (both: the view's), else the
+ * document's (its color-scheme meta), else light.
+ */
+static int
+cascade_used_dark(
+	const struct css_engine *engine,
+	const struct css_style *style)
+{
+	unsigned bits;
+
+	bits = (unsigned)style->color_scheme & (CSS_COLOR_SCHEME_LIGHT | CSS_COLOR_SCHEME_DARK);
+	if (bits == 0U)
+		bits = engine->page_scheme & (CSS_COLOR_SCHEME_LIGHT | CSS_COLOR_SCHEME_DARK);
+	if (bits == (CSS_COLOR_SCHEME_LIGHT | CSS_COLOR_SCHEME_DARK))
+		return engine->dark;
+	return bits == CSS_COLOR_SCHEME_DARK;
+}
+
+/*
+ * Gives a style the color-scheme its winning declaration says (the one the later cascade applies again), and the color scheme it
+ * is used in: the values that wait for the element's scheme (light-dark(), the system colors) are read in it.  A value of
+ * color-scheme that waits for var() is read here too.
+ */
+static int
+cascade_color_scheme_early(
+	struct css_engine *engine,
+	struct css_style *style,
+	const struct css_style *parent,
+	const struct cascade_match *matches,
+	size_t count,
+	struct wb_arena *scratch)
+{
+	struct css_declaration expanded[CASCADE_EXPANSION_MAX];
+	const struct css_declaration *declaration;
+	struct css_parse parse;
+	struct wb_vector tokens;
+	size_t index;
+	size_t made;
+	size_t winner;
+	int error;
+
+	/* The last declaration of the property in cascade order wins. */
+	winner = count;
+	for (index = 0; index < count; index++) {
+		declaration = matches[index].declaration;
+		if (declaration->property == CSS_PROP_COLOR_SCHEME ||
+		    (declaration->property == CSS_PROP_PENDING && declaration->pending_property == CSS_PROP_COLOR_SCHEME))
+			winner = index;
+	}
+	if (winner < count) {
+		declaration = cascade_reverted(matches, winner);
+		if (declaration->property != CSS_PROP_PENDING) {
+			cascade_apply(engine, style, parent, declaration);
+		} else {
+			/* The value with the element's custom properties; one that is invalid then is unset (inherited). */
+			parse.heap = engine->heap;
+			parse.arena = scratch;
+			wb_vector_init(&tokens, sizeof(struct css_token));
+			made = 0;
+			error = cascade_substitute(engine, style->custom, style->custom, declaration->raw, declaration->raw_count, 0, scratch, &tokens);
+			if (error == 0)
+				error = css_parse_property(&parse, CSS_PROP_COLOR_SCHEME, tokens.items, tokens.count, expanded, &made);
+			wb_vector_release(&tokens);
+			if (error == ENOMEM)
+				return error;
+			if (error == 0 && made > 0)
+				cascade_apply(engine, style, parent, &expanded[0]);
+			else
+				style->color_scheme = parent != NULL ? parent->color_scheme : 0;
+		}
+	}
+	style->scheme_dark = cascade_used_dark(engine, style);
+	return 0;
+}
+
+/*
+ * Reads the values that wait for an element's color scheme in the substituted tokens of a declaration: each light-dark() becomes the
+ * color of the scheme the style is used in, and, in a declaration of a property that takes colors, each system color's name
+ * becomes its color in that scheme (#rrggbbaa).  EINVAL for a light-dark() that is not two arguments.
+ */
+static int
+cascade_scheme_tokens(
+	const struct css_style *style,
+	const struct css_declaration *declaration,
+	struct wb_arena *texts,
+	struct wb_vector *tokens)
+{
+	static const char digits[] = "0123456789abcdef";
+	struct css_token *items;
+	struct css_token hash;
+	uint16_t *text;
+	uint32_t argb;
+	uint32_t channels[4];
+	size_t index;
+	size_t end;
+	size_t comma;
+	size_t first;
+	size_t last;
+	size_t length;
+	size_t at;
+	int depth;
+	int type;
+	int pair;
+
+	/* light-dark(a, b): the argument of the scheme, which may hold another. */
+	index = 0;
+	while (index < tokens->count) {
+		items = tokens->items;
+		if (items[index].type != CSS_TOKEN_FUNCTION || !css_ident_equal(&items[index], "light-dark")) {
+			index++;
+			continue;
+		}
+		end = cascade_function_end(items, tokens->count, index);
+		if (end >= tokens->count)
+			return EINVAL;
+
+		/* The comma between the arguments, outside any function inside them. */
+		depth = 0;
+		comma = end;
+		for (at = index + 1U; at < end; at++) {
+			type = items[at].type;
+			if (type == CSS_TOKEN_FUNCTION || type == CSS_TOKEN_OPEN_PAREN)
+				depth++;
+			else if (type == CSS_TOKEN_CLOSE_PAREN)
+				depth--;
+			else if (type == CSS_TOKEN_COMMA && depth == 0) {
+				comma = at;
+				break;
+			}
+		}
+		if (comma >= end)
+			return EINVAL;
+
+		/* The argument of the scheme, without the spaces around it, in the function's place. */
+		first = style->scheme_dark ? comma + 1U : index + 1U;
+		last = style->scheme_dark ? end : comma;
+		while (first < last && items[first].type == CSS_TOKEN_WHITESPACE)
+			first++;
+		while (last > first && items[last - 1U].type == CSS_TOKEN_WHITESPACE)
+			last--;
+		if (first == last)
+			return EINVAL;
+		length = last - first;
+		memmove(&items[index], &items[first], length * sizeof(*items));
+		memmove(&items[index + length], &items[end + 1U], (tokens->count - end - 1U) * sizeof(*items));
+		tokens->count -= end + 1U - index - length;
+	}
+
+	/* The system colors of a declaration that takes colors. */
+	if (!declaration->scheme_colors)
+		return 0;
+	items = tokens->items;
+	for (index = 0; index < tokens->count; index++) {
+		if (items[index].type != CSS_TOKEN_IDENT || css_system_color(&items[index], style->scheme_dark, &argb) != 0)
+			continue;
+		text = wb_arena_alloc(texts, 8U * sizeof(*text));
+		if (text == NULL)
+			return ENOMEM;
+		channels[0] = (argb >> 16) & 0xffU;
+		channels[1] = (argb >> 8) & 0xffU;
+		channels[2] = argb & 0xffU;
+		channels[3] = argb >> 24;
+		for (pair = 0; pair < 4; pair++) {
+			text[pair * 2] = (uint16_t)digits[channels[pair] >> 4];
+			text[pair * 2 + 1] = (uint16_t)digits[channels[pair] & 0xfU];
+		}
+		memset(&hash, 0, sizeof(hash));
+		hash.type = CSS_TOKEN_HASH;
+		hash.text = text;
+		hash.length = 8U;
+		hash.source_start = items[index].source_start;
+		hash.source_end = items[index].source_end;
+		items[index] = hash;
+	}
+	return 0;
+}
+
+/*
  * Replaces each declaration that waits for var() in a sorted list of
  * matches by the declarations its value makes once the element's custom
  * properties are substituted (in the scratch arena), in the same place of
@@ -9723,6 +9923,8 @@ cascade_resolve_pending(
 		made = 0;
 		error = cascade_substitute(engine, style->custom, style->custom, matches[index].declaration->raw, matches[index].declaration->raw_count, 0, scratch, &tokens);
 		if (error == 0)
+			error = cascade_scheme_tokens(style, matches[index].declaration, scratch, &tokens);
+		if (error == 0)
 			error = cascade_dynamic_math(engine, style, &parse, &tokens);
 		if (error == 0)
 			error = css_parse_property(&parse, matches[index].declaration->pending_property, tokens.items, tokens.count, expanded, &made);
@@ -9747,6 +9949,7 @@ cascade_resolve_pending(
 		/* Each one takes the pending declaration's rank and order. */
 		memcpy(kept, expanded, made * sizeof(*kept));
 		for (item = 0; item < made && error == 0; item++) {
+			kept[item].important = matches[index].declaration->important;
 			match = matches[index];
 			match.declaration = &kept[item];
 			error = wb_vector_push(&resolved, &match);
@@ -15241,6 +15444,7 @@ cascade_apply(
 		    property == CSS_PROP_CURSOR ||
 		    property == CSS_PROP_POINTER_EVENTS ||
 		    property == CSS_PROP_IMAGE_RENDERING ||
+		    property == CSS_PROP_COLOR_SCHEME ||
 		    property == CSS_PROP_ORPHANS ||
 		    property == CSS_PROP_WIDOWS ||
 		    property == CSS_PROP_VISIBILITY ||
@@ -15286,6 +15490,12 @@ cascade_apply(
 	if (value->kind == CSS_VALUE_INITIAL || value->kind == CSS_VALUE_UNSET) {
 		css_initial_style(&initial);
 		cascade_inherit(engine, style, &initial, property);
+
+		/* The initial color is CanvasText, white in the dark scheme. */
+		if (property == CSS_PROP_COLOR && style->scheme_dark) {
+			style->color = 0xffffffffU;
+			style->color_target = style->color;
+		}
 
 		/* The initial size is medium, a keyword: sized in the element's zoom like a declared medium. */
 		if (property == CSS_PROP_FONT_SIZE)
@@ -15856,6 +16066,9 @@ cascade_apply(
 		break;
 	case CSS_PROP_IMAGE_RENDERING:
 		style->image_rendering = value->keyword;
+		break;
+	case CSS_PROP_COLOR_SCHEME:
+		style->color_scheme = value->keyword;
 		break;
 	case CSS_PROP_ORPHANS:
 		style->orphans = (int)value->number;
@@ -16938,6 +17151,9 @@ cascade_inherit(
 	case CSS_PROP_IMAGE_RENDERING:
 		style->image_rendering = parent->image_rendering;
 		break;
+	case CSS_PROP_COLOR_SCHEME:
+		style->color_scheme = parent->color_scheme;
+		break;
 	case CSS_PROP_ORPHANS:
 		style->orphans = parent->orphans;
 		style->orphans_target = parent->orphans_target;
@@ -17321,6 +17537,7 @@ cascade_try_styles(
 				parse.arena = &scratch;
 				made = 0;
 				if (cascade_substitute(NULL, style->custom, style->custom, declaration->raw, declaration->raw_count, 0, &scratch, &tokens) == 0 &&
+				    cascade_scheme_tokens(style, declaration, &scratch, &tokens) == 0 &&
 				    css_parse_property(&parse, declaration->pending_property, tokens.items, tokens.count, expanded, &made) == 0) {
 					for (item = 0; item < made; item++) {
 						if (cascade_try_property(expanded[item].property))

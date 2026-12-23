@@ -193,6 +193,8 @@ static int parser_declarations(struct vm_heap *heap, struct wb_arena *arena, str
 static int parser_all(struct wb_vector *list, struct token_range value, int important);
 static int parser_special(struct vm_heap *heap, struct wb_arena *arena, const struct css_token *name, struct token_range value, struct css_declaration *out, size_t *made);
 static int parser_substitutes_late(struct token_range value);
+static int parser_takes_color(const struct css_token *name);
+static int parser_scheme_value(const struct css_token *name, struct token_range value);
 static int parser_if_valid(const struct css_token *tokens, size_t count);
 static int parser_if_condition_valid(const struct css_token *tokens, size_t count);
 static int parser_keep_pending(struct wb_arena *arena, const struct css_token *name, struct token_range value, struct css_declaration *out, size_t *made);
@@ -4054,6 +4056,14 @@ parser_declarations(
 		if (made == 0 && error == 0)
 			error = css_parse_value(&parse, value.tokens, value.count, name, expanded, &made, PARSER_EXPANSION_MAX);
 
+		/* One with light-dark() or a system color, which the element's color scheme decides, waits for the element too. */
+		if (made > 0 && error == 0 && expanded[0].property >= 0 && parser_scheme_value(name, value))
+			error = parser_keep_pending(arena, name, value, &expanded[0], &made);
+		if (error == ENOMEM) {
+			wb_vector_release(&list);
+			return error;
+		}
+
 		/* One the parser does not take that has env() or attr() waits for the element instead. */
 		if (made == 0 && error != ENOMEM && parser_substitutes_late(value))
 			error = parser_keep_pending(arena, name, value, &expanded[0], &made);
@@ -4180,6 +4190,40 @@ parser_special(
 	if (!is_var)
 		return 0;
 	return parser_keep_pending(arena, name, value, out, made);
+}
+
+/* Tells whether a property takes colors: its number is one that has "color" in a name, or one of the shorthands and lists that hold them. */
+static int
+parser_takes_color(
+	const struct css_token *name)
+{
+	int property;
+
+	property = css_property_lookup(name);
+	return property >= 0 && css_property_takes_color(property);
+}
+
+/*
+ * Tells whether a value, which parsed, has light-dark() or (in a property that takes colors) a system color: what the element's
+ * used color scheme decides, so that the value is kept as tokens for the element's cascade.
+ */
+static int
+parser_scheme_value(
+	const struct css_token *name,
+	struct token_range value)
+{
+	size_t index;
+	uint32_t color;
+	int candidate;
+
+	candidate = 0;
+	for (index = 0; index < value.count; index++) {
+		if (value.tokens[index].type == CSS_TOKEN_FUNCTION && css_ident_equal(&value.tokens[index], "light-dark"))
+			return 1;
+		if (value.tokens[index].type == CSS_TOKEN_IDENT && css_system_color(&value.tokens[index], 0, &color) == 0)
+			candidate = 1;
+	}
+	return candidate && parser_takes_color(name);
 }
 
 /*
@@ -4353,6 +4397,7 @@ parser_keep_pending(
 	/* The tokens wait for the element's custom properties. */
 	out->property = CSS_PROP_PENDING;
 	out->pending_property = property;
+	out->scheme_colors = parser_takes_color(name);
 	if (parser_keep_raw(arena, value, out) != 0)
 		return ENOMEM;
 	*made = 1;

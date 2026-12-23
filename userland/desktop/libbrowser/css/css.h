@@ -1416,6 +1416,11 @@ enum css_table_layout {
 #define CSS_OWN_ROTATE 2
 #define CSS_OWN_SCALE 4
 
+/* The bits of color-scheme (css_style.color_scheme): the schemes the element supports, and only (which keeps a browser from forcing another). */
+#define CSS_COLOR_SCHEME_LIGHT 1
+#define CSS_COLOR_SCHEME_DARK 2
+#define CSS_COLOR_SCHEME_ONLY 4
+
 /* The bytes of a style's bits of the properties an !important declaration sets (css_style.animation_held). */
 #define CSS_STYLE_HELD_BYTES 40
 
@@ -1835,6 +1840,10 @@ struct css_style {
 	int inert;
 	/* image-rendering: 0 auto (and -webkit-optimize-contrast, which Chrome smooths like it), 1 pixelated, 2 crisp-edges (an image is scaled by its nearest texels), 3 -webkit-optimize-contrast (named apart only for the computed value). */
 	int image_rendering;
+	/* color-scheme: 0 for normal, else the CSS_COLOR_SCHEME_ bits; inherited. */
+	int color_scheme;
+	/* Nonzero when the color scheme this element is used in is dark (what light-dark() and the system colors read). */
+	int scheme_dark;
 	/* The lines of text decoration its text draws (CSS_DECORATION_UNDERLINE, _OVERLINE and _LINE_THROUGH): those its text-decoration-line sets, and those its parent carries on to it (the cascade decides where they stop). */
 	int underline;
 	int text_decoration_line;
@@ -2113,6 +2122,10 @@ int css_media_text_matches(const uint16_t *units, size_t length, const struct cs
 int css_sizes_text_width(const uint16_t *units, size_t length, const struct css_media_env *env, float *width);
 void css_engine_set_viewport(struct css_engine *engine, float width, float height);
 void css_engine_set_color_scheme(struct css_engine *engine, int dark);
+/* Sets the color scheme the document asks for (its color-scheme meta; the CSS_COLOR_SCHEME_ bits, 0 for none): the one an element whose color-scheme is normal is used in. */
+void css_engine_set_page_color_scheme(struct css_engine *engine, unsigned bits);
+/* Reads the content of a color-scheme meta (the value of the property, in UTF-16) as its CSS_COLOR_SCHEME_ bits; 0 for normal or a content that is not a color-scheme's. */
+unsigned css_color_scheme_bits(const uint16_t *units, size_t length);
 /* Tells the engine whether scripting is enabled for its document (an engine starts with it enabled). */
 void css_engine_set_scripting(struct css_engine *engine, int scripting);
 /* Tells the engine the screen's size in CSS pixels (device-width, device-height); 0 and 0 when not known. */

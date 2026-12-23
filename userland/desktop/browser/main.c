@@ -10,7 +10,7 @@
  *
  *   browser [--display=NAME] [--width=N] [--height=N] [--ca-file=PEM] [--no-gpu] [--no-video-layer] [URL]
  *   browser --dump=dom|style|layout|paint [--width=N] [--height=N] [--font=PATH] FILE
- *   browser --run [--width=N] [--height=N] [--screen=WxH] [--device-scale=S] [--rescale=S] [--click=X,Y] [--key=K[,K...]] FILE
+ *   browser --run [--width=N] [--height=N] [--screen=WxH] [--device-scale=S] [--rescale=S] [--color-scheme=light|dark] [--click=X,Y] [--key=K[,K...]] FILE
  *   browser --dump=ast [--module] [--strict] FILE.js
  *   browser --dump=tokens [--module] FILE.js
  *   browser --dump=ast-positions [--module] [--strict] FILE.js
@@ -156,6 +156,7 @@ struct main_options {
 	unsigned frames;
 	unsigned screen_width;
 	unsigned screen_height;
+	int dark;
 	double device_scale;
 	double rescale;
 	int click;
@@ -751,6 +752,10 @@ main_open(
 	/* The screen's size the pages see, when --screen gave it. */
 	if (options->screen_width != 0U)
 		browser_view_set_screen(page->view, options->screen_width, options->screen_height);
+
+	/* The color scheme the pages see (prefers-color-scheme), when --color-scheme gave the dark one. */
+	if (options->dark)
+		browser_view_set_color_scheme(page->view, BROWSER_COLOR_SCHEME_DARK);
 
 	/* The counters of the view, when asked for. */
 	if (options->stats)
@@ -1657,6 +1662,20 @@ main_parse(
 			continue;
 		}
 
+		/* The color scheme of the view the headless pages are shown in. */
+		value = main_value(argv[index], "--color-scheme=");
+		if (value != NULL) {
+			if (strcmp(value, "dark") == 0)
+				options->dark = 1;
+			else if (strcmp(value, "light") == 0)
+				options->dark = 0;
+			else {
+				fprintf(stderr, "browser: --color-scheme takes light or dark\n");
+				return EINVAL;
+			}
+			continue;
+		}
+
 		/* The device pixels in a CSS pixel the headless pages are shown in. */
 		value = main_value(argv[index], "--device-scale=");
 		if (value != NULL) {
@@ -1932,7 +1951,8 @@ main_usage(
 		"usage: browser [--display=NAME] [--width=N] [--height=N] [--ca-file=PEM] [--no-gpu] [--no-video-layer] [URL]\n"
 		"       browser --dump=dom|style|layout|paint [--width=N] [--height=N] [--device-scale=S] [--font=PATH]\n"
 		"                        [--mono-font=PATH] [--fallback-font=PATH] FILE\n"
-		"       browser --run [--width=N] [--height=N] [--screen=WxH] [--device-scale=S] [--rescale=S] [--click=X,Y]\n"
+		"       browser --run [--width=N] [--height=N] [--screen=WxH] [--device-scale=S] [--rescale=S] [--color-scheme=light|dark]\n"
+		"                        [--click=X,Y]\n"
 		"                        [--key=K[,K...]] FILE\n"
 		"       browser --render|--render-gpu --output=OUT.ppm [--width=N] [--height=N] [--font=PATH] [--async]\n"
 		"                        [--mono-font=PATH] [--fallback-font=PATH] [--render-frames=1..360] FILE\n"
