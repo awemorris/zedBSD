@@ -12,7 +12,8 @@
  * and must refuse an expression with more than COUNT_MAX of the two together
  * instead of letting a count wrap.  Built with COUNT_MAX set to 1000 it checks
  * both sides of the limit; built without, it checks an expression whose
- * positions do not fit in an int.
+ * positions do not fit in an int, and one with a position whose transitions do
+ * not.
  */
 
 #include <regex.h>
@@ -25,17 +26,27 @@
 /* The letters left out in each copy of the expression with the wide gaps. */
 #define GAP 66050
 
-/* The room for a pattern, and for the subject it is matched with. */
-#define PATTERN_ROOM (GAP + 64)
+/* The characters of the wide bracket expression, and how often the choices after it double. */
+#define BRACKET_CHARACTERS 32768
+#define CHOICE_DEPTH 17
+
+/* The room for a pattern, the longest being the wide bracket, and for the subject it is matched with. */
+#define PATTERN_ROOM (4 * BRACKET_CHARACTERS + (4 << CHOICE_DEPTH) + 64)
 #define SUBJECT_LENGTH 600
 
 /* The most allocations a refused expression is expected to make. */
 #define ALLOCATIONS_MAX 100000
 
+/* The pattern under test, which each check writes before it is compiled. */
 static char pattern[PATTERN_ROOM];
+
+/* The string that every pattern taken is matched with. */
 static char subject[SUBJECT_LENGTH + 1];
+
+/* The checks that failed so far. */
 static int failures;
 
+int test_use_utf8(void);
 long test_fail_after(long count);
 int __zed_collate_symbol(void *locale, const char *name, size_t length, uint32_t *sequence, size_t *count);
 int __zed_collate_equiv(void *locale, uint32_t character, uint32_t *out, size_t capacity);
@@ -46,8 +57,10 @@ static void check_choices(int letters, int expected);
 static void check_failures(void);
 #else
 static void check_gaps(void);
+static void check_wide_bracket(void);
+static char *write_choice(char *end, int depth);
 #endif
-static void check(const char *name, int expected);
+static void check(const char *name, int flags, int expected);
 
 /*
  * Finds a collating symbol.  The patterns here have none.
@@ -102,11 +115,11 @@ main(
 
 	/* The same letters made by copies. */
 	strcpy(pattern, "a{255}a{244}");
-	check("499 copies", 0);
+	check("499 copies", 0, 0);
 	strcpy(pattern, "a{255}a{245}");
-	check("500 copies", REG_ESPACE);
+	check("500 copies", 0, REG_ESPACE);
 	strcpy(pattern, "(a{255}){255}");
-	check("copies of copies", REG_ESPACE);
+	check("copies of copies", 0, REG_ESPACE);
 
 	/* N repeated choices are N + 1 positions and N * N + N transitions. */
 	check_choices(30, 0);
@@ -117,6 +130,9 @@ main(
 #else
 	/* The positions wrap before the copies take much memory. */
 	check_gaps();
+
+	/* The transitions of one position wrap to 0, so their sum looks small. */
+	check_wide_bracket();
 #endif
 
 	/* Reports the result. */
@@ -140,7 +156,7 @@ check_letters(
 	/* Writes the letters out. */
 	memset(pattern, 'a', (size_t)letters);
 	pattern[letters] = '\0';
-	check("letters", expected);
+	check("letters", 0, expected);
 }
 
 /* Checks a repeated choice between so many letters. */
@@ -162,7 +178,7 @@ check_choices(
 
 	/* The end takes the place of the last bar. */
 	strcpy(end - 1, ")*");
-	check("choices", expected);
+	check("choices", 0, expected);
 }
 
 /* Makes each allocation of a refused expression fail in turn. */
@@ -201,21 +217,78 @@ check_gaps(
 	end = pattern + strlen(pattern);
 	memset(end, 'a', GAP);
 	strcpy(end + GAP, "){0}y){255}{255}");
-	check("gaps", REG_ESPACE);
+	check("gaps", 0, REG_ESPACE);
+}
+
+/* Checks a bracket expression of many characters before many choices. */
+static void
+check_wide_bracket(
+	void)
+{
+	char *end;
+	int i, character;
+
+	/* The characters of the bracket expression need UTF-8. */
+	if (!test_use_utf8()) {
+		printf("FAIL: no UTF-8 locale\n");
+		failures++;
+		return;
+	}
+
+	/* Writes a bracket of every other character from U+10000, so that no two make a range. */
+	end = pattern;
+	*end++ = '[';
+	for (i = 0; i < BRACKET_CHARACTERS; i++) {
+		character = 0x10000 + 2 * i;
+		*end++ = (char)(0xf0 | (character >> 18));
+		*end++ = (char)(0x80 | (character >> 12 & 0x3f));
+		*end++ = (char)(0x80 | (character >> 6 & 0x3f));
+		*end++ = (char)(0x80 | (character & 0x3f));
+	}
+	*end++ = ']';
+
+	/* The one position of the bracket has 2^15 characters, each with 2^17 letters after it. */
+	end = write_choice(end, CHOICE_DEPTH);
+	*end = '\0';
+	check("wide bracket", REG_NOSUB, REG_ESPACE);
+}
+
+/* Writes a choice between 2^depth letters, in pairs, and gives where it ends. */
+static char *
+write_choice(
+	char *end,
+	int depth)
+{
+	/* One letter needs no choice. */
+	if (depth == 0) {
+		*end++ = 'a';
+		return end;
+	}
+
+	/* Writes both halves. */
+	*end++ = '(';
+	end = write_choice(end, depth - 1);
+	*end++ = '|';
+	end = write_choice(end, depth - 1);
+	*end++ = ')';
+
+	/* Reports the end. */
+	return end;
 }
 #endif
 
-/* Compiles the pattern, checks what regcomp returns, and matches where it was taken. */
+/* Compiles the pattern as an extended one with the flags, checks what regcomp returns, and matches where it was taken. */
 static void
 check(
 	const char *name,
+	int flags,
 	int expected)
 {
 	regex_t compiled;
 	int error, matched;
 
 	/* Compiles it. */
-	error = regcomp(&compiled, pattern, REG_EXTENDED);
+	error = regcomp(&compiled, pattern, REG_EXTENDED | flags);
 	if (error != expected) {
 		printf("FAIL: %s, %lu characters: regcomp gives %d, not %d\n",
 		    name, (unsigned long)strlen(pattern), error, expected);

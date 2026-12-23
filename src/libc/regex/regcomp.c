@@ -57,7 +57,7 @@ typedef struct {
 } tre_pos_and_tags_t;
 
 /*
- * The most positions, and the most transitions, that a compiled expression can
+ * The most positions and transitions together that a compiled expression can
  * have.  One more still fits in an int.  A test sets a smaller number.
  */
 #ifndef COUNT_MAX
@@ -3389,7 +3389,7 @@ tre_make_trans(const tre_tnfa_t *tnfa, tre_pos_and_tags_t *p1,
 {
 	tre_pos_and_tags_t *orig_p2 = p2;
 	tre_tnfa_transition_t *trans;
-	int i, j, l, prev_p2_pos, prev_p2_assertions;
+	int i, j, l, p2_entries, prev_p2_pos, prev_p2_assertions;
 
 	if (transitions != NULL)
 		while (p1->position >= 0) {
@@ -3501,18 +3501,15 @@ tre_make_trans(const tre_tnfa_t *tnfa, tre_pos_and_tags_t *p1,
 			}
 			p1++;
 		}
-	else
+	else {
 		/* Compute a maximum limit for the number of transitions leaving
 		   from each state. */
-		while (p1->position >= 0) {
-			p2 = orig_p2;
-			while (p2->position >= 0) {
-				if (tre_add_count(&counts[p1->position], 1) != REG_OK)
-					return REG_ESPACE;
-				p2++;
-			}
-			p1++;
-		}
+		for (p2_entries = 0; p2[p2_entries].position >= 0; p2_entries++)
+			;
+		for (; p1->position >= 0; p1++)
+			if (tre_add_count(&counts[p1->position], p2_entries) != REG_OK)
+				return REG_ESPACE;
+	}
 	return REG_OK;
 }
 
