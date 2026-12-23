@@ -344,6 +344,7 @@ scroll_clamp(
 	double zoom;
 	double place_x;
 	double place_y;
+	int skipped;
 
 	/*
 	 * A control's box (a textarea scrolls the lines of its value, which are no
@@ -351,6 +352,11 @@ scroll_clamp(
 	 * inside them.
 	 */
 	if (box->control != 0 || box->continuation != 0 || box->fragmented != 0)
+		return 0;
+
+	/* A box whose content is skipped has no boxes to measure, and keeps its place for when they are made again. */
+	skipped = layout_box_skips(box) || box->unskipped != 0;
+	if (skipped)
 		return 0;
 
 	/* What the box scrolls over, before its content is moved, past its padding box. */
