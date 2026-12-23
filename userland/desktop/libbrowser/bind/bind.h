@@ -664,6 +664,8 @@ struct bind_clipboard_calls {
 #define BIND_FOCUS_HIDDEN	3
 #define BIND_FOCUS_DIALOG	4
 #define BIND_FOCUS_POPOVER	5
+/* Or a window's focus(): its document has the focus, of which the element is only the root. */
+#define BIND_FOCUS_WINDOW	6
 /* Or-ed into a focus()'s how: the scroll stays (preventScroll); otherwise the element is brought into view. */
 #define BIND_FOCUS_KEEP_SCROLL	0x100
 
@@ -822,6 +824,10 @@ struct bind_host {
 	int (*snap_place)(void *context, struct dom_element *scroller, double *x, double *y, unsigned axes, int relative);
 	/* Brings a scroller that snaps to rest once the person's input has stopped (may be NULL). */
 	int (*scroll_rest)(void *context, struct dom_node *target);
+	/* Takes a script's scroll of an element to a place (the element's pixels): a smooth one moves there by itself and returns 1; otherwise one under way stops and 0 leaves the scroll to be made at once (may be NULL). */
+	int (*scroll_script)(void *context, struct dom_element *scroller, double x, double y, int smooth);
+	/* Brings the scroll that moves by itself to where it is at the time now; returns whether it goes on (may be NULL). */
+	int (*scroll_motion)(void *context, double now);
 	/* The animation frames of a round of timers ran their callbacks: the rendering update after the last of them happens (may be NULL). */
 	void (*rendering)(void *context);
 	/* Whether a round of timers should end now, its rest left for the next round (an input waits; may be NULL: never). */
@@ -945,6 +951,14 @@ struct bind_host {
 	/* Tells where the web faces of a document that a font names for a text's code points are (enum bind_fonts_state), fetching those not asked for when start.  0 or ENOMEM. */
 	int (*fonts_load)(void *context, struct dom_document *document, const struct css_canvas_font *font, const uint32_t *points, size_t count, int start, int *state);
 	/*
+	 * Declares for a document the web face of one @font-face rule a script made (css text), with a number that drops it
+	 * again (quiet: no page text names it).  0, EINVAL when the text names no face to fetch, or ENOMEM.  fonts_drop
+	 * takes that face away again, and fonts_state tells where it is (enum bind_fonts_state).
+	 */
+	int (*fonts_declare)(void *context, struct dom_document *document, const uint16_t *units, size_t length, int quiet, uint32_t *id);
+	void (*fonts_drop)(void *context, struct dom_document *document, uint32_t id);
+	int (*fonts_state)(void *context, struct dom_document *document, uint32_t id);
+	/*
 	 * The focus of the window's document, which the page keeps (both may be NULL: the window's scripts keep it
 	 * themselves).  focused gives a document's active element (the element that has the focus, or the iframe of the
 	 * document the focus is in), or NULL (the body stands for it).  The element is not retargeted: one in a shadow
@@ -952,8 +966,9 @@ struct bind_host {
 	 * focus does what an element's focus() asks (how: BIND_FOCUS_SCRIPT, _SHOWN or _HIDDEN, whether the ring
 	 * shows) or its blur() (BIND_FOCUS_BLUR: the focus leaves the element if it has it), or moves it into a
 	 * dialog or a popover that was just shown (BIND_FOCUS_DIALOG, _POPOVER: to the element of it that takes it,
-	 * which settles the document's autofocus).  Nothing happens for an element that cannot be focused; the
-	 * events run before focus returns.
+	 * which settles the document's autofocus), or into the element's document as its window's focus() does
+	 * (BIND_FOCUS_WINDOW).  Nothing happens for an element that cannot be focused; the events run before focus
+	 * returns.
 	 */
 	struct dom_element *(*focused)(void *context, struct dom_document *document);
 	int (*focus)(void *context, struct dom_element *element, int how);
@@ -1173,6 +1188,8 @@ enum bind_csp_kind {
  * whether the URL is the end of a redirect (its path is not compared then), the inline text (UTF-16) whose hash a
  * policy may name, and the element that asks (its nonce, whether the parser made it, the target of the event), or NULL.
  * asked is the URL a redirected request was made for, which a violation's blockedURI shows (NULL: url is).
+ * quiet answers without telling a violation to the console or the page (it is told where the action is first asked).
+ * policies asks only the first so many of the window's policies, the ones it had when the action was judged (0: all).
  */
 struct bind_csp_request {
 	enum bind_csp_kind kind;
@@ -1182,6 +1199,8 @@ struct bind_csp_request {
 	size_t text_length;
 	struct dom_element *element;
 	const char *asked;
+	int quiet;
+	size_t policies;
 };
 
 struct net_url;
@@ -1237,8 +1256,10 @@ int bind_image_update_waits(const struct dom_element *element);
 /* Fills what a media query of the window is tested against (its viewport, color scheme, resolution, screen and scripting). */
 struct css_media_env;
 void bind_window_media_env(const struct bind_window *window, struct css_media_env *env);
-/* A document's viewport (the document node) or an element was scrolled; user: by the user (its scrollend waits until the scrolls settle), 2 for a scroller that snaps, which comes to rest then (bind_host.scroll_rest). 0 or ENOMEM. */
+/* A document's viewport (the document node) or an element was scrolled; user: by the user (its scrollend waits until the scrolls settle), 2 for a scroller that snaps, which comes to rest then (bind_host.scroll_rest), 3 for a step of a scroll that moves by itself (its last step, not 3, brings the scrollend). 0 or ENOMEM. */
 int bind_note_scroll(struct dom_node *target, int user);
+/* An element's scroll that moves by itself starts: a rendering update takes its steps, and its last one brings the scrollend. */
+void bind_scroll_motion_begin(struct dom_node *target);
 /* The page moved a document's or an element's scroll itself (to keep what it shows in place or within its range): as a script's scroll, but one of the user's under way goes on. 0 or ENOMEM. */
 int bind_note_scroll_kept(struct dom_node *target);
 /* The person's input on a scroller that snaps was held where it is: the wait for it to settle starts again. */

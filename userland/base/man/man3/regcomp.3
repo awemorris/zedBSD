@@ -186,7 +186,8 @@ On failure it returns one of these codes and frees what it allocated:
 .B REG_ERANGE
 (invalid range in brackets),
 .B REG_ESPACE
-(out of memory, or the parse stack grew beyond its limit),
+(out of memory, the parse stack grew beyond its limit, or the expression
+needs more states or transitions than can be counted),
 .B REG_BADRPT
 (invalid repetition).
 .PP

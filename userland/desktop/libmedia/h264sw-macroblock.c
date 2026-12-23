@@ -104,13 +104,37 @@ int
 h264sw_slice_data(
 	struct h264sw_slice_ctx *ctx)
 {
-	struct h264sw_picture_ctx *picture;
-	struct h264sw_mb *entry;
-	unsigned addr;
-	int skipped;
-	int more_data;
+	int more;
 	int error;
 
+	/* Starts the slice. */
+	error = h264sw_slice_begin(ctx);
+	if (error != 0)
+		return error;
+
+	/* Decodes one macroblock row per round until the slice has no more. */
+	more = 1;
+	while (more != 0) {
+		/* Decodes the row the slice has come to. */
+		error = h264sw_slice_row(ctx, &more);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: the slice's macroblocks are decoded. */
+	return 0;
+}
+
+/*
+ * Starts the decoding of a slice's macroblocks.
+ *
+ * The specification is the comment of the declaration in
+ * h264sw-macroblock.h.
+ */
+int
+h264sw_slice_begin(
+	struct h264sw_slice_ctx *ctx)
+{
 	/* Refuses a slice type that has no macroblock layer here. */
 	if (ctx->header->slice_type != H264SW_SLICE_I &&
 	    ctx->header->slice_type != H264SW_SLICE_P &&
@@ -118,17 +142,43 @@ h264sw_slice_data(
 		return ENOTSUP;
 
 	/* Starts the slice: no macroblock before the first, no skip run being counted, and the first mb_qp_delta context seeing no previous macroblock. */
-	picture = ctx->picture;
 	ctx->prev_mb_addr = -1;
 	ctx->prev_qp_delta_nonzero = 0;
 	ctx->prev_skipped = 0;
 	ctx->skip_run = -1;
-	addr = ctx->header->first_mb;
+	ctx->next_addr = ctx->header->first_mb;
+	ctx->job = NULL;
 
-	/* Decodes one macroblock per round until the slice says it has no more. */
-	more_data = 1;
-	while (more_data != 0) {
+	/* Succeeded: the first row can be decoded. */
+	return 0;
+}
+
+/*
+ * Decodes a slice's macroblocks up to the end of a macroblock row.
+ *
+ * The specification is the comment of the declaration in
+ * h264sw-macroblock.h.
+ */
+int
+h264sw_slice_row(
+	struct h264sw_slice_ctx *ctx,
+	int *more)
+{
+	struct h264sw_picture_ctx *picture;
+	struct h264sw_mb *entry;
+	unsigned addr;
+	int skipped;
+	int more_data;
+	int error;
+
+	/* Nothing follows until a macroblock says so: an error ends the slice. */
+	*more = 0;
+	picture = ctx->picture;
+
+	/* Decodes one macroblock per round until the slice says it has no more, or the row ends. */
+	do {
 		/* Refuses a slice that goes on after the last macroblock of the picture. */
+		addr = ctx->next_addr;
 		if (addr >= picture->size_mbs)
 			return EINVAL;
 
@@ -146,9 +196,17 @@ h264sw_slice_data(
 		/* Finds the available neighbours of the macroblock. */
 		h264sw_mb_neighbours(picture->mbs, picture->width_mbs, addr, &ctx->n);
 
+		/* Chooses where the macroblock's work is built, before it is parsed. */
+		error = h264sw_recon_place(ctx);
+		if (error != 0) {
+			h264sw_mb_reset(entry, -1);
+			return error;
+		}
+
 		/* Reads the skip indication: mb_skip_run for CAVLC, mb_skip_flag for CABAC, nothing in an I slice. */
 		error = mb_slice_skip(ctx, &skipped);
 		if (error != 0) {
+			ctx->job = NULL;
 			h264sw_mb_reset(entry, -1);
 			return error;
 		}
@@ -156,6 +214,7 @@ h264sw_slice_data(
 		/* Parses the macroblock into ctx->syntax and its entry. */
 		error = h264sw_macroblock_parse(ctx, skipped);
 		if (error != 0) {
+			ctx->job = NULL;
 			h264sw_mb_reset(entry, -1);
 			return error;
 		}
@@ -181,10 +240,11 @@ h264sw_slice_data(
 			return error;
 
 		/* Moves to the next macroblock address; there are no slice groups. */
-		addr++;
-	}
+		ctx->next_addr = addr + 1U;
+	} while (more_data != 0 && ctx->next_addr % picture->width_mbs != 0U);
 
-	/* Succeeded: the slice's macroblocks are decoded. */
+	/* Succeeded: the row is decoded, and the slice goes on when more says so. */
+	*more = more_data;
 	return 0;
 }
 

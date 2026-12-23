@@ -593,6 +593,12 @@ struct dom_element {
 	/* The source attribute as the last scan saw it, and where a script in the child navigated it (until the attribute changes). */
 	struct vm_string *child_attribute;
 	struct vm_string *child_navigation;
+	/*
+	 * An <object>'s data attribute as a fetch of it was first judged, and how many policies its window had then: the
+	 * ones its picture is asked of (page/images.c).  NULL before, and once it leaves its document.
+	 */
+	struct vm_string *object_data;
+	size_t object_policies;
 	/* The origin of the window that navigated it there (the embedder's struct bind_origin, allocated; NULL: its document's window). */
 	void *child_initiator;
 	/* The URL of the document that navigated it there, and the referrer policy it gave (a NET_REFERRER_*; 0: none); NULL: no referrer. */

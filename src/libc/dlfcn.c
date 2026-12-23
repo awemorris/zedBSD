@@ -12,6 +12,7 @@
 #include <dlfcn.h>
 #include <link.h>
 #include <rtld-abi.h>
+#include <stddef.h>
 
 #if !defined(KERN_DYNAMIC_LIBC)
 extern void *__rtld_dlopen(const char *, int) __attribute__((weak));
@@ -77,13 +78,34 @@ dlvsym(
 	const char *version)
 {
 	void *function_result;
+#if defined(KERN_DYNAMIC_LIBC)
+	const void *caller;
+	size_t needed_size;
+#endif
 
 #if defined(KERN_DYNAMIC_LIBC)
 
-	/* Computes the function result. */
+	/*
+	 * RTLD_DEFAULT searches the group of the calling code too, so the loader
+	 * is told where the call came from.  A loader older than this library has
+	 * no such entry, and a missing or empty version is the older entry's to
+	 * refuse.
+	 */
+	needed_size = offsetof(struct __rtld_exports, dlsym_from) + sizeof(__rtld_exports.dlsym_from);
+	if (__rtld_exports.struct_size >= needed_size &&
+	    version != NULL &&
+	    version[0] != '\0') {
+		caller = __builtin_return_address(0);
+		function_result = __rtld_exports.dlsym_from(handle, name, version, caller);
+
+		/* The address of the definition, or NULL. */
+		return function_result;
+	}
+
+	/* Asks without the caller. */
 	function_result = __rtld_exports.dlvsym(handle, name, version);
 
-	/* Returns the computed result. */
+	/* The address of the definition, or NULL. */
 	return function_result;
 
 #else
@@ -115,13 +137,31 @@ dlsym(
 	const char *name)
 {
 	void *function_result;
+#if defined(KERN_DYNAMIC_LIBC)
+	const void *caller;
+	size_t needed_size;
+#endif
 
 #if defined(KERN_DYNAMIC_LIBC)
 
-	/* Computes the function result. */
+	/*
+	 * RTLD_DEFAULT searches the group of the calling code too, so the loader
+	 * is told where the call came from.  A loader older than this library has
+	 * no such entry.
+	 */
+	needed_size = offsetof(struct __rtld_exports, dlsym_from) + sizeof(__rtld_exports.dlsym_from);
+	if (__rtld_exports.struct_size >= needed_size) {
+		caller = __builtin_return_address(0);
+		function_result = __rtld_exports.dlsym_from(handle, name, NULL, caller);
+
+		/* The address of the definition, or NULL. */
+		return function_result;
+	}
+
+	/* Asks without the caller. */
 	function_result = __rtld_exports.dlsym(handle, name);
 
-	/* Returns the computed result. */
+	/* The address of the definition, or NULL. */
 	return function_result;
 
 #else

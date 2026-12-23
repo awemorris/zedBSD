@@ -12,7 +12,9 @@
 # when a count does not fit.  The same build has the matcher of back
 # references remember its paths from the first step, with a small table.
 # Then tests/libc-regex-backref-host-test.c compares that matcher with and
-# without its memory, within 2 minutes.  The last line is
+# without its memory, within 2 minutes, and tests/libc-regex-count-host-test.c
+# checks the limit on the size of an expression, with a limit of 1000
+# and with the real one.  The last line is
 # `libc-regex-host-test: PASS` or a failure; exits 2 if it cannot build.
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
 set -u
@@ -70,4 +72,24 @@ done
 $CC -std=c11 $SAN $WARN -c "$ROOT/tests/libc-regex-host-shim.c" -o "$directory/shim.o" || exit 2
 $CC $SAN -Wl,--wrap=malloc,--wrap=calloc,--wrap=realloc $objects "$directory/shim.o" -o "$WORK/backref" || exit 2
 timeout 120 "$WORK/backref" || { echo "libc-regex-host-test: FAIL (back references)"; exit 1; }
+
+# count NAME [FLAG...]: tests/libc-regex-count-host-test.c with the sources
+# compiled with the flags.
+count() {
+	directory=$WORK/$1.d
+	shift
+	mkdir -p "$directory" || exit 2
+	objects=
+	for source in $REGEX_SOURCES tests/libc-regex-count-host-test.c; do
+		object=$directory/$(basename -- "$source" .c).o
+		$CC $ZED "$@" -c "$ROOT/$source" -o "$object" || exit 2
+		objects="$objects $object"
+	done
+	$CC -std=c11 $SAN $WARN -c "$ROOT/tests/libc-regex-host-shim.c" -o "$directory/shim.o" || exit 2
+	$CC $SAN -Wl,--wrap=malloc,--wrap=calloc,--wrap=realloc $objects "$directory/shim.o" -o "$directory/count" || exit 2
+	timeout 120 "$directory/count" || { echo "libc-regex-host-test: FAIL (counts)"; exit 1; }
+}
+
+count count-small -DCOUNT_MAX=1000
+count count
 echo "libc-regex-host-test: PASS"
