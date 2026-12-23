@@ -13,7 +13,8 @@
  * polygon and polyline filled; the viewBox with preserveAspectRatio; nested
  * <svg> and <symbol> (through <use>) as viewports of their own (x, y, width,
  * height, viewBox, overflow clip); transform lists; fill, fill-opacity,
- * opacity, fill-rule and
+ * opacity, fill-rule, stroke (its joins, caps and dashes, the dashes from the
+ * attributes and the style attribute alone) and
  * display, from attributes and the style attribute, inherited through g;
  * linear and radial gradient fills and strokes (href templates, units,
  * transform, spread, stop-opacity).  The root element's fill, stroke and color
@@ -57,6 +58,7 @@
 #include "base/stats.h"
 #include "page/page.h"
 #include "svg/svg-conditions.h"
+#include "vector/vec-stroke.h"
 #include "userland/desktop/portable.h"
 
 #include <errno.h>
@@ -106,6 +108,9 @@
 
 /* The most opacity layers drawn at once; a deeper one fades its paints instead. */
 #define SVG_FADE_DEPTH		4
+
+/* The most lengths of a stroke-dasharray kept. */
+#define SVG_DASHES_MAX		VEC_DASHES_MAX
 
 /* The longest paint server id kept (the text of its url() after the #; a space stands for a reference with no id). */
 #define SVG_REF_MAX		64
@@ -163,6 +168,10 @@ struct svg_style {
 	/* The join at a corner (0 miter, 1 round, 2 bevel) and the miter limit. */
 	int stroke_join;
 	float stroke_miterlimit;
+	/* The dashes and gaps in turn (none: solid), in user units, and how far into them the stroke starts. */
+	float dashes[SVG_DASHES_MAX];
+	unsigned dash_count;
+	float dash_offset;
 	/* The color currentColor stands for, and whether the fill and the stroke are it. */
 	uint32_t color;
 	int fill_current;
@@ -509,7 +518,10 @@ static uint64_t svg_hash_markup(uint64_t hash, const struct dom_node *node, int 
 static int svg_value_references(const struct vm_string *value, int reference);
 static int svg_references_below(const struct dom_node *node, int depth);
 static int svg_references_of(const struct dom_element *element);
-static int svg_stroke(struct svg_canvas *canvas, const struct svg_shape *shape, const struct svg_matrix *matrix, const struct svg_style *style, uint32_t color, float alpha, const struct svg_source *source);
+static void svg_dashes_parse(struct svg_style *style, const char *value);
+static int svg_dash_length(const struct svg_style *style, const char **cursor, float *length);
+static int svg_stroke_dashed(struct svg_canvas *canvas, const struct dom_element *element, const struct svg_shape *shape, const struct svg_matrix *matrix, const struct svg_style *style, uint32_t color, float alpha, const struct svg_source *source, int *drawn);
+static int svg_stroke(struct svg_canvas *canvas, const struct dom_element *element, const struct svg_shape *shape, const struct svg_matrix *matrix, const struct svg_style *style, uint32_t color, float alpha, const struct svg_source *source);
 static void svg_composite_row(struct svg_canvas *canvas, int row, int left, int right, uint32_t color, float alpha, const struct svg_source *source);
 static struct dom_element *svg_find_root(struct dom_node *node, int depth);
 static int svg_image_render(struct page *page, struct dom_element *svg, struct img_bitmap *bitmap, int width, int height);
@@ -919,6 +931,8 @@ svg_style_start(
 	style->stroke_cap = 0;
 	style->stroke_join = 0;
 	style->stroke_miterlimit = 4.0f;
+	style->dash_count = 0;
+	style->dash_offset = 0.0f;
 	style->color = 0xff000000U;
 	style->fill_current = 0;
 	style->stroke_current = 0;
@@ -1490,7 +1504,7 @@ svg_paint_shape(
 			}
 		}
 		if (alpha > 0.0f)
-			error = svg_stroke(canvas, shape, matrix, style, color, alpha, use);
+			error = svg_stroke(canvas, element, shape, matrix, style, color, alpha, use);
 	}
 
 	/* A hit test notes the shape that covers its point, or the outermost <use> it is drawn for. */
@@ -3323,6 +3337,12 @@ svg_style_apply(
 		cursor = value;
 		if (svg_number(&cursor, &number) && number >= 1.0f)
 			style->stroke_miterlimit = number;
+	} else if (strcmp(name, "stroke-dasharray") == 0) {
+		svg_dashes_parse(style, value);
+	} else if (strcmp(name, "stroke-dashoffset") == 0) {
+		cursor = value;
+		if (svg_dash_length(style, &cursor, &number))
+			style->dash_offset = number;
 	} else if (strcmp(name, "color") == 0) {
 		if (svg_parse_color(value, &color, &none, &current) && !none && !current)
 			style->color = color;
@@ -3371,6 +3391,66 @@ svg_style_apply(
 		else if (strncmp(value, "hidden", 6) == 0 || strncmp(value, "collapse", 8) == 0)
 			style->invisible = 1;
 	}
+}
+
+/* Reads one length of a dash pattern: a number with a unit, or a percentage (of the viewport's normalized diagonal); 0 when there is none. */
+static int
+svg_dash_length(
+	const struct svg_style *style,
+	const char **cursor,
+	float *length)
+{
+	float number;
+	float size;
+
+	if (!svg_number(cursor, &number))
+		return 0;
+	if (**cursor == '%') {
+		(*cursor)++;
+		size = sqrtf((svg_view_width * svg_view_width + svg_view_height * svg_view_height) / 2.0f) / 100.0f;
+	} else if (!svg_unit_size(cursor, style->font_size, &size)) {
+		return 0;
+	}
+	number *= size;
+	if (!isfinite(number))
+		return 0;
+	*length = number;
+	return 1;
+}
+
+/* Takes a stroke-dasharray: none, or lengths separated by commas and spaces.  One that does not parse, or has a negative length, changes nothing. */
+static void
+svg_dashes_parse(
+	struct svg_style *style,
+	const char *value)
+{
+	float dashes[SVG_DASHES_MAX];
+	const char *cursor;
+	float length;
+	unsigned count;
+
+	cursor = value;
+	svg_skip(&cursor);
+	if (strncmp(cursor, "none", 4) == 0) {
+		style->dash_count = 0;
+		return;
+	}
+
+	/* The lengths; the ones past the most kept are read but not kept. */
+	count = 0;
+	while (*cursor != '\0' && *cursor != '!') {
+		if (!svg_dash_length(style, &cursor, &length) || length < 0.0f)
+			return;
+		if (count < SVG_DASHES_MAX) {
+			dashes[count] = length;
+			count++;
+		}
+		svg_skip(&cursor);
+	}
+	if (count == 0U)
+		return;
+	memcpy(style->dashes, dashes, count * sizeof(dashes[0]));
+	style->dash_count = count;
 }
 
 /*
@@ -3495,7 +3575,7 @@ svg_style_read(
 {
 	/* font-size first: the element's own em lengths (stroke-width's) are of it. */
 	static const char *names[] = { "font-size", "fill", "fill-opacity", "opacity", "fill-rule", "stroke", "stroke-width", "stroke-opacity", "stroke-linecap",
-	    "stroke-linejoin", "stroke-miterlimit", "color",
+	    "stroke-linejoin", "stroke-miterlimit", "stroke-dasharray", "stroke-dashoffset", "color",
 	    "font-weight", "font-family", "text-anchor", "dominant-baseline", "alignment-baseline", "visibility" };
 	struct wb_buffer buffer;
 	char declarations[1024];
@@ -3887,13 +3967,16 @@ svg_shape_rect(
 		return error;
 	}
 
-	/* Four quarter ellipses, from the top right clockwise. */
+	/* From the left end of the top side (where its dashes start), four quarter ellipses from the top right clockwise. */
+	error = svg_shape_point(shape, matrix, x + rx, y, SVG_POINT_BEGIN | SVG_POINT_SMOOTH);
+	if (error != 0)
+		return error;
 	for (corner = 0; corner < 4; corner++) {
 		corner_x = (corner == 0 || corner == 1) ? x + width - rx : x + rx;
 		corner_y = (corner == 0 || corner == 3) ? y + ry : y + height - ry;
 		for (step = 0; step <= SVG_CURVE_STEPS; step++) {
 			angle = ((double)corner * 90.0 - 90.0 + 90.0 * (double)step / (double)SVG_CURVE_STEPS) * 3.14159265358979 / 180.0;
-			error = svg_shape_point(shape, matrix, corner_x + rx * (float)cos(angle), corner_y + ry * (float)sin(angle), (corner == 0 && step == 0 ? SVG_POINT_BEGIN : 0) | SVG_POINT_SMOOTH);
+			error = svg_shape_point(shape, matrix, corner_x + rx * (float)cos(angle), corner_y + ry * (float)sin(angle), SVG_POINT_SMOOTH);
 			if (error != 0)
 				return error;
 		}
@@ -5583,14 +5666,147 @@ svg_stroke_join(
 }
 
 /*
+ * Strokes a shape in dashes.  The outline is worked out in user space, where the dashes are measured, by the vector
+ * stroker, and filled as one nonzero shape.  The element's pathLength is the length its dashes are told in.  drawn is 0
+ * when the pattern gives no dashes or more pieces than a shape has points: the stroke is then a solid one.
+ */
+static int
+svg_stroke_dashed(
+	struct svg_canvas *canvas,
+	const struct dom_element *element,
+	const struct svg_shape *shape,
+	const struct svg_matrix *matrix,
+	const struct svg_style *style,
+	uint32_t color,
+	float alpha,
+	const struct svg_source *source,
+	int *drawn)
+{
+	struct vec_stroke_style stroke;
+	struct vec_matrix device;
+	struct vec_lines center;
+	struct vec_lines pieces;
+	struct svg_matrix inverse;
+	struct svg_shape outline;
+	const struct svg_point *from;
+	const struct vec_contour *contour;
+	float scale;
+	float length;
+	float path_length;
+	float total;
+	float x;
+	float y;
+	unsigned flags;
+	unsigned at;
+	size_t index;
+	size_t vertex;
+	int error;
+
+	*drawn = 0;
+	if (!svg_matrix_invert(matrix, &inverse))
+		return 0;
+	total = 0.0f;
+	for (at = 0; at < style->dash_count; at++)
+		total += style->dashes[at];
+	if (!(total > 0.0f) || !isfinite(total))
+		return 0;
+
+	/* The outline's points back in user space. */
+	vec_lines_init(&center);
+	vec_lines_init(&pieces);
+	error = 0;
+	for (index = 0; index < shape->count && error == 0; index++) {
+		from = &shape->points[index];
+		x = inverse.a * from->x + inverse.c * from->y + inverse.e;
+		y = inverse.b * from->x + inverse.d * from->y + inverse.f;
+		flags = from->smooth ? 0U : VEC_VERTEX_CORNER;
+		if (index != 0U && !from->begin) {
+			error = vec_lines_add(&center, x, y, flags);
+			continue;
+		}
+		error = vec_lines_begin(&center, x, y, flags);
+		if (error == 0 && from->closed)
+			vec_lines_close(&center);
+	}
+
+	/* The stroke: as thin as a solid one at the least. */
+	memset(&stroke, 0, sizeof(stroke));
+	scale = sqrtf(fabsf(matrix->a * matrix->d - matrix->b * matrix->c));
+	stroke.width = style->stroke_width;
+	if (stroke.width * scale < 0.5f)
+		stroke.width = 0.5f / scale;
+	stroke.cap = style->stroke_cap == 1 ? VEC_CAP_ROUND : (style->stroke_cap == 2 ? VEC_CAP_SQUARE : VEC_CAP_BUTT);
+	stroke.join = style->stroke_join == 1 ? VEC_JOIN_ROUND : (style->stroke_join == 2 ? VEC_JOIN_BEVEL : VEC_JOIN_MITER);
+	stroke.miter_limit = style->stroke_miterlimit;
+	stroke.dashes = style->dashes;
+	stroke.dash_count = style->dash_count;
+	stroke.dash_offset = style->dash_offset;
+	stroke.dash_scale = 1.0f;
+	stroke.tolerance = VEC_TOLERANCE_DEFAULT;
+
+	/* The dashes are told in the lengths of a path of pathLength in all. */
+	path_length = svg_parse_attribute_number(element, "pathLength", style->font_size, 0.0f);
+	if (error == 0 && path_length > 0.0f) {
+		length = 0.0f;
+		for (index = 0; index < center.contour_count; index++)
+			length += vec_contour_length(&center, index);
+		if (length > 0.0f)
+			stroke.dash_scale = length / path_length;
+	}
+
+	/* Its pieces in device space. */
+	device.a = matrix->a;
+	device.b = matrix->b;
+	device.c = matrix->c;
+	device.d = matrix->d;
+	device.e = matrix->e;
+	device.f = matrix->f;
+	if (error == 0)
+		error = vec_stroke(&center, &stroke, &device, &pieces);
+	vec_lines_release(&center);
+	if (error != 0 || pieces.vertex_count > SVG_POINTS_MAX) {
+		vec_lines_release(&pieces);
+		return error == ENOMEM ? ENOMEM : 0;
+	}
+
+	/* Filled as one shape; dashes that leave nothing draw nothing. */
+	*drawn = 1;
+	if (pieces.vertex_count < 3U) {
+		vec_lines_release(&pieces);
+		return 0;
+	}
+	memset(&outline, 0, sizeof(outline));
+	outline.points = calloc(pieces.vertex_count, sizeof(*outline.points));
+	if (outline.points == NULL) {
+		vec_lines_release(&pieces);
+		return ENOMEM;
+	}
+	for (index = 0; index < pieces.contour_count; index++) {
+		contour = &pieces.contours[index];
+		for (vertex = 0; vertex < contour->count; vertex++) {
+			outline.points[outline.count].x = pieces.vertices[contour->first + vertex].x;
+			outline.points[outline.count].y = pieces.vertices[contour->first + vertex].y;
+			outline.points[outline.count].begin = vertex == 0U;
+			outline.points[outline.count].closed = 1;
+			outline.count++;
+		}
+	}
+	vec_lines_release(&pieces);
+	error = svg_fill_source(canvas, &outline, color, alpha, SVG_NONZERO, source);
+	free(outline.points);
+	return error;
+}
+
+/*
  * Strokes a shape: each segment becomes a rectangle of the stroke's width, each
  * corner the style's join (a point inside a flattened curve a round one) and
- * each round cap a disc, all filled together as one nonzero shape.  Dashes are
- * not drawn.
+ * each round cap a disc, all filled together as one nonzero shape.  A stroke in
+ * dashes is svg_stroke_dashed's.
  */
 static int
 svg_stroke(
 	struct svg_canvas *canvas,
+	const struct dom_element *element,
 	const struct svg_shape *shape,
 	const struct svg_matrix *matrix,
 	const struct svg_style *style,
@@ -5621,6 +5837,14 @@ svg_stroke(
 	size_t segments;
 	int closed;
 	int error;
+	int drawn;
+
+	/* In dashes. */
+	if (style->dash_count != 0U) {
+		error = svg_stroke_dashed(canvas, element, shape, matrix, style, color, alpha, source, &drawn);
+		if (error != 0 || drawn)
+			return error;
+	}
 
 	/* The width in device pixels, by the transform's scale. */
 	scale = (float)sqrt((double)fabsf(matrix->a * matrix->d - matrix->b * matrix->c));
