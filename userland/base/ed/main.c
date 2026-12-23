@@ -10,6 +10,7 @@
  */
 
 #include "userland/base/common/command.h"
+#include "userland/base/common/multibyte.h"
 #include "userland/base/ed/editor.h"
 
 #include <errno.h>
@@ -915,6 +916,7 @@ substitute_line(
 	size_t match_start;
 	size_t match_end;
 	size_t previous_end = 0;
+	size_t next;
 	struct text_builder output = {0};
 	int have_previous = 0;
 	int changed = 0;
@@ -952,9 +954,10 @@ substitute_line(
 				break;
 
 			/* Keeps the character it stood before and goes on after it. */
-			if (builder_append(&output, line + match_start, 1) != 0)
+			next = multibyte_next(line, length, match_start, NULL);
+			if (builder_append(&output, line + match_start, next - match_start) != 0)
 				goto fail;
-			offset = match_start + 1;
+			offset = next;
 			continue;
 		}
 
@@ -979,10 +982,11 @@ substitute_line(
 			if (line[offset] == '\0')
 				break;
 
-			/* Handles a failed builder append operation. */
-			if (builder_append(&output, line + offset, 1) != 0)
+			/* Keeps that character, all of its bytes, and goes on after it. */
+			next = multibyte_next(line, length, offset, NULL);
+			if (builder_append(&output, line + offset, next - offset) != 0)
 				goto fail;
-			offset++;
+			offset = next;
 		}
 	}
 

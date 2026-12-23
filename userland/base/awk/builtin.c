@@ -15,6 +15,7 @@
  */
 
 #include "userland/base/awk/awk.h"
+#include "userland/base/common/multibyte.h"
 
 #include <math.h>
 #include <stdlib.h>
@@ -678,6 +679,7 @@ builtin_substitute(
 	size_t position;
 	size_t match_start;
 	size_t match_end;
+	size_t next;
 	size_t count;
 	size_t last_end;
 	int have_last;
@@ -730,9 +732,10 @@ builtin_substitute(
 		/* An empty match just after a match is passed over. */
 		if (match_start == match_end && have_last && match_start == last_end) {
 			buffer_append(&buffer, target.text + position, match_start - position);
+			next = multibyte_next(target.text, target.length, match_start, NULL);
 			if (match_start < target.length)
-				buffer_append_byte(&buffer, target.text[match_start]);
-			position = match_start + 1U;
+				buffer_append(&buffer, target.text + match_start, next - match_start);
+			position = next;
 			continue;
 		}
 
@@ -745,9 +748,10 @@ builtin_substitute(
 
 		/* After an empty match, the character it stood before. */
 		if (match_end == match_start) {
+			next = multibyte_next(target.text, target.length, match_start, NULL);
 			if (match_start < target.length)
-				buffer_append_byte(&buffer, target.text[match_start]);
-			position = match_start + 1U;
+				buffer_append(&buffer, target.text + match_start, next - match_start);
+			position = next;
 		} else {
 			position = match_end;
 		}

@@ -15,6 +15,7 @@
  */
 
 #include "userland/base/awk/awk.h"
+#include "userland/base/common/multibyte.h"
 
 #include <errno.h>
 #include <stdlib.h>
@@ -761,7 +762,7 @@ split_regex(
 		if (!found)
 			break;
 		if (match_end == match_start) {
-			position = match_start + 1U;
+			position = multibyte_next(text, length, match_start, NULL);
 			continue;
 		}
 

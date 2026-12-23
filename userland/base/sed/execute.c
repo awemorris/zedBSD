@@ -31,6 +31,7 @@
  */
 
 #include "userland/base/sed/sed.h"
+#include "userland/base/common/multibyte.h"
 
 #include <errno.h>
 #include <stdio.h>
@@ -749,6 +750,7 @@ substitute(
 	size_t match_start;
 	size_t match_end;
 	size_t previous_end;
+	size_t next;
 	unsigned long count;
 	int have_previous;
 	int replaced;
@@ -788,8 +790,9 @@ substitute(
 		    match_start == previous_end) {
 			if (match_start >= length)
 				break;
-			buffer_add(&out, text[match_start]);
-			start = match_start + 1U;
+			next = multibyte_next(text, length, match_start, NULL);
+			buffer_append(&out, text + match_start, next - match_start);
+			start = next;
 			continue;
 		}
 
@@ -811,9 +814,10 @@ substitute(
 		/* On past the match; past one character for an empty one. */
 		start = match_end;
 		if (match_start == match_end) {
+			next = multibyte_next(text, length, match_start, NULL);
 			if (match_start < length)
-				buffer_add(&out, text[match_start]);
-			start = match_start + 1U;
+				buffer_append(&out, text + match_start, next - match_start);
+			start = next;
 		}
 
 		/* Without g, the first replacement is the only one. */

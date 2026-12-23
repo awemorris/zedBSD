@@ -32,9 +32,9 @@ REGEX="$ROOT/src/libc/regex/regcomp.c $ROOT/src/libc/regex/regexec.c $ROOT/src/l
 
 $CC $SAN $INCLUDES -c "$ROOT/tests/text-regex-tools-host-shim.c" -o "$WORK/shim.o" || exit 2
 for program in sed awk grep ed; do
-	$CC -std=c11 $SAN $INCLUDES $RENAME "$ROOT"/userland/base/$program/*.c "$ROOT/userland/base/common/command.c" $REGEX "$WORK/shim.o" -o "$BIN/$program" -lm || exit 2
+	$CC -std=c11 $SAN $INCLUDES $RENAME "$ROOT"/userland/base/$program/*.c "$ROOT/userland/base/common/command.c" "$ROOT/userland/base/common/multibyte.c" $REGEX "$WORK/shim.o" -o "$BIN/$program" -lm || exit 2
 done
-$CC -std=c17 $SAN $INCLUDES $RENAME "$ROOT"/userland/base/pax/*.c $REGEX "$WORK/shim.o" -o "$BIN/pax" || exit 2
+$CC -std=c17 $SAN $INCLUDES $RENAME "$ROOT"/userland/base/pax/*.c "$ROOT/userland/base/common/multibyte.c" $REGEX "$WORK/shim.o" -o "$BIN/pax" || exit 2
 
 cd "$WORK/files" || exit 2
 export ASAN_OPTIONS=detect_leaks=0
@@ -85,6 +85,11 @@ check y-in-brackets 'aX' "$(echo 'ay' | run awk '{gsub(/[y]/,"X");print}')"
 check y-after-bracket 'aX' "$(echo 'a]y' | run awk '{gsub(/[]]\yy/,"X");print}')"
 check y-not-edge 'Xb' "$(echo 'ayb' | run awk '{gsub(/[[:alpha:]]\By*\B/,"X");print}')"
 check y-backslash-in-brackets 'aX' "$(echo 'ay' | run awk '{gsub(/[]\\y]/,"X");print}')"
+
+# After an empty match the next one is a whole character further on.
+check awk-gsub-empty 'X漢XéX' "$(echo '漢é' | run awk '{gsub(/x*/,"X");print}')"
+check awk-gensub-second '漢Xé' "$(echo '漢é' | run awk '{print gensub(/x*/,"X",2)}')"
+check awk-split-empty '2:漢|' "$(echo '漢x' | run awk '{n=split($0,p,/y*|x/); printf "%d:%s|%s", n, p[1], p[2]}')"
 
 # A sanitizer report on any program's stderr is a failure too (see stderr.log).
 check sanitizer-reports 0 "$(grep -E -c 'runtime error|AddressSanitizer' "$WORK/stderr.log")"
