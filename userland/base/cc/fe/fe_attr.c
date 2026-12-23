@@ -453,7 +453,6 @@ parse_one_attribute(
 	/* A name before :: is a prefix, and the identifier after it is the attribute. */
 	has_colons = accept_scope(ctx);
 	if (has_colons != 0) {
-
 		token = fe_peek(&ctx->lexer, 0);
 		if (token->kind != FE_T_IDENT && token->kind != FE_T_KEYWORD) {
 			zc_error(ctx->diag, &token->loc, "expected an attribute name after '::'");

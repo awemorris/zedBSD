@@ -951,6 +951,7 @@ test_assume(void)
 	}
 
 	/* The standard syntax with the prefix follows the same rules. */
+	check_text("struct s { int a; };\nvoid f(struct s v) { __attribute__((assume(v))); }\n", 1, 0, "the argument of attribute 'assume' is not a scalar");
 	check_text("[[gnu::assume(1)]];\n", 0, 1, "'gnu::assume' attribute is ignored here");
 	check_text("[[gnu::assume(1)]] int y;\n", 0, 1, "'gnu::assume' attribute is ignored here");
 	check_text("void f(int x) { [[gnu::assume(x)]] x++; }\n", 0, 1, "'gnu::assume' attribute is ignored here");

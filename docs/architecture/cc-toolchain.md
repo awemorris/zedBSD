@@ -307,9 +307,10 @@ written for GCC and clang often use:
   bit-field, an inline assembly operand, an OpenMP loop variable or step, a
   function with OpenMP constructs that uses them, the underlying type of an
   enumeration, the overflow builtins and the result of an `ms_abi` function
-  are errors. A constant of these types gives an enumerator a value whose
-  magnitude fits 64 bits, and a `case` label is converted to the type of the
-  controlling expression, with a warning when no 64-bit type holds it;
+  are errors. In C23 a constant of these types gives an enumerator a value
+  whose magnitude fits 64 bits (before C23 every enumerator has to fit `int`),
+  and a `case` label is converted to the type of the controlling expression,
+  with a warning when no 64-bit type holds it;
 - `__attribute__` with the attributes the system headers use, some of which
   change the code (`packed`, `aligned`, `weak`, `visibility`, `section`,
   `used`, `noreturn`, and on i386 `regparm`) and some of which are read and
@@ -318,8 +319,9 @@ written for GCC and clang often use:
   than being dropped; `__attribute__((fallthrough));` and
   `__attribute__((assume(e)));` are statements in every edition (`e` is checked
   and never evaluated), and other attributes may follow a label or stand alone
-  as a statement or at file scope without an effect. The standard spelling `[[...]]` is read in every edition too, with
-  the meaning it has in C23, while `__has_c_attribute` is 0 before C23;
+  as a statement or at file scope without an effect. The standard spelling
+  `[[...]]` is read in every edition too, with the meaning it has in C23, while
+  `__has_c_attribute` is 0 before C23;
 - `__extension__`, the `__builtin_va_*` family that implements `<stdarg.h>`,
   `__builtin_offsetof`, the byte-swap, infinity and NaN builtins,
   `__builtin_alloca`, `__builtin_expect` and `__builtin_trap` (the target's

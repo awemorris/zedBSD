@@ -2348,30 +2348,24 @@ test_has_attribute_list(void)
 	const char *name;
 	size_t index;
 	int supported;
-	int expected;
 	long known;
 
 	/* The table is not empty. */
 	supported = 0;
 	CHECK(fe_builtin_attribute_name(0, &supported) != NULL);
 
-	/* Every attribute that is no error to use is known, and every other is not; the cpp's list holds 45 names. */
+	/* Every attribute that is no error to use is known, and every other is not; the cpp's list holds 47 names. */
 	known = 0;
 	for (index = 0; ; index++) {
 		name = fe_builtin_attribute_name(index, &supported);
 		if (name == NULL)
 			break;
 
-		/* The attributes that are statements are left out of the cpp's list. */
-		expected = supported;
-		if (strcmp(name, "fallthrough") == 0 || strcmp(name, "assume") == 0)
-			expected = 0;
-
-		CHECK_I64(pp_gnu_attribute_value(name), expected);
-		known += expected;
+		CHECK_I64(pp_gnu_attribute_value(name), supported);
+		known += supported;
 	}
 
-	CHECK_I64(known, 45);
+	CHECK_I64(known, 47);
 
 	/* The spelling with underscores, and the names that are no attribute. */
 	CHECK_I64(pp_gnu_attribute_value("__packed__"), 1);

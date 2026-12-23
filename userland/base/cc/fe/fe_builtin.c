@@ -2018,6 +2018,8 @@ apply_assume(
 	struct fe_expr *expr;
 	const struct fe_token *token;
 	unsigned long errors_before;
+	int is_scalar;
+	int is_complex;
 
 	/* The attribute was written, so the statement it makes has a meaning even when its argument is wrong. */
 	attrs->assume = 1;
@@ -2036,7 +2038,11 @@ apply_assume(
 	expr = fe_parse_conditional(ctx);
 	if (ctx->options->syntax_only == 0) {
 		expr = fe_sema_full_expr(ctx, expr);
-		fe_sema_condition(ctx, expr);
+		expr = fe_sema_rvalue(ctx, expr);
+		is_scalar = fe_type_is_scalar(expr->type);
+		is_complex = fe_type_is_complex(expr->type);
+		if (is_scalar == 0 && is_complex == 0 && ctx->diag->error_count == errors_before)
+			zc_error(ctx->diag, &expr->loc, "the argument of attribute '%s' is not a scalar", name);
 	}
 
 	/* The closing parenthesis ends the argument; when the expression was wrong the rest of it is read past without another word. */

@@ -2606,8 +2606,10 @@ overflow builtins on one and an
 function that returns one are errors (an
 .B ms_abi
 function may take one, which is passed by reference).
-An enumerator may have a value of these types whose magnitude fits 64 bits;
-the enumeration itself is never wider than that.
+In C23 an enumerator may have a value of these types whose magnitude fits 64
+bits, and the enumeration itself is never wider than that; before C23 the value
+of an enumerator, of these types too, has to fit
+.BR int .
 A
 .B case
 label of these types is converted to the type of the controlling expression,
@@ -2629,8 +2631,8 @@ statement (an array or a function becomes a pointer, and the value is not an
 lvalue); otherwise it has type
 .BR void .
 Null statements after the last statement are not counted (a fallthrough or an
-assumption written with an attribute is a statement like any other), and when the last
-statement has labels, the statement they label is the one that counts.
+assumption written with an attribute is a statement like any other), and when
+the last statement has labels, the statement they label is the one that counts.
 A jump from outside, by
 .B goto
 or by a
