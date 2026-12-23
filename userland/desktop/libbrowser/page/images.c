@@ -864,6 +864,7 @@ images_element(
 	int known)
 {
 	const struct bind_window *window;
+	int waits;
 	int error;
 
 	/*
@@ -875,7 +876,8 @@ images_element(
 	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_IMG && !bind_image_update_waits(element) &&
 	    (element->image_watched || element->image_update_queued || images_has_source(element))) {
 		/* One with loading=lazy waits until it comes near the viewport. */
-		if (images_lazy_waits(page, element, 0))
+		waits = images_lazy_waits(page, element, 0);
+		if (waits)
 			page->images_lazy_pending++;
 		else if (!known || !element->image_watched) {
 			error = images_load(page, element);
@@ -883,8 +885,12 @@ images_element(
 				return error;
 		}
 
-		/* An image the scripts have not seen yet gets its event. */
-		if (!element->image_watched) {
+		/*
+		 * An image the scripts have not seen yet gets its event.  One that waits, with no change to take up, has nothing
+		 * to report yet: the count of the waiting ones asks for the rendering update that looks at it, and a layout that
+		 * moves a box asks for another.
+		 */
+		if (!element->image_watched && (!waits || element->image_update_queued)) {
 			error = page_image_host(page, (struct dom_element *)element, 0, NULL);
 			if (error != 0)
 				return error;
