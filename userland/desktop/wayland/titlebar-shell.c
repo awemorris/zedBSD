@@ -387,7 +387,7 @@ static const struct shell_hit *shell_hit_at(int32_t x, int32_t y);
 static void shell_act(struct kwl_server *server, const struct shell_hit *hit);
 static void shell_focus(struct kwl_server *server, struct kwl_object *surface, const struct kwl_titlebar_control *control, unsigned edit, unsigned raise);
 static void shell_field_done(struct kwl_server *server, uint32_t how);
-static void shell_field_drop(struct kwl_server *server);
+static void shell_field_drop(struct kwl_server *server, const char *why);
 static int shell_field_press(struct kwl_server *server, uint32_t key);
 static void shell_repeat_start(struct kwl_server *server, uint32_t key);
 static void shell_repeat_stop(void);
@@ -826,8 +826,8 @@ kwl_titlebar_key_released(
 
 /*
  * Stops editing the field with the keyboard when its control has been
- * disabled (the client committed a change, titlebar.c): a disabled control
- * takes no typing.
+ * removed or disabled (the client committed a change, titlebar.c): neither
+ * takes typing.
  */
 void
 kwl_titlebar_field_check(
@@ -847,11 +847,11 @@ kwl_titlebar_field_check(
 
 	/* Its control, as the window shows it now. */
 	control = kwl_titlebar_control(&model->shown, shell_titlebar.field.id);
-	if (control == NULL || control->enabled != 0U)
+	if (control != NULL && control->enabled != 0U)
 		return;
 
 	/* Succeeded: the editing is over. */
-	shell_field_drop(server);
+	shell_field_drop(server, control != NULL ? "disabled" : "removed");
 }
 
 /*
@@ -3890,11 +3890,12 @@ shell_field_done(
  * away: what was typed into a field that no longer takes it goes nowhere.
  * The keys go to the window again, the input method stops serving the
  * field (dropping what it composes) and a key the field took keeps its
- * release.
+ * release.  why ("disabled" or "removed") goes into the log line.
  */
 static void
 shell_field_drop(
-	struct kwl_server *server)
+	struct kwl_server *server,
+	const char *why)
 {
 	struct shell_field *field;
 	struct kwl_object *surface;
@@ -3917,7 +3918,7 @@ shell_field_drop(
 	kwl_ime_field_changed(server);
 
 	/* The log line the tests read. */
-	printf("KWL TITLEBAR field disabled client=%llu surface=%u id=%u\n", (unsigned long long)surface->client->number, surface->id, id);
+	printf("KWL TITLEBAR field %s client=%llu surface=%u id=%u\n", why, (unsigned long long)surface->client->number, surface->id, id);
 }
 
 /* Tells the client the field's text changed. */

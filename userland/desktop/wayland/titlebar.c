@@ -689,7 +689,7 @@ titlebar_commit(
 	model->generation++;
 	titlebar->client->server->dirty = 1;
 
-	/* A field edited in a control the change disables stops at once, before another key is its. */
+	/* A field edited in a control the change removes or disables stops at once, before another key is its. */
 	kwl_titlebar_field_check(titlebar->client->server);
 
 	/* Succeeded: the log line the tests read. */
