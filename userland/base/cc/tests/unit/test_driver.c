@@ -223,6 +223,26 @@ expect_accepted(
 	session_stop(&session);
 }
 
+/* Checks how far a command line goes. */
+static void
+expect_mode(
+	enum ccd_utility utility,
+	const char *line,
+	enum ccd_mode mode)
+{
+	struct session session;
+	int status;
+
+	/* The parse alone settles it. */
+	session_start(&session, utility);
+	status = session_parse(&session, line);
+	CHECK_I64(status, 0);
+	if (session.options.mode != mode)
+		printf("  the mode of `%s'\n", line);
+	CHECK_I64(session.options.mode, mode);
+	session_stop(&session);
+}
+
 /* Makes the working directory and the directory of this run. */
 static void
 work_setup(void)
@@ -459,7 +479,8 @@ test_parse_posix_options(void)
 	session_stop(&session);
 	session_start(&session, CCD_UTILITY_CC);
 	status = session_parse(&session, "-c -fsyntax-only -S a.c");
-	CHECK_I64(status, -1);
+	CHECK_I64(status, 0);
+	CHECK_I64(session.options.mode, CCD_MODE_SYNTAX);
 	session_stop(&session);
 	session_start(&session, CCD_UTILITY_CC);
 	status = session_parse(&session, "-c -fsyntax-only a.c");
@@ -1031,10 +1052,19 @@ test_usage_errors(void)
 	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s -c a.c b.c");
 	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s -o x a.c b.c");
 
-	/* The stops contradict one another. */
-	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s -c -S a.c", "cannot be used together");
-	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s -E -c a.c", "cannot be used together");
-	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s -c -c a.c");
+	/* Of several stops the earliest stage counts, in any order. */
+	expect_mode(CCD_UTILITY_CC, "-c -c a.c", CCD_MODE_COMPILE);
+	expect_mode(CCD_UTILITY_CC, "-c -S a.c", CCD_MODE_ASSEMBLY);
+	expect_mode(CCD_UTILITY_CC, "-S -c a.c", CCD_MODE_ASSEMBLY);
+	expect_mode(CCD_UTILITY_CC, "-E -c a.c", CCD_MODE_PREPROCESS);
+	expect_mode(CCD_UTILITY_CC, "-c -E a.c", CCD_MODE_PREPROCESS);
+	expect_mode(CCD_UTILITY_CC, "-S -E -c a.c", CCD_MODE_PREPROCESS);
+	expect_mode(CCD_UTILITY_CC, "-c a.c -MM", CCD_MODE_PREPROCESS);
+	expect_mode(CCD_UTILITY_CC, "-M -c a.c", CCD_MODE_PREPROCESS);
+	expect_mode(CCD_UTILITY_CC, "-c -S -fsyntax-only a.c", CCD_MODE_SYNTAX);
+	expect_mode(CCD_UTILITY_CC, "-c -fsyntax-only -E a.c", CCD_MODE_PREPROCESS);
+	expect_mode(CCD_UTILITY_C17, "-c -E a.c", CCD_MODE_PREPROCESS);
+	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s -E -c -o x a.c");
 
 	/* A shared object needs a name; a library or a linker word with -c only warns. */
 	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s -shared a.c", "needs a name");
@@ -1972,7 +2002,6 @@ test_extra_options(void)
 	CHECK_I64(session.options.keep_comments, 1);
 	CHECK_I64(session.options.dump_macros, 1);
 	session_stop(&session);
-	expect_usage_error(CCD_UTILITY_CC, "-M -c a.c", "cannot be used together");
 
 	/* -CC and the letters of -d, the last of M, D, N and U counting, also as words of -Wp. */
 	session_start(&session, CCD_UTILITY_CC);
@@ -3455,6 +3484,24 @@ test_extra_options_end_to_end(void)
 	snprintf(command, sizeof(command), "cd '%s' && '%s/cc' --target x86_64 --sysroot /nonexistent -c -include fa.h -include fb.h m.c -o fa.o > out.txt 2> err.txt", path, host_bin);
 	status = run_command(command);
 	CHECK_I64(status, 0);
+
+	/* -E with -c only preprocesses: the text goes to the standard output or to the file -o names, and no object is made. */
+	snprintf(command, sizeof(command), "cd '%s' && '%s/cc' --target x86_64 --sysroot /nonexistent -c -E -P a.c > out.txt 2> err.txt", path, host_bin);
+	status = run_command(command);
+	CHECK_I64(status, 0);
+	snprintf(command, sizeof(command), "%s/out.txt", path);
+	read_text(command, &plain);
+	CHECK_STR((const char *)plain.data, "int a = 1;\n");
+	zc_buf_free(&plain);
+	snprintf(command, sizeof(command), "%s/a.o", path);
+	CHECK_I64(file_exists(command), 0);
+	snprintf(command, sizeof(command), "cd '%s' && '%s/cc' --target x86_64 --sysroot /nonexistent -E -c -P a.c -o both.i > out.txt 2> err.txt", path, host_bin);
+	status = run_command(command);
+	CHECK_I64(status, 0);
+	snprintf(command, sizeof(command), "%s/both.i", path);
+	read_text(command, &plain);
+	CHECK_STR((const char *)plain.data, "int a = 1;\n");
+	zc_buf_free(&plain);
 
 	/* The dependency list follows the order of the command line, and so do the errors for files that are missing. */
 	snprintf(command, sizeof(command), "cd '%s' && '%s/cc' --target x86_64 --sysroot /nonexistent -c -MD -MF order.d -include o.h -include t.h m.c -o order.o > out.txt 2> err.txt", path, host_bin);

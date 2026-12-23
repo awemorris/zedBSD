@@ -273,7 +273,15 @@ or
 it is an error to give
 .B \-o
 and more than one file operand.
-Those three options cannot be used together.
+When more than one of the three is given, the one that stops at the earliest
+stage counts, in any order:
+.B \-E
+before
+.BR \-S ,
+and
+.B \-S
+before
+.BR \-c .
 .TP
 .B \-v
 Write to the standard error a line with the name and version of the compiler

@@ -363,7 +363,7 @@ static int parse_word(struct ccd_options *options, struct parse_state *state, in
 static int apply_flag(struct ccd_options *options, struct parse_state *state, enum flag_action action, struct zc_diag *diag);
 static int apply_value(struct ccd_options *options, struct parse_state *state, enum value_action action, const char *value, struct zc_diag *diag);
 static int apply_dump_letters(struct ccd_options *options, const char *word, struct zc_diag *diag);
-static int set_mode(struct ccd_options *options, enum ccd_mode mode, struct zc_diag *diag);
+static void set_mode(struct ccd_options *options, enum ccd_mode mode);
 static void add_dependency_target(struct ccd_options *options, const char *value, int quoted);
 static int parse_target(struct ccd_options *options, const char *value, struct zc_diag *diag);
 static int parse_visibility(struct ccd_options *options, const char *value, struct zc_diag *diag);
@@ -1557,19 +1557,17 @@ apply_flag(
 	enum flag_action action,
 	struct zc_diag *diag)
 {
-	int status;
-
 	/* Each option sets the field the design gives it. */
 	switch (action) {
 	case FLAG_COMPILE_ONLY:
-		status = set_mode(options, CCD_MODE_COMPILE, diag);
-		return status;
+		set_mode(options, CCD_MODE_COMPILE);
+		break;
 	case FLAG_ASSEMBLY_ONLY:
-		status = set_mode(options, CCD_MODE_ASSEMBLY, diag);
-		return status;
+		set_mode(options, CCD_MODE_ASSEMBLY);
+		break;
 	case FLAG_PREPROCESS_ONLY:
-		status = set_mode(options, CCD_MODE_PREPROCESS, diag);
-		return status;
+		set_mode(options, CCD_MODE_PREPROCESS);
+		break;
 	case FLAG_DEBUG:
 		options->debug = 1;
 		break;
@@ -1699,9 +1697,7 @@ apply_flag(
 	case FLAG_DEPENDENCY_RULE_ALL:
 	case FLAG_DEPENDENCY_RULE_USER:
 		/* -M and -MM preprocess only, and write the rule in place of the text. */
-		status = set_mode(options, CCD_MODE_PREPROCESS, diag);
-		if (status != 0)
-			return status;
+		set_mode(options, CCD_MODE_PREPROCESS);
 		options->dependencies = CCD_DEPS_ALL;
 		if (action == FLAG_DEPENDENCY_RULE_USER)
 			options->dependencies = CCD_DEPS_USER;
@@ -1874,22 +1870,22 @@ apply_value(
 	return 0;
 }
 
-/* Sets -c, -S or -E; two different ones contradict each other. */
-static int
+/* Records -c, -S or -E: of several the one that stops at the earliest stage counts, in any order, as other compilers do. */
+static void
 set_mode(
 	struct ccd_options *options,
-	enum ccd_mode mode,
-	struct zc_diag *diag)
+	enum ccd_mode mode)
 {
-	/* A mode already chosen can only be chosen again. */
-	if (options->mode != CCD_MODE_LINK && options->mode != mode) {
-		zc_error(diag, NULL, "-c, -S and -E cannot be used together");
-		return -1;
-	}
-	options->mode = mode;
+	/* -E stops before the compiling that -S and -c ask for. */
+	if (options->mode == CCD_MODE_PREPROCESS)
+		return;
 
-	/* Succeeded: the mode is set. */
-	return 0;
+	/* -S stops before the assembling that -c asks for. */
+	if (options->mode == CCD_MODE_ASSEMBLY && mode == CCD_MODE_COMPILE)
+		return;
+
+	/* The option stops no later than the ones before it. */
+	options->mode = mode;
 }
 
 /* Adds a target of the dependency rule: -MT as written, -MQ quoted for make; the targets build up in order. */
