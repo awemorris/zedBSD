@@ -75,6 +75,11 @@ go('off-left', 'padding:7px 11px 13px 17px', '<div style="position:absolute;left
 go('no-size', '', '<div style="position:absolute;left:400px;top:900px;width:0;height:10px"></div>' +
     '<div style="position:relative;left:300px;top:500px;width:10px;height:0"></div>', 0, 0, sized);
 
+// A box of no width whose rows are all placed is as tall as it says while it holds one, and nothing when it is empty.
+go('rows', '', '<div style="position:absolute;left:0;top:0;height:4000px">' +
+    '<div style="position:absolute;left:0;top:0;width:50px;height:20px"></div></div>', 0, 0, sized);
+go('no-rows', '', '<div style="position:absolute;left:0;top:0;height:4000px"></div>', 0, 0, sized);
+
 // A textarea scrolls the lines of its value, which are no boxes: its place is not taken away.
 var area = document.createElement('textarea');
 area.style.cssText = 'width:100px;height:60px;border:0;padding:0;line-height:20px;font-size:16px;resize:none';
@@ -265,6 +270,8 @@ EL grandchild 0,0 of 400x921
 EL placed 0,0 of 400x900
 EL off-left 0,0 of 128x120
 EL no-size 0,0 of 100x100
+EL rows 0,0 of 100x4000
+EL no-rows 0,0 of 100x100
 EL textarea 500
 EL events 200,700 scroll 1 scrollend 1
 PAGE at the end scroll 1

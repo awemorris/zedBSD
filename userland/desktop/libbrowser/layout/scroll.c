@@ -11,11 +11,11 @@
  * flow are placed, the content of each container moves against the container
  * by the distance it is scrolled.  The container's own box, its border and
  * its clip stay.  Lines the container holds itself (its inline content) are
- * placed from its content box, so they are moved on their own.  A box out of the flow moves with the container when its
- * containing block is the container or inside it; one placed against
- * something outside does not.  A box that is placed by an anchor follows the
- * scroll of the scroll containers the anchor is in, except the ones its
- * containing block is in too.  A container cannot stay scrolled past the end
+ * placed from its content box, so they are moved on their own.  A box out of
+ * the flow moves with the container when its containing block is the container
+ * or inside it; one placed against something outside does not.  A box that is
+ * placed by an anchor follows the scroll of the scroll containers the anchor
+ * is in, except the ones its containing block is in too.  A container cannot stay scrolled past the end
  * of what it scrolls over (its box grew, or its content shrank): the distance
  * is held within that as the content is moved, and the tree records the
  * element's place for the page to write back.
@@ -747,9 +747,10 @@ scroll_overflow(
 
 /*
  * Adds what one child of a box and what is inside it cover, where they are:
- * a box of no width or height covers nothing of its own, a transformed one is
- * mapped as a whole, and a sticky one counts where it is before its pin moved
- * it.  lines says that the child is among lines of text.
+ * a box of no width or height counts only when something inside it covers
+ * some area, a transformed one is mapped as a whole, and a sticky one counts
+ * where it is before its pin moved it.  lines says that the child is among
+ * lines of text.
  */
 static void
 scroll_child(
@@ -793,7 +794,7 @@ scroll_child(
 	y1 = y0 + child->border[CSS_TOP] + child->padding[CSS_TOP] + child->height + child->padding[CSS_BOTTOM] +
 	    child->border[CSS_BOTTOM];
 
-	/* Its own border box, unless it has no area, and what is inside it. */
+	/* Its own border box, when it has an area, and what is inside it. */
 	inner[0] = INT32_MAX;
 	inner[1] = INT32_MAX;
 	inner[2] = INT32_MIN;
@@ -803,6 +804,9 @@ scroll_child(
 	scroll_overflow_below(child, root, depth + 1, &inner[0], &inner[1], &inner[2], &inner[3]);
 	if (inner[0] >= inner[2] || inner[1] >= inner[3])
 		return;
+
+	/* A box of no area holding something is as long as it says (the height a list of placed rows gives a box of no width). */
+	scroll_widen(x0, y0, x1, y1, &inner[0], &inner[1], &inner[2], &inner[3]);
 
 	/* A transformed child: what it covers, mapped as a whole. */
 	if (mapped)
