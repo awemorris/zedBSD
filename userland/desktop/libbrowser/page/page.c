@@ -6153,7 +6153,7 @@ page_paint_patch_walk(
 
 /*
  * Looks at (patch 0), or gives their new values (patch 1), the boxes of the ::before and ::after of an element's box whose
- * transitions and animations move their transform and opacity alone (css_motions_pseudo_moves); from is the element's kept
+ * transitions and animations move nothing but their transform and what is only painted (css_motions_pseudo_moves); from is the element's kept
  * style.  The look computes each such pseudo-element's style again and keeps it for the patch.  Returns 0, EAGAIN when the
  * page must be laid out (a pseudo-element that moves something else, or whose box cannot take its new values), or ENOMEM.
  */
@@ -6205,7 +6205,8 @@ page_paint_patch_pseudos(
 /*
  * Computes the style of a moving pseudo-element again from its element's kept style (from) and tells whether its box in the tree
  * that stands can take it: it still makes a box, its computation moved nothing else, it paints with the same color and custom
- * properties, and the box can take its opacity and transform (layout_box_paint_patchable).  The style is kept for the patch.
+ * properties, the layout reads the same of what is painted (css_style_paint_fits), and the box can take its opacity and transform
+ * (layout_box_paint_patchable).  The style is kept for the patch.
  * Returns 0, EAGAIN, or ENOMEM.
  */
 static int
@@ -6222,6 +6223,7 @@ page_paint_pseudo_look(
 	int patchable;
 	int moves;
 	int differs;
+	int fits;
 	int error;
 
 	/* The room to keep its style in. */
@@ -6255,7 +6257,10 @@ page_paint_pseudo_look(
 	if (style->color != child->style->color || style->paint_color != child->style->paint_color)
 		return EAGAIN;
 
-	/* The box can take the new opacity and transform. */
+	/* The box can take the new values of what is painted, and the new opacity and transform. */
+	fits = css_style_paint_fits(child->style, style);
+	if (!fits)
+		return EAGAIN;
 	patchable = layout_box_paint_patchable(tree, child, style);
 	if (!patchable)
 		return EAGAIN;
@@ -6282,7 +6287,6 @@ page_paint_pseudo_patch(
 {
 	const struct page_pseudo_style *kept;
 	const struct css_style *style;
-	struct layout_box *text;
 	layout_unit x;
 	layout_unit y;
 	layout_unit width;
@@ -6292,7 +6296,6 @@ page_paint_pseudo_patch(
 	int stack_kept;
 	int differs;
 	int alike;
-	int same;
 	int turned;
 	int error;
 
@@ -6312,16 +6315,9 @@ page_paint_pseudo_patch(
 		return 0;
 
 	/* The text boxes first, compared with the box's values before it takes the new ones. */
-	for (text = child->first_child; text != NULL; text = text->next) {
-		if (text->kind != LAYOUT_TEXT)
-			continue;
-		same = layout_box_paint_same(text, child);
-		if (!same)
-			continue;
-		error = layout_box_patch_paint(tree, text, style);
-		if (error != 0)
-			return error;
-	}
+	error = page_paint_patch_texts(tree, child, child, style, 0);
+	if (error != 0)
+		return error;
 
 	/* The box itself. */
 	x = child->x;
@@ -6627,7 +6623,7 @@ page_svg_picture_box(
 	return element->ns == DOM_NS_SVG && element->tag == DOM_TAG_SVG;
 }
 
-/* Gives the text boxes of an element's text under box (the element's box, or an anonymous block in it) the element's new values when they have its box's. */
+/* Gives the text boxes of an element's text, or of a pseudo-element's (which are of no node), under box (its box, or an anonymous block in it) the new values when they have its box's. */
 static int
 page_paint_patch_texts(
 	struct layout_tree *tree,
@@ -6656,7 +6652,9 @@ page_paint_patch_texts(
 				return error;
 			continue;
 		}
-		if (child->kind != LAYOUT_TEXT || child->pseudo != 0 || child->node == NULL || child->node->parent != element_box->node)
+		if (child->kind != LAYOUT_TEXT || child->pseudo != 0)
+			continue;
+		if (element_box->pseudo == 0 && (child->node == NULL || child->node->parent != element_box->node))
 			continue;
 		if (!layout_box_paint_same(child, element_box))
 			continue;
