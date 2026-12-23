@@ -23,6 +23,7 @@
  */
 
 #include "layout/layout.h"
+#include "layout/fork.h"
 #include "layout/profile.h"
 
 #include <errno.h>
@@ -64,6 +65,15 @@ struct flex_item {
 	layout_unit table_height;
 };
 
+/* What the measuring of the items' main sizes is given (flex_measure_item). */
+struct flex_measure {
+	struct layout_box *box;
+	struct flex_item *items;
+	struct layout_profile *profile;
+	int row;
+	layout_unit available;
+};
+
 /*
  * The part of an item's style that its layout at the flexed size
  * overrides, kept to be put back afterwards.
@@ -83,6 +93,8 @@ static int flex_layout(struct layout_tree *tree, struct layout_box *box, struct 
 static int flex_collect(struct layout_box *box, struct flex_item **items, size_t *count);
 static int flex_content_basis(struct layout_tree *tree, struct layout_box *container, struct layout_box *child, int row, layout_unit *basis);
 static int flex_base_size(struct layout_tree *tree, struct layout_box *box, struct flex_item *item, int row, layout_unit available);
+static struct layout_box *flex_measure_box(void *context, size_t index);
+static int flex_measure_item(struct layout_tree *tree, void *context, size_t index);
 static layout_unit flex_ratio_definite_length(const struct css_length *length, layout_unit basis);
 static layout_unit flex_ratio_cross_size(struct layout_tree *tree, const struct layout_box *container, const struct layout_box *child, int row);
 static layout_unit flex_ratio_main_size(const struct layout_box *box, int row, layout_unit cross);
@@ -1156,6 +1168,8 @@ flex_layout(
 	struct layout_profile *profile)
 {
 	struct flex_item *items;
+	struct flex_measure measure;
+	struct layout_loop loop;
 	struct layout_box *child;
 	layout_unit available;
 	layout_unit gap_main;
@@ -1261,15 +1275,24 @@ flex_layout(
 		gap_cross = flex_length(&box->style->column_gap, box->width);
 	}
 
-	/* Each item's hypothetical main size. */
-	for (index = 0; index < count; index++) {
-		began = layout_profile_start(profile);
-		error = flex_base_size(tree, box, &items[index], row, available);
-		layout_profile_add(profile, LAYOUT_PROFILE_M1, began);
-		if (error != 0) {
-			free(items);
-			return error;
-		}
+	/*
+	 * Each item's hypothetical main size, on the pool's threads when the items are worth it: the container's first
+	 * loop over its items, which hands the anonymous items their line stores (layout_fork).
+	 */
+	measure.box = box;
+	measure.items = items;
+	measure.profile = profile;
+	measure.row = row;
+	measure.available = available;
+	loop.container = box;
+	loop.count = count;
+	loop.box_of = flex_measure_box;
+	loop.run = flex_measure_item;
+	loop.context = &measure;
+	error = layout_fork(tree, &loop);
+	if (error != 0) {
+		free(items);
+		return error;
 	}
 	/*
 	 * An auto-height, unwrapped column held by a minimum or maximum height measures its content by the items'
@@ -1964,6 +1987,37 @@ flex_content_basis(
 
 	/* Succeeded: the base contains only the unconstrained content measurement. */
 	return 0;
+}
+
+/* The box of one of the items measured (layout_loop). */
+static struct layout_box *
+flex_measure_box(
+	void *context,
+	size_t index)
+{
+	const struct flex_measure *measure;
+
+	measure = context;
+	return measure->items[index].box;
+}
+
+/* Measures one item's hypothetical main size (layout_loop): it writes the item, its box and what is below it. */
+static int
+flex_measure_item(
+	struct layout_tree *tree,
+	void *context,
+	size_t index)
+{
+	const struct flex_measure *measure;
+	int64_t began;
+	int error;
+
+	/* A profile keeps its records on one thread: its builds are not forked. */
+	measure = context;
+	began = layout_profile_start(measure->profile);
+	error = flex_base_size(tree, measure->box, &measure->items[index], measure->row, measure->available);
+	layout_profile_add(measure->profile, LAYOUT_PROFILE_M1, began);
+	return error;
 }
 
 /*
