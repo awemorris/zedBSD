@@ -554,7 +554,7 @@
       if ((formData && !post) || (framed && post) || (o.downloadRequest !== undefined && o.downloadRequest !== null)) return false;
       // A top-level window: the program loads the other document in its place (a traversal is the program's history's own).
       if (!framed) return o.type !== 'traverse' && native.navigateTop(o.url, o.type !== 'push', linkReferrerPolicy(o.sourceElement), o.sourceElement || null,
-          post ? post.body : undefined, post ? post.type : undefined);
+          post ? post.body : undefined, post ? post.type : undefined, refreshRevalidates);
       old = entries[current];
       leave(old);
       censorEntries();
@@ -820,7 +820,8 @@
     // HTML's shared declarative refresh steps, for a meta element's Refresh pragma and a response's Refresh header: the
     // first content that reads well starts a timer, from the end of the document's load, after which the window is
     // navigated (the history entry is replaced).  The string is read by code of the prelude's own, not by the page's methods.
-    var refreshAccepted = false;
+    // Set while a refresh of the location itself is navigating: the program asks the server again, not only its cache.
+    var refreshAccepted = false, refreshRevalidates = false;
     function declarativeRefresh(content) {
       var i = 0, start, digits, target = null, c, k, quoted, url, end, delay;
       function at(n) { return STRING_SLICE(content, n, n + 1); }
@@ -874,7 +875,10 @@
       delay = digits === '' ? 0 : +digits * 1000;
       // The timer is the prelude's own, which the page cannot clear.
       function startTimer() {
-        SET_TIMEOUT(function () { locationNavigate(target, 'replace', 'Failed to navigate for a declarative refresh'); }, delay);
+        SET_TIMEOUT(function () {
+          refreshRevalidates = target === docURL() && STRING_INDEX_OF(target, '#') < 0;
+          try { locationNavigate(target, 'replace', 'Failed to navigate for a declarative refresh'); } finally { refreshRevalidates = false; }
+        }, delay);
       }
       if (document.readyState === 'complete') startTimer();
       else EVENT_TARGET_ADD(g, 'load', startTimer, { __proto__: null, once: true });

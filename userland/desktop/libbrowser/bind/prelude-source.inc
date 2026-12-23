@@ -2819,7 +2819,7 @@ static const char prelude_source_10[] =
 	"      if ((formData && !post) || (framed && post) || (o.downloadRequest !== undefined && o.downloadRequest !== null)) return false;\n"
 	"      // A top-level window: the program loads the other document in its place (a traversal is the program's history's own).\n"
 	"      if (!framed) return o.type !== 'traverse' && native.navigateTop(o.url, o.type !== 'push', linkReferrerPolicy(o.sourceElement), o.sourceElement || null,\n"
-	"          post ? post.body : undefined, post ? post.type : undefined);\n"
+	"          post ? post.body : undefined, post ? post.type : undefined, refreshRevalidates);\n"
 	"      old = entries[current];\n"
 	"      leave(old);\n"
 	"      censorEntries();\n"
@@ -3086,7 +3086,8 @@ static const char prelude_source_11[] =
 	"    // HTML's shared declarative refresh steps, for a meta element's Refresh pragma and a response's Refresh header: the\n"
 	"    // first content that reads well starts a timer, from the end of the document's load, after which the window is\n"
 	"    // navigated (the history entry is replaced).  The string is read by code of the prelude's own, not by the page's methods.\n"
-	"    var refreshAccepted = false;\n"
+	"    // Set while a refresh of the location itself is navigating: the program asks the server again, not only its cache.\n"
+	"    var refreshAccepted = false, refreshRevalidates = false;\n"
 	"    function declarativeRefresh(content) {\n"
 	"      var i = 0, start, digits, target = null, c, k, quoted, url, end, delay;\n"
 	"      function at(n) { return STRING_SLICE(content, n, n + 1); }\n"
@@ -3140,7 +3141,10 @@ static const char prelude_source_11[] =
 	"      delay = digits === '' ? 0 : +digits * 1000;\n"
 	"      // The timer is the prelude's own, which the page cannot clear.\n"
 	"      function startTimer() {\n"
-	"        SET_TIMEOUT(function () { locationNavigate(target, 'replace', 'Failed to navigate for a declarative refresh'); }, delay);\n"
+	"        SET_TIMEOUT(function () {\n"
+	"          refreshRevalidates = target === docURL() && STRING_INDEX_OF(target, '#') < 0;\n"
+	"          try { locationNavigate(target, 'replace', 'Failed to navigate for a declarative refresh'); } finally { refreshRevalidates = false; }\n"
+	"        }, delay);\n"
 	"      }\n"
 	"      if (document.readyState === 'complete') startTimer();\n"
 	"      else EVENT_TARGET_ADD(g, 'load', startTimer, { __proto__: null, once: true });\n"
@@ -3337,14 +3341,14 @@ static const char prelude_source_11[] =
 	"      var n = 0, i;\n"
 	"      for (i = 0; i < jointLength; i++) if (jointSteps[i].frame !== null) n++;\n"
 	"      return n;\n"
-	"    }\n"
+	"    }\n";
+static const char prelude_source_12[] =
 	"    // The page's own traversal (any way it came) moves the position over the steps to the page's own entry it is at.\n"
 	"    function jointSync() {\n"
 	"      var own;\n"
 	"      if (jointLength === 0) return;\n"
 	"      own = jointBase + jointDone(false);\n"
-	"      while (own > current && jointPos > 0) if (jointSteps[--jointPos].frame === null) own--;\n";
-static const char prelude_source_12[] =
+	"      while (own > current && jointPos > 0) if (jointSteps[--jointPos].frame === null) own--;\n"
 	"      while (own < current && jointPos < jointLength) if (jointSteps[jointPos++].frame === null) own++;\n"
 	"    }\n"
 	"    // The traversal of a frame's window to its entry of handle key, a step of the joint session history undone or done again.\n"
@@ -3617,13 +3621,13 @@ static const char prelude_source_12[] =
 	"            post ? post.body : undefined, post ? post.type : undefined) === true;\n"
 	"      // A program that opens no windows: in place of the top-level page (a user's click), as before.\n"
 	"      if (!user) return false;\n"
-	"      if (!topAllowed(true)) return popupRefused(\"there is no new window to open it in, and the sandboxed frame's 'allow-top-navigation' or 'allow-top-navigation-by-user-activation' permission, which opening it in place of the top-level page needs, is not set\", u);\n"
+	"      if (!topAllowed(true)) return popupRefused(\"there is no new window to open it in, and the sandboxed frame's 'allow-top-navigation' or 'allow-top-navigation-by-user-activation' permission, which opening it in place of the top-level page needs, is not set\", u);\n";
+static const char prelude_source_13[] =
 	"      // The new window it stands for uses the user's activation up.\n"
 	"      native.takeActivation(true);\n"
 	"      return sameOriginWindow(g.top) || otherOrigin(g.top, u, formData);\n"
 	"    }\n"
-	"    // The windows navigated check this one's sandbox, with the user's activation when a user's click or submission asked.  extra (rel, policy,\n";
-static const char prelude_source_13[] =
+	"    // The windows navigated check this one's sandbox, with the user's activation when a user's click or submission asked.  extra (rel, policy,\n"
 	"    // post) is what a new window is asked for with.\n"
 	"    function navigateTarget(name, u, source, formData, user, extra) {\n"
 	"      // A script's navigation acts on the user's activation too while it is live (in a click's listener, or a timer soon after).\n"
@@ -3883,14 +3887,14 @@ static const char prelude_source_13[] =
 	"        else if (!pumping) { pumping = true; REQUEST_ANIMATION_FRAME(pump); }\n"
 	"        return;\n"
 	"      }\n"
-	"      // A layout begins (animations named in one that did not end start now, not to be lost).\n"
+	"      // A layout begins (animations named in one that did not end start now, not to be lost).\n";
+static const char prelude_source_14[] =
 	"      if (op === 0) { release(); pass++; return; }\n"
 	"      // An element named with op 4 went out of the document since the last layout: what it ran is cancelled, and its animations start anew.\n"
 	"      if (op === 1 || op === 4) {\n"
 	"        holder = MAP_GET(active, element);\n"
 	"        if (op === 4 && holder) {\n"
-	"          takenElement = element;\n";
-static const char prelude_source_14[] =
+	"          takenElement = element;\n"
 	"          MAP_FOR_EACH(holder.states, take);\n"
 	"          stopTaken();\n"
 	"          holder = undefined;\n"
@@ -4157,14 +4161,14 @@ static const char prelude_source_14[] =
 	"            if (native.windowOutOfReach(w)) return viewGet(w, k, proxy, post, location);\n"
 	"            if (k === 'window' || k === 'self' || k === 'frames') return proxy;\n"
 	"            return method(w, REFLECT_GET(w, k));\n"
-	"          },\n"
+	"          },\n";
+static const char prelude_source_15[] =
 	"          set: function (t, k, v) {\n"
 	"            var w = current();\n"
 	"            if (w === null) return true;\n"
 	"            if (native.windowOutOfReach(w)) return viewSet(w, k, v);\n"
 	"            return REFLECT_SET(w, k, v);\n"
-	"          },\n";
-static const char prelude_source_15[] =
+	"          },\n"
 	"          has: function (t, k) { var w = current(); if (w === null) return false; return native.windowOutOfReach(w) ? viewShown(w, k) : REFLECT_HAS(w, k); },\n"
 	"          ownKeys: function () { var w = current(); return outside(w) ? [] : REFLECT_OWN_KEYS(w); },\n"
 	"          getOwnPropertyDescriptor: function (t, k) {\n"
@@ -4423,13 +4427,13 @@ static const char prelude_source_15[] =
 	"  }\n"
 	"  // navigator.userAgentData: the browser's brands, as the Sec-CH-UA headers say them (undefined outside a secure context).\n"
 	"  if (g.navigator) (function () {\n"
-	"    var info = SAFE_STRING(native.agentData()).split('|');\n"
+	"    var info = SAFE_STRING(native.agentData()).split('|');\n";
+static const char prelude_source_16[] =
 	"    var build = info[1], family = info[2], bits = info[3], osVersion = info[4], osName = info[5];\n"
 	"    var brandNames = [], brandMajors = [], brandFulls = [], at;\n"
 	"    for (at = 0; at < +info[6]; at++) {\n"
 	"      brandNames.push(info[7 + at * 3]);\n"
-	"      brandMajors.push(info[8 + at * 3]);\n";
-static const char prelude_source_16[] =
+	"      brandMajors.push(info[8 + at * 3]);\n"
 	"      brandFulls.push(info[9 + at * 3]);\n"
 	"    }\n"
 	"    var token = {};\n"
@@ -4687,11 +4691,11 @@ static const char prelude_source_16[] =
 	"      'payment-handler': ['granted', 'payment_handler'], 'idle-detection': ['prompt', 'idle_detection'],\n"
 	"      'periodic-background-sync': ['denied', 'periodic_background_sync'], 'storage-access': ['granted', 'storage-access'],\n"
 	"      'window-management': ['prompt', 'window-management'], 'local-fonts': ['prompt', 'local_fonts'],\n"
-	"      'captured-surface-control': ['prompt', 'captured-surface-control'], 'keyboard-lock': ['granted', 'keyboard-lock'],\n"
+	"      'captured-surface-control': ['prompt', 'captured-surface-control'], 'keyboard-lock': ['granted', 'keyboard-lock'],\n";
+static const char prelude_source_17[] =
 	"      'pointer-lock': ['granted', 'pointer-lock'], 'local-network-access': ['prompt', 'local-network-access'],\n"
 	"      'speaker-selection': 'The Speaker Selection API is not enabled.', 'ambient-light-sensor': 'GenericSensorExtraClasses flag is not enabled.',\n"
-	"      'nfc': 'Web NFC is not enabled.', 'system-wake-lock': 'System Wake Lock is not enabled.',\n";
-static const char prelude_source_17[] =
+	"      'nfc': 'Web NFC is not enabled.', 'system-wake-lock': 'System Wake Lock is not enabled.',\n"
 	"      'top-level-storage-access': 'The requested origin is invalid.', 'web-app-installation': 'The Web App Install API is not enabled.',\n"
 	"      'push': ['prompt', 'notifications'], 'fullscreen': ['granted', 'fullscreen']\n"
 	"    };\n"
@@ -4948,7 +4952,8 @@ static const char prelude_source_17[] =
 	"    var GET_NS = UNCURRY(g.Element.prototype.getAttributeNS), SET_NS = UNCURRY(g.Element.prototype.setAttributeNS);\n"
 	"    var NAMESPACE = UNCURRY(REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(g.Element.prototype, 'namespaceURI').get);\n"
 	"    var OWNER = new SAFE_WEAK_MAP(), CLASSES = new SAFE_WEAK_MAP(), HREFS = new SAFE_WEAK_MAP();\n"
-	"    function SVGAnimatedString() {\n"
+	"    function SVGAnimatedString() {\n";
+static const char prelude_source_18[] =
 	"      if (arguments[0] !== TOKEN) throw new TypeError('Illegal constructor');\n"
 	"      WEAK_MAP_SET(OWNER, this, [arguments[1], arguments[2]]);\n"
 	"    }\n"
@@ -4956,8 +4961,7 @@ static const char prelude_source_17[] =
 	"      var r = typeof o === 'object' && o !== null ? WEAK_MAP_GET(OWNER, o) : undefined;\n"
 	"      if (!r) throw new TypeError('Illegal invocation');\n"
 	"      return r;\n"
-	"    }\n";
-static const char prelude_source_18[] =
+	"    }\n"
 	"    // The href attribute wins over the older xlink:href; a missing attribute reads as the empty string.\n"
 	"    function read(r) {\n"
 	"      var v;\n"
@@ -5202,13 +5206,13 @@ static const char prelude_source_18[] =
 	"    accessor(R, 'position', function () { return this.hasAttribute('value') ? current(this) / maximum(this) : -1; });\n"
 	"    // meter's numbers, each kept between the ones before it: min (0 without one), max (1), value (0), low (min), high (max) and optimum\n"
 	"    // (the middle).  Each is set as it is given.\n"
-	"    function least(el) { return number(el, 'min', 0); }\n"
+	"    function least(el) { return number(el, 'min', 0); }\n";
+static const char prelude_source_19[] =
 	"    function most(el) { var n = least(el), m = number(el, 'max', 1); return m > n ? m : n; }\n"
 	"    function low(el) { var n = least(el); return clamp(number(el, 'low', n), n, most(el)); }\n"
 	"    function gauge(prop, get) {\n"
 	"      accessor(M, prop, get, function (v) { this.setAttribute(prop, String(finite('HTMLMeterElement', prop, v))); });\n"
-	"    }\n";
-static const char prelude_source_19[] =
+	"    }\n"
 	"    gauge('value', function () { return clamp(number(this, 'value', 0), least(this), most(this)); });\n"
 	"    gauge('min', function () { return least(this); });\n"
 	"    gauge('max', function () { return most(this); });\n"
@@ -5483,14 +5487,14 @@ static const char prelude_source_19[] =
 	"      var P = g[name] && g[name].prototype;\n"
 	"      if (!P || 'validity' in P) return;\n"
 	"      OBJECT_DEFINE_PROPERTY(P, 'validity', {\n"
-	"        get: function () {\n"
+	"        get: function () {\n";
+static const char prelude_source_20[] =
 	"          var s = WEAK_MAP_GET(STATE, control(this, 'validity'));\n"
 	"          if (s === undefined) { s = new ValidityState(TOKEN, this); WEAK_MAP_SET(STATE, this, s); }\n"
 	"          return s;\n"
 	"        },\n"
 	"        configurable: true, enumerable: true\n"
-	"      });\n";
-static const char prelude_source_20[] =
+	"      });\n"
 	"      OBJECT_DEFINE_PROPERTY(P, 'willValidate', { get: function () { return candidate(control(this, 'willValidate')); }, configurable: true, enumerable: true });\n"
 	"      OBJECT_DEFINE_PROPERTY(P, 'validationMessage', { get: function () { return message(control(this, 'validationMessage')); }, configurable: true, enumerable: true });\n"
 	"      def(P, 'checkValidity', function checkValidity() { return check(control(this, 'checkValidity'))[0]; });\n"
@@ -5774,11 +5778,11 @@ static const char prelude_source_20[] =
 	"    }\n"
 	"    function area(rect) { return rect ? (rect[2] - rect[0]) * (rect[3] - rect[1]) : 0; }\n"
 	"    // The candidates the boxes of the layout give (the text of each block, each <img>, each background picture), with the\n"
-	"    // pictures the boxes do not hold (a <video>'s poster, an SVG <image>) found as before; true while a background picture\n"
+	"    // pictures the boxes do not hold (a <video>'s poster, an SVG <image>) found as before; true while a background picture\n";
+static const char prelude_source_21[] =
 	"    // is still on its way.  found: what the native side listed (waiting, then element, kind, area and URL of each), which\n"
 	"    // leaves out what it found before at any size, as the reported ones are left out here.\n"
-	"    function collect(candidates, found) {\n";
-static const char prelude_source_21[] =
+	"    function collect(candidates, found) {\n"
 	"      var blocks = [], base = document.baseURI || location.href, i, el, kind, size, url, done, list, n, e, p, href;\n"
 	"      for (i = 1; i + 3 < found.length; i += 4) {\n"
 	"        el = found[i]; kind = found[i + 1]; size = found[i + 2]; url = found[i + 3];\n"
@@ -6044,10 +6048,10 @@ static const char prelude_source_21[] =
 	"  // document and in shadow trees, creation by createElement and by `new`, and the connected, disconnected and attribute callbacks\n"
 	"  // (the last three from a MutationObserver whose records are delivered where the change's call ends).\n"
 	"  if (!g.customElements && typeof g.HTMLElement === 'function' && typeof document !== 'undefined') (function () {\n"
-	"    var Native = g.HTMLElement, NS = 'http://www.w3.org/1999/xhtml';\n"
-	"    var byName = new Map(), byCtor = new Map(), waiting = new Map(), observed = new WeakMap(), live = new WeakSet(), touched = null;\n"
-	"    var createElement = document.createElement, createElementNS = document.createElementNS;\n";
+	"    var Native = g.HTMLElement, NS = 'http://www.w3.org/1999/xhtml';\n";
 static const char prelude_source_22[] =
+	"    var byName = new Map(), byCtor = new Map(), waiting = new Map(), observed = new WeakMap(), live = new WeakSet(), touched = null;\n"
+	"    var createElement = document.createElement, createElementNS = document.createElementNS;\n"
 	"    // The attribute callbacks pass the value the attribute has when they run, read with the element's own methods (a page may replace them).\n"
 	"    var getAttribute = g.Element.prototype.getAttribute, getAttributeNS = g.Element.prototype.getAttributeNS;\n"
 	"    // What a constructor's result is checked with when createElement makes the element (the platform's own getters throw on a non-node).\n"
@@ -6282,11 +6286,11 @@ static const char prelude_source_22[] =
 	"      if (!validName(name)) throw new SAFE_DOM_EXCEPTION(\"Failed to execute 'define' on 'CustomElementRegistry': \\\"\" + name + '\" is not a valid custom element name', 'SyntaxError');\n"
 	"      if (byName.has(name)) throw new SAFE_DOM_EXCEPTION(\"Failed to execute 'define' on 'CustomElementRegistry': the name \\\"\" + name + '\" has already been used with this registry', 'NotSupportedError');\n"
 	"      if (byCtor.has(ctor)) throw new SAFE_DOM_EXCEPTION(\"Failed to execute 'define' on 'CustomElementRegistry': this constructor has already been used with this registry\", 'NotSupportedError');\n"
-	"      proto = ctor.prototype;\n"
+	"      proto = ctor.prototype;\n";
+static const char prelude_source_23[] =
 	"      for (i = 0; i < names.length; i++) callbacks[names[i]] = proto ? proto[names[i]] : undefined;\n"
 	"      list = ctor.observedAttributes;\n"
-	"      list = list && typeof callbacks.attributeChangedCallback === 'function' ? attributeNames(list) : [];\n";
-static const char prelude_source_23[] =
+	"      list = list && typeof callbacks.attributeChangedCallback === 'function' ? attributeNames(list) : [];\n"
 	"      // The observer hears of the longer list before anything is kept: a failure leaves the definitions and the list as they were.\n"
 	"      // The list is a new array the native reads by index (not by the iterator a page may replace), defined without the setters a\n"
 	"      // page may put on Array.prototype.\n"
@@ -6506,10 +6510,10 @@ static const char prelude_source_23[] =
 	"      })(fields[i][0]);\n"
 	"      // The legacy initializer: the arguments are converted first, and an event that is being dispatched is left as it is.\n"
 	"      if (name === 'StorageEvent') OBJECT_DEFINE_PROPERTY(C.prototype, 'initStorageEvent', { __proto__: null, writable: true, enumerable: true, configurable: true,\n"
-	"        value: function initStorageEvent(type) {\n"
-	"          var h = held(this), a = arguments, v;\n"
-	"          if (a.length < 1) throw new SAFE_TYPE_ERROR(\"Failed to execute 'initStorageEvent' on 'StorageEvent': 1 argument required, but only 0 present.\");\n";
+	"        value: function initStorageEvent(type) {\n";
 static const char prelude_source_24[] =
+	"          var h = held(this), a = arguments, v;\n"
+	"          if (a.length < 1) throw new SAFE_TYPE_ERROR(\"Failed to execute 'initStorageEvent' on 'StorageEvent': 1 argument required, but only 0 present.\");\n"
 	"          v = [text(type), !!a[1], !!a[2], nullable(a[3]), nullable(a[4]), nullable(a[5]), a[6] === undefined ? '' : usv(a[6]), storage(a[7])];\n"
 	"          if (EVENT_PHASE(this) !== 0) return;\n"
 	"          EVENT_INIT(this, v[0], v[1], v[2]);\n"
@@ -6819,14 +6823,14 @@ static const char prelude_source_24[] =
 	"        get: function (t, k) {\n"
 	"          var v = REFLECT_GET(t, k, t);\n"
 	"          if (typeof v === 'function' && k !== 'constructor') {\n"
-	"            return function () {\n"
+	"            return function () {\n";
+static const char prelude_source_25[] =
 	"              var r = REFLECT_APPLY(v, t, arguments);\n"
 	"              if (k === 'setProperty' || k === 'removeProperty') rule._commit();\n"
 	"              return r;\n"
 	"            };\n"
 	"          }\n"
-	"          return v;\n";
-static const char prelude_source_25[] =
+	"          return v;\n"
 	"        },\n"
 	"        set: function (t, k, v) { var ok = REFLECT_SET(t, k, v, t); rule._commit(); return ok; }\n"
 	"      });\n"
@@ -7155,12 +7159,12 @@ static const char prelude_source_25[] =
 	"          } else if (C === CSSStyleRule || C === CSSScopeRule || inStyle) {\n"
 	"            rule._children.push(makeDecls(items[i].decls, sheet, rule));\n"
 	"          }\n"
-	"        }\n"
+	"        }\n";
+static const char prelude_source_26[] =
 	"        if (C === CSSStyleRule && rule._declText === undefined) scratchStyle(rule, '');\n"
 	"      } else if (C === CSSPositionTryRule) {\n"
 	"        var d = new CSSPositionTryDescriptors(RK, rule);\n"
-	"        hidden(rule, '_tryDecls', d);\n";
-static const char prelude_source_26[] =
+	"        hidden(rule, '_tryDecls', d);\n"
 	"        if (r.body !== null) d._fill(parseItems(r.body).filter(function (x) { return x.decls !== undefined; }).map(function (x) { return x.decls; }).join(';'));\n"
 	"      } else if (C === CSSKeyframesRule) {\n"
 	"        hidden(rule, '_children', []);\n"
@@ -7444,12 +7448,12 @@ static const char prelude_source_26[] =
 	"        try { this.insertRule(info.slice(b + 1), this.cssRules.length); } catch (e) { /* a rule the engine cannot keep */ }\n"
 	"      }\n"
 	"    }\n"
-	"    def(proto, 'replaceSync', replaceSync);\n"
+	"    def(proto, 'replaceSync', replaceSync);\n";
+static const char prelude_source_27[] =
 	"    def(proto, 'replace', function replace(text) {\n"
 	"      var self = this;\n"
 	"      return new SAFE_PROMISE(function (resolve, reject) {\n"
-	"        try { REFLECT_APPLY(replaceSync, self, [text]); resolve(self); } catch (e) { reject(e); }\n";
-static const char prelude_source_27[] =
+	"        try { REFLECT_APPLY(replaceSync, self, [text]); resolve(self); } catch (e) { reject(e); }\n"
 	"      });\n"
 	"    });\n"
 	"    // Only a sheet can be adopted (any other value throws error), and only one a script constructed for the root's document.\n"
@@ -7761,9 +7765,9 @@ static const char prelude_source_27[] =
 	"    });\n"
 	"    ['NodeList', 'DOMTokenList'].forEach(function (name) {\n"
 	"      var C = g[name];\n"
-	"      if (typeof C !== 'function' || !C.prototype) return;\n"
-	"      ['entries', 'keys', 'values', 'forEach'].forEach(function (m) {\n";
+	"      if (typeof C !== 'function' || !C.prototype) return;\n";
 static const char prelude_source_28[] =
+	"      ['entries', 'keys', 'values', 'forEach'].forEach(function (m) {\n"
 	"        if (!Object.prototype.hasOwnProperty.call(C.prototype, m)) OBJECT_DEFINE_PROPERTY(C.prototype, m, { value: AP[m], writable: true, configurable: true, enumerable: true });\n"
 	"      });\n"
 	"    });\n"
@@ -8039,10 +8043,10 @@ static const char prelude_source_28[] =
 	"        hidden(this, '_pseudo', source ? source._pseudo : o.pseudoElement === undefined || o.pseudoElement === null ? null : String(o.pseudoElement));\n"
 	"        hidden(this, '_anim', null);\n"
 	"        KE_ADD(effects, this);\n"
-	"      }\n"
-	"      get target() { return this._target; }\n"
-	"      set target(v) {\n";
+	"      }\n";
 static const char prelude_source_29[] =
+	"      get target() { return this._target; }\n"
+	"      set target(v) {\n"
 	"        if (v === undefined) v = null;\n"
 	"        if (v !== null && !isElement(v)) throw new TypeError('The target is not an Element');\n"
 	"        this._target = v;\n"
@@ -8347,10 +8351,10 @@ static const char prelude_source_29[] =
 	"    // The block of an @keyframes rule for an animation's keyframes, for the page's styles: a keyframe at each computed offset with the\n"
 	"    // properties it gives (by their CSS names), its easing and its composite.  A value that would end its declaration is left out.\n"
 	"    function nativeKeyframes(anim) {\n"
-	"      var frames = anim._keyframes, list = [], byOffset = OBJECT_CREATE(null), text = '', i, j, f, keys, k, v, offsets, at;\n"
-	"      if (IS_ARRAY(frames)) {\n"
-	"        offsets = computedOffsets(frames);\n";
+	"      var frames = anim._keyframes, list = [], byOffset = OBJECT_CREATE(null), text = '', i, j, f, keys, k, v, offsets, at;\n";
 static const char prelude_source_30[] =
+	"      if (IS_ARRAY(frames)) {\n"
+	"        offsets = computedOffsets(frames);\n"
 	"        for (i = 0; i < frames.length; i++) list[list.length] = { offset: offsets[i], f: frames[i] || {} };\n"
 	"      } else if (frames !== null && typeof frames === 'object') {\n"
 	"        keys = OBJECT_KEYS(frames);\n"

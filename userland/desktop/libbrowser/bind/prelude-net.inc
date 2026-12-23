@@ -977,7 +977,8 @@ static const char prelude_net_source_3[] =
 	"        r._headers._guard = 'immutable';\n"
 	"        return r;\n"
 	"      }\n"
-	"      id = startRequest(request._method, request._url, headerLines(headers), body, function (error, status, finalUrl, lines, buffer, type) {\n"
+	"      // A request that cannot start takes nothing of the limit.\n"
+	"      try { id = startRequest(request._method, request._url, headerLines(headers), body, function (error, status, finalUrl, lines, buffer, type) {\n"
 	"        if (finished) return;\n"
 	"        finished = true;\n"
 	"        release();\n"
@@ -1028,7 +1029,7 @@ static const char prelude_net_source_3[] =
 	"        }\n"
 	"        // The next part of the body.\n"
 	"        if (live) liveChunk(live, new Uint8Array(a));\n"
-	"      }, undefined, false, request._keepalive);\n"
+	"      }, undefined, false, request._keepalive); } catch (e) { release(); throw e; }\n"
 	"      if (signal) {\n"
 	"        onabort = function () {\n"
 	"          var reason;\n"
@@ -1072,17 +1073,19 @@ static const char prelude_net_source_3[] =
 	"      body = extractBody(data);\n"
 	"      try { address = absoluteURL(url, apiBase()); } catch (e) { throw new TypeError(WHERE + 'The URL argument is ill-formed or unsupported.'); }\n"
 	"      if (!isWebURL(address)) throw new TypeError(WHERE + 'Beacons are only supported over HTTP(S).');\n"
-	"      length = body.src === null ? 0 : sentLength(body.src);\n"
-	"      if (keptGoing + length > KEEPALIVE_LIMIT) return false;\n";
+	"      length = body.src === null ? 0 : sentLength(body.src);\n";
 static const char prelude_net_source_4[] =
+	"      if (keptGoing + length > KEEPALIVE_LIMIT) return false;\n"
 	"      // A type a form could not send asks the other origin's leave first.\n"
 	"      if (body.type) {\n"
 	"        headers.set('content-type', body.type);\n"
 	"        if (!noCorsSafelisted('content-type', body.type)) mode = 'cors';\n"
 	"      }\n"
 	"      keptGoing += length;\n"
-	"      startRequest('POST', address, headerLines(headers), body.src === null ? '' : body.src, function () { keptGoing -= length; }, 'include', mode,\n"
-	"        undefined, undefined, undefined, undefined, undefined, undefined, false, true);\n"
+	"      try {\n"
+	"        startRequest('POST', address, headerLines(headers), body.src === null ? '' : body.src, function () { keptGoing -= length; }, 'include', mode,\n"
+	"          undefined, undefined, undefined, undefined, undefined, undefined, false, true);\n"
+	"      } catch (e) { keptGoing -= length; throw e; }\n"
 	"      return true;\n"
 	"    } }.sendBeacon);\n"
 	"  })();\n"
@@ -1366,11 +1369,11 @@ static const char prelude_net_source_4[] =
 	"      fireUpload(this, 'progress', n, n);\n"
 	"      fireUpload(this, 'load', n, n);\n"
 	"      fireUpload(this, 'loadend', n, n);\n"
-	"    }\n"
+	"    }\n";
+static const char prelude_net_source_5[] =
 	"    // More of the body went: the upload object tells of it at most every 50 milliseconds, and of its end once all went.\n"
 	"    _onSent(sent, total) {\n"
-	"      var now;\n";
-static const char prelude_net_source_5[] =
+	"      var now;\n"
 	"      if (this._uploadLength <= 0 || sent <= this._uploadTold) return;\n"
 	"      this._uploadTold = sent;\n"
 	"      if (sent >= total) { this._uploadEnd(); return; }\n"

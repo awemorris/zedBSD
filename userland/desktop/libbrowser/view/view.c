@@ -368,6 +368,8 @@ struct browser_view {
 	int pending_referrer_policy;
 	/* Whether the navigation being started is one a script asked for without a user's activation (its request carries no Sec-Fetch-User). */
 	int navigation_scripted;
+	/* Whether it is one that asks the server again rather than taking the kept response (a refresh of the location itself). */
+	int navigation_revalidate;
 	int pending_step;
 	/* The history destination is published only when this pending page commits. */
 	size_t pending_index;
@@ -7107,6 +7109,8 @@ view_start_request(
 	send.cookie_initiator = initiator;
 	send.cookie_top_level = 1;
 	send.scripted = view->navigation_scripted;
+	if (view->navigation_revalidate)
+		send.cache = NET_CACHE_NO_CACHE;
 	if (view->pending_rules != NULL) {
 		send.hop_check = bind_csp_hop_refused;
 		send.hop_rules = view->pending_rules;
@@ -10657,7 +10661,9 @@ view_script_navigation_of(
 			view_before_unload(view);
 		view->navigation_scripted = scripted;
 		view->navigation_rules = rules;
+		view->navigation_revalidate = replace == BIND_NAVIGATION_REVALIDATE;
 		(void)view_navigate(view, wb_buffer_string(&path), step, history_index, referrer.length != 0 ? wb_buffer_string(&referrer) : NULL, referrer_policy, started, post);
+		view->navigation_revalidate = 0;
 		view->navigation_rules = NULL;
 		view->navigation_scripted = 0;
 		wb_buffer_release(&referrer);

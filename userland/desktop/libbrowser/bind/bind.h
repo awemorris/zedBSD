@@ -413,8 +413,9 @@ typedef void (*bind_request_sent)(void *context, size_t sent, size_t total);
  * out; it is not called for a request without a body, nor for one without head
  * and chunk.  preflight (non-zero) has a CORS request to another origin ask
  * the server's leave first even when its method and headers need none (the
- * use-CORS-preflight flag of Fetch).  keepalive (non-zero) lets the request go on when the window that made it
- * goes (the keepalive flag of Fetch): no callback of it is called any more then.
+ * use-CORS-preflight flag of Fetch).  keepalive (non-zero) lets the request go
+ * on when the window that made it goes (the keepalive flag of Fetch): no
+ * callback of it is called any more then.
  */
 struct bind_request {
 	const char *method;
@@ -1301,6 +1302,8 @@ struct bind_post {
 };
 struct bind_post *bind_post_create(const char *content_type, const unsigned char *body, size_t length);
 char *bind_take_navigation(struct bind_window *window, int *replace, int *policy, struct bind_post **post, char **rules);
+/* The *replace it gives, instead of 1, for a replacement that asks the server again (a declarative refresh of the location itself). */
+#define BIND_NAVIGATION_REVALIDATE	2
 /* Gives the origin of the window whose script asked for a top-level window's pending navigation when it was another's (1), else 0. */
 int bind_navigation_initiator(const struct bind_window *window, struct bind_origin *origin);
 /* Tells whether the navigation a top-level window has not handed over yet was asked for by a script without a user's activation (1), else 0. */

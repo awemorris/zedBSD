@@ -976,7 +976,8 @@
         r._headers._guard = 'immutable';
         return r;
       }
-      id = startRequest(request._method, request._url, headerLines(headers), body, function (error, status, finalUrl, lines, buffer, type) {
+      // A request that cannot start takes nothing of the limit.
+      try { id = startRequest(request._method, request._url, headerLines(headers), body, function (error, status, finalUrl, lines, buffer, type) {
         if (finished) return;
         finished = true;
         release();
@@ -1027,7 +1028,7 @@
         }
         // The next part of the body.
         if (live) liveChunk(live, new Uint8Array(a));
-      }, undefined, false, request._keepalive);
+      }, undefined, false, request._keepalive); } catch (e) { release(); throw e; }
       if (signal) {
         onabort = function () {
           var reason;
@@ -1079,8 +1080,10 @@
         if (!noCorsSafelisted('content-type', body.type)) mode = 'cors';
       }
       keptGoing += length;
-      startRequest('POST', address, headerLines(headers), body.src === null ? '' : body.src, function () { keptGoing -= length; }, 'include', mode,
-        undefined, undefined, undefined, undefined, undefined, undefined, false, true);
+      try {
+        startRequest('POST', address, headerLines(headers), body.src === null ? '' : body.src, function () { keptGoing -= length; }, 'include', mode,
+          undefined, undefined, undefined, undefined, undefined, undefined, false, true);
+      } catch (e) { keptGoing -= length; throw e; }
       return true;
     } }.sendBeacon);
   })();
