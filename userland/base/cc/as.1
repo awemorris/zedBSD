@@ -1792,7 +1792,7 @@ address through
 and
 .B %edi
 in this mode: the address-size prefix is written, with or without a repeat
-prefix.
+prefix, unless the operands are written and are 16 bits wide.
 .B calll
 and
 .B callw
@@ -1842,6 +1842,26 @@ and a longer padding is as many of the four-byte one as it holds, then the
 rest.
 In 32-bit code every byte is
 .BR 90 .
+The operands of a string instruction may be written as on x86_64, with
+.B (%esi)
+and
+.B (%edi)
+or
+.B (%si)
+and
+.B (%di)
+for its memory
+.RB ( "movsb (%esi), (%edi)" ,
+.BR "stos %al, (%di)" );
+the address-size prefix follows from them.
+The port register of
+.BR in ,
+.BR out ,
+.B ins
+and
+.B outs
+may be written
+.BR (%dx) .
 A move to
 .B %cs
 is an error.
