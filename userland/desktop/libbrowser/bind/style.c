@@ -74,7 +74,9 @@ enum style_family {
 	STYLE_FAMILY_COLUMNS,
 	STYLE_FAMILY_LIST,
 	STYLE_FAMILY_POSITION_TRY,
-	STYLE_FAMILY_OFFSET
+	STYLE_FAMILY_OFFSET,
+	STYLE_FAMILY_SCROLL_MARGIN,
+	STYLE_FAMILY_SCROLL_PADDING
 };
 
 /*
@@ -4116,6 +4118,8 @@ static const struct style_expansion style_expansions[] = {
 	{ "margin", 6, STYLE_KIND_FOUR, STYLE_FAMILY_MARGIN, 4, { STYLE_LONGHAND("margin-top"), STYLE_LONGHAND("margin-right"), STYLE_LONGHAND("margin-bottom"), STYLE_LONGHAND("margin-left") } },
 	{ "padding", 7, STYLE_KIND_FOUR, STYLE_FAMILY_PADDING, 4, { STYLE_LONGHAND("padding-top"), STYLE_LONGHAND("padding-right"), STYLE_LONGHAND("padding-bottom"), STYLE_LONGHAND("padding-left") } },
 	{ "inset", 5, STYLE_KIND_FOUR, STYLE_FAMILY_INSET, 4, { STYLE_LONGHAND("top"), STYLE_LONGHAND("right"), STYLE_LONGHAND("bottom"), STYLE_LONGHAND("left") } },
+	{ "scroll-margin", 13, STYLE_KIND_FOUR, STYLE_FAMILY_SCROLL_MARGIN, 4, { STYLE_LONGHAND("scroll-margin-top"), STYLE_LONGHAND("scroll-margin-right"), STYLE_LONGHAND("scroll-margin-bottom"), STYLE_LONGHAND("scroll-margin-left") } },
+	{ "scroll-padding", 14, STYLE_KIND_FOUR, STYLE_FAMILY_SCROLL_PADDING, 4, { STYLE_LONGHAND("scroll-padding-top"), STYLE_LONGHAND("scroll-padding-right"), STYLE_LONGHAND("scroll-padding-bottom"), STYLE_LONGHAND("scroll-padding-left") } },
 	{ "border-width", 12, STYLE_KIND_FOUR, STYLE_FAMILY_BORDER, 4, { STYLE_LONGHAND("border-top-width"), STYLE_LONGHAND("border-right-width"), STYLE_LONGHAND("border-bottom-width"), STYLE_LONGHAND("border-left-width") } },
 	{ "border-style", 12, STYLE_KIND_FOUR, STYLE_FAMILY_BORDER, 4, { STYLE_LONGHAND("border-top-style"), STYLE_LONGHAND("border-right-style"), STYLE_LONGHAND("border-bottom-style"), STYLE_LONGHAND("border-left-style") } },
 	{ "border-color", 12, STYLE_KIND_FOUR, STYLE_FAMILY_BORDER, 4, { STYLE_LONGHAND("border-top-color"), STYLE_LONGHAND("border-right-color"), STYLE_LONGHAND("border-bottom-color"), STYLE_LONGHAND("border-left-color") } },
@@ -4134,6 +4138,10 @@ static const struct style_expansion style_expansions[] = {
 	{ "padding-block", 13, STYLE_KIND_TWO, STYLE_FAMILY_PADDING, 2, { STYLE_LONGHAND("padding-block-start"), STYLE_LONGHAND("padding-block-end") } },
 	{ "inset-inline", 12, STYLE_KIND_TWO, STYLE_FAMILY_INSET, 2, { STYLE_LONGHAND("inset-inline-start"), STYLE_LONGHAND("inset-inline-end") } },
 	{ "inset-block", 11, STYLE_KIND_TWO, STYLE_FAMILY_INSET, 2, { STYLE_LONGHAND("inset-block-start"), STYLE_LONGHAND("inset-block-end") } },
+	{ "scroll-margin-inline", 20, STYLE_KIND_TWO, STYLE_FAMILY_SCROLL_MARGIN, 2, { STYLE_LONGHAND("scroll-margin-inline-start"), STYLE_LONGHAND("scroll-margin-inline-end") } },
+	{ "scroll-margin-block", 19, STYLE_KIND_TWO, STYLE_FAMILY_SCROLL_MARGIN, 2, { STYLE_LONGHAND("scroll-margin-block-start"), STYLE_LONGHAND("scroll-margin-block-end") } },
+	{ "scroll-padding-inline", 21, STYLE_KIND_TWO, STYLE_FAMILY_SCROLL_PADDING, 2, { STYLE_LONGHAND("scroll-padding-inline-start"), STYLE_LONGHAND("scroll-padding-inline-end") } },
+	{ "scroll-padding-block", 20, STYLE_KIND_TWO, STYLE_FAMILY_SCROLL_PADDING, 2, { STYLE_LONGHAND("scroll-padding-block-start"), STYLE_LONGHAND("scroll-padding-block-end") } },
 	{ "border-inline-width", 19, STYLE_KIND_TWO, STYLE_FAMILY_BORDER, 2, { STYLE_LONGHAND("border-inline-start-width"), STYLE_LONGHAND("border-inline-end-width") } },
 	{ "border-block-width", 18, STYLE_KIND_TWO, STYLE_FAMILY_BORDER, 2, { STYLE_LONGHAND("border-block-start-width"), STYLE_LONGHAND("border-block-end-width") } },
 	{ "border-inline-style", 19, STYLE_KIND_TWO, STYLE_FAMILY_BORDER, 2, { STYLE_LONGHAND("border-inline-start-style"), STYLE_LONGHAND("border-inline-end-style") } },
@@ -4228,11 +4236,11 @@ style_expansion_of(
 	size_t index;
 
 	/* A shorthand's name is not short, and starts like few names. */
-	if (name->length < 3U || name->length > 19U || (name->flags & VM_STRING_WIDE) != 0)
+	if (name->length < 3U || name->length > 21U || (name->flags & VM_STRING_WIDE) != 0)
 		return NULL;
 	bytes = vm_string_latin1(name);
 	if (bytes[0] != 'b' && bytes[0] != 'm' && bytes[0] != 'p' && bytes[0] != 'i' && bytes[0] != 'o' && bytes[0] != 'g' &&
-	    bytes[0] != 'f' && bytes[0] != 't' && bytes[0] != 'c' && bytes[0] != 'l')
+	    bytes[0] != 'f' && bytes[0] != 't' && bytes[0] != 'c' && bytes[0] != 'l' && bytes[0] != 's')
 		return NULL;
 	for (index = 0; index < STYLE_EXPANSION_COUNT; index++) {
 		row = &style_expansions[index];
@@ -4291,7 +4299,7 @@ style_name_family(
 	size_t length;
 
 	length = name->length;
-	if (length < 3U || length > 26U || (name->flags & VM_STRING_WIDE) != 0)
+	if (length < 3U || length > 27U || (name->flags & VM_STRING_WIDE) != 0)
 		return STYLE_FAMILY_NONE;
 	bytes = vm_string_latin1(name);
 	switch (bytes[0]) {
@@ -4335,6 +4343,10 @@ style_name_family(
 		if (STYLE_BYTES_ARE(bytes, length, "right"))
 			return STYLE_FAMILY_INSET;
 		return STYLE_BYTES_ARE(bytes, length, "row-gap") ? STYLE_FAMILY_GAP : STYLE_FAMILY_NONE;
+	case 's':
+		if (STYLE_BYTES_START(bytes, length, "scroll-margin-"))
+			return STYLE_FAMILY_SCROLL_MARGIN;
+		return STYLE_BYTES_START(bytes, length, "scroll-padding-") ? STYLE_FAMILY_SCROLL_PADDING : STYLE_FAMILY_NONE;
 	case 't':
 		if (STYLE_BYTES_ARE(bytes, length, "top"))
 			return STYLE_FAMILY_INSET;

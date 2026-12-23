@@ -4096,6 +4096,7 @@ parser_all(
 		if (property == CSS_PROP_DIRECTION || property == CSS_PROP_OVERFLOW_INLINE || property == CSS_PROP_OVERFLOW_BLOCK ||
 		    (property >= CSS_PROP_MARGIN_INLINE_START && property <= CSS_PROP_MARGIN_BLOCK_END) ||
 		    (property >= CSS_PROP_PADDING_INLINE_START && property <= CSS_PROP_MAX_BLOCK_SIZE) ||
+		    (property >= CSS_PROP_SCROLL_MARGIN_INLINE_START && property <= CSS_PROP_SCROLL_PADDING_BLOCK_END) ||
 		    (property >= CSS_PROP_RADIUS_START_START_X && property <= CSS_PROP_RADIUS_END_START_Y))
 			continue;
 		declaration.property = property;

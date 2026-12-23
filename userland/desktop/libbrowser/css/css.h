@@ -1728,6 +1728,13 @@ struct css_style {
 	int offset_anchor_set;
 	struct css_length offset_anchor[2];
 
+	/*
+	 * scroll-margin (pixels; no percentage; top, right, bottom, left) and scroll-padding (not negative; pixels, a
+	 * percentage or CSS_UNIT_AUTO, the initial value).
+	 */
+	float scroll_margin[4];
+	struct css_length scroll_padding[4];
+
 	/* aspect-ratio: the ratio as width over height (zero for none), and whether auto came with it (the initial value is auto alone). */
 	float aspect_ratio;
 	int aspect_auto;
