@@ -748,6 +748,85 @@ test_tracer_exit_next_tracer(void)
 	CHECK(tracee_fx.process.stop_requested);
 }
 
+/* Picks a stop or a continue of the tracee for a parent, as wait4() does. */
+static void
+pick_event(
+	struct fixture *parent,
+	enum process_wait_kind kind,
+	struct process_wait_event *event)
+{
+	pid_t pid;
+
+	tracee_fx.process.wait_stopped = kind == PROCESS_WAIT_STOPPED;
+	tracee_fx.process.wait_continued = kind == PROCESS_WAIT_CONTINUED;
+	current_thread = &parent->thread;
+	pid = process_wait_select_mask(&parent->process, 30, WNOHANG,
+	    PROCESS_WAIT_EVENT_STOPPED | PROCESS_WAIT_EVENT_CONTINUED, event);
+	current_thread = NULL;
+	CHECK(pid == 30 && event->kind == kind);
+	CHECK(tracee_fx.process.wait_reserved == kind);
+}
+
+/*
+ * The tracee changes its parent between the two halves of a wait, by an
+ * attach, a detach or the end of the tracer: the wait fails, and the event is
+ * there for the new parent.
+ */
+static void
+test_wait_across_move(void)
+{
+	static const enum process_wait_kind kinds[] = {
+		PROCESS_WAIT_STOPPED, PROCESS_WAIT_CONTINUED
+	};
+	struct process_wait_event event;
+	struct process_wait_event next;
+	struct fixture *from;
+	struct fixture *to;
+	unsigned index;
+	unsigned way;
+
+	for (index = 0; index < 6; index++) {
+		way = index / 2;
+		world_init();
+		from = &shell_fx;
+		to = &tracer_fx;
+		if (way != 0) {
+			attach_and_stop();
+			from = &tracer_fx;
+			to = &shell_fx;
+		}
+		pick_event(from, kinds[index % 2], &event);
+		if (way == 0) {
+			CHECK(process_trace_attach(&tracee_fx.process,
+			    &tracer_fx.process, NULL) == 0);
+		} else if (way == 1) {
+			CHECK(process_trace_detach(&tracee_fx.process,
+			    &tracer_fx.process) == 0);
+		} else {
+			process_trace_exit(&tracer_fx.process);
+		}
+		CHECK(tracee_fx.process.parent == &to->process);
+		CHECK(tracee_fx.process.wait_reserved == PROCESS_WAIT_NONE);
+
+		/* The new parent's wait is not undone by the old one's end. */
+		pick_event(to, kinds[index % 2], &next);
+		CHECK(process_wait_commit(&event) == ECHILD);
+		process_wait_abort(&event);
+		CHECK(tracee_fx.process.wait_reserved == kinds[index % 2]);
+		CHECK(process_wait_commit(&next) == 0);
+		CHECK(tracee_fx.process.wait_reserved == PROCESS_WAIT_NONE);
+		CHECK(!tracee_fx.process.wait_stopped);
+		CHECK(!tracee_fx.process.wait_continued);
+	}
+
+	/* The exit that a reaper holds stays held. */
+	world_init();
+	tracee_fx.process.wait_reserved = PROCESS_WAIT_EXITED;
+	CHECK(process_trace_attach(&tracee_fx.process,
+	    &tracer_fx.process, NULL) == 0);
+	CHECK(tracee_fx.process.wait_reserved == PROCESS_WAIT_EXITED);
+}
+
 int
 main(void)
 {
@@ -763,6 +842,7 @@ main(void)
 	test_tracer_exit_exiting_thread();
 	test_tracer_exit_during_stop();
 	test_tracer_exit_next_tracer();
+	test_wait_across_move();
 	printf("process-trace-exit-host-test: PASS\n");
 	return 0;
 }

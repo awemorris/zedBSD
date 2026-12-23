@@ -4230,6 +4230,16 @@ trace_reparent_locked(
 	process->parent = parent;
 	process->sibling = parent->children;
 	parent->children = process;
+
+	/*
+	 * A wait of the old parent that has picked a stop or a continue but
+	 * not committed it neither commits nor aborts it now, so the event is
+	 * put back for the new parent.  An exit that is being reaped stays
+	 * reserved until the process is freed.
+	 */
+	if (process->wait_reserved == PROCESS_WAIT_STOPPED ||
+	    process->wait_reserved == PROCESS_WAIT_CONTINUED)
+		process->wait_reserved = PROCESS_WAIT_NONE;
 }
 
 /*
