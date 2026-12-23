@@ -65,8 +65,11 @@ bad_read(void *cookie, char *buffer, size_t size)
 		memcpy(buffer, "a\nb", 3);
 		return 3;
 	}
-	errno = EIO;
-	return *step == 2 ? -1 : 0;
+	if (*step == 2) {
+		errno = EIO;
+		return -1;
+	}
+	return 0;
 }
 
 /* Opens a file as fopen does, or a list that cannot be read to its end. */

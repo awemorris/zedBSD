@@ -873,9 +873,8 @@ tar_read_list(
 
 	/* The names stop at the end of the list, or where it could not be read. */
 	free(line);
-	failed = ferror(file);
 	ended = feof(file);
-	if (failed || !ended) {
+	if (!ended) {
 		warn_path("read the list of names", list->value);
 		return -1;
 	}

@@ -106,6 +106,8 @@ report "-t: a pattern that matches" "0: c.c " "$(run "$TAR" -t -f all.tar '*.c')
 report "-t: a pattern that matches nothing" "2: tar: *.h: Not found in archive|" "$(run "$TAR" -t -f all.tar '*.h')"
 report "-t: a name twice" "0: a " "$(run "$TAR" -t -f all.tar a a)"
 report "-t: a name under one given before" "0: e e/z " "$(run "$TAR" -t -f all.tar e e/z)"
+"$TAR" -c -f under.tar d/x
+report "-t: a directory the archive only has names under" "0: d/x " "$(run "$TAR" -t -f under.tar d)"
 report "-t: the beginning of a name" "2: tar: c: Not found in archive|" "$(run "$TAR" -t -f all.tar c)"
 printf 'b\nnosuch\n' >list
 report "-t: a name in a list" "2: b tar: nosuch: Not found in archive|" "$(run "$TAR" -t -f all.tar -T list)"
