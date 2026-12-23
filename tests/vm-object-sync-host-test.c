@@ -784,7 +784,7 @@ test_loss_kept(void)
 	CHECK(vm_object_sync_range(&object, 0, PAGE_SIZE, MS_SYNC) == EROFS);
 	CHECK(vm_object_sync_range(&object, 0, PAGE_SIZE, MS_SYNC) == 0);
 
-	/* The first run is lost at its third failure, and the write of the others then times out. */
+	/* The first run is lost at its third failure, and the write of another page then times out. */
 	setup(0);
 	object.store_mapped = 1;
 	write_error = EIO;
@@ -792,13 +792,14 @@ test_loss_kept(void)
 	CHECK(sync_mount() == EIO);
 	CHECK(sync_mount() == EIO);
 	CHECK(sync_mount() == EIO);
+	vm_object_page_store_mark(&pages[BATCH_PAGES]);
 	write_error = ETIMEDOUT;
 	fail_high = TEST_PAGES;
 	CHECK(vm_object_sync_range(&object, 0, SIZE_MAX, MS_SYNC) == ETIMEDOUT);
 	write_error = 0;
 	CHECK(vm_object_sync_range(&object, 0, SIZE_MAX, MS_SYNC) == EIO);
 	CHECK(page_written[0] == 0);
-	CHECK(page_written[BATCH_PAGES] == 4);
+	CHECK(page_written[BATCH_PAGES] == 2);
 	CHECK(vm_object_sync_range(&object, 0, SIZE_MAX, MS_SYNC) == 0);
 }
 
@@ -828,24 +829,30 @@ test_comes_back(
 	}
 }
 
-/* A run that keeps failing is given up alone, at the third try. */
+/* A run that keeps failing is given up alone, at the third try, and the others are written once. */
 static void
-test_bad_run(
-	int error)
+test_bad_run(void)
 {
 	setup(0);
-	write_error = error;
+	write_error = EIO;
 	fail_high = 1;
-	CHECK(sync_mount() == error);
-	CHECK(sync_mount() == error);
-	CHECK(dirty_pages(0, TEST_PAGES) == TEST_PAGES);
-	CHECK(sync_mount() == error);
-	CHECK(dirty_pages(0, BATCH_PAGES) == 0);
-	CHECK(dirty_pages(BATCH_PAGES, TEST_PAGES) == TEST_PAGES - BATCH_PAGES);
-	CHECK(sync_mount() == 0);
+	CHECK(sync_mount() == EIO);
+	CHECK(dirty_pages(0, BATCH_PAGES) == BATCH_PAGES);
+	CHECK(dirty_pages(BATCH_PAGES, TEST_PAGES) == 0);
+	CHECK(sync_mount() == EIO);
+	CHECK(dirty_pages(0, TEST_PAGES) == BATCH_PAGES);
+	CHECK(sync_mount() == EIO);
 	CHECK(dirty_pages(0, TEST_PAGES) == 0);
+
+	/* No sync succeeds before a barrier did. */
+	CHECK(barriers == 0);
+	barrier_error = EIO;
+	CHECK(sync_mount() == EIO);
+	barrier_error = 0;
+	CHECK(sync_mount() == 0);
+	CHECK(barriers == 2);
 	CHECK(page_written[0] == 0);
-	CHECK(page_written[BATCH_PAGES] == 4);
+	CHECK(page_written[BATCH_PAGES] == 1);
 }
 
 /* Counts the pages that reached the volume. */
@@ -890,7 +897,7 @@ test_scattered(
 		page_error[5U + index * 400U] = error;
 	CHECK(sync_mount() == error);
 	CHECK(written_pages() == LARGE_PAGES - 10U * BATCH_PAGES);
-	CHECK(dirty_pages(0, LARGE_PAGES) == LARGE_PAGES);
+	CHECK(dirty_pages(0, LARGE_PAGES) == 10U * BATCH_PAGES);
 	CHECK(syncs_to_end() == 3);
 	CHECK(dirty_pages(0, LARGE_PAGES) == 0);
 	CHECK(written_pages() == LARGE_PAGES - 10U * BATCH_PAGES);
@@ -966,26 +973,194 @@ test_failure_changes(void)
 static void
 test_failures_in_a_row(void)
 {
-	/* The first page fails, then is written while another fails. */
+	/* The first page fails twice, and is then written. */
+	setup(0);
+	page_error[0] = EIO;
+	CHECK(sync_mount() == EIO);
+	CHECK(sync_mount() == EIO);
+	CHECK(pages[0].write_failures == 2);
+	page_error[0] = 0;
+	CHECK(sync_mount() == 0);
+
+	/* Stored into again, it has its three tries once more. */
+	vm_object_page_store_mark(&pages[0]);
+	page_error[0] = EIO;
+	CHECK(sync_mount() == EIO);
+	CHECK(sync_mount() == EIO);
+	CHECK(dirty_pages(0, TEST_PAGES) == 1);
+	CHECK(pages[0].write_failures == 2);
+	CHECK(sync_mount() == EIO);
+	CHECK(dirty_pages(0, TEST_PAGES) == 0);
+}
+
+/* Two batches that fail in turns: what one sync wrote does not have to be written by the next. */
+static void
+test_in_turns(void)
+{
 	setup(0);
 	page_error[0] = EIO;
 	CHECK(sync_mount() == EIO);
 	page_error[0] = 0;
 	page_error[2U * BATCH_PAGES] = EIO;
-	CHECK(sync_mount() == EIO);
-
-	/* Two more failures are not the third in a row. */
-	page_error[0] = EIO;
-	page_error[2U * BATCH_PAGES] = 0;
-	CHECK(sync_mount() == EIO);
-	CHECK(sync_mount() == EIO);
-	CHECK(dirty_pages(0, TEST_PAGES) == TEST_PAGES);
-	CHECK(pages[0].write_failures == 2);
-
-	/* The medium works again. */
-	page_error[0] = 0;
 	CHECK(sync_mount() == 0);
 	CHECK(dirty_pages(0, TEST_PAGES) == 0);
+	CHECK(page_written[0] == 1);
+	CHECK(page_written[2U * BATCH_PAGES] == 1);
+	CHECK(barriers == 1);
+}
+
+/* A disk that fails one write in twenty: a few syncs write every page of a large file, once. */
+static void
+test_now_and_then(void)
+{
+	uint64_t number;
+	unsigned trial;
+	unsigned round;
+	unsigned index;
+	int error;
+
+	/* The numbers come from fixed seeds, so that every run is the same. */
+	for (trial = 0; trial < 10; trial++) {
+		number = 1000U + trial;
+		lay_out(0, LARGE_PAGES);
+		error = EIO;
+		for (round = 0; round < 5 && error != 0; round++) {
+			for (index = 0; index < LARGE_PAGES; index += BATCH_PAGES) {
+				number = number * 6364136223846793005ULL + 1442695040888963407ULL;
+				page_error[index] = 0;
+				if ((number >> 33) % 20U == 0)
+					page_error[index] = EIO;
+			}
+			error = sync_mount();
+		}
+		CHECK(error == 0);
+		CHECK(dirty_pages(0, LARGE_PAGES) == 0);
+		for (index = 0; index < LARGE_PAGES; index++)
+			CHECK(page_written[index] == 1);
+	}
+}
+
+/* A pass its slow failures cut short lets go only of what it came to. */
+static void
+test_cut_short(void)
+{
+	/* The first batch is written, the second takes the time, and the others wait for the next sync. */
+	setup(0);
+	page_error[BATCH_PAGES] = EIO;
+	failing_takes = 10000;
+	CHECK(sync_mount() == EIO);
+	CHECK(writes == 2);
+	CHECK(dirty_pages(0, BATCH_PAGES) == 0);
+	CHECK(dirty_pages(BATCH_PAGES, TEST_PAGES) == TEST_PAGES - BATCH_PAGES);
+
+	/* Nothing is lost by it. */
+	page_error[BATCH_PAGES] = 0;
+	CHECK(sync_mount() == 0);
+	CHECK(written_pages() == TEST_PAGES);
+}
+
+/* A resize whose write-back fails leaves every page to write, those that were written as well. */
+static void
+test_resize_fails(void)
+{
+	setup(0);
+	page_error[0] = EIO;
+	object.flags |= VM_OBJECT_RESIZING;
+	CHECK(vm_object_sync_range_buffer(&object, 0, SIZE_MAX, MS_SYNC | MS_INVALIDATE, 0, 1,
+	    (off_t)(2U * BATCH_PAGES) * PAGE_SIZE, staging, sizeof(staging)) == EIO);
+	CHECK(dirty_pages(0, TEST_PAGES) == TEST_PAGES);
+	CHECK(written_pages() == TEST_PAGES - BATCH_PAGES);
+}
+
+/* A volume the barrier itself stops, after the last bytes were given up: one sync says so. */
+static void
+test_barrier_stops(void)
+{
+	setup(0);
+	write_error = EIO;
+	fail_high = 1;
+	CHECK(sync_mount() == EIO);
+	CHECK(sync_mount() == EIO);
+	CHECK(sync_mount() == EIO);
+	CHECK(dirty_pages(0, TEST_PAGES) == 0);
+	barrier_error = EROFS;
+	CHECK(sync_mount() == EROFS);
+	CHECK(last_failure == EROFS);
+	CHECK(sync_mount() == 0);
+}
+
+/* Checks what a sync answered, the pages given up and still dirty, and the writes tried so far. */
+static void
+check_no_room(
+	int answer,
+	int expected,
+	unsigned lost,
+	unsigned dirty,
+	unsigned tried)
+{
+	unsigned index;
+	unsigned missing;
+
+	/* A page that is clean and never reached the volume was given up. */
+	missing = 0;
+	for (index = 0; index < page_total; index++) {
+		if (page_written[index] == 0 &&
+		    (pages[index].flags & VM_OBJECT_PAGE_DIRTY) == 0)
+			missing++;
+	}
+	CHECK(answer == expected);
+	CHECK(missing == lost);
+	CHECK(dirty_pages(0, page_total) == dirty);
+	CHECK(writes == tried);
+}
+
+/* A volume without room ends the pass at the first batch it refuses, and every page of the pass is kept. */
+static void
+test_no_room(
+	int error)
+{
+	/* The third batch is given up at the third sync, with the others written each time. */
+	setup(0);
+	object.store_mapped = 1;
+	page_error[2U * BATCH_PAGES + 3U] = error;
+	check_no_room(sync_mount(), error, 0, TEST_PAGES, 3);
+	check_no_room(sync_mount(), error, 0, TEST_PAGES, 6);
+	check_no_room(sync_mount(), error, BATCH_PAGES, TEST_PAGES - BATCH_PAGES, 9);
+	CHECK(barriers == 0);
+	check_no_room(sync_mount(), 0, BATCH_PAGES, 0, 12);
+	CHECK(barriers == 1);
+	CHECK(mount_failures == 3);
+
+	/* A sync of the file succeeds then, and an msync() is told once. */
+	CHECK(vm_object_sync_inode_buffer(&inode, staging, sizeof(staging)) == 0);
+	CHECK(vm_object_sync_range(&object, 0, SIZE_MAX, MS_SYNC) == error);
+	CHECK(vm_object_sync_range(&object, 0, SIZE_MAX, MS_SYNC) == 0);
+
+	/* Without any room a batch is given up every three syncs. */
+	setup(0);
+	write_error = error;
+	CHECK(syncs_to_end() == 3U * TEST_PAGES / BATCH_PAGES + 1U);
+	CHECK(writes == 3U * TEST_PAGES / BATCH_PAGES);
+
+	/* A write that goes well before another fails does not start the count again. */
+	setup(0);
+	page_error[0] = error;
+	check_no_room(sync_mount(), error, 0, TEST_PAGES, 1);
+	page_error[0] = 0;
+	page_error[BATCH_PAGES] = error;
+	check_no_room(sync_mount(), error, 0, TEST_PAGES, 3);
+	page_error[0] = error;
+	check_no_room(sync_mount(), error, 0, TEST_PAGES, 4);
+	check_no_room(sync_mount(), error, 0, TEST_PAGES - BATCH_PAGES, 5);
+
+	/* The writer in the background does the same. */
+	setup(0);
+	page_error[BATCH_PAGES] = error;
+	check_no_room(vm_object_writeback_mount(&volume, staging, sizeof(staging)), error, 0, TEST_PAGES, 2);
+	check_no_room(vm_object_writeback_mount(&volume, staging, sizeof(staging)), error, 0, TEST_PAGES, 4);
+	check_no_room(vm_object_writeback_mount(&volume, staging, sizeof(staging)), error, BATCH_PAGES, TEST_PAGES - BATCH_PAGES, 6);
+	check_no_room(vm_object_writeback_mount(&volume, staging, sizeof(staging)), 0, BATCH_PAGES, 0, 9);
+	CHECK(barriers == 0);
 }
 
 /* A failure that passes gives nothing up, however often it comes. */
@@ -1034,6 +1209,13 @@ test_barrier_fails(void)
 	barrier_error = 0;
 	CHECK(sync_mount() == 0);
 	CHECK(object.writeback_error == 0);
+
+	/* Nor does an earlier refusal of writes hide it. */
+	object.writeback_error = EROFS;
+	barrier_error = EIO;
+	CHECK(sync_mount() == EIO);
+	barrier_error = 0;
+	CHECK(sync_mount() == 0);
 }
 
 int
@@ -1067,8 +1249,7 @@ main(void)
 	/* A medium that may still take them. */
 	test_comes_back(EIO);
 	test_comes_back(ENOSPC);
-	test_bad_run(EIO);
-	test_bad_run(ENOSPC);
+	test_bad_run();
 	test_passing(ENXIO);
 	test_passing(ETIMEDOUT);
 	test_passing(ENOMEM);
@@ -1076,13 +1257,20 @@ main(void)
 
 	/* What a failure does to the batches behind it. */
 	test_scattered(EIO);
-	test_scattered(ENOSPC);
-	test_scattered(EDQUOT);
 	test_scattered(EFBIG);
 	test_all_bad();
 	test_slow_failures();
 	test_failure_changes();
 	test_failures_in_a_row();
+	test_in_turns();
+	test_now_and_then();
+	test_cut_short();
+	test_resize_fails();
+	test_barrier_stops();
+
+	/* A volume without room. */
+	test_no_room(ENOSPC);
+	test_no_room(EDQUOT);
 
 	printf("vm-object-sync-host-test: PASS\n");
 	return 0;
