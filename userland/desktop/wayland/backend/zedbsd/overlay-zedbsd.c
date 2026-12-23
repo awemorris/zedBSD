@@ -97,6 +97,26 @@ kl_backend_gpu_overlay_query(
 }
 
 /*
+ * Tells whether the states scheduled so far were taken or refused.
+ */
+VkResult
+kl_backend_gpu_overlay_answer(
+	VkSwapchainKHR swapchain)
+{
+	VkOverlayCapsZEDBSD found;
+	VkResult result;
+
+	/* The capability query reports the decisions; what it found is not needed. */
+	memset(&found, 0, sizeof(found));
+	result = vkQueryOverlayCapsZEDBSD(swapchain, &found);
+	if (result != VK_SUCCESS)
+		return result;
+
+	/* Succeeded: every scheduled state was taken. */
+	return VK_SUCCESS;
+}
+
+/*
  * Imports a buffer's descriptor and its kernel description for the plane.
  */
 VkResult

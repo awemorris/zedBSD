@@ -363,6 +363,38 @@ kl_backend_gpu_overlay_destroy(
 	(void)handle;
 }
 
+/* Nothing is scheduled, so nothing waits for an answer. */
+VkResult
+kl_backend_gpu_overlay_answer(
+	VkSwapchainKHR swapchain)
+{
+	(void)swapchain;
+	return VK_SUCCESS;
+}
+
+/* No retry runs. */
+void
+kwl_timer_wake_at(
+	struct kwl_server *owner,
+	struct kwl_timer *timer,
+	const char *name,
+	uint64_t at_ms)
+{
+	(void)owner;
+	(void)timer;
+	(void)name;
+	(void)at_ms;
+}
+
+/* No timer is armed. */
+int
+kwl_timer_armed(
+	const struct kwl_timer *timer)
+{
+	(void)timer;
+	return 0;
+}
+
 /* A commit is counted. */
 VkResult
 kl_backend_gpu_overlay_commit(

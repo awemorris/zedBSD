@@ -189,7 +189,11 @@ int kl_backend_gpu_overlay_caps(const struct kl_backend_protocol_host *host, str
  * plane answers VK_ERROR_FEATURE_NOT_PRESENT (or nothing at all), so that
  * the compositor composes the video itself.
  *
- *   query   what the output's plane can show (formats 0: none)
+ *   query   what the output's plane can show (formats 0: none);
+ *       VK_NOT_READY and VK_ERROR_OUT_OF_DATE_KHR as answer gives them
+ *   answer   whether the states scheduled so far were decided: VK_SUCCESS
+ *       all taken, VK_ERROR_OUT_OF_DATE_KHR one refused (said once),
+ *       VK_NOT_READY one not decided yet
  *   import   makes a buffer showable from its descriptor and the
  *       description buffer_scanout was given; the handle is non-zero
  *   destroy   lets go of an imported buffer
@@ -202,6 +206,7 @@ int kl_backend_gpu_overlay_caps(const struct kl_backend_protocol_host *host, str
  *       itself: 0 with the event, ENOTSUP where the system has none
  */
 VkResult kl_backend_gpu_overlay_query(VkSwapchainKHR swapchain, struct kl_backend_gpu_overlay_caps *caps);
+VkResult kl_backend_gpu_overlay_answer(VkSwapchainKHR swapchain);
 VkResult kl_backend_gpu_overlay_import(VkDevice device, VkSwapchainKHR swapchain, int fd, const unsigned char *description, size_t size, uint64_t *handle);
 void kl_backend_gpu_overlay_destroy(VkSwapchainKHR swapchain, uint64_t handle);
 VkResult kl_backend_gpu_overlay_schedule(VkSwapchainKHR swapchain, const struct kl_backend_gpu_overlay_state *state);

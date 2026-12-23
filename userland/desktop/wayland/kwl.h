@@ -2579,6 +2579,24 @@ struct kwl_server {
 	uint64_t overlay_last_cb_ms;
 	struct kwl_object *overlay_pending_callbacks;
 	struct kwl_timer overlay_vblank_timer;
+
+	/*
+	 * The answers for the overlay states carried by frames' jobs: the number
+	 * of the last job that carried one, of the last whose states were
+	 * answered (never beyond the first), and of a job to ask again (0:
+	 * none).  The main thread's.
+	 */
+	uint64_t overlay_carried_number;
+	uint64_t overlay_answered_number;
+	uint64_t overlay_ask_number;
+
+	/*
+	 * The retries of a state the output could not take at once (overlay.c):
+	 * the misses in a row, the time of the first, and the timer of the pass.
+	 */
+	unsigned overlay_retry_count;
+	uint64_t overlay_retry_since_ms;
+	struct kwl_timer overlay_retry_timer;
 };
 
 /*
@@ -2778,6 +2796,7 @@ void kwl_overlay_output_closed(struct kwl_server *server);
 struct kwl_frame_slot;
 void kwl_overlay_frame_take(struct kwl_server *server, struct kwl_frame_slot *slot);
 void kwl_overlay_frame_done(struct kwl_server *server, struct kwl_frame_slot *slot, int result);
+void kwl_overlay_frame_shown(struct kwl_server *server, uint64_t number, unsigned judged);
 void kwl_overlay_lost(struct kwl_server *server);
 void kwl_overlay_caps_bind(struct kwl_server *server, struct kwl_object *factory);
 void kwl_glass_body_rect(struct kwl_server *server, const struct kwl_object *surface, int32_t *x, int32_t *y, uint32_t *width, uint32_t *height);

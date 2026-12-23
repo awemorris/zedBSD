@@ -22,7 +22,12 @@
  * is read from the display events, by the overlay calls and by the
  * acquisition's observation (also when only the acknowledgement's reply
  * tells it), reported once with VK_SUBOPTIMAL_KHR with the state taken,
- * apart from a refusal, which keeps its own report.
+ * apart from a refusal, which keeps its own report.  It checks that each
+ * scheduled state goes with the primary ticket given after it whatever
+ * order the calls and the commits come in, that a refused state lets the
+ * primary go alone only where the plane already shows the state, that the
+ * refusal is reported once, also to a capability query racing the commit,
+ * and that every buffer's hold comes back once.
  *
  * mkdir -p <dir>/vulkan-include && ln -s $PWD/include/libc/vulkan <dir>/vulkan-include/vulkan
  * cc -std=gnu11 -D_GNU_SOURCE -Wall -Wextra -Werror -I<dir>/vulkan-include -Iinclude -I. \
@@ -31,6 +36,7 @@
 
 #include "userland/desktop/libvulkan/wsi-display.c"
 
+#include <sched.h>
 #include <stdarg.h>
 #include <stdio.h>
 
@@ -48,6 +54,12 @@ struct test_node {
 	uint64_t adopted;
 	int adopt_on_wait;
 	int refuse;
+
+	/* Whether the last commit named the overlay plane, shown or hidden, and its buffer. */
+	int named;
+	int named_shown;
+	uint64_t named_handle;
+
 	unsigned commits;
 	unsigned presents;
 	unsigned waits;
@@ -101,6 +113,26 @@ static void case_lost_by_commit(void);
 static void case_lost_through_progress(void);
 static VkResult test_commit(struct wsi_display_image *image);
 static VkResult test_hide(void);
+static VkResult test_schedule_at(struct wsi_display_image *image, uint32_t x);
+static VkResult test_present(struct wsi_display_image *image, uint64_t ticket);
+static VkResult test_query(void);
+static struct wsi_display_direct_state *test_staged(void);
+static struct wsi_display_image *test_front(void);
+static struct wsi_display_image *test_placed(void);
+static int test_named(const struct wsi_display_image *image);
+static int test_named_hidden(void);
+static void case_states_keep_their_frames(void);
+static void case_commit_waits_for_the_state(void);
+static void case_failed_present_drops_its_state(void);
+static void case_refused_frame_alone_or_held(void);
+static void case_refused_then_scheduled(void);
+static void case_refused_after_lost(void);
+static void case_refused_hide(void);
+static void case_stale_is_no_refusal(void);
+static void case_destroyed_before_taken(void);
+static void case_states_full_and_replaced(void);
+static void case_query_races_refusal(void);
+static void *test_query_thread(void *argument);
 
 /*
  * Runs every case and reports the count.
@@ -118,6 +150,17 @@ main(
 	case_lost_apart_from_refused();
 	case_lost_by_commit();
 	case_lost_through_progress();
+	case_states_keep_their_frames();
+	case_commit_waits_for_the_state();
+	case_failed_present_drops_its_state();
+	case_refused_frame_alone_or_held();
+	case_refused_then_scheduled();
+	case_refused_after_lost();
+	case_refused_hide();
+	case_stale_is_no_refusal();
+	case_destroyed_before_taken();
+	case_states_full_and_replaced();
+	case_query_races_refusal();
 
 	/* Reports the tally. */
 	printf("libvulkan-overlay-host-test: %u checks, %u failures\n", checks, failures);
@@ -181,8 +224,9 @@ case_primary_kept_until_adopted(
 }
 
 /*
- * A scheduled overlay the output refuses: the primary is still shown, and
- * the overlay's next shown state reports the refusal once.
+ * A scheduled overlay the output refuses while the plane shows nothing:
+ * the primary is not shown (its hole would be black), and the overlay's
+ * next shown state reports the refusal once.
  */
 static void
 case_refused_overlay_reported(
@@ -209,8 +253,8 @@ case_refused_overlay_reported(
 	ticket = display_primary_ticket(&test_lease);
 	result = display_present_primary(&test_lease, second, VK_PRESENT_MODE_FIFO_KHR, &sequence, -1, 0U, ticket);
 	check(result == VK_SUCCESS, "refused: the present succeeds");
-	check(node.presents == 1U, "refused: the primary is shown alone");
-	check(test_plane.front == second, "refused: the new frame is the front");
+	check(node.presents == 0U, "refused: the primary is not shown without the plane");
+	check(test_plane.front == first, "refused: the earlier frame stays");
 	check(video->holds == 0U, "refused: the video is not held");
 
 	/* The overlay's caller hears it once; hiding always goes. */
@@ -343,7 +387,7 @@ case_lost_reported_once(
 	check(result == VK_SUBOPTIMAL_KHR, "lost: reported to the next schedule");
 	check(node.lost == 0U && node.queries == 1U, "lost: read from the events with one query");
 	check(node.acks == 0U, "lost: the overlay call acknowledges no topology");
-	check(test_plane.direct_overlay.dirty == VK_TRUE && test_plane.direct_overlay.staged == video, "lost: the state is staged all the same");
+	check(test_staged() != NULL && test_staged()->image == video, "lost: the state is staged all the same");
 	check(test_plane.direct_overlay.failed == VK_SUCCESS, "lost: not a refusal");
 
 	/* Once. */
@@ -354,13 +398,13 @@ case_lost_reported_once(
 	node.lost = 1U;
 	result = test_hide();
 	check(result == VK_SUBOPTIMAL_KHR, "lost: reported to a hiding schedule");
-	check(test_plane.direct_overlay.shown == VK_FALSE, "lost: the hiding is staged");
+	check(test_staged() != NULL && test_staged()->shown == VK_FALSE, "lost: the hiding is staged");
 }
 
 /*
  * A refusal and a loss keep their own reports: the refusal
  * (VK_ERROR_OUT_OF_DATE_KHR, the caller composes the surface from then
- * on) first, nothing staged; then the loss (VK_SUBOPTIMAL_KHR, staged).
+ * on) first, the state staged; then the loss (VK_SUBOPTIMAL_KHR).
  */
 static void
 case_lost_apart_from_refused(
@@ -389,16 +433,16 @@ case_lost_apart_from_refused(
 	node.refuse = 0;
 	node.lost = 1U;
 
-	/* The refusal first, nothing staged; the loss is kept. */
+	/* The refusal first, with the state staged; the loss is kept. */
 	result = test_schedule(video);
 	check(result == VK_ERROR_OUT_OF_DATE_KHR, "apart: the refusal first");
-	check(test_plane.direct_overlay.staged == NULL, "apart: a refused report stages nothing");
+	check(test_staged() != NULL && test_staged()->image == video, "apart: a refused report stages the state");
 	check(node.lost == 0U, "apart: the loss was read");
 
 	/* Then the loss, with the state staged. */
 	result = test_schedule(video);
 	check(result == VK_SUBOPTIMAL_KHR, "apart: then the loss");
-	check(test_plane.direct_overlay.staged == video, "apart: staged with the loss");
+	check(test_staged() != NULL && test_staged()->image == video, "apart: staged with the loss");
 	result = test_schedule(video);
 	check(result == VK_SUCCESS, "apart: each once");
 }
@@ -477,6 +521,10 @@ case_lost_through_progress(
 	check(result == VK_SUBOPTIMAL_KHR, "progress: the loss reported to the schedule");
 	check(node.queries == queries, "progress: nothing left to query");
 
+	/* The frame made for the state takes it. */
+	result = test_present(test_image(GPU_PIXEL_BGRA8888, 0U), display_primary_ticket(&test_lease));
+	check(result == VK_SUCCESS, "progress: the staged state presented");
+
 	/* A loss the query tells, with no topology change. */
 	node.lost_on_ack = 0;
 	node.lost = 1U;
@@ -486,6 +534,498 @@ case_lost_through_progress(
 	check(result == VK_SUBOPTIMAL_KHR, "progress: reported to the commit");
 	result = test_commit(video);
 	check(result == VK_SUCCESS, "progress: once");
+}
+
+/*
+ * Each scheduled state goes with the primary ticket given after it, in
+ * every order of the calls and the commits: a state never moves to an
+ * earlier or a later frame.
+ */
+static void
+case_states_keep_their_frames(
+	void)
+{
+	struct wsi_display_image *video_a;
+	struct wsi_display_image *video_b;
+	struct wsi_display_image *frames[8];
+	uint64_t first;
+	uint64_t second;
+	unsigned index;
+	VkResult result;
+
+	/* A front; images for eight frames. */
+	test_reset();
+	video_a = test_image(GPU_PIXEL_NV12, 1U);
+	video_b = test_image(GPU_PIXEL_NV12, 1U);
+	for (index = 0U; index < 8U; index++)
+		frames[index] = test_image(GPU_PIXEL_BGRA8888, 0U);
+	(void)test_front();
+
+	/* Schedule, present and commit in turn. */
+	result = test_schedule(video_a);
+	check(result == VK_SUCCESS, "order 1: schedule the hole");
+	first = display_primary_ticket(&test_lease);
+	result = test_present(frames[0], first);
+	check(result == VK_SUCCESS && test_named(video_a), "order 1: the first frame carries the video");
+	result = test_hide();
+	second = display_primary_ticket(&test_lease);
+	result = test_present(frames[1], second);
+	check(result == VK_SUCCESS && test_named_hidden(), "order 1: the second frame hides it");
+
+	/* Two calls before the first commit: each commit takes its own. */
+	(void)test_schedule(video_a);
+	first = display_primary_ticket(&test_lease);
+	(void)test_hide();
+	second = display_primary_ticket(&test_lease);
+	result = test_present(frames[2], first);
+	check(result == VK_SUCCESS && test_named(video_a), "order 2: the first commit shows, no black");
+	result = test_present(frames[3], second);
+	check(result == VK_SUCCESS && test_named_hidden(), "order 2: the second commit hides");
+
+	/* The hide first, then the hole. */
+	(void)test_hide();
+	first = display_primary_ticket(&test_lease);
+	(void)test_schedule(video_a);
+	second = display_primary_ticket(&test_lease);
+	result = test_present(frames[4], first);
+	check(result == VK_SUCCESS && test_named_hidden(), "order 3: the first commit hides");
+	result = test_present(frames[5], second);
+	check(result == VK_SUCCESS && test_named(video_a), "order 3: the second shows with its hole");
+
+	/* Two videos. */
+	(void)test_schedule(video_a);
+	first = display_primary_ticket(&test_lease);
+	(void)test_schedule(video_b);
+	second = display_primary_ticket(&test_lease);
+	result = test_present(frames[6], first);
+	check(result == VK_SUCCESS && test_named(video_a), "order 4: the first frame with its video");
+	result = test_present(frames[7], second);
+	check(result == VK_SUCCESS && test_named(video_b), "order 4: the second frame with its video");
+	check(test_plane.direct_overlay.queued == 0U, "order 4: nothing left queued");
+	check(video_b->holds == 1U, "order 4: the shown video is held once");
+}
+
+/*
+ * A commit of the video alone changes nothing while a scheduled state waits
+ * for its primary, and goes once that was presented; a second schedule for
+ * the same ticket replaces the first.
+ */
+static void
+case_commit_waits_for_the_state(
+	void)
+{
+	struct wsi_display_image *video_a;
+	struct wsi_display_image *video_b;
+	uint64_t ticket;
+	unsigned commits;
+	VkResult result;
+
+	/* A front and a scheduled hole not presented yet. */
+	test_reset();
+	video_a = test_image(GPU_PIXEL_NV12, 1U);
+	video_b = test_image(GPU_PIXEL_NV12, 1U);
+	(void)test_front();
+	(void)test_schedule(video_a);
+	ticket = display_primary_ticket(&test_lease);
+
+	/* The commit alone, shown or hiding, waits. */
+	commits = node.commits;
+	result = test_commit(video_b);
+	check(result == VK_NOT_READY, "order 5: a shown commit waits");
+	result = vkCommitOverlayZEDBSD(VK_NULL_HANDLE, &(VkOverlayPresentZEDBSD){ .shown = VK_FALSE, .acquireFenceFd = -1 });
+	check(result == VK_NOT_READY, "order 5: a hiding commit waits");
+	check(node.commits == commits, "order 5: no request");
+	check(test_plane.direct_overlay.queued == 1U && test_staged()->image == video_a, "order 5: the state unchanged");
+	check(video_b->holds == 0U, "order 5: the newer picture not held");
+
+	/* The frame presented, the newest picture goes. */
+	result = test_present(test_image(GPU_PIXEL_BGRA8888, 0U), ticket);
+	check(result == VK_SUCCESS && test_named(video_a), "order 5: the frame takes its video");
+	result = test_commit(video_b);
+	check(result == VK_SUCCESS && test_named(video_b), "order 5: then the newest alone");
+}
+
+/*
+ * A primary present that fails drops the states made for it, so they do
+ * not go with a later frame.
+ */
+static void
+case_failed_present_drops_its_state(
+	void)
+{
+	struct wsi_display_image *video_a;
+	struct wsi_display_image *video_b;
+	uint64_t first;
+	uint64_t second;
+	unsigned presents;
+	unsigned commits;
+	uint64_t sequence;
+	VkResult result;
+
+	/* A frame with a state fails to commit (a busy output, not a refusal). */
+	test_reset();
+	video_a = test_image(GPU_PIXEL_NV12, 1U);
+	video_b = test_image(GPU_PIXEL_NV12, 1U);
+	(void)test_front();
+	(void)test_schedule(video_a);
+	first = display_primary_ticket(&test_lease);
+	node.refuse = EBUSY;
+	result = test_present(test_image(GPU_PIXEL_BGRA8888, 0U), first);
+	node.refuse = 0;
+	check(result != VK_SUCCESS, "order 6: the present fails");
+	check(test_plane.direct_overlay.queued == 0U && video_a->holds == 0U, "order 6: its state dropped");
+	check(test_query() == VK_SUCCESS, "order 6: no refusal");
+
+	/* The next frame without a state is an ordinary selection. */
+	second = display_primary_ticket(&test_lease);
+	presents = node.presents;
+	commits = node.commits;
+	result = test_present(test_image(GPU_PIXEL_BGRA8888, 0U), second);
+	check(result == VK_SUCCESS && node.presents == presents + 1U && node.commits == commits, "order 6: the next frame alone");
+
+	/* A present refused before the output is asked drops its state as refused. */
+	(void)test_schedule(video_b);
+	first = display_primary_ticket(&test_lease);
+	result = display_present_primary(&test_lease, test_image(GPU_PIXEL_BGRA8888, 0U), VK_PRESENT_MODE_MAILBOX_KHR, &sequence, -1, 0U, first);
+	check(result == VK_ERROR_INITIALIZATION_FAILED, "order 6: a mode the output has not");
+	check(test_plane.direct_overlay.queued == 0U && video_b->holds == 0U, "order 6: dropped before the commit");
+	check(test_query() == VK_ERROR_OUT_OF_DATE_KHR, "order 6: reported as refused");
+}
+
+/*
+ * A refused state: the primary goes alone where the plane already shows the
+ * state's place, and is not shown otherwise; either way the present
+ * succeeds and the refusal is reported once.
+ */
+static void
+case_refused_frame_alone_or_held(
+	void)
+{
+	struct wsi_display_image *video_a;
+	struct wsi_display_image *video_b;
+	struct wsi_display_image *alone;
+	struct wsi_display_image *held;
+	uint64_t first;
+	uint64_t second;
+	unsigned presents;
+	VkResult result;
+
+	/* The plane shows the video below the primary. */
+	test_reset();
+	video_a = test_image(GPU_PIXEL_NV12, 1U);
+	video_b = test_image(GPU_PIXEL_NV12, 1U);
+	(void)test_front();
+	(void)test_placed();
+
+	/* A state at the same place refused: the desktop goes over the earlier picture. */
+	(void)test_schedule(video_a);
+	first = display_primary_ticket(&test_lease);
+	(void)test_schedule(video_b);
+	second = display_primary_ticket(&test_lease);
+	node.refuse = ENOSPC;
+	presents = node.presents;
+	alone = test_image(GPU_PIXEL_BGRA8888, 0U);
+	result = test_present(alone, first);
+	check(result == VK_SUCCESS && node.presents == presents + 1U && test_plane.front == alone, "order 7: same place, the desktop alone");
+	node.refuse = 0;
+	result = test_present(test_image(GPU_PIXEL_BGRA8888, 0U), second);
+	check(result == VK_SUCCESS && test_named(video_b), "order 7: the next frame decides for itself");
+	check(test_query() == VK_ERROR_OUT_OF_DATE_KHR, "order 7: the refusal once");
+	check(test_query() == VK_SUCCESS, "order 7: then the capabilities");
+
+	/* A state at another place refused: nothing shown, the frame before stays. */
+	(void)test_schedule_at(video_a, 64U);
+	first = display_primary_ticket(&test_lease);
+	node.refuse = ENOSPC;
+	presents = node.presents;
+	held = test_plane.front;
+	result = test_present(test_image(GPU_PIXEL_BGRA8888, 0U), first);
+	check(result == VK_SUCCESS && node.presents == presents && test_plane.front == held, "order 7: another place, nothing shown");
+	check(test_query() == VK_ERROR_OUT_OF_DATE_KHR, "order 7: reported");
+	check(video_a->holds == 0U, "order 7: the refused video free");
+}
+
+/*
+ * A refusal reported to a later schedule: the state of that call is staged
+ * all the same and goes with its frame.
+ */
+static void
+case_refused_then_scheduled(
+	void)
+{
+	struct wsi_display_image *video;
+	uint64_t first;
+	uint64_t second;
+	VkResult result;
+
+	/* A refused frame. */
+	test_reset();
+	video = test_image(GPU_PIXEL_NV12, 1U);
+	(void)test_front();
+	(void)test_schedule(video);
+	first = display_primary_ticket(&test_lease);
+	node.refuse = ENOSPC;
+	(void)test_present(test_image(GPU_PIXEL_BGRA8888, 0U), first);
+	node.refuse = 0;
+
+	/* The next state reports it and is staged. */
+	result = test_schedule(video);
+	check(result == VK_ERROR_OUT_OF_DATE_KHR, "order 8: reported to the schedule");
+	check(test_plane.direct_overlay.queued == 1U, "order 8: and staged");
+	second = display_primary_ticket(&test_lease);
+	result = test_present(test_image(GPU_PIXEL_BGRA8888, 0U), second);
+	check(result == VK_SUCCESS && test_named(video), "order 8: its frame carries it");
+}
+
+/*
+ * A plane the output took off before the refusal, not yet read from the
+ * events: the commit reads it first and does not show the primary alone.
+ */
+static void
+case_refused_after_lost(
+	void)
+{
+	struct wsi_display_image *video;
+	struct wsi_display_image *held;
+	uint64_t ticket;
+	unsigned presents;
+	VkResult result;
+
+	/* The plane shows the video; the same place is scheduled again. */
+	test_reset();
+	video = test_image(GPU_PIXEL_NV12, 1U);
+	(void)test_front();
+	(void)test_placed();
+	(void)test_schedule(video);
+	ticket = display_primary_ticket(&test_lease);
+
+	/* The output takes the plane off, then refuses the state. */
+	node.lost = 1U;
+	node.refuse = ENOSPC;
+	presents = node.presents;
+	held = test_plane.front;
+	alarm(10U);
+	result = test_present(test_image(GPU_PIXEL_BGRA8888, 0U), ticket);
+	alarm(0U);
+	check(node.lost == 0U, "lost refusal: the event read by the commit");
+	check(result == VK_SUCCESS && node.presents == presents && test_plane.front == held, "lost refusal: the primary not shown alone");
+}
+
+/* A refused hiding state: the primary goes, and nothing is reported. */
+static void
+case_refused_hide(
+	void)
+{
+	uint64_t ticket;
+	unsigned presents;
+	VkResult result;
+
+	/* The plane shows; the hide is refused. */
+	test_reset();
+	(void)test_front();
+	(void)test_placed();
+	(void)test_hide();
+	ticket = display_primary_ticket(&test_lease);
+	node.refuse = EINVAL;
+	presents = node.presents;
+	result = test_present(test_image(GPU_PIXEL_BGRA8888, 0U), ticket);
+	check(result == VK_SUCCESS && node.presents == presents + 1U, "refused hide: the primary shown");
+	check(test_query() == VK_SUCCESS, "refused hide: nothing reported");
+}
+
+/* A stale lease is the output's failure, not a refusal of the overlay. */
+static void
+case_stale_is_no_refusal(
+	void)
+{
+	struct wsi_display_image *video;
+	uint64_t ticket;
+	VkResult result;
+
+	/* The commit finds the lease stale. */
+	test_reset();
+	video = test_image(GPU_PIXEL_NV12, 1U);
+	(void)test_front();
+	(void)test_schedule(video);
+	ticket = display_primary_ticket(&test_lease);
+	node.refuse = ESTALE;
+	result = test_present(test_image(GPU_PIXEL_BGRA8888, 0U), ticket);
+	check(result == VK_ERROR_OUT_OF_DATE_KHR, "stale: out of date");
+	check(test_query() == VK_SUCCESS, "stale: no overlay refusal");
+	check(video->holds == 0U, "stale: the video free");
+}
+
+/*
+ * A buffer destroyed while its state waits: the hold goes once, and the
+ * commit that takes the state treats it as refused.
+ */
+static void
+case_destroyed_before_taken(
+	void)
+{
+	struct wsi_display_image *video;
+	uint64_t ticket;
+	unsigned commits;
+	unsigned presents;
+	VkResult result;
+
+	/* A scheduled state, then its buffer goes. */
+	test_reset();
+	video = test_image(GPU_PIXEL_NV12, 1U);
+	(void)test_front();
+	(void)test_schedule(video);
+	ticket = display_primary_ticket(&test_lease);
+	vkDestroyOverlayBufferZEDBSD(VK_NULL_HANDLE, (uint64_t)(uintptr_t)video);
+	check(test_staged() != NULL && test_staged()->dead != VK_FALSE && test_staged()->image == NULL, "destroyed: the state is dead");
+
+	/* The commit asks nothing and refuses it. */
+	commits = node.commits;
+	presents = node.presents;
+	result = test_present(test_image(GPU_PIXEL_BGRA8888, 0U), ticket);
+	check(result == VK_SUCCESS && node.commits == commits && node.presents == presents, "destroyed: refused without the output");
+	check(test_plane.direct_overlay.queued == 0U, "destroyed: the place free");
+	check(test_query() == VK_ERROR_OUT_OF_DATE_KHR, "destroyed: reported");
+}
+
+/*
+ * The states are bounded: with no present, the ninth is refused and holds
+ * nothing; the same ticket scheduled twice keeps the later state only; the
+ * plane's release gives every hold back.
+ */
+static void
+case_states_full_and_replaced(
+	void)
+{
+	struct wsi_display_image *videos[9];
+	unsigned index;
+	uint32_t held;
+	VkResult result;
+	VkResult status;
+
+	/* Eight states, one per ticket. */
+	test_reset();
+	for (index = 0U; index < 9U; index++)
+		videos[index] = test_image(GPU_PIXEL_NV12, 1U);
+	for (index = 0U; index < 8U; index++) {
+		result = test_schedule(videos[index]);
+		check(result == VK_SUCCESS, "full: scheduled");
+		(void)display_primary_ticket(&test_lease);
+	}
+
+	/* The ninth finds no place. */
+	result = test_schedule(videos[8]);
+	check(result == VK_ERROR_OUT_OF_HOST_MEMORY, "full: the ninth refused");
+	check(videos[8]->holds == 0U, "full: nothing held for it");
+	held = 0U;
+	for (index = 0U; index < 8U; index++)
+		held += videos[index]->holds;
+	check(held == 8U, "full: the eight stay held");
+
+	/* The final release gives them back. */
+	test_lease.references = 1U;
+	test_plane.references = 1U;
+	test_connection.references = 1U;
+	display_connections = &test_connection;
+	status = display_release_native(&test_lease);
+	check(status == VK_SUCCESS, "full: released");
+	held = 0U;
+	for (index = 0U; index < 8U; index++)
+		held += videos[index]->holds;
+	check(held == 0U, "full: every hold back");
+
+	/* The same ticket twice keeps the later one. */
+	test_reset();
+	(void)test_schedule(videos[0]);
+	(void)test_schedule(videos[1]);
+	check(test_plane.direct_overlay.queued == 1U && test_staged()->image == videos[1], "replaced: the later state only");
+	check(videos[0]->holds == 0U && videos[1]->holds == 1U, "replaced: the earlier hold back");
+}
+
+/* The query thread's turn and what it saw, shared by atomics. */
+struct test_race {
+	unsigned go;
+	unsigned done;
+	unsigned stop;
+	VkResult first;
+};
+
+/*
+ * A query that runs while the commit refuses the state sees the refusal
+ * before it sees every state decided, and exactly once.
+ */
+static void
+case_query_races_refusal(
+	void)
+{
+	struct wsi_display_image *video;
+	struct wsi_display_image *frame;
+	struct test_race race;
+	pthread_t thread;
+	uint64_t ticket;
+	unsigned round;
+	unsigned lost_first;
+	unsigned again;
+	int error;
+
+	/* One thread queries in turns with the commits. */
+	test_reset();
+	video = test_image(GPU_PIXEL_NV12, 1U);
+	(void)test_front();
+	memset(&race, 0, sizeof(race));
+	error = pthread_create(&thread, NULL, test_query_thread, &race);
+	check(error == 0, "race: thread");
+	if (error != 0)
+		return;
+
+	/* A refused commit each round while the thread queries. */
+	lost_first = 0U;
+	again = 0U;
+	for (round = 0U; round < 200000U; round++) {
+		(void)test_schedule(video);
+		ticket = display_primary_ticket(&test_lease);
+		frame = test_image(GPU_PIXEL_BGRA8888, 0U);
+		node.refuse = ENOSPC;
+		__atomic_store_n(&race.go, round + 1U, __ATOMIC_RELEASE);
+		(void)test_present(frame, ticket);
+		while (__atomic_load_n(&race.done, __ATOMIC_ACQUIRE) != round + 1U)
+			sched_yield();
+		if (race.first != VK_ERROR_OUT_OF_DATE_KHR)
+			lost_first++;
+		if (test_query() != VK_SUCCESS)
+			again++;
+	}
+	__atomic_store_n(&race.stop, 1U, __ATOMIC_RELEASE);
+	(void)pthread_join(thread, NULL);
+
+	check(lost_first == 0U, "race: the refusal before the decision");
+	check(again == 0U, "race: exactly once");
+}
+
+/* Queries until the answer is not VK_NOT_READY, each time the main thread gives a turn. */
+static void *
+test_query_thread(
+	void *argument)
+{
+	struct test_race *race;
+	unsigned turn;
+	VkResult result;
+
+	race = argument;
+	turn = 0U;
+	while (__atomic_load_n(&race->stop, __ATOMIC_ACQUIRE) == 0U) {
+		if (__atomic_load_n(&race->go, __ATOMIC_ACQUIRE) == turn)
+			continue;
+		turn++;
+
+		/* The first decided answer. */
+		do {
+			result = test_query();
+		} while (result == VK_NOT_READY);
+		race->first = result;
+		__atomic_store_n(&race->done, turn, __ATOMIC_RELEASE);
+	}
+
+	return NULL;
 }
 
 /* Counts one check and prints a failed one. */
@@ -645,6 +1185,131 @@ test_commit(
 	return result;
 }
 
+/* Schedules the video below the primary at x. */
+static VkResult
+test_schedule_at(
+	struct wsi_display_image *image,
+	uint32_t x)
+{
+	VkOverlayPresentZEDBSD present;
+	VkResult result;
+
+	/* The whole frame, moved right. */
+	memset(&present, 0, sizeof(present));
+	present.bufferHandle = (uint64_t)(uintptr_t)image;
+	present.shown = VK_TRUE;
+	present.belowPrimary = VK_TRUE;
+	present.acquireFenceFd = -1;
+	present.srcWidth = 640U;
+	present.srcHeight = 360U;
+	present.dstX = x;
+	present.dstWidth = 640U;
+	present.dstHeight = 360U;
+	result = vkScheduleOverlayZEDBSD(VK_NULL_HANDLE, &present);
+
+	/* Reports the library's answer. */
+	return result;
+}
+
+/* Presents a primary image with a ticket given before. */
+static VkResult
+test_present(
+	struct wsi_display_image *image,
+	uint64_t ticket)
+{
+	uint64_t sequence;
+	VkResult result;
+
+	result = display_present_primary(&test_lease, image, VK_PRESENT_MODE_FIFO_KHR, &sequence, -1, 0U, ticket);
+
+	/* Reports the library's answer. */
+	return result;
+}
+
+/* The answer of a capability query. */
+static VkResult
+test_query(
+	void)
+{
+	VkOverlayCapsZEDBSD caps;
+	VkResult result;
+
+	result = vkQueryOverlayCapsZEDBSD(VK_NULL_HANDLE, &caps);
+
+	/* Reports the library's answer. */
+	return result;
+}
+
+/* The newest scheduled state, or NULL. */
+static struct wsi_display_direct_state *
+test_staged(
+	void)
+{
+	struct wsi_display_direct_state *state;
+	struct wsi_display_direct_state *newest;
+	unsigned index;
+
+	newest = NULL;
+	for (index = 0U; index < DISPLAY_DIRECT_STATES; index++) {
+		state = &test_plane.direct_overlay.states[index];
+		if (state->used != VK_FALSE && (newest == NULL || state->min_primary > newest->min_primary))
+			newest = state;
+	}
+
+	/* Reports it. */
+	return newest;
+}
+
+/* Presents a first front. */
+static struct wsi_display_image *
+test_front(
+	void)
+{
+	struct wsi_display_image *image;
+	uint64_t sequence;
+	VkResult result;
+
+	image = test_image(GPU_PIXEL_BGRA8888, 0U);
+	result = display_present_image_sync(&test_lease, image, VK_PRESENT_MODE_FIFO_KHR, &sequence, -1, 0U);
+	check(result == VK_SUCCESS, "front presented");
+
+	/* Reports it. */
+	return image;
+}
+
+/* Puts a video on the plane, below the primary at the top left, with its frame. */
+static struct wsi_display_image *
+test_placed(
+	void)
+{
+	struct wsi_display_image *video;
+	VkResult result;
+
+	video = test_image(GPU_PIXEL_NV12, 1U);
+	(void)test_schedule(video);
+	result = test_present(test_image(GPU_PIXEL_BGRA8888, 0U), display_primary_ticket(&test_lease));
+	check(result == VK_SUCCESS && test_named(video), "placed on the plane");
+
+	/* Reports it. */
+	return video;
+}
+
+/* Whether the last commit showed this image on the overlay. */
+static int
+test_named(
+	const struct wsi_display_image *image)
+{
+	return node.named != 0 && node.named_shown != 0 && node.named_handle == image->imported.handle;
+}
+
+/* Whether the last commit hid the overlay. */
+static int
+test_named_hidden(
+	void)
+{
+	return node.named != 0 && node.named_shown == 0;
+}
+
 /* The swapchain's lease: the case's. */
 void *
 vulkan_wsi_swapchain_display_lease(
@@ -680,6 +1345,14 @@ ioctl(
 	if (request == GPU_DISPLAY_COMMIT) {
 		commit = argument;
 		node.commits++;
+		node.named = 0;
+		for (index = 0U; index < commit->count; index++) {
+			if (commit->planes[index].plane == 0U)
+				continue;
+			node.named = 1;
+			node.named_shown = (commit->planes[index].flags & GPU_DISPLAY_PLANE_SHOWN) != 0U;
+			node.named_handle = commit->planes[index].handle;
+		}
 		for (index = 0U; index < commit->count; index++) {
 			if (commit->planes[index].plane != 0U && node.refuse != 0) {
 				errno = node.refuse;
@@ -740,6 +1413,10 @@ ioctl(
 		}
 		return 0;
 	}
+
+	/* A release of the claim is accepted. */
+	if (request == GPU_DISPLAY_RELEASE)
+		return 0;
 
 	/* A destroy is accepted. */
 	if (request == GPU_RESOURCE_DESTROY)

@@ -6130,6 +6130,10 @@ compose_shown(
 		server->dirty = 1;
 	}
 
+	/* The overlay states up to this job are answered, told of or not. */
+	if (message->shown_key == KWL_RENDER_SHOWN_OUTPUT)
+		kwl_overlay_frame_shown(server, message->number, message->judged);
+
 	/* A frame not told of (its record could not be made), or one with presents still to be shown. */
 	if (told == NULL || told->output || told->heads != 0U)
 		return;

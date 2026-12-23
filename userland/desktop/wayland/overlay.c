@@ -29,6 +29,17 @@
 
 #define OVERLAY_VBLANK_PERIOD_MS	16U
 
+/*
+ * A state the output cannot take at once is asked again: after
+ * OVERLAY_RETRY_SHORT_MS for the first OVERLAY_RETRY_SHORT_COUNT misses in a
+ * row, then once a refresh, and every OVERLAY_RETRY_LONG_MS once the misses
+ * went on for OVERLAY_RETRY_LONG_AFTER_MS.
+ */
+#define OVERLAY_RETRY_SHORT_MS		4U
+#define OVERLAY_RETRY_SHORT_COUNT	8U
+#define OVERLAY_RETRY_LONG_AFTER_MS	1000U
+#define OVERLAY_RETRY_LONG_MS		100U
+
 struct overlay_rect {
 	int32_t x;
 	int32_t y;
@@ -56,6 +67,12 @@ static void overlay_caps_tell(struct kwl_client *client, struct kwl_object *fact
 static void overlay_caps_tell_client(struct kwl_server *server, struct kwl_client *client);
 static void overlay_caps_publish(struct kwl_server *server, unsigned available);
 static void overlay_refuse(struct kwl_server *server, struct kwl_object *surface, const char *reason);
+static uint64_t overlay_vblank_ms(const struct kwl_server *server);
+static void overlay_retry_arm(struct kwl_server *server, uint64_t delay_ms);
+static void overlay_retry_not_ready(struct kwl_server *server);
+static void overlay_answered_advance(struct kwl_server *server, uint64_t number);
+static void overlay_answer_read(struct kwl_server *server, uint64_t number, unsigned judged);
+static void overlay_refused_answer(struct kwl_server *server);
 
 /* Clears stale waiting buffers whose hardware scanout reference has completed. */
 static void
@@ -219,12 +236,8 @@ overlay_schedule_vblank(
 	if (server->overlay_vblank_timer.fire == NULL)
 		kwl_timer_init(&server->overlay_vblank_timer, "overlay-vblank", overlay_vblank_fired);
 
-	period = OVERLAY_VBLANK_PERIOD_MS;
-	if (server->refresh >= 1000U) {
-		period = 1000000U / server->refresh;
-		if (period == 0U)
-			period = 1U;
-	}
+	/* One refresh of the output. */
+	period = overlay_vblank_ms(server);
 
 	now = kwl_milliseconds();
 	due = server->overlay_last_cb_ms + period;
@@ -232,6 +245,183 @@ overlay_schedule_vblank(
 		due = now + 1U;
 	server->overlay_last_cb_ms = due;
 	kwl_timer_set(server, &server->overlay_vblank_timer, due);
+}
+
+/* Gives one refresh period of the output, in milliseconds (at least one). */
+static uint64_t
+overlay_vblank_ms(
+	const struct kwl_server *server)
+{
+	uint64_t period;
+
+	/* An output whose rate is not known refreshes about 60 times a second. */
+	if (server->refresh < 1000U)
+		return OVERLAY_VBLANK_PERIOD_MS;
+
+	/* The rate is in millihertz. */
+	period = 1000000U / server->refresh;
+	if (period == 0U)
+		return 1U;
+
+	/* Succeeded: the period. */
+	return period;
+}
+
+/* Has a pass come delay_ms from now, unless one is to come sooner already. */
+static void
+overlay_retry_arm(
+	struct kwl_server *server,
+	uint64_t delay_ms)
+{
+	uint64_t due;
+	int armed;
+
+	/* An earlier pass asks again for both. */
+	due = kwl_milliseconds() + delay_ms;
+	armed = kwl_timer_armed(&server->overlay_retry_timer);
+	if (armed && server->overlay_retry_timer.due_ms <= due)
+		return;
+
+	/* The pass commits the newest picture and asks the answer again. */
+	kwl_timer_wake_at(server, &server->overlay_retry_timer, "overlay-retry", due);
+}
+
+/*
+ * Arms the retry after the output could not take a state at once, the
+ * interval growing while the misses go on.
+ */
+static void
+overlay_retry_not_ready(
+	struct kwl_server *server)
+{
+	uint64_t now;
+	uint64_t delay;
+
+	/* The first miss of a row starts its time. */
+	now = kwl_milliseconds();
+	if (server->overlay_retry_count == 0U)
+		server->overlay_retry_since_ms = now;
+	if (server->overlay_retry_count <= OVERLAY_RETRY_SHORT_COUNT)
+		server->overlay_retry_count++;
+
+	/* Short at first, then once a refresh, then seldom. */
+	delay = OVERLAY_RETRY_SHORT_MS;
+	if (server->overlay_retry_count > OVERLAY_RETRY_SHORT_COUNT)
+		delay = overlay_vblank_ms(server);
+	if (now - server->overlay_retry_since_ms > OVERLAY_RETRY_LONG_AFTER_MS)
+		delay = OVERLAY_RETRY_LONG_MS;
+
+	/* The pass that asks again. */
+	overlay_retry_arm(server, delay);
+}
+
+/*
+ * Moves the last job whose overlay state was answered up to number, never
+ * past the last job that carried one and never back.
+ */
+static void
+overlay_answered_advance(
+	struct kwl_server *server,
+	uint64_t number)
+{
+	/* A later job than the last carrier answers for the carrier. */
+	if (number > server->overlay_carried_number)
+		number = server->overlay_carried_number;
+	if (number <= server->overlay_answered_number)
+		return;
+
+	/* The answer came, so the next miss starts a new row. */
+	server->overlay_answered_number = number;
+	server->overlay_retry_count = 0U;
+}
+
+/*
+ * Reads whether the states carried up to the job numbered number were taken.
+ * judged says that the job's present is known to be done, so its state and
+ * every earlier one are decided.
+ */
+static void
+overlay_answer_read(
+	struct kwl_server *server,
+	uint64_t number,
+	unsigned judged)
+{
+	struct kwl_compose *compose;
+	VkResult result;
+
+	/* Nothing carried is left unanswered, or there is no output to ask. */
+	if (server->overlay_answered_number >= server->overlay_carried_number)
+		return;
+	compose = server->compose;
+	if (compose == NULL || compose->output.swapchain == VK_NULL_HANDLE)
+		return;
+
+	/* What the output decided about the states scheduled so far. */
+	result = kl_backend_gpu_overlay_answer(compose->output.swapchain);
+
+	/* A refused state dropped its frame: the video is composed. */
+	if (result == VK_ERROR_OUT_OF_DATE_KHR) {
+		if (judged) {
+			overlay_answered_advance(server, number);
+		} else if (number >= server->overlay_carried_number) {
+			server->overlay_ask_number = number;
+			overlay_retry_not_ready(server);
+		}
+		overlay_refused_answer(server);
+		return;
+	}
+
+	/* Every state scheduled was taken. */
+	if (result == VK_SUCCESS) {
+		overlay_answered_advance(server, number);
+		return;
+	}
+	if (result != VK_NOT_READY)
+		return;
+
+	/* A done job's states are taken; only a later frame's is still waiting. */
+	if (judged) {
+		overlay_answered_advance(server, number);
+		return;
+	}
+
+	/* A later carrier's notice will answer for this one. */
+	if (number < server->overlay_carried_number)
+		return;
+
+	/* The last carrier's state is not decided yet: ask again. */
+	server->overlay_ask_number = number;
+	overlay_retry_not_ready(server);
+}
+
+/*
+ * Composes the video after the output refused a scheduled state, and draws
+ * again the frame the refusal dropped.
+ */
+static void
+overlay_refused_answer(
+	struct kwl_server *server)
+{
+	/* The surface shown on the overlay is composed from now on. */
+	if (server->overlay_surface != NULL)
+		overlay_refuse(server, server->overlay_surface, "refused");
+
+	/* The dropped frame is drawn again, with or without an overlay surface now. */
+	server->dirty = 1;
+}
+
+/*
+ * Reads the answer for the overlay states carried up to a job whose output
+ * present is done.  judged says that the present's worker finished the job.
+ */
+void
+kwl_overlay_frame_shown(
+	struct kwl_server *server,
+	uint64_t number,
+	unsigned judged)
+{
+	/* The answer of that job and of every one before it. */
+	overlay_answer_read(server, number, judged);
 }
 
 /* Checks compositor UI overlays, popups, and active transitions that occlude overlay planes. */
@@ -575,8 +765,16 @@ kwl_overlay_pass(
 	int keep_partial;
 	unsigned below;
 	int32_t bar_band;
+	uint64_t ask;
 
 	overlay_reap_waiting(server);
+
+	/* A job whose answer was not known when it was shown is asked again. */
+	ask = server->overlay_ask_number;
+	if (ask != 0U) {
+		server->overlay_ask_number = 0U;
+		overlay_answer_read(server, ask, 0U);
+	}
 
 	compose = server->compose;
 	if (compose == NULL ||
@@ -595,8 +793,17 @@ kwl_overlay_pass(
 	if (!server->overlay_caps_valid) {
 		memset(&caps, 0, sizeof(caps));
 		res = kl_backend_gpu_overlay_query(swapchain, &caps);
-		server->overlay_caps_valid = 1U;
-		if (res == VK_SUCCESS) {
+
+		/*
+		 * A state not decided yet, or refused, is answered first: the
+		 * capabilities are asked again on a later pass.
+		 */
+		if (res == VK_NOT_READY || res == VK_ERROR_OUT_OF_DATE_KHR) {
+			if (res == VK_ERROR_OUT_OF_DATE_KHR)
+				overlay_refused_answer(server);
+			server->overlay_supported = 0U;
+		} else if (res == VK_SUCCESS) {
+			server->overlay_caps_valid = 1U;
 			server->overlay_supported = (caps.formats != 0U) ? 1U : 0U;
 			server->overlay_formats = caps.formats;
 			server->overlay_max_src_w = caps.max_src_width;
@@ -605,6 +812,7 @@ kwl_overlay_pass(
 			server->overlay_max_dst_h = caps.max_dst_height;
 			server->overlay_below_ok = (caps.flags & KL_BACKEND_GPU_OVERLAY_BELOW) ? 1U : 0U;
 		} else {
+			server->overlay_caps_valid = 1U;
 			server->overlay_supported = 0U;
 		}
 	}
@@ -779,9 +987,15 @@ kwl_overlay_pass(
 		if (buf->overlay_handle != server->overlay_last_handle) {
 			res = kl_backend_gpu_overlay_commit(swapchain, &present);
 
-			/* A frame still being written is committed on a later pass. */
-			if (res == VK_NOT_READY)
+			/*
+			 * A frame still being written, or an output still busy with an
+			 * earlier state, has the newest picture committed on a later pass.
+			 */
+			if (res == VK_NOT_READY) {
+				overlay_retry_not_ready(server);
 				return 1;
+			}
+			server->overlay_retry_count = 0U;
 
 			/* The output had taken the overlay off by itself: this commit shows it again. */
 			if (res == VK_SUBOPTIMAL_KHR) {
@@ -1024,6 +1238,12 @@ kwl_overlay_output_closed(
 	server->overlay_caps_valid = 0U;
 	server->overlay_supported = 0U;
 
+	/* The next output's jobs are numbered afresh, so no answer of these is awaited. */
+	server->overlay_carried_number = 0U;
+	server->overlay_answered_number = 0U;
+	server->overlay_ask_number = 0U;
+	server->overlay_retry_count = 0U;
+
 	/* Until the next output's capabilities are known, the clients know no overlay. */
 	overlay_caps_publish(server, 0U);
 
@@ -1104,6 +1324,9 @@ kwl_overlay_frame_take(
 	slot->overlay_valid = 1U;
 	compose->overlay_pending_valid = 0U;
 	compose->overlay_pending_buffer = NULL;
+
+	/* The job about to be given is the last that carries a state. */
+	server->overlay_carried_number = compose->ready.number;
 }
 
 /*
@@ -1132,9 +1355,14 @@ kwl_overlay_frame_done(
 		return;
 	}
 
-	/* A refusal: the video is composed. */
-	if (result != VK_SUCCESS && result != VK_NOT_READY && server->overlay_surface != NULL)
-		overlay_refuse(server, server->overlay_surface, "schedule-failed");
+	/* A refusal: the video is composed, or the dropped frame drawn again without a surface. */
+	if (result != VK_SUCCESS && result != VK_NOT_READY) {
+		if (server->overlay_surface != NULL) {
+			overlay_refuse(server, server->overlay_surface, "schedule-failed");
+		} else {
+			server->dirty = 1;
+		}
+	}
 }
 
 /*

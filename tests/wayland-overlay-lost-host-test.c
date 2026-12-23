@@ -19,6 +19,11 @@
  * while one reporting a refusal still latches the surface composed; and
  * that the state still goes with the frame drawn after the pass.
  *
+ * It also checks the answers for the states carried by frames: that a busy
+ * commit is retried by a timed pass, that a refusal read when a frame is
+ * shown draws the dropped frame again, and how each answer moves the last
+ * answered job, also across a closed output whose numbers start again.
+ *
  * cc -std=gnu11 -D_GNU_SOURCE -Wall -Wextra -Werror -I. \
  *    -Iuserland/desktop/wayland tests/wayland-overlay-lost-host-test.c -o <out> && <out>
  */
@@ -29,6 +34,17 @@
 
 /* The simulated overlay plane's counts: schedules seen through commits, and the overlay commits. */
 static unsigned commits;
+
+/* The answers the plane gives, the last buffer committed, the asks, and the clock. */
+static VkResult commit_result;
+static VkResult answer_result;
+static VkResult query_result;
+static uint64_t commit_handle;
+static unsigned answers;
+static uint64_t clock_ms;
+
+/* The state a test frame carries. */
+static const struct kl_backend_gpu_overlay_state carried_state = { .handle = 11U, .shown = 1U, .acquire_fence_fd = -1 };
 
 /* The case's server, compositor state, surface, buffers and their imports. */
 static struct kwl_server *server;
@@ -49,6 +65,13 @@ static void test_buffer(struct kwl_object *buffer, struct kwl_import *import, ui
 static void case_lost_composes_again(void);
 static void case_suboptimal_is_no_refusal(void);
 static void case_lost_without_overlay(void);
+static void case_busy_commit_retried(void);
+static void case_paused_refusal_redraws(void);
+static void case_answer_rows(void);
+static void case_numbers_restart(void);
+static void case_capabilities_wait_for_states(void);
+static void test_shown_video(void);
+static void test_carry(uint64_t number);
 
 /*
  * Runs every case and reports the count.
@@ -61,6 +84,11 @@ main(
 	case_lost_composes_again();
 	case_suboptimal_is_no_refusal();
 	case_lost_without_overlay();
+	case_busy_commit_retried();
+	case_paused_refusal_redraws();
+	case_answer_rows();
+	case_numbers_restart();
+	case_capabilities_wait_for_states();
 
 	/* Reports the tally. */
 	printf("wayland-overlay-lost-host-test: %u checks, %u failures\n", checks, failures);
@@ -157,6 +185,258 @@ case_lost_without_overlay(
 	check(server->overlay_lost_handle == 0U, "none: nothing kept composed");
 }
 
+/*
+ * A video-only commit the output cannot take arms a pass, the interval
+ * growing from 4 ms to a refresh and then to 100 ms, and the pass commits
+ * the newest picture; a commit taken starts again at 4 ms.
+ */
+static void
+case_busy_commit_retried(
+	void)
+{
+	uint64_t delay;
+	unsigned round;
+	unsigned short_rounds;
+	unsigned refresh_rounds;
+	int fast;
+
+	/* The video on the overlay, its frame done. */
+	test_reset();
+	test_shown_video();
+
+	/* A new picture the output cannot take yet. */
+	surface.current = &buffer_b;
+	commit_result = VK_NOT_READY;
+	short_rounds = 0U;
+	refresh_rounds = 0U;
+	delay = 0U;
+	for (round = 0U; round < 200U; round++) {
+		server->overlay_retry_timer.place = 0U;
+		fast = kwl_overlay_pass(server, &surface, 0U);
+		check(fast == 1 && server->overlay_retry_timer.place != 0U, "retry: a pass armed");
+		delay = server->overlay_retry_timer.due_ms - clock_ms;
+		if (delay == 4U)
+			short_rounds++;
+		if (delay == 16U)
+			refresh_rounds++;
+		if (delay == 100U)
+			break;
+		clock_ms += delay;
+	}
+	check(short_rounds == 8U, "retry: eight short intervals");
+	check(refresh_rounds > 0U && delay == 100U, "retry: then a refresh, then 100 ms");
+
+	/* The output takes the newest picture, and the next miss starts short. */
+	commit_result = VK_SUCCESS;
+	server->overlay_retry_timer.place = 0U;
+	fast = kwl_overlay_pass(server, &surface, 0U);
+	check(fast == 1 && commit_handle == 12U && server->overlay_last_handle == 12U, "retry: the newest committed");
+	surface.current = &buffer_a;
+	commit_result = VK_NOT_READY;
+	(void)kwl_overlay_pass(server, &surface, 0U);
+	check(server->overlay_retry_timer.due_ms - clock_ms == 4U, "retry: short again after a commit");
+}
+
+/*
+ * A paused video whose frame's state is refused is composed, and the
+ * dropped frame drawn again, with no new picture or schedule; also without
+ * an overlay surface.
+ */
+static void
+case_paused_refusal_redraws(
+	void)
+{
+	struct kwl_frame_slot *slot;
+
+	/* The frame that carried the state is shown; the answer is a refusal. */
+	test_reset();
+	test_shown_video();
+	answer_result = VK_ERROR_OUT_OF_DATE_KHR;
+	kwl_overlay_frame_shown(server, 1U, 1U);
+	check(surface.overlay_refused == 1U && server->overlay_active == 0U, "paused: composed");
+	check(server->dirty == 1U, "paused: drawn again");
+	check(server->overlay_answered_number == 1U && server->overlay_retry_timer.place == 0U, "paused: answered");
+
+	/* A refusal when no surface is on the overlay. */
+	test_reset();
+	test_shown_video();
+	server->overlay_surface = NULL;
+	server->overlay_active = 0U;
+	answer_result = VK_ERROR_OUT_OF_DATE_KHR;
+	kwl_overlay_frame_shown(server, 1U, 1U);
+	check(server->dirty == 1U, "paused: drawn again without a surface");
+
+	/* A refused schedule's completion without a surface draws again too. */
+	test_reset();
+	slot = &compose->slots[0];
+	overlay_schedule(server, &carried_state, &buffer_a);
+	kwl_overlay_frame_take(server, slot);
+	kwl_overlay_frame_done(server, slot, VK_ERROR_OUT_OF_DATE_KHR);
+	check(server->dirty == 1U, "paused: a refused schedule draws again");
+}
+
+/* Each row of the answers, by the answer and whether the job is done. */
+static void
+case_answer_rows(
+	void)
+{
+	/* A refusal of a job not known to be done, the last carrier: asked again. */
+	test_reset();
+	test_carry(3U);
+	answer_result = VK_ERROR_OUT_OF_DATE_KHR;
+	kwl_overlay_frame_shown(server, 3U, 0U);
+	check(server->overlay_answered_number == 0U && server->overlay_ask_number == 3U, "rows: refusal not judged asked again");
+	check(server->overlay_retry_timer.place != 0U && server->dirty == 1U, "rows: with a pass and a frame");
+
+	/* Every state taken: up to the last carrier, never back. */
+	test_reset();
+	test_carry(3U);
+	answer_result = VK_SUCCESS;
+	kwl_overlay_frame_shown(server, 7U, 0U);
+	check(server->overlay_answered_number == 3U, "rows: success up to the carrier");
+	test_carry(9U);
+	kwl_overlay_frame_shown(server, 2U, 0U);
+	check(server->overlay_answered_number == 3U, "rows: never back");
+
+	/* Not decided, the job done: only a later frame waits. */
+	test_reset();
+	test_carry(5U);
+	test_carry(6U);
+	answer_result = VK_NOT_READY;
+	kwl_overlay_frame_shown(server, 5U, 1U);
+	check(server->overlay_answered_number == 5U && server->overlay_retry_timer.place == 0U, "rows: a done job answered, no pass");
+
+	/* Not decided, not done, a later carrier: left to it. */
+	test_reset();
+	test_carry(5U);
+	test_carry(6U);
+	answer_result = VK_NOT_READY;
+	kwl_overlay_frame_shown(server, 5U, 0U);
+	check(server->overlay_answered_number == 0U && server->overlay_ask_number == 0U && server->overlay_retry_timer.place == 0U, "rows: left to the later one");
+
+	/* Not decided, not done, the last carrier: asked again, twice, then taken. */
+	kwl_overlay_frame_shown(server, 6U, 0U);
+	check(server->overlay_ask_number == 6U && server->overlay_retry_timer.place != 0U, "rows: asked again");
+	server->overlay_retry_timer.place = 0U;
+	(void)kwl_overlay_pass(server, &surface, 0U);
+	check(server->overlay_ask_number == 6U && server->overlay_retry_timer.place != 0U, "rows: and again");
+	answer_result = VK_SUCCESS;
+	(void)kwl_overlay_pass(server, &surface, 0U);
+	check(server->overlay_answered_number == 6U && server->overlay_ask_number == 0U, "rows: answered by the pass");
+
+	/* A refusal on the second ask draws again. */
+	test_reset();
+	test_carry(4U);
+	answer_result = VK_NOT_READY;
+	kwl_overlay_frame_shown(server, 4U, 0U);
+	answer_result = VK_ERROR_OUT_OF_DATE_KHR;
+	server->dirty = 0U;
+	(void)kwl_overlay_pass(server, &surface, 0U);
+	check(server->dirty == 1U, "rows: a refusal on the ask draws again");
+
+	/* A later state frame given before the ask: only the asked one is answered. */
+	test_reset();
+	test_carry(4U);
+	answer_result = VK_NOT_READY;
+	kwl_overlay_frame_shown(server, 4U, 0U);
+	test_carry(8U);
+	answer_result = VK_SUCCESS;
+	(void)kwl_overlay_pass(server, &surface, 0U);
+	check(server->overlay_answered_number == 4U, "rows: up to the asked job only");
+}
+
+/*
+ * A closed output's numbers are forgotten: an old notice asks nothing, and
+ * jobs numbered from 1 again are answered.
+ */
+static void
+case_numbers_restart(
+	void)
+{
+	/* Far on, then the output closes. */
+	test_reset();
+	test_carry(5000U);
+	answer_result = VK_SUCCESS;
+	kwl_overlay_frame_shown(server, 5000U, 1U);
+	kwl_overlay_output_closed(server);
+	answers = 0U;
+	kwl_overlay_frame_shown(server, 4999U, 1U);
+	check(answers == 0U, "restart: an old notice asks nothing");
+
+	/* A new frame, then an old notice before its number. */
+	test_carry(7U);
+	kwl_overlay_frame_shown(server, 3U, 1U);
+	check(server->overlay_answered_number == 3U, "restart: an old notice up to its own number");
+
+	/* Numbered from 1 again, the first frame refused. */
+	test_reset();
+	test_carry(5000U);
+	kwl_overlay_frame_shown(server, 5000U, 1U);
+	kwl_overlay_output_closed(server);
+	server->dirty = 0U;
+	test_carry(1U);
+	answers = 0U;
+	answer_result = VK_ERROR_OUT_OF_DATE_KHR;
+	kwl_overlay_frame_shown(server, 1U, 1U);
+	check(answers == 1U && server->dirty == 1U, "restart: the first frame's refusal asked once");
+}
+
+/* A capability query while states wait is asked again on a later pass. */
+static void
+case_capabilities_wait_for_states(
+	void)
+{
+	int fast;
+
+	/* A state not decided yet: no capabilities, and the desktop is drawn. */
+	test_reset();
+	query_result = VK_NOT_READY;
+	fast = kwl_overlay_pass(server, &surface, 0U);
+	check(fast == 0 && !server->overlay_caps_valid && server->overlay_active == 0U, "caps: not decided, composed");
+
+	/* A refusal there draws again. */
+	query_result = VK_ERROR_OUT_OF_DATE_KHR;
+	server->dirty = 0U;
+	fast = kwl_overlay_pass(server, &surface, 0U);
+	check(fast == 0 && !server->overlay_caps_valid && server->dirty == 1U, "caps: a refusal draws again");
+
+	/* Then the capabilities come. */
+	query_result = VK_SUCCESS;
+	fast = kwl_overlay_pass(server, &surface, 0U);
+	check(server->overlay_caps_valid && server->overlay_active == 1U, "caps: then on the overlay");
+	(void)fast;
+}
+
+/* Puts the video on the overlay and finishes the frame that carried it, job 1. */
+static void
+test_shown_video(
+	void)
+{
+	struct kwl_frame_slot *slot;
+
+	(void)kwl_overlay_pass(server, &surface, 0U);
+	slot = &compose->slots[0];
+	compose->ready.number = 1U;
+	kwl_overlay_frame_take(server, slot);
+	kwl_overlay_frame_done(server, slot, VK_SUCCESS);
+	server->dirty = 0U;
+}
+
+/* Gives a frame's job that carries a state, numbered number. */
+static void
+test_carry(
+	uint64_t number)
+{
+	struct kwl_frame_slot *slot;
+
+	slot = &compose->slots[0];
+	overlay_schedule(server, &carried_state, &buffer_a);
+	compose->ready.number = number;
+	kwl_overlay_frame_take(server, slot);
+	kwl_overlay_frame_done(server, slot, VK_SUCCESS);
+	server->dirty = 0U;
+}
+
 /* Counts one check and prints a failed one. */
 static void
 check(
@@ -203,6 +483,12 @@ test_reset(
 	test_buffer(&buffer_b, &import_b, 12U);
 	surface.current = &buffer_a;
 	commits = 0U;
+	commit_result = VK_SUCCESS;
+	answer_result = VK_SUCCESS;
+	query_result = VK_SUCCESS;
+	commit_handle = 0U;
+	answers = 0U;
+	clock_ms = 1000U;
 }
 
 /* Makes a 1080p NV12 buffer already imported for the overlay. */
@@ -232,6 +518,10 @@ kl_backend_gpu_overlay_query(
 	struct kl_backend_gpu_overlay_caps *caps)
 {
 	(void)swapchain;
+
+	/* The case's answer. */
+	if (query_result != VK_SUCCESS)
+		return query_result;
 
 	/* One NV12 plane. */
 	caps->formats = KL_BACKEND_GPU_OVERLAY_FORMAT_NV12;
@@ -274,18 +564,30 @@ kl_backend_gpu_overlay_destroy(
 	(void)handle;
 }
 
-/* A commit is counted. */
+/* A commit is counted and given the case's answer. */
 VkResult
 kl_backend_gpu_overlay_commit(
 	VkSwapchainKHR swapchain,
 	const struct kl_backend_gpu_overlay_state *state)
 {
 	(void)swapchain;
-	(void)state;
 
-	/* Committed. */
+	/* Committed, or refused. */
 	commits++;
-	return VK_SUCCESS;
+	if (commit_result == VK_SUCCESS)
+		commit_handle = state->handle;
+	return commit_result;
+}
+
+/* The case's answer about the states, counted. */
+VkResult
+kl_backend_gpu_overlay_answer(
+	VkSwapchainKHR swapchain)
+{
+	(void)swapchain;
+
+	answers++;
+	return answer_result;
 }
 
 /* The output reads no buffer. */
@@ -362,13 +664,12 @@ kwl_object_destroy(
 	(void)object;
 }
 
-/* The clock stands. */
+/* The case's clock. */
 uint64_t
 kwl_milliseconds(
 	void)
 {
-	/* Always the same time. */
-	return 1000U;
+	return clock_ms;
 }
 
 /* No timers run. */
@@ -382,7 +683,7 @@ kwl_timer_init(
 	timer->fire = fire;
 }
 
-/* No timers run. */
+/* Timers only keep their time; the cases fire them by a pass. */
 void
 kwl_timer_set(
 	struct kwl_server *owner,
@@ -390,18 +691,38 @@ kwl_timer_set(
 	uint64_t at_ms)
 {
 	(void)owner;
-	(void)timer;
-	(void)at_ms;
+	timer->due_ms = at_ms;
+	timer->place = 1U;
 }
 
-/* No timers run. */
+/* The retry timer's arming. */
+void
+kwl_timer_wake_at(
+	struct kwl_server *owner,
+	struct kwl_timer *timer,
+	const char *name,
+	uint64_t at_ms)
+{
+	(void)name;
+	kwl_timer_set(owner, timer, at_ms);
+}
+
+/* Armed while it has a place. */
+int
+kwl_timer_armed(
+	const struct kwl_timer *timer)
+{
+	return timer->place != 0U;
+}
+
+/* A disarmed timer has no place. */
 void
 kwl_timer_disarm(
 	struct kwl_timers *timers,
 	struct kwl_timer *timer)
 {
 	(void)timers;
-	(void)timer;
+	timer->place = 0U;
 }
 
 /* The loop is not woken. */
