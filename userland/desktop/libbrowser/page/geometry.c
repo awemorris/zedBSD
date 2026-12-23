@@ -3552,6 +3552,10 @@ geometry_child_settle(
 	int moved;
 	int status;
 
+	/* A frame of no size shows nothing to scroll over: its places wait for it to have one. */
+	if (width == 0 || height == 0)
+		return 0;
+
 	/* The document's scroll held within the range of the layout. */
 	page_scroll_limits(&lease->own, (double)width, (double)height, &low_x, &high_x, &low_y, &high_y);
 	x = document->scroll_x;
