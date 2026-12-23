@@ -112,6 +112,9 @@ static const struct handler_type handler_types[] = {
 /* A handler's number keeps its type's index in its low byte (the accessors' functions and the values made later). */
 _Static_assert(HANDLER_TYPE_COUNT <= 256U, "a handler type's index fits a byte");
 
+/* The handlers' numbers stay below the reflected members'. */
+_Static_assert(BIND_LAZY_HANDLER + ((unsigned)BIND_INTERFACES << 8) <= BIND_LAZY_REFLECT, "the handlers' numbers stay below the reflected members'");
+
 static int handler_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int handler_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int handler_define(struct bind_window *window, struct vm_object *prototype, int interface, size_t type_index);
