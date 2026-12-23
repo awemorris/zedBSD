@@ -19258,6 +19258,37 @@ cascade_animation_given_mask(
 	}
 }
 
+/* Tells whether an @keyframes rule sets a property that is not the transform (translate, scale, rotate) or the opacity. */
+static int
+cascade_animation_unfollowed(
+	const struct css_keyframes_rule *rule)
+{
+	size_t index;
+	size_t declaration;
+	int property;
+	int channel;
+	int group;
+
+	/* Each declaration of each keyframe. */
+	for (index = 0; index < rule->frame_count; index++) {
+		for (declaration = 0; declaration < rule->frames[index].declaration_count; declaration++) {
+			property = rule->frames[index].declarations[declaration].property;
+			if (property == CSS_PROP_OPACITY || property == CSS_PROP_ANIMATION_TIMING_FUNCTION || property == CSS_PROP_ANIMATION_COMPOSITION)
+				continue;
+			channel = cascade_animation_channel_of(property);
+			if (channel >= 0)
+				continue;
+			group = cascade_animation_group(property);
+			if (group == CSS_PROP_ROTATE_X)
+				continue;
+			return 1;
+		}
+	}
+
+	/* The transform and the opacity alone. */
+	return 0;
+}
+
 /*
  * Applies the opacity and the transform, translate and scale an @keyframes animation (the index of its name) gives by the page's
  * clock (the table of the element's motions keeps when the animation began), and tells the table whether the page is to go on asking
@@ -19284,6 +19315,7 @@ cascade_animation_clocked(
 	struct css_motion_mask mask;
 	int moves;
 	int more;
+	int unfollowed;
 
 	/* The alternate cascade for a visited link is thrown away but its color, so it takes no part in the clock. */
 	*got = 0;
@@ -19308,6 +19340,13 @@ cascade_animation_clocked(
 	if (*got)
 		cascade_animation_given_mask(engine, style, rule, &mask);
 	css_motions_animation_apply(engine->motions, element, pseudo, index, &mask, (moves & 1) != 0 ? 1 : moves);
+
+	/* A pseudo-element's box takes a new transform and opacity without a layout, and nothing else. */
+	if (*got && pseudo != CSS_PSEUDO_ELEMENT_NONE) {
+		unfollowed = cascade_animation_unfollowed(rule);
+		if (unfollowed)
+			css_motions_animation_unfollowed(engine->motions, element, pseudo);
+	}
 	free(work);
 	return 1;
 }

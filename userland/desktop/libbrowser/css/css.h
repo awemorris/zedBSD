@@ -2431,6 +2431,8 @@ void css_motions_drop_tree(struct css_motions *motions, const struct dom_node *n
  * their step, but those a test says are out of sight (NULL: none is); gives how many still run.
  */
 int css_motions_mark(struct css_motions *motions, int (*seen)(void *context, const struct dom_element *element), void *context);
+/* Tells what the table has of a pseudo-element: 0 no record, 1 one that moves its transform and its opacity alone, -1 any other. */
+int css_motions_pseudo_moves(const struct css_motions *motions, const struct dom_element *element, int pseudo);
 /* The milliseconds until the next step of the animations that only turn (at least 1); 0 when none turns, -1 when the test says all that turn are out of sight. */
 int css_motions_turn_rest(const struct css_motions *motions, int (*seen)(void *context, const struct dom_element *element), void *context);
 /* The animations and transitions that began since the last frame start at this one. */
@@ -2476,6 +2478,8 @@ int css_motions_script_find(const struct css_motions *motions, const struct dom_
 void css_motions_script_cancel(struct css_motions *motions, const struct dom_element *element, int mask);
 /* What an element's animation gives the style being computed: the channels (a bit each) it gives a value, and whether its values change over time. */
 void css_motions_animation_apply(struct css_motions *motions, const struct dom_element *element, int pseudo, int index, const struct css_motion_mask *mask, int moves);
+/* An animation of a pseudo-element gives a value of another property than its transform or its opacity (css_motions_pseudo_moves). */
+void css_motions_animation_unfollowed(struct css_motions *motions, const struct dom_element *element, int pseudo);
 /*
  * The animations a script gave an element (Element.animate), at most CSS_SCRIPTED of them in the order of their numbers.  Their clocks
  * are numbered after the animations of the style's names: CSS_ANIMATIONS + the index here.

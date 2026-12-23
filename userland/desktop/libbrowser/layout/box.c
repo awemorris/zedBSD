@@ -4414,8 +4414,9 @@ box_own_effects(
  * Tells whether a box of an element can take the values a new style of the
  * element has of what is painted of the box, and its transform
  * (layout_box_patch_paint), and stay what a layout would make of it: the
- * element's one box (not cut around blocks, not a part of one cut, nor a
- * later fragment, nor a pseudo-element's or a view transition's), as the
+ * element's one box, or its ::before's or ::after's with their new style (not
+ * cut around blocks, not a part of one cut, nor a later fragment, nor another
+ * pseudo-element's or a view transition's), as the
  * layout left it (its style the physical one, and no position-try fallback's
  * base kept for the next pass), whose new opacity neither makes nor ends a
  * stacking context, and which can be moved to where its new transform puts
@@ -4433,8 +4434,10 @@ layout_box_paint_patchable(
 	if (box->svg_fo != NULL)
 		return 0;
 
-	/* The element's one box, standing as the layout left it. */
-	if (box->pseudo != 0 || box->continuation || box->fragmented || box->vt_tree || box->physical_style != NULL || box->try_base != NULL)
+	/* The element's one box, or its ::before's or ::after's, standing as the layout left it. */
+	if (box->pseudo != 0 && box->pseudo != CSS_PSEUDO_ELEMENT_BEFORE && box->pseudo != CSS_PSEUDO_ELEMENT_AFTER)
+		return 0;
+	if (box->continuation || box->fragmented || box->vt_tree || box->physical_style != NULL || box->try_base != NULL)
 		return 0;
 	if (box->split_of != NULL || box->split_style != NULL || box->split_lead != NULL || box->split_tail != NULL || box->split_part != 0)
 		return 0;
@@ -4518,8 +4521,10 @@ box_transform_patchable(
 	int scrolled;
 	int scaled;
 
-	/* A block with a transform before and after, not the root, nor a piece of a line. */
-	if (box->kind != LAYOUT_BLOCK || box->atomic || box->replaced || box->parent == NULL || box->node == NULL || !box->node_element)
+	/* A block with a transform before and after, not the root, nor a piece of a line; an element's, or a ::before's or ::after's. */
+	if (box->kind != LAYOUT_BLOCK || box->atomic || box->replaced || box->parent == NULL)
+		return 0;
+	if (box->pseudo == 0 && (box->node == NULL || !box->node_element))
 		return 0;
 	if (!(box->style->transform_set || box->style->transform_own != 0) || !(from->transform_set || from->transform_own != 0))
 		return 0;
