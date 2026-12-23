@@ -39,6 +39,8 @@
 /* What the first lazy number of the table is: the realm's own built-ins take the numbers below it. */
 #define SURFACE_LAZY_BASE JS_BUILTIN_LAZY_COUNT
 
+_Static_assert(SURFACE_LAZY_BASE + SURFACE_INTERFACE_COUNT < BIND_LAZY_STYLE, "the surface table's numbers stay below the other tables'");
+
 /* How many entries the window's parents array holds: the constructors and the prototypes of the globals, then the constructors of the window's interfaces. */
 #define SURFACE_PARENT_COUNT (2 * SURFACE_GLOBAL_COUNT + BIND_INTERFACES)
 
@@ -108,8 +110,7 @@ bind_surface_install(
 	if (error != 0)
 		return error;
 
-	/* The global object makes what it holds by this file's maker, which passes the realm's own numbers on. */
-	realm->lazy_make = surface_lazy_make;
+	/* The global object may hold values made later from now on (the maker is the realm's already). */
 	realm->global->flags |= VM_OBJECT_LAZY_SLOTS;
 
 	/* Makes the names that are made at once (those of interfaces whose objects the window makes). */
@@ -124,6 +125,19 @@ bind_surface_install(
 
 	/* Succeeded: the global object has the table's names. */
 	return 0;
+}
+
+/*
+ * Gives the realm this file's maker of values made later, which passes the
+ * language's numbers and bind's other tables' on.  The window's
+ * installation calls it before it gives any object a value made later.
+ */
+void
+bind_surface_begin(
+	struct vm_realm *realm)
+{
+	/* The language's own values made later are made through it too. */
+	realm->lazy_make = surface_lazy_make;
 }
 
 /* Gives the surface number of an interface by its name; ENOENT when the table has none of that name. */
@@ -414,7 +428,9 @@ bind_surface_release(
 
 /*
  * The realm's maker: the numbers below the table's are the language's own
- * built-ins', which their maker makes; the others are the table's.
+ * built-ins', which their maker makes; the style properties' and the event
+ * handlers' accessors are their files' (they need only the realm, so they
+ * are made after the window is gone too); the others are the table's.
  */
 static int
 surface_lazy_make(
@@ -433,6 +449,24 @@ surface_lazy_make(
 			return error;
 
 		/* Succeeded: the built-in is made. */
+		return 0;
+	}
+
+	/* The accessors of bind's other tables, the higher range first. */
+	if (number >= BIND_LAZY_HANDLER) {
+		error = bind_handler_lazy_make(realm, number - BIND_LAZY_HANDLER, value);
+		if (error != 0)
+			return error;
+
+		/* Succeeded: the handler's accessor is made. */
+		return 0;
+	}
+	if (number >= BIND_LAZY_STYLE) {
+		error = bind_style_lazy_make(realm, number - BIND_LAZY_STYLE, value);
+		if (error != 0)
+			return error;
+
+		/* Succeeded: the style property's accessor is made. */
 		return 0;
 	}
 

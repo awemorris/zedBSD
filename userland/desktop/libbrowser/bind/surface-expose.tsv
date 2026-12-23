@@ -91,6 +91,18 @@ M	PerformanceNavigation	redirectCount	native:bind_performance_legacy_navigation_
 M	PerformanceNavigation	toJSON	native:bind_performance_legacy_navigation_json
 M	PerformanceMeasure	detail	native:bind_performance_measure_detail
 
+# Performance: performance.eventCounts, the events of each type the browser fired (bind/environment.c).
+X	EventCounts	lazy	illegal	wrap
+R	EventCounts	object
+M	EventCounts	size	native:bind_event_counts_size
+M	EventCounts	get	native:bind_event_counts_get
+M	EventCounts	has	native:bind_event_counts_has
+M	EventCounts	entries	native:bind_event_counts_entries
+M	EventCounts	keys	native:bind_event_counts_keys
+M	EventCounts	values	native:bind_event_counts_values
+M	EventCounts	forEach	native:bind_event_counts_for_each
+M	EventCounts	@@iterator	native:bind_event_counts_entries
+
 # Performance timeline: interfaces only; nothing in the page creates an object of them.
 X	PerformanceServerTiming	lazy	illegal	none
 X	PerformanceLongTaskTiming	lazy	illegal	none
@@ -98,7 +110,6 @@ X	PerformanceElementTiming	lazy	illegal	none
 X	LayoutShiftAttribution	lazy	illegal	none
 X	LayoutShift	lazy	illegal	none
 X	InteractionContentfulPaint	lazy	illegal	none
-X	EventCounts	lazy	illegal	none
 X	PerformanceLongAnimationFrameTiming	lazy	illegal	none
 X	PerformanceScriptTiming	lazy	illegal	none
 R	PerformanceServerTiming	object
@@ -107,7 +118,6 @@ R	PerformanceElementTiming	bind:BIND_PERFORMANCE_ENTRY
 R	LayoutShiftAttribution	object
 R	LayoutShift	bind:BIND_PERFORMANCE_ENTRY
 R	InteractionContentfulPaint	bind:BIND_PERFORMANCE_ENTRY
-R	EventCounts	object
 R	PerformanceLongAnimationFrameTiming	bind:BIND_PERFORMANCE_ENTRY
 R	PerformanceScriptTiming	bind:BIND_PERFORMANCE_ENTRY
 

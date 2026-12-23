@@ -590,6 +590,8 @@ struct bind_window {
 	struct vm_cell *subtle_registry;
 	/* The window's performance buffer (bind/environment.c), where resource entries are made without the performance object; NULL until made; traced. */
 	struct vm_cell *performance_timeline;
+	/* performance.eventCounts: how many trusted events of each listed type the window dispatched (bind/environment.c; NULL until the first). */
+	uint32_t *event_counts;
 	/* The window's own structuredClone (bind/environment.c), which copies the detail of marks and measures whatever the page puts in its place; NULL when not made; traced. */
 	struct vm_cell *structured_clone;
 	/* The Content-Security-Policies the document is under (policies of its response, of its meta elements and of its parent's), and how many. */
@@ -1316,6 +1318,18 @@ void bind_environment_disconnect(struct bind_window *window);
 /* The interfaces made when a page first uses their names (surface.c). */
 /* Puts the table's names on the global object in the observed order, once, after the prelude (0 or ENOMEM). */
 int bind_surface_install(struct bind_window *window, struct vm_function *const *constructors);
+/*
+ * The numbers of the values made later of the accessors of bind's tables,
+ * above the surface table's: a style property's by its place in the list,
+ * an event handler's by its interface above its type's index.  The realm's
+ * maker (bind_surface_begin) passes each to the file whose table it is.
+ */
+#define BIND_LAZY_STYLE		0x100000U
+#define BIND_LAZY_HANDLER	0x200000U
+/* Gives the realm the maker of its window's values made later, before any object takes one. */
+void bind_surface_begin(struct vm_realm *realm);
+int bind_style_lazy_make(struct vm_realm *realm, uint32_t index, vm_value *value);
+int bind_handler_lazy_make(struct vm_realm *realm, uint32_t number, vm_value *value);
 /* Gives a surface number's interface object, making it and its parents when needed (0, EINVAL or ENOMEM). */
 int bind_surface_object(struct bind_window *window, uint32_t number, struct vm_object **object);
 /* Gives a surface number's interface prototype; a namespace has none (0, EINVAL or ENOMEM). */
@@ -1520,6 +1534,16 @@ int bind_performance_navigation_get(struct vm_realm *realm, vm_value this_value,
 int bind_performance_resource_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_performance_timing_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_performance_timing_json(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+
+/* performance.eventCounts (environment.c): counts a trusted event of a listed type, and the members of EventCounts. */
+void bind_performance_count_event(struct bind_window *window, const struct vm_string *type);
+int bind_event_counts_size(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_event_counts_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_event_counts_has(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_event_counts_entries(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_event_counts_keys(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_event_counts_values(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_event_counts_for_each(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 double bind_epoch_milliseconds(void);
 int bind_document_create_event(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_location_part(struct bind_window *window, int part, vm_value *value);
