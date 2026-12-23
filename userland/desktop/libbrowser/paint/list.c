@@ -12783,7 +12783,10 @@ list_region_lends_border(
 	if (box->collapsed != NULL)
 		return 1;
 
-	/* A row, a row group or a column of such a table offers its borders to the cells (each has the table's border-collapse). */
+	/*
+	 * A row or a row group of such a table offers its borders to the cells (each has the table's border-collapse).  A column's borders
+	 * take no part in them as the table is laid out now: it is taken for one all the same, which costs a whole paint and no more.
+	 */
 	if (!box->style->border_collapse)
 		return 0;
 	display = box->style->display;

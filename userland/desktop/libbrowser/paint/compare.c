@@ -56,6 +56,8 @@ paint_items_differ(
 		return "color";
 	else if (first->pin != second->pin)
 		return "pin";
+	else if (first->edge != second->edge)
+		return "edge";
 
 	/* The font and the glyphs of a run of text. */
 	name = compare_font(first, second);
@@ -395,7 +397,7 @@ compare_group(
 {
 	int index;
 
-	/* The clip's open axes, the group's blend and whether it is turned. */
+	/* The clip's open axes, the group's blend, whether it is turned and how it takes a larger size. */
 	if (first->open != second->open)
 		return "open";
 	else if (first->blend != second->blend)
@@ -404,6 +406,8 @@ compare_group(
 		return "isolate";
 	else if (first->transformed != second->transformed)
 		return "transformed";
+	else if (first->magnify != second->magnify)
+		return "magnify";
 
 	/* The map of a turned group. */
 	for (index = 0; index < 4; index++) {
