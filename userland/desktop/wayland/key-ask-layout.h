@@ -43,7 +43,8 @@ enum kwl_key_ask_row {
 /*
  * What a card is to hold on an output of width by height: each row's lines
  * of text (0: none; the field and the keypad take 0 or 1), the rows of
- * accounts and the buttons.
+ * accounts and the buttons.  Columns of 0 lets the layout choose; 2 keeps
+ * two where the output is wide enough, for texts already wrapped for them.
  */
 struct kwl_key_ask_wants {
 	int32_t width;
@@ -51,16 +52,22 @@ struct kwl_key_ask_wants {
 	uint8_t lines[KWL_KEY_ROW_COUNT];
 	unsigned accounts;
 	unsigned buttons;
+	unsigned columns;
 };
 
 /*
  * The card laid out: its rectangle (x, y, width, height), the top of each
  * row (-1: left out), the rectangles of the field, its arrow and the keypad
  * (a height of 0: none), of the rows of accounts and of the buttons (0: OK,
- * 1: Cancel or Close; one alone is 1).
+ * 1: Cancel or Close; one alone is 1).  The texts and the buttons are in the
+ * column text (x, width); the field, the keypad, what is wrong and the
+ * accounts in the column entry, which is the same one unless there are two.
  */
 struct kwl_key_ask_layout {
 	int32_t card[4];
+	unsigned columns;
+	int32_t text[2];
+	int32_t entry[2];
 	int32_t top[KWL_KEY_ROW_COUNT];
 	int32_t field[4];
 	int32_t confirm[4];

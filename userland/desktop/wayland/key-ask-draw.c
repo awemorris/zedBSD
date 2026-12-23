@@ -99,7 +99,7 @@ static const float key_draw_ink[4] = { 0.10f, 0.14f, 0.22f, 1.0f };
 static const float key_draw_soft[4] = { 0.30f, 0.36f, 0.46f, 1.0f };
 static const float key_draw_warning[4] = { 0.72f, 0.12f, 0.10f, 1.0f };
 
-static void key_draw_texts(struct kwl_server *server, const struct kwl_key_view *view, struct key_draw_card *card);
+static void key_draw_texts(struct kwl_server *server, const struct kwl_key_view *view, int32_t width, struct key_draw_card *card);
 static void key_draw_status(const struct kwl_key_view *view, struct key_draw_card *card);
 static void key_draw_wants(const struct kwl_server *server, const struct kwl_key_view *view, const struct key_draw_card *card, struct kwl_key_ask_wants *wants);
 static void key_draw_names(struct kwl_server *server, struct kwl_list *command, const struct kwl_key_view *view, const struct key_draw_card *card, const struct kwl_key_ask_layout *layout);
@@ -133,6 +133,7 @@ kwl_key_ask_draw(
 	struct glass_shape shape;
 	float dark[4];
 	uint64_t now;
+	int32_t width;
 	int armed;
 
 	/* Only while it shows, and only over the desktop. */
@@ -160,10 +161,21 @@ kwl_key_ask_draw(
 	dark[3] = KEY_DRAW_DARK;
 	glass_draw_solid(server, command, 0.0f, 0.0f, (float)server->width, (float)server->height, 0.0f, dark);
 
-	/* The texts, measured, then the card laid out for them and remembered for the input. */
-	key_draw_texts(server, view, &card);
+	/* The texts, measured, then the card laid out for them. */
+	width = kwl_key_ask_inner((int32_t)server->width);
+	key_draw_texts(server, view, width, &card);
 	key_draw_wants(server, view, &card, &wants);
 	kwl_key_ask_layout(&wants, &layout);
+
+	/* Two columns have narrower texts, wrapped again for the left one. */
+	if (layout.columns == 2U) {
+		key_draw_texts(server, view, layout.text[1], &card);
+		key_draw_wants(server, view, &card, &wants);
+		wants.columns = 2U;
+		kwl_key_ask_layout(&wants, &layout);
+	}
+
+	/* The input is read against this layout. */
 	kwl_key_view_place(&layout);
 
 	/* The card's frosted glass. */
@@ -230,6 +242,7 @@ static void
 key_draw_texts(
 	struct kwl_server *server,
 	const struct kwl_key_view *view,
+	int32_t width,
 	struct key_draw_card *card)
 {
 	const char *body;
@@ -238,7 +251,7 @@ key_draw_texts(
 
 	/* The state's screen; an unknown state shows nothing but the names. */
 	memset(card, 0, sizeof(*card));
-	card->inner = kwl_key_ask_inner((int32_t)server->width);
+	card->inner = width;
 	error = kwl_key_state_screen(view->state, view->notice, &card->screen);
 	if (error != 0)
 		memset(&card->screen, 0, sizeof(card->screen));
@@ -376,7 +389,7 @@ key_draw_names(
 	int32_t left;
 
 	/* The mark and the dialog's name, together in the middle. */
-	middle = layout->card[0] + layout->card[2] / 2;
+	middle = layout->text[0] + layout->text[1] / 2;
 	top = layout->top[KWL_KEY_ROW_MARK];
 	if (top >= 0) {
 		name = kl_tr("Keiland security");
@@ -465,7 +478,7 @@ key_draw_state(
 	int32_t baseline;
 
 	/* What to do. */
-	middle = layout->card[0] + layout->card[2] / 2;
+	middle = layout->text[0] + layout->text[1] / 2;
 	top = layout->top[KWL_KEY_ROW_BODY];
 	if (top >= 0)
 		key_draw_block(server, command, SIZE_TITLE, &card->body, middle, top + KEY_DRAW_BASE_TITLE, card->inner, key_draw_ink);
@@ -475,6 +488,9 @@ key_draw_state(
 	if (top < 0)
 		return;
 
+	/* The status is in the column of the field. */
+	middle = layout->entry[0] + layout->entry[1] / 2;
+
 	/* A warning uses the warning ink. */
 	ink = key_draw_soft;
 	if (card->status_warns)
@@ -483,13 +499,13 @@ key_draw_state(
 	/* Draws the first status line. */
 	baseline = top + KEY_DRAW_BASE_BAR;
 	if (card->status_first != NULL) {
-		key_draw_middle(server, command, SIZE_BAR, middle, baseline, card->status_first, card->inner, ink);
+		key_draw_middle(server, command, SIZE_BAR, middle, baseline, card->status_first, layout->entry[1], ink);
 		baseline += KEY_DRAW_LINE_STEP;
 	}
 
 	/* Draws the second status line. */
 	if (card->status_second[0] != '\0')
-		key_draw_middle(server, command, SIZE_BAR, middle, baseline, card->status_second, card->inner, ink);
+		key_draw_middle(server, command, SIZE_BAR, middle, baseline, card->status_second, layout->entry[1], ink);
 }
 
 /* Draws the PIN's field with a dot a character, the arrow beside it and the keypad. */
