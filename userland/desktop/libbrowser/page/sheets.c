@@ -347,15 +347,15 @@ sheets_add_adopted(
 	struct page *page,
 	struct dom_node *root)
 {
-	struct dom_node *holder;
-	struct dom_node *child;
+	const struct dom_adopted *adopted;
+	size_t index;
 	int error;
 
-	holder = dom_adopted_sheets(root, 0);
-	if (holder == NULL)
+	adopted = dom_adopted_sheets(root);
+	if (adopted == NULL)
 		return 0;
-	for (child = holder->first_child; child != NULL; child = child->next) {
-		error = sheets_add_style(page, (struct dom_element *)child);
+	for (index = 0; index < adopted->count; index++) {
+		error = sheets_add_style(page, adopted->elements[index]);
 		if (error != 0)
 			return error;
 		css_engine_set_scope(page->css, dom_shadow_of(root) != NULL ? root : NULL);
