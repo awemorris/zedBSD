@@ -310,7 +310,11 @@ vm_shape_find(
 	 * whole path, and deleting the last key and adding another makes such a
 	 * shape every time.
 	 */
-	if (shape != NULL && shape->table == NULL && shape->parent != NULL && shape->parent->table != NULL) {
+	if (shape != NULL &&
+	    shape->table == NULL &&
+	    shape->parent != NULL &&
+	    shape->parent->table != NULL) {
+		/* Its own step answers for its key (a mark there says the key is gone). */
 		if (shape->key == key) {
 			found = shape_walk(shape, key, slot, attributes);
 			return found;
