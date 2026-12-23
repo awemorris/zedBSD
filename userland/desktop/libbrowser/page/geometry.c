@@ -277,6 +277,70 @@ page_node_scroll_box(
 	return geometry_node_box(page_of_document(context, node->document), node, box, 1);
 }
 
+/*
+ * Takes a point of a node's document back through the transforms on its box and around it (bind_host.node_local_point):
+ * in the page's own layout, made current as for node_box, or in its frame's as it was painted, which is what the pointer
+ * was tested against.  A node of no box (an option of a list box, drawn as a row of its select) takes those of the
+ * nearest node around it that has one.
+ */
+int
+page_node_local_point(
+	void *context,
+	struct dom_node *node,
+	double *x,
+	double *y)
+{
+	struct page *page;
+	struct layout_tree *tree;
+	const struct layout_box *box;
+	const struct dom_node *walk;
+	layout_unit left;
+	layout_unit top;
+	layout_unit point_x;
+	layout_unit point_y;
+	double zoom;
+	int primary;
+	int found;
+
+	/* The layout the node is in. */
+	page = page_of_document(context, node->document);
+	primary = 0;
+	if (node->document == page->document)
+		primary = 1;
+	if (primary) {
+		found = geometry_layout(page);
+		tree = &page->layout;
+	} else {
+		found = page_frame_tree(page, node->document, &tree, &left, &top);
+	}
+	if (!found)
+		return 0;
+
+	/* The box whose transforms count, the node's or that of the nearest node around it. */
+	box = NULL;
+	for (walk = node; walk != NULL && box == NULL; walk = dom_flat_parent(walk)) {
+		if (primary)
+			box = geometry_first_box(page, walk);
+		else
+			box = layout_box_of(tree, walk);
+	}
+	if (box == NULL)
+		return 0;
+
+	/* The point in the layout's pixels, taken back, and in CSS pixels again. */
+	zoom = geometry_box_zoom(box);
+	point_x = layout_from_px((float)(*x * zoom));
+	point_y = layout_from_px((float)(*y * zoom));
+	found = layout_point_into(box, &point_x, &point_y);
+	if (!found)
+		return 0;
+	*x = (double)layout_to_px(point_x) / zoom;
+	*y = (double)layout_to_px(point_y) / zoom;
+
+	/* Succeeded: the point where the layout placed what is there. */
+	return 1;
+}
+
 /* Finds a node's current geometry, with what a block scrolls over when scroll is nonzero. */
 static int
 geometry_node_box(

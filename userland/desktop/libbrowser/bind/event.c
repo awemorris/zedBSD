@@ -3484,6 +3484,8 @@ event_offset(
 	struct dom_node *node;
 	double origin_x;
 	double origin_y;
+	double place_x;
+	double place_y;
 	int status;
 
 	/* The event. */
@@ -3509,11 +3511,16 @@ event_offset(
 	if (!bind_element_padding_origin(window, (struct dom_element *)node, &origin_x, &origin_y))
 		return 0;
 
+	/* The pointer where the layout placed what it is on: the transforms of the target and around it undone. */
+	place_x = event->mouse.client_x;
+	place_y = event->mouse.client_y;
+	bind_element_layout_point(window, (struct dom_element *)node, &place_x, &place_y);
+
 	/* Succeeded: the place in the target. */
 	if (vertical)
-		*result = vm_value_number(event_offset_place(event, event->mouse.client_y - origin_y));
+		*result = vm_value_number(event_offset_place(event, place_y - origin_y));
 	else
-		*result = vm_value_number(event_offset_place(event, event->mouse.client_x - origin_x));
+		*result = vm_value_number(event_offset_place(event, place_x - origin_x));
 	return 0;
 }
 
