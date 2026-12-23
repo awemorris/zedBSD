@@ -108,6 +108,7 @@ struct run_config {
 	int pedantic;
 	int pedantic_errors;
 	int keep_pragmas;
+	int keep_last_line;	/* 1 to open the source as it is, 0 to end its last line with a new-line first */
 	int has_source_epoch;
 	long source_epoch;
 };
@@ -239,11 +240,11 @@ harness_open(
 	CHECK(harness->stream != NULL);
 	zc_diag_init(&harness->diag, "test", harness->stream);
 
-	/* Opens the text, ended by a new-line, as a file. */
+	/* Opens the text, ended by a new-line unless the test leaves it out, as a file. */
 	length = strlen(config->source);
 	text = zc_xmalloc(length + 2);
 	memcpy(text, config->source, length);
-	if (length == 0 || text[length - 1] != '\n') {
+	if (config->keep_last_line == 0 && (length == 0 || text[length - 1] != '\n')) {
 		text[length] = '\n';
 		length++;
 	}
@@ -560,6 +561,9 @@ tree_setup(void)
 	tree_write("sys/sysmac.h", "#define SYSM sysvalue\nsystok\n");
 	tree_write("macro.h", "#define FROM_HEADER 7\n");
 	tree_write("main_file.c", "#define MAINDEF 5\nMAINDEF here\n");
+
+	/* A header whose last line has no new-line. */
+	tree_write("inc1/nonl.h", "NONL");
 
 	/* The files of the #include_next tests. */
 	tree_write("inc1/n.h", "N1\n#include_next <n.h>\n");
@@ -1526,6 +1530,49 @@ test_line_directive(void)
 	config.pedantic = 1;
 	run_text(&config, &result);
 	expect_text(&result, "x", 0, 1);
+}
+
+/* Checks a file that does not end in a new-line. */
+static void
+test_file_without_newline(void)
+{
+	const char *include_dirs[1];
+	char include_path[PATH_MAX_TEST];
+	struct run_config config;
+	struct run_result result;
+
+	/* The main file and a header are read as if they ended in one, and nothing is said of it by default. */
+	tree_path(include_path, sizeof(include_path), "inc1");
+	include_dirs[0] = include_path;
+	run_config_init(&config, "#include <nonl.h>\nMAIN");
+	config.include_dirs = include_dirs;
+	config.include_count = 1;
+	config.keep_last_line = 1;
+	run_text(&config, &result);
+	expect_text(&result, "NONL MAIN", 0, 0);
+
+	/* -pedantic warns once for each file, and -pedantic-errors makes no error of it: the standard asks for no diagnostic. */
+	config.pedantic = 1;
+	run_text(&config, &result);
+	expect_text(&result, "NONL MAIN", 0, 2);
+	CHECK(strstr(result.messages, "t.c:2:5: warning: no newline at end of file") != NULL);
+	CHECK(strstr(result.messages, "nonl.h:1:5: warning: no newline at end of file") != NULL);
+	config.pedantic_errors = 1;
+	run_text(&config, &result);
+	expect_text(&result, "NONL MAIN", 0, 2);
+
+	/* A system header is not warned about. */
+	run_config_init(&config, "#include <nonl.h>\nMAIN\n");
+	config.system_dirs = include_dirs;
+	config.system_count = 1;
+	config.pedantic = 1;
+	run_text(&config, &result);
+	expect_text(&result, "NONL MAIN", 0, 0);
+
+	/* A backslash-newline at the end is warned about without an option. */
+	run_default("a\\\n", &result);
+	expect_text(&result, "a", 0, 1);
+	CHECK(strstr(result.messages, "backslash-newline at end of file") != NULL);
 }
 
 /* Checks error directive. */
@@ -2746,6 +2793,7 @@ main(void)
 	test_include_errors();
 	test_pragma_once_and_guard();
 	test_line_directive();
+	test_file_without_newline();
 	test_error_directive();
 	test_unknown_directive();
 	test_ident_directive();

@@ -488,15 +488,16 @@ or
 .BR #elif ,
 a binary constant (\fB0b101\fR) in such an expression, a
 .B #line
-number above 32767, and the directive
-.BR #warning .
+number above 32767, the directive
+.BR #warning ,
+and a file (not a system header) whose last line does not end in a newline.
 .TP
 .B \-pedantic-errors
 As
 .BR \-pedantic ,
-and make those diagnostics errors, apart from the one about the number of
-.BR #line ,
-which stays a warning.
+and make those diagnostics errors, apart from the ones about the number of
+.B #line
+and about the newline at the end of a file, which stay warnings.
 It also makes the warning about the incompatible redefinition of a macro an error.
 .TP
 .B \-w

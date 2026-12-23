@@ -588,6 +588,7 @@ static void keep_line(struct pp_state *pp, const struct zc_loc *loc, struct zc_b
 static int collect_line(struct pp_state *pp, struct zc_vec *tokens);
 static int skipping(const struct pp_state *pp);
 static int open_include(struct pp_state *pp, const char *name, int angled, size_t start, const struct zc_loc *loc);
+static void warn_missing_newline(struct pp_state *pp, const struct pp_source *source);
 static char *search_include(struct pp_state *pp, const char *name, int angled, size_t start, int *system, int *standard, size_t *found_at);
 static int freestanding_header(const char *name);
 static void open_next_forced(struct pp_state *pp);
@@ -842,6 +843,9 @@ pp_open_memory(
 		pp_close(pp);
 		return NULL;
 	}
+
+	/* Reports a last line without its new-line when the options ask for it. */
+	warn_missing_newline(pp, pp->source);
 
 	/* Fixes the translation date and time that __DATE__ and __TIME__ stand for. */
 	set_date_time(pp);
@@ -2675,6 +2679,9 @@ open_include(
 	child->drop_text = pp->source->drop_text | pp->opening_macro_include;
 	child->standard = standard;
 	child->next_search = found_at;
+
+	/* Reports a last line without its new-line, now that the file is known to be a system header or not. */
+	warn_missing_newline(pp, child);
 	pp->source = child;
 	if (pp->keep_file_changes != 0 && child->drop_text == 0) {
 		struct pp_file_change *change;
@@ -2688,6 +2695,34 @@ open_include(
 
 	/* Succeeded: the next token comes from the included file. */
 	return 0;
+}
+
+/*
+ * Warns under -pedantic about a file that does not end in a new-line.
+ *
+ * The standard asks for the new-line (C90 5.1.1.2) but for no diagnostic,
+ * and the text is read as if it had one, so other compilers say nothing by
+ * default; -pedantic-errors makes no error of it.  A system header is not
+ * the user's to change.
+ */
+static void
+warn_missing_newline(
+	struct pp_state *pp,
+	const struct pp_source *source)
+{
+	struct zc_loc loc;
+
+	/* Most files end in one. */
+	if (source->lacks_newline == 0)
+		return;
+
+	/* Only -pedantic asks, and only about the user's own files. */
+	if (pp->options->pedantic == 0 || source->system != 0)
+		return;
+
+	/* The place is the end of the last line, where the new-line was added. */
+	loc = pp_source_loc(source, source->length - 1);
+	zc_warning(pp->diag, &loc, "no newline at end of file");
 }
 
 /*

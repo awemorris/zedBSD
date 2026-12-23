@@ -765,12 +765,13 @@ The same as
 .TP
 .B \-pedantic
 Warn about each use of an extension of the language that is not in a system
-header.
+header, and about a source or a header (not a system header) whose last line
+does not end in a newline.
 .TP
 .B \-pedantic-errors
 Like
 .BR \-pedantic ,
-but report them as errors.
+but report the extensions as errors.
 .TP
 .B \-w
 Do not show any warning.

@@ -349,6 +349,7 @@ struct pp_source {
 	long line_offset;		/* presumed line - physical line */
 	char *text;			/* clean text, NUL-terminated (zc_xmalloc) */
 	size_t length;
+	int lacks_newline;		/* the file is not empty and did not end in a new-line, which length then counts all the same */
 	size_t position;		/* next unread character */
 	struct zc_vec line_map;		/* struct pp_line_entry, increasing offset */
 	struct zc_vec conditions;	/* struct pp_condition, innermost last */
