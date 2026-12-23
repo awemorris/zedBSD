@@ -466,6 +466,8 @@ add_number(
 	/* The sign bit of the x87 format. */
 	if (sign != 0U)
 		bits.high |= (uint64_t)1 << 15;
+
+	/* A number is a finite canonical operand. */
 	add_operand(bits, 1);
 }
 
@@ -536,6 +538,8 @@ random_operand(
 		operand.bits = random_any(FORMAT);
 	else
 		operand.bits = random_value(FORMAT, -3, 70);
+
+	/* Succeeded: the operand. */
 	return operand;
 }
 
@@ -838,6 +842,8 @@ check_classes(
 			expected = zed_fp_zero;
 		else if (host_class == FP_SUBNORMAL)
 			expected = zed_fp_subnormal;
+
+		/* A finite value is zero, subnormal or normal. */
 		check(got.number == expected, "__fpclassifyl host x=%04llx %016llx: %lld, want %d",
 		    (unsigned long long)x->bits.high, (unsigned long long)x->bits.low, got.number, expected);
 	}
@@ -853,6 +859,8 @@ check_classes(
 	negative = 0;
 	if ((x->bits.high & 0x8000U) != 0U)
 		negative = 1;
+
+	/* The sign bit of the encoding, whatever its kind. */
 	check(got.number == negative, "__signbitl x=%04llx: %lld", (unsigned long long)x->bits.high, got.number);
 }
 
@@ -968,6 +976,8 @@ check_scale(
 	/* The two others take an int. */
 	if (n < INT_MIN || n > INT_MAX)
 		return;
+
+	/* scalbnl with the power as an int. */
 	small = (int)n;
 	begin_call(&got);
 	result = zed_scalbnl(argument, small);
@@ -981,6 +991,8 @@ check_scale(
 		result = scalbnl(argument, small);
 		compare_host("scalbnl", got.first, result, x);
 	}
+
+	/* ldexpl likewise. */
 	begin_call(&got);
 	result = zed_ldexpl(argument, small);
 	end_call(&got);
@@ -1044,6 +1056,8 @@ check_quotient(
 	/* The host, when the division is defined. */
 	if (x->finite == 0 || y->finite == 0 || second == 0.0L)
 		return;
+
+	/* The remainders are the same bits. */
 	result = remquol(first, second, &host_quotient);
 	compare_host("remquol", got.first, result, x);
 
@@ -1055,6 +1069,8 @@ check_quotient(
 		same_sign = 0;
 	if (host_quotient < 0 && got.number > 0)
 		same_sign = 0;
+
+	/* The low bits of the two quotients, and their signs. */
 	check(low == host_low && same_sign, "remquol host quotient %lld, host %d", got.number, host_quotient);
 }
 
