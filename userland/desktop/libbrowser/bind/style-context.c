@@ -31,6 +31,8 @@ struct bind_style_context {
 	struct vm_heap *heap;
 	struct net_url base;
 	int has_base;
+	/* The color schemes the Document's color-scheme meta asked for when it was made (CSS_COLOR_SCHEME_ bits, 0: none). */
+	unsigned scheme_bits;
 };
 
 static int style_context_resolve_url(void *argument, const struct vm_string *url, struct vm_string **resolved);
@@ -178,6 +180,9 @@ bind_style_context_engine(
 			return error;
 		}
 
+		/* Each change of the Document makes the cache again, so its meta is read again with it. */
+		context->scheme_bits = bind_document_color_scheme(window->document);
+
 		/* Retires the prior C cache after the complete replacement is published. */
 		old = window->style_context;
 		window->style_context = context;
@@ -192,6 +197,7 @@ bind_style_context_engine(
 	css_engine_set_viewport(context->engine, style_context_viewport(window->viewport_exact_width, window->device_scale),
 	    style_context_viewport(window->viewport_exact_height, window->device_scale));
 	css_engine_set_color_scheme(context->engine, window->dark);
+	css_engine_set_page_color_scheme(context->engine, context->scheme_bits);
 	css_engine_set_scripting(context->engine, (window->sandbox & BIND_SANDBOX_SCRIPTS) == 0);
 	css_engine_set_screen(context->engine, (float)window->screen_width, (float)window->screen_height);
 	css_engine_set_base_zoom(context->engine, (float)window->device_scale);
@@ -199,6 +205,73 @@ bind_style_context_engine(
 
 	/* Succeeded: the caller can query the child's current cascade. */
 	return 0;
+}
+
+/*
+ * Tells the color schemes a Document's color-scheme meta asks for (CSS_COLOR_SCHEME_ bits, 0 for none): the first meta
+ * among the children of the head of its <html> element with that name and a content that gives a scheme.
+ */
+unsigned
+bind_document_color_scheme(
+	const struct dom_document *document)
+{
+	static const char name[] = "color-scheme";
+	const struct dom_node *walk;
+	const struct dom_node *head;
+	const struct dom_element *root;
+	const struct dom_element *element;
+	const struct vm_string *value;
+	uint16_t units[256];
+	size_t length;
+	size_t index;
+	unsigned bits;
+	unsigned c;
+	int same;
+
+	/* Only the children of the head of the <html> element count. */
+	root = bind_first_element_child(&document->node);
+	head = NULL;
+	if (root != NULL && dom_element_is(&root->node, DOM_NS_HTML, DOM_TAG_HTML)) {
+		for (walk = root->node.first_child; walk != NULL && head == NULL; walk = walk->next) {
+			if (dom_element_is(walk, DOM_NS_HTML, DOM_TAG_HEAD))
+				head = walk;
+		}
+	}
+	for (walk = head == NULL ? NULL : head->first_child; walk != NULL; walk = walk->next) {
+		if (walk->type != DOM_ELEMENT)
+			continue;
+		element = (const struct dom_element *)walk;
+		if (element->ns != DOM_NS_HTML || element->tag != DOM_TAG_META)
+			continue;
+
+		/* name is color-scheme, in any case. */
+		value = dom_attribute_ascii(element, "name");
+		if (value == NULL || value->length != sizeof(name) - 1U)
+			continue;
+		same = 1;
+		for (index = 0; index < sizeof(name) - 1U && same; index++) {
+			c = vm_string_at(value, index);
+			if (c >= 'A' && c <= 'Z')
+				c += 'a' - 'A';
+			same = c == (unsigned)name[index];
+		}
+		if (!same)
+			continue;
+
+		/* The first one whose content gives a scheme decides; one that gives none is skipped. */
+		value = dom_attribute_ascii(element, "content");
+		if (value == NULL || value->length > sizeof(units) / sizeof(units[0]))
+			continue;
+		length = value->length;
+		for (index = 0; index < length; index++)
+			units[index] = vm_string_at(value, index);
+		bits = css_color_scheme_bits(units, length);
+		if (bits != 0U)
+			return bits;
+	}
+
+	/* None asks for one. */
+	return 0U;
 }
 
 /*
