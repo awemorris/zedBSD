@@ -1550,6 +1550,7 @@ sheets_arrived(
 	const struct net_response *response;
 	struct page_sheet *entry;
 	int refused;
+	int nosniff;
 	int error;
 
 	/* The sheet, which waits no longer. */
@@ -1579,7 +1580,10 @@ sheets_arrived(
 		if (refused)
 			error = EINVAL;
 	}
-	if (error == 0 && entry->page->document->content == DOM_CONTENT_HTML &&
+
+	/* In a standards-mode HTML document a type it has is CSS; one that forbids sniffing was judged above. */
+	nosniff = page_policy_nosniff((const char *)response->headers.data, response->headers.length);
+	if (error == 0 && !nosniff && entry->page->document->content == DOM_CONTENT_HTML &&
 	    entry->page->document->quirks != DOM_QUIRKS &&
 	    response->content_type.length != 0 &&
 	    !sheets_css_mime(&response->content_type))
@@ -1648,7 +1652,8 @@ page_sheets_preload_end(
  * Parses a sheet the view fetched ahead, with the checks of one that
  * arrived (sheets_arrived): the fetch succeeded with a 2xx status, a CORS
  * one's response lets the asking origin read it, and in a standards-mode
- * HTML document a Content-Type it has is CSS.  Returns EINVAL (EACCES for
+ * HTML document a Content-Type it has is CSS (a response that forbids sniffing
+ * has to be CSS in any document).  Returns EINVAL (EACCES for
  * CORS) for a sheet that fails them, or the parse's error.
  */
 static int
@@ -1658,6 +1663,7 @@ sheets_take_ahead(
 	const struct page_prefetched *ahead)
 {
 	int refused;
+	int nosniff;
 	int error;
 
 	/* Where it came from, and its response's headers. */
@@ -1678,7 +1684,10 @@ sheets_take_ahead(
 		if (refused)
 			error = EINVAL;
 	}
-	if (error == 0 && page->document->content == DOM_CONTENT_HTML && page->document->quirks != DOM_QUIRKS &&
+
+	/* In a standards-mode HTML document a type it has is CSS; one that forbids sniffing was judged above. */
+	nosniff = page_policy_nosniff((const char *)ahead->headers.data, ahead->headers.length);
+	if (error == 0 && !nosniff && page->document->content == DOM_CONTENT_HTML && page->document->quirks != DOM_QUIRKS &&
 	    ahead->mime.length != 0 && !sheets_css_mime(&ahead->mime))
 		error = EINVAL;
 	if (error != 0)
