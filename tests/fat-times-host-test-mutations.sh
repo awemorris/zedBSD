@@ -165,27 +165,27 @@ mutate M33 '	/* A stopped volume has nothing left to write. */
 COUNTED='		if (!state->sync_lost) {
 			state->sync_lost = 1;'
 
-# M34: a stopped volume reports every sync that fails.
-mutate M34 '	if (error != 0 && state->read_only) {
+# M39: a stopped volume reports every sync that fails.
+mutate M39 '	if (error != 0 && state->read_only) {
 		fat_give_up(state);' '	if (0) {
 		fat_give_up(state);'
-# M35: a volume that still takes writes reports none.
-mutate M35 '	if (error != 0 && state->read_only) {
+# M40: a volume that still takes writes reports none.
+mutate M40 '	if (error != 0 && state->read_only) {
 		fat_give_up(state);' '	if (error != 0) {
 		fat_give_up(state);'
-# M36: a disk that refuses writes does not stop the volume.
-mutate M36 'if (error == EROFS)
+# M41: a disk that refuses writes does not stop the volume.
+mutate M41 'if (error == EROFS)
 		state->read_only = 1;' ';'
-# M37: any error stops it.
-mutate M37 'if (error == EROFS)
+# M42: any error stops it.
+mutate M42 'if (error == EROFS)
 		state->read_only = 1;' 'if (error != 0)
 		state->read_only = 1;'
-# M38: each failure is a new loss.
-mutate M38 "$COUNTED" '		if (1) {'
-# M39: the failure is no loss.
-mutate M39 "$COUNTED" '		if (0) {'
-# M40: a volume that stops within a sync goes on owing.
-mutate M40 '	if (error != 0 && state->read_only) {
+# M43: each failure is a new loss.
+mutate M43 "$COUNTED" '		if (1) {'
+# M44: the failure is no loss.
+mutate M44 "$COUNTED" '		if (0) {'
+# M45: a volume that stops within a sync goes on owing.
+mutate M45 '	if (error != 0 && state->read_only) {
 		fat_give_up(state);' '	if (error != 0 && state->read_only) {'
 
 echo "fat-times-host-test-mutations: $((n - survived)) of $n killed"
