@@ -149,6 +149,7 @@ struct pp_options {
 	int loop_pragmas;		/* #pragma ivdep, vector, novector, simd and GCC ivdep, unroll, novector go to the front end unexpanded; 0 by default (the Fortran and loop optimization work turns it on) */
 	int freestanding;		/* -ffreestanding: __STDC_HOSTED__ is 0 in place of 1 (C17 4p6, 6.10.8.1p1); 0 by default */
 	int no_system_predefines;	/* -undef: of the predefined macros only __STDC__, the standard's own and __ASSEMBLER__ are defined */
+	int no_trigraphs;		/* phase 1 leaves the nine trigraphs of C17 5.2.1.1 as they are: C23 has none, and the GNU dialects of gcc and clang do not replace them; 0 by default (they are replaced) */
 	int keep_comments;		/* -C (1): the comments of text lines come out of pp_next as PP_TOKEN_COMMENT; -CC (2): also those of #define lines, kept in the replacement list; for pp_write_text only */
 	enum pp_dump dump_directives;	/* -dD, -dN, -dU: the #define and #undef lines pp_write_text writes besides the text; for pp_write_text only */
 	int dump_includes;		/* -dI: pp_write_text writes each #include line before the text of the file; for pp_write_text only */

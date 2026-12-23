@@ -140,6 +140,7 @@ struct command_line {
 	enum pp_dump dump;		/* -dD, -dN, -dU */
 	int dump_includes;		/* -dI */
 	int freestanding;		/* -ffreestanding, until a later -fhosted */
+	int gnu_dialect;		/* the last -std= named a GNU dialect */
 	const struct zc_target *target;
 	enum pp_standard standard;
 	enum input_language language;
@@ -197,9 +198,9 @@ static const struct option_entry option_table[] = {
 };
 
 /*
- * The values of -std=.  The GNU names select the same editions: the
- * preprocessor has no GNU mode of its own.  Constant for the life of the
- * program.
+ * The values of -std=.  The GNU names select the same editions and differ
+ * only in that trigraphs are not replaced, as in gcc and clang.  Constant
+ * for the life of the program.
  */
 static const struct standard_entry standard_table[] = {
 	{ "c89", PP_STD_C89 },
@@ -818,6 +819,7 @@ read_standard(
 			continue;
 
 		command->standard = entry->standard;
+		command->gnu_dialect = (strncmp(name, "gnu", 3) == 0);
 		return 0;
 	}
 
@@ -1045,6 +1047,7 @@ apply_command_line(
 	options->dump_directives = command->dump;
 	options->dump_includes = command->dump_includes;
 	options->freestanding = command->freestanding;
+	options->no_trigraphs = (command->gnu_dialect != 0 || command->standard >= PP_STD_C23);
 
 	/* Copies the -D and -U options, in the order they were given. */
 	for (index = 0; index < command->defines.count; index++) {

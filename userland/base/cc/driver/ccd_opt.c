@@ -68,6 +68,8 @@ enum flag_action {
 	FLAG_NO_INLINE,
 	FLAG_FREESTANDING,
 	FLAG_HOSTED,
+	FLAG_TRIGRAPHS,
+	FLAG_NO_TRIGRAPHS,
 	FLAG_WARN_UNKNOWN_PRAGMAS,
 	FLAG_NO_WARN_UNKNOWN_PRAGMAS,
 	FLAG_NO_DEBUG,
@@ -304,6 +306,9 @@ static const struct flag_entry flag_table[] = {
 	{ "-fno-inline", FLAG_NO_INLINE },
 	{ "-ffreestanding", FLAG_FREESTANDING },
 	{ "-fhosted", FLAG_HOSTED },
+	{ "-trigraphs", FLAG_TRIGRAPHS },
+	{ "-ftrigraphs", FLAG_TRIGRAPHS },
+	{ "-fno-trigraphs", FLAG_NO_TRIGRAPHS },
 	{ "-Wunknown-pragmas", FLAG_WARN_UNKNOWN_PRAGMAS },
 	{ "-Wno-unknown-pragmas", FLAG_NO_WARN_UNKNOWN_PRAGMAS }
 };
@@ -408,6 +413,7 @@ ccd_options_init(
 	options->optimize = 1;
 	options->allow_bool = 1;
 	options->warn_unknown_pragmas = -1;
+	options->trigraphs = -1;
 	options->default_flags = ccd_default_machine_flags();
 
 	/* cc takes the place clang had, whose default is C17; c89 stays in C89. */
@@ -1597,6 +1603,12 @@ apply_flag(
 		break;
 	case FLAG_HOSTED:
 		options->freestanding = 0;
+		break;
+	case FLAG_TRIGRAPHS:
+		options->trigraphs = 1;
+		break;
+	case FLAG_NO_TRIGRAPHS:
+		options->trigraphs = 0;
 		break;
 	case FLAG_WARN_UNKNOWN_PRAGMAS:
 		options->warn_unknown_pragmas = 1;

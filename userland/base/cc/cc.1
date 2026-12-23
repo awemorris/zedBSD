@@ -618,6 +618,29 @@ select the same revisions of the language without that restriction, as does
 the default C17 when there is no
 .BR \-std= .
 Any other value is an error (\(lqunknown language standard\(rq).
+Trigraphs are replaced only in C89 to C17 named as ISO C (the values above
+that begin with
+.B c
+or
+.BR iso9899 ,
+.BR \-ansi ,
+and the
+.BR c89 ,
+.BR c99 ,
+.B c11
+and
+.B c17
+utilities); C23 has none, and the GNU dialects and the default leave them as
+they are.
+.TP
+.B \-trigraphs
+.TQ
+.B \-ftrigraphs
+Replace trigraphs whatever the revision.
+.TP
+.B \-fno-trigraphs
+Leave trigraphs as they are whatever the revision.
+The last of the three options wins.
 .TP
 .B \-ansi
 The same as
