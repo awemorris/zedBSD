@@ -33,8 +33,11 @@
 /* The largest side the atlas grows to, when a frame alone needs more and the device takes an image of that size. */
 #define PAINT_GPU_ATLAS_MAX	4096U
 
-/* The most groups drawn as pictures in one frame, nested or not (more are drawn flat). */
-#define PAINT_GPU_LAYERS_FRAME	32U
+/*
+ * The most groups drawn as pictures in one frame, nested or not (more are drawn flat, unturned).  The memory of the
+ * pictures is bounded by their budget, not by this: an icon's picture takes 16 KB, and a page may turn one in every row.
+ */
+#define PAINT_GPU_LAYERS_FRAME	128U
 
 /* The most keys of backdrops kept from one frame to the next. */
 #define PAINT_GPU_BACKDROP_SEEN	8U
@@ -43,7 +46,10 @@
 #define PAINT_GPU_LAYER_DEPTH	8U
 
 /* The largest side of a group's picture in texels (a larger group is cut by its parent's clip). */
-#define PAINT_GPU_LAYER_EDGE	2048U
+#define PAINT_GPU_LAYER_EDGE	4096U
+
+/* The largest side of a picture that holds a whole group, in texels: a larger group's holds only the part that is seen, so that a few long groups do not take the pictures' memory. */
+#define PAINT_GPU_LAYER_WHOLE	2048U
 
 /* The most bytes of group pictures kept: for a machine short of memory, and otherwise. */
 #define PAINT_GPU_LAYER_BUDGET_SMALL	((size_t)32U * 1024U * 1024U)

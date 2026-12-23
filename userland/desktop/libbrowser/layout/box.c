@@ -16,6 +16,7 @@
 #include "layout/layout.h"
 #include "layout/profile.h"
 #include "layout/ahead.h"
+#include "layout/fork.h"
 #include "css/intern.h"
 #include "base/stats.h"
 #include "userland/desktop/portable.h"
@@ -96,6 +97,8 @@ static int box_details_content(struct layout_tree *tree, struct layout_box *box,
 static int box_first_letter(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, struct layout_box *box);
 static int box_first_line(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, struct layout_box *box);
 static int box_range_part(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, const struct css_style *style, const struct css_style *parent, struct layout_box *box, int pseudo, const struct layout_box **out);
+static int box_build_gauge(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, struct layout_box *box);
+static int box_gauge_part(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, struct layout_box *parent, int pseudo, struct layout_box **out);
 static int box_first_letter_in(struct layout_tree *tree, struct layout_box *parent, const struct css_style *style, int depth, int *done);
 static int box_is_blank(const struct layout_box *box);
 static int box_fix_children(struct layout_tree *tree, struct layout_box *box);
@@ -230,6 +233,7 @@ box_build_tree(
 {
 	struct dom_node *node;
 	struct layout_box *root;
+	struct layout_par par;
 	layout_unit total;
 	int64_t begun;
 	int64_t built;
@@ -304,6 +308,9 @@ box_build_tree(
 	/* The fonts of the text and the web faces its characters need are picked in the order of the tree before anything measures. */
 	box_fonts_prepare(tree, previous);
 
+	/* The items of the containers may be laid out on several threads until the boxes are placed (fork.c). */
+	layout_par_open(&par, tree);
+
 	/* Lays the root out in the viewport and makes every position absolute; the flex containers remember what they laid out while it is done. */
 	layout_profile_layout_begin();
 	built = layout_profile_now();
@@ -318,8 +325,10 @@ box_build_tree(
 	tree->memo_same = 0;
 	tree->memo_measured = 0;
 	tree->memo_stretch = 0;
-	if (error != 0)
+	if (error != 0) {
+		layout_par_close(tree);
 		return error;
+	}
 	root->x = root->margin[CSS_LEFT];
 	root->y = root->margin[CSS_TOP];
 
@@ -340,6 +349,7 @@ box_build_tree(
 	tree->memo_on = 1;
 	error = layout_position(tree);
 	tree->memo_on = 0;
+	layout_par_close(tree);
 	second = layout_profile_now();
 	wb_stats_add(WB_STAT_LAYOUT_MEMO_SAME_COUNT, (int64_t)tree->memo_same);
 	wb_stats_add(WB_STAT_LAYOUT_MEMO_MEASURED_COUNT, (int64_t)tree->memo_measured);
@@ -2876,6 +2886,11 @@ box_build_element(
 		}
 		if (error != 0)
 			goto done;
+	} else if (element->ns == DOM_NS_HTML && (element->tag == DOM_TAG_PROGRESS || element->tag == DOM_TAG_METER)) {
+		/* A progress bar or a meter has the boxes of its bar in place of its children's, which are for a browser without it. */
+		error = box_build_gauge(tree, css, element, box);
+		if (error != 0)
+			goto done;
 	} else if (!is_bare) {
 		error = box_build_children(tree, css, &element->node, style, box, depth + 1);
 		if (error != 0)
@@ -3019,6 +3034,166 @@ box_first_line(
 	}
 	free(style);
 	return error;
+}
+
+/*
+ * Builds the boxes inside a progress bar's or a meter's box: one around the bar, the bar, and the value in it, as long
+ * as the value's share of the bar.  They are boxes of the tree, which the layout and the painting take as any other.  A
+ * progress bar with the theme's look has none: the painting draws it.
+ */
+static int
+box_build_gauge(
+	struct layout_tree *tree,
+	struct css_engine *css,
+	struct dom_element *element,
+	struct layout_box *box)
+{
+	/* The pseudo-element of a meter's value, by how good it is (DOM_METER_*). */
+	static const int values[3] = {
+		CSS_PSEUDO_ELEMENT_METER_OPTIMUM, CSS_PSEUDO_ELEMENT_METER_SUBOPTIMUM, CSS_PSEUDO_ELEMENT_METER_WORST
+	};
+	struct layout_box *inner;
+	struct layout_box *bar;
+	struct layout_box *value;
+	int outer_pseudo;
+	int bar_pseudo;
+	int value_pseudo;
+	int range;
+	int error;
+
+	/* A progress bar with the theme's look has no boxes: the painting draws it. */
+	if (element->tag == DOM_TAG_PROGRESS && box->style->native_look)
+		return 0;
+
+	/* Picks the pseudo-elements: a progress bar's, or a meter's with the value its range calls for. */
+	if (element->tag == DOM_TAG_PROGRESS) {
+		outer_pseudo = CSS_PSEUDO_ELEMENT_PROGRESS_INNER;
+		bar_pseudo = CSS_PSEUDO_ELEMENT_PROGRESS_BAR;
+		value_pseudo = CSS_PSEUDO_ELEMENT_PROGRESS_VALUE;
+	} else {
+		(void)dom_meter_position(element, &range);
+		outer_pseudo = CSS_PSEUDO_ELEMENT_METER_INNER;
+		bar_pseudo = CSS_PSEUDO_ELEMENT_METER_BAR;
+		value_pseudo = values[range];
+	}
+
+	/* Builds the box around the bar. */
+	bar = NULL;
+	error = box_gauge_part(tree, css, element, box, outer_pseudo, &inner);
+	if (error != 0)
+		return error;
+
+	/* Rules may take it out, and the bar and the value with it. */
+	if (inner == NULL)
+		return 0;
+
+	/* Builds the bar in it. */
+	error = box_gauge_part(tree, css, element, inner, bar_pseudo, &bar);
+	if (error != 0)
+		return error;
+
+	/* Builds the value in the bar, when the rules keep the bar, and gives the bar the fix-ups any block needs. */
+	if (bar != NULL) {
+		error = box_gauge_part(tree, css, element, bar, value_pseudo, &value);
+		if (error != 0)
+			return error;
+		error = box_fix_children(tree, bar);
+		if (error != 0)
+			return error;
+	}
+
+	/* Gives the box around the bar the same fix-ups, after what is in it. */
+	error = box_fix_children(tree, inner);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the boxes are under the bar's or meter's box. */
+	return 0;
+}
+
+/*
+ * Makes the box of a pseudo-element inside a progress bar or a meter under the box it inherits from, in *out (NULL when
+ * the rules take it out).
+ */
+static int
+box_gauge_part(
+	struct layout_tree *tree,
+	struct css_engine *css,
+	struct dom_element *element,
+	struct layout_box *parent,
+	int pseudo,
+	struct layout_box **out)
+{
+	struct css_style *style;
+	struct layout_box *part;
+	int out_of_flow;
+	int floating;
+	int in_flow;
+	int atomic;
+	int writable;
+	int kind;
+	int error;
+
+	/* Allocates room for the style. */
+	*out = NULL;
+	style = malloc(sizeof(*style));
+	if (style == NULL)
+		return ENOMEM;
+
+	/* Computes its style, inherited from the box it is in. */
+	error = css_engine_compute_pseudo(css, element, pseudo, parent->style, style);
+	if (error != 0) {
+		free(style);
+		return error;
+	}
+
+	/* One the rules take out has no box, nor what is in it. */
+	if (style->display == CSS_DISPLAY_NONE || style->display == CSS_DISPLAY_CONTENTS) {
+		free(style);
+		return 0;
+	}
+
+	/* Notes whether it is taken out of the flow of its parent. */
+	out_of_flow = 0;
+	if (style->position == CSS_POSITION_ABSOLUTE || style->position == CSS_POSITION_FIXED)
+		out_of_flow = 1;
+
+	/* One out of the flow does not float. */
+	floating = CSS_FLOAT_NONE;
+	if (!out_of_flow)
+		floating = style->float_side;
+
+	/* Notes whether it stands in its parent's flow, and whether it does as one inline thing. */
+	in_flow = 0;
+	if (!out_of_flow && floating == CSS_FLOAT_NONE)
+		in_flow = 1;
+	atomic = 0;
+	if (in_flow &&
+	    (style->display == CSS_DISPLAY_INLINE_BLOCK ||
+	     style->display == CSS_DISPLAY_INLINE_FLEX ||
+	     style->display == CSS_DISPLAY_INLINE_GRID))
+		atomic = 1;
+
+	/* An inline one in the flow is an inline box, any other a block. */
+	kind = LAYOUT_BLOCK;
+	if (style->display == CSS_DISPLAY_INLINE && in_flow)
+		kind = LAYOUT_INLINE;
+
+	/* Makes the box, as an element's of its style would be made. */
+	writable = box_writable(style, NULL, parent, 0, out_of_flow, floating, atomic);
+	part = box_new(tree, kind, NULL, style, writable);
+	free(style);
+	if (part == NULL)
+		return ENOMEM;
+	part->pseudo = pseudo;
+	part->out_of_flow = out_of_flow;
+	part->floating = floating;
+	part->atomic = atomic;
+	box_append(parent, part);
+	*out = part;
+
+	/* Succeeded: the part is under its parent. */
+	return 0;
 }
 
 /*

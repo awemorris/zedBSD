@@ -1459,7 +1459,7 @@ expr_import(
 		callee = js_node_new(parser, JS_NODE_IDENTIFIER);
 		name = wb_arena_alloc(parser->arena, sizeof(loader) * sizeof(uint16_t));
 		if (name == NULL)
-			js_fail(parser, "out of memory");
+			js_fail_out_of_memory(parser);
 		for (at = 0; at + 1U < sizeof(loader); at++)
 			name[at] = (uint16_t)loader[at];
 		callee->text = name;
@@ -1500,7 +1500,7 @@ expr_check_regexp(
 	/* The pattern parses; its program is made only when the literal runs. */
 	error = js_regexp_compile(token->text, token->text_length, flags, NULL, &message);
 	if (error == ENOMEM)
-		js_fail(parser, "out of memory");
+		js_fail_out_of_memory(parser);
 	if (error != 0) {
 		if (message == NULL)
 			message = "syntax error";
@@ -2376,12 +2376,18 @@ expr_collect_names(
 	struct wb_vector *names)
 {
 	const struct js_node *item;
+	int error;
 
 	/* Each element of the list. */
 	for (item = pattern; item != NULL; item = item->next) {
 		switch (item->kind) {
 		case JS_NODE_IDENTIFIER:
-			wb_vector_push(names, &item);
+			error = wb_vector_push(names, &item);
+			if (error != 0) {
+				/* The jump passes the caller's release by. */
+				wb_vector_release(names);
+				js_fail_out_of_memory(parser);
+			}
 			break;
 		case JS_NODE_ASSIGNMENT_PATTERN:
 		case JS_NODE_REST:

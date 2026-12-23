@@ -116,6 +116,15 @@ struct css_filter {
 /* The thumb and the track of a slider (<input type=range>): their styles are the slider's box's, and other elements have neither. */
 #define CSS_PSEUDO_ELEMENT_SLIDER_THUMB 14
 #define CSS_PSEUDO_ELEMENT_SLIDER_TRACK 15
+/* The boxes inside a <progress> and a <meter>: the one around the bar, the bar, and the value in it (a meter's by how good it is). */
+#define CSS_PSEUDO_ELEMENT_PROGRESS_INNER 16
+#define CSS_PSEUDO_ELEMENT_PROGRESS_BAR 17
+#define CSS_PSEUDO_ELEMENT_PROGRESS_VALUE 18
+#define CSS_PSEUDO_ELEMENT_METER_INNER 19
+#define CSS_PSEUDO_ELEMENT_METER_BAR 20
+#define CSS_PSEUDO_ELEMENT_METER_OPTIMUM 21
+#define CSS_PSEUDO_ELEMENT_METER_SUBOPTIMUM 22
+#define CSS_PSEUDO_ELEMENT_METER_WORST 23
 /* The translation a view transition group's style starts with until its rectangle is known (an author's transform replaces it). */
 /* The places a view transition pseudo-element can have among its siblings (for :first-child, :last-child and :only-child). */
 #define CSS_VT_FIRST 1
@@ -1959,6 +1968,8 @@ struct css_style {
 	int text_transform;
 	int text_overflow;
 	int appearance;
+	/* Of a <progress>, a <meter> and the boxes inside them: whether the theme's look stands (the appearance is not none, and the page's sheets give the element no background and no border). */
+	int native_look;
 	int word_break;
 	int overflow_wrap;
 	int cursor;
@@ -2270,8 +2281,8 @@ int css_style_animation_key(const struct css_style *style, int property);
 /* Adds the bits of the properties an element's @keyframes animations declare (by its style): all of them to declared, those of the ones with an effect now to bits; gives whether it added one. */
 int css_engine_animated_properties(const struct css_engine *engine, const struct dom_element *element, const struct css_style *style, unsigned char bits[CSS_STYLE_HELD_BYTES], unsigned char declared[CSS_STYLE_HELD_BYTES]);
 int css_animation_is_off(void);
-/* Forbids (1) or allows (0) the calling thread to compute styles; a compute on a thread that is forbidden stops at an assertion (it is the thread of a layout's subtree, not the one that holds the lend). */
-void css_compute_forbid(int forbid);
+/* Forbids (1) or allows (0) the calling thread to compute styles; a compute on a thread that is forbidden stops at an assertion (it is the thread of a layout's subtree, not the one that holds the lend).  Reports what it was, to be put back. */
+int css_compute_forbid(int forbid);
 void css_engine_set_scope(struct css_engine *engine, struct dom_node *scope);
 int css_engine_parse_media(struct css_engine *engine, const uint16_t *units, size_t length, const struct css_media **media);
 /* Tells whether a media list (with its parents; NULL for none) holds in the engine's environment now. */

@@ -244,6 +244,9 @@ main(
 	error = kl_window_set_pacing(main_window.kui, KL_PACING_MOTION | KL_PACING_FRAME, 0U);
 	se_log("PACING motion=1 frame=1 errno=%d", error);
 
+	/* The light colours, until the compositor tells the appearance (below). */
+	se_palette_set();
+
 	/* The interface, and what About shows of the window: the graphics device and the screen (the machine's names come from the desktop, ws188-p002). */
 	main_app.now = se_clock();
 	main_app.scale = main_window.scale;
@@ -271,7 +274,7 @@ main(
 	error = kl_appearance_open(main_window.display, main_appearance_changed, NULL, &main_appearance);
 	if (error != 0)
 		se_log("APPEARANCE none errno=%d", error);
-	se_palette_set(kl_appearance_get(main_appearance));
+	se_palette_set();
 	se_log("APPEARANCE appearance=%u", kl_appearance_get(main_appearance));
 
 	/* Glass when the compositor can show the window see-through (the frame's ground is then left clear). */
@@ -1126,7 +1129,7 @@ main_handed_over(void)
 	}
 }
 
-/* Takes the desktop's new appearance: Settings' colours become its, and the frame is drawn again. */
+/* Takes the desktop's new look (the appearance, the accent or the colours): Settings' colours become the theme's, and the frame is drawn again. */
 static void
 main_appearance_changed(
 	void *data,
@@ -1134,7 +1137,7 @@ main_appearance_changed(
 {
 	/* The colours, and a new frame. */
 	(void)data;
-	se_palette_set(appearance);
+	se_palette_set();
 	main_app.dirty = 1;
 	se_log("APPEARANCE appearance=%u", appearance);
 }

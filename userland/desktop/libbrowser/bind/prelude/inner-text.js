@@ -22,11 +22,19 @@
       if (s === undefined) { s = g.getComputedStyle(element); cache.set(element, s); }
       return s;
     };
-    // Whether the element has a box: it and each ancestor (through the shadow host) has a display other than none.
+    // A progress bar's and a meter's children are for a browser without them: none of them has a box.
+    var childrenHidden = function (element) {
+      var name = element.localName;
+      return (name === 'progress' || name === 'meter') && element.namespaceURI === 'http://www.w3.org/1999/xhtml';
+    };
+    // Whether the element has a box: it and each ancestor (through the shadow host) has a display other than none, and no
+    // ancestor hides its children.
     var isRendered = function (element, cache) {
       if (!element.isConnected) return false;
       for (var n = element; n; n = n.parentNode || n.host) {
-        if (n.nodeType === 1 && styleOf(n, cache).display === 'none') return false;
+        if (n.nodeType !== 1) continue;
+        if (styleOf(n, cache).display === 'none') return false;
+        if (n !== element && childrenHidden(n)) return false;
       }
       return true;
     };
@@ -78,7 +86,7 @@
       count = name === 'p' ? 2 : (blockLevel[d] === 1 ? 1 : 0);
       if (count) items.push(count);
       if (name === 'br' && node.namespaceURI === 'http://www.w3.org/1999/xhtml') items.push({ text: '\n', collapsible: false });
-      for (var c = node.firstChild; c; c = c.nextSibling) collect(c, items, cache);
+      for (var c = childrenHidden(node) ? null : node.firstChild; c; c = c.nextSibling) collect(c, items, cache);
       if (d === 'table-cell' && sibling(node, cellOnly, cache)) items.push({ text: '\t', collapsible: false });
       if (d === 'table-row' && rowFollows(node, cache)) items.push({ text: '\n', collapsible: false });
       if (count) items.push(count);
@@ -87,7 +95,7 @@
     var renderedText = function (element) {
       var cache = new Map(), items = [], out = '', pending = 0, trailing = false, i, item;
       if (!isRendered(element, cache)) return element.textContent;
-      for (var c = element.firstChild; c; c = c.nextSibling) collect(c, items, cache);
+      for (var c = childrenHidden(element) ? null : element.firstChild; c; c = c.nextSibling) collect(c, items, cache);
       for (i = 0; i < items.length; i++) {
         item = items[i];
         if (typeof item === 'number') {

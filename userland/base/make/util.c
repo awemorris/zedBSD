@@ -341,6 +341,60 @@ make_plain_name(
 }
 
 /*
+ * Takes the backslashes that quote a % out of a pattern, up to its % that
+ * stands for any text, and returns that one, or NULL when there is none.
+ * An odd number of backslashes makes a % a character; of those before a %,
+ * each two are one.  All others stay, and so does what is after the %.
+ */
+char *
+make_unquote_pattern(
+	char *pattern)
+{
+	char *read;
+	char *write;
+	size_t count;
+
+	/* Copies the pattern onto itself up to the %. */
+	read = pattern;
+	write = pattern;
+	while (*read != '\0') {
+		count = 0;
+		while (read[count] == '\\')
+			count++;
+
+		/* Backslashes before another character, or that character. */
+		if (read[count] != '%') {
+			if (count == 0)
+				count = 1;
+			memmove(write, read, count);
+			write += count;
+			read += count;
+			continue;
+		}
+
+		/* Half of those before a %. */
+		memset(write, '\\', count / 2U);
+		write += count / 2U;
+		read += count;
+
+		/* The % that stands for any text ends the search. */
+		if (count % 2U == 0) {
+			memmove(write, read, strlen(read) + 1U);
+			return write;
+		}
+
+		/* A quoted one is a character. */
+		*write = '%';
+		write++;
+		read++;
+	}
+
+	/* None is left. */
+	*write = '\0';
+	return NULL;
+}
+
+/*
  * Returns the next word of a text at *cursor and its length, moving the
  * cursor past it; returns NULL when no word is left.  Words are separated
  * by blanks and newlines.

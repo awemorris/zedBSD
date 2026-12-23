@@ -345,11 +345,12 @@ struct sm_app {
 	uint64_t clock_offset_ms;
 	const char *token;
 
-	/* The window, its titlebar, and the frame callback that allows the next frame. */
+	/* The window, its titlebar, the watch of the desktop's appearance (NULL without one), and the frame callback that allows the next frame. */
 	struct kl_window *window;
 	struct wl_display *display;
 	struct wl_surface *surface;
 	struct kl_titlebar *titlebar;
+	struct kl_appearance *appearance;
 	struct wl_callback *frame_callback;
 	int frame_allowed;
 	int visible;

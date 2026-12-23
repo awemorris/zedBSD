@@ -232,6 +232,8 @@ static void lexer_fail(struct js_lexer *lexer, const char *message);
 static int lexer_line_ends(const struct js_lexer *lexer);
 static int lexer_has_char(const char *text, size_t length, char wanted);
 static void lexer_next(struct js_lexer *lexer, int regexp_allowed);
+static void lexer_append(struct js_lexer *lexer, struct wb_units *units, const uint16_t *source, size_t length);
+static void lexer_append_code_point(struct js_lexer *lexer, struct wb_units *units, uint32_t code_point);
 
 /*
  * Starts a lexer at the beginning of a source whose first character is on
@@ -966,7 +968,7 @@ lexer_identifier(
 
 	/* An escape or a character beyond ASCII: the characters so far are copied, and the general loop goes on from here. */
 	wb_units_clear(units);
-	wb_units_append(units, &lexer->source[start], at - start);
+	lexer_append(lexer, units, &lexer->source[start], at - start);
 
 	/* Each character, the first by the start rule and the rest by the part rule. */
 	for (;;) {
@@ -986,7 +988,7 @@ lexer_identifier(
 			if (!allowed)
 				lexer_fail(lexer, "Invalid Unicode escape sequence");
 			token->escaped = 1;
-			wb_units_append_code_point(units, code_point);
+			lexer_append_code_point(lexer, units, code_point);
 			first = 0;
 			continue;
 		}
@@ -998,7 +1000,7 @@ lexer_identifier(
 			allowed = lexer_is_identifier_start(code_point);
 		if (lexer->position >= lexer->length || !allowed)
 			break;
-		wb_units_append(units, &lexer->source[lexer->position], size);
+		lexer_append(lexer, units, &lexer->source[lexer->position], size);
 		lexer->position += size;
 		first = 0;
 	}
@@ -1288,7 +1290,7 @@ lexer_string(
 		}
 
 		/* A plain character. */
-		wb_units_append(units, &lexer->source[lexer->position], 1);
+		lexer_append(lexer, units, &lexer->source[lexer->position], 1);
 		lexer->position++;
 	}
 
@@ -1362,7 +1364,7 @@ lexer_template(
 			valid = lexer_escape(lexer, cooked, 1, token);
 			if (!valid)
 				token->invalid_cooked = 1;
-			wb_units_append(raw, &lexer->source[before], lexer->position - before);
+			lexer_append(lexer, raw, &lexer->source[before], lexer->position - before);
 			continue;
 		}
 
@@ -1370,11 +1372,11 @@ lexer_template(
 		terminator = lexer_is_line_terminator(unit);
 		if (terminator) {
 			if (unit == 0x0DU) {
-				wb_units_append(cooked, &newline, 1);
-				wb_units_append(raw, &newline, 1);
+				lexer_append(lexer, cooked, &newline, 1);
+				lexer_append(lexer, raw, &newline, 1);
 			} else {
-				wb_units_append(cooked, &lexer->source[lexer->position], 1);
-				wb_units_append(raw, &lexer->source[lexer->position], 1);
+				lexer_append(lexer, cooked, &lexer->source[lexer->position], 1);
+				lexer_append(lexer, raw, &lexer->source[lexer->position], 1);
 			}
 
 			/* The next line. */
@@ -1383,8 +1385,8 @@ lexer_template(
 		}
 
 		/* A plain character. */
-		wb_units_append(cooked, &lexer->source[lexer->position], 1);
-		wb_units_append(raw, &lexer->source[lexer->position], 1);
+		lexer_append(lexer, cooked, &lexer->source[lexer->position], 1);
+		lexer_append(lexer, raw, &lexer->source[lexer->position], 1);
 		lexer->position++;
 	}
 
@@ -1446,7 +1448,7 @@ lexer_escape(
 
 		/* The byte they name. */
 		single = (uint16_t)(high * 16 + low);
-		wb_units_append(cooked, &single, 1);
+		lexer_append(lexer, cooked, &single, 1);
 		lexer->position += 3U;
 		return 1;
 	}
@@ -1464,7 +1466,7 @@ lexer_escape(
 		}
 
 		/* The code point they name. */
-		wb_units_append_code_point(cooked, code_point);
+		lexer_append_code_point(lexer, cooked, code_point);
 		return 1;
 	}
 
@@ -1472,7 +1474,7 @@ lexer_escape(
 	next = lexer_peek(lexer, 1);
 	if (unit == '0' && (next < '0' || next > '9')) {
 		single = 0;
-		wb_units_append(cooked, &single, 1);
+		lexer_append(lexer, cooked, &single, 1);
 		lexer->position++;
 		return 1;
 	}
@@ -1494,7 +1496,7 @@ lexer_escape(
 		if (unit >= '8') {
 			token->legacy_octal = JS_LEGACY_DECIMAL;
 			single = (uint16_t)unit;
-			wb_units_append(cooked, &single, 1);
+			lexer_append(lexer, cooked, &single, 1);
 			lexer->position++;
 			return 1;
 		}
@@ -1515,7 +1517,7 @@ lexer_escape(
 
 		/* The character they name. */
 		single = (uint16_t)value;
-		wb_units_append(cooked, &single, 1);
+		lexer_append(lexer, cooked, &single, 1);
 		return 1;
 	}
 
@@ -1546,7 +1548,7 @@ lexer_escape(
 	}
 
 	/* The character. */
-	wb_units_append(cooked, &single, 1);
+	lexer_append(lexer, cooked, &single, 1);
 	lexer->position++;
 	return 1;
 }
@@ -1894,6 +1896,37 @@ lexer_punctuator(
 	token->punctuator = punctuator;
 	lexer->position += length;
 	token->end = lexer->position;
+}
+
+/* Appends units to a token's buffer; a buffer that cannot grow ends the parse (a token is never cut short). */
+static void
+lexer_append(
+	struct js_lexer *lexer,
+	struct wb_units *units,
+	const uint16_t *source,
+	size_t length)
+{
+	int error;
+
+	/* The units, or no more memory. */
+	error = wb_units_append(units, source, length);
+	if (error != 0)
+		js_fail_out_of_memory(lexer->parser);
+}
+
+/* Appends a code point to a token's buffer, as lexer_append does. */
+static void
+lexer_append_code_point(
+	struct js_lexer *lexer,
+	struct wb_units *units,
+	uint32_t code_point)
+{
+	int error;
+
+	/* The code point, or no more memory. */
+	error = wb_units_append_code_point(units, code_point);
+	if (error != 0)
+		js_fail_out_of_memory(lexer->parser);
 }
 
 /* Gives a token its text: the plain source when it had no escape, else the cooked units copied to the arena. */
