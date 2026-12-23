@@ -36,6 +36,8 @@
 #define LAYOUT_PURPOSE_PHONE	4U
 #define LAYOUT_PURPOSE_URL	5U
 #define LAYOUT_PURPOSE_EMAIL	6U
+#define LAYOUT_PURPOSE_PASSWORD	8U
+#define LAYOUT_PURPOSE_PIN	9U
 
 /* The smallest movement that is a flick, and the share of a key's side it grows to (in tenths). */
 #define LAYOUT_FLICK_MIN	16
@@ -360,7 +362,9 @@ static const char *const layout_field_names[] = {
 	"text",
 	"number",
 	"email",
-	"url"
+	"url",
+	"password",
+	"pin"
 };
 
 /* The faces' names, for the log and the title band. */
@@ -784,6 +788,10 @@ kwl_field_kind(
 		return KWL_FIELD_URL;
 	case LAYOUT_PURPOSE_EMAIL:
 		return KWL_FIELD_EMAIL;
+	case LAYOUT_PURPOSE_PASSWORD:
+		return KWL_FIELD_PASSWORD;
+	case LAYOUT_PURPOSE_PIN:
+		return KWL_FIELD_PIN;
 	default:
 		break;
 	}
@@ -793,8 +801,9 @@ kwl_field_kind(
 }
 
 /*
- * Returns the QWERTY face a kind of field opens on: the letters, the
- * digits' pad, or the letters with an email's or a web address's sign.
+ * Returns the QWERTY face a kind of field opens on: the letters (a password
+ * too), the digits' pad (digits and a PIN), or the letters with an email's
+ * or a web address's sign.
  */
 unsigned
 kwl_field_qwerty_face(
@@ -803,6 +812,7 @@ kwl_field_qwerty_face(
 	/* The face made for the kind. */
 	switch (kind) {
 	case KWL_FIELD_NUMBER:
+	case KWL_FIELD_PIN:
 		return KWL_QWERTY_NUMBER;
 	case KWL_FIELD_EMAIL:
 		return KWL_QWERTY_EMAIL;
@@ -818,8 +828,8 @@ kwl_field_qwerty_face(
 
 /*
  * Returns the flick face a kind of field opens on: the number face for
- * digits, the alpha face for an email or a web address, and for a text
- * field the face the user chose (chosen).
+ * digits and a PIN, the alpha face for an email, a web address or a
+ * password, and for a text field the face the user chose (chosen).
  */
 unsigned
 kwl_field_flick_face(
@@ -827,11 +837,11 @@ kwl_field_flick_face(
 	unsigned chosen)
 {
 	/* Digits. */
-	if (kind == KWL_FIELD_NUMBER)
+	if (kind == KWL_FIELD_NUMBER || kind == KWL_FIELD_PIN)
 		return KWL_FLICK_NUMBER;
 
-	/* An address's letters. */
-	if (kind == KWL_FIELD_EMAIL || kind == KWL_FIELD_URL)
+	/* An address's letters, or a password's. */
+	if (kind == KWL_FIELD_EMAIL || kind == KWL_FIELD_URL || kind == KWL_FIELD_PASSWORD)
 		return KWL_FLICK_ALPHA;
 
 	/* A text field keeps the user's face (the kana outside the faces). */
@@ -843,7 +853,8 @@ kwl_field_flick_face(
 }
 
 /*
- * Returns a kind of field's name (text, number, email, url); "?" for none.
+ * Returns a kind of field's name (text, number, email, url, password, pin);
+ * "?" for none.
  */
 const char *
 kwl_field_kind_name(

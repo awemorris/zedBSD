@@ -67,12 +67,17 @@
  * as the preedit), enter commits what is shown, delete takes back the
  * conversion or the last kana.  Any other character, key or tool, a key of
  * the keyboard, the focus moving, another face or the panel's closing
- * commits the reading first; a field that goes takes it with it.  A secret
- * field (a password, a PIN, hidden or sensitive text) keeps no reading:
- * its kana are committed one by one.  While the flick panel is open the
- * input method's language follows its face: the kana face composes, the
- * alpha face is direct input, the number face keeps it (its band's button
- * turns it on, full width, or off).
+ * commits the reading first; a field that goes takes it with it.  While the
+ * flick panel is open the input method's language follows its face: the
+ * kana face composes, the alpha face is direct input, the number face keeps
+ * it (its band's button turns it on, full width, or off).
+ *
+ * A secret field (a password, a PIN, hidden or sensitive text, the network
+ * menu's passphrase) is typed with keys only: no kana can reach it, so the
+ * flick panel opens on the alpha face (the number face for a PIN) and its
+ * face key passes over the kana face, the input method's language is left as
+ * it is, no reading is kept, and the candidates', history and emoji tabs are
+ * faint.  The edit tools' paste stays.
  *
  * The same swipe again closes the panel it opened; the other corner's
  * swipe changes panels; the panel's close key closes it, and so does a
@@ -117,8 +122,8 @@
  * kwl_text_input_deliver of ime.h).  A field without a text input cannot
  * take such a character, nor can one the input method is composing in;
  * the keyboard then says so in the log and sends nothing.  The voice key
- * replaces the reading's last kana by its next form (in a secret field,
- * the kana sent last: the text input deletes it and commits the other);
+ * replaces the reading's last kana by its next form (without a reading, the
+ * kana committed last: the text input deletes it and commits the other);
  * a/A is the alpha face's Shift, as the QWERTY panel's.
  */
 
@@ -128,6 +133,7 @@
 #include "ime.h"
 #include "keyboard.h"
 #include "menu.h"
+#include "titlebar.h"
 #include "userland/desktop/portable.h"
 
 #include <keiland/keiland.h>
@@ -568,11 +574,12 @@ struct keyboard_state {
 	struct kwl_object *restore_focus;
 
 	/*
-	 * The field the faces follow (q893): the purpose of the text input
-	 * served when the faces last followed it (0, a text field's, when none
-	 * is served), its kind (KWL_FIELD_*), the QWERTY face that kind opens
-	 * on (the symbols' key goes back to it), and the flick face the user
-	 * last had in a text field, which the next text field gets back.
+	 * The field the faces follow (q893): the purpose of the focused field
+	 * when the faces last followed it (0, a text field's, when it has none,
+	 * a password's while the network menu's passphrase is typed), its kind
+	 * (KWL_FIELD_*; a password's or a PIN's is secret), the QWERTY face that
+	 * kind opens on (the symbols' key goes back to it), and the flick face
+	 * the user last had in a text field, which the next text field gets back.
 	 */
 	uint32_t field_purpose;
 	unsigned field_kind;
@@ -722,6 +729,7 @@ static void keyboard_reading_end(struct kwl_server *server, const char *why);
 static void keyboard_reading_predict(struct kwl_server *server);
 static int keyboard_hiragana(const char *text);
 static int keyboard_secret(const struct kwl_text_input *input);
+static int keyboard_private(void);
 static void keyboard_press_begins(struct kwl_server *server);
 static int keyboard_detailed(struct kwl_server *server);
 static void keyboard_say(struct kwl_server *server, const char *format, ...) PORTABLE_PRINTF(2, 3);
@@ -2568,6 +2576,8 @@ keyboard_key_release(
 	int taken;
 	int sent;
 	int detailed;
+	int hidden;
+	unsigned next;
 
 	/* The key and the flick's direction. */
 	keyboard.key_active = 0;
@@ -2595,8 +2605,14 @@ keyboard_key_release(
 	/* What the key does. */
 	switch (key->action) {
 	case KWL_FLICK_FACE:
-		/* The next face (the reading committed, the input method's language following). */
-		keyboard_face_set(server, kwl_flick_face_next(keyboard.face));
+		/* The next face, but the kana face in a secret field: its kana would be refused. */
+		next = kwl_flick_face_next(keyboard.face);
+		hidden = keyboard_private();
+		if (hidden && next == KWL_FLICK_KANA)
+			next = kwl_flick_face_next(next);
+
+		/* Shown (the reading committed, the input method's language following). */
+		keyboard_face_set(server, next);
 		keyboard_say(server, "KWL OSK face name=%s\n", kwl_flick_face_name(keyboard.face));
 		break;
 	case KWL_FLICK_BACKSPACE:
@@ -2776,6 +2792,12 @@ keyboard_face_ime(
 {
 	int error;
 	int on;
+	int hidden;
+
+	/* A secret field leaves the language as it is: what is typed there does not reach the input method. */
+	hidden = keyboard_private();
+	if (hidden)
+		return;
 
 	/* The number face keeps it. */
 	if (keyboard.face == KWL_FLICK_NUMBER)
@@ -3187,8 +3209,7 @@ keyboard_send_commit(
 
 /*
  * Replaces the reading's last kana by its next voiced, half-voiced or small
- * form; without a reading (a secret field, whose kana are committed one by
- * one), the last kana committed.
+ * form; without a reading, the last kana committed.
  */
 static void
 keyboard_voice(
@@ -3510,28 +3531,42 @@ keyboard_qwerty_log(
 }
 
 /*
- * Follows the kind of the field the text input serves (q893): a field of
- * digits gets the digits' faces, an email or a web address the letters
- * with its sign, and a text field the faces the user chose; nothing served
- * counts as a text field.  A key held keeps the faces until it is let go.
+ * Follows the kind of the focused field (q893): a field of digits or a PIN
+ * gets the digits' faces, an email or a web address the letters with its
+ * sign, a password the letters, and a text field the faces the user chose; a
+ * field without a text input counts as a text field.  A secret field takes
+ * no candidates, history or emoji.  A key held keeps the faces until it is
+ * let go.
  */
 static void
 keyboard_follow_field(
 	struct kwl_server *server)
 {
-	struct kwl_text_input *input;
+	struct kwl_object *titlebar;
 	uint32_t purpose;
 	unsigned kind;
+	unsigned face;
+	int network;
+	int hidden_before;
+	int hidden_after;
 
 	/* A key held is looked up again on its face when it is let go. */
 	if (keyboard.key_active)
 		return;
 
-	/* The served field's purpose (none is a text field's). */
-	input = kwl_text_input_current(server);
-	purpose = 0;
-	if (input != NULL)
-		purpose = input->purpose;
+	/* The focused field's purpose (none is a text field's), a secret field's too. */
+	purpose = kwl_text_input_purpose(server);
+
+	/* While the window bar's own field has the keyboard, the application's secret field does not take it. */
+	kind = kwl_field_kind(purpose);
+	titlebar = kwl_titlebar_field_surface(server);
+	if (titlebar != NULL && (kind == KWL_FIELD_PASSWORD || kind == KWL_FIELD_PIN))
+		purpose = 0;
+
+	/* The network menu's passphrase field is the compositor's own secret field. */
+	network = kwl_network_secret();
+	if (network)
+		purpose = KEYBOARD_PURPOSE_PASSWORD;
 
 	/* Nothing to follow while the purpose stays. */
 	if (purpose == keyboard.field_purpose)
@@ -3546,10 +3581,27 @@ keyboard_follow_field(
 	/* The flick face the user had in a text field is kept for the next one. */
 	if (keyboard.field_kind == KWL_FIELD_TEXT)
 		keyboard.flick_chosen = keyboard.face;
+	hidden_before = keyboard_private();
 	keyboard.field_kind = kind;
+	hidden_after = keyboard_private();
+
+	/* A secret field takes no candidates, history or emoji: the edit tools come up in their place. */
+	if (hidden_after) {
+		keyboard.tools_face = KEYBOARD_FACE_EDIT;
+		keyboard.history_active = 0;
+		keyboard.candidate_active = 0;
+		keyboard.emoji_active = 0;
+	}
 
 	/* The faces for the kind (the input method's language following the flick face); Shift goes. */
+	face = keyboard.face;
 	keyboard_face_set(server, kwl_field_flick_face(kind, keyboard.flick_chosen));
+
+	/* Leaving a secret field, the language of the face, not chosen meanwhile, is chosen (a new face has chosen it). */
+	if (hidden_before && !hidden_after && keyboard.open == PANEL_FLICK && keyboard.face == face)
+		keyboard_face_ime(server);
+
+	/* The QWERTY panel's face for the kind. */
 	keyboard.field_qface = kwl_field_qwerty_face(kind);
 	keyboard.qface = keyboard.field_qface;
 	keyboard.shift = KEYBOARD_SHIFT_OFF;
@@ -4689,8 +4741,8 @@ keyboard_tool_at(
 }
 
 /*
- * Tells whether a tool can do something now: a tab always; an edit
- * operation only when the focused window can do it
+ * Tells whether a tool can do something now: a tab unless the field is
+ * secret; an edit operation only when the focused window can do it
  * (enabled, the bits kwl_edit_state gave; state is its answer, -1 without
  * a focused window).
  */
@@ -4702,13 +4754,17 @@ keyboard_tool_enabled(
 	int state)
 {
 	unsigned action;
+	int hidden;
 
-	/* The tabs can always be chosen. */
+	/* The tabs can always be chosen, but in a secret field. */
 	(void)server;
 	switch (keyboard_tools[index].kind) {
 	case TOOL_TAB_CANDIDATES:
 	case TOOL_TAB_HISTORY:
 	case TOOL_TAB_EMOJI:
+		hidden = keyboard_private();
+		if (hidden)
+			return 0;
 		return 1;
 	case TOOL_UNDO:
 		action = KWL_EDIT_UNDO;
@@ -4755,11 +4811,20 @@ keyboard_tool_release(
 	const struct keyboard_tool *tool;
 	int error;
 	int detailed;
+	int hidden;
 
 	/* The tool. */
 	keyboard.tool_active = 0;
 	server->dirty = 1;
 	tool = &keyboard_tools[keyboard.tool];
+
+	/* A secret field takes no candidates, history or emoji. */
+	hidden = keyboard_private();
+	if (hidden &&
+	    (tool->kind == TOOL_TAB_CANDIDATES ||
+	     tool->kind == TOOL_TAB_HISTORY ||
+	     tool->kind == TOOL_TAB_EMOJI))
+		return;
 	detailed = keyboard_detailed(server);
 	if (detailed) {
 		printf("KWL OSK tool label=%s\n", tool->label);
@@ -5888,6 +5953,18 @@ keyboard_secret(
 		return 1;
 
 	/* Not a secret. */
+	return 0;
+}
+
+/* Tells whether the field the faces follow is secret: a password's or a PIN's. */
+static int
+keyboard_private(void)
+{
+	/* The kinds of secret field (keyboard_follow_field). */
+	if (keyboard.field_kind == KWL_FIELD_PASSWORD || keyboard.field_kind == KWL_FIELD_PIN)
+		return 1;
+
+	/* An ordinary field. */
 	return 0;
 }
 
