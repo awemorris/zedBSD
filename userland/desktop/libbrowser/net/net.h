@@ -96,8 +96,8 @@ struct net_response {
 	struct wb_buffer headers;
 	/* Set when the body is in a content coding it could not be decoded from (it stays as it came). */
 	int undecoded;
-	/* Set when a redirect of the fetch went to another origin than the URL it came from, wherever it ended. */
-	int left_origin;
+	/* The redirects of the fetch that went to another origin than the URL they came from, wherever it ended. */
+	int origin_changes;
 	char reason[NET_TLS_REASON_MAX];
 };
 

@@ -1607,9 +1607,9 @@ http_follow(
 				error = EPERM;
 			break;
 		}
-		/* A hop to another origin is remembered: a CORS fetch that left its origin stays one. */
+		/* A hop to another origin is counted: a CORS fetch that left its origin stays one. */
 		if (!net_url_same_origin(&url, &next))
-			response->left_origin = 1;
+			response->origin_changes++;
 		if (current != NULL && current->credentials == NET_CREDENTIALS_SAME_ORIGIN && !net_url_same_origin(&url, &next))
 			jar = NULL;
 

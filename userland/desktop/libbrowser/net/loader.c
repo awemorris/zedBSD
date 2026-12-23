@@ -3303,9 +3303,9 @@ loader_finish(
 		request->once = 0;
 	}
 
-	/* A hop to another origin is remembered: a CORS fetch that left its origin stays one. */
+	/* A hop to another origin is counted: a CORS fetch that left its origin stays one. */
 	if (!net_url_same_origin(&request->url, &next))
-		request->response.left_origin = 1;
+		request->response.origin_changes++;
 
 	/* Its origin is told to no other origin it is redirected to. */
 	same = 1;

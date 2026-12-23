@@ -1299,7 +1299,7 @@ script_scan_meta_csp(
  * Sets what a fetch ahead brought into an entry, taking it: how it ended (an
  * errno value, or the status of the response), its Content-Type, headers and
  * bytes, and the URL it came from after its redirects (NULL for none), which
- * are left empty.  left_origin tells whether a redirect went to another
+ * are left empty.  origin_changes counts the redirects that changed
  * origin.  What the entry held before goes.
  */
 static void
@@ -1311,7 +1311,7 @@ script_prefetched_set(
 	struct wb_buffer *mime,
 	struct wb_buffer *headers,
 	struct wb_buffer *bytes,
-	int left_origin)
+	int origin_changes)
 {
 	/* What it held. */
 	wb_buffer_release(&entry->mime);
@@ -1330,7 +1330,7 @@ script_prefetched_set(
 	*final_url = NULL;
 	entry->error = error;
 	entry->status = response_status;
-	entry->left_origin = left_origin;
+	entry->origin_changes = origin_changes;
 }
 
 /*
@@ -1521,8 +1521,8 @@ script_prefetched_same_sheet(
  * Content-Type and the headers of the response, NULL for none) and its bytes, under the
  * location it was fetched from; the parser and the sheets take it from
  * here instead of fetching it.  final_url (NULL for none) is the URL the
- * response came from after its redirects, and left_origin tells whether one of
- * them went to another origin.  The entry takes final_url, mime,
+ * response came from after its redirects, and origin_changes counts the ones
+ * of them that changed origin.  The entry takes final_url, mime,
  * headers and bytes when it is kept (they are then left empty).  A preload
  * is taken by the first script, sheet or font of its kind (a NET_FETCH_*) the
  * page adds with its URL, not by the parser.
@@ -1541,7 +1541,7 @@ page_add_prefetched(
 	struct wb_buffer *mime,
 	struct wb_buffer *headers,
 	struct wb_buffer *bytes,
-	int left_origin,
+	int origin_changes,
 	int preload,
 	int kind,
 	int cors,
@@ -1596,7 +1596,7 @@ page_add_prefetched(
 	}
 
 	/* How the fetch ended, and the bytes it brought, taken. */
-	script_prefetched_set(entry, final_url, error, response_status, mime, headers, bytes, left_origin);
+	script_prefetched_set(entry, final_url, error, response_status, mime, headers, bytes, origin_changes);
 
 	/*
 	 * A style sheet that came well has the first part of its parse made on the parse thread meanwhile (it is parsed on
@@ -1780,7 +1780,7 @@ page_prefetched_fill(
 	struct wb_buffer *mime,
 	struct wb_buffer *headers,
 	struct wb_buffer *bytes,
-	int left_origin)
+	int origin_changes)
 {
 	struct page_script *waiter;
 	struct page_sheet *sheet;
@@ -1789,7 +1789,7 @@ page_prefetched_fill(
 	struct page *page;
 
 	/* What it brought. */
-	script_prefetched_set(entry, final_url, error, response_status, mime, headers, bytes, left_origin);
+	script_prefetched_set(entry, final_url, error, response_status, mime, headers, bytes, origin_changes);
 
 	/* No longer on its way; the view's fields forget it. */
 	entry->pending = 0;
