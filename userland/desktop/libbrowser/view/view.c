@@ -2501,6 +2501,11 @@ browser_view_pointer_leave(
 		error = page_pointer_mouse(view->page, PAGE_POINTER_LEAVE, &pointer, &canceled);
 		if (error != 0)
 			return error;
+
+		/* No release of a slider that was held will come. */
+		error = page_range_release(view->page);
+		if (error != 0)
+			return error;
 		view_changed(view);
 	}
 

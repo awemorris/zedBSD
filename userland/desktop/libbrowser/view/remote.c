@@ -3866,6 +3866,7 @@ remote_input(
 	if (order == 0) {
 		remote->press_button = -1;
 		(void)page_pointer_mouse(page, PAGE_POINTER_LEAVE, &pointer, &canceled);
+		(void)page_range_release(page);
 		return;
 	}
 

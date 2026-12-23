@@ -950,6 +950,7 @@ page_edit_commit(
 	struct wb_units before;
 	struct wb_units value;
 	int canceled;
+	int kind;
 	int edited;
 	int same;
 	int error;
@@ -981,8 +982,10 @@ page_edit_commit(
 	if (same)
 		return 0;
 
-	/* The commit is the user's interaction with the control (:user-valid, :user-invalid), which the change listeners see. */
-	dom_control_set_user_validity(element, 1);
+	/* The commit is the user's interaction with the control (:user-valid, :user-invalid), which the change listeners see.  A slider's is not one (Chromium). */
+	kind = dom_control_kind(element);
+	if (kind != DOM_CONTROL_RANGE)
+		dom_control_set_user_validity(element, 1);
 
 	/* change, which bubbles and cannot be canceled. */
 	error = bind_fire_event(page_input_window(page, &element->node), &element->node, "change", BIND_EVENT_BUBBLES, &canceled);
@@ -2407,7 +2410,13 @@ page_range_press(
 
 	/* No slider is pressed until the point is on one. */
 	page->range_pressed = NULL;
-	node = page_input_element_at(page, pointer->x, pointer->y, 1);
+
+	/* The element the mouse's press was on, as for the focus: the listeners of mousedown may have put another there.  A finger's tap has the point alone. */
+	node = NULL;
+	if (pointer->contact == 0U)
+		node = page->pointers[0].pressed;
+	if (node == NULL || !dom_is_connected(node))
+		node = page_input_element_at(page, pointer->x, pointer->y, 1);
 	if (node == NULL || node->type != DOM_ELEMENT)
 		return 0;
 	element = (struct dom_element *)node;
