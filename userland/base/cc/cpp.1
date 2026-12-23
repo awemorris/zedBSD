@@ -531,6 +531,17 @@ Errors are still written.
 .B \-Werror
 Make every warning an error, so that the exit status is 1.
 .TP
+.B \-Wno-error
+Take back an earlier
+.BR \-Werror :
+the warnings stay warnings.
+The last of the two options wins.
+The errors of
+.B \-pedantic-errors
+and of
+.B \-Werror=newline-eof
+are not changed.
+.TP
 .B \-Wnewline-eof
 Warn about a file (not a system header) whose last line does not end in a
 newline, without
