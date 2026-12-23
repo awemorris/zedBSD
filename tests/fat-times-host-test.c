@@ -17,6 +17,11 @@
  * file is open, with fstat after the close, and through a second mount of the
  * same bytes, which is what the next mount of the volume shows.
  *
+ * The record of a file whose close could not write it is written later.  The
+ * cases of that also look at the size: another open file's newer record is not
+ * replaced by the older one, and a volume that stopped taking writes still
+ * reads, and gives up what it can no longer write so that it can be unmounted.
+ *
  * tests/fat-times-host-test.sh builds and runs it on FAT16 and FAT32.
  * The last line is "fat-times-host-test: ok".
  */
@@ -90,6 +95,9 @@ static unsigned fail_at;
 static unsigned sector_writes;
 static unsigned injected;
 
+/* Whether every write fails. */
+static int fail_all;
+
 /* The clock. */
 static time_t now;
 
@@ -161,6 +169,8 @@ disk_sector_transfer(struct disk *disk, uint64_t sector, uint32_t count,
 		return EIO;
 	if (write) {
 		writes++;
+		if (fail_all)
+			return EIO;
 		if (fail_at != 0 && sector <= fail_sector && fail_sector < sector + count) {
 			sector_writes++;
 			if (sector_writes == fail_at) {
@@ -1014,6 +1024,189 @@ test_directory(const struct layout *layout)
 	check_time("directory: stored after rename", stored("dir2").st_mtime, START);
 }
 
+/* Closes a file whose record cannot be written, and reports the error. */
+static int
+close_failing(const struct layout *layout, struct file *file)
+{
+	int error;
+
+	fail_write(root_sector(layout), 1);
+	error = file->f_ops->close(file);
+	check_number("failing close: injected", injected, 1);
+	fail_write(0, 0);
+	inode_release(file->f_inode);
+	free(file);
+	return error;
+}
+
+/* A record written after a failed close is not replaced by the older one. */
+static void
+test_failed_close_then_write(const struct layout *layout)
+{
+	struct file *first;
+	struct file *second;
+
+	prepare(layout, "newer.txt");
+	first = open_file("newer.txt", 0);
+	second = open_file("newer.txt", 0);
+	now = START + 100;
+	write_file(first, 1000, 1000, 1);
+	check_number("failed close, write: close", (uint64_t)close_failing(layout, first), EIO);
+	now = START + 200;
+	write_file(second, 1000, 2000, 1);
+	close_file(second);
+	check_number("failed close, write: closed size", (uint64_t)stored("newer.txt").st_size, 3000);
+	must("sync", fat_filesystem_type.sync(mounted));
+	check_number("failed close, write: stored size", (uint64_t)stored("newer.txt").st_size, 3000);
+	check_time("failed close, write: stored", stored("newer.txt").st_mtime, START + 200);
+}
+
+/* Of two closes that failed, the later one's record is the one written. */
+static void
+test_two_failed_closes(const struct layout *layout)
+{
+	struct file *files[2];
+	unsigned first;
+
+	/* The older record is in the earlier slot, then in the later one. */
+	for (first = 0; first < 2; first++) {
+		prepare(layout, first == 0 ? "two0.txt" : "two1.txt");
+		files[0] = open_file(first == 0 ? "two0.txt" : "two1.txt", 0);
+		files[1] = open_file(first == 0 ? "two0.txt" : "two1.txt", 0);
+		now = START + 100;
+		write_file(files[first], 1000, 1000, 1);
+		check_number("two failed closes: first", (uint64_t)close_failing(layout, files[first]), EIO);
+		now = START + 200;
+		write_file(files[1 - first], 1000, 2000, 1);
+		check_number("two failed closes: second", (uint64_t)close_failing(layout, files[1 - first]), EIO);
+		must("sync", fat_filesystem_type.sync(mounted));
+		check_number("two failed closes: stored size", (uint64_t)stored(first == 0 ? "two0.txt" : "two1.txt").st_size, 3000);
+		check_time("two failed closes: stored", stored(first == 0 ? "two0.txt" : "two1.txt").st_mtime, START + 200);
+	}
+}
+
+/*
+ * Makes a close of far.txt fail before its record has reached the sector
+ * cache: the record of near.txt, in another sector, waits there and cannot be
+ * written.  The files between the two fill the first sector of the root.  A
+ * write of far.txt that does not stamp it is one of the page cache's.
+ */
+static struct inode *
+fail_far_close(const struct layout *layout, struct file **second, int stamp)
+{
+	struct inode *inode;
+	struct file *near;
+	struct file *far;
+	char name[16];
+	unsigned i;
+
+	prepare(layout, "near.txt");
+	for (i = 0; i < 16; i++) {
+		(void)snprintf(name, sizeof(name), "fill%u.txt", i);
+		close_file(open_file(name, 1));
+	}
+	close_file(open_file("far.txt", 1));
+	far = open_file("far.txt", 0);
+	write_file(far, 1000, 0, 1);
+	must("fsync", far->f_ops->fsync(far));
+	*second = open_file("far.txt", 0);
+	near = open_file("near.txt", 0);
+	now = START + 100;
+	write_file(near, 1000, 1000, 1);
+	write_file(far, 1000, 1000, stamp);
+	inode = far->f_inode;
+	check_number("far close: near", (uint64_t)close_failing(layout, near), EIO);
+	check_number("far close: far", (uint64_t)close_failing(layout, far), EIO);
+	check_number("far close: not stored", (uint64_t)stored("far.txt").st_size, 1000);
+	return inode;
+}
+
+/* An fsync through another open file stores what a failed close still owes. */
+static void
+test_failed_close_then_fsync(const struct layout *layout)
+{
+	struct file *second;
+
+	(void)fail_far_close(layout, &second, 0);
+	must("fsync", second->f_ops->fsync(second));
+	check_number("failed close, fsync: stored size", (uint64_t)stored("far.txt").st_size, 2000);
+	check_time("failed close, fsync: stored", stored("far.txt").st_mtime, START);
+	close_file(second);
+}
+
+/* A file read into memory again shows what its failed close still owes. */
+static void
+test_failed_close_then_evict(const struct layout *layout)
+{
+	struct file *second;
+	struct file *file;
+	struct inode *inode;
+
+	inode = fail_far_close(layout, &second, 1);
+	second->f_flags.value = O_RDONLY;
+	close_file(second);
+
+	/* Nobody holds the inode, so the cache may give its memory to another. */
+	check_number("failed close, evict: holders", held(inode)->references, 0);
+	held(inode)->inode = NULL;
+	fat_filesystem_type.free_inode(inode);
+	check_number("failed close, evict: shown size", (uint64_t)shown("far.txt").st_size, 2000);
+	check_time("failed close, evict: shown", shown("far.txt").st_mtime, START + 100);
+
+	/* A write through the new inode adds to the file, and is what is stored. */
+	file = open_file("far.txt", 0);
+	now = START + 200;
+	write_file(file, 1000, 2000, 1);
+	close_file(file);
+	must("sync", fat_filesystem_type.sync(mounted));
+	check_number("failed close, evict: stored size", (uint64_t)stored("far.txt").st_size, 3000);
+	check_time("failed close, evict: stored", stored("far.txt").st_mtime, START + 200);
+}
+
+/*
+ * A truncate that can neither be written nor be put back stops all writing of
+ * the volume.  It can still be read, a file that is open for writing says that
+ * its record is lost, and once it is closed the volume syncs, as an unmount
+ * needs.
+ */
+static void
+test_stopped_volume(const struct layout *layout)
+{
+	static uint8_t bytes[1000];
+	struct inode *inode;
+	struct file *writer;
+	struct file *reader;
+	int error;
+
+	prepare(layout, "stop.txt");
+	close_file(open_file("stop2.txt", 1));
+	writer = open_file("stop2.txt", 0);
+	reader = open_file("stop.txt", 0);
+	now = START + 100;
+	write_file(writer, 1000, 0, 1);
+	inode = find(mounted, "stop.txt");
+	fail_all = 1;
+	error = inode->i_op->truncate(inode, 0);
+	fail_all = 0;
+	check_number("stopped volume: truncate", (uint64_t)error, EIO);
+
+	/* It can still be read. */
+	check_number("stopped volume: read", (uint64_t)reader->f_ops->pread(reader, bytes, sizeof(bytes), 0), sizeof(bytes));
+
+	/* What an open file owes is lost, and its fsync and its close say so. */
+	check_number("stopped volume: fsync", (uint64_t)writer->f_ops->fsync(writer), EROFS);
+	check_number("stopped volume: close", (uint64_t)writer->f_ops->close(writer), EROFS);
+	inode_release(writer->f_inode);
+	free(writer);
+	reader->f_flags.value = O_RDONLY;
+	close_file(reader);
+	inode_release(inode);
+
+	/* Nothing more is owed. */
+	check_number("stopped volume: sync", (uint64_t)fat_filesystem_type.sync(mounted), 0);
+	check_number("stopped volume: stored size", (uint64_t)stored("stop.txt").st_size, 1000);
+}
+
 int
 main(void)
 {
@@ -1038,6 +1231,11 @@ main(void)
 		test_read_only_mount,
 		test_clock_out_of_range,
 		test_directory,
+		test_failed_close_then_write,
+		test_two_failed_closes,
+		test_failed_close_then_fsync,
+		test_failed_close_then_evict,
+		test_stopped_volume,
 	};
 	size_t i;
 	size_t n;
