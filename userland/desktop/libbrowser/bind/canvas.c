@@ -215,11 +215,17 @@ static void canvas_sync_size(struct canvas_context *context, int force, int *not
 static void canvas_notify(struct vm_realm *realm, struct canvas_context *context, int note);
 static int canvas_integer_argument(struct vm_realm *realm, const vm_value *args, unsigned count, unsigned index, int64_t *value);
 
-/* The state of a context: its cell traces the element it belongs to, and lets go of its pixels at its end. */
-static const struct vm_cell_type canvas_context_type = { "canvas-context", canvas_context_trace, canvas_context_finalize, 0 };
+/*
+ * The state of a context: its cell traces the element it belongs to, and lets go of its pixels at its end.  It never
+ * moves: the layout, the display lists and the list of the spares hold the addresses of its picture and its surface.
+ */
+static const struct vm_cell_type canvas_context_type = { "canvas-context", canvas_context_trace, canvas_context_finalize, VM_CELL_PRETENURE };
 
-/* A gradient or a pattern: its cell traces its object and element, and lets go of its stops or picture at its end. */
-static const struct vm_cell_type canvas_source_type = { "canvas-source", canvas_source_trace, canvas_source_finalize, 0 };
+/*
+ * A gradient or a pattern: its cell traces its object and element, and lets go of its stops or picture at its end.  It
+ * never moves: the paints of the contexts hold the address of its source, and the source that of the cell.
+ */
+static const struct vm_cell_type canvas_source_type = { "canvas-source", canvas_source_trace, canvas_source_finalize, VM_CELL_PRETENURE };
 
 /*
  * The natives of the prelude that this file adds.  The table is constant
