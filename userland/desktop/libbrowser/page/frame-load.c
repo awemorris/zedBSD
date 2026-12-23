@@ -3711,7 +3711,7 @@ frame_load_inline(
 }
 
 /*
- * Runs only actual lowercase HTML-namespace scripts from the fully validated native XML tree, and gives the window the
+ * Runs only actual lowercase HTML-namespace classic scripts from the fully validated native XML tree, and gives the window the
  * pragmas of its meta elements, in the document's order as a parser would: a policy governs the scripts after it.
  */
 static int
@@ -3724,6 +3724,7 @@ frame_load_xml_scripts(
 	int script;
 	int meta;
 	int inert;
+	int module;
 	int error;
 
 	/* A saved traversal node remains precise while a preceding script mutates the tree. */
@@ -3755,9 +3756,13 @@ frame_load_xml_scripts(
 		walk = bind_following(walk, &window->document->node);
 		if (walk != NULL)
 			root = &walk->cell;
-		error = 0;
+		/* A script runs as the HTML parser of a frame runs one, its file or its text; a module does not run here. */
+		module = 0;
 		if (script)
-			error = bind_run_inline_script(window, element);
+			module = page_script_module(element);
+		error = 0;
+		if (script && !module)
+			error = frame_load_inline(window, element, 1U, 1U);
 		else if (meta)
 			error = bind_csp_meta(window, element);
 		if (error != 0) {
@@ -3769,7 +3774,7 @@ frame_load_xml_scripts(
 	/* The active realm root protects the current script; release traversal ownership after callbacks. */
 	vm_heap_remove_root(window->realm->heap, &root);
 
-	/* Succeeded: only validated namespace-eligible supported inline code executed. */
+	/* Succeeded: only validated namespace-eligible classic scripts executed. */
 	return 0;
 }
 
