@@ -14170,8 +14170,9 @@ cascade_counted_mark(
 
 /*
  * What a change of the states of the user's doings in the document's user_changing restyles: the siblings an element counted by
- * them moves (when the S of an :nth-child(of S) names one of them), the elements a :has() that reads them is asked of, and what the selectors that name them reach.  No form, validity
- * or direction reads them.  With CSS_RESTYLE_MARKED in the answer, elements other than this one were marked.
+ * them moves (when the S of an :nth-child(of S) names one of them), the elements a :has() that reads them is asked of, and what
+ * the selectors that name them reach.  No form, validity or direction reads them.  With CSS_RESTYLE_MARKED in the answer,
+ * elements other than this one were marked.
  */
 static unsigned
 cascade_user_change(
