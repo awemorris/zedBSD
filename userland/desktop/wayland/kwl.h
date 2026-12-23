@@ -3169,6 +3169,10 @@ int kwl_admin_ask_motion(struct kwl_server *server);
 int kwl_admin_ask_holds(struct kwl_server *server);
 void kwl_admin_ask_power(struct kwl_server *server);
 
+/* The system dialogs, which take every input: whether one shows, and whether it holds the input (system-dialog.c). */
+int kwl_system_dialog_showing(void);
+int kwl_system_dialog_holds(struct kwl_server *server);
+
 /* The pairing's window (bluetooth-ask.c, ws143-p006). */
 void kwl_bluetooth_ask_take(struct kwl_server *server, const struct kl_backend_bluetooth_question *question);
 void kwl_bluetooth_ask_tick(struct kwl_server *server, unsigned reachable);

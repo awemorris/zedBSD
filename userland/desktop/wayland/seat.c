@@ -278,8 +278,8 @@ kwl_seat_focus(
 	/* A popup holding the grab has the keyboard of its client's window (popup.c). */
 	target = kwl_popup_focus(server, target);
 
-	/* No client has the keyboard while the admin dialog shows (admin-ask.c); it comes back when the dialog closes. */
-	showing = kwl_admin_ask_showing();
+	/* No client has the keyboard while a system dialog shows (system-dialog.c); it comes back when the dialog closes. */
+	showing = kwl_system_dialog_showing();
 	if (showing)
 		target = NULL;
 
@@ -343,8 +343,8 @@ kwl_seat_pointer_update(
 		base = server->focus;
 	}
 
-	/* No surface has the pointer while the admin dialog shows (admin-ask.c). */
-	showing = kwl_admin_ask_showing();
+	/* No surface has the pointer while a system dialog shows (system-dialog.c). */
+	showing = kwl_system_dialog_showing();
 	if (showing)
 		base = NULL;
 
@@ -959,8 +959,8 @@ seat_axis(
 		return;
 	}
 
-	/* The wheel goes nowhere while the admin dialog shows (admin-ask.c). */
-	held = kwl_admin_ask_holds(server);
+	/* The wheel goes nowhere while a system dialog holds the input (system-dialog.c). */
+	held = kwl_system_dialog_holds(server);
 	if (held)
 		return;
 
