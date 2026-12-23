@@ -1462,8 +1462,8 @@ int bind_clipboard_fire(struct bind_window *window, struct dom_node *target, int
  * The selection of a window's document.  bind_selection_points gives its
  * range's start and end and whether the focus is the start (backward),
  * returning 0 without a selection in the document; bind_selection_place
- * collapses it at a point (a press), and bind_selection_text appends its
- * text, both through the prelude.
+ * collapses it at a point (a press) or empties it (node NULL), and
+ * bind_selection_text appends its text, both through the prelude.
  */
 int bind_selection_points(struct bind_window *window, struct dom_node **start, uint32_t *start_offset, struct dom_node **end, uint32_t *end_offset, int *backward);
 int bind_selection_place(struct bind_window *window, struct dom_node *node, uint32_t offset);

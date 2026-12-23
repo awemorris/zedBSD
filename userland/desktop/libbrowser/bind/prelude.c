@@ -5917,7 +5917,11 @@ prelude_set_animation_hook(
 	return 0;
 }
 
-/* selectionChanged(range, backward): the Range the document's selection holds now (null when it is empty). */
+/*
+ * selectionChanged(range, backward, paint): the Range the document's
+ * selection holds now (null when it is empty), and whether what is painted
+ * of it changes.
+ */
 static int
 prelude_selection_changed(
 	struct vm_realm *realm,
@@ -5928,6 +5932,7 @@ prelude_selection_changed(
 {
 	struct bind_window *window;
 	vm_value range;
+	int paint;
 
 	/* The range the selection holds, kept for the engine to read its points. */
 	UNUSED_PARAMETER(this_value);
@@ -5939,8 +5944,9 @@ prelude_selection_changed(
 		window->selection_range = vm_value_as_cell(range);
 	window->selection_backward = vm_to_boolean(js_argument(args, count, 1));
 
-	/* The page paints it again. */
-	if (window->host.selection_changed != NULL)
+	/* The page paints it again when what it shows of it changes. */
+	paint = vm_to_boolean(js_argument(args, count, 2));
+	if (paint && window->host.selection_changed != NULL)
 		window->host.selection_changed(window->host.context);
 	return 0;
 }
@@ -6012,7 +6018,8 @@ bind_selection_points(
 }
 
 /*
- * Puts the caret of the window's selection at a point.
+ * Puts the caret of the window's selection at a point, or empties the
+ * selection (node NULL).
  */
 int
 bind_selection_place(
@@ -6030,9 +6037,12 @@ bind_selection_place(
 
 	/* The point, as the hook takes it. */
 	arguments[0] = vm_value_int32(0);
-	status = bind_wrap(window, node, &arguments[1]);
-	if (status != 0)
-		return status;
+	arguments[1] = VM_VALUE_NULL;
+	if (node != NULL) {
+		status = bind_wrap(window, node, &arguments[1]);
+		if (status != 0)
+			return status;
+	}
 	arguments[2] = vm_value_number((double)offset);
 
 	/* The hook, and the microtasks its events left. */
@@ -10555,7 +10565,7 @@ bind_install_prelude(
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "setAnimationHook", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
-		status = js_builtin_function(realm, "selectionChanged", 2, prelude_selection_changed, NULL, &function);
+		status = js_builtin_function(realm, "selectionChanged", 3, prelude_selection_changed, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "selectionChanged", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
