@@ -1428,6 +1428,7 @@ tb_create_element(
 		element->content = dom_template_content_create(element);
 		if (element->content == NULL)
 			parser_nomem(p);
+		dom_node_barrier(&element->node, element->content);
 	}
 
 	/* A details element made open tells of it (its toggle), as one opened later does. */
@@ -1490,6 +1491,7 @@ tb_create_element_for_tag(
 		element->content = dom_template_content_create(element);
 		if (element->content == NULL)
 			parser_nomem(p);
+		dom_node_barrier(&element->node, element->content);
 	}
 
 	/* The caller takes the detached element. */

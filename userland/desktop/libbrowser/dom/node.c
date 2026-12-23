@@ -441,6 +441,32 @@ dom_append_child(
 }
 
 /*
+ * The write barrier after the links around a child changed, while its own
+ * links still name its neighbours: each of the four may have gained one of
+ * the others.
+ */
+static void
+node_link_barrier(
+	struct dom_node *parent,
+	struct dom_node *child)
+{
+	struct vm_heap *heap;
+
+	/* The child names its parent and neighbours, and the parent one of them. */
+	heap = parent->document->heap;
+	vm_heap_barrier(heap, &child->cell, parent);
+	vm_heap_barrier(heap, &parent->cell, child);
+	if (child->previous != NULL) {
+		vm_heap_barrier(heap, &child->cell, child->previous);
+		vm_heap_barrier(heap, &child->previous->cell, child);
+	}
+	if (child->next != NULL) {
+		vm_heap_barrier(heap, &child->cell, child->next);
+		vm_heap_barrier(heap, &child->next->cell, child);
+	}
+}
+
+/*
  * Inserts a node into parent before reference (at the end when reference
  * is NULL), taking it from where it was.
  */
@@ -471,6 +497,7 @@ dom_insert_before(
 	} else {
 		parent->first_child = child;
 	}
+	node_link_barrier(parent, child);
 	dom_changes_linked(child);
 
 	/* A child-list change or new connection retires current inline source identities. */
@@ -537,6 +564,7 @@ dom_remove(
 	} else {
 		parent->last_child = child->previous;
 	}
+	node_link_barrier(parent, child);
 
 	/* The node is detached. */
 	child->parent = NULL;
@@ -1160,6 +1188,7 @@ dom_element_attach_attr(
 
 	/* The element follows the Document the Attr is made in. */
 	attr->node.document = element->node.document;
+	dom_node_barrier(&attr->node, attr->node.document);
 
 	/* The attribute that has the same expanded name is the one that leaves. */
 	existing = dom_element_find_attribute_same(element, &attr->self);
@@ -1183,6 +1212,7 @@ dom_element_attach_attr(
 		existing->attr = attr;
 		attr->owner = element;
 		dom_attribute_barrier(&element->node, existing);
+		dom_node_barrier(&attr->node, element);
 		if (existing->ns == DOM_NS_NONE)
 			dom_select_attribute_changed(element, existing->name, 1, 1);
 		node_attribute_changed(element, existing->ns, existing->name, old_value);
@@ -1203,7 +1233,8 @@ dom_element_attach_attr(
 	record->namespace_uri = attr->self.namespace_uri;
 	record->attr = attr;
 	attr->owner = element;
-	dom_node_barrier(&element->node, record->namespace_uri);
+	dom_attribute_barrier(&element->node, record);
+	dom_node_barrier(&attr->node, element);
 
 	/* The addition is reported, with no earlier value. */
 	error = node_attribute_notify(element, record->name, record->ns, record->namespace_uri, NULL);
@@ -1613,14 +1644,15 @@ node_trace(
 		vm_heap_mark(heap, &node->child_nodes_collection->cell);
 
 	/* Marks the document, the parent, the neighbours and the children's ends. */
-	if (node->document != NULL) {
+	if (node->document != NULL)
 		vm_heap_mark(heap, &node->document->node.cell);
-		if (node->document->context != NULL)
-			vm_heap_mark(heap, node->document->context);
-	}
 
 	/* Script-created Documents retain cached binding objects without raw Window owners. */
 	if (node->type == DOM_DOCUMENT) {
+		/* The realm it belongs to: the document alone marks it, as its fields are found by its own trace. */
+		if (node->document->context != NULL)
+			vm_heap_mark(heap, node->document->context);
+
 		/* The subtrees it keeps for the layouts made before. */
 		for (index = 0; index < node->document->kept_count; index++)
 			vm_heap_mark(heap, &node->document->kept[index].node->cell);
@@ -1979,6 +2011,7 @@ dom_shadow_attach(
 	root->closed = closed;
 	root->delegates_focus = delegates_focus;
 	host->shadow_root = &root->node;
+	dom_node_barrier(&host->node, root);
 	host->node.document->shadow_attached = 1;
 	dom_note_change(&host->node, DOM_CHANGE_SHADOW, NULL, NULL);
 
