@@ -3623,6 +3623,7 @@ page_transition_report(
 	int moving;
 	int covered;
 	int based;
+	int shown;
 	int have_base;
 	int added;
 	int changed;
@@ -3706,6 +3707,7 @@ page_transition_report(
 		taken = style;
 		taken_key = key;
 		how = PAGE_KEY_SHOWN;
+		shown = 0;
 		if (moving) {
 			changed = 0;
 			if (have_base) {
@@ -3726,11 +3728,21 @@ page_transition_report(
 			}
 		} else {
 			changed = record->animated == PAGE_KEY_SHOWN;
+			shown = 1;
 		}
 		smooth = bind_computed_smooth(compared, entry->property);
 		changed = changed && !added && !ticked && record->pass + 1U == pass->number && record->key != compared_key &&
 		    record->zoom == compared->zoom_base;
 		if (changed && !entry->discrete && !bind_computed_smooth_between(entry->property, record->smooth, smooth))
+			record->born = pass->number;
+
+		/*
+		 * A value the motions move starts its events only when they started its transition: they start it from the value shown now,
+		 * which (while one runs) can hold items the value before lacks, so that the new one cannot be reached from it.  The value
+		 * jumps then, and the transition that ran is cancelled.
+		 */
+		if (changed && shown && !entry->discrete && entry->motion >= 0 && entry->duration > 0.0 && pass->page->motions != NULL &&
+		    !css_motions_channel_runs(pass->page->motions, element, entry->motion))
 			record->born = pass->number;
 
 		/*
