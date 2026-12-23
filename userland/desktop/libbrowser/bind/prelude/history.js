@@ -765,6 +765,8 @@
       // What a link or a form of another window sends here is kept by the native for the one navigation it makes (no page
       // reads or makes it); the caller's own members are read as its own, never through a prototype.
       given = native.takeNavigation();
+      // What was sent is for the URL it was sent with: a page's own assign that goes elsewhere takes none of it.
+      if (given && given.url !== url) given = null;
       source = OBJECT_HAS_OWN(o, 'sourceElement') ? o.sourceElement : given ? given.sourceElement : undefined;
       formData = OBJECT_HAS_OWN(o, 'formData') ? o.formData : given ? given.formData : undefined;
       post = OBJECT_HAS_OWN(o, 'post') ? o.post : given ? given.post : null;
@@ -1322,7 +1324,7 @@
       // The element that started it (for the navigate event) and a POST's entries and body go with the navigation of the window
       // that is navigated, through the native: a property of that window could be read, or made, by its page.
       post = extra && OBJECT_HAS_OWN(extra, 'post') ? extra.post : null;
-      carried = source || formData || post ? { __proto__: null, sourceElement: source || undefined, formData: formData, post: post } : null;
+      carried = source || formData || post ? { __proto__: null, url: u, sourceElement: source || undefined, formData: formData, post: post } : null;
       // Entries and a body that cannot be handed over are not sent as a GET in their place.
       if (carried && !native.giveNavigation(w, carried) && (formData || post)) return false;
       // Whatever the navigation does with it, the window's next one is not this one.

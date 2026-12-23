@@ -589,7 +589,7 @@ static void view_page_adopt(struct browser_view *view, struct page *page);
 static int view_start_load(struct browser_view *view, const char *path, int step, size_t history_index, const char *referrer, int policy, const char *initiator);
 static void view_document_arrived(void *context, struct net_request *request);
 static void view_document_progress(void *context, struct net_request *request);
-static void view_arrival_head(struct browser_view *view, const struct net_progress *progress);
+static void view_arrival_head(struct browser_view *view, struct net_request *request, const struct net_progress *progress);
 static void view_arrival_start(struct browser_view *view);
 static void view_arrival_grow(struct browser_view *view, const unsigned char *bytes, size_t length);
 static void view_arrival_finish(struct browser_view *view, const unsigned char *bytes, size_t length, const char *url, const char *mime, size_t mime_length);
@@ -6688,6 +6688,7 @@ view_start_request(
 	if (copy == NULL)
 		return ENOMEM;
 	view->arrived_no_store = 0;
+	view->arrived_posted = 0;
 	view->arrived_sandbox = 0;
 	free(view->arrived_headers);
 	view->arrived_headers = NULL;
@@ -6829,6 +6830,9 @@ view_document_arrived(
 	reason = "";
 	kept = view_keeps_page(view, response, url, &reason);
 	if (kept != 0) {
+		/* Nothing read of it as it came goes on. */
+		view_prefetch_clear(view);
+		view_parse_discard(view);
 		path = view->pending_path;
 		view->pending_path = NULL;
 		free(view->pending_referrer);
@@ -6916,7 +6920,7 @@ view_document_progress(
 
 	/* The head decides whether it may be read as it comes. */
 	if (progress.head && view->arrival == VIEW_ARRIVAL_AWAITED)
-		view_arrival_head(view, &progress);
+		view_arrival_head(view, request, &progress);
 
 	/* Its bytes wait until the first three tell the encoding, then go to the page that parses them. */
 	if (view->arrival == VIEW_ARRIVAL_HEAD && progress.bytes.length != 0) {
@@ -6941,6 +6945,7 @@ view_document_progress(
 static void
 view_arrival_head(
 	struct browser_view *view,
+	struct net_request *request,
 	const struct net_progress *progress)
 {
 	enum dom_document_content content;
@@ -6982,6 +6987,9 @@ view_arrival_head(
 		return;
 	view->arrived_timing = progress->timing;
 	view->arrived_no_store = no_store;
+
+	/* The head is the final answer's, so the request's method is the one that brought it. */
+	view->arrived_posted = net_request_posted(request);
 	view->arrived_status = progress->status;
 	view->arrived_sandbox = page_policy_sandbox(headers, length);
 
