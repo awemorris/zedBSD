@@ -28,6 +28,9 @@
 #define HID_NONCE		8U
 #define HID_INIT_ANSWER		17U
 
+/* How long this program's INIT answer is still read after a CHANNEL_BUSY. */
+#define HID_BUSY_WAIT_MS	100U
+
 static int hid_send(struct pk_hid *hid, uint32_t channel, uint8_t command, const uint8_t *data, size_t size);
 static int hid_receive(struct pk_hid *hid, uint32_t channel, uint8_t *command, uint8_t *data, size_t capacity,
     size_t *size, uint64_t deadline, pk_hid_keepalive_t keepalive, void *keepalive_context);
@@ -40,7 +43,8 @@ static void hid_put_be32(uint8_t *bytes, uint32_t value);
 /*
  * Takes a channel of a key: INIT on the broadcast channel with a random
  * nonce, and the answer that carries the same nonce.  Returns 0, ETIMEDOUT,
- * EPROTO for a key whose answer is not INIT's, or the reports' error.
+ * EBUSY for a key that answered CHANNEL_BUSY and then nothing for a while,
+ * EPROTO for a key whose new channel is not one, or the reports' error.
  */
 int
 pk_hid_open(
@@ -51,9 +55,11 @@ pk_hid_open(
 	uint8_t nonce[HID_NONCE];
 	uint8_t answer[HID_INIT_ANSWER + 16U];
 	uint64_t deadline;
+	uint64_t now;
 	uint8_t command;
 	size_t size;
 	int same;
+	int busy;
 	int error;
 
 	/* The reports, and a nonce of its own. */
@@ -70,10 +76,25 @@ pk_hid_open(
 
 	/* Its answer: the broadcast channel's INIT with this nonce (another program's answer is skipped). */
 	deadline = hid_now_ms() + timeout_ms;
+	busy = 0;
 	for (;;) {
 		error = hid_receive(hid, PK_HID_BROADCAST, &command, answer, sizeof(answer), &size, deadline, NULL, NULL);
+		if (error == ETIMEDOUT && busy)
+			return EBUSY;
 		if (error != 0)
 			return error;
+
+		/*
+		 * A key held by another program answers INIT with CHANNEL_BUSY.  An ERROR carries no nonce, so it
+		 * may be the answer to another program's INIT: this one's is waited for a while more.
+		 */
+		if (command == PK_HID_ERROR && size >= 1U && answer[0] == PK_HID_ERR_CHANNEL_BUSY) {
+			busy = 1;
+			now = hid_now_ms();
+			if (deadline > now + HID_BUSY_WAIT_MS)
+				deadline = now + HID_BUSY_WAIT_MS;
+			continue;
+		}
 		if (command != PK_HID_INIT || size < HID_INIT_ANSWER)
 			continue;
 		same = memcmp(answer, nonce, sizeof(nonce));
