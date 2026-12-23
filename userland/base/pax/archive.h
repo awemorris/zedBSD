@@ -270,6 +270,9 @@ int read_all(FILE *file, void *buffer, size_t length);
 /* Copies length bytes from one stream to another; returns 0, or -1. */
 int copy_stream(FILE *input, FILE *output, uint64_t length);
 
+/* Writes the length bytes a file has to the archive, zeros for what cannot be read; returns 0, or -1. */
+int copy_file_contents(FILE *input, const char *name, uint64_t length);
+
 /* Tells whether 76 bytes are the header of a cpio archive's member. */
 int cpio_header_is_valid(const unsigned char *bytes);
 

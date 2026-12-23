@@ -1279,10 +1279,16 @@ copy_operands(
 	 * its source, which is found from the directory the copy began in.
 	 */
 	copy_source_directory = saved_directory;
-	(void)read_archive(1, NULL, 0);
+	error = read_archive(1, NULL, 0);
 	copy_source_directory = -1;
 	skip_substitutions = 0;
 	forget_copy_sources();
+
+	/* A copy that stopped before the last file is a failure of its own. */
+	if (error < 0)
+		fprintf(stderr, "pax: archive read failed\n");
+	if (error != 0)
+		exit_status = 1;
 
 	/* Handles a failed fchdir operation. */
 	if (fchdir(saved_directory) != 0) {
@@ -1962,7 +1968,7 @@ write_member(
 	/* Handles a failed write all operation. */
 	if (write_all(archive_file, &header, sizeof(header)) != 0 ||
 	    (input != NULL &&
-	     copy_stream(input, archive_file, (uint64_t)size) != 0) ||
+	     copy_file_contents(input, stored_name, (uint64_t)size) != 0) ||
 	    pad_output((uint64_t)size) != 0) {
 		warn_path("write archive member", stored_name);
 		goto failed;
@@ -3090,6 +3096,61 @@ copy_stream(
 	}
 
 	/* Reports successful completion. */
+	return 0;
+}
+
+/*
+ * Writes the contents of a file that is archived with the size its header
+ * tells.  When the file ends before that (it was cut short in the meantime)
+ * or cannot be read, that is reported, and zeros stand for the rest: the next
+ * member has to begin where the header says.  Returns 0, or -1 when the
+ * archive cannot be written.
+ */
+int
+copy_file_contents(
+	FILE *input,
+	const char *name,
+	uint64_t length)
+{
+	unsigned char buffer[16384];
+	size_t wanted;
+	size_t count;
+	int cut_short;
+	int failed;
+	int error;
+
+	/* Each piece, of the file as long as it has any. */
+	cut_short = 0;
+	while (length != 0) {
+		wanted = sizeof(buffer);
+		if (length < wanted)
+			wanted = (size_t)length;
+		count = 0;
+		if (!cut_short)
+			count = fread(buffer, 1, wanted, input);
+
+		/* The first piece that is not whole tells that the file is not. */
+		if (count < wanted && !cut_short) {
+			failed = ferror(input);
+			if (failed) {
+				warn_path("read", name);
+			} else {
+				fprintf(stderr, "%s: %s: the file shrank by %llu bytes, which are zeros in the archive\n",
+					program_name, name, (unsigned long long)(length - count));
+				exit_status = 1;
+			}
+			cut_short = 1;
+		}
+
+		/* Zeros take the place of what is missing. */
+		memset(buffer + count, 0, wanted - count);
+		error = write_all(archive_file, buffer, wanted);
+		if (error != 0)
+			return -1;
+		length -= wanted;
+	}
+
+	/* Succeeded: the archive has as many bytes as the header tells. */
 	return 0;
 }
 

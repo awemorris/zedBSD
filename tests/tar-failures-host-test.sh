@@ -34,6 +34,22 @@ cp "$WORK/bin/pax" "$WORK/bin/tar"
 TAR=$WORK/bin/tar
 PAX=$WORK/bin/pax
 
+# The same program with reads and flushes that can be made to fail.
+mkdir -p "$WORK/failing"
+$CC -std=c11 -D_DEFAULT_SOURCE -D_GNU_SOURCE -O1 -g -Wall -Wextra -Werror \
+    -fsanitize=address,undefined -fno-sanitize-recover=all -I"$ROOT" \
+    -c "$ROOT/tests/tar-failures-host-stdio.c" -o "$WORK/failing/stdio.o" >"$WORK/build.log" 2>&1 &&
+$CC -std=c11 -D_DEFAULT_SOURCE -D_GNU_SOURCE -O1 -g -Wall -Wextra -Werror \
+    -fsanitize=address,undefined -fno-sanitize-recover=all -I"$ROOT" \
+    -Dfread=pax_test_fread -Dferror=pax_test_ferror -Dfflush=pax_test_fflush \
+    "$SOURCE"/*.c "$WORK/failing/stdio.o" -o "$WORK/failing/pax" >>"$WORK/build.log" 2>&1 || {
+	echo "BUILD FAILED"
+	cat "$WORK/build.log"
+	exit 1
+}
+cp "$WORK/failing/pax" "$WORK/failing/tar"
+FAILING=$WORK/failing
+
 FAILED=0
 # report NAME EXPECTED GOT: PASS when the two are the same.
 report() {
@@ -255,6 +271,48 @@ if [ ! -r "shut/$long" ]; then
 	    "$(cd shut && run "$PAX" -rw "$long" next ../kept)$(ls kept)"
 fi
 chmod 600 "shut/$long"
+
+# A file that ends early, or that cannot be read to its end, is made up with
+# zeros, so that the next member stands where the header says.  The archive
+# goes to a pipe that is full long before the end of the file, which is cut
+# before more is read.
+mkdir -p cut
+echo next >cut/next
+for format in "tar 2" "pax 1" "cpio 1"; do
+	status=${format#* }
+	format=${format% *}
+	head -c 2000000 /dev/zero | tr '\0' s >cut/shrunk
+	(
+		cd cut || exit 1
+		case $format in
+		tar) "$TAR" -c -f - shrunk next ;;
+		*) "$PAX" -w -x "$format" shrunk next ;;
+		esac
+		echo $? >../status
+	) 2>err | { head -c 76 && truncate -s 500000 cut/shrunk && cat; } >cut.$format
+	program=pax
+	[ "$format" = tar ] && program=tar
+	report "$format: a file that shrinks" \
+	    "$status $program: shrunk: the file shrank by 1500000 bytes, which are zeros in the archive" "$(cat status) $(cat err)"
+	report "$format: the archive of it" "next shrunk 500000 s, 1500000 zeros, next" \
+	    "$(echo $("$TAR" -t -f cut.$format | sort)) $("$TAR" -x -O -f cut.$format shrunk | tr -d '\0' | wc -c) s, $("$TAR" -x -O -f cut.$format shrunk | tr -d s | wc -c) zeros, $("$TAR" -x -O -f cut.$format next)"
+done
+size=$(wc -c <src/big)
+for program in tar pax; do
+	status=2
+	[ "$program" = pax ] && status=1
+	report "$program: a file that cannot be read to its end" "$status: $program: read big: Input/output error|a big 49998" \
+	    "$(cd src && PAX_TEST_READ_LIMIT=50000 && export PAX_TEST_READ_LIMIT &&
+	    if [ $program = tar ]; then run "$FAILING/tar" -c -f ../cut.tar a big; else run "$FAILING/pax" -w -f ../cut.tar a big; fi)$(echo $("$TAR" -t -f cut.tar | sort)) $("$TAR" -x -O -f cut.tar big | tr -d '\0' | wc -c)"
+	report "$program: the size of it" "$size" "$("$TAR" -x -O -f cut.tar big | wc -c)"
+done
+mkdir -p stopped
+report "pax -rw: a copy that cannot be read back" "1: pax: archive read failed|" \
+    "$(cd src && PAX_TEST_READ_LIMIT=$size && export PAX_TEST_READ_LIMIT && run "$FAILING/pax" -rw big ../stopped)"
+yes a | head -n 5000 >list
+(cd src && "$TAR" -c -f ../many.tar -T ../list)
+report "-t: standard output is not written whole" "tar: standard output was not written whole 2" \
+    "$(echo $(PAX_TEST_FLUSH=1 "$FAILING/tar" -t -f many.tar 2>&1 >/dev/full; echo $?))"
 
 # --no-recursion holds for the operands after it, until --recursion.
 report "--no-recursion: every operand" "a d l" "$(names --no-recursion a d l)"

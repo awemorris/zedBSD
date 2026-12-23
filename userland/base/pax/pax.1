@@ -119,6 +119,7 @@ Success.
 .TP
 1
 An error, for example a file or the archive could not be read, or a member could not be extracted, or the list could not be written, or nothing in the archive matched a \fIpattern\fR (except with \fB\-c\fR), which is reported.
+A file that shrinks while it is archived, or cannot be read to its end, is in the archive with zeros in place of the rest.
 .TP
 2
 The usage was wrong.
