@@ -298,6 +298,51 @@ page_resolve_document(
 }
 
 /*
+ * Tells whether a url() that names an element (a paint server, a clip path) names it in the document the reference is
+ * in, from its text before the fragment: none, or one that resolves against the document's URL to that URL but for the
+ * fragment.  Another names an element of a document that is not loaded, so nothing.
+ */
+int
+page_reference_local(
+	struct dom_document *document,
+	const char *text,
+	size_t length)
+{
+	struct wb_buffer own;
+	struct wb_buffer named;
+	struct net_url self;
+	struct net_url target;
+	int same;
+
+	/* Spaces around the text are not part of it. */
+	while (length != 0 && (unsigned char)text[0] <= 0x20U) {
+		text++;
+		length--;
+	}
+	while (length != 0 && (unsigned char)text[length - 1U] <= 0x20U)
+		length--;
+	if (length == 0)
+		return 1;
+
+	/* The document's URL and the text resolved against it, each without its fragment. */
+	same = 0;
+	wb_buffer_init(&own);
+	wb_buffer_init(&named);
+	if (bind_document_url(document, 0, &own) == 0 && net_url_parse(wb_buffer_string(&own), own.length, NULL, &self) == 0) {
+		if (net_url_parse(text, length, &self, &target) == 0) {
+			wb_buffer_clear(&own);
+			if (net_url_serialize(&self, 1, &own) == 0 && net_url_serialize(&target, 1, &named) == 0)
+				same = own.length == named.length && memcmp(own.data, named.data, own.length) == 0;
+			net_url_release(&target);
+		}
+		net_url_release(&self);
+	}
+	wb_buffer_release(&own);
+	wb_buffer_release(&named);
+	return same;
+}
+
+/*
  * Reads what a URL (resolved against a page's location) names, as a
  * script, a stylesheet or an image would: a data: URL's body, a file:
  * URL's file, or an http: URL's response body.  The final URL (after
