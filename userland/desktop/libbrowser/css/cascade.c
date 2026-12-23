@@ -2715,11 +2715,13 @@ css_engine_commit(
 	int ticked;
 	int same;
 	int error;
+	int hidden;
 	size_t at;
 
 	/* Only the thread that holds the lend computes styles. */
 	assert(!cascade_compute_forbidden);
 	assert(record->stop == CSS_STOP_NONE);
+	hidden = style->display == CSS_DISPLAY_NONE;
 
 	/* Whether the kept style was retired only because animations or transitions moved (a new style is not). */
 	cached = engine->style_capacity != 0 && !cascade_animation_suppressed ? cascade_style_slot(engine, element) : NULL;
@@ -2768,6 +2770,10 @@ css_engine_commit(
 		}
 	}
 	engine->work.root_kept = NULL;
+
+	/* One whose display a transition holds after the cascade gave none is inert, with what is below it. */
+	if (hidden && style->display != CSS_DISPLAY_NONE)
+		style->inert = 1;
 
 	/* One a transition of overlay keeps in the top layer after it left it is shown as it was there. */
 	if (style->overlay != 0 && element->popover_open == 0)
@@ -4283,6 +4289,11 @@ cascade_compute_painted(
 	/* overlay is the user agent's: auto in the top layer, none elsewhere (only a transition holds auto after the element left it). */
 	if (error == 0)
 		style->overlay = pseudo == CSS_PSEUDO_ELEMENT_NONE && element->popover_open != 0;
+
+	/* Inert below an inert element, and from an HTML element's own inert attribute. */
+	if (error == 0)
+		style->inert = (parent != NULL && parent->inert != 0) ||
+		    (pseudo == CSS_PSEUDO_ELEMENT_NONE && element->ns == DOM_NS_HTML && dom_attribute_ascii(element, "inert") != NULL);
 
 	/* The color it paints with, from the same custom properties of the animations as the style. */
 	if (error == 0)
@@ -13852,7 +13863,8 @@ cascade_share_begin(
 		if (attribute->ns == DOM_NS_NONE) {
 			if (vm_string_equal(attribute->name, engine->atom_class) || vm_string_equal(attribute->name, engine->atom_id))
 				continue;
-			if (!cascade_share_read(engine, attribute->name) && !cascade_share_hint_named(element, attribute))
+			if (!cascade_share_read(engine, attribute->name) && !cascade_share_hint_named(element, attribute) &&
+			    (element->ns != DOM_NS_HTML || !vm_string_equal_ascii(attribute->name, "inert")))
 				continue;
 		}
 		if (named == CASCADE_SHARE_ATTRIBUTES) {
@@ -23778,7 +23790,7 @@ cascade_attribute_reaches(
 	const struct vm_string *attribute)
 {
 	if (vm_string_equal_ascii(attribute, "lang") || vm_string_equal_ascii(attribute, "contenteditable") ||
-	    vm_string_equal_ascii(attribute, "slot") || vm_string_equal_ascii(attribute, "exportparts"))
+	    vm_string_equal_ascii(attribute, "inert") || vm_string_equal_ascii(attribute, "slot") || vm_string_equal_ascii(attribute, "exportparts"))
 		return 1;
 	if (element->ns != DOM_NS_HTML)
 		return 0;
