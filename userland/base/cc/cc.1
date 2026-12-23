@@ -870,6 +870,12 @@ without a value in a function that returns a value; the later revisions treat
 these as errors whether or not
 .B \-Wall
 is given.
+.IP
+A static function that is used and has no definition in the source is warned
+about without the option, since the link would not find it; an operand that is
+not evaluated, as that of
+.BR sizeof ,
+does not count.
 .TP
 .B \-Werror
 Count every warning about a source as an error: no output is written for that

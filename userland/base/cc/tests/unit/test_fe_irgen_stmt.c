@@ -1048,6 +1048,56 @@ test_irgen_unused_static(void)
 }
 
 /*
+ * Checks the warning about a static function that is used and never defined.
+ *
+ * Expectations: [C17] 6.9p3 asks for a definition of an identifier with
+ * internal linkage that is used, and GCC and clang warn without an option
+ * for each of the first cases; the operand of sizeof and typeof does not
+ * count for them either.  A function that is not kept makes no reference, so
+ * it needs no definition.
+ */
+static void
+test_irgen_undefined_static(void)
+{
+	static const struct {
+		const char *source;
+		unsigned long warnings;
+	} cases[] = {
+		{"static int f(void); int g(void) { return f(); }", 1},
+		{"static int f(void); int (*p)(void) = f;", 1},
+		{"static int f(void); int (*g(void))(void) { return f; }", 1},
+		{"static int f(void); static int h(void) { return f(); } int g(void) { return h(); }", 1},
+		{"static int f(void); int g(void) { extern int f(void); return f() + f(); }", 1},
+		{"static __inline int f(void); int g(void) { return f(); }", 1},
+		{"static int f(void) __asm__(\"other\"); int g(void) { return f(); }", 1},
+		{"static int f(void); static int f2(void); int g(void) { return f() + f2(); }", 2},
+		{"static int f(void);", 0},
+		{"static int f(void); int g(void) { return sizeof(f()); }", 0},
+		{"static int f(void); int g(void) { __typeof__(f()) x = 1; return x; }", 0},
+		{"static int f(void); static int h(void) { return f(); }", 0},
+		{"static int f(void); int g(void) { return f(); } static int f(void) { return 1; }", 0},
+		{"static int f(void); int g(void) { return f(); } int t(void) { return 1; } static int f(void) __attribute__((alias(\"t\")));", 0},
+		{"extern int f(void); int g(void) { return f(); }", 0}
+	};
+	struct fe_test_unit unit;
+	unsigned index;
+	int status;
+
+	for (index = 0; index < sizeof(cases) / sizeof(cases[0]); index++) {
+		status = compile_status("x86_64", cases[index].source, 0, &unit);
+		CHECK_I64(status, 0);
+		CHECK_U64(unit.diag.warning_count, cases[index].warnings);
+		if (unit.diag.warning_count != cases[index].warnings)
+			printf("  undefined static case: %s\n", cases[index].source);
+
+		if (cases[index].warnings != 0)
+			CHECK_I64(fe_test_diag_contains(&unit, "'f' is declared static and used, but never defined"), 1);
+
+		fe_test_close(&unit);
+	}
+}
+
+/*
  * Checks that the unused names of an included file are not warned about while those of the unit's own file are.
  *
  * The header is written to the temporary directory and included by its absolute path.
@@ -1168,6 +1218,7 @@ main(void)
 	test_irgen_statics();
 	test_irgen_tentative();
 	test_irgen_unused_static();
+	test_irgen_undefined_static();
 	test_irgen_unused_in_header();
 	test_irgen_old_style();
 
