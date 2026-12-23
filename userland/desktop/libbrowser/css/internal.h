@@ -1014,7 +1014,7 @@ struct css_rule {
 	const struct css_media *container;
 	/* The @scope the rule is in (NULL for none). */
 	const struct css_scope *scope;
-	/* The cascade layer the rule is in: 1 for the first the sheet names, and so on (0 for none: unlayered rules win). */
+	/* The cascade layer the rule is in: its place from 1 in the sheet's list (css_sheet.layers), 0 for none. */
 	int layer;
 	/* Nonzero for a rule inside @starting-style: it counts only in the starting style of an element with no style to change from. */
 	int starting;
@@ -1083,6 +1083,23 @@ struct css_rule_index {
 	struct css_index_table tags;
 	uint32_t universal_start;
 	uint32_t universal_count;
+};
+
+/*
+ * A cascade layer a sheet names: its own name (an atom, the last word of its path; NULL for an anonymous layer) and the place
+ * from 1 of the layer it is in (0 for none), which is before it in the sheet's list.
+ */
+struct css_layer {
+	struct vm_string *name;
+	int parent;
+	/* Whether a place under no media list names it: its place in the order is then that one's or an earlier one's, whatever names it after. */
+	int settled;
+};
+
+/* One place where a sheet names a layer (its place from 1 in the list), and the media list it is named under (NULL for none). */
+struct css_layer_use {
+	int layer;
+	const struct css_media *media;
 };
 
 /*
@@ -1291,6 +1308,17 @@ struct css_sheet {
 	struct vm_string **imports;
 	struct css_media **import_media;
 	size_t import_count;
+	/*
+	 * The cascade layers the sheet names, each once, and the places that name them, in the order written.  They are ordered
+	 * only among those of the other sheets of the tree, by the engine.  Of each @import: the layer it puts the imported sheet
+	 * in (0 for none), and how many of the places come before the imported sheet's own (the @import's own too).
+	 */
+	struct css_layer *layers;
+	size_t layer_count;
+	struct css_layer_use *layer_uses;
+	size_t layer_use_count;
+	int *import_layers;
+	size_t *import_layer_uses;
 	struct css_font_face *font_faces;
 	size_t font_face_count;
 	struct css_try_rule *try_rules;
