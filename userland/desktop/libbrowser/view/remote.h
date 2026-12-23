@@ -72,14 +72,17 @@ struct paint_scene *view_remotes_scene(void *context, uint64_t frame, layout_uni
  * Hands a pointer's or a key's input to a frame (its viewport's place for
  * a pointer), on the page's own thread: type is the DOM's event type
  * ("mousemove", "mousedown", "mouseup", "wheel", "keydown", "keyup"), or "leave" when the mouse leaves the frame.
- * Reports 0, or ENOENT when it has ended.
+ * A press (mousedown, or a tap's below) that was handed over makes the frame the
+ * keys' until it said whether it took the focus (view_remotes_focus, which runs
+ * before a press, so that what the frame hears of the focus is in order).
+ * Reports 0, ENOENT when the frame has ended, ENOBUFS when it has too much to do yet, or ENOMEM.
  */
 int view_remotes_pointer(struct view_remotes *remotes, uint64_t frame, const char *type, const struct page_pointer *pointer);
 
 /*
  * Hands a finger's input to a frame (its viewport's place), on the page's own thread: what is PAGE_TOUCH_DOWN to
  * PAGE_TOUCH_CANCEL for the finger's pointer events, or VIEW_REMOTE_TAP_PRESS and VIEW_REMOTE_TAP_RELEASE for the
- * mouse events of its tap; contact is the finger's number.  Reports 0, or ENOENT when the frame has ended.
+ * mouse events of its tap; contact is the finger's number.  Reports what view_remotes_pointer reports.
  */
 #define VIEW_REMOTE_TAP_PRESS 4
 #define VIEW_REMOTE_TAP_RELEASE 5
@@ -90,7 +93,8 @@ int view_remotes_touch(struct view_remotes *remotes, uint64_t frame, int what, u
  * it what the view does with a key of the page: text is what the key types
  * (NULL or empty for none), and history the view's own action of the key (a
  * VIEW_HISTORY_), which the frame asks the view for when its page left the key
- * alone.  Reports 0, or ENOENT when the frame has ended.
+ * alone.  Reports 0, ENOENT when the frame has ended, and ENOBUFS (it has too
+ * much to do yet) or ENOMEM when the key is lost: it is not the page's then.
  */
 int view_remotes_key(struct view_remotes *remotes, uint64_t frame, const char *type, const char *key, const char *code, const char *text, int repeat, unsigned modifiers, int history);
 
@@ -103,8 +107,15 @@ int view_remotes_key(struct view_remotes *remotes, uint64_t frame, const char *t
  */
 uint64_t view_remotes_focus(struct view_remotes *remotes, struct page *page, int window_focused);
 
-/* A press went into a frame (0: into the page), on the page's own thread: the keys go to it until it said whether it took the focus. */
-void view_remotes_pressed(struct view_remotes *remotes, uint64_t frame);
+/* A press went into the page, on the page's own thread: no frame that a press went into before has the keys for it. */
+void view_remotes_page_pressed(struct view_remotes *remotes);
+
+/*
+ * Whether what the person did at a time (wb_stats_now_us's clock) was meant for
+ * the document a frame shows, on the page's own thread: 0 when the frame was
+ * given a document of another agent since.
+ */
+int view_remotes_meant(struct view_remotes *remotes, uint64_t frame, int64_t input_us);
 
 /* The calls a page gives its iframes of other origins through (frames.c's table holds them). */
 int view_remotes_load(void *context, struct page *page, struct dom_element *element, const struct page_remote_response *response);

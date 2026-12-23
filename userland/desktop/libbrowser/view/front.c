@@ -2455,7 +2455,10 @@ front_execute(
 			error = browser_view_scroll_end(view, (uint32_t)item->sequence);
 		break;
 	case FRONT_KEY:
+		/* The key, with when the person typed it: what has the focus may have changed while it waited. */
+		view_set_input_time(view, item->pushed_us);
 		error = browser_view_key(view, item->text, item->code, item->typed, item->pressed, item->other, item->modifiers);
+		view_set_input_time(view, 0);
 		break;
 	case FRONT_FOCUS:
 		error = browser_view_focus(view, item->number);

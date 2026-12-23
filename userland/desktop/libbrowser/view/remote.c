@@ -62,10 +62,12 @@
 #include "view/frames.h"
 #include "view/ports.h"
 #include "view/front.h"
+#include "view/stats.h"
 #include "page/page.h"
 #include "bind/internal.h"
 #include "base/base.h"
 #include "base/os-time.h"
+#include "base/stats.h"
 #include "base/thread.h"
 #include "net/net.h"
 #include "userland/desktop/portable.h"
@@ -130,7 +132,8 @@ enum remote_entry_kind {
  * the sender is to the frame: its parent or top, or a window its number names, found among the frames of its parent
  * (source_via BIND_REMOTE_PARENT) or its top (BIND_REMOTE_TOP)), a message for a message port at home in the
  * frame (its tape, the end's number and the message's number), a pointer's input (type, pointer)
- * or a key's (type, key, code, text, repeat, modifiers, history), or a finger's (touch, contact, pointer), or a beforeunload asked
+ * or a key's (type, key, code, text, repeat, modifiers, history, navigation), or a finger's (touch, contact, pointer; the
+ * serial of a press whose answer the view waits for, 0: it waits for none), or a beforeunload asked
  * for (its serial), or a traversal to an entry of the frame's history (its handle), or whether the frame has the focus
  * of the view's page and the view its program's (held, focused), and whether Tab goes into the frame (enter: 1 forward,
  * -1 backward).
@@ -172,12 +175,14 @@ struct remote_entry {
 	struct page_pointer pointer;
 	char *key;
 	char *code;
-	/* What a key types (NULL: nothing), and the view's own action of it (a VIEW_HISTORY_). */
+	/* What a key types (NULL: nothing), the view's own action of it (a VIEW_HISTORY_), and the count of the view's navigations then. */
 	char *text;
 	int history;
+	int64_t navigation;
 	int repeat;
 	unsigned modifiers;
-	/* The focus; a response held is not set for is another agent's document, which begins without the focus. */
+	/* The focus, which a response that moves the frame to another agent (moved) gives its document to begin with. */
+	int moved;
 	int held;
 	int focused;
 	int enter;
@@ -223,7 +228,10 @@ enum remote_focus_op {
  * REMOTE_FOCUS_), that Tab went past an end of the frame (op: backward), and
  * that a key the frame's page left alone asks for an action of the view's (op,
  * a VIEW_HISTORY_).  They say nothing of the key or of what has the focus in the
- * frame, which the parent's page may not know.
+ * frame, which the parent's page may not know.  cluster is the number of the one
+ * whose document said so (one the frame has left is not heard), serial the
+ * press answered, and navigation the count of the view's navigations when it
+ * got the key.
  */
 struct remote_up {
 	struct view_remote *remote;
@@ -233,6 +241,9 @@ struct remote_up {
 	struct bind_tape tape;
 	uint64_t port;
 	int64_t seq;
+	uint64_t cluster;
+	uint64_t serial;
+	int64_t navigation;
 	char *origin;
 	char *target_origin;
 	char *url;
@@ -330,7 +341,8 @@ struct view_cluster {
  *
  * The holder of the view's agent's: element, page (the parent's),
  * runner (the thread of its parent's document), loading (its parent waits
- * for its load).  Under the frames' lock: attached, cluster (the one it is
+ * for its load), moved_us (when it was last given a document of another
+ * agent, on the clock of the program's inputs).  Under the frames' lock: attached, cluster (the one it is
  * to be in; its own lock is held too when it changes), home (the one whose
  * thread has it), width, height, sized
  * (the size changed since the frame laid out), the scene and its scroll,
@@ -356,6 +368,7 @@ struct view_remote {
 	struct page *page;
 	void *runner;
 	int loading;
+	int64_t moved_us;
 	int attached;
 	int width;
 	int height;
@@ -462,12 +475,17 @@ struct view_remotes {
 	int screen_height;
 	/*
 	 * The focus, the holder of the view's agent's: the frame that was told that it has it (0: none), whether the view had its
-	 * program's then, and the frame a press went into that has not said yet whether it took the focus (0: none).  Under the
-	 * lock: focused, the same for the frames' threads.
+	 * program's then, and the frame a press went into that has not said yet whether it took the focus (0: none).  The presses
+	 * that wait for an answer are numbered (press_serial: the last one's); press_first is the first of those that went into
+	 * pressed_frame with none elsewhere since, and press_back says that an earlier one took the focus in vain, which the frame
+	 * is told if the last one takes none.  Under the lock: focused, the same for the frames' threads.
 	 */
 	uint64_t focus_frame;
 	int focus_window;
 	uint64_t pressed_frame;
+	uint64_t press_serial;
+	uint64_t press_first;
+	int press_back;
 	int focused;
 };
 
@@ -564,13 +582,17 @@ static void remote_key(struct view_remote *remote, const struct remote_entry *en
 static void remote_activate(struct view_remote *remote, int space);
 static void remote_focus_set(struct view_remote *remote, const struct remote_entry *entry);
 static void remote_focus_move(struct view_remote *remote, int backward);
-static void remote_focus_take(struct view_remote *remote, int op);
+static void remote_focus_take(struct view_remote *remote, int op, uint64_t serial);
 static void remote_focus_claim(void *context);
-static void remote_focus_decline(struct view_remote *remote);
-static void remote_focus_tell(struct view_remotes *remotes, uint64_t frame, int held, int focused, int enter);
-static void remote_focus_deliver(struct view_remotes *remotes, struct view_remote *remote, int op);
+static void remote_focus_decline(struct view_remote *remote, uint64_t serial);
+static uint64_t remote_press_begin(const struct view_remotes *remotes, uint64_t frame);
+static void remote_press_done(struct view_remotes *remotes, uint64_t frame, uint64_t serial);
+static int remote_focus_tell(struct view_remotes *remotes, uint64_t frame, int held, int focused, int enter);
+static void remote_focus_deliver(struct view_remotes *remotes, struct view_remote *remote, int op, uint64_t serial);
+static void remote_focus_moved(struct view_remotes *remotes, struct view_remote *remote, struct remote_entry *entry);
 static void remote_focus_lost(struct view_remotes *remotes, struct view_remote *remote, struct dom_element *element);
-static void remote_say(struct view_remote *remote, int kind, int op);
+static int remote_say(struct view_remote *remote, int kind, int op, uint64_t serial, int64_t navigation);
+static int64_t remote_navigations(const struct view_remotes *remotes);
 static void remote_menu(struct view_remote *remote, const struct page_pointer *pointer);
 static void remote_loaded_check(struct view_remote *remote);
 static void remote_script_navigation(struct view_remote *remote);
@@ -849,7 +871,7 @@ view_remotes_load(
 
 	/*
 	 * The frame the iframe has shows it next (its relatives' frames counted again), in the agent of the response's origin.  A
-	 * document of another agent does not have the focus the last one had: no key meant for that one goes to it.
+	 * document of another agent has the focus the last one had, and the keys from now on: those meant for the last one are dropped.
 	 */
 	remote = element->frame_remote;
 	if (remote != NULL) {
@@ -858,9 +880,8 @@ view_remotes_load(
 		error = cluster_move(remotes, remote, origin);
 		if (error == 0) {
 			entry.cluster = remote->cluster->number;
-			entry.held = remote->cluster == cluster;
-			if (!entry.held)
-				remote_focus_lost(remotes, remote, element);
+			if (remote->cluster != cluster)
+				remote_focus_moved(remotes, remote, &entry);
 			error = remote_queue(remote, &entry, 0);
 		}
 		if (error != 0) {
@@ -1648,13 +1669,18 @@ view_remotes_deliver(
 
 			break;
 		case REMOTE_UP_FOCUS:
-			remote_focus_deliver(remotes, remote, up->op);
+			/* The answer to a press is the person's doing, and its serial tells whether it is late; a script's claim is its document's. */
+			if (up->op != REMOTE_FOCUS_SCRIPT || up->cluster == remote->cluster->number)
+				remote_focus_deliver(remotes, remote, up->op, up->serial);
 			break;
 		case REMOTE_UP_LEAVE:
-			error = page_focus_leave_frame(remote->page, element, up->op);
+			if (up->cluster == remote->cluster->number)
+				error = page_focus_leave_frame(remote->page, element, up->op);
 			break;
 		case REMOTE_UP_HISTORY:
-			action = up->op;
+			/* A key from before another navigation, or of a document the frame has left, asks for nothing any more. */
+			if (up->cluster == remote->cluster->number && up->navigation == remote_navigations(remotes))
+				action = up->op;
 			break;
 		default:
 			break;
@@ -1738,6 +1764,7 @@ view_remotes_pointer(
 {
 	struct view_remote *remote;
 	struct remote_entry entry;
+	int press;
 	int error;
 
 	/* The entry. */
@@ -1746,6 +1773,11 @@ view_remotes_pointer(
 	snprintf(entry.type, sizeof(entry.type), "%s", type);
 	entry.pointer = *pointer;
 	bind_tape_init(&entry.tape);
+
+	/* A press, whose answer (whether it took the focus) is waited for. */
+	press = strcmp(type, "mousedown") == 0;
+	if (press)
+		entry.serial = remote_press_begin(remotes, frame);
 
 	/* To the frame, if it is there. */
 	error = ENOENT;
@@ -1756,6 +1788,8 @@ view_remotes_pointer(
 		error = remote_queue(remote, &entry, 1);
 
 	wb_mutex_unlock(&remotes->lock);
+	if (press && error == 0)
+		remote_press_done(remotes, frame, entry.serial);
 	return error;
 }
 
@@ -1770,6 +1804,7 @@ view_remotes_touch(
 {
 	struct view_remote *remote;
 	struct remote_entry entry;
+	int press;
 	int error;
 
 	/* The entry. */
@@ -1780,6 +1815,11 @@ view_remotes_touch(
 	entry.pointer = *pointer;
 	bind_tape_init(&entry.tape);
 
+	/* A press, whose answer (whether it took the focus) is waited for. */
+	press = what == VIEW_REMOTE_TAP_PRESS;
+	if (press)
+		entry.serial = remote_press_begin(remotes, frame);
+
 	/* To the frame, if it is there. */
 	error = ENOENT;
 	wb_mutex_lock(&remotes->lock);
@@ -1789,6 +1829,8 @@ view_remotes_touch(
 		error = remote_queue(remote, &entry, 1);
 
 	wb_mutex_unlock(&remotes->lock);
+	if (press && error == 0)
+		remote_press_done(remotes, frame, entry.serial);
 	return error;
 }
 
@@ -1836,6 +1878,7 @@ view_remotes_key(
 	entry.repeat = repeat;
 	entry.modifiers = modifiers;
 	entry.history = history;
+	entry.navigation = remote_navigations(remotes);
 	bind_tape_init(&entry.tape);
 	if (entry.key == NULL || entry.code == NULL || (text != NULL && text[0] != '\0' && entry.text == NULL)) {
 		remote_entry_free(&entry);
@@ -1872,6 +1915,7 @@ view_remotes_focus(
 	struct view_remote *remote;
 	uint64_t frame;
 	int enter;
+	int error;
 
 	/* The frame of the page's focused element, if it is an iframe of another agent's, and whether Tab went into it since the last time. */
 	frame = 0;
@@ -1883,7 +1927,6 @@ view_remotes_focus(
 			frame = remote->number;
 			enter = page->focus_enter;
 		}
-		page->focus_enter = 0;
 	}
 
 	/* The view's program's focus, for the frames that take the page's. */
@@ -1893,13 +1936,21 @@ view_remotes_focus(
 		wb_mutex_unlock(&remotes->lock);
 	}
 
-	/* The change, told to the one that had it, then to the one that has it. */
-	if (frame != remotes->focus_frame && remotes->focus_frame != 0)
-		remote_focus_tell(remotes, remotes->focus_frame, 0, 0, 0);
-	if (frame != 0 && (frame != remotes->focus_frame || window_focused != remotes->focus_window || enter != 0))
-		remote_focus_tell(remotes, frame, 1, window_focused, enter);
-	remotes->focus_frame = frame;
-	remotes->focus_window = window_focused;
+	/* The change, told to the one that had it, then to the one that has it; what could not be told is told the next time. */
+	error = 0;
+	if (frame != remotes->focus_frame && remotes->focus_frame != 0) {
+		error = remote_focus_tell(remotes, remotes->focus_frame, 0, 0, 0);
+		if (error == 0)
+			remotes->focus_frame = 0;
+	}
+	if (error == 0 && frame != 0 && (frame != remotes->focus_frame || window_focused != remotes->focus_window || enter != 0))
+		error = remote_focus_tell(remotes, frame, 1, window_focused, enter);
+	if (error == 0) {
+		remotes->focus_frame = frame;
+		remotes->focus_window = window_focused;
+		if (page != NULL)
+			page->focus_enter = 0;
+	}
 
 	/* A press's frame has the keys until it said whether it took the focus. */
 	if (remotes->pressed_frame != 0)
@@ -1907,20 +1958,86 @@ view_remotes_focus(
 	return frame;
 }
 
-/* A press went into a frame, or into the page (0): the view's agent held. */
+/* A press went into the page (the view's agent held): no frame's answer is waited for any more. */
 void
-view_remotes_pressed(
-	struct view_remotes *remotes,
-	uint64_t frame)
+view_remotes_page_pressed(
+	struct view_remotes *remotes)
 {
-	/* The frame that has the focus already takes none. */
-	remotes->pressed_frame = frame;
-	if (frame == remotes->focus_frame)
-		remotes->pressed_frame = 0;
+	/* An answer that comes later is late. */
+	remotes->pressed_frame = 0;
+	remotes->press_back = 0;
 }
 
-/* Queues for a frame whether it has the focus (the view's agent held); one that ended hears nothing. */
+/*
+ * Tells whether what the person did at a time (on the clock of the program's
+ * inputs) was meant for the document a frame shows now (the view's agent held):
+ * not when the frame was given another agent's since.
+ */
+int
+view_remotes_meant(
+	struct view_remotes *remotes,
+	uint64_t frame,
+	int64_t input_us)
+{
+	struct view_remote *remote;
+	int meant;
+
+	/* The frame's last move to another agent. */
+	meant = 1;
+	wb_mutex_lock(&remotes->lock);
+
+	remote = remote_find(remotes, frame);
+	if (remote != NULL && input_us < remote->moved_us)
+		meant = 0;
+
+	wb_mutex_unlock(&remotes->lock);
+	return meant;
+}
+
+/* The serial of a press about to go into a frame (the view's agent held), or 0 when the frame has the focus already and no answer is waited for. */
+static uint64_t
+remote_press_begin(
+	const struct view_remotes *remotes,
+	uint64_t frame)
+{
+	if (frame == remotes->focus_frame)
+		return 0;
+	return remotes->press_serial + 1U;
+}
+
+/* A press went into a frame with its serial (the view's agent held): the frame has the keys until it answered. */
 static void
+remote_press_done(
+	struct view_remotes *remotes,
+	uint64_t frame,
+	uint64_t serial)
+{
+	/* The frame that has the focus already takes none. */
+	if (serial == 0) {
+		view_remotes_page_pressed(remotes);
+		return;
+	}
+
+	/* The first into the frame since a press elsewhere, or one more. */
+	if (remotes->pressed_frame != frame) {
+		remotes->press_first = serial;
+		remotes->press_back = 0;
+	}
+	remotes->press_serial = serial;
+	remotes->pressed_frame = frame;
+}
+
+/* Reports the count of the view's navigations, which tells what a frame asks for from what it asked for before another. */
+static int64_t
+remote_navigations(
+	const struct view_remotes *remotes)
+{
+	/* The view's counter (any thread). */
+	return portable_atomic_load(&view_stats_of(remotes->view)->nav_count, PORTABLE_ACQUIRE);
+}
+
+/* Queues for a frame whether it has the focus (the view's agent held); one that ended hears nothing.  Reports 0, or ENOMEM. */
+static int
 remote_focus_tell(
 	struct view_remotes *remotes,
 	uint64_t frame,
@@ -1930,6 +2047,7 @@ remote_focus_tell(
 {
 	struct view_remote *remote;
 	struct remote_entry entry;
+	int error;
 
 	/* The entry. */
 	memset(&entry, 0, sizeof(entry));
@@ -1940,13 +2058,15 @@ remote_focus_tell(
 	bind_tape_init(&entry.tape);
 
 	/* To the frame, if it is there (an entry without memory of its own needs no freeing). */
+	error = 0;
 	wb_mutex_lock(&remotes->lock);
 
 	remote = remote_find(remotes, frame);
 	if (remote != NULL)
-		(void)remote_queue(remote, &entry, 0);
+		error = remote_queue(remote, &entry, 0);
 
 	wb_mutex_unlock(&remotes->lock);
+	return error;
 }
 
 /*
@@ -1954,23 +2074,42 @@ remote_focus_tell(
  * took the focus, or did not, or its script did.  The page's focus goes to the
  * iframe; the frame hears that it has it as the round ends
  * (view_remotes_focus).  A press that the person followed by another
- * elsewhere, or a focus the page did not let go, is told back to the frame.
+ * elsewhere, or a focus the page did not let go, is told back to the frame,
+ * unless a later press in the frame has its answer to come.
  */
 static void
 remote_focus_deliver(
 	struct view_remotes *remotes,
 	struct view_remote *remote,
-	int op)
+	int op,
+	uint64_t serial)
 {
 	struct dom_element *element;
+	int waited;
 	int late;
 
-	/* A press that has its answer now. */
-	late = op == REMOTE_FOCUS_PRESSED && remotes->pressed_frame != remote->number;
-	if (remotes->pressed_frame == remote->number)
-		remotes->pressed_frame = 0;
-	if (op == REMOTE_FOCUS_DECLINED)
+	/* A press that did not take the focus: the frame gives up what a press before the last one elsewhere took. */
+	waited = remotes->pressed_frame == remote->number;
+	if (op == REMOTE_FOCUS_DECLINED) {
+		if (waited && serial == remotes->press_serial) {
+			if (remotes->press_back)
+				(void)remote_focus_tell(remotes, remote->number, 0, 0, 0);
+			view_remotes_page_pressed(remotes);
+		}
 		return;
+	}
+
+	/* A press that took it: its answer is waited for, or late. */
+	late = 0;
+	if (op == REMOTE_FOCUS_PRESSED) {
+		late = !waited || serial < remotes->press_first;
+		if (late && waited) {
+			remotes->press_back = 1;
+			return;
+		}
+		if (!late)
+			view_remotes_page_pressed(remotes);
+	}
 
 	/* The page's focus, unless the person went on elsewhere since the press. */
 	element = remote->element;
@@ -1981,23 +2120,68 @@ remote_focus_deliver(
 	if (remote->element == NULL || page_focused_element(remote->page) == element)
 		return;
 	if (remotes->focus_frame != remote->number)
-		remote_focus_tell(remotes, remote->number, 0, 0, 0);
+		(void)remote_focus_tell(remotes, remote->number, 0, 0, 0);
 }
 
-/* The iframe is to show no frame of another agent any more, or a document of another agent: the frame it has loses the focus without a word (the view's agent held). */
+/*
+ * A frame is about to be given another agent's document (entry, the view's agent
+ * held).  The iframe keeps the focus and the document begins with it: its keys
+ * are the document's from now on, never the parent's.  The frame's document may
+ * go without the answer to a press the view waits for, so that press is
+ * answered here, as one that took the focus.
+ */
+static void
+remote_focus_moved(
+	struct view_remotes *remotes,
+	struct view_remote *remote,
+	struct remote_entry *entry)
+{
+	struct remote_up up;
+	int error;
+
+	/* What the frame was told last, and when it moved. */
+	remote->moved_us = wb_stats_now_us();
+	entry->moved = 1;
+	entry->held = remotes->focus_frame == remote->number;
+	entry->focused = remotes->focus_window;
+	if (remotes->pressed_frame != remote->number)
+		return;
+
+	/* The answer, which the page's own thread takes as a task of its own (without memory for it, the frame has the keys until the next press). */
+	memset(&up, 0, sizeof(up));
+	up.kind = REMOTE_UP_FOCUS;
+	up.target = BIND_REMOTE_TOP;
+	up.op = REMOTE_FOCUS_PRESSED;
+	up.remote = remote;
+	up.cluster = remote->cluster->number;
+	up.serial = remotes->press_serial;
+	bind_tape_init(&up.tape);
+	wb_mutex_lock(&remotes->lock);
+
+	portable_atomic_fetch_add(&remote->refs, 1U, PORTABLE_RELAXED);
+	error = wb_vector_push(&remotes->up, &up);
+	if (error != 0)
+		portable_atomic_fetch_sub(&remote->refs, 1U, PORTABLE_RELAXED);
+	else
+		view_frames_ring(remotes->frames, NULL);
+
+	wb_mutex_unlock(&remotes->lock);
+}
+
+/* The iframe is to show no frame of another agent any more: the frame it has loses the focus without a word (the view's agent held). */
 static void
 remote_focus_lost(
 	struct view_remotes *remotes,
 	struct view_remote *remote,
 	struct dom_element *element)
 {
-	/* The page's, then the frames' (a frame that ends, or its next document, needs not be told). */
+	/* The page's, then the frames' (a frame that ends needs not be told). */
 	if (remote->page != NULL)
 		page_focus_frame_gone(remote->page, element);
 	if (remotes->focus_frame == remote->number)
 		remotes->focus_frame = 0;
 	if (remotes->pressed_frame == remote->number)
-		remotes->pressed_frame = 0;
+		view_remotes_page_pressed(remotes);
 }
 
 /*
@@ -4877,7 +5061,7 @@ remote_round_inbox(
 		/* A press with no document to take the focus. */
 		if (stays && remote->own == NULL && ((entry->kind == REMOTE_ENTRY_POINTER && strcmp(entry->type, "mousedown") == 0) ||
 		    (entry->kind == REMOTE_ENTRY_TOUCH && entry->touch == VIEW_REMOTE_TAP_PRESS)))
-			remote_focus_decline(remote);
+			remote_focus_decline(remote, entry->serial);
 
 		/* Drops an entry of a frame that ended or is to move, or without a document, and the response that was just shown. */
 		if (!stays || remote->own == NULL || entry->kind == REMOTE_ENTRY_LOAD) {
@@ -5043,6 +5227,12 @@ remote_show(
 	if (remote->own != NULL)
 		remote_leave_page(remote, 0);
 
+	/* The focus the frame has in its new agent, whether or not the page can be made. */
+	if (entry->moved) {
+		remote->held = entry->held;
+		remote->focused = entry->focused;
+	}
+
 	/* The size and the relatives its parent gives. */
 	wb_mutex_lock(&remotes->lock);
 
@@ -5110,9 +5300,7 @@ remote_show(
 	remote->laid_screen_height = screen_height;
 	remote->press_button = -1;
 
-	/* The focus the frame has (another agent's document has none yet), which the document's scripts may take. */
-	if (!entry->held)
-		remote->held = 0;
+	/* The focus the frame has, which the document's scripts may take. */
 	(void)page_window_focus(made, remote->held && remote->focused);
 	made->focus_claim = remote_focus_claim;
 	made->focus_claim_context = remote;
@@ -5228,11 +5416,11 @@ remote_input(
 			(void)page_pointer_compat(page, PAGE_POINTER_PRESS, entry->contact, &pointer, &canceled);
 			if (!canceled && pointer.button == BROWSER_BUTTON_PRIMARY) {
 				(void)page_range_press(page, &pointer);
-				remote_focus_take(remote, REMOTE_FOCUS_PRESSED);
+				remote_focus_take(remote, REMOTE_FOCUS_PRESSED, entry->serial);
 				(void)page_focus_at(page, pointer.x, pointer.y);
 				(void)page_list_box_press(page, &pointer);
 			} else {
-				remote_focus_decline(remote);
+				remote_focus_decline(remote, entry->serial);
 			}
 			remote_menu(remote, &pointer);
 			return;
@@ -5282,11 +5470,11 @@ remote_input(
 		remote->press_y = pointer.client_y;
 		if (!canceled && pointer.button == BROWSER_BUTTON_PRIMARY) {
 			(void)page_range_press(page, &pointer);
-			remote_focus_take(remote, REMOTE_FOCUS_PRESSED);
+			remote_focus_take(remote, REMOTE_FOCUS_PRESSED, entry->serial);
 			(void)page_focus_at(page, pointer.x, pointer.y);
 			(void)page_list_box_press(page, &pointer);
 		} else {
-			remote_focus_decline(remote);
+			remote_focus_decline(remote, entry->serial);
 		}
 		remote_menu(remote, &pointer);
 		return;
@@ -5390,7 +5578,7 @@ remote_key(
 
 	/* The view's own action of the key, which the view does. */
 	if (entry->history != VIEW_HISTORY_NONE) {
-		remote_say(remote, REMOTE_UP_HISTORY, entry->history);
+		(void)remote_say(remote, REMOTE_UP_HISTORY, entry->history, 0, entry->navigation);
 		return;
 	}
 
@@ -5439,7 +5627,7 @@ remote_focus_set(
 	if (entry->enter != 0) {
 		(void)page_layout_current(remote->own);
 		if (!page_focus_any(remote->own)) {
-			remote_say(remote, REMOTE_UP_LEAVE, entry->enter < 0);
+			(void)remote_say(remote, REMOTE_UP_LEAVE, entry->enter < 0, 0, 0);
 			return;
 		}
 	}
@@ -5463,20 +5651,33 @@ remote_focus_move(
 	(void)page_layout_current(remote->own);
 	error = page_focus_move(remote->own, backward, &left);
 	if (error == 0 && left)
-		remote_say(remote, REMOTE_UP_LEAVE, backward);
+		(void)remote_say(remote, REMOTE_UP_LEAVE, backward, 0, 0);
 }
 
 /*
  * A press in a frame, or its page's script, takes the focus of the view's page
  * (on its thread, in a task of its page): its page has it from now, and the
- * view's agent hears of it.  Nothing when the frame has it.
+ * view's agent hears of it.  Nothing changes when the frame has it, but a press
+ * the view waits for (serial, 0: none) is answered.
  */
 static void
 remote_focus_take(
 	struct view_remote *remote,
-	int op)
+	int op,
+	uint64_t serial)
 {
-	if (remote->held)
+	int error;
+
+	/* The frame has it already. */
+	if (remote->held) {
+		if (serial != 0)
+			(void)remote_say(remote, REMOTE_UP_FOCUS, op, serial, 0);
+		return;
+	}
+
+	/* The view's agent moves the page's focus to the iframe; without memory to ask it, the frame takes none. */
+	error = remote_say(remote, REMOTE_UP_FOCUS, op, serial, 0);
+	if (error != 0)
 		return;
 
 	/* The frame has the focus as far as the view has its program's. */
@@ -5487,8 +5688,7 @@ remote_focus_take(
 	wb_mutex_unlock(&remote->remotes->lock);
 	remote->held = 1;
 
-	/* The view's agent moves the page's focus to the iframe; the page hears that it has it. */
-	remote_say(remote, REMOTE_UP_FOCUS, op);
+	/* The page hears that it has it. */
 	(void)page_frame_focus(remote->own, 1, remote->focused);
 }
 
@@ -5497,32 +5697,48 @@ static void
 remote_focus_claim(
 	void *context)
 {
-	remote_focus_take(context, REMOTE_FOCUS_SCRIPT);
+	remote_focus_take(context, REMOTE_FOCUS_SCRIPT, 0);
 }
 
 /* A press in a frame did not take the focus (on its thread): the keys go where the focus is. */
 static void
 remote_focus_decline(
-	struct view_remote *remote)
+	struct view_remote *remote,
+	uint64_t serial)
 {
-	remote_say(remote, REMOTE_UP_FOCUS, REMOTE_FOCUS_DECLINED);
+	(void)remote_say(remote, REMOTE_UP_FOCUS, REMOTE_FOCUS_DECLINED, serial, 0);
 }
 
-/* Queues an entry of a kind and an op for the view's page's own thread (on the frame's thread). */
-static void
+/*
+ * Queues an entry of a kind and an op for the view's page's own thread (on the
+ * frame's thread), with the press it answers or the count of navigations of its
+ * key (0: neither), said by the document of the cluster that has the frame.
+ * Reports 0, ENOENT once the frame ended, or ENOMEM.
+ */
+static int
 remote_say(
 	struct view_remote *remote,
 	int kind,
-	int op)
+	int op,
+	uint64_t serial,
+	int64_t navigation)
 {
 	struct remote_up up;
+	int error;
 
+	/* The entry. */
 	memset(&up, 0, sizeof(up));
 	up.kind = kind;
 	up.target = BIND_REMOTE_TOP;
 	up.op = op;
+	up.cluster = remote->home->number;
+	up.serial = serial;
+	up.navigation = navigation;
 	bind_tape_init(&up.tape);
-	(void)remote_up(remote, &up);
+
+	/* To the view's agent. */
+	error = remote_up(remote, &up);
+	return error;
 }
 
 /* The contextmenu that follows the press of the secondary button, even a canceled one (the program shows no menu of its own). */
