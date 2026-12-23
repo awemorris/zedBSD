@@ -828,6 +828,13 @@ struct dom_document {
 	void *template_view;
 	/* Grows only when what the document's base URL is made of may change: a subtree that goes in or out holds an HTML base element, an HTML base element's attribute changes, or the whole document changes.  It stays 0 while no HTML base was ever in the document. */
 	unsigned long base_generation;
+	/*
+	 * The first HTML base element of the tree that has an href (NULL: none), as of base_element_generation (a base_generation; 0: not
+	 * found yet).  It is found again when base_generation grows, which every change that could make another element the first one, or
+	 * take this one out of the tree, does.
+	 */
+	struct dom_element *base_element;
+	unsigned long base_element_generation;
 	/* Grows whenever the document's base URL may change: with base_generation, and when the page's own URL changes (pushState and replaceState). */
 	unsigned long url_epoch;
 	/* The HTML iframe and object elements of the tree, in shadow-including tree order, as of embedders_generation (an embed_generation, lookup.c). */
