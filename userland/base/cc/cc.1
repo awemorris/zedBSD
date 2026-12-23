@@ -3128,9 +3128,10 @@ accepts are
 .BR ms_abi ,
 .BR sysv_abi ,
 .BR regparm ,
-.B constructor
+.BR constructor ,
+.B destructor
 and
-.BR destructor ,
+.BR fallthrough ,
 which are carried out, and
 .BR format ,
 .BR format_arg ,
@@ -3158,10 +3159,9 @@ which are carried out, and
 .BR alloc_size ,
 .BR warning ,
 .BR error ,
-.BR noclone ,
-.B no_stack_protector
+.B noclone
 and
-.BR fallthrough ,
+.BR no_stack_protector ,
 which are accepted and have no effect.
 .BR alias ,
 .BR cleanup ,
@@ -3179,6 +3179,29 @@ and an enumeration constant when it is written after the constant's name and its
 .B [[ ]]
 sequence, if any;
 each use of the name then gives a warning.
+.PP
+In every edition
+.B __attribute__((fallthrough));
+is a statement for the end of the code of a
+.B case
+that goes on into the next one.
+It is an error outside a
+.B switch
+and gives a warning when no
+.B case
+or
+.B default
+label follows it, where
+.B [[fallthrough]];
+is an error.
+Any other attribute in a statement made only of attributes is ignored with a
+warning.
+Attributes written after the colon of a label that is not
+.B case
+or
+.B default
+belong to the label and have no effect; a warning is given when a declaration
+follows them.
 .PP
 .B ms_abi
 and

@@ -522,7 +522,7 @@ fe_parse_block_declaration(
 	int status;
 
 	/* The sequence at the start, if there is one, is read by the function that takes it as given. */
-	status = fe_parse_block_declaration_after_attrs(ctx, locals, NULL);
+	status = fe_parse_block_declaration_after_attrs(ctx, locals, NULL, NULL);
 	if (status != 0)
 		return -1;
 
@@ -537,6 +537,8 @@ fe_parse_block_declaration(
  * leading is the sequence at the start of the declaration, or NULL, and then
  * it is read here.  A sequence followed by a semicolon is an attribute
  * declaration; otherwise the attributes appertain to each entity declared.
+ * gnu is what the __attribute__ lists the caller read at the start ask for,
+ * or NULL; they count as lists among the specifiers.
  *
  * Procedure referenced: [C23] 6.7p1 (attribute-declaration, and a
  * declaration that starts with an attribute specifier sequence has a
@@ -547,9 +549,11 @@ int
 fe_parse_block_declaration_after_attrs(
 	struct fe_ctx *ctx,
 	struct zc_vec *locals,
-	const struct fe_attr_seq *leading)
+	const struct fe_attr_seq *leading,
+	const struct fe_attrs *gnu)
 {
 	struct fe_declspec spec;
+	struct fe_attrs merged;
 	struct fe_declarator *declarator;
 	struct fe_derive *function;
 	struct fe_attr_seq own;
@@ -562,9 +566,13 @@ fe_parse_block_declaration_after_attrs(
 	int status;
 	int nothing;
 
-	/* A sequence the caller has not read is read here. */
+	/* A sequence the caller has not read is read here; after __attribute__ lists none can stand at the start. */
 	if (leading == NULL) {
-		status = fe_attr_parse_sequence(ctx, &own);
+		memset(&own, 0, sizeof(own));
+		status = 0;
+		if (gnu == NULL)
+			status = fe_attr_parse_sequence(ctx, &own);
+
 		if (status != 0) {
 			skip_declaration(ctx);
 			return -1;
@@ -585,9 +593,9 @@ fe_parse_block_declaration_after_attrs(
 		return 0;
 	}
 
-	/* A static assertion has no specifiers. */
+	/* A static assertion has no specifiers, so no __attribute__ list can stand before it. */
 	is_assert = token_is_keyword(ctx, 0, FE_KW_STATIC_ASSERT);
-	if (is_assert != 0) {
+	if (is_assert != 0 && gnu == NULL) {
 		status = parse_static_assert(ctx);
 		if (status != 0)
 			return -1;
@@ -600,6 +608,13 @@ fe_parse_block_declaration_after_attrs(
 	if (status != 0) {
 		skip_declaration(ctx);
 		return -1;
+	}
+
+	/* The __attribute__ lists read before the specifiers come first, and those among the specifiers add to them. */
+	if (gnu != NULL) {
+		merged = *gnu;
+		fe_decl_merge_attrs(&merged, &spec.attrs);
+		spec.attrs = merged;
 	}
 
 	/* The sequence at the start appertains to each entity the declaration declares. */
@@ -7737,7 +7752,7 @@ parse_attribute_declaration(
 			continue;
 		}
 
-		ctx->function->fallthrough_pending = 1;
+		ctx->function->fallthrough_pending = FE_FALLTHROUGH_STANDARD;
 		ctx->function->fallthrough_loc = attr->loc;
 	}
 
