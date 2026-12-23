@@ -32,8 +32,9 @@ struct variable_set make_global_variables;
 const struct variable_scope make_global_scope = {&make_global_variables, NULL};
 
 /*
- * Set by .EXPORT_ALL_VARIABLES: every variable with a valid name goes to
- * the environment of the recipes.
+ * Set by .EXPORT_ALL_VARIABLES and by an export without a name: every
+ * variable that is not built in, with a valid name, goes to the environment
+ * of the recipes, but for SHELL.
  */
 static int export_all;
 
@@ -51,7 +52,6 @@ static struct variable *find_in_set(struct variable_set *set, const char *name, 
 static int origin_rank(enum variable_origin origin);
 static char **build_environment(const struct variable_scope *scope, const struct automatic *automatic, int plain);
 static int is_exported(const struct variable_scope *scope, const struct variable *variable);
-static int shell_is_exported(int state, const struct variable *variable);
 static int is_valid_name(const char *name);
 static int add_environment_entry(struct buffer *entries, const struct variable *variable, const struct expansion *context, int plain);
 static const char *plain_value(const struct variable *variable);
@@ -443,6 +443,8 @@ build_environment(
 	unsigned chain;
 	int exported;
 	int added;
+	int compare;
+	int has_shell;
 
 	/* Variables expand in the scope of the recipe. */
 	context.scope = scope;
@@ -453,6 +455,7 @@ build_environment(
 	/* Each exported variable that no inner table hides, as NAME=value and a null. */
 	memset(&entries, 0, sizeof(entries));
 	count = 0;
+	has_shell = 0;
 	for (table = scope; table != NULL; table = table->parent) {
 		for (chain = 0; chain < MAKE_HASH_SIZE; chain++) {
 			for (variable = table->set->chains[chain]; variable != NULL; variable = variable->next) {
@@ -464,18 +467,20 @@ build_environment(
 				if (!exported)
 					continue;
 				added = add_environment_entry(&entries, variable, &context, plain);
-				if (added)
-					count++;
+				if (!added)
+					continue;
+				count++;
+
+				/* The makefile's own SHELL is there now. */
+				compare = strcmp(variable->name, "SHELL");
+				if (compare == 0)
+					has_shell = 1;
 			}
 		}
 	}
 
-	/* The SHELL make was started with, unless the makefile's own goes. */
-	variable = variable_lookup(scope, "SHELL", 5);
-	exported = 0;
-	if (variable != NULL)
-		exported = is_exported(scope, variable);
-	if (environment_shell != NULL && !exported) {
+	/* The SHELL make was started with, unless the makefile's own went. */
+	if (environment_shell != NULL && !has_shell) {
 		buffer_add_string(&entries, "SHELL=");
 		buffer_add_string(&entries, environment_shell);
 		buffer_add(&entries, "", 1);
@@ -632,7 +637,6 @@ is_exported(
 	int from_environment;
 	int from_command_line;
 	int compare;
-	int exported;
 	int valid;
 
 	/* The innermost export or unexport directive, and whether make was started with one of the name. */
@@ -654,17 +658,15 @@ is_exported(
 			from_command_line = 1;
 	}
 
-	/* SHELL has rules of its own. */
-	compare = strcmp(variable->name, "SHELL");
-	if (compare == 0) {
-		exported = shell_is_exported(state, variable);
-		return exported;
-	}
-
 	/* The directive decides. */
 	if (state > 0)
 		return 1;
 	if (state < 0)
+		return 0;
+
+	/* SHELL goes only when a directive names it. */
+	compare = strcmp(variable->name, "SHELL");
+	if (compare == 0)
 		return 0;
 
 	/* What came from the environment goes back out, with any value a makefile gave it. */
@@ -679,24 +681,6 @@ is_exported(
 		return 1;
 
 	/* Anything else stays in make. */
-	return 0;
-}
-
-/* Reports whether the SHELL of the makefiles goes to the recipes: only an export directive sends it. */
-static int
-shell_is_exported(
-	int state,
-	const struct variable *variable)
-{
-	/* The one that names it. */
-	if (state > 0)
-		return 1;
-
-	/* The one for all, when a makefile set it. */
-	if (state == 0 && export_all && variable->origin == ORIGIN_FILE)
-		return 1;
-
-	/* Otherwise the one make was started with goes. */
 	return 0;
 }
 

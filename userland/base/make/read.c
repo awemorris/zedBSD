@@ -962,8 +962,8 @@ is_operator(
 }
 
 /*
- * Says that the text after a directive means nothing, as GNU make does,
- * when there is some.
+ * Says that the text after a directive means nothing, when there is some.
+ * It is a warning: make goes on without the text.
  */
 static void
 warn_extraneous(

@@ -27,9 +27,16 @@ ASAN_OPTIONS=detect_leaks=0
 export ASAN_OPTIONS
 unset MAKEFLAGS MFLAGS MAKELEVEL
 
+# A compiler without the sanitizers builds make as it is.
+SANITIZE="-fsanitize=address,undefined -fno-sanitize-recover=all"
+echo 'int main(void) { return 0; }' >"$WORK/probe.c"
+$CC $SANITIZE "$WORK/probe.c" -o "$WORK/probe" >"$WORK/probe.log" 2>&1 &&
+    "$WORK/probe" >>"$WORK/probe.log" 2>&1 || {
+	echo "NOTE: $CC has no ASan and UBSan here: make is built without them"
+	SANITIZE=
+}
 $CC -std=c11 -D_DEFAULT_SOURCE -D_GNU_SOURCE -O1 -g -Wall -Wextra -Werror \
-    -Wno-incompatible-pointer-types \
-    -fsanitize=address,undefined -fno-sanitize-recover=all \
+    -Wno-incompatible-pointer-types $SANITIZE \
     "$ROOT"/userland/base/make/*.c -o "$WORK/make" >"$WORK/build.log" 2>&1 || {
 	echo "BUILD FAILED"
 	cat "$WORK/build.log"
@@ -347,6 +354,19 @@ check "undefine: no name" "Makefile:1: *** empty variable name.  Stop." <<'EOF'
 undefine $(X)
 EOF
 
+# Bb and CA have the same hash, as Cb and DA do: one of a pair goes and the
+# other stays, whichever was set first.
+check "undefine: names with the same hash" "[undefined] [2] [3] [undefined]" <<'EOF'
+Bb = 1
+CA = 2
+Cb = 3
+DA = 4
+undefine Bb
+undefine DA
+$(info [$(origin Bb)] [$(CA)] [$(Cb)] [$(origin DA)])
+all: ; @:
+EOF
+
 # A value may assign to its own variable, or undefine it, when it is
 # expanded, so that it is made only once.
 check "eval: a variable in its own value" \
@@ -363,6 +383,29 @@ $(info $(X) $(X) $(Y) $(Y))
 $(info $(call f,1) $(call f,2) $(U) [$(U)])
 $(info $(shell echo hi))
 all: ; @echo hello
+EOF
+mkdir -p "$WORK/$((COUNT + 1))/d"
+: >"$WORK/$((COUNT + 1))/d/x.c"
+check "eval: VPATH in its own value" "d/x.c" <<'EOF'
+VPATH = $(eval VPATH := d and longer than it was before, to move it)d
+all: x.c ; @echo $^
+EOF
+check "eval: MAKEFILE_LIST while the makefiles are made" "Makefile
+two.mk
+all" <<'EOF'
+MAKEFILE_LIST += two.mk
+all: ; @echo all
+Makefile two.mk: now ; $(info $@) $(eval MAKEFILE_LIST := longer than before) @:
+now: ;
+EOF
+
+# A variable that reaches itself through what a target's += adds to is told.
+check "eval: a loop through a target's +=" \
+"make: *** Recursive variable 'V' references itself (eventually).  Stop." <<'EOF'
+V = $(W)
+W = $(V)x
+all: V += y
+all: ; @echo '$(V)'
 EOF
 
 # A SHELL that a command finds is found by /bin/sh.
@@ -625,7 +668,7 @@ a \\
 echo 'c \\
 	d'
 c \\
-	d" SHELL=/bin/bash <<'EOF'
+	d" SHELL=/bin/sh <<'EOF'
 define F
 echo 'a \
 		b'
@@ -654,11 +697,11 @@ EOF
 
 # The lines of a file may end with CR LF: a directive, a value, a define, a
 # recipe and a line that goes on have no CR.  One elsewhere stays.
+CR=$(printf '\r')
 printf '%s\r\n' 'A = x' 'ifeq ($(A),x)' 'B = y' 'else' 'endif' 'define C' 'c' \
-    'd' 'endef' '' 'D = a \' '  b' 'E = $(words 1' 'all: b' \
-    '	@echo "[$(A)] [$(B)] [$(D)]" | od -c | grep -c "\\r"; \' \
-    '	echo e' 'b: ; $(info [$(C)]) @:' | sed 's/words 1/words \r1)/' \
-    >"$WORK/crlf.mk"
+    'd' 'endef' '' 'D = a \' '  b' "E = \$(words ${CR}1)" 'all: b' \
+    '	@echo "[$(A)] [$(B)] [$(D)]" | tr -cd "\r" | wc -c | tr -d " "; \' \
+    '	echo e' 'b: ; $(info [$(C)]) @:' >"$WORK/crlf.mk"
 check "crlf: line ends" "[c
 d]
 0

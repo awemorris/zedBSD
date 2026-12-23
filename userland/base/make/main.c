@@ -576,6 +576,7 @@ flags_value(
 {
 	struct expansion context;
 	struct variable *variable;
+	struct buffer reference;
 	char *value;
 
 	/* The variable. */
@@ -589,12 +590,17 @@ flags_value(
 		return value;
 	}
 
-	/* What a recursive one expands to. */
+	/* What a reference to a recursive one expands to; its value may assign to the variable. */
+	memset(&reference, 0, sizeof(reference));
+	buffer_add_string(&reference, "$(");
+	buffer_add_string(&reference, name);
+	buffer_add_char(&reference, ')');
 	context.scope = &make_global_scope;
 	context.automatic = NULL;
 	context.file = NULL;
 	context.line = 0;
-	value = expand(&context, variable->value);
+	value = expand(&context, reference.text);
+	free(reference.text);
 
 	/* Succeeded. */
 	return value;
@@ -1433,6 +1439,7 @@ remake_makefiles(
 	const char *cursor;
 	const char *word;
 	char **missing;
+	char *makefiles;
 	char *name;
 	int *must_exist;
 	size_t missing_count;
@@ -1453,11 +1460,16 @@ remake_makefiles(
 	if (restarts != NULL)
 		make_options.always_make = 0;
 
-	/* Each makefile that was read. */
+	/* The makefiles that were read: a copy, as a recipe may assign to the variable. */
 	list = variable_lookup(&make_global_scope, "MAKEFILE_LIST", 13);
-	cursor = "";
-	if (list != NULL)
-		cursor = list->value;
+	if (list != NULL) {
+		makefiles = make_strdup(list->value);
+	} else {
+		makefiles = make_strdup("");
+	}
+
+	/* Each of them. */
+	cursor = makefiles;
 	for (;;) {
 		word = make_next_word(&cursor, &length);
 		if (word == NULL)
@@ -1468,6 +1480,9 @@ remake_makefiles(
 			any_changed = 1;
 		free(name);
 	}
+
+	/* The copy is done with. */
+	free(makefiles);
 
 	/* Each include file that was not there. */
 	read_remake_list(&missing, &must_exist, &missing_count);

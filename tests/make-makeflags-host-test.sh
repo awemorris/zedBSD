@@ -28,9 +28,16 @@ ASAN_OPTIONS=detect_leaks=0
 export ASAN_OPTIONS
 unset MAKEFLAGS MFLAGS MAKELEVEL
 
+# A compiler without the sanitizers builds make as it is.
+SANITIZE="-fsanitize=address,undefined -fno-sanitize-recover=all"
+echo 'int main(void) { return 0; }' >"$WORK/probe.c"
+$CC $SANITIZE "$WORK/probe.c" -o "$WORK/probe" >"$WORK/probe.log" 2>&1 &&
+    "$WORK/probe" >>"$WORK/probe.log" 2>&1 || {
+	echo "NOTE: $CC has no ASan and UBSan here: make is built without them"
+	SANITIZE=
+}
 $CC -std=c11 -D_DEFAULT_SOURCE -D_GNU_SOURCE -O1 -g -Wall -Wextra -Werror \
-    -Wno-incompatible-pointer-types \
-    -fsanitize=address,undefined -fno-sanitize-recover=all \
+    -Wno-incompatible-pointer-types $SANITIZE \
     "$ROOT"/userland/base/make/*.c -o "$WORK/make" >"$WORK/build.log" 2>&1 || {
 	echo "BUILD FAILED"
 	cat "$WORK/build.log"
@@ -462,7 +469,7 @@ all: package
 FORCE:
 stamp: FORCE
 	@printf '%s\n' '$(subst ','\'',$(MAKEOVERRIDES))' > $@.new
-	@if cmp -s $@.new $@; then mv -f $@.new $@.same; else mv -f $@.new $@; fi
+	@if cmp -s $@.new $@ 2>/dev/null; then mv -f $@.new $@.same; else mv -f $@.new $@; fi
 package: stamp
 	@echo "package [$(X)]"; echo >$@
 EOF
@@ -511,6 +518,8 @@ all: ; @echo "$$A" "$$B" "$$C" '$(A)'
 EOF
 expect_with "environment: dollars" "$D" 'a$$b$(y) $ c$Y Y a$bY' \
     'A=a$$b$(y)' 'B=$' 'C=c$$$(y)' "$MAKE"
+expect_with "environment: dollars, with -e" "$D" 'a$$b$(y) $ c$$$(y) a$bY' \
+    'A=a$$b$(y)' 'B=$' 'C=c$$$(y)' "$MAKE" -e
 
 # A target's own variable goes where the one outside it goes.
 makefile environmenttarget <<'EOF'
@@ -536,26 +545,92 @@ c A[1] B[b] C[] D[] E[1]" A=1 D=1 E=1 "$MAKE"
 makefile environmentshell <<'EOF'
 all: ; @env | grep '^SHELL=' || echo none
 EOF
-printf 'SHELL = /bin/bash\ninclude Makefile\n' >"$D/set.mk"
-printf 'export SHELL = /bin/bash\ninclude Makefile\n' >"$D/export.mk"
+SH=$WORK/sh
+[ -e "$SH" ] || ln -s /bin/sh "$SH"
+printf 'SHELL = %s\ninclude Makefile\n' "$SH" >"$D/set.mk"
+printf 'export SHELL = %s\ninclude Makefile\n' "$SH" >"$D/export.mk"
+printf 'all: export SHELL = %s\ninclude Makefile\n' "$SH" >"$D/target.mk"
 expect_with "environment: SHELL" "$D" "SHELL=/no/sh" SHELL=/no/sh "$MAKE"
 expect_with "environment: SHELL that a makefile sets" "$D" "SHELL=/no/sh" \
     SHELL=/no/sh "$MAKE" -f set.mk
 expect_with "environment: SHELL that a makefile exports" "$D" \
-    "SHELL=/bin/bash" SHELL=/no/sh "$MAKE" -f export.mk
+    "SHELL=$SH" SHELL=/no/sh "$MAKE" -f export.mk
 expect_with "environment: SHELL of the command line" "$D" "SHELL=/no/sh" \
-    SHELL=/no/sh "$MAKE" SHELL=/bin/bash
+    SHELL=/no/sh "$MAKE" SHELL="$SH"
 expect_with "environment: no SHELL" "$D" "none" -u SHELL "$MAKE" -f set.mk
+expect_with "environment: SHELL that a target exports" "$D" "SHELL=$SH" \
+    SHELL=/no/sh "$MAKE" -f target.mk
+expect_with "environment: SHELL that a target exports, and of the command line" \
+    "$D" "SHELL=/no/sh" SHELL=/no/sh "$MAKE" -f target.mk SHELL=/bin/sh
+
+# An export without a name is not one that names SHELL, however it was set.
+printf 'export\ninclude set.mk\n' >"$D/all.mk"
+printf '.EXPORT_ALL_VARIABLES:\ninclude set.mk\n' >"$D/special.mk"
+printf 'export\noverride SHELL = %s\ninclude Makefile\n' "$SH" >"$D/override.mk"
+printf 'export\nexport SHELL\ninclude set.mk\n' >"$D/named.mk"
+for file in all special override; do
+	expect_with "environment: SHELL and an export of all: $file.mk" "$D" \
+	    "SHELL=/no/sh" SHELL=/no/sh "$MAKE" -f "$file.mk"
+	expect_with "environment: no SHELL and an export of all: $file.mk" "$D" \
+	    "none" -u SHELL "$MAKE" -f "$file.mk"
+done
+expect_with "environment: SHELL that an export of all and one of it name" "$D" \
+    "SHELL=$SH" SHELL=/no/sh "$MAKE" -f named.mk
+
+# What a $(shell) that makes the value of SHELL runs has the one of the
+# environment too.
+makefile environmentshellmade <<'EOF'
+export SHELL = $(shell echo "$$SHELL" >>ran; echo /bin/sh)
+all: ; @sort -u ran
+EOF
+expect_with "environment: SHELL that needs itself" "$D" "/no/sh" \
+    SHELL=/no/sh "$MAKE"
+
+# An export without a name is for what the makefiles and the command line set,
+# not for the variables that are built in; unexport still counts.
+makefile environmentall <<'EOF'
+export
+A = $(B)c
+B := b
+C = c
+unexport C
+all: ; @echo "A[$$A] B[$$B] C[$$C] D[$$D] CC[$$CC] RM[$$RM] ARFLAGS[$$ARFLAGS]"
+EOF
+expect_with "environment: export without a name" "$D" \
+    "A[bc] B[b] C[] D[2] CC[] RM[] ARFLAGS[]" \
+    -u CC -u RM -u ARFLAGS "$MAKE" D=2
 
 # A name the shell cannot hold reaches a recursive make, but not as a
-# variable of the environment.  The shell may drop such a variable for what it
-# runs, so that its own environment is what counts.
-makefile environmentname <<'EOF'
+# variable of the environment, nor does one that an export without a name is
+# for.  The shell may drop such a variable for what it runs, so that its own
+# environment is what counts, where the system shows it.
+if [ -r /proc/self/environ ]; then
+	makefile environmentname <<'EOF'
 all: ; @tr '\0' '\n' </proc/$$$$/environ | grep '^a-b=' || echo none; $(MAKE) -f sub.mk
 EOF
-echo 'all: ; @echo "[$(a-b)]"' >"$D/sub.mk"
-expect "environment: a name with a dash" "$D" "none
+	echo 'all: ; @echo "[$(a-b)]"' >"$D/sub.mk"
+	expect "environment: a name with a dash" "$D" "none
 [1]" --no-print-directory a-b=1
+	makefile environmentallname <<'EOF'
+export
+a-b = 1
+a_b = 1
+all: ; @tr '\0' '\n' </proc/$$$$/environ | grep '^a.b='
+EOF
+	expect "environment: export without a name, a name with a dash" "$D" \
+	    "a_b=1"
+else
+	echo "SKIP: environment: names with a dash: there is no /proc/self/environ"
+fi
+
+# Each $(shell) has the exported variables expanded, not only the first.
+makefile environmentagain <<'EOF'
+V = $(W)v
+W = w
+export V
+all: ; @echo '$(shell echo "$$V") $(shell echo "$$V") $(shell echo "$$V")'
+EOF
+expect "environment: \$(shell) again" "$D" "wv wv wv"
 
 # What $(shell) runs has the exported variables too.  One that needs itself
 # there has the value make was started with (V when V is made, and W too
@@ -658,6 +733,35 @@ EOF
 expect_with "environment: export for a target" "$D" \
 "a A[1] B[2] C[3] D[] E[] F[]
 b A[] B[] C[] D[0] E[0] F[]" D=0 E=0 "$MAKE"
+
+# They count before those outside it.
+makefile environmentinner <<'EOF'
+A = 1
+B = 1
+export A
+unexport B
+all: a b
+a: unexport A = 2
+a: export B = 2
+a b: ; @echo "$@ A[$$A] B[$$B]"
+EOF
+expect "environment: export for a target and outside it" "$D" "a A[] B[2]
+b A[1] B[]"
+
+# A MAKEFLAGS and a MAKEOVERRIDES that assign to themselves when they are
+# expanded have the value they had before to the end of that.
+replaced replacedself <<'EOF'
+MAKEFLAGS = $(eval MAKEFLAGS := k longer than it was before, to move it)-i
+all: ; @$(MAKE) -f sub.mk
+EOF
+expect "replaced: by a value that sets it" "$D" "[i --no-print-directory]  " \
+    --no-print-directory
+overrides overself <<'EOF'
+MAKEOVERRIDES = $(eval MAKEOVERRIDES := longer than it was before)C=3 B=2
+all: ; @$(MAKE) -f sub.mk
+EOF
+expect "MAKEOVERRIDES: a value that sets it" "$D" \
+"[ --no-print-directory -- C=3 B=2] file 2 3" --no-print-directory A=1
 
 # -s says no directories, unless -w asks for them.
 makefile silentdirectory <<'EOF'

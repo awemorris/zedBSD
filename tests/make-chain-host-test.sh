@@ -43,8 +43,15 @@ build() {
 	}
 }
 SOURCE=$ROOT/userland/base/make
-build "$WORK/make" "$SOURCE" -O1 -g -fsanitize=address,undefined \
-    -fno-sanitize-recover=all
+# A compiler without the sanitizers builds make as it is.
+SANITIZE="-fsanitize=address,undefined -fno-sanitize-recover=all"
+echo 'int main(void) { return 0; }' >"$WORK/probe.c"
+$CC $SANITIZE "$WORK/probe.c" -o "$WORK/probe" >"$WORK/probe.log" 2>&1 &&
+    "$WORK/probe" >>"$WORK/probe.log" 2>&1 || {
+	echo "NOTE: $CC has no ASan and UBSan here: make is built without them"
+	SANITIZE=
+}
+build "$WORK/make" "$SOURCE" -O1 -g $SANITIZE
 MAKE=$WORK/make
 
 FAILED=0

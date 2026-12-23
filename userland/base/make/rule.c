@@ -889,7 +889,7 @@ rule_vpath_search(
 		}
 	}
 
-	/* $(VPATH): directories separated by : or blanks. */
+	/* $(VPATH): directories separated by : or blanks.  Its value may assign to it. */
 	vpath = variable_lookup(&make_global_scope, "VPATH", 5);
 	if (vpath == NULL)
 		return NULL;
@@ -897,7 +897,7 @@ rule_vpath_search(
 	context.automatic = NULL;
 	context.file = NULL;
 	context.line = 0;
-	directories = expand(&context, vpath->value);
+	directories = expand(&context, "$(VPATH)");
 	cursor = directories;
 	found = NULL;
 	while (*cursor != '\0' && found == NULL) {
