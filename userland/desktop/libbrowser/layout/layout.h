@@ -1667,8 +1667,9 @@ size_t layout_shown_source(const struct layout_shown *shown, size_t unit);
 /*
  * Where a slider's track and thumb are for a value (layout_range_place), which the painting and the place of a press
  * share.  Each is a box of its own with its edges resolved, its border box's corner measured from the corner of the
- * slider's content box; its style is NULL when the page has no rule for it.  The thumb's border box goes along the
- * slider from "from" to "from" and "travel" as the value goes from the left (or the top) to the other end.
+ * slider's content box, where relative offsets and the translation of a transform put it; its style is NULL when the
+ * page has no rule for it.  The thumb's border box goes along the slider from "from" to "from" and "travel" as the value
+ * goes from the left (or the top) to the other end, before its own offsets and translation.
  */
 struct layout_range {
 	struct layout_box track;
@@ -1682,6 +1683,9 @@ struct layout_range {
 	/* Where the thumb's border box starts at the left (or the top) end of its way, and how long the way is. */
 	layout_unit from;
 	layout_unit travel;
+	/* How far the thumb's translation moved it, which the theme's fill does not follow. */
+	layout_unit moved_x;
+	layout_unit moved_y;
 };
 
 /* Form controls (control.c). */

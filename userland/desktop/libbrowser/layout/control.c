@@ -78,6 +78,7 @@ static long control_number(const struct dom_element *element, const char *name, 
 static int control_line(struct text_system *text, const struct css_style *style, int kind, layout_unit *line, layout_unit *ascent);
 static layout_unit control_select_padding(const struct css_style *style);
 static void range_measure(const struct layout_box *box, layout_unit length, layout_unit breadth, double ratio, struct layout_range *range);
+static void range_translation(const struct layout_box *part, layout_unit *x, layout_unit *y);
 static void range_offset(const struct layout_box *part, const struct css_style *containing, layout_unit basis_x, layout_unit basis_y, layout_unit *x, layout_unit *y);
 static layout_unit range_inset(const struct css_length *near, const struct css_length *far, layout_unit basis, int far_wins);
 static int range_inset_length(const struct css_length *inset, layout_unit basis, layout_unit *value);
@@ -425,6 +426,8 @@ range_measure(
 	layout_unit basis_y;
 	layout_unit move_x;
 	layout_unit move_y;
+	layout_unit turned_x;
+	layout_unit turned_y;
 	double share;
 	int sized;
 	int gone;
@@ -592,6 +595,11 @@ range_measure(
 		basis_y = length;
 	}
 	range_offset(track, box->style, basis_x, basis_y, &move_x, &move_y);
+
+	/* So does the translation of its transform, after its position. */
+	range_translation(track, &turned_x, &turned_y);
+	move_x += turned_x;
+	move_y += turned_y;
 	track->x += move_x;
 	track->y += move_y;
 	thumb->x += move_x;
@@ -603,6 +611,36 @@ range_measure(
 	} else {
 		range->from += move_x;
 	}
+
+	/* The thumb's own translation moves it alone: a press is on it where it shows, and the value is read along its way. */
+	range_translation(thumb, &range->moved_x, &range->moved_y);
+	thumb->x += range->moved_x;
+	thumb->y += range->moved_y;
+}
+
+/* Gives how far (in *x and *y) the translation of a transform moves a slider's track or thumb. */
+static void
+range_translation(
+	const struct layout_box *part,
+	layout_unit *x,
+	layout_unit *y)
+{
+	struct css_matrix matrix;
+	layout_unit width;
+	layout_unit height;
+
+	/* Only one with a style that has a transform moves. */
+	*x = 0;
+	*y = 0;
+	if (part->style == NULL || (part->style->transform_op_count == 0 && part->style->transform_own == 0))
+		return;
+
+	/* The percentages of a translation are of its border box. */
+	width = range_across(part, 1, 0);
+	height = range_across(part, 0, 0);
+	css_transform_own_matrix(part->style, layout_to_px(width), layout_to_px(height), &matrix);
+	*x = range_limit(layout_from_px(matrix.e));
+	*y = range_limit(layout_from_px(matrix.f));
 }
 
 /*

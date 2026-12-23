@@ -183,14 +183,12 @@ static const struct list_range_colors list_range_dark = {
 #define LIST_RANGE_DISABLED	1
 #define LIST_RANGE_PRESSED	2
 
-/* A slider's track or thumb being painted (list_part_begin): where its items start, its group and its clip-path, and how far its transform moved it. */
+/* A slider's track or thumb being painted (list_part_begin): where its items start, its group and its clip-path. */
 struct list_part {
 	size_t group_at;
 	size_t first;
 	int grouped;
 	int clipped;
-	layout_unit moved_x;
-	layout_unit moved_y;
 };
 
 /* The character a password field shows for each of its characters. */
@@ -6788,9 +6786,9 @@ list_range(
 	themed = range;
 	themed.reversed = layout_range_reversed(box->style);
 	if (range.vertical) {
-		themed.thumb.y -= range.track.y;
+		themed.thumb.y -= range.track.y + range.moved_y;
 	} else {
-		themed.thumb.x -= range.track.x;
+		themed.thumb.x -= range.track.x + range.moved_x;
 	}
 
 	/* Its parts are placed from the corner of the slider's content box. */
@@ -6842,10 +6840,6 @@ list_range(
 	if (range.track.style != NULL) {
 		drawn = list_part_begin(walk, &range.track, &track);
 		if (drawn) {
-			range.thumb.x += track.moved_x;
-			range.thumb.y += track.moved_y;
-			disc.x += track.moved_x;
-			disc.y += track.moved_y;
 			list_box_own(walk, &range.track, &range.track, 0, LIST_BOX_DECORATION);
 			clips = layout_clips(&range.track);
 			if (clips)
@@ -6866,8 +6860,6 @@ list_range(
 			list_box_own(walk, &range.thumb, &range.thumb, 0, LIST_BOX_DECORATION);
 		} else if (range.thumb.style->visibility != LIST_VISIBILITY_HIDDEN) {
 			list_shadows(walk, &range.thumb, 0);
-			disc.x += thumb.moved_x;
-			disc.y += thumb.moved_y;
 			list_round_fill(walk, &disc, colors->value[state]);
 		}
 		list_part_end(walk, &range.thumb, &thumb);
@@ -7003,9 +6995,9 @@ list_range_theme(
 }
 
 /*
- * Starts the painting of a slider's track or thumb, a box that is not in the tree: it is moved by its transform (as
- * the layout moves the tree's boxes), and what its filter, transform, blend or clip-path does begins.  Reports 0, and
- * starts nothing, for one that shows nothing.
+ * Starts the painting of a slider's track or thumb, a box that is not in the tree (layout_range_place has moved it by
+ * its transform): what its filter, transform, blend or clip-path does begins.  Reports 0, and starts nothing, for one
+ * that shows nothing.
  */
 static int
 list_part_begin(
@@ -7013,27 +7005,11 @@ list_part_begin(
 	struct layout_box *part,
 	struct list_part *begun)
 {
-	struct css_matrix matrix;
 	struct paint_item *item;
-	layout_unit width;
-	layout_unit height;
 
 	/* One of no opacity paints nothing, nor does what is in it. */
 	if (walk->error != 0 || part->style->opacity <= LIST_OPACITY_NONE)
 		return 0;
-
-	/* The translation of its transform. */
-	begun->moved_x = 0;
-	begun->moved_y = 0;
-	if (part->style->transform_op_count != 0 || part->style->transform_own != 0) {
-		width = part->border[CSS_LEFT] + part->padding[CSS_LEFT] + part->width + part->padding[CSS_RIGHT] + part->border[CSS_RIGHT];
-		height = part->border[CSS_TOP] + part->padding[CSS_TOP] + part->height + part->padding[CSS_BOTTOM] + part->border[CSS_BOTTOM];
-		css_transform_own_matrix(part->style, layout_to_px(width), layout_to_px(height), &matrix);
-		begun->moved_x = layout_from_px(matrix.e);
-		begun->moved_y = layout_from_px(matrix.f);
-		part->x += begun->moved_x;
-		part->y += begun->moved_y;
-	}
 
 	/* Its group, which no later change of its transform alone is given to: the box is this painting's copy. */
 	begun->grouped = list_effect_grouped(walk, part);
