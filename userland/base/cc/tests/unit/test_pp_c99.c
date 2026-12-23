@@ -808,9 +808,10 @@ test_c99_predefines(void)
 	run_standard(PP_STD_C17, "__STDC_VERSION__ __STDC_HOSTED__ __STDC_UTF_16__ __STDC_UTF_32__", &result);
 	expect_text(&result, "201710L 1 1 1", 0, 0);
 
-	/* C90 has no edition macro. */
+	/* C90 has no edition macro, but says it is hosted like the later editions. */
 	check_undefined(PP_STD_C89, "__STDC_VERSION__");
-	check_undefined(PP_STD_C89, "__STDC_HOSTED__");
+	run_standard(PP_STD_C89, "__STDC_HOSTED__", &result);
+	expect_text(&result, "1", 0, 0);
 
 	/* The macros that would deny a feature, or claim an annex, are never defined. */
 	for (index = 0; index < ZC_COUNTOF(never); index++) {

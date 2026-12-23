@@ -23,6 +23,7 @@ static struct dom_node *select_tree_preferred(struct dom_node *root, struct dom_
 static void select_chosen(struct dom_node *select);
 static void select_settle(struct dom_node *select);
 static void select_leave(struct dom_node *select, struct dom_node *option);
+static void select_restyle(struct dom_node *select);
 
 /*
  * Finds the actual select owning an option in the current ordinary tree.
@@ -141,6 +142,7 @@ dom_select_reset(
 	struct vm_string *attribute;
 	int disabled;
 	int size;
+	int changed;
 
 	/* Optional detached owners and multiple-select lists need no single-selection fallback. */
 	if (select == NULL)
@@ -152,6 +154,7 @@ dom_select_reset(
 		return;
 
 	/* Keep the last selected member and remember the first enabled fallback candidate. */
+	changed = 0;
 	last = NULL;
 	first = NULL;
 	node = dom_select_option_next(select, NULL);
@@ -160,8 +163,10 @@ dom_select_reset(
 		option = (struct dom_element *)node;
 		if (option->option_selected) {
 			/* Later selected members take precedence during ordinary normalization. */
-			if (last != NULL)
+			if (last != NULL) {
 				last->option_selected = 0;
+				changed = 1;
+			}
 
 			/* Retain this selected candidate until a later selected member replaces it. */
 			last = option;
@@ -185,10 +190,15 @@ dom_select_reset(
 	    size == 1) {
 		first->option_selected = 1;
 		last = first;
+		changed = 1;
 	}
 
 	/* Remember the selected member, if any, for later changes of the list. */
 	((struct dom_element *)select)->select_selected = last != NULL ? &last->node : NULL;
+
+	/* Options whose selectedness this changed are styled again (:checked). */
+	if (changed)
+		select_restyle(select);
 
 	/* Succeeded: this single-select list now has its required explicit or fallback selection. */
 	return;
@@ -481,7 +491,16 @@ select_leave(
 	if (node != NULL) {
 		((struct dom_element *)node)->option_selected = 1;
 		element->select_selected = node;
+		select_restyle(select);
 	}
+}
+
+/* Tells a select's document that options of it have a different selectedness, which their style can show (:checked). */
+static void
+select_restyle(
+	struct dom_node *select)
+{
+	dom_note_change(select, DOM_CHANGE_STATE, NULL, NULL);
 }
 
 /* Distinguishes exact HTML local names from folded XML and foreign tags. */
@@ -726,6 +745,7 @@ select_prefer(
 	struct vm_string *attribute;
 	struct dom_node *node;
 	struct dom_element *option;
+	int changed;
 
 	/* Detached owners and absent preferred candidates need no exclusive selection. */
 	if (select == NULL || preferred == NULL)
@@ -737,17 +757,24 @@ select_prefer(
 		return;
 
 	/* Clear all other current option members, including disabled ones, without touching defaults. */
+	changed = 0;
 	node = dom_select_option_next(select, NULL);
 	while (node != NULL) {
 		/* Preserve the preferred member and clear only other current selections. */
 		option = (struct dom_element *)node;
-		if (node != preferred)
+		if (node != preferred && option->option_selected) {
 			option->option_selected = 0;
+			changed = 1;
+		}
 
 		/* Derive the next peer from live ordinary ownership without a cached list. */
 		node = dom_select_option_next(select, node);
 	}
 	((struct dom_element *)select)->select_selected = preferred;
+
+	/* Options this cleared are styled again (:checked). */
+	if (changed)
+		select_restyle(select);
 
 	/* Succeeded: only the requested option remains selected in this single-select owner. */
 	return;

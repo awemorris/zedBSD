@@ -157,6 +157,7 @@ static int vla_read_size(struct fe_irgen *gen, const struct fe_type *node, struc
 static const struct fe_type *vla_find_owned_node(const struct fe_type *type, const struct fe_type *node);
 static int type_is_vla_array(const struct fe_type *type);
 static unsigned vla_element_align(struct fe_irgen *gen, const struct fe_type *type);
+static unsigned vla_object_align(struct fe_irgen *gen, const struct fe_symbol *symbol);
 static int vla_pointee_size(struct fe_irgen *gen, const struct fe_type *pointer_type, struct ir_operand *size);
 static struct ir_operand scale_index_by(struct fe_irgen *gen, struct ir_operand index, const struct fe_type *index_type, struct ir_operand size);
 static int gen_sizeof_vla(struct fe_irgen *gen, const struct fe_expr *expr, struct fe_value *value);
@@ -472,6 +473,8 @@ fe_irgen_function(
 	gen.func->calls_returns_twice = function->calls_returns_twice;
 	if (FE_FUNC_IS_MS(info))
 		gen.func->call_conv = IR_CC_MS_X64;
+	if (FE_FUNC_REGPARM(info) != 0 && variadic == 0)
+		gen.func->call_conv = (enum ir_call_conv)(IR_CC_REGPARM1 + FE_FUNC_REGPARM(info) - 1U);
 
 	/* The inlining attributes may sit on any declaration of the function; noinline wins over always_inline, and inline asks for a larger size. */
 	entity = symbol->entity;
@@ -2386,7 +2389,7 @@ gen_ident(
 		address = emit_slot_address(gen, slot);
 		set_address(&holder, address, address_ir_type(gen), 0, ir_type_size(address_ir_type(gen)), 0);
 		loaded = emit_load(gen, &holder, address_ir_type(gen));
-		align = vla_element_align(gen, symbol->type);
+		align = vla_object_align(gen, symbol);
 		set_address(value, ir_opd_vreg(loaded), IR_BLK, 0, align, 0);
 		return 0;
 	}
@@ -3544,6 +3547,9 @@ gen_call(
 			call->fixed_count = info->param_count;
 		}
 	}
+
+	if (FE_FUNC_REGPARM(info) != 0 && call->variadic == 0)
+		call->call_conv = (enum ir_call_conv)(IR_CC_REGPARM1 + FE_FUNC_REGPARM(info) - 1U);
 
 	/* The result: a register, the address of a temporary for an aggregate, or nothing. */
 	return_ir = fe_type_ir(gen->ctx, return_type);
@@ -5600,8 +5606,8 @@ gen_vla_declaration(
 	if (status != 0)
 		return -1;
 
-	/* The storage comes from the stack and is aligned as its elements are, up to the stack's own alignment. */
-	align = vla_element_align(gen, symbol->type);
+	/* The storage comes from the stack and is aligned as its elements and its declaration ask, up to the stack's own alignment. */
+	align = vla_object_align(gen, symbol);
 	storage = ir_emit_alloca(&gen->builder, size, align);
 
 	/* An empty initializer gives every byte of the array the value zero. */
@@ -5767,6 +5773,38 @@ vla_element_align(
 		element = element->base;
 
 	align = fe_type_align(gen->ctx, element);
+	if (align > 16)
+		align = 16;
+
+	/* Succeeded: the alignment. */
+	return align;
+}
+
+/*
+ * Returns the alignment of the storage of the array of variable length that
+ * symbol declares: that of its elements, raised by the declaration's
+ * _Alignas and aligned attribute, at most the stack's.
+ *
+ * Procedure referenced: [C11] 6.7.5p6 (the strictest alignment specifier of
+ * a declaration gives the object its alignment) and 6.2.8p1 (the alignment
+ * of an object is a requirement on its address).
+ */
+static unsigned
+vla_object_align(
+	struct fe_irgen *gen,
+	const struct fe_symbol *symbol)
+{
+	unsigned align;
+
+	/* The elements' alignment, then the stricter one the declaration may ask for. */
+	align = vla_element_align(gen, symbol->type);
+	if (symbol->alignas > align)
+		align = symbol->alignas;
+
+	if (symbol->attrs.aligned > align)
+		align = symbol->attrs.aligned;
+
+	/* A larger request was diagnosed with the declaration; the stack gives no more. */
 	if (align > 16)
 		align = 16;
 

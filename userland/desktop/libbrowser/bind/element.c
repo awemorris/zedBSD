@@ -37,6 +37,8 @@ static int element_lang_set(struct vm_realm *realm, vm_value this_value, const v
 static int element_hidden_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int element_hidden_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int element_hidden_until_found(const struct vm_string *value);
+static int element_inert_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int element_inert_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int details_open_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int details_open_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int details_toggle_task(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -186,6 +188,7 @@ static const struct bind_attribute html_element_attributes[] = {
 	{ "title", element_title_get, element_title_set },
 	{ "lang", element_lang_get, element_lang_set },
 	{ "hidden", element_hidden_get, element_hidden_set },
+	{ "inert", element_inert_get, element_inert_set },
 	{ "dataset", bind_dataset, NULL },
 	{ "style", bind_style, bind_style_set },
 	{ "offsetWidth", bind_offset_width, NULL },
@@ -913,6 +916,58 @@ cleanup:
 		return status;
 
 	/* Succeeded: the attribute follows the value. */
+	return 0;
+}
+
+/* Reports whether the inert attribute is present (inert). */
+static int
+element_inert_get(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_element *element;
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	status = element_this(realm, this_value, &element);
+	if (status != 0)
+		return status;
+	*result = vm_value_boolean(dom_attribute_ascii(element, "inert") != NULL);
+	return 0;
+}
+
+/* Adds the empty inert attribute for a true value and removes it for a false one (inert). */
+static int
+element_inert_set(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct vm_cell *root;
+	vm_value pair[2];
+	int status;
+
+	/* The name stays live while toggleAttribute allocates; the force is the value as a boolean. */
+	status = bind_string(realm, "inert", &pair[0]);
+	if (status != 0)
+		return status;
+	root = vm_value_as_cell(pair[0]);
+	status = vm_heap_add_root(realm->heap, &root);
+	if (status != 0)
+		return status;
+	pair[1] = vm_value_boolean(vm_to_boolean(js_argument(args, count, 0)));
+	status = element_toggle_attribute(realm, this_value, pair, 2, result);
+	vm_heap_remove_root(realm->heap, &root);
+	if (status != 0)
+		return status;
+	*result = VM_VALUE_UNDEFINED;
 	return 0;
 }
 

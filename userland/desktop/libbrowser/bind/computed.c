@@ -149,6 +149,7 @@ enum computed_property {
 	COMPUTED_TEXT_DECORATION_COLOR,
 	COMPUTED_WRITING_MODE,
 	COMPUTED_TEXT_ORIENTATION,
+	COMPUTED_UNICODE_BIDI,
 	COMPUTED_GRID_TEMPLATE_ROWS,
 	COMPUTED_GRID_AUTO_FLOW,
 	COMPUTED_GRID_AUTO_COLUMNS,
@@ -230,6 +231,11 @@ enum computed_property {
 	COMPUTED_TRANSFORM_ORIGIN,
 	COMPUTED_PERSPECTIVE,
 	COMPUTED_OFFSET_ROTATE,
+	COMPUTED_OFFSET_PATH,
+	COMPUTED_OFFSET_DISTANCE,
+	COMPUTED_OFFSET_POSITION,
+	COMPUTED_OFFSET_ANCHOR,
+	COMPUTED_OFFSET,
 	COMPUTED_STROKE_WIDTH,
 	COMPUTED_MASK_IMAGE,
 	COMPUTED_MASK_REPEAT,
@@ -359,6 +365,8 @@ static int computed_background_list(const struct css_style *style, int property,
 static int computed_background_entry(const struct css_background_layer *layer, int property, struct wb_units *out);
 static int computed_mask_entry(const struct css_style *style, int property, struct wb_units *out);
 static int computed_shape_outside(const struct css_shape *shape, int omitted, struct wb_units *out);
+static int computed_offset_rotate(const struct css_style *style, struct wb_units *out);
+static int computed_offset_path(const struct css_offset_path *path, struct wb_units *out);
 static int computed_contain(unsigned contain, struct wb_units *out);
 static int computed_control(const struct dom_element *element);
 static int computed_clip(const struct css_style *style, struct wb_units *out);
@@ -380,6 +388,10 @@ static int computed_gradient_edge(const struct css_gradient_length *length, cons
 static int computed_gradient_stop(const struct css_gradient *gradient, unsigned index, struct wb_units *out);
 static int computed_needs_quotes(const struct vm_string *family);
 static int computed_write_percent(const struct css_length *length, struct wb_units *out);
+static int computed_write_calc(uint32_t entry, struct wb_units *out);
+static int computed_calc_function(const struct css_calc_kept *calc, struct wb_units *out);
+static int computed_calc_argument(const struct css_calc_kept *calc, int index, struct wb_units *out);
+static int computed_calc_term(int first, double coefficient, struct wb_units *out);
 static int computed_write_url_quoted(const struct vm_string *text, struct wb_units *out);
 static int computed_write_offset(const struct css_style *style, int side, struct wb_units *out);
 static int computed_write_font_family(const struct css_style *style, struct wb_units *out);
@@ -431,7 +443,6 @@ struct computed_fallback {
 
 static const struct computed_fallback computed_fallbacks[] = {
 	{ "line-break", "auto" },
-	{ "unicode-bidi", "normal" },
 	{ "text-align-last", "auto" },
 	{ "white-space-collapse", "collapse" },
 	{ "-webkit-line-clamp", "none" },
@@ -626,6 +637,7 @@ static const struct computed_entry computed_entries[] = {
 	{ "direction", COMPUTED_DIRECTION },
 	{ "writing-mode", COMPUTED_WRITING_MODE },
 	{ "text-orientation", COMPUTED_TEXT_ORIENTATION },
+	{ "unicode-bidi", COMPUTED_UNICODE_BIDI },
 	{ "text-transform", COMPUTED_TEXT_TRANSFORM },
 	{ "text-overflow", COMPUTED_TEXT_OVERFLOW },
 	{ "word-break", COMPUTED_WORD_BREAK },
@@ -671,6 +683,10 @@ static const struct computed_entry computed_entries[] = {
 	{ "transform-origin", COMPUTED_TRANSFORM_ORIGIN },
 	{ "perspective", COMPUTED_PERSPECTIVE },
 	{ "offset-rotate", COMPUTED_OFFSET_ROTATE },
+	{ "offset-path", COMPUTED_OFFSET_PATH },
+	{ "offset-distance", COMPUTED_OFFSET_DISTANCE },
+	{ "offset-position", COMPUTED_OFFSET_POSITION },
+	{ "offset-anchor", COMPUTED_OFFSET_ANCHOR },
 	{ "translate", COMPUTED_TRANSLATE },
 	{ "rotate", COMPUTED_ROTATE },
 	{ "scale", COMPUTED_SCALE },
@@ -812,6 +828,9 @@ static const char *const computed_text_aligns[] = { "start", "left", "right", "c
 
 /* The names of direction, by enum css_direction. */
 static const char *const computed_directions[] = { "ltr", "rtl" };
+
+/* The names of unicode-bidi, by enum css_unicode_bidi. */
+static const char *const computed_unicode_bidis[] = { "normal", "embed", "isolate", "bidi-override", "isolate-override", "plaintext" };
 
 /* The writing mode names, by enum css_writing_mode. */
 static const char *const computed_writing_modes[] = { "horizontal-tb", "vertical-lr", "vertical-rl" };
@@ -994,6 +1013,8 @@ computed_pseudo_of(
 		return CSS_PSEUDO_ELEMENT_FIRST_LETTER;
 	if (strcmp(word, "marker") == 0)
 		return CSS_PSEUDO_ELEMENT_MARKER;
+	if (strcmp(word, "backdrop") == 0)
+		return CSS_PSEUDO_ELEMENT_BACKDROP;
 	if (strncmp(word, "view-transition", 15) != 0)
 		return 0;
 	pseudo = 0;
@@ -1790,7 +1811,7 @@ static const struct { const char *name; const char *sides[4]; } computed_border_
 #define COMPUTED_SHORTHAND_SLOTS	64U
 #define COMPUTED_GROUP_SLOTS	8U
 #define COMPUTED_SPECIAL_SLOTS	64U
-#define COMPUTED_SPECIAL_COUNT	17U
+#define COMPUTED_SPECIAL_COUNT	18U
 #define COMPUTED_NO_ENTRY	((size_t)-1)
 
 /*
@@ -1817,6 +1838,7 @@ static const struct computed_entry computed_specials[] = {
 	{ "flex", COMPUTED_FLEX },
 	{ "flex-flow", COMPUTED_FLEX_FLOW },
 	{ "position-try", COMPUTED_POSITION_TRY },
+	{ "offset", COMPUTED_OFFSET },
 	{ NULL, 0 }
 };
 
@@ -3331,28 +3353,39 @@ computed_write_origin(
 	return error != 0 ? error : computed_write_origin_depth(style, out);
 }
 
-/* Writes the six numbers of a matrix as matrix(a, b, c, d, e, f), its translation in the unzoomed pixels (the leading text is up to the caller). */
+/*
+ * Writes a matrix in depth (sixteen numbers, column by column) as matrix(a, b, c, d, e, f) when it is of the plane, matrix3d() of
+ * the sixteen otherwise; its moves in the unzoomed pixels (the leading text is up to the caller, the closing parenthesis too).
+ */
 static int
 computed_write_matrix(
-	const struct css_matrix *matrix,
+	const double *matrix,
 	struct wb_units *out)
 {
-	double values[6];
+	static const int plane[6] = { 0, 1, 4, 5, 12, 13 };
+	double values[16];
 	int error;
 	int index;
+	int flat;
 
-	values[0] = (double)matrix->a;
-	values[1] = (double)matrix->b;
-	values[2] = (double)matrix->c;
-	values[3] = (double)matrix->d;
-	values[4] = (double)matrix->e / (double)computed_zoom;
-	values[5] = (double)matrix->f / (double)computed_zoom;
-	error = computed_ascii("matrix(", out);
-	for (index = 0; error == 0 && index < 6; index++) {
+	/* The moves are taken out of the zoom, and the perspective that divides by depth the other way. */
+	memcpy(values, matrix, sizeof(values));
+	values[12] /= (double)computed_zoom;
+	values[13] /= (double)computed_zoom;
+	values[14] /= (double)computed_zoom;
+	values[3] *= (double)computed_zoom;
+	values[7] *= (double)computed_zoom;
+	values[11] *= (double)computed_zoom;
+
+	/* Of the plane: nothing in depth, and no perspective. */
+	flat = values[2] == 0.0 && values[3] == 0.0 && values[6] == 0.0 && values[7] == 0.0 && values[8] == 0.0 && values[9] == 0.0 &&
+	    values[10] == 1.0 && values[11] == 0.0 && values[14] == 0.0 && values[15] == 1.0;
+	error = computed_ascii(flat ? "matrix(" : "matrix3d(", out);
+	for (index = 0; error == 0 && index < (flat ? 6 : 16); index++) {
 		if (index > 0)
 			error = computed_ascii(", ", out);
 		if (error == 0)
-			error = computed_number(values[index], out);
+			error = computed_number(values[flat ? plane[index] : index], out);
 	}
 	return error;
 }
@@ -3368,13 +3401,13 @@ computed_write_transform(
 	int found,
 	struct wb_units *out)
 {
-	struct css_matrix matrix;
+	double matrix[16];
 	int error;
 
 	if (!style->transform_set || !found)
 		return computed_ascii("none", out);
-	css_transform_list_matrix(style->transform_ops, style->transform_op_count, (float)(box->width * (double)(style->zoom_base > 0.0f ? style->zoom_base : 1.0f)), (float)(box->height * (double)(style->zoom_base > 0.0f ? style->zoom_base : 1.0f)), &matrix);
-	error = computed_write_matrix(&matrix, out);
+	css_transform_list_matrix3d(style->transform_ops, style->transform_op_count, (float)(box->width * (double)(style->zoom_base > 0.0f ? style->zoom_base : 1.0f)), (float)(box->height * (double)(style->zoom_base > 0.0f ? style->zoom_base : 1.0f)), matrix);
+	error = computed_write_matrix(matrix, out);
 	if (error == 0)
 		error = computed_ascii(")", out);
 	return error;
@@ -3760,7 +3793,7 @@ bind_computed_smooth(
 		{ COMPUTED_TEXT_ALIGN, COMPUTED_TEXT_ALIGN }, { COMPUTED_DIRECTION, COMPUTED_IMAGE_RENDERING },
 		{ COMPUTED_LIST_STYLE_TYPE, COMPUTED_TABLE_LAYOUT }, { COMPUTED_COLUMN_FILL, COMPUTED_FLEX_WRAP },
 		{ COMPUTED_JUSTIFY_CONTENT, COMPUTED_ALIGN_CONTENT }, { COMPUTED_TEXT_TRANSFORM, COMPUTED_TEXT_TRANSFORM },
-		{ COMPUTED_TEXT_DECORATION_LINE, COMPUTED_TEXT_DECORATION_SKIP_INK }, { COMPUTED_WRITING_MODE, COMPUTED_TEXT_ORIENTATION },
+		{ COMPUTED_TEXT_DECORATION_LINE, COMPUTED_TEXT_DECORATION_SKIP_INK }, { COMPUTED_WRITING_MODE, COMPUTED_UNICODE_BIDI },
 		{ COMPUTED_GRID_AUTO_FLOW, COMPUTED_GRID_AREA }, { COMPUTED_FLEX_FLOW, COMPUTED_MIX_BLEND_MODE },
 		{ COMPUTED_CONTENT, COMPUTED_TOUCH_ACTION }, { COMPUTED_BACKGROUND_REPEAT, COMPUTED_BACKGROUND_CLIP },
 		{ COMPUTED_MASK_REPEAT, COMPUTED_MASK_REPEAT }
@@ -3791,7 +3824,7 @@ bind_computed_smooth(
 	else
 		length = NULL;
 	if (length != NULL)
-		return length->unit == CSS_UNIT_PX || length->unit == CSS_UNIT_PERCENT;
+		return length->unit == CSS_UNIT_PX || css_length_relative(length);
 
 	/* The ones whose value decides. */
 	switch (property) {
@@ -4127,12 +4160,53 @@ computed_write_keyword(
 		error = computed_pixels(style->outline_offset, out);
 		break;
 	case COMPUTED_OFFSET_ROTATE:
-		/* auto with its angle (reverse is written as auto 180deg), or the angle alone, as Chromium writes it. */
-		error = style->offset_rotate_fixed ? 0 : computed_ascii("auto ", out);
+		error = computed_offset_rotate(style, out);
+		break;
+	case COMPUTED_OFFSET_PATH:
+		error = computed_offset_path(style->offset_path, out);
+		break;
+	case COMPUTED_OFFSET_DISTANCE:
+		error = computed_length(&style->offset_distance, out);
+		break;
+	case COMPUTED_OFFSET_POSITION:
+		if (style->offset_position_kind == 0)
+			error = computed_ascii("normal", out);
+		else if (style->offset_position_kind == 1)
+			error = computed_ascii("auto", out);
+		else
+			error = computed_write_pair(style->offset_position, out);
+		break;
+	case COMPUTED_OFFSET_ANCHOR:
+		if (!style->offset_anchor_set)
+			error = computed_ascii("auto", out);
+		else
+			error = computed_write_pair(style->offset_anchor, out);
+		break;
+	case COMPUTED_OFFSET:
+		/* The position unless it is normal, the path, the distance and the rotation, and after a slash the anchor unless it is auto. */
+		error = 0;
+		if (style->offset_position_kind == 1)
+			error = computed_ascii("auto ", out);
+		else if (style->offset_position_kind == 2) {
+			error = computed_write_pair(style->offset_position, out);
+			if (error == 0)
+				error = computed_ascii(" ", out);
+		}
 		if (error == 0)
-			error = computed_number(style->offset_rotate, out);
+			error = computed_offset_path(style->offset_path, out);
 		if (error == 0)
-			error = computed_ascii("deg", out);
+			error = computed_ascii(" ", out);
+		if (error == 0)
+			error = computed_length(&style->offset_distance, out);
+		if (error == 0)
+			error = computed_ascii(" ", out);
+		if (error == 0)
+			error = computed_offset_rotate(style, out);
+		if (error == 0 && style->offset_anchor_set) {
+			error = computed_ascii(" / ", out);
+			if (error == 0)
+				error = computed_write_pair(style->offset_anchor, out);
+		}
 		break;
 	case COMPUTED_PERSPECTIVE:
 		if (style->perspective.unit == CSS_UNIT_NONE)
@@ -4341,6 +4415,9 @@ computed_write_keyword(
 		break;
 	case COMPUTED_TEXT_ORIENTATION:
 		error = computed_name(computed_text_orientations, 3, style->text_orientation, out);
+		break;
+	case COMPUTED_UNICODE_BIDI:
+		error = computed_name(computed_unicode_bidis, 6, style->unicode_bidi, out);
 		break;
 	case COMPUTED_CURSOR:
 		error = computed_name(computed_cursors, sizeof(computed_cursors) / sizeof(computed_cursors[0]), style->cursor, out);
@@ -5460,6 +5537,89 @@ computed_shape_outside(
 	return computed_name(computed_shape_boxes, 4, shape->box, out);
 }
 
+/* Writes offset-rotate: auto with its angle (reverse is written as auto 180deg), or the angle alone, as Chromium writes it. */
+static int
+computed_offset_rotate(
+	const struct css_style *style,
+	struct wb_units *out)
+{
+	int error;
+
+	error = style->offset_rotate_fixed ? 0 : computed_ascii("auto ", out);
+	if (error == 0)
+		error = computed_number(style->offset_rotate, out);
+	if (error == 0)
+		error = computed_ascii("deg", out);
+	return error;
+}
+
+/*
+ * Writes offset-path: none, or the path with its data absolute, the ray with its angle in degrees and its start as a position, a
+ * basic shape as a clip-path writes it, a reference or a box, and then the reference box when it is not border-box.
+ */
+static int
+computed_offset_path(
+	const struct css_offset_path *path,
+	struct wb_units *out)
+{
+	static const char *const sizes[] = {
+		"closest-side", "closest-corner", "farthest-side", "farthest-corner", "sides",
+	};
+	static const char *const boxes[] = {
+		"", "border-box", "padding-box", "content-box", "fill-box", "stroke-box", "view-box",
+	};
+	int error;
+
+	if (path == NULL)
+		return computed_ascii("none", out);
+	switch (path->kind) {
+	case CSS_OFFSET_BOX:
+		return computed_ascii(boxes[path->box], out);
+	case CSS_OFFSET_PATH_DATA:
+		error = computed_ascii("path(\"", out);
+		if (error == 0)
+			error = css_offset_path_data_write(path->data, 1, out);
+		if (error == 0)
+			error = computed_ascii("\")", out);
+		break;
+	case CSS_OFFSET_RAY:
+		error = computed_ascii("ray(", out);
+		if (error == 0)
+			error = computed_number(path->angle, out);
+		if (error == 0)
+			error = computed_ascii("deg", out);
+		if (error == 0 && path->size != CSS_RAY_CLOSEST_SIDE) {
+			error = computed_ascii(" ", out);
+			if (error == 0)
+				error = computed_ascii(sizes[path->size], out);
+		}
+		if (error == 0 && path->contain)
+			error = computed_ascii(" contain", out);
+		if (error == 0 && path->at_given) {
+			error = computed_ascii(" at ", out);
+			if (error == 0)
+				error = computed_write_pair(path->at, out);
+		}
+		if (error == 0)
+			error = computed_ascii(")", out);
+		break;
+	case CSS_OFFSET_SHAPE:
+		error = path->shape == NULL ? computed_ascii("none", out) : computed_shape_outside(path->shape, path->shape->box, out);
+		break;
+	case CSS_OFFSET_URL:
+		error = computed_write_url(path->url, out);
+		break;
+	default:
+		return computed_ascii("none", out);
+	}
+	if (error == 0 && path->box > 1) {
+		error = computed_ascii(" ", out);
+		if (error == 0)
+			error = computed_ascii(boxes[path->box], out);
+	}
+	return error;
+}
+
 /* Writes contain: none, strict, content, or its keywords in the order size (or inline-size), layout, style, paint. */
 static int
 computed_contain(
@@ -5891,6 +6051,7 @@ computed_gradient(
 		{ "conic-gradient(", "repeating-conic-gradient(" },
 		{ "-webkit-linear-gradient(", "-webkit-repeating-linear-gradient(" }
 	};
+	char method[48];
 	unsigned index;
 	int repeating;
 	int legacy;
@@ -5915,11 +6076,21 @@ computed_gradient(
 	if (error != 0)
 		return error;
 
-	/* The geometry, when it is not the default one. */
+	/* The geometry, when it is not the default one, then the color interpolation method when it is not sRGB. */
 	written = 0;
 	error = computed_gradient_geometry(gradient, out, &written);
 	if (error != 0)
 		return error;
+	css_gradient_method_text(gradient, method, sizeof(method));
+	if (method[0] != '\0') {
+		error = computed_ascii(written ? " " : "", out);
+		if (error != 0)
+			return error;
+		error = computed_ascii(method, out);
+		if (error != 0)
+			return error;
+		written = 1;
+	}
 
 	/* Each entry of the stop list. */
 	for (index = 0; index < gradient->count; index++) {
@@ -6368,6 +6539,185 @@ computed_write_percent(
 		return error;
 	error = computed_ascii(")", out);
 	return error;
+}
+
+/*
+ * Writes a kept calculation (min(), max() or clamp() with a percentage) as the style sheet wrote it, with the percentages
+ * as they are and the pixels as the computed value has them: min(10%, 100px), or calc(min(10%, 100px) + 1px) for a sum.
+ */
+static int
+computed_write_calc(
+	uint32_t entry,
+	struct wb_units *out)
+{
+	struct css_calc_kept calc;
+	int found;
+	int error;
+	int index;
+
+	/* An entry that is not in the table is written as the keyword the other units fall to. */
+	found = css_calc_kept_get(entry, &calc);
+	if (!found)
+		return computed_ascii("fit-content", out);
+
+	/* A function stands alone. */
+	if (calc.operation != CSS_CALC_KEPT_SUM)
+		return computed_calc_function(&calc, out);
+
+	/* A sum is a calc() of its arguments added. */
+	error = computed_ascii("calc(", out);
+	if (error != 0)
+		return error;
+	for (index = 0; index < calc.count; index++) {
+		if (index != 0) {
+			error = computed_ascii(" + ", out);
+			if (error != 0)
+				return error;
+		}
+		error = computed_calc_argument(&calc, index, out);
+		if (error != 0)
+			return error;
+	}
+	error = computed_ascii(")", out);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the sum is written. */
+	return 0;
+}
+
+/* Writes min(a, b), max(a, b) or clamp(a, b, c) of a kept calculation (a sum nested in another is written in parentheses). */
+static int
+computed_calc_function(
+	const struct css_calc_kept *calc,
+	struct wb_units *out)
+{
+	const char *open;
+	const char *separator;
+	int error;
+	int index;
+
+	/* The function's name and what separates its arguments. */
+	open = "(";
+	separator = " + ";
+	if (calc->operation == CSS_CALC_KEPT_MIN)
+		open = "min(";
+	if (calc->operation == CSS_CALC_KEPT_MAX)
+		open = "max(";
+	if (calc->operation == CSS_CALC_KEPT_CLAMP)
+		open = "clamp(";
+	if (calc->operation != CSS_CALC_KEPT_SUM)
+		separator = ", ";
+
+	/* The arguments in order. */
+	error = computed_ascii(open, out);
+	if (error != 0)
+		return error;
+	for (index = 0; index < calc->count; index++) {
+		if (index != 0) {
+			error = computed_ascii(separator, out);
+			if (error != 0)
+				return error;
+		}
+		error = computed_calc_argument(calc, index, out);
+		if (error != 0)
+			return error;
+	}
+	error = computed_ascii(")", out);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the function is written. */
+	return 0;
+}
+
+/* Writes one argument of a kept calculation: its calculation nested in it, then its percentage and its pixels, added. */
+static int
+computed_calc_argument(
+	const struct css_calc_kept *calc,
+	int index,
+	struct wb_units *out)
+{
+	struct css_calc_kept inner;
+	double factor;
+	int first;
+	int found;
+	int error;
+
+	/* An argument with nothing in it is zero pixels. */
+	first = 1;
+	if (calc->nested[index] == 0 && calc->percent[index] == 0.0f && calc->px[index] == 0.0f)
+		return computed_ascii("0px", out);
+
+	/* The calculation nested in it, times its factor. */
+	if (calc->nested[index] != 0) {
+		found = css_calc_kept_get(calc->nested[index], &inner);
+		if (!found)
+			return computed_ascii("0px", out);
+		factor = (double)calc->factor[index];
+		error = computed_calc_term(first, factor, out);
+		if (error != 0)
+			return error;
+		error = computed_calc_function(&inner, out);
+		if (error != 0)
+			return error;
+		if (factor != 1.0 && factor != -1.0) {
+			error = computed_ascii(" * ", out);
+			if (error != 0)
+				return error;
+			error = computed_number(factor < 0.0 ? -factor : factor, out);
+			if (error != 0)
+				return error;
+		}
+		first = 0;
+	}
+
+	/* Its percentage. */
+	if (calc->percent[index] != 0.0f) {
+		error = computed_calc_term(first, (double)calc->percent[index], out);
+		if (error != 0)
+			return error;
+		error = computed_number(calc->percent[index] < 0.0f ? -(double)calc->percent[index] : (double)calc->percent[index], out);
+		if (error != 0)
+			return error;
+		error = computed_ascii("%", out);
+		if (error != 0)
+			return error;
+		first = 0;
+	}
+
+	/* Its pixels. */
+	if (calc->px[index] != 0.0f) {
+		error = computed_calc_term(first, (double)calc->px[index], out);
+		if (error != 0)
+			return error;
+		error = computed_pixels(calc->px[index] < 0.0f ? -(double)calc->px[index] : (double)calc->px[index], out);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: the argument is written. */
+	return 0;
+}
+
+/* Writes what stands before a term of a sum: nothing, a minus for a first term below zero, or the sign between it and the one before. */
+static int
+computed_calc_term(
+	int first,
+	double coefficient,
+	struct wb_units *out)
+{
+	/* The first term carries its own minus. */
+	if (first) {
+		if (coefficient < 0.0)
+			return computed_ascii("-", out);
+		return 0;
+	}
+
+	/* Another is joined by its sign. */
+	if (coefficient < 0.0)
+		return computed_ascii(" - ", out);
+	return computed_ascii(" + ", out);
 }
 
 /* Writes a flex alignment keyword; start and end keep the spelling they were written in. */
@@ -6827,6 +7177,9 @@ computed_length(
 		break;
 	case CSS_UNIT_PERCENT:
 		error = computed_write_percent(length, out);
+		break;
+	case CSS_UNIT_CALC:
+		error = computed_write_calc((uint32_t)length->value, out);
 		break;
 	case CSS_UNIT_AUTO:
 		error = computed_ascii("auto", out);

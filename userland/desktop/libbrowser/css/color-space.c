@@ -16,6 +16,7 @@
 #include "css/internal.h"
 
 #include <math.h>
+#include <string.h>
 
 /* An rgb color space: its transfer function, whether its white is D50, and its matrices to and from XYZ. */
 #define COLOR_TRANSFER_LINEAR 0
@@ -351,6 +352,66 @@ css_color_hue_index(
 	if (space == CSS_COLOR_SPACE_LCH || space == CSS_COLOR_SPACE_OKLCH)
 		return 2;
 	return -1;
+}
+
+/*
+ * Mixes two colors (each its encoded sRGB channels and its alpha) at a share of the way from the first to the second, in
+ * a space with the alpha premultiplied (a hue is not), and gives the mix in encoded sRGB, not clipped.  A hue that means
+ * nothing on one side takes the other's, and the hue interpolation method moves one of the hues by a turn.
+ */
+void
+css_color_interpolate(
+	int space,
+	int hue,
+	const double from[4],
+	const double to[4],
+	double share,
+	double out[4])
+{
+	double channels[2][4];
+	double alpha;
+	double delta;
+	int hue_index;
+	int side;
+	int index;
+
+	/* Both colors in the space. */
+	memcpy(channels[0], from, sizeof(channels[0]));
+	memcpy(channels[1], to, sizeof(channels[1]));
+	for (side = 0; side < 2; side++)
+		css_color_from_srgb(space, channels[side]);
+
+	/* The hues: a missing one takes the other's, and one moves by a turn as the method says. */
+	hue_index = css_color_hue_index(space);
+	if (hue_index >= 0) {
+		for (side = 0; side < 2; side++) {
+			if (isnan(channels[side][hue_index]))
+				channels[side][hue_index] = isnan(channels[1 - side][hue_index]) ? 0.0 : channels[1 - side][hue_index];
+		}
+		delta = channels[1][hue_index] - channels[0][hue_index];
+		if ((hue == CSS_HUE_SHORTER && delta > 180.0) || (hue == CSS_HUE_LONGER && delta > 0.0 && delta < 180.0) ||
+		    (hue == CSS_HUE_DECREASING && delta > 0.0))
+			channels[0][hue_index] += 360.0;
+		else if ((hue == CSS_HUE_SHORTER && delta < -180.0) || (hue == CSS_HUE_LONGER && delta > -180.0 && delta <= 0.0) ||
+		    (hue == CSS_HUE_INCREASING && delta < 0.0))
+			channels[1][hue_index] += 360.0;
+	}
+
+	/* The mix of the premultiplied channels (the hue is not premultiplied), then the alpha divided out. */
+	alpha = channels[0][3] * (1.0 - share) + channels[1][3] * share;
+	for (index = 0; index < 3; index++) {
+		if (index == hue_index) {
+			out[index] = channels[0][index] * (1.0 - share) + channels[1][index] * share;
+			continue;
+		}
+		out[index] = channels[0][index] * channels[0][3] * (1.0 - share) + channels[1][index] * channels[1][3] * share;
+		if (alpha > 0.0)
+			out[index] /= alpha;
+	}
+	out[3] = alpha;
+
+	/* Back to sRGB. */
+	css_color_to_srgb(space, out);
 }
 
 /* Packs a color to 8-bit sRGB (0xAARRGGBB), each channel clipped to the gamut. */

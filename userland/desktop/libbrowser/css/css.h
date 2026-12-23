@@ -111,6 +111,8 @@ struct css_filter {
 #define CSS_PSEUDO_ELEMENT_FIRST_LINE 11
 /* A list item's marker, whose style only scripts ask for (it makes no box of its own here). */
 #define CSS_PSEUDO_ELEMENT_MARKER 12
+/* The box drawn behind an element in the top layer (a modal dialog, an open popover), over the rest of the page. */
+#define CSS_PSEUDO_ELEMENT_BACKDROP 13
 /* The translation a view transition group's style starts with until its rectangle is known (an author's transform replaces it). */
 /* The places a view transition pseudo-element can have among its siblings (for :first-child, :last-child and :only-child). */
 #define CSS_VT_FIRST 1
@@ -133,7 +135,12 @@ enum css_unit {
 	CSS_UNIT_FIT_CONTENT,
 	CSS_UNIT_CONTENT,
 	/* A sum with anchor functions, in the style's anchor slot of the property (css_style.anchor). */
-	CSS_UNIT_ANCHOR
+	CSS_UNIT_ANCHOR,
+	/*
+	 * A min(), max() or clamp() with a percentage, kept for the layout to measure: value is the number of its entry in the
+	 * table of kept calculations, and offset what it is with the percentage taken as zero (its value where the whole is not known).
+	 */
+	CSS_UNIT_CALC
 };
 
 /* The most anchor functions in one value, and names in one anchor-name or anchor-scope. */
@@ -330,6 +337,12 @@ struct css_gradient {
 	 * the gradient puts its own color in them.
 	 */
 	uint32_t current_stops;
+	/*
+	 * The color space the colors between the stops are mixed in (enum css_color_space; 0, sRGB, is the default) and, for
+	 * a polar one, how the hue goes round (enum css_hue_method; 0, shorter, is the default).
+	 */
+	int space;
+	int hue;
 };
 
 /*
@@ -337,6 +350,19 @@ struct css_gradient {
  * consumers that do not honor hints.  Returns the copy's stop count.
  */
 unsigned css_gradient_color_stops(const struct css_gradient *gradient, struct css_gradient *stripped);
+
+/* The colors from one stop to the next in a ramp of css_gradient_ramp. */
+#define CSS_GRADIENT_RAMP	256
+
+/*
+ * The colors between each two adjacent stops of a gradient (without hints) that mixes them in a space other than sRGB:
+ * CSS_GRADIENT_RAMP colors (0xAARRGGBB) from one stop to the next for each pair, in the arena; *ramp is NULL when the
+ * gradient mixes in sRGB, whose 8-bit channels are mixed as they are drawn.  0 or ENOMEM.
+ */
+int css_gradient_ramp(const struct css_gradient *gradient, struct wb_arena *arena, const uint32_t **ramp);
+
+/* Writes a gradient's color interpolation method ("in oklab", "in hsl longer hue"); empty when it is the default. */
+void css_gradient_method_text(const struct css_gradient *gradient, char *text, size_t size);
 
 /* The most entries of position-try-fallbacks, and try-tactics (flip-block, flip-inline, flip-start, flip-x, flip-y) in one. */
 #define CSS_TRY_ENTRIES	8
@@ -483,6 +509,16 @@ enum css_container_type {
 enum css_direction {
 	CSS_DIRECTION_LTR,
 	CSS_DIRECTION_RTL
+};
+
+/* The values of unicode-bidi (embed and bidi-override are kept as written, laid out as normal). */
+enum css_unicode_bidi {
+	CSS_UNICODE_BIDI_NORMAL,
+	CSS_UNICODE_BIDI_EMBED,
+	CSS_UNICODE_BIDI_ISOLATE,
+	CSS_UNICODE_BIDI_BIDI_OVERRIDE,
+	CSS_UNICODE_BIDI_ISOLATE_OVERRIDE,
+	CSS_UNICODE_BIDI_PLAINTEXT
 };
 
 /* Physical direction of the inline axis. Other vertical modes are not yet laid out. */
@@ -832,6 +868,46 @@ struct css_length {
 	float offset;
 };
 
+/* The most arguments a min(), max() or clamp() keeps. */
+#define CSS_CALC_ARGUMENTS 3
+
+/* What a kept calculation does with its arguments. */
+enum css_calc_kept_operation {
+	CSS_CALC_KEPT_SUM,
+	CSS_CALC_KEPT_MIN,
+	CSS_CALC_KEPT_MAX,
+	CSS_CALC_KEPT_CLAMP
+};
+
+/*
+ * A min(), max() or clamp() with a percentage, kept for the layout to measure against the containing block (calckept.c).
+ * Its arguments are sums of pixels, a percentage and a nested kept calculation times a factor; for CSS_CALC_KEPT_SUM the
+ * arguments are added.  nonnegative says a negative result is zero (a property that cannot be negative).
+ * nested is the number of an entry kept before this one, or 0 for none.
+ */
+struct css_calc_kept {
+	int operation;
+	int count;
+	int nonnegative;
+	float px[CSS_CALC_ARGUMENTS];
+	float percent[CSS_CALC_ARGUMENTS];
+	uint32_t nested[CSS_CALC_ARGUMENTS];
+	float factor[CSS_CALC_ARGUMENTS];
+};
+
+/* The kept calculations (calckept.c): the process's table, shared by all engines, an entry never changed once made. */
+uint32_t css_calc_keep(const struct css_calc_kept *calc);
+int css_calc_kept_get(uint32_t entry, struct css_calc_kept *out);
+
+/* Tells whether a length is measured against a whole the layout knows: a percentage, or a kept calculation. */
+int css_length_relative(const struct css_length *length);
+
+/* Gives a length in pixels against a whole of basis pixels: a length in pixels as it is, 0 for the units that are not lengths. */
+float css_length_at(const struct css_length *length, float basis_px);
+
+/* Gives the pixels a kept calculation (CSS_UNIT_CALC, by its entry) comes to against a whole of basis pixels; 0 for an entry there is none of. */
+float css_calc_kept_at(uint32_t entry, float basis_px);
+
 /* How many functions one transform may hold (more makes the declaration invalid). */
 #define CSS_TRANSFORMS 32
 
@@ -850,12 +926,15 @@ enum css_transform_kind {
  * One function of a computed transform.  TRANSLATE keeps x and y in length (pixels, or a percentage of the border box that may
  * carry an offset) and z in number[0] (pixels); SCALE keeps x, y and z; ROTATE keeps the angle in degrees in number[0]; ROTATE3D
  * the axis x, y, z and the angle; SKEW the angles x and y; MATRIX a to f (e and f in pixels); PERSPECTIVE the distance in pixels
- * (zero for none).  Unused fields stay zero, so equal functions are equal bytes.
+ * (zero for none; otherwise at least one pixel).  MATRIX keeps in depth the entries of a matrix3d that a matrix of the plane does
+ * not have (m13, m14, m23, m24, m31, m32, m33, m34, m43, m44), each less the identity's, so a matrix of the plane has them zero.
+ * Unused fields stay zero, so equal functions are equal bytes.
  */
 struct css_transform_op {
 	int kind;
 	struct css_length length[2];
 	float number[6];
+	float depth[10];
 };
 
 /* A matrix of the plane: x' = a x + c y + e and y' = b x + d y + f (pixels). */
@@ -909,6 +988,44 @@ struct css_shape {
 	unsigned point_count;
 	/* A gradient (image): its transparency decides the shape. */
 	const struct css_gradient *gradient;
+};
+
+/* What an offset-path other than none is. */
+enum css_offset_kind {
+	CSS_OFFSET_PATH_DATA = 1,
+	CSS_OFFSET_RAY,
+	CSS_OFFSET_SHAPE,
+	CSS_OFFSET_BOX,
+	CSS_OFFSET_URL
+};
+
+/* The sizes of a ray(). */
+#define CSS_RAY_CLOSEST_SIDE	0
+#define CSS_RAY_CLOSEST_CORNER	1
+#define CSS_RAY_FARTHEST_SIDE	2
+#define CSS_RAY_FARTHEST_CORNER	3
+#define CSS_RAY_SIDES		4
+
+/*
+ * A computed offset-path other than none (it has no padding bytes that differ: it is zeroed before it is filled).  box
+ * is the reference box as written (0: none written, then 1 border-box, 2 padding-box, 3 content-box, 4 fill-box, 5
+ * stroke-box, 6 view-box).
+ */
+struct css_offset_path {
+	int kind;
+	int box;
+	/* path(): the data as written, NUL-terminated. */
+	const char *data;
+	/* ray(): the angle in degrees, the size, contain and the start (at_given when "at" wrote it). */
+	float angle;
+	int size;
+	int contain;
+	int at_given;
+	struct css_length at[2];
+	/* A basic shape. */
+	const struct css_shape *shape;
+	/* url(). */
+	struct vm_string *url;
 };
 
 /*
@@ -1600,11 +1717,21 @@ struct css_style {
 
 	/*
 	 * offset-rotate: the angle in degrees (reverse is auto with 180 degrees more), and whether it is the angle alone
-	 * rather than added to the direction of the path (zero, auto 0deg, is the initial value).  It is not painted: no
-	 * box has an offset path.
+	 * rather than added to the direction of the path (zero, auto 0deg, is the initial value).
 	 */
 	float offset_rotate;
 	int offset_rotate_fixed;
+
+	/*
+	 * offset-path (NULL: none), offset-distance, offset-position (0 normal, 1 auto, 2 the position) and offset-anchor
+	 * (not set: auto); zero is the initial value of each.
+	 */
+	const struct css_offset_path *offset_path;
+	struct css_length offset_distance;
+	int offset_position_kind;
+	struct css_length offset_position[2];
+	int offset_anchor_set;
+	struct css_length offset_anchor[2];
 
 	/* aspect-ratio: the ratio as width over height (zero for none), and whether auto came with it (the initial value is auto alone). */
 	float aspect_ratio;
@@ -1669,6 +1796,8 @@ struct css_style {
 	/* The distance between tab stops: CSS_UNIT_NUMBER (times a space with its spacing) or CSS_UNIT_PX (not negative; inherited). */
 	struct css_length tab_size;
 	int direction;
+	/* unicode-bidi (enum css_unicode_bidi; not inherited). */
+	int unicode_bidi;
 	int writing_mode;
 	/* sideways-lr (1) or sideways-rl (2), reported as written; writing_mode is then vertical-lr or vertical-rl. */
 	int writing_sideways;
@@ -1707,6 +1836,8 @@ struct css_style {
 	int cursor;
 	/* pointer-events: 0 auto (and the SVG values, which hit like it here), 1 none (the box is not the target of the pointer). */
 	int pointer_events;
+	/* Whether the element is inert (the inert attribute on it or above it, or a display a transition holds after the cascade gave none): no box of it is the target of the pointer. */
+	int inert;
 	/* image-rendering: 0 auto (and -webkit-optimize-contrast, which Chrome smooths like it), 1 pixelated, 2 crisp-edges (an image is scaled by its nearest texels), 3 -webkit-optimize-contrast (named apart only for the computed value). */
 	int image_rendering;
 	/* color-scheme: 0 for normal, else the CSS_COLOR_SCHEME_ bits; inherited. */
@@ -1926,6 +2057,9 @@ int css_anchor_shorthand_part(struct vm_heap *heap, const struct vm_string *valu
 int css_filter_canonical(const struct vm_string *name, const struct vm_string *value, struct wb_units *out, int *handled);
 int css_shadow_canonical(const struct vm_string *name, const struct vm_string *value, struct wb_units *out, int *handled);
 int css_shape_canonical(const struct vm_string *name, const struct vm_string *value, struct wb_units *out, int *handled);
+int css_offset_path_data_write(const char *data, int absolute, struct wb_units *out);
+int css_offset_shorthand_part(struct vm_heap *heap, const struct vm_string *value, const char *longhand, struct wb_units *out, int *found);
+int css_offset_canonical(const struct vm_string *name, const struct vm_string *value, struct wb_units *out, int *handled);
 int css_anchor_canonical(struct vm_heap *heap, const struct vm_string *name, const struct vm_string *value, struct wb_units *out, int *handled);
 int css_position_visibility_serialize(int bits, struct wb_units *out);
 int css_position_area_regions(int packed, int cb_mode, int cb_direction, int self_mode, int self_direction, int *x0, int *x1, int *y0, int *y1);
@@ -2127,8 +2261,10 @@ void css_motions_set_shown(struct css_motions *motions, int (*shown)(void *conte
  * Starts, runs and ends the transitions of an element's style (just computed from the cascade), the style it had before (NULL: none)
  * giving the values a first change starts from; gives ENOMEM when it cannot.
  */
-int css_motions_apply(struct css_motions *motions, struct css_intern *intern, struct dom_element *element, const struct css_style *before,
-    struct css_style *style, int ticked);
+int css_motions_apply(struct css_motions *motions, struct css_intern *intern, struct dom_element *element, int pseudo,
+    const struct css_style *before, struct css_style *style, int ticked);
+/* Forgets the record of a pseudo-element (CSS_PSEUDO_ELEMENT_*) of an element that has no box: what ran of it ends. */
+void css_motions_forget_pseudo(struct css_motions *motions, const struct dom_element *element, int pseudo);
 /* Forgets the elements of a subtree that went out of the document (the node and its descendants, shadow trees included). */
 void css_motions_drop_tree(struct css_motions *motions, const struct dom_node *node);
 /*
@@ -2166,9 +2302,9 @@ int css_motions_cascade_style(const struct css_motions *motions, const struct do
 /* Forgets the elements a test says are not shown, the transitions and animations they have ended. */
 void css_motions_forget_unshown(struct css_motions *motions, int (*shown)(void *context, const struct dom_element *element), void *context);
 /* Gives an element the clocks of the animations its style asks for (the names of its animation-name in order; NULL for one with no animation to run). */
-int css_motions_animation_names(struct css_motions *motions, struct dom_element *element, const struct vm_string *const *names, int count);
+int css_motions_animation_names(struct css_motions *motions, struct dom_element *element, int pseudo, const struct vm_string *const *names, int count);
 /* The progress (0 to 1) an element's animation (the index of its name) has by the clock; 0 when it has no effect now. */
-int css_motions_animation_progress(struct css_motions *motions, struct dom_element *element, int index, const struct css_animation *animation, float *progress);
+int css_motions_animation_progress(struct css_motions *motions, struct dom_element *element, int pseudo, int index, const struct css_animation *animation, float *progress);
 /* The time an element's animation (the index of its name) has run by the clock, in seconds; 0 when the element has no clock there. */
 int css_motions_animation_elapsed(const struct css_motions *motions, const struct dom_element *element, int index, double *elapsed);
 /* How many properties the page's script moves have their changes kept by the motions (numbered by the caller, from 0). */
@@ -2180,7 +2316,7 @@ int css_motions_script_find(const struct css_motions *motions, const struct dom_
 /* Ends the changes kept of the properties of a mask (a bit each) of an element, so that their transitions stop (the properties left its transition list). */
 void css_motions_script_cancel(struct css_motions *motions, const struct dom_element *element, int mask);
 /* What an element's animation gives the style being computed: the channels (a bit each) it gives a value, and whether its values change over time. */
-void css_motions_animation_apply(struct css_motions *motions, const struct dom_element *element, int index, const struct css_motion_mask *mask, int moves);
+void css_motions_animation_apply(struct css_motions *motions, const struct dom_element *element, int pseudo, int index, const struct css_motion_mask *mask, int moves);
 /*
  * The animations a script gave an element (Element.animate), at most CSS_SCRIPTED of them in the order of their numbers.  Their clocks
  * are numbered after the animations of the style's names: CSS_ANIMATIONS + the index here.
@@ -2448,6 +2584,8 @@ struct css_cascade_times *css_engine_times(const struct css_engine *engine);
  */
 int css_engine_compute_copy(struct css_engine *engine, struct dom_element *element, const struct dom_element *root, const struct css_style *parent, struct css_style *style);
 int css_engine_compute_pseudo(struct css_engine *engine, struct dom_element *element, int pseudo, const struct css_style *element_style, struct css_style *style);
+/* Tells the engine that the layout made no box of an element's pseudo-element: its transitions and animations end. */
+void css_engine_forget_pseudo(struct css_engine *engine, const struct dom_element *element, int pseudo);
 /* The mix-blend-mode keywords after normal and plus-lighter, in the order of the style's mix_blend_mode numbers from 2. */
 extern const char *const css_blend_names[];
 int css_engine_apply_text(struct css_engine *engine, struct css_style *style, const struct css_style *parent, const char *text);
@@ -2465,6 +2603,8 @@ void css_matrix_point(const struct css_matrix *matrix, float x, float y, float *
 int css_matrix_is_scale(const struct css_matrix *matrix);
 /* The matrix of the functions in order alone (no individual property, no origin). */
 void css_transform_list_matrix(const struct css_transform_op *ops, int count, float width, float height, struct css_matrix *out);
+/* The same functions' matrix in depth: sixteen numbers in the order of matrix3d() (column by column). */
+void css_transform_list_matrix3d(const struct css_transform_op *ops, int count, float width, float height, double *out);
 /* The matrix of a style's own transform: translate, rotate, scale, then the functions of transform; with no origin. */
 void css_transform_own_matrix(const struct css_style *style, float width, float height, struct css_matrix *out);
 /* Whether a box of a style is the containing block of the fixed boxes inside it (root: the box is the document's root). */

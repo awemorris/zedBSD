@@ -11276,7 +11276,7 @@ static const char prelude_source_39[] =
 	"      if (!this.isConnected) throw new DOMException(\"Failed to execute 'showModal' on 'HTMLDialogElement': The element is not in a document.\", 'InvalidStateError');\n"
 	"      this.setAttribute('open', '');\n"
 	"      hidden(this, '__zedModal', true);\n"
-	"      native.setPopover(this, true);\n"
+	"      native.setPopover(this, true, true);\n"
 	"      native.focus(this, 4);\n"
 	"    });\n"
 	"    def(P, 'close', function close(returnValue = undefined) {\n"

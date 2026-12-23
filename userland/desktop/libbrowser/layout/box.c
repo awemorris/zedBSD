@@ -21,6 +21,7 @@
 #include "userland/desktop/portable.h"
 
 #include <errno.h>
+#include <limits.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -75,6 +76,7 @@ static int box_fonts_inline_level(const struct layout_box *box);
 static int box_positioned_inline(const struct layout_box *box);
 static void box_mark_below(struct layout_box *top);
 static int box_build_element(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, const struct css_style *parent_style, struct layout_box *parent, int depth);
+static int box_build_backdrop(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, const struct css_style *element_style, struct layout_box *parent);
 static int box_build_pseudo(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, struct layout_box *box, int pseudo, int depth);
 static void box_counters_apply(struct layout_tree *tree, const struct dom_element *element, const struct css_style *style, int depth);
 static void box_counters_leave(struct layout_tree *tree, int depth);
@@ -549,6 +551,37 @@ layout_percent(
 }
 
 /*
+ * Resolves a computed length against a whole in layout units: a percentage with the pixels a calculation adds, or a kept
+ * calculation (min(), max() or clamp() with a percentage).
+ *
+ * A negative whole is none known: a kept calculation is then what it is with its percentage taken as zero.  A unit that is
+ * not a length gives 0.
+ */
+layout_unit
+layout_length_percent(
+	layout_unit whole,
+	const struct css_length *length)
+{
+	float pixels;
+
+	/* A percentage with its pixels. */
+	if (length->unit == CSS_UNIT_PERCENT)
+		return layout_percent(whole, length->value, length->offset);
+
+	/* Not a length that is measured against a whole. */
+	if (length->unit != CSS_UNIT_CALC)
+		return 0;
+
+	/* With no whole known, a kept calculation is what the cascade left of it with the percentage taken as zero. */
+	if (whole < 0)
+		return layout_from_px(length->offset);
+
+	/* The calculation against the whole; layout_from_px saturates what does not fit. */
+	pixels = css_calc_kept_at((uint32_t)length->value, layout_to_px(whole));
+	return layout_from_px(pixels);
+}
+
+/*
  * Turns positions relative to the parent's content box into absolute ones
  * for a box placed at x and y (its parent's content origin) and its
  * descendants: a relatively positioned box moves by its offsets, and a
@@ -688,8 +721,20 @@ layout_fixed_to_viewport(
 }
 
 /*
+ * Tells whether a box is in the top layer (an open popover, a modal dialog, one a transition of overlay keeps there, or the
+ * ::backdrop of one): it is stacked above everything in the page, whatever its z-index.
+ * https://drafts.csswg.org/css-position-4/#top-layer
+ */
+int
+layout_in_top_layer(
+	const struct layout_box *box)
+{
+	return box->style->overlay != 0;
+}
+
+/*
  * Tells whether an integer z-index applies to a box: it is positioned, or
- * it is an in-flow flex or grid item.
+ * it is an in-flow flex or grid item.  One in the top layer stacks as if it had one, whatever its z-index.
  * https://drafts.csswg.org/css-flexbox-1/#painting
  * https://drafts.csswg.org/css-grid-2/#z-order
  */
@@ -699,8 +744,8 @@ layout_z_index_applies(
 {
 	int display;
 
-	/* An automatic z-index applies to nothing. */
-	if (box->style->z_index_auto)
+	/* An automatic z-index applies to nothing (but the top layer's boxes make stacking contexts). */
+	if (box->style->z_index_auto && !layout_in_top_layer(box))
 		return 0;
 
 	/* Positioned boxes, an inline replaced box and a relatively or stickily positioned inline box among them. */
@@ -745,8 +790,8 @@ box_length_of(
 {
 	if (length->unit == CSS_UNIT_PX)
 		return layout_from_px(length->value);
-	if (length->unit == CSS_UNIT_PERCENT)
-		return layout_percent(whole, length->value, length->offset);
+	if (css_length_relative(length))
+		return layout_length_percent(whole, length);
 	return 0;
 }
 
@@ -802,12 +847,12 @@ layout_paint_map(
 	out->origin_y = 0;
 	if (origin[0].unit == CSS_UNIT_PX)
 		out->origin_x = layout_from_px(origin[0].value);
-	else if (origin[0].unit == CSS_UNIT_PERCENT)
-		out->origin_x = layout_percent(width, origin[0].value, origin[0].offset);
+	else if (css_length_relative(&origin[0]))
+		out->origin_x = layout_length_percent(width, &origin[0]);
 	if (origin[1].unit == CSS_UNIT_PX)
 		out->origin_y = layout_from_px(origin[1].value);
-	else if (origin[1].unit == CSS_UNIT_PERCENT)
-		out->origin_y = layout_percent(height, origin[1].value, origin[1].offset);
+	else if (css_length_relative(&origin[1]))
+		out->origin_y = layout_length_percent(height, &origin[1]);
 	out->origin_x += box->x;
 	out->origin_y += box->y;
 	return 1;
@@ -1222,8 +1267,8 @@ layout_border_radii(
 			radius[corner][axis] = 0;
 			if (length->unit == CSS_UNIT_PX)
 				radius[corner][axis] = layout_from_px(length->value);
-			if (length->unit == CSS_UNIT_PERCENT)
-				radius[corner][axis] = layout_percent(whole[axis], length->value, length->offset);
+			if (css_length_relative(length))
+				radius[corner][axis] = layout_length_percent(whole[axis], length);
 			if (radius[corner][axis] < 0)
 				radius[corner][axis] = 0;
 		}
@@ -2027,10 +2072,13 @@ box_build_element(
 		box->has_baseline = 0;
 	}
 
-	/* The box goes under its parent, or is the root. */
+	/* The box goes under its parent (after the ::backdrop of an element in the top layer), or is the root. */
 	if (parent == NULL) {
 		tree->root = box;
 	} else {
+		error = box_build_backdrop(tree, css, element, style, parent);
+		if (error != 0)
+			goto done;
 		box_append(parent, box);
 	}
 
@@ -2965,6 +3013,55 @@ box_quote_append(
 }
 
 /*
+ * Builds the ::backdrop box of an element in the top layer (a modal dialog, an open popover, or one a transition keeps
+ * there) when some rule names it: an empty block under the element's parent, just before the element's box, so that it
+ * is drawn under the element and over the rest of the page.  Like the element, it is in the top layer (its overlay is auto).
+ */
+static int
+box_build_backdrop(
+	struct layout_tree *tree,
+	struct css_engine *css,
+	struct dom_element *element,
+	const struct css_style *element_style,
+	struct layout_box *parent)
+{
+	struct css_style *style;
+	struct layout_box *generated;
+	int error;
+
+	/* Only an element in the top layer has one, and only when some rule names it (one with none has nothing running). */
+	if ((element_style->pseudo_elements & (1 << CSS_PSEUDO_ELEMENT_BACKDROP)) == 0 ||
+	    (element->popover_open == 0 && element_style->overlay == 0)) {
+		css_engine_forget_pseudo(css, element, CSS_PSEUDO_ELEMENT_BACKDROP);
+		return 0;
+	}
+
+	/* Its style, inherited from the element's. */
+	style = malloc(sizeof(*style));
+	if (style == NULL)
+		return ENOMEM;
+	error = css_engine_compute_pseudo(css, element, CSS_PSEUDO_ELEMENT_BACKDROP, element_style, style);
+	if (error != 0 || style->display == CSS_DISPLAY_NONE) {
+		free(style);
+		return error;
+	}
+
+	/* A block out of the flow, in the top layer. */
+	style->display = CSS_DISPLAY_BLOCK;
+	if (style->position != CSS_POSITION_ABSOLUTE)
+		style->position = CSS_POSITION_FIXED;
+	style->overlay = 1;
+	generated = box_new(tree, LAYOUT_BLOCK, NULL, style, box_writable(style, NULL, parent, 0, 1, CSS_FLOAT_NONE, 0));
+	free(style);
+	if (generated == NULL)
+		return ENOMEM;
+	generated->out_of_flow = 1;
+	generated->pseudo = CSS_PSEUDO_ELEMENT_BACKDROP;
+	box_append(parent, generated);
+	return 0;
+}
+
+/*
  * Builds an element's ::before or ::after box as the first or
  * last child of the element's box: a box of its display with its content
  * as text, when some rule gives it content.  The boxes belong to no node.
@@ -2999,9 +3096,11 @@ box_build_pseudo(
 	int kind;
 	int error;
 
-	/* Only a pseudo-element some rule names is styled. */
-	if ((box->style->pseudo_elements & (1 << pseudo)) == 0)
+	/* Only a pseudo-element some rule names is styled (one with none has nothing running). */
+	if ((box->style->pseudo_elements & (1 << pseudo)) == 0) {
+		css_engine_forget_pseudo(css, element, pseudo);
 		return 0;
+	}
 
 	/* Its style, inherited from the element's. */
 	style = malloc(sizeof(*style));
@@ -3369,7 +3468,7 @@ box_build_transition(
 			if (image_own->height.unit == CSS_UNIT_AUTO && picture_width > 0.0f) {
 				float width_px;
 
-				width_px = image_own->width.unit == CSS_UNIT_PERCENT ? group_width * image_own->width.value / 100.0f :
+				width_px = css_length_relative(&image_own->width) ? css_length_at(&image_own->width, group_width) :
 				    image_own->width.unit == CSS_UNIT_PX ? image_own->width.value : picture_width;
 				image_own->height.unit = CSS_UNIT_PX;
 				image_own->height.value = width_px * picture_height / picture_width;
@@ -3380,7 +3479,7 @@ box_build_transition(
 			if (image_own->width.unit == CSS_UNIT_AUTO && picture_height > 0.0f) {
 				float height_px;
 
-				height_px = image_own->height.unit == CSS_UNIT_PERCENT ? group_height * image_own->height.value / 100.0f :
+				height_px = css_length_relative(&image_own->height) ? css_length_at(&image_own->height, group_height) :
 				    image_own->height.unit == CSS_UNIT_PX ? image_own->height.value : picture_height;
 				image_own->width.unit = CSS_UNIT_PX;
 				image_own->width.value = height_px * picture_width / picture_height;
@@ -4381,7 +4480,7 @@ box_writable(
 		return LAYOUT_WRITABLE_YES;
 
 	/* A percentage height is written as pixels or auto for the descendants. */
-	if (style->height.unit == CSS_UNIT_PERCENT)
+	if (css_length_relative(&style->height))
 		return LAYOUT_WRITABLE_YES;
 
 	/* A block-level button fits its content. */
@@ -5004,6 +5103,12 @@ box_split_inline(
 	style->perspective.unit = CSS_UNIT_NONE;
 	style->offset_rotate = 0.0f;
 	style->offset_rotate_fixed = 0;
+	style->offset_path = NULL;
+	memset(&style->offset_distance, 0, sizeof(style->offset_distance));
+	style->offset_position_kind = 0;
+	memset(style->offset_position, 0, sizeof(style->offset_position));
+	style->offset_anchor_set = 0;
+	memset(style->offset_anchor, 0, sizeof(style->offset_anchor));
 	style->overflow_x = CSS_OVERFLOW_VISIBLE;
 	style->overflow_y = CSS_OVERFLOW_VISIBLE;
 	style->contain &= 8U;
@@ -5574,6 +5679,7 @@ box_anonymous_style(
 	style->overflow_wrap = parent->overflow_wrap;
 	style->cursor = parent->cursor;
 	style->pointer_events = parent->pointer_events;
+	style->inert = parent->inert;
 	style->image_rendering = parent->image_rendering;
 	style->color_scheme = parent->color_scheme;
 	style->scheme_dark = parent->scheme_dark;
@@ -5755,12 +5861,12 @@ box_scale_one(
 	origin_y = 0;
 	if (origin[0].unit == CSS_UNIT_PX)
 		origin_x = layout_from_px(origin[0].value);
-	else if (origin[0].unit == CSS_UNIT_PERCENT)
-		origin_x = layout_percent(border_width, origin[0].value, origin[0].offset);
+	else if (css_length_relative(&origin[0]))
+		origin_x = layout_length_percent(border_width, &origin[0]);
 	if (origin[1].unit == CSS_UNIT_PX)
 		origin_y = layout_from_px(origin[1].value);
-	else if (origin[1].unit == CSS_UNIT_PERCENT)
-		origin_y = layout_percent(border_height, origin[1].value, origin[1].offset);
+	else if (css_length_relative(&origin[1]))
+		origin_y = layout_length_percent(border_height, &origin[1]);
 
 	/* The scaled box, its border no thinner than a pixel. */
 	new_width = (layout_unit)((float)border_width * scale_x);
@@ -5976,7 +6082,7 @@ box_relative_within(
 	if (parent != NULL) {
 		width = parent->width;
 		height = parent->height;
-		definite = parent->style->height.unit == CSS_UNIT_PX || parent->style->height.unit == CSS_UNIT_PERCENT;
+		definite = parent->style->height.unit == CSS_UNIT_PX || css_length_relative(&parent->style->height);
 		if (parent->parent != NULL && !parent->out_of_flow &&
 		    (parent->parent->style->display == CSS_DISPLAY_FLEX || parent->parent->style->display == CSS_DISPLAY_INLINE_FLEX ||
 		    parent->parent->style->display == CSS_DISPLAY_GRID || parent->parent->style->display == CSS_DISPLAY_INLINE_GRID))
@@ -5995,23 +6101,23 @@ box_relative_within(
 	/* Horizontally: left wins over right. */
 	if (offset[CSS_LEFT].unit == CSS_UNIT_PX) {
 		*dx = layout_from_px(offset[CSS_LEFT].value);
-	} else if (offset[CSS_LEFT].unit == CSS_UNIT_PERCENT) {
-		*dx = layout_percent(width, offset[CSS_LEFT].value, offset[CSS_LEFT].offset);
+	} else if (css_length_relative(&offset[CSS_LEFT])) {
+		*dx = layout_length_percent(width, &offset[CSS_LEFT]);
 	} else if (offset[CSS_RIGHT].unit == CSS_UNIT_PX) {
 		*dx = -layout_from_px(offset[CSS_RIGHT].value);
-	} else if (offset[CSS_RIGHT].unit == CSS_UNIT_PERCENT) {
-		*dx = -(layout_percent(width, offset[CSS_RIGHT].value, offset[CSS_RIGHT].offset));
+	} else if (css_length_relative(&offset[CSS_RIGHT])) {
+		*dx = -(layout_length_percent(width, &offset[CSS_RIGHT]));
 	}
 
 	/* Vertically: top wins over bottom (an indefinite percentage is auto). */
 	if (offset[CSS_TOP].unit == CSS_UNIT_PX) {
 		*dy = layout_from_px(offset[CSS_TOP].value);
-	} else if (offset[CSS_TOP].unit == CSS_UNIT_PERCENT && definite) {
-		*dy = layout_percent(height, offset[CSS_TOP].value, offset[CSS_TOP].offset);
+	} else if (css_length_relative(&offset[CSS_TOP]) && definite) {
+		*dy = layout_length_percent(height, &offset[CSS_TOP]);
 	} else if (offset[CSS_BOTTOM].unit == CSS_UNIT_PX) {
 		*dy = -layout_from_px(offset[CSS_BOTTOM].value);
-	} else if (offset[CSS_BOTTOM].unit == CSS_UNIT_PERCENT && definite) {
-		*dy = -(layout_percent(height, offset[CSS_BOTTOM].value, offset[CSS_BOTTOM].offset));
+	} else if (css_length_relative(&offset[CSS_BOTTOM]) && definite) {
+		*dy = -(layout_length_percent(height, &offset[CSS_BOTTOM]));
 	}
 }
 
@@ -6336,16 +6442,16 @@ box_static_line(
 			pos = block->vertical_inline == 0 ? block->width : block->height;
 	} else if (rtl && !end && count != 0 && fragments[0].level != 0 && first < count) {
 		at = first;
-		if (fragments[at].level == 2) {
-			while (at + 1U < count && fragments[at + 1U].level == 2 && box_static_within(fragments[at + 1U].box, mine, block))
+		if ((fragments[at].level & 1) == 0) {
+			while (at + 1U < count && (fragments[at + 1U].level & 1) == 0 && box_static_within(fragments[at + 1U].box, mine, block))
 				at++;
 		}
 		index = first;
-		while (index > 0 && fragments[index].level == 2 && fragments[index - 1U].level == 2)
+		while (index > 0 && (fragments[index].level & 1) == 0 && (fragments[index - 1U].level & 1) == 0)
 			index--;
-		if (fragments[at].level != 2)
+		if ((fragments[at].level & 1) != 0)
 			end = 1;
-		else if (at + 1U < count && fragments[at + 1U].level == 2)
+		else if (at + 1U < count && (fragments[at + 1U].level & 1) == 0)
 			end = 0;
 		else
 			end = index != 0 || line->after_level != 2;

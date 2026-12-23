@@ -112,7 +112,7 @@ struct layout_fragment {
 	layout_unit shift;
 	/* A fragment of no text that stands for an inline box's start or end margin, border and padding (1 start, 2 end: the left and the right, or the other way in a right-to-left box). */
 	int edge;
-	/* Its level in a line put in the bidirectional order (1 right to left; 2 left to right above it, 0 at a left-to-right paragraph's level), or 0 when its line was not reordered. */
+	/* Its level in a line put in the bidirectional order (odd: right to left; even: left to right, 0 at a left-to-right paragraph's level; 3 and up inside isolating boxes), or 0 when its line was not reordered. */
 	unsigned char level;
 	/* Where the fragment's text starts in its text node's data, and how many units of the data it stands for (a collapsed space: its whole run). */
 	size_t source;
@@ -1130,6 +1130,7 @@ int layout_inline_line_run(const struct layout_box *block, const struct layout_b
 /* The most clipping boxes a layer is clipped or searched inside of: what the renderers keep (PAINT_CLIP_DEPTH). */
 #define LAYOUT_CLIP_DEPTH	64
 int layout_z_index_applies(const struct layout_box *box);
+int layout_in_top_layer(const struct layout_box *box);
 int layout_paint_scale(const struct layout_box *box, float *scale_x, float *scale_y, layout_unit *origin_x, layout_unit *origin_y);
 /* The map the painting applies to a box and what is inside it: p' = origin + L (p - origin), L being x' = a x + c y and y' = b x + d y; the origin is in the document's layout units. */
 struct layout_paint_map {
@@ -1463,6 +1464,7 @@ size_t layout_text_rects(const struct layout_tree *tree, const struct layout_fin
 layout_unit layout_from_px(float px);
 float layout_to_px(layout_unit value);
 layout_unit layout_percent(layout_unit whole, float percent, float offset);
+layout_unit layout_length_percent(layout_unit whole, const struct css_length *length);
 
 /* The text text-transform changes (text-transform.c). */
 int layout_text_transform(struct layout_tree *tree, struct layout_box *root);

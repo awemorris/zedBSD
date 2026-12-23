@@ -1255,6 +1255,8 @@ collection_next(
  * Steps back through the members' candidates in the reverse of the order
  * collection_next visits them, from the last one when node is NULL; only the
  * kinds collection_cached remembers, except table rows, are walked this way.
+ * The root a form's lists start at is never one of their members (it has no
+ * parent to be owned through, and it is not connected), so it is not visited.
  */
 static struct dom_node *
 collection_previous(
@@ -1265,7 +1267,7 @@ collection_previous(
 	struct dom_node *owner;
 
 	/* Children, child nodes and the table, section and row lists visit only the root's direct children. */
-	root = state->root;
+	root = collection_root(state);
 	if (state->kind == COLLECTION_CHILDREN ||
 	    state->kind == COLLECTION_CHILD_NODES ||
 	    state->kind == COLLECTION_TABLE_BODIES ||
@@ -3340,10 +3342,10 @@ collection_cached(
 	uint32_t generation;
 
 	/*
-	 * Only the lists that depend on the root's subtree alone are remembered.  They follow the tree's shape and
-	 * their members' tags (an option's owner is decided by its ancestors' tags alone); a class, a name or a links
-	 * list also follows those attributes, or href.  A form's controls, its named members and a document's named
-	 * members also follow form owners, ids or which elements are named, and are counted afresh each time.
+	 * The lists follow the shape of their tree and their members' tags (an option's owner is decided by its
+	 * ancestors' tags alone).  A class, a name or a links list also follows those attributes, or href.  A form's
+	 * lists also follow form owners (the form attributes and the ids of the tree), names, ids and an input's type,
+	 * and a document's named members their names and ids.
 	 */
 	document = state->root->document;
 
@@ -3352,6 +3354,10 @@ collection_cached(
 	case COLLECTION_CLASS_NAME:
 	case COLLECTION_ELEMENT_NAME:
 	case COLLECTION_LINKS:
+	case COLLECTION_CONTROLS:
+	case COLLECTION_RADIO:
+	case COLLECTION_RADIO_IMAGES:
+	case COLLECTION_DOCUMENT_NAMED:
 		generation = document->listed_generation;
 		break;
 	case COLLECTION_CHILDREN:
@@ -3369,10 +3375,6 @@ collection_cached(
 	case COLLECTION_ROW_CELLS:
 		generation = document->shape_generation;
 		break;
-	case COLLECTION_CONTROLS:
-	case COLLECTION_RADIO:
-	case COLLECTION_RADIO_IMAGES:
-	case COLLECTION_DOCUMENT_NAMED:
 	case COLLECTION_EMPTY_NODE_LIST:
 	case COLLECTION_STATIC:
 		return 0;
@@ -3545,6 +3547,7 @@ form_get_own(
 	struct vm_property *property)
 {
 	struct collection_state state;
+	struct collection_state *controls;
 	struct dom_element *form;
 	struct dom_node *node;
 	struct vm_property own;
@@ -3556,10 +3559,14 @@ form_get_own(
 	form = (struct dom_element *)vm_value_as_cell(object->internal);
 	found = bind_legacy_index_key(key, &index);
 	if (found) {
+		/* The list form.elements gave, once there is one, remembers where the last read of it was. */
 		memset(&state, 0, sizeof(state));
 		state.root = &form->node;
 		state.kind = COLLECTION_CONTROLS;
-		node = collection_index(&state, index);
+		controls = &state;
+		if (form->controls_collection != NULL)
+			controls = (struct collection_state *)vm_value_as_cell(form->controls_collection->internal);
+		node = collection_index(controls, index);
 		if (node == NULL)
 			return 0;
 		status = bind_wrap(NULL, node, &property->temporary);

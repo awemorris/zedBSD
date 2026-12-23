@@ -19,9 +19,6 @@
 /* How many families a declared font-family keeps. */
 #define CSS_DECLARED_FAMILIES CSS_FAMILIES_MAX
 
-/* The most arguments a min(), max() or clamp() keeps. */
-#define CSS_CALC_ARGUMENTS 3
-
 /* The most items a content value keeps. */
 #define VALUES_CONTENT_ITEMS	16
 
@@ -143,6 +140,7 @@ enum css_pseudo_class {
 	CSS_PSEUDO_SCOPE_NEST,
 	CSS_PSEUDO_TARGET,
 	CSS_PSEUDO_POPOVER_OPEN,
+	CSS_PSEUDO_MODAL,
 	CSS_PSEUDO_HOST,
 	CSS_PSEUDO_HOST_FN,
 	CSS_PSEUDO_HOST_CONTEXT
@@ -196,7 +194,9 @@ enum css_value_kind {
 	/* A quotes list (an empty one is none). */
 	CSS_VALUE_QUOTES,
 	/* A comma separated list of values of one longhand (a background with several layers). */
-	CSS_VALUE_LAYERS
+	CSS_VALUE_LAYERS,
+	/* An offset-path other than none. */
+	CSS_VALUE_OFFSET_PATH
 };
 
 /* The units a declared length can have (converted to pixels by the cascade). */
@@ -517,6 +517,18 @@ enum css_property {
 	CSS_PROP_TEXT_UNDERLINE_OFFSET,
 	/* color-scheme: normal, or the bits of the color schemes the element supports (CSS_COLOR_SCHEME_*). */
 	CSS_PROP_COLOR_SCHEME,
+	/* offset-path: none, a path, a ray, a basic shape, a url or a reference box. */
+	CSS_PROP_OFFSET_PATH,
+	/* offset-distance: a length or percentage along the path. */
+	CSS_PROP_OFFSET_DISTANCE,
+	/* offset-position: normal, auto or a position (x then y). */
+	CSS_PROP_OFFSET_POSITION_X,
+	CSS_PROP_OFFSET_POSITION_Y,
+	/* offset-anchor: auto or a position (x then y). */
+	CSS_PROP_OFFSET_ANCHOR_X,
+	CSS_PROP_OFFSET_ANCHOR_Y,
+	/* unicode-bidi: how an inline box takes part in the bidirectional reordering. */
+	CSS_PROP_UNICODE_BIDI,
 	CSS_PROP_COUNT
 };
 
@@ -630,6 +642,7 @@ struct css_calc {
 };
 
 struct css_value_layers;
+struct css_declared_offset_path;
 
 /*
  * A declared value, as parsed: a keyword, a length, a number, a color or
@@ -688,6 +701,8 @@ struct css_value {
 		const struct css_try_list *try_list;
 		/* CSS_VALUE_LAYERS: the entries of a multiple background (the sheet's relative URLs are resolved in place). */
 		struct css_value_layers *layers;
+		/* CSS_VALUE_OFFSET_PATH (the sheet's relative URL is resolved in place). */
+		struct css_declared_offset_path *offset_path;
 	};
 };
 
@@ -759,6 +774,25 @@ struct css_declared_shape {
 };
 
 /*
+ * A declared offset-path other than none.  box is the reference box as written (0: none written, then 1 border-box, 2
+ * padding-box, 3 content-box, 4 fill-box, 5 stroke-box, 6 view-box); data (NUL-terminated, in the parse's arena) is
+ * the path() of kind CSS_OFFSET_PATH_DATA as written; ray() has its angle in degrees, size, contain and at (at_given
+ * tells whether it wrote one); a basic shape is in shape; url is the reference of kind CSS_OFFSET_URL.
+ */
+struct css_declared_offset_path {
+	int kind;
+	int box;
+	const char *data;
+	float angle;
+	int size;
+	int contain;
+	int at_given;
+	struct css_value at[2];
+	const struct css_declared_shape *shape;
+	struct vm_string *url;
+};
+
+/*
  * Four declared values, top, right, bottom, left: the lengths of clip-path's
  * inset() and of clip's rect(), or the components of border-image-slice,
  * -width and -outset.
@@ -801,6 +835,7 @@ struct css_declared_transform {
 	int kind;
 	struct css_value length[3];
 	float number[6];
+	float depth[10];
 };
 
 /* A declared transform: its functions in order, kept in the parse's arena (none is an empty list). */
@@ -1206,6 +1241,16 @@ int css_parse_declarations(struct vm_heap *heap, struct wb_arena *arena, const u
 int css_supports_tokens(struct vm_heap *heap, const struct css_token *tokens, size_t count, int *holds);
 void css_sheet_release(struct css_sheet *sheet);
 int css_ident_equal(const struct css_token *token, const char *ascii);
+/* Where the longhands of an offset shorthand are in its tokens (0 position, 1 path, 2 distance, 3 rotate, 4 anchor): token indexes, end excluded. */
+struct css_offset_ranges {
+	int present[5];
+	size_t start[5];
+	size_t end[5];
+};
+struct css_parse;
+int css_offset_split(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_offset_ranges *out);
+int css_offset_shape_canonical(const uint16_t *source, size_t source_length, struct wb_units *out, int *handled);
+int css_position_canonical(const uint16_t *units, const struct css_token *tokens, size_t start, size_t end, struct wb_units *out, int *known);
 
 /* The unicode-range descriptor of @font-face (urange.c). */
 int css_urange_parse(const uint16_t *units, size_t length, uint32_t *first, uint32_t *last);
@@ -1287,6 +1332,30 @@ void css_color_to_srgb(int space, double c[3]);
 
 /* Returns which component of a space is its hue (0 or 2), or -1 when it has none. */
 int css_color_hue_index(int space);
+
+/* How a polar space's hue goes round between two colors (the hue interpolation methods); shorter is the default. */
+enum css_hue_method {
+	CSS_HUE_SHORTER,
+	CSS_HUE_LONGER,
+	CSS_HUE_INCREASING,
+	CSS_HUE_DECREASING
+};
+
+/*
+ * Mixes two colors (each its encoded sRGB channels and its alpha) at a share of the way from the first to the second, in
+ * a space with the alpha premultiplied (a hue is not), and gives the mix in encoded sRGB, not clipped.
+ */
+void css_color_interpolate(int space, int hue, const double from[4], const double to[4], double share, double out[4]);
+
+/*
+ * Reads a color interpolation method from the token at *index ("in", a space, and for a polar space a hue
+ * interpolation method and "hue") to before count, and moves *index past it; EINVAL when it is not one.
+ */
+int css_color_method(const struct css_token *tokens, size_t count, size_t *index, int *space, int *hue);
+
+/* The names of a color space ("xyz-d65" for xyz) and of a hue interpolation method. */
+const char *css_color_space_name(int space);
+const char *css_hue_method_name(int hue);
 
 /*
  * A color before it is packed: its channels in encoded sRGB, not clipped to

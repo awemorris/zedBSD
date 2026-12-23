@@ -135,9 +135,11 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/css/gradient.c \
 	$(LIBBROWSER_DIR)/css/color-space.c \
 	$(LIBBROWSER_DIR)/css/atom.c \
+	$(LIBBROWSER_DIR)/css/calckept.c \
 	$(LIBBROWSER_DIR)/css/cascade.c \
 	$(LIBBROWSER_DIR)/css/intern.c \
 	$(LIBBROWSER_DIR)/css/transform.c \
+	$(LIBBROWSER_DIR)/css/offset-path.c \
 	$(LIBBROWSER_DIR)/css/motion.c \
 	$(LIBBROWSER_DIR)/css/index.c \
 	$(LIBBROWSER_DIR)/css/media.c \

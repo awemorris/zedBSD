@@ -188,10 +188,11 @@ change_note(
 	/* The tree may have changed shape: a node remembered for marking may no longer have every node above it marked. */
 	document->restyle_chain = NULL;
 
-	/* What the live lists hold: the shape of a tree (in the document or not), and the attributes they select by. */
+	/* What the live lists hold: the shape of a tree (in the document or not), and the attributes they select by (an id or a form attribute can move a control to another form). */
 	if (kind == DOM_CHANGE_ATTRIBUTE) {
 		if (attribute == NULL || change_name_is(attribute, "class") || change_name_is(attribute, "name") ||
-		    change_name_is(attribute, "href"))
+		    change_name_is(attribute, "href") || change_name_is(attribute, "id") || change_name_is(attribute, "form") ||
+		    change_name_is(attribute, "type"))
 			document->listed_generation++;
 	} else if (kind != DOM_CHANGE_RESOURCE && kind != DOM_CHANGE_TEXT && kind != DOM_CHANGE_STATE &&
 	    kind != DOM_CHANGE_SCROLL && kind != DOM_CHANGE_ANIMATION) {

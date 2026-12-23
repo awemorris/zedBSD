@@ -1,0 +1,829 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * The offset properties' text: path data read and written the way other browsers serialize it (as written, or with every
+ * coordinate absolute), and the canonical form of a declared offset-path, offset-position and offset-anchor.
+ */
+
+#include "css/css.h"
+#include "css/internal.h"
+
+#include <ctype.h>
+#include <errno.h>
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+/* The most arguments of one path command (an arc's). */
+#define OFFSET_ARGUMENTS 7U
+
+/* Appends ASCII text to a unit buffer. */
+static int
+offset_put(
+	struct wb_units *out,
+	const char *text)
+{
+	uint16_t unit;
+	int error;
+
+	error = 0;
+	while (*text != '\0' && error == 0) {
+		unit = (uint16_t)(unsigned char)*text++;
+		error = wb_units_append(out, &unit, 1U);
+	}
+	return error;
+}
+
+/* Appends a number as other browsers write one: six significant digits, a dot for the decimal point, no negative zero. */
+static int
+offset_put_number(
+	struct wb_units *out,
+	double number)
+{
+	char text[64];
+	int written;
+	int index;
+
+	if (number == 0.0)
+		number = 0.0;
+	written = snprintf(text, sizeof(text), "%.6g", number);
+	if (written <= 0 || (size_t)written >= sizeof(text))
+		return EINVAL;
+	for (index = 0; index < written; index++) {
+		if (!((text[index] >= '0' && text[index] <= '9') || text[index] == 'e' || text[index] == '+' ||
+		    text[index] == '-'))
+			text[index] = '.';
+	}
+	return offset_put(out, text);
+}
+
+/* Skips the white space of path data. */
+static const char *
+offset_skip_space(
+	const char *at)
+{
+	while (*at == ' ' || *at == '\t' || *at == '\n' || *at == '\r' || *at == '\f')
+		at++;
+	return at;
+}
+
+/* Reads a number of path data (sign, digits, a dot, an exponent); returns where it ends, or NULL for none. */
+static const char *
+offset_number(
+	const char *at,
+	double *number)
+{
+	char text[64];
+	const char *start;
+	size_t length;
+	int digits;
+
+	start = at;
+	if (*at == '+' || *at == '-')
+		at++;
+	digits = 0;
+	while (*at >= '0' && *at <= '9') {
+		at++;
+		digits++;
+	}
+	if (*at == '.') {
+		at++;
+		while (*at >= '0' && *at <= '9') {
+			at++;
+			digits++;
+		}
+	}
+	if (digits == 0)
+		return NULL;
+	if ((*at == 'e' || *at == 'E') && (at[1] >= '0' && at[1] <= '9')) {
+		at++;
+	} else if ((*at == 'e' || *at == 'E') && (at[1] == '+' || at[1] == '-') && (at[2] >= '0' && at[2] <= '9')) {
+		at += 2;
+	}
+	while (*at >= '0' && *at <= '9')
+		at++;
+	length = (size_t)(at - start);
+	if (length >= sizeof(text))
+		return NULL;
+	memcpy(text, start, length);
+	text[length] = '\0';
+	*number = strtod(text, NULL);
+	if (!isfinite(*number))
+		return NULL;
+	return at;
+}
+
+/* Skips the white space after an argument and the one comma that may follow it. */
+static const char *
+offset_after_argument(
+	const char *at)
+{
+	at = offset_skip_space(at);
+	if (*at == ',')
+		at = offset_skip_space(at + 1);
+	return at;
+}
+
+/* Tells how many arguments a path command takes (its letter in either case), or -1 for a letter that is none. */
+static int
+offset_command_arguments(
+	char letter)
+{
+	switch (letter) {
+	case 'M': case 'm': case 'L': case 'l': case 'T': case 't':
+		return 2;
+	case 'H': case 'h': case 'V': case 'v':
+		return 1;
+	case 'C': case 'c':
+		return 6;
+	case 'S': case 's': case 'Q': case 'q':
+		return 4;
+	case 'A': case 'a':
+		return 7;
+	case 'Z': case 'z':
+		return 0;
+	default:
+		return -1;
+	}
+}
+
+/*
+ * Reads path data once and, unless out is NULL, writes it with a space between the letters and the numbers: as written
+ * (a Z in upper case, an implicit repeat with its letter) or, with absolute, with every coordinate absolute.  Data that
+ * does not start with a moveto, is empty or ends in the middle of a command is EINVAL; one comma after the last number
+ * is allowed.
+ */
+int
+css_offset_path_data_write(
+	const char *data,
+	int absolute,
+	struct wb_units *out)
+{
+	double args[OFFSET_ARGUMENTS];
+	char letter;
+	char shown;
+	const char *at;
+	const char *next;
+	double x;
+	double y;
+	double start_x;
+	double start_y;
+	int need;
+	int index;
+	int written;
+	int commands;
+	int relative;
+	int moved;
+	char one[2];
+	int error;
+
+	at = offset_skip_space(data);
+	if (*at == '\0')
+		return EINVAL;
+	letter = 0;
+	written = 0;
+	commands = 0;
+	x = 0.0;
+	y = 0.0;
+	start_x = 0.0;
+	start_y = 0.0;
+	error = 0;
+	while (*at != '\0') {
+		need = offset_command_arguments(*at);
+		if (need >= 0) {
+			letter = *at;
+			at = offset_skip_space(at + 1);
+			if (commands == 0 && letter != 'M' && letter != 'm')
+				return EINVAL;
+		} else {
+			/* A number repeats the command (a moveto's repeat is a lineto); a closed path takes none. */
+			if (letter == 0 || letter == 'Z' || letter == 'z')
+				return EINVAL;
+			if (letter == 'M')
+				letter = 'L';
+			else if (letter == 'm')
+				letter = 'l';
+			need = offset_command_arguments(letter);
+		}
+		relative = letter >= 'a';
+		for (index = 0; index < need; index++) {
+			if ((letter == 'A' || letter == 'a') && (index == 3 || index == 4)) {
+				if (*at != '0' && *at != '1')
+					return EINVAL;
+				args[index] = *at - '0';
+				next = at + 1;
+			} else {
+				next = offset_number(at, &args[index]);
+				if (next == NULL)
+					return EINVAL;
+			}
+			at = offset_after_argument(next);
+		}
+		commands++;
+		if (out == NULL)
+			continue;
+
+		/* Absolute: the coordinates move by the current point. */
+		shown = letter;
+		if (letter == 'z')
+			shown = 'Z';
+		if (absolute && relative && need != 0) {
+			shown = (char)(letter - 'a' + 'A');
+			switch (shown) {
+			case 'H':
+				args[0] += x;
+				break;
+			case 'V':
+				args[0] += y;
+				break;
+			case 'A':
+				args[5] += x;
+				args[6] += y;
+				break;
+			default:
+				for (index = 0; index + 1 < need; index += 2) {
+					args[index] += x;
+					args[index + 1] += y;
+				}
+				break;
+			}
+		}
+		moved = !relative || absolute;
+
+		error = written == 0 ? 0 : offset_put(out, " ");
+		if (error == 0) {
+			one[0] = shown;
+			one[1] = '\0';
+			error = offset_put(out, one);
+		}
+		for (index = 0; index < need && error == 0; index++) {
+			error = offset_put(out, " ");
+			if (error == 0)
+				error = offset_put_number(out, args[index]);
+		}
+		if (error != 0)
+			return error;
+		written++;
+
+		/* The current point after the command. */
+		switch (letter) {
+		case 'H':
+		case 'h':
+			x = moved ? args[0] : x + args[0];
+			break;
+		case 'V':
+		case 'v':
+			y = moved ? args[0] : y + args[0];
+			break;
+		case 'Z':
+		case 'z':
+			x = start_x;
+			y = start_y;
+			break;
+		default:
+			x = moved ? args[need - 2] : x + args[need - 2];
+			y = moved ? args[need - 1] : y + args[need - 1];
+			if (letter == 'M' || letter == 'm') {
+				start_x = x;
+				start_y = y;
+			}
+			break;
+		}
+	}
+	return commands == 0 ? EINVAL : 0;
+}
+
+/* Measures a component: one token, or a function with its arguments. */
+static size_t
+offset_component(
+	const struct css_token *tokens,
+	size_t count)
+{
+	size_t index;
+	int depth;
+
+	if (tokens[0].type != CSS_TOKEN_FUNCTION && tokens[0].type != CSS_TOKEN_OPEN_PAREN)
+		return 1U;
+	depth = 0;
+	for (index = 0; index < count; index++) {
+		if (tokens[index].type == CSS_TOKEN_FUNCTION || tokens[index].type == CSS_TOKEN_OPEN_PAREN)
+			depth++;
+		if (tokens[index].type == CSS_TOKEN_CLOSE_PAREN)
+			depth--;
+		if (depth == 0)
+			return index + 1U;
+	}
+	return count;
+}
+
+/* Copies an identifier in lower case into text; returns 0 when it is not ASCII or does not fit. */
+static int
+offset_ident(
+	const struct css_token *token,
+	char *text,
+	size_t size)
+{
+	size_t index;
+	uint16_t unit;
+
+	if (token->type != CSS_TOKEN_IDENT || token->length + 1U > size)
+		return 0;
+	for (index = 0; index < token->length; index++) {
+		unit = token->text[index];
+		if (unit >= 0x80U)
+			return 0;
+		if (unit >= 'A' && unit <= 'Z')
+			unit = (uint16_t)(unit - 'A' + 'a');
+		text[index] = (char)unit;
+	}
+	text[token->length] = '\0';
+	return 1;
+}
+
+/* Appends the source text of the tokens from the first to the last (a component as written). */
+static int
+offset_put_source(
+	struct wb_units *out,
+	const uint16_t *units,
+	const struct css_token *first,
+	const struct css_token *last)
+{
+	return wb_units_append(out, units + first->source_start, last->source_end - first->source_start);
+}
+
+/* The sizes of a ray, by their numbers. */
+static const char *const offset_ray_sizes[] = {
+	"closest-side", "closest-corner", "farthest-side", "farthest-corner", "sides",
+};
+
+/* The reference boxes of offset-path, by their numbers (0 is none written). */
+static const char *const offset_boxes[] = {
+	"", "border-box", "padding-box", "content-box", "fill-box", "stroke-box", "view-box",
+};
+
+/*
+ * Writes the arguments of ray() in order: the angle as written (a dimension in its shortest form), the size unless it
+ * is closest-side, contain, then "at" and the position.  *known is cleared for anything it does not know.
+ */
+static int
+offset_write_ray(
+	struct wb_units *out,
+	const uint16_t *units,
+	const struct css_token *tokens,
+	size_t begin,
+	size_t end,
+	int *known)
+{
+	const struct css_token *angle_first;
+	const struct css_token *angle_last;
+	char text[32];
+	size_t index;
+	size_t used;
+	size_t number;
+	size_t after_at;
+	int size;
+	int contain;
+	int have_size;
+	int error;
+
+	after_at = 0;
+	angle_first = NULL;
+	angle_last = NULL;
+	size = 0;
+	contain = 0;
+	have_size = 0;
+	error = 0;
+	index = begin;
+	while (index < end && *known) {
+		if (tokens[index].type == CSS_TOKEN_WHITESPACE) {
+			index++;
+			continue;
+		}
+		if (tokens[index].type == CSS_TOKEN_IDENT) {
+			if (!offset_ident(&tokens[index], text, sizeof(text))) {
+				*known = 0;
+				break;
+			}
+			if (strcmp(text, "at") == 0) {
+				after_at = index + 1U;
+				break;
+			}
+			if (strcmp(text, "contain") == 0) {
+				contain = 1;
+			} else {
+				for (number = 0; number < sizeof(offset_ray_sizes) / sizeof(offset_ray_sizes[0]); number++) {
+					if (strcmp(text, offset_ray_sizes[number]) == 0)
+						break;
+				}
+				if (number == sizeof(offset_ray_sizes) / sizeof(offset_ray_sizes[0]) || have_size) {
+					*known = 0;
+					break;
+				}
+				have_size = 1;
+				size = (int)number;
+			}
+			index++;
+			continue;
+		}
+		used = offset_component(tokens + index, end - index);
+		if (angle_first != NULL || (tokens[index].type != CSS_TOKEN_DIMENSION &&
+		    tokens[index].type != CSS_TOKEN_FUNCTION)) {
+			*known = 0;
+			break;
+		}
+		angle_first = &tokens[index];
+		angle_last = &tokens[index + used - 1U];
+		index += used;
+	}
+	if (!*known || angle_first == NULL)
+		return 0;
+
+	/* The angle. */
+	if (angle_first->type == CSS_TOKEN_DIMENSION) {
+		uint16_t unit;
+
+		error = offset_put_number(out, angle_first->number);
+		for (index = 0; index < angle_first->length && error == 0; index++) {
+			unit = angle_first->text[index];
+			if (unit >= 0x80U) {
+				*known = 0;
+				return 0;
+			}
+			if (unit >= 'A' && unit <= 'Z')
+				unit = (uint16_t)(unit - 'A' + 'a');
+			error = wb_units_append(out, &unit, 1U);
+		}
+	} else {
+		error = offset_put_source(out, units, angle_first, angle_last);
+	}
+	if (error == 0 && size != 0) {
+		error = offset_put(out, " ");
+		if (error == 0)
+			error = offset_put(out, offset_ray_sizes[size]);
+	}
+	if (error == 0 && contain)
+		error = offset_put(out, " contain");
+
+	/* The position after "at" (index is past it, or at the end). */
+	if (error == 0 && after_at != 0) {
+		struct wb_units position;
+
+		wb_units_init(&position);
+		error = css_position_canonical(units, tokens, after_at, end, &position, known);
+		if (error == 0 && *known) {
+			error = offset_put(out, " at ");
+			if (error == 0)
+				error = wb_units_append(out, position.data, position.length);
+		}
+		wb_units_release(&position);
+	}
+	if (error == 0 && *known)
+		error = offset_put(out, ")");
+	return error;
+}
+
+/*
+ * Writes an offset-path in the canonical form its specified value serializes to: path() with its data written out
+ * (letters, a space between the numbers), ray() with its arguments in order and the defaults left out, a basic shape as
+ * a clip-path writes it, the reference box after it unless it is border-box.  A value it does not know is not handled
+ * and stays as written; none is written in lower case.
+ */
+static int
+offset_canonical_path(
+	const uint16_t *units,
+	const struct css_token *tokens,
+	size_t count,
+	struct wb_units *out,
+	int *handled)
+{
+	struct wb_units body;
+	const struct css_token *function;
+	char text[32];
+	char *data;
+	size_t index;
+	size_t used;
+	size_t box;
+	size_t function_at;
+	size_t function_used;
+	size_t at;
+	int known;
+	int error;
+
+	/* none alone. */
+	known = 1;
+	function = NULL;
+	function_at = 0;
+	function_used = 0;
+	box = 0;
+	index = 0;
+	while (index < count && known) {
+		if (tokens[index].type == CSS_TOKEN_WHITESPACE) {
+			index++;
+			continue;
+		}
+		if (tokens[index].type == CSS_TOKEN_IDENT) {
+			if (!offset_ident(&tokens[index], text, sizeof(text))) {
+				known = 0;
+				break;
+			}
+			if (strcmp(text, "none") == 0 && function == NULL && box == 0) {
+				/* Only when nothing else is there. */
+				for (at = index + 1U; at < count && tokens[at].type == CSS_TOKEN_WHITESPACE; at++)
+					continue;
+				if (at != count) {
+					known = 0;
+					break;
+				}
+				*handled = 1;
+				return offset_put(out, "none");
+			}
+			for (used = 1; used < sizeof(offset_boxes) / sizeof(offset_boxes[0]); used++) {
+				if (strcmp(text, offset_boxes[used]) == 0)
+					break;
+			}
+			if (used == sizeof(offset_boxes) / sizeof(offset_boxes[0]) || box != 0) {
+				known = 0;
+				break;
+			}
+			box = used;
+			index++;
+			continue;
+		}
+		if (function != NULL || (tokens[index].type != CSS_TOKEN_FUNCTION && tokens[index].type != CSS_TOKEN_URL)) {
+			known = 0;
+			break;
+		}
+		used = offset_component(tokens + index, count - index);
+		if (tokens[index].type == CSS_TOKEN_FUNCTION && tokens[index + used - 1U].type != CSS_TOKEN_CLOSE_PAREN) {
+			known = 0;
+			break;
+		}
+		function = &tokens[index];
+		function_at = index;
+		function_used = used;
+		index += used;
+	}
+	if (!known || function == NULL)
+		return 0;
+
+	wb_units_init(&body);
+	data = NULL;
+	error = 0;
+	if (function->type == CSS_TOKEN_URL || css_ident_equal(function, "url")) {
+		/* The reference as written (the color and address step quotes it). */
+		error = offset_put_source(&body, units, function, &tokens[function_at + function_used - 1U]);
+	} else if (css_ident_equal(function, "path")) {
+		/* One string between the parentheses. */
+		size_t string;
+		size_t scan;
+
+		string = count;
+		for (scan = function_at + 1U; scan + 1U < function_at + function_used; scan++) {
+			if (tokens[scan].type == CSS_TOKEN_WHITESPACE)
+				continue;
+			if (tokens[scan].type != CSS_TOKEN_STRING || string != count) {
+				known = 0;
+				break;
+			}
+			string = scan;
+		}
+		if (known && string != count) {
+			data = malloc(tokens[string].length + 1U);
+			if (data == NULL) {
+				wb_units_release(&body);
+				return ENOMEM;
+			}
+			for (scan = 0; scan < tokens[string].length; scan++) {
+				if (tokens[string].text[scan] == 0 || tokens[string].text[scan] >= 0x80U) {
+					known = 0;
+					break;
+				}
+				data[scan] = (char)tokens[string].text[scan];
+			}
+			data[scan] = '\0';
+		} else {
+			known = 0;
+		}
+		if (known) {
+			error = offset_put(&body, "path(\"");
+			if (error == 0 && css_offset_path_data_write(data, 0, &body) != 0)
+				known = 0;
+			if (error == 0 && known)
+				error = offset_put(&body, "\")");
+		}
+	} else if (css_ident_equal(function, "ray")) {
+		error = offset_put(&body, "ray(");
+		if (error == 0)
+			error = offset_write_ray(&body, units, tokens, function_at + 1U, function_at + function_used - 1U,
+			    &known);
+	} else {
+		known = 0;
+	}
+	if (error == 0 && known) {
+		error = wb_units_append(out, body.data, body.length);
+		if (error == 0 && box > 1U) {
+			error = offset_put(out, " ");
+			if (error == 0)
+				error = offset_put(out, offset_boxes[box]);
+		}
+		if (error == 0)
+			*handled = 1;
+	}
+	free(data);
+	wb_units_release(&body);
+	return error;
+}
+
+/*
+ * Writes the value of offset-path, offset-position or offset-anchor in its canonical form: the keywords in lower case, a
+ * position with both its parts, an offset-path as offset_canonical_path says (a basic shape or a box alone as a
+ * clip-path writes it).  Another property's value, one with a substitution function and one it does not know are not
+ * handled, and the caller keeps them as written.
+ */
+int
+css_offset_canonical(
+	const struct vm_string *name,
+	const struct vm_string *value,
+	struct wb_units *out,
+	int *handled)
+{
+	struct wb_arena arena;
+	struct wb_units units;
+	struct css_token *tokens;
+	size_t count;
+	size_t index;
+	size_t first;
+	size_t last;
+	char text[32];
+	int path;
+	int known;
+	int error;
+
+	*handled = 0;
+	path = vm_string_equal_ascii(name, "offset-path");
+	if (!path && !vm_string_equal_ascii(name, "offset-position") && !vm_string_equal_ascii(name, "offset-anchor"))
+		return 0;
+
+	wb_units_init(&units);
+	wb_arena_init(&arena, 0);
+	error = vm_string_append_units(value, &units);
+	if (error == 0)
+		error = css_tokenize(&arena, units.data, units.length, &tokens, &count);
+	if (error != 0)
+		goto done;
+	if (count != 0U && tokens[count - 1U].type == CSS_TOKEN_EOF)
+		count--;
+
+	/* A substitution function anywhere leaves the value as written. */
+	for (index = 0; index < count; index++) {
+		if (tokens[index].type == CSS_TOKEN_FUNCTION &&
+		    (css_ident_equal(&tokens[index], "var") || css_ident_equal(&tokens[index], "env") ||
+		    css_ident_equal(&tokens[index], "attr") || css_ident_equal(&tokens[index], "if")))
+			goto done;
+	}
+
+	if (path) {
+		/* A basic shape or a box alone is a clip-path's. */
+		error = offset_canonical_path(units.data, tokens, count, out, handled);
+		if (error == 0 && !*handled)
+			error = css_offset_shape_canonical(units.data, units.length, out, handled);
+		goto done;
+	}
+
+	/* The first and last token that are not white space. */
+	first = 0;
+	while (first < count && tokens[first].type == CSS_TOKEN_WHITESPACE)
+		first++;
+	last = count;
+	while (last > first && tokens[last - 1U].type == CSS_TOKEN_WHITESPACE)
+		last--;
+	if (first == last)
+		goto done;
+
+	/* normal and auto. */
+	if (last - first == 1U && offset_ident(&tokens[first], text, sizeof(text)) &&
+	    (strcmp(text, "auto") == 0 || (strcmp(text, "normal") == 0 && vm_string_equal_ascii(name, "offset-position")))) {
+		error = offset_put(out, text);
+		if (error == 0)
+			*handled = 1;
+		goto done;
+	}
+
+	/* A position. */
+	known = 1;
+	error = css_position_canonical(units.data, tokens, first, last, out, &known);
+	if (error == 0 && known)
+		*handled = 1;
+
+done:
+	wb_arena_release(&arena);
+	wb_units_release(&units);
+	return error;
+}
+
+/* Appends the source text of the tokens in a range (a component as written, the white space between them too). */
+static int
+offset_put_range(
+	struct wb_units *out,
+	const uint16_t *units,
+	const struct css_token *tokens,
+	size_t start,
+	size_t end)
+{
+	return offset_put_source(out, units, &tokens[start], &tokens[end - 1U]);
+}
+
+/*
+ * Writes the value a offset declaration gives one of its longhands (found 0 when it does not parse): the longhand's
+ * canonical form when the shorthand wrote it, else its initial value.
+ */
+int
+css_offset_shorthand_part(
+	struct vm_heap *heap,
+	const struct vm_string *value,
+	const char *longhand,
+	struct wb_units *out,
+	int *found)
+{
+	static const char *const names[] = {
+		"offset-position", "offset-path", "offset-distance", "offset-rotate", "offset-anchor",
+	};
+	static const char *const initial[] = { "normal", "none", "0px", "auto", "auto" };
+	struct css_offset_ranges ranges;
+	struct css_parse parse;
+	struct css_token *tokens;
+	struct wb_units text;
+	struct wb_arena arena;
+	char word[32];
+	size_t count;
+	size_t which;
+	int handled;
+	int known;
+	int error;
+
+	*found = 0;
+	wb_units_init(&text);
+	wb_arena_init(&arena, 0);
+	error = vm_string_append_units(value, &text);
+	if (error == 0)
+		error = css_tokenize(&arena, text.data, text.length, &tokens, &count);
+	if (error != 0)
+		goto cleanup;
+	while (count > 0 && (tokens[count - 1U].type == CSS_TOKEN_EOF || tokens[count - 1U].type == CSS_TOKEN_WHITESPACE))
+		count--;
+	parse.heap = heap;
+	parse.arena = &arena;
+	if (css_offset_split(&parse, tokens, count, &ranges) != 0)
+		goto cleanup;
+	for (which = 0; which < 5U; which++) {
+		if (strcmp(names[which], longhand) == 0)
+			break;
+	}
+	if (which == 5U)
+		goto cleanup;
+
+	/* A longhand the value does not write is initial. */
+	if (!ranges.present[which]) {
+		error = offset_put(out, initial[which]);
+		*found = error == 0;
+		goto cleanup;
+	}
+	handled = 0;
+	known = 1;
+	if (which == 0U || which == 4U) {
+		if (ranges.end[which] - ranges.start[which] == 1U &&
+		    offset_ident(&tokens[ranges.start[which]], word, sizeof(word)) &&
+		    (strcmp(word, "auto") == 0 || strcmp(word, "normal") == 0)) {
+			error = offset_put(out, word);
+			handled = 1;
+		} else {
+			error = css_position_canonical(text.data, tokens, ranges.start[which], ranges.end[which], out, &known);
+			handled = known;
+		}
+	} else if (which == 1U) {
+		error = offset_canonical_path(text.data, tokens + ranges.start[which], ranges.end[which] - ranges.start[which], out,
+		    &handled);
+		if (error == 0 && !handled) {
+			size_t first = tokens[ranges.start[which]].source_start;
+			size_t last = tokens[ranges.end[which] - 1U].source_end;
+
+			error = css_offset_shape_canonical(text.data + first, last - first, out, &handled);
+		}
+	}
+	if (error == 0 && !handled) {
+		out->length = 0;
+		error = offset_put_range(out, text.data, tokens, ranges.start[which], ranges.end[which]);
+	}
+	*found = error == 0;
+
+cleanup:
+	wb_arena_release(&arena);
+	wb_units_release(&text);
+	return error;
+}

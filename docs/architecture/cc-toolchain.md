@@ -270,7 +270,7 @@ revision, and `-ansi`, make the library headers (which test
 `__STRICT_ANSI__`) show only the names of that revision. C11 is read by the
 rules of C17; the revisions differ only in `__STDC_VERSION__` and in the name
 that diagnostics give. The implementation is hosted: `__STDC_HOSTED__` is 1
-from C99 on.
+in every revision, C89 included.
 
 The language features of each revision, the optional features and the
 Annexes that are and are not supported are listed in `cc(1)`. In short, the
@@ -295,8 +295,8 @@ written for GCC and clang often use:
   aggregates that are not constant);
 - `__attribute__` with the attributes the system headers use, some of which
   change the code (`packed`, `aligned`, `weak`, `visibility`, `section`,
-  `used`, `noreturn`) and some of which are read and ignored; an attribute
-  that the compiler cannot honor (`alias`, `constructor`, `destructor`,
+  `used`, `noreturn`, and on i386 `regparm`) and some of which are read and
+  ignored; an attribute that the compiler cannot honor (`alias`, `constructor`, `destructor`,
   `cleanup`, `vector_size`, `mode`) is an error rather than being dropped;
 - `__extension__`, the `__builtin_va_*` family that implements `<stdarg.h>`,
   `__builtin_offsetof`, the byte-swap, infinity and NaN builtins,

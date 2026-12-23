@@ -4938,9 +4938,9 @@ list_fragment(
 	ends = NULL;
 	if (fragment->length != 0) {
 		glyphs = wb_arena_alloc(&walk->list->arena, fragment->length * sizeof(struct paint_glyph));
-		if (fragment->level == 1 && !vertical)
+		if (((fragment->level & 1) != 0) && !vertical)
 			ends = wb_arena_alloc(&walk->list->arena, fragment->length * sizeof(layout_unit));
-		if (glyphs == NULL || (fragment->level == 1 && !vertical && ends == NULL)) {
+		if (glyphs == NULL || (((fragment->level & 1) != 0) && !vertical && ends == NULL)) {
 			walk->error = ENOMEM;
 			return;
 		}

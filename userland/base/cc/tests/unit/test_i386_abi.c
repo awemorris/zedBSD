@@ -710,6 +710,184 @@ test_internal_errors(void)
 	CHECK_I64(call_aborts(ABORT_CASE_VA_VOID), 1);
 }
 
+/* One expected argument of a regparm layout: the registers it takes (first and count) or the stack place it has. */
+struct reg_place {
+	unsigned reg_index;
+	unsigned reg_count;
+	uint64_t offset;
+	uint64_t size;
+};
+
+/* Checks the places of the arguments of a regparm layout and its totals. */
+static void
+check_regparm_layout(
+	const char *name,
+	const struct i386_call_layout *layout,
+	unsigned count,
+	const struct reg_place *places,
+	unsigned regs_used,
+	int hidden_in_register,
+	uint64_t stack_bytes,
+	int callee_pops)
+{
+	unsigned long failures_before;
+	unsigned index;
+
+	failures_before = check_failures;
+	CHECK_U64(layout->arg_count, count);
+	for (index = 0;
+	     index < count;
+	     index++) {
+		CHECK_U64(layout->args[index].reg_count, places[index].reg_count);
+		if (places[index].reg_count != 0) {
+			CHECK_U64(layout->args[index].reg_index, places[index].reg_index);
+			CHECK_U64(layout->args[index].stack_size, 0);
+		} else {
+			CHECK_U64(layout->args[index].stack_offset, places[index].offset);
+			CHECK_U64(layout->args[index].stack_size, places[index].size);
+		}
+	}
+
+	CHECK_U64(layout->regs_used, regs_used);
+	CHECK_I64(layout->hidden_in_register, hidden_in_register);
+	CHECK_U64(layout->stack_bytes, stack_bytes);
+	CHECK_I64(layout->callee_pops, callee_pops);
+	note_case(name, failures_before);
+}
+
+/*
+ * Checks regparm(n): the first arguments that are not floating point go to
+ * eax, edx and ecx in that order, a long long takes two, a floating-point
+ * argument stays on the stack and takes no register, the first argument that
+ * does not fit sends itself and all later ones to the stack, the hidden
+ * pointer of a result in memory takes the first register and is not popped.
+ */
+static void
+test_regparm_layout(void)
+{
+	struct zc_arena arena;
+	struct i386_call_layout layout;
+	struct i386_call_layout plain;
+	struct ir_agg result;
+	struct ir_agg twelve;
+	struct ir_agg four;
+	enum ir_type types[MAX_ARGS];
+	const struct ir_agg *aggs[MAX_ARGS];
+	/* (long long, int, int) by 3: eax:edx, ecx, then the third int is the first on the stack. */
+	static const struct reg_place ll_int_int[3] = {
+		{0, 2, 0, 0}, {2, 1, 0, 0}, {0, 0, 0, 4}
+	};
+	/* (double, int, int, int) by 3: the double is on the stack at 0 and the ints take all three registers. */
+	static const struct reg_place double_ints[4] = {
+		{0, 0, 0, 8}, {0, 1, 0, 0}, {1, 1, 0, 0}, {2, 1, 0, 0}
+	};
+	/* (int, 12 byte struct, int) by 3: the struct needs 3 words but 2 are free, so it and the last int go to the stack. */
+	static const struct reg_place int_struct_int[3] = {
+		{0, 1, 0, 0}, {0, 0, 0, 12}, {0, 0, 12, 4}
+	};
+	/* (int, int, long long) by 3: the long long needs 2 words but 1 is free. */
+	static const struct reg_place int_int_ll[3] = {
+		{0, 1, 0, 0}, {1, 1, 0, 0}, {0, 0, 0, 8}
+	};
+	/* (int, 4 byte struct) by 2: a struct of one word is placed in a register too (the instruction selector refuses it). */
+	static const struct reg_place int_four[2] = {
+		{0, 1, 0, 0}, {1, 1, 0, 0}
+	};
+	/* With a hidden pointer in eax, (int, int) by 2: the first int is in edx, the second is the first on the stack at 0. */
+	static const struct reg_place hidden_two[2] = {
+		{1, 1, 0, 0}, {0, 0, 0, 4}
+	};
+	/* With a hidden pointer in eax, (float, int) by 1: nothing else is left and the float goes to 0, the int to 4. */
+	static const struct reg_place hidden_float[2] = {
+		{0, 0, 0, 4}, {0, 0, 4, 4}
+	};
+	/* With no register left for the hidden pointer (by 0), it stays at 0 and the argument is at 4. */
+	static const struct reg_place stack_only[1] = {
+		{0, 0, 4, 4}
+	};
+
+	make_agg(&result, 12, 4);
+	make_agg(&twelve, 12, 4);
+	make_agg(&four, 4, 4);
+	memset((void *)aggs, 0, sizeof(aggs));
+	zc_arena_init(&arena, 0);
+
+	/* A long long takes two registers. */
+	types[0] = IR_I64;
+	types[1] = IR_I32;
+	types[2] = IR_I32;
+	i386_layout_call(3, types, NULL, IR_VOID, NULL, 0, &arena, &layout);
+	i386_layout_regparm(&layout, types, NULL, 3);
+	check_regparm_layout("long long int int", &layout, 3, ll_int_int, 3, 0, 16, 0);
+
+	/* A double stays on the stack and uses no register. */
+	types[0] = IR_F64;
+	types[1] = IR_I32;
+	types[2] = IR_I32;
+	types[3] = IR_I32;
+	i386_layout_call(4, types, NULL, IR_VOID, NULL, 0, &arena, &layout);
+	i386_layout_regparm(&layout, types, NULL, 3);
+	check_regparm_layout("double ints", &layout, 4, double_ints, 3, 0, 16, 0);
+
+	/* A float, too, with soft floating point. */
+	types[0] = IR_F32;
+	i386_layout_call(4, types, NULL, IR_VOID, NULL, 1, &arena, &layout);
+	i386_layout_regparm(&layout, types, NULL, 3);
+	CHECK_U64(layout.args[0].reg_count, 0);
+	CHECK_U64(layout.args[0].stack_size, 4);
+	CHECK_U64(layout.regs_used, 3);
+
+	/* An argument that does not fit sends the later ones to the stack too. */
+	types[0] = IR_I32;
+	types[1] = IR_BLK;
+	types[2] = IR_I32;
+	aggs[1] = &twelve;
+	i386_layout_call(3, types, aggs, IR_VOID, NULL, 0, &arena, &layout);
+	i386_layout_regparm(&layout, types, aggs, 3);
+	check_regparm_layout("int struct int", &layout, 3, int_struct_int, 1, 0, 16, 0);
+
+	types[0] = IR_I32;
+	types[1] = IR_I32;
+	types[2] = IR_I64;
+	aggs[1] = NULL;
+	i386_layout_call(3, types, NULL, IR_VOID, NULL, 0, &arena, &layout);
+	i386_layout_regparm(&layout, types, NULL, 3);
+	check_regparm_layout("int int long long", &layout, 3, int_int_ll, 2, 0, 16, 0);
+
+	/* An aggregate of one word takes a register in the layout. */
+	types[0] = IR_I32;
+	types[1] = IR_BLK;
+	aggs[1] = &four;
+	i386_layout_call(2, types, aggs, IR_VOID, NULL, 0, &arena, &layout);
+	i386_layout_regparm(&layout, types, aggs, 2);
+	check_regparm_layout("int small struct", &layout, 2, int_four, 2, 0, 0, 0);
+	aggs[1] = NULL;
+
+	/* A result in memory: the hidden pointer is in eax, nothing is popped, and the stack starts at 0. */
+	types[0] = IR_I32;
+	types[1] = IR_I32;
+	i386_layout_call(2, types, NULL, IR_BLK, &result, 0, &arena, &layout);
+	i386_layout_regparm(&layout, types, NULL, 2);
+	check_regparm_layout("hidden int int", &layout, 2, hidden_two, 2, 1, 16, 0);
+	check_return("hidden int int result", &layout.ret, 0, 0, 1);
+
+	types[0] = IR_F32;
+	types[1] = IR_I32;
+	i386_layout_call(2, types, NULL, IR_BLK, &result, 0, &arena, &layout);
+	i386_layout_regparm(&layout, types, NULL, 1);
+	check_regparm_layout("hidden float int", &layout, 2, hidden_float, 1, 1, 16, 0);
+
+	/* With no register to give, the layout is the plain one: the hidden pointer is on the stack and the callee pops it. */
+	types[0] = IR_I32;
+	i386_layout_call(1, types, NULL, IR_BLK, &result, 0, &arena, &layout);
+	i386_layout_call(1, types, NULL, IR_BLK, &result, 0, &arena, &plain);
+	i386_layout_regparm(&layout, types, NULL, 0);
+	check_regparm_layout("hidden by 0", &layout, 1, stack_only, 0, 0, plain.stack_bytes, 4);
+	CHECK_U64(layout.stack_bytes, 16);
+
+	zc_arena_free(&arena);
+}
+
 /*
  * Runs every test of this program and reports the counts.
  */
@@ -727,6 +905,7 @@ main(void)
 	test_complex_float_return_layout();
 	test_variadic();
 	test_layout_params();
+	test_regparm_layout();
 	test_internal_errors();
 
 	/* Prints the summary line the test runner reads. */
