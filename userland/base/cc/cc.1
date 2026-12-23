@@ -182,6 +182,10 @@ when there is exactly one file operand, and is otherwise named by the operand
 with its suffix replaced by
 .B .o
 in the current directory.
+A header (see
+.BR OPERANDS )
+makes no object: it is checked, and an empty file is written in place of the
+precompiled header other compilers make.
 Operands that are not sources (objects, archives, shared objects),
 .B \-l
 options and linker options have no use then, and
@@ -257,6 +261,7 @@ Treat the file operands that follow as being of the given language, whatever
 their suffix.
 The values are
 .BR c ,
+.BR c-header ,
 .BR assembler ,
 .BR assembler-with-cpp ,
 .B cpp-output
@@ -1354,6 +1359,19 @@ error.
 A
 .B #
 after white space is not a directive.
+.TP
+.B .h
+C header.
+It is checked as C, and no object is made: an empty file is written, named by
+.B \-o
+when there is exactly one file operand and no link is made, and otherwise by
+the operand with
+.B .gch
+added to it.
+The compiler has no precompiled headers, so
+.B \-include
+always reads the header itself.
+A command with headers alone does not link.
 .TP
 .B .s
 Assembly source.
