@@ -990,6 +990,7 @@ parse_for(
 	struct fe_stmt *stmt;
 	struct fe_expr *expr;
 	struct fe_attr_seq leading;
+	const struct fe_attr_seq *leading_ptr;
 	const struct fe_token *token;
 	struct zc_loc loc;
 	unsigned long errors_before;
@@ -1014,6 +1015,7 @@ parse_for(
 	}
 
 	/* A declaration in the first part may start with an attribute specifier sequence. */
+	leading_ptr = NULL;
 	at_attr = fe_attr_at_start(ctx);
 	if (at_attr != 0) {
 		status = fe_attr_parse_sequence(ctx, &leading);
@@ -1023,16 +1025,18 @@ parse_for(
 			return stmt;
 		}
 
-		stmt = parse_for_declaration(ctx, stmt, &leading);
-		return stmt;
+		leading_ptr = &leading;
 	}
 
 	/* A declaration in the first part belongs to the later standards. */
 	is_declaration = fe_is_declaration_start(ctx);
+	if (at_attr != 0)
+		is_declaration = 1;
+
 	if (is_declaration != 0) {
 		if (ctx->options->standard != FE_STD_C89) {
 			/* The later standards read the whole statement, the body included, inside the scope of the declaration. */
-			stmt = parse_for_declaration(ctx, stmt, NULL);
+			stmt = parse_for_declaration(ctx, stmt, leading_ptr);
 			return stmt;
 		}
 

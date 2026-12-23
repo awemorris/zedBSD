@@ -48,7 +48,7 @@ static void test_gnu_statement(void);
 static void test_noreturn_attr(void);
 static void test_function_type_attrs(void);
 static void test_attr_keyword_as_identifier(void);
-static void test_attr_c17_not_parsed(void);
+static void test_attr_before_c23(void);
 static void test_attr_names_match_cpp(void);
 static void test_block_item_forms(void);
 
@@ -952,29 +952,70 @@ test_attr_keyword_as_identifier(void)
 }
 
 /*
- * Checks that [[ is not an attribute before C23.
+ * Checks the attribute syntax before C23, where it is an extension.
  *
- * Expectations: [C23] 6.7.13 (the syntax is new in C23); in C17 [[ are two
- * brackets, which no declaration or statement starts with.
+ * Expectations: [C23] 6.7.13 (the syntax is new in C23; in the earlier
+ * editions two brackets start no declaration, statement or label, so reading
+ * them as attributes there changes no correct program).  The attributes mean
+ * what they mean in C23.
  */
 static void
-test_attr_c17_not_parsed(void)
+test_attr_before_c23(void)
 {
-	/* In C17 and C11 the declaration is a syntax error. */
-	check_some_error("[[deprecated]] int a;\n", FE_STD_C17);
-	check_some_error("[[deprecated]] int a;\n", FE_STD_C11);
-	check_some_error("int f(void) { [[deprecated]] int a; return a; }\n", FE_STD_C17);
+	static const enum fe_standard standards[] = { FE_STD_C89, FE_STD_C99, FE_STD_C11, FE_STD_C17 };
+	struct fe_test_unit unit;
+	enum fe_standard standard;
+	size_t count;
+	size_t index;
+	int status;
 
-	/* Two brackets in a subscript are no attribute in either standard. */
-	check_some_error("int a[1];\nint b = a[ [0] ];\n", FE_STD_C17);
+	/* The same rules hold in every earlier edition. */
+	count = sizeof(standards) / sizeof(standards[0]);
+	for (index = 0; index < count; index++) {
+		standard = standards[index];
+
+		/* A declaration, a member, a tag, an enumeration constant, a parameter and a label take them. */
+		check_case("[[deprecated]] int a;\nint f(void) { return a; }\n", standard, 0, 0, 1);
+		check_case("int f(void) { [[deprecated]] int a; return a; }\n", standard, 0, 0, 1);
+		check_case("struct [[maybe_unused]] s { [[deprecated]] int a; int b; };\nint f(struct s *p) { return p->a + p->b; }\n", standard, 0, 0, 1);
+		check_case("enum e { A [[deprecated]], B };\nint f(void) { return A + B; }\n", standard, 0, 0, 1);
+		check_case("int f(int a [[maybe_unused]], [[maybe_unused]] int b) { return 0; }\n", standard, 0, 0, 0);
+		check_case("void f(int x) { [[maybe_unused]] l: x++; if (x) goto l; }\n", standard, 0, 0, 0);
+		check_case("void f(int x) { l: [[maybe_unused]] int y; if (x) goto l; }\n", standard, 0, 0, 0);
+
+		/* The checks of fallthrough are those of C23, and the prefix is told from the name by two colons. */
+		check_case("void f(int x) { switch (x) { case 1: x++; [[fallthrough]]; case 2: x++; } }\n", standard, 0, 0, 0);
+		check_case("void f(int x) { switch (x) { case 1: x++; [[__gnu__::__fallthrough__]]; case 2: x++; } }\n", standard, 0, 0, 0);
+		check_case("void f(int x) { switch (x) { case 1: [[fallthrough]]; x++; case 2: ; } }\n", standard, 0, 1, 0);
+		check_case("[[gnu::deprecated]] int a;\nint f(void) { return a; }\n", standard, 0, 0, 1);
+		check_case("[[vendor::x(1, (2), [3])]] int a;\n", standard, 0, 0, 0);
+		check_case("[[vendor:x]] int a;\n", standard, 0, 1, 1);
+
+		/* -pedantic reports the syntax once. */
+		check_case("[[maybe_unused]] static int a;\n[[maybe_unused]] static int b;\n", standard, FE_TEST_PEDANTIC, 0, 1);
+
+		/* Two brackets in a subscript are no attribute, and a subscript in a subscript is not touched. */
+		check_some_error("int a[1];\nint b = a[ [0] ];\n", standard);
+		check_case("int a[2][2];\nint f(void) { return a[a[0][1]][0]; }\n", standard, 0, 0, 0);
+	}
+
+	/* C23 has the syntax, and the same rule for subscripts. */
+	check_case("[[maybe_unused]] static int a;\n", FE_STD_C23, FE_TEST_PEDANTIC, 0, 0);
 	check_some_error("int a[1];\nint b = a[ [0] ];\n", FE_STD_C23);
+	check_case("int a[2][2];\nint f(void) { return a[a[0][1]][0]; }\n", FE_STD_C23, 0, 0, 0);
 
-	/* The same declaration is fine in C23. */
-	check_case("[[deprecated]] int a;\n", FE_STD_C23, 0, 0, 0);
+	/* The first part of a for statement is a declaration, which C90 does not have there. */
+	check_case("void f(void) { for ([[maybe_unused]] int i = 0; i < 2; i++) ; }\n", FE_STD_C17, 0, 0, 0);
+	check_some_error("void f(void) { for ([[maybe_unused]] int i = 0; i < 2; i++) ; }\n", FE_STD_C89);
 
-	/* A subscript of a subscript is not touched by the attribute syntax. */
-	check_case("int a[2][2];\nint f(void) { return a[1][0]; }\n", FE_STD_C23, 0, 0, 0);
-	check_case("int a[2][2];\nint f(void) { return a[1][0]; }\n", FE_STD_C17, 0, 0, 0);
+	/* With -pedantic-errors the syntax is one error, and the declaration is still read. */
+	status = open_unit(&unit, "[[maybe_unused]] int a;\nint f(void) { return a; }\n", FE_STD_C17, 0);
+	if (status == 0) {
+		unit.options.pedantic_errors = 1;
+		fe_test_parse(&unit);
+		CHECK_U64(fe_test_error_count(&unit), 1);
+		fe_test_close(&unit);
+	}
 }
 
 /*
@@ -1135,7 +1176,7 @@ main(void)
 	test_noreturn_attr();
 	test_function_type_attrs();
 	test_attr_keyword_as_identifier();
-	test_attr_c17_not_parsed();
+	test_attr_before_c23();
 	test_attr_names_match_cpp();
 	test_block_item_forms();
 

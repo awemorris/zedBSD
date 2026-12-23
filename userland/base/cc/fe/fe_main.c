@@ -292,7 +292,8 @@ fe_extension(
  * structures and unions); [C99] 6.9 paragraph 1 (a translation unit has at
  * least one external declaration, in every standard); [C23] 6.4.4.2 (binary
  * constants), 6.7.3.6 (typeof), 6.7.12 (a static assertion may have no
- * message), 6.8.3p1 (a label is a block item).
+ * message), 6.8.3p1 (a label is a block item), 6.7.13.2 (attribute
+ * specifiers).
  */
 static int
 extension_is_standard(
@@ -320,13 +321,14 @@ extension_is_standard(
 			return 1;
 	}
 
-	/* C23 has binary constants, typeof, the static assertion without a message, and labels before a declaration or a closing brace. */
+	/* C23 has binary constants, typeof, the static assertion without a message, labels before a declaration or a closing brace, and attribute specifiers. */
 	if (standard >= FE_STD_C23) {
 		if (extension == FE_EXT_BINARY_CONSTANT ||
 		    extension == FE_EXT_TYPEOF ||
 		    extension == FE_EXT_STATIC_ASSERT_MESSAGE ||
 		    extension == FE_EXT_LABEL_DECLARATION ||
-		    extension == FE_EXT_LABEL_AT_END)
+		    extension == FE_EXT_LABEL_AT_END ||
+		    extension == FE_EXT_ATTRIBUTE_SPECIFIER)
 			return 1;
 	}
 

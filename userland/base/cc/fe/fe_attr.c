@@ -6,7 +6,8 @@
  */
 
 /*
- * The attribute specifiers of C23: [[ attribute-list ]] sequences.
+ * The attribute specifiers of C23: [[ attribute-list ]] sequences.  They are
+ * read in every edition, as an extension before C23.
  *
  * The parser of declarations and statements asks fe_attr_at_start at each
  * place the grammar allows an attribute specifier sequence, reads it with
@@ -126,6 +127,7 @@ static int is_gnu_prefix(const char *prefix, size_t length);
 static int parse_message_clause(struct fe_ctx *ctx, struct fe_attr *attr);
 static int check_place(const struct fe_attr *attr, enum fe_attr_place place);
 static int gnu_kept_at(const struct fe_attrs *gnu, enum fe_attr_place place);
+static int accept_scope(struct fe_ctx *ctx);
 static int token_is_punct(struct fe_ctx *ctx, unsigned distance, enum fe_punct punct);
 
 /*
@@ -138,11 +140,7 @@ fe_attr_at_start(
 	int first;
 	int second;
 
-	/* The attribute syntax exists from C23 on; before it [[ is not read as one. */
-	if (ctx->options->standard < FE_STD_C23)
-		return 0;
-
-	/* Two opening brackets in a row, adjacent or not, start a specifier. */
+	/* Two opening brackets in a row, adjacent or not, start a specifier; no place that asks can have them otherwise in any edition. */
 	first = token_is_punct(ctx, 0, FE_P_LBRACKET);
 	if (first == 0)
 		return 0;
@@ -188,6 +186,9 @@ fe_attr_parse_sequence(
 
 	token = fe_peek(&ctx->lexer, 0);
 	seq->loc = token->loc;
+
+	/* Before C23 the syntax is an extension; its report is not a mistake in the sequence. */
+	fe_extension(ctx, &seq->loc, token->from_system_header, FE_EXT_ATTRIBUTE_SPECIFIER, "[[]] attributes");
 	errors_before = ctx->diag->error_count;
 	zc_vec_init(&found, sizeof(struct fe_attr));
 	failed = 0;
@@ -441,9 +442,8 @@ parse_one_attribute(
 	fe_advance(&ctx->lexer);
 
 	/* A name before :: is a prefix, and the identifier after it is the attribute. */
-	has_colons = token_is_punct(ctx, 0, FE_P_COLONCOLON);
+	has_colons = accept_scope(ctx);
 	if (has_colons != 0) {
-		fe_advance(&ctx->lexer);
 
 		token = fe_peek(&ctx->lexer, 0);
 		if (token->kind != FE_T_IDENT && token->kind != FE_T_KEYWORD) {
@@ -852,6 +852,39 @@ gnu_kept_at(
 		return 0;
 
 	/* Any other place reads the attribute as __attribute__ is read there. */
+	return 1;
+}
+
+/*
+ * Takes the :: between the prefix and the name of an attribute: 1, or 0 when there is none.
+ *
+ * Values referenced: [C23] 6.4.6 (:: is a punctuator from C23 on; before it
+ * the same characters are two colons).
+ */
+static int
+accept_scope(
+	struct fe_ctx *ctx)
+{
+	int first;
+	int second;
+
+	/* The punctuator of C23. */
+	first = token_is_punct(ctx, 0, FE_P_COLONCOLON);
+	if (first != 0) {
+		fe_advance(&ctx->lexer);
+		return 1;
+	}
+
+	/* The two colons of the earlier editions. */
+	first = token_is_punct(ctx, 0, FE_P_COLON);
+	second = token_is_punct(ctx, 1, FE_P_COLON);
+	if (first == 0 || second == 0)
+		return 0;
+
+	fe_advance(&ctx->lexer);
+	fe_advance(&ctx->lexer);
+
+	/* Succeeded: the name of the attribute is next. */
 	return 1;
 }
 

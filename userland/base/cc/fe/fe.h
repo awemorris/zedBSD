@@ -71,6 +71,7 @@ struct fe_value;
 #define FE_EXT_INT128			18U	/* __int128 (GNU): never standard */
 #define FE_EXT_LABEL_DECLARATION	19U	/* a declaration right after a label: standard from C23 */
 #define FE_EXT_LABEL_AT_END		20U	/* a label right before the closing brace of a block: standard from C23 */
+#define FE_EXT_ATTRIBUTE_SPECIFIER	21U	/* a [[ ]] attribute specifier: standard from C23 */
 
 /*
  * The deepest nesting the front end reads and checks by recursion: the
@@ -226,7 +227,7 @@ enum fe_punct {
 	FE_P_MUL_ASSIGN, FE_P_DIV_ASSIGN, FE_P_MOD_ASSIGN, FE_P_ADD_ASSIGN,
 	FE_P_SUB_ASSIGN, FE_P_SHL_ASSIGN, FE_P_SHR_ASSIGN, FE_P_AND_ASSIGN,
 	FE_P_XOR_ASSIGN, FE_P_OR_ASSIGN, FE_P_COMMA, FE_P_SEMICOLON, FE_P_ELLIPSIS,
-	FE_P_COLONCOLON		/* :: (C23 6.4.6), in attribute prefixes only; two colons before C23 */
+	FE_P_COLONCOLON		/* :: (C23 6.4.6), in attribute prefixes only; two FE_P_COLON before C23 */
 };
 
 /*
@@ -2014,11 +2015,12 @@ enum fe_attr_place {
 /*
  * Tells whether an attribute specifier sequence starts at the current token.
  *
- * In C23 (options->standard >= FE_STD_C23), returns 1 when the current
- * token and the next one are both [ (two FE_P_LBRACKET tokens, adjacent or
- * not), and 0 otherwise; before C23 it always returns 0, so [[ is never
- * read as an attribute there.  ctx must not be NULL.  No token is consumed
- * and nothing is diagnosed.
+ * Returns 1 when the current token and the next one are both [ (two
+ * FE_P_LBRACKET tokens, adjacent or not), and 0 otherwise.  The answer is
+ * the same in every edition: before C23 the two brackets are a mistake at
+ * each place that asks, so reading them is an extension that changes no
+ * correct program.  ctx must not be NULL.  No token is consumed and nothing
+ * is diagnosed.
  *
  * Procedure referenced: [C23] 6.7.13.2p1 (attribute-specifier: [ [
  * attribute-list ] ]).
@@ -2029,7 +2031,8 @@ int fe_attr_at_start(struct fe_ctx *ctx);
  * Reads zero or more attribute specifiers [[ attribute-list ]] in a row.
  *
  * Reads while fe_attr_at_start is 1, so a sequence of zero specifiers reads
- * nothing.  An attribute list may hold empty attributes and repeated
+ * nothing.  Before C23 a sequence is reported as an extension when -pedantic
+ * asks.  An attribute list may hold empty attributes and repeated
  * commas.  An attribute token is an identifier or "prefix :: identifier"
  * (a keyword is read as an identifier there, 6.7.13.2p3), and its argument
  * clause is a balanced token sequence of (), [] and {} pairs.  The seven

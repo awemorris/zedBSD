@@ -315,7 +315,8 @@ written for GCC and clang often use:
   `destructor`, `cleanup`, `vector_size`, `mode`) is an error rather than being
   dropped; `__attribute__((fallthrough));` is a statement in every edition, and
   other attributes may follow a label or stand alone as a statement without an
-  effect (the standard spelling `[[...]]` is read in C23 only);
+  effect. The standard spelling `[[...]]` is read in every edition too, with
+  the meaning it has in C23, while `__has_c_attribute` is 0 before C23;
 - `__extension__`, the `__builtin_va_*` family that implements `<stdarg.h>`,
   `__builtin_offsetof`, the byte-swap, infinity and NaN builtins,
   `__builtin_alloca`, `__builtin_expect` and `__builtin_trap` (the target's
