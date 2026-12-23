@@ -30,7 +30,8 @@
  * the file under one of the names, or under both, and refuses to remove one.
  *
  * A target put back only in the cached sector is written out later, also when
- * a create and an unlink fail in between.
+ * a create and an unlink fail in between.  So is the dot-dot record of a moved
+ * directory, and the move is taken back.
  *
  * tests/fat-truncate-host-test.sh builds and runs it on FAT16 and FAT32.
  * The last line is "fat-truncate-host-test: ok".
@@ -109,6 +110,13 @@ static int fail_lands;
 static unsigned injected;
 static unsigned fail_later;
 static int count_reads;
+
+/*
+ * The writes of one chosen sector can be made to fail too: the sector, and how
+ * many of its writes fail from the next one on.
+ */
+static uint64_t failing_sector;
+static unsigned failing_sector_writes;
 
 /* What is tested now, and how many checks did not hold. */
 static const char *width;
@@ -191,6 +199,13 @@ disk_sector_transfer(struct disk *disk, uint64_t sector, uint32_t count,
 		return 0;
 	}
 	fails = step_fails();
+
+	/* A write over the chosen sector fails as many times as asked. */
+	if (failing_sector_writes != 0 && sector <= failing_sector && failing_sector - sector < count) {
+		failing_sector_writes--;
+		injected++;
+		fails = 1;
+	}
 	if (!fails || fail_lands)
 		memcpy(image + sector * 512U, data, (size_t)count * 512U);
 	if (fails)
@@ -780,6 +795,7 @@ fail_steps(unsigned from, unsigned count, int lands)
 	injected = 0;
 	fail_later = 0;
 	count_reads = 0;
+	failing_sector_writes = 0;
 }
 
 /*
@@ -1229,6 +1245,117 @@ test_rename_put_back_then_changes(const struct layout *layout)
 	check_number("then changes: target later", stored_size("new.bin"), 2U * unit + 1U);
 }
 
+/* Finds the sector with the dot records of the only directory there is. */
+static uint64_t
+dot_sector(const struct layout *layout)
+{
+	uint64_t sector;
+
+	/* Looks at every sector of the volume for the two records. */
+	for (sector = 0; sector < layout->sectors; sector++) {
+		if (memcmp(image + sector * 512U, ".          ", 11) == 0 &&
+		    memcmp(image + sector * 512U + 32U, "..         ", 11) == 0)
+			return sector;
+	}
+	must("find the dot records", ENOENT);
+	return 0;
+}
+
+/* Tells whether the next mount of the volume shows a name in a directory of the root. */
+static int
+stored_below(const char *directory, const char *name)
+{
+	struct componentname wanted;
+	struct mount *second;
+	struct inode *parent;
+	struct inode *inode;
+	int error;
+
+	second = mount_volume();
+	parent = find(second, directory);
+	wanted = component(name);
+	error = parent->i_op->lookup(parent, &wanted, &inode);
+	unmount_volume(second);
+	return error == 0;
+}
+
+/*
+ * Moves a directory to another one, over an empty directory there when asked,
+ * while the write of its dot-dot record and the write that undoes it fail.
+ * The record put back in the cached sector is written later, so the volume
+ * goes on, with the directory where it was and naming its parent.
+ */
+static void
+dotdot_put_back_later(const struct layout *layout, int over)
+{
+	struct inode_creation_request request;
+	struct componentname from;
+	struct componentname to;
+	struct componentname probe;
+	struct inode *root;
+	struct inode *sub;
+	struct inode *made;
+	uint64_t dots;
+	size_t length;
+	int error;
+
+	format(layout);
+	mounted = mount_volume();
+	make_directory("olddir");
+	dots = dot_sector(layout);
+	make_directory("sub");
+	root = mounted->m_root;
+	sub = find(mounted, "sub");
+	memset(&request, 0, sizeof(request));
+	request.origin = INODE_CREATION_USER;
+	request.type = INODE_DIR;
+	request.mode = 0755;
+	from = component("olddir");
+	to = component("newdir");
+	probe = component("probe");
+	if (over) {
+		made = NULL;
+		must("mkdir below", sub->i_op->mkdir(sub, &to, &request, &made));
+		inode_release(made);
+	}
+	must("sync", fat_filesystem_type.sync(mounted));
+
+	/* The dot-dot record can neither be written nor be put back. */
+	fail_steps(0, 0, 0);
+	failing_sector = dots;
+	failing_sector_writes = 2;
+	error = root->i_op->rename(root, &from, sub, &to, 0);
+	check_number("dot-dot later: rename", (uint64_t)error, EIO);
+	check_number("dot-dot later: injected", injected, 2);
+	fail_steps(0, 0, 0);
+
+	/* The volume still takes writes, and the move is taken back. */
+	check_number("dot-dot later: sync", (uint64_t)fat_filesystem_type.sync(mounted), 0);
+	made = NULL;
+	error = root->i_op->mkdir(root, &probe, &request, &made);
+	check_number("dot-dot later: mkdir", (uint64_t)error, 0);
+	if (made != NULL)
+		inode_release(made);
+	check_number("dot-dot later: sync later", (uint64_t)fat_filesystem_type.sync(mounted), 0);
+	check_number("dot-dot later: old name", (uint64_t)stored_name("olddir"), 1);
+	check_number("dot-dot later: new name", (uint64_t)stored_below("sub", "newdir"), (uint64_t)over);
+
+	/* Only the directory that was replaced names a parent below the root. */
+	length = (size_t)layout->sectors * 512U;
+	check_number("dot-dot later: parents", moved_directories(image, length), (uint64_t)over);
+	inode_release(sub);
+}
+
+/* A move of a directory whose dot-dot record is put back only in memory. */
+static void
+test_rename_dotdot_later(const struct layout *layout)
+{
+	dotdot_put_back_later(layout, 0);
+	unmount_volume(mounted);
+	mounted = NULL;
+	dotdot_put_back_later(layout, 1);
+}
+
 int
 main(void)
 {
@@ -1240,6 +1367,7 @@ main(void)
 		test_failing_rename,
 		test_rename_put_back_later,
 		test_rename_put_back_then_changes,
+		test_rename_dotdot_later,
 	};
 	size_t i;
 	size_t n;

@@ -7992,6 +7992,14 @@ fat_raw_update_dotdot(
 	/* Puts the record back when it could not be published. */
 	rollback = fat_raw_restore_directory_entry(filesystem, lba, offset,
 		saved);
+
+	/* A record put back in the cached sector is written out later. */
+	if (rollback != 0 &&
+	    filesystem->sector_cache_dirty &&
+	    filesystem->sector_cache_lba == lba)
+		return result;
+
+	/* A sector that could not be put back stops the volume. */
 	if (rollback != 0)
 		filesystem->read_only = 1;
 

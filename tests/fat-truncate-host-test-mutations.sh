@@ -121,6 +121,10 @@ mutate M13 '		/* Walks the sectors this batch had captured. */
 mutate M14 'if (rollback != 0 &&
 		    filesystem->sector_cache_dirty &&
 		    filesystem->sector_cache_lba == free_lba)' 'if (0)'
+# M15: a dot-dot record that was put back only in memory stops the volume.
+mutate M15 'if (rollback != 0 &&
+	    filesystem->sector_cache_dirty &&
+	    filesystem->sector_cache_lba == lba)' 'if (0)'
 
 echo "fat-truncate-host-test-mutations: $((n - survived)) of $n killed"
 [ "$survived" -eq 0 ]
