@@ -262,6 +262,7 @@ int fm_task_merge(struct fm_task *task, size_t index, size_t *added);
 const char *fm_task_folder(const struct fm_task *task, size_t index);
 int fm_task_set_folder(struct fm_task *task, size_t index, const char *folder);
 int fm_ops_mkdir_parents(const char *path);
+int fm_ops_rename_new(const char *source, const char *target);
 int fm_unique_name(const char *folder, const char *name, const char *suffix, char *path, size_t size);
 uint64_t fm_ops_clock(void);
 

@@ -16,7 +16,8 @@
  * out in order, a large file in chunks.  A move within one file system is
  * one rename; across file systems it is a copy followed by the removal of
  * the source, which is skipped for any source whose copy failed, so a
- * failure never loses the only copy.
+ * failure never loses the only copy.  A rename never replaces what is at
+ * its target.
  *
  * Names that are taken are not overwritten unless the user chose to: by
  * default the copy gets the next free name ("Report 2.pdf", or "Report
@@ -608,6 +609,53 @@ fm_ops_mkdir_parents(
 		return error;
 
 	/* Succeeded: the folder is there. */
+	return 0;
+}
+
+/*
+ * Renames an item to a path nothing is at, never replacing what is there.
+ * Returns 0, or an errno value (EEXIST when something is at the target).
+ *
+ * Where the system has a rename that refuses a taken target
+ * (RENAME_NOREPLACE) the refusal and the rename are one step.  Without it,
+ * or on a file system that does not support it, the target is looked at
+ * first and then renamed to: what another program makes at the target
+ * between the two is still replaced.  A hard link followed by an unlink
+ * would close that gap only for files, and not where hard links are not
+ * allowed, so it is not used.
+ */
+int
+fm_ops_rename_new(
+	const char *source,
+	const char *target)
+{
+	struct stat status;
+	int error;
+
+#ifdef RENAME_NOREPLACE
+	/* The system's own refusal of a taken target. */
+	error = renameat2(AT_FDCWD, source, AT_FDCWD, target, RENAME_NOREPLACE);
+	if (error == 0)
+		return 0;
+
+	/* Only a system or file system without the flag goes on to the look first. */
+	if (errno != ENOSYS && errno != EINVAL && errno != ENOTSUP)
+		return errno;
+#endif
+
+	/* Refuses a target something is at, or one that cannot be looked at. */
+	error = lstat(target, &status);
+	if (error == 0)
+		return EEXIST;
+	if (errno != ENOENT)
+		return errno;
+
+	/* The rename to the free target. */
+	error = rename(source, target);
+	if (error != 0)
+		return errno;
+
+	/* Succeeded: the item has its new path. */
 	return 0;
 }
 
@@ -1471,8 +1519,16 @@ task_run_step(
 	const char *failed_path;
 	int status;
 
-	/* The removal of a source whose copy failed is skipped: it would lose the only copy. */
-	if ((step->kind == FM_STEP_UNLINK || step->kind == FM_STEP_RMDIR) &&
+	/*
+	 * A source that failed keeps what it has: the removal of a source whose
+	 * copy failed would lose the only copy, a replacing source must not move
+	 * once the item in its way could not be moved away, and the trash's record
+	 * of an item that was not put back stays.
+	 */
+	if ((step->kind == FM_STEP_UNLINK ||
+	     step->kind == FM_STEP_RMDIR ||
+	     step->kind == FM_STEP_RENAME ||
+	     step->kind == FM_STEP_UNTRASHINFO) &&
 	    task->kind != FM_TASK_DELETE &&
 	    task->failed[step->owner] != 0)
 		return 0;
@@ -1489,7 +1545,14 @@ task_run_step(
 		status = symlink(step->source, step->target);
 		break;
 	case FM_STEP_RENAME:
-		status = rename(step->source, step->target);
+		/* The item goes to a path nothing is at; what is there is never replaced. */
+		status = fm_ops_rename_new(step->source, step->target);
+		if (status != 0) {
+			errno = status;
+			status = -1;
+		}
+
+		/* The item is renamed. */
 		break;
 	case FM_STEP_UNLINK:
 		status = unlink(step->source);
