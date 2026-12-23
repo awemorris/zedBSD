@@ -7221,9 +7221,11 @@ view_document_arrived(
 	size_t mime_length;
 	int64_t first_byte_us;
 	enum dom_document_content content;
+	char type[PAGE_DOCUMENT_TYPE_MAX];
 	const char *reason;
 	const char *stopped;
 	char *rules;
+	int nosniff;
 	int kept;
 	int told;
 	int error;
@@ -7333,9 +7335,11 @@ view_document_arrived(
 		return;
 	}
 
-	/* A strict XML document has no HTML parser-blocking script prefetch in this scope. */
-	error = page_document_content(mime, mime_length, &content);
-	if (error == 0 && content != DOM_CONTENT_HTML) {
+	/* Only an HTML document names scripts and sheets to fetch before its parser reaches them: not an XML one, nor a text. */
+	nosniff = page_policy_nosniff(view->arrived_headers, view->arrived_headers_length);
+	(void)page_response_shown(mime, mime_length, nosniff, bytes, length, type);
+	error = page_document_content(type, strlen(type), &content);
+	if (error != 0 || content != DOM_CONTENT_HTML) {
 		view_prefetch_clear(view);
 		view_commit_document(view, bytes, length, url, mime, mime_length);
 		return;
