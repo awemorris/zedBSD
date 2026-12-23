@@ -15,9 +15,10 @@
  * border and the outline, of z-index, of the color of the text decoration,
  * of the SVG paints, colors and numbers (fill, stroke, their opacities, the
  * miter limit, and the stop, flood and lighting colors and opacities), of
- * font-size and font-weight, of column-count, of the box shadows, the text
- * shadows and the filter functions, of the rectangle of clip and of the
- * grid's track lists (grid-template-columns and grid-template-rows)
+ * font-size and font-weight, of orphans, widows and column-count, of the
+ * box shadows, the text shadows and the filter functions, of the rectangle
+ * of clip and of the grid's track lists (grid-template-columns and
+ * grid-template-rows)
  * (https://drafts.csswg.org/css-transitions-1/).  The
  * cascade gives a style the value it has now; this table remembers, for the
  * elements that have a transition, the value the cascade gave last time, and
@@ -2545,12 +2546,15 @@ motion_channel_apply(
 		run = NULL;
 	}
 	if (run == NULL || !motion_equal(kind, &run->to, &base)) {
-		if (eligible && !ticked && item->duration > 0.0 && channel->moved && motion_interpolable(kind, run != NULL ? &run->to : &channel->last, &base)) {
-			/* From what is shown now, or the last value when nothing runs. */
-			if (run != NULL)
-				motion_current(kind, run, now, style->color, &from, &buffer);
-			else
-				from = channel->last;
+		/*
+		 * A new transition starts from what is shown now, or the last value when nothing runs, and only when that value can move
+		 * to the new one (what is shown can hold items of the old start that the old end lacks).
+		 */
+		if (run != NULL)
+			motion_current(kind, run, now, style->color, &from, &buffer);
+		else
+			from = channel->last;
+		if (eligible && !ticked && item->duration > 0.0 && channel->moved && motion_interpolable(kind, &from, &base)) {
 			fresh = calloc(1U, sizeof(*fresh));
 			if (fresh == NULL)
 				return ENOMEM;
