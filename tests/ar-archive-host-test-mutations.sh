@@ -26,6 +26,8 @@ S = "userland/base/strip/main.c"
 N = "userland/base/nm/main.c"
 R = "userland/base/ar/main.c"
 FILES = (A, I, S, N, R, "userland/base/common/archive.h",
+         "userland/base/cc/lib/zc_args.c",
+         "userland/base/cc/lib/zc_args.h",
          "userland/base/common/elf_symbols.c",
          "userland/base/common/elf_symbols.h",
          "userland/base/common/elf_strip.c",

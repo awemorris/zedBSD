@@ -1958,8 +1958,8 @@ heads_shows(
 	    !server->screen_off)
 		shows |= 8U;
 
-	/* The admin dialog's darkening, which opens frame by frame (admin-ask.c). */
-	showing = kwl_admin_ask_showing();
+	/* A system dialog's darkening, which opens frame by frame (system-dialog.c). */
+	showing = kwl_system_dialog_showing();
 	if (showing)
 		shows |= 16U;
 

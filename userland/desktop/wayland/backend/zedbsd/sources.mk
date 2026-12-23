@@ -31,6 +31,7 @@ KL_BACKEND_ZEDBSD_SOURCES := userland/desktop/wayland/backend/backend.c userland
 	userland/desktop/wayland/backend/zedbsd/input-zedbsd.c \
 	userland/desktop/wayland/backend/zedbsd/display-zedbsd.c \
 	userland/desktop/wayland/backend/peer/peer-getpeereid.c \
+	userland/desktop/wayland/backend/peer/peer-program-sysctl.c \
 	userland/desktop/wayland/backend/zedbsd/peer-zedbsd.c \
 	userland/desktop/wayland/backend/zedbsd/gpu-zedbsd.c \
 	userland/desktop/wayland/backend/zedbsd/gpu-buffer-zedbsd.c \

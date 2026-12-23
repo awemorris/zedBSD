@@ -40,7 +40,8 @@ fi
 # Builds the command.
 cflags="-std=c11 -D_POSIX_C_SOURCE=200809L -D_DEFAULT_SOURCE -Wall -Wextra -Werror -g -fsanitize=address,undefined -fno-sanitize-recover=undefined -I $root"
 common=$root/userland/base/common
-gcc $cflags -o "$work/ar" "$root/userland/base/ar/main.c" "$common/archive.c" \
+gcc $cflags -o "$work/ar" "$root/userland/base/ar/main.c" \
+	"$root/userland/base/cc/lib/zc_args.c" "$common/archive.c" \
 	"$common/archive_index.c" "$common/elf_symbols.c" || fail "building ar"
 ar=$work/ar
 cli=$work/cli
@@ -248,6 +249,33 @@ step
 [ -s ./-z.a ] || fail "ar -r -c -- made the archive"
 printf 'm1.txt\n' > z.expected
 "$ar" -t -- ./-z.a | cmp - z.expected > /dev/null || fail "ar -t -- lists the member"
+
+# An argument @file stands for the arguments in the file: operands, the
+# operation, a name with a space in it, and files named by files.
+step
+cp m1.txt 'm 5.txt'
+printf 'm1.txt\nm2.txt\n' > list.rsp
+"$ar" rc r1.a @list.rsp || fail "ar rc with a response file ran"
+cmp k1.a r1.a > /dev/null || fail "ar rc @file is ar rc with the names in the file"
+printf 'rc r2.a @list.rsp' > whole.rsp
+"$ar" @whole.rsp || fail "ar with the whole command in a response file ran"
+cmp k1.a r2.a > /dev/null || fail "ar @file reads the operation from the file"
+printf '"m 5.txt" m\\ 5.txt' > quoted.rsp
+"$ar" -r -c -- r3.a @quoted.rsp || fail "ar with quoted names in a response file ran"
+printf 'm 5.txt\nm 5.txt\n' > r3.expected
+"$ar" t r3.a | cmp - r3.expected > /dev/null || fail "ar @file reads the names with a space"
+
+# A response file that is not there is the name of a member, and one that names
+# itself or is a directory is an error that makes nothing.
+step
+"$ar" rc r4.a @none.rsp 2> r4.err && fail "ar rc of a missing @file succeeds"
+grep '@none.rsp' r4.err > /dev/null || fail "ar names the missing @file (is '$(cat r4.err)')"
+printf '@self.rsp' > self.rsp
+"$ar" rc r5.a @self.rsp 2> r5.err && fail "ar rc of a file that names itself succeeds"
+grep 'response files' r5.err > /dev/null || fail "ar says that the response files are too many (is '$(cat r5.err)')"
+"$ar" rc r5.a @. 2> r6.err && fail "ar rc of a directory succeeds"
+grep 'response file' r6.err > /dev/null || fail "ar says that the directory is no response file (is '$(cat r6.err)')"
+[ ! -e r5.a ] || fail "a response file that is refused made an archive"
 
 # Mixed operations and unknown options are usage errors.
 step

@@ -9,14 +9,15 @@
  * The Public Suffix List (psl.c): which part of a domain is a public suffix
  * ("com", "co.uk", "github.io"), the part below which anyone may register
  * a name.  The rules are the committed table of psl-table.c, made from
- * Mozilla's list by tools/gen-psl.py.
+ * Mozilla's list by gen-psl.py.  The browser's engine and the system's
+ * security key dialog both build these files.
  *
  * A domain is ASCII, in lower case, without a trailing dot (as the URL
  * parser gives a host).
  */
 
-#ifndef KEILAND_BROWSER_NET_PSL_H
-#define KEILAND_BROWSER_NET_PSL_H
+#ifndef KEILAND_WEBSITE_PSL_H
+#define KEILAND_WEBSITE_PSL_H
 
 #include <stddef.h>
 #include <stdint.h>

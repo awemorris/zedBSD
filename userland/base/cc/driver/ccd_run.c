@@ -19,8 +19,10 @@
 #include <string.h>
 #include <stdint.h>
 #include <stdarg.h>
+#include <unistd.h>
 
 #include "lib/zc.h"
+#include "lib/zc_args.h"
 #include "lib/zc_target.h"
 #include "cpp/pp.h"
 #include "driver/ccd.h"
@@ -43,6 +45,11 @@
 #endif
 
 /*
+ * The size of the message of a response file that cannot be used.
+ */
+#define ARGUMENT_MESSAGE_SIZE	1024U
+
+/*
  * One object compiled or assembled for the link, kept in memory; the name is
  * the operand it came from (argv storage).
  */
@@ -51,8 +58,25 @@ struct memory_object {
 	const char *name;
 };
 
-static enum ccd_language operand_language(const struct ccd_operand *operand);
+/*
+ * One link: what the linker is called with, and the same as a command line of
+ * the ld program.
+ *
+ * Every function that sets an option or adds an input adds its words to the
+ * command line too, so that the line -v shows is the link that is done.  It
+ * lives for one call of link_all.
+ */
+struct link_command {
+	struct lk_options options;
+	struct zc_vec inputs;		/* struct lk_input, in the order of the command */
+	struct zc_vec words;		/* const char *, the words after "ld" */
+	struct zc_vec owned_paths;	/* char *, the malloc'd paths of the libraries the link found; inputs and words point at them */
+	struct zc_arena arena;		/* the strings that were made for options and words */
+};
+
 static int only_headers(const struct ccd_options *options);
+static int warn_no_lto(const struct ccd_options *options, struct zc_diag *diag);
+static int report_unused_operand(const struct ccd_operand *operand, const char *reason, struct zc_diag *diag);
 static int process_operand(const struct ccd_options *options, const struct ccd_target_paths *paths, const struct ccd_operand *operand, int single_file, struct zc_vec *link_objects, struct zc_diag *diag);
 static struct pp_state *open_preprocessor(const struct ccd_options *options, const struct ccd_target_paths *paths, const char *path, enum ccd_language language, struct pp_options *pp_options, struct zc_diag *diag);
 static int compile_to_assembly(const struct ccd_options *options, struct pp_state *pp, const char *path, struct zc_buf *assembly, struct zc_diag *diag);
@@ -60,7 +84,7 @@ static void front_end_options(const struct ccd_options *options, struct fe_optio
 static void set_module_options(const struct ccd_options *options, struct ir_module *module);
 static int openmp_in_effect(const struct ccd_options *options);
 static int module_has_omp(const struct ir_module *module);
-static int add_openmp_library(const struct ccd_options *options, struct zc_vec *inputs, struct zc_vec *owned_paths, struct zc_diag *diag);
+static int add_openmp_library(const struct ccd_options *options, struct link_command *link, struct zc_diag *diag);
 static int assemble_text(const struct ccd_options *options, const char *name, const struct zc_buf *assembly, struct zc_obj *obj, struct zc_diag *diag);
 static int write_object(const struct zc_obj *obj, const char *path, struct zc_diag *diag);
 static void make_dependencies(const struct ccd_options *options, struct pp_state *pp, const char *source, const char *object_path, struct zc_buf *text);
@@ -75,18 +99,23 @@ static int makes_objects(const struct ccd_options *options);
 static int read_assembler_words(struct ccd_options *options, struct zc_diag *diag);
 static int write_text(const char *path, const struct zc_buf *text, struct zc_diag *diag);
 static int preprocess_to_text(const struct ccd_options *options, const struct ccd_target_paths *paths, const char *path, enum ccd_language language, const char *object_path, struct zc_buf *text, struct zc_diag *diag);
+static int run_utility(int argc, char **argv, enum ccd_utility utility, const char *program);
 static int preprocess_operand(const struct ccd_options *options, const struct ccd_target_paths *paths, const struct ccd_operand *operand, enum ccd_language language, int single_file, struct zc_diag *diag);
 static int process_header_operand(const struct ccd_options *options, const struct ccd_target_paths *paths, const struct ccd_operand *operand, int single_file, struct zc_diag *diag);
 static int process_c_operand(const struct ccd_options *options, const struct ccd_target_paths *paths, const struct ccd_operand *operand, enum ccd_language language, int single_file, struct zc_vec *link_objects, struct zc_diag *diag);
 static int process_assembly_operand(const struct ccd_options *options, const struct ccd_target_paths *paths, const struct ccd_operand *operand, enum ccd_language language, int single_file, struct zc_vec *link_objects, struct zc_diag *diag);
 static int take_object(const struct ccd_options *options, const struct ccd_operand *operand, struct zc_obj *obj, int single_file, struct zc_vec *link_objects, struct zc_diag *diag);
 static char *dependency_file_name(const struct ccd_options *options, const char *object_path);
-static int build_link_options(const struct ccd_options *options, const struct ccd_target_paths *paths, struct lk_options *link_options, char **runpath);
+static void add_link_options(const struct ccd_options *options, const struct ccd_target_paths *paths, struct link_command *link);
 static int takes_shared_libraries(const struct ccd_options *options);
-static int add_link_operands(const struct ccd_options *options, struct lk_options *link_options, struct zc_vec *link_objects, struct zc_vec *inputs, struct zc_vec *owned_paths, struct zc_diag *diag);
-static void add_path_input(struct zc_vec *inputs, const char *path);
-static void add_group_marker(struct zc_vec *inputs, int start);
-static void print_link_line(const struct ccd_options *options, const struct ccd_target_paths *paths, const struct lk_options *link_options, const struct zc_vec *inputs);
+static int add_link_operands(const struct ccd_options *options, struct link_command *link, struct zc_vec *link_objects, struct zc_diag *diag);
+static int add_linker_words(const struct ccd_options *options, struct link_command *link, size_t *index, struct zc_diag *diag);
+static void add_path_input(struct link_command *link, const char *path);
+static void add_memory_input(struct link_command *link, const struct memory_object *memory);
+static void add_group_marker(struct link_command *link, int start);
+static void add_link_word(struct link_command *link, const char *word);
+static void add_made_link_word(struct link_command *link, const char *format, ...);
+static void print_link_line(const struct ccd_options *options, const struct link_command *link);
 
 /*
  * Processes every operand and links unless -c, -S or -E: 0 without errors, or 1.
@@ -127,7 +156,7 @@ ccd_run(
 		if (operand->kind != CCD_OPERAND_FILE)
 			continue;
 		file_count++;
-		if (operand_language(operand) != CCD_LANG_LINKER_INPUT)
+		if (ccd_operand_language(operand) != CCD_LANG_LINKER_INPUT)
 			source_count++;
 	}
 	single_file = 0;
@@ -137,6 +166,11 @@ ccd_run(
 	/* -v alone has nothing else to do. */
 	if (file_count == 0)
 		return 0;
+
+	/* -flto asks for what no stage does; under -Werror the command stops there. */
+	status = warn_no_lto(options, diag);
+	if (status != 0)
+		return 1;
 
 	/* Processes the operands in order, whatever happens to one of them. */
 	zc_vec_init(&link_objects, sizeof(struct memory_object));
@@ -179,11 +213,10 @@ ccd_main(
 	char **argv,
 	enum ccd_utility utility)
 {
-	struct ccd_options options;
+	struct zc_args args;
 	struct zc_diag diag;
-	const struct zc_target *target;
 	const char *program;
-	int assembles;
+	char message[ARGUMENT_MESSAGE_SIZE];
 	int status;
 
 	/* The name messages carry: how the command was called, or the utility's own name. */
@@ -200,6 +233,36 @@ ccd_main(
 		program = "c23";
 	if (argc > 0 && argv[0] != NULL && argv[0][0] != '\0')
 		program = zc_path_basename(argv[0]);
+
+	/* The @file arguments are read before anything is made of the words. */
+	status = zc_args_expand(&args, argc, argv, message, sizeof(message));
+	if (status != 0) {
+		zc_diag_init(&diag, program, NULL);
+		zc_error(&diag, NULL, "%s", message);
+		return 2;
+	}
+
+	/* Runs the command; its options point into the arguments, so these are freed behind it. */
+	status = run_utility(args.count, args.values, utility, program);
+	zc_args_free(&args);
+
+	/* Reports the status of the command. */
+	return status;
+}
+
+/* Runs the driver on the arguments with their files read: the exit status. */
+static int
+run_utility(
+	int argc,
+	char **argv,
+	enum ccd_utility utility,
+	const char *program)
+{
+	struct ccd_options options;
+	struct zc_diag diag;
+	const struct zc_target *target;
+	int assembles;
+	int status;
 
 	/* Diagnostics go to the standard error. */
 	zc_diag_init(&diag, program, NULL);
@@ -262,38 +325,6 @@ ccd_main(
 	return status;
 }
 
-/* Returns how an operand is treated: its -x, or its suffix. */
-static enum ccd_language
-operand_language(
-	const struct ccd_operand *operand)
-{
-	const char *suffix;
-
-	/* A language chosen with -x wins over the name. */
-	if (operand->language != CCD_LANG_BY_SUFFIX)
-		return operand->language;
-
-	/* The standard input without -x comes only with -E, which reads it as C. */
-	if (strcmp(operand->text, "-") == 0)
-		return CCD_LANG_C;
-
-	/* The suffixes of the sources; every other file goes to the linker. */
-	suffix = zc_path_suffix(operand->text);
-	if (strcmp(suffix, ".c") == 0)
-		return CCD_LANG_C;
-	if (strcmp(suffix, ".i") == 0)
-		return CCD_LANG_PREPROCESSED;
-	if (strcmp(suffix, ".h") == 0)
-		return CCD_LANG_HEADER;
-	if (strcmp(suffix, ".s") == 0)
-		return CCD_LANG_ASM;
-	if (strcmp(suffix, ".S") == 0 || strcmp(suffix, ".sx") == 0)
-		return CCD_LANG_ASM_CPP;
-
-	/* An object, an archive, a shared object, or any other name. */
-	return CCD_LANG_LINKER_INPUT;
-}
-
 /* Tells whether every file operand is a header, so that there is nothing to link: 1 or 0. */
 static int
 only_headers(
@@ -305,12 +336,81 @@ only_headers(
 	/* One file of another kind is enough for a link. */
 	for (index = 0; index < options->operands.count; index++) {
 		operand = zc_vec_at(&options->operands, index);
-		if (operand->kind == CCD_OPERAND_FILE && operand_language(operand) != CCD_LANG_HEADER)
+		if (operand->kind == CCD_OPERAND_FILE && ccd_operand_language(operand) != CCD_LANG_HEADER)
 			return 0;
 	}
 
 	/* Headers alone. */
 	return 1;
+}
+
+/*
+ * Warns about -flto in a command that makes code; 0, or -1 when -Werror makes
+ * an error of it.
+ *
+ * The objects are ordinary ones, so a build that asks for link-time
+ * optimization still gets its program.  The words "option" and "not
+ * supported" are what CMake looks for in the output of a compiler to tell
+ * that it does not know the option it was tried with.
+ */
+static int
+warn_no_lto(
+	const struct ccd_options *options,
+	struct zc_diag *diag)
+{
+	unsigned long errors_before;
+
+	/* Nothing asks for it, or a later -fno-lto took it back. */
+	if (options->lto_word == NULL)
+		return 0;
+
+	/* A command that makes no code loses nothing. */
+	if (options->mode == CCD_MODE_PREPROCESS || options->mode == CCD_MODE_SYNTAX)
+		return 0;
+
+	/* Says what is made in its place. */
+	errors_before = diag->error_count;
+	zc_warning(diag, NULL, "option `%s' is not supported: the objects are ordinary ones, without link-time optimization", options->lto_word);
+	if (diag->error_count != errors_before)
+		return -1;
+
+	/* Succeeded: the work goes on. */
+	return 0;
+}
+
+/*
+ * Reports an operand that the command has no use for: 0 after a warning, or
+ * -1 after an error when there is no such file.
+ *
+ * A name that stands for nothing is a mistake of the command line, most often
+ * a response file that was not made, and a command that did nothing must not
+ * pass for one that worked.  A file that is there is no fault of a source, so
+ * -Werror makes no error of the warning.
+ */
+static int
+report_unused_operand(
+	const struct ccd_operand *operand,
+	const char *reason,
+	struct zc_diag *diag)
+{
+	int warnings_are_errors;
+	int missing;
+
+	/* Nothing will open the file, so its name is looked up here. */
+	missing = access(operand->text, F_OK);
+	if (missing != 0) {
+		zc_error(diag, NULL, "%s: %s", operand->text, strerror(errno));
+		return -1;
+	}
+
+	/* The warning stays one whatever -Werror says of the others. */
+	warnings_are_errors = diag->warnings_are_errors;
+	diag->warnings_are_errors = 0;
+	zc_warning(diag, NULL, "%s: %s", operand->text, reason);
+	diag->warnings_are_errors = warnings_are_errors;
+
+	/* Succeeded: the file is there, and the command goes on without it. */
+	return 0;
 }
 
 /* Takes one file operand through the stages the mode asks for; 0 or -1. */
@@ -324,21 +424,17 @@ process_operand(
 	struct zc_diag *diag)
 {
 	enum ccd_language language;
-	int warnings_are_errors;
 	int status;
 
 	/* The operand's language decides the stages. */
-	language = operand_language(operand);
+	language = ccd_operand_language(operand);
 
-	/* A file for the linker has no stage before the link; it is unused when there is no link.  That is no fault of a source, so -Werror makes no error of it. */
+	/* A file for the linker has no stage before the link; it is unused when there is no link. */
 	if (language == CCD_LANG_LINKER_INPUT) {
-		if (options->mode != CCD_MODE_LINK) {
-			warnings_are_errors = diag->warnings_are_errors;
-			diag->warnings_are_errors = 0;
-			zc_warning(diag, NULL, "%s: the file is unused because the link is not done", operand->text);
-			diag->warnings_are_errors = warnings_are_errors;
-		}
-		return 0;
+		if (options->mode == CCD_MODE_LINK)
+			return 0;
+		status = report_unused_operand(operand, "the file is unused because the link is not done", diag);
+		return status;
 	}
 
 	/* A header is checked and makes no object. */
@@ -417,6 +513,7 @@ open_preprocessor(
 		pp_options->preprocessed = 1;
 	pp_options->pedantic = options->pedantic;
 	pp_options->pedantic_errors = options->pedantic_errors;
+	pp_options->warn_newline_eof = options->warn_newline_eof;
 	pp_options->has_source_epoch = options->has_source_epoch;
 	pp_options->source_epoch = options->source_epoch;
 
@@ -793,8 +890,7 @@ output_name(
 static int
 add_openmp_library(
 	const struct ccd_options *options,
-	struct zc_vec *inputs,
-	struct zc_vec *owned_paths,
+	struct link_command *link,
 	struct zc_diag *diag)
 {
 	char **slot;
@@ -818,9 +914,9 @@ add_openmp_library(
 	}
 
 	/* Keeps the path until the link is over and puts it on the line. */
-	slot = zc_vec_push(owned_paths);
+	slot = zc_vec_push(&link->owned_paths);
 	*slot = found;
-	add_path_input(inputs, found);
+	add_path_input(link, found);
 	return 0;
 }
 
@@ -832,36 +928,36 @@ link_all(
 	struct zc_vec *link_objects,
 	struct zc_diag *diag)
 {
-	struct lk_options link_options;
-	struct zc_vec inputs;
-	struct zc_vec owned_paths;
-	char *runpath;
+	struct link_command link;
 	size_t index;
 	int warnings_are_errors;
 	int status;
 	int result;
 
+	/* Starts an empty command. */
+	result = 0;
+	zc_vec_init(&link.inputs, sizeof(struct lk_input));
+	zc_vec_init(&link.words, sizeof(const char *));
+	zc_vec_init(&link.owned_paths, sizeof(char *));
+	zc_arena_init(&link.arena, 0);
+
 	/* The linker's options come from the command line and the target's layout. */
-	zc_vec_init(&inputs, sizeof(struct lk_input));
-	zc_vec_init(&owned_paths, sizeof(char *));
-	runpath = NULL;
-	status = build_link_options(options, paths, &link_options, &runpath);
-	result = status;
+	add_link_options(options, paths, &link);
 
 	/* The start file comes first. */
 	if (options->no_start_files == 0 && options->link_kind == CCD_LINK_STATIC)
-		add_path_input(&inputs, paths->crt_static);
+		add_path_input(&link, paths->crt_static);
 	if (options->no_start_files == 0 && options->link_kind == CCD_LINK_DYNAMIC)
-		add_path_input(&inputs, paths->crt_dynamic);
+		add_path_input(&link, paths->crt_dynamic);
 
 	/* The operands in command order, with the linker's own words and the libraries found for -l. */
-	status = add_link_operands(options, &link_options, link_objects, &inputs, &owned_paths, diag);
+	status = add_link_operands(options, &link, link_objects, diag);
 	if (status != 0)
 		result = -1;
 
 	/* The OpenMP runtime comes after the operands, before the C library that it refers to. */
 	if (openmp_in_effect(options) != 0) {
-		status = add_openmp_library(options, &inputs, &owned_paths, diag);
+		status = add_openmp_library(options, &link, diag);
 		if (status != 0)
 			result = -1;
 	}
@@ -869,42 +965,48 @@ link_all(
 	/* The default libraries come last: the static archives as one group, or the shared C library. */
 	if (options->no_default_libraries == 0) {
 		if (options->link_kind == CCD_LINK_STATIC) {
-			add_group_marker(&inputs, 1);
+			add_group_marker(&link, 1);
 			for (index = 0; index < ZC_COUNTOF(paths->static_libraries); index++)
-				add_path_input(&inputs, paths->static_libraries[index]);
-			add_group_marker(&inputs, 0);
+				add_path_input(&link, paths->static_libraries[index]);
+			add_group_marker(&link, 0);
 		} else {
-			add_path_input(&inputs, paths->shared_libc);
+			add_path_input(&link, paths->shared_libc);
+
 			/* The compiler's helper functions are in an archive that the shared C library does not hold. */
-			add_path_input(&inputs, paths->static_libraries[3]);
+			add_path_input(&link, paths->static_libraries[3]);
 		}
 	}
 
 	/* A shared object is known by the name of its file unless -Wl,-soname said otherwise. */
-	if (options->link_kind == CCD_LINK_SHARED && link_options.soname == NULL)
-		link_options.soname = zc_path_basename(link_options.output);
+	if (options->link_kind == CCD_LINK_SHARED && link.options.soname == NULL) {
+		link.options.soname = zc_path_basename(link.options.output);
+		add_link_word(&link, "-soname");
+		add_link_word(&link, link.options.soname);
+	}
 
 	/* Links, after the version line of the linker's own -v (-Wl,-v) and the command -v asks for. */
 	if (result == 0) {
-		if (link_options.verbose != 0)
-			zc_print_version_line(stdout, "ld", link_options.target);
-		print_link_line(options, paths, &link_options, &inputs);
+		if (link.options.verbose != 0)
+			zc_print_version_line(stdout, "ld", link.options.target);
+		print_link_line(options, &link);
 
 		/* -Werror is about the compiler's warnings, not the linker's. */
 		warnings_are_errors = diag->warnings_are_errors;
 		diag->warnings_are_errors = 0;
-		status = lk_link(&link_options, inputs.items, inputs.count, diag);
+		status = lk_link(&link.options, link.inputs.items, link.inputs.count, diag);
 		diag->warnings_are_errors = warnings_are_errors;
 		if (status != 0)
 			result = -1;
 	}
 
-	/* Frees the library paths and the vectors. */
-	for (index = 0; index < owned_paths.count; index++)
-		free(*(char **)zc_vec_at(&owned_paths, index));
-	zc_vec_free(&owned_paths);
-	zc_vec_free(&inputs);
-	free(runpath);
+	/* Frees the command and the library paths it named. */
+	for (index = 0; index < link.owned_paths.count; index++)
+		free(*(char **)zc_vec_at(&link.owned_paths, index));
+	zc_vec_free(&link.owned_paths);
+	zc_vec_free(&link.words);
+	zc_vec_free(&link.inputs);
+	lk_options_free(&link.options);
+	zc_arena_free(&link.arena);
 
 	/* The link's result. */
 	if (result != 0)
@@ -1022,7 +1124,7 @@ makes_objects(
 		operand = zc_vec_at(&options->operands, index);
 		if (operand->kind != CCD_OPERAND_FILE)
 			continue;
-		language = operand_language(operand);
+		language = ccd_operand_language(operand);
 		if (language != CCD_LANG_HEADER && language != CCD_LANG_LINKER_INPUT)
 			return 1;
 	}
@@ -1401,20 +1503,20 @@ process_assembly_operand(
 
 	/* -S has nothing to do for a plain .s, which is already assembly. */
 	if (options->mode == CCD_MODE_ASSEMBLY && language == CCD_LANG_ASM) {
-		zc_warning(diag, NULL, "%s: the file is already assembly: -S does nothing", operand->text);
-		return 0;
+		status = report_unused_operand(operand, "the file is already assembly: -S does nothing", diag);
+		return status;
 	}
 
 	/* -fsyntax-only has nothing to check in a plain .s. */
 	if (options->mode == CCD_MODE_SYNTAX && language == CCD_LANG_ASM) {
-		zc_warning(diag, NULL, "%s: the file is assembly: -fsyntax-only does nothing", operand->text);
-		return 0;
+		status = report_unused_operand(operand, "the file is assembly: -fsyntax-only does nothing", diag);
+		return status;
 	}
 
 	/* -E has nothing to do for a plain .s. */
 	if (options->mode == CCD_MODE_PREPROCESS && language == CCD_LANG_ASM) {
-		zc_warning(diag, NULL, "%s: the file is not preprocessed: -E does nothing", operand->text);
-		return 0;
+		status = report_unused_operand(operand, "the file is not preprocessed: -E does nothing", diag);
+		return status;
 	}
 
 	/* -E and -S write a .S preprocessed, which is its assembly text, as other compilers do. */
@@ -1530,32 +1632,39 @@ dependency_file_name(
 	return name;
 }
 
-/* Fills the linker's options from the command line; 0. runpath gets a malloc'd string or stays NULL. */
-static int
-build_link_options(
+/* Fills the linker's options from the command line and the target's paths, with their words. */
+static void
+add_link_options(
 	const struct ccd_options *options,
 	const struct ccd_target_paths *paths,
-	struct lk_options *link_options,
-	char **runpath)
+	struct link_command *link)
 {
+	struct lk_options *link_options;
 	struct zc_buf joined;
+	const char *directory;
 	size_t index;
 
 	/* The defaults of the target, then what the command line changes. */
+	link_options = &link->options;
 	lk_options_init(link_options, options->target);
-	if (options->relocatable != 0)
-		link_options->kind = LK_OUTPUT_RELOCATABLE;
-	else if (options->link_kind == CCD_LINK_STATIC)
-		link_options->kind = LK_OUTPUT_EXEC;
-	else if (options->link_kind == CCD_LINK_SHARED)
-		link_options->kind = LK_OUTPUT_SHARED;
-	else
-		link_options->kind = LK_OUTPUT_PIE;
-	if (options->output != NULL)
-		link_options->output = options->output;
 	link_options->interpreter = paths->interpreter;
-	link_options->stack_size = paths->stack_size;
-	link_options->strip = options->strip;
+
+	/* The kind of output, and the run-time loader of the one that has it. */
+	if (options->relocatable != 0) {
+		link_options->kind = LK_OUTPUT_RELOCATABLE;
+		add_link_word(link, "-r");
+	} else if (options->link_kind == CCD_LINK_STATIC) {
+		link_options->kind = LK_OUTPUT_EXEC;
+		add_link_word(link, "-static");
+	} else if (options->link_kind == CCD_LINK_SHARED) {
+		link_options->kind = LK_OUTPUT_SHARED;
+		add_link_word(link, "-shared");
+	} else {
+		link_options->kind = LK_OUTPUT_PIE;
+		add_link_word(link, "-pie");
+		add_link_word(link, "--dynamic-linker");
+		add_link_word(link, link_options->interpreter);
+	}
 
 	/* The -R directories make one DT_RUNPATH, joined with colons. */
 	if (options->runpath_dirs.count != 0) {
@@ -1565,14 +1674,40 @@ build_link_options(
 				zc_buf_putc(&joined, ':');
 			zc_buf_puts(&joined, *(const char *const *)zc_vec_at(&options->runpath_dirs, index));
 		}
-		zc_buf_putc(&joined, '\0');
-		*runpath = zc_xstrdup((const char *)joined.data);
+		link_options->runpath = zc_arena_strndup(&link->arena, (const char *)joined.data, joined.length);
 		zc_buf_free(&joined);
-		link_options->runpath = *runpath;
+		add_link_word(link, "-rpath");
+		add_link_word(link, link_options->runpath);
 	}
 
-	/* Succeeded: the options are filled. */
-	return 0;
+	/* The stack the program asks for. */
+	link_options->stack_size = paths->stack_size;
+	add_link_word(link, "-z");
+	add_made_link_word(link, "stack-size=0x%lx", (unsigned long)link_options->stack_size);
+
+	/* -s leaves out the symbol table. */
+	link_options->strip = options->strip;
+	if (link_options->strip != 0)
+		add_link_word(link, "-s");
+
+	/* The output: -o, or the linker's default name. */
+	if (options->output != NULL)
+		link_options->output = options->output;
+	add_link_word(link, "-o");
+	add_link_word(link, link_options->output);
+
+	/*
+	 * The directories where a -l name is looked for, in the order of the
+	 * search: the command's, then the target's.  The libraries stand by their
+	 * paths, so the linker needs none of them; they are there for the tools
+	 * that learn from the line where the compiler finds its libraries.
+	 */
+	for (index = 0; index < options->library_dirs.count; index++) {
+		directory = *(const char *const *)zc_vec_at(&options->library_dirs, index);
+		add_made_link_word(link, "-L%s", directory);
+	}
+	for (index = 0; index < ZC_COUNTOF(paths->library_dirs); index++)
+		add_made_link_word(link, "-L%s", paths->library_dirs[index]);
 }
 
 /* Tells whether the output of the link can use a shared object, so that -l looks for one: 1 or 0. */
@@ -1608,22 +1743,15 @@ takes_shared_libraries(
 static int
 add_link_operands(
 	const struct ccd_options *options,
-	struct lk_options *link_options,
+	struct link_command *link,
 	struct zc_vec *link_objects,
-	struct zc_vec *inputs,
-	struct zc_vec *owned_paths,
 	struct zc_diag *diag)
 {
 	const struct ccd_operand *operand;
-	const struct ccd_operand *next;
 	const struct memory_object *memory;
-	struct lk_input *input;
-	char **words;
 	char **slot;
 	char *found;
 	size_t index;
-	size_t run;
-	size_t word_index;
 	size_t cursor;
 	int allow_shared;
 	int failed;
@@ -1642,17 +1770,14 @@ add_link_operands(
 
 		/* A file operand: compiled in memory, or a file for the linker. */
 		if (operand->kind == CCD_OPERAND_FILE) {
-			language = operand_language(operand);
+			language = ccd_operand_language(operand);
 			if (language == CCD_LANG_LINKER_INPUT) {
-				add_path_input(inputs, operand->text);
-			} else if (language == CCD_LANG_HEADER) {
-				/* A header made no object. */
-			} else {
+				add_path_input(link, operand->text);
+			} else if (language != CCD_LANG_HEADER) {
+				/* A header made no object; every other source made one. */
 				memory = zc_vec_at(link_objects, cursor);
+				add_memory_input(link, memory);
 				cursor++;
-				input = zc_vec_push(inputs);
-				input->object = memory->object;
-				input->name = memory->name;
 			}
 			index++;
 			continue;
@@ -1666,37 +1791,18 @@ add_link_operands(
 				zc_error(diag, NULL, "cannot find -l%s", operand->text);
 				failed = 1;
 			} else if (found != NULL) {
-				slot = zc_vec_push(owned_paths);
+				slot = zc_vec_push(&link->owned_paths);
 				*slot = found;
-				add_path_input(inputs, found);
+				add_path_input(link, found);
 			}
 			index++;
 			continue;
 		}
 
-		/* Linker words: the run of them is read as the linker would, since an option may take the next word. */
-		run = 0;
-		while (index + run < options->operands.count) {
-			next = zc_vec_at(&options->operands, index + run);
-			if (next->kind != CCD_OPERAND_LINKER_ARGUMENT)
-				break;
-			run++;
-		}
-		words = zc_xmalloc(run * sizeof(*words));
-		for (word_index = 0; word_index < run; word_index++) {
-			next = zc_vec_at(&options->operands, index + word_index);
-			words[word_index] = (char *)next->text;
-		}
-		word_index = 0;
-		while (word_index < run) {
-			status = lk_options_parse_word(link_options, inputs, words, run, &word_index, diag);
-			if (status != 0) {
-				failed = 1;
-				break;
-			}
-		}
-		free(words);
-		index += run;
+		/* The linker's own words, all that stand together. */
+		status = add_linker_words(options, link, &index, diag);
+		if (status != 0)
+			failed = 1;
 	}
 
 	/* Failures were diagnosed one by one. */
@@ -1707,110 +1813,164 @@ add_link_operands(
 	return 0;
 }
 
+/*
+ * Adds the run of linker words that starts at operand *index, and moves
+ * *index past it; 0, or -1 after a diagnostic.
+ *
+ * The run is read as the linker would, since an option may take the next
+ * word, which can come from another -Wl or -Xlinker.
+ */
+static int
+add_linker_words(
+	const struct ccd_options *options,
+	struct link_command *link,
+	size_t *index,
+	struct zc_diag *diag)
+{
+	const struct ccd_operand *operand;
+	char **words;
+	size_t run;
+	size_t word_index;
+	int status;
+
+	/* Counts the words that stand together. */
+	run = 0;
+	while (*index + run < options->operands.count) {
+		operand = zc_vec_at(&options->operands, *index + run);
+		if (operand->kind != CCD_OPERAND_LINKER_ARGUMENT)
+			break;
+		run++;
+	}
+
+	/* Puts them in the command as they were written. */
+	words = zc_xmalloc(run * sizeof(*words));
+	for (word_index = 0; word_index < run; word_index++) {
+		operand = zc_vec_at(&options->operands, *index + word_index);
+		words[word_index] = (char *)operand->text;
+		add_link_word(link, operand->text);
+	}
+	*index += run;
+
+	/* Reads them into the options and the inputs, up to the first bad one. */
+	status = 0;
+	word_index = 0;
+	while (word_index < run && status == 0)
+		status = lk_options_parse_word(&link->options, &link->inputs, words, run, &word_index, diag);
+	free(words);
+
+	/* A bad word was diagnosed. */
+	if (status != 0)
+		return -1;
+
+	/* Succeeded: the words are in the link. */
+	return 0;
+}
+
 /* Appends a file input. */
 static void
 add_path_input(
-	struct zc_vec *inputs,
+	struct link_command *link,
 	const char *path)
 {
 	struct lk_input *input;
 
 	/* An input that names a file for the linker to read. */
-	input = zc_vec_push(inputs);
+	input = zc_vec_push(&link->inputs);
 	input->path = path;
+	add_link_word(link, path);
+}
+
+/* Appends an object kept in memory; it has no file, so its word is in a form no file has. */
+static void
+add_memory_input(
+	struct link_command *link,
+	const struct memory_object *memory)
+{
+	struct lk_input *input;
+
+	/* An input whose object the linker reads where it is. */
+	input = zc_vec_push(&link->inputs);
+	input->object = memory->object;
+	input->name = memory->name;
+	add_made_link_word(link, "<memory:%s>", memory->name);
 }
 
 /* Appends the marker that starts or ends a group of archives. */
 static void
 add_group_marker(
-	struct zc_vec *inputs,
+	struct link_command *link,
 	int start)
 {
 	struct lk_input *input;
 
 	/* A marker is an input without a file. */
-	input = zc_vec_push(inputs);
-	if (start != 0)
+	input = zc_vec_push(&link->inputs);
+	if (start != 0) {
 		input->group_start = 1;
-	else
+		add_link_word(link, "--start-group");
+	} else {
 		input->group_end = 1;
+		add_link_word(link, "--end-group");
+	}
 }
 
-/*
- * Writes the linker command -v asks for, in the form the ld program reads.
- *
- * The -L directories are the ones a -l name was looked for in, in the order
- * of the search.  The libraries stand by their paths, so the linker needs
- * none of them; they are there for the tools that learn from this line where
- * the compiler finds its libraries.
- */
+/* Appends a word, which must live as long as the link, to the command line. */
+static void
+add_link_word(
+	struct link_command *link,
+	const char *word)
+{
+	const char **slot;
+
+	/* The words keep their order. */
+	slot = zc_vec_push(&link->words);
+	*slot = word;
+}
+
+/* Appends a word made from format to the command line. */
+static void
+add_made_link_word(
+	struct link_command *link,
+	const char *format,
+	...)
+{
+	va_list arguments;
+	char *word;
+	int length;
+
+	/* Measures the word. */
+	va_start(arguments, format);
+	length = vsnprintf(NULL, 0, format, arguments);
+	va_end(arguments);
+	if (length < 0)
+		zc_internal_error(__FILE__, __LINE__, "a word of the link cannot be made");
+
+	/* Makes it in the arena of the link. */
+	word = zc_arena_alloc(&link->arena, (size_t)length + 1U, 1U);
+	va_start(arguments, format);
+	vsnprintf(word, (size_t)length + 1U, format, arguments);
+	va_end(arguments);
+	add_link_word(link, word);
+}
+
+/* Writes the linker command -v asks for, in the form the ld program reads. */
 static void
 print_link_line(
 	const struct ccd_options *options,
-	const struct ccd_target_paths *paths,
-	const struct lk_options *link_options,
-	const struct zc_vec *inputs)
+	const struct link_command *link)
 {
-	const struct lk_input *input;
-	const char *directory;
+	const char *word;
 	size_t index;
 
 	/* Only -v shows it. */
 	if (options->verbose == 0)
 		return;
 
-	/* The kind of output, and what it needs. */
+	/* The program and its words in order. */
 	fputs("ld", stderr);
-	if (link_options->kind == LK_OUTPUT_RELOCATABLE)
-		fputs(" -r", stderr);
-	if (link_options->kind == LK_OUTPUT_EXEC)
-		fputs(" -static", stderr);
-	if (link_options->kind == LK_OUTPUT_PIE)
-		fprintf(stderr, " -pie --dynamic-linker %s", link_options->interpreter);
-	if (link_options->kind == LK_OUTPUT_SHARED)
-		fputs(" -shared", stderr);
-	if (link_options->soname != NULL)
-		fprintf(stderr, " -soname %s", link_options->soname);
-	if (link_options->runpath != NULL)
-		fprintf(stderr, " -rpath %s", link_options->runpath);
-	if (link_options->entry != NULL && strcmp(link_options->entry, "_start") != 0)
-		fprintf(stderr, " -e %s", link_options->entry);
-	fprintf(stderr, " -z stack-size=0x%lx", (unsigned long)link_options->stack_size);
-	if (link_options->strip != 0)
-		fputs(" -s", stderr);
-	if (link_options->export_dynamic != 0)
-		fputs(" --export-dynamic", stderr);
-	if (link_options->symbolic_functions != 0)
-		fputs(" -Bsymbolic-functions", stderr);
-	if (link_options->symbolic != 0)
-		fputs(" -Bsymbolic", stderr);
-	if (link_options->no_relax != 0)
-		fputs(" --no-relax", stderr);
-	fprintf(stderr, " -o %s", link_options->output);
-
-	/* The directories of the libraries: the command's, then the target's. */
-	for (index = 0; index < options->library_dirs.count; index++) {
-		directory = *(const char *const *)zc_vec_at(&options->library_dirs, index);
-		fprintf(stderr, " -L%s", directory);
-	}
-	for (index = 0; index < ZC_COUNTOF(paths->library_dirs); index++)
-		fprintf(stderr, " -L%s", paths->library_dirs[index]);
-
-	/* The inputs in order; a marker has no file, and an object kept in memory has none either, so its name is shown in a form no file has. */
-	for (index = 0; index < inputs->count; index++) {
-		input = zc_vec_at(inputs, index);
-		if (input->group_start != 0)
-			fputs(" --start-group", stderr);
-		else if (input->group_end != 0)
-			fputs(" --end-group", stderr);
-		else if (input->whole_archive_start != 0)
-			fputs(" --whole-archive", stderr);
-		else if (input->whole_archive_end != 0)
-			fputs(" --no-whole-archive", stderr);
-		else if (input->object != NULL)
-			fprintf(stderr, " <memory:%s>", input->name);
-		else if (input->path != NULL)
-			fprintf(stderr, " %s", input->path);
+	for (index = 0; index < link->words.count; index++) {
+		word = *(const char *const *)zc_vec_at(&link->words, index);
+		fprintf(stderr, " %s", word);
 	}
 	fputc('\n', stderr);
 }

@@ -816,7 +816,7 @@ overlay_global_blocked(
 	if (!open)
 		open = kwl_power_dialog_showing(server);
 	if (!open)
-		open = kwl_admin_ask_showing();
+		open = kwl_system_dialog_showing();
 	if (open)
 		return KWL_OVERLAY_WHY_MENU;
 
@@ -842,7 +842,9 @@ overlay_global_blocked(
 
 /*
  * Tells which of the compositor's menus and panels, the input method's
- * candidates and the clients' popups keep a video composed by lying over it.
+ * candidates, the clients' popups and what the frames draw at the pointer (a
+ * drag's icon and mark, and the cursor when no plane shows it) keep a video
+ * composed by lying over it.
  * A video on the plane above the desktop would cover whatever draws over it,
  * so any of them there keeps it composed.  One below the desktop shows
  * through the hole in the desktop, and what draws over it blends as over the
@@ -867,7 +869,8 @@ overlay_ui_blocked(
 		{ kwl_apps_bar_popup_box, KWL_OVERLAY_WHY_MENU },
 		{ kwl_titlebar_suggestions_box, KWL_OVERLAY_WHY_MENU },
 		{ kwl_ime_popup_box, KWL_OVERLAY_WHY_IME },
-		{ kwl_popup_box, KWL_OVERLAY_WHY_POPUP }
+		{ kwl_popup_box, KWL_OVERLAY_WHY_POPUP },
+		{ kwl_compose_cursor_box, KWL_OVERLAY_WHY_CURSOR }
 	};
 	struct kwl_overlay_box box;
 	struct overlay_rect rect;

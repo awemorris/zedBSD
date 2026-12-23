@@ -13,7 +13,12 @@
  * Every request here needs the same two things first: that the caller is
  * the one tracing the named process, and that the process has stopped.  A
  * debugger reads and writes a stopped program; letting it do so while the
- * program runs would report registers that were true a moment ago.
+ * program runs would report registers that were true a moment ago.  The
+ * stop holds until the request ends: after another thread's detach, continue
+ * or kill, or a signal from outside, the process moves only when the request
+ * is done.  That the caller is the tracer is checked only at the start: a
+ * detach takes effect at once, a request already begun still ends as it
+ * would have, and the stepping and debug points it set are then withdrawn.
  *
  * The register sets the hardware layer holds are copied field by field
  * into the ones this system publishes, rather than handed outward: what a
@@ -150,7 +155,8 @@ trace_debug_request(
 
 /*
  * Answers whether the caller may make requests about this process, and
- * gives back a reference to it.
+ * gives back a reference to it, held in its stop.  The caller ends the
+ * request with process_trace_request_end() before it drops the reference.
  */
 static int
 trace_subject(
@@ -159,6 +165,7 @@ trace_subject(
 {
 	struct process *process;
 	struct process *caller;
+	int error;
 
 	caller = curthread != NULL ? curthread->proc : NULL;
 
@@ -171,16 +178,11 @@ trace_subject(
 	if (process == NULL)
 		return ESRCH;
 
-	/* Rejects a process this caller is not tracing. */
-	if (!process_trace_is_tracer(process, caller)) {
+	/* Rejects a process this caller is not tracing, or that has not stopped. */
+	error = process_trace_request_begin(process, caller);
+	if (error != 0) {
 		process_release(process);
-		return ESRCH;
-	}
-
-	/* Rejects a process that has not stopped. */
-	if (process->state != PROCESS_STOPPED) {
-		process_release(process);
-		return EBUSY;
+		return error;
 	}
 	*result = process;
 
@@ -242,10 +244,7 @@ trace_io(
 	/* Reads from the traced process. */
 	if (request->piod_op == PIOD_READ_D ||
 	    request->piod_op == PIOD_READ_I) {
-		/*
-		 * The address space is held for the copy: the traced process
-		 * may be killed meanwhile and let go of it.
-		 */
+		/* The address space is held for the copy. */
 		vmspace = process_vmspace_ref(process);
 		if (vmspace == NULL) {
 			kern_free(buffer);
@@ -310,10 +309,7 @@ trace_write(
 	int raised;
 	int error;
 
-	/*
-	 * The address space is held until the write ends: the traced
-	 * process may be killed meanwhile and let go of it.
-	 */
+	/* The address space is held until the write ends. */
 	vmspace = process_vmspace_ref(process);
 	if (vmspace == NULL)
 		return ESRCH;
@@ -865,9 +861,6 @@ kern_ptrace(
 	struct ptrace_io_desc io;
 	struct ptrace_state state;
 	struct ucred *tracer_cred;
-	struct ucred *target_cred;
-	unsigned target_set_id;
-	int allowed;
 	int error;
 
 	caller = curthread != NULL ? curthread->proc : NULL;
@@ -887,18 +880,10 @@ kern_ptrace(
 		if (process == NULL)
 			return ESRCH;
 
-		/* Only a process of the caller's own identity, unless the caller is the superuser (ws160-p001). */
+		/* The attach checks that this credential may trace the process. */
 		tracer_cred = cred_process_ref(caller);
-		target_cred = process_cred_ref_set_id(process, &target_set_id);
-		allowed = cred_may_trace(tracer_cred, target_cred, target_set_id);
-		cred_release(target_cred);
+		error = process_trace_attach(process, caller, tracer_cred);
 		cred_release(tracer_cred);
-		if (!allowed) {
-			process_release(process);
-			return EPERM;
-		}
-
-		error = process_trace_attach(process, caller);
 		if (error == 0)
 			error = signal_send_process(process, SIGSTOP);
 		process_release(process);
@@ -913,19 +898,13 @@ kern_ptrace(
 	case PT_DETACH:
 		/*
 		 * A process that is let go runs as though it had never been
-		 * traced.  One instruction at a time is a request the
-		 * processor keeps making until it is told otherwise, so it
-		 * is withdrawn from every thread here; left set, it would
-		 * trap the process to death with nobody to catch it.
+		 * traced.  The detach ends its stop, and the end of the last
+		 * request withdraws the stepping and the debug points of
+		 * every thread and lets them move.
 		 */
-		for (thread = process->threads; thread != NULL;
-		     thread = thread->proc_next)
-			(void)hal_task_set_single_step(thread->task, 0);
 		error = process_trace_detach(process, caller);
-		if (error == 0) {
+		if (error == 0)
 			process_trace_drop_attach_stop(process);
-			(void)process_continue(process, 0);
-		}
 		break;
 
 	case PT_CONTINUE:
@@ -1259,6 +1238,8 @@ kern_ptrace(
 		break;
 	}
 
+	/* Lets the process move again if the request, or anything else, resumed it. */
+	process_trace_request_end(process);
 	process_release(process);
 
 	/* Reports the outcome. */

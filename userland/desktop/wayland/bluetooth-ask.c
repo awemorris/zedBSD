@@ -104,7 +104,7 @@ kwl_bluetooth_ask_take(
 	struct kwl_server *server,
 	const struct kl_backend_bluetooth_question *question)
 {
-	int admin;
+	int dialog;
 	int error;
 
 	/* An end: the window of that question goes. */
@@ -115,12 +115,12 @@ kwl_bluetooth_ask_take(
 	}
 
 	/*
-	 * Nobody at the desktop, or the admin dialog has the screen
-	 * (admin-ask.c): no, at once (a number only shows; this desktop's own
+	 * Nobody at the desktop, or a system dialog has the screen
+	 * (system-dialog.c): no, at once (a number only shows; this desktop's own
 	 * pairing is given up).
 	 */
-	admin = kwl_admin_ask_showing();
-	if (server->greeter || server->locked || admin) {
+	dialog = kwl_system_dialog_showing();
+	if (server->greeter || server->locked || dialog) {
 		error = 0;
 		if (question->kind == KL_BACKEND_BT_ASK_PASSKEY && question->own)
 			error = kwl_bluetooth_cancel();

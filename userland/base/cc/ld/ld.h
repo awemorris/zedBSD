@@ -102,7 +102,9 @@ struct lk_input {
 	int whole_archive_end;		/* 1: a marker; the archives after it are read as needed again (--no-whole-archive) */
 	int as_needed_start;		/* 1: a marker; the shared objects after it are recorded only when a name of theirs is used (--as-needed) */
 	int as_needed_end;		/* 1: a marker; the shared objects after it are recorded in any case again (--no-as-needed) */
-	int state_push;			/* 1: a marker; keeps the two choices above for a later state_pop (--push-state) */
+	int archives_only_start;	/* 1: a marker; no shared object may stand after it (-Bstatic) */
+	int archives_only_end;		/* 1: a marker; shared objects may stand after it again (-Bdynamic) */
+	int state_push;			/* 1: a marker; keeps the three choices above for a later state_pop (--push-state) */
 	int state_pop;			/* 1: a marker; brings back the choices the last state_push kept (--pop-state) */
 };
 
@@ -116,6 +118,7 @@ struct lk_options {
 	const char *interpreter;	/* PIE only; default target->dynamic_linker ("/lib/ld.so") */
 	const char *soname;		/* SHARED only, or NULL (then no DT_SONAME) */
 	const char *runpath;		/* DT_RUNPATH, or NULL */
+	char *joined_runpath;		/* the string runpath points at when lk_options_parse_word made it of several directories, else NULL; freed by lk_options_free */
 	const char *entry;		/* default "_start"; NULL for a shared object without -e */
 	uint64_t stack_size;		/* PT_GNU_STACK p_memsz; default 0x100000 */
 	int strip;			/* -s: no .symtab / .strtab; in a relocatable output, no debugging sections and no local symbols it does not need */
@@ -139,7 +142,8 @@ struct lk_options {
 void lk_options_init(struct lk_options *options, const struct zc_target *target);
 
 /*
- * Frees what lk_options_parse_word allocated for the options (the list of --export-dynamic-symbol-list files).
+ * Frees what lk_options_parse_word allocated for the options: the list of --export-dynamic-symbol-list files and
+ * the joined runpath, which runpath may point at.
  */
 void lk_options_free(struct lk_options *options);
 
@@ -148,13 +152,15 @@ void lk_options_free(struct lk_options *options);
  * advances *index past what it read.
  *
  * --start-group and --end-group append marker inputs.  A second -rpath is
- * joined to the first with ':' in a new string that lives as long as the
- * process.  --version-script FILE is kept in version_script (a second one is
+ * joined to the first with ':' in a new string that lk_options_free frees.
+ * --version-script FILE is kept in version_script (a second one is
  * an error); --icf=none, --icf=safe and --icf=all are accepted and change
  * nothing.  -r and --relocatable make the output a relocatable object.
  * --whole-archive and --no-whole-archive append markers that make the
  * archives after them be read whole or as needed.  --as-needed,
- * --no-as-needed, --push-state and --pop-state append markers too.
+ * --no-as-needed, --push-state and --pop-state append markers too, and so do
+ * -Bstatic (-dn, -non_shared) and -Bdynamic (-dy, -call_shared), after which a
+ * caller that looks for libraries asks lk_inputs_archives_only.
  * --no-undefined and -z defs set no_undefined, -z undefs clears it; -O with a
  * number is accepted and changes nothing.  --export-dynamic-symbol-list
  * FILE adds a file of names to export.  -Map FILE is kept in map_file.
@@ -442,9 +448,9 @@ int lk_symbol_is_preemptible(const struct lk_ctx *ctx, const struct lk_symbol *s
 
 /*
  * Resolved at run time: shared definition, preemptible, or an undefined name
- * the output leaves to the loader (every one of a shared object; of a PIE the
- * strongly referenced ones and, when a shared object is among the inputs, the
- * visible weakly referenced ones that are not thread-local).
+ * the output leaves to the loader (every strongly referenced one; of a shared
+ * object the visible weakly referenced ones too, and of a PIE, when a shared
+ * object is among the inputs, those of them that are not thread-local).
  */
 int lk_symbol_is_dynamic(const struct lk_ctx *ctx, const struct lk_symbol *symbol);
 
@@ -659,6 +665,12 @@ int lk_load_inputs(struct lk_ctx *ctx, const struct lk_input *inputs, size_t cou
  * it).
  */
 const struct zc_target *lk_inputs_target(const struct lk_input *inputs, size_t count);
+
+/*
+ * Tells whether the markers among the inputs read so far (struct lk_input)
+ * leave only archives for a library that comes next: 1 after -Bstatic, or 0.
+ */
+int lk_inputs_archives_only(const struct zc_vec *inputs);
 
 /*
  * Makes one archive member a file of the link and adds its symbols.

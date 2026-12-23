@@ -167,6 +167,9 @@ void sysv_ipc_process_exit(struct process *process) { (void)process; }
 void filedesc_destroy(struct filedesc *files) { (void)files; }
 void cwdinfo_release(struct cwdinfo *cwd) { (void)cwd; }
 void cred_release(struct ucred *cred) { (void)cred; }
+int cred_may_trace(const struct ucred *tracer, const struct ucred *target,
+    unsigned set_id)
+{ (void)tracer; (void)target; (void)set_id; return 1; }
 void vmspace_put(struct vmspace *vmspace) { (void)vmspace; }
 void vmspace_put_deferred(struct vmspace *vmspace) { (void)vmspace; }
 void vmspace_set_teardown_hook(struct vmspace *vmspace, void (*hook)(void *),
@@ -237,6 +240,7 @@ UNUSED_STUB(cwdinfo_clone);
 UNUSED_STUB(filedesc_clone);
 UNUSED_STUB(filedesc_create);
 UNUSED_STUB(filedesc_set_limit);
+UNUSED_STUB(hal_task_set_debug_points);
 UNUSED_STUB(hal_irq_disable);
 UNUSED_STUB(hal_irq_enable);
 UNUSED_STUB(hal_task_destroy);
@@ -361,7 +365,7 @@ static void
 attach_and_stop(void)
 {
 	CHECK(process_trace_attach(&tracee_fx.process,
-	    &tracer_fx.process) == 0);
+	    &tracer_fx.process, NULL) == 0);
 	CHECK(tracee_fx.process.traced);
 	CHECK(tracee_fx.process.parent == &tracer_fx.process);
 	CHECK(tracee_fx.process.trace_parent == &shell_fx.process);
@@ -440,7 +444,7 @@ test_tracer_exit_zombie_tracee(void)
 {
 	world_init();
 	CHECK(process_trace_attach(&tracee_fx.process,
-	    &tracer_fx.process) == 0);
+	    &tracer_fx.process, NULL) == 0);
 	tracee_fx.process.state = PROCESS_ZOMBIE;
 	run_exit(&tracer_fx);
 	CHECK(!tracee_fx.process.traced);

@@ -1,5 +1,5 @@
 browser's table of public suffixes
-(userland/desktop/libbrowser/net/psl-table.c) is converted from Mozilla's
+(userland/desktop/website/psl-table.c) is converted from Mozilla's
 Public Suffix List, https://publicsuffix.org/ (the repository
 https://github.com/publicsuffix/list, at the revision regenerate.sh pins).
 The list is licensed under the Mozilla Public License, v. 2.0; the source of

@@ -86,8 +86,10 @@ is on from the start: every use of an extension of the language outside a
 system header is reported in a warning, and
 .B \-pedantic-errors
 makes each an error.
-There is no option that turns it off; the warnings can be hidden with
-.BR \-w .
+.B \-Wno-pedantic
+turns it off, and
+.B \-w
+hides the warnings.
 .IP \(bu 2
 As in C90, a function that is used without a declaration, and an implicit
 .BR int ,
@@ -212,7 +214,7 @@ with
 .B \-c
 or
 .B \-E
-and more than one file operand.
+and more than one file operand that is a source.
 .TP
 .BI \-R " directory"
 Add
@@ -263,12 +265,15 @@ The same as
 Warn about each use of an extension of the language that is not in a system
 header, and about a source or a header (not a system header) whose last line
 does not end in a newline.
-It is on without the option.
+It is on without the option;
+.B \-Wno-pedantic
+turns it off.
 .TP
 .B \-pedantic-errors
 Like
 .BR \-pedantic ,
 but report the extensions as errors.
+The missing newline stays a warning.
 .SS Other options
 Every other option of
 .BR cc (1)
@@ -316,7 +321,8 @@ an archive
 a shared object
 .RB ( .so ),
 or a name with no suffix.
-It is unused, with a warning, when the link is not done.
+It is unused, with a warning, when the link is not done, and an error when it
+does not exist.
 Libraries are named with
 .BR \-l .
 .PP
@@ -325,6 +331,11 @@ from sources and the files for the linker are linked in that order.
 The standard input is not an input file: the operand
 .B \-
 is an error.
+.PP
+An argument
+.BI @ file
+is replaced by the arguments written in the file, as in
+.BR cc (1).
 .SH EXTENDED DESCRIPTION
 .SS Standard Libraries
 .B \-l

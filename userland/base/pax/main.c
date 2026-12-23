@@ -4589,10 +4589,16 @@ pattern_selects(
 	if (matched == 0)
 		return 1;
 
-	/* For tar, a pattern that names a directory selects what lies under it as well. */
+	/*
+	 * For tar, the name of a member selects it though it holds what a
+	 * pattern gives a meaning to, and the name of a directory selects
+	 * what lies under it as well.
+	 */
 	if (pattern_selects_subtree) {
 		length = strlen(pattern);
 		different = strncmp(pattern, name, length);
+		if (different == 0 && name[length] == '\0')
+			return 1;
 		if (different == 0 && name[length] == '/')
 			return 2;
 	}
