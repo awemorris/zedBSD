@@ -395,8 +395,7 @@ page_destroy(
 		layout_release(&page->previous_layout);
 	if (page->child_tree_on)
 		layout_release(&page->child_tree);
-	if (page->unskipped_on)
-		layout_release(&page->unskipped_tree);
+	page_unskipped_release(page);
 	if (page->transition_on)
 		layout_transition_release(&page->transition);
 	if (page->text_open)
@@ -1834,10 +1833,7 @@ page_layout_run(
 	page->laid_out_transition_frame = page->transition_frame;
 	page->laid_out_visits = page->visits_generation;
 	page->layout_serial++;
-	if (page->unskipped_on) {
-		layout_release(&page->unskipped_tree);
-		page->unskipped_on = 0;
-	}
+	page_unskipped_release(page);
 
 	/* A new layout moves what an observer watches, in this window and in the frames below it (a failure for memory only loses this evaluation). */
 	page_observers_note(page, NULL, PAGE_OBSERVERS_LAYOUT);

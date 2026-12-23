@@ -825,7 +825,7 @@ struct page {
 	/*
 	 * The layout geometry made with the content of the boxes with content-visibility hidden made too (geometry.c), to
 	 * answer what a script asks of a node in skipped content, kept while the page's layout, the document and the scroll are as
-	 * they were.
+	 * they were, and the index of its boxes (unskipped_index_capacity slots, as box_index), made when a script first asks.
 	 */
 	struct layout_tree unskipped_tree;
 	int unskipped_on;
@@ -839,6 +839,8 @@ struct page {
 	uint32_t unskipped_fonts;
 	int unskipped_width;
 	int unskipped_height;
+	struct page_box_slot *unskipped_index;
+	size_t unskipped_index_capacity;
 	struct page_box_slot *box_index;
 	size_t box_index_capacity;
 	uint32_t box_index_serial;
@@ -1347,6 +1349,7 @@ int page_computed_style(void *context, struct dom_element *element, struct css_s
 int page_cascaded_style(void *context, struct dom_element *element, struct css_style *style);
 int page_custom_style(void *context, struct dom_element *element, struct css_style *style);
 void page_box_index_release(struct page *page);
+void page_unskipped_release(struct page *page);
 void page_scroll_to(void *context, double x, double y);
 void page_rendering(void *context);
 int page_layout_current(struct page *page);
