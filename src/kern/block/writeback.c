@@ -114,6 +114,7 @@ static int worker_dispose(struct writeback_worker *worker);
 static int policy_enable(struct mount *mount);
 static int policy_disable(struct mount *mount);
 static int worker_pause(struct writeback_worker *worker);
+static int worker_stranded(struct writeback_worker *worker);
 static int unmount_begin(struct mount *, struct writeback_unmount *, int);
 static unsigned worker_siblings(struct writeback_mount_policy *policy);
 static void worker_run(void *argument);
@@ -781,6 +782,7 @@ writeback_shutdown_begin(
 {
 	unsigned index;
 	int error;
+	int media_error;
 
 	/* Serializes the boundary against policy construction and unmount tokens. */
 	error = policy_initialize();
@@ -822,6 +824,15 @@ writeback_shutdown_begin(
 			continue;
 		error = worker_sync_mount(policies[index].mount,
 		    policies[index].worker->memory.vaddr);
+
+		/* A medium that is gone takes nothing at a retry either; the last sync names it. */
+		if (error != 0) {
+			media_error = disk_media_status(policies[index].mount->m_disk);
+			if (media_error != 0)
+				error = 0;
+		}
+
+		/* A volume that is there and could not be drained holds the shutdown. */
 		if (error != 0) {
 			writeback_shutdown_finish(0);
 			return error;
@@ -841,6 +852,7 @@ writeback_shutdown_finish(
 	struct mount *mount;
 	unsigned index;
 	unsigned long irq;
+	int stranded;
 	int error;
 
 	/* Only a successful begin owns the in-progress shutdown boundary. */
@@ -879,6 +891,13 @@ writeback_shutdown_finish(
 		irq = spin_lock_irqsave(&policy_registry);
 		workers[index].state = WB_OFF;
 		spin_unlock_irqrestore(&policy_registry, irq);
+
+		/* Pages meant for a medium that is gone keep their credits, and with them the owner, until the reset. */
+		stranded = worker_stranded(&workers[index]);
+		if (stranded)
+			continue;
+
+		/* A worker with nothing left gives its resources back. */
 		error = worker_dispose(&workers[index]);
 		if (error != 0) {
 			irq = spin_lock_irqsave(&policy_registry);
@@ -1881,6 +1900,37 @@ worker_pause(struct writeback_worker *worker)
 	spin_unlock_irqrestore(&policy_registry, irq);
 
 	return 0;
+}
+
+/* Tests whether a worker still holds dirty pages of a medium that is gone. */
+static int
+worker_stranded(
+	struct writeback_worker *worker)
+{
+	struct writeback_budget snapshot;
+	int media_error;
+	int error;
+
+	/* A worker that never served a device holds nothing. */
+	if (worker->leaf == NULL)
+		return 0;
+
+	/* Only a lost medium leaves dirty pages behind a drain that passed. */
+	media_error = disk_media_status(worker->leaf);
+	if (media_error == 0)
+		return 0;
+
+	/* A worker without a budget holds none. */
+	error = writeback_budget_read(&worker->budget, &snapshot);
+	if (error != 0)
+		return 0;
+
+	/* An empty budget holds none either. */
+	if (snapshot.dirty == 0)
+		return 0;
+
+	/* Succeeded: the pages are still there. */
+	return 1;
 }
 
 /* Counts other policies sharing the selected physical worker under control serialization. */

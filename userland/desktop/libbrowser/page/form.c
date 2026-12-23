@@ -4264,6 +4264,7 @@ form_list_box_key(
 	struct dom_node *owner;
 	int multiple;
 	int changed;
+	int held;
 	int how;
 
 	/* A key with Ctrl, Alt or Meta is the program's. */
@@ -4321,16 +4322,23 @@ form_list_box_key(
 			anchor = current;
 	}
 
-	/* The person chose it: the list shows the row, and the change is told. */
-	dom_select_remember(select);
-	(void)dom_select_choose(select, target, anchor, how);
+	/*
+	 * The person chose it: the list shows the row, and the change is told.  While the button holds the list box, what
+	 * the press remembered stays unless this key moves the selection, so that the release still tells the press's change.
+	 */
+	held = page->list_pressed == select;
+	if (!held)
+		dom_select_remember(select);
+	changed = dom_select_choose(select, target, anchor, how);
 	page->list_anchor = anchor;
 	page->list_end = target;
 	(void)page_layout_current(page);
 	form_list_reveal(page, select, target);
-	changed = dom_select_changed_since(select);
 	if (!changed)
 		return 0;
+
+	/* This change is told now: the release tells only what a drag changes after it (the listeners' changes among them). */
+	dom_select_remember(select);
 
 	/* Reports how telling the change ended. */
 	return page_select_changed(page, select);

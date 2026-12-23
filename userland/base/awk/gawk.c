@@ -199,7 +199,9 @@ gawk_gensub(
 	size_t count;
 	size_t match_start;
 	size_t match_end;
+	size_t previous_end;
 	long which;
+	int have_previous;
 	int global;
 	int flags;
 	int result;
@@ -235,22 +237,38 @@ gawk_gensub(
 	buffer_append(&buffer, "", 0);
 	position = 0;
 	count = 0;
+	previous_end = 0;
+	have_previous = 0;
 	while (position <= target.length) {
-		/* The next match and its groups. */
-		flags = 0;
+		/* The next match and its groups; the regex sees the character before position. */
+		flags = REG_STARTEND;
 		if (position > 0)
-			flags = REG_NOTBOL;
-		result = regexec(regex, target.text + position, MATCH_GROUPS, matches, flags);
+			flags |= REG_NOTBOL;
+		matches[0].rm_so = (regoff_t)position;
+		matches[0].rm_eo = (regoff_t)target.length;
+		result = regexec(regex, target.text, MATCH_GROUPS, matches, flags);
 		if (result != 0)
 			break;
-		match_start = position + (size_t)matches[0].rm_so;
-		match_end = position + (size_t)matches[0].rm_eo;
+		match_start = (size_t)matches[0].rm_so;
+		match_end = (size_t)matches[0].rm_eo;
+
+		/* An empty match just after a match is passed over only with g, because a numbered call counts it as a match. */
+		if (global && match_start == match_end && have_previous && match_start == previous_end) {
+			if (match_start < target.length)
+				buffer_append_byte(&buffer, target.text[match_start]);
+			position = match_start + 1U;
+			continue;
+		}
+
+		/* Counts the match and notes where it ends. */
 		count++;
+		have_previous = 1;
+		previous_end = match_end;
 
 		/* The text before it, then the replacement or the match. */
 		buffer_append(&buffer, target.text + position, match_start - position);
 		if (global || count == (size_t)which)
-			add_gensub_replacement(&buffer, &replacement, target.text + position, matches);
+			add_gensub_replacement(&buffer, &replacement, target.text, matches);
 		else
 			buffer_append(&buffer, target.text + match_start, match_end - match_start);
 
