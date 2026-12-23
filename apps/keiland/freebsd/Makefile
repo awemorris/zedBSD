@@ -194,6 +194,7 @@ $(eval $(call KEILAND_FREEBSD_DATA,share/keiland/wallpaper.png,$(KEILAND_FREEBSD
 $(eval $(call KEILAND_FREEBSD_DATA,share/keiland/wallpapers/Birch-Lake.png,userland/desktop/wallpapers/Birch-Lake.png))
 # The compositor's own landscape is offered in the catalogue too.
 $(eval $(call KEILAND_FREEBSD_DATA,share/keiland/wallpapers/Lakeside.png,userland/desktop/wallpapers/Lakeside.png))
+$(eval $(call KEILAND_FREEBSD_DATA,share/keiland/wallpapers/Tokyo-Dawn.jpg,userland/desktop/wallpapers/Tokyo-Dawn.jpg))
 KEILAND_FREEBSD_ALL += $(KEILAND_FREEBSD_WALLPAPERS)
 KEILAND_FREEBSD_INSTALL += $(addprefix share/keiland/wallpapers/,$(addsuffix .png,$(filter-out Dawn,$(KEILAND_FREEBSD_WALLPAPER_NAMES))))
 
