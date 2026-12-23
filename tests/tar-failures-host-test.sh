@@ -380,6 +380,22 @@ yes a | head -n 5000 >list
 report "-t: standard output is not written whole" "tar: standard output was not written whole 2" \
     "$(echo $(PAX_TEST_FLUSH=1 "$FAILING/tar" -t -f many.tar 2>&1 >/dev/full; echo $?))"
 
+# The records of more files than there are lists of them: the first name of
+# each file, the times of the members, and the sources of a copy with -l.
+mkdir -p crowd/one crowd/two crowded
+(cd crowd/one && seq 1 5000 | xargs touch -d @1000)
+(cd crowd/one && seq 1 5000 | xargs ln -t ../two)
+touch -d @2000 crowd/one/77
+"$TAR" -c -f crowd.tar crowd
+report "-c: every second name is a link to the first" "5000" \
+    "$("$TAR" -t -v -f crowd.tar | sed -n 's,.* crowd/\([a-z]*\)/\([0-9]*\) link to crowd/\([a-z]*\)/\2$,\1 \3,p' | grep -c 'one two\|two one')"
+report "-w -a -u: nothing is newer" "0:  1" "$(run "$PAX" -w -a -u -f crowd.tar crowd/one/1) $("$TAR" -t -f crowd.tar | grep -c '^crowd/one/1$')"
+touch -d @3000 crowd/one/77
+report "-w -a -u: the newer file" "2 crowd/one/77 crowd/two/77" \
+    "$("$PAX" -w -a -u -f crowd.tar crowd/one crowd/two; echo $("$TAR" -t -f crowd.tar | grep '^crowd/.*/77$' | sort | uniq -c | sed 's/^ *//' | grep '^2') | sed 's/ 2 / /')"
+report "pax -rw -l: every file is its source" "10000" \
+    "$("$PAX" -rw -l crowd crowded; find crowded -type f -links 4 | wc -l | tr -d ' ')"
+
 # --no-recursion holds for the operands after it, until --recursion.
 report "--no-recursion: every operand" "a d l" "$(names --no-recursion a d l)"
 report "--no-recursion: after an operand" "d d/x l" "$(names d --no-recursion l)"
