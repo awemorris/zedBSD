@@ -1250,6 +1250,8 @@ int bind_window_referrer_url(const struct bind_window *window, struct wb_buffer 
 int bind_window_referrer_policy(const struct bind_window *window);
 int bind_document_referrer_policy(struct dom_document *document);
 int bind_element_referrer_policy(const struct dom_element *element);
+/* Tells whether an element is draggable, as its draggable property says (1), else 0. */
+int bind_element_draggable(const struct dom_element *element);
 void bind_window_set_referrer_policy(struct bind_window *window, int policy);
 /* Sets the HTTP status code of the response the document of window came from (0: not from an HTTP response). */
 void bind_window_set_response_status(struct bind_window *window, int status);

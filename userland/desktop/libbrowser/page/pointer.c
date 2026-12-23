@@ -67,6 +67,7 @@ static size_t pointer_kept_count(const struct page_pointer_state *state, size_t 
 static void pointer_keep_chain(struct page_pointer_state *state, size_t level, struct dom_node **chain, size_t count);
 static int pointer_hold(struct page *page, struct dom_node **nodes, size_t count);
 static void pointer_let_go(struct page *page, struct dom_node **nodes, size_t count);
+static int pointer_drags(struct dom_node *node);
 static struct dom_node *pointer_click_target(struct page *page, struct dom_node *down, struct dom_node *up, int captured);
 static int pointer_boundary_event(struct page *page, struct page_pointer_state *state, int kind, const char *name, struct dom_node *target, struct dom_node *related, const struct page_pointer *input, int button);
 static size_t pointer_frames(struct page *page, struct dom_node *node, struct dom_node **frames);
@@ -200,7 +201,9 @@ page_pointer_drag(
 
 	/* The slider's thumb, or no element. */
 	state->pending = slider;
-	state->pending_thumb = slider != NULL;
+	state->pending_thumb = 0;
+	if (slider != NULL)
+		state->pending_thumb = 1;
 }
 
 /* Finds the pointer of a number, or NULL. */
@@ -679,6 +682,26 @@ pointer_click_target(
 	return down;
 }
 
+/* Tells whether a press on a node could begin a drag and drop: the node or an element around it, in the flat tree, is draggable. */
+static int
+pointer_drags(
+	struct dom_node *node)
+{
+	int draggable;
+
+	/* From the node outward; one that is not draggable leaves it to the ones around it. */
+	for (; node != NULL; node = dom_flat_parent(node)) {
+		if (node->type != DOM_ELEMENT)
+			continue;
+		draggable = bind_element_draggable((const struct dom_element *)node);
+		if (draggable)
+			return 1;
+	}
+
+	/* None is. */
+	return 0;
+}
+
 /* Fires one boundary event (over, out, enter or leave) as a pointer event or a mouse event. */
 static int
 pointer_boundary_event(
@@ -1110,6 +1133,8 @@ pointer_press(
 
 	/* No press is kept until this one finds its element (an earlier press's node is not used for this one's focus). */
 	state->pressed = NULL;
+	if (input->button == 0)
+		state->down_drags = 0;
 
 	/* The buttons held now; a capture asked for takes hold first.  A press goes into a blank document (its context is made). */
 	before = state->buttons;
@@ -1177,6 +1202,12 @@ pointer_press(
 		state->pressed = NULL;
 	if (index < count)
 		error = pointer_mouse_event(page, chain[index], "mousedown", BIND_EVENT_BUBBLES | BIND_EVENT_CANCELABLE | BIND_EVENT_COMPOSED, input, input->button, state->buttons, NULL, canceled);
+	if (error != 0)
+		goto done;
+
+	/* The main button's press that was not canceled may begin a drag and drop, as the listeners left the elements. */
+	if (input->button == 0 && !*canceled)
+		state->down_drags = pointer_drags(state->down);
 
 done:
 	pointer_let_go(page, chain, count);
@@ -1195,6 +1226,7 @@ pointer_release(
 	struct dom_node *old;
 	int pointer_canceled;
 	int captured;
+	int ended;
 	int held;
 	int blank;
 	int error;
@@ -1248,7 +1280,10 @@ pointer_release(
 	}
 
 	/* The main button up ends the drag of a slider, which fires change (after a canceled mouseup, the end of the thumb's capture does). */
-	if (input->button == 0 && state->capture_thumb && !*canceled) {
+	ended = 0;
+	if (input->button == 0 && state->capture_thumb)
+		ended = 1;
+	if (ended && !*canceled) {
 		error = page_range_release(page);
 		if (error != 0)
 			goto done;
@@ -1257,15 +1292,23 @@ pointer_release(
 	/* The click goes to the element both the press and the release were in, as the listeners left them. */
 	if (input->button == 0)
 		state->click = pointer_click_target(page, state->down, target, captured);
-	state->click_captured = captured && state->click != NULL;
 	state->down = NULL;
 
+	/* A captured mouse's click comes wherever the release was, but not when the move was for a drag and drop. */
+	if (captured && state->click != NULL && !state->down_drags)
+		state->click_captured = 1;
+
 	/* The last button up ends the press: the mouse events come again. */
-	if (state->buttons == 0U)
+	ended = 0;
+	if (state->buttons == 0U) {
 		state->prevent_mouse = 0;
+		ended = 1;
+	}
 
 	/* The capture is given up with it, and a slider's thumb's with the drag, even while another button is held. */
-	if (state->buttons == 0U || (state->capture_thumb && state->pending == NULL)) {
+	if (state->capture_thumb && state->pending == NULL)
+		ended = 1;
+	if (ended) {
 		held = state->capture != NULL;
 		error = pointer_release_capture(page, state, input, input->button);
 		if (error != 0)

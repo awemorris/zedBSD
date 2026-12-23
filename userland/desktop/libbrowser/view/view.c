@@ -2410,8 +2410,10 @@ view_pointer_button_run(
 	view_changed(view);
 
 	/* The click of a mouse an element captured comes however far from the press the release was. */
-	if (!pressed && contact == 0U && view->page != NULL && view->page->pointers[0].click_captured)
-		clicked = 1;
+	if (!pressed && contact == 0U && view->page != NULL) {
+		if (view->page->pointers[0].click_captured)
+			clicked = 1;
+	}
 
 	/* A release that is not a click does nothing more (a canceled mouseup is still followed by its click). */
 	if (!clicked)

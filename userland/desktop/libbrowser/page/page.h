@@ -346,6 +346,8 @@ struct page_pointer_state {
 	struct dom_node *click;
 	/* Whether that click is a captured mouse's, which comes however far from its press the release was. */
 	int click_captured;
+	/* Whether the main button's press could begin a drag and drop (of a link, an image or a draggable element): a move is that drag's then, and only a release near the press clicks. */
+	int down_drags;
 	/* The link around that element when the click was fired (NULL for none), which the click follows when its listeners took the element out of the document. */
 	struct dom_node *link;
 	/* Whether that click's activation was done with its dispatch (a checkbox or a radio button, which changes before its listeners), so that nothing else follows it. */

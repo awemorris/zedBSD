@@ -1388,7 +1388,40 @@ element_access_key_set(
 	return 0;
 }
 
-/* Reports whether the element is draggable: the attribute decides, else images and links with an href are (draggable). */
+/* Tells whether an element is draggable: the attribute decides, else images and links with an href are. */
+int
+bind_element_draggable(
+	const struct dom_element *element)
+{
+	struct vm_string *value;
+	struct vm_string *href;
+	int matches;
+
+	/* An explicit value decides. */
+	value = dom_attribute_ascii(element, "draggable");
+	matches = element_keyword_match(value, "true");
+	if (matches)
+		return 1;
+	matches = element_keyword_match(value, "false");
+	if (matches)
+		return 0;
+
+	/* An image is. */
+	matches = dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_IMG);
+	if (matches)
+		return 1;
+
+	/* So is a link with an href, and nothing else. */
+	matches = dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_A);
+	if (!matches)
+		return 0;
+	href = dom_attribute_ascii(element, "href");
+	if (href == NULL)
+		return 0;
+	return 1;
+}
+
+/* Reports whether the element is draggable (draggable). */
 static int
 element_draggable_get(
 	struct vm_realm *realm,
@@ -1398,7 +1431,6 @@ element_draggable_get(
 	vm_value *result)
 {
 	struct dom_element *element;
-	struct vm_string *value;
 	int draggable;
 	int status;
 
@@ -1410,18 +1442,8 @@ element_draggable_get(
 	if (status != 0)
 		return status;
 
-	/* An explicit value decides. */
-	value = dom_attribute_ascii(element, "draggable");
-	if (element_keyword_match(value, "true"))
-		draggable = 1;
-	else if (element_keyword_match(value, "false"))
-		draggable = 0;
-	else
-		draggable = dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_IMG) ||
-		    (dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_A) &&
-		    dom_attribute_ascii(element, "href") != NULL);
-
 	/* Succeeded: the state is reported. */
+	draggable = bind_element_draggable(element);
 	*result = vm_value_boolean(draggable);
 	return 0;
 }

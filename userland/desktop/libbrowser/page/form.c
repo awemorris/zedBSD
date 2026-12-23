@@ -3293,7 +3293,11 @@ page_range_held(
 	if (!placed)
 		return 0;
 	box = layout_box_of(tree, &element->node);
-	return box != NULL;
+	if (box == NULL)
+		return 0;
+
+	/* Succeeded: the drag goes on. */
+	return 1;
 }
 
 /*
