@@ -637,6 +637,8 @@ struct dom_element {
 	double scroll_y;
 	/* Whether a popover is showing (in the top layer). */
 	int popover_open;
+	/* The place the element took last in the top layer (a larger number is above), kept while a transition holds it there after it left. */
+	int top_place;
 	/* Whether the element is in the top layer as a modal dialog (showModal), not as a popover. */
 	int dialog_modal;
 	/*
