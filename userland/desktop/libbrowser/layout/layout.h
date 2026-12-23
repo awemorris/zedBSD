@@ -1304,6 +1304,8 @@ layout_memo_touch(
 #define LAYOUT_TRACE_NARROWEST		2U
 #define LAYOUT_TRACE_MIN_CONTENT	3U
 #define LAYOUT_TRACE_MAX_CONTENT	4U
+#define LAYOUT_TRACE_KEPT		5U
+#define LAYOUT_TRACE_INLINE		6U
 
 /* Folds a word into a hash. */
 static inline uint64_t

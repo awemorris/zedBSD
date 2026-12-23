@@ -31,6 +31,15 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* Which way a layout of an item was left out, as the item's trace folds it (LAYOUT_TRACE_KEPT). */
+enum flex_kept_kind {
+	FLEX_KEPT_REPLAY = 1,
+	FLEX_KEPT_SAME,
+	FLEX_KEPT_MEASURED,
+	FLEX_KEPT_STRETCH,
+	FLEX_KEPT_HEIGHT
+};
+
 /*
  * One item on its way through the algorithm: its box, the frame (borders
  * and paddings) and margins along the main axis, which of those margins
@@ -948,6 +957,7 @@ flex_item_layout(
 	int same;
 	int was_valid;
 	int lead;
+	int kept;
 	int error;
 
 	/* The call is the lead one of a row item only for the item itself, not for the items below it. */
@@ -1001,6 +1011,7 @@ flex_item_layout(
 					if (!record->stale)
 						record->epoch = tree->memo_epoch;
 					tree->memo_live++;
+					layout_trace_operation(tree, child, LAYOUT_TRACE_KEPT, room, FLEX_KEPT_REPLAY);
 					return 0;
 				}
 			}
@@ -1020,10 +1031,14 @@ flex_item_layout(
 			if (tidy && flex_item_tidy(child) != 0)
 				record->valid = 0;
 			if (!flex_memo_verifying()) {
-				if (measured)
+				if (measured) {
 					tree->memo_measured++;
-				else
+					kept = FLEX_KEPT_MEASURED;
+				} else {
 					tree->memo_same++;
+					kept = FLEX_KEPT_SAME;
+				}
+				layout_trace_operation(tree, child, LAYOUT_TRACE_KEPT, room, kept);
 				return 0;
 			}
 			flex_pack_box(&before, child, child, 0, 0);
@@ -3176,6 +3191,7 @@ flex_content_height(
 	if (usable && child->content_serial == tree->serial && child->content_epoch == tree->memo_epoch && child->content_container == box->width &&
 	    child->content_stretch == (unsigned char)stretch && child->content_key == key && !flex_memo_verifying()) {
 		*height = child->content_height;
+		layout_trace_operation(tree, child, LAYOUT_TRACE_KEPT, box->width, FLEX_KEPT_HEIGHT);
 		return 0;
 	}
 
@@ -3691,6 +3707,7 @@ flex_relay_cross(
 		if (same) {
 			if (!flex_memo_verifying()) {
 				tree->memo_stretch++;
+				layout_trace_operation(tree, child, LAYOUT_TRACE_KEPT, items[index].size, FLEX_KEPT_STRETCH);
 				continue;
 			}
 			flex_pack_box(&before, child, child, 0, 1);
