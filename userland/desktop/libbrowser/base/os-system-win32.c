@@ -267,13 +267,13 @@ wb_os_code_page_size(void)
 }
 
 /*
- * Reserves a code memory block within window of near, trying the addresses on
+ * Reserves a code memory block within window of anchor, trying the addresses on
  * both sides at steps of step bytes: NULL when none gave one.
  */
 static void *
 os_code_reserve_near(
 	size_t size,
-	uintptr_t near,
+	uintptr_t anchor,
 	uint64_t step,
 	uint64_t window)
 {
@@ -292,13 +292,13 @@ os_code_reserve_near(
 
 			/* An address past the address space is not tried. */
 			if (side == 0U) {
-				if (distance > UINTPTR_MAX - near)
+				if (distance > UINTPTR_MAX - anchor)
 					continue;
-				hint = near + (uintptr_t)distance;
+				hint = anchor + (uintptr_t)distance;
 			} else {
-				if (distance > near)
+				if (distance > anchor)
 					continue;
-				hint = near - (uintptr_t)distance;
+				hint = anchor - (uintptr_t)distance;
 			}
 
 			/* The system refuses a hint whose range is taken. */
@@ -309,7 +309,7 @@ os_code_reserve_near(
 			/* A block that lies near enough on both sides is taken. */
 			start = (uintptr_t)block;
 			end = start + size;
-			if ((start >= near || near - start <= window) && (end <= near || end - near <= window))
+			if ((start >= anchor || anchor - start <= window) && (end <= anchor || end - anchor <= window))
 				return block;
 			(void)VirtualFree(block, 0, MEM_RELEASE);
 		}
@@ -326,7 +326,7 @@ os_code_reserve_near(
 int
 wb_os_code_reserve(
 	size_t size,
-	const void *near,
+	const void *anchor,
 	uint64_t reach,
 	void **memory)
 {
@@ -347,13 +347,13 @@ wb_os_code_reserve(
 		return EINVAL;
 
 	/* First near the address asked for, when one is and a call of the code reaches that far. */
-	if (near != NULL && reach > WB_OS_CODE_NEAR_MARGIN) {
+	if (anchor != NULL && reach > WB_OS_CODE_NEAR_MARGIN) {
 		granule = (uint64_t)os_page_size() * OS_CODE_GRANULE_PAGES;
 		step = reach / 16U;
 		if (step < size)
 			step = size;
 		step = (step + granule - 1U) / granule * granule;
-		center = (uintptr_t)near - (uintptr_t)near % (uintptr_t)granule;
+		center = (uintptr_t)anchor - (uintptr_t)anchor % (uintptr_t)granule;
 		block = os_code_reserve_near(size, center, step, reach - WB_OS_CODE_NEAR_MARGIN);
 		if (block != NULL) {
 			*memory = block;

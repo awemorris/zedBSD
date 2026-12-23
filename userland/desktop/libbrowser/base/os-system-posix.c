@@ -319,13 +319,13 @@ wb_os_code_page_size(void)
 
 #ifdef OS_CODE_MAP_FLAG
 /*
- * Tells whether a block lies within window of near, on both sides.
+ * Tells whether a block lies within window of anchor, on both sides.
  */
 static int
 os_code_near(
 	const void *block,
 	size_t size,
-	uintptr_t near,
+	uintptr_t anchor,
 	uint64_t window)
 {
 	uintptr_t start;
@@ -336,9 +336,9 @@ os_code_near(
 	end = start + size;
 
 	/* Not too far below, nor too far above. */
-	if (start < near && near - start > window)
+	if (start < anchor && anchor - start > window)
 		return 0;
-	if (end > near && end - near > window)
+	if (end > anchor && end - anchor > window)
 		return 0;
 
 	/* Succeeded: every byte of it is near enough. */
@@ -346,13 +346,13 @@ os_code_near(
 }
 
 /*
- * Maps a code memory block within window of near, trying the addresses on
+ * Maps a code memory block within window of anchor, trying the addresses on
  * both sides at steps of step bytes: NULL when none gave one.
  */
 static void *
 os_code_map_near(
 	size_t size,
-	uintptr_t near,
+	uintptr_t anchor,
 	uint64_t step,
 	uint64_t window)
 {
@@ -370,20 +370,20 @@ os_code_map_near(
 
 			/* An address past the address space is not tried. */
 			if (side == 0U) {
-				if (distance > UINTPTR_MAX - near)
+				if (distance > UINTPTR_MAX - anchor)
 					continue;
-				hint = near + (uintptr_t)distance;
+				hint = anchor + (uintptr_t)distance;
 			} else {
-				if (distance > near)
+				if (distance > anchor)
 					continue;
-				hint = near - (uintptr_t)distance;
+				hint = anchor - (uintptr_t)distance;
 			}
 
 			/* The system takes the hint when the address is free, else chooses one of its own. */
 			block = mmap((void *)hint, size, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | OS_CODE_MAP_FLAG, -1, 0);
 			if (block == MAP_FAILED)
 				continue;
-			close = os_code_near(block, size, near, window);
+			close = os_code_near(block, size, anchor, window);
 			if (close)
 				return block;
 			(void)munmap(block, size);
@@ -402,7 +402,7 @@ os_code_map_near(
 int
 wb_os_code_reserve(
 	size_t size,
-	const void *near,
+	const void *anchor,
 	uint64_t reach,
 	void **memory)
 {
@@ -428,13 +428,13 @@ wb_os_code_reserve(
 		return EINVAL;
 
 	/* First near the address asked for, when one is and a call of the code reaches that far. */
-	if (near != NULL && reach > WB_OS_CODE_NEAR_MARGIN) {
+	if (anchor != NULL && reach > WB_OS_CODE_NEAR_MARGIN) {
 		granule = (uint64_t)page * OS_CODE_GRANULE_PAGES;
 		step = reach / 16U;
 		if (step < size)
 			step = size;
 		step = (step + granule - 1U) / granule * granule;
-		center = (uintptr_t)near - (uintptr_t)near % (uintptr_t)granule;
+		center = (uintptr_t)anchor - (uintptr_t)anchor % (uintptr_t)granule;
 		block = os_code_map_near(size, center, step, reach - WB_OS_CODE_NEAR_MARGIN);
 		if (block != NULL) {
 			*memory = block;
@@ -458,7 +458,7 @@ wb_os_code_reserve(
 #else
 	/* The system has no code memory the layer knows. */
 	(void)size;
-	(void)near;
+	(void)anchor;
 	(void)reach;
 	return ENOTSUP;
 #endif

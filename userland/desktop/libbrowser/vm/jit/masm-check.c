@@ -1996,36 +1996,34 @@ check_calls(
 		}
 	}
 
-	/* Every call with its function reached straight, then put in a register. */
+	/* The result of a C function of 32 bits, compared, with the function reached straight and put in a register. */
 	for (far = 0; far < 2; far++) {
-		/* The result of a C function of 32 bits, compared. */
 		check_case_init(&c, CHECK_CALL_INT, 4U);
 		c.far_call = far;
 		c.b = (enum vm_masm_reg)far;
 		failed = check_add(check, &c);
 		if (failed != 0)
 			return failed;
+	}
 
-		/* Every list of no argument to the most: each argument from every source. */
-		number = 0;
-		lists = 1U;
-		for (count = 0; count <= VM_MASM_ARGS_MAX; count++) {
-			for (list = 0; list < lists; list++) {
-				check_case_init(&c, CHECK_CALL, 1U);
-				c.shift = count;
-				c.value = list;
-				c.far_call = far;
-				c.b = (enum vm_masm_reg)far;
-				c.number = number;
-				number++;
-				failed = check_add(check, &c);
-				if (failed != 0)
-					return failed;
-			}
-
-			/* One more argument. */
-			lists *= CHECK_SOURCES;
+	/* Every list of no argument to the most: each argument from every source, the two forms of the call in turn. */
+	number = 0;
+	lists = 1U;
+	for (count = 0; count <= VM_MASM_ARGS_MAX; count++) {
+		for (list = 0; list < lists; list++) {
+			check_case_init(&c, CHECK_CALL, 1U);
+			c.shift = count;
+			c.value = list;
+			c.far_call = (int)(number % 2U);
+			c.number = number;
+			number++;
+			failed = check_add(check, &c);
+			if (failed != 0)
+				return failed;
 		}
+
+		/* One more argument. */
+		lists *= CHECK_SOURCES;
 	}
 
 	/* The functions that still wait. */

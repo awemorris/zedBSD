@@ -125,14 +125,14 @@ size_t wb_os_code_page_size(void);
  * charge.
  *
  * size:   bytes; a multiple of the page size, more than 0.
- * near:   an address the block is to be near, or NULL for anywhere.
+ * anchor: an address the block is to be near, or NULL for anywhere.
  * reach:  how far a call of the code reaches, 0 for anywhere: the whole block
- *         is to lie within reach less WB_OS_CODE_NEAR_MARGIN of near.
+ *         is to lie within reach less WB_OS_CODE_NEAR_MARGIN of anchor.
  * memory: receives the block (page aligned), or NULL on failure.
  * Returns 0, EINVAL (memory NULL, size 0 or not a multiple of the page
  * size), ENOMEM (no address space), ENOTSUP (wb_os_code_supported is 0).
  *
- * The addresses near + n * step and near - n * step (n from 1 to
+ * The addresses anchor + n * step and anchor - n * step (n from 1 to
  * WB_OS_CODE_NEAR_TRIES, step the larger of size and reach / 16) are tried,
  * without MAP_FIXED, which would break a mapping that is there; when none
  * gives a block near enough, any address is taken.
@@ -141,7 +141,7 @@ size_t wb_os_code_page_size(void);
  * Windows: VirtualAlloc MEM_RESERVE, PAGE_NOACCESS.
  * The block is committed with wb_os_commit and released with wb_os_release.
  */
-int wb_os_code_reserve(size_t size, const void *near, uint64_t reach, void **memory);
+int wb_os_code_reserve(size_t size, const void *anchor, uint64_t reach, void **memory);
 
 /* How much less than a call's reach the block near an address lies, and the tries each side. */
 #define WB_OS_CODE_NEAR_MARGIN	(32U * 1024U * 1024U)
