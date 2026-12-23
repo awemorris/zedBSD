@@ -52,7 +52,8 @@ struct memory_object {
 };
 
 /*
- * The version the -v line prints.  Constant for the life of the program.
+ * The version the -v line, -dumpversion and --version print.  Constant for the
+ * life of the program.
  */
 static const char ccd_version[] = "0.1";
 
@@ -75,6 +76,7 @@ static int link_all(const struct ccd_options *options, const struct ccd_target_p
 static void verbose_line(const struct ccd_options *options, const char *format, ...);
 static int finish(struct ccd_options *options, struct zc_diag *diag, int status);
 static int print_information(const struct ccd_options *options, struct zc_diag *diag);
+static const char *triple_cpu(const struct zc_target *target);
 static int write_text(const char *path, const struct zc_buf *text, struct zc_diag *diag);
 static int preprocess_to_text(const struct ccd_options *options, const struct ccd_target_paths *paths, const char *path, enum ccd_language language, const char *object_path, struct zc_buf *text, struct zc_diag *diag);
 static int preprocess_operand(const struct ccd_options *options, const struct ccd_target_paths *paths, const struct ccd_operand *operand, enum ccd_language language, int single_file, struct zc_diag *diag);
@@ -212,7 +214,7 @@ ccd_main(
 		return status;
 	}
 
-	/* -dumpmachine and -dumpversion print what they ask for, whatever else the line holds. */
+	/* -dumpmachine, -dumpversion and --version print what they ask for, whatever else the line holds. */
 	if (options.print != CCD_PRINT_NONE) {
 		status = print_information(&options, &diag);
 		status = finish(&options, &diag, status);
@@ -859,12 +861,14 @@ verbose_line(
 }
 
 /*
- * Prints the target triple or the version the command line asks for: the
- * exit status, 0, or 2 when no target is known.
+ * Prints the target triple, the version or the identity the command line asks
+ * for: the exit status, 0, or 2 when a triple is asked for and no target is
+ * known.
  *
  * The triple is the CPU in the spelling of the toolchains, then
  * "unknown-zedbsd", the operating system every target makes code for; --target
- * takes it back.
+ * takes it back.  The identity is the name the command was called by and the
+ * version, then the triple when a target is known.
  */
 static int
 print_information(
@@ -884,10 +888,35 @@ print_information(
 	target = options->target;
 	if (target == NULL)
 		target = zc_target_default();
+
+	/* --version names the tool and its version even when no target is known. */
+	if (options->print == CCD_PRINT_IDENTITY) {
+		printf("zedBSD %s %s\n", options->program, ccd_version);
+		if (target != NULL) {
+			cpu = triple_cpu(target);
+			printf("Target: %s-unknown-zedbsd\n", cpu);
+		}
+		return 0;
+	}
+
+	/* -dumpmachine has nothing to print without a target. */
 	if (target == NULL) {
 		zc_error(diag, NULL, "no code can be made for this CPU: give --target");
 		return 2;
 	}
+	cpu = triple_cpu(target);
+	printf("%s-unknown-zedbsd\n", cpu);
+
+	/* Succeeded: the line is written. */
+	return 0;
+}
+
+/* Returns the CPU of target in the spelling of a triple. */
+static const char *
+triple_cpu(
+	const struct zc_target *target)
+{
+	const char *cpu;
 
 	/* The toolchains spell some CPUs otherwise than the targets are named. */
 	cpu = target->name;
@@ -897,10 +926,9 @@ print_information(
 		cpu = "powerpc";
 	if (target->arch == ZC_ARCH_PPC64)
 		cpu = "powerpc64";
-	printf("%s-unknown-zedbsd\n", cpu);
 
-	/* Succeeded: the line is written. */
-	return 0;
+	/* Succeeded: the name is a string that lives as long as the program. */
+	return cpu;
 }
 
 /* Frees what the driver holds and passes the exit status on. */

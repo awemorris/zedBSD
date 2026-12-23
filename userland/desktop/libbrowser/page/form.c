@@ -914,6 +914,61 @@ page_compose_commit(
 }
 
 /*
+ * Commits what the user typed into a text control, when the focus leaves
+ * it or Enter is pressed in it: change fires if the value is not the one
+ * it had before the user's first edit since the last commit (whatever a
+ * script set it to in between), as in Chromium.  Nothing for a control the
+ * user did not edit.
+ */
+int
+page_edit_commit(
+	struct page *page,
+	struct dom_element *element)
+{
+	struct wb_units before;
+	struct wb_units value;
+	int canceled;
+	int edited;
+	int same;
+	int error;
+
+	/* Only edits of the user's are committed. */
+	if (element == NULL)
+		return 0;
+	wb_units_init(&before);
+	edited = dom_control_take_edit(element, &before);
+	if (!edited)
+		return 0;
+
+	/* The value before them and the value now, as scripts read both. */
+	wb_units_init(&value);
+	same = 0;
+	error = bind_input_sanitize(element, &before);
+	if (error == 0)
+		error = dom_control_value(element, &value);
+	if (error == 0)
+		error = bind_input_sanitize(element, &value);
+	if (error == 0 && value.length == before.length)
+		same = value.length == 0 || memcmp(value.data, before.data, value.length * sizeof(uint16_t)) == 0;
+	wb_units_release(&before);
+	wb_units_release(&value);
+	if (error != 0)
+		return error;
+
+	/* The same value is no change. */
+	if (same)
+		return 0;
+
+	/* change, which bubbles and cannot be canceled. */
+	error = bind_fire_event(page_input_window(page, &element->node), &element->node, "change", BIND_EVENT_BUBBLES, &canceled);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the page heard of the change. */
+	return 0;
+}
+
+/*
  * Ends what an input method was composing in a control by putting it into
  * the value at the caret, as typing would (input fires); nothing when it
  * composes nothing.

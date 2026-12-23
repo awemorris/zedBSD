@@ -1311,6 +1311,7 @@ struct bind_click_state {
 int bind_click_pre_activate(struct bind_click_state *state, struct dom_element *element);
 int bind_click_post_activate(struct bind_window *window, struct bind_click_state *state, int canceled);
 int bind_submit_form(struct bind_window *window, struct dom_element *form, struct dom_element *submitter, int user, int *canceled);
+int bind_input_sanitize(const struct dom_element *element, struct wb_units *units);
 int bind_reset_form(struct bind_window *window, struct dom_element *form, int *canceled);
 int bind_element_disabled(struct dom_element *element);
 

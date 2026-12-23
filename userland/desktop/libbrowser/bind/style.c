@@ -299,6 +299,7 @@ static const struct style_expansion *style_expansion_of(const struct vm_string *
 static int style_expansion_member(const struct style_expansion *expansion, const struct vm_string *name);
 static int style_expansion_get(struct vm_realm *realm, const struct style_list *list, const struct vm_string *name, vm_value *result, int *present);
 static int style_expansion_important(const struct style_list *list, const struct vm_string *name);
+static int style_whole_part(struct vm_realm *realm, const struct style_list *list, const struct vm_string *name, vm_value *result, int *present, int *important);
 static int style_list_append_declaration(struct vm_realm *realm, struct style_list *list, struct vm_string *name, struct vm_string *value, int important);
 static int style_remove_covered(struct vm_realm *realm, struct style_list *list, const struct style_expansion *expansion, int longhands, int keep_own, int *removed);
 static int style_set_shorthand(struct vm_realm *realm, struct style_list *list, const struct style_expansion *expansion, int important, const struct vm_string *value, int *whole, int *changed, uint32_t *place);
@@ -6931,6 +6932,61 @@ style_expansion_important(
 }
 
 /*
+ * Finds the last declaration of a shorthand kept whole that sets a property
+ * the list does not declare: *present is 1 when one does, and *important
+ * its priority.  With result, *present is 1 only when the property's value
+ * can be taken out of the shorthand's, and result is that value.
+ */
+static int
+style_whole_part(
+	struct vm_realm *realm,
+	const struct style_list *list,
+	const struct vm_string *name,
+	vm_value *result,
+	int *present,
+	int *important)
+{
+	const struct vm_string *other;
+	const struct vm_string *value;
+	struct vm_string *text;
+	struct wb_units out;
+	uint32_t index;
+	int found;
+	int status;
+
+	*present = 0;
+	*important = 0;
+	for (index = list->names->length; index > 0U; index--) {
+		other = (const struct vm_string *)vm_value_as_cell(list->names->elements[index - 1U]);
+		if (style_whole_of(other) != NULL && style_whole_covers(other, name))
+			break;
+	}
+	if (index == 0U)
+		return 0;
+	*important = vm_to_boolean(list->priorities->elements[index - 1U]);
+	if (result == NULL) {
+		*present = 1;
+		return 0;
+	}
+
+	/* The part of its value the property takes. */
+	value = (const struct vm_string *)vm_value_as_cell(list->values->elements[index - 1U]);
+	wb_units_init(&out);
+	status = css_position_part(other, value, name, &out, &found);
+	if (status == 0 && found) {
+		text = vm_string_from_units(realm->heap, out.data, out.length);
+		if (text == NULL) {
+			status = ENOMEM;
+		} else {
+			*result = vm_value_cell(text);
+			*present = 1;
+		}
+	}
+	wb_units_release(&out);
+	return status;
+}
+
+/*
  * Appends a declaration read from text, in the canonical form a setter
  * gives its value, as its longhands when it is a shorthand that can be
  * split (the name and the value are kept alive by the caller).
@@ -7712,6 +7768,7 @@ style_get_property_value(
 	struct vm_cell *name_root;
 	uint32_t index;
 	int present;
+	int important;
 	int computed;
 	int status;
 
@@ -7755,6 +7812,8 @@ style_get_property_value(
 	present = style_find(&list, name, &index);
 	if (!present) {
 		status = style_expansion_get(realm, &list, name, result, &present);
+		if (status == 0 && !present)
+			status = style_whole_part(realm, &list, name, result, &present, &important);
 		if (status != 0) {
 			style_list_release(realm, &list);
 			vm_heap_remove_root(realm->heap, &name_root);
@@ -7848,6 +7907,8 @@ style_get_property_priority(
 		important = vm_to_boolean(list.priorities->elements[index]);
 	else
 		important = style_expansion_important(&list, name);
+	if (!present && !important)
+		(void)style_whole_part(realm, &list, name, NULL, &present, &important);
 	vm_heap_remove_root(realm->heap, &name_root);
 
 	/* The priority's word. */
@@ -8179,6 +8240,7 @@ style_member_get(
 	struct vm_string *value;
 	uint32_t index;
 	int present;
+	int important;
 	int computed;
 	int status;
 
@@ -8210,6 +8272,8 @@ style_member_get(
 	present = style_find(&list, name, &index);
 	if (!present) {
 		status = style_expansion_get(realm, &list, name, result, &present);
+		if (status == 0 && !present)
+			status = style_whole_part(realm, &list, name, result, &present, &important);
 		if (status != 0) {
 			style_list_release(realm, &list);
 			return status;
