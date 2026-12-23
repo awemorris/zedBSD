@@ -29,7 +29,7 @@ for name in fopen fdopen freopen popen pclose; do
 	cat "$WORK/$name.inc" >>"$WORK/functions.inc"
 done
 
-$CC -std=gnu11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
+$CC -std=gnu11 -pthread -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
     -DFUNCTIONS_INC="\"$WORK/functions.inc\"" -I"$ROOT/src/libc" \
     "$ROOT/tests/fopen-mode-host-test.c" -o "$WORK/test" || exit 2
 # The streams a failed check leaves open are not what is looked for.

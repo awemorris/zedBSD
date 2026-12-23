@@ -296,7 +296,7 @@ cpio_write_member(
 
 	/* Writes the contents of a regular file. */
 	if (type == '0') {
-		error = copy_stream(input, archive_file, size);
+		error = copy_file_contents(input, name, size);
 		if (error != 0)
 			return -1;
 	}
