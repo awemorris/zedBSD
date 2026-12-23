@@ -27,7 +27,10 @@
 /* The script's force-async state is off: its async property was set, it gained an async attribute, or a fragment parser made it. */
 #define DOM_NODE_SCRIPT_ORDERED 0x0002U
 
-/* A link's stylesheet has loaded (or failed) and its load or error event has been queued. */
+/*
+ * A link's (or a style element's) sheet has loaded (or failed) and its load or error event has been queued; cleared when the
+ * link's rel, href or disabled changes, or the element leaves the document, so that its event comes again.
+ */
 #define DOM_NODE_LINK_LOADED 0x0004U
 
 /* Made by a document's parser (not a fragment's) and, for a script, not given up by it: a style sheet it links blocks the parser's scripts, and insertion does not prepare such a script. */
