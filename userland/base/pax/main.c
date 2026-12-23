@@ -73,6 +73,10 @@
  */
 #define EXTRACT_BUFFER_SIZE 65536U
 
+/* The marks of a pattern: a member has matched it, and -n has selected its one member. */
+#define PATTERN_MATCHED 1U
+#define PATTERN_USED 2U
+
 /*
  * The modes of operation, as bits, so that the table of what each option
  * may be used with can name several of them at once.
@@ -375,10 +379,11 @@ static int select_inverted;
 static int select_first_only;
 
 /*
- * Which patterns -n has used up: one flag per pattern operand, allocated
- * for the archive being read and empty (NULL) the rest of the time.
+ * What has become of each pattern operand, as PATTERN_ bits: whether some
+ * member has matched it, and whether -n has used it up.  Allocated for the
+ * archive being read and empty (NULL) the rest of the time.
  */
-static unsigned char *pattern_used;
+static unsigned char *pattern_marks;
 
 /* Whether each file or member is shown to the user to be renamed (-i). */
 static int rename_interactively;
@@ -439,6 +444,7 @@ static char *interactive_name(const char *name);
 static int path_exists(const char *path);
 static int member_is_newer(const char *name, uint64_t modification);
 static int select_member(const char *name, char **patterns, int pattern_count);
+static void note_matches(const char *name, char **patterns, int pattern_count);
 static int load_archived_times(void);
 static int load_cpio_times(void);
 static int archive_format_differs(FILE *file, int want_cpio);
@@ -900,10 +906,11 @@ main(
 	}
 
 	/* Validates the command-line arguments. */
-	if (read_archive(read_mode, argv + optind, argc - optind) != 0) {
+	error = read_archive(read_mode, argv + optind, argc - optind);
+	if (error < 0)
 		fprintf(stderr, "pax: archive read failed\n");
+	if (error != 0)
 		exit_status = 1;
-	}
 
 	/* Handles a failed fclose operation. */
 	if (archive_file != stdin && fclose(archive_file) != 0)
@@ -3116,7 +3123,9 @@ finish_archive(
 
 /*
  * Lists or extracts the members of the archive whose names match the
- * patterns (every member when there is none).
+ * patterns (every member when there is none).  Returns 0, 1 after a message
+ * for each pattern that matched no member, or -1 when the archive could not
+ * be read to its end.
  */
 int
 read_archive(
@@ -3125,16 +3134,17 @@ read_archive(
 	int pattern_count)
 {
 	int result;
+	int index;
 
 	/* The umask applies to the mode bits of a member that does not keep them. */
 	creation_mask = umask(0);
 	(void)umask(creation_mask);
 
-	/* With -n each pattern remembers whether it has selected its member. */
-	pattern_used = NULL;
-	if (select_first_only && pattern_count > 0) {
-		pattern_used = calloc((size_t)pattern_count, 1);
-		if (pattern_used == NULL)
+	/* Each pattern remembers what it has matched. */
+	pattern_marks = NULL;
+	if (pattern_count > 0) {
+		pattern_marks = calloc((size_t)pattern_count, 1);
+		if (pattern_marks == NULL)
 			return -1;
 	}
 
@@ -3145,8 +3155,21 @@ read_archive(
 	free_records(&archive_global_records);
 	result = read_members(extract, patterns, pattern_count);
 	apply_deferred_directories();
-	free(pattern_used);
-	pattern_used = NULL;
+
+	/*
+	 * Names each pattern that nothing in the archive matched, once all of it
+	 * was read.  Under -c such a pattern leaves nothing out, as was asked.
+	 */
+	for (index = 0; index < pattern_count && result >= 0 && !select_inverted; index++) {
+		if ((pattern_marks[index] & PATTERN_MATCHED) == 0) {
+			fprintf(stderr, "%s: %s: Not found in archive\n", program_name, patterns[index]);
+			result = 1;
+		}
+	}
+
+	/* What the archive left behind is no longer needed. */
+	free(pattern_marks);
+	pattern_marks = NULL;
 	free_records(&archive_global_records);
 	free_records(&current_records);
 	return result;
@@ -3361,6 +3384,23 @@ read_members(
 		/* The owner the extended header records name replaces the owner of the header. */
 		overlay_owner_records(header);
 
+		/* A pattern the member matches is not missing, whatever happens to the member. */
+		note_matches(name, patterns, pattern_count);
+
+		/*
+		 * Selects the member by the name the archive holds: by the patterns as
+		 * -c and -n bend them, and with -u only when it is newer than the file
+		 * it would replace.
+		 */
+		selected = 0;
+		newer = 1;
+		if (update_only && extract)
+			newer = member_is_newer(name, mtime);
+
+		/* A member that -u leaves out is not offered to the patterns. */
+		if (newer)
+			selected = select_member(name, patterns, pattern_count);
+
 		/*
 		 * Drops the leading components --strip-components asks to drop,
 		 * from the target of a hard link too, which names another member.
@@ -3375,19 +3415,6 @@ read_members(
 				return -1;
 			}
 		}
-
-		/*
-		 * Selects the member: by the patterns as -c and -n bend them, and with
-		 * -u only when it is newer than the file it would replace.
-		 */
-		selected = 0;
-		newer = 1;
-		if (name != NULL && update_only && extract)
-			newer = member_is_newer(name, mtime);
-
-		/* A member that -u leaves out is not offered to the patterns. */
-		if (name != NULL && newer)
-			selected = select_member(name, patterns, pattern_count);
 
 		/*
 		 * With -s the replacements change the name of a selected member, and
@@ -4584,6 +4611,12 @@ pattern_selects(
 	int matched;
 	int different;
 
+	/* A name that differs before the first special character is not selected; most end here. */
+	length = strcspn(pattern, "*?[\\");
+	different = strncmp(pattern, name, length);
+	if (different != 0)
+		return 0;
+
 	/* The pattern matches the whole name. */
 	matched = fnmatch(pattern, name, 0);
 	if (matched == 0)
@@ -4638,12 +4671,12 @@ select_member(
 			return 0;
 
 		/* With -n a pattern that has selected its member selects no other. */
-		if (select_first_only && how == 1 && pattern_used != NULL) {
-			if (pattern_used[index])
+		if (select_first_only && how == 1) {
+			if ((pattern_marks[index] & PATTERN_USED) != 0)
 				continue;
 
 			/* The pattern has now selected its one member. */
-			pattern_used[index] = 1;
+			pattern_marks[index] |= PATTERN_USED;
 		}
 
 		/* Succeeded: the pattern selects the member. */
@@ -4656,6 +4689,26 @@ select_member(
 
 	/* No pattern selects the member. */
 	return 0;
+}
+
+/* Marks every pattern that a member of a name matches. */
+static void
+note_matches(
+	const char *name,
+	char **patterns,
+	int pattern_count)
+{
+	int index;
+	int how;
+
+	/* A pattern that is marked already need not be compared again. */
+	for (index = 0; index < pattern_count; index++) {
+		if ((pattern_marks[index] & PATTERN_MATCHED) != 0)
+			continue;
+		how = pattern_selects(patterns[index], name);
+		if (how != 0)
+			pattern_marks[index] |= PATTERN_MATCHED;
+	}
 }
 
 /* Tells whether anything is at a path, a symbolic link itself counting. */

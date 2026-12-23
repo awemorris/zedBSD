@@ -6394,7 +6394,12 @@ fdopen(
 }
 
 /*
- * Implements the popen operation.
+ * Runs a shell command with a pipe to its standard input (w) or from its
+ * standard output (r), and makes a stream of the other end.
+ *
+ * With an e the pipe is made with FD_CLOEXEC, not marked afterwards: a
+ * program that another thread runs meanwhile would keep the end open, and
+ * the command would then never see the end of its input.
  */
 FILE *
 popen(
@@ -6402,6 +6407,12 @@ popen(
 	const char *mode)
 {
 	int descriptors[2];
+	int standard;
+	int child_end;
+	int parent_end;
+	int flags;
+	int error;
+	int saved;
 	pid_t child;
 	FILE *stream;
 	const char *letters;
@@ -6415,71 +6426,81 @@ popen(
 		return NULL;
 	}
 
-	/* Only an e, which fdopen acts on, may follow the r or the w. */
+	/* Only an e may follow the r or the w. */
+	flags = 0;
 	letters = mode + 1;
-	if (*letters == 'e')
+	if (*letters == 'e') {
+		flags = O_CLOEXEC;
 		letters++;
+	}
 	if (*letters != '\0') {
 		errno = EINVAL;
 		return NULL;
 	}
 
-	/* Handles a failed pipe operation. */
-	if (pipe(descriptors) != 0)
+	/* Makes the pipe. */
+	error = pipe2(descriptors, flags);
+	if (error != 0)
 		return NULL;
+
+	/* The command writes to the pipe for an r, and reads from it for a w. */
+	parent_end = descriptors[0];
+	child_end = descriptors[1];
+	standard = STDOUT_FILENO;
+	if (mode[0] == 'w') {
+		parent_end = descriptors[1];
+		child_end = descriptors[0];
+		standard = STDIN_FILENO;
+	}
+
+	/* The child becomes the shell that runs the command. */
 	child = fork();
-
-	/* Checks the child process state. */
 	if (child == 0) {
-		/* Validates the selected mode. */
-		if (mode[0] == 'r') {
-			(void)close(descriptors[0]);
+		(void)close(parent_end);
 
-			/* Handles a failed dup2 operation. */
-			if (dup2(descriptors[1], STDOUT_FILENO) < 0)
+		/*
+		 * The pipe has the standard number already when the caller had
+		 * that one closed; it is then only kept open over the exec.
+		 */
+		if (child_end == standard) {
+			error = fcntl(standard, F_SETFD, 0);
+			if (error < 0)
 				_exit(127);
-			(void)close(descriptors[1]);
 		} else {
-			(void)close(descriptors[1]);
-
-			/* Handles a failed dup2 operation. */
-			if (dup2(descriptors[0], STDIN_FILENO) < 0)
+			error = dup2(child_end, standard);
+			if (error < 0)
 				_exit(127);
-			(void)close(descriptors[0]);
+			(void)close(child_end);
 		}
+
+		/* Runs the command. */
 		execl("/bin/sh", "sh", "-c", command, (char *)NULL);
 		_exit(127);
 	}
 
-	/* Checks the child process state. */
+	/* Without a child there is nothing to keep the pipe for. */
 	if (child < 0) {
 		(void)close(descriptors[0]);
 		(void)close(descriptors[1]);
-
-		/* Reports that no result is available. */
 		return NULL;
 	}
 
-	/* Validates the selected mode. */
-	if (mode[0] == 'r') {
-		(void)close(descriptors[1]);
-		stream = fdopen(descriptors[0], mode);
-	} else {
-		(void)close(descriptors[0]);
-		stream = fdopen(descriptors[1], mode);
-	}
-
-	/* Handles the stream availability. */
+	/* Makes a stream of the end that stays here. */
+	(void)close(child_end);
+	stream = fdopen(parent_end, mode);
 	if (stream == NULL) {
+		saved = errno;
+		(void)close(parent_end);
 		(void)kill(child, SIGTERM);
 		(void)waitpid(child, NULL, 0);
-
-		/* Reports that no result is available. */
+		errno = saved;
 		return NULL;
 	}
+
+	/* pclose waits for the child. */
 	stream->child_pid = child;
 
-	/* Returns the computed result. */
+	/* Succeeded: the stream reaches the command. */
 	return stream;
 }
 
@@ -9695,6 +9716,13 @@ spawn_child_setup(
 			/* Handles a failed dup2 operation. */
 			if (dup2(a->descriptor, a->new_descriptor) < 0)
 				return errno;
+
+			/* dup2 leaves a descriptor duplicated onto itself as it is, but the program is to have it. */
+			if (a->descriptor == a->new_descriptor) {
+				e = fcntl(a->new_descriptor, F_SETFD, 0);
+				if (e < 0)
+					return errno;
+			}
 		} else if (a->operation == SPAWN_ACTION_OPEN) {
 			fd = open(a->path, a->flags, a->mode);
 
