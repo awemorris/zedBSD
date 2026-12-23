@@ -5,7 +5,7 @@
 <!--
   Sizes of boxes that depend on one another: a ratio between a height and a width, the height a
   flex row gives its items, query containers whose size is their content's, line breaks as flex
-  items, breaks beside hyphens, and an inline box that holds a block.  The expected values do not
+  items, breaks beside hyphens and soft hyphens, and an inline box that holds a block.  The expected values do not
   depend on the font.  Prints SURFACE PASS name / SURFACE FAIL name why, and SURFACE DONE at the end.
 -->
 <html><head><style>
@@ -55,6 +55,8 @@ check('break-item', '<div id="x" style="display:flex;flex-direction:column;width
 
 // A line breaks after a hyphen, but not between a minus sign and its number.
 check('break-hyphen', '<div id="x" style="width:0">abcd-efgh</div>', 0, 40);
+// And after a soft hyphen.
+check('break-soft-hyphen', '<div id="x" style="width:0">abcd\u00adefgh</div>', 0, 40);
 check('break-number', '<div id="x" style="width:0">-1234</div>', 0, 20);
 check('break-number-after-line', '<div id="x" style="width:0">a<br>-5</div>', 0, 40);
 check('break-number-after-wbr', '<div id="x" style="width:0">a<wbr>-5</div>', 0, 40);

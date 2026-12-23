@@ -4484,6 +4484,7 @@ list_line_ellipsis(
 				cut = *fragment;
 				cut.length = units;
 				cut.width = width;
+				cut.hyphen = 0;
 				list_line_fragment(walk, box, layer, depth, line, &cut, left, top);
 				end = fragment->x + width;
 				any = 1;
@@ -5199,6 +5200,7 @@ list_fragment(
 	size_t position;
 	size_t ligature_end;
 	size_t ligature_units;
+	size_t at;
 	float opacity;
 	float width;
 	uint32_t decoration;
@@ -5230,11 +5232,11 @@ list_fragment(
 		return;
 	}
 
-	/* There are at most as many glyphs as UTF-16 units; a piece at a right-to-left level keeps their ends too. */
+	/* There are at most as many glyphs as UTF-16 units, and the hyphen; a piece at a right-to-left level keeps their ends too. */
 	glyphs = NULL;
 	ends = NULL;
 	if (fragment->length != 0) {
-		glyphs = wb_arena_alloc(&walk->list->arena, fragment->length * sizeof(struct paint_glyph));
+		glyphs = wb_arena_alloc(&walk->list->arena, (fragment->length + fragment->hyphen) * sizeof(struct paint_glyph));
 		if (((fragment->level & 1) != 0) && !vertical)
 			ends = wb_arena_alloc(&walk->list->arena, fragment->length * sizeof(layout_unit));
 		if (glyphs == NULL || (((fragment->level & 1) != 0) && !vertical && ends == NULL)) {
@@ -5314,6 +5316,25 @@ list_fragment(
 	/* A piece at a right-to-left level of a reordered line shows its characters from the right. */
 	if (ends != NULL)
 		list_glyphs_turn(glyphs, ends, count, pen);
+
+	/* The hyphen of a soft hyphen the line wraps after ends the piece, at its left at a right-to-left level. */
+	if (fragment->hyphen) {
+		error = text_glyph(walk->text, &fragment->font, '-', 0, &glyph);
+		if (error != 0) {
+			walk->error = error;
+			return;
+		}
+
+		/* The characters of a right-to-left piece move right to make room for it. */
+		glyphs[count].code_point = '-';
+		glyphs[count].x = fragment->width - (layout_unit)glyph.advance_units;
+		if (ends != NULL) {
+			for (at = 0; at < count; at++)
+				glyphs[at].x += (layout_unit)glyph.advance_units;
+			glyphs[count].x = 0;
+		}
+		count++;
+	}
 
 	/* The text item, faded by the inline boxes around it (the block's own opacity fades it with the block). */
 	memset(&item, 0, sizeof(item));
