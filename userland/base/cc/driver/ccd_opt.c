@@ -768,7 +768,8 @@ parse_language(
 		*language = CCD_LANG_ASM_CPP;
 		return 0;
 	}
-	if (strcmp(value, "c-cpp-output") == 0) {
+	/* cpp-output is the name gcc and clang use; c-cpp-output is still taken. */
+	if (strcmp(value, "cpp-output") == 0 || strcmp(value, "c-cpp-output") == 0) {
 		*language = CCD_LANG_PREPROCESSED;
 		return 0;
 	}
