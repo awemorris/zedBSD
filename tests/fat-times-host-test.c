@@ -1,0 +1,1061 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * Host test for the times of a file on a FAT volume (src/kern/fs/fat.c).
+ *
+ * The driver is compiled as it is and works on a volume in memory.  The disk,
+ * the inode cache, the locks and the clock are stubs; the parts of the file
+ * layer that stamp an inode's times (file_io_end(), inode_truncate() and
+ * inode_setattr()) are modelled by the wrappers below.
+ *
+ * Each case looks at the modification time three times: with fstat while the
+ * file is open, with fstat after the close, and through a second mount of the
+ * same bytes, which is what the next mount of the volume shows.
+ *
+ * tests/fat-times-host-test.sh builds and runs it on FAT16 and FAT32.
+ * The last line is "fat-times-host-test: ok".
+ */
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "kern/clock.h"
+#include "kern/disk.h"
+#include "kern/fat.h"
+#include "kern/file.h"
+#include "kern/inode.h"
+#include "kern/io-stats.h"
+#include "kern/kmem.h"
+#include "kern/lock.h"
+#include "kern/mount.h"
+#include "kern/namecache.h"
+#include "kern/namei.h"
+#include "kern/panic.h"
+#include <uapi/errno.h>
+#include <uapi/fcntl.h>
+#include <uapi/stat.h>
+
+/* The most inodes the cases have in memory at once. */
+#define INODES_MAX 32U
+
+/* An even second in 2025, when every case starts. */
+#define START 1750000000L
+
+/* One inode the driver made, and how many hold it. */
+struct held_inode {
+	struct inode *inode;
+	unsigned references;
+};
+
+/* The layout of a volume the test formats. */
+struct layout {
+	const char *name;
+	uint32_t sectors;
+	uint32_t reserved;
+	uint32_t fat_sectors;
+	uint32_t root_entries;
+	uint32_t sectors_per_cluster;
+	int fat32;
+};
+
+/* The two widths tested; each has the cluster count its width needs. */
+static const struct layout layouts[] = {
+	{ "FAT16", 32768U, 1U, 32U, 512U, 4U, 0 },
+	{ "FAT32", 70000U, 32U, 547U, 0U, 1U, 1 },
+};
+
+/* The volume's bytes and the disk that holds them. */
+static uint8_t *image;
+static struct disk volume;
+
+/* The mount the cases work on. */
+static struct mount *mounted;
+
+/* The sector writes the volume has taken. */
+static unsigned writes;
+
+/*
+ * One write to a chosen sector can be made to fail: the sector, which write
+ * to it fails (0 when none), how many writes it has taken since, and how many
+ * were failed.
+ */
+static uint64_t fail_sector;
+static unsigned fail_at;
+static unsigned sector_writes;
+static unsigned injected;
+
+/* The clock. */
+static time_t now;
+
+/* The inodes in memory. */
+static struct held_inode inodes[INODES_MAX];
+
+/* What is tested now, and how many checks did not hold. */
+static const char *width;
+static unsigned failures;
+
+/* Compares a time with the one it should be. */
+static void
+check_time(const char *what, time_t got, time_t wanted)
+{
+	if (got == wanted)
+		return;
+	printf("FAIL %s: %s is START%+lld, not START%+lld\n", width, what,
+	    (long long)(got - START), (long long)(wanted - START));
+	failures++;
+}
+
+/* Compares a number with the one it should be. */
+static void
+check_number(const char *what, uint64_t got, uint64_t wanted)
+{
+	if (got == wanted)
+		return;
+	printf("FAIL %s: %s is %llu, not %llu\n", width, what,
+	    (unsigned long long)got, (unsigned long long)wanted);
+	failures++;
+}
+
+/* Ends the test when a step the cases stand on fails. */
+static void
+must(const char *what, int error)
+{
+	if (error == 0)
+		return;
+	printf("FAIL %s: %s failed with %d\n", width, what, error);
+	exit(1);
+}
+
+/* The kernel functions the driver calls. */
+void clock_realtime(time_t *seconds, long *nanoseconds) { *seconds = now; *nanoseconds = 0; }
+int disk_media_status(const struct disk *disk) { (void)disk; return 0; }
+int disk_sector_supported(const struct disk *disk) { (void)disk; return 0; }
+int disk_sync(struct disk *disk) { (void)disk; return 0; }
+void io_stats_record(unsigned kind, uint64_t bytes) { (void)kind; (void)bytes; }
+void *kern_malloc(size_t size) { return malloc(size); }
+void kern_free(void *memory) { free(memory); }
+int mutex_init(struct mutex *mutex, enum lock_rank rank, const char *name) { (void)mutex; (void)rank; (void)name; return 0; }
+void mutex_lock(struct mutex *mutex) { (void)mutex; }
+void mutex_unlock(struct mutex *mutex) { (void)mutex; }
+unsigned long spin_lock_irqsave(struct spinlock *lock) { (void)lock; return 0; }
+void spin_unlock_irqrestore(struct spinlock *lock, unsigned long irq) { (void)lock; (void)irq; }
+void namecache_purge_inode(struct inode *inode) { (void)inode; }
+void namecache_remove(struct inode *directory, const struct componentname *name) { (void)directory; (void)name; }
+int file_access_writable(int flags) { return (flags & O_ACCMODE) != O_RDONLY; }
+void inode_set_number(struct inode *inode, ino_t number) { inode->i_ino = number; }
+
+/* Moves sectors between the driver and the volume in memory. */
+int
+disk_sector_transfer(struct disk *disk, uint64_t sector, uint32_t count,
+    void *data, int write, int direct, const struct io_context *context)
+{
+	(void)direct;
+	(void)context;
+	if (sector >= disk->d_block_count || count > disk->d_block_count - sector)
+		return EIO;
+	if (write) {
+		writes++;
+		if (fail_at != 0 && sector <= fail_sector && fail_sector < sector + count) {
+			sector_writes++;
+			if (sector_writes == fail_at) {
+				injected++;
+				return EIO;
+			}
+		}
+		memcpy(image + sector * 512U, data, (size_t)count * 512U);
+	} else {
+		memcpy(data, image + sector * 512U, (size_t)count * 512U);
+	}
+	return 0;
+}
+
+int
+disk_read(struct disk *disk, uint64_t block, uint32_t count, void *data)
+{
+	return disk_sector_transfer(disk, block, count, data, 0, 0, NULL);
+}
+
+int
+disk_write_filesystem_context(struct disk *disk, uint64_t block, uint32_t count,
+    const void *data, const struct io_context *context)
+{
+	return disk_sector_transfer(disk, block, count, (void *)data, 1, 0, context);
+}
+
+int
+disk_resolve_range(struct disk *disk, uint64_t block, uint32_t count,
+    struct disk **leaf_out, uint64_t *mapped_out)
+{
+	(void)count;
+	*leaf_out = disk;
+	*mapped_out = block;
+	return 0;
+}
+
+/* Finds the entry of an inode in memory, or a free one for NULL. */
+static struct held_inode *
+held(struct inode *inode)
+{
+	unsigned i;
+
+	for (i = 0; i < INODES_MAX; i++) {
+		if (inodes[i].inode == inode)
+			return &inodes[i];
+	}
+	printf("FAIL %s: no room for an inode\n", width);
+	exit(1);
+}
+
+int
+inode_alloc(struct mount *mount, struct inode **result)
+{
+	struct held_inode *entry;
+	int error;
+
+	entry = held(NULL);
+	error = fat_filesystem_type.alloc_inode(mount, result);
+	if (error != 0)
+		return error;
+	(*result)->i_mount = mount;
+	entry->inode = *result;
+	entry->references = 1;
+	return 0;
+}
+
+int
+inode_get(struct mount *mount, ino_t number, struct inode **result)
+{
+	unsigned i;
+
+	for (i = 0; i < INODES_MAX; i++) {
+		if (inodes[i].inode == NULL || inodes[i].inode->i_mount != mount ||
+		    inodes[i].inode->i_ino != number ||
+		    (inodes[i].inode->i_flags & INODE_DEAD) != 0)
+			continue;
+		inodes[i].references++;
+		*result = inodes[i].inode;
+		return 0;
+	}
+	return ENOENT;
+}
+
+/* An inode nobody holds stays in memory, as in the kernel's cache. */
+void inode_ref(struct inode *inode) { held(inode)->references++; }
+void inode_release(struct inode *inode) { held(inode)->references--; }
+
+/* Stamps an inode's times, as the kernel's function does. */
+void
+inode_touch(struct inode *inode, unsigned mask)
+{
+	if ((mask & INODE_ATTR_ATIME) != 0)
+		inode->i_atime.tv_sec = now;
+	if ((mask & INODE_ATTR_MTIME) != 0)
+		inode->i_mtime.tv_sec = now;
+	if ((mask & INODE_ATTR_CTIME) != 0)
+		inode->i_ctime.tv_sec = now;
+}
+
+int
+inode_creation_prepare(struct inode *parent, struct inode *child,
+    const struct inode_creation_request *request)
+{
+	(void)parent;
+	child->i_mode = S_IFREG | (request->mode & 07777U);
+	if (request->type == INODE_DIR)
+		child->i_mode = S_IFDIR | (request->mode & 07777U);
+	inode_touch(child, INODE_ATTR_ATIME | INODE_ATTR_MTIME | INODE_ATTR_CTIME);
+	return 0;
+}
+
+void
+kern_fatal(const char *file, int line, const char *message)
+{
+	printf("FAIL %s: fatal %s:%d: %s\n", width, file, line, message);
+	exit(1);
+}
+
+/* Writes a little-endian number of the given width. */
+static void
+put(uint8_t *bytes, uint32_t value, unsigned length)
+{
+	while (length-- != 0) {
+		*bytes++ = (uint8_t)value;
+		value >>= 8;
+	}
+}
+
+/* Makes an empty volume of a width. */
+static void
+format(const struct layout *layout)
+{
+	uint8_t *fat;
+	unsigned copy;
+
+	free(image);
+	image = calloc(layout->sectors, 512U);
+	if (image == NULL)
+		must("the volume's memory", ENOMEM);
+	memset(&volume, 0, sizeof(volume));
+	volume.d_block_size = 512U;
+	volume.d_block_count = layout->sectors;
+
+	/* The boot sector says how the volume is laid out. */
+	put(image, 0x9058ebU, 3);
+	memcpy(image + 3, "ZEDBSD  ", 8);
+	put(image + 11, 512U, 2);
+	image[13] = (uint8_t)layout->sectors_per_cluster;
+	put(image + 14, layout->reserved, 2);
+	image[16] = 2;
+	put(image + 17, layout->root_entries, 2);
+	image[21] = 0xf8;
+	if (layout->fat32) {
+		put(image + 32, layout->sectors, 4);
+		put(image + 36, layout->fat_sectors, 4);
+		put(image + 44, 2U, 4);
+		put(image + 48, 1U, 2);
+		put(image + 50, 6U, 2);
+		memcpy(image + 82, "FAT32   ", 8);
+
+		/* The free count is not known. */
+		put(image + 512, 0x41615252U, 4);
+		put(image + 512 + 484, 0x61417272U, 4);
+		put(image + 512 + 488, 0xffffffffU, 4);
+		put(image + 512 + 492, 0xffffffffU, 4);
+		put(image + 512 + 508, 0xaa550000U, 4);
+	} else {
+		put(image + 19, layout->sectors, 2);
+		put(image + 22, layout->fat_sectors, 2);
+		memcpy(image + 54, "FAT16   ", 8);
+	}
+	put(image + 510, 0xaa55U, 2);
+
+	/* The table's first entries are reserved; FAT32's root is cluster 2. */
+	for (copy = 0; copy < 2; copy++) {
+		fat = image + (layout->reserved + copy * layout->fat_sectors) * 512U;
+		if (layout->fat32) {
+			put(fat, 0x0ffffff8U, 4);
+			put(fat + 4, 0x0fffffffU, 4);
+			put(fat + 8, 0x0fffffffU, 4);
+		} else {
+			put(fat, 0xfffffff8U, 4);
+		}
+	}
+}
+
+/* Mounts the volume once more with the given mount flags. */
+static struct mount *
+mount_volume_flags(uint32_t flags)
+{
+	struct mount *mount;
+
+	mount = calloc(1, sizeof(*mount));
+	if (mount == NULL)
+		must("a mount's memory", ENOMEM);
+	mount->m_disk = &volume;
+	mount->m_type = &fat_filesystem_type;
+	mount->m_flags = flags;
+	must("mount", fat_filesystem_type.mount(mount));
+	return mount;
+}
+
+/* Mounts the volume once more, for writing. */
+static struct mount *
+mount_volume(void)
+{
+	return mount_volume_flags(0);
+}
+
+/* The first sector of the root directory, on both widths. */
+static uint64_t
+root_sector(const struct layout *layout)
+{
+	return layout->reserved + 2U * layout->fat_sectors;
+}
+
+/* Makes one write to a sector fail: the given one from now on. */
+static void
+fail_write(uint64_t sector, unsigned which)
+{
+	fail_sector = sector;
+	fail_at = which;
+	sector_writes = 0;
+	injected = 0;
+}
+
+/* Takes a mount down with every inode of it. */
+static void
+unmount_volume(struct mount *mount)
+{
+	unsigned i;
+
+	for (i = 0; i < INODES_MAX; i++) {
+		if (inodes[i].inode == NULL || inodes[i].inode->i_mount != mount)
+			continue;
+		fat_filesystem_type.free_inode(inodes[i].inode);
+		inodes[i].inode = NULL;
+	}
+	fat_filesystem_type.unmount(mount);
+	free(mount);
+}
+
+/* Makes a name the driver's operations take. */
+static struct componentname
+component(const char *name)
+{
+	struct componentname result;
+
+	memset(&result, 0, sizeof(result));
+	result.cn_nameptr = name;
+	result.cn_namelen = strlen(name);
+	result.cn_flags = COMPONENT_LAST;
+	return result;
+}
+
+/* Finds a file in the root of a mount. */
+static struct inode *
+find(struct mount *mount, const char *name)
+{
+	struct componentname wanted;
+	struct inode *inode;
+
+	wanted = component(name);
+	inode = NULL;
+	must("lookup", mount->m_root->i_op->lookup(mount->m_root, &wanted, &inode));
+	return inode;
+}
+
+/* Opens an inode, taking over the caller's hold on it. */
+static struct file *
+open_inode(struct inode *inode, int flags)
+{
+	struct file *file;
+
+	file = calloc(1, sizeof(*file));
+	if (file == NULL)
+		must("a file's memory", ENOMEM);
+	file->f_inode = inode;
+	file->f_ops = inode->i_fop;
+	file->f_flags.value = flags;
+	must("open", file->f_ops->open(file));
+	return file;
+}
+
+/* Opens a file of the root, making it first when asked. */
+static struct file *
+open_file(const char *name, int make)
+{
+	struct inode_creation_request request;
+	struct componentname wanted;
+	struct inode *inode;
+
+	if (make) {
+		memset(&request, 0, sizeof(request));
+		request.origin = INODE_CREATION_USER;
+		request.type = INODE_REG;
+		request.mode = 0755;
+		wanted = component(name);
+		must("create", mounted->m_root->i_op->create(mounted->m_root, &wanted, &request, &inode));
+	} else {
+		inode = find(mounted, name);
+	}
+
+	return open_inode(inode, O_RDWR);
+}
+
+/* Closes a file. */
+static void
+close_file(struct file *file)
+{
+	must("close", file->f_ops->close(file));
+	inode_release(file->f_inode);
+	free(file);
+}
+
+/* Writes bytes; a write stamps the file, a write-back of the cache does not. */
+static void
+write_file(struct file *file, size_t length, off_t offset, int stamp)
+{
+	static uint8_t bytes[4096];
+	struct io_context context;
+	ssize_t count;
+
+	memset(&context, 0, sizeof(context));
+	count = file->f_ops->pwrite_internal(file, bytes, length, offset, 0, NULL, &context);
+	if (count != (ssize_t)length)
+		must("write", EIO);
+	if (stamp)
+		inode_touch(file->f_inode, INODE_ATTR_MTIME | INODE_ATTR_CTIME);
+}
+
+/* Sets the length of a file, as ftruncate does. */
+static void
+truncate_file(struct file *file, off_t size)
+{
+	must("truncate", file->f_inode->i_op->truncate(file->f_inode, size));
+	file->f_inode->i_size = size;
+	inode_touch(file->f_inode, INODE_ATTR_MTIME | INODE_ATTR_CTIME);
+}
+
+/* Sets the access and modification times of a file, as futimens does. */
+static void
+set_times(struct file *file, time_t when)
+{
+	struct stat status;
+
+	memset(&status, 0, sizeof(status));
+	status.st_atim.tv_sec = when;
+	status.st_mtim.tv_sec = when;
+	must("setattr", file->f_inode->i_op->setattr(file->f_inode, &status, INODE_ATTR_ATIME | INODE_ATTR_MTIME));
+	file->f_inode->i_atime.tv_sec = when;
+	file->f_inode->i_mtime.tv_sec = when;
+	inode_touch(file->f_inode, INODE_ATTR_CTIME);
+}
+
+/* Renames a file inside the root. */
+static void
+rename_file(const char *old_name, const char *new_name)
+{
+	struct componentname from;
+	struct componentname to;
+	struct inode *source;
+	struct inode *root;
+
+	from = component(old_name);
+	to = component(new_name);
+	root = mounted->m_root;
+	source = find(mounted, old_name);
+	must("rename", root->i_op->rename(root, &from, root, &to, 0));
+	inode_touch(source, INODE_ATTR_CTIME);
+	inode_release(source);
+}
+
+/* Reports what fstat says of an inode. */
+static struct stat
+status_of(struct inode *inode)
+{
+	struct stat status;
+
+	must("getattr", inode->i_op->getattr(inode, &status));
+	return status;
+}
+
+/* Reports what the next mount of the volume will say of a file. */
+static struct stat
+stored(const char *name)
+{
+	struct mount *second;
+	struct stat status;
+
+	second = mount_volume();
+	status = status_of(find(second, name));
+	unmount_volume(second);
+	return status;
+}
+
+/* Reports what a stat of a file says on the mount in use. */
+static struct stat
+shown(const char *name)
+{
+	struct inode *inode;
+	struct stat status;
+
+	inode = find(mounted, name);
+	status = status_of(inode);
+	inode_release(inode);
+	return status;
+}
+
+/* Makes a file of 1000 bytes at START and mounts the volume afresh. */
+static void
+prepare(const struct layout *layout, const char *name)
+{
+	struct file *file;
+
+	if (mounted == NULL) {
+		format(layout);
+		mounted = mount_volume();
+	}
+	now = START;
+	file = open_file(name, 1);
+	write_file(file, 1000, 0, 1);
+	close_file(file);
+	must("sync", fat_filesystem_type.sync(mounted));
+	unmount_volume(mounted);
+	mounted = mount_volume();
+}
+
+/* A write that makes the file longer. */
+static void
+test_append(const struct layout *layout)
+{
+	struct file *file;
+
+	prepare(layout, "append.txt");
+	file = open_file("append.txt", 0);
+	check_time("append: before", status_of(file->f_inode).st_mtime, START);
+	now = START + 100;
+	write_file(file, 1000, 1000, 1);
+	check_time("append: fstat", status_of(file->f_inode).st_mtime, START + 100);
+	close_file(file);
+	check_time("append: closed", shown("append.txt").st_mtime, START + 100);
+	check_time("append: stored", stored("append.txt").st_mtime, START + 100);
+	check_time("append: stored ctime", stored("append.txt").st_ctime, START + 100);
+}
+
+/* A write inside the file, which changes neither its length nor its chain. */
+static void
+test_overwrite(const struct layout *layout)
+{
+	struct file *file;
+
+	prepare(layout, "over.txt");
+	file = open_file("over.txt", 0);
+	now = START + 100;
+	write_file(file, 500, 0, 1);
+	check_time("overwrite: fstat", status_of(file->f_inode).st_mtime, START + 100);
+
+	/* A sync stores the time of a file that is still open. */
+	must("sync", fat_filesystem_type.sync(mounted));
+	check_time("overwrite: synced", stored("over.txt").st_mtime, START + 100);
+
+	/* So does an fsync of the file, and so does its close. */
+	now = START + 200;
+	write_file(file, 500, 0, 1);
+	must("fsync", file->f_ops->fsync(file));
+	check_time("overwrite: fsynced", stored("over.txt").st_mtime, START + 200);
+	now = START + 300;
+	write_file(file, 500, 0, 1);
+	close_file(file);
+	check_time("overwrite: closed", shown("over.txt").st_mtime, START + 300);
+	check_time("overwrite: stored", stored("over.txt").st_mtime, START + 300);
+}
+
+/* The time stored is the write's, not that of the close that stores it. */
+static void
+test_late_close(const struct layout *layout)
+{
+	struct file *file;
+
+	prepare(layout, "late.txt");
+	file = open_file("late.txt", 0);
+	now = START + 100;
+	write_file(file, 1000, 1000, 1);
+	now = START + 900;
+	close_file(file);
+	check_time("late close: closed", shown("late.txt").st_mtime, START + 100);
+	check_time("late close: stored", stored("late.txt").st_mtime, START + 100);
+}
+
+/* Times set after a write stay, as a copy that keeps the times needs. */
+static void
+test_times_set_before_close(const struct layout *layout)
+{
+	struct file *file;
+
+	prepare(layout, "other.txt");
+	now = START + 100;
+	file = open_file("kept.txt", 1);
+	write_file(file, 1000, 0, 1);
+	set_times(file, START - 86400);
+	check_time("set times: fstat", status_of(file->f_inode).st_mtime, START - 86400);
+	close_file(file);
+	check_time("set times: closed", shown("kept.txt").st_mtime, START - 86400);
+	check_time("set times: stored", stored("kept.txt").st_mtime, START - 86400);
+}
+
+/* A write-back of the cache after the times were set does not change them. */
+static void
+test_write_back_keeps_times(const struct layout *layout)
+{
+	struct file *file;
+	struct file *cache;
+
+	prepare(layout, "cache.txt");
+	file = open_file("cache.txt", 0);
+	cache = open_file("cache.txt", 0);
+	now = START + 100;
+	set_times(file, START - 86400);
+	close_file(file);
+	now = START + 200;
+	write_file(cache, 500, 0, 0);
+	must("sync", fat_filesystem_type.sync(mounted));
+	close_file(cache);
+	check_time("write-back: shown", shown("cache.txt").st_mtime, START - 86400);
+	check_time("write-back: stored", stored("cache.txt").st_mtime, START - 86400);
+}
+
+/* A sync that runs before a write has stamped its file does not lose the time. */
+static void
+test_sync_before_stamp(const struct layout *layout)
+{
+	struct file *file;
+
+	prepare(layout, "race.txt");
+	file = open_file("race.txt", 0);
+	now = START + 100;
+	write_file(file, 1000, 1000, 0);
+	must("sync", fat_filesystem_type.sync(mounted));
+	inode_touch(file->f_inode, INODE_ATTR_MTIME | INODE_ATTR_CTIME);
+	now = START + 200;
+	close_file(file);
+	check_time("sync before stamp: stored", stored("race.txt").st_mtime, START + 100);
+}
+
+/* A file that is opened for writing and not written keeps its time. */
+static void
+test_open_only(const struct layout *layout)
+{
+	struct file *file;
+
+	prepare(layout, "idle.txt");
+	file = open_file("idle.txt", 0);
+	now = START + 100;
+	close_file(file);
+	check_time("open only: stored", stored("idle.txt").st_mtime, START);
+}
+
+/* A truncate marks the time, to another length or to the same one. */
+static void
+test_truncate(const struct layout *layout)
+{
+	struct file *file;
+
+	prepare(layout, "cut.txt");
+	file = open_file("cut.txt", 0);
+	now = START + 100;
+	truncate_file(file, 600);
+	check_time("truncate: stored", stored("cut.txt").st_mtime, START + 100);
+	now = START + 200;
+	truncate_file(file, 600);
+	check_time("truncate, same length: fstat", status_of(file->f_inode).st_mtime, START + 200);
+
+	/* The truncate itself stores it, not only the later close. */
+	check_time("truncate, same length: stored before close", stored("cut.txt").st_mtime, START + 200);
+	close_file(file);
+	check_time("truncate, same length: stored", stored("cut.txt").st_mtime, START + 200);
+}
+
+/* A rename moves the file's times with it. */
+static void
+test_rename(const struct layout *layout)
+{
+	prepare(layout, "old.txt");
+	now = START + 100;
+	rename_file("old.txt", "new.txt");
+	check_time("rename: shown", shown("new.txt").st_mtime, START);
+	check_time("rename: stored", stored("new.txt").st_mtime, START);
+}
+
+/* A rename over a file leaves the times of the file that was moved. */
+static void
+test_rename_over(const struct layout *layout)
+{
+	struct file *file;
+
+	prepare(layout, "doc.txt");
+	now = START + 100;
+	file = open_file("doc.tmp", 1);
+	write_file(file, 1000, 0, 1);
+	close_file(file);
+	now = START + 200;
+	rename_file("doc.tmp", "doc.txt");
+	check_time("rename over: shown", shown("doc.txt").st_mtime, START + 100);
+	check_time("rename over: stored", stored("doc.txt").st_mtime, START + 100);
+}
+
+/* A file renamed while it is open and written keeps the time of the write. */
+static void
+test_rename_open(const struct layout *layout)
+{
+	struct file *file;
+
+	prepare(layout, "open.txt");
+	file = open_file("open.txt", 0);
+	now = START + 100;
+	write_file(file, 1000, 1000, 1);
+	now = START + 200;
+	rename_file("open.txt", "moved.txt");
+	close_file(file);
+	check_time("rename open: shown", shown("moved.txt").st_mtime, START + 100);
+	check_time("rename open: stored", stored("moved.txt").st_mtime, START + 100);
+}
+
+/* What fstat says is what the volume can store: two seconds and a day. */
+static void
+test_resolution(const struct layout *layout)
+{
+	struct file *file;
+	time_t day;
+
+	prepare(layout, "odd.txt");
+	day = (START + 101) - (START + 101) % 86400;
+	file = open_file("odd.txt", 0);
+	now = START + 101;
+	write_file(file, 500, 0, 1);
+	set_times(file, START + 101);
+	check_time("resolution: fstat", status_of(file->f_inode).st_mtime, START + 100);
+	check_time("resolution: fstat atime", status_of(file->f_inode).st_atime, day);
+	check_time("resolution: fstat ctime", status_of(file->f_inode).st_ctime, START + 100);
+	close_file(file);
+	check_time("resolution: stored", stored("odd.txt").st_mtime, START + 100);
+	check_time("resolution: stored atime", stored("odd.txt").st_atime, day);
+}
+
+/* A file that is opened and only read is not written to the volume. */
+static void
+test_untouched(const struct layout *layout)
+{
+	struct file *file;
+
+	prepare(layout, "still.txt");
+	file = open_file("still.txt", 0);
+	now = START + 100;
+	inode_touch(file->f_inode, INODE_ATTR_ATIME);
+	writes = 0;
+	must("sync", fat_filesystem_type.sync(mounted));
+	must("fsync", file->f_ops->fsync(file));
+	close_file(file);
+	check_number("untouched: writes", writes, 0);
+}
+
+/* A time already written is not written again. */
+static void
+test_second_flush(const struct layout *layout)
+{
+	struct file *file;
+	unsigned before;
+
+	prepare(layout, "once.txt");
+	file = open_file("once.txt", 0);
+	now = START + 100;
+	write_file(file, 500, 0, 1);
+	must("fsync", file->f_ops->fsync(file));
+	before = writes;
+	must("fsync", file->f_ops->fsync(file));
+	must("sync", fat_filesystem_type.sync(mounted));
+	check_number("second flush: writes", writes, before);
+	close_file(file);
+}
+
+/*
+ * A close that cannot write the record is retried later, with the times the
+ * file had and not those of the retry.
+ */
+static void
+test_failed_close(const struct layout *layout)
+{
+	struct file *file;
+	struct stat status;
+	int error;
+
+	prepare(layout, "retry.txt");
+	file = open_file("retry.txt", 0);
+	now = START + 100;
+	write_file(file, 1000, 1000, 1);
+	set_times(file, START - 86400);
+	fail_write(root_sector(layout), 1);
+	error = file->f_ops->close(file);
+	inode_release(file->f_inode);
+	free(file);
+	check_number("failed close: close", (uint64_t)error, EIO);
+	check_number("failed close: injected", injected, 1);
+	fail_write(0, 0);
+
+	now = START + 500;
+	must("sync", fat_filesystem_type.sync(mounted));
+	status = stored("retry.txt");
+	check_time("failed close: stored", status.st_mtime, START - 86400);
+	check_number("failed close: stored size", (uint64_t)status.st_size, 2000);
+}
+
+/*
+ * A rename over a file that fails after the target has taken the moved file's
+ * payload gives the target its own times back.
+ */
+static void
+test_failed_rename(const struct layout *layout)
+{
+	struct componentname from;
+	struct componentname to;
+	struct inode *source;
+	struct inode *root;
+	struct file *file;
+	struct stat status;
+	int error;
+
+	prepare(layout, "doc.txt");
+	now = START + 100;
+	file = open_file("doc.tmp", 1);
+	write_file(file, 500, 0, 1);
+	close_file(file);
+	now = START + 200;
+	must("sync", fat_filesystem_type.sync(mounted));
+
+	from = component("doc.tmp");
+	to = component("doc.txt");
+	root = mounted->m_root;
+	source = find(mounted, "doc.tmp");
+
+	/* The replacement is the first write of the sector, the removal the second. */
+	fail_write(root_sector(layout), 2);
+	error = root->i_op->rename(root, &from, root, &to, 0);
+	inode_release(source);
+	check_number("failed rename: rename", (uint64_t)error, EIO);
+	check_number("failed rename: injected", injected, 1);
+
+	/*
+	 * The removal that failed puts its own sector back (the third write),
+	 * and the rename then puts the target's payload back (the fourth).
+	 */
+	check_number("failed rename: sector writes", sector_writes, 4);
+	fail_write(0, 0);
+
+	status = stored("doc.txt");
+	check_time("failed rename: stored", status.st_mtime, START);
+	check_number("failed rename: stored size", (uint64_t)status.st_size, 1000);
+}
+
+/*
+ * A write-back that runs between the driver's setting of the times and the
+ * generic layer's does not put the old times back.
+ */
+static void
+test_setattr_then_sync(const struct layout *layout)
+{
+	struct file *file;
+	struct stat status;
+
+	prepare(layout, "set.txt");
+	file = open_file("set.txt", 0);
+	now = START + 100;
+	memset(&status, 0, sizeof(status));
+	status.st_atim.tv_sec = START - 86400;
+	status.st_mtim.tv_sec = START - 86400;
+	must("setattr", file->f_inode->i_op->setattr(file->f_inode, &status, INODE_ATTR_ATIME | INODE_ATTR_MTIME));
+	must("sync", fat_filesystem_type.sync(mounted));
+	check_time("setattr then sync: stored", stored("set.txt").st_mtime, START - 86400);
+	close_file(file);
+}
+
+/* A read-only mount writes nothing, whatever an inode's time says. */
+static void
+test_read_only_mount(const struct layout *layout)
+{
+	struct inode *inode;
+	struct file *file;
+
+	prepare(layout, "ro.txt");
+	unmount_volume(mounted);
+	mounted = mount_volume_flags(MOUNT_READ_ONLY);
+	inode = find(mounted, "ro.txt");
+	file = open_inode(inode, O_RDONLY);
+	inode->i_mtime.tv_sec = START + 100;
+	writes = 0;
+	check_number("read-only: sync", (uint64_t)fat_filesystem_type.sync(mounted), 0);
+	check_number("read-only: writes", writes, 0);
+	close_file(file);
+}
+
+/* A clock FAT cannot express leaves the record's times alone. */
+static void
+test_clock_out_of_range(const struct layout *layout)
+{
+	/* 1970, and the first second of 2108. */
+	static const time_t times[] = { 100, 4354819200LL };
+	struct file *file;
+	size_t i;
+
+	prepare(layout, "far.txt");
+	for (i = 0; i < sizeof(times) / sizeof(times[0]); i++) {
+		file = open_file("far.txt", 0);
+		now = times[i];
+		write_file(file, 500, 0, 1);
+		must("sync", fat_filesystem_type.sync(mounted));
+		close_file(file);
+		check_time("clock out of range: stored", stored("far.txt").st_mtime, START);
+	}
+}
+
+/*
+ * A directory's times are reported as they are and are not written to the
+ * volume; a rename keeps the ones it has.
+ */
+static void
+test_directory(const struct layout *layout)
+{
+	struct inode_creation_request request;
+	struct componentname wanted;
+	struct inode *directory;
+	struct inode *root;
+
+	prepare(layout, "plain.txt");
+	root = mounted->m_root;
+	root->i_mtime.tv_sec = START + 101;
+	check_time("directory: fstat root", status_of(root).st_mtime, START + 101);
+
+	memset(&request, 0, sizeof(request));
+	request.origin = INODE_CREATION_USER;
+	request.type = INODE_DIR;
+	request.mode = 0755;
+	wanted = component("dir");
+	now = START;
+	must("mkdir", root->i_op->mkdir(root, &wanted, &request, &directory));
+	inode_release(directory);
+	must("sync", fat_filesystem_type.sync(mounted));
+	now = START + 100;
+	rename_file("dir", "dir2");
+	check_time("directory: stored after rename", stored("dir2").st_mtime, START);
+}
+
+int
+main(void)
+{
+	static void (*const cases[])(const struct layout *) = {
+		test_append,
+		test_overwrite,
+		test_late_close,
+		test_times_set_before_close,
+		test_write_back_keeps_times,
+		test_sync_before_stamp,
+		test_open_only,
+		test_truncate,
+		test_rename,
+		test_rename_over,
+		test_rename_open,
+		test_resolution,
+		test_untouched,
+		test_second_flush,
+		test_failed_close,
+		test_failed_rename,
+		test_setattr_then_sync,
+		test_read_only_mount,
+		test_clock_out_of_range,
+		test_directory,
+	};
+	size_t i;
+	size_t n;
+
+	/* Runs every case on a new volume of each width. */
+	for (i = 0; i < sizeof(layouts) / sizeof(layouts[0]); i++) {
+		width = layouts[i].name;
+		for (n = 0; n < sizeof(cases) / sizeof(cases[0]); n++) {
+			cases[n](&layouts[i]);
+			unmount_volume(mounted);
+			mounted = NULL;
+		}
+	}
+	free(image);
+
+	if (failures != 0) {
+		printf("fat-times-host-test: %u failure(s)\n", failures);
+		return 1;
+	}
+	printf("fat-times-host-test: ok\n");
+	return 0;
+}
