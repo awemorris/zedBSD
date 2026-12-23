@@ -695,6 +695,36 @@ test_irgen_gnu_labels(void)
 	CHECK_I64(fe_test_diag_contains(&unit, "the address of a label is taken outside a function"), 1);
 	fe_test_close(&unit);
 
+	/* A goto * cannot reach a label in an operand that is not evaluated: of sizeof, typeof, an assumption and __builtin_choose_expr. */
+	status = compile_status("x86_64", "int f(void *q) { int n = sizeof(({ in: 1; })); if (n == 5) goto *q; return &&in == q; }", 0, &unit);
+	CHECK_I64(status, -1);
+	CHECK_I64(fe_test_diag_contains(&unit, "'goto *' may jump to the label 'in', which is in an expression that is not evaluated"), 1);
+	CHECK_U64(fe_test_error_count(&unit), 1);
+	fe_test_close(&unit);
+
+	status = compile_status("x86_64", "int f(void *q) { __typeof__(({ in: 1; })) n = 1; if (n == 5) goto *q; return &&in == q; }", 0, &unit);
+	CHECK_I64(status, -1);
+	fe_test_close(&unit);
+
+	status = compile_status("x86_64", "int f(void *q) { __attribute__((assume(({ in: 1; })))); here: goto *q; return (&&in == q) + (&&here == q); }", 0, &unit);
+	CHECK_I64(status, -1);
+	CHECK_U64(fe_test_error_count(&unit), 1);
+	fe_test_close(&unit);
+
+	status = compile_status("x86_64", "int f(int n, void *q) { int a[2]; (void)sizeof(({ in: 1; })); { if (n == 5) goto *q; } return a[0] + (&&in == q) + __builtin_choose_expr(1, 2, ({ other: 1; })) + (&&other == q); }", 0, &unit);
+	CHECK_I64(status, -1);
+	CHECK_U64(fe_test_error_count(&unit), 2);
+	fe_test_close(&unit);
+
+	/* Without a goto * the address of such a label is only a value, and a label in code that is not reached can be jumped to. */
+	status = compile_status("x86_64", "int f(void *q) { int n = sizeof(({ in: 1; })); return n + (&&in == q); }", 0, &unit);
+	CHECK_I64(status, 0);
+	fe_test_close(&unit);
+
+	status = compile_status("x86_64", "int f(void *q) { if (0) { dead: q = 0; } if (q) goto *q; return 0 ? ({ cold: 1; }) : (&&dead == q) + (&&cold == q); }", 0, &unit);
+	CHECK_I64(status, 0);
+	fe_test_close(&unit);
+
 	/* A static table of label addresses is a constant, which becomes relocations of the function. */
 	status = compile_status("x86_64", "int main(void) { static void *t[2] = { &&a, &&b }; goto *t[1]; a: return 0; b: return 1; }", 0, &unit);
 	CHECK_I64(status, 0);

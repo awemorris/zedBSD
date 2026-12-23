@@ -3148,6 +3148,10 @@ The value is the address of the function plus the number of the label in it
 an address in the code itself; a pointer that is not the address of a label of
 the function is not a place the program may jump to.
 A jump out of the scope of a variable length array gives its stack back.
+In a function with a computed goto, a label in an expression that is not
+evaluated (the operand of
+.BR sizeof ,
+for one) has no code to jump to, and taking its address is an error.
 .TP
 .B __asm__
 .TQ
