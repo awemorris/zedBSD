@@ -67,6 +67,43 @@ $(LIBC_TRACKED_OBJS): CC += -MMD -MP
 -include $(LIBC_TRACKED_OBJS:.o=.d)
 
 ################################################
+# Sysroot
+################################################
+
+# A platform without a C library has no sysroot.
+ifneq ($(HEADERS_INSTALLED_STAMP),)
+
+# The sysroot, which the root's development files are copied from, has the
+# public headers of the tree and no others.  Installing them again takes
+# away none that the tree no longer has, so the list of them is kept, and a
+# change of it takes away the rest first.  kern-build-id.h is the top-level
+# build's own.  The kernel's make and the packages' make run at the same
+# time and both check the list, so each writes its own temporary file.
+SYSROOT_HEADERS_LIST := $(SYSROOT)/.headers-list
+SYSROOT_HEADERS := kern-build-id.h \
+	$(patsubst include/libc/%,%,$(filter include/libc/%,$(PUBLIC_HEADERS))) \
+	$(patsubst include/%,%,$(filter include/uapi/%,$(PUBLIC_HEADERS)))
+
+.PHONY: FORCE_SYSROOT_HEADERS
+FORCE_SYSROOT_HEADERS:
+$(SYSROOT_HEADERS_LIST): FORCE_SYSROOT_HEADERS
+	@mkdir -p $(SYSROOT_INC)
+	@tmp=$@.tmp.$$$$; \
+	printf '%s\n' $(SYSROOT_HEADERS) | LC_ALL=C sort > $$tmp; \
+	if cmp -s $$tmp $@; then rm -f $$tmp; else \
+		(cd $(SYSROOT_INC) && find . -type f) | sed 's|^\./||' | LC_ALL=C sort | \
+			LC_ALL=C comm -23 - $$tmp | while read -r header; do \
+				rm -f "$(SYSROOT_INC)/$$header"; \
+			done; \
+		find $(SYSROOT_INC) -mindepth 1 -depth -type d -exec rmdir {} \; 2>/dev/null; \
+		mv -f $$tmp $@; \
+	fi
+
+$(HEADERS_INSTALLED_STAMP): $(SYSROOT_HEADERS_LIST)
+
+endif
+
+################################################
 # Packages
 ################################################
 

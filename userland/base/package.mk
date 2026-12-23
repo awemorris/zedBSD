@@ -36,6 +36,14 @@
 # (-MMD -MP) and the compile flags (a stamp), and only what changed is
 # compiled again.  V=1 shows every command.
 #
+# What a package makes for the root goes in the build directory, and the
+# package's record (root-files) lists it.  The root takes what the records of
+# its packages list and nothing else, so a file an earlier build left in the
+# build directory stays out of it.  The declarations fill the record in; a
+# Makefile with a rule of its own for a file of the root adds the file to
+# STANDALONE_ROOT_FILES, as PATH:MODE:SOURCE with the source relative to the
+# build directory.
+#
 
 # The top-level build reads a package's Makefile from the repository root
 # and sets TOPLEVEL_BUILD.  A make that hands its whole environment down
@@ -195,6 +203,11 @@ STANDALONE_SINGLE_PACKAGE := $(if $(filter $(notdir $(CURDIR)),$(STANDALONE_SING
 
 # The programs of this package that go into the single program, which the declarations collect.
 STANDALONE_SINGLE_PROGRAMS :=
+
+# The files this package puts in the root (PATH:MODE:SOURCE), and the packages
+# that make the libraries it requires, which the declarations collect.
+STANDALONE_ROOT_FILES :=
+STANDALONE_ROOT_NEEDS :=
 
 #
 # Whether a program goes into the single program: (1) type, (2) mode.  A
@@ -403,6 +416,9 @@ else
 STANDALONE_CFLAGS_$(1) = $$(STANDALONE_LIB_CFLAGS)
 endif
 
+# The packages of those libraries, which come to the root with this one.
+STANDALONE_ROOT_NEEDS += $(foreach req,$(5),$(if $(call standalone_makeable_so,$(req)),$(notdir $(call standalone_required_dir,$(req)))))
+
 # The required shared libraries whose packages are in the tree, each made once if missing.
 $(foreach req,$(5),$(if $(call standalone_makeable_so,$(req)),$(call STANDALONE_REQUIRED_RULE,$(call standalone_required_so,$(req)),$(call standalone_required_dir,$(req)))))
 
@@ -436,17 +452,17 @@ $$(STANDALONE_OBJECTS_STAMP_$(1)): FORCE
 	$$(Q)if cmp -s $$@.tmp $$@; then rm -f $$@.tmp; else mv -f $$@.tmp $$@; fi
 
 # A program: linked against the C library (libc.so, or its archives when
-# static), with its mode recorded for the root.  A package's Makefile may
+# static), and put in the root with its mode.  A package's Makefile may
 # give one of its programs more objects and link options (the single
 # program's), in STANDALONE_LINK_OBJECTS_name and STANDALONE_LINK_FLAGS_name
 # before the declaration.
 ifeq ($(7)$(call standalone_in_single,$(7),$(6)),program)
 STANDALONE_OUTPUT_$(1) = $$(STANDALONE_BUILD_DIR)/$(10)/$(1)
+STANDALONE_ROOT_FILES += /$(10)/$(1):$(6):$(10)/$(1)
 $$(STANDALONE_OUTPUT_$(1)): $$(STANDALONE_OBJECTS_$(1)) $$(STANDALONE_OBJECTS_STAMP_$(1)) $$(STANDALONE_LINK_OBJECTS_$(1)) | $$(addprefix $$(STANDALONE_DYNAMIC_DIR)/,$(call standalone_makeable_so,$(5)))
 	$$(call standalone_log,LD,$(10)/$(1))
 	$$(Q)mkdir -p "$$(@D)" "$$(STANDALONE_WORK_DIR_$(1))"
 	$$(Q)$$(CC) $$(STANDALONE_LDFLAGS_$(1)) $$(STANDALONE_LINK_FLAGS_$(1)) "$$(STANDALONE_CRT_$(1))" $$(STANDALONE_OBJECTS_$(1)) $$(STANDALONE_LINK_OBJECTS_$(1)) -L"$$(STANDALONE_DYNAMIC_DIR)" -Wl,-rpath-link,"$$(STANDALONE_DYNAMIC_DIR)" $$(STANDALONE_REQ_LIBS_$(1)) $$(STANDALONE_LIBS_$(1)) -o $$@
-	$$(Q)printf '%s %s\n' "/$(10)/$(1)" "$(6)" > "$$(STANDALONE_WORK_DIR_$(1))/mode"
 endif
 
 #
@@ -486,6 +502,7 @@ endif
 # A shared library: in the dynamic directory, and a copy among the libraries.
 ifeq ($(7),shared-library)
 STANDALONE_OUTPUT_$(1) = $$(STANDALONE_DYNAMIC_DIR)/$(2).so
+STANDALONE_ROOT_FILES += $(if $(filter usr/lib,$(10)),/usr/lib/$(2).so:0755:usr/lib/$(2).so,/lib/$(2).so:0755:dynamic/$(2).so)
 $$(STANDALONE_OUTPUT_$(1)): $$(STANDALONE_OBJECTS_$(1)) $$(STANDALONE_OBJECTS_STAMP_$(1)) $$(wildcard exports.map) | $$(addprefix $$(STANDALONE_DYNAMIC_DIR)/,$(call standalone_makeable_so,$(5)))
 	$$(call standalone_log,SHLIB,$(2).so)
 	$$(Q)mkdir -p "$$(@D)" "$$(STANDALONE_LIB_DIR)"
@@ -522,15 +539,9 @@ endif
 STANDALONE_DATA_OUTPUTS_$(1) :=
 $(foreach entry,$(8),$(call STANDALONE_DATA_RULE,$(1),$(patsubst /lib/terminfo/%,/share/terminfo/%,$(firstword $(subst =, ,$(entry)))),$(word 2,$(subst =, ,$(entry)))))
 
-# The package is built: the stamps the top-level build reads.
+# What the declaration makes is built.
 .PHONY: standalone-build-$(1)
 standalone-build-$(1): $$(STANDALONE_OUTPUT_$(1)) $$(STANDALONE_DATA_OUTPUTS_$(1))
-	$$(Q)mkdir -p "$$(STANDALONE_WORK_DIR_$(1))"
-	$$(Q)touch "$$(STANDALONE_WORK_DIR_$(1))/.stamp"
-	$$(Q)if test -n "$$(notdir $$(CURDIR))" && test "$$(notdir $$(CURDIR))" != "$(1)"; then \
-		mkdir -p "$$(STANDALONE_BUILD_DIR)/packages/$$(notdir $$(CURDIR))"; \
-		touch "$$(STANDALONE_BUILD_DIR)/packages/$$(notdir $$(CURDIR))/.stamp"; \
-	fi
 build: standalone-build-$(1)
 
 # A package or custom type's own target, which its Makefile defines, is built too.
@@ -587,6 +598,9 @@ standalone-clean-$(1):
 clean: standalone-clean-$(1)
 endef
 
+# A data file's mode in the root: a script in a directory of programs runs.
+standalone_data_mode = $(if $(filter /bin/% /sbin/% /usr/bin/% /usr/sbin/% /usr/libexec/%,$(1)),0755,0644)
+
 #
 # One data file: (1) package, (2) destination, (3) source from the top of
 # the tree or absolute.  It is copied into the build when its source
@@ -598,6 +612,7 @@ endef
 #
 define STANDALONE_DATA_RULE
 STANDALONE_DATA_OUTPUTS_$(1) += $$(STANDALONE_BUILD_DIR)$(2)
+STANDALONE_ROOT_FILES += $(2):$(call standalone_data_mode,$(2)):$(patsubst /%,%,$(2))
 $$(STANDALONE_BUILD_DIR)$(2): $(if $(filter /%,$(3)),$(3),$$(REPO_ROOT)/$(3))
 	$$(call standalone_log,DATA,$(2))
 	$$(Q)mkdir -p "$$(@D)"
@@ -641,7 +656,7 @@ $(foreach prog,$(PROGS),$(eval $(call STANDALONE_RULES,$(prog),$(prog),$($(prog)
 .PHONY: all build install clean FORCE
 FORCE:
 
-all: build
+all: build standalone-package-record
 
 # The sources are prepared before anything a declaration adds to build.
 build: patch
@@ -696,6 +711,46 @@ standalone-install-manpages: standalone-manpages
 		$(INSTALL) -m 0644 "$$page" "$(DESTDIR)$(STANDALONE_INSTALL_MANDIR)/man$$section/$$name"; \
 	done
 install: standalone-install-manpages
+
+################################################
+# The records
+################################################
+
+# This package's directory among the packages' (a program's own carries the program's name).
+STANDALONE_PACKAGE_DIR := $(STANDALONE_BUILD_DIR)/packages/$(notdir $(CURDIR))
+
+$(STANDALONE_PACKAGE_DIR):
+	$(Q)mkdir -p "$@"
+
+# The end of a line of the record.
+define standalone_newline
+
+
+endef
+
+# The manual pages, at the same place in the root as in the build directory.
+standalone_man_path = usr/share/man/man$(patsubst .%,%,$(suffix $(1)))/$(notdir $(1))
+STANDALONE_ROOT_PAGES = $(foreach page,$(STANDALONE_MAN_PAGES),/$(call standalone_man_path,$(page)):0644:$(call standalone_man_path,$(page)))
+
+# Whether make only shows its commands (-n), and so may write nothing.
+STANDALONE_DRY_RUN := $(findstring n,$(firstword -$(MAKEFLAGS)))
+
+#
+# The record of what this package puts in the root: a line "file
+# PATH:MODE:SOURCE" for each file, and a line "need PACKAGE" for each package
+# that makes a library it requires (mk/tools/rootfs-packages.py reads it).
+# make writes it itself, since the list may be longer than a command's
+# argument may be.  It comes after everything the package makes, and is
+# replaced as a whole.  The package's stamp is the top-level build's to touch
+# (mk/userland.mk), after this make has run to its end.
+#
+standalone_record_lines = $(subst $(standalone_newline)$(standalone_space),$(standalone_newline),$(foreach entry,$(2),$(1) $(entry)$(standalone_newline)))
+STANDALONE_ROOT_RECORD = $(call standalone_record_lines,file,$(STANDALONE_ROOT_FILES) $(STANDALONE_ROOT_PAGES))$(call standalone_record_lines,need,$(sort $(STANDALONE_ROOT_NEEDS)))
+
+.PHONY: standalone-package-record
+standalone-package-record: build | $(STANDALONE_PACKAGE_DIR)
+	$(if $(STANDALONE_DRY_RUN),,$(file >$(STANDALONE_PACKAGE_DIR)/root-files.tmp,$(STANDALONE_ROOT_RECORD)))
+	$(Q)mv -f "$(STANDALONE_PACKAGE_DIR)/root-files.tmp" "$(STANDALONE_PACKAGE_DIR)/root-files"
 
 #
 # The record of the programs this package puts in the single program,

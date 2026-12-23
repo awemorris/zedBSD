@@ -105,6 +105,19 @@ $(PACKAGE_CONFIG_STAMP): FORCE_PACKAGE_CONFIG
 	@$(if $(ZEDBSD_CONFIGMK),cat "$(ZEDBSD_CONFIGMK)" >> $@.tmp)
 	@if cmp -s $@.tmp $@; then rm -f $@.tmp; else mv -f $@.tmp $@; fi
 
+# A package's make runs again when a file of its directory changes, and also
+# when one is added or taken away: taking one away leaves nothing newer than
+# the stamp, so the list of the files is kept beside it (sources).  The names
+# of the packages made before it are kept as well (needs): the root takes a
+# package together with those (mk/rootfs.mk).  The rules between the stamps
+# below decide them, so a change of this file runs every package's make again.
+# The stamp comes last, after a make that ran to its end.
+.PHONY: FORCE_PACKAGE_SOURCES
+FORCE_PACKAGE_SOURCES:
+
+# Whether make only shows its commands (-n), and so may write nothing.
+PACKAGE_DRY_RUN := $(findstring n,$(firstword -$(MAKEFLAGS)))
+
 define PROGRAM_RULE
 _CHILD_DIRS_$(1) := $$(filter $(1)%/,$$(filter-out $(1),$$(ALL_PROGRAM_DIRS)))
 _CHILD_SRCS_$(1) := $$(foreach c,$$(_CHILD_DIRS_$(1)),$$(wildcard $$(c)* $$(c)*/* $$(c)*/*/*) $$(patsubst %/,%,$$(c)))
@@ -112,9 +125,21 @@ _ALL_SRCS_$(1) := $$(wildcard $(1)* $(1)*/* $(1)*/*/*)
 _DIR_NAMES_$(1) := $$(patsubst %/.,%,$$(wildcard $$(addsuffix /.,$$(_ALL_SRCS_$(1)))))
 _PKG_SRCS_$(1) := $$(filter-out $$(_CHILD_SRCS_$(1)) $$(_DIR_NAMES_$(1)),$$(_ALL_SRCS_$(1)))
 
-$$(BUILD)/packages/$(notdir $(patsubst %/,%,$(1)))/.stamp: $$(_PKG_SRCS_$(1)) userland/base/package.mk $$(PACKAGE_CONFIG_STAMP)
+_PKG_DIR_$(1) := $$(BUILD)/packages/$(notdir $(patsubst %/,%,$(1)))
+
+# The package's files are not the ones its make last ran with.
+ifneq ($$(file <$$(_PKG_DIR_$(1))/sources),$$(_PKG_SRCS_$(1)))
+$$(_PKG_DIR_$(1))/.stamp: FORCE_PACKAGE_SOURCES
+endif
+
+$$(_PKG_DIR_$(1)):
+	@mkdir -p $$@
+
+$$(_PKG_DIR_$(1))/.stamp: $$(_PKG_SRCS_$(1)) userland/base/package.mk mk/userland.mk $$(PACKAGE_CONFIG_STAMP) | $$(_PKG_DIR_$(1))
+	$$(if $$(PACKAGE_DRY_RUN),,$$(file >$$(@D)/sources.tmp,$$(_PKG_SRCS_$(1))))
 	@$$(MAKE) -C $(1) $$(SUBMAKE_CONFIG) CC="$$(USERLAND_CC)" CPPFLAGS="$$(USER_CPPFLAGS)" CFLAGS="$$(USER_CFLAGS)" AS="$$(USERLAND_AS)" LD="$$(USERLAND_LD)" RANLIB="$$(USERLAND_RANLIB)" NM="$$(USERLAND_NM)" OBJCOPY="$$(USERLAND_OBJCOPY)" OBJDUMP="$$(USERLAND_OBJDUMP)" READELF="$$(USERLAND_READELF)" STRIP="$$(USERLAND_STRIP)" $$(USERLAND_AR_ARG)
-	@mkdir -p $$(dir $$@) && touch $$@
+	@printf '%s\n' '$$(sort $$(patsubst $$(BUILD)/packages/%/.stamp,%,$$(filter $$(BUILD)/packages/%/.stamp,$$^)))' > $$(@D)/needs
+	@mv -f $$(@D)/sources.tmp $$(@D)/sources && touch $$@
 
 .PHONY: $(1) $(patsubst %/,%,$(1))
 $(1) $(patsubst %/,%,$(1)): $$(BUILD)/packages/$(notdir $(patsubst %/,%,$(1)))/.stamp
