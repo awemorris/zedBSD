@@ -26,6 +26,9 @@
 #include <stdint.h>
 #include <stdio.h>
 
+/* The version of the tools: cc, cpp, as and ld are one set and share it. */
+#define ZC_VERSION	"0.1"
+
 /*
  * Diagnostics
  */

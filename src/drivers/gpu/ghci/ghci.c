@@ -388,14 +388,20 @@ ghci_fence_read(
 
 	/*
 	 * The two halves of the little-endian word: the high half is read
-	 * around the low one, so that a write between the reads is seen.
+	 * around the low one, so that a write between the reads is seen.  A
+	 * barrier between the reads keeps them in this order on a processor
+	 * that reorders loads.
 	 */
 	word = (volatile uint32_t *)(void *)device->fence_page->view;
 	high = word[1];
+	kern_io_read_barrier();
 	low = word[0];
+	kern_io_read_barrier();
 	again = word[1];
-	if (again != high)
+	if (again != high) {
+		kern_io_read_barrier();
 		low = word[0];
+	}
 
 	/*
 	 * Nothing the caller reads after the fence (the GPU's writes it
@@ -600,6 +606,8 @@ read_boot_caps(
 {
 	uint32_t *window;
 	uint32_t offset;
+	int has_walker;
+	int has_prot;
 	int has_cp;
 	int error;
 
@@ -621,6 +629,21 @@ read_boot_caps(
 		    error,
 		    (unsigned)ghci_read(device, GHCI_REG_BOOT_CAPS));
 		return error;
+	}
+
+	/*
+	 * A device with an MMU must report no protection table.  One that
+	 * reports both runs on the MMU alone, and only the log says so.
+	 *
+	 * Values referenced: lumiere-gpu f7e0e755 ghci.md (section 3.2.0,
+	 * BOOT_CAPS[2] CAP_PROT, permitted only when CAP_MMU is 0).
+	 */
+	has_walker = ghci_caps_has(&device->caps, GHCI_HAS_HW_WALKER);
+	has_prot = ghci_caps_has(&device->caps, GHCI_HAS_PROT);
+	if (has_walker && has_prot) {
+		kern_logf("ghci: %s: both an MMU and a protection table reported (BOOT_CAPS %08x); the MMU used\n",
+		    device->name,
+		    (unsigned)device->caps.boot_caps);
 	}
 
 	/* A display without a command processor is not driven: every display change goes through the ring. */

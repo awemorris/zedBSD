@@ -8,8 +8,9 @@
 /*
  * Host test of the SPIR-V parser (src/drivers/gpu/compiler/spirv.c) on a
  * block read through a dynamic index whose decorations put a word past
- * the 32-bit offsets of a block: an ArrayStride of 2^31, or a member
- * Offset of 0xFFFFFFF8.  Each such module is refused with EINVAL, and
+ * the 32-bit offsets of a block: an ArrayStride of 2^31, a member
+ * Offset of 0xFFFFFFF8, or one of 0xFFFFFFC0, whose last word starts at
+ * 0xFFFFFFFC and ends past them.  Each such module is refused with EINVAL, and
  * every allocation of the parse is given back (the parser runs in the
  * kernel, and a module comes from a user of the device node, who may
  * send it again and again).  The same modules with the decorations glslc
@@ -179,7 +180,10 @@ main(void)
 		  0x200000U, EINVAL },
 		{ "push constant ArrayStride 2^31, every feature", push_module, sizeof(push_module) / 4U, PATCH_ARRAY_STRIDE, 0x80000000U,
 		  0xffffffffU, EINVAL },
-		{ "push constant Offset 0xFFFFFFF8", push_module, sizeof(push_module) / 4U, PATCH_MEMBER_OFFSET, 0xfffffff8U, 0U, EINVAL }
+		{ "push constant Offset 0xFFFFFFF8", push_module, sizeof(push_module) / 4U, PATCH_MEMBER_OFFSET, 0xfffffff8U, 0U, EINVAL },
+		{ "uniform Offset 0xFFFFFFC0", uniform_module, sizeof(uniform_module) / 4U, PATCH_MEMBER_OFFSET, 0xffffffc0U, 0U, EINVAL },
+		{ "uniform Offset 0xFFFFFFB0", uniform_module, sizeof(uniform_module) / 4U, PATCH_MEMBER_OFFSET, 0xffffffb0U, 0U, 0 },
+		{ "push constant Offset 0xFFFFFFC0", push_module, sizeof(push_module) / 4U, PATCH_MEMBER_OFFSET, 0xffffffc0U, 0U, EINVAL }
 	};
 	unsigned failed;
 	unsigned index;

@@ -66,6 +66,13 @@
 /* How long after a commit the next waits for a present before it is made anyway (two frames), in microseconds. */
 #define FRONT_COMMIT_WAIT_US	(2 * FRONT_FRAME_US)
 
+/*
+ * How many animation frames in a row have their chance by the clock, the page changing nothing in them, before the
+ * picture shown is presented again for the next one: the presents of a window that is not seen do not come, and its
+ * page's animation frames then stop.
+ */
+#define FRONT_TICKS_MAX		60U
+
 /* The stack of the script thread: the interpreter's recursion and the collector's scan of it. */
 #define FRONT_STACK_64		(8U * 1024U * 1024U)
 #define FRONT_STACK_32		(2U * 1024U * 1024U)
@@ -246,8 +253,12 @@ struct front_note {
  * when the latest frame was committed (commit_us, 0 before the first) and
  * whether a present came since (present_seen, 1 before the first frame:
  * a frame owed waits for the drawing thread's next present, or for a short
- * while to pass, and is not made at every round).  The program's thread's
- * alone: shown (the state its getters read, replaced in
+ * while to pass, and is not made at every round), and the chance an
+ * animation frame has by the clock when the window shows the page as it is
+ * already, for which nothing is drawn and no present comes: when it is due
+ * (tick_us, 0 for none), how many came since the last present (ticks) and
+ * when the last chance, a present or one of these, was (chance_us).  The
+ * program's thread's alone: shown (the state its getters read, replaced in
  * browser_view_process), the copy of the options and callbacks and
  * place_sent (the number of the last placement it made, a scroll or a
  * shift past an end).  The script thread's alone also place_done, the
@@ -319,6 +330,9 @@ struct view_front {
 	uint64_t input_wait_ns;
 	int64_t commit_us;
 	int present_seen;
+	int64_t tick_us;
+	int64_t chance_us;
+	unsigned ticks;
 	uint64_t drawn_serial;
 	int64_t drawn_input_us;
 	int64_t drawn_place_us;
@@ -346,6 +360,7 @@ static int front_commit(struct view_front *front, unsigned width, unsigned heigh
 static int front_commit_shown(struct view_front *front, const struct view_commit *old, const struct view_commit *commit);
 static int front_commit_allowed(struct view_front *front, const struct view_snapshot *next, int64_t now);
 static void front_commit_deadline(struct view_front *front, int *timeout);
+static void front_tick_deadline(struct view_front *front, int *timeout);
 static int front_push(struct browser_view *view, struct front_item *item);
 static int front_input_kind(int kind);
 static int front_input_demand(const struct front_item *item);
@@ -2208,6 +2223,15 @@ front_loop(
 			if (view_animation_waiting(front->view))
 				wb_stats_add(WB_STAT_SHELL_PRESENT_RAF_US, wb_stats_now_us() - opportunity_us);
 			front->present_seen = 1;
+			front->tick_us = 0;
+			front->ticks = 0;
+			front->chance_us = opportunity_us;
+			view_frame_opportunity(front->view);
+		} else if (front->tick_us != 0 && wb_stats_now_us() >= front->tick_us) {
+			/* The time of the animation frames of a page the window shows as it is came: they are due with no present. */
+			front->chance_us = front->tick_us;
+			front->tick_us = 0;
+			front->ticks++;
 			view_frame_opportunity(front->view);
 		}
 
@@ -2233,6 +2257,7 @@ front_loop(
 		if (front->settling != NULL)
 			front_settled(front, &timeout);
 		front_commit_deadline(front, &timeout);
+		front_tick_deadline(front, &timeout);
 
 		/*
 		 * Nothing queued and no timer soon: a collection the page's
@@ -2246,6 +2271,7 @@ front_loop(
 				if (front->settling != NULL)
 					front_settled(front, &timeout);
 				front_commit_deadline(front, &timeout);
+				front_tick_deadline(front, &timeout);
 			}
 		}
 
@@ -2505,6 +2531,7 @@ front_publish(
 	int shown;
 	int deferred;
 	int waiting;
+	int again;
 	int wake;
 	int error;
 
@@ -2521,7 +2548,7 @@ front_publish(
 	}
 	next.scroll_done = front->scroll_done;
 
-	/* An animation frame waits for a present, which only a committed frame brings. */
+	/* An animation frame waits for a present, which only a committed frame brings (or for its time, when the frame is shown already). */
 	waiting = view_animation_waiting(front->view);
 	if (waiting)
 		front->dirty = 1;
@@ -2551,20 +2578,31 @@ front_publish(
 
 	/*
 	 * A committed frame at the view's size, when the page changed and the drawing thread is ready for one; one the
-	 * window shows already (the drawing thread drew its scene at its scroll) is not drawn again, unless an animation
-	 * frame waits for its present.
+	 * window shows already (the drawing thread drew its scene at its scroll) is not drawn again.  An animation frame
+	 * that waits then has its chance a frame's time after the last one; but the frame is drawn again for its present
+	 * when no present came since the latest frame, and once in a while.
 	 */
+	again = waiting && (!front->present_seen || front->ticks >= FRONT_TICKS_MAX);
 	painted = 0;
 	shown = 0;
 	deferred = 0;
 	if (front->dirty || front->latest == NULL || front->latest->width != next.width || front->latest->height != next.height) {
 		if (front_commit_allowed(front, &next, started)) {
-			error = front_commit(front, next.width, next.height, next.scale, waiting ? NULL : &shown);
+			error = front_commit(front, next.width, next.height, next.scale, again ? NULL : &shown);
 			if (error == 0)
 				painted = 1;
 		} else {
 			deferred = 1;
 		}
+	}
+
+	/* The time of the chance of the animation frame that waits, when no present comes for it. */
+	if (!waiting || (painted && !shown)) {
+		front->tick_us = 0;
+	} else if (shown && front->tick_us == 0) {
+		front->tick_us = front->chance_us + FRONT_FRAME_US;
+		if (front->tick_us < started)
+			front->tick_us = started;
 	}
 
 	/* Inputs that no frame took, and none will (no frame is owed), are counted as such: the page did not change for them. */
@@ -2880,6 +2918,26 @@ front_commit_deadline(
 	/* The milliseconds left of the wait, rounded up, and the sooner of it and the bound there is. */
 	now = wb_stats_now_us();
 	wait = (front->commit_us + FRONT_COMMIT_WAIT_US - now + 999) / 1000;
+	if (wait < 0)
+		wait = 0;
+	if (*timeout < 0 || wait < *timeout)
+		*timeout = (int)wait;
+}
+
+/* Bounds the next wait (timeout, -1 for none) by when the animation frames of a page the window shows as it is are due. */
+static void
+front_tick_deadline(
+	struct view_front *front,
+	int *timeout)
+{
+	int64_t wait;
+
+	/* None waits for its time. */
+	if (front->tick_us == 0)
+		return;
+
+	/* The milliseconds left, rounded up, and the sooner of it and the bound there is. */
+	wait = (front->tick_us - wb_stats_now_us() + 999) / 1000;
 	if (wait < 0)
 		wait = 0;
 	if (*timeout < 0 || wait < *timeout)

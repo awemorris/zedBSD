@@ -1,12 +1,16 @@
 #!/usr/bin/env python3
-"""Draws the desktop's bundled wallpapers (ws089-p009).
+"""Draws the desktop's bundled wallpapers, on a host.
 
     userland/desktop/wallpapers/generate.py OUTDIR [--width=1920] [--height=1080] [--preview=PNG]
 
 Each picture is a quiet gradient with a few soft, blurred shapes in the desktop's look (pale sky blues, young greens,
-warm light), written as a PNG named after it, e.g. OUTDIR/Aurora.png (ws138-p002: 8-bit RGB, each row filtered by
-the best of the five filters, zlib level 9, through ppm-to-png.py's write_png); the Wallpaper page of Settings shows
-the file's name without .png.  The pictures are not kept in git: the image builds make them.
+warm light), written as a PNG named after it, e.g. OUTDIR/Aurora.png (8-bit RGB, each row filtered by the best of
+the five filters, zlib level 9, through ppm-to-png.py's write_png); the Wallpaper page of Settings shows the file's
+name without .png.
+
+This is a tool of the host only: the pictures it draws are kept beside it and the builds install those files without
+running it.  After a change here, `make -C userland/desktop/wallpapers wallpapers-regenerate` writes them again, and
+`make -C userland/desktop/wallpapers wallpapers-check` fails unless the files kept are what it draws.
 
 Only the Python standard library is used.  A picture is drawn at a quarter of its size, where the shapes are
 smooth anyway, then enlarged bilinearly, with a faint fixed dither against banding, so the same command always

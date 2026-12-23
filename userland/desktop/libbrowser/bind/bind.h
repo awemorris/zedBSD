@@ -1167,6 +1167,9 @@ void bind_window_set_color_scheme(struct bind_window *window, int dark);
 void bind_window_set_lazy_pending(struct bind_window *window, size_t count);
 void bind_window_set_ready_state(struct bind_window *window, const char *state);
 int bind_window_update_ready_state(struct bind_window *window, const char *state);
+/* Fire the document's DOMContentLoaded and the window's load, keeping the moments before and after for the navigation entry.  Return the dispatch's status. */
+int bind_fire_dom_content_loaded(struct bind_window *window);
+int bind_fire_window_load(struct bind_window *window);
 void bind_window_set_load_ended(struct bind_window *window);
 /* Scrolls to the fragment of the document's URL after its parse (environment.c). */
 int bind_scroll_to_url_fragment(struct bind_window *window, int *present);
@@ -1354,5 +1357,24 @@ struct bind_resource_timing {
 
 /* Adds a resource entry to a window's performance buffer (environment.c); nothing when the window cannot take one.  Returns 0 or an errno value. */
 int bind_performance_resource(struct bind_window *window, const struct bind_resource_timing *resource);
+
+/* The moments of a document's life its navigation entry tells (environment.c). */
+enum {
+	BIND_MOMENT_DOM_LOADING,
+	BIND_MOMENT_DOM_INTERACTIVE,
+	BIND_MOMENT_CONTENT_LOADED_START,
+	BIND_MOMENT_CONTENT_LOADED_END,
+	BIND_MOMENT_DOM_COMPLETE,
+	BIND_MOMENT_LOAD_START,
+	BIND_MOMENT_LOAD_END,
+	BIND_MOMENT_COUNT
+};
+
+/* Keeps the window's time as a moment (a BIND_MOMENT_*) of its document, the first time only. */
+void bind_performance_moment(struct bind_window *window, int moment);
+/* Records the fetch of the window's document for its navigation entry, before its first script runs.  Returns 0 or an errno value. */
+int bind_performance_navigation(struct bind_window *window, const struct bind_resource_timing *resource, const char *type);
+/* Ends the load event for the navigation entry and tells its observers.  Returns 0 or an errno value. */
+int bind_performance_loaded(struct bind_window *window);
 
 #endif

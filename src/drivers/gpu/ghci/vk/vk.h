@@ -901,8 +901,8 @@ struct ghci_vk_framebuffer {
 /*
  * A VkQueryPool: its type, its queries, and its slots in the device's
  * data heap (16 bytes each: the result, then the availability word that
- * END_QUERY or a fence after WRITE_TIMESTAMP writes), where the host
- * reads them.
+ * END_QUERY or the WRITE_MEM after WRITE_TIMESTAMP writes), where the
+ * host reads them.
  */
 struct ghci_vk_query_pool {
 	uint32_t type;
@@ -910,7 +910,6 @@ struct ghci_vk_query_pool {
 	struct ghci_vk_heap_block *block;
 	uint32_t offset;
 	uint64_t va;
-	uint64_t bus;
 	uint8_t *view;
 };
 

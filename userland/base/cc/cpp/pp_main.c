@@ -76,6 +76,8 @@ enum option_kind {
 	OPTION_ANSI,
 	OPTION_WARNINGS_ARE_ERRORS,
 	OPTION_TRADITIONAL,
+	OPTION_VERBOSE,
+	OPTION_IDENTITY,
 	OPTION_IGNORED
 };
 
@@ -161,6 +163,8 @@ struct command_line {
 	int pedantic;
 	int pedantic_errors;
 	int line_markers;
+	int verbose;			/* -v: write the version line, then preprocess */
+	int identity;			/* --version: print the name, the version and the target, and stop */
 	const char *operands[2];
 	size_t operand_count;
 };
@@ -216,6 +220,8 @@ static const struct option_entry option_table[] = {
 	{ "-Werror", 0, OPTION_WARNINGS_ARE_ERRORS },
 	{ "-traditional", 0, OPTION_TRADITIONAL },
 	{ "-traditional-cpp", 0, OPTION_TRADITIONAL },
+	{ "-v", 0, OPTION_VERBOSE },
+	{ "--version", 0, OPTION_IDENTITY },
 	{ "-E", 0, OPTION_IGNORED }
 };
 
@@ -261,7 +267,7 @@ static const struct language_entry language_table[] = {
 	{ "none", LANGUAGE_BY_SUFFIX }
 };
 
-static int parse_arguments(int argc, char **argv, struct pp_options *options, const char **input, const char **output, int *line_markers, int *dump_macros, struct dependency_request *dependencies, struct zc_diag *diag);
+static int parse_arguments(int argc, char **argv, struct pp_options *options, const char **input, const char **output, int *line_markers, int *dump_macros, int *verbose, int *identity, struct dependency_request *dependencies, struct zc_diag *diag);
 static void usage(void);
 static int read_source_epoch(struct pp_options *options, struct zc_diag *diag);
 static int read_option(int argc, char **argv, int *index, struct command_line *command, struct zc_diag *diag);
@@ -300,6 +306,8 @@ main(
 	const char *output;
 	int line_markers;
 	int dump_macros;
+	int verbose;
+	int identity;
 	int status;
 	int write_error;
 	int exit_status;
@@ -308,13 +316,25 @@ main(
 	zc_diag_init(&diag, "cpp", NULL);
 
 	/* Reads the command line; a bad one is reported with the usage text. */
-	status = parse_arguments(argc, argv, &options, &input, &output, &line_markers, &dump_macros, &dependencies, &diag);
+	status = parse_arguments(argc, argv, &options, &input, &output, &line_markers, &dump_macros, &verbose, &identity, &dependencies, &diag);
 	if (status != 0) {
 		usage();
 		pp_options_free(&options);
 		zc_buf_free(&dependencies.targets);
 		return 2;
 	}
+
+	/* --version prints and stops: the input is not read and nothing is written to the output. */
+	if (identity != 0) {
+		zc_print_identity(stdout, zc_path_basename(argv[0]), options.target);
+		pp_options_free(&options);
+		zc_buf_free(&dependencies.targets);
+		return 0;
+	}
+
+	/* The version line comes before any message about the input. */
+	if (verbose != 0)
+		zc_print_version_line(stderr, zc_path_basename(argv[0]), options.target);
 
 	/* Takes the translation date from the environment when it is given; a bad value only warns. */
 	read_source_epoch(&options, &diag);
@@ -387,6 +407,8 @@ parse_arguments(
 	const char **output,
 	int *line_markers,
 	int *dump_macros,
+	int *verbose,
+	int *identity,
 	struct dependency_request *dependencies,
 	struct zc_diag *diag)
 {
@@ -466,6 +488,8 @@ parse_arguments(
 		*output = command.output;
 	*line_markers = command.line_markers;
 	*dump_macros = command.dump_macros;
+	*verbose = command.verbose;
+	*identity = command.identity;
 	*dependencies = command.dependencies;
 
 	/* Treats the input as assembler text when asked, or by its .S suffix unless C was asked for. */
@@ -729,6 +753,14 @@ read_option(
 
 	case OPTION_TRADITIONAL:
 		command->traditional = 1;
+		break;
+
+	case OPTION_VERBOSE:
+		command->verbose = 1;
+		break;
+
+	case OPTION_IDENTITY:
+		command->identity = 1;
 		break;
 
 	case OPTION_IGNORED:
@@ -1235,7 +1267,7 @@ usage(void)
 	      "           [-std=standard]\n", stderr);
 	fputs("           [-ansi] [-ffreestanding] [-fhosted] [-fopenmp] [-fno-openmp]\n"
 	      "           [-trigraphs | -fno-trigraphs] [-pedantic] [-pedantic-errors]\n"
-	      "           [-w] [-Werror]\n"
+	      "           [-w] [-Werror] [-v] [--version]\n"
 	      "           [-M | -MM | -MD | -MMD] [-MP] [-MF file] [-MT target] [-MQ target]\n"
 	      "           [-Wp,option,...] [-x assembler-with-cpp] [-o output] [input [output]]\n", stderr);
 }

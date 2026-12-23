@@ -896,6 +896,7 @@ struct layout_font_memo {
 	uint64_t serial;
 	const struct vm_string *families[CSS_FAMILIES_MAX];
 	int family_count;
+	uint32_t family_generics;
 	int weight;
 	int italic;
 	int default_face;
@@ -1144,6 +1145,8 @@ int layout_box_transform_differs(const struct layout_box *box, const struct css_
 int layout_box_paint_same(const struct layout_box *box, const struct layout_box *other);
 /* Gives a box the values a style of its element has of what is painted of it, and its transform (the box stays what it was made of, moved and scaled as a layout would): 0 or ENOMEM. */
 int layout_box_patch_paint(struct layout_tree *tree, struct layout_box *box, const struct css_style *from);
+/* Whether a box already has every value of what is painted of it but its transform that a style of its element has (layout_box_patch_paint would change nothing else). */
+int layout_box_paint_alike(const struct layout_box *box, const struct css_style *from);
 int layout_is_layered(const struct layout_box *box);
 /* The innermost positioned inline box around a piece of a block's lines up to the block, whose turn paints it (NULL: the block's painting). */
 const struct layout_box *layout_line_layer(const struct layout_box *piece, const struct layout_box *block);

@@ -3895,7 +3895,6 @@ script_document_stream_end(
 	void *context)
 {
 	struct page *page;
-	int canceled;
 	int error;
 
 	/* The written text is parsed: the document is interactive. */
@@ -3907,7 +3906,7 @@ script_document_stream_end(
 
 	/* The window's load being dispatched runs the rest. */
 	if (!page->window->load_ended && page->stream_in_load) {
-		error = bind_fire_event(page->window, &page->document->node, "DOMContentLoaded", BIND_EVENT_BUBBLES, &canceled);
+		error = bind_fire_dom_content_loaded(page->window);
 		if (error == 0 && page->stream_in_load)
 			error = bind_window_update_ready_state(page->window, "complete");
 		if (error == 0)
@@ -5070,7 +5069,6 @@ page_fire_load(
 	struct page *page)
 {
 	unsigned ends;
-	int canceled;
 	int present;
 	int error;
 
@@ -5088,7 +5086,7 @@ page_fire_load(
 	error = bind_window_update_ready_state(page->window, "interactive");
 	if (error != 0)
 		return error;
-	error = bind_fire_event(page->window, &page->document->node, "DOMContentLoaded", BIND_EVENT_BUBBLES, &canceled);
+	error = bind_fire_dom_content_loaded(page->window);
 
 	/* The time DOMContentLoaded was dispatched, for the view's marks. */
 	page->dcl_us = wb_stats_now_us();
@@ -5369,7 +5367,6 @@ static int
 page_fire_load_events(
 	struct page *page)
 {
-	int canceled;
 	int present;
 	double moved;
 	int error;
@@ -5389,7 +5386,7 @@ page_fire_load_events(
 	error = bind_window_update_ready_state(page->window, "complete");
 	if (error != 0)
 		return error;
-	error = bind_fire_event(page->window, NULL, "load", BIND_EVENT_DOCUMENT, &canceled);
+	error = bind_fire_window_load(page->window);
 	bind_window_set_load_ended(page->window);
 
 	/* The time the window's load was dispatched, for the view's marks. */

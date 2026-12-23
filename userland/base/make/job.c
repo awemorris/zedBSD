@@ -82,6 +82,9 @@ struct job {
 	long nanoseconds;
 };
 
+/* How many commands were started so far: run, shown by -n, or a touch of -t. */
+size_t make_commands_started;
+
 /*
  * The jobs that are running, newest first.  job_start adds a job and
  * job_end takes it out; the interrupt handler walks the list.
@@ -579,7 +582,12 @@ start_command(
 		command++;
 	}
 
+	/* An empty command does nothing, and is not shown. */
+	if (command[0] == '\0')
+		return 0;
+
 	/* With -n the command is shown; only a forced one also runs. */
+	make_commands_started++;
 	if (make_options.dry_run) {
 		printf("%s\n", command);
 		if (!force)
@@ -587,10 +595,6 @@ start_command(
 	} else if (!quiet) {
 		printf("%s\n", command);
 	}
-
-	/* An empty command does nothing. */
-	if (command[0] == '\0')
-		return 0;
 
 	/* Finds the shell of the global scope. */
 	context.scope = &make_global_scope;
