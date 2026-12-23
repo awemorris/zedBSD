@@ -573,6 +573,17 @@ The words
 and
 .B \-\-no\-fatal\-warnings
 may also begin with one hyphen.
+A name of more than one letter that takes a value
+.RB ( \-\-dynamic\-linker ,
+.BR \-soname ,
+.BR \-rpath ,
+.BR \-rpath\-link ,
+.BR \-\-hash\-style ,
+.BR \-\-version\-script ,
+.B \-\-export\-dynamic\-symbol\-list
+and
+.BR \-Map )
+may begin with one hyphen or with two.
 .TP
 .BI \-\-dynamic\-linker " path"
 .TQ
@@ -591,6 +602,8 @@ Without it the shared object has no name of its own.
 .BI \-rpath " dir"
 .TQ
 .BI \-R " dir"
+.TQ
+.BI \-R dir
 Record the directory as a place the loader searches for the shared objects of
 this one (as a
 .B DT_RUNPATH

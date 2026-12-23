@@ -821,6 +821,12 @@ struct dom_document {
 	struct vm_object *scripts_collection;
 	/* SameObject all retains the live list of every element rooted at this Document. */
 	struct vm_object *all_collection;
+	/* SameObject anchors retains the live list of the HTML a elements that have a name. */
+	struct vm_object *anchors_collection;
+	/* SameObject embeds (and plugins) retains the live list of the HTML embed elements. */
+	struct vm_object *embeds_collection;
+	/* SameObject applets retains the empty list scripts get. */
+	struct vm_object *applets_collection;
 	/* The current native inline stylesheet query retains its SameObject wrapper. */
 	struct vm_object *style_sheets;
 	/* The constructed sheets the document adopted (NULL: none). */
@@ -834,6 +840,9 @@ struct dom_document {
 	/* Loaded Documents own their final URL and normalized declared MIME essence. */
 	struct vm_string *resource_url;
 	struct vm_string *resource_mime;
+	/* What document.lastModified reads once last_modified_known: the response's Last-Modified time in milliseconds since 1970 (else the current time). */
+	double last_modified;
+	int last_modified_known;
 	/* What document.referrer reads (NULL: the empty string): the Referer the document's request carried. */
 	struct vm_string *referrer;
 	/*

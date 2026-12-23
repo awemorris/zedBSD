@@ -164,6 +164,51 @@ xml_document_destroy(
 	return;
 }
 
+/*
+ * Tells whether the units spell an XML Name: a NameStartChar and then
+ * NameChars (XML 1.0, Fifth Edition), with colons anywhere.
+ */
+int
+xml_name_is_valid(
+	const uint16_t *units,
+	size_t length)
+{
+	size_t offset;
+	size_t width;
+	uint32_t point;
+	int legal;
+
+	/* An empty string names nothing. */
+	if (length == 0)
+		return 0;
+
+	/* Each scalar must belong to its place; a surrogate without its pair belongs nowhere. */
+	offset = 0;
+	while (offset < length) {
+		point = units[offset];
+		width = 1;
+		if (point >= 0xd800U && point <= 0xdbffU) {
+			if (offset + 1U >= length)
+				return 0;
+			if (units[offset + 1U] < 0xdc00U || units[offset + 1U] > 0xdfffU)
+				return 0;
+			point = xml_scalar(units + offset, length - offset, &width);
+		}
+
+		/* The first scalar needs a name start character. */
+		if (offset == 0)
+			legal = xml_name_start(point);
+		else
+			legal = xml_name_char(point);
+		if (!legal)
+			return 0;
+		offset += width;
+	}
+
+	/* Succeeded: the whole string is a name. */
+	return 1;
+}
+
 /* Decodes only well-formed UTF8 scalar sequences and normalizes XML literal line endings. */
 static int
 xml_decode(

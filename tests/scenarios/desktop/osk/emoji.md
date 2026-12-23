@@ -14,6 +14,7 @@ flick の panel の「絵文字」tab から絵文字が欄に入ることを確
 
 ## 準備
 user で `textedit /tmp/aat-work/emoji.txt` を開いて本文を click。flick の panel を開く。
+session は `KL_LOG_TEXT=1` で起こす（下の確認が log の本文を読むため。無いと本文は `<byte 数>` になる）。
 
 ## 操作と確認
 1. 操作: 「絵文字」の tab を tap（panel の tools の 2 段目の 4 つ目）。

@@ -26,6 +26,7 @@
 #include "../picture/png-write.h"
 
 #include "userland/desktop/paths.h"
+#include "userland/desktop/typed-log.h"
 
 #include <errno.h>
 #include <limits.h>
@@ -1173,6 +1174,8 @@ main_drag(void)
 	int width;
 	int height;
 	int error;
+	char length_room[TYPED_LOG_ROOM];
+	const char *said_length;
 
 	/* What was asked, once. */
 	request = main_app.drag_request;
@@ -1189,7 +1192,8 @@ main_drag(void)
 			return;
 		error = kl_window_drag_text(main_window.kui, text, length, serial);
 		free(text);
-		pv_log("DND drag text bytes=%lu errno=%d", (unsigned long)length, error);
+		said_length = typed_log_bytes(length_room, length);
+		pv_log("DND drag text%s errno=%d", said_length, error);
 		return;
 	}
 

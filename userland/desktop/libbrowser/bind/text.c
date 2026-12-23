@@ -16,8 +16,10 @@
 #include <string.h>
 
 static int text_split(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
+static int text_whole_text(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static void text_unroot(struct vm_heap *heap, struct vm_cell **roots, unsigned count);
 static int text_this(struct vm_realm *realm, vm_value this_value, struct dom_character_data **text);
+static int text_is_text(const struct dom_node *node);
 static int text_data_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int text_data_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int text_length(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -77,6 +79,7 @@ const struct bind_interface bind_character_data_interface = {
 /* The attributes of Text, with Slottable's assignedSlot. */
 static const struct bind_attribute text_attributes[] = {
 	{ "assignedSlot", bind_assigned_slot_get, NULL },
+	{ "wholeText", text_whole_text, NULL },
 	{ NULL, NULL, NULL }
 };
 
@@ -406,6 +409,86 @@ text_this(
 
 	/* Succeeded: the node is found. */
 	*text = (struct dom_character_data *)node;
+	return 0;
+}
+
+/* Tells whether a node is a Text or a CDATA section, which wholeText joins. */
+static int
+text_is_text(
+	const struct dom_node *node)
+{
+	/* Comments and processing instructions break a run of text. */
+	if (node == NULL)
+		return 0;
+	if (node->type != DOM_TEXT && node->type != DOM_CDATA_SECTION)
+		return 0;
+
+	/* Succeeded: the node is text. */
+	return 1;
+}
+
+/* Reports the text of the node and the text nodes that touch it on both sides, in tree order (wholeText). */
+static int
+text_whole_text(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	const struct dom_character_data *data;
+	struct dom_node *node;
+	struct dom_node *walk;
+	struct vm_string *string;
+	struct wb_units units;
+	int is_text;
+	int error;
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The receiver must be text, not just character data. */
+	node = bind_node_of(this_value);
+	is_text = text_is_text(node);
+	if (!is_text) {
+		status = bind_throw_illegal(realm);
+		return status;
+	}
+
+	/* The first node of the run. */
+	walk = node;
+	for (;;) {
+		is_text = text_is_text(walk->previous);
+		if (!is_text)
+			break;
+		walk = walk->previous;
+	}
+
+	/* Each node's characters, forward to the end of the run. */
+	wb_units_init(&units);
+	error = 0;
+	while (error == 0) {
+		is_text = text_is_text(walk);
+		if (!is_text)
+			break;
+		data = (const struct dom_character_data *)walk;
+		error = wb_units_append(&units, data->data.data, data->data.length);
+		walk = walk->next;
+	}
+
+	/* The joined characters as a string. */
+	string = NULL;
+	if (error == 0)
+		string = vm_string_from_units(realm->heap, units.data, units.length);
+	wb_units_release(&units);
+	if (error != 0)
+		return error;
+	if (string == NULL)
+		return ENOMEM;
+
+	/* Succeeded: the whole text is reported. */
+	*result = vm_value_cell(string);
 	return 0;
 }
 

@@ -784,7 +784,8 @@ pp_write_macros(
  * Appends "#define name", the parameters and the replacement list of a macro, or the name alone.
  *
  * A function-like macro lists its parameters separated by commas, the
- * variable ones as "...".  The replacement list follows one space, which
+ * variable ones as "..." or, when the parameter has a name, as the name
+ * followed by "...".  The replacement list follows one space, which
  * an empty list also has, with one space where the definition had white
  * space.
  */
@@ -795,6 +796,7 @@ pp_append_definition(
 	int names_only)
 {
 	unsigned item;
+	int unnamed;
 
 	/* The name; -dN stops here. */
 	zc_buf_puts(out, "#define ");
@@ -808,10 +810,16 @@ pp_append_definition(
 		for (item = 0; item < macro->param_count; item++) {
 			if (item != 0)
 				zc_buf_putc(out, ',');
-			if (macro->variadic != 0 && item + 1 == macro->param_count)
-				zc_buf_puts(out, "...");
-			else
+			if (macro->variadic == 0 || item + 1 != macro->param_count) {
 				zc_buf_puts(out, macro->params[item]);
+				continue;
+			}
+
+			/* The variable parameter of "..." has no name of its own; a named one is written with its name before the dots. */
+			unnamed = strcmp(macro->params[item], "__VA_ARGS__");
+			if (unnamed != 0)
+				zc_buf_puts(out, macro->params[item]);
+			zc_buf_puts(out, "...");
 		}
 		zc_buf_putc(out, ')');
 	}

@@ -18,6 +18,8 @@
 
 #include "window.h"
 
+#include "userland/desktop/typed-log.h"
+
 #include <errno.h>
 #include <stdio.h>
 #include <string.h>
@@ -209,6 +211,8 @@ titlebar_state(
 	int index;
 	int asked;
 	int error;
+	char room[TYPED_LOG_ROOM];
+	const char *said;
 
 	/* The history's steps (Home always works), and the list of pages, checked while it is shown. */
 	window = titlebar->window->kui;
@@ -238,8 +242,9 @@ titlebar_state(
 			se_log("TITLEBAR focus-failed errno=%d", error);
 	}
 
-	/* The log line the tests read: the history's steps, the breadcrumb's last part, the query and the field given the keyboard now. */
-	se_log("TITLEBAR state back=%d forward=%d parts=%d last=%s sidebar=%d query=%s focus=%d", state->can_back, state->can_forward, state->part_count, state->parts[state->part_count - 1], state->sidebar, state->query, asked);
+	/* The log line the tests read: the history's steps, the breadcrumb's last part, the query (only when asked for) and the field given the keyboard now. */
+	said = typed_log_text(room, state->query);
+	se_log("TITLEBAR state back=%d forward=%d parts=%d last=%s sidebar=%d query=%s focus=%d", state->can_back, state->can_forward, state->part_count, state->parts[state->part_count - 1], state->sidebar, said, asked);
 
 	/* Succeeded: the titlebar shows the state. */
 	titlebar->shown = *state;
