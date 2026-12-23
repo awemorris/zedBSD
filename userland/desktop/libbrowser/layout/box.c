@@ -74,6 +74,7 @@ static void box_fonts_prepare(struct layout_tree *tree, const struct layout_tree
 static void box_fonts_prepare_box(struct layout_tree *tree, const struct layout_box *box);
 static int box_fonts_inline_level(const struct layout_box *box);
 static int box_positioned_inline(const struct layout_box *box);
+static int box_makes_context(const struct layout_box *box, const struct css_style *style);
 static void box_mark_below(struct layout_box *top);
 static int box_build_element(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, const struct css_style *parent_style, struct layout_box *parent, int depth);
 static int box_build_backdrop(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, const struct css_style *element_style, struct layout_box *parent);
@@ -1459,10 +1460,21 @@ int
 layout_makes_context(
 	const struct layout_box *box)
 {
-	const struct css_style *style;
+	return box_makes_context(box, box->style);
+}
 
+/*
+ * Tells whether a box would make a stacking context without an integer
+ * z-index with a style of its element in place of its own
+ * (layout_makes_context); what of the box decides which values apply (its
+ * kind, display and position) is read from the box.
+ */
+static int
+box_makes_context(
+	const struct layout_box *box,
+	const struct css_style *style)
+{
 	/* An inline box: what applies to it (containment does not, nor a transform unless it is positioned); a part of it between its blocks is inside the cut box. */
-	style = box->style;
 	if (box->kind == LAYOUT_INLINE) {
 		if (box->split_part == 3)
 			return 0;
@@ -4414,7 +4426,6 @@ layout_box_paint_patchable(
 	const struct css_style *from)
 {
 	struct css_style style;
-	int contained;
 
 	/* The box of a foreignObject is placed and transformed by its svg's layout, not by its element's style. */
 	if (box->svg_fo != NULL)
@@ -4426,11 +4437,14 @@ layout_box_paint_patchable(
 	if (box->split_of != NULL || box->split_style != NULL || box->split_lead != NULL || box->split_tail != NULL || box->split_part != 0)
 		return 0;
 
-	/* With the new opacity, the box makes a stacking context when it made one before (its other values are the layout's, which the element's style alone does not tell). */
+	/*
+	 * With the new opacity, the box makes a stacking context when it made one before (its other values are the layout's,
+	 * which the element's style alone does not tell), by what applies to the box: an inline box's transform does not
+	 * unless it is positioned.
+	 */
 	memcpy(&style, box->style, sizeof(style));
 	style.opacity = from->opacity;
-	contained = box_containment_applies(box);
-	if (css_style_makes_context(&style, contained) != css_style_makes_context(box->style, contained))
+	if (box_makes_context(box, &style) != layout_makes_context(box))
 		return 0;
 
 	/* A new transform. */
