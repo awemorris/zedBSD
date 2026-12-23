@@ -21,7 +21,10 @@
  * cases of that also look at the size: another open file's newer record is not
  * replaced by the older one.  A volume that stopped taking writes still reads,
  * and gives up what it can no longer write so that it can be unmounted.  The
- * sync and every file that was open then report that loss once.
+ * sync and every file that was open then report that loss once.  Each thing
+ * such a volume can have to give up -- a record a failed close left, the record
+ * of an open file, the cached sector and a chain not yet freed -- is also lost
+ * on its own, and reported.
  *
  * tests/fat-times-host-test.sh builds and runs it on FAT16 and FAT32.
  * The last line is "fat-times-host-test: ok".
@@ -99,6 +102,9 @@ static unsigned injected;
 /* Whether every write fails. */
 static int fail_all;
 
+/* The writes to a sector below this one fail; 0 lets them all through. */
+static uint64_t fail_below;
+
 /* The clock. */
 static time_t now;
 
@@ -170,7 +176,7 @@ disk_sector_transfer(struct disk *disk, uint64_t sector, uint32_t count,
 		return EIO;
 	if (write) {
 		writes++;
-		if (fail_all)
+		if (fail_all || sector < fail_below)
 			return EIO;
 		if (fail_at != 0 && sector <= fail_sector && fail_sector < sector + count) {
 			sector_writes++;
@@ -1298,6 +1304,126 @@ test_stopped_volume_pending(const struct layout *layout)
 	check_number("stopped, pending: stored size", (uint64_t)stored("far.txt").st_size, 1000);
 }
 
+/*
+ * Stops all writing of a volume with nothing left to give up: the writes of the
+ * table fail, both the change a new directory needs and its undoing.
+ */
+static void
+stop_clean(const struct layout *layout)
+{
+	struct inode_creation_request request;
+	struct componentname wanted;
+	struct inode *inode;
+	int error;
+
+	memset(&request, 0, sizeof(request));
+	request.origin = INODE_CREATION_USER;
+	request.type = INODE_DIR;
+	request.mode = 0755;
+	wanted = component("stopdir");
+	inode = NULL;
+
+	/* The tables lie below the root directory, which stays writable. */
+	fail_below = root_sector(layout);
+	error = mounted->m_root->i_op->mkdir(mounted->m_root, &wanted, &request, &inode);
+	fail_below = 0;
+	check_number("stopping: mkdir", (uint64_t)error, EIO);
+}
+
+/* The first sync of a volume that lost something says so; the next does not. */
+static void
+check_reported_once(const char *what)
+{
+	check_number(what, (uint64_t)fat_filesystem_type.sync(mounted), EIO);
+	check_number(what, (uint64_t)fat_filesystem_type.sync(mounted), 0);
+}
+
+/* A stopped volume that owes only the record a failed close left loses it. */
+static void
+test_only_pending(const struct layout *layout)
+{
+	struct file *second;
+	struct inode *filler;
+
+	(void)fail_far_close(layout, &second, 1);
+
+	/* A look at other sectors lets go of the one that waited in the cache. */
+	(void)shown("near.txt");
+	(void)shown("far.txt");
+	filler = find(mounted, "fill15.txt");
+	inode_release(filler);
+
+	stop_clean(layout);
+	check_reported_once("only pending: sync");
+	check_number("only pending: close", close_reporting(second), EIO);
+}
+
+/* So does one that owes only the record of an open file. */
+static void
+test_only_record(const struct layout *layout)
+{
+	struct file *file;
+
+	prepare(layout, "rec.txt");
+	file = open_file("rec.txt", 0);
+	write_file(file, 1000, 1000, 1);
+
+	stop_clean(layout);
+	check_reported_once("only record: sync");
+	check_number("only record: close", close_reporting(file), EIO);
+}
+
+/* So does one that owes only the cached sector. */
+static void
+test_only_sector(const struct layout *layout)
+{
+	struct inode *inode;
+	int error;
+
+	prepare(layout, "sec.txt");
+	inode = find(mounted, "sec.txt");
+
+	/* The truncate can neither be written nor be put back. */
+	fail_all = 1;
+	error = inode->i_op->truncate(inode, 0);
+	fail_all = 0;
+	check_number("only sector: truncate", (uint64_t)error, EIO);
+	inode_release(inode);
+
+	check_reported_once("only sector: sync");
+}
+
+/* So does one that owes only the chain of an unlinked file. */
+static void
+test_only_orphan(const struct layout *layout)
+{
+	struct componentname wanted;
+	struct inode *inode;
+
+	prepare(layout, "orp.txt");
+	inode = find(mounted, "orp.txt");
+	wanted = component("orp.txt");
+	must("unlink", mounted->m_root->i_op->unlink(mounted->m_root, &wanted));
+	must("sync", fat_filesystem_type.sync(mounted));
+
+	/* Freeing the chain fails, and so does taking the change back. */
+	fail_all = 1;
+	inode->i_op->reclaim(inode);
+	fail_all = 0;
+
+	check_reported_once("only orphan: sync");
+}
+
+/* A volume that stopped with nothing to give up reports no loss. */
+static void
+test_nothing_lost(const struct layout *layout)
+{
+	prepare(layout, "non.txt");
+
+	stop_clean(layout);
+	check_number("nothing lost: sync", (uint64_t)fat_filesystem_type.sync(mounted), 0);
+}
+
 int
 main(void)
 {
@@ -1329,6 +1455,11 @@ main(void)
 		test_stopped_volume,
 		test_stopped_volume_sync,
 		test_stopped_volume_pending,
+		test_only_pending,
+		test_only_record,
+		test_only_sector,
+		test_only_orphan,
+		test_nothing_lost,
 	};
 	size_t i;
 	size_t n;

@@ -106,5 +106,59 @@ mutate M16 'inode->i_mtime.tv_sec = status->st_mtim.tv_sec;
 # M17: a write-out does not remember the time it stored.
 mutate M17 'fat_inode(state->owner)->fi_stored_mtime = stored_mtime;' '(void)stored_mtime;'
 
+# A volume that stopped taking writes, and records a failed close left.
+
+# M18: the cached sector of a stopped volume is not dropped.
+mutate M18 'if (filesystem->read_only) {
+		fat_engine_invalidate(filesystem);' 'if (0) {
+		fat_engine_invalidate(filesystem);'
+# M19: a pending record that is dropped is not counted as lost.
+mutate M19 '			fat_file_slot_release(slot);
+			lost = 1;' '			fat_file_slot_release(slot);'
+# M20: nor is the record of an open file.
+mutate M20 '			if (slot->owner != NULL && (slot->owner->i_flags & INODE_DEAD) == 0)
+				lost = 1;' '			;'
+# M21: nor is the cached sector.
+mutate M21 'filesystem->lost_count++;' ';'
+# M22: nor is a chain that waited to be freed.
+mutate M22 'sizeof(mount_state->pending_orphans));
+		lost = 1;' 'sizeof(mount_state->pending_orphans));'
+# M23: a loss is reported again and again.
+mutate M23 '	*seen = mount_state->lost_count;' '	;'
+# M24: a record that owes nothing of its own leaves the pending one.
+mutate M24 'if (!state->directory_dirty && !due && older == NULL)' 'if (!state->directory_dirty && !due)'
+# M25: a newer record that was written leaves the pending one.
+mutate M25 '		fat_file_slot_release(older);
+
+		spin_unlock_irqrestore(&fat_pool_lock, irq);' '		spin_unlock_irqrestore(&fat_pool_lock, irq);'
+# M26: an open file does not start from the losses before it.
+mutate M26 '	slot->lost_seen = mount_state->lost_count;
+' ''
+# M27: a new open does not let the volume give up first.
+mutate M27 'mount_state = fat_mount_state(file->f_inode->i_mount);
+	fat_give_up(mount_state);' 'mount_state = fat_mount_state(file->f_inode->i_mount);'
+# M28: an fsync does not report the loss.
+mutate M28 'error = fat_report_loss(mount_state, &state->lost_seen);
+	} else if (file->f_inode != NULL &&' 'error = 0;
+	} else if (file->f_inode != NULL &&'
+# M29: a close does not report the loss.
+mutate M29 'error = fat_report_loss(mount_state, &state->lost_seen);
+		} else if (writable &&' 'error = 0;
+		} else if (writable &&'
+# M30: a second pending record leaves the first.
+mutate M30 '			if (older != NULL)
+				fat_file_slot_release(older);
+
+			state->pending_close = 1;' '			(void)older;
+			state->pending_close = 1;'
+# M31: an inode read again does not show what a failed close owes.
+mutate M31 'pending = fat_pending_close(state, lba, offset, NULL);' ';'
+# M32: a sync does not report the loss.
+mutate M32 'error = fat_report_loss(state, &state->lost_synced);' 'error = 0;'
+# M33: a sync does not let the volume give up first.
+mutate M33 '	/* A stopped volume has nothing left to write. */
+	fat_give_up(state);
+' ''
+
 echo "fat-times-host-test-mutations: $((n - survived)) of $n killed"
 [ "$survived" -eq 0 ]
