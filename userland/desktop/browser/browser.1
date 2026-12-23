@@ -62,6 +62,9 @@ Write the version (\fB0.1 (ws074)\fR).
 Write the usage.
 .SH ENVIRONMENT
 .TP
+\fBKL_LOG_TEXT\fR
+The window's diagnostic lines go into the session's log, which every program of the user can read, so by default they leave out what may hold what the user typed: a title, typed or handed text and a window's name are said by their lengths in bytes (\fB<\fR\fIn\fR\fB>\fR); an http or https address by its scheme and host, then \fB/\fR and the length of the rest of its path, with its user information, query and fragment said by their lengths (\fBhttps://example.com/<20>?<8>\fR); a file or about address by its path as well; another scheme by the scheme alone and the rest's length; a page's console line (\fBZBROWSER CONSOLE\fR) by its kind of error, the host and line it was made at, and its length; and a page that cannot be loaded by its origin. The window says once at its start which it does, as a \fBZBROWSER LOG\fR line. With \fBKL_LOG_TEXT=1\fR, or with \fBBROWSER_AUTOPILOT\fR set to a script that opens, the texts are written whole, after the script has ended too; the log then holds what pages write and where the user went. The headless modes write their console lines and messages whole, since they are the program's output. The path of a file is written by default too.
+.TP
 \fBBROWSER_STATS\fR
 If set and not empty, the window writes the counters of the view to standard output as it runs: a \fBZBROWSER MARK\fR line when a navigation reaches a mark, a \fBZBROWSER STATS\fR line with every counter once a second, and one \fBZBROWSER STATS final\fR line when the window closes. The \fBshell.\fR counters of the window's drawing follow those of the view.
 .TP

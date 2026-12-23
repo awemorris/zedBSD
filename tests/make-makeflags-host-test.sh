@@ -382,6 +382,17 @@ printf 'all: ; @echo "sub [$(B)]"\n' >"$D/sub.mk"
 expect "options make does not have" "$D" "[]
 sub [2]"
 
+# A value that goes on in the last word of the one make wrote, without a
+# blank, is a new one: the make that $(shell) runs gets the longer word.
+makefile glued <<'EOF'
+MAKEFLAGS := $(MAKEFLAGS)2
+$(info $(shell $(MAKE) -f sub.mk))
+all: ; @:
+EOF
+echo 'all: ; @echo "$(A)"' >"$D/sub.mk"
+expect "a value added to without a blank, for \$(shell)" "$D" "12" \
+    --no-print-directory A=1
+
 # -I, -w and --no-print-directory reach a recursive make, also one more
 # level down.
 makefile inherit <<'EOF'

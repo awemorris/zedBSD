@@ -311,9 +311,6 @@ void sched_notify_task(hal_task_t task) { (void)task; }
 void sandbox_free(struct sandbox *sandbox) { (void)sandbox; }
 int signal_send_process(struct process *process, int signo)
 { (void)process; (void)signo; return 0; }
-void
-signal_discard_process(struct process *process, sigset_t set)
-{ (void)process; (void)set; }
 void signal_kill_thread_locked(struct thread *thread) { (void)thread; }
 int signal_cred_may_send(const struct ucred *sender_cred,
     struct process *target)

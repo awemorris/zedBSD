@@ -118,6 +118,7 @@ static void geometry_reveal(struct bind_window *window, struct dom_element *elem
 static void geometry_element_scroll(struct bind_window *window, struct dom_element *element, double x, int given_x, double y, int given_y);
 static double geometry_element_zoom(struct bind_window *window, struct dom_element *element);
 static int geometry_is_root(const struct bind_window *window, const struct dom_element *element);
+static void geometry_scroll_current(struct bind_window *window, double *x, double *y);
 static void geometry_scroll(const struct bind_window *window, double *x, double *y);
 static double geometry_round(double value);
 static int geometry_measure_zoomed(int part, int root);
@@ -1578,9 +1579,9 @@ bind_window_scroll_x(
 	UNUSED_PARAMETER(args);
 	UNUSED_PARAMETER(count);
 
-	/* The document's scroll. */
+	/* The document's scroll, held within what it scrolls over now. */
 	window = bind_window_of(realm);
-	geometry_scroll(window, &scroll_x, &scroll_y);
+	geometry_scroll_current(window, &scroll_x, &scroll_y);
 
 	/* Succeeded: across. */
 	*result = vm_value_number(scroll_x);
@@ -1604,9 +1605,9 @@ bind_window_scroll_y(
 	UNUSED_PARAMETER(args);
 	UNUSED_PARAMETER(count);
 
-	/* The document's scroll. */
+	/* The document's scroll, held within what it scrolls over now. */
 	window = bind_window_of(realm);
-	geometry_scroll(window, &scroll_x, &scroll_y);
+	geometry_scroll_current(window, &scroll_x, &scroll_y);
 
 	/* Succeeded: down. */
 	*result = vm_value_number(scroll_y);
@@ -1702,17 +1703,17 @@ geometry_measure(
 			value = box.border_left;
 		break;
 	case GEOMETRY_SCROLL_TOP:
-		/* The root scrolls with the document; another element by what it was scrolled to. */
+		/* The root scrolls with the document; another element by what it was scrolled to, while its box scrolls (the place is kept while it does not). */
 		if (root)
 			value = scroll_y;
-		else if (found && box.block)
+		else if (found && box.block && box.scrolls)
 			value = element->scroll_y;
 		break;
 	case GEOMETRY_SCROLL_LEFT:
-		/* The root scrolls with the document; another element by what it was scrolled to. */
+		/* The root scrolls with the document; another element by what it was scrolled to, while its box scrolls. */
 		if (root)
 			value = scroll_x;
-		else if (found && box.block)
+		else if (found && box.block && box.scrolls)
 			value = element->scroll_x;
 		break;
 	case GEOMETRY_OFFSET_WIDTH:
@@ -2021,6 +2022,34 @@ geometry_element_zoom(
 	if (!geometry_box(window, element, &box) || !(box.zoom > 0.0))
 		return 1.0;
 	return box.zoom;
+}
+
+/*
+ * Finds how far the document is scrolled once it is laid out as it now is: a
+ * place past the start of the scroll range may be past its end, so the layout
+ * is brought up to date first (a page at its top needs none).
+ */
+static void
+geometry_scroll_current(
+	struct bind_window *window,
+	double *x,
+	double *y)
+{
+	struct bind_box box;
+	struct dom_node *root;
+
+	/* The origin is within any range. */
+	geometry_scroll(window, x, y);
+	if (*x == 0.0 && *y == 0.0)
+		return;
+
+	/* The root element's box has the page laid out. */
+	for (root = window->document->node.first_child; root != NULL && root->type != DOM_ELEMENT; root = root->next)
+		continue;
+	if (root == NULL)
+		return;
+	(void)geometry_box(window, (struct dom_element *)root, &box);
+	geometry_scroll(window, x, y);
 }
 
 /* Finds how far the document is scrolled, in CSS pixels (0 when the host does not say). */
@@ -3215,8 +3244,9 @@ bind_note_scroll(
 }
 
 /*
- * Notes that the page moved a document's scroll itself, to keep the content it shows in its place.  Its scrollend is due
- * at once, unless a scroll of the user's has not settled yet: that one goes on, and has the one scrollend of both.
+ * Notes that the page moved a document's or an element's scroll itself, to keep the content it shows in its place or
+ * within what it scrolls over.  Its scrollend is due at once, unless a scroll of the user's has not settled yet: that
+ * one goes on, and has the one scrollend of both.
  */
 int
 bind_note_scroll_kept(
@@ -3227,7 +3257,9 @@ bind_note_scroll_kept(
 	int user;
 
 	/* Tells whether the user's scroll is under way. */
-	window = ((const struct dom_document *)target)->view;
+	window = target->document != NULL ? target->document->view : NULL;
+	if (target->type == DOM_DOCUMENT)
+		window = ((const struct dom_document *)target)->view;
 	user = window != NULL && geometry_scroll_find(window, target, BIND_SCROLL_SETTLING, &index);
 
 	/* Noted as a part of that scroll, or as one of its own. */

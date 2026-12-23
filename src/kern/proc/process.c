@@ -1908,67 +1908,6 @@ process_free_mem(
 }
 
 /*
- * Waits for one child process to exit and reaps it.
- */
-int
-process_wait(
-	struct process *process,
-	int *status)
-{
-	struct thread *thread;
-	unsigned long irq;
-	int error;
-	int thread_status;
-	uint64_t sequence;
-
-	/* Only the parent may wait. */
-	if (process == NULL || process == &process0 || curthread == NULL)
-		return ECHILD;
-	irq = spin_lock_irqsave(&process_tree_lock);
-
-	if (process->parent != curthread->proc) {
-		spin_unlock_irqrestore(&process_tree_lock, irq);
-		return ECHILD;
-	}
-
-	/* Sleeps until the child is a zombie. */
-	while (process->state != PROCESS_ZOMBIE) {
-		sequence = waitq_sequence(&process->parent->child_waitq);
-		error = waitq_sleep(&process->parent->child_waitq,
-		    &process_tree_lock, sequence, 0, WAITQ_INTERRUPTIBLE);
-		if (error == EINTR) {
-			spin_unlock_irqrestore(&process_tree_lock, irq);
-			return EINTR;
-		}
-	}
-
-	thread = process->threads;
-	if (thread != NULL)
-		thread_ref(thread);
-
-	spin_unlock_irqrestore(&process_tree_lock, irq);
-
-	if (thread == NULL)
-		return ECHILD;
-
-	/* Joins the last thread and frees the process. */
-	error = thread_wait(thread, &thread_status);
-	thread_release(thread);
-	if (error != 0)
-		return error;
-	(void)thread_status;
-	if (status != NULL)
-		*status = process->exit_status;
-
-	/* The child's memory is given back before its wait reports it. */
-	process_wait_vm_commit(process);
-	process_free_mem(process);
-
-	/* Reports the reaped child. */
-	return 0;
-}
-
-/*
  * Selects a child with a pending wait event and reserves it.
  *
  * The selector is a PID, -1 for any child, 0 for the caller's group, or
@@ -1990,19 +1929,25 @@ process_wait_select_mask(
 	int matched;
 	uint64_t sequence;
 	int error;
+	unsigned wait_flags;
 
 	/* Rejects anything but the calling process with a valid request. */
 	if (parent == NULL ||
 	    parent != curthread->proc ||
 	    selector == INT32_MIN ||
 	    event == NULL ||
-	    (options & ~WNOHANG) != 0 ||
+	    (options & ~(WNOHANG | PROCESS_WAIT_CANCELABLE)) != 0 ||
 	    event_mask == 0 ||
 	    (event_mask & ~(PROCESS_WAIT_EVENT_EXITED |
 	    PROCESS_WAIT_EVENT_STOPPED | PROCESS_WAIT_EVENT_CONTINUED)) != 0)
 		return -EINVAL;
 	kern_memset(event, 0, sizeof(*event));
 	event->no_hang = (options & WNOHANG) != 0;
+
+	/* A signal ends the sleep; so does a cancellation if the caller asked. */
+	wait_flags = WAITQ_INTERRUPTIBLE;
+	if ((options & PROCESS_WAIT_CANCELABLE) != 0)
+		wait_flags |= WAITQ_CANCELABLE;
 
 	/* Scans the children, sleeping between scans unless WNOHANG. */
 	irq = spin_lock_irqsave(&process_tree_lock);
@@ -2072,7 +2017,7 @@ reserve:
 
 		sequence = waitq_sequence(&parent->child_waitq);
 		error = waitq_sleep(&parent->child_waitq,
-		    &process_tree_lock, sequence, 0, WAITQ_INTERRUPTIBLE);
+		    &process_tree_lock, sequence, 0, wait_flags);
 		if (error != EINTR)
 			continue;
 		spin_unlock_irqrestore(&process_tree_lock, irq);
@@ -2977,8 +2922,8 @@ process_wait_select(
 		mask |= PROCESS_WAIT_EVENT_STOPPED;
 	if ((options & WCONTINUED) != 0)
 		mask |= PROCESS_WAIT_EVENT_CONTINUED;
-	pid = process_wait_select_mask(parent, selector, options & WNOHANG,
-	    mask, event);
+	pid = process_wait_select_mask(parent, selector,
+	    options & (WNOHANG | PROCESS_WAIT_CANCELABLE), mask, event);
 
 	/* Reports the selection. */
 	return pid;

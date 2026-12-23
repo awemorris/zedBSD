@@ -14,6 +14,7 @@ BUG-173（全角の長い履歴で prompt が消え、行頭から描かれる�
 
 ## 準備
 入力方式 Japanese。App Home から Terminal を開く。
+session は `KL_LOG_TEXT=1` で起こす（下の確認が log の本文を読むため。無いと本文は `<byte 数>` になる）。
 
 ## 操作と確認
 1. 操作: `echo ` と打ち、Alt+Space で日本語にして `nihongonobunshouwonagakuutsu` を変換・確定（Space・Enter）、Alt+Space で戻して Enter。

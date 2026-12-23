@@ -59,6 +59,7 @@
 #include "home-grid.h"
 
 #include "userland/desktop/paths.h"
+#include "userland/desktop/typed-log.h"
 
 #include "userland/desktop/wayland/backend/keiland-backend.h"
 
@@ -2983,6 +2984,8 @@ home_search_changed(
 	struct kwl_server *server)
 {
 	unsigned slot;
+	char room[TYPED_LOG_ROOM];
+	const char *said;
 
 	/* The first result is selected; the input method serving the search hears its new text (ws090-p022). */
 	server->home_selected = 0;
@@ -2990,8 +2993,9 @@ home_search_changed(
 	server->dirty = 1;
 	kwl_ime_field_changed(server);
 
-	/* The search and its results, for whoever reads the log. */
-	printf("KWL HOME search query=\"%s\" results=%u", server->home_query, home_shown_count);
+	/* The search and its results, for whoever reads the log: the query only when asked for. */
+	said = typed_log_text(room, server->home_query);
+	printf("KWL HOME search query=\"%s\" results=%u", said, home_shown_count);
 	for (slot = 0U; slot < home_shown_count; slot++)
 		printf(" [%s]", home_apps[home_shown[slot]].name);
 	printf("\n");
