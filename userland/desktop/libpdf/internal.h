@@ -149,16 +149,35 @@ struct pdf_token {
 #define PDF_DISPLAY_PIXELS_MAX ((size_t)64 * 1024 * 1024)
 
 /*
+ * How far one item of a finished list reaches, in the page's shown space
+ * (points): the rasterizer skips an item that cannot touch its target.
+ *
+ * bounded is 0 for an item that may reach anywhere: a clip, which is never
+ * skipped, and a path or an image with a coordinate that is not a finite
+ * number or is far past any page; its other fields are then unset.
+ */
+struct pdf_display_bounds {
+	double left;
+	double top;
+	double right;
+	double bottom;
+	int bounded;
+};
+
+/*
  * A display list while a page is interpreted into it.
  *
  * The public list comes first, so the builder is the list the caller
  * receives.  Each item's path is kept as offsets into the shared verb and
  * point arrays while they may still move; pdf_display_finish() turns the
- * offsets into the items' pointers.  The images' pixels belong to the
- * builder and are freed with it.
+ * offsets into the items' pointers, and records how far each item reaches
+ * (bounds, one for each item; NULL when there is no memory for them, and
+ * then nothing is skipped).  The images' pixels belong to the builder and
+ * are freed with it.
  */
 struct pdf_display_builder {
 	struct pdf_display_list list;
+	struct pdf_display_bounds *bounds;
 	struct pdf_display_item *items;
 	size_t *verb_starts;
 	size_t *point_starts;

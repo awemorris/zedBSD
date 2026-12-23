@@ -566,6 +566,11 @@ input_focus_node(
 		}
 	}
 
+	/* The selection goes where the press landed, after the focus did (not on a control). */
+	error = page_editing_place(page, x, y, (const struct dom_element *)node);
+	if (error != 0)
+		return error;
+
 	/* Succeeded: the focus is where the press landed. */
 	return 0;
 }
@@ -1061,8 +1066,9 @@ page_focus_field(
 /*
  * Tells the page whether its view has its program's focus: the focused
  * element gets blur and focusout when it goes (change first, when the user
- * edited it), and focus and focusin when
- * it comes back, and the ring is drawn only while it is there.
+ * edited it), and then the window of the document that has the page's focus
+ * gets blur; when it comes back that window gets focus, and then the element
+ * focus and focusin.  The ring is drawn only while it is there.
  */
 int
 page_window_focus(
@@ -1070,6 +1076,7 @@ page_window_focus(
 	int focused)
 {
 	struct bind_window *window;
+	struct dom_document *document;
 	struct dom_element *element;
 	int error;
 
@@ -1094,13 +1101,18 @@ page_window_focus(
 	page->window_focused = focused;
 	page->focus_generation++;
 
-	/* The focused element hears of it (the frame of another agent an iframe shows hears of it itself). */
+	/* The document that has the page's focus hears of it (the frame of another agent an iframe shows hears of it itself). */
+	document = input_focus_document(page);
 	element = input_focused(page);
-	if (element == NULL || input_shows_remote(element))
+	if (input_shows_remote(element))
 		return 0;
 
-	/* Losing the focus: blur, then focusout (in the window of the element's document). */
-	window = page_input_window(page, &element->node);
+	/* Losing the focus with no element focused: the window's blur alone. */
+	if (!focused && element == NULL)
+		return input_window_focus_event(page, document, "blur");
+
+	/* Losing the focus: blur, then focusout unless a listener took the focus from the element, then the window's blur. */
+	window = page_input_window(page, &document->node);
 	if (!focused) {
 		error = page_edit_commit(page, element);
 		if (error != 0)
@@ -1108,13 +1120,20 @@ page_window_focus(
 		error = bind_fire_focus_event(window, &element->node, "blur", 0, NULL);
 		if (error != 0)
 			return error;
-		error = bind_fire_focus_event(window, &element->node, "focusout", 1, NULL);
+		if (input_focused(page) == element)
+			error = bind_fire_focus_event(window, &element->node, "focusout", 1, NULL);
 		if (error != 0)
 			return error;
-		return 0;
+		return input_window_focus_event(page, document, "blur");
 	}
 
-	/* Having it again: focus, then focusin. */
+	/* Having it again: the window's focus, then focus and focusin of the element of the document that has it after that. */
+	error = input_window_focus_event(page, document, "focus");
+	if (error != 0)
+		return error;
+	element = input_focused(page);
+	if (element == NULL || element->node.document != document || input_shows_remote(element))
+		return 0;
 	error = bind_fire_focus_event(window, &element->node, "focus", 0, NULL);
 	if (error != 0)
 		return error;
@@ -1122,7 +1141,7 @@ page_window_focus(
 	if (error != 0)
 		return error;
 
-	/* Succeeded: the element heard of it. */
+	/* Succeeded: the window and the element heard of it. */
 	return 0;
 }
 
@@ -1261,12 +1280,8 @@ page_frame_focus(
 
 	/* The focus came: the window, then the focused element. */
 	before = page->window_focused;
-	if (held && focused && !before) {
-		error = input_window_focus_event(page, input_focus_document(page), "focus");
-		if (error != 0)
-			return error;
+	if (held && focused && !before)
 		return page_window_focus(page, 1);
-	}
 
 	/* The focus left for another frame: the element loses it while the page still hears of it. */
 	if (!held) {
@@ -1278,9 +1293,6 @@ page_frame_focus(
 	/* The program lost its focus, or the frame the page's: the element, then the window. */
 	if ((!held || !focused) && before) {
 		error = page_window_focus(page, 0);
-		if (error != 0)
-			return error;
-		error = input_window_focus_event(page, input_focus_document(page), "blur");
 		if (error != 0)
 			return error;
 	}
@@ -2462,6 +2474,11 @@ page_paint_frame_focus(
 	if (error != 0)
 		return error;
 
+	/* The selection's highlight, or an editing host's caret. */
+	error = page_paint_editing(page, list, tree, document);
+	if (error != 0)
+		return error;
+
 	/* The place of the scroller moved last. */
 	error = page_paint_scroll_shown(page, list, tree, document);
 	if (error != 0)
@@ -3564,12 +3581,14 @@ input_window_focus_event(
 	struct dom_document *document,
 	const char *type)
 {
+	struct bind_window *window;
 	int canceled;
 
-	/* A document no longer shown (its window gone) hears nothing; the page's own window, or the frame's, does. */
-	if (!input_shown_document(page, document, NULL))
+	/* A document no longer shown (its window gone) hears nothing; the page's own window, or the frame's, does (a page just made has none yet). */
+	window = page_input_window(page, &document->node);
+	if (window == NULL || !input_shown_document(page, document, NULL))
 		return 0;
-	return bind_fire_event(page_input_window(page, &document->node), NULL, type, 0, &canceled);
+	return bind_fire_event(window, NULL, type, 0, &canceled);
 }
 
 /* Tells whether an element can be focused (input_focusable_kind) and is not inert, and its place in the focus order (*order). */
