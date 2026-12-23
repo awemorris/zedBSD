@@ -26,14 +26,15 @@
  * copy.pdf" for a duplicate).  A name an earlier source of the same task
  * takes counts as taken, and a source that would replace what an earlier
  * one puts there keeps both instead.  A copy or a move may instead replace
- * the item there or skip the source, as its collisions table says
- * (ws035-p106, F-041).  A replaced item whose source fails or is cancelled
- * before it arrives is put back from the trash.  A replaced item goes to the trash first, by steps planned before
- * the source's, so that undo can put it back (ws035-p110, F-050); when there
- * is no trash the source is not moved or copied and nothing is removed.  A folder whose name a folder has
- * may be merged into it (ws035-p115, F-050): the source is replaced in the
- * task by its contents, each going into that folder and asked about again
- * when its own name is taken; a move removes the emptied folder at the end.
+ * the item there or skip the source, as its collisions table says.  A
+ * replaced item whose source fails or is cancelled before it arrives is put
+ * back from the trash.  A replaced item goes to the trash first, by steps
+ * planned before the source's, so that undo can put it back; when there is
+ * no trash the source is not moved or copied and nothing is removed.  A
+ * folder whose name a folder has may be merged into it: the source is
+ * replaced in the task by its contents, each going into that folder and
+ * asked about again when its own name is taken; a move removes the emptied
+ * folder at the end.
  */
 
 #include "ops.h"

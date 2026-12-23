@@ -240,6 +240,8 @@ struct css_anchor_expr {
 	float vmax;
 	float cqw;
 	float cqh;
+	float cqmin;
+	float cqmax;
 	float percent;
 	int has_percent;
 	int count;
@@ -1208,7 +1210,10 @@ enum css_font_display {
  * range of weights it covers, whether it is italic (or oblique), its
  * unicode-range (sorted, with the touching ranges joined, in the sheet's
  * arena; none for every code point), its font-display (a
- * css_font_display), and its
+ * css_font_display), the measures it overrides (ascent-override,
+ * descent-override and line-gap-override as a share of the font size, 1.0
+ * for 100%, below zero for normal or none given) and the share its glyphs
+ * are scaled by (size-adjust, 1.0 for none), and its
  * sources in order of preference (URLs as atoms, resolved against the
  * sheet once the page resolves the sheet's URLs, each with its format;
  * local() sources are not kept).
@@ -1221,6 +1226,10 @@ struct css_font_face {
 	const struct css_unicode_range *ranges;
 	size_t range_count;
 	int display;
+	float ascent_override;
+	float descent_override;
+	float line_gap_override;
+	float size_adjust;
 	struct vm_string *sources[CSS_FONT_SOURCES];
 	int formats[CSS_FONT_SOURCES];
 	size_t source_count;
@@ -1884,6 +1893,15 @@ struct css_style {
 	 */
 	float scroll_margin[4];
 	struct css_length scroll_padding[4];
+
+	/*
+	 * CSS Scroll Snap, none of them inherited: scroll-snap-type (CSS_SNAP_* axis and mandatory bit; 0 is none),
+	 * scroll-snap-align (CSS_SNAP_ALIGN_* for the block and then the inline axis; the keywords name logical sides,
+	 * resolved against the scroll container's writing mode) and scroll-snap-stop (CSS_SNAP_STOP_*).
+	 */
+	unsigned char scroll_snap_type;
+	unsigned char scroll_snap_align[2];
+	unsigned char scroll_snap_stop;
 
 	/*
 	 * column-rule: the width (pixels with the zoom applied; it stays 3 when the style is none), the style
@@ -3000,6 +3018,24 @@ int css_custom_value(const struct css_style *style, const struct vm_string *name
 #define CSS_WILL_CHANGE_INLINE 0x04
 #define CSS_WILL_CHANGE_CONTEXT 0x08
 #define CSS_WILL_CHANGE_ABSOLUTE 0x10
+
+/* scroll-snap-type (css_style.scroll_snap_type): the axis in the low three bits, mandatory added to it; 0 is none. */
+#define CSS_SNAP_NONE 0
+#define CSS_SNAP_X 1
+#define CSS_SNAP_Y 2
+#define CSS_SNAP_BLOCK 3
+#define CSS_SNAP_INLINE 4
+#define CSS_SNAP_BOTH 5
+#define CSS_SNAP_AXIS 0x07
+#define CSS_SNAP_MANDATORY 0x08
+
+/* scroll-snap-align (css_style.scroll_snap_align) and scroll-snap-stop (css_style.scroll_snap_stop). */
+#define CSS_SNAP_ALIGN_NONE 0
+#define CSS_SNAP_ALIGN_START 1
+#define CSS_SNAP_ALIGN_END 2
+#define CSS_SNAP_ALIGN_CENTER 3
+#define CSS_SNAP_STOP_NORMAL 0
+#define CSS_SNAP_STOP_ALWAYS 1
 
 /* The keywords a touch-action declaration names, as the bits of css_style.touch_action (0 is auto). */
 #define CSS_TOUCH_ACTION_NONE 0x001U

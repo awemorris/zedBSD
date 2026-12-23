@@ -418,6 +418,9 @@ static const struct values_name values_names[] = {
 	{ "will-change", CSS_PROP_WILL_CHANGE },
 	{ "contain", CSS_PROP_CONTAIN },
 	{ "touch-action", CSS_PROP_TOUCH_ACTION },
+	{ "scroll-snap-type", CSS_PROP_SCROLL_SNAP_TYPE },
+	{ "scroll-snap-align", CSS_PROP_SCROLL_SNAP_ALIGN },
+	{ "scroll-snap-stop", CSS_PROP_SCROLL_SNAP_STOP },
 	{ "fill", CSS_PROP_FILL },
 	{ "stroke", CSS_PROP_STROKE },
 	{ "fill-opacity", CSS_PROP_FILL_OPACITY },
@@ -757,6 +760,38 @@ static const struct {
 	{ "grid", CSS_DISPLAY_GRID, CSS_DISPLAY_INLINE_GRID },
 	{ "ruby", CSS_DISPLAY_BLOCK | CSS_DISPLAY_RUBY, CSS_DISPLAY_INLINE | CSS_DISPLAY_RUBY },
 	{ NULL, 0, 0 }
+};
+
+/* The keywords of scroll-snap-type: the axis, and then whether a place must be a snap position. */
+static const struct values_keyword values_snap_axis[] = {
+	{ "x", CSS_SNAP_X },
+	{ "y", CSS_SNAP_Y },
+	{ "block", CSS_SNAP_BLOCK },
+	{ "inline", CSS_SNAP_INLINE },
+	{ "both", CSS_SNAP_BOTH },
+	{ NULL, 0 }
+};
+
+static const struct values_keyword values_snap_strictness[] = {
+	{ "proximity", 0 },
+	{ "mandatory", CSS_SNAP_MANDATORY },
+	{ NULL, 0 }
+};
+
+/* The keywords of scroll-snap-align. */
+static const struct values_keyword values_snap_align[] = {
+	{ "none", CSS_SNAP_ALIGN_NONE },
+	{ "start", CSS_SNAP_ALIGN_START },
+	{ "end", CSS_SNAP_ALIGN_END },
+	{ "center", CSS_SNAP_ALIGN_CENTER },
+	{ NULL, 0 }
+};
+
+/* The keywords of scroll-snap-stop. */
+static const struct values_keyword values_snap_stop[] = {
+	{ "normal", CSS_SNAP_STOP_NORMAL },
+	{ "always", CSS_SNAP_STOP_ALWAYS },
+	{ NULL, 0 }
 };
 
 /* The keywords of border-collapse. */
@@ -1429,8 +1464,8 @@ static const struct values_keyword values_units[] = {
 	{ "dvh", CSS_DUNIT_VH },
 	{ "cqw", CSS_DUNIT_CQW },
 	{ "cqi", CSS_DUNIT_CQW },
-	{ "cqmin", CSS_DUNIT_CQW },
-	{ "cqmax", CSS_DUNIT_CQW },
+	{ "cqmin", CSS_DUNIT_CQMIN },
+	{ "cqmax", CSS_DUNIT_CQMAX },
 	{ "cqh", CSS_DUNIT_CQH },
 	{ "cqb", CSS_DUNIT_CQH },
 	{ NULL, 0 }
@@ -1633,6 +1668,7 @@ static const struct values_color values_colors[] = {
 static uint32_t values_name_step(uint32_t hash, uint32_t c);
 static void values_name_index(void *argument);
 static int values_keyword(const struct values_keyword *table, const struct css_token *token, int *value);
+static int values_scroll_snap(int property, const struct css_token *tokens, size_t count, struct css_value *value);
 static int values_display_words(const struct css_token *tokens, size_t count, struct css_value *value);
 static int values_unit(const struct css_token *token, int *unit);
 static int values_length(const struct css_token *token, int allow_keywords, struct css_value *value);
@@ -6727,6 +6763,84 @@ values_physical_grammar(
 	return property;
 }
 
+/*
+ * Reads a value of CSS Scroll Snap: scroll-snap-type as none or an axis then optionally mandatory or proximity (the
+ * axis bits with the mandatory bit), scroll-snap-align as one or two of its keywords (the block one in the low four
+ * bits, the inline one above; one stands for both) and scroll-snap-stop as normal or always.
+ */
+static int
+values_scroll_snap(
+	int property,
+	const struct css_token *tokens,
+	size_t count,
+	struct css_value *value)
+{
+	const struct css_token *words[2];
+	size_t at;
+	size_t found;
+	int first;
+	int second;
+	int known;
+
+	/* The words of the value, at most two. */
+	found = 0;
+	for (at = 0; at < count; at++) {
+		if (tokens[at].type == CSS_TOKEN_WHITESPACE)
+			continue;
+		if (found == 2U)
+			return EINVAL;
+		words[found] = &tokens[at];
+		found++;
+	}
+	if (found == 0U)
+		return EINVAL;
+	value->kind = CSS_VALUE_KEYWORD;
+	value->keyword = 0;
+
+	/* scroll-snap-stop takes one keyword. */
+	if (property == CSS_PROP_SCROLL_SNAP_STOP) {
+		if (found != 1U)
+			return EINVAL;
+		known = values_keyword(values_snap_stop, words[0], &first);
+		if (!known)
+			return EINVAL;
+		value->keyword = first;
+		return 0;
+	}
+
+	/* scroll-snap-align takes the block keyword, then the inline one (the same when it is left out). */
+	if (property == CSS_PROP_SCROLL_SNAP_ALIGN) {
+		known = values_keyword(values_snap_align, words[0], &first);
+		if (!known)
+			return EINVAL;
+		second = first;
+		if (found == 2U) {
+			known = values_keyword(values_snap_align, words[1], &second);
+			if (!known)
+				return EINVAL;
+		}
+		value->keyword = first | (second << 4);
+		return 0;
+	}
+
+	/* scroll-snap-type: none alone, else an axis and, after it, the strictness. */
+	if (found == 1U && css_ident_equal(words[0], "none"))
+		return 0;
+	known = values_keyword(values_snap_axis, words[0], &first);
+	if (!known)
+		return EINVAL;
+	second = 0;
+	if (found == 2U) {
+		known = values_keyword(values_snap_strictness, words[1], &second);
+		if (!known)
+			return EINVAL;
+	}
+	value->keyword = first | second;
+
+	/* Succeeded: the axis and the strictness are kept. */
+	return 0;
+}
+
 /* Looks a keyword up in a table; returns 1 and its value when it is there. */
 static int
 values_keyword(
@@ -7607,6 +7721,16 @@ values_single(
 		/* A keyword that stands alone takes no company. */
 		if (words_seen == 0U || (alone != 0U && words_seen != 1U))
 			return EINVAL;
+		return 0;
+	}
+
+	/* scroll-snap-type, scroll-snap-align and scroll-snap-stop: one or two keywords of their own tables. */
+	if (property == CSS_PROP_SCROLL_SNAP_TYPE || property == CSS_PROP_SCROLL_SNAP_ALIGN || property == CSS_PROP_SCROLL_SNAP_STOP) {
+		error = values_scroll_snap(property, tokens, count, value);
+		if (error != 0)
+			return error;
+
+		/* Succeeded: the keywords are kept. */
 		return 0;
 	}
 
@@ -13294,6 +13418,12 @@ css_calc_unit(
 	case CSS_DUNIT_CQH:
 		sum->cqh += number;
 		break;
+	case CSS_DUNIT_CQMIN:
+		sum->cqmin += number;
+		break;
+	case CSS_DUNIT_CQMAX:
+		sum->cqmax += number;
+		break;
 	default:
 		return EINVAL;
 	}
@@ -13332,6 +13462,8 @@ values_calc_scale(
 	sum->vmax = values_calc_times(sum->vmax, factor, &held);
 	sum->cqw = values_calc_times(sum->cqw, factor, &held);
 	sum->cqh = values_calc_times(sum->cqh, factor, &held);
+	sum->cqmin = values_calc_times(sum->cqmin, factor, &held);
+	sum->cqmax = values_calc_times(sum->cqmax, factor, &held);
 	if (!held)
 		sum->px = 0 * factor;
 
@@ -13461,6 +13593,8 @@ values_calc_add(
 	sum->vmax += sign * other->vmax;
 	sum->cqw += sign * other->cqw;
 	sum->cqh += sign * other->cqh;
+	sum->cqmin += sign * other->cqmin;
+	sum->cqmax += sign * other->cqmax;
 
 	/* Zero coefficients do not erase a percentage's contribution to the linear type. */
 	if (other->has_percent)
@@ -21328,7 +21462,7 @@ values_computed_sum(
 	double small;
 	double large;
 
-	if (sum->cqw != 0.0f || sum->cqh != 0.0f)
+	if (sum->cqw != 0.0f || sum->cqh != 0.0f || sum->cqmin != 0.0f || sum->cqmax != 0.0f)
 		return 0;
 	*px = sum->px;
 	if (sum->em != 0.0f || sum->ex != 0.0f || sum->rem != 0.0f || sum->vw != 0.0f || sum->vh != 0.0f || sum->vmin != 0.0f ||

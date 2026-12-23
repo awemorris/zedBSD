@@ -12184,10 +12184,14 @@ cascade_calc_sum_pixels(
 		axes |= CSS_CONTAINER_AXIS_INLINE;
 	if (sum->cqh != 0)
 		axes |= CSS_CONTAINER_AXIS_BLOCK;
+	if (sum->cqmin != 0 || sum->cqmax != 0)
+		axes |= CSS_CONTAINER_AXIS_INLINE | CSS_CONTAINER_AXIS_BLOCK;
 	if (axes != 0U) {
 		cascade_container(engine, axes, &container_width, &container_height);
 		pixels += cascade_calc_term(sum->cqw, container_width / 100.0f) +
-			  cascade_calc_term(sum->cqh, container_height / 100.0f);
+			  cascade_calc_term(sum->cqh, container_height / 100.0f) +
+			  cascade_calc_term(sum->cqmin, (container_width < container_height ? container_width : container_height) / 100.0f) +
+			  cascade_calc_term(sum->cqmax, (container_width > container_height ? container_width : container_height) / 100.0f);
 	}
 
 	/* The pixels of the sum without its percentage and its nested calculation. */
@@ -20003,6 +20007,21 @@ cascade_apply(
 	case CSS_PROP_CONTAIN:
 		style->contain = value->kind == CSS_VALUE_KEYWORD ? (unsigned)value->keyword : 0U;
 		break;
+	case CSS_PROP_SCROLL_SNAP_TYPE:
+		style->scroll_snap_type = value->kind == CSS_VALUE_KEYWORD ? (unsigned char)value->keyword : 0U;
+		break;
+	case CSS_PROP_SCROLL_SNAP_ALIGN:
+		/* The block keyword in the low four bits, the inline one above. */
+		style->scroll_snap_align[0] = 0U;
+		style->scroll_snap_align[1] = 0U;
+		if (value->kind == CSS_VALUE_KEYWORD) {
+			style->scroll_snap_align[0] = (unsigned char)(value->keyword & 0x0f);
+			style->scroll_snap_align[1] = (unsigned char)(value->keyword >> 4);
+		}
+		break;
+	case CSS_PROP_SCROLL_SNAP_STOP:
+		style->scroll_snap_stop = value->kind == CSS_VALUE_KEYWORD ? (unsigned char)value->keyword : 0U;
+		break;
 	case CSS_PROP_TOUCH_ACTION:
 		style->touch_action = value->kind == CSS_VALUE_KEYWORD ? (unsigned)value->keyword : 0U;
 		break;
@@ -21107,6 +21126,16 @@ cascade_inherit(
 		break;
 	case CSS_PROP_CONTAIN:
 		style->contain = parent->contain;
+		break;
+	case CSS_PROP_SCROLL_SNAP_TYPE:
+		style->scroll_snap_type = parent->scroll_snap_type;
+		break;
+	case CSS_PROP_SCROLL_SNAP_ALIGN:
+		style->scroll_snap_align[0] = parent->scroll_snap_align[0];
+		style->scroll_snap_align[1] = parent->scroll_snap_align[1];
+		break;
+	case CSS_PROP_SCROLL_SNAP_STOP:
+		style->scroll_snap_stop = parent->scroll_snap_stop;
 		break;
 	case CSS_PROP_TOUCH_ACTION:
 		style->touch_action = parent->touch_action;
@@ -26673,9 +26702,14 @@ cascade_anchor_resolve(
 		axes |= CSS_CONTAINER_AXIS_INLINE;
 	if (expr->cqh != 0.0f)
 		axes |= CSS_CONTAINER_AXIS_BLOCK;
+	if (expr->cqmin != 0.0f || expr->cqmax != 0.0f)
+		axes |= CSS_CONTAINER_AXIS_INLINE | CSS_CONTAINER_AXIS_BLOCK;
 	if (axes != 0U) {
 		cascade_container(engine, axes, &container_width, &container_height);
-		resolved.px += (expr->cqw * container_width + expr->cqh * container_height) / 100.0f;
+		resolved.px += (cascade_calc_term(expr->cqw, container_width) +
+				cascade_calc_term(expr->cqh, container_height) +
+				cascade_calc_term(expr->cqmin, container_width < container_height ? container_width : container_height) +
+				cascade_calc_term(expr->cqmax, container_width > container_height ? container_width : container_height)) / 100.0f;
 	}
 	resolved.percent = expr->percent;
 	resolved.has_percent = expr->has_percent;
@@ -27234,6 +27268,14 @@ cascade_length_resolve(
 	case CSS_DUNIT_CQH:
 		cascade_container(engine, CSS_CONTAINER_AXIS_BLOCK, &container_width, &container_height);
 		length.value = value->number * container_height / 100.0f;
+		break;
+	case CSS_DUNIT_CQMIN:
+		cascade_container(engine, CSS_CONTAINER_AXIS_INLINE | CSS_CONTAINER_AXIS_BLOCK, &container_width, &container_height);
+		length.value = value->number * (container_width < container_height ? container_width : container_height) / 100.0f;
+		break;
+	case CSS_DUNIT_CQMAX:
+		cascade_container(engine, CSS_CONTAINER_AXIS_INLINE | CSS_CONTAINER_AXIS_BLOCK, &container_width, &container_height);
+		length.value = value->number * (container_width > container_height ? container_width : container_height) / 100.0f;
 		break;
 	case CSS_DUNIT_VH:
 		length.value = value->number * engine->viewport_height / 100.0f * engine->work.zoom_eff;

@@ -24,7 +24,10 @@ If
 .I oldpath
 and
 .I newpath
-refer to the same file, nothing is done and the call succeeds.
+refer to the same file, nothing is done and the call succeeds, also when the
+caller may not write the parent directories; they must still be searchable, and
+a file system mounted read-only still fails with
+.BR EROFS .
 Neither last component is followed if it is a symbolic link.
 .PP
 A directory can replace only an empty directory, and a file that is not a
@@ -61,7 +64,8 @@ was given and
 exists.
 .PP
 Both names must be on the same mounted file system.
-The caller needs write and search permission on the parent directory of
+Unless both paths name the same file, the caller needs write and search
+permission on the parent directory of
 .IR oldpath ,
 and on the parent directory of
 .IR newpath ;

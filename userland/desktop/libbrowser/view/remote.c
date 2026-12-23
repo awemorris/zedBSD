@@ -1725,9 +1725,10 @@ view_remotes_deliver(
 		case REMOTE_UP_NAVIGATE:
 			remote_initiator(up->origin, &initiator);
 			if (up->target == BIND_REMOTE_CHILD) {
-				/* Before the load can start: the document it pages out reads the kind. */
-				bind_session_ask(element, up->replace);
-				error = page_remote_navigate(remote->page, element, &initiator, up->referrer, up->referrer_policy, up->url, up->rules);
+				/* Before the load can start: the document it pages out reads the kind (a reload has handed its own over). */
+				bind_session_ask(element, up->replace && up->replace != BIND_NAVIGATION_REVALIDATE);
+				error = page_remote_navigate(remote->page, element, &initiator, up->referrer, up->referrer_policy, up->url, up->rules,
+				    up->replace == BIND_NAVIGATION_REVALIDATE);
 			} else if (window != NULL)
 				error = bind_window_request_navigation(window, &initiator, up->referrer, up->referrer_policy, up->url, up->replace, up->rules);
 			break;
@@ -2834,7 +2835,7 @@ remote_navigate(
 	if (error == 0) {
 		bind_session_ask(element, replace);
 		error = page_remote_navigate(page, element, from != NULL ? bind_window_origin(from) : NULL, referrer.length != 0 ? wb_buffer_string(&referrer) : NULL,
-		    from != NULL ? bind_window_referrer_policy(from) : 0, url, from != NULL ? bind_form_rules(from, url) : NULL);
+		    from != NULL ? bind_window_referrer_policy(from) : 0, url, from != NULL ? bind_form_rules(from, url) : NULL, 0);
 	}
 	wb_buffer_release(&referrer);
 	return error;
@@ -6142,6 +6143,7 @@ remote_gesture(
 	const struct page_pointer *pointer)
 {
 	struct page *page;
+	struct dom_node *scroller;
 	int moved_x;
 	int moved_y;
 
@@ -6159,8 +6161,12 @@ remote_gesture(
 		return;
 	}
 	if (entry->touch == REMOTE_SCROLL_END) {
+		scroller = page->scroll_latch;
 		page->scroll_latch = NULL;
 		page->scroll_gesture = 0U;
+
+		/* A scroller that snaps comes to rest now that the gesture is over. */
+		(void)page_snap_rest(page, scroller);
 		return;
 	}
 

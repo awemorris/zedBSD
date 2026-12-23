@@ -252,6 +252,8 @@ struct view_prefetch_script {
 	struct view_prefetch_script *next;
 	int error;
 	int status;
+	/* The redirects of the fetch that changed origin. */
+	int origin_changes;
 	struct wb_buffer mime;
 	struct wb_buffer headers;
 	struct wb_buffer bytes;
@@ -370,7 +372,7 @@ struct browser_view {
 	int pending_referrer_policy;
 	/* Whether the navigation being started is one a script asked for without a user's activation (its request carries no Sec-Fetch-User). */
 	int navigation_scripted;
-	/* Whether it is one that asks the server again rather than taking the kept response (a refresh of the location itself). */
+	/* Whether it is one that asks the server again rather than taking the kept response (a reload, or a refresh of the location itself). */
 	int navigation_revalidate;
 	int pending_step;
 	/* The history destination is published only when this pending page commits. */
@@ -644,6 +646,7 @@ static void view_arrival_mark_cut(struct browser_view *view);
 static void view_arrival_reset(struct browser_view *view);
 static void view_navigation_timing(struct browser_view *view, struct page *page, const char *url, const char *mime, size_t mime_length, size_t length);
 static void view_stop_load(struct browser_view *view, int report);
+static void view_drop_refresh(struct browser_view *view);
 static int view_prefetch_start(struct browser_view *view, const unsigned char *bytes, size_t length, const char *url, const char *mime, size_t mime_length);
 static size_t view_prefetch_pass(int late, int kind);
 static int view_prefetch_send(struct browser_view *view, const char *url);
@@ -712,7 +715,7 @@ static void view_gpu_target(struct browser_view *view, const struct browser_targ
 static void view_framebuffers_release(struct browser_view *view);
 static int view_render_gpu(struct browser_view *view, const struct browser_target *target, VkCommandBuffer commands, uint64_t *serial);
 static int view_render_cpu(struct browser_view *view, uint32_t *pixels, unsigned width, unsigned height, size_t stride);
-static int view_render_text(struct browser_view *view, struct text_bytes *const *faces, int *changed);
+static int view_render_text(struct browser_view *view, struct text_bytes *const *faces, const struct text_adjust *adjust, int *changed);
 static int view_render_place(const struct view_commit *commit, const struct view_draw *draw, struct paint_scroll *scroll);
 static void view_render_counted(struct browser_view *view, const struct view_commit *commit, int placed);
 static void view_gpu_glyphs(struct browser_view *view, const struct text_system *text);
@@ -1149,6 +1152,7 @@ browser_view_load(
 	error = page_resolve_document(wb_buffer_string(&base), location, &path);
 	wb_buffer_release(&base);
 	if (error == 0) {
+		view_drop_refresh(view);
 		view_before_unload(view);
 		error = view_navigate(view, wb_buffer_string(&path), VIEW_STEP_NEW, view->history_index, NULL, 0, NULL, NULL);
 	}
@@ -1287,6 +1291,7 @@ browser_view_go(
 {
 	static const char resend[] = "The page is the answer to a form that was sent; it is not sent again.";
 	size_t index;
+	size_t slot;
 	int possible;
 	int error;
 	int windowed;
@@ -1322,7 +1327,18 @@ browser_view_go(
 		return 0;
 	}
 
+	/* A step whose page is neither kept nor to be asked for again fails at once: the page shown stays, and its refresh with it. */
+	for (slot = 0; slot < view->kept_count; slot++) {
+		if (view->kept[slot].index == index)
+			break;
+	}
+	if (steps != 0 && view->history_posted[index] && slot == view->kept_count) {
+		view_failed(view, view->history[index], ECANCELED, resend);
+		return ECANCELED;
+	}
+
 	/* The page shown hears beforeunload, which may give its step another URL (replaceState) for the reload to go to. */
+	view_drop_refresh(view);
 	view_before_unload(view);
 	(void)view_update_location(view);
 
@@ -1339,8 +1355,10 @@ browser_view_go(
 		return ECANCELED;
 	}
 
-	/* Loads the destination without publishing its history index before success. */
+	/* Loads the destination without publishing its history index before success; a reload asks the server again. */
+	view->navigation_revalidate = steps == 0;
 	error = view_navigate(view, view->history[index], VIEW_STEP_KEEP, index, view->history_referrer[index], NET_REFERRER_UNSAFE_URL, NULL, NULL);
+	view->navigation_revalidate = 0;
 	if (error != 0)
 		return error;
 
@@ -3089,6 +3107,10 @@ view_scroll_choose(
 		}
 		view->page->scroll_latch = scroller;
 		view->page->scroll_gesture = gesture;
+
+		/* A scroller that snaps takes the gesture as a run, which may not go past its stops. */
+		if (scroller != NULL && scroller->type == DOM_ELEMENT)
+			page_snap_range(view->page, scroller, &state);
 	}
 
 	/* The answer. */
@@ -3341,6 +3363,9 @@ browser_view_scroll_end(
 	struct browser_view *view,
 	uint32_t gesture)
 {
+	struct dom_node *scroller;
+	int moved;
+
 	if (gesture == 0U)
 		return EINVAL;
 
@@ -3354,8 +3379,17 @@ browser_view_scroll_end(
 		return 0;
 	}
 	if (view->page != NULL && view->page->scroll_gesture == gesture) {
+		scroller = view->page->scroll_latch;
 		view->page->scroll_latch = NULL;
 		view->page->scroll_gesture = 0U;
+
+		/* A scroller that snaps comes to rest now that the gesture is over. */
+		if (scroller != NULL) {
+			view_page_time_sync(view);
+			moved = page_snap_rest(view->page, scroller);
+			if (moved)
+				view_changed(view);
+		}
 	}
 	return 0;
 }
@@ -5184,7 +5218,7 @@ view_render_gpu(
 
 	/* The frames of other agents its list shows, the drawing's faces for the fonts, the renderer for the target, and the framebuffer over it. */
 	view_render_frames(view, scene, &drawing);
-	error = view_render_text(view, drawing.faces, &changed);
+	error = view_render_text(view, drawing.faces, drawing.adjust, &changed);
 	if (error == 0)
 		error = view_gpu_ready(view, target);
 
@@ -5285,7 +5319,7 @@ view_render_cpu(
 
 	/* The frames of other agents its list shows, and the drawing's faces for the fonts (a GPU atlas of other glyphs starts over). */
 	view_render_frames(view, commit->scene, &drawing);
-	error = view_render_text(view, drawing.faces, &changed);
+	error = view_render_text(view, drawing.faces, drawing.adjust, &changed);
 	if (error != 0) {
 		paint_drawing_release(&drawing);
 		view_commit_release(commit);
@@ -5358,13 +5392,14 @@ view_render_cpu(
 /*
  * Makes the drawing's text system draw a scene's glyphs: opened at the
  * first drawing on the view's fonts (the page's base faces), its web
- * faces on the font files the scene holds.  *changed says the glyphs it
+ * faces on the font files and overrides the scene holds.  *changed says the glyphs it
  * cached were forgotten.
  */
 static int
 view_render_text(
 	struct browser_view *view,
 	struct text_bytes *const *faces,
+	const struct text_adjust *adjust,
 	int *changed)
 {
 	int replaced;
@@ -5391,7 +5426,7 @@ view_render_text(
 
 	/* Each web face, the scene's. */
 	for (face = TEXT_FACE_WEB; face < TEXT_FACES; face++) {
-		error = text_system_use_face(&view->render_text, face, faces[face], &replaced);
+		error = text_system_use_face(&view->render_text, face, faces[face], &adjust[face], &replaced);
 		if (replaced)
 			*changed = 1;
 		if (error != 0)
@@ -7568,8 +7603,7 @@ view_arrival_start(
 	view->arrival_cut_to = 0;
 	page_scan_init(&view->scan);
 	view->scanning = 1;
-	error = page_scan_policy(&view->scan, view->arrived_headers, view->arrived_headers_length, view->arriving_url,
-	    (view->arrived_sandbox & BIND_SANDBOX_ORIGIN) != 0U);
+	error = page_scan_policy(&view->scan, view->arrived_headers, view->arrived_headers_length, view->arriving_url);
 	if (error == 0)
 		error = page_scan_feed(&view->scan, view->arriving_url, view->arriving.data, view->arriving.length, 0);
 	if (error == 0)
@@ -8146,7 +8180,7 @@ view_prefetch_start(
 	/* The scripts and sheets the document names (a failure to scan leaves the parser to read them). */
 	page_scan_init(&view->scan);
 	view->scanning = 1;
-	error = page_scan_policy(&view->scan, view->arrived_headers, view->arrived_headers_length, url, (view->arrived_sandbox & BIND_SANDBOX_ORIGIN) != 0U);
+	error = page_scan_policy(&view->scan, view->arrived_headers, view->arrived_headers_length, url);
 	if (error == 0)
 		error = page_scan_feed(&view->scan, url, bytes, length, 1);
 
@@ -8198,6 +8232,7 @@ view_prefetch_send(
 	struct bind_origin origin;
 	struct net_url parsed;
 	const char *named;
+	const char *rules;
 	char *location;
 	size_t first;
 	size_t taken;
@@ -8289,6 +8324,13 @@ view_prefetch_send(
 		send.referrer_policy = policy;
 		send.cookie_site = url;
 		send.cookie_initiator = (view->arrived_sandbox & BIND_SANDBOX_ORIGIN) != 0 ? "null" : url;
+
+		/* A redirect the document's policy does not allow is not followed; the tag then asks for it itself, and tells of it. */
+		rules = *(const char *const *)wb_vector_at(&view->scan.rules, index);
+		if (rules != NULL) {
+			send.hop_check = bind_csp_hop_refused;
+			send.hop_rules = rules;
+		}
 
 		/* A script's preload may never be used: it waits behind the others until the page needs it (page_preload_take). */
 		send.speculative = script->late == PAGE_SCAN_PRELOAD && script->kind == NET_FETCH_SCRIPT;
@@ -8500,6 +8542,7 @@ view_prefetch_arrived(
 	if (error == 0) {
 		response = net_request_response(request);
 		script->status = response->status;
+		script->origin_changes = response->origin_changes;
 		error = wb_buffer_append(&script->mime, response->content_type.data, response->content_type.length);
 		if (error == 0 && response->headers.length != 0)
 			error = wb_buffer_append(&script->headers, response->headers.data, response->headers.length);
@@ -8529,7 +8572,7 @@ view_prefetch_arrived(
 		pending = script->pending;
 		kept = view_prefetch_unkeep(script->view, script);
 		view_prefetch_record(pending->page, script);
-		page_prefetched_fill(pending, &script->final_url, error, script->status, &script->mime, &script->headers, &script->bytes);
+		page_prefetched_fill(pending, &script->final_url, error, script->status, &script->mime, &script->headers, &script->bytes, script->origin_changes);
 		if (kept)
 			view_prefetch_free_one(script);
 		return;
@@ -8568,7 +8611,7 @@ view_prefetch_hand(
 {
 	view_prefetch_record(page, script);
 	(void)page_add_prefetched(page, script->location, &script->final_url, script->error, script->status, &script->mime, &script->headers, &script->bytes,
-	    script->late == PAGE_SCAN_PRELOAD, script->kind, script->cors, script->cors_origin);
+	    script->origin_changes, script->late == PAGE_SCAN_PRELOAD, script->kind, script->cors, script->cors_origin);
 	wb_buffer_release(&script->mime);
 	wb_buffer_release(&script->headers);
 	wb_buffer_release(&script->bytes);
@@ -9112,6 +9155,16 @@ view_prefetch_free_one(
 	wb_buffer_release(&script->headers);
 	wb_buffer_release(&script->bytes);
 	free(script);
+}
+
+/* Drops the declarative refresh of the page shown, for a navigation its user started. */
+static void
+view_drop_refresh(
+	struct browser_view *view)
+{
+	/* A refresh of the page shown does not take the place of the user's navigation. */
+	if (view->page != NULL && view->page->window != NULL)
+		bind_window_drop_refresh(view->page->window);
 }
 
 /* Stops the page being fetched, if any; report tells the load callback. */
@@ -10390,8 +10443,10 @@ view_click(
 	follow = 0;
 	error = page_click_activate(view->page, &pointer, &href, &follow);
 	view_changed(view);
-	if (error == 0 && follow)
+	if (error == 0 && follow) {
+		view_drop_refresh(view);
 		view_follow_link(view, wb_buffer_string(&href), NULL, 0, NULL, NULL);
+	}
 	wb_buffer_release(&href);
 	return error;
 }
@@ -11381,8 +11436,10 @@ view_activate(
 	view_changed(view);
 
 	/* The link, when there is one, is followed. */
-	if (found)
+	if (found) {
+		view_drop_refresh(view);
 		view_follow_link(view, wb_buffer_string(&href), NULL, 0, NULL, NULL);
+	}
 	wb_buffer_release(&href);
 
 	/* Succeeded: the element is activated. */

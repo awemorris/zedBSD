@@ -25,6 +25,13 @@
 #define KERN_THREAD_JOIN_CANCELABLE	0x0001U
 
 /*
+ * Internal flag of the waitpid, wait4 and waitid syscalls, passed in their
+ * spare argument by the C library only: the wait may end on a pending
+ * cancellation of the calling thread.  Raw users leave the argument zero.
+ */
+#define KERN_WAIT_CANCELABLE		0x0001U
+
+/*
  * The lock word of a robust mutex: the owner's thread ID in the low 30
  * bits, a waiter flag, and an owner-died flag the kernel sets when the
  * owner ends while holding it.  The ID value KERN_ROBUST_NOTRECOVERABLE

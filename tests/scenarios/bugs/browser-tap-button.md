@@ -14,6 +14,7 @@ touch の tap が click になり、HTML の中の button が押されること�
 
 ## 準備
 AAT の image。`/tmp/aat-work/b182.html`（窓の幅いっぱい・高さ 420 px の button が 1 つ、onclick で `console.log('aat-bug182-click')`）を helper が書く。
+session は `KL_LOG_TEXT=1` で起こす（下の確認が log の本文を読むため。無いと本文は `<byte 数>` になる）。
 
 ## 操作と確認
 1. 操作: Browser を `/usr/bin/browser /tmp/aat-work/b182.html` で開く。

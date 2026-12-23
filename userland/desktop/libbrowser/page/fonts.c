@@ -78,7 +78,8 @@
 
 /*
  * One web font of the page (one @font-face rule's face): its family,
- * weights, style and unicode-range, the locations of its sources this pass
+ * weights, style and unicode-range, the measures its rule overrides, the
+ * locations of its sources this pass
  * reads (in the rule's order) and the one being tried, its sfnt file once
  * it arrived (until the text system takes it), its number in the text
  * system's declared faces (-1 until it is declared), and where it is.  While
@@ -93,6 +94,7 @@ struct page_font {
 	int italic;
 	struct text_range *ranges;
 	size_t range_count;
+	struct text_adjust adjust;
 	char *sources[CSS_FONT_SOURCES];
 	int source_count;
 	int source;
@@ -397,6 +399,7 @@ fonts_open_arrived(
 				fonts_settle_followers(font);
 			} else {
 				declared = 1;
+				(void)text_adjust_face(&page->text, font->entry, &font->adjust);
 				font->hidden = fonts_period(font, page->now) == FONTS_BLOCK;
 				(void)text_hide_face(&page->text, font->entry, font->hidden);
 			}
@@ -847,6 +850,10 @@ fonts_add_face(
 	font->weight_min = face->weight_min;
 	font->weight_max = face->weight_max;
 	font->italic = face->italic;
+	font->adjust.ascent = face->ascent_override;
+	font->adjust.descent = face->descent_override;
+	font->adjust.line_gap = face->line_gap_override;
+	font->adjust.size = face->size_adjust;
 	font->page = page;
 	font->state = FONTS_DECLARED;
 	font->entry = -1;
@@ -1042,6 +1049,11 @@ fonts_same(
 		if (left->ranges[index].last != right->ranges[index].last)
 			return 0;
 	}
+
+	/* Rules that override the measures differently are faces of their own. */
+	differs = memcmp(&left->adjust, &right->adjust, sizeof(left->adjust));
+	if (differs != 0)
+		return 0;
 
 	/* The same face: the first source decides. */
 	differs = strcmp(left->sources[0], right->sources[0]);

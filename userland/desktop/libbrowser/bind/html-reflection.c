@@ -134,6 +134,7 @@ static const struct bind_attribute button_attributes[] = {
 	{ "type", button_type_get, button_type_set },
 	{ "value", button_value_get, button_value_set },
 	{ "form", bind_button_form_get, NULL },
+	{ "labels", bind_button_labels_get, NULL },
 	{ "formAction", button_form_action_get, button_form_action_set },
 	{ "formEnctype", button_form_enctype_get, button_form_enctype_set },
 	{ "formMethod", button_form_method_get, button_form_method_set },
@@ -186,6 +187,7 @@ static const struct bind_attribute object_attributes[] = {
 	{ "vspace", object_vspace_get, object_vspace_set },
 	{ "standby", object_standby_get, object_standby_set },
 	{ "contentDocument", bind_object_document, NULL },
+	{ "contentWindow", bind_object_window, NULL },
 	{ "form", bind_object_form_get, NULL },
 	{ NULL, NULL, NULL }
 };
