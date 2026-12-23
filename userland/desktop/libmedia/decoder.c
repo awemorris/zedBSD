@@ -111,6 +111,7 @@ static const struct media_decoder_ops *const decoder_backends[] = {
 	&media_vkvideo_ops,
 	&media_h264sw_ops,
 	&media_aac_ops,
+	&media_pcm_ops,
 };
 
 static int decoder_try(const struct media_track *track, const struct media_threads *threads, size_t start, size_t *index, void **state);

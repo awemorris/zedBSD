@@ -27,6 +27,7 @@
 #define CONTAINER_AUDIO_MP4	2U	/* audio/mp4 */
 #define CONTAINER_AUDIO_M4A	3U	/* audio/x-m4a */
 #define CONTAINER_VIDEO_MKV	4U	/* video/x-matroska */
+#define CONTAINER_AUDIO_WAV	5U	/* audio/wav, audio/x-wav */
 
 /* What one codecs item is: the value media_classify_item reports. */
 #define ITEM_NO			0U	/* a codec that is not decoded */
@@ -554,6 +555,12 @@ media_container_of(
 		same = media_equals_nocase(subtype, subtype_length, "x-m4a");
 		if (same != 0)
 			return CONTAINER_AUDIO_M4A;
+		same = media_equals_nocase(subtype, subtype_length, "wav");
+		if (same != 0)
+			return CONTAINER_AUDIO_WAV;
+		same = media_equals_nocase(subtype, subtype_length, "x-wav");
+		if (same != 0)
+			return CONTAINER_AUDIO_WAV;
 	}
 
 	/* Any other MIME type is not taken. */
@@ -680,6 +687,7 @@ media_judge(
 	unsigned count;
 	int ambiguous;
 	int ows;
+	int same;
 	size_t item_start;
 	size_t item_end;
 	size_t position;
@@ -742,9 +750,17 @@ media_judge(
 		if (trim_start == trim_end)
 			return MEDIA_TYPE_NO;
 
-		/* Judges the item. */
+		/* Judges the item: a WAVE file's one codec is its format tag 1, uncompressed sound. */
 		kind = 0U;
-		item_answer = media_classify_item(codecs->text + trim_start, trim_end - trim_start, &kind);
+		if (container == CONTAINER_AUDIO_WAV) {
+			same = media_equals_exact(codecs->text + trim_start, trim_end - trim_start, "1");
+			if (same == 0)
+				return MEDIA_TYPE_NO;
+			kind = MEDIA_TYPE_AUDIO;
+			item_answer = ITEM_OK;
+		} else {
+			item_answer = media_classify_item(codecs->text + trim_start, trim_end - trim_start, &kind);
+		}
 		if (item_answer == ITEM_NO)
 			return MEDIA_TYPE_NO;
 

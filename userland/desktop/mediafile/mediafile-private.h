@@ -68,10 +68,12 @@ extern const struct mf_format mf_mkv_format;
 extern const struct mf_format mf_ts_format;
 extern const struct mf_format mf_ogg_format;
 extern const struct mf_format mf_avi_format;
+extern const struct mf_format mf_wav_format;
 
 int mf_ts_detect(const unsigned char *head, size_t length);
 int mf_ogg_detect(const unsigned char *head, size_t length);
 int mf_avi_detect(const unsigned char *head, size_t length);
+int mf_wav_detect(const unsigned char *head, size_t length);
 
 int mf_read_at(struct media_file *file, uint64_t offset, void *data, size_t size);
 int mf_packet_room(struct media_file *file, size_t size);
