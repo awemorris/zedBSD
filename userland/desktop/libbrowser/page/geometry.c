@@ -156,7 +156,7 @@ static int geometry_layout(struct page *page);
 static int geometry_layout_whole(struct page *page);
 static int geometry_layout_as(struct page *page, int frames_too);
 static const struct layout_box *geometry_first_box(struct page *page, const struct dom_node *node);
-static int geometry_skipped(struct page *page, struct dom_node *node, const struct layout_box **holder);
+static int geometry_skipped(struct page *page, const struct dom_node *node, const struct layout_box **holder);
 static const struct layout_tree *geometry_unskipped_tree(struct page *page, const struct layout_box *holder);
 static const struct layout_box *geometry_unskipped_lookup(void *context, const struct dom_node *node);
 static const struct layout_box *geometry_unskipped_box(struct page *page, const struct dom_node *node);
@@ -1307,6 +1307,7 @@ page_rendering(
 	void *context)
 {
 	struct page *page;
+	int laid_out;
 	int judged;
 	int moved;
 
@@ -1314,15 +1315,19 @@ page_rendering(
 	page->rendering = 1;
 	if (page->laid_out && page->layout.try_pending)
 		dom_note_change(&page->document->node, DOM_CHANGE_DOCUMENT, NULL, NULL);
-	geometry_layout_whole(page);
+	laid_out = geometry_layout_whole(page);
+
+	/* Keeps the sizes of what is shown (a layout that failed left an older one, whose elements may be gone). */
+	if (laid_out)
+		page_auto_remember(page);
 
 	/* What came near the viewport or went far with content-visibility auto is shown or skipped, and laid out so; where that moved things to is judged in the next update. */
-	page_auto_remember(page);
 	judged = page_auto_judge(page, 0);
 	if (judged) {
 		/* Lays it out as judged, keeps the sizes of what is now shown, and asks for the next update. */
-		geometry_layout_whole(page);
-		page_auto_remember(page);
+		laid_out = geometry_layout_whole(page);
+		if (laid_out)
+			page_auto_remember(page);
 		if (page->window != NULL)
 			(void)bind_rendering_request(page->window);
 	}
@@ -1463,7 +1468,59 @@ page_auto_remember(
 }
 
 /*
+ * Tells whether a node without a box in the page's layout is in the content that content-visibility auto skips now, and is
+ * drawn (it has a box that visibility does not hide) when that content is shown: it can have the focus then, which shows it.
+ */
+int
+page_auto_shown(
+	struct page *page,
+	const struct dom_node *node)
+{
+	const struct layout_box *box;
+	const struct layout_box *holder;
+	const struct layout_box *up;
+	const struct layout_tree *tree;
+	int current;
+	int skipped;
+
+	/* Only the page's own document has content skipped so. */
+	if (page->auto_count == 0 || node->document != page->document)
+		return 0;
+
+	/* Has the layout current, which the one with the skipped content made is made from. */
+	current = geometry_layout(page);
+	if (!current)
+		return 0;
+
+	/* Finds the box that skips it; content-visibility hidden keeps its content from being shown. */
+	skipped = geometry_skipped(page, node, &holder);
+	if (!skipped || !holder->auto_skipped)
+		return 0;
+
+	/* Finds its box in the layout that has the content made. */
+	tree = geometry_unskipped_tree(page, holder);
+	if (tree == NULL)
+		return 0;
+	box = geometry_unskipped_box(page, node);
+	if (box == NULL || box->style->visibility != 0)
+		return 0;
+
+	/* That layout has the content of content-visibility hidden inside it (a closed details' too) made as well, which stays skipped. */
+	for (up = box->parent; up != NULL; up = up->parent) {
+		if (up->style != NULL && up->style->content_visibility == 2)
+			return 0;
+	}
+
+	/* The node is drawn with the content shown. */
+	return 1;
+}
+
+/*
  * Has the content a node is in shown where content-visibility auto skips it (the focus goes there).
+ *
+ * The elements between the node and its nearest ancestor with a box are all marked as shown, whatever their
+ * content-visibility is (they have no boxes, so which of them skip content is not known); only one with content-visibility
+ * auto reads the mark, and the next judgement of the page's elements sets it as its place says.
  */
 void
 page_auto_reveal(
@@ -1490,7 +1547,7 @@ page_auto_reveal(
 			return;
 		}
 
-		/* One inside, if it is one with content-visibility auto, is shown at once when its box is made. */
+		/* One without a box is marked whether or not it has content-visibility auto: one that has is shown at once when its box is made. */
 		((struct dom_element *)walk)->auto_state = DOM_AUTO_SHOWN;
 	}
 }
@@ -3617,12 +3674,12 @@ geometry_auto_held(
 static int
 geometry_skipped(
 	struct page *page,
-	struct dom_node *node,
+	const struct dom_node *node,
 	const struct layout_box **holder)
 {
 	const struct layout_box *above;
 	const struct layout_box *child;
-	struct dom_node *walk;
+	const struct dom_node *walk;
 	int depth;
 
 	*holder = NULL;

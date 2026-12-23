@@ -1594,6 +1594,7 @@ page_layout_run(
 	int replaced;
 	int error;
 	uint32_t old_laid_out_images;
+	uint32_t old_laid_out_auto;
 	uint32_t old_gathered;
 	uint32_t old_generation;
 	uint64_t old_frames;
@@ -1606,8 +1607,9 @@ page_layout_run(
 	int gated;
 	int frames_moved;
 
-	/* A failed rebuild must leave the prior complete layout's image generation intact. */
+	/* A failed rebuild must leave the generations of the prior complete layout's images and judged elements intact. */
 	old_laid_out_images = page->laid_out_images;
+	old_laid_out_auto = page->laid_out_auto;
 
 	/* No layout is the last one again until the gate says so. */
 	page->layout_gated = 0;
@@ -1758,6 +1760,7 @@ page_layout_run(
 			if (error != 0) {
 				/* As before: the layout did not advance (the next question lays the page out again), and the tree the gate let stand stays. */
 				page->laid_out_images = old_laid_out_images;
+				page->laid_out_auto = old_laid_out_auto;
 				page->laid_out_gathered = old_gathered;
 				page->laid_out_generation = old_generation;
 				page->laid_out_frames = old_frames;
@@ -1909,8 +1912,9 @@ cleanup:
 		memset(&page->previous_layout, 0, sizeof(page->previous_layout));
 	}
 
-	/* Failed layout attempts do not consume a new image generation. */
+	/* Failed layout attempts consume neither a new image generation nor the judgements of content-visibility auto. */
 	page->laid_out_images = old_laid_out_images;
+	page->laid_out_auto = old_laid_out_auto;
 	return error;
 }
 

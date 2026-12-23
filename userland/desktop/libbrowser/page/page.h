@@ -1352,6 +1352,8 @@ int page_frames_waiting(struct page *page);
 int page_auto_judge(struct page *page, int new_only);
 /* Keeps the sizes the elements with content-visibility auto have with their content laid out. */
 void page_auto_remember(struct page *page);
+/* Tells whether a node without a box is in the content that content-visibility auto skips, and is drawn when that is shown. */
+int page_auto_shown(struct page *page, const struct dom_node *node);
 /* Has the content a node is in shown where content-visibility auto skips it. */
 void page_auto_reveal(struct page *page, struct dom_node *node);
 /* Tells the window how much waits to come near the viewport, so that a scroll asks for a rendering update. */
