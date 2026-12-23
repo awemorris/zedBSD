@@ -105,6 +105,7 @@ static int box_is_blank(const struct layout_box *box);
 static int box_fix_children(struct layout_tree *tree, struct layout_box *box);
 static int box_split_hoist(struct layout_tree *tree, struct layout_box *box);
 static int box_split_inline(struct layout_tree *tree, struct layout_box *split);
+static int box_split_edge(const struct layout_box *split, int end);
 static struct layout_box *box_split_part(struct layout_tree *tree, struct layout_box *split, int edges);
 static void box_split_take(struct layout_box *part, struct layout_box *from);
 static void box_split_move(struct layout_box *part, struct layout_box *walk, struct layout_box *stop);
@@ -6230,6 +6231,25 @@ box_split_move(
 	}
 }
 
+/* Tells whether a cut inline box has a margin, a border or a padding at its start (or its end) in its line, which makes a line there though nothing else is on it. */
+static int
+box_split_edge(
+	const struct layout_box *split,
+	int end)
+{
+	const struct css_style *style;
+	int side;
+
+	/* The side the start or the end is on. */
+	style = split->style;
+	side = (style->direction == CSS_DIRECTION_RTL) == end ? CSS_LEFT : CSS_RIGHT;
+
+	/* Any of the three. */
+	if (style->margin[side].unit != CSS_UNIT_AUTO && (style->margin[side].value != 0.0f || style->margin[side].offset != 0))
+		return 1;
+	return style->border_width[side] > 0.0f || style->padding[side].value != 0.0f || style->padding[side].offset != 0;
+}
+
 /* Moves the inline runs before the first block and after the last of each cut child into parts of it among the children. */
 static int
 box_split_hoist(
@@ -6273,10 +6293,10 @@ box_split_hoist(
 			box_append(walk, part);
 		}
 
-		/* The lead: what comes before the first block, if an anonymous block is among it. */
+		/* The lead: what comes before the first block, if an anonymous block is among it or the box has an edge there. */
 		for (walk = child->first_child; walk != first_block && walk->kind != LAYOUT_ANONYMOUS_BLOCK; walk = walk->next)
 			;
-		if (walk != first_block) {
+		if (walk != first_block || box_split_edge(child, 0)) {
 			part = box_split_part(tree, child, 2);
 			if (part == NULL)
 				return ENOMEM;
@@ -6292,10 +6312,10 @@ box_split_hoist(
 			child->split_lead = part;
 		}
 
-		/* The tail. */
+		/* The tail, in the same way. */
 		for (walk = last_block->next; walk != NULL && walk->kind != LAYOUT_ANONYMOUS_BLOCK; walk = walk->next)
 			;
-		if (walk != NULL) {
+		if (walk != NULL || box_split_edge(child, 1)) {
 			part = box_split_part(tree, child, 1);
 			if (part == NULL)
 				return ENOMEM;
