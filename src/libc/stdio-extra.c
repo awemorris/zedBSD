@@ -22,13 +22,15 @@
 #include <unistd.h>
 #include <wchar.h>
 
+#include "format-internal.h"
+
 int vfprintf(FILE *stream, const char *format, va_list ap)
 {
 	va_list copy; va_copy(copy, ap); int length = vsnprintf(NULL, 0, format, copy); va_end(copy);
 	if (length < 0) return EOF;
 	char local[256], *buffer = local;
 	if ((size_t)length >= sizeof(local) && (buffer = malloc((size_t)length + 1)) == NULL) return EOF;
-	(void)vsnprintf(buffer, (size_t)length + 1, format, ap);
+	(void)__libc_vsnprintf_unchecked(buffer, (size_t)length + 1, format, ap);
 	size_t written = fwrite(buffer, 1, (size_t)length, stream);
 	if (buffer != local) free(buffer);
 	return written == (size_t)length ? length : EOF;
@@ -37,7 +39,7 @@ int vprintf(const char *format, va_list ap) { return vfprintf(stdout, format, ap
 int sprintf(char *buffer, const char *format, ...)
 { va_list ap; va_start(ap, format); int n = vsprintf(buffer, format, ap); va_end(ap); return n; }
 int vsprintf(char *buffer, const char *format, va_list ap)
-{ return vsnprintf(buffer, (size_t)-1, format, ap); }
+{ return __libc_vsnprintf_unchecked(buffer, (size_t)-1, format, ap); }
 int fputs(const char *s, FILE *stream)
 { size_t n = strlen(s); return fwrite(s, 1, n, stream) == n ? 0 : EOF; }
 int getchar(void) { return fgetc(stdin); }
@@ -97,7 +99,7 @@ int vasprintf(char **result, const char *format, va_list ap)
 	va_list copy; va_copy(copy, ap); int n = vsnprintf(NULL, 0, format, copy); va_end(copy);
 	if (result == NULL) { errno = EINVAL; return -1; }
 	if (n < 0 || (*result = malloc((size_t)n + 1)) == NULL) { *result = NULL; return -1; }
-	(void)vsnprintf(*result, (size_t)n + 1, format, ap); return n;
+	(void)__libc_vsnprintf_unchecked(*result, (size_t)n + 1, format, ap); return n;
 }
 int asprintf(char **result, const char *format, ...)
 { va_list ap; va_start(ap, format); int n = vasprintf(result, format, ap); va_end(ap); return n; }

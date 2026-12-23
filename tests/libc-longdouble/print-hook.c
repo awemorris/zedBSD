@@ -110,6 +110,10 @@ hook_finish(
 		target->buffer[terminator] = '\0';
 	}
 
+	/* A length no int can hold fails, as in format_core. */
+	if (target->length > (size_t)INT_MAX)
+		return -1;
+
 	/* The length of the whole text, whatever fit. */
 	return (int)target->length;
 }

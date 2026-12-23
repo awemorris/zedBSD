@@ -15,6 +15,7 @@
  */
 
 #include <limits.h>
+#include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -47,8 +48,9 @@
 /* The significant bits MPFR keeps while reading a hexadecimal text. */
 #define READ_PRECISION 256
 
-/* The public function under test. */
+/* The public function under test, and the one vsprintf of libc calls. */
 int zed_snprintf(char *buffer, size_t size, const char *format, ...);
+int zed___libc_vsnprintf_unchecked(char *buffer, size_t size, const char *format, va_list arguments);
 
 /*
  * One row of the hand table: a directive, a value as text, and the text in the
@@ -106,7 +108,75 @@ static const struct huge_row huge[] = {
 	{ "%.2147483647f", -1, 1.5, (long long)INT_MAX + 2 },
 	{ "%.2147483647e", -1, 1.5, (long long)INT_MAX + 6 },
 	{ "%.2147483647g", -1, 1.5, 3 },
-	{ "%.2147483647a", -1, 1.5, (long long)INT_MAX + 7 }
+	{ "%.2147483647a", -1, 1.5, (long long)INT_MAX + 7 },
+	{ "%#.*g", INT_MAX, 0.0, (long long)INT_MAX + 1 },
+	{ "%#.*g", INT_MAX, 0.0001, (long long)INT_MAX + 5 }
+};
+
+/* One conversion of an x87 long double with a huge precision. */
+struct huge_long_row {
+	const char *directive;
+	int precision;
+	long double value;
+	long long length;
+};
+
+/* The same lengths for long double, counted by hand in the same way. */
+static const struct huge_long_row huge_long[] = {
+	{ "%.*Lf", INT_MAX, 1.5L, (long long)INT_MAX + 2 },
+	{ "%.*Lf", INT_MAX, 0.0L, (long long)INT_MAX + 2 },
+	{ "%.*Lf", INT_MAX, 0.001L, (long long)INT_MAX + 2 },
+	{ "%.*Lf", INT_MAX - 2, 1.5L, INT_MAX },
+	{ "%.*Lf", INT_MAX - 2, 0.0L, INT_MAX },
+	{ "%.*Lf", INT_MAX - 6, 12345.0L, INT_MAX },
+	{ "%.*Le", INT_MAX, 1.5L, (long long)INT_MAX + 6 },
+	{ "%.*Le", INT_MAX, 0.001L, (long long)INT_MAX + 6 },
+	{ "%.*Le", INT_MAX - 6, 1.5L, INT_MAX },
+	{ "%.*Le", INT_MAX - 6, 0.0L, INT_MAX },
+	{ "%.*Le", INT_MAX - 8, 1e4000L, INT_MAX },
+	{ "%.*Lg", INT_MAX, 1.5L, 3 },
+	{ "%.*Lg", INT_MAX, 100.0L, 3 },
+	{ "%.*Lg", INT_MAX, 0.0L, 1 },
+	{ "%#.*Lg", INT_MAX, 1.5L, (long long)INT_MAX + 1 },
+	{ "%#.*Lg", INT_MAX - 1, 1.5L, INT_MAX },
+	{ "%#.*Lg", INT_MAX, 0.0L, (long long)INT_MAX + 1 },
+	{ "%#.*Lg", INT_MAX - 1, 0.0L, INT_MAX },
+	{ "%#.*Lg", INT_MAX, 0.0001L, (long long)INT_MAX + 5 },
+	{ "%.*La", INT_MAX, 1.5L, (long long)INT_MAX + 7 },
+	{ "%.*La", INT_MAX - 7, 1.5L, INT_MAX },
+	{ "%.2147483647Lf", -1, 1.5L, (long long)INT_MAX + 2 },
+	{ "%.2147483647Le", -1, 1.5L, (long long)INT_MAX + 6 },
+	{ "%.2147483647Lg", -1, 1.5L, 3 }
+};
+
+/* One conversion of a binary128 encoding, whose directive holds the precision. */
+struct huge_quad_row {
+	const char *directive;
+	uint64_t high;
+	uint64_t low;
+	long long length;
+};
+
+/*
+ * The same for binary128: 1.5, zero, and the smallest subnormal value, about
+ * 6.5e-4966.
+ */
+static const struct huge_quad_row huge_quad[] = {
+	{ "%.2147483647Lf", 0x3fff800000000000ULL, 0U, (long long)INT_MAX + 2 },
+	{ "%.2147483645Lf", 0x3fff800000000000ULL, 0U, INT_MAX },
+	{ "%.2147483645Lf", 0U, 0U, INT_MAX },
+	{ "%.2147483647Lf", 0U, 1U, (long long)INT_MAX + 2 },
+	{ "%.2147483645Lf", 0U, 1U, INT_MAX },
+	{ "%.2147483647Le", 0x3fff800000000000ULL, 0U, (long long)INT_MAX + 6 },
+	{ "%.2147483641Le", 0x3fff800000000000ULL, 0U, INT_MAX },
+	{ "%.2147483647Le", 0U, 1U, (long long)INT_MAX + 8 },
+	{ "%.2147483639Le", 0U, 1U, INT_MAX },
+	{ "%.2147483647Lg", 0x3fff800000000000ULL, 0U, 3 },
+	{ "%.2147483647Lg", 0U, 0U, 1 },
+	{ "%#.2147483646Lg", 0x3fff800000000000ULL, 0U, INT_MAX },
+	{ "%#.2147483647Lg", 0U, 1U, (long long)INT_MAX + 7 },
+	{ "%.2147483647La", 0x3fff800000000000ULL, 0U, (long long)INT_MAX + 7 },
+	{ "%.2147483640La", 0x3fff800000000000ULL, 0U, INT_MAX }
 };
 
 /*
@@ -151,9 +221,17 @@ static void check_x87_same(struct zfp_bits bits, struct zfp_bits same);
 static void check_edges(const struct zfp_format *format);
 static void check_reads(void);
 static void check_huge_precision(void);
+static void check_length(int got, long long length, const char *directive, int precision);
 static void check_huge_row(const struct huge_row *row);
 static void check_huge_exact(double value);
 static void check_huge_head(char conversion, double value);
+static void check_huge_long_precision(void);
+static void check_huge_long_exact(const struct zfp_format *format, struct zfp_bits bits);
+static void check_huge_long_head(const struct zfp_format *format, struct zfp_bits bits, char conversion);
+static void check_huge_sum(void);
+static void check_huge_size(void);
+static int print_unchecked(char *buffer, const char *format, ...);
+static struct zfp_bits from_extended(long double value);
 static double to_double(struct zfp_bits bits);
 static long double to_extended(struct zfp_bits bits);
 static unsigned int sign_of(const struct zfp_format *format, struct zfp_bits bits);
@@ -202,6 +280,9 @@ main(void)
 	check_edges(&zfp_binary128);
 	check_reads();
 	check_huge_precision();
+	check_huge_long_precision();
+	check_huge_sum();
+	check_huge_size();
 
 	/* The counts. */
 	return test_finish();
@@ -956,18 +1037,37 @@ check_huge_precision(void)
 }
 
 /*
+ * Checks a returned value against the length of the text: that length when an
+ * int holds it, with errno untouched, and otherwise -1 with EOVERFLOW, as
+ * POSIX asks.
+ */
+static void
+check_length(
+	int got,
+	long long length,
+	const char *directive,
+	int precision)
+{
+	/* A length that fits is exact. */
+	if (length <= INT_MAX) {
+		check(got == (int)length, "%s (%d) returns %d, want %lld", directive, precision, got, length);
+		check_report(0U, 0, "%s (%d) reports", directive, precision);
+		return;
+	}
+
+	/* A longer one fails, and says why. */
+	check(got == -1, "%s (%d) returns %d for a length of %lld", directive, precision, got, length);
+	check_report(0U, ZED_EOVERFLOW, "%s (%d) reports", directive, precision);
+}
+
+/*
  * Checks what one conversion returns for a null buffer.
- *
- * A length an int holds is returned as it is, with errno untouched.  A longer
- * one cannot be returned: C17 names no result for it, POSIX asks for a failure
- * with EOVERFLOW, and this library returns INT_MAX.  Either is accepted here.
  */
 static void
 check_huge_row(
 	const struct huge_row *row)
 {
 	int length;
-	int reported;
 
 	/* A precision of -1 means the directive holds its own. */
 	zed_reset();
@@ -976,21 +1076,7 @@ check_huge_row(
 	else
 		length = zed_snprintf(NULL, 0, row->directive, row->precision, row->value);
 
-	/* A length that fits is exact. */
-	if (row->length <= INT_MAX) {
-		check(length == (int)row->length, "%s with precision %d of %a returns %d", row->directive, row->precision, row->value, length);
-		check_report(0U, 0, "%s with precision %d reports", row->directive, row->precision);
-		return;
-	}
-
-	/* A longer one is INT_MAX, or a failure that says why. */
-	reported = 0;
-	if (length == INT_MAX)
-		reported = 1;
-	else if (length < 0 && zed_errno == ZED_EOVERFLOW)
-		reported = 1;
-
-	check(reported, "%s with precision %d of %a returns %d, errno %d", row->directive, row->precision, row->value, length, zed_errno);
+	check_length(length, row->length, row->directive, row->precision);
 }
 
 /*
@@ -1026,6 +1112,7 @@ check_huge_head(
 	char directive[8];
 	struct zfp_bits bits;
 	size_t written;
+	int length;
 	int differs;
 
 	/* The head of the text with a precision far past the buffer is the same. */
@@ -1033,12 +1120,268 @@ check_huge_head(
 	memcpy(&bits.low, &value, sizeof(value));
 	(void)oracle_print(want, sizeof(want), &zfp_binary64, ZFP_ROUND_NEAREST, bits, conversion, 1100);
 	(void)snprintf(directive, sizeof(directive), "%%.*%c", conversion);
-	(void)zed_snprintf(got, sizeof(got), directive, INT_MAX, value);
+	zed_reset();
+	length = zed_snprintf(got, sizeof(got), directive, INT_MAX, value);
+
+	/* The whole text is too long, but its head is in the buffer. */
+	check_length(length, (long long)INT_MAX + 2, directive, INT_MAX);
 
 	/* The buffer is full, and the exponent of %e lies far past what it holds. */
 	differs = strncmp(got, want, HEAD_SIZE - 1);
 	written = strlen(got);
 	check(differs == 0 && written == HEAD_SIZE - 1, "%s with INT_MAX of %a: got %s want %.23s", directive, value, got, want);
+}
+
+/*
+ * Checks the conversions of long double with precisions up to INT_MAX, x87
+ * through snprintf and binary128 through its encoding.
+ */
+static void
+check_huge_long_precision(void)
+{
+	static const long double extended[] = { 0.001L, -0.0001L, 12345.678L, 1e300L };
+	static const struct zfp_bits quad[] = {
+		{ .high = 0x3ffd555555555555ULL, .low = 0x5555555555555555ULL },
+		{ .high = 0x3ff5000000000000ULL, .low = 0U },
+		{ .high = 0xbfff800000000000ULL, .low = 0U }
+	};
+	struct zfp_bits bits;
+	unsigned int index;
+	int length;
+
+	/* The x87 rows. */
+	for (index = 0U; index < sizeof(huge_long) / sizeof(huge_long[0]); index++) {
+		zed_reset();
+		if (huge_long[index].precision < 0)
+			length = zed_snprintf(NULL, 0, huge_long[index].directive, huge_long[index].value);
+		else
+			length = zed_snprintf(NULL, 0, huge_long[index].directive, huge_long[index].precision, huge_long[index].value);
+
+		check_length(length, huge_long[index].length, huge_long[index].directive, huge_long[index].precision);
+	}
+
+	/* The binary128 rows; the parts report nothing but the length. */
+	for (index = 0U; index < sizeof(huge_quad) / sizeof(huge_quad[0]); index++) {
+		bits.high = huge_quad[index].high;
+		bits.low = huge_quad[index].low;
+		length = zed_print_encoding(NULL, 0, &zfp_binary128, ZFP_ROUND_NEAREST, bits, huge_quad[index].directive);
+		if (huge_quad[index].length <= INT_MAX)
+			check(length == (int)huge_quad[index].length, "binary128 %s of row %u returns %d", huge_quad[index].directive, index, length);
+		else
+			check(length == -1, "binary128 %s of row %u returns %d", huge_quad[index].directive, index, length);
+	}
+
+	/* %Lg ends at the last digit, and a small buffer takes the head of the others. */
+	for (index = 0U; index < sizeof(extended) / sizeof(extended[0]); index++) {
+		bits = from_extended(extended[index]);
+		check_huge_long_exact(&zfp_x87_extended, bits);
+		check_huge_long_head(&zfp_x87_extended, bits, 'f');
+		check_huge_long_head(&zfp_x87_extended, bits, 'e');
+	}
+
+	/* The same for binary128. */
+	for (index = 0U; index < sizeof(quad) / sizeof(quad[0]); index++) {
+		check_huge_long_exact(&zfp_binary128, quad[index]);
+		check_huge_long_head(&zfp_binary128, quad[index], 'f');
+		check_huge_long_head(&zfp_binary128, quad[index], 'e');
+	}
+}
+
+/*
+ * Checks that %Lg with the largest precision writes the exact digits.
+ */
+static void
+check_huge_long_exact(
+	const struct zfp_format *format,
+	struct zfp_bits bits)
+{
+	static char got[TEXT_SIZE];
+	static char want[TEXT_SIZE];
+	int length;
+
+	/* These values have fewer than 1100 significant digits, so that precision shows them all. */
+	(void)oracle_print(want, sizeof(want), format, ZFP_ROUND_NEAREST, bits, 'g', 1100);
+	if (format == &zfp_x87_extended)
+		length = zed_snprintf(got, sizeof(got), "%.*Lg", INT_MAX, to_extended(bits));
+	else
+		length = zed_print_encoding(got, sizeof(got), format, ZFP_ROUND_NEAREST, bits, "%.2147483647Lg");
+
+	check_text(got, length, want, "%.*Lg with INT_MAX", format, ZFP_ROUND_NEAREST, bits);
+}
+
+/*
+ * Checks the first characters of %Lf or %Le with the largest precision.
+ */
+static void
+check_huge_long_head(
+	const struct zfp_format *format,
+	struct zfp_bits bits,
+	char conversion)
+{
+	static char want[TEXT_SIZE];
+	char got[HEAD_SIZE];
+	char directive[24];
+	size_t written;
+	int length;
+	int differs;
+
+	/* The head of the text with a precision far past the buffer is the same. */
+	(void)oracle_print(want, sizeof(want), format, ZFP_ROUND_NEAREST, bits, conversion, 1100);
+	if (format == &zfp_x87_extended) {
+		(void)snprintf(directive, sizeof(directive), "%%.*L%c", conversion);
+		length = zed_snprintf(got, sizeof(got), directive, INT_MAX, to_extended(bits));
+	} else {
+		(void)snprintf(directive, sizeof(directive), "%%.2147483647L%c", conversion);
+		length = zed_print_encoding(got, sizeof(got), format, ZFP_ROUND_NEAREST, bits, directive);
+	}
+
+	/* The whole text is too long, but its head is in the buffer. */
+	differs = strncmp(got, want, HEAD_SIZE - 1);
+	written = strlen(got);
+	check(length == -1 && differs == 0 && written == HEAD_SIZE - 1, "%s with INT_MAX: returns %d, got %s want %.23s", directive, length, got, want);
+}
+
+/*
+ * Checks lengths that pass INT_MAX by the sum of what a call writes, and the
+ * conversions other than the floating ones.
+ */
+static void
+check_huge_sum(void)
+{
+	static const wchar_t unconvertible[] = { 0x100, 0 };
+	int half;
+	int length;
+
+	/* Two conversions: 1.5 takes two characters before the precision. */
+	half = INT_MAX / 2;
+	zed_reset();
+	length = zed_snprintf(NULL, 0, "%.*f|%.*f", half - 2, 1.5, half - 2, 1.5);
+	check_length(length, INT_MAX, "%.*f|%.*f", half - 2);
+	zed_reset();
+	length = zed_snprintf(NULL, 0, "%.*f|%.*f", half - 1, 1.5, half - 2, 1.5);
+	check_length(length, (long long)INT_MAX + 1, "%.*f|%.*f", half - 1);
+	zed_reset();
+	length = zed_snprintf(NULL, 0, "%.*Lf%.*Le", INT_MAX, 1.5L, INT_MAX, 1.5L);
+	check_length(length, 2LL * INT_MAX + 8, "%.*Lf%.*Le", INT_MAX);
+
+	/* A width, and one character before or after it. */
+	zed_reset();
+	length = zed_snprintf(NULL, 0, "%*s", INT_MAX, "");
+	check_length(length, INT_MAX, "%*s", INT_MAX);
+	zed_reset();
+	length = zed_snprintf(NULL, 0, "%*sx", INT_MAX, "");
+	check_length(length, (long long)INT_MAX + 1, "%*sx", INT_MAX);
+	zed_reset();
+	length = zed_snprintf(NULL, 0, "x%*s", INT_MAX, "");
+	check_length(length, (long long)INT_MAX + 1, "x%*s", INT_MAX);
+	zed_reset();
+	length = zed_snprintf(NULL, 0, "%-*d", INT_MAX, 7);
+	check_length(length, INT_MAX, "%-*d", INT_MAX);
+
+	/* Enough to pass 32 bits. */
+	zed_reset();
+	length = zed_snprintf(NULL, 0, "%2147483647s%2147483647s%2147483647s", "", "", "");
+	check_length(length, 3LL * INT_MAX, "%2147483647s three times", INT_MAX);
+
+	/* The zeros of an integer's precision, with its sign or prefix. */
+	zed_reset();
+	length = zed_snprintf(NULL, 0, "%.*d", INT_MAX, 1);
+	check_length(length, INT_MAX, "%.*d", INT_MAX);
+	zed_reset();
+	length = zed_snprintf(NULL, 0, "%.*d", INT_MAX, -1);
+	check_length(length, (long long)INT_MAX + 1, "%.*d of -1", INT_MAX);
+	zed_reset();
+	length = zed_snprintf(NULL, 0, "%#.*x", INT_MAX - 2, 1U);
+	check_length(length, INT_MAX, "%#.*x", INT_MAX - 2);
+	zed_reset();
+	length = zed_snprintf(NULL, 0, "%#.*x", INT_MAX - 1, 1U);
+	check_length(length, (long long)INT_MAX + 1, "%#.*x", INT_MAX - 1);
+
+	/*
+	 * A conversion that fails after a long one fails the call for its own
+	 * reason.  wcrtomb here is the host's, which sets the host's errno, so
+	 * the library's stays untouched: it must not become EOVERFLOW.
+	 */
+	zed_reset();
+	length = zed_snprintf(NULL, 0, "%*s%*s%ls", INT_MAX, "", INT_MAX, "", unconvertible);
+	check(length == -1, "%%ls of an unconvertible string returns %d", length);
+	check_report(0U, 0, "%%ls of an unconvertible string reports");
+}
+
+/*
+ * Checks the sizes snprintf accepts, and the entry vsprintf uses.
+ */
+static void
+check_huge_size(void)
+{
+	char buffer[HEAD_SIZE];
+	int length;
+	int differs;
+
+	/* A size no int can count fails and writes nothing. */
+	(void)snprintf(buffer, sizeof(buffer), "kept");
+	zed_reset();
+	length = zed_snprintf(buffer, (size_t)INT_MAX + 1U, "x");
+	differs = strcmp(buffer, "kept");
+	check(length == -1 && differs == 0, "a size of INT_MAX + 1 returns %d and holds %s", length, buffer);
+	check_report(0U, ZED_EOVERFLOW, "a size of INT_MAX + 1 reports");
+
+	zed_reset();
+	length = zed_snprintf(NULL, (size_t)-1, "x");
+	check(length == -1, "the largest size returns %d", length);
+	check_report(0U, ZED_EOVERFLOW, "the largest size reports");
+
+	/* INT_MAX itself is a size like any other. */
+	zed_reset();
+	length = zed_snprintf(buffer, (size_t)INT_MAX, "x");
+	differs = strcmp(buffer, "x");
+	check(length == 1 && differs == 0, "a size of INT_MAX returns %d and holds %s", length, buffer);
+	check_report(0U, 0, "a size of INT_MAX reports");
+
+	/* vsprintf has no size to give. */
+	zed_reset();
+	length = print_unchecked(buffer, "x%d", 1);
+	differs = strcmp(buffer, "x1");
+	check(length == 2 && differs == 0, "the unchecked entry returns %d and holds %s", length, buffer);
+	check_report(0U, 0, "the unchecked entry reports");
+}
+
+/*
+ * Writes as vsprintf of libc does.
+ */
+static int
+print_unchecked(
+	char *buffer,
+	const char *format,
+	...)
+{
+	va_list arguments;
+	int length;
+
+	/* The largest size, which vsprintf gives. */
+	va_start(arguments, format);
+	length = zed___libc_vsnprintf_unchecked(buffer, (size_t)-1, format, arguments);
+	va_end(arguments);
+
+	/* Succeeded: what the library returned. */
+	return length;
+}
+
+/*
+ * Takes the ten bytes of the host's long double as an x87 encoding.
+ */
+static struct zfp_bits
+from_extended(
+	long double value)
+{
+	struct zfp_bits bits;
+	uint16_t top;
+
+	/* The significand, then the sign and the exponent. */
+	memcpy(&bits.low, &value, sizeof(bits.low));
+	memcpy(&top, (const char *)&value + sizeof(bits.low), sizeof(top));
+	bits.high = top;
+	return bits;
 }
 
 /*

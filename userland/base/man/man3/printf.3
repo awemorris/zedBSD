@@ -262,9 +262,15 @@ or, with
 .BR L ,
 a
 .IR "long double" .
-The decimal digits are derived from the exact value of the number and
-rounded to the nearest, ties to even; the direction of rounding of the
-floating-point environment is not read.
+The decimal digits are derived from the exact value of the number.
+The rounding direction is that of
+.BR fegetround ;
+.I <fenv.h>
+defines only
+.B FE_TONEAREST
+and
+.B fesetround
+refuses any other, so the result is still rounded to nearest, ties to even.
 An infinity prints as
 .B inf
 and a not-a-number as
@@ -290,7 +296,7 @@ with a decimal exponent of two and its sign.
 The first digit is 1 for every value that is not zero, a subnormal one
 included, and 0 for zero.
 Without a precision the digits are exact and have no trailing zeros; with a
-precision they are rounded to the nearest, ties to even, and a carry out of
+precision they are rounded in the same direction, and a carry out of
 the first digit makes it 1 again with the exponent one higher.
 The
 .B #
@@ -345,11 +351,30 @@ For
 .B snprintf
 and
 .B vsnprintf
-this is the length the full text would have, capped at
-.BR INT_MAX ,
-so a value of
+this is the length the full text would have, so a value of
 .I size
 or more means the output was cut.
+.PP
+Every function of the family returns a negative value and sets
+.I errno
+to
+.B EOVERFLOW
+when the text is longer than
+.B INT_MAX
+bytes, a length that an
+.I int
+cannot hold.
+.B snprintf
+and
+.B vsnprintf
+have then written the part of the text that fits, with its null byte.
+They also fail with
+.B EOVERFLOW
+when
+.I size
+is larger than
+.BR INT_MAX ,
+and then write nothing.
 .PP
 .BR printf ,
 .BR fprintf ,
@@ -378,8 +403,8 @@ return \-1 when a
 .B %lc
 or
 .B %ls
-argument cannot be converted to a multibyte sequence, or when a numbered
-format is refused.
+argument cannot be converted to a multibyte sequence, when a numbered
+format is refused, or for the lengths above.
 .SH ERRORS
 .TP
 .B EINVAL
@@ -399,6 +424,19 @@ A wide character given to
 or
 .B %ls
 has no multibyte form.
+.TP
+.B EOVERFLOW
+The text is longer than
+.B INT_MAX
+bytes, or the
+.I size
+given to
+.BR snprintf ,
+.B vsnprintf
+or
+.B snprintf_l
+is larger than
+.BR INT_MAX .
 .TP
 .B ENOMEM
 Memory for the text could not be allocated; this applies to

@@ -21,7 +21,8 @@
 /*
  * Writes the value of an encoding by one directive (such as "%+.35e", without
  * * and n$) through the parts of the value, rounded in the direction mode.
- * Returns the length of the whole text, as snprintf does.
+ * Returns the length of the whole text, or -1 when it is longer than INT_MAX,
+ * as snprintf does.
  */
 int zed_print_encoding(char *output, size_t size, const struct zfp_format *format, int mode, struct zfp_bits bits, const char *directive);
 

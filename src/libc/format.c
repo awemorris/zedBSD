@@ -20,10 +20,18 @@
 #include "src/libc/fpformat.h"
 
 /*
+ * The first length a printf cannot return.  The length of an output stops
+ * here, and a call that reaches it fails.
+ */
+#define FORMAT_LENGTH_LIMIT ((size_t)INT_MAX + 1U)
+
+/*
  * Where one call's output goes and how much of it there has been.
  *
  * length counts every byte the format produces, including those a too-small
  * buffer cannot hold, because that is what snprintf returns and %n stores.
+ * It stops at FORMAT_LENGTH_LIMIT, so that no sum of lengths can wrap, and
+ * size is no larger than that, so that nothing is written past it.
  * When count_characters is set, characters counts the same output in the
  * characters of the current locale instead, for the wide-character printf.
  */
@@ -199,6 +207,7 @@ static int big_is_zero(const uint32_t *words);
 static void exact_decimal(double magnitude, struct float_decimal *decimal);
 static void integer_digits(uint32_t *words, struct float_decimal *decimal);
 static void fraction_digits(uint32_t *words, unsigned int scale, struct float_decimal *decimal);
+static int general_fraction(int precision, int exponent);
 static int decimal_keep(const struct float_decimal *decimal, int start, int precision);
 static void round_decimal(struct float_decimal *decimal, int keep);
 static int first_nonzero(const struct float_decimal *decimal);
@@ -225,11 +234,13 @@ static void float_digits_start(struct float_digits *digits, const struct float_p
 static void float_digits_rewind(struct float_digits *digits);
 static int float_digits_integer(const struct float_digits *digits, int position);
 static int float_digits_next(struct float_digits *digits);
+static int float_digits_spent(const struct float_digits *digits);
 static int float_digits_rest(const struct float_digits *digits);
 static int float_digits_first(struct float_digits *digits);
 static void float_digits_plan(struct float_digits *digits, int keep, struct float_round *round);
 static int float_round_digit(const struct float_round *round, int index, int digit);
 static int float_round_first(const struct float_round *round, int first);
+static int float_digits_keep(int start, int precision);
 static void format_long_zero(struct float_sink *sink, char conversion, int precision, int upper, int alternate);
 static void format_long_fixed(struct float_sink *sink, struct float_digits *digits, int precision, int alternate, int strip);
 static void format_long_exponential(struct float_sink *sink, struct float_digits *digits, int precision, int upper, int alternate, int strip);
@@ -244,12 +255,25 @@ static void format_count_character(struct format_output *output, char character)
 static int format_wide_text_characters(const wchar_t *text, int precision, size_t *text_length, size_t *characters);
 static int format_multibyte_text_characters(const char *text, int precision, size_t *text_length, size_t *characters);
 
+/* Adds to the length of the output, which stops at FORMAT_LENGTH_LIMIT. */
+static void
+output_advance(
+	struct format_output *output,
+	size_t count)
+{
+	/* The comparison is with what is left, which cannot wrap. */
+	if (count > FORMAT_LENGTH_LIMIT - output->length)
+		output->length = FORMAT_LENGTH_LIMIT;
+	else
+		output->length += count;
+}
+
 static void
 emit_character(struct format_output *output, char character)
 {
 	if (output->size != 0 && output->length + 1U < output->size)
 		output->buffer[output->length] = character;
-	output->length++;
+	output_advance(output, 1U);
 	if (output->count_characters)
 		format_count_character(output, character);
 }
@@ -318,7 +342,7 @@ emit_repeat(struct format_output *output, char character, size_t count)
 	}
 
 	/* The rest only lengthen the output, however many they are. */
-	output->length += count;
+	output_advance(output, count);
 }
 
 static void
@@ -790,6 +814,27 @@ fraction_digits(
 }
 
 /*
+ * Returns the fraction digits of the %f that %g writes: P - 1 - X, for a
+ * precision P of 1 or more and an exponent X below P.
+ *
+ * An X below 0 can push that past INT_MAX.  Stopping at INT_MAX changes no
+ * result: %g strips the same zeros, and with the # flag the text is too long
+ * for an int either way.
+ */
+static int
+general_fraction(
+	int precision,
+	int exponent)
+{
+	/* The difference an int cannot hold. */
+	if (exponent < 0 && precision - 1 > INT_MAX + exponent)
+		return INT_MAX;
+
+	/* Succeeded: the digits. */
+	return precision - 1 - exponent;
+}
+
+/*
  * Returns how many digits of a decimal a rounding keeps: start and precision
  * together, but no more than the decimal holds, so that no precision overflows
  * the sum.  start is at most the number of digits.
@@ -1088,18 +1133,7 @@ format_general(
 	if (alternate)
 		strip = 0;
 	if (precision > exponent && exponent >= -4) {
-		/*
-		 * %f takes P - 1 - X fraction digits.  An X below 0 can push that
-		 * past INT_MAX.  Stopping at INT_MAX changes no result: %g strips
-		 * the same zeros, and with the # flag the text is too long for an
-		 * int either way.
-		 */
-		fraction = precision - 1;
-		if (exponent < 0 && fraction > INT_MAX + exponent)
-			fraction = INT_MAX;
-		else
-			fraction -= exponent;
-
+		fraction = general_fraction(precision, exponent);
 		format_fixed(sink, exact, fraction, alternate, strip);
 	} else {
 		format_exponential(sink, exact, precision - 1, upper, alternate, strip);
@@ -1912,6 +1946,22 @@ float_digits_integer(
 }
 
 /*
+ * Tells whether every digit from the current position on is 0: the integer
+ * digits are all read and the fraction is used up.
+ */
+static int
+float_digits_spent(
+	const struct float_digits *digits)
+{
+	/* An integer digit is still to come. */
+	if (digits->position < digits->integer_count)
+		return 0;
+
+	/* Succeeded: whether nothing is left of the fraction. */
+	return digits->work_count == 0;
+}
+
+/*
  * Makes the digit at the current position, from 0 to 9, and moves on.
  *
  * An integer digit is read from the chunks.  A fraction digit is made by
@@ -2090,7 +2140,8 @@ float_digits_first(
  * what they are when written.
  *
  * The digits are rewound and read up to keep, and what follows decides the
- * rounding.  keep is 0 or more.
+ * rounding.  keep is 0 or more; the reading stops where only zeros are left,
+ * which round nothing.
  */
 static void
 float_digits_plan(
@@ -2102,6 +2153,7 @@ float_digits_plan(
 	int digit;
 	int last;
 	int rest;
+	int spent;
 
 	/* Reads the kept digits, noting the last that is not 9 and the last that is not 0. */
 	float_digits_rewind(digits);
@@ -2109,6 +2161,11 @@ float_digits_plan(
 	round->last_nonzero = -1;
 	last = 0;
 	for (index = 0; index < keep; index++) {
+		/* Past the last digit of the value there is nothing to note or to drop. */
+		spent = float_digits_spent(digits);
+		if (spent)
+			break;
+
 		digit = float_digits_next(digits);
 		if (digit != 9)
 			round->last_non_nine = index;
@@ -2149,6 +2206,23 @@ float_round_digit(
 }
 
 /*
+ * Returns how many digits a rounding keeps: start (0 or more) and precision
+ * together, stopped at INT_MAX, which is far past the last digit of any value.
+ */
+static int
+float_digits_keep(
+	int start,
+	int precision)
+{
+	/* The sum an int cannot hold. */
+	if (precision > INT_MAX - start)
+		return INT_MAX;
+
+	/* Succeeded: the sum. */
+	return start + precision;
+}
+
+/*
  * Writes a number as the one digit it starts with, the point, and zeros, then
  * the exponent for %e, as zero is written in %f, %e and %g.
  *
@@ -2164,7 +2238,6 @@ format_long_zero(
 	int alternate)
 {
 	int zeros;
-	int index;
 
 	/* %f and %e write precision zeros; %g writes one fewer than the precision, with #. */
 	zeros = precision;
@@ -2179,9 +2252,8 @@ format_long_zero(
 	if (zeros > 0 || alternate)
 		sink_character(sink, '.');
 
-	/* The zeros after the point. */
-	for (index = 0; index < zeros; index++)
-		sink_character(sink, '0');
+	/* The zeros after the point, counted at once however many they are. */
+	sink_zeros(sink, (size_t)zeros);
 
 	/* %e ends with the exponent. */
 	if (conversion == 'e')
@@ -2208,9 +2280,12 @@ format_long_fixed(
 	int grouped;
 	int position;
 	int digit;
+	int keep;
+	int spent;
 
 	/* Rounds after the last fraction digit; all nines round up into a new first digit. */
-	float_digits_plan(digits, digits->integer_count + precision, &round);
+	keep = float_digits_keep(digits->integer_count, precision);
+	float_digits_plan(digits, keep, &round);
 	carry = 0;
 	if (round.up && round.last_non_nine < 0)
 		carry = 1;
@@ -2276,6 +2351,11 @@ format_long_fixed(
 	for (position = 0; position < shown; position++) {
 		digit = 0;
 		if (!carry) {
+			/* A value used up has only zeros left, which are counted at once below. */
+			spent = float_digits_spent(digits);
+			if (spent)
+				break;
+
 			digit = float_digits_next(digits);
 			digit = float_round_digit(&round, integer_total + position, digit);
 		}
@@ -2283,6 +2363,8 @@ format_long_fixed(
 		/* The digit, as a character. */
 		sink_character(sink, (char)('0' + digit));
 	}
+
+	sink_zeros(sink, (size_t)(shown - position));
 }
 
 /*
@@ -2324,10 +2406,13 @@ format_long_exponential(
 	int last;
 	int position;
 	int digit;
+	int keep;
+	int spent;
 
 	/* Rounds after the last digit shown, which is precision places after the first. */
 	first = float_digits_first(digits);
-	float_digits_plan(digits, first + precision + 1, &round);
+	keep = float_digits_keep(first + 1, precision);
+	float_digits_plan(digits, keep, &round);
 	low = float_round_first(&round, first);
 	exponent = digits->integer_count - 1 - low;
 
@@ -2373,16 +2458,23 @@ format_long_exponential(
 		sink_character(sink, '.');
 
 	/* The digits after the first, as many as shown. */
-	for (position = 1; position <= shown; position++) {
+	for (position = 0; position < shown; position++) {
 		digit = 0;
 		if (low >= first) {
+			/* A value used up has only zeros left, which are counted at once below. */
+			spent = float_digits_spent(digits);
+			if (spent)
+				break;
+
 			digit = float_digits_next(digits);
-			digit = float_round_digit(&round, first + position, digit);
+			digit = float_round_digit(&round, first + 1 + position, digit);
 		}
 
 		/* The digit, as a character. */
 		sink_character(sink, (char)('0' + digit));
 	}
+
+	sink_zeros(sink, (size_t)(shown - position));
 
 	/* The exponent. */
 	sink_exponent(sink, exponent, upper);
@@ -2406,10 +2498,13 @@ format_long_general(
 	int low;
 	int exponent;
 	int strip;
+	int keep;
+	int fraction;
 
 	/* The exponent %e would write with this precision. */
 	first = float_digits_first(digits);
-	float_digits_plan(digits, first + precision, &round);
+	keep = float_digits_keep(first, precision);
+	float_digits_plan(digits, keep, &round);
 	low = float_round_first(&round, first);
 	exponent = digits->integer_count - 1 - low;
 
@@ -2419,10 +2514,12 @@ format_long_general(
 		strip = 0;
 
 	/* The exponent chooses the style. */
-	if (precision > exponent && exponent >= -4)
-		format_long_fixed(sink, digits, precision - 1 - exponent, alternate, strip);
-	else
+	if (precision > exponent && exponent >= -4) {
+		fraction = general_fraction(precision, exponent);
+		format_long_fixed(sink, digits, fraction, alternate, strip);
+	} else {
 		format_long_exponential(sink, digits, precision - 1, upper, alternate, strip);
+	}
 }
 
 /*
@@ -2643,8 +2740,15 @@ emit_integer(struct format_output *output, uint64_t value, int negative,
 	emit_bytes(output, prefix, prefix_length);
 	emit_repeat(output, '0', width_zeroes);
 
-	/* The run of zeros and digits, a separator before each group. */
-	for (index = 0;
+	/* Without separators the zeros of the precision are one run, however long. */
+	index = 0;
+	if (separator == NULL) {
+		emit_repeat(output, '0', precision_zeroes);
+		index = precision_zeroes;
+	}
+
+	/* The rest of the run of zeros and digits, a separator before each group. */
+	for (;
 	     index < run;
 	     index++) {
 		if (index > 0 && separator != NULL) {
@@ -4054,11 +4158,15 @@ format_convert(
 /*
  * Writes a formatted string into a buffer of a given size.
  *
- * It is the one printf core.  count_characters picks what %n counts: bytes
- * for the narrow functions, or characters for the wide-character ones.  It
- * also picks what the width and the precision of %s, %ls and %c count:
- * bytes, or characters.  When it is set and characters is not NULL, the
- * number of characters of the whole output is stored there.
+ * It is the one printf core.  It returns the length of the whole output, or
+ * -1 with errno set (EINVAL, EILSEQ, or EOVERFLOW for a length above
+ * INT_MAX).
+ *
+ * count_characters picks what %n counts: bytes for the narrow functions, or
+ * characters for the wide-character ones.  It also picks what the width and
+ * the precision of %s, %ls and %c count: bytes, or characters.  When it is
+ * set and characters is not NULL, the number of characters of the whole
+ * output is stored there.
  *
  * The other conversions write ASCII, so for them a byte is a character.  The
  * one exception is a locale whose thousands separator or decimal point is
@@ -4083,6 +4191,8 @@ format_core(char *buffer, size_t size, const char *format, va_list arguments,
 	memset(&output, 0, sizeof(output));
 	output.buffer = buffer;
 	output.size = size;
+	if (output.size > FORMAT_LENGTH_LIMIT)
+		output.size = FORMAT_LENGTH_LIMIT;
 	output.count_characters = count_characters;
 
 	/*
@@ -4151,17 +4261,31 @@ format_core(char *buffer, size_t size, const char *format, va_list arguments,
 	if (characters != NULL)
 		*characters = output.characters;
 
-	/* Succeeded: the length the whole output has, whatever fit. */
+	/* A length an int cannot hold cannot be returned: POSIX gives EOVERFLOW. */
 	if (output.length > (size_t)INT_MAX) {
-		return INT_MAX;
+		errno = EOVERFLOW;
+		return -1;
 	}
 
-	/* The length fits an int. */
+	/* Succeeded: the length the whole output has, whatever fit. */
 	return (int)output.length;
 }
 
 int
 vsnprintf(char *buffer, size_t size, const char *format, va_list arguments)
+{
+	/* POSIX: a size that no int can count fails, and nothing is written. */
+	if (size > (size_t)INT_MAX) {
+		errno = EOVERFLOW;
+		return -1;
+	}
+
+	return format_core(buffer, size, format, arguments, 0, NULL);
+}
+
+int
+__libc_vsnprintf_unchecked(char *buffer, size_t size, const char *format,
+			   va_list arguments)
 {
 	return format_core(buffer, size, format, arguments, 0, NULL);
 }
