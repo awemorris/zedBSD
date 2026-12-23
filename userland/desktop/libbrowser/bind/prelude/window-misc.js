@@ -99,15 +99,19 @@
       enumerable: true, configurable: true
     });
   })();
-  // ---- navigator.plugins and navigator.mimeTypes: the PDF viewer's five plugins and its two types, as Chrome reports them
-  // (PluginArray, MimeTypeArray, Plugin and MimeType).  The two arrays and each plugin are Web IDL's legacy platform objects: their
+  // ---- navigator.plugins and navigator.mimeTypes (PluginArray, MimeTypeArray, Plugin and MimeType): the PDF viewer's five plugins
+  // and its two types, as Chrome reports them, when navigator.pdfViewerEnabled says a page can show a PDF.  Both are empty when it
+  // says it cannot, as HTML has them, so that a page falls back to a link or to a viewer of its own.
+  // The two arrays and each plugin are Web IDL's legacy platform objects: their
   // items are own properties by index (enumerable) and by name (not enumerable) that no assignment, definition or deletion changes,
   // and a script may add other properties.  Each is a Proxy over an ordinary object of its interface's prototype, which keeps what a
   // script adds; its state is kept by the Proxy.  A plugin makes new types each time one is asked for, as Chrome's does; the types
   // of navigator.mimeTypes are made once and name the first plugin.
   if (g.navigator) (function () {
-    var PDF_PLUGINS = ['PDF Viewer', 'Chrome PDF Viewer', 'Chromium PDF Viewer', 'Microsoft Edge PDF Viewer', 'WebKit built-in PDF'];
-    var PDF_TYPES = ['application/pdf', 'text/pdf'];
+    // Read before a script of the page can change it.
+    var PDF_SHOWN = g.navigator.pdfViewerEnabled;
+    var PDF_PLUGINS = PDF_SHOWN ? ['PDF Viewer', 'Chrome PDF Viewer', 'Chromium PDF Viewer', 'Microsoft Edge PDF Viewer', 'WebKit built-in PDF'] : [];
+    var PDF_TYPES = PDF_SHOWN ? ['application/pdf', 'text/pdf'] : [];
     var PDF_DESCRIPTION = 'Portable Document Format';
     var ARRAY_VALUES = Array.prototype.values;
     var STATE = REGISTRY;

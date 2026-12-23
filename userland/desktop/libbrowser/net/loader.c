@@ -150,6 +150,7 @@ static int loader_frame(struct net_request *request);
 static void loader_close(struct net_request *request);
 static void loader_watch(const struct net_request *request, int error);
 static void loader_retire(struct net_request *request);
+static void loader_expire(struct net_request *request);
 static int loader_shareable(const struct net_request *request);
 static struct net_request *loader_leader(struct net_request *request);
 static void loader_release_followers(struct net_request *leader, int how);
@@ -682,6 +683,36 @@ net_request_urge(
 	wb_mutex_unlock(&loader->lock);
 
 	/* The network thread wakes to take it before a place is next given. */
+	loader_poke(loader);
+}
+
+/*
+ * Has a request end with ETIMEDOUT if it has not ended by a time of
+ * wb_os_monotonic_ns, whatever it is doing then; its callback is called as
+ * at any end.  From its client's thread, or one that cannot run beside it,
+ * before its callback.
+ */
+void
+net_request_expire(
+	struct net_request *request,
+	uint64_t when_ns)
+{
+	struct net_loader *loader;
+
+	/* Nothing to end: none, one called back already, or one cancelled. */
+	if (request == NULL || request->delivered || request->dropped)
+		return;
+
+	/* The network thread is told of the time, on its own clock. */
+	loader = request->loader;
+	wb_mutex_lock(&loader->lock);
+
+	request->asked_expiry = when_ns / 1000000U;
+	loader->expiry_asked = 1;
+
+	wb_mutex_unlock(&loader->lock);
+
+	/* The network thread wakes to take it. */
 	loader_poke(loader);
 }
 
@@ -1625,9 +1656,10 @@ loader_intake(
 	loader->incoming = NULL;
 	loader->incoming_last = NULL;
 
-	/* A new request may have been cancelled, or urged, already. */
+	/* A new request may have been cancelled, urged, or given its time, already. */
 	for (request = taken; request != NULL; request = request->queue_next) {
 		request->cancelled = request->asked_cancel;
+		request->expiry = request->asked_expiry;
 		if (request->asked_urge) {
 			request->speculative = 0;
 			request->background = 0;
@@ -1644,6 +1676,13 @@ loader_intake(
 			}
 		}
 		loader->urge_asked = 0;
+	}
+
+	/* The running requests given a time to end by. */
+	if (loader->expiry_asked) {
+		for (request = loader->requests; request != NULL; request = request->next)
+			request->expiry = request->asked_expiry;
+		loader->expiry_asked = 0;
 	}
 
 	/* The running requests whose cancel was asked. */
@@ -1744,6 +1783,13 @@ loader_tick(
 	loader_expire_idle(loader, now);
 	loader_h2_expire(loader, now);
 	loader_names_expire(loader, now);
+
+	/* The requests past the time they had to end by, whatever they are doing. */
+	for (request = loader->requests; request != NULL; request = request->next) {
+		if (request->cancelled || request->state == LOADER_ENDED || request->expiry == 0 || now < request->expiry)
+			continue;
+		loader_expire(request);
+	}
 
 	/* The requests that made no progress in time. */
 	for (request = loader->requests; request != NULL; request = request->next) {
@@ -1979,6 +2025,8 @@ loader_timeout(
 	earliest = LOADER_NEVER;
 	now = loader_clock();
 	for (request = loader->requests; request != NULL; request = request->next) {
+		if (!request->cancelled && request->state != LOADER_ENDED && request->expiry != 0 && request->expiry < earliest)
+			earliest = request->expiry;
 		if (!request->cancelled && request->state == LOADER_WAITING && request->awaits != NULL) {
 			if (loader_follow_over(request, now, &until))
 				return 0;
@@ -3125,6 +3173,24 @@ loader_finish(
 	net_record_body(number, wb_buffer_string(&url_text), &request->response);
 	wb_buffer_release(&url_text);
 
+	/*
+	 * A 304 to the loader's validator whose kept entry has gone meanwhile (another request's answer replaced it, or the
+	 * cache let it go) has no body to give: the request goes again, without the validator and past the cache.  Those
+	 * waiting for its answer go on waiting.
+	 */
+	if (request->response.status == 304 && request->validating == NULL && request->validator_sent) {
+		wb_buffer_release(&location);
+		request->cache_read = 0;
+		request->state = LOADER_READY;
+		request->wants = 0;
+		error = loader_begin(request);
+		if (error != 0)
+			return error;
+
+		/* Succeeded: the request waits for its answer again. */
+		return EAGAIN;
+	}
+
 	/* A 304 to a revalidation is the kept body, fresh again. */
 	if (request->response.status == 304 && request->validating != NULL) {
 		/* The kept header lines, updated by the 304's. */
@@ -3253,6 +3319,10 @@ loader_finish(
 			net_http_drop_body_headers(request->headers);
 		request->once = 0;
 	}
+
+	/* A hop to another origin is counted: a CORS fetch that left its origin stays one. */
+	if (!net_url_same_origin(&request->url, &next))
+		request->response.origin_changes++;
 
 	/* Its origin is told to no other origin it is redirected to. */
 	same = 1;
@@ -3491,6 +3561,35 @@ loader_end(
 	loader_retire(request);
 }
 
+/*
+ * Ends a request past the time it had to end by, with ETIMEDOUT.  The time was its own: it says nothing of the place
+ * it went to, so it leaves as a cancelled one does (those waiting for its place or its answer go on by themselves),
+ * and its callback is told.
+ */
+static void
+loader_expire(
+	struct net_request *request)
+{
+	/* When it ended, and how long its steps took. */
+	request->timing.finished_us = wb_stats_now_us();
+	loader_count_timing(&request->timing);
+	loader_watch(request, ETIMEDOUT);
+
+	/* Its stream or its connection closes, and it has ended. */
+	if (request->link != NULL)
+		loader_h2_detach(request, 1);
+	loader_close(request);
+	request->state = LOADER_ENDED;
+	request->error = ETIMEDOUT;
+
+	/* A request waiting for its place may go, and those that waited for its answer begin on their own. */
+	loader_release_place(request->loader, request->key);
+	loader_release_followers(request, LOADER_FOLLOWERS_AGAIN);
+
+	/* Back to the caller. */
+	loader_retire(request);
+}
+
 /* Puts a request that ended or was cancelled on the list handed to the caller next (once). */
 static void
 loader_retire(
@@ -3622,7 +3721,7 @@ loader_release_followers(
  * does not keep (not a 200, no-store, no max-age above 0 and no ETag,
  * Vary: *, larger than LOADER_CACHE_MAX by its Content-Length) and what
  * loader_begin does not take as it is (no-cache, max-age=0).  A 304 to a
- * request that revalidates a kept entry (validating) says nothing yet; one
+ * request that revalidates a kept entry (or sent its validator) says nothing yet; one
  * to a request that does not (the script's own conditional lines) is not
  * kept.
  */
@@ -3661,7 +3760,7 @@ loader_heard(
 	if (error == 0 && caching.status < 200)
 		return;
 	request->heard = 1;
-	request->unkept = error != 0 || loader_answer_unkept(&caching, request->validating != NULL);
+	request->unkept = error != 0 || loader_answer_unkept(&caching, request->validating != NULL || request->validator_sent);
 
 	/* The cookies it sets, of an answer that can be read. */
 	if (error == 0)
@@ -3882,6 +3981,7 @@ loader_prepare(
 	wb_buffer_init(&extra);
 	lines = NULL;
 	error = 0;
+	request->validator_sent = request->validating != NULL;
 	if (request->validating != NULL)
 		error = wb_buffer_printf(&extra, "If-None-Match: %s\r\n", wb_buffer_string(&request->validating->etag));
 

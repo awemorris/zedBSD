@@ -338,6 +338,8 @@ struct view_cluster {
 	int started;
 	const void *stack_base;
 	struct net_loader_client *client;
+	/* The requests kept alive that its frames' pages left (freed once the client is closed). */
+	struct script_left left;
 	struct wb_mutex lock;
 	struct wb_cond changed;
 	struct wb_cond over;
@@ -1723,9 +1725,10 @@ view_remotes_deliver(
 		case REMOTE_UP_NAVIGATE:
 			remote_initiator(up->origin, &initiator);
 			if (up->target == BIND_REMOTE_CHILD) {
-				/* Before the load can start: the document it pages out reads the kind. */
-				bind_session_ask(element, up->replace);
-				error = page_remote_navigate(remote->page, element, &initiator, up->referrer, up->referrer_policy, up->url, up->rules);
+				/* Before the load can start: the document it pages out reads the kind (a reload has handed its own over). */
+				bind_session_ask(element, up->replace && up->replace != BIND_NAVIGATION_REVALIDATE);
+				error = page_remote_navigate(remote->page, element, &initiator, up->referrer, up->referrer_policy, up->url, up->rules,
+				    up->replace == BIND_NAVIGATION_REVALIDATE);
 			} else if (window != NULL)
 				error = bind_window_request_navigation(window, &initiator, up->referrer, up->referrer_policy, up->url, up->replace, up->rules);
 			break;
@@ -1733,7 +1736,7 @@ view_remotes_deliver(
 			if (up->op == BIND_REMOTE_HISTORY_RECORD)
 				error = bind_joint_record_frame(window, element, up->a, up->b);
 			else if (up->op == BIND_REMOTE_HISTORY_GO)
-				error = bind_joint_go_own(window, up->delta);
+				error = bind_joint_go_own(window, up->delta, up->b != 0U);
 			break;
 		case REMOTE_UP_OPEN:
 			if (window != NULL)
@@ -2832,7 +2835,7 @@ remote_navigate(
 	if (error == 0) {
 		bind_session_ask(element, replace);
 		error = page_remote_navigate(page, element, from != NULL ? bind_window_origin(from) : NULL, referrer.length != 0 ? wb_buffer_string(&referrer) : NULL,
-		    from != NULL ? bind_window_referrer_policy(from) : 0, url, from != NULL ? bind_form_rules(from, url) : NULL);
+		    from != NULL ? bind_window_referrer_policy(from) : 0, url, from != NULL ? bind_form_rules(from, url) : NULL, 0);
 	}
 	wb_buffer_release(&referrer);
 	return error;
@@ -4699,9 +4702,10 @@ static void
 cluster_free(
 	struct view_cluster *cluster)
 {
-	/* Its client, then what it holds. */
+	/* Its client, then what it holds (the requests its pages left are dropped with the client). */
 	if (cluster->client != NULL)
 		net_loader_client_close(cluster->client);
+	page_script_left_release(&cluster->left);
 	wb_vector_release(&cluster->members);
 	wb_cond_destroy(&cluster->over);
 	wb_cond_destroy(&cluster->changed);
@@ -5247,6 +5251,9 @@ cluster_make_page(
 		cluster_drop_heap(cluster);
 		return error;
 	}
+
+	/* What its windows leave behind is the cluster's. */
+	page_set_script_left(*page, &cluster->left);
 
 	/* Succeeded: the page is empty. */
 	return 0;
@@ -6136,6 +6143,7 @@ remote_gesture(
 	const struct page_pointer *pointer)
 {
 	struct page *page;
+	struct dom_node *scroller;
 	int moved_x;
 	int moved_y;
 
@@ -6153,8 +6161,12 @@ remote_gesture(
 		return;
 	}
 	if (entry->touch == REMOTE_SCROLL_END) {
+		scroller = page->scroll_latch;
 		page->scroll_latch = NULL;
 		page->scroll_gesture = 0U;
+
+		/* A scroller that snaps comes to rest now that the gesture is over. */
+		(void)page_snap_rest(page, scroller);
 		return;
 	}
 

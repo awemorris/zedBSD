@@ -68,14 +68,25 @@
 #define USB_HID_WORK_COMPLETE		(1U << 1)
 
 /*
- * BUG-267's diagnosis: the boot parameter that asks for every HID
- * interface's report descriptor and its first reports in the kernel's log,
- * how many reports of an interface are logged, and how many bytes go on
- * one line of a descriptor's or a report's hex.
+ * The diagnosis of HID interfaces: the boot parameters that ask for every
+ * interface's report descriptor and its first reports in the kernel's log
+ * ("keys" for the keyboards' values too), how many reports of an interface
+ * are logged, and how many bytes go on one line of a descriptor's or a
+ * report's hex.
  */
 #define USB_HID_DUMP_TOKEN		"usbhid.dump=1"
+#define USB_HID_DUMP_KEYS_TOKEN		"usbhid.dump=keys"
 #define USB_HID_DUMP_REPORTS		300U
 #define USB_HID_DUMP_LINE		32U
+
+/*
+ * What the boot parameters ask of the diagnosis: nothing, the values of
+ * pointers' and touch devices' reports (the others by their lengths), or
+ * every value, which holds what is typed.
+ */
+#define USB_HID_DUMP_NONE		0
+#define USB_HID_DUMP_VALUES		1
+#define USB_HID_DUMP_KEYS		2
 
 struct usb_hid {
 	struct drv_usb_interface *interface;
@@ -152,9 +163,9 @@ struct usb_hid {
 	 */
 	unsigned drain;
 	/*
-	 * BUG-267: the step of the attachment under way, named in the
-	 * kernel's log when it fails, and how many of the interface's reports
-	 * were logged under usbhid.dump=1.
+	 * The step of the attachment under way, named in the kernel's log when
+	 * it fails, and how many of the interface's reports were logged under
+	 * usbhid.dump.
 	 */
 	const char *stage;
 	unsigned reports_dumped;
@@ -178,9 +189,9 @@ static unsigned usb_hid_input_is_ready;
 static unsigned usb_hid_registered;
 
 /*
- * Whether usbhid.dump=1 is among the boot parameters (BUG-267): 0 until
- * the first attachment looks, then 1 without it and 2 with it.  The boot
- * parameters do not change while the kernel runs.
+ * What the boot parameters ask of the diagnosis: 0 until the first look,
+ * then 1 plus USB_HID_DUMP_*.  The boot parameters do not change while the
+ * kernel runs.
  */
 static unsigned usb_hid_dump_state;
 
@@ -219,6 +230,8 @@ static int usb_hid_raw_publish(struct usb_hid *hid);
 static int usb_hid_raw_output(void *context, const uint8_t *report, size_t length);
 static void usb_hid_free(struct usb_hid *hid);
 static int usb_hid_dump_wanted(void);
+static int usb_hid_report_hidden(const struct usb_hid *hid);
+static void usb_hid_log_length(const struct usb_hid *hid, const char *prefix, size_t length);
 static void usb_hid_location(const struct usb_hid *hid, unsigned *bus, unsigned *address, unsigned *interface_number);
 static void usb_hid_log_hex(const struct usb_hid *hid, const char *prefix, const uint8_t *bytes, size_t length);
 static void usb_hid_log_refusal(const struct usb_hid *hid, const uint8_t *descriptor, size_t length, int error);
@@ -262,10 +275,16 @@ drv_usb_hid_driver_register(
 	void)
 {
 	int error;
+	int dump;
 
 	/* Handles the usb hid registered condition. */
 	if (usb_hid_registered)
 		return EALREADY;
+
+	/* Said at the start: with the keyboards' values the log holds what is typed. */
+	dump = usb_hid_dump_wanted();
+	if (dump == USB_HID_DUMP_KEYS)
+		kern_logf("usb-hid: usbhid.dump=keys logs the keyboards' reports whole: what is typed, passwords too, stays in the kernel's log\n");
 	spin_init(&usb_hid_pending_lock, LOCK_RANK_DEVICE, "usb hid pending");
 	usb_hid_pending = NULL;
 	usb_hid_input_is_ready = 0U;
@@ -826,7 +845,7 @@ usb_hid_fetch_layout(
 		error = drv_hid_input_prepare(descriptor, descriptor_length, &hid->hidinput);
 	}
 
-	/* BUG-267: a refused descriptor is logged with where it was refused; any other under usbhid.dump=1. */
+	/* A refused descriptor is logged with where it was refused; any other under usbhid.dump. */
 	if (error != 0 && prepared) {
 		usb_hid_log_hex(hid, "usb-hid-rdesc", descriptor, descriptor_length);
 		usb_hid_log_refusal(hid, descriptor, descriptor_length, error);
@@ -1120,6 +1139,7 @@ usb_hid_publish_report(
 	const uint8_t *buffer;
 	size_t length;
 	int dump;
+	int hidden;
 
 	/* The report's copy, which the next transfer does not touch. */
 	buffer = hid->report;
@@ -1131,11 +1151,22 @@ usb_hid_publish_report(
 		return;
 	}
 
-	/* BUG-267: under usbhid.dump=1 the interface's first reports go to the kernel's log as they came. */
+	/*
+	 * Under usbhid.dump the interface's first reports go to the kernel's
+	 * log as they came, but those that may hold what is typed by their
+	 * lengths alone, unless the keys are asked for.
+	 */
 	dump = usb_hid_dump_wanted();
-	if (dump && hid->reports_dumped < USB_HID_DUMP_REPORTS) {
+	if (dump != USB_HID_DUMP_NONE && hid->reports_dumped < USB_HID_DUMP_REPORTS) {
 		hid->reports_dumped++;
-		usb_hid_log_hex(hid, "usb-hid-report", buffer, length);
+		hidden = 0;
+		if (dump != USB_HID_DUMP_KEYS)
+			hidden = usb_hid_report_hidden(hid);
+		if (hidden) {
+			usb_hid_log_length(hid, "usb-hid-report", length);
+		} else {
+			usb_hid_log_hex(hid, "usb-hid-report", buffer, length);
+		}
 	}
 
 	/* A drained interface's report goes no further. */
@@ -1802,35 +1833,79 @@ usb_hid_le16(
 	return (uint16_t)bytes[0] | (uint16_t)((uint16_t)bytes[1] << 8U);
 }
 
-/* Tells whether the boot parameters ask for the HID interfaces' descriptors and reports in the kernel's log (BUG-267). */
+/* Reports what the boot parameters ask of the HID interfaces' diagnosis in the kernel's log (USB_HID_DUMP_*). */
 static int
 usb_hid_dump_wanted(
 	void)
 {
 	const char *line;
 	int present;
+	int keys;
+	int wanted;
 
 	/* Looked at once: the parameters do not change. */
-	if (usb_hid_dump_state != 0U) {
-		if (usb_hid_dump_state == 2U)
-			return 1;
-		return 0;
-	}
+	if (usb_hid_dump_state != 0U)
+		return (int)usb_hid_dump_state - 1;
 
-	/* The line the loader handed over, and whether it holds usbhid.dump=1. */
+	/* The line the loader handed over, and which of the two tokens it holds. */
 	line = kern_boot_handoff("boot.command-line");
 	present = 0;
-	if (line != NULL)
+	keys = 0;
+	if (line != NULL) {
 		present = kern_boot_parameters_token_present(line, USB_HID_DUMP_TOKEN);
+		keys = kern_boot_parameters_token_present(line, USB_HID_DUMP_KEYS_TOKEN);
+	}
+
+	/* The keys' token includes the other. */
+	wanted = USB_HID_DUMP_NONE;
+	if (present)
+		wanted = USB_HID_DUMP_VALUES;
+	if (keys)
+		wanted = USB_HID_DUMP_KEYS;
 
 	/* Kept for the next look. */
-	usb_hid_dump_state = 1U;
-	if (present)
-		usb_hid_dump_state = 2U;
+	usb_hid_dump_state = (unsigned)wanted + 1U;
 
 	/* Reports what the parameters ask. */
-	if (present)
+	return wanted;
+}
+
+/*
+ * Tells whether an interface's reports may hold what is typed, so that
+ * usbhid.dump=1 logs only their lengths: all of them for an interface with
+ * a keyboard's key (a keyboard, a keypad, a keyboard and a mouse in one),
+ * and for one that is not known to be a pointer, a pen or a touch device
+ * (a vendor's interface, a usage not understood).
+ */
+static int
+usb_hid_report_hidden(
+	const struct usb_hid *hid)
+{
+	struct hid_report_touch_info touch;
+	unsigned kind;
+	int keys;
+	int error;
+
+	/* What is not described (a vendor's interface read and dropped) is not known. */
+	if (hid->hidinput == NULL)
 		return 1;
+
+	/* A keyboard's key anywhere in it hides all of its reports. */
+	keys = drv_hid_input_has_keys(hid->hidinput);
+	if (keys)
+		return 1;
+
+	/* A pointer or a pen holds no typed text. */
+	kind = drv_hid_input_kind(hid->hidinput);
+	if (kind != HID_INPUT_KIND_KEYBOARD)
+		return 0;
+
+	/* Nor does a touch screen or pad; anything else is taken as unknown. */
+	error = drv_hid_input_touch(hid->hidinput, &touch);
+	if (error != 0)
+		return 1;
+
+	/* Succeeded: a touch device. */
 	return 0;
 }
 
@@ -1848,8 +1923,29 @@ usb_hid_location(
 	*interface_number = drv_usb_interface_number(hid->interface);
 }
 
+/* Logs the line that says how many bytes of an interface's descriptor or report there are. */
+static void
+usb_hid_log_length(
+	const struct usb_hid *hid,
+	const char *prefix,
+	size_t length)
+{
+	unsigned bus;
+	unsigned address;
+	unsigned interface_number;
+
+	/* The interface, and the length. */
+	usb_hid_location(hid, &bus, &address, &interface_number);
+	kern_logf("%s: usb%u device %u interface %u length=%u\n",
+		  prefix,
+		  bus,
+		  address,
+		  interface_number,
+		  (unsigned)length);
+}
+
 /*
- * Logs bytes as hex (BUG-267): a line with their length, then
+ * Logs bytes as hex: a line with their length, then
  * USB_HID_DUMP_LINE bytes a line, each line led by the prefix, the
  * interface and the offset of its first byte.
  */
@@ -1868,14 +1964,9 @@ usb_hid_log_hex(
 	size_t index;
 	size_t used;
 
-	/* The interface, and how many bytes follow. */
+	/* The length's line, and the interface the lines of bytes are about. */
+	usb_hid_log_length(hid, prefix, length);
 	usb_hid_location(hid, &bus, &address, &interface_number);
-	kern_logf("%s: usb%u device %u interface %u length=%u\n",
-		  prefix,
-		  bus,
-		  address,
-		  interface_number,
-		  (unsigned)length);
 
 	/* Each line of bytes. */
 	for (offset = 0; offset < length; offset += USB_HID_DUMP_LINE) {

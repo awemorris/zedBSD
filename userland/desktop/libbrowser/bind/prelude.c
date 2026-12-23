@@ -91,6 +91,8 @@ static int prelude_has_listeners(struct vm_realm *realm, vm_value this_value, co
 static int prelude_navigate_frame(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_navigate_top(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_load_ended(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_drop_refresh(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_refresh_dropped(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_stop_loading(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_navigator_local(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_navigator_base(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -103,6 +105,7 @@ static int prelude_intl_data(struct vm_realm *realm, vm_value this_value, const 
 static int prelude_frame_element(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_event_trusted(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_event_uninitialize(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_joint_number(vm_value value, uint32_t *out);
 static int prelude_scroll_fragment(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_fire(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_element_target(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -112,6 +115,7 @@ static int prelude_control_disabled(struct vm_realm *realm, vm_value this_value,
 static int prelude_image_wanted(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_control_set_custom_error(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_control_user_edited(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_control_step_mismatch(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_fire_form_data(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_entry_list_busy(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_form_charset(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -134,6 +138,7 @@ static int prelude_name_accessor(struct vm_realm *realm, vm_value accessor, cons
 static void prelude_trace_descriptor(struct vm_heap *heap, void *context);
 static int prelude_adopt_children(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_submitter(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_set_refresh_hook(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_node_rect(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_paint_candidates(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_focus(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -157,6 +162,12 @@ static int prelude_set_joint_hook(struct vm_realm *realm, vm_value this_value, c
 static int prelude_joint_record(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_joint_traverse(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_joint_length(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static struct bind_window *prelude_history_window(struct vm_realm *realm);
+static int prelude_history_held(struct bind_window *window);
+static int prelude_history_hook(struct bind_window *window, int op, double number, vm_value *returned);
+static int prelude_history_around(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_history_note(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_history_go(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_joint_go(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_window_post(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_storage_hook(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -399,10 +410,10 @@ prelude_set_url(
 }
 
 /*
- * navigateFrame(url, policy, source): points the window's own frame at the URL; whether it is a frame (a top-level
- * window is not).  The navigation carries the URL of the document of source (the element that started it; else the
- * window whose script asked) as its referrer, under the referrer policy the hyperlink named (a token; else that
- * document's).
+ * navigateFrame(url, policy, source, revalidate): points the window's own frame at the URL; whether it is a frame (a
+ * top-level window is not).  A reload (revalidate) asks the server again, not only the cache.  The navigation carries
+ * the URL of the document of source (the element that started it; else the window whose script asked) as its referrer,
+ * under the referrer policy the hyperlink named (a token; else that document's).
  */
 static int
 prelude_navigate_frame(
@@ -422,6 +433,7 @@ prelude_navigate_frame(
 	int policy;
 	int present;
 	int started;
+	int revalidate;
 	int status;
 
 	UNUSED_PARAMETER(this_value);
@@ -435,6 +447,7 @@ prelude_navigate_frame(
 		wb_buffer_release(&location);
 		return status;
 	}
+	revalidate = vm_to_boolean(js_argument(args, count, 3));
 
 	/* The hyperlink's referrer policy, if it named a known one. */
 	policy = 0;
@@ -472,13 +485,16 @@ prelude_navigate_frame(
 	}
 	if (window->frame == NULL && window->remote_session != NULL && !window->detached) {
 		status = bind_window_request_navigation(window, navigator != window ? bind_window_origin(navigator) : NULL,
-		    wb_buffer_string(&referrer), policy, wb_buffer_string(&location), 0, bind_form_rules(source, wb_buffer_string(&location)));
+		    wb_buffer_string(&referrer), policy, wb_buffer_string(&location), revalidate ? BIND_NAVIGATION_REVALIDATE : 0,
+		    bind_form_rules(source, wb_buffer_string(&location)));
 		if (status == 0 && navigator == window)
 			window->top_navigation_policy = policy;
 		started = status == 0;
 	} else {
 		status = bind_frame_navigate(window, bind_window_origin(navigator), wb_buffer_string(&referrer), policy, wb_buffer_string(&location), location.length,
 		    bind_form_rules(source, wb_buffer_string(&location)), &started);
+		if (status == 0 && started)
+			window->frame->child_revalidate = revalidate;
 	}
 	wb_buffer_release(&referrer);
 	wb_buffer_release(&location);
@@ -609,7 +625,7 @@ prelude_has_listeners(
 }
 
 /*
- * navigateTop(url, replace, policy, source, body, type): asks the program to load the URL
+ * navigateTop(url, replace, policy, source, body, type, revalidate): asks the program to load the URL
  * in place of a top-level window's document (a later request replaces an
  * earlier one not yet carried out), with the referrer policy its hyperlink
  * asked for (a token; absent or "" for the document's) and the element that
@@ -695,6 +711,8 @@ prelude_navigate_top(
 	window->top_navigation = copy;
 	window->top_navigation_post = post;
 	window->top_navigation_replace = vm_to_boolean(js_argument(args, count, 1));
+	if (vm_to_boolean(js_argument(args, count, 6)))
+		window->top_navigation_replace = BIND_NAVIGATION_REVALIDATE;
 	window->top_navigation_foreign = 0;
 	free(window->top_navigation_referrer);
 	window->top_navigation_referrer = NULL;
@@ -827,7 +845,111 @@ int
 bind_navigation_pending(
 	const struct bind_window *window)
 {
-	return window != NULL && (window->top_navigation != NULL || window->open_request != NULL);
+	return window != NULL && (window->top_navigation != NULL || window->open_request != NULL || window->history_go != 0);
+}
+
+/* Gives a window the number of entries of the session history before and after its document. */
+void
+bind_window_set_history(
+	struct bind_window *window,
+	uint32_t before,
+	uint32_t after)
+{
+	window->history_before = before;
+	window->history_after = after;
+}
+
+/* Tells how many entries the window's document has in the session history, its frames' steps among them. */
+uint32_t
+bind_window_history_own(
+	const struct bind_window *window)
+{
+	/* A document that told nothing has the one it was loaded at. */
+	if (window->history_own == 0)
+		return 1;
+	return window->history_own;
+}
+
+/* Takes whether the window's document pushed an entry since the last look (1), else 0. */
+int
+bind_take_history_pushed(
+	struct bind_window *window)
+{
+	int pushed;
+
+	pushed = window->history_pushed;
+	window->history_pushed = 0;
+	return pushed;
+}
+
+/*
+ * Takes the steps to another document the window's history.go() asked for (negative: back), or 0 for none; a
+ * navigation that is asked for too wins, and the steps are dropped.
+ */
+int
+bind_take_history_go(
+	struct bind_window *window)
+{
+	int steps;
+
+	steps = window->history_go;
+	window->history_go = 0;
+	if (window->top_navigation != NULL)
+		return 0;
+	return steps;
+}
+
+/*
+ * Has a window's document, shown again, go to the entry of that number among its own (from 0), through its joint
+ * hook as (5, entry).  An exception the prelude throws is its own.  Returns 0, or ENOMEM.
+ */
+int
+bind_window_history_land(
+	struct bind_window *window,
+	uint32_t entry)
+{
+	vm_value returned;
+	int status;
+
+	status = prelude_history_hook(window, 5, (double)entry, &returned);
+	return status;
+}
+
+/*
+ * Has a window's document, left for a new step of the history, drop the entries after its current one and the steps
+ * after those done, through its joint hook as (6).  An exception the prelude throws is its own.  Returns 0, or ENOMEM.
+ */
+int
+bind_window_history_leave(
+	struct bind_window *window)
+{
+	vm_value returned;
+	int status;
+
+	status = prelude_history_hook(window, 6, 0.0, &returned);
+	return status;
+}
+
+/*
+ * Tells how many entries of the session history a window's document has up to its current one, its frames' steps done
+ * among them, through its joint hook as (7); 0 when it cannot tell.
+ */
+uint32_t
+bind_window_history_kept(
+	struct bind_window *window)
+{
+	vm_value returned;
+	uint32_t kept;
+	int status;
+	int number;
+
+	status = prelude_history_hook(window, 7, 0.0, &returned);
+	if (status != 0)
+		return 0;
+	number = prelude_joint_number(returned, &kept);
+	if (!number)
+		return 0;
+	return kept;
 }
 
 /* Lets go of what a request for a new window holds. */
@@ -1365,6 +1487,48 @@ prelude_load_ended(
 	/* The window's flag. */
 	window = bind_window_of(realm);
 	*result = vm_value_boolean(window->load_ended);
+	return 0;
+}
+
+/* dropRefresh(accepted): a navigation leaves the document, or its loading stops: a refresh it waits to run goes, and before its load has finished, any it would still start. */
+static int
+prelude_drop_refresh(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* One accepted already waits; before the load has finished, one may still be read. */
+	window = bind_window_of(realm);
+	*result = VM_VALUE_UNDEFINED;
+	if (vm_to_boolean(js_argument(args, count, 0)) || !window->load_ended)
+		bind_window_drop_refresh(window);
+	return 0;
+}
+
+/* refreshDropped(): whether the window's document no longer refreshes. */
+static int
+prelude_refresh_dropped(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+
+	UNUSED_PARAMETER(this_value);
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The window's flag. */
+	window = bind_window_of(realm);
+	*result = vm_value_boolean(window->refresh_dropped);
 	return 0;
 }
 
@@ -2902,6 +3066,37 @@ prelude_control_user_edited(
 	return 0;
 }
 
+/* controlStepMismatch(element): whether a number, date or time input's value is between its steps, as :invalid decides it. */
+static int
+prelude_control_step_mismatch(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_node *node;
+	unsigned flags;
+	unsigned unknown;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* Only an element has a control. */
+	node = bind_node_of(js_argument(args, count, 0));
+	if (node == NULL || node->type != DOM_ELEMENT)
+		return vm_throw_type_error(realm, "controlStepMismatch: parameter 1 is not an element.");
+
+	/* The flags the style engine reads. */
+	status = dom_control_validity((struct dom_element *)node, &flags, &unknown);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: whether the step is missed. */
+	*result = vm_value_boolean((flags & DOM_VALIDITY_STEP_MISMATCH) != 0U);
+	return 0;
+}
+
 /* The form a native's argument is (NULL for anything else). */
 static struct dom_element *
 prelude_form_argument(
@@ -3367,6 +3562,32 @@ prelude_set_violation_hook(
 	return 0;
 }
 
+/* setRefreshHook(function): the function that carries out a declarative refresh; it is called as a task with the refresh's content. */
+static int
+prelude_set_refresh_hook(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	vm_value hook;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* Only a function can carry out the refresh. */
+	*result = VM_VALUE_UNDEFINED;
+	hook = js_argument(args, count, 0);
+	if (!vm_value_is_callable(hook))
+		return vm_throw_type_error(realm, "setRefreshHook: parameter 1 is not a function.");
+
+	/* Succeeded: the window keeps it (its trace marks it). */
+	window = bind_window_of(realm);
+	window->refresh_hook = vm_value_as_cell(hook);
+	return 0;
+}
+
 /* setNonceReader(function): the function that gives the nonce a script set on an element through its nonce property (a string), or null when it set none. */
 static int
 prelude_set_nonce_reader(
@@ -3762,20 +3983,26 @@ prelude_joint_go(
 {
 	struct bind_window *window;
 	struct bind_window *top;
-	vm_value arguments[2];
+	vm_value arguments[3];
 	vm_value returned;
 	int32_t delta;
+	int held;
 	int status;
 
 	UNUSED_PARAMETER(this_value);
 	*result = VM_VALUE_FALSE;
 	window = bind_window_of(realm);
-	if (window != NULL && window->frame == NULL) {
+	if (window == NULL)
+		return 0;
+
+	/* A frame whose sandbox keeps it from navigating the top-level window steps only within its document. */
+	held = prelude_history_held(window);
+	if (window->frame == NULL) {
 		if (prelude_joint_delta(js_argument(args, count, 0), &delta))
-			return prelude_joint_remote(window, BIND_REMOTE_HISTORY_GO, (uint32_t)delta, 0, result);
+			return prelude_joint_remote(window, BIND_REMOTE_HISTORY_GO, (uint32_t)delta, (uint32_t)held, result);
 		return 0;
 	}
-	if (window == NULL || window->detached || window->top_global == NULL ||
+	if (window->detached || window->top_global == NULL ||
 	    !vm_value_is_number(js_argument(args, count, 0)))
 		return 0;
 	status = bind_window_of_global(realm, vm_value_cell(window->top_global), &top);
@@ -3784,10 +4011,11 @@ prelude_joint_go(
 	if (top == NULL || top == window || top->detached || top->remote_framed || top->joint_hook == NULL)
 		return 0;
 
-	/* The top-level window's hook steps: (4, delta); an exception it throws is the top-level window's own. */
+	/* The top-level window's hook steps: (4, delta, held); an exception it throws is the top-level window's own. */
 	arguments[0] = vm_value_int32(4);
 	arguments[1] = js_argument(args, count, 0);
-	status = vm_call(realm, vm_value_cell(top->joint_hook), VM_VALUE_UNDEFINED, arguments, 2, &returned);
+	arguments[2] = vm_value_boolean(held);
+	status = vm_call(realm, vm_value_cell(top->joint_hook), VM_VALUE_UNDEFINED, arguments, 3, &returned);
 	if (status == VM_THROWN) {
 		realm->exception = VM_VALUE_UNDEFINED;
 		status = 0;
@@ -3905,6 +4133,167 @@ prelude_joint_length(
 }
 
 /*
+ * Whether a window's sandbox keeps its history.go() from leaving the top-level document: it may not navigate the
+ * top-level window, or only with a user's activation, which the window does not have.
+ */
+static int
+prelude_history_held(
+	struct bind_window *window)
+{
+	int activation;
+
+	/* A sandbox that allows the top-level window to be navigated holds nothing. */
+	if ((window->sandbox & BIND_SANDBOX_TOP) == 0U)
+		return 0;
+	if ((window->sandbox & BIND_SANDBOX_TOP_USER) != 0U)
+		return 1;
+
+	/* It allows it with a user's activation only. */
+	activation = window->navigation_activation;
+	if (!activation)
+		activation = bind_window_activation_take(window, 0);
+	return !activation;
+}
+
+/*
+ * Calls a window's joint hook as (op, number) and gives what it returns (undefined when it was not called or threw, an
+ * exception of its own).  Returns 0, or ENOMEM.
+ */
+static int
+prelude_history_hook(
+	struct bind_window *window,
+	int op,
+	double number,
+	vm_value *returned)
+{
+	vm_value arguments[2];
+	int status;
+
+	/* A window that is gone, or has no hook yet, stays as it is. */
+	*returned = VM_VALUE_UNDEFINED;
+	if (window->detached || window->joint_hook == NULL)
+		return 0;
+
+	arguments[0] = vm_value_int32(op);
+	arguments[1] = vm_value_number(number);
+	status = vm_call(window->realm, vm_value_cell(window->joint_hook), VM_VALUE_UNDEFINED, arguments, 2, returned);
+	if (status == VM_THROWN) {
+		window->realm->exception = VM_VALUE_UNDEFINED;
+		*returned = VM_VALUE_UNDEFINED;
+		return 0;
+	}
+	if (status == ENOMEM)
+		return status;
+	return 0;
+}
+
+/* The window of a top-level document that is shown, whose history the program keeps (NULL for any other). */
+static struct bind_window *
+prelude_history_window(
+	struct vm_realm *realm)
+{
+	struct bind_window *window;
+
+	/* A frame's window, a removed one and the window of a frame of another agent have none. */
+	window = bind_window_of(realm);
+	if (window == NULL || window->frame != NULL || window->detached || window->remote_framed)
+		return NULL;
+	return window;
+}
+
+/*
+ * historyAround(): the number of entries of the session history before and after a top-level window's document, in a
+ * new array; undefined for any other window.
+ */
+static int
+prelude_history_around(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	vm_value sizes[2];
+
+	UNUSED_PARAMETER(this_value);
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	*result = VM_VALUE_UNDEFINED;
+	window = prelude_history_window(realm);
+	if (window == NULL)
+		return 0;
+
+	sizes[0] = vm_value_number((double)window->history_before);
+	sizes[1] = vm_value_number((double)window->history_after);
+	return js_builtin_array(realm, sizes, 2, result);
+}
+
+/*
+ * historyNote(own, pushed): a top-level window's document has own entries in the session history now, and pushed says
+ * one was pushed, which leaves nothing after the document.
+ */
+static int
+prelude_history_note(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	uint32_t own;
+
+	UNUSED_PARAMETER(this_value);
+
+	*result = VM_VALUE_UNDEFINED;
+	window = prelude_history_window(realm);
+	if (window == NULL || !prelude_joint_number(js_argument(args, count, 0), &own))
+		return 0;
+
+	window->history_own = own;
+	if (vm_to_boolean(js_argument(args, count, 1))) {
+		window->history_pushed = 1;
+		window->history_after = 0;
+	}
+	return 0;
+}
+
+/*
+ * historyGo(delta): asks the program to go delta documents' entries past this document's (negative: back), which it
+ * does only as far as the history reaches; whether it was asked.
+ */
+static int
+prelude_history_go(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	int32_t delta;
+
+	UNUSED_PARAMETER(this_value);
+
+	*result = VM_VALUE_FALSE;
+	window = prelude_history_window(realm);
+	if (window == NULL || !prelude_joint_delta(js_argument(args, count, 0), &delta) || delta == 0)
+		return 0;
+
+	/* A step past either end of the history does nothing. */
+	if (delta < 0 && (uint32_t)-delta > window->history_before)
+		return 0;
+	if (delta > 0 && (uint32_t)delta > window->history_after)
+		return 0;
+
+	window->history_go = delta;
+	*result = VM_VALUE_TRUE;
+	return 0;
+}
+
+/*
  * A step a frame of another agent made (it left its entry of handle prev for the one of handle key), for the
  * top-level window the frame's element is in: kept by the window's joint hook as a step of the frame's element
  * (as jointRecord does for a frame of its own agent).  Only a step of an iframe of the window's own document is kept
@@ -3960,13 +4349,17 @@ bind_joint_traverse_own(
 	return status;
 }
 
-/* A frame of another agent's history.go(delta), for the top-level window whose joint session history it steps through. */
+/*
+ * A frame of another agent's history.go(delta), for the top-level window whose joint session history it steps through;
+ * held keeps it within the top-level document (the frame's sandbox).
+ */
 int
 bind_joint_go_own(
 	struct bind_window *top,
-	int32_t delta)
+	int32_t delta,
+	int held)
 {
-	vm_value arguments[2];
+	vm_value arguments[3];
 	vm_value returned;
 	int status;
 
@@ -3974,7 +4367,8 @@ bind_joint_go_own(
 		return 0;
 	arguments[0] = vm_value_int32(4);
 	arguments[1] = vm_value_int32(delta);
-	status = vm_call(top->realm, vm_value_cell(top->joint_hook), VM_VALUE_UNDEFINED, arguments, 2, &returned);
+	arguments[2] = vm_value_boolean(held);
+	status = vm_call(top->realm, vm_value_cell(top->joint_hook), VM_VALUE_UNDEFINED, arguments, 3, &returned);
 	if (status == VM_THROWN) {
 		top->realm->exception = VM_VALUE_UNDEFINED;
 		status = 0;
@@ -8448,7 +8842,8 @@ prelude_request_headers(
 }
 
 /*
- * send(method, url, headers, body, callback, credentials, mode, referrer, referrerPolicy, redirect, cache, progress, upload): starts a
+ * send(method, url, headers, body, callback, credentials, mode, referrer, referrerPolicy, redirect, cache, progress, upload, preflight,
+ * keepalive): starts a
  * request; returns its number.  The body is a string (as UTF-8), an ArrayBuffer or a view (as bytes), or undefined or null for none.
  * referrer is "about:client" or absent for the document, "" for none, or a URL of the document's origin;
  * referrerPolicy is a referrer policy's token, or "" or absent for the document's; cache is a cache mode's name, or
@@ -8456,7 +8851,8 @@ prelude_request_headers(
  * url, headers, type) for its head and then (1, bytes) for each part of its body (an ArrayBuffer), before the callback;
  * the callback still has the whole body.  upload, when a function (and progress is one too), is called with (sent, total)
  * as more of the body goes out, before the head.  preflight, when true, has a CORS request to another origin ask the
- * server's leave first even when its method and headers need none.
+ * server's leave first even when its method and headers need none.  keepalive, when true, lets the request go on when
+ * the window that made it goes.
  */
 static int
 prelude_send(
@@ -8596,6 +8992,7 @@ prelude_send(
 		request.redirect = redirect;
 		request.cache = cache;
 		request.preflight = vm_to_boolean(js_argument(args, count, 13));
+		request.keepalive = vm_to_boolean(js_argument(args, count, 14));
 		if (pending->progress != NULL) {
 			request.head = prelude_request_head;
 			request.chunk = prelude_request_chunk;
@@ -9173,7 +9570,7 @@ bind_reset_form(
 	return status;
 }
 
-/* Cancels the window's pending script requests with its host and forgets them (their callbacks are not called). */
+/* Lets go of the window's pending script requests with its host and forgets them (their callbacks are not called; one kept alive may go on). */
 void
 bind_requests_cancel(
 	struct bind_window *window)
@@ -9182,7 +9579,9 @@ bind_requests_cancel(
 
 	/* Each host request, then the records. */
 	for (pending = window->requests; pending != NULL; pending = pending->next) {
-		if (pending->handle != NULL && window->host.request_cancel != NULL)
+		if (pending->handle != NULL && window->host.request_leave != NULL)
+			window->host.request_leave(window->host.context, pending->handle);
+		else if (pending->handle != NULL && window->host.request_cancel != NULL)
 			window->host.request_cancel(window->host.context, pending->handle);
 		pending->handle = NULL;
 	}
@@ -9354,7 +9753,7 @@ bind_install_prelude(
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "setURL", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
-		status = js_builtin_function(realm, "navigateFrame", 3, prelude_navigate_frame, NULL, &function);
+		status = js_builtin_function(realm, "navigateFrame", 4, prelude_navigate_frame, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "navigateFrame", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
@@ -9393,6 +9792,14 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "loadEnded", 0, prelude_load_ended, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "loadEnded", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "dropRefresh", 1, prelude_drop_refresh, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "dropRefresh", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "refreshDropped", 0, prelude_refresh_dropped, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "refreshDropped", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "stopLoading", 0, prelude_stop_loading, NULL, &function);
 	if (status == 0)
@@ -9449,6 +9856,10 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "imageWanted", 1, prelude_image_wanted, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "imageWanted", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "controlStepMismatch", 1, prelude_control_step_mismatch, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "controlStepMismatch", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "controlText", 1, prelude_control_text, NULL, &function);
 	if (status == 0)
@@ -9525,6 +9936,10 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "setViolationHook", 1, prelude_set_violation_hook, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "setViolationHook", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "setRefreshHook", 1, prelude_set_refresh_hook, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "setRefreshHook", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "setNonceReader", 1, prelude_set_nonce_reader, NULL, &function);
 	if (status == 0)
@@ -9713,6 +10128,18 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "jointGo", 1, prelude_joint_go, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "jointGo", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "historyAround", 0, prelude_history_around, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "historyAround", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "historyNote", 2, prelude_history_note, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "historyNote", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "historyGo", 1, prelude_history_go, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "historyGo", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "windowPost", 4, prelude_window_post, NULL, &function);
 	if (status == 0)

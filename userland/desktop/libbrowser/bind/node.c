@@ -44,9 +44,11 @@ static int node_normalize(struct vm_realm *realm, vm_value this_value, const vm_
 static int node_contains(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int node_compare_position(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int node_before(const struct dom_node *first, const struct dom_node *second);
+static struct dom_node *node_position_place(struct dom_node *node, const struct dom_attr **attribute);
+static int node_same_tree(const struct dom_node *first, const struct dom_node *second);
+static int node_attribute_position(const struct dom_attr *other, const struct dom_attr *attribute);
 static int node_clone(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int node_link(struct vm_realm *realm, vm_value this_value, struct dom_node *linked, vm_value *result);
-static int node_prototype_index(const struct dom_node *node);
 static int node_attr_value_set(struct vm_realm *realm, struct dom_node *node, vm_value value);
 static int node_details_inserted(struct dom_node *node);
 
@@ -86,6 +88,11 @@ static const struct bind_operation node_operations[] = {
 	{ "cloneNode", 0, node_clone },
 	{ "getRootNode", 0, bind_get_root_node },
 	{ "normalize", 0, node_normalize },
+	{ "isEqualNode", 1, bind_node_is_equal },
+	{ "isSameNode", 1, bind_node_is_same },
+	{ "lookupPrefix", 1, bind_node_lookup_prefix },
+	{ "lookupNamespaceURI", 1, bind_node_lookup_namespace_uri },
+	{ "isDefaultNamespace", 1, bind_node_is_default_namespace },
 	{ NULL, 0, NULL }
 };
 
@@ -98,11 +105,14 @@ static const struct bind_constant node_constants[] = {
 	{ "ATTRIBUTE_NODE", 2 },
 	{ "TEXT_NODE", 3 },
 	{ "CDATA_SECTION_NODE", 4 },
+	{ "ENTITY_REFERENCE_NODE", 5 },
+	{ "ENTITY_NODE", 6 },
 	{ "PROCESSING_INSTRUCTION_NODE", 7 },
 	{ "COMMENT_NODE", 8 },
 	{ "DOCUMENT_NODE", 9 },
 	{ "DOCUMENT_TYPE_NODE", 10 },
 	{ "DOCUMENT_FRAGMENT_NODE", 11 },
+	{ "NOTATION_NODE", 12 },
 	{ "DOCUMENT_POSITION_DISCONNECTED", 0x01 },
 	{ "DOCUMENT_POSITION_PRECEDING", 0x02 },
 	{ "DOCUMENT_POSITION_FOLLOWING", 0x04 },
@@ -246,7 +256,7 @@ bind_wrap(
 		return status;
 
 	/* The object, with the prototype of the node's most specific interface. */
-	index = node_prototype_index(node);
+	index = bind_node_interface_index(node);
 	status = bind_interface_prototype(window, node->document, index, &prototype);
 	if (status != 0) {
 		vm_heap_remove_root(heap, &node_root);
@@ -267,6 +277,8 @@ bind_wrap(
 	wrapper->internal = vm_value_cell(node);
 	if (index == BIND_HTML_FORM_ELEMENT)
 		wrapper->native_operations = &bind_form_native;
+	if (index == BIND_HTML_SELECT_ELEMENT)
+		wrapper->native_operations = &bind_select_native;
 
 	/* A document's location is its own, which its names never hide. */
 	if (index == BIND_HTML_DOCUMENT || index == BIND_XML_DOCUMENT) {
@@ -1993,11 +2005,14 @@ node_contains(
 
 /*
  * Reports where another node is from this one (compareDocumentPosition):
- * 0 for the node itself; for a node of another tree, disconnected and
- * implementation-specific with a preceding or following that stays the
- * same for the two; for an ancestor, contains and preceding; for a
- * descendant, contained-by and following; otherwise preceding or
- * following in tree order.  A TypeError for a value that is not a node.
+ * 0 for the node itself; an attribute stands where its element does, before
+ * the element's children, and two attributes of one element are in the order
+ * the element keeps them (implementation-specific); for a node of another
+ * tree, disconnected and implementation-specific with a preceding or
+ * following that stays the same for the two; for an ancestor, contains and
+ * preceding; for a descendant, contained-by and following; otherwise
+ * preceding or following in tree order.  A TypeError for a value that is
+ * not a node.
  */
 static int
 node_compare_position(
@@ -2007,11 +2022,17 @@ node_compare_position(
 	unsigned count,
 	vm_value *result)
 {
-	const struct dom_node *root;
-	const struct dom_node *other_root;
+	const struct dom_attr *other_attribute;
+	const struct dom_attr *node_attribute;
 	struct dom_node *node;
 	struct dom_node *other;
+	struct dom_node *place;
+	struct dom_node *other_place;
 	int position;
+	int same_tree;
+	int contains;
+	int contained;
+	int before;
 	int status;
 
 	/* The node, and the other, which must be a node. */
@@ -2028,31 +2049,114 @@ node_compare_position(
 		return 0;
 	}
 
+	/* An attribute is compared from its element; one on no element is in no tree. */
+	place = node_position_place(node, &node_attribute);
+	other_place = node_position_place(other, &other_attribute);
+
 	/* Nodes of two trees: an order that is arbitrary but the same each time (by address). */
-	for (root = node; root->parent != NULL; root = root->parent)
-		;
-	for (other_root = other; other_root->parent != NULL; other_root = other_root->parent)
-		;
-	if (root != other_root) {
+	same_tree = node_same_tree(place, other_place);
+	if (!same_tree) {
 		position = 0x01 | 0x20 | ((uintptr_t)other < (uintptr_t)node ? 0x02 : 0x04);
 		*result = vm_value_int32(position);
 		return 0;
 	}
 
-	/* An ancestor contains the node and precedes it; a descendant is contained and follows. */
-	if (dom_is_inclusive_ancestor(other, node)) {
-		position = 0x08 | 0x02;
-	} else if (dom_is_inclusive_ancestor(node, other)) {
-		position = 0x10 | 0x04;
-	} else if (node_before(other, node)) {
-		position = 0x02;
+	/* The element and its own attribute, or two attributes of one element. */
+	if (place == other_place) {
+		if (other_attribute == NULL)
+			position = 0x08 | 0x02;
+		else if (node_attribute == NULL)
+			position = 0x10 | 0x04;
+		else
+			position = node_attribute_position(other_attribute, node_attribute);
+		*result = vm_value_int32(position);
+		return 0;
+	}
+
+	/*
+	 * An ancestor contains the node and precedes it, and a descendant is
+	 * contained and follows; neither contains an attribute, nor is contained
+	 * by one.  Others are in tree order.
+	 */
+	contains = dom_is_inclusive_ancestor(other_place, place);
+	contained = dom_is_inclusive_ancestor(place, other_place);
+	if (contains) {
+		position = other_attribute == NULL ? 0x08 | 0x02 : 0x02;
+	} else if (contained) {
+		position = node_attribute == NULL ? 0x10 | 0x04 : 0x04;
 	} else {
-		position = 0x04;
+		before = node_before(other_place, place);
+		position = before ? 0x02 : 0x04;
 	}
 
 	/* Succeeded: the bits. */
 	*result = vm_value_int32(position);
 	return 0;
+}
+
+/* Gives the node a node is compared from: its element for an attribute (stored), NULL for an attribute on none. */
+static struct dom_node *
+node_position_place(
+	struct dom_node *node,
+	const struct dom_attr **attribute)
+{
+	const struct dom_attr *attr;
+
+	/* Every other node is compared as it is. */
+	*attribute = NULL;
+	if (node->type != DOM_ATTRIBUTE)
+		return node;
+
+	/* An attribute on no element has no place. */
+	attr = (const struct dom_attr *)node;
+	*attribute = attr;
+	if (attr->owner == NULL)
+		return NULL;
+
+	/* Succeeded: the element the attribute is on. */
+	return &attr->owner->node;
+}
+
+/* Tells whether two places are in one tree (a missing place is in none). */
+static int
+node_same_tree(
+	const struct dom_node *first,
+	const struct dom_node *second)
+{
+	/* An attribute on no element. */
+	if (first == NULL || second == NULL)
+		return 0;
+
+	/* The roots of the two. */
+	while (first->parent != NULL)
+		first = first->parent;
+	while (second->parent != NULL)
+		second = second->parent;
+
+	/* Succeeded: the answer. */
+	return first == second;
+}
+
+/* Gives the bits of another attribute of the same element: it precedes or follows as the element keeps them. */
+static int
+node_attribute_position(
+	const struct dom_attr *other,
+	const struct dom_attr *attribute)
+{
+	const struct dom_element *element;
+	size_t index;
+
+	/* The first of the two in the element's list. */
+	element = attribute->owner;
+	for (index = 0; index < element->attribute_count; index++) {
+		if (element->attributes[index].attr == other)
+			return 0x20 | 0x02;
+		if (element->attributes[index].attr == attribute)
+			return 0x20 | 0x04;
+	}
+
+	/* Succeeded: a list that holds neither (it holds both) puts the other after. */
+	return 0x20 | 0x04;
 }
 
 /* Tells whether a node comes before another of the same tree that is neither its ancestor nor its descendant. */
@@ -2280,9 +2384,12 @@ node_attr_value_set(
 	return 0;
 }
 
-/* Reports the interface whose prototype a node's object gets. */
-static int
-node_prototype_index(
+/*
+ * Reports the interface whose prototype a node's object gets: a BIND_ index,
+ * or past them a surface table's (an SVG element's by its local name).
+ */
+int
+bind_node_interface_index(
 	const struct dom_node *node)
 {
 	const struct dom_element *element;

@@ -31,7 +31,7 @@ WAVE511_FIRMWARE_FILES ?= \
 WAVE511_FIRMWARE_ZEDBSD_URL ?=
 # The fixture does not ask about the license unless it sets this to y.
 WAVE511_FIRMWARE_LICENSE_PROMPT ?= n
-WAVE511_FIRMWARE_FETCH ?= curl --fail --location --silent --show-error --retry 3 --retry-all-errors --retry-delay 5
+WAVE511_FIRMWARE_FETCH ?= $(ZEDBSD_FIRMWARE_FETCH)
 else
 # Production callers cannot replace the source, accepted bytes, verifier, or
 # installed mapping from the command line while the static manifest continues
@@ -44,7 +44,7 @@ override WAVE511_FIRMWARE_FILES := \
 	LICENSE.txt|wave511/firmware/LICENSE.txt|1175|8c15e1830a2e7638ca982f22db27c226df3f4b05771f8b28369549e0298cea2c
 override WAVE511_FIRMWARE_ZEDBSD_URL := $(if $(ZEDBSD_FIRMWARE_REPOSITORY_URL),$(ZEDBSD_FIRMWARE_REPOSITORY_URL)/wave511)
 override WAVE511_FIRMWARE_LICENSE_PROMPT := y
-override WAVE511_FIRMWARE_FETCH := curl --fail --location --silent --show-error --retry 3 --retry-all-errors --retry-delay 5
+override WAVE511_FIRMWARE_FETCH := $(ZEDBSD_FIRMWARE_FETCH)
 endif
 
 override WAVE511_FIRMWARE_VERSION := 0002d46a
@@ -157,13 +157,13 @@ wave511-firmware-cache:
 	repository='$(WAVE511_FIRMWARE_ZEDBSD_URL)'; \
 	fetch() { \
 		if test -n "$$repository" && \
-			$(ZEDBSD_FIRMWARE_REPOSITORY_FETCH) --output "$$temporary/$$1" "$$repository/$$1"; then \
+			$(ZEDBSD_FIRMWARE_REPOSITORY_FETCH) -o "$$temporary/$$1" "$$repository/$$1"; then \
 			return 0; \
 		fi; \
 		if test -n "$$repository"; then \
 			echo "wave511-firmware: could not fetch $$1 from the zedBSD firmware repository; fetching it from upstream" >&2; \
 		fi; \
-		$(WAVE511_FIRMWARE_FETCH) --output "$$temporary/$$1" "$$2"; \
+		$(WAVE511_FIRMWARE_FETCH) -o "$$temporary/$$1" "$$2"; \
 	}; \
 	base='$(WAVE511_FIRMWARE_BASE_URL)'; \
 	suffix='$(WAVE511_FIRMWARE_URL_SUFFIX)'; \

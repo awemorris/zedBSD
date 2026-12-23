@@ -14,6 +14,7 @@ flick の panel の「候補」tab に、打った仮名の読みからの予測
 
 ## 準備
 入力方式 Japanese。user で `textedit /tmp/aat-work/predict.txt` を開いて本文を click。flick の panel を開く（desktop.osk.open-close の 1）。panel が kana の面でなければ、右下の面の鍵（`A`・`1`・`あ`）を kana まで押す（`ZWL OSK face name=kana`）。
+session は `KL_LOG_TEXT=1` で起こす（下の確認が log の本文を読むため。無いと本文は `<byte 数>` になる）。
 
 ## 操作と確認
 1. 操作: 「か」の鍵を tap、「わ」の鍵を押したまま上へ flick（ん）。

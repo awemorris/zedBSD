@@ -5833,6 +5833,7 @@ sys_mutation_common(
 	int other_valid;
 	struct inode *victim;
 	int target_error;
+	int same_file;
 
 	/* Starts with nothing resolved and nothing held. */
 	process = current_process();
@@ -5989,8 +5990,15 @@ sys_mutation_common(
 				error = target_error;
 		}
 
+		/* Two names of one file leave nothing to remove or replace, so the directories need not be writable. */
+		same_file = 0;
+		if (error == 0 && target != NULL &&
+		    target->i_mount == source->i_mount &&
+		    target->i_ino == source->i_ino)
+			same_file = 1;
+
 		/* Checks the rename against the caller's credentials; a taken name that may not be replaced is said first. */
-		if (error == 0) {
+		if (error == 0 && !same_file) {
 			error = vfs_may_rename(parent.p_inode, source,
 			    other_parent.p_inode, target, credential);
 			if (error != 0 && target != NULL && (option & RENAME_NOREPLACE) != 0)
@@ -8469,7 +8477,7 @@ sys_thread_join_call(
 		return -EDEADLK;
 
 	/* Rejects a flag word this call does not define. */
-	if ((args[2] & ~KERN_THREAD_JOIN_CANCELABLE) != 0 ||
+	if ((args[2] & ~(uintptr_t)KERN_THREAD_JOIN_CANCELABLE) != 0 ||
 	    args[3] != 0 || args[4] != 0 || args[5] != 0)
 		return -EINVAL;
 
@@ -8597,8 +8605,17 @@ sys_thread_detach_call(
 
 	spin_unlock_irqrestore(&process->lock, irq);
 
-	if (error == 0 && reap)
+	/*
+	 * The end of the target publishes the zombie and only then looks at the
+	 * mark set above, so it may reap the thread itself.  The thread is
+	 * detached all the same, and EBUSY says just who reaped it.
+	 */
+	if (error == 0 && reap) {
 		error = thread_wait(target, NULL);
+		if (error == EBUSY)
+			error = 0;
+	}
+
 	thread_release(target);
 
 	/* Reports the outcome of the call. */
@@ -10213,16 +10230,26 @@ sys_waitpid_call(
 	int status;
 	pid_t result;
 	int error;
+	int wait_options;
 
 	process = current_process();
 	status = 0;
 	error = 0;
 
-	if (args[3] != 0 ||
+	/*
+	 * Rejects options this kernel does not know, and unused arguments.
+	 * The flag word is compared whole, so the high bits are refused too.
+	 */
+	if ((args[3] & ~(uintptr_t)KERN_WAIT_CANCELABLE) != 0 ||
 	    args[4] != 0 ||
 	    args[5] != 0 ||
 	    ((int)args[2] & ~(WNOHANG | WUNTRACED | WCONTINUED)) != 0)
 		return -EINVAL;
+
+	/* Lets a cancellation end the wait when the C library asks for it. */
+	wait_options = (int)args[2];
+	if ((args[3] & KERN_WAIT_CANCELABLE) != 0)
+		wait_options |= PROCESS_WAIT_CANCELABLE;
 
 	/* Pins the status output before the child can be consumed. */
 	if (args[1] != 0) {
@@ -10234,7 +10261,7 @@ sys_waitpid_call(
 	}
 
 	/* Commits the event straight away when no status is wanted. */
-	result = process_wait_select(process, (pid_t)args[0], (int)args[2],
+	result = process_wait_select(process, (pid_t)args[0], wait_options,
 	    &event);
 	if (result <= 0 || args[1] == 0) {
 		if (result > 0) {
@@ -10319,6 +10346,7 @@ sys_wait4_call(
 	int status;
 	pid_t result;
 	int error;
+	int wait_options;
 
 	process = current_process();
 	status = 0;
@@ -10328,10 +10356,15 @@ sys_wait4_call(
 	kern_memset(&usage, 0, sizeof(usage));
 
 	/* Rejects options this kernel does not know, and unused arguments. */
-	if (args[4] != 0 ||
+	if ((args[4] & ~(uintptr_t)KERN_WAIT_CANCELABLE) != 0 ||
 	    args[5] != 0 ||
 	    ((int)args[2] & ~(WNOHANG | WUNTRACED | WCONTINUED)) != 0)
 		return -EINVAL;
+
+	/* Lets a cancellation end the wait when the C library asks for it. */
+	wait_options = (int)args[2];
+	if ((args[4] & KERN_WAIT_CANCELABLE) != 0)
+		wait_options |= PROCESS_WAIT_CANCELABLE;
 
 	/* Pins the status output before the child can be consumed. */
 	if (args[1] != 0) {
@@ -10342,7 +10375,7 @@ sys_wait4_call(
 	} else {
 		kern_memset(&pin, 0, sizeof(pin));
 	}
-	result = process_wait_select(process, (pid_t)args[0], (int)args[2],
+	result = process_wait_select(process, (pid_t)args[0], wait_options,
 	    &event);
 
 	/* Commits the event straight away when no status is wanted. */
@@ -10406,6 +10439,7 @@ sys_waitid_call(
 	pid_t result;
 	unsigned mask;
 	int error;
+	int wait_options;
 
 	process = current_process();
 	type = (idtype_t)args[0];
@@ -10416,7 +10450,7 @@ sys_waitid_call(
 	/* Converts the options and the id type into a wait selection. */
 	if (process == NULL ||
 	    args[2] == 0 ||
-	    args[4] != 0 ||
+	    (args[4] & ~(uintptr_t)KERN_WAIT_CANCELABLE) != 0 ||
 	    args[5] != 0 ||
 	    (options & ~(WEXITED | WSTOPPED | WCONTINUED | WNOHANG |
 	    WNOWAIT)) != 0)
@@ -10442,8 +10476,14 @@ sys_waitid_call(
 		return -EINVAL;
 	}
 
-	result = process_wait_select_mask(process, selector,
-	    options & WNOHANG, mask, &event);
+	/* Lets a cancellation end the wait when the C library asks for it. */
+	wait_options = options & WNOHANG;
+	if ((args[4] & KERN_WAIT_CANCELABLE) != 0)
+		wait_options |= PROCESS_WAIT_CANCELABLE;
+
+	/* Selects and reserves the event, sleeping until there is one. */
+	result = process_wait_select_mask(process, selector, wait_options,
+	    mask, &event);
 	if (result < 0)
 		return result;
 
@@ -11234,6 +11274,7 @@ syscall_restartable(
 	case KERN_SYS_fsync:
 	case KERN_SYS_fdatasync:
 	case KERN_SYS_waitpid:
+	case KERN_SYS_wait4:
 	case KERN_SYS_waitid:
 	case KERN_SYS_accept:
 	case KERN_SYS_sendto:

@@ -10,6 +10,8 @@
  * that pointer motion, button press/release, wheel axis, key, and text
  * events queued for an active view tab are delivered to view->input and
  * trigger a redraw without being discarded by run_picture_inputs().
+ *
+ * cc -std=gnu11 -Wall -Wextra -fsanitize=address,undefined -I. -Iapps/keiland/include -Iuserland/desktop/terminal tests/terminal-view-input-host-test.c userland/desktop/terminal/run.c userland/desktop/terminal/window.c userland/desktop/terminal/screen.c userland/desktop/terminal/search.c userland/desktop/terminal/tabs.c userland/desktop/terminal/clipboard.c userland/desktop/terminal/primary.c userland/desktop/terminal/menu.c userland/desktop/terminal/keys.c userland/desktop/terminal/width.c -o <out> && <out>
  */
 
 #include "run.h"
@@ -136,6 +138,7 @@ void kl_window_select(struct kl_window *w, const char *t, size_t l) { (void)w; (
 int kl_window_selecting(const struct kl_window *w) { (void)w; return 0; }
 size_t kl_window_paste_primary(struct kl_window *w, char *t, size_t s) { (void)w; (void)t; (void)s; return 0U; }
 void kl_window_set_fullscreen(struct kl_window *w, int f) { (void)w; (void)f; }
+void kl_window_set_cursor_hidden(struct kl_window *w, int hidden) { (void)w; (void)hidden; }
 int kl_window_fullscreen(const struct kl_window *w) { (void)w; return 0; }
 int kl_window_set_menu(struct kl_window *w, const struct kl_menu_entry *e, size_t c) { (void)w; (void)e; (void)c; return 0; }
 int kl_window_set_action_state(struct kl_window *w, uint32_t a, unsigned s) { (void)w; (void)a; (void)s; return 0; }

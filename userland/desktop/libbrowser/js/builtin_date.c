@@ -344,6 +344,88 @@ js_builtin_install_date(
 	return 0;
 }
 
+/*
+ * Splits a time value in UTC milliseconds into its local calendar fields: the
+ * year, the month (1 to 12), the day, the hour, the minute and the second.
+ * The time must be finite.
+ */
+void
+js_date_local_fields(
+	double time,
+	int fields[6])
+{
+	struct date_parts parts;
+
+	/* The local time's parts. */
+	date_split(date_local(time), &parts);
+
+	/* The month counts from 1 here, as people write it. */
+	fields[0] = (int)parts.year;
+	fields[1] = (int)parts.month + 1;
+	fields[2] = (int)parts.date;
+	fields[3] = (int)parts.hours;
+	fields[4] = (int)parts.minutes;
+	fields[5] = (int)parts.seconds;
+}
+
+/* Makes a Date of a realm holding a time value.  0 or ENOMEM. */
+int
+js_date_create(
+	struct vm_realm *realm,
+	double time,
+	vm_value *result)
+{
+	struct vm_object *object;
+
+	/* An ordinary object of the Date kind from the realm's prototype. */
+	object = vm_object_create(realm->heap, realm->intrinsics[VM_INTRINSIC_DATE_PROTOTYPE]);
+	if (object == NULL)
+		return ENOMEM;
+	object->kind = VM_KIND_DATE;
+	object->internal = vm_value_double(date_clip(time));
+
+	/* Succeeded: the Date. */
+	*result = vm_value_cell(object);
+	return 0;
+}
+
+/* Reads the time value of a Date (of any realm), or EINVAL when a value is not one. */
+int
+js_date_value(
+	vm_value value,
+	double *time)
+{
+	struct vm_object *object;
+	int is_object;
+
+	/* Only an object of the Date kind has a time value. */
+	is_object = vm_value_is_object(value);
+	if (!is_object)
+		return EINVAL;
+	object = (struct vm_object *)vm_value_as_cell(value);
+	if (object->kind != VM_KIND_DATE)
+		return EINVAL;
+
+	/* Succeeded: its time value. */
+	*time = vm_value_as_double(object->internal);
+	return 0;
+}
+
+/*
+ * Reports the current time in milliseconds, as Date.now() reads it: the
+ * host's clock when it keeps one.
+ */
+double
+js_date_current(
+	struct vm_realm *realm)
+{
+	double now;
+
+	/* The same clock the built-ins read. */
+	now = date_now(realm);
+	return now;
+}
+
 /* Date called as a function: the current time as toString writes it. */
 static int
 date_call(

@@ -841,6 +841,8 @@ struct css_engine {
 	 */
 	int container_unkept;
 	struct wb_vector container_uses;
+	/* The sizes of the query containers an owner without a lookup of its own gave (struct css_container_size, css_engine_set_container_sizes). */
+	struct wb_vector container_sizes;
 	/*
 	 * How many times a style computed met a query container (it counts
 	 * on until the page clears it), and whether the style css_engine_compute
@@ -1232,7 +1234,8 @@ static uint32_t cascade_calc_keep(struct css_engine *engine, const struct css_ca
 static struct css_length cascade_kept_length(uint32_t entry);
 static struct css_length cascade_calc_top(struct css_engine *engine, const struct css_calc *calc, float font_size, float basis);
 static void cascade_container(struct css_engine *engine, unsigned axes, float *width, float *height);
-static struct cascade_cached *cascade_container_seek(struct css_engine *engine, const struct vm_string *name, unsigned axes, struct dom_element **container);
+static struct cascade_cached *cascade_container_seek(struct css_engine *engine, const struct vm_string *name, unsigned axes, int sized, struct dom_element **container);
+static int cascade_container_sized(struct css_engine *engine, struct dom_node *node, const struct css_style *style);
 static int cascade_container_named(const struct vm_string *names, const struct vm_string *name);
 static void cascade_container_note(struct css_engine *engine, int found);
 static int cascade_container_size(struct css_engine *engine, const struct cascade_cached *cached, struct dom_element *container, float *width, float *height);
@@ -1683,6 +1686,7 @@ css_engine_create(
 	wb_vector_init(&created->layered, sizeof(struct cascade_layered));
 	wb_vector_init(&created->layer_runs, sizeof(struct cascade_layer_run));
 	wb_vector_init(&created->layer_ranks, sizeof(int));
+	wb_vector_init(&created->container_sizes, sizeof(struct css_container_size));
 	cascade_work_init(&created->work);
 	wb_vector_init(&created->class_atoms, sizeof(struct vm_string *));
 	wb_buffer_init(&created->class_text);
@@ -1755,6 +1759,7 @@ css_engine_destroy(
 	wb_vector_release(&engine->layered);
 	wb_vector_release(&engine->layer_runs);
 	wb_vector_release(&engine->layer_ranks);
+	wb_vector_release(&engine->container_sizes);
 	cascade_work_release(&engine->work);
 	wb_vector_release(&engine->home->class_atoms);
 	wb_buffer_release(&engine->home->class_text);
@@ -2954,6 +2959,72 @@ css_engine_container_use(
 	*container = use->element;
 	*width = use->width;
 	*height = use->height;
+}
+
+/*
+ * Keeps the sizes of a document's query containers, ordered by the elements'
+ * addresses, for css_engine_container_size; the ones kept before go.  Without
+ * memory none is kept and ENOMEM is reported.
+ */
+int
+css_engine_set_container_sizes(
+	struct css_engine *engine,
+	const struct css_container_size *sizes,
+	size_t count)
+{
+	size_t index;
+	int error;
+
+	/* The new ones take the place of the old. */
+	wb_vector_clear(&engine->container_sizes);
+	for (index = 0; index < count; index++) {
+		error = wb_vector_push(&engine->container_sizes, &sizes[index]);
+		if (error != 0) {
+			wb_vector_clear(&engine->container_sizes);
+			return error;
+		}
+	}
+
+	/* Succeeded: the sizes are kept. */
+	return 0;
+}
+
+/* A css_container_lookup over the sizes an engine keeps (context: the engine). */
+int
+css_engine_container_size(
+	void *context,
+	const struct dom_element *container,
+	float *width,
+	float *height)
+{
+	const struct css_container_size *size;
+	const struct css_engine *engine;
+	size_t low;
+	size_t high;
+	size_t middle;
+
+	/* Halves the run of entries ordered by address. */
+	engine = context;
+	low = 0;
+	high = engine->container_sizes.count;
+	while (low < high) {
+		middle = low + (high - low) / 2U;
+		size = wb_vector_at(&engine->container_sizes, middle);
+		if (size->element == container) {
+			if (size->width < 0.0f)
+				return 0;
+			*width = size->width;
+			*height = size->height;
+			return 1;
+		}
+		if ((uintptr_t)size->element < (uintptr_t)container)
+			low = middle + 1U;
+		else
+			high = middle;
+	}
+
+	/* The container has no size kept. */
+	return 0;
 }
 
 /*
@@ -4248,6 +4319,8 @@ css_style_paint_only(
 	memcpy(mixed.radius, kept->radius, sizeof(mixed.radius));
 	mixed.text_decoration_color = kept->text_decoration_color;
 	mixed.text_decoration_current_color = kept->text_decoration_current_color;
+	mixed.text_emphasis_color = kept->text_emphasis_color;
+	mixed.text_emphasis_current_color = kept->text_emphasis_current_color;
 	mixed.text_fill_color = kept->text_fill_color;
 	mixed.text_fill_set = kept->text_fill_set;
 	mixed.text_stroke_color = kept->text_stroke_color;
@@ -5748,6 +5821,13 @@ cascade_compute(
 		style->ruby_position = parent->ruby_position;
 		style->ruby_align = parent->ruby_align;
 		style->ruby_overhang = parent->ruby_overhang;
+		style->text_emphasis_mark = parent->text_emphasis_mark;
+		style->text_emphasis_open = parent->text_emphasis_open;
+		style->text_emphasis_text = parent->text_emphasis_text;
+		style->text_emphasis_color = parent->text_emphasis_color;
+		style->text_emphasis_current_color = parent->text_emphasis_current_color;
+		style->text_emphasis_under = parent->text_emphasis_under;
+		style->text_emphasis_left = parent->text_emphasis_left;
 		style->white_space = parent->white_space;
 		style->text_transform = parent->text_transform;
 		style->word_break = parent->word_break;
@@ -6667,6 +6747,7 @@ css_initial_style(
 	style->column_rule_style = CSS_BORDER_NONE;
 	style->column_rule_color = CSS_CURRENT_COLOR;
 	style->text_decoration_current_color = 1;
+	style->text_emphasis_current_color = 1;
 }
 
 /*
@@ -7774,6 +7855,16 @@ cascade_presentational(
 		value = dom_attribute_ascii(element, "cellspacing");
 		if (value != NULL)
 			error = cascade_hint_length(&units, "border-spacing", value);
+	}
+
+	/* border is the width of the table's border: a pixel when it gives no number. */
+	if (error == 0 && table) {
+		value = dom_attribute_ascii(element, "border");
+		if (value != NULL) {
+			error = cascade_hint_ascii(&units, "border-width:1px;");
+			if (error == 0)
+				error = cascade_hint_length(&units, "border-width", value);
+		}
 	}
 
 	/* A table's align moves the table; the other old align attributes align text. */
@@ -12103,10 +12194,14 @@ cascade_calc_sum_pixels(
 		axes |= CSS_CONTAINER_AXIS_INLINE;
 	if (sum->cqh != 0)
 		axes |= CSS_CONTAINER_AXIS_BLOCK;
+	if (sum->cqmin != 0 || sum->cqmax != 0)
+		axes |= CSS_CONTAINER_AXIS_INLINE | CSS_CONTAINER_AXIS_BLOCK;
 	if (axes != 0U) {
 		cascade_container(engine, axes, &container_width, &container_height);
 		pixels += cascade_calc_term(sum->cqw, container_width / 100.0f) +
-			  cascade_calc_term(sum->cqh, container_height / 100.0f);
+			  cascade_calc_term(sum->cqh, container_height / 100.0f) +
+			  cascade_calc_term(sum->cqmin, (container_width < container_height ? container_width : container_height) / 100.0f) +
+			  cascade_calc_term(sum->cqmax, (container_width > container_height ? container_width : container_height) / 100.0f);
 	}
 
 	/* The pixels of the sum without its percentage and its nested calculation. */
@@ -12322,7 +12417,7 @@ cascade_container(
 	for (axis = CSS_CONTAINER_AXIS_INLINE; axis <= CSS_CONTAINER_AXIS_BLOCK; axis <<= 1) {
 		if ((axes & axis) == 0U)
 			continue;
-		cached = cascade_container_seek(engine, NULL, axis, &container);
+		cached = cascade_container_seek(engine, NULL, axis, 1, &container);
 		cascade_container_note(engine, cached != NULL);
 		if (cached == NULL)
 			continue;
@@ -12340,7 +12435,8 @@ cascade_container(
  * Finds the query container a question of the element being styled is asked
  * of: the nearest ancestor in the flat tree (the element itself first for a
  * pseudo-element's) whose kept style is a container of the axes and has the
- * name (NULL for any name; no axes for any type).  The record gets how many
+ * name (NULL for any name; no axes for any type), and when sized is set has
+ * a size of its own (cascade_container_sized).  The record gets how many
  * elements were looked at (all of them when none is found).
  */
 static struct cascade_cached *
@@ -12348,6 +12444,7 @@ cascade_container_seek(
 	struct css_engine *engine,
 	const struct vm_string *name,
 	unsigned axes,
+	int sized,
 	struct dom_element **container)
 {
 	struct cascade_cached *cached;
@@ -12374,6 +12471,8 @@ cascade_container_seek(
 		if ((axes & CSS_CONTAINER_AXIS_BLOCK) != 0U && cached->style->container_type != CSS_CONTAINER_SIZE)
 			continue;
 		if (axes != 0U && cached->style->container_type == CSS_CONTAINER_NORMAL)
+			continue;
+		if (sized && !cascade_container_sized(engine, node, cached->style))
 			continue;
 
 		/* The name asked for. */
@@ -12458,6 +12557,44 @@ cascade_container_note(
 		engine->container_lookups++;
 	else
 		engine->container_unkept = 1;
+}
+
+/*
+ * Tells whether size containment applies to an element's box, whose size its
+ * content then does not make: not to a table, nor to an inline box or a part
+ * of a table that nothing made a block.
+ */
+static int
+cascade_container_sized(
+	struct css_engine *engine,
+	struct dom_node *node,
+	const struct css_style *style)
+{
+	const struct cascade_cached *above;
+	int display;
+
+	/* The displays that decide by themselves. */
+	display = style->display;
+	if (display == CSS_DISPLAY_TABLE || display == CSS_DISPLAY_INLINE_TABLE || display == CSS_DISPLAY_CONTENTS)
+		return 0;
+	if (display != CSS_DISPLAY_INLINE && display != CSS_DISPLAY_TABLE_ROW && display != CSS_DISPLAY_TABLE_CELL &&
+	    display != CSS_DISPLAY_TABLE_ROW_GROUP && display != CSS_DISPLAY_TABLE_COLUMN)
+		return 1;
+
+	/* A float, a box out of the flow, and an item of a flex or grid container (whatever makes no box between them) are blocks. */
+	if (style->float_side != CSS_FLOAT_NONE || style->position == CSS_POSITION_ABSOLUTE || style->position == CSS_POSITION_FIXED)
+		return 1;
+	display = CSS_DISPLAY_CONTENTS;
+	while (display == CSS_DISPLAY_CONTENTS) {
+		node = dom_flat_parent(node);
+		if (node == NULL || node->type != DOM_ELEMENT)
+			return 1;
+		above = cascade_style_slot(engine, (struct dom_element *)node);
+		if (above->element == NULL)
+			return 0;
+		display = above->style->display;
+	}
+	return display == CSS_DISPLAY_FLEX || display == CSS_DISPLAY_INLINE_FLEX || display == CSS_DISPLAY_GRID || display == CSS_DISPLAY_INLINE_GRID;
 }
 
 /*
@@ -12564,14 +12701,16 @@ cascade_container_layer_holds(
 		query = &layer->queries[index];
 		if (query->condition != NULL && query->condition->unknown)
 			continue;
-		cached = cascade_container_seek(engine, query->name, query->axes, &container);
+		cached = cascade_container_seek(engine, query->name, query->axes, 0, &container);
 		cascade_container_note(engine, cached != NULL);
 		if (cached == NULL)
 			continue;
 
-		/* A name alone is true of the container that has it. */
+		/* A name alone is true of the container that has it; a size is unknown of one that has none of its own. */
 		if (query->condition == NULL)
 			return 1;
+		if (query->axes != 0U && !cascade_container_sized(engine, &container->node, cached->style))
+			continue;
 		known = cascade_container_size(engine, cached, container, &width, &height);
 		if (!known)
 			return 0;
@@ -12646,7 +12785,7 @@ cascade_container_key(
 		/* The size of one that has one, or none. */
 		width = -1.0f;
 		height = -1.0f;
-		if (cached->style->container_type != CSS_CONTAINER_NORMAL && lookup != NULL) {
+		if (cached->style->container_type != CSS_CONTAINER_NORMAL && lookup != NULL && cascade_container_sized(engine, node, cached->style)) {
 			known = lookup(context, (struct dom_element *)node, &width, &height);
 			if (!known) {
 				width = -1.0f;
@@ -17609,7 +17748,7 @@ cascade_share_hint_named(
 	const struct dom_element *element,
 	const struct dom_attribute *attribute)
 {
-	static const char *const names[] = { "width", "height", "cellspacing", "align", "valign", "bgcolor", "color", "clear", "nowrap" };
+	static const char *const names[] = { "width", "height", "border", "cellspacing", "align", "valign", "bgcolor", "color", "clear", "nowrap" };
 	static const char *const geometry[] = { "x", "y", "cx", "cy", "r", "rx", "ry" };
 	size_t at;
 
@@ -19064,6 +19203,9 @@ cascade_apply(
 		    property == CSS_PROP_RUBY_POSITION ||
 		    property == CSS_PROP_RUBY_ALIGN ||
 		    property == CSS_PROP_RUBY_OVERHANG ||
+		    property == CSS_PROP_TEXT_EMPHASIS_STYLE ||
+		    property == CSS_PROP_TEXT_EMPHASIS_COLOR ||
+		    property == CSS_PROP_TEXT_EMPHASIS_POSITION ||
 		    property == CSS_PROP_TEXT_SHADOW ||
 		    property == CSS_PROP_TEXT_FILL_COLOR ||
 		    property == CSS_PROP_TEXT_STROKE_WIDTH ||
@@ -19752,6 +19894,19 @@ cascade_apply(
 	case CSS_PROP_RUBY_OVERHANG:
 		style->ruby_overhang = value->keyword;
 		break;
+	case CSS_PROP_TEXT_EMPHASIS_STYLE:
+		style->text_emphasis_mark = value->keyword & ~CSS_EMPHASIS_VALUE_OPEN;
+		style->text_emphasis_open = (value->keyword & CSS_EMPHASIS_VALUE_OPEN) != 0;
+		style->text_emphasis_text = style->text_emphasis_mark == CSS_EMPHASIS_STRING ? value->ident : NULL;
+		break;
+	case CSS_PROP_TEXT_EMPHASIS_COLOR:
+		style->text_emphasis_current_color = value->color == CSS_CURRENT_COLOR;
+		style->text_emphasis_color = value->color;
+		break;
+	case CSS_PROP_TEXT_EMPHASIS_POSITION:
+		style->text_emphasis_under = value->keyword & 1;
+		style->text_emphasis_left = (value->keyword & 2) != 0;
+		break;
 	case CSS_PROP_WHITE_SPACE:
 		style->white_space = value->keyword;
 		break;
@@ -19877,6 +20032,21 @@ cascade_apply(
 		break;
 	case CSS_PROP_CONTAIN:
 		style->contain = value->kind == CSS_VALUE_KEYWORD ? (unsigned)value->keyword : 0U;
+		break;
+	case CSS_PROP_SCROLL_SNAP_TYPE:
+		style->scroll_snap_type = value->kind == CSS_VALUE_KEYWORD ? (unsigned char)value->keyword : 0U;
+		break;
+	case CSS_PROP_SCROLL_SNAP_ALIGN:
+		/* The block keyword in the low four bits, the inline one above. */
+		style->scroll_snap_align[0] = 0U;
+		style->scroll_snap_align[1] = 0U;
+		if (value->kind == CSS_VALUE_KEYWORD) {
+			style->scroll_snap_align[0] = (unsigned char)(value->keyword & 0x0f);
+			style->scroll_snap_align[1] = (unsigned char)(value->keyword >> 4);
+		}
+		break;
+	case CSS_PROP_SCROLL_SNAP_STOP:
+		style->scroll_snap_stop = value->kind == CSS_VALUE_KEYWORD ? (unsigned char)value->keyword : 0U;
 		break;
 	case CSS_PROP_TOUCH_ACTION:
 		style->touch_action = value->kind == CSS_VALUE_KEYWORD ? (unsigned)value->keyword : 0U;
@@ -20950,6 +21120,19 @@ cascade_inherit(
 	case CSS_PROP_RUBY_OVERHANG:
 		style->ruby_overhang = parent->ruby_overhang;
 		break;
+	case CSS_PROP_TEXT_EMPHASIS_STYLE:
+		style->text_emphasis_mark = parent->text_emphasis_mark;
+		style->text_emphasis_open = parent->text_emphasis_open;
+		style->text_emphasis_text = parent->text_emphasis_text;
+		break;
+	case CSS_PROP_TEXT_EMPHASIS_COLOR:
+		style->text_emphasis_current_color = parent->text_emphasis_current_color;
+		style->text_emphasis_color = parent->text_emphasis_color;
+		break;
+	case CSS_PROP_TEXT_EMPHASIS_POSITION:
+		style->text_emphasis_under = parent->text_emphasis_under;
+		style->text_emphasis_left = parent->text_emphasis_left;
+		break;
 	case CSS_PROP_WHITE_SPACE:
 		style->white_space = parent->white_space;
 		break;
@@ -20982,6 +21165,16 @@ cascade_inherit(
 		break;
 	case CSS_PROP_CONTAIN:
 		style->contain = parent->contain;
+		break;
+	case CSS_PROP_SCROLL_SNAP_TYPE:
+		style->scroll_snap_type = parent->scroll_snap_type;
+		break;
+	case CSS_PROP_SCROLL_SNAP_ALIGN:
+		style->scroll_snap_align[0] = parent->scroll_snap_align[0];
+		style->scroll_snap_align[1] = parent->scroll_snap_align[1];
+		break;
+	case CSS_PROP_SCROLL_SNAP_STOP:
+		style->scroll_snap_stop = parent->scroll_snap_stop;
 		break;
 	case CSS_PROP_TOUCH_ACTION:
 		style->touch_action = parent->touch_action;
@@ -22126,6 +22319,7 @@ static const struct {
 	{ CSS_PROP_COLUMN_GAP, "column-gap" },
 	{ CSS_PROP_Z_INDEX, "z-index" },
 	{ CSS_PROP_TEXT_DECORATION_COLOR, "text-decoration-color" },
+	{ CSS_PROP_TEXT_EMPHASIS_COLOR, "text-emphasis-color" },
 	{ CSS_PROP_COLOR, "color" },
 	{ CSS_PROP_BACKGROUND_COLOR, "background-color" },
 	{ CSS_PROP_STROKE_WIDTH, "stroke-width" },
@@ -22239,6 +22433,7 @@ cascade_animation_painted(
 	case CSS_PROP_OUTLINE_COLOR:
 	case CSS_PROP_OUTLINE_OFFSET:
 	case CSS_PROP_TEXT_DECORATION_COLOR:
+	case CSS_PROP_TEXT_EMPHASIS_COLOR:
 		return 1;
 	default:
 		return 0;
@@ -23283,6 +23478,16 @@ cascade_animation_mix(
 		style->text_decoration_color = cascade_color_mix(from->text_decoration_current_color ? style->color : from->text_decoration_color,
 		    to->text_decoration_current_color ? style->color : to->text_decoration_color, share);
 		style->text_decoration_current_color = 0;
+		return 1;
+	case CSS_PROP_TEXT_EMPHASIS_COLOR:
+		if (from->text_emphasis_current_color && to->text_emphasis_current_color) {
+			style->text_emphasis_color = CSS_CURRENT_COLOR;
+			style->text_emphasis_current_color = 1;
+			return 1;
+		}
+		style->text_emphasis_color = cascade_color_mix(from->text_emphasis_current_color ? style->color : from->text_emphasis_color,
+		    to->text_emphasis_current_color ? style->color : to->text_emphasis_color, share);
+		style->text_emphasis_current_color = 0;
 		return 1;
 	case CSS_PROP_TEXT_FILL_COLOR:
 		if (!from->text_fill_set && !to->text_fill_set)
@@ -26548,9 +26753,14 @@ cascade_anchor_resolve(
 		axes |= CSS_CONTAINER_AXIS_INLINE;
 	if (expr->cqh != 0.0f)
 		axes |= CSS_CONTAINER_AXIS_BLOCK;
+	if (expr->cqmin != 0.0f || expr->cqmax != 0.0f)
+		axes |= CSS_CONTAINER_AXIS_INLINE | CSS_CONTAINER_AXIS_BLOCK;
 	if (axes != 0U) {
 		cascade_container(engine, axes, &container_width, &container_height);
-		resolved.px += (expr->cqw * container_width + expr->cqh * container_height) / 100.0f;
+		resolved.px += (cascade_calc_term(expr->cqw, container_width) +
+				cascade_calc_term(expr->cqh, container_height) +
+				cascade_calc_term(expr->cqmin, container_width < container_height ? container_width : container_height) +
+				cascade_calc_term(expr->cqmax, container_width > container_height ? container_width : container_height)) / 100.0f;
 	}
 	resolved.percent = expr->percent;
 	resolved.has_percent = expr->has_percent;
@@ -27109,6 +27319,14 @@ cascade_length_resolve(
 	case CSS_DUNIT_CQH:
 		cascade_container(engine, CSS_CONTAINER_AXIS_BLOCK, &container_width, &container_height);
 		length.value = value->number * container_height / 100.0f;
+		break;
+	case CSS_DUNIT_CQMIN:
+		cascade_container(engine, CSS_CONTAINER_AXIS_INLINE | CSS_CONTAINER_AXIS_BLOCK, &container_width, &container_height);
+		length.value = value->number * (container_width < container_height ? container_width : container_height) / 100.0f;
+		break;
+	case CSS_DUNIT_CQMAX:
+		cascade_container(engine, CSS_CONTAINER_AXIS_INLINE | CSS_CONTAINER_AXIS_BLOCK, &container_width, &container_height);
+		length.value = value->number * (container_width > container_height ? container_width : container_height) / 100.0f;
 		break;
 	case CSS_DUNIT_VH:
 		length.value = value->number * engine->viewport_height / 100.0f * engine->work.zoom_eff;

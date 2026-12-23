@@ -611,8 +611,14 @@ and only when the SLCR `PSS_IDCODE` reads 0, the driver skips those waits and
 reports `FPGA_STATUS_EMULATED`; the programmable logic is not enabled. On the
 board the token is ignored with a log line.
 
-**`usbhid.dump=1`.** The USB HID driver logs each HID interface's report
-descriptor and its first 300 reports in hex, to find out what a device sends.
+**`usbhid.dump=1`, `usbhid.dump=keys`.** The USB HID driver logs each HID
+interface's report descriptor and its first 300 reports in hex, to find out
+what a device sends. With `=1` the reports that may hold what is typed are
+logged by their lengths alone: those of an interface with a keyboard's key (a
+keyboard, a keypad, a keyboard and a mouse in one) and of one not known to be a
+pointer, a pen or a touch device. With `=keys` (which includes `=1`) every
+report is logged whole, so the kernel's log holds what was typed, passwords
+too; the driver says so in a line at the start.
 
 ## 12. Network and TCP
 

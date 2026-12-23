@@ -298,6 +298,79 @@ MAKEFLAGS=-Oline-target
 expect "letters: a value" "$D" "ran"
 unset MAKEFLAGS
 
+# Letters that a makefile adds come after the options and the variables of the
+# command line, and count as they do without one: here, for a recipe and for
+# $(shell).
+makefile lettersadded <<'EOF'
+MAKEFLAGS += rR
+$(info $(shell $(MAKE) --no-print-directory -f sub.mk))
+all: ; @echo "[$(CC)]"; $(MAKE) --no-print-directory -f sub.mk
+EOF
+echo 'all: ; @echo "sub [$(MAKEFLAGS)] ($(CC)) <$(A)>"' >"$D/sub.mk"
+expect "letters: added" "$D" "sub [rR --no-print-directory] () <>
+[]
+sub [rR --no-print-directory] () <>"
+expect "letters: added, with a variable on the command line" "$D" \
+"sub [rR --no-print-directory -- A=1] () <1>
+[]
+sub [rR --no-print-directory -- A=1] () <1>" A=1
+expect "letters: added, after an option and a variable" "$D" \
+"sub [krR --no-print-directory -- A=1] () <1>
+[]
+sub [krR --no-print-directory -- A=1] () <1>" -k A=1
+makefile lettersposix <<'EOF'
+.POSIX:
+MAKEFLAGS += rR
+$(info $(shell $(MAKE) --no-print-directory -f sub.mk))
+all: ; @$(MAKE) --no-print-directory -f sub.mk
+EOF
+echo 'all: ; @echo "sub ($(CC)) <$(A)>"' >"$D/sub.mk"
+expect "letters: added, with .POSIX" "$D" "sub () <1>
+sub () <1>" A=1
+makefile lettersjobs <<'EOF'
+MAKEFLAGS += rR
+all: ; @echo "[$(CC)] $(filter -j%,$(MAKEFLAGS))"
+EOF
+expect "letters: added, after -j" "$D" "[] -j2" -j2
+makefile letterscount <<'EOF'
+MAKEFLAGS += j 3
+$(info $(shell $(MAKE) --no-print-directory -f sub.mk))
+all: ; @:
+EOF
+echo 'all: ; @echo "$(filter -j%,$(MAKEFLAGS))"' >"$D/sub.mk"
+expect "letters: a count in the next word" "$D" "-j3" A=1
+
+# Any other word is skipped, like the rest of a value whose blank has no
+# backslash: the recipe still runs, and is still shown.
+makefile lettersplain <<'EOF'
+all:
+	echo ran
+EOF
+for words in "C=hello test" "C=run in" "C=run tests"; do
+	expect_with "letters: none in the environment's $words" \
+	    "$WORK/lettersplain" "echo ran
+ran" MAKEFLAGS="$words" "$MAKE"
+	makefile "word$(echo "$words" | tr -d ' =')" <<EOF
+MAKEFLAGS += $words
+\$(info \$(shell \$(MAKE) --no-print-directory -f sub.mk))
+all:
+	echo ran
+	@\$(MAKE) --no-print-directory -f sub.mk
+EOF
+	echo 'all: ; @echo "[$(firstword -$(MAKEFLAGS))] $(C)"' >"$D/sub.mk"
+	value=${words%% *}
+	expect "letters: none in $words" "$D" "[-] ${value#C=}
+echo ran
+ran
+[-] ${value#C=}"
+	expect "letters: none in $words, with a variable" "$D" "[-] ${value#C=}
+echo ran
+ran
+[-] ${value#C=}" A=1
+done
+expect_with "letters: after an option and its value" "$WORK/letters" \
+    "ran" MAKEFLAGS="-I d=1 n" "$MAKE"
+
 # Options of other makes are skipped, here and in a recursive make, and a
 # variable is only for the latter.
 makefile unknown <<'EOF'
@@ -308,6 +381,17 @@ EOF
 printf 'all: ; @echo "sub [$(B)]"\n' >"$D/sub.mk"
 expect "options make does not have" "$D" "[]
 sub [2]"
+
+# A value that goes on in the last word of the one make wrote, without a
+# blank, is a new one: the make that $(shell) runs gets the longer word.
+makefile glued <<'EOF'
+MAKEFLAGS := $(MAKEFLAGS)2
+$(info $(shell $(MAKE) -f sub.mk))
+all: ; @:
+EOF
+echo 'all: ; @echo "$(A)"' >"$D/sub.mk"
+expect "a value added to without a blank, for \$(shell)" "$D" "12" \
+    --no-print-directory A=1
 
 # -I, -w and --no-print-directory reach a recursive make, also one more
 # level down.
@@ -536,6 +620,51 @@ printf 'all: ; @echo "[$(MAKEFLAGS)] ($(CC)) $(C)"\n' >"$D/sub.mk"
 expect "MAKEOVERRIDES: added to, with letters added to MAKEFLAGS" "$D" \
 "[rR --no-print-directory -- C=3] () 3
 [rR --no-print-directory -- C=3] () 3"
+expect "MAKEOVERRIDES: the same, with a variable on the command line" "$D" \
+"[rR --no-print-directory -- A=1 C=3] () 3
+[rR --no-print-directory -- A=1 C=3] () 3" A=1
+
+# A variable that a makefile adds to both has its value of MAKEFLAGS, unless
+# make was started with one of that name: then what MAKEFLAGS adds does not
+# count.  The value of an option is no variable, and one without its value
+# at the end takes none away.  The order of the variables may differ.
+bothflags() {
+	makefile "$1"
+	echo 'all: ; @echo "[$(sort $(MAKEFLAGS))] <$(A)> <$(C)> <$(d)>"' >"$D/sub.mk"
+}
+bothflags bothadded <<'EOF'
+MAKEFLAGS += C=9 -k
+MAKEOVERRIDES += C=3
+$(info $(shell $(MAKE) --no-print-directory -f sub.mk))
+all: ; @$(MAKE) --no-print-directory -f sub.mk
+EOF
+expect "added to both" "$D" \
+"[-- --no-print-directory C=9 k] <> <9> <>
+[-- --no-print-directory C=9 k] <> <9> <>"
+expect "added to both: with a variable on the command line" "$D" \
+"[-- --no-print-directory A=1 C=9 k] <1> <9> <>
+[-- --no-print-directory A=1 C=9 k] <1> <9> <>" A=1
+expect "added to both: on the command line too" "$D" \
+"[-- --no-print-directory C=3 k] <> <3> <>
+[-- --no-print-directory C=3 k] <> <3> <>" C=1
+bothflags bothstarted <<'EOF'
+MAKEFLAGS += A=5 C=9 -I
+MAKEOVERRIDES += C=3
+$(info $(shell $(MAKE) --no-print-directory -f sub.mk | sed 's/\[.*\]//'))
+all: ; @$(MAKE) --no-print-directory -f sub.mk | sed 's/\[.*\]//'
+EOF
+expect "added to both: one of the command line in MAKEFLAGS" "$D" \
+" <1> <9> <>
+ <1> <9> <>" A=1
+bothflags bothvalue <<'EOF'
+MAKEFLAGS += -I d=1
+MAKEOVERRIDES += C=3
+$(info $(shell $(MAKE) --no-print-directory -f sub.mk))
+all: ; @$(MAKE) --no-print-directory -f sub.mk
+EOF
+expect "added to both: the value of an option" "$D" \
+"[-- --no-print-directory -Id=1 A=1 C=3] <1> <3> <>
+[-- --no-print-directory -Id=1 A=1 C=3] <1> <3> <>" A=1
 
 # An assignment to MAKEFLAGS while the environment of such a $(shell) is
 # being built stays.

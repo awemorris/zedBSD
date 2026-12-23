@@ -172,6 +172,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/bind/frame.c \
 	$(LIBBROWSER_DIR)/bind/frame-resource.c \
 	$(LIBBROWSER_DIR)/bind/csp.c \
+	$(LIBBROWSER_DIR)/bind/refresh.c \
 	$(LIBBROWSER_DIR)/bind/remote.c \
 	$(LIBBROWSER_DIR)/bind/session.c \
 	$(LIBBROWSER_DIR)/bind/svg-text.c \
@@ -206,6 +207,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/bind/computed.c \
 	$(LIBBROWSER_DIR)/bind/exception.c \
 	$(LIBBROWSER_DIR)/bind/node.c \
+	$(LIBBROWSER_DIR)/bind/node-compare.c \
 	$(LIBBROWSER_DIR)/bind/cloning.c \
 	$(LIBBROWSER_DIR)/bind/insertion.c \
 	$(LIBBROWSER_DIR)/bind/mixin.c \
@@ -215,6 +217,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/bind/control-check.c \
 	$(LIBBROWSER_DIR)/bind/submit.c \
 	$(LIBBROWSER_DIR)/bind/html-reflection.c \
+	$(LIBBROWSER_DIR)/bind/reflect-table.c \
 	$(LIBBROWSER_DIR)/bind/html-input.c \
 	$(LIBBROWSER_DIR)/bind/html-textarea.c \
 	$(LIBBROWSER_DIR)/bind/text.c \
@@ -282,6 +285,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/page/network.c \
 	$(LIBBROWSER_DIR)/page/input.c \
 	$(LIBBROWSER_DIR)/page/pointer.c \
+	$(LIBBROWSER_DIR)/page/snap.c \
 	$(LIBBROWSER_DIR)/page/form.c \
 	$(LIBBROWSER_DIR)/page/clipboard.c \
 	$(LIBBROWSER_DIR)/page/watch.c \
@@ -321,6 +325,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/layout/box.c \
 	$(LIBBROWSER_DIR)/layout/transition.c \
 	$(LIBBROWSER_DIR)/layout/ruby.c \
+	$(LIBBROWSER_DIR)/layout/emphasis.c \
 	$(LIBBROWSER_DIR)/layout/block.c \
 	$(LIBBROWSER_DIR)/layout/reuse.c \
 	$(LIBBROWSER_DIR)/layout/restyle.c \
@@ -338,6 +343,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/layout/shape.c \
 	$(LIBBROWSER_DIR)/layout/position.c \
 	$(LIBBROWSER_DIR)/layout/scroll.c \
+	$(LIBBROWSER_DIR)/layout/snap.c \
 	$(LIBBROWSER_DIR)/layout/sticky.c \
 	$(LIBBROWSER_DIR)/layout/pin.c \
 	$(LIBBROWSER_DIR)/layout/replaced.c \

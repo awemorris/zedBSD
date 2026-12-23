@@ -269,7 +269,9 @@ the comment in [keiland_window.h](../../include/libc/keiland/keiland_window.h):
   `EFBIG`; an owner that sends nothing for a second, or takes longer than
   ten, is `ETIMEDOUT` (on Windows a paste has one second from its start). A
   window has at most eight pastes.
-- What the clipboard holds, and how long it is, is never written to a log.
+- What the clipboard holds, and how long it is, is never written to a log
+  (the compositor's diagnostic interface is the one exception, see *Typed text
+  in logs*).
 
 How each system carries them out:
 
@@ -323,6 +325,50 @@ keys of the clipboard do nothing and scripts are refused.
 - **Limits**: 16 MiB of UTF-8 each way, whole or not at all; 1024 inputs held.
 - What is copied or pasted, and how long it is, is never written to a log, a
   trace or the statistics.
+
+### Typed text in logs
+
+The lines the programs write go into the session's log, which every program of
+the same user can read, and a program cannot always tell a secret from other
+text (a password asked at the far end of a connection). So by default no
+program writes what the user typed into a log: a field's or an input method's
+text, a preedit or a reading, a search, the text copied out of a document, a
+name typed into a name field, the title of a tab or a notification. The line
+keeps its form and says the text by its length in bytes, as `<6>`
+([typed-log.h](../../userland/desktop/typed-log.h)). The paths and names of
+files already on the disk are written as they are, and so are the addresses
+and name servers typed for the wired network, the SSID of a Wi-Fi network and
+a user's name, which are no secret.
+
+What tells the text in another way is left out as well:
+
+- which key was pressed (its code, row, column or index), in the compositor's
+  and the on-screen keyboard's lines, with `--log-frames` too, and in the PDF
+  viewer's and the image viewer's;
+- where on the on-screen keyboard a finger, a pen or the pointer was (the
+  place tells the key), with `--log-frames` too;
+- the code point of a glyph the compositor draws into its atlas;
+- the length and the checksum of what is copied, pasted, selected or dragged,
+  in every program;
+- what follows the opcode in the X server's dump of a client's held request.
+
+`KL_LOG_TEXT=1` in the environment is the diagnostic interface that writes all
+of these. With it the log tells what was typed, so it is removed when the
+diagnosis is done. A field known to be a secret is written by no line, with
+this set too: neither its text nor its length (the PDF viewer's password card
+writes no line for its keys). The compositor says once at its start whether the
+texts are written.
+
+The browser's window follows the same switch (`userland/desktop/browser/shell/log.c`):
+by default a title, typed text and a window's name are said by their lengths, an
+http or https address by its scheme, host and the length of its path (the path
+itself may be a secret link), a file or about address by its path too, with the
+user information, query and fragment by their lengths, another scheme by the
+scheme alone, a page's console line by its kind of error, the host and line it
+was made at and its length, and a page that does not load by its origin. A window
+driven by a script of input (`BROWSER_AUTOPILOT`) writes them whole, as the
+script's texts are not the user's; the headless modes' messages are the program's
+output and are written whole.
 
 ## libkeiland-backend: the operating-system boundary
 
@@ -539,6 +585,11 @@ the base and the annotation is short of, and what a wider annotation reaches
 over beside the base. Once a line is made, the annotations of each nesting
 level share a baseline over or under their bases, and the line moves down as
 far as they need more room than the line above leaves.
+
+Text emphasis marks (`layout/emphasis.c`) are given room by the same rule: a
+mark is drawn at half the text's font size past the ascent, or under the
+descent, of the text's font, and the line moves down as it does for an
+annotation. A vertical line is not moved for its marks.
 
 ## Touch input, on-screen keyboard and input method
 

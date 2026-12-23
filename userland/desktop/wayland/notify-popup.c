@@ -38,6 +38,8 @@
 #include "notify-flow.h"
 #include "notify-view.h"
 
+#include "userland/desktop/typed-log.h"
+
 #include <stdio.h>
 #include <string.h>
 
@@ -387,6 +389,8 @@ popup_show_next(
 	uint32_t id;
 	int route;
 	int error;
+	char room[TYPED_LOG_ROOM];
+	const char *said;
 
 	/* Until one shows or none waits. */
 	model = kwl_notify_model();
@@ -402,11 +406,12 @@ popup_show_next(
 		route = popup_route(server, item);
 		if (route == 0) {
 			kwl_notify_flow_show(&popup.flow, id, (item->flags & KWL_NOTIFY_URGENT) != 0U, now);
+			said = typed_log_text(room, item->title);
 			printf("KWL NOTIFY show id=%u client=%llu urgent=%u title=\"%.40s\" at_ms=%llu\n",
 			       id,
 			       (unsigned long long)item->client,
 			       (item->flags & KWL_NOTIFY_URGENT) != 0U,
-			       item->title,
+			       said,
 			       (unsigned long long)now);
 			server->dirty = 1;
 			return;

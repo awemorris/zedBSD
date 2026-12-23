@@ -437,6 +437,8 @@ struct dom_control {
 	int32_t caret_top;
 	int32_t caret_height;
 	uint32_t caret_color;
+	/* The SameObject list of the control's labels, made when a script first asks for it. */
+	struct vm_object *labels_collection;
 };
 
 /* One entry of a form's past names map: a name that found exactly one of its elements. */
@@ -525,7 +527,7 @@ struct dom_element {
 	struct vm_cell *svg_reflect;
 	/* A canvas keeps the 2D context object a script made for it (SameObject), which owns the picture. */
 	struct vm_object *canvas_context;
-	/* A form retains the SameObject wrapper for its live associated controls. */
+	/* A form retains the SameObject wrapper for its live associated controls, a fieldset that of its listed elements. */
 	struct vm_object *controls_collection;
 	/* A form's past names map, made when it first remembers a name (form.c). */
 	struct dom_past_names *past_names;
@@ -542,7 +544,10 @@ struct dom_element {
 	struct dom_node *option_select;
 	/* A select remembers an option it last left selected, so a change of its list can tell it still has one without walking it. */
 	struct dom_node *select_selected;
-	/* Table, section and row roots retain their distinct SameObject live wrappers; a map keeps its areas in cells_collection. */
+	/*
+	 * Table, section and row roots retain their distinct SameObject live wrappers; a map keeps its areas and a
+	 * datalist its options in cells_collection, and a select its selected options in rows_collection.
+	 */
 	struct vm_object *bodies_collection;
 	struct vm_object *rows_collection;
 	struct vm_object *cells_collection;
@@ -593,6 +598,8 @@ struct dom_element {
 	/* The URL of the document that navigated it there, and the referrer policy it gave (a NET_REFERRER_*; 0: none); NULL: no referrer. */
 	char *child_referrer;
 	int child_referrer_policy;
+	/* Whether that navigation is a reload, which asks the server again, not only the cache (the next load takes it). */
+	int child_revalidate;
 	/* The form-action rules the navigation carries, which its redirects are asked of (allocated; NULL: none). */
 	char *child_rules;
 	/*
@@ -821,6 +828,12 @@ struct dom_document {
 	struct vm_object *scripts_collection;
 	/* SameObject all retains the live list of every element rooted at this Document. */
 	struct vm_object *all_collection;
+	/* SameObject anchors retains the live list of the HTML a elements that have a name. */
+	struct vm_object *anchors_collection;
+	/* SameObject embeds (and plugins) retains the live list of the HTML embed elements. */
+	struct vm_object *embeds_collection;
+	/* SameObject applets retains the empty list scripts get. */
+	struct vm_object *applets_collection;
 	/* The current native inline stylesheet query retains its SameObject wrapper. */
 	struct vm_object *style_sheets;
 	/* The constructed sheets the document adopted (NULL: none). */
@@ -834,6 +847,9 @@ struct dom_document {
 	/* Loaded Documents own their final URL and normalized declared MIME essence. */
 	struct vm_string *resource_url;
 	struct vm_string *resource_mime;
+	/* What document.lastModified reads once last_modified_known: the response's Last-Modified time in milliseconds since 1970 (else the current time). */
+	double last_modified;
+	int last_modified_known;
 	/* What document.referrer reads (NULL: the empty string): the Referer the document's request carried. */
 	struct vm_string *referrer;
 	/*
@@ -1327,6 +1343,7 @@ int dom_form_control_member(const struct dom_element *element);
 struct dom_element *dom_form_owner(const struct dom_element *element);
 struct dom_element *dom_form_reported_owner(const struct dom_element *element);
 struct dom_element *dom_label_control(const struct dom_element *label);
+int dom_form_labelable(const struct dom_element *element);
 int dom_form_past_name_set(struct dom_element *form, struct vm_string *name, struct dom_element *element);
 struct dom_element *dom_form_past_name_get(struct dom_element *form, const struct vm_string *name);
 void dom_form_past_names_prune(struct dom_element *form);
@@ -1378,6 +1395,16 @@ int dom_input_number(int type, const uint16_t *units, size_t length, double *out
 int dom_input_attribute_number(const struct dom_element *element, int type, const char *name, double *out);
 int dom_control_barred(const struct dom_element *element);
 int dom_control_range(const struct dom_element *element);
+
+/* The number view of an input's value, its text from a number and its steps (validity.c). */
+#define DOM_STEP_VALUE		0
+#define DOM_STEP_NOTHING	1
+#define DOM_STEP_NOT_STEPPABLE	2
+#define DOM_STEP_ANY		3
+int dom_input_number_text(int type, double number, struct wb_units *out);
+double dom_input_month_ms(double months);
+double dom_input_ms_month(double ms);
+int dom_input_step(const struct dom_element *element, const struct wb_units *value, int32_t count, int up, struct wb_units *out, int *outcome);
 
 /* The flags of a control's constraint validation (dom_control_validity), one for each of ValidityState's, in its order. */
 #define DOM_VALIDITY_VALUE_MISSING	0x001U

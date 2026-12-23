@@ -81,4 +81,7 @@ int xml_document_parse(struct xml_document **document, const unsigned char *byte
 int xml_document_parse_flags(struct xml_document **document, const unsigned char *bytes, size_t length, unsigned flags, struct xml_error *error);
 void xml_document_destroy(struct xml_document *document);
 
+/* Tells whether the units spell an XML Name (a name start character and then name characters, colons anywhere). */
+int xml_name_is_valid(const uint16_t *units, size_t length);
+
 #endif

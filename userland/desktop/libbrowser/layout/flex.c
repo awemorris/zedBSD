@@ -94,7 +94,6 @@ struct flex_sizes {
 
 static int flex_layout(struct layout_tree *tree, struct layout_box *box, struct layout_profile *profile);
 static int flex_collect(struct layout_box *box, struct flex_item **items, size_t *count);
-static int flex_content_width(struct layout_tree *tree, struct layout_box *box, struct layout_box *child, layout_unit *width);
 static int flex_content_basis(struct layout_tree *tree, struct layout_box *container, struct layout_box *child, int row, layout_unit *basis);
 static int flex_base_size(struct layout_tree *tree, struct layout_box *box, struct flex_item *item, int row, layout_unit available);
 static struct layout_box *flex_measure_box(void *context, size_t index);
@@ -1834,6 +1833,62 @@ flex_static_positions(
 }
 
 /*
+ * Tells whether an item of a flex or grid container is a scroll container in an axis (its width's when horizontal is
+ * set), where it has no automatic minimum.
+ *
+ * A control whose content is one line and an embedded document are none, whatever overflow says; a <textarea> is one
+ * unless it clips, a picture one where it does not show its overflow, and a table one only when it hides both ways.
+ */
+int
+layout_item_scrolls(
+	const struct layout_box *child,
+	int horizontal)
+{
+	int overflow;
+	const struct dom_element *element;
+	const struct css_style *style;
+
+	/* The controls and the embedded documents, whose overflow is not the author's to set. */
+	style = child->style;
+	overflow = horizontal ? style->overflow_x : style->overflow_y;
+	switch (child->replaced ? child->control : DOM_CONTROL_NONE) {
+	case DOM_CONTROL_TEXTAREA:
+		return overflow != CSS_OVERFLOW_CLIP;
+	case DOM_CONTROL_TEXT:
+	case DOM_CONTROL_PASSWORD:
+	case DOM_CONTROL_BUTTON:
+	case DOM_CONTROL_SUBMIT:
+	case DOM_CONTROL_RESET:
+		return 0;
+	case DOM_CONTROL_SELECT:
+		if (child->list_rows == NULL)
+			return 0;
+		break;
+	default:
+		break;
+	}
+	if (child->replaced && child->node != NULL && child->node->type == DOM_ELEMENT) {
+		element = (const struct dom_element *)child->node;
+		if (element->ns == DOM_NS_HTML &&
+		    (element->tag == DOM_TAG_IFRAME || element->tag == DOM_TAG_OBJECT || element->tag == DOM_TAG_EMBED))
+			return 0;
+	}
+
+	/* A picture's own axis, and both of a table's. */
+	if (child->replaced && child->control == DOM_CONTROL_NONE)
+		return overflow != CSS_OVERFLOW_VISIBLE && overflow != CSS_OVERFLOW_CLIP;
+	if (style->display == CSS_DISPLAY_TABLE)
+		return style->overflow_x == CSS_OVERFLOW_HIDDEN && style->overflow_y == CSS_OVERFLOW_HIDDEN;
+
+	/* An axis that is visible computes to auto when the other one scrolls, so either axis that scrolls makes one. */
+	if (style->overflow_x != CSS_OVERFLOW_VISIBLE && style->overflow_x != CSS_OVERFLOW_CLIP)
+		return 1;
+	if (style->overflow_y != CSS_OVERFLOW_VISIBLE && style->overflow_y != CSS_OVERFLOW_CLIP)
+		return 1;
+	return 0;
+}
+
+/*
  * Measures the width a laid out row flex container's content needs: its
  * items' max-content contributions side by side, with the gaps between.
  */
@@ -2085,20 +2140,23 @@ flex_measure_item(
 }
 
 /*
- * Measures a row item's content width without a limit, under the height a
+ * Measures a row item's content width, without a limit or as narrow as it
+ * goes (measure is the function that does), under the height a
  * stretch gives the item where the container's height is a length, and with
  * an item of another writing mode laid out in its own coordinates.  The base
  * size and the max-content contribution are both this width.
  */
-static int
-flex_content_width(
+int
+layout_flex_item_width(
 	struct layout_tree *tree,
-	struct layout_box *box,
+	const struct layout_box *box,
 	struct layout_box *child,
+	int (*measure)(struct layout_tree *, struct layout_box *, layout_unit *),
 	layout_unit *width)
 {
 	struct css_style *own;
 	struct css_length saved_height;
+	int carried;
 	int orthogonal;
 	int error;
 
@@ -2108,16 +2166,13 @@ flex_content_width(
 
 	/* A stretched item of a container with a height of its own has that height, for the percentages inside it. */
 	saved_height = own->height;
-	if (box->style->height.unit == CSS_UNIT_PX && !box->height_indefinite && box->style->flex_wrap == CSS_FLEX_NOWRAP &&
+	if (tree->containing_height_definite && box->style->flex_wrap == CSS_FLEX_NOWRAP &&
 	    box->style->writing_mode == CSS_WRITING_HORIZONTAL_TB && own->writing_mode == CSS_WRITING_HORIZONTAL_TB &&
 	    own->height.unit == CSS_UNIT_AUTO && flex_align_of(box, child) == CSS_ALIGN_STRETCH &&
 	    own->margin[CSS_TOP].unit != CSS_UNIT_AUTO && own->margin[CSS_BOTTOM].unit != CSS_UNIT_AUTO) {
 		layout_unit inner;
 
-		inner = layout_from_px(box->style->height.value);
-		if (box->style->box_sizing == CSS_BOX_SIZING_BORDER)
-			inner -= box->border[CSS_TOP] + box->padding[CSS_TOP] + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM];
-		inner -= child->margin[CSS_TOP] + child->margin[CSS_BOTTOM];
+		inner = tree->containing_height - child->margin[CSS_TOP] - child->margin[CSS_BOTTOM];
 		if (own->box_sizing != CSS_BOX_SIZING_BORDER)
 			inner -= child->border[CSS_TOP] + child->padding[CSS_TOP] + child->padding[CSS_BOTTOM] + child->border[CSS_BOTTOM];
 		if (inner < 0)
@@ -2131,7 +2186,7 @@ flex_content_width(
 	 * An item of another writing mode is as wide as its block size: it is laid out in its own coordinates, along the
 	 * height it is given.
 	 */
-	orthogonal = box->style->writing_mode == CSS_WRITING_HORIZONTAL_TB && own->writing_mode != CSS_WRITING_HORIZONTAL_TB &&
+	orthogonal = measure != layout_narrowest && box->style->writing_mode == CSS_WRITING_HORIZONTAL_TB && own->writing_mode != CSS_WRITING_HORIZONTAL_TB &&
 	    !child->atomic && !child->out_of_flow && own->display != CSS_DISPLAY_TABLE &&
 	    own->display != CSS_DISPLAY_INLINE_TABLE;
 	if (orthogonal) {
@@ -2139,8 +2194,12 @@ flex_content_width(
 		child->grid_room = own->height.unit == CSS_UNIT_PX ? layout_from_px(own->height.value) : -1;
 	}
 
-	/* The content's width without a limit (its percentages indefinite). */
-	error = layout_max_content_unlimited(tree, child, width);
+	/* The width the item's ratio gives from its height, or the content's (its percentages indefinite). */
+	carried = !orthogonal && measure != layout_narrowest && layout_carried_width(tree, child, width);
+	if (carried)
+		error = layout_ratio_floor(tree, child, width);
+	else
+		error = measure(tree, child, width);
 	if (orthogonal) {
 		child->grid_orthogonal = 0;
 		child->grid_room = -1;
@@ -2176,6 +2235,7 @@ flex_base_size(
 	int start_side;
 	int end_side;
 	int cyclic;
+	int scrolls;
 	int error;
 
 	/* The item's box model against the container's width. */
@@ -2335,7 +2395,7 @@ flex_base_size(
 			item->base = child->width;
 		} else {
 			/* The content's width without a limit (its percentages indefinite). */
-			error = flex_content_width(tree, box, child, &item->base);
+			error = layout_flex_item_width(tree, box, child, layout_max_content_unlimited, &item->base);
 			if (error != 0)
 				return error;
 		}
@@ -2381,16 +2441,13 @@ flex_base_size(
 	item->minimum = 0;
 	item->maximum = -1;
 	item->auto_minimum = 0;
-	/* An axis that is visible computes to auto when the other one scrolls or clips, so both must be visible (or clip). */
-	if (row &&
-	    own->min_width.unit == CSS_UNIT_AUTO &&
-	    (own->overflow_x == CSS_OVERFLOW_VISIBLE || own->overflow_x == CSS_OVERFLOW_CLIP) &&
-	    (own->overflow_y == CSS_OVERFLOW_VISIBLE || own->overflow_y == CSS_OVERFLOW_CLIP))
+
+	/* An item that is no scroll container has the automatic minimum of its main axis. */
+	scrolls = layout_item_scrolls(child, row);
+	if (row && own->min_width.unit == CSS_UNIT_AUTO && !scrolls)
 		item->auto_minimum = 1;
 	if (!row && own->aspect_ratio <= 0.0f && own->writing_mode == box->style->writing_mode &&
-	    own->min_height.unit == CSS_UNIT_AUTO &&
-	    (own->overflow_y == CSS_OVERFLOW_VISIBLE || own->overflow_y == CSS_OVERFLOW_CLIP) &&
-	    (own->overflow_x == CSS_OVERFLOW_VISIBLE || own->overflow_x == CSS_OVERFLOW_CLIP))
+	    own->min_height.unit == CSS_UNIT_AUTO && !scrolls)
 		item->auto_minimum = 1;
 
 	/* Resolves the main-axis limits after the unconstrained base is measured. */
@@ -2581,11 +2638,15 @@ flex_base_size(
 			if (content < 0)
 				content = 0;
 		} else if (tree->narrowest_level != 0 && tree->narrowest_level == tree->measuring) {
-			error = flex_min_content(tree, box, child, &content);
+			/* What the ratio gives from the height, or the content as narrow as it goes. */
+			if (!child->replaced && own->aspect_ratio > 0.0f)
+				error = layout_flex_item_width(tree, box, child, layout_min_content, &content);
+			else
+				error = flex_min_content(tree, box, child, &content);
 			if (error != 0)
 				return error;
 		} else {
-			error = flex_content_width(tree, box, child, &content);
+			error = layout_flex_item_width(tree, box, child, layout_max_content_unlimited, &content);
 			if (error != 0)
 				return error;
 		}
@@ -3993,7 +4054,10 @@ flex_min_content(
 	}
 
 	/* The content at no width, with an auto width, while the tree measures (kept in the box once measured). */
-	error = layout_narrowest(tree, box, width);
+	if (container->style->flex_direction == CSS_FLEX_ROW || container->style->flex_direction == CSS_FLEX_ROW_REVERSE)
+		error = layout_flex_item_width(tree, container, box, layout_narrowest, width);
+	else
+		error = layout_narrowest(tree, box, width);
 	if (error != 0)
 		return error;
 

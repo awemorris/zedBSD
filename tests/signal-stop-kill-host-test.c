@@ -16,9 +16,18 @@
  * (D1, D2): it takes no signal but a kill, also when the retirement comes
  * while the thread is stopped (D3) or in a stop of the tracer (D4).
  *
+ * A caught stop signal of the terminal is left for its handler (O3).
+ *
+ * What the two give process_stop_for_signal() is checked (C1): the SIGCONTs
+ * counted when the signal was taken, read with the process lock held, and
+ * whether the stop is how a tracer learns of the signal.  The mask of a
+ * sigsuspend() stays in force until the stop is over (C2), so that a signal
+ * it blocks is still taken after it (C3).  Whether a stop is begun at all is
+ * checked in tests/ptrace-attach-stop-host-test.c.
+ *
  * The kernel source src/kern/proc/signal.c is included into this file.  The
  * spin locks are replaced by ones that record which lock is held,
- * process_stop_current() is replaced by a recorder that runs a hook of the
+ * process_stop_for_signal() is replaced by a recorder that runs a hook of the
  * test, and every other symbol the file names, which these paths never
  * call, is a trap.
  *
@@ -57,6 +66,12 @@ static struct spinlock *held_lock;
 static unsigned lock_takes;
 static unsigned lock_releases;
 
+/* Set for a case where another CPU sends a SIGCONT just after a lock is let go. */
+static int continue_after_unlock;
+
+static struct process process;
+static struct thread thread;
+
 unsigned long
 spin_lock_irqsave(struct spinlock *lock)
 {
@@ -73,6 +88,8 @@ spin_unlock_irqrestore(struct spinlock *lock, unsigned long irq)
 	CHECK(irq == 0x5aUL);
 	held_lock = NULL;
 	lock_releases++;
+	if (continue_after_unlock)
+		process.continue_sequence++;
 }
 
 void
@@ -101,6 +118,7 @@ UNUSED_STUB(process0);
 UNUSED_STUB(process_continue);
 UNUSED_STUB(process_find_next_ref);
 UNUSED_STUB(process_release);
+UNUSED_STUB(process_stop_current);
 UNUSED_STUB(process_stop_requested);
 UNUSED_STUB(process_timer_notification_complete);
 /* Fails if run: only the return to user mode calls it, which no case here takes. */
@@ -112,9 +130,6 @@ UNUSED_STUB(sched_preempt_point);
 UNUSED_STUB(sched_sleep_locked);
 UNUSED_STUB(sched_ticks);
 UNUSED_STUB(thread_exit);
-
-static struct process process;
-static struct thread thread;
 
 struct thread *
 thread_current(void)
@@ -152,14 +167,19 @@ exit1_signal(int signo)
 /* What the stop stub saw, and what the test makes happen during the stop. */
 static unsigned stop_calls;
 static int stop_signo;
+static unsigned stop_sequence;
+static int stop_for_tracer;
 static void (*stop_hook)(void);
 
 void
-process_stop_current(int signo)
+process_stop_for_signal(int signo, unsigned continue_sequence, int for_tracer)
 {
+	/* The kernel takes the process tree lock, which ranks before a process's. */
 	CHECK(held_lock == NULL);
 	stop_calls++;
 	stop_signo = signo;
+	stop_sequence = continue_sequence;
+	stop_for_tracer = for_tracer;
 	if (stop_hook != NULL)
 		stop_hook();
 }
@@ -218,7 +238,10 @@ reset(void)
 	lock_releases = 0;
 	stop_calls = 0;
 	stop_signo = 0;
+	stop_sequence = 0;
+	stop_for_tracer = -1;
 	stop_hook = NULL;
+	continue_after_unlock = 0;
 	trace_calls = 0;
 	trace_result = -1;
 	trace_hook = NULL;
@@ -235,9 +258,91 @@ send_process(int signo)
 	process.signal_unqueued_pending |= SIGNAL_BIT(signo);
 }
 
+/* The stop signals of a terminal. */
+static const int terminal_stops[3] = { SIGTSTP, SIGTTIN, SIGTTOU };
+
+/* A caught stop signal of the terminal is left for its handler. */
+static void
+test_caught(int signo)
+{
+	/* O3. */
+	reset();
+	send_process(signo);
+	process.signal_actions[signo].handler = 0x1000U;
+	CHECK(signal_stop_before_return(&thread) == SIGNAL_STOP_RETURN_NONE);
+	CHECK(stop_calls == 0);
+	CHECK((process.signal_pending & SIGNAL_BIT(signo)) != 0);
+}
+
+/*
+ * The stop is asked for with the SIGCONTs counted when the signal was taken,
+ * not with one that comes after, and tells whether it is how a tracer learns
+ * of the signal.
+ */
+static void
+test_stop_given(void)
+{
+	/* C1: at the end of a call. */
+	reset();
+	process.continue_sequence = 7;
+	continue_after_unlock = 1;
+	send_process(SIGTSTP);
+	CHECK(signal_stop_before_return(&thread) ==
+	    SIGNAL_STOP_RETURN_REDISPATCH);
+	CHECK(stop_calls == 1);
+	CHECK(stop_signo == SIGTSTP);
+	CHECK(stop_sequence == 7);
+	CHECK(stop_for_tracer == 1);
+	CHECK(held_lock == NULL);
+
+	/* C1: on the way to user mode. */
+	reset();
+	process.continue_sequence = 7;
+	continue_after_unlock = 1;
+	send_process(SIGTSTP);
+	signal_deliver_on_user_return();
+	CHECK(stop_calls == 1);
+	CHECK(stop_signo == SIGTSTP);
+	CHECK(stop_sequence == 7);
+	CHECK(stop_for_tracer == 0);
+	CHECK(held_lock == NULL);
+}
+
+/* The mask of a sigsuspend() stays in force until the stop is over. */
+static void
+test_suspended_stop(void)
+{
+	/* C2: the mask of the wait is put back once nothing is pending. */
+	reset();
+	thread.signal_suspended = 1;
+	thread.signal_suspend_mask = SIGNAL_BIT(SIGUSR1);
+	send_process(SIGTSTP);
+	signal_deliver_on_user_return();
+	CHECK(stop_calls == 1);
+	CHECK(exit_calls == 0);
+	CHECK(thread.signal_suspended == 0);
+	CHECK(thread.signal_mask == SIGNAL_BIT(SIGUSR1));
+	CHECK(held_lock == NULL);
+
+	/* C3: a signal the mask of the wait blocks is taken after the stop. */
+	reset();
+	thread.signal_suspended = 1;
+	thread.signal_suspend_mask = SIGNAL_BIT(SIGXCPU);
+	send_process(SIGTSTP);
+	send_process(SIGXCPU);
+	if (__builtin_setjmp(exit_jump) == 0)
+		signal_deliver_on_user_return();
+	CHECK(stop_calls == 1);
+	CHECK(exit_calls == 1);
+	CHECK(exit_signo == SIGXCPU);
+	CHECK(held_lock == NULL);
+}
+
 int
 main(void)
 {
+	unsigned index;
+
 	/* S-a: a kill for the process wins over a stop; no stop is taken. */
 	reset();
 	send_process(SIGKILL);
@@ -394,6 +499,14 @@ main(void)
 	CHECK(exit_signo == SIGKILL);
 	CHECK(frame_reads == 0);
 	CHECK(held_lock == NULL);
+
+	/* O3: a caught stop signal of the terminal. */
+	for (index = 0; index < 3; index++)
+		test_caught(terminal_stops[index]);
+
+	/* C1 to C3: what the stop is asked for, and the mask of a wait. */
+	test_stop_given();
+	test_suspended_stop();
 
 	printf("signal-stop-kill-host-test: PASS\n");
 	return 0;

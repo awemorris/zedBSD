@@ -37,6 +37,20 @@
  * wait of the tracer or when the tracer lets go; that the tracer SIGCHLD
  * setting does not reap it; and that a sleeping wait of the parent is woken.
  *
+ * It checks the sleep of a wait: it ends on a cancellation only when the
+ * selection is asked to with PROCESS_WAIT_CANCELABLE, an interrupted sleep
+ * reserves nothing, and a zombie or WNOHANG is answered without sleeping.
+ *
+ * It checks that a process group is orphaned, and its stopped members told with
+ * SIGHUP and SIGCONT once, by the end of the parent a traced process was taken
+ * from, and neither by a tracer that takes the process nor by one that lets it
+ * go.  A parent that starts a session of its own orphans the group too, and
+ * one that only changes its group does not.  A process that joins a group that
+ * is orphaned already has nothing told there, and one that leaves a group it
+ * kept from being orphaned has the members left there told.  A stop that has
+ * only begun counts as a stopped member, also one of a process that starts a
+ * session of its own, but not one of a traced process.
+ *
  * It does not include the C library of the host: the kernel's own headers
  * are read (KERN_UAPI_NATIVE), and the host C library is only linked, for
  * printf and abort.
@@ -49,10 +63,16 @@
  *      -o build/tmp/process-trace-exit-host-test
  *   build/tmp/process-trace-exit-host-test
  *
- * The last line is "process-trace-exit-host-test: PASS".
+ * -DPROCESS_TRACE_EXIT_TEST_SOURCE=\"path\" tests another copy of process.c
+ * (the mutation check does).  The last line is
+ * "process-trace-exit-host-test: PASS".
  */
 
+#ifdef PROCESS_TRACE_EXIT_TEST_SOURCE
+#include PROCESS_TRACE_EXIT_TEST_SOURCE
+#else
 #include "../src/kern/proc/process.c"
+#endif
 
 int printf(const char *, ...);
 void abort(void);
@@ -241,6 +261,14 @@ waitq_wake_all(struct wait_queue *queue)
 /* What happens while a waiter sleeps; the sleeper must be woken by it. */
 static void (*sleep_hook)(void);
 
+/*
+ * The sleep a case asks to end with EINTR, and what the last sleep was asked
+ * for: how often the queue was slept on and with which flags.
+ */
+static int sleep_interrupts;
+static unsigned sleep_flags;
+static unsigned sleep_calls;
+
 uint64_t waitq_sequence(const struct wait_queue *queue)
 { (void)queue; return 0; }
 
@@ -254,7 +282,13 @@ waitq_sleep(struct wait_queue *queue, struct spinlock *lock,
 
 	(void)observed;
 	(void)deadline;
-	(void)flags;
+	sleep_flags = flags;
+	sleep_calls++;
+
+	/* An interrupted sleep returns with the lock held, as the real one does. */
+	if (sleep_interrupts != 0)
+		return EINTR;
+
 	CHECK(sleep_hook != NULL);
 	CHECK(queue == watched_queue);
 	hook = sleep_hook;
@@ -477,6 +511,9 @@ world_init(void)
 	watched_queue = NULL;
 	watched_wakes = 0;
 	sleep_hook = NULL;
+	sleep_interrupts = 0;
+	sleep_flags = 0;
+	sleep_calls = 0;
 	group_count = 0;
 	kern_memset(&fake_reaper, 0, sizeof(fake_reaper));
 	fake_reaper.task = &fake_reaper;
@@ -1685,41 +1722,537 @@ test_picked_stop_after_attach(void)
 	CHECK(tracee_fx.process.wait_stopped);
 }
 
+/* The two tracers of a job: another job of its session, and one of another session. */
+static const pid_t job_tracer_sessions[2] = { 100, 200 };
+
+/* Takes a look at the job's group as a change of its members does, and signals what that marks. */
+static void
+job_look(
+	int notify)
+{
+	unsigned long irq;
+
+	irq = spin_lock_irqsave(&process_tree_lock);
+	process_group_recheck_locked(100, 30, notify);
+	spin_unlock_irqrestore(&process_tree_lock, irq);
+	process_group_deliver_notifications();
+}
+
 /*
- * A tracee that ended goes back into a group that then has no member with a
- * parent outside it, while a member of it is stopped: every member is told
- * with SIGHUP and SIGCONT.
+ * Lays out a job: the tracee leads the group 30 of the session 100 and has a
+ * stopped child in it.  The shell that started it is in another group, of the
+ * same session unless the job is to be orphaned from the start.
  */
 static void
-test_handed_back_orphans_group(void)
+job_init(
+	pid_t tracer_session,
+	pid_t shell_session)
+{
+	unsigned long irq;
+
+	world_init();
+	init_fx.process.session = 1;
+	init_fx.process.pgrp = 1;
+	shell_fx.process.session = shell_session;
+	shell_fx.process.pgrp = 10;
+	tracer_fx.process.session = tracer_session;
+	tracer_fx.process.pgrp = 20;
+	tracee_fx.process.session = 100;
+	tracee_fx.process.pgrp = 30;
+	other_fx.process.session = 100;
+	other_fx.process.pgrp = 30;
+	other_fx.process.state = PROCESS_STOPPED;
+	irq = spin_lock_irqsave(&process_tree_lock);
+	trace_reparent_locked(&other_fx.process, &tracee_fx.process);
+	spin_unlock_irqrestore(&process_tree_lock, irq);
+	job_look(0);
+	CHECK(process_pgrp_is_orphaned(&tracee_fx.process) ==
+	    (shell_session != 100));
+}
+
+/* Checks how often each member of the job was told that it is orphaned, and that no other was. */
+static void
+job_told(
+	unsigned count)
+{
+	CHECK(group_to(&tracee_fx.process, SIGHUP) == count);
+	CHECK(group_to(&tracee_fx.process, SIGCONT) == count);
+	CHECK(group_to(&other_fx.process, SIGHUP) == count);
+	CHECK(group_to(&other_fx.process, SIGCONT) == count);
+	CHECK(group_count == count * 4U);
+}
+
+/* Tracing a job and letting it go orphans nothing: the shell counts as its parent all along. */
+static void
+test_job_traced(
+	pid_t session)
+{
+	/* A detach. */
+	job_init(session, 100);
+	attach_and_stop();
+	job_look(1);
+	CHECK(!process_pgrp_is_orphaned(&tracee_fx.process));
+	job_told(0);
+	CHECK(process_trace_detach(&tracee_fx.process,
+	    &tracer_fx.process) == 0);
+	job_look(1);
+	CHECK(!process_pgrp_is_orphaned(&tracee_fx.process));
+	job_told(0);
+
+	/* The end of the tracer. */
+	job_init(session, 100);
+	attach_and_stop();
+	job_look(1);
+	run_exit(&tracer_fx);
+	CHECK(!process_pgrp_is_orphaned(&tracee_fx.process));
+	job_told(0);
+}
+
+/* A traced job is orphaned when its shell ends, and is told so then, once. */
+static void
+test_job_shell_ends(
+	pid_t session)
 {
 	int status;
 
-	/* One session; only the tracer is in another group than the rest. */
-	world_init();
-	shell_fx.process.session = 100;
-	shell_fx.process.pgrp = 55;
-	tracee_fx.process.session = 100;
-	tracee_fx.process.pgrp = 55;
-	other_fx.process.session = 100;
-	other_fx.process.pgrp = 55;
-	other_fx.process.state = PROCESS_STOPPED;
-	tracer_fx.process.session = 100;
-	tracer_fx.process.pgrp = 66;
+	/* The tracer detaches later. */
+	job_init(session, 100);
+	attach_and_stop();
+	job_look(1);
+	run_exit(&shell_fx);
+	CHECK(tracee_fx.process.trace_parent == &init_fx.process);
+	CHECK(process_pgrp_is_orphaned(&tracee_fx.process));
+	job_told(1);
+	CHECK(process_trace_detach(&tracee_fx.process,
+	    &tracer_fx.process) == 0);
+	job_look(1);
+	job_told(1);
+
+	/* The tracer ends later. */
+	job_init(session, 100);
+	attach_and_stop();
+	run_exit(&shell_fx);
+	job_told(1);
+	run_exit(&tracer_fx);
+	CHECK(tracee_fx.process.parent == &init_fx.process);
+	job_told(1);
+
+	/* The tracee ends later, and init reaps it after the tracer's wait. */
+	job_init(session, 100);
+	attach_and_stop();
+	run_exit(&shell_fx);
+	job_told(1);
+	end_tracee(6 << 8);
+	CHECK(wait_now(&tracer_fx, 30, &status) == 30);
+	job_told(1);
+	CHECK(wait_now(&init_fx, 30, &status) == 30);
+	job_told(1);
+
+	/* Without init the traced process has no parent that counts. */
+	job_init(session, 100);
+	attach_and_stop();
+	init_fx.process.state = PROCESS_ZOMBIE;
+	run_exit(&shell_fx);
+	CHECK(tracee_fx.process.trace_parent == NULL);
+	CHECK(process_pgrp_is_orphaned(&tracee_fx.process));
+	job_told(1);
+
+	/* A job with no stopped member is orphaned without a signal. */
+	job_init(session, 100);
+	other_fx.process.state = PROCESS_RUNNING;
+	CHECK(process_trace_attach(&tracee_fx.process,
+	    &tracer_fx.process, NULL) == 0);
+	run_exit(&shell_fx);
+	CHECK(process_pgrp_is_orphaned(&tracee_fx.process));
+	job_told(0);
+}
+
+/* A tracee stopped for its tracer is no stopped member: when the shell ends the job is not told, and the stop stays. */
+static void
+test_job_trace_stop_only(
+	pid_t session)
+{
+	job_init(session, 100);
+	other_fx.process.state = PROCESS_RUNNING;
+	attach_and_stop();
+	run_exit(&shell_fx);
+	CHECK(process_pgrp_is_orphaned(&tracee_fx.process));
+	job_told(0);
+	CHECK(tracee_fx.process.traced);
+	CHECK(tracee_fx.process.trace_stopped);
+	CHECK(tracee_fx.process.state == PROCESS_STOPPED);
+}
+
+/* The tracer ends between the start of the shell's exit and its end: the job is told once. */
+static void
+test_job_both_end(
+	pid_t session)
+{
+	job_init(session, 100);
+	attach_and_stop();
+	shell_fx.process.state = PROCESS_EXITING;
+	run_exit(&tracer_fx);
+	CHECK(tracee_fx.process.parent == &init_fx.process);
+	CHECK(process_pgrp_is_orphaned(&tracee_fx.process));
+	job_told(1);
+	run_exit(&shell_fx);
+	job_told(1);
+}
+
+/* A traced process that ends counts for its job until its own parent reaps it. */
+static void
+test_job_leader_ends(
+	pid_t session)
+{
+	int status;
+
+	job_init(session, 100);
 	attach_and_stop();
 	end_tracee(6 << 8);
-
-	/* While the tracer holds it, the group has a parent outside it. */
-	CHECK(group_count == 0);
 	CHECK(wait_now(&tracer_fx, 30, &status) == 30);
+	CHECK(!process_pgrp_is_orphaned(&other_fx.process));
+	job_told(0);
+
+	/* The member left is told; the one reaped is not. */
+	CHECK(wait_now(&shell_fx, 30, &status) == 30);
+	CHECK(process_pgrp_is_orphaned(&other_fx.process));
+	CHECK(group_to(&other_fx.process, SIGHUP) == 1);
+	CHECK(group_to(&other_fx.process, SIGCONT) == 1);
+	CHECK(group_count == 2);
+}
+
+/* A job orphaned before it is traced stays so, and is not told again. */
+static void
+test_job_orphaned_before(
+	pid_t session)
+{
+	/* A detach. */
+	job_init(session, 1);
+	attach_and_stop();
+	job_look(1);
+	CHECK(process_pgrp_is_orphaned(&tracee_fx.process));
+	CHECK(process_trace_detach(&tracee_fx.process,
+	    &tracer_fx.process) == 0);
+	job_look(1);
+	CHECK(process_pgrp_is_orphaned(&tracee_fx.process));
+	job_told(0);
+
+	/* The end of the tracer. */
+	job_init(session, 1);
+	attach_and_stop();
+	job_look(1);
+	run_exit(&tracer_fx);
+	CHECK(process_pgrp_is_orphaned(&tracee_fx.process));
+	job_told(0);
+}
+
+/* The shell traces its own job: letting it go changes nothing, and the end of the shell orphans it once. */
+static void
+test_job_traced_by_shell(void)
+{
+	/* A detach. */
+	job_init(100, 100);
+	CHECK(process_trace_attach(&tracee_fx.process,
+	    &shell_fx.process, NULL) == 0);
+	job_look(1);
+	CHECK(process_trace_detach(&tracee_fx.process,
+	    &shell_fx.process) == 0);
+	job_look(1);
+	CHECK(!process_pgrp_is_orphaned(&tracee_fx.process));
+	job_told(0);
+
+	/* The end of the shell. */
+	job_init(100, 100);
+	CHECK(process_trace_attach(&tracee_fx.process,
+	    &shell_fx.process, NULL) == 0);
+	run_exit(&shell_fx);
+	CHECK(tracee_fx.process.parent == &init_fx.process);
+	CHECK(process_pgrp_is_orphaned(&tracee_fx.process));
+	job_told(1);
+}
+
+/* The shell of a job leaves the session: the job is orphaned and told once. */
+static void
+test_job_parent_setsid(void)
+{
+	unsigned long irq;
+
+	/* The shell is a member of a group it does not lead, as setsid asks. */
+	job_init(100, 100);
+	shell_fx.process.pgrp = 50;
+	CHECK(process_setsid(&shell_fx.process) == 10);
+	CHECK(shell_fx.process.session == 10 && shell_fx.process.pgrp == 10);
+	CHECK(process_pgrp_is_orphaned(&tracee_fx.process));
+	CHECK(process_pgrp_is_orphaned(&other_fx.process));
+	job_told(1);
+
+	/* The parent a traced process was taken from counts, and the tracer does not. */
+	job_init(100, 100);
+	shell_fx.process.pgrp = 50;
+	attach_and_stop();
+	tracer_fx.process.pgrp = 50;
+	CHECK(process_setsid(&tracer_fx.process) == 20);
+	CHECK(!process_pgrp_is_orphaned(&tracee_fx.process));
+	job_told(0);
+	CHECK(process_setsid(&shell_fx.process) == 10);
+	CHECK(process_pgrp_is_orphaned(&tracee_fx.process));
+	job_told(1);
+
+	/* A tracee stopped for its tracer is no stopped member: the job is orphaned and not told. */
+	job_init(100, 100);
+	shell_fx.process.pgrp = 50;
+	other_fx.process.state = PROCESS_RUNNING;
+	attach_and_stop();
+	CHECK(process_setsid(&shell_fx.process) == 10);
+	CHECK(process_pgrp_is_orphaned(&tracee_fx.process));
+	job_told(0);
+	CHECK(tracee_fx.process.state == PROCESS_STOPPED);
+
+	/* A member whose parent stays in the session keeps the group. */
+	job_init(100, 100);
+	shell_fx.process.pgrp = 50;
+	irq = spin_lock_irqsave(&process_tree_lock);
+	trace_reparent_locked(&other_fx.process, &tracer_fx.process);
+	spin_unlock_irqrestore(&process_tree_lock, irq);
+	CHECK(process_setsid(&shell_fx.process) == 10);
+	CHECK(!process_pgrp_is_orphaned(&tracee_fx.process));
+	job_told(0);
+
+	/* A change of the group alone leaves the parent in another group of the session. */
+	job_init(100, 100);
+	shell_fx.process.pgrp = 50;
+	CHECK(process_setpgid(&shell_fx.process, 0, 0) == 0);
+	CHECK(shell_fx.process.pgrp == 10);
+	CHECK(!process_pgrp_is_orphaned(&tracee_fx.process));
+	job_look(1);
+	CHECK(!process_pgrp_is_orphaned(&tracee_fx.process));
+	job_told(0);
+}
+
+/* Lays out a job with a stopped member and a process of the group 20 that is a child of one of its members. */
+static void
+join_init(
+	pid_t shell_session,
+	struct process *joiner_parent)
+{
+	unsigned long irq;
+
+	job_init(100, shell_session);
+	irq = spin_lock_irqsave(&process_tree_lock);
+	trace_reparent_locked(&tracer_fx.process, joiner_parent);
+	spin_unlock_irqrestore(&process_tree_lock, irq);
+}
+
+/* A process that changes its group tells the group it joins only what the move changed. */
+static void
+test_job_joined(void)
+{
+	unsigned long irq;
+
+	/* It comes from a group that is not orphaned into one that is: nothing changes there. */
+	join_init(1, &tracee_fx.process);
+	CHECK(process_setpgid(&tracer_fx.process, 0, 30) == 0);
+	CHECK(tracer_fx.process.pgrp == 30);
+	CHECK(process_pgrp_is_orphaned(&tracee_fx.process));
+	CHECK(process_pgrp_is_orphaned(&tracer_fx.process));
+	job_told(0);
+
+	/* Its parent moves it there, and it is the stopped one. */
+	join_init(1, &tracee_fx.process);
+	other_fx.process.state = PROCESS_RUNNING;
+	tracer_fx.process.state = PROCESS_STOPPED;
+	CHECK(process_setpgid(&tracee_fx.process, 20, 30) == 0);
+	CHECK(process_pgrp_is_orphaned(&tracer_fx.process));
+	job_told(0);
+
+	/* It leaves for a group of its own, which is orphaned from the start: neither group is told. */
+	join_init(100, &init_fx.process);
+	tracer_fx.process.pgrp = 30;
+	job_look(0);
+	CHECK(process_setpgid(&tracer_fx.process, 0, 0) == 0);
+	CHECK(tracer_fx.process.pgrp == 20);
+	CHECK(process_pgrp_is_orphaned(&tracer_fx.process));
+	CHECK(!process_pgrp_is_orphaned(&tracee_fx.process));
+	job_told(0);
+
+	/* It names the group it is in: nothing moves, and nothing is told. */
+	CHECK(process_setpgid(&tracer_fx.process, 0, 20) == 0);
+	CHECK(process_pgrp_is_orphaned(&tracer_fx.process));
+	job_told(0);
+
+	/* It was the parent that kept the job from being orphaned: every member is told, once. */
+	join_init(1, &init_fx.process);
+	irq = spin_lock_irqsave(&process_tree_lock);
+	trace_reparent_locked(&other_fx.process, &tracer_fx.process);
+	spin_unlock_irqrestore(&process_tree_lock, irq);
+	job_look(0);
+	CHECK(!process_pgrp_is_orphaned(&other_fx.process));
+	CHECK(process_setpgid(&tracer_fx.process, 0, 30) == 0);
+	CHECK(process_pgrp_is_orphaned(&other_fx.process));
+	CHECK(group_to(&tracee_fx.process, SIGHUP) == 1);
+	CHECK(group_to(&other_fx.process, SIGHUP) == 1);
+	CHECK(group_to(&other_fx.process, SIGCONT) == 1);
+	CHECK(group_to(&tracer_fx.process, SIGHUP) == 1);
+	CHECK(group_count == 6);
+
+	/*
+	 * It leaves for a group of its own, and was the parent that kept the
+	 * group it left from being orphaned: the members left there are told.
+	 */
+	job_init(100, 100);
+	irq = spin_lock_irqsave(&process_tree_lock);
+	trace_reparent_locked(&tracee_fx.process, &init_fx.process);
+	trace_reparent_locked(&tracer_fx.process, &shell_fx.process);
+	spin_unlock_irqrestore(&process_tree_lock, irq);
+	tracer_fx.process.pgrp = 30;
+	job_look(0);
+	CHECK(!process_pgrp_is_orphaned(&tracee_fx.process));
+	CHECK(process_setpgid(&tracer_fx.process, 0, 0) == 0);
+	CHECK(process_pgrp_is_orphaned(&tracee_fx.process));
+	CHECK(!process_pgrp_is_orphaned(&tracer_fx.process));
+	CHECK(group_to(&tracee_fx.process, SIGHUP) == 1);
+	CHECK(group_to(&tracee_fx.process, SIGCONT) == 1);
 	CHECK(group_to(&other_fx.process, SIGHUP) == 1);
 	CHECK(group_to(&other_fx.process, SIGCONT) == 1);
 	CHECK(group_to(&tracer_fx.process, SIGHUP) == 0);
+	CHECK(group_count == 4);
+}
+
+/*
+ * A stop that has begun, with no thread counted yet, makes its process a
+ * stopped member: the job that is orphaned then is told.  One under a tracer
+ * is not.
+ */
+static void
+test_job_stop_begun(void)
+{
+	/* The shell of the job leaves the session. */
+	job_init(100, 100);
+	other_fx.process.state = PROCESS_RUNNING;
+	other_fx.process.stop_requested = 1;
+	shell_fx.process.pgrp = 50;
+	CHECK(process_setsid(&shell_fx.process) == 10);
+	CHECK(process_pgrp_is_orphaned(&other_fx.process));
+	job_told(1);
+
+	/* The same for a stop of a traced process. */
+	job_init(100, 100);
+	other_fx.process.state = PROCESS_RUNNING;
+	other_fx.process.stop_requested = 1;
+	other_fx.process.traced = 1;
+	other_fx.process.trace_parent = &tracee_fx.process;
+	shell_fx.process.pgrp = 50;
+	CHECK(process_setsid(&shell_fx.process) == 10);
+	CHECK(process_pgrp_is_orphaned(&other_fx.process));
+	job_told(0);
+
+	/* The shell of the job ends. */
+	job_init(100, 100);
+	other_fx.process.state = PROCESS_RUNNING;
+	other_fx.process.stop_requested = 1;
+	shell_fx.process.pgrp = 50;
+	run_exit(&shell_fx);
+	CHECK(process_pgrp_is_orphaned(&other_fx.process));
+	job_told(1);
+}
+
+/*
+ * A process that starts a session of its own orphans itself: it is told when a
+ * stop of its own has begun, and nothing when none has.
+ */
+static void
+test_job_setsid_stop_begun(void)
+{
+	/* The stop has begun. */
+	job_init(100, 100);
+	other_fx.process.state = PROCESS_RUNNING;
+	other_fx.process.stop_requested = 1;
+	CHECK(process_setsid(&other_fx.process) == 40);
+	CHECK(group_to(&other_fx.process, SIGHUP) == 1);
+	CHECK(group_to(&other_fx.process, SIGCONT) == 1);
+	CHECK(group_count == 2);
+
+	/* Without one it is told nothing. */
+	job_init(100, 100);
+	other_fx.process.state = PROCESS_RUNNING;
+	CHECK(process_setsid(&other_fx.process) == 40);
+	CHECK(group_count == 0);
+}
+
+/* Checks that a wait left nothing reserved and no lock held. */
+static void
+check_nothing_reserved(void)
+{
+	CHECK(tracee_fx.process.wait_reserved == PROCESS_WAIT_NONE);
+	CHECK(!locks_held());
+}
+
+/*
+ * The sleep of a wait ends on a cancellation only when the caller of the
+ * selection asks for it, and a child that can be reported is reported first.
+ */
+static void
+test_wait_cancelable(void)
+{
+	struct process_wait_event event;
+
+	/* Without the bit the sleep ends on a signal only. */
+	world_init();
+	current_thread = &shell_fx.thread;
+	sleep_interrupts = 1;
+	CHECK(process_wait_select(&shell_fx.process, 30, 0, &event) == -EINTR);
+	CHECK(sleep_calls == 1);
+	CHECK(sleep_flags == WAITQ_INTERRUPTIBLE);
+	check_nothing_reserved();
+
+	/* With the bit it ends on a cancellation too (the waitpid path). */
+	world_init();
+	current_thread = &shell_fx.thread;
+	sleep_interrupts = 1;
+	CHECK(process_wait_select(&shell_fx.process, 30,
+	    PROCESS_WAIT_CANCELABLE, &event) == -EINTR);
+	CHECK(sleep_calls == 1);
+	CHECK(sleep_flags == (WAITQ_INTERRUPTIBLE | WAITQ_CANCELABLE));
+	check_nothing_reserved();
+
+	/* The waitid path, which selects with a mask of its own. */
+	world_init();
+	current_thread = &shell_fx.thread;
+	sleep_interrupts = 1;
+	CHECK(process_wait_select_mask(&shell_fx.process, 30,
+	    PROCESS_WAIT_CANCELABLE, PROCESS_WAIT_EVENT_EXITED,
+	    &event) == -EINTR);
+	CHECK(sleep_calls == 1);
+	CHECK(sleep_flags == (WAITQ_INTERRUPTIBLE | WAITQ_CANCELABLE));
+	check_nothing_reserved();
+
+	/* A zombie is found before anything sleeps. */
+	world_init();
+	current_thread = &shell_fx.thread;
+	sleep_interrupts = 1;
+	tracee_fx.process.state = PROCESS_ZOMBIE;
+	CHECK(process_wait_select(&shell_fx.process, 30,
+	    PROCESS_WAIT_CANCELABLE, &event) == 30);
+	CHECK(sleep_calls == 0);
+	process_wait_abort(&event);
+	check_nothing_reserved();
+
+	/* A wait that must not block reports nothing and does not sleep. */
+	world_init();
+	current_thread = &shell_fx.thread;
+	sleep_interrupts = 1;
+	CHECK(process_wait_select(&shell_fx.process, 30,
+	    WNOHANG | PROCESS_WAIT_CANCELABLE, &event) == 0);
+	CHECK(sleep_calls == 0);
+	check_nothing_reserved();
+	current_thread = NULL;
 }
 
 int
 main(void)
 {
+	unsigned index;
+
 	test_tracer_exit_returns_tracee();
 	test_tracer_exit_several_tracees();
 	test_tracer_exit_parent_gone();
@@ -1750,7 +2283,20 @@ main(void)
 	test_parent_exiting_when_tracee_ends();
 	test_parent_gone_first();
 	test_picked_stop_after_attach();
-	test_handed_back_orphans_group();
+	for (index = 0; index < 2; index++) {
+		test_job_traced(job_tracer_sessions[index]);
+		test_job_shell_ends(job_tracer_sessions[index]);
+		test_job_trace_stop_only(job_tracer_sessions[index]);
+		test_job_both_end(job_tracer_sessions[index]);
+		test_job_leader_ends(job_tracer_sessions[index]);
+		test_job_orphaned_before(job_tracer_sessions[index]);
+	}
+	test_job_traced_by_shell();
+	test_job_parent_setsid();
+	test_job_joined();
+	test_job_stop_begun();
+	test_job_setsid_stop_begun();
+	test_wait_cancelable();
 	printf("process-trace-exit-host-test: PASS\n");
 	return 0;
 }

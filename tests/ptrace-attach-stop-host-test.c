@@ -24,6 +24,12 @@
  * thread, and a SIGTRAP of a step or a watched point never ends the process,
  * at whatever point of the delivery the tracer ends.
  *
+ * It checks how the start of a stop takes what comes while a thread takes the
+ * stop signal: a SIGCONT, the parent that leaves its session and orphans the
+ * group, and the end of the tracer, each at every point of the way, never
+ * leave the process stopped; SIGSTOP stops an orphaned group all the same, and
+ * only a SIGCONT is counted.
+ *
  * It does not include the C library of the host: the kernel's own headers
  * are read (KERN_UAPI_NATIVE), and the host C library is only linked, for
  * printf and abort.  What the two sources name and these paths never call is
@@ -38,10 +44,16 @@
  *      -o build/tmp/ptrace-attach-stop-host-test
  *   build/tmp/ptrace-attach-stop-host-test
  *
- * The last line is "ptrace-attach-stop-host-test: PASS".
+ * -DPTRACE_ATTACH_STOP_TEST_SOURCE=\"path\" tests another copy of process.c
+ * (the mutation check does).  The last line is
+ * "ptrace-attach-stop-host-test: PASS".
  */
 
+#ifdef PTRACE_ATTACH_STOP_TEST_SOURCE
+#include PTRACE_ATTACH_STOP_TEST_SOURCE
+#else
 #include "../src/kern/proc/process.c"
+#endif
 
 int printf(const char *, ...);
 void abort(void);
@@ -75,6 +87,12 @@ static void (*lock_hook)(void);
 static unsigned stops;
 static unsigned untraced_stops;
 
+/*
+ * Set once a SIGCONT is sent or the group is orphaned while a stop is on its
+ * way: no stop may outlast that.
+ */
+static int stop_must_end;
+
 /* How often a step and the debug points were taken back, and the IRQ state. */
 static unsigned steps_taken_back;
 static unsigned points_taken_back;
@@ -83,6 +101,7 @@ static int irq_on;
 struct thread *thread_current(void) { return current_thread; }
 void sched_interrupt(struct thread *thread) { (void)thread; }
 void waitq_wake_all(struct wait_queue *queue) { (void)queue; }
+void tty_detach_process(struct process *process) { (void)process; }
 int
 hal_task_set_single_step(hal_task_t task, int enable)
 {
@@ -165,6 +184,8 @@ sched_sleep_locked_notify(uint64_t deadline, struct spinlock *lock,
 	spin_unlock_irqrestore(lock, 0);
 	CHECK(held == 0);
 	notify(argument);
+	if (stop_must_end)
+		CHECK(!target.stop_requested);
 	if (target.stop_requested && !target.traced)
 		untraced_stops++;
 	(void)process_continue(&target, 0);
@@ -187,6 +208,12 @@ world_init(void)
 	debugger.pid = 20;
 	second.pid = 25;
 	target.pid = 30;
+
+	/* The target's job is kept by its shell, in another group of the session. */
+	shell.session = 100;
+	shell.pgrp = 50;
+	target.session = 100;
+	target.pgrp = 30;
 	shell.all_next = &debugger;
 	debugger.all_next = &second;
 	second.all_next = &target;
@@ -208,6 +235,7 @@ world_init(void)
 	held = 0;
 	stops = 0;
 	untraced_stops = 0;
+	stop_must_end = 0;
 	steps_taken_back = 0;
 	points_taken_back = 0;
 	irq_on = 0;
@@ -405,6 +433,23 @@ test_sent_before(void)
 	CHECK(stops == 1 && untraced_stops == 1);
 }
 
+/* A second thread waits in a stop of this signal that it began. */
+static void
+other_thread_stops(int signo)
+{
+	target_thread.proc_next = &other_thread;
+	other_thread.proc = &target;
+	other_thread.tid = 301;
+	other_thread.state = THREAD_SLEEPING;
+	other_thread.task = (struct task *)&other_thread;
+	other_thread.stop_generation = 1;
+	target.stop_generation = 1;
+	target.stop_requested = 1;
+	target.stop_signo = signo;
+	target.stop_target_count = 2;
+	target.stop_ack_count = 1;
+}
+
 /*
  * The thread that took the attach's SIGSTOP joins a stop that another thread
  * began, with its tracer there or gone.  The signal is spent then: a SIGSTOP
@@ -421,18 +466,7 @@ test_joined_stop(void)
 			world_init();
 			attach(&debugger);
 
-			/* The other thread waits in a stop that it began. */
-			target_thread.proc_next = &other_thread;
-			other_thread.proc = &target;
-			other_thread.tid = 301;
-			other_thread.state = THREAD_SLEEPING;
-			other_thread.task = (struct task *)&other_thread;
-			other_thread.stop_generation = 1;
-			target.stop_generation = 1;
-			target.stop_requested = 1;
-			target.stop_signo = SIGTSTP;
-			target.stop_target_count = 2;
-			target.stop_ack_count = 1;
+			other_thread_stops(SIGTSTP);
 			death_countdown = case_at;
 			lock_hook = debugger_dies;
 			take_signals(in_call);
@@ -546,6 +580,212 @@ test_trap_as_tracer_ends(void)
 	case_at = 0;
 }
 
+/* Counts down to what comes while a thread takes a stop signal. */
+static unsigned event_countdown;
+
+/* A SIGCONT for the target comes. */
+static void
+sigcont_arrives(void)
+{
+	if (event_countdown == 0 || --event_countdown != 0)
+		return;
+	stop_must_end = 1;
+	CHECK(signal_send_process(&target, SIGCONT) == 0);
+}
+
+/* The shell leaves its session, which orphans the target's group. */
+static void
+shell_leaves(void)
+{
+	if (event_countdown == 0 || --event_countdown != 0)
+		return;
+	stop_must_end = 1;
+	CHECK(process_setsid(&shell) == shell.pid);
+}
+
+/*
+ * A SIGCONT comes at every point of the way from taking a stop signal to the
+ * stop: the process is never left stopped, and some of the points come before
+ * the stop begins, which then does not begin.  A SIGSTOP is sent as kill sends
+ * it, as one from the kernel is the attach's.
+ */
+static void
+test_continue_comes(void)
+{
+	static const struct {
+		int signo;
+		const char *name;
+		const char *in_call_name;
+	} stopping[] = {
+		{ SIGTSTP, "continued", "continued, in a call" },
+		{ SIGSTOP, "continued SIGSTOP", "continued SIGSTOP, in a call" }
+	};
+	unsigned unstopped;
+	unsigned index;
+	int in_call;
+
+	for (index = 0; index < 2; index++) {
+		for (in_call = 0; in_call < 2; in_call++) {
+			case_name = stopping[index].name;
+			if (in_call)
+				case_name = stopping[index].in_call_name;
+			unstopped = 0;
+			for (case_at = 1;; case_at++) {
+				world_init();
+				if (stopping[index].signo == SIGSTOP)
+					send_stop(SI_USER);
+				else
+					CHECK(signal_send_process(&target, stopping[index].signo) == 0);
+				event_countdown = case_at;
+				lock_hook = sigcont_arrives;
+				take_signals(in_call);
+				lock_hook = NULL;
+				if (event_countdown != 0)
+					break;
+				if (stops == 0)
+					unstopped++;
+			}
+
+			/* It came before the stop began at more than one point. */
+			CHECK(unstopped >= 2);
+		}
+	}
+	event_countdown = 0;
+	case_at = 0;
+}
+
+/*
+ * The shell leaves its session at every point of the way from taking a stop
+ * signal of the terminal to the stop: the target is never left stopped in the
+ * group that no one can continue.  (SIGSTOP may stop it: it stops every
+ * group.)  SIGHUP is ignored so that telling the job does not end the target.
+ */
+static void
+test_orphaned_while_taken(void)
+{
+	static const int terminal_stops[3] = { SIGTSTP, SIGTTIN, SIGTTOU };
+	unsigned index;
+	int in_call;
+
+	for (index = 0; index < 3; index++) {
+		for (in_call = 0; in_call < 2; in_call++) {
+			case_name = in_call ? "orphaned, in a call" : "orphaned";
+			for (case_at = 1;; case_at++) {
+				world_init();
+				target.signal_actions[SIGHUP].handler = (uintptr_t)SIG_IGN;
+				CHECK(signal_send_process(&target, terminal_stops[index]) == 0);
+				event_countdown = case_at;
+				lock_hook = shell_leaves;
+				take_signals(in_call);
+				lock_hook = NULL;
+				if (event_countdown != 0)
+					break;
+			}
+
+			/* The stop signal was taken at more than one point. */
+			CHECK(case_at > 2);
+		}
+	}
+	event_countdown = 0;
+	case_at = 0;
+}
+
+/*
+ * The target of an orphaned group is traced and takes a stop signal of the
+ * terminal in a call: the debugger ends at every point of the way, and no stop
+ * is left that the debugger is not there to end.
+ */
+static void
+test_tracer_dies_orphaned(void)
+{
+	case_name = "orphaned tracer dies";
+	for (case_at = 1;; case_at++) {
+		world_init();
+		CHECK(process_setsid(&shell) == shell.pid);
+		CHECK(process_trace_attach(&target, &debugger, NULL) == 0);
+		CHECK(signal_send_process(&target, SIGTSTP) == 0);
+		death_countdown = case_at;
+		lock_hook = debugger_dies;
+		take_signals(1);
+		lock_hook = NULL;
+		if (death_countdown != 0)
+			break;
+		CHECK(!target.traced);
+		CHECK(untraced_stops == 0);
+	}
+
+	/* The debugger was there for the last run, and its stop happened. */
+	CHECK(stops == 1 && case_at > 1);
+	death_countdown = 0;
+	case_at = 0;
+}
+
+/* SIGSTOP stops an orphaned group too, with no tracer. */
+static void
+test_orphaned_sigstop(void)
+{
+	int in_call;
+
+	for (in_call = 0; in_call < 2; in_call++) {
+		case_name = in_call ? "orphaned SIGSTOP, in a call" : "orphaned SIGSTOP";
+		world_init();
+		CHECK(process_setsid(&shell) == shell.pid);
+		send_stop(SI_USER);
+		take_signals(in_call);
+		CHECK(stops == 1 && untraced_stops == 1);
+	}
+}
+
+/* A stop signal of the terminal stops a traced process of an orphaned group, for its tracer. */
+static void
+test_orphaned_traced(void)
+{
+	case_name = "orphaned traced";
+	world_init();
+	CHECK(process_setsid(&shell) == shell.pid);
+	CHECK(process_trace_attach(&target, &debugger, NULL) == 0);
+	CHECK(signal_send_process(&target, SIGTSTP) == 0);
+	take_signals(1);
+	CHECK(stops == 1 && untraced_stops == 0);
+}
+
+/*
+ * A thread that takes a stop signal of the terminal in an orphaned group
+ * drops it, and still joins the stop another thread began.
+ */
+static void
+test_orphaned_joins_stop(void)
+{
+	int in_call;
+
+	for (in_call = 0; in_call < 2; in_call++) {
+		case_name = in_call ? "orphaned joins, in a call" : "orphaned joins";
+		world_init();
+		CHECK(process_setsid(&shell) == shell.pid);
+		other_thread_stops(SIGSTOP);
+		CHECK(signal_send_process(&target, SIGTSTP) == 0);
+		take_signals(in_call);
+		CHECK(stops == 1);
+	}
+}
+
+/* Only a SIGCONT is counted, whichever way it is sent. */
+static void
+test_continue_counted(void)
+{
+	case_name = "counted";
+	world_init();
+	CHECK(signal_send_process(&target, SIGCONT) == 0);
+	CHECK(target.continue_sequence == 1);
+	CHECK(signal_send_thread(&target_thread, SIGCONT) == 0);
+	CHECK(target.continue_sequence == 2);
+	CHECK(signal_send_process(&target, SIGTSTP) == 0);
+	CHECK(signal_send_thread(&target_thread, SIGTSTP) == 0);
+	CHECK(signal_send_process(&target, SIGHUP) == 0);
+	CHECK(signal_send_thread(&target_thread, SIGHUP) == 0);
+	CHECK(target.continue_sequence == 2);
+}
+
 int
 main(void)
 {
@@ -557,6 +797,13 @@ main(void)
 	test_sent_before();
 	test_joined_stop();
 	test_between_halves();
+	test_continue_comes();
+	test_orphaned_while_taken();
+	test_tracer_dies_orphaned();
+	test_orphaned_sigstop();
+	test_orphaned_traced();
+	test_orphaned_joins_stop();
+	test_continue_counted();
 	printf("ptrace-attach-stop-host-test: PASS\n");
 	return 0;
 }

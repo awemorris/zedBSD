@@ -349,6 +349,12 @@ js_argument(
 	return args[index];
 }
 
+/* The calendar of Date for the host's own users (builtin_date.c). */
+void js_date_local_fields(double time, int fields[6]);
+double js_date_current(struct vm_realm *realm);
+int js_date_create(struct vm_realm *realm, double time, vm_value *result);
+int js_date_value(vm_value value, double *time);
+
 /* Making built-ins, and the host's objects made like them (builtin.c). */
 int js_builtin_function(struct vm_realm *realm, const char *name, unsigned length, vm_native native, vm_native construct, struct vm_function **function);
 int js_builtin_method(struct vm_realm *realm, struct vm_object *object, const char *name, unsigned length, vm_native native);
