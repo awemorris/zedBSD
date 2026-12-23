@@ -59,7 +59,17 @@ void free(void *);
 #define REFUSE_WRITE 1U
 #define REFUSE_SEARCH 2U
 
-/* One object of the file system in memory; it stays until the next reset. */
+/* The permission bits every open asks for. */
+#define OPEN_MODE 0604U
+
+/* The name whose lookup fails with EIO, as on a failing disk. */
+#define BAD_NAME "bad"
+
+/*
+ * One object of the file system in memory; it stays until the next reset.
+ * created is set on a file an open made, and made_mode holds the mode that
+ * creation asked for.
+ */
 struct node {
 	struct inode inode;
 	struct node *directory;
@@ -67,6 +77,8 @@ struct node {
 	const char *target;
 	unsigned refuse;
 	int linked;
+	int created;
+	mode_t made_mode;
 };
 
 /* The case a failed check names. */
@@ -353,6 +365,9 @@ inode_lookup(struct inode *directory, const struct componentname *name,
 
 	if (directory->i_type != INODE_DIR)
 		return ENOTDIR;
+	if (name->cn_namelen == sizeof(BAD_NAME) - 1U &&
+	    kern_memcmp(name->cn_nameptr, BAD_NAME, sizeof(BAD_NAME) - 1U) == 0)
+		return EIO;
 	if (name->cn_namelen == 2 && name->cn_nameptr[0] == '.' &&
 	    name->cn_nameptr[1] == '.')
 		node = node_of(directory)->directory;
@@ -437,6 +452,8 @@ inode_create(struct inode *i, const struct componentname *n,
 		return EEXIST;
 	node = node_make(node_of(i), i->i_mount, INODE_REG, n->cn_nameptr,
 	    n->cn_namelen, NULL);
+	node->created = 1;
+	node->made_mode = request->mode;
 	inode_refs++;
 	*r = &node->inode;
 	return 0;
@@ -535,6 +552,7 @@ reset(void)
 	(void)make(work_node, INODE_SYMLINK, "to-case", "/mnt/README");
 	(void)make(work_node, INODE_SYMLINK, "to-above", "../../../../above");
 	(void)make(work_node, INODE_SYMLINK, "to-dot", "nodir/.");
+	(void)make(work_node, INODE_SYMLINK, "to-bad", "dir/" BAD_NAME);
 	(void)make(other_root_node, INODE_SYMLINK, "out", "../work/dir/out");
 
 	/* A directory a process has made its root. */
@@ -579,7 +597,7 @@ open_expect(struct cwdinfo *context, const char *path, int flags, int expect,
 
 	current_case = path;
 	file = NULL;
-	error = file_openat_cred(context, &user, path, flags, 0644, &file);
+	error = file_openat_cred(context, &user, path, flags, OPEN_MODE, &file);
 	if (error != expect)
 		printf("%s flags 0x%x: error %d, expected %d\n", path,
 		    (unsigned)flags, error, expect);
@@ -590,6 +608,8 @@ open_expect(struct cwdinfo *context, const char *path, int flags, int expect,
 		CHECK(file->f_path.p_mount == file->f_inode->i_mount);
 		CHECK(inode_refs == 1);
 		CHECK(mount_refs == 1);
+		if (opened->created)
+			CHECK(opened->made_mode == OPEN_MODE);
 		if (directory != NULL) {
 			CHECK(opened->directory == directory);
 			CHECK(kern_strcmp(opened->name, name) == 0);
@@ -707,6 +727,12 @@ test_refusals(void)
 	one_open("to-sealed", create, EACCES, NULL, NULL, 0);
 	one_open("to-new", create | O_DIRECT, EINVAL, NULL, NULL, 0);
 	one_open("to-new", create | O_DIRECTORY, EINVAL, NULL, NULL, 0);
+
+	/* A lookup that fails has not found the name missing. */
+	one_open(BAD_NAME, create, EIO, NULL, NULL, 0);
+	one_open("dir/" BAD_NAME, create, EIO, NULL, NULL, 0);
+	one_open("to-bad", create, EIO, NULL, NULL, 0);
+	CHECK(transaction_count == 0U);
 
 	/* A slash after a missing name asks for a directory. */
 	one_open("fresh/", create, ENOENT, NULL, NULL, 0);
