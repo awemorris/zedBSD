@@ -6,6 +6,7 @@ import argparse
 import os
 import struct
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
@@ -98,7 +99,7 @@ def create(args: argparse.Namespace) -> None:
         cmdline = [] if args.cmdline is None else ["--cmdline", str(args.cmdline)]
         data = [] if args.data_image is None else ["--data-image", str(args.data_image)]
         swap = [] if args.swapfile is None else ["--swapfile", str(args.swapfile)]
-        run("python3", str(checker), *cmdline, "--kernel", str(args.kernel),
+        run(sys.executable, str(checker), *cmdline, "--kernel", str(args.kernel),
             *data, *swap, "--config", str(args.config),
             "--board", args.board, str(temporary))
         os.replace(temporary, args.output)
