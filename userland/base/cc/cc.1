@@ -1136,7 +1136,8 @@ It cannot be used with
 in a command that links.
 .TP
 .B \-no-pie
-Accepted only when the link is static: the last of
+In a command that links a program or a shared object, accepted only when the
+link is static: the last of
 .BR \-static ,
 .BR \-Bstatic ,
 .BR \-pie ,
@@ -1154,6 +1155,9 @@ A dynamic program is always position independent.
 Otherwise
 .B \-no-pie
 is an error on every target, even on one whose default link is static.
+It has no use with
+.BR \-r ,
+which makes no program, or when the link is not done, and is left alone then.
 .TP
 .B \-rdynamic
 Export the symbols of the program in its dynamic symbol table.

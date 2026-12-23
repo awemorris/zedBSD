@@ -1022,6 +1022,17 @@ test_usage_errors(void)
 	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s -no-pie a.c", "-no-pie");
 	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s -no-pie -static a.c");
 	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s -static -no-pie a.c");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s -static -no-pie -pie a.c", "-no-pie");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s -shared -no-pie -o x.so a.c", "-no-pie");
+
+	/* The object of -r is no program, and without a link there is none: -no-pie is no matter then. */
+	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s -r -no-pie a.c");
+	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s -no-pie -r a.c");
+	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s -c -no-pie a.c");
+	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s -no-pie -c a.c");
+	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s -E -no-pie a.c");
+	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s -S -no-pie a.c");
+	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s -fsyntax-only -no-pie a.c");
 
 	/* A run-time directory cannot hold the separators of DT_RUNPATH. */
 	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s -R a:b a.c", "must not contain");
@@ -3321,6 +3332,22 @@ test_relocatable_end_to_end(void)
 	CHECK_I64(status, 0);
 	CHECK_I64(extra_exists("rr.o"), 1);
 
+	/* -no-pie is about a program: -r and the commands without a link succeed with it. */
+	status = run_in_extra(host_bin, "cc", "-r -no-pie r1.c -o rn.o");
+	CHECK_I64(status, 0);
+	CHECK_I64(extra_exists("rn.o"), 1);
+	status = run_in_extra(host_bin, "cc", "-no-pie -r r1.c -o rn2.o");
+	CHECK_I64(status, 0);
+	status = run_in_extra(host_bin, "cc", "-c -no-pie r1.c");
+	CHECK_I64(status, 0);
+	status = run_in_extra(host_bin, "cc", "-E -no-pie r1.c");
+	CHECK_I64(status, 0);
+	status = run_in_extra(host_bin, "cc", "-S -no-pie r1.c");
+	CHECK_I64(status, 0);
+	status = run_in_extra(host_bin, "cc", "-no-pie r1.c -o rn");
+	CHECK_I64(status, 2);
+	CHECK_I64(extra_has("err.txt", "-no-pie is not supported"), 1);
+
 	/* A source that fails leaves no output. */
 	status = run_in_extra(host_bin, "cc", "-r r1.c r2.c -o rf.o");
 	CHECK_I64(status, 1);
@@ -3431,6 +3458,26 @@ test_assembler_words_end_to_end(void)
 	status = run_in_extra(host_bin, "cc", "-c -Wa,--fatal-warnings wn.c");
 	CHECK_I64(status, 0);
 	CHECK_I64(extra_has("err.txt", "note"), 1);
+
+	/* The words change the assembler's run alone: a source compiled after an assembled one has its own warnings as before. */
+	write_file_in_run("extra/wq.s", "\t.text\nwq:\tret\n");
+	status = run_in_extra(host_bin, "cc", "-c -Wa,--no-warn ww.s wn.c");
+	CHECK_I64(status, 0);
+	CHECK_I64(extra_has("err.txt", "careful"), 0);
+	CHECK_I64(extra_has("err.txt", "warning: #warning: note"), 1);
+	status = run_in_extra(host_bin, "cc", "-c -Wa,--fatal-warnings wq.s wn.c");
+	CHECK_I64(status, 0);
+	CHECK_I64(extra_has("err.txt", "warning: #warning: note"), 1);
+	CHECK_I64(extra_has("err.txt", "error"), 0);
+
+	/* The command's own -w and -Werror hold for the assembler too. */
+	status = run_in_extra(host_bin, "cc", "-w -c ww.s");
+	CHECK_I64(status, 0);
+	CHECK_I64(extra_has("err.txt", "careful"), 0);
+	status = run_in_extra(host_bin, "cc", "-Werror -c ww.s -o w3.o");
+	CHECK_I64(status, 1);
+	CHECK_I64(extra_has("err.txt", "careful"), 1);
+	CHECK_I64(extra_exists("w3.o"), 0);
 
 	/* --version prints the assembler's identity in place of the work; a word before it is judged first. */
 	status = run_in_extra(host_bin, "cc", "-c -Wa,--version,--bogus wa.c -o wv.o");

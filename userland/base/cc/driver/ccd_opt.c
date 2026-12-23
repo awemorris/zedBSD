@@ -179,8 +179,8 @@ enum meaning_group {
 /*
  * What the parser carries from one word to the next: the language -x
  * chose, whether "--" ended the options, the words that are only judged
- * once the whole command line is known (-no-pie needs -static; -mabi= and
- * every other -m word need the target).
+ * once the whole command line is known (-no-pie in a link needs -static;
+ * -mabi= and every other -m word need the target).
  */
 struct parse_state {
 	enum ccd_language language;
@@ -551,8 +551,8 @@ ccd_parse_options(
 	if (state.syntax_only != 0 && options->mode != CCD_MODE_PREPROCESS)
 		options->mode = CCD_MODE_SYNTAX;
 
-	/* -no-pie is only meaningful for a static link, which can come later on the line. */
-	if (state.no_pie != 0 && options->link_kind != CCD_LINK_STATIC)
+	/* -no-pie asks for a program at a fixed address, which only a static link makes; -static can come later on the line.  The object of -r and a command without a link make no program, so the word is no matter then. */
+	if (state.no_pie != 0 && options->mode == CCD_MODE_LINK && options->relocatable == 0 && options->link_kind != CCD_LINK_STATIC)
 		zc_error(diag, NULL, "-no-pie is not supported: a dynamic program is always position independent (use -static for a fixed address)");
 
 	/* -mabi= names the ABI of the target, known once the whole line is read. */
