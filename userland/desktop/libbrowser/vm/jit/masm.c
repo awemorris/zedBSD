@@ -541,10 +541,10 @@ vm_masm_call_reach(void)
 size_t
 vm_masm_relay_size(
 	uint32_t count,
-	int far)
+	int use_far)
 {
 	(void)count;
-	(void)far;
+	(void)use_far;
 	return 0;
 }
 
@@ -577,13 +577,13 @@ vm_masm_relay(
 	uint64_t place,
 	const uint64_t *addresses,
 	uint32_t count,
-	int far)
+	int use_far)
 {
 	(void)bytes;
 	(void)place;
 	(void)addresses;
 	(void)count;
-	(void)far;
+	(void)use_far;
 	return ENOTSUP;
 }
 
@@ -595,13 +595,13 @@ vm_masm_link(
 	unsigned char *bytes,
 	uint64_t place,
 	uint64_t relay,
-	int far)
+	int use_far)
 {
 	(void)sites;
 	(void)bytes;
 	(void)place;
 	(void)relay;
-	(void)far;
+	(void)use_far;
 	if (count != 0U)
 		return ENOTSUP;
 	return 0;

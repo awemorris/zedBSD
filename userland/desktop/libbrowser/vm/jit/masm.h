@@ -390,12 +390,12 @@ uint64_t vm_masm_call_reach(void);
  * may be, and whether a relay in [low, high) is to use its far form, which
  * reaches every address.
  */
-size_t vm_masm_relay_size(uint32_t count, int far);
+size_t vm_masm_relay_size(uint32_t count, int use_far);
 uint32_t vm_masm_relay_reach(void);
 int vm_masm_relay_far(const uint64_t *addresses, uint32_t count, uint64_t low, uint64_t high);
 
 /* Writes the relay that runs at place into bytes: entry i goes to addresses[i] (0 for none).  0, or an error. */
-int vm_masm_relay(unsigned char *bytes, uint64_t place, const uint64_t *addresses, uint32_t count, int far);
+int vm_masm_relay(unsigned char *bytes, uint64_t place, const uint64_t *addresses, uint32_t count, int use_far);
 
 /*
  * Writes the calls of code that runs at place into bytes, the code's copy:
@@ -403,7 +403,7 @@ int vm_masm_relay(unsigned char *bytes, uint64_t place, const uint64_t *addresse
  * are those of the relay the calls go through (0 where there is none).  0, or
  * EINVAL when a call does not reach.
  */
-int vm_masm_link(const struct vm_masm_site *sites, uint32_t count, unsigned char *bytes, uint64_t place, uint64_t relay, int far);
+int vm_masm_link(const struct vm_masm_site *sites, uint32_t count, unsigned char *bytes, uint64_t place, uint64_t relay, int use_far);
 
 /*
  * Runs the code of every operation above on this machine and compares it with

@@ -258,7 +258,7 @@ static void riscv_compare(struct vm_masm *m, enum vm_masm_cond cond, unsigned rs
 static void riscv_farith(struct vm_masm *m, unsigned funct7, enum vm_masm_freg dst, enum vm_masm_freg a, enum vm_masm_freg b);
 static int riscv_call_args(struct vm_masm *m, uint32_t count, const struct vm_masm_arg *args);
 static int riscv_pair_reaches(uint64_t from, uint64_t to);
-static void riscv_relay_entry(struct vm_masm *m, uint64_t place, uint64_t address, int far);
+static void riscv_relay_entry(struct vm_masm *m, uint64_t place, uint64_t address, int use_far);
 
 /*
  * Gives the most machine code of one unit.
@@ -1603,9 +1603,9 @@ vm_masm_call_reach(void)
 size_t
 vm_masm_relay_size(
 	uint32_t count,
-	int far)
+	int use_far)
 {
-	if (far != 0)
+	if (use_far != 0)
 		return (size_t)count * RV_RELAY_FAR;
 	return (size_t)count * RV_RELAY_NEAR;
 }
@@ -1662,7 +1662,7 @@ vm_masm_relay(
 	uint64_t place,
 	const uint64_t *addresses,
 	uint32_t count,
-	int far)
+	int use_far)
 {
 	struct vm_masm m;
 	size_t size;
@@ -1670,10 +1670,10 @@ vm_masm_relay(
 	int error;
 
 	/* The entries in a buffer of their size. */
-	size = vm_masm_relay_size(count, far);
+	size = vm_masm_relay_size(count, use_far);
 	vm_masm_init(&m, size);
 	for (i = 0; i < count; i++)
-		riscv_relay_entry(&m, place + vm_masm_offset(&m), addresses[i], far);
+		riscv_relay_entry(&m, place + vm_masm_offset(&m), addresses[i], use_far);
 
 	/* Into the caller's bytes when they were all written. */
 	error = m.error;
@@ -1695,7 +1695,7 @@ vm_masm_link(
 	unsigned char *bytes,
 	uint64_t place,
 	uint64_t relay,
-	int far)
+	int use_far)
 {
 	uint64_t target;
 	uint64_t entry;
@@ -1705,7 +1705,7 @@ vm_masm_link(
 	uint32_t i;
 
 	/* The size of one entry of the relay. */
-	entry = vm_masm_relay_size(1U, far);
+	entry = vm_masm_relay_size(1U, use_far);
 	if (count != 0U && relay == 0U)
 		return EINVAL;
 
@@ -1757,7 +1757,7 @@ riscv_relay_entry(
 	struct vm_masm *m,
 	uint64_t place,
 	uint64_t address,
-	int far)
+	int use_far)
 {
 	size_t start;
 	uint64_t offset;
@@ -1770,13 +1770,13 @@ riscv_relay_entry(
 
 	/* No function: traps. */
 	if (address == 0U) {
-		while (vm_masm_offset(m) - start < vm_masm_relay_size(1U, far) && m->error == 0)
+		while (vm_masm_offset(m) - start < vm_masm_relay_size(1U, use_far) && m->error == 0)
 			vm_masm_put32(m, RV_EBREAK);
 		return;
 	}
 
 	/* The far form. */
-	if (far != 0) {
+	if (use_far != 0) {
 		riscv_li(m, RV_T6, (int64_t)address);
 		riscv_i(m, RV_OP_JALR, 0, RV_ZERO, RV_T6, 0);
 		while (vm_masm_offset(m) - start < RV_RELAY_FAR && m->error == 0)
@@ -2384,11 +2384,11 @@ riscv_branch_to(
 	vm_masm_label label)
 {
 	uint32_t word;
-	int far;
+	int use_far;
 
 	/* The long form: b<inverse> +8; jal zero, label. */
-	far = riscv_is_far(m, label);
-	if (far) {
+	use_far = riscv_is_far(m, label);
+	if (use_far) {
 		word = riscv_branch_word(funct3 ^ 1U, rs1, rs2, 8);
 		vm_masm_put32(m, word);
 		riscv_jump_to(m, label);

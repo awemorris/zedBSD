@@ -2012,7 +2012,7 @@ check_calls(
 	unsigned a;
 	unsigned slot;
 	unsigned count;
-	int far;
+	int use_far;
 	int failed;
 
 	/* A slot stored from every register and loaded into every temporary and RET. */
@@ -2032,10 +2032,10 @@ check_calls(
 	}
 
 	/* The result of a C function of 32 bits, compared, with the function reached straight and put in a register. */
-	for (far = 0; far < 2; far++) {
+	for (use_far = 0; use_far < 2; use_far++) {
 		check_case_init(&c, CHECK_CALL_INT, 4U);
-		c.far_call = far;
-		c.b = (enum vm_masm_reg)far;
+		c.far_call = use_far;
+		c.b = (enum vm_masm_reg)use_far;
 		failed = check_add(check, &c);
 		if (failed != 0)
 			return failed;
@@ -2077,7 +2077,7 @@ check_nested(
 	struct masm_check *check)
 {
 	struct masm_check_case c;
-	int far;
+	int use_far;
 	int failed;
 	int error;
 
@@ -2087,11 +2087,11 @@ check_nested(
 		return check_fail_error(check, error);
 
 	/* The outer code, with the inner reached straight and put in a register. */
-	for (far = 0; far < 2; far++) {
+	for (use_far = 0; use_far < 2; use_far++) {
 		check_case_init(&c, CHECK_NESTED, 4U);
-		c.far_call = far;
-		c.b = (enum vm_masm_reg)far;
-		c.number = (uint32_t)far;
+		c.far_call = use_far;
+		c.b = (enum vm_masm_reg)use_far;
+		c.number = (uint32_t)use_far;
 		failed = check_add(check, &c);
 		if (failed != 0)
 			return failed;
@@ -2511,7 +2511,7 @@ check_place(
 	void *relay;
 	uint64_t at;
 	size_t relay_size;
-	int far;
+	int use_far;
 	int error;
 
 	/* The labels. */
@@ -2519,7 +2519,7 @@ check_place(
 
 	/* The relay the calls of a machine that reaches nothing far go through, put before the code. */
 	relay = NULL;
-	far = 0;
+	use_far = 0;
 	relay_size = 0;
 	if (error == 0 && m->site_count != 0U) {
 		check_callees(check, addresses);
@@ -2528,10 +2528,10 @@ check_place(
 	if (error == 0 && relay_size != 0U) {
 		/* Far when the code was given no range, or a function is out of the near form's reach from the region's rest. */
 		at = (uint64_t)(uintptr_t)region->base + region->used;
-		far = vm_masm_relay_far(addresses, CHECK_CALLEES, at, (uint64_t)(uintptr_t)region->base + region->reserved);
+		use_far = vm_masm_relay_far(addresses, CHECK_CALLEES, at, (uint64_t)(uintptr_t)region->base + region->reserved);
 		if (m->place_high == 0U)
-			far = 1;
-		relay_size = vm_masm_relay_size(CHECK_CALLEES, far);
+			use_far = 1;
+		relay_size = vm_masm_relay_size(CHECK_CALLEES, use_far);
 
 		zeros = calloc(1U, relay_size);
 		if (zeros == NULL)
@@ -2540,7 +2540,7 @@ check_place(
 			error = vm_jit_region_put(region, zeros, relay_size, CHECK_ALIGN, CHECK_NOW, &relay);
 		free(zeros);
 		if (error == 0)
-			error = vm_masm_relay(relay, (uint64_t)(uintptr_t)relay, addresses, CHECK_CALLEES, far);
+			error = vm_masm_relay(relay, (uint64_t)(uintptr_t)relay, addresses, CHECK_CALLEES, use_far);
 	}
 
 	/* The code after what was put, and its calls. */
@@ -2548,7 +2548,7 @@ check_place(
 		error = vm_jit_region_put(region, m->bytes, m->size, CHECK_ALIGN, CHECK_NOW, place);
 	if (error == 0 && m->site_count != 0U) {
 		error = vm_masm_link(m->sites, m->site_count, *place, (uint64_t)(uintptr_t)*place,
-		    (uint64_t)(uintptr_t)relay, far);
+		    (uint64_t)(uintptr_t)relay, use_far);
 	}
 
 	/* The code is the region's now, or nowhere. */

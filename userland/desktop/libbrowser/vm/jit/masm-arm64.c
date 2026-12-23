@@ -1640,10 +1640,10 @@ vm_masm_call_reach(void)
 size_t
 vm_masm_relay_size(
 	uint32_t count,
-	int far)
+	int use_far)
 {
 	(void)count;
-	(void)far;
+	(void)use_far;
 	return 0;
 }
 
@@ -1676,13 +1676,13 @@ vm_masm_relay(
 	uint64_t place,
 	const uint64_t *addresses,
 	uint32_t count,
-	int far)
+	int use_far)
 {
 	(void)bytes;
 	(void)place;
 	(void)addresses;
 	(void)count;
-	(void)far;
+	(void)use_far;
 	return 0;
 }
 
@@ -1697,7 +1697,7 @@ vm_masm_link(
 	unsigned char *bytes,
 	uint64_t place,
 	uint64_t relay,
-	int far)
+	int use_far)
 {
 	uint64_t from;
 	uint32_t word;
@@ -1707,7 +1707,7 @@ vm_masm_link(
 
 	/* No relay is used. */
 	(void)relay;
-	(void)far;
+	(void)use_far;
 
 	/* Each call: the offset counts in instructions from the bl itself. */
 	for (i = 0; i < count; i++) {

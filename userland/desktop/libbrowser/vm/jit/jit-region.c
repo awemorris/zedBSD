@@ -131,7 +131,7 @@ vm_jit_region_reserve(
 	struct vm_jit_region *region,
 	uint64_t now_ns)
 {
-	const void *near;
+	const void *anchor;
 	void *memory;
 	size_t total;
 	uint64_t reach;
@@ -157,14 +157,14 @@ vm_jit_region_reserve(
 
 	/* Near the engine's own code, which is what the machine code calls. */
 	total = jit_round_up(region->limit, region->chunk_size);
-	near = (const void *)(uintptr_t)vm_jit_region_put;
+	anchor = (const void *)(uintptr_t)vm_jit_region_put;
 	reach = vm_masm_call_reach();
 	memory = NULL;
 	if (region->fail_test == VM_JIT_FAIL_RESERVE_DENIED) {
 		/* The tests' refusal of the system's policy. */
 		error = EACCES;
 	} else {
-		error = wb_os_code_reserve(total, near, reach, &memory);
+		error = wb_os_code_reserve(total, anchor, reach, &memory);
 	}
 
 	/* The system refuses code memory for good. */
@@ -1142,7 +1142,7 @@ jit_region_relay(
 	uint64_t at;
 	size_t relay_size;
 	size_t end;
-	int far;
+	int use_far;
 	int error;
 
 	/* No relay on a machine whose calls reach. */
@@ -1159,10 +1159,10 @@ jit_region_relay(
 
 	/* Its form, by whether every function is near from anywhere in the region's rest; the tests may ask for the far one. */
 	at = (uint64_t)(uintptr_t)region->base + region->used;
-	far = vm_masm_relay_far(calls->addresses, calls->address_count, at, (uint64_t)(uintptr_t)region->base + region->reserved);
+	use_far = vm_masm_relay_far(calls->addresses, calls->address_count, at, (uint64_t)(uintptr_t)region->base + region->reserved);
 	if (calls->far_call != 0)
-		far = 1;
-	relay_size = vm_masm_relay_size(calls->address_count, far);
+		use_far = 1;
+	relay_size = vm_masm_relay_size(calls->address_count, use_far);
 
 	/* Its room, then its entries written where it was put, which is still writable. */
 	zeros = calloc(1U, relay_size);
@@ -1172,7 +1172,7 @@ jit_region_relay(
 	free(zeros);
 	if (error != 0)
 		return error;
-	error = vm_masm_relay(place, (uint64_t)(uintptr_t)place, calls->addresses, calls->address_count, far);
+	error = vm_masm_relay(place, (uint64_t)(uintptr_t)place, calls->addresses, calls->address_count, use_far);
 	if (error != 0) {
 		vm_jit_region_note_dead(region, relay_size);
 		return EINVAL;
@@ -1180,7 +1180,7 @@ jit_region_relay(
 
 	/* The calls go through it from now on. */
 	region->relay = place;
-	region->relay_far = far;
+	region->relay_far = use_far;
 
 	/* Succeeded: the relay is in the region. */
 	return 0;

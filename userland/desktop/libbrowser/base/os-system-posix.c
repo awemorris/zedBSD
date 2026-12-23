@@ -361,7 +361,7 @@ os_code_map_near(
 	void *block;
 	unsigned side;
 	unsigned n;
-	int close;
+	int near_enough;
 
 	/* Nearer first, above near and then below it. */
 	for (n = 1U; n <= WB_OS_CODE_NEAR_TRIES; n++) {
@@ -383,8 +383,8 @@ os_code_map_near(
 			block = mmap((void *)hint, size, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | OS_CODE_MAP_FLAG, -1, 0);
 			if (block == MAP_FAILED)
 				continue;
-			close = os_code_near(block, size, anchor, window);
-			if (close)
+			near_enough = os_code_near(block, size, anchor, window);
+			if (near_enough)
 				return block;
 			(void)munmap(block, size);
 		}
