@@ -1510,15 +1510,18 @@ block_children(
 			continue;
 		}
 
-		/* A float shrinks to fit and goes to its side, no higher than where the next block would start. */
+		/* A float shrinks to fit and goes to its side, no higher than where the next block would start (margins that are the box's own put it no lower). */
 		if (child->floating != CSS_FLOAT_NONE) {
+			estimate = cursor + pending;
+			if (first && collapse_top)
+				estimate = cursor;
 			tree->origin_x = origin_x;
-			tree->origin_y = origin_y + cursor + pending;
+			tree->origin_y = origin_y + estimate;
 			error = layout_shrink_to_fit(tree, child, box->width);
 			tree->origin_x = origin_x;
 			tree->origin_y = origin_y;
 			if (error == 0)
-				error = layout_place_float(tree, child, cursor + pending, box->width);
+				error = layout_place_float(tree, child, estimate, box->width);
 			if (error != 0)
 				return error;
 			continue;
@@ -1592,11 +1595,11 @@ block_children(
 			child->y = cursor + block_collapse(pending, child_top);
 		}
 
-		/* A child that clears floats starts below them (its margins then no longer collapse through). */
+		/* A child that clears floats starts below them (its margin is then not the box's, but those of the empty blocks before it still are). */
 		if (child->y < clearance) {
 			child->y = clearance;
 			if (first && collapse_top)
-				box->collapsed_top = box->margin[CSS_TOP];
+				box->collapsed_top = block_collapse(box->margin[CSS_TOP], pending);
 		}
 
 		/* The children after this one are not the first to meet the box's top margin. */
