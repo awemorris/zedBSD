@@ -750,6 +750,7 @@ dom_element_add_attribute(
 	struct dom_attribute *attribute;
 	size_t capacity;
 	int is_style;
+	int is_form;
 
 	/* Grows the array when it is full. */
 	if (element->attribute_count == element->attribute_capacity) {
@@ -781,6 +782,11 @@ dom_element_add_attribute(
 	attribute->attr = NULL;
 	element->attribute_count++;
 	dom_attribute_barrier(&element->node, attribute);
+
+	/* A control may name its form by an id from now on. */
+	is_form = ns == DOM_NS_NONE && vm_string_equal_ascii(name, "form");
+	if (is_form)
+		element->node.document->form_named_seen = 1;
 
 	/* No-namespace additions outside a CSSOM update replace any prior precise inline model. */
 	if (ns == DOM_NS_NONE &&

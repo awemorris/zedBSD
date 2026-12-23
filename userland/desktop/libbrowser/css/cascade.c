@@ -1114,6 +1114,8 @@ static int cascade_svg_use(const struct dom_element *element);
 static unsigned cascade_change_scope(struct css_engine *engine, struct dom_element *element, int kind, const struct vm_string *attribute, struct dom_node *child, const struct vm_string *old_value);
 static void cascade_counted_mark(struct dom_element *element, unsigned features);
 static void cascade_form_mark(struct css_engine *engine, struct dom_element *element, int kind, const struct vm_string *attribute, struct dom_node *child, const struct vm_string *old_value);
+static void cascade_form_ids(struct css_engine *engine, struct dom_element *element, int kind, const struct vm_string *attribute, struct dom_node *child, const struct vm_string *old_value);
+static int cascade_form_id_below(struct dom_node *root, const struct vm_string *id);
 static void cascade_form_peers(struct css_engine *engine, struct dom_node *root, const struct dom_element *changed, const struct dom_element *form, int any_form, const struct vm_string *name);
 static void cascade_form_restyle(struct css_engine *engine, struct dom_element *element);
 static struct dom_node *cascade_form_next(struct dom_node *node, struct dom_node *root);
@@ -13086,8 +13088,10 @@ cascade_change_scope(
 	cascade_counted_mark(element, features);
 
 	/* What the controls of a form tell of each other (the default button, a group of radio buttons) is looked at from the elements in it. */
-	if ((features & CASCADE_FEATURE_FORM) != 0U)
+	if ((features & CASCADE_FEATURE_FORM) != 0U) {
 		cascade_form_mark(engine, element, kind, attribute, child, old_value);
+		cascade_form_ids(engine, element, kind, attribute, child, old_value);
+	}
 
 	/* What a change can make valid or invalid is looked at from the forms and the fieldsets around it, too. */
 	if ((features & CASCADE_FEATURE_VALIDITY) != 0U) {
@@ -13320,6 +13324,118 @@ cascade_form_mark(
 	}
 	if (by_checked && name != NULL)
 		cascade_form_peers(engine, root, element, NULL, 0, name);
+}
+
+/*
+ * Marks for a new style what an id that came into a tree, went out of it or
+ * changed can alter: a control that names its form by the id (its form
+ * attribute) can have another form now, as the first element with the id is
+ * the form.  The form it left is not known, so every submit button is looked
+ * at when a submit button names the id, and the radio buttons by their name.
+ */
+static void
+cascade_form_ids(
+	struct css_engine *engine,
+	struct dom_element *element,
+	int kind,
+	const struct vm_string *attribute,
+	struct dom_node *child,
+	const struct vm_string *old_value)
+{
+	struct dom_node *root;
+	struct dom_node *node;
+	struct dom_element *x;
+	struct vm_string *reference;
+	struct vm_string *name;
+	struct vm_string *previous_name;
+	const struct vm_string *before;
+	const struct vm_string *now;
+	int control;
+	int named;
+	int submits;
+	int unknown;
+
+	/* No control names its form in most documents. */
+	if (!element->node.document->form_named_seen)
+		return;
+
+	/* The ids: of the subtree that came or went, or the one before and the one now (not known: any id can be one of them). */
+	before = NULL;
+	now = NULL;
+	unknown = 0;
+	if (kind == DOM_CHANGE_CHILDREN) {
+		if (child == NULL)
+			unknown = 1;
+		else if (child->type != DOM_ELEMENT || !cascade_form_id_below(child, NULL))
+			return;
+	} else if (kind == DOM_CHANGE_ATTRIBUTE && (attribute == NULL || vm_string_equal_ascii(attribute, "id"))) {
+		now = dom_attribute_ascii(element, "id");
+		if (old_value == NULL)
+			unknown = 1;
+		else if (old_value != dom_attribute_absent)
+			before = old_value;
+	} else {
+		return;
+	}
+
+	/* The tree the element is in, whose controls that name one of the ids are looked at. */
+	root = &element->node;
+	while (root->parent != NULL)
+		root = root->parent;
+	submits = 0;
+	previous_name = NULL;
+	for (node = root; node != NULL; node = cascade_form_next(node, root)) {
+		if (node->type != DOM_ELEMENT)
+			continue;
+		x = (struct dom_element *)node;
+		if (!dom_form_listed(x))
+			continue;
+		reference = dom_attribute_ascii(x, "form");
+		if (reference == NULL || reference->length == 0)
+			continue;
+		named = unknown;
+		if (!named && kind == DOM_CHANGE_CHILDREN)
+			named = cascade_form_id_below(child, reference);
+		if (!named && before != NULL)
+			named = vm_string_equal(before, reference);
+		if (!named && now != NULL)
+			named = vm_string_equal(now, reference);
+		if (!named)
+			continue;
+
+		/* A radio button's group, once for a run of buttons of one name. */
+		control = dom_control_kind(x);
+		if (control == DOM_CONTROL_SUBMIT)
+			submits = 1;
+		name = dom_attribute_ascii(x, "name");
+		if (control == DOM_CONTROL_RADIO && name != NULL && (previous_name == NULL || !vm_string_equal(name, previous_name))) {
+			cascade_form_peers(engine, root, NULL, NULL, 0, name);
+			previous_name = name;
+		}
+	}
+	if (submits)
+		cascade_form_peers(engine, root, NULL, NULL, 1, NULL);
+}
+
+/* Tells whether an element of a subtree has an id (NULL: any but the empty one). */
+static int
+cascade_form_id_below(
+	struct dom_node *root,
+	const struct vm_string *id)
+{
+	struct dom_node *node;
+	struct vm_string *own;
+
+	for (node = root; node != NULL; node = cascade_form_next(node, root)) {
+		if (node->type != DOM_ELEMENT)
+			continue;
+		own = dom_attribute_ascii((struct dom_element *)node, "id");
+		if (own == NULL || own->length == 0)
+			continue;
+		if (id == NULL || vm_string_equal(own, id))
+			return 1;
+	}
+	return 0;
 }
 
 /*
