@@ -35,7 +35,9 @@ programs differ only in their `main`, which names the defaults to apply
 (`driver/ccd_c89.c` and its siblings). An argument `@file` of a driver
 program, and of `ar`, is replaced by the arguments written in the file, by
 the rules of GCC's response files; `cpp`, `as` and `ld` take no such
-arguments.
+arguments. When the file cannot be opened the argument stays an operand, and an
+operand that names no file is an error even in a command that would not use it
+(`cc -c @missing`), so that a build notices a response file that was not made.
 
 `cc` does not start `cpp`, `as` or `ld`. It calls their code as libraries in
 its own process, and the text and the objects it passes between the stages

@@ -594,7 +594,7 @@ static void keep_line(struct pp_state *pp, const struct zc_loc *loc, struct zc_b
 static int collect_line(struct pp_state *pp, struct zc_vec *tokens);
 static int skipping(const struct pp_state *pp);
 static int open_include(struct pp_state *pp, const char *name, int angled, size_t start, const struct zc_loc *loc);
-static void warn_missing_newline(struct pp_state *pp, const struct pp_source *source);
+static void report_missing_newline(struct pp_state *pp, const struct pp_source *source);
 static char *search_include(struct pp_state *pp, const char *name, int angled, size_t start, int *system, int *standard, size_t *found_at);
 static int freestanding_header(const char *name);
 static void open_next_forced(struct pp_state *pp);
@@ -891,7 +891,7 @@ pp_open_memory(
 	}
 
 	/* Reports a last line without its new-line when the options ask for it. */
-	warn_missing_newline(pp, pp->source);
+	report_missing_newline(pp, pp->source);
 
 	/* Fixes the translation date and time that __DATE__ and __TIME__ stand for. */
 	set_date_time(pp);
@@ -2798,7 +2798,7 @@ open_include(
 	child->next_search = found_at;
 
 	/* Reports a last line without its new-line, now that the file is known to be a system header or not. */
-	warn_missing_newline(pp, child);
+	report_missing_newline(pp, child);
 	pp->source = child;
 	if (pp->keep_file_changes != 0 && child->drop_text == 0) {
 		struct pp_file_change *change;
@@ -2819,20 +2819,20 @@ open_include(
 }
 
 /*
- * Warns under -pedantic or -Wnewline-eof about a file that does not end in a
- * new-line.
+ * Reports a file that does not end in a new-line: a warning under -pedantic
+ * or -Wnewline-eof, an error under -pedantic-errors or -Werror=newline-eof.
  *
  * The standard asks for the new-line (C90 5.1.1.2) but for no diagnostic,
  * and the text is read as if it had one, so other compilers say nothing by
- * default; -pedantic-errors makes no error of it.  A system header is not
- * the user's to change.
+ * default.  A system header is not the user's to change.
  */
 static void
-warn_missing_newline(
+report_missing_newline(
 	struct pp_state *pp,
 	const struct pp_source *source)
 {
 	struct zc_loc loc;
+	int is_error;
 
 	/* Most files end in one. */
 	if (source->lacks_newline == 0)
@@ -2842,15 +2842,29 @@ warn_missing_newline(
 	if (source->system != 0)
 		return;
 
-	/* -Wno-newline-eof takes the question back; without either word it is a part of -pedantic. */
+	/* -w hides it even where it would be an error, as in Clang: it is a warning that was made one. */
+	if (pp->diag->warnings_suppressed != 0)
+		return;
+
+	/* -Wno-newline-eof takes the question back; when no option names it, it is a part of -pedantic. */
 	if (pp->options->warn_newline_eof < 0)
 		return;
 	if (pp->options->warn_newline_eof == 0 && pp->options->pedantic == 0)
 		return;
 
+	/* -pedantic-errors makes an error of what it asks for itself; -Wnewline-eof asks for a warning, with it too. */
+	is_error = 0;
+	if (pp->options->warn_newline_eof == 2)
+		is_error = 1;
+	else if (pp->options->warn_newline_eof == 0 && pp->options->pedantic_errors != 0)
+		is_error = 1;
+
 	/* The place is the end of the last line, where the new-line was added. */
 	loc = pp_source_loc(source, source->length - 1);
-	zc_warning(pp->diag, &loc, "no newline at end of file");
+	if (is_error != 0)
+		zc_error(pp->diag, &loc, "no newline at end of file");
+	else
+		zc_warning(pp->diag, &loc, "no newline at end of file");
 }
 
 /*

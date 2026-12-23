@@ -50,6 +50,7 @@ enum flag_action {
 	FLAG_ANSI,
 	FLAG_PEDANTIC,
 	FLAG_PEDANTIC_ERRORS,
+	FLAG_NO_PEDANTIC,
 	FLAG_NO_WARNINGS,
 	FLAG_WARN_ALL,
 	FLAG_WARNINGS_ARE_ERRORS,
@@ -79,6 +80,8 @@ enum flag_action {
 	FLAG_NO_TRIGRAPHS,
 	FLAG_WARN_NEWLINE_EOF,
 	FLAG_NO_WARN_NEWLINE_EOF,
+	FLAG_NEWLINE_EOF_IS_ERROR,
+	FLAG_NEWLINE_EOF_IS_NO_ERROR,
 	FLAG_WARN_UNKNOWN_PRAGMAS,
 	FLAG_NO_WARN_UNKNOWN_PRAGMAS,
 	FLAG_SYNTAX_ONLY,
@@ -322,6 +325,8 @@ static const struct flag_entry flag_table[] = {
 	{ "-ansi", FLAG_ANSI },
 	{ "-pedantic", FLAG_PEDANTIC },
 	{ "-pedantic-errors", FLAG_PEDANTIC_ERRORS },
+	{ "-Wpedantic", FLAG_PEDANTIC },
+	{ "-Wno-pedantic", FLAG_NO_PEDANTIC },
 	{ "-w", FLAG_NO_WARNINGS },
 	{ "-Wall", FLAG_WARN_ALL },
 	{ "-Werror", FLAG_WARNINGS_ARE_ERRORS },
@@ -353,6 +358,8 @@ static const struct flag_entry flag_table[] = {
 	{ "-fno-trigraphs", FLAG_NO_TRIGRAPHS },
 	{ "-Wnewline-eof", FLAG_WARN_NEWLINE_EOF },
 	{ "-Wno-newline-eof", FLAG_NO_WARN_NEWLINE_EOF },
+	{ "-Werror=newline-eof", FLAG_NEWLINE_EOF_IS_ERROR },
+	{ "-Wno-error=newline-eof", FLAG_NEWLINE_EOF_IS_NO_ERROR },
 	{ "-Wunknown-pragmas", FLAG_WARN_UNKNOWN_PRAGMAS },
 	{ "-Wno-unknown-pragmas", FLAG_NO_WARN_UNKNOWN_PRAGMAS },
 	{ "-fsyntax-only", FLAG_SYNTAX_ONLY }
@@ -1764,6 +1771,10 @@ apply_flag(
 		options->pedantic = 1;
 		options->pedantic_errors = 1;
 		break;
+	case FLAG_NO_PEDANTIC:
+		options->pedantic = 0;
+		options->pedantic_errors = 0;
+		break;
 	case FLAG_NO_WARNINGS:
 		options->no_warnings = 1;
 		break;
@@ -1854,10 +1865,20 @@ apply_flag(
 		options->trigraphs = 0;
 		break;
 	case FLAG_WARN_NEWLINE_EOF:
-		options->warn_newline_eof = 1;
+		/* The warning that -Werror=newline-eof made an error stays one. */
+		if (options->warn_newline_eof != 2)
+			options->warn_newline_eof = 1;
 		break;
 	case FLAG_NO_WARN_NEWLINE_EOF:
 		options->warn_newline_eof = -1;
+		break;
+	case FLAG_NEWLINE_EOF_IS_ERROR:
+		options->warn_newline_eof = 2;
+		break;
+	case FLAG_NEWLINE_EOF_IS_NO_ERROR:
+		/* It takes back -Werror=newline-eof and asks for no warning itself. */
+		if (options->warn_newline_eof == 2)
+			options->warn_newline_eof = 1;
 		break;
 	case FLAG_WARN_UNKNOWN_PRAGMAS:
 		options->warn_unknown_pragmas = 1;

@@ -836,7 +836,22 @@ does not end in a newline.
 .B \-pedantic-errors
 Like
 .BR \-pedantic ,
-but report the extensions as errors.
+but report the extensions, and the missing newline, as errors.
+With
+.B \-Wnewline-eof
+too, wherever it stands, the missing newline is a warning.
+.TP
+.B \-Wpedantic
+The same as
+.BR \-pedantic .
+.TP
+.B \-Wno-pedantic
+Take back an earlier
+.B \-pedantic
+or
+.BR \-pedantic-errors ,
+and with it everything that the option changed.
+The last of the options wins.
 .TP
 .B \-w
 Do not show any warning.
@@ -882,6 +897,23 @@ or
 .B \-pedantic-errors
 either.
 The last of the two options wins.
+.TP
+.B \-Werror=newline-eof
+Report such a file as an error.
+A later
+.B \-Wnewline-eof
+does not change that, and a later
+.B \-Wno-newline-eof
+does.
+.TP
+.B \-Wno-error=newline-eof
+Make an earlier
+.B \-Werror=newline-eof
+the same as
+.BR \-Wnewline-eof .
+It has no other effect: under
+.B \-Werror
+the warning is still an error.
 .TP
 .B \-Wunknown-pragmas
 Warn about each
@@ -1757,6 +1789,7 @@ and
 .BR \-fsyntax\-only .
 .B \-Werror
 makes no error of these warnings.
+A file that does not exist is an error, though, whether or not it would be used.
 .PP
 The operands are taken in the order they are written.
 The objects made from sources and the files for the linker are linked in that
@@ -1816,7 +1849,7 @@ One command reads at most 2000 files, which hold at most 64 MiB together: a
 file that names itself is an error.
 .PP
 An argument whose file cannot be opened is taken as it is written, so it is an
-operand with that name.
+operand with that name, and an error when there is no file of that name either.
 A file that opens but cannot be read, such as a directory, and one that has a
 NUL character are usage errors.
 .SH ENVIRONMENT

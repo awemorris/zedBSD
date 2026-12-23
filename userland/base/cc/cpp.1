@@ -507,10 +507,24 @@ and a file (not a system header) whose last line does not end in a newline.
 .B \-pedantic-errors
 As
 .BR \-pedantic ,
-and make those diagnostics errors, apart from the ones about the number of
-.B #line
-and about the newline at the end of a file, which stay warnings.
+and make those diagnostics errors, apart from the one about the number of
+.BR #line ,
+which stays a warning, and the one about the newline at the end of a file when
+.B \-Wnewline-eof
+is given too.
 It also makes the warning about the incompatible redefinition of a macro an error.
+.TP
+.B \-Wpedantic
+The same as
+.BR \-pedantic .
+.TP
+.B \-Wno-pedantic
+Take back an earlier
+.B \-pedantic
+or
+.BR \-pedantic-errors ,
+and with it everything that the option changed.
+The last of the options wins.
 .TP
 .B \-w
 Do not write warnings.
@@ -532,6 +546,23 @@ or
 .B \-pedantic-errors
 either.
 The last of the two options wins.
+.TP
+.B \-Werror=newline-eof
+Report such a file as an error.
+A later
+.B \-Wnewline-eof
+does not change that, and a later
+.B \-Wno-newline-eof
+does.
+.TP
+.B \-Wno-error=newline-eof
+Make an earlier
+.B \-Werror=newline-eof
+the same as
+.BR \-Wnewline-eof .
+It has no other effect: under
+.B \-Werror
+the warning is still an error.
 .TP
 .BI \-target " name"
 .TQ

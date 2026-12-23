@@ -746,6 +746,11 @@ test_complex_conjugate(void)
 		"}\n",
 		NULL
 	};
+	static const char in_system_header[] =
+		"# 1 \"system.h\" 1 3\n"
+		"#define CONJUGATE(z) (~(z))\n"
+		"# 2 \"user.c\" 2\n"
+		"double _Complex f(double _Complex z) { return CONJUGATE(z); }\n";
 	struct fe_test_unit unit;
 	const char *declarations;
 	int exit_status;
@@ -778,6 +783,15 @@ test_complex_conjugate(void)
 	fe_test_parse(&unit);
 	CHECK_U64(fe_test_error_count(&unit), 0);
 	CHECK(fe_test_diag_contains(&unit, "ISO C17 does not support '~' for the conjugate of a complex number"));
+	fe_test_close(&unit);
+
+	/* It says nothing of an operator that a macro of a system header holds; the flag 3 of a line marker makes the lines after it such a header. */
+	status = open_standard(&unit, in_system_header, FE_TEST_PEDANTIC | FE_TEST_NO_CODEGEN, FE_STD_C17);
+	if (status != 0)
+		return;
+	fe_test_parse(&unit);
+	CHECK_U64(fe_test_error_count(&unit), 0);
+	CHECK(!fe_test_diag_contains(&unit, "conjugate"));
 	fe_test_close(&unit);
 }
 

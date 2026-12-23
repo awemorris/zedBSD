@@ -1282,6 +1282,20 @@ test_c89_defaults(void)
 	CHECK_I64(status, 0);
 	CHECK_I64(session.options.pedantic, 1);
 	session_stop(&session);
+
+	/* -Wno-pedantic turns the warnings off, and -Wpedantic is -pedantic. */
+	session_start(&session, CCD_UTILITY_C89);
+	status = session_parse(&session, "-c -pedantic-errors -Wno-pedantic a.c");
+	CHECK_I64(status, 0);
+	CHECK_I64(session.options.pedantic, 0);
+	CHECK_I64(session.options.pedantic_errors, 0);
+	session_stop(&session);
+	session_start(&session, CCD_UTILITY_CC);
+	status = session_parse(&session, "-c -Wpedantic a.c");
+	CHECK_I64(status, 0);
+	CHECK_I64(session.options.pedantic, 1);
+	CHECK_I64(session.options.pedantic_errors, 0);
+	session_stop(&session);
 }
 
 /* Checks that the finish of the options accepts C99 and C17, which the front end translates. */
@@ -3565,7 +3579,10 @@ test_assembler_words_end_to_end(void)
 static void
 test_warnings_as_errors_end_to_end(void)
 {
+	static const char *const modes[] = { "-c", "-S", "-E", "-fsyntax-only", "-M" };
+	char command[PATH_MAX_TEST];
 	const char *host_bin;
+	size_t index;
 	int status;
 
 	/* Without the tools there is nothing to run. */
@@ -3620,6 +3637,7 @@ test_warnings_as_errors_end_to_end(void)
 	CHECK_I64(status, 0);
 	CHECK_I64(extra_has("err.txt", "warning: en3.o: the file is unused"), 1);
 	CHECK_I64(extra_exists("eo2.o"), 1);
+	write_file_in_run("extra/libno.a", "!<arch>\n");
 	status = run_in_extra(host_bin, "cc", "-S en3.o eo.c libno.a -o eo2.s");
 	CHECK_I64(status, 0);
 	CHECK_I64(extra_exists("eo2.s"), 1);
@@ -3630,6 +3648,29 @@ test_warnings_as_errors_end_to_end(void)
 	CHECK_I64(status, 2);
 	CHECK_I64(extra_has("err.txt", "more than one source file"), 1);
 	CHECK_I64(extra_exists("eo3.o"), 0);
+
+	/* A file that is not there is an error, whatever stage the command stops at; the source beside it still gets its output. */
+	for (index = 0; index < ZC_COUNTOF(modes); index++) {
+		snprintf(command, sizeof(command), "%s missing.o", modes[index]);
+		status = run_in_extra(host_bin, "cc", command);
+		CHECK_I64(status, 1);
+		CHECK_I64(extra_has("err.txt", "error: missing.o: "), 1);
+		CHECK_I64(extra_has("err.txt", "unused"), 0);
+	}
+
+	status = run_in_extra(host_bin, "cc", "-c -w missing.o");
+	CHECK_I64(status, 1);
+	status = run_in_extra(host_bin, "cc", "-c eo.c missing.o -o eo4.o");
+	CHECK_I64(status, 1);
+	CHECK_I64(extra_exists("eo4.o"), 1);
+	status = run_in_extra(host_bin, "cc", "-S missing.s");
+	CHECK_I64(status, 1);
+	CHECK_I64(extra_has("err.txt", "error: missing.s: "), 1);
+
+	/* A directory is there. */
+	status = run_in_extra(host_bin, "cc", "-c .");
+	CHECK_I64(status, 0);
+	CHECK_I64(extra_has("err.txt", "warning: .: the file is unused"), 1);
 
 	/* A .s has no use before the assembler: the warning of that stays one too. */
 	write_file_in_run("extra/es.s", "\t.text\n");
@@ -3655,13 +3696,13 @@ test_warnings_as_errors_end_to_end(void)
 	CHECK_I64(extra_exists("lw.o"), 1);
 }
 
-/* Checks -Wnewline-eof and -Wno-newline-eof in cc and cpp: the later word wins, and over -pedantic too. */
+/* Checks the options about a missing new-line in cc and cpp: which of them make a warning (1) or an error (2) of it, and which nothing (0). */
 static void
 test_newline_eof_end_to_end(void)
 {
 	static const struct {
 		const char *words;
-		int warns;
+		int expected;
 	} cases[] = {
 		{ "nl.c", 0 },
 		{ "-pedantic nl.c", 1 },
@@ -3671,14 +3712,32 @@ test_newline_eof_end_to_end(void)
 		{ "-pedantic-errors -Wno-newline-eof nl.c", 0 },
 		{ "-Wno-newline-eof -Wnewline-eof nl.c", 1 },
 		{ "-Wnewline-eof -Wno-newline-eof nl.c", 0 },
-		{ "-Wnewline-eof -w nl.c", 0 }
+		{ "-Wnewline-eof -w nl.c", 0 },
+		{ "-Wpedantic nl.c", 1 },
+		{ "-Wpedantic -Wno-pedantic nl.c", 0 },
+		{ "-Wno-pedantic -pedantic nl.c", 1 },
+		{ "-pedantic-errors nl.c", 2 },
+		{ "-pedantic-errors -Wno-pedantic nl.c", 0 },
+		{ "-pedantic-errors -Wnewline-eof nl.c", 1 },
+		{ "-pedantic-errors -Wno-error=newline-eof nl.c", 2 },
+		{ "-pedantic-errors -w nl.c", 0 },
+		{ "-Werror=newline-eof nl.c", 2 },
+		{ "-Werror=newline-eof -Wnewline-eof nl.c", 2 },
+		{ "-Werror=newline-eof -Wno-newline-eof nl.c", 0 },
+		{ "-Wno-newline-eof -Werror=newline-eof nl.c", 2 },
+		{ "-Werror=newline-eof -Wno-error=newline-eof nl.c", 1 },
+		{ "-pedantic-errors -Werror=newline-eof -Wno-error=newline-eof nl.c", 1 },
+		{ "-Wno-error=newline-eof nl.c", 0 },
+		{ "-Werror=newline-eof -w nl.c", 0 }
 	};
 	static const char *const tools[] = { "cc -E", "cpp" };
 	char command[PATH_MAX_TEST];
 	const char *host_bin;
 	size_t tool;
 	size_t index;
+	int expected_status;
 	int warns;
+	int fails;
 	int status;
 
 	/* Without the tools there is nothing to run. */
@@ -3696,11 +3755,17 @@ test_newline_eof_end_to_end(void)
 		for (index = 0; index < ZC_COUNTOF(cases); index++) {
 			snprintf(command, sizeof(command), "'%s'/%s --target=x86_64 -nostdinc %s > out.txt 2> err.txt", host_bin, tools[tool], cases[index].words);
 			status = run_command_in_extra(command);
-			CHECK_I64(status, 0);
 			warns = extra_has("err.txt", "nl.h:1:8: warning: no newline at end of file");
-			if (warns != cases[index].warns)
+			fails = extra_has("err.txt", "nl.h:1:8: error: no newline at end of file");
+			if (warns + 2 * fails != cases[index].expected)
 				printf("  %s %s\n", tools[tool], cases[index].words);
-			CHECK_I64(warns, cases[index].warns);
+			CHECK_I64(warns + 2 * fails, cases[index].expected);
+
+			/* Only an error fails the command. */
+			expected_status = 0;
+			if (cases[index].expected == 2)
+				expected_status = 1;
+			CHECK_I64(status, expected_status);
 		}
 	}
 
@@ -3708,6 +3773,11 @@ test_newline_eof_end_to_end(void)
 	status = run_in_extra(host_bin, "cc", "-Werror -Wnewline-eof -nostdinc -c nl.c -o nl.o");
 	CHECK_I64(status, 1);
 	CHECK_I64(extra_has("err.txt", "error: no newline at end of file"), 1);
+	CHECK_I64(extra_exists("nl.o"), 0);
+
+	/* So does the word for this one, and no object is made. */
+	status = run_in_extra(host_bin, "cc", "-Werror=newline-eof -nostdinc -c nl.c -o nl.o");
+	CHECK_I64(status, 1);
 	CHECK_I64(extra_exists("nl.o"), 0);
 }
 
@@ -3745,10 +3815,16 @@ test_response_files_end_to_end(void)
 	CHECK_I64(status, 0);
 	CHECK_I64(extra_exists("rf2.o"), 1);
 
-	/* A file that is not there is an operand with that name. */
+	/* A file that is not there is an operand with that name, which is not there either. */
 	status = run_in_extra(host_bin, "cc", "-c @rf-missing");
+	CHECK_I64(status, 1);
+	CHECK_I64(extra_has("err.txt", "error: @rf-missing: "), 1);
+
+	/* An operand of that name that is there is only unused. */
+	write_file_in_run("extra/@rf-none", "");
+	status = run_in_extra(host_bin, "cc", "-c @rf-none");
 	CHECK_I64(status, 0);
-	CHECK_I64(extra_has("err.txt", "@rf-missing"), 1);
+	CHECK_I64(extra_has("err.txt", "warning: @rf-none: the file is unused"), 1);
 
 	/* One that names itself, and a directory, are usage errors. */
 	status = run_in_extra(host_bin, "cc", "-c @rf-self");
@@ -3889,6 +3965,7 @@ test_link_words_end_to_end(void)
 	write_file_in_run("extra/lu.c", "int lk(void);\nint lu(void) { return lk(); }\nint lv(void) { return 1; }\nint _start(void) { return lu(); }\n");
 	write_file_in_run("extra/lf.c", "int lk(void) { return 2; }\n");
 	write_file_in_run("extra/lu.map", "{ global: lu; local: *; };\n");
+	write_file_in_run("extra/lu.list", "lu\n");
 	status = run_in_extra(host_bin, "cc", "-c -fPIC lu.c lf.c");
 	CHECK_I64(status, 0);
 	status = run_in_extra(host_bin, "cc", "-nostdlib -shared -o liblf.so lf.o");
@@ -3901,6 +3978,9 @@ test_link_words_end_to_end(void)
 	expect_link_reproduced(host_bin, "-shared -R /opt/a -R /opt/b -Wl,-z,stack-size=0x8000 lu.o lf.o", "lg.so", " -rpath /opt/a:/opt/b ");
 	expect_link_reproduced(host_bin, "-rdynamic -s -Wl,-Map,lh.map lu.o lf.o", "lh", " --export-dynamic -Map lh.map lu.o lf.o\n");
 	expect_link_reproduced(host_bin, "-static lu.o -Wl,--gc-sections lf.o", "li", " lu.o --gc-sections lf.o\n");
+
+	/* The linker keeps the names of these files in memory of its own, which the driver gives back: the address sanitizer of the tools fails the command otherwise. */
+	expect_link_reproduced(host_bin, "-Wl,--export-dynamic-symbol-list=lu.list lu.o lf.o", "ln", " --export-dynamic-symbol-list=lu.list lu.o lf.o\n");
 
 	/* A relocatable object shows the archive it takes, with the shared object beside it, whether -r is the driver's word or the linker's. */
 	status = run_in_extra(host_bin, "cc", "-c -fPIC lf.c -o liblf.a");

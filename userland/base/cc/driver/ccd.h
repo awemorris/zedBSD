@@ -175,7 +175,7 @@ struct ccd_options {
 	int link_kind_given;		/* 1 when -static, -shared, -pie or -B chose link_kind; 0 when it is the default */
 	const char *default_flags;	/* the platform's default target options (words separated by spaces), read before the command line; "" for none */
 	int openmp;			/* 1 after the last of -fopenmp and -fno-openmp was -fopenmp; 0 by default.  Passed on to the preprocessor, the front end, the module and the link only when the driver's OpenMP switch is on */
-	int warn_newline_eof;		/* 1 after -Wnewline-eof, -1 after -Wno-newline-eof, the last one winning; 0 when neither was given: -pedantic decides */
+	int warn_newline_eof;		/* 2 after -Werror=newline-eof, 1 after -Wnewline-eof, -1 after -Wno-newline-eof, the last one winning; 0 when none was given: -pedantic and -pedantic-errors decide */
 	int warn_unknown_pragmas;	/* -1 when neither -Wunknown-pragmas nor -Wno-unknown-pragmas was given (no warning; -Wall does not imply it), 0 after -Wno-unknown-pragmas, 1 after -Wunknown-pragmas, the last one winning; -1 from ccd_options_init once the option is read (until then ccd_options_init leaves it 0 and nothing reads it) */
 };
 

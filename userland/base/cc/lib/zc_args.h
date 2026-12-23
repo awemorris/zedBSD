@@ -9,8 +9,7 @@
  * Response files: an argument @file of a command stands for the arguments
  * written in the file.
  *
- * The files are read by the rules that the manuals of GCC and of the GNU
- * binary utilities give:
+ * The files are read by the rules that the manual of GCC gives:
  *
  * - the arguments are separated by white space;
  * - an argument with white space in it is written in single or double quotes;

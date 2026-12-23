@@ -296,8 +296,10 @@ read_text(
 	capacity = READ_SIZE;
 	length = 0;
 	text = malloc(capacity);
-	if (text == NULL)
-		goto no_memory;
+	if (text == NULL) {
+		snprintf(expansion->error, expansion->error_size, "response file `%s': out of memory", name);
+		return NULL;
+	}
 
 	/* Reads until nothing comes, keeping a byte for the NUL. */
 	for (;;) {
@@ -314,8 +316,11 @@ read_text(
 		/* Doubles a full buffer. */
 		if (length == capacity - 1) {
 			larger = realloc(text, capacity * 2);
-			if (larger == NULL)
-				goto no_memory;
+			if (larger == NULL) {
+				snprintf(expansion->error, expansion->error_size, "response file `%s': out of memory", name);
+				goto failed;
+			}
+
 			text = larger;
 			capacity *= 2;
 		}
@@ -340,8 +345,6 @@ read_text(
 	expansion->bytes += length;
 	return text;
 
-no_memory:
-	snprintf(expansion->error, expansion->error_size, "response file `%s': out of memory", name);
 failed:
 	free(text);
 	return NULL;

@@ -19,6 +19,7 @@
 #include <string.h>
 #include <stdint.h>
 #include <stdarg.h>
+#include <unistd.h>
 
 #include "lib/zc.h"
 #include "lib/zc_args.h"
@@ -75,7 +76,7 @@ struct link_command {
 
 static int only_headers(const struct ccd_options *options);
 static int warn_no_lto(const struct ccd_options *options, struct zc_diag *diag);
-static void warn_unused_operand(const struct ccd_operand *operand, const char *reason, struct zc_diag *diag);
+static int report_unused_operand(const struct ccd_operand *operand, const char *reason, struct zc_diag *diag);
 static int process_operand(const struct ccd_options *options, const struct ccd_target_paths *paths, const struct ccd_operand *operand, int single_file, struct zc_vec *link_objects, struct zc_diag *diag);
 static struct pp_state *open_preprocessor(const struct ccd_options *options, const struct ccd_target_paths *paths, const char *path, enum ccd_language language, struct pp_options *pp_options, struct zc_diag *diag);
 static int compile_to_assembly(const struct ccd_options *options, struct pp_state *pp, const char *path, struct zc_buf *assembly, struct zc_diag *diag);
@@ -377,20 +378,39 @@ warn_no_lto(
 	return 0;
 }
 
-/* Warns that the command has no use for an operand.  That is no fault of a source, so -Werror makes no error of it. */
-static void
-warn_unused_operand(
+/*
+ * Reports an operand that the command has no use for: 0 after a warning, or
+ * -1 after an error when there is no such file.
+ *
+ * A name that stands for nothing is a mistake of the command line, most often
+ * a response file that was not made, and a command that did nothing must not
+ * pass for one that worked.  A file that is there is no fault of a source, so
+ * -Werror makes no error of the warning.
+ */
+static int
+report_unused_operand(
 	const struct ccd_operand *operand,
 	const char *reason,
 	struct zc_diag *diag)
 {
 	int warnings_are_errors;
+	int missing;
+
+	/* Nothing will open the file, so its name is looked up here. */
+	missing = access(operand->text, F_OK);
+	if (missing != 0) {
+		zc_error(diag, NULL, "%s: %s", operand->text, strerror(errno));
+		return -1;
+	}
 
 	/* The warning stays one whatever -Werror says of the others. */
 	warnings_are_errors = diag->warnings_are_errors;
 	diag->warnings_are_errors = 0;
 	zc_warning(diag, NULL, "%s: %s", operand->text, reason);
 	diag->warnings_are_errors = warnings_are_errors;
+
+	/* Succeeded: the file is there, and the command goes on without it. */
+	return 0;
 }
 
 /* Takes one file operand through the stages the mode asks for; 0 or -1. */
@@ -411,9 +431,10 @@ process_operand(
 
 	/* A file for the linker has no stage before the link; it is unused when there is no link. */
 	if (language == CCD_LANG_LINKER_INPUT) {
-		if (options->mode != CCD_MODE_LINK)
-			warn_unused_operand(operand, "the file is unused because the link is not done", diag);
-		return 0;
+		if (options->mode == CCD_MODE_LINK)
+			return 0;
+		status = report_unused_operand(operand, "the file is unused because the link is not done", diag);
+		return status;
 	}
 
 	/* A header is checked and makes no object. */
@@ -1482,20 +1503,20 @@ process_assembly_operand(
 
 	/* -S has nothing to do for a plain .s, which is already assembly. */
 	if (options->mode == CCD_MODE_ASSEMBLY && language == CCD_LANG_ASM) {
-		warn_unused_operand(operand, "the file is already assembly: -S does nothing", diag);
-		return 0;
+		status = report_unused_operand(operand, "the file is already assembly: -S does nothing", diag);
+		return status;
 	}
 
 	/* -fsyntax-only has nothing to check in a plain .s. */
 	if (options->mode == CCD_MODE_SYNTAX && language == CCD_LANG_ASM) {
-		warn_unused_operand(operand, "the file is assembly: -fsyntax-only does nothing", diag);
-		return 0;
+		status = report_unused_operand(operand, "the file is assembly: -fsyntax-only does nothing", diag);
+		return status;
 	}
 
 	/* -E has nothing to do for a plain .s. */
 	if (options->mode == CCD_MODE_PREPROCESS && language == CCD_LANG_ASM) {
-		warn_unused_operand(operand, "the file is not preprocessed: -E does nothing", diag);
-		return 0;
+		status = report_unused_operand(operand, "the file is not preprocessed: -E does nothing", diag);
+		return status;
 	}
 
 	/* -E and -S write a .S preprocessed, which is its assembly text, as other compilers do. */
