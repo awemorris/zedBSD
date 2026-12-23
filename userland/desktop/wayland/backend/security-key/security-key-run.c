@@ -917,12 +917,23 @@ sk_race_failure(
 		return SK_RESTART;
 	}
 
-	/* The key's own wait for the touch ended. */
-	if (key->error == ETIMEDOUT || key->error == ECANCELED)
+	/* The command was stopped, or the key's own wait for the touch ended. */
+	if (key->error == ECANCELED)
 		return SK_GO;
 	if (key->failure == PK_FAILURE_STATUS && (key->status == PK_CTAP2_USER_ACTION_TIMEOUT ||
 	    key->status == PK_CTAP2_KEEPALIVE_CANCEL || key->status == SK_CTAP2_UP_REQUIRED))
 		return SK_GO;
+
+	/*
+	 * A key quiet before the deadline (a command that waits for a touch is given all the time left) is
+	 * counted and asked again, until left alone.
+	 */
+	if (key->error == ETIMEDOUT) {
+		sk_count_failure(key);
+		if (!key->bad)
+			return SK_GO;
+		return SK_RESTART;
+	}
 
 	/* An answer that does not match the request would be the same again: the key is put aside at once. */
 	if (key->error == EBADMSG) {
@@ -1531,12 +1542,12 @@ sk_failure(
 		break;
 	}
 
-	/* No status from the key: unplugged, out of time, a U2F answer, or no answer. */
+	/* No status from the key: unplugged, stopped, a U2F answer, or no answer (quiet before the deadline counts). */
 	if (key->lost) {
 		sk_key_leave(key);
 		return SK_RESTART;
 	}
-	if (key->error == ETIMEDOUT || key->error == ECANCELED)
+	if (key->error == ECANCELED)
 		return SK_RESTART;
 	if (key->error == EBADMSG) {
 		key->bad = 1;
