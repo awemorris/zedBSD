@@ -4666,6 +4666,7 @@ page_paint(
 	if (page->painted) {
 		paint_release(&page->paint);
 		page->painted = 0;
+		page->paint_turned_count = 0;
 	}
 
 	/* The new one, made on the style thread. */

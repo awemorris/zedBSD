@@ -71,7 +71,7 @@ static uint64_t scene_next_lineage = 1U;
 #define SCENE_SPAN_ITEMS	64U
 #define SCENE_SPAN_DEPTH	16
 
-static int scene_images(struct paint_scene *scene, size_t first, size_t end);
+static int scene_images(struct paint_scene *scene, size_t first, size_t end, int grouped);
 static int scene_damage_reframed(const struct paint_scene *drawn, const struct paint_scene *scene, const struct paint_scroll *scroll, int width, int height, struct paint_clip *damage);
 static int scene_damage_part(const struct paint_scene *scene, const struct paint_scroll *scroll, int left, int top, int right, int bottom, struct paint_clip *damage);
 static int scene_items_apart(const struct paint_item *items, size_t count);
@@ -131,7 +131,7 @@ paint_scene_make(
 	scene->partial = 1;
 
 	/* The images its items draw, held and copied. */
-	error = scene_images(scene, 0, scene->list.items.count);
+	error = scene_images(scene, 0, scene->list.items.count, 0);
 	if (error != 0) {
 		paint_scene_release(scene);
 		return error;
@@ -984,7 +984,7 @@ paint_scene_reframe(
 				if (made_slot->frame == slot->frame && scene_live_moved(live, wb_vector_at(&old->list.items, live->index)))
 					made_slot->changed = scene->step;
 			}
-			error = scene_images(scene, made_slot->first, made_slot->first + made_slot->count);
+			error = scene_images(scene, made_slot->first, made_slot->first + made_slot->count, made_slot->grouped != 0);
 		} else if (error == 0) {
 			error = scene_live_keep(scene, old, &next, slot->first + slot->count, slot->first, made_slot->first);
 		}
@@ -1022,8 +1022,9 @@ scene_live_moved(
 /*
  * Copies into a scene made again of old the records of old's live items from *next up to the item end, which went to
  * the scene's items from old_at on at new_at on, each held once more (they are as the page has them still): the scene
- * draws them while old and the scene old shares go.  Reports 0, EAGAIN when a record moved on since old took it, or
- * ENOMEM.
+ * draws them while old and the scene old shares go.  Pixels that changed since old took a record are taken, and noted in
+ * pictured.  Reports 0, EAGAIN when a record has another size or layer, got or lost its pixels, or is of a picture that
+ * was waiting for its pixels and moved on, or ENOMEM.
  */
 static int
 scene_live_keep(
@@ -1113,13 +1114,17 @@ scene_items_apart(
 /*
  * Makes the scene's items point at copies of the records of the images
  * the page keeps (in the list's arena), whose pixels it holds; an image
- * of an arena (a gradient's) already lives as long as the list.
+ * of an arena (a gradient's) already lives as long as the list.  grouped
+ * tells that the items from first on are in a group begun before them (the
+ * slot of a frame inside one): what changes of their live pictures shows
+ * beyond their rectangles too.
  */
 static int
 scene_images(
 	struct paint_scene *scene,
 	size_t first,
-	size_t end)
+	size_t end,
+	int grouped)
 {
 	struct scene_image *table;
 	struct scene_image *slot;
@@ -1143,7 +1148,7 @@ scene_images(
 
 	/* Each image item, its bitmap copied once. */
 	error = 0;
-	groups = 0;
+	groups = grouped ? 1U : 0U;
 	for (index = first; index < end; index++) {
 		item = wb_vector_at(&scene->list.items, index);
 		if (item->kind == PAINT_FRAME)
