@@ -558,6 +558,8 @@ struct cascade_work {
 	 */
 	struct dom_node *sheet_scope;
 	int scope_any;
+	/* The place of the tree of the sheet being matched among those that reach the element (cascade_match.context). */
+	uint32_t sheet_context;
 	/* The top of the copy being styled (css_engine_compute_copy): the selectors see no parent and no sibling of it (NULL: none). */
 	const struct dom_element *copy_root;
 	/*
@@ -1041,10 +1043,11 @@ struct cascade_match {
 	/* The cascade layer's weight (a later layer is more; no layer is the most; the reverse for !important). */
 	uint32_t layer;
 	uint64_t order;
-	/* The declaration comes from a shadow tree (its sheet's, or its element's own style): that tree's root. */
-	int scoped;
+	/* The place of the declaration's tree among those that reach the element, from the innermost (1); 0 for a presentational hint. */
+	uint32_t context;
 	/* The number from 1 of the match before it in the list that sets the same property, 0 for none (cascade_link_properties). */
 	uint32_t earlier;
+	/* The root of the shadow tree the declaration comes from (its sheet's, or its element's own style), NULL for the document's. */
 	const struct dom_node *tree;
 };
 
@@ -1168,7 +1171,7 @@ static uint64_t cascade_entry_key(const struct css_index_entry *entry);
 static int cascade_add_bucket(struct css_engine *engine, const struct css_rule_index *index, const struct css_index_bucket *bucket);
 static int cascade_collect_sheet(struct css_engine *engine, struct dom_element *element, const struct css_sheet *sheet, const int *ranks, uint64_t sheet_number, struct vm_string *id, struct vm_string *type, struct wb_vector *matches);
 static int cascade_entry_compare(const void *left, const void *right);
-static int cascade_add_declarations(struct wb_vector *matches, const struct css_declaration *declarations, size_t count, int origin, uint32_t specificity, uint32_t proximity, int layer, uint64_t order, const struct dom_node *tree);
+static int cascade_add_declarations(struct wb_vector *matches, const struct css_declaration *declarations, size_t count, int origin, uint32_t specificity, uint32_t proximity, int layer, uint64_t order, const struct dom_node *tree, uint32_t context);
 static struct dom_element *cascade_scope_parent(const struct css_engine *engine, struct dom_element *element);
 static int cascade_scoped_matches(struct css_engine *engine, struct dom_element *element, const struct css_scope *scope, const struct css_selector *selector, uint32_t *proximity);
 static int cascade_scope_root(struct css_engine *engine, struct dom_element *root, const struct css_scope *scope);
@@ -5338,8 +5341,8 @@ cascade_reverts_to(
 		return 0;
 
 	/* An inner tree's layers are below the outer one's. */
-	if (below->scoped != match->scoped)
-		return below->scoped;
+	if (below->context != match->context)
+		return below->context < match->context;
 	return cascade_match_layer(below) < cascade_match_layer(match);
 }
 
@@ -6064,9 +6067,9 @@ cascade_compute(
 		engine->work.apply_tree = NULL;
 
 		/* View transition names and classes belong to the tree they are declared in: a shadow tree's are not the document's. */
-		if (applied->scoped && applied->declaration->property == CSS_PROP_VIEW_TRANSITION_NAME)
+		if (applied->tree != NULL && applied->declaration->property == CSS_PROP_VIEW_TRANSITION_NAME)
 			style->view_transition_name = NULL;
-		if (applied->scoped && applied->declaration->property == CSS_PROP_VIEW_TRANSITION_CLASS)
+		if (applied->tree != NULL && applied->declaration->property == CSS_PROP_VIEW_TRANSITION_CLASS)
 			style->view_transition_class = NULL;
 	}
 
@@ -7195,6 +7198,7 @@ cascade_collect(
 	size_t sheet;
 	size_t index;
 	const struct dom_node *trees[CASCADE_SHEET_TREES];
+	const struct dom_node *scope;
 	size_t tree_count;
 	size_t tree;
 	struct css_media_env env;
@@ -7227,12 +7231,15 @@ cascade_collect(
 	sheets = engine->sheets.items;
 	tree_count = engine->shadow_scopes ? cascade_sheet_trees(element, trees) : 0;
 	for (sheet = 0; sheet < engine->sheets.count; sheet++) {
+		engine->work.sheet_context = 1U;
+
 		/* An author's sheet of a tree whose selectors cannot reach the element has none to try (a page has as many as its shadow trees). */
 		if (engine->shadow_scopes && sheets[sheet].sheet->origin == CSS_ORIGIN_AUTHOR) {
 			for (tree = 0; tree < tree_count && trees[tree] != sheets[sheet].scope; tree++)
 				;
 			if (tree == tree_count)
 				continue;
+			engine->work.sheet_context = (uint32_t)tree + 1U;
 		}
 
 		/* Its media lists. */
@@ -7293,9 +7300,14 @@ cascade_collect(
 	if (error != 0)
 		return 0;
 
+	/* Its tree is the element's own. */
+	scope = engine->shadow_scopes ? cascade_tree_scope(element) : NULL;
+	for (tree = 0; tree < tree_count && trees[tree] != scope; tree++)
+		;
+
 	/* They come after every sheet's rules. */
 	error = cascade_add_declarations(matches, parsed, declaration_count, CSS_ORIGIN_AUTHOR, 0xffffffffU, CASCADE_UNSCOPED, (int)CASCADE_LAYER_ATTRIBUTE, (uint64_t)engine->sheets.count << 44,
-	    engine->shadow_scopes ? cascade_tree_scope(element) : NULL);
+	    scope, (uint32_t)tree + 1U);
 	if (engine->work.times != NULL)
 		engine->work.times->inline_ns += cascade_clock(engine) - mark;
 	if (error != 0)
@@ -7308,7 +7320,8 @@ cascade_collect(
 /*
  * Finds the trees whose sheets can have a selector that matches an element (a shadow root, or NULL for the document's): its
  * own, the one it is the host of (:host), the one of the slot it may be in (::slotted()), and those of the hosts around it
- * (::part(), which cascade_part_host follows for as many hosts).  Returns how many of CASCADE_SHEET_TREES it found.
+ * (::part(), which cascade_part_host follows for as many hosts).  They come from the innermost to the outermost, which is the
+ * order the cascade weighs their declarations in (cascade_match.context).  Returns how many of CASCADE_SHEET_TREES it found.
  */
 static size_t
 cascade_sheet_trees(
@@ -7635,7 +7648,7 @@ cascade_svg_default(
 		return 0;
 
 	/* It ranks with the user agent's sheet, under every rule and attribute of the author's. */
-	error = cascade_add_declarations(matches, declarations, count, CSS_ORIGIN_USER_AGENT, 0, CASCADE_UNSCOPED, 0, 0, NULL);
+	error = cascade_add_declarations(matches, declarations, count, CSS_ORIGIN_USER_AGENT, 0, CASCADE_UNSCOPED, 0, 0, NULL, 1U);
 	if (error != 0)
 		return error;
 
@@ -7870,7 +7883,7 @@ cascade_hint_add(
 			return error;
 		if (error != 0)
 			continue;
-		error = cascade_add_declarations(matches, declarations, count, CSS_ORIGIN_AUTHOR, 0, CASCADE_UNSCOPED, CASCADE_LAYER_HINT, order, NULL);
+		error = cascade_add_declarations(matches, declarations, count, CSS_ORIGIN_AUTHOR, 0, CASCADE_UNSCOPED, CASCADE_LAYER_HINT, order, NULL, 0U);
 		if (error != 0)
 			return error;
 		order += count;
@@ -9006,7 +9019,7 @@ cascade_collect_sheet(
 			if (ranks != NULL)
 				layer = ranks[rule->layer];
 			error = cascade_add_declarations(matches, rule->declarations, rule->declaration_count, sheet->origin, best, proximity, layer, order,
-			    engine->work.scope_any ? NULL : engine->work.sheet_scope);
+			    engine->work.scope_any ? NULL : engine->work.sheet_scope, engine->work.sheet_context);
 			if (error != 0)
 				return error;
 		}
@@ -9384,7 +9397,8 @@ cascade_add_declarations(
 	uint32_t proximity,
 	int layer,
 	uint64_t order,
-	const struct dom_node *tree)
+	const struct dom_node *tree,
+	uint32_t context)
 {
 	struct cascade_match match;
 	size_t index;
@@ -9392,7 +9406,7 @@ cascade_add_declarations(
 
 	/* Each declaration with its rank. */
 	for (index = 0; index < count; index++) {
-		match.scoped = tree != NULL;
+		match.context = context;
 		match.earlier = 0U;
 		match.tree = tree;
 		match.declaration = &declarations[index];
@@ -9406,11 +9420,9 @@ cascade_add_declarations(
 		if (layer == (int)CASCADE_LAYER_ATTRIBUTE)
 			match.layer = CASCADE_LAYER_ATTRIBUTE;
 
-		/* A hint is below all the page's rules, those of the inner trees too. */
-		if (layer == CASCADE_LAYER_HINT) {
-			match.scoped = 1;
+		/* A hint is below all the page's rules (its context is below those of the trees). */
+		if (layer == CASCADE_LAYER_HINT)
 			match.layer = 0U;
-		}
 		match.order = order + (uint64_t)index;
 		if (origin == CSS_ORIGIN_USER_AGENT) {
 			match.rank = RANK_USER_AGENT;
@@ -12461,10 +12473,10 @@ cascade_compare(
 		return 1;
 
 	/* Then the context: an outer tree's normal declarations win over an inner tree's, and the reverse for !important. */
-	if (a->scoped != b->scoped) {
+	if (a->context != b->context) {
 		if (a->declaration->important)
-			return a->scoped ? 1 : -1;
-		return a->scoped ? -1 : 1;
+			return a->context < b->context ? 1 : -1;
+		return a->context < b->context ? -1 : 1;
 	}
 	if (a->layer < b->layer)
 		return -1;
