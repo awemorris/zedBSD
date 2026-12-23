@@ -4701,6 +4701,12 @@ test_lowered_typedef_passing_end_to_end(void)
 	static const char microsoft_natural[] =
 		"struct W { _Alignas(64) long a; long b; };\n"
 		"void __attribute__((ms_abi)) g(int, struct W); void t(struct W *p) { g(1, *p); }\n";
+	static const char microsoft_plain[] =
+		"struct V { long a, b, c; };\n"
+		"void __attribute__((ms_abi)) g(int, struct V); void t(struct V *p) { g(1, *p); }\n";
+	static const char microsoft_raised[] =
+		"struct W { _Alignas(64) long a; long b; }; typedef struct W WR __attribute__((aligned(128)));\n"
+		"void __attribute__((ms_abi)) g(int, WR); void t(WR *p) { g(1, *p); }\n";
 	static const char copy[] =
 		"struct B { _Alignas(16) char a[48]; }; typedef struct B B1 __attribute__((aligned(1)));\n"
 		"void g(B1); void t(B1 *p) { g(*p); }\n";
@@ -4721,6 +4727,10 @@ test_lowered_typedef_passing_end_to_end(void)
 		{ "x86_64", microsoft_lowered, "grep -q 'andq.\\$-64,' lt.s" },
 		{ "x86_64", microsoft_stack, "grep -q 'andq.\\$-64,' lt.s" },
 		{ "x86_64", microsoft_natural, "grep -q 'andq.\\$-64,' lt.s" },
+
+		/* A struct aligned to 8 needs no rounding, and a typedef that raises the alignment passes the value as its tag. */
+		{ "x86_64", microsoft_plain, "! grep -q 'andq.\\$-' lt.s" },
+		{ "x86_64", microsoft_raised, "grep -q 'andq.\\$-64,' lt.s" },
 
 		/* arm64: an even pair of registers, a 16-byte boundary on the stack and in the list. */
 		{ "arm64", registers, "grep -q 'ldr.x3, ' lt.s && ! grep -q 'ldr.x1, ' lt.s" },
