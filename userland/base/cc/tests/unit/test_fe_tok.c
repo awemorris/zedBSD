@@ -377,6 +377,31 @@ check_bad_char(
 	fe_test_close(&unit);
 }
 
+/*
+ * Checks that an unclosed literal is diagnosed as one by the lexer and by the
+ * preprocessor, and not as a bad escape.
+ */
+static void
+check_open_literal(
+	const char *source)
+{
+	struct fe_test_unit unit;
+	unsigned long before;
+
+	before = check_failures;
+	open_source(&unit, "x86_64", source);
+	take(&unit);
+
+	/* The preprocessor's error and the lexer's, which names the literal. */
+	CHECK_U64(fe_test_error_count(&unit), 2);
+	CHECK_I64(fe_test_diag_contains(&unit, "unterminated literal"), 1);
+	CHECK_I64(fe_test_diag_contains(&unit, "escape"), 0);
+	expect_eof(&unit);
+
+	show_case(before, "x86_64", source);
+	fe_test_close(&unit);
+}
+
 static void check_string_on(const char *target, const char *source, const unsigned char *expected, size_t element_count, unsigned element_size, int wide);
 
 /*
@@ -917,6 +942,13 @@ test_tok_char(void)
 	check_bad_char("'\\x'");
 	check_bad_char("L'\\x100000000'");
 	check_bad_char("L''");
+
+	/* A quote after an odd run of backslashes does not close the literal. */
+	check_open_literal("'\\'");
+	check_open_literal("'\\\\\\'");
+	check_open_literal("L'a\\'");
+	check_open_literal("\"a\\\"");
+	check_open_literal("'");
 }
 
 /*

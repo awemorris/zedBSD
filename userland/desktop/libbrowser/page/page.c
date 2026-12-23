@@ -340,8 +340,8 @@ page_create(
 		error = vm_heap_add_root(created->heap, (struct vm_cell **)&created->list_pressed);
 	if (error == 0)
 		error = vm_heap_add_root(created->heap, (struct vm_cell **)&created->list_anchor);
-	if (error == 0)
-		error = vm_heap_add_root(created->heap, (struct vm_cell **)&created->child_tree_document);
+	for (index = 0; error == 0 && index < PAGE_CHILD_TREES; index++)
+		error = vm_heap_add_root(created->heap, (struct vm_cell **)&created->child_trees[index].document);
 	if (error != 0) {
 		vm_heap_destroy(created->heap);
 		free(created);

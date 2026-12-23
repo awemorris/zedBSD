@@ -312,6 +312,7 @@ tree_setup(void)
 	tree_write("in_date.c", "__DATE__ __TIME__\n");
 	tree_write("in_std.c", "__STDC__\n");
 	tree_write("in_stdver.c", "__STDC_VERSION__\n");
+	tree_write("in_strict.c", "__STRICT_ANSI__ __STDC_VERSION__\n");
 	tree_write("in_hosted.c", "__STDC_HOSTED__\n");
 	tree_write("in_openmp.c", "#ifdef _OPENMP\nomp\n#else\nno_omp\n#endif\n");
 	tree_write("in_redefine.c", "#define A 1\n#define A 2\nA\n");
@@ -325,6 +326,8 @@ tree_setup(void)
 	tree_write("in_keep5.c", "#define D /\nD/*k*/\n");
 	tree_write("in_keep6.c", "#define f(x) [x]\nf /*c*/ (1)\n");
 	tree_write("in_keep7.c", "#define C(a,b) a ## b\n#define M(a,b) p a ## b\n#define V(...) x ## __VA_OPT__(__VA_ARGS__)\nC(a /*e*/, 2) C(3, /*f*/ b) C(/*g*/ c, 4)\nM(/*h*/, 1) V(/*i*/ q)\n");
+	tree_write("in_keep8.c", "#define Z() z\n#define G(a,...) [a __VA_OPT__(y)]\n#define E(a) <a>\nZ(/*e*/) G(1, /*d*/) G(1, /*d*/ 2)\nE(/*c*/)\n");
+	tree_write("in_keep9.c", "#define E(a) <a>\nE(/*c*/)\n");
 	tree_write("in_macros.h", "#define MAC 9\ntext_of_macros\n#pragma foo\n#include \"in_nested.h\"\n");
 	tree_write("in_nested.h", "text_of_nested\n#define NEST 4\n");
 	tree_write("in_imacros.c", "MAC NEST end\n");
@@ -783,11 +786,15 @@ static void
 test_separator(void)
 {
 	struct text_case test;
+	char result[OUTPUT_MAX];
+	unsigned long errors;
+	int status;
 	static const char *const plus[] = { "-Dp=+" };
 	static const char *const minus[] = { "-Dm=-" };
 	static const char *const empty[] = { "-DE=" };
 	static const char *const number[] = { "-DA=1e" };
 	static const char *const call[] = { "-DI(x)=x" };
+	static const char *const quote[] = { "-DQ(x)=#x" };
 	static const char *const identity[] = { "-DJ(a)=a" };
 	static const char *const constants[] = { "-DS=\"a\"", "-DC='c'" };
 
@@ -865,6 +872,26 @@ test_separator(void)
 	test.option_count = 1;
 	test.line_markers = 0;
 	expect_output(&test, "don't\nx it's here\nsay \"hi\n");
+
+	/* So is one in a definition: the replacement is written as it stands, with nothing put between the open literal and what follows the macro. */
+	case_init(&test, "#define X don't\nX+y\n");
+	test.line_markers = 0;
+	expect_output(&test, "don't+y\n");
+
+	/* A directive that takes a literal refuses an open one, from a macro too: the #if is an error and its group is skipped. */
+	case_init(&test, "#define C 'ab\n#if C == 'a'\nyes\n#endif\n");
+	test.line_markers = 0;
+	status = run_case(&test, result, sizeof(result), &errors);
+	CHECK_I64(status, 0);
+	CHECK_U64(errors, 1);
+	CHECK_STR(result, "");
+
+	/* The # operator escapes an open literal as it does a closed one. */
+	case_init(&test, "Q(say \"hi\n)\n");
+	test.options = quote;
+	test.option_count = 1;
+	test.line_markers = 0;
+	expect_output(&test, "\"say \\\"hi\"\n");
 
 	/* Each run of white space becomes one space, and a line's indentation is dropped. */
 	case_init(&test, "   a   +   b  /* c */  d\n");
@@ -1208,6 +1235,20 @@ check_program_options(void)
 	expect_program("", "-P -std=c99 -ansi in_stdver.c out_an1.i", 0, "out_an1.i", "__STDC_VERSION__\n");
 	expect_program("", "-P -ansi -std=c99 in_stdver.c out_an2.i", 0, "out_an2.i", "199901L\n");
 
+	/* An ISO name of -std= and -ansi define __STRICT_ANSI__ as 1, the last of them and -std= deciding; a GNU name, no option and -undef leave it out, and -U cancels it. */
+	expect_program("", "-P in_strict.c out_sa1.i", 0, "out_sa1.i", "__STRICT_ANSI__ __STDC_VERSION__\n");
+	expect_program("", "-P -ansi in_strict.c out_sa2.i", 0, "out_sa2.i", "1 __STDC_VERSION__\n");
+	expect_program("", "-P -std=c89 in_strict.c out_sa3.i", 0, "out_sa3.i", "1 __STDC_VERSION__\n");
+	expect_program("", "-P -std=c17 in_strict.c out_sa4.i", 0, "out_sa4.i", "1 201710L\n");
+	expect_program("", "-P -std=iso9899:2024 in_strict.c out_sa5.i", 0, "out_sa5.i", "1 202311L\n");
+	expect_program("", "-P -std=gnu89 in_strict.c out_sa6.i", 0, "out_sa6.i", "__STRICT_ANSI__ __STDC_VERSION__\n");
+	expect_program("", "-P -std=gnu17 in_strict.c out_sa7.i", 0, "out_sa7.i", "__STRICT_ANSI__ 201710L\n");
+	expect_program("", "-P -ansi -std=gnu99 in_strict.c out_sa8.i", 0, "out_sa8.i", "__STRICT_ANSI__ 199901L\n");
+	expect_program("", "-P -std=gnu99 -ansi in_strict.c out_sa9.i", 0, "out_sa9.i", "1 __STDC_VERSION__\n");
+	expect_program("", "-P -undef -ansi in_strict.c out_sa10.i", 0, "out_sa10.i", "__STRICT_ANSI__ __STDC_VERSION__\n");
+	expect_program("", "-P -ansi -U __STRICT_ANSI__ in_strict.c out_sa11.i", 0, "out_sa11.i", "__STRICT_ANSI__ __STDC_VERSION__\n");
+	expect_program("", "-P -std=c99 -D __STRICT_ANSI__=7 in_strict.c out_sa12.i", 0, "out_sa12.i", "7 199901L\n");
+
 	/* The -f, -W, -O and -g words of a compiler and -E are accepted and change nothing. */
 	expect_program("", "-P -E -Wall -Wextra -Wunknown-pragmas -Wno-error -W -fPIC -fno-common -fbogus -O -O2 -Os -g -g3 -gdwarf-4 in.c out_ig1.i", 0, "out_ig1.i", "int x;\n5\n");
 	expect_program("", "-P -Wp,-Wall,-O2,-fPIC,-E in.c out_ig2.i", 0, "out_ig2.i", "int x;\n5\n");
@@ -1300,6 +1341,10 @@ check_program_extra_options(void)
 
 	/* A comment at the end of an operand of ## is white space, so the join is as without -C; one away from the operator stays. */
 	expect_program("", "-P -C -std=c2x in_keep7.c out_k7.i", 0, "out_k7.i", "a2 3b /*g*/ c4\np 1 xq\n");
+
+	/* An argument of comments alone is empty, as without -C: the "()" of a macro with no parameters, __VA_OPT__, and the C90 diagnostic. */
+	expect_program("", "-P -C -std=c2x in_keep8.c out_k8.i", 0, "out_k8.i", "z [1] [1 y]\n</*c*/>\n");
+	expect_program("", "-P -C -std=c89 -pedantic-errors in_keep9.c out_k9.i", 1, NULL, NULL);
 
 	/* The rule takes the place of the macros with -M. */
 	expect_program("", "-P -M -dM in.c out_dm4.i", 0, "out_dm4.i", "in.o: in.c\n");

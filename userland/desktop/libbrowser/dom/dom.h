@@ -848,7 +848,10 @@ struct dom_document {
 	float images_frame_width;
 	float images_frame_height;
 	float images_frame_resolution;
+	float images_frame_device_width;
+	float images_frame_device_height;
 	int images_frame_dark;
+	int images_frame_scripting;
 	int images_frame_valid;
 	/* The HTML iframe and object elements of the tree, in shadow-including tree order, as of embedders_generation (an embed_generation, lookup.c). */
 	struct dom_element **embedders;
@@ -1231,6 +1234,39 @@ int dom_element_editing_host(const struct dom_element *element);
 struct dom_element *dom_editing_host_of(const struct dom_element *element);
 int dom_element_disabled(const struct dom_element *element);
 int dom_element_read_write(const struct dom_element *element);
+
+/* The types of an input (dom_input_type), in the order of its names in validity.c. */
+enum dom_input_type {
+	DOM_INPUT_TEXT,
+	DOM_INPUT_SEARCH,
+	DOM_INPUT_URL,
+	DOM_INPUT_TEL,
+	DOM_INPUT_EMAIL,
+	DOM_INPUT_PASSWORD,
+	DOM_INPUT_DATE,
+	DOM_INPUT_MONTH,
+	DOM_INPUT_WEEK,
+	DOM_INPUT_TIME,
+	DOM_INPUT_DATETIME_LOCAL,
+	DOM_INPUT_NUMBER,
+	DOM_INPUT_RANGE,
+	DOM_INPUT_COLOR,
+	DOM_INPUT_CHECKBOX,
+	DOM_INPUT_RADIO,
+	DOM_INPUT_FILE,
+	DOM_INPUT_SUBMIT,
+	DOM_INPUT_IMAGE,
+	DOM_INPUT_RESET,
+	DOM_INPUT_BUTTON,
+	DOM_INPUT_HIDDEN
+};
+
+/* What the style engine asks of a control; these only read the document (validity.c). */
+int dom_input_type(const struct dom_element *element);
+int dom_input_number(int type, const uint16_t *units, size_t length, double *out);
+int dom_control_barred(const struct dom_element *element);
+int dom_control_range(const struct dom_element *element);
+struct dom_element *dom_form_default_button(const struct dom_element *form);
 
 /* Form controls (control.c). */
 int dom_control_kind(const struct dom_element *element);

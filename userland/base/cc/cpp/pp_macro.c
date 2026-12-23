@@ -43,6 +43,7 @@ static void restore_contexts(struct pp_state *pp, struct pp_context *saved);
 static void append_escaped(struct zc_buf *text, const char *spelling, int escape);
 static int collect_arguments(struct pp_state *pp, const struct pp_macro *macro, const struct pp_token *name, struct zc_vec *arguments, struct pp_token *close_paren);
 static int expand_argument(struct pp_state *pp, const struct zc_vec *argument, struct zc_vec *expanded);
+static int only_comments(const struct zc_vec *tokens);
 static int stringize(struct pp_state *pp, const struct zc_vec *argument, const struct zc_loc *loc, struct pp_token *result);
 static int paste_all(struct pp_state *pp, struct zc_vec *tokens, int keep_placemarkers);
 static int paste_pair(struct pp_state *pp, const struct pp_token *left, const struct pp_token *right, struct pp_token *result);
@@ -1285,7 +1286,7 @@ collect_arguments(
 	/* A macro with no parameters takes the empty list "()" as its one empty argument (C90 6.8.3). */
 	if (macro->param_count == 0 && arguments->count == 1) {
 		current = zc_vec_at(arguments, 0);
-		if (current->count == 0) {
+		if (only_comments(current) != 0) {
 			zc_vec_free(current);
 			zc_vec_truncate(arguments, 0);
 		}
@@ -1308,7 +1309,7 @@ collect_arguments(
 	if (pp->options->pedantic != 0 && pp->options->standard == PP_STD_C89) {
 		for (index = 0; index < arguments->count; index++) {
 			current = zc_vec_at(arguments, index);
-			if (current->count != 0)
+			if (only_comments(current) == 0)
 				continue;
 
 			if (pp->options->pedantic_errors != 0)
@@ -1342,6 +1343,31 @@ expand_argument(
 	return 0;
 }
 
+/*
+ * Tells whether tokens are none or comments only.
+ *
+ * With -C a comment in the arguments is a token of its own, but an argument
+ * of comments alone is still empty, as it is without -C: for the "()" of a
+ * macro with no parameters, the -pedantic diagnostic, and __VA_OPT__.
+ */
+static int
+only_comments(
+	const struct zc_vec *tokens)
+{
+	const struct pp_token *items;
+	size_t index;
+
+	/* Looks for a token that is not a comment. */
+	items = tokens->items;
+	for (index = 0; index < tokens->count; index++) {
+		if (items[index].kind != PP_TOKEN_COMMENT)
+			return 0;
+	}
+
+	/* None: the tokens are empty. */
+	return 1;
+}
+
 /* Makes the # operator's string literal from an argument (C90 6.8.3.2) */
 static int
 stringize(
@@ -1368,11 +1394,13 @@ stringize(
 		if (index > 0 && (token->flags & PP_TOKEN_LEADING_SPACE) != 0)
 			zc_buf_putc(&text, ' ');
 
-		/* Only a string literal or a character constant has its " and \ escaped. */
+		/* Only a string literal or a character constant has its " and \ escaped, one left open to the end of its line too. */
 		escape = 0;
 		if (token->kind == PP_TOKEN_STRING_LITERAL)
 			escape = 1;
 		else if (token->kind == PP_TOKEN_CHAR_CONSTANT)
+			escape = 1;
+		else if (pp_lex_open_literal(pp, token))
 			escape = 1;
 		append_escaped(&text, token->spelling, escape);
 	}
@@ -2342,7 +2370,7 @@ substitute_va_opt(
 	}
 
 	/* A variable argument with no token drops the whole construct. */
-	if (expanded_cache[last].count == 0) {
+	if (only_comments(&expanded_cache[last]) != 0) {
 		slot = zc_vec_push(result);
 		slot->kind = PP_TOKEN_OTHER;
 		slot->spelling = pp_intern(pp, "", 0);

@@ -835,29 +835,39 @@ element_dir_get(
 	unsigned count,
 	vm_value *result)
 {
-	static const char *const keywords[] = { "ltr", "rtl", "auto", NULL };
 	struct dom_element *element;
-	struct vm_string *attribute;
-	unsigned index;
 	int status;
 
 	UNUSED_PARAMETER(args);
 	UNUSED_PARAMETER(count);
 
-	/* The element and its attribute. */
+	/* The element. */
 	status = element_this(realm, this_value, &element);
 	if (status != 0)
 		return status;
-	attribute = dom_attribute_ascii(element, "dir");
+
+	/* Succeeded: its keyword is reported. */
+	return bind_string(realm, bind_element_dir_keyword(element), result);
+}
+
+/* The dir attribute's keyword in lower case, or the empty string when it is missing or unknown. */
+const char *
+bind_element_dir_keyword(
+	const struct dom_element *element)
+{
+	static const char *const keywords[] = { "ltr", "rtl", "auto", NULL };
+	struct vm_string *attribute;
+	unsigned index;
 
 	/* A known keyword reports its canonical spelling. */
+	attribute = dom_attribute_ascii(element, "dir");
 	for (index = 0U; keywords[index] != NULL; index++) {
 		if (element_keyword_match(attribute, keywords[index]))
-			return bind_string(realm, keywords[index], result);
+			return keywords[index];
 	}
 
-	/* Succeeded: a missing or unknown value has no state. */
-	return bind_string(realm, "", result);
+	/* A missing or unknown value has no state. */
+	return "";
 }
 
 /* Sets the dir attribute to the given text, unchanged (dir). */

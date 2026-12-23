@@ -1095,6 +1095,9 @@ static int cascade_svg_drawn(const struct dom_element *element);
 static int cascade_img_shown(const struct dom_element *element, const struct css_style *kept, const struct css_style *style, int root);
 static int cascade_svg_use(const struct dom_element *element);
 static unsigned cascade_change_scope(struct css_engine *engine, struct dom_element *element, int kind, const struct vm_string *attribute, struct dom_node *child, const struct vm_string *old_value);
+static void cascade_form_mark(struct dom_element *element, int kind, const struct vm_string *attribute, struct dom_node *child, const struct vm_string *old_value);
+static void cascade_form_peers(struct dom_node *root, const struct dom_element *form, int any_form, const struct vm_string *name);
+static struct dom_node *cascade_form_next(struct dom_node *node, struct dom_node *root);
 static int cascade_has_index_build(struct css_engine *engine);
 static int cascade_has_invalidate(struct css_engine *engine, struct dom_element *element, int kind, const struct vm_string *attribute, struct dom_node *child, const struct vm_string *old_value);
 static int cascade_children_mark(struct dom_element *element, struct dom_node *child, unsigned features);
@@ -1122,6 +1125,7 @@ static void cascade_children_note_parent(struct css_engine *engine, struct dom_n
 static void cascade_children_keep(struct css_engine *engine, struct dom_node *node, uint32_t flags);
 static uint32_t cascade_adjacent_flags(const struct css_selector *selector, size_t index);
 static int cascade_is_form_element(const struct dom_element *element);
+static int cascade_disabled(const struct dom_element *element, int *disabled);
 static int cascade_compute(struct css_engine *engine, struct dom_element *element, const struct css_style *parent, struct css_style *style, int pseudo);
 static int cascade_compute_painted(struct css_engine *engine, struct dom_element *element, const struct css_style *parent, struct css_style *style, int pseudo);
 static int cascade_decoration_stops(const struct dom_element *element, const struct css_style *style, const struct css_style *parent, int pseudo);
@@ -11453,8 +11457,10 @@ cascade_pseudo_class(
 	const struct dom_character_data *text;
 	struct vm_string *attribute;
 	struct wb_units value;
+	struct dom_element *form;
 	int kind;
 	int matches;
+	int disabled;
 	int error;
 
 	/* What a pseudo-class tells is not in the key (but :not() and :is() tell it by their arguments, and the root and the view transition are the same for every element of a key). */
@@ -11605,14 +11611,13 @@ cascade_pseudo_class(
 		return matches;
 	case CSS_PSEUDO_DISABLED:
 	case CSS_PSEUDO_ENABLED:
-		/* A form element is disabled by its attribute. */
-		matches = cascade_is_form_element(element);
+		/* Only an element that can be disabled is in either state. */
+		matches = cascade_disabled(element, &disabled);
 		if (!matches)
 			return 0;
-		attribute = dom_attribute_ascii(element, "disabled");
 		if (simple->pseudo == CSS_PSEUDO_DISABLED)
-			return attribute != NULL;
-		return attribute == NULL;
+			return disabled;
+		return !disabled;
 	case CSS_PSEUDO_CHECKED:
 		/* A checked checkbox or radio button, or an option by its selectedness (what script and the person gave it, not the attribute). */
 		if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_OPTION)
@@ -11672,6 +11677,40 @@ cascade_pseudo_class(
 		if (element->ns != DOM_NS_HTML || (element->tag != DOM_TAG_DETAILS && element->tag != DOM_TAG_DIALOG))
 			return 0;
 		return dom_attribute_ascii(element, "open") != NULL;
+	case CSS_PSEUDO_DEFAULT:
+		/* A checkbox or a radio button that is checked by its attribute, an option that is selected by its attribute, and the first submit button of a form. */
+		if (element->ns != DOM_NS_HTML)
+			return 0;
+		if (element->tag == DOM_TAG_OPTION)
+			return dom_attribute_ascii(element, "selected") != NULL;
+		kind = dom_control_kind(element);
+		if (kind == DOM_CONTROL_CHECKBOX || kind == DOM_CONTROL_RADIO)
+			return dom_attribute_ascii(element, "checked") != NULL;
+		if (kind != DOM_CONTROL_SUBMIT)
+			return 0;
+		form = dom_form_owner(element);
+		if (form == NULL)
+			return 0;
+		return dom_form_default_button(form) == element;
+	case CSS_PSEUDO_INDETERMINATE:
+		/* A checkbox a script made so, a radio button of a group that has none checked, and a progress bar without a value. */
+		if (element->ns != DOM_NS_HTML)
+			return 0;
+		if (element->tag == DOM_TAG_PROGRESS)
+			return dom_attribute_ascii(element, "value") == NULL;
+		kind = dom_control_kind(element);
+		if (kind == DOM_CONTROL_CHECKBOX)
+			return element->control != NULL && element->control->indeterminate != 0;
+		if (kind == DOM_CONTROL_RADIO)
+			return dom_input_checked_radio(element) == NULL;
+		return 0;
+	case CSS_PSEUDO_IN_RANGE:
+	case CSS_PSEUDO_OUT_OF_RANGE:
+		/* The value of a control that has a range, being within it or not. */
+		matches = dom_control_range(element);
+		if (simple->pseudo == CSS_PSEUDO_IN_RANGE)
+			return matches == 1;
+		return matches == 2;
 	default:
 		return 0;
 	}
@@ -11997,6 +12036,57 @@ cascade_is_form_element(
 	default:
 		return 0;
 	}
+}
+
+/*
+ * Tells whether an element is an HTML element that can be disabled (one :disabled and :enabled tell apart), and puts in
+ * *disabled whether it is: by its own attribute, by a disabled fieldset above it other than through that fieldset's first
+ * legend, for an option by the disabled optgroup it is a child of, and for an option or an optgroup by the disabled select
+ * it is in (its parent, or the parent of its optgroup).
+ */
+static int
+cascade_disabled(
+	const struct dom_element *element,
+	int *disabled)
+{
+	const struct dom_node *parent;
+
+	/* The HTML elements that can be disabled. */
+	*disabled = 0;
+	if (element->ns != DOM_NS_HTML)
+		return 0;
+	switch (element->tag) {
+	case DOM_TAG_INPUT:
+	case DOM_TAG_BUTTON:
+	case DOM_TAG_SELECT:
+	case DOM_TAG_TEXTAREA:
+	case DOM_TAG_OPTGROUP:
+	case DOM_TAG_OPTION:
+	case DOM_TAG_FIELDSET:
+		break;
+	default:
+		return 0;
+	}
+
+	/* Its own attribute, or a disabled fieldset above it. */
+	*disabled = dom_element_disabled(element);
+	if (*disabled)
+		return 1;
+
+	/* An option is disabled by the disabled optgroup it is a child of too. */
+	parent = element->node.parent;
+	if (element->tag == DOM_TAG_OPTION && parent != NULL && dom_element_is(parent, DOM_NS_HTML, DOM_TAG_OPTGROUP)) {
+		*disabled = dom_attribute_ascii((const struct dom_element *)parent, "disabled") != NULL;
+		if (*disabled)
+			return 1;
+		parent = parent->parent;
+	}
+
+	/* An option or an optgroup is disabled by the disabled select it is in. */
+	if ((element->tag == DOM_TAG_OPTION || element->tag == DOM_TAG_OPTGROUP) && parent != NULL &&
+	    dom_element_is(parent, DOM_NS_HTML, DOM_TAG_SELECT))
+		*disabled = dom_element_disabled((const struct dom_element *)parent);
+	return 1;
 }
 
 /* Compares an attribute's value with an attribute selector's. */
@@ -12772,12 +12862,21 @@ cascade_change_scope(
 	    (element->node.parent->flags & DOM_NODE_PLACE_OF) != 0U)
 		dom_changes_mark_style(element->node.parent, DOM_CHANGED_STYLE_SUBTREE);
 
+	/* What the controls of a form tell of each other (the default button, a group of radio buttons) is looked at from the elements in it. */
+	if ((features & CASCADE_FEATURE_FORM) != 0U)
+		cascade_form_mark(element, kind, attribute, child, old_value);
+
 	/* The elements a :has() is asked of that this change reaches are marked for a new style (more than the budget has: all of them are). */
 	if (engine->has_entry_count != 0 && cascade_has_invalidate(engine, element, kind, attribute, child, old_value) != 0)
 		return CSS_RESTYLE_ALL;
 
 	/* What the children of an element, and their text, can restyle: the children when selectors count them or join siblings (the text only when one asks if there are any). */
 	if (kind == DOM_CHANGE_CHILDREN || kind == DOM_CHANGE_TEXT) {
+		/* A legend that comes into or goes out of a disabled fieldset can change its first legend, and so what below it is disabled. */
+		if (kind == DOM_CHANGE_CHILDREN && element->ns == DOM_NS_HTML && element->tag == DOM_TAG_FIELDSET &&
+		    dom_attribute_ascii(element, "disabled") != NULL && (child == NULL || dom_element_is(child, DOM_NS_HTML, DOM_TAG_LEGEND)))
+			return CSS_RESTYLE_SUBTREE;
+
 		details = (features & CASCADE_FEATURE_UA_STRUCTURE) != 0U && element->ns == DOM_NS_HTML && element->tag == DOM_TAG_DETAILS;
 		counting = (features & CASCADE_FEATURE_STRUCTURE) != 0U || details;
 		if (!counting && (kind != DOM_CHANGE_CHILDREN || (features & CASCADE_FEATURE_SIBLING) == 0U))
@@ -12836,6 +12935,191 @@ cascade_change_scope(
 	if ((features & CASCADE_FEATURE_SIBLING) != 0U)
 		scope |= CSS_RESTYLE_SIBLINGS;
 	return scope;
+}
+
+/*
+ * Marks for a new style the controls whose :default or :indeterminate a
+ * change can alter, by selectors that look at the controls around one: the
+ * submit buttons of a form (the first is the default one) and the radio
+ * buttons that share a name (none of them is indeterminate while one is
+ * checked).  Only the elements are marked, not what is below them.
+ *
+ * A child that came into an element or went out of it matters when a submit
+ * button or a radio button is in it; a submit button or a radio button
+ * whose type, form, name or checkedness changed matters for its own form and
+ * group, and for the ones it left (a form that was not kept: all of them).
+ */
+static void
+cascade_form_mark(
+	struct dom_element *element,
+	int kind,
+	const struct vm_string *attribute,
+	struct dom_node *child,
+	const struct vm_string *old_value)
+{
+	struct dom_node *root;
+	struct dom_node *node;
+	struct dom_element *x;
+	struct dom_element *form;
+	struct dom_element *previous_form;
+	struct vm_string *name;
+	struct vm_string *previous_name;
+	int control;
+	int inserted;
+	int any;
+	int by_type;
+	int by_form;
+	int by_name;
+	int by_checked;
+
+	/* The tree the element is in: the controls that look at each other are in it. */
+	root = &element->node;
+	while (root->parent != NULL)
+		root = root->parent;
+
+	/* A child that came or went: the submit buttons and the radio buttons in it. */
+	if (kind == DOM_CHANGE_CHILDREN) {
+		if (child == NULL || child->type != DOM_ELEMENT)
+			return;
+		inserted = child->parent == &element->node;
+
+		/* The form that held a child that went out (what was in it no longer says). */
+		form = NULL;
+		for (node = &element->node; node != NULL; node = node->parent) {
+			if (node->type == DOM_ELEMENT && ((struct dom_element *)node)->ns == DOM_NS_HTML &&
+			    ((struct dom_element *)node)->tag == DOM_TAG_FORM) {
+				form = (struct dom_element *)node;
+				break;
+			}
+		}
+		previous_form = NULL;
+		previous_name = NULL;
+		any = 0;
+		for (node = child; node != NULL; node = cascade_form_next(node, child)) {
+			if (node->type != DOM_ELEMENT)
+				continue;
+			x = (struct dom_element *)node;
+			if (!dom_form_listed(x))
+				continue;
+			control = dom_control_kind(x);
+			if (control == DOM_CONTROL_SUBMIT) {
+				/* A button that came in has its form; one that went out had it by its parent, or by a form attribute that is not known now. */
+				previous_form = NULL;
+				if (inserted)
+					previous_form = dom_form_owner(x);
+				else if (dom_attribute_ascii(x, "form") != NULL)
+					any = 1;
+				else
+					previous_form = form;
+				if (previous_form != NULL)
+					cascade_form_peers(root, previous_form, 0, NULL);
+			} else if (control == DOM_CONTROL_RADIO) {
+				name = dom_attribute_ascii(x, "name");
+				if (name != NULL && name != previous_name) {
+					cascade_form_peers(root, NULL, 0, name);
+					previous_name = name;
+				}
+			}
+		}
+		if (any)
+			cascade_form_peers(root, NULL, 1, NULL);
+		return;
+	}
+
+	/* Otherwise only a change of an input or a button, or of the checkedness of a radio button. */
+	if (kind != DOM_CHANGE_ATTRIBUTE && kind != DOM_CHANGE_STATE)
+		return;
+	if (element->ns != DOM_NS_HTML || (element->tag != DOM_TAG_INPUT && element->tag != DOM_TAG_BUTTON))
+		return;
+	name = dom_attribute_ascii(element, "name");
+	if (kind == DOM_CHANGE_STATE) {
+		if (name != NULL)
+			cascade_form_peers(root, NULL, 0, name);
+		return;
+	}
+	by_type = attribute == NULL || vm_string_equal_ascii(attribute, "type");
+	by_form = attribute == NULL || vm_string_equal_ascii(attribute, "form");
+	by_name = attribute == NULL || vm_string_equal_ascii(attribute, "name");
+	by_checked = attribute != NULL && vm_string_equal_ascii(attribute, "checked");
+
+	/* The type was one of these before or is now: both the buttons of its form and the group of its name are looked at. */
+	if (by_type) {
+		form = dom_form_owner(element);
+		if (form != NULL)
+			cascade_form_peers(root, form, 0, name);
+		else if (name != NULL)
+			cascade_form_peers(root, NULL, 0, name);
+	}
+
+	/* A form attribute that was given, changed or taken off: the form it left is not known, so every button is looked at. */
+	if (by_form)
+		cascade_form_peers(root, NULL, 1, name);
+
+	/* A radio button that left a group, and the one it joined; or whose checked attribute changed. */
+	if (by_name) {
+		if (name != NULL)
+			cascade_form_peers(root, NULL, 0, name);
+		if (old_value != NULL)
+			cascade_form_peers(root, NULL, 0, old_value);
+	}
+	if (by_checked && name != NULL)
+		cascade_form_peers(root, NULL, 0, name);
+}
+
+/*
+ * Marks the elements of a tree for a new style: the submit buttons that a
+ * form owns (when it is given; every submit button when any_form says so),
+ * and the radio buttons that have a name.
+ */
+static void
+cascade_form_peers(
+	struct dom_node *root,
+	const struct dom_element *form,
+	int any_form,
+	const struct vm_string *name)
+{
+	struct dom_node *node;
+	struct dom_element *x;
+	struct vm_string *other;
+	int control;
+	int marked;
+
+	for (node = root; node != NULL; node = cascade_form_next(node, root)) {
+		if (node->type != DOM_ELEMENT)
+			continue;
+		x = (struct dom_element *)node;
+		if (!dom_form_listed(x))
+			continue;
+		control = dom_control_kind(x);
+		marked = 0;
+		if (control == DOM_CONTROL_SUBMIT && (any_form || (form != NULL && dom_form_owner(x) == form)))
+			marked = 1;
+		if (control == DOM_CONTROL_RADIO && name != NULL && name->length != 0) {
+			other = dom_attribute_ascii(x, "name");
+			if (other != NULL && vm_string_equal(other, name))
+				marked = 1;
+		}
+		if (marked)
+			dom_changes_mark_style(node, DOM_CHANGED_STYLE);
+	}
+}
+
+/* The node after one in tree order, within the tree below a root (NULL after the last). */
+static struct dom_node *
+cascade_form_next(
+	struct dom_node *node,
+	struct dom_node *root)
+{
+	if (node->first_child != NULL)
+		return node->first_child;
+	while (node != root && node->next == NULL) {
+		node = node->parent;
+		if (node == NULL)
+			return NULL;
+	}
+	if (node == root)
+		return NULL;
+	return node->next;
 }
 
 /*
@@ -24782,7 +25066,7 @@ cascade_attribute_value_matches(
 /*
  * Tells whether a change of an element's attribute reaches other elements than through the selectors that name it, or the
  * style the element passes on: the language (:lang of the elements below), contenteditable and a fieldset's disabled (their
- * :read-write), the slot an element is given to and a slot's name, the parts a host exports to its shadow tree, and a select's
+ * :read-write, and with an optgroup's or a select's disabled their :disabled), the slot an element is given to and a slot's name, the parts a host exports to its shadow tree, and a select's
  * size and multiple (the hints of the options of its groups when it is a list box).
  */
 static int
@@ -24795,7 +25079,8 @@ cascade_attribute_reaches(
 		return 1;
 	if (element->ns != DOM_NS_HTML)
 		return 0;
-	if (element->tag == DOM_TAG_FIELDSET && vm_string_equal_ascii(attribute, "disabled"))
+	if ((element->tag == DOM_TAG_FIELDSET || element->tag == DOM_TAG_OPTGROUP || element->tag == DOM_TAG_SELECT) &&
+	    vm_string_equal_ascii(attribute, "disabled"))
 		return 1;
 	if (element->tag == DOM_TAG_SLOT && vm_string_equal_ascii(attribute, "name"))
 		return 1;
@@ -24815,15 +25100,26 @@ cascade_attribute_pseudos(
 	} reads[] = {
 		{ "href", ((uint64_t)1 << CSS_PSEUDO_LINK) | ((uint64_t)1 << CSS_PSEUDO_VISITED) | ((uint64_t)1 << CSS_PSEUDO_ANY_LINK) },
 		{ "disabled", ((uint64_t)1 << CSS_PSEUDO_DISABLED) | ((uint64_t)1 << CSS_PSEUDO_ENABLED) |
-		    ((uint64_t)1 << CSS_PSEUDO_READ_WRITE) | ((uint64_t)1 << CSS_PSEUDO_READ_ONLY) },
-		{ "selected", (uint64_t)1 << CSS_PSEUDO_CHECKED },
-		{ "checked", (uint64_t)1 << CSS_PSEUDO_CHECKED },
+		    ((uint64_t)1 << CSS_PSEUDO_READ_WRITE) | ((uint64_t)1 << CSS_PSEUDO_READ_ONLY) |
+		    ((uint64_t)1 << CSS_PSEUDO_IN_RANGE) | ((uint64_t)1 << CSS_PSEUDO_OUT_OF_RANGE) },
+		{ "selected", ((uint64_t)1 << CSS_PSEUDO_CHECKED) | ((uint64_t)1 << CSS_PSEUDO_DEFAULT) },
+		{ "checked", ((uint64_t)1 << CSS_PSEUDO_CHECKED) | ((uint64_t)1 << CSS_PSEUDO_DEFAULT) },
 		{ "type", ((uint64_t)1 << CSS_PSEUDO_CHECKED) | ((uint64_t)1 << CSS_PSEUDO_PLACEHOLDER_SHOWN) |
-		    ((uint64_t)1 << CSS_PSEUDO_READ_WRITE) | ((uint64_t)1 << CSS_PSEUDO_READ_ONLY) | ((uint64_t)1 << CSS_PSEUDO_DIR) },
+		    ((uint64_t)1 << CSS_PSEUDO_READ_WRITE) | ((uint64_t)1 << CSS_PSEUDO_READ_ONLY) | ((uint64_t)1 << CSS_PSEUDO_DIR) |
+		    ((uint64_t)1 << CSS_PSEUDO_DEFAULT) | ((uint64_t)1 << CSS_PSEUDO_INDETERMINATE) |
+		    ((uint64_t)1 << CSS_PSEUDO_VALID) | ((uint64_t)1 << CSS_PSEUDO_INVALID) |
+		    ((uint64_t)1 << CSS_PSEUDO_IN_RANGE) | ((uint64_t)1 << CSS_PSEUDO_OUT_OF_RANGE) },
 		{ "placeholder", (uint64_t)1 << CSS_PSEUDO_PLACEHOLDER_SHOWN },
-		{ "value", (uint64_t)1 << CSS_PSEUDO_PLACEHOLDER_SHOWN },
+		{ "value", ((uint64_t)1 << CSS_PSEUDO_PLACEHOLDER_SHOWN) | ((uint64_t)1 << CSS_PSEUDO_INDETERMINATE) |
+		    ((uint64_t)1 << CSS_PSEUDO_IN_RANGE) | ((uint64_t)1 << CSS_PSEUDO_OUT_OF_RANGE) },
+		{ "min", ((uint64_t)1 << CSS_PSEUDO_IN_RANGE) | ((uint64_t)1 << CSS_PSEUDO_OUT_OF_RANGE) },
+		{ "max", ((uint64_t)1 << CSS_PSEUDO_IN_RANGE) | ((uint64_t)1 << CSS_PSEUDO_OUT_OF_RANGE) },
+		{ "step", ((uint64_t)1 << CSS_PSEUDO_IN_RANGE) | ((uint64_t)1 << CSS_PSEUDO_OUT_OF_RANGE) },
+		{ "name", ((uint64_t)1 << CSS_PSEUDO_DEFAULT) | ((uint64_t)1 << CSS_PSEUDO_INDETERMINATE) },
+		{ "form", ((uint64_t)1 << CSS_PSEUDO_DEFAULT) | ((uint64_t)1 << CSS_PSEUDO_INDETERMINATE) },
 		{ "required", ((uint64_t)1 << CSS_PSEUDO_REQUIRED) | ((uint64_t)1 << CSS_PSEUDO_OPTIONAL) },
-		{ "readonly", ((uint64_t)1 << CSS_PSEUDO_READ_WRITE) | ((uint64_t)1 << CSS_PSEUDO_READ_ONLY) },
+		{ "readonly", ((uint64_t)1 << CSS_PSEUDO_READ_WRITE) | ((uint64_t)1 << CSS_PSEUDO_READ_ONLY) |
+		    ((uint64_t)1 << CSS_PSEUDO_IN_RANGE) | ((uint64_t)1 << CSS_PSEUDO_OUT_OF_RANGE) },
 		{ "open", (uint64_t)1 << CSS_PSEUDO_OPEN }
 	};
 	size_t at;

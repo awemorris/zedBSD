@@ -26,7 +26,9 @@
  * string is read quietly, so that the caller can try a join of two
  * spellings without a message.  A text line that is written out as text
  * (cpp, -E) may hold an apostrophe of prose: its open quote is only a
- * warning there, as the literal never reaches a compiler.
+ * warning there, as the literal never reaches a compiler.  So is one on a
+ * directive line there; the open literal is then an other token, which a
+ * directive that takes a literal refuses.
  *
  * Values referenced: trigraph table, C90 5.2.1.1; operators and punctuators,
  * C90 3.1.5 and 3.1.6 (the draft numbering of 6.1.5 and 6.1.6); pp-number
@@ -49,7 +51,7 @@
 #define LEX_LOOSE	0x01	/* a skipped group: an unterminated quote is not an error */
 #define LEX_QUIET	0x02	/* no diagnostic at all; only the bad indicator reports an error */
 #define LEX_COMMENTS	0x04	/* a text line read with keep_comments: a comment is a token of its own */
-#define LEX_OPEN_QUOTE	0x08	/* a text line of the text output: an unterminated quote is a warning */
+#define LEX_OPEN_QUOTE	0x08	/* a line of the text output: an unterminated quote is a warning */
 
 /*
  * What skip_white reports through its saw_space argument.
@@ -247,11 +249,17 @@ pp_lex_token(
 	struct pp_token *token)
 {
 	int bad;
+	int mode;
 	int status;
 
-	/* Reads the token in the normal mode; a lexical error was already diagnosed. */
+	/* The text output writes a directive line with an open quote as it stands, or refuses the literal where it is an operand. */
+	mode = 0;
+	if (pp->text_output != 0)
+		mode |= LEX_OPEN_QUOTE;
+
+	/* Reads the token; a lexical error was already diagnosed. */
 	bad = 0;
-	status = lex_next(pp, source, header_name_allowed, 0, token, &bad);
+	status = lex_next(pp, source, header_name_allowed, mode, token, &bad);
 
 	/* Reports the token, the end of the line or the end of the text. */
 	return status;
@@ -432,6 +440,36 @@ pp_lex_spelling(
 		return -1;
 
 	/* Succeeded: every token up to the end or the limit was read. */
+	return 0;
+}
+
+/*
+ * Tells whether a token is a character constant or string literal left open
+ * to the end of its line (the text output reads one as an other token),
+ * which cannot be read back even on its own.  Nothing is diagnosed.
+ */
+int
+pp_lex_open_literal(
+	struct pp_state *pp,
+	const struct pp_token *token)
+{
+	struct pp_token tokens[2];
+	unsigned count;
+	int status;
+
+	/* Only a quoted token can be left open. */
+	if (token->kind != PP_TOKEN_CHAR_CONSTANT && token->kind != PP_TOKEN_STRING_LITERAL && token->kind != PP_TOKEN_OTHER)
+		return 0;
+	if (memchr(token->spelling, '\'', token->length) == NULL && memchr(token->spelling, '"', token->length) == NULL)
+		return 0;
+
+	/* Reads the spelling alone, quietly: an open quote is a lexical error. */
+	count = 0;
+	status = pp_lex_spelling(pp, token->spelling, token->length, 1, tokens, 2, &count);
+	if (status < 0)
+		return 1;
+
+	/* The quote is closed. */
 	return 0;
 }
 
@@ -1603,6 +1641,10 @@ scan_token(
 		} else {
 			if ((mode & LEX_LOOSE) == 0)
 				*bad = 1;
+
+			/* In the text output the open literal is an other token, which no directive takes for a literal. */
+			if ((mode & LEX_OPEN_QUOTE) != 0)
+				*kind = PP_TOKEN_OTHER;
 			return end;
 		}
 	}

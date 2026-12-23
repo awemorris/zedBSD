@@ -1545,6 +1545,21 @@ float layout_to_px(layout_unit value);
 layout_unit layout_percent(layout_unit whole, float percent, float offset);
 layout_unit layout_length_percent(layout_unit whole, const struct css_length *length);
 
+/*
+ * The size of the content box that size containment gives a box in place of its content's: contain-intrinsic-width or
+ * -height (axis 0 or 1) when it is a length, else 0.
+ * https://drafts.csswg.org/css-sizing-4/#intrinsic-size-override
+ */
+static inline layout_unit
+layout_contained_size(
+	const struct layout_box *box,
+	int axis)
+{
+	if (box->style->contain_intrinsic[axis].unit != CSS_UNIT_PX)
+		return 0;
+	return layout_from_px(box->style->contain_intrinsic[axis].value);
+}
+
 /* The text text-transform changes (text-transform.c). */
 int layout_text_transform(struct layout_tree *tree, struct layout_box *root);
 size_t layout_text_source(const struct layout_box *box, size_t unit, int after);
