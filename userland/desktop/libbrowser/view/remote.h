@@ -107,15 +107,22 @@ int view_remotes_key(struct view_remotes *remotes, uint64_t frame, const char *t
  */
 uint64_t view_remotes_focus(struct view_remotes *remotes, struct page *page, int window_focused);
 
-/* A press went into the page, on the page's own thread: no frame that a press went into before has the keys for it. */
+/* A press moved the page's focus, on the page's own thread: no frame that a press went into before has the keys for it. */
 void view_remotes_page_pressed(struct view_remotes *remotes);
 
 /*
- * Whether what the person did at a time (wb_stats_now_us's clock) was meant for
- * the document a frame shows, on the page's own thread: 0 when the frame was
- * given a document of another agent since.
+ * The person chose, with an input made at a time (wb_stats_now_us's clock),
+ * the document the last view_remotes_focus reported, on the page's own thread:
+ * the keys are its since then, not since the input was carried out.
  */
-int view_remotes_meant(struct view_remotes *remotes, uint64_t frame, int64_t input_us);
+void view_remotes_chosen(struct view_remotes *remotes, int64_t input_us);
+
+/*
+ * Whether what the person typed at a time (the same clock) was meant for the
+ * document the last view_remotes_focus reported, on the page's own thread: 0
+ * when another document had the keys then, whose text it is.
+ */
+int view_remotes_meant(const struct view_remotes *remotes, int64_t input_us);
 
 /* The calls a page gives its iframes of other origins through (frames.c's table holds them). */
 int view_remotes_load(void *context, struct page *page, struct dom_element *element, const struct page_remote_response *response);

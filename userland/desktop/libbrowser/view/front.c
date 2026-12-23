@@ -2164,6 +2164,9 @@ front_loop(
 			view_stats_raise(&stats->mailbox_wait_max_us, waited);
 		}
 
+		/* What the iframes' threads did with the focus since the last round. */
+		(void)view_focus_settle(front->view);
+
 		/* Each entry in order, as a task, unless the view is ending (a call is answered after the round). */
 		chain_base = 0.0;
 		chain_held = 0.0;
@@ -2186,9 +2189,14 @@ front_loop(
 					item->base = chain_base + (item->held - chain_held) * item->scale;
 					chained = 0;
 				}
+
+				/* The entry, with when the program made it; what it did with the focus is told as it ends, so that what is typed later is not taken for older. */
+				view_set_input_time(front->view, item->pushed_us);
 				unit = vm_agent_unit_begin(&front->agent, 0);
 				front_execute(front, item);
 				vm_agent_unit_end(unit);
+				view_set_input_time(front->view, 0);
+				(void)view_focus_settle(front->view);
 
 				/* A finger that went down or a scroll gesture that began has an answer the program waits for. */
 				if (item->kind == FRONT_TOUCH || (item->kind == FRONT_SCROLL_GESTURE && item->number == 0))
@@ -2240,6 +2248,7 @@ front_loop(
 		view_page_time_sync(front->view);
 		view_frames_deliver(front->frames);
 		vm_agent_unit_end(unit);
+		(void)view_focus_settle(front->view);
 
 		/* A present came: the page's animation frames are due in the round, and the frame owed may be committed. */
 		if (opportunity) {
@@ -2455,10 +2464,7 @@ front_execute(
 			error = browser_view_scroll_end(view, (uint32_t)item->sequence);
 		break;
 	case FRONT_KEY:
-		/* The key, with when the person typed it: what has the focus may have changed while it waited. */
-		view_set_input_time(view, item->pushed_us);
 		error = browser_view_key(view, item->text, item->code, item->typed, item->pressed, item->other, item->modifiers);
-		view_set_input_time(view, 0);
 		break;
 	case FRONT_FOCUS:
 		error = browser_view_focus(view, item->number);
