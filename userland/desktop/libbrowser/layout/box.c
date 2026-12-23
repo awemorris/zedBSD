@@ -115,7 +115,6 @@ static void box_marker(struct layout_box *box, int number);
 static void box_list_end_take(struct layout_tree *tree, const struct dom_element *element, struct layout_box *box, int depth);
 static void box_list_end_give(struct layout_tree *tree, const struct dom_element *element, const struct layout_box *box, int depth);
 static struct layout_box *box_marker_target(struct layout_box *item);
-static void box_relative_offset(const struct layout_box *box, layout_unit *dx, layout_unit *dy);
 static void box_relative_within(const struct layout_box *box, const struct layout_box *containing, layout_unit *dx, layout_unit *dy);
 static void box_inline_relative(struct layout_box *block);
 static void box_transform_offset(const struct layout_box *box, layout_unit *dx, layout_unit *dy);
@@ -1108,7 +1107,7 @@ layout_absolute(
 
 	/* A block that kept what it was laid out with has its content moved to where it is. */
 	if (box->reuse_skipped) {
-		box_relative_offset(box, &dx, &dy);
+		layout_relative_offset(box, &dx, &dy);
 		box->transform_dx = 0;
 		box->transform_dy = 0;
 		box_transform_offset(box, &box->transform_dx, &box->transform_dy);
@@ -1117,7 +1116,7 @@ layout_absolute(
 	}
 
 	/* The box's border box moves by the parent's content origin, and by its offsets when it is relative. */
-	box_relative_offset(box, &dx, &dy);
+	layout_relative_offset(box, &dx, &dy);
 	box->transform_dx = 0;
 	box->transform_dy = 0;
 	box_transform_offset(box, &box->transform_dx, &box->transform_dy);
@@ -6723,8 +6722,8 @@ box_replaced_offset(
 }
 
 /* Resolves a relatively positioned box's offsets: left (or minus right), top (or minus bottom); zero otherwise. */
-static void
-box_relative_offset(
+void
+layout_relative_offset(
 	const struct layout_box *box,
 	layout_unit *dx,
 	layout_unit *dy)
