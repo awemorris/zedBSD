@@ -564,6 +564,12 @@ struct bind_window {
 	struct vm_cell *violation_hook;
 	/* The prelude's function that carries out a declarative refresh from its content (NULL until the prelude sets it). */
 	struct vm_cell *refresh_hook;
+	/*
+	 * Whether a refresh's content was queued for the hook, and whether the document no longer refreshes (never cleared:
+	 * one brought back from the history does not refresh either).
+	 */
+	int refresh_queued;
+	int refresh_dropped;
 	/* The HTTP status code of the response the document came from, which its violations report (0: not from an HTTP response). */
 	int response_status;
 	/* The prelude's function that fires a storage event another window of the origin queued here (NULL until the prelude sets it). */
@@ -624,6 +630,17 @@ struct bind_window {
 	char *form_rules_url;
 	/* A top-level window's navigation to another document a script asked for, which the program carries out (NULL for none). */
 	char *top_navigation;
+	/*
+	 * A top-level window's session history beyond its own document, which the program's history keeps: the entries
+	 * before this document and after it (the program sets them), this document's entries, its frames' steps among
+	 * them (0 reads as 1), whether an entry was pushed (the steps after the document's are dropped), and the steps
+	 * to another document history.go() asks for (0: none).
+	 */
+	uint32_t history_before;
+	uint32_t history_after;
+	uint32_t history_own;
+	int history_pushed;
+	int history_go;
 	/* What that navigation posts (NULL: it is not a POST), owned until the program takes the navigation. */
 	struct bind_post *top_navigation_post;
 	int top_navigation_replace;
@@ -1189,7 +1206,7 @@ void bind_session_release(struct bind_session *session);
 int bind_session_attach(struct bind_window *window, struct bind_session *session);
 int bind_joint_record_frame(struct bind_window *top, struct dom_element *element, uint32_t prev, uint32_t key);
 int bind_joint_traverse_own(struct bind_window *window, uint32_t handle);
-int bind_joint_go_own(struct bind_window *top, int32_t delta);
+int bind_joint_go_own(struct bind_window *top, int32_t delta, int held);
 void bind_session_drop_pending(struct dom_element *element);
 void bind_session_ask(struct dom_element *element, int replace);
 int bind_session_pending(const struct dom_element *element);

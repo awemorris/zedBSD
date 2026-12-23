@@ -76,6 +76,16 @@ accepts only the owner and group that are shown.
 Anything else fails with
 .BR EOPNOTSUPP .
 The file system keeps the access time as a date only.
+The modification time of a file is kept in steps of two seconds, and both times
+are written and read as UTC.
+No change time is stored: when a file is read from the volume again, the later
+of its creation and modification times is shown for it.
+.BR stat (2)
+reports the times of a regular file at these resolutions.
+The times of a directory are not updated on the volume when its contents
+change.
+A file written while the clock is before 1980 or after 2107 leaves the times on
+the volume unchanged, and reading a file alone does not write its access time.
 .PP
 A mount is read-only when asked or when the disk is read-only.
 .PP
