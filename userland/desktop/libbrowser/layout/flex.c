@@ -1664,7 +1664,7 @@ flex_side_flip(
 }
 
 /*
- * Gives the absolute children of a flex container the static position of
+ * Gives the absolute and fixed children of a flex container the static position of
  * a sole flex item: justify-content along the main axis and align-self
  * across it.  Sides are physical (start is left or top).
  */
@@ -1728,7 +1728,7 @@ flex_static_positions(
 	physical_rl = physical == CSS_WRITING_VERTICAL_RL;
 	cross_start = wrap_reverse ? flex_side_flip(cross_axis_start) : cross_axis_start;
 	for (child = box->first_child; child != NULL; child = child->next) {
-		if (!child->out_of_flow || child->style->position != CSS_POSITION_ABSOLUTE)
+		if (!child->out_of_flow)
 			continue;
 
 		/* justify-content decides the side along the main axis. */
