@@ -111,7 +111,8 @@ struct page_script {
 
 /*
  * How long a request left behind by its page (one kept alive) may still take, in nanoseconds from when it was left, its
- * later hops with it; and how many of one list may be on their way at once (the oldest past it end at once).
+ * later hops with it; and how many of one list may be on their way at once (past it, the ones asked for first end at
+ * once).
  */
 #define SCRIPT_KEPT_NS 30000000000ULL
 #define SCRIPT_KEPT_MAX 16U
@@ -206,10 +207,12 @@ struct page_fetch_request {
 	 * Whether the request goes on when its page or window goes (Fetch's keepalive).  A request left behind has no
 	 * page and no callbacks: it is on the list left of the thread that held the page, sends its next hops
 	 * through client (the one its current hop went through), takes what it sends from access alone, and ends by
-	 * expires (wb_os_monotonic_ns).  answered is set once the head of its last response has come.
+	 * expires (wb_os_monotonic_ns).  began is when the script asked for it (the same clock), which orders the ones
+	 * left behind; answered is set once the head of its last response has come.
 	 */
 	int keepalive;
 	int answered;
+	uint64_t began;
 	uint64_t expires;
 	struct net_loader_client *client;
 	struct script_left *left;
@@ -3791,6 +3794,7 @@ script_request(
 			entry->sent = request->sent;
 			entry->access = access;
 			entry->timing_own = request->window == NULL || request->window == page->window;
+			entry->began = wb_os_monotonic_ns();
 			if (request->keepalive)
 				entry->keepalive = script_access_keep(page, &entry->access);
 			error = script_hop_init(&entry->hop, wb_buffer_string(&location), request);
@@ -4334,6 +4338,7 @@ script_fetch_detach(
 	struct page_fetch_request *entry)
 {
 	struct page_fetch_request *other;
+	struct page_fetch_request *oldest;
 	uint64_t now;
 	size_t count;
 
@@ -4358,14 +4363,19 @@ script_fetch_detach(
 	entry->left_next = entry->left->first;
 	entry->left->first = entry;
 
-	/* Past so many, the ones left longest ago end now (their callbacks take them off the list). */
+	/* Past so many on their way, the one asked for first ends now (its callback takes it off the list). */
 	count = 0;
+	oldest = NULL;
 	for (other = entry->left->first; other != NULL; other = other->left_next) {
-		count++;
-		if (count <= SCRIPT_KEPT_MAX)
+		if (other->expires <= now)
 			continue;
-		other->expires = now;
-		net_request_expire(other->request, now);
+		count++;
+		if (oldest == NULL || other->began < oldest->began)
+			oldest = other;
+	}
+	if (count > SCRIPT_KEPT_MAX) {
+		oldest->expires = now;
+		net_request_expire(oldest->request, now);
 	}
 }
 
