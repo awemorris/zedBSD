@@ -1309,6 +1309,18 @@ void bind_environment_disconnect(struct bind_window *window);
 /* The interfaces made when a page first uses their names (surface.c). */
 /* Puts the table's names on the global object in the observed order, once, after the prelude (0 or ENOMEM). */
 int bind_surface_install(struct bind_window *window, struct vm_function *const *constructors);
+/*
+ * The numbers of the values made later of the accessors of bind's tables,
+ * above the surface table's: a style property's by its place in the list,
+ * an event handler's by its interface above its type's index.  The realm's
+ * maker (bind_surface_begin) passes each to the file whose table it is.
+ */
+#define BIND_LAZY_STYLE		0x100000U
+#define BIND_LAZY_HANDLER	0x200000U
+/* Gives the realm the maker of its window's values made later, before any object takes one. */
+void bind_surface_begin(struct vm_realm *realm);
+int bind_style_lazy_make(struct vm_realm *realm, uint32_t index, vm_value *value);
+int bind_handler_lazy_make(struct vm_realm *realm, uint32_t number, vm_value *value);
 /* Gives a surface number's interface object, making it and its parents when needed (0, EINVAL or ENOMEM). */
 int bind_surface_object(struct bind_window *window, uint32_t number, struct vm_object **object);
 /* Gives a surface number's interface prototype; a namespace has none (0, EINVAL or ENOMEM). */
