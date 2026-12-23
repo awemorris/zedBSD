@@ -2,8 +2,9 @@
 # Checks that a scroll position past the end of what a box scrolls over (the box
 # grew, or its content shrank) comes back into the range when the page is laid
 # out (layout/scroll.c, page/geometry.c, page/frame-load.c), for elements, the
-# page and a frame, with one scroll and one scrollend event, and that a place a
-# layout did not look at is kept.  On the Linux host, no other site.
+# page and a frame, with one scroll and one scrollend event, that a place a
+# layout did not look at or whose content it skipped is kept, and that the
+# events of a very large box stop.  On the Linux host, no other site.
 # Last line: browser-scroll-settle-host-test: PASS or FAIL.
 #   BROWSER=path/to/browser sh tests/browser-scroll-settle-host-test.sh [WORK_DIR]
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
@@ -142,6 +143,84 @@ setTimeout(function () {
 </script>
 PAGE
 
+# A scroller whose content is skipped for a while (far from the view, or hidden) keeps its place.
+cat > "$work/pages/skipped.html" <<'PAGE'
+<!DOCTYPE html><meta charset="utf-8"><style>body{margin:0}
+.s{width:100px;height:100px;overflow:auto;scrollbar-width:none}
+.c{width:400px;height:900px}
+</style><body><div class="s" id="far" style="content-visibility:auto"><div class=c></div></div>
+<div class="s" id="hid"><div class=c></div></div><div style="height:20000px"></div><script>
+var far = document.getElementById('far'), hid = document.getElementById('hid');
+function at(s) { return s.scrollLeft + ',' + s.scrollTop; }
+setTimeout(function () {
+	far.scrollTo(300, 800);
+	hid.scrollTo(300, 800);
+	setTimeout(function () {
+		scrollTo(0, 15000);
+		hid.style.contentVisibility = 'hidden';
+		setTimeout(function () {
+			scrollTo(0, 0);
+			hid.style.contentVisibility = '';
+			setTimeout(function () {
+				console.log('SKIP far ' + at(far) + ' hidden ' + at(hid));
+			}, 500);
+		}, 500);
+	}, 300);
+}, 300);
+</script>
+PAGE
+
+# Very large boxes whose handlers go back to the end: the place written back and the script's end settle.
+cat > "$work/pages/large.html" <<'PAGE'
+<!DOCTYPE html><meta charset="utf-8"><style>body{margin:0}
+.s{width:73.7px;height:81.3px;overflow:auto;scrollbar-width:none}
+</style><body><div id="host"></div><script>
+var host = document.getElementById('host'), boxes = [];
+[400000.3, 412345.7, 523456.1, 1234567.9, 2345678.3, 3456789.7, 4567890.1, 5678901.9].forEach(function (size) {
+	var s = document.createElement('div'), c = document.createElement('div'), b = {s: s, n: 0};
+	s.className = 's';
+	c.style.width = c.style.height = size + 'px';
+	s.appendChild(c);
+	host.appendChild(s);
+	s.addEventListener('scroll', function () { b.n++; s.scrollTop = 1e9; s.scrollLeft = 1e9; });
+	boxes.push(b);
+});
+setTimeout(function () {
+	boxes.forEach(function (b) { b.s.scrollTop = 1e9; b.s.scrollLeft = 1e9; });
+	setTimeout(function () {
+		var seen = boxes.map(function (b) { return b.n; });
+		setTimeout(function () {
+			var still = boxes.filter(function (b, i) { return b.n !== seen[i]; }).length;
+			console.log('LARGE still firing ' + still);
+		}, 500);
+	}, 1000);
+}, 300);
+</script>
+PAGE
+
+# A box in a frame grown with nothing read: the painting of the frame takes its place back and tells it.
+cat > "$work/pages/paint.html" <<'PAGE'
+<!DOCTYPE html><meta charset="utf-8"><body><iframe id="f" style="width:200px;height:200px;border:0"
+ srcdoc="<style>html,body{margin:0}.s{width:100px;height:100px;overflow:auto;scrollbar-width:none}</style><div class=s id=s><div style='width:400px;height:900px'></div></div>"></iframe>
+<script>
+var f = document.getElementById('f');
+setTimeout(function () {
+	var s = f.contentWindow.document.getElementById('s'), scrolls = 0, ends = 0;
+	s.scrollLeft = 300;
+	s.scrollTop = 800;
+	setTimeout(function () {
+		s.addEventListener('scroll', function () { scrolls++; });
+		s.addEventListener('scrollend', function () { ends++; });
+		s.style.width = s.style.height = '200px';
+		setTimeout(function () {
+			var told = 'scroll ' + scrolls + ' scrollend ' + ends;
+			console.log('PAINT ' + told + ' at ' + s.scrollLeft + ',' + s.scrollTop);
+		}, 800);
+	}, 500);
+}, 500);
+</script>
+PAGE
+
 # The server, on a port of the system's choice (a port a run before left is taken away first).
 : > "$work/port"
 /usr/bin/python3 -I - "$work/pages" > "$work/port" 2> "$work/server.log" <<'PY' &
@@ -178,13 +257,16 @@ EL textarea 500
 EL events 200,700 scroll 1 scrollend 1
 PAGE at the end scroll 1
 FRAME at the end element 200,700 scroll 1
+SKIP far 300,800 hidden 300,800
+LARGE still firing 0
+PAINT scroll 1 scrollend 1 at 200,700
 LINES
 
 # Each page, run by the browser, and its lines in the order printed.
 : > "$work/got"
-for page in elements page frame; do
+for page in elements page frame skipped large paint; do
 	timeout 60 "$browser" --run --threads --settle-ms=4000 --width=800 --height=600 "http://127.0.0.1:$port/$page.html" > "$work/$page.out" 2>&1
-	grep -o '\(EL\|PAGE\|FRAME\) .*' "$work/$page.out" >> "$work/got"
+	grep -o '\(EL\|PAGE\|FRAME\|SKIP\|LARGE\|PAINT\) .*' "$work/$page.out" >> "$work/got"
 done
 
 if diff "$work/expected" "$work/got"; then
