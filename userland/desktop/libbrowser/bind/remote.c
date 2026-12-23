@@ -819,7 +819,7 @@ bind_window_request_navigation(
 
 	/* A frame's, which replaces the frame's entry when asked to. */
 	if (window->frame != NULL) {
-		status = bind_frame_navigate(window, initiator, referrer, referrer_policy, url, strlen(url), rules, &started);
+		status = bind_frame_navigate(window, initiator, referrer, referrer_policy, url, strlen(url), rules, NULL, &started);
 		if (status == 0 && started)
 			bind_session_ask(window->frame, replace);
 		return status;

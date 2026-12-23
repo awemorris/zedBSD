@@ -1584,6 +1584,7 @@ int page_cookie_context(struct page *page, struct bind_window *window, const str
 /* The origins of the documents of a window and of those that embed it, nearest first, each ended by LF (frame-load.c). */
 int page_window_ancestor_origins(struct page *page, struct bind_window *window, struct wb_buffer *out);
 int page_referrer_send(struct page *page, struct bind_window *window, struct wb_buffer *text, struct net_send *send);
+int page_post_fill(struct net_send *send, struct wb_buffer *headers, const char *content_type, const unsigned char *body, size_t body_length, const char *origin);
 int page_set_referrer(struct page *page, const char *referrer, int policy, const char *url);
 int page_document_set_referrer(struct page *page, struct dom_document *document, const char *referrer, int policy, const char *url);
 int page_referrer_text(struct page *page, struct wb_buffer *text);

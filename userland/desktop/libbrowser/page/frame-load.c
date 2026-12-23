@@ -175,6 +175,7 @@ static int frame_load_ask_unload(struct page *page, struct wb_vector *asked);
 static int frame_unload_collect(struct wb_vector *windows, struct wb_vector *remotes, struct bind_window *window, int with_root);
 static int frame_unload_fire(struct page *page, struct wb_vector *windows, struct wb_vector *remotes);
 static int frame_load_start(struct page *page, struct dom_element *element, struct vm_string *source, const struct bind_origin *initiator);
+static int frame_load_send(struct page *page, struct dom_element *element, struct vm_string *source, const struct bind_origin *initiator, const struct bind_post *post);
 static int frame_load_blank(const struct vm_string *source);
 static int frame_srcdoc_again(struct dom_element *element, const struct bind_origin *initiator);
 static int frame_path_blank(const char *path);
@@ -445,6 +446,8 @@ frame_threads_walk(
 			page->frame_calls->remote_close(page->frame_calls_context, element);
 			element->child_load_seen = 0;
 			element->child_navigation = NULL;
+			free(element->child_post);
+			element->child_post = NULL;
 		}
 
 		/* Ends the thread of the iframe's own frame. */
@@ -1434,6 +1437,8 @@ frame_load_scan(
 			element->child_attribute = source;
 			dom_node_barrier(&element->node, source);
 			element->child_navigation = NULL;
+			free(element->child_post);
+			element->child_post = NULL;
 			bind_session_ask(element, 0);
 			error = frame_load_start(page, element, source, NULL);
 			if (error != 0)
@@ -1510,6 +1515,7 @@ frame_srcdoc_again(
  * complete URL.  initiator is the origin of the window that navigated the
  * frame to source (NULL: source is the element's attribute); such a source
  * is a URL, which loads the srcdoc text only when it is about:srcdoc.
+ * What a form posted with that navigation goes with this attempt alone.
  */
 static int
 frame_load_start(
@@ -1517,6 +1523,31 @@ frame_load_start(
 	struct dom_element *element,
 	struct vm_string *source,
 	const struct bind_origin *initiator)
+{
+	struct bind_post *post;
+	int error;
+
+	/* A navigation asked for while this one starts brings its own. */
+	post = NULL;
+	if (initiator != NULL) {
+		post = element->child_post;
+		element->child_post = NULL;
+	}
+
+	/* The loader copies what it sends. */
+	error = frame_load_send(page, element, source, initiator, post);
+	free(post);
+	return error;
+}
+
+/* Carries out frame_load_start, posting post (NULL: the source is fetched with GET). */
+static int
+frame_load_send(
+	struct page *page,
+	struct dom_element *element,
+	struct vm_string *source,
+	const struct bind_origin *initiator,
+	const struct bind_post *post)
 {
 	struct frame_load *load;
 	struct net_url base;
@@ -1733,6 +1764,7 @@ release_urls:
 		struct wb_buffer site;
 		struct wb_buffer parent;
 		struct wb_buffer rules;
+		struct wb_buffer headers;
 		int policy;
 
 		memset(&send, 0, sizeof(send));
@@ -1740,6 +1772,7 @@ release_urls:
 		wb_buffer_init(&site);
 		wb_buffer_init(&parent);
 		wb_buffer_init(&rules);
+		wb_buffer_init(&headers);
 
 		/*
 		 * The document that holds the frame is the referrer of a load its source attribute starts, under the
@@ -1787,18 +1820,23 @@ release_urls:
 			send.hop_check = bind_csp_hop_refused;
 			send.hop_rules = wb_buffer_string(&rules);
 		}
+
+		/* A form's post to the frame, from the origin of the window that submitted it. */
+		if (error == 0 && post != NULL)
+			error = page_post_fill(&send, &headers, post->content_type, post->body, post->length, initiator->text);
 		if (error == 0)
 			error = net_loader_client_send(page_client(page), wb_buffer_string(&location), NET_FETCH_DOCUMENT, &send, frame_load_done, load, &load->request);
 		wb_buffer_release(&origins);
 		wb_buffer_release(&site);
 		wb_buffer_release(&parent);
 		wb_buffer_release(&rules);
+		wb_buffer_release(&headers);
 		if (error != 0) {
 			wb_buffer_release(&location);
 			frame_load_release(load);
 			return error;
 		}
-	} else if (!remote) {
+	} else if (!remote && post == NULL) {
 		error = page_fetch_response(page_cookies(load->page), "about:blank", wb_buffer_string(&location), &load->response);
 		if (error != 0) {
 			/* A local resource refusal is the task outcome, not a setup failure. */
@@ -1809,6 +1847,7 @@ release_urls:
 		/* Local completion is consumed by the same outer task as network completion. */
 		load->ready = 1;
 	} else {
+		/* No loader for a web address, or a post to an address that is not one, which fetches nothing in its place. */
 		load->error = ENOTSUP;
 		load->ready = 1;
 	}
@@ -3216,6 +3255,8 @@ page_remote_navigate(
 	}
 	element->child_navigation = string;
 	dom_node_barrier(&element->node, string);
+	free(element->child_post);
+	element->child_post = NULL;
 	free(element->child_rules);
 	element->child_rules = carried;
 	free(element->child_initiator);

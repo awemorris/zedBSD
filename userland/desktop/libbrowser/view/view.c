@@ -7139,9 +7139,9 @@ view_start_request(
     const unsigned char *body,
     size_t body_length)
 {
-	static const unsigned char none[1] = { 0 };
 	struct net_send send;
 	struct wb_buffer headers;
+	const char *origin;
 	char *copy;
 	int web;
 	int error;
@@ -7193,12 +7193,8 @@ view_start_request(
 	wb_buffer_init(&headers);
 	error = 0;
 	if (method != NULL && strcmp(method, "POST") == 0) {
-		send.method = "POST";
-		send.body = body != NULL ? body : none;
-		send.body_length = body != NULL ? body_length : 0U;
-
 		/* It says where it was started from, "null" for a document with no web origin. */
-		send.origin = "null";
+		origin = "null";
 		web = 0;
 		if (initiator != NULL)
 			web = page_net_is_remote(initiator);
@@ -7209,20 +7205,11 @@ view_start_request(
 		 * policy hides where it comes from, and the origin is hidden with it.
 		 */
 		if (web && (referrer != NULL || policy != NET_REFERRER_UNSAFE_URL))
-			send.origin = initiator;
-
-		/* It goes to the server, never to a kept response, and reaches it at most once: it is not sent again when a connection is lost. */
-		send.cache = NET_CACHE_NO_CACHE;
-		send.once = 1;
+			origin = initiator;
 
 		/* What a secure page sends to an insecure address is told to the console. */
 		view_warn_insecure_post(view, initiator, path);
-
-		/* The body's type, as a header line. */
-		if (content_type != NULL && content_type[0] != '\0') {
-			error = wb_buffer_printf(&headers, "Content-Type: %s\r\n", content_type);
-			send.headers = wb_buffer_string(&headers);
-		}
+		error = page_post_fill(&send, &headers, content_type, body, body_length, origin);
 	}
 	if (error == 0)
 		error = page_net_fetch_send_progress(view->loader, path, NET_FETCH_DOCUMENT, &send, view_document_arrived, view_document_progress, view, &view->pending);

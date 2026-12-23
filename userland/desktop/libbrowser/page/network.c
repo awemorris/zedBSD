@@ -565,6 +565,46 @@ page_net_fetch(
 }
 
 /*
+ * Makes send post a form's submission: the method, the body (none for NULL),
+ * its Content-Type (NULL or "": none) as a header line kept in headers, the
+ * origin it was started from, no kept response and one attempt only.  send
+ * points into headers, body and origin, which last until the request is made.
+ * Returns 0 or ENOMEM.
+ */
+int
+page_post_fill(
+	struct net_send *send,
+	struct wb_buffer *headers,
+	const char *content_type,
+	const unsigned char *body,
+	size_t body_length,
+	const char *origin)
+{
+	static const unsigned char none[1] = { 0 };
+	int error;
+
+	send->method = "POST";
+	send->body = body != NULL ? body : none;
+	send->body_length = body != NULL ? body_length : 0U;
+	send->origin = origin;
+
+	/* It goes to the server, never to a kept response, and reaches it at most once: it is not sent again when a connection is lost. */
+	send->cache = NET_CACHE_NO_CACHE;
+	send->once = 1;
+
+	/* The body's type, as a header line. */
+	if (content_type == NULL || content_type[0] == '\0')
+		return 0;
+	error = wb_buffer_printf(headers, "Content-Type: %s\r\n", content_type);
+	if (error != 0)
+		return error;
+	send->headers = wb_buffer_string(headers);
+
+	/* Succeeded: the request posts. */
+	return 0;
+}
+
+/*
  * Starts fetching from an http or https location as page_net_fetch does, with
  * the request send describes (its method and body too; NULL: a plain GET).
  */

@@ -409,7 +409,7 @@ prelude_set_url(
 }
 
 /*
- * navigateFrame(url, policy, source, revalidate): points the window's own frame at the URL; whether it is a frame (a
+ * navigateFrame(url, policy, source, revalidate, body, type): points the window's own frame at the URL; whether it is a frame (a
  * top-level window is not).  A reload (revalidate) asks the server again, not only the cache.  The navigation carries
  * the URL of the document of source (the element that started it; else the window whose script asked) as its referrer,
  * under the referrer policy the hyperlink named (a token; else that document's).
@@ -429,10 +429,12 @@ prelude_navigate_frame(
 	struct wb_buffer location;
 	struct wb_buffer referrer;
 	struct wb_buffer token;
+	struct bind_post *post;
 	int policy;
 	int present;
 	int started;
 	int revalidate;
+	int refused;
 	int status;
 
 	UNUSED_PARAMETER(this_value);
@@ -473,6 +475,13 @@ prelude_navigate_frame(
 	if (policy == 0)
 		policy = NET_REFERRER_STRICT_ORIGIN_WHEN_CROSS_ORIGIN;
 
+	/* What a form posts to the frame; a body that is no form's navigates nowhere. */
+	status = prelude_post_argument(realm, args, count, &post, &refused);
+	if (status != 0 || refused) {
+		wb_buffer_release(&location);
+		return status;
+	}
+
 	/* The frame loads it at its next scan (a frame of another agent asks its parent's agent to load it, as its script's own navigation does). */
 	started = 0;
 	wb_buffer_init(&referrer);
@@ -480,23 +489,28 @@ prelude_navigate_frame(
 	if (status != 0) {
 		wb_buffer_release(&referrer);
 		wb_buffer_release(&location);
+		free(post);
 		return status;
 	}
 	if (window->frame == NULL && window->remote_session != NULL && !window->detached) {
-		status = bind_window_request_navigation(window, navigator != window ? bind_window_origin(navigator) : NULL,
-		    wb_buffer_string(&referrer), policy, wb_buffer_string(&location), revalidate ? BIND_NAVIGATION_REVALIDATE : 0,
-		    bind_form_rules(source, wb_buffer_string(&location)));
-		if (status == 0 && navigator == window)
-			window->top_navigation_policy = policy;
-		started = status == 0;
+		/* A post is not carried to the parent's agent, and does not go as a GET. */
+		if (post == NULL) {
+			status = bind_window_request_navigation(window, navigator != window ? bind_window_origin(navigator) : NULL,
+			    wb_buffer_string(&referrer), policy, wb_buffer_string(&location), revalidate ? BIND_NAVIGATION_REVALIDATE : 0,
+			    bind_form_rules(source, wb_buffer_string(&location)));
+			if (status == 0 && navigator == window)
+				window->top_navigation_policy = policy;
+			started = status == 0;
+		}
 	} else {
 		status = bind_frame_navigate(window, bind_window_origin(navigator), wb_buffer_string(&referrer), policy, wb_buffer_string(&location), location.length,
-		    bind_form_rules(source, wb_buffer_string(&location)), &started);
+		    bind_form_rules(source, wb_buffer_string(&location)), post, &started);
 		if (status == 0 && started)
 			window->frame->child_revalidate = revalidate;
 	}
 	wb_buffer_release(&referrer);
 	wb_buffer_release(&location);
+	free(post);
 	if (status != 0)
 		return status;
 
@@ -4696,7 +4710,7 @@ prelude_frame_find(
 		status = bind_window_referrer_url(source, &referrer);
 		if (status == 0)
 			status = bind_frame_navigate(found.window, bind_window_origin(source), wb_buffer_string(&referrer), bind_window_referrer_policy(source),
-			    wb_buffer_string(&location), location.length, bind_form_rules(source, wb_buffer_string(&location)), &started);
+			    wb_buffer_string(&location), location.length, bind_form_rules(source, wb_buffer_string(&location)), NULL, &started);
 		wb_buffer_release(&referrer);
 	}
 	wb_buffer_release(&location);
@@ -9721,7 +9735,7 @@ bind_install_prelude(
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "setURL", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
-		status = js_builtin_function(realm, "navigateFrame", 4, prelude_navigate_frame, NULL, &function);
+		status = js_builtin_function(realm, "navigateFrame", 6, prelude_navigate_frame, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "navigateFrame", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)

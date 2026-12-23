@@ -550,9 +550,8 @@
       // Read as the navigation's own members: a page's Object.prototype has no part in it.
       post = OBJECT_HAS_OWN(o, 'post') ? o.post : null;
       formData = OBJECT_HAS_OWN(o, 'formData') ? o.formData : null;
-      // A submission's entries with no body to post (an address that is not posted to) load nothing, and neither does a frame's POST,
-      // which is not carried to the frame: neither may go as a GET in its place.
-      if ((formData && !post) || (framed && post) || (o.downloadRequest !== undefined && o.downloadRequest !== null)) return false;
+      // A submission's entries with no body to post (an address that is not posted to) load nothing: they may not go as a GET in its place.
+      if ((formData && !post) || (o.downloadRequest !== undefined && o.downloadRequest !== null)) return false;
       // A refresh waiting to run does not outlive a navigation that leaves the document, even one that then brings nothing.
       native.dropRefresh(refreshAccepted);
       // A top-level window: the program loads the other document in its place (a traversal is the program's history's own).
@@ -573,7 +572,7 @@
       // The frame's element sets the source: the document loads from the attribute.
       if (o.attribute) return true;
       started = o.type === 'traverse' ? native.historyNavigate(o.entry.h) : native.navigateFrame(o.url, linkReferrerPolicy(o.sourceElement), o.sourceElement || null,
-          o.type === 'reload');
+          o.type === 'reload', post ? post.body : undefined, post ? post.type : undefined);
       if (started) return true;
       native.handoverClear();
       pendingJoint = null;
@@ -783,11 +782,6 @@
       source = OBJECT_HAS_OWN(o, 'sourceElement') ? o.sourceElement : given ? given.sourceElement : undefined;
       formData = OBJECT_HAS_OWN(o, 'formData') ? o.formData : given ? given.formData : undefined;
       post = OBJECT_HAS_OWN(o, 'post') ? o.post : given ? given.post : null;
-      // A sandbox that allows no forms sends none, whoever asks.
-      if (post && (native.sandboxFlags() & SANDBOX_FORMS)) {
-        console.error("Blocked form submission to '" + url + "' because the window is sandboxed and the 'allow-forms' permission is not set.");
-        return;
-      }
       if (REGEXP_TEST(/^javascript:/i, url)) { runJavascriptURL(url); return; }
       // A page that is not a local file cannot navigate to one: the page whose script asked, as a frame's initial
       // about:blank document is not one, though its parent may be.
