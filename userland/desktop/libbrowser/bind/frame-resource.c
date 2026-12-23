@@ -462,6 +462,7 @@ bind_frame_install(
 		host.console = parent->host.console;
 		host.node_box = parent->host.node_box;
 		host.node_scroll_box = parent->host.node_scroll_box;
+		host.node_local_point = parent->host.node_local_point;
 		host.intersections = parent->host.intersections;
 		host.frames_note = parent->host.frames_note;
 		host.node_rects = parent->host.node_rects;
@@ -599,6 +600,7 @@ bind_frame_install(
 
 		/* The native element now owns the new actual global and Document pair. */
 		element->child_context = &realm->cell;
+		dom_node_barrier(&element->node, element->child_context);
 		element->child_loaded_epoch = element->child_epoch;
 		*window = made;
 	}

@@ -1,0 +1,177 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * The inside of the baseline compiler, shared by its files (baseline.c and
+ * baseline-*.c) and the tests.
+ *
+ * The baseline compiler turns a code unit into machine code one instruction
+ * at a time, each from a template, in the order of the bytecode.  The code
+ * runs on the interpreter's own frame and holds nothing in a machine
+ * register from one instruction to the next but the four the entry sets, so
+ * every instruction's head is a place to enter at and to leave from.  An
+ * instruction with no template, and a case its template does not take, is
+ * left to interpreter_step, with run->pc at the instruction.
+ *
+ * The rules every template keeps:
+ *
+ * - Its fast path takes a part of the cases interpreter_loop finishes itself
+ *   and gives the same value, bit for bit; every other case goes to a cold
+ *   path from vm_jit_bl_slow before anything was written to the frame or the
+ *   heap, for the step runs the whole instruction again.
+ * - The result is a boxed value in the frame's register; what is written to a
+ *   cell has its write barrier.
+ * - Before a C function that may throw, collect or run script comes
+ *   vm_jit_bl_set_pc.  After it a status that is not 0 leaves through
+ *   vm_jit_bl_exit_ret, and the values are read from the frame again.
+ * - A C function is called with vm_masm_call only.
+ * - It falls through to the next instruction's head, or jumps to a head.
+ * - A conditional branch goes to a label of the same instruction, to a head,
+ *   or to a cold path's label; never to the exits themselves, which may be
+ *   out of its reach.
+ */
+
+#ifndef KEILAND_BROWSER_VM_JIT_BASELINE_H
+#define KEILAND_BROWSER_VM_JIT_BASELINE_H
+
+#include "vm/jit/jit.h"
+#include "vm/jit/masm.h"
+#include "vm/interpreter-run.h"
+
+#include <stddef.h>
+#include <stdint.h>
+
+/* A pcmap entry at an instruction's head: the machine code's offset, shifted, and the marks. */
+#define VM_JIT_PC_STEP		0x1U	/* the template only leaves to the step: the step runs it without entering */
+#define VM_JIT_PC_NO_ENTER	0x2U	/* the interpreter is to run on from here */
+#define VM_JIT_PC_SHIFT		2U
+
+/*
+ * The indices of a unit's constant table: what every unit has, then the
+ * unit's own entries from VM_JIT_K_UNIT.  No entry is a cell's address.
+ */
+#define VM_JIT_K_HEAP		0U	/* struct vm_heap * (its head is the barrier's ranges) */
+#define VM_JIT_K_STRING_TYPE	1U	/* &vm_string_type */
+#define VM_JIT_K_OBJECT_TYPE	2U	/* &vm_object_type */
+#define VM_JIT_K_ARRAY_TYPE	3U	/* &vm_array_type */
+#define VM_JIT_K_FUNCTION_TYPE	4U	/* &vm_function_type */
+#define VM_JIT_K_ENV_TYPE	5U	/* &vm_env_type */
+#define VM_JIT_K_DOUBLE_OFFSET	6U	/* VM_VALUE_DOUBLE_OFFSET */
+#define VM_JIT_K_NAN_VALUE	7U	/* VM_VALUE_NAN_BITS + VM_VALUE_DOUBLE_OFFSET */
+#define VM_JIT_K_INT32_MIN_D	8U	/* -2147483648.0's bits */
+#define VM_JIT_K_INT32_MAX_D	9U	/* 2147483647.0's bits */
+#define VM_JIT_K_ONE_D		10U	/* 1.0's bits */
+#define VM_JIT_K_CONSTANTS	11U	/* code->constants (malloc'd, never replaced once the unit is no stub) */
+#define VM_JIT_K_FEEDBACK	12U	/* the unit's feedback slots (0 while there is no feedback) */
+
+/* The helpers' addresses, each 0 until a template calls it; the rest up to VM_JIT_K_UNIT is free. */
+#define VM_JIT_K_H_BARRIER	13U
+#define VM_JIT_K_H_STRICT_EQ	14U
+#define VM_JIT_K_H_TRUTH	15U
+#define VM_JIT_K_H_JOIN		16U
+#define VM_JIT_K_H_GET_PROP	17U
+#define VM_JIT_K_H_PUT_PROP	18U
+#define VM_JIT_K_H_GET_GLOBAL	19U
+#define VM_JIT_K_H_PUT_GLOBAL	20U
+#define VM_JIT_K_H_INTRINSIC	21U
+
+/* The first of the unit's own entries. */
+#define VM_JIT_K_UNIT		32U
+
+/* What a template did with an instruction. */
+#define VM_JIT_BL_DONE		0	/* emitted: it falls through to the next instruction or jumps */
+#define VM_JIT_BL_STEP		1	/* nothing emitted: the instruction is the step's */
+
+/* The kinds of a cold path. */
+#define VM_JIT_BL_SLOW_STEP	0U	/* run->pc = pc, then the step */
+#define VM_JIT_BL_SLOW_EXIT	1U	/* leaves with RET as the status */
+
+/*
+ * The most bytes one template and one cold path may write, by which the
+ * driver knows how far the next instruction can put the cold paths from their
+ * branches.  A template that writes more fails the unit (EINVAL).
+ */
+#define VM_JIT_BL_INSN_MAX	128U
+#define VM_JIT_BL_SLOW_MAX	16U
+
+/*
+ * The entry of a unit's machine code: enters at target, an instruction's
+ * machine code, and returns what the dispatcher reports (vm_jit_run).
+ */
+typedef int (*vm_jit_entry)(struct interpreter *run, vm_value *registers, const uint64_t *consts, const void *target);
+
+/*
+ * A unit's baseline machine code and what runs it (malloc'd; struct
+ * vm_jit_code's baseline).  It is of one generation of the region: a flush
+ * frees it, and a unit compiled again has a new one.
+ */
+struct vm_jit_baseline {
+	unsigned char *code;		/* in the region: the prologue at offset 0 */
+	size_t size;
+	vm_jit_entry entry;		/* code as the entry's function */
+	uint32_t *pcmap;		/* word_count entries: (offset << VM_JIT_PC_SHIFT) | marks at an instruction's head, 0 elsewhere */
+	uint32_t word_count;
+	uint64_t *consts;		/* const_count entries */
+	uint32_t const_count;
+	uint8_t sealed;			/* the dispatcher saw the code sealed (it stays so for the unit's generation) */
+	uint32_t islands;		/* the cold paths' islands among the instructions (the tests read it) */
+};
+
+/* A cold path a template asked for and the driver has not written yet. */
+struct vm_jit_bl_slow {
+	vm_masm_label label;
+	uint32_t pc;
+	uint32_t kind;			/* VM_JIT_BL_SLOW_* */
+	uint32_t at;			/* the offset when its label was made: no branch to it is earlier */
+};
+
+/*
+ * One compile of a unit.  A failure is kept in the macro assembler
+ * (masm.error), which then writes nothing more, so the templates do not look
+ * at it.
+ */
+struct vm_jit_bl {
+	struct vm_heap *heap;
+	struct vm_code *code;
+	const uint32_t *words;
+	uint32_t word_count;
+	struct vm_masm masm;
+	vm_masm_label *heads;		/* word_count entries, VM_MASM_NO_LABEL but at an instruction's head */
+	uint32_t *pcmap;
+	uint64_t *consts;
+	uint32_t const_count;
+	uint32_t const_capacity;
+	vm_masm_label exit;		/* leaves with RET as the status */
+	vm_masm_label exit_step;	/* leaves to the step */
+	struct vm_jit_bl_slow *slows;	/* the cold paths not yet written */
+	uint32_t slow_count;
+	uint32_t slow_capacity;
+	uint32_t island_reach;		/* how far from a branch its cold path may be */
+	uint32_t islands;		/* the islands written among the instructions */
+	uint32_t stress;		/* config.stress_exit (0 off) and its seed */
+	uint32_t stress_seed;
+};
+
+/* The compiler (baseline.c). */
+int vm_jit_baseline_compile(struct vm_heap *heap, struct vm_code *code, unsigned char **bytes, size_t *size, struct vm_jit_baseline **baseline);
+
+/* What the tests and the tools see of the machine code (jit-observe.c). */
+void vm_jit_observe_placed(struct vm_heap *heap, const struct vm_code *code, const struct vm_jit_baseline *baseline);
+void vm_jit_observe_step(struct vm_heap *heap, uint32_t opcode);
+
+/* What the templates share (baseline.c). */
+vm_masm_label vm_jit_bl_slow(struct vm_jit_bl *bl, uint32_t pc);
+vm_masm_label vm_jit_bl_exit_ret(struct vm_jit_bl *bl);
+uint32_t vm_jit_bl_const(struct vm_jit_bl *bl, uint64_t value);
+void vm_jit_bl_set_pc(struct vm_jit_bl *bl, uint32_t pc);
+void vm_jit_bl_box_int32(struct vm_jit_bl *bl, enum vm_masm_reg dst, enum vm_masm_reg src);
+void vm_jit_bl_is_cell(struct vm_jit_bl *bl, enum vm_masm_reg value, enum vm_masm_reg scratch, vm_masm_label not_cell);
+
+/* The templates of moves, constants, jumps and loop heads (baseline-control.c). */
+int vm_jit_bl_control(struct vm_jit_bl *bl, uint32_t pc, const uint32_t *op);
+
+#endif

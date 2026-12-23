@@ -226,7 +226,7 @@
     });
 
     // The transform, the state stack and the path: each method converts its arguments to numbers, ignores a call with one that is not finite, and hands the rest to one native by the numbers of its operations.
-    var OP = { save: 0, restore: 1, transform: 2, setTransform: 3, beginPath: 4, closePath: 5, moveTo: 6, lineTo: 7, quadraticCurveTo: 8, bezierCurveTo: 9, arcTo: 10, ellipse: 11, rect: 12, roundRect: 13, fill: 14, clip: 15, isPointInPath: 16, stroke: 17, isPointInStroke: 18, lineGet: 19, lineSet: 20, dashClear: 21, dashPush: 22, dashGet: 23, smoothingGet: 24, smoothingSet: 25 };
+    var OP = { save: 0, restore: 1, transform: 2, setTransform: 3, beginPath: 4, closePath: 5, moveTo: 6, lineTo: 7, quadraticCurveTo: 8, bezierCurveTo: 9, arcTo: 10, ellipse: 11, rect: 12, roundRect: 13, fill: 14, clip: 15, isPointInPath: 16, stroke: 17, isPointInStroke: 18, lineGet: 19, lineSet: 20, dashClear: 21, dashPush: 22, dashGet: 23, smoothingGet: 24, smoothingSet: 25, getTransform: 26 };
     function argumentsRequired(method, required, given) {
       return new TypeError("Failed to execute '" + method + "' on '" + O + "': " + required + (required === 1 ? ' argument' : ' arguments') + " required, but only " + given + " present.");
     }
@@ -305,6 +305,12 @@
         if (n >= 6) list = numbers(arguments, 6);
         else list = matrixInit(arguments[0]);
         if (list !== null) call(this, OP.setTransform, list);
+      },
+      getTransform() {
+        var list = [], i;
+        native.canvasAttributes(this);
+        for (i = 0; i < 6; i++) list[i] = native.canvasOp(this, OP.getTransform, i);
+        return new g.DOMMatrix(list);
       },
       resetTransform() { native.canvasAttributes(this); call(this, OP.setTransform, [1, 0, 0, 1, 0, 0]); },
       beginPath() { native.canvasAttributes(this); call(this, OP.beginPath, []); },

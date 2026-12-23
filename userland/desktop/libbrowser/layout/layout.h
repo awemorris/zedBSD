@@ -74,9 +74,10 @@ struct layout_box;
 /*
  * Finds a vector picture drawn at the pixel size it is shown at (the picture
  * itself when it cannot be), for the box that shows it; the page supplies it
- * for the painting.
+ * for the painting.  The size is magnify times the one the box shows it at
+ * (its transform scales what is painted), and so are an inline svg's user units.
  */
-typedef const struct img_bitmap *(*layout_image_variant)(void *context, const struct layout_box *box, const struct img_bitmap *image, int width, int height);
+typedef const struct img_bitmap *(*layout_image_variant)(void *context, const struct layout_box *box, const struct img_bitmap *image, int width, int height, float magnify);
 
 /*
  * Finds the decoded image a style's URL names (a background image; NULL
@@ -424,6 +425,8 @@ struct layout_box {
 	 * the parent's padding edge.
 	 */
 	int cb_set;
+	/* The static position is aligned in that whole area; its extent past an auto edge is known only once the grid has its final size. */
+	int static_fills_cb;
 	int cb_left_auto;
 	int cb_right_auto;
 	int cb_top_auto;
@@ -694,6 +697,9 @@ struct layout_box {
 	struct layout_table_columns *table_columns;
 	/* A list box's rows (NULL: the box is not a list box). */
 	const struct layout_list_rows *list_rows;
+	/* The boxes of a slider's track and thumb that the page has rules for (NULL: no rules), which stand outside the tree: only their styles and images are read (layout_range_place). */
+	const struct layout_box *range_track;
+	const struct layout_box *range_thumb;
 	/* A table whose borders collapse, or one of its cells: the borders as resolved (NULL otherwise). */
 	struct layout_collapsed *collapsed;
 
@@ -735,22 +741,16 @@ struct layout_box {
 	uint64_t born;
 	layout_unit abs_x;
 	layout_unit abs_y;
-	/* How far the box's own transform moved its border box from where the layout placed it: the translation, and the shift a scale the layout did makes. */
+	/* How far the box's own transform moved its border box from where the layout placed it: the translation. */
 	layout_unit transform_dx;
 	layout_unit transform_dy;
-	/*
-	 * A box with nothing inside that its transform scaled (box_apply_scale): its border widths and content size before
-	 * the scale, which a new transform of a tree that stands is applied to (layout_box_patch_paint).  unscaled is 0 when
-	 * the layout did not scale the box (its sizes are those).
-	 */
-	int unscaled;
-	layout_unit unscaled_border[4];
-	layout_unit unscaled_width;
-	layout_unit unscaled_height;
 	/* What the flex container the box is an item of remembers of its last layout (flex.c; NULL: nothing). */
 	struct layout_memo *memo;
 	/* A hash of the operations laid on the box (layout_trace_operation), kept while the tree traces; 0 otherwise. */
 	uint64_t trace;
+	/* The weight and the height of the box and all below it, for the tasks of a parallel layout (0: not weighed yet). */
+	uint32_t task_weight;
+	uint32_t task_height;
 };
 
 /*
@@ -919,6 +919,20 @@ struct layout_counter {
 	int list;
 };
 
+/* A part of a tree laid out as a task of a group (fork.c): the box it is laid out under. */
+struct layout_task {
+	/* The box the task lays out: nothing above it is written by the task. */
+	struct layout_box *root;
+	/* Whether a layout in the task would have ended what the flex containers above the root remember (the caller of the group ends it after the join). */
+	int touched_above;
+	/* The lane the task runs on, and whether it ran a group of its own. */
+	unsigned lane;
+	int forked;
+};
+
+/* The state of the parallel layout of a build (fork.c). */
+struct layout_par;
+
 /* A box with content-visibility auto in the list of its tree. */
 struct layout_auto {
 	struct layout_auto *next;
@@ -1012,7 +1026,7 @@ struct layout_tree {
 	int cached;
 	/* Whether the content of the boxes with content-visibility hidden is made (a tree built to answer what a script asks of a skipped content). */
 	unsigned char unskip;
-	/* The elements with a box of content-visibility auto that can skip its content, in tree order (in the arena; for the page to judge). */
+	/* The elements with a box of content-visibility auto that can skip its content (in the arena; for the page to judge): the ones the build made in tree order, then the ones of the boxes taken from the previous tree. */
 	struct layout_auto *auto_first;
 	struct layout_auto *auto_last;
 	/* How many trees of boxes the arena holds besides its own (each one that a tree took boxes from). */
@@ -1050,6 +1064,9 @@ struct layout_tree {
 	int replay_off;
 	/* Whether the boxes fold the operations laid on them into their trace (set when the tree is built; layout_trace_enable). */
 	int trace;
+	/* The build's state of its parallel layout (NULL: it is serial), and the task this copy of the tree is run by (NULL: it is the tree itself). */
+	struct layout_par *par;
+	struct layout_task *task;
 	/* What the foreignObject whose box is being built is placed by (foreign.c hands it to the element's box; NULL: none). */
 	struct layout_svg_fo *foreign_next;
 	/*
@@ -1142,6 +1159,7 @@ void layout_svg_foreign_style(struct css_style *style, struct layout_svg_fo *fo)
 int layout_svg_foreign_fit(struct layout_tree *tree, const struct layout_box *svg, struct layout_box *box);
 void layout_replaced_size(struct layout_box *box, layout_unit containing_width, layout_unit containing_height, int height_definite);
 void layout_absolute(struct layout_box *box, layout_unit x, layout_unit y);
+layout_unit layout_placed_top(const struct layout_box *box);
 int layout_is_positioned(const struct layout_box *box);
 int layout_makes_context(const struct layout_box *box);
 /* Tells whether a box of an element can take what a new style of the element paints of it, and its transform, and stay what a layout would make. */
@@ -1170,6 +1188,7 @@ int layout_inline_line_run(const struct layout_box *block, const struct layout_b
 #define LAYOUT_CLIP_DEPTH	64
 int layout_z_index_applies(const struct layout_box *box);
 int layout_in_top_layer(const struct layout_box *box);
+struct layout_box *layout_above(const struct layout_box *box);
 int layout_paint_scale(const struct layout_box *box, float *scale_x, float *scale_y, layout_unit *origin_x, layout_unit *origin_y);
 /* The map the painting applies to a box and what is inside it: p' = origin + L (p - origin), L being x' = a x + c y and y' = b x + d y; the origin is in the document's layout units. */
 struct layout_paint_map {
@@ -1291,18 +1310,6 @@ layout_image_density(
 	return box->image_density > 0 ? box->image_density : 1.0f;
 }
 
-/*
- * Whether the layout makes a box's plain scale (of transform) its size, as it does for a box with nothing inside, and the
- * painting does not scale it: no children and no lines, or an svg that has the boxes of its foreignObject elements
- * (they are placed for the scale, as a box with nothing inside).
- */
-static inline int
-layout_bakes_scale(
-	const struct layout_box *box)
-{
-	return (box->first_child == NULL || box->svg_foreign) && box->lines == NULL;
-}
-
 /* Whether the content of a laid out box is skipped (it has no boxes in a tree that is not an unskipped one). */
 static inline int
 layout_box_skips(
@@ -1346,15 +1353,24 @@ layout_style_w(
  * Ends what the flex containers remember of the boxes a layout of box changes: the box's own and its
  * ancestors' up to the first one out of the flow (flex.c holds the records; one is kept only while nothing at or
  * below its item is laid out).  A tree that takes boxes of an earlier tree has the records of those ended too, whether
- * or not it has any of its own yet.
+ * or not it has any of its own yet.  A task stops at its root and tells its caller, which goes on from the
+ * container after the join.
  */
 static inline void
 layout_memo_touch(
 	const struct layout_tree *tree,
 	struct layout_box *box)
 {
-	if (tree->reuse == NULL && (tree->memo_live == 0 || !tree->memo_on))
+	const struct layout_box *root;
+
+	/* No record can hold: none was made by this tree, and it took none (a task cannot tell: its copy counts only its own). */
+	if (tree->reuse == NULL && (!tree->memo_on || (tree->memo_live == 0 && tree->task == NULL)))
 		return;
+
+	/* A task stops at its root (the tree itself has none). */
+	root = NULL;
+	if (tree->task != NULL)
+		root = tree->task->root;
 	for (; box != NULL; box = box->parent) {
 		if (box->memo != NULL)
 			box->memo->valid = 0;
@@ -1362,6 +1378,12 @@ layout_memo_touch(
 		/* A layout out of the flow does not change the size of what holds it in the flow. */
 		if (box->out_of_flow)
 			break;
+
+		/* What is above a task's box is not the task's to write. */
+		if (box == root) {
+			tree->task->touched_above = 1;
+			break;
+		}
 	}
 }
 
@@ -1370,6 +1392,8 @@ layout_memo_touch(
 #define LAYOUT_TRACE_NARROWEST		2U
 #define LAYOUT_TRACE_MIN_CONTENT	3U
 #define LAYOUT_TRACE_MAX_CONTENT	4U
+#define LAYOUT_TRACE_KEPT		5U
+#define LAYOUT_TRACE_INLINE		6U
 
 /* Folds a word into a hash. */
 static inline uint64_t
@@ -1463,6 +1487,17 @@ int layout_clips(const struct layout_box *box);
 #define LAYOUT_CLIP_X	0x1U
 #define LAYOUT_CLIP_Y	0x2U
 unsigned layout_clip_axes(const struct layout_box *box);
+/* What a box that clips its overflow leaves of its content: a rectangle (with round corners when rounded), on the axes it clips. */
+struct layout_clip_area {
+	layout_unit x;
+	layout_unit y;
+	layout_unit width;
+	layout_unit height;
+	layout_unit radius[4][2];
+	int rounded;
+	unsigned axes;
+};
+unsigned layout_clip_area(const struct layout_box *box, struct layout_clip_area *area);
 /* A box's corner radii (horizontal then vertical, CSS_TOP_LEFT and on) at its border box and at its padding box, and whether a rounded rectangle holds a point. */
 int layout_border_radii(const struct layout_box *box, layout_unit radius[4][2]);
 int layout_padding_radii(const struct layout_box *box, layout_unit radius[4][2]);
@@ -1484,7 +1519,10 @@ uint32_t layout_pin_of(const struct layout_tree *tree, const struct layout_box *
 
 /* Centers a button's content in the height it has beyond content_height (block.c). */
 void layout_center_button(struct layout_box *box, layout_unit content_height);
-layout_unit layout_content_width(const struct layout_box *box, int depth);
+
+/* Tells whether a box starts a block formatting context of its own (block.c). */
+int layout_owns_context(const struct layout_box *box);
+
 layout_unit layout_text_indent(const struct layout_box *box, int percent);
 layout_unit layout_letter_spacing(const struct css_style *style);
 layout_unit layout_word_spacing(const struct css_style *style);
@@ -1554,6 +1592,8 @@ void layout_reuse_close(struct layout_tree *tree);
 struct layout_box *layout_reuse_take(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, struct layout_box *parent);
 void layout_reuse_expand(struct layout_tree *tree, const struct dom_node *node);
 void layout_reuse_store(struct layout_tree *tree, struct layout_box *box);
+/* How many line stores of the previous tree the box of a box's element still has to give to anonymous blocks (0: none). */
+size_t layout_reuse_spares_left(const struct layout_tree *tree, const struct layout_box *box);
 const struct layout_list_rows *layout_reuse_list_rows(struct layout_tree *tree, struct css_engine *css, const struct dom_element *select, const struct css_style *style);
 int layout_reuse_graft(struct layout_tree *tree, struct layout_box *box, layout_unit containing_width, int own_context, int *grafted);
 void layout_reuse_record(struct layout_tree *tree, struct layout_box *box, layout_unit containing_width, int own_context);
@@ -1655,8 +1695,32 @@ int layout_shown_transform(int kind, const uint16_t *text, size_t length, struct
 size_t layout_shown_unit(const struct layout_shown *shown, size_t source);
 size_t layout_shown_source(const struct layout_shown *shown, size_t unit);
 
-/* The side of the square a slider's thumb is drawn in (CSS pixels), which its value moves along the content box. */
+/* The side of the square the theme draws a slider's thumb in (CSS pixels). */
 #define LAYOUT_RANGE_THUMB	16
+
+/*
+ * Where a slider's track and thumb are for a value (layout_range_place), which the painting and the place of a press
+ * share.  Each is a box of its own with its edges resolved, its border box's corner measured from the corner of the
+ * slider's content box, where relative offsets and the translation of a transform put it; its style is NULL when the
+ * page has no rule for it.  The thumb's border box goes along the slider from "from" to "from" and "travel" as the value
+ * goes from the left (or the top) to the other end, before its own offsets and translation.
+ */
+struct layout_range {
+	struct layout_box track;
+	struct layout_box thumb;
+	/* Whether the slider lies down the page, and whether its value grows from the right or the bottom. */
+	int vertical;
+	int reversed;
+	/* Whether there is a thumb (not display: none), and whether the theme draws it. */
+	int has_thumb;
+	int native_thumb;
+	/* Where the thumb's border box starts at the left (or the top) end of its way, and how long the way is. */
+	layout_unit from;
+	layout_unit travel;
+	/* How far the thumb's translation moved it, which the theme's fill does not follow. */
+	layout_unit moved_x;
+	layout_unit moved_y;
+};
 
 /* Form controls (control.c). */
 #define LAYOUT_LIST_SCROLLBAR	15	/* the room a list box keeps at its right for a scroll bar */
@@ -1665,6 +1729,7 @@ int layout_control_measure(struct layout_tree *tree, struct layout_box *box);
 int layout_control_line(struct text_system *text, const struct css_style *style, layout_unit *line, layout_unit *ascent);
 int layout_control_text_line(struct text_system *text, const struct layout_box *box, layout_unit *line, layout_unit *ascent);
 int layout_range_reversed(const struct css_style *style);
+void layout_range_place(const struct layout_box *box, double ratio, struct layout_range *range);
 int layout_control_list_row(struct text_system *text, const struct css_style *style, layout_unit *row);
 int layout_list_rows_build(struct layout_tree *tree, struct css_engine *css, struct dom_element *select, const struct css_style *style, struct layout_box *box);
 const struct layout_list_row *layout_list_row_find(const struct layout_list_rows *rows, const struct dom_node *node);

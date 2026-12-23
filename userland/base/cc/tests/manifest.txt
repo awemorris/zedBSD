@@ -412,6 +412,7 @@ tests/omprun_tls.c
 tests/ppcdec.c
 tests/ppcdec.h
 tests/run-c90.sh
+tests/run-cmake.sh
 tests/run-diff.sh
 tests/run-host.sh
 tests/run-omp.sh
@@ -546,6 +547,7 @@ tests/unit/test_ld_stub.c
 tests/unit/test_ld_sym.c
 tests/unit/test_ld_version.c
 tests/unit/test_ld_wide.c
+tests/unit/test_ld_words.c
 tests/unit/test_ld_x64.c
 tests/unit/test_m68k_abi.c
 tests/unit/test_m68k_dec.c

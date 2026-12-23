@@ -92,7 +92,7 @@ static uint32_t jit_clamp(uint64_t number, uint32_t low, uint32_t high);
 static void jit_heap_configure(struct vm_jit_heap *jit, const struct vm_jit_config *config);
 static int32_t jit_initial_budget(const struct vm_jit_heap *jit);
 static void jit_stats_add(enum wb_stat stat, uint64_t count);
-static struct vm_jit_measure *jit_measure_of(struct vm_jit_heap *jit, struct vm_code *code);
+static struct vm_jit_measure *jit_measure_of(struct vm_heap *heap, struct vm_code *code);
 static uint32_t jit_measure_traits(const struct vm_jit_config *config, const struct vm_code *code);
 static int jit_measure_opt_words(const struct vm_code *code);
 static void jit_measure_reach(const struct vm_jit_config *config, struct vm_jit_measure *measure);
@@ -226,6 +226,10 @@ vm_jit_config_parse(
 	jit_parse_dump(value, config->dump);
 	value = lookup("BROWSER_JIT_MEASURE", context);
 	jit_parse_choice(value, JIT_SWITCH, &config->measure);
+	value = lookup("BROWSER_JIT_STEP_HIST", context);
+	jit_parse_choice(value, JIT_SWITCH, &config->step_hist);
+	value = lookup("BROWSER_JIT_TIME", context);
+	jit_parse_choice(value, JIT_SWITCH, &config->time);
 
 	/* When written code is sealed, and how often a full region is flushed. */
 	value = lookup("BROWSER_JIT_SEAL_BYTES", context);
@@ -300,6 +304,7 @@ vm_jit_heap_init(
 	heap->jit.unsealed_misses = 0;
 	heap->jit.clock_task = 0;
 	heap->jit.clock_ns = 0;
+	heap->jit.step_hist = NULL;
 	memset(&heap->jit.counts, 0, sizeof(heap->jit.counts));
 	heap->jit.region.base = NULL;
 
@@ -359,8 +364,9 @@ vm_jit_heap_release(
 		}
 	}
 
-	/* What the heap counted since its last exit. */
+	/* What the heap counted since its last exit, and the exits to the step by instruction. */
 	vm_jit_flush_stats(heap);
+	vm_jit_observe_release(heap);
 }
 
 /*
@@ -407,8 +413,39 @@ vm_jit_code_free(
 
 	/* What it owns, then the state itself. */
 	free(state->measure);
+	vm_jit_baseline_free(state->baseline);
 	free(state);
 	code->jit = NULL;
+}
+
+/*
+ * Gives a code unit's state of the compilers, made and put on the heap's list
+ * the first time: NULL when there is no memory for it.
+ */
+struct vm_jit_code *
+vm_jit_code_get(
+	struct vm_heap *heap,
+	struct vm_code *code)
+{
+	struct vm_jit_code *state;
+
+	/* Made before. */
+	if (code->jit != NULL)
+		return code->jit;
+
+	/* A state of no machine code. */
+	state = calloc(1, sizeof(*state));
+	if (state == NULL)
+		return NULL;
+	state->tier = VM_JIT_TIER_NONE;
+
+	/* The newest on the heap's list. */
+	state->next = heap->jit.codes;
+	if (heap->jit.codes != NULL)
+		heap->jit.codes->prev = state;
+	heap->jit.codes = state;
+	code->jit = state;
+	return state;
 }
 
 /*
@@ -430,15 +467,14 @@ vm_jit_hot(
 {
 	struct vm_jit_heap *jit;
 	struct vm_jit_measure *measure;
-
-	UNUSED_PARAMETER(pc);
+	int result;
 
 	/* The heap's part. */
 	jit = &realm->heap->jit;
 
 	/* The measurement counts every entry and loop head, and the points they make the unit reach. */
 	if (jit->config.measure != 0U) {
-		measure = jit_measure_of(jit, code);
+		measure = jit_measure_of(realm->heap, code);
 		if (measure != NULL) {
 			if (why == VM_JIT_HOT_CALL)
 				measure->calls++;
@@ -458,12 +494,10 @@ vm_jit_hot(
 		return VM_JIT_HOT_GO_ON;
 	}
 
-	/* A unit the compilers would take up. */
+	/* A unit for the compilers. */
 	if (jit->mode != VM_JIT_MODE_OFF) {
-		jit->counts.hot++;
-		jit->counts.dirty = 1;
-		code->jit_budget = INT32_MAX;
-		return VM_JIT_HOT_GO_ON;
+		result = vm_jit_baseline_hot(realm, code, why, pc);
+		return result;
 	}
 
 	/* No compiler: the budget goes out of reach. */
@@ -493,7 +527,7 @@ vm_jit_measure_segment(
 
 	/* The unit's record; without one the instructions are lost. */
 	jit = &heap->jit;
-	measure = jit_measure_of(jit, code);
+	measure = jit_measure_of(heap, code);
 	if (measure == NULL) {
 		jit->counts.m_lost += count;
 		jit->counts.dirty = 1;
@@ -558,6 +592,21 @@ vm_jit_flush_stats(
 	jit_stats_add(WB_STAT_JS_JIT_M_OPT_COUNT, counts->m_opt);
 	jit_stats_add(WB_STAT_JS_JIT_M_CODES_COUNT, counts->m_codes);
 	jit_stats_add(WB_STAT_JS_JIT_M_LOST_COUNT, counts->m_lost);
+
+	/* The machine code's runs. */
+	jit_stats_add(WB_STAT_JS_JIT_ENTER_COUNT, counts->enter);
+	jit_stats_add(WB_STAT_JS_JIT_STEP_COUNT, counts->steps);
+	jit_stats_add(WB_STAT_JS_JIT_OSR_COUNT, counts->osr);
+	jit_stats_add(WB_STAT_JS_JIT_UNSEALED_COUNT, counts->unsealed);
+	jit_stats_add(WB_STAT_JS_JIT_BAD_ENTRY_COUNT, counts->bad_entry);
+
+	/* The baseline compiler. */
+	jit_stats_add(WB_STAT_JS_JIT_BASELINE_COUNT, counts->baseline);
+	jit_stats_add(WB_STAT_JS_JIT_BASELINE_FAIL_COUNT, counts->bl_fail);
+	jit_stats_add(WB_STAT_JS_JIT_BASELINE_RETRY_COUNT, counts->bl_retry);
+	jit_stats_add(WB_STAT_JS_JIT_BASELINE_WORDS_COUNT, counts->bl_words);
+	jit_stats_add(WB_STAT_JS_JIT_BASELINE_BYTES, counts->bl_bytes);
+	jit_stats_add(WB_STAT_JS_JIT_BASELINE_NS, counts->bl_ns);
 
 	/* The heap counts from zero again. */
 	memset(counts, 0, sizeof(*counts));
@@ -848,6 +897,9 @@ jit_heap_configure(
 		weight = VM_JIT_WEIGHT_MAX;
 	jit->call_weight = (int32_t)weight;
 
+	/* The stress's entries count from its seed. */
+	jit->stress_count = config->stress_seed;
+
 	/* A new unit's budget. */
 	jit->initial_budget = jit_initial_budget(jit);
 
@@ -913,15 +965,17 @@ jit_stats_add(
  */
 static struct vm_jit_measure *
 jit_measure_of(
-	struct vm_jit_heap *jit,
+	struct vm_heap *heap,
 	struct vm_code *code)
 {
 	struct vm_jit_code *state;
 	struct vm_jit_measure *measure;
 
-	/* Made before. */
-	state = code->jit;
-	if (state != NULL && state->measure != NULL)
+	/* The unit's state, with the record made before. */
+	state = vm_jit_code_get(heap, code);
+	if (state == NULL)
+		return NULL;
+	if (state->measure != NULL)
 		return state->measure;
 
 	/* The record. */
@@ -929,26 +983,11 @@ jit_measure_of(
 	if (measure == NULL)
 		return NULL;
 
-	/* The unit's state, on the heap's list as the newest. */
-	if (state == NULL) {
-		state = calloc(1, sizeof(*state));
-		if (state == NULL) {
-			free(measure);
-			return NULL;
-		}
-		state->tier = VM_JIT_TIER_NONE;
-		state->next = jit->codes;
-		if (jit->codes != NULL)
-			jit->codes->prev = state;
-		jit->codes = state;
-		code->jit = state;
-	}
-
 	/* What the unit is, and one more unit counted. */
-	measure->traits = jit_measure_traits(&jit->config, code);
+	measure->traits = jit_measure_traits(&heap->jit.config, code);
 	state->measure = measure;
-	jit->counts.m_codes++;
-	jit->counts.dirty = 1;
+	heap->jit.counts.m_codes++;
+	heap->jit.counts.dirty = 1;
 	return measure;
 }
 

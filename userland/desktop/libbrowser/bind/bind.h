@@ -719,6 +719,12 @@ struct bind_host {
 	/* The same with what a block scrolls over (scroll_width, scroll_height, scroll_flip_x and _y, scroll_vertical), which node_box leaves zero: it walks the boxes inside the block. */
 	int (*node_scroll_box)(void *context, struct dom_node *node, struct bind_box *box);
 	/*
+	 * Takes a point of node's document (CSS pixels, its scroll included) back through the transforms of node's box and
+	 * of the boxes around it, to where the layout placed what is there.  Returns 0 when it cannot (no layout, or a box
+	 * scaled to nothing), leaving the point as it is.  NULL: the point is kept.
+	 */
+	int (*node_local_point)(void *context, struct dom_node *node, double *x, double *y);
+	/*
 	 * Finds how the targets (elements of document) meet a root (NULL: the document's viewport; an element of the
 	 * document, or the document) grown by margins, the scroll containers on the way grown by scroll_margins; gives
 	 * the root's rectangle in the document's viewport.  The viewport of a document in a frame is the top-level
@@ -990,6 +996,8 @@ struct bind_key {
 	const char *key;
 	const char *code;
 	int repeat;
+	/* Whether an input method composes text in the element the key goes to. */
+	int composing;
 	unsigned modifiers;
 };
 
@@ -1248,6 +1256,8 @@ int bind_window_referrer_url(const struct bind_window *window, struct wb_buffer 
 int bind_window_referrer_policy(const struct bind_window *window);
 int bind_document_referrer_policy(struct dom_document *document);
 int bind_element_referrer_policy(const struct dom_element *element);
+/* Tells whether an element is draggable, as its draggable property says (1), else 0. */
+int bind_element_draggable(const struct dom_element *element);
 void bind_window_set_referrer_policy(struct bind_window *window, int policy);
 /* Sets the HTTP status code of the response the document of window came from (0: not from an HTTP response). */
 void bind_window_set_response_status(struct bind_window *window, int status);
@@ -1324,8 +1334,24 @@ int bind_run_presented_frame(struct bind_window *window, int *ran);
 /* Events (event.c). */
 int bind_fire_event(struct bind_window *window, struct dom_node *target, const char *type, unsigned flags, int *canceled);
 int bind_fire_page_transition(struct bind_window *window, const char *type, int persisted);
-/* The input event of a text control the user edited, an InputEvent with its inputType and the text put in (NULL for none) (surface-event.c). */
-int bind_fire_input_event(struct bind_window *window, struct dom_node *target, const char *input_type, const uint16_t *data, size_t length);
+/*
+ * An edit of the user's for bind_fire_input_event: beforeinput or input, its inputType, the text put in (UTF-16; NULL
+ * for none), whether an input method composes it, and whether a listener can cancel it (a beforeinput only).
+ */
+struct bind_input {
+	const char *type;
+	const char *input_type;
+	const uint16_t *data;
+	size_t length;
+	int composing;
+	int cancelable;
+};
+/* The events of a text control the user edits: beforeinput and input, textInput, and an input method's composition events (surface-event.c). */
+int bind_fire_input_event(struct bind_window *window, struct dom_node *target, const struct bind_input *input, int *canceled);
+int bind_fire_text_event(struct bind_window *window, struct dom_node *target, const uint16_t *data, size_t length, int *canceled);
+int bind_fire_composition_event(struct bind_window *window, struct dom_node *target, const char *type, const uint16_t *data, size_t length);
+/* Whether an event the browser is about to fire at a node is left unmade, as nothing on its path or its window hears its type; it is counted all the same (event.c). */
+int bind_event_skip(struct bind_window *window, struct dom_node *target, const char *type);
 int bind_fire_mouse_event(struct bind_window *window, struct dom_node *target, const char *type, const struct bind_mouse *mouse, int *canceled);
 int bind_fire_mouse_event_ex(struct bind_window *window, struct dom_node *target, const char *type, unsigned flags, const struct bind_mouse *mouse, struct dom_node *related, int *canceled);
 int bind_click_follow(struct bind_window *window, struct dom_element *element, int user);

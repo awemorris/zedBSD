@@ -103,7 +103,7 @@ static int hit_inside(const struct layout_box *box, layout_unit x, layout_unit y
 static int hit_clip_path_out(const struct layout_tree *tree, const struct layout_box *box, layout_unit x, layout_unit y);
 static int hit_shape_out(const struct layout_clip_shape *shape, layout_unit origin_x, layout_unit origin_y, layout_unit x, layout_unit y);
 static int hit_inline_clip_out(const struct layout_tree *tree, const struct layout_box *block, const struct layout_box *from, layout_unit x, layout_unit y, int whole);
-static int hit_replaced_clip_out(const struct layout_tree *tree, const struct layout_box *block, const struct layout_line *line, const struct layout_fragment *fragment, layout_unit x, layout_unit y);
+static int hit_piece_holds(const struct layout_tree *tree, const struct layout_box *block, const struct layout_box *piece, layout_unit x, layout_unit y);
 static int hit_inline_reach(const struct layout_tree *tree, const struct layout_box *block, const struct layout_line *line, const struct layout_box *node, layout_unit *top, layout_unit *bottom);
 static int hit_inline_holds(const struct layout_tree *tree, const struct layout_box *block, const struct layout_line *line, const struct layout_fragment *fragment, const struct layout_box *node, layout_unit x, layout_unit y);
 static const struct layout_box *hit_inline_behind(const struct layout_tree *tree, const struct layout_box *block, const struct layout_line *line, const struct layout_fragment *fragment, layout_unit x, layout_unit y, const struct layout_box *stop);
@@ -662,44 +662,47 @@ hit_inline_clip_out(
 }
 
 /*
- * Tells whether a point is outside the clip-path of a replaced piece of a block's line, measured from its border box
- * where the line painted it (in a vertical line, its margin box's block-start side at the baseline's ascent).
+ * Tells whether a replaced piece of a block's line holds a point: in its border box as it was painted (the point is moved
+ * back through its transform), and not cut off by a clip around it or by its own clip-path.
  */
 static int
-hit_replaced_clip_out(
+hit_piece_holds(
 	const struct layout_tree *tree,
 	const struct layout_box *block,
-	const struct layout_line *line,
-	const struct layout_fragment *fragment,
+	const struct layout_box *piece,
 	layout_unit x,
 	layout_unit y)
 {
-	struct layout_clip_shape shape;
-	const struct layout_box *piece;
-	layout_unit left;
-	layout_unit top;
-	layout_unit outer;
-	layout_unit origin_x;
-	layout_unit origin_y;
+	layout_unit at_x;
+	layout_unit at_y;
+	int mapped;
+	int inside;
+	int cut;
 
-	piece = fragment->box;
-	if (piece->kind != LAYOUT_REPLACED || !layout_clip_path_shape(tree, piece, &shape))
+	/* The point before the piece's transform; one scaled to nothing holds no point. */
+	at_x = x;
+	at_y = y;
+	mapped = hit_unscale(piece, &at_x, &at_y);
+	if (!mapped)
 		return 0;
-	left = block->x + block->border[CSS_LEFT] + block->padding[CSS_LEFT];
-	top = block->y + block->border[CSS_TOP] + block->padding[CSS_TOP];
-	if (block->vertical_inline == 2) {
-		origin_x = left + line->y + line->baseline + fragment->shift - fragment->ascent;
-		origin_y = top + block->height - line->left - fragment->x - fragment->width;
-	} else if (block->vertical_inline) {
-		outer = piece->margin[CSS_LEFT] + piece->border[CSS_LEFT] + piece->padding[CSS_LEFT] + piece->width +
-		    piece->padding[CSS_RIGHT] + piece->border[CSS_RIGHT] + piece->margin[CSS_RIGHT];
-		origin_x = left + line->y + line->height - line->baseline - fragment->shift + fragment->ascent - outer;
-		origin_y = top + line->left + fragment->x;
-	} else {
-		origin_x = left + line->left + fragment->x;
-		origin_y = top + line->y + line->baseline + fragment->shift - fragment->ascent;
-	}
-	return hit_shape_out(&shape, origin_x + piece->margin[CSS_LEFT], origin_y + piece->margin[CSS_TOP], x, y);
+
+	/* Inside its border box there. */
+	inside = hit_inside(piece, at_x, at_y);
+	if (!inside)
+		return 0;
+
+	/* The clips of the inline boxes around it cut where the point is on the page. */
+	cut = hit_inline_clip_out(tree, block, piece, x, y, 1);
+	if (cut)
+		return 0;
+
+	/* Its own clip-path goes with its transform. */
+	cut = hit_clip_path_out(tree, piece, at_x, at_y);
+	if (cut)
+		return 0;
+
+	/* Succeeded: the piece holds the point. */
+	return 1;
 }
 
 /*
@@ -1010,12 +1013,11 @@ hit_lines(
 	layout_unit across;
 	layout_unit above;
 	layout_unit below;
-	layout_unit piece_x;
-	layout_unit piece_y;
 	const struct layout_box *piece;
 	size_t index;
 	size_t item;
 	int taken;
+	int held;
 
 	/* The content box's origin, which the lines are placed from. */
 	left = box->x + box->border[CSS_LEFT] + box->padding[CSS_LEFT];
@@ -1063,14 +1065,11 @@ hit_lines(
 				continue;
 			}
 
-			/* A replaced piece of a horizontal line is hit in its border box, where it was painted (a transform moved it there). */
+			/* A replaced piece is hit in its border box, where it was painted (the point is moved back through its transform). */
 			piece = fragment->box;
-			if (piece->kind == LAYOUT_REPLACED && box->vertical_inline == 0) {
-				piece_x = left + line->left + fragment->x + piece->margin[CSS_LEFT];
-				piece_y = top + line->y + line->baseline + fragment->shift - fragment->ascent + piece->margin[CSS_TOP];
-				if (x >= piece_x && x < piece_x + piece->border[CSS_LEFT] + piece->padding[CSS_LEFT] + piece->width + piece->padding[CSS_RIGHT] + piece->border[CSS_RIGHT] &&
-				    y >= piece_y && y < piece_y + piece->border[CSS_TOP] + piece->padding[CSS_TOP] + piece->height + piece->padding[CSS_BOTTOM] + piece->border[CSS_BOTTOM] &&
-				    !hit_inline_clip_out(tree, box, piece, x, y, 1) && !hit_replaced_clip_out(tree, box, line, fragment, x, y)) {
+			if (piece->kind == LAYOUT_REPLACED) {
+				held = hit_piece_holds(tree, box, piece, x, y);
+				if (held) {
 					found = piece;
 					found_at = fragment;
 					found_line = line;
@@ -1109,8 +1108,7 @@ hit_lines(
 				above = top + line->y + line->baseline + fragment->shift - fragment->ascent;
 				below = top + line->y + line->baseline + fragment->shift + fragment->descent;
 			}
-			if (across >= above && across < below && !hit_inline_clip_out(tree, box, fragment->box, x, y, 1) &&
-			    !hit_replaced_clip_out(tree, box, line, fragment, x, y)) {
+			if (across >= above && across < below && !hit_inline_clip_out(tree, box, fragment->box, x, y, 1)) {
 				found = fragment->box;
 				found_at = fragment;
 				found_line = line;
@@ -1966,9 +1964,9 @@ hit_unclipped(
 
 /*
  * Tells whether a point is where a box that clips its overflow paints none of
- * its content: outside its padding box on an axis it clips (an axis left
- * visible beside clip is not clipped), or, clipped on both, outside the
- * padding box's rounded corners.
+ * its content (layout_clip_area): outside its padding box, or that grown by
+ * overflow-clip-margin, on an axis it clips (an axis left visible beside clip
+ * is not clipped), or, clipped on both, outside the rounded corners.
  */
 static int
 hit_clipped_out(
@@ -1976,32 +1974,24 @@ hit_clipped_out(
 	layout_unit x,
 	layout_unit y)
 {
-	layout_unit radius[4][2];
-	layout_unit left;
-	layout_unit top;
-	layout_unit width;
-	layout_unit height;
+	struct layout_clip_area area;
 	unsigned axes;
 
 	/* A box that does not clip leaves its overflow everywhere. */
-	axes = layout_clip_axes(box);
+	axes = layout_clip_area(box, &area);
 	if (axes == 0U)
 		return 0;
 
-	/* The padding box, on each axis the box clips. */
-	left = box->x + box->border[CSS_LEFT];
-	top = box->y + box->border[CSS_TOP];
-	width = box->padding[CSS_LEFT] + box->width + box->padding[CSS_RIGHT];
-	height = box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM];
-	if ((axes & LAYOUT_CLIP_X) != 0U && (x < left || x >= left + width))
+	/* What it leaves, on each axis the box clips. */
+	if ((axes & LAYOUT_CLIP_X) != 0U && (x < area.x || x >= area.x + area.width))
 		return 1;
-	if ((axes & LAYOUT_CLIP_Y) != 0U && (y < top || y >= top + height))
+	if ((axes & LAYOUT_CLIP_Y) != 0U && (y < area.y || y >= area.y + area.height))
 		return 1;
 
-	/* The corners are cut only where both axes are. */
-	if (axes != (LAYOUT_CLIP_X | LAYOUT_CLIP_Y) || !layout_padding_radii(box, radius))
+	/* The corners, cut where both axes are. */
+	if (!area.rounded)
 		return 0;
-	return !layout_round_holds(left, top, width, height, radius, x, y);
+	return !layout_round_holds(area.x, area.y, area.width, area.height, area.radius, x, y);
 }
 
 /*
@@ -2049,14 +2039,17 @@ hit_into(
 	layout_unit *x,
 	layout_unit *y)
 {
-	/* At top, or at the root, the point is where it is. */
-	if (box == top || box->parent == NULL)
+	const struct layout_box *above;
+
+	/* At top, at the root, or in the top layer, the point is where it is. */
+	above = layout_above(box);
+	if (box == top || above == NULL)
 		return 1;
 
 	/* The parent's place first, then the parent's own scale. */
-	if (!hit_into(box->parent, top, x, y))
+	if (!hit_into(above, top, x, y))
 		return 0;
-	return hit_unscale(box->parent, x, y);
+	return hit_unscale(above, x, y);
 }
 
 /*

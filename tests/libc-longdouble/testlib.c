@@ -149,7 +149,8 @@ check_bits(
 }
 
 /*
- * Checks the exceptions and errno since the last zed_reset.
+ * Checks the exceptions and errno since the last zed_reset, and that they were
+ * raised with at most one call of feraiseexcept.
  */
 void
 check_report(
@@ -166,9 +167,9 @@ check_report(
 	if (want_errno != 0)
 		want_mark = want_errno;
 
-	/* Both right is only counted. */
+	/* All right is only counted. */
 	check_count++;
-	if (zed_raised == want_exceptions && zed_errno == want_mark)
+	if (zed_raised == want_exceptions && zed_errno == want_mark && zed_raise_calls <= 1U)
 		return;
 
 	/* The failure, and what was reported below it. */
@@ -176,8 +177,8 @@ check_report(
 	fail(message, arguments);
 	va_end(arguments);
 	if (failure_count <= PRINTED_FAILURES) {
-		printf("        raised 0x%x, want 0x%x; errno %d, want %d\n",
-		    zed_raised, want_exceptions, zed_errno, want_mark);
+		printf("        raised 0x%x, want 0x%x; errno %d, want %d; %u raising calls, want 1 at most\n",
+		    zed_raised, want_exceptions, zed_errno, want_mark, zed_raise_calls);
 	}
 }
 

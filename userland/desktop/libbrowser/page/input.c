@@ -400,6 +400,8 @@ page_key_event(
 	int *canceled)
 {
 	struct dom_node *target;
+	struct dom_element *focused;
+	struct bind_key told;
 	int error;
 
 	/* The focused element, or the body, or the root element. */
@@ -414,8 +416,14 @@ page_key_event(
 	    input_summary_of(target) == NULL)
 		return 0;
 
+	/* Whether the key comes while an input method composes in the focused control. */
+	told = *key;
+	focused = input_focused(page);
+	if (focused != NULL && focused->control != NULL)
+		told.composing = focused->control->composing;
+
 	/* The event, in the window of the target's document. */
-	error = bind_fire_key_event(page_input_window(page, target), target, type, key, canceled);
+	error = bind_fire_key_event(page_input_window(page, target), target, type, &told, canceled);
 	if (error != 0)
 		return error;
 
@@ -985,6 +993,16 @@ page_window_focus(
 	/* No change is nothing to do. */
 	if (page->window_focused == focused)
 		return 0;
+
+	/* What an input method was composing goes into the value while the view still has the focus; a listener may move the focus in the page meanwhile. */
+	if (!focused) {
+		element = input_focused(page);
+		error = page_compose_commit(page, element);
+		if (error != 0)
+			return error;
+	}
+
+	/* The view has the focus, or not, from now on. */
 	page->window_focused = focused;
 	page->focus_generation++;
 
@@ -1040,6 +1058,14 @@ page_focus_fixup(
 
 	/* Nothing focused stays so. */
 	*moved = 0;
+	element = input_focused(page);
+	if (element == NULL)
+		return 0;
+
+	/* A composition in it that cannot go on ends, which may move the focus. */
+	error = page_compose_settle(page);
+	if (error != 0)
+		return error;
 	element = input_focused(page);
 	if (element == NULL)
 		return 0;
@@ -2519,7 +2545,8 @@ page_input_window(
 
 /*
  * For a target in an iframe's document: the point's place in that document, measured from where the page shows that
- * document, so a point outside its iframe (the pointer leaving it, or captured by an element in it) is placed there too.
+ * document, the transforms on the iframe undone, so a point outside its iframe (the pointer leaving it, or captured by an
+ * element in it) is placed there too.
  */
 void
 page_input_frame_point(
@@ -2534,10 +2561,12 @@ page_input_frame_point(
 	layout_unit top;
 	int offset_x;
 	int offset_y;
+	int found;
 
 	if (target == NULL || target->document == NULL || target->document == page->document)
 		return;
-	if (!page_frame_tree(page, target->document, &tree, &left, &top))
+	found = page_frame_tree_at(page, target->document, (layout_unit)x * LAYOUT_UNIT, (layout_unit)y * LAYOUT_UNIT, &tree, &left, &top);
+	if (!found)
 		return;
 	offset_x = (int)layout_to_px(left);
 	offset_y = (int)layout_to_px(top);
@@ -2810,12 +2839,18 @@ input_set_focus_in(
 
 	/*
 	 * What an input method was composing in the old element goes into its
-	 * value before the focus leaves it, as a click in it would put it
-	 * (input fires; ws177-p019).
+	 * value before the focus leaves it, as a click in it would put it (the
+	 * page hears of the edit).  A listener may move the focus itself: it is
+	 * the element that has it then that loses it, and a move to where the
+	 * focus is already is over.
 	 */
 	error = page_compose_commit(page, old);
 	if (error != 0)
 		return error;
+	old = input_focused(page);
+	old_document = input_focus_document(page);
+	if (old == element && old_document == document)
+		return 0;
 
 	/*
 	 * Nothing has the focus while the old element hears that it lost it (a

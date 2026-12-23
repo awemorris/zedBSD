@@ -297,4 +297,11 @@ int wb_os_processor_count(unsigned *count);
  */
 int wb_os_processor_usable(unsigned *count);
 
+/*
+ * The number the system knows this process by, as the tools that watch it
+ * show it.
+ * POSIX: getpid.  Windows: GetCurrentProcessId.
+ */
+unsigned long wb_os_process_id(void);
+
 #endif

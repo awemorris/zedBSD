@@ -320,11 +320,17 @@ struct vm_heap {
 	uintptr_t lowest;
 	uintptr_t highest;
 
-	/* The byte counts that decide when to collect, and the limit on live bytes. */
+	/*
+	 * The byte counts that decide when to collect, and the limit on live
+	 * bytes: an allocation looks at the collector once threshold bytes were
+	 * allocated since the last collection, and a collection is due at
+	 * collect_at (the same count, unless work comes before it).
+	 */
 	size_t live_bytes;
 	size_t live_cells;
 	size_t allocated_since;
 	size_t threshold;
+	size_t collect_at;
 	size_t limit;
 
 	/* The bottom of the C stack the collector scans up to. */
@@ -492,6 +498,14 @@ struct vm_heap {
 	size_t verify_violations;
 	const struct vm_cell_type *verify_pairs[VM_VERIFY_PAIRS][2];
 	size_t verify_pair_count;
+
+	/*
+	 * What each cell referred to at the last collection, for the check of
+	 * every reference gained since then (vm_heap_set_verify_edges; NULL
+	 * without it), and whether a collection is reading the references now.
+	 */
+	struct vm_heap_edges *edges;
+	int edges_reading;
 
 	/* How deep the heap is lent to another thread (vm_heap_lend): no collection while it is. */
 	unsigned lent;
@@ -868,8 +882,20 @@ void vm_jobs_trace(struct vm_heap *heap);
 int vm_jobs_add_rejection(struct vm_realm *realm, vm_value promise);
 
 /* The atom table (atom.c). */
-void vm_atom_table_trace(struct vm_heap *heap);
+size_t vm_atom_table_trace(struct vm_heap *heap, size_t from, size_t count);
 void vm_atom_table_release(struct vm_heap *heap);
+
+/* The references the cells held at the last collection, for the check of the barrier (heap-check.c). */
+struct vm_heap_edges *vm_heap_edges_create(void);
+void vm_heap_edges_destroy(struct vm_heap_edges *edges);
+void vm_heap_edges_reset(struct vm_heap_edges *edges);
+void vm_heap_edges_owner(struct vm_heap_edges *edges);
+void vm_heap_edges_add(struct vm_heap_edges *edges, const struct vm_cell *target);
+size_t vm_heap_edges_settle(struct vm_heap_edges *edges, const struct vm_cell *owner, const struct vm_cell **gained, size_t room);
+void vm_heap_edges_end(struct vm_heap_edges *edges);
+
+/* Tells whether a cell is a shape (shape.c). */
+int vm_cell_is_shape(const struct vm_cell *cell);
 
 /* Adds what the global variable caches counted to the process's counters (access.c). */
 void vm_global_ic_flush(struct vm_heap *heap);

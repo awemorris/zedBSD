@@ -33,8 +33,11 @@
 /* The largest side the atlas grows to, when a frame alone needs more and the device takes an image of that size. */
 #define PAINT_GPU_ATLAS_MAX	4096U
 
-/* The most groups drawn as pictures in one frame, nested or not (more are drawn flat). */
-#define PAINT_GPU_LAYERS_FRAME	32U
+/*
+ * The most groups drawn as pictures in one frame, nested or not (more are drawn flat, unturned).  The memory of the
+ * pictures is bounded by their budget, not by this: an icon's picture takes 16 KB, and a page may turn one in every row.
+ */
+#define PAINT_GPU_LAYERS_FRAME	128U
 
 /* The most keys of backdrops kept from one frame to the next. */
 #define PAINT_GPU_BACKDROP_SEEN	8U
@@ -43,7 +46,10 @@
 #define PAINT_GPU_LAYER_DEPTH	8U
 
 /* The largest side of a group's picture in texels (a larger group is cut by its parent's clip). */
-#define PAINT_GPU_LAYER_EDGE	2048U
+#define PAINT_GPU_LAYER_EDGE	4096U
+
+/* The largest side of a picture that holds a whole group, in texels: a larger group's holds only the part that is seen, so that a few long groups do not take the pictures' memory. */
+#define PAINT_GPU_LAYER_WHOLE	2048U
 
 /* The most bytes of group pictures kept: for a machine short of memory, and otherwise. */
 #define PAINT_GPU_LAYER_BUDGET_SMALL	((size_t)32U * 1024U * 1024U)
@@ -68,6 +74,7 @@ struct paint_gpu_group;
 struct paint_gpu_layers;
 struct paint_gpu_textures;
 struct paint_diagnose;
+struct gpu_instance;
 
 /*
  * The Vulkan objects of the GPU renderer.
@@ -105,6 +112,14 @@ struct paint_gpu {
 	VkPipeline pipeline;
 	/* The pipeline of the holes of video layers: it writes its color as it is (no blending). */
 	VkPipeline hole_pipeline;
+	/*
+	 * The short way for the plain rectangles: a shader that writes the item's color, premultiplied, which draws the
+	 * same pixels as the pipeline above for far less work; flat_pipeline does not blend (opaque ones), tint_pipeline
+	 * blends as the pipeline above (see-through ones).  Either is none when it could not be made (those items are
+	 * then drawn by the pipeline above).
+	 */
+	VkPipeline flat_pipeline;
+	VkPipeline tint_pipeline;
 	VkDescriptorPool descriptor_pool;
 	VkDescriptorSet set;
 	VkSampler sampler;
@@ -201,12 +216,12 @@ struct paint_gpu {
 
 	/*
 	 * The measuring and checking modes the environment asks for (diagnose.h): the state of the counters and the check
-	 * (NULL when neither is on), the way the frame is drawn (PAINT_DRAW_*), and the pipeline of the flat way, which
-	 * writes its color without blending (made only for that way).
+	 * (NULL when neither is on) and the way the frame is drawn (PAINT_DRAW_*).  long_only is set while the check
+	 * records its second drawing, which draws every item by the long shader.
 	 */
 	struct paint_diagnose *diagnose;
 	int draw_mode;
-	VkPipeline flat_pipeline;
+	int long_only;
 
 	/* Whether the list of the frame is the page's turned about the target (the caller sets it; such a frame is not compared with the one before). */
 	int turned;
@@ -253,6 +268,9 @@ void paint_gpu_frame_done(struct paint_gpu *gpu, int submitted);
 /* What paint_gpu_frame_done is told when the caller did not say whether the frame was submitted. */
 #define PAINT_GPU_UNREPORTED	(-1)
 void paint_gpu_close(struct paint_gpu *gpu);
+
+/* Whether a staged instance is one the short way draws (vulkan.c). */
+int paint_instance_flat(const struct gpu_instance *instance);
 
 /* The offscreen image (vulkan.c). */
 VkResult paint_offscreen_open(struct paint_offscreen *offscreen, uint32_t width, uint32_t height);

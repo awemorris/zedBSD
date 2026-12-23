@@ -113,6 +113,18 @@ struct css_filter {
 #define CSS_PSEUDO_ELEMENT_MARKER 12
 /* The box drawn behind an element in the top layer (a modal dialog, an open popover), over the rest of the page. */
 #define CSS_PSEUDO_ELEMENT_BACKDROP 13
+/* The thumb and the track of a slider (<input type=range>): their styles are the slider's box's, and other elements have neither. */
+#define CSS_PSEUDO_ELEMENT_SLIDER_THUMB 14
+#define CSS_PSEUDO_ELEMENT_SLIDER_TRACK 15
+/* The boxes inside a <progress> and a <meter>: the one around the bar, the bar, and the value in it (a meter's by how good it is). */
+#define CSS_PSEUDO_ELEMENT_PROGRESS_INNER 16
+#define CSS_PSEUDO_ELEMENT_PROGRESS_BAR 17
+#define CSS_PSEUDO_ELEMENT_PROGRESS_VALUE 18
+#define CSS_PSEUDO_ELEMENT_METER_INNER 19
+#define CSS_PSEUDO_ELEMENT_METER_BAR 20
+#define CSS_PSEUDO_ELEMENT_METER_OPTIMUM 21
+#define CSS_PSEUDO_ELEMENT_METER_SUBOPTIMUM 22
+#define CSS_PSEUDO_ELEMENT_METER_WORST 23
 /* The translation a view transition group's style starts with until its rectangle is known (an author's transform replaces it). */
 /* The places a view transition pseudo-element can have among its siblings (for :first-child, :last-child and :only-child). */
 #define CSS_VT_FIRST 1
@@ -1177,6 +1189,13 @@ struct css_font_face {
 	size_t source_count;
 };
 
+/* The box overflow-clip-margin grows (its visual-box): the padding box unless the value names another. */
+enum css_clip_box {
+	CSS_CLIP_PADDING_BOX,
+	CSS_CLIP_BORDER_BOX,
+	CSS_CLIP_CONTENT_BOX
+};
+
 /*
  * One box shadow: its offset, blur radius and spread in
  * pixels, its color, and whether it is drawn inside the box.
@@ -1702,6 +1721,9 @@ struct css_style {
 	/* -webkit-text-fill-color, the color glyphs are filled with when set (not set: currentcolor, the color). */
 	uint32_t text_fill_color;
 	int text_fill_set;
+	/* accent-color, what a checked checkbox or radio button and a slider's value are filled with when set (CSS_CURRENT_COLOR: the color; not set: auto, the control's own). */
+	uint32_t accent_color;
+	int accent_set;
 	int outline_style;
 	uint32_t outline_color;
 	float outline_offset;
@@ -1839,6 +1861,10 @@ struct css_style {
 	struct css_length contain_intrinsic[2];
 	uint8_t contain_intrinsic_auto[2];
 
+	/* overflow-clip-margin: the box the clip of overflow: clip starts from (enum css_clip_box), and how far outside it the clip is, in pixels (not negative). */
+	uint8_t clip_margin_box;
+	float clip_margin;
+
 	/* The SVG geometry properties x, y, cx, cy, r, rx and ry (rx and ry start as CSS_UNIT_AUTO, the others as 0px). */
 	struct css_length svg_geometry[7];
 
@@ -1942,6 +1968,8 @@ struct css_style {
 	int text_transform;
 	int text_overflow;
 	int appearance;
+	/* Of a <progress>, a <meter> and the boxes inside them: whether the theme's look stands (the appearance is not none, and the page's sheets give the element no background and no border). */
+	int native_look;
 	int word_break;
 	int overflow_wrap;
 	int cursor;
@@ -2253,8 +2281,8 @@ int css_style_animation_key(const struct css_style *style, int property);
 /* Adds the bits of the properties an element's @keyframes animations declare (by its style): all of them to declared, those of the ones with an effect now to bits; gives whether it added one. */
 int css_engine_animated_properties(const struct css_engine *engine, const struct dom_element *element, const struct css_style *style, unsigned char bits[CSS_STYLE_HELD_BYTES], unsigned char declared[CSS_STYLE_HELD_BYTES]);
 int css_animation_is_off(void);
-/* Forbids (1) or allows (0) the calling thread to compute styles; a compute on a thread that is forbidden stops at an assertion (it is the thread of a layout's subtree, not the one that holds the lend). */
-void css_compute_forbid(int forbid);
+/* Forbids (1) or allows (0) the calling thread to compute styles; a compute on a thread that is forbidden stops at an assertion (it is the thread of a layout's subtree, not the one that holds the lend).  Reports what it was, to be put back. */
+int css_compute_forbid(int forbid);
 void css_engine_set_scope(struct css_engine *engine, struct dom_node *scope);
 int css_engine_parse_media(struct css_engine *engine, const uint16_t *units, size_t length, const struct css_media **media);
 /* Tells whether a media list (with its parents; NULL for none) holds in the engine's environment now. */
@@ -2346,6 +2374,8 @@ int css_style_makes_context(const struct css_style *style, int contained);
  * made of); root: the element is the document's root; pseudo_takes: a pseudo-element of it took a value by an explicit inherit.
  */
 int css_style_paint_only(const struct css_style *kept, const struct css_style *style, int root, int pseudo_takes);
+/* Tells whether a pseudo-element's box made of kept can take a style that differs from it only by properties that are only painted. */
+int css_style_paint_fits(const struct css_style *kept, const struct css_style *style);
 /* Gives a style another's fill and stroke and the properties that go with them (what an inline svg's picture is drawn of). */
 void css_style_svg_paint_take(struct css_style *style, const struct css_style *from);
 /* Tells whether two styles have the same values of all that css_style_svg_paint_take gives. */
@@ -2439,13 +2469,26 @@ void css_motions_forget_pseudo(struct css_motions *motions, const struct dom_ele
 void css_motions_drop_tree(struct css_motions *motions, const struct dom_node *node);
 /*
  * Notes the change of every element with a running transition (its style is to be computed again), and of the ones that only turn at
- * their step, but those a test says are out of sight (NULL: none is); gives how many still run.
+ * their step, but those a test says are out of sight (0; NULL: none is); gives how many still run.  When the test cannot tell of any
+ * that it is in sight (CSS_MOTIONS_SEEN_UNSURE for all that are not out of it), their steps are the slowest.
  */
+#define CSS_MOTIONS_SEEN_UNSURE 2
 int css_motions_mark(struct css_motions *motions, int (*seen)(void *context, const struct dom_element *element), void *context);
-/* Tells what the table has of a pseudo-element: 0 no record, 1 one that moves its transform and its opacity alone, -1 any other. */
+/* Tells what the table has of a pseudo-element: 0 no record, 1 one that moves nothing but its transform and what is only painted of it, -1 any other. */
 int css_motions_pseudo_moves(const struct css_motions *motions, const struct dom_element *element, int pseudo);
-/* The milliseconds until the next step of the animations that only turn (at least 1); 0 when none turns, -1 when the test says all that turn are out of sight. */
+/* Whether an animation that asks for no frames is to change now, as its delay or its time is over (the next mark notes it). */
+int css_motions_change_due(const struct css_motions *motions);
+/*
+ * The milliseconds until the next step of the animations that only turn, or the end of one (at least 1); 0 when there is none, -1 when
+ * the test says all that turn are out of sight.
+ */
 int css_motions_turn_rest(const struct css_motions *motions, int (*seen)(void *context, const struct dom_element *element), void *context);
+/* Whether the next mark takes a step of the animations that only turn, when any is in sight. */
+int css_motions_turn_due(const struct css_motions *motions);
+/* Notes what the page's update for one of those steps took (seconds), alone or with other work in it (0): the time between the next steps follows it. */
+void css_motions_turn_cost(struct css_motions *motions, double cost, int alone);
+/* Whether those steps come at every frame, and not after a rest. */
+int css_motions_turn_every_frame(const struct css_motions *motions);
 /* The animations and transitions that began since the last frame start at this one. */
 void css_motions_start_pending(struct css_motions *motions);
 /* Whether any transition runs. */
@@ -2491,7 +2534,7 @@ int css_motions_script_find(const struct css_motions *motions, const struct dom_
 void css_motions_script_cancel(struct css_motions *motions, const struct dom_element *element, int mask);
 /* What an element's animation gives the style being computed: the channels (a bit each) it gives a value, and whether its values change over time. */
 void css_motions_animation_apply(struct css_motions *motions, const struct dom_element *element, int pseudo, int index, const struct css_motion_mask *mask, int moves);
-/* An animation of a pseudo-element gives a value of another property than its transform or its opacity (css_motions_pseudo_moves). */
+/* An animation of a pseudo-element gives a value of another property than its transform and those only painted (css_motions_pseudo_moves). */
 void css_motions_animation_unfollowed(struct css_motions *motions, const struct dom_element *element, int pseudo);
 /*
  * The animations a script gave an element (Element.animate), at most CSS_SCRIPTED of them in the order of their numbers.  Their clocks

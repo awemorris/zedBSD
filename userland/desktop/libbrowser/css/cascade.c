@@ -309,7 +309,30 @@ struct cascade_ancestor {
 /* The pseudo-elements the layout computes a box's style of: each is unknown of a style kept new until it is computed (pseudo_takes). */
 #define CASCADE_PSEUDO_UNKNOWN \
 	((1 << CSS_PSEUDO_ELEMENT_BEFORE) | (1 << CSS_PSEUDO_ELEMENT_AFTER) | (1 << CSS_PSEUDO_ELEMENT_FIRST_LETTER) | \
-	    (1 << CSS_PSEUDO_ELEMENT_FIRST_LINE) | (1 << CSS_PSEUDO_ELEMENT_DETAILS_CONTENT) | (1 << CSS_PSEUDO_ELEMENT_BACKDROP))
+	    (1 << CSS_PSEUDO_ELEMENT_FIRST_LINE) | (1 << CSS_PSEUDO_ELEMENT_DETAILS_CONTENT) | (1 << CSS_PSEUDO_ELEMENT_BACKDROP) | \
+	    (1 << CSS_PSEUDO_ELEMENT_SLIDER_THUMB) | (1 << CSS_PSEUDO_ELEMENT_SLIDER_TRACK) | \
+	    CASCADE_PSEUDO_PROGRESS | CASCADE_PSEUDO_METER)
+
+/* Those of the boxes inside a <progress> and inside a <meter>, which no other element has. */
+#define CASCADE_PSEUDO_PROGRESS \
+	((1 << CSS_PSEUDO_ELEMENT_PROGRESS_INNER) | (1 << CSS_PSEUDO_ELEMENT_PROGRESS_BAR) | (1 << CSS_PSEUDO_ELEMENT_PROGRESS_VALUE))
+#define CASCADE_PSEUDO_METER \
+	((1 << CSS_PSEUDO_ELEMENT_METER_INNER) | (1 << CSS_PSEUDO_ELEMENT_METER_BAR) | (1 << CSS_PSEUDO_ELEMENT_METER_OPTIMUM) | \
+	    (1 << CSS_PSEUDO_ELEMENT_METER_SUBOPTIMUM) | (1 << CSS_PSEUDO_ELEMENT_METER_WORST))
+
+/*
+ * What cascade_author_decorates notes of a property: a revert took away all the page's values of it, or (else) the
+ * layer whose values a revert-layer took away.  The layers are numbered from 1; the unlayered rules and the style
+ * attribute have numbers of their own.
+ */
+#define CASCADE_REVERTED_ALL		0xffffffffU
+#define CASCADE_LAYER_UNLAYERED		0x40000000U
+#define CASCADE_LAYER_ATTRIBUTE		0x40000001U
+
+/* Those of the values in them. */
+#define CASCADE_PSEUDO_VALUE \
+	((1 << CSS_PSEUDO_ELEMENT_PROGRESS_VALUE) | (1 << CSS_PSEUDO_ELEMENT_METER_OPTIMUM) | \
+	    (1 << CSS_PSEUDO_ELEMENT_METER_SUBOPTIMUM) | (1 << CSS_PSEUDO_ELEMENT_METER_WORST))
 
 /*
  * The most selectors a style is remembered with (the ones that looked at more than the key), the most classes of a key,
@@ -460,6 +483,8 @@ struct cascade_work {
 	int anim_pending;
 	/* The pseudo-element being styled (CSS_PSEUDO_ELEMENT_NONE for the element itself), and the bits of those some rule gives the element. */
 	int pseudo_wanted;
+	/* Whether the box inside a meter that is being styled has the theme's look, which :-internal-native-look asks. */
+	int native_look;
 	int pseudo_seen;
 	/* Set while a declaration takes a value of the parent's by an explicit inherit (css_engine_compute_pseudo clears it first and reads it). */
 	int pseudo_took;
@@ -1190,6 +1215,9 @@ static uint32_t cascade_adjacent_flags(const struct css_selector *selector, size
 static int cascade_required(const struct dom_element *element, int *required);
 static int cascade_disabled(const struct dom_element *element, int *disabled);
 static int cascade_compute(struct css_engine *engine, struct dom_element *element, const struct css_style *parent, struct css_style *style, int pseudo);
+static void cascade_gauge_size(const struct dom_element *element, struct css_style *style, const struct cascade_match *matches, size_t count);
+static int cascade_decorates(int property);
+static int cascade_author_decorates(const struct css_style *style, const struct cascade_match *matches, size_t count);
 static int cascade_compute_painted(struct css_engine *engine, struct dom_element *element, const struct css_style *parent, struct css_style *style, int pseudo);
 static int cascade_decoration_stops(const struct dom_element *element, const struct css_style *style, const struct css_style *parent, int pseudo);
 static size_t cascade_sheet_trees(struct dom_element *element, const struct dom_node **trees);
@@ -1339,6 +1367,7 @@ static int cascade_length_add(struct css_calc_holder *holder, const struct css_l
 static const struct css_shape *cascade_animation_shape(struct css_engine *engine, const struct css_shape *a, const struct css_shape *b, float share, int add);
 static int cascade_background_places_only(const struct css_background_more *kept, const struct css_background_more *more);
 static int cascade_border_image_gradient_only(const struct css_border_image *kept, const struct css_border_image *image);
+static int cascade_painted_reads_same(const struct css_style *kept, const struct css_style *style);
 
 /*
  * Whether a script reads a style without the animation filters and tracks
@@ -2907,7 +2936,17 @@ cascade_top_layer_held(
 	const struct dom_element *element,
 	struct css_style *style)
 {
-	if (!dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_DIALOG) || style->position != CSS_POSITION_ABSOLUTE)
+	int dialog;
+
+	/* What the author's style leaves in the flow is out of it, as any element of the top layer is. */
+	if (style->position != CSS_POSITION_ABSOLUTE && style->position != CSS_POSITION_FIXED) {
+		style->position = CSS_POSITION_ABSOLUTE;
+		return;
+	}
+
+	/* Only a dialog left absolute is shown fixed, as a modal one is. */
+	dialog = dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_DIALOG);
+	if (!dialog || style->position != CSS_POSITION_ABSOLUTE)
 		return;
 	style->position = CSS_POSITION_FIXED;
 	if (style->offset[CSS_TOP].unit == CSS_UNIT_AUTO && style->offset[CSS_BOTTOM].unit == CSS_UNIT_AUTO) {
@@ -3725,9 +3764,9 @@ css_style_makes_context(
  * the corner radii, the box shadows and the opacity, the place
  * of a replaced element's content, the text decoration's color, and the custom properties
  * with them (they reach a box only through the properties that use them);
- * and the transform of an element that has one in both (the transform moves
- * the box and what is in it, and scales a box with nothing inside, after
- * everything is laid out: layout_box_patch_paint does that again).  An
+ * and the transform of an element that has one in both (its translation moves
+ * the box and what is in it after everything is laid out, which
+ * layout_box_patch_paint does again, and the rest of it is painted).  An
  * element with rules for a pseudo-element that makes a box of it (whose
  * style comes from the element's) takes such a change only when that style
  * stays as it was: the element is not the document's root (root: the only
@@ -3776,17 +3815,10 @@ css_style_paint_only(
 			return 0;
 	}
 
-	/* What the layout reads of them: whether there is a background or a shadow, and whether the box makes a stacking context. */
-	if (((kept->background_color >> 24) != 0) != ((style->background_color >> 24) != 0) ||
-	    (kept->outline_width > 0.0f) != (style->outline_width > 0.0f)) {
-		if (style->display == CSS_DISPLAY_INLINE || style->display == CSS_DISPLAY_CONTENTS)
-			return 0;
-	}
-	if ((kept->shadow_count != 0) != (style->shadow_count != 0))
+	/* What the layout reads of them, and whether the box makes a stacking context. */
+	if (!cascade_painted_reads_same(kept, style))
 		return 0;
 	if (css_style_makes_context(kept, 1) != css_style_makes_context(style, 1))
-		return 0;
-	if (style->shape_outside != NULL && memcmp(kept->radius, style->radius, sizeof(style->radius)) != 0)
 		return 0;
 
 	/* The new style with the kept one's values of those properties is the kept one (copied whole, so that what the fields leave between them is compared as it is). */
@@ -3811,6 +3843,8 @@ css_style_paint_only(
 	mixed.text_fill_set = kept->text_fill_set;
 	mixed.text_stroke_color = kept->text_stroke_color;
 	mixed.text_stroke_set = kept->text_stroke_set;
+	mixed.accent_color = kept->accent_color;
+	mixed.accent_set = kept->accent_set;
 	memcpy(mixed.text_shadows, kept->text_shadows, sizeof(mixed.text_shadows));
 	mixed.text_shadow_count = kept->text_shadow_count;
 	mixed.shadows = kept->shadows;
@@ -3849,6 +3883,74 @@ css_style_paint_only(
 		mixed.transform_own = kept->transform_own;
 	}
 	return memcmp(&mixed, kept, sizeof(mixed)) == 0;
+}
+
+/*
+ * Tells whether the layout reads the same of what is only painted in two styles: whether an inline box has a background color
+ * and an outline, whether there is a shadow, and the radii a shape-outside may be made of.
+ */
+static int
+cascade_painted_reads_same(
+	const struct css_style *kept,
+	const struct css_style *style)
+{
+	int compared;
+
+	/* An inline box is decorated or not by its background color and its outline. */
+	if (((kept->background_color >> 24) != 0) != ((style->background_color >> 24) != 0) ||
+	    (kept->outline_width > 0.0f) != (style->outline_width > 0.0f)) {
+		if (style->display == CSS_DISPLAY_INLINE || style->display == CSS_DISPLAY_CONTENTS)
+			return 0;
+	}
+
+	/* Whether there is a shadow. */
+	if ((kept->shadow_count != 0) != (style->shadow_count != 0))
+		return 0;
+
+	/* The radii, where a shape may be made of them. */
+	if (style->shape_outside == NULL)
+		return 1;
+	compared = memcmp(kept->radius, style->radius, sizeof(style->radius));
+	if (compared != 0)
+		return 0;
+
+	/* All of it is the same. */
+	return 1;
+}
+
+/*
+ * Tells whether the box of a pseudo-element, made of the style kept, can take a new style of it without a layout when its motions
+ * move only properties that are only painted (css_motions_pseudo_moves tells it, and the values that are not painted are then the
+ * same): what the layout reads of those is the same, and the background differs only in its color, in the places and sizes of its
+ * layers and in the gradients of the layers that have one in both, as css_style_paint_only lets an element's.  The stacking
+ * context is told of the box (layout_box_paint_patchable), as kept is a style the layout may have written.
+ */
+int
+css_style_paint_fits(
+	const struct css_style *kept,
+	const struct css_style *style)
+{
+	int same;
+
+	/* What the layout reads of the painted values. */
+	same = cascade_painted_reads_same(kept, style);
+	if (!same)
+		return 0;
+
+	/* The first layer: its image with the resolution it is shown at, and how it is drawn. */
+	if (kept->background_image != style->background_image || (kept->background_gradient != NULL) != (style->background_gradient != NULL))
+		return 0;
+	if (kept->background_density != style->background_density)
+		return 0;
+	if (kept->background_repeat != style->background_repeat || kept->background_clip != style->background_clip ||
+	    kept->background_attachment != style->background_attachment)
+		return 0;
+
+	/* The lists of the layers. */
+	if (kept->background_more == NULL || style->background_more == NULL)
+		return kept->background_more == style->background_more;
+	same = cascade_background_places_only(kept->background_more, style->background_more);
+	return same;
 }
 
 /*
@@ -4667,6 +4769,10 @@ cascade_compute_painted(
 	if (error == 0)
 		style->overlay = pseudo == CSS_PSEUDO_ELEMENT_NONE && element->popover_open != 0;
 
+	/* One in the top layer is out of the flow: absolutely positioned unless it is fixed. */
+	if (error == 0 && style->overlay != 0 && style->position != CSS_POSITION_FIXED)
+		style->position = CSS_POSITION_ABSOLUTE;
+
 	/* Inert below an inert element, and from an HTML element's own inert attribute. */
 	if (error == 0)
 		style->inert = (parent != NULL && parent->inert != 0) ||
@@ -4791,6 +4897,176 @@ cascade_reverted(
 	return declaration;
 }
 
+/*
+ * Gives the value of a progress bar or a meter its size: its share of the bar along the text, and the bar's thickness.
+ * They stand as a style attribute would, so that only an important declaration is before them.
+ */
+static void
+cascade_gauge_size(
+	const struct dom_element *element,
+	struct css_style *style,
+	const struct cascade_match *matches,
+	size_t count)
+{
+	double share;
+	float percent_width;
+	float percent_height;
+	int range;
+	int property;
+	size_t index;
+	int keep_width;
+	int keep_height;
+
+	/* The share of the bar the value fills. */
+	if (element->tag == DOM_TAG_PROGRESS)
+		share = dom_progress_position(element);
+	else
+		share = dom_meter_position(element, &range);
+
+	/* An indeterminate progress bar has none of its bar filled. */
+	if (share < 0.0)
+		share = 0.0;
+
+	/* Notes the sizes an important declaration gives: those stand. */
+	keep_width = 0;
+	keep_height = 0;
+	for (index = 0; index < count; index++) {
+		if (matches[index].rank < RANK_AUTHOR_IMPORTANT)
+			continue;
+		property = cascade_margin_property(matches[index].declaration->property, style->writing_mode, style->direction, style->writing_sideways);
+		if (property == CSS_PROP_WIDTH)
+			keep_width = 1;
+		else if (property == CSS_PROP_HEIGHT)
+			keep_height = 1;
+	}
+
+	/* Along a horizontal line the share is the width and the whole the height; along a vertical one they change places. */
+	if (style->writing_mode == CSS_WRITING_HORIZONTAL_TB) {
+		percent_width = (float)(share * 100.0);
+		percent_height = 100.0f;
+	} else {
+		percent_width = 100.0f;
+		percent_height = (float)(share * 100.0);
+	}
+
+	/* Gives the width, unless an important declaration did. */
+	if (!keep_width) {
+		memset(&style->width, 0, sizeof(style->width));
+		style->width.unit = CSS_UNIT_PERCENT;
+		style->width.value = percent_width;
+	}
+
+	/* Gives the height, unless an important declaration did. */
+	if (!keep_height) {
+		memset(&style->height, 0, sizeof(style->height));
+		style->height.unit = CSS_UNIT_PERCENT;
+		style->height.value = percent_height;
+	}
+}
+
+/*
+ * Tells whether a property is one of the background's (but its repeat, which leaves a bar or a meter its look), the
+ * borders', the corner radii's or the border image's.
+ */
+static int
+cascade_decorates(
+	int property)
+{
+	/* The borders' widths, styles and colors, which are together in the list. */
+	if (property >= CSS_PROP_BORDER_TOP_WIDTH && property <= CSS_PROP_BORDER_LEFT_COLOR)
+		return 1;
+
+	/* The background's color. */
+	if (property == CSS_PROP_BACKGROUND_COLOR)
+		return 1;
+
+	/* The background's image. */
+	if (property == CSS_PROP_BACKGROUND_IMAGE)
+		return 1;
+
+	/* The rest of the background's, after its repeat in the list. */
+	if (property >= CSS_PROP_BACKGROUND_ATTACHMENT && property <= CSS_PROP_BACKGROUND_SIZE_HEIGHT)
+		return 1;
+
+	/* The corner radii, the logical ones too. */
+	if (property >= CSS_PROP_RADIUS_TOP_LEFT_X && property <= CSS_PROP_RADIUS_END_START_Y)
+		return 1;
+
+	/* The logical borders. */
+	if (property >= CSS_PROP_BORDER_INLINE_START_WIDTH && property <= CSS_PROP_BORDER_BLOCK_END_COLOR)
+		return 1;
+
+	/* The border image's. */
+	if (property >= CSS_PROP_BORDER_IMAGE_SOURCE && property <= CSS_PROP_BORDER_IMAGE_REPEAT)
+		return 1;
+
+	/* Reports any other property. */
+	return 0;
+}
+
+/*
+ * Tells whether the page's declarations that win give an element a background or a border: a property whose winner is
+ * revert has none of them, and one whose winner is revert-layer has what the layers below give.  The list is in cascade
+ * order, so it is read from the end, once.
+ */
+static int
+cascade_author_decorates(
+	const struct css_style *style,
+	const struct cascade_match *matches,
+	size_t count)
+{
+	uint32_t reverted[CSS_PROP_COUNT];
+	const struct cascade_match *match;
+	const struct css_value *value;
+	uint32_t layer;
+	size_t index;
+	int property;
+	int decorates;
+
+	/* Reads the declarations from the one that wins over all. */
+	memset(reverted, 0, sizeof(reverted));
+	for (index = count; index > 0; index--) {
+		/* Only the page's own declarations of a background or a border count. */
+		match = &matches[index - 1U];
+		if (match->rank != RANK_AUTHOR && match->rank != RANK_AUTHOR_IMPORTANT)
+			continue;
+		decorates = cascade_decorates(match->declaration->property);
+		if (!decorates)
+			continue;
+
+		/* A flow-relative property is the physical one it stands for. */
+		property = cascade_margin_property(match->declaration->property, style->writing_mode, style->direction, style->writing_sideways);
+
+		/* Takes the declaration's layer; the weights of the important ones run the other way. */
+		layer = match->layer;
+		if (match->rank == RANK_AUTHOR_IMPORTANT)
+			layer = CASCADE_LAYER_UNLAYERED - match->layer;
+		if (match->specificity == 0xffffffffU)
+			layer = CASCADE_LAYER_ATTRIBUTE;
+
+		/* One a revert or a revert-layer above it took away gives nothing. */
+		if (reverted[property] == CASCADE_REVERTED_ALL || reverted[property] == layer)
+			continue;
+
+		/* A revert takes away all that are below it, and a revert-layer those of its layer. */
+		value = &match->declaration->value;
+		if (value->kind == CSS_VALUE_UNSET && value->keyword == 1) {
+			reverted[property] = CASCADE_REVERTED_ALL;
+			continue;
+		}
+		if (value->kind == CSS_VALUE_UNSET && value->keyword == 2) {
+			reverted[property] = layer;
+			continue;
+		}
+
+		/* Succeeded: the page gives the element this background or border. */
+		return 1;
+	}
+
+	/* Reports that the page gives it none. */
+	return 0;
+}
+
 /* Computes the style of an element, or of one of its pseudo-elements, in the cascade. */
 static int
 cascade_compute(
@@ -4806,6 +5082,8 @@ cascade_compute(
 	struct wb_arena scratch;
 	unsigned char held[(CSS_PROP_COUNT + 7) / 8 <= CSS_STYLE_HELD_BYTES ? (CSS_PROP_COUNT + 7) / 8 : -1];
 	int any_held;
+	int inside;
+	int decorates;
 	int key;
 	const struct css_declaration *font_size;
 	const struct css_declaration *font_family;
@@ -4854,6 +5132,20 @@ cascade_compute(
 			style->transform_set = 1;
 		}
 	}
+
+	/* Notes whether the element is a box inside a progress bar or a meter. */
+	inside = 0;
+	if (pseudo != CSS_PSEUDO_ELEMENT_NONE && ((1 << pseudo) & (CASCADE_PSEUDO_PROGRESS | CASCADE_PSEUDO_METER)) != 0)
+		inside = 1;
+
+	/* Such a box has the look of the bar it is in, which the user agent's selectors ask about (:-internal-native-look). */
+	if (inside && parent != NULL)
+		style->native_look = parent->native_look;
+	engine->work.native_look = style->native_look;
+
+	/* The user agent makes a slider's thumb and track border boxes. */
+	if (pseudo == CSS_PSEUDO_ELEMENT_SLIDER_THUMB || pseudo == CSS_PSEUDO_ELEMENT_SLIDER_TRACK)
+		style->box_sizing = CSS_BOX_SIZING_BORDER;
 	if (parent != NULL) {
 		style->color = parent->color;
 		style->color_target = parent->color_target;
@@ -4926,6 +5218,8 @@ cascade_compute(
 		style->text_fill_set = parent->text_fill_set;
 		style->text_stroke_color = parent->text_stroke_color;
 		style->text_stroke_set = parent->text_stroke_set;
+		style->accent_color = parent->accent_color;
+		style->accent_set = parent->accent_set;
 		memcpy(style->text_shadows, parent->text_shadows, sizeof(style->text_shadows));
 		style->text_shadow_count = parent->text_shadow_count;
 		style->custom = parent->custom;
@@ -5217,6 +5511,26 @@ cascade_compute(
 		mark = now;
 	}
 
+	/* A progress bar or a meter keeps the theme's look unless the page turns it off, or gives it a background or a border. */
+	if (pseudo == CSS_PSEUDO_ELEMENT_NONE && element->ns == DOM_NS_HTML &&
+	    (element->tag == DOM_TAG_PROGRESS || element->tag == DOM_TAG_METER)) {
+		/* Takes the theme's look away from one whose appearance is none. */
+		style->native_look = 0;
+		if (style->appearance != CSS_APPEARANCE_NONE)
+			style->native_look = 1;
+
+		/* And from one the page's sheets give a background or a border. */
+		if (style->native_look) {
+			decorates = cascade_author_decorates(style, matches, list.count);
+			if (decorates)
+				style->native_look = 0;
+		}
+	}
+
+	/* The value of a progress bar or a meter is as long as its share of the bar. */
+	if (((1 << pseudo) & CASCADE_PSEUDO_VALUE) != 0)
+		cascade_gauge_size(element, style, matches, list.count);
+
 	/* The lists are no longer needed. */
 	wb_vector_release(&list);
 	wb_arena_release(&scratch);
@@ -5336,6 +5650,15 @@ cascade_compute(
 	if (parent != NULL && pseudo == CSS_PSEUDO_ELEMENT_NONE && style->display == CSS_DISPLAY_INLINE &&
 	    (style->writing_mode != parent->writing_mode || style->writing_sideways != parent->writing_sideways))
 		style->display = CSS_DISPLAY_INLINE_BLOCK;
+
+	/* A progress bar or a meter that would be an inline box is an inline block, and one with no box of its own is not shown. */
+	if (pseudo == CSS_PSEUDO_ELEMENT_NONE && element->ns == DOM_NS_HTML &&
+	    (element->tag == DOM_TAG_PROGRESS || element->tag == DOM_TAG_METER)) {
+		if (style->display == CSS_DISPLAY_INLINE)
+			style->display = CSS_DISPLAY_INLINE_BLOCK;
+		else if (style->display == CSS_DISPLAY_CONTENTS)
+			style->display = CSS_DISPLAY_NONE;
+	}
 
 	/* A horizontal cell of a vertical table is not laid out in a flow of its own (the table lays its cells out in its own). */
 	if (parent != NULL && style->display == CSS_DISPLAY_TABLE_CELL && style->writing_mode == CSS_WRITING_HORIZONTAL_TB &&
@@ -11151,6 +11474,7 @@ cascade_candidate_matches(
 {
 	int pseudo;
 	int matches;
+	int kind;
 
 	/* A selector for what is being styled is matched as it is. */
 	pseudo = selector->compounds[selector->count - 1U].pseudo_element;
@@ -11162,6 +11486,19 @@ cascade_candidate_matches(
 	/* Only the element's own styling looks at the others, to see which pseudo-elements it has (a marker makes no box). */
 	if (engine->work.pseudo_wanted != CSS_PSEUDO_ELEMENT_NONE || pseudo == CSS_PSEUDO_ELEMENT_OTHER ||
 	    pseudo == CSS_PSEUDO_ELEMENT_MARKER)
+		return 0;
+
+	/* Only a slider has a thumb and a track: a rule for any element's must not mark the others. */
+	if (pseudo == CSS_PSEUDO_ELEMENT_SLIDER_THUMB || pseudo == CSS_PSEUDO_ELEMENT_SLIDER_TRACK) {
+		kind = dom_control_kind(element);
+		if (kind != DOM_CONTROL_RANGE)
+			return 0;
+	}
+
+	/* Nor do any but a progress bar and a meter have the boxes inside them. */
+	if (((1 << pseudo) & CASCADE_PSEUDO_PROGRESS) != 0 && (element->ns != DOM_NS_HTML || element->tag != DOM_TAG_PROGRESS))
+		return 0;
+	if (((1 << pseudo) & CASCADE_PSEUDO_METER) != 0 && (element->ns != DOM_NS_HTML || element->tag != DOM_TAG_METER))
 		return 0;
 
 	/* A ::before or ::after selector that would match marks the element. */
@@ -11931,6 +12268,9 @@ cascade_pseudo_class(
 	case CSS_PSEUDO_MODAL:
 		/* A dialog shown as a modal one. */
 		return element->popover_open != 0 && element->dialog_modal;
+	case CSS_PSEUDO_NATIVE_LOOK:
+		/* The box inside a meter that is being styled. */
+		return engine->work.native_look;
 	case CSS_PSEUDO_FULLSCREEN:
 		/* An element its document holds fullscreen. */
 		return element->fullscreen == 1;
@@ -17210,6 +17550,7 @@ cascade_apply(
 		    property == CSS_PROP_TEXT_FILL_COLOR ||
 		    property == CSS_PROP_TEXT_STROKE_WIDTH ||
 		    property == CSS_PROP_TEXT_STROKE_COLOR ||
+		    property == CSS_PROP_ACCENT_COLOR ||
 		    property == CSS_PROP_TEXT_DECORATION_SKIP_INK ||
 		    property == CSS_PROP_TEXT_UNDERLINE_OFFSET ||
 		    property == CSS_PROP_CURSOR ||
@@ -18097,6 +18438,15 @@ cascade_apply(
 		style->text_stroke_set = value->color != CSS_CURRENT_COLOR;
 		style->text_stroke_color = value->color;
 		break;
+	case CSS_PROP_ACCENT_COLOR:
+		/* auto sets no color; currentcolor stays a keyword (inherited as one). */
+		style->accent_set = 0;
+		style->accent_color = 0U;
+		if (value->kind == CSS_VALUE_COLOR) {
+			style->accent_set = 1;
+			style->accent_color = value->color;
+		}
+		break;
 	case CSS_PROP_OUTLINE_STYLE:
 		style->outline_style = value->keyword;
 		break;
@@ -18163,6 +18513,12 @@ cascade_apply(
 	case CSS_PROP_CONTAIN_INTRINSIC_HEIGHT:
 		style->contain_intrinsic[property - CSS_PROP_CONTAIN_INTRINSIC_WIDTH] = cascade_nonnegative(cascade_length(engine, value, style->font_size));
 		style->contain_intrinsic_auto[property - CSS_PROP_CONTAIN_INTRINSIC_WIDTH] = (uint8_t)(value->integer != 0);
+		break;
+	case CSS_PROP_OVERFLOW_CLIP_MARGIN:
+		/* A calculation below 0 is 0. */
+		length = cascade_nonnegative(cascade_length(engine, value, style->font_size));
+		style->clip_margin = length.unit == CSS_UNIT_PX ? length.value : 0.0f;
+		style->clip_margin_box = (uint8_t)value->integer;
 		break;
 	case CSS_PROP_SVG_X:
 	case CSS_PROP_SVG_Y:
@@ -18477,6 +18833,10 @@ cascade_inherit(
 		style->text_fill_color = parent->text_fill_color;
 		style->text_fill_set = parent->text_fill_set;
 		break;
+	case CSS_PROP_ACCENT_COLOR:
+		style->accent_color = parent->accent_color;
+		style->accent_set = parent->accent_set;
+		break;
 	case CSS_PROP_TEXT_STROKE_COLOR:
 		style->text_stroke_color = parent->text_stroke_color;
 		style->text_stroke_set = parent->text_stroke_set;
@@ -18529,6 +18889,10 @@ cascade_inherit(
 	case CSS_PROP_CONTAIN_INTRINSIC_HEIGHT:
 		style->contain_intrinsic[property - CSS_PROP_CONTAIN_INTRINSIC_WIDTH] = parent->contain_intrinsic[property - CSS_PROP_CONTAIN_INTRINSIC_WIDTH];
 		style->contain_intrinsic_auto[property - CSS_PROP_CONTAIN_INTRINSIC_WIDTH] = parent->contain_intrinsic_auto[property - CSS_PROP_CONTAIN_INTRINSIC_WIDTH];
+		break;
+	case CSS_PROP_OVERFLOW_CLIP_MARGIN:
+		style->clip_margin = parent->clip_margin;
+		style->clip_margin_box = parent->clip_margin_box;
 		break;
 	case CSS_PROP_SVG_X:
 	case CSS_PROP_SVG_Y:
@@ -19590,15 +19954,19 @@ css_animation_is_off(void)
 /*
  * Forbids (1) or allows (0) the calling thread to compute styles: a thread
  * that only lays out a tree's subtrees forbids it, and an assertion stops a
- * compute on it.
+ * compute on it.  Reports what it was, to be put back.
  */
-void
+int
 css_compute_forbid(
 	int forbid)
 {
+	int before;
+
+	before = cascade_compute_forbidden;
 	cascade_compute_forbidden = 0;
 	if (forbid)
 		cascade_compute_forbidden = 1;
+	return before;
 }
 
 /* Where the item of the text of a comma-separated list that an index falls on starts (the list repeats from its start; leading spaces skipped). */
@@ -20294,7 +20662,43 @@ cascade_animation_given_mask(
 	}
 }
 
-/* Tells whether an @keyframes rule sets a property that is not the transform (translate, scale, rotate) or the opacity. */
+/* Tells whether a property a keyframe gives is one that is only painted, which a pseudo-element's box can take (css_style_paint_fits tells of the values). */
+static int
+cascade_animation_painted(
+	int property)
+{
+	/* The background's layers and the corners' radii, by their places in the list of the properties. */
+	if (property >= CSS_PROP_BACKGROUND_IMAGE && property <= CSS_PROP_BACKGROUND_SIZE_HEIGHT)
+		return 1;
+	if (property >= CSS_PROP_RADIUS_TOP_LEFT_X && property <= CSS_PROP_RADIUS_END_START_Y)
+		return 1;
+
+	/* The others. */
+	switch (property) {
+	case CSS_PROP_OPACITY:
+	case CSS_PROP_BACKGROUND_COLOR:
+	case CSS_PROP_BORDER_TOP_COLOR:
+	case CSS_PROP_BORDER_RIGHT_COLOR:
+	case CSS_PROP_BORDER_BOTTOM_COLOR:
+	case CSS_PROP_BORDER_LEFT_COLOR:
+	case CSS_PROP_BORDER_INLINE_START_COLOR:
+	case CSS_PROP_BORDER_INLINE_END_COLOR:
+	case CSS_PROP_BORDER_BLOCK_START_COLOR:
+	case CSS_PROP_BORDER_BLOCK_END_COLOR:
+	case CSS_PROP_BOX_SHADOW:
+	case CSS_PROP_TEXT_SHADOW:
+	case CSS_PROP_OUTLINE_WIDTH:
+	case CSS_PROP_OUTLINE_STYLE:
+	case CSS_PROP_OUTLINE_COLOR:
+	case CSS_PROP_OUTLINE_OFFSET:
+	case CSS_PROP_TEXT_DECORATION_COLOR:
+		return 1;
+	default:
+		return 0;
+	}
+}
+
+/* Tells whether an @keyframes rule sets a property that is not the transform (translate, scale, rotate) nor one that is only painted. */
 static int
 cascade_animation_unfollowed(
 	const struct css_keyframes_rule *rule)
@@ -20304,12 +20708,14 @@ cascade_animation_unfollowed(
 	int property;
 	int channel;
 	int group;
+	int painted;
 
 	/* Each declaration of each keyframe. */
 	for (index = 0; index < rule->frame_count; index++) {
 		for (declaration = 0; declaration < rule->frames[index].declaration_count; declaration++) {
 			property = rule->frames[index].declarations[declaration].property;
-			if (property == CSS_PROP_OPACITY || property == CSS_PROP_ANIMATION_TIMING_FUNCTION || property == CSS_PROP_ANIMATION_COMPOSITION)
+			painted = cascade_animation_painted(property);
+			if (painted || property == CSS_PROP_ANIMATION_TIMING_FUNCTION || property == CSS_PROP_ANIMATION_COMPOSITION)
 				continue;
 			channel = cascade_animation_channel_of(property);
 			if (channel >= 0)
@@ -20321,7 +20727,7 @@ cascade_animation_unfollowed(
 		}
 	}
 
-	/* The transform and the opacity alone. */
+	/* The transform and what is only painted alone. */
 	return 0;
 }
 
@@ -20377,7 +20783,7 @@ cascade_animation_clocked(
 		cascade_animation_given_mask(engine, style, rule, &mask);
 	css_motions_animation_apply(engine->motions, element, pseudo, index, &mask, (moves & 1) != 0 ? 1 : moves);
 
-	/* A pseudo-element's box takes a new transform and opacity without a layout, and nothing else. */
+	/* A pseudo-element's box takes a new transform and what is only painted without a layout, and nothing else. */
 	if (*got && pseudo != CSS_PSEUDO_ELEMENT_NONE) {
 		unfollowed = cascade_animation_unfollowed(rule);
 		if (unfollowed)
@@ -21336,6 +21742,14 @@ cascade_animation_mix(
 		style->text_fill_color = cascade_color_mix(from->text_fill_set ? from->text_fill_color : style->color,
 		    to->text_fill_set ? to->text_fill_color : style->color, share);
 		style->text_fill_set = 1;
+		return 1;
+	case CSS_PROP_ACCENT_COLOR:
+		/* auto does not interpolate with a color. */
+		if (!from->accent_set || !to->accent_set)
+			return 0;
+		style->accent_color = cascade_color_mix(from->accent_color != CSS_CURRENT_COLOR ? from->accent_color : style->color,
+		    to->accent_color != CSS_CURRENT_COLOR ? to->accent_color : style->color, share);
+		style->accent_set = 1;
 		return 1;
 	case CSS_PROP_TEXT_STROKE_COLOR:
 		if (!from->text_stroke_set && !to->text_stroke_set)
@@ -25789,6 +26203,8 @@ cascade_style_passes_same(
 	mixed.position = kept->position;
 	mixed.overflow_x = kept->overflow_x;
 	mixed.overflow_y = kept->overflow_y;
+	mixed.clip_margin = kept->clip_margin;
+	mixed.clip_margin_box = kept->clip_margin_box;
 	mixed.width = kept->width;
 	mixed.height = kept->height;
 	mixed.min_width = kept->min_width;
