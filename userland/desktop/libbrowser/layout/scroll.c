@@ -128,7 +128,8 @@ layout_scroll_apply(
  * box that scrolls, the places its own lines and children take in its flow,
  * with their margins and its padding around them.  A box out of the flow counts
  * as a child of its containing block: what is between them does not clip it,
- * and one the measured box contains is cut at the start sides on its own.
+ * and one a scroller contains is cut at the start sides on its own (one the
+ * document's root contains is cut together with the root's box).
  * Overflow before the start of a block container cannot be scrolled to, a flex
  * or grid container's can.  moved_x and moved_y are how far the content is
  * already moved by the scroll (positive: left and up), so that the place
@@ -988,11 +989,13 @@ scroll_cover(
 	int depth)
 {
 	const struct layout_box *first;
+	const struct layout_box *containing;
 	layout_unit x0;
 	layout_unit y0;
 	layout_unit x1;
 	layout_unit y1;
 	int lines;
+	int rooted;
 
 	/* What it covers. */
 	first = measure->first;
@@ -1017,7 +1020,20 @@ scroll_cover(
 	y0 = y0 > measure->limit[CSS_TOP] ? y0 : measure->limit[CSS_TOP];
 	x1 = x1 < measure->limit[CSS_RIGHT] ? x1 : measure->limit[CSS_RIGHT];
 	y1 = y1 < measure->limit[CSS_BOTTOM] ? y1 : measure->limit[CSS_BOTTOM];
-	if (x0 >= x1 || y0 >= y1)
+
+	/*
+	 * Cutting a box on its own is a scroller's rule.  The root is no scroller: what it contains is cut together
+	 * with the root's box, so a box wholly before one start side still counts on the other axis.
+	 */
+	rooted = 0;
+	if (first->parent == NULL && child != NULL && child->out_of_flow) {
+		containing = layout_containing_box(child);
+		if (containing == first)
+			rooted = 1;
+	}
+
+	/* What the cut leaves nothing of counts on neither axis. */
+	if (!rooted && (x0 >= x1 || y0 >= y1))
 		return;
 
 	/* It is scrolled over. */

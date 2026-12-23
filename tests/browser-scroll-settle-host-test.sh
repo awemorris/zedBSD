@@ -154,6 +154,21 @@ setTimeout(function () {
 </script>
 PAGE
 
+# A box wholly above the page and far to its right: the root's own box keeps its width scrolled over when the root is
+# its containing block, and nothing of it is when the initial containing block is.
+cat > "$work/pages/rooted.html" <<'PAGE'
+<!DOCTYPE html><meta charset="utf-8"><style>html,body,p{margin:0}html{position:relative;scrollbar-width:none}</style>
+<body><p>x</p><div style="position:absolute;left:5000px;top:-100px;width:50px;height:20px"></div><script>
+var root = document.documentElement;
+function size() { return root.scrollWidth + 'x' + root.scrollHeight; }
+setTimeout(function () {
+	var held = size();
+	root.style.position = 'static';
+	console.log('ROOTED ' + held + ' then ' + size());
+}, 300);
+</script>
+PAGE
+
 # A frame of the same site: its document's scroll and an element's, read after the frame grew and they shrank.
 cat > "$work/pages/frame.html" <<'PAGE'
 <!DOCTYPE html><meta charset="utf-8"><body><iframe id="f" style="width:100px;height:100px;border:0"
@@ -305,6 +320,7 @@ EL textarea 500
 EL events 200,700 scroll 1 scrollend 1
 PAGE at the end scroll 1
 OFFPAGE 600 then 5020
+ROOTED 5050x600 then 800x600
 FRAME at the end element 200,700 scroll 1
 SKIP far 300,800 hidden 300,800
 LARGE still firing 0
@@ -313,9 +329,9 @@ LINES
 
 # Each page, run by the browser, and its lines in the order printed.
 : > "$work/got"
-for page in elements page offpage frame skipped large paint; do
+for page in elements page offpage rooted frame skipped large paint; do
 	timeout 60 "$browser" --run --threads --settle-ms=4000 --width=800 --height=600 "http://127.0.0.1:$port/$page.html" > "$work/$page.out" 2>&1
-	grep -o '\(EL\|PAGE\|OFFPAGE\|FRAME\|SKIP\|LARGE\|PAINT\) .*' "$work/$page.out" >> "$work/got"
+	grep -o '\(EL\|PAGE\|OFFPAGE\|ROOTED\|FRAME\|SKIP\|LARGE\|PAINT\) .*' "$work/$page.out" >> "$work/got"
 done
 
 if diff "$work/expected" "$work/got"; then
