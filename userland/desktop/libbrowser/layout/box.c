@@ -4795,7 +4795,10 @@ layout_box_paint_same(
 	    (style->background_more != NULL && memcmp(style->background_more, with->background_more, sizeof(*style->background_more)) != 0))
 		return 0;
 
-	/* The outline's offset, the corners, and the colors and the shadow of the text and its decoration. */
+	/* The outline, the corners, and the colors and the shadow of the text and its decoration. */
+	if (style->outline_width != with->outline_width || style->outline_style != with->outline_style ||
+	    style->outline_style_declared != with->outline_style_declared)
+		return 0;
 	if (style->outline_offset != with->outline_offset || memcmp(style->radius, with->radius, sizeof(style->radius)) != 0)
 		return 0;
 	if (style->text_decoration_color != with->text_decoration_color || style->text_decoration_current_color != with->text_decoration_current_color)
@@ -4851,8 +4854,13 @@ box_patch_colors(
 	if (style->background_more != NULL && from->background_more != NULL)
 		memcpy((struct css_background_more *)style->background_more, from->background_more, sizeof(*style->background_more));
 
-	/* The outline's offset, the corners, and the colors and the shadow of the text and its decoration. */
+	/* The outline, which colors were currentcolor, the corners, and the colors and the shadow of the text and its decoration. */
+	style->outline_width = from->outline_width;
+	style->outline_width_cascaded = from->outline_width_cascaded;
+	style->outline_style = from->outline_style;
+	style->outline_style_declared = from->outline_style_declared;
 	style->outline_offset = from->outline_offset;
+	style->current_colors = from->current_colors;
 	memcpy(style->radius, from->radius, sizeof(style->radius));
 	style->text_decoration_color = from->text_decoration_color;
 	style->text_decoration_current_color = from->text_decoration_current_color;
