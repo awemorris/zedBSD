@@ -950,7 +950,9 @@ defines (a tentative definition and an alias included) and whose declarations
 name no visibility of their own with the
 .B visibility
 attribute.
-A name the unit only refers to keeps the default visibility.
+A name the unit only refers to keeps the default visibility, unless a
+declaration of it, at file scope or in a block, has the attribute; the
+reference then carries that visibility.
 The default is
 .BR default ;
 the last of these options wins, and any other value is an error.
