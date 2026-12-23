@@ -3074,7 +3074,8 @@ motion_channels_take(
 	const struct css_style *before,
 	const struct css_style *style,
 	const struct motion_item *items,
-	int ticked)
+	int ticked,
+	int starting)
 {
 	struct motion_value was;
 	struct motion_value value;
@@ -3088,7 +3089,7 @@ motion_channels_take(
 	usable = before != NULL && before->display != CSS_DISPLAY_NONE;
 	if (usable && !record->looked)
 		usable = before->zoom_base == style->zoom_base &&
-		    (motions->shown == NULL || motions->shown(motions->shown_context, record->element));
+		    (starting || motions->shown == NULL || motions->shown(motions->shown_context, record->element));
 	memset(&moved, 0, sizeof(moved));
 	memset(&eligible, 0, sizeof(eligible));
 	for (kind = 0; usable && kind < MOTION_CHANNELS_ALL; kind++) {
@@ -3142,7 +3143,8 @@ css_motions_apply(
 	int pseudo,
 	const struct css_style *before,
 	struct css_style *style,
-	int ticked)
+	int ticked,
+	int starting)
 {
 	struct motion_record *record;
 	struct motion_item items[MOTION_CHANNELS_ALL];
@@ -3185,7 +3187,7 @@ css_motions_apply(
 		if (record->channel == NULL)
 			return ENOMEM;
 	} else if (record->channel == NULL) {
-		error = motion_channels_take(motions, record, before, style, items, ticked);
+		error = motion_channels_take(motions, record, before, style, items, ticked, starting);
 		if (error != 0)
 			return error;
 	}

@@ -775,6 +775,10 @@ struct page {
 	int screen_width;
 	int screen_height;
 	int dark;
+	/* The color schemes the document's color-scheme meta asks for (CSS_COLOR_SCHEME_ bits), and the meta generation they were read at (scheme_valid 0: not read yet). */
+	unsigned scheme_bits;
+	unsigned long scheme_seen;
+	int scheme_valid;
 	double scroll_x;
 	double scroll_y;
 	/*
@@ -803,7 +807,7 @@ struct page {
 	 * The last layout geometry made of a frame's document (geometry.c), read again while nothing it was made from
 	 * changed: the document (a root while kept), its generation, the epoch of the engine it was styled with, the size and
 	 * scroll it was laid out at, and the page's images and fonts.  child_tree_readers counts the readers of it on the
-	 * stack: no other is kept while one reads it.
+	 * stack: no other is kept while one reads it.  A frame's painting made of all the same takes it (page_child_tree_take).
 	 */
 	struct dom_document *child_tree_document;
 	struct layout_tree child_tree;
@@ -1096,6 +1100,7 @@ double page_settle_limit(struct page *page, double budget);
 int page_needs_layout(struct page *page);
 int page_needs_layout_boxes(struct page *page);
 void page_child_tree_settle(struct page *page);
+int page_child_tree_take(struct page *page, struct dom_document *document, struct css_engine *engine, int width, int height, layout_unit scroll_x, layout_unit scroll_y, struct layout_tree *tree);
 
 /* The user's input and the focus (input.c). */
 int page_mouse_event(struct page *page, const char *type, const struct page_pointer *pointer, int *canceled);

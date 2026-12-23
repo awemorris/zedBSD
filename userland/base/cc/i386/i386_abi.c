@@ -54,7 +54,8 @@ static void i386_place_return(struct i386_call_layout *layout, enum ir_type ret_
  *
  * An aggregate result puts a hidden pointer at offset 0, which the callee pops
  * (callee_pops is 4), and the named arguments start at offset 4.  The argument
- * area is rounded up to 16 bytes so that esp is a multiple of 16 at the call.
+ * area is rounded up to 16 bytes, which keeps esp a multiple of 16 at the call
+ * for a caller that has it so; the convention itself asks for 4 only.
  */
 void
 i386_layout_call(
@@ -111,7 +112,7 @@ i386_layout_call(
 		offset += loc->stack_size;
 	}
 
-	/* The end of the argument area is aligned to 16 bytes at the call. */
+	/* The end of the argument area is rounded to 16 bytes, an extra that the convention does not ask for. */
 	layout->stack_bytes = cg_align_up(offset, I386_ARGUMENT_AREA_ALIGN);
 }
 

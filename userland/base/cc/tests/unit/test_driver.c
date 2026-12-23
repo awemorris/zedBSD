@@ -590,6 +590,23 @@ test_parse_traditional(void)
 	CHECK_I64(session.options.link_kind, CCD_LINK_STATIC);
 	CHECK_U64(session.options.operands.count, 1);
 	session_stop(&session);
+
+	/* -ffreestanding asks for __STDC_HOSTED__ 0, and the last of it and -fhosted wins. */
+	session_start(&session, CCD_UTILITY_CC);
+	status = session_parse(&session, "a.c");
+	CHECK_I64(status, 0);
+	CHECK_I64(session.options.freestanding, 0);
+	session_stop(&session);
+	session_start(&session, CCD_UTILITY_CC);
+	status = session_parse(&session, "-ffreestanding a.c");
+	CHECK_I64(status, 0);
+	CHECK_I64(session.options.freestanding, 1);
+	session_stop(&session);
+	session_start(&session, CCD_UTILITY_CC);
+	status = session_parse(&session, "-ffreestanding -fhosted a.c");
+	CHECK_I64(status, 0);
+	CHECK_I64(session.options.freestanding, 0);
+	session_stop(&session);
 	session_start(&session, CCD_UTILITY_CC);
 	status = session_parse(&session, "-static -shared -pie a.c");
 	CHECK_I64(status, 0);
@@ -3391,6 +3408,33 @@ test_extra_options_end_to_end(void)
 	CHECK_I64(status, 0);
 	snprintf(command, sizeof(command), "%s/ds.d", path);
 	CHECK_I64(file_exists(command), 0);
+
+	/* A preprocessed source (.i) has no rule: -MD writes no file with -c, -S or -E, and -M writes nothing. */
+	write_file_in_run("extra/dp.i", "# 1 \"dp.c\"\nint dp(void) { return 1; }\n");
+	snprintf(command, sizeof(command), "cd '%s' && '%s/cc' --target x86_64 --sysroot /nonexistent -c -MD dp.i -o sub/dp.o > out.txt 2> err.txt", path, host_bin);
+	status = run_command(command);
+	CHECK_I64(status, 0);
+	snprintf(command, sizeof(command), "%s/sub/dp.o", path);
+	CHECK_I64(file_exists(command), 1);
+	snprintf(command, sizeof(command), "%s/sub/dp.d", path);
+	CHECK_I64(file_exists(command), 0);
+	snprintf(command, sizeof(command), "cd '%s' && '%s/cc' --target x86_64 --sysroot /nonexistent -S -MMD dp.i > out.txt 2> err.txt", path, host_bin);
+	status = run_command(command);
+	CHECK_I64(status, 0);
+	snprintf(command, sizeof(command), "%s/dp.d", path);
+	CHECK_I64(file_exists(command), 0);
+	snprintf(command, sizeof(command), "cd '%s' && '%s/cc' --target x86_64 --sysroot /nonexistent -E -MD dp.i -o sub/dpe.i > out.txt 2> err.txt", path, host_bin);
+	status = run_command(command);
+	CHECK_I64(status, 0);
+	snprintf(command, sizeof(command), "%s/sub/dpe.d", path);
+	CHECK_I64(file_exists(command), 0);
+	snprintf(command, sizeof(command), "cd '%s' && '%s/cc' --target x86_64 --sysroot /nonexistent -M dp.i > out.txt 2> err.txt", path, host_bin);
+	status = run_command(command);
+	CHECK_I64(status, 0);
+	snprintf(command, sizeof(command), "%s/out.txt", path);
+	read_text(command, &plain);
+	CHECK_I64((long)plain.length, 0);
+	zc_buf_free(&plain);
 }
 
 /* Checks the cc program: usage errors, the stages, the objects and executables it makes, and that it builds every C90 test. */

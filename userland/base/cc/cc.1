@@ -405,7 +405,10 @@ source of suffix
 while compiling it, listing the source and every header it included.
 The compiling goes on.
 The option has none on an assembly source of suffix
-.BR .s .
+.B .s
+or on a preprocessed source (suffix
+.B .i
+or \fB\-x c-cpp-output\fR), which has no headers to list.
 The name of the dependency file is the one given with
 .BR \-MF ,
 or else the name of the file the source makes with the suffix replaced by
@@ -478,6 +481,7 @@ preprocessed text: to the standard output, to the file named by
 .B \-o
 when there is exactly one file operand, or to the file named by
 .BR \-MF .
+A preprocessed source has no rule, and nothing is written for it.
 The option cannot be used with
 .B \-c
 or
@@ -669,6 +673,22 @@ sequential code.
 .B \-fno-openmp
 Cancel an earlier
 .BR \-fopenmp .
+The last of the two options wins.
+.TP
+.B \-ffreestanding
+Compile for a freestanding implementation:
+.B __STDC_HOSTED__
+is 0 in place of 1.
+Nothing else changes: the headers that are searched, the library that is
+linked and the code are those without the option, and
+.B \-nostdlibinc
+and
+.B \-nostdlib
+choose them.
+.TP
+.B \-fhosted
+Cancel an earlier
+.BR \-ffreestanding .
 The last of the two options wins.
 .SS Code generation
 .TP
@@ -1441,7 +1461,8 @@ and
 belong to the C library.
 Every revision defines
 .B __STDC_HOSTED__
-as 1.
+as 1, or as 0 with
+.BR \-ffreestanding .
 .SS Identifiers
 All the characters of an identifier are significant, whether it has external
 linkage or not, and upper and lower case letters are different.
@@ -2179,7 +2200,9 @@ the differences between them are only in the name that the diagnostics give to
 the revision).
 The implementation is a hosted one:
 .B __STDC_HOSTED__
-is 1 in every revision, C89 included.
+is 1 in every revision, C89 included, unless
+.B \-ffreestanding
+makes it 0.
 .SS Extensions
 The compiler accepts a number of constructs of later revisions of the language, and
 a few of its own, when it reads an earlier revision, because the headers of the
@@ -2919,6 +2942,8 @@ to
 .BR xmm15 ;
 the floating arguments of the variable part of a call are also in the integer
 register of their slot.
+The same attributes written in the standard syntax (\fB[[gnu::ms_abi]]\fP) are not
+read; they give a warning.
 .PP
 .B regparm(n)
 names the calling convention of a function type on an i386 target: the first
@@ -2948,8 +2973,9 @@ goes, a declaration that names none has the one an earlier declaration of the fu
 and two function types of different numbers are not compatible.
 Naming two different numbers for one function type is an error.
 On the other targets the attribute gives a warning and is skipped, whatever its number.
-The same attributes written in the standard syntax (\fB[[gnu::ms_abi]]\fP) are not
-read; they give a warning.
+Written in the standard syntax (\fB[[gnu::regparm(n)]]\fP) it is read where the next paragraph
+reads such an attribute, but after the parameter list of a function type it is ignored with a warning.
+.PP
 Any other attribute written as \fB[[gnu::name]]\fP or \fB[[__gnu__::name]]\fP means what
 \fB__attribute__((name))\fP means at the start of a declaration, after the
 identifier of a declarator, at the start of a member or parameter declaration,

@@ -493,6 +493,10 @@ struct cascade_work {
 	int font_forced;
 	float font_shown;
 	float font_start;
+	/* Nonzero while an element's starting style is computed: the rules inside @starting-style count, the animations do not. */
+	int starting;
+	/* Set when a rule inside @starting-style matched while starting was. */
+	int starting_matched;
 	/* Nonzero while a font size is measured from the size the parent shows, not the one it goes to (cascade_parent_font). */
 	int font_parent_shown;
 	/*
@@ -575,6 +579,8 @@ struct css_engine {
 	float screen_height;
 	/* Nonzero when the view's color scheme is dark (prefers-color-scheme). */
 	int dark;
+	/* The color scheme the document asks for (its color-scheme meta, the CSS_COLOR_SCHEME_ bits): that of the elements whose color-scheme is normal. */
+	unsigned page_scheme;
 	/* Nonzero when scripting is enabled for the document (the scripting media feature). */
 	int scripting;
 	/*
@@ -1024,6 +1030,8 @@ static int cascade_write_token(struct wb_units *out, const struct css_token *tok
 static int cascade_comment_between(const struct css_token *left, const struct css_token *right);
 static int cascade_keep_tokens(struct css_engine *engine, const struct css_token *tokens, size_t count, const struct css_token **kept);
 static int cascade_resolve_pending(struct css_engine *engine, const struct css_style *style, struct wb_vector *list, struct wb_arena *scratch);
+static int cascade_scheme_tokens(const struct css_style *style, const struct css_declaration *declaration, struct wb_arena *texts, struct wb_vector *tokens);
+static int cascade_color_scheme_early(struct css_engine *engine, struct css_style *style, const struct css_style *parent, const struct cascade_match *matches, size_t count, struct wb_arena *scratch);
 static struct css_length cascade_calc(struct css_engine *engine, const struct css_calc *calc, float font_size, float basis);
 static float cascade_calc_pixels(struct css_engine *engine, const struct css_calc *calc, float font_size, float basis);
 static float cascade_calc_percent_scale(struct css_engine *engine, float basis);
@@ -1159,6 +1167,7 @@ static struct css_length cascade_zero_length(void);
 static void cascade_shape_far(const struct css_length *a, const struct css_length *b, struct css_length *side);
 static void cascade_shape_edges(int edges, struct css_length *inset);
 static const struct css_shape *cascade_shape(struct css_engine *engine, const struct css_declared_shape *declared, float font_size);
+static const struct css_offset_path *cascade_offset_path(struct css_engine *engine, const struct css_declared_offset_path *declared, float font_size);
 static void cascade_shadows(struct css_engine *engine, struct css_style *style, const struct css_value *value);
 static void cascade_filters(struct css_engine *engine, struct css_style *style, const struct css_value *value, const struct css_filter **filters, int *count);
 static void cascade_transforms(struct css_engine *engine, struct css_style *style, const struct css_value *value);
@@ -1980,6 +1989,22 @@ css_engine_has_keyframes(
 	return 0;
 }
 
+/* Tells whether any sheet has a rule inside @starting-style (a style change may start a transition of an element that had no style). */
+int
+css_engine_has_starting(
+	const struct css_engine *engine)
+{
+	const struct cascade_sheet *sheets;
+	size_t index;
+
+	sheets = engine->sheets.items;
+	for (index = 0; index < engine->sheets.count; index++) {
+		if (sheets[index].sheet != NULL && (sheets[index].sheet->features & CASCADE_FEATURE_STARTING) != 0U)
+			return 1;
+	}
+	return 0;
+}
+
 /*
  * Sets the zoom a whole document is under (a frame whose element is zoomed: the lengths of the document are scaled by it, and its
  * viewport in CSS pixels is the frame's size divided by it).
@@ -2131,6 +2156,21 @@ css_engine_set_color_scheme(
 
 	/* Remembers the scheme. */
 	engine->dark = scheme;
+}
+
+/*
+ * Sets the color scheme the document asks for (the CSS_COLOR_SCHEME_ bits its
+ * color-scheme meta gives, 0 for none): the styles computed under another may
+ * differ.
+ */
+void
+css_engine_set_page_color_scheme(
+	struct css_engine *engine,
+	unsigned bits)
+{
+	if (engine->page_scheme != bits)
+		cascade_style_forget(engine);
+	engine->page_scheme = bits;
 }
 
 /*
@@ -2670,6 +2710,63 @@ cascade_font_shown(
 }
 
 /*
+ * Computes the starting style of an element that has no style to change from: the cascade again with the rules inside
+ * @starting-style too, and without the element's animations (https://drafts.csswg.org/css-transitions-2/#defining-before-change-style).
+ * NULL when no sheet has such a rule, none of them matched, or the cascade could not be made again (the element then starts no
+ * transition).  The engine's root values, which the cascade of the root writes, are left as they were.
+ */
+static struct css_style *
+cascade_starting_style(
+	struct css_engine *engine,
+	struct dom_element *element,
+	const struct css_style *parent)
+{
+	struct css_cascade_record starting_record;
+	struct cascade_share *share_rec;
+	struct css_style *starting;
+	const struct dom_element *root_kept;
+	unsigned share_taint;
+	float root_font;
+	float root_zoom;
+	float root_line;
+	int root_moved;
+	int visited_looked;
+	int error;
+
+	if (!css_engine_has_starting(engine))
+		return NULL;
+	starting = malloc(sizeof(*starting));
+	if (starting == NULL)
+		return NULL;
+	share_rec = engine->work.share_rec;
+	share_taint = engine->work.share_taint;
+	visited_looked = engine->work.visited_looked;
+	root_kept = engine->work.root_kept;
+	root_font = engine->root_font_size;
+	root_zoom = engine->root_zoom;
+	root_line = engine->root_line_px;
+	root_moved = engine->root_moved;
+	engine->work.share_rec = NULL;
+	engine->work.starting = 1;
+	engine->work.starting_matched = 0;
+	error = cascade_run(engine, element, parent, starting, &starting_record);
+	engine->work.starting = 0;
+	engine->work.share_rec = share_rec;
+	engine->work.share_taint = share_taint;
+	engine->work.visited_looked = visited_looked;
+	engine->work.root_kept = root_kept;
+	engine->root_font_size = root_font;
+	engine->root_zoom = root_zoom;
+	engine->root_line_px = root_line;
+	engine->root_moved = root_moved;
+	if (error != 0 || !engine->work.starting_matched || starting_record.stop != CSS_STOP_NONE || starting_record.container_missed) {
+		free(starting);
+		return NULL;
+	}
+	return starting;
+}
+
+/*
  * Shows an element that a transition of overlay keeps in the top layer as the user agent's sheet shows one there: a modal dialog
  * fixed in the viewport, with the offsets and the overflow of one, where the author's style left the dialog's own.  (The layout
  * stacks it above the page for its overlay.)
@@ -2708,6 +2805,7 @@ css_engine_commit(
 {
 	struct cascade_cached *cached;
 	const struct css_style *before;
+	struct css_style *starting;
 	float em_size;
 	uint64_t dropped;
 	unsigned calls;
@@ -2750,16 +2848,27 @@ css_engine_commit(
 		 * transition starts from.
 		 */
 		before = NULL;
+		starting = NULL;
 		if (style->transition_duration != NULL || style->transition_delay != NULL) {
 			cached = engine->style_capacity != 0 ? cascade_style_slot(engine, element) : NULL;
 			before = cached != NULL && cached->element != NULL ? cached->style : cascade_style_before(engine, element);
+
+			/* One that had none (a new element, or one not displayed) changes from its starting style. */
+			if ((before == NULL || before->display == CSS_DISPLAY_NONE) && style->display != CSS_DISPLAY_NONE &&
+			    (parent == NULL || parent->display != CSS_DISPLAY_NONE)) {
+				starting = cascade_starting_style(engine, element, parent);
+				if (starting != NULL)
+					before = starting;
+			}
 		}
 		em_size = record->em_size > 0.0f ? record->em_size : style->font_size;
 
 		/* An inherited size shows what the parent shows (the cascade's goes to what the parent goes to, which a transition compares). */
 		if (record->font_inherited > 0.0f)
 			style->font_size = record->font_inherited;
-		error = css_motions_apply(engine->motions, engine->intern, element, CSS_PSEUDO_ELEMENT_NONE, before, style, ticked);
+		error = css_motions_apply(engine->motions, engine->intern, element, CSS_PSEUDO_ELEMENT_NONE, before, style, ticked,
+		    starting != NULL);
+		free(starting);
 		if (error != 0)
 			return error;
 
@@ -4096,7 +4205,7 @@ css_engine_compute_pseudo(
 		    style->content_kind == CSS_CONTENT_NONE) {
 			css_motions_forget_pseudo(engine->motions, element, pseudo);
 		} else {
-			error = css_motions_apply(engine->motions, engine->intern, element, pseudo, NULL, style, 0);
+			error = css_motions_apply(engine->motions, engine->intern, element, pseudo, NULL, style, 0, 0);
 			if (error != 0)
 				return error;
 		}
@@ -4573,6 +4682,7 @@ cascade_compute(
 		style->cursor = parent->cursor;
 		style->pointer_events = parent->pointer_events;
 		style->image_rendering = parent->image_rendering;
+		style->color_scheme = parent->color_scheme;
 		style->orphans = parent->orphans;
 		style->widows = parent->widows;
 		style->orphans_target = parent->orphans_target;
@@ -4694,6 +4804,8 @@ cascade_compute(
 	/* The element's custom properties, then the declarations that wait for them. */
 	inherited_customs = style->custom;
 	error = cascade_customs(engine, style, matches, list.count);
+	if (error == 0)
+		error = cascade_color_scheme_early(engine, style, parent, matches, list.count, &scratch);
 	if (error == 0)
 		error = cascade_resolve_pending(engine, style, &list, &scratch);
 	if (engine->work.times != NULL) {
@@ -5456,6 +5568,14 @@ cascade_resolve_urls(
 			}
 			continue;
 		}
+		if (declarations[index].value.kind == CSS_VALUE_OFFSET_PATH && declarations[index].value.offset_path != NULL) {
+			if (declarations[index].value.offset_path->kind != CSS_OFFSET_URL || declarations[index].value.offset_path->url == NULL)
+				continue;
+			error = cascade_resolve_url(engine, element, &declarations[index].value.offset_path->url);
+			if (error != 0)
+				return error;
+			continue;
+		}
 		if (declarations[index].value.kind != CSS_VALUE_URL || declarations[index].value.url == NULL)
 			continue;
 		error = cascade_resolve_url(engine, element, &declarations[index].value.url);
@@ -5498,6 +5618,9 @@ cascade_names_urls(
 			}
 			continue;
 		}
+		if (declarations[index].value.kind == CSS_VALUE_OFFSET_PATH && declarations[index].value.offset_path != NULL &&
+		    declarations[index].value.offset_path->kind == CSS_OFFSET_URL && declarations[index].value.offset_path->url != NULL)
+			return 1;
 		if (declarations[index].value.kind == CSS_VALUE_URL && declarations[index].value.url != NULL)
 			return 1;
 	}
@@ -6937,9 +7060,9 @@ cascade_collect_sheet(
 		while (group < count && candidates[group].rule == candidates[position].rule)
 			group++;
 
-		/* A rule inside @media applies only while its lists hold. */
-		holds = 1;
-		if (rule->media != NULL) {
+		/* A rule inside @starting-style applies only to a starting style, and one inside @media only while its lists hold. */
+		holds = !rule->starting || engine->work.starting;
+		if (holds && rule->media != NULL) {
 			cascade_media_env(engine, &env);
 			holds = css_media_matches(rule->media, &env);
 		}
@@ -6983,6 +7106,8 @@ cascade_collect_sheet(
 
 		/* A rule whose selectors all failed does not apply. */
 		if (matched) {
+			if (rule->starting)
+				engine->work.starting_matched = 1;
 			order = (sheet_number << 44) | ((uint64_t)candidates[position].rule << 16);
 			error = cascade_add_declarations(matches, rule->declarations, rule->declaration_count, sheet->origin, best, proximity, rule->layer, order,
 			    engine->work.scope_any ? NULL : engine->work.sheet_scope);
@@ -9557,6 +9682,184 @@ cascade_dynamic_math(
 }
 
 /*
+ * Tells whether the color scheme an element is used in is dark: the one its color-scheme names (both: the view's), else the
+ * document's (its color-scheme meta), else light.
+ */
+static int
+cascade_used_dark(
+	const struct css_engine *engine,
+	const struct css_style *style)
+{
+	unsigned bits;
+
+	bits = (unsigned)style->color_scheme & (CSS_COLOR_SCHEME_LIGHT | CSS_COLOR_SCHEME_DARK);
+	if (bits == 0U)
+		bits = engine->page_scheme & (CSS_COLOR_SCHEME_LIGHT | CSS_COLOR_SCHEME_DARK);
+	if (bits == (CSS_COLOR_SCHEME_LIGHT | CSS_COLOR_SCHEME_DARK))
+		return engine->dark;
+	return bits == CSS_COLOR_SCHEME_DARK;
+}
+
+/*
+ * Gives a style the color-scheme its winning declaration says (the one the later cascade applies again), and the color scheme it
+ * is used in: the values that wait for the element's scheme (light-dark(), the system colors) are read in it.  A value of
+ * color-scheme that waits for var() is read here too.
+ */
+static int
+cascade_color_scheme_early(
+	struct css_engine *engine,
+	struct css_style *style,
+	const struct css_style *parent,
+	const struct cascade_match *matches,
+	size_t count,
+	struct wb_arena *scratch)
+{
+	struct css_declaration expanded[CASCADE_EXPANSION_MAX];
+	const struct css_declaration *declaration;
+	struct css_parse parse;
+	struct wb_vector tokens;
+	size_t index;
+	size_t made;
+	size_t winner;
+	int error;
+
+	/* The last declaration of the property in cascade order wins. */
+	winner = count;
+	for (index = 0; index < count; index++) {
+		declaration = matches[index].declaration;
+		if (declaration->property == CSS_PROP_COLOR_SCHEME ||
+		    (declaration->property == CSS_PROP_PENDING && declaration->pending_property == CSS_PROP_COLOR_SCHEME))
+			winner = index;
+	}
+	if (winner < count) {
+		declaration = cascade_reverted(matches, winner);
+		if (declaration->property != CSS_PROP_PENDING) {
+			cascade_apply(engine, style, parent, declaration);
+		} else {
+			/* The value with the element's custom properties; one that is invalid then is unset (inherited). */
+			parse.heap = engine->heap;
+			parse.arena = scratch;
+			wb_vector_init(&tokens, sizeof(struct css_token));
+			made = 0;
+			error = cascade_substitute(engine, style->custom, style->custom, declaration->raw, declaration->raw_count, 0, scratch, &tokens);
+			if (error == 0)
+				error = css_parse_property(&parse, CSS_PROP_COLOR_SCHEME, tokens.items, tokens.count, expanded, &made);
+			wb_vector_release(&tokens);
+			if (error == ENOMEM)
+				return error;
+			if (error == 0 && made > 0)
+				cascade_apply(engine, style, parent, &expanded[0]);
+			else
+				style->color_scheme = parent != NULL ? parent->color_scheme : 0;
+		}
+	}
+	style->scheme_dark = cascade_used_dark(engine, style);
+	return 0;
+}
+
+/*
+ * Reads the values that wait for an element's color scheme in the substituted tokens of a declaration: each light-dark() becomes the
+ * color of the scheme the style is used in, and, in a declaration of a property that takes colors, each system color's name
+ * becomes its color in that scheme (#rrggbbaa).  EINVAL for a light-dark() that is not two arguments.
+ */
+static int
+cascade_scheme_tokens(
+	const struct css_style *style,
+	const struct css_declaration *declaration,
+	struct wb_arena *texts,
+	struct wb_vector *tokens)
+{
+	static const char digits[] = "0123456789abcdef";
+	struct css_token *items;
+	struct css_token hash;
+	uint16_t *text;
+	uint32_t argb;
+	uint32_t channels[4];
+	size_t index;
+	size_t end;
+	size_t comma;
+	size_t first;
+	size_t last;
+	size_t length;
+	size_t at;
+	int depth;
+	int type;
+	int pair;
+
+	/* light-dark(a, b): the argument of the scheme, which may hold another. */
+	index = 0;
+	while (index < tokens->count) {
+		items = tokens->items;
+		if (items[index].type != CSS_TOKEN_FUNCTION || !css_ident_equal(&items[index], "light-dark")) {
+			index++;
+			continue;
+		}
+		end = cascade_function_end(items, tokens->count, index);
+		if (end >= tokens->count)
+			return EINVAL;
+
+		/* The comma between the arguments, outside any function inside them. */
+		depth = 0;
+		comma = end;
+		for (at = index + 1U; at < end; at++) {
+			type = items[at].type;
+			if (type == CSS_TOKEN_FUNCTION || type == CSS_TOKEN_OPEN_PAREN)
+				depth++;
+			else if (type == CSS_TOKEN_CLOSE_PAREN)
+				depth--;
+			else if (type == CSS_TOKEN_COMMA && depth == 0) {
+				comma = at;
+				break;
+			}
+		}
+		if (comma >= end)
+			return EINVAL;
+
+		/* The argument of the scheme, without the spaces around it, in the function's place. */
+		first = style->scheme_dark ? comma + 1U : index + 1U;
+		last = style->scheme_dark ? end : comma;
+		while (first < last && items[first].type == CSS_TOKEN_WHITESPACE)
+			first++;
+		while (last > first && items[last - 1U].type == CSS_TOKEN_WHITESPACE)
+			last--;
+		if (first == last)
+			return EINVAL;
+		length = last - first;
+		memmove(&items[index], &items[first], length * sizeof(*items));
+		memmove(&items[index + length], &items[end + 1U], (tokens->count - end - 1U) * sizeof(*items));
+		tokens->count -= end + 1U - index - length;
+	}
+
+	/* The system colors of a declaration that takes colors. */
+	if (!declaration->scheme_colors)
+		return 0;
+	items = tokens->items;
+	for (index = 0; index < tokens->count; index++) {
+		if (items[index].type != CSS_TOKEN_IDENT || css_system_color(&items[index], style->scheme_dark, &argb) != 0)
+			continue;
+		text = wb_arena_alloc(texts, 8U * sizeof(*text));
+		if (text == NULL)
+			return ENOMEM;
+		channels[0] = (argb >> 16) & 0xffU;
+		channels[1] = (argb >> 8) & 0xffU;
+		channels[2] = argb & 0xffU;
+		channels[3] = argb >> 24;
+		for (pair = 0; pair < 4; pair++) {
+			text[pair * 2] = (uint16_t)digits[channels[pair] >> 4];
+			text[pair * 2 + 1] = (uint16_t)digits[channels[pair] & 0xfU];
+		}
+		memset(&hash, 0, sizeof(hash));
+		hash.type = CSS_TOKEN_HASH;
+		hash.text = text;
+		hash.length = 8U;
+		hash.source_start = items[index].source_start;
+		hash.source_end = items[index].source_end;
+		items[index] = hash;
+	}
+	return 0;
+}
+
+/*
  * Replaces each declaration that waits for var() in a sorted list of
  * matches by the declarations its value makes once the element's custom
  * properties are substituted (in the scratch arena), in the same place of
@@ -9620,6 +9923,8 @@ cascade_resolve_pending(
 		made = 0;
 		error = cascade_substitute(engine, style->custom, style->custom, matches[index].declaration->raw, matches[index].declaration->raw_count, 0, scratch, &tokens);
 		if (error == 0)
+			error = cascade_scheme_tokens(style, matches[index].declaration, scratch, &tokens);
+		if (error == 0)
 			error = cascade_dynamic_math(engine, style, &parse, &tokens);
 		if (error == 0)
 			error = css_parse_property(&parse, matches[index].declaration->pending_property, tokens.items, tokens.count, expanded, &made);
@@ -9644,6 +9949,7 @@ cascade_resolve_pending(
 		/* Each one takes the pending declaration's rank and order. */
 		memcpy(kept, expanded, made * sizeof(*kept));
 		for (item = 0; item < made && error == 0; item++) {
+			kept[item].important = matches[index].declaration->important;
 			match = matches[index];
 			match.declaration = &kept[item];
 			error = wb_vector_push(&resolved, &match);
@@ -11000,6 +11306,11 @@ cascade_pseudo_class(
 	case CSS_PSEUDO_MODAL:
 		/* A dialog shown as a modal one. */
 		return element->popover_open != 0 && element->dialog_modal;
+	case CSS_PSEUDO_OPEN:
+		/* A details or dialog element with its open attribute (no picker of a select or an input is shown as open). */
+		if (element->ns != DOM_NS_HTML || (element->tag != DOM_TAG_DETAILS && element->tag != DOM_TAG_DIALOG))
+			return 0;
+		return dom_attribute_ascii(element, "open") != NULL;
 	default:
 		return 0;
 	}
@@ -15138,6 +15449,7 @@ cascade_apply(
 		    property == CSS_PROP_CURSOR ||
 		    property == CSS_PROP_POINTER_EVENTS ||
 		    property == CSS_PROP_IMAGE_RENDERING ||
+		    property == CSS_PROP_COLOR_SCHEME ||
 		    property == CSS_PROP_ORPHANS ||
 		    property == CSS_PROP_WIDOWS ||
 		    property == CSS_PROP_VISIBILITY ||
@@ -15183,6 +15495,12 @@ cascade_apply(
 	if (value->kind == CSS_VALUE_INITIAL || value->kind == CSS_VALUE_UNSET) {
 		css_initial_style(&initial);
 		cascade_inherit(engine, style, &initial, property);
+
+		/* The initial color is CanvasText, white in the dark scheme. */
+		if (property == CSS_PROP_COLOR && style->scheme_dark) {
+			style->color = 0xffffffffU;
+			style->color_target = style->color;
+		}
 
 		/* The initial size is medium, a keyword: sized in the element's zoom like a declared medium. */
 		if (property == CSS_PROP_FONT_SIZE)
@@ -15754,6 +16072,9 @@ cascade_apply(
 	case CSS_PROP_IMAGE_RENDERING:
 		style->image_rendering = value->keyword;
 		break;
+	case CSS_PROP_COLOR_SCHEME:
+		style->color_scheme = value->keyword;
+		break;
 	case CSS_PROP_ORPHANS:
 		style->orphans = (int)value->number;
 		style->orphans_target = style->orphans;
@@ -16040,6 +16361,36 @@ cascade_apply(
 		/* reverse is auto turned half round. */
 		style->offset_rotate_fixed = value->keyword == 0;
 		style->offset_rotate = value->number + (value->keyword == 2 ? 180.0f : 0.0f);
+		break;
+	case CSS_PROP_OFFSET_PATH:
+		/* A path, or none. */
+		style->offset_path = NULL;
+		if (value->kind == CSS_VALUE_OFFSET_PATH && value->offset_path != NULL)
+			style->offset_path = cascade_offset_path(engine, value->offset_path, style->font_size);
+		break;
+	case CSS_PROP_OFFSET_DISTANCE:
+		style->offset_distance = cascade_length(engine, value, style->font_size);
+		break;
+	case CSS_PROP_OFFSET_POSITION_X:
+	case CSS_PROP_OFFSET_POSITION_Y:
+		/* normal and auto are keywords of both axes; a position has a length on each. */
+		if (value->kind == CSS_VALUE_KEYWORD) {
+			style->offset_position_kind = value->keyword;
+			memset(style->offset_position, 0, sizeof(style->offset_position));
+		} else {
+			style->offset_position_kind = 2;
+			style->offset_position[property - CSS_PROP_OFFSET_POSITION_X] = cascade_length(engine, value, style->font_size);
+		}
+		break;
+	case CSS_PROP_OFFSET_ANCHOR_X:
+	case CSS_PROP_OFFSET_ANCHOR_Y:
+		if (value->kind == CSS_VALUE_KEYWORD) {
+			style->offset_anchor_set = 0;
+			memset(style->offset_anchor, 0, sizeof(style->offset_anchor));
+		} else {
+			style->offset_anchor_set = 1;
+			style->offset_anchor[property - CSS_PROP_OFFSET_ANCHOR_X] = cascade_length(engine, value, style->font_size);
+		}
 		break;
 	case CSS_PROP_SHAPE_IMAGE_THRESHOLD:
 		style->shape_threshold = value->number;
@@ -16338,6 +16689,22 @@ cascade_inherit(
 	case CSS_PROP_OFFSET_ROTATE:
 		style->offset_rotate = parent->offset_rotate;
 		style->offset_rotate_fixed = parent->offset_rotate_fixed;
+		break;
+	case CSS_PROP_OFFSET_PATH:
+		style->offset_path = parent->offset_path;
+		break;
+	case CSS_PROP_OFFSET_DISTANCE:
+		style->offset_distance = parent->offset_distance;
+		break;
+	case CSS_PROP_OFFSET_POSITION_X:
+	case CSS_PROP_OFFSET_POSITION_Y:
+		style->offset_position_kind = parent->offset_position_kind;
+		style->offset_position[property - CSS_PROP_OFFSET_POSITION_X] = parent->offset_position[property - CSS_PROP_OFFSET_POSITION_X];
+		break;
+	case CSS_PROP_OFFSET_ANCHOR_X:
+	case CSS_PROP_OFFSET_ANCHOR_Y:
+		style->offset_anchor_set = parent->offset_anchor_set;
+		style->offset_anchor[property - CSS_PROP_OFFSET_ANCHOR_X] = parent->offset_anchor[property - CSS_PROP_OFFSET_ANCHOR_X];
 		break;
 	case CSS_PROP_SHAPE_IMAGE_THRESHOLD:
 		style->shape_threshold = parent->shape_threshold;
@@ -16789,6 +17156,9 @@ cascade_inherit(
 	case CSS_PROP_IMAGE_RENDERING:
 		style->image_rendering = parent->image_rendering;
 		break;
+	case CSS_PROP_COLOR_SCHEME:
+		style->color_scheme = parent->color_scheme;
+		break;
 	case CSS_PROP_ORPHANS:
 		style->orphans = parent->orphans;
 		style->orphans_target = parent->orphans_target;
@@ -17172,6 +17542,7 @@ cascade_try_styles(
 				parse.arena = &scratch;
 				made = 0;
 				if (cascade_substitute(NULL, style->custom, style->custom, declaration->raw, declaration->raw_count, 0, &scratch, &tokens) == 0 &&
+				    cascade_scheme_tokens(style, declaration, &scratch, &tokens) == 0 &&
 				    css_parse_property(&parse, declaration->pending_property, tokens.items, tokens.count, expanded, &made) == 0) {
 					for (item = 0; item < made; item++) {
 						if (cascade_try_property(expanded[item].property))
@@ -20310,7 +20681,8 @@ cascade_animation(
 	int side;
 
 	/* The animations a script gave the element (Element.animate), which the page's motions keep. */
-	scripted = !cascade_animation_suppressed && pseudo == CSS_PSEUDO_ELEMENT_NONE && element != NULL && element->animation_scripted;
+	scripted = !cascade_animation_suppressed && !engine->work.starting && pseudo == CSS_PSEUDO_ELEMENT_NONE && element != NULL &&
+	    element->animation_scripted;
 	if (scripted && engine->work.ahead) {
 		/* Their clocks are the motions' to read: a lane gives the style up. */
 		cascade_stop(engine, CSS_STOP_CLOCK);
@@ -20320,7 +20692,7 @@ cascade_animation(
 		scripted = 0;
 
 	/* Only animations with a name, or the script's. */
-	if (cascade_animation_suppressed || (!css_style_animates(style) && !scripted))
+	if (cascade_animation_suppressed || engine->work.starting || (!css_style_animates(style) && !scripted))
 		return;
 
 	/*
@@ -20811,6 +21183,42 @@ cascade_shape(
 
 	/* The shape is kept. */
 	return cascade_keep(engine, &shape, sizeof(shape));
+}
+
+/* Keeps a declared offset-path in the engine's arena with its lengths and its shape computed; the engine keeps one copy of each different path. */
+static const struct css_offset_path *
+cascade_offset_path(
+	struct css_engine *engine,
+	const struct css_declared_offset_path *declared,
+	float font_size)
+{
+	struct css_offset_path path;
+	size_t index;
+
+	/* The path, zeroed (the padding too, for the comparison of kept copies). */
+	memset(&path, 0, sizeof(path));
+	path.kind = declared->kind;
+	path.box = declared->box;
+	path.angle = declared->angle;
+	path.size = declared->size;
+	path.contain = declared->contain;
+	path.at_given = declared->at_given;
+	path.url = declared->url;
+	if (declared->data != NULL) {
+		path.data = cascade_keep(engine, declared->data, strlen(declared->data) + 1U);
+		if (path.data == NULL)
+			return NULL;
+	}
+	if (declared->at_given) {
+		for (index = 0; index < 2U; index++)
+			path.at[index] = cascade_length(engine, &declared->at[index], font_size);
+	}
+	if (declared->shape != NULL) {
+		path.shape = cascade_shape(engine, declared->shape, font_size);
+		if (path.shape == NULL)
+			return NULL;
+	}
+	return cascade_keep(engine, &path, sizeof(path));
 }
 
 /*
@@ -23872,7 +24280,8 @@ cascade_attribute_pseudos(
 		{ "placeholder", (uint64_t)1 << CSS_PSEUDO_PLACEHOLDER_SHOWN },
 		{ "value", (uint64_t)1 << CSS_PSEUDO_PLACEHOLDER_SHOWN },
 		{ "required", ((uint64_t)1 << CSS_PSEUDO_REQUIRED) | ((uint64_t)1 << CSS_PSEUDO_OPTIONAL) },
-		{ "readonly", ((uint64_t)1 << CSS_PSEUDO_READ_WRITE) | ((uint64_t)1 << CSS_PSEUDO_READ_ONLY) }
+		{ "readonly", ((uint64_t)1 << CSS_PSEUDO_READ_WRITE) | ((uint64_t)1 << CSS_PSEUDO_READ_ONLY) },
+		{ "open", (uint64_t)1 << CSS_PSEUDO_OPEN }
 	};
 	size_t at;
 

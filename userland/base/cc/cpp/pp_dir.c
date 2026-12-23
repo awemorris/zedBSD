@@ -590,6 +590,7 @@ static void set_date_time(struct pp_state *pp);
 static void pop_source(struct pp_state *pp);
 static void install_standard_predefines(struct pp_state *pp);
 static void install_c99_predefines(struct pp_state *pp);
+static void install_hosted_predefine(struct pp_state *pp);
 static int apply_pragma_operator(struct pp_state *pp, const struct pp_token *name);
 static int apply_pragma_operator_body(struct pp_state *pp, const struct pp_token *name);
 static enum pragma_class classify_pragma(const struct pp_state *pp, const struct pp_token *tokens, size_t count);
@@ -851,6 +852,10 @@ pp_open_memory(
  * Reads the next fully macro-expanded preprocessing token; with
  * options->preprocessed the tokens come unexpanded.
  *
+ * A macro invocation or _Pragma operator that began a source line hands
+ * PP_TOKEN_LINE_START to the token read after it, so that the start of the
+ * line is kept when the replacement is empty.
+ *
  * A run that an error stopped (include nesting, argument nesting) answers
  * -1 once, in the call that found it, and the end from then on.
  */
@@ -860,9 +865,14 @@ pp_next(
 	struct pp_token *token)
 {
 	struct pp_macro *macro;
+	unsigned line_start;
+	unsigned replaced_start;
 	int found;
 	int hidden;
 	int expanded;
+
+	/* No replaced token has left the start of its line to the next one yet. */
+	line_start = 0;
 
 	/* Keeps answering the end after an error that stopped the run. */
 	if (pp->stopped) {
@@ -883,6 +893,9 @@ pp_next(
 	for (;;) {
 		found = pp_read_raw(pp, token);
 
+		/* The changes of file met so far come before this token; a lookahead for a macro's parenthesis may meet more after it. */
+		pp->file_changes_before = pp->file_changes.count;
+
 		/* Reports an error that stopped the run while the token was read. */
 		if (pp->stopped)
 			return -1;
@@ -895,6 +908,10 @@ pp_next(
 
 		if (found == 0)
 			break;
+
+		/* A token read after a replacement that began a line begins that line, even when the replacement was empty. */
+		token->flags |= line_start;
+		line_start = 0;
 
 		/* The text of an -imacros file is read for its directives only. */
 		if (pp->source != NULL && pp->source->drop_text != 0)
@@ -912,9 +929,11 @@ pp_next(
 
 		/* In the later standards _Pragma is an operator: it is carried out and the next token read instead. */
 		if (pp->options->standard != PP_STD_C89 && token->spelling == pp->name_pragma_operator) {
+			replaced_start = token->flags & PP_TOKEN_LINE_START;
 			apply_pragma_operator(pp, token);
 			if (pp->stopped)
 				return -1;
+			line_start = replaced_start;
 			continue;
 		}
 
@@ -953,11 +972,13 @@ pp_next(
 		}
 
 		/* Replaces the invocation; the result is read again from a context. */
+		replaced_start = token->flags & PP_TOKEN_LINE_START;
 		expanded = pp_expand(pp, token, macro);
 		if (pp->stopped)
 			return -1;
 		if (expanded == 0)
 			return 1;
+		line_start = replaced_start;
 	}
 
 	/* Reports the end of the translation unit. */
@@ -1066,6 +1087,7 @@ pp_read_raw(
 	struct pp_context *context;
 	struct pp_token *pushed;
 	struct pp_source *source;
+	size_t end;
 	int at_end;
 	int lexed;
 	int hash;
@@ -1153,6 +1175,14 @@ pp_read_raw(
 	/* Reports the end of the translation unit. */
 	memset(token, 0, sizeof(*token));
 	token->kind = PP_TOKEN_END;
+
+	/* Places the end of the main file at the end of its last line, so that a message about a missing token names a place. */
+	if (pp->ended != 0 && pp->source != NULL) {
+		end = pp->source->length;
+		if (end > 0)
+			end--;
+		token->loc = pp_source_loc(pp->source, end);
+	}
 	return 0;
 }
 
@@ -2747,9 +2777,9 @@ install_standard_predefines(
 	if (pp->options->openmp != 0)
 		pp_define_option(pp, "_OPENMP=200505", 0);
 
-	/* C90 has no edition macro, but says it is hosted like the later standards. */
+	/* C90 has no edition macro, but says whether it is hosted like the later standards. */
 	if (pp->options->standard == PP_STD_C89) {
-		pp_define_option(pp, "__STDC_HOSTED__=1", 0);
+		install_hosted_predefine(pp);
 		return;
 	}
 
@@ -2790,8 +2820,8 @@ install_c99_predefines(
 	else
 		pp_define_option(pp, "__STDC_VERSION__=199901L", 0);
 
-	/* A hosted implementation says so. */
-	pp_define_option(pp, "__STDC_HOSTED__=1", 0);
+	/* A hosted implementation says so, a freestanding one (-ffreestanding) says it is not. */
+	install_hosted_predefine(pp);
 
 	/* C11 and later state that char16_t and char32_t literals are UTF-16 and UTF-32. */
 	if (pp->options->standard >= PP_STD_C11) {
@@ -2806,6 +2836,24 @@ install_c99_predefines(
 		pp_define_option(pp, "__STDC_EMBED_EMPTY__=2", 0);
 		pp_define_option(pp, "__BITINT_MAXWIDTH__=64", 0);
 	}
+}
+
+/*
+ * Installs __STDC_HOSTED__: 1 for the hosted implementation, 0 when
+ * -ffreestanding asked for a freestanding one.
+ *
+ * Values referenced: [C17] 4p6 and 6.10.8.1p1 (__STDC_HOSTED__ is 1 if the
+ * implementation is a hosted implementation and 0 if it is not).
+ */
+static void
+install_hosted_predefine(
+	struct pp_state *pp)
+{
+	/* The freestanding program has only the freestanding headers and no library. */
+	if (pp->options->freestanding != 0)
+		pp_define_option(pp, "__STDC_HOSTED__=0", 0);
+	else
+		pp_define_option(pp, "__STDC_HOSTED__=1", 0);
 }
 
 /*

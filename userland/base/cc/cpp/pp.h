@@ -136,6 +136,7 @@ struct pp_options {
 	long source_epoch;		/* seconds since 1970-01-01 UTC */
 	int openmp;			/* -fopenmp: #pragma omp lines go to the front end as PRAGMA_BEGIN ... PRAGMA_END with their macros expanded, and _OPENMP is predefined as 200505 ([OMP52] 3.1, 3.2); 0 by default */
 	int loop_pragmas;		/* #pragma ivdep, vector, novector, simd and GCC ivdep, unroll, novector go to the front end unexpanded; 0 by default (the Fortran and loop optimization work turns it on) */
+	int freestanding;		/* -ffreestanding: __STDC_HOSTED__ is 0 in place of 1 (C17 4p6, 6.10.8.1p1); 0 by default */
 	int no_system_predefines;	/* -undef: of the predefined macros only __STDC__, the standard's own and __ASSEMBLER__ are defined */
 	int keep_comments;		/* -C: the comments of text lines come out of pp_next as PP_TOKEN_COMMENT; for pp_write_text only */
 	int warn_unknown_pragmas;	/* -Wunknown-pragmas: warn once per pragma line that is neither passed on nor known (once); 0 by default; never for a line in a system header */
@@ -458,6 +459,7 @@ struct pp_state {
 	unsigned pragma_depth;		/* nesting of _Pragma operators being read, bounded by PP_PRAGMA_DEPTH_MAX */
 	int stopped;			/* a fatal error happened: pp_next returns 0 from now on */
 	struct zc_vec file_changes;	/* struct pp_file_change: changes of file not yet written by pp_write_text */
+	size_t file_changes_before;	/* how many of file_changes came before the token pp_next last returned; the rest a lookahead past it met */
 	int keep_file_changes;		/* pp_write_text is reading with line markers: open_include and pop_source record file_changes */
 	int keep_pragmas;		/* pp_write_text is reading: #pragma lines are returned as PP_TOKEN_PRAGMA tokens */
 	int collecting_arguments;	/* a function-like macro's arguments are being read: a directive line there is an error */

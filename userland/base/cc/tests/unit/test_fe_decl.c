@@ -49,6 +49,7 @@ static void put_repeated(struct zc_buf *source, const char *text, unsigned long 
 static unsigned long warnings_of(const char *source, unsigned flags);
 static void check_one_error(const char *source, const char *text);
 static void test_decl_nested_redefinition(void);
+static void test_decl_missing_semicolon_at_end(void);
 static void test_decl_typedef_aligned(void);
 static void test_decl_member_packed(void);
 static void test_decl_member_gnu_attr(void);
@@ -893,6 +894,17 @@ test_decl_tags_scope(void)
 
 	fe_test_close(&unit);
 #endif
+}
+
+/*
+ * Checks that a declaration cut off by the end of the input is reported at the end of the last line.
+ */
+static void
+test_decl_missing_semicolon_at_end(void)
+{
+	check_one_error("int x", "test.c:1:6: error: expected ';' after the declaration");
+	check_one_error("int x\n", "test.c:1:6: error: expected ';' after the declaration");
+	check_one_error("int y;\nint x\n\n", "test.c:3:1: error: expected ';' after the declaration");
 }
 
 /*
@@ -1837,6 +1849,7 @@ main(void)
 	test_decl_redeclaration();
 	test_decl_tags_scope();
 	test_decl_nested_redefinition();
+	test_decl_missing_semicolon_at_end();
 	test_decl_attributes_syntax();
 	test_decl_typedef_aligned();
 	test_decl_member_packed();

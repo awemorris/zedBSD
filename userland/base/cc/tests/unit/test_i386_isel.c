@@ -2409,6 +2409,8 @@ test_complex_float_return_isel(void)
 		"0: MOV v1.4, [%ebp+8].4",
 		"0: JMP b1",
 		"1: LEA v0.4, [s0+0].4",
+		"1: ADD v0.4, $7",
+		"1: AND v0.4, $-8",
 		"1: MOV v2.4, [v0+0].4",
 		"1: MOV [v1+0].4, v2.4",
 		"1: MOV v2.4, [v0+4].4",
@@ -2436,6 +2438,8 @@ test_complex_float_return_isel(void)
 	static const char *const double_caller_expected[] = {
 		"0: JMP b1",
 		"1: LEA v0.4, [s0+0].4",
+		"1: ADD v0.4, $7",
+		"1: AND v0.4, $-8",
 		"1: MOV [%esp+0].4, v0.4",
 		"1: CALL $g+0 pcrel, {stack=16}",
 		"1: SP_ADJUST $-4",
@@ -2646,14 +2650,18 @@ test_lower_alloca_and_stack(void)
 		"0: JMP b1",
 		"1: MOV v4.4, v0.4",
 		"1: ADD v4.4, $15",
-		"1: AND v4.4, $-16",
+		"1: AND v4.4, $-4",
 		"1: SUB %esp.4, v4.4",
 		"1: ALLOCA_ADDR v1.4",
+		"1: ADD v1.4, $15",
+		"1: AND v1.4, $-16",
 		"1: MOV v5.4, $40",
 		"1: ADD v5.4, $15",
-		"1: AND v5.4, $-16",
+		"1: AND v5.4, $-4",
 		"1: SUB %esp.4, v5.4",
 		"1: ALLOCA_ADDR v2.4",
+		"1: ADD v2.4, $15",
+		"1: AND v2.4, $-16",
 		"1: MOV v3.4, %esp.4",
 		"1: MOV %esp.4, v3.4",
 		"1: MOV %eax.4, v1.4",
@@ -5395,6 +5403,7 @@ struct machine {
 	const char *why;
 	const struct program *program;
 	int framed;
+	uint32_t skew;				/* how far the outermost function's arguments are above a multiple of 16: 0, 4, 8 or 12 */
 	uint64_t state;
 	unsigned long steps;
 	unsigned depth;
@@ -6666,9 +6675,9 @@ machine_call(
 	uint32_t number;
 	uint32_t index;
 
-	/* The convention promises the callee that its first argument is at an address that is a multiple of 16. */
-	if ((machine->reg[I386_ESP] & 15U) != 0) {
-		machine_fail(machine, "stack pointer is not a multiple of 16 at a call");
+	/* A function entered with its arguments at a multiple of 16 calls with the stack pointer at one; a skewed entry keeps its skew. */
+	if ((machine->reg[I386_ESP] & 15U) != machine->skew) {
+		machine_fail(machine, "stack pointer is not where the entry's alignment puts it at a call");
 		return;
 	}
 
@@ -6988,9 +6997,9 @@ machine_run_function(
 	for (number = 0;
 	     number < word_count;
 	     number++)
-		machine_store(machine, MACHINE_ARGS + 4 * number, 4, words[number]);
+		machine_store(machine, MACHINE_ARGS + machine->skew + 4 * number, 4, words[number]);
 
-	machine_invoke(machine, func, MACHINE_ARGS);
+	machine_invoke(machine, func, MACHINE_ARGS + machine->skew);
 
 	/* Succeeded: the result registers. */
 	return ((uint64_t)machine->reg[I386_EDX] << 32) | machine->reg[I386_EAX];
@@ -7730,6 +7739,7 @@ struct job {
 	unsigned extension_count;
 	enum ir_ext result_extension;
 	int spills;				/* the function under test has more values live than registers, so the allocated forms hold spill slots */
+	int misalign;				/* a framed form is entered with a stack pointer that is only a multiple of 4 */
 	int uses_pointer;			/* 1: the first argument is the address of the data of the machine; 2: the second is too */
 	unsigned runs;				/* how many inputs to run, instead of the samples' pairs */
 	int edges;				/* a quarter of the arguments after the pointers are values from the samples, which hold the edges */
@@ -9011,6 +9021,8 @@ job_run_once(
 
 	/* Runs the function; the registers start from a seed that changes with every run. */
 	machine_boot(machine, &job_program, form > 0, (sim_random(state) >> 16) | 1U);
+	if (job->misalign && form > 0)
+		machine->skew = 4U * (uint32_t)((sim_random(state) >> 20) & 3U);
 	if (job->prepare != NULL)
 		job->prepare(job->context, machine, arguments);
 
@@ -9971,8 +9983,9 @@ test_program_complex_float(void)
 	job.callees[0] = "mk";
 	job_run(&job);
 
-	/* A 24-byte slot aligned to 16 beside a smaller one, with a call that needs the stack pointer aligned: the entry has esp + 4 a multiple of 16. */
+	/* A 24-byte slot aligned to 16 beside a smaller one, with a call: the entry has esp + 4 a multiple of 4 only, and the address of each slot is still aligned. */
 	job_start(&job, &job_case, "aligned slot of 24 bytes", aligned_text, JK_ALIGNED, "w", 32);
+	job.misalign = 1;
 	job_run(&job);
 }
 
@@ -10023,6 +10036,7 @@ test_program_spills(void)
 
 	/* Slots that the frame must align to 8 and 16, beside a call that needs the stack pointer aligned. */
 	job_start(&job, &job_case, "aligned slots and a call", aligned_text, JK_ALIGNED, "w", 32);
+	job.misalign = 1;
 	job_run(&job);
 }
 

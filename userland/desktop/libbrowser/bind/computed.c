@@ -204,6 +204,7 @@ enum computed_property {
 	COMPUTED_TEXT_OVERFLOW,
 	COMPUTED_WORD_BREAK,
 	COMPUTED_OVERFLOW_WRAP,
+	COMPUTED_COLOR_SCHEME,
 	COMPUTED_TOUCH_ACTION,
 	COMPUTED_FILL,
 	COMPUTED_STROKE,
@@ -230,6 +231,11 @@ enum computed_property {
 	COMPUTED_TRANSFORM_ORIGIN,
 	COMPUTED_PERSPECTIVE,
 	COMPUTED_OFFSET_ROTATE,
+	COMPUTED_OFFSET_PATH,
+	COMPUTED_OFFSET_DISTANCE,
+	COMPUTED_OFFSET_POSITION,
+	COMPUTED_OFFSET_ANCHOR,
+	COMPUTED_OFFSET,
 	COMPUTED_STROKE_WIDTH,
 	COMPUTED_MASK_IMAGE,
 	COMPUTED_MASK_REPEAT,
@@ -359,6 +365,8 @@ static int computed_background_list(const struct css_style *style, int property,
 static int computed_background_entry(const struct css_background_layer *layer, int property, struct wb_units *out);
 static int computed_mask_entry(const struct css_style *style, int property, struct wb_units *out);
 static int computed_shape_outside(const struct css_shape *shape, int omitted, struct wb_units *out);
+static int computed_offset_rotate(const struct css_style *style, struct wb_units *out);
+static int computed_offset_path(const struct css_offset_path *path, struct wb_units *out);
 static int computed_contain(unsigned contain, struct wb_units *out);
 static int computed_control(const struct dom_element *element);
 static int computed_clip(const struct css_style *style, struct wb_units *out);
@@ -411,6 +419,7 @@ static int computed_animation_list(const struct css_style *style, int property, 
 static int computed_decoration_append(struct wb_units *out, const struct wb_units *part);
 static int computed_decoration(const struct css_style *style, struct wb_units *out);
 static int computed_touch_action(const struct css_style *style, struct wb_units *out);
+static int computed_color_scheme(int bits, struct wb_units *out);
 static int computed_animation(const struct css_style *style, struct wb_units *out);
 static int computed_transition(const struct css_style *style, struct wb_units *out);
 static int computed_text_shadow(const struct css_style *style, struct wb_units *out);
@@ -452,7 +461,6 @@ static const struct computed_fallback computed_fallbacks[] = {
 	{ "scrollbar-width", "auto" },
 	{ "scrollbar-gutter", "auto" },
 	{ "resize", "none" },
-	{ "color-scheme", "normal" },
 	{ "accent-color", "auto" },
 	{ "forced-color-adjust", "auto" },
 	{ "print-color-adjust", "economy" },
@@ -498,6 +506,7 @@ static const struct computed_entry computed_entries[] = {
 	{ "-webkit-text-stroke-width", COMPUTED_TEXT_STROKE_WIDTH },
 	{ "-webkit-text-stroke-color", COMPUTED_TEXT_STROKE_COLOR },
 	{ "-webkit-text-fill-color", COMPUTED_TEXT_FILL_COLOR },
+	{ "color-scheme", COMPUTED_COLOR_SCHEME },
 	{ "touch-action", COMPUTED_TOUCH_ACTION },
 	{ "fill", COMPUTED_FILL },
 	{ "stroke", COMPUTED_STROKE },
@@ -674,6 +683,10 @@ static const struct computed_entry computed_entries[] = {
 	{ "transform-origin", COMPUTED_TRANSFORM_ORIGIN },
 	{ "perspective", COMPUTED_PERSPECTIVE },
 	{ "offset-rotate", COMPUTED_OFFSET_ROTATE },
+	{ "offset-path", COMPUTED_OFFSET_PATH },
+	{ "offset-distance", COMPUTED_OFFSET_DISTANCE },
+	{ "offset-position", COMPUTED_OFFSET_POSITION },
+	{ "offset-anchor", COMPUTED_OFFSET_ANCHOR },
 	{ "translate", COMPUTED_TRANSLATE },
 	{ "rotate", COMPUTED_ROTATE },
 	{ "scale", COMPUTED_SCALE },
@@ -1798,7 +1811,7 @@ static const struct { const char *name; const char *sides[4]; } computed_border_
 #define COMPUTED_SHORTHAND_SLOTS	64U
 #define COMPUTED_GROUP_SLOTS	8U
 #define COMPUTED_SPECIAL_SLOTS	64U
-#define COMPUTED_SPECIAL_COUNT	17U
+#define COMPUTED_SPECIAL_COUNT	18U
 #define COMPUTED_NO_ENTRY	((size_t)-1)
 
 /*
@@ -1825,6 +1838,7 @@ static const struct computed_entry computed_specials[] = {
 	{ "flex", COMPUTED_FLEX },
 	{ "flex-flow", COMPUTED_FLEX_FLOW },
 	{ "position-try", COMPUTED_POSITION_TRY },
+	{ "offset", COMPUTED_OFFSET },
 	{ NULL, 0 }
 };
 
@@ -4094,6 +4108,9 @@ computed_write_keyword(
 	case COMPUTED_COUNTER_SET:
 		error = computed_write_counters(style->counter_set, out);
 		break;
+	case COMPUTED_COLOR_SCHEME:
+		error = computed_color_scheme(style->color_scheme, out);
+		break;
 	case COMPUTED_TOUCH_ACTION:
 		error = computed_touch_action(style, out);
 		break;
@@ -4143,12 +4160,53 @@ computed_write_keyword(
 		error = computed_pixels(style->outline_offset, out);
 		break;
 	case COMPUTED_OFFSET_ROTATE:
-		/* auto with its angle (reverse is written as auto 180deg), or the angle alone, as Chromium writes it. */
-		error = style->offset_rotate_fixed ? 0 : computed_ascii("auto ", out);
+		error = computed_offset_rotate(style, out);
+		break;
+	case COMPUTED_OFFSET_PATH:
+		error = computed_offset_path(style->offset_path, out);
+		break;
+	case COMPUTED_OFFSET_DISTANCE:
+		error = computed_length(&style->offset_distance, out);
+		break;
+	case COMPUTED_OFFSET_POSITION:
+		if (style->offset_position_kind == 0)
+			error = computed_ascii("normal", out);
+		else if (style->offset_position_kind == 1)
+			error = computed_ascii("auto", out);
+		else
+			error = computed_write_pair(style->offset_position, out);
+		break;
+	case COMPUTED_OFFSET_ANCHOR:
+		if (!style->offset_anchor_set)
+			error = computed_ascii("auto", out);
+		else
+			error = computed_write_pair(style->offset_anchor, out);
+		break;
+	case COMPUTED_OFFSET:
+		/* The position unless it is normal, the path, the distance and the rotation, and after a slash the anchor unless it is auto. */
+		error = 0;
+		if (style->offset_position_kind == 1)
+			error = computed_ascii("auto ", out);
+		else if (style->offset_position_kind == 2) {
+			error = computed_write_pair(style->offset_position, out);
+			if (error == 0)
+				error = computed_ascii(" ", out);
+		}
 		if (error == 0)
-			error = computed_number(style->offset_rotate, out);
+			error = computed_offset_path(style->offset_path, out);
 		if (error == 0)
-			error = computed_ascii("deg", out);
+			error = computed_ascii(" ", out);
+		if (error == 0)
+			error = computed_length(&style->offset_distance, out);
+		if (error == 0)
+			error = computed_ascii(" ", out);
+		if (error == 0)
+			error = computed_offset_rotate(style, out);
+		if (error == 0 && style->offset_anchor_set) {
+			error = computed_ascii(" / ", out);
+			if (error == 0)
+				error = computed_write_pair(style->offset_anchor, out);
+		}
 		break;
 	case COMPUTED_PERSPECTIVE:
 		if (style->perspective.unit == CSS_UNIT_NONE)
@@ -5477,6 +5535,89 @@ computed_shape_outside(
 	if (error != 0)
 		return error;
 	return computed_name(computed_shape_boxes, 4, shape->box, out);
+}
+
+/* Writes offset-rotate: auto with its angle (reverse is written as auto 180deg), or the angle alone, as Chromium writes it. */
+static int
+computed_offset_rotate(
+	const struct css_style *style,
+	struct wb_units *out)
+{
+	int error;
+
+	error = style->offset_rotate_fixed ? 0 : computed_ascii("auto ", out);
+	if (error == 0)
+		error = computed_number(style->offset_rotate, out);
+	if (error == 0)
+		error = computed_ascii("deg", out);
+	return error;
+}
+
+/*
+ * Writes offset-path: none, or the path with its data absolute, the ray with its angle in degrees and its start as a position, a
+ * basic shape as a clip-path writes it, a reference or a box, and then the reference box when it is not border-box.
+ */
+static int
+computed_offset_path(
+	const struct css_offset_path *path,
+	struct wb_units *out)
+{
+	static const char *const sizes[] = {
+		"closest-side", "closest-corner", "farthest-side", "farthest-corner", "sides",
+	};
+	static const char *const boxes[] = {
+		"", "border-box", "padding-box", "content-box", "fill-box", "stroke-box", "view-box",
+	};
+	int error;
+
+	if (path == NULL)
+		return computed_ascii("none", out);
+	switch (path->kind) {
+	case CSS_OFFSET_BOX:
+		return computed_ascii(boxes[path->box], out);
+	case CSS_OFFSET_PATH_DATA:
+		error = computed_ascii("path(\"", out);
+		if (error == 0)
+			error = css_offset_path_data_write(path->data, 1, out);
+		if (error == 0)
+			error = computed_ascii("\")", out);
+		break;
+	case CSS_OFFSET_RAY:
+		error = computed_ascii("ray(", out);
+		if (error == 0)
+			error = computed_number(path->angle, out);
+		if (error == 0)
+			error = computed_ascii("deg", out);
+		if (error == 0 && path->size != CSS_RAY_CLOSEST_SIDE) {
+			error = computed_ascii(" ", out);
+			if (error == 0)
+				error = computed_ascii(sizes[path->size], out);
+		}
+		if (error == 0 && path->contain)
+			error = computed_ascii(" contain", out);
+		if (error == 0 && path->at_given) {
+			error = computed_ascii(" at ", out);
+			if (error == 0)
+				error = computed_write_pair(path->at, out);
+		}
+		if (error == 0)
+			error = computed_ascii(")", out);
+		break;
+	case CSS_OFFSET_SHAPE:
+		error = path->shape == NULL ? computed_ascii("none", out) : computed_shape_outside(path->shape, path->shape->box, out);
+		break;
+	case CSS_OFFSET_URL:
+		error = computed_write_url(path->url, out);
+		break;
+	default:
+		return computed_ascii("none", out);
+	}
+	if (error == 0 && path->box > 1) {
+		error = computed_ascii(" ", out);
+		if (error == 0)
+			error = computed_ascii(boxes[path->box], out);
+	}
+	return error;
 }
 
 /* Writes contain: none, strict, content, or its keywords in the order size (or inline-size), layout, style, paint. */
@@ -6946,6 +7087,25 @@ computed_transition(
 			error = computed_ascii("all", out);
 	}
 	return error;
+}
+
+/* Writes color-scheme: normal, or light, dark or light dark, with only after them (another name the property was given is not kept). */
+static int
+computed_color_scheme(
+	int bits,
+	struct wb_units *out)
+{
+	const char *text;
+
+	if ((bits & (CSS_COLOR_SCHEME_LIGHT | CSS_COLOR_SCHEME_DARK)) == 0)
+		return computed_ascii("normal", out);
+	if ((bits & CSS_COLOR_SCHEME_LIGHT) != 0 && (bits & CSS_COLOR_SCHEME_DARK) != 0)
+		text = (bits & CSS_COLOR_SCHEME_ONLY) != 0 ? "light dark only" : "light dark";
+	else if ((bits & CSS_COLOR_SCHEME_LIGHT) != 0)
+		text = (bits & CSS_COLOR_SCHEME_ONLY) != 0 ? "light only" : "light";
+	else
+		text = (bits & CSS_COLOR_SCHEME_ONLY) != 0 ? "dark only" : "dark";
+	return computed_ascii(text, out);
 }
 
 /* Writes touch-action: auto, none or manipulation alone, else the pan-x group, the pan-y group, then pinch-zoom, separated by spaces. */

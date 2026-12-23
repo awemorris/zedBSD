@@ -80,6 +80,12 @@
 /* The size of a general register and so of a word of memory. */
 #define I386_WORD			4U
 
+/* The alignment the frame keeps for its slots: a caller keeps esp only a multiple of 4. */
+#define I386_SLOT_ALIGN			4U
+
+/* The largest alignment of a stack allocation that is rounded up in the block. */
+#define I386_ALLOCA_ALIGN_LIMIT		16U
+
 /*
  * The general registers allocation may use in code that does not reserve ebx, in preference order:
  * the caller-saved ones first so that a leaf function saves nothing.
@@ -268,6 +274,8 @@ static int i386_in_fp_slot(const struct i386_isel *isel, enum ir_type type);
 static void i386_count_uses(struct i386_isel *isel);
 static void i386_note_use(unsigned *use_count, const struct ir_operand *operand);
 static int i386_foldable_address(const struct i386_isel *isel, const struct ir_inst *inst);
+static int i386_slot_overaligned(const struct i386_isel *isel, uint32_t ir_slot);
+static void i386_round_slot_address(struct i386_isel *isel, uint32_t ir_slot, cg_reg result);
 static void i386_map_registers(struct i386_isel *isel);
 static void i386_lower_entry(struct i386_isel *isel);
 static void i386_lower_block(struct i386_isel *isel, const struct ir_block *block);
@@ -774,6 +782,44 @@ i386_note_use(
 		use_count[operand->u.vreg]++;
 }
 
+/* Returns whether an IR slot is aligned to more than the frame keeps, so its address is rounded up where it is used. */
+static int
+i386_slot_overaligned(
+	const struct i386_isel *isel,
+	uint32_t ir_slot)
+{
+	const struct ir_slot *slot;
+
+	/* A slot that has no place in the frame has no address to round. */
+	slot = ir_slot_at(isel->func, ir_slot);
+	if (slot->size == 0)
+		return 0;
+
+	/* Succeeded: whether the alignment is more than the frame keeps. */
+	return slot->align > I386_SLOT_ALIGN;
+}
+
+/*
+ * Puts the address of an over-aligned slot, rounded up to its alignment, in a register.
+ *
+ * The slot has the alignment less 4 bytes more than its size, and its start is a multiple of 4, so the
+ * rounded address plus the size stays inside the slot.
+ */
+static void
+i386_round_slot_address(
+	struct i386_isel *isel,
+	uint32_t ir_slot,
+	cg_reg result)
+{
+	const struct ir_slot *slot;
+
+	/* The start of the slot, rounded up to the alignment. */
+	slot = ir_slot_at(isel->func, ir_slot);
+	i386_emit2(isel, I386_LEA, cg_opd_reg(result, 4), cg_opd_slot((uint32_t)isel->slot_map[ir_slot], 0, 4));
+	i386_emit2(isel, I386_ADD, cg_opd_reg(result, 4), cg_opd_imm((int64_t)slot->align - 1, 4));
+	i386_emit2(isel, I386_AND, cg_opd_reg(result, 4), cg_opd_imm(-(int64_t)slot->align, 4));
+}
+
 /* Tells whether a definition can be folded into the address of the one load or store that uses it. */
 static int
 i386_foldable_address(
@@ -782,9 +828,9 @@ i386_foldable_address(
 {
 	const struct ir_symbol *symbol;
 
-	/* The address of a slot is a constant offset from the frame. */
+	/* The address of a slot is a constant offset from the frame, unless the slot's address has to be rounded up. */
 	if (inst->op == IR_SLOTADDR)
-		return 1;
+		return !i386_slot_overaligned(isel, inst->slot);
 
 	/* Anything else must be the address of a symbol that is not thread-local: it is an absolute address. */
 	if (inst->op != IR_GLOBALADDR)
@@ -933,7 +979,9 @@ i386_map_registers(
 	const struct ir_slot *ir_slot;
 	enum ir_type type;
 	size_t register_total;
+	uint64_t slot_size;
 	uint32_t slot_count;
+	unsigned slot_align;
 	uint32_t slot_number;
 	uint32_t register_number;
 	int in_pair;
@@ -959,7 +1007,16 @@ i386_map_registers(
 	     slot_number < slot_count;
 	     slot_number++) {
 		ir_slot = ir_slot_at(func, slot_number);
-		isel->slot_map[slot_number] = (int32_t)cg_slot_new(isel->out, ir_slot->size, ir_slot->align);
+		slot_size = ir_slot->size;
+		slot_align = ir_slot->align;
+
+		/* ebp is only a multiple of 4, so a slot aligned to more than 4 gets room to round its address up to the alignment. */
+		if (slot_align > I386_SLOT_ALIGN && slot_size != 0) {
+			slot_size += slot_align - I386_SLOT_ALIGN;
+			slot_align = I386_SLOT_ALIGN;
+		}
+
+		isel->slot_map[slot_number] = (int32_t)cg_slot_new(isel->out, slot_size, slot_align);
 	}
 
 	/* Gives each register of the function its form. */
@@ -1007,6 +1064,7 @@ i386_lower_entry(
 	const struct i386_arg_loc *loc;
 	struct cg_operand source;
 	struct cg_operand object;
+	cg_reg rounded;
 	unsigned count;
 	unsigned number;
 	unsigned word;
@@ -1061,7 +1119,14 @@ i386_lower_entry(
 
 		/* An aggregate parameter is rebuilt in its slot; the caller's copy is not ours to keep. */
 		if (param->type == IR_BLK) {
-			object = cg_opd_slot((uint32_t)isel->slot_map[param->slot], 0, 4);
+			if (i386_slot_overaligned(isel, param->slot)) {
+				rounded = i386_new_register(isel);
+				i386_round_slot_address(isel, param->slot, rounded);
+				object = cg_opd_mem(rounded, CG_REG_NONE, 1, 0, 4);
+			} else {
+				object = cg_opd_slot((uint32_t)isel->slot_map[param->slot], 0, 4);
+			}
+
 			i386_copy_memory(isel, &object, &source, param->agg->size);
 			continue;
 		}
@@ -1140,7 +1205,10 @@ i386_lower_inst(
 		/* An address folded into its load or store makes no instruction. */
 		if (isel->folded_address[inst->result] == NULL) {
 			result = isel->vreg_map[inst->result];
-			i386_emit2(isel, I386_LEA, cg_opd_reg(result, 4), cg_opd_slot((uint32_t)isel->slot_map[inst->slot], 0, 4));
+			if (i386_slot_overaligned(isel, inst->slot))
+				i386_round_slot_address(isel, inst->slot, result);
+			else
+				i386_emit2(isel, I386_LEA, cg_opd_reg(result, 4), cg_opd_slot((uint32_t)isel->slot_map[inst->slot], 0, 4));
 		}
 		break;
 
@@ -3484,21 +3552,35 @@ i386_lower_alloca(
 {
 	struct cg_operand size;
 	cg_reg rounded;
+	unsigned align;
+	unsigned extra;
 
-	/* The stack is kept 16-byte aligned, which is as much as this lowering can give. */
-	if (inst->align > 16)
-		zc_error(isel->diag, &inst->loc, "%s: an alloca aligned to more than 16 bytes is not supported", isel->out->name);
+	/* A larger alignment than this is not rounded for. */
+	if (inst->align > I386_ALLOCA_ALIGN_LIMIT)
+		zc_error(isel->diag, &inst->loc, "%s: an alloca aligned to more than %u bytes is not supported", isel->out->name, I386_ALLOCA_ALIGN_LIMIT);
 
-	/* Rounds the size up to a multiple of 16. */
+	/* Every block is aligned to 16 at least, as the blocks of the other x86 target are. */
+	align = inst->align;
+	if (align < I386_ALLOCA_ALIGN_LIMIT)
+		align = I386_ALLOCA_ALIGN_LIMIT;
+
+	/* esp is kept a multiple of 4 only, so the block has the alignment less 4 bytes more. */
+	extra = align - I386_SLOT_ALIGN;
+
+	/* Rounds the size up to a multiple of 4. */
 	size = i386_value(isel, &inst->a[0], IR_I32);
 	rounded = i386_new_register(isel);
 	i386_put_operand(isel, rounded, size);
-	i386_emit2(isel, I386_ADD, cg_opd_reg(rounded, 4), cg_opd_imm(15, 4));
-	i386_emit2(isel, I386_AND, cg_opd_reg(rounded, 4), cg_opd_imm(-16, 4));
+	i386_emit2(isel, I386_ADD, cg_opd_reg(rounded, 4), cg_opd_imm((int64_t)extra + 3, 4));
+	i386_emit2(isel, I386_AND, cg_opd_reg(rounded, 4), cg_opd_imm(-4, 4));
 
 	/* Moves the stack pointer down; the block is at the bottom of what is left, above the outgoing arguments. */
 	i386_emit2(isel, I386_SUB, cg_opd_reg(I386_ESP, 4), cg_opd_reg(rounded, 4));
 	i386_emit1(isel, I386_ALLOCA_ADDR, cg_opd_reg(isel->vreg_map[inst->result], 4));
+
+	/* The address of the block is rounded up inside the extra bytes. */
+	i386_emit2(isel, I386_ADD, cg_opd_reg(isel->vreg_map[inst->result], 4), cg_opd_imm((int64_t)align - 1, 4));
+	i386_emit2(isel, I386_AND, cg_opd_reg(isel->vreg_map[inst->result], 4), cg_opd_imm(-(int64_t)align, 4));
 
 	/* The slots stay reachable from the frame pointer while the stack pointer moves. */
 	isel->out->needs_frame_pointer = 1;
@@ -3605,7 +3687,10 @@ i386_regparm_sources(
 
 	if (arg->type == IR_BLK) {
 		zc_error(isel->diag, &inst->loc, "an aggregate argument of a function with the regparm attribute is not supported");
-		sources[loc->reg_index] = cg_opd_imm(0, 4);
+		for (word = 0;
+		     word < loc->reg_count;
+		     word++)
+			sources[loc->reg_index + word] = cg_opd_imm(0, 4);
 		return;
 	}
 

@@ -990,6 +990,44 @@ struct css_shape {
 	const struct css_gradient *gradient;
 };
 
+/* What an offset-path other than none is. */
+enum css_offset_kind {
+	CSS_OFFSET_PATH_DATA = 1,
+	CSS_OFFSET_RAY,
+	CSS_OFFSET_SHAPE,
+	CSS_OFFSET_BOX,
+	CSS_OFFSET_URL
+};
+
+/* The sizes of a ray(). */
+#define CSS_RAY_CLOSEST_SIDE	0
+#define CSS_RAY_CLOSEST_CORNER	1
+#define CSS_RAY_FARTHEST_SIDE	2
+#define CSS_RAY_FARTHEST_CORNER	3
+#define CSS_RAY_SIDES		4
+
+/*
+ * A computed offset-path other than none (it has no padding bytes that differ: it is zeroed before it is filled).  box
+ * is the reference box as written (0: none written, then 1 border-box, 2 padding-box, 3 content-box, 4 fill-box, 5
+ * stroke-box, 6 view-box).
+ */
+struct css_offset_path {
+	int kind;
+	int box;
+	/* path(): the data as written, NUL-terminated. */
+	const char *data;
+	/* ray(): the angle in degrees, the size, contain and the start (at_given when "at" wrote it). */
+	float angle;
+	int size;
+	int contain;
+	int at_given;
+	struct css_length at[2];
+	/* A basic shape. */
+	const struct css_shape *shape;
+	/* url(). */
+	struct vm_string *url;
+};
+
 /*
  * The properties a @position-try rule can set, as an element's style has
  * them with the rule applied (the fallback the rule's name is in).
@@ -1378,6 +1416,11 @@ enum css_table_layout {
 #define CSS_OWN_ROTATE 2
 #define CSS_OWN_SCALE 4
 
+/* The bits of color-scheme (css_style.color_scheme): the schemes the element supports, and only (which keeps a browser from forcing another). */
+#define CSS_COLOR_SCHEME_LIGHT 1
+#define CSS_COLOR_SCHEME_DARK 2
+#define CSS_COLOR_SCHEME_ONLY 4
+
 /* The bytes of a style's bits of the properties an !important declaration sets (css_style.animation_held). */
 #define CSS_STYLE_HELD_BYTES 40
 
@@ -1674,11 +1717,21 @@ struct css_style {
 
 	/*
 	 * offset-rotate: the angle in degrees (reverse is auto with 180 degrees more), and whether it is the angle alone
-	 * rather than added to the direction of the path (zero, auto 0deg, is the initial value).  It is not painted: no
-	 * box has an offset path.
+	 * rather than added to the direction of the path (zero, auto 0deg, is the initial value).
 	 */
 	float offset_rotate;
 	int offset_rotate_fixed;
+
+	/*
+	 * offset-path (NULL: none), offset-distance, offset-position (0 normal, 1 auto, 2 the position) and offset-anchor
+	 * (not set: auto); zero is the initial value of each.
+	 */
+	const struct css_offset_path *offset_path;
+	struct css_length offset_distance;
+	int offset_position_kind;
+	struct css_length offset_position[2];
+	int offset_anchor_set;
+	struct css_length offset_anchor[2];
 
 	/* aspect-ratio: the ratio as width over height (zero for none), and whether auto came with it (the initial value is auto alone). */
 	float aspect_ratio;
@@ -1787,6 +1840,10 @@ struct css_style {
 	int inert;
 	/* image-rendering: 0 auto (and -webkit-optimize-contrast, which Chrome smooths like it), 1 pixelated, 2 crisp-edges (an image is scaled by its nearest texels), 3 -webkit-optimize-contrast (named apart only for the computed value). */
 	int image_rendering;
+	/* color-scheme: 0 for normal, else the CSS_COLOR_SCHEME_ bits; inherited. */
+	int color_scheme;
+	/* Nonzero when the color scheme this element is used in is dark (what light-dark() and the system colors read). */
+	int scheme_dark;
 	/* The lines of text decoration its text draws (CSS_DECORATION_UNDERLINE, _OVERLINE and _LINE_THROUGH): those its text-decoration-line sets, and those its parent carries on to it (the cascade decides where they stop). */
 	int underline;
 	int text_decoration_line;
@@ -2000,6 +2057,9 @@ int css_anchor_shorthand_part(struct vm_heap *heap, const struct vm_string *valu
 int css_filter_canonical(const struct vm_string *name, const struct vm_string *value, struct wb_units *out, int *handled);
 int css_shadow_canonical(const struct vm_string *name, const struct vm_string *value, struct wb_units *out, int *handled);
 int css_shape_canonical(const struct vm_string *name, const struct vm_string *value, struct wb_units *out, int *handled);
+int css_offset_path_data_write(const char *data, int absolute, struct wb_units *out);
+int css_offset_shorthand_part(struct vm_heap *heap, const struct vm_string *value, const char *longhand, struct wb_units *out, int *found);
+int css_offset_canonical(const struct vm_string *name, const struct vm_string *value, struct wb_units *out, int *handled);
 int css_anchor_canonical(struct vm_heap *heap, const struct vm_string *name, const struct vm_string *value, struct wb_units *out, int *handled);
 int css_position_visibility_serialize(int bits, struct wb_units *out);
 int css_position_area_regions(int packed, int cb_mode, int cb_direction, int self_mode, int self_direction, int *x0, int *x1, int *y0, int *y1);
@@ -2062,6 +2122,10 @@ int css_media_text_matches(const uint16_t *units, size_t length, const struct cs
 int css_sizes_text_width(const uint16_t *units, size_t length, const struct css_media_env *env, float *width);
 void css_engine_set_viewport(struct css_engine *engine, float width, float height);
 void css_engine_set_color_scheme(struct css_engine *engine, int dark);
+/* Sets the color scheme the document asks for (its color-scheme meta; the CSS_COLOR_SCHEME_ bits, 0 for none): the one an element whose color-scheme is normal is used in. */
+void css_engine_set_page_color_scheme(struct css_engine *engine, unsigned bits);
+/* Reads the content of a color-scheme meta (the value of the property, in UTF-16) as its CSS_COLOR_SCHEME_ bits; 0 for normal or a content that is not a color-scheme's. */
+unsigned css_color_scheme_bits(const uint16_t *units, size_t length);
 /* Tells the engine whether scripting is enabled for its document (an engine starts with it enabled). */
 void css_engine_set_scripting(struct css_engine *engine, int scripting);
 /* Tells the engine the screen's size in CSS pixels (device-width, device-height); 0 and 0 when not known. */
@@ -2071,6 +2135,8 @@ void css_engine_set_url_resolver(struct css_engine *engine, css_url_resolver res
 /* Sets how the URLs of an element's style attribute are made absolute, by the element (it is used in place of the resolver above when set). */
 void css_engine_set_element_url_resolver(struct css_engine *engine, css_element_url_resolver resolve, void *context);
 int css_engine_has_keyframes(const struct css_engine *engine, const struct vm_string *name);
+/* Tells whether any sheet has a rule inside @starting-style. */
+int css_engine_has_starting(const struct css_engine *engine);
 void css_engine_set_base_zoom(struct css_engine *engine, float zoom);
 float css_engine_base_zoom(const struct css_engine *engine);
 void css_engine_set_container_lookup(struct css_engine *engine, css_container_lookup lookup, void *context);
@@ -2195,10 +2261,12 @@ void css_motions_set_clock(struct css_motions *motions, double (*clock)(void *co
 void css_motions_set_shown(struct css_motions *motions, int (*shown)(void *context, const struct dom_element *element), void *context);
 /*
  * Starts, runs and ends the transitions of an element's style (just computed from the cascade), the style it had before (NULL: none)
- * giving the values a first change starts from; gives ENOMEM when it cannot.
+ * giving the values a first change starts from; gives ENOMEM when it cannot.  starting tells that before is the element's starting
+ * style (@starting-style), which a change starts from whether or not the last layout showed the element.
  */
 int css_motions_apply(struct css_motions *motions, struct css_intern *intern, struct dom_element *element, int pseudo,
-    const struct css_style *before, struct css_style *style, int ticked);
+    const struct css_style *before, struct css_style *style, int ticked,
+    int starting);
 /* Forgets the record of a pseudo-element (CSS_PSEUDO_ELEMENT_*) of an element that has no box: what ran of it ends. */
 void css_motions_forget_pseudo(struct css_motions *motions, const struct dom_element *element, int pseudo);
 /* Forgets the elements of a subtree that went out of the document (the node and its descendants, shadow trees included). */

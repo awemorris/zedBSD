@@ -61,6 +61,8 @@ struct parser_state {
 	int layer;
 	/* The @container conditions of the block being read (NULL outside one). */
 	const struct css_media *container;
+	/* Nonzero while the block of an @starting-style is read. */
+	int starting;
 };
 
 /*
@@ -109,6 +111,7 @@ static const struct parser_pseudo_name parser_pseudo_names[] = {
 	{ "target", CSS_PSEUDO_TARGET },
 	{ "popover-open", CSS_PSEUDO_POPOVER_OPEN },
 	{ "modal", CSS_PSEUDO_MODAL },
+	{ "open", CSS_PSEUDO_OPEN },
 	{ "host", CSS_PSEUDO_HOST },
 	{ "active-view-transition", CSS_PSEUDO_ACTIVE_VT },
 	{ NULL, 0 }
@@ -191,6 +194,8 @@ static int parser_declarations(struct vm_heap *heap, struct wb_arena *arena, str
 static int parser_all(struct wb_vector *list, struct token_range value, int important);
 static int parser_special(struct vm_heap *heap, struct wb_arena *arena, const struct css_token *name, struct token_range value, struct css_declaration *out, size_t *made);
 static int parser_substitutes_late(struct token_range value);
+static int parser_takes_color(const struct css_token *name);
+static int parser_scheme_value(const struct css_token *name, struct token_range value);
 static int parser_if_valid(const struct css_token *tokens, size_t count);
 static int parser_if_condition_valid(const struct css_token *tokens, size_t count);
 static int parser_keep_pending(struct wb_arena *arena, const struct css_token *name, struct token_range value, struct css_declaration *out, size_t *made);
@@ -307,6 +312,7 @@ parser_sheet_back(
 	state.scope = NULL;
 	state.container = NULL;
 	state.layer = 0;
+	state.starting = 0;
 	wb_vector_init(&state.layers, sizeof(struct vm_string *));
 	wb_vector_init(&state.rules, sizeof(struct css_rule));
 	wb_vector_init(&state.imports, sizeof(struct vm_string *));
@@ -872,6 +878,18 @@ parser_resolve_declaration(
 		return 0;
 	}
 
+	/* An offset-path carries the URL of a reference to an SVG shape. */
+	if (declaration->value.kind == CSS_VALUE_OFFSET_PATH && declaration->value.offset_path != NULL) {
+		if (declaration->value.offset_path->kind != CSS_OFFSET_URL || declaration->value.offset_path->url == NULL)
+			return 0;
+		error = resolve(context, declaration->value.offset_path->url, &resolved);
+		if (error == ENOMEM)
+			return error;
+		if (error == 0)
+			declaration->value.offset_path->url = resolved;
+		return 0;
+	}
+
 	/* Only a URL value is resolved. */
 	if (declaration->value.kind != CSS_VALUE_URL || declaration->value.url == NULL)
 		return 0;
@@ -1367,6 +1385,8 @@ parser_at_rule(
 	int is_try;
 	int is_keyframes;
 	int is_property;
+	int is_starting;
+	int outer_starting;
 	int holds;
 	int error;
 
@@ -1391,7 +1411,9 @@ parser_at_rule(
 	is_try = css_ident_equal(&tokens[0], "position-try");
 	is_keyframes = css_ident_equal(&tokens[0], "keyframes") || css_ident_equal(&tokens[0], "-webkit-keyframes");
 	is_property = css_ident_equal(&tokens[0], "property");
-	if (!is_media && !is_supports && !is_layer && !is_font_face && !is_scope && !is_container && !is_try && !is_keyframes && !is_property)
+	is_starting = css_ident_equal(&tokens[0], "starting-style");
+	if (!is_media && !is_supports && !is_layer && !is_font_face && !is_scope && !is_container && !is_try && !is_keyframes &&
+	    !is_property && !is_starting)
 		return 0;
 	open = 1;
 	while (open < count && tokens[open].type != CSS_TOKEN_OPEN_CURLY)
@@ -1446,6 +1468,15 @@ parser_at_rule(
 	/* An @container block's rules hold while its condition does of the nearest query container. */
 	if (is_container) {
 		error = parser_container(state, tokens + 1, open - 1U, tokens + open + 1U, body_count, media);
+		return error;
+	}
+
+	/* An @starting-style block's rules count only in the starting styles. */
+	if (is_starting) {
+		outer_starting = state->starting;
+		state->starting = 1;
+		error = parser_rules(state, tokens + open + 1U, body_count, media);
+		state->starting = outer_starting;
 		return error;
 	}
 
@@ -1987,6 +2018,7 @@ parser_scope_self(
 	rule.container = state->container;
 	rule.scope = state->scope;
 	rule.layer = state->layer;
+	rule.starting = state->starting;
 	rule.selectors = selector;
 	rule.selector_count = 1;
 	block.tokens = tokens;
@@ -2412,6 +2444,7 @@ parser_style_rule(
 	size_t end;
 	size_t open;
 	size_t position;
+	int outer_starting;
 	int custom;
 	int error;
 
@@ -2438,8 +2471,10 @@ parser_style_rule(
 			open = start + 1U;
 			while (open < end && block.tokens[open].type != CSS_TOKEN_OPEN_CURLY)
 				open++;
-			if ((css_ident_equal(&block.tokens[start], "media") || css_ident_equal(&block.tokens[start], "scope")) && open < end) {
-				item.group = css_ident_equal(&block.tokens[start], "media") ? 1 : 2;
+			if ((css_ident_equal(&block.tokens[start], "media") || css_ident_equal(&block.tokens[start], "scope") ||
+			    css_ident_equal(&block.tokens[start], "starting-style")) && open < end) {
+				item.group = css_ident_equal(&block.tokens[start], "media") ? 1 :
+				    css_ident_equal(&block.tokens[start], "scope") ? 2 : 3;
 				item.prelude.tokens = block.tokens + start + 1U;
 				item.prelude.count = open - start - 1U;
 				item.body.tokens = block.tokens + open + 1U;
@@ -2508,6 +2543,7 @@ parser_style_rule(
 	rule.container = state->container;
 	rule.scope = state->scope;
 	rule.layer = state->layer;
+	rule.starting = state->starting;
 	rule.selectors = (struct css_selector *)selectors;
 	rule.selector_count = selector_count;
 	error = parser_declarations(state->heap, &state->sheet->arena, kept, 0, &rule.declarations, &rule.declaration_count);
@@ -2529,6 +2565,11 @@ parser_style_rule(
 	for (made = 0; made < nested.count; made++) {
 		if (items[made].group == 2) {
 			error = parser_nested_scope(state, selectors, selector_count, items[made].prelude, items[made].body, media);
+		} else if (items[made].group == 3) {
+			outer_starting = state->starting;
+			state->starting = 1;
+			error = parser_style_rule(state, selectors, selector_count, items[made].body, media, depth + 1);
+			state->starting = outer_starting;
 		} else if (items[made].group) {
 			error = css_media_parse(&state->sheet->arena, items[made].prelude.tokens, items[made].prelude.count, media, &group_media);
 			if (error == ENOMEM) {
@@ -4016,6 +4057,14 @@ parser_declarations(
 		if (made == 0 && error == 0)
 			error = css_parse_value(&parse, value.tokens, value.count, name, expanded, &made, PARSER_EXPANSION_MAX);
 
+		/* One with light-dark() or a system color, which the element's color scheme decides, waits for the element too. */
+		if (made > 0 && error == 0 && expanded[0].property >= 0 && parser_scheme_value(name, value))
+			error = parser_keep_pending(arena, name, value, &expanded[0], &made);
+		if (error == ENOMEM) {
+			wb_vector_release(&list);
+			return error;
+		}
+
 		/* One the parser does not take that has env() or attr() waits for the element instead. */
 		if (made == 0 && error != ENOMEM && parser_substitutes_late(value))
 			error = parser_keep_pending(arena, name, value, &expanded[0], &made);
@@ -4142,6 +4191,40 @@ parser_special(
 	if (!is_var)
 		return 0;
 	return parser_keep_pending(arena, name, value, out, made);
+}
+
+/* Tells whether a property takes colors: its number is one that has "color" in a name, or one of the shorthands and lists that hold them. */
+static int
+parser_takes_color(
+	const struct css_token *name)
+{
+	int property;
+
+	property = css_property_lookup(name);
+	return property >= 0 && css_property_takes_color(property);
+}
+
+/*
+ * Tells whether a value, which parsed, has light-dark() or (in a property that takes colors) a system color: what the element's
+ * used color scheme decides, so that the value is kept as tokens for the element's cascade.
+ */
+static int
+parser_scheme_value(
+	const struct css_token *name,
+	struct token_range value)
+{
+	size_t index;
+	uint32_t color;
+	int candidate;
+
+	candidate = 0;
+	for (index = 0; index < value.count; index++) {
+		if (value.tokens[index].type == CSS_TOKEN_FUNCTION && css_ident_equal(&value.tokens[index], "light-dark"))
+			return 1;
+		if (value.tokens[index].type == CSS_TOKEN_IDENT && css_system_color(&value.tokens[index], 0, &color) == 0)
+			candidate = 1;
+	}
+	return candidate && parser_takes_color(name);
 }
 
 /*
@@ -4315,6 +4398,7 @@ parser_keep_pending(
 	/* The tokens wait for the element's custom properties. */
 	out->property = CSS_PROP_PENDING;
 	out->pending_property = property;
+	out->scheme_colors = parser_takes_color(name);
 	if (parser_keep_raw(arena, value, out) != 0)
 		return ENOMEM;
 	*made = 1;

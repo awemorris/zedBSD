@@ -121,7 +121,7 @@ struct i386_call_layout {
 	unsigned arg_count;
 	struct i386_arg_loc *args;	/* arena */
 	struct i386_arg_loc ret;
-	uint64_t stack_bytes;		/* argument area, a multiple of 16 */
+	uint64_t stack_bytes;		/* argument area, rounded to 16 */
 	int callee_pops;		/* 4 when the callee pops the hidden pointer, else 0 */
 	int hidden_in_register;		/* regparm: the hidden pointer is in eax */
 	unsigned regs_used;		/* regparm: eax, edx and ecx in that order, the number that carry arguments */
@@ -302,7 +302,7 @@ int i386_as_fill_code_at(struct as_ctx *ctx, unsigned char *out, size_t size);
  * Every argument takes whole 4-byte words; an aggregate return value takes a
  * hidden pointer that the callee pops.  A floating-point result is in st(0),
  * or in eax (edx:eax) when soft_float is set.  The argument area is a
- * multiple of 16 bytes.  The argument array is allocated in arena.
+ * multiple of 16 bytes, which is more than the convention asks for.  The argument array is allocated in arena.
  */
 void i386_layout_call(unsigned count, const enum ir_type *types, const struct ir_agg *const *aggs,
 	enum ir_type ret_type, const struct ir_agg *ret_agg, int soft_float,

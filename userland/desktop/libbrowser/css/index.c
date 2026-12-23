@@ -579,6 +579,8 @@ index_features(
 	features = 0U;
 	for (index = 0; index < sheet->rule_count; index++) {
 		rule = &sheet->rules[index];
+		if (rule->starting)
+			features |= CASCADE_FEATURE_STARTING;
 		for (at = 0; at < rule->selector_count; at++)
 			index_features_selector(&rule->selectors[at], &features);
 		for (scope = rule->scope; scope != NULL; scope = scope->parent) {
@@ -935,6 +937,7 @@ index_has_arguments(
 				case CSS_PSEUDO_LANG:
 				case CSS_PSEUDO_POPOVER_OPEN:
 				case CSS_PSEUDO_MODAL:
+				case CSS_PSEUDO_OPEN:
 					/* Attributes and states of the element (and its ancestors) decide them. */
 					*flags |= CSS_HAS_ANYATTR | CSS_HAS_STATE;
 					break;
@@ -1199,6 +1202,7 @@ index_pseudo_reads_state(
 	case CSS_PSEUDO_TARGET:
 	case CSS_PSEUDO_POPOVER_OPEN:
 	case CSS_PSEUDO_MODAL:
+	case CSS_PSEUDO_OPEN:
 		return 1;
 	default:
 		return 0;

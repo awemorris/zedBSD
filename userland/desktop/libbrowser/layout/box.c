@@ -87,7 +87,8 @@ static void box_append(struct layout_box *parent, struct layout_box *child);
 static int box_is_inline_level(const struct layout_box *box);
 static int box_is_whitespace(const struct layout_box *box);
 static int box_details_style(struct css_engine *css, struct dom_element *element, const struct layout_box *box, struct css_style **out);
-static int box_details_content(struct layout_tree *tree, struct layout_box *box, const struct css_style *style);
+static int box_details_summary(struct layout_tree *tree, struct dom_element *element, struct layout_box *box, struct layout_box **out);
+static int box_details_content(struct layout_tree *tree, struct layout_box *box, const struct css_style *style, const struct layout_box *made);
 static int box_first_letter(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, struct layout_box *box);
 static int box_first_line(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, struct layout_box *box);
 static int box_first_letter_in(struct layout_tree *tree, struct layout_box *parent, const struct css_style *style, int depth, int *done);
@@ -1922,6 +1923,7 @@ box_build_element(
 	struct css_style *content;
 	struct dom_node *child;
 	struct layout_box *box;
+	struct layout_box *summary;
 	struct layout_kind kinds;
 	struct layout_svg_fo *foreign;
 	struct css_style *own;
@@ -2178,10 +2180,16 @@ box_build_element(
 		if (error != 0)
 			goto done;
 	}
+	summary = NULL;
+	if (!is_bare) {
+		error = box_details_summary(tree, element, box, &summary);
+		if (error != 0)
+			goto done;
+	}
 	started = 0;
 	if (tree->construct_profile)
 		started = layout_profile_construct_start();
-	error = box_details_content(tree, box, content);
+	error = box_details_content(tree, box, content, summary);
 	if (error == 0)
 		error = box_build_pseudo(tree, css, element, box, CSS_PSEUDO_ELEMENT_AFTER, depth);
 	if (error == 0)
@@ -2456,14 +2464,87 @@ box_details_style(
 }
 
 /*
- * Wraps a details element's content (every child box but its first summary's and the ::before box) in the box of its
- * ::details-content pseudo-element, of the style box_details_style computed (none for NULL or display: none).
+ * Gives a details element that has no summary child the summary it shows in its place: a list item of the text
+ * "Details" with the disclosure marker of the element's state, after the ::before box.  *out is that box, NULL for an
+ * element that is not a details or has a summary.
+ */
+static int
+box_details_summary(
+	struct layout_tree *tree,
+	struct dom_element *element,
+	struct layout_box *box,
+	struct layout_box **out)
+{
+	static const char label[] = "Details";
+	struct css_style style;
+	struct layout_box *summary;
+	struct layout_box *text_box;
+	struct dom_node *child;
+	uint16_t *units;
+	size_t index;
+	int error;
+
+	/* Only an HTML details without an HTML summary child. */
+	*out = NULL;
+	if (element->ns != DOM_NS_HTML || element->tag != DOM_TAG_DETAILS)
+		return 0;
+	for (child = element->node.first_child; child != NULL; child = child->next) {
+		if (dom_element_is(child, DOM_NS_HTML, DOM_TAG_SUMMARY))
+			return 0;
+	}
+
+	/* A list item of the details' inherited properties, its marker the one of a summary of an open or closed details. */
+	box_anonymous_style(box->style, &style);
+	style.display = CSS_DISPLAY_LIST_ITEM;
+	style.list_style = dom_attribute_ascii(element, "open") != NULL ? CSS_LIST_DISCLOSURE_OPEN : CSS_LIST_DISCLOSURE_CLOSED;
+	style.list_style_inside = 1;
+	summary = box_new(tree, LAYOUT_BLOCK, NULL, &style, box_writable(&style, NULL, box, 0, 0, CSS_FLOAT_NONE, 0));
+	if (summary == NULL)
+		return ENOMEM;
+
+	/* Its text, in the tree's arena. */
+	units = wb_arena_alloc(&tree->arena, (sizeof(label) - 1) * sizeof(uint16_t));
+	if (units == NULL)
+		return ENOMEM;
+	for (index = 0; index < sizeof(label) - 1; index++)
+		units[index] = (uint16_t)label[index];
+	text_box = box_new(tree, LAYOUT_TEXT, NULL, &style, LAYOUT_WRITABLE_NO);
+	if (text_box == NULL)
+		return ENOMEM;
+	text_box->text = units;
+	text_box->text_length = sizeof(label) - 1;
+	box_append(summary, text_box);
+	error = box_fix_children(tree, summary);
+	if (error != 0)
+		return error;
+	box_marker(summary, 0);
+
+	/* It goes first, after the ::before box. */
+	summary->parent = box;
+	if (box->first_child != NULL && box->first_child->pseudo == CSS_PSEUDO_ELEMENT_BEFORE) {
+		summary->next = box->first_child->next;
+		box->first_child->next = summary;
+	} else {
+		summary->next = box->first_child;
+		box->first_child = summary;
+	}
+	if (summary->next == NULL)
+		box->last_child = summary;
+	*out = summary;
+	return 0;
+}
+
+/*
+ * Wraps a details element's content (every child box but its first summary's, or the summary box_details_summary
+ * made, and the ::before box) in the box of its ::details-content pseudo-element, of the style box_details_style
+ * computed (none for NULL or display: none).
  */
 static int
 box_details_content(
 	struct layout_tree *tree,
 	struct layout_box *box,
-	const struct css_style *style)
+	const struct css_style *style,
+	const struct layout_box *made)
 {
 	struct layout_box *wrapper;
 	struct layout_box *child;
@@ -2488,7 +2569,7 @@ box_details_content(
 		child->next = NULL;
 		summary = child->node != NULL && child->node->type == DOM_ELEMENT ? (const struct dom_element *)child->node : NULL;
 		if (!seen_summary && (child->node == NULL || (summary != NULL && summary->ns == DOM_NS_HTML && summary->tag == DOM_TAG_SUMMARY))) {
-			if (summary != NULL)
+			if (summary != NULL || child == made)
 				seen_summary = 1;
 			box_append(box, child);
 		} else if (!seen_summary && child->node != NULL && child->node->type != DOM_ELEMENT) {
@@ -5139,6 +5220,12 @@ box_split_inline(
 	style->perspective.unit = CSS_UNIT_NONE;
 	style->offset_rotate = 0.0f;
 	style->offset_rotate_fixed = 0;
+	style->offset_path = NULL;
+	memset(&style->offset_distance, 0, sizeof(style->offset_distance));
+	style->offset_position_kind = 0;
+	memset(style->offset_position, 0, sizeof(style->offset_position));
+	style->offset_anchor_set = 0;
+	memset(style->offset_anchor, 0, sizeof(style->offset_anchor));
 	style->overflow_x = CSS_OVERFLOW_VISIBLE;
 	style->overflow_y = CSS_OVERFLOW_VISIBLE;
 	style->contain &= 8U;
@@ -5711,6 +5798,8 @@ box_anonymous_style(
 	style->pointer_events = parent->pointer_events;
 	style->inert = parent->inert;
 	style->image_rendering = parent->image_rendering;
+	style->color_scheme = parent->color_scheme;
+	style->scheme_dark = parent->scheme_dark;
 	style->orphans = parent->orphans;
 	style->widows = parent->widows;
 	style->orphans_target = parent->orphans_target;
