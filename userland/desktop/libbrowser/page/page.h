@@ -549,6 +549,11 @@ struct page {
 	unsigned long images_list_base_generation;
 	int images_list_valid;
 	/*
+	 * What the document's media queries were tested against when its elements were last loaded (the viewport, the
+	 * scale, the screen, the color scheme): while it stays, a watched <img> chooses the picture it chose then.
+	 */
+	struct css_media_env images_list_env;
+	/*
 	 * The SVG documents the <use> elements of the page's document name by URL (struct page_svg_resource *): the href's
 	 * text before the fragment, the base it was resolved against (the document's url_epoch) and the image of the
 	 * table that holds the document (images.c).

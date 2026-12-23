@@ -295,6 +295,7 @@ static int images_frame(struct page *page, const struct bind_window *window, int
 static int images_collect(struct page *page, const struct dom_node *node, int depth);
 static int images_element(struct page *page, const struct dom_element *element, int depth, int known);
 static int images_list_current(const struct page *page);
+static int images_env_same(const struct css_media_env *a, const struct css_media_env *b);
 static int images_base_moved(const struct page *page);
 static int images_source_text(struct page *page, const struct dom_element *element, const char *href, struct wb_buffer *location, int *found);
 static int images_source_value(struct page *page, const struct dom_element *element, const struct vm_string *value, struct wb_buffer *location, int *found);
@@ -306,7 +307,7 @@ static int images_candidate_add(struct wb_vector *candidates, const char *url, s
 static void images_candidates_release(struct wb_vector *candidates);
 static int images_descriptor(const char *text, size_t length, float *density, int *width, int *height, int *bad);
 static int images_type_supported(const char *type);
-static void images_media_env(const struct page *page, const struct dom_element *element, struct css_media_env *env);
+static void images_media_env(const struct page *page, const struct dom_document *document, struct css_media_env *env);
 static int images_text_units(const struct vm_string *value, struct wb_units *units);
 static int images_mode(const struct dom_element *element);
 static struct page_image *images_find(const struct page *page, const char *location, int mode, const struct bind_origin *requester);
@@ -455,6 +456,7 @@ page_load_images(
 	struct page *page)
 {
 	const struct dom_element *element;
+	struct css_media_env env;
 	uint32_t shape;
 	size_t index;
 	int known;
@@ -484,6 +486,14 @@ page_load_images(
 	}
 	shape = page->document->shape_generation;
 
+	/*
+	 * Once an <img> chose its picture by the media (a srcset with widths, a <picture>'s media), the watched ones choose again
+	 * when what the media queries are tested against changed (a change of the scale alone remakes the document).
+	 */
+	images_media_env(page, page->document, &env);
+	if (known && page->images_responsive && !images_env_same(&page->images_list_env, &env))
+		known = 0;
+
 	/* Each of them (an element the last layout loaded, while it is watched, has asked for its source anew at each change). */
 	for (index = 0; index < page->images_list.count; index++) {
 		element = *(const struct dom_element **)wb_vector_at(&page->images_list, index);
@@ -500,6 +510,7 @@ page_load_images(
 	/* The base the elements were loaded against, kept for the next layout. */
 	page->images_list_valid = 0;
 	page->images_list_base_generation = page->document->base_generation;
+	page->images_list_env = env;
 
 	/* The list holds for the next layout too, unless loading changed the tree. */
 	if (shape != page->document->shape_generation)
@@ -967,6 +978,16 @@ images_list_current(
 	    page->images_list_base_generation == page->document->base_generation;
 }
 
+/* Tells whether two media environments test every media query alike. */
+static int
+images_env_same(
+	const struct css_media_env *a,
+	const struct css_media_env *b)
+{
+	return a->width == b->width && a->height == b->height && a->dark == b->dark && a->resolution == b->resolution &&
+	    a->device_width == b->device_width && a->device_height == b->device_height && a->scripting == b->scripting;
+}
+
 /* Tells whether the base URL the sources resolve against moved since the elements were last loaded against it. */
 static int
 images_base_moved(
@@ -1136,16 +1157,16 @@ images_text_units(
 	return error;
 }
 
-/* Fills what the media queries of an element's document are tested against. */
+/* Fills what the media queries of a document (the page's, or a frame's) are tested against. */
 static void
 images_media_env(
 	const struct page *page,
-	const struct dom_element *element,
+	const struct dom_document *document,
 	struct css_media_env *env)
 {
 	const struct bind_window *window;
 
-	window = element->node.document->view;
+	window = document->view;
 	if (window == NULL)
 		window = page->window;
 	memset(env, 0, sizeof(*env));
@@ -1486,7 +1507,7 @@ images_select(
 	}
 
 	/* The environment the selection reads, and the source set: a <source> of the <picture> that applies, or the <img>'s own. */
-	images_media_env(page, element, &env);
+	images_media_env(page, element->node.document, &env);
 	sizes = images_attribute(element, "sizes", override_name, override_value);
 	own = 1;
 	if (in_picture) {
