@@ -82,6 +82,10 @@ int h264sw_slice_begin(struct h264sw_slice_ctx *ctx);
  * ctx was started with h264sw_slice_begin.  *more is 1 when the slice
  * goes on in a later row, 0 when it has ended or an error ends it.  A
  * slice that starts inside a row ends its first call at that row's end.
+ * With *more 1 the next address may be past the picture's last macroblock
+ * (a broken stream): the next call then returns EINVAL, so a caller that
+ * makes a row number of ctx->next_addr checks it first.  Once *more is 0
+ * the slice is over, and the function must not be called for it again.
  * Returns 0, or the errors of h264sw_slice_data.
  */
 int h264sw_slice_row(struct h264sw_slice_ctx *ctx, int *more);
