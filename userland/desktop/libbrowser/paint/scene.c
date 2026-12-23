@@ -83,7 +83,7 @@ static int scene_live_keep(struct paint_scene *scene, const struct paint_scene *
 static void scene_items_copy(struct wb_vector *items, const struct wb_vector *from, size_t first, size_t end);
 static void scene_spans(struct paint_list *list);
 static int scene_clip_far(const struct paint_list *list, size_t index);
-static int scene_reach(const struct paint_item *item, int64_t *top, int64_t *bottom);
+static inline int scene_reach(const struct paint_item *item, int64_t *top, int64_t *bottom);
 static void scene_pictures_release(struct paint_scene *scene);
 static int scene_pictures_take(struct paint_scene *scene, const struct paint_scene *old);
 static void scene_regions_release(struct paint_scene *scene);
@@ -1930,7 +1930,7 @@ scene_clip_far(
  * draws nothing itself (a clip, an end), 0 for one that may draw anywhere
  * (a vertical run, a turned group, a backdrop, a frame, a video).
  */
-static int
+static inline int
 scene_reach(
 	const struct paint_item *item,
 	int64_t *top,
