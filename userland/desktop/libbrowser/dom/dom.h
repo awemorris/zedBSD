@@ -781,7 +781,7 @@ struct dom_document {
 	 * shape_generation grows with every change that may change which nodes a tree holds or in what order (a node
 	 * going in or out, the whole document, the adopted sheets, a subtree adopted away), in or out of the document,
 	 * but not with an attribute, characters, a state, a scroll, a resource or an animation.  listed_generation grows
-	 * with it and with every change of an attribute named class or name (or one not known).  The live lists remember
+	 * with it and with every change of an attribute named class, name or href (or one not known).  The live lists remember
 	 * a position as of the one their members follow (collection.c).
 	 */
 	uint32_t shape_generation;

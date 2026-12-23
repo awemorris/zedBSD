@@ -1254,7 +1254,7 @@ collection_next(
 /*
  * Steps back through the members' candidates in the reverse of the order
  * collection_next visits them, from the last one when node is NULL; only the
- * kinds collection_cached remembers are walked this way.
+ * kinds collection_cached remembers, except table rows, are walked this way.
  */
 static struct dom_node *
 collection_previous(
@@ -1264,9 +1264,13 @@ collection_previous(
 	struct dom_node *root;
 	struct dom_node *owner;
 
-	/* Children and child nodes visit only the root's direct children. */
+	/* Children, child nodes and the table, section and row lists visit only the root's direct children. */
 	root = state->root;
-	if (state->kind == COLLECTION_CHILDREN || state->kind == COLLECTION_CHILD_NODES) {
+	if (state->kind == COLLECTION_CHILDREN ||
+	    state->kind == COLLECTION_CHILD_NODES ||
+	    state->kind == COLLECTION_TABLE_BODIES ||
+	    state->kind == COLLECTION_SECTION_ROWS ||
+	    state->kind == COLLECTION_ROW_CELLS) {
 		if (node == NULL)
 			return root->last_child;
 		return node->previous;
@@ -1556,6 +1560,7 @@ collection_index(
 	uint32_t position;
 	uint32_t distance;
 	int backward;
+	int reverse;
 	int cached;
 	int matches;
 
@@ -1572,6 +1577,9 @@ collection_index(
 	if (cached && (state->cache_valid & COLLECTION_CACHE_LENGTH) != 0 && index >= state->cache_length)
 		return NULL;
 
+	/* Table rows follow their groups' order, which collection_previous does not walk back: they count forward only. */
+	reverse = cached && state->kind != COLLECTION_TABLE_ROWS;
+
 	/* Count from the nearest known point: the start, the remembered member in either direction, or the end. */
 	from = NULL;
 	position = 0;
@@ -1584,14 +1592,14 @@ collection_index(
 			from = state->cache_node;
 			position = state->cache_index;
 			distance = index - state->cache_index;
-		} else if (state->cache_index - index < distance) {
+		} else if (reverse && state->cache_index - index < distance) {
 			from = state->cache_node;
 			position = state->cache_index;
 			distance = state->cache_index - index;
 			backward = 1;
 		}
 	}
-	if (cached && (state->cache_valid & COLLECTION_CACHE_LENGTH) != 0 && state->cache_length - index < distance) {
+	if (reverse && (state->cache_valid & COLLECTION_CACHE_LENGTH) != 0 && state->cache_length - index < distance) {
 		from = NULL;
 		position = state->cache_length;
 		backward = 1;
@@ -3331,25 +3339,44 @@ collection_cached(
 	struct dom_document *document;
 	uint32_t generation;
 
-	/* Only the lists that depend on the root's subtree alone are remembered. */
-	if (state->kind != COLLECTION_CHILDREN &&
-	    state->kind != COLLECTION_CHILD_NODES &&
-	    state->kind != COLLECTION_TAG_NAME &&
-	    state->kind != COLLECTION_CLASS_NAME &&
-	    state->kind != COLLECTION_ELEMENT_NAME &&
-	    state->kind != COLLECTION_ALL &&
-	    state->kind != COLLECTION_OPTIONS)
-		return 0;
-
 	/*
-	 * Children, child nodes, a tag name, every element and a select's options follow the tree's shape (an option's
-	 * owner is decided by its ancestors' tags alone); a class or a name list also follows those attributes.
+	 * Only the lists that depend on the root's subtree alone are remembered.  They follow the tree's shape and
+	 * their members' tags (an option's owner is decided by its ancestors' tags alone); a class, a name or a links
+	 * list also follows those attributes, or href.  A form's controls, its named members and a document's named
+	 * members also follow form owners, ids or which elements are named, and are counted afresh each time.
 	 */
 	document = state->root->document;
-	if (state->kind == COLLECTION_CLASS_NAME || state->kind == COLLECTION_ELEMENT_NAME)
+
+	/* Choose the generation the kind's members follow, naming every kind so that a new one has to be placed. */
+	switch (state->kind) {
+	case COLLECTION_CLASS_NAME:
+	case COLLECTION_ELEMENT_NAME:
+	case COLLECTION_LINKS:
 		generation = document->listed_generation;
-	else
+		break;
+	case COLLECTION_CHILDREN:
+	case COLLECTION_CHILD_NODES:
+	case COLLECTION_TAG_NAME:
+	case COLLECTION_ALL:
+	case COLLECTION_OPTIONS:
+	case COLLECTION_FORMS:
+	case COLLECTION_IMAGES:
+	case COLLECTION_SCRIPTS:
+	case COLLECTION_MAP_AREAS:
+	case COLLECTION_TABLE_BODIES:
+	case COLLECTION_TABLE_ROWS:
+	case COLLECTION_SECTION_ROWS:
+	case COLLECTION_ROW_CELLS:
 		generation = document->shape_generation;
+		break;
+	case COLLECTION_CONTROLS:
+	case COLLECTION_RADIO:
+	case COLLECTION_RADIO_IMAGES:
+	case COLLECTION_DOCUMENT_NAMED:
+	case COLLECTION_EMPTY_NODE_LIST:
+	case COLLECTION_STATIC:
+		return 0;
+	}
 
 	/* A change of what the members follow or an adoption leaves a different Document or generation. */
 	if (state->cache_document != document ||
