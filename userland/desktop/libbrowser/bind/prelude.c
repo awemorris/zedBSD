@@ -3723,7 +3723,7 @@ prelude_storage_post(
 	task.sequence = target->next_sequence;
 	task.callback = vm_value_cell(target->storage_hook);
 	task.arguments = arguments;
-	error = wb_vector_push(&target->timers, &task);
+	error = bind_timer_push(target, &task);
 	if (error != 0)
 		return error;
 	target->next_sequence++;

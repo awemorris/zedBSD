@@ -382,6 +382,7 @@ struct bind_window {
 	struct vm_object *prototypes[BIND_INTERFACES];
 	struct vm_object *console;
 	struct vm_cell *listeners;
+	/* The timers (struct bind_timer, traced), a heap by the order they run in: only timer.c changes it. */
 	struct wb_vector timers;
 	/* The first timer of each bucket of the timers' numbers (its place counted from 1; 0: empty), a power of two of buckets; a timer of number 0 is in none. */
 	uint32_t *timer_buckets;
@@ -1467,7 +1468,15 @@ int bind_crypto_subtle(struct vm_realm *realm, vm_value this_value, const vm_val
 
 /* The window's environment: navigator, screen, performance, location and Image (environment.c). */
 int bind_environment_install(struct bind_window *window);
-void bind_environment_rebase_timing(struct bind_window *window);
+/* The members of the performance interfaces the table gives natives (environment.c). */
+int bind_performance_entry_json(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_performance_legacy_navigation_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_performance_legacy_navigation_json(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_performance_measure_detail(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_performance_navigation_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_performance_resource_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_performance_timing_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_performance_timing_json(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 double bind_epoch_milliseconds(void);
 int bind_document_create_event(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_location_part(struct bind_window *window, int part, vm_value *value);
@@ -1737,6 +1746,8 @@ int bind_handler_attribute_changed(struct bind_window *window, struct dom_elemen
 /* The timers (timer.c). */
 void bind_timers_trace(struct vm_heap *heap, struct bind_window *window);
 void bind_timers_drop(struct bind_window *window);
+/* Adds a timer to the window's queue; one of the browser's own tasks has the number 0. */
+int bind_timer_push(struct bind_window *window, const struct bind_timer *timer);
 int bind_set_timeout(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_set_interval(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_clear_timer(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
