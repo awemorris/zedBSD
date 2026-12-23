@@ -106,8 +106,14 @@ struct kl_backend_host {
  * signal blocked, under a name the compositor reports with its own, and
  * gives its handle (0, or an errno value and no thread); the backend joins
  * the thread itself and then calls ended with the same name.  Without
- * start the backend makes its threads with pthread_create.  The
- * descriptor and the functions stay valid until kl_backend_close.
+ * start the backend makes its threads with pthread_create.
+ * start_detached makes such a thread that nobody joins: at its end the
+ * thread calls ended with the same name (0, or an errno value and no
+ * thread); without it the backend makes a detached thread itself.
+ *
+ * start, start_detached and ended may be called after kl_backend_close,
+ * until the process ends.  wake_descriptor is good only until
+ * kl_backend_close, so a thread that outlives it holds a dup of it.
  *
  * The backend's threads never call a callback of struct kl_backend_host;
  * the call that takes what one of them found (the area's update) is the
@@ -116,6 +122,7 @@ struct kl_backend_host {
 struct kl_backend_threads {
 	int wake_descriptor;
 	int (*start)(const char *name, void *(*run)(void *), void *argument, pthread_t *thread);
+	int (*start_detached)(const char *name, void *(*run)(void *), void *argument);
 	void (*ended)(const char *name);
 };
 

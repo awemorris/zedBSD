@@ -18,6 +18,11 @@
  * mount of the same bytes, which is what the next mount of the volume shows.
  * A chain with a link that names no cluster has to stop the truncate.
  *
+ * Truncates are also run with writes and flushes of the disk that fail, at
+ * every place where a run of them can start.  Whatever fails, the next mount
+ * has to show one of the two lengths, with a chain that holds all of it, and
+ * the clusters of the file must not have been given to another one.
+ *
  * tests/fat-truncate-host-test.sh builds and runs it on FAT16 and FAT32.
  * The last line is "fat-truncate-host-test: ok".
  */
@@ -81,6 +86,18 @@ static struct mount *mounted;
 /* The inodes in memory. */
 static struct held_inode inodes[INODES_MAX];
 
+/*
+ * A run of writes and flushes of the disk can be made to fail: how many there
+ * were, the first one that fails (0 when none), how many fail from there on,
+ * whether a write that fails has reached the volume all the same, and how many
+ * were failed.
+ */
+static unsigned steps;
+static unsigned fail_from;
+static unsigned fail_count;
+static int fail_lands;
+static unsigned injected;
+
 /* What is tested now, and how many checks did not hold. */
 static const char *width;
 static unsigned failures;
@@ -110,7 +127,6 @@ must(const char *what, int error)
 void clock_realtime(time_t *seconds, long *nanoseconds) { *seconds = NOW; *nanoseconds = 0; }
 int disk_media_status(const struct disk *disk) { (void)disk; return 0; }
 int disk_sector_supported(const struct disk *disk) { (void)disk; return 0; }
-int disk_sync(struct disk *disk) { (void)disk; return 0; }
 void io_stats_record(unsigned kind, uint64_t bytes) { (void)kind; (void)bytes; }
 void *kern_malloc(size_t size) { return malloc(size); }
 void kern_free(void *memory) { free(memory); }
@@ -124,19 +140,46 @@ void namecache_remove(struct inode *directory, const struct componentname *name)
 int file_access_writable(int flags) { return (flags & O_ACCMODE) != O_RDONLY; }
 void inode_set_number(struct inode *inode, ino_t number) { inode->i_ino = number; }
 
+/* Counts a write or a flush of the disk, and tells whether it fails. */
+static int
+step_fails(void)
+{
+	steps++;
+	if (fail_from == 0 || steps < fail_from || steps - fail_from >= fail_count)
+		return 0;
+	injected++;
+	return 1;
+}
+
+int
+disk_sync(struct disk *disk)
+{
+	(void)disk;
+	if (step_fails())
+		return EIO;
+	return 0;
+}
+
 /* Moves sectors between the driver and the volume in memory. */
 int
 disk_sector_transfer(struct disk *disk, uint64_t sector, uint32_t count,
     void *data, int write, int direct, const struct io_context *context)
 {
+	int fails;
+
 	(void)direct;
 	(void)context;
 	if (sector >= disk->d_block_count || count > disk->d_block_count - sector)
 		return EIO;
-	if (write)
-		memcpy(image + sector * 512U, data, (size_t)count * 512U);
-	else
+	if (!write) {
 		memcpy(data, image + sector * 512U, (size_t)count * 512U);
+		return 0;
+	}
+	fails = step_fails();
+	if (!fails || fail_lands)
+		memcpy(image + sector * 512U, data, (size_t)count * 512U);
+	if (fails)
+		return EIO;
 	return 0;
 }
 
@@ -711,6 +754,137 @@ test_broken_chain_reserved(const struct layout *layout)
 	broken_chain(layout, 1);
 }
 
+/* Makes the disk fail from its given write or flush on; 0 makes it whole. */
+static void
+fail_steps(unsigned from, unsigned count, int lands)
+{
+	steps = 0;
+	fail_from = from;
+	fail_count = count;
+	fail_lands = lands;
+	injected = 0;
+}
+
+/*
+ * Reads a file through a second mount of the volume.  It has one of two
+ * lengths, holds the pattern as far as the old one and zeroes past it.
+ */
+static void
+check_stored(const char *what, const char *name, size_t old_size, size_t new_size)
+{
+	struct mount *kept;
+	struct file *file;
+	size_t size;
+
+	kept = mounted;
+	mounted = mount_volume();
+	file = open_file(name, 0);
+	size = (size_t)size_of(file->f_inode);
+	if (size != old_size && size != new_size)
+		check_number(what, size, new_size);
+	check_content(what, file, old_size, size);
+	close_file(file);
+	unmount_volume(mounted);
+	mounted = kept;
+}
+
+/*
+ * Truncates a file while the disk fails, looks at what the volume holds then
+ * and after the disk works again, and lets another file take clusters.
+ */
+static void
+failing_truncate(const struct layout *layout, size_t old_size, size_t new_size)
+{
+	static const unsigned counts[] = { 1, 2, 3, 4, 6, 9, 100000 };
+	struct io_context context;
+	struct file *file;
+	struct file *other;
+	uint8_t *kept;
+	size_t kept_length;
+	size_t unit;
+	unsigned before;
+	unsigned from;
+	unsigned count;
+	unsigned done;
+	int error;
+	int lands;
+
+	unit = cluster_size(layout);
+	memset(&context, 0, sizeof(context));
+
+	/* Keeps the volume's tables and first clusters, which each run starts from. */
+	prepare(layout, "cut.bin", old_size);
+	other = open_file("other.bin", 1);
+	close_file(other);
+	unmount_volume(mounted);
+	kept_length = (size_t)(layout->reserved + 2U * layout->fat_sectors + layout->root_entries * 32U / 512U) * 512U + 32U * unit;
+	kept = malloc(kept_length);
+	if (kept == NULL)
+		must("the volume's copy", ENOMEM);
+	memcpy(kept, image, kept_length);
+
+	/* Every length of a run of failures starts at every step, until none is hit. */
+	for (count = 0; count < sizeof(counts) / sizeof(counts[0]); count++) {
+		for (lands = 0; lands < 2; lands++) {
+			done = 0;
+			for (from = 1; !done; from++) {
+				before = failures;
+				memcpy(image, kept, kept_length);
+				mounted = mount_volume();
+				file = open_file("cut.bin", 0);
+				other = open_file("other.bin", 0);
+				fail_steps(from, counts[count], lands);
+				error = truncate_file(file, (off_t)new_size);
+				if (injected == 0)
+					done = 1;
+				else
+					check_number("failing disk: truncate fails", error != 0, 1);
+
+				/* What a mount after a power failure would find. */
+				fail_steps(0, 0, 0);
+				check_stored("failing disk: stored", "cut.bin", old_size, new_size);
+
+				/* A file that one failure kept from being made shorter is as it was. */
+				if (error != 0 && counts[count] == 1 && new_size < old_size)
+					check_number("failing disk: put back", stored_size("cut.bin"), old_size);
+
+				/* Another file takes clusters, if the volume still takes writes. */
+				(void)other->f_ops->pwrite_internal(other, kept, 4U * unit, 0, 0, NULL, &context);
+				(void)other->f_ops->close(other);
+				inode_release(other->f_inode);
+				free(other);
+				(void)file->f_ops->close(file);
+				inode_release(file->f_inode);
+				free(file);
+				(void)fat_filesystem_type.sync(mounted);
+				check_stored("failing disk: stored later", "cut.bin", old_size, new_size);
+				unmount_volume(mounted);
+				if (failures != before)
+					printf("  %zu to %zu, step %u, %u failing, landing %d\n", old_size, new_size, from, counts[count], lands);
+			}
+		}
+	}
+	free(kept);
+	mounted = NULL;
+}
+
+/* Truncates on a disk that fails: shorter, to nothing and longer. */
+static void
+test_failing_disk(const struct layout *layout)
+{
+	size_t unit;
+
+	unit = cluster_size(layout);
+	failing_truncate(layout, 5U * unit, unit + 1U);
+	failing_truncate(layout, 5U * unit, 0);
+	failing_truncate(layout, unit + 1U, 4U * unit);
+	failing_truncate(layout, 0, 3U * unit);
+
+	/* The caller takes a mount down. */
+	format(layout);
+	mounted = mount_volume();
+}
+
 int
 main(void)
 {
@@ -718,6 +892,7 @@ main(void)
 		test_shrink,
 		test_broken_chain_free,
 		test_broken_chain_reserved,
+		test_failing_disk,
 	};
 	size_t i;
 	size_t n;

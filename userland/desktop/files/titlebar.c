@@ -271,6 +271,18 @@ titlebar_state(
 	titlebar_action_state(titlebar, FM_CONTROL_LIST, 1, titlebar_same(state->view, FM_VIEW_LIST));
 	titlebar_action_state(titlebar, FM_CONTROL_PREVIEW, 1, state->preview);
 
+	/*
+	 * The progress is there while operations run.  A table with another
+	 * number of controls is built again, and the new controls have no
+	 * parts or text, so the table goes first and they follow it.
+	 */
+	progress = 0;
+	if (state->progress != FM_TITLEBAR_NO_PROGRESS)
+		progress = 1;
+	error = titlebar_controls_send(titlebar, progress);
+	if (error != 0)
+		return error;
+
 	/* The path's parts, and the folder its field starts from. */
 	for (index = 0; index < state->part_count; index++)
 		parts[index] = state->parts[index];
@@ -284,13 +296,7 @@ titlebar_state(
 	if (error != 0)
 		return error;
 
-	/* The progress: there while operations run, with their share done. */
-	progress = 0;
-	if (state->progress != FM_TITLEBAR_NO_PROGRESS)
-		progress = 1;
-	error = titlebar_controls_send(titlebar, progress);
-	if (error != 0)
-		return error;
+	/* The share of the operations done. */
 	if (progress) {
 		error = kl_window_set_control_value(window, FM_CONTROL_PROGRESS, (unsigned)state->progress);
 		if (error != 0)

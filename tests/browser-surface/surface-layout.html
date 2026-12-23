@@ -5,7 +5,7 @@
 <!--
   Sizes of boxes that depend on one another: a ratio between a height and a width, the height a
   flex row gives its items, query containers whose size is their content's, line breaks as flex
-  items, breaks beside hyphens, and an inline box that holds a block.  The expected values do not
+  items, breaks beside hyphens and soft hyphens, and an inline box that holds a block.  The expected values do not
   depend on the font.  Prints SURFACE PASS name / SURFACE FAIL name why, and SURFACE DONE at the end.
 -->
 <html><head><style>
@@ -47,12 +47,16 @@ check('container-table', '<div style="container-type:size;width:200px;height:100
 // But to an inline element that is a flex container's item, whatever makes no box between them.
 check('container-contents', '<div style="container-type:size;width:200px;height:100px;display:flex"><div style="display:contents">' +
   '<span style="container-type:size;width:50px;height:40px"><div id="x" style="width:40cqw;height:40cqh"></div></span></div></div>', 20, 16);
+// The smaller and the larger side of the container, whichever of its two axes each is.
+check('container-smaller-side', '<div style="container-type:size;width:200px;height:100px"><div id="x" style="width:40cqmin;height:calc(20cqmax + 1px)"></div></div>', 40, 41);
 
 // A line break alone among a flex container's children is an item, with a line of its own.
 check('break-item', '<div id="x" style="display:flex;flex-direction:column;width:100px"><br></div>', 100, 20);
 
 // A line breaks after a hyphen, but not between a minus sign and its number.
 check('break-hyphen', '<div id="x" style="width:0">abcd-efgh</div>', 0, 40);
+// And after a soft hyphen.
+check('break-soft-hyphen', '<div id="x" style="width:0">abcd\u00adefgh</div>', 0, 40);
 check('break-number', '<div id="x" style="width:0">-1234</div>', 0, 20);
 check('break-number-after-line', '<div id="x" style="width:0">a<br>-5</div>', 0, 40);
 check('break-number-after-wbr', '<div id="x" style="width:0">a<wbr>-5</div>', 0, 40);

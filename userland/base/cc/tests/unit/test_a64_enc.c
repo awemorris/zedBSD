@@ -1102,6 +1102,16 @@ static const struct a64_vector branch_vectors[] = {
 	{ "b.gt 1f", 0x5400002CU, "B.cond cond=gt (12): 0x54000000 | 1<<5 | 12" },
 	{ "b.le 1f", 0x5400002DU, "B.cond cond=le (13): 0x54000000 | 1<<5 | 13" },
 	{ "b.al 1f", 0x5400002EU, "B.cond AL: 0x54000000 | 1<<5 | 14" },
+	{ "beq 1f", 0x54000020U, "B.cond EQ without the dot" },
+	{ "bne 1f", 0x54000021U, "B.cond NE without the dot" },
+	{ "bhs 1f", 0x54000022U, "B.cond HS without the dot" },
+	{ "bcc 1f", 0x54000023U, "B.cond CC without the dot" },
+	{ "bls 1f", 0x54000029U, "B.cond LS without the dot, which begins like BL" },
+	{ "blt 1f", 0x5400002BU, "B.cond LT without the dot, which begins like BL" },
+	{ "bgt 1f", 0x5400002CU, "B.cond GT without the dot" },
+	{ ".inst 0xD503201F", 0xD503201FU, "NOP as a number" },
+	{ ".inst 0x08A07C41 + 0x40000000 + 0x408000", 0x48E0FC41U, "a sum: CASALH w0, w1, [x2]" },
+	{ ".inst -0x80000000", 0x80000000U, "the least number of 32 bits" },
 	{ "cbz x3, 1f", 0xB4000023U, "CBZ 64-bit: imm19=1: 0xb4000000 | 1<<5 | 3" },
 	{ "cbz w3, 1f", 0x34000023U, "CBZ 32-bit: imm19=1: 0x34000000 | 1<<5 | 3" },
 	{ "cbz xzr, 1f", 0xB400003FU, "CBZ with the zero register: 0xb4000000 | 1<<5 | 31" },
@@ -1621,7 +1631,7 @@ static const struct patch_case patch_cases[] = {
 static const char *const rejected_texts[] = {
 	/* Unknown mnemonics, and mnemonics of other architectures or outside the table. */
 	"foo x0, x1", "mov", "movs x0, x1", "adds sp, x1, #1", "lsl", "ldr", "tbz x0, #3, 1f", "ldtr x0, [x1]", "rev8 x0, x1",
-	"b.zz 1f", "b.nv 1f", "b.cond 1f", "bne 1f", "bgt 1f",
+	"b.zz 1f", "b.nv 1f", "b.cond 1f", "bzz foo", "bnone foo", "bne", "bne foo, foo",
 
 	/* Wrong operand counts and shapes. */
 	"add x0, x1", "add x0", "add x0, x1, x2, x3", "ret x0, x1", "nop x0", "nop #0", "svc", "svc x0", "br", "br #1", "blr w0", "cbz x0", "cbz 1f",
@@ -1698,7 +1708,8 @@ static const char *const rejected_texts[] = {
 	"fcmpe s0, d1",
 
 	/* Directives and sentences for the wrong target. */
-	".arch armv9-a", ".arch armv8.2-a", ".arch armv7-a", ".arch", ".arch x86_64", ".arch armv8-a2", ".arch \"armv8-a\"", ".arch armv8-b"
+	".arch armv9-a", ".arch armv8.2-a", ".arch armv7-a", ".arch", ".arch x86_64", ".arch armv8-a2", ".arch \"armv8-a\"", ".arch armv8-b",
+	".inst foo", ".inst 0x100000000", ".inst -0x80000001", ".inst 1,", ".inst 1 2", ".inst #1", ".inst.n 1"
 };
 
 static void open_diagnostic_stream(void);
@@ -2847,6 +2858,7 @@ test_a64_enc_fixups(void)
 
 	/* A local label of the same text resolves inside the object, a local page address stays a relocation against the section. */
 	check_program("\tb 2f\n\tnop\n2:\tnop\n", local_words, 3, 0);
+	check_program("\t.inst 0x14000002, 0xD503201F, 0xD503201F\n\t.inst\n", local_words, 3, 0);
 	status = assemble_text("\tadrp x0, 2f\n\tnop\n2:\tnop\n", &obj, &diag);
 	check_count++;
 	section = text_section(&obj);

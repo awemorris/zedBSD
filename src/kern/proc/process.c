@@ -151,6 +151,7 @@ static void notify_parent_job_event_tree_locked(struct process *process, int cod
 static void process_exit_notify_locked(struct process *process, struct process *parent);
 static void process_trace_autoreap_locked(struct process *process, struct process *parent);
 static void process_stop_locked(struct process *process, int signo);
+static void process_stop_begin_locked(struct process *process, int signo);
 static void process_stop_notify(void *argument);
 static int process_continue_locked(struct process *process, int report_continued);
 static void process_exit_cleanup(int thread_status) __attribute__((noreturn));
@@ -1036,7 +1037,12 @@ process_setsid(
 	process->session = process->pid;
 	process->pgrp = process->pid;
 	process_group_recheck_locked(old_session, old_pgrp, 1);
-	process_group_recheck_locked(process->session, process->pgrp, 0);
+
+	/*
+	 * The new group holds this process alone and is orphaned.  It is told
+	 * when a stop of the process has begun.
+	 */
+	process_group_recheck_locked(process->session, process->pgrp, 1);
 
 	/*
 	 * A parent in another session does not keep a group from being
@@ -2285,11 +2291,12 @@ process_waitpid(
 }
 
 /*
- * Stops the calling process at a safe point for a stop signal.
+ * Holds the calling thread in the stop of its process at a safe point.
  *
- * The first thread to arrive starts a stop generation and interrupts
- * its siblings; the thread that completes the generation publishes the
- * stopped state and notifies the parent.  Every thread sleeps until
+ * A stop for a stop signal is begun by process_stop_for_signal(); this
+ * function joins a stop under way, and begins one only when signo is not
+ * zero.  The thread that completes the generation publishes the stopped
+ * state and notifies the parent.  Every thread sleeps until
  * process_continue(), except one that exec retires: it leaves without
  * ending the stop, which the thread that execs takes on its way back to user
  * mode.
@@ -2319,6 +2326,142 @@ process_stop_current(
 }
 
 /*
+ * Begins the stop of the calling thread's process for a stop signal the thread
+ * took, unless the signal is to be dropped, and joins the stop under way.
+ *
+ * continue_sequence is what process_continue_sequence() reported before the
+ * thread took the signal.  for_tracer is nonzero when the stop is also how a
+ * tracer learns of the signal.  The start is decided and made under the tree
+ * lock, so that what orphans a group either is seen here or sees the stop; the
+ * wait for the stop is made without that lock.
+ */
+void
+process_stop_for_signal(
+	int signo,
+	unsigned continue_sequence,
+	int for_tracer)
+{
+	struct process *process;
+	unsigned long tree_irq;
+	unsigned long process_irq;
+	int kill_pending;
+	int start;
+
+	if (curthread != NULL)
+		process = curthread->proc;
+	else
+		process = NULL;
+
+	/* Ignores a missing process or the kernel process. */
+	if (process == NULL || process == &process0)
+		return;
+
+	/* Decides and begins the stop in one step with what could forbid it. */
+	tree_irq = spin_lock_irqsave(&process_tree_lock);
+	process_irq = spin_lock_irqsave(&process->lock);
+
+	kill_pending = signal_kill_pending_locked(curthread);
+	if (kill_pending) {
+		/* A process that is about to die starts no stop. */
+		start = 0;
+	} else if (curthread->trace_attach_taken) {
+		/*
+		 * The SIGSTOP of an attach stops the process for its tracer
+		 * alone, whatever else came since: it starts no stop once the
+		 * tracer has let go.
+		 */
+		curthread->trace_attach_taken = 0;
+		start = 0;
+		if (process->traced)
+			start = 1;
+	} else if (for_tracer && process->traced) {
+		/* The stop is how the tracer learns of the signal; the tracer ends it. */
+		start = 1;
+	} else if (process->continue_sequence != continue_sequence) {
+		/* A SIGCONT came after the signal was taken, so it ended this stop. */
+		start = 0;
+	} else if (signo != SIGSTOP &&
+	    (process->flags & PROCESS_PGRP_ORPHANED) != 0) {
+		/* No one is left to continue an orphaned group. */
+		start = 0;
+	} else {
+		/* Nothing forbids the stop. */
+		start = 1;
+	}
+
+	/* Begins the stop, unless one is under way or the process is not running. */
+	if (start &&
+	    !process->stop_requested &&
+	    process->state == PROCESS_RUNNING)
+		process_stop_begin_locked(process, signo);
+
+	spin_unlock_irqrestore(&process->lock, process_irq);
+	spin_unlock_irqrestore(&process_tree_lock, tree_irq);
+
+	/* Joins the stop, whoever began it; a kill ends it here. */
+	process_stop_current(0);
+}
+
+/*
+ * Reports how many SIGCONTs have been sent to a process, for a later
+ * process_stop_for_signal() to compare.
+ */
+unsigned
+process_continue_sequence(
+	const struct process *process)
+{
+	unsigned sequence;
+
+	sequence = atomic_raw_load_acquire(&process->continue_sequence);
+
+	/* Reports the count. */
+	return sequence;
+}
+
+/*
+ * Starts a stop generation, counts its targets and interrupts the other
+ * threads.  The caller holds the process lock, and no stop is under way.
+ */
+static void
+process_stop_begin_locked(
+	struct process *process,
+	int signo)
+{
+	struct thread *member;
+
+	process->stop_generation++;
+	if (process->stop_generation == 0)
+		process->stop_generation++;
+	process->stop_requested = 1;
+	process->stop_signo = signo;
+	process->stop_target_count = 0;
+	process->stop_ack_count = 0;
+
+	/* Counts the threads that are to stop. */
+	for (member = process->threads; member != NULL;
+	     member = member->proc_next) {
+		if (!member->exit_committed &&
+		    member->state != THREAD_EXITING &&
+		    member->state != THREAD_ZOMBIE &&
+		    member->state != THREAD_REAPING &&
+		    member->state != THREAD_DEAD)
+			process->stop_target_count++;
+	}
+
+	/* Interrupts the other threads, so that they arrive. */
+	for (member = process->threads; member != NULL;
+	     member = member->proc_next) {
+		if (member != curthread &&
+		    !member->exit_committed &&
+		    member->state != THREAD_EXITING &&
+		    member->state != THREAD_ZOMBIE &&
+		    member->state != THREAD_REAPING &&
+		    member->state != THREAD_DEAD)
+			sched_interrupt(member);
+	}
+}
+
+/*
  * Stops the calling thread's process as process_stop_current() says.  The
  * caller holds the process lock, and holds it again when the stop has ended.
  */
@@ -2328,7 +2471,6 @@ process_stop_locked(
 	int signo)
 {
 	struct process_stop_notification notification;
-	struct thread *member;
 	int notify;
 
 	notify = 0;
@@ -2354,38 +2496,12 @@ process_stop_locked(
 			signo = 0;
 	}
 
-	/* The first arrival starts the generation and counts its targets. */
+	/* The first arrival starts the generation, unless there is none to start. */
 	if (!process->stop_requested) {
 		if (signo == 0 || process->state != PROCESS_RUNNING)
 			return;
 
-		process->stop_generation++;
-		if (process->stop_generation == 0)
-			process->stop_generation++;
-		process->stop_requested = 1;
-		process->stop_signo = signo;
-		process->stop_target_count = 0;
-		process->stop_ack_count = 0;
-		for (member = process->threads; member != NULL;
-		     member = member->proc_next) {
-			if (!member->exit_committed &&
-			    member->state != THREAD_EXITING &&
-			    member->state != THREAD_ZOMBIE &&
-			    member->state != THREAD_REAPING &&
-			    member->state != THREAD_DEAD)
-				process->stop_target_count++;
-		}
-
-		for (member = process->threads; member != NULL;
-		     member = member->proc_next) {
-			if (member != curthread &&
-			    !member->exit_committed &&
-			    member->state != THREAD_EXITING &&
-			    member->state != THREAD_ZOMBIE &&
-			    member->state != THREAD_REAPING &&
-			    member->state != THREAD_DEAD)
-				sched_interrupt(member);
-		}
+		process_stop_begin_locked(process, signo);
 	}
 
 	/*
@@ -3258,6 +3374,7 @@ process_group_recheck_locked(
 	int was_orphaned;
 	int orphaned;
 	int stopped;
+	unsigned stop_begun;
 	struct process *parent;
 
 	have_member = 0;
@@ -3279,8 +3396,16 @@ process_group_recheck_locked(
 		if ((member->flags & PROCESS_PGRP_ORPHANED) == 0)
 			was_orphaned = 0;
 
-		/* A stop under a tracer is the tracer's, not one of the job. */
-		if (member->state == PROCESS_STOPPED && !member->traced)
+		/*
+		 * A stop under a tracer is the tracer's, not one of the job.
+		 * A stop that has only begun counts: a stop for a signal begins
+		 * under the tree lock, so one begun before this look is counted
+		 * here, and one begun after it sees the group flag published
+		 * below.
+		 */
+		stop_begun = atomic_raw_load_acquire(&member->stop_requested);
+		if (!member->traced &&
+		    (member->state == PROCESS_STOPPED || stop_begun != 0))
 			stopped = 1;
 
 		/* A tracer is a parent for the wait only: the one a traced process was taken from still counts. */

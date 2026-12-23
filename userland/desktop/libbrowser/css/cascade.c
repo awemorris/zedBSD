@@ -4319,6 +4319,8 @@ css_style_paint_only(
 	memcpy(mixed.radius, kept->radius, sizeof(mixed.radius));
 	mixed.text_decoration_color = kept->text_decoration_color;
 	mixed.text_decoration_current_color = kept->text_decoration_current_color;
+	mixed.text_emphasis_color = kept->text_emphasis_color;
+	mixed.text_emphasis_current_color = kept->text_emphasis_current_color;
 	mixed.text_fill_color = kept->text_fill_color;
 	mixed.text_fill_set = kept->text_fill_set;
 	mixed.text_stroke_color = kept->text_stroke_color;
@@ -5819,6 +5821,13 @@ cascade_compute(
 		style->ruby_position = parent->ruby_position;
 		style->ruby_align = parent->ruby_align;
 		style->ruby_overhang = parent->ruby_overhang;
+		style->text_emphasis_mark = parent->text_emphasis_mark;
+		style->text_emphasis_open = parent->text_emphasis_open;
+		style->text_emphasis_text = parent->text_emphasis_text;
+		style->text_emphasis_color = parent->text_emphasis_color;
+		style->text_emphasis_current_color = parent->text_emphasis_current_color;
+		style->text_emphasis_under = parent->text_emphasis_under;
+		style->text_emphasis_left = parent->text_emphasis_left;
 		style->white_space = parent->white_space;
 		style->text_transform = parent->text_transform;
 		style->word_break = parent->word_break;
@@ -6738,6 +6747,7 @@ css_initial_style(
 	style->column_rule_style = CSS_BORDER_NONE;
 	style->column_rule_color = CSS_CURRENT_COLOR;
 	style->text_decoration_current_color = 1;
+	style->text_emphasis_current_color = 1;
 }
 
 /*
@@ -12184,10 +12194,14 @@ cascade_calc_sum_pixels(
 		axes |= CSS_CONTAINER_AXIS_INLINE;
 	if (sum->cqh != 0)
 		axes |= CSS_CONTAINER_AXIS_BLOCK;
+	if (sum->cqmin != 0 || sum->cqmax != 0)
+		axes |= CSS_CONTAINER_AXIS_INLINE | CSS_CONTAINER_AXIS_BLOCK;
 	if (axes != 0U) {
 		cascade_container(engine, axes, &container_width, &container_height);
 		pixels += cascade_calc_term(sum->cqw, container_width / 100.0f) +
-			  cascade_calc_term(sum->cqh, container_height / 100.0f);
+			  cascade_calc_term(sum->cqh, container_height / 100.0f) +
+			  cascade_calc_term(sum->cqmin, (container_width < container_height ? container_width : container_height) / 100.0f) +
+			  cascade_calc_term(sum->cqmax, (container_width > container_height ? container_width : container_height) / 100.0f);
 	}
 
 	/* The pixels of the sum without its percentage and its nested calculation. */
@@ -19189,6 +19203,9 @@ cascade_apply(
 		    property == CSS_PROP_RUBY_POSITION ||
 		    property == CSS_PROP_RUBY_ALIGN ||
 		    property == CSS_PROP_RUBY_OVERHANG ||
+		    property == CSS_PROP_TEXT_EMPHASIS_STYLE ||
+		    property == CSS_PROP_TEXT_EMPHASIS_COLOR ||
+		    property == CSS_PROP_TEXT_EMPHASIS_POSITION ||
 		    property == CSS_PROP_TEXT_SHADOW ||
 		    property == CSS_PROP_TEXT_FILL_COLOR ||
 		    property == CSS_PROP_TEXT_STROKE_WIDTH ||
@@ -19877,6 +19894,19 @@ cascade_apply(
 	case CSS_PROP_RUBY_OVERHANG:
 		style->ruby_overhang = value->keyword;
 		break;
+	case CSS_PROP_TEXT_EMPHASIS_STYLE:
+		style->text_emphasis_mark = value->keyword & ~CSS_EMPHASIS_VALUE_OPEN;
+		style->text_emphasis_open = (value->keyword & CSS_EMPHASIS_VALUE_OPEN) != 0;
+		style->text_emphasis_text = style->text_emphasis_mark == CSS_EMPHASIS_STRING ? value->ident : NULL;
+		break;
+	case CSS_PROP_TEXT_EMPHASIS_COLOR:
+		style->text_emphasis_current_color = value->color == CSS_CURRENT_COLOR;
+		style->text_emphasis_color = value->color;
+		break;
+	case CSS_PROP_TEXT_EMPHASIS_POSITION:
+		style->text_emphasis_under = value->keyword & 1;
+		style->text_emphasis_left = (value->keyword & 2) != 0;
+		break;
 	case CSS_PROP_WHITE_SPACE:
 		style->white_space = value->keyword;
 		break;
@@ -20002,6 +20032,21 @@ cascade_apply(
 		break;
 	case CSS_PROP_CONTAIN:
 		style->contain = value->kind == CSS_VALUE_KEYWORD ? (unsigned)value->keyword : 0U;
+		break;
+	case CSS_PROP_SCROLL_SNAP_TYPE:
+		style->scroll_snap_type = value->kind == CSS_VALUE_KEYWORD ? (unsigned char)value->keyword : 0U;
+		break;
+	case CSS_PROP_SCROLL_SNAP_ALIGN:
+		/* The block keyword in the low four bits, the inline one above. */
+		style->scroll_snap_align[0] = 0U;
+		style->scroll_snap_align[1] = 0U;
+		if (value->kind == CSS_VALUE_KEYWORD) {
+			style->scroll_snap_align[0] = (unsigned char)(value->keyword & 0x0f);
+			style->scroll_snap_align[1] = (unsigned char)(value->keyword >> 4);
+		}
+		break;
+	case CSS_PROP_SCROLL_SNAP_STOP:
+		style->scroll_snap_stop = value->kind == CSS_VALUE_KEYWORD ? (unsigned char)value->keyword : 0U;
 		break;
 	case CSS_PROP_TOUCH_ACTION:
 		style->touch_action = value->kind == CSS_VALUE_KEYWORD ? (unsigned)value->keyword : 0U;
@@ -21075,6 +21120,19 @@ cascade_inherit(
 	case CSS_PROP_RUBY_OVERHANG:
 		style->ruby_overhang = parent->ruby_overhang;
 		break;
+	case CSS_PROP_TEXT_EMPHASIS_STYLE:
+		style->text_emphasis_mark = parent->text_emphasis_mark;
+		style->text_emphasis_open = parent->text_emphasis_open;
+		style->text_emphasis_text = parent->text_emphasis_text;
+		break;
+	case CSS_PROP_TEXT_EMPHASIS_COLOR:
+		style->text_emphasis_current_color = parent->text_emphasis_current_color;
+		style->text_emphasis_color = parent->text_emphasis_color;
+		break;
+	case CSS_PROP_TEXT_EMPHASIS_POSITION:
+		style->text_emphasis_under = parent->text_emphasis_under;
+		style->text_emphasis_left = parent->text_emphasis_left;
+		break;
 	case CSS_PROP_WHITE_SPACE:
 		style->white_space = parent->white_space;
 		break;
@@ -21107,6 +21165,16 @@ cascade_inherit(
 		break;
 	case CSS_PROP_CONTAIN:
 		style->contain = parent->contain;
+		break;
+	case CSS_PROP_SCROLL_SNAP_TYPE:
+		style->scroll_snap_type = parent->scroll_snap_type;
+		break;
+	case CSS_PROP_SCROLL_SNAP_ALIGN:
+		style->scroll_snap_align[0] = parent->scroll_snap_align[0];
+		style->scroll_snap_align[1] = parent->scroll_snap_align[1];
+		break;
+	case CSS_PROP_SCROLL_SNAP_STOP:
+		style->scroll_snap_stop = parent->scroll_snap_stop;
 		break;
 	case CSS_PROP_TOUCH_ACTION:
 		style->touch_action = parent->touch_action;
@@ -22251,6 +22319,7 @@ static const struct {
 	{ CSS_PROP_COLUMN_GAP, "column-gap" },
 	{ CSS_PROP_Z_INDEX, "z-index" },
 	{ CSS_PROP_TEXT_DECORATION_COLOR, "text-decoration-color" },
+	{ CSS_PROP_TEXT_EMPHASIS_COLOR, "text-emphasis-color" },
 	{ CSS_PROP_COLOR, "color" },
 	{ CSS_PROP_BACKGROUND_COLOR, "background-color" },
 	{ CSS_PROP_STROKE_WIDTH, "stroke-width" },
@@ -22364,6 +22433,7 @@ cascade_animation_painted(
 	case CSS_PROP_OUTLINE_COLOR:
 	case CSS_PROP_OUTLINE_OFFSET:
 	case CSS_PROP_TEXT_DECORATION_COLOR:
+	case CSS_PROP_TEXT_EMPHASIS_COLOR:
 		return 1;
 	default:
 		return 0;
@@ -23408,6 +23478,16 @@ cascade_animation_mix(
 		style->text_decoration_color = cascade_color_mix(from->text_decoration_current_color ? style->color : from->text_decoration_color,
 		    to->text_decoration_current_color ? style->color : to->text_decoration_color, share);
 		style->text_decoration_current_color = 0;
+		return 1;
+	case CSS_PROP_TEXT_EMPHASIS_COLOR:
+		if (from->text_emphasis_current_color && to->text_emphasis_current_color) {
+			style->text_emphasis_color = CSS_CURRENT_COLOR;
+			style->text_emphasis_current_color = 1;
+			return 1;
+		}
+		style->text_emphasis_color = cascade_color_mix(from->text_emphasis_current_color ? style->color : from->text_emphasis_color,
+		    to->text_emphasis_current_color ? style->color : to->text_emphasis_color, share);
+		style->text_emphasis_current_color = 0;
 		return 1;
 	case CSS_PROP_TEXT_FILL_COLOR:
 		if (!from->text_fill_set && !to->text_fill_set)
@@ -26673,9 +26753,14 @@ cascade_anchor_resolve(
 		axes |= CSS_CONTAINER_AXIS_INLINE;
 	if (expr->cqh != 0.0f)
 		axes |= CSS_CONTAINER_AXIS_BLOCK;
+	if (expr->cqmin != 0.0f || expr->cqmax != 0.0f)
+		axes |= CSS_CONTAINER_AXIS_INLINE | CSS_CONTAINER_AXIS_BLOCK;
 	if (axes != 0U) {
 		cascade_container(engine, axes, &container_width, &container_height);
-		resolved.px += (expr->cqw * container_width + expr->cqh * container_height) / 100.0f;
+		resolved.px += (cascade_calc_term(expr->cqw, container_width) +
+				cascade_calc_term(expr->cqh, container_height) +
+				cascade_calc_term(expr->cqmin, container_width < container_height ? container_width : container_height) +
+				cascade_calc_term(expr->cqmax, container_width > container_height ? container_width : container_height)) / 100.0f;
 	}
 	resolved.percent = expr->percent;
 	resolved.has_percent = expr->has_percent;
@@ -27234,6 +27319,14 @@ cascade_length_resolve(
 	case CSS_DUNIT_CQH:
 		cascade_container(engine, CSS_CONTAINER_AXIS_BLOCK, &container_width, &container_height);
 		length.value = value->number * container_height / 100.0f;
+		break;
+	case CSS_DUNIT_CQMIN:
+		cascade_container(engine, CSS_CONTAINER_AXIS_INLINE | CSS_CONTAINER_AXIS_BLOCK, &container_width, &container_height);
+		length.value = value->number * (container_width < container_height ? container_width : container_height) / 100.0f;
+		break;
+	case CSS_DUNIT_CQMAX:
+		cascade_container(engine, CSS_CONTAINER_AXIS_INLINE | CSS_CONTAINER_AXIS_BLOCK, &container_width, &container_height);
+		length.value = value->number * (container_width > container_height ? container_width : container_height) / 100.0f;
 		break;
 	case CSS_DUNIT_VH:
 		length.value = value->number * engine->viewport_height / 100.0f * engine->work.zoom_eff;

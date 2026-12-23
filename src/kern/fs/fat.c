@@ -6674,7 +6674,6 @@ fat_raw_truncate(
 	uint32_t cluster_bytes;
 	uint32_t allocated_clusters = 0U;
 	int rollback;
-	int cleanup;
 	uint64_t first_offset;
 	uint32_t keep_index;
 	uint32_t keep, tail;
@@ -6842,39 +6841,26 @@ fat_raw_truncate(
 	if (!last && !valid)
 		return EIO;
 
-	/* The kept part of the chain now ends at that cluster. */
-	if (!last) {
-		/* Marks it as the end before the tail is given back. */
-		result = fat_raw_set_cluster(file->mount, keep,
-					     fat_raw_end_of_chain(fat));
-		if (result != 0)
-			return result;
-	}
-
 	file->size = size;
 	state->directory_dirty = 1;
 
-	/* Publishes the shorter record before the tail is freed. */
+	/*
+	 * Publishes the shorter record before the chain is cut, so that no
+	 * failure leaves a size its chain does not hold: a chain longer than
+	 * the size is harmless.
+	 */
 	result = fat_raw_flush_file(file);
+
+	/* The kept part of the chain now ends at the last cluster it needs. */
+	if (result == 0 && !last) {
+		result = fat_raw_set_cluster(file->mount, keep,
+					     fat_raw_end_of_chain(fat));
+	}
+
 	if (result != 0) {
-		rollback = 0;
-
-		/* A record that could not be written puts the tail back. */
-		/* Asks whether the entry is the end-of-chain marker. */
-		last = fat_raw_is_end(fat, tail);
-		if (!last) {
-			cleanup = fat_raw_set_cluster(file->mount, keep, tail);
-
-			/* The first failure of the unwind is reported. */
-			if (rollback == 0 && cleanup != 0)
-				rollback = cleanup;
-		}
-
-		/* Puts the record back the way the failed truncate found it. */
-		cleanup = fat_raw_restore_directory(file, old_first, old_size,
+		/* Puts the record back; the chain is still whole. */
+		rollback = fat_raw_restore_directory(file, old_first, old_size,
 			old_directory_dirty);
-		if (rollback == 0 && cleanup != 0)
-			rollback = cleanup;
 
 		/* A volume that cannot be restored stops being written. */
 		if (rollback != 0) {
@@ -6889,26 +6875,23 @@ fat_raw_truncate(
 	}
 
 	/* A chain that already ends here has no tail to free. */
-	/* Asks whether the entry is the end-of-chain marker. */
-	last = fat_raw_is_end(fat, tail);
 	if (last)
 		return 0;
 
 	/* Gives the tail back to the allocation table. */
 	result = fat_raw_free_chain(file->mount, tail);
 	if (result != 0) {
-		rollback = 0;
-
 		/* Joins the tail back on when it could not be freed. */
-		cleanup = fat_raw_set_cluster(file->mount, keep, tail);
-		if (cleanup != 0)
-			rollback = cleanup;
+		rollback = fat_raw_set_cluster(file->mount, keep, tail);
 
-		/* And puts the record back the way it was. */
-		cleanup = fat_raw_restore_directory(file, old_first, old_size,
-			old_directory_dirty);
-		if (rollback == 0 && cleanup != 0)
-			rollback = cleanup;
+		/*
+		 * And puts the record back the way it was, but not over a
+		 * chain that stays cut, which only the shorter one fits.
+		 */
+		if (rollback == 0) {
+			rollback = fat_raw_restore_directory(file, old_first,
+				old_size, old_directory_dirty);
+		}
 
 		/* A volume that cannot be restored stops being written. */
 		if (rollback != 0) {

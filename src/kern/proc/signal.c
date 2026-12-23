@@ -77,7 +77,6 @@ struct signal_frame {
 static int signal_valid(int signo);
 static void signal_log_fault_context(const struct process *process, const struct thread *thread);
 static int signal_stop(int s);
-static int signal_stop_dropped(const struct process *process, int signo);
 static int signal_ignored_default(int s);
 static int signal_ignored_disposition_locked(const struct process *process, int signo);
 static void signal_timer_completion_add(struct signal_timer_completion *completions, unsigned *count, const struct signal_info *info);
@@ -173,8 +172,9 @@ signal_pending_unblocked(
  * The process stops here.  The result tells the syscall layer whether
  * another effective signal was also pending, which forces an EINTR
  * return, or whether the syscall may be redispatched transparently.  A stop
- * signal that is dropped for an orphaned process group is consumed without
- * stopping, and the result is the same as after a stop.
+ * signal that is dropped, for an orphaned process group or for a SIGCONT that
+ * came after it was taken, is consumed without stopping, and the result is the
+ * same as after a stop.
  */
 enum signal_stop_return_result
 signal_stop_before_return(
@@ -185,10 +185,10 @@ signal_stop_before_return(
 	const struct signal_action *action;
 	sigset_t pending;
 	unsigned long irq;
+	unsigned continue_sequence;
 	int interrupt_pending;
 	int candidate;
 	int signo;
-	int dropped;
 
 	/* Nothing has interrupted the caller yet. */
 	interrupt_pending = 0;
@@ -258,6 +258,9 @@ signal_stop_before_return(
 		break;
 	}
 
+	/* Notes the SIGCONTs sent so far: a later one ends the stop. */
+	continue_sequence = process->continue_sequence;
+
 	spin_unlock_irqrestore(&process->lock, irq);
 
 	/* Without a stop signal the syscall returns normally. */
@@ -268,15 +271,11 @@ signal_stop_before_return(
 	signal_timer_complete_one(process, &ignored_info);
 
 	/*
-	 * Stops the process, unless the signal is dropped.  This stop is also
-	 * how a tracer learns of the signal, and the tracer ends it, so a
-	 * traced process always takes it.
+	 * Begins the stop for the signal, unless it is to be dropped, and joins
+	 * the stop under way.  This stop is also how a tracer learns of the
+	 * signal, and the tracer ends it, so a traced process always takes it.
 	 */
-	dropped = 0;
-	if (!process->traced)
-		dropped = signal_stop_dropped(process, signo);
-	if (!dropped)
-		process_stop_current(signo);
+	process_stop_for_signal(signo, continue_sequence, 1);
 
 	/* A kill or a retirement that came during the stop ends the call. */
 	if (signal_fatal_pending(thread) != SIGNAL_FATAL_NONE)
@@ -633,13 +632,20 @@ signal_send_process_info(
 	/* Applies the mutual discard of SIGCONT and the stop signals. */
 	irq = spin_lock_irqsave(&process->lock);
 
-	if (signo == SIGCONT)
+	if (signo == SIGCONT) {
 		signal_discard_locked(process, SIGNAL_BIT(SIGSTOP) |
 		    SIGNAL_BIT(SIGTSTP) | SIGNAL_BIT(SIGTTIN) |
 		    SIGNAL_BIT(SIGTTOU), completions, &completion_count);
-	else if (signal_stop(signo))
+
+		/*
+		 * Counts it, so that a thread that took a stop signal before it
+		 * begins no stop.
+		 */
+		process->continue_sequence++;
+	} else if (signal_stop(signo)) {
 		signal_discard_locked(process, SIGNAL_BIT(SIGCONT), completions,
 		    &completion_count);
+	}
 
 	/* An ignored signal is dropped, but SIGCONT still continues. */
 	if (signal_ignored_disposition_locked(process, signo)) {
@@ -1036,9 +1042,10 @@ signal_fill_user_info(
  * Delivers one pending signal to the current thread on its way to user mode.
  *
  * The lowest deliverable signal is taken.  An ignored one is dropped, a
- * default stop stops the process unless its group is orphaned, a default
- * fatal one exits it, and a handled one gets a signal frame pushed and the
- * thread redirected to its handler with the handler's mask installed.
+ * default stop stops the process unless its group is orphaned or a SIGCONT
+ * came after it was taken, a default fatal one exits it, and a handled one
+ * gets a signal frame pushed and the thread redirected to its handler with
+ * the handler's mask installed.
  */
 void
 signal_deliver_on_user_return(
@@ -1065,11 +1072,11 @@ signal_deliver_on_user_return(
 	unsigned restart_valid;
 	uint32_t token;
 	unsigned long irq;
+	unsigned continue_sequence;
 	int signo;
 	unsigned used_altstack;
 	int context_error;
 	int offer_stop;
-	int dropped;
 
 	/* Kernel threads and threads without a process deliver nothing. */
 	thread = curthread;
@@ -1147,6 +1154,12 @@ retry:
 		signal_take_process_locked(process, signo, &selected_info);
 	}
 
+	/*
+	 * Notes the SIGCONTs sent so far: a later one ends a stop this signal
+	 * would begin, also one that comes during a stop for a tracer.
+	 */
+	continue_sequence = process->continue_sequence;
+
 	spin_unlock_irqrestore(&process->lock, irq);
 
 	signal_timer_complete_one(process, &selected_info);
@@ -1211,19 +1224,11 @@ retry:
 		if (signal_ignored_default(signo))
 			goto retry;
 		if (signal_stop(signo)) {
-			/* A stop that nobody would end is not begun. */
-			dropped = signal_stop_dropped(process, signo);
-			if (dropped)
-				goto retry;
-
-			irq = spin_lock_irqsave(&process->lock);
-			if (thread->signal_suspended) {
-				thread->signal_mask = thread->signal_suspend_mask;
-				thread->signal_suspended = 0;
-			}
-
-			spin_unlock_irqrestore(&process->lock, irq);
-			process_stop_current(signo);
+			/*
+			 * Begins the stop for the signal, unless it is to be
+			 * dropped, and joins the stop under way.
+			 */
+			process_stop_for_signal(signo, continue_sequence, 0);
 
 			/* SIGCONT may have made SIGHUP or another signal deliverable. */
 			goto retry;
@@ -1455,13 +1460,17 @@ signal_send_thread_info(
 	/* Applies the mutual discard of SIGCONT and the stop signals. */
 	irq = spin_lock_irqsave(&process->lock);
 
-	if (signo == SIGCONT)
+	if (signo == SIGCONT) {
 		signal_discard_locked(process, SIGNAL_BIT(SIGSTOP) |
 		    SIGNAL_BIT(SIGTSTP) | SIGNAL_BIT(SIGTTIN) |
 		    SIGNAL_BIT(SIGTTOU), completions, &completion_count);
-	else if (signal_stop(signo))
+
+		/* Counts it, as a process-directed SIGCONT is counted. */
+		process->continue_sequence++;
+	} else if (signal_stop(signo)) {
 		signal_discard_locked(process, SIGNAL_BIT(SIGCONT), completions,
 		    &completion_count);
+	}
 
 	/* An ignored signal is dropped, but SIGCONT still continues. */
 	if (signal_ignored_disposition_locked(process, signo)) {
@@ -1735,28 +1744,6 @@ signal_stop(
 	if (s == SIGTTOU)
 		return 1;
 	return 0;
-}
-
-/*
- * Tests whether a stop signal whose default action a process is about to take
- * is dropped instead: one of a terminal is, in an orphaned process group, as
- * no process is left to continue the job.  The caller does not hold the
- * process lock, because the process tree lock is taken here.
- */
-static int
-signal_stop_dropped(
-	const struct process *process,
-	int signo)
-{
-	int orphaned;
-
-	/* SIGSTOP stops every process. */
-	if (signo == SIGSTOP)
-		return 0;
-
-	/* Reports whether the process group is orphaned. */
-	orphaned = process_pgrp_is_orphaned(process);
-	return orphaned;
 }
 
 /* Tests whether a signal's default action is to ignore it. */

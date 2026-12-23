@@ -55,6 +55,7 @@ static int a64_reloc_uses_got(uint32_t type);
 static int a64_as_apply_fixup(struct as_ctx *ctx, const struct as_fixup *fixup, unsigned char *place, int64_t value);
 static unsigned a64_as_modifier(const char *name);
 static int a64_as_directive(struct as_ctx *ctx, const char *name, struct as_lexer *lex);
+static int a64_as_inst(struct as_ctx *ctx, struct as_lexer *lex);
 static uint32_t a64_as_data_reloc(unsigned size, int pc_relative, unsigned modifier);
 static int a64_as_fill_code(unsigned char *out, size_t size);
 static int a64_system_register_lookup(const char *name, unsigned *value);
@@ -2326,6 +2327,7 @@ a64_as_instruction(
 	struct as_fixup fixup;
 	struct as_token token;
 	unsigned char bytes[4];
+	char dotted[8];
 	const char *message;
 	uint64_t start;
 	unsigned index;
@@ -2336,6 +2338,15 @@ a64_as_instruction(
 	int at_end;
 	int accepted;
 	int status;
+
+	/* A conditional branch may be spelled without its dot: bne is b.ne. */
+	status = -1;
+	if (mnemonic[0] == 'b')
+		status = a64_condition_lookup(mnemonic + 1, strlen(mnemonic + 1), &code);
+	if (status == 0) {
+		sprintf(dotted, "b.%s", mnemonic + 1);
+		mnemonic = dotted;
+	}
 
 	/* Starts from an instruction with no operands. */
 	memset(&inst, 0, sizeof(inst));
@@ -2739,7 +2750,16 @@ a64_as_directive(
 	int different;
 	int status;
 
-	/* Any directive but .arch is the core's. */
+	/* .inst writes instructions given as numbers. */
+	different = strcmp(name, "inst");
+	if (different == 0) {
+		status = a64_as_inst(ctx, lex);
+		if (status != 0)
+			return -1;
+		return 1;
+	}
+
+	/* Any other directive but .arch is the core's. */
 	different = strcmp(name, "arch");
 	if (different != 0)
 		return 0;
@@ -2770,6 +2790,40 @@ a64_as_directive(
 
 	/* Succeeded: the directive is handled. */
 	return 1;
+}
+
+/* Writes the instruction words of .inst, each a constant of 32 bits: 0, or -1 after a diagnostic. */
+static int
+a64_as_inst(
+	struct as_ctx *ctx,
+	struct as_lexer *lex)
+{
+	struct as_expr expr;
+	unsigned char bytes[4];
+	int constant;
+	int accepted;
+	int status;
+
+	/* An empty list writes nothing, as that of a data directive. */
+	accepted = !as_lex_at_end(lex);
+	while (accepted) {
+		status = as_parse_expr(ctx, lex, &expr);
+		if (status != 0)
+			return -1;
+		constant = a64_is_constant(&expr);
+		if (!constant || expr.modifier != 0 || expr.value < -2147483647 - 1 || expr.value > 4294967295) {
+			zc_error(as_diag(ctx), as_location(ctx), "an instruction word must be a constant of 32 bits");
+			return -1;
+		}
+
+		/* An instruction is stored with the least significant byte first whatever the order of the data. */
+		zc_put_le(bytes, (uint64_t)expr.value, 4);
+		as_emit_bytes(ctx, bytes, 4);
+		accepted = as_lex_accept(lex, ',');
+	}
+
+	/* Succeeded: every word is written. */
+	return 0;
 }
 
 /*
