@@ -882,6 +882,53 @@ test_atomic_align_targets(void)
 }
 
 /*
+ * Checks the alignment of an atomic type made from a typedef that lowered it.
+ *
+ * Expected values: what GCC 14 (x86_64) and clang 19 (x86_64, arm64 and
+ * riscv64) both print for the same declarations: _Atomic gives the type the
+ * alignment of its size, a typedef of the atomic type itself has the
+ * alignment it asks for, and the plain type stays as it is.  A 12-byte
+ * structure keeps the lowered alignment, as in GCC.
+ */
+static void
+test_atomic_align_typedef(void)
+{
+	static const char *const targets[] = { "x86_64", "arm64", "riscv64", "i386" };
+	static const char *const types =
+		"#define A(n) __attribute__((aligned(n)))\n"
+		"typedef long long l4 A(4); typedef long long l1 A(1); typedef int i2 A(2); typedef int i16 A(16); typedef double d4 A(4);\n"
+		"typedef struct { int a, b; } s1 A(1); typedef struct { int a[3]; } t2 A(2);\n"
+		"typedef _Atomic l4 r4 A(4); typedef _Atomic l4 r2 A(2); typedef const l4 c4;\n";
+	static const char *const conditions[] = {
+		"_Alignof(_Atomic l4) == 8 && _Alignof(_Atomic(l4)) == 8 && _Alignof(_Atomic l1) == 8",
+		"_Alignof(const _Atomic l4) == 8 && _Alignof(_Atomic c4) == 8 && sizeof(_Atomic l1) == 8",
+		"_Alignof(_Atomic i2) == 4 && _Alignof(_Atomic i16) == 16 && _Alignof(_Atomic d4) == 8",
+		"_Alignof(_Atomic s1) == 8 && _Alignof(_Atomic t2) == 2",
+		"_Alignof(r4) == 4 && _Alignof(r2) == 2 && _Alignof(const r4) == 4",
+		"_Alignof(l4) == 4 && _Alignof(c4) == 4 && _Alignof(l1) == 1 && _Alignof(s1) == 1",
+		"__builtin_offsetof(struct { char c; _Atomic l4 v; }, v) == 8 && __builtin_offsetof(struct { char c; _Atomic l1 v[2]; }, v) == 8"
+	};
+	char source[1024];
+	unsigned target;
+	unsigned index;
+
+	for (target = 0; target < sizeof(targets) / sizeof(targets[0]); target++) {
+		for (index = 0; index < sizeof(conditions) / sizeof(conditions[0]); index++) {
+			snprintf(source, sizeof(source), "%s_Static_assert(%s, \"\");\n", types, conditions[index]);
+			expect_errors_on(targets[target], source, 0);
+		}
+	}
+
+	/* m68k does not raise the alignment of an atomic type, so a lowered one stays. */
+	snprintf(source, sizeof(source), "%s_Static_assert(_Alignof(_Atomic l1) == 1 && _Alignof(_Atomic l4) == 4, \"\");\n", types);
+	expect_errors_on("m68k", source, 0);
+
+	/* An operator on such an object is one instruction, and not a call. */
+	expect_calls("typedef long long __attribute__((aligned(4))) l4; _Atomic l4 a; void f(void) { a += 1; }", "f", 0);
+	expect_calls("typedef long long __attribute__((aligned(4))) l4; typedef _Atomic l4 __attribute__((aligned(4))) r4; r4 a; long long f(void) { return a; }", "f", 1);
+}
+
+/*
  * Checks the diagnostics of the atomic type specifier and qualifier.
  *
  * Expected values: C17 6.7.2.4p3 (the type name shall not be an array,
@@ -2167,12 +2214,12 @@ test_atomic_lock_free_object(void)
 			expect_text_on(targets[target], source, "f", "$__atomic_", 0);
 		}
 
-		/* The fetch and the operators of such an object go to the library as well. */
+		/* The fetch of such an object and the operators of an atomic type that a typedef lowered go to the library as well. */
 		snprintf(source, sizeof(source), "%slong long f(void) { return __atomic_add_fetch(&m, 2, 5); }\n", types);
 		expect_text_on(targets[target], source, "f", "atomic.rmw", 0);
 		expect_text_on(targets[target], source, "f", "cmpxchg", 0);
 		expect_text_on(targets[target], source, "f", "$__atomic_compare_exchange(i64 8, ", 1);
-		snprintf(source, sizeof(source), "%s_Atomic l4 a; void f(void) { a += 1; a = a + 1; }\n", types);
+		snprintf(source, sizeof(source), "%stypedef _Atomic long long __attribute__((aligned(4))) a4; a4 a; void f(void) { a += 1; a = a + 1; }\n", types);
 		expect_text_on(targets[target], source, "f", "atomic.rmw", 0);
 		expect_text_on(targets[target], source, "f", "$__atomic_compare_exchange(i64 8, ", 1);
 		expect_text_on(targets[target], source, "f", "$__atomic_store(i64 8, ", 1);
@@ -2669,6 +2716,7 @@ main(void)
 	/* Runs the tests in the order they are written. */
 	test_atomic_types();
 	test_atomic_align_targets();
+	test_atomic_align_typedef();
 	test_atomic_type_errors();
 	test_atomic_type_function();
 	test_atomic_lvalue_ir();

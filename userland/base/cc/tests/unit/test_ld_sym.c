@@ -1652,6 +1652,65 @@ test_archive_group_loop(void)
 	temp_release();
 }
 
+/* Checks that one archive is searched until it gives nothing more before the next one is. */
+static void
+test_archive_searched_to_end(void)
+{
+	struct fixture fixture;
+	struct zc_obj *main_object;
+	struct zc_buf first_archive;
+	struct zc_buf second_archive;
+	struct lk_input inputs[3];
+	struct lk_archive *later_archive;
+	const struct lk_symbol *symbol;
+	char first_path[64];
+	char second_path[64];
+	int status;
+
+	/* main.o refers to a.  p.a holds P0 (defines f) before P1 (defines a, refers to f); q.a holds Q (defines f). */
+	main_object = new_object();
+	add_definition(main_object, "_start", ZC_STB_GLOBAL, 0);
+	add_reference(main_object, "a", ZC_STB_GLOBAL);
+	zc_buf_init(&first_archive);
+	archive_begin(&first_archive);
+	archive_object(&first_archive, "P0.o/", "f", NULL);
+	archive_object(&first_archive, "P1.o/", "a", "f");
+	zc_buf_init(&second_archive);
+	archive_begin(&second_archive);
+	archive_object(&second_archive, "Q.o/", "f", NULL);
+	temp_path(0, first_archive.data, first_archive.length, first_path);
+	temp_path(1, second_archive.data, second_archive.length, second_path);
+
+	/* Loads main.o and the two archives, in that order. */
+	start(&fixture, LK_OUTPUT_EXEC);
+	memset(inputs, 0, sizeof(inputs));
+	inputs[0].object = main_object;
+	inputs[0].name = "main.o";
+	inputs[1].path = first_path;
+	inputs[2].path = second_path;
+	status = lk_load_inputs(&fixture.ctx, inputs, 3);
+	CHECK_I64(status, 0);
+	status = lk_resolve_archives(&fixture.ctx);
+	CHECK_I64(status, 0);
+
+	/* P1 is loaded for a, then P0 of the same archive for f, although it stands before P1; q.a is not needed. */
+	CHECK_U64(fixture.ctx.files.count, 4);
+	CHECK_STR(file_at(&fixture, 1)->name, "main.o");
+	CHECK(ends_with(file_at(&fixture, 2)->name, "(P1.o)"));
+	CHECK(ends_with(file_at(&fixture, 3)->name, "(P0.o)"));
+	symbol = lk_symbol_lookup(&fixture.ctx, "f");
+	CHECK_U64(symbol->state, LK_SYM_DEFINED);
+	CHECK(ends_with(symbol->file->name, "(P0.o)"));
+	later_archive = archive_at(&fixture, 1);
+	CHECK_U64(later_archive->members[0].loaded, 0);
+	CHECK_U64(fixture.diag.error_count, 0);
+	stop(&fixture);
+	free_object(main_object);
+	zc_buf_free(&first_archive);
+	zc_buf_free(&second_archive);
+	temp_release();
+}
+
 /* Checks archive weak no pull. */
 static void
 test_archive_weak_no_pull(void)
@@ -1873,6 +1932,70 @@ test_comdat_dedupe(void)
 	CHECK_U64(fixture.diag.error_count, 1);
 	stop(&fixture);
 	free_object(damaged);
+}
+
+/* Makes an object with a COMDAT group signed by the section symbol of its member, which has the name section; function is the function in it. */
+static struct zc_obj *
+section_signed_object(
+	const char *section,
+	const char *function)
+{
+	struct zc_obj *object;
+	uint32_t symbol;
+
+	/* The group of the other tests, with the member's name changed and a section symbol, which has no name of its own, as the signature. */
+	object = comdat_object(function, NULL);
+	zc_obj_section_at(object, 1)->name = section;
+	symbol = zc_obj_add_symbol(object, "", ZC_STB_LOCAL, ZC_STT_SECTION, 1, 0, 0);
+	zc_obj_section_at(object, 2)->info = symbol;
+
+	/* The object. */
+	return object;
+}
+
+/* Checks that a group signed by a section symbol is known by the name of the section. */
+static void
+test_comdat_section_signature(void)
+{
+	static const struct {
+		const char *signature;	/* the member's section, whose symbol signs the group */
+		const char *function;
+		unsigned dropped;
+	} cases[] = {
+		{ ".text.f", "f", 0 },
+		{ ".text.g", "g", 0 },
+		{ ".text.f", "f", 1 },
+		{ ".text.g", "g", 1 }
+	};
+	struct zc_obj *objects[5];
+	struct fixture fixture;
+	size_t index;
+	int status;
+
+	/* Two groups of different sections are two groups; the same two again are copies. */
+	start(&fixture, LK_OUTPUT_EXEC);
+	fixture.options.entry = NULL;
+	for (index = 0; index < 4; index++) {
+		objects[index] = section_signed_object(cases[index].signature, cases[index].function);
+		status = load_memory(&fixture, objects[index], "a.o");
+		CHECK_I64(status, 0);
+		CHECK_U64(file_at(&fixture, (unsigned)index + 1U)->sections[1].discarded, cases[index].dropped);
+		CHECK_U64(file_at(&fixture, (unsigned)index + 1U)->sections[2].discarded, cases[index].dropped);
+	}
+
+	/* A symbol that has the section's name signs the same group. */
+	objects[4] = comdat_object(".text.f", NULL);
+	status = load_memory(&fixture, objects[4], "b.o");
+	CHECK_I64(status, 0);
+	CHECK_U64(file_at(&fixture, 5)->sections[1].discarded, 1);
+
+	/* Both functions have their definition. */
+	CHECK_U64(fixture.diag.error_count, 0);
+	check_definition(lk_symbol_lookup(&fixture.ctx, "f"), "a.o", 0, ZC_STB_GLOBAL);
+	check_definition(lk_symbol_lookup(&fixture.ctx, "g"), "a.o", 0, ZC_STB_GLOBAL);
+	stop(&fixture);
+	for (index = 0; index < 5; index++)
+		free_object(objects[index]);
 }
 
 /* Checks archive gnu long names. */
@@ -2886,9 +3009,11 @@ main(void)
 	test_visibility_merge();
 	test_archive_pull();
 	test_archive_group_loop();
+	test_archive_searched_to_end();
 	test_archive_weak_no_pull();
 	test_archive_first_member_wins();
 	test_comdat_dedupe();
+	test_comdat_section_signature();
 	test_archive_gnu_long_names();
 	test_archive_bsd_long_names();
 	test_shared_satisfies();

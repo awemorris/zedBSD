@@ -113,6 +113,17 @@ static struct atfork_handler atfork_handlers[ATFORK_MAX];
 static unsigned atfork_count;
 static unsigned atfork_active_count;
 
+/*
+ * The lock over the state of system() in stdlib-extra.c, and the function
+ * that puts that state right in the child of a fork.
+ *
+ * fork() holds the lock across the copy, so the child never gets a change
+ * that was half made.  The pointer is NULL until the first system(), which
+ * sets it under the lock; a program without system() does not link it.
+ */
+static volatile uint32_t system_lock;
+void (*__libc_system_fork_child)(void);
+
 extern void __stdio_fork_child(void) __attribute__((weak));
 
 #if defined(KERN_DYNAMIC_LIBC)
@@ -214,6 +225,26 @@ __libc_environment_unlock(
 }
 
 /*
+ * Takes the lock over the state of system().
+ */
+void
+__libc_system_lock(
+	void)
+{
+	word_lock(&system_lock);
+}
+
+/*
+ * Releases the lock over the state of system().
+ */
+void
+__libc_system_unlock(
+	void)
+{
+	word_unlock(&system_lock);
+}
+
+/*
  * Implements the stdio thread token operation.
  */
 uintptr_t
@@ -262,6 +293,38 @@ __pthread_cancel_enabled(
 
 	/* Returns the computed result. */
 	return tcb != NULL && tcb->cancel_state == PTHREAD_CANCEL_ENABLE;
+}
+
+/*
+ * Reports whether a wait for a child may end on a cancellation: another thread
+ * may exist to cancel the caller, and the caller has cancellation enabled.
+ *
+ * Unlike __pthread_cancel_enabled() it registers no thread, since waitpid() may
+ * be called from a signal handler and in a program of one thread.
+ */
+int
+__pthread_wait_cancelable(
+	void)
+{
+	struct pthread_tcb *tcb;
+	uint32_t created;
+
+	/* Before the first pthread_create() no other thread can cancel the caller. */
+	created = __atomic_load_n(&threads_created, __ATOMIC_ACQUIRE);
+	if (created == 0U)
+		return 0;
+
+	/* A thread the library does not know cannot be cancelled. */
+	tcb = self_tcb();
+	if (tcb == NULL)
+		return 0;
+
+	/* A caller which disabled cancellation must not see the wait end for it. */
+	if (tcb->cancel_state != PTHREAD_CANCEL_ENABLE)
+		return 0;
+
+	/* Succeeded: the wait may end on a cancellation. */
+	return 1;
 }
 
 /*
@@ -826,6 +889,9 @@ __pthread_fork_prepare(
 		if (atfork_handlers[index - 1U].prepare != NULL)
 			atfork_handlers[index - 1U].prepare();
 	}
+
+	/* Keeps system() from changing its signals until the process is copied. */
+	word_lock(&system_lock);
 }
 
 /*
@@ -836,6 +902,9 @@ __pthread_fork_parent(
 	void)
 {
 	unsigned index;
+
+	/* Lets system() go on in the other threads. */
+	word_unlock(&system_lock);
 
 	/* Process each remaining element. */
 	for (index = 0; index < atfork_active_count; index++) {
@@ -887,6 +956,11 @@ __pthread_fork_child(
 	} else {
 		tcb_list = NULL;
 	}
+
+	/* Forgets the commands of system() the parent runs: this process waits for none. */
+	if (__libc_system_fork_child != NULL)
+		__libc_system_fork_child();
+	system_lock = 0;
 
 	/* Process each remaining element. */
 	for (index = 0; index < count; index++) {

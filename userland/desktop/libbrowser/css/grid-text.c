@@ -58,7 +58,35 @@ static int grid_text_flow_sizes(const struct grid_text_split *split, int side, s
 static int grid_text_template_side(const struct grid_text_split *split, int part, struct wb_units *out, int *found);
 
 /*
- * Writes an identifier as CSSOM serializes one.
+ * Writes an identifier as CSSOM serializes one (css_serialize_ident_units).
+ */
+int
+css_serialize_ident(
+	const struct vm_string *name,
+	struct wb_units *out)
+{
+	struct wb_units text;
+	uint16_t unit;
+	size_t index;
+	int error;
+
+	/* The string's units, whichever way it holds them. */
+	wb_units_init(&text);
+	error = 0;
+	for (index = 0; error == 0 && index < name->length; index++) {
+		unit = vm_string_at(name, index);
+		error = wb_units_append(&text, &unit, 1);
+	}
+
+	/* Writes them. */
+	if (error == 0)
+		error = css_serialize_ident_units(text.data, text.length, out);
+	wb_units_release(&text);
+	return error;
+}
+
+/*
+ * Writes an identifier given as UTF-16 units as CSSOM serializes one.
  *
  * NUL becomes U+FFFD; a control character, and a digit that starts the
  * identifier or follows its starting hyphen, are escaped as a code point;
@@ -66,8 +94,9 @@ static int grid_text_template_side(const struct grid_text_split *split, int part
  * escaped with a backslash.
  */
 int
-css_serialize_ident(
-	const struct vm_string *name,
+css_serialize_ident_units(
+	const uint16_t *units,
+	size_t length,
 	struct wb_units *out)
 {
 	char escape[16];
@@ -80,10 +109,10 @@ css_serialize_ident(
 
 	/* Each character, looking back at the first. */
 	first = 0;
-	if (name->length > 0)
-		first = vm_string_at(name, 0);
-	for (index = 0; index < name->length; index++) {
-		unit = vm_string_at(name, index);
+	if (length > 0)
+		first = units[0];
+	for (index = 0; index < length; index++) {
+		unit = units[index];
 
 		/* NUL becomes the replacement character. */
 		if (unit == 0) {
@@ -111,7 +140,7 @@ css_serialize_ident(
 		}
 
 		/* A hyphen alone is escaped. */
-		if (index == 0 && unit == '-' && name->length == 1) {
+		if (index == 0 && unit == '-' && length == 1) {
 			error = grid_text_ascii("\\-", out);
 			if (error != 0)
 				return error;

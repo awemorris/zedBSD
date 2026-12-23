@@ -1378,6 +1378,7 @@ static int
 surface_commit(
 	struct kwl_object *surface)
 {
+	int logged;
 	struct kwl_object *role;
 	struct kwl_object *previous;
 	struct kwl_server *server;
@@ -1517,7 +1518,8 @@ surface_commit(
 	}
 
 	/* Names the commit when the per-frame lines were asked for (with the image it replaces, 0 for none). */
-	if (server->log_frames && attached && surface->pending != NULL) {
+	logged = kwl_log_frames(server);
+	if (logged && attached && surface->pending != NULL) {
 		replaced = 0U;
 		if (surface->queued != NULL)
 			replaced = surface->queued->id;
@@ -1564,6 +1566,7 @@ static void
 surface_drop_imageless(
 	struct kwl_object *surface)
 {
+	int logged;
 	struct kwl_object *buffer;
 	unsigned index;
 
@@ -1582,7 +1585,8 @@ surface_drop_imageless(
 	surface->acquire_count = 0;
 
 	/* Names the withdrawal when the per-frame lines were asked for. */
-	if (surface->client->server->log_frames)
+	logged = kwl_log_frames(surface->client->server);
+	if (logged)
 		printf("KWL COMMIT_NO_IMAGE client=%llu surface=%u buffer=%u\n", (unsigned long long)surface->client->number, surface->id, buffer->id);
 
 	/*
@@ -2197,7 +2201,7 @@ kwl_window_send_configure(
 		return error;
 
 	/* Succeeded. */
-	printf("KWL CONFIGURE client=%llu surface=%u serial=%u width=%u height=%u fullscreen=%u\n", (unsigned long long)surface->client->number, surface->id, surface->configure_serial, configure[0], configure[1], surface->fullscreen);
+	printf("KWL CONFIGURE client=%llu surface=%u width=%u height=%u fullscreen=%u\n", (unsigned long long)surface->client->number, surface->id, configure[0], configure[1], surface->fullscreen);
 	return 0;
 }
 

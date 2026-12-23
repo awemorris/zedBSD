@@ -18,6 +18,8 @@
 
 #include "files.h"
 
+#include "userland/desktop/typed-log.h"
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -216,6 +218,8 @@ fm_search_load(
 	int folder_entry;
 	int keep;
 	int error;
+	char room[TYPED_LOG_ROOM];
+	const char *said;
 
 	/* The place. */
 	location = &tab->history[tab->history_index].location;
@@ -230,7 +234,8 @@ fm_search_load(
 		if (base[0] == '\0')
 			base = app->home;
 		fm_search_start(&app->search, location->path, base, app->show_hidden);
-		fm_log("SEARCH start query=%s base=%s", location->path, base);
+		said = typed_log_text(room, location->path);
+		fm_log("SEARCH start query=%s base=%s", said, base);
 		return;
 	}
 
@@ -295,6 +300,8 @@ search_finish(
 {
 	char folder[FM_PATH_MAX];
 	size_t index;
+	char room[TYPED_LOG_ROOM];
+	const char *said;
 
 	/* Each result's folder shown from the home folder (~/...). */
 	for (index = 0; index < tab->listing.count; index++) {
@@ -307,7 +314,8 @@ search_finish(
 
 	/* The results in the window's order. */
 	fm_dir_sort(&tab->listing, app->sort, app->sort_reverse);
-	fm_log("SEARCH done query=%s results=%lu visited=%lu", tab->history[tab->history_index].location.path, (unsigned long)tab->listing.count, app->search.visited);
+	said = typed_log_text(room, tab->history[tab->history_index].location.path);
+	fm_log("SEARCH done query=%s results=%lu visited=%lu", said, (unsigned long)tab->listing.count, app->search.visited);
 }
 
 /* Writes a folder as the window shows where an item is: under the home folder as ~/..., else as it is. */

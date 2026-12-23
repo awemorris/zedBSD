@@ -77,18 +77,21 @@ for which in none 0 1 2 01 02 12 012; do
 		report "-c $kind, closed: $which" "2: a d d/x " \
 		    "$status: $("$TAR" -t -f "new-$which.$kind" 2>&1 | tr '\n' ' ')"
 
-		# Extracted from the file.
+		# Extracted from the file, whatever becomes of the names of -v.
+		want=0
+		case $which in *1*) want=2 ;; esac
 		mkdir -p "x-$which-$kind"
 		status=0
 		closed "$which" "$TAR" -x -v -f "good.$kind" -C "x-$which-$kind" >out 2>err || status=$?
-		report "-x $kind, closed: $which" "0: a d/x" \
+		report "-x $kind, closed: $which" "$want: a d/x" \
 		    "$status: $(cat "x-$which-$kind/a" 2>&1) $(cat "x-$which-$kind/d/x" 2>&1)"
 
-		# Listed, where the names have somewhere to go.
-		case $which in *1*) continue ;; esac
+		# Listed, which fails when the names have nowhere to go.
+		names="a d d/x "
+		case $which in *1*) names= ;; esac
 		status=0
 		closed "$which" "$TAR" -t -f "good.$kind" >out 2>err || status=$?
-		report "-t $kind, closed: $which" "0: a d d/x " "$status: $(tr '\n' ' ' <out)"
+		report "-t $kind, closed: $which" "$want: $names" "$status: $(tr '\n' ' ' <out)"
 	done
 
 	# pax names the members on standard error.

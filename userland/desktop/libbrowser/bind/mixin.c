@@ -15,6 +15,7 @@
 #include "bind/internal.h"
 
 #include <errno.h>
+#include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
 
@@ -583,6 +584,101 @@ bind_get_elements_by_tag_name(
 
 	/* The collection looks at the tree each time it is read. */
 	status = bind_collection_tag_name(realm, root, name, lower, result);
+
+cleanup:
+	/* No temporary query root outlives this native call. */
+	while (registered != 0) {
+		registered--;
+		vm_heap_remove_root(realm->heap, &roots[registered]);
+	}
+
+	/* A failed conversion or allocation never reports a collection. */
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the caller owns the live collection. */
+	return 0;
+}
+
+/*
+ * Reports the live collection of descendant elements of a namespace and a
+ * local name, either of which "*" stands for all of
+ * (getElementsByTagNameNS).
+ */
+int
+bind_get_elements_by_tag_name_ns(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_node *root;
+	struct vm_string *space;
+	struct vm_string *local;
+	struct vm_cell *roots[3];
+	const char *receiver;
+	char message[160];
+	vm_value value;
+	unsigned index;
+	unsigned registered;
+	int status;
+
+	/* The root. */
+	status = bind_this_node(realm, this_value, &root);
+	if (status != 0)
+		return status;
+
+	/* Both arguments are required. */
+	if (count < 2U) {
+		receiver = "Document";
+		if (root->type == DOM_ELEMENT)
+			receiver = "Element";
+		snprintf(message, sizeof(message),
+			 "Failed to execute 'getElementsByTagNameNS' on '%s': 2 arguments required, but only %u present.", receiver, count);
+		status = vm_throw_type_error(realm, message);
+		return status;
+	}
+
+	/* Retain the query strings across the collection allocation. */
+	roots[0] = NULL;
+	if (realm->managed)
+		roots[0] = &realm->cell;
+	roots[1] = NULL;
+	roots[2] = NULL;
+	registered = 0;
+	for (index = 0; index < 3U; index++) {
+		status = vm_heap_add_root(realm->heap, &roots[index]);
+		if (status != 0)
+			goto cleanup;
+
+		/* Only acquired registrations belong to cleanup. */
+		registered++;
+	}
+
+	/* A null or undefined namespace is the empty one, which stands for no namespace. */
+	value = args[0];
+	if (value == VM_VALUE_NULL || value == VM_VALUE_UNDEFINED) {
+		space = vm_atom_from_ascii(realm->heap, "");
+		if (space == NULL) {
+			status = ENOMEM;
+			goto cleanup;
+		}
+	} else {
+		status = bind_to_atom(realm, value, 0, &space);
+		if (status != 0)
+			goto cleanup;
+	}
+
+	/* The local name keeps its case. */
+	roots[1] = &space->cell;
+	status = bind_to_atom(realm, args[1], 0, &local);
+	if (status != 0)
+		goto cleanup;
+	roots[2] = &local->cell;
+
+	/* The collection looks at the tree each time it is read. */
+	status = bind_collection_namespace_name(realm, root, local, space, result);
 
 cleanup:
 	/* No temporary query root outlives this native call. */

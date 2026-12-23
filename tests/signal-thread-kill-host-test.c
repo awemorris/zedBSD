@@ -95,10 +95,13 @@ UNUSED_STUB(kern_logf);
 UNUSED_STUB(kern_thread_sleep_signal_locked);
 UNUSED_STUB(process0);
 UNUSED_STUB(process_find_next_ref);
+UNUSED_STUB(process_pgrp_is_orphaned);
 UNUSED_STUB(process_release);
 UNUSED_STUB(process_stop_current);
 UNUSED_STUB(process_stop_requested);
 UNUSED_STUB(process_timer_notification_complete);
+/* Fails if run: only the return to user mode calls it, which no case here takes. */
+UNUSED_STUB(process_trace_withdraw_current);
 UNUSED_STUB(process_trace_stop);
 UNUSED_STUB(sched_accounting_kernel_enter);
 UNUSED_STUB(sched_accounting_kernel_leave);

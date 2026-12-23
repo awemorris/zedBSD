@@ -613,6 +613,7 @@ jit_bl_begin(
 	error = jit_bl_heads(bl);
 	if (error != 0)
 		return error;
+	vm_masm_far_labels(&bl->masm);
 	error = jit_bl_targets(bl);
 	if (error != 0)
 		return error;

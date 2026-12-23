@@ -77,6 +77,9 @@
 #define PATTERN_MATCHED 1U
 #define PATTERN_USED 2U
 
+/* The characters that make a pattern one fnmatch must compare, not a plain name. */
+#define PATTERN_SPECIALS "*?[\\"
+
 /*
  * The modes of operation, as bits, so that the table of what each option
  * may be used with can name several of them at once.
@@ -94,6 +97,9 @@ enum follow_mode {
 	FOLLOW_OPERANDS,
 	FOLLOW_ALL
 };
+
+/* How many lists the records of files are kept on, by name or i-node number, so that no search goes over all. */
+#define RECORD_LISTS 4096U
 
 struct hard_link {
 	dev_t device;
@@ -169,6 +175,17 @@ struct copy_source {
 };
 
 /*
+ * A pattern operand with no special character, which selects only the name
+ * that is the same bytes, and so can be looked up instead of compared one by
+ * one.  One stands for one operand; the table of them lives while an archive
+ * is read, and points at the operand's own text, which outlives the table.
+ */
+struct literal_pattern {
+	const char *name;
+	int index;
+};
+
+/*
  * What the extension headers before a member say about it.
  *
  * A pax extended header (type x) or a GNU long name header (type L or K)
@@ -201,12 +218,14 @@ struct member_metadata {
 /*
  * A directory extracted, whose metadata waits for the end of the archive:
  * the members created in it afterwards would change its time, and a mode
- * without write permission would keep them from being created.
+ * without write permission would keep them from being created.  An entry is on
+ * the list of all of them, and on that of the names with its hash.
  */
 struct deferred_directory {
 	char *name;
 	struct member_metadata metadata;
 	struct deferred_directory *next;
+	struct deferred_directory *next_of_hash;
 };
 
 /*
@@ -274,11 +293,14 @@ int pattern_is_name;
  */
 unsigned strip_components;
 
-static struct hard_link *links;
+static struct hard_link *links[RECORD_LISTS];
 static struct substitution *substitutions;
 
 /* The directories whose metadata is applied when the archive has been read. */
 static struct deferred_directory *deferred_directories;
+
+/* The same directories by the hash of the name, to find one the archive has again. */
+static struct deferred_directory *deferred_by_hash[RECORD_LISTS];
 
 /* The umask, which a member whose mode bits are not kept is subject to. */
 static mode_t creation_mask;
@@ -292,11 +314,10 @@ static int write_access_times;
 /*
  * Whether a directory is archived as its own entry only (-d), so that the
  * caller's list of names decides every member, and selected from an archive
- * without what lies under it.  It is set while the command
- * line is parsed, stays set for the run, and is zero for tar, which never
- * sets it.
+ * without what lies under it.  pax sets it while the command line is parsed
+ * and keeps it for the run; tar sets it for each operand it archives.
  */
-static int write_no_descent;
+int write_no_descent;
 
 /*
  * Whether the members written carry pax extended headers: the records a
@@ -368,6 +389,12 @@ static size_t output_block_size;
 static uint64_t archive_bytes_written;
 
 /*
+ * How many bytes have been read from archive_file so far.  The end of a
+ * member is found by it when the extraction of the member stops early.
+ */
+static uint64_t archive_bytes_read;
+
+/*
  * Selection by -c: whether the members that no pattern matches are the
  * ones selected.  Set while the command line is parsed.
  */
@@ -385,6 +412,29 @@ static int select_first_only;
  * archive being read and empty (NULL) the rest of the time.
  */
 static unsigned char *pattern_marks;
+
+/*
+ * The pattern operands with no special character, sorted by name and then by
+ * the order they were given, so that the names equal to a part of a member's
+ * name are found by a binary search.  Built with pattern_marks for the archive
+ * being read; NULL the rest of the time.
+ */
+static struct literal_pattern *literal_patterns;
+static int literal_count;
+
+/*
+ * The indexes of the operands that hold a special character, which are compared
+ * with each member by fnmatch.  A name that holds one, as [id] may, is compared
+ * with every member too.  It lives as long as literal_patterns.
+ */
+static int *special_patterns;
+static int special_count;
+
+/*
+ * Whether the user has been told that names lose what is up to their last ..
+ * part.  Set by the first name that does, so that it is said once in a run.
+ */
+static int parents_dropped;
 
 /* Whether each file or member is shown to the user to be renamed (-i). */
 static int rename_interactively;
@@ -425,14 +475,14 @@ static int list_pax_form;
  * The members already in the archive that -u -a appends to, with their
  * times.  Empty unless -u and -a were both given.
  */
-static struct archived_time *archived_times;
+static struct archived_time *archived_times[RECORD_LISTS];
 
 /*
  * The regular files a copy with -l may link to, kept while the copy runs,
  * and the directory the copy was started in, which their names are relative
  * to.  The directory is -1 outside a copy.
  */
-static struct copy_source *copy_sources;
+static struct copy_source *copy_sources[RECORD_LISTS];
 static int copy_source_directory = -1;
 
 static void hold_standard_descriptors(void);
@@ -445,8 +495,14 @@ static int is_own_ancestor(const struct tree_ancestor *ancestors, const struct s
 static char *interactive_name(const char *name);
 static int path_exists(const char *path);
 static int member_is_newer(const char *name, uint64_t modification);
-static int select_member(char *name, char **patterns, int pattern_count);
-static void note_matches(char *name, char **patterns, int pattern_count);
+static int index_patterns(char **patterns, int pattern_count);
+static int compare_literals(const void *first, const void *second);
+static int find_literal(const char *name);
+static size_t without_slashes(const char *name, size_t length);
+static size_t part_above(const char *name, size_t length);
+static int select_member(char *name, char **patterns, int pattern_count, int found);
+static int note_matches(char *name, char **patterns);
+static int mark_literals(char *name);
 static int load_archived_times(void);
 static int load_cpio_times(void);
 static int archive_format_differs(FILE *file, int want_cpio);
@@ -456,6 +512,7 @@ static int next_header(unsigned char *block, struct cpio_member *member, int *fi
 static uint64_t payload_padding(uint64_t length);
 static int file_is_newer_than_archived(const char *name, uint64_t modification);
 static void restore_file_access_time(FILE *input, const struct stat *status);
+static size_t name_list(const char *name, size_t length);
 static int remember_copy_source(const char *member, const char *source, int through_link);
 static int link_copy_source(const char *member);
 static void forget_copy_sources(void);
@@ -489,6 +546,7 @@ static void extract_directory(const char *name, const struct member_metadata *me
 static void defer_directory(const char *name, const struct member_metadata *metadata);
 static void apply_deferred_directories(void);
 static void extract_link(const char *name, const char *linkname, int symbolic, const struct member_metadata *metadata);
+static int same_file(const char *first, const char *second);
 static void extract_fifo(const char *name, const struct member_metadata *metadata);
 static int read_extension(char type, uint64_t size, struct extension *extension);
 static int parse_extension_records(const char *records, size_t length, struct keyword_record **target);
@@ -508,9 +566,11 @@ static char *transform_name(const char *name);
 static char *replace_once(const char *input, const struct substitution *rule, int *matched);
 static size_t pattern_selects(const char *pattern, char *name);
 static int skip_payload(uint64_t length);
+static int skip_to(uint64_t position);
 static int safe_path(const char *path);
 static int extract_regular(const char *path, uint64_t size, const struct member_metadata *metadata);
 static int make_parents(const char *path);
+static int check_parents(const char *path, int create);
 static int remove_existing(const char *path, int directory);
 static void apply_metadata(const char *path, const struct member_metadata *metadata, int symlink);
 static int lookup_user(const char *name, size_t length, uid_t *user);
@@ -914,6 +974,9 @@ main(
 	if (archive_file != stdin && fclose(archive_file) != 0)
 		exit_status = 1;
 
+	/* A list that was not written whole is a failure. */
+	check_standard_output();
+
 	/* Returns the computed result. */
 	return exit_status;
 }
@@ -1262,10 +1325,16 @@ copy_operands(
 	 * its source, which is found from the directory the copy began in.
 	 */
 	copy_source_directory = saved_directory;
-	(void)read_archive(1, NULL, 0);
+	error = read_archive(1, NULL, 0);
 	copy_source_directory = -1;
 	skip_substitutions = 0;
 	forget_copy_sources();
+
+	/* A copy that stopped before the last file is a failure of its own. */
+	if (error < 0)
+		fprintf(stderr, "pax: archive read failed\n");
+	if (error != 0)
+		exit_status = 1;
 
 	/* Handles a failed fchdir operation. */
 	if (fchdir(saved_directory) != 0) {
@@ -1320,13 +1389,38 @@ write_operands(
 /*
  * Reports the name a path is stored under in an archive.
  *
- * The leading slashes and ./ parts are dropped, so the archive extracts
- * relative to wherever it is read; a path of only those is ".".
+ * Everything up to the last .. part, the leading slashes and the leading ./
+ * parts are dropped, so the archive extracts relative to wherever it is read;
+ * a path of only those is ".".  The first name of a run that loses a .. part
+ * is told of on standard error; the exit status does not change by it.
  */
 const char *
 portable_name(
 	const char *name)
 {
+	const char *part;
+	const char *stored;
+	size_t length;
+
+	/* A name with .. in it would not be extracted; what follows the last one stays inside. */
+	stored = name;
+	part = name;
+	while (*part != '\0') {
+		length = strcspn(part, "/");
+		if (length == 2U && part[0] == '.' && part[1] == '.')
+			stored = part + length;
+		part += length;
+		if (*part == '/')
+			part++;
+	}
+
+	/* Files of different directories can come to have one name by this, so it is said once. */
+	if (stored != name && !parents_dropped) {
+		fprintf(stderr, "%s: names are stored without everything up to their last ..\n", program_name);
+		parents_dropped = 1;
+	}
+	name = stored;
+
 	/* Continue while the operation condition remains true. */
 	while (name[0] == '/' || (name[0] == '.' && name[1] == '/'))
 		name += name[0] == '/' ? 1 : 2;
@@ -1377,17 +1471,30 @@ write_standard_input_names(
 
 /*
  * Archives a file under a stored name, and every file under it when it
- * is a directory.
+ * is a directory.  The slashes after the stored name are not kept.
  */
 int
 write_tree(
 	const char *filesystem_name,
 	const char *stored_name)
 {
+	char *name;
+	size_t length;
 	int error;
 
+	/* A name and the same name with slashes after it are one member's. */
+	length = strlen(stored_name);
+	while (length > 1U && stored_name[length - 1U] == '/')
+		length--;
+	name = strndup(stored_name, length);
+	if (name == NULL) {
+		warn_path("archive", filesystem_name);
+		return -1;
+	}
+
 	/* Walks the operand as the root of its file hierarchy. */
-	error = walk_tree(filesystem_name, stored_name, NULL, 1, 0);
+	error = walk_tree(filesystem_name, name, NULL, 1, 0);
+	free(name);
 
 	/* Reports whether the operand could be archived. */
 	return error;
@@ -1414,6 +1521,7 @@ walk_tree(
 	char *renamed;
 	char *substituted;
 	const char *member_name;
+	const char *separator;
 	size_t fs_length;
 	size_t stored_length;
 	struct stat status;
@@ -1555,6 +1663,14 @@ walk_tree(
 	here.device = status.st_dev;
 	here.inode = status.st_ino;
 	here.parent = ancestors;
+
+	/* An operand may end with a slash, which the names under it do not repeat. */
+	separator = "/";
+	fs_length = strlen(filesystem_name);
+	if (filesystem_name[fs_length - 1U] == '/')
+		separator = "";
+
+	/* Archives each file of the directory. */
 	while ((entry = readdir(directory)) != NULL) {
 		/* Selects the matching value. */
 		if (!strcmp(entry->d_name, ".") || !strcmp(entry->d_name, ".."))
@@ -1571,8 +1687,8 @@ walk_tree(
 			exit_status = 1;
 			break;
 		}
-		(void)snprintf(child_fs, fs_length, "%s/%s", filesystem_name,
-			       entry->d_name);
+		(void)snprintf(child_fs, fs_length, "%s%s%s", filesystem_name,
+			       separator, entry->d_name);
 		(void)snprintf(child_stored, stored_length, "%s/%s",
 			       stored_name, entry->d_name);
 		(void)walk_tree(child_fs, child_stored, &here, 0, root_device);
@@ -1714,6 +1830,33 @@ warn_path(
 }
 
 /*
+ * Pushes out what was written to standard output.  When some of it could not
+ * be written, now or earlier, reports it and records the failure in the exit
+ * status.
+ */
+void
+check_standard_output(
+	void)
+{
+	int failed;
+	int error;
+
+	/* Writes what the stream still holds. */
+	error = fflush(stdout);
+	if (error != 0) {
+		warn_path("write", "standard output");
+		return;
+	}
+
+	/* A write that failed earlier left its mark, though no longer its reason. */
+	failed = ferror(stdout);
+	if (failed) {
+		fprintf(stderr, "%s: standard output was not written whole\n", program_name);
+		exit_status = 1;
+	}
+}
+
+/*
  * Writes one member: its extended header when it needs one, its ustar
  * header, and its contents.
  */
@@ -1820,41 +1963,11 @@ write_member(
 		}
 	}
 
-	/* In the pax format, what the ustar header cannot hold goes in an extended header first. */
-	if (write_extended) {
-		skipped = 0;
-		error = build_member_records(&records, stored_name, link_target, status, (uint64_t)size, &skipped);
-		if (error != 0) {
-			free_record_buffer(&records);
-			warn_path("write archive member", stored_name);
-			return -1;
-		}
-		if (skipped) {
-			free_record_buffer(&records);
-			return -1;
-		}
-		if (records.length != 0) {
-			error = write_extended_header('x', stored_name, status, &records);
-			free_record_buffer(&records);
-			if (error != 0) {
-				warn_path("write archive member", stored_name);
-				return -1;
-			}
-		}
-	}
-
-	/* Handles a failed fill header operation. */
-	clip_header_numbers = write_extended;
-	error = fill_header(&header, name_in_header, status, type, link_in_header, size);
-	clip_header_numbers = 0;
-	if (error != 0) {
-		warn_path("archive name", stored_name);
-
-		/* Reports operation failure. */
-		return -1;
-	}
-
-	/* The contents of a regular file, and of a hard link when -o linkdata asks for them. */
+	/*
+	 * The contents of a regular file, and of a hard link when -o linkdata
+	 * asks for them.  All that can leave the member out comes before the
+	 * first write: an extended header alone would be the next member's.
+	 */
 	copies_contents = type == '0' || (type == '1' && size != 0);
 	if (copies_contents) {
 		input = fopen(filesystem_name, "rb");
@@ -1868,20 +1981,45 @@ write_member(
 		}
 	}
 
+	/* In the pax format, what the ustar header cannot hold goes in an extended header. */
+	if (write_extended) {
+		skipped = 0;
+		error = build_member_records(&records, stored_name, link_target, status, (uint64_t)size, &skipped);
+		if (error != 0) {
+			warn_path("write archive member", stored_name);
+			goto failed;
+		}
+		if (skipped)
+			goto failed;
+	}
+
+	/* Handles a failed fill header operation. */
+	clip_header_numbers = write_extended;
+	error = fill_header(&header, name_in_header, status, type, link_in_header, size);
+	clip_header_numbers = 0;
+	if (error != 0) {
+		warn_path("archive name", stored_name);
+		goto failed;
+	}
+
+	/* The extended header comes before the member it is for. */
+	if (records.length != 0) {
+		error = write_extended_header('x', stored_name, status, &records);
+		if (error != 0) {
+			warn_path("write archive member", stored_name);
+			goto failed;
+		}
+	}
+
 	/* Handles a failed write all operation. */
 	if (write_all(archive_file, &header, sizeof(header)) != 0 ||
 	    (input != NULL &&
-	     copy_stream(input, archive_file, (uint64_t)size) != 0) ||
+	     copy_file_contents(input, stored_name, (uint64_t)size) != 0) ||
 	    pad_output((uint64_t)size) != 0) {
 		warn_path("write archive member", stored_name);
-
-		/* Handles the input availability. */
-		if (input != NULL)
-			fclose(input);
-
-		/* Reports operation failure. */
-		return -1;
+		goto failed;
 	}
+	free_record_buffer(&records);
 
 	/* With -t, reading the file does not leave a mark on its access time. */
 	if (input != NULL && restore_access_time)
@@ -1902,6 +2040,13 @@ write_member(
 
 	/* Reports successful completion. */
 	return 0;
+
+failed:
+	/* Failed, and reported: gives back what the member held. */
+	free_record_buffer(&records);
+	if (input != NULL)
+		fclose(input);
+	return -1;
 }
 
 /*
@@ -2316,6 +2461,7 @@ remember_copy_source(
 	int through_link)
 {
 	struct copy_source *entry;
+	size_t list;
 
 	/* Allocates the record. */
 	entry = malloc(sizeof(*entry));
@@ -2337,10 +2483,11 @@ remember_copy_source(
 		return -1;
 	}
 
-	/* Puts the record at the head of the list. */
+	/* Puts the record at the head of its list. */
+	list = name_list(member, strlen(member));
 	entry->through_link = through_link;
-	entry->next = copy_sources;
-	copy_sources = entry;
+	entry->next = copy_sources[list];
+	copy_sources[list] = entry;
 
 	/* Succeeded: the member's source is known. */
 	return 0;
@@ -2357,6 +2504,7 @@ link_copy_source(
 	const char *member)
 {
 	const struct copy_source *entry;
+	size_t list;
 	int different;
 	int flags;
 	int error;
@@ -2366,7 +2514,8 @@ link_copy_source(
 		return 0;
 
 	/* Finds the source the member came from. */
-	for (entry = copy_sources; entry != NULL; entry = entry->next) {
+	list = name_list(member, strlen(member));
+	for (entry = copy_sources[list]; entry != NULL; entry = entry->next) {
 		different = strcmp(entry->member, member);
 		if (different == 0)
 			break;
@@ -2407,14 +2556,17 @@ forget_copy_sources(
 	void)
 {
 	struct copy_source *entry;
+	size_t list;
 
-	/* Releases each record. */
-	while (copy_sources != NULL) {
-		entry = copy_sources;
-		copy_sources = entry->next;
-		free(entry->member);
-		free(entry->source);
-		free(entry);
+	/* Releases each record of each list. */
+	for (list = 0; list < RECORD_LISTS; list++) {
+		while (copy_sources[list] != NULL) {
+			entry = copy_sources[list];
+			copy_sources[list] = entry->next;
+			free(entry->member);
+			free(entry->source);
+			free(entry);
+		}
 	}
 }
 
@@ -2431,6 +2583,7 @@ load_archived_times(
 	struct extension extension;
 	struct tar_header *header;
 	struct archived_time *entry;
+	size_t list;
 	uint64_t size;
 	uint64_t mode;
 	uint64_t mtime;
@@ -2532,8 +2685,9 @@ load_archived_times(
 		/* Keeps the member's name and time. */
 		entry->name = raw_name;
 		entry->modification = mtime;
-		entry->next = archived_times;
-		archived_times = entry;
+		list = name_list(entry->name, strlen(entry->name));
+		entry->next = archived_times[list];
+		archived_times[list] = entry;
 
 		/* Passes over the member's body. */
 		error = skip_payload(size);
@@ -2553,6 +2707,7 @@ load_cpio_times(
 {
 	struct cpio_member member;
 	struct archived_time *entry;
+	size_t list;
 	int result;
 	int error;
 
@@ -2580,8 +2735,9 @@ load_cpio_times(
 		/* Keeps the member's name and time. */
 		entry->name = member.name;
 		entry->modification = member.mtime;
-		entry->next = archived_times;
-		archived_times = entry;
+		list = name_list(entry->name, strlen(entry->name));
+		entry->next = archived_times[list];
+		archived_times[list] = entry;
 		free(member.linkname);
 
 		/* Passes over the member's contents. */
@@ -2633,12 +2789,14 @@ file_is_newer_than_archived(
 	uint64_t modification)
 {
 	const struct archived_time *entry;
+	size_t list;
 	int different;
 	int found;
 
 	/* A member of the name that is not older than the file keeps the file out. */
 	found = 0;
-	for (entry = archived_times; entry != NULL; entry = entry->next) {
+	list = name_list(name, strlen(name));
+	for (entry = archived_times[list]; entry != NULL; entry = entry->next) {
 		different = strcmp(entry->name, name);
 		if (different == 0 && entry->modification >= modification)
 			found = 1;
@@ -2660,7 +2818,7 @@ known_link(
 	struct hard_link *entry;
 
 	/* Process each linked entry. */
-	for (entry = links; entry != NULL; entry = entry->next) {
+	for (entry = links[status->st_ino % RECORD_LISTS]; entry != NULL; entry = entry->next) {
 		/* Handles the entry condition. */
 		if (entry->device == status->st_dev &&
 		    entry->inode == status->st_ino)
@@ -3000,6 +3158,61 @@ copy_stream(
 	return 0;
 }
 
+/*
+ * Writes the contents of a file that is archived with the size its header
+ * tells.  When the file ends before that (it was cut short in the meantime)
+ * or cannot be read, that is reported, and zeros stand for the rest: the next
+ * member has to begin where the header says.  Returns 0, or -1 when the
+ * archive cannot be written.
+ */
+int
+copy_file_contents(
+	FILE *input,
+	const char *name,
+	uint64_t length)
+{
+	unsigned char buffer[16384];
+	size_t wanted;
+	size_t count;
+	int cut_short;
+	int failed;
+	int error;
+
+	/* Each piece, of the file as long as it has any. */
+	cut_short = 0;
+	while (length != 0) {
+		wanted = sizeof(buffer);
+		if (length < wanted)
+			wanted = (size_t)length;
+		count = 0;
+		if (!cut_short)
+			count = fread(buffer, 1, wanted, input);
+
+		/* The first piece that is not whole tells that the file is not. */
+		if (count < wanted && !cut_short) {
+			failed = ferror(input);
+			if (failed) {
+				warn_path("read", name);
+			} else {
+				fprintf(stderr, "%s: %s: the file shrank by %llu bytes, which are zeros in the archive\n",
+					program_name, name, (unsigned long long)(length - count));
+				exit_status = 1;
+			}
+			cut_short = 1;
+		}
+
+		/* Zeros take the place of what is missing. */
+		memset(buffer + count, 0, wanted - count);
+		error = write_all(archive_file, buffer, wanted);
+		if (error != 0)
+			return -1;
+		length -= wanted;
+	}
+
+	/* Succeeded: the archive has as many bytes as the header tells. */
+	return 0;
+}
+
 /* Supports the read all operation. */
 int
 read_all(
@@ -3024,6 +3237,10 @@ read_all(
 			/* Returns the computed result. */
 			return function_result;
 		}
+
+		/* What comes from the archive is counted, for the end of the member read. */
+		if (file == archive_file)
+			archive_bytes_read += (uint64_t)count;
 		cursor += count;
 		length -= count;
 	}
@@ -3091,8 +3308,8 @@ remember_link(
 	}
 	entry->device = status->st_dev;
 	entry->inode = status->st_ino;
-	entry->next = links;
-	links = entry;
+	entry->next = links[status->st_ino % RECORD_LISTS];
+	links[status->st_ino % RECORD_LISTS] = entry;
 
 	/* Reports successful completion. */
 	return 0;
@@ -3167,6 +3384,7 @@ read_archive(
 	size_t length;
 	int result;
 	int index;
+	int error;
 
 	/* The umask applies to the mode bits of a member that does not keep them. */
 	creation_mask = umask(0);
@@ -3185,6 +3403,14 @@ read_archive(
 		length = strlen(patterns[index]);
 		while (length > 1U && patterns[index][length - 1U] == '/')
 			patterns[index][--length] = '\0';
+	}
+
+	/* Sorts out the patterns that can be looked up from those that must be matched. */
+	error = index_patterns(patterns, pattern_count);
+	if (error != 0) {
+		free(pattern_marks);
+		pattern_marks = NULL;
+		return -1;
 	}
 
 	/*
@@ -3209,6 +3435,12 @@ read_archive(
 	/* What the archive left behind is no longer needed. */
 	free(pattern_marks);
 	pattern_marks = NULL;
+	free(literal_patterns);
+	literal_patterns = NULL;
+	literal_count = 0;
+	free(special_patterns);
+	special_patterns = NULL;
+	special_count = 0;
 	free_records(&archive_global_records);
 	free_records(&current_records);
 	return result;
@@ -3325,6 +3557,7 @@ read_members(
 	int safe;
 	int result;
 	int error;
+	int found;
 	unsigned char block[BLOCK_SIZE];
 	int saw_zero;
 	int first_header;
@@ -3424,7 +3657,7 @@ read_members(
 		overlay_owner_records(header);
 
 		/* A pattern the member matches is not missing, whatever happens to the member. */
-		note_matches(name, patterns, pattern_count);
+		found = note_matches(name, patterns);
 
 		/*
 		 * Selects the member by the name the archive holds: by the patterns as
@@ -3438,7 +3671,7 @@ read_members(
 
 		/* A member that -u leaves out is not offered to the patterns. */
 		if (newer)
-			selected = select_member(name, patterns, pattern_count);
+			selected = select_member(name, patterns, pattern_count, found);
 
 		/*
 		 * Drops the leading components --strip-components asks to drop,
@@ -3617,8 +3850,10 @@ extract_member(
 	uint64_t size,
 	const struct member_metadata *metadata)
 {
+	uint64_t member_end;
 	int error;
 	int linked;
+	int ended;
 
 	/* A regular file (7, contiguous, is one too) is its body; nothing else has one worth reading. */
 	if (type == '0' || type == '\0' || type == '7') {
@@ -3636,19 +3871,23 @@ extract_member(
 			return 0;
 		}
 
-		/* Extracts the file from the archive. */
+		/*
+		 * Extracts the file from the archive.  One that cannot be is
+		 * reported, but not when the archive ends in it: there is no error
+		 * number for that, and the caller tells of the archive.
+		 */
+		member_end = archive_bytes_read + size + payload_padding(size);
 		error = extract_regular(name, size, metadata);
-		if (error != 0) {
+		ended = feof(archive_file);
+		if (error != 0 && !ended)
 			warn_path("extract", name);
-			return -1;
-		}
 
-		/* Skips the padding after the body. */
-		error = consume_padding(size);
+		/* Passes over the padding, and what is left of the body of a file that failed. */
+		error = skip_to(member_end);
 		if (error != 0)
 			return -1;
 
-		/* Succeeded: the file is written. */
+		/* Succeeded: the archive stands at the next member. */
 		return 0;
 	}
 
@@ -3722,13 +3961,53 @@ extract_directory(
 	defer_directory(name, metadata);
 }
 
-/* Remembers a directory whose metadata is applied after the last member. */
+/* Tells which of the lists of records a name of a length belongs to. */
+static size_t
+name_list(
+	const char *name,
+	size_t length)
+{
+	size_t index;
+	unsigned hash;
+
+	/* Every byte of the name counts. */
+	hash = 0;
+	for (index = 0; index < length; index++)
+		hash = hash * 31U + (unsigned char)name[index];
+
+	/* Reports the list of that number. */
+	return hash % RECORD_LISTS;
+}
+
+/*
+ * Remembers a directory whose metadata is applied after the last member.  One
+ * that the archive has again keeps its place, with the metadata it has last.
+ */
 static void
 defer_directory(
 	const char *name,
 	const struct member_metadata *metadata)
 {
 	struct deferred_directory *entry;
+	struct deferred_directory **list;
+	size_t length;
+	int different;
+
+	/* The name without a ./ before it or a slash after it, and the list it belongs to. */
+	name = portable_name(name);
+	length = strlen(name);
+	while (length > 1 && name[length - 1] == '/')
+		length--;
+	list = &deferred_by_hash[name_list(name, length)];
+
+	/* A directory that is there again gets the later metadata. */
+	for (entry = *list; entry != NULL; entry = entry->next_of_hash) {
+		different = strncmp(entry->name, name, length);
+		if (different == 0 && entry->name[length] == '\0') {
+			entry->metadata = *metadata;
+			return;
+		}
+	}
 
 	/* The entry, with its own copy of the name. */
 	entry = malloc(sizeof(*entry));
@@ -3738,7 +4017,7 @@ defer_directory(
 	}
 
 	/* The name, which the archive's buffers do not keep. */
-	entry->name = strdup(name);
+	entry->name = strndup(name, length);
 	if (entry->name == NULL) {
 		free(entry);
 		warn_path("mkdir", name);
@@ -3749,12 +4028,15 @@ defer_directory(
 	entry->metadata = *metadata;
 	entry->next = deferred_directories;
 	deferred_directories = entry;
+	entry->next_of_hash = *list;
+	*list = entry;
 }
 
 /*
  * Gives each directory extracted its metadata, now that no member will be
  * created in it.  A name that is no longer a directory (a later member
- * replaced it) is left alone.
+ * replaced it), or that a link leads to by now, is left alone without a word:
+ * what is there is not what was extracted, and may be outside the destination.
  */
 static void
 apply_deferred_directories(
@@ -3765,11 +4047,16 @@ apply_deferred_directories(
 	int is_directory;
 	int error;
 
+	/* No more members come, so none is looked for. */
+	memset(deferred_by_hash, 0, sizeof(deferred_by_hash));
+
 	/* Each directory, the last extracted first. */
 	while (deferred_directories != NULL) {
 		entry = deferred_directories;
 		deferred_directories = entry->next;
-		error = lstat(entry->name, &status);
+		error = check_parents(entry->name, 0);
+		if (error == 0)
+			error = lstat(entry->name, &status);
 		is_directory = 0;
 		if (error == 0)
 			is_directory = S_ISDIR(status.st_mode);
@@ -3785,7 +4072,8 @@ apply_deferred_directories(
  * A symbolic link holds its target as the archive gives it (absolute, or
  * with .. in it): nothing is extracted through a link, as make_parents
  * refuses a link among the parents.  A hard link names another member, so
- * its target must stay inside the destination.
+ * its target must stay inside the destination, and is not looked for through
+ * a link either; a target that is itself a symbolic link is linked as one.
  */
 static void
 extract_link(
@@ -3794,8 +4082,10 @@ extract_link(
 	int symbolic,
 	const struct member_metadata *metadata)
 {
+	struct stat target;
 	const char *operation;
 	int safe;
+	int linked;
 	int error;
 
 	/* Names the kind of link in any warning. */
@@ -3817,10 +4107,40 @@ extract_link(
 		}
 	}
 
-	/* Makes room for the link. */
+	/* Looks for the target first, and not through a link, so that a wrong one costs no file. */
+	if (!symbolic) {
+		error = check_parents(linkname, 0);
+		if (error == 0)
+			error = lstat(linkname, &target);
+		if (error != 0) {
+			warn_path(operation, name);
+			return;
+		}
+	}
+
+	/* Makes the directories above the link. */
 	error = make_parents(name);
-	if (error == 0)
-		error = remove_existing(name, 0);
+	if (error != 0) {
+		warn_path(operation, name);
+		return;
+	}
+
+	/* A hard link that is there already stays: making room for it would take its file away. */
+	if (!symbolic) {
+		linked = same_file(linkname, name);
+		if (linked)
+			return;
+
+		/* A directory has only the one name, so nothing makes way for another. */
+		if (S_ISDIR(target.st_mode)) {
+			errno = EPERM;
+			warn_path(operation, name);
+			return;
+		}
+	}
+
+	/* Makes room for the link. */
+	error = remove_existing(name, 0);
 	if (error != 0) {
 		warn_path(operation, name);
 		return;
@@ -3830,7 +4150,7 @@ extract_link(
 	if (symbolic) {
 		error = symlink(linkname, name);
 	} else {
-		error = link(linkname, name);
+		error = linkat(AT_FDCWD, linkname, AT_FDCWD, name, 0);
 	}
 
 	/* A link that could not be made is reported and passed over. */
@@ -3842,6 +4162,34 @@ extract_link(
 	/* A symbolic link takes the owner and times (it has no mode of its own). */
 	if (symbolic)
 		apply_metadata(name, metadata, 1);
+}
+
+/* Tells whether two names are of one file, a symbolic link itself counting. */
+static int
+same_file(
+	const char *first,
+	const char *second)
+{
+	struct stat first_status;
+	struct stat second_status;
+	int error;
+
+	/* A name of nothing is not a name of the other's file. */
+	error = lstat(first, &first_status);
+	if (error != 0)
+		return 0;
+	error = lstat(second, &second_status);
+	if (error != 0)
+		return 0;
+
+	/* A file is known by its device and its number there. */
+	if (first_status.st_dev != second_status.st_dev)
+		return 0;
+	if (first_status.st_ino != second_status.st_ino)
+		return 0;
+
+	/* Succeeded: the names are of one file. */
+	return 1;
 }
 
 /* Creates a fifo member in place of whatever is there. */
@@ -4158,6 +4506,22 @@ take_extension(
 		return -1;
 	}
 
+	/*
+	 * A size record is the true length of a body the octal field cannot
+	 * hold.  Without a length there could be of a file, the next member
+	 * cannot be found; an empty record leaves the field in effect.
+	 */
+	record = find_record(current_records, "size");
+	if (record != NULL && record->value_length != 0) {
+		error = parse_decimal(record->value, record->value_length, &value);
+		if (error != 0 || value > INT64_MAX) {
+			fprintf(stderr, "%s: corrupt extended header\n", program_name);
+			clear_extension(extension);
+			return -1;
+		}
+		*size = value;
+	}
+
 	/* A path record replaces the ustar prefix and name, and the long name of GNU tar. */
 	*raw_name = NULL;
 	record = find_record(current_records, "path");
@@ -4184,14 +4548,6 @@ take_extension(
 		extension->linkpath = NULL;
 	} else {
 		*linkname = header_linkname(header);
-	}
-
-	/* A size record is the true length of a body the octal field cannot hold. */
-	record = find_record(current_records, "size");
-	if (record != NULL) {
-		error = parse_decimal(record->value, record->value_length, &value);
-		if (error == 0)
-			*size = value;
 	}
 
 	/* A time record may carry a fraction; whole seconds are all this reader keeps. */
@@ -4653,16 +5009,14 @@ pattern_selects(
 	int different;
 
 	/* A name that differs before the first special character is not selected; most end here. */
-	length = strcspn(pattern, "*?[\\");
+	length = strcspn(pattern, PATTERN_SPECIALS);
 	different = strncmp(pattern, name, length);
 	if (different != 0)
 		return 0;
 
 	/* Compares the whole name, then each directory above it, without the slashes after them. */
-	length = strlen(name);
+	length = without_slashes(name, strlen(name));
 	for (;;) {
-		while (length > 1U && name[length - 1U] == '/')
-			length--;
 		ended = name[length];
 		name[length] = '\0';
 		different = fnmatch(pattern, name, 0);
@@ -4672,16 +5026,168 @@ pattern_selects(
 		if (different == 0)
 			return length;
 
-		/* With -d what lies under a directory is not selected by its name. */
-		if (write_no_descent)
-			return 0;
-
-		/* Goes back to the slash after the directory the part is in; the root is no such directory. */
-		while (length > 0 && name[length - 1U] != '/')
-			length--;
-		if (length <= 1U)
+		/* Goes on to the directory the part is in, when there is one to compare. */
+		length = part_above(name, length);
+		if (length == 0)
 			return 0;
 	}
+}
+
+/* Cuts a length of a name to end before the slashes after it, but not to nothing. */
+static size_t
+without_slashes(
+	const char *name,
+	size_t length)
+{
+	/* A name that is one slash stays one. */
+	while (length > 1U && name[length - 1U] == '/')
+		length--;
+
+	/* The length of the part that is compared. */
+	return length;
+}
+
+/*
+ * Tells the length of the directory that a part of a name is in, which is
+ * what is compared after that part, or 0 when there is none to compare.
+ */
+static size_t
+part_above(
+	const char *name,
+	size_t length)
+{
+	/* With -d what lies under a directory is not selected by its name. */
+	if (write_no_descent)
+		return 0;
+
+	/* Goes back to the slash after the directory the part is in; the root is no such directory. */
+	while (length > 0 && name[length - 1U] != '/')
+		length--;
+	if (length <= 1U)
+		return 0;
+
+	/* The directory's own name, without the slashes after it. */
+	length = without_slashes(name, length);
+	return length;
+}
+
+/*
+ * Makes the tables that the names of a run of members are looked up in: the
+ * patterns without special characters sorted, the others by their index.
+ * Returns 0, or -1 when there is not the memory.
+ */
+static int
+index_patterns(
+	char **patterns,
+	int pattern_count)
+{
+	const char *special;
+	int index;
+
+	/* With no pattern there is nothing to look up. */
+	literal_patterns = NULL;
+	literal_count = 0;
+	special_patterns = NULL;
+	special_count = 0;
+	if (pattern_count == 0)
+		return 0;
+
+	/* Each table is as large as the patterns could make it. */
+	literal_patterns = calloc((size_t)pattern_count, sizeof(*literal_patterns));
+	if (literal_patterns == NULL)
+		return -1;
+
+	/* The second table, for the patterns that fnmatch compares. */
+	special_patterns = calloc((size_t)pattern_count, sizeof(*special_patterns));
+	if (special_patterns == NULL) {
+		free(literal_patterns);
+		literal_patterns = NULL;
+		return -1;
+	}
+
+	/* Puts each pattern in the table that its characters call for. */
+	for (index = 0; index < pattern_count; index++) {
+		/* An empty pattern matches no name; it is left out, and reported as not found. */
+		if (patterns[index][0] == '\0')
+			continue;
+
+		/* A pattern with a special character is matched member by member. */
+		special = strpbrk(patterns[index], PATTERN_SPECIALS);
+		if (special != NULL) {
+			special_patterns[special_count] = index;
+			special_count++;
+			continue;
+		}
+
+		/* A plain name is looked up. */
+		literal_patterns[literal_count].name = patterns[index];
+		literal_patterns[literal_count].index = index;
+		literal_count++;
+	}
+
+	/* Sorts the plain names, so that the equal ones lie together. */
+	qsort(literal_patterns, (size_t)literal_count, sizeof(*literal_patterns), compare_literals);
+
+	/* Succeeded: the tables hold every pattern that can match. */
+	return 0;
+}
+
+/* Orders two plain patterns by their bytes, then by the order they were given. */
+static int
+compare_literals(
+	const void *first,
+	const void *second)
+{
+	const struct literal_pattern *left;
+	const struct literal_pattern *right;
+	int order;
+
+	/* The two entries compared. */
+	left = first;
+	right = second;
+
+	/* By the bytes, not by the collating order of the locale: only equal names are of interest. */
+	order = strcmp(left->name, right->name);
+	if (order != 0)
+		return order;
+
+	/* Equal names keep the order they were given in. */
+	return left->index - right->index;
+}
+
+/* Tells where the first plain pattern equal to a name lies in the table, or -1. */
+static int
+find_literal(
+	const char *name)
+{
+	int low;
+	int high;
+	int middle;
+	int order;
+
+	/* Halves the table until the first entry that is not before the name. */
+	low = 0;
+	high = literal_count;
+	while (low < high) {
+		middle = low + (high - low) / 2;
+		order = strcmp(literal_patterns[middle].name, name);
+		if (order < 0)
+			low = middle + 1;
+		else
+			high = middle;
+	}
+
+	/* A name after every entry is in no entry. */
+	if (low == literal_count)
+		return -1;
+
+	/* The entry found may be the next name in order. */
+	order = strcmp(literal_patterns[low].name, name);
+	if (order != 0)
+		return -1;
+
+	/* Succeeded: the first of the entries with the name. */
+	return low;
 }
 
 /*
@@ -4689,13 +5195,15 @@ pattern_selects(
  * them.  With none every member is selected.  With -c a member is selected
  * when no pattern selects it.  With -n a pattern selects the first member
  * that matches it and no other, though what lies under a directory it
- * selected still is.  Returns 1 when the member is selected, else 0.
+ * selected still is.  found is what note_matches reported for the name.
+ * Returns 1 when the member is selected, else 0.
  */
 static int
 select_member(
 	char *name,
 	char **patterns,
-	int pattern_count)
+	int pattern_count,
+	int found)
 {
 	size_t length;
 	int index;
@@ -4705,7 +5213,20 @@ select_member(
 	if (pattern_count == 0)
 		return 1;
 
-	/* Looks for a pattern that selects the member. */
+	/*
+	 * Without -n the order of the patterns does not matter, and what
+	 * note_matches found is the answer.  With -c it is the other way round:
+	 * what no pattern selects is what is wanted.
+	 */
+	if (!select_first_only) {
+		if (!select_inverted)
+			return found;
+		if (found)
+			return 0;
+		return 1;
+	}
+
+	/* With -n the patterns are tried in the order they were given. */
 	for (index = 0; index < pattern_count; index++) {
 		/* With -n a pattern that has selected its member, whose name it is now, selects only what lies under it. */
 		if ((pattern_marks[index] & PATTERN_USED) != 0) {
@@ -4721,50 +5242,112 @@ select_member(
 		if (length == 0)
 			continue;
 
-		/* With -c a member a pattern selects is the one left out. */
-		if (select_inverted)
-			return 0;
-
-		/* With -n the name of the member takes the place of the pattern, for the rest of the run. */
-		if (select_first_only) {
-			patterns[index] = strndup(name, length);
-			if (patterns[index] == NULL) {
-				fprintf(stderr, "%s: out of memory\n", program_name);
-				exit(1);
-			}
-			pattern_marks[index] |= PATTERN_USED;
+		/*
+		 * The name of the member takes the place of the pattern, for the rest
+		 * of the run.  The tables note_matches reads keep the operand's own
+		 * text: it was marked for this member before, and stays so.
+		 */
+		patterns[index] = strndup(name, length);
+		if (patterns[index] == NULL) {
+			fprintf(stderr, "%s: out of memory\n", program_name);
+			exit(1);
 		}
+		pattern_marks[index] |= PATTERN_USED;
 
 		/* Succeeded: the pattern selects the member. */
 		return 1;
 	}
 
-	/* With -c what no pattern selects is what is wanted. */
-	if (select_inverted)
-		return 1;
-
 	/* No pattern selects the member. */
 	return 0;
 }
 
-/* Marks every pattern that a member of a name matches. */
-static void
+/*
+ * Marks every pattern that a member of a name matches.  Returns 1 when some
+ * pattern selects the member, else 0.
+ */
+static int
 note_matches(
 	char *name,
-	char **patterns,
-	int pattern_count)
+	char **patterns)
 {
 	size_t length;
+	int position;
 	int index;
+	int found;
 
-	/* A pattern that is marked already need not be compared again. */
-	for (index = 0; index < pattern_count; index++) {
-		if ((pattern_marks[index] & PATTERN_MATCHED) != 0)
+	/* The plain names are looked up. */
+	found = mark_literals(name);
+
+	/* A pattern with a special character is skipped once it is marked and the member is known to be selected. */
+	for (position = 0; position < special_count; position++) {
+		index = special_patterns[position];
+		if (found && (pattern_marks[index] & PATTERN_MATCHED) != 0)
 			continue;
 		length = pattern_selects(patterns[index], name);
-		if (length != 0)
-			pattern_marks[index] |= PATTERN_MATCHED;
+		if (length == 0)
+			continue;
+		pattern_marks[index] |= PATTERN_MATCHED;
+		found = 1;
 	}
+
+	/* Whether a pattern selects the member. */
+	return found;
+}
+
+/*
+ * Marks the plain patterns that a member of a name matches, comparing the
+ * parts of the name that pattern_selects compares.  Returns 1 when one of them
+ * selects the member, else 0.  The name is cut short to compare each part, and
+ * is whole again on return.
+ */
+static int
+mark_literals(
+	char *name)
+{
+	size_t length;
+	int entry;
+	int found;
+	int different;
+	char ended;
+
+	/* With no plain name there is nothing to look up. */
+	if (literal_count == 0)
+		return 0;
+
+	/* Looks up the whole name, then each directory above it. */
+	found = 0;
+	length = without_slashes(name, strlen(name));
+	for (;;) {
+		/* Cuts the name to the part and looks it up. */
+		ended = name[length];
+		name[length] = '\0';
+		entry = find_literal(name);
+
+		/* Marks the patterns that are the part, when there are any. */
+		if (entry >= 0) {
+			found = 1;
+
+			/* The patterns of one name lie together and are marked at once, so a marked first one means all are. */
+			if ((pattern_marks[literal_patterns[entry].index] & PATTERN_MATCHED) == 0) {
+				for (; entry < literal_count; entry++) {
+					different = strcmp(literal_patterns[entry].name, name);
+					if (different != 0)
+						break;
+					pattern_marks[literal_patterns[entry].index] |= PATTERN_MATCHED;
+				}
+			}
+		}
+		name[length] = ended;
+
+		/* Goes on to the directory the part is in, when there is one to compare. */
+		length = part_above(name, length);
+		if (length == 0)
+			break;
+	}
+
+	/* Whether a plain name selects the member. */
+	return found;
 }
 
 /* Tells whether anything is at a path, a symbolic link itself counting. */
@@ -4819,19 +5402,43 @@ static int
 skip_payload(
 	uint64_t length)
 {
+	int error;
+
+	/* The padding belongs to the payload. */
+	error = skip_to(archive_bytes_read + length + payload_padding(length));
+	if (error != 0)
+		return -1;
+
+	/* Succeeded: the archive stands at the next header. */
+	return 0;
+}
+
+/*
+ * Reads the archive on to a position, counted as archive_bytes_read is.
+ * Returns 0, or -1 when it could not be read so far.
+ */
+static int
+skip_to(
+	uint64_t position)
+{
 	size_t amount;
 	unsigned char buffer[4096];
 	uint64_t total;
+	int broken;
+
+	/* A read error ends the archive. */
+	broken = ferror(archive_file);
+	if (broken)
+		return -1;
 
 	/* Continue while the operation condition remains true. */
-	total = length + payload_padding(length);
-	while (total != 0) {
+	while (archive_bytes_read < position) {
+		total = position - archive_bytes_read;
 		amount = total < sizeof(buffer) ? (size_t)total : sizeof(buffer);
 
 		/* Handles a failed read all operation. */
 		if (read_all(archive_file, buffer, amount) != 1)
 			return -1;
-		total -= amount;
 	}
 
 	/* Reports successful completion. */
@@ -4882,6 +5489,7 @@ extract_regular(
 	int descriptor;
 	FILE *output;
 	int failed;
+	int error;
 
 	length = strlen(path) + 16;
 	failed = 0;
@@ -4924,7 +5532,12 @@ extract_regular(
 	(void)setvbuf(output, extract_buffer, _IOFBF, sizeof(extract_buffer));
 
 	/* Handles a failed copy stream operation. */
-	if (copy_stream(archive_file, output, size) != 0 || fclose(output) != 0)
+	if (copy_stream(archive_file, output, size) != 0)
+		failed = 1;
+
+	/* Closes the stream in any case, since the next file uses its buffer. */
+	error = fclose(output);
+	if (error != 0)
 		failed = 1;
 
 	/* Handles an operation failure. */
@@ -4946,10 +5559,31 @@ extract_regular(
 	return failed ? -1 : 0;
 }
 
-/* Supports the make parents operation. */
+/* Makes the directories above a path that are not there; see check_parents. */
 static int
 make_parents(
 	const char *path)
+{
+	int error;
+
+	/* Goes over them, making the missing ones. */
+	error = check_parents(path, 1);
+	if (error != 0)
+		return -1;
+
+	/* Succeeded: the path has a directory to be in. */
+	return 0;
+}
+
+/*
+ * Checks that everything above a path is a directory, and not a link to one,
+ * which would lead elsewhere.  A missing one is made when create is set.
+ * Returns 0, or -1 with errno set.
+ */
+static int
+check_parents(
+	const char *path,
+	int create)
 {
 	char *copy;
 	char *cursor;
@@ -4970,15 +5604,18 @@ make_parents(
 		/* Handles a failed lstat operation. */
 		if (lstat(copy, &status) == 0) {
 			/* Handles a failed S ISDIR operation. */
-			if (!S_ISDIR(status.st_mode) ||
-			    S_ISLNK(status.st_mode)) {
-				errno = ELOOP;
+			if (!S_ISDIR(status.st_mode)) {
 				free(copy);
+
+				/* A link would lead elsewhere; any other file holds no names. */
+				errno = ENOTDIR;
+				if (S_ISLNK(status.st_mode))
+					errno = ELOOP;
 
 				/* Reports operation failure. */
 				return -1;
 			}
-		} else if (errno == ENOENT) {
+		} else if (errno == ENOENT && create) {
 			/* Handles a failed mkdir operation. */
 			if (mkdir(copy, 0777) != 0) {
 				free(copy);
@@ -5404,20 +6041,24 @@ copy_member_to_output(
 	const char *name,
 	uint64_t size)
 {
+	uint64_t member_end;
+	int failed;
 	int error;
 
-	/* Copies the body. */
+	/* Copies the body; one that cannot be written is reported, once, so the mark of it goes. */
+	member_end = archive_bytes_read + size + payload_padding(size);
 	error = copy_stream(archive_file, stdout, size);
-	if (error != 0) {
+	failed = ferror(stdout);
+	if (error != 0 && failed) {
 		warn_path("write", name);
-		return -1;
+		clearerr(stdout);
 	}
 
-	/* Skips the padding after the body. */
-	error = consume_padding(size);
+	/* Passes over the padding, and what is left of a body that was not written. */
+	error = skip_to(member_end);
 	if (error != 0)
 		return -1;
 
-	/* Succeeded: the body is written. */
+	/* Succeeded: the archive stands at the next member. */
 	return 0;
 }

@@ -262,7 +262,7 @@ iv_menu_context(
 	}
 
 	/* The log line the tests read. */
-	iv_log("CONTEXT-MENU open x=%d y=%d serial=%u", x, y, kl_window_press_serial(menu->window->kui));
+	iv_log("CONTEXT-MENU open x=%d y=%d", x, y);
 }
 
 /*

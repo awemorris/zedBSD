@@ -40,6 +40,7 @@
  */
 
 #include "userland/desktop/xserver/internal.h"
+#include "userland/desktop/typed-log.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -468,15 +469,22 @@ x11_input_text(
 {
 	uint32_t keysym;
 	uint8_t keycode;
+	int shown;
 
 	/*
 	 * The character's keysym; a control character, or a number that is no
-	 * character, has none.  The log names only such a code point, never
-	 * the text typed.
+	 * character, has none.  The log names such a code point only when the
+	 * typed texts are asked for.
 	 */
 	keysym = input_text_keysym(character);
 	if (keysym == 0U) {
-		x11_log(server, "X11 INPUT dropped character U+%04lX (no keysym)", (unsigned long)character);
+		shown = typed_log_shown();
+		if (shown) {
+			x11_log(server, "X11 INPUT dropped character U+%04lX (no keysym)", (unsigned long)character);
+		} else {
+			x11_log(server, "X11 INPUT dropped character (no keysym)");
+		}
+
 		return;
 	}
 

@@ -275,6 +275,8 @@ struct remote_up {
 	int32_t delta;
 	char *referrer;
 	int referrer_policy;
+	/* The form-action rules a navigation carries (NULL: none). */
+	char *rules;
 	uint64_t window;
 	int nobody;
 	char *name;
@@ -336,6 +338,8 @@ struct view_cluster {
 	int started;
 	const void *stack_base;
 	struct net_loader_client *client;
+	/* The requests kept alive that its frames' pages left (freed once the client is closed). */
+	struct script_left left;
 	struct wb_mutex lock;
 	struct wb_cond changed;
 	struct wb_cond over;
@@ -630,6 +634,8 @@ static int remote_scroll_join(struct view_remote *remote, const struct remote_en
 static void remote_gesture(struct view_remote *remote, const struct remote_entry *entry, const struct page_pointer *pointer);
 static void remote_gesture_begin(struct view_remote *remote, const struct remote_entry *entry, const struct page_pointer *pointer);
 static void remote_gesture_stopped(struct view_remote *remote, uint32_t gesture, double delta_x, double delta_y);
+static int remote_gesture_move(struct page *page, double delta_x, double delta_y);
+static void remote_target_end(struct browser_scroll_target *target, double delta_x, double delta_y);
 static void remote_focus_set(struct view_remote *remote, const struct remote_entry *entry);
 static void remote_focus_move(struct view_remote *remote, int backward);
 static void remote_focus_take(struct view_remote *remote, int op, uint64_t serial);
@@ -662,7 +668,7 @@ static void remote_release(struct view_remote *remote);
 static void remote_end(struct view_remote *remote);
 static void remote_before_unload_run(struct view_remote *remote, struct vm_agent *agent);
 static void remote_unload_answer(struct view_remote *remote, uint64_t serial);
-static int remote_navigate_self(struct view_remote *remote, const char *url, int replace, const struct bind_origin *initiator, const char *referrer, int referrer_policy);
+static int remote_navigate_self(struct view_remote *remote, const char *url, int replace, const struct bind_origin *initiator, const char *referrer, int referrer_policy, const char *rules);
 static int remote_navigate_own(struct view_remote *remote, const char *url);
 static char *remote_strdup(const char *text, size_t length);
 static int remote_authenticator_available(void *context);
@@ -1719,17 +1725,18 @@ view_remotes_deliver(
 		case REMOTE_UP_NAVIGATE:
 			remote_initiator(up->origin, &initiator);
 			if (up->target == BIND_REMOTE_CHILD) {
-				/* Before the load can start: the document it pages out reads the kind. */
-				bind_session_ask(element, up->replace);
-				error = page_remote_navigate(remote->page, element, &initiator, up->referrer, up->referrer_policy, up->url);
+				/* Before the load can start: the document it pages out reads the kind (a reload has handed its own over). */
+				bind_session_ask(element, up->replace && up->replace != BIND_NAVIGATION_REVALIDATE);
+				error = page_remote_navigate(remote->page, element, &initiator, up->referrer, up->referrer_policy, up->url, up->rules,
+				    up->replace == BIND_NAVIGATION_REVALIDATE);
 			} else if (window != NULL)
-				error = bind_window_request_navigation(window, &initiator, up->referrer, up->referrer_policy, up->url, up->replace);
+				error = bind_window_request_navigation(window, &initiator, up->referrer, up->referrer_policy, up->url, up->replace, up->rules);
 			break;
 		case REMOTE_UP_JOINT:
 			if (up->op == BIND_REMOTE_HISTORY_RECORD)
 				error = bind_joint_record_frame(window, element, up->a, up->b);
 			else if (up->op == BIND_REMOTE_HISTORY_GO)
-				error = bind_joint_go_own(window, up->delta);
+				error = bind_joint_go_own(window, up->delta, up->b != 0U);
 			break;
 		case REMOTE_UP_OPEN:
 			if (window != NULL)
@@ -2032,6 +2039,7 @@ view_remotes_scroll_step(
 {
 	struct browser_scroll_target *target;
 	struct page_pointer pointer;
+	int error;
 	int held;
 
 	/* Under the frames' lock. */
@@ -2045,8 +2053,8 @@ view_remotes_scroll_step(
 		(void)remote_scroll_queue(remotes, remotes->gesture_frame, REMOTE_SCROLL_END, gesture, &pointer);
 		remotes->gesture_frame = 0;
 	} else if (held) {
-		/* The place the program put it, and a range that goes on again on the sides it leaves (a frame that is gone moves nothing). */
-		(void)remote_scroll_queue(remotes, remotes->gesture_frame, REMOTE_SCROLL_BY, gesture, &pointer);
+		/* The place the program put it, and a range that goes on again on the sides it leaves. */
+		error = remote_scroll_queue(remotes, remotes->gesture_frame, REMOTE_SCROLL_BY, gesture, &pointer);
 		target = &remotes->gesture_target;
 		target->x += delta_x;
 		target->y += delta_y;
@@ -2058,6 +2066,10 @@ view_remotes_scroll_step(
 			target->low_y = -VIEW_REMOTE_SCROLL_RANGE;
 		if (delta_y < 0.0)
 			target->high_y = VIEW_REMOTE_SCROLL_RANGE;
+
+		/* A frame that is gone moves nothing and says nothing: the range ends here. */
+		if (error == ENOENT)
+			remote_target_end(target, delta_x, delta_y);
 	}
 
 	wb_mutex_unlock(&remotes->lock);
@@ -2823,7 +2835,7 @@ remote_navigate(
 	if (error == 0) {
 		bind_session_ask(element, replace);
 		error = page_remote_navigate(page, element, from != NULL ? bind_window_origin(from) : NULL, referrer.length != 0 ? wb_buffer_string(&referrer) : NULL,
-		    from != NULL ? bind_window_referrer_policy(from) : 0, url);
+		    from != NULL ? bind_window_referrer_policy(from) : 0, url, from != NULL ? bind_form_rules(from, url) : NULL, 0);
 	}
 	wb_buffer_release(&referrer);
 	return error;
@@ -3047,6 +3059,7 @@ child_navigate(
 	struct view_remote *remote;
 	struct remote_up up;
 	struct wb_buffer referrer;
+	const char *rules;
 	int error;
 
 	UNUSED_PARAMETER(frame);
@@ -3067,10 +3080,14 @@ child_navigate(
 	up.referrer = error == 0 ? remote_strdup(wb_buffer_string(&referrer), referrer.length) : NULL;
 	wb_buffer_release(&referrer);
 	up.referrer_policy = from->navigation_referrer_policy != 0 ? from->navigation_referrer_policy : bind_window_referrer_policy(from);
-	if (up.url == NULL || up.origin == NULL || up.referrer == NULL) {
+	rules = bind_form_rules(from, url);
+	if (rules != NULL)
+		up.rules = remote_strdup(rules, strlen(rules));
+	if (up.url == NULL || up.origin == NULL || up.referrer == NULL || (rules != NULL && up.rules == NULL)) {
 		free(up.url);
 		free(up.origin);
 		free(up.referrer);
+		free(up.rules);
 		return ENOMEM;
 	}
 	return remote_up(remote, &up);
@@ -4193,6 +4210,7 @@ remote_up_free(
 	free(up->content_type);
 	free(up->body);
 	free(up->referrer);
+	free(up->rules);
 	if (up->remote != NULL)
 		remote_release(up->remote);
 	up->remote = NULL;
@@ -4684,9 +4702,10 @@ static void
 cluster_free(
 	struct view_cluster *cluster)
 {
-	/* Its client, then what it holds. */
+	/* Its client, then what it holds (the requests its pages left are dropped with the client). */
 	if (cluster->client != NULL)
 		net_loader_client_close(cluster->client);
+	page_script_left_release(&cluster->left);
 	wb_vector_release(&cluster->members);
 	wb_cond_destroy(&cluster->over);
 	wb_cond_destroy(&cluster->changed);
@@ -5232,6 +5251,9 @@ cluster_make_page(
 		cluster_drop_heap(cluster);
 		return error;
 	}
+
+	/* What its windows leave behind is the cluster's. */
+	page_set_script_left(*page, &cluster->left);
 
 	/* Succeeded: the page is empty. */
 	return 0;
@@ -6110,9 +6132,9 @@ remote_scroll_unused(
 /*
  * A step of the program's scroll gesture in a frame's page (its task begun): its
  * beginning finds the scroller it moves and keeps it, a move moves that one and
- * nothing else, inside its range, and its end lets it go.  The program can read when
- * a move moved nothing, so that a glide past the scroller's end is over.  A scroller
- * kept is gone with the page.
+ * nothing else, inside its range, and its end lets it go.  The program can read on
+ * which axis a move moved nothing, so that a glide past the scroller's end is over.  A
+ * scroller kept is gone with the page, and nothing moves for the gesture any more.
  */
 static void
 remote_gesture(
@@ -6121,7 +6143,8 @@ remote_gesture(
 	const struct page_pointer *pointer)
 {
 	struct page *page;
-	int moved;
+	int moved_x;
+	int moved_y;
 
 	/* The beginning. */
 	page = remote->own;
@@ -6130,25 +6153,36 @@ remote_gesture(
 		return;
 	}
 
-	/* The rest is of the gesture that has a scroller here. */
-	if (page->scroll_gesture != entry->contact || page->scroll_latch == NULL)
+	/* The rest is of the gesture that has a scroller here; without one, a move is at its end. */
+	if (page->scroll_gesture != entry->contact || page->scroll_latch == NULL) {
+		if (entry->touch == REMOTE_SCROLL_BY)
+			remote_gesture_stopped(remote, entry->contact, pointer->delta_x, pointer->delta_y);
 		return;
+	}
 	if (entry->touch == REMOTE_SCROLL_END) {
 		page->scroll_latch = NULL;
 		page->scroll_gesture = 0U;
 		return;
 	}
 
-	/* The frame's document, or a scroller inside. */
+	/* Each axis by itself: one it does not move on is at its end, also while it moves on the other. */
 	(void)page_layout_current(page);
-	if (page->scroll_latch == &page->document->node)
-		moved = page_scroll_own(page, 1, pointer->delta_x, pointer->delta_y);
-	else
-		moved = page_scroll_move(page, page->scroll_latch, pointer->delta_x, pointer->delta_y, NULL);
+	moved_x = remote_gesture_move(page, pointer->delta_x, 0.0);
+	moved_y = remote_gesture_move(page, 0.0, pointer->delta_y);
+	if (!moved_x || !moved_y)
+		remote_gesture_stopped(remote, entry->contact, moved_x ? 0.0 : pointer->delta_x, moved_y ? 0.0 : pointer->delta_y);
+}
 
-	/* At its end. */
-	if (!moved)
-		remote_gesture_stopped(remote, entry->contact, pointer->delta_x, pointer->delta_y);
+/* Moves the scroller the gesture keeps, the frame's document or a scroller inside: whether it moved. */
+static int
+remote_gesture_move(
+	struct page *page,
+	double delta_x,
+	double delta_y)
+{
+	if (page->scroll_latch == &page->document->node)
+		return page_scroll_own(page, 1, delta_x, delta_y);
+	return page_scroll_move(page, page->scroll_latch, delta_x, delta_y, NULL);
 }
 
 /*
@@ -6208,26 +6242,33 @@ remote_gesture_stopped(
 	double delta_x,
 	double delta_y)
 {
-	struct browser_scroll_target *target;
 	struct view_remotes *remotes;
 
 	/* Only the gesture held, under the frames' lock. */
 	remotes = remote->remotes;
 	wb_mutex_lock(&remotes->lock);
 
-	if (remotes->gesture_frame == remote->number && remotes->gesture == gesture) {
-		target = &remotes->gesture_target;
-		if (delta_x > 0.0)
-			target->high_x = target->x;
-		if (delta_x < 0.0)
-			target->low_x = target->x;
-		if (delta_y > 0.0)
-			target->high_y = target->y;
-		if (delta_y < 0.0)
-			target->low_y = target->y;
-	}
+	if (remotes->gesture_frame == remote->number && remotes->gesture == gesture)
+		remote_target_end(&remotes->gesture_target, delta_x, delta_y);
 
 	wb_mutex_unlock(&remotes->lock);
+}
+
+/* Ends a scroller's range at its place on the sides a move (its distance) goes to. */
+static void
+remote_target_end(
+	struct browser_scroll_target *target,
+	double delta_x,
+	double delta_y)
+{
+	if (delta_x > 0.0)
+		target->high_x = target->x;
+	if (delta_x < 0.0)
+		target->low_x = target->x;
+	if (delta_y > 0.0)
+		target->high_y = target->y;
+	if (delta_y < 0.0)
+		target->low_y = target->y;
 }
 
 /* Activates the focused element of a frame's page (Enter, or Space let go): its click, and its link is followed unless the click was canceled. */
@@ -6500,6 +6541,7 @@ remote_script_navigation(
 	struct wb_buffer referrer;
 	struct bind_post *post;
 	char *location;
+	char *rules;
 	int foreign;
 	int given;
 	int replace;
@@ -6509,10 +6551,11 @@ remote_script_navigation(
 	foreign = bind_navigation_initiator(remote->own->window, &initiator);
 	wb_buffer_init(&referrer);
 	given = bind_navigation_referrer(remote->own->window, &referrer);
-	location = bind_take_navigation(remote->own->window, &replace, &policy, &post);
+	location = bind_take_navigation(remote->own->window, &replace, &policy, &post, &rules);
 
 	/* Nothing asked; a POST is not carried to the other agents, and does not go as a GET in its place. */
 	if (location == NULL || post != NULL) {
+		free(rules);
 		free(post);
 		free(location);
 		wb_buffer_release(&referrer);
@@ -6524,8 +6567,9 @@ remote_script_navigation(
 		(void)bind_window_referrer_url(remote->own->window, &referrer);
 	if (policy == 0)
 		policy = bind_window_referrer_policy(remote->own->window);
-	(void)remote_navigate_self(remote, location, replace, foreign ? &initiator : NULL, referrer.length != 0 ? wb_buffer_string(&referrer) : NULL, policy);
+	(void)remote_navigate_self(remote, location, replace, foreign ? &initiator : NULL, referrer.length != 0 ? wb_buffer_string(&referrer) : NULL, policy, rules);
 	wb_buffer_release(&referrer);
+	free(rules);
 	free(location);
 }
 
@@ -6541,7 +6585,7 @@ remote_navigate_own(
 	wb_buffer_init(&referrer);
 	error = bind_window_referrer_url(remote->own->window, &referrer);
 	if (error == 0)
-		error = remote_navigate_self(remote, url, 0, NULL, referrer.length != 0 ? wb_buffer_string(&referrer) : NULL, bind_window_referrer_policy(remote->own->window));
+		error = remote_navigate_self(remote, url, 0, NULL, referrer.length != 0 ? wb_buffer_string(&referrer) : NULL, bind_window_referrer_policy(remote->own->window), NULL);
 	wb_buffer_release(&referrer);
 	return error;
 }
@@ -6549,7 +6593,7 @@ remote_navigate_own(
 /*
  * Asks the frame's parent to load a URL (resolved against the frame's page) into the iframe, as initiator's navigation
  * (NULL: the frame's page's own), with the URL of the document that started it as its referrer (NULL: none) under
- * referrer_policy (a NET_REFERRER_*; 0: none).
+ * referrer_policy (a NET_REFERRER_*; 0: none), with the form-action rules of a form that asked for it (NULL: none).
  */
 static int
 remote_navigate_self(
@@ -6558,7 +6602,8 @@ remote_navigate_self(
 	int replace,
 	const struct bind_origin *initiator,
 	const char *referrer,
-	int referrer_policy)
+	int referrer_policy,
+	const char *rules)
 {
 	struct remote_up up;
 	struct wb_buffer path;
@@ -6589,10 +6634,12 @@ remote_navigate_self(
 	up.origin = remote_strdup(initiator->text, strlen(initiator->text));
 	up.referrer = referrer != NULL ? remote_strdup(referrer, strlen(referrer)) : NULL;
 	up.referrer_policy = referrer_policy;
-	if (up.url == NULL || up.origin == NULL || (referrer != NULL && up.referrer == NULL)) {
+	up.rules = rules != NULL ? remote_strdup(rules, strlen(rules)) : NULL;
+	if (up.url == NULL || up.origin == NULL || (referrer != NULL && up.referrer == NULL) || (rules != NULL && up.rules == NULL)) {
 		free(up.url);
 		free(up.origin);
 		free(up.referrer);
+		free(up.rules);
 		return ENOMEM;
 	}
 	return remote_up(remote, &up);

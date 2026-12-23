@@ -18,6 +18,8 @@
 
 #include "files.h"
 
+#include "userland/desktop/typed-log.h"
+
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -500,7 +502,6 @@ fm_action_rename_end(
 	struct stat status;
 	char parent[FM_PATH_MAX];
 	char target[2 * FM_PATH_MAX + 2];
-	char message[FM_PATH_MAX + 64];
 	char *from[1];
 	char *to[1];
 	const char *old_name;
@@ -511,6 +512,8 @@ fm_action_rename_end(
 	int dot;
 	int dots;
 	int root;
+	char room[TYPED_LOG_ROOM];
+	const char *said;
 
 	/* The editing is over either way. */
 	app->focus = FM_FOCUS_CONTENT;
@@ -548,8 +551,7 @@ fm_action_rename_end(
 		snprintf(target, sizeof(target), "%s/%s", parent, app->rename.text);
 	taken = lstat(target, &status);
 	if (taken == 0) {
-		snprintf(message, sizeof(message), "An item named \"%s\" already exists", app->rename.text);
-		fm_ui_message(app, message);
+		fm_ui_message_typed(app, "An item named \"", app->rename.text, "\" already exists");
 		return;
 	}
 
@@ -564,7 +566,8 @@ fm_action_rename_end(
 	from[0] = app->rename_path;
 	to[0] = target;
 	fm_undo_push(&app->undo, FM_UNDO_RENAME, 1, from, to);
-	fm_log("RENAME from=%s to=%s", app->rename_path, target);
+	said = typed_log_text(room, target);
+	fm_log("RENAME from=%s to=%s", app->rename_path, said);
 	actions_select_after(app, to, 1);
 	fm_ui_reload(app, fm_ui_tab(app));
 }
@@ -592,7 +595,7 @@ fm_action_undo(
 	/* The files must still be where the change left them. */
 	possible = actions_undo_possible(&item, redo);
 	if (possible == 0) {
-		fm_ui_message(app, "Can't do that: the items were moved or deleted");
+		fm_ui_message(app, "Can't do that: the items were moved or deleted, or their places are taken");
 		fm_undo_item_free(&item);
 		return;
 	}
@@ -674,9 +677,13 @@ fm_actions_release(
 {
 	int index;
 
-	/* The tasks, and the one held for a question. */
-	for (index = 0; index < app->task_count; index++)
+	/* The tasks, stopped first so that what they were replacing goes back, and the one held for a question. */
+	for (index = 0; index < app->task_count; index++) {
+		fm_task_cancel(app->tasks[index]);
 		fm_task_free(app->tasks[index]);
+	}
+
+	/* The queue is empty. */
 	app->task_count = 0;
 	fm_task_free(app->collision_task);
 	app->collision_task = NULL;
@@ -878,7 +885,11 @@ actions_finish(
 	struct fm_task *task)
 {
 	const char *state;
-	char message[FM_PATH_MAX + 96];
+	const char *reason;
+	const char *name;
+	const char *stays;
+	char message[FM_PATH_MAX + 160];
+	char told[FM_PATH_MAX + 224];
 
 	/* The log line the tests wait for. */
 	state = "done";
@@ -886,9 +897,44 @@ actions_finish(
 		state = "cancelled";
 	fm_log("TASK done id=%u kind=%s state=%s files=%llu bytes=%llu errors=%u", task->id, fm_task_verb(task->kind), state, (unsigned long long)task->files_done, (unsigned long long)task->bytes_done, task->error_count);
 
-	/* A failure is told (the first one). */
+	/*
+	 * A failure is told: what failed first and why, and how many failures
+	 * there were; after a move, that what it did not move is where it was.
+	 * The count and the name come first, since the message is short.
+	 */
+	message[0] = '\0';
 	if (task->error != 0) {
-		snprintf(message, sizeof(message), "Couldn't %s %s: %s", fm_task_verb(task->kind), task->error_path, strerror(task->error));
+		reason = strerror(task->error);
+		if (task->error_changed != 0)
+			reason = "it changed while being copied";
+		name = strrchr(task->error_path, '/');
+		if (name == NULL)
+			name = task->error_path;
+		else
+			name++;
+
+		/* Only a move leaves something behind. */
+		stays = "";
+		if (task->kind == FM_TASK_MOVE || task->kind == FM_TASK_TRASH)
+			stays = ". What was not moved is still in its old place";
+
+		/* The words for one failure or several. */
+		if (task->error_count > 1U)
+			snprintf(message, sizeof(message), "Couldn't finish: %u problems, first %s: %s%s", task->error_count, name, reason, stays);
+		else if (task->error_changed != 0)
+			snprintf(message, sizeof(message), "Couldn't %s %s: %s%s", fm_task_verb(task->kind), name, reason, stays);
+		else
+			snprintf(message, sizeof(message), "Couldn't %s %s: %s%s", fm_task_verb(task->kind), task->error_path, reason, stays);
+	}
+
+	/* A replaced item left in the trash is told first; then the failure. */
+	if (task->stranded != 0U) {
+		if (task->stranded == 1U)
+			snprintf(told, sizeof(told), "The replaced item is in the Trash. %s", message);
+		else
+			snprintf(told, sizeof(told), "%u replaced items are in the Trash. %s", task->stranded, message);
+		fm_ui_message(app, told);
+	} else if (message[0] != '\0') {
 		fm_ui_message(app, message);
 	}
 
@@ -914,6 +960,8 @@ actions_record(
 	size_t index;
 	unsigned kind;
 	int replacing;
+	int done;
+	int stayed;
 
 	/* An undo is not recorded again, nor a delete (it cannot be undone). */
 	if (task->undoing == 1 || task->kind == FM_TASK_DELETE)
@@ -928,14 +976,20 @@ actions_record(
 	else if (task->kind == FM_TASK_RESTORE)
 		kind = FM_UNDO_RESTORE;
 
-	/* The pairs of the sources that succeeded, with where the items they replaced went. */
+	/* The pairs of the sources carried out to their end, with where the items they replaced went. */
 	from = calloc(task->source_count + 1U, sizeof(char *));
 	to = calloc(task->source_count + 1U, sizeof(char *));
 	replaced = calloc(task->source_count + 1U, sizeof(char *));
 	count = 0;
 	replacing = 0;
 	for (index = 0; from != NULL && to != NULL && replaced != NULL && index < task->source_count; index++) {
-		if (task->failed[index] != 0 || task->results[index] == NULL)
+		done = fm_task_done(task, index);
+		if (done == 0 || task->results[index] == NULL)
+			continue;
+
+		/* An item already where it was asked to go changed nothing. */
+		stayed = strcmp(task->sources[index], task->results[index]);
+		if (stayed == 0)
 			continue;
 		from[count] = task->sources[index];
 		to[count] = task->results[index];
@@ -1018,8 +1072,10 @@ actions_undo_item(
 	char parent[FM_PATH_MAX];
 	char *one[1];
 	size_t index;
+	size_t order;
 	int status;
 	int error;
+	int same;
 
 	/* The trash, which several kinds need. */
 	error = fm_trash_path(trash, sizeof(trash));
@@ -1041,21 +1097,39 @@ actions_undo_item(
 			break;
 		}
 
-		/* Each item back (or forward) by a rename. */
-		for (index = 0; index < item->count; index++) {
+		/* Each item back (or forward) by a rename, the newest first going back. */
+		for (order = 0; order < item->count; order++) {
+			index = order;
+			if (redo == 0)
+				index = item->count - 1U - order;
+
+			/* An item that was already where it went stays. */
+			same = strcmp(item->from[index], item->to[index]);
+			if (same == 0)
+				continue;
+
 			/* An item goes back into its folder, made again when a merge removed it (ws035-p115). */
 			if (redo == 0) {
 				actions_parent(item->from[index], parent, sizeof(parent));
 				(void)fm_ops_mkdir_parents(parent);
 			}
 
-			/* The rename. */
+			/* The rename, to a path nothing is at. */
 			if (redo != 0)
-				status = rename(item->from[index], item->to[index]);
+				error = fm_ops_rename_new(item->from[index], item->to[index]);
 			else
-				status = rename(item->to[index], item->from[index]);
-			if (status == 0 || errno != EXDEV)
+				error = fm_ops_rename_new(item->to[index], item->from[index]);
+			if (error == 0)
 				continue;
+
+			/* Any other failure is told; the item stays where it is. */
+			if (error != EXDEV) {
+				if (redo != 0)
+					actions_error(app, "Couldn't redo", error, item->from[index]);
+				else
+					actions_error(app, "Couldn't undo", error, item->to[index]);
+				continue;
+			}
 
 			/* Across file systems a rename cannot do it: a move task. */
 			if (redo != 0) {
@@ -1170,6 +1244,7 @@ actions_undo_possible(
 	struct stat status;
 	size_t index;
 	int missing;
+	int same;
 
 	/* A new folder is redone where nothing is. */
 	if (item->kind == FM_UNDO_NEW_FOLDER && redo != 0) {
@@ -1177,6 +1252,25 @@ actions_undo_possible(
 		if (missing == 0)
 			return 0;
 		return 1;
+	}
+
+	/*
+	 * A move or a rename goes back only to paths nothing is at; a redo of a
+	 * move that replaced items moves them away first.
+	 */
+	if ((item->kind == FM_UNDO_MOVE || item->kind == FM_UNDO_RENAME) &&
+	    (redo == 0 || item->replaced == NULL)) {
+		for (index = 0; index < item->count; index++) {
+			same = strcmp(item->from[index], item->to[index]);
+			if (same == 0)
+				continue;
+			if (redo != 0)
+				missing = lstat(item->to[index], &status);
+			else
+				missing = lstat(item->from[index], &status);
+			if (missing == 0)
+				return 0;
+		}
 	}
 
 	/* Every path the change starts from must be there. */
@@ -1279,6 +1373,7 @@ fm_action_collision(
 	size_t next;
 	int collides;
 	int can_merge;
+	int doubled;
 
 	/* No question about names. */
 	task = app->collision_task;
@@ -1289,6 +1384,13 @@ fm_action_collision(
 	if (answer == FM_COLLISION_MERGE) {
 		can_merge = fm_task_can_merge(task, app->collision_index);
 		if (can_merge == 0)
+			answer = FM_COLLISION_KEEP_BOTH;
+	}
+
+	/* What an earlier item of the operation puts there cannot be replaced (only keep both or skip are offered). */
+	if (answer == FM_COLLISION_REPLACE) {
+		doubled = fm_task_doubled(task, app->collision_index);
+		if (doubled != 0)
 			answer = FM_COLLISION_KEEP_BOTH;
 	}
 
@@ -1308,18 +1410,32 @@ fm_action_collision(
 		return;
 	}
 
-	/* The source asked about, and with "apply to all" every later one whose name is taken. */
+	/*
+	 * The source asked about, and with "apply to all" every later one whose
+	 * name is taken.  Replace stops at one that an earlier item takes the
+	 * place of: that one is asked about by itself.
+	 */
 	task->collisions[app->collision_index] = (unsigned char)answer;
 	next = actions_collision_next(task, app->collision_index + 1U);
 	if (app->collision_all != 0) {
 		for (index = next; index < task->source_count; index++) {
 			collides = fm_task_collides(task, index);
-			if (collides != 0)
-				task->collisions[index] = (unsigned char)answer;
+			if (collides == 0)
+				continue;
+
+			/* One that cannot replace is left to its own question. */
+			doubled = 0;
+			if (answer == FM_COLLISION_REPLACE)
+				doubled = fm_task_doubled(task, index);
+			if (doubled != 0)
+				break;
+
+			/* The same answer for this one. */
+			task->collisions[index] = (unsigned char)answer;
 		}
 
-		/* Nothing is left to ask. */
-		next = task->source_count;
+		/* What is left to ask: the one that stopped it, or nothing. */
+		next = index;
 	}
 
 	/* The next question, or the operation. */

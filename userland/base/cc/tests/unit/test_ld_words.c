@@ -96,6 +96,19 @@ static const struct fixture fixtures[] = {
 	{ "inside.o", ".text\n.globl f9\nf9:\n.weak secret\n.hidden secret\nCALL secret\n.weak buried\n.internal buried\nCALL buried\n"
 	    ".weak guarded\n.protected guarded\nCALL guarded\n.data\n.p2align 3\n.quad secret\n.quad buried\n.quad guarded\n" },
 	{ "needs.o", ".text\n.globl f10\nf10:\n.hidden secret\nCALL secret\n" },
+	{ "needsp.o", ".text\n.globl f13\nf13:\n.protected guarded\nCALL guarded\n" },
+	{ "needsi.o", ".text\n.globl f14\nf14:\n.internal buried\nCALL buried\n" },
+	{ "plain.o", ".text\n.globl f15\nf15:\nCALL secret\n" },
+	{ "unused.o", ".text\n.globl f16\nf16:\n.globl secret\n.hidden secret\n" },
+	{ "kept.o", ".section .text.grp,\"axG\",@progbits,grp,comdat\n.weak grp\ngrp:\t.long 1\n" },
+	{ "losth.o", ".section .text.grp,\"axG\",@progbits,grp,comdat\n.weak grp\ngrp:\t.long 1\n.globl secret\n.hidden secret\nsecret:\t.long 2\n"
+	    ".text\n.globl f17\nf17:\nCALL secret\n" },
+	{ "lostv.o", ".section .text.grp,\"axG\",@progbits,grp,comdat\n.weak grp\ngrp:\t.long 1\n.globl secret\nsecret:\t.long 2\n"
+	    ".text\n.globl f18\nf18:\nCALL secret\n" },
+	{ "lostw.o", ".section .text.grp,\"axG\",@progbits,grp,comdat\n.weak grp\ngrp:\t.long 1\n.weak secret\n.hidden secret\nsecret:\t.long 2\n"
+	    ".text\n.globl f19\nf19:\nCALL secret\n" },
+	{ "secretdef.o", ".text\n.globl secret\n.type secret,@function\nsecret:\n" },
+	{ "lostu.o", ".section .text.grp,\"axG\",@progbits,grp,comdat\n.weak grp\ngrp:\t.long 1\n.globl secret\n.hidden secret\nsecret:\t.long 2\n" },
 	{ "small.o", ".text\n.globl _start\n_start:\n.data\n.globl x\n.type x,@object\n.size x,4\nx:\t.long 1\n" },
 	{ "large.o", ".comm x,16,8\n" },
 	{ "useonce.o", ".text\n.globl f11\nf11:\n.data\n.p2align 3\n.quad once\n" },
@@ -794,23 +807,28 @@ write_archive(
 	free(object);
 }
 
-/* Runs the ld program with the words for an output, keeps what it says in text, and returns its exit status. */
+/* Runs the ld program with the words for an output, keeps what it says in text, and returns its exit status.  A piped file, when not NULL, comes to it through a pipe on its standard input. */
 static int
-run_ld(
+run_ld_piped(
 	const char *binary,
+	const char *piped,
 	const char *arguments,
 	const char *output,
 	char *text)
 {
 	char command[4096];
+	char feed[PATH_MAX_HERE + 16];
 	FILE *pipe_file;
 	size_t length;
 	int status;
 
 	/* The output of an earlier run must not be taken for this one's. */
 	remove(output);
-	CHECK(strlen(binary) + strlen(arguments) + strlen(output) + 64 < sizeof(command));
-	sprintf(command, "'%s/ld' --target=%s %s -o '%s' 2>&1", binary, target->name, arguments, output);
+	feed[0] = '\0';
+	if (piped != NULL)
+		sprintf(feed, "cat '%s' | ", piped);
+	CHECK(strlen(feed) + strlen(binary) + strlen(arguments) + strlen(output) + 64 < sizeof(command));
+	sprintf(command, "%s'%s/ld' --target=%s %s -o '%s' 2>&1", feed, binary, target->name, arguments, output);
 	pipe_file = popen(command, "r");
 	CHECK(pipe_file != NULL);
 	if (pipe_file == NULL)
@@ -821,6 +839,18 @@ run_ld(
 
 	/* The exit status is above the low byte. */
 	return (status >> 8) & 0xff;
+}
+
+/* Runs the ld program as run_ld_piped does, with nothing on its standard input. */
+static int
+run_ld(
+	const char *binary,
+	const char *arguments,
+	const char *output,
+	char *text)
+{
+	/* The way most tests run it. */
+	return run_ld_piped(binary, NULL, arguments, output, text);
 }
 
 /* A shared object cannot stand after -Bstatic, by any of its names, until -Bdynamic or --pop-state. */
@@ -996,8 +1026,8 @@ static void
 test_library_choice(void)
 {
 	static const struct {
-		const char *words;	/* @m is the object and the directory, @x and @y are the libraries */
-		unsigned type;		/* e_type: 2 (ET_EXEC) or 3 (ET_DYN) */
+		const char *words;	/* @m is the object and the directory, @x and @y are the libraries, @X the file of the shared object x, @a the files of both archives */
+		unsigned type;		/* e_type: 1 (ET_REL), 2 (ET_EXEC) or 3 (ET_DYN) */
 		const char *needed;
 	} cases[] = {
 		{ "@m @x @y", 3, "x.so y.so " },
@@ -1014,7 +1044,15 @@ test_library_choice(void)
 		{ "@m @x @y -Bstatic", 3, "x.so y.so " },
 		{ "-Bstatic @m @x @y", 2, "" },
 		{ "@m -Bstatic @x @y", 2, "" },
-		{ "-static @m -Bdynamic @x @y", 2, "" }
+		{ "-static @m -Bdynamic @x @y", 2, "" },
+		{ "@m -Bstatic --push-state -Bdynamic --push-state --pop-state --pop-state @x -Bdynamic @y", 3, "y.so " },
+		{ "-shared @m -Bstatic @x @y", 3, "" },
+		{ "-r @m -Bstatic @x @y", 1, "" },
+		{ "@m @a", 3, "" },
+		{ "@m @a -Bstatic", 2, "" },
+		{ "@m @X -Bstatic @y", 3, "x.so " },
+		{ "@m @X @a -Bstatic", 3, "x.so " },
+		{ "@m -Bstatic --push-state -Bdynamic @X --pop-state @y", 3, "x.so " }
 	};
 	const char *binary;
 	const char *cursor;
@@ -1061,10 +1099,15 @@ test_library_choice(void)
 				continue;
 			}
 			cursor++;
-			if (*cursor == 'm')
+			if (*cursor == 'm') {
 				sprintf(place, "'%s' -L '%s'", main_path, directory);
-			else
+			} else if (*cursor == 'X') {
+				sprintf(place, "'%s/libzccx%lu.so'", directory, process);
+			} else if (*cursor == 'a') {
+				sprintf(place, "'%s/libzccx%lu.a' '%s/libzccy%lu.a'", directory, process, directory, process);
+			} else {
 				sprintf(place, "-lzcc%c%lu", *cursor, process);
+			}
 			place += strlen(place);
 		}
 		*place = '\0';
@@ -1089,6 +1132,24 @@ test_library_choice(void)
 		}
 		release(&result);
 	}
+
+	/* A shared object named as a file after -Bstatic makes no executable that has a loader. */
+	sprintf(arguments, "'%s' -L '%s' -Bstatic '%s/libzccx%lu.so' -lzccy%lu", main_path, directory, directory, process, process);
+	CHECK_I64(run_ld(binary, arguments, output, result.message), 1);
+	CHECK(strstr(result.message, "cannot link a shared object into a static executable") != NULL);
+
+	/* An input that comes through a pipe can be read only once, so the choice of the kind leaves it to the link, before -Bstatic and after it. */
+	sprintf(path, "%s/libzccx%lu.a", directory, process);
+	sprintf(arguments, "'%s' /dev/stdin -L '%s' -Bstatic -lzccy%lu", main_path, directory, process);
+	memset(&result, 0, sizeof(result));
+	result.status = run_ld_piped(binary, path, arguments, output, result.message);
+	CHECK_I64(result.status, 0);
+	read_output(&result, output);
+	if (result.bytes != NULL)
+		CHECK_U64(le(result.bytes + 0x10, 2), 2);
+	release(&result);
+	sprintf(arguments, "'%s' -L '%s' -Bstatic /dev/stdin -lzccy%lu", main_path, directory, process);
+	CHECK_I64(run_ld_piped(binary, path, arguments, output, result.message), 0);
 
 	/* A shared object named with a colon is refused in the same place, and a library without an archive is not found. */
 	sprintf(arguments, "'%s' -L '%s' -Bstatic -l:libzccx%lu.so -Bdynamic -lzccy%lu", main_path, directory, process, process);
@@ -1249,6 +1310,459 @@ test_invisible_weak(void)
 	CHECK_I64(result.status, -1);
 	CHECK(strstr(result.message, "hidden symbol `secret' is not defined") != NULL);
 	release(&result);
+}
+
+/* A definition in a shared object does not satisfy a reference that is not weak to a name that is not visible outside the output. */
+static void
+test_invisible_strong(void)
+{
+	static const struct {
+		const char *line;
+		const char *object;	/* the object with the reference that is not weak */
+		const char *name;
+	} cases[] = {
+		{ "small.o needs.o libsecret.so", "needs.o", "secret" },
+		{ "libsecret.so small.o needs.o", "needs.o", "secret" },
+		{ "small.o needsp.o libsecret.so", "needsp.o", "guarded" },
+		{ "small.o needsi.o --as-needed libsecret.so", "needsi.o", "buried" },
+		{ "small.o plain.o secret.o libsecret.so", "plain.o", "secret" },
+		{ "small.o secret.o libsecret.so plain.o", "plain.o", "secret" }
+	};
+	struct linked result;
+	char expected[128];
+	size_t index;
+
+	/* An executable and a shared object both miss the definition, whichever object asks for the visibility. */
+	for (index = 0; index < sizeof(cases) / sizeof(cases[0]); index++) {
+		run(&result, LK_OUTPUT_PIE, cases[index].line);
+		CHECK_I64(result.status, -1);
+		sprintf(expected, "%s: undefined reference to `%s'", cases[index].object, cases[index].name);
+		CHECK(strstr(result.message, expected) != NULL);
+		release(&result);
+		run(&result, LK_OUTPUT_SHARED, cases[index].line);
+		CHECK_I64(result.status, -1);
+		sprintf(expected, "hidden symbol `%s' is not defined", cases[index].name);
+		CHECK(strstr(result.message, expected) != NULL);
+		release(&result);
+	}
+
+	/* A name that no relocation needs is no mistake, and no import. */
+	check_import_of(LK_OUTPUT_SHARED, "unused.o libsecret.so", "secret", ABSENT);
+	check_import("small.o unused.o libsecret.so", "secret", ABSENT);
+
+	/* A visible name is found there as before. */
+	check_import_of(LK_OUTPUT_SHARED, "plain.o libsecret.so", "secret", ZC_STB_GLOBAL);
+	check_import("small.o plain.o libsecret.so", "secret", ZC_STB_GLOBAL);
+}
+
+/* An archive gives the definition of a name that is not visible outside the output, though a shared object has the name too. */
+static void
+test_invisible_archive(void)
+{
+	static const struct {
+		const char *text;	/* the object that needs `secret' */
+		const char *line;	/* the object, the shared object and the archive, as 1, 2 and 3 */
+		unsigned defined;	/* 1 when the output has the archive's member */
+	} cases[] = {
+		{ ".text\n.globl _start\n_start:\n.hidden secret\nCALL secret\n", "123", 1 },
+		{ ".text\n.globl _start\n_start:\n.hidden secret\nCALL secret\n", "132", 1 },
+		{ ".text\n.globl _start\n_start:\n.protected secret\nCALL secret\n", "213", 1 },
+		{ ".text\n.globl _start\n_start:\nCALL secret\n", "123", 0 },
+		{ ".text\n.globl _start\n_start:\n.weak secret\n.hidden secret\nCALL secret\n", "123", 0 }
+	};
+	static const char *const kinds[] = { "-pie", "-shared" };
+	const char *binary;
+	const char *cursor;
+	struct linked result;
+	struct zc_diag diag;
+	struct zc_obj *object;
+	struct zc_buf image;
+	char paths[3][PATH_MAX_HERE];
+	char output[PATH_MAX_HERE];
+	char arguments[2048];
+	unsigned section;
+	unsigned info;
+	size_t index;
+	size_t kind;
+
+	/* The directory of the host programs comes from the test runner. */
+	binary = getenv("ZCC_HOST_BIN");
+	CHECK(binary != NULL);
+	if (binary == NULL)
+		return;
+
+	/* The member has another name that is visible, which tells that it was taken. */
+	file_name(paths[0], "invisible-main.o");
+	file_name(paths[1], "libsecret.so");
+	file_name(paths[2], "invisible.a");
+	file_name(output, "invisible-out");
+	write_archive(paths[2], ".text\n.globl secret\nsecret:\n.globl taken\ntaken:\n");
+	zc_diag_init(&diag, "as", stderr);
+	for (index = 0; index < sizeof(cases) / sizeof(cases[0]); index++) {
+		object = assemble(cases[index].text);
+		zc_buf_init(&image);
+		CHECK_I64(zc_elf_write_rel(object, &image, &diag), 0);
+		CHECK_I64(zc_file_write(paths[0], image.data, image.length, 0644), 0);
+		zc_buf_free(&image);
+		zc_obj_free(object);
+		free(object);
+
+		/* An executable exports nothing by itself, so it is told to. */
+		for (kind = 0; kind < 2; kind++) {
+			sprintf(arguments, "%s -E", kinds[kind]);
+			for (cursor = cases[index].line; *cursor != '\0'; cursor++)
+				sprintf(arguments + strlen(arguments), " '%s'", paths[*cursor - '1']);
+			memset(&result, 0, sizeof(result));
+			result.status = run_ld(binary, arguments, output, result.message);
+			CHECK_I64(result.status, 0);
+			if (result.status != 0) {
+				fprintf(stderr, "%s: %s: %s", target->name, arguments, result.message);
+				continue;
+			}
+			read_output(&result, output);
+			if (result.bytes == NULL)
+				continue;
+			info = dynsym_info(&result, "taken", &section);
+			if (cases[index].defined != 0) {
+				CHECK(info != ABSENT);
+				CHECK(section != 0);
+				CHECK_U64(dynamic_relocations(&result, "secret"), 0);
+			} else {
+				CHECK_U64(info, ABSENT);
+			}
+			release(&result);
+		}
+	}
+
+	/* Removes the files. */
+	remove(paths[0]);
+	remove(paths[2]);
+}
+
+/*
+ * Of an archive and a shared object that both define a name, the one named first gives it: an archive is searched for
+ * the strong references there are when a later shared object is read, and a reference that comes after the shared object
+ * takes its definition.
+ */
+static void
+test_library_order(void)
+{
+	/* The files, which the lines below name by one letter each: a small letter is an object, a capital an archive of one member, a digit a shared object. */
+	static const struct {
+		char letter;
+		const char *name;
+		const char *text;	/* NULL for a shared object, which make_shared_objects has made */
+	} files[] = {
+		{ 'm', "order-m.o", ".text\n.globl _start\n_start:\nCALL secret\n" },
+		{ 's', "order-s.o", ".text\n.globl _start\n_start:\n" },
+		{ 'g', "order-g.o", ".text\n.globl _start\n_start:\nCALL user\n" },
+		{ 'w', "order-w.o", ".text\n.globl _start\n_start:\n.data\n.p2align 3\n.weak secret\n.quad secret\n" },
+		{ 'r', "order-r.o", ".text\n.globl late\nlate:\nCALL secret\n" },
+		{ 'd', "order-d.o", ".text\n.globl secret\n.type secret,@function\nsecret:\n" },
+		{ 't', "order-t.o", ".text\n.globl taken\ntaken:\n" },
+		{ 'k', "order-k.o", ".section .text.grp,\"axG\",@progbits,grp,comdat\n.weak grp\ngrp:\t.long 1\n" },
+		{ 'l', "order-l.o", ".section .text.grp,\"axG\",@progbits,grp,comdat\n.weak grp\ngrp:\t.long 1\n.globl secret\nsecret:\t.long 2\n"
+		    ".text\n.globl lost\nlost:\nCALL secret\n" },
+		{ 'S', "order-S.a", ".text\n.globl secret\n.type secret,@function\nsecret:\n.globl taken\ntaken:\n" },
+		{ 'U', "order-U.a", ".text\n.globl user\n.type user,@function\nuser:\nCALL secret\n" },
+		{ '1', "libsecret.so", NULL },
+		{ '2', "liba.so", NULL }
+	};
+	static const struct {
+		const char *line;	/* the files by their letters; '+' is --as-needed */
+		int status;		/* the exit status of ld */
+		int defined;		/* 1 when the output has the archive's `secret', 0 when it imports the name */
+		const char *expected;	/* the needed objects, or a part of what a failed link says */
+	} cases[] = {
+		{ "mS1", 0, 1, "libsecret.so " },
+		{ "Sm1", 0, 1, "libsecret.so " },
+		{ "gUS1", 0, 1, "libsecret.so " },
+		{ "gSU1", 0, 1, "libsecret.so " },
+		{ "wrS1", 0, 1, "libsecret.so " },
+		{ "mS1S", 0, 1, "libsecret.so " },
+		{ "S2m1", 0, 1, "liba.so libsecret.so " },
+		{ "m2S1", 0, 1, "liba.so libsecret.so " },
+		{ "m+S1", 0, 1, "" },
+		{ "m2S", 0, 1, "liba.so " },
+		{ "m1S", 0, 0, "libsecret.so " },
+		{ "S1m", 0, 0, "libsecret.so " },
+		{ "sS1r", 0, 0, "libsecret.so " },
+		{ "gS1U", 0, 0, "libsecret.so " },
+		{ "wS1", 0, 0, "libsecret.so " },
+		{ "wS1r", 0, 0, "libsecret.so " },
+		{ "m+1S", 0, 0, "libsecret.so " },
+		{ "m1S1", 0, 0, "libsecret.so " },
+		{ "mt1S", 0, 0, "libsecret.so " },
+		{ "mS1d", 1, 0, "multiple definition of `secret'" },
+		{ "mtS1", 1, 0, "multiple definition of `taken'" },
+		{ "skl2S", 1, 0, "undefined reference to `secret'" }
+	};
+	static const char *const kinds[] = { "-pie", "-shared" };
+	const char *binary;
+	const char *cursor;
+	const char *suffix;
+	const char *found;
+	struct linked result;
+	struct zc_diag diag;
+	struct zc_obj *object;
+	struct zc_buf image;
+	char path[PATH_MAX_HERE];
+	char output[PATH_MAX_HERE];
+	char arguments[2048];
+	unsigned section;
+	unsigned info;
+	size_t index;
+	size_t kind;
+	size_t file;
+	int defined;
+	int differs;
+
+	/* The directory of the host programs comes from the test runner. */
+	binary = getenv("ZCC_HOST_BIN");
+	CHECK(binary != NULL);
+	if (binary == NULL)
+		return;
+
+	/* Writes the objects and the archives. */
+	zc_diag_init(&diag, "as", stderr);
+	for (file = 0; file < sizeof(files) / sizeof(files[0]); file++) {
+		/* A shared object is there already. */
+		if (files[file].text == NULL)
+			continue;
+
+		/* An archive has the text as its only member. */
+		file_name(path, files[file].name);
+		suffix = strstr(files[file].name, ".a");
+		if (suffix != NULL) {
+			write_archive(path, files[file].text);
+			continue;
+		}
+
+		/* An object. */
+		object = assemble(files[file].text);
+		zc_buf_init(&image);
+		CHECK_I64(zc_elf_write_rel(object, &image, &diag), 0);
+		CHECK_I64(zc_file_write(path, image.data, image.length, 0644), 0);
+		zc_buf_free(&image);
+		zc_obj_free(object);
+		free(object);
+	}
+
+	/* Links each line as an executable and as a shared object, with every name exported and every missing one an error. */
+	file_name(output, "order-out");
+	for (index = 0; index < sizeof(cases) / sizeof(cases[0]); index++) {
+		for (kind = 0; kind < 2; kind++) {
+			/* Puts the files of the line after the words of the kind. */
+			sprintf(arguments, "%s -E -z defs", kinds[kind]);
+			for (cursor = cases[index].line; *cursor != '\0'; cursor++) {
+				/* The one word that stands between the files. */
+				if (*cursor == '+') {
+					strcat(arguments, " --as-needed");
+					continue;
+				}
+
+				/* Finds the file of the letter. */
+				for (file = 0; file < sizeof(files) / sizeof(files[0]); file++) {
+					if (files[file].letter == *cursor)
+						break;
+				}
+				CHECK(file < sizeof(files) / sizeof(files[0]));
+				if (file == sizeof(files) / sizeof(files[0]))
+					continue;
+				file_name(path, files[file].name);
+				sprintf(arguments + strlen(arguments), " '%s'", path);
+			}
+
+			/* Links, and keeps what ld says. */
+			memset(&result, 0, sizeof(result));
+			result.status = run_ld(binary, arguments, output, result.message);
+			CHECK_I64(result.status, cases[index].status);
+			if (result.status != cases[index].status) {
+				fprintf(stderr, "%s: %s %s: %s", target->name, kinds[kind], cases[index].line, result.message);
+				continue;
+			}
+
+			/* A link that fails says why. */
+			if (cases[index].status != 0) {
+				found = strstr(result.message, cases[index].expected);
+				CHECK(found != NULL);
+				continue;
+			}
+
+			/* Reads the needed objects and the dynamic symbol of the name from the output. */
+			read_output(&result, output);
+			if (result.bytes == NULL)
+				continue;
+			read_needed(&result);
+			info = dynsym_info(&result, "secret", &section);
+			CHECK(info != ABSENT);
+			defined = 0;
+			if (section != 0)
+				defined = 1;
+
+			/* The name is the archive's definition or an import, and the output needs the objects expected. */
+			CHECK_I64(defined, cases[index].defined);
+			CHECK_STR(result.needed, cases[index].expected);
+			differs = strcmp(result.needed, cases[index].expected);
+			if (differs != 0 || defined != cases[index].defined)
+				fprintf(stderr, "%s: %s %s: defined %d, needed `%s'\n", target->name, kinds[kind], cases[index].line, defined, result.needed);
+			release(&result);
+		}
+	}
+
+	/* Removes the files made here; the shared objects stay for the other tests. */
+	for (file = 0; file < sizeof(files) / sizeof(files[0]); file++) {
+		if (files[file].text == NULL)
+			continue;
+		file_name(path, files[file].name);
+		remove(path);
+	}
+}
+
+/* A strong name that only the dropped copy of a group defines is a name without a definition for the file that uses it. */
+static void
+test_dropped_definition(void)
+{
+	static const char *const hidden[] = {
+		"small.o kept.o losth.o",
+		"small.o kept.o losth.o libsecret.so",
+		"libsecret.so small.o kept.o losth.o"
+	};
+	struct linked result;
+	size_t index;
+
+	/* Hidden, it is an error in any output, also when a shared object has the name. */
+	for (index = 0; index < sizeof(hidden) / sizeof(hidden[0]); index++) {
+		run(&result, LK_OUTPUT_PIE, hidden[index]);
+		CHECK_I64(result.status, -1);
+		CHECK(strstr(result.message, "losth.o: undefined reference to `secret'") != NULL);
+		release(&result);
+		run(&result, LK_OUTPUT_SHARED, hidden[index]);
+		CHECK_I64(result.status, -1);
+		CHECK(strstr(result.message, "hidden symbol `secret' is not defined") != NULL);
+		release(&result);
+	}
+	run(&result, LK_OUTPUT_EXEC, "small.o kept.o lostv.o");
+	CHECK_I64(result.status, -1);
+	CHECK(strstr(result.message, "lostv.o: undefined reference to `secret'") != NULL);
+	release(&result);
+
+	/* Visible, it is an import like any other: a shared object may leave it to the loader, and an executable needs an object that has it. */
+	check_import_of(LK_OUTPUT_SHARED, "kept.o lostv.o", "secret", ZC_STB_GLOBAL);
+	check_import("small.o kept.o lostv.o --as-needed libsecret.so", "secret", ZC_STB_GLOBAL);
+	check_needed("small.o kept.o lostv.o --as-needed libsecret.so", "libsecret.so ");
+	run(&result, LK_OUTPUT_PIE, "small.o kept.o lostv.o liba.so");
+	CHECK_I64(result.status, -1);
+	CHECK(strstr(result.message, "lostv.o: undefined reference to `secret'") != NULL);
+	release(&result);
+
+	/* The visibility of a definition that was dropped holds for the name, so a strong reference elsewhere does not reach the shared object either. */
+	check_import("small.o kept.o plain.o libsecret.so", "secret", ZC_STB_GLOBAL);
+	run(&result, LK_OUTPUT_PIE, "small.o kept.o plain.o lostw.o libsecret.so");
+	CHECK_I64(result.status, -1);
+	CHECK(strstr(result.message, "plain.o: undefined reference to `secret'") != NULL);
+	release(&result);
+	run(&result, LK_OUTPUT_SHARED, "kept.o plain.o lostw.o libsecret.so");
+	CHECK_I64(result.status, -1);
+	CHECK(strstr(result.message, "hidden symbol `secret' is not defined") != NULL);
+	release(&result);
+
+	/* A weak name is 0 as before, and a name that no relocation needs is no mistake. */
+	check_import_of(LK_OUTPUT_SHARED, "kept.o lostw.o", "secret", ABSENT);
+	check_import("small.o kept.o lostw.o libsecret.so", "secret", ABSENT);
+	check_import_of(LK_OUTPUT_SHARED, "kept.o lostu.o", "secret", ABSENT);
+
+	/* When the copy that has the name is the kept one, or another object defines it, nothing is missing. */
+	check_import_of(LK_OUTPUT_SHARED, "losth.o kept.o", "secret", ABSENT);
+	check_needed("small.o kept.o losth.o secretdef.o --as-needed libsecret.so", "");
+	check_needed("small.o secretdef.o kept.o losth.o --as-needed libsecret.so", "");
+}
+
+/* Writes the object of a fixture to a file at path. */
+static void
+write_fixture(
+	const char *path,
+	const char *name)
+{
+	struct zc_diag diag;
+	struct zc_obj *object;
+	struct zc_buf image;
+	size_t index;
+
+	/* The fixture. */
+	index = 0;
+	while (strcmp(fixtures[index].name, name) != 0)
+		index++;
+
+	/* Its object. */
+	object = assemble(fixtures[index].text);
+	zc_diag_init(&diag, "as", stderr);
+	zc_buf_init(&image);
+	CHECK_I64(zc_elf_write_rel(object, &image, &diag), 0);
+	CHECK_I64(zc_file_write(path, image.data, image.length, 0644), 0);
+	zc_buf_free(&image);
+	zc_obj_free(object);
+	free(object);
+}
+
+/* An archive does not give a definition that went with a dropped group; it gives one to a reference that is not weak. */
+static void
+test_dropped_archive(void)
+{
+	static const char *const names[] = { "small.o", "kept.o", "losth.o", "lostv.o", "plain.o" };
+	static const struct {
+		const char *line;	/* the objects by their place in names, and a for the archive */
+		int status;
+	} cases[] = {
+		{ "012a", 1 },
+		{ "0a12", 1 },
+		{ "013a", 1 },
+		{ "0124a", 0 },
+		{ "0134a", 0 }
+	};
+	const char *binary;
+	const char *cursor;
+	char paths[5][PATH_MAX_HERE];
+	char archive_path[PATH_MAX_HERE];
+	char output[PATH_MAX_HERE];
+	char name[64];
+	char arguments[2048];
+	char text[TEXT_MAX];
+	size_t index;
+	int status;
+
+	/* The directory of the host programs comes from the test runner. */
+	binary = getenv("ZCC_HOST_BIN");
+	CHECK(binary != NULL);
+	if (binary == NULL)
+		return;
+
+	/* The objects, and an archive with the name that the dropped copy had. */
+	for (index = 0; index < sizeof(names) / sizeof(names[0]); index++) {
+		sprintf(name, "dropped-%s", names[index]);
+		file_name(paths[index], name);
+		write_fixture(paths[index], names[index]);
+	}
+	file_name(archive_path, "dropped.a");
+	file_name(output, "dropped-out");
+	write_archive(archive_path, ".text\n.globl secret\n.type secret,@function\nsecret:\n");
+
+	/* Each line, as a static executable. */
+	for (index = 0; index < sizeof(cases) / sizeof(cases[0]); index++) {
+		strcpy(arguments, "-static");
+		for (cursor = cases[index].line; *cursor != '\0'; cursor++)
+			sprintf(arguments + strlen(arguments), " '%s'", *cursor == 'a' ? archive_path : paths[*cursor - '0']);
+		status = run_ld(binary, arguments, output, text);
+		CHECK_I64(status, cases[index].status);
+		if (cases[index].status != 0)
+			CHECK(strstr(text, "undefined reference to `secret'") != NULL);
+	}
+
+	/* Removes the files. */
+	for (index = 0; index < sizeof(names) / sizeof(names[0]); index++)
+		remove(paths[index]);
+	remove(archive_path);
+	remove(output);
 }
 
 /* A unique name is as strong as a global one, and is written as one. */
@@ -1484,7 +1998,8 @@ test_runpath(void)
 	} cases[] = {
 		{ "-rpath /one", "/one" },
 		{ "-rpath /one -R /two", "/one:/two" },
-		{ "-R /one -rpath=/two -rpath /three", "/one:/two:/three" }
+		{ "-R /one -rpath=/two -rpath /three", "/one:/two:/three" },
+		{ "-R/one --rpath /two --rpath=/three -R/four", "/one:/two:/three:/four" }
 	};
 	struct lk_options options;
 	struct zc_vec inputs;
@@ -1583,6 +2098,11 @@ main(void)
 		test_import_binding();
 		test_undefined_weak();
 		test_invisible_weak();
+		test_invisible_strong();
+		test_invisible_archive();
+		test_library_order();
+		test_dropped_definition();
+		test_dropped_archive();
 		test_unique();
 		test_loader_name();
 		test_no_undefined();

@@ -141,6 +141,14 @@ struct thread {
 	 */
 	unsigned trace_attach_taken;
 
+	/*
+	 * Set when a tracer has let the process go and what it set on this
+	 * thread is still to be taken back.  Written under proc->lock; only
+	 * the thread itself takes it back, and only it may look at it without
+	 * the lock.
+	 */
+	volatile unsigned trace_withdraw;
+
 	struct wait_queue join_waitq;
 	struct sched sched;
 	struct thread *proc_next;

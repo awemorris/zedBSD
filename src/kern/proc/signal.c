@@ -77,6 +77,7 @@ struct signal_frame {
 static int signal_valid(int signo);
 static void signal_log_fault_context(const struct process *process, const struct thread *thread);
 static int signal_stop(int s);
+static int signal_stop_dropped(const struct process *process, int signo);
 static int signal_ignored_default(int s);
 static int signal_ignored_disposition_locked(const struct process *process, int signo);
 static void signal_timer_completion_add(struct signal_timer_completion *completions, unsigned *count, const struct signal_info *info);
@@ -171,7 +172,9 @@ signal_pending_unblocked(
  *
  * The process stops here.  The result tells the syscall layer whether
  * another effective signal was also pending, which forces an EINTR
- * return, or whether the syscall may be redispatched transparently.
+ * return, or whether the syscall may be redispatched transparently.  A stop
+ * signal that is dropped for an orphaned process group is consumed without
+ * stopping, and the result is the same as after a stop.
  */
 enum signal_stop_return_result
 signal_stop_before_return(
@@ -185,6 +188,7 @@ signal_stop_before_return(
 	int interrupt_pending;
 	int candidate;
 	int signo;
+	int dropped;
 
 	/* Nothing has interrupted the caller yet. */
 	interrupt_pending = 0;
@@ -260,9 +264,19 @@ signal_stop_before_return(
 	if (signo == NSIG)
 		return SIGNAL_STOP_RETURN_NONE;
 
-	/* Completes a timer notification and stops the process. */
+	/* Completes a timer notification. */
 	signal_timer_complete_one(process, &ignored_info);
-	process_stop_current(signo);
+
+	/*
+	 * Stops the process, unless the signal is dropped.  This stop is also
+	 * how a tracer learns of the signal, and the tracer ends it, so a
+	 * traced process always takes it.
+	 */
+	dropped = 0;
+	if (!process->traced)
+		dropped = signal_stop_dropped(process, signo);
+	if (!dropped)
+		process_stop_current(signo);
 
 	/* A kill or a retirement that came during the stop ends the call. */
 	if (signal_fatal_pending(thread) != SIGNAL_FATAL_NONE)
@@ -546,6 +560,10 @@ kernel_user_return_handler(
 	if (curthread != NULL && curthread->terminate_requested)
 		thread_exit(0);
 	kern_freeze_user_return();
+
+	/* Settings of a tracer that let go are taken back before user mode. */
+	(void)process_trace_withdraw_current();
+
 	if (process_stop_requested(curthread))
 		process_stop_current(0);
 	signal_deliver_on_user_return();
@@ -1018,9 +1036,9 @@ signal_fill_user_info(
  * Delivers one pending signal to the current thread on its way to user mode.
  *
  * The lowest deliverable signal is taken.  An ignored one is dropped, a
- * default stop stops the process, a default fatal one exits it, and a
- * handled one gets a signal frame pushed and the thread redirected to its
- * handler with the handler's mask installed.
+ * default stop stops the process unless its group is orphaned, a default
+ * fatal one exits it, and a handled one gets a signal frame pushed and the
+ * thread redirected to its handler with the handler's mask installed.
  */
 void
 signal_deliver_on_user_return(
@@ -1050,6 +1068,8 @@ signal_deliver_on_user_return(
 	int signo;
 	unsigned used_altstack;
 	int context_error;
+	int offer_stop;
+	int dropped;
 
 	/* Kernel threads and threads without a process deliver nothing. */
 	thread = curthread;
@@ -1136,9 +1156,18 @@ retry:
 	 * consulted: what a debugger wants to see is every signal the
 	 * process was about to take, including the ones it ignores.  The
 	 * tracer decides what is delivered, and may decide nothing is.
-	 * SIGKILL is not offered, because nothing may refuse it.
+	 * SIGKILL is not offered, because nothing may refuse it.  A SIGTRAP is
+	 * offered also with no tracer: one that let go just now may have made
+	 * it, which the trace stop finds out under the lock.
 	 */
-	if (signo != SIGKILL && process->traced) {
+	offer_stop = 0;
+	if (signo == SIGTRAP)
+		offer_stop = 1;
+	else if (signo != SIGKILL && process->traced)
+		offer_stop = 1;
+
+	/* Stops for the tracer and takes what it says to deliver. */
+	if (offer_stop != 0) {
 		siginfo_t traced_info;
 		int traced_signo;
 		int stop_kind;
@@ -1182,6 +1211,11 @@ retry:
 		if (signal_ignored_default(signo))
 			goto retry;
 		if (signal_stop(signo)) {
+			/* A stop that nobody would end is not begun. */
+			dropped = signal_stop_dropped(process, signo);
+			if (dropped)
+				goto retry;
+
 			irq = spin_lock_irqsave(&process->lock);
 			if (thread->signal_suspended) {
 				thread->signal_mask = thread->signal_suspend_mask;
@@ -1703,6 +1737,28 @@ signal_stop(
 	return 0;
 }
 
+/*
+ * Tests whether a stop signal whose default action a process is about to take
+ * is dropped instead: one of a terminal is, in an orphaned process group, as
+ * no process is left to continue the job.  The caller does not hold the
+ * process lock, because the process tree lock is taken here.
+ */
+static int
+signal_stop_dropped(
+	const struct process *process,
+	int signo)
+{
+	int orphaned;
+
+	/* SIGSTOP stops every process. */
+	if (signo == SIGSTOP)
+		return 0;
+
+	/* Reports whether the process group is orphaned. */
+	orphaned = process_pgrp_is_orphaned(process);
+	return orphaned;
+}
+
 /* Tests whether a signal's default action is to ignore it. */
 static int
 signal_ignored_default(
@@ -1769,29 +1825,6 @@ signal_timer_completion_add(
 	completions[*count].slot = info->timer_slot;
 	completions[*count].generation = info->timer_generation;
 	(*count)++;
-}
-
-/* Removes every pending instance of a signal set from a process. */
-void
-signal_discard_process(
-	struct process *process,
-	sigset_t set)
-{
-	struct signal_timer_completion completions[SIGNAL_TIMER_COMPLETION_MAX];
-	unsigned long irq;
-	unsigned completion_count;
-
-	completion_count = 0;
-
-	/* Ignores a missing process or the kernel process. */
-	if (process == NULL || process == &process0)
-		return;
-
-	irq = spin_lock_irqsave(&process->lock);
-	signal_discard_locked(process, set, completions, &completion_count);
-	spin_unlock_irqrestore(&process->lock, irq);
-
-	signal_timer_completions_run(process, completions, completion_count);
 }
 
 /* Completes the remembered timer notifications outside the process lock. */

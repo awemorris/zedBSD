@@ -272,6 +272,7 @@ void
 kwl_plain_shell_tick(
 	struct kwl_server *server)
 {
+	int logged;
 	unsigned before;
 
 	/* The network watch's news, Bluetooth's menu answers, the power strategy and audiod's reports. */
@@ -292,7 +293,8 @@ kwl_plain_shell_tick(
 	if (server->dirty != 0U && before == 0U && !kwl_plain_shell_popup_open() && !kwl_plain_home_shown(server)) {
 		server->dirty = 0U;
 		kwl_damage_rect(server, 0, 0, (int32_t)server->width, KWL_PLAIN_BAR_HEIGHT);
-		if (server->log_frames)
+		logged = kwl_log_frames(server);
+		if (logged)
 			printf("KWL PLAIN status damage width=%u height=%d\n", (unsigned)server->width, KWL_PLAIN_BAR_HEIGHT);
 	} else {
 		server->dirty |= before;

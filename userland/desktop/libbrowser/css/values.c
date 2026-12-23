@@ -384,6 +384,7 @@ static const struct values_name values_names[] = {
 	{ "grid-row-start", CSS_PROP_GRID_ROW_START },
 	{ "grid-row-end", CSS_PROP_GRID_ROW_END },
 	{ "container-type", CSS_PROP_CONTAINER_TYPE },
+	{ "container-name", CSS_PROP_CONTAINER_NAME },
 	{ "border-collapse", CSS_PROP_BORDER_COLLAPSE },
 	{ "caption-side", CSS_PROP_CAPTION_SIDE },
 	{ "table-layout", CSS_PROP_TABLE_LAYOUT },
@@ -1397,6 +1398,9 @@ static const struct values_keyword values_units[] = {
 	{ "rem", CSS_DUNIT_REM },
 	{ "ex", CSS_DUNIT_EX },
 	{ "ch", CSS_DUNIT_EX },
+	/* The advance of an ideograph is taken as an em, as when a font does not have one. */
+	{ "ic", CSS_DUNIT_EM },
+	{ "ric", CSS_DUNIT_REM },
 	{ "lh", CSS_DUNIT_LH },
 	{ "rlh", CSS_DUNIT_RLH },
 	{ "pt", CSS_DUNIT_PT },
@@ -1711,6 +1715,7 @@ static int values_mask_pair(struct css_parse *parse, const struct css_token *tok
 static int values_mask(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
 static int values_image_named(const struct css_token *token);
 static int values_container_named(const struct css_token *tokens, size_t count);
+static int values_container_name(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_value *value);
 static int values_takes_length(int property);
 static int values_clip_margin(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_value *value);
 static int values_nonnegative(int property);
@@ -2301,10 +2306,12 @@ css_parse_property(
 		/* One length for both directions, or across then down. */
 		return values_pair(parse, CSS_PROP_BORDER_SPACING_X, CSS_PROP_BORDER_SPACING_Y, tokens, count, out, out_count);
 	case SHORT_CONTAINER:
-		/* container: the names (none, or one or more, which are not kept), then a slash and the type. */
+		/* container: the names (none, or one or more), then a slash and the type. */
 		first = (int)values_split_at(tokens, count, CSS_TOKEN_DELIM, '/');
-		if (!values_container_named(tokens, (size_t)first))
-			return EINVAL;
+		error = values_container_name(parse, tokens, (size_t)first, &value);
+		if (error != 0)
+			return error;
+		values_add(out, out_count, CSS_PROP_CONTAINER_NAME, &value);
 		if ((size_t)first < count) {
 			first = (int)values_skip_space(tokens, count, (size_t)first + 1U);
 			return css_parse_value_as(parse, CSS_PROP_CONTAINER_TYPE, tokens + first, count - (size_t)first, out, out_count);
@@ -7190,6 +7197,14 @@ values_single(
 		return 0;
 	}
 
+	/* container-name: none, or one or more names. */
+	if (property == CSS_PROP_CONTAINER_NAME) {
+		error = values_container_name(parse, tokens, count, value);
+		if (error != 0)
+			return error;
+		return 0;
+	}
+
 	/* position-anchor: auto or a name. */
 	if (property == CSS_PROP_POSITION_ANCHOR) {
 		if (count != 1)
@@ -9770,6 +9785,7 @@ values_wide_keyword(
 		values_add(out, made, CSS_PROP_TEXT_STROKE_COLOR, value);
 		return;
 	case SHORT_CONTAINER:
+		values_add(out, made, CSS_PROP_CONTAINER_NAME, value);
 		values_add(out, made, CSS_PROP_CONTAINER_TYPE, value);
 		return;
 	case SHORT_BORDER_SPACING:
@@ -14801,6 +14817,69 @@ values_container_named(
 		names++;
 	}
 	return names != 0 && (!none || names == 1U);
+}
+
+/* Tells whether a token names a query container in an @container prelude: a word of container-name's other than none. */
+int
+css_container_name_word(
+	const struct css_token *token)
+{
+	int named;
+	int none;
+
+	/* The words container-name takes, without none. */
+	named = values_container_named(token, 1U);
+	none = css_ident_equal(token, "none");
+	return named && !none;
+}
+
+/* Parses the names of container-name: none, or one or more names, kept as one atom of them joined by spaces. */
+static int
+values_container_name(
+	struct css_parse *parse,
+	const struct css_token *tokens,
+	size_t count,
+	struct css_value *value)
+{
+	struct wb_units joined;
+	uint16_t space;
+	size_t index;
+	int named;
+	int none;
+	int error;
+
+	/* The words must be names, or none alone. */
+	named = values_container_named(tokens, count);
+	if (!named)
+		return EINVAL;
+
+	/* The names, one space between them; none leaves the list empty. */
+	memset(value, 0, sizeof(*value));
+	value->kind = CSS_VALUE_KEYWORD;
+	wb_units_init(&joined);
+	space = ' ';
+	error = 0;
+	for (index = 0; index < count && error == 0; index++) {
+		if (tokens[index].type == CSS_TOKEN_WHITESPACE)
+			continue;
+		none = css_ident_equal(&tokens[index], "none");
+		if (none)
+			continue;
+		if (joined.length != 0)
+			error = wb_units_append(&joined, &space, 1U);
+		if (error == 0)
+			error = wb_units_append(&joined, tokens[index].text, tokens[index].length);
+	}
+
+	/* A list of names is kept as its atom. */
+	if (error == 0 && joined.length != 0) {
+		value->keyword = 2;
+		value->ident = css_atom_from_units(parse->heap, joined.data, joined.length);
+		if (value->ident == NULL)
+			error = ENOMEM;
+	}
+	wb_units_release(&joined);
+	return error;
 }
 
 /*

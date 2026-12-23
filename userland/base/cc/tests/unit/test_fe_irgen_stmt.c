@@ -695,6 +695,36 @@ test_irgen_gnu_labels(void)
 	CHECK_I64(fe_test_diag_contains(&unit, "the address of a label is taken outside a function"), 1);
 	fe_test_close(&unit);
 
+	/* A goto * cannot reach a label in an operand that is not evaluated: of sizeof, typeof, an assumption and __builtin_choose_expr. */
+	status = compile_status("x86_64", "int f(void *q) { int n = sizeof(({ in: 1; })); if (n == 5) goto *q; return &&in == q; }", 0, &unit);
+	CHECK_I64(status, -1);
+	CHECK_I64(fe_test_diag_contains(&unit, "'goto *' may jump to the label 'in', which is in an expression that is not evaluated"), 1);
+	CHECK_U64(fe_test_error_count(&unit), 1);
+	fe_test_close(&unit);
+
+	status = compile_status("x86_64", "int f(void *q) { __typeof__(({ in: 1; })) n = 1; if (n == 5) goto *q; return &&in == q; }", 0, &unit);
+	CHECK_I64(status, -1);
+	fe_test_close(&unit);
+
+	status = compile_status("x86_64", "int f(void *q) { __attribute__((assume(({ in: 1; })))); here: goto *q; return (&&in == q) + (&&here == q); }", 0, &unit);
+	CHECK_I64(status, -1);
+	CHECK_U64(fe_test_error_count(&unit), 1);
+	fe_test_close(&unit);
+
+	status = compile_status("x86_64", "int f(int n, void *q) { int a[2]; (void)sizeof(({ in: 1; })); { if (n == 5) goto *q; } return a[0] + (&&in == q) + __builtin_choose_expr(1, 2, ({ other: 1; })) + (&&other == q); }", 0, &unit);
+	CHECK_I64(status, -1);
+	CHECK_U64(fe_test_error_count(&unit), 2);
+	fe_test_close(&unit);
+
+	/* Without a goto * the address of such a label is only a value, and a label in code that is not reached can be jumped to. */
+	status = compile_status("x86_64", "int f(void *q) { int n = sizeof(({ in: 1; })); return n + (&&in == q); }", 0, &unit);
+	CHECK_I64(status, 0);
+	fe_test_close(&unit);
+
+	status = compile_status("x86_64", "int f(void *q) { if (0) { dead: q = 0; } if (q) goto *q; return 0 ? ({ cold: 1; }) : (&&dead == q) + (&&cold == q); }", 0, &unit);
+	CHECK_I64(status, 0);
+	fe_test_close(&unit);
+
 	/* A static table of label addresses is a constant, which becomes relocations of the function. */
 	status = compile_status("x86_64", "int main(void) { static void *t[2] = { &&a, &&b }; goto *t[1]; a: return 0; b: return 1; }", 0, &unit);
 	CHECK_I64(status, 0);
@@ -1018,6 +1048,56 @@ test_irgen_unused_static(void)
 }
 
 /*
+ * Checks the warning about a static function that is used and never defined.
+ *
+ * Expectations: [C17] 6.9p3 asks for a definition of an identifier with
+ * internal linkage that is used, and GCC and clang warn without an option
+ * for each of the first cases; the operand of sizeof and typeof does not
+ * count for them either.  A function that is not kept makes no reference, so
+ * it needs no definition.
+ */
+static void
+test_irgen_undefined_static(void)
+{
+	static const struct {
+		const char *source;
+		unsigned long warnings;
+	} cases[] = {
+		{"static int f(void); int g(void) { return f(); }", 1},
+		{"static int f(void); int (*p)(void) = f;", 1},
+		{"static int f(void); int (*g(void))(void) { return f; }", 1},
+		{"static int f(void); static int h(void) { return f(); } int g(void) { return h(); }", 1},
+		{"static int f(void); int g(void) { extern int f(void); return f() + f(); }", 1},
+		{"static __inline int f(void); int g(void) { return f(); }", 1},
+		{"static int f(void) __asm__(\"other\"); int g(void) { return f(); }", 1},
+		{"static int f(void); static int f2(void); int g(void) { return f() + f2(); }", 2},
+		{"static int f(void);", 0},
+		{"static int f(void); int g(void) { return sizeof(f()); }", 0},
+		{"static int f(void); int g(void) { __typeof__(f()) x = 1; return x; }", 0},
+		{"static int f(void); static int h(void) { return f(); }", 0},
+		{"static int f(void); int g(void) { return f(); } static int f(void) { return 1; }", 0},
+		{"static int f(void); int g(void) { return f(); } int t(void) { return 1; } static int f(void) __attribute__((alias(\"t\")));", 0},
+		{"extern int f(void); int g(void) { return f(); }", 0}
+	};
+	struct fe_test_unit unit;
+	unsigned index;
+	int status;
+
+	for (index = 0; index < sizeof(cases) / sizeof(cases[0]); index++) {
+		status = compile_status("x86_64", cases[index].source, 0, &unit);
+		CHECK_I64(status, 0);
+		CHECK_U64(unit.diag.warning_count, cases[index].warnings);
+		if (unit.diag.warning_count != cases[index].warnings)
+			printf("  undefined static case: %s\n", cases[index].source);
+
+		if (cases[index].warnings != 0)
+			CHECK_I64(fe_test_diag_contains(&unit, "'f' is declared static and used, but never defined"), 1);
+
+		fe_test_close(&unit);
+	}
+}
+
+/*
  * Checks that the unused names of an included file are not warned about while those of the unit's own file are.
  *
  * The header is written to the temporary directory and included by its absolute path.
@@ -1138,6 +1218,7 @@ main(void)
 	test_irgen_statics();
 	test_irgen_tentative();
 	test_irgen_unused_static();
+	test_irgen_undefined_static();
 	test_irgen_unused_in_header();
 	test_irgen_old_style();
 

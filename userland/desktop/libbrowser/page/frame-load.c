@@ -47,6 +47,10 @@ struct frame_load {
 	int blocked;
 	/* The URL the request asked for (empty for a blank or srcdoc document), to tell a redirect's end from it. */
 	struct wb_buffer requested;
+	/* The URL of the redirect that the request's rules refused (empty when none did): it was not followed. */
+	struct wb_buffer stopped;
+	/* The form-action rules of the navigation this load carries out (NULL: none), which tell the sending window. */
+	char *rules;
 	/* The origins of the documents that embed the frame, nearest first, each ended by LF (found when the response came). */
 	struct wb_buffer ancestor_origins;
 	/* The load completed the initial about:blank document in place (no pageshow, as in other browsers). */
@@ -159,6 +163,8 @@ frame_cache_at(
 static void frame_cache_settle(struct page *page, struct dom_document *document);
 static struct layout_tree *frame_cache_tree(const struct frame_cache_entry *entry, const struct dom_element *element);
 static void frame_laid_read(const struct page *page, const struct dom_document *document, const struct css_engine *engine, int width, int height, double scroll_x, double scroll_y, struct frame_laid *laid);
+static void frame_scroll_note(struct page *page, struct dom_node *node);
+static void frame_scroll_settle(struct page *page, const struct layout_tree *tree);
 static uint64_t frame_document_sum(struct dom_document *document, int depth, size_t *iframes);
 static void frame_load_release(struct frame_load *load);
 static void frame_load_done(void *context, struct net_request *request);
@@ -182,11 +188,16 @@ static int frame_window_origin(struct bind_window *window, struct wb_buffer *out
 static int frame_ancestor_origins(struct page *page, struct dom_element *element, struct wb_buffer *out);
 static int frame_load_embedding(struct frame_load *load);
 static int frame_load_refuse(struct frame_load *load);
+static int frame_load_secure_above(struct page *page, struct dom_element *element, struct wb_buffer *above, const char **secure);
 static int frame_load_mixed(struct page *page, struct dom_element *element, const struct wb_buffer *location, int *allowed);
+static int frame_load_hop_rules(struct page *page, struct dom_element *element, struct wb_buffer *rules);
+static int frame_load_form_refused(struct frame_load *load);
 static int frame_load_csp(struct dom_element *element, const char *url, int redirected, int *allowed);
 static int frame_load_url_key(const char *text, size_t length, struct wb_buffer *out, int *valid);
 static int frame_load_current(struct frame_load *load);
 static void frame_load_drop_handover(struct frame_load *load);
+static void frame_load_unshown(const struct frame_load *load, const char *type);
+static int frame_load_object_failed(struct frame_load *load);
 static int frame_load_activate(struct frame_load *load);
 static int frame_load_parse(struct frame_load *load, struct dom_document **document);
 static int frame_load_metadata(struct frame_load *load, struct dom_document *document);
@@ -227,6 +238,31 @@ page_frames_touch_actions(
 }
 
 /*
+ * Notes the scrolls frames' layouts held, on the page's thread and outside a
+ * lend: their scroll events wait for the next rendering update.
+ */
+void
+page_frame_scrolls_note(
+	struct page *page)
+{
+	struct dom_node *node;
+	struct dom_node **items;
+
+	/* Inside a lend they wait for the outermost one to be back. */
+	if (page->lending != 0 || vm_thread_is_borrower())
+		return;
+
+	/* In the order they were held, each taken off before it is noted (noting may run the prelude, which lends again). */
+	while (page->scroll_settled.count != 0) {
+		items = page->scroll_settled.items;
+		node = items[0];
+		page->scroll_settled.count--;
+		memmove(&items[0], &items[1], page->scroll_settled.count * sizeof(items[0]));
+		(void)bind_note_scroll_kept(node);
+	}
+}
+
+/*
  * Initializes the Page's empty child response task ownership.
  */
 void
@@ -238,6 +274,7 @@ page_frames_init(
 	wb_vector_init(&page->frame_cache, sizeof(struct frame_cache_entry *));
 	wb_vector_init(&page->frame_elements, sizeof(struct frame_element));
 	page->frame_elements_valid = 0;
+	wb_vector_init(&page->scroll_settled, sizeof(struct dom_node *));
 	page->frames_running = 0;
 	wb_buffer_init(&page->embedder_urls);
 	wb_buffer_init(&page->embedder_origins);
@@ -714,6 +751,7 @@ page_frames_release(
 	/* The iframe elements it found in its document. */
 	wb_vector_release(&page->frame_elements);
 	page->frame_elements_valid = 0;
+	wb_vector_release(&page->scroll_settled);
 	wb_buffer_release(&page->embedder_urls);
 	wb_buffer_release(&page->embedder_origins);
 	wb_buffer_release(&page->cookie_site);
@@ -1216,6 +1254,8 @@ frame_load_release(
 	net_response_release(&load->response);
 	wb_buffer_release(&load->ancestor_origins);
 	wb_buffer_release(&load->requested);
+	wb_buffer_release(&load->stopped);
+	free(load->rules);
 	free(load->referrer);
 	free(load);
 
@@ -1231,11 +1271,22 @@ frame_load_done(
 {
 	struct frame_load *load;
 	const struct net_response *response;
+	const char *stopped;
 	int error;
 
 	/* Loader request storage ceases to belong to this task on completion. */
 	load = context;
 	load->request = NULL;
+
+	/* A redirect that the rules refused is kept before the failure it also is. */
+	stopped = net_request_stopped(request);
+	if (stopped != NULL) {
+		error = wb_buffer_append_string(&load->stopped, stopped);
+		if (error != 0)
+			load->error = error;
+		load->ready = 1;
+		return;
+	}
 	error = net_request_error(request);
 	if (error != 0) {
 		load->error = error;
@@ -1478,7 +1529,13 @@ frame_load_start(
 	int permitted;
 	int recursive;
 	int remote;
+	int revalidate;
+	int malformed;
 	int error;
+
+	/* Whether this load is a reload, taken by it alone. */
+	revalidate = element->child_revalidate;
+	element->child_revalidate = 0;
 
 	/* A frame more than the page may have gets no browsing context (an object without data gets none to count). */
 	if (element->tag == DOM_TAG_IFRAME || (source != NULL && !frame_load_blank(source))) {
@@ -1530,6 +1587,7 @@ frame_load_start(
 	error = 0;
 	allowed = blank || srcdoc;
 	permitted = 1;
+	malformed = 0;
 	if (!blank && !srcdoc) {
 		error = vm_string_to_utf8(source, &raw);
 		if (error != 0)
@@ -1542,6 +1600,15 @@ frame_load_start(
 
 		/* Parses the source against the validated native base. */
 		error = net_url_parse(wb_buffer_string(&raw), raw.length, &base, &parsed);
+		if (error == EINVAL && element->tag == DOM_TAG_OBJECT) {
+			/* An object hears that its URL is none, in the load's own task (frame_load_object_failed). */
+			malformed = 1;
+			allowed = 1;
+			error = 0;
+			goto release_urls;
+		}
+
+		/* Any other failure starts no load. */
 		if (error != 0)
 			goto release_urls;
 
@@ -1612,6 +1679,7 @@ release_urls:
 	net_response_init(&load->response);
 	wb_buffer_init(&load->ancestor_origins);
 	wb_buffer_init(&load->requested);
+	wb_buffer_init(&load->stopped);
 	error = vm_heap_add_root(page->heap, (struct vm_cell **)&load->element);
 	if (error != 0) {
 		wb_buffer_release(&location);
@@ -1630,6 +1698,10 @@ release_urls:
 		return error;
 	}
 	if (blank) {
+		load->ready = 1;
+	} else if (malformed) {
+		/* Nothing is fetched. */
+		load->error = EINVAL;
 		load->ready = 1;
 	} else if (!permitted) {
 		/* A refused URL is not fetched: an empty document stands for it at once. */
@@ -1660,12 +1732,14 @@ release_urls:
 		struct wb_buffer origins;
 		struct wb_buffer site;
 		struct wb_buffer parent;
+		struct wb_buffer rules;
 		int policy;
 
 		memset(&send, 0, sizeof(send));
 		wb_buffer_init(&origins);
 		wb_buffer_init(&site);
 		wb_buffer_init(&parent);
+		wb_buffer_init(&rules);
 
 		/*
 		 * The document that holds the frame is the referrer of a load its source attribute starts, under the
@@ -1683,6 +1757,8 @@ release_urls:
 				send.referrer_policy = policy;
 		}
 		send.frame = 1;
+		if (revalidate)
+			send.cache = NET_CACHE_NO_CACHE;
 		if (error == 0 && send.referrer != NULL) {
 			load->referrer = strdup(send.referrer);
 			if (load->referrer == NULL)
@@ -1694,11 +1770,29 @@ release_urls:
 			if (error == 0)
 				send.cookie_site = page_cookie_site_of(&site, NULL, (const char *)origins.data, origins.length);
 		}
+
+		/* The rules each redirect is asked of before it is followed (the loader copies the text). */
+		if (error == 0)
+			error = frame_load_hop_rules(page, element, &rules);
+
+		/* A navigation a form asked for carries its form-action too; a load its attribute starts does not. */
+		if (error == 0 && initiator != NULL && element->child_rules != NULL) {
+			load->rules = strdup(element->child_rules);
+			if (load->rules == NULL)
+				error = ENOMEM;
+			else
+				error = wb_buffer_append_string(&rules, load->rules);
+		}
+		if (error == 0 && rules.length != 0) {
+			send.hop_check = bind_csp_hop_refused;
+			send.hop_rules = wb_buffer_string(&rules);
+		}
 		if (error == 0)
 			error = net_loader_client_send(page_client(page), wb_buffer_string(&location), NET_FETCH_DOCUMENT, &send, frame_load_done, load, &load->request);
 		wb_buffer_release(&origins);
 		wb_buffer_release(&site);
 		wb_buffer_release(&parent);
+		wb_buffer_release(&rules);
 		if (error != 0) {
 			wb_buffer_release(&location);
 			frame_load_release(load);
@@ -2173,6 +2267,39 @@ frame_load_csp(
 }
 
 /*
+ * Finds whether a document above a frame of the element came over https: secure is where the nearest such one's line
+ * starts in above (which keeps the lines' text), or NULL.
+ */
+static int
+frame_load_secure_above(
+	struct page *page,
+	struct dom_element *element,
+	struct wb_buffer *above,
+	const char **secure)
+{
+	const char *found;
+	int error;
+
+	/* The documents above it, a line each: their URLs, and their origins (one made of no response has another's). */
+	*secure = NULL;
+	error = wb_buffer_append_string(above, "\n");
+	if (error == 0)
+		error = frame_ancestor_urls(page, element, above);
+	if (error == 0)
+		error = frame_ancestor_origins(page, element, above);
+	if (error != 0)
+		return error;
+
+	/* The nearest one that came over https. */
+	found = strstr(wb_buffer_string(above), "\nhttps://");
+	if (found != NULL)
+		*secure = found + 1;
+
+	/* Succeeded: secure says whether one came so. */
+	return 0;
+}
+
+/*
  * Refuses (allowed is 0) a page sent in the clear for a frame of the element when a document that embeds it came over
  * https, and tells the embedding document's console.  A page of the machine itself never crosses a network, so it may load.
  */
@@ -2202,20 +2329,12 @@ frame_load_mixed(
 	if (guarded)
 		return 0;
 
-	/* The documents above it, a line each: their URLs, and their origins (one made of no response has another's). */
+	/* A document above it that came over https refuses the page. */
 	wb_buffer_init(&above);
 	wb_buffer_init(&message);
-	error = wb_buffer_append_string(&above, "\n");
-	if (error == 0)
-		error = frame_ancestor_urls(page, element, &above);
-	if (error == 0)
-		error = frame_ancestor_origins(page, element, &above);
-
-	/* The nearest one that came over https refuses the page. */
-	secure = strstr(wb_buffer_string(&above), "\nhttps://");
+	error = frame_load_secure_above(page, element, &above, &secure);
 	if (error == 0 && secure != NULL) {
 		*allowed = 0;
-		secure++;
 		error = wb_buffer_printf(&message, "Mixed Content: The page at '%.*s' was loaded over HTTPS, but requested an insecure frame '%s'. This request has been blocked; the content must be served over HTTPS.", (int)strcspn(secure, "\n"), secure, wb_buffer_string(location));
 		if (error == 0 && element->node.document->view != NULL)
 			bind_console(element->node.document->view, BIND_CONSOLE_ERROR, wb_buffer_string(&message));
@@ -2226,6 +2345,76 @@ frame_load_mixed(
 		return error;
 
 	/* Succeeded: allowed tells whether the page may load. */
+	return 0;
+}
+
+/*
+ * Writes the rules a frame's request is checked against before it follows a redirect: the embedding document's
+ * frame-src (of an iframe), and no page in the clear under a document that came over https.
+ */
+static int
+frame_load_hop_rules(
+	struct page *page,
+	struct dom_element *element,
+	struct wb_buffer *rules)
+{
+	struct wb_buffer above;
+	struct bind_window *parent;
+	const char *secure;
+	int error;
+
+	/* The embedding window's policies govern an iframe's document (an object's data is another directive's). */
+	parent = element->node.document->view;
+	if (element->tag == DOM_TAG_IFRAME && parent != NULL && !parent->detached) {
+		error = bind_csp_hop_rules(parent, BIND_CSP_FRAME, rules);
+		if (error != 0)
+			return error;
+	}
+
+	/* A document above that came over https lets no page in the clear in. */
+	wb_buffer_init(&above);
+	error = frame_load_secure_above(page, element, &above, &secure);
+	if (error == 0 && secure != NULL)
+		error = wb_buffer_append_string(rules, "H\n");
+	wb_buffer_release(&above);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: rules holds what applies, or nothing. */
+	return 0;
+}
+
+/*
+ * Tells why a form's redirect of the frame was not followed: the window that sent the form, when it is in this
+ * agent's page, and else the embedding document's console.
+ */
+static int
+frame_load_form_refused(
+	struct frame_load *load)
+{
+	struct bind_window *parent;
+	struct wb_buffer line;
+	int told;
+	int error;
+
+	/* The sending window's own report. */
+	error = bind_csp_form_redirected(load->page->windows, load->rules, wb_buffer_string(&load->stopped), &told);
+	if (error != 0)
+		return error;
+	parent = load->element->node.document->view;
+	if (told || parent == NULL || parent->detached)
+		return 0;
+
+	/* The console of the document that holds the frame. */
+	wb_buffer_init(&line);
+	error = bind_csp_form_refused_line(wb_buffer_string(&load->stopped), &line);
+	if (error == 0)
+		bind_console(parent, BIND_CONSOLE_ERROR, wb_buffer_string(&line));
+	wb_buffer_release(&line);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the refusal is told. */
 	return 0;
 }
 
@@ -2287,6 +2476,75 @@ frame_load_drop_handover(
 	bind_session_drop_pending(element);
 }
 
+/*
+ * Tells the embedding document's console why an iframe shows no new document: its response is of a type (type) that is
+ * not shown in a frame.  Only the origin of its URL is told, not its path or query, which may be private.  An object
+ * needs no line, as it shows its fallback content.
+ */
+static void
+frame_load_unshown(
+	const struct frame_load *load,
+	const char *type)
+{
+	struct bind_window *parent;
+	struct wb_buffer origin;
+	struct wb_buffer line;
+	struct net_url url;
+	int error;
+
+	/* Only a window that is still there has a console. */
+	parent = load->element->node.document->view;
+	if (load->element->tag != DOM_TAG_IFRAME || parent == NULL || parent->detached)
+		return;
+
+	/* The line; one lost for want of memory changes nothing. */
+	wb_buffer_init(&origin);
+	wb_buffer_init(&line);
+	memset(&url, 0, sizeof(url));
+	error = net_url_parse(wb_buffer_string(&load->response.url), load->response.url.length, NULL, &url);
+	if (error == 0)
+		error = net_url_component(&url, NET_URL_ORIGIN, &origin);
+	if (error == 0)
+		error = wb_buffer_printf(&line, "An iframe loaded no document: one of type %s cannot be shown in it, and downloads are not supported yet: %s", type, wb_buffer_string(&origin));
+	if (error == 0)
+		bind_console(parent, BIND_CONSOLE_INFO, wb_buffer_string(&line));
+	net_url_release(&url);
+	wb_buffer_release(&origin);
+	wb_buffer_release(&line);
+}
+
+/*
+ * Fires error at an object whose data could not be loaded: its URL does not parse, the request failed, or the status is
+ * not a success.  An object whose data loaded, but is of a type that is not shown, only shows its fallback content.
+ */
+static int
+frame_load_object_failed(
+	struct frame_load *load)
+{
+	struct bind_window *parent;
+	int canceled;
+	int current;
+	int error;
+
+	/* An iframe hears no error, nor does an object that went or was given other data since. */
+	parent = load->element->node.document->view;
+	current = frame_load_current(load);
+	if (load->element->tag != DOM_TAG_OBJECT || !current || parent == NULL || parent->detached)
+		return 0;
+
+	/* A page with no loader cannot tell: it asked for no document, and may show the data as an image. */
+	if (load->error == ENOTSUP)
+		return 0;
+
+	/* The event. */
+	error = bind_fire_event(parent, &load->element->node, "error", 0, &canceled);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: its listeners were told. */
+	return 0;
+}
+
 /* Publishes a verified supported parse before inline scripts and actual completion events. */
 static int
 frame_load_activate(
@@ -2313,18 +2571,53 @@ frame_load_activate(
 	int permitted;
 	int current;
 	int waiting;
+	int told;
+	int nosniff;
+	int shown;
+	char type[PAGE_DOCUMENT_TYPE_MAX];
 	int error;
+
+	/*
+	 * A redirect the rules refused was not followed, so there is nothing to show from it.  One the embedding document's
+	 * frame-src refuses is told to that document and leaves the frame an empty document, as a refused first URL does;
+	 * any other keeps the document the frame has.
+	 */
+	if (load->error != ENOMEM && load->stopped.length != 0) {
+		error = frame_load_csp(load->element, wb_buffer_string(&load->stopped), 1, &permitted);
+		if (error != 0)
+			return error;
+		if (permitted) {
+			allowed = 1;
+			error = frame_load_mixed(load->page, load->element, &load->stopped, &allowed);
+			if (error != 0)
+				return error;
+
+			/* Neither refused it: the form that asked for the load did. */
+			if (allowed && load->rules != NULL) {
+				error = frame_load_form_refused(load);
+				if (error != 0)
+					return error;
+			}
+			frame_load_drop_handover(load);
+			return frame_load_object_failed(load);
+		}
+		error = frame_load_refuse(load);
+		if (error != 0)
+			return error;
+		load->error = 0;
+	}
 
 	/* Network failures remain failed resources rather than forged successful child loads. */
 	if (load->error != 0) {
 		if (load->error == ENOMEM)
 			return ENOMEM;
 		frame_load_drop_handover(load);
-		return 0;
+		return frame_load_object_failed(load);
 	}
+
 	if (load->element->tag == DOM_TAG_OBJECT && !load->blank &&
 	    (load->response.status < 200 || load->response.status > 299))
-		return 0;
+		return frame_load_object_failed(load);
 
 	/* Redirects must retain the verified actual origin before any parsed DOM is exposed. */
 	policy = 0;
@@ -2356,6 +2649,19 @@ frame_load_activate(
 				return error;
 		}
 
+		/* A form-action that only reports is told of where a redirect ended (the enforced ones passed each hop). */
+		if (load->rules != NULL) {
+			error = bind_csp_form_redirected(load->page->windows, load->rules, wb_buffer_string(&load->response.url), &told);
+			if (error != 0)
+				return error;
+		}
+
+		/* A 204 or 205 response says there is no document to show: a navigated frame keeps the one it has. */
+		if (load->element->tag != DOM_TAG_OBJECT && (load->response.status == 204 || load->response.status == 205)) {
+			frame_load_drop_handover(load);
+			return 0;
+		}
+
 		/* The headers may forbid the document to be shown in a frame: it then stays an empty one of this agent. */
 		if (permitted)
 			error = frame_load_embedding(load);
@@ -2378,6 +2684,14 @@ frame_load_activate(
 				/* Tells whether the response's origin is another agent's. */
 				foreign = bind_frame_foreign(parent, wb_buffer_string(&load->response.url), load->response.url.length);
 				if (foreign) {
+					/* A response that is not shown as a document goes to no agent: the frame keeps the one it has. */
+					nosniff = page_policy_nosniff((const char *)load->response.headers.data, load->response.headers.length);
+					shown = page_response_shown(wb_buffer_string(&load->response.content_type), load->response.content_type.length, nosniff, load->response.body.data, load->response.body.length, type);
+					if (!shown) {
+						frame_load_unshown(load, type);
+						frame_load_drop_handover(load);
+						return 0;
+					}
 					error = frame_load_remote(load);
 					return error;
 				}
@@ -2452,6 +2766,10 @@ frame_load_activate(
 		if (error != 0) {
 			/* Unsupported MIME/ordinary refusal still creates no accessible child. */
 			if (error == ENOTSUP || error == EINVAL) {
+				/* The console is told the type that was decided, not only the declared one. */
+				nosniff = page_policy_nosniff((const char *)load->response.headers.data, load->response.headers.length);
+				(void)page_response_shown(wb_buffer_string(&load->response.content_type), load->response.content_type.length, nosniff, load->response.body.data, load->response.body.length, type);
+				frame_load_unshown(load, type);
 				error = 0;
 				frame_load_drop_handover(load);
 			}
@@ -2849,7 +3167,8 @@ page_remote_loaded(
  * a script's navigation of a frame, at its next checkpoint, into a frame of
  * another agent or of its own as its origin says.  The navigation carries the
  * URL of the document that made it (referrer; NULL or empty: none) and the
- * referrer policy it gave (a NET_REFERRER_*; 0: none).  The page's tasks are held.
+ * referrer policy it gave (a NET_REFERRER_*; 0: none), and the form-action rules of a form that asked for it (rules;
+ * NULL: none), and asks the server again when it is a reload (revalidate).  The page's tasks are held.
  */
 int
 page_remote_navigate(
@@ -2858,11 +3177,14 @@ page_remote_navigate(
 	const struct bind_origin *initiator,
 	const char *referrer,
 	int referrer_policy,
-	const char *url)
+	const char *url,
+	const char *rules,
+	int revalidate)
 {
 	struct vm_string *string;
 	struct bind_origin *copy;
 	char *from;
+	char *carried;
 
 	/* The location is a string of the heap, which the element keeps alive. */
 	string = vm_string_from_utf8(page->heap, url, strlen(url));
@@ -2883,13 +3205,25 @@ page_remote_navigate(
 			return ENOMEM;
 		}
 	}
+	carried = NULL;
+	if (rules != NULL) {
+		carried = strdup(rules);
+		if (carried == NULL) {
+			free(copy);
+			free(from);
+			return ENOMEM;
+		}
+	}
 	element->child_navigation = string;
 	dom_node_barrier(&element->node, string);
+	free(element->child_rules);
+	element->child_rules = carried;
 	free(element->child_initiator);
 	element->child_initiator = copy;
 	free(element->child_referrer);
 	element->child_referrer = from;
 	element->child_referrer_policy = referrer_policy;
+	element->child_revalidate = revalidate;
 
 	/* Started at the next checkpoint (this one, unless one runs). */
 	return page_frames_checkpoint(page);
@@ -4042,7 +4376,7 @@ frame_tree(
 	    layout_from_px((float)(scroll_x * zoom)), layout_from_px((float)(scroll_y * zoom)), tree))
 		status = 0;
 	else
-		status = page_lend_layout(page, tree, engine, document, viewport_width, viewport_height, layout_from_px((float)(scroll_x * zoom)), layout_from_px((float)(scroll_y * zoom)), transition);
+		status = page_lend_layout(page, tree, engine, document, viewport_width, viewport_height, layout_from_px((float)(scroll_x * zoom)), layout_from_px((float)(scroll_y * zoom)), transition, &laid->epoch);
 
 	/* A scroll the document no longer reaches (it shrank, or its frame grew) is kept inside it, and laid out at that. */
 	if (status == 0) {
@@ -4052,10 +4386,13 @@ frame_tree(
 		if (scroll_x != document->scroll_x || scroll_y != document->scroll_y) {
 			document->scroll_x = scroll_x;
 			document->scroll_y = scroll_y;
+
+			/* Its scroll events are noted on the page's thread once the lend is back (this may be a painting). */
+			frame_scroll_note(page, &document->node);
 			layout_release(tree);
 			memset(tree, 0, sizeof(*tree));
 			frame_laid_read(page, document, engine, viewport_width, viewport_height, scroll_x * zoom, scroll_y * zoom, laid);
-			status = page_lend_layout(page, tree, engine, document, viewport_width, viewport_height, layout_from_px((float)(scroll_x * zoom)), layout_from_px((float)(scroll_y * zoom)), transition);
+			status = page_lend_layout(page, tree, engine, document, viewport_width, viewport_height, layout_from_px((float)(scroll_x * zoom)), layout_from_px((float)(scroll_y * zoom)), transition, &laid->epoch);
 		}
 	}
 	if (status != 0) {
@@ -4070,7 +4407,52 @@ frame_tree(
 	tree->overlay_lookup = page_media_overlay;
 	laid->on = transition == NULL;
 	*out = tree;
+
+	/* The elements the layout held are written back, not in a view transition's tree, and noted as the document is. */
+	if (transition == NULL)
+		frame_scroll_settle(page, tree);
+	page_frame_scrolls_note(page);
 	return 0;
+}
+
+/*
+ * Keeps a node whose scroll a frame's layout held, for the page's thread to
+ * note (page_frame_scrolls_note).  A failure for memory loses its events.
+ */
+static void
+frame_scroll_note(
+	struct page *page,
+	struct dom_node *node)
+{
+	(void)wb_vector_push(&page->scroll_settled, &node);
+}
+
+/* Writes the places a frame's layout held its elements' scrolls at back to them (as page_scroll_settle, noted later). */
+static void
+frame_scroll_settle(
+	struct page *page,
+	const struct layout_tree *tree)
+{
+	const struct layout_scroll_clamp *clamp;
+	struct dom_element *element;
+	size_t index;
+
+	/* Each element the layout held. */
+	for (index = 0; index < tree->scroll_clamp_count; index++) {
+		clamp = &tree->scroll_clamps[index];
+		element = clamp->element;
+
+		/* An element written back already (a tree taken from the geometry) is left. */
+		if (element->scroll_x == clamp->x && element->scroll_y == clamp->y)
+			continue;
+		element->scroll_x = clamp->x;
+		element->scroll_y = clamp->y;
+		frame_scroll_note(page, &element->node);
+
+		/* A box an anchor placed was put where the scroll stood before: the frame is laid out again. */
+		if (tree->anchor_followed)
+			dom_note_change(&element->node, DOM_CHANGE_SCROLL, NULL, NULL);
+	}
 }
 
 /* Reads what a frame's document would be laid out of now, at a size and a scroll in the pixels of its zoom (frame_tree). */

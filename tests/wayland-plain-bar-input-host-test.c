@@ -118,6 +118,14 @@ static void case_key(struct kwl_server *server);
 static void reset_route(struct kwl_server *server);
 static int shell_press(struct kwl_server *server, int32_t x, int32_t y);
 
+/* The presses' log is not under test: the option alone decides a frame's line. */
+int
+kwl_log_frames(
+	struct kwl_server *server)
+{
+	return server->log_frames != 0U;
+}
+
 int
 main(void)
 {

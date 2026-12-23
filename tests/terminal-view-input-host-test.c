@@ -10,6 +10,8 @@
  * that pointer motion, button press/release, wheel axis, key, and text
  * events queued for an active view tab are delivered to view->input and
  * trigger a redraw without being discarded by run_picture_inputs().
+ *
+ * cc -std=gnu11 -Wall -Wextra -fsanitize=address,undefined -I. -Iapps/keiland/include -Iuserland/desktop/terminal tests/terminal-view-input-host-test.c userland/desktop/terminal/run.c userland/desktop/terminal/window.c userland/desktop/terminal/screen.c userland/desktop/terminal/search.c userland/desktop/terminal/tabs.c userland/desktop/terminal/clipboard.c userland/desktop/terminal/primary.c userland/desktop/terminal/menu.c userland/desktop/terminal/keys.c userland/desktop/terminal/width.c -o <out> && <out>
  */
 
 #include "run.h"
@@ -60,6 +62,8 @@ static unsigned script_pos;
 static int dispatch_budget;
 static int display_page_calls;
 static int g_view_taken;
+static int g_secret_pass;
+static char told[256];
 
 /* ---- Mock libkeiland, display, font, page, touch ---- */
 
@@ -121,12 +125,20 @@ int kl_window_set_configure_deferred(struct kl_window *w, int d) { (void)w; (voi
 void kl_window_copy(struct kl_window *w, const char *t, size_t l) { (void)w; (void)t; (void)l; }
 size_t kl_window_paste(struct kl_window *w, char *t, size_t s) { (void)w; (void)t; (void)s; return 0U; }
 int kl_window_can_paste(const struct kl_window *w) { (void)w; return 0; }
-void kl_window_text_input(struct kl_window *w, int e) { (void)w; (void)e; }
+void kl_window_suppress_keyboard(struct kl_window *w, int e) { (void)w; (void)e; }
+unsigned terminal_page_wants(void) { return 0U; }
+int terminal_window_frame_wait(const struct terminal_window *w, uint64_t n) { (void)w; (void)n; return 0; }
+int terminal_window_frame_ask(struct terminal_window *w, uint64_t n) { (void)w; (void)n; return 0; }
+void terminal_window_frame_shown(struct terminal_window *w, int a, int e) { (void)w; (void)a; (void)e; }
+void terminal_window_frame_forget(struct terminal_window *w) { (void)w; }
+void kl_window_text_input(struct kl_window *w, int e) { (void)w; snprintf(told + strlen(told), sizeof(told) - strlen(told), "I%d ", e); }
+void kl_window_text_context(struct kl_window *w, const char *t, size_t c, size_t a, unsigned h, unsigned p) { (void)w; (void)t; (void)c; (void)a; snprintf(told + strlen(told), sizeof(told) - strlen(told), "C%u/%x ", p, h); }
 void kl_window_text_cursor(struct kl_window *w, int x, int y, int width, int height) { (void)w; (void)x; (void)y; (void)width; (void)height; }
 void kl_window_select(struct kl_window *w, const char *t, size_t l) { (void)w; (void)t; (void)l; }
 int kl_window_selecting(const struct kl_window *w) { (void)w; return 0; }
 size_t kl_window_paste_primary(struct kl_window *w, char *t, size_t s) { (void)w; (void)t; (void)s; return 0U; }
 void kl_window_set_fullscreen(struct kl_window *w, int f) { (void)w; (void)f; }
+void kl_window_set_cursor_hidden(struct kl_window *w, int hidden) { (void)w; (void)hidden; }
 int kl_window_fullscreen(const struct kl_window *w) { (void)w; return 0; }
 int kl_window_set_menu(struct kl_window *w, const struct kl_menu_entry *e, size_t c) { (void)w; (void)e; (void)c; return 0; }
 int kl_window_set_action_state(struct kl_window *w, uint32_t a, unsigned s) { (void)w; (void)a; (void)s; return 0; }
@@ -154,7 +166,7 @@ void terminal_display_close(struct terminal_display *d) { (void)d; }
 int terminal_display_draw(struct terminal_display *d, struct terminal_screen *s, struct terminal_font *f, const struct terminal_window *w) { (void)d; (void)s; (void)f; (void)w; return 0; }
 
 int
-terminal_display_page(struct terminal_display *d, const uint32_t *px, uint32_t w, uint32_t h)
+terminal_display_page(struct terminal_display *d, const uint32_t *px, uint32_t w, uint32_t h, const struct kl_rect *parts, unsigned count)
 {
 	(void)d;
 	(void)px;
@@ -177,7 +189,7 @@ void terminal_page_shown(struct terminal_window *w) { (void)w; }
 void terminal_page_paste(const char *t, size_t l) { (void)t; (void)l; }
 size_t terminal_page_copy_text(char *t, size_t s) { (void)t; (void)s; return 0U; }
 int terminal_page_copy_emptied(void) { return 0; }
-int terminal_page_draw(struct terminal_window *w, const struct terminal_page_state *st, uint32_t width, uint32_t height, const uint32_t **px) { (void)w; (void)st; (void)width; (void)height; (void)px; return 0; }
+int terminal_page_draw(struct terminal_window *w, const struct terminal_page_state *st, uint32_t width, uint32_t height, const uint32_t **px, struct terminal_page_parts *parts) { (void)parts; (void)w; (void)st; (void)width; (void)height; (void)px; return 0; }
 int terminal_page_input(struct terminal_window *w, const struct kl_window_event *e) { (void)w; (void)e; return 0; }
 int terminal_page_text_wanted(void) { return 0; }
 int terminal_page_moving(void) { return 0; }
@@ -307,6 +319,69 @@ static const struct terminal_connection_ops mock_shell_ops = {
 	NULL
 };
 
+/* The secret pass: the shell asks a secret (a whole line without echo), then opens a second tab that cannot tell its modes. */
+static struct terminal_connection g_other;
+
+static int
+mock_secret_mode(const struct terminal_connection *c, unsigned *m)
+{
+	(void)c;
+	*m = TERMINAL_MODE_LINES;
+	return 0;
+}
+
+static unsigned
+mock_secret_pending(const struct terminal_connection *c)
+{
+	(void)c;
+	if (g_view_taken || strstr(told, "C8/c0 ") == NULL)
+		return 0U;
+	return TERMINAL_READY_TAB;
+}
+
+static struct terminal_connection *
+mock_secret_take(struct terminal_connection *c)
+{
+	(void)c;
+	if (g_view_taken)
+		return NULL;
+	g_view_taken = 1;
+	return &g_other;
+}
+
+static unsigned
+mock_other_pending(const struct terminal_connection *c)
+{
+	(void)c;
+	return 0U;
+}
+
+static const struct terminal_connection_ops mock_secret_ops = {
+	mock_view_read,
+	mock_view_write,
+	mock_view_resize,
+	mock_secret_mode,
+	mock_view_event,
+	mock_secret_pending,
+	mock_view_close,
+	mock_secret_take,
+	NULL,
+	NULL
+};
+
+static const struct terminal_connection_ops mock_other_ops = {
+	mock_view_read,
+	mock_view_write,
+	mock_view_resize,
+	mock_view_mode,
+	mock_view_event,
+	mock_other_pending,
+	mock_view_close,
+	NULL,
+	NULL,
+	NULL
+};
+
 static int
 mock_connect(void *data, struct kl_app *app, uint32_t id, unsigned cols, unsigned rows,
     unsigned w, unsigned h, char *title, size_t size, struct terminal_connection **out)
@@ -320,6 +395,8 @@ mock_connect(void *data, struct kl_app *app, uint32_t id, unsigned cols, unsigne
 	(void)h;
 	(void)snprintf(title, size, "Shell");
 	*out = &g_shell;
+	if (g_secret_pass)
+		g_shell.ops = &mock_secret_ops;
 	return 0;
 }
 
@@ -337,6 +414,7 @@ main(void)
 	struct terminal_connector conn;
 	struct terminal_run_result res;
 	struct kl_window_event ev;
+	unsigned scripted;
 	int st;
 
 	/* Initializes the mock shell and view connections. */
@@ -394,6 +472,8 @@ main(void)
 
 	/* Configures the mock connector and terminal run options. */
 	memset(&conn, 0, sizeof(conn));
+	memset(&g_other, 0, sizeof(g_other));
+	g_other.ops = &mock_other_ops;
 	conn.open = mock_connect;
 	memset(&opts, 0, sizeof(opts));
 	opts.title = "test";
@@ -404,6 +484,28 @@ main(void)
 	opts.token = "view-input";
 	opts.connector = &conn;
 	opts.timeout = 1U;
+
+	/*
+	 * First a pass of its own: a secret is told as a password before the
+	 * text input is on, and the tab opened after it, which cannot tell its
+	 * modes, is told ordinary text, not the secret of the tab before.  The
+	 * scripted events wait for the passes after.
+	 */
+	scripted = script_count;
+	script_count = 0U;
+	g_secret_pass = 1;
+	st = terminal_run(&opts, &res);
+	CHECK(st == 0);
+
+	/* The window's own on, the password, on, the second tab's ordinary text, then the first tab's password again as the tabs close. */
+	CHECK(strcmp(told, "I1 C8/c0 I1 C0/0 C8/c0 ") == 0);
+	g_secret_pass = 0;
+	g_view_taken = 0;
+	g_shell.ops = &mock_shell_ops;
+	script_count = scripted;
+	script_pos = 0U;
+	dispatch_budget = 0;
+	display_page_calls = 0;
 
 	/* Runs the terminal loop and verifies all 6 view inputs and redraws. */
 	st = terminal_run(&opts, &res);

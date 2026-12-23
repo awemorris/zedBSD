@@ -276,7 +276,13 @@ or
 .BR llu ,
 in either case), as the C preprocessor leaves it in a constant of a header,
 is skipped and does not change the value.
-There are no character constants and no floating-point constants.
+There are no character constants, and expressions have no floating-point constants; the operands of
+.BR .float ,
+.B .single
+and
+.B .double
+are read on their own (see
+.BR "Core directives" ).
 .PP
 A string is written between double quotes and must end on its line.
 In a string a backslash begins an escape:
@@ -467,36 +473,11 @@ Mnemonics that have no size, such as
 .B jmp
 and the conditional jumps, are written bare.
 .PP
-Shorter forms exist for the accumulator
-.RB ( "add $1000, %eax" )
-and for a shift by one.
-.BR add ,
-.BR or ,
-.BR and ,
-.BR sub ,
-.BR xor ,
-.BR cmp ,
-.BR test ,
-.BR shl ,
-.BR shr ,
-.B sar
-and
-.B xchg
-written with their suffix
-.RB ( "addl $1000, %eax" ", " "shlq $1, %rax" )
-do not use them.
-The same instructions without the suffix, or with an address of 32-bit
-registers or an override of
-.BR %es ,
-.BR %cs ,
-.B %ss
-or
-.BR %ds ,
-use them, as the GNU assembler and LLVM do.
-.BR adc ,
-.BR sbb ,
-.B sal
-and the rotates use them with and without the suffix.
+An instruction is written in its shortest encoding, with or without the size
+letter: the forms of the accumulator
+.RB ( "addl $1000, %eax" ),
+of a shift by one and of an exchange with the accumulator are used where they
+apply.
 .PP
 A memory operand is
 .IB disp ( base , index , scale )
@@ -698,7 +679,26 @@ the rotates,
 and
 .BR cmc ),
 the x87 instructions, and the
-scalar SSE and SSE2 floating-point instructions, and a few instructions of
+scalar SSE and SSE2 floating-point instructions, the SSE and SSE2 moves of an
+XMM register
+.RB ( movd ,
+.BR movq ,
+.BR movups ,
+.BR movupd ,
+.BR movaps ,
+.BR movapd ,
+.BR movdqa ,
+.BR movdqu )
+and the bitwise operations on one
+.RB ( andps ,
+.BR andpd ,
+.BR andnps ,
+.BR andnpd ,
+.BR orps ,
+.BR orpd ,
+.BR xorps ,
+.BR xorpd ),
+and a few instructions of
 system programs:
 .BR cli ,
 .BR sti ,
@@ -1447,6 +1447,29 @@ where the target has one: 1, 2, 4 and 8 bytes on x86_64, 2, 4 and 8 on
 arm64, and 4 and 8 on riscv64.
 .RE
 .TP
+.BI .float " constant" ", ..."
+.TQ
+.BI .single " constant" ", ..."
+.TQ
+.BI .double " constant" ", ..."
+Write each floating-point constant in IEEE 754 binary32 (four bytes,
+.B .float
+and
+.BR .single )
+or binary64 (eight bytes,
+.BR .double ),
+rounded to nearest, in the byte order of the target.
+A constant is an optional sign followed by a decimal number (with an
+optional point and exponent), a hexadecimal number with a binary exponent
+.RB ( 0x1.8p1 ),
+.BR nan ,
+.B inf
+or
+.BR infinity ,
+in either case; it takes no suffix and no operators.
+A value past the largest of the format is an error.
+An empty list writes nothing.
+.TP
 .BI .zero " count" ", \fIfill\fP"
 .TQ
 .BI .skip " count" ", \fIfill\fP"
@@ -1924,7 +1947,7 @@ reference to the global offset table are errors there.
 A branch or a call to a label takes its 32-bit field, as on x86_64.
 .TP
 .B .att_syntax
-(i386) Accepted, alone or with the word
+(x86_64 and i386) Accepted, alone or with the word
 .BR prefix ,
 as the only syntax; the Intel syntax and
 .B noprefix
@@ -2032,11 +2055,9 @@ as \-\-target=arm64 \-o start.o start.s
 .IP \(bu 2
 Subsections are not supported.
 .IP \(bu 2
-There is no conditional assembly (use
-.BR cpp (1)),
-no
+There is no
 .B .include
-and no directives for floating-point data.
+and no directives for floating-point formats other than binary32 and binary64.
 A directive that is not listed above is an error.
 .IP \(bu 2
 A name used before its first value, or used while its value has a symbol in

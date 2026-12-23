@@ -2,7 +2,8 @@
 # Host test of how make reads the lines of a makefile: what a # starts, which
 # blanks a value keeps, which characters a backslash escapes in a rule, what
 # a directive says of text after it, when its word is a name, what undefine
-# and an assignment inside a value do, and how long a very long line takes.
+# and an assignment inside a value do, where a private variable is seen,
+# what $(file) writes and reads, and how long a very long line takes.
 #
 #   sh tests/make-read-host-test.sh [WORKDIR]
 #
@@ -813,6 +814,313 @@ ifneq (y,y )
 R += differs
 endif
 $(info $(R))
+all: ; @:
+EOF
+
+# A private variable of a target is its own: the prerequisites see what they
+# would see without it.
+check "private: a target's variable" "b []
+all [1]" <<'EOF'
+all: private X = 1
+all: b ; @echo "all [$(X)]"
+b: ; @echo "b [$(X)]"
+EOF
+check "private: the global value below a target's" "b [global]
+all [own]" <<'EOF'
+X = global
+all: private X = own
+all: b ; @echo "all [$(X)]"
+b: ; @echo "b [$(X)]"
+EOF
+check "private: further down, beside one that is inherited" "c [] [2]
+b [] [2]
+all [1] [2]" <<'EOF'
+all: private X = 1
+all: Y = 2
+all: b ; @echo "all [$(X)] [$(Y)]"
+b: c ; @echo "b [$(X)] [$(Y)]"
+c: ; @echo "c [$(X)] [$(Y)]"
+EOF
+check "private: += of a target" "b [g]
+all [g a]" <<'EOF'
+X = g
+all: private X += a
+all: b ; @echo "all [$(X)]"
+b: ; @echo "b [$(X)]"
+EOF
+check "private: += below a private one" "b [g c]
+all [p]" <<'EOF'
+X = g
+all: private X = p
+all: b ; @echo "all [$(X)]"
+b: X += c
+b: ; @echo "b [$(X)]"
+EOF
+
+# A private global variable is seen outside the recipes only.
+check "private: a global variable" "2
+[]" <<'EOF'
+private Y = 2
+$(info $(Y))
+all: ; @echo "[$(Y)]"
+EOF
+check "private: := and override" "[x] [b] [c]
+[] [] []" <<'EOF'
+X := x
+private A := $(X)
+override private B = b
+private override C = c
+$(info [$(A)] [$(B)] [$(C)])
+all: ; @echo "[$(A)] [$(B)] [$(C)]"
+EOF
+check "private: define" "[d] [e]
+[] []" <<'EOF'
+private define D
+d
+endef
+override private define E
+e
+endef
+$(info [$(D)] [$(E)])
+all: ; @echo "[$(D)] [$(E)]"
+EOF
+check "private: export of a global one" "[1] [2]
+[] []" <<'EOF'
+export private Z = 1
+private export W = 2
+$(info [$(Z)] [$(W)])
+all: ; @echo "[$$Z] [$$W]"
+EOF
+check "private: a name among those of export and unexport" "[3] [] [4]
+[3] [4] []" <<'EOF'
+V = 3
+export private V
+U = 4
+export U
+unexport private U
+$(info [$(V)] [$(private)] [$(U)])
+all: ; @echo "[$$V] [$(U)] [$$U]"
+EOF
+check "private: export of a target's" "u []
+t [1]" <<'EOF'
+t: export private W = 1
+t: u ; @echo "t [$$W]"
+u: ; @echo "u [$$W]"
+EOF
+check "private: in \$(call) and \$(foreach)" "[p] [p]
+[] [tt]" <<'EOF'
+private P = p
+f = $(P)
+g = $(T)
+$(info [$(call f)] [$(foreach i,1,$(P))])
+all: private T = t
+all: ; @echo "[$(call f)] [$(foreach i,1,$(T))$(call g)]"
+EOF
+check "private: a grouped rule" "1
+[v] []" <<'EOF'
+private P = 1
+$(info $(P))
+all: V = v
+all: a
+a b &: ; @echo "[$(V)] [$(P)]"
+EOF
+check "private: the command line wins" "1
+[1]" A=1 <<'EOF'
+private A = 2
+$(info $(A))
+all: ; @echo "[$(A)]"
+EOF
+check "private: override above the command line" "1
+[] [own]" O=9 <<'EOF'
+override private O = 1
+$(info $(O))
+all: t ; @echo "[$(O)] $(R)"
+t: O = own
+t: ; @$(eval R = [$(O)])
+EOF
+check "private: a variable and a target of that name" "private
+other
+[1] [2] [1]" <<'EOF'
+private = 1
+override = 2
+export private
+all: private other ; @echo "[$(private)] [$(override)] [$$private]"
+private other: ; @echo $@
+EOF
+
+# A define with words before it is one too where it is only passed over: in a
+# branch that is not used, and inside another define.
+check "define: with words before it, in a branch that is not used" "ok" <<'EOF'
+ifeq (a,b)
+private define A
+else
+endif
+endef
+override define B
+else
+endef
+export define C
+endif
+endef
+override export private define D
+else
+endef
+endif
+$(info ok)
+all: ; @:
+EOF
+check "define: with words before it, inside another" "private define I
+export define J
+endef
+endef
+x
+[y]" <<'EOF'
+define O
+private define I
+export define J
+endef
+endef
+x
+endef
+$(info $(value O))
+$(info [y])
+all: ; @:
+EOF
+# Among the names of unexport private is one too, also before define.
+check "define: with private, among the names of unexport" "[] []" \
+    private=1 define=2 <<'EOF'
+unexport private define
+all: ; @echo "[$$private] [$$define]"
+EOF
+# After unexport it is the name of a variable, there as anywhere else.
+check "define: after unexport" "unexport define
+[y]" <<'EOF'
+unexport define
+ifeq (a,b)
+unexport define
+export unexport define A
+override define B
+unexport define
+endef
+endif
+define O
+unexport define
+endef
+$(info $(value O))
+$(info [y])
+all: ; @:
+EOF
+
+# $(file) writes, appends and reads a file.  nl is one newline.
+check "file: write and read back" "[one]
+1" <<'EOF'
+$(file >f,one)
+$(info [$(file <f)])
+$(info $(shell wc -l <f | tr -d ' '))
+all: ; @:
+EOF
+check "file: append" "[one
+a
+b]
+3" <<'EOF'
+define two
+a
+b
+endef
+$(file >f,one)
+$(file >>f,$(two))
+$(info [$(file <f)])
+$(info $(shell wc -l <f | tr -d ' '))
+all: ; @:
+EOF
+check "file: no newline after a text that ends in one" "1" <<'EOF'
+define nl
+
+
+endef
+$(file >f,x$(nl))
+$(info $(shell wc -l <f | tr -d ' '))
+all: ; @:
+EOF
+check "file: one newline goes at a read" "[x
+]" <<'EOF'
+define nl
+
+
+endef
+$(file >f,x$(nl)$(nl))
+$(info [$(file <f)])
+all: ; @:
+EOF
+check "file: no text and an empty text" "[0] [1]" <<'EOF'
+$(file >f)
+$(file >g,)
+$(info [$(shell wc -c <f | tr -d ' ')] [$(shell wc -c <g | tr -d ' ')])
+all: ; @:
+EOF
+check "file: an append makes the file" "[x]" <<'EOF'
+$(file >>new,x)
+$(info [$(file <new)])
+all: ; @:
+EOF
+check "file: a missing file reads as empty" "[]" <<'EOF'
+$(info [$(file <none)])
+all: ; @:
+EOF
+check "file: an empty file takes no newline from before it" "[x
+]" <<'EOF'
+define nl
+
+
+endef
+$(file >empty)
+$(info [x$(nl)$(file <empty)])
+all: ; @:
+EOF
+check "file: commas in the text" "[a,b]" <<'EOF'
+$(file > f,a,b)
+$(info [$(file <f)])
+all: ; @:
+EOF
+check "file: wildcard sees the new file" "[]
+[w1]" <<'EOF'
+$(info [$(wildcard w*)])
+$(file >w1,)
+$(info [$(wildcard w*)])
+all: ; @:
+EOF
+check "file: in a recipe, when its line comes" "1" <<'EOF'
+all:
+	$(file >r,1)
+	@cat r
+EOF
+check "file: written with -n" "[x]
+:" -n <<'EOF'
+all:
+	$(file >n,x)$(info [$(file <n)])@:
+EOF
+check "file: no operation" \
+    "Makefile:1: *** file: invalid file operation: f.  Stop." <<'EOF'
+$(file f)
+all: ; @:
+EOF
+check "file: no name" "Makefile:1: *** file: missing filename.  Stop." <<'EOF'
+$(file >)
+all: ; @:
+EOF
+check "file: a text for a read" \
+    "Makefile:1: *** file: too many arguments.  Stop." <<'EOF'
+$(file <f,x)
+all: ; @:
+EOF
+check "file: a file that cannot be opened" \
+    "Makefile:1: *** open: no/f: No such file or directory.  Stop." <<'EOF'
+$(file >no/f,x)
+all: ; @:
+EOF
+check "file: a file that cannot be read" \
+    "Makefile:1: *** read: .: Is a directory.  Stop." <<'EOF'
+$(file <.)
 all: ; @:
 EOF
 

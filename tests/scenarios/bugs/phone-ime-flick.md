@@ -14,6 +14,7 @@ BUG-203（Phone で日本語を入力できない）と BUG-204（画面 keyboar
 
 ## 準備
 AAT の image。helper が `~/Documents/Phone` に連絡先 2 つ（Ben・Aiko）を置き、`phone.backend` を 1（loopback）にし、入力方式を日本語（method 1）にする。終わりに全部戻す。
+session は `KL_LOG_TEXT=1` で起こす（下の確認が log の本文を読むため。無いと本文は `<byte 数>` になる）。
 
 ## 操作と確認
 1. 操作: Phone を開き Ben を選び、message の欄を click、Alt+Space で日本語、`nihon`・Space・Enter（確定）、Alt+Space、Enter（送信）。
@@ -27,4 +28,5 @@ AAT の image。helper が `~/Documents/Phone` に連絡先 2 つ（Ben・Aiko�
 1・2・3 の全部。どれかが無ければ BUG-203 か BUG-204 の再現（fail、note に段）。
 
 ## 注記
+OSK の文字・label・key の番号・場所・候補の行（`text=`・`code=`・`word=`・`reading=`・`crect` など）は、compositor を `--log-frames` で起動した時だけ log に出る。打った文字そのもの（`text=`・`label=`・`word=`・`reading=`・`first=` の値）は、さらに `KL_LOG_TEXT=1` の時だけで、無ければ `<byte 数>` になる。
 Mailer・Calendar の欄は T1-260・T1-317 で確認済み（ticket）。実機の画面 keyboard の flick は touch screen の UAT。 helper は `plan/tools/aat/scenarios/helpers_bugs.py`、一覧と読み方は `plan/agents/bug-ui-sweep-20261008.md`（q911）。

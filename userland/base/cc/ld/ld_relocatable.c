@@ -81,7 +81,8 @@ static uint32_t new_output_section(struct rel_state *state, const struct zc_obj_
 static void append_section(struct rel_state *state, struct rel_file *rel, uint32_t index, const struct zc_obj_section *section, uint32_t target);
 static uint32_t section_symbol_of(struct rel_state *state, uint32_t section);
 static void make_group_sections(struct rel_state *state, const struct lk_file *file, struct rel_file *rel);
-static void make_sections(struct rel_state *state);
+static int is_compressed_section(const struct zc_obj_section *section);
+static int make_sections(struct rel_state *state);
 static void find_named_symbols(struct rel_state *state, const struct lk_file *file, struct rel_file *rel);
 static void make_local_symbols(struct rel_state *state, const struct lk_file *file, struct rel_file *rel);
 static int make_global_symbols(struct rel_state *state);
@@ -135,8 +136,8 @@ lk_write_relocatable(
 	}
 
 	/* Joins the sections, makes the symbols (the locals of each file, then the globals), then the relocations. */
-	make_sections(&state);
-	for (index = 0; index < count; index++) {
+	status = make_sections(&state);
+	for (index = 0; status == 0 && index < count; index++) {
 		file = *(struct lk_file **)zc_vec_at(&ctx->files, index);
 		is_input = is_input_object(ctx, file);
 		if (is_input == 0)
@@ -145,7 +146,8 @@ lk_write_relocatable(
 			find_named_symbols(&state, file, &state.files[index]);
 		make_local_symbols(&state, file, &state.files[index]);
 	}
-	status = make_global_symbols(&state);
+	if (status == 0)
+		status = make_global_symbols(&state);
 	if (status == 0)
 		status = make_relocations(&state);
 	if (status == 0) {
@@ -479,8 +481,25 @@ make_group_sections(
 	}
 }
 
-/* Joins the sections of every input object. */
-static void
+/* Tells whether the contents of a section are compressed: 1 or 0. */
+static int
+is_compressed_section(
+	const struct zc_obj_section *section)
+{
+	/* The flag of the generic ABI. */
+	if ((section->flags & ZC_SHF_COMPRESSED) != 0)
+		return 1;
+
+	/* The older form has a name of its own instead. */
+	if (strncmp(section->name, ".zdebug", 7) == 0)
+		return 1;
+
+	/* The contents are as they are used. */
+	return 0;
+}
+
+/* Joins the sections of every input object: 0, or -1 after a diagnostic (a section that cannot be joined). */
+static int
 make_sections(
 	struct rel_state *state)
 {
@@ -498,9 +517,12 @@ make_sections(
 	int copied;
 	int stripped;
 	int present;
+	int compressed;
+	int failed;
 
 	/* The files in link order, so the sections of the output are in the order of the inputs. */
 	ctx = state->ctx;
+	failed = 0;
 	for (file_index = 0; file_index < ctx->files.count; file_index++) {
 		file = *(struct lk_file **)zc_vec_at(&ctx->files, file_index);
 		is_input = is_input_object(ctx, file);
@@ -550,6 +572,18 @@ make_sections(
 			} else {
 				target = output_section_for(state, section);
 			}
+
+			/*
+			 * Compressed contents are one unit, which cannot have others after it, and their relocations are for places in
+			 * the contents before the compression.  The first such section of a file speaks for the others.
+			 */
+			compressed = is_compressed_section(section);
+			made = zc_obj_section_at(&state->out, target);
+			if (compressed != 0 && (section->relocs.count != 0 || made->size != 0)) {
+				zc_error(ctx->diag, NULL, "%s(%s): a compressed section cannot be joined in a relocatable output; make the object without compression, or leave the debugging information out with -s", file->name, section->name);
+				failed = 1;
+				break;
+			}
 			append_section(state, rel, index, section, target);
 		}
 
@@ -564,6 +598,13 @@ make_sections(
 				made->link = rel->section[section->link];
 		}
 	}
+
+	/* Reports whether every section could be joined. */
+	if (failed != 0)
+		return -1;
+
+	/* Succeeded: the output has the sections. */
+	return 0;
 }
 
 /* Marks the symbols of one file that the relocations of its kept sections and its kept groups name. */

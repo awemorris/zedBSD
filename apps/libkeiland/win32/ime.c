@@ -25,7 +25,8 @@
  * loses its place (the text is no longer wanted, the field's editing
  * starts or ends) is ended and dropped.  The surrounding text
  * (kl_window_text_context) is not in the store, so reconversion of text
- * already written is not offered.
+ * already written is not offered.  A field its content type makes secret has
+ * no input method at all (both ways below), as when no text is wanted.
  *
  * IMM32, when TSF cannot be started (no apartment-threaded COM on the
  * thread, no TSF): while the program asks for text (kl_window_text_input)
@@ -117,6 +118,7 @@ struct keiui_win32_tsf {
 static int ime_string(HIMC context, DWORD kind, char *text, size_t size, LONG cursor, size_t *offset);
 static void ime_copy(char *to, size_t size, const char *from);
 static void ime_caret(const struct kl_window *window, RECT *caret);
+static int ime_wanted(const struct kl_window *window);
 static void ime_tsf_place(struct kl_window *window);
 static void ime_tsf_end(struct keiui_win32_tsf *tsf);
 static struct ime_store *ime_store_of(ITextStoreACP *iface);
@@ -270,7 +272,8 @@ kl_window_text_cursor(
 
 /*
  * Takes the text around the caret: kept for nothing yet (the surrounding
- * text is TSF's).
+ * text is TSF's).  What the field is turns the input method off for a secret
+ * one (a password, a PIN, hidden or sensitive text), and on again after it.
  */
 void
 kl_window_text_context(
@@ -281,12 +284,30 @@ kl_window_text_context(
 	unsigned hint,
 	unsigned purpose)
 {
-	(void)window;
+	int secret;
+
 	(void)text;
 	(void)cursor;
 	(void)anchor;
-	(void)hint;
-	(void)purpose;
+
+	/* A window. */
+	if (window == NULL)
+		return;
+
+	/* Whether the field asked for is secret. */
+	secret = 0;
+	if (purpose == KL_TEXT_PURPOSE_PASSWORD || purpose == KL_TEXT_PURPOSE_PIN)
+		secret = 1;
+	if ((hint & (KL_TEXT_HINT_HIDDEN | KL_TEXT_HINT_SENSITIVE)) != 0U)
+		secret = 1;
+
+	/* The same as before: nothing to do. */
+	if (secret == window->text_secret)
+		return;
+
+	/* The input method follows. */
+	window->text_secret = secret;
+	keiui_win32_ime_place(window);
 }
 
 /*
@@ -301,12 +322,14 @@ keiui_win32_ime_place(
 	CANDIDATEFORM candidate;
 	HIMC context;
 	RECT caret;
+	int wanted;
 
 	/* TSF's focus and composition follow the wish first. */
 	ime_tsf_place(window);
 
-	/* No text wanted: no context. */
-	if (!window->text_wanted && !window->editing) {
+	/* No text wanted of the input method: no context. */
+	wanted = ime_wanted(window);
+	if (!wanted && !window->editing) {
 		(void)ImmAssociateContextEx(window->frame, NULL, 0U);
 		return;
 	}
@@ -648,6 +671,22 @@ ime_caret(
 }
 
 /*
+ * Tells whether the program's text is to have the input method: it is asked
+ * for, and not in a secret field.
+ */
+static int
+ime_wanted(
+	const struct kl_window *window)
+{
+	/* A secret field's keys type without it. */
+	if (window->text_secret)
+		return 0;
+
+	/* What the program asked for. */
+	return window->text_wanted;
+}
+
+/*
  * Makes TSF follow where text goes: the frame's focus is the window's
  * document while text is wanted, none otherwise, and a composition whose
  * place changed is ended and dropped.
@@ -662,6 +701,7 @@ ime_tsf_place(
 	struct ime_store *store;
 	unsigned target;
 	HRESULT result;
+	int wanted;
 
 	/* A window without TSF. */
 	tsf = window->tsf;
@@ -671,7 +711,8 @@ ime_tsf_place(
 
 	/* Where the text goes now. */
 	target = IME_TARGET_NONE;
-	if (window->text_wanted)
+	wanted = ime_wanted(window);
+	if (wanted)
 		target = IME_TARGET_PROGRAM;
 	if (window->editing)
 		target = IME_TARGET_FIELD;
