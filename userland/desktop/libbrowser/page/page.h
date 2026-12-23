@@ -328,6 +328,9 @@ struct page_pointer_state {
 	struct dom_element *over;
 	struct dom_element *capture;
 	struct dom_element *pending;
+	/* Whether that capture, and the one asked for, is the thumb's of a slider the mouse drags (page_pointer_drag), which scripts neither see nor give up. */
+	int capture_thumb;
+	int pending_thumb;
 	/*
 	 * The elements the pointer is over in each document from the page's own down through iframes, each with its
 	 * ancestors in the flat tree up to its document as its last boundary events found them (over_count of them, the
@@ -341,6 +344,8 @@ struct page_pointer_state {
 	/* The element the mouse's press landed on, which the click of its release needs (NULL for none), and the element that click goes to, which the release chose (NULL: no click). */
 	struct dom_node *down;
 	struct dom_node *click;
+	/* Whether that click is a captured mouse's, which comes however far from its press the release was. */
+	int click_captured;
 	/* The link around that element when the click was fired (NULL for none), which the click follows when its listeners took the element out of the document. */
 	struct dom_node *link;
 	/* Whether that click's activation was done with its dispatch (a checkbox or a radio button, which changes before its listeners), so that nothing else follows it. */
@@ -1205,6 +1210,7 @@ int page_pointer_mouse(struct page *page, int what, const struct page_pointer *p
 int page_pointer_capture(void *context, struct dom_element *element, int32_t id, int op, int *answer);
 int page_pointer_touch(struct page *page, int what, uint32_t contact, const struct page_pointer *pointer, unsigned *actions);
 int page_pointer_compat(struct page *page, int what, uint32_t contact, const struct page_pointer *pointer, int *canceled);
+void page_pointer_drag(struct page *page, struct dom_element *slider);
 void page_pointer_click(const struct page *page, uint32_t contact, struct bind_pointer *pointer);
 unsigned page_touch_action(struct page *page, int x, int y);
 /* The element under a point (deep: in the document of the iframe it is in); NULL where that document is a blank one whose context is not made yet (nothing in it listens). */
@@ -1240,6 +1246,7 @@ int page_list_box_scroll(struct page *page);
 int page_range_press(struct page *page, const struct page_pointer *pointer);
 int page_range_drag(struct page *page, const struct page_pointer *pointer);
 int page_range_release(struct page *page);
+int page_range_held(struct page *page);
 int page_range_key(struct page *page, const char *key, unsigned modifiers, int *handled);
 int page_focus_move(struct page *page, int backward);
 int page_focus_field(struct page *page, const char *token);

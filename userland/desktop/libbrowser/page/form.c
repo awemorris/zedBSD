@@ -3214,6 +3214,10 @@ page_range_press(
 	/* It is kept for the drag and the release, painted pressed, then takes the value under the press. */
 	page->range_pressed = element;
 	page->focus_generation++;
+
+	/* The mouse is the slider's while it is dragged (a tap has no drag). */
+	if (pointer->contact == 0U)
+		page_pointer_drag(page, element);
 	error = form_range_point(page, element, pointer, 1);
 	if (error != 0)
 		return error;
@@ -3231,35 +3235,65 @@ page_range_drag(
 	struct page *page,
 	const struct page_pointer *pointer)
 {
-	struct dom_element *element;
-	int connected;
-	int kind;
-	int disabled;
+	int held;
 	int error;
 
-	/* Only a press on a slider whose button is still held. */
-	element = page->range_pressed;
-	if (element == NULL || (pointer->buttons & 1U) == 0U)
+	/* Only a press on a slider whose button is still held, and while the slider has the mouse its press gave it. */
+	if (!page->pointers[0].capture_thumb || (pointer->buttons & 1U) == 0U)
 		return 0;
 
-	/* A script may have taken it out, made it something else or disabled it since the press. */
+	/* The listeners of the move may have made it a slider that cannot be dragged. */
+	held = page_range_held(page);
+	if (!held)
+		return 0;
+
+	/* The value under the pointer. */
+	error = form_range_point(page, page->range_pressed, pointer, 0);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the slider followed the pointer. */
+	return 0;
+}
+
+/* Tells whether the slider the main button was pressed on can still be dragged: a script may have taken it out, made it something else, disabled it or taken its box away. */
+int
+page_range_held(
+	struct page *page)
+{
+	struct dom_element *element;
+	struct layout_tree *tree;
+	const struct layout_box *box;
+	layout_unit left;
+	layout_unit top;
+	int connected;
+	int disabled;
+	int placed;
+	int kind;
+
+	/* A slider in its document. */
+	element = page->range_pressed;
+	if (element == NULL)
+		return 0;
 	connected = dom_is_connected(&element->node);
 	if (!connected)
 		return 0;
 	kind = dom_control_kind(element);
 	if (kind != DOM_CONTROL_RANGE)
 		return 0;
+
+	/* That takes input. */
 	disabled = dom_element_disabled(element);
 	if (disabled)
 		return 0;
 
-	/* The value under the pointer. */
-	error = form_range_point(page, element, pointer, 0);
-	if (error != 0)
-		return error;
-
-	/* Succeeded: the slider followed the pointer. */
-	return 0;
+	/* With a box in the page as it is now. */
+	(void)page_layout_current(page);
+	placed = page_frame_tree(page, element->node.document, &tree, &left, &top);
+	if (!placed)
+		return 0;
+	box = layout_box_of(tree, &element->node);
+	return box != NULL;
 }
 
 /*
@@ -3285,6 +3319,9 @@ page_range_release(
 	if (error != 0)
 		return error;
 	page->range_pressed = NULL;
+
+	/* The mouse is no longer the slider's. */
+	page_pointer_drag(page, NULL);
 
 	/* It is painted at rest again. */
 	page->focus_generation++;
