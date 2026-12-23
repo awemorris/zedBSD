@@ -1039,14 +1039,32 @@
       }
     });
   });
-  if (g.navigator && !g.navigator.sendBeacon) {
-    def(g.navigator, 'sendBeacon', function sendBeacon(url, data) {
-      var b = extractBody(data), h = new Headers();
-      if (b.type && !(data instanceof Blob && !data.type)) h.set('content-type', b.type);
-      try { startRequest('POST', absoluteURL(SAFE_STRING(url), apiBase()), headerLines(h), b.src === null ? '' : b.src, function () {}); } catch (e) { return false; }
+  // ---- navigator.sendBeacon (Beacon): a POST with the credentials, whose response no script hears of.  The bodies still on their
+  // way count toward a limit (the one of Fetch for requests kept alive); a beacon past it is not taken (false).
+  if (g.Navigator) (function () {
+    var LIMIT = 65536, WHERE = "Failed to execute 'sendBeacon' on 'Navigator': ", going = 0;
+    var NAVIGATOR_CHECK = UNCURRY(Object.getOwnPropertyDescriptor(g.Navigator.prototype, 'platform').get);
+    def(g.Navigator.prototype, 'sendBeacon', { sendBeacon(url, data = null) {
+      var body, address, length, headers = new Headers(), mode = 'no-cors';
+      NAVIGATOR_CHECK(this);
+      if (arguments.length < 1) throw new TypeError(WHERE + '1 argument required, but only 0 present.');
+      url = SAFE_STRING(url);
+      if (ReadableStreamClass && data instanceof ReadableStreamClass) throw new TypeError(WHERE + 'A beacon cannot have a ReadableStream body.');
+      body = extractBody(data);
+      try { address = absoluteURL(url, apiBase()); } catch (e) { throw new TypeError(WHERE + 'The URL argument is ill-formed or unsupported.'); }
+      if (!isWebURL(address)) throw new TypeError(WHERE + 'Beacons are only supported over HTTP(S).');
+      length = body.src === null ? 0 : sentLength(body.src);
+      if (going + length > LIMIT) return false;
+      // A type a form could not send asks the other origin's leave first.
+      if (body.type) {
+        headers.set('content-type', body.type);
+        if (!noCorsSafelisted('content-type', body.type)) mode = 'cors';
+      }
+      going += length;
+      startRequest('POST', address, headerLines(headers), body.src === null ? '' : body.src, function () { going -= length; }, 'include', mode);
       return true;
-    });
-  }
+    } }.sendBeacon);
+  })();
 
   // ---- XMLHttpRequest (its events are of the ProgressEvent the prelude defines first)
   var XHR_EVENTS = ['loadstart', 'progress', 'abort', 'error', 'load', 'timeout', 'loadend'];
