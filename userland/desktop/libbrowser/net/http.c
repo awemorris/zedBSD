@@ -1722,16 +1722,18 @@ net_http_parse_head(
 /*
  * Reads from a response's header lines (one "Name: value" and LF each, as
  * net_response keeps them) the type of its body (appended to content_type,
- * the last Content-Type header winning; nothing when there is none) and
- * whether a Cache-Control header says no-store, as the parse of the whole
- * response reads them.  Returns 0, or ENOMEM.
+ * the last Content-Type header winning; nothing when there is none), whether
+ * a Cache-Control header says no-store, as the parse of the whole response
+ * reads them, and whether a Content-Disposition header says the body is an
+ * attachment.  Returns 0, or ENOMEM.
  */
 int
 net_http_header_facts(
 	const char *headers,
 	size_t length,
 	struct wb_buffer *content_type,
-	int *no_store)
+	int *no_store,
+	int *attachment)
 {
 	struct net_response control;
 	const char *line;
@@ -1746,6 +1748,7 @@ net_http_header_facts(
 	/* Nothing is said yet. */
 	net_response_init(&control);
 	wb_buffer_clear(content_type);
+	*attachment = 0;
 	error = 0;
 
 	/* Each line. */
@@ -1768,6 +1771,11 @@ net_http_header_facts(
 		found = http_header_value(line, line_length, "cache-control", &value, &value_length);
 		if (found)
 			http_cache_control(value, value_length, &control);
+
+		/* A file to save rather than show. */
+		found = http_header_value(line, line_length, "content-disposition", &value, &value_length);
+		if (found && value_length >= 10U && http_case_differs(value, "attachment", 10U) == 0)
+			*attachment = 1;
 		line = newline + 1;
 	}
 

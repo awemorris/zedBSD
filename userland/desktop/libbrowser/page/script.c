@@ -1375,6 +1375,59 @@ page_add_prefetched_pending(
 }
 
 /*
+ * Makes the preload of a resource one the parser reads, once a tag of the
+ * document that came after it names the resource (a NET_FETCH_* and the CORS
+ * mode it was fetched in).  One that came is kept as fetched ahead; one still
+ * on its way loses its place, so that its end gives it to the page as any
+ * fetched ahead (page_add_prefetched), its request going on.  One a script
+ * already took stays as it is.
+ */
+void
+page_prefetched_require(
+	struct page *page,
+	const char *location,
+	int kind,
+	int cors)
+{
+	struct page_prefetched *entry;
+	struct page_prefetched **slot;
+	size_t index;
+	int differs;
+
+	/* The preload of the location that nothing took. */
+	for (index = 0; index < page->prefetched.count; index++) {
+		entry = *(struct page_prefetched **)wb_vector_at(&page->prefetched, index);
+		if (!entry->preload || entry->used || entry->kind != kind || entry->cors != cors)
+			continue;
+		differs = strcmp(entry->location, location);
+		if (differs == 0)
+			break;
+	}
+	if (index == page->prefetched.count)
+		return;
+
+	/* One that came is kept as fetched ahead, its imports started as for one that came so. */
+	if (!entry->pending) {
+		entry->preload = 0;
+		if (kind == NET_FETCH_SCRIPT && cors != PAGE_CORS_NONE)
+			(void)page_modules_prefetched(page, location);
+		return;
+	}
+
+	/* One on its way leaves the table (nothing waits for it, as nothing took it), and the view's field forgets it. */
+	slot = (struct page_prefetched **)wb_vector_at(&page->prefetched, index);
+	*slot = *(struct page_prefetched **)wb_vector_at(&page->prefetched, page->prefetched.count - 1U);
+	wb_vector_pop(&page->prefetched);
+	*entry->owner = NULL;
+	free(entry->location);
+	free(entry->cors_origin);
+	wb_buffer_release(&entry->mime);
+	wb_buffer_release(&entry->headers);
+	wb_buffer_release(&entry->bytes);
+	free(entry);
+}
+
+/*
  * Notes that the view is fetching a CORS script for the parse whose result
  * has not come (page_add_prefetched forgets it when it comes): a module
  * the parser reaches waits for it instead of fetching it again.
