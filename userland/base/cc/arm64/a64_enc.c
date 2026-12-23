@@ -21,12 +21,14 @@
  * is written at once.  The atomic instructions of Armv8.1 (the ld<op> and
  * st<op> families, swp, cas and casp) have no rows in the table: their forms
  * are built from the name and the suffixes of the mnemonic with
- * a64_atomic_ops.  The assembler's own part is at the end of the file:
+ * a64_atomic_ops.  The vector instructions have a table of their own in
+ * a64_vec.c.  The assembler's own part is at the end of the file:
  * the syntax of the operands, the writing of the word and its fixup, the
  * patching of a fixup that resolved inside the object, and the directives.
  *
  * Operand syntax: x0..x30, w0..w30, sp, wsp, xzr, wzr, lr and the scalar
- * names b, h, s, d, q of the floating-point registers; "#expr" for an
+ * names b, h, s, d, q of the floating-point registers, the vector registers
+ * with an arrangement ("v0.16b", read by a64_vec.c); "#expr" for an
  * immediate, or "#1.0", "#-0.125" and the like (a point or an exponent)
  * for a floating-point one (fmov takes an integer of the same value too,
  * fcmp and fcmpe only "#0.0"); "[base]", "[base, #imm]", "[base, #imm]!", "[base], #imm",
@@ -1992,16 +1994,13 @@ static int a64_resolve_alias(struct a64_asm_inst *inst, const char **message);
 static int a64_resolve_immediate_alias(struct a64_asm_inst *inst, const char **message);
 static void a64_resolve_unscaled_alias(struct a64_asm_inst *inst);
 static uint32_t a64_reloc_for(const struct a64_form *form, const struct a64_asm_operand *operand);
-static unsigned a64_hw_number(cg_reg reg);
 static int a64_parse_memory(struct as_ctx *ctx, struct as_lexer *lex, struct a64_asm_operand *operand);
 static int a64_parse_index_extension(struct as_ctx *ctx, struct as_lexer *lex, struct a64_asm_operand *operand, unsigned index_size);
 static int a64_parse_float(struct as_ctx *ctx, struct as_lexer *lex, struct a64_asm_operand *operand);
 static int a64_parse_modifier(struct as_ctx *ctx, struct as_lexer *lex, struct as_expr *expr);
 static int a64_parse_immediate(struct as_ctx *ctx, struct as_lexer *lex, struct as_expr *expr);
-static int a64_parse_shift_amount(struct as_ctx *ctx, struct as_lexer *lex, unsigned *amount);
 static int a64_is_general(cg_reg reg);
 static int a64_is_vector(cg_reg reg);
-static int a64_is_constant(const struct as_expr *expr);
 static int a64_is_difference(const struct as_expr *expr);
 static int a64_resolve_literal(struct as_ctx *ctx, struct a64_asm_inst *inst);
 static unsigned a64_form_size(const struct a64_form *form);
@@ -2071,6 +2070,17 @@ a64_encode(
 			return -1;
 		if (status == 1)
 			form = &atomic;
+	}
+
+	/* The vector instructions have a table of their own; a mnemonic of both is refused only when neither takes it. */
+	if (form == NULL) {
+		status = a64_vec_encode(&work, &word, message);
+		if (status < 0)
+			return -1;
+		if (status == 0) {
+			out->word = word;
+			return 0;
+		}
 	}
 
 	/* No form takes the instruction. */
@@ -2414,6 +2424,13 @@ a64_parse_operand(
 			operand->is_fp = entry->is_fp;
 			return 0;
 		}
+
+		/* A vector register with its arrangement. */
+		status = a64_vec_parse_operand(ctx, lex, operand);
+		if (status < 0)
+			return -1;
+		if (status == 1)
+			return 0;
 
 		/* A shift, whose amount follows. */
 		for (index = 0;
@@ -4578,7 +4595,7 @@ a64_reloc_for(
 /*
  * Returns the hardware number of a register.
  */
-static unsigned
+unsigned
 a64_hw_number(
 	cg_reg reg)
 {
@@ -5000,7 +5017,7 @@ a64_parse_immediate(
 /*
  * Parses the amount after a shift name: an optional '#' and a constant.
  */
-static int
+int
 a64_parse_shift_amount(
 	struct as_ctx *ctx,
 	struct as_lexer *lex,
@@ -5061,7 +5078,7 @@ a64_is_vector(
 /*
  * Tells whether an expression is a number, with no symbol and no modifier standing in for part of it.
  */
-static int
+int
 a64_is_constant(
 	const struct as_expr *expr)
 {

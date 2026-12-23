@@ -1236,7 +1236,35 @@ and
 .B tlbi
 and
 .BR at .
-Vector instructions are unknown.
+.PP
+Of the Advanced SIMD (vector) instructions, the integer ones that take
+registers of one shape are known: the additions, subtractions, comparisons,
+shifts by a register, minima and maxima, absolute differences,
+multiplications, the logical instructions and
+.B mov
+of a vector, the instructions of one source register (among them the
+narrowing
+.BR xtn ,
+.BR sqxtn ,
+.BR uqxtn
+and
+.BR sqxtun ,
+and
+.BR shll )
+and the reductions across a vector.
+A vector register is written with its arrangement, such as
+.B v0.16b
+or
+.BR v1.2s ;
+the arrangements are 8b, 16b, 4h, 8h, 2s, 4s, 1d and 2d.
+A mnemonic with a 2 appended, such as
+.BR xtn2 ,
+works on the upper halves of the narrow side, whose register is then
+128 bits wide.
+Where an instruction has a scalar form, it takes the scalar register names,
+as in
+.BR "add d0, d1, d2" .
+The other vector instructions are unknown.
 .PP
 The Scalable Vector Extension (SVE and SVE2) and the Scalable Matrix
 Extension (SME and SME2) are not supported.
