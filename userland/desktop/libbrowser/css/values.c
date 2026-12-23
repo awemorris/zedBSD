@@ -1521,6 +1521,7 @@ static void values_add(struct css_declaration *out, size_t *made, int property, 
 static int values_hex_digit(uint16_t unit);
 static int values_rgb_function(const struct css_token *tokens, size_t count, uint32_t *color);
 static int values_hsl_function(const struct css_token *tokens, size_t count, uint32_t *color);
+static int values_light_dark_function(const struct css_token *tokens, size_t count, uint32_t *color);
 static void values_wide_keyword(int property, const struct css_value *value, struct css_declaration *out, size_t *made);
 static int values_background(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
 static int values_background_layer(struct css_parse *parse, const struct css_token *tokens, size_t count, int last, struct values_bg_layer *layer);
@@ -2205,8 +2206,45 @@ css_parse_font(
 }
 
 /*
+ * Parses light-dark(a, b) into its first color.  Neither the color-scheme
+ * property nor the color-scheme meta is supported, so every element's used
+ * color scheme is light, which picks the first color; the second must still
+ * be a color.
+ */
+static int
+values_light_dark_function(
+	const struct css_token *tokens,
+	size_t count,
+	uint32_t *color)
+{
+	uint32_t other;
+	size_t index;
+	int depth;
+	int error;
+
+	/* The comma between the two colors, outside any nested function. */
+	depth = 0;
+	for (index = 1; index + 1U < count; index++) {
+		if (tokens[index].type == CSS_TOKEN_FUNCTION || tokens[index].type == CSS_TOKEN_OPEN_PAREN)
+			depth++;
+		else if (tokens[index].type == CSS_TOKEN_CLOSE_PAREN)
+			depth--;
+		else if (tokens[index].type == CSS_TOKEN_COMMA && depth == 0)
+			break;
+	}
+	if (index + 1U >= count)
+		return EINVAL;
+
+	/* The dark color is checked, and the light one is the value. */
+	error = css_parse_color(&tokens[index + 1U], count - index - 2U, &other);
+	if (error != 0)
+		return error;
+	return css_parse_color(&tokens[1], index - 1U, color);
+}
+
+/*
  * Parses a color: a named color, transparent, currentcolor, #rgb, #rgba,
- * #rrggbb, #rrggbbaa, rgb(), rgba(), hsl() or hsla().
+ * #rrggbb, #rrggbbaa, rgb(), rgba(), hsl(), hsla() or light-dark().
  *
  * currentcolor is reported as 0x00000001, a value no real color has with
  * zero alpha, which the cascade replaces with the color property.
@@ -2225,6 +2263,7 @@ css_parse_color(
 	int digit;
 	int same;
 	int hsl;
+	int scheme;
 
 	/* Skips leading whitespace. */
 	while (count > 0 && tokens[0].type == CSS_TOKEN_WHITESPACE) {
@@ -2305,13 +2344,16 @@ css_parse_color(
 		if (!same)
 			same = css_ident_equal(token, "rgba");
 		hsl = css_ident_equal(token, "hsl") || css_ident_equal(token, "hsla");
-		if (!same && !hsl)
+		scheme = css_ident_equal(token, "light-dark");
+		if (!same && !hsl && !scheme)
 			return EINVAL;
 		if (count < 2U || tokens[count - 1U].type != CSS_TOKEN_CLOSE_PAREN)
 			return EINVAL;
 		used = values_function_length(tokens, count);
 		if (used != count)
 			return EINVAL;
+		if (scheme)
+			return values_light_dark_function(tokens, count, color);
 		if (hsl)
 			return values_hsl_function(tokens + 1, count - 1U, color);
 		return values_rgb_function(tokens + 1, count - 1U, color);
