@@ -607,17 +607,6 @@ kwl_glass_overlay(
 
 /* Nothing covers the video. */
 int
-kwl_ime_popup_showing(
-	const struct kwl_server *owner)
-{
-	(void)owner;
-
-	/* Not shown. */
-	return 0;
-}
-
-/* Nothing covers the video. */
-int
 kwl_power_dialog_showing(
 	struct kwl_server *owner)
 {
@@ -627,11 +616,153 @@ kwl_power_dialog_showing(
 	return 0;
 }
 
-/* Nothing covers the video. */
+/* No solid look, no blur's reach and no box of any of the compositor's UI. */
 int
-kwl_menu_is_open(
+kwl_glass_solid(
+	const struct kwl_server *owner)
+{
+	(void)owner;
+
+	/* Glass. */
+	return 0;
+}
+
+uint32_t
+kwl_backdrop_reach(
 	void)
 {
+	/* None. */
+	return 0U;
+}
+
+int
+kwl_menu_box(
+	struct kwl_server *owner,
+	struct kwl_overlay_box *box)
+{
+	(void)owner;
+	(void)box;
+
+	/* Not shown. */
+	return 0;
+}
+
+int
+kwl_network_box(
+	struct kwl_server *owner,
+	struct kwl_overlay_box *box)
+{
+	(void)owner;
+	(void)box;
+
+	/* Not shown. */
+	return 0;
+}
+
+int
+kwl_bluetooth_box(
+	struct kwl_server *owner,
+	struct kwl_overlay_box *box)
+{
+	(void)owner;
+	(void)box;
+
+	/* Not shown. */
+	return 0;
+}
+
+int
+kwl_power_menu_box(
+	struct kwl_server *owner,
+	struct kwl_overlay_box *box)
+{
+	(void)owner;
+	(void)box;
+
+	/* Not shown. */
+	return 0;
+}
+
+int
+kwl_volume_box(
+	struct kwl_server *owner,
+	struct kwl_overlay_box *box)
+{
+	(void)owner;
+	(void)box;
+
+	/* Not shown. */
+	return 0;
+}
+
+int
+kwl_status_panel_box(
+	struct kwl_server *owner,
+	struct kwl_overlay_box *box)
+{
+	(void)owner;
+	(void)box;
+
+	/* Not shown. */
+	return 0;
+}
+
+int
+kwl_arrange_box(
+	struct kwl_server *owner,
+	struct kwl_overlay_box *box)
+{
+	(void)owner;
+	(void)box;
+
+	/* Not shown. */
+	return 0;
+}
+
+int
+kwl_apps_bar_popup_box(
+	struct kwl_server *owner,
+	struct kwl_overlay_box *box)
+{
+	(void)owner;
+	(void)box;
+
+	/* Not shown. */
+	return 0;
+}
+
+int
+kwl_titlebar_suggestions_box(
+	struct kwl_server *owner,
+	struct kwl_overlay_box *box)
+{
+	(void)owner;
+	(void)box;
+
+	/* Not shown. */
+	return 0;
+}
+
+int
+kwl_ime_popup_box(
+	struct kwl_server *owner,
+	struct kwl_overlay_box *box)
+{
+	(void)owner;
+	(void)box;
+
+	/* Not shown. */
+	return 0;
+}
+
+int
+kwl_popup_box(
+	struct kwl_server *owner,
+	struct kwl_overlay_box *box)
+{
+	(void)owner;
+	(void)box;
+
 	/* Not shown. */
 	return 0;
 }
@@ -666,51 +797,6 @@ kwl_admin_ask_showing(
 /* Nothing covers the video. */
 int
 kwl_bluetooth_ask_showing(
-	void)
-{
-	/* Not shown. */
-	return 0;
-}
-
-/* Nothing covers the video. */
-int
-kwl_bluetooth_is_open(
-	void)
-{
-	/* Not shown. */
-	return 0;
-}
-
-/* Nothing covers the video. */
-int
-kwl_network_is_open(
-	void)
-{
-	/* Not shown. */
-	return 0;
-}
-
-/* Nothing covers the video. */
-int
-kwl_volume_is_open(
-	void)
-{
-	/* Not shown. */
-	return 0;
-}
-
-/* Nothing covers the video. */
-int
-kwl_status_panel_is_open(
-	void)
-{
-	/* Not shown. */
-	return 0;
-}
-
-/* Nothing covers the video. */
-int
-kwl_power_menu_is_open(
 	void)
 {
 	/* Not shown. */

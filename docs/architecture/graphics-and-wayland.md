@@ -291,6 +291,29 @@ zedBSD's Vulkan implementation integrates natively with Wayland through
      sum` line gives how long it covered (longer while nothing was drawn), the
      state and reason now, the share of the time on the plane, the ways into
      `entering`, the refusals and how often each reason came.
+   - What of the compositor's own UI keeps a video composed depends on the
+     side of the desktop the video is on. Whole-screen things keep it composed
+     on either side: the lock screen, App Home and the glass look's other
+     gestures (Wiseview, a corner's hint, the on-screen keyboard, a
+     notification's popup), the switcher and window animations, the power,
+     Bluetooth pairing and admin dialogs, and a picture of the desktop being
+     taken. The rest (the shell's menus, the network, Bluetooth, power,
+     volume and status panels, the arrangement menu, an application's
+     previews, a titlebar field's suggestions, the input method's candidates
+     and clients' popups) give their place (`kwl_*_box`): on a plane above
+     the desktop any that overlaps the video keeps it composed, while a video
+     below the desktop shows through the hole and they blend over it as over
+     the composed video. The exception below the desktop is glass that reads
+     the desktop under itself (`draw_backdrop` in `shell.c`: the arrangement
+     menu, and the on-screen keyboard of `--keyboard-blur`, which keeps every
+     video composed anyway): it would sample the hole, so it keeps the video
+     composed when it comes within the blur's reach of it
+     (`kwl_backdrop_reach`). All other glass samples the blurred wallpaper.
+     **A new piece of UI must be given to `overlay.c`**: a box function in
+     the list of `overlay_ui_blocked`, or a whole-screen check in
+     `overlay_global_blocked` (or `kwl_glass_overlay`), and, if its glass
+     samples the scene (`draw_backdrop`), `overlay_glass_blocked`. UI left out
+     is hidden under a video on a plane above it, or shows the hole as black.
    - Of several videos the one with the largest visible area times pictures
      per second is offered; another takes over after being at least 1.5 times
      larger for a second. A video enters the plane only after three pictures

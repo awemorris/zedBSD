@@ -1383,6 +1383,7 @@ VkResult kwl_compose_load_pass(struct kwl_compose *compose);
 
 /* The backdrop of the glass (backdrop.c). */
 int kwl_backdrop_begin(struct kwl_server *server, struct kwl_list *command);
+uint32_t kwl_backdrop_reach(void);
 void kwl_backdrop_end(struct kwl_server *server, struct kwl_list *command);
 void kwl_backdrop_reset(struct kwl_server *server);
 void kwl_backdrop_destroy(struct kwl_compose *compose);
