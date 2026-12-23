@@ -74,8 +74,12 @@ update_goal(
 	int report)
 {
 	size_t running;
+	size_t started;
 	int failed;
 	int present;
+
+	/* What was started for the goals before this one does not count. */
+	started = make_commands_started;
 
 	/* Walks the goal in the global scope, again each time a recipe ends. */
 	for (;;) {
@@ -109,8 +113,11 @@ update_goal(
 		return 1;
 	}
 
-	/* Nothing was run: say why, as GNU make does, unless asked a question. */
-	if (report && !goal->remade && !make_options.question) {
+	/* Nothing was run: say why, as GNU make does, unless silent or asked a question. */
+	if (report &&
+	    make_commands_started == started &&
+	    !make_options.silent &&
+	    !make_options.question) {
 		present = target_has_recipe(goal);
 		fflush(stdout);
 		if (goal->phony || !present) {
@@ -948,7 +955,8 @@ touch_target(
 	int descriptor;
 	int error;
 
-	/* The command it stands for, unless silent. */
+	/* The command it stands for, shown unless silent. */
+	make_commands_started++;
 	if (!make_options.silent) {
 		printf("touch %s\n", target->name);
 		fflush(stdout);

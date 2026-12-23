@@ -1,6 +1,7 @@
 #!/bin/sh
 # Host test of make's static pattern rules (targets: pattern: prerequisites),
-# grouped targets (targets &: prerequisites) and .WAIT in pattern rules.
+# grouped targets (targets &: prerequisites), .WAIT in pattern rules and what
+# make says when nothing was to be done.
 #
 #   sh tests/make-static-grouped-host-test.sh [WORKDIR]
 #
@@ -142,7 +143,7 @@ a b c &: src
 src: ; @touch src
 EOF
 expect "grouped: -j4 runs the recipe once" "$D" "make a" -j4
-expect "grouped: up to date" "$D" ""
+expect "grouped: up to date" "$D" "make: Nothing to be done for 'all'."
 rm -f "$D/b"
 expect "grouped: one missing" "$D" "make a"
 touch "$D/src"
@@ -151,7 +152,7 @@ rm -f "$D/a" "$D/b" "$D/c"
 expect "grouped: -t touches all" "$D" "touch a
 touch b
 touch c" -t
-expect "grouped: after -t" "$D" ""
+expect "grouped: after -t" "$D" "make: Nothing to be done for 'all'."
 
 # The prerequisites another rule gives a member are made before the
 # recipe, and a member that is out of date runs it.
@@ -167,7 +168,7 @@ x:
 EOF
 expect "grouped: a member's own prerequisite" "$D" "x
 gen a"
-expect "grouped: then up to date" "$D" ""
+expect "grouped: then up to date" "$D" "make: Nothing to be done for 'all'."
 rm -f "$D/a"
 expect "grouped: goal b with a missing" "$D" "gen b" b
 
@@ -223,6 +224,30 @@ end b
 x.three [] [] [a b]" -j4 x.three
 expect "wait: a prerequisite that cannot be made" "$D" \
 "make: *** No rule to make target 'x.none'.  Stop." x.none
+
+# A goal for which no command was started says so, also when it has no
+# recipe of its own; one whose prerequisites were made does not.
+D=$WORK/nothing
+mkdir -p "$D"
+cat >"$D/Makefile" <<'EOF'
+all: x
+x:
+	@echo gen; touch x
+empty: ;
+blank:
+	$(NOTHING)
+EOF
+expect "nothing: a prerequisite was made" "$D" "gen"
+expect "nothing: all up to date" "$D" "make: Nothing to be done for 'all'."
+expect "nothing: each goal by itself" "$D" "make: Nothing to be done for 'all'.
+make: 'x' is up to date." all x
+expect "nothing: -s" "$D" "" -s
+expect "nothing: -n" "$D" "make: Nothing to be done for 'all'." -n
+expect "nothing: an empty recipe" "$D" "make: 'empty' is up to date." empty
+expect "nothing: a command that expands to nothing" "$D" \
+"make: 'blank' is up to date." blank
+rm -f "$D/x"
+expect "nothing: -n shows a command" "$D" "echo gen; touch x" -n
 
 if [ "$FAILED" -ne 0 ]; then
 	echo FAIL

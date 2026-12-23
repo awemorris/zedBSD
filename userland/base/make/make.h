@@ -278,6 +278,9 @@ extern const struct variable_scope make_global_scope;
 /* Set when -q finds a target that is not up to date (update.c). */
 extern int make_question_failed;
 
+/* How many commands were started so far: run, shown by -n, or a touch of -t (job.c). */
+extern size_t make_commands_started;
+
 /* The special targets that name no targets and so cover all (rule.c). */
 extern int make_ignore_all;
 extern int make_silent_all;
