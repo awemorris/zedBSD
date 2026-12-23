@@ -14802,8 +14802,10 @@ cascade_has_lead_may_match(
  * child combinators the :has() has reaches; the parent of a child is one
  * level nearer.  When every argument begins with > and joins no siblings, an
  * ancestor is asked only when its child on the way up can match a first
- * compound (but the element that changed, whose attributes were others, and
- * a child that came in when the places among siblings or :empty are read).
+ * compound (but the element that changed, whose attributes were others, a
+ * child that came in when the places among siblings or :empty are read, and
+ * a parent that can have become :empty or stopped being it when an "of S"
+ * counts by that, as the sibling whose place moved is the one that matches).
  * A run of siblings longer than the limit is not looked at one by one: their
  * parent is marked, which restyles them all.  ENOSPC says the change has
  * looked at more elements than the budget has.
@@ -14849,6 +14851,8 @@ cascade_has_mark(
 			/* The node's child on the way up, unless it is the element that changed or a child whose siblings' places moved. */
 			path = distance == 0 ? child : below;
 			if ((distance == 1 && !children) || (distance == 0 && (entry->flags & (CSS_HAS_STRUCT | CSS_HAS_TEXT)) != 0U))
+				path = NULL;
+			if (distance == 1 && (entry->flags & CSS_HAS_COUNTED) != 0U && (entry->flags & CSS_HAS_TEXT) != 0U)
 				path = NULL;
 			if (cascade_has_lead_may_match(engine, entry, path)) {
 				error = cascade_has_try(engine, entry, node, bits, budget);
