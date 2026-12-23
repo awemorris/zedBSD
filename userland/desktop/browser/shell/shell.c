@@ -29,6 +29,10 @@
  * The shell keeps its own shortcuts, which the page never sees: Ctrl+W
  * closes the window, Ctrl+Q closes them all, and Ctrl+L edits the location;
  * the titlebar's controls step through the history and reload.
+ * A page's full screen (the view's fullscreen callback) is the window's: it
+ * is asked of the compositor and answered to the view once the window is
+ * fullscreen (or refused after a while), and Esc leaves it, as F11 and the
+ * compositor's other ways out do; the page is told of each.
  * The program has one thread and one application, and any number of windows
  * in one loop: the window a page asks for (a link or a form with a target no
  * window has the name of, a _blank one, window.open without an opener) is
@@ -56,6 +60,9 @@
 
 /* How long a frame the window cannot take yet waits before it is shown again, in milliseconds. */
 #define SHELL_RETRY_MS		8
+
+/* How long the compositor has to make the window fullscreen, or to leave it, before the page is told it did not, in milliseconds. */
+#define SHELL_FULLSCREEN_WAIT_MS	2000U
 
 /* The evdev codes of the keys of the shell's own shortcuts. */
 #define SHELL_KEY_Q		16U
@@ -103,6 +110,13 @@
  * committed moves on (a new page's scroll is taken over by the fingers).
  *
  * The sign-in codes of mail (mail.c, WS169 p005).
+ *
+ * The page's full screen: fullscreen_told is the window's state the view was
+ * told last; fullscreen_asked and fullscreen_leaving say the window was
+ * asked to enter or to leave and has not yet, until fullscreen_deadline
+ * (shell_clock); fullscreen_before says it was fullscreen before the page
+ * asked, and stays so; fullscreen_key says the Esc pressed to leave is held,
+ * whose repeats and release are the shell's.
  *
  * The question about a page that does not respond (prompt.c): its card
  * over the page and the window's input to it while it shows.
@@ -176,6 +190,12 @@ struct shell_state {
 	int drag_press_y;
 	int drag_asked;
 	uint64_t text_session;
+	enum browser_fullscreen fullscreen_told;
+	int fullscreen_asked;
+	int fullscreen_leaving;
+	int fullscreen_before;
+	uint64_t fullscreen_deadline;
+	int fullscreen_key;
 	char load_failure[SHELL_FAILURE_MAX];
 	char loading[SHELL_LOCATION_MAX + 1U];
 	char *shown;
@@ -287,6 +307,10 @@ static void shell_open_free(struct shell_open *open);
 static char *shell_open_string(const char *string, int *failed);
 static void shell_open_pending(struct shell_program *program);
 static int shell_open_window(void *context, struct browser_view *view, const struct browser_open_request *request);
+static int shell_fullscreen(void *context, struct browser_view *view, int on);
+static void shell_fullscreen_leave(struct shell_state *state);
+static int shell_fullscreen_round(struct shell_state *state, uint64_t now);
+static void shell_fullscreen_tell(struct shell_state *state, enum browser_fullscreen told);
 static int shell_surface_open(struct shell_state *state, const struct shell_options *options);
 static int shell_window_up(struct shell_state *state, const struct shell_options *options, unsigned present);
 static int shell_surface_resize(struct shell_state *state);
@@ -475,6 +499,7 @@ shell_window_create(
 	callbacks.image = shell_image;
 	callbacks.field = shell_field;
 	callbacks.open_window = shell_open_window;
+	callbacks.fullscreen = shell_fullscreen;
 	callbacks.context = state;
 
 	/* A page sees WebAuthn only where the system has security keys to offer. */
@@ -681,6 +706,13 @@ shell_loop(
 
 			/* The question's card placed in the new size. */
 			shell_prompt_resize(&state->prompt, &state->render, state->width, state->height, state->window.scale, shell_clock());
+		}
+
+		/* The pages' full screen: what each window was asked, and a window that entered or left on its own, after its new size. */
+		for (state = program->windows; state != NULL; state = state->next) {
+			if (state->window.closed)
+				continue;
+			shell_timeout_min(&timeout, shell_fullscreen_round(state, shell_clock()));
 		}
 
 		/* The desktop's appearance changed: the pages in the new scheme, and the questions' cards in the new theme. */
@@ -1654,9 +1686,10 @@ shell_text_input(
 }
 
 /*
- * Carries out the shell's own shortcuts: Ctrl+W closes the window, Ctrl+Q
- * closes them all, and Ctrl+L edits the location.  Returns whether the key was one
- * (its press and its release are both the shell's).
+ * Carries out the shell's own shortcuts: Esc leaves a page's full screen,
+ * Ctrl+W closes the window, Ctrl+Q closes them all, and Ctrl+L edits the
+ * location.  Returns whether the key was one (its press and its release are
+ * both the shell's).
  */
 static int
 shell_shortcut(
@@ -1665,7 +1698,26 @@ shell_shortcut(
 {
 	int error;
 
-	/* Only keys with Control are shortcuts. */
+	/* Esc leaves the page's full screen, and neither its press, its repeats nor its release reach the page. */
+	if (event->key == SHELL_KEY_ESCAPE) {
+		/* A new press is a new key; the one that left is held until its release. */
+		if (event->pressed && !event->repeat)
+			state->fullscreen_key = 0;
+		if (state->fullscreen_key) {
+			if (!event->pressed)
+				state->fullscreen_key = 0;
+			return 1;
+		}
+
+		/* The press that leaves. */
+		if (event->pressed && state->fullscreen_told == BROWSER_FULLSCREEN_PAGE) {
+			shell_fullscreen_leave(state);
+			state->fullscreen_key = 1;
+			return 1;
+		}
+	}
+
+	/* Only the other keys with Control are shortcuts. */
 	if ((event->modifiers & SHELL_MOD_CTRL) == 0U)
 		return 0;
 
@@ -1684,6 +1736,9 @@ shell_shortcut(
 	/* The key that edits the location, when pressed. */
 	if (event->key == SHELL_KEY_L) {
 		if (event->pressed) {
+			/* The location's field is hidden while the page has the screen. */
+			if (state->fullscreen_told == BROWSER_FULLSCREEN_PAGE)
+				shell_fullscreen_leave(state);
 			error = shell_titlebar_edit_location(&state->titlebar);
 			if (error != 0)
 				printf("ZBROWSER ERROR location-edit error=%d\n", error);
@@ -1695,6 +1750,144 @@ shell_shortcut(
 
 	/* Any other key with Control is the page's. */
 	return 0;
+}
+
+/*
+ * The view asks for the window to be fullscreen for its page, or to leave it
+ * (the view's fullscreen callback); the window's answer is told by
+ * shell_fullscreen_round.
+ */
+static int
+shell_fullscreen(
+	void *context,
+	struct browser_view *view,
+	int on)
+{
+	struct shell_state *state;
+
+	UNUSED_PARAMETER(view);
+
+	/* Leaving: an enter still waited for is given up, and a window that does not have the page's full screen has nothing to leave. */
+	state = context;
+	if (!on) {
+		if (state->fullscreen_asked) {
+			state->fullscreen_asked = 0;
+			/* The window is asked out again, and a request before it is back does not take it for the user's. */
+			if (!state->fullscreen_before) {
+				kl_window_set_fullscreen(state->window.kui, 0);
+				state->fullscreen_leaving = 1;
+				state->fullscreen_deadline = shell_clock() + SHELL_FULLSCREEN_WAIT_MS;
+			}
+		}
+		if (state->fullscreen_told == BROWSER_FULLSCREEN_PAGE)
+			shell_fullscreen_leave(state);
+
+		/* Succeeded: the window is on its way out or was not in. */
+		return 0;
+	}
+
+	/* Entering: a window already fullscreen (and not on its way out) stays so; one fullscreen for the page was not before. */
+	if (state->fullscreen_told != BROWSER_FULLSCREEN_PAGE)
+		state->fullscreen_before = kl_window_fullscreen(state->window.kui);
+	if (state->fullscreen_leaving)
+		state->fullscreen_before = 0;
+	if (!state->fullscreen_before)
+		kl_window_set_fullscreen(state->window.kui, 1);
+	state->fullscreen_asked = 1;
+	state->fullscreen_deadline = shell_clock() + SHELL_FULLSCREEN_WAIT_MS;
+
+	/* Succeeded: the window was asked. */
+	return 0;
+}
+
+/* Leaves the page's full screen: the window is asked out without waiting for the page, whose script may be stopped. */
+static void
+shell_fullscreen_leave(
+	struct shell_state *state)
+{
+	/* A window fullscreen before the page asked stays so; the page hears it at once. */
+	if (state->fullscreen_before) {
+		shell_fullscreen_tell(state, BROWSER_FULLSCREEN_WINDOW);
+		return;
+	}
+
+	/* The window is asked out, and told gone once the compositor says so. */
+	kl_window_set_fullscreen(state->window.kui, 0);
+	state->fullscreen_leaving = 1;
+	state->fullscreen_deadline = shell_clock() + SHELL_FULLSCREEN_WAIT_MS;
+}
+
+/*
+ * A window's full screen in a round of the loop: what it was asked for that
+ * it has done, or did not in time, and a window that entered or left on its
+ * own (F11, a swipe), told to the view.  Returns in how many milliseconds to
+ * look again (-1: when the window hears from the compositor).
+ */
+static int
+shell_fullscreen_round(
+	struct shell_state *state,
+	uint64_t now)
+{
+	enum browser_fullscreen seen;
+	int on;
+
+	/* A leave under way: the window left, or did not in time. */
+	on = kl_window_fullscreen(state->window.kui);
+	if (state->fullscreen_leaving) {
+		if (!on) {
+			state->fullscreen_leaving = 0;
+			shell_fullscreen_tell(state, BROWSER_FULLSCREEN_NONE);
+		} else if (now >= state->fullscreen_deadline) {
+			state->fullscreen_leaving = 0;
+			shell_fullscreen_tell(state, BROWSER_FULLSCREEN_WINDOW);
+		}
+	}
+
+	/* An enter asked for, answered once a leave before it is over. */
+	if (state->fullscreen_asked && !state->fullscreen_leaving) {
+		if (on) {
+			state->fullscreen_asked = 0;
+			shell_fullscreen_tell(state, BROWSER_FULLSCREEN_PAGE);
+		} else if (now >= state->fullscreen_deadline) {
+			state->fullscreen_asked = 0;
+			kl_window_set_fullscreen(state->window.kui, 0);
+			browser_view_set_fullscreen(state->view, BROWSER_FULLSCREEN_REFUSED);
+		}
+	}
+
+	/* What is still waited for is looked at again at its deadline. */
+	if (state->fullscreen_asked || state->fullscreen_leaving) {
+		if (now >= state->fullscreen_deadline)
+			return 0;
+		return (int)(state->fullscreen_deadline - now);
+	}
+
+	/* The page's full screen ends when the window leaves it on its own. */
+	if (state->fullscreen_told == BROWSER_FULLSCREEN_PAGE) {
+		if (!on)
+			shell_fullscreen_tell(state, BROWSER_FULLSCREEN_NONE);
+		return -1;
+	}
+
+	/* A window fullscreen by the user's own choice, or back from it. */
+	seen = BROWSER_FULLSCREEN_NONE;
+	if (on)
+		seen = BROWSER_FULLSCREEN_WINDOW;
+	if (seen != state->fullscreen_told)
+		shell_fullscreen_tell(state, seen);
+
+	/* Succeeded: the view knows the window's state. */
+	return -1;
+}
+
+/* Tells the view the window's state. */
+static void
+shell_fullscreen_tell(
+	struct shell_state *state,
+	enum browser_fullscreen told)
+{
+	state->fullscreen_told = told;
+	browser_view_set_fullscreen(state->view, told);
 }
 
 /* Carries out what was done with the titlebar: back, forward, reload, or the location clicked or edited. */

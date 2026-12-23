@@ -778,6 +778,8 @@ struct page {
 	void *authenticator_context;
 	/* Whether the program opens new windows for the page's requests (a request opens in place of the top-level document otherwise). */
 	int window_opener;
+	/* Whether the program can make its window fullscreen for the page's requests. */
+	int program_fullscreen;
 	page_script_time script_time;
 	void *script_time_context;
 	struct dom_document *focus_document;
@@ -1513,6 +1515,9 @@ void page_set_console(struct page *page, page_console console, void *context);
 
 /* Says whether the program opens new windows for the page's requests (page.c). */
 void page_set_window_opener(struct page *page, int opens);
+
+/* Says whether the program can make its window fullscreen for the page's requests (page.c). */
+void page_set_program_fullscreen(struct page *page, int able);
 
 /* Gives the page's window its name (window.name), for a window the program opened for a page's request (page.c). */
 int page_set_window_name(struct page *page, const char *name);

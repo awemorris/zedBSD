@@ -1691,6 +1691,15 @@ page_set_window_opener(
 	page->window_opener = opens;
 }
 
+/* Says whether the program can make its window fullscreen for the page's requests. */
+void
+page_set_program_fullscreen(
+	struct page *page,
+	int able)
+{
+	page->program_fullscreen = able;
+}
+
 /* Gives the page the program's authenticators (the calls and what they get back); NULL calls: none. */
 void
 page_set_authenticator(
@@ -4089,6 +4098,7 @@ page_transition_report(
 	const struct css_style *taken;
 	const struct css_style *base;
 	struct page_transition_bases one;
+	double shorten;
 	unsigned char animated[CSS_STYLE_HELD_BYTES];
 	unsigned char declared[CSS_STYLE_HELD_BYTES];
 	size_t index;
@@ -4240,7 +4250,11 @@ page_transition_report(
 			record->born = pass->number;
 		if ((!changed && !started) || record->born == pass->number)
 			continue;
-		status = bind_transition_start(pass->page->window, element, entry->name, entry->property, entry->delay, entry->duration);
+
+		/* One that goes back takes a part of the time, and of a delay that begins it part of the way. */
+		shorten = css_motions_channel_shorten(pass->page->motions, element, entry->motion);
+		status = bind_transition_start(pass->page->window, element, entry->name, entry->property,
+		    entry->delay < 0.0 ? entry->delay * shorten : entry->delay, entry->duration * shorten);
 		if (status != 0)
 			break;
 	}
@@ -5760,8 +5774,9 @@ page_style_covered(
 	const struct page_style_pass *pass,
 	const struct dom_node *node)
 {
-	const struct dom_node *above;
 	const struct dom_node *covered;
+	const struct dom_node *above;
+	const struct dom_element *host;
 
 	/* Nothing retired yet. */
 	covered = pass->covered;
@@ -5769,11 +5784,16 @@ page_style_covered(
 		return 0;
 
 	/* The node or an ancestor of it is the one retired, or a sibling of it (one that comes later, as the node comes later). */
-	for (above = node; above != NULL; above = above->parent) {
+	above = node;
+	while (above != NULL) {
 		if (above == covered)
 			return 1;
 		if (pass->siblings && covered->parent != NULL && above->parent == covered->parent)
 			return 1;
+
+		/* On to the parent, or from the root of a shadow tree to its host. */
+		host = above->parent == NULL ? dom_shadow_host(above) : NULL;
+		above = host != NULL ? &host->node : above->parent;
 	}
 	return 0;
 }

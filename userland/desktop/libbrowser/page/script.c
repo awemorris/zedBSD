@@ -255,6 +255,7 @@ static int script_prefetched_same_sheet(const struct page *page, const struct pa
 static void script_console(void *context, int level, const char *text, size_t length);
 static void script_time(void *context, const char *name, int known_inline, int64_t microseconds);
 static int script_window_opener(void *context);
+static int script_program_fullscreen(void *context);
 static int script_authenticator_available(void *context);
 static int script_authenticator_start(void *context, struct bind_window *window, struct browser_authenticator_request *request);
 static void script_authenticator_cancel(void *context, struct bind_window *window, uint64_t id);
@@ -1373,6 +1374,7 @@ page_start_scripts(
 	host.mse = &page_mse_calls;
 	host.authenticator = &page_authenticator_calls;
 	host.window_opener = script_window_opener;
+	host.program_fullscreen = script_program_fullscreen;
 	host.image = page_image_host;
 	host.image_current = page_image_current;
 	host.canvas_changed = page_canvas_changed;
@@ -5935,6 +5937,17 @@ script_window_opener(
 
 	page = context;
 	return page->window_opener;
+}
+
+/* Whether the program can make its window fullscreen for this page's requests. */
+static int
+script_program_fullscreen(
+	void *context)
+{
+	const struct page *page;
+
+	page = context;
+	return page->program_fullscreen;
 }
 
 /* The window's calls to the program's authenticators (context is the page): the page's own, or none. */
