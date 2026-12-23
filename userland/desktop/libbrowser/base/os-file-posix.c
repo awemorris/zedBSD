@@ -1069,6 +1069,9 @@ os_open(
 	int opened;
 	int error;
 
+	/* No descriptor on the failure path. */
+	*descriptor = -1;
+
 	/* Opens, again while signals cut the call short. */
 	do {
 		opened = open(path, flags, mode);
