@@ -1297,6 +1297,11 @@ int page_commit_text(struct page *page, const char *text, uint32_t before, uint3
 void page_compose_end(struct page *page, struct dom_element *element);
 int page_compose_commit(struct page *page, struct dom_element *element);
 int page_edit_commit(struct page *page, struct dom_element *element);
+int page_compose_settle(struct page *page);
+
+/* The words of a text, for the keys that edit by words (word.c). */
+size_t page_word_after(const struct wb_units *units, size_t offset);
+size_t page_word_before(const struct wb_units *units, size_t offset);
 
 /* Links (link.c). */
 int page_link_of(struct page *page, const struct dom_node *node, struct wb_buffer *href, int *found);

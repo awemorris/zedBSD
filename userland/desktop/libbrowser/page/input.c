@@ -400,6 +400,8 @@ page_key_event(
 	int *canceled)
 {
 	struct dom_node *target;
+	struct dom_element *focused;
+	struct bind_key told;
 	int error;
 
 	/* The focused element, or the body, or the root element. */
@@ -414,8 +416,14 @@ page_key_event(
 	    input_summary_of(target) == NULL)
 		return 0;
 
+	/* Whether the key comes while an input method composes in the focused control. */
+	told = *key;
+	focused = input_focused(page);
+	if (focused != NULL && focused->control != NULL)
+		told.composing = focused->control->composing;
+
 	/* The event, in the window of the target's document. */
-	error = bind_fire_key_event(page_input_window(page, target), target, type, key, canceled);
+	error = bind_fire_key_event(page_input_window(page, target), target, type, &told, canceled);
 	if (error != 0)
 		return error;
 
@@ -1040,6 +1048,14 @@ page_focus_fixup(
 
 	/* Nothing focused stays so. */
 	*moved = 0;
+	element = input_focused(page);
+	if (element == NULL)
+		return 0;
+
+	/* A composition in it that cannot go on ends, which may move the focus. */
+	error = page_compose_settle(page);
+	if (error != 0)
+		return error;
 	element = input_focused(page);
 	if (element == NULL)
 		return 0;

@@ -11,8 +11,11 @@
  * submission.
  *
  * A text control takes the characters a key types, and Backspace, Delete,
- * the arrows, Home and End move and edit at its caret; each change fires
- * an input event.  The activation of a submit button, or the implicit
+ * the arrows, Home and End move and edit at its caret.  The page hears of
+ * each edit first (beforeinput, then textInput with a text that goes in),
+ * can cancel it, and can change anything meanwhile, so the element, its
+ * value and its caret are read again after each event; a change then fires
+ * input.  The activation of a submit button, or the implicit
  * submission of a text field, hands the form to the script side of the
  * form's window, which fires the events, gathers the entries and
  * navigates (a form's submission is done there, in one place, for the
@@ -27,7 +30,8 @@
  * or a textarea (not a password field): the text being composed is shown
  * there underlined without being part of the value, and the text it
  * commits goes in like typing, after the bytes it asks to delete around the
- * caret.
+ * caret.  The page hears compositionstart, compositionupdate for each text
+ * composed, and compositionend once the text is in the value or dropped.
  */
 
 #include "page/page.h"
@@ -49,6 +53,9 @@ enum form_edit {
 	FORM_EDIT_NONE,
 	FORM_EDIT_BACKSPACE,
 	FORM_EDIT_DELETE,
+	FORM_EDIT_WORD_BACKSPACE,
+	FORM_EDIT_WORD_DELETE,
+	FORM_EDIT_LINE_BACKSPACE,
 	FORM_EDIT_LEFT,
 	FORM_EDIT_RIGHT,
 	FORM_EDIT_HOME,
@@ -102,11 +109,28 @@ static int form_is_text(int kind);
 static int form_widget(const struct dom_element *element);
 static int form_number(const struct dom_element *element);
 static void form_number_keep(const struct wb_units *value, size_t caret, struct wb_units *typed);
-static int form_edit_of(const char *key);
-static int form_insert(struct page *page, struct dom_element *element, const char *text, int changed);
+static int form_edit_of(const char *key, unsigned modifiers);
+static const char *form_removal(int edit);
+static int form_type(struct page *page, struct dom_element *element, const struct wb_units *text, int composing);
+static int form_new_line(struct page *page, struct dom_element *element);
+static int form_offer(struct page *page, struct dom_element *element, const struct wb_units *text, int *refused);
+static int form_insert(struct page *page, struct dom_element *element, const struct wb_units *text, int composing);
+static int form_edit_key(struct page *page, struct dom_element *element, const char *key, const char *text, int edit, int *handled);
+static int form_compose(struct page *page, struct dom_element *element, const char *text, int begin, int cursor);
+static int form_compose_start(struct page *page, struct dom_element *element);
+static int form_compose_told(struct page *page, struct dom_element *element, const struct wb_units *text);
+static int form_compose_over(struct page *page, struct dom_element *element);
+static void form_compose_clear(struct page *page, struct dom_element *element);
+static int form_commit(struct page *page, struct dom_element *element, const char *text, uint32_t before, uint32_t after);
+static int form_remove_around(struct page *page, struct dom_element *element, uint32_t before, uint32_t after, int composing);
+static int form_text_units(const char *text, int lines, struct wb_units *units);
 static int form_compose_finish(struct page *page, struct dom_element *element);
 static int form_edit(struct page *page, struct dom_element *element, int edit);
-static int form_changed(struct page *page, struct dom_element *element, const char *input_type, const uint16_t *data, size_t length);
+static int form_before(struct page *page, struct dom_element *element, const char *input_type, const struct wb_units *data, int composing, int *canceled);
+static int form_changed(struct page *page, struct dom_element *element, const char *input_type, const uint16_t *data, size_t length, int composing);
+static int form_reachable(struct page *page, const struct dom_element *element);
+static int form_types(const struct dom_element *element);
+static int form_keeps_focus(struct page *page, const struct dom_element *element);
 static size_t form_step_back(const struct wb_units *units, size_t offset);
 static size_t form_step_on(const struct wb_units *units, size_t offset);
 static size_t form_limit(const struct dom_element *element);
@@ -160,8 +184,9 @@ page_is_editing(
 /*
  * Does what a key does in the focused text control: types its text, or
  * moves the caret or deletes (Backspace, Delete, the arrows, Home, End;
- * Enter in a textarea starts a new line).  *handled says whether the key
- * was the control's; the others keep their default action.
+ * with Control, Backspace and Delete take a word; Enter in a textarea
+ * starts a new line).  *handled says whether the key was the control's;
+ * the others keep their default action.
  */
 int
 page_edit_key(
@@ -172,8 +197,8 @@ page_edit_key(
 	int *handled)
 {
 	struct dom_element *element;
+	int typing;
 	int edit;
-	int kind;
 	int error;
 
 	/* Only a text control with the focus takes keys. */
@@ -183,31 +208,27 @@ page_edit_key(
 		return 0;
 
 	/* A key held with Control, Alt or Meta is a command, not typing. */
+	typing = text != NULL && text[0] != '\0';
 	if ((modifiers & (BIND_MOD_CTRL | BIND_MOD_ALT | BIND_MOD_META)) != 0U)
+		typing = 0;
+
+	/* The editing keys, some of them commands. */
+	edit = FORM_EDIT_NONE;
+	if (!typing)
+		edit = form_edit_of(key, modifiers);
+	if (!typing && edit == FORM_EDIT_NONE)
 		return 0;
 
-	/* Text the key types goes in at the caret. */
-	if (text != NULL && text[0] != '\0') {
-		*handled = 1;
-		error = form_insert(page, element, text, 0);
+	/* The key, while the element is kept alive across the page's listeners. */
+	error = vm_heap_add_root(page->heap, (struct vm_cell **)&element);
+	if (error != 0)
 		return error;
-	}
-
-	/* The editing keys; Enter only in a textarea (in a field it submits). */
-	edit = form_edit_of(key);
-	if (edit == FORM_EDIT_NONE)
-		return 0;
-	kind = dom_control_kind(element);
-	if (edit == FORM_EDIT_NEWLINE && kind != DOM_CONTROL_TEXTAREA)
-		return 0;
-
-	/* The edit. */
-	*handled = 1;
-	error = form_edit(page, element, edit);
+	error = form_edit_key(page, element, key, typing ? text : NULL, edit, handled);
+	vm_heap_remove_root(page->heap, (struct vm_cell **)&element);
 	if (error != 0)
 		return error;
 
-	/* Succeeded: the key was the control's. */
+	/* Succeeded: the key is carried out, or is not the control's. */
 	return 0;
 }
 
@@ -376,7 +397,7 @@ page_place_caret(
 		return 0;
 
 	/* What an input method was composing goes into the value before the caret moves (ws177-p019). */
-	error = form_compose_finish(page, element);
+	error = page_compose_commit(page, element);
 	if (error != 0)
 		return error;
 	kind = dom_control_kind(element);
@@ -711,8 +732,9 @@ page_compose_context(
  * (an empty text ends the composing), with its cursor cursor bytes into it
  * (past the end when negative) and its chosen part from begin bytes to the
  * cursor (none when begin is negative or not before the cursor;
- * ws177-p019).  Line breaks are dropped; the value does not change and no
- * event fires.
+ * ws177-p019).  Line breaks are dropped and the value does not change; the
+ * page hears of the composition (compositionstart, compositionupdate, and
+ * compositionend when it ends so).
  */
 int
 page_compose(
@@ -722,106 +744,38 @@ page_compose(
 	int cursor)
 {
 	struct dom_element *element;
-	struct dom_control *control;
-	struct wb_units composed;
-	struct wb_units before;
-	struct wb_units chosen;
-	size_t length;
-	size_t index;
-	size_t kept;
-	int cut;
 	int error;
+
+	/* A composition a script ended is over before this one. */
+	error = page_compose_settle(page);
+	if (error != 0)
+		return error;
 
 	/* Only a control an input method composes in shows it. */
 	element = page_compose_element(page);
 	if (element == NULL)
 		return 0;
-	control = dom_control_of(element);
-	if (control == NULL)
-		return ENOMEM;
 
-	/* The text as UTF-16, without line breaks. */
-	wb_units_init(&composed);
-	length = strlen(text);
-	error = wb_utf8_to_units((const unsigned char *)text, length, &composed);
-	if (error != 0) {
-		wb_units_release(&composed);
+	/* The text, while the element is kept alive across the page's listeners. */
+	error = vm_heap_add_root(page->heap, (struct vm_cell **)&element);
+	if (error != 0)
 		return error;
-	}
-
-	/* Line breaks are dropped (the text shows on one line). */
-	kept = 0;
-	for (index = 0; index < composed.length; index++) {
-		if (composed.data[index] == 0x0aU || composed.data[index] == 0x0dU)
-			continue;
-		composed.data[kept] = composed.data[index];
-		kept++;
-	}
-	composed.length = kept;
-
-	/* The cursor in units: as many as the bytes before it make (the end when it is hidden or past it). */
-	if (cursor < 0 || (size_t)cursor > length)
-		cursor = (int)length;
-	wb_units_init(&before);
-	error = wb_utf8_to_units((const unsigned char *)text, (size_t)cursor, &before);
-	if (error != 0) {
-		wb_units_release(&composed);
-		wb_units_release(&before);
+	error = form_compose(page, element, text, begin, cursor);
+	vm_heap_remove_root(page->heap, (struct vm_cell **)&element);
+	if (error != 0)
 		return error;
-	}
-
-	/* The control keeps it in place of what it composed before. */
-	wb_units_clear(&control->preedit);
-	error = wb_units_append(&control->preedit, composed.data, composed.length);
-	wb_units_release(&composed);
-	if (error != 0) {
-		wb_units_release(&before);
-		return error;
-	}
-
-	/* The cursor, which a dropped line break may have left past the end. */
-	control->preedit_cursor = before.length;
-	if (control->preedit_cursor > control->preedit.length)
-		control->preedit_cursor = control->preedit.length;
-	wb_units_release(&before);
-
-	/* The chosen part's start in units (at the cursor when there is none). */
-	control->preedit_begin = control->preedit_cursor;
-	if (begin >= 0 && begin < cursor) {
-		wb_units_init(&chosen);
-		error = wb_utf8_to_units((const unsigned char *)text, (size_t)begin, &chosen);
-		if (error == 0 && chosen.length < control->preedit_cursor)
-			control->preedit_begin = chosen.length;
-		wb_units_release(&chosen);
-	}
-
-	/* Composed text takes the place of what is selected. */
-	cut = 0;
-	if (control->preedit.length != 0) {
-		error = form_cut_selection(element, &cut);
-		if (error != 0)
-			return error;
-	}
-
-	/* The control is painted again with them. */
-	page->focus_generation++;
-
-	/* A cut is a change the page hears of. */
-	if (cut) {
-		error = form_changed(page, element, "deleteContentBackward", NULL, 0);
-		if (error != 0)
-			return error;
-	}
 
 	/* Succeeded: the composed text is shown at the caret. */
 	return 0;
 }
 
 /*
- * Commits an input method's text to the focused control: what was being
- * composed goes, before and after bytes of UTF-8 are deleted around the
- * caret, and the text goes in at the caret.  input fires once for the
- * change.
+ * Commits an input method's text to the focused control: before and after
+ * bytes of UTF-8 are deleted around the caret, and the text goes in at the
+ * caret in place of what was being composed.  The deletion and the text are
+ * an edit each, which the page hears of and can cancel; a text that ends a
+ * composition is part of it (insertCompositionText) and is followed by
+ * compositionend.
  */
 int
 page_commit_text(
@@ -831,58 +785,61 @@ page_commit_text(
 	uint32_t after)
 {
 	struct dom_element *element;
-	struct dom_control *control;
-	const char *kind;
-	int changed;
-	int cut;
 	int error;
+
+	/* A composition a script ended is over before this text. */
+	error = page_compose_settle(page);
+	if (error != 0)
+		return error;
 
 	/* Only a control an input method composes in takes it. */
 	element = page_compose_element(page);
 	if (element == NULL)
 		return 0;
-	control = dom_control_of(element);
-	if (control == NULL)
-		return ENOMEM;
 
-	/* The composed text is replaced by what is committed. */
-	if (control->preedit.length != 0) {
-		wb_units_clear(&control->preedit);
-		control->preedit_cursor = 0;
-		control->preedit_begin = 0;
-		page->focus_generation++;
-	}
-
-	/* What is selected goes, then the bytes around the caret it asks to delete. */
-	error = form_cut_selection(element, &cut);
+	/* The text, while the element is kept alive across the page's listeners. */
+	error = vm_heap_add_root(page->heap, (struct vm_cell **)&element);
 	if (error != 0)
 		return error;
-	error = form_delete_around(element, before, after, &changed);
+	error = form_commit(page, element, text, before, after);
+	vm_heap_remove_root(page->heap, (struct vm_cell **)&element);
 	if (error != 0)
 		return error;
-	changed |= cut;
-
-	/* The text goes in like typing, which fires input. */
-	if (text[0] != '\0') {
-		error = form_insert(page, element, text, changed);
-		if (error != 0)
-			return error;
-
-		/* Succeeded: the text is in, and the page heard of it. */
-		return 0;
-	}
-
-	/* A deletion alone is a change the page hears of: of what follows the caret when only that was asked for. */
-	if (changed) {
-		kind = "deleteContentBackward";
-		if (before == 0U && after != 0U && !cut)
-			kind = "deleteContentForward";
-		error = form_changed(page, element, kind, NULL, 0);
-		if (error != 0)
-			return error;
-	}
 
 	/* Succeeded: the text is committed. */
+	return 0;
+}
+
+/*
+ * Ends the composition the page was told of when it can no longer go on: a
+ * script set the control's value (what was composed is gone), or made the
+ * control one that takes no input method's text (what was composed goes into
+ * the value of one that still has a text).
+ */
+int
+page_compose_settle(
+	struct page *page)
+{
+	struct dom_element *element;
+	struct dom_element *composes;
+	int error;
+
+	/* The focused control the page was told of a composition in. */
+	element = page_focused_element(page);
+	if (element == NULL || element->control == NULL || !element->control->composing)
+		return 0;
+
+	/* It goes on while its text is there and the control takes more. */
+	composes = page_compose_element(page);
+	if (composes == element && element->control->preedit.length != 0)
+		return 0;
+
+	/* It ends. */
+	error = page_compose_commit(page, element);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the page heard that the composition ended. */
 	return 0;
 }
 
@@ -892,9 +849,10 @@ page_compose_end(
 	struct page *page,
 	struct dom_element *element)
 {
-	/* A control that was not composing has nothing to end. */
+	/* A control that was not composing has nothing to end; an element that left the page hears nothing. */
 	if (element == NULL || element->control == NULL)
 		return;
+	element->control->composing = 0;
 	if (element->control->preedit.length == 0)
 		return;
 
@@ -903,10 +861,7 @@ page_compose_end(
 	 * the session's change tells the program that the input method's own
 	 * composing must go too.
 	 */
-	wb_units_clear(&element->control->preedit);
-	element->control->preedit_cursor = 0;
-	element->control->preedit_begin = 0;
-	page->focus_generation++;
+	form_compose_clear(page, element);
 	page->document->compose_session++;
 }
 
@@ -926,8 +881,12 @@ page_compose_commit(
 	if (element == NULL)
 		return 0;
 
-	/* What it was composing goes into its value. */
+	/* What it was composing goes into its value, while the element is kept alive across the page's listeners. */
+	error = vm_heap_add_root(page->heap, (struct vm_cell **)&element);
+	if (error != 0)
+		return error;
 	error = form_compose_finish(page, element);
+	vm_heap_remove_root(page->heap, (struct vm_cell **)&element);
 	if (error != 0)
 		return error;
 
@@ -996,43 +955,512 @@ page_edit_commit(
 	return 0;
 }
 
+/* Does what a key does in a text control (page_edit_key): text is what it types (NULL: nothing), edit how it edits otherwise. */
+static int
+form_edit_key(
+	struct page *page,
+	struct dom_element *element,
+	const char *key,
+	const char *text,
+	int edit,
+	int *handled)
+{
+	struct wb_units typed;
+	struct dom_element *editable;
+	int canceled;
+	int kind;
+	int error;
+
+	/* What an input method was composing goes into the value before the key's own edit. */
+	error = form_compose_finish(page, element);
+	if (error != 0)
+		return error;
+	editable = form_editable(page);
+	if (editable != element) {
+		*handled = 1;
+		return 0;
+	}
+
+	/* Text the key types goes in at the caret; Enter is a line break whatever text comes with it. */
+	kind = dom_control_kind(element);
+	if (text != NULL && strcmp(key, "Enter") != 0) {
+		*handled = 1;
+		error = form_text_units(text, 1, &typed);
+		if (error == 0)
+			error = form_type(page, element, &typed, 0);
+		wb_units_release(&typed);
+		return error;
+	}
+
+	/* A new line in a textarea. */
+	if (text != NULL || edit == FORM_EDIT_NEWLINE) {
+		if (kind == DOM_CONTROL_TEXTAREA) {
+			*handled = 1;
+			error = form_new_line(page, element);
+			return error;
+		}
+
+		/* In a field the page hears of the line break, and Enter keeps its default action (the submission) unless that is canceled or the focus left the field. */
+		error = form_before(page, element, "insertLineBreak", NULL, 0, &canceled);
+		if (error != 0)
+			return error;
+		editable = page_focused_element(page);
+		if (canceled || editable != element)
+			*handled = 1;
+		return 0;
+	}
+
+	/* The other edits. */
+	*handled = 1;
+	error = form_edit(page, element, edit);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the key was the control's. */
+	return 0;
+}
+
+/* Shows the text an input method composes in a control (page_compose). */
+static int
+form_compose(
+	struct page *page,
+	struct dom_element *element,
+	const char *text,
+	int begin,
+	int cursor)
+{
+	struct dom_control *control;
+	struct dom_element *composes;
+	struct wb_units composed;
+	struct wb_units before;
+	struct wb_units chosen;
+	size_t length;
+	size_t cursor_units;
+	size_t begin_units;
+	int same;
+	int error;
+
+	/* The text as UTF-16, without line breaks (it shows on one line). */
+	control = dom_control_of(element);
+	if (control == NULL)
+		return ENOMEM;
+	error = form_text_units(text, 0, &composed);
+	if (error != 0) {
+		wb_units_release(&composed);
+		return error;
+	}
+
+	/* No text ends the composing: the page hears that it is empty, and that it ended. */
+	if (composed.length == 0) {
+		form_compose_clear(page, element);
+		error = 0;
+		if (control->composing)
+			error = form_compose_told(page, element, &composed);
+		if (error == 0)
+			error = form_compose_over(page, element);
+		wb_units_release(&composed);
+		return error;
+	}
+
+	/* The first text starts a composition. */
+	if (!control->composing) {
+		error = form_compose_start(page, element);
+		if (error != 0) {
+			wb_units_release(&composed);
+			return error;
+		}
+	}
+
+	/* A text other than the last (the cursor alone may have moved) is told, unless a listener ended the composition. */
+	composes = page_compose_element(page);
+	same = composed.length == control->composed.length &&
+	    memcmp(composed.data, control->composed.data, composed.length * sizeof(uint16_t)) == 0;
+	if (composes == element && control->composing && !same)
+		error = form_compose_told(page, element, &composed);
+	composes = page_compose_element(page);
+	if (error != 0 || composes != element || !control->composing) {
+		wb_units_release(&composed);
+		return error;
+	}
+
+	/* The cursor in units: as many as the bytes before it make (the end when it is hidden or past it). */
+	length = strlen(text);
+	if (cursor < 0 || (size_t)cursor > length)
+		cursor = (int)length;
+	wb_units_init(&before);
+	error = wb_utf8_to_units((const unsigned char *)text, (size_t)cursor, &before);
+	cursor_units = before.length;
+	wb_units_release(&before);
+
+	/* The chosen part's start in units (at the cursor when there is none). */
+	begin_units = cursor_units;
+	if (error == 0 && begin >= 0 && begin < cursor) {
+		wb_units_init(&chosen);
+		error = wb_utf8_to_units((const unsigned char *)text, (size_t)begin, &chosen);
+		if (chosen.length < cursor_units)
+			begin_units = chosen.length;
+		wb_units_release(&chosen);
+	}
+
+	/* The control keeps the text in place of what it composed before; a dropped line break may have left the cursor past the end. */
+	if (error == 0) {
+		wb_units_clear(&control->preedit);
+		error = wb_units_append(&control->preedit, composed.data, composed.length);
+	}
+	wb_units_release(&composed);
+	if (error != 0)
+		return error;
+	if (cursor_units > control->preedit.length)
+		cursor_units = control->preedit.length;
+	if (begin_units > cursor_units)
+		begin_units = cursor_units;
+	control->preedit_cursor = cursor_units;
+	control->preedit_begin = begin_units;
+
+	/* The control is painted again with them. */
+	page->focus_generation++;
+
+	/* Composed text takes the place of what is selected. */
+	if (control->caret != control->anchor) {
+		error = form_remove_around(page, element, 0U, 0U, 1);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: the composed text is shown at the caret. */
+	return 0;
+}
+
+/* Tells the page that an input method starts to compose in a control, with the text that is selected there. */
+static int
+form_compose_start(
+	struct page *page,
+	struct dom_element *element)
+{
+	struct dom_control *control;
+	struct wb_units value;
+	size_t start;
+	size_t end;
+	int backward;
+	int error;
+
+	/* The selection of the value. */
+	control = element->control;
+	wb_units_init(&value);
+	error = dom_control_value(element, &value);
+	if (error != 0) {
+		wb_units_release(&value);
+		return error;
+	}
+	dom_control_selection(control, value.length, &start, &end, &backward);
+
+	/* The page hears of it; from now on it is owed the end. */
+	control->composing = 1;
+	wb_units_clear(&control->composed);
+	error = bind_fire_composition_event(page_input_window(page, &element->node), &element->node, "compositionstart", value.data + start, end - start);
+	wb_units_release(&value);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the page heard of the composition. */
+	return 0;
+}
+
+/* Tells the page the text an input method composes in a control now, which compositionend tells again. */
+static int
+form_compose_told(
+	struct page *page,
+	struct dom_element *element,
+	const struct wb_units *text)
+{
+	int heard;
+	int error;
+
+	/* The text is kept. */
+	wb_units_clear(&element->control->composed);
+	error = wb_units_append(&element->control->composed, text->data, text->length);
+	if (error != 0)
+		return error;
+
+	/* The event, when somebody hears it. */
+	heard = bind_event_heard(page_input_window(page, &element->node), &element->node, "compositionupdate");
+	if (!heard)
+		return 0;
+	error = bind_fire_composition_event(page_input_window(page, &element->node), &element->node, "compositionupdate", text->data, text->length);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the page heard of the text. */
+	return 0;
+}
+
+/* Tells the page that the composition it was told of in a control ended, with the text it was last told of; nothing when it was told of none. */
+static int
+form_compose_over(
+	struct page *page,
+	struct dom_element *element)
+{
+	struct wb_units text;
+	int reachable;
+	int error;
+
+	/* Told once. */
+	if (!element->control->composing)
+		return 0;
+	element->control->composing = 0;
+
+	/* A control whose window is gone hears nothing. */
+	reachable = form_reachable(page, element);
+	if (!reachable)
+		return 0;
+
+	/* The event, whose text is the caller's as a listener may start another composition. */
+	wb_units_init(&text);
+	error = wb_units_append(&text, element->control->composed.data, element->control->composed.length);
+	if (error == 0)
+		error = bind_fire_composition_event(page_input_window(page, &element->node), &element->node, "compositionend", text.data, text.length);
+	wb_units_release(&text);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the page heard of the end. */
+	return 0;
+}
+
+/* Takes the text an input method composes out of what a control shows. */
+static void
+form_compose_clear(
+	struct page *page,
+	struct dom_element *element)
+{
+	/* A control that shows none stays as it is. */
+	if (element->control->preedit.length == 0)
+		return;
+
+	/* The text goes, and the control is painted again without it. */
+	wb_units_clear(&element->control->preedit);
+	element->control->preedit_cursor = 0;
+	element->control->preedit_begin = 0;
+	page->focus_generation++;
+}
+
+/* Commits an input method's text to a control (page_commit_text). */
+static int
+form_commit(
+	struct page *page,
+	struct dom_element *element,
+	const char *text,
+	uint32_t before,
+	uint32_t after)
+{
+	struct dom_control *control;
+	struct dom_element *composes;
+	struct wb_units committed;
+	int composing;
+	int error;
+
+	/* What was being composed goes: the text takes its place, and a deletion alone drops it. */
+	control = dom_control_of(element);
+	if (control == NULL)
+		return ENOMEM;
+	form_compose_clear(page, element);
+	if (text[0] == '\0' && control->composing) {
+		wb_units_clear(&control->composed);
+		error = form_compose_over(page, element);
+		if (error != 0)
+			return error;
+	}
+
+	/* The bytes around the caret it asks to delete, unless a listener took the control away. */
+	if (before != 0U || after != 0U) {
+		composes = page_compose_element(page);
+		if (composes == element)
+			error = form_remove_around(page, element, before, after, 0);
+		else
+			error = 0;
+		if (error != 0)
+			return error;
+	}
+
+	/* No text is no more. */
+	if (text[0] == '\0')
+		return 0;
+
+	/* The text, the last of a composition when there is one. */
+	error = form_text_units(text, 1, &committed);
+	composing = control->composing;
+	if (error == 0 && composing)
+		error = form_compose_told(page, element, &committed);
+
+	/* It goes in like typing, into the control that has the focus still. */
+	composes = page_compose_element(page);
+	if (error == 0 && composes == element)
+		error = form_type(page, element, &committed, composing);
+	wb_units_release(&committed);
+	if (error != 0)
+		return error;
+
+	/* The composition is over. */
+	error = form_compose_over(page, element);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the text is committed. */
+	return 0;
+}
+
+/*
+ * Takes what is selected in a control, and before and after bytes of UTF-8
+ * around its caret, out of its value for an input method: an edit the page
+ * hears of, and can cancel unless the input method composes (composing).
+ */
+static int
+form_remove_around(
+	struct page *page,
+	struct dom_element *element,
+	uint32_t before,
+	uint32_t after,
+	int composing)
+{
+	struct dom_control *control;
+	struct dom_element *composes;
+	const char *kind;
+	int canceled;
+	int changed;
+	int cut;
+	int error;
+
+	/* What the removal is called: of what follows the caret when only that is asked for. */
+	control = element->control;
+	kind = "deleteContentBackward";
+	if (before == 0U && after != 0U && control->caret == control->anchor)
+		kind = "deleteContentForward";
+
+	/* The page hears of it first. */
+	error = form_before(page, element, kind, NULL, composing, &canceled);
+	if (error != 0)
+		return error;
+	composes = page_compose_element(page);
+	if (canceled || composes != element)
+		return 0;
+
+	/* What is selected, then the bytes around the caret. */
+	error = form_cut_selection(element, &cut);
+	if (error != 0)
+		return error;
+	error = form_delete_around(element, before, after, &changed);
+	if (error != 0)
+		return error;
+	if (!changed && !cut)
+		return 0;
+
+	/* The page hears of the change. */
+	error = form_changed(page, element, kind, NULL, 0, composing);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the text is out of the value. */
+	return 0;
+}
+
+/* Gives UTF-8 text as UTF-16 into units, which it initializes (the caller releases it on either outcome); without its line breaks unless lines says so. */
+static int
+form_text_units(
+	const char *text,
+	int lines,
+	struct wb_units *units)
+{
+	size_t length;
+	size_t index;
+	size_t kept;
+	int error;
+
+	/* The text. */
+	wb_units_init(units);
+	length = strlen(text);
+	error = wb_utf8_to_units((const unsigned char *)text, length, units);
+	if (error != 0)
+		return error;
+	if (lines)
+		return 0;
+
+	/* Without its line breaks. */
+	kept = 0;
+	for (index = 0; index < units->length; index++) {
+		if (units->data[index] == 0x0aU || units->data[index] == 0x0dU)
+			continue;
+		units->data[kept] = units->data[index];
+		kept++;
+	}
+	units->length = kept;
+
+	/* Succeeded: the text is in units. */
+	return 0;
+}
+
 /*
  * Ends what an input method was composing in a control by putting it into
- * the value at the caret, as typing would (input fires); nothing when it
- * composes nothing.
+ * the value at the caret, as typing would (beforeinput, input and
+ * compositionend fire); nothing when it composes nothing.  A control that
+ * has no text any more only loses it.
  */
 static int
 form_compose_finish(
 	struct page *page,
 	struct dom_element *element)
 {
-	struct wb_buffer composed;
+	struct dom_control *control;
+	struct wb_units composed;
+	int canceled;
+	int kind;
+	int text;
+	int reachable;
 	int error;
 
 	/* Nothing composed. */
-	if (element->control == NULL || element->control->preedit.length == 0)
+	control = element->control;
+	if (control == NULL)
+		return 0;
+	if (control->preedit.length == 0 && !control->composing)
 		return 0;
 
 	/*
-	 * The composed text as UTF-8, and it goes from the control; the
-	 * session's change tells the program that the input method's own
-	 * composing must go too, as the page took it.
+	 * The composed text goes from the control; the session's change tells
+	 * the program that the input method's own composing must go too, as the
+	 * page took it.
 	 */
-	wb_buffer_init(&composed);
-	error = wb_units_to_utf8(element->control->preedit.data, element->control->preedit.length, &composed);
-	wb_units_clear(&element->control->preedit);
-	element->control->preedit_cursor = 0;
-	element->control->preedit_begin = 0;
-	page->focus_generation++;
-	page->document->compose_session++;
+	wb_units_init(&composed);
+	error = wb_units_append(&composed, control->preedit.data, control->preedit.length);
 	if (error != 0) {
-		wb_buffer_release(&composed);
+		wb_units_release(&composed);
+		return error;
+	}
+	form_compose_clear(page, element);
+	page->document->compose_session++;
+
+	/* One a script dropped, or of a control without a text now, ends empty. */
+	kind = dom_control_kind(element);
+	text = form_is_text(kind);
+	if (composed.length == 0 || !text) {
+		wb_units_release(&composed);
+		wb_units_clear(&control->composed);
+		error = form_compose_over(page, element);
 		return error;
 	}
 
-	/* Into the value, like typing. */
-	error = form_insert(page, element, wb_buffer_string(&composed), 0);
-	wb_buffer_release(&composed);
+	/* Into the value, like typing: the page hears of it before and after, and cannot cancel it. */
+	error = form_before(page, element, "insertCompositionText", &composed, 1, &canceled);
+	kind = dom_control_kind(element);
+	text = form_is_text(kind);
+	reachable = form_reachable(page, element);
+	if (error == 0 && text && reachable)
+		error = form_insert(page, element, &composed, 1);
+	wb_units_release(&composed);
+	if (error != 0)
+		return error;
+
+	/* The composition is over. */
+	error = form_compose_over(page, element);
 	if (error != 0)
 		return error;
 
@@ -1046,38 +1474,103 @@ form_editable(
 	struct page *page)
 {
 	struct dom_element *element;
-	struct vm_string *read_only;
-	int kind;
-	int text;
-	int widget;
-	int disabled;
+	int types;
 
 	/* The focused element, still in the document that has the focus (the page's own, or an iframe's). */
 	element = page_focused_element(page);
 	if (element == NULL)
 		return NULL;
 
+	/* A control that takes typing. */
+	types = form_types(element);
+	if (!types)
+		return NULL;
+
+	/* The control. */
+	return element;
+}
+
+/* Tells whether an element is a text control that takes typing: neither a widget, nor disabled, nor read-only. */
+static int
+form_types(
+	const struct dom_element *element)
+{
+	struct vm_string *read_only;
+	int kind;
+	int text;
+	int widget;
+	int disabled;
+
 	/* A text control. */
 	kind = dom_control_kind(element);
 	text = form_is_text(kind);
 	if (!text)
-		return NULL;
+		return 0;
 
 	/* Not a widget that reads as a text field (a color, a file, a date or a time). */
 	widget = form_widget(element);
 	if (widget)
-		return NULL;
+		return 0;
 
 	/* Neither disabled nor read-only. */
 	disabled = form_disabled(element);
 	if (disabled)
-		return NULL;
+		return 0;
 	read_only = dom_attribute_ascii(element, "readonly");
 	if (read_only != NULL)
-		return NULL;
+		return 0;
 
 	/* The control takes typing. */
-	return element;
+	return 1;
+}
+
+/* Tells whether an element's document is still shown, so that its window can be told of an edit: the page's own, or one of an iframe the page shows. */
+static int
+form_reachable(
+	struct page *page,
+	const struct dom_element *element)
+{
+	int shown;
+
+	/* The page's own window stays. */
+	if (element->node.document == page->document)
+		return 1;
+
+	/* An iframe's goes with it. */
+	(void)page_frame_owner(page, element->node.document, &shown);
+	return shown;
+}
+
+/*
+ * Tells whether a text control may still be edited after the page's
+ * listeners ran for an edit of it: it is in the document and takes typing,
+ * and the focus did not go to another element (a removal is not carried out
+ * in one the page did not hear about).
+ */
+static int
+form_keeps_focus(
+	struct page *page,
+	const struct dom_element *element)
+{
+	const struct dom_element *focused;
+	int reachable;
+	int connected;
+	int types;
+
+	/* Still a text control of a document the page shows. */
+	reachable = form_reachable(page, element);
+	if (!reachable)
+		return 0;
+	connected = dom_is_connected(&element->node);
+	if (!connected)
+		return 0;
+	types = form_types(element);
+	if (!types)
+		return 0;
+
+	/* With the focus, or without another that has it. */
+	focused = page_focused_element(page);
+	return focused == NULL || focused == element;
 }
 
 /* Tells whether a kind of control is edited as text. */
@@ -1221,17 +1714,32 @@ form_number_keep(
 	typed->length = kept;
 }
 
-/* Finds how a DOM key name edits (FORM_EDIT_NONE for a key that does not). */
+/* Finds how a DOM key name edits with the modifiers held (FORM_EDIT_NONE for a key that does not). */
 static int
 form_edit_of(
-	const char *key)
+	const char *key,
+	unsigned modifiers)
 {
 	size_t index;
 	int differs;
 
-	/* The table's names. */
-	if (key == NULL)
+	/* No key with Alt or Meta edits. */
+	if (key == NULL || (modifiers & (BIND_MOD_ALT | BIND_MOD_META)) != 0U)
 		return FORM_EDIT_NONE;
+
+	/* With Control, Backspace and Delete take a word, and Backspace with Shift too the line up to the caret. */
+	if ((modifiers & BIND_MOD_CTRL) != 0U) {
+		if (strcmp(key, "Backspace") == 0) {
+			if ((modifiers & BIND_MOD_SHIFT) != 0U)
+				return FORM_EDIT_LINE_BACKSPACE;
+			return FORM_EDIT_WORD_BACKSPACE;
+		}
+		if (strcmp(key, "Delete") == 0 && (modifiers & BIND_MOD_SHIFT) == 0U)
+			return FORM_EDIT_WORD_DELETE;
+		return FORM_EDIT_NONE;
+	}
+
+	/* The table's names. */
 	for (index = 0; form_keys[index].name != NULL; index++) {
 		differs = strcmp(key, form_keys[index].name);
 		if (differs == 0)
@@ -1242,18 +1750,173 @@ form_edit_of(
 	return FORM_EDIT_NONE;
 }
 
+/* Gives the inputType of the removal an editing key makes (NULL for one that removes nothing). */
+static const char *
+form_removal(
+	int edit)
+{
+	/* By the key, whatever is selected. */
+	switch (edit) {
+	case FORM_EDIT_BACKSPACE:
+		return "deleteContentBackward";
+	case FORM_EDIT_DELETE:
+		return "deleteContentForward";
+	case FORM_EDIT_WORD_BACKSPACE:
+		return "deleteWordBackward";
+	case FORM_EDIT_WORD_DELETE:
+		return "deleteWordForward";
+	case FORM_EDIT_LINE_BACKSPACE:
+		return "deleteSoftLineBackward";
+	default:
+		return NULL;
+	}
+}
+
 /*
- * Inserts UTF-8 text at a control's caret (a single-line field drops line
- * breaks, a number input what makes no number), up to its maxlength, and
- * fires input: not when nothing goes in and nothing was selected, unless
- * the caller changed the value already (changed).
+ * Types text into a control: the page hears of it (beforeinput, textInput)
+ * and can cancel it, then it goes in at the caret and input fires.  The text
+ * an input method's composition ends with (composing) can only be refused at
+ * textInput.
+ */
+static int
+form_type(
+	struct page *page,
+	struct dom_element *element,
+	const struct wb_units *text,
+	int composing)
+{
+	const char *kind;
+	int canceled;
+	int error;
+
+	/* beforeinput. */
+	kind = "insertText";
+	if (composing)
+		kind = "insertCompositionText";
+	error = form_before(page, element, kind, text, composing, &canceled);
+	if (error != 0)
+		return error;
+	if (canceled)
+		return 0;
+
+	/* textInput. */
+	error = form_offer(page, element, text, &canceled);
+	if (error != 0)
+		return error;
+	if (canceled)
+		return 0;
+
+	/* The text goes in, and the page hears of the change. */
+	error = form_insert(page, element, text, composing);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the text is typed. */
+	return 0;
+}
+
+/* Starts a new line in a textarea: like typing a line feed, which the page hears of as a line break. */
+static int
+form_new_line(
+	struct page *page,
+	struct dom_element *element)
+{
+	static const uint16_t line_feed = 0x0aU;
+	struct wb_units text;
+	int canceled;
+	int keeps;
+	int error;
+
+	/* beforeinput. */
+	error = form_before(page, element, "insertLineBreak", NULL, 0, &canceled);
+	if (error != 0)
+		return error;
+	keeps = form_keeps_focus(page, element);
+	if (canceled || !keeps)
+		return 0;
+
+	/* textInput, whose text is the line feed, then the line feed goes in. */
+	wb_units_init(&text);
+	error = wb_units_append(&text, &line_feed, 1);
+	canceled = 0;
+	if (error == 0)
+		error = form_offer(page, element, &text, &canceled);
+	if (error == 0 && !canceled)
+		error = form_insert(page, element, &text, 0);
+	wb_units_release(&text);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the line is started. */
+	return 0;
+}
+
+/*
+ * Offers the text about to go into a control to the page (textInput);
+ * *refused says that a listener canceled it, or that the control cannot take
+ * it any more after the listeners of the edit's events (out of the document,
+ * disabled, read-only, or no text control now; one that only lost the focus
+ * still takes it).
+ */
+static int
+form_offer(
+	struct page *page,
+	struct dom_element *element,
+	const struct wb_units *text,
+	int *refused)
+{
+	int connected;
+	int reachable;
+	int types;
+	int heard;
+	int error;
+
+	/* A control whose window went hears nothing more. */
+	*refused = 1;
+	reachable = form_reachable(page, element);
+	if (!reachable)
+		return 0;
+
+	/* The event, when somebody hears it. */
+	heard = bind_event_heard(page_input_window(page, &element->node), &element->node, "textInput");
+	if (heard) {
+		error = bind_fire_text_event(page_input_window(page, &element->node), &element->node, text->data, text->length, refused);
+		if (error != 0)
+			return error;
+		if (*refused)
+			return 0;
+	}
+
+	/* The control as the listeners left it. */
+	*refused = 1;
+	reachable = form_reachable(page, element);
+	if (!reachable)
+		return 0;
+	connected = dom_is_connected(&element->node);
+	if (!connected)
+		return 0;
+	types = form_types(element);
+	if (!types)
+		return 0;
+
+	/* Succeeded: the control takes the text. */
+	*refused = 0;
+	return 0;
+}
+
+/*
+ * Inserts text at a control's caret in place of what is selected (a
+ * single-line field drops line breaks, a number input what makes no
+ * number), up to its maxlength, and fires input: not when nothing goes in
+ * and nothing was selected.  The value and the caret are read here, after
+ * what the listeners of the edit's events did to them.
  */
 static int
 form_insert(
 	struct page *page,
 	struct dom_element *element,
-	const char *text,
-	int changed)
+	const struct wb_units *text,
+	int composing)
 {
 	struct dom_control *control;
 	struct wb_units value;
@@ -1265,15 +1928,16 @@ form_insert(
 	size_t caret;
 	size_t end;
 	size_t inserted;
+	const char *input_type;
 	int backward;
 	int single_line;
 	int number;
 	int kind;
 	int error;
 
-	/* The typed text as UTF-16, without line breaks in a single-line field. */
+	/* The text, without line breaks in a single-line field. */
 	wb_units_init(&typed);
-	error = wb_utf8_to_units((const unsigned char *)text, strlen(text), &typed);
+	error = wb_units_append(&typed, text->data, text->length);
 	if (error != 0) {
 		wb_units_release(&typed);
 		return error;
@@ -1330,7 +1994,7 @@ form_insert(
 		typed.length = room;
 
 	/* Nothing to put in and nothing selected is no change, and no input. */
-	if (typed.length == 0 && end == caret && !changed) {
+	if (typed.length == 0 && end == caret) {
 		wb_units_release(&typed);
 		wb_units_release(&value);
 		return 0;
@@ -1360,12 +2024,18 @@ form_insert(
 	form_textarea_reveal(page, element);
 
 	/* The page hears of the change: a line break, the text put in, or only what was selected taken away. */
-	if (typed.length == 0)
-		error = form_changed(page, element, "deleteContentBackward", NULL, 0);
-	else if (typed.length == 1 && (typed.data[0] == 0x0aU || typed.data[0] == 0x0dU))
-		error = form_changed(page, element, "insertLineBreak", NULL, 0);
-	else
-		error = form_changed(page, element, "insertText", typed.data, typed.length);
+	input_type = "insertText";
+	if (composing)
+		input_type = "insertCompositionText";
+	if (typed.length == 0 && !composing) {
+		error = form_changed(page, element, "deleteContentBackward", NULL, 0, 0);
+	} else if (typed.length == 0) {
+		error = form_changed(page, element, input_type, NULL, 0, composing);
+	} else if (typed.length == 1 && !composing && (typed.data[0] == 0x0aU || typed.data[0] == 0x0dU)) {
+		error = form_changed(page, element, "insertLineBreak", NULL, 0, 0);
+	} else {
+		error = form_changed(page, element, input_type, typed.data, typed.length, composing);
+	}
 	wb_units_release(&typed);
 	if (error != 0)
 		return error;
@@ -1374,7 +2044,11 @@ form_insert(
 	return 0;
 }
 
-/* Carries out an editing key at a control's caret. */
+/*
+ * Carries out an editing key at a control's caret.  The page hears of a
+ * removal first and can cancel it, even one that finds nothing to remove; the
+ * value and the caret are read after that.
+ */
 static int
 form_edit(
 	struct page *page,
@@ -1390,13 +2064,22 @@ form_edit(
 	size_t selected_start;
 	size_t selected_end;
 	int backward;
+	int canceled;
 	int changed;
+	int keeps;
+	int kind;
 	int error;
 
-	/* What a removal is called in the input event, by the key, before a selection changes what the key does. */
-	removal = "deleteContentBackward";
-	if (edit == FORM_EDIT_DELETE)
-		removal = "deleteContentForward";
+	/* A removal is told by the key, before a selection changes what the key does. */
+	removal = form_removal(edit);
+	if (removal != NULL) {
+		error = form_before(page, element, removal, NULL, 0, &canceled);
+		if (error != 0)
+			return error;
+		keeps = form_keeps_focus(page, element);
+		if (canceled || !keeps)
+			return 0;
+	}
 
 	/* The value and the caret. */
 	control = dom_control_of(element);
@@ -1418,10 +2101,11 @@ form_edit(
 	start = caret;
 	end = caret;
 	dom_control_selection(control, value.length, &selected_start, &selected_end, &backward);
-	if (selected_end > selected_start && edit != FORM_EDIT_NEWLINE) {
+	kind = dom_control_kind(element);
+	if (selected_end > selected_start) {
 		/* With a selection, a deletion takes it, the arrows go to its ends, Home and End as ever. */
 		caret = selected_start;
-		if (edit == FORM_EDIT_BACKSPACE || edit == FORM_EDIT_DELETE) {
+		if (removal != NULL) {
 			start = selected_start;
 			end = selected_end;
 		} else if (edit == FORM_EDIT_RIGHT) {
@@ -1442,6 +2126,25 @@ form_edit(
 		/* The character after the caret. */
 		end = form_step_on(&value, end);
 		break;
+	case FORM_EDIT_WORD_BACKSPACE:
+		/* The word before the caret; a password's words are not told. */
+		start = 0;
+		if (kind != DOM_CONTROL_PASSWORD)
+			start = page_word_before(&value, caret);
+		break;
+	case FORM_EDIT_WORD_DELETE:
+		/* The word after the caret. */
+		end = value.length;
+		if (kind != DOM_CONTROL_PASSWORD)
+			end = page_word_after(&value, caret);
+		break;
+	case FORM_EDIT_LINE_BACKSPACE:
+		/* The line up to the caret, or the line break before it at the line's start. */
+		while (start > 0 && value.data[start - 1U] != 0x0aU)
+			start--;
+		if (start == caret)
+			start = form_step_back(&value, start);
+		break;
 	case FORM_EDIT_LEFT:
 		/* One character back. */
 		caret = form_step_back(&value, caret);
@@ -1458,13 +2161,6 @@ form_edit(
 		break;
 	default:
 		break;
-	}
-
-	/* A new line in a textarea is typed like text. */
-	if (edit == FORM_EDIT_NEWLINE) {
-		wb_units_release(&value);
-		error = form_insert(page, element, "\n", 0);
-		return error;
 	}
 
 	/* A removal takes the range out, and the caret stays at its start. */
@@ -1489,7 +2185,7 @@ form_edit(
 
 	/* A removal is a change the page hears of. */
 	if (changed) {
-		error = form_changed(page, element, removal, NULL, 0);
+		error = form_changed(page, element, removal, NULL, 0, 0);
 		if (error != 0)
 			return error;
 	}
@@ -1546,6 +2242,52 @@ form_step_on(
 	return offset;
 }
 
+/*
+ * Tells the page that the user is about to edit a control: it gets
+ * beforeinput, with the text that would go in (NULL: none); *canceled says
+ * that a listener canceled the edit (one of a composition cannot be).
+ */
+static int
+form_before(
+	struct page *page,
+	struct dom_element *element,
+	const char *input_type,
+	const struct wb_units *data,
+	int composing,
+	int *canceled)
+{
+	struct bind_input input;
+	struct bind_window *window;
+	int heard;
+	int error;
+
+	/* Nobody to hear it is nobody to cancel it. */
+	*canceled = 0;
+	window = page_input_window(page, &element->node);
+	heard = bind_event_heard(window, &element->node, "beforeinput");
+	if (!heard)
+		return 0;
+
+	/* The edit. */
+	memset(&input, 0, sizeof(input));
+	input.type = "beforeinput";
+	input.input_type = input_type;
+	if (data != NULL) {
+		input.data = data->data;
+		input.length = data->length;
+	}
+	input.composing = composing;
+	input.cancelable = !composing;
+
+	/* The event. */
+	error = bind_fire_input_event(window, &element->node, &input, canceled);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the page heard of the edit to come. */
+	return 0;
+}
+
 /* Tells the page that a text control's value changed: it is painted again, and it gets input, an InputEvent of the edit. */
 static int
 form_changed(
@@ -1553,15 +2295,24 @@ form_changed(
 	struct dom_element *element,
 	const char *input_type,
 	const uint16_t *data,
-	size_t length)
+	size_t length,
+	int composing)
 {
+	struct bind_input input;
+	int canceled;
 	int error;
 
 	/* The control is painted again with its new value. */
 	page->focus_generation++;
 
 	/* input, which bubbles, is composed and cannot be canceled. */
-	error = bind_fire_input_event(page_input_window(page, &element->node), &element->node, input_type, data, length);
+	memset(&input, 0, sizeof(input));
+	input.type = "input";
+	input.input_type = input_type;
+	input.data = data;
+	input.length = length;
+	input.composing = composing;
+	error = bind_fire_input_event(page_input_window(page, &element->node), &element->node, &input, &canceled);
 	if (error != 0)
 		return error;
 
