@@ -190,6 +190,22 @@ report "-x: the hard link" "0: a a" "$(run "$TAR" -x -f names.tar -C hard)$(echo
 mkdir -p up
 report "pax -rw ../src/d" "0: x" "$(cd deep/inner && run "$PAX" -rw ../../src/d ../../up)$(cat up/src/d/x)"
 
+# Two names of one file can come to be the same name; the file is not lost.
+mkdir -p twice/inner
+echo one >twice/inner/f
+ln twice/inner/f twice/f
+for operands in "f ../f" "f ./f" "f .//f"; do
+	label=$(echo "$operands" | tr ' /' '__')
+	mkdir -p "twice-$label" "copied-$label"
+	(cd twice/inner && "$TAR" -c -f ../../twice.tar $operands 2>/dev/null)
+	report "-x: a file twice, $operands" "0: one" "$(run "$TAR" -x -f twice.tar -C "twice-$label")$(cat "twice-$label/f")"
+	report "pax -rw: a file twice, $operands" "0 one" \
+	    "$(cd twice/inner && "$PAX" -rw $operands "../../copied-$label" 2>/dev/null; echo $?) $(cat "copied-$label/f")"
+done
+mkdir -p found
+(cd twice && find . | "$TAR" -c -f ../found.tar -T -)
+report "-x: a tree with the names of find" "0: one one" "$(run "$TAR" -x -f found.tar -C found)$(echo $(cat found/f found/inner/f))"
+
 # --no-recursion holds for the operands after it, until --recursion.
 report "--no-recursion: every operand" "a d l" "$(names --no-recursion a d l)"
 report "--no-recursion: after an operand" "d d/x l" "$(names d --no-recursion l)"

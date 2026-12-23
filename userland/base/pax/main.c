@@ -494,6 +494,7 @@ static void extract_directory(const char *name, const struct member_metadata *me
 static void defer_directory(const char *name, const struct member_metadata *metadata);
 static void apply_deferred_directories(void);
 static void extract_link(const char *name, const char *linkname, int symbolic, const struct member_metadata *metadata);
+static int same_file(const char *first, const char *second);
 static void extract_fifo(const char *name, const struct member_metadata *metadata);
 static int read_extension(char type, uint64_t size, struct extension *extension);
 static int parse_extension_records(const char *records, size_t length, struct keyword_record **target);
@@ -3873,6 +3874,7 @@ extract_link(
 {
 	const char *operation;
 	int safe;
+	int linked;
 	int error;
 
 	/* Names the kind of link in any warning. */
@@ -3894,10 +3896,22 @@ extract_link(
 		}
 	}
 
-	/* Makes room for the link. */
+	/* Makes the directories above the link. */
 	error = make_parents(name);
-	if (error == 0)
-		error = remove_existing(name, 0);
+	if (error != 0) {
+		warn_path(operation, name);
+		return;
+	}
+
+	/* A hard link that is there already stays: making room for it would take its file away. */
+	if (!symbolic) {
+		linked = same_file(linkname, name);
+		if (linked)
+			return;
+	}
+
+	/* Makes room for the link. */
+	error = remove_existing(name, 0);
 	if (error != 0) {
 		warn_path(operation, name);
 		return;
@@ -3919,6 +3933,34 @@ extract_link(
 	/* A symbolic link takes the owner and times (it has no mode of its own). */
 	if (symbolic)
 		apply_metadata(name, metadata, 1);
+}
+
+/* Tells whether two names are of one file, a symbolic link itself counting. */
+static int
+same_file(
+	const char *first,
+	const char *second)
+{
+	struct stat first_status;
+	struct stat second_status;
+	int error;
+
+	/* A name of nothing is not a name of the other's file. */
+	error = lstat(first, &first_status);
+	if (error != 0)
+		return 0;
+	error = lstat(second, &second_status);
+	if (error != 0)
+		return 0;
+
+	/* A file is known by its device and its number there. */
+	if (first_status.st_dev != second_status.st_dev)
+		return 0;
+	if (first_status.st_ino != second_status.st_ino)
+		return 0;
+
+	/* Succeeded: the names are of one file. */
+	return 1;
 }
 
 /* Creates a fifo member in place of whatever is there. */
