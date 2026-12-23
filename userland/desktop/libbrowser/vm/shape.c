@@ -23,16 +23,31 @@
  * shape's own property, and one at or past it is a later one.  A shape
  * made from the table's last shape takes the table on, one entry longer,
  * so an object that grows a property at a time keeps a single table.
+ *
+ * Finding a transition goes through a shape's few transitions one by one.
+ * A shape with room for SHAPE_TRANSITION_TABLE_MIN of them also has a hash
+ * table of their places, in the same allocation after the transitions
+ * themselves.  The transitions stay in the order they were made, and the
+ * table holds no pointers, only places among them.
  */
 
 #include "vm/internal.h"
 
+#include "base/stats.h"
+
+#include <assert.h>
 #include <errno.h>
 #include <stdlib.h>
 #include <string.h>
 
 /* The fewest transitions a shape's table is made for. */
 #define SHAPE_TRANSITIONS_MIN	4U
+
+/* The room for transitions (a power of two) from which they are found through a hash table: a ninth one asks for it. */
+#define SHAPE_TRANSITION_TABLE_MIN	16U
+
+/* The entries of a transition table for each transition there is room for (a power of two, so that the table is at most half full). */
+#define SHAPE_TRANSITION_TABLE_RATIO	2U
 
 /* The fewest properties a shape has before its keys are found through a hash table. */
 #define SHAPE_TABLE_MIN		8U
@@ -85,6 +100,10 @@ struct vm_shape_transition {
  * number of properties on the path to this shape (this one's slot plus
  * one).  The transitions are malloc'd and freed with the shape; the shape
  * holds the shapes they lead to, so a path lives as long as its root.
+ * transition_mask is the entry count less one of the hash table that
+ * follows the transition_capacity transitions, or 0 when there is none
+ * (few transitions, or no memory for it) and they are gone through; an
+ * entry is a transition's index plus one, or 0 when it is free.
  * table is the key table the shape shares, or NULL until a lookup makes
  * one (and always NULL below SHAPE_TABLE_MIN properties).
  */
@@ -97,11 +116,16 @@ struct vm_shape {
 	uint32_t count;
 	uint32_t transition_count;
 	uint32_t transition_capacity;
-	uint32_t reserved;
+	uint32_t transition_mask;
 	struct vm_shape_transition *transitions;
 	struct vm_shape_table *table;
 };
 
+static struct vm_shape *shape_transition_find(const struct vm_shape *shape, vm_value key, uint32_t attributes);
+static int shape_transition_grow(struct vm_shape *shape);
+static void shape_transition_put(struct vm_shape *shape, uint32_t index);
+static uint32_t *shape_transition_entry(const struct vm_shape *shape, vm_value key, uint32_t attributes);
+static size_t shape_transition_bytes(uint32_t capacity);
 static int shape_walk(const struct vm_shape *shape, vm_value key, uint32_t *slot, uint32_t *attributes);
 static uint32_t shape_hash(vm_value key);
 static struct vm_shape_entry *shape_table_entry(const struct vm_shape_table *table, vm_value key);
@@ -170,19 +194,14 @@ vm_shape_add(
 	vm_value key,
 	uint32_t attributes)
 {
-	struct vm_shape_transition *transitions;
 	struct vm_shape *added;
-	uint32_t capacity;
 	uint32_t index;
+	int error;
 
-	/* The transition made before, when there is one. */
-	for (index = 0; index < shape->transition_count; index++) {
-		if (shape->transitions[index].key != key)
-			continue;
-		if (shape->transitions[index].attributes != attributes)
-			continue;
-		return shape->transitions[index].shape;
-	}
+	/* The shape made before, when there is one. */
+	added = shape_transition_find(shape, key, attributes);
+	if (added != NULL)
+		return added;
 
 	/* The new shape (the parent is on this frame, so a collection keeps it). */
 	added = vm_heap_alloc(heap, &shape_type, sizeof(*added));
@@ -196,21 +215,21 @@ vm_shape_add(
 
 	/* Room for the transition. */
 	if (shape->transition_count == shape->transition_capacity) {
-		capacity = shape->transition_capacity * 2U;
-		if (capacity < SHAPE_TRANSITIONS_MIN)
-			capacity = SHAPE_TRANSITIONS_MIN;
-		transitions = realloc(shape->transitions, capacity * sizeof(*transitions));
-		if (transitions == NULL)
+		error = shape_transition_grow(shape);
+		if (error != 0)
 			return NULL;
-		shape->transitions = transitions;
-		shape->transition_capacity = capacity;
 	}
 
-	/* Records the transition. */
-	shape->transitions[shape->transition_count].key = key;
-	shape->transitions[shape->transition_count].attributes = attributes;
-	shape->transitions[shape->transition_count].shape = added;
+	/* Records the transition, and its place in the hash table when the shape has one. */
+	index = shape->transition_count;
+	shape->transitions[index].key = key;
+	shape->transitions[index].attributes = attributes;
+	shape->transitions[index].shape = added;
 	shape->transition_count++;
+	if (shape->transition_mask != 0U)
+		shape_transition_put(shape, index);
+
+	/* The parent refers to the new shape. */
 	vm_heap_barrier_owner(heap, &shape->cell);
 
 	/* The new shape takes on the key table its parent ends. */
@@ -313,6 +332,159 @@ vm_shape_keys(
 
 	/* Succeeded: the arrays are filled. */
 	return 0;
+}
+
+/* Finds the shape a transition of a key and attributes leads to; NULL when the shape has no such transition. */
+static struct vm_shape *
+shape_transition_find(
+	const struct vm_shape *shape,
+	vm_value key,
+	uint32_t attributes)
+{
+	const uint32_t *entry;
+	uint32_t index;
+
+	/* Many transitions: the hash table has the place of the one, or a free entry. */
+	if (shape->transition_mask != 0U) {
+		entry = shape_transition_entry(shape, key, attributes);
+		if (*entry == 0U)
+			return NULL;
+		return shape->transitions[*entry - 1U].shape;
+	}
+
+	/* Few transitions: each in the order they were made. */
+	for (index = 0; index < shape->transition_count; index++) {
+		if (shape->transitions[index].key != key)
+			continue;
+		if (shape->transitions[index].attributes != attributes)
+			continue;
+		return shape->transitions[index].shape;
+	}
+
+	/* None was made. */
+	return NULL;
+}
+
+/*
+ * Gives a shape room for more transitions, and from SHAPE_TRANSITION_TABLE_MIN
+ * of them a hash table after them.  Without memory for the table they are
+ * kept without one (the next growth tries again); ENOMEM leaves the shape as
+ * it was.
+ */
+static int
+shape_transition_grow(
+	struct vm_shape *shape)
+{
+	struct vm_shape_transition *transitions;
+	size_t bytes;
+	uint32_t capacity;
+	uint32_t entries;
+	uint32_t index;
+
+	/* Twice the room; the sizes below must not overflow. */
+	capacity = SHAPE_TRANSITIONS_MIN;
+	if (shape->transition_capacity != 0U) {
+		if (shape->transition_capacity > UINT32_MAX / 4U / sizeof(*transitions))
+			return ENOMEM;
+		capacity = shape->transition_capacity * 2U;
+	}
+
+	/* From enough room on, the transitions and their hash table in one allocation. */
+	entries = 0;
+	transitions = NULL;
+	if (capacity >= SHAPE_TRANSITION_TABLE_MIN) {
+		entries = capacity * SHAPE_TRANSITION_TABLE_RATIO;
+		bytes = shape_transition_bytes(capacity);
+		transitions = realloc(shape->transitions, bytes);
+	}
+
+	/* The transitions alone, when they are few or there is no memory for the table. */
+	if (transitions == NULL) {
+		entries = 0;
+		transitions = realloc(shape->transitions, capacity * sizeof(*transitions));
+		if (transitions == NULL)
+			return ENOMEM;
+	}
+
+	/* The bytes of an allocation with a table count as the scripts' memory. */
+	if (shape->transition_mask != 0U) {
+		bytes = shape_transition_bytes(shape->transition_capacity);
+		wb_stats_memory_add(WB_MEMORY_JS, -(int64_t)bytes);
+	}
+
+	/* The shape has the new room, with or without a table. */
+	shape->transitions = transitions;
+	shape->transition_capacity = capacity;
+	shape->transition_mask = 0;
+	if (entries == 0U)
+		return 0;
+
+	/* The table starts free and takes every transition's place anew. */
+	bytes = shape_transition_bytes(capacity);
+	wb_stats_memory_add(WB_MEMORY_JS, (int64_t)bytes);
+	shape->transition_mask = entries - 1U;
+	memset(transitions + capacity, 0, entries * sizeof(uint32_t));
+	for (index = 0; index < shape->transition_count; index++)
+		shape_transition_put(shape, index);
+
+	/* Succeeded: there is room for a transition, found through the table. */
+	return 0;
+}
+
+/* Puts a transition's place in the shape's hash table (the key and attributes are not in it yet, and it has a free entry). */
+static void
+shape_transition_put(
+	struct vm_shape *shape,
+	uint32_t index)
+{
+	uint32_t *entry;
+
+	/* The free entry where the transition is looked for. */
+	entry = shape_transition_entry(shape, shape->transitions[index].key, shape->transitions[index].attributes);
+	assert(*entry == 0U);
+	*entry = index + 1U;
+}
+
+/* Finds the entry of a key and attributes in a shape's hash table of transitions, or the free entry where it would go. */
+static uint32_t *
+shape_transition_entry(
+	const struct vm_shape *shape,
+	vm_value key,
+	uint32_t attributes)
+{
+	const struct vm_shape_transition *transition;
+	uint32_t *entries;
+	uint32_t place;
+
+	/* The table follows the room for the transitions. */
+	entries = (uint32_t *)(void *)(shape->transitions + shape->transition_capacity);
+
+	/* Probes from the hash of the key and attributes until they or a free entry (the table is never full). */
+	place = (shape_hash(key) + attributes) & shape->transition_mask;
+	while (entries[place] != 0U) {
+		transition = &shape->transitions[entries[place] - 1U];
+		if (transition->key == key && transition->attributes == attributes)
+			break;
+		place = (place + 1U) & shape->transition_mask;
+	}
+
+	/* The entry, theirs or free. */
+	return &entries[place];
+}
+
+/* Reports the bytes of the allocation of a shape's transitions with their hash table. */
+static size_t
+shape_transition_bytes(
+	uint32_t capacity)
+{
+	size_t bytes;
+
+	/* The transitions, then the entries of the table. */
+	bytes = (size_t)capacity * sizeof(struct vm_shape_transition);
+	bytes += (size_t)capacity * SHAPE_TRANSITION_TABLE_RATIO * sizeof(uint32_t);
+
+	/* The two together. */
+	return bytes;
 }
 
 /* Finds a key by walking a shape's path from its last property to its first; zero when it is not there. */
@@ -544,13 +716,22 @@ shape_finalize(
 {
 	struct vm_shape_table *table;
 	struct vm_shape *shape;
+	size_t bytes;
 
 	UNUSED_PARAMETER(heap);
 
-	/* The table the shape owns. */
+	/* The transitions the shape owns, and their hash table, whose bytes were counted. */
 	shape = (struct vm_shape *)cell;
+	if (shape->transition_mask != 0U) {
+		bytes = shape_transition_bytes(shape->transition_capacity);
+		wb_stats_memory_add(WB_MEMORY_JS, -(int64_t)bytes);
+		shape->transition_mask = 0;
+	}
+
 	free(shape->transitions);
 	shape->transitions = NULL;
+	shape->transition_count = 0;
+	shape->transition_capacity = 0;
 
 	/* The key table, freed by the last shape that shares it. */
 	table = shape->table;

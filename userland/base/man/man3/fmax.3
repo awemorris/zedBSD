@@ -92,9 +92,10 @@ computes the difference in double and rounds it to float, and sets
 .B ERANGE
 if the rounding overflows the range of float or loses bits below its
 normal range.
-The long double functions convert the arguments to double, call the
-double function and convert the result back, so they have the precision
-of double.
+The long double functions work in long double;
+.B fdiml
+rounds the difference once.
+On i386 and PowerPC, long double has the same format as double.
 .SH SEE ALSO
 .BR fabs (3),
 .BR fpclassify (3)

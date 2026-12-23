@@ -1191,7 +1191,9 @@ struct kwl_perf {
 	 * The overlay plane (overlay.c, KWL PERF overlay): the passes' time and
 	 * longest, the pictures offered, the commits of the video alone with
 	 * their time and longest, those the output could not take at once and
-	 * the time they took, the pictures replaced before the plane took them, and the longest import.
+	 * the time they took, the passes that held the video back for a frame
+	 * not presented yet, the pictures replaced before the plane took them,
+	 * and the longest import.
 	 */
 	uint64_t overlay_pass_cycles;
 	uint64_t overlay_pass_max_cycles;
@@ -1201,6 +1203,7 @@ struct kwl_perf {
 	uint64_t overlay_commit_max_cycles;
 	uint32_t overlay_not_ready;
 	uint64_t overlay_not_ready_cycles;
+	uint32_t overlay_held;
 	uint32_t overlay_replaced;
 	uint64_t overlay_import_max_cycles;
 	/*
@@ -2878,6 +2881,7 @@ void kwl_scanout_client_gone(struct kwl_server *server, struct kwl_client *clien
 int kwl_scanout_cursor_hidden(struct kwl_server *server);
 /* Hardware NV12 overlay routing (overlay.c). */
 int kwl_overlay_pass(struct kwl_server *server, struct kwl_object *top, unsigned had_other_dirty);
+int kwl_overlay_video_boxes(struct kwl_server *server, struct kwl_object *top, struct kwl_object *surface, struct kwl_overlay_box *source, struct kwl_overlay_box *destination);
 void kwl_overlay_init_buffer(struct kwl_object *object);
 void kwl_overlay_buffer_gone(struct kwl_server *server, struct kwl_object *buffer);
 void kwl_overlay_buffer_release(struct kwl_server *server, struct kwl_object *buffer);

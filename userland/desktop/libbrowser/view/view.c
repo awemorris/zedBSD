@@ -563,7 +563,9 @@ static int view_prefetch_unkeep(struct browser_view *view, struct view_prefetch_
 static void view_prefetch_free(struct wb_vector *scripts);
 static void view_prefetch_free_one(struct view_prefetch_script *script);
 static void view_preloads_free(struct browser_view *view, int all);
+static int view_prefetch_waiting(const struct browser_view *view);
 static size_t view_parse_cut(const struct browser_view *view, int *complete);
+static size_t view_parse_piece(const struct browser_view *view, size_t cut);
 static int view_parse_due(const struct browser_view *view);
 static void view_parse_advance(struct browser_view *view);
 static void view_parse_discard(struct browser_view *view);
@@ -3067,7 +3069,7 @@ browser_view_wheel_notify(
 	view_page_time_sync(view);
 
 	/* Over a frame of another agent, the frame's wheel. */
-	routed = view_route_pointer(view, x, y, "wheel", 0, modifiers, delta_x, delta_y, 0, 0U);
+	routed = view_route_pointer(view, x, y, "wheeltold", 0, modifiers, delta_x, delta_y, 0, 0U);
 	if (routed)
 		return 0;
 
@@ -4403,6 +4405,8 @@ browser_view_stats(
 	int64_t now;
 	int64_t value;
 	int64_t samples;
+	int64_t still_ms;
+	int64_t play_ms;
 	int64_t effects;
 	unsigned script_count;
 	struct view_video_counts video_counts;
@@ -4524,6 +4528,16 @@ browser_view_stats(
 	view_stats_put(stats, "media.wait.video.count", (int64_t)media_counts.wait_video);
 	view_stats_put(stats, "media.wait.ms", (int64_t)media_counts.wait_ms);
 
+	/* How long the visible part of the page has stood still and the player has played, when the lines of these times are asked for. */
+	still_ms = -1;
+	play_ms = -1;
+	if (view->front != NULL)
+		view_front_watched(view, &still_ms, &play_ms);
+	if (still_ms >= 0)
+		view_stats_put(stats, "watch.still.ms", still_ms);
+	if (play_ms >= 0)
+		view_stats_put(stats, "watch.play.ms", play_ms);
+
 	/* The scripts that ran longest, copied under the lock their writer holds. */
 	lock = (struct wb_mutex *)&view->stats_lock;
 	wb_mutex_lock(lock);
@@ -4539,6 +4553,30 @@ browser_view_stats(
 
 	/* Succeeded: the table is filled. */
 	return 0;
+}
+
+/* Gives the page shown to front.c (NULL: none), whose elements the lines of the times of its loading tell of. */
+struct page *
+view_page_shown(
+	struct browser_view *view)
+{
+	/* The view's page. */
+	return view->page;
+}
+
+/*
+ * Tells front.c whether another document is on its way to be shown (1: it is
+ * fetched, parsed or finished), and the number of the page shown now, which
+ * changes with each page.
+ */
+int
+view_page_loading(
+	const struct browser_view *view,
+	uint32_t *serial)
+{
+	/* The page shown, and any of the steps of a load. */
+	*serial = view->page_serial;
+	return view->pending != NULL || view->parsing != NULL || view->finishing != NULL;
 }
 
 /* Gives the view's diagnostic counters to front.c, which counts the mailbox and the frames. */
@@ -7384,6 +7422,33 @@ view_prefetch_hand(
 }
 
 /*
+ * Tells whether a resource fetched ahead for the document that is parsed has
+ * come and waits for its callback (view_prefetch_arrived), which a round that
+ * ran out of its time left to the next one.
+ */
+static int
+view_prefetch_waiting(
+	const struct browser_view *view)
+{
+	const struct view_prefetch_script *script;
+	size_t index;
+	int ended;
+
+	/* Any whose request ended and that the page does not have. */
+	for (index = 0; index < view->prefetches.count; index++) {
+		script = *(const struct view_prefetch_script **)wb_vector_at(&view->prefetches, index);
+		if (script->arrived || script->request == NULL)
+			continue;
+		ended = net_request_ended(script->request);
+		if (ended)
+			return 1;
+	}
+
+	/* None. */
+	return 0;
+}
+
+/*
  * Tells how far the parse of the document that arrived can go with what came:
  * the offset of the first tag of a script or a sheet the parser needs when it
  * reaches it that has not come (the document's length when none is missing).
@@ -7415,6 +7480,44 @@ view_parse_cut(
 	if (!view->parsing_pieces && !*complete)
 		cut = 0;
 	return cut;
+}
+
+/*
+ * Tells how much of the document that can be fed (up to cut) is fed at once:
+ * while a resource fetched ahead has not come, up to the tag of the next one,
+ * so that what comes during the feed is handed over soon; else all of it.
+ */
+static size_t
+view_parse_piece(
+	const struct browser_view *view,
+	size_t cut)
+{
+	const struct view_prefetch_script *script;
+	size_t piece;
+	size_t index;
+	int coming;
+
+	/* Text that is read only as a whole. */
+	if (!view->parsing_pieces)
+		return cut;
+
+	/* The first tag after what was fed, and whether anything is to come. */
+	piece = cut;
+	coming = 0;
+	for (index = 0; index < view->prefetches.count; index++) {
+		script = *(const struct view_prefetch_script **)wb_vector_at(&view->prefetches, index);
+		if (!script->arrived && script->request != NULL)
+			coming = 1;
+		if (script->offset > view->parsing->parse_fed && script->offset < piece)
+			piece = script->offset;
+	}
+
+	/* Everything came: nothing would be handed over between the pieces. */
+	if (!coming)
+		return cut;
+
+	/* Succeeded: up to that tag. */
+	return piece;
 }
 
 /* Tells whether the parse of the document that arrived has something to do now: more of it to feed, or its end. */
@@ -7455,12 +7558,22 @@ view_parse_advance(
 	char *url;
 	size_t cut;
 	int complete;
+	int waiting;
 	int error;
 
 	/* Nothing parses; or a feed is under way, whose scripts reached here again (the feed goes on by itself, and a page that arrived meanwhile waits for the next call). */
 	if (view->parsing == NULL || view->parsing_feeding != NULL)
 		return;
 	page = view->parsing;
+
+	/*
+	 * What came for it is handed over first, by the rounds after this one: a
+	 * large script or a sheet is parsed on another thread meanwhile, which
+	 * would only begin after a feed that may run to the document's end.
+	 */
+	waiting = view_prefetch_waiting(view);
+	if (waiting && !page->parse_aborted)
+		return;
 	view->parsing_feeding = page;
 	error = 0;
 
@@ -7476,8 +7589,13 @@ view_parse_advance(
 		}
 		cut = view_parse_cut(view, &complete);
 		if (cut > page->parse_fed) {
-			error = page_load_feed(page, cut);
+			error = page_load_feed(page, view_parse_piece(view, cut));
 			if (error != 0 || view->parsing != page)
+				break;
+
+			/* What came during the feed is handed over before it goes on. */
+			waiting = view_prefetch_waiting(view);
+			if (waiting && !page->parse_aborted)
 				break;
 			continue;
 		}
@@ -9421,6 +9539,10 @@ view_key_default(
 	if (alt || meta)
 		return 0;
 
+	/* The keys that scroll are the editing's where they edit. */
+	if (named != VIEW_KEY_TAB && named != VIEW_KEY_ENTER && page_key_edits(view->page, key, shift))
+		return 0;
+
 	/* The focus, the activation and scrolling. */
 	error = 0;
 	switch (named) {
@@ -9520,6 +9642,49 @@ view_history_do(
 		(void)browser_view_go(view, 0);
 	else if (action == VIEW_HISTORY_STOP)
 		view_stop_load(view, 1);
+}
+
+/* Scrolls what is around the iframe of a frame of another agent by a wheel or a key's step the frame did not use. */
+void
+view_scroll_around(
+	struct browser_view *view,
+	struct dom_element *element,
+	int step,
+	double delta_x,
+	double delta_y)
+{
+	int moved;
+	int error;
+
+	/* The page as it is laid out now. */
+	if (view->page == NULL)
+		return;
+	error = view_update(view);
+	if (error != 0)
+		return;
+
+	/* The innermost scroller around the iframe that can move. */
+	if (step != PAGE_SCROLL_NONE)
+		moved = page_scroll_step(view->page, &element->node, step);
+	else
+		moved = page_scroll_chain_by(view->page, &element->node, delta_x, delta_y);
+	if (moved) {
+		view_changed(view);
+		return;
+	}
+
+	/* The page, by the vertical distance (it does not scroll sideways yet). */
+	if (step == PAGE_SCROLL_TOP) {
+		view_scroll_to(view, VIEW_SCROLL_TOP);
+		return;
+	}
+	if (step == PAGE_SCROLL_BOTTOM) {
+		view_scroll_to(view, VIEW_SCROLL_BOTTOM);
+		return;
+	}
+	if (step != PAGE_SCROLL_NONE)
+		page_scroll_step_distance(step, (double)view->height, &delta_x, &delta_y);
+	view_user_scroll(view, layout_from_px((float)delta_y));
 }
 
 /* Finds which of the keys with a default action a DOM key name is (VIEW_KEY_OTHER for the rest). */
