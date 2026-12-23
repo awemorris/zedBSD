@@ -184,6 +184,23 @@
     accessor(S, 'autocomplete', autofill, function (v) { this.setAttribute('autocomplete', String(v)); });
     bool(O, 'disabled', 'disabled'); bool(G, 'disabled', 'disabled'); str(G, 'label', 'label');
     accessor(O, 'label', function () { var v = this.getAttribute('label'); return v === null ? this.text : v; }, function (v) { this.setAttribute('label', String(v)); });
+    // progress's value, max and position: the numbers its attributes begin with (the value from 0 to max, 0 when there is none; max
+    // positive, 1 when there is none), the position -1 without a value.  A value below 0 is set as 0, a max of 0 or less is not set.
+    var R = g.HTMLProgressElement && g.HTMLProgressElement.prototype;
+    function number(el, a) {
+      var m = /^[ \t\n\f\r]*([+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?)/.exec(el.getAttribute(a)), n = m === null ? 0 : Number(m[1]);
+      return n > 0 && n < 1 / 0 ? n : 0;
+    }
+    function finite(prop, v) {
+      v = +v;
+      if (!(v > -1 / 0 && v < 1 / 0)) throw new SAFE_TYPE_ERROR("Failed to set the '" + prop + "' property on 'HTMLProgressElement': The provided double value is non-finite.");
+      return v;
+    }
+    function maximum(el) { return number(el, 'max') || 1; }
+    function current(el) { var n = number(el, 'value'), m = maximum(el); return n < m ? n : m; }
+    accessor(R, 'value', function () { return current(this); }, function (v) { v = finite('value', v); this.setAttribute('value', String(v > 0 ? v : 0)); });
+    accessor(R, 'max', function () { return maximum(this); }, function (v) { v = finite('max', v); if (v > 0) this.setAttribute('max', String(v)); });
+    accessor(R, 'position', function () { return this.hasAttribute('value') ? current(this) / maximum(this) : -1; });
     if (!S || !OPTIONS) return;
     if (!('namedItem' in S)) def(S, 'namedItem', function namedItem(name) {
       var o = REFLECT_APPLY(OPTIONS.get, this, []);

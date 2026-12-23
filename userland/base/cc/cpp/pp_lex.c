@@ -144,8 +144,9 @@ static int lex_next(struct pp_state *pp, struct pp_source *source, int header_na
  * records where every clean line came from.  The source gets the path as its
  * name and presumed name and the include depth; its parent and system flag
  * are left for the caller.  A NUL byte is warned about once and kept as a
- * space; a non-empty text that does not end in a new-line gets one, with a
- * warning.  A source is always produced, so the result is 0.  Trigraphs are
+ * space; a non-empty text that does not end in a new-line gets one, which
+ * lacks_newline records for the caller, and a warning when a
+ * backslash-newline ends it.  A source is always produced, so the result is 0.  Trigraphs are
  * left as they are when the options say no_trigraphs.
  */
 int
@@ -192,13 +193,15 @@ pp_source_load(
 			needs_newline = 1;
 	}
 
-	/* Adds the missing new-line, naming the cause: a backslash at the end, or nothing at all. */
+	/* Adds the missing new-line: a backslash that joins the last line with nothing is warned about here, and a last line that just stops is left to the caller, who knows the kind of file. */
 	if (needs_newline) {
-		loc = pp_source_loc(loaded, clean_length);
-		if (ends_in_splice)
+		if (ends_in_splice) {
+			loc = pp_source_loc(loaded, clean_length);
 			zc_warning(pp->diag, &loc, "backslash-newline at end of file");
-		else
-			zc_warning(pp->diag, &loc, "no newline at end of file");
+		} else {
+			loaded->lacks_newline = 1;
+		}
+
 		loaded->text[clean_length] = '\n';
 		clean_length++;
 	}

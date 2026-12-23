@@ -394,12 +394,17 @@ C1 20 04	shll $0x4, (%rax)	C1 /4 on memory: ModRM 00 100 000
 41 50	pushq %r8	REX.B: r8
 5F	popq %rdi	POP r64 = 58+rd: rdi=7
 41 5F	popq %r15	58+7 with REX.B
-66 50	-	PUSH r16 would need pushw: not decoded (the 66 is left over)
+66 50	pushw %ax	PUSH r16 = 66 50+rw
+66 41 57	pushw %r15w	66, REX.B, 50+7
+66 5F	popw %di	POP r16 = 66 58+7
+66 48 50	-	REX.W has nothing to widen: not decoded (the 48 is left over)
 63 D8	-	63 /r without REX.W is not MOVSXD r64
 68 78 56 34 12	pushq $0x12345678	PUSH imm32 = 68 id
 68 00 00 00 80	pushq $-0x80000000	68 id sign-extended to 64 bits
 6A 08	pushq $0x8	PUSH imm8 = 6A ib
 6A FF	pushq $-0x1	6A ib sign-extended
+66 68 34 12	pushw $0x1234	PUSH imm16 = 66 68 iw
+66 6A FF	pushw $-0x1	66 6A ib sign-extended
 # --- Jcc rel8 at 0x1000: target = 0x1000 + 2 + rel ---
 70 10	jo 0x1012	JO rel8 = 70 cb: 0x1002 + 0x10
 71 10	jno 0x1012	71
@@ -450,6 +455,7 @@ E3 02	jrcxz 0x1004	JRCXZ = E3 cb: 0x1002 + 2
 8F C0	popq %rax	POP r/m64 = 8F /0: ModRM 11 000 000
 8F 00	popq (%rax)	8F /0 memory
 41 8F C1	popq %r9	REX.B 8F /0: rm=r9
+66 8F 00	popw (%rax)	POP r/m16 = 66 8F /0
 8F C8	-	8F /1 is not an instruction
 90	nop	NOP = 90
 F3 90	pause	PAUSE = F3 90
@@ -467,6 +473,9 @@ F3 90	pause	PAUSE = F3 90
 66 99	cwtd	CWD = 66 99
 9C	pushfq	PUSHF = 9C (64-bit operand)
 9D	popfq	POPF = 9D
+66 9C	pushfw	PUSHF = 66 9C (16-bit operand)
+66 9D	popfw	POPF = 66 9D
+66 48 9C	-	REX.W has nothing to widen: not decoded
 9E	sahf	SAHF = 9E
 9F	lahf	LAHF = 9F
 # --- mov of the accumulator to an absolute address (moffs, A0 to A3) ---
@@ -493,6 +502,8 @@ B8 78 56 34 12	movl $0x12345678, %eax	MOV r32,imm32 = B8+rd id
 48 BB 88 77 66 55 44 33 22 11	movabsq $0x1122334455667788, %rbx	REX.W B8+3 io
 # --- ret, enter, leave, int, hlt and the flag instructions ---
 C2 08 00	ret $0x8	RET imm16 = C2 iw
+66 C3	retw	RET with a 16-bit operand = 66 C3
+66 C2 08 00	retw $0x8	66 C2 iw
 C9	leave	LEAVE = C9
 C8 10 00 00	enter $0x10, $0x0	ENTER imm16,imm8 = C8 iw ib
 48 CB	lretq	RETF with REX.W = CB, a 64-bit far return
@@ -560,6 +571,7 @@ FF C8	decl %eax	FF /1
 66 FF C0	incw %ax	66 FF /0
 FF 30	pushq (%rax)	FF /6: PUSH r/m64, ModRM 00 110 000
 FF F0	pushq %rax	FF /6 register: ModRM 11 110 000
+66 FF 30	pushw (%rax)	66 FF /6: PUSH r/m16
 41 FF F4	pushq %r12	REX.B FF /6: rm=r12
 FF 18	-	FF /3 (far call) is not decoded
 FF 28	-	FF /5 (far jmp) is not decoded
@@ -595,6 +607,8 @@ FE D0	-	FE /2 is not an instruction
 0F A1	popq %fs	POP FS = 0F A1
 0F A8	pushq %gs	PUSH GS = 0F A8
 0F A9	popq %gs	POP GS = 0F A9
+66 0F A0	pushw %fs	PUSH FS with a 16-bit operand = 66 0F A0
+66 0F A9	popw %gs	POP GS = 66 0F A9
 0F A3 C8	btl %ecx, %eax	BT r/m32,r32 = 0F A3 /r: reg=ecx rm=eax
 0F AB C8	btsl %ecx, %eax	BTS = 0F AB /r
 0F B3 C8	btrl %ecx, %eax	BTR = 0F B3 /r
@@ -644,7 +658,7 @@ F0 0F B1 11	lock cmpxchgl %edx, (%rcx)	LOCK 0F B1 /r: ModRM 00 010 001: reg=edx 
 F0 48 0F AB 07	lock btsq %rax, (%rdi)	LOCK REX.W 0F AB /r
 64 90	-	a segment override with no memory operand is left over
 67 90	-	an address-size prefix with no address is left over
-66 C3	-	an operand-size prefix on RET is left over
+66 CC	-	an operand-size prefix on INT3 is left over
 F3 C3	-	a repeat prefix on RET is left over
 48 C3	-	REX.W on RET is left over
 48 66 89 C8	-	a prefix after REX voids the REX

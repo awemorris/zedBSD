@@ -102,20 +102,7 @@ fi
 "$objdump" -d "$work/first.o" > "$work/first.dump"
 
 # The text of each instruction row of the listing (a row with bytes only continues the one before).
-# The assembler reads the string instructions without operands, so the operands they always have
-# (rsi through ds, rdi through es, the accumulator and dx) are taken away; any other operand stays,
-# and the assembler refuses it.
-awk -F'\t' '
-	/^    [0-9a-f]+:\t/ && $3 != "" {
-		text = $3
-		if (text ~ /^(rep |repe |repne )?(movs|cmps|stos|lods|scas|ins|outs)[bwlq] %/) {
-			sub(/ %ds:\(%rsi\), (%es:\(%rdi\)|%al|%ax|%eax|%rax|%dx)$/, "", text)
-			sub(/ %es:\(%rdi\), (%ds:\(%rsi\)|%al|%ax|%eax|%rax)$/, "", text)
-			sub(/ (%al|%ax|%eax|%rax|%dx), %es:\(%rdi\)$/, "", text)
-		}
-		print text
-	}
-' "$work/first.dump" > "$work/second.s"
+awk -F'\t' '/^    [0-9a-f]+:\t/ && $3 != "" { print $3 }' "$work/first.dump" > "$work/second.s"
 
 # The moves to and from the control and debug registers must come out in a form the
 # assembler takes back (mov without a suffix, as GNU objdump writes them), so they are

@@ -1221,6 +1221,16 @@ enum fe_builtin {
 	FE_BUILTIN_COPYSIGN, FE_BUILTIN_COPYSIGNF, FE_BUILTIN_COPYSIGNL,
 	/* __builtin_choose_expr(c, a, b): the one of a and b that the integer constant c selects; the other is not typed */
 	FE_BUILTIN_CHOOSE_EXPR,
+	/* __atomic_fetch_nand and __atomic_nand_fetch (p, v, order): the object becomes ~(old & v) */
+	FE_BUILTIN_ATOMIC_FETCH_NAND, FE_BUILTIN_ATOMIC_NAND_FETCH,
+	/* __atomic_load, _store, _exchange and _compare_exchange: the GNU generic forms, which move the values through pointers */
+	FE_BUILTIN_ATOMIC_LOAD_TO, FE_BUILTIN_ATOMIC_STORE_FROM, FE_BUILTIN_ATOMIC_EXCHANGE_TO, FE_BUILTIN_ATOMIC_CMPXCHG_FROM,
+	/* __atomic_test_and_set(p, order) and __atomic_clear(p, order), which work on one byte */
+	FE_BUILTIN_ATOMIC_TEST_AND_SET, FE_BUILTIN_ATOMIC_CLEAR,
+	/* a __sync_ name as it is looked up; sema turns the call into the operation the name does */
+	FE_BUILTIN_SYNC,
+	/* __sync_bool_compare_and_swap and __sync_val_compare_and_swap (p, old, new) */
+	FE_BUILTIN_SYNC_BOOL_CAS, FE_BUILTIN_SYNC_VAL_CAS,
 	FE_BUILTIN_COUNT
 };
 
@@ -1920,6 +1930,12 @@ const char *fe_builtin_table_name(size_t index);
  * index-th function of <math.h> that a builtin calls, or NULL past the last one.
  */
 const char *fe_builtin_libm_name(size_t index);
+
+/*
+ * The name after __sync_ of the index-th operation of the __sync_ family, or
+ * NULL past the last one.
+ */
+const char *fe_builtin_sync_name(size_t index);
 
 /*
  * The name of the index-th attribute of the table that __attribute__ reads,

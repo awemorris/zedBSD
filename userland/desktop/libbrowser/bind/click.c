@@ -39,7 +39,7 @@ static int click_space(char c);
 static struct vm_string *click_base_target(struct dom_document *document);
 static int click_dangling(const struct vm_string *target);
 static int click_target_kind(struct dom_element *element, struct dom_element *submitter);
-static int click_notify(struct bind_window *window, struct dom_element *element, int old_checked, struct vm_cell **root);
+static int click_notify(struct bind_window *window, struct dom_element *element, int old_checked, int user, struct vm_cell **root);
 
 /* The kinds of target: none (empty or _self), a keyword that is not a frame's name, a frame's name. */
 #define CLICK_TARGET_NONE 0
@@ -639,7 +639,7 @@ click_end(
 	}
 
 	/* A checkbox or radio notifies its change. */
-	status = click_notify(window, element, activation->checked, &activation->roots[2]);
+	status = click_notify(window, element, activation->checked, activation->place.trusted, &activation->roots[2]);
 
 	/* A submit button submits its form, a reset button resets it.  A trusted click (a label's for the user's) is the user's: the submission or the link followed says so. */
 	submitted = 0;
@@ -806,7 +806,7 @@ bind_click_post_activate(
 	status = vm_heap_add_root(window->realm->heap, &root);
 	if (status != 0)
 		return status;
-	status = click_notify(window, state->element, state->checked, &root);
+	status = click_notify(window, state->element, state->checked, 1, &root);
 	vm_heap_remove_root(window->realm->heap, &root);
 	return status;
 }
@@ -1189,12 +1189,13 @@ click_restore(
 	return 0;
 }
 
-/* Emits native activation notifications only for a connected eligible current control. */
+/* Emits native activation notifications only for a connected eligible current control (user: the user's click made the change). */
 static int
 click_notify(
 	struct bind_window *window,
 	struct dom_element *element,
 	int old_checked,
+	int user,
 	struct vm_cell **root)
 {
 	int connected;
@@ -1224,6 +1225,10 @@ click_notify(
 	status = click_event(window, element, "input", BIND_EVENT, BIND_EVENT_BUBBLES | BIND_EVENT_COMPOSED, root, &canceled);
 	if (status != 0)
 		return status;
+
+	/* The user's change is an interaction with the control (:user-valid, :user-invalid), which the change listeners see. */
+	if (user)
+		dom_control_set_user_validity(element, 1);
 
 	/* Delivers change only after input listeners finish successfully. */
 	status = click_event(window, element, "change", BIND_EVENT, BIND_EVENT_BUBBLES, root, &canceled);
