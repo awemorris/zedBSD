@@ -2506,22 +2506,24 @@ test_options_words(void)
 	words[0] = "-)";
 	CHECK_I64(parse_one(&options, &inputs, &diag, words, 1, &index), 0);
 	CHECK_U64(inputs.count, 6);
-	marker = zc_vec_at(&inputs, 0);
-	CHECK_U64(marker->whole_archive_start, 1);
-	CHECK_U64(marker->whole_archive_end, 0);
-	marker = zc_vec_at(&inputs, 1);
-	CHECK_U64(marker->whole_archive_start, 0);
-	CHECK_U64(marker->whole_archive_end, 1);
-	marker = zc_vec_at(&inputs, 2);
-	CHECK_U64(marker->group_start, 1);
-	marker = zc_vec_at(&inputs, 3);
-	CHECK_U64(marker->group_end, 1);
-	marker = zc_vec_at(&inputs, 4);
-	CHECK_U64(marker->group_start, 1);
-	CHECK_U64(marker->group_end, 0);
-	marker = zc_vec_at(&inputs, 5);
-	CHECK_U64(marker->group_start, 0);
-	CHECK_U64(marker->group_end, 1);
+	if (inputs.count == 6) {
+		marker = zc_vec_at(&inputs, 0);
+		CHECK_U64(marker->whole_archive_start, 1);
+		CHECK_U64(marker->whole_archive_end, 0);
+		marker = zc_vec_at(&inputs, 1);
+		CHECK_U64(marker->whole_archive_start, 0);
+		CHECK_U64(marker->whole_archive_end, 1);
+		marker = zc_vec_at(&inputs, 2);
+		CHECK_U64(marker->group_start, 1);
+		marker = zc_vec_at(&inputs, 3);
+		CHECK_U64(marker->group_end, 1);
+		marker = zc_vec_at(&inputs, 4);
+		CHECK_U64(marker->group_start, 1);
+		CHECK_U64(marker->group_end, 0);
+		marker = zc_vec_at(&inputs, 5);
+		CHECK_U64(marker->group_start, 0);
+		CHECK_U64(marker->group_end, 1);
+	}
 	words[0] = "--(";
 	CHECK_I64(parse_one(&options, &inputs, &diag, words, 1, &index), -1);
 	words[0] = "--)";
@@ -4696,11 +4698,13 @@ test_ld_program_arguments(void)
 	CHECK_I64(parse_arguments(7, words, &options, &inputs, &directories, &diag), 0);
 	CHECK_U64(directories.count, 2);
 	CHECK_U64(inputs.count, 2);
-	input = zc_vec_at(&inputs, 0);
-	sprintf(file_c, "%s/libfoo.so", first);
-	CHECK_STR(input->path, file_c);
-	input = zc_vec_at(&inputs, 1);
-	CHECK_STR(input->path, file_f);
+	if (inputs.count == 2) {
+		input = zc_vec_at(&inputs, 0);
+		sprintf(file_c, "%s/libfoo.so", first);
+		CHECK_STR(input->path, file_c);
+		input = zc_vec_at(&inputs, 1);
+		CHECK_STR(input->path, file_f);
+	}
 	free_program_inputs(&inputs);
 	zc_vec_free(&directories);
 
