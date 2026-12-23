@@ -96,8 +96,9 @@ struct page_script {
 	/* The preload this script waits for, which has not ended (NULL for none). */
 	struct page_prefetched *waiting_on;
 
-	/* The script as it was prepared on a parse thread, in place of its source (NULL for none). */
+	/* The script as it was prepared on a parse thread, in place of its source (NULL for none), and whether it is still being prepared: it is ready once that is done. */
 	struct js_prepared *prepared;
+	int preparing;
 };
 
 /*
@@ -108,7 +109,7 @@ struct page_script {
  */
 #define SCRIPT_ORIGIN_MAX 512
 
-/* The fewest bytes of a script fetched ahead worth making ready on a parse thread. */
+/* The fewest bytes of a script worth preparing on a parse thread. */
 #define SCRIPT_PREPARE_MIN 16384U
 
 /* The most units of a charset attribute that name an encoding. */
@@ -280,7 +281,12 @@ static void script_request_cancel(void *context, void *handle);
 static int script_fetch_file(struct page *page, const struct dom_element *element, const char *href, struct wb_buffer *bytes, struct wb_buffer *final_url, struct wb_buffer *mime, struct js_prepared **prepared);
 static void script_prefetched_prepare(struct page_prefetched *entry);
 static struct js_prepared *script_prefetched_prepared(struct page_prefetched *entry, const struct dom_element *element);
-static int script_encoding(const struct dom_element *element, const char *mime, size_t mime_length);
+static int script_encoding(const struct dom_element *element, const struct dom_document *document, const char *mime, size_t mime_length);
+static int script_prepare_bytes(struct page *page, const unsigned char *bytes, size_t length, int encoding, struct js_prepared **prepared);
+static void script_prepare_ended(void *context);
+static void script_jobs_drop(void *context);
+static int script_prepare_entry(struct page_script *entry, const unsigned char *bytes, size_t length, const char *mime, size_t mime_length);
+static void script_preparing_end(struct page_script *entry);
 static int script_location_url(const char *location, struct wb_buffer *out);
 static int script_csp_allowed(struct bind_window *window, struct dom_element *script, const char *location, int *allowed, int *trusted);
 static int script_scan_starts(const unsigned char *bytes, size_t length, size_t at, const char *lower);
@@ -950,13 +956,28 @@ void
 page_script_jobs_end(
 	struct page *page)
 {
-	struct page_prefetched *entry;
-	size_t index;
-
 	/* None is begun any more. */
 	page->script_jobs_ended = 1;
 
-	/* Those begun and not taken go, with the trees they hold. */
+	/* Those begun and not taken go. */
+	script_jobs_drop(page);
+}
+
+/*
+ * Lets go the scripts of a page prepared on a parse thread that nothing took
+ * yet, with the trees they hold (context is the page).  It is what a page can
+ * do without when the memory runs out for a script that is to run now.
+ */
+static void
+script_jobs_drop(
+	void *context)
+{
+	struct page_prefetched *entry;
+	struct page *page;
+	size_t index;
+
+	/* The bytes stay: one that is used after all is parsed then. */
+	page = context;
 	for (index = 0; index < page->prefetched.count; index++) {
 		entry = *(struct page_prefetched **)wb_vector_at(&page->prefetched, index);
 		js_prepare_drop(entry->script_job);
@@ -970,8 +991,9 @@ page_script_jobs_end(
  * that waits for it runs at once, and one that comes after the window's load
  * may never.  A CORS one is not begun, for it may be a module.
  *
- * The encoding is the one its Content-Type names, or UTF-8; the script that
- * takes it finds out whether that is its own (script_prefetched_prepared).
+ * The encoding is the one its Content-Type names, or the document's; the
+ * script that takes it finds out whether that is its own
+ * (script_prefetched_prepared).
  */
 static void
 script_prefetched_prepare(
@@ -990,8 +1012,43 @@ script_prefetched_prepare(
 		return;
 
 	/* Begun with the encoding known so far; without it the script is parsed where it runs. */
-	encoding = script_encoding(NULL, wb_buffer_string(&entry->mime), entry->mime.length);
-	(void)js_prepare_start(entry->bytes.data, entry->bytes.length, encoding, &entry->script_job);
+	encoding = script_encoding(NULL, entry->page->document, wb_buffer_string(&entry->mime), entry->mime.length);
+	(void)script_prepare_bytes(entry->page, entry->bytes.data, entry->bytes.length, encoding, &entry->script_job);
+}
+
+/*
+ * Begins to prepare a script of a page on a parse thread, which wakes the
+ * page's thread when it is done; when the memory runs out for it the page
+ * lets go the scripts it prepares ahead.  Returns 0 with *prepared, or an
+ * errno value when nothing began.
+ */
+static int
+script_prepare_bytes(
+	struct page *page,
+	const unsigned char *bytes,
+	size_t length,
+	int encoding,
+	struct js_prepared **prepared)
+{
+	struct js_prepare_calls calls;
+	int error;
+
+	/* What the page is told. */
+	calls.ended = script_prepare_ended;
+	calls.reclaim = script_jobs_drop;
+	calls.context = page;
+
+	/* Begins. */
+	error = js_prepare_start(bytes, length, encoding, &calls, prepared);
+	return error;
+}
+
+/* Wakes a page's thread (context is the page) once a script of it is prepared: on a parse thread, under the lock the page takes to let the script go. */
+static void
+script_prepare_ended(
+	void *context)
+{
+	page_wake(context);
 }
 
 /*
@@ -1016,7 +1073,7 @@ script_prefetched_prepared(
 		return NULL;
 
 	/* The text must be the one the element's encoding gives. */
-	encoding = script_encoding(element, wb_buffer_string(&entry->mime), entry->mime.length);
+	encoding = script_encoding(element, element->node.document, wb_buffer_string(&entry->mime), entry->mime.length);
 	matches = js_prepare_matches(prepared, encoding);
 	if (!matches) {
 		js_prepare_drop(prepared);
@@ -4423,9 +4480,10 @@ page_preload_take(
 
 /*
  * Ends a script's wait for what the view fetched ahead as its own fetch
- * ends: its source decoded (or the script prepared from it taken) and its URL
- * the one after the redirects, or why it failed.  Returns 0, or ENOMEM (the
- * entry then has no source).
+ * ends: its source decoded (or the script prepared from it taken, or begun
+ * now) and its URL the one after the redirects, or why it failed.  It is
+ * ready, or will be once it is prepared.  Returns 0, or ENOMEM (the entry then
+ * has no source).
  */
 static int
 script_take_ahead(
@@ -4433,6 +4491,8 @@ script_take_ahead(
 	struct page_prefetched *ahead)
 {
 	char *location_final;
+	int begun;
+	int done;
 	int error;
 
 	/* A fetch that ended badly is a script that fails to load. */
@@ -4446,10 +4506,19 @@ script_take_ahead(
 		entry->failed = 1;
 		entry->fail_error = EACCES;
 	} else {
-		/* The script prepared from the bytes, else their text. */
+		/* The script prepared from the bytes, or one begun from them now, else their text. */
 		entry->prepared = script_prefetched_prepared(ahead, entry->element);
-		if (entry->prepared == NULL)
-			error = script_decode(entry, ahead->bytes.data, ahead->bytes.length, wb_buffer_string(&ahead->mime), ahead->mime.length);
+		if (entry->prepared != NULL) {
+			done = js_prepare_done(entry->prepared);
+			if (!done) {
+				entry->preparing = 1;
+				entry->page->scripts_preparing++;
+			}
+		} else {
+			begun = script_prepare_entry(entry, ahead->bytes.data, ahead->bytes.length, wb_buffer_string(&ahead->mime), ahead->mime.length);
+			if (!begun)
+				error = script_decode(entry, ahead->bytes.data, ahead->bytes.length, wb_buffer_string(&ahead->mime), ahead->mime.length);
+		}
 		if (error == 0 && ahead->final_url != NULL) {
 			location_final = strdup(ahead->final_url);
 			if (location_final == NULL) {
@@ -4460,8 +4529,61 @@ script_take_ahead(
 			}
 		}
 	}
-	entry->ready = 1;
+
+	/* One without its URL fails now; one still being prepared is ready when that is done (page_scripts_prepared). */
+	if (error != 0)
+		script_preparing_end(entry);
+	if (!entry->preparing)
+		entry->ready = 1;
 	return error;
+}
+
+/*
+ * Begins to prepare a script that came on a parse thread, when it is not a
+ * small one: it is ready to run once that is done (page_scripts_prepared),
+ * and until then nothing waits for the parse on the page's thread.  Returns 1
+ * when it began, or 0 when the script is to be decoded, and parsed where it
+ * runs.
+ */
+static int
+script_prepare_entry(
+	struct page_script *entry,
+	const unsigned char *bytes,
+	size_t length,
+	const char *mime,
+	size_t mime_length)
+{
+	int encoding;
+	int error;
+
+	/* A small one is parsed sooner than another thread could tell of it. */
+	if (length < SCRIPT_PREPARE_MIN)
+		return 0;
+
+	/* Its element, and so its encoding, is known. */
+	encoding = script_encoding(entry->element, entry->element->node.document, mime, mime_length);
+	error = script_prepare_bytes(entry->page, bytes, length, encoding, &entry->prepared);
+	if (error != 0)
+		return 0;
+
+	/* Succeeded: the script waits for its preparation. */
+	entry->preparing = 1;
+	entry->page->scripts_preparing++;
+	return 1;
+}
+
+/* A script no longer waits to be prepared: that is done, or the script is given up. */
+static void
+script_preparing_end(
+	struct page_script *entry)
+{
+	/* It did not wait. */
+	if (!entry->preparing)
+		return;
+
+	/* One fewer that does. */
+	entry->preparing = 0;
+	entry->page->scripts_preparing--;
 }
 
 /*
@@ -4857,7 +4979,7 @@ page_script_decode_text(
 	int error;
 
 	/* The encoding; a byte order mark wins over it and is dropped. */
-	encoding = script_encoding(element, mime, mime_length);
+	encoding = script_encoding(element, element->node.document, mime, mime_length);
 	error = wb_encoding_decode(encoding, bytes, length, out, &used);
 	return error;
 }
@@ -4865,12 +4987,13 @@ page_script_decode_text(
 /*
  * Tells the encoding a classic script's bytes are read in when no byte order
  * mark says it: the charset of the Content-Type, the charset attribute of
- * the script element, or the encoding of its document (NULL for no element,
- * and then none of the two), or UTF-8.
+ * the script element (NULL while it is not known), the encoding of its
+ * document (NULL for none), or UTF-8.
  */
 static int
 script_encoding(
 	const struct dom_element *element,
+	const struct dom_document *document,
 	const char *mime,
 	size_t mime_length)
 {
@@ -4892,9 +5015,9 @@ script_encoding(
 		}
 	}
 
-	/* The encoding of the element's document. */
-	if (encoding == WB_ENCODING_NONE && element != NULL && element->node.document != NULL)
-		encoding = element->node.document->character_set;
+	/* The encoding of the document. */
+	if (encoding == WB_ENCODING_NONE && document != NULL)
+		encoding = document->character_set;
 
 	/* UTF-8 when nothing says. */
 	if (encoding == WB_ENCODING_NONE)
@@ -5025,6 +5148,7 @@ script_complete(
 	entry->element = NULL;
 	entry->document = NULL;
 	wb_units_release(&entry->source);
+	script_preparing_end(entry);
 	js_prepare_drop(entry->prepared);
 	entry->prepared = NULL;
 }
@@ -5109,6 +5233,7 @@ script_arrived(
 	struct page_script *entry;
 	struct page *page;
 	char *location;
+	int begun;
 	int error;
 
 	/* The request ended and its response is valid for this callback. */
@@ -5137,7 +5262,14 @@ script_arrived(
 		}
 	}
 
-	/* Decodes a successful response, or records a load failure. */
+	/* A script large enough is prepared on a parse thread, and runs in a later task, once that is done. */
+	if (error == 0) {
+		begun = script_prepare_entry(entry, response->body.data, response->body.length, wb_buffer_string(&response->content_type), response->content_type.length);
+		if (begun)
+			return;
+	}
+
+	/* Decodes any other successful response, or records a load failure. */
 	if (error == 0)
 		error = script_decode(entry, response->body.data, response->body.length, wb_buffer_string(&response->content_type), response->content_type.length);
 	if (error != 0) {
@@ -5158,6 +5290,82 @@ page_scripts_run_ready(
 	struct page *page)
 {
 	return script_run_ready(page);
+}
+
+/* Tells whether a script of the page that came is being prepared on a parse thread, or is prepared and has not run yet. */
+int
+page_scripts_preparing(
+	const struct page *page)
+{
+	return page->scripts_preparing != 0;
+}
+
+/*
+ * Tells whether a script that was being prepared is done, so that the page's
+ * next round has it to run (page_scripts_prepared).
+ */
+int
+page_scripts_prepared_ready(
+	const struct page *page)
+{
+	const struct page_script *entry;
+	size_t index;
+	int done;
+
+	/* None is being prepared, as most often. */
+	if (page->scripts_preparing == 0)
+		return 0;
+
+	/* Any that is done. */
+	for (index = 0; index < page->scripts.count; index++) {
+		entry = *(struct page_script *const *)wb_vector_at(&page->scripts, index);
+		if (!entry->preparing)
+			continue;
+		done = js_prepare_done(entry->prepared);
+		if (done)
+			return 1;
+	}
+
+	/* None yet: the parse thread wakes the page's when one is. */
+	return 0;
+}
+
+/*
+ * Runs the scripts that came and whose preparation on a parse thread is done,
+ * as their arrival would have run them: a step of the page's rounds.
+ */
+void
+page_scripts_prepared(
+	struct page *page)
+{
+	struct page_script *entry;
+	size_t index;
+	int found;
+	int done;
+
+	/* None is being prepared. */
+	if (page->scripts_preparing == 0)
+		return;
+
+	/* Each one that is done is ready. */
+	found = 0;
+	for (index = 0; index < page->scripts.count; index++) {
+		entry = *(struct page_script **)wb_vector_at(&page->scripts, index);
+		if (!entry->preparing)
+			continue;
+		done = js_prepare_done(entry->prepared);
+		if (!done)
+			continue;
+		script_preparing_end(entry);
+		entry->ready = 1;
+		found = 1;
+	}
+	if (!found)
+		return;
+
+	/* They run in their order; a load held back for one of them goes on. */
+	(void)script_run_ready(page);
+	(void)page_fire_load_resume(page);
 }
 
 /* Tells whether a parser-inserted async script has not run yet (the window's load waits for it). */
@@ -5255,6 +5463,7 @@ script_release(
 	if (entry->document_rooted)
 		vm_heap_remove_root(entry->page->heap, (struct vm_cell **)&entry->document);
 	wb_units_release(&entry->source);
+	script_preparing_end(entry);
 	js_prepare_drop(entry->prepared);
 	free(entry->location);
 	free(entry->cors_origin);
@@ -5646,6 +5855,9 @@ page_set_time(
 	page_fonts_release_held(page);
 	page_fonts_periods(page);
 
+	/* The scripts prepared on a parse thread by now, as if they had come now. */
+	page_scripts_prepared(page);
+
 	/* The timers due by then, and the step of a list box's scroll under a drag. */
 	error = bind_run_timers(page->window);
 	if (error == 0 && page->list_scroll_due != 0.0 && page->list_scroll_due <= page->now)
@@ -5943,6 +6155,10 @@ script_requests_waiting(
 
 	/* A request of the Fetch API or of an XMLHttpRequest. */
 	if (page->fetches.count != 0)
+		return 1;
+
+	/* An inserted script that came and is being prepared. */
+	if (page_scripts_preparing(page))
 		return 1;
 
 	/* An inserted script whose source is being fetched. */

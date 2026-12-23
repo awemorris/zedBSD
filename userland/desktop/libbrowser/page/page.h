@@ -780,6 +780,8 @@ struct page {
 	char failure_reason[NET_TLS_REASON_MAX];
 	/* Defer nested ready-script drains while the outer insertion-order loop runs. */
 	int scripts_running;
+	/* How many of its external scripts came and are being prepared on a parse thread, to run once they are (page_scripts_prepared). */
+	unsigned scripts_preparing;
 	/* How many external scripts are running (document.write is ignored in them once the parse has ended). */
 	int ignore_writes;
 	/* A script-created parser of the document was opened while the window's load was being dispatched. */
@@ -1145,6 +1147,10 @@ void page_scripts_abort(struct page *page);
 /* Runs the parser-inserted async scripts that waited for the parse to end, and tells whether one has yet to run (script.c). */
 int page_scripts_run_ready(struct page *page);
 int page_scripts_pending(const struct page *page);
+/* The scripts that came and are prepared on a parse thread before they run: whether there is one, whether one is ready to run, and the run of those that are (script.c). */
+int page_scripts_preparing(const struct page *page);
+int page_scripts_prepared_ready(const struct page *page);
+void page_scripts_prepared(struct page *page);
 /* Tells whether an external script the page inserted has yet to run, its fetch under way or its turn to come (script.c). */
 int page_scripts_unfinished(const struct page *page);
 /* Gives a page shown again what its scripts' requests brought while it was put away, in the order it came (script.c). */

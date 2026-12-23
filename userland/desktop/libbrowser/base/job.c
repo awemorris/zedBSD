@@ -17,6 +17,7 @@
 #include "base/job.h"
 #include "base/thread.h"
 #include "base/base.h"
+#include "base/os-system.h"
 
 #include <errno.h>
 #include <stddef.h>
@@ -86,14 +87,25 @@ wb_job_queue(
  * Starts the parse threads (under the lock).  One is enough to run every
  * job, so only the failure of the first is an error; fewer threads than
  * asked for are not tried for again.
+ *
+ * On one processor there is only one thread: two would only slow each other,
+ * and the job that is waited for with them.
  */
 static int
 job_start_threads(void)
 {
 	struct wb_thread thread;
 	size_t stack;
+	unsigned processors;
+	unsigned threads;
 	unsigned index;
 	int error;
+
+	/* How many: one where the system says there is one processor. */
+	threads = JOB_THREADS;
+	error = wb_os_processor_usable(&processors);
+	if (error == 0 && processors == 1U)
+		threads = 1U;
 
 	/* The stack of each. */
 	stack = WB_JOB_STACK_64;
@@ -107,7 +119,7 @@ job_start_threads(void)
 	job_started = 1;
 
 	/* The others, as many as the system gives. */
-	for (index = 1; index < JOB_THREADS; index++) {
+	for (index = 1; index < threads; index++) {
 		error = wb_thread_start("browser-parse", stack, job_thread, NULL, &thread);
 		if (error != 0)
 			break;
@@ -180,6 +192,22 @@ wb_job_drop(
 	job->free(job);
 }
 
+/* Tells whether a queued job is done (its stage is read under the lock). */
+int
+wb_job_done(
+	struct wb_job *job)
+{
+	int done;
+
+	/* A job is done for good. */
+	(void)wb_static_mutex_lock(&job_lock);
+	done = job->stage == JOB_DONE;
+	wb_static_mutex_unlock(&job_lock);
+
+	/* Reports what was read. */
+	return done;
+}
+
 /* Whether a running job has been dropped (the flag is read under the lock). */
 int
 wb_job_dropped(
@@ -228,5 +256,9 @@ job_thread(
 		}
 		job->stage = JOB_DONE;
 		wb_cond_broadcast(&job_done);
+
+		/* The owner is told under the lock, which its drop takes, so that what is told cannot go meanwhile. */
+		if (job->ended != NULL)
+			job->ended(job->ended_context);
 	}
 }
