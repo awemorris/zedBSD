@@ -2317,6 +2317,17 @@ process_stop_locked(
 		return;
 	}
 
+	/*
+	 * The SIGSTOP of an attach stops the process for its tracer alone.
+	 * When that tracer has let go since the thread took the signal, the
+	 * thread joins a stop under way but starts none.
+	 */
+	if (curthread->trace_attach_taken) {
+		curthread->trace_attach_taken = 0;
+		if (!process->traced)
+			signo = 0;
+	}
+
 	/* The first arrival starts the generation and counts its targets. */
 	if (!process->stop_requested) {
 		if (signo == 0 || process->state != PROCESS_RUNNING)
@@ -4238,6 +4249,10 @@ trace_drop_attach_stop_locked(
 	if (!process->trace_attach_stop)
 		return;
 	process->trace_attach_stop = 0;
+
+	/* One a process sent before the attach is the one pending, and stays. */
+	if (process->signal_info[SIGSTOP].code != SI_KERNEL)
+		return;
 
 	/* Forgets the record a signal sent by the kernel is kept in. */
 	stop_bit = (sigset_t)1 << ((unsigned)SIGSTOP - 1U);
