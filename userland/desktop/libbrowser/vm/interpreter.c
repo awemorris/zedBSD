@@ -2035,7 +2035,7 @@ interpreter_intrinsic(
 		return 0;
 	}
 
-	/* Math.random: its native needs no frame (it reads no operand and no callee, and throws nothing). */
+	/* Math.random: its native needs no frame (it reads no operand and no callee, pins no slot, and throws nothing). */
 	if (callee == realm->intrinsics[VM_INTRINSIC_MATH_RANDOM]) {
 		function = (struct vm_function *)callee;
 		status = function->native(realm, registers[op[3]], &registers[op[4]], op[5], &value);

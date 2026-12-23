@@ -15,8 +15,10 @@
  * - a local variable or a parameter is pinned (vm_pin_local and the other
  *   vm_pin_ functions).  The pins are a stack: a function takes the height
  *   as it begins (vm_pin_enter) and gives it back on every way out
- *   (vm_pin_leave).  A native function may leave them to its caller, which
- *   puts the height back when the native returns, whatever it returns.
+ *   (vm_pin_leave).  A native function the engine calls (vm_call, a script)
+ *   may leave them to it, which puts the height back when the native
+ *   returns, whatever it returns; C code that calls one by its pointer does
+ *   not, so a native that is called so leaves none.
  * - a variable of the file's, or a slot of a structure that lives long, is
  *   a global pin (vm_pin_global) until it is taken off again.
  * - a structure with many slots gives a function that visits each of them
@@ -76,7 +78,7 @@ void vm_pin_leave(struct vm_heap *heap, size_t mark);
 void vm_pin_local(struct vm_heap *heap, vm_value *slot);
 void vm_pin_local_values(struct vm_heap *heap, vm_value *first, size_t count);
 void vm_pin_vector(struct vm_heap *heap, struct vm_pin_vector *pin, vm_value *const *first, const size_t *count);
-void vm_unpin_local(struct vm_heap *heap, const vm_value *slot);
+void vm_unpin_local(struct vm_heap *heap, size_t mark, const vm_value *slot);
 
 /* Pins a parameter that was passed by value, which holds its value already; parameter is its address. */
 #define vm_pin_argument(heap, parameter)	vm_pin_local_values((heap), (parameter), 1U)
@@ -87,7 +89,7 @@ void vm_unpin_global(struct vm_heap *heap, const vm_value *slot);
 int vm_root_add(struct vm_heap *heap, vm_root_visit visit, void *context, unsigned flags);
 void vm_root_remove(struct vm_heap *heap, vm_root_visit visit, void *context);
 
-/* A stretch of code that must not collect, for it holds a pointer no slot has. */
+/* A stretch of code that must not collect, for it holds a pointer no slot has.  The two only count the stretches: nothing stops a collection in one. */
 void vm_no_gc_begin(struct vm_heap *heap);
 void vm_no_gc_end(struct vm_heap *heap);
 

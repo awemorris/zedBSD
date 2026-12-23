@@ -233,19 +233,24 @@ vm_pin_vector(
 /*
  * Takes off the pin of one variable before its function ends, for a slot
  * that goes away earlier.  The pins made after it stay.
+ *
+ * mark is the height the function took as it began (vm_pin_enter), and the
+ * pin is one it made since: without a caller's pin the function's
+ * vm_pin_leave would leave one of its own on, whose variable is gone.
  */
 void
 vm_unpin_local(
 	struct vm_heap *heap,
+	size_t mark,
 	const vm_value *slot)
 {
 	size_t index;
 
-	/* Finds the variable's last pin, near the top as a rule. */
+	/* Finds the variable's last pin among the function's own, near the top as a rule. */
 	index = heap->pin_count;
-	while (index > 0U && heap->pins[index - 1U].address != (const void *)slot)
+	while (index > mark && heap->pins[index - 1U].address != (const void *)slot)
 		index--;
-	assert(index > 0U);
+	assert(index > mark);
 
 	/* Closes the gap, with the entries above it in their order. */
 	memmove(&heap->pins[index - 1U], &heap->pins[index], (heap->pin_count - index) * sizeof(struct vm_pin_entry));
@@ -275,8 +280,7 @@ vm_pin_global(
 }
 
 /*
- * Takes off the pin of a long-lived slot; one that is not pinned is left
- * as it is.
+ * Takes off the pin of a long-lived slot, which is pinned.
  */
 void
 vm_unpin_global(
@@ -286,15 +290,16 @@ vm_unpin_global(
 	vm_value **slots;
 	size_t index;
 
-	/* Finds the slot, the ones pinned last first, and moves the last one into its place. */
+	/* Finds the slot, the ones pinned last first; one that is not there was taken off twice, or is not the one meant. */
 	slots = heap->pin_globals.items;
-	for (index = heap->pin_globals.count; index > 0U; index--) {
-		if (slots[index - 1U] != slot)
-			continue;
-		slots[index - 1U] = slots[heap->pin_globals.count - 1U];
-		wb_vector_pop(&heap->pin_globals);
-		return;
-	}
+	index = heap->pin_globals.count;
+	while (index > 0U && slots[index - 1U] != slot)
+		index--;
+	assert(index > 0U);
+
+	/* Moves the last one into its place. */
+	slots[index - 1U] = slots[heap->pin_globals.count - 1U];
+	wb_vector_pop(&heap->pin_globals);
 }
 
 /*
@@ -312,8 +317,15 @@ vm_root_add(
 	void *context,
 	unsigned flags)
 {
+	const struct pin_root *roots;
 	struct pin_root root;
+	size_t index;
 	int error;
+
+	/* A pair registered twice would stay after its one removal, with a context that is gone. */
+	roots = heap->pin_roots.items;
+	for (index = 0; index < heap->pin_roots.count; index++)
+		assert(roots[index].visit != visit || roots[index].context != context);
 
 	/* Adds the function to the list. */
 	root.visit = visit;
@@ -328,8 +340,7 @@ vm_root_add(
 }
 
 /*
- * Removes a function registered with the same context; one that is not
- * registered is nothing to remove.
+ * Removes a function registered with the same context.
  */
 void
 vm_root_remove(
@@ -340,20 +351,21 @@ vm_root_remove(
 	struct pin_root *roots;
 	size_t index;
 
-	/* Finds the pair, the ones registered last first, and moves the last one into its place. */
+	/* Finds the pair, the ones registered last first; one that is not there was removed twice, or is not the one meant. */
 	roots = heap->pin_roots.items;
-	for (index = heap->pin_roots.count; index > 0U; index--) {
-		if (roots[index - 1U].visit != visit || roots[index - 1U].context != context)
-			continue;
-		roots[index - 1U] = roots[heap->pin_roots.count - 1U];
-		wb_vector_pop(&heap->pin_roots);
-		return;
-	}
+	index = heap->pin_roots.count;
+	while (index > 0U && (roots[index - 1U].visit != visit || roots[index - 1U].context != context))
+		index--;
+	assert(index > 0U);
+
+	/* Moves the last one into its place. */
+	roots[index - 1U] = roots[heap->pin_roots.count - 1U];
+	wb_vector_pop(&heap->pin_roots);
 }
 
 /*
  * Begins a stretch of code in which nothing may collect; the stretches
- * nest.
+ * nest.  It is counted only: a collection in one is not stopped.
  */
 void
 vm_no_gc_begin(

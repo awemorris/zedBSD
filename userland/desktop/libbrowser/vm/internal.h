@@ -620,7 +620,8 @@ struct vm_heap {
 	 * What else the test of moving does (heap_parse_move): the collections
 	 * the places of the dead cells are kept poisoned for (0: the dead cells
 	 * are not poisoned), and the kinds of cells the words of the C stack do
-	 * not keep (HEAP_BLIND_*, 0: the stack keeps all).
+	 * not keep (HEAP_BLIND_*, 0: the stack keeps all, as it always does in a
+	 * program not built with VM_GC_TEST_STACK).
 	 */
 	size_t move_dead;
 	unsigned move_blind;

@@ -1652,6 +1652,9 @@ function_run_native(
 	realm->natives = &frame;
 	realm->heap->native_depth++;
 	status = native(realm, this_value, args, count, result);
+
+	/* The native took off its own pins at most: with fewer left than it was given, a caller's value was in no slot meanwhile. */
+	assert(realm->heap->pin_count >= frame.pins);
 	realm->heap->pin_count = frame.pins;
 	realm->heap->native_depth--;
 	realm->natives = frame.outer;
