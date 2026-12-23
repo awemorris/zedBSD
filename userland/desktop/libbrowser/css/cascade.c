@@ -11950,7 +11950,8 @@ cascade_is_form_element(
 /*
  * Tells whether an element is an HTML element that can be disabled (one :disabled and :enabled tell apart), and puts in
  * *disabled whether it is: by its own attribute, by a disabled fieldset above it other than through that fieldset's first
- * legend, or, for an option, by the disabled optgroup it is a child of.
+ * legend, for an option by the disabled optgroup it is a child of, and for an option or an optgroup by the disabled select
+ * it is in (its parent, or the parent of its optgroup).
  */
 static int
 cascade_disabled(
@@ -11983,8 +11984,17 @@ cascade_disabled(
 
 	/* An option is disabled by the disabled optgroup it is a child of too. */
 	parent = element->node.parent;
-	if (element->tag == DOM_TAG_OPTION && parent != NULL && dom_element_is(parent, DOM_NS_HTML, DOM_TAG_OPTGROUP))
+	if (element->tag == DOM_TAG_OPTION && parent != NULL && dom_element_is(parent, DOM_NS_HTML, DOM_TAG_OPTGROUP)) {
 		*disabled = dom_attribute_ascii((const struct dom_element *)parent, "disabled") != NULL;
+		if (*disabled)
+			return 1;
+		parent = parent->parent;
+	}
+
+	/* An option or an optgroup is disabled by the disabled select it is in. */
+	if ((element->tag == DOM_TAG_OPTION || element->tag == DOM_TAG_OPTGROUP) && parent != NULL &&
+	    dom_element_is(parent, DOM_NS_HTML, DOM_TAG_SELECT))
+		*disabled = dom_element_disabled((const struct dom_element *)parent);
 	return 1;
 }
 
@@ -24783,7 +24793,7 @@ cascade_attribute_value_matches(
 /*
  * Tells whether a change of an element's attribute reaches other elements than through the selectors that name it, or the
  * style the element passes on: the language (:lang of the elements below), contenteditable and a fieldset's disabled (their
- * :read-write, and with an optgroup's disabled their :disabled), the slot an element is given to and a slot's name, the parts a host exports to its shadow tree, and a select's
+ * :read-write, and with an optgroup's or a select's disabled their :disabled), the slot an element is given to and a slot's name, the parts a host exports to its shadow tree, and a select's
  * size and multiple (the hints of the options of its groups when it is a list box).
  */
 static int
@@ -24796,7 +24806,8 @@ cascade_attribute_reaches(
 		return 1;
 	if (element->ns != DOM_NS_HTML)
 		return 0;
-	if ((element->tag == DOM_TAG_FIELDSET || element->tag == DOM_TAG_OPTGROUP) && vm_string_equal_ascii(attribute, "disabled"))
+	if ((element->tag == DOM_TAG_FIELDSET || element->tag == DOM_TAG_OPTGROUP || element->tag == DOM_TAG_SELECT) &&
+	    vm_string_equal_ascii(attribute, "disabled"))
 		return 1;
 	if (element->tag == DOM_TAG_SLOT && vm_string_equal_ascii(attribute, "name"))
 		return 1;
