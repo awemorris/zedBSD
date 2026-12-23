@@ -616,6 +616,7 @@ static void note_directive(struct pp_source *source, enum directive_kind kind);
 static void check_open_conditions(struct pp_state *pp, struct pp_source *source);
 static void push_condition(struct pp_source *source, enum pp_cond_state state, const struct zc_loc *loc);
 static void warn_extra_tokens(struct pp_state *pp, const char *directive);
+static void report_extra_tokens(struct pp_state *pp, const struct zc_loc *loc, int system, const char *directive);
 static void append_tokens(struct zc_buf *text, const struct pp_token *tokens, size_t count);
 static int include_name_from_tokens(struct pp_state *pp, const struct zc_vec *tokens, const struct zc_loc *loc, char **name, int *angled);
 static int candidate_readable(const char *path);
@@ -2107,7 +2108,7 @@ directive_line(
 
 	/* A #line directive with more after the file name is questionable; a marker has its flags there. */
 	if (valid != 0 && from_marker == 0 && count > 2)
-		zc_warning(pp->diag, loc, "extra tokens at end of #line directive");
+		report_extra_tokens(pp, loc, source->system, "line");
 
 	/* Reads the marker's flags: 1 or 2, then 3, then 4 after 3; the first that breaks the order is an error, and what follows it is extra. */
 	index = 2;
@@ -2135,7 +2136,7 @@ directive_line(
 		}
 
 		if (index < count)
-			zc_warning(pp->diag, &tokens[index].loc, "extra tokens at end of line marker");
+			report_extra_tokens(pp, &tokens[index].loc, source->system, NULL);
 	}
 
 	/* Makes the next physical line carry the number, and the file the name. */
@@ -2238,7 +2239,7 @@ directive_pragma(
 	/* #pragma once: this file is not read again (and is remembered by the name it was opened under); a token after once is warned about and the once still holds. */
 	if (class == PRAGMA_ONCE) {
 		if (line.count > 1)
-			zc_warning(pp->diag, &tokens[1].loc, "extra tokens at end of #pragma once directive");
+			report_extra_tokens(pp, &tokens[1].loc, source->system, "pragma once");
 		if (source->path != NULL)
 			zc_hash_put(&pp->once_paths, source->path, strlen(source->path), &pp_present_marker);
 	}
@@ -2337,7 +2338,7 @@ directive_ident(
 		zc_error(pp->diag, loc, "invalid #%s directive", name);
 	} else {
 		if (count > 1)
-			zc_warning(pp->diag, &tokens[1].loc, "extra tokens at end of #%s directive", name);
+			report_extra_tokens(pp, &tokens[1].loc, pp->source->system, name);
 
 		/* Keeps the line, with only the string, for the preprocessed output. */
 		if (pp->keep_pragmas != 0) {
@@ -3231,15 +3232,17 @@ apply_pragma_operator_body(
 	/* Tells what the text is. */
 	class = classify_pragma(pp, tokens, count);
 
+	/* The operator is a system header's when its name was spelled there. */
+	system = (name->flags & PP_TOKEN_SYSTEM_HEADER) != 0;
+
 	/* #pragma once: the file this token was read from is not read again; a token after once is warned about at the operator and the once still holds. */
 	if (class == PRAGMA_ONCE) {
 		if (count > 1)
-			zc_warning(pp->diag, &name->loc, "extra tokens at end of #pragma once directive");
+			report_extra_tokens(pp, &name->loc, system, "pragma once");
 		if (pp->source != NULL && pp->source->path != NULL)
 			zc_hash_put(&pp->once_paths, pp->source->path, strlen(pp->source->path), &pp_present_marker);
 	}
 
-	system = (name->flags & PP_TOKEN_SYSTEM_HEADER) != 0;
 	if (class == PRAGMA_ONCE) {
 		/* The operator's once is carried out and not written; in the main file it has nothing to keep from being read again. */
 		if (pp->source != NULL && pp->source->parent == NULL)
@@ -3622,7 +3625,8 @@ push_condition(
  * Reads the rest of a directive line and warns when it holds a token.
  *
  * Text after the directive's operands is a syntax error that a program can
- * live with; a warning says so and the line is used up.
+ * live with; a warning says so, outside a system header, and the line is
+ * used up.
  */
 static void
 warn_extra_tokens(
@@ -3637,8 +3641,33 @@ warn_extra_tokens(
 	if (status <= 0)
 		return;
 
-	zc_warning(pp->diag, &token.loc, "extra tokens at end of #%s directive", directive);
+	report_extra_tokens(pp, &token.loc, pp->source->system, directive);
 	pp_lex_skip_line(pp, pp->source);
+}
+
+/*
+ * Reports text after the operands of a directive, at loc.
+ *
+ * directive is what follows the '#' of the directive ("endif", "pragma
+ * once"), or NULL for a line marker.  A system header is not the program's
+ * to mend, so nothing is said when system tells that the line is in one.
+ */
+static void
+report_extra_tokens(
+	struct pp_state *pp,
+	const struct zc_loc *loc,
+	int system,
+	const char *directive)
+{
+	/* Leaves the text of a system header alone. */
+	if (system != 0)
+		return;
+
+	/* Names the directive, or the line marker, which has no name. */
+	if (directive != NULL)
+		zc_warning(pp->diag, loc, "extra tokens at end of #%s directive", directive);
+	else
+		zc_warning(pp->diag, loc, "extra tokens at end of line marker");
 }
 
 /* Appends tokens to text, each after one space where it had white space before it (the first token too). */
@@ -3741,7 +3770,7 @@ include_name_from_tokens(
 
 	/* Warns about text after the name. */
 	if (extra < tokens->count)
-		zc_warning(pp->diag, loc, "extra tokens at end of #include directive");
+		report_extra_tokens(pp, loc, pp->source->system, "include");
 
 	/* Succeeded: the name and the kind of search are known. */
 	return 0;

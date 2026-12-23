@@ -50,6 +50,12 @@
 #define RUN_GUARD	20000
 
 /*
+ * A header with text after the operands of eight directives: a warning for
+ * each when it is a user's header.
+ */
+#define EXTRA_TOKENS_TEXT	"#pragma once extra\n#ifndef EXTRA_H extra\n#endif extra\n#undef EXTRA_H extra\n#if 1\n#else extra\n#endif\n#include \"empty.h\" extra\n#ident \"i\" extra\n#line 90 \"e.h\" extra\nEXTRA\n"
+
+/*
  * One token as a test sees it, copied out of the run so that it outlives
  * the state.
  */
@@ -103,6 +109,7 @@ struct run_config {
 	const char *standard_dir;
 	int no_standard_includes;
 	int no_library_includes;
+	enum pp_standard standard;
 	int assembler;
 	int preprocessed;
 	int pedantic;
@@ -194,6 +201,7 @@ harness_open(
 	harness->options.no_library_includes = config->no_library_includes;
 	harness->options.assembler = config->assembler;
 	harness->options.preprocessed = config->preprocessed;
+	harness->options.standard = config->standard;
 	harness->options.pedantic = config->pedantic;
 	harness->options.pedantic_errors = config->pedantic_errors;
 	harness->options.has_source_epoch = config->has_source_epoch;
@@ -559,6 +567,13 @@ tree_setup(void)
 	tree_write("inc1/incmac.h", "inctok\n");
 	tree_write("sys/sysmac.h", "#define SYSM sysvalue\nsystok\n");
 	tree_write("macro.h", "#define FROM_HEADER 7\n");
+
+	/* Text after the operands of every directive that may have it, for a user's header and a system one. */
+	tree_write("empty.h", "");
+	tree_write("sys/empty.h", "");
+	tree_write("extra.h", EXTRA_TOKENS_TEXT);
+	tree_write("sys/extra.h", EXTRA_TOKENS_TEXT);
+	tree_write("sys/oncemac.h", "#define ONCEOP _Pragma(\"once extra\")\n");
 	tree_write("main_file.c", "#define MAINDEF 5\nMAINDEF here\n");
 
 	/* The files of the #include_next tests. */
@@ -1526,6 +1541,59 @@ test_line_directive(void)
 	config.pedantic = 1;
 	run_text(&config, &result);
 	expect_text(&result, "x", 0, 1);
+}
+
+/* Checks that text after the operands of a directive is reported, but not in a system header. */
+static void
+test_extra_tokens(void)
+{
+	struct run_config config;
+	struct run_result result;
+	char sys[PATH_MAX_TEST];
+	char main_c[PATH_MAX_TEST];
+	const char *sys_dirs[1];
+
+	tree_path(sys, sizeof(sys), "sys");
+	tree_path(main_c, sizeof(main_c), "main.c");
+	sys_dirs[0] = sys;
+
+	/* A user's header is warned about at each of its eight directives. */
+	run_config_init(&config, "#include \"extra.h\"\n");
+	config.name = main_c;
+	run_text(&config, &result);
+	expect_text(&result, "EXTRA", 0, 8);
+	CHECK(strstr(result.messages, "extra tokens at end of #pragma once directive") != NULL);
+	CHECK(strstr(result.messages, "extra tokens at end of #ifndef directive") != NULL);
+	CHECK(strstr(result.messages, "extra tokens at end of #endif directive") != NULL);
+	CHECK(strstr(result.messages, "extra tokens at end of #undef directive") != NULL);
+	CHECK(strstr(result.messages, "extra tokens at end of #else directive") != NULL);
+	CHECK(strstr(result.messages, "extra tokens at end of #include directive") != NULL);
+	CHECK(strstr(result.messages, "extra tokens at end of #ident directive") != NULL);
+	CHECK(strstr(result.messages, "extra tokens at end of #line directive") != NULL);
+
+	/* The same text in a system header is the system's own business. */
+	run_config_init(&config, "#include <extra.h>\n");
+	config.name = main_c;
+	config.system_dirs = sys_dirs;
+	config.system_count = 1;
+	run_text(&config, &result);
+	expect_text(&result, "EXTRA", 0, 0);
+
+	/* A _Pragma operator belongs to the place its name was spelled in. */
+	run_config_init(&config, "#include <oncemac.h>\nx ONCEOP\n_Pragma(\"once extra\")\n");
+	config.name = main_c;
+	config.standard = PP_STD_C99;
+	config.system_dirs = sys_dirs;
+	config.system_count = 1;
+	run_text(&config, &result);
+	expect_text(&result, "x", 0, 3);
+	CHECK(strstr(result.messages, "main.c:2:3: warning: extra tokens") == NULL);
+	CHECK(strstr(result.messages, "main.c:3:1: warning: extra tokens at end of #pragma once directive") != NULL);
+
+	/* The flag 3 of a line marker makes a system header too, and the marker without it ends that. */
+	run_default("# 5 \"h.h\" 3\n#undef A extra\n# 9 \"h.h\" 3 4 extra\n# 1 \"t.c\"\n#undef A extra\nx\n", &result);
+	expect_text(&result, "x", 0, 1);
+	CHECK(strstr(result.messages, "t.c:1:10: warning: extra tokens at end of #undef directive") != NULL);
 }
 
 /* Checks error directive. */
@@ -2771,6 +2839,7 @@ main(void)
 	test_include_errors();
 	test_pragma_once_and_guard();
 	test_line_directive();
+	test_extra_tokens();
 	test_error_directive();
 	test_unknown_directive();
 	test_ident_directive();
