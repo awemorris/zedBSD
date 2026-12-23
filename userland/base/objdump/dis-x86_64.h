@@ -33,7 +33,7 @@
 /* The operation works on bytes, so its suffix is b. */
 #define DIS_X64_BYTE		0x0008
 
-/* The operation is 64 bits wide with no prefix: its suffix is q and an operand-size prefix is refused. */
+/* The operation is 64 bits wide with no prefix: its suffix is q and an operand-size prefix is refused (but see DIS_X64_OR_16). */
 #define DIS_X64_FIXED_Q		0x0010
 
 /* The ModRM operand is the target of an indirect branch and is written after a star. */
@@ -102,6 +102,9 @@
 /* The instruction has no 64-bit form (in, out, ins and outs). */
 #define DIS_X64_NO_64		0x4000000
 
+/* With DIS_X64_FIXED_Q: an operand-size prefix makes the operation 16 bits wide (push and pop). */
+#define DIS_X64_OR_16		0x8000000
+
 /*
  * The kinds of operand a row names.
  */
@@ -118,14 +121,12 @@ enum dis_x86_64_operand {
 	DIS_X64_OP_Ibs,		/* 8-bit immediate extended with its sign */
 	DIS_X64_OP_Iw,		/* 16-bit immediate */
 	DIS_X64_OP_Iz,		/* 16-bit (operand size 16) or 32-bit immediate, extended with its sign for operand size 64 */
-	DIS_X64_OP_Ids,		/* 32-bit immediate extended with its sign */
 	DIS_X64_OP_Iv,		/* immediate of the operand size, 64 bits for operand size 64 */
 	DIS_X64_OP_Jb,		/* 8-bit displacement of a branch */
 	DIS_X64_OP_Jz,		/* 32-bit displacement of a branch */
 	DIS_X64_OP_M,		/* memory only */
 	DIS_X64_OP_Zb,		/* byte register in the low bits of the opcode */
 	DIS_X64_OP_Zv,		/* register of the operand size in the low bits of the opcode */
-	DIS_X64_OP_Zq,		/* 64-bit register in the low bits of the opcode */
 	DIS_X64_OP_AL,
 	DIS_X64_OP_rAX,		/* the accumulator of the operand size */
 	DIS_X64_OP_CL,

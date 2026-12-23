@@ -195,6 +195,12 @@ struct target {
 	int builtin;			/* its recipe came from the built-in rules */
 	int phony;
 	int precious;
+	int named_intermediate;		/* .INTERMEDIATE named it */
+	int named_secondary;		/* .SECONDARY named it */
+	int not_intermediate;		/* .NOTINTERMEDIATE named it */
+	int intermediate;		/* a chain of implicit rules needs it: missing, it is made only when needed */
+	int kept;			/* an intermediate whose file make does not remove */
+	int passed_over;		/* an intermediate looked at but not made: its time is that of its newest prerequisite */
 	int ignore_errors;		/* .IGNORE named it */
 	int silent;			/* .SILENT named it */
 	char *stem;			/* $* when an implicit rule made it */
@@ -309,6 +315,8 @@ void buffer_add_char(struct buffer *buffer, char character);
 char *buffer_finish(struct buffer *buffer);
 const char *buffer_text(const struct buffer *buffer);
 int make_is_blank(char character);
+void make_trim_trailing(char *text);
+const char *make_plain_name(const char *name);
 const char *make_next_word(const char **cursor, size_t *length);
 
 /* variable.c */
@@ -366,6 +374,7 @@ char *rule_vpath_search(const char *name);
 int update_goal(struct target *goal, int report);
 void update_time_of(struct target *target);
 void update_recipe_done(struct target *target, int failed);
+void update_remove_intermediates(void);
 
 /* job.c */
 int job_start(struct target *target, const struct recipe *recipe, struct recipe_variables *variables, const struct variable_scope *scope, int ignore_errors, int silent);

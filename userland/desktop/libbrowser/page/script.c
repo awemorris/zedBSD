@@ -1387,7 +1387,11 @@ page_start_scripts(
 	host.link_sheet_state = page_sheets_link_state;
 	host.sheets_generation = page_sheets_frame_generation;
 	host.sheets_came = page_sheets_came;
+
+	/* The window's interfaces live as long as it does, so they are made among the old cells. */
+	vm_heap_pretenure_begin(page->heap);
 	error = bind_window_create(page->realm, page->document, &host, &page->window);
+	vm_heap_pretenure_end(page->heap);
 	if (error != 0)
 		return error;
 

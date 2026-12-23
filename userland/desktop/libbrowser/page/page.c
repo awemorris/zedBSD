@@ -69,6 +69,8 @@ static uint64_t page_paint_next;
 /* The most bytes the values the engine keeps may take in an engine kept across changes, and the most styles it may keep, before it is made again. */
 #define PAGE_STYLE_ARENA_MAX	(32ULL * 1024ULL * 1024ULL)
 #define PAGE_STYLE_KEPT_MAX	100000ULL
+/* The most moving pseudo-elements' boxes one patch of the tree takes (page_paint_patch_pseudos); more are laid out. */
+#define PAGE_PSEUDO_MOVING	8U
 
 struct page_layout_args {
 	struct page *page;
@@ -96,6 +98,10 @@ struct page_paint_patch {
 	const struct layout_box *turned[PAGE_TURNED_MAX];
 	size_t turned_count;
 	int other;
+	/* The styles computed again of the moving pseudo-elements' boxes, kept from the look for the patch, each with its box (pseudo_count of them; freed by page_paint_patch_work). */
+	struct css_style *pseudo_styles[PAGE_PSEUDO_MOVING];
+	const struct layout_box *pseudo_boxes[PAGE_PSEUDO_MOVING];
+	size_t pseudo_count;
 };
 
 struct page_tree_args {
@@ -162,6 +168,10 @@ static int page_paint_patch_work(void *argument);
 static int page_paint_turn(struct page *page, const struct page_paint_patch *patch);
 static int page_paint_patch_one(struct page *page, struct layout_tree *tree, struct layout_box *box, const struct css_style *from, struct page_paint_patch *walk);
 static int page_paint_patch_walk(struct page *page, struct layout_tree *tree, int patch, struct page_paint_patch *walk);
+static int page_paint_patch_pseudos(struct page *page, struct layout_tree *tree, struct layout_box *box, const struct css_style *from, int patch, struct page_paint_patch *walk);
+static int page_paint_pseudo_look(struct page *page, struct layout_tree *tree, struct layout_box *child, const struct css_style *from, struct page_paint_patch *walk);
+static int page_paint_pseudo_patch(struct layout_tree *tree, struct layout_box *child, struct page_paint_patch *walk);
+static int page_paint_pseudo_moving(const struct page *page, const struct dom_node *node);
 static size_t page_paint_marked(struct page *page, size_t *contents);
 /* The count of a walk of the marked elements that is not known, so does not let the walk pass any. */
 #define PAGE_PAINT_ALL	(~0U)
@@ -350,6 +360,8 @@ page_create(
 		error = vm_heap_add_root(created->heap, (struct vm_cell **)&created->list_pressed);
 	if (error == 0)
 		error = vm_heap_add_root(created->heap, (struct vm_cell **)&created->list_anchor);
+	if (error == 0)
+		error = vm_heap_add_root(created->heap, (struct vm_cell **)&created->range_pressed);
 	for (index = 0; error == 0 && index < PAGE_CHILD_TREES; index++)
 		error = vm_heap_add_root(created->heap, (struct vm_cell **)&created->child_trees[index].document);
 	if (error != 0) {
@@ -4927,6 +4939,7 @@ page_paint_work(
 	page->images_variant_clock++;
 	page->images_svg_list = 1;
 	page->layout.focused = page->window_focused ? page_focused_element(page) : NULL;
+	page->layout.range_pressed = page->range_pressed;
 	error = paint_build(&page->paint, &page->layout);
 	page->images_svg_list = 0;
 	if (error != 0)
@@ -5583,6 +5596,8 @@ page_paint_patch_work(
 	struct layout_tree *tree;
 	size_t marked;
 	size_t contents;
+	size_t index;
+	int anchored;
 	int error;
 
 	/* How many elements are marked. */
@@ -5600,14 +5615,26 @@ page_paint_patch_work(
 	 */
 	error = page_paint_patch_walk(page, tree, 0, walk);
 	if (error != 0)
-		return error;
+		goto cleanup;
+	error = EAGAIN;
 	if (walk->found != marked)
-		return EAGAIN;
-	if ((walk->moving != 0U || walk->shown != 0U) && page_paint_anchored(tree))
-		return EAGAIN;
+		goto cleanup;
+	if (walk->moving != 0U || walk->shown != 0U) {
+		anchored = page_paint_anchored(tree);
+		if (anchored)
+			goto cleanup;
+	}
 
 	/* The boxes take them. */
 	error = page_paint_patch_walk(page, tree, 1, walk);
+
+cleanup:
+	/* The styles of the pseudo-elements the look kept. */
+	for (index = 0; index < walk->pseudo_count; index++)
+		free(walk->pseudo_styles[index]);
+	walk->pseudo_count = 0;
+
+	/* Reports why the boxes could not take them. */
 	if (error != 0)
 		return error;
 
@@ -5631,6 +5658,7 @@ page_paint_marked(
 	const struct dom_node *node;
 	unsigned depth;
 	size_t count;
+	int moving;
 
 	/* The nodes in tree order, below a node only when a child of it has the bit or the bit below it; left is how many children of the parent at each depth are yet to be seen with one (PAGE_PAINT_ALL: not known). */
 	count = 0;
@@ -5641,7 +5669,9 @@ page_paint_marked(
 	node = &document->node;
 	for (;;) {
 		if ((node->change & DOM_CHANGED_PAINT) != 0U) {
-			if (page_paint_contents_kept(page, node) != NULL)
+			/* One of display: contents whose pseudo-element moves is counted: its boxes are not found, and the page is laid out. */
+			moving = page_paint_pseudo_moving(page, node);
+			if (!moving && page_paint_contents_kept(page, node) != NULL)
 				(*contents)++;
 			else if (!page_paint_boxless(page, node))
 				count++;
@@ -5737,6 +5767,10 @@ page_paint_patch_walk(
 	unsigned whole;
 	int recolored;
 	int below;
+	int differs;
+	int alike;
+	int picture;
+	int image;
 	int error;
 
 	/* Each box, children first, then the next of its parent's; whole is the depth from which the walk goes below every box (none yet). */
@@ -5783,10 +5817,21 @@ page_paint_patch_walk(
 					return EAGAIN;
 				walk->shown++;
 			}
+			/* The boxes of its ::before and ::after that move are looked at, or given their values, beside its own. */
+			error = page_paint_patch_pseudos(page, tree, box, from, patch, walk);
+			if (error != 0)
+				return error;
 			if (patch) {
-				error = page_paint_patch_one(page, tree, box, from, walk);
-				if (error != 0)
-					return error;
+				/* A box of an element that did not change itself (only its pseudo-elements moved) takes nothing. */
+				differs = layout_box_transform_differs(box, from);
+				alike = layout_box_paint_alike(box, from);
+				picture = page_svg_picture_box(box);
+				image = dom_element_is(box->node, DOM_NS_HTML, DOM_TAG_IMG);
+				if (differs || !alike || picture || image) {
+					error = page_paint_patch_one(page, tree, box, from, walk);
+					if (error != 0)
+						return error;
+				}
 
 				/* The boxes the look found are all given their values. */
 				if (walk->found == walk->marked)
@@ -5849,6 +5894,229 @@ page_paint_patch_walk(
 }
 
 /*
+ * Looks at (patch 0), or gives their new values (patch 1), the boxes of the ::before and ::after of an element's box whose
+ * transitions and animations move their transform and opacity alone (css_motions_pseudo_moves); from is the element's kept
+ * style.  The look computes each such pseudo-element's style again and keeps it for the patch.  Returns 0, EAGAIN when the
+ * page must be laid out (a pseudo-element that moves something else, or whose box cannot take its new values), or ENOMEM.
+ */
+static int
+page_paint_patch_pseudos(
+	struct page *page,
+	struct layout_tree *tree,
+	struct layout_box *box,
+	const struct css_style *from,
+	int patch,
+	struct page_paint_patch *walk)
+{
+	const struct dom_element *element;
+	struct layout_box *child;
+	int pseudo;
+	int moves;
+	int error;
+
+	element = (const struct dom_element *)box->node;
+	for (pseudo = CSS_PSEUDO_ELEMENT_BEFORE; pseudo <= CSS_PSEUDO_ELEMENT_AFTER; pseudo++) {
+		/* A pseudo-element with nothing that runs leaves its box as it is. */
+		moves = css_motions_pseudo_moves(page->motions, element, pseudo);
+		if (moves == 0)
+			continue;
+		if (moves < 0)
+			return EAGAIN;
+
+		/* Its box, a child of the element's (one put into an anonymous box is not looked for: the page is laid out). */
+		for (child = box->first_child; child != NULL; child = child->next) {
+			if (child->pseudo == pseudo)
+				break;
+		}
+		if (child == NULL)
+			return EAGAIN;
+
+		/* Looked at, or given its values. */
+		if (patch)
+			error = page_paint_pseudo_patch(tree, child, walk);
+		else
+			error = page_paint_pseudo_look(page, tree, child, from, walk);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: each moving pseudo-element's box was taken. */
+	return 0;
+}
+
+/*
+ * Computes the style of a moving pseudo-element again from its element's kept style (from) and tells whether its box in the tree
+ * that stands can take it: it still makes a box, its computation moved nothing else, it paints with the same color and custom
+ * properties, and the box can take its opacity and transform (layout_box_paint_patchable).  The style is kept for the patch.
+ * Returns 0, EAGAIN, or ENOMEM.
+ */
+static int
+page_paint_pseudo_look(
+	struct page *page,
+	struct layout_tree *tree,
+	struct layout_box *child,
+	const struct css_style *from,
+	struct page_paint_patch *walk)
+{
+	struct dom_element *element;
+	struct css_style *style;
+	int patchable;
+	int moves;
+	int differs;
+	int error;
+
+	/* The room to keep its style in. */
+	if (walk->pseudo_count == PAGE_PSEUDO_MOVING)
+		return EAGAIN;
+	style = malloc(sizeof(*style));
+	if (style == NULL)
+		return ENOMEM;
+	walk->pseudo_styles[walk->pseudo_count] = style;
+	walk->pseudo_boxes[walk->pseudo_count] = child;
+	walk->pseudo_count++;
+
+	/* Its style, with the values its transitions and animations show now. */
+	element = (struct dom_element *)child->parent->node;
+	error = css_engine_compute_pseudo(page->css, element, child->pseudo, from, style);
+	if (error != 0)
+		return error;
+
+	/* A computation that started or ended something else is one a layout takes. */
+	moves = css_motions_pseudo_moves(page->motions, element, child->pseudo);
+	if (moves != 1)
+		return EAGAIN;
+
+	/* The box is still made, and its text is painted as it was. */
+	if (style->content_kind == CSS_CONTENT_NONE || style->display == CSS_DISPLAY_NONE)
+		return EAGAIN;
+	if (style->custom != child->style->custom || style->visibility != child->style->visibility)
+		return EAGAIN;
+	if (style->color != child->style->color || style->paint_color != child->style->paint_color)
+		return EAGAIN;
+
+	/* The box can take the new opacity and transform. */
+	patchable = layout_box_paint_patchable(tree, child, style);
+	if (!patchable)
+		return EAGAIN;
+
+	/* A box that moves may be one an anchor is in (page_paint_patch_work). */
+	differs = layout_box_transform_differs(child, style);
+	if (differs)
+		walk->moving++;
+
+	/* Succeeded: the box can take the style. */
+	return 0;
+}
+
+/*
+ * Gives a moving pseudo-element's box, and its text boxes that paint as it does, the values of the style the look computed, and
+ * notes whether only its transform changed, the box standing where it was (as page_paint_patch_one does of an element's box).
+ * Returns 0, EAGAIN when the look kept no style of it, or ENOMEM.
+ */
+static int
+page_paint_pseudo_patch(
+	struct layout_tree *tree,
+	struct layout_box *child,
+	struct page_paint_patch *walk)
+{
+	const struct css_style *style;
+	struct layout_box *text;
+	layout_unit x;
+	layout_unit y;
+	layout_unit width;
+	layout_unit height;
+	layout_unit dx;
+	layout_unit dy;
+	size_t index;
+	int stack_kept;
+	int differs;
+	int alike;
+	int same;
+	int turned;
+	int error;
+
+	/* The style the look computed of the box's pseudo-element. */
+	style = NULL;
+	for (index = 0; index < walk->pseudo_count; index++) {
+		if (walk->pseudo_boxes[index] == child)
+			style = walk->pseudo_styles[index];
+	}
+	if (style == NULL)
+		return EAGAIN;
+
+	/* One that shows what it showed takes nothing. */
+	differs = layout_box_transform_differs(child, style);
+	alike = layout_box_paint_alike(child, style);
+	if (!differs && alike)
+		return 0;
+
+	/* The text boxes first, compared with the box's values before it takes the new ones. */
+	for (text = child->first_child; text != NULL; text = text->next) {
+		if (text->kind != LAYOUT_TEXT)
+			continue;
+		same = layout_box_paint_same(text, child);
+		if (!same)
+			continue;
+		error = layout_box_patch_paint(tree, text, style);
+		if (error != 0)
+			return error;
+	}
+
+	/* The box itself. */
+	x = child->x;
+	y = child->y;
+	width = child->width;
+	height = child->height;
+	dx = child->transform_dx;
+	dy = child->transform_dy;
+	stack_kept = tree->stack_kept;
+	error = layout_box_patch_paint(tree, child, style);
+	if (error != 0)
+		return error;
+
+	/* Whether only its transform changed, the box standing where it was. */
+	turned = 0;
+	if (differs && alike)
+		turned = 1;
+	if (child->x != x || child->y != y || child->width != width || child->height != height)
+		turned = 0;
+	if (child->transform_dx != dx || child->transform_dy != dy || tree->stack_kept != stack_kept)
+		turned = 0;
+
+	/* What moves is told to the observers, and what turned alone to the scene. */
+	if (differs)
+		walk->moved++;
+	if (turned && walk->turned_count < PAGE_TURNED_MAX)
+		walk->turned[walk->turned_count++] = child;
+	else
+		walk->other = 1;
+	return 0;
+}
+
+/* Tells whether a node is an element with a ::before or an ::after that has a record of the motions (one that runs, or may). */
+static int
+page_paint_pseudo_moving(
+	const struct page *page,
+	const struct dom_node *node)
+{
+	const struct dom_element *element;
+	int before;
+	int after;
+
+	/* Only an element has pseudo-elements. */
+	if (node->type != DOM_ELEMENT)
+		return 0;
+	element = (const struct dom_element *)node;
+	before = css_motions_pseudo_moves(page->motions, element, CSS_PSEUDO_ELEMENT_BEFORE);
+	after = css_motions_pseudo_moves(page->motions, element, CSS_PSEUDO_ELEMENT_AFTER);
+	if (before == 0 && after == 0)
+		return 0;
+
+	/* One of them has a record. */
+	return 1;
+}
+
+/*
  * Gives one box of a marked element its values (page_paint_patch_box), and
  * notes whether only its transform changed, the box and what is inside it
  * staying where they were (a new turn painted by its group's map): the boxes
@@ -5868,13 +6136,19 @@ page_paint_patch_one(
 	layout_unit height;
 	layout_unit dx;
 	layout_unit dy;
+	const struct img_bitmap *picture;
+	uint64_t serial;
 	int stack_kept;
 	int turned;
 	int error;
 
-	/* Whether the transform alone differs, on a box whose picture is not looked up again. */
-	turned = layout_box_transform_differs(box, from) && layout_box_paint_alike(box, from) && !page_svg_picture_box(box) &&
+	/* Whether the transform alone differs, on a box whose <img> is not looked up again. */
+	turned = layout_box_transform_differs(box, from) && layout_box_paint_alike(box, from) &&
 	    !dom_element_is(box->node, DOM_NS_HTML, DOM_TAG_IMG);
+	picture = box->image;
+	serial = 0;
+	if (picture != NULL)
+		serial = picture->serial;
 	x = box->x;
 	y = box->y;
 	width = box->width;
@@ -5887,6 +6161,10 @@ page_paint_patch_one(
 	error = page_paint_patch_box(page, tree, box, from);
 	if (error != 0)
 		return error;
+
+	/* A picture drawn again (an inline svg's) is painted again, not turned. */
+	if (box->image != picture || (picture != NULL && picture->serial != serial))
+		turned = 0;
 
 	/* Nothing of it moved, nor did the painting order change. */
 	if (turned && (box->x != x || box->y != y || box->width != width || box->height != height || box->transform_dx != dx ||
