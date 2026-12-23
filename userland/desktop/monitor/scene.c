@@ -249,7 +249,7 @@ sm_scene_build(
 		lines++;
 		if (lines > SCENE_GRID_LINES)
 			break;
-		sm_draw_rect(&app->scene, floorf(x), layout->header.y + layout->header.height, 1.0f, layout->height, sm_rgb(0x161d29U, 1.0f));
+		sm_draw_rect(&app->scene, floorf(x), layout->header.y + layout->header.height, 1.0f, layout->height, sm_rgb(TOKEN_GRID, 1.0f));
 	}
 
 	/* The parts, back to front. */
@@ -418,7 +418,7 @@ scene_meter(
 		share = 0.0f;
 	if (share > 1.0f)
 		share = 1.0f;
-	sm_draw_round(&app->scene, x, bar_y, width, 5.0f * s, 2.5f * s, sm_rgb(0x2c3a4cU, 1.0f), sm_rgb(0x2c3a4cU, 0.0f));
+	sm_draw_round(&app->scene, x, bar_y, width, 5.0f * s, 2.5f * s, sm_rgb(TOKEN_TRACK, 1.0f), sm_rgb(TOKEN_TRACK, 0.0f));
 	if (share > 0.0f)
 		sm_draw_round(&app->scene, x, bar_y, fmaxf(width * share, 5.0f * s), 5.0f * s, 2.5f * s, color, sm_rgb(0, 0.0f));
 }
@@ -858,10 +858,10 @@ build_memory(
 		share = 0.0f;
 		if (totals[layer] != 0U)
 			share = (float)amounts[layer] / (float)totals[layer];
-		sm_draw_round(&app->scene, box->x + 18.0f * s, y, width, height, 6.0f * s, sm_rgb(0x243041U, 1.0f), sm_rgb(TOKEN_EDGE_0, 1.0f));
+		sm_draw_round(&app->scene, box->x + 18.0f * s, y, width, height, 6.0f * s, sm_rgb(TOKEN_BED, 1.0f), sm_rgb(TOKEN_EDGE_0, 1.0f));
 		if (share > 0.0f) {
 			sm_draw_round(&app->scene, box->x + 18.0f * s, y, fmaxf(width * fminf(share, 1.0f), 8.0f * s), height, 6.0f * s,
-				    sm_color_mix(sm_rgb(0x243041U, 1.0f), colors[layer], 0.75f), sm_rgb(0, 0.0f));
+				    sm_color_mix(sm_rgb(TOKEN_BED, 1.0f), colors[layer], 0.75f), sm_rgb(0, 0.0f));
 		}
 
 		/* Its name and amount. */

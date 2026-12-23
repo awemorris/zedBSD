@@ -6909,6 +6909,7 @@ page_change_scope(
  * Forgets what the layouts reported of the transitions of a subtree that went out of the document (the trees of its shadow roots
  * too): an element put back has no value to change from, as one made new (no layout has shown it), and its animation starts anew
  * when a layout names it.  A link or style element put back processes its sheet again, and has its load or error event once more.
+ * An open popover, a modal dialog and a fullscreen element are none any more.
  */
 static void
 page_transitions_drop_tree(
@@ -6929,6 +6930,11 @@ page_transitions_drop_tree(
 			element->transition_box_pass = 0U;
 			element->animation_left = 1U;
 			element->node.flags &= ~(uint32_t)DOM_NODE_LINK_LOADED;
+
+			/* An element that leaves the document leaves the top layer, with no event. */
+			element->popover_open = 0;
+			element->dialog_modal = 0;
+			element->fullscreen = 0;
 			if (element->shadow_root != NULL && depth < PAGE_SHADOW_DEPTH_MAX)
 				page_transitions_drop_tree(element->shadow_root, depth + 1U);
 		}

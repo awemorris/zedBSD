@@ -719,6 +719,12 @@ struct bind_host {
 	/* The same with what a block scrolls over (scroll_width, scroll_height, scroll_flip_x and _y, scroll_vertical), which node_box leaves zero: it walks the boxes inside the block. */
 	int (*node_scroll_box)(void *context, struct dom_node *node, struct bind_box *box);
 	/*
+	 * Takes a point of node's document (CSS pixels, its scroll included) back through the transforms of node's box and
+	 * of the boxes around it, to where the layout placed what is there.  Returns 0 when it cannot (no layout, or a box
+	 * scaled to nothing), leaving the point as it is.  NULL: the point is kept.
+	 */
+	int (*node_local_point)(void *context, struct dom_node *node, double *x, double *y);
+	/*
 	 * Finds how the targets (elements of document) meet a root (NULL: the document's viewport; an element of the
 	 * document, or the document) grown by margins, the scroll containers on the way grown by scroll_margins; gives
 	 * the root's rectangle in the document's viewport.  The viewport of a document in a frame is the top-level

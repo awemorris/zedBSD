@@ -374,6 +374,8 @@ page_place_caret(
 	struct layout_shown shown;
 	layout_unit left;
 	layout_unit top;
+	layout_unit point_x;
+	layout_unit point_y;
 	layout_unit target;
 	layout_unit pen;
 	layout_unit advance;
@@ -391,6 +393,7 @@ page_place_caret(
 	uint16_t bullet;
 	int kind;
 	int error;
+	int placed;
 
 	/* Only a text control drawn on the page has a caret to place from a point. */
 	element = form_editable(page);
@@ -411,14 +414,24 @@ page_place_caret(
 		return 0;
 
 	/* The layout of its document (an iframe's is placed on the page apart), and its box there. */
-	if (!page_frame_tree(page, element->node.document, &tree, &left, &top))
+	point_x = (layout_unit)x * LAYOUT_UNIT;
+	point_y = (layout_unit)y * LAYOUT_UNIT;
+	placed = page_frame_tree_at(page, element->node.document, point_x, point_y, &tree, &left, &top);
+	if (!placed)
 		return 0;
 	box = layout_box_of(tree, &element->node);
 	if (box == NULL)
 		return 0;
 
-	/* The point from the text's start, in its document, as the text was scrolled. */
-	target = (layout_unit)x * LAYOUT_UNIT - left - control->content_x + control->scroll_x;
+	/* The point in its document, any transform of the boxes undone (none is under a box scaled to nothing). */
+	point_x -= left;
+	point_y -= top;
+	placed = layout_point_into(box, &point_x, &point_y);
+	if (!placed)
+		return 0;
+
+	/* The point from the text's start, as the text was scrolled. */
+	target = point_x - control->content_x + control->scroll_x;
 	layout_font_of(tree, box->style, &font);
 
 	/* The value, and the text its text-transform makes of it. */
@@ -444,7 +457,7 @@ page_place_caret(
 		error = layout_control_line(tree->text, box->style, &line, &ascent);
 		if (error == 0)
 			error = form_line_at(tree->text, box->style, control->content_width, &shown,
-			    (layout_unit)y * LAYOUT_UNIT - top - control->content_y + layout_from_px((float)(element->scroll_y * box->style->zoom_base)),
+			    point_y - control->content_y + layout_from_px((float)(element->scroll_y * box->style->zoom_base)),
 			    line, &first, &last);
 		if (error != 0) {
 			layout_shown_release(&shown);
@@ -3100,12 +3113,16 @@ page_list_box_scroll(
 	layout_unit low;
 	layout_unit high;
 	layout_unit delta;
+	int placed;
 
 	page->list_scroll_due = 0.0;
 	select = page->list_pressed;
 	if (select == NULL || !page->list_scrolling || (page->pointers[0].buttons & 1U) == 0U)
 		return 0;
-	if (!page_frame_tree(page, select->node.document, &tree, &left, &top))
+	x = (layout_unit)page->list_x * LAYOUT_UNIT;
+	y = (layout_unit)page->list_y * LAYOUT_UNIT;
+	placed = page_frame_tree_at(page, select->node.document, x, y, &tree, &left, &top);
+	if (!placed)
 		return 0;
 	box = layout_box_of(tree, &select->node);
 	if (box == NULL || box->control != DOM_CONTROL_SELECT || !page_box_content_origin(tree, box, &select->node, &content_x, &content_y))
@@ -3885,7 +3902,9 @@ form_range_point(
 
 	/* The slider's box, laid out as the listeners left the page. */
 	(void)page_layout_current(page);
-	placed = page_frame_tree(page, element->node.document, &tree, &left, &top);
+	x = (layout_unit)pointer->x * LAYOUT_UNIT;
+	y = (layout_unit)pointer->y * LAYOUT_UNIT;
+	placed = page_frame_tree_at(page, element->node.document, x, y, &tree, &left, &top);
 	if (!placed)
 		return 0;
 	box = layout_box_of(tree, &element->node);

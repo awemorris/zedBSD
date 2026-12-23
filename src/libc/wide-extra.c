@@ -112,8 +112,60 @@ unsigned long wcstoul(const wchar_t *s, wchar_t **e, int b) { char *x,*at; if(!w
 long long wcstoll(const wchar_t *s, wchar_t **e, int b) { char *x,*at; if(!wide_numeric(s,e,&x))return 0; long long v=strtoll(x,&at,b); numeric_end(s,e,x,at); return v; }
 unsigned long long wcstoull(const wchar_t *s, wchar_t **e, int b) { char *x,*at; if(!wide_numeric(s,e,&x))return 0; unsigned long long v=strtoull(x,&at,b); numeric_end(s,e,x,at); return v; }
 double wcstod(const wchar_t *s, wchar_t **e) { char *x,*at; if(!wide_numeric(s,e,&x))return 0; double v=strtod(x,&at); numeric_end(s,e,x,at); return v; }
-float wcstof(const wchar_t *s, wchar_t **e) { return (float)wcstod(s,e); }
-long double wcstold(const wchar_t *s, wchar_t **e) { return (long double)wcstod(s,e); }
+
+/*
+ * Converts the initial part of a wide string to a float, rounded once from the
+ * text.
+ */
+float
+wcstof(
+	const wchar_t *string,
+	wchar_t **end)
+{
+	char *bytes;
+	char *text;
+	char *at;
+	float value;
+
+	/* The conversion reads the multibyte form of the string. */
+	text = wide_numeric(string, end, &bytes);
+	if (text == NULL)
+		return 0.0f;
+
+	/* Converts the text, then gives the end in wide characters. */
+	value = strtof(text, &at);
+	numeric_end(string, end, text, at);
+
+	/* Succeeded: the float of the text. */
+	return value;
+}
+
+/*
+ * Converts the initial part of a wide string to a long double, rounded once
+ * from the text.
+ */
+long double
+wcstold(
+	const wchar_t *string,
+	wchar_t **end)
+{
+	char *bytes;
+	char *text;
+	char *at;
+	long double value;
+
+	/* The conversion reads the multibyte form of the string. */
+	text = wide_numeric(string, end, &bytes);
+	if (text == NULL)
+		return 0.0L;
+
+	/* Converts the text, then gives the end in wide characters. */
+	value = strtold(text, &at);
+	numeric_end(string, end, text, at);
+
+	/* Succeeded: the long double of the text. */
+	return value;
+}
 
 wchar_t *fgetws(wchar_t *s, int n, FILE *stream)
 { int i = 0; wint_t c; if (!s || n <= 0) return NULL; while (i + 1 < n && (c = fgetwc(stream)) != WEOF) { s[i++] = (wchar_t)c; if (c == L'\n') break; } if (!i) return NULL; s[i] = 0; return s; }
