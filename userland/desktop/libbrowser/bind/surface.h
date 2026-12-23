@@ -166,6 +166,7 @@ struct surface_member {
 	uint8_t symbol;        /* enum surface_symbol */
 	uint8_t idl;           /* an attribute's type, enum surface_idl; SURFACE_IDL_NONE for an operation and a constant */
 	uint8_t nullable;      /* 1 if an attribute's type is nullable */
+	uint8_t group;         /* SURFACE_SCRIPT: the number of the script group that implements the member; 0 otherwise */
 	uint16_t length;       /* an operation's length; 0 otherwise */
 	double constant;       /* a constant's value; 0 otherwise */
 	const char *forward;   /* SURFACE_ATTRIBUTE_FORWARD: the name of the attribute the setter assigns to; NULL otherwise */
@@ -191,7 +192,7 @@ struct surface_interface {
 	uint8_t construct;          /* enum surface_construct */
 	uint8_t instances;          /* enum surface_instances */
 	uint8_t parent_kind;        /* enum surface_parent */
-	uint8_t group;              /* the number of the script group the members and the constructor use; 0 when none */
+	uint8_t group;              /* the number of the script group the constructor uses; 0 when none */
 	uint8_t existing_kind;      /* enum surface_parent */
 	int32_t parent;             /* a BIND_ index, a surface number, or an index of surface_globals[], by parent_kind */
 	int32_t existing;           /* the same, by existing_kind */

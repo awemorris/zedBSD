@@ -47,8 +47,10 @@ Object.prototype.getPrototypeOf = thrower;
 
 var got = {}, error = null;
 try {
-  var sum = new CSSUnitValue(1, 'PX').add(new CSSUnitValue(1, 'em'));
+  // The first use parses, so the values' group and then the parsing group are made on this page.
+  var sum = CSSNumericValue.parse('calc(1px + 1em)');
   got.text = '' + sum;
+  got.added = '' + new CSSUnitValue(1, 'PX').add(new CSSUnitValue(1, 'em'));
   got.first = sum.values[0].unit;
   got.keys = Object.keys(sum.values);
   got.length = sum.values.length;
@@ -87,6 +89,7 @@ Object.getOwnPropertyDescriptor = originals.getOwn;
 check('ran', error === null, '' + error);
 if (error === null) {
   check('text', got.text === 'calc(1px + 1em)', got.text);
+  check('added', got.added === 'calc(1px + 1em)', got.added);
   check('values', got.first === 'px' && got.length === 2 && got.has === true, got.first + ' ' + got.length + ' ' + got.has);
   check('keys', got.keys.join() === '0,1', got.keys.join());
   check('descriptor', got.descriptor.value.unit === 'em' && got.descriptor.writable === false && got.descriptor.enumerable === true,

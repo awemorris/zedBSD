@@ -939,7 +939,8 @@ M	DOMMatrix	fromFloat64Array	script:geometry
 M	DOMMatrix	fromMatrix	script:geometry
 X	WebKitCSSMatrix	alias:DOMMatrix	illegal	none
 
-# CSS Typed OM: the values are made by the script group "typed-om" (parse and parseAll of CSSStyleValue are absent for now).
+# CSS Typed OM: the values are made by the script group "typed-om", CSSNumericValue.parse by "typed-om-parse"
+# (parse and parseAll of CSSStyleValue are absent for now).
 X	CSSStyleValue	lazy	illegal	wrap
 X	CSSNumericValue	lazy	illegal	wrap
 X	CSSUnitValue	lazy	script:typed-om	wrap
@@ -977,7 +978,7 @@ M	CSSNumericValue	sub	script:typed-om
 M	CSSNumericValue	to	script:typed-om
 M	CSSNumericValue	toSum	script:typed-om
 M	CSSNumericValue	type	script:typed-om
-M	CSSNumericValue	parse	script:typed-om
+M	CSSNumericValue	parse	script:typed-om-parse
 M	CSSUnitValue	value	script:typed-om
 M	CSSUnitValue	unit	script:typed-om
 M	CSSMathValue	operator	script:typed-om

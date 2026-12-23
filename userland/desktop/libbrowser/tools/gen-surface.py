@@ -18,6 +18,9 @@ bind/surface.inc is made from two files of bind/ and one it only reads:
                        interface's objects are)
   internal.h           read for the BIND_ names that the R and X rows may use
 
+An M row's script:<group> names the group that implements the member, which may differ from the group of the
+interface's constructor.
+
 Both .tsv files start with a comment that gives the form of their rows.  The output is committed; the
 build does not run this script.  The rules the inputs must keep, each of which this script checks:
 
@@ -555,9 +558,6 @@ def build(bind_dir):
                     natives.add(setter)
             else:
                 behavior_enum = "SURFACE_SCRIPT"
-                if entry["group"] is not None and entry["group"] != group:
-                    fail(where_member, "the interface has two script groups, %s and %s" % (entry["group"], group))
-                entry["group"] = group
             if is_constant:
                 length = 0
                 constant = c_double(where_member, value)
@@ -568,7 +568,8 @@ def build(bind_dir):
             if forward is not None:
                 kind_enum = "SURFACE_ATTRIBUTE_FORWARD"
             idl, nullable = idl_type(where_member, idl_type_text)
-            entry["members"].append((member, kind_enum, behavior_enum, symbol, idl, nullable, length, constant,
+            entry["members"].append((member, kind_enum, behavior_enum, symbol, idl, nullable,
+                                     group if behavior_enum == "SURFACE_SCRIPT" else None, length, constant,
                                      c_string(forward) if forward is not None else "NULL", getter or "NULL", setter or "NULL"))
 
     # A loop of parents, and an eager interface whose parent is made later.
@@ -625,7 +626,8 @@ def build(bind_dir):
         tags.append((local, number_of[iface]))
 
     # The scripts of the groups: a group's source does not name the global object (the page may have changed it).
-    group_names = sorted({e["group"] for e in out_interfaces if e["group"] is not None})
+    group_names = sorted({e["group"] for e in out_interfaces if e["group"] is not None} |
+                         {m[6] for e in out_interfaces for m in e["members"] if m[6] is not None})
     for group in group_names:
         source = os.path.join(bind_dir, "surface-js", group + ".js")
         try:
@@ -687,14 +689,15 @@ def write_inc(interfaces, globals_, number_of, globals_used, group_names, native
     out.append("#define SURFACE_MEMBER_COUNT %d\n" % total)
     out.append("static const struct surface_member surface_members[] = {\n")
     if total == 0:
-        out.append("\t{ NULL, SURFACE_ATTRIBUTE, SURFACE_STUB, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 0, 0.0, NULL, NULL, NULL }\n")
+        out.append("\t{ NULL, SURFACE_ATTRIBUTE, SURFACE_STUB, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 0, 0, 0.0, NULL, NULL, NULL }\n")
     for entry in interfaces:
         if not entry["members"]:
             continue
         out.append("\t/* %s */\n" % entry["name"])
-        for member, kind, behavior, symbol, idl, nullable, length, constant, forward, getter, setter in entry["members"]:
-            out.append("\t{ %s, %s, %s, %s, %s, %d, %d, %s, %s, %s, %s },\n" % (c_string(member), kind, behavior, symbol, idl, nullable, length,
-                                                                                constant, forward, getter, setter))
+        for member, kind, behavior, symbol, idl, nullable, group, length, constant, forward, getter, setter in entry["members"]:
+            number = group_names.index(group) + 1 if group is not None else 0
+            out.append("\t{ %s, %s, %s, %s, %s, %d, %d, %d, %s, %s, %s, %s },\n" % (c_string(member), kind, behavior, symbol, idl, nullable,
+                                                                                    number, length, constant, forward, getter, setter))
     out.append("};\n")
 
     # The interfaces, by surface number.
