@@ -236,10 +236,15 @@ struct process {
 	 * How many ptrace requests are being served on this process, under
 	 * lock.  A request begins only while the process is stopped, and no
 	 * thread leaves the stop before the count is zero again, whatever
-	 * ended the stop: a request finds the threads and the address space
-	 * it was allowed on until it ends.
+	 * ended the stop: a request finds the address space it was allowed
+	 * on, and the threads that were not exiting, until it ends.
+	 *
+	 * trace_detached is set by a detach, under lock, for the request that
+	 * brings the count to zero: it withdraws the stepping and the debug
+	 * points of every thread before it lets them move.
 	 */
 	unsigned trace_requests;
+	unsigned trace_detached;
 
 	/*
 	 * Where exec left the auxiliary vector on the initial stack, so a

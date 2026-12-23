@@ -2467,6 +2467,15 @@ process_continue_locked(
 		process->stop_ack_count = 0;
 		if (report_continued && continued)
 			process->wait_continued = 1;
+
+		/*
+		 * A tracer's request writes a thread's registers while it
+		 * sleeps.  The end of the last request wakes it instead.
+		 */
+		if (process->trace_requests != 0)
+			return continued;
+
+		/* Wakes the threads out of the stop. */
 		for (thread = process->threads; thread != NULL;
 		     thread = thread->proc_next) {
 			if (thread->state == THREAD_SLEEPING)
@@ -4310,7 +4319,11 @@ process_trace_attach(
 }
 
 /*
- * Detaches a tracer from a process.
+ * Detaches a tracer from a process and ends its stop.
+ *
+ * The caller is one of the tracer's requests, so the threads stay where they
+ * stopped until process_trace_request_end().  The stop ends in the step that
+ * lets the process go: a tracer that attaches next has to stop it anew.
  */
 int
 process_trace_detach(
@@ -4318,6 +4331,7 @@ process_trace_detach(
 	struct process *tracer)
 {
 	struct process *parent;
+	unsigned long process_irq;
 	unsigned long tree_irq;
 	int error;
 
@@ -4326,6 +4340,7 @@ process_trace_detach(
 		return EINVAL;
 
 	tree_irq = spin_lock_irqsave(&process_tree_lock);
+	process_irq = spin_lock_irqsave(&process->lock);
 
 	/* Rejects a process this caller is not tracing. */
 	if (!process->traced || process->parent != tracer) {
@@ -4340,9 +4355,14 @@ process_trace_detach(
 		/* Puts the displaced parent back. */
 		if (parent != NULL && parent != tracer)
 			trace_reparent_locked(process, parent);
+
+		/* Tells the last request to withdraw what the tracer set on the threads. */
+		process->trace_detached = 1;
+		(void)process_continue_locked(process, 0);
 		error = 0;
 	}
 
+	spin_unlock_irqrestore(&process->lock, process_irq);
 	spin_unlock_irqrestore(&process_tree_lock, tree_irq);
 
 	/* Reports the outcome. */
@@ -4426,9 +4446,30 @@ process_trace_request_end(
 	process->trace_requests--;
 
 	/*
-	 * The last request of a stop that ended wakes the threads held at
-	 * the end of process_stop_current().  A process still stopped is
-	 * left asleep, as the tracer's next request expects it.
+	 * A process let go runs as though it had never been traced.  Stepping
+	 * and debug points last until they are withdrawn, and would trap it to
+	 * death with nobody to catch it.  The last request withdraws them, as
+	 * one that began before the detach may have set them after it.  A new
+	 * tracer can have set nothing yet, and an exiting thread's task may be
+	 * gone.
+	 */
+	if (process->trace_requests == 0 && process->trace_detached) {
+		process->trace_detached = 0;
+		for (thread = process->threads; thread != NULL;
+		     thread = thread->proc_next) {
+			if (thread->exit_committed)
+				continue;
+
+			/* Takes back both of the thread's settings. */
+			(void)hal_task_set_single_step(thread->task, 0);
+			(void)hal_task_set_debug_points(thread->task, NULL, 0);
+		}
+	}
+
+	/*
+	 * The last request of a stop that ended wakes the threads held in
+	 * process_stop_current().  A process still stopped is left asleep,
+	 * as the tracer's next request expects it.
 	 */
 	if (process->trace_requests == 0 && process->state != PROCESS_STOPPED) {
 		for (thread = process->threads; thread != NULL;

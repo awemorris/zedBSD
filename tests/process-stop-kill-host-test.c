@@ -345,6 +345,7 @@ UNUSED_STUB(cwdinfo_clone);
 UNUSED_STUB(filedesc_clone);
 UNUSED_STUB(filedesc_create);
 UNUSED_STUB(filedesc_set_limit);
+UNUSED_STUB(hal_task_set_debug_points);
 UNUSED_STUB(hal_irq_disable);
 UNUSED_STUB(hal_irq_enable);
 UNUSED_STUB(hal_task_destroy);

@@ -455,7 +455,10 @@ test_word_forms(void)
 	CHECK(protect_count == 2);
 }
 
-/* A detach drops the attach's SIGSTOP after the detach and before the resume. */
+/*
+ * A detach drops the attach's SIGSTOP after it let the process go, and leaves
+ * the resume to process_trace_detach() and the end of the request.
+ */
 static void
 test_detach_drops_attach_stop(void)
 {
@@ -463,9 +466,8 @@ test_detach_drops_attach_stop(void)
 
 	world_init();
 	CHECK(kern_ptrace(PT_DETACH, tracee.pid, 0, 0, &result) == 0);
-	CHECK(detach_steps == 3);
-	CHECK(detach_log[0] == 'd' && detach_log[1] == 'p' &&
-	    detach_log[2] == 'c');
+	CHECK(detach_steps == 2);
+	CHECK(detach_log[0] == 'd' && detach_log[1] == 'p');
 }
 
 int

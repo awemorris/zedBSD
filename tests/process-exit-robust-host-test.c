@@ -239,6 +239,7 @@ void kern_test_checkpoint(enum kern_test_checkpoint_id id, void *object)
 	__asm__(".globl " #name "\n" #name ": ud2\n")
 UNUSED_STUB(clock_ticks);
 UNUSED_STUB(clock_ticks_ceil);
+UNUSED_STUB(hal_task_set_debug_points);
 UNUSED_STUB(hal_task_create);
 UNUSED_STUB(hal_task_get_space);
 UNUSED_STUB(sched_add);

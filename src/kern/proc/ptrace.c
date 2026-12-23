@@ -13,10 +13,12 @@
  * Every request here needs the same two things first: that the caller is
  * the one tracing the named process, and that the process has stopped.  A
  * debugger reads and writes a stopped program; letting it do so while the
- * program runs would report registers that were true a moment ago.  Both
- * hold until the request ends: a request holds the process in its stop, so
- * another thread's detach, continue or kill, or a signal from outside,
- * takes effect only after it.
+ * program runs would report registers that were true a moment ago.  The
+ * stop holds until the request ends: after another thread's detach, continue
+ * or kill, or a signal from outside, the process moves only when the request
+ * is done.  That the caller is the tracer is checked only at the start: a
+ * detach takes effect at once, a request already begun still ends as it
+ * would have, and the stepping and debug points it set are then withdrawn.
  *
  * The register sets the hardware layer holds are copied field by field
  * into the ones this system publishes, rather than handed outward: what a
@@ -896,19 +898,13 @@ kern_ptrace(
 	case PT_DETACH:
 		/*
 		 * A process that is let go runs as though it had never been
-		 * traced.  One instruction at a time is a request the
-		 * processor keeps making until it is told otherwise, so it
-		 * is withdrawn from every thread here; left set, it would
-		 * trap the process to death with nobody to catch it.
+		 * traced.  The detach ends its stop, and the end of the last
+		 * request withdraws the stepping and the debug points of
+		 * every thread and lets them move.
 		 */
-		for (thread = process->threads; thread != NULL;
-		     thread = thread->proc_next)
-			(void)hal_task_set_single_step(thread->task, 0);
 		error = process_trace_detach(process, caller);
-		if (error == 0) {
+		if (error == 0)
 			process_trace_drop_attach_stop(process);
-			(void)process_continue(process, 0);
-		}
 		break;
 
 	case PT_CONTINUE:

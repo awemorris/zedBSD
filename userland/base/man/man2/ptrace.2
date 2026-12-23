@@ -28,10 +28,13 @@ Except for these two requests, every request needs that the caller is the
 tracer of
 .I pid
 and that the traced process is stopped.
-Both hold until the request ends.
+Both are checked when the request begins, and the process stays stopped until
+the request ends.
 When another thread of the tracer detaches, continues or kills the process
 meanwhile, or a signal from elsewhere does, the process leaves its stop only
 after every request already begun has ended.
+A detach itself takes effect at once: the requests already begun still end, but
+no new one is accepted.
 .SS Requests
 .TP
 .B PT_TRACE_ME
@@ -59,7 +62,9 @@ that changes it.
 .TP
 .B PT_DETACH
 End the trace.
-The single-stepping of every thread is turned off and the process continues.
+The single-stepping of every thread is turned off, its hardware debug points
+are removed, and the process continues.
+A step or a debug point that another request sets meanwhile is taken back too.
 .TP
 .B PT_CONTINUE
 Resume the process.
