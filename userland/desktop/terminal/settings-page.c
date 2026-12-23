@@ -491,6 +491,7 @@ static void page_say(struct page_message *message, int bad, const char *text);
 static void page_say_typed(struct page_message *message, int bad, int error, const char *before, const char *typed, const char *after);
 static void page_say_reason(struct page_message *message, int error, const char *before, const char *reason, const char *typed);
 static int page_quotes(const char *reason, const char *typed);
+static void page_say_problem(struct page_message *message, const char *before, const char *report);
 static void page_action(struct terminal_window *window, uint32_t action);
 static void page_text_follow(struct terminal_window *window);
 static int page_focused(struct kl_field **field);
@@ -2762,7 +2763,7 @@ page_hosts_save(void)
 	if (page.program->check != NULL) {
 		fresh = terminal_hosts_new_problem(page.program->check, page.program->data, page.hosts_original, page.hosts_original_size, page.hosts_text, page.hosts_size, report, sizeof(report));
 		if (fresh) {
-			page_say_typed(&page.hosts_message, 1, EINVAL, "Not saved: ", report, "");
+			page_say_problem(&page.hosts_message, "Not saved: ", report);
 			page_log("hosts", "save-refused");
 			return;
 		}
@@ -4632,6 +4633,49 @@ page_say_typed(
 	else
 		printf("ZTERM SETTINGS message bad=%d text=%s%s%s\n", bad, before, said, after);
 	fflush(stdout);
+}
+
+/*
+ * Shows a problem the check of ssh_config found, "line N: what: word": the
+ * line and what is wrong are written to the log, the word, which quotes the
+ * file, only as a typed text (page_say_typed).
+ */
+static void
+page_say_problem(
+	struct page_message *message,
+	const char *before,
+	const char *report)
+{
+	char fixed[PAGE_MESSAGE];
+	const char *rest;
+	const char *colon;
+	const char *word;
+	size_t digits;
+	int differs;
+
+	/* The line's number stands before what is wrong. */
+	rest = report;
+	differs = strncmp(report, "line ", 5U);
+	if (differs == 0) {
+		digits = strspn(report + 5, "0123456789");
+		differs = strncmp(report + 5 + digits, ": ", 2U);
+		if (differs == 0)
+			rest = report + 5 + digits + 2;
+	}
+
+	/* The word is after the last ": " of what is wrong; without one there is no word. */
+	word = NULL;
+	for (colon = strstr(rest, ": "); colon != NULL; colon = strstr(colon + 2, ": "))
+		word = colon + 2;
+	if (word == NULL) {
+		(void)snprintf(fixed, sizeof(fixed), "%s%s", before, report);
+		page_say(message, 1, fixed);
+		return;
+	}
+
+	/* Shown whole, logged without the word. */
+	(void)snprintf(fixed, sizeof(fixed), "%s%.*s", before, (int)(word - report), report);
+	page_say_typed(message, 1, EINVAL, fixed, word, "");
 }
 
 /*

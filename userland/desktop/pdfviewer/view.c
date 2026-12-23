@@ -2154,6 +2154,9 @@ ask_password(
 	 */
 	pv_find_bar_close(app);
 
+	/* A Find asked for just before is dropped too, so that no field takes the keys. */
+	app->want_find_focus = 0;
+
 	/* The log the tests read; never the password. */
 	pv_log("PASSWORD asked path=%s wrong=%d", path, wrong);
 }
@@ -2269,7 +2272,7 @@ submit_password(
 
 	/* Opens it with the password; a refusal shows the card again, saying so. */
 	error = open_document(app, path, password);
-	memset(password, 0, sizeof(password));
+	explicit_bzero(password, sizeof(password));
 	if (error != 0)
 		return;
 
