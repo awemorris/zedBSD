@@ -2759,6 +2759,11 @@ shell_touch_round(
 		shell_touch_target(&state->touch, gesture, target.kind, target.x, target.y, target.low_x,
 		    target.high_x, target.low_y, target.high_y, target.width, target.height);
 
+	/* How far the scroller of a glide goes, which the view may only have found on the way. */
+	gesture = shell_touch_gliding(&state->touch);
+	if (gesture != 0U && browser_view_scroll_target(state->view, gesture, &target))
+		shell_touch_range(&state->touch, target.low_x, target.high_x, target.low_y, target.high_y);
+
 	/* The fingers' events (a touch pad's scrolling over a page that does not scroll is the wheel's, which the page's own scripts use). */
 	modifiers = shell_key_modifiers(state->window.modifiers);
 	for (index = 0; index < state->window.touch_count; index++) {

@@ -40,6 +40,10 @@ mutate M2 's/\(void\)__libc_sigaction_nocatch\(signo, &action, NULL\);/(void)sig
 mutate M3 's/if \(caught == 1\)\n\t\t\t\(void\)__libc_sigaction_nocatch/if (caught == 2)\n\t\t\t(void)__libc_sigaction_nocatch/'
 # M4: SETSIGDEF resets nothing.
 mutate M4 's/if \(sigismember\(&attr->sigdefault,/if (0 && sigismember(&attr->sigdefault,/'
+# M5: a descriptor duplicated onto itself keeps FD_CLOEXEC.
+mutate M5 's/a->descriptor == a->new_descriptor/0/'
+# M6: every duplicate has its flags cleared once more.
+mutate M6 's/a->descriptor == a->new_descriptor/1/'
 
 if [ "$survived" -eq 0 ]; then
 	echo "mutations: all killed"

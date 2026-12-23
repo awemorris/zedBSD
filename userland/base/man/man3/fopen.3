@@ -36,12 +36,25 @@ anywhere after the first character opens the file for both reading and writing.
 A
 .B b
 is accepted and ignored.
-The letters
-.BR x ,
+An
+.B x
+with
+.B w
+or
+.B a
+makes the call fail with
+.B EEXIST
+when the file exists already, a symbolic link included, instead of using it; with
+.B r
+it has no effect.
+An
 .B e
-and
+sets
+.B FD_CLOEXEC
+on the descriptor, which closes it when the process runs another program.
+The letter
 .B m
-have no effect.
+has no effect.
 A file that is created gets the permission bits 0666 modified by the process's umask.
 The new stream is fully buffered, except that a stream that can be written and whose descriptor refers to a terminal is line buffered.
 .PP
@@ -66,6 +79,8 @@ is open, nor that it allows the access that
 asks for.
 It does not truncate the file for
 .BR w ,
+has no use for
+.BR x ,
 does not set
 .B O_APPEND
 for
@@ -91,7 +106,9 @@ The stream keeps the descriptor number it had, as when stdin, stdout or stderr i
 The buffering is that of a new stream, as described above.
 .I path
 must not be a null pointer; changing the mode of an open stream alone is not supported.
-If opening fails, the old stream is closed as well.
+If opening fails, which includes an
+.B x
+for a file that exists, the old stream is closed as well.
 .SH RETURN VALUE
 On success a pointer to the stream is returned; for
 .B freopen
@@ -125,7 +142,15 @@ Memory for the stream could not be allocated
 and
 .B freopen
 also fail with the errors of
-.BR open (2).
+.BR open (2),
+and
+.B fdopen
+with an
+.B e
+in
+.I mode
+with those of
+.BR fcntl (2).
 .B fdopen
 does not set
 .I errno
@@ -137,6 +162,11 @@ and
 are C89.
 .B fdopen
 is POSIX.1-2001.
+The letter
+.B x
+with
+.B w
+is C11.
 .SH NOTES
 .B fopen
 does not enforce

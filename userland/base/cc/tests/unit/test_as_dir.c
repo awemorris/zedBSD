@@ -832,20 +832,20 @@ run_symbol_index(
 static void
 test_dir_section_group(void)
 {
-	/* The sections: 0 null, 1 .text, 2 .data, 3 .bss, 4 .text.f, 5 its group, 6 .text.g. */
+	/* The sections: 0 null, 1 .text, 2 .data, 3 .bss, 4 the group, 5 .text.f, 6 .text.g. */
 	static const unsigned char group_little[] = {
 		0x01, 0x00, 0x00, 0x00,
-		0x04, 0x00, 0x00, 0x00,
+		0x05, 0x00, 0x00, 0x00,
 		0x06, 0x00, 0x00, 0x00
 	};
 	static const unsigned char group_big[] = {
 		0x00, 0x00, 0x00, 0x01,
-		0x00, 0x00, 0x00, 0x04,
+		0x00, 0x00, 0x00, 0x05,
 		0x00, 0x00, 0x00, 0x06
 	};
 	static const unsigned char group_plain[] = {
 		0x00, 0x00, 0x00, 0x00,
-		0x04, 0x00, 0x00, 0x00
+		0x05, 0x00, 0x00, 0x00
 	};
 	static const char *const source =
 		".section .text.f,\"axG\",@progbits,sig,comdat\n"
@@ -865,7 +865,7 @@ test_dir_section_group(void)
 	run_cpu(&result, &zc_target_i386, "#", source);
 	CHECK_I64(result.status, 0);
 	CHECK_U64(result.obj.sections.count, 7);
-	group = zc_obj_section_at(&result.obj, 5);
+	group = zc_obj_section_at(&result.obj, 4);
 	CHECK_STR(group->name, ".group");
 	CHECK_U64(group->type, ZC_SHT_GROUP);
 	CHECK_U64(group->flags, 0);
@@ -880,17 +880,17 @@ test_dir_section_group(void)
 	sig_index = run_symbol_index(&result, "sig");
 	CHECK(sig_index != ZC_OBJ_NONE);
 	CHECK_U64(group->info, sig_index);
-	expect_symbol(&result, "sig", ZC_STB_GLOBAL, ZC_STT_FUNC, ZC_STV_HIDDEN, 4, 0, 0);
+	expect_symbol(&result, "sig", ZC_STB_GLOBAL, ZC_STT_FUNC, ZC_STV_HIDDEN, 5, 0, 0);
 
 	/* Each member names the group and carries the group flag; the text section outside the group does not. */
-	member = zc_obj_section_at(&result.obj, 4);
+	member = zc_obj_section_at(&result.obj, 5);
 	CHECK_STR(member->name, ".text.f");
 	CHECK_U64(member->flags, ZC_SHF_ALLOC | ZC_SHF_EXECINSTR | ZC_SHF_GROUP);
-	CHECK_U64(member->group, 5);
+	CHECK_U64(member->group, 4);
 	member = zc_obj_section_at(&result.obj, 6);
 	CHECK_STR(member->name, ".text.g");
 	CHECK_U64(member->flags, ZC_SHF_ALLOC | ZC_SHF_EXECINSTR | ZC_SHF_GROUP);
-	CHECK_U64(member->group, 5);
+	CHECK_U64(member->group, 4);
 	member = zc_obj_section_at(&result.obj, 1);
 	CHECK_U64(member->flags, ZC_SHF_ALLOC | ZC_SHF_EXECINSTR);
 	CHECK_U64(member->group, ZC_OBJ_NONE);
@@ -901,7 +901,7 @@ test_dir_section_group(void)
 	for (index = 1; index < result.obj.symbols.count; index++) {
 		if (zc_obj_symbol_at(&result.obj, index)->type == ZC_STT_SECTION)
 			section_symbols++;
-		if (zc_obj_symbol_at(&result.obj, index)->section == 5)
+		if (zc_obj_symbol_at(&result.obj, index)->section == 4)
 			sections_of_group++;
 	}
 	CHECK_U64(section_symbols, 5);
@@ -911,7 +911,7 @@ test_dir_section_group(void)
 	/* On a big-endian target the words are big-endian. */
 	run_cpu(&result, &zc_target_ppc32, "#", source);
 	CHECK_I64(result.status, 0);
-	group = zc_obj_section_at(&result.obj, 5);
+	group = zc_obj_section_at(&result.obj, 4);
 	CHECK_U64(group->type, ZC_SHT_GROUP);
 	CHECK_U64(group->size, 12);
 	CHECK_MEM(group->data.data, group_big, 12);
@@ -923,31 +923,31 @@ test_dir_section_group(void)
 		".section .text.f,\"axG\",@progbits,plain\n"
 		"t.nop\n");
 	CHECK_I64(result.status, 0);
-	group = zc_obj_section_at(&result.obj, 5);
+	group = zc_obj_section_at(&result.obj, 4);
 	CHECK_U64(group->type, ZC_SHT_GROUP);
 	CHECK_U64(group->size, 8);
 	CHECK_MEM(group->data.data, group_plain, 8);
-	/* The signature was never defined: it is an undefined global symbol of the object. */
-	expect_symbol(&result, "plain", ZC_STB_GLOBAL, ZC_STT_NOTYPE, ZC_STV_DEFAULT, ZC_OBJ_UNDEF, 0, 0);
+	/* The signature is only the group's name: it is a local symbol of the group's section. */
+	expect_symbol(&result, "plain", ZC_STB_LOCAL, ZC_STT_NOTYPE, ZC_STV_DEFAULT, 4, 0, 0);
 	CHECK_U64(group->info, run_symbol_index(&result, "plain"));
 	run_free(&result);
 
-	/* Two groups make two group sections, each with its own signature and members; a group section comes right after the first section of it. */
+	/* Two groups make two group sections, each with its own signature and members; a group section comes right before the first section of it. */
 	run_cpu(&result, &zc_target_i386, "#",
 		".section .a,\"axG\",@progbits,ga,comdat\nga:\nt.nop\n"
 		".section .b,\"axG\",@progbits,gb,comdat\ngb:\nt.nop\n"
 		".section .c,\"axG\",@progbits,ga,comdat\nt.nop\n");
 	CHECK_I64(result.status, 0);
 	CHECK_U64(result.obj.sections.count, 9);
-	CHECK_U64(zc_obj_section_at(&result.obj, 4)->group, 5);
-	CHECK_U64(zc_obj_section_at(&result.obj, 6)->group, 7);
-	CHECK_U64(zc_obj_section_at(&result.obj, 8)->group, 5);
-	CHECK_U64(zc_obj_section_at(&result.obj, 5)->type, ZC_SHT_GROUP);
-	CHECK_U64(zc_obj_section_at(&result.obj, 7)->type, ZC_SHT_GROUP);
-	CHECK_U64(zc_obj_section_at(&result.obj, 5)->info, run_symbol_index(&result, "ga"));
-	CHECK_U64(zc_obj_section_at(&result.obj, 7)->info, run_symbol_index(&result, "gb"));
-	CHECK_U64(zc_obj_section_at(&result.obj, 5)->size, 12);
-	CHECK_U64(zc_obj_section_at(&result.obj, 7)->size, 8);
+	CHECK_U64(zc_obj_section_at(&result.obj, 5)->group, 4);
+	CHECK_U64(zc_obj_section_at(&result.obj, 7)->group, 6);
+	CHECK_U64(zc_obj_section_at(&result.obj, 8)->group, 4);
+	CHECK_U64(zc_obj_section_at(&result.obj, 4)->type, ZC_SHT_GROUP);
+	CHECK_U64(zc_obj_section_at(&result.obj, 6)->type, ZC_SHT_GROUP);
+	CHECK_U64(zc_obj_section_at(&result.obj, 4)->info, run_symbol_index(&result, "ga"));
+	CHECK_U64(zc_obj_section_at(&result.obj, 6)->info, run_symbol_index(&result, "gb"));
+	CHECK_U64(zc_obj_section_at(&result.obj, 4)->size, 12);
+	CHECK_U64(zc_obj_section_at(&result.obj, 6)->size, 8);
 	run_free(&result);
 }
 
@@ -962,7 +962,7 @@ test_dir_section_group_forms(void)
 	run_cpu(&result, &zc_target_i386, "#", ".section .rodata.s,\"aMSG\",@progbits,1,sg,comdat\n.byte 0\n");
 	CHECK_I64(result.status, 0);
 	expect_section(&result, ".rodata.s", ZC_SHT_PROGBITS, ZC_SHF_ALLOC | ZC_SHF_MERGE | ZC_SHF_STRINGS | ZC_SHF_GROUP, 1);
-	group = zc_obj_section_at(&result.obj, 5);
+	group = zc_obj_section_at(&result.obj, 4);
 	CHECK_U64(group->type, ZC_SHT_GROUP);
 	CHECK_U64(group->size, 8);
 	run_free(&result);
@@ -970,7 +970,7 @@ test_dir_section_group_forms(void)
 	/* .pushsection takes the same form. */
 	run_cpu(&result, &zc_target_i386, "#", ".pushsection .text.p,\"axG\",@progbits,pg,comdat\n.popsection\n");
 	CHECK_I64(result.status, 0);
-	CHECK_U64(zc_obj_section_at(&result.obj, 4)->group, 5);
+	CHECK_U64(zc_obj_section_at(&result.obj, 5)->group, 4);
 	run_free(&result);
 
 	/* A quoted group name is a name too. */
@@ -982,8 +982,88 @@ test_dir_section_group_forms(void)
 	/* The mistakes. */
 	expect_failure(".section .x,\"axG\",@progbits\n", "needs the name of a group");
 	expect_failure(".section .x,\"axG\",@progbits,g,other\n", "unknown group option");
-	expect_failure(".section .x,\"axG\",@progbits,g,comdat\n.section .x,\"axG\",@progbits,h,comdat\n", "already in another group");
+	expect_failure(".section .x,\"axG\",@progbits,g,comdat\n.section .x,\"aG\",@progbits,g,comdat\n", "section flags changed");
+	expect_failure(".section .x,\"axG\",@progbits,.Lg,comdat\n.long .Lg\n", "undefined local label");
 	expect_failure(".section .x,\"aMG\",@progbits\n", "needs an entry size");
+}
+
+/* Checks that sections of one name in different groups, and in none, are different sections. */
+static void
+test_dir_section_group_names(void)
+{
+	static const unsigned char in_ga[] = { 1, 4 };
+	static const unsigned char in_gb[] = { 2, 6 };
+	static const unsigned char alone[] = { 3, 5 };
+	struct run result;
+	const struct zc_obj_section *section;
+
+	/* The sections: 4 the group ga, 5 its .x, 6 the group gb, 7 its .x, 8 the .x of no group, which a name without flags means. */
+	run_cpu(&result, &zc_target_i386, "#",
+		".section .x,\"axG\",@progbits,ga,comdat\n.byte 1\n"
+		".section .x,\"axG\",@progbits,gb,comdat\n.byte 2\n"
+		".section .x,\"ax\",@progbits\n.byte 3\n"
+		".section .x,\"axG\",@progbits,ga,comdat\n.byte 4\n"
+		".section .x\n.byte 5\n"
+		".pushsection .x,\"axG\",@progbits,gb,comdat\n.byte 6\n.popsection\n");
+	CHECK_I64(result.status, 0);
+	CHECK_U64(result.obj.sections.count, 9);
+	if (result.status != 0 || result.obj.sections.count != 9) {
+		run_free(&result);
+		return;
+	}
+
+	/* Each has its own bytes and its own group. */
+	section = zc_obj_section_at(&result.obj, 5);
+	CHECK_STR(section->name, ".x");
+	CHECK_U64(section->group, 4);
+	CHECK_U64(section->data.length, sizeof(in_ga));
+	CHECK_MEM(section->data.data, in_ga, sizeof(in_ga));
+	section = zc_obj_section_at(&result.obj, 7);
+	CHECK_STR(section->name, ".x");
+	CHECK_U64(section->group, 6);
+	CHECK_U64(section->data.length, sizeof(in_gb));
+	CHECK_MEM(section->data.data, in_gb, sizeof(in_gb));
+	section = zc_obj_section_at(&result.obj, 8);
+	CHECK_STR(section->name, ".x");
+	CHECK_U64(section->group, ZC_OBJ_NONE);
+	CHECK_U64(section->data.length, sizeof(alone));
+	CHECK_MEM(section->data.data, alone, sizeof(alone));
+
+	/* Each signature is a local symbol of its own group. */
+	expect_symbol(&result, "ga", ZC_STB_LOCAL, ZC_STT_NOTYPE, ZC_STV_DEFAULT, 4, 0, 0);
+	expect_symbol(&result, "gb", ZC_STB_LOCAL, ZC_STT_NOTYPE, ZC_STV_DEFAULT, 6, 0, 0);
+	run_free(&result);
+}
+
+/* Checks what becomes of a signature that the text also names elsewhere. */
+static void
+test_dir_section_group_signatures(void)
+{
+	struct run result;
+
+	/* One that the text uses is a symbol of another file. */
+	run_cpu(&result, &zc_target_i386, "#", ".section .x,\"axG\",@progbits,g,comdat\n.long g\n");
+	CHECK_I64(result.status, 0);
+	expect_symbol(&result, "g", ZC_STB_GLOBAL, ZC_STT_NOTYPE, ZC_STV_DEFAULT, ZC_OBJ_UNDEF, 0, 0);
+	run_free(&result);
+
+	/* So is one that is declared weak. */
+	run_cpu(&result, &zc_target_i386, "#", ".section .x,\"axG\",@progbits,g,comdat\n.weak g\n");
+	CHECK_I64(result.status, 0);
+	expect_symbol(&result, "g", ZC_STB_WEAK, ZC_STT_NOTYPE, ZC_STV_DEFAULT, ZC_OBJ_UNDEF, 0, 0);
+	run_free(&result);
+
+	/* One that the text defines keeps its place, a temporary name too. */
+	run_cpu(&result, &zc_target_i386, "#", ".section .x,\"axG\",@progbits,.Lg,comdat\n.byte 1\n.Lg:\n");
+	CHECK_I64(result.status, 0);
+	expect_symbol(&result, ".Lg", ZC_STB_LOCAL, ZC_STT_NOTYPE, ZC_STV_DEFAULT, 5, 1, 0);
+	run_free(&result);
+
+	/* A temporary name that nothing defines is the group's name like any other. */
+	run_cpu(&result, &zc_target_i386, "#", ".section .x,\"axG\",@progbits,.Lg,comdat\n.byte 1\n");
+	CHECK_I64(result.status, 0);
+	expect_symbol(&result, ".Lg", ZC_STB_LOCAL, ZC_STT_NOTYPE, ZC_STV_DEFAULT, 4, 0, 0);
+	run_free(&result);
 }
 
 /* Checks dir strings. */
@@ -1634,6 +1714,8 @@ main(void)
 	test_dir_word_two_bytes();
 	test_dir_section_group();
 	test_dir_section_group_forms();
+	test_dir_section_group_names();
+	test_dir_section_group_signatures();
 	test_dir_strings();
 	test_dir_space();
 	test_dir_org();

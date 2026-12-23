@@ -10,6 +10,7 @@
  */
 
 #include "userland/base/common/archive.h"
+#include "userland/base/cc/lib/zc_args.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -23,6 +24,7 @@
 
 static const char *program = "ar";
 
+static int run_ar(int argc, char **argv);
 static void usage(void);
 static void error_path(const char *path);
 static int selected(const struct archive_member *member, int argc, char **argv);
@@ -45,6 +47,33 @@ static void make_deterministic(struct archive_file *archive);
  */
 int
 main(
+	int argc,
+	char **argv)
+{
+	struct zc_args args;
+	char message[1024];
+	int status;
+
+	/* The @file arguments are read before anything is made of the words. */
+	status = zc_args_expand(&args, argc, argv, message, sizeof(message));
+	if (status != 0) {
+		fprintf(stderr, "%s: %s\n", program, message);
+
+		/* Reports operation failure. */
+		return 1;
+	}
+
+	/* Runs the command on the arguments. */
+	status = run_ar(args.count, args.values);
+	zc_args_free(&args);
+
+	/* Reports the status of the command. */
+	return status;
+}
+
+/* Runs the command on the arguments with their files read: the exit status. */
+static int
+run_ar(
 	int argc,
 	char **argv)
 {

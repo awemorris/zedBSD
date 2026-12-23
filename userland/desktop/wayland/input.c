@@ -1058,8 +1058,8 @@ apply_touchpad_actions(
 			activity = 1;
 			break;
 		case KWL_TOUCHPAD_SCROLL:
-			/* Two fingers' scrolling goes nowhere while the admin dialog shows (admin-ask.c). */
-			held = kwl_admin_ask_holds(server);
+			/* Two fingers' scrolling goes nowhere while a system dialog holds the input (system-dialog.c). */
+			held = kwl_system_dialog_holds(server);
 			if (held)
 				break;
 
@@ -1082,8 +1082,8 @@ apply_touchpad_actions(
 			activity = 1;
 			break;
 		case KWL_TOUCHPAD_GESTURE:
-			/* A gesture is nothing's while the admin dialog shows (admin-ask.c). */
-			held = kwl_admin_ask_holds(server);
+			/* A gesture is nothing's while a system dialog holds the input (system-dialog.c). */
+			held = kwl_system_dialog_holds(server);
 			if (held)
 				break;
 

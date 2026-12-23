@@ -1300,6 +1300,7 @@ static void cascade_gauge_size(const struct dom_element *element, struct css_sty
 static int cascade_decorates(int property);
 static int cascade_author_decorates(const struct css_style *style, const struct cascade_match *matches, size_t count);
 static int cascade_compute_painted(struct css_engine *engine, struct dom_element *element, const struct css_style *parent, struct css_style *style, int pseudo);
+static void cascade_blockify_part(struct css_style *style);
 static void cascade_inlinify(struct css_style *style);
 static int cascade_decoration_stops(const struct dom_element *element, const struct css_style *style, const struct css_style *parent, int pseudo);
 static size_t cascade_sheet_trees(struct dom_element *element, const struct dom_node **trees);
@@ -6211,6 +6212,11 @@ cascade_compute(
 	 */
 	cascade_effects_color(engine, style);
 
+	/* A part of a table that floats or is out of the flow is a block, no part of the table (it goes into an anonymous cell, or stays out of the flow). */
+	if (parent != NULL && (style->float_side != CSS_FLOAT_NONE || style->position == CSS_POSITION_ABSOLUTE ||
+	    style->position == CSS_POSITION_FIXED))
+		cascade_blockify_part(style);
+
 	/* The writing mode of a table's row groups, rows and columns is the table's (and so is their direction in a vertical table, whose columns the table orders). */
 	if (parent != NULL && (style->display == CSS_DISPLAY_TABLE_ROW || style->display == CSS_DISPLAY_TABLE_ROW_GROUP ||
 	    style->display == CSS_DISPLAY_TABLE_COLUMN)) {
@@ -6314,6 +6320,29 @@ cascade_compute(
 
 	/* Succeeded: the style is computed. */
 	return 0;
+}
+
+/*
+ * Turns the display of a part of a table into block, as that of a float or a box out of the flow is; the inline-level
+ * kinds are left to the layout, which makes such a box a block itself.
+ * https://drafts.csswg.org/css2/#dis-pos-flo
+ */
+static void
+cascade_blockify_part(
+	struct css_style *style)
+{
+	/* The kinds only a table, a row group or a row holds. */
+	switch (style->display) {
+	case CSS_DISPLAY_TABLE_ROW_GROUP:
+	case CSS_DISPLAY_TABLE_ROW:
+	case CSS_DISPLAY_TABLE_CELL:
+	case CSS_DISPLAY_TABLE_CAPTION:
+	case CSS_DISPLAY_TABLE_COLUMN:
+		style->display = CSS_DISPLAY_BLOCK;
+		break;
+	default:
+		break;
+	}
 }
 
 /* Turns a block-level display into the inline-level one of its kind (CSS Display 3; the parts of a table stay as they are). */

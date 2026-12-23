@@ -79,6 +79,7 @@
 #include "lock-clock.h"
 #include "lock-key.h"
 #include "lock-keypad.h"
+#include "lock-keypad-draw.h"
 #include "lock-swipe.h"
 
 #include "userland/desktop/wayland/backend/keiland-backend.h"
@@ -412,7 +413,6 @@ static void greeter_erase(void);
 static int greeter_keypad_wanted(void);
 static void greeter_lock_tell(struct kwl_server *server);
 static int greeter_field_wanted(void);
-static void greeter_draw_keypad(struct kwl_server *server, struct kwl_list *command, const struct greeter_layout *layout);
 static void greeter_keypad_press(struct kwl_server *server, const struct greeter_layout *layout, unsigned index);
 static void greeter_type_character(struct kwl_server *server, char character);
 static int greeter_key_listening(struct kwl_server *server);
@@ -1446,7 +1446,7 @@ greeter_draw_card(
 
 	/* The password field and Log In (or what the security key's mode says in their place), and the PIN's keypad under them. */
 	greeter_draw_field(server, command, layout);
-	greeter_draw_keypad(server, command, layout);
+	kwl_keypad_draw(server, command, &greeter_keypad, layout->keys, layout->key_count, 1.0f);
 
 	/* The line under the field: a wrong password, or the wait for the answer (said in the field's place in the key's mode). */
 	baseline = layout->message;
@@ -2667,40 +2667,6 @@ greeter_field_wanted(void)
 	return 1;
 }
 
-/* Draws the PIN's keypad under the field: each key frosted, lighter under the pointer. */
-static void
-greeter_draw_keypad(
-	struct kwl_server *server,
-	struct kwl_list *command,
-	const struct greeter_layout *layout)
-{
-	static const float key_color[4] = { 1.0f, 1.0f, 1.0f, 0.62f };
-	static const float key_lit[4] = { 1.0f, 1.0f, 1.0f, 0.86f };
-	static const float key_mark[4] = { 0.86f, 0.91f, 1.0f, 0.86f };
-	static const float ink[4] = { 0.10f, 0.14f, 0.22f, 1.0f };
-	const struct kwl_keypad_key *key;
-	const float *color;
-	size_t index;
-	int inside;
-
-	/* Each key: its face, then its label. */
-	for (index = 0U; index < layout->key_count; index++) {
-		/* Lighter under the pointer; Shift tinted while it holds. */
-		key = &layout->keys[index];
-		inside = greeter_inside(key->rect, server->pointer_x, server->pointer_y);
-		color = key_color;
-		if (inside)
-			color = key_lit;
-		if (key->action == KWL_KEYPAD_SHIFT && greeter_keypad.upper != 0U)
-			color = key_mark;
-		glass_draw_solid(server, command, (float)key->rect[0], (float)key->rect[1], (float)key->rect[2], (float)key->rect[3], 8.0f, color);
-
-		/* Its label, in the middle. */
-		greeter_draw_centered(server, command, SIZE_TITLE, key->rect[0] + key->rect[2] / 2, key->rect[1] + key->rect[3] / 2 + 6, key->label,
-		    key->rect[2] - 4, ink);
-	}
-}
-
 /* Acts on a press of the keypad's key at index: a character typed, one erased, the PIN sent, or the keypad changed. */
 static void
 greeter_keypad_press(
@@ -2715,11 +2681,11 @@ greeter_keypad_press(
 	if (index >= layout->key_count || greeter_waiting)
 		return;
 
-	/* What the key does (the letters or the digits laid out again are logged for the tests' pointer). */
+	/* What the key does (another face laid out is logged for the tests' pointer). */
 	action = kwl_keypad_press(&greeter_keypad, &layout->keys[index], &character);
 	server->dirty = 1;
 	printf("KWL GREETER keypad press action=%d\n", (int)action);
-	if (action == KWL_KEYPAD_LETTERS || action == KWL_KEYPAD_DIGITS)
+	if (action == KWL_KEYPAD_LETTERS || action == KWL_KEYPAD_DIGITS || action == KWL_KEYPAD_SYMBOLS || action == KWL_KEYPAD_MORE)
 		greeter_keypad_log(server);
 
 	/* A character, Backspace, or Enter. */
@@ -3052,7 +3018,7 @@ greeter_keypad_log(
 
 	/* The first key and the last; the styles under the keypad. */
 	last = &layout.keys[layout.key_count - 1U];
-	printf("KWL GREETER keypad keys=%zu letters=%u x=%d y=%d right=%d bottom=%d\n", layout.key_count, greeter_keypad.letters, layout.keys[0].rect[0],
+	printf("KWL GREETER keypad keys=%zu face=%u x=%d y=%d right=%d bottom=%d\n", layout.key_count, (unsigned)greeter_keypad.face, layout.keys[0].rect[0],
 	    layout.keys[0].rect[1], last->rect[0] + last->rect[2], last->rect[1] + last->rect[3]);
 	greeter_places_log(&layout);
 }

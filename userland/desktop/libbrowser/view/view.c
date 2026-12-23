@@ -140,6 +140,13 @@
 #define VIEW_SCROLL_TOP		0
 #define VIEW_SCROLL_BOTTOM	1
 
+/*
+ * How long a frame of another agent has to say whether something in it moves for the program's scroll gesture before the
+ * page's scroll is the gesture's, in nanoseconds (shorter than the program waits for the view: a frame whose thread is busy
+ * must not let the program take the question for the page's own).
+ */
+#define VIEW_SCROLL_FRAME_NS	100000000U
+
 /* How the document being fetched is read: no head yet, a head whose document may be read as it comes, being parsed as it comes, or read whole at its end. */
 #define VIEW_ARRIVAL_AWAITED	0
 #define VIEW_ARRIVAL_HEAD	1
@@ -455,6 +462,19 @@ struct browser_view {
 	unsigned touch_frame_next;
 	struct view_scroll_answer scroll_answers[VIEW_SCROLL_ANSWERS];
 	unsigned scroll_answer_next;
+	/*
+	 * The program's scroll gesture whose beginning a frame of another agent is asked about: the frame (0: none is), the
+	 * gesture, when the answer is waited for no longer (wb_os_monotonic_ns) and its beginning; and whether an answer was
+	 * kept that the program was not given yet.
+	 */
+	uint64_t scroll_frame;
+	uint32_t scroll_frame_gesture;
+	uint64_t scroll_frame_until;
+	int scroll_frame_answered;
+	float scroll_begin_x;
+	float scroll_begin_y;
+	float scroll_begin_dx;
+	float scroll_begin_dy;
 	float press_x;
 	float press_y;
 	/* The mouse's last press (its button, modifiers, place and time), the count of the clicks in a row it made, and the count the press or release under way tells the page. */
@@ -686,6 +706,11 @@ static uint64_t view_route_at(struct browser_view *view, uint64_t frame, float x
 static const struct paint_item *view_route_frame_item(const struct paint_list *list, uint64_t frame);
 static int view_route_page_hits(struct browser_view *view, float x, float y, uint64_t frame);
 static int view_route_pointer(struct browser_view *view, float x, float y, const char *type, int button, uint32_t modifiers, float delta_x, float delta_y, int held, uint32_t contact);
+static int view_scroll_choose(struct browser_view *view, uint32_t gesture, float x, float y, float dx, float dy, int framed);
+static void view_scroll_answer_keep(struct browser_view *view, uint32_t gesture, const struct browser_scroll_target *target);
+static int view_scroll_frame_begin(struct browser_view *view, uint32_t gesture, float x, float y, float dx, float dy);
+static void view_scroll_frame_forget(struct browser_view *view);
+static struct view_remotes *view_scroll_remotes(const struct browser_view *view);
 static void view_route_leave(struct browser_view *view, float x, float y);
 static void view_route_over(struct browser_view *view, float x, float y, uint32_t modifiers);
 static void view_gpu_close(struct browser_view *view);
@@ -2940,7 +2965,8 @@ browser_view_touch_actions_used(
 
 /*
  * The program's scroll gesture begins at a place of the view toward a distance: the innermost scroller under it that
- * can move that way is the gesture's (the page's own when none can), and the answer is kept for the program.
+ * can move that way is the gesture's (the page's own when none can), and the answer is kept for the program.  Over a
+ * frame of another agent the frame is asked first, and the answer is kept once it has said.
  */
 int
 browser_view_scroll_begin(
@@ -2951,17 +2977,7 @@ browser_view_scroll_begin(
 	float dx,
 	float dy)
 {
-	struct view_scroll_answer *answer;
-	struct page_scroll_state state;
-	struct page_pointer pointer;
-	struct dom_node *node;
-	struct dom_node *scroller;
-	struct dom_node *target;
-	struct page_pointer frame_pointer;
-	int offset_x;
-	int offset_y;
-	int blank;
-	int held;
+	int asked;
 	int error;
 
 	/* A view of its own threads: the program's thread only queues it. */
@@ -2970,8 +2986,46 @@ browser_view_scroll_begin(
 	if (view_front_window(view))
 		return view_front_scroll_gesture(view, 0, gesture, x, y, dx, dy);
 
-	/* The page's clock first. */
+	/* The page's clock first; a gesture a frame still has is over. */
 	view_page_time_sync(view);
+	view_scroll_frame_forget(view);
+	if (view->front != NULL)
+		view_remotes_scroll_drop(view_scroll_remotes(view), 0, 0U);
+
+	/* The frame of another agent there, or the page. */
+	asked = view_scroll_frame_begin(view, gesture, x, y, dx, dy);
+	if (asked)
+		return 0;
+	error = view_scroll_choose(view, gesture, x, y, dx, dy, 0);
+	return error;
+}
+
+/*
+ * Chooses the scroller of the program's scroll gesture in the view's own page, and keeps the answer: the innermost one
+ * under the place that can move toward the distance, or the page's own.  framed says that a frame of another agent there
+ * had the choice first, so that the page's own scroll may be the page's to stop.
+ */
+static int
+view_scroll_choose(
+	struct browser_view *view,
+	uint32_t gesture,
+	float x,
+	float y,
+	float dx,
+	float dy,
+	int framed)
+{
+	struct browser_scroll_target answer;
+	struct page_scroll_state state;
+	struct page_pointer pointer;
+	struct dom_node *node;
+	struct dom_node *scroller;
+	struct dom_node *target;
+	int offset_x;
+	int offset_y;
+	int blank;
+	int held;
+	int error;
 
 	/* The scroller under the place, on the page as it is now (none: the page's own). */
 	scroller = NULL;
@@ -2993,7 +3047,7 @@ browser_view_scroll_begin(
 
 				/* The page's own scroll may still be the page's to stop: a wheel over a frame of another agent, or one a listener may cancel. */
 				if (scroller == NULL) {
-					if (view_route_at(view, 0, x, y, &frame_pointer) != 0) {
+					if (framed) {
 						held = 1;
 					} else if (!blank && target != NULL) {
 						held = target->document != view->page->document || bind_wheel_held(page_input_window(view->page, target), target);
@@ -3005,26 +3059,182 @@ browser_view_scroll_begin(
 		view->page->scroll_gesture = gesture;
 	}
 
-	/* The answer, kept in the ring (the oldest goes). */
-	answer = &view->scroll_answers[view->scroll_answer_next % VIEW_SCROLL_ANSWERS];
-	memset(answer, 0, sizeof(*answer));
-	answer->gesture = gesture;
-	answer->target.kind = BROWSER_SCROLL_TARGET_PAGE;
+	/* The answer. */
+	memset(&answer, 0, sizeof(answer));
+	answer.kind = BROWSER_SCROLL_TARGET_PAGE;
 	if (scroller == NULL && held)
-		answer->target.kind = BROWSER_SCROLL_TARGET_HELD;
+		answer.kind = BROWSER_SCROLL_TARGET_HELD;
 	if (scroller != NULL) {
-		answer->target.kind = BROWSER_SCROLL_TARGET_INNER;
-		answer->target.x = state.x;
-		answer->target.y = state.y;
-		answer->target.low_x = state.low_x;
-		answer->target.high_x = state.high_x;
-		answer->target.low_y = state.low_y;
-		answer->target.high_y = state.high_y;
-		answer->target.width = state.width;
-		answer->target.height = state.height;
+		answer.kind = BROWSER_SCROLL_TARGET_INNER;
+		answer.x = state.x;
+		answer.y = state.y;
+		answer.low_x = state.low_x;
+		answer.high_x = state.high_x;
+		answer.low_y = state.low_y;
+		answer.high_y = state.high_y;
+		answer.width = state.width;
+		answer.height = state.height;
 	}
-	view->scroll_answer_next++;
+	view_scroll_answer_keep(view, gesture, &answer);
 	return error;
+}
+
+/* Keeps the view's answer for the program's scroll gesture (the oldest of the ring goes). */
+static void
+view_scroll_answer_keep(
+	struct browser_view *view,
+	uint32_t gesture,
+	const struct browser_scroll_target *target)
+{
+	struct view_scroll_answer *answer;
+
+	answer = &view->scroll_answers[view->scroll_answer_next % VIEW_SCROLL_ANSWERS];
+	answer->gesture = gesture;
+	answer->target = *target;
+	view->scroll_answer_next++;
+}
+
+/* Asks the frame of another agent at a place whether something in it moves for the program's scroll gesture: 1 when it was asked, 0 without one that can be. */
+static int
+view_scroll_frame_begin(
+	struct browser_view *view,
+	uint32_t gesture,
+	float x,
+	float y,
+	float dx,
+	float dy)
+{
+	struct page_pointer pointer;
+	uint64_t frame;
+	int error;
+
+	/* The frame there, which gets the place in its viewport. */
+	frame = view_route_at(view, 0, x, y, &pointer);
+	if (frame == 0)
+		return 0;
+	pointer.delta_x = (double)dx;
+	pointer.delta_y = (double)dy;
+	error = view_remotes_scroll_ask(view_scroll_remotes(view), frame, gesture, &pointer);
+	if (error == ENOENT)
+		return 0;
+
+	/* What the page's scroller would be chosen by, should the frame have none; one too busy to be asked is answered for at once. */
+	view->scroll_frame = frame;
+	view->scroll_frame_gesture = gesture;
+	view->scroll_frame_until = wb_os_monotonic_ns();
+	if (error == 0)
+		view->scroll_frame_until += VIEW_SCROLL_FRAME_NS;
+	view->scroll_begin_x = x;
+	view->scroll_begin_y = y;
+	view->scroll_begin_dx = dx;
+	view->scroll_begin_dy = dy;
+	return 1;
+}
+
+/* Stops waiting for the answer of the frame of another agent asked about the program's scroll gesture, if one is: it lets go of what it chose. */
+static void
+view_scroll_frame_forget(
+	struct browser_view *view)
+{
+	if (view->scroll_frame == 0)
+		return;
+	view_remotes_scroll_drop(view_scroll_remotes(view), view->scroll_frame, view->scroll_frame_gesture);
+	view->scroll_frame = 0;
+}
+
+/* The frames of other agents of a view of its own threads (any thread). */
+static struct view_remotes *
+view_scroll_remotes(
+	const struct browser_view *view)
+{
+	return view_frames_remotes(view_front_frames(view->front));
+}
+
+/*
+ * Takes a frame's answer for the program's scroll gesture: a scroller in it is the gesture's, which the program is told
+ * nothing of but that it is there (the frame keeps it in its range); with none, the page chooses among those around the frame.
+ */
+void
+view_scroll_answered(
+	struct browser_view *view,
+	uint32_t gesture,
+	int moves)
+{
+	struct browser_scroll_target answer;
+	uint64_t frame;
+
+	/* An answer for a gesture that is over, or answered for since, is late. */
+	if (view->scroll_frame == 0 || view->scroll_frame_gesture != gesture)
+		return;
+	frame = view->scroll_frame;
+	view->scroll_frame = 0;
+	view->scroll_frame_answered = 1;
+	if (!moves) {
+		(void)view_scroll_choose(view, gesture, view->scroll_begin_x, view->scroll_begin_y, view->scroll_begin_dx, view->scroll_begin_dy, 1);
+		return;
+	}
+
+	/* A scroller that goes any way, from where it is; the page has none for the gesture. */
+	if (view->page != NULL) {
+		view->page->scroll_latch = NULL;
+		view->page->scroll_gesture = 0U;
+	}
+	memset(&answer, 0, sizeof(answer));
+	answer.kind = BROWSER_SCROLL_TARGET_INNER;
+	answer.low_x = -VIEW_REMOTE_SCROLL_RANGE;
+	answer.high_x = VIEW_REMOTE_SCROLL_RANGE;
+	answer.low_y = -VIEW_REMOTE_SCROLL_RANGE;
+	answer.high_y = VIEW_REMOTE_SCROLL_RANGE;
+	answer.width = (double)view->width;
+	answer.height = (double)view->height;
+
+	/* The gesture is the frame's before the program hears of it: what the program does with it since goes to the frame alone. */
+	view_remotes_scroll_hold(view_scroll_remotes(view), frame, gesture, &answer);
+	view_scroll_answer_keep(view, gesture, &answer);
+}
+
+/*
+ * Answers for a frame that did not say in time whether something in it moves for the program's scroll gesture: the gesture
+ * is the page's.  Reports whether an answer was kept since the last time (the program is to be given it).
+ */
+int
+view_scroll_settle(
+	struct browser_view *view)
+{
+	uint32_t gesture;
+	int answered;
+
+	/* Too late: the frame lets go of what it chose meanwhile. */
+	if (view->scroll_frame != 0 && wb_os_monotonic_ns() >= view->scroll_frame_until) {
+		gesture = view->scroll_frame_gesture;
+		view_scroll_frame_forget(view);
+		(void)view_scroll_choose(view, gesture, view->scroll_begin_x, view->scroll_begin_y, view->scroll_begin_dx, view->scroll_begin_dy, 1);
+		view->scroll_frame_answered = 1;
+	}
+
+	/* Whether there is one to give. */
+	answered = view->scroll_frame_answered;
+	view->scroll_frame_answered = 0;
+	return answered;
+}
+
+/* Bounds the script thread's wait (milliseconds; negative: no bound) by when a frame's answer for the program's scroll gesture is waited for no longer. */
+void
+view_scroll_deadline(
+	const struct browser_view *view,
+	int *timeout)
+{
+	uint64_t now;
+	int wait;
+
+	if (view->scroll_frame == 0)
+		return;
+	now = wb_os_monotonic_ns();
+	wait = 0;
+	if (view->scroll_frame_until > now)
+		wait = (int)((view->scroll_frame_until - now) / 1000000U) + 1;
+	if (*timeout < 0 || wait < *timeout)
+		*timeout = wait;
 }
 
 /* Reports the view's answer for the program's scroll gesture (1), or that it has none yet (0). */
@@ -3041,6 +3251,10 @@ browser_view_scroll_target(
 
 	if (gesture == 0U)
 		return 0;
+
+	/* A frame of another agent has the gesture: how far it goes as the frame found it so far. */
+	if (view->front != NULL && view_remotes_scroll_target(view_scroll_remotes(view), gesture, target))
+		return 1;
 	if (view_front_window(view)) {
 		shown = view_front_snapshot(view);
 		answers = shown->scroll_answers;
@@ -3071,6 +3285,10 @@ browser_view_scroll_by(
 
 	if (gesture == 0U)
 		return EINVAL;
+
+	/* A frame of another agent has the gesture: its alone. */
+	if (view->front != NULL && view_remotes_scroll_step(view_scroll_remotes(view), gesture, 0, (double)dx, (double)dy))
+		return 0;
 	if (view_front_window(view))
 		return view_front_scroll_gesture(view, 1, gesture, 0.0f, 0.0f, dx, dy);
 	if (view->page == NULL || view->page->scroll_gesture != gesture || view->page->scroll_latch == NULL)
@@ -3093,8 +3311,16 @@ browser_view_scroll_end(
 {
 	if (gesture == 0U)
 		return EINVAL;
+
+	/* A frame of another agent has the gesture, or is asked whether it does. */
+	if (view->front != NULL && view_remotes_scroll_step(view_scroll_remotes(view), gesture, 1, 0.0, 0.0))
+		return 0;
 	if (view_front_window(view))
 		return view_front_scroll_gesture(view, 2, gesture, 0.0f, 0.0f, 0.0f, 0.0f);
+	if (view->scroll_frame != 0 && view->scroll_frame_gesture == gesture) {
+		view_scroll_frame_forget(view);
+		return 0;
+	}
 	if (view->page != NULL && view->page->scroll_gesture == gesture) {
 		view->page->scroll_latch = NULL;
 		view->page->scroll_gesture = 0U;

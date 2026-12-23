@@ -1150,12 +1150,12 @@ contact_begin(
 	contact->offset_y = 0;
 
 	/*
-	 * While the admin dialog shows (admin-ask.c), a finger is its press
+	 * While a system dialog holds the input (system-dialog.c), a finger is its press
 	 * through the shell, as the pointer's left button; one more while
 	 * another has it goes nowhere.  No client, no keyboard's panel and no
 	 * title bar hears a finger meanwhile.
 	 */
-	held = kwl_admin_ask_holds(server);
+	held = kwl_system_dialog_holds(server);
 	if (held) {
 		busy = shell_busy();
 		if (busy) {
