@@ -11,6 +11,7 @@
 #include "css/css.h"
 
 #include <errno.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -32,6 +33,13 @@ static int input_default_value_set(struct vm_realm *realm, vm_value receiver, co
 static int input_value_get(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 static int input_value_set(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 static int input_form_get(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
+static int input_list_get(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
+static int input_width_get(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
+static int input_width_set(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
+static int input_height_get(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
+static int input_height_set(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
+static int input_size_get(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
+static int input_size_set(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 
 static int input_checked_get(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 static int input_checked_set(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
@@ -65,6 +73,10 @@ static const struct bind_attribute input_attributes[] = {
 	{ "value", input_value_get, input_value_set },
 	{ "form", input_form_get, NULL },
 	{ "labels", bind_input_labels_get, NULL },
+	{ "list", input_list_get, NULL },
+	{ "width", input_width_get, input_width_set },
+	{ "height", input_height_get, input_height_set },
+	{ "size", input_size_get, input_size_set },
 	{ "formAction", bind_input_form_action_get, bind_input_form_action_set },
 	{ "formEnctype", bind_input_form_enctype_get, bind_input_form_enctype_set },
 	{ "formMethod", bind_input_form_method_get, bind_input_form_method_set },
@@ -98,6 +110,8 @@ static int input_attribute_set(struct vm_realm *realm, vm_value receiver, const 
 static const char *input_type(const struct dom_element *element);
 static enum input_value_mode input_mode(const char *type);
 static int input_sanitize(const struct dom_element *element, const char *type, struct wb_units *units);
+static int input_dimension_get(struct vm_realm *realm, vm_value receiver, const char *name, vm_value *result);
+static int input_has_list(const char *type);
 
 /* Reads the input's name content attribute through its native brand. */
 static int
@@ -594,6 +608,272 @@ cleanup:
 		return status;
 
 	/* Succeeded: reflected views and actual HTML attributes now agree. */
+	return 0;
+}
+
+/* Gives the datalist the list attribute names (list), or null: the first element of the input's tree with that id, if it is a datalist. */
+static int
+input_list_get(
+	struct vm_realm *realm,
+	vm_value receiver,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_element *element;
+	struct dom_element *candidate;
+	struct dom_node *root;
+	struct dom_node *walk;
+	struct vm_string *reference;
+	struct vm_string *id;
+	const char *type;
+	int listed;
+	int same;
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* Only the types that offer suggestions have a list. */
+	status = input_this(realm, receiver, &element);
+	if (status != 0)
+		return status;
+	*result = VM_VALUE_NULL;
+	type = input_type(element);
+	listed = input_has_list(type);
+	if (!listed)
+		return 0;
+	reference = dom_attribute_ascii(element, "list");
+	if (reference == NULL || reference->length == 0)
+		return 0;
+
+	/* The first element in tree order with the id decides, whether it is a datalist or not. */
+	for (root = &element->node; root->parent != NULL; root = root->parent)
+		;
+	for (walk = root; walk != NULL; walk = bind_following(walk, root)) {
+		if (walk->type != DOM_ELEMENT)
+			continue;
+		candidate = (struct dom_element *)walk;
+		id = dom_attribute_ascii(candidate, "id");
+		if (id == NULL)
+			continue;
+		same = vm_string_equal(id, reference);
+		if (same)
+			break;
+	}
+	if (walk == NULL)
+		return 0;
+	candidate = (struct dom_element *)walk;
+	if (candidate->ns != DOM_NS_HTML || candidate->tag != DOM_TAG_DATALIST)
+		return 0;
+
+	/* Succeeded: the datalist. */
+	status = bind_wrap(NULL, walk, result);
+	return status;
+}
+
+/* Gives an image input's width: what it is drawn at, else its attribute; other inputs have 0. */
+static int
+input_width_get(
+	struct vm_realm *realm,
+	vm_value receiver,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The shared reading of a dimension. */
+	status = input_dimension_get(realm, receiver, "width", result);
+	return status;
+}
+
+/* Reflects a number into the width attribute. */
+static int
+input_width_set(
+	struct vm_realm *realm,
+	vm_value receiver,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	int status;
+
+	/* An unsigned long attribute. */
+	*result = VM_VALUE_UNDEFINED;
+	status = bind_reflection_ulong_set(realm, receiver, DOM_TAG_INPUT, "width", 0U, args, count);
+	return status;
+}
+
+/* Gives an image input's height: what it is drawn at, else its attribute; other inputs have 0. */
+static int
+input_height_get(
+	struct vm_realm *realm,
+	vm_value receiver,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The shared reading of a dimension. */
+	status = input_dimension_get(realm, receiver, "height", result);
+	return status;
+}
+
+/* Reflects a number into the height attribute. */
+static int
+input_height_set(
+	struct vm_realm *realm,
+	vm_value receiver,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	int status;
+
+	/* An unsigned long attribute. */
+	*result = VM_VALUE_UNDEFINED;
+	status = bind_reflection_ulong_set(realm, receiver, DOM_TAG_INPUT, "height", 0U, args, count);
+	return status;
+}
+
+/* Gives the size attribute as a positive number: 20 when it is missing, zero or no number. */
+static int
+input_size_get(
+	struct vm_realm *realm,
+	vm_value receiver,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_element *element;
+	struct vm_string *attribute;
+	uint32_t magnitude;
+	int negative;
+	int parsed;
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The attribute, read by HTML's rules for integers. */
+	status = input_this(realm, receiver, &element);
+	if (status != 0)
+		return status;
+	*result = vm_value_int32(20);
+	attribute = dom_attribute_ascii(element, "size");
+	if (attribute == NULL)
+		return 0;
+	parsed = bind_reflection_parse_integer(attribute, &negative, &magnitude);
+	if (!parsed || negative || magnitude == 0U || magnitude > (uint32_t)INT32_MAX)
+		return 0;
+
+	/* Succeeded: the size. */
+	*result = vm_value_int32((int32_t)magnitude);
+	return 0;
+}
+
+/* Sets the size attribute: zero is refused, and a number past the signed limit sets 20. */
+static int
+input_size_set(
+	struct vm_realm *realm,
+	vm_value receiver,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_element *element;
+	char digits[16];
+	uint32_t number;
+	int printed;
+	int status;
+
+	/* The number, after the one conversion that may run script. */
+	*result = VM_VALUE_UNDEFINED;
+	status = input_this(realm, receiver, &element);
+	if (status != 0)
+		return status;
+	status = vm_to_uint32(realm, js_argument(args, count, 0), &number);
+	if (status != 0)
+		return status;
+	if (number == 0U) {
+		status = bind_throw_dom(realm, "IndexSizeError", "Failed to set the 'size' property on 'HTMLInputElement': The value provided is 0, which is an invalid size.");
+		return status;
+	}
+	if (number > (uint32_t)INT32_MAX)
+		number = 20U;
+	printed = snprintf(digits, sizeof(digits), "%u", (unsigned)number);
+	if (printed < 0 || (size_t)printed >= sizeof(digits))
+		return EINVAL;
+
+	/* Succeeded: the attribute holds the size. */
+	status = bind_reflection_store(realm, element, "size", digits);
+	return status;
+}
+
+/* Reads a width or a height of an input: an image input's drawn size or its attribute, and 0 for the other types. */
+static int
+input_dimension_get(
+	struct vm_realm *realm,
+	vm_value receiver,
+	const char *name,
+	vm_value *result)
+{
+	struct dom_element *element;
+	const char *type;
+	int available;
+	int image;
+	int status;
+
+	/* Only an image input has dimensions. */
+	status = input_this(realm, receiver, &element);
+	if (status != 0)
+		return status;
+	type = input_type(element);
+	image = strcmp(type, "image");
+	if (image != 0) {
+		*result = vm_value_int32(0);
+		return 0;
+	}
+
+	/* What it is drawn at, when it has a box. */
+	status = bind_image_rendered_dimension(realm, element, name, &available, result);
+	if (status != 0)
+		return status;
+	if (available)
+		return 0;
+
+	/* Succeeded: the attribute's number. */
+	status = bind_reflection_ulong_get(realm, receiver, DOM_TAG_INPUT, name, 0U, result);
+	return status;
+}
+
+/* Tells whether an input of a type offers the suggestions of a datalist. */
+static int
+input_has_list(
+	const char *type)
+{
+	static const char *const types[] = {
+		"text", "search", "url", "tel", "email", "date", "month", "week", "time", "datetime-local", "number", "range", "color"
+	};
+	size_t index;
+	int different;
+
+	/* The type's keyword is one of them, or not. */
+	for (index = 0; index < sizeof(types) / sizeof(types[0]); index++) {
+		different = strcmp(type, types[index]);
+		if (!different)
+			return 1;
+	}
+
+	/* Succeeded: it offers none. */
 	return 0;
 }
 

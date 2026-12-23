@@ -102,7 +102,6 @@ static int image_complete(struct vm_realm *realm, vm_value this_value, const vm_
 static int image_state(struct vm_realm *realm, struct dom_element *element, struct bind_image *state);
 static int image_natural_width(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int image_natural_height(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
-static int image_rendered_dimension(struct vm_realm *realm, struct dom_element *element, const char *name, int *available, vm_value *result);
 static int image_dimension(struct vm_realm *realm, vm_value this_value, const char *name, vm_value *result);
 static int script_src_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int script_src_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -420,6 +419,102 @@ bind_element_has_class(
 	}
 
 	/* No word is the name. */
+	return 0;
+}
+
+/*
+ * Gives an image's rendered content width or height (an img or an image
+ * input): *available is set with the value in *result when it has a box.
+ */
+int
+bind_image_rendered_dimension(
+	struct vm_realm *realm,
+	struct dom_element *element,
+	const char *name,
+	int *available,
+	vm_value *result)
+{
+	struct dom_document *document;
+	struct bind_window *window;
+	struct bind_box box;
+	struct vm_cell *roots[2];
+	double pixels;
+	unsigned index;
+	int connected;
+	int found;
+	int same;
+	int finite;
+	int status;
+
+	/* A detached image or inactive owner has only its existing attribute fallback. */
+	*available = 0;
+	document = element->node.document;
+	window = document->view;
+	if (window == NULL ||
+	    window->detached ||
+	    window->host.node_box == NULL)
+		return 0;
+	connected = dom_is_inclusive_ancestor(&document->node, &element->node);
+	if (!connected)
+		return 0;
+
+	/* Both native target and actual owner survive GC even if the host retires the child. */
+	roots[0] = &element->node.cell;
+	roots[1] = &window->realm->cell;
+	for (index = 0; index < 2U; index++) {
+		status = vm_heap_add_root(realm->heap, &roots[index]);
+		if (status != 0) {
+			/* Release only earlier registrations if a root slot cannot be installed. */
+			while (index != 0) {
+				index--;
+				vm_heap_remove_root(realm->heap, &roots[index]);
+			}
+
+			/* Allocation failure never publishes an unprotected host observation. */
+			return status;
+		}
+	}
+
+	/* The native host provides actual layout, never a CSS string or author width getter. */
+	memset(&box, 0, sizeof(box));
+	found = window->host.node_box(window->host.context, &element->node, &box);
+	status = 0;
+	if (found &&
+	    !window->detached &&
+	    element->node.document == document &&
+	    document->view == window) {
+		/* Revalidate connection after callbacks that may remove the queried image. */
+		connected = dom_is_inclusive_ancestor(&document->node, &element->node);
+		if (connected) {
+			/* Image IDL dimensions exclude actual used borders and padding on each axis. */
+			same = strcmp(name, "width");
+			if (same == 0) {
+				pixels = box.width - box.border_left - box.border_right - box.padding_left - box.padding_right;
+			} else {
+				pixels = box.height - box.border_top - box.border_bottom - box.padding_top - box.padding_bottom;
+			}
+
+			/* Checked nonnegative fixed-unit sizes fit the existing integer image IDL result. */
+			finite = isfinite(pixels);
+			if (!finite || pixels > INT_MAX) {
+				status = EOVERFLOW;
+			} else {
+				/* Negative content extents have zero unsigned image size. */
+				if (pixels < 0)
+					pixels = 0;
+				*result = vm_value_int32((int32_t)pixels);
+				*available = 1;
+			}
+		}
+	}
+
+	/* Every host outcome releases the target and owner roots before returning. */
+	for (index = 0; index < 2U; index++)
+		vm_heap_remove_root(realm->heap, &roots[index]);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: available distinguishes rendered dimensions from attribute fallback. */
 	return 0;
 }
 
@@ -3139,99 +3234,6 @@ image_natural_height(
 	return 0;
 }
 
-/* Observes actual native content dimensions while retaining every callback participant. */
-static int
-image_rendered_dimension(
-	struct vm_realm *realm,
-	struct dom_element *element,
-	const char *name,
-	int *available,
-	vm_value *result)
-{
-	struct dom_document *document;
-	struct bind_window *window;
-	struct bind_box box;
-	struct vm_cell *roots[2];
-	double pixels;
-	unsigned index;
-	int connected;
-	int found;
-	int same;
-	int finite;
-	int status;
-
-	/* A detached image or inactive owner has only its existing attribute fallback. */
-	*available = 0;
-	document = element->node.document;
-	window = document->view;
-	if (window == NULL ||
-	    window->detached ||
-	    window->host.node_box == NULL)
-		return 0;
-	connected = dom_is_inclusive_ancestor(&document->node, &element->node);
-	if (!connected)
-		return 0;
-
-	/* Both native target and actual owner survive GC even if the host retires the child. */
-	roots[0] = &element->node.cell;
-	roots[1] = &window->realm->cell;
-	for (index = 0; index < 2U; index++) {
-		status = vm_heap_add_root(realm->heap, &roots[index]);
-		if (status != 0) {
-			/* Release only earlier registrations if a root slot cannot be installed. */
-			while (index != 0) {
-				index--;
-				vm_heap_remove_root(realm->heap, &roots[index]);
-			}
-
-			/* Allocation failure never publishes an unprotected host observation. */
-			return status;
-		}
-	}
-
-	/* The native host provides actual layout, never a CSS string or author width getter. */
-	memset(&box, 0, sizeof(box));
-	found = window->host.node_box(window->host.context, &element->node, &box);
-	status = 0;
-	if (found &&
-	    !window->detached &&
-	    element->node.document == document &&
-	    document->view == window) {
-		/* Revalidate connection after callbacks that may remove the queried image. */
-		connected = dom_is_inclusive_ancestor(&document->node, &element->node);
-		if (connected) {
-			/* Image IDL dimensions exclude actual used borders and padding on each axis. */
-			same = strcmp(name, "width");
-			if (same == 0) {
-				pixels = box.width - box.border_left - box.border_right - box.padding_left - box.padding_right;
-			} else {
-				pixels = box.height - box.border_top - box.border_bottom - box.padding_top - box.padding_bottom;
-			}
-
-			/* Checked nonnegative fixed-unit sizes fit the existing integer image IDL result. */
-			finite = isfinite(pixels);
-			if (!finite || pixels > INT_MAX) {
-				status = EOVERFLOW;
-			} else {
-				/* Negative content extents have zero unsigned image size. */
-				if (pixels < 0)
-					pixels = 0;
-				*result = vm_value_int32((int32_t)pixels);
-				*available = 1;
-			}
-		}
-	}
-
-	/* Every host outcome releases the target and owner roots before returning. */
-	for (index = 0; index < 2U; index++)
-		vm_heap_remove_root(realm->heap, &roots[index]);
-	if (status != 0)
-		return status;
-
-	/* Succeeded: available distinguishes rendered dimensions from attribute fallback. */
-	return 0;
-}
-
 /* Reads a rendered image size or its nonrendered content attribute fallback. */
 static int
 image_dimension(
@@ -3261,7 +3263,7 @@ image_dimension(
 	}
 
 	/* Rendered content dimensions precede the nonrendered content-attribute fallback. */
-	status = image_rendered_dimension(realm, element, name, &available, result);
+	status = bind_image_rendered_dimension(realm, element, name, &available, result);
 	if (status != 0)
 		return status;
 	if (available)

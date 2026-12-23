@@ -202,6 +202,70 @@ same('datalist options', function () {
   return [list.length, made(list), list[1].value, list === $('dl').options];
 }, [2, '[object HTMLCollection]', '2', true]);
 
+// input: list, width, height, size and autocomplete.
+['list', 'width', 'height', 'size', 'autocomplete'].forEach(function (name) {
+  accessorShape(HTMLInputElement.prototype, name, name !== 'list');
+});
+same('list', function () { return [made($('wl').list), $('wl').list.id]; }, ['[object HTMLDataListElement]', 'dl']);
+same('list not a datalist', function () { return $('wn').list; }, null);
+same('list of types without one', function () {
+  var control = $('wl'), result;
+  control.type = 'checkbox';
+  result = [control.list];
+  control.type = 'password';
+  result.push(control.list);
+  control.type = 'text';
+  return result;
+}, [null, null]);
+same('list first id', function () {
+  var box = document.createElement('div');
+  box.innerHTML = '<div id=cl></div><datalist id=cl></datalist><input list=cl>';
+  return box.lastChild.list;
+}, null);
+same('size', function () {
+  var control = input('text'), result = [control.size];
+  control.setAttribute('size', '0');
+  result.push(control.size);
+  control.size = 5;
+  result.push(control.getAttribute('size'), control.size);
+  return result + '';
+}, '20,20,5,5');
+same('size reading', function () {
+  return ['abc', '-1', ' 7x', '2147483648'].map(function (value) { return input('text', { size: value }).size; });
+}, [20, 20, 7, 20]);
+same('size writing', function () {
+  var control = input('text'), result;
+  control.size = -1;
+  result = [control.getAttribute('size')];
+  control.size = 4294967299;
+  result.push(control.getAttribute('size'));
+  return result;
+}, ['20', '3']);
+same('size zero', function () { input('text').size = 0; },
+  "IndexSizeError: Failed to set the 'size' property on 'HTMLInputElement': The value provided is 0, which is an invalid size.");
+same('width of a text input', function () {
+  var control = input('text', { width: 5 }), result = [control.width, control.height];
+  control.width = 7;
+  result.push(control.getAttribute('width'), control.width);
+  return result + '';
+}, '0,0,7,0');
+same('width of an image input', function () {
+  var control = input('image', { width: 5, height: 6 });
+  return [control.width, control.height];
+}, [5, 6]);
+same('width of an image input without one', function () {
+  return [input('image').width, input('image').height, input('image', { width: 'x' }).width];
+}, [0, 0, 0]);
+same('autocomplete', function () {
+  return ['', 'on', 'OFF', 'name', 'shipping name', 'xx', 'section-a billing tel', 'home tel', 'home name', 'name webauthn'].map(function (value) {
+    return input('text', { autocomplete: value }).autocomplete;
+  });
+}, ['', 'on', 'off', 'name', 'shipping name', '', 'section-a billing tel', 'home tel', '', 'name webauthn']);
+same('autocomplete of other types', function () {
+  return [input('hidden', { autocomplete: 'on' }).autocomplete, input('hidden', { autocomplete: 'off' }).autocomplete,
+    input('hidden', { autocomplete: 'name' }).autocomplete, input('checkbox', { autocomplete: 'name' }).autocomplete, input('text').autocomplete];
+}, ['', '', 'name', 'name', '']);
+
 console.log('SURFACE DONE ' + passed + ' ' + failed);
 </script>
 </body></html>
