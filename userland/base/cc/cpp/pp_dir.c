@@ -2720,7 +2720,12 @@ pop_source(
 }
 
 /*
- * Installs the macros that depend on the standard: __ZEDBSD_CC__ for all, install_c99_predefines for the later ones.
+ * Installs the macros that depend on the standard: __ZEDBSD_CC__ for all, __STDC_HOSTED__ for C90, install_c99_predefines for the later ones.
+ *
+ * __STDC_HOSTED__ is a macro of C99 6.10.8, but C90 6.8.8 lets an
+ * implementation predefine other names that begin with two underscores, so
+ * it is defined in C90 too: the headers and the programs that test it would
+ * otherwise take their freestanding way.
  *
  * With openmp the OpenMP macro _OPENMP is defined in every standard; it is
  * installed before the -D and -U options, so that -U_OPENMP removes it.
@@ -2742,9 +2747,11 @@ install_standard_predefines(
 	if (pp->options->openmp != 0)
 		pp_define_option(pp, "_OPENMP=200505", 0);
 
-	/* C90 has no macro of its own beyond that and the target's. */
-	if (pp->options->standard == PP_STD_C89)
+	/* C90 has no edition macro, but says it is hosted like the later standards. */
+	if (pp->options->standard == PP_STD_C89) {
+		pp_define_option(pp, "__STDC_HOSTED__=1", 0);
 		return;
+	}
 
 	/* The later standards add __STDC_VERSION__ and the others. */
 	install_c99_predefines(pp);

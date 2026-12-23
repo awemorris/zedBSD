@@ -602,16 +602,16 @@ and
 .BR #elif ,
 not a macro.
 .PP
-The macros of the editions after C90 are defined when
+The macros that depend on the edition are defined when
 .B \-std=
-selects them:
+selects it:
 .TP
 .B __STDC_VERSION__
 199901L for C99, 201112L for C11, 201710L for C17 and 202311L for C23;
 not defined for C90.
 .TP
 .B __STDC_HOSTED__
-1, from C99 on.
+1, in every edition, C90 included.
 .TP
 .B __STDC_UTF_16__ , __STDC_UTF_32__
 1, from C11 on.

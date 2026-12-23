@@ -1439,7 +1439,7 @@ The compiler does not decide what an interactive device is: the streams
 and
 .I stderr
 belong to the C library.
-Every revision except C89 defines
+Every revision defines
 .B __STDC_HOSTED__
 as 1.
 .SS Identifiers
@@ -2179,7 +2179,7 @@ the differences between them are only in the name that the diagnostics give to
 the revision).
 The implementation is a hosted one:
 .B __STDC_HOSTED__
-is 1 from C99 on.
+is 1 in every revision, C89 included.
 .SS Extensions
 The compiler accepts a number of constructs of later revisions of the language, and
 a few of its own, when it reads an earlier revision, because the headers of the
