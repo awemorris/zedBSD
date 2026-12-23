@@ -485,6 +485,7 @@ void net_loader_client_close(struct net_loader_client *client);
 int net_loader_client_send(struct net_loader_client *client, const char *url, int kind, const struct net_send *send, net_request_done done, void *context, struct net_request **request);
 int net_loader_client_start_waited(struct net_loader_client *client, const char *url, int kind, const struct net_send *send, struct net_request **request);
 size_t net_loader_client_pending(const struct net_loader_client *client);
+size_t net_loader_client_live(struct net_loader_client *client);
 void net_loader_client_wait(struct net_loader_client *client, int timeout);
 int net_loader_client_dispatch_until(struct net_loader_client *client, uint64_t deadline);
 void net_loader_client_set_epoch(struct net_loader_client *client, uint64_t epoch);

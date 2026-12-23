@@ -972,7 +972,10 @@ frames_deadline(
 /*
  * Empties the dead frames, on the page's own thread as it takes the
  * agent: each one's thread joined, its client's news dispatched here, and
- * the frame let go once none of its requests is under way.
+ * the frame let go once its client holds no request.  A request a frame's
+ * thread started for another page (the top page's icon, started when the
+ * load was fired on this thread) is not in the pending count, and that
+ * page still points at it.
  */
 static void
 frames_reap(
@@ -981,7 +984,7 @@ frames_reap(
 	struct view_frame *frame;
 	uint64_t now;
 	size_t index;
-	size_t pending;
+	size_t live;
 
 	/* Each dead one, from the last (one let go leaves the list). */
 	index = frames->dead.count;
@@ -1002,9 +1005,9 @@ frames_reap(
 		now = wb_os_monotonic_ns();
 		(void)net_loader_client_dispatch_until(frame->client, now + FRAMES_DISPATCH_NS);
 
-		/* A frame with a request still under way stays on the list. */
-		pending = net_loader_client_pending(frame->client);
-		if (pending != 0)
+		/* A frame whose client still holds a request stays on the list. */
+		live = net_loader_client_live(frame->client);
+		if (live != 0)
 			continue;
 
 		/* Takes the frame off the list, and lets it go. */
