@@ -57,6 +57,7 @@ struct run_config {
 	int pedantic;
 	int pedantic_errors;
 	int assembler;
+	int traditional;
 	int write_text;
 	int freestanding;
 };
@@ -125,6 +126,7 @@ run_text(
 	options.pedantic = config->pedantic;
 	options.pedantic_errors = config->pedantic_errors;
 	options.assembler = config->assembler;
+	options.traditional = config->traditional;
 	options.freestanding = config->freestanding;
 	if (config->include_dir != NULL) {
 		directory = zc_vec_push(&options.include_dirs);
@@ -511,13 +513,22 @@ test_line_comments(void)
 	run_output(PP_STD_C89, "#define f(x) x\nf(/)f(/)\n", &result);
 	expect_text(&result, "//\n", 0, 0);
 
-	/* Assembler input keeps the two slashes whatever the standard. */
+	/* In assembler input two slashes start a comment whatever the standard. */
 	memset(&config, 0, sizeof(config));
 	config.standard = PP_STD_C99;
 	config.assembler = 1;
 	config.source = "a // b";
 	run_text(&config, &result);
-	expect_text(&result, "a / / b", 0, 0);
+	expect_text(&result, "a", 0, 0);
+	config.standard = PP_STD_C89;
+	run_text(&config, &result);
+	expect_text(&result, "a", 0, 0);
+
+	/* The traditional mode has no such comment, in assembler input too: the line stays as it was written. */
+	config.traditional = 1;
+	config.write_text = 1;
+	run_text(&config, &result);
+	expect_text(&result, "a // b\n", 0, 0);
 }
 
 /* Checks digraphs. */

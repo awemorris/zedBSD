@@ -51,7 +51,7 @@ runs the same preprocessor, and the places where the editions differ are
 noted below.
 In C90 a
 .B //
-is not a comment, a macro cannot take a variable number of arguments, a
+is not a comment (except in assembler text, below), a macro cannot take a variable number of arguments, a
 .B _Pragma
 operator and the digraphs are not known, and the directives
 .BR #elifdef ,
@@ -78,7 +78,8 @@ an unmatched quote character (an apostrophe in a comment) is an ordinary
 character and not an error;
 .IP \(bu 2
 .B //
-does not start a comment in any edition;
+starts a comment that runs to the end of its line in every edition, C90 too
+(not in the traditional mode);
 .IP \(bu 2
 the macro
 .B __ASSEMBLER__
@@ -1474,7 +1475,7 @@ operator and the variable argument lists of macros (C99 on), of
 .B __VA_OPT__
 (C23), and of the
 .B //
-comments (C99 on) and the digraphs (C99 on).
+comments (C99 on; assembler text has them in C90 too) and the digraphs (C99 on).
 .SH ENVIRONMENT
 .TP
 .B SOURCE_DATE_EPOCH
