@@ -172,6 +172,7 @@ static int page_gate_verify_work(void *argument);
 static struct layout_tree *page_layout_previous(struct page *page);
 static void page_svg_references_mark(struct page *page);
 static void page_layout_count(struct page *page);
+static int page_family_drawn(const void *family);
 static unsigned page_change_scope(void *context, struct dom_element *element, int kind, const struct vm_string *attribute, struct dom_node *child, const struct vm_string *old_value);
 static void page_change_removed(void *context, struct dom_node *node);
 static int page_control_validity(void *context, struct dom_element *element);
@@ -1928,6 +1929,7 @@ page_open_fonts(
 	if (error != 0)
 		return error;
 	page->text.family_same = page_fonts_family_same;
+	page->text.family_drawn = page_family_drawn;
 	page->text.face_wanted = page_fonts_wanted;
 	page->text.owner = page;
 
@@ -7867,6 +7869,30 @@ page_paint_patch_fragments(
 				line->fragments[at].color = painted;
 		}
 	}
+}
+
+/* Tells whether the system has a face of its own for a family (an atom, the text system's key of it), such as Arial. */
+static int
+page_family_drawn(
+	const void *family)
+{
+	const struct vm_string *name;
+	uint16_t units[32];
+	size_t index;
+	int face;
+
+	/* The name's units; none the system knows is as long as the room. */
+	name = family;
+	if (name->length > sizeof(units) / sizeof(units[0]))
+		return 0;
+	for (index = 0; index < name->length; index++)
+		units[index] = vm_string_at(name, index);
+
+	/* Whether a face goes by the name. */
+	face = css_family_face(units, name->length);
+	if (face < 0)
+		return 0;
+	return 1;
 }
 
 /* Tells the document's recorder what a change of an element's attribute or state restyles, by the engine's selectors. */

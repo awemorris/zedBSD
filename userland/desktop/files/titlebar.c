@@ -26,6 +26,8 @@
 
 #include "window.h"
 
+#include "userland/desktop/typed-log.h"
+
 #include <errno.h>
 #include <stdio.h>
 #include <string.h>
@@ -258,6 +260,8 @@ titlebar_state(
 	int index;
 	int asked;
 	int error;
+	char room[TYPED_LOG_ROOM];
+	const char *said;
 
 	/* The history's steps (Home always works); the view shown and the preview, checked. */
 	window = titlebar->window->kui;
@@ -317,8 +321,9 @@ titlebar_state(
 	focused = FM_CONTROL_NONE;
 	if (asked != 0)
 		focused = state->focus;
+	said = typed_log_text(room, state->query);
 	fm_log("TITLEBAR state back=%d forward=%d parts=%d last=%s view=%u preview=%d progress=%d query=%s focus=%u",
-	       state->can_back, state->can_forward, state->part_count, last, state->view, state->preview, state->progress, state->query, focused);
+	       state->can_back, state->can_forward, state->part_count, last, state->view, state->preview, state->progress, said, focused);
 
 	/* Succeeded: the titlebar shows the state. */
 	titlebar->shown = *state;

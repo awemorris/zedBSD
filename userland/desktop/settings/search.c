@@ -20,6 +20,7 @@
 #include "settings.h"
 
 #include "include/kern/os-name.h"
+#include "userland/desktop/typed-log.h"
 
 #include <ctype.h>
 #include <stdio.h>
@@ -121,6 +122,8 @@ se_search_set(
 	unsigned index;
 	int matched;
 	int started;
+	char room[TYPED_LOG_ROOM];
+	const char *said;
 
 	/* The query as typed, and its words. */
 	search = &app->search;
@@ -163,7 +166,8 @@ se_search_set(
 
 	/* A new list of results needs a frame. */
 	app->dirty = 1;
-	se_log("SEARCH query=%s results=%u", search->query, search->count);
+	said = typed_log_text(room, search->query);
+	se_log("SEARCH query=%s results=%u", said, search->count);
 }
 
 /*

@@ -16,6 +16,8 @@
 
 #include "terminal.h"
 
+#include "userland/desktop/typed-log.h"
+
 #include <stdio.h>
 
 /*
@@ -28,9 +30,13 @@ terminal_primary_set(
 	const char *text,
 	size_t length)
 {
+	char length_room[TYPED_LOG_ROOM];
+	const char *said_length;
+
 	/* The primary selection, from the window's last input. */
 	kl_window_select(window->kui, text, length);
-	printf("ZTERM PRIMARY set bytes=%lu\n", (unsigned long)length);
+	said_length = typed_log_bytes(length_room, length);
+	printf("ZTERM PRIMARY set%s\n", said_length);
 	fflush(stdout);
 }
 
@@ -46,16 +52,19 @@ terminal_primary_receive(
 {
 	size_t length;
 	int own;
+	char length_room[TYPED_LOG_ROOM];
+	const char *said_length;
 
 	/* Whose it is, and its text. */
 	own = kl_window_selection_own(window->kui, KL_SELECTION_PRIMARY);
 	length = kl_window_paste_primary(window->kui, text, size);
 
 	/* Succeeded: the log line the tests read says whose. */
+	said_length = typed_log_bytes(length_room, length);
 	if (own) {
-		printf("ZTERM PRIMARY paste own bytes=%lu\n", (unsigned long)length);
+		printf("ZTERM PRIMARY paste own%s\n", said_length);
 	} else {
-		printf("ZTERM PRIMARY paste received bytes=%lu\n", (unsigned long)length);
+		printf("ZTERM PRIMARY paste received%s\n", said_length);
 	}
 	fflush(stdout);
 	return length;

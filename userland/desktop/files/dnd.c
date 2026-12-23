@@ -92,7 +92,7 @@ fm_dnd_start(
 
 	/* Succeeded: the compositor carries it from the window's surface, with its own badge. */
 	window->dragging = 1;
-	fm_log("DND start items=%lu bytes=%lu serial=%u", (unsigned long)count, (unsigned long)uris_length, window->button_serial);
+	fm_log("DND start items=%lu bytes=%lu", (unsigned long)count, (unsigned long)uris_length);
 	return 0;
 }
 

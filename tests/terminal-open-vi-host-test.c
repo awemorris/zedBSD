@@ -9,6 +9,8 @@
  * Host unit test for Shell > Open File in vi... (menu.c), open_vi
  * (run.h / run.c), and TERMINAL_READY_TAB opening a normal terminal grid
  * connection via run_tab_connection_open().
+ *
+ * cc -std=gnu11 -Wall -Wextra -fsanitize=address,undefined -I. -Iapps/keiland/include -Iuserland/desktop/terminal tests/terminal-open-vi-host-test.c userland/desktop/terminal/run.c userland/desktop/terminal/window.c userland/desktop/terminal/screen.c userland/desktop/terminal/search.c userland/desktop/terminal/tabs.c userland/desktop/terminal/clipboard.c userland/desktop/terminal/primary.c userland/desktop/terminal/menu.c userland/desktop/terminal/keys.c userland/desktop/terminal/width.c -o <out> && <out>
  */
 
 #include "run.h"
@@ -289,6 +291,7 @@ void kl_window_select(struct kl_window *w, const char *t, size_t l) { (void)w; (
 int kl_window_selecting(const struct kl_window *w) { (void)w; return 0; }
 size_t kl_window_paste_primary(struct kl_window *w, char *t, size_t s) { (void)w; (void)t; (void)s; return 0U; }
 void kl_window_set_fullscreen(struct kl_window *w, int f) { (void)w; (void)f; }
+void kl_window_set_cursor_hidden(struct kl_window *w, int hidden) { (void)w; (void)hidden; }
 int kl_window_fullscreen(const struct kl_window *w) { (void)w; return 0; }
 int kl_window_set_menu(struct kl_window *w, const struct kl_menu_entry *e, size_t c)
 {

@@ -7,7 +7,8 @@
 # The command leads a process group of its own, is not given the terminal
 # (it is not in the foreground group), is listed by jobs, comes to the
 # foreground with fg, and wait gives its status; a job stopped with ^Z is
-# reported Stopped.
+# reported Stopped.  A background command that reads the terminal is stopped
+# while job control is on, and reads /dev/null while it is off.
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
 
 import os
@@ -89,9 +90,56 @@ send("/bin/sh -c 'exit 4' & wait $!; echo rc=$?\n", 2.0)
 if "rc=4" in since(mark):
     words.append("wait-status-4")
 
+# With job control a background command that reads the terminal is stopped,
+# whether it is spawned or runs in a copy of the shell: it does not read
+# /dev/null and end.
+readers = [
+    ("spawned-reader-stops", "/bin/cat &"),
+    ("redirected-reader-stops", "/bin/cat > /dev/null &"),
+    ("pipeline-reader-stops", "/bin/cat | /bin/cat > /dev/null &"),
+    ("group-reader-stops", "{ /bin/cat; } > /dev/null &"),
+    ("builtin-reader-stops", "read line &"),
+]
+for word, command in readers:
+    send(command + "\n", 1.0)
+    mark = len(seen)
+    send("jobs\n", 0.7)
+    if "Stopped" in since(mark):
+        words.append(word)
+    send("kill -9 %%\n", 0.7)
+    send("wait\n", 0.7)
+
+# A stopped reader brought to the foreground reads what is typed.
+send("/bin/cat > typed.out &\n", 1.0)
+send("fg\n", 0.7)
+send("typed-line\n", 0.5)
+send("\x04", 0.7)
+mark = len(seen)
+send("echo got=$(/bin/cat typed.out)\n", 0.7)
+if "got=typed-line" in since(mark):
+    words.append("reader-continues")
+
+# A redirection of the input stands: that command ends.
+mark = len(seen)
+send("/bin/cat < /dev/null > /dev/null & wait $!; echo own=$?\n", 1.0)
+if "own=0" in since(mark):
+    words.append("own-input-ends")
+
+# Without job control the input is /dev/null, and the reader ends.
+send("set +m\n", 0.5)
+for word, command in [("null-input-ends", "/bin/cat > /dev/null &"),
+                      ("null-pipeline-ends", "/bin/cat | /bin/cat > /dev/null &")]:
+    mark = len(seen)
+    send(command + " wait $!; echo null=$?\n", 1.0)
+    if "null=0" in since(mark):
+        words.append(word)
+
 send("exit\n", 0.5)
 os.close(master)
 
 order = ["spawned-leads-group", "not-foreground", "jobs-lists-it", "fg-brings-it",
-         "wait-status-4", "stopped-reported"]
+         "wait-status-4", "stopped-reported", "spawned-reader-stops",
+         "redirected-reader-stops", "pipeline-reader-stops", "group-reader-stops",
+         "builtin-reader-stops", "reader-continues", "own-input-ends",
+         "null-input-ends", "null-pipeline-ends"]
 print("\n".join(w for w in order if w in words))

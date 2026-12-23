@@ -60,7 +60,7 @@ runs the same preprocessor, and the places where the editions differ are
 noted below.
 In C90 a
 .B //
-is not a comment (except in assembler text, below), a macro cannot take a variable number of arguments, a
+is not a comment (except in assembler text, below), a
 .B _Pragma
 operator and the digraphs are not known, and the directives
 .BR #elifdef ,
@@ -68,6 +68,11 @@ operator and the digraphs are not known, and the directives
 and
 .B #embed
 do not exist.
+A macro may take a variable number of arguments in C90 too, with
+.B ...
+or with a named variable parameter (see
+.B #define
+below), although C90 has neither.
 .PP
 An input is C text unless it is taken as assembler text: this happens with
 .B \-x assembler-with-cpp
@@ -512,6 +517,11 @@ a binary constant (\fB0b101\fR) in such an expression, a
 .B #line
 number above 32767, the directive
 .BR #warning ,
+a macro with
+.B ...
+defined in C90, a macro with a named variable parameter, a call, before C23,
+that gives a macro no argument for its variable parameter (these three not for
+a definition or a macro of a system header, and the call not from one either),
 and a file (not a system header) whose last line does not end in a newline.
 .TP
 .B \-pedantic-errors
@@ -749,7 +759,7 @@ macros.
 The arguments of a call keep their white space, a new-line in them is a
 space, a comma or a parenthesis in a quote does not end an argument, and the
 opening parenthesis may be on a later line.
-A macro with variable arguments is an error.
+A macro with variable arguments, named or not, is an error.
 .IP
 Only a
 .B #
@@ -1264,6 +1274,33 @@ macro and
 in that of an object-like one.
 A macro that is redefined with a different replacement list draws a warning.
 A macro name is not expanded again inside its own expansion.
+.IP
+The last parameter of a function-like macro may take a variable number of
+arguments, commas included: it is written
+.BR ... ,
+and named
+.B __VA_ARGS__
+in the replacement list, or as a name followed by the dots, as
+.BR args... ,
+and used by that name (an extension that
+.BR gcc (1)
+and clang take too).
+In the replacement list,
+.BI ", ## " name
+with the variable parameter
+.I name
+does not join: when a call gives no argument for it, the comma is dropped, and
+otherwise the comma stays and the arguments follow it as written, to be
+expanded when the result is read again.
+A call gives no argument when it ends before the variable parameter, and also
+when the variable parameter is the only one and nothing stands in the
+parentheses, unless
+.B \-std=
+names ISO C (such as
+.BR c17 ;
+also
+.BR \-ansi ),
+where the comma then stays.
 .TP
 .BI #include " <file>"
 .TQ
@@ -1496,11 +1533,12 @@ selects C23.
 In C90 it does not know them, and takes them as names of no directive.
 The same is true in C90 of the
 .B _Pragma
-operator and the variable argument lists of macros (C99 on), of
+operator (C99 on), of
 .B __VA_OPT__
 (C23), and of the
 .B //
 comments (C99 on; assembler text has them in C90 too) and the digraphs (C99 on).
+The variable argument lists of macros (C99 on) are taken in C90 as well.
 .SH ENVIRONMENT
 .TP
 .B SOURCE_DATE_EPOCH

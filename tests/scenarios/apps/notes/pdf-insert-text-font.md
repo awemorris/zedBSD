@@ -15,6 +15,7 @@ Text の道具で新しい文字を挿入し、font を Sans・Mono・Japanese �
 ## 準備
 - 補助（`helpers_notes_edit.py`）が `edit-basic.pdf` を scenario の folder に `notes-edit.pdf` として置き、Notes で開く。1 頁の下の余白（画像の下）が見えている。
 - 入力方式を日本語にしてある（補助は Settings の Languages で method 1 を選び、終わりに元へ戻す。`apps.terminal.japanese-history` と同じ）。
+- session は `KL_LOG_TEXT=1` で起こす（下の確認が log の本文を読むため。無いと本文は `<byte 数>` になる）。
 
 ## 操作と確認
 1. 操作: toolbar の Text の道具を押し、1 頁の下の余白を click して `Hello Notes` と打つ。
