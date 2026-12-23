@@ -269,43 +269,25 @@ main(
 /*
  * Builds the environment of a $(shell) or a !=, as
  * variable_shell_environment() does.  While the makefiles are read one of
- * them may have changed MAKEOVERRIDES: MAKEFLAGS follows it for this
+ * them may have changed MAKEOVERRIDES: MAKEFLAGS follows it in this
  * environment, so that a recursive make run here gets the variables that one
- * run by a recipe would.  MAKEFLAGS itself is then put back, for what is read
- * next and for reread_makeflags().  The caller frees the environment with
- * variable_free_environment().
+ * run by a recipe would.  The variable MAKEFLAGS stays as it is, for what is
+ * read next and for reread_makeflags().  The caller frees the environment
+ * with variable_free_environment().
  */
 char **
 make_shell_environment(
 	void)
 {
-	struct variable *flags;
 	char **environment;
 	char *followed;
-	char *kept;
 
 	/* What MAKEFLAGS is to be in this environment, when that is not what it is. */
 	followed = shell_makeflags();
-	flags = NULL;
-	kept = NULL;
-	if (followed != NULL) {
-		flags = variable_lookup(&make_global_scope, "MAKEFLAGS", 9);
-		kept = flags->value;
-		flags->value = followed;
-	}
 
-	/* The exported variables, MAKEFLAGS among them. */
-	environment = variable_shell_environment();
-
-	/* Its own value again, unless an exported variable assigned to it just now, which freed the other. */
-	if (followed != NULL) {
-		if (flags->value == followed) {
-			flags->value = kept;
-			free(followed);
-		} else {
-			free(kept);
-		}
-	}
+	/* The exported variables, with that in MAKEFLAGS; the environment has a copy of it. */
+	environment = variable_shell_environment(followed);
+	free(followed);
 
 	/* Succeeded: the environment. */
 	return environment;

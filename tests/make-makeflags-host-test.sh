@@ -45,6 +45,15 @@ $CC -std=c11 -D_DEFAULT_SOURCE -D_GNU_SOURCE -O1 -g -Wall -Wextra -Werror \
 	exit 1
 }
 MAKE=$WORK/make
+# A build without the sanitizers, optimized: its allocator hands out an
+# address that was freed again, which the sanitizers' does not.
+$CC -std=c11 -D_DEFAULT_SOURCE -D_GNU_SOURCE -O2 -Wall -Wextra -Werror \
+    -Wno-incompatible-pointer-types \
+    "$ROOT"/userland/base/make/*.c -o "$WORK/make-plain" >"$WORK/build-plain.log" 2>&1 || {
+	echo "BUILD FAILED"
+	cat "$WORK/build-plain.log"
+	exit 1
+}
 # The makefiles below have the CC that is built in, not the one of this test.
 unset CC
 
@@ -527,6 +536,23 @@ printf 'all: ; @echo "[$(MAKEFLAGS)] ($(CC)) $(C)"\n' >"$D/sub.mk"
 expect "MAKEOVERRIDES: added to, with letters added to MAKEFLAGS" "$D" \
 "[rR --no-print-directory -- C=3] () 3
 [rR --no-print-directory -- C=3] () 3"
+
+# An assignment to MAKEFLAGS while the environment of such a $(shell) is
+# being built stays.
+makefile shellassign <<'EOF'
+MAKEOVERRIDES =
+export E = $(eval MAKEFLAGS := k --no-print-directory -- LONGER_NAME=abcdefghijklmnopqrstuvwx)e
+$(info before [$(MAKEFLAGS)])
+R := $(shell echo run)
+$(info after [$(MAKEFLAGS)])
+all: ; @:
+EOF
+assigned="before [ --no-print-directory -- A=1]
+after [k --no-print-directory -- LONGER_NAME=abcdefghijklmnopqrstuvwx]"
+expect "MAKEFLAGS: assigned while a \$(shell) is run" "$D" "$assigned" \
+    --no-print-directory A=1
+expect_with "MAKEFLAGS: assigned while a \$(shell) is run, optimized" "$D" \
+    "$assigned" "$WORK/make-plain" --no-print-directory A=1
 
 # A MAKEOVERRIDES made by a $(shell), or of a variable that one is making.
 makefile shellown <<'EOF'

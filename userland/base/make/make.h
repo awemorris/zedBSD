@@ -344,7 +344,7 @@ void variable_set_private(struct variable_set *set, const char *name, enum varia
 int variable_has_private(void);
 void variable_import_environment(char **environment);
 char **variable_environment(const struct variable_scope *scope, const struct automatic *automatic);
-char **variable_shell_environment(void);
+char **variable_shell_environment(const char *makeflags);
 int variable_in_shell_environment(void);
 void variable_shell_need_begin(void);
 void variable_shell_need_end(void);

@@ -64,10 +64,10 @@ static unsigned hash_name(const char *name, size_t length);
 static struct variable *find_in_set(struct variable_set *set, const char *name, size_t length);
 static struct variable *lookup_scope(const struct variable_scope *scope, const char *name, size_t length, int inherited);
 static int origin_rank(enum variable_origin origin);
-static char **build_environment(const struct variable_scope *scope, const struct automatic *automatic, int plain);
+static char **build_environment(const struct variable_scope *scope, const struct automatic *automatic, int plain, const char *makeflags);
 static int is_exported(const struct variable_scope *scope, const struct variable *variable);
 static int is_valid_name(const char *name);
-static int add_environment_entry(struct buffer *entries, const struct variable *variable, const struct expansion *context, int plain);
+static int add_environment_entry(struct buffer *entries, const struct variable *variable, const struct expansion *context, int plain, const char *instead);
 static const char *plain_value(const struct variable *variable);
 static char *shell_value(const struct expansion *context, const char *command);
 
@@ -424,7 +424,7 @@ variable_environment(
 	char **environment;
 
 	/* All of them, expanded. */
-	environment = build_environment(scope, automatic, 0);
+	environment = build_environment(scope, automatic, 0, NULL);
 
 	/* Succeeded. */
 	return environment;
@@ -436,11 +436,13 @@ variable_environment(
  * environment being built: it has the value make was started with there, as
  * in GNU make.  In the environment of a $(shell) that such a variable runs
  * nothing is expanded, so that several of them do not run each other over
- * and over.  The caller frees it with variable_free_environment().
+ * and over.  makeflags, when not NULL, is the value MAKEFLAGS has in this
+ * environment instead of its own.  The caller frees it with
+ * variable_free_environment().
  */
 char **
 variable_shell_environment(
-	void)
+	const char *makeflags)
 {
 	char **environment;
 	int plain;
@@ -452,7 +454,7 @@ variable_shell_environment(
 
 	/* The variables. */
 	shell_environments++;
-	environment = build_environment(&make_global_scope, NULL, plain);
+	environment = build_environment(&make_global_scope, NULL, plain, makeflags);
 	shell_environments--;
 
 	/* Succeeded. */
@@ -498,19 +500,22 @@ variable_shell_need_end(
 /*
  * Builds an environment from the exported variables visible in a scope.
  * With plain set none is expanded: one that needs it has the value make was
- * started with, or is left out.
+ * started with, or is left out.  A makeflags that is not NULL is what
+ * MAKEFLAGS has there.
  */
 static char **
 build_environment(
 	const struct variable_scope *scope,
 	const struct automatic *automatic,
-	int plain)
+	int plain,
+	const char *makeflags)
 {
 	const struct variable_scope *table;
 	struct expansion context;
 	struct buffer entries;
 	struct variable *variable;
 	struct variable *visible;
+	const char *instead;
 	char **environment;
 	char *cursor;
 	size_t count;
@@ -542,7 +547,13 @@ build_environment(
 				exported = is_exported(table, variable);
 				if (!exported)
 					continue;
-				added = add_environment_entry(&entries, variable, &context, plain);
+
+				/* MAKEFLAGS as the caller has it for this environment. */
+				instead = NULL;
+				compare = strcmp(variable->name, "MAKEFLAGS");
+				if (compare == 0)
+					instead = makeflags;
+				added = add_environment_entry(&entries, variable, &context, plain, instead);
 				if (!added)
 					continue;
 				count++;
@@ -842,14 +853,16 @@ is_valid_name(
 
 /*
  * Appends NAME=value and a null for a variable, its value expanded, or as
- * plain_value() gives it with plain set.  Returns 0 when that gives none.
+ * plain_value() gives it with plain set, or instead when that is not NULL.
+ * Returns 0 when there is no value.
  */
 static int
 add_environment_entry(
 	struct buffer *entries,
 	const struct variable *variable,
 	const struct expansion *context,
-	int plain)
+	int plain,
+	const char *instead)
 {
 	char level[32];
 	const char *text;
@@ -857,11 +870,11 @@ add_environment_entry(
 	char *reference;
 	int compare;
 
-	/* What no makefile replaced goes as it came, and what is in the making as it was. */
-	text = NULL;
-	if (variable->origin == ORIGIN_ENVIRONMENT || variable->origin == ORIGIN_ENVIRONMENT_OVERRIDE) {
+	/* What the caller gives goes; what no makefile replaced goes as it came, and what is in the making as it was. */
+	text = instead;
+	if (text == NULL && (variable->origin == ORIGIN_ENVIRONMENT || variable->origin == ORIGIN_ENVIRONMENT_OVERRIDE)) {
 		text = variable->value;
-	} else if (plain || variable->expanding) {
+	} else if (text == NULL && (plain || variable->expanding)) {
 		text = plain_value(variable);
 		if (text == NULL)
 			return 0;
