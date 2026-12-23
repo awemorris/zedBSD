@@ -2570,6 +2570,7 @@ page_scroll_step(
 	double delta_x;
 	double delta_y;
 	int moved;
+	int way;
 
 	/* What has the keys: the focused element, or the body. */
 	if (node == NULL)
@@ -2583,6 +2584,12 @@ page_scroll_step(
 	if (scroller == NULL)
 		return 0;
 	page_scroll_step_distance(step, state.height, &delta_x, &delta_y);
+
+	/* A scroller that snaps goes to the next position, or for an End or Home past every one. */
+	way = PAGE_SNAP_AHEAD;
+	if (step == PAGE_SCROLL_TOP || step == PAGE_SCROLL_BOTTOM)
+		way = PAGE_SNAP_NEAREST;
+	page_snap_key(page, scroller, way);
 	moved = page_scroll_move(page, scroller, delta_x, delta_y, NULL);
 	return moved;
 }

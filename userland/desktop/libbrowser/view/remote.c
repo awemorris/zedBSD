@@ -6143,6 +6143,7 @@ remote_gesture(
 	const struct page_pointer *pointer)
 {
 	struct page *page;
+	struct dom_node *scroller;
 	int moved_x;
 	int moved_y;
 
@@ -6160,8 +6161,12 @@ remote_gesture(
 		return;
 	}
 	if (entry->touch == REMOTE_SCROLL_END) {
+		scroller = page->scroll_latch;
 		page->scroll_latch = NULL;
 		page->scroll_gesture = 0U;
+
+		/* A scroller that snaps comes to rest now that the gesture is over. */
+		(void)page_snap_rest(page, scroller);
 		return;
 	}
 
