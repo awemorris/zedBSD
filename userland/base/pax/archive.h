@@ -55,6 +55,9 @@ extern int extract_to_stdout;
 /* Whether a pattern also selects the member whose name it is, whatever special characters it holds (tar). */
 extern int pattern_is_name;
 
+/* Whether a directory is taken as its own entry only, without what lies under it (pax -d, tar --no-recursion). */
+extern int write_no_descent;
+
 /* How many leading components of each member's name are dropped on reading. */
 extern unsigned strip_components;
 

@@ -65,6 +65,11 @@ In the \fB\-T\fR lists after it, take a line that begins with a \fB\-\fR for a n
 \fB\-\-null\fR
 In the \fB\-T\fR lists after it, a NUL ends each name instead of a newline, as \fBfind \-print0\fR writes them. It implies \fB\-\-verbatim\-files\-from\fR.
 .TP
+\fB\-\-no\-recursion\fR, \fB\-\-recursion\fR
+Take each directory among the operands after it, those of a \fB\-T\fR list too, as that entry only, without what is under it; \fB\-\-recursion\fR, the default, takes both again.
+An archive made from the names \fBfind\fR(1) writes needs it, as \fBfind\fR names the files under a directory itself.
+When listing or extracting, the option must come before every \fIpattern\fR; when creating or adding, a \fIfile\fR must follow it.
+.TP
 \fBz\fR, \fB\-z\fR, \fB\-\-gzip\fR, \fB\-\-gunzip\fR
 Compress the archive with \fBgzip\fR when creating it; read it through \fBgzip\fR when listing or extracting.
 .TP
@@ -130,6 +135,13 @@ Archive the files \fBfind\fR(1) names, whatever their names hold:
 .RS
 .EX
 find src \-name '*.c' \-print0 | tar \-c \-f sources.tar \-\-null \-T \-
+.EE
+.RE
+.PP
+Archive a tree in sorted order, each file once:
+.RS
+.EX
+find src | sort | tar \-c \-f src.tar \-\-no\-recursion \-T \-
 .EE
 .RE
 .PP

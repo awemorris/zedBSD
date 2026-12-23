@@ -292,11 +292,10 @@ static int write_access_times;
 /*
  * Whether a directory is archived as its own entry only (-d), so that the
  * caller's list of names decides every member, and selected from an archive
- * without what lies under it.  It is set while the command
- * line is parsed, stays set for the run, and is zero for tar, which never
- * sets it.
+ * without what lies under it.  pax sets it while the command line is parsed
+ * and keeps it for the run; tar sets it for each operand it archives.
  */
-static int write_no_descent;
+int write_no_descent;
 
 /*
  * Whether the members written carry pax extended headers: the records a

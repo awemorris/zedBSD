@@ -170,6 +170,29 @@ report "names: a link with a slash is the directory" "link link/x" "$(names link
 report "pax -w: d/" "d d/x" "$(cd src && "$PAX" -w d/ | "$PAX" | LC_ALL=C sort | tr '\n' ' ' | sed 's/ $//')"
 report "pax -w -x cpio: d/" "d d/x" "$(cd src && "$PAX" -w -x cpio d/ | "$PAX" | LC_ALL=C sort | tr '\n' ' ' | sed 's/ $//')"
 report "pax -w -s: d/" "e d/x" "$(cd src && "$PAX" -w -s ',^d$,e,' d/ | "$PAX" | tr '\n' ' ' | sed 's/ $//')"
+
+# --no-recursion holds for the operands after it, until --recursion.
+report "--no-recursion: every operand" "a d l" "$(names --no-recursion a d l)"
+report "--no-recursion: after an operand" "d d/x l" "$(names d --no-recursion l)"
+report "--recursion after it" "d l l/v" "$(names --no-recursion d --recursion l)"
+report "--no-recursion: before -C" ". d" "$(names --no-recursion d -C l .)"
+(cd src && find d l | LC_ALL=C sort) >list
+report "--no-recursion: a list" "d d/x l l/v" "$(names --no-recursion -T ../list)"
+report "a list without it" "d d/x d/x l l/v l/v" "$(names -T ../list)"
+report "--no-recursion: after the last file" "2: tar: --no-recursion must come before the files it is for|" \
+    "$(run "$TAR" -c -f late.tar -C src d --no-recursion)"
+report "--no-recursion: no archive was made" "no" "$([ -e late.tar ] && echo yes || echo no)"
+(cd src && "$TAR" -c -f ../added.tar a && "$TAR" -r -f ../added.tar --no-recursion d)
+report "-r --no-recursion" "a d" "$(echo $("$TAR" -t -f added.tar))"
+report "-t --no-recursion" "a d" "$(echo $("$TAR" -t -f all.tar --no-recursion a d))"
+mkdir -p alone
+report "-x --no-recursion" "0: d" "$(run "$TAR" -x -f all.tar -C alone --no-recursion d)$(cd alone && find d)"
+report "-t --no-recursion without a pattern" "a big d d/x l l/v z" "$(echo $("$TAR" -t --no-recursion -f all.tar | LC_ALL=C sort))"
+report "-t --no-recursion after a pattern" "2: tar: --no-recursion must come before every pattern|" \
+    "$(run "$TAR" -t -f all.tar d --no-recursion l)"
+report "--no-recursion=x" "2" "$("$TAR" -t -f all.tar --no-recursion=x >/dev/null 2>&1; echo $?)"
+
+# A message names a file as it is written, without a second slash.
 mkdir -p closed/d
 chmod 0 closed/d
 if [ ! -r closed/d ]; then
