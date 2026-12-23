@@ -2442,6 +2442,9 @@ images_free(
 /* How many drawings of a vector picture are kept (page_svg_render bounds the pixels of each). */
 #define IMAGES_VARIANTS		8U
 
+/* The shortest side, in pixels, of a drawing that also serves the sizes a pixel off its own. */
+#define IMAGES_SLACK_SIDE	16
+
 /*
  * Gives the inline svg pictures styled by one engine another one (the first
  * goes): the one they are drawn again with at another size, and hit-tested with.
@@ -2637,7 +2640,13 @@ images_variant_spare(
 	return spare;
 }
 
-/* Draws a vector picture's drawing again at another size in its own record (lists may point at it): 0, or an errno value (it is left as it was). */
+/*
+ * Draws a vector picture's drawing again at another size in its own record
+ * (lists may point at it).  width and height are the size it is shown at,
+ * key_width and key_height the size it is found by from now on.
+ *
+ * Returns 0, or an errno value (the drawing is left as it was).
+ */
 static int
 images_variant_redraw(
 	struct page *page,
@@ -2646,7 +2655,9 @@ images_variant_redraw(
 	const struct layout_box *box,
 	const struct dom_element *element,
 	int width,
-	int height)
+	int height,
+	int key_width,
+	int key_height)
 {
 	struct img_bitmap drawn;
 	struct page_svg_paint paint;
@@ -2669,8 +2680,8 @@ images_variant_redraw(
 	}
 	if (error != 0)
 		return error;
-	variant->width = width;
-	variant->height = height;
+	variant->width = key_width;
+	variant->height = key_height;
 	variant->stale = 0;
 	variant->used = page->images_variant_clock;
 	return 0;
@@ -2699,6 +2710,9 @@ page_image_variant(
 	struct page_svg_paint paint;
 	const struct dom_element *element;
 	size_t index;
+	int key_width;
+	int key_height;
+	int shrunk;
 	int slack;
 	int error;
 
@@ -2730,16 +2744,26 @@ page_image_variant(
 	}
 
 	/*
-	 * An image shown larger than a drawing's bitmap is drawn at the largest size of its ratio, which then serves every larger
-	 * size it is shown at (a window being resized); without a ratio what it draws depends on the size itself.
+	 * A drawing is found by the size it is shown at.  An image shown larger
+	 * than a drawing's bitmap is found by the bitmap's size instead, the
+	 * largest of its ratio, so that one drawing serves every larger size it
+	 * is shown at (a window being resized).  Without a ratio, what it draws
+	 * depends on the size shown itself.
 	 */
+	key_width = width;
+	key_height = height;
+	shrunk = 0;
+	if (element == NULL && !base->no_ratio)
+		shrunk = page_svg_shown_size(&key_width, &key_height);
+
+	/* The whole pixels shown move a ratio a little, but a pixel of a short side is another ratio. */
 	slack = 0;
-	if (element == NULL && !base->no_ratio && page_svg_shown_size(&width, &height))
+	if (shrunk && key_width >= IMAGES_SLACK_SIDE && key_height >= IMAGES_SLACK_SIDE)
 		slack = 1;
 
 	/* One drawn before, again first when the svg changed since. */
 	for (index = 0; index < image->variant_count; index++) {
-		if (abs(image->variants[index]->width - width) > slack || abs(image->variants[index]->height - height) > slack)
+		if (abs(image->variants[index]->width - key_width) > slack || abs(image->variants[index]->height - key_height) > slack)
 			continue;
 		image->variants[index]->used = page->images_variant_clock;
 		if (image->variants[index]->wait.pending) {
@@ -2767,7 +2791,7 @@ page_image_variant(
 	}
 	if (image->variant_count >= IMAGES_VARIANTS) {
 		made = images_variant_spare(page, image);
-		if (made != NULL && images_variant_redraw(page, image, made, box, element, width, height) == 0)
+		if (made != NULL && images_variant_redraw(page, image, made, box, element, width, height, key_width, key_height) == 0)
 			return &made->bitmap;
 		if (image->inline_svg)
 			images_svg_base_ask(page, image, box);
@@ -2815,8 +2839,8 @@ page_image_variant(
 	}
 
 	/* Each drawing stays where it is (display lists point at it) while the table of them grows. */
-	made->width = width;
-	made->height = height;
+	made->width = key_width;
+	made->height = key_height;
 	made->stale = 0;
 	made->used = page->images_variant_clock;
 	made->bitmap = drawn;
