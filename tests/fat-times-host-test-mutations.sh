@@ -174,12 +174,9 @@ mutate M40 '	if (error != 0 && state->read_only) {
 		fat_give_up(state);' '	if (error != 0) {
 		fat_give_up(state);'
 # M41: a disk that refuses writes does not stop the volume.
-mutate M41 'if (error == EROFS)
-		state->read_only = 1;' ';'
+mutate M41 'if (error == EROFS && !state->read_only) {' 'if (0) {'
 # M42: any error stops it.
-mutate M42 'if (error == EROFS)
-		state->read_only = 1;' 'if (error != 0)
-		state->read_only = 1;'
+mutate M42 'if (error == EROFS && !state->read_only) {' 'if (error != 0 && !state->read_only) {'
 # M43: each failure is a new loss.
 mutate M43 "$COUNTED" '		if (1) {'
 # M44: the failure is no loss.
@@ -187,6 +184,17 @@ mutate M44 "$COUNTED" '		if (0) {'
 # M45: a volume that stops within a sync goes on owing.
 mutate M45 '	if (error != 0 && state->read_only) {
 		fat_give_up(state);' '	if (error != 0 && state->read_only) {'
+# M46: a volume that is stopped already is said to stop again.
+mutate M46 'if (error == EROFS && !state->read_only) {' 'if (error == EROFS) {'
+# M47: a volume mounted read-only counts a failed sync as a loss.
+mutate M47 'state->sync_lost = state->read_only;' ';'
+# M48: the fsync of a directory does not report an earlier loss.
+mutate M48 'if (state->lost_count != 0)
+		error = EIO;' ';'
+# M49: it fails on every stopped volume.
+mutate M49 'if (state->lost_count != 0)
+		error = EIO;' 'if (state->read_only)
+		error = EIO;'
 
 echo "fat-times-host-test-mutations: $((n - survived)) of $n killed"
 [ "$survived" -eq 0 ]

@@ -40,6 +40,7 @@
 #include "kern/file.h"
 #include "kern/inode.h"
 #include "kern/io-stats.h"
+#include "kern/klog.h"
 #include "kern/kmem.h"
 #include "kern/lock.h"
 #include "kern/mount.h"
@@ -106,6 +107,9 @@ static int fail_error = EIO;
 /* What the disk answers to a flush. */
 static int flush_error;
 
+/* The lines the driver has logged. */
+static unsigned log_lines;
+
 /* The writes to a sector below this one fail; 0 lets them all through. */
 static uint64_t fail_below;
 
@@ -156,6 +160,7 @@ void clock_realtime(time_t *seconds, long *nanoseconds) { *seconds = now; *nanos
 int disk_media_status(const struct disk *disk) { (void)disk; return 0; }
 int disk_sector_supported(const struct disk *disk) { (void)disk; return 0; }
 int disk_sync(struct disk *disk) { (void)disk; return flush_error; }
+void kern_logf(const char *format, ...) { (void)format; log_lines++; }
 void io_stats_record(unsigned kind, uint64_t bytes) { (void)kind; (void)bytes; }
 void *kern_malloc(size_t size) { return malloc(size); }
 void kern_free(void *memory) { free(memory); }
@@ -1420,6 +1425,45 @@ test_only_orphan(const struct layout *layout)
 	check_reported_once("only orphan: sync");
 }
 
+/* Syncs the root directory by its descriptor and reports the error. */
+static uint64_t
+sync_directory(void)
+{
+	struct file directory;
+	int error;
+
+	memset(&directory, 0, sizeof(directory));
+	directory.f_inode = mounted->m_root;
+	error = mounted->m_root->i_fop->fsync(&directory);
+	return (uint64_t)error;
+}
+
+/* A loss another sync was told of still fails the fsync of a directory. */
+static void
+test_directory_after_loss(const struct layout *layout)
+{
+	prepare(layout, "dir.txt");
+	stop_clean(layout);
+
+	flush_error = EIO;
+	check_number("directory after loss: other sync", (uint64_t)fat_filesystem_type.sync(mounted), EIO);
+	check_number("directory after loss: fsync", sync_directory(), EIO);
+	check_number("directory after loss: second fsync", sync_directory(), EIO);
+	check_number("directory after loss: sync", (uint64_t)fat_filesystem_type.sync(mounted), 0);
+	flush_error = 0;
+	check_number("directory after loss: fsync after", sync_directory(), EIO);
+}
+
+/* The fsync of a directory passes while nothing is lost, stopped or not. */
+static void
+test_directory_nothing_lost(const struct layout *layout)
+{
+	prepare(layout, "dir.txt");
+	check_number("directory, nothing lost: fsync", sync_directory(), 0);
+	stop_clean(layout);
+	check_number("directory, nothing lost: stopped fsync", sync_directory(), 0);
+}
+
 /* A stopped volume on a disk that fails every flush says so once. */
 static void
 test_stopped_flush_fails(const struct layout *layout)
@@ -1489,9 +1533,11 @@ test_writes_refused(const struct layout *layout)
 	file = open_file("ref.txt", 0);
 	write_file(file, 1000, 1000, 1);
 
+	log_lines = 0;
 	fail_all = 1;
 	fail_error = EROFS;
 	check_reported_once("writes refused: sync");
+	check_number("writes refused: log lines", log_lines, 1);
 	fail_all = 0;
 	fail_error = EIO;
 
@@ -1544,7 +1590,7 @@ test_stopped_by_sync(const struct layout *layout)
 	check_number("stopped by sync: close", close_reporting(file), EIO);
 }
 
-/* A read-only volume on a disk that fails every flush can be let go of. */
+/* A volume mounted read-only has nothing to lose in a flush that fails. */
 static void
 test_read_only_flush_fails(const struct layout *layout)
 {
@@ -1553,7 +1599,12 @@ test_read_only_flush_fails(const struct layout *layout)
 	mounted = mount_volume_flags(MOUNT_READ_ONLY);
 
 	flush_error = EIO;
-	check_reported_once("read-only, flush fails: sync");
+	check_number("read-only, flush fails: sync", (uint64_t)fat_filesystem_type.sync(mounted), 0);
+	check_number("read-only, flush fails: directory", sync_directory(), 0);
+	flush_error = EROFS;
+	log_lines = 0;
+	check_number("read-only, flush refused: sync", (uint64_t)fat_filesystem_type.sync(mounted), 0);
+	check_number("read-only, flush refused: log lines", log_lines, 0);
 	flush_error = 0;
 }
 
@@ -1609,6 +1660,8 @@ main(void)
 		test_flush_refused,
 		test_stopped_by_sync,
 		test_read_only_flush_fails,
+		test_directory_after_loss,
+		test_directory_nothing_lost,
 		test_nothing_lost,
 	};
 	size_t i;

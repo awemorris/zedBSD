@@ -93,6 +93,7 @@ When a write to the medium fails in a way that cannot be undone, the volume
 stops accepting changes.
 It can still be read, and every change fails with
 .BR EROFS .
+The volume also stops when the disk begins to refuse writes.
 Changes that had not reached the medium are discarded.
 If any were,
 .BR fsync (2)
@@ -110,6 +111,11 @@ An unmount may fail once with
 and may fail several times while a mapping holds changes that were not written.
 The volume stays mounted after such a failure and the unmount can be tried
 again.
+Once a change has been lost,
+.BR fsync (2)
+on any directory of the volume fails with
+.B EIO
+until the volume is mounted again.
 .PP
 A regular file on a FAT volume can be the backing of a
 .BR loop (4)
