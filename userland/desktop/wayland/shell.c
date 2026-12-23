@@ -331,6 +331,17 @@ static uint32_t desktop_key_eaten;
  */
 #define UNFULLSCREEN_DISTANCE	80
 
+/* The badge of a drag without an icon: its page's place from the pointer, below and right of the arrow, its size, and the outline around it. */
+#define DRAG_BADGE_X		14
+#define DRAG_BADGE_Y		16
+#define DRAG_BADGE_WIDTH	22
+#define DRAG_BADGE_HEIGHT	28
+#define DRAG_BADGE_EDGE		1
+
+/* The mark of what a drop would do: its centre from the pointer, across and down, and its rim's radius. */
+#define DRAG_MARK_OFFSET	18
+#define DRAG_MARK_RADIUS	10
+
 /* Wiseview's grid: side, top (under the header) and bottom margins, the gutter, the label under a tile. */
 #define WISEVIEW_SIDE		56
 #define WISEVIEW_TOP		(KWL_GLASS_BAR + 56)
@@ -2110,12 +2121,19 @@ kwl_glass_draw_drag_badge(
 	float y;
 
 	/* Below and right of the pointer, clear of the arrow. */
-	x = (float)server->pointer_x + 14.0f;
-	y = (float)server->pointer_y + 16.0f;
+	x = (float)(server->pointer_x + DRAG_BADGE_X);
+	y = (float)(server->pointer_y + DRAG_BADGE_Y);
 
 	/* The page: its outline, then its face. */
-	glass_draw_solid(server, command, x - 1.0f, y - 1.0f, 24.0f, 30.0f, 5.0f, edge);
-	glass_draw_solid(server, command, x, y, 22.0f, 28.0f, 4.0f, page);
+	glass_draw_solid(server,
+			 command,
+			 x - (float)DRAG_BADGE_EDGE,
+			 y - (float)DRAG_BADGE_EDGE,
+			 (float)(DRAG_BADGE_WIDTH + 2 * DRAG_BADGE_EDGE),
+			 (float)(DRAG_BADGE_HEIGHT + 2 * DRAG_BADGE_EDGE),
+			 5.0f,
+			 edge);
+	glass_draw_solid(server, command, x, y, (float)DRAG_BADGE_WIDTH, (float)DRAG_BADGE_HEIGHT, 4.0f, page);
 
 	/* Two lines of text on it, in the accent the user chose (as it is). */
 	kwl_accent_colour(server, server->dark, KWL_ACCENT_FILL, 0.75f, line);
@@ -2126,9 +2144,27 @@ kwl_glass_draw_drag_badge(
 }
 
 /*
+ * Grows a box of the desktop to hold a drag's badge, its outline included,
+ * where kwl_glass_draw_drag_badge draws it.
+ */
+void
+kwl_glass_drag_badge_box(
+	const struct kwl_server *server,
+	struct kwl_overlay_box *box)
+{
+	/* The page and the outline around it; it casts no shadow. */
+	kwl_overlay_box_add_shadowed(box,
+				     server->pointer_x + DRAG_BADGE_X,
+				     server->pointer_y + DRAG_BADGE_Y,
+				     DRAG_BADGE_WIDTH,
+				     DRAG_BADGE_HEIGHT,
+				     0,
+				     DRAG_BADGE_EDGE);
+}
+
+/*
  * Draws the mark of what a drag's drop would do where the pointer is
- * (data.c decides it, ws189-p002, plan/ws189/phase001/phase.md section
- * 3.1): a round mark below and right of the pointer, over the drag's icon
+ * (data.c decides it): a round mark below and right of the pointer, over the drag's icon
  * or badge -- a green one with a plus for a copy, one of the accent with
  * three dots for a choice to be asked, a red one with a bar (no entry)
  * where the drop would be given up, and none for a move or nothing to say.
@@ -2147,16 +2183,18 @@ kwl_glass_draw_drag_mark(
 	unsigned kept;
 	float x;
 	float y;
+	float rim_size;
 
 	/* The mark's centre, below and right of the pointer. */
-	x = (float)server->pointer_x + 18.0f;
-	y = (float)server->pointer_y + 18.0f;
+	x = (float)(server->pointer_x + DRAG_MARK_OFFSET);
+	y = (float)(server->pointer_y + DRAG_MARK_OFFSET);
+	rim_size = 2.0f * (float)DRAG_MARK_RADIUS;
 
 	/* What to draw for the state. */
 	switch (state) {
 	case KWL_DND_STATE_COPY:
 		/* A white rim, the green disc, and a plus. */
-		glass_draw_solid(server, command, x - 10.0f, y - 10.0f, 20.0f, 20.0f, 10.0f, rim);
+		glass_draw_solid(server, command, x - rim_size * 0.5f, y - rim_size * 0.5f, rim_size, rim_size, rim_size * 0.5f, rim);
 		glass_draw_solid(server, command, x - 9.0f, y - 9.0f, 18.0f, 18.0f, 9.0f, copy_green);
 		glass_draw_solid(server, command, x - 5.0f, y - 1.0f, 10.0f, 2.0f, 1.0f, white);
 		glass_draw_solid(server, command, x - 1.0f, y - 5.0f, 2.0f, 10.0f, 1.0f, white);
@@ -2165,7 +2203,7 @@ kwl_glass_draw_drag_mark(
 		/* A white rim, the accent's disc, and three dots. */
 		kwl_accent_colour(server, server->dark, KWL_ACCENT_FILL, 0.95f, accent);
 		kept = kwl_accent_as_is(server);
-		glass_draw_solid(server, command, x - 10.0f, y - 10.0f, 20.0f, 20.0f, 10.0f, rim);
+		glass_draw_solid(server, command, x - rim_size * 0.5f, y - rim_size * 0.5f, rim_size, rim_size, rim_size * 0.5f, rim);
 		glass_draw_solid(server, command, x - 9.0f, y - 9.0f, 18.0f, 18.0f, 9.0f, accent);
 		kwl_accent_done(server, kept);
 		glass_draw_solid(server, command, x - 5.0f, y - 1.0f, 2.0f, 2.0f, 1.0f, white);
@@ -2174,7 +2212,7 @@ kwl_glass_draw_drag_mark(
 		break;
 	case KWL_DND_STATE_REFUSED:
 		/* A white rim, the red disc, and a bar across: no entry. */
-		glass_draw_solid(server, command, x - 10.0f, y - 10.0f, 20.0f, 20.0f, 10.0f, rim);
+		glass_draw_solid(server, command, x - rim_size * 0.5f, y - rim_size * 0.5f, rim_size, rim_size, rim_size * 0.5f, rim);
 		glass_draw_solid(server, command, x - 9.0f, y - 9.0f, 18.0f, 18.0f, 9.0f, refused_red);
 		glass_draw_solid(server, command, x - 5.0f, y - 1.5f, 10.0f, 3.0f, 1.0f, white);
 		break;
@@ -2182,6 +2220,33 @@ kwl_glass_draw_drag_mark(
 		/* A move, or nothing to say: no mark. */
 		break;
 	}
+}
+
+/*
+ * Grows a box of the desktop to hold the mark of what a drag's drop would
+ * do, its rim included, where kwl_glass_draw_drag_mark draws it; a state
+ * without a mark leaves the box as it is.
+ */
+void
+kwl_glass_drag_mark_box(
+	const struct kwl_server *server,
+	unsigned state,
+	struct kwl_overlay_box *box)
+{
+	/* A move, or nothing to say, has no mark. */
+	if (state != KWL_DND_STATE_COPY &&
+	    state != KWL_DND_STATE_ASK &&
+	    state != KWL_DND_STATE_REFUSED)
+		return;
+
+	/* The rim around the disc; it casts no shadow. */
+	kwl_overlay_box_add_shadowed(box,
+				     server->pointer_x + DRAG_MARK_OFFSET - DRAG_MARK_RADIUS,
+				     server->pointer_y + DRAG_MARK_OFFSET - DRAG_MARK_RADIUS,
+				     2U * DRAG_MARK_RADIUS,
+				     2U * DRAG_MARK_RADIUS,
+				     0,
+				     0);
 }
 
 /*
@@ -4240,7 +4305,7 @@ draw_body_part(
 			shape.opaque = 1.0f;
 		glass_shape_draw(server, command, &shape);
 		if (server->overlay_active && server->overlay_below && surface == server->overlay_parent)
-			kwl_compose_underlay_punch(server, command, image, body->x, body->y, (uint32_t)shown_width, (uint32_t)shown_height, shape.uv);
+			kwl_compose_underlay_punch(server, command, image, body->x, body->y, (uint32_t)shown_width, (uint32_t)shown_height, shape.uv, radius, raise);
 	}
 
 	/* The sub-surfaces above the image. */

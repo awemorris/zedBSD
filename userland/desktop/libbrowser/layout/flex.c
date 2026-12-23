@@ -319,6 +319,9 @@ flex_memo_state(
 	copy.reuse_skipped = 0;
 	copy.replayed = 0;
 	copy.tall = NULL;
+	copy.kept_floats = NULL;
+	copy.reuse_float_entry = 0;
+	copy.rise = 0;
 
 	/* The widths kept of its content are a cache under its own key, whose places change with its use. */
 	memset(copy.max_content, 0, sizeof(copy.max_content));
@@ -779,6 +782,7 @@ flex_pack_box(
 	copy.reuse_room = 0;
 	copy.reuse_height = 0;
 	copy.reuse_inputs = 0U;
+	copy.reuse_float_entry = 0;
 	if (unrecorded) {
 		copy.reuse_recorded = 0;
 		copy.reuse_plain = 0;
@@ -788,8 +792,9 @@ flex_pack_box(
 		copy.reuse_skipped = 0;
 	}
 
-	/* What its tries beside floats found is not of the layout it ended with. */
+	/* What its tries beside floats found is not of the layout it ended with; and the floats kept for another tree are those of the boxes below. */
 	copy.tall = NULL;
+	copy.kept_floats = NULL;
 
 	/* A run of text is placed by the fragments of its lines; the origin its own box keeps is moved along with what holds it and is read by nothing. */
 	if (box->kind == LAYOUT_TEXT) {

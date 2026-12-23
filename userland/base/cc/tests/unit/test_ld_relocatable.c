@@ -104,7 +104,7 @@ static char archive_path[256];
 	"\t.weak weakdef\nweakdef:\tnop\n" \
 	"\t.data\n\t.p2align 3\n\t.quad 0\n\t.quad outside\n\t.weak maybe\n\t.quad maybe\n" \
 	"\t.comm shared,8,8\n" \
-	"\t.section .debug_info,\"\",@progbits\n\t.quad fn\n\t.quad outside\ndebug_local:\t.long 1\n" \
+	"\t.section .debug_info,\"\",@progbits\n\t.quad fn\n\t.quad outside\n\t.quad 0\ndebug_local:\t.long 1\n" \
 	"\t.section .debug_macro,\"G\",@progbits,macros,comdat\n\t.weak macros\nmacros:\t.long 5\n" \
 	"\t.section .text.inl,\"axG\",@progbits,inl,comdat\n\t.weak inl\ninl:\tnop\n" \
 	"\t.section .debug_types,\"G\",@progbits,inl,comdat\n\t.long 6\n"
@@ -125,6 +125,8 @@ static char archive_path[256];
 	"\t.text\n\t.globl pair\npair:\n" \
 	".Lupper:\tauipc a0, %pcrel_hi(target)\n\taddi a0, a0, %pcrel_lo(.Lupper)\n\tret\n" \
 	".Lother:\tret\n"
+
+static void check_symbol(const struct zc_obj *obj, const char *name, int expected);
 
 /* Starts a diagnostic sink in a temporary file. */
 static FILE *
@@ -612,6 +614,166 @@ test_comdat(void)
 	release_object(objects[1]);
 }
 
+/* Makes the undefined symbol name, which the assembler made as the signature of a group, a local symbol of the group section itself. */
+static void
+make_signature_local(
+	struct zc_obj *object,
+	const char *name)
+{
+	const struct zc_obj_section *section;
+	struct zc_obj_symbol *symbol;
+	uint32_t signature;
+	uint32_t index;
+
+	/* The symbol, and the group it signs. */
+	signature = zc_obj_find_symbol(object, name);
+	CHECK(signature != ZC_OBJ_NONE);
+	if (signature == ZC_OBJ_NONE)
+		return;
+	symbol = zc_obj_symbol_at(object, signature);
+	CHECK_U64(symbol->section, ZC_OBJ_UNDEF);
+	for (index = 1; index < object->sections.count; index++) {
+		section = zc_obj_section_at(object, index);
+		if (section->type == ZC_SHT_GROUP && section->info == signature) {
+			symbol->binding = ZC_STB_LOCAL;
+			symbol->section = index;
+		}
+	}
+	CHECK_U64(symbol->binding, ZC_STB_LOCAL);
+}
+
+/* Checks that an object has exactly count groups, that each is signed by a local symbol of its own section, and that a group signed name holds the one section member, whose first byte is value. */
+static void
+check_local_groups(
+	const struct zc_obj *obj,
+	unsigned count,
+	const char *name,
+	const char *member,
+	unsigned value)
+{
+	const struct zc_obj_section *section;
+	const struct zc_obj_section *held;
+	const struct zc_obj_symbol *symbol;
+	uint32_t index;
+	uint32_t member_index;
+	unsigned groups;
+	unsigned named;
+	unsigned members;
+
+	/* Each group of the object. */
+	groups = 0;
+	named = 0;
+	members = 0;
+	for (index = 1; index < obj->sections.count; index++) {
+		section = zc_obj_section_at(obj, index);
+		if (section->type != ZC_SHT_GROUP)
+			continue;
+		groups++;
+		symbol = zc_obj_symbol_at(obj, section->info);
+		CHECK_U64(symbol->binding, ZC_STB_LOCAL);
+		CHECK_U64(symbol->section, index);
+		CHECK_U64(symbol->value, 0);
+		if (strcmp(symbol->name, name) != 0)
+			continue;
+
+		/* The members of the one that is looked for. */
+		named++;
+		for (member_index = 1; member_index < obj->sections.count; member_index++) {
+			held = zc_obj_section_at(obj, member_index);
+			if (held->group != index || held->type == ZC_SHT_RELA)
+				continue;
+			members++;
+			CHECK_STR(held->name, member);
+			CHECK_U64(held->data.length, 1);
+			if (held->data.length != 0)
+				CHECK_U64(held->data.data[0], value);
+		}
+	}
+	CHECK_U64(groups, count);
+	CHECK_U64(named, 1);
+	CHECK_U64(members, 1);
+}
+
+/* A group that is signed by a local symbol of the group section, as compilers sign the groups of debugging information, is kept once and keeps its signature. */
+static void
+test_local_signature(void)
+{
+	static const struct zc_target *const targets[] = { &zc_target_x86_64, &zc_target_arm64, &zc_target_riscv64 };
+	const struct zc_target *target;
+	struct zc_obj *objects[3];
+	struct zc_obj joined;
+	char message[TEXT_MAX];
+	size_t index;
+	int status;
+
+	/* The two objects have a group of each kind: one that both have, whose contents tell the copies apart, and one of their own. */
+	for (index = 0; index < sizeof(targets) / sizeof(targets[0]); index++) {
+		target = targets[index];
+		objects[0] = assemble_for(target,
+					  "\t.section .debug_both,\"G\",@progbits,wm.both,comdat\n\t.byte 1\n"
+					  "\t.section .debug_first,\"G\",@progbits,wm.first,comdat\n\t.byte 2\n"
+					  "\t.section .note.both,\"G\",@progbits,note.both,comdat\n\t.byte 3\n");
+		make_signature_local(objects[0], "wm.both");
+		make_signature_local(objects[0], "wm.first");
+		make_signature_local(objects[0], "note.both");
+		objects[1] = assemble_for(target,
+					  "\t.section .debug_second,\"G\",@progbits,wm.second,comdat\n\t.byte 4\n"
+					  "\t.section .debug_both,\"G\",@progbits,wm.both,comdat\n\t.byte 5\n"
+					  "\t.section .note.both,\"G\",@progbits,note.both,comdat\n\t.byte 6\n");
+		make_signature_local(objects[1], "wm.second");
+		make_signature_local(objects[1], "wm.both");
+		make_signature_local(objects[1], "note.both");
+
+		/* Joined, there are four groups; the ones that both have are the first object's. */
+		status = link_relocatable_for(target, objects, 2, message, sizeof(message));
+		if (status != 0)
+			fprintf(stderr, "%s: %s", target->name, message);
+		CHECK_I64(status, 0);
+		if (status == 0) {
+			CHECK_I64(read_object_for(target, output_path, &joined), 0);
+			check_local_groups(&joined, 4, "wm.both", ".debug_both", 1);
+			check_local_groups(&joined, 4, "wm.first", ".debug_first", 2);
+			check_local_groups(&joined, 4, "wm.second", ".debug_second", 4);
+			check_local_groups(&joined, 4, "note.both", ".note.both", 3);
+
+			/* Joined once more after an object that has two of the groups, the output loses its copies of them. */
+			objects[2] = objects[0];
+			objects[0] = objects[1];
+			objects[1] = &joined;
+			status = link_relocatable_for(target, objects, 2, message, sizeof(message));
+			CHECK_I64(status, 0);
+			objects[1] = objects[0];
+			objects[0] = objects[2];
+			zc_obj_free(&joined);
+			if (status == 0) {
+				CHECK_I64(read_object_for(target, output_path, &joined), 0);
+				check_local_groups(&joined, 4, "wm.both", ".debug_both", 5);
+				check_local_groups(&joined, 4, "wm.first", ".debug_first", 2);
+				check_local_groups(&joined, 4, "wm.second", ".debug_second", 4);
+				check_local_groups(&joined, 4, "note.both", ".note.both", 6);
+				zc_obj_free(&joined);
+			}
+		}
+
+		/* -s drops the groups of debugging information with their signatures, and keeps the signature of the other one, which nothing else names. */
+		status = link_with_strip(target, 1, objects, 2, message, sizeof(message));
+		CHECK_I64(status, 0);
+		if (status == 0) {
+			CHECK_I64(read_object_for(target, output_path, &joined), 0);
+			check_local_groups(&joined, 1, "note.both", ".note.both", 3);
+			check_symbol(&joined, "wm.both", 0);
+			check_symbol(&joined, "wm.first", 0);
+			check_symbol(&joined, "wm.second", 0);
+			zc_obj_free(&joined);
+		}
+
+		/* Releases the objects. */
+		remove(output_path);
+		release_object(objects[0]);
+		release_object(objects[1]);
+	}
+}
+
 /* Checks whether a section is in an object. */
 static void
 check_section(
@@ -663,6 +825,7 @@ check_strip(
 	char message[TEXT_MAX];
 	uint32_t local;
 	uint32_t data;
+	uint32_t debug;
 	uint32_t index;
 	unsigned groups;
 	int kept;
@@ -674,6 +837,12 @@ check_strip(
 	data = zc_obj_find_section(objects[0], ".data");
 	CHECK(local != ZC_OBJ_NONE && data != ZC_OBJ_NONE);
 	zc_obj_add_reloc(objects[0], data, 0, word_type, local, 0);
+
+	/* The one of .debug_info names a local symbol that nothing else does: it has to go with the section. */
+	local = zc_obj_find_symbol(objects[0], "unused_local");
+	debug = zc_obj_find_section(objects[0], ".debug_info");
+	CHECK(local != ZC_OBJ_NONE && debug != ZC_OBJ_NONE);
+	zc_obj_add_reloc(objects[0], debug, 16, word_type, local, 0);
 	objects[1] = assemble_for(target, STRIP_SECOND);
 	status = link_with_strip(target, strip, objects, 2, message, sizeof(message));
 	if (status != 0)
@@ -1793,6 +1962,7 @@ main(void)
 	test_join();
 	test_duplicate();
 	test_comdat();
+	test_local_signature();
 	test_strip();
 	test_dropped_section_rela();
 	test_dropped_section_rel();

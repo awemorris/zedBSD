@@ -145,10 +145,13 @@
  * Symbol binding, type and visibility.
  *
  * Values referenced: [GABI] 2013 draft (10 June 2013), "Symbol Table", Symbol Binding, Symbol Types and Symbol Visibility.
+ * Binding 10 is the first of the range the gABI leaves to the operating system, and is the one g++ gives to the variables
+ * a process may have only once (the value is the one that readelf shows as UNIQUE).
  */
 #define ZC_STB_LOCAL	0U
 #define ZC_STB_GLOBAL	1U
 #define ZC_STB_WEAK	2U
+#define ZC_STB_GNU_UNIQUE	10U
 #define ZC_STT_NOTYPE	0U
 #define ZC_STT_OBJECT	1U
 #define ZC_STT_FUNC	2U

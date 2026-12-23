@@ -184,14 +184,18 @@ dynamic symbol table, and it records the object as a needed library; a shared
 object that stands after `--as-needed` is recorded only when an object of the
 link refers to one of its names with a reference that is not weak. The order
 of the objects and of the libraries does not matter for that decision, which
-is taken when every input has been read. Symbol
+is taken when every input has been read. `-Bstatic` and `-Bdynamic` say
+whether the libraries after them may be shared objects, and `--push-state` and
+`--pop-state` keep and bring back this choice with the ones of `--as-needed`
+and `--whole-archive`; `-static` is about the whole output. Symbol
 resolution prefers strong definitions over weak ones over common symbols,
 keeps one copy of a section group, and gives an undefined weak symbol the
 value zero (when the output is dynamic and a shared object is among the
 inputs, it leaves the name to the loader as a weak import, which is zero when
-no loaded object defines it). An import has the binding of the references to
-it, not of the definition in the shared object: weak when every reference is
-weak, global otherwise. A name without a definition is an error in an executable; a
+no loaded object defines it; a weak name of hidden, internal or protected
+visibility is always zero in an executable or a shared object). An import has
+the binding of the references to it, not of the definition in the shared
+object: weak when every reference is weak, global otherwise. A name without a definition is an error in an executable; a
 shared object may leave it to the run-time loader, unless `--no-undefined`
 (or `-z defs`) asks for every definition.
 
@@ -498,7 +502,7 @@ the arithmetic helpers and of `memcpy` and `memset` are fixed per target, in
 | `__atomic_load`, `__atomic_store`, `__atomic_compare_exchange` and the other generic atomic functions | An atomic object that no instruction of the target can access in one operation (the size or the CPU level does not allow it). | The C library |
 | `__tls_get_addr` | A general-dynamic thread-local access. | The run-time loader |
 | `__addtf3`, `__multf3`, `__fixtfdi` and the rest of the binary128 helpers | `long double` arithmetic, comparison and conversion on arm64 and riscv64. | `libzedbsd-compiler-rt.a` (static link) or `libc.so` (dynamic link) |
-| `__divdi3`, `__muldi3`, `__addsf3`, `__fixdfsi` and their kin | 64-bit integer operations of the 32-bit targets, and floating point where the CPU has none (soft float). | `libzedbsd-compiler-rt.a` |
+| `__divdi3`, `__muldi3`, `__addsf3`, `__fixdfsi` and their kin | 64-bit integer operations of the 32-bit targets, and floating point where the CPU has none (soft float). The C library has the ten functions of 64-bit multiplication, division, remainder and shift as well (`src/libc/int64.c`), and they give the same values, also for a division by zero. | `libzedbsd-compiler-rt.a` |
 | `__divti3`, `__udivti3`, `__modti3`, `__umodti3`, `__floattidf`, `__fixdfti` and the other conversions of 128-bit integers | Division, remainder and floating conversions of `__int128` on the 64-bit targets. | `libzedbsd-builtins.a` |
 
 Otherwise x86_64 code calls no arithmetic helper: integer division of up to

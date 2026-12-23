@@ -752,8 +752,11 @@ kern_sysctl(
 			return error;
 		}
 
-		/* Copies the message buffer, sizing it on a NULL buffer. */
+		/* Copies the message buffer to the superuser, sizing it on a NULL buffer. */
 		if (name[1] == KERN_MSGBUF) {
+			/* The log can hold parts of a program's memory and kernel addresses. */
+			if (!superuser)
+				return EPERM;
 			if (oldlenp == NULL) {
 				if (oldp == NULL)
 					return 0;

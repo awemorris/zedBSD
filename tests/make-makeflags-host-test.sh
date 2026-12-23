@@ -372,6 +372,46 @@ all: ; @echo "[$(MFLAGS)]"
 EOF
 expect "MFLAGS: empty" "$D" "[]" A=1
 
+# MAKEFILE_LIST has the makefiles this make read, not those of the make above
+# whose list an export without a name put into the environment.
+makefile list <<'EOF'
+export
+$(info $(MAKELEVEL) [$(MAKEFILE_LIST)] [$(firstword $(MAKEFILE_LIST))])
+include part.mk
+all: ; @echo "[$$MAKEFILE_LIST]"; $(if $(filter 2,$(MAKELEVEL)),:,$(MAKE) -f sub.mk)
+EOF
+: >"$D/part.mk"
+cat >"$D/sub.mk" <<'EOF'
+$(info $(MAKELEVEL) [$(MAKEFILE_LIST)])
+include part.mk
+all: ; @echo "[$$MAKEFILE_LIST]"; $(if $(filter 2,$(MAKELEVEL)),:,$(MAKE) -f sub.mk)
+EOF
+expect "MAKEFILE_LIST: in recursive makes" "$D" \
+"0 [Makefile] [Makefile]
+[Makefile part.mk]
+1 [sub.mk]
+[sub.mk part.mk]
+2 [sub.mk]
+[sub.mk part.mk]" --no-print-directory
+expect_with "MAKEFILE_LIST: of the environment" "$D" \
+"2 [sub.mk]
+[sub.mk part.mk]" MAKELEVEL=2 MAKEFILE_LIST=above.mk "$MAKE" --no-print-directory -f sub.mk
+expect_with "MAKEFILE_LIST: of the environment, with -e" "$D" \
+"2 [sub.mk]
+[sub.mk part.mk]" MAKELEVEL=2 MAKEFILE_LIST=above.mk "$MAKE" --no-print-directory -e -f sub.mk
+
+# What an export without a name hands on of the variables make itself sets.
+makefile exportall <<'EOF'
+export
+MINE = 1
+all: ; @for n in CURDIR MAKEFILE_LIST MAKEOVERRIDES MFLAGS MINE MAKE MAKECMDGOALS CC; do env | grep "^$$n=" | sed 's/=.*//'; done
+EOF
+expect "export: without a name" "$D" "CURDIR
+MAKEFILE_LIST
+MAKEOVERRIDES
+MFLAGS
+MINE" --no-print-directory
+
 # A blank, a backslash, a quote and a $ in a value: MAKEOVERRIDES is a text
 # that the shell can have in quotes, and a recursive make reads it back.
 makefile words <<'EOF'

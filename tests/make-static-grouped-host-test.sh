@@ -133,9 +133,37 @@ a.c b.c:
 	@true
 EOF
 expect "static: overriding recipe" "$D" \
-"make: warning: overriding recipe for target 'a.o'
-make: warning: ignoring old recipe for target 'a.o'
+"Makefile:5: warning: overriding recipe for target 'a.o'
+Makefile:3: warning: ignoring old recipe for target 'a.o'
 two [b.c] [a]"
+
+# Each of the two warnings names the line of the recipe it is about: its
+# first line, or the line of the rule for a recipe after a ;.
+D=$WORK/overriding
+mkdir -p "$D"
+cat >"$D/Makefile" <<'EOF'
+a b: ; @echo one
+a:
+
+	@echo two
+include more.mk
+$(eval b: ; @echo four)
+EOF
+cat >"$D/more.mk" <<'EOF'
+# Another makefile.
+a: \
+    x ; @echo three
+x:
+EOF
+expect "overriding recipe: the lines" "$D" \
+"Makefile:4: warning: overriding recipe for target 'a'
+Makefile:1: warning: ignoring old recipe for target 'a'
+more.mk:2: warning: overriding recipe for target 'a'
+Makefile:4: warning: ignoring old recipe for target 'a'
+Makefile:6: warning: overriding recipe for target 'b'
+Makefile:1: warning: ignoring old recipe for target 'b'
+three
+four" a b
 
 # The rule with the recipe gives $<, also among explicit rules.
 D=$WORK/explicit

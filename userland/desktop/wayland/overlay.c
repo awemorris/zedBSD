@@ -30,7 +30,10 @@
 #include "desktop.h"
 #include "compose.h"
 #include "extras.h"
+#include "glass.h"
 #include "menu.h"
+#include "popup.h"
+#include "titlebar.h"
 #include "userland/desktop/portable.h"
 
 #include <stdio.h>
@@ -125,6 +128,8 @@ struct overlay_sum {
 	unsigned seen;
 	uint32_t entering;
 	uint32_t refused;
+	/* The last change's reason: why the state is what it is now. */
+	enum kwl_overlay_why last_why;
 	uint32_t why[KWL_OVERLAY_WHY_REFUSED + 1];
 };
 
@@ -141,7 +146,12 @@ static void overlay_hole_close(struct kwl_server *server);
 static void overlay_hide_schedule(struct kwl_server *server);
 static void overlay_vblank_fired(void *context, struct kwl_timer *timer);
 static enum kwl_overlay_why overlay_global_blocked(struct kwl_server *server);
+static enum kwl_overlay_why overlay_ui_blocked(struct kwl_server *server, const struct overlay_picture *picture);
+static enum kwl_overlay_why overlay_glass_blocked(struct kwl_server *server, const struct overlay_rect *video);
+static int overlay_on_other_output(struct kwl_server *server, struct kwl_object *top, const struct overlay_rect *video);
+static void overlay_window_transform(struct kwl_server *server, struct kwl_object *top, int32_t *win_x, int32_t *win_y, float *scale_x, float *scale_y);
 static int overlay_rects_overlap(const struct overlay_rect *a, const struct overlay_rect *b);
+static int overlay_mirrored(const struct kwl_server *server);
 static int overlay_subsurface_rect(struct kwl_server *server, struct kwl_object *top, struct kwl_object *target, struct overlay_rect *rect);
 static int overlay_sibling_occluded(struct kwl_server *server, struct kwl_object *top, struct kwl_object *cand, const struct overlay_rect *cand_rect);
 static int overlay_pickable(const struct kwl_object *surface);
@@ -738,13 +748,58 @@ kwl_overlay_frame_shown(
 	overlay_answer_read(server, number, judged);
 }
 
+/*
+ * Grows a box of the desktop (logical pixels) to hold a rectangle and, with
+ * a margin, the shadow it casts: the rectangle moved down by drop and grown
+ * by margin on each side.  An empty box (no width) becomes what is added.
+ */
+void
+kwl_overlay_box_add_shadowed(
+	struct kwl_overlay_box *box,
+	int32_t x,
+	int32_t y,
+	uint32_t width,
+	uint32_t height,
+	int32_t drop,
+	int32_t margin)
+{
+	int64_t left;
+	int64_t top;
+	int64_t right;
+	int64_t bottom;
+
+	/* The rectangle, stretched to where its shadow falls. */
+	left = (int64_t)x - margin;
+	top = (int64_t)y + drop - margin;
+	right = (int64_t)x + width + margin;
+	bottom = (int64_t)y + height + drop + margin;
+	if (top > y)
+		top = y;
+	if (bottom < (int64_t)y + height)
+		bottom = (int64_t)y + height;
+
+	/* And what the box already holds. */
+	if (box->width != 0U) {
+		if (box->x < left)
+			left = box->x;
+		if (box->y < top)
+			top = box->y;
+		if ((int64_t)box->x + box->width > right)
+			right = (int64_t)box->x + box->width;
+		if ((int64_t)box->y + box->height > bottom)
+			bottom = (int64_t)box->y + box->height;
+	}
+	box->x = (int32_t)left;
+	box->y = (int32_t)top;
+	box->width = (uint32_t)(right - left);
+	box->height = (uint32_t)(bottom - top);
+}
+
 /* Tells what the compositor draws over every video, or reads of the desktop, that keeps it composed. */
 static enum kwl_overlay_why
 overlay_global_blocked(
 	struct kwl_server *server)
 {
-	struct kwl_client *client;
-	struct kwl_object *surface;
 	int open;
 
 	/* The lock screen is what the user sees. */
@@ -756,20 +811,8 @@ overlay_global_blocked(
 	if (open)
 		return KWL_OVERLAY_WHY_GLASS;
 
-	/* The compositor's menus, panels and dialogs. */
-	open = kwl_menu_is_open();
-	if (!open)
-		open = kwl_network_is_open();
-	if (!open)
-		open = kwl_bluetooth_is_open();
-	if (!open)
-		open = kwl_power_menu_is_open();
-	if (!open)
-		open = kwl_bluetooth_ask_showing();
-	if (!open)
-		open = kwl_volume_is_open();
-	if (!open)
-		open = kwl_status_panel_is_open();
+	/* The compositor's dialogs, which dim the whole screen. */
+	open = kwl_bluetooth_ask_showing();
 	if (!open)
 		open = kwl_power_dialog_showing(server);
 	if (!open)
@@ -777,10 +820,10 @@ overlay_global_blocked(
 	if (open)
 		return KWL_OVERLAY_WHY_MENU;
 
-	/* The input method's candidates. */
-	open = kwl_ime_popup_showing(server);
+	/* A display showing a copy of the desktop: the plane is not in the copy. */
+	open = overlay_mirrored(server);
 	if (open)
-		return KWL_OVERLAY_WHY_IME;
+		return KWL_OVERLAY_WHY_MIRROR;
 
 	/* The switcher, or a window on its way. */
 	if (server->switcher.on || server->anim != NULL || server->transition != NULL)
@@ -793,20 +836,196 @@ overlay_global_blocked(
 	if (open)
 		return KWL_OVERLAY_WHY_CAPTURE;
 
-	/* Any active client popup sits above toplevels and requires shader composition. */
-	for (client = server->clients; client != NULL; client = client->next) {
-		if (client->fatal)
-			continue;
-		for (surface = client->objects; surface != NULL; surface = surface->next) {
-			if (surface->kind != KWL_SURFACE || surface->dead || surface->current == NULL)
-				continue;
-			if (surface->role != NULL && surface->role->top != NULL && surface->role->top->kind == KWL_POPUP)
-				return KWL_OVERLAY_WHY_POPUP;
-		}
-	}
-
 	/* Succeeded: nothing keeps every video composed. */
 	return KWL_OVERLAY_WHY_NONE;
+}
+
+/*
+ * Tells which of the compositor's menus and panels, the input method's
+ * candidates, the clients' popups and what the frames draw at the pointer (a
+ * drag's icon and mark, and the cursor when no plane shows it) keep a video
+ * composed by lying over it.
+ * A video on the plane above the desktop would cover whatever draws over it,
+ * so any of them there keeps it composed.  One below the desktop shows
+ * through the hole in the desktop, and what draws over it blends as over the
+ * composed video, unless it reads the desktop under itself.
+ */
+static enum kwl_overlay_why
+overlay_ui_blocked(
+	struct kwl_server *server,
+	const struct overlay_picture *picture)
+{
+	static const struct {
+		int (*box)(struct kwl_server *server, struct kwl_overlay_box *box);
+		enum kwl_overlay_why why;
+	} uis[] = {
+		{ kwl_menu_box, KWL_OVERLAY_WHY_MENU },
+		{ kwl_network_box, KWL_OVERLAY_WHY_MENU },
+		{ kwl_bluetooth_box, KWL_OVERLAY_WHY_MENU },
+		{ kwl_power_menu_box, KWL_OVERLAY_WHY_MENU },
+		{ kwl_volume_box, KWL_OVERLAY_WHY_MENU },
+		{ kwl_status_panel_box, KWL_OVERLAY_WHY_MENU },
+		{ kwl_arrange_box, KWL_OVERLAY_WHY_MENU },
+		{ kwl_apps_bar_popup_box, KWL_OVERLAY_WHY_MENU },
+		{ kwl_titlebar_suggestions_box, KWL_OVERLAY_WHY_MENU },
+		{ kwl_ime_popup_box, KWL_OVERLAY_WHY_IME },
+		{ kwl_popup_box, KWL_OVERLAY_WHY_POPUP },
+		{ kwl_compose_cursor_box, KWL_OVERLAY_WHY_CURSOR }
+	};
+	struct kwl_overlay_box box;
+	struct overlay_rect rect;
+	size_t index;
+	int shown;
+	int overlap;
+
+	/* Below the desktop only the glass that reads it counts. */
+	if (picture->below)
+		return overlay_glass_blocked(server, &picture->logical);
+
+	/* Above it, anything that draws over the video's place. */
+	for (index = 0U; index < sizeof(uis) / sizeof(uis[0]); index++) {
+		shown = uis[index].box(server, &box);
+		if (!shown)
+			continue;
+		rect.x = box.x;
+		rect.y = box.y;
+		rect.width = box.width;
+		rect.height = box.height;
+		overlap = overlay_rects_overlap(&picture->logical, &rect);
+		if (overlap)
+			return uis[index].why;
+	}
+
+	/* Succeeded: nothing lies over the video. */
+	return KWL_OVERLAY_WHY_NONE;
+}
+
+/*
+ * Tells whether glass that reads the desktop under itself reaches a video
+ * below the desktop: the arrangement menu's, which samples the scene under
+ * it blurred, the hole and all, as far as the blur carries.  (The on-screen
+ * keyboard of --keyboard-blur reads it too, but it keeps every video
+ * composed while it shows.)  The glass of a window that asked for a blur
+ * (set_blur), or centred in the docked space, reads the scene too, but only
+ * the windows below it: a video takes the plane from the window on top
+ * alone, so that glass never reads the hole.  The rest samples the blurred
+ * wallpaper.
+ */
+static enum kwl_overlay_why
+overlay_glass_blocked(
+	struct kwl_server *server,
+	const struct overlay_rect *video)
+{
+	struct kwl_overlay_box box;
+	struct overlay_rect rect;
+	uint32_t scale;
+	uint32_t reach;
+	int solid;
+	int shown;
+	int overlap;
+
+	/* Solid panels, the solid look and the plain look blur nothing. */
+	if (!server->glass || server->panels_opaque != 0U)
+		return KWL_OVERLAY_WHY_NONE;
+	solid = kwl_glass_solid(server);
+	if (solid)
+		return KWL_OVERLAY_WHY_NONE;
+	shown = kwl_arrange_box(server, &box);
+	if (!shown)
+		return KWL_OVERLAY_WHY_NONE;
+
+	/* The menu, grown by the blur's reach in the desktop's units. */
+	scale = KWL_SCALE_ONE;
+	if (server->scale120 != 0U)
+		scale = server->scale120;
+	reach = (kwl_backdrop_reach() * KWL_SCALE_ONE + scale - 1U) / scale;
+	rect.x = box.x - (int32_t)reach;
+	rect.y = box.y - (int32_t)reach;
+	rect.width = box.width + 2U * reach;
+	rect.height = box.height + 2U * reach;
+	overlap = overlay_rects_overlap(video, &rect);
+	if (overlap)
+		return KWL_OVERLAY_WHY_MENU;
+
+	/* Succeeded: the glass does not see the video. */
+	return KWL_OVERLAY_WHY_NONE;
+}
+
+/*
+ * Tells whether a display (another screen, or a network display) shows a
+ * copy of the desktop's picture, which the video on a plane is not part of.
+ */
+static int
+overlay_mirrored(
+	const struct kwl_server *server)
+{
+	const struct kwl_compose *compose;
+	const struct kwl_head *head;
+	unsigned index;
+
+	compose = server->compose;
+	if (compose->display_mode != KWL_DISPLAYS_MIRROR)
+		return 0;
+	for (index = 0U; index < KWL_HEADS; index++) {
+		head = &compose->heads[index];
+		if (head->open && !head->lost)
+			return 1;
+	}
+
+	/* Succeeded: no display copies the desktop. */
+	return 0;
+}
+
+/*
+ * Tells whether the video, or the window it lies in, reaches another
+ * output of the extended desktop: that output draws its own picture of the
+ * window, which the anchor's plane is not part of.
+ */
+static int
+overlay_on_other_output(
+	struct kwl_server *server,
+	struct kwl_object *top,
+	const struct overlay_rect *video)
+{
+	struct kwl_plane_rect outputs[KWL_PLANE_SLOTS];
+	struct overlay_rect window;
+	struct overlay_rect output;
+	int32_t x;
+	int32_t y;
+	float scale_x;
+	float scale_y;
+	uint32_t width;
+	uint32_t height;
+	unsigned count;
+	unsigned slot;
+	int over_video;
+	int over_window;
+
+	/* The window as it is shown. */
+	overlay_window_transform(server, top, &x, &y, &scale_x, &scale_y);
+	kwl_surface_size(top, &width, &height);
+	window.x = x;
+	window.y = y;
+	window.width = (uint32_t)((float)width * scale_x + 0.5f);
+	window.height = (uint32_t)((float)height * scale_y + 0.5f);
+
+	/* Every other output shown (those not shown have no size). */
+	count = kwl_outputs(server, outputs);
+	for (slot = 0U; slot < count; slot++) {
+		if (slot == KWL_PLANE_ANCHOR || outputs[slot].width == 0U)
+			continue;
+		output.x = outputs[slot].x;
+		output.y = outputs[slot].y;
+		output.width = outputs[slot].width;
+		output.height = outputs[slot].height;
+		over_video = overlay_rects_overlap(video, &output);
+		over_window = overlay_rects_overlap(&window, &output);
+		if (over_video || over_window)
+			return 1;
+	}
+
+	/* Succeeded: only the anchor shows it. */
+	return 0;
 }
 
 static int
@@ -1202,6 +1421,7 @@ overlay_picture_blocked(
 	uint32_t buf_w;
 	uint32_t buf_h;
 	int colour;
+	int other;
 
 	/* A video below its window needs an output that stacks the overlay below the primary. */
 	if (picture->below && !server->overlay_below_ok)
@@ -1215,6 +1435,11 @@ overlay_picture_blocked(
 	/* An overlay is a plane above the bar: a video that reaches into the band stays composed. */
 	if (!picture->below && bar_band > 0 && !server->bar_hidden && !top->fullscreen && picture->logical.y < bar_band)
 		return KWL_OVERLAY_WHY_WINDOW;
+
+	/* A window another output shows too is composed for it. */
+	other = overlay_on_other_output(server, top, &picture->logical);
+	if (other)
+		return KWL_OVERLAY_WHY_OTHER_OUTPUT;
 
 	/* The whole rectangle on the output, within the plane's sizes. */
 	compose = server->compose;
@@ -1700,6 +1925,8 @@ overlay_facts_take(
 	/* What keeps it composed, and whether the plane has its picture. */
 	facts->blocked = overlay_global_blocked(server);
 	if (facts->blocked == KWL_OVERLAY_WHY_NONE)
+		facts->blocked = overlay_ui_blocked(server, picture);
+	if (facts->blocked == KWL_OVERLAY_WHY_NONE)
 		facts->blocked = overlay_picture_blocked(server, top, picture);
 	imported = 0;
 	if (picture->buffer->overlay_handle != 0U)
@@ -2138,6 +2365,9 @@ overlay_sum_change(
 	now = kwl_milliseconds();
 	overlay_sum_account(server, now);
 
+	/* Why the state is as it is now, for the sum line. */
+	overlay_sum.last_why = change->why;
+
 	/* A change that is about no video counts nothing. */
 	if (change->surface == 0U)
 		return;
@@ -2154,9 +2384,11 @@ overlay_sum_change(
 
 /*
  * Says once every OVERLAY_SUM_MS what the time since the last line held
- * (KWL OVERLAY sum): the share of it on the plane, the ways into ENTERING,
- * the refusals and each reason's count.  A time with neither a video nor the
- * plane says nothing.
+ * (KWL OVERLAY sum): how long it was (longer while no pass ran), the state
+ * and the reason it has now, the share of it on the plane, the ways into
+ * ENTERING, the refusals and each reason's count.  The line is one printf,
+ * so that no other thread's line comes into it.  A time with neither a video
+ * nor the plane says nothing.
  */
 static void
 overlay_sum_report(
@@ -2164,6 +2396,9 @@ overlay_sum_report(
 {
 	uint64_t now;
 	uint64_t elapsed;
+	char reasons[1024];
+	size_t length;
+	int written;
 	unsigned why;
 
 	/* Not yet ten seconds. */
@@ -2175,14 +2410,25 @@ overlay_sum_report(
 
 	/* One line, the reasons that came with their counts. */
 	if (overlay_sum.seen || overlay_sum.plane_ms != 0U) {
-		printf("KWL OVERLAY sum t=%llu plane_pct=%u entering=%u refused=%u",
-		       (unsigned long long)now, (unsigned)(overlay_sum.plane_ms * 100U / elapsed),
-		       overlay_sum.entering, overlay_sum.refused);
+		/* The counts of the reasons that came, one after another. */
+		reasons[0] = '\0';
+		length = 0U;
 		for (why = 1U; why <= (unsigned)KWL_OVERLAY_WHY_REFUSED; why++) {
-			if (overlay_sum.why[why] != 0U)
-				printf(" why.%s=%u", kwl_overlay_why_name((enum kwl_overlay_why)why), overlay_sum.why[why]);
+			if (overlay_sum.why[why] == 0U)
+				continue;
+			written = snprintf(reasons + length, sizeof(reasons) - length, " why.%s=%u",
+			    kwl_overlay_why_name((enum kwl_overlay_why)why), overlay_sum.why[why]);
+			if (written < 0 || (size_t)written >= sizeof(reasons) - length)
+				break;
+			length += (size_t)written;
 		}
-		printf("\n");
+
+		printf("KWL OVERLAY sum t=%llu ms=%llu state=%s why=%s plane_pct=%u entering=%u refused=%u%s\n",
+		       (unsigned long long)now, (unsigned long long)elapsed,
+		       kwl_overlay_state_name(server->overlay_machine.state),
+		       kwl_overlay_why_name(overlay_sum.last_why),
+		       (unsigned)(overlay_sum.plane_ms * 100U / elapsed),
+		       overlay_sum.entering, overlay_sum.refused, reasons);
 	}
 
 	/* The next sum starts now, in the same state. */

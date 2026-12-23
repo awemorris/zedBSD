@@ -76,7 +76,7 @@
 #define KWL_PANEL_INSIDES		7U
 
 /* Bound the buffers that hold a descriptor set at once. */
-#define KWL_DESCRIPTOR_MAX	512U
+#define KWL_DESCRIPTOR_MAX	1024U
 #define KWL_NV12_DESCRIPTOR_MAX	64U
 
 /* The window-mode background, a dark blue-grey (0x20, 0x30, 0x40). */
@@ -170,8 +170,10 @@ struct kwl_opaque_view {
 	VkImageView view;
 	VkDescriptorSet set;
 	VkDescriptorSet linear_set;
-	/* Set when the view or a set could not be made: the image's own view draws it, and no more is tried. */
+	/* Set when the view could not be made: the image's own view draws it, and no more is tried. */
 	unsigned failed;
+	/* Set when a set could not be had and that was said; a later draw tries again. */
+	unsigned set_reported;
 };
 
 /* The glass look's images and glyphs (glass.c). */
@@ -1257,6 +1259,11 @@ void kwl_glass_close(struct kwl_server *server);
 void kwl_glass_draw(struct kwl_server *server, struct kwl_list *command, struct kwl_object **windows, unsigned count);
 void kwl_glass_draw_drag_badge(struct kwl_server *server, struct kwl_list *command);
 void kwl_glass_draw_drag_mark(struct kwl_server *server, struct kwl_list *command, unsigned state);
+
+/* Grow a box of the desktop to hold the badge, and the mark of a state, as the two above draw them (shell.c). */
+void kwl_glass_drag_badge_box(const struct kwl_server *server, struct kwl_overlay_box *box);
+void kwl_glass_drag_mark_box(const struct kwl_server *server, unsigned state, struct kwl_overlay_box *box);
+
 void kwl_glass_draw_head(struct kwl_server *server, struct kwl_list *command, struct kwl_object **windows, unsigned count);
 
 /* The admin action's dialog over everything on the output, and the darkening of a head of the extended desktop meanwhile (admin-ask.c). */
@@ -1381,6 +1388,7 @@ VkResult kwl_compose_load_pass(struct kwl_compose *compose);
 
 /* The backdrop of the glass (backdrop.c). */
 int kwl_backdrop_begin(struct kwl_server *server, struct kwl_list *command);
+uint32_t kwl_backdrop_reach(void);
 void kwl_backdrop_end(struct kwl_server *server, struct kwl_list *command);
 void kwl_backdrop_reset(struct kwl_server *server);
 void kwl_backdrop_destroy(struct kwl_compose *compose);
@@ -1402,6 +1410,9 @@ const struct kwl_import *kwl_compose_surface_image(const struct kwl_object *surf
 
 /* The cursor's image and hotspot: 1 with an image, 0 when nothing shows, -1 when only composing can show it (compose.c). */
 int kwl_compose_cursor_source(struct kwl_server *server, const struct kwl_import **image, int32_t *hotspot_x, int32_t *hotspot_y);
+
+/* The place on the desktop of what the frames draw at the pointer: a drag's icon and mark, and the cursor; 0 when nothing (compose.c). */
+int kwl_compose_cursor_box(struct kwl_server *server, struct kwl_overlay_box *box);
 
 /* The cursor plane's swapchain, made after the output's and destroyed before it (cursor-plane.c). */
 void kwl_cursor_plane_close(struct kwl_server *server);
@@ -1459,7 +1470,7 @@ void kwl_screenshot_record(struct kwl_server *server, struct kwl_list *command, 
 void kwl_compose_image_quad(struct kwl_server *server, struct kwl_list *command, const struct kwl_import *import, int32_t x, int32_t y, uint32_t width, uint32_t height, const float *uv);
 /* The same at a place given in floats (left, top, width, height), which may lie between units. */
 void kwl_compose_image_quad_place(struct kwl_server *server, struct kwl_list *command, const struct kwl_import *import, const float *place, const float *uv);
-void kwl_compose_underlay_punch(struct kwl_server *server, struct kwl_list *command, const struct kwl_import *import, int32_t x, int32_t y, uint32_t width, uint32_t height, const float *uv);
+void kwl_compose_underlay_punch(struct kwl_server *server, struct kwl_list *command, const struct kwl_import *import, int32_t x, int32_t y, uint32_t width, uint32_t height, const float *uv, float radius, float raise);
 
 /* The glass look's wallpaper at the desktop's size, or NULL (glass.c). */
 const struct kwl_import *kwl_glass_wallpaper(struct kwl_server *server);

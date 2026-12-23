@@ -537,10 +537,13 @@ reads this variable and
 .BR sethostname (2)
 writes it.
 .TP
-.BR kern.msgbuf " (text, read-only)"
+.BR kern.msgbuf " (text, read-only, superuser only)"
 The kernel's message buffer (what
 .BR dmesg (8)
 shows), as it is now.
+Only the superuser can read it or ask for its size; for another user the
+call fails with
+.BR EPERM .
 The size is that of the text and changes as messages are added, so a
 reader that sizes the buffer first may find that the text has grown and the
 call fails with
@@ -1144,7 +1147,8 @@ main(void)
 .EE
 .RE
 .PP
-Read a value whose size is not fixed by asking for its size first:
+Read a value whose size is not fixed by asking for its size first (this
+one as the superuser):
 .PP
 .RS
 .EX
