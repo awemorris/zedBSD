@@ -969,7 +969,8 @@ page_focus_field(
 
 /*
  * Tells the page whether its view has its program's focus: the focused
- * element gets blur and focusout when it goes, and focus and focusin when
+ * element gets blur and focusout when it goes (change first, when the user
+ * edited it), and focus and focusin when
  * it comes back, and the ring is drawn only while it is there.
  */
 int
@@ -995,6 +996,9 @@ page_window_focus(
 	/* Losing the focus: blur, then focusout (in the window of the element's document). */
 	window = page_input_window(page, &element->node);
 	if (!focused) {
+		error = page_edit_commit(page, element);
+		if (error != 0)
+			return error;
 		error = bind_fire_focus_event(window, &element->node, "blur", 0, NULL);
 		if (error != 0)
 			return error;
@@ -2443,6 +2447,10 @@ input_activate_control(
 	picker = input_picker(element);
 	if (((kind == DOM_CONTROL_TEXT || kind == DOM_CONTROL_PASSWORD) && !picker) ||
 	    (!space && (kind == DOM_CONTROL_CHECKBOX || kind == DOM_CONTROL_RADIO))) {
+		/* Enter commits what was typed first, whether there is a form or not. */
+		error = page_edit_commit(page, element);
+		if (error != 0)
+			return error;
 		error = page_activate_control(page, element, 1, href, found, &handled);
 		return error;
 	}
@@ -2783,7 +2791,7 @@ input_set_focus(
  * Moves the focus to an element of a document the page shows, or to the
  * document itself (element NULL; its body gets the keys), with its ring
  * when the keyboard moved it (visible): the old element gets blur and
- * focusout, the new one focus and focusin, each in its own document's
+ * focusout (change first, when the user edited it), the new one focus and focusin, each in its own document's
  * window (relatedTarget only within one document).
  */
 static int
@@ -2837,16 +2845,19 @@ input_set_focus_in(
 	/* What was typed at a select is not carried to the next one. */
 	page->select_typed_length = 0;
 
-	/* The old element: blur, then focusout, while the view has its program's focus (page_window_focus told it otherwise). */
+	/* The old element: change for what the user typed, blur, then focusout, while the view has its program's focus (page_window_focus told it otherwise). */
 	if (old != NULL && page->window_focused) {
 		related = NULL;
 		if (element != NULL && element->node.document == old->node.document)
 			related = &element->node;
+		error = page_edit_commit(page, old);
+		if (error != 0)
+			return error;
 		error = bind_fire_focus_event(page_input_window(page, &old->node), &old->node, "blur", 0, related);
 		if (error != 0)
 			return error;
 
-		/* A listener of blur that moved the focus itself, or took the new element or its document away, ends this move (focusout then tells of no new element). */
+		/* A listener of change or blur that moved the focus itself, or took the new element or its document away, ends this move (focusout then tells of no new element). */
 		blocked = page->focused != NULL || input_focus_document(page) != old_document;
 		if (!input_shown_document(page, document, element))
 			blocked = 1;

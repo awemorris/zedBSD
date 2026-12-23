@@ -55,6 +55,7 @@ static const struct control_type control_types[] = {
 
 static int control_equal_folded(const struct vm_string *string, const char *ascii);
 static int control_text_of(const struct dom_node *node, struct wb_units *out);
+static int control_selected_by(struct dom_element *element);
 
 /*
  * Classifies an element's current native form-control kind.
@@ -144,6 +145,7 @@ dom_control_of(
 
 	/* Clean native text state starts without an independently owned value buffer. */
 	wb_units_init(&control->value);
+	wb_units_init(&control->unedited);
 	wb_units_init(&control->preedit);
 
 	/* The element owns it from now on. */
@@ -211,7 +213,28 @@ dom_control_value(
 }
 
 /*
- * Replaces a control's native value and sets its dirty state and caret.
+ * Tells what the selectors that read a control's value see of it: whether
+ * its placeholder shows in place of an empty value (:placeholder-shown),
+ * and how the value stands to its range (:in-range, :out-of-range).
+ */
+static int
+control_selected_by(
+	struct dom_element *element)
+{
+	const struct dom_control *control;
+	int empty;
+
+	/* The placeholder shows while the value is empty (a clean value is its default, which counts as another answer until it is replaced). */
+	control = element->control;
+	empty = 0;
+	if (dom_attribute_ascii(element, "placeholder") != NULL)
+		empty = control->dirty ? control->value.length == 0 : 2;
+	return empty * 4 + dom_control_range(element);
+}
+
+/*
+ * Replaces a control's native value with what the user made it, and sets
+ * its dirty state and caret.
  *
  * The content value attribute no longer overrides the completed replacement.
  */
@@ -222,6 +245,7 @@ dom_control_set_value(
 	size_t length)
 {
 	struct dom_control *control;
+	int selected;
 	int error;
 
 	/* The state that holds the value. */
@@ -229,7 +253,16 @@ dom_control_set_value(
 	if (control == NULL)
 		return ENOMEM;
 
+	/* The user's first edit since change was told of keeps the value it began from. */
+	if (!control->edited) {
+		error = dom_control_value(element, &control->unedited);
+		if (error != 0)
+			return error;
+		control->edited = 1;
+	}
+
 	/* The new value replaces the old. */
+	selected = control_selected_by(element);
 	wb_units_clear(&control->value);
 	error = wb_units_append(&control->value, units, length);
 	if (error != 0)
@@ -242,8 +275,41 @@ dom_control_set_value(
 	control->dirty = 1;
 	dom_control_collapse(control, length);
 
+	/*
+	 * The styles are computed again only when a selector that reads the
+	 * value can answer otherwise now: most keys change none, and the caller
+	 * paints the new text without a layout.
+	 */
+	if (control_selected_by(element) != selected)
+		dom_note_change(&element->node, DOM_CHANGE_STATE, NULL, NULL);
+
 	/* Succeeded: the control has its new value. */
 	return 0;
+}
+
+/*
+ * Ends the user's edits of a control: moves the value it had before the
+ * first of them into before (which gives up its own), and reports 1; 0
+ * when the user edited nothing since the last call.
+ */
+int
+dom_control_take_edit(
+	struct dom_element *element,
+	struct wb_units *before)
+{
+	struct dom_control *control;
+
+	/* No edit. */
+	control = element->control;
+	if (control == NULL || !control->edited)
+		return 0;
+
+	/* The next edit begins from the value it finds. */
+	wb_units_release(before);
+	*before = control->unedited;
+	wb_units_init(&control->unedited);
+	control->edited = 0;
+	return 1;
 }
 
 /*
@@ -561,8 +627,9 @@ dom_control_free(
 	if (element->control == NULL)
 		return;
 
-	/* The value's units and the text being composed, then the state. */
+	/* The value's units, those before the user's edits and the text being composed, then the state. */
 	wb_units_release(&element->control->value);
+	wb_units_release(&element->control->unedited);
 	wb_units_release(&element->control->preedit);
 	free(element->control);
 	element->control = NULL;
