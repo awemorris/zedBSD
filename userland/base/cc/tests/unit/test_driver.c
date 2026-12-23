@@ -893,6 +893,58 @@ test_meaning_options(void)
 	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s -fsanitize-recover=all a.c");
 }
 
+/* Checks -fvisibility=: the four ELF visibilities, the last one winning, and nothing else. */
+static void
+test_visibility_option(void)
+{
+	struct session session;
+	int status;
+
+	/* Without the option the definitions keep the default visibility. */
+	session_start(&session, CCD_UTILITY_CC);
+	status = session_parse(&session, "--sysroot=/s a.c");
+	CHECK_I64(status, 0);
+	CHECK_U64(session.options.default_visibility, ZC_STV_DEFAULT);
+	session_stop(&session);
+
+	/* Each value names its visibility. */
+	session_start(&session, CCD_UTILITY_CC);
+	status = session_parse(&session, "--sysroot=/s -fvisibility=hidden a.c");
+	CHECK_I64(status, 0);
+	CHECK_U64(session.options.default_visibility, ZC_STV_HIDDEN);
+	session_stop(&session);
+
+	session_start(&session, CCD_UTILITY_CC);
+	status = session_parse(&session, "--sysroot=/s -fvisibility=protected a.c");
+	CHECK_I64(status, 0);
+	CHECK_U64(session.options.default_visibility, ZC_STV_PROTECTED);
+	session_stop(&session);
+
+	session_start(&session, CCD_UTILITY_CC);
+	status = session_parse(&session, "--sysroot=/s -fvisibility=internal a.c");
+	CHECK_I64(status, 0);
+	CHECK_U64(session.options.default_visibility, ZC_STV_INTERNAL);
+	session_stop(&session);
+
+	/* The last one wins. */
+	session_start(&session, CCD_UTILITY_CC);
+	status = session_parse(&session, "--sysroot=/s -fvisibility=hidden -fvisibility=default a.c");
+	CHECK_I64(status, 0);
+	CHECK_U64(session.options.default_visibility, ZC_STV_DEFAULT);
+	session_stop(&session);
+
+	/* The C++ option of the family is still taken and changes nothing. */
+	session_start(&session, CCD_UTILITY_CC);
+	status = session_parse(&session, "--sysroot=/s -fvisibility-inlines-hidden a.c");
+	CHECK_I64(status, 0);
+	CHECK_U64(session.options.default_visibility, ZC_STV_DEFAULT);
+	session_stop(&session);
+
+	/* Any other value is refused. */
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s -fvisibility=bogus a.c", "unknown visibility");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s -fvisibility= a.c", "unknown visibility");
+}
+
 /* Checks the command lines that are refused. */
 static void
 test_usage_errors(void)
@@ -4143,6 +4195,7 @@ main(void)
 	test_parse_traditional();
 	test_usage_errors();
 	test_meaning_options();
+	test_visibility_option();
 	test_cpu_options();
 	test_c89_defaults();
 	test_std_c99_c17_accepted();
