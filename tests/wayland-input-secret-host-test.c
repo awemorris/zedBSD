@@ -108,6 +108,7 @@ struct kwl_object *kwl_glass_body_at(struct kwl_server *server, int32_t x, int32
 struct kwl_object *kwl_glass_title_at(struct kwl_server *server, int32_t x, int32_t y) { (void)server; (void)x; (void)y; return NULL; }
 int kwl_keyboard_at(int32_t x, int32_t y) { (void)x; return test_keys_top != 0 && y >= test_keys_top; }
 int kwl_text_input_enabled(struct kwl_server *server) { (void)server; return test_enabled; }
+int kwl_keyboard_showing(void) { return test_keys_top != 0; }
 int kwl_emit(struct kwl_client *client, uint32_t object, uint32_t opcode, const void *payload, size_t size) { (void)client; (void)object; (void)opcode; (void)payload; (void)size; return 0; }
 int kwl_keyboard_touch_down(struct kwl_server *server, uint32_t contact, int32_t x, int32_t y, uint32_t time) { (void)server; (void)contact; (void)x; (void)y; (void)time; return 0; }
 int kwl_keyboard_touch_motion(struct kwl_server *server, uint32_t contact, int32_t x, int32_t y, uint32_t time) { (void)server; (void)contact; (void)x; (void)y; (void)time; return 0; }
@@ -451,6 +452,32 @@ case_field_off(
 	test_keys_top = 0;
 }
 
+/*
+ * The frame's lines stop while the keyboard shows and nothing tells that its
+ * keys are not a secret's; with the keyboard closed they go on.
+ */
+static void
+case_frame_lines(void)
+{
+	int written;
+
+	test_server.log_frames = 1U;
+	test_enabled = 0;
+	test_keys_top = 500;
+	written = kwl_log_frames(&test_server);
+	check(written == 0, "no frame lines with the keyboard up and no field");
+
+	test_keys_top = 0;
+	written = kwl_log_frames(&test_server);
+	check(written == 1, "frame lines with the keyboard closed");
+
+	test_keys_top = 500;
+	test_enabled = 1;
+	written = kwl_log_frames(&test_server);
+	check(written == 1, "frame lines with the keyboard up over an ordinary field");
+	test_keys_top = 0;
+}
+
 /* The events a secret's typing delivers are not counted. */
 static void
 case_events_counted(void)
@@ -511,6 +538,7 @@ main(void)
 	case_let_go_after_unlock(&input);
 	case_field_off(&input);
 	case_events_counted();
+	case_frame_lines();
 	case_desktop(&input);
 
 	fprintf(stderr, "input-secret host test: %u checks, %u failures\n", test_checks, test_failures);

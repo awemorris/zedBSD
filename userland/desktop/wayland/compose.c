@@ -104,7 +104,7 @@ static int compose_region_since(struct kwl_server *server, uint64_t frame, uint6
 static void compose_walk_timed(struct kwl_server *server, uint64_t walk, uint64_t replay, unsigned quiet);
 static void compose_want(struct kwl_server *server, enum kwl_render_kind kind);
 static void compose_stalled(struct kwl_server *server);
-static void compose_render_counts(const struct kwl_render_thread *render);
+static void compose_render_counts(const struct kwl_render_thread *render, unsigned secret);
 static void compose_message(struct kwl_server *server, const struct kwl_render_message *message);
 static void compose_completed(struct kwl_server *server, const struct kwl_render_message *message);
 static void compose_frame_presented(struct kwl_server *server, const struct kwl_render_outcome *outcome, uint64_t number);
@@ -125,7 +125,7 @@ static void compose_told_free(struct kwl_compose *compose, struct kwl_frame_told
 static void compose_told_flush(struct kwl_server *server);
 static int compose_heads_showing(const struct kwl_compose *compose);
 static int compose_shown_start(struct kwl_compose *compose);
-static void compose_shown_end(struct kwl_compose *compose);
+static void compose_shown_end(struct kwl_compose *compose, unsigned secret);
 static VkResult compose_op_fence_create(void *context, VkFence *fence);
 static void compose_op_fence_destroy(void *context, VkFence fence);
 static VkResult compose_op_fences_wait(void *context, const VkFence *fences, unsigned count);
@@ -1360,9 +1360,9 @@ kwl_compose_close(
 	kwl_compose_task_flush(compose);
 	if (compose->render_started) {
 		kwl_render_stop(&compose->render);
-		compose_shown_end(compose);
+		compose_shown_end(compose, server->secret_drawings != 0U);
 		kwl_compose_poll(server);
-		compose_render_counts(&compose->render);
+		compose_render_counts(&compose->render, server->secret_drawings != 0U);
 		kwl_render_destroy(&compose->render);
 		compose->render_started = 0U;
 	}
@@ -1480,7 +1480,7 @@ kwl_compose_render_start(
 	/* The thread. */
 	error = kwl_render_start(&compose->render);
 	if (error != 0) {
-		compose_shown_end(compose);
+		compose_shown_end(compose, 0U);
 		kwl_render_destroy(&compose->render);
 		return error;
 	}
@@ -6321,8 +6321,26 @@ compose_stalled(
 	compose->stall_ms = now;
 	compose->stall_lines++;
 
-	/* Both sides of the pull. */
+	/* Both sides of the pull; once anything was drawn under a secret, without the drawings' numbers, which would tell how much. */
 	kwl_render_status(&compose->render, &status);
+	if (server->secret_drawings != 0U) {
+		printf(
+			"KWL RENDER stalled waited_ms=%llu want=%u ready=%u in_flight=%u park_depth=%u"
+			" | thread want=%u answer=%u park=%u parked=%u busy=%u held_output=%u messages=%u\n",
+			(unsigned long long)(now - since),
+			(unsigned)compose->want_kind,
+			compose->ready_valid,
+			(unsigned)compose->in_flight,
+			compose->park_depth,
+			(unsigned)status.want_kind,
+			(unsigned)status.answer,
+			status.park,
+			status.parked,
+			status.busy,
+			status.held_output,
+			status.messages);
+		return;
+	}
 	printf(
 		"KWL RENDER stalled waited_ms=%llu want=%u number=%llu ready=%u ready_number=%llu in_flight=%u park_depth=%u"
 		" | thread want=%u number=%llu answer=%u answer_number=%llu park=%u parked=%u busy=%u held_output=%u"
@@ -6794,11 +6812,14 @@ compose_shown_start(
 /*
  * Stops the shown thread once every present given has been told (after
  * the render thread stopped, which gives no more), with its line of what
- * it did, and destroys its spare fences.
+ * it did, and destroys its spare fences.  Once anything was drawn while a
+ * secret was typed (secret), the line keeps only the failures: the other
+ * counts would tell how much was drawn then.
  */
 static void
 compose_shown_end(
-	struct kwl_compose *compose)
+	struct kwl_compose *compose,
+	unsigned secret)
 {
 	/* Never started. */
 	if (!compose->shown_started)
@@ -6807,12 +6828,16 @@ compose_shown_end(
 	/* The thread ends after the presents it waits for. */
 	kwl_shown_stop(&compose->shown);
 	kwl_thread_join(&compose->shown_thread);
-	printf("KWL SHOWN stopped shown=%llu failed=%llu waits=%llu sleeps=%llu fences=%llu\n",
-	       (unsigned long long)compose->shown.counts.shown,
-	       (unsigned long long)compose->shown.counts.failed,
-	       (unsigned long long)compose->shown.counts.waits,
-	       (unsigned long long)compose->shown.counts.sleeps,
-	       (unsigned long long)compose->shown.counts.fences_made);
+	if (secret) {
+		printf("KWL SHOWN stopped failed=%llu\n", (unsigned long long)compose->shown.counts.failed);
+	} else {
+		printf("KWL SHOWN stopped shown=%llu failed=%llu waits=%llu sleeps=%llu fences=%llu\n",
+		       (unsigned long long)compose->shown.counts.shown,
+		       (unsigned long long)compose->shown.counts.failed,
+		       (unsigned long long)compose->shown.counts.waits,
+		       (unsigned long long)compose->shown.counts.sleeps,
+		       (unsigned long long)compose->shown.counts.fences_made);
+	}
 
 	/* Its fences, then its state; the render thread presents without them. */
 	kwl_shown_destroy(&compose->shown);
@@ -7008,12 +7033,21 @@ compose_frame_presented(
 /*
  * Tells what the render thread did, once it has ended (KWL RENDER
  * stopped): the jobs and tasks completed, its waits for their fences, its
- * acquires of the output's image, and its sleeps for the main thread.
+ * acquires of the output's image, and its sleeps for the main thread.  Once
+ * anything was drawn while a secret was typed (secret), it names none of
+ * them: each would tell how much was drawn then.
  */
 static void
 compose_render_counts(
-	const struct kwl_render_thread *render)
+	const struct kwl_render_thread *render,
+	unsigned secret)
 {
+	/* The line alone. */
+	if (secret) {
+		printf("KWL RENDER stopped\n");
+		return;
+	}
+
 	/* One line, read after the thread's end (its counts are its own until then). */
 	printf(
 		"KWL RENDER stopped jobs=%llu tasks=%llu fence_waits=%llu task_waits=%llu"
