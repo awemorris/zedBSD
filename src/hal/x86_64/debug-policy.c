@@ -54,6 +54,26 @@ amd64_debug_user_control(
 }
 
 /*
+ * Tells whether a switch of tasks has to write the debug registers.
+ */
+int
+amd64_debug_switch_loads(
+	unsigned loaded,
+	unsigned point_count)
+{
+	/* Points left in this CPU's registers have to be taken off. */
+	if (loaded != 0U)
+		return 1;
+
+	/* The arriving task brings points of its own. */
+	if (point_count != 0U)
+		return 1;
+
+	/* Neither: the registers already hold no point. */
+	return 0;
+}
+
+/*
  * Tells whether a debug exception interrupted the debug stack itself.
  */
 int
