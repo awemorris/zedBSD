@@ -1428,7 +1428,7 @@ anchor_inset(
 	/* Pixels, a percentage, or nothing. */
 	if (length->unit == CSS_UNIT_PX)
 		return layout_from_px(length->value);
-	if (length->unit == CSS_UNIT_PERCENT)
-		return layout_percent(size, length->value, length->offset);
+	if (css_length_relative(length))
+		return layout_length_percent(size, length);
 	return 0;
 }

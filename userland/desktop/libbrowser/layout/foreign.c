@@ -581,8 +581,8 @@ foreign_origin(
 {
 	if (length->unit == CSS_UNIT_PX)
 		return length->value;
-	if (length->unit == CSS_UNIT_PERCENT)
-		return whole * length->value / 100.0f + length->offset;
+	if (css_length_relative(length))
+		return css_length_at(length, whole);
 	return 0.0f;
 }
 

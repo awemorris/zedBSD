@@ -158,8 +158,8 @@ layout_block(
 	if (box->style->height.unit == CSS_UNIT_PX) {
 		specified_height = layout_from_px(box->style->height.value);
 		height_definite = 1;
-	} else if (box->style->height.unit == CSS_UNIT_PERCENT && tree->containing_height_definite) {
-		specified_height = layout_percent(tree->containing_height, box->style->height.value, box->style->height.offset);
+	} else if (css_length_relative(&box->style->height) && tree->containing_height_definite) {
+		specified_height = layout_length_percent(tree->containing_height, &box->style->height);
 		height_definite = 1;
 	}
 
@@ -199,8 +199,8 @@ layout_block(
 		bound = -1;
 		if (box->style->min_height.unit == CSS_UNIT_PX)
 			bound = layout_from_px(box->style->min_height.value);
-		else if (box->style->min_height.unit == CSS_UNIT_PERCENT && tree->containing_height_definite)
-			bound = layout_percent(tree->containing_height, box->style->min_height.value, box->style->min_height.offset);
+		else if (css_length_relative(&box->style->min_height) && tree->containing_height_definite)
+			bound = layout_length_percent(tree->containing_height, &box->style->min_height);
 		if (bound >= 0 && specified_height < bound)
 			specified_height = bound;
 		height = specified_height - sizing;
@@ -219,7 +219,7 @@ layout_block(
 	 * are blocks whatever their display says.
 	 */
 	written = NULL;
-	if (box->style->height.unit == CSS_UNIT_PERCENT) {
+	if (css_length_relative(&box->style->height)) {
 		written = layout_style_w(tree, box);
 		if (written == NULL)
 			return ENOMEM;
@@ -236,11 +236,11 @@ layout_block(
 
 	/* Descendants see a resolved percentage as pixels, or an indefinite percentage as auto. */
 	saved_style_height = box->style->height;
-	if (height_definite && saved_style_height.unit == CSS_UNIT_PERCENT) {
+	if (height_definite && css_length_relative(&saved_style_height)) {
 		written->height.unit = CSS_UNIT_PX;
 		written->height.value = layout_to_px(specified_height + sizing);
 		written->height.offset = 0;
-	} else if (!height_definite && saved_style_height.unit == CSS_UNIT_PERCENT) {
+	} else if (!height_definite && css_length_relative(&saved_style_height)) {
 		written->height.unit = CSS_UNIT_AUTO;
 		written->height.value = 0;
 		written->height.offset = 0;
@@ -303,9 +303,9 @@ layout_block(
 
 	/* max-height lowers a taller box before min-height, which wins when the constraints conflict. */
 	if (box->style->max_height.unit == CSS_UNIT_PX ||
-	    (box->style->max_height.unit == CSS_UNIT_PERCENT && saved_height_definite)) {
+	    (css_length_relative(&box->style->max_height) && saved_height_definite)) {
 		basis = 0;
-		if (box->style->max_height.unit == CSS_UNIT_PERCENT)
+		if (css_length_relative(&box->style->max_height))
 			basis = saved_containing_height;
 		height = block_resolve(&box->style->max_height, basis) - sizing;
 		if (height < 0)
@@ -316,9 +316,9 @@ layout_block(
 
 	/* min-height raises a shorter box, including one lowered by a smaller max-height. */
 	if (box->style->min_height.unit == CSS_UNIT_PX ||
-	    (box->style->min_height.unit == CSS_UNIT_PERCENT && saved_height_definite)) {
+	    (css_length_relative(&box->style->min_height) && saved_height_definite)) {
 		basis = 0;
-		if (box->style->min_height.unit == CSS_UNIT_PERCENT)
+		if (css_length_relative(&box->style->min_height))
 			basis = saved_containing_height;
 		height = block_resolve(&box->style->min_height, basis) - sizing;
 		if (box->height < height)
@@ -864,8 +864,8 @@ block_resolve(
 	value = 0;
 	if (length->unit == CSS_UNIT_PX)
 		value = layout_from_px(length->value);
-	if (length->unit == CSS_UNIT_PERCENT)
-		value = layout_percent(containing_width, length->value, length->offset);
+	if (css_length_relative(length))
+		value = layout_length_percent(containing_width, length);
 
 	/* Reports the length. */
 	return value;
@@ -943,7 +943,7 @@ block_width(
 	}
 
 	/* min-width and max-width. */
-	if (!unlimited && (box->style->max_width.unit == CSS_UNIT_PX || box->style->max_width.unit == CSS_UNIT_PERCENT)) {
+	if (!unlimited && (box->style->max_width.unit == CSS_UNIT_PX || css_length_relative(&box->style->max_width))) {
 		room = block_resolve(&box->style->max_width, containing_width) - sizing;
 		if (width > room)
 			width = room;

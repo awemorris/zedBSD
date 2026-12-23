@@ -551,6 +551,37 @@ layout_percent(
 }
 
 /*
+ * Resolves a computed length against a whole in layout units: a percentage with the pixels a calculation adds, or a kept
+ * calculation (min(), max() or clamp() with a percentage).
+ *
+ * A negative whole is none known: a kept calculation is then what it is with its percentage taken as zero.  A unit that is
+ * not a length gives 0.
+ */
+layout_unit
+layout_length_percent(
+	layout_unit whole,
+	const struct css_length *length)
+{
+	float pixels;
+
+	/* A percentage with its pixels. */
+	if (length->unit == CSS_UNIT_PERCENT)
+		return layout_percent(whole, length->value, length->offset);
+
+	/* Not a length that is measured against a whole. */
+	if (length->unit != CSS_UNIT_CALC)
+		return 0;
+
+	/* With no whole known, a kept calculation is what the cascade left of it with the percentage taken as zero. */
+	if (whole < 0)
+		return layout_from_px(length->offset);
+
+	/* The calculation against the whole; layout_from_px saturates what does not fit. */
+	pixels = css_calc_kept_at((uint32_t)length->value, layout_to_px(whole));
+	return layout_from_px(pixels);
+}
+
+/*
  * Turns positions relative to the parent's content box into absolute ones
  * for a box placed at x and y (its parent's content origin) and its
  * descendants: a relatively positioned box moves by its offsets, and a
@@ -747,8 +778,8 @@ box_length_of(
 {
 	if (length->unit == CSS_UNIT_PX)
 		return layout_from_px(length->value);
-	if (length->unit == CSS_UNIT_PERCENT)
-		return layout_percent(whole, length->value, length->offset);
+	if (css_length_relative(length))
+		return layout_length_percent(whole, length);
 	return 0;
 }
 
@@ -804,12 +835,12 @@ layout_paint_map(
 	out->origin_y = 0;
 	if (origin[0].unit == CSS_UNIT_PX)
 		out->origin_x = layout_from_px(origin[0].value);
-	else if (origin[0].unit == CSS_UNIT_PERCENT)
-		out->origin_x = layout_percent(width, origin[0].value, origin[0].offset);
+	else if (css_length_relative(&origin[0]))
+		out->origin_x = layout_length_percent(width, &origin[0]);
 	if (origin[1].unit == CSS_UNIT_PX)
 		out->origin_y = layout_from_px(origin[1].value);
-	else if (origin[1].unit == CSS_UNIT_PERCENT)
-		out->origin_y = layout_percent(height, origin[1].value, origin[1].offset);
+	else if (css_length_relative(&origin[1]))
+		out->origin_y = layout_length_percent(height, &origin[1]);
 	out->origin_x += box->x;
 	out->origin_y += box->y;
 	return 1;
@@ -1224,8 +1255,8 @@ layout_border_radii(
 			radius[corner][axis] = 0;
 			if (length->unit == CSS_UNIT_PX)
 				radius[corner][axis] = layout_from_px(length->value);
-			if (length->unit == CSS_UNIT_PERCENT)
-				radius[corner][axis] = layout_percent(whole[axis], length->value, length->offset);
+			if (css_length_relative(length))
+				radius[corner][axis] = layout_length_percent(whole[axis], length);
 			if (radius[corner][axis] < 0)
 				radius[corner][axis] = 0;
 		}
@@ -3422,7 +3453,7 @@ box_build_transition(
 			if (image_own->height.unit == CSS_UNIT_AUTO && picture_width > 0.0f) {
 				float width_px;
 
-				width_px = image_own->width.unit == CSS_UNIT_PERCENT ? group_width * image_own->width.value / 100.0f :
+				width_px = css_length_relative(&image_own->width) ? css_length_at(&image_own->width, group_width) :
 				    image_own->width.unit == CSS_UNIT_PX ? image_own->width.value : picture_width;
 				image_own->height.unit = CSS_UNIT_PX;
 				image_own->height.value = width_px * picture_height / picture_width;
@@ -3433,7 +3464,7 @@ box_build_transition(
 			if (image_own->width.unit == CSS_UNIT_AUTO && picture_height > 0.0f) {
 				float height_px;
 
-				height_px = image_own->height.unit == CSS_UNIT_PERCENT ? group_height * image_own->height.value / 100.0f :
+				height_px = css_length_relative(&image_own->height) ? css_length_at(&image_own->height, group_height) :
 				    image_own->height.unit == CSS_UNIT_PX ? image_own->height.value : picture_height;
 				image_own->width.unit = CSS_UNIT_PX;
 				image_own->width.value = height_px * picture_width / picture_height;
@@ -4434,7 +4465,7 @@ box_writable(
 		return LAYOUT_WRITABLE_YES;
 
 	/* A percentage height is written as pixels or auto for the descendants. */
-	if (style->height.unit == CSS_UNIT_PERCENT)
+	if (css_length_relative(&style->height))
 		return LAYOUT_WRITABLE_YES;
 
 	/* A block-level button fits its content. */
@@ -5806,12 +5837,12 @@ box_scale_one(
 	origin_y = 0;
 	if (origin[0].unit == CSS_UNIT_PX)
 		origin_x = layout_from_px(origin[0].value);
-	else if (origin[0].unit == CSS_UNIT_PERCENT)
-		origin_x = layout_percent(border_width, origin[0].value, origin[0].offset);
+	else if (css_length_relative(&origin[0]))
+		origin_x = layout_length_percent(border_width, &origin[0]);
 	if (origin[1].unit == CSS_UNIT_PX)
 		origin_y = layout_from_px(origin[1].value);
-	else if (origin[1].unit == CSS_UNIT_PERCENT)
-		origin_y = layout_percent(border_height, origin[1].value, origin[1].offset);
+	else if (css_length_relative(&origin[1]))
+		origin_y = layout_length_percent(border_height, &origin[1]);
 
 	/* The scaled box, its border no thinner than a pixel. */
 	new_width = (layout_unit)((float)border_width * scale_x);
@@ -6027,7 +6058,7 @@ box_relative_within(
 	if (parent != NULL) {
 		width = parent->width;
 		height = parent->height;
-		definite = parent->style->height.unit == CSS_UNIT_PX || parent->style->height.unit == CSS_UNIT_PERCENT;
+		definite = parent->style->height.unit == CSS_UNIT_PX || css_length_relative(&parent->style->height);
 		if (parent->parent != NULL && !parent->out_of_flow &&
 		    (parent->parent->style->display == CSS_DISPLAY_FLEX || parent->parent->style->display == CSS_DISPLAY_INLINE_FLEX ||
 		    parent->parent->style->display == CSS_DISPLAY_GRID || parent->parent->style->display == CSS_DISPLAY_INLINE_GRID))
@@ -6046,23 +6077,23 @@ box_relative_within(
 	/* Horizontally: left wins over right. */
 	if (offset[CSS_LEFT].unit == CSS_UNIT_PX) {
 		*dx = layout_from_px(offset[CSS_LEFT].value);
-	} else if (offset[CSS_LEFT].unit == CSS_UNIT_PERCENT) {
-		*dx = layout_percent(width, offset[CSS_LEFT].value, offset[CSS_LEFT].offset);
+	} else if (css_length_relative(&offset[CSS_LEFT])) {
+		*dx = layout_length_percent(width, &offset[CSS_LEFT]);
 	} else if (offset[CSS_RIGHT].unit == CSS_UNIT_PX) {
 		*dx = -layout_from_px(offset[CSS_RIGHT].value);
-	} else if (offset[CSS_RIGHT].unit == CSS_UNIT_PERCENT) {
-		*dx = -(layout_percent(width, offset[CSS_RIGHT].value, offset[CSS_RIGHT].offset));
+	} else if (css_length_relative(&offset[CSS_RIGHT])) {
+		*dx = -(layout_length_percent(width, &offset[CSS_RIGHT]));
 	}
 
 	/* Vertically: top wins over bottom (an indefinite percentage is auto). */
 	if (offset[CSS_TOP].unit == CSS_UNIT_PX) {
 		*dy = layout_from_px(offset[CSS_TOP].value);
-	} else if (offset[CSS_TOP].unit == CSS_UNIT_PERCENT && definite) {
-		*dy = layout_percent(height, offset[CSS_TOP].value, offset[CSS_TOP].offset);
+	} else if (css_length_relative(&offset[CSS_TOP]) && definite) {
+		*dy = layout_length_percent(height, &offset[CSS_TOP]);
 	} else if (offset[CSS_BOTTOM].unit == CSS_UNIT_PX) {
 		*dy = -layout_from_px(offset[CSS_BOTTOM].value);
-	} else if (offset[CSS_BOTTOM].unit == CSS_UNIT_PERCENT && definite) {
-		*dy = -(layout_percent(height, offset[CSS_BOTTOM].value, offset[CSS_BOTTOM].offset));
+	} else if (css_length_relative(&offset[CSS_BOTTOM]) && definite) {
+		*dy = -(layout_length_percent(height, &offset[CSS_BOTTOM]));
 	}
 }
 

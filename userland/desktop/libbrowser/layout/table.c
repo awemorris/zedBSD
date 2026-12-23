@@ -276,7 +276,7 @@ layout_table(
 		 * left to it: its wants in a room wide enough (its max-content width),
 		 * its columns' and captions' least in no room (its min-content width).
 		 */
-		if (box->style->width.unit == CSS_UNIT_AUTO || box->style->width.unit == CSS_UNIT_PERCENT) {
+		if (box->style->width.unit == CSS_UNIT_AUTO || css_length_relative(&box->style->width)) {
 			if (box->width < box->grid_content)
 				box->grid_content = box->width;
 			if (box->grid_content < sum_least)
@@ -358,7 +358,7 @@ layout_table_fixed(
 	const struct layout_box *box)
 {
 	return box->style->table_layout == CSS_TABLE_LAYOUT_FIXED &&
-	    (box->style->width.unit == CSS_UNIT_PX || box->style->width.unit == CSS_UNIT_PERCENT);
+	    (box->style->width.unit == CSS_UNIT_PX || css_length_relative(&box->style->width));
 }
 
 /* Gathers a table's rows (those of its row groups too) and their cells in order; counts the columns. */

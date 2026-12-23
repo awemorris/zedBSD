@@ -5643,7 +5643,7 @@ page_img_bounded(
 	int i;
 
 	for (i = 0; i < 4; i++) {
-		if (lengths[i]->unit != CSS_UNIT_PX && lengths[i]->unit != CSS_UNIT_PERCENT && lengths[i]->unit != CSS_UNIT_AUTO &&
+		if (lengths[i]->unit != CSS_UNIT_PX && !css_length_relative(lengths[i]) && lengths[i]->unit != CSS_UNIT_AUTO &&
 		    lengths[i]->unit != CSS_UNIT_NONE)
 			return 0;
 	}
@@ -5655,7 +5655,7 @@ static int
 page_img_length(
 	const struct css_length *length)
 {
-	return length->unit == CSS_UNIT_PX || length->unit == CSS_UNIT_PERCENT;
+	return length->unit == CSS_UNIT_PX || css_length_relative(length);
 }
 
 /* Tells whether a box is an inline svg's (its picture is drawn of what is inside the svg). */
@@ -6793,6 +6793,9 @@ page_append_length(
 				return error;
 		}
 
+		break;
+	case CSS_UNIT_CALC:
+		error = wb_buffer_printf(out, "calc#%u(at0=%.2fpx)", (unsigned int)length->value, (double)length->offset);
 		break;
 	case CSS_UNIT_AUTO:
 		error = wb_buffer_append_string(out, "auto");
