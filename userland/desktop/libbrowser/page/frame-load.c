@@ -5653,6 +5653,8 @@ frame_scroller_move(
 	int shown;
 	int user_x;
 	int user_y;
+	int held;
+	int user;
 
 	if (state == NULL)
 		state = &own;
@@ -5684,13 +5686,23 @@ frame_scroller_move(
 		if (next_x == state->x && next_y == state->y)
 			return 0;
 		if (apply) {
+			/* A scroller that snaps is held within the positions its run may not pass; held in place, the run still goes on. */
+			held = page_snap_limit(page, node, state, &next_x, &next_y);
+			if (held && next_x == state->x && next_y == state->y) {
+				bind_note_scroll_held(node);
+				return 1;
+			}
+			user = 1;
+			if (page->snap.scroller == node)
+				user = 2;
+
 			/* The state counts the layout's pixels; the element keeps CSS pixels of its document. */
 			element->scroll_x = next_x / state->zoom;
 			element->scroll_y = next_y / state->zoom;
 			state->x = next_x;
 			state->y = next_y;
 			dom_note_change(&element->node, DOM_CHANGE_SCROLL, NULL, NULL);
-			(void)bind_note_scroll(&element->node, 1);
+			(void)bind_note_scroll(&element->node, user);
 			page_scroll_shown_note(page, &element->node);
 		}
 		return 1;

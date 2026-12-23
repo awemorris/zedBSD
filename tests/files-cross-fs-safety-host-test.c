@@ -13,17 +13,20 @@
  * After each case every content written is still in some file.
  *
  * The arguments are a directory below build/tmp (HOME and one side of each
- * case) and a directory on another file system (the other side); nothing is
- * removed by the check itself.  fsync and fdatasync are wrapped
- * (--wrap=fsync, --wrap=fdatasync) to see when the disk is written and to
- * make that fail.
+ * case) and a directory on another file system (the other side).  Each run
+ * works in a new directory of its own in each, which it removes only when
+ * every check passed; otherwise it is kept and told.  fsync and fdatasync
+ * are wrapped (--wrap=fsync, --wrap=fdatasync) to see when the disk is
+ * written and to make that fail.
  */
 
 #include "userland/desktop/files/ops.h"
+#include "tests/files-run-folder.h"
 
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <sanitizer/lsan_interface.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -32,10 +35,14 @@
 
 #define PATH_SIZE 4096
 
-/* The number of failed checks, and the two directories the cases are made in. */
+/*
+ * The number of failed checks, the two directories of this run (the near
+ * one first), and their paths, where the cases are made.
+ */
 static int failures;
-static char near_folder[PATH_SIZE];
-static char far_folder[PATH_SIZE];
+static struct run_folder run_folders[2];
+static const char *near_folder;
+static const char *far_folder;
 
 /* The two directories of the case that runs. */
 static char near_root[PATH_SIZE];
@@ -145,6 +152,8 @@ main(
 {
 	char *resolved;
 	char *below;
+	int error;
+	int leaked;
 
 	/* The directories for the cases; the first must be below build/tmp. */
 	if (argc != 3)
@@ -158,10 +167,28 @@ main(
 		return 2;
 	}
 
-	/* The cases are made there. */
-	snprintf(near_folder, sizeof(near_folder), "%s", resolved);
+	/* This run's own directory on the other file system, then on this one. */
+	error = run_folder_make(&run_folders[1], argv[2], "files-cross-fs");
+	if (error != 0) {
+		printf("SKIPPED (no directory on %s)\n", argv[2]);
+		free(resolved);
+		return 0;
+	}
+
+	error = run_folder_make(&run_folders[0], resolved, "run");
+	if (error != 0) {
+		printf("FAIL cannot make a directory in %s\n", resolved);
+		run_folders_tell(run_folders, 2);
+		free(resolved);
+		return 1;
+	}
+
 	free(resolved);
-	snprintf(far_folder, sizeof(far_folder), "%s", argv[2]);
+
+	/* The cases are made there; the paths are told in case the run is cut off. */
+	run_folders_tell(run_folders, 2);
+	near_folder = run_folders[0].path;
+	far_folder = run_folders[1].path;
 	unsetenv("XDG_DATA_HOME");
 
 	/* The cases. */
@@ -183,8 +210,21 @@ main(
 	check_large(EIO);
 	check_empty_record();
 
+	/* A leak is a failure too, told before anything is removed. */
+	leaked = __lsan_do_recoverable_leak_check();
+	if (leaked != 0)
+		failures++;
+
+	/* The directories are removed only when everything held. */
+	if (failures == 0) {
+		error = run_folders_remove(run_folders, 2);
+		if (error != 0)
+			failures++;
+	}
+
 	/* Tells how it went. */
 	if (failures != 0) {
+		run_folders_tell(run_folders, 2);
 		printf("FAIL %d\n", failures);
 		return 1;
 	}
