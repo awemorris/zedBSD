@@ -546,6 +546,10 @@ kernel_user_return_handler(
 	if (curthread != NULL && curthread->terminate_requested)
 		thread_exit(0);
 	kern_freeze_user_return();
+
+	/* Settings of a tracer that let go are taken back before user mode. */
+	(void)process_trace_withdraw_current();
+
 	if (process_stop_requested(curthread))
 		process_stop_current(0);
 	signal_deliver_on_user_return();
@@ -1050,6 +1054,7 @@ signal_deliver_on_user_return(
 	int signo;
 	unsigned used_altstack;
 	int context_error;
+	int offer_stop;
 
 	/* Kernel threads and threads without a process deliver nothing. */
 	thread = curthread;
@@ -1136,9 +1141,18 @@ retry:
 	 * consulted: what a debugger wants to see is every signal the
 	 * process was about to take, including the ones it ignores.  The
 	 * tracer decides what is delivered, and may decide nothing is.
-	 * SIGKILL is not offered, because nothing may refuse it.
+	 * SIGKILL is not offered, because nothing may refuse it.  A SIGTRAP is
+	 * offered also with no tracer: one that let go just now may have made
+	 * it, which the trace stop finds out under the lock.
 	 */
-	if (signo != SIGKILL && process->traced) {
+	offer_stop = 0;
+	if (signo == SIGTRAP)
+		offer_stop = 1;
+	else if (signo != SIGKILL && process->traced)
+		offer_stop = 1;
+
+	/* Stops for the tracer and takes what it says to deliver. */
+	if (offer_stop != 0) {
 		siginfo_t traced_info;
 		int traced_signo;
 		int stop_kind;

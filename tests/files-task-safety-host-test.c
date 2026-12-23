@@ -1,0 +1,643 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * The host check that the file manager's tasks (userland/desktop/files/
+ * task.c, unchanged) never lose a file's contents: after each move, move to
+ * the trash, replacement or copy, every content written before is still in
+ * some file below the case's directory (the trash is there too, since HOME
+ * is), or the task failed and left it where it was.
+ *
+ * The argument is a directory below build/tmp; each case makes a new one in
+ * it and nothing is removed by the check itself.
+ */
+
+#include "userland/desktop/files/ops.h"
+
+#include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#define PATH_SIZE 4096
+
+/* The number of failed checks, and the directory the cases are made in. */
+static int failures;
+static char base_folder[PATH_SIZE];
+
+/* The directory of the case that runs. */
+static char root[PATH_SIZE];
+
+static void begin(const char *name);
+static void put(const char *name, const char *content);
+static const char *at(const char *name);
+static void expect(int condition, const char *what);
+static void survives(const char *content);
+static int find_content(const char *folder, const char *content);
+static int holds(const char *name, const char *content);
+static struct fm_task *make_task(unsigned kind, const char *first, const char *second, const char *destination);
+static void plan(struct fm_task *task);
+static void run(struct fm_task *task);
+static void check_rename_new(void);
+static void check_two_moves(void);
+static void check_two_trash(void);
+static void check_two_replace(void);
+static void check_two_copies(void);
+static void check_late_target(void);
+static void check_late_trash(void);
+static void check_source_gone(void);
+static void check_spelled_self(const char *name, const char *spelled);
+static void check_holding(void);
+static void check_self_target(void);
+static void check_into_itself(void);
+static void check_trash_of_trash(void);
+static void check_no_trash(void);
+static int count_entries(const char *name);
+
+/* The log is not read here. */
+void
+fm_log(
+	const char *format,
+	...)
+{
+	(void)format;
+}
+
+/* Runs every case; the last line is PASS or FAIL. */
+int
+main(
+	int argc,
+	char **argv)
+{
+	char *resolved;
+	char *below;
+
+	/* The directory for the cases, which must be below build/tmp. */
+	if (argc != 2)
+		return 2;
+	resolved = realpath(argv[1], NULL);
+	if (resolved == NULL)
+		return 2;
+	below = strstr(resolved, "/build/tmp/");
+	if (below == NULL) {
+		printf("FAIL %s is not below build/tmp\n", resolved);
+		return 2;
+	}
+
+	/* The cases are made there. */
+	snprintf(base_folder, sizeof(base_folder), "%s", resolved);
+	free(resolved);
+	unsetenv("XDG_DATA_HOME");
+
+	/* The cases. */
+	check_rename_new();
+	check_two_moves();
+	check_two_trash();
+	check_two_replace();
+	check_two_copies();
+	check_late_target();
+	check_late_trash();
+	check_source_gone();
+	check_spelled_self("spelled-slashes", "dst//x");
+	check_spelled_self("spelled-dot", "dst/./x");
+	check_spelled_self("spelled-dotdot", "dst/../dst/x");
+	check_spelled_self("spelled-link", "l/x");
+	check_holding();
+	check_self_target();
+	check_into_itself();
+	check_trash_of_trash();
+	check_no_trash();
+
+	/* Tells how it went. */
+	if (failures != 0) {
+		printf("FAIL %d\n", failures);
+		return 1;
+	}
+
+	/* Succeeded. */
+	printf("PASS\n");
+	return 0;
+}
+
+/* A rename to a path something is at is refused; to a free path it moves. */
+static void
+check_rename_new(void)
+{
+	int error;
+
+	begin("rename-new");
+	put("f", "A");
+	put("g", "B");
+	error = fm_ops_rename_new(at("f"), at("g"));
+	expect(error == EEXIST, "a taken target is refused");
+	expect(holds("f", "A") && holds("g", "B"), "both stay");
+	error = fm_ops_rename_new(at("f"), at("h"));
+	expect(error == 0 && holds("h", "A"), "a free target is taken");
+}
+
+/* Two items of one name moved at once. */
+static void
+check_two_moves(void)
+{
+	struct fm_task *task;
+
+	begin("two-moves");
+	put("a/x", "A");
+	put("b/x", "B");
+	task = make_task(FM_TASK_MOVE, "a/x", "b/x", "dst");
+	run(task);
+	survives("A");
+	survives("B");
+	fm_task_free(task);
+}
+
+/* Two items of one name moved to the trash at once. */
+static void
+check_two_trash(void)
+{
+	struct fm_task *task;
+
+	begin("two-trash");
+	put("a/x", "A");
+	put("b/x", "B");
+	task = make_task(FM_TASK_TRASH, "a/x", "b/x", "home/.local/share/Trash");
+	run(task);
+	survives("A");
+	survives("B");
+	fm_task_free(task);
+}
+
+/* Two items of one name replacing an item of that name. */
+static void
+check_two_replace(void)
+{
+	struct fm_task *task;
+
+	begin("two-replace");
+	put("a/x", "A");
+	put("b/x", "B");
+	put("dst/x", "old");
+	task = make_task(FM_TASK_MOVE, "a/x", "b/x", "dst");
+	task->collisions[0] = FM_COLLISION_REPLACE;
+	task->collisions[1] = FM_COLLISION_REPLACE;
+	run(task);
+	survives("A");
+	survives("B");
+	survives("old");
+	fm_task_free(task);
+}
+
+/* Two items of one name copied at once. */
+static void
+check_two_copies(void)
+{
+	struct fm_task *task;
+
+	begin("two-copies");
+	put("a/x", "A");
+	put("b/x", "B");
+	task = make_task(FM_TASK_COPY, "a/x", "b/x", "dst");
+	run(task);
+	expect(holds("a/x", "A") && holds("b/x", "B"), "the originals stay");
+	expect(find_content(at("dst"), "A") != 0, "A is copied");
+	fm_task_free(task);
+}
+
+/* A file that appears at the target after the plan is not replaced. */
+static void
+check_late_target(void)
+{
+	struct fm_task *task;
+
+	begin("late-target");
+	put("a/x", "A");
+	task = make_task(FM_TASK_MOVE, "a/x", NULL, "dst");
+	plan(task);
+	put("dst/x", "late");
+	run(task);
+	expect(task->error_count == 1U && task->error == EEXIST, "the move is refused");
+	expect(holds("a/x", "A") && holds("dst/x", "late"), "both stay");
+	fm_task_free(task);
+}
+
+/* A rename into the trash that is refused leaves no record there. */
+static void
+check_late_trash(void)
+{
+	struct fm_task *task;
+
+	begin("late-trash");
+	put("a/x", "A");
+	task = make_task(FM_TASK_TRASH, "a/x", NULL, "home/.local/share/Trash");
+	plan(task);
+	mkdir(at("home/.local"), 0755);
+	mkdir(at("home/.local/share"), 0755);
+	mkdir(at("home/.local/share/Trash"), 0700);
+	mkdir(at("home/.local/share/Trash/files"), 0700);
+	mkdir(at("home/.local/share/Trash/info"), 0700);
+	put("home/.local/share/Trash/files/x", "late");
+	run(task);
+	expect(task->error_count == 1U && task->error == EEXIST, "the move is refused");
+	expect(holds("a/x", "A") && holds("home/.local/share/Trash/files/x", "late"), "both stay");
+	expect(count_entries("home/.local/share/Trash/info") == 0, "no record is left");
+	fm_task_free(task);
+}
+
+/* A source that goes away while its replacement is planned ends the task, and the item in the way stays. */
+static void
+check_source_gone(void)
+{
+	struct fm_task *task;
+	unsigned round;
+	int more;
+
+	begin("source-gone");
+	put("a/x", "A");
+	put("dst/x", "old");
+	task = make_task(FM_TASK_MOVE, "a/x", NULL, "dst");
+	task->collisions[0] = FM_COLLISION_REPLACE;
+	while (task->replacing == 0 && task->state == FM_TASK_PLANNING)
+		fm_task_step(task, 0U);
+	expect(rename(at("a/x"), at("a/gone")) == 0, "the source goes away");
+	more = 1;
+	for (round = 0; more != 0 && round < 1000U; round++)
+		more = fm_task_step(task, 1000U);
+	expect(more == 0, "the task ends");
+	expect(task->error_count == 1U, "one failure");
+	expect(holds("dst/x", "old") && holds("a/gone", "A"), "the item in the way stays");
+	fm_task_free(task);
+}
+
+/* An item spelled another way, moved into its own folder with "replace", stays. */
+static void
+check_spelled_self(
+	const char *name,
+	const char *spelled)
+{
+	struct fm_task *task;
+	int collides;
+
+	begin(name);
+	put("dst/x", "X");
+	expect(symlink("dst", at("l")) == 0, "a link to the folder");
+	task = make_task(FM_TASK_MOVE, spelled, NULL, "dst");
+	collides = fm_task_collides(task, 0U);
+	expect(collides == 0, "no question about itself");
+	task->collisions[0] = FM_COLLISION_REPLACE;
+	run(task);
+	expect(task->error_count == 0U && holds("dst/x", "X"), "it stays");
+	expect(count_entries("home/.local/share/Trash/files") == 0, "nothing goes to the trash");
+	fm_task_free(task);
+}
+
+/* A folder in the way that holds another source is not replaced. */
+static void
+check_holding(void)
+{
+	struct fm_task *task;
+
+	begin("holding");
+	mkdir(at("a/sub"), 0755);
+	mkdir(at("dst/sub"), 0755);
+	put("a/sub/n", "N");
+	put("dst/sub/s", "S");
+	task = make_task(FM_TASK_MOVE, "a/sub", "dst/sub/s", "dst");
+	task->collisions[0] = FM_COLLISION_REPLACE;
+	plan(task);
+	expect(task->error_count == 1U && task->error == EINVAL, "the replacement is refused");
+	run(task);
+	survives("N");
+	survives("S");
+	fm_task_free(task);
+}
+
+/* A source is not replaced by another source of its name. */
+static void
+check_self_target(void)
+{
+	struct fm_task *task;
+
+	begin("self-target");
+	put("dst/x", "kept");
+	put("a/x", "A");
+	task = make_task(FM_TASK_MOVE, "dst/x", "a/x", "dst");
+	task->collisions[1] = FM_COLLISION_REPLACE;
+	run(task);
+	expect(task->error_count == 1U && task->error == EINVAL, "the replacement is refused");
+	expect(holds("dst/x", "kept") && holds("a/x", "A"), "both stay");
+	fm_task_free(task);
+}
+
+/* A folder is not copied into itself by way of a link. */
+static void
+check_into_itself(void)
+{
+	struct fm_task *task;
+
+	begin("into-itself");
+	put("a/x", "A");
+	mkdir(at("a/in"), 0755);
+	expect(symlink("a", at("l")) == 0, "a link to the folder");
+	task = make_task(FM_TASK_COPY, "a", NULL, "l/in");
+	plan(task);
+	expect(task->error_count == 1U && task->error == EINVAL && task->step_count == 0U, "refused");
+	fm_task_free(task);
+}
+
+/* A folder that holds the trash does not go into it. */
+static void
+check_trash_of_trash(void)
+{
+	struct fm_task *task;
+
+	begin("trash-of-trash");
+	put("a/x", "A");
+	task = make_task(FM_TASK_TRASH, "home", NULL, "home/.local/share/Trash");
+	plan(task);
+	expect(task->error_count == 1U && task->error == EINVAL && task->step_count == 0U, "refused");
+	fm_task_free(task);
+}
+
+/* Without a trash a replacement is refused, and nothing is removed. */
+static void
+check_no_trash(void)
+{
+	struct fm_task *task;
+	size_t index;
+	int removals;
+
+	begin("no-trash");
+	mkdir(at("dst/d"), 0755);
+	put("dst/d/old", "old");
+	put("dst/x", "old x");
+	mkdir(at("a/d"), 0755);
+	put("a/d/new", "new");
+	put("a/x", "A");
+	setenv("HOME", "", 1);
+	task = make_task(FM_TASK_MOVE, "a/x", "a/d", "dst");
+	task->collisions[0] = FM_COLLISION_REPLACE;
+	task->collisions[1] = FM_COLLISION_REPLACE;
+	plan(task);
+	removals = 0;
+	for (index = 0; index < task->step_count; index++) {
+		if (task->steps[index].kind == FM_STEP_UNLINK || task->steps[index].kind == FM_STEP_RMDIR)
+			removals++;
+	}
+
+	/* A plan that would remove is not carried out. */
+	expect(removals == 0, "no removal is planned");
+	expect(task->error_count == 2U, "both are refused");
+	if (removals == 0)
+		run(task);
+	expect(holds("dst/x", "old x") && holds("dst/d/old", "old"), "the items in the way stay");
+	expect(holds("a/x", "A") && holds("a/d/new", "new"), "the sources stay");
+	setenv("HOME", at("home"), 1);
+	fm_task_free(task);
+}
+
+/* Counts the entries of a folder of the case (0 when it is not there). */
+static int
+count_entries(
+	const char *name)
+{
+	DIR *directory;
+	struct dirent *entry;
+	int count;
+
+	/* Every entry but the folder itself and its parent. */
+	directory = opendir(at(name));
+	if (directory == NULL)
+		return 0;
+	count = 0;
+	for (;;) {
+		entry = readdir(directory);
+		if (entry == NULL)
+			break;
+		if (strcmp(entry->d_name, ".") != 0 && strcmp(entry->d_name, "..") != 0)
+			count++;
+	}
+
+	/* Reports how many there are. */
+	closedir(directory);
+	return count;
+}
+
+/* Makes a new directory for a case, with HOME and the folders in it. */
+static void
+begin(
+	const char *name)
+{
+	char pattern[PATH_SIZE + 64];
+	const char *made;
+
+	/* The case's own directory. */
+	snprintf(pattern, sizeof(pattern), "%s/%s-XXXXXX", base_folder, name);
+	made = mkdtemp(pattern);
+	if (made == NULL) {
+		printf("FAIL cannot make %s\n", pattern);
+		exit(1);
+	}
+
+	/* The folders every case may use, and HOME for the trash. */
+	snprintf(root, sizeof(root), "%s", made);
+	mkdir(at("home"), 0755);
+	mkdir(at("a"), 0755);
+	mkdir(at("b"), 0755);
+	mkdir(at("dst"), 0755);
+	setenv("HOME", at("home"), 1);
+}
+
+/* Writes a file of the case with the content given. */
+static void
+put(
+	const char *name,
+	const char *content)
+{
+	FILE *file;
+
+	/* The file, written whole. */
+	file = fopen(at(name), "w");
+	if (file == NULL) {
+		printf("FAIL cannot write %s\n", at(name));
+		exit(1);
+	}
+
+	/* The content goes in it. */
+	fputs(content, file);
+	fclose(file);
+}
+
+/* The path of a name in the case's directory (a few stay valid at once). */
+static const char *
+at(
+	const char *name)
+{
+	static char paths[8][PATH_SIZE + 256];
+	static unsigned next;
+	char *path;
+
+	/* The next of the buffers. */
+	path = paths[next];
+	next = (next + 1U) % 8U;
+	snprintf(path, sizeof(paths[0]), "%s/%s", root, name);
+	return path;
+}
+
+/* Counts a check that did not hold. */
+static void
+expect(
+	int condition,
+	const char *what)
+{
+	/* A check that held says nothing. */
+	if (condition != 0)
+		return;
+
+	/* Told with the case's directory. */
+	printf("not held in %s: %s\n", root, what);
+	failures++;
+}
+
+/* A content must still be in some file of the case. */
+static void
+survives(
+	const char *content)
+{
+	char what[64];
+
+	snprintf(what, sizeof(what), "content %s survives", content);
+	expect(find_content(root, content), what);
+}
+
+/* Tells whether some file below a folder holds exactly the content. */
+static int
+find_content(
+	const char *folder,
+	const char *content)
+{
+	DIR *directory;
+	struct dirent *entry;
+	struct stat status;
+	char path[PATH_SIZE + 512];
+	char buffer[64];
+	FILE *file;
+	size_t length;
+	int found;
+
+	/* The folder's entries, files read and folders walked. */
+	directory = opendir(folder);
+	if (directory == NULL)
+		return 0;
+	found = 0;
+	for (;;) {
+		entry = readdir(directory);
+		if (entry == NULL || found != 0)
+			break;
+		if (strcmp(entry->d_name, ".") == 0 || strcmp(entry->d_name, "..") == 0)
+			continue;
+		snprintf(path, sizeof(path), "%s/%s", folder, entry->d_name);
+		if (lstat(path, &status) != 0)
+			continue;
+		if (S_ISDIR(status.st_mode)) {
+			found = find_content(path, content);
+			continue;
+		}
+
+		/* A file's bytes, compared whole. */
+		file = fopen(path, "r");
+		if (file == NULL)
+			continue;
+		length = fread(buffer, 1U, sizeof(buffer), file);
+		fclose(file);
+		if (length == strlen(content) && memcmp(buffer, content, length) == 0)
+			found = 1;
+	}
+
+	/* Reports whether it was found. */
+	closedir(directory);
+	return found;
+}
+
+/* Tells whether the file of a name in the case holds exactly the content. */
+static int
+holds(
+	const char *name,
+	const char *content)
+{
+	char buffer[64];
+	FILE *file;
+	size_t length;
+
+	/* The file's bytes, compared whole. */
+	file = fopen(at(name), "r");
+	if (file == NULL)
+		return 0;
+	length = fread(buffer, 1U, sizeof(buffer), file);
+	fclose(file);
+	if (length != strlen(content) || memcmp(buffer, content, length) != 0)
+		return 0;
+
+	/* It does. */
+	return 1;
+}
+
+/* Makes a task over one or two sources of the case into a folder of the case. */
+static struct fm_task *
+make_task(
+	unsigned kind,
+	const char *first,
+	const char *second,
+	const char *destination)
+{
+	struct fm_task *task;
+	char *sources[2];
+	size_t count;
+
+	/* The sources' paths. */
+	sources[0] = (char *)at(first);
+	count = 1U;
+	if (second != NULL) {
+		sources[1] = (char *)at(second);
+		count = 2U;
+	}
+
+	/* The task. */
+	task = fm_task_new(kind, sources, count, at(destination));
+	if (task == NULL) {
+		printf("FAIL no task\n");
+		exit(1);
+	}
+
+	/* Succeeded. */
+	return task;
+}
+
+/* Plans a task and stops before its first step is carried out. */
+static void
+plan(
+	struct fm_task *task)
+{
+	/* One planning move at a time, until every source and walk is planned. */
+	while (task->state == FM_TASK_PLANNING) {
+		if (task->source_index >= task->source_count && task->walk_count == 0U)
+			break;
+		fm_task_step(task, 0U);
+	}
+}
+
+/* Carries a task out to its end. */
+static void
+run(
+	struct fm_task *task)
+{
+	while (fm_task_step(task, 1000U) != 0)
+		continue;
+}

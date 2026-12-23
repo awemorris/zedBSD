@@ -411,8 +411,8 @@ $none" \
 		middle=$(milliseconds)
 		(cd "$ROOT" && "$WORK/with/make" -n "$goal") >"$WORK/with/$goal" 2>&1
 		end=$(milliseconds)
-		sed "s,$WORK/none/make,MAKE,g; s/\.tmp\.[0-9][0-9]*/.tmp.PID/g" "$WORK/none/$goal" >"$WORK/none/$goal.txt"
-		sed "s,$WORK/with/make,MAKE,g; s/\.tmp\.[0-9][0-9]*/.tmp.PID/g" "$WORK/with/$goal" >"$WORK/with/$goal.txt"
+		sed "s,$WORK/none/make,MAKE,g; s/\.tmp\.[0-9][0-9]*/.tmp.PID/g; s/\.names\.[0-9][0-9]*/.names.PID/g; s/\.lists\.[0-9][0-9]*/.lists.PID/g" "$WORK/none/$goal" >"$WORK/none/$goal.txt"
+		sed "s,$WORK/with/make,MAKE,g; s/\.tmp\.[0-9][0-9]*/.tmp.PID/g; s/\.names\.[0-9][0-9]*/.names.PID/g; s/\.lists\.[0-9][0-9]*/.lists.PID/g" "$WORK/with/$goal" >"$WORK/with/$goal.txt"
 		without=$((middle - start))
 		with=$((end - middle))
 		lines=$(wc -l <"$WORK/with/$goal.txt")

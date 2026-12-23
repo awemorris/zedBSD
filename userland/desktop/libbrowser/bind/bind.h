@@ -1068,7 +1068,7 @@ int bind_remote_deliver(struct bind_window *window, const struct bind_tape *tape
 int bind_frame_foreign(struct bind_window *parent, const char *url, size_t length);
 struct bind_origin;
 int bind_window_request_navigation(struct bind_window *window, const struct bind_origin *initiator, const char *referrer, int referrer_policy,
-    const char *url, int replace);
+    const char *url, int replace, const char *rules);
 /*
  * Writes the origin a window's requests are made from when it is not the page's own (*given 1): "null" for a document of
  * an opaque origin, or its web origin.  *given is 0 for the page's own window (of a web or file origin) and a document of the file profile.
@@ -1181,6 +1181,16 @@ int bind_csp_meta_parsed(void *context, struct dom_element *meta);
 void bind_csp_release(struct bind_window *window);
 int bind_refresh(struct bind_window *window, const char *content, size_t length);
 int bind_csp_list_matches(const char *list, size_t length, const struct net_url *url, const struct net_url *self, int redirected);
+/* The rules a window's enforced policies give for a redirect of an action of a kind (a text for bind_csp_hop_refused; nothing is added when none governs it). */
+int bind_csp_hop_rules(const struct bind_window *window, enum bind_csp_kind kind, struct wb_buffer *out);
+/* Whether rules refuse a redirect's next URL; reads only its arguments, so it may run on the network thread. */
+int bind_csp_hop_refused(const char *rules, const struct net_url *next);
+/* The rules a form's send to a URL carries for its redirects (nothing is added when no policy has a form-action). */
+int bind_csp_form_rules(const struct bind_window *window, const char *url, struct wb_buffer *out);
+/* Writes the console's line of a form's redirect that was not followed when the window that sent the form cannot be told. */
+int bind_csp_form_refused_line(const char *url, struct wb_buffer *out);
+/* Tells the window that sent a form (told 0 when it is not among the windows) of a redirect's URL its form-action policies do not allow. */
+int bind_csp_form_redirected(struct bind_window *windows, const char *rules, const char *url, int *told);
 void bind_window_set_time(struct bind_window *window, double now);
 /* Moves the window's time and its frames' (the nested ones too) forward without running a timer or a script. */
 void bind_window_advance_time(struct bind_window *window, double now);
@@ -1290,7 +1300,7 @@ struct bind_post {
 	const unsigned char *body;
 };
 struct bind_post *bind_post_create(const char *content_type, const unsigned char *body, size_t length);
-char *bind_take_navigation(struct bind_window *window, int *replace, int *policy, struct bind_post **post);
+char *bind_take_navigation(struct bind_window *window, int *replace, int *policy, struct bind_post **post, char **rules);
 /* Gives the origin of the window whose script asked for a top-level window's pending navigation when it was another's (1), else 0. */
 int bind_navigation_initiator(const struct bind_window *window, struct bind_origin *origin);
 /* Tells whether the navigation a top-level window has not handed over yet was asked for by a script without a user's activation (1), else 0. */

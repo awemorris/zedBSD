@@ -59,23 +59,51 @@ kwl_input_secret(
 }
 
 /*
+ * Tells whether the per-frame lines are held back now: a secret is being
+ * typed, whose presses their times and the parts drawn again would tell, or
+ * the on-screen keyboard shows while nothing tells that its keys are not a
+ * secret's (kwl_input_unknown), whose lit keys the drawn parts would tell.
+ */
+int
+kwl_log_quiet(
+	struct kwl_server *server)
+{
+	int secret;
+	int showing;
+	int unknown;
+
+	/* A secret is typed. */
+	secret = kwl_input_secret(server);
+	if (secret)
+		return 1;
+
+	/* No keys to light up. */
+	showing = kwl_keyboard_showing();
+	if (!showing)
+		return 0;
+
+	/* Succeeded: held back unless an ordinary field takes the keys. */
+	unknown = kwl_input_unknown(server);
+	return unknown;
+}
+
+/*
  * Tells whether the per-frame lines may be written now: they were asked for
- * (--log-frames) and no secret is being typed, whose presses their times and
- * the parts drawn again would tell.
+ * (--log-frames) and are not held back (kwl_log_quiet).
  */
 int
 kwl_log_frames(
 	struct kwl_server *server)
 {
-	int secret;
+	int quiet;
 
 	/* Not asked for. */
 	if (!server->log_frames)
 		return 0;
 
-	/* Held back while a secret is typed. */
-	secret = kwl_input_secret(server);
-	if (secret)
+	/* Held back. */
+	quiet = kwl_log_quiet(server);
+	if (quiet)
 		return 0;
 
 	/* Succeeded: they are written. */

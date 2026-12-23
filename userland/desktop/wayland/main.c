@@ -82,6 +82,7 @@ static void unlink_socket(struct kwl_server *server);
 static int accept_client(struct kwl_server *server);
 static void kwl_perf_report(struct kwl_server *server, uint64_t now);
 static void perf_forget(struct kwl_server *server, uint64_t now);
+static void exit_report(const struct kwl_server *server, int error, int cleanup_failed);
 static void perf_secret_note(struct kwl_server *server);
 static void perf_walk_report(const struct kwl_perf *perf, double per_ms);
 static void perf_walk_class(const struct kwl_perf *perf, double per_ms, const char *name, uint32_t lowest, uint32_t highest, unsigned quiet, unsigned replay);
@@ -121,7 +122,6 @@ main(
 	int keymap_error;
 	int timers_error;
 	int cleanup_failed;
-	uint64_t frames;
 	int locked;
 	uint64_t step_start;
 
@@ -502,17 +502,10 @@ main(
 	/* The timers' lock and condition, once nothing arms them any more. */
 	kwl_timers_destroy(&server.timers);
 
-	/* The frames said leave out those given while a secret was typed. */
-	frames = kwl_log_count(server.frame, server.secret_frames);
-
-	/* A failed run ends with its line in the system log too, which the next session does not truncate. */
-	if (error != 0 || cleanup_failed) {
-		kwl_fatal("KWL EXIT frames=%llu error=%d cleanup_failed=%d pid=%ld input_events=%llu seat_events=%llu at_ms=%llu", (unsigned long long)frames, error, cleanup_failed, (long)getpid(), (unsigned long long)server.input_events, (unsigned long long)server.seat_events, (unsigned long long)kwl_milliseconds());
+	/* The run's last line. */
+	exit_report(&server, error, cleanup_failed);
+	if (error != 0 || cleanup_failed)
 		return 1;
-	}
-
-	/* An ordinary end's line, in the session's output only. */
-	printf("KWL EXIT frames=%llu error=%d cleanup_failed=%d pid=%ld input_events=%llu seat_events=%llu at_ms=%llu\n", (unsigned long long)frames, error, cleanup_failed, (long)getpid(), (unsigned long long)server.input_events, (unsigned long long)server.seat_events, (unsigned long long)kwl_milliseconds());
 
 	/* Succeeded: the finite service run completed and every owned resource was retired. */
 	return 0;
@@ -2230,6 +2223,31 @@ timer_wakes(
 }
 
 /*
+ * Says how the run ended (KWL EXIT): its frames and the events taken and
+ * given, leaving out those of a secret's typing.  A failed run's line goes
+ * into the system log too, which the next session does not truncate.
+ */
+static void
+exit_report(
+	const struct kwl_server *server,
+	int error,
+	int cleanup_failed)
+{
+	uint64_t frames;
+
+	/* The frames said leave out those given while a secret was typed. */
+	frames = kwl_log_count(server->frame, server->secret_frames);
+
+	if (error != 0 || cleanup_failed) {
+		kwl_fatal("KWL EXIT frames=%llu error=%d cleanup_failed=%d pid=%ld input_events=%llu seat_events=%llu at_ms=%llu", (unsigned long long)frames, error, cleanup_failed, (long)getpid(), (unsigned long long)server->input_events, (unsigned long long)server->seat_events, (unsigned long long)kwl_milliseconds());
+		return;
+	}
+
+	/* An ordinary end's line, in the session's output only. */
+	printf("KWL EXIT frames=%llu error=%d cleanup_failed=%d pid=%ld input_events=%llu seat_events=%llu at_ms=%llu\n", (unsigned long long)frames, error, cleanup_failed, (long)getpid(), (unsigned long long)server->input_events, (unsigned long long)server->seat_events, (unsigned long long)kwl_milliseconds());
+}
+
+/*
  * Prints the loop's timing every five seconds and starts a new window.  A
  * window a secret was typed in is dropped instead, pass after pass.
  */
@@ -2410,8 +2428,7 @@ kwl_perf_report(
 
 /*
  * Drops the window's counts, those of the other parts too (the timers, the
- * cursor, the devices' and the headless and bridge's threads), and starts a
- * new window: the first line after a secret counts nothing from it.
+ * cursor, the headless target and the bridge), and starts a new window: the first line after a secret counts nothing from it.
  */
 static void
 perf_forget(
@@ -2426,7 +2443,6 @@ perf_forget(
 
 	/* The counts the other parts keep, said by their own lines. */
 	kwl_timers_forget(&server->timers);
-	kwl_io_forget_wakes(server);
 	kwl_bridge_forget(server);
 	kwl_rdp_forget(server);
 

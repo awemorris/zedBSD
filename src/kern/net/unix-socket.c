@@ -965,9 +965,11 @@ unix_socket_bind_path(
 	struct componentname name;
 	struct inode_creation_request creation;
 	struct inode *inode;
+	struct inode *taken;
 	char path[UNIX_PATH_MAX];
 	char storage[NAME_MAX + 1U];
 	unsigned long irq;
+	int lookup;
 	int error;
 
 	inode = NULL;
@@ -1018,6 +1020,15 @@ unix_socket_bind_path(
 		    INODE_SOCKET, 0777U & ~umask, 0, socket, &creation);
 	if (error == 0)
 		error = inode_mknod(parent.p_inode, &name, &creation, &inode);
+
+	/* A name that is taken is found even where the caller may not make one. */
+	if (parent.p_inode != NULL && (error == EACCES || error == EROFS)) {
+		lookup = inode_lookup(parent.p_inode, &name, &taken);
+		if (lookup == 0) {
+			inode_release(taken);
+			error = EEXIST;
+		}
+	}
 
 	/* A name that is taken is an address in use, as POSIX says of bind. */
 	if (error == EEXIST)
