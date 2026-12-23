@@ -89,9 +89,9 @@ mkdir -p s1 s2 s3
 report "strip: the archive's name selects" "0: x " \
     "$(run "$TAR" -x -v -f all.tar -C s1 --strip-components=1 d/x)"
 report "strip: under the shorter name" "x" "$(ls s1)"
-report "strip: a directory selects" "0: x sub sub/y " \
+report "strip: a directory selects" "0: sub sub/y x " \
     "$(run "$TAR" -x -v -f all.tar -C s2 --strip-components=1 d)"
-report "strip: no name" "0: x sub sub/y z " \
+report "strip: no name" "0: sub sub/y x z " \
     "$(run "$TAR" -x -v -f all.tar -C s3 --strip-components=1)"
 report "strip: -t" "0: y " "$(run "$TAR" -t -f all.tar --strip-components=2 d/sub/y)"
 
