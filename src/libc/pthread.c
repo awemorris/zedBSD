@@ -113,6 +113,17 @@ static struct atfork_handler atfork_handlers[ATFORK_MAX];
 static unsigned atfork_count;
 static unsigned atfork_active_count;
 
+/*
+ * The lock over the state of system() in stdlib-extra.c, and the function
+ * that puts that state right in the child of a fork.
+ *
+ * fork() holds the lock across the copy, so the child never gets a change
+ * that was half made.  The pointer is NULL until the first system(), which
+ * sets it under the lock; a program without system() does not link it.
+ */
+volatile uint32_t __libc_system_lock;
+void (*__libc_system_fork_child)(void);
+
 extern void __stdio_fork_child(void) __attribute__((weak));
 
 #if defined(KERN_DYNAMIC_LIBC)
@@ -826,6 +837,10 @@ __pthread_fork_prepare(
 		if (atfork_handlers[index - 1U].prepare != NULL)
 			atfork_handlers[index - 1U].prepare();
 	}
+
+	/* Keeps system() from changing its signals until the process is copied. */
+	while (__atomic_exchange_n(&__libc_system_lock, 1U, __ATOMIC_ACQUIRE) != 0)
+		;
 }
 
 /*
@@ -836,6 +851,9 @@ __pthread_fork_parent(
 	void)
 {
 	unsigned index;
+
+	/* Lets system() go on in the other threads. */
+	__atomic_store_n(&__libc_system_lock, 0U, __ATOMIC_RELEASE);
 
 	/* Process each remaining element. */
 	for (index = 0; index < atfork_active_count; index++) {
@@ -887,6 +905,11 @@ __pthread_fork_child(
 	} else {
 		tcb_list = NULL;
 	}
+
+	/* Forgets the commands of system() the parent runs: this process waits for none. */
+	if (__libc_system_fork_child != NULL)
+		__libc_system_fork_child();
+	__atomic_store_n(&__libc_system_lock, 0U, __ATOMIC_RELEASE);
 
 	/* Process each remaining element. */
 	for (index = 0; index < count; index++) {
