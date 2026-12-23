@@ -131,6 +131,25 @@ check('worked-examples', function () {
     new DOMMatrix('rotate(1turn)').toString() === new DOMMatrix('rotate(360deg)').toString();
 });
 
+// Each operation and its ...Self one give the same matrix, the first as a new object and the other by changing the
+// receiver.
+check('self-operations', function () {
+  var operations = [['translate', [1, 2, 3]], ['scale', [2, 3, 4, 1, 2, 3]], ['scale3d', [2, 1, 2, 3]], ['rotate', [10, 20, 30]],
+    ['rotateAxisAngle', [1, 1, 0, 30]], ['rotateFromVector', [1, 1]], ['skewX', [10]], ['skewY', [20]]];
+  operations.forEach(function (op) {
+    var base = new DOMMatrix([1, 2, 3, 4, 5, 6]), self = new DOMMatrix([1, 2, 3, 4, 5, 6]);
+    var made = base[op[0]].apply(base, op[1]), back = self[op[0] + 'Self'].apply(self, op[1]);
+    if (back !== self || self.toString() !== made.toString() || self.toString() === base.toString() ||
+        base.toString() !== 'matrix(1, 2, 3, 4, 5, 6)') throw new Error(op[0] + ' ' + made);
+  });
+  var m = new DOMMatrix().scale3d(2, 1, 2, 3);
+  return same([m.m11, m.m22, m.m33, m.m41, m.m42, m.m43], [2, 2, 2, -1, -2, -3]) && !m.is2D &&
+    throwsA(function () { new DOMMatrix().translateSelf(Symbol()); }, TypeError, undefined,
+      "Failed to execute 'translateSelf' on 'DOMMatrix': Cannot convert a Symbol value to a number") &&
+    throwsA(function () { new DOMMatrix().skewX(Symbol()); }, TypeError, undefined,
+      "Failed to execute 'skewX' on 'DOMMatrixReadOnly': Cannot convert a Symbol value to a number");
+});
+
 check('point-values', function () {
   var a = new DOMPoint(), b = new DOMPointReadOnly(1), c = new DOMPoint(1, 2);
   c.x = '5'; c.w = null;

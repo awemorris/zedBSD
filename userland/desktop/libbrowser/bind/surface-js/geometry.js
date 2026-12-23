@@ -173,15 +173,26 @@
     return host.rect(left, top, right - left, bottom - top);
   }
 
+  function newPoint(x, y) {
+    return make('DOMPoint', pointRecord(true, x, y, 0, 1));
+  }
+
   function quadOfRect(other) {
     var init = dictionary(other, 'DOMRectInit', 'fromRect', 'DOMQuad');
     var height = member(init, 'height', 0, 'DOMRectInit', 'fromRect', 'DOMQuad');
     var width = member(init, 'width', 0, 'DOMRectInit', 'fromRect', 'DOMQuad');
     var x = member(init, 'x', 0, 'DOMRectInit', 'fromRect', 'DOMQuad');
     var y = member(init, 'y', 0, 'DOMRectInit', 'fromRect', 'DOMQuad');
-    return make('DOMQuad', quadRecord(
-      make('DOMPoint', pointRecord(true, x, y, 0, 1)), make('DOMPoint', pointRecord(true, x + width, y, 0, 1)),
-      make('DOMPoint', pointRecord(true, x + width, y + height, 0, 1)), make('DOMPoint', pointRecord(true, x, y + height, 0, 1))));
+    return make('DOMQuad', quadRecord(newPoint(x, y), newPoint(x + width, y), newPoint(x + width, y + height),
+      newPoint(x, y + height)));
+  }
+
+  // The record of a quadrilateral of new points with the values of four DOMPointInits, read in turn.
+  function quadOfPoints(p1, p2, p3, p4, method) {
+    var first = makePoint('DOMPoint', readPoint(p1, method, 'DOMQuad'));
+    var second = makePoint('DOMPoint', readPoint(p2, method, 'DOMQuad'));
+    var third = makePoint('DOMPoint', readPoint(p3, method, 'DOMQuad'));
+    return quadRecord(first, second, third, makePoint('DOMPoint', readPoint(p4, method, 'DOMQuad')));
   }
 
   // ---- Matrices: sixteen numbers in the order of matrix3d() (m11 to m14, then m21 to m24, and so on: column by
@@ -520,34 +531,34 @@
 
   // ---- The operations, each on the record it changes.
 
-  function translateBy(record, changes, tx, ty, tz, method, type) {
+  function translateBy(record, changes, method, type, tx, ty, tz) {
     var x = number(tx, 0, method, type), y = number(ty, 0, method, type), z = number(tz, 0, method, type);
     record = target(record, changes);
     postMultiply(record, translation(x, y, z), z === 0);
     return record;
   }
 
-  function scaleBy(record, changes, scaleX, scaleY, scaleZ, originX, originY, originZ, method, type) {
+  function scaleBy(record, changes, method, type, scaleX, scaleY, scaleZ, originX, originY, originZ) {
     var x = number(scaleX, 1, method, type), y = number(scaleY, x, method, type), z = number(scaleZ, 1, method, type);
+    return scaleAbout(record, changes, method, type, x, y, z, z === 1, originX, originY, originZ);
+  }
+
+  // Scales about an origin, which is read after the factors.
+  function scaleAbout(record, changes, method, type, x, y, z, flat, originX, originY, originZ) {
     var ox = number(originX, 0, method, type), oy = number(originY, 0, method, type), oz = number(originZ, 0, method, type);
     record = target(record, changes);
     postMultiply(record, translation(ox, oy, oz), oz === 0);
-    postMultiply(record, scaling(x, y, z), z === 1);
+    postMultiply(record, scaling(x, y, z), flat);
     postMultiply(record, translation(-ox, -oy, -oz), true);
     return record;
   }
 
-  function scale3dBy(record, changes, scale, originX, originY, originZ, method, type) {
+  function scale3dBy(record, changes, method, type, scale, originX, originY, originZ) {
     var s = number(scale, 1, method, type);
-    var ox = number(originX, 0, method, type), oy = number(originY, 0, method, type), oz = number(originZ, 0, method, type);
-    record = target(record, changes);
-    postMultiply(record, translation(ox, oy, oz), oz === 0);
-    postMultiply(record, scaling(s, s, s), s === 1);
-    postMultiply(record, translation(-ox, -oy, -oz), true);
-    return record;
+    return scaleAbout(record, changes, method, type, s, s, s, s === 1, originX, originY, originZ);
   }
 
-  function rotateBy(record, changes, rotX, rotY, rotZ, method, type) {
+  function rotateBy(record, changes, method, type, rotX, rotY, rotZ) {
     var x = number(rotX, 0, method, type), y, z, values;
     if (rotY === undefined && rotZ === undefined) {
       z = x;
@@ -564,7 +575,7 @@
     return record;
   }
 
-  function rotateAxisAngleBy(record, changes, axisX, axisY, axisZ, angle, method, type) {
+  function rotateAxisAngleBy(record, changes, method, type, axisX, axisY, axisZ, angle) {
     var x = number(axisX, 0, method, type), y = number(axisY, 0, method, type), z = number(axisZ, 0, method, type);
     var degrees = number(angle, 0, method, type);
     record = target(record, changes);
@@ -572,17 +583,24 @@
     return record;
   }
 
-  function rotateFromVectorBy(record, changes, vectorX, vectorY, method, type) {
+  function rotateFromVectorBy(record, changes, method, type, vectorX, vectorY) {
     var x = number(vectorX, 0, method, type), y = number(vectorY, 0, method, type);
     record = target(record, changes);
     postMultiply(record, rotation(0, 0, 1, x === 0 && y === 0 ? 0 : atan2(y, x) * 180 / PI), true);
     return record;
   }
 
-  function skewBy(record, changes, sx, sy, method, type) {
-    var x = number(sx, 0, method, type), y = number(sy, 0, method, type);
+  function skewXBy(record, changes, method, type, sx) {
+    var x = number(sx, 0, method, type);
     record = target(record, changes);
-    postMultiply(record, skewing(x, y), true);
+    postMultiply(record, skewing(x, 0), true);
+    return record;
+  }
+
+  function skewYBy(record, changes, method, type, sy) {
+    var y = number(sy, 0, method, type);
+    record = target(record, changes);
+    postMultiply(record, skewing(0, y), true);
     return record;
   }
 
@@ -638,15 +656,6 @@
 
     DOMPointReadOnly: {
       __proto__: null,
-      construct(object, x, y, z, w) {
-        attach(object, pointRecord(false,
-          number(x, 0, null, 'DOMPointReadOnly'), number(y, 0, null, 'DOMPointReadOnly'),
-          number(z, 0, null, 'DOMPointReadOnly'), number(w, 1, null, 'DOMPointReadOnly')));
-      },
-      get_x(receiver) { return need(receiver, POINT).x; },
-      get_y(receiver) { return need(receiver, POINT).y; },
-      get_z(receiver) { return need(receiver, POINT).z; },
-      get_w(receiver) { return need(receiver, POINT).w; },
       matrixTransform(receiver, matrix) {
         var point = need(receiver, POINT);
         var init = readInit(matrix, 'matrixTransform', 'DOMPointReadOnly');
@@ -655,52 +664,15 @@
       toJSON(receiver) {
         var point = need(receiver, POINT);
         return { x: point.x, y: point.y, z: point.z, w: point.w };
-      },
-      static_fromPoint(other) {
-        return makePoint('DOMPointReadOnly', readPoint(other, 'fromPoint', 'DOMPointReadOnly'));
       }
     },
 
-    DOMPoint: {
-      __proto__: null,
-      construct(object, x, y, z, w) {
-        attach(object, pointRecord(true,
-          number(x, 0, null, 'DOMPoint'), number(y, 0, null, 'DOMPoint'),
-          number(z, 0, null, 'DOMPoint'), number(w, 1, null, 'DOMPoint')));
-      },
-      get_x(receiver) { return need(receiver, POINT).x; },
-      get_y(receiver) { return need(receiver, POINT).y; },
-      get_z(receiver) { return need(receiver, POINT).z; },
-      get_w(receiver) { return need(receiver, POINT).w; },
-      set_x(receiver, value) {
-        var point = need(receiver, POINT, true);
-        point.x = setterNumber(value, 'x', 'DOMPoint');
-      },
-      set_y(receiver, value) {
-        var point = need(receiver, POINT, true);
-        point.y = setterNumber(value, 'y', 'DOMPoint');
-      },
-      set_z(receiver, value) {
-        var point = need(receiver, POINT, true);
-        point.z = setterNumber(value, 'z', 'DOMPoint');
-      },
-      set_w(receiver, value) {
-        var point = need(receiver, POINT, true);
-        point.w = setterNumber(value, 'w', 'DOMPoint');
-      },
-      static_fromPoint(other) {
-        return makePoint('DOMPoint', readPoint(other, 'fromPoint', 'DOMPoint'));
-      }
-    },
+    DOMPoint: { __proto__: null },
 
     DOMQuad: {
       __proto__: null,
       construct(object, p1, p2, p3, p4) {
-        var first = makePoint('DOMPoint', readPoint(p1, null, 'DOMQuad'));
-        var second = makePoint('DOMPoint', readPoint(p2, null, 'DOMQuad'));
-        var third = makePoint('DOMPoint', readPoint(p3, null, 'DOMQuad'));
-        var fourth = makePoint('DOMPoint', readPoint(p4, null, 'DOMQuad'));
-        attach(object, quadRecord(first, second, third, fourth));
+        attach(object, quadOfPoints(p1, p2, p3, p4, null));
       },
       get_p1(receiver) { return need(receiver, QUAD).p1; },
       get_p2(receiver) { return need(receiver, QUAD).p2; },
@@ -718,20 +690,12 @@
       },
       static_fromQuad(other) {
         var init = dictionary(other, 'DOMQuadInit', 'fromQuad', 'DOMQuad');
-        var first = makePoint('DOMPoint', readPoint(init.p1, 'fromQuad', 'DOMQuad'));
-        var second = makePoint('DOMPoint', readPoint(init.p2, 'fromQuad', 'DOMQuad'));
-        var third = makePoint('DOMPoint', readPoint(init.p3, 'fromQuad', 'DOMQuad'));
-        var fourth = makePoint('DOMPoint', readPoint(init.p4, 'fromQuad', 'DOMQuad'));
-        return make('DOMQuad', quadRecord(first, second, third, fourth));
+        return make('DOMQuad', quadOfPoints(init.p1, init.p2, init.p3, init.p4, 'fromQuad'));
       }
     },
 
     DOMMatrixReadOnly: {
       __proto__: null,
-      construct(object, init) {
-        var given = initial(init, 'DOMMatrixReadOnly');
-        attach(object, matrixRecord(false, given.m, given.is2D));
-      },
       get_is2D(receiver) { return need(receiver, MATRIX).is2D; },
       get_isIdentity(receiver) { return isIdentity(need(receiver, MATRIX).m); },
       flipX(receiver) {
@@ -750,22 +714,6 @@
         postMultiply(result, b.m, b.is2D);
         return give(result);
       },
-      rotate(receiver, rotX, rotY, rotZ) {
-        return give(rotateBy(need(receiver, MATRIX), false, rotX, rotY, rotZ, 'rotate', 'DOMMatrixReadOnly'));
-      },
-      rotateAxisAngle(receiver, x, y, z, angle) {
-        return give(rotateAxisAngleBy(need(receiver, MATRIX), false, x, y, z, angle, 'rotateAxisAngle', 'DOMMatrixReadOnly'));
-      },
-      rotateFromVector(receiver, x, y) {
-        return give(rotateFromVectorBy(need(receiver, MATRIX), false, x, y, 'rotateFromVector', 'DOMMatrixReadOnly'));
-      },
-      scale(receiver, scaleX, scaleY, scaleZ, originX, originY, originZ) {
-        return give(scaleBy(need(receiver, MATRIX), false, scaleX, scaleY, scaleZ, originX, originY, originZ,
-          'scale', 'DOMMatrixReadOnly'));
-      },
-      scale3d(receiver, scale, originX, originY, originZ) {
-        return give(scale3dBy(need(receiver, MATRIX), false, scale, originX, originY, originZ, 'scale3d', 'DOMMatrixReadOnly'));
-      },
       scaleNonUniform(receiver, scaleX, scaleY) {
         var record = need(receiver, MATRIX);
         var x = number(scaleX, 1, 'scaleNonUniform', 'DOMMatrixReadOnly');
@@ -773,15 +721,6 @@
         var result = copy(record);
         postMultiply(result, scaling(x, y, 1), true);
         return give(result);
-      },
-      skewX(receiver, sx) {
-        return give(skewBy(need(receiver, MATRIX), false, sx, undefined, 'skewX', 'DOMMatrixReadOnly'));
-      },
-      skewY(receiver, sy) {
-        return give(skewBy(need(receiver, MATRIX), false, undefined, sy, 'skewY', 'DOMMatrixReadOnly'));
-      },
-      translate(receiver, tx, ty, tz) {
-        return give(translateBy(need(receiver, MATRIX), false, tx, ty, tz, 'translate', 'DOMMatrixReadOnly'));
       },
       transformPoint(receiver, point) {
         var record = need(receiver, MATRIX);
@@ -801,27 +740,11 @@
       },
       toString(receiver) {
         return serialize(need(receiver, MATRIX));
-      },
-      static_fromFloat32Array(array32) {
-        var given = fromTypedArray(array32, 32, 'fromFloat32Array', 'DOMMatrixReadOnly', arguments.length);
-        return makeMatrix('DOMMatrixReadOnly', given.m, given.is2D);
-      },
-      static_fromFloat64Array(array64) {
-        var given = fromTypedArray(array64, 64, 'fromFloat64Array', 'DOMMatrixReadOnly', arguments.length);
-        return makeMatrix('DOMMatrixReadOnly', given.m, given.is2D);
-      },
-      static_fromMatrix(other) {
-        var given = readInit(other, 'fromMatrix', 'DOMMatrixReadOnly');
-        return makeMatrix('DOMMatrixReadOnly', given.m, given.is2D);
       }
     },
 
     DOMMatrix: {
       __proto__: null,
-      construct(object, init) {
-        var given = initial(init, 'DOMMatrix');
-        attach(object, matrixRecord(true, given.m, given.is2D));
-      },
       invertSelf(receiver) {
         invert(need(receiver, MATRIX, true));
         return receiver;
@@ -839,38 +762,6 @@
         record.is2D = record.is2D && b.is2D;
         return receiver;
       },
-      rotateAxisAngleSelf(receiver, x, y, z, angle) {
-        rotateAxisAngleBy(need(receiver, MATRIX, true), true, x, y, z, angle, 'rotateAxisAngleSelf', 'DOMMatrix');
-        return receiver;
-      },
-      rotateFromVectorSelf(receiver, x, y) {
-        rotateFromVectorBy(need(receiver, MATRIX, true), true, x, y, 'rotateFromVectorSelf', 'DOMMatrix');
-        return receiver;
-      },
-      rotateSelf(receiver, rotX, rotY, rotZ) {
-        rotateBy(need(receiver, MATRIX, true), true, rotX, rotY, rotZ, 'rotateSelf', 'DOMMatrix');
-        return receiver;
-      },
-      scale3dSelf(receiver, scale, originX, originY, originZ) {
-        scale3dBy(need(receiver, MATRIX, true), true, scale, originX, originY, originZ, 'scale3dSelf', 'DOMMatrix');
-        return receiver;
-      },
-      scaleSelf(receiver, scaleX, scaleY, scaleZ, originX, originY, originZ) {
-        scaleBy(need(receiver, MATRIX, true), true, scaleX, scaleY, scaleZ, originX, originY, originZ, 'scaleSelf', 'DOMMatrix');
-        return receiver;
-      },
-      skewXSelf(receiver, sx) {
-        skewBy(need(receiver, MATRIX, true), true, sx, undefined, 'skewXSelf', 'DOMMatrix');
-        return receiver;
-      },
-      skewYSelf(receiver, sy) {
-        skewBy(need(receiver, MATRIX, true), true, undefined, sy, 'skewYSelf', 'DOMMatrix');
-        return receiver;
-      },
-      translateSelf(receiver, tx, ty, tz) {
-        translateBy(need(receiver, MATRIX, true), true, tx, ty, tz, 'translateSelf', 'DOMMatrix');
-        return receiver;
-      },
       setMatrixValue(receiver, value) {
         var record = need(receiver, MATRIX, true), parsed;
         if (arguments.length < 2) throw new TypeError(`${prefix('setMatrixValue', 'DOMMatrix')}1 argument required, but only 0 present.`);
@@ -878,21 +769,65 @@
         record.m = parsed.m;
         record.is2D = parsed.is2D;
         return receiver;
-      },
-      static_fromFloat32Array(array32) {
-        var given = fromTypedArray(array32, 32, 'fromFloat32Array', 'DOMMatrix', arguments.length);
-        return makeMatrix('DOMMatrix', given.m, given.is2D);
-      },
-      static_fromFloat64Array(array64) {
-        var given = fromTypedArray(array64, 64, 'fromFloat64Array', 'DOMMatrix', arguments.length);
-        return makeMatrix('DOMMatrix', given.m, given.is2D);
-      },
-      static_fromMatrix(other) {
-        var given = readInit(other, 'fromMatrix', 'DOMMatrix');
-        return makeMatrix('DOMMatrix', given.m, given.is2D);
       }
     }
   };
+
+  // A coordinate is an attribute of both point interfaces, which a script may set on a DOMPoint.
+  function coordinate(name) {
+    var read = function (receiver) { return need(receiver, POINT)[name]; };
+    implementation.DOMPointReadOnly[`get_${name}`] = read;
+    implementation.DOMPoint[`get_${name}`] = read;
+    implementation.DOMPoint[`set_${name}`] = function (receiver, value) {
+      var point = need(receiver, POINT, true);
+      point[name] = setterNumber(value, name, 'DOMPoint');
+    };
+  }
+
+  // What each point and matrix interface has of its own: its constructor, and its static makers from a dictionary (and
+  // a matrix from a typed array).
+  function pointMakers(type, mutable) {
+    implementation[type].construct = function (object, x, y, z, w) {
+      attach(object, pointRecord(mutable,
+        number(x, 0, null, type), number(y, 0, null, type), number(z, 0, null, type), number(w, 1, null, type)));
+    };
+    implementation[type].static_fromPoint = function (other) {
+      return makePoint(type, readPoint(other, 'fromPoint', type));
+    };
+  }
+
+  function matrixMakers(type, mutable) {
+    var made = implementation[type];
+    made.construct = function (object, init) {
+      var given = initial(init, type);
+      attach(object, matrixRecord(mutable, given.m, given.is2D));
+    };
+    made.static_fromFloat32Array = function (array32) {
+      var given = fromTypedArray(array32, 32, 'fromFloat32Array', type, arguments.length);
+      return makeMatrix(type, given.m, given.is2D);
+    };
+    made.static_fromFloat64Array = function (array64) {
+      var given = fromTypedArray(array64, 64, 'fromFloat64Array', type, arguments.length);
+      return makeMatrix(type, given.m, given.is2D);
+    };
+    made.static_fromMatrix = function (other) {
+      var given = readInit(other, 'fromMatrix', type);
+      return makeMatrix(type, given.m, given.is2D);
+    };
+  }
+
+  // An operation of DOMMatrixReadOnly, which gives a new DOMMatrix, and its ...Self one of DOMMatrix, which changes
+  // the receiver.  The arguments are passed on as they came.
+  function operation(name, by) {
+    var selfName = `${name}Self`;
+    implementation.DOMMatrixReadOnly[name] = function (receiver, a, b, c, d, e, f) {
+      return give(by(need(receiver, MATRIX), false, name, 'DOMMatrixReadOnly', a, b, c, d, e, f));
+    };
+    implementation.DOMMatrix[selfName] = function (receiver, a, b, c, d, e, f) {
+      by(need(receiver, MATRIX, true), true, selfName, 'DOMMatrix', a, b, c, d, e, f);
+      return receiver;
+    };
+  }
 
   // The sixteen numbers and their six 2D names are attributes of DOMMatrixReadOnly, and attributes of DOMMatrix that
   // a script may set.
@@ -911,6 +846,22 @@
   }
 
   var k;
+  coordinate('x');
+  coordinate('y');
+  coordinate('z');
+  coordinate('w');
+  pointMakers('DOMPointReadOnly', false);
+  pointMakers('DOMPoint', true);
+  matrixMakers('DOMMatrixReadOnly', false);
+  matrixMakers('DOMMatrix', true);
+  operation('translate', translateBy);
+  operation('scale', scaleBy);
+  operation('scale3d', scale3dBy);
+  operation('rotate', rotateBy);
+  operation('rotateAxisAngle', rotateAxisAngleBy);
+  operation('rotateFromVector', rotateFromVectorBy);
+  operation('skewX', skewXBy);
+  operation('skewY', skewYBy);
   for (k = 0; k < 6; k++) element(SHORT_NAMES[k], SHORT_PLACES[k]);
   for (k = 0; k < 16; k++) element(NAMES[k], k);
 
