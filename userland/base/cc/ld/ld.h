@@ -118,6 +118,7 @@ struct lk_options {
 	const char *interpreter;	/* PIE only; default target->dynamic_linker ("/lib/ld.so") */
 	const char *soname;		/* SHARED only, or NULL (then no DT_SONAME) */
 	const char *runpath;		/* DT_RUNPATH, or NULL */
+	char *joined_runpath;		/* the string runpath points at when lk_options_parse_word made it of several directories, else NULL; freed by lk_options_free */
 	const char *entry;		/* default "_start"; NULL for a shared object without -e */
 	uint64_t stack_size;		/* PT_GNU_STACK p_memsz; default 0x100000 */
 	int strip;			/* -s: no .symtab / .strtab; in a relocatable output, no debugging sections and no local symbols it does not need */
@@ -141,7 +142,8 @@ struct lk_options {
 void lk_options_init(struct lk_options *options, const struct zc_target *target);
 
 /*
- * Frees what lk_options_parse_word allocated for the options (the list of --export-dynamic-symbol-list files).
+ * Frees what lk_options_parse_word allocated for the options: the list of --export-dynamic-symbol-list files and
+ * the joined runpath, which runpath may point at.
  */
 void lk_options_free(struct lk_options *options);
 
@@ -150,8 +152,8 @@ void lk_options_free(struct lk_options *options);
  * advances *index past what it read.
  *
  * --start-group and --end-group append marker inputs.  A second -rpath is
- * joined to the first with ':' in a new string that lives as long as the
- * process.  --version-script FILE is kept in version_script (a second one is
+ * joined to the first with ':' in a new string that lk_options_free frees.
+ * --version-script FILE is kept in version_script (a second one is
  * an error); --icf=none, --icf=safe and --icf=all are accepted and change
  * nothing.  -r and --relocatable make the output a relocatable object.
  * --whole-archive and --no-whole-archive append markers that make the

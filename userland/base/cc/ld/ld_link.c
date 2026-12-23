@@ -71,6 +71,13 @@ lk_options_free(
 {
 	/* The file names themselves belong to the command line. */
 	zc_vec_free(&options->export_dynamic_lists);
+
+	/* The joined directories are the options' own, so the pointer to them ends too. */
+	if (options->joined_runpath != NULL) {
+		free(options->joined_runpath);
+		options->joined_runpath = NULL;
+		options->runpath = NULL;
+	}
 }
 
 /*
@@ -146,7 +153,10 @@ lk_options_parse_word(
 		if (options->runpath == NULL) {
 			options->runpath = value;
 		} else {
+			/* The new string is made of the old one, which goes when it was made here too. */
 			joined = join_runpath(options->runpath, value);
+			free(options->joined_runpath);
+			options->joined_runpath = joined;
 			options->runpath = joined;
 		}
 		*index = position;
@@ -747,7 +757,7 @@ join_runpath(
 	memcpy(joined + old_length + 1U, new_path, new_length);
 	joined[old_length + 1U + new_length] = '\0';
 
-	/* Succeeded: the new string, which the caller keeps for the process. */
+	/* Succeeded: the new string, which the options keep. */
 	return joined;
 }
 

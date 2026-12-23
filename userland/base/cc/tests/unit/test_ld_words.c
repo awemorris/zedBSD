@@ -8,7 +8,7 @@
 /*
  * Unit tests of the words that say how libraries and missing names are treated: --as-needed
  * and --no-as-needed, -Bstatic and -Bdynamic, --push-state and --pop-state, --no-undefined, -z defs and -z undefs,
- * --fatal-warnings, -O with a level, and -export-dynamic; of what -l finds for a
+ * --fatal-warnings, -O with a level, -export-dynamic, and -rpath with its other name; of what -l finds for a
  * relocatable output; and of the names an executable leaves to the run-time loader.
  *
  * Each test gives a command line to the linker's own option reader and to lk_link, on
@@ -1463,6 +1463,86 @@ test_level_and_export(void)
 	release(&result);
 }
 
+/* The directories of every -rpath and -R are joined in the order given, and the program frees what it made. */
+static void
+test_runpath(void)
+{
+	static const struct {
+		const char *arguments;
+		const char *runpath;
+	} cases[] = {
+		{ "-rpath /one", "/one" },
+		{ "-rpath /one -R /two", "/one:/two" },
+		{ "-R /one -rpath=/two -rpath /three", "/one:/two:/three" }
+	};
+	struct lk_options options;
+	struct zc_vec inputs;
+	struct zc_diag diag;
+	const char *binary;
+	char copy[256];
+	char arguments[2048];
+	char main_path[PATH_MAX_HERE];
+	char output[PATH_MAX_HERE];
+	char text[TEXT_MAX];
+	char *words[WORDS_MAX];
+	char *cursor;
+	struct zc_obj *object;
+	struct zc_buf image;
+	size_t count;
+	size_t position;
+	size_t index;
+	int status;
+
+	/* The option reader. */
+	zc_diag_init(&diag, "ld", stderr);
+	for (index = 0; index < sizeof(cases) / sizeof(cases[0]); index++) {
+		strcpy(copy, cases[index].arguments);
+		count = 0;
+		for (cursor = strtok(copy, " "); cursor != NULL; cursor = strtok(NULL, " ")) {
+			words[count] = cursor;
+			count++;
+		}
+		lk_options_init(&options, target);
+		zc_vec_init(&inputs, sizeof(struct lk_input));
+		position = 0;
+		while (position < count) {
+			status = lk_options_parse_word(&options, &inputs, words, count, &position, &diag);
+			CHECK_I64(status, 0);
+			if (status != 0)
+				break;
+		}
+		CHECK_U64(position, count);
+		CHECK_STR(options.runpath, cases[index].runpath);
+		lk_options_free(&options);
+		zc_vec_free(&inputs);
+	}
+
+	/* The program, which under a leak checker fails when a string is left. */
+	binary = getenv("ZCC_HOST_BIN");
+	CHECK(binary != NULL);
+	if (binary == NULL)
+		return;
+	file_name(main_path, "runpath-main.o");
+	file_name(output, "runpath-out");
+	object = assemble(".text\n.globl _start\n_start:\n");
+	zc_buf_init(&image);
+	CHECK_I64(zc_elf_write_rel(object, &image, &diag), 0);
+	CHECK_I64(zc_file_write(main_path, image.data, image.length, 0644), 0);
+	zc_buf_free(&image);
+	zc_obj_free(object);
+	free(object);
+	for (index = 0; index < sizeof(cases) / sizeof(cases[0]); index++) {
+		sprintf(arguments, "'%s' %s", main_path, cases[index].arguments);
+		status = run_ld(binary, arguments, output, text);
+		CHECK_I64(status, 0);
+		CHECK_STR(text, "");
+	}
+
+	/* Removes the files. */
+	remove(main_path);
+	remove(output);
+}
+
 int
 main(void)
 {
@@ -1497,6 +1577,7 @@ main(void)
 		test_no_undefined();
 		test_fatal_warnings();
 		test_level_and_export();
+		test_runpath();
 		remove_fixture_files();
 	}
 

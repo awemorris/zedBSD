@@ -2234,7 +2234,7 @@ test_options_words(void)
 	CHECK_U64(index, 2);
 	CHECK_STR(options.soname, "libo.so");
 
-	/* The run-time search path: the first sets it, the second is joined to it with a colon in a new string the test frees (a third would leave the second behind). */
+	/* The run-time search path: the first sets it, the second is joined to it with a colon in a new string that lk_options_free frees. */
 	words[0] = "-rpath";
 	words[1] = "a";
 	CHECK_I64(parse_one(&options, &inputs, &diag, words, 2, &index), 0);
@@ -2245,21 +2245,17 @@ test_options_words(void)
 	CHECK_I64(parse_one(&options, &inputs, &diag, words, 2, &index), 0);
 	CHECK_U64(index, 2);
 	CHECK_STR(options.runpath, "a:b");
-	free((void *)options.runpath);
-	options.runpath = NULL;
 
 	/* The other two spellings of the same option, joined in the same way. */
 	words[0] = "-rpath=c";
 	CHECK_I64(parse_one(&options, &inputs, &diag, words, 1, &index), 0);
 	CHECK_U64(index, 1);
-	CHECK_STR(options.runpath, "c");
+	CHECK_STR(options.runpath, "a:b:c");
 	words[0] = "-R";
 	words[1] = "d";
 	CHECK_I64(parse_one(&options, &inputs, &diag, words, 2, &index), 0);
 	CHECK_U64(index, 2);
-	CHECK_STR(options.runpath, "c:d");
-	free((void *)options.runpath);
-	options.runpath = NULL;
+	CHECK_STR(options.runpath, "a:b:c:d");
 
 	/* The switches, each of one word. */
 	words[0] = "--no-relax";
@@ -2306,7 +2302,7 @@ test_options_words(void)
 	words[1] = "/some/dir";
 	CHECK_I64(parse_one(&options, &inputs, &diag, words, 2, &index), 0);
 	CHECK_U64(index, 2);
-	CHECK(options.runpath == NULL);
+	CHECK_STR(options.runpath, "a:b:c:d");
 	words[0] = "-rpath-link=/some/dir";
 	CHECK_I64(parse_one(&options, &inputs, &diag, words, 1, &index), 0);
 	CHECK_U64(index, 1);
@@ -2444,6 +2440,8 @@ test_options_words(void)
 	CHECK(contains(text, "unknown linker option `-hello'"));
 	CHECK(contains(text, "option `--dynamic-linker' needs a value"));
 	CHECK(contains(text, "option `-rpath-link' needs a value"));
+	lk_options_free(&options);
+	CHECK(options.runpath == NULL);
 	zc_vec_free(&inputs);
 	fclose(log);
 }
