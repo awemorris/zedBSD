@@ -126,6 +126,11 @@ struct layout_fragment {
 	int edge;
 	/* Its level in a line put in the bidirectional order (odd: right to left; even: left to right, 0 at a left-to-right paragraph's level; 3 and up inside isolating boxes), or 0 when its line was not reordered. */
 	unsigned char level;
+	/*
+	 * Set when the line wraps after the soft hyphen its text ends in: a hyphen is drawn after the text (before it at a
+	 * right-to-left level), in the room the width holds for it.  The text is the text node's, without the hyphen.
+	 */
+	unsigned char hyphen;
 	/* Where the fragment's text starts in its text node's data, and how many units of the data it stands for (a collapsed space: its whole run). */
 	size_t source;
 	size_t source_length;

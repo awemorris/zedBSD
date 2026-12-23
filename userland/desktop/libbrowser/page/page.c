@@ -232,6 +232,7 @@ static int page_xhtml_script_eligible(const struct dom_node *node, const struct 
 static int page_load_document(struct page *page, const unsigned char *bytes, size_t length, const char *mime, size_t mime_length);
 static int page_parse_html(struct page *page, const unsigned char *bytes, size_t length, const char *mime, size_t mime_length);
 static int page_parse_start(struct page *page, const unsigned char *bytes, size_t length, const char *mime, size_t mime_length, int *pieces);
+static int page_parse_text(struct page *page, const unsigned char *bytes, size_t length, const char *mime, size_t mime_length);
 static int page_encoding_pieces(int encoding);
 static int page_parse_feed(struct page *page, const unsigned char *bytes, size_t end);
 static int page_parse_end(struct page *page, const unsigned char *bytes, size_t length);
@@ -854,8 +855,38 @@ page_parse_start(
 	html_parser_set_meta_hook(parser, bind_csp_meta_parsed, page->window);
 	page->parser = parser;
 
+	/* No tag is read in a response that is not markup. */
+	error = page_parse_text(page, bytes, length, mime, mime_length);
+	if (error != 0)
+		return error;
+
 	/* Succeeded: the parser waits for the text. */
 	return 0;
+}
+
+/* Makes the document about to be parsed a plain text one when its response has a type (mime is not NULL) that is neither HTML nor XML. */
+static int
+page_parse_text(
+	struct page *page,
+	const unsigned char *bytes,
+	size_t length,
+	const char *mime,
+	size_t mime_length)
+{
+	enum dom_document_content content;
+	char type[PAGE_DOCUMENT_TYPE_MAX];
+	int error;
+
+	/* A document with no response is HTML. */
+	if (mime == NULL)
+		return 0;
+
+	/* Markup is parsed as such (whether the type is shown at all was decided before). */
+	(void)page_response_shown(mime, mime_length, 0, bytes, length, type);
+	error = page_document_content(type, strlen(type), &content);
+	if (error == 0)
+		return 0;
+	return html_parser_begin_text(page->parser);
 }
 
 /*

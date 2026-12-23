@@ -237,6 +237,8 @@ enum css_declared_unit {
 	CSS_DUNIT_CALC,
 	CSS_DUNIT_CQW,
 	CSS_DUNIT_CQH,
+	CSS_DUNIT_CQMIN,
+	CSS_DUNIT_CQMAX,
 	CSS_DUNIT_LH,
 	CSS_DUNIT_RLH,
 	CSS_DUNIT_VI,
@@ -690,6 +692,8 @@ struct css_calc_sum {
 	float vmax;
 	float cqw;
 	float cqh;
+	float cqmin;
+	float cqmax;
 	const struct css_calc *nested;
 	float nested_factor;
 };

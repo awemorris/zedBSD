@@ -344,6 +344,7 @@ main(
 		return 1;
 	backend_options.threads.wake_descriptor = server.wake[1];
 	backend_options.threads.start = kwl_thread_start_lent;
+	backend_options.threads.start_detached = kwl_thread_start_detached;
 	backend_options.threads.ended = kwl_thread_ended;
 	error = kl_backend_open(&backend_options, &backend_host, &server.backend);
 	if (error != 0)

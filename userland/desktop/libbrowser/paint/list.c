@@ -499,9 +499,10 @@ static void list_inline_paint(struct list_walk *walk, const struct layout_box *p
 static void list_inline_decoration_vertical(struct list_walk *walk, const struct layout_decoration *decoration, const struct layout_line *line,
     layout_unit left, layout_unit top, layout_unit height, int mode, int outline, int breaks);
 static int list_push_text(struct list_walk *walk, const struct paint_item *item);
+static float list_larger_size(struct list_walk *walk, const struct text_font *font, int face);
 static void list_fragment(struct list_walk *walk, const struct layout_fragment *fragment, layout_unit x, layout_unit baseline, int vertical);
 static const struct css_style *list_shadow_style(const struct list_walk *walk, const struct layout_fragment *fragment);
-static int list_upright(struct list_walk *walk, const struct layout_fragment *fragment, uint32_t code_point, int32_t advance);
+static int list_upright(struct list_walk *walk, const struct layout_fragment *fragment, uint32_t code_point, const struct text_glyph *measured);
 static void list_rect(struct list_walk *walk, layout_unit x, layout_unit y, layout_unit width, layout_unit height, uint32_t color);
 struct list_deco;
 static const struct layout_box *list_deco_box(const struct layout_fragment *fragment, int line);
@@ -4484,6 +4485,7 @@ list_line_ellipsis(
 				cut = *fragment;
 				cut.length = units;
 				cut.width = width;
+				cut.hyphen = 0;
 				list_line_fragment(walk, box, layer, depth, line, &cut, left, top);
 				end = fragment->x + width;
 				any = 1;
@@ -5052,6 +5054,7 @@ list_push_text(
 	if (item->font.composite == 0 || item->glyph_count == 0) {
 		run = *item;
 		run.font.composite = 0;
+		run.reach = list_larger_size(walk, &run.font, run.font.face);
 		error = wb_vector_push(&walk->list->items, &run);
 		return error;
 	}
@@ -5075,6 +5078,7 @@ list_push_text(
 			run.font.face = run_face;
 			run.font.bold = run_bold;
 			run.font.composite = 0;
+			run.reach = list_larger_size(walk, &run.font, run_face);
 			run.glyphs = item->glyphs + start;
 			run.glyph_count = index - start;
 			error = wb_vector_push(&walk->list->items, &run);
@@ -5088,13 +5092,29 @@ list_push_text(
 	return 0;
 }
 
+/* The size a face draws a font's glyphs at when its size-adjust makes that larger than the font's size (0: it does not). */
+static float
+list_larger_size(
+	struct list_walk *walk,
+	const struct text_font *font,
+	int face)
+{
+	float size;
+
+	/* Only a larger one is told. */
+	size = text_face_size(walk->text, face, font);
+	if (size > font->size)
+		return size;
+	return 0.0f;
+}
+
 /*
  * Tells whether a character of a fragment of a clockwise vertical line stands
  * upright: by text-orientation, and when mixed by its Vertical_Orientation
  * (a rotated one that its face has a vertical form of stands as that form).
  * The layout does not yet advance an upright character by an em, so a rotated
  * one narrower than most of an em stays turned even in upright text (standing,
- * it would overlap the next).  advance is the character's own, in 1/64 pixels.
+ * it would overlap the next).  measured is the character's own glyph.
  * https://drafts.csswg.org/css-writing-modes-4/#text-orientation
  * https://www.unicode.org/reports/tr50/
  */
@@ -5103,7 +5123,7 @@ list_upright(
 	struct list_walk *walk,
 	const struct layout_fragment *fragment,
 	uint32_t code_point,
-	int32_t advance)
+	const struct text_glyph *measured)
 {
 	const struct css_style *style;
 	struct text_glyph plain;
@@ -5119,7 +5139,8 @@ list_upright(
 	/* upright stands every character that is as wide as it needs, and mixed those by their orientation. */
 	orientation = text_orientation(code_point);
 	if (style->text_orientation == CSS_TEXT_ORIENTATION_UPRIGHT)
-		return orientation != TEXT_ORIENTATION_R || (float)advance >= fragment->font.size * 64.0f * 0.9f;
+		return orientation != TEXT_ORIENTATION_R ||
+		    (float)measured->advance_units >= text_face_size(walk->text, measured->face, &fragment->font) * 64.0f * 0.9f;
 	switch (orientation) {
 	case TEXT_ORIENTATION_U:
 	case TEXT_ORIENTATION_TU:
@@ -5199,6 +5220,7 @@ list_fragment(
 	size_t position;
 	size_t ligature_end;
 	size_t ligature_units;
+	size_t at;
 	float opacity;
 	float width;
 	uint32_t decoration;
@@ -5230,11 +5252,11 @@ list_fragment(
 		return;
 	}
 
-	/* There are at most as many glyphs as UTF-16 units; a piece at a right-to-left level keeps their ends too. */
+	/* There are at most as many glyphs as UTF-16 units, and the hyphen; a piece at a right-to-left level keeps their ends too. */
 	glyphs = NULL;
 	ends = NULL;
 	if (fragment->length != 0) {
-		glyphs = wb_arena_alloc(&walk->list->arena, fragment->length * sizeof(struct paint_glyph));
+		glyphs = wb_arena_alloc(&walk->list->arena, (fragment->length + fragment->hyphen) * sizeof(struct paint_glyph));
 		if (((fragment->level & 1) != 0) && !vertical)
 			ends = wb_arena_alloc(&walk->list->arena, fragment->length * sizeof(layout_unit));
 		if (glyphs == NULL || (((fragment->level & 1) != 0) && !vertical && ends == NULL)) {
@@ -5298,7 +5320,7 @@ list_fragment(
 
 		/* Places it and moves the pen on (by its own advance, which the layout measured, also when it stands upright). */
 		glyphs[count].code_point = code_point;
-		if (vertical == 1 && code_point < TEXT_GLYPH_NUMBERED && list_upright(walk, fragment, code_point, glyph.advance_units))
+		if (vertical == 1 && code_point < TEXT_GLYPH_NUMBERED && list_upright(walk, fragment, code_point, &glyph))
 			glyphs[count].code_point = TEXT_GLYPH_UPRIGHT + code_point;
 		glyphs[count].x = pen;
 		count++;
@@ -5314,6 +5336,25 @@ list_fragment(
 	/* A piece at a right-to-left level of a reordered line shows its characters from the right. */
 	if (ends != NULL)
 		list_glyphs_turn(glyphs, ends, count, pen);
+
+	/* The hyphen of a soft hyphen the line wraps after ends the piece, at its left at a right-to-left level. */
+	if (fragment->hyphen) {
+		error = text_glyph(walk->text, &fragment->font, '-', 0, &glyph);
+		if (error != 0) {
+			walk->error = error;
+			return;
+		}
+
+		/* The characters of a right-to-left piece move right to make room for it. */
+		glyphs[count].code_point = '-';
+		glyphs[count].x = fragment->width - (layout_unit)glyph.advance_units;
+		if (ends != NULL) {
+			for (at = 0; at < count; at++)
+				glyphs[at].x += (layout_unit)glyph.advance_units;
+			glyphs[count].x = 0;
+		}
+		count++;
+	}
 
 	/* The text item, faded by the inline boxes around it (the block's own opacity fades it with the block). */
 	memset(&item, 0, sizeof(item));
@@ -8178,6 +8219,8 @@ list_text_run(
 	struct text_glyph glyph;
 	uint32_t code_point;
 	layout_unit pen;
+	float larger;
+	float reach;
 	size_t count;
 	size_t used;
 	size_t position;
@@ -8198,6 +8241,7 @@ list_text_run(
 	count = 0;
 	pen = 0;
 	position = 0;
+	reach = 0.0f;
 	while (position < length) {
 		used = wb_utf16_decode(units + position, length - position, &code_point);
 		position += used;
@@ -8206,6 +8250,11 @@ list_text_run(
 			walk->error = error;
 			return;
 		}
+
+		/* The largest size a face of these glyphs draws beyond the font's. */
+		larger = list_larger_size(walk, font, glyph.face);
+		if (larger > reach)
+			reach = larger;
 
 		/* Places it and moves the pen on. */
 		glyphs[count].code_point = code_point;
@@ -8224,6 +8273,7 @@ list_text_run(
 	item.font = *font;
 	item.glyphs = glyphs;
 	item.glyph_count = count;
+	item.reach = reach;
 	error = wb_vector_push(&walk->list->items, &item);
 	if (error != 0)
 		walk->error = error;
@@ -9734,6 +9784,8 @@ list_group_fit(
 			list_group_turned_bounds(item, &x, &y, &width, &height);
 		if (item->kind == PAINT_TEXT) {
 			size = layout_from_px(item->font.size);
+			if (item->reach > item->font.size)
+				size = layout_from_px(item->reach);
 
 			/* An outline reaches half its width beyond the ink. */
 			pad = layout_from_px((float)item->font.stroke / 512.0f);
@@ -10008,6 +10060,7 @@ list_scale(
 			pixels = (unsigned)((float)item->font.pixels * scale_y + 0.5f);
 			item->font.pixels = pixels < 1U ? 1U : pixels;
 			item->font.size *= scale_y;
+			item->reach *= scale_y;
 			if (item->font.stroke != 0U) {
 				stroke_scaled = (float)item->font.stroke * scale_y + 0.5f;
 				if (!(stroke_scaled >= 1.0f))

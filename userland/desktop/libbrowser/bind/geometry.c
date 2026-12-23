@@ -1066,6 +1066,44 @@ bind_offset_left(
 }
 
 /*
+ * Reports how far an element's border box is from the left (or, with top,
+ * the top) of its document, in whole CSS pixels rounded down; 0 for an
+ * element that has no box.
+ */
+double
+bind_geometry_document_position(
+	struct dom_element *element,
+	int top)
+{
+	struct bind_window *window;
+	struct bind_box box;
+	double place;
+	int connected;
+	int found;
+
+	/* Only a connected element of a live document has a box. */
+	window = element->node.document->view;
+	if (window == NULL || window->detached)
+		return 0.0;
+	connected = dom_is_connected(&element->node);
+	if (!connected)
+		return 0.0;
+	found = geometry_box(window, element, &box);
+	if (!found)
+		return 0.0;
+
+	/* A position past what a script's long holds is held at its end. */
+	place = floor(top ? box.y : box.x);
+	if (place > 2147483647.0)
+		place = 2147483647.0;
+	if (place < -2147483648.0)
+		place = -2147483648.0;
+
+	/* Succeeded: the whole pixels. */
+	return place;
+}
+
+/*
  * Scrolls the document to a place: two numbers (across, down) or a
  * dictionary with left and top (window.scrollTo and window.scroll).
  */
