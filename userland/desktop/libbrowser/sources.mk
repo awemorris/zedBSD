@@ -193,6 +193,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/bind/mse.c \
 	$(LIBBROWSER_DIR)/bind/webauthn.c \
 	$(LIBBROWSER_DIR)/bind/webauthn-core.c \
+	$(LIBBROWSER_DIR)/bind/webauthn-rules.c \
 	$(LIBBROWSER_DIR)/bind/webauthn-virtual.c \
 	$(LIBBROWSER_DIR)/bind/subtle-core.c \
 	$(LIBBROWSER_DIR)/bind/subtle.c \
