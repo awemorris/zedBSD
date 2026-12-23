@@ -50,14 +50,22 @@
         ARRAY_SPLICE(stack, index, 1);
       }
     }
-    // An element already fullscreen further out moves to the top, with this request's spelling.
+    // Takes the request's element in: the auto popovers it is not in close first, and the requests their listeners make wait.  An
+    // element already fullscreen further out moves to the top, with this request's spelling.
     function enter(ask) {
-      var index;
+      var index, why;
+      running = ask;
+      closePopovers(ask.element);
+      if (running !== ask) return;
+      running = null;
+      why = refusal(ask.element);
+      if (why !== null) { fail(ask, why); return; }
       for (index = stack.length - 1; index >= 0; index--)
         if (stack[index].element === ask.element) ARRAY_SPLICE(stack, index, 1);
       ARRAY_PUSH(stack, { element: ask.element, prefixed: ask.prefixed });
       native.setFullscreen(ask.element, true);
       note(ask.prefixed, 'fullscreenchange', ask.element);
+      ask.resolve();
     }
     function leaveAll() {
       var first;
@@ -77,7 +85,7 @@
           why = refusal(ask.element);
           if (why !== null) { fail(ask, why); continue; }
           if (ask.element === top()) { ask.resolve(); continue; }
-          if (stack.length !== 0) { enter(ask); ask.resolve(); continue; }
+          if (stack.length !== 0) { enter(ask); continue; }
         } else {
           // With no element left the window may still be fullscreen for the document: then the program is asked to leave.
           if (stack.length === 0 && !shown) { ask.resolve(); continue; }
@@ -138,7 +146,7 @@
           if (ask !== null && ask.element !== null) {
             running = null;
             why = refusal(ask.element);
-            if (why === null) { enter(ask); ask.resolve(); }
+            if (why === null) enter(ask);
             else fail(ask, why);
           }
           prune();
