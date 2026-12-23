@@ -86,10 +86,17 @@ struct inline_piece {
  * its box, the width of the two together and what of it is over the content
  * on each side, how many annotations deep its base is, and the baseline of its
  * text above the line's (negative under the line).
+ *
+ * The columns of a line are listed as their bases end, so those inside a base
+ * come before its own: parent is the column whose base holds it closest (0
+ * when none does, as that one is listed after it), and first is the first
+ * listed of its own and of those inside its base.
  */
 struct inline_ruby_column {
 	size_t gap;
 	size_t slot;
+	size_t parent;
+	size_t first;
 	struct layout_box *text;
 	layout_unit span;
 	layout_unit over_start;
@@ -435,7 +442,7 @@ static void inline_ruby_column(const struct inline_piece *pieces, const struct l
 static int inline_ruby_levels(struct layout_tree *tree, const struct layout_line *line, struct inline_ruby_column *columns, size_t count, layout_unit *over, layout_unit *under);
 static int inline_ruby_bases(struct layout_tree *tree, const struct layout_line *line, struct inline_ruby_column *columns, size_t count, size_t *levels);
 static int inline_ruby_level(struct layout_tree *tree, struct inline_ruby_column *columns, size_t count, size_t level, int side, layout_unit *over, layout_unit *under);
-static void inline_ruby_grow(struct inline_ruby_column *columns, size_t count, size_t index, int side, layout_unit *over, layout_unit *under);
+static void inline_ruby_grow(struct inline_ruby_column *columns, size_t index, int side, layout_unit *over, layout_unit *under);
 static int inline_ruby_push(const struct layout_tree *tree, const struct layout_box *box, const struct layout_line *line, const struct layout_line *above, layout_unit cursor, layout_unit over, layout_unit *push);
 static int inline_ruby_room_under(const struct layout_tree *tree, const struct layout_box *box, const struct layout_line *above, layout_unit cursor, layout_unit *room);
 static void inline_ruby_place(const struct layout_line *line, const struct inline_ruby_column *columns, size_t count);
@@ -3793,6 +3800,7 @@ inline_ruby_columns(
 	size_t *open;
 	size_t depth;
 	size_t index;
+	size_t own;
 	size_t at;
 	int error;
 
@@ -3822,9 +3830,17 @@ inline_ruby_columns(
 			depth++;
 		} else if (pieces[index].edge == LAYOUT_EDGE_RUBY && depth != 0) {
 			depth--;
-			column = &(*columns)[*count];
+			own = *count;
+			column = &(*columns)[own];
 			(*count)++;
 			inline_ruby_column(pieces, line, open[depth * 2U], open[depth * 2U + 1U], at, index, column);
+
+			/* The columns listed just before it whose bases began inside its own are held by it. */
+			column->first = own;
+			while (column->first != 0 && (*columns)[column->first - 1U].gap > column->gap) {
+				(*columns)[column->first - 1U].parent = own;
+				column->first = (*columns)[column->first - 1U].first;
+			}
 
 			/* A measurement needs no annotation laid out: its line is as wide without. */
 			if (tree->measuring == 0)
@@ -3923,7 +3939,6 @@ inline_ruby_bases(
 	const struct layout_fragment *fragment;
 	struct inline_ruby_column *column;
 	size_t index;
-	size_t inner;
 	int found;
 	int error;
 
@@ -3937,13 +3952,11 @@ inline_ruby_bases(
 		if (error != 0)
 			return error;
 
-		/* One level over the deepest annotation inside it. */
-		for (inner = 0; inner < index; inner++) {
-			if (columns[inner].gap > column->gap && columns[inner].slot < column->slot && columns[inner].level >= column->level)
-				column->level = columns[inner].level + 1U;
-		}
+		/* Those inside it, listed before, have raised its level; it raises that of the one that holds it. */
 		if (column->level + 1U > *levels)
 			*levels = column->level + 1U;
+		if (column->parent != 0 && columns[column->parent].level <= column->level)
+			columns[column->parent].level = column->level + 1U;
 
 		/* An empty base is as tall as its ruby's line. */
 		column->empty = !found;
@@ -4027,7 +4040,7 @@ inline_ruby_level(
 		column->baseline = -(edge + em_over);
 		if (side == CSS_RUBY_POSITION_OVER)
 			column->baseline = edge + em_under;
-		inline_ruby_grow(columns, count, index, side, over, under);
+		inline_ruby_grow(columns, index, side, over, under);
 	}
 
 	/* Succeeded: the level is placed. */
@@ -4041,7 +4054,6 @@ inline_ruby_level(
 static void
 inline_ruby_grow(
 	struct inline_ruby_column *columns,
-	size_t count,
 	size_t index,
 	int side,
 	layout_unit *over,
@@ -4061,10 +4073,8 @@ inline_ruby_grow(
 	if (side == CSS_RUBY_POSITION_UNDER && down > *under)
 		*under = down;
 
-	/* A base around it (those come after it) holds it. */
-	for (at = index + 1U; at < count; at++) {
-		if (columns[at].gap > column->gap || columns[at].slot < column->slot)
-			continue;
+	/* Every base around it holds it. */
+	for (at = column->parent; at != 0; at = columns[at].parent) {
 		if (side == CSS_RUBY_POSITION_OVER && up > columns[at].base_over)
 			columns[at].base_over = up;
 		if (side == CSS_RUBY_POSITION_UNDER && down > columns[at].base_under)
@@ -4195,12 +4205,17 @@ inline_ruby_place(
 
 	/* Each annotation. */
 	for (index = 0; index < count; index++) {
-		/* The fragment after the base, wherever the bidirectional order put it: at its left in a right-to-left run. */
+		/* The fragment after the base stands where it was listed, unless the bidirectional order moved it: then it is found. */
 		text = columns[index].text;
-		for (at = 0; at < line->fragment_count && line->fragments[at].box != text; at++)
-			continue;
+		at = columns[index].slot;
+		if (at >= line->fragment_count || line->fragments[at].box != text) {
+			for (at = 0; at < line->fragment_count && line->fragments[at].box != text; at++)
+				continue;
+		}
 		if (at == line->fragment_count)
 			continue;
+
+		/* The annotation is at that fragment's left in a right-to-left run. */
 		slot = &line->fragments[at];
 
 		/* It ends where that fragment ends with what it reaches over, or in a right-to-left run starts there. */

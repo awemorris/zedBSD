@@ -5752,9 +5752,10 @@ cascade_inlinify(
 
 /*
  * Tells whether the text decoration of its parent stops at an element: one
- * that floats or is out of the flow, a ruby's annotation, or an atomic inline (an inline block,
- * table, flex or grid container, or a button laid out as an inline block),
- * unless a flex or grid container makes it a block item.
+ * that floats or is out of the flow, a ruby's annotation, or an atomic
+ * inline (an inline block, table, flex or grid container, or a button laid
+ * out as an inline block), unless a flex or grid container makes it a block
+ * item.
  */
 static int
 cascade_decoration_stops(
