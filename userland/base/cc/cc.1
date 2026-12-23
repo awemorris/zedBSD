@@ -3325,7 +3325,11 @@ and
 .B &
 marks an early output.
 On every target the letters of one constraint are alternatives, of which
-the compiler takes the first register letter, else
+the compiler takes the first register letter (but
+.B r
+rather than a
+.B Q
+beside it, in either order), else
 .BR m ,
 else
 .B i

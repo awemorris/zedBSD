@@ -4702,6 +4702,20 @@ test_lower_asm(void)
 		NULL
 	};
 	static const cg_reg high_escaped_places[] = { X64_RAX, CG_REG_NONE };
+	/* The first two registers with a high byte are those of a lettered output and a lettered input. */
+	static const char *const high_fixed_ir[] = {
+		"func $hk global (i32 v1) -> void {",
+		"  slot s0 size 4 align 4 taken",
+		"  slot s1 size 4 align 4 taken",
+		"b0:",
+		"  v2 = slotaddr s0",
+		"  v3 = slotaddr s1",
+		"  asm \"T %h1\" (out b.i32 [v2], out r.i32 [v3], in d.i32 v1)",
+		"  ret",
+		"}",
+		NULL
+	};
+	static const cg_reg high_fixed_places[] = { X64_RBX, X64_RCX, X64_RDX, CG_REG_NONE };
 	/* Nothing is written with %h: the letter alone asks for the four registers, and a matching input follows its output. */
 	static const char *const letter_q_ir[] = {
 		"func $qa global (i32 v1, i32 v2) -> void {",
@@ -4788,6 +4802,7 @@ test_lower_asm(void)
 	expect_asm_places(high_inputs_ir, "hi", high_inputs_places);
 	expect_asm_places(high_first_ir, "hf", high_first_places);
 	expect_asm_places(high_escaped_ir, "he", high_escaped_places);
+	expect_asm_places(high_fixed_ir, "hk", high_fixed_places);
 
 	/* The letter Q is rax, rbx, rcx or rdx: chosen here, or named by a register variable. */
 	expect_asm_places(letter_q_ir, "qa", letter_q_places);

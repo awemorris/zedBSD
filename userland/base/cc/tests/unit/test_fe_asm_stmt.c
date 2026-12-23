@@ -180,7 +180,8 @@ static const char *const ok_cases[] = {
 	"__asm__(\"xchgb %b0, %h0\" : \"+a\"(a));",
 	"__asm__(\"xchgb %b0, %h0\" : \"+Q\"(a));",
 	"__asm__(\"movb %h1, %b0\" : \"=&Q\"(a) : \"Qi\"(b));",
-	"__asm__(\"movb %h1, %b0\" : \"=Qm\"(a) : \"mQ\"(b));"
+	"__asm__(\"movb %h1, %b0\" : \"=Qm\"(a) : \"mQ\"(b));",
+	"__asm__(\"movb %h1, %b0\" : \"=Qr\"(a) : \"Qg\"(b));"
 };
 
 /*
@@ -223,6 +224,7 @@ static void test_translation_forms(void);
 static void test_riscv64_asm(void);
 static void test_arm64_asm(void);
 static void test_register_variables(void);
+static void test_letter_choice(void);
 
 /*
  * Opens source under a target and standard: 0, or -1.
@@ -1298,6 +1300,40 @@ test_arm64_asm(void)
 }
 
 /*
+ * Checks which letter of several the IR of the statement has on x86_64: the
+ * first register letter, but r in place of a Q written before it.
+ */
+static void
+test_letter_choice(void)
+{
+	static const struct {
+		const char *source;
+		const char *needle;	/* the operand as the IR prints it */
+	} cases[] = {
+		{ "void f(int b)\n{ __asm__(\"x\" : : \"Q\"(b)); }\n", "(in Q.i32 v" },
+		{ "void f(int b)\n{ __asm__(\"x\" : : \"rQ\"(b)); }\n", "(in r.i32 v" },
+		{ "void f(int b)\n{ __asm__(\"x\" : : \"Qr\"(b)); }\n", "(in r.i32 v" },
+		{ "void f(int b)\n{ __asm__(\"x\" : : \"Qq\"(b)); }\n", "(in r.i32 v" },
+		{ "void f(int b)\n{ __asm__(\"x\" : : \"Qg\"(b)); }\n", "(in r.i32 v" },
+		{ "void f(int b)\n{ __asm__(\"x\" : : \"Qi\"(b)); }\n", "(in Q.i32 v" },
+		{ "void f(int b)\n{ __asm__(\"x\" : : \"mQ\"(b)); }\n", "(in Q.i32 v" },
+		{ "void f(int b)\n{ __asm__(\"x\" : : \"Qa\"(b)); }\n", "(in Q.i32 v" },
+		{ "void f(int b)\n{ __asm__(\"x\" : : \"ar\"(b)); }\n", "(in a.i32 v" },
+		{ "void f(void)\n{ int a; __asm__(\"x\" : \"=Qm\"(a)); }\n", "(out Q.i32 [v" },
+		{ "void f(void)\n{ int a; __asm__(\"x\" : \"=Qr\"(a)); }\n", "(out r.i32 [v" }
+	};
+	const char *needles[2];
+	unsigned index;
+
+	/* Translates one statement for each constraint. */
+	needles[1] = NULL;
+	for (index = 0; index < sizeof(cases) / sizeof(cases[0]); index++) {
+		needles[0] = cases[index].needle;
+		expect_ir_on("x86_64", cases[index].source, needles);
+	}
+}
+
+/*
  * A register variable with an asm label holds its register in an asm
  * statement that uses it as an operand: the registers of the three
  * targets, and the mistakes the compiler finds.
@@ -1378,6 +1414,7 @@ main(void)
 	test_riscv64_asm();
 	test_arm64_asm();
 	test_register_variables();
+	test_letter_choice();
 
 	/* Prints the summary line the test runner reads. */
 	status = check_report("test_fe_asm_stmt");

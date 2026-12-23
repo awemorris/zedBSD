@@ -4719,10 +4719,10 @@ x64_asm_needs_high(
  * statement into place, in the order the design fixes: the registers of
  * the clobbers and the lettered operands are taken first, then the operands
  * of the letter Q and those whose high byte the template writes take one of
- * the four registers that have one, then the outputs, the matching inputs and the other inputs take
- * the first allocatable register that no operand and no clobber uses.
- * Returns 0, or -1 after a diagnostic: no register is left, or a high byte is
- * asked of a register that has none.
+ * the four registers that have one, then the outputs, the matching inputs and
+ * the other inputs take the first allocatable register that no operand and no
+ * clobber uses.  Returns 0, or -1 after a diagnostic: no register is left, or
+ * a high byte is asked of a register that has none.
  */
 static int
 x64_asm_choose_registers(
