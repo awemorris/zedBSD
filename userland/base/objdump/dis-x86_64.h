@@ -105,6 +105,9 @@
 /* With DIS_X64_FIXED_Q: an operand-size prefix makes the operation 16 bits wide (push and pop). */
 #define DIS_X64_OR_16		0x8000000
 
+/* The row is the one chosen by an address-size prefix, which makes the counter 32 bits wide (jecxz). */
+#define DIS_X64_NEED_67		0x10000000
+
 /*
  * The kinds of operand a row names.
  */
