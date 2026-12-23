@@ -1789,9 +1789,14 @@ int kl_backend_peer_pid(int descriptor, pid_t *pid);
 /*
  * The program at the other end of a client's connection: the path its
  * process was started from, for showing which program asks for something.
- * The process is the one that connected; asked right after the accept, the
- * answer is that process's.  Returns 0, or an errno value (ENOENT when the
- * system has no path, ENAMETOOLONG when it does not fit).
+ * It is for showing alone and proves nothing: the process id is the one
+ * recorded at the connection, but the path is the one that process has when
+ * asked, so a process that ran another program since is named by the new one,
+ * and a process id used again names its new owner.  The form differs too:
+ * zedBSD gives the path as it was asked for (a link or a script by its own
+ * name), Linux the file itself, with " (deleted)" after one removed since.
+ * Returns 0, or an errno value (ENOENT when the system has no path,
+ * ENAMETOOLONG when it does not fit).
  */
 int kl_backend_peer_program(int descriptor, char *path, size_t size);
 

@@ -1012,6 +1012,10 @@ sysctl_process_path(
 			error = ENOENT;
 		else
 			error = sysctl_output(oldp, oldlenp, target->exec_path, kern_strlen(target->exec_path) + 1U);
+
+		/* Ends the copy, which a longer path written meanwhile would leave open. */
+		if (error == 0 && oldp != NULL)
+			((char *)oldp)[*oldlenp - 1U] = '\0';
 	}
 
 	/* Lets go of both identities and the process. */
