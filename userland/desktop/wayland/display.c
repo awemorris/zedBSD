@@ -34,6 +34,7 @@
 #include <string.h>
 
 static void adopt_commit(struct kwl_server *server, struct kwl_object *surface);
+static int subsurface_hide_waits(struct kwl_server *server, struct kwl_object *surface);
 static void schedule_lost(struct kwl_server *server);
 static void lost_release_shm(struct kwl_object *surface);
 static void place_window(struct kwl_server *server, struct kwl_object *surface);
@@ -118,6 +119,7 @@ kwl_schedule(
 	uint64_t part;
 	int direct;
 	int ready;
+	int waits;
 	int held;
 	int moving;
 	int showing;
@@ -185,6 +187,11 @@ kwl_schedule(
 			if (surface->kind != KWL_SURFACE ||
 			    !surface->ready ||
 			    surface->dead)
+				continue;
+
+			/* A sub-surface taken away stays until its parent's image without it is drawn. */
+			waits = subsurface_hide_waits(server, surface);
+			if (waits)
 				continue;
 
 			/* A commit whose image is still being drawn waits for a later pass. */
@@ -338,6 +345,38 @@ kwl_schedule(
 		/* The frame's time, a failed one too. */
 		server->perf.draw_cycles += kwl_cycles() - part;
 	}
+}
+
+/*
+ * Tells whether a sub-surface's commit that takes its image away has to wait
+ * for its parent's.  The two are committed together, but the parent's image
+ * may still be being drawn: until it is taken, the parent's earlier image is
+ * shown, whose hole would have nothing under it.
+ */
+static int
+subsurface_hide_waits(
+	struct kwl_server *server,
+	struct kwl_object *surface)
+{
+	struct kwl_object *parent;
+	int ready;
+
+	/* Only an image shown now that the commit takes away. */
+	parent = surface->sub_parent;
+	if (parent == NULL || surface->queued != NULL || surface->current == NULL)
+		return 0;
+
+	/* A parent with no commit waiting has its new image already. */
+	if (!parent->ready || parent->dead)
+		return 0;
+
+	/* The parent's image is drawn: this pass takes both. */
+	ready = kwl_fence_ready(server, parent);
+	if (ready)
+		return 0;
+
+	/* Succeeded: it waits, and the parent's fence wakes the pass that takes both. */
+	return 1;
 }
 
 /*
