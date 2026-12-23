@@ -818,11 +818,11 @@ Depth is `P` (presence) unless a row says `R`: a row marked `R` was read against
 | `vswscanf` | stdarg.h, stdio.h, wchar.h | Base | supported | P | declared, defined in libc; src/libc/wide-extra.c, src/libc/scan.c: field widths, `%c` and `%n` count characters, not bytes (a UTF-8 character of several bytes is one; where `MB_CUR_MAX` is 1 a byte is a character); `%[` and `%l[` still match a set of bytes, so a multibyte character written in the set is compared byte by byte; UTF-8 is the only multibyte encoding the library has |
 | `vwprintf` | stdarg.h, stdio.h, wchar.h | Base | supported | P | declared, defined in libc (the wide format is converted to a byte format first, `src/libc/wide-extra.c`, and the printf core in `src/libc/format.c` then counts characters, not bytes: the width and the precision of `%s`, `%ls` and `%c` and the value `%n` stores are in characters, and the call returns the number of characters written, or `EOF` with `errno` set when a character has no multibyte form or the count does not fit an `int` (`EOVERFLOW`)) |
 | `vwscanf` | stdarg.h, stdio.h, wchar.h | Base | supported | P | declared, defined in libc; reads through `vfwscanf()`, so its limits hold (see there) |
-| `wcpcpy` | wchar.h | Base | supported | P | declared, defined in libc (`src/libc/wide-extra.c:264`) |
-| `wcpncpy` | wchar.h | Base | supported | P | declared, defined in libc (`src/libc/wide-extra.c:284`) |
+| `wcpcpy` | wchar.h | Base | supported | P | declared, defined in libc (`src/libc/wide-extra.c:352`) |
+| `wcpncpy` | wchar.h | Base | supported | P | declared, defined in libc (`src/libc/wide-extra.c:372`) |
 | `wcrtomb` | wchar.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:1198`). In the POSIX locale (`MB_CUR_MAX` 1) the values 0 to 0xff are 256 single-byte characters, and the wide character has the value of the byte; a UTF-8 locale has only ASCII as single-byte characters; a value above 0xff is `EILSEQ`; checked in a host test |
-| `wcscasecmp` | wchar.h | Base | supported | P | declared, defined in libc (`src/libc/wide-extra.c:379`) |
-| `wcscasecmp_l` | wchar.h | Base | supported | P | declared, defined in libc (`src/libc/wide-extra.c:394`) |
+| `wcscasecmp` | wchar.h | Base | supported | P | declared, defined in libc (`src/libc/wide-extra.c:467`) |
+| `wcscasecmp_l` | wchar.h | Base | supported | P | declared, defined in libc (`src/libc/wide-extra.c:482`) |
 | `wcscat` | wchar.h | Base | supported | P | declared, defined in libc |
 | `wcschr` | wchar.h | Base | supported | P | declared, defined in libc (`src/libc/wide.c:77`) |
 | `wcscmp` | wchar.h | Base | supported | P | declared, defined in libc (`src/libc/wide.c:34`) |
@@ -830,17 +830,17 @@ Depth is `P` (presence) unless a row says `R`: a row marked `R` was read against
 | `wcscoll_l` | wchar.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:1423`) |
 | `wcscpy` | wchar.h | Base | supported | P | declared, defined in libc (`src/libc/wide.c:55`) |
 | `wcscspn` | wchar.h | Base | supported | P | declared, defined in libc |
-| `wcsdup` | wchar.h | Base | supported | P | declared, defined in libc (`src/libc/wide-extra.c:323`) |
+| `wcsdup` | wchar.h | Base | supported | P | declared, defined in libc (`src/libc/wide-extra.c:411`) |
 | `wcsftime` | wchar.h | Base | supported | P | declared, defined in libc |
-| `wcslcat` | wchar.h | Base | supported | P | declared, defined in libc (`src/libc/wide-extra.c:244`) |
-| `wcslcpy` | wchar.h | Base | supported | P | declared, defined in libc (`src/libc/wide-extra.c:230`) |
+| `wcslcat` | wchar.h | Base | supported | P | declared, defined in libc (`src/libc/wide-extra.c:332`) |
+| `wcslcpy` | wchar.h | Base | supported | P | declared, defined in libc (`src/libc/wide-extra.c:318`) |
 | `wcslen` | wchar.h | Base | supported | P | declared, defined in libc (`src/libc/wide.c:25`) |
-| `wcsncasecmp` | wchar.h | Base | supported | P | declared, defined in libc (`src/libc/wide-extra.c:347`) |
-| `wcsncasecmp_l` | wchar.h | Base | supported | P | declared, defined in libc (`src/libc/wide-extra.c:413`) |
+| `wcsncasecmp` | wchar.h | Base | supported | P | declared, defined in libc (`src/libc/wide-extra.c:435`) |
+| `wcsncasecmp_l` | wchar.h | Base | supported | P | declared, defined in libc (`src/libc/wide-extra.c:501`) |
 | `wcsncat` | wchar.h | Base | supported | P | declared, defined in libc |
 | `wcsncmp` | wchar.h | Base | supported | P | declared, defined in libc (`src/libc/wide.c:44`) |
 | `wcsncpy` | wchar.h | Base | supported | P | declared, defined in libc (`src/libc/wide.c:64`) |
-| `wcsnlen` | wchar.h | Base | supported | P | declared, defined in libc (`src/libc/wide-extra.c:306`) |
+| `wcsnlen` | wchar.h | Base | supported | P | declared, defined in libc (`src/libc/wide-extra.c:394`) |
 | `wcsnrtombs` | wchar.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:1670`) |
 | `wcspbrk` | wchar.h | Base | supported | P | declared, defined in libc |
 | `wcsrchr` | wchar.h | Base | supported | P | declared, defined in libc (`src/libc/wide.c:88`) |
