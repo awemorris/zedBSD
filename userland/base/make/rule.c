@@ -26,7 +26,8 @@
  * can make.  No rule and no name comes twice on the way from the target to
  * a prerequisite, which ends every chain, and a search tries a bounded
  * number of rules, as rules that lead to one another have more ways
- * through them than can be tried.  The files in the middle are
+ * through them than can be tried; make says so when that ends the search
+ * for a file that is missing.  The files in the middle are
  * intermediate: update.c makes them only for a target that is out of date
  * and removes them at the end.
  */
@@ -104,12 +105,13 @@ struct chain_step {
 };
 
 /*
- * A search for a chain: the steps it holds now, newest first, and how many
- * rules it has tried.
+ * A search for a chain: the steps it holds now, newest first, how many
+ * rules it has tried, and whether it had more to try than it may.
  */
 struct chain_search {
 	struct chain_step *steps;
 	size_t tries;
+	int stopped;
 };
 
 /*
@@ -157,7 +159,7 @@ static int vpath_matches(const char *pattern, const char *name);
 
 /*
  * Returns the target of a name, or NULL when no rule or prerequisite
- * named it.
+ * named it.  A ./ before the name makes no other target.
  */
 struct target *
 target_lookup(
@@ -168,6 +170,7 @@ target_lookup(
 	int compare;
 
 	/* The chain of the name. */
+	name = make_plain_name(name);
 	chain = hash_name(name);
 	for (target = target_chains[chain]; target != NULL; target = target->next) {
 		compare = strcmp(target->name, name);
@@ -180,7 +183,8 @@ target_lookup(
 }
 
 /*
- * Returns the target of a name, entering a new one when there is none.
+ * Returns the target of a name, entering a new one, without a ./ before
+ * the name, when there is none.
  */
 struct target *
 target_enter(
@@ -195,6 +199,7 @@ target_enter(
 		return target;
 
 	/* A new one at the head of its chain. */
+	name = make_plain_name(name);
 	chain = hash_name(name);
 	target = new_rule_target(name);
 	target->next = target_chains[chain];
@@ -1137,7 +1142,12 @@ try_chain(
 	/* The rules that make it, whose prerequisites may be made too. */
 	search.steps = NULL;
 	search.tries = 0;
+	search.stopped = 0;
 	found = chain_rules(&search, NULL, target->name, 1);
+
+	/* A missing file that a longer search might have found a chain for. */
+	if (!found && search.stopped && !target->exists)
+		make_message("The search for a chain of implicit rules for '%s' stopped after %d rules", target->name, RULE_CHAIN_TRIES_MAX);
 
 	/* Which names were known before the chain gives them to the table. */
 	for (step = search.steps; step != NULL; step = step->next) {
@@ -1417,8 +1427,12 @@ chain_admits(
 	const struct chain_link *link;
 
 	/* The bound of the whole search. */
-	if (search->tries == RULE_CHAIN_TRIES_MAX)
+	if (search->tries == RULE_CHAIN_TRIES_MAX) {
+		search->stopped = 1;
 		return 0;
+	}
+
+	/* One more tried. */
 	search->tries++;
 
 	/* A rule comes once on the way. */

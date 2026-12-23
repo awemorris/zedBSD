@@ -316,6 +316,7 @@ char *buffer_finish(struct buffer *buffer);
 const char *buffer_text(const struct buffer *buffer);
 int make_is_blank(char character);
 void make_trim_trailing(char *text);
+const char *make_plain_name(const char *name);
 const char *make_next_word(const char **cursor, size_t *length);
 
 /* variable.c */

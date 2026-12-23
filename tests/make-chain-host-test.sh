@@ -295,6 +295,66 @@ all: x.a
 EOF
 expect "a :: rule" "" "$none"
 
+# A ./ before a name makes no other file: what a goal, a rule or a special
+# target names with it, or without it, is not removed.
+rules='%.a: %.b ; cat $< >$@
+%.b: %.c ; cat $< >$@'
+makefile dotgoal x.c <<EOF
+$rules
+EOF
+expect "./: a goal in the middle stays" "x.a x.b x.c" "cat x.c >x.b
+cat x.b >x.a
+make: 'x.b' is up to date." x.a ./x.b
+makefile dotrule x.c <<EOF
+all: ./x.a x.b
+$rules
+x.b: ; echo precious >x.b
+EOF
+expect "./: a rule of its own" "x.a x.b x.c" "echo precious >x.b
+cat x.b >x.a"
+makefile dotjobs x.c z.c <<EOF
+all: ./x.a z
+$rules
+z: x.b ; cp x.b z
+x.b: z.c ; echo precious >x.b
+EOF
+expect "./: a rule of its own, -j4" "x.a x.b x.c z z.c" "echo precious >x.b
+cat x.b >x.a
+cp x.b z" -j4
+for special in .SECONDARY .PRECIOUS; do
+	makefile "dot$special" x.c <<EOF
+$special: ./x.b
+$rules
+EOF
+	expect "./: $special" "x.a x.b x.c" "cat x.c >x.b
+cat x.b >x.a" x.a
+done
+makefile dotpattern x.c <<'EOF'
+all: .//x.a
+./%.a: ././%.b ; cat $< >$@
+%.b: ./%.c ; cat $< >$@
+EOF
+expect "./: in patterns" "x.a x.c" "cat x.c >x.b
+cat x.b >x.a
+rm x.b"
+
+# A symbolic link that leads nowhere was there before: it stays, when the
+# recipe makes the file it names and when that cannot be made.
+makefile link x.c <<EOF
+$rules
+EOF
+mkdir -p "$D/store"
+ln -s store/x.b "$D/x.b"
+expect "a link to a file that is not there" "store x.a x.b x.c" "cat x.c >x.b
+cat x.b >x.a" x.a
+makefile badlink x.c <<EOF
+$rules
+EOF
+ln -s missing/x.b "$D/x.b"
+(cd "$D" && "$MAKE" -r x.a) >"$WORK/badlink.log" 2>&1
+report "a link to a file that cannot be made" "2 x.b x.c" \
+    "$? $(cd "$D" && echo $(ls | grep -v Makefile))"
+
 # Many rules that lead to one another: the search gives up on what it cannot
 # make, soon, and finds what it can.
 number=0
@@ -314,6 +374,8 @@ got=$(cd "$D" && timeout 60 "$MAKE" -r -k 2>&1)
 status=$?
 report "many rules" "2 9 cp y.f7 y.f0" "$status $(printf '%s\n' "$got" |
     grep -c 'No rule to make target') $(printf '%s\n' "$got" | grep '^cp')"
+report "many rules: the search says that it stopped" "9 0" "$(printf '%s\n' "$got" |
+    grep -c 'stopped after 4096 rules') $(printf '%s\n' "$got" | grep -c "for 'y")"
 
 # milliseconds: the time now.
 milliseconds() {
@@ -330,12 +392,14 @@ if [ -f "$ROOT/config.mk" ]; then
 	build "$WORK/none/make" "$WORK/none" -O2
 	build "$WORK/with/make" "$SOURCE" -O2
 	D=$WORK/two
-	report "no chain in the make to compare with" "$none" \
+	report "no chain in the make to compare with" \
+	    "make: The search for a chain of implicit rules for 'x.a' stopped after 0 rules
+$none" \
 	    "$(cd "$D" && touch -t 201001010000 Makefile && mkdir -p new &&
 	    cd new && "$WORK/none/make" -r -f ../Makefile 2>&1)"
 	for goal in sysroot vmunix libc userland; do
 		start=$(milliseconds)
-		(cd "$ROOT" && "$WORK/none/make" -n "$goal") >"$WORK/none/$goal" 2>&1
+		(cd "$ROOT" && "$WORK/none/make" -n "$goal") >"$WORK/none/$goal" 2>"$WORK/none/$goal.err"
 		middle=$(milliseconds)
 		(cd "$ROOT" && "$WORK/with/make" -n "$goal") >"$WORK/with/$goal" 2>&1
 		end=$(milliseconds)

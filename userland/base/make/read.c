@@ -1787,7 +1787,8 @@ process_rule(
 /*
  * Expands the names of a rule's targets or prerequisites and splits them.
  * In each, of the backslashes before a :, each two are one, and the odd
- * one that made the : a character of the name goes.
+ * one that made the : a character of the name goes.  A ./ before a name
+ * goes too, so that a pattern matches the names of the target table.
  */
 static char **
 expand_names(
@@ -1797,7 +1798,7 @@ expand_names(
 {
 	char **names;
 	char *expanded;
-	char *read;
+	const char *read;
 	char *write;
 	size_t index;
 	size_t length;
@@ -1809,7 +1810,7 @@ expand_names(
 
 	/* Each name, copied onto itself. */
 	for (index = 0; index < *count; index++) {
-		read = names[index];
+		read = make_plain_name(names[index]);
 		write = names[index];
 		while (*read != '\0') {
 			length = escape_length(read, ':');

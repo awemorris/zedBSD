@@ -1004,13 +1004,23 @@ remake(
 	return 0;
 }
 
-/* Notes an intermediate target whose file is not there before its recipe runs. */
+/*
+ * Notes an intermediate target whose file is not there before its recipe
+ * runs.  A symbolic link that leads nowhere is there, and so is, to be
+ * safe, whatever make cannot look at.
+ */
 static void
 note_intermediate(
 	struct target *target)
 {
+	struct stat status;
+	int error;
+
 	/* A file that was there is not make's to remove. */
 	if (!target->intermediate || target->exists)
+		return;
+	error = lstat(target->name, &status);
+	if (error == 0 || errno != ENOENT)
 		return;
 
 	/* One more in the list. */

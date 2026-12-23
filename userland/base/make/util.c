@@ -316,6 +316,31 @@ make_trim_trailing(
 }
 
 /*
+ * Returns where the name of a file starts without each ./ before it, with
+ * the slashes that repeat after that: ./x and x are one file.  A name that
+ * is nothing else stays as it is from its last ./ on.
+ */
+const char *
+make_plain_name(
+	const char *name)
+{
+	const char *next;
+
+	/* Each ./ that something follows. */
+	while (name[0] == '.' && name[1] == '/') {
+		next = name + 2;
+		while (*next == '/')
+			next++;
+		if (*next == '\0')
+			break;
+		name = next;
+	}
+
+	/* The rest. */
+	return name;
+}
+
+/*
  * Returns the next word of a text at *cursor and its length, moving the
  * cursor past it; returns NULL when no word is left.  Words are separated
  * by blanks and newlines.
