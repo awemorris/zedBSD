@@ -262,6 +262,7 @@ static const struct values_name values_names[] = {
 	{ "transform", SHORT_TRANSFORM },
 	{ "translate", SHORT_TRANSLATE },
 	{ "rotate", SHORT_ROTATE },
+	{ "offset-rotate", CSS_PROP_OFFSET_ROTATE },
 	{ "scale", SHORT_SCALE },
 	{ "-webkit-transform", SHORT_TRANSFORM },
 	{ "aspect-ratio", SHORT_ASPECT_RATIO },
@@ -1507,6 +1508,7 @@ static int values_transform(struct css_parse *parse, const struct css_token *tok
 static int values_aspect_ratio(const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
 static int values_translate(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
 static int values_rotate(const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
+static int values_offset_rotate(const struct css_token *tokens, size_t count, struct css_value *value);
 static int values_scale(const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
 static int values_transform_origin(struct css_parse *parse, const struct css_token *tokens, size_t count, int first_property, struct css_declaration *out, size_t *made);
 static int values_four(struct css_parse *parse, int first, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
@@ -5215,6 +5217,10 @@ values_single(
 		/* Succeeded: the selected native scalar component was parsed. */
 		return 0;
 	}
+
+	/* offset-rotate: auto or reverse, an angle, or both in either order. */
+	if (property == CSS_PROP_OFFSET_ROTATE)
+		return values_offset_rotate(tokens, count, value);
 
 	/* perspective: none, or a length that is not negative (a calculation is held at zero when it is used), and no percentage. */
 	if (property == CSS_PROP_PERSPECTIVE) {
@@ -15841,6 +15847,53 @@ values_rotate(
 	values_add(out, made, CSS_PROP_ROTATE_Y, &axis[1]);
 	values_add(out, made, CSS_PROP_ROTATE_Z, &axis[2]);
 	values_add(out, made, CSS_PROP_ROTATE_ANGLE, &angle);
+	return 0;
+}
+
+/*
+ * Parses offset-rotate: auto or reverse, an angle (which may be a
+ * calculation, but not a bare zero), or a keyword and an angle in either
+ * order.  The value is a number of degrees, its keyword 0 for the angle
+ * alone, 1 for auto and 2 for reverse.
+ */
+static int
+values_offset_rotate(
+	const struct css_token *tokens,
+	size_t count,
+	struct css_value *value)
+{
+	struct values_part part[VALUES_POSITION_PARTS];
+	float number[2];
+	int kind[2];
+	size_t parts;
+	size_t index;
+	int keyword;
+	int angles;
+
+	/* One or two parts, each a keyword or an angle. */
+	if (values_position_split(tokens, count, part, &parts) != 0 || parts == 0 || parts > 2U)
+		return EINVAL;
+	keyword = 0;
+	angles = 0;
+	value->kind = CSS_VALUE_NUMBER;
+	value->number = 0.0f;
+	for (index = 0; index < parts; index++) {
+		if (values_rotate_part(&part[index], &kind[index], &number[index]) != 0)
+			return EINVAL;
+		if (kind[index] == 'i' && keyword == 0 && css_ident_equal(&part[index].tokens[0], "auto")) {
+			keyword = 1;
+		} else if (kind[index] == 'i' && keyword == 0 && css_ident_equal(&part[index].tokens[0], "reverse")) {
+			keyword = 2;
+		} else if (kind[index] == 'a' && angles == 0) {
+			angles = 1;
+			value->number = number[index];
+		} else {
+			return EINVAL;
+		}
+	}
+
+	/* Succeeded: the keyword and the angle. */
+	value->keyword = keyword;
 	return 0;
 }
 

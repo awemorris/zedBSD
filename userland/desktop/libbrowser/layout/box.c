@@ -4967,6 +4967,8 @@ box_split_inline(
 	style->transform_set = 0;
 	style->transform_own = 0;
 	style->perspective.unit = CSS_UNIT_NONE;
+	style->offset_rotate = 0.0f;
+	style->offset_rotate_fixed = 0;
 	style->overflow_x = CSS_OVERFLOW_VISIBLE;
 	style->overflow_y = CSS_OVERFLOW_VISIBLE;
 	style->contain &= 8U;
