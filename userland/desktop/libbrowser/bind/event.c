@@ -32,7 +32,7 @@
 /* The most nodes an event's path holds (the parser caps nesting well below this). */
 #define EVENT_PATH_MAX		4096U
 
-/* The room for the longest type bind_event_heard is asked about, and its NUL. */
+/* The room for the longest type bind_event_skip is asked about, and its NUL. */
 #define EVENT_TYPE_MAX		32U
 
 /* The closed-tree bits of an item of a path: a closed shadow root, and a slot of a closed tree that an assigned node reached. */
@@ -347,6 +347,7 @@ static int event_this(struct vm_realm *realm, vm_value this_value, struct bind_e
 static int event_listener_options(struct vm_realm *realm, vm_value options, int *capture, int *once, int *passive);
 static void event_forget_listener(struct bind_listeners *listeners, size_t index);
 static int event_hears(const struct bind_listeners *listeners, const struct vm_string *type);
+static int event_heard(struct bind_window *window, struct dom_node *target, struct vm_string *type, struct vm_string *handler);
 static int event_error_this(struct vm_realm *realm, vm_value receiver, struct bind_event **event);
 static int event_is_ui(int interface);
 static int event_ui_this(struct vm_realm *realm, vm_value this_value, struct bind_event **event);
@@ -1061,32 +1062,23 @@ event_hears(
 /*
  * Tells whether an event of a type fired at a node would be heard: by a
  * listener on its path (a shadow tree's host is on it) or the window's, or
- * by a handler content attribute on the path that is no listener yet.  An
- * event nobody hears need not be made.
+ * by a handler content attribute (handler is its name) on the path that is
+ * no listener yet.  A path that cannot be read is taken as hearing it.
  */
-int
-bind_event_heard(
+static int
+event_heard(
 	struct bind_window *window,
 	struct dom_node *target,
-	const char *type)
+	struct vm_string *type,
+	struct vm_string *handler)
 {
 	struct bind_listeners *listeners;
 	struct dom_node *node;
 	struct dom_node *parent;
-	struct vm_string *name;
-	struct vm_string *handler;
-	char attribute[EVENT_TYPE_MAX + 2U];
 	uint32_t length;
 	int pending;
 	int heard;
 	int status;
-
-	/* The type and its handler attribute's name; without them the event is made to be safe. */
-	snprintf(attribute, sizeof(attribute), "on%s", type);
-	name = vm_atom_from_ascii(window->realm->heap, type);
-	handler = vm_atom_from_ascii(window->realm->heap, attribute);
-	if (name == NULL || handler == NULL)
-		return 1;
 
 	/* The node and its ancestors, nearest first, up to the document. */
 	node = target;
@@ -1096,11 +1088,11 @@ bind_event_heard(
 		if (status != 0)
 			return 1;
 		if (listeners != NULL) {
-			heard = event_hears(listeners, name);
+			heard = event_hears(listeners, type);
 			if (heard)
 				return 1;
 		}
-		pending = bind_handler_attribute_pending(node, listeners, name, handler);
+		pending = bind_handler_attribute_pending(node, listeners, type, handler);
 		if (pending)
 			return 1;
 		parent = dom_event_parent(node, target, 1);
@@ -1111,13 +1103,46 @@ bind_event_heard(
 
 	/* Above the document is the window. */
 	if (node != NULL && node->type == DOM_DOCUMENT && window->listeners != NULL) {
-		heard = event_hears((const struct bind_listeners *)window->listeners, name);
+		heard = event_hears((const struct bind_listeners *)window->listeners, type);
 		if (heard)
 			return 1;
 	}
 
 	/* Nobody hears it. */
 	return 0;
+}
+
+/*
+ * Tells whether an event the browser is about to fire at a node can be left
+ * unmade because nobody would hear it.  An event left out is counted in
+ * performance.eventCounts, as one that is dispatched is.
+ */
+int
+bind_event_skip(
+	struct bind_window *window,
+	struct dom_node *target,
+	const char *type)
+{
+	struct vm_string *name;
+	struct vm_string *handler;
+	char attribute[EVENT_TYPE_MAX + 2U];
+	int heard;
+
+	/* The type and its handler attribute's name; without them the event is made to be safe. */
+	snprintf(attribute, sizeof(attribute), "on%s", type);
+	name = vm_atom_from_ascii(window->realm->heap, type);
+	handler = vm_atom_from_ascii(window->realm->heap, attribute);
+	if (name == NULL || handler == NULL)
+		return 0;
+
+	/* One somebody hears is made. */
+	heard = event_heard(window, target, name, handler);
+	if (heard)
+		return 0;
+
+	/* It counts as fired. */
+	bind_performance_count_event(window, name);
+	return 1;
 }
 
 /*

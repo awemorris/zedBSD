@@ -1173,7 +1173,7 @@ form_compose_told(
 	struct dom_element *element,
 	const struct wb_units *text)
 {
-	int heard;
+	int skipped;
 	int error;
 
 	/* The text is kept. */
@@ -1183,8 +1183,8 @@ form_compose_told(
 		return error;
 
 	/* The event, when somebody hears it. */
-	heard = bind_event_heard(page_input_window(page, &element->node), &element->node, "compositionupdate");
-	if (!heard)
+	skipped = bind_event_skip(page_input_window(page, &element->node), &element->node, "compositionupdate");
+	if (skipped)
 		return 0;
 	error = bind_fire_composition_event(page_input_window(page, &element->node), &element->node, "compositionupdate", text->data, text->length);
 	if (error != 0)
@@ -1868,7 +1868,7 @@ form_offer(
 	int connected;
 	int reachable;
 	int types;
-	int heard;
+	int skipped;
 	int error;
 
 	/* A control whose window went hears nothing more. */
@@ -1878,8 +1878,8 @@ form_offer(
 		return 0;
 
 	/* The event, when somebody hears it. */
-	heard = bind_event_heard(page_input_window(page, &element->node), &element->node, "textInput");
-	if (heard) {
+	skipped = bind_event_skip(page_input_window(page, &element->node), &element->node, "textInput");
+	if (!skipped) {
 		error = bind_fire_text_event(page_input_window(page, &element->node), &element->node, text->data, text->length, refused);
 		if (error != 0)
 			return error;
@@ -2258,14 +2258,14 @@ form_before(
 {
 	struct bind_input input;
 	struct bind_window *window;
-	int heard;
+	int skipped;
 	int error;
 
 	/* Nobody to hear it is nobody to cancel it. */
 	*canceled = 0;
 	window = page_input_window(page, &element->node);
-	heard = bind_event_heard(window, &element->node, "beforeinput");
-	if (!heard)
+	skipped = bind_event_skip(window, &element->node, "beforeinput");
+	if (skipped)
 		return 0;
 
 	/* The edit. */
@@ -2299,11 +2299,19 @@ form_changed(
 	int composing)
 {
 	struct bind_input input;
+	struct bind_window *window;
 	int canceled;
+	int skipped;
 	int error;
 
 	/* The control is painted again with its new value. */
 	page->focus_generation++;
+
+	/* The page is told when somebody hears it. */
+	window = page_input_window(page, &element->node);
+	skipped = bind_event_skip(window, &element->node, "input");
+	if (skipped)
+		return 0;
 
 	/* input, which bubbles, is composed and cannot be canceled. */
 	memset(&input, 0, sizeof(input));
@@ -2312,7 +2320,7 @@ form_changed(
 	input.data = data;
 	input.length = length;
 	input.composing = composing;
-	error = bind_fire_input_event(page_input_window(page, &element->node), &element->node, &input, &canceled);
+	error = bind_fire_input_event(window, &element->node, &input, &canceled);
 	if (error != 0)
 		return error;
 
