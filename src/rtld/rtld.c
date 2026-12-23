@@ -1601,10 +1601,20 @@ __rtld_dlopen(
 	relocate_object(object);
 	debug_map_publish();
 
-	/* Constructors may call dlopen recursively, so do not hold the lock. */
+	/*
+	 * Constructors may call dlopen recursively, so do not hold the lock.
+	 * The extra direct reference keeps the object, and through its
+	 * dependency counts everything it needs, mapped while they run: a
+	 * constructor may open the object and close it again, or open a library
+	 * that needs it and close that, as another thread may.
+	 */
+	object->direct_refs++;
 	loader_unlock();
 	initialize_object(object);
 	loader_lock();
+
+	/* Drops that reference; the handle below counts the caller's own. */
+	object->direct_refs--;
 loaded:
 
 	/*

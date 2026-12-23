@@ -130,9 +130,16 @@ result() {
 	fi
 }
 
+# opener NAME: a constructor that hands the library's name to hook(), which opens
+# it and closes it again.  It runs before the constructor that writes the letter.
+opener() {
+	printf '\t.text\ncall_hook:\tsubq $8, %%rsp\n\tleaq hook_name(%%rip), %%rdi\n\tcall hook@PLT\n\taddq $8, %%rsp\n\tret\n\t.section .init_array,"aw",@init_array\n\t.quad call_hook\n\t.section .rodata\nhook_name:\t.asciz "%s"\n' "$1"
+}
+
 # run NAME PROGRAM PRELOAD ANSWERS WRITTEN COMMANDS...: starts the program, with
 # the PRELOAD list unless it is "-".  ANSWERS is what the commands write, and
-# WRITTEN what the constructors and destructors do.
+# WRITTEN what the constructors and destructors do.  A start that does not end in
+# a minute, or ends with a failure, shows its status after the answers.
 run() {
 	name=$1
 	file=$2
@@ -141,10 +148,12 @@ run() {
 	written=$5
 	shift 5
 	if [ "$preload" = - ]; then
-		got=$(TEST_LIBRARY_PATH=$D "$WORK/startup" "$WORK/interpreter.so" "$WORK/$file" "$@" 2>"$WORK/err" 3>"$WORK/written")
+		got=$(TEST_LIBRARY_PATH=$D timeout 60 "$WORK/startup" "$WORK/interpreter.so" "$WORK/$file" "$@" 2>"$WORK/err" 3>"$WORK/written")
 	else
-		got=$(TEST_LIBRARY_PATH=$D TEST_PRELOAD=$preload "$WORK/startup" "$WORK/interpreter.so" "$WORK/$file" "$@" 2>"$WORK/err" 3>"$WORK/written")
+		got=$(TEST_LIBRARY_PATH=$D TEST_PRELOAD=$preload timeout 60 "$WORK/startup" "$WORK/interpreter.so" "$WORK/$file" "$@" 2>"$WORK/err" 3>"$WORK/written")
 	fi
+	status=$?
+	[ $status = 0 ] || got="$got (status $status)"
 	[ ! -s "$WORK/err" ] || got="$got$(cat "$WORK/err")"
 	result "$name" "$answers" "$got"
 	result "$name, constructors and destructors" "$written" "$(cat "$WORK/written")"
@@ -152,17 +161,21 @@ run() {
 	# The same under the host's loader.
 	[ $HOST = 1 ] || return 0
 	if [ "$preload" = - ]; then
-		got=$(LD_LIBRARY_PATH=$D "$WORK/$file-peer" "$@" 2>&1 3>/dev/null)
+		got=$(LD_LIBRARY_PATH=$D timeout 60 "$WORK/$file-peer" "$@" 2>&1 3>/dev/null)
 	else
-		got=$(LD_LIBRARY_PATH=$D LD_PRELOAD=$preload "$WORK/$file-peer" "$@" 2>&1 3>/dev/null)
+		got=$(LD_LIBRARY_PATH=$D LD_PRELOAD=$preload timeout 60 "$WORK/$file-peer" "$@" 2>&1 3>/dev/null)
 	fi
+	status=$?
+	[ $status = 0 ] || got="$got (status $status)"
 	result "$name (host loader)" "$answers" "$got"
 }
 
 echo 'V1 { global: foo; };' >"$WORK/v1.map"
 
-# The file that stands for the loader, and the entry of the programs.
-printf '\t.text\n\t.globl __tls_get_addr\n\t.type __tls_get_addr,@function\n__tls_get_addr:\tjmp *slot(%%rip)\n\t.data\n\t.globl slot\n\t.hidden slot\nslot:\t.quad 0\n' | assemble interpreter
+# The file that stands for the loader, and the entry of the programs.  Its
+# functions jump to the addresses the test program writes in the words at its
+# ELF entry: __tls_get_addr, then hook.
+printf '\t.text\n\t.globl __tls_get_addr\n\t.type __tls_get_addr,@function\n__tls_get_addr:\tjmp *slot(%%rip)\n\t.globl hook\n\t.type hook,@function\nhook:\tjmp *slot+8(%%rip)\n\t.data\n\t.globl slot\n\t.hidden slot\nslot:\t.quad 0, 0\n' | assemble interpreter
 "$LD" -shared -Bsymbolic -e slot -soname ld.so -o "$WORK/interpreter.so" "$WORK/interpreter.o" || exit 1
 printf '\t.text\n\t.globl _start\n_start:\tud2\n' | assemble entry
 value 100 | assemble own
@@ -192,6 +205,12 @@ getter | library q "$D/libr.so" "$D/libt.so"
 thread_value 60 | library h
 { :; } | library g "$D/libh.so"
 { thread_value 1; thread_getter; } | library w --version-script="$WORK/v1.map"
+
+# f opens and closes itself while its constructor runs; o does the same with d,
+# which needs o.
+{ value 5; opener libf.so; } | library f
+{ value 5; opener libd.so; } | library o
+{ :; } | library d "$D/libo.so"
 
 # A library whose dependency is not there when it is opened.
 mkdir -p "$WORK/gone"
@@ -268,6 +287,11 @@ run "looked up, the later definition was opened first" empty - "open open 60 61"
 run "looked up, a library two steps away" empty - "open 1 1" vyxXYV "o$D/libx.so" f0 f0
 run "looked up, no definition" empty - "open open none 61" spPS "o$D/libs.so" "o$D/libp.so" f0 f1
 run "looked up after a close" empty - "open open closed 61" surtqQTRUS "o$D/libr.so" "o$D/libq.so" c0 f1
+
+# A constructor may open and close its own library, or one that needs it: the
+# object it runs in stays mapped until the program closes it.
+run "a constructor that opens and closes its own library" empty - "+open 5 closed " fF "o$D/libf.so" f0 c0 list
+run "a constructor that opens and closes a library that needs it" empty - "+open 5 closed " dDoO "o$D/libo.so" f0 c0 list
 
 # The first object opened takes the place of one that was closed, before an older
 # object; its dependencies come after both.  The host's loader has no such places.

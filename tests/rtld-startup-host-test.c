@@ -13,8 +13,9 @@
  *   rtld-startup INTERPRETER MAIN COMMAND...
  *
  * INTERPRETER is a shared object that stands for the loader's own file.  Its
- * __tls_get_addr jumps to the address in the word its ELF entry names, which is
- * filled in with the function of the loader under test.
+ * __tls_get_addr and hook jump to the addresses in the words its ELF entry
+ * names, which are filled in with the functions of the loader under test and of
+ * this program.
  * MAIN is the program, whose entry is never reached.  The loader sees
  * TEST_PRELOAD and TEST_LIBRARY_PATH as LD_PRELOAD and LD_LIBRARY_PATH.  Each
  * command writes one word:
@@ -25,6 +26,9 @@
  *   gN        what get() returns, looked up in the Nth object opened, from 0
  *   fN        the value of foo, looked up there
  *   cN        closes it
+ *
+ * A constructor of some objects calls hook(), which opens a library by name and
+ * closes it; "+" is written when both worked, "?" when one did not.
  *
  * The destructors run at the end, as at the end of a process.  An object's
  * letter is the character after "lib" in its file name.  The objects themselves
@@ -91,6 +95,7 @@ static unsigned char test_file[TEST_IMAGE_SIZE];
 
 static intptr_t host_call(long number, uintptr_t a0, uintptr_t a1, uintptr_t a2, uintptr_t a3, uintptr_t a4, uintptr_t a5);
 static uintptr_t test_map_file(const char *path);
+static void test_hook(const char *name);
 static void test_command(const char *command);
 static void test_list(void);
 static void test_get(void *handle);
@@ -211,6 +216,7 @@ main(
 	uintptr_t interpreter;
 	uintptr_t program;
 	uintptr_t *top;
+	uintptr_t *words;
 	Elf_Ehdr *header;
 	int i;
 
@@ -224,7 +230,11 @@ main(
 
 	/* Leads the thread-local accesses of the libraries to the loader under test. */
 	header = (Elf_Ehdr *)interpreter;
-	*(uintptr_t *)(interpreter + header->e_entry) = (uintptr_t)__tls_get_addr;
+	words = (uintptr_t *)(interpreter + header->e_entry);
+	words[0] = (uintptr_t)__tls_get_addr;
+
+	/* Leads the calls of their constructors to this program. */
+	words[1] = (uintptr_t)test_hook;
 
 	/* The argument vector: the name of the program. */
 	top = stack;
@@ -347,6 +357,33 @@ test_map_file(
 
 	/* The image's base. */
 	return (uintptr_t)base;
+}
+
+/*
+ * Opens a library and closes it again, as a constructor of another object may.
+ * It writes to the standard output what a command of the program would.
+ */
+static void
+test_hook(
+	const char *name)
+{
+	void *handle;
+	int closed;
+
+	/* Opens the library the constructor names. */
+	handle = __rtld_dlopen(name, RTLD_NOW);
+	if (handle == NULL) {
+		test_write("?");
+		return;
+	}
+
+	/* Closes it, which must not take the running object away. */
+	closed = __rtld_dlclose(handle);
+	if (closed != 0) {
+		test_write("?");
+		return;
+	}
+	test_write("+");
 }
 
 /* Carries out one command and writes its word. */

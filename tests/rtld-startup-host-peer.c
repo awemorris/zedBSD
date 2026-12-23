@@ -27,6 +27,7 @@ static void *peer_handles[PEER_HANDLES_MAX];
 /* How many of peer_handles are filled. */
 static unsigned peer_handle_count;
 
+void hook(const char *name);
 static void peer_command(const char *command);
 static int peer_list(struct dl_phdr_info *info, size_t size, void *directory);
 static void peer_get(void *handle);
@@ -51,6 +52,32 @@ main(
 
 	/* Succeeded: every command wrote its word. */
 	return 0;
+}
+
+/*
+ * Opens a library and closes it again; a constructor of a library calls this.
+ */
+void
+hook(
+	const char *name)
+{
+	void *handle;
+	int closed;
+
+	/* Opens the library the constructor names. */
+	handle = dlopen(name, RTLD_NOW);
+	if (handle == NULL) {
+		printf("?");
+		return;
+	}
+
+	/* Closes it, which must not take the running object away. */
+	closed = dlclose(handle);
+	if (closed != 0) {
+		printf("?");
+		return;
+	}
+	printf("+");
 }
 
 /* Carries out one command and writes its word. */

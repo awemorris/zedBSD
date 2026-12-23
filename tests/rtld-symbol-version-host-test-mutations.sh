@@ -91,6 +91,8 @@ mutate M18 's/(\t\tfor \(i = 0; i < current->needed_count)/\t\tlast = current;\n
 mutate M19 's/i < current->needed_count/current == object \&\& i < current->needed_count/'
 # M20: it leaves out what an earlier lookup visited.
 mutate M20 's/\tlookup_generation\+\+;\n//'
+# M21: an object is not held while its constructors run.
+mutate M21 's/\tobject->direct_refs\+\+;\n\tloader_unlock\(\);/\tloader_unlock();/; s/\n\t\/\* Drops that reference[^\n]*\n\tobject->direct_refs--;//'
 
 echo "$n mutations, $survived not killed"
 [ "$survived" -eq 0 ] || exit 1
