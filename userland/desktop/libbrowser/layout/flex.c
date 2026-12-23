@@ -2638,7 +2638,11 @@ flex_base_size(
 			if (content < 0)
 				content = 0;
 		} else if (tree->narrowest_level != 0 && tree->narrowest_level == tree->measuring) {
-			error = flex_min_content(tree, box, child, &content);
+			/* What the ratio gives from the height, or the content as narrow as it goes. */
+			if (!child->replaced && own->aspect_ratio > 0.0f)
+				error = layout_flex_item_width(tree, box, child, layout_min_content, &content);
+			else
+				error = flex_min_content(tree, box, child, &content);
 			if (error != 0)
 				return error;
 		} else {
