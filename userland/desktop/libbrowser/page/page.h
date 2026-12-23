@@ -556,6 +556,9 @@ struct page {
 	size_t images_near_bytes;
 	/* How many pictures' fetches were sent in the background and may still wait there (images.c; counted again by each look at the tiers). */
 	size_t images_background;
+	/* When (wb_stats_now_us; 0: not since a fetch was sent in the background) and at which scroll their places were last looked at. */
+	int64_t images_urge_us;
+	double images_urge_scroll;
 	/* How many pictures got their pixels in a bitmap the layout had the size of (images.c), and the count when the display list was last made. */
 	uint32_t images_pixels_generation;
 	uint32_t painted_images_pixels;

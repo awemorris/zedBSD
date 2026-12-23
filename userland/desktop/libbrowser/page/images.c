@@ -85,6 +85,9 @@ static int images_limit_known;
 #define IMAGES_NEAR_BYTES	((size_t)32 * 1024U * 1024U)
 #define IMAGES_WORKERS_MOST	64U
 
+/* The least time between two looks at where the pictures that wait in the background stand, while the page does not scroll (images_urge). */
+#define IMAGES_URGE_INTERVAL_US	100000
+
 /* How far from the viewport a picture is: on it, a screen ahead of it (and a quarter of a screen behind), or further. */
 enum images_tier {
 	IMAGES_TIER_UNKNOWN = 0,
@@ -403,6 +406,8 @@ page_images_init(
 	page->images_near_running = 0;
 	page->images_near_bytes = 0;
 	page->images_background = 0;
+	page->images_urge_us = 0;
+	page->images_urge_scroll = 0.0;
 	page->images_epoch = 0;
 	wb_vector_init(&page->image_watches, sizeof(struct page_image_watch *));
 	wb_vector_init(&page->images_deferred, sizeof(struct images_deferred));
@@ -2110,6 +2115,7 @@ images_fetch_as(
 			if (send.background) {
 				image->background = 1;
 				page->images_background++;
+				page->images_urge_us = 0;
 			}
 		}
 	} else if (remote) {
@@ -5566,7 +5572,9 @@ images_urge_places(
  * Lets the fetch of each picture that waits in the background go with the others: of every one (every, or before the page has a
  * layout), or of those not far from the viewport, the ones on it (or whose place is not known) asked for before the near ones.
  * A picture's place is that of its <img> elements' boxes, or, without one, that of its items in the last display list.  While
- * the layout is out of date, or is being made or painted, what waits is left for the next look.  What stays is counted again.
+ * the layout is out of date, or is being made or painted, what waits is left for the next look.  The places are not looked at
+ * again (every new display list asks) until the page scrolled by an eighth of the viewport or IMAGES_URGE_INTERVAL_US passed,
+ * unless a fetch was sent since.  What stays is counted again.
  */
 static void
 images_urge(
@@ -5576,6 +5584,7 @@ images_urge(
 	struct page_image *image;
 	size_t index;
 	size_t waiting;
+	int64_t now;
 	int tier;
 	int pass;
 
@@ -5584,8 +5593,13 @@ images_urge(
 	if (!page->laid_out)
 		every = 1;
 	if (!every) {
+		now = wb_stats_now_us();
+		if (page->images_urge_us != 0 && now - page->images_urge_us < IMAGES_URGE_INTERVAL_US && fabs(page->scroll_y - page->images_urge_scroll) * 8.0 < (double)page->viewport_height)
+			return;
 		if (page->laying_out || page->painting != 0 || !images_list_current(page) || page_needs_layout_boxes(page))
 			return;
+		page->images_urge_us = now;
+		page->images_urge_scroll = page->scroll_y;
 		if (images_urge_places(page) != 0)
 			every = 1;
 	}
