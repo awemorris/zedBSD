@@ -160,6 +160,7 @@ static int prelude_window_out_of_reach(struct vm_realm *realm, vm_value this_val
 static int prelude_window_frame(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_window_wrapper(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_is_opaque(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_secure_context(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_origin(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_owns_url(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_sandbox_flags(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -1779,6 +1780,25 @@ prelude_fire_event(
 	/* Succeeded: true unless a listener canceled it. */
 	*result = vm_value_boolean(!canceled);
 	return 0;
+}
+
+/* Fires an event the prelude made, as fire does, for the browser itself; whether a listener canceled it. */
+int
+bind_prelude_fire(
+	struct vm_realm *realm,
+	vm_value target,
+	vm_value event,
+	const char *type,
+	int *canceled)
+{
+	vm_value kept;
+	int status;
+
+	/* The event, checked as one of the prelude's. */
+	kept = VM_VALUE_TRUE;
+	status = prelude_fire_event(realm, target, event, VM_VALUE_UNDEFINED, type, &kept);
+	*canceled = kept == VM_VALUE_FALSE;
+	return status;
 }
 
 /* fire(target, event, type): dispatches an event the browser fires (it is trusted) of that type; whether no listener canceled it. */
@@ -4837,6 +4857,22 @@ prelude_is_opaque(
 	UNUSED_PARAMETER(args);
 	UNUSED_PARAMETER(count);
 	*result = vm_value_boolean(bind_window_of(realm)->opaque != 0);
+	return 0;
+}
+
+/* secureContext(): whether this window's document is in a secure context. */
+static int
+prelude_secure_context(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	UNUSED_PARAMETER(this_value);
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+	*result = vm_value_boolean(!bind_window_of(realm)->insecure);
 	return 0;
 }
 
@@ -8986,6 +9022,10 @@ bind_install_prelude(
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "isOpaque", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
+		status = js_builtin_function(realm, "secureContext", 0, prelude_secure_context, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "secureContext", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
 		status = js_builtin_function(realm, "origin", 0, prelude_origin, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "origin", vm_value_cell(function), JS_BUILTIN_METHOD);
@@ -9099,6 +9139,8 @@ bind_install_prelude(
 		status = bind_canvas_natives(realm, natives);
 	if (status == 0)
 		status = bind_webauthn_natives(realm, natives);
+	if (status == 0)
+		status = bind_clipboard_natives(realm, natives);
 	if (status == 0)
 		status = bind_port_natives(realm, natives);
 	if (status == 0)

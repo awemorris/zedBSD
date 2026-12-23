@@ -5187,6 +5187,60 @@ rep insb
 rep outsl
 repz cmpsl
 repnz scasw
+== string-operands-16
+.code16
+movsb (%si), (%di)
+movsw (%esi), (%edi)
+movsl (%si), %es:(%di)
+cmpsb (%di), (%si)
+lodsb (%si), %al
+lods (%esi), %eax
+stosw %ax, (%di)
+stos %al, (%edi)
+scasl (%edi), %eax
+rep movsb (%si), (%di)
+insb (%dx), (%di)
+outsw (%esi), (%dx)
+inb (%dx), %al
+inw (%dx), %ax
+outl %eax, (%dx)
+rep movsl
+== string-operands-16gcc
+.code16gcc
+movsb (%si), (%di)
+movsw (%esi), (%edi)
+movsl (%si), %es:(%di)
+cmpsb (%di), (%si)
+lodsb (%si), %al
+lods (%esi), %eax
+stosw %ax, (%di)
+stos %al, (%edi)
+scasl (%edi), %eax
+rep movsb (%si), (%di)
+insb (%dx), (%di)
+outsw (%esi), (%dx)
+inb (%dx), %al
+inw (%dx), %ax
+outl %eax, (%dx)
+rep movsl
+== string-operands-32
+.code32
+movsb (%si), (%di)
+movsw (%esi), (%edi)
+movsl (%si), %es:(%di)
+cmpsb (%di), (%si)
+lodsb (%si), %al
+lods (%esi), %eax
+stosw %ax, (%di)
+stos %al, (%edi)
+scasl (%edi), %eax
+rep movsb (%si), (%di)
+insb (%dx), (%di)
+outsw (%esi), (%dx)
+inb (%dx), %al
+inw (%dx), %ax
+outl %eax, (%dx)
+rep movsl
 == indirect-suffix-16
 .code16
 calll *%eax

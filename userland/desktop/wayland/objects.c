@@ -270,6 +270,10 @@ kwl_buffer_put(
 	if (buffer->holds != 0)
 		return;
 
+	/* A buffer the video overlay was handed is timed back to its client (KWL PERF overlay). */
+	if (buffer->overlay_handed_cycles != 0U)
+		kwl_overlay_buffer_returned(buffer->client->server, buffer);
+
 	/* Only committed buffers receive release, and destroyed identities receive no event. */
 	if (buffer->busy) {
 		buffer->busy = 0;

@@ -13,18 +13,12 @@
     if (s === undefined || s.kind !== 'Navigator') throw new SAFE_TYPE_ERROR('Illegal invocation');
     return s;
   }
-  // A secure context: https, a file, or a host that is the machine itself (localhost, 127.x.x.x, ::1).
+  // Whether the document is in a secure context, which its window keeps (its own origin's and those of the documents that embed it).
   // The page's address is not known when this runs (the window starts at about:blank), so it is asked at each use.
-  function secureContext() {
-    var host = STRING_TO_LOWER_CASE(SAFE_STRING(location.hostname || ''));
-    if (location.protocol === 'https:' || location.protocol === 'file:') return true;
-    if (location.protocol !== 'http:') return false;
-    return host === 'localhost' || REGEXP_TEST(/\.localhost$/, host) || REGEXP_TEST(/^127\.\d+\.\d+\.\d+$/, host) || host === '[::1]';
-  }
+  function secureContext() { return native.secureContext(); }
   if (!('isSecureContext' in g)) {
     OBJECT_DEFINE_PROPERTY(g, 'isSecureContext', {
       get: function isSecureContext() { return secureContext(); },
-      set: function (v) { OBJECT_DEFINE_PROPERTY(g, 'isSecureContext', { __proto__: null, value: v, writable: true, configurable: true, enumerable: true }); },
       configurable: true, enumerable: true
     });
   }
@@ -289,7 +283,7 @@
       'background-sync': ['granted', 'background_sync'], 'persistent-storage': ['prompt', 'durable_storage'],
       'accelerometer': ['granted', 'sensors'], 'gyroscope': ['granted', 'sensors'], 'magnetometer': ['granted', 'sensors'],
       'screen-wake-lock': ['granted', 'screen_wake_lock'], 'display-capture': ['prompt', 'display_capture'],
-      'clipboard-read': ['prompt', 'clipboard_read'], 'clipboard-write': ['granted', 'clipboard_write'],
+      'clipboard-read': ['denied', 'clipboard_read'], 'clipboard-write': ['granted', 'clipboard_write'],
       'payment-handler': ['granted', 'payment_handler'], 'idle-detection': ['prompt', 'idle_detection'],
       'periodic-background-sync': ['denied', 'periodic_background_sync'], 'storage-access': ['granted', 'storage-access'],
       'window-management': ['prompt', 'window-management'], 'local-fonts': ['prompt', 'local_fonts'],

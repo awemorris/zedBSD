@@ -708,6 +708,7 @@ promise_add_job(
 	/* Any reaction handles the promise (its rejection is not reported); the script that adds it is its incumbent. */
 	promise->handled = 1;
 	job->incumbent = vm_incumbent_realm(realm->heap);
+	vm_heap_barrier(realm->heap, &job->cell, job->incumbent);
 
 	/* A pending promise keeps the job until it settles. */
 	if (promise->state == VM_PROMISE_PENDING) {

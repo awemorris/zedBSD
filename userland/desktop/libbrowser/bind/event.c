@@ -877,6 +877,7 @@ bind_listener_barrier(
 	vm_heap_barrier(heap, &listeners->cell, listener->type);
 	vm_heap_barrier_value(heap, &listeners->cell, listener->callback);
 	vm_heap_barrier(heap, &listeners->cell, listener->source);
+	vm_heap_barrier(heap, &listeners->cell, listener->incumbent);
 }
 
 /* Takes the listener at an index off a target's listeners. */
@@ -1110,6 +1111,34 @@ event_heard(
 
 	/* Nobody hears it. */
 	return 0;
+}
+
+/*
+ * Tells whether anybody listens to a type of event on the way from a node to
+ * its window: a listener, or a handler attribute.  Without the memory to
+ * tell, somebody does.
+ */
+int
+bind_event_wanted(
+	struct bind_window *window,
+	struct dom_node *target,
+	const char *type)
+{
+	struct vm_string *name;
+	struct vm_string *handler;
+	char attribute[EVENT_TYPE_MAX + 2U];
+	int heard;
+
+	/* The type and its handler attribute's name. */
+	snprintf(attribute, sizeof(attribute), "on%s", type);
+	name = vm_atom_from_ascii(window->realm->heap, type);
+	handler = vm_atom_from_ascii(window->realm->heap, attribute);
+	if (name == NULL || handler == NULL)
+		return 1;
+
+	/* The way. */
+	heard = event_heard(window, target, name, handler);
+	return heard;
 }
 
 /*
@@ -1816,6 +1845,7 @@ bind_event_prepare(
 		status = bind_wrap(window, &window->document->node, &(*event)->target_override);
 		if (status != 0)
 			goto cleanup;
+		vm_heap_barrier_value(window->realm->heap, &(*event)->cell, (*event)->target_override);
 	}
 
 	/* Both values are handed to dispatch after wrapping is complete. */
@@ -5244,12 +5274,14 @@ event_invoke(
 	status = bind_array_create(window->realm, &snapshot);
 	if (status != 0) {
 		event->type = own_type;
+		vm_heap_barrier(window->realm->heap, &event->cell, own_type);
 		return status;
 	}
 	snapshot_root = &snapshot->cell;
 	status = vm_heap_add_root(window->realm->heap, &snapshot_root);
 	if (status != 0) {
 		event->type = own_type;
+		vm_heap_barrier(window->realm->heap, &event->cell, own_type);
 		return status;
 	}
 	for (index = 0; status == 0 && index < listeners->count; index++) {
@@ -5324,6 +5356,7 @@ event_invoke(
 cleanup:
 	vm_heap_remove_root(window->realm->heap, &snapshot_root);
 	event->type = own_type;
+	vm_heap_barrier(window->realm->heap, &event->cell, own_type);
 	if (status != 0)
 		return status;
 

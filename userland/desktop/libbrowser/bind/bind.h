@@ -94,6 +94,7 @@ struct css_canvas_font;
 struct css_engine;
 struct css_style;
 struct html_parser;
+struct js_prepared;
 struct text_system;
 
 /* Where the web faces a font names for a text are (fonts_load): all in or none named, some on their way, some not asked for, some failed. */
@@ -627,6 +628,32 @@ struct bind_authenticator_calls {
 	void (*cancel)(void *context, struct bind_window *window, uint64_t id);
 };
 
+/* The commands of the clipboard, as the page's own keys, the program's menu and execCommand give them. */
+#define BIND_CLIPBOARD_COPY		0
+#define BIND_CLIPBOARD_CUT		1
+#define BIND_CLIPBOARD_PASTE		2
+#define BIND_CLIPBOARD_SELECT_ALL	3
+
+/* The longest text that goes to the clipboard or comes from it, in bytes (and so in UTF-16 units). */
+#define BIND_CLIPBOARD_LIMIT	((size_t)16 * 1024 * 1024)
+
+/*
+ * What a window asks of the program's clipboard (bind_host.clipboard; NULL: there is none).  There is no call that reads
+ * it: what is pasted comes with the person's own command (bind_clipboard_fire).  focused tells whether the window's
+ * document, or one of a frame in it, has the focus of the program's window.  write puts a text on the clipboard: 0, with
+ * the write's number in *id (put there before any answer of the write), or an errno value when it does not begin;
+ * bind_clipboard_written gives its answer, maybe before write returns, and forget says that the window waits for it no more.  command carries out a copy, a cut or a
+ * select-all a script asked for (*done 0: the program did not take the text); selected tells whether the focused control
+ * has a selection a copy (or a cut) takes.
+ */
+struct bind_clipboard_calls {
+	int (*focused)(void *context, struct bind_window *window);
+	int (*write)(void *context, struct bind_window *window, const uint16_t *text, size_t length, uint64_t *id);
+	void (*forget)(void *context, uint64_t id);
+	int (*command)(void *context, struct bind_window *window, int command, int *done);
+	int (*selected)(void *context, struct bind_window *window, int cut);
+};
+
 /* What bind_host.focus is asked: an element's blur(), or its focus() with the ring as the page decides, shown, or not. */
 #define BIND_FOCUS_BLUR		0
 #define BIND_FOCUS_SCRIPT	1
@@ -938,6 +965,8 @@ struct bind_host {
 	void *remote_context;
 	/* The authenticators WebAuthn asks (NULL: none; the page then has no PublicKeyCredential). */
 	const struct bind_authenticator_calls *authenticator;
+	/* The program's clipboard (NULL: none). */
+	const struct bind_clipboard_calls *clipboard;
 	/* Tells that a classic script (named name; known_inline when it is inline) took microseconds to compile and run (may be NULL). */
 	void (*script_time)(void *context, const char *name, int known_inline, int64_t microseconds);
 	/*
@@ -1306,6 +1335,8 @@ int bind_run_script_source(struct bind_window *window, const uint16_t *source, s
 int bind_run_script_at(struct bind_window *window, const uint16_t *source, size_t length, const char *name, int known_inline, int trusted, uint32_t line, uint32_t column);
 /* Runs a classic script fetched from url (resolved, absolute); its errors are muted for the page unless url is of the document's origin. */
 int bind_run_script_external(struct bind_window *window, const uint16_t *source, size_t length, const char *url, int trusted);
+/* Runs one prepared ahead (js/prepare.h; borrowed, the caller lets it go) as bind_run_script_external does. */
+int bind_run_script_prepared(struct bind_window *window, struct js_prepared *prepared, const char *url, int trusted);
 int bind_checkpoint(struct bind_window *window);
 void bind_window_terminated(struct bind_window *window);
 int bind_callback_status(struct bind_window *window, int status, const char *name);
@@ -1331,6 +1362,20 @@ int bind_run_timers(struct bind_window *window);
 int bind_frames_waiting(const struct bind_window *window);
 int bind_run_presented_frame(struct bind_window *window, int *ran);
 
+/*
+ * Fires the events of a clipboard's command (a BIND_CLIPBOARD_*) for the person (clipboard.c): target is the control the
+ * command is for, or NULL (the page's selection, or its body).  text is what is pasted (NULL when there is no text), which
+ * the page can read only in the paste event.  *handled says that nothing is left for the host to do in the control;
+ * *written that text holds what the page or its selection puts on the clipboard.
+ */
+int bind_clipboard_fire(struct bind_window *window, struct dom_node *target, int command, const struct wb_units *text, struct wb_units *written_text, int *written, int *handled);
+
+/* Tells whether anybody would hear a paste event fired at target (as bind_clipboard_fire takes it). */
+int bind_clipboard_wants_paste(struct bind_window *window, struct dom_node *target, int *wants);
+
+/* The program's answer to a window's write of the clipboard (bind_clipboard_calls.write): 0, or why it is not done. */
+int bind_clipboard_written(struct bind_window *window, uint64_t id, int error);
+
 /* Events (event.c). */
 int bind_fire_event(struct bind_window *window, struct dom_node *target, const char *type, unsigned flags, int *canceled);
 int bind_fire_page_transition(struct bind_window *window, const char *type, int persisted);
@@ -1352,6 +1397,7 @@ int bind_fire_text_event(struct bind_window *window, struct dom_node *target, co
 int bind_fire_composition_event(struct bind_window *window, struct dom_node *target, const char *type, const uint16_t *data, size_t length);
 /* Whether an event the browser is about to fire at a node is left unmade, as nothing on its path or its window hears its type; it is counted all the same (event.c). */
 int bind_event_skip(struct bind_window *window, struct dom_node *target, const char *type);
+int bind_event_wanted(struct bind_window *window, struct dom_node *target, const char *type);
 int bind_fire_mouse_event(struct bind_window *window, struct dom_node *target, const char *type, const struct bind_mouse *mouse, int *canceled);
 int bind_fire_mouse_event_ex(struct bind_window *window, struct dom_node *target, const char *type, unsigned flags, const struct bind_mouse *mouse, struct dom_node *related, int *canceled);
 int bind_click_follow(struct bind_window *window, struct dom_element *element, int user);

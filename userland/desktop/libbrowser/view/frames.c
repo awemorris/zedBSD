@@ -53,10 +53,6 @@
 #define FRAMES_MAX_64		64U
 #define FRAMES_MAX_32		16U
 
-/* The stack of a frame's thread, as the page's own script thread's. */
-#define FRAMES_STACK_64		(8U * 1024U * 1024U)
-#define FRAMES_STACK_32		(2U * 1024U * 1024U)
-
 /* How long one round dispatches the network's news, in nanoseconds (the rest at the next round). */
 #define FRAMES_DISPATCH_NS	50000000ULL
 
@@ -556,9 +552,9 @@ frames_attach(
 
 	/* The thread, which waits for the agent this thread holds. */
 	element->frame_thread = frame;
-	stack = FRAMES_STACK_64;
+	stack = WB_SCRIPT_STACK_64;
 	if (sizeof(void *) < 8U)
-		stack = FRAMES_STACK_32;
+		stack = WB_SCRIPT_STACK_32;
 	error = wb_thread_start("browser-script", stack, frames_run, frame, &frame->thread);
 	if (error != 0) {
 		element->frame_thread = NULL;

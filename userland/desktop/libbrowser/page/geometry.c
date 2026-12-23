@@ -1587,9 +1587,7 @@ geometry_scroll_place(
 	/* The boxes that stay with the viewport (fixed ones) move with the scroll now, and the display list is built again. */
 	if (laid_out && layout_sticky_apply(&page->layout, layout_from_px((float)x), layout_from_px((float)y)) && page->painted) {
 		/* The list the boxes were painted into goes (a list a scene took holds nothing here). */
-		paint_release(&page->paint);
-		page->painted = 0;
-		page->paint_turned_count = 0;
+		page_paint_drop(page);
 	}
 
 	/* The view takes it. */
@@ -2351,6 +2349,74 @@ page_viewport_user_axes(
 	}
 	*user_x = from->style->overflow_x != CSS_OVERFLOW_HIDDEN && from->style->overflow_x != CSS_OVERFLOW_CLIP;
 	*user_y = from->style->overflow_y != CSS_OVERFLOW_HIDDEN && from->style->overflow_y != CSS_OVERFLOW_CLIP;
+}
+
+/*
+ * Moves the scroll of the page's own document by a distance (device pixels, down and right positive) as the person
+ * does, inside the document, on the axes its overflow lets the person scroll; for a page no view keeps the scroll of.
+ * Its scroll event is due.  Returns whether it moved.
+ */
+int
+page_scroll_own(
+	struct page *page,
+	double delta_x,
+	double delta_y)
+{
+	double low_x;
+	double high_x;
+	double low_y;
+	double high_y;
+	double x;
+	double y;
+	int user_x;
+	int user_y;
+	int laid_out;
+
+	/* The document's range, as it is laid out now. */
+	laid_out = page_layout_current(page);
+	if (!laid_out)
+		return 0;
+	page_scroll_limits(&page->layout, page->viewport_width, page->viewport_height, &low_x, &high_x, &low_y, &high_y);
+	page_viewport_user_axes(&page->layout, &user_x, &user_y);
+
+	/* The place, on each axis the person may scroll. */
+	x = page->scroll_x;
+	y = page->scroll_y;
+	if (user_x) {
+		x += delta_x;
+		page_scroll_clamp(&x, low_x, high_x);
+	}
+	if (user_y) {
+		y += delta_y;
+		page_scroll_clamp(&y, low_y, high_y);
+	}
+	if (x == page->scroll_x && y == page->scroll_y)
+		return 0;
+
+	/* The page is there now. */
+	page_set_scroll(page, x, y, 1);
+	return 1;
+}
+
+/* Keeps the scroll of the page's own document inside the document as it is laid out now, for a page no view keeps the scroll of. */
+void
+page_scroll_keep(
+	struct page *page)
+{
+	double low_x;
+	double high_x;
+	double low_y;
+	double high_y;
+	double x;
+	double y;
+
+	page_scroll_limits(&page->layout, page->viewport_width, page->viewport_height, &low_x, &high_x, &low_y, &high_y);
+	x = page->scroll_x;
+	y = page->scroll_y;
+	page_scroll_clamp(&x, low_x, high_x);
+	page_scroll_clamp(&y, low_y, high_y);
+	if (x != page->scroll_x || y != page->scroll_y)
+		page_set_scroll(page, x, y, 0);
 }
 
 /* Tells whether an axis's overflow lets the person scroll it (auto or scroll; visible counts as auto when the other axis is not visible or clip). */
@@ -3758,6 +3824,23 @@ page_child_tree_release(
 		geometry_child_drop(&page->child_trees[index]);
 }
 
+/*
+ * Marks the pictures the layouts the page keeps of frames' documents point at, for page_images_sweep: a frame's painting
+ * may take one of them as it is (page_child_tree_take) after layouts of the page that looked up none of its pictures.
+ */
+void
+page_child_tree_mark_images(
+	struct page *page,
+	struct page_image_marks *marks)
+{
+	size_t index;
+
+	for (index = 0; index < PAGE_CHILD_TREES; index++) {
+		if (page->child_trees[index].on)
+			page_image_marks_tree(marks, &page->child_trees[index].tree);
+	}
+}
+
 /* Lets go of a kept layout of a frame's document, and of the index of its boxes. */
 static void
 geometry_child_drop(
@@ -4153,6 +4236,25 @@ page_node_has_box(
 	const struct dom_node *node)
 {
 	return geometry_first_box(page, node) != NULL;
+}
+
+/* Tells whether the box a node of the page's own document has in the layout shows a picture at a density (0 when no layout stands to tell). */
+int
+page_node_shows(
+	struct page *page,
+	const struct dom_node *node,
+	const struct img_bitmap *image,
+	float density)
+{
+	const struct layout_box *box;
+
+	/* A layout under way, or none. */
+	if (!page->laid_out || page->laying_out || page->gate_verifying || page->painting != 0)
+		return 0;
+
+	/* The node's box, and the picture it was made with. */
+	box = geometry_first_box(page, node);
+	return box != NULL && box->image == image && !(box->image_density < density) && !(box->image_density > density);
 }
 
 /* Tells whether a box and the boxes below it are all visibility: hidden (a box past the budget counts as shown). */
@@ -4797,8 +4899,8 @@ geometry_root_flow(
  * page's events: the directions of a pan and the pinch, and the double tap (CSS_TOUCH_ALLOW_* and
  * PAGE_TOUCH_DOUBLE_TAP).  They are what every element from the one under the point up to the root allows, by
  * its touch-action; an element whose touch-action does not apply (no box, a box that is a non-replaced inline, a
- * table row, a row group or a column) allows everything.  A point in an iframe of the page's agent is read by its
- * document's elements alone.
+ * table row, a row group or a column) allows everything.  A slider allows only the pans across it.  A point in an
+ * iframe of the page's agent is read by its document's elements alone.
  */
 unsigned
 page_touch_action(
@@ -4843,6 +4945,10 @@ page_touch_action(
 		allowed = css_touch_action_allowed(box->style->touch_action);
 		if (box->style->touch_action == 0U)
 			allowed |= PAGE_TOUCH_DOUBLE_TAP;
+
+		/* A slider keeps the fingers that go along it, and leaves the others to the browser. */
+		if (box->control == DOM_CONTROL_RANGE)
+			allowed &= page_range_pan(page, (const struct dom_element *)node, x, y);
 		actions &= allowed;
 	}
 

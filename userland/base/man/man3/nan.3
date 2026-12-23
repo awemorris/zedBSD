@@ -34,8 +34,9 @@ The functions do not set
 C99, POSIX.1-2008.
 .SH NOTES
 .B nanl
-returns the double NaN converted to
+returns the default quiet NaN of
 .IR "long double" .
+On i386 and PowerPC, long double has the same format as double.
 .SH SEE ALSO
 .BR fpclassify (3),
 .BR fmax (3)

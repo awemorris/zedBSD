@@ -294,6 +294,9 @@ kl_window_close(
 		(void)DestroyWindow(window->frame);
 	}
 
+	/* The pastes under way, the worker's reads for them given up. */
+	keiui_win32_pastes_close(window);
+
 	/* The frames' memory, a drag that waited, the menu and the tabs, the title bar's font, the title and the state. */
 	keiui_win32_present_release(window);
 	keiui_win32_drag_drop(window);
@@ -691,6 +694,35 @@ keiui_win32_push(
 	return &slot->input;
 }
 
+/* Takes the KL_WINDOW_PASTE input of a paste out of a window's queue; the others keep their order. */
+void
+keiui_win32_forget_paste(
+	struct kl_window *window,
+	int32_t number)
+{
+	const struct keiui_win32_input *slot;
+	unsigned kept;
+	unsigned index;
+	unsigned from;
+	unsigned to;
+
+	/* The queue again without the paste's input. */
+	kept = 0U;
+	for (index = 0U; index < window->event_count; index++) {
+		from = (window->event_head + index) % KEIUI_WIN32_EVENTS;
+		slot = &window->events[from];
+		if (slot->input.kind == KL_WINDOW_PASTE && slot->input.id == number)
+			continue;
+		to = (window->event_head + kept) % KEIUI_WIN32_EVENTS;
+		if (to != from)
+			window->events[to] = window->events[from];
+		kept++;
+	}
+
+	/* The queue is as long as what was kept. */
+	window->event_count = kept;
+}
+
 /* Takes a window's oldest input and its place: 1, or 0 when none is queued. */
 int
 keiui_win32_take(
@@ -1007,6 +1039,9 @@ window_frame_message(
 	case KEIUI_WIN32_DRAG_MESSAGE:
 		/* A drag's start (drag.c), until its drop. */
 		keiui_win32_drag_run(window);
+		return 0;
+	case KEIUI_WIN32_PASTE_MESSAGE:
+		/* The clipboard's worker is done: the dispatch that took this takes its data (clipboard.c). */
 		return 0;
 	default:
 		break;

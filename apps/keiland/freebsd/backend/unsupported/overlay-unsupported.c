@@ -20,6 +20,34 @@
 #include <string.h>
 
 /*
+ * Names no layout: there is no plane to read a picture.
+ */
+uint64_t
+kl_backend_gpu_overlay_layout(
+	const unsigned char *description,
+	size_t size)
+{
+	/* No description is read. */
+	(void)description;
+	(void)size;
+	return 0U;
+}
+
+/*
+ * Reports that no colour is shown on a plane.
+ */
+int
+kl_backend_gpu_overlay_colour(
+	const unsigned char *description,
+	size_t size)
+{
+	/* No description is read. */
+	(void)description;
+	(void)size;
+	return 0;
+}
+
+/*
  * Reports an output that shows nothing on an overlay plane.
  */
 VkResult
@@ -33,6 +61,18 @@ kl_backend_gpu_overlay_query(
 
 	/* There is no plane to ask. */
 	return VK_ERROR_FEATURE_NOT_PRESENT;
+}
+
+/*
+ * Reports that nothing was refused: no state is ever scheduled.
+ */
+VkResult
+kl_backend_gpu_overlay_answer(
+	VkSwapchainKHR swapchain)
+{
+	/* No state waits for a decision. */
+	(void)swapchain;
+	return VK_SUCCESS;
 }
 
 /*

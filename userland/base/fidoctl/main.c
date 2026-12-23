@@ -1002,8 +1002,8 @@ fidoctl_fail(
 	int error,
 	const struct fidoctl_key *key)
 {
-	/* The status the key answered, or the error alone. */
-	if (error == EPROTO && key != NULL)
+	/* The status the key answered, or the error alone (also the transport's EPROTO, which comes with no status). */
+	if (error == EPROTO && key != NULL && key->device.last_status != PK_CTAP2_OK)
 		fprintf(stderr, "fidoctl: %s: the key answered 0x%02x\n", step, key->device.last_status);
 	else
 		fprintf(stderr, "fidoctl: %s: %s\n", step, strerror(error));

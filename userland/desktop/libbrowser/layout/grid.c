@@ -737,7 +737,9 @@ grid_layout(
 		child->static_y_area_height = 0;
 		child->static_y_align = CSS_ALIGN_AUTO;
 		child->static_grid_area = 0;
+		child->static_fills_parent = 0;
 		child->cb_set = 0;
+		child->static_fills_cb = 0;
 		child->area_from_anchor = 0;
 		child->static_unsafe = 1;
 		child->static_x_safe = 0;
@@ -1558,7 +1560,7 @@ grid_vertical_auto(
 				content_height = 0;
 			own->height.value = layout_to_px(content_height);
 			own->height.offset = 0;
-			child->max_content_known = 0;
+			memset(child->max_content, 0, sizeof(child->max_content));
 		}
 		error = layout_max_content(tree, child, &width);
 		own->height = saved_height;
@@ -2525,6 +2527,7 @@ grid_static_content_box(
 	child->static_x_from_right = rtl;
 	child->static_x_area_width = box->width;
 	child->static_y_area_height = content_height;
+	child->static_fills_parent = 1;
 	grid_static_alignment(box, child);
 }
 
@@ -2842,7 +2845,8 @@ grid_abspos_one(
 			return;
 		}
 
-		/* The static position starts at the area's start corner. */
+		/* The static position starts at the area's start corner; up to an auto edge its extent waits for the grid's height. */
+		child->static_fills_cb = 1;
 		child->static_x = rtl ? child->cb_right : child->cb_left;
 		child->static_x_from_right = rtl;
 		child->static_x_area_width = child->cb_right - child->cb_left;

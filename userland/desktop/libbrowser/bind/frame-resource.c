@@ -483,6 +483,7 @@ bind_frame_install(
 		host.windows = parent->host.windows;
 		host.frame_tally = parent->host.frame_tally;
 		host.authenticator = parent->host.authenticator;
+		host.clipboard = parent->host.clipboard;
 		host.window_opener = parent->host.window_opener;
 		host.import_module = parent->host.import_module;
 		host.link_sheet = parent->host.link_sheet;
@@ -600,6 +601,7 @@ bind_frame_install(
 
 		/* The native element now owns the new actual global and Document pair. */
 		element->child_context = &realm->cell;
+		dom_node_barrier(&element->node, element->child_context);
 		element->child_loaded_epoch = element->child_epoch;
 		*window = made;
 	}
