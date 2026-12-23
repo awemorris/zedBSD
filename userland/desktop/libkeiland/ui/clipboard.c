@@ -132,6 +132,7 @@ static void clipboard_source_action(void *data, struct wl_data_source *source, u
 static struct keiui_data_device *clipboard_device(const struct kl_window *window);
 static struct kl_window *clipboard_next(const struct keiui_data_device *data, const struct kl_window *window);
 static const struct kl_window *clipboard_copy_owner(const struct kl_window *window);
+static void clipboard_copy_only(const struct kl_window *window);
 static size_t clipboard_read(struct kl_window *window, struct wl_data_offer *offer, const char *type, char *text, size_t size);
 static void clipboard_drop_input(struct kl_window *window, unsigned kind, unsigned code, double x, double y);
 static const char *clipboard_drop_type(const struct kl_window *window, unsigned *type);
@@ -274,6 +275,7 @@ kl_window_copy(
 		return;
 	clipboard_source_offer(window, window->data_source, 0);
 	wl_data_device_set_selection(data->device, window->data_source, window->serial);
+	clipboard_copy_only(window);
 	(void)wl_display_flush(window->display);
 }
 
@@ -330,7 +332,7 @@ kl_window_can_paste(
 	const struct keiui_data_device *data;
 	const struct kl_window *owner;
 
-	/* The program's own text (the window's own without the compositor's clipboard, as kl_window_paste takes it; ws190-p002). */
+	/* The program's own text (the window's own without the compositor's clipboard, as kl_window_paste takes it). */
 	data = clipboard_device(window);
 	owner = window;
 	if (data != NULL)
@@ -429,6 +431,7 @@ kl_window_copy_items(
 	window->data_source = source;
 	clipboard_source_offer(window, source, (flags & KL_COPY_SECRET) != 0U);
 	wl_data_device_set_selection(device->device, source, window->serial);
+	clipboard_copy_only(window);
 	(void)wl_display_flush(window->display);
 
 	/* Succeeded: the compositor was given the text. */
@@ -1800,6 +1803,25 @@ clipboard_copy_owner(
 
 	/* None holds it. */
 	return NULL;
+}
+
+/*
+ * Destroys the sources of the other windows of the window's record, after a
+ * copy: the program has one source of the selection, the last copy's.
+ */
+static void
+clipboard_copy_only(
+	const struct kl_window *window)
+{
+	struct kl_window *other;
+
+	/* Each window of the record but the one that copied. */
+	for (other = clipboard_next(window->data, NULL); other != NULL; other = clipboard_next(window->data, other)) {
+		if (other == window || other->data_source == NULL)
+			continue;
+		wl_data_source_destroy(other->data_source);
+		other->data_source = NULL;
+	}
 }
 
 /*
