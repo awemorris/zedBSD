@@ -130,6 +130,7 @@ static int task_holds_source(const struct fm_task *task, const char *target, con
 static int task_mixed(const struct fm_task *task);
 static void task_trash_base(const char *path, char *base, size_t size);
 static void task_put_back(struct fm_task *task);
+static void task_drop_empty_records(const struct fm_task *task);
 static int task_step_reached(const struct fm_task *task, size_t owner, const char *path);
 static int task_unique_name(const struct fm_task *task, const char *folder, const char *name, const char *suffix, char *path, size_t size);
 static int task_taken(const struct fm_task *task, const char *path);
@@ -240,8 +241,9 @@ fm_task_step(
 	if (more != 0)
 		return 1;
 
-	/* What was replaced by a source that did not arrive goes back. */
+	/* What was replaced by a source that did not arrive goes back; records of nothing go. */
 	task_put_back(task);
+	task_drop_empty_records(task);
 
 	/* Succeeded: every step was carried out. */
 	task->state = FM_TASK_DONE;
@@ -263,6 +265,7 @@ fm_task_cancel(
 	/* The half-copied file goes, what it was replacing goes back, and the task ends. */
 	task_copy_close(task, 0);
 	task_put_back(task);
+	task_drop_empty_records(task);
 	task->state = FM_TASK_CANCELLED;
 }
 
@@ -2894,6 +2897,53 @@ task_put_back(
 		/* Nothing is replaced for this source now. */
 		free(task->replaced[index]);
 		task->replaced[index] = NULL;
+	}
+}
+
+/*
+ * Removes each trash record the task wrote for an item that never reached
+ * the trash (its copy there failed or was cancelled before anything of it
+ * arrived).
+ */
+static void
+task_drop_empty_records(
+	const struct fm_task *task)
+{
+	struct stat status;
+	const struct fm_step *step;
+	char info[FM_OPS_PATH_MAX];
+	char trash[FM_OPS_PATH_MAX];
+	char item[2 * FM_OPS_PATH_MAX + 32];
+	const char *name;
+	size_t suffix;
+	size_t length;
+	size_t index;
+	int done;
+	int error;
+
+	/* Each record written for a source that did not finish. */
+	suffix = strlen(".trashinfo");
+	for (index = 0; index < task->step_count; index++) {
+		step = &task->steps[index];
+		if (step->kind != FM_STEP_TRASHINFO || step->done == 0)
+			continue;
+		done = fm_task_done(task, step->owner);
+		if (done != 0)
+			continue;
+
+		/* The item the record is about, in the trash's files. */
+		name = task_base(step->target);
+		length = strlen(name);
+		if (length <= suffix)
+			continue;
+		task_parent(step->target, info, sizeof(info));
+		task_parent(info, trash, sizeof(trash));
+		snprintf(item, sizeof(item), "%s/files/%.*s", trash, (int)(length - suffix), name);
+
+		/* A record of nothing goes. */
+		error = lstat(item, &status);
+		if (error != 0 && errno == ENOENT)
+			(void)unlink(step->target);
 	}
 }
 

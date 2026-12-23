@@ -86,6 +86,7 @@ static void check_two_of_a_name(unsigned kind);
 static void check_folder_synced(void);
 static void check_folder_unsynced(int error);
 static void check_large(int error);
+static void check_empty_record(void);
 
 /* Sees each sync of a folder, and fails it when the case asks. */
 int
@@ -180,6 +181,7 @@ main(
 	check_folder_unsynced(EINVAL);
 	check_large(0);
 	check_large(EIO);
+	check_empty_record();
 
 	/* Tells how it went. */
 	if (failures != 0) {
@@ -456,6 +458,25 @@ check_folder_unsynced(
 
 	/* The copy is there either way. */
 	expect(holds(far_at("dst/d/f"), "F") && holds(far_at("dst/d/h"), "H"), "the copy is there");
+	fm_task_free(task);
+}
+
+/* What cannot reach the trash leaves no record of itself there. */
+static void
+check_empty_record(void)
+{
+	struct fm_task *task;
+
+	begin("empty-record");
+	put(far_at("dst/f"), "F");
+	task = make_task(FM_TASK_TRASH, far_at("dst/f"), NULL, near_at("home/.local/share/Trash"));
+	plan(task);
+	expect(rename(far_at("dst/f"), far_at("dst/g")) == 0, "the file goes before its copy");
+	run(task);
+	expect(task->error_count == 1U, "it is told");
+	expect(holds(far_at("dst/g"), "F"), "the file is where it went");
+	expect(task->step_count != 0U && task->steps[0].kind == FM_STEP_TRASHINFO && task->steps[0].done != 0, "a record was written");
+	expect(!exists(task->steps[0].target), "the record goes");
 	fm_task_free(task);
 }
 
